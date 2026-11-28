@@ -12784,6 +12784,9 @@ u64 FindHandler(const std::string& name) {
     if (name == "render_frame_lights") { // A4a (engine ownership plan)
         return reinterpret_cast<u64>(&NativeRenderFrame::LightRecords);
     }
+    if (name == "render_frame_env") { // A4j
+        return reinterpret_cast<u64>(&NativeRenderFrame::EnvPingPong);
+    }
     if (name == "render_frame_compute_list") { // A4i
         return reinterpret_cast<u64>(&NativeRenderFrame::ComputeList);
     }

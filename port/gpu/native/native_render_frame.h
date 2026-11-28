@@ -32,6 +32,9 @@ u64 PS4_SYSV_ABI ShadowAtlas(GuestHooks::MidContext* context);
 /// The main view's compute list (A4i): mid hook at 0x01c56d1c, continues at 0x01c5728c.
 u64 PS4_SYSV_ABI ComputeList(GuestHooks::MidContext* context);
 
+/// The environment texture ping-pong (A4j): mid hook at 0x01c56cdd, continues at 0x01c56d1c (the A4i hook).
+u64 PS4_SYSV_ABI EnvPingPong(GuestHooks::MidContext* context);
+
 /// The light records (A4a): mid hook at 0x01c5571d, continues at 0x01c55a87.
 u64 PS4_SYSV_ABI LightRecords(GuestHooks::MidContext* context);
 

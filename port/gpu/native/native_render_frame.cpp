@@ -50,6 +50,10 @@
 // leaves the whole section to the engine (it creates them at first use). At the hook rdi = rbx = the render device, r14 = the main view, r15 = FrameData, r12 = the
 // main view + 0x290 (stored to rsp + 0xc0 by the displaced instruction); the code after wants rdi, r14, r15.
 //
+// A4j, the environment texture ping-pong: the main view's default environment (RenderDev_GetDefaultEnvTexture 0x01c58e50 of its render object) has two textures
+// (+ 0x28, + 0x30); the frame counter's low bit (render device + 0x3c0) picks which is this frame's (render device + 0x3b0) and which last frame's (+ 0x3a8). At the hook
+// rbx = the render device, r12 = the main view + 0x290; after: rdi = the render device.
+//
 // A4a, the light records (RenderFrame's first block after the dynamic resource updates). The engine keeps a table of light sources (pointers at 0x069a2740, count at
 // 0x069a2f44, both under the spin lock 0x069a2f40 that the scene's threads take to add lights). Each frame the render thread maps the light buffer (render device + 0x4058,
 // write-discard, 64 bytes a light) and writes one record per light:
@@ -134,6 +138,8 @@ std::atomic<u64> motion_frames{0}, motion_objects{0};
 std::atomic<u64> secondary_frames{0}, secondary_views{0}, secondary_map_failed{0};
 std::atomic<u64> dynamic_frames{0}, dynamic_updates{0};
 std::atomic<u64> job_frames{0}, jobs_async{0}, jobs_graphics{0};
+std::atomic<u64> env_frames{0};
+constexpr u64 EnvPingPongEnd = 0x01c56d1c;
 std::atomic<u64> list_frames{0}, list_entries{0}, list_engine_frames{0}, list_missing_texture{0};
 constexpr u64 GetGpuTexture = 0x01c59060, DispatchWithFence = 0x02479810, ComputeListEnd = 0x01c5728c;
 using DispatchFn = void(PS4_SYSV_ABI*)(u64, u32, u32, u32);
@@ -339,6 +345,20 @@ void BorderQuad(u64 rd, float a, float b, float c, float d) {
     reinterpret_cast<DrawAutoFn>(Global(DrawAuto))(R<u64>(rd + 0x2d8), 4, 0);
 }
 } // namespace
+
+u64 PS4_SYSV_ABI EnvPingPong(GuestHooks::MidContext* c) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 rd = c->rbx;
+    const u64 env = reinterpret_cast<EnvFn>(Global(DefaultEnvTexture))(rd, R<u64>(c->r12));
+    const bool odd = (R<u8>(rd + 0x3c0) & 1) != 0;
+    W<u64>(rd + 0x3b0, R<u64>(env + (odd ? 0x28 : 0x30)));
+    W<u64>(rd + 0x3a8, R<u64>(env + (odd ? 0x30 : 0x28)));
+    c->rdi = rd;
+    env_frames.fetch_add(1, std::memory_order_relaxed);
+    return Global(EnvPingPongEnd);
+}
 
 u64 PS4_SYSV_ABI ComputeList(GuestHooks::MidContext* c) {
     if (LegacyOn()) {
@@ -731,6 +751,7 @@ nlohmann::json Report() {
     return {{"legacy", LegacyOn()},
             {"a4a_light_records", {{"frames", light_frames.load()}, {"records", light_records.load()}, {"map_failed", light_map_failed.load()}}},
             {"a4b_motion_history", {{"frames", motion_frames.load()}, {"objects_moved", motion_objects.load()}}},
+            {"a4j_env_ping_pong", {{"frames", env_frames.load()}}},
             {"a4i_compute_list", {{"frames", list_frames.load()}, {"entries", list_entries.load()}, {"engine_frames", list_engine_frames.load()},
                                   {"missing_texture", list_missing_texture.load()}}},
             {"a4h_shadow_atlas", {{"frames", atlas_frames.load()}, {"new_views", atlas_new_views.load()}, {"cached_views", atlas_cached_views.load()},
