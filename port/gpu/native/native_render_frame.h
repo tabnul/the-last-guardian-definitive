@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Engine ownership plan A4 (2026-11-28, documents/tlg/native plan/engine/engine-ownership-plan.md): the render device's RenderFrame (render device virtual slot 0x28,
+// ghidra 0x01c55690) taken over section by section through mid hooks (native_hooks.h, mode "mid": the handler does the section's work and the code continues after it).
+// TLG_LEGACY_ENGINE_RENDER_FRAME=1 gives every section back to the engine.
+
+#pragma once
+
+#include <nlohmann/json_fwd.hpp>
+#include "common/types.h"
+
+namespace Core::GuestHooks {
+struct MidContext;
+}
+
+namespace Core::NativeRenderFrame {
+
+/// The light records (A4a): mid hook at 0x01c5571d, continues at 0x01c55a87.
+u64 PS4_SYSV_ABI LightRecords(GuestHooks::MidContext* context);
+
+[[nodiscard]] nlohmann::json Report();
+
+} // namespace Core::NativeRenderFrame

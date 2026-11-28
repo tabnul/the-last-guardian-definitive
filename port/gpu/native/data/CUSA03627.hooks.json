@@ -2,6 +2,13 @@
   "ghidra_image_base": "0x1000000",
   "hooks": [
     {
+      "name": "RenderFrameLightRecords",
+      "ghidra": "0x1c5571d",
+      "mode": "mid",
+      "handler": "render_frame_lights",
+      "expect": "498b80d80200004c"
+    },
+    {
       "name": "DrawIndexedCommon",
       "ghidra": "0x248e080",
       "mode": "call",
