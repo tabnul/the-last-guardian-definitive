@@ -41,6 +41,15 @@
 // `count` when the main view's linked view (+ 0x7a8) is flagged 0x20 (+ 0xa41) and main + 0xa49 is set. At the hook r8 = the render device; after: r8 = the render
 // device, r14 = the main view, rsi = FrameData, r12 = the mask (the engine then stores it and calls RenderScene).
 //
+// A4i, the main view's compute list (FrameData + 0x31e78, count + 0x31e80; runs only when the main view's render object has its compute target set, object + 0x458).
+// The seven GPU textures of that set (object + 0x250, [0..6], RenderDev_GetGpuTexture 0x01c59060, their + 0x50 views; a missing one ends the section, its stack slot at
+// rsp + 0x240 + 8 i cleared) become the compute UAV slots (context + 0x2098 .. + 0x20c8), the compute shader is render device + 0x1438 (context + 0x4670). Per entry, first
+// pass: its 16-byte constant block (entry + 0x278, the buffer of the holder entry + 0x288 -> + 0x38) is sent with UpdateSubresource (context virtual + 0xd0); second pass:
+// its two ping-pong buffers (entry + 0x240 [entry + 0x26c] and [entry + 0x270], their views at + 0x38 -> + 0x28) are the SRV slots + 0x1980 / + 0x1988, the constant
+// buffer slot + 0x550, and one DispatchWithFence of (entry + 0x268 + 255) / 256 groups. Then the slots are cleared. An entry whose holder or buffer views are not made yet
+// leaves the whole section to the engine (it creates them at first use). At the hook rdi = rbx = the render device, r14 = the main view, r15 = FrameData, r12 = the
+// main view + 0x290 (stored to rsp + 0xc0 by the displaced instruction); the code after wants rdi, r14, r15.
+//
 // A4a, the light records (RenderFrame's first block after the dynamic resource updates). The engine keeps a table of light sources (pointers at 0x069a2740, count at
 // 0x069a2f44, both under the spin lock 0x069a2f40 that the scene's threads take to add lights). Each frame the render thread maps the light buffer (render device + 0x4058,
 // write-discard, 64 bytes a light) and writes one record per light:
@@ -125,6 +134,9 @@ std::atomic<u64> motion_frames{0}, motion_objects{0};
 std::atomic<u64> secondary_frames{0}, secondary_views{0}, secondary_map_failed{0};
 std::atomic<u64> dynamic_frames{0}, dynamic_updates{0};
 std::atomic<u64> job_frames{0}, jobs_async{0}, jobs_graphics{0};
+std::atomic<u64> list_frames{0}, list_entries{0}, list_engine_frames{0}, list_missing_texture{0};
+constexpr u64 GetGpuTexture = 0x01c59060, DispatchWithFence = 0x02479810, ComputeListEnd = 0x01c5728c;
+using DispatchFn = void(PS4_SYSV_ABI*)(u64, u32, u32, u32);
 std::atomic<u64> atlas_frames{0}, atlas_new_views{0}, atlas_cached_views{0}, atlas_zpasses{0}, atlas_border_quads{0}, atlas_full{0};
 constexpr u64 ClearDepthStencil = 0x024860c0, ViewConstants = 0x01c90e20, DrawZPass = 0x01c74a00, DecompressDepth = 0x0247c680, DrawAuto = 0x02488220;
 constexpr u64 BlendFactors = 0x025238f0, ConstOne = 0x024f1508, ConstHalf = 0x024f150c, ConstFour = 0x024f1510, ConstEight = 0x024f1514, ShadowAtlasEnd = 0x01c58df1;
@@ -327,6 +339,73 @@ void BorderQuad(u64 rd, float a, float b, float c, float d) {
     reinterpret_cast<DrawAutoFn>(Global(DrawAuto))(R<u64>(rd + 0x2d8), 4, 0);
 }
 } // namespace
+
+u64 PS4_SYSV_ABI ComputeList(GuestHooks::MidContext* c) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 sp = c->rsp, rd = c->rdi, main = c->r14, frame_data = c->r15;
+    const u64 set = R<u64>(main + 0x458);
+    if (R<u32>(frame_data + 0x31e80) == 0 || set == 0) {
+        W<u64>(sp + 0xc0, c->r12);
+        return Global(ComputeListEnd);
+    }
+    const u64 list = R<u64>(frame_data + 0x31e78);
+    for (u32 i = 0; i < R<u32>(frame_data + 0x31e80); ++i) {
+        const u64 entry = R<u64>(list + 8ull * i);
+        const u64 holder = R<u64>(entry + 0x288);
+        const u64 a = R<u64>(entry + 0x240 + 8ll * R<s32>(entry + 0x26c));
+        const u64 b = R<u64>(entry + 0x240 + 8ll * R<s32>(entry + 0x270));
+        if (holder == 0 || R<u64>(holder + 0x38) == 0 || R<u64>(a + 0x38) == 0 || R<u64>(b + 0x38) == 0) {
+            list_engine_frames.fetch_add(1, std::memory_order_relaxed);
+            return 0; // first use: the engine makes the objects
+        }
+    }
+    W<u64>(sp + 0xc0, c->r12);
+    u64 uav[7];
+    const u64 textures = R<u64>(set + 0x250);
+    for (u32 i = 0; i < 7; ++i) {
+        const u64 texture = reinterpret_cast<EnvFn>(Global(GetGpuTexture))(rd, R<u64>(textures + 8ull * i));
+        uav[i] = texture != 0 ? R<u64>(texture + 0x50) : 0;
+        W<u64>(sp + 0x240 + 8ull * i, uav[i]);
+        if (uav[i] == 0) {
+            list_missing_texture.fetch_add(1, std::memory_order_relaxed);
+            return Global(ComputeListEnd);
+        }
+    }
+    u64 ctx = R<u64>(rd + 0x2d8);
+    for (u32 i = 0; i < 7; ++i) {
+        W<u64>(ctx + 0x2098 + 8ull * i, uav[i]);
+    }
+    W<u64>(ctx + 0x4670, R<u64>(rd + 0x1438));
+    for (u32 i = 0; i < R<u32>(frame_data + 0x31e80); ++i) {
+        const u64 entry = R<u64>(list + 8ull * i);
+        const u64 block = R<u64>(R<u64>(entry + 0x288) + 0x38);
+        ctx = R<u64>(rd + 0x2d8);
+        reinterpret_cast<UpdateSubresourceFn>(R<u64>(R<u64>(ctx) + 0xd0))(ctx, R<u64>(block + 0x10), 0, 0, R<u64>(block), 0, 0);
+    }
+    u32 entries = 0;
+    for (u32 i = 0; i < R<u32>(frame_data + 0x31e80); ++i, ++entries) {
+        const u64 entry = R<u64>(list + 8ull * i);
+        const u64 a = R<u64>(R<u64>(entry + 0x240 + 8ll * R<s32>(entry + 0x26c)) + 0x38);
+        const u64 b = R<u64>(R<u64>(entry + 0x240 + 8ll * R<s32>(entry + 0x270)) + 0x38);
+        ctx = R<u64>(rd + 0x2d8);
+        W<u64>(ctx + 0x1980, R<u64>(a + 0x28));
+        W<u64>(ctx + 0x1988, R<u64>(b + 0x28));
+        W<u64>(ctx + 0x550, R<u64>(R<u64>(R<u64>(entry + 0x288) + 0x38) + 0x10));
+        const s32 count = R<s32>(entry + 0x268);
+        reinterpret_cast<DispatchFn>(Global(DispatchWithFence))(R<u64>(rd + 0x2d8), static_cast<u32>((count + 0xff) / 0x100), 1, 1);
+    }
+    ctx = R<u64>(rd + 0x2d8);
+    W<u64>(ctx + 0x550, 0);
+    std::memset(reinterpret_cast<void*>(sp + 0x240), 0, 0x38);
+    std::memset(reinterpret_cast<void*>(ctx + 0x20b0), 0, 0x20);
+    std::memset(reinterpret_cast<void*>(ctx + 0x2098), 0, 0x20);
+    std::memset(reinterpret_cast<void*>(ctx + 0x1980), 0, 0x10);
+    list_frames.fetch_add(1, std::memory_order_relaxed);
+    list_entries.fetch_add(entries, std::memory_order_relaxed);
+    return Global(ComputeListEnd);
+}
 
 u64 PS4_SYSV_ABI ShadowAtlas(GuestHooks::MidContext* c) {
     if (LegacyOn()) {
@@ -652,6 +731,8 @@ nlohmann::json Report() {
     return {{"legacy", LegacyOn()},
             {"a4a_light_records", {{"frames", light_frames.load()}, {"records", light_records.load()}, {"map_failed", light_map_failed.load()}}},
             {"a4b_motion_history", {{"frames", motion_frames.load()}, {"objects_moved", motion_objects.load()}}},
+            {"a4i_compute_list", {{"frames", list_frames.load()}, {"entries", list_entries.load()}, {"engine_frames", list_engine_frames.load()},
+                                  {"missing_texture", list_missing_texture.load()}}},
             {"a4h_shadow_atlas", {{"frames", atlas_frames.load()}, {"new_views", atlas_new_views.load()}, {"cached_views", atlas_cached_views.load()},
                                   {"z_passes", atlas_zpasses.load()}, {"border_quads", atlas_border_quads.load()}, {"atlas_full", atlas_full.load()}}},
             {"a4g_auto_exposure", {{"frames", exposure_frames.load()}, {"map_failed", exposure_map_failed.load()}, {"no_entity", exposure_no_entity.load()},
