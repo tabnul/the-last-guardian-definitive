@@ -95,9 +95,9 @@ std::atomic<u64> c_window_narrowed{0}, c_window_whole{0}, c_window_empty{0};
 /// Wide loops (research section 35; replaces the decompiled module of section 13, removed 2026-11-21): some game compute shaders run as one workgroup that walks a
 /// list with a loop "i = global id; i += workgroup size". Our recompiled module is patched at run time (nothing of the game ships): the step becomes the whole
 /// grid (workgroup size * groups), and the backend dispatches the game's 1x1x1 as WideGrid groups. Each item is still visited once.
-/// TLG_VKB_WIDE_CULL=1 (test, off).
+/// Default on since 2026-11-28 (owner picture check OK); TLG_VKB_WIDE_CULL=0 runs the game's loop as it is.
 bool NativeCullOn() {
-    static const bool on = [] { const char* e = std::getenv("TLG_VKB_WIDE_CULL"); return e != nullptr && e[0] == '1'; }();
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_WIDE_CULL"); return e == nullptr || e[0] != '0'; }();
     return on;
 }
 constexpr u32 WideGrid = 64;
@@ -529,25 +529,9 @@ void Compile(u64 ctx, u64 shader, Variant& v) {
     }
     if (NativeCullOn() && std::ranges::find(WideLoopShaders, v.info->pgm_hash & 0xffffffffull) != WideLoopShaders.end()) {
         // section 35: patched after the store (the store keeps the plain translation)
-        { // the module as translated, for the patch's shape check (test switch only)
-            const auto dir = Common::FS::GetUserPath(Common::FS::PathType::LogDir) / "vkb_spv";
-            std::error_code ec;
-            std::filesystem::create_directories(dir, ec);
-            if (FILE* f = std::fopen((dir / fmt::format("plain_{:08x}.spv", v.info->pgm_hash)).string().c_str(), "wb")) {
-                std::fwrite(spv.data(), sizeof(u32), spv.size(), f);
-                std::fclose(f);
-            }
-        }
         if (WidenGridLoop(spv)) {
             v.grid_x = WideGrid;
-            const u64 n = c_native_cull_modules.fetch_add(1, std::memory_order_relaxed);
-            const auto dir = Common::FS::GetUserPath(Common::FS::PathType::LogDir) / "vkb_spv"; // the patched module, for spirv-val (test switch only)
-            std::error_code ec;
-            std::filesystem::create_directories(dir, ec);
-            if (FILE* f = std::fopen((dir / fmt::format("wide_{:08x}_{}.spv", v.info->pgm_hash, n)).string().c_str(), "wb")) {
-                std::fwrite(spv.data(), sizeof(u32), spv.size(), f);
-                std::fclose(f);
-            }
+            c_native_cull_modules.fetch_add(1, std::memory_order_relaxed);
         } else {
             c_native_cull_failed.fetch_add(1, std::memory_order_relaxed);
             LOG_WARNING(Render_Vulkan, "vkb wide loop: shader {:#x} does not have the loop shape, left as it is", v.info->pgm_hash);
