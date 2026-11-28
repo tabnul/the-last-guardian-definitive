@@ -170,6 +170,12 @@ struct Config {
 /// Parallel scene passes (2026-11-21, default under TLG_VKB): the shadow cascades (views 1 and 2) and the G-buffer passes are walked and drawn on worker threads
 /// (parallel-passes-research.md). The generators run only for the passes the workers take: alone (on the engine's thread) they are slower than the engine's loop
 /// (102.7 vs 110.5 fps). TLG_VKB_PAR_ZPASS=0 / TLG_VKB_PAR_GBUFFER=0 give a pass back to the engine's loop; the TLG_*_GEN switches still win when set.
+/// Engine ownership plan A5 (2026-11-28, engine-ownership-plan.md): under TLG_VKB our pass loops (forward, decals, skinning, wet, instancing, Z views 0 / 5 / 6 / 7) replace the
+/// engine's loops by default; each TLG_*_GEN=0 gives its loop back, TLG_LEGACY_ENGINE_PASS_LOOPS=1 gives all of them back.
+bool OwnPassLoopsOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_LEGACY_ENGINE_PASS_LOOPS"); return !(e != nullptr && e[0] == '1'); }();
+    return on;
+}
 bool VkbBackendOn() {
     static const bool on = [] { const char* e = std::getenv("TLG_VKB"); return e != nullptr && e[0] == '1'; }();
     return on;
@@ -190,9 +196,9 @@ const Config& Cfg() {
         Config c;
         const char* e = std::getenv("TLG_ZPASS_GEN");
         // under TLG_VKB: on for the cascade workers (views 1 and 2); without TLG_VKB: default on since 2026-10-27 (the owner's play test); TLG_ZPASS_GEN=0 turns it off
-        c.on = e != nullptr ? *e != '0' : (GeneratorsDefaultOn() || ParZpassSwitch());
+        c.on = e != nullptr ? *e != '0' : (GeneratorsDefaultOn() || ParZpassSwitch() || OwnPassLoopsOn());
         const char* v = std::getenv("TLG_ZPASS_GEN_VIEWS");
-        std::string list = v != nullptr && *v != 0 ? v : (VkbBackendOn() ? "1,2" : "0,1,2,5,6,7");
+        std::string list = v != nullptr && *v != 0 ? v : (VkbBackendOn() && !OwnPassLoopsOn() ? "1,2" : "0,1,2,5,6,7"); // A5: all Z views ours
         std::replace(list.begin(), list.end(), '+', ','); // (R7: '+' also separates, for env lists that split at commas)
         size_t at = 0;
         while (at < list.size()) {
@@ -2371,7 +2377,7 @@ const FConfig& FCfg() {
     static const FConfig config = [] {
         FConfig c;
         const char* e = std::getenv("TLG_FORWARD_GEN");
-        c.on = e != nullptr ? *e != '0' : GeneratorsDefaultOn(); // off under TLG_VKB (note 57); before: default on since 2026-10-27 (the owner's play test); TLG_FORWARD_GEN=0 turns it off
+        c.on = e != nullptr ? *e != '0' : (GeneratorsDefaultOn() || OwnPassLoopsOn()); // A5: on under TLG_VKB again (was off since note 57); TLG_FORWARD_GEN=0 turns it off
         return c;
     }();
     return config;
@@ -2850,7 +2856,7 @@ const DConfig& DCfg() {
     static const DConfig config = [] {
         DConfig c;
         const char* e = std::getenv("TLG_DECAL_GEN");
-        c.on = e != nullptr ? *e != '0' : GeneratorsDefaultOn(); // off under TLG_VKB (note 57); before: default on since 2026-10-27 (the owner's play test); TLG_DECAL_GEN=0 turns it off
+        c.on = e != nullptr ? *e != '0' : (GeneratorsDefaultOn() || OwnPassLoopsOn()); // A5: on under TLG_VKB again (was off since note 57); TLG_DECAL_GEN=0 turns it off
         return c;
     }();
     return config;
@@ -3474,7 +3480,7 @@ const SConfig& SCfg() {
     static const SConfig config = [] {
         SConfig c;
         const char* e = std::getenv("TLG_SKIN_GEN");
-        c.on = e != nullptr ? *e != '0' : GeneratorsDefaultOn(); // off under TLG_VKB (note 57); before: default on since 2026-10-27 (the owner's play test); TLG_SKIN_GEN=0 turns it off
+        c.on = e != nullptr ? *e != '0' : (GeneratorsDefaultOn() || OwnPassLoopsOn()); // A5: on under TLG_VKB again (was off since note 57); TLG_SKIN_GEN=0 turns it off
         return c;
     }();
     return config;
@@ -4120,7 +4126,7 @@ const WConfig& WCfg() {
     static const WConfig config = [] {
         WConfig c;
         const char* e = std::getenv("TLG_WET_GEN");
-        c.on = e != nullptr ? *e != '0' : GeneratorsDefaultOn(); // off under TLG_VKB (note 57); before: default on since 2026-10-27 (the owner's play test); TLG_WET_GEN=0 turns it off
+        c.on = e != nullptr ? *e != '0' : (GeneratorsDefaultOn() || OwnPassLoopsOn()); // A5: on under TLG_VKB again (was off since note 57); TLG_WET_GEN=0 turns it off
         return c;
     }();
     return config;
@@ -4567,7 +4573,7 @@ const IConfig& ICfg() {
     static const IConfig config = [] {
         IConfig c;
         const char* e = std::getenv("TLG_INST_GEN");
-        c.on = e != nullptr ? *e != '0' : GeneratorsDefaultOn(); // off under TLG_VKB (note 57); before: default on since 2026-10-27 (the owner's play test); TLG_INST_GEN=0 turns it off
+        c.on = e != nullptr ? *e != '0' : (GeneratorsDefaultOn() || OwnPassLoopsOn()); // A5: on under TLG_VKB again (was off since note 57); TLG_INST_GEN=0 turns it off
         return c;
     }();
     return config;
