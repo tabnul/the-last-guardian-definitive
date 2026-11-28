@@ -54,6 +54,18 @@
 // (+ 0x28, + 0x30); the frame counter's low bit (render device + 0x3c0) picks which is this frame's (render device + 0x3b0) and which last frame's (+ 0x3a8). At the hook
 // rbx = the render device, r12 = the main view + 0x290; after: rdi = the render device.
 //
+// A4k, the occlusion query results (engine.db finding Q1) and the delayed releases. The render device keeps three frames of pending queries (render device + 0x10980
+// + 0x18 * f: records, count s32 + 8, capacity + 0xc, allocator id + 0x10; f = render device + 0x10978, moved one on, mod 3, at the top). Each record: the query object
+// (+ 0), its owner (+ 8), the owner's id (+ 0x10). The result of each is read with the query's GetData (virtual + 0x28(query, context, 1-byte result on the stack at
+// rsp + 0x240, size 1, flags 0)) until it answers 0 (ready); the owner's node with that id (owner + 0x68 + 8 * (id & 7), a chain through node + 0x10, both id words at
+// node + 0 must match) gets state 1 (visible) or 2 (occluded) at node + 8; the id's reference (0x02716240 + 0x20 * id) drops, and the engine frees the id (0x01e45a60)
+// when it was the last; the record goes to the free pool (render device + 0x10960: pointer, count + 8, capacity + 0xc, allocator id + 0x10, grown like the engine's arrays:
+// + max(count / 2 + 1, up to 0x80000), at most 0x1fffffff). The frame's list is emptied and its storage shrunk to nothing (the allocator table 0x069ac2c0, virtual + 0x20
+// allocate, + 0x28 reallocate; a block's allocator id at block - 0xe). Then the delayed release list of that frame (+ 0x109c8 + 0x18 * f): each object not already marked
+// dead (0xdeadc0de at + 8) drops one reference (+ 8); the last one marks it dead and destroys it (virtual + 0x10) when the thread may (its flag at tls - 0x48, tls from
+// rsp + 0x40), else hands it to the engine's deferred delete (0x01cd54c0). That list is emptied and shrunk too. At the hook the render device is at rsp + 0x50; after:
+// r8 = rbx = the render device.
+//
 // A4a, the light records (RenderFrame's first block after the dynamic resource updates). The engine keeps a table of light sources (pointers at 0x069a2740, count at
 // 0x069a2f44, both under the spin lock 0x069a2f40 that the scene's threads take to add lights). Each frame the render thread maps the light buffer (render device + 0x4058,
 // write-discard, 64 bytes a light) and writes one record per light:
@@ -80,6 +92,7 @@
 // 32 (pointer, count u32 at + 8). An object in several lists is moved once (the frame check), so the order does not matter. At the hook r8 = the render device,
 // rbx = FrameData, r12 = the frame counter; the code after reads the render device from rsp + 0x50 and keeps rbx and r12; r11 = F.
 
+#include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -139,6 +152,11 @@ std::atomic<u64> secondary_frames{0}, secondary_views{0}, secondary_map_failed{0
 std::atomic<u64> dynamic_frames{0}, dynamic_updates{0};
 std::atomic<u64> job_frames{0}, jobs_async{0}, jobs_graphics{0};
 std::atomic<u64> env_frames{0};
+std::atomic<u64> query_frames{0}, query_results{0}, query_visible{0}, query_waits{0}, released_objects_rf{0};
+constexpr u64 AllocatorTable = 0x069ac2c0, IdReferences = 0x02716240, FreeId = 0x01e45a60, DeferredDelete = 0x01cd54c0, QueryResultsEnd = 0x01c584e6;
+using AllocFn = u64(PS4_SYSV_ABI*)(u64, u64, u64, u32);
+using ReallocFn = u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u32);
+using GetDataFn = s32(PS4_SYSV_ABI*)(u64, u64, u64, u32, u32);
 constexpr u64 EnvPingPongEnd = 0x01c56d1c;
 std::atomic<u64> list_frames{0}, list_entries{0}, list_engine_frames{0}, list_missing_texture{0};
 constexpr u64 GetGpuTexture = 0x01c59060, DispatchWithFence = 0x02479810, ComputeListEnd = 0x01c5728c;
@@ -345,6 +363,109 @@ void BorderQuad(u64 rd, float a, float b, float c, float d) {
     reinterpret_cast<DrawAutoFn>(Global(DrawAuto))(R<u64>(rd + 0x2d8), 4, 0);
 }
 } // namespace
+
+namespace {
+/// The engine's growable arrays: { u64 data, u32 count, u32 capacity, u32 allocator id }. Resize the storage to `capacity` elements of 8 bytes.
+void ArrayStorage(u64 array, u32 capacity) {
+    const u64 data = R<u64>(array);
+    u64 result;
+    if (data == 0) {
+        const u64 allocator = R<u64>(Global(AllocatorTable) + 8ull * R<u32>(array + 0x10));
+        result = reinterpret_cast<AllocFn>(R<u64>(R<u64>(allocator) + 0x20))(allocator, 8ull * capacity, 8, 1);
+    } else {
+        const u64 allocator = R<u64>(Global(AllocatorTable) + 8ull * R<u16>(data - 0xe));
+        result = reinterpret_cast<ReallocFn>(R<u64>(R<u64>(allocator) + 0x28))(allocator, data, 8ull * capacity, 8, 1);
+    }
+    W<u64>(array, result);
+}
+void ArrayPush(u64 array, u64 value) {
+    const u32 count = R<u32>(array + 8);
+    W<u32>(array + 8, count + 1);
+    if (R<u32>(array + 0xc) < count + 1) {
+        const u32 grow = std::min<u32>((count + 1) / 2 + 1, 0x80000);
+        const u32 capacity = std::min<u32>(grow + count + 1, 0x1fffffff);
+        W<u32>(array + 0xc, capacity);
+        ArrayStorage(array, capacity);
+    }
+    W<u64>(R<u64>(array) + 8ull * count, value);
+}
+void ArrayEmpty(u64 array) {
+    W<u32>(array + 8, 0);
+    if (R<u32>(array + 0xc) != 0) {
+        W<u32>(array + 0xc, 0);
+        ArrayStorage(array, 0);
+    }
+}
+} // namespace
+
+u64 PS4_SYSV_ABI QueryResults(GuestHooks::MidContext* c) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 sp = c->rsp, rd = R<u64>(sp + 0x50);
+    const u32 frame = (R<u32>(rd + 0x10978) + 1) % 3;
+    W<u32>(rd + 0x10978, frame);
+    const u64 pending = rd + 0x10980 + 0x18ull * frame;
+    u64 results = 0, visible = 0, waits = 0;
+    for (s32 i = 0; i < R<s32>(pending + 8); ++i) {
+        const u64 record = R<u64>(R<u64>(pending) + 8ull * i);
+        for (;;) {
+            u64 query;
+            while ((query = R<u64>(record)) == 0) {
+            }
+            const s32 busy = reinterpret_cast<GetDataFn>(R<u64>(R<u64>(query) + 0x28))(query, R<u64>(rd + 0x2d8), sp + 0x240, 1, 0);
+            if (busy == 0) {
+                break;
+            }
+            ++waits;
+        }
+        const u32 id = R<u32>(record + 0x10);
+        for (u64 node = R<u64>(R<u64>(record + 8) + 0x68 + 8ull * (id & 7)); node != 0; node = R<u64>(node + 0x10)) {
+            if (R<u32>(node) == id && R<u32>(node + 4) == id) {
+                const bool seen = R<u8>(sp + 0x240) != 0;
+                W<u32>(node + 8, seen ? 1 : 2);
+                visible += seen;
+                break;
+            }
+        }
+        if (id != 0) {
+            if (std::atomic_ref<u32>(*reinterpret_cast<u32*>(Global(IdReferences) + 0x20ull * id)).fetch_sub(1) == 1) {
+                reinterpret_cast<Call1>(Global(FreeId))(R<u32>(record + 0x10));
+            }
+            W<u32>(record + 0x10, 0);
+        }
+        ArrayPush(rd + 0x10960, R<u64>(R<u64>(rd + 0x10980 + 0x18ull * R<u32>(rd + 0x10978)) + 8ull * i));
+        ++results;
+    }
+    ArrayEmpty(pending);
+    const u64 releases = rd + 0x109c8 + 0x18ull * R<u32>(rd + 0x10978);
+    u64 released = 0;
+    for (u32 i = 0; i < R<u32>(releases + 8); ++i) {
+        const u64 object = R<u64>(R<u64>(releases) + 8ull * i);
+        if (R<u32>(object + 8) == 0xdeadc0deu) {
+            continue;
+        }
+        std::atomic_ref<u32> refs(*reinterpret_cast<u32*>(object + 8));
+        if (refs.fetch_sub(1) != 1) {
+            continue;
+        }
+        if ((R<u8>(R<u64>(sp + 0x40) - 0x48) & 1) == 1) {
+            refs.store(0xdeadc0deu);
+            reinterpret_cast<Call1>(R<u64>(R<u64>(object) + 0x10))(object);
+        } else {
+            reinterpret_cast<Call1>(Global(DeferredDelete))(object);
+        }
+        ++released;
+    }
+    ArrayEmpty(releases);
+    c->r8 = c->rbx = rd;
+    query_frames.fetch_add(1, std::memory_order_relaxed);
+    query_results.fetch_add(results, std::memory_order_relaxed);
+    query_visible.fetch_add(visible, std::memory_order_relaxed);
+    query_waits.fetch_add(waits, std::memory_order_relaxed);
+    released_objects_rf.fetch_add(released, std::memory_order_relaxed);
+    return Global(QueryResultsEnd);
+}
 
 u64 PS4_SYSV_ABI EnvPingPong(GuestHooks::MidContext* c) {
     if (LegacyOn()) {
@@ -751,6 +872,8 @@ nlohmann::json Report() {
     return {{"legacy", LegacyOn()},
             {"a4a_light_records", {{"frames", light_frames.load()}, {"records", light_records.load()}, {"map_failed", light_map_failed.load()}}},
             {"a4b_motion_history", {{"frames", motion_frames.load()}, {"objects_moved", motion_objects.load()}}},
+            {"a4k_query_results", {{"frames", query_frames.load()}, {"results", query_results.load()}, {"visible", query_visible.load()}, {"getdata_waits", query_waits.load()},
+                                   {"delayed_releases", released_objects_rf.load()}}},
             {"a4j_env_ping_pong", {{"frames", env_frames.load()}}},
             {"a4i_compute_list", {{"frames", list_frames.load()}, {"entries", list_entries.load()}, {"engine_frames", list_engine_frames.load()},
                                   {"missing_texture", list_missing_texture.load()}}},
