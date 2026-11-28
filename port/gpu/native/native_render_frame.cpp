@@ -2,6 +2,10 @@
 // Engine ownership plan A4: see native_render_frame.h. Each section is written from the engine.db line notes of RenderDev_vfn28_RenderFrame and the disassembly of its
 // boundaries (which registers and stack slots the code after the section reads).
 //
+// A4d, the dynamic resources: FrameData + 0x31ed8 lists the frame's dynamic buffers (count u32 + 0x31ee0); each one whose GPU buffer exists (entry + 0x38) is copied
+// from its CPU copy once this frame (RenderDev_UpdateDynamicResource 0x01c458b0(GPU buffer, graphics context, entry, 1): Map write-discard, copy, stamp). At the hook
+// rdi = r8 = the render device and rsi = FrameData; the code after wants r8 = the render device and r14 = the view count (FrameData + 0x29dd0).
+//
 // A4a, the light records (RenderFrame's first block after the dynamic resource updates). The engine keeps a table of light sources (pointers at 0x069a2740, count at
 // 0x069a2f44, both under the spin lock 0x069a2f40 that the scene's threads take to add lights). Each frame the render thread maps the light buffer (render device + 0x4058,
 // write-discard, 64 bytes a light) and writes one record per light:
@@ -84,6 +88,10 @@ using MapFn = s32(PS4_SYSV_ABI*)(u64, u64, u32, u32, u32, u32, u64);
 std::atomic<u64> light_frames{0}, light_records{0}, light_map_failed{0};
 std::atomic<u64> motion_frames{0}, motion_objects{0};
 std::atomic<u64> secondary_frames{0}, secondary_views{0}, secondary_map_failed{0};
+std::atomic<u64> dynamic_frames{0}, dynamic_updates{0};
+
+constexpr u64 UpdateDynamicResource = 0x01c458b0, DynamicResourcesEnd = 0x01c5571d;
+using UpdateFn = void(PS4_SYSV_ABI*)(u64, u64, u64, u32);
 
 constexpr u64 ViewConstantsWriter = 0x01c59160, SecondaryViewsEnd = 0x01c57908;
 using Call2 = void(PS4_SYSV_ABI*)(u64, u64);
@@ -144,6 +152,28 @@ u64 PS4_SYSV_ABI LightRecords(GuestHooks::MidContext* c) {
     c->r12 = 1;
     light_frames.fetch_add(1, std::memory_order_relaxed);
     return Global(LightRecordsEnd);
+}
+
+u64 PS4_SYSV_ABI DynamicResources(GuestHooks::MidContext* c) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 rd = c->r8, frame_data = c->rsi;
+    const u32 count = R<u32>(frame_data + 0x31ee0);
+    const u64 list = R<u64>(frame_data + 0x31ed8);
+    u64 updated = 0;
+    for (u32 i = 0; i < count; ++i) {
+        const u64 entry = R<u64>(list + 8ull * i);
+        if (const u64 gpu = R<u64>(entry + 0x38); gpu != 0) {
+            reinterpret_cast<UpdateFn>(Global(UpdateDynamicResource))(gpu, R<u64>(rd + 0x2d8), entry, 1);
+            ++updated;
+        }
+    }
+    c->r8 = rd;
+    c->r14 = R<u32>(frame_data + 0x29dd0);
+    dynamic_frames.fetch_add(1, std::memory_order_relaxed);
+    dynamic_updates.fetch_add(updated, std::memory_order_relaxed);
+    return Global(DynamicResourcesEnd);
 }
 
 u64 PS4_SYSV_ABI SecondaryViews(GuestHooks::MidContext* c) {
@@ -225,6 +255,7 @@ nlohmann::json Report() {
     return {{"legacy", LegacyOn()},
             {"a4a_light_records", {{"frames", light_frames.load()}, {"records", light_records.load()}, {"map_failed", light_map_failed.load()}}},
             {"a4b_motion_history", {{"frames", motion_frames.load()}, {"objects_moved", motion_objects.load()}}},
+            {"a4d_dynamic_resources", {{"frames", dynamic_frames.load()}, {"updates", dynamic_updates.load()}}},
             {"a4c_secondary_views", {{"frames", secondary_frames.load()}, {"views", secondary_views.load()}, {"map_failed", secondary_map_failed.load()}}}};
 }
 
