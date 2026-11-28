@@ -17,6 +17,9 @@ namespace Core::NativeRenderFrame {
 /// The dynamic resource updates at the start of the frame (A4d): mid hook at 0x01c556c5, continues at 0x01c5571d (the A4a hook).
 u64 PS4_SYSV_ABI DynamicResources(GuestHooks::MidContext* context);
 
+/// The view scan and the frame parity (A4e): mid hook at 0x01c55b95, continues at 0x01c55ce0 (or at the end of RenderFrame, 0x01c58e0d, without a main view).
+u64 PS4_SYSV_ABI ViewScan(GuestHooks::MidContext* context);
+
 /// The light records (A4a): mid hook at 0x01c5571d, continues at 0x01c55a87.
 u64 PS4_SYSV_ABI LightRecords(GuestHooks::MidContext* context);
 

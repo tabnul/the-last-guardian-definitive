@@ -6,6 +6,14 @@
 // from its CPU copy once this frame (RenderDev_UpdateDynamicResource 0x01c458b0(GPU buffer, graphics context, entry, 1): Map write-discard, copy, stamp). At the hook
 // rdi = r8 = the render device and rsi = FrameData; the code after wants r8 = the render device and r14 = the view count (FrameData + 0x29dd0).
 //
+// A4e, the view scan and the frame parity. The frame's views (FrameData + 0x5d0 + 0xa60 * i, i < FrameData + 0x29dd0; the view's render object at + 0x290, its kind
+// at object + 0x40; its flags at view + 0xa40) are sorted: views with flag 8 are skipped; kind 0 is the main view (the last one wins), kind 2 the secondary views (up to 32,
+// not with flag 0x400) that go to the stack list rsp + 0x110 (count rsp + 0xd0). For every view taken, the graphics context's two resource tables (+ 0x580, + 0x980,
+// 0x400 bytes each) are cleared. Without a main view RenderFrame ends here. Then: render device + 0x8918 flips (frame parity), the frame counter at 0x0691f094 goes up and
+// its low bit goes to 0x0691f098 and to the context's + 0x130d8; when the resolution setting changed (render device + 0x4118 against engine core 0x069a1b40 -> + 0x48 ->
+// + 0x130 -> + 0x44) the targets are released (0x01c7e940) and the main targets made again (0x01c7df30). At the hook r12 = the render device, r14 = the view count
+// (not 0); after: rdi = rbx = r12 = the render device, r13 = r14 = the main view, r15 = 0x980.
+//
 // A4a, the light records (RenderFrame's first block after the dynamic resource updates). The engine keeps a table of light sources (pointers at 0x069a2740, count at
 // 0x069a2f44, both under the spin lock 0x069a2f40 that the scene's threads take to add lights). Each frame the render thread maps the light buffer (render device + 0x4058,
 // write-discard, 64 bytes a light) and writes one record per light:
@@ -89,6 +97,11 @@ std::atomic<u64> light_frames{0}, light_records{0}, light_map_failed{0};
 std::atomic<u64> motion_frames{0}, motion_objects{0};
 std::atomic<u64> secondary_frames{0}, secondary_views{0}, secondary_map_failed{0};
 std::atomic<u64> dynamic_frames{0}, dynamic_updates{0};
+std::atomic<u64> scan_frames{0}, scan_without_main{0}, scan_secondary{0}, scan_resolution_changes{0};
+
+constexpr u64 ViewScanEnd = 0x01c55ce0, RenderFrameEnd = 0x01c58e0d, ParityCounter = 0x0691f094, ParityBit = 0x0691f098, EngineCore = 0x069a1b40;
+constexpr u64 ReleaseTargets = 0x01c7e940, CreateMainTargets = 0x01c7df30;
+using Call0 = void(PS4_SYSV_ABI*)(u64);
 
 constexpr u64 UpdateDynamicResource = 0x01c458b0, DynamicResourcesEnd = 0x01c5571d;
 using UpdateFn = void(PS4_SYSV_ABI*)(u64, u64, u64, u32);
@@ -176,6 +189,64 @@ u64 PS4_SYSV_ABI DynamicResources(GuestHooks::MidContext* c) {
     return Global(DynamicResourcesEnd);
 }
 
+u64 PS4_SYSV_ABI ViewScan(GuestHooks::MidContext* c) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 rd = c->r12, sp = c->rsp;
+    const u64 frame_data = R<u64>(sp + 0xc8);
+    const u32 views = static_cast<u32>(c->r14);
+    u64 main = 0;
+    u32 secondary = 0;
+    bool cleared = false;
+    for (u32 i = 0; i < views; ++i) {
+        const u64 view = frame_data + 0x5d0 + 0xa60ull * i;
+        const u32 flags = R<u32>(view + 0xa40);
+        if ((flags & 8) != 0) {
+            continue;
+        }
+        const u32 kind = R<u32>(R<u64>(view + 0x290) + 0x40);
+        if (kind == 2) {
+            if (secondary < 32 && (flags & 0x400) == 0) {
+                W<u64>(sp + 0x110 + 8ull * secondary, view);
+                ++secondary;
+            }
+        } else if (kind == 0) {
+            main = view;
+        }
+        if (!cleared) {
+            const u64 ctx = R<u64>(rd + 0x2d8);
+            std::memset(reinterpret_cast<void*>(ctx + 0x980), 0, 0x400);
+            std::memset(reinterpret_cast<void*>(ctx + 0x580), 0, 0x400);
+            cleared = true;
+        }
+    }
+    W<u64>(sp + 0xd0, secondary);
+    c->r13 = c->r14 = main;
+    c->r15 = 0x980;
+    c->r12 = rd;
+    scan_frames.fetch_add(1, std::memory_order_relaxed);
+    scan_secondary.fetch_add(secondary, std::memory_order_relaxed);
+    if (main == 0) {
+        scan_without_main.fetch_add(1, std::memory_order_relaxed);
+        return Global(RenderFrameEnd);
+    }
+    W<u8>(rd + 0x8918, R<u8>(rd + 0x8918) ^ 1);
+    const u32 parity = R<u32>(Global(ParityCounter)) + 1;
+    W<u32>(Global(ParityCounter), parity);
+    W<u32>(Global(ParityBit), parity & 1);
+    W<u32>(R<u64>(rd + 0x2d8) + 0x130d8, parity & 1);
+    const u32 resolution = R<u32>(R<u64>(R<u64>(R<u64>(Global(EngineCore)) + 0x48) + 0x130) + 0x44);
+    if (R<u32>(rd + 0x4118) != resolution) {
+        W<u32>(rd + 0x4118, resolution);
+        reinterpret_cast<Call0>(Global(ReleaseTargets))(rd);
+        reinterpret_cast<Call0>(Global(CreateMainTargets))(rd);
+        scan_resolution_changes.fetch_add(1, std::memory_order_relaxed);
+    }
+    c->rdi = c->rbx = rd;
+    return Global(ViewScanEnd);
+}
+
 u64 PS4_SYSV_ABI SecondaryViews(GuestHooks::MidContext* c) {
     if (LegacyOn()) {
         return 0;
@@ -255,6 +326,8 @@ nlohmann::json Report() {
     return {{"legacy", LegacyOn()},
             {"a4a_light_records", {{"frames", light_frames.load()}, {"records", light_records.load()}, {"map_failed", light_map_failed.load()}}},
             {"a4b_motion_history", {{"frames", motion_frames.load()}, {"objects_moved", motion_objects.load()}}},
+            {"a4e_view_scan", {{"frames", scan_frames.load()}, {"without_main_view", scan_without_main.load()}, {"secondary_views", scan_secondary.load()},
+                               {"resolution_changes", scan_resolution_changes.load()}}},
             {"a4d_dynamic_resources", {{"frames", dynamic_frames.load()}, {"updates", dynamic_updates.load()}}},
             {"a4c_secondary_views", {{"frames", secondary_frames.load()}, {"views", secondary_views.load()}, {"map_failed", secondary_map_failed.load()}}}};
 }
