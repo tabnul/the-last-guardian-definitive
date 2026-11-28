@@ -14,6 +14,11 @@
 // + 0x130 -> + 0x44) the targets are released (0x01c7e940) and the main targets made again (0x01c7df30). At the hook r12 = the render device, r14 = the view count
 // (not 0); after: rdi = rbx = r12 = the render device, r13 = r14 = the main view, r15 = 0x980.
 //
+// A4f, the engine's render jobs. The engine core (0x069a1b40) + 0xf8 owns a list of render jobs (+ 0x138, count + 0x140, lock + 0x14c). After the graphics -> async label
+// (the engine's code before the hook), every job of kind 1 (job + 0x74) records itself on the async compute context (the swap chain's + 0x78 + 8 * its index + 0x38), then,
+// in a second pass under the lock again, every job of kind 0 on the graphics context: the job's virtual + 0x30(job, context, FrameData). At the hook rax = the engine core;
+// after: r12 = the graphics context, r14 = 0, r15 = the list owner.
+//
 // A4a, the light records (RenderFrame's first block after the dynamic resource updates). The engine keeps a table of light sources (pointers at 0x069a2740, count at
 // 0x069a2f44, both under the spin lock 0x069a2f40 that the scene's threads take to add lights). Each frame the render thread maps the light buffer (render device + 0x4058,
 // write-discard, 64 bytes a light) and writes one record per light:
@@ -97,6 +102,9 @@ std::atomic<u64> light_frames{0}, light_records{0}, light_map_failed{0};
 std::atomic<u64> motion_frames{0}, motion_objects{0};
 std::atomic<u64> secondary_frames{0}, secondary_views{0}, secondary_map_failed{0};
 std::atomic<u64> dynamic_frames{0}, dynamic_updates{0};
+std::atomic<u64> job_frames{0}, jobs_async{0}, jobs_graphics{0};
+constexpr u64 RenderJobsEnd = 0x01c57462;
+using JobFn = void(PS4_SYSV_ABI*)(u64, u64, u64);
 std::atomic<u64> scan_frames{0}, scan_without_main{0}, scan_secondary{0}, scan_resolution_changes{0};
 
 constexpr u64 ViewScanEnd = 0x01c55ce0, RenderFrameEnd = 0x01c58e0d, ParityCounter = 0x0691f094, ParityBit = 0x0691f098, EngineCore = 0x069a1b40;
@@ -247,6 +255,40 @@ u64 PS4_SYSV_ABI ViewScan(GuestHooks::MidContext* c) {
     return Global(ViewScanEnd);
 }
 
+u64 PS4_SYSV_ABI RenderJobs(GuestHooks::MidContext* c) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 sp = c->rsp, rd = R<u64>(sp + 0x50), frame_data = R<u64>(sp + 0xc8);
+    const u64 owner = R<u64>(c->rax + 0xf8);
+    const u64 swap = R<u64>(rd + 0x2d0);
+    const u64 async_ctx = R<u64>(swap + 0x78 + 8ull * R<u32>(swap + 0x38));
+    const u64 graphics_ctx = R<u64>(rd + 0x2d8);
+    SpinLock lock{owner + 0x14c};
+    u64 counts[2]{};
+    for (const u32 kind : {1u, 0u}) {
+        const u64 context = kind == 1 ? async_ctx : graphics_ctx;
+        lock.Take();
+        const u64 list = R<u64>(owner + 0x138);
+        const u32 count = R<u32>(owner + 0x140);
+        for (u32 i = 0; i < count; ++i) {
+            const u64 job = R<u64>(list + 8ull * i);
+            if (R<u32>(job + 0x74) == kind) {
+                reinterpret_cast<JobFn>(R<u64>(R<u64>(job) + 0x30))(job, context, frame_data);
+                ++counts[kind];
+            }
+        }
+        lock.Give();
+    }
+    c->r12 = graphics_ctx;
+    c->r14 = 0;
+    c->r15 = owner;
+    job_frames.fetch_add(1, std::memory_order_relaxed);
+    jobs_async.fetch_add(counts[1], std::memory_order_relaxed);
+    jobs_graphics.fetch_add(counts[0], std::memory_order_relaxed);
+    return Global(RenderJobsEnd);
+}
+
 u64 PS4_SYSV_ABI SecondaryViews(GuestHooks::MidContext* c) {
     if (LegacyOn()) {
         return 0;
@@ -326,6 +368,7 @@ nlohmann::json Report() {
     return {{"legacy", LegacyOn()},
             {"a4a_light_records", {{"frames", light_frames.load()}, {"records", light_records.load()}, {"map_failed", light_map_failed.load()}}},
             {"a4b_motion_history", {{"frames", motion_frames.load()}, {"objects_moved", motion_objects.load()}}},
+            {"a4f_render_jobs", {{"frames", job_frames.load()}, {"async", jobs_async.load()}, {"graphics", jobs_graphics.load()}}},
             {"a4e_view_scan", {{"frames", scan_frames.load()}, {"without_main_view", scan_without_main.load()}, {"secondary_views", scan_secondary.load()},
                                {"resolution_changes", scan_resolution_changes.load()}}},
             {"a4d_dynamic_resources", {{"frames", dynamic_frames.load()}, {"updates", dynamic_updates.load()}}},
