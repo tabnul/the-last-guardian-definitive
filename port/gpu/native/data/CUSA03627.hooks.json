@@ -2,6 +2,13 @@
   "ghidra_image_base": "0x1000000",
   "hooks": [
     {
+      "name": "RenderFrameShadowAtlas",
+      "ghidra": "0x1c584e6",
+      "mode": "mid",
+      "handler": "render_frame_atlas",
+      "expect": "4c8b742448c5f857"
+    },
+    {
       "name": "RenderFrameAutoExposure",
       "ghidra": "0x1c574e9",
       "mode": "mid",

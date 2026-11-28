@@ -26,6 +26,9 @@ u64 PS4_SYSV_ABI RenderJobs(GuestHooks::MidContext* context);
 /// The default environment's auto-exposure (A4g): mid hook at 0x01c574e9, continues at 0x01c576f0.
 u64 PS4_SYSV_ABI AutoExposure(GuestHooks::MidContext* context);
 
+/// The spot shadow atlas (A4h): mid hook at 0x01c584e6, continues at 0x01c58df1 (the RenderScene call).
+u64 PS4_SYSV_ABI ShadowAtlas(GuestHooks::MidContext* context);
+
 /// The light records (A4a): mid hook at 0x01c5571d, continues at 0x01c55a87.
 u64 PS4_SYSV_ABI LightRecords(GuestHooks::MidContext* context);
 

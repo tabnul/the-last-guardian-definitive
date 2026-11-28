@@ -28,6 +28,19 @@
 // entity world, r13 = the main view's flags (bit 0: no async label, bit 1: label wanted); after: r12 = flags & 1, r13 = flags & 2, rbx = the graphics context, r15 = the
 // holder, xmm0 = the exposure.
 //
+// A4h, the spot shadow atlas. The main view lists its spot shadow views (count byte main + 0xa48, secondary view indices at main + 0xa44); the atlas has 4 depth slots
+// (render device + 0x4168[slot], the depth-stencil views). A view keeps its slot across frames (the table at render device + 0x41f8 + 0x10 * view; -1 = none, A4c resets it
+// for this frame's secondary views). In list order: a view with a slot marks it used (a 4-entry table on the stack, rsp + 0x210); a view without one takes the first free
+// slot and is set up: depth-stencil state (+ 0x3bf0), blend state (+ 0x3ce0, factors from 0x025238f0, mask -1), rasterizer state (+ 0x3c10), a viewport of size / scale
+// centred in the slot (size render device + 0x4118, scale view data + 0xc, the view data at view + 0x2c8). Unless the view is cached (view + 0xa41 bit 0) its slot is
+// cleared to depth 1, the view's constants written (0x01c90e20) and its Z pass drawn (RenderDev_DrawZPass 0x01c74a00, pass record on the stack at rsp + 0x240: list
+// view + 0x478, slot + 1, kinds 3 / 3, reverse when the data's first short is negative) when it has draws (+ 0x480), and the depth decompressed. A new view sets its slot's
+// bit in the mask (render device + 0x4404) when its data's bit 10 is set. With scale > 1 four border quads fill the slot outside the shrunk viewport (full viewport, the
+// border pixel shader + 0x6f8, no second shader, strip topology, each rect written into the constant buffer + 0x4610 and drawn as DrawAuto(4)), then the topology and
+// the constant slots (+ 0x290 / + 0x310 = + 0x2db0) are reset. Each list position k records the view index at render device + 0x43f0 + 4k. Last, the mask gets bit
+// `count` when the main view's linked view (+ 0x7a8) is flagged 0x20 (+ 0xa41) and main + 0xa49 is set. At the hook r8 = the render device; after: r8 = the render
+// device, r14 = the main view, rsi = FrameData, r12 = the mask (the engine then stores it and calls RenderScene).
+//
 // A4a, the light records (RenderFrame's first block after the dynamic resource updates). The engine keeps a table of light sources (pointers at 0x069a2740, count at
 // 0x069a2f44, both under the spin lock 0x069a2f40 that the scene's threads take to add lights). Each frame the render thread maps the light buffer (render device + 0x4058,
 // write-discard, 64 bytes a light) and writes one record per light:
@@ -112,6 +125,13 @@ std::atomic<u64> motion_frames{0}, motion_objects{0};
 std::atomic<u64> secondary_frames{0}, secondary_views{0}, secondary_map_failed{0};
 std::atomic<u64> dynamic_frames{0}, dynamic_updates{0};
 std::atomic<u64> job_frames{0}, jobs_async{0}, jobs_graphics{0};
+std::atomic<u64> atlas_frames{0}, atlas_new_views{0}, atlas_cached_views{0}, atlas_zpasses{0}, atlas_border_quads{0}, atlas_full{0};
+constexpr u64 ClearDepthStencil = 0x024860c0, ViewConstants = 0x01c90e20, DrawZPass = 0x01c74a00, DecompressDepth = 0x0247c680, DrawAuto = 0x02488220;
+constexpr u64 BlendFactors = 0x025238f0, ConstOne = 0x024f1508, ConstHalf = 0x024f150c, ConstFour = 0x024f1510, ConstEight = 0x024f1514, ShadowAtlasEnd = 0x01c58df1;
+using ClearDepthFn = void(PS4_SYSV_ABI*)(u64, u64, u32, u32, float);
+using ViewConstantsFn = void(PS4_SYSV_ABI*)(u64, u64, u64, u32, float);
+using UpdateSubresourceFn = void(PS4_SYSV_ABI*)(u64, u64, u32, u64, u64, u32, u32);
+using DrawAutoFn = void(PS4_SYSV_ABI*)(u64, u32, u32);
 std::atomic<u64> exposure_frames{0}, exposure_map_failed{0}, exposure_no_entity{0};
 std::atomic<u32> exposure_last{0};
 constexpr u64 DefaultEnvTexture = 0x01c58e50, EntityTable = 0x02716248, EnvClassId = 0x0691f0a8, ExposureScale = 0x024f1504, ExposureLimit = 0x024f1508;
@@ -133,6 +153,7 @@ using UpdateFn = void(PS4_SYSV_ABI*)(u64, u64, u64, u32);
 
 constexpr u64 ViewConstantsWriter = 0x01c59160, SecondaryViewsEnd = 0x01c57908;
 using Call2 = void(PS4_SYSV_ABI*)(u64, u64);
+using Call1 = void(PS4_SYSV_ABI*)(u64);
 
 constexpr u64 FrameCounter = 0x0691f090, MotionHistoryEnd = 0x01c580c3;
 constexpr u32 MotionLists[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 24, 25, 27, 28, 31, 32};
@@ -270,6 +291,184 @@ u64 PS4_SYSV_ABI ViewScan(GuestHooks::MidContext* c) {
     }
     c->rdi = c->rbx = rd;
     return Global(ViewScanEnd);
+}
+
+namespace {
+/// A reference-counted engine object (64-bit count at + 8, released through virtual + 0x10).
+void ReleaseRef(u64 object) {
+    if (object != 0 && std::atomic_ref<s64>(*reinterpret_cast<s64*>(object + 8)).fetch_sub(1) == 1) {
+        reinterpret_cast<Call1>(R<u64>(R<u64>(object) + 0x10))(object);
+    }
+}
+void Viewport(u64 ctx, float x, float y, float w, float h) {
+    W<u32>(ctx + 0x44e8, 1);
+    W<float>(ctx + 0x44ec, x);
+    W<float>(ctx + 0x44f0, y);
+    W<float>(ctx + 0x44f4, w);
+    W<float>(ctx + 0x44f8, h);
+    W<u32>(ctx + 0x44fc, 0);
+    W<u32>(ctx + 0x4500, 0x3f800000);
+    W<u8>(ctx + 0x466c, 1);
+}
+void Topology(u64 ctx, u32 topology) {
+    if (R<u32>(ctx + 0x4480) != topology) {
+        W<u32>(ctx + 0x4480, topology);
+        W<u8>(ctx + 0x447c, R<u8>(ctx + 0x447c) | 1);
+    }
+}
+void BorderQuad(u64 rd, float a, float b, float c, float d) {
+    W<float>(rd + 0x4590, a);
+    W<float>(rd + 0x4594, b);
+    W<float>(rd + 0x4598, c);
+    W<float>(rd + 0x459c, d);
+    const u64 ctx = R<u64>(rd + 0x2d8);
+    reinterpret_cast<UpdateSubresourceFn>(R<u64>(R<u64>(ctx) + 0xd0))(ctx, R<u64>(rd + 0x4610), 0, 0, rd + 0x4590, 0, 0);
+    W<u64>(R<u64>(rd + 0x2d8) + 0x290, R<u64>(rd + 0x4610));
+    reinterpret_cast<DrawAutoFn>(Global(DrawAuto))(R<u64>(rd + 0x2d8), 4, 0);
+}
+} // namespace
+
+u64 PS4_SYSV_ABI ShadowAtlas(GuestHooks::MidContext* c) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 rd = c->r8, sp = c->rsp;
+    const u64 main = R<u64>(sp + 0x48), frame_data = R<u64>(sp + 0xc8);
+    std::memset(reinterpret_cast<void*>(rd + 0x43f0), 0, 0x10);
+    const u32 count = R<u8>(main + 0xa48);
+    W<u32>(rd + 0x4400, count);
+    const u64 used = sp + 0x210; // the free-slot table of this frame (4 x u32)
+    std::memset(reinterpret_cast<void*>(used), 0, 0x10);
+    u32 mask = 0;
+    const float one = R<float>(Global(ConstOne)), half = R<float>(Global(ConstHalf));
+    for (u32 k = 0; k < R<u32>(rd + 0x4400); ++k) {
+        const u32 index = R<u8>(main + 0xa44 + k);
+        const u64 entry = rd + 0x41f0 + 0x10ull * index;
+        const u32 cached_slot = R<u32>(entry + 8);
+        if (cached_slot != 0xffffffffu) {
+            W<u32>(used + 4ull * cached_slot, 1);
+            atlas_cached_views.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            u32 slot = 0;
+            while (slot < 4 && R<u32>(used + 4ull * slot) != 0) {
+                ++slot;
+            }
+            if (slot == 4) {
+                atlas_full.fetch_add(1, std::memory_order_relaxed);
+            } else {
+                const u64 view = R<u64>(entry);
+                W<u32>(used + 4ull * slot, 1);
+                const u64 data = R<u64>(view + 0x2c8);
+                const u32 data_flags = R<u32>(data);
+                W<u32>(entry + 8, slot);
+                u64 ctx = R<u64>(rd + 0x2d8);
+                if (R<u64>(ctx + 0x46c8) != R<u64>(rd + 0x3bf0)) {
+                    W<u64>(ctx + 0x46c8, R<u64>(rd + 0x3bf0));
+                    W<u8>(ctx + 0x46d8, 1);
+                }
+                W<u64>(ctx + 0x46f0, R<u64>(rd + 0x3ce0));
+                std::memcpy(reinterpret_cast<void*>(ctx + 0x46f8), reinterpret_cast<const void*>(Global(BlendFactors)), 0x10);
+                W<u32>(ctx + 0x4708, 0xffffffffu);
+                W<u8>(ctx + 0x470c, 1);
+                W<u64>(ctx + 0x46e0, R<u64>(rd + 0x3c10));
+                W<u32>(ctx + 0x46e8, 0);
+                W<u8>(ctx + 0x46ec, 1);
+                const float size = static_cast<float>(R<u32>(rd + 0x4118));
+                const float shrunk = size / R<float>(data + 0xc);
+                const float offset = (size - shrunk) * half;
+                Viewport(ctx, offset, offset, shrunk, shrunk);
+                if ((R<u8>(view + 0xa41) & 1) == 0) {
+                    const u64 dsv = R<u64>(rd + 0x4168 + 8ull * slot);
+                    std::memset(reinterpret_cast<void*>(ctx + 0x44a4), 0, 0x20);
+                    std::memset(reinterpret_cast<void*>(ctx + 0x4484), 0, 0x20);
+                    W<u32>(ctx + 0x44c4, 0);
+                    W<u8>(ctx + 0x44c8, 1);
+                    W<u64>(ctx + 0x44d0, dsv);
+                    W<u8>(ctx + 0x44d8, 1);
+                    reinterpret_cast<ClearDepthFn>(Global(ClearDepthStencil))(R<u64>(rd + 0x2d8), dsv, 1, 0, one);
+                    if (R<u32>(view + 0x480) != 0) {
+                        reinterpret_cast<ViewConstantsFn>(Global(ViewConstants))(rd + 0x2910, R<u64>(rd + 0x2d8), view, 0, R<float>(data + 4));
+                        const u64 pass = sp + 0x240;
+                        W<u64>(pass + 0x00, view + 0x478);
+                        W<u32>(pass + 0x08, slot + 1);
+                        W<u8>(pass + 0x0c, 0);
+                        W<u8>(pass + 0x0d, 0);
+                        W<u32>(pass + 0x10, 3);
+                        W<u8>(pass + 0x14, 0);
+                        W<u32>(pass + 0x18, 0);
+                        W<u8>(pass + 0x1c, 0);
+                        W<u8>(pass + 0x1d, R<s16>(data) < 0 ? 1 : 0);
+                        W<u32>(pass + 0x20, 3);
+                        W<u64>(pass + 0x28, view);
+                        reinterpret_cast<Call2>(Global(DrawZPass))(rd, pass);
+                        atlas_zpasses.fetch_add(1, std::memory_order_relaxed);
+                    }
+                    reinterpret_cast<Call2>(Global(DecompressDepth))(R<u64>(rd + 0x2d8), R<u64>(dsv + 0x30));
+                }
+                if ((data_flags & 0x400) != 0) {
+                    mask |= 1u << slot;
+                }
+                const float scale = R<float>(data + 0xc);
+                if (scale > one) {
+                    ctx = R<u64>(rd + 0x2d8);
+                    const u32 size_u = R<u32>(rd + 0x4118);
+                    Viewport(ctx, 0.0f, 0.0f, static_cast<float>(size_u), static_cast<float>(size_u));
+                    const float inv = one / scale;
+                    const float pixel = one / static_cast<float>(size_u);
+                    const float h = inv * half;
+                    const u64 shader = R<u64>(rd + 0x6f8);
+                    if (R<u64>(ctx + 0x4698) != shader) {
+                        ReleaseRef(R<u64>(ctx + 0x4698));
+                        W<u64>(ctx + 0x4698, shader);
+                        if (shader != 0) {
+                            std::atomic_ref<s64>(*reinterpret_cast<s64*>(shader + 8)).fetch_add(1);
+                        }
+                        W<u8>(ctx + 0x46a0, R<u8>(ctx + 0x46a0) | 1);
+                        ctx = R<u64>(rd + 0x2d8);
+                    }
+                    const float a = half - h;
+                    const float hp = pixel * half;
+                    if (const u64 other = R<u64>(ctx + 0x4690); other != 0) {
+                        ReleaseRef(other);
+                        W<u64>(ctx + 0x4690, 0);
+                        W<u8>(ctx + 0x46a0, R<u8>(ctx + 0x46a0) | 2);
+                        ctx = R<u64>(rd + 0x2d8);
+                    }
+                    const float span = inv - pixel;
+                    const float start = hp + a;
+                    const float p4 = pixel * R<float>(Global(ConstFour));
+                    const float p8 = pixel * R<float>(Global(ConstEight));
+                    Topology(ctx, 5);
+                    const float e = start + span, b = start - p4, cc = span + p8;
+                    W<float>(sp + 0xb0, p4);
+                    W<float>(sp + 0xa0, e);
+                    W<float>(sp + 0xa8, b);
+                    W<float>(sp + 0xb8, cc);
+                    BorderQuad(rd, b, b, cc, p4);
+                    BorderQuad(rd, b, e, cc, p4);
+                    BorderQuad(rd, b, b, p4, cc);
+                    BorderQuad(rd, e, b, p4, cc);
+                    ctx = R<u64>(rd + 0x2d8);
+                    Topology(ctx, 4);
+                    W<u64>(ctx + 0x290, R<u64>(rd + 0x2db0));
+                    W<u64>(ctx + 0x310, R<u64>(rd + 0x2db0));
+                    atlas_border_quads.fetch_add(4, std::memory_order_relaxed);
+                }
+                atlas_new_views.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        W<u32>(rd + 0x43f0 + 4ull * k, index);
+    }
+    const u32 final_count = R<u32>(rd + 0x4400);
+    if (R<u8>(main + 0xa49) != 0 && (R<u8>(R<u64>(main + 0x7a8) + 0xa41) & 0x20) != 0) {
+        mask |= 1u << (final_count & 31);
+    }
+    c->r8 = rd;
+    c->r14 = main;
+    c->rsi = frame_data;
+    c->r12 = mask;
+    atlas_frames.fetch_add(1, std::memory_order_relaxed);
+    return Global(ShadowAtlasEnd);
 }
 
 u64 PS4_SYSV_ABI AutoExposure(GuestHooks::MidContext* c) {
@@ -453,6 +652,8 @@ nlohmann::json Report() {
     return {{"legacy", LegacyOn()},
             {"a4a_light_records", {{"frames", light_frames.load()}, {"records", light_records.load()}, {"map_failed", light_map_failed.load()}}},
             {"a4b_motion_history", {{"frames", motion_frames.load()}, {"objects_moved", motion_objects.load()}}},
+            {"a4h_shadow_atlas", {{"frames", atlas_frames.load()}, {"new_views", atlas_new_views.load()}, {"cached_views", atlas_cached_views.load()},
+                                  {"z_passes", atlas_zpasses.load()}, {"border_quads", atlas_border_quads.load()}, {"atlas_full", atlas_full.load()}}},
             {"a4g_auto_exposure", {{"frames", exposure_frames.load()}, {"map_failed", exposure_map_failed.load()}, {"no_entity", exposure_no_entity.load()},
                                    {"last_value", [] { const u32 v = exposure_last.load(); float f; std::memcpy(&f, &v, 4); return f; }()}}},
             {"a4f_render_jobs", {{"frames", job_frames.load()}, {"async", jobs_async.load()}, {"graphics", jobs_graphics.load()}}},
