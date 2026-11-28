@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Engine ownership plan A6b (2026-11-29, documents/tlg/native plan/engine/engine-ownership-plan.md): the render device's RenderScene (ghidra 0x01c593d0, 79 kB of code)
+// taken over section by section through mid hooks, like RenderFrame (native_render_frame.h). Its inner loops are the site generators' (A6, native_site_gen.cpp);
+// this file takes the code between them. TLG_LEGACY_ENGINE_RENDER_SCENE=1 gives every section back to the engine.
+
+#pragma once
+
+#include <nlohmann/json_fwd.hpp>
+#include "common/types.h"
+
+namespace Core::GuestHooks {
+struct MidContext;
+}
+
+namespace Core::NativeRenderScene {
+
+/// The object id buffers (A6b-a): mid hook at 0x01c5c67d, continues at 0x01c5d2a4.
+u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* context);
+
+[[nodiscard]] nlohmann::json Report();
+
+} // namespace Core::NativeRenderScene
