@@ -12,6 +12,11 @@
 // The count is read under the lock, the lock is let go for the Map, and taken again while the records are written. The code after the section reads the render device,
 // its graphics context and the light buffer from the stack slots rsp + 0x50 / + 0xc0 / + 0xb8 and expects r12 = 1.
 //
+// A4c, the constants of the secondary views (the views of type 2 the view scan collected, up to 32, on the stack at rsp + 0x110, count at rsp + 0xd0). The render device
+// maps its secondary view buffer (+ 0x3ff8, write-discard) and gives each view 0x240 bytes: the engine's view constant writer (0x01c59160, from the view's + 0x2c8) fills
+// them; the table at render device + 0x41f0 (0x10 a view) keeps the view, -1 (no shadow slot yet) and the view's offset in 16-byte units (0x24 a view); + 0x3ff0 ends
+// as the units used. At the hook r14 = the render device, rbx = FrameData; the code after wants r8 = the render device and rbx = FrameData.
+//
 // A4b, the history for motion vectors. Every drawable part of a batch (batch + 0x58, 0x38 bytes a part, count u16 at batch + 0x64) points at its transform object
 // (part + 0x28). Once per frame each object seen in a view's batch lists moves its transform slots one frame on: the object keeps the frame it was last updated in
 // (+0xcc), the current slot (+0xc8, the index of this frame's transform, written later by the scene; -1 when none), the last slot with its frame (+0xd0 / +0xd4) and the
@@ -78,6 +83,10 @@ using MapFn = s32(PS4_SYSV_ABI*)(u64, u64, u32, u32, u32, u32, u64);
 
 std::atomic<u64> light_frames{0}, light_records{0}, light_map_failed{0};
 std::atomic<u64> motion_frames{0}, motion_objects{0};
+std::atomic<u64> secondary_frames{0}, secondary_views{0}, secondary_map_failed{0};
+
+constexpr u64 ViewConstantsWriter = 0x01c59160, SecondaryViewsEnd = 0x01c57908;
+using Call2 = void(PS4_SYSV_ABI*)(u64, u64);
 
 constexpr u64 FrameCounter = 0x0691f090, MotionHistoryEnd = 0x01c580c3;
 constexpr u32 MotionLists[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 24, 25, 27, 28, 31, 32};
@@ -137,6 +146,37 @@ u64 PS4_SYSV_ABI LightRecords(GuestHooks::MidContext* c) {
     return Global(LightRecordsEnd);
 }
 
+u64 PS4_SYSV_ABI SecondaryViews(GuestHooks::MidContext* c) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 rd = c->r14, sp = c->rsp;
+    const u32 count = R<u32>(sp + 0xd0);
+    W<u32>(rd + 0x3ff0, 0);
+    if (count != 0) {
+        const s32 mapped = reinterpret_cast<MapFn>(Global(DeviceContextMap))(R<u64>(rd + 0x2d8), R<u64>(rd + 0x3ff8), 0, 4, 0, 0, sp + 0x240);
+        const u64 data = mapped >= 0 ? R<u64>(sp + 0x240) : 0;
+        if (mapped < 0) {
+            secondary_map_failed.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (data != 0) {
+            for (u32 i = 0; i < count; ++i) {
+                const u64 view = R<u64>(sp + 0x110 + 8ull * i);
+                const u64 entry = rd + 0x41f0 + 0x10ull * i;
+                W<u64>(entry, view);
+                W<u32>(entry + 8, 0xffffffffu);
+                W<u32>(entry + 0xc, 0x24 * i);
+                reinterpret_cast<Call2>(Global(ViewConstantsWriter))(data + 0x240ull * i, R<u64>(view + 0x2c8));
+            }
+            W<u32>(rd + 0x3ff0, 0x24 * count);
+            secondary_views.fetch_add(count, std::memory_order_relaxed);
+        }
+    }
+    c->r8 = rd;
+    secondary_frames.fetch_add(1, std::memory_order_relaxed);
+    return Global(SecondaryViewsEnd);
+}
+
 u64 PS4_SYSV_ABI MotionHistory(GuestHooks::MidContext* c) {
     if (LegacyOn()) {
         return 0;
@@ -184,7 +224,8 @@ u64 PS4_SYSV_ABI MotionHistory(GuestHooks::MidContext* c) {
 nlohmann::json Report() {
     return {{"legacy", LegacyOn()},
             {"a4a_light_records", {{"frames", light_frames.load()}, {"records", light_records.load()}, {"map_failed", light_map_failed.load()}}},
-            {"a4b_motion_history", {{"frames", motion_frames.load()}, {"objects_moved", motion_objects.load()}}}};
+            {"a4b_motion_history", {{"frames", motion_frames.load()}, {"objects_moved", motion_objects.load()}}},
+            {"a4c_secondary_views", {{"frames", secondary_frames.load()}, {"views", secondary_views.load()}, {"map_failed", secondary_map_failed.load()}}}};
 }
 
 } // namespace Core::NativeRenderFrame
