@@ -23,6 +23,9 @@ u64 PS4_SYSV_ABI ViewScan(GuestHooks::MidContext* context);
 /// The engine's render jobs (A4f): mid hook at 0x01c57372, continues at 0x01c57462.
 u64 PS4_SYSV_ABI RenderJobs(GuestHooks::MidContext* context);
 
+/// The default environment's auto-exposure (A4g): mid hook at 0x01c574e9, continues at 0x01c576f0.
+u64 PS4_SYSV_ABI AutoExposure(GuestHooks::MidContext* context);
+
 /// The light records (A4a): mid hook at 0x01c5571d, continues at 0x01c55a87.
 u64 PS4_SYSV_ABI LightRecords(GuestHooks::MidContext* context);
 

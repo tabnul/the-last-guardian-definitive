@@ -19,6 +19,15 @@
 // in a second pass under the lock again, every job of kind 0 on the graphics context: the job's virtual + 0x30(job, context, FrameData). At the hook rax = the engine core;
 // after: r12 = the graphics context, r14 = 0, r15 = the list owner.
 //
+// A4g, the auto-exposure of the default environment. The '_default_env' entity (its class id at 0x0691f0a8, looked up once by the engine) is found in the entity table
+// (0x02716248 + 0x20 * id) when the entity world 0x069a20e8 exists and the entity belongs to it (+ 0x18) and is active (+ 0x16 bit 2, or the thread's bit at tls - 0x38).
+// The main view's environment texture holder (RenderDev_GetDefaultEnvTexture 0x01c58e50 + 0x48: [0] the luminance texture, [3] its CPU staging copy, + 0x20 the last value):
+// the context copies the texture into the staging copy (virtual + 0x88) and maps it for reading (+ 0x90); the 16 x 16 floats (rows at the map's pitch) are summed in order,
+// the map is closed (+ 0xc8), and the sum times the constant at 0x024f1504 becomes the exposure, kept below the constant at 0x024f1508 (else 1.0) and not below 0. A failed
+// map keeps the last value. The value goes into the holder (+ 0x20) and the entity (+ 0x294); rsp + 0x3c bit 0 is cleared unless flags bit 1. At the hook rcx = the
+// entity world, r13 = the main view's flags (bit 0: no async label, bit 1: label wanted); after: r12 = flags & 1, r13 = flags & 2, rbx = the graphics context, r15 = the
+// holder, xmm0 = the exposure.
+//
 // A4a, the light records (RenderFrame's first block after the dynamic resource updates). The engine keeps a table of light sources (pointers at 0x069a2740, count at
 // 0x069a2f44, both under the spin lock 0x069a2f40 that the scene's threads take to add lights). Each frame the render thread maps the light buffer (render device + 0x4058,
 // write-discard, 64 bytes a light) and writes one record per light:
@@ -103,6 +112,14 @@ std::atomic<u64> motion_frames{0}, motion_objects{0};
 std::atomic<u64> secondary_frames{0}, secondary_views{0}, secondary_map_failed{0};
 std::atomic<u64> dynamic_frames{0}, dynamic_updates{0};
 std::atomic<u64> job_frames{0}, jobs_async{0}, jobs_graphics{0};
+std::atomic<u64> exposure_frames{0}, exposure_map_failed{0}, exposure_no_entity{0};
+std::atomic<u32> exposure_last{0};
+constexpr u64 DefaultEnvTexture = 0x01c58e50, EntityTable = 0x02716248, EnvClassId = 0x0691f0a8, ExposureScale = 0x024f1504, ExposureLimit = 0x024f1508;
+constexpr u64 AutoExposureEnd = 0x01c576f0;
+using EnvFn = u64(PS4_SYSV_ABI*)(u64, u64);
+using CopyFn = void(PS4_SYSV_ABI*)(u64, u64, u64);
+using MapReadFn = s32(PS4_SYSV_ABI*)(u64, u64, u32, u32, u32, u64);
+using UnmapFn = void(PS4_SYSV_ABI*)(u64, u64, u32);
 constexpr u64 RenderJobsEnd = 0x01c57462;
 using JobFn = void(PS4_SYSV_ABI*)(u64, u64, u64);
 std::atomic<u64> scan_frames{0}, scan_without_main{0}, scan_secondary{0}, scan_resolution_changes{0};
@@ -255,6 +272,74 @@ u64 PS4_SYSV_ABI ViewScan(GuestHooks::MidContext* c) {
     return Global(ViewScanEnd);
 }
 
+u64 PS4_SYSV_ABI AutoExposure(GuestHooks::MidContext* c) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 sp = c->rsp, rd = R<u64>(sp + 0x50), world = c->rcx;
+    const u32 flags = static_cast<u32>(c->r13);
+    u64 entity = 0;
+    if (world != 0) {
+        const u64 e = R<u64>(Global(EntityTable) + 0x20ull * R<u32>(Global(EnvClassId)));
+        if (e != 0 && ((R<u16>(e + 0x16) & 4) != 0 || (R<u8>(R<u64>(sp + 0x40) - 0x38) & 1) != 0) && R<u64>(e + 0x18) == world) {
+            entity = e;
+        }
+    }
+    if (entity == 0) {
+        exposure_no_entity.fetch_add(1, std::memory_order_relaxed);
+        return 0; // the engine's code (it writes through the null entity: never seen)
+    }
+    W<u64>(sp + 0xb8, entity);
+    const u64 env = reinterpret_cast<EnvFn>(Global(DefaultEnvTexture))(rd, R<u64>(R<u64>(sp + 0xc0)));
+    const u64 holder = R<u64>(env + 0x48);
+    const u64 ctx = R<u64>(rd + 0x2d8), vtable = R<u64>(ctx);
+    const u64 staging = R<u64>(holder + 0x18);
+    reinterpret_cast<CopyFn>(R<u64>(vtable + 0x88))(ctx, staging, R<u64>(holder));
+    u32 value;
+    if (reinterpret_cast<MapReadFn>(R<u64>(vtable + 0x90))(ctx, staging, 0, 1, 0, sp + 0x240) >= 0) {
+        const u64 data = R<u64>(sp + 0x240);
+        const u32 pitch = R<u32>(sp + 0x248);
+        float sum = 0.0f;
+        for (u32 row = 0, offset = 0; row < 16; ++row, offset += pitch) {
+            const u64 at = data + (offset & 0xfffffffcu);
+            for (u32 i = 0; i < 16; ++i) {
+                sum += R<float>(at + 4 * i);
+            }
+        }
+        W<float>(sp + 0xc0, sum);
+        reinterpret_cast<UnmapFn>(R<u64>(vtable + 0xc8))(ctx, staging, 0);
+        const float exposure = sum * R<float>(Global(ExposureScale));
+        float result = 1.0f;
+        if (R<float>(Global(ExposureLimit)) > exposure) {
+            result = exposure;
+        }
+        if (0.0f > exposure) {
+            result = 0.0f;
+        }
+        std::memcpy(&value, &result, 4);
+        W<u32>(holder + 0x20, value);
+    } else {
+        value = R<u32>(holder + 0x20);
+        exposure_map_failed.fetch_add(1, std::memory_order_relaxed);
+    }
+    W<u32>(entity + 0x294, value);
+    u32 keep = R<u32>(sp + 0x3c);
+    if ((flags & 2) == 0) {
+        keep &= ~0xffu; // the low byte AND (flags bit 1)
+    }
+    W<u32>(sp + 0x3c, keep);
+    std::memset(c->ymm[0], 0, sizeof(c->ymm[0]));
+    std::memcpy(c->ymm[0], &value, 4);
+    c->r12 = flags & 1;
+    c->r13 = flags & 2;
+    c->rbx = ctx;
+    c->r14 = 0;
+    c->r15 = holder;
+    exposure_last.store(value, std::memory_order_relaxed);
+    exposure_frames.fetch_add(1, std::memory_order_relaxed);
+    return Global(AutoExposureEnd);
+}
+
 u64 PS4_SYSV_ABI RenderJobs(GuestHooks::MidContext* c) {
     if (LegacyOn()) {
         return 0;
@@ -368,6 +453,8 @@ nlohmann::json Report() {
     return {{"legacy", LegacyOn()},
             {"a4a_light_records", {{"frames", light_frames.load()}, {"records", light_records.load()}, {"map_failed", light_map_failed.load()}}},
             {"a4b_motion_history", {{"frames", motion_frames.load()}, {"objects_moved", motion_objects.load()}}},
+            {"a4g_auto_exposure", {{"frames", exposure_frames.load()}, {"map_failed", exposure_map_failed.load()}, {"no_entity", exposure_no_entity.load()},
+                                   {"last_value", [] { const u32 v = exposure_last.load(); float f; std::memcpy(&f, &v, 4); return f; }()}}},
             {"a4f_render_jobs", {{"frames", job_frames.load()}, {"async", jobs_async.load()}, {"graphics", jobs_graphics.load()}}},
             {"a4e_view_scan", {{"frames", scan_frames.load()}, {"without_main_view", scan_without_main.load()}, {"secondary_views", scan_secondary.load()},
                                {"resolution_changes", scan_resolution_changes.load()}}},
