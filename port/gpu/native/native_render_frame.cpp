@@ -11,6 +11,17 @@
 //   +0x20 / +0x24 / +0x28 its +0x3c / +0x40 / +0x44   +0x2c its +0x4c   +0x30 its +0x48   +0x34 / +0x38 its +0x50 / +0x54   +0x3c 0
 // The count is read under the lock, the lock is let go for the Map, and taken again while the records are written. The code after the section reads the render device,
 // its graphics context and the light buffer from the stack slots rsp + 0x50 / + 0xc0 / + 0xb8 and expects r12 = 1.
+//
+// A4b, the history for motion vectors. Every drawable part of a batch (batch + 0x58, 0x38 bytes a part, count u16 at batch + 0x64) points at its transform object
+// (part + 0x28). Once per frame each object seen in a view's batch lists moves its transform slots one frame on: the object keeps the frame it was last updated in
+// (+0xcc), the current slot (+0xc8, the index of this frame's transform, written later by the scene; -1 when none), the last slot with its frame (+0xd0 / +0xd4) and the
+// slot before (+0xd8 / +0xdc). With F the new frame number (the engine's frame counter at 0x0691f090 plus one):
+//   previous = last if last's frame is F - 2, else none (+0xd8 = -1, +0xdc = 0);
+//   last = (current, F - 1) if the object was updated in frame F - 1, else none (+0xd0 = -1, +0xd4 = 0);
+//   +0xcc = F, current = -1.
+// The lists of a view (FrameData + 0x860 + 0xa60 * view, view count FrameData + 0x29dd0) are the 21 at view + 0xa48 + 0x18 * k and six more at k = 24, 25, 27, 28, 31,
+// 32 (pointer, count u32 at + 8). An object in several lists is moved once (the frame check), so the order does not matter. At the hook r8 = the render device,
+// rbx = FrameData, r12 = the frame counter; the code after reads the render device from rsp + 0x50 and keeps rbx and r12; r11 = F.
 
 #include <atomic>
 #include <cstdlib>
@@ -66,6 +77,10 @@ constexpr u64 LightRecordsEnd = 0x01c55a87;
 using MapFn = s32(PS4_SYSV_ABI*)(u64, u64, u32, u32, u32, u32, u64);
 
 std::atomic<u64> light_frames{0}, light_records{0}, light_map_failed{0};
+std::atomic<u64> motion_frames{0}, motion_objects{0};
+
+constexpr u64 FrameCounter = 0x0691f090, MotionHistoryEnd = 0x01c580c3;
+constexpr u32 MotionLists[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 24, 25, 27, 28, 31, 32};
 
 void WriteLight(u64 record, u64 light, float scale) {
     const float intensity = scale * R<float>(light + 0x38);
@@ -122,9 +137,54 @@ u64 PS4_SYSV_ABI LightRecords(GuestHooks::MidContext* c) {
     return Global(LightRecordsEnd);
 }
 
+u64 PS4_SYSV_ABI MotionHistory(GuestHooks::MidContext* c) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 rd = c->r8, frame_data = c->rbx, sp = c->rsp;
+    W<u64>(sp + 0x50, rd); // the displaced instruction
+    const u32 last_frame = static_cast<u32>(c->r12), frame = last_frame + 1;
+    W<u32>(Global(FrameCounter), frame);
+    const u32 views = R<u32>(frame_data + 0x29dd0);
+    u64 moved = 0;
+    for (u32 v = 0; v < views; ++v) {
+        const u64 view = frame_data + 0xa60ull * v;
+        for (const u32 k : MotionLists) {
+            const u64 list = view + 0xa48 + 0x18ull * k;
+            const u64 batches = R<u64>(list);
+            const u32 count = R<u32>(list + 8);
+            for (u32 b = 0; b < count; ++b) {
+                const u64 batch = R<u64>(batches + 8ull * b);
+                const u64 parts = R<u64>(batch + 0x58);
+                for (u32 i = 0; i < R<u16>(batch + 0x64); ++i) {
+                    const u64 obj = R<u64>(parts + 0x38ull * i + 0x28);
+                    if (obj == 0 || R<u32>(obj + 0xcc) == frame) {
+                        continue;
+                    }
+                    if (R<u32>(obj + 0xd4) == last_frame - 1) {
+                        W<u64>(obj + 0xd8, R<u64>(obj + 0xd0));
+                    } else {
+                        W<u32>(obj + 0xdc, 0);
+                        W<u32>(obj + 0xd8, 0xffffffffu);
+                    }
+                    W<u64>(obj + 0xd0, R<u32>(obj + 0xcc) == last_frame ? R<u64>(obj + 0xc8) : 0xffffffffull);
+                    W<u32>(obj + 0xcc, frame);
+                    W<u32>(obj + 0xc8, 0xffffffffu);
+                    ++moved;
+                }
+            }
+        }
+    }
+    c->r11 = frame;
+    motion_frames.fetch_add(1, std::memory_order_relaxed);
+    motion_objects.fetch_add(moved, std::memory_order_relaxed);
+    return Global(MotionHistoryEnd);
+}
+
 nlohmann::json Report() {
     return {{"legacy", LegacyOn()},
-            {"a4a_light_records", {{"frames", light_frames.load()}, {"records", light_records.load()}, {"map_failed", light_map_failed.load()}}}};
+            {"a4a_light_records", {{"frames", light_frames.load()}, {"records", light_records.load()}, {"map_failed", light_map_failed.load()}}},
+            {"a4b_motion_history", {{"frames", motion_frames.load()}, {"objects_moved", motion_objects.load()}}}};
 }
 
 } // namespace Core::NativeRenderFrame

@@ -17,6 +17,9 @@ namespace Core::NativeRenderFrame {
 /// The light records (A4a): mid hook at 0x01c5571d, continues at 0x01c55a87.
 u64 PS4_SYSV_ABI LightRecords(GuestHooks::MidContext* context);
 
+/// The per-object history for motion vectors (A4b): mid hook at 0x01c5790f, continues at 0x01c580c3.
+u64 PS4_SYSV_ABI MotionHistory(GuestHooks::MidContext* context);
+
 [[nodiscard]] nlohmann::json Report();
 
 } // namespace Core::NativeRenderFrame
