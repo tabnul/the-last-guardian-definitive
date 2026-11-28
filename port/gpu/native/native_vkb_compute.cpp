@@ -92,11 +92,170 @@ bool WriteWindowsOn() {
 }
 std::atomic<u64> c_window_narrowed{0}, c_window_whole{0}, c_window_empty{0};
 
-/// Native parallel shaders (research section 13): removed 2026-11-21 (the module was decompiled from the game's shader); Variant::grid_x stays for a run-time version
+/// Wide loops (research section 35; replaces the decompiled module of section 13, removed 2026-11-21): some game compute shaders run as one workgroup that walks a
+/// list with a loop "i = global id; i += workgroup size". Our recompiled module is patched at run time (nothing of the game ships): the step becomes the whole
+/// grid (workgroup size * groups), and the backend dispatches the game's 1x1x1 as WideGrid groups. Each item is still visited once.
+/// TLG_VKB_WIDE_CULL=1 (test, off).
 bool NativeCullOn() {
-    return false;
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_WIDE_CULL"); return e != nullptr && e[0] == '1'; }();
+    return on;
 }
-std::atomic<u64> c_native_cull_modules{0}, c_native_cull_dispatches{0};
+constexpr u32 WideGrid = 64;
+constexpr std::array<u64, 1> WideLoopShaders{0xa3c4525b}; ///< the culling loop (research sections 12, 30-34)
+std::atomic<u64> c_native_cull_modules{0}, c_native_cull_dispatches{0}, c_native_cull_failed{0};
+
+/// The SPIR-V patch: exactly one loop counter `phi = OpIAdd(phi, local size x)` that starts at `workgroup id x * local size x + ...` (our recompiler's global
+/// thread id): its step becomes local size x * the grid's groups. Anything else leaves the module as it is (false).
+bool WidenGridLoop(std::vector<u32>& spv) {
+    constexpr u32 OpEntryPoint = 15, OpExecutionMode = 16, OpTypePointer = 32, OpConstant = 43, OpVariable = 59, OpLoad = 61, OpDecorate = 71,
+                  OpCompositeExtract = 81, OpIAdd = 128, OpIMul = 132, OpPhi = 245;
+    constexpr u32 DecorationBuiltIn = 11, NumWorkgroups = 24, WorkgroupId = 26;
+    if (spv.size() < 5 || spv[0] != 0x07230203u) {
+        return false;
+    }
+    struct Ins {
+        size_t at;
+        u32 op, wc;
+    };
+    std::vector<Ins> ins;
+    for (size_t i = 5; i < spv.size();) {
+        const u32 wc = spv[i] >> 16;
+        if (wc == 0 || i + wc > spv.size()) {
+            return false;
+        }
+        ins.push_back({i, spv[i] & 0xffffu, wc});
+        i += wc;
+    }
+    std::unordered_map<u32, size_t> def;
+    size_t wg_decorate = ~size_t{0}, entry = ~size_t{0};
+    u32 wg_var = 0, entries = 0, local_x = 0;
+    for (size_t k = 0; k < ins.size(); ++k) {
+        const u32* w = &spv[ins[k].at];
+        const u32 op = ins[k].op, wc = ins[k].wc;
+        if (op == OpDecorate && wc >= 4 && w[2] == DecorationBuiltIn) {
+            if (w[3] == WorkgroupId) {
+                wg_var = w[1], wg_decorate = k;
+            } else if (w[3] == NumWorkgroups) {
+                return false; // already uses the grid size: not the shape this patch knows
+            }
+        } else if (op == OpEntryPoint) {
+            ++entries, entry = k;
+        } else if (op == OpExecutionMode && wc >= 6 && w[2] == 17) { // LocalSize
+            local_x = (w[4] == 1 && w[5] == 1) ? w[3] : 0;
+        } else if (op == OpTypePointer && wc >= 4) {
+            def[w[1]] = k;
+        } else if ((op == OpConstant || op == OpVariable || op == OpLoad || op == OpIAdd || op == OpIMul || op == OpCompositeExtract || op == OpPhi) && wc >= 3) {
+            def[w[2]] = k;
+        }
+    }
+    if (wg_var == 0 || entries != 1 || local_x == 0) {
+        return false;
+    }
+    const auto op_of = [&](u32 id) -> const u32* {
+        const auto it = def.find(id);
+        return it == def.end() ? nullptr : &spv[ins[it->second].at];
+    };
+    const auto is_op = [&](const u32* w, u32 op) { return w != nullptr && (w[0] & 0xffffu) == op; };
+    const auto is_local_x = [&](u32 id) {
+        const u32* c = op_of(id);
+        return is_op(c, OpConstant) && (c[0] >> 16) == 4 && c[3] == local_x;
+    };
+    // the start: workgroup id x * local size x + (something): each group starts at its own items, so a wider step visits every item once
+    const auto starts_at_group = [&](u32 id) {
+        const u32* a = op_of(id);
+        if (!is_op(a, OpIAdd)) {
+            return false;
+        }
+        for (const u32 term : {a[3], a[4]}) {
+            const u32* m = op_of(term);
+            if (!is_op(m, OpIMul)) {
+                continue;
+            }
+            for (int s = 0; s < 2; ++s) {
+                const u32 x = s == 0 ? m[3] : m[4], c = s == 0 ? m[4] : m[3];
+                const u32* e = op_of(x);
+                if (!is_local_x(c) || !is_op(e, OpCompositeExtract) || (e[0] >> 16) != 5 || e[4] != 0) {
+                    continue;
+                }
+                const u32* l = op_of(e[3]);
+                if (is_op(l, OpLoad) && l[3] == wg_var) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    const auto wg_it = def.find(wg_var);
+    if (wg_it == def.end() || ins[wg_it->second].op != OpVariable) {
+        return false;
+    }
+    const size_t var_k = wg_it->second;
+    const u32 ptr_type = spv[ins[var_k].at + 1];
+    const u32* ptr = op_of(ptr_type);
+    if (!is_op(ptr, OpTypePointer) || ptr[2] != 1) { // Input
+        return false;
+    }
+    const u32 vec_type = ptr[3];
+    size_t add_k = ~size_t{0};
+    u32 add_slot = 0, step_const = 0;
+    for (size_t k = 0; k < ins.size(); ++k) {
+        if (ins[k].op != OpPhi || ins[k].wc != 7) { // a counter: one start value, one step value
+            continue;
+        }
+        const u32* w = &spv[ins[k].at];
+        for (int j = 0; j < 2; ++j) {
+            const u32 step_id = w[3 + 2 * j], start_id = w[3 + 2 * (1 - j)];
+            const u32* a = op_of(step_id);
+            if (!is_op(a, OpIAdd) || (a[0] >> 16) != 5) {
+                continue;
+            }
+            const u32 slot = a[3] == w[2] ? 4 : a[4] == w[2] ? 3 : 0;
+            if (slot == 0 || !is_local_x(a[slot])) {
+                continue;
+            }
+            if (!starts_at_group(start_id)) {
+                return false; // a loop by the local size that does not start at the group's items: widening it would visit items twice
+            }
+            if (add_k != ~size_t{0}) {
+                return false; // two such loops: not the shape this patch knows
+            }
+            add_k = def[step_id], add_slot = slot, step_const = a[slot];
+        }
+    }
+    if (add_k == ~size_t{0}) {
+        return false;
+    }
+    const u32 uint_type = spv[ins[add_k].at + 1];
+    const u32 bound = spv[3];
+    const u32 nwg = bound, ld = bound + 1, ex = bound + 2, mul = bound + 3;
+    std::vector<u32> out(spv.begin(), spv.begin() + 5);
+    out[3] = bound + 4;
+    out.reserve(spv.size() + 24);
+    for (size_t k = 0; k < ins.size(); ++k) {
+        const u32* w = &spv[ins[k].at];
+        if (k == entry) {
+            out.push_back(((ins[k].wc + 1) << 16) | OpEntryPoint);
+            out.insert(out.end(), w + 1, w + ins[k].wc);
+            out.push_back(nwg); // the interface lists every input
+            continue;
+        }
+        if (k == add_k) {
+            out.insert(out.end(), {(4u << 16) | OpLoad, vec_type, ld, nwg, (5u << 16) | OpCompositeExtract, uint_type, ex, ld, 0u, (5u << 16) | OpIMul, uint_type, mul, ex, step_const});
+            const size_t at = out.size();
+            out.insert(out.end(), w, w + ins[k].wc);
+            out[at + add_slot] = mul; // the step: the whole grid
+            continue;
+        }
+        out.insert(out.end(), w, w + ins[k].wc);
+        if (k == wg_decorate) {
+            out.insert(out.end(), {(4u << 16) | OpDecorate, nwg, DecorationBuiltIn, NumWorkgroups});
+        } else if (k == var_k) {
+            out.insert(out.end(), {(4u << 16) | OpVariable, ptr_type, nwg, 1u});
+        }
+    }
+    spv = std::move(out);
+    return true;
+}
 
 std::mutex mutex;
 std::unordered_map<u64, std::unique_ptr<Variant>> variants; ///< by variant key
@@ -367,6 +526,32 @@ void Compile(u64 ctx, u64 shader, Variant& v) {
         binding = stored.end;
         spv = std::move(stored.spv);
         v.windows = std::move(stored.windows);
+    }
+    if (NativeCullOn() && std::ranges::find(WideLoopShaders, v.info->pgm_hash & 0xffffffffull) != WideLoopShaders.end()) {
+        // section 35: patched after the store (the store keeps the plain translation)
+        { // the module as translated, for the patch's shape check (test switch only)
+            const auto dir = Common::FS::GetUserPath(Common::FS::PathType::LogDir) / "vkb_spv";
+            std::error_code ec;
+            std::filesystem::create_directories(dir, ec);
+            if (FILE* f = std::fopen((dir / fmt::format("plain_{:08x}.spv", v.info->pgm_hash)).string().c_str(), "wb")) {
+                std::fwrite(spv.data(), sizeof(u32), spv.size(), f);
+                std::fclose(f);
+            }
+        }
+        if (WidenGridLoop(spv)) {
+            v.grid_x = WideGrid;
+            const u64 n = c_native_cull_modules.fetch_add(1, std::memory_order_relaxed);
+            const auto dir = Common::FS::GetUserPath(Common::FS::PathType::LogDir) / "vkb_spv"; // the patched module, for spirv-val (test switch only)
+            std::error_code ec;
+            std::filesystem::create_directories(dir, ec);
+            if (FILE* f = std::fopen((dir / fmt::format("wide_{:08x}_{}.spv", v.info->pgm_hash, n)).string().c_str(), "wb")) {
+                std::fwrite(spv.data(), sizeof(u32), spv.size(), f);
+                std::fclose(f);
+            }
+        } else {
+            c_native_cull_failed.fetch_add(1, std::memory_order_relaxed);
+            LOG_WARNING(Render_Vulkan, "vkb wide loop: shader {:#x} does not have the loop shape, left as it is", v.info->pgm_hash);
+        }
     }
     const vk::Device device = instance->GetDevice();
     v.module = VkbVulkan::CompileSPV(spv, device);
@@ -1378,7 +1563,7 @@ nlohmann::json Report() {
             {"shaders", shaders},
             {"most_variants_of_one_shader", most},
             {"compiled", compiled},
-            {"native_cull", {{"on", NativeCullOn()}, {"modules", c_native_cull_modules.load()}, {"dispatches", c_native_cull_dispatches.load()}}},
+            {"native_cull", {{"on", NativeCullOn()}, {"modules", c_native_cull_modules.load()}, {"dispatches", c_native_cull_dispatches.load()}, {"failed", c_native_cull_failed.load()}}},
             {"failed", c_failed.load()},
             {"failed_unsupported_input_type", c_failed_unsupported_input.load()},
             {"failed_translation", c_failed_translation.load()},
