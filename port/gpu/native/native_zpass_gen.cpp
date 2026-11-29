@@ -44,6 +44,7 @@
 #include "native/native_job_gen.h"
 #include "native/native_render_frame.h"
 #include "native/native_render_scene.h"
+#include "native/native_frame_start.h"
 #include "native/native_site_gen.h"
 #include "native/native_debug_server.h"
 #include "native/native_vkb_graphics.h"
@@ -6190,6 +6191,7 @@ nlohmann::json Report() {
     out["job_loop"] = NativeJobGen::Report(); // B7 (core/native_job_gen.cpp)
     out["render_frame"] = NativeRenderFrame::Report(); // A4 (native_render_frame.cpp)
     out["render_scene"] = NativeRenderScene::Report(); // A6b (native_render_scene.cpp)
+    out["frame_start"] = NativeFrameStart::Report(); // A8 (native_frame_start.cpp)
     out["site_generators"] = NativeSiteGen::Report(); // B7 (core/native_site_gen.cpp)
     nlohmann::json views_on = nlohmann::json::array();
     for (u32 i = 0; i < cfg.views.size(); ++i) {

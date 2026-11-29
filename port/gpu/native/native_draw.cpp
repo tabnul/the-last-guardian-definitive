@@ -54,6 +54,7 @@
 #include "native/native_job_gen.h"
 #include "native/native_render_frame.h"
 #include "native/native_render_scene.h"
+#include "native/native_frame_start.h"
 #include "native/native_game_time.h"
 #include "native/native_lua_dump.h"
 #include "native/native_site_gen.h"
@@ -12910,6 +12911,8 @@ u64 FindHandler(const std::string& name) {
     }
     if (name == "render_scene_s28") { // A6b (engine ownership plan)
         return reinterpret_cast<u64>(&NativeRenderScene::UiSprites);
+    if (name == "frame_rotate") { // A8 (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeFrameStart::FrameRotate);
     }
     if (name == "job_loop_top") {
         return reinterpret_cast<u64>(&NativeJobGen::JobLoopTop);
