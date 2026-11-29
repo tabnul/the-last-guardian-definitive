@@ -176,6 +176,13 @@
 // forward pass of view + 0x718 (mode 0), the render object's viewport, 4 targets (the lighting set + 0x50, D[0] + 0x50 .. + 0x60) with the previous env + 0x30,
 // the forward pass of view + 0x4d8 (mode 2), the slots cleared; Pro off; 0x01c81ae0 on the previous env. After: rcx = the view, r12 = settings, r13 = the device.
 //
+// S19 (L7802-7956). With custom render items (view + 0x430, count + 0x438): targets = the lighting set (count + 0x80, list + 0x50) with the current env
+// + 0x48, depth-stencil + 0x3bf8, rasterizer + 0x3c40, blend + 0x3d18, items with + 0x238 bit 2: virtual + 0x58 (item, 4, the env set). Render device + 0x2e8 =
+// the lighting set + 0x20 -> + 0x48 when settings + 0x5c, else 0. The async context gives a label the graphics stream waits for (the engine's WAIT_REG_MEM,
+// census only here), then waits for the graphics label of S16 (rsp + 0x3b0). Engine core + 0xf8: under its spin lock (+ 0x138, word + 0x14c) every GPU job
+// entry (+ 0x138 list, count + 0x140) with state + 0x74 == 2 gets virtual + 0x30 (entry, async context, FrameData). TransparentListPass (0x01c72a20: device,
+// lighting set, env set, current env, previous env, view, rsp + 0x528, scene + 0x300 bit 2, fog applied without bit 2). After: r13 = the device, r14 = the view.
+//
 // A6b-a, the object id buffers (line notes L2011-2451). When the view has any of its six instance features on (view + 0x510 / 0x528 / 0x540 / 0x558 / 0x570 / 0x588)
 // and the engine core's object system exists (0x069a1b40 + 0xf0 -> [0]), its item list (system + 0x20, 0x50 bytes an item, count + 0x40; the number of items the GPU
 // lists are sized for at + 0x28; lock + 0x50) fills three write-discard buffers of the render device for the GPU:
@@ -377,6 +384,7 @@ std::atomic<u64> s17_frames{0}, s17_fog{0}, s17_lit_slots{0};
 std::atomic<u64> s17b_frames{0}, s17b_march{0}, s17b_rebuilds{0}, s17b_errors{0};
 std::atomic<u64> s18a_frames{0}, s18a_applied{0};
 std::atomic<u64> s18b_frames{0}, s18b_depth_flag{0}, s18b_shadow_mask{0}, s18b_boxes{0}, s18b_forward{0};
+std::atomic<u64> s19_frames{0}, s19_callbacks{0}, s19_gpu_jobs{0};
 std::atomic<u64> s4_frames{0}, s4_probes{0}, s4_items{0}, s4_decals{0}, s4_decal_lights{0};
 constexpr u64 SceneRecordsEnd = 0x01c5c67d, SortFn = 0x024bd948, ItemCompare = 0x01c6cc80, DecalRecord = 0x01c59160, CasterList = 0x01c804a0,
               FrameHook = 0x01d4c160, FrameHookObject = 0x069a3838;
@@ -3519,6 +3527,66 @@ u64 PS4_SYSV_ABI LateDecals(GuestHooks::MidContext* c) {
     return Global(0x01c6674b);
 }
 
+u64 PS4_SYSV_ABI Transparents(GuestHooks::MidContext* c) {
+    if (LegacyOn() || !Core::Vkb::On()) {
+        return 0; // the PS4 path needs the engine's wait packet
+    }
+    const u64 rd = c->r13, view = c->rcx, sp = c->rsp;
+    const u64 lights = R<u64>(sp + 0xb8);
+    if (R<u32>(view + 0x438) != 0) {
+        if (!SetTargetList(rd, lights, R<u64>(R<u64>(rd + 0x3b0) + 0x48))) {
+            return 0; // the engine's assert path
+        }
+        const u64 ctx = R<u64>(rd + 0x2d8);
+        if (R<u64>(ctx + 0x46c8) != R<u64>(rd + 0x3bf8)) {
+            W<u64>(ctx + 0x46c8, R<u64>(rd + 0x3bf8));
+            W<u8>(ctx + 0x46d8, 1);
+        }
+        SetRasterizer(rd, 0x3c40, 0);
+        SetBlend(rd, 0x3d18);
+        const u64 env_texture = R<u64>(sp + 0xd0);
+        for (u32 i = 0; i < R<u32>(view + 0x438); ++i) {
+            const u64 item = R<u64>(R<u64>(view + 0x430) + 8ull * static_cast<s32>(i));
+            if ((R<u8>(item + 0x238) & 4) != 0) {
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u64)>(Virtual(item, 0x58))(item, 4, env_texture);
+                s19_callbacks.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    }
+    W<u64>(rd + 0x2e8, R<u32>(R<u64>(sp + 0xc0) + 0x5c) != 0 ? R<u64>(R<u64>(lights + 0x20) + 0x48) : 0);
+    const u64 async_ctx = R<u64>(sp + 0xd8);
+    LabelWait(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(Virtual(async_ctx, 0xa8))(async_ctx));
+    reinterpret_cast<Call2>(Virtual(async_ctx, 0xb0))(async_ctx, R<u64>(sp + 0x3b0));
+    {
+        const u64 jobs = R<u64>(R<u64>(Global(EngineCore)) + 0xf8);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(0x01d77ac0))(jobs + 0x138);
+        const u32 count = R<u32>(jobs + 0x140);
+        for (u32 i = 0; i < count; ++i) {
+            const u64 entry = R<u64>(R<u64>(jobs + 0x138) + 8ull * i);
+            if (R<u32>(entry + 0x74) == 2) {
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64)>(Virtual(entry, 0x30))(entry, async_ctx, R<u64>(sp + 0xc8));
+                s19_gpu_jobs.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        u32 expected = 1;
+        __atomic_compare_exchange_n(reinterpret_cast<u32*>(jobs + 0x14c), &expected, 0u, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    }
+    {
+        const u32 flag = R<u32>(sp + 0x528);
+        W<u32>(sp + 0x380, flag);
+        const u32 bit2 = (R<u32>(R<u64>(view + 0x448) + 0x300) & 4) >> 2;
+        const u32 fog_applied = (R<u32>(sp + 0x340) != 0 && bit2 == 0) ? 1 : 0;
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u64, u64, u64, u64)>(Global(0x01c72a20))(rd, lights, R<u64>(sp + 0xd0), R<u64>(rd + 0x3b0),
+                                                                                                            R<u64>(rd + 0x3a8), view, flag, bit2, fog_applied);
+    }
+    c->r13 = rd;
+    c->r14 = view;
+    c->r12 = R<u64>(sp + 0xd0); // the env set, read again at 0x01c66f1c
+    c->r15 = 0;
+    s19_frames.fetch_add(1, std::memory_order_relaxed);
+    return Global(0x01c66b57);
+}
+
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* c) {
     SceneRecordsVerifyEnd(c); // S4's verify end sits at this address
     if (LegacyOn()) {
@@ -3550,6 +3618,7 @@ nlohmann::json Report() {
             {"s3_light_records", {{"frames", s3_frames.load()}, {"lights", s3_lights.load()}, {"second_buffer", s3_second.load()}, {"projectors", s3_projectors.load()},
                                   {"verify_frames", s3_verify_frames.load()}, {"verify_records", s3_verify_records.load()}, {"verify_exact", s3_verify_exact.load()},
                                   {"verify_close", s3_verify_close.load()}, {"verify_differ", s3_verify_differ.load()}, {"first_differ_offset", s3_first_differ_offset.load()}}},
+            {"s19_transparents", {{"frames", s19_frames.load()}, {"callbacks", s19_callbacks.load()}, {"gpu_jobs", s19_gpu_jobs.load()}}},
             {"s18b_late_decals", {{"frames", s18b_frames.load()}, {"depth_flag", s18b_depth_flag.load()}, {"shadow_mask", s18b_shadow_mask.load()}, {"boxes", s18b_boxes.load()},
                                   {"forward", s18b_forward.load()}}},
             {"s18a_fog_apply", {{"frames", s18a_frames.load()}, {"applied", s18a_applied.load()}}},

@@ -89,6 +89,10 @@ u64 PS4_SYSV_ABI FogApply(GuestHooks::MidContext* context);
 /// continues at 0x01c6674b.
 u64 PS4_SYSV_ABI LateDecals(GuestHooks::MidContext* context);
 
+/// S19, the custom callbacks (bit 2), the lit view export, the async / graphics label exchange, the engine's GPU job callbacks and the first transparent
+/// list pass: mid hook at 0x01c6674b (S18b's end), continues at 0x01c66b57. No PS4 packet (TLG_VKB only).
+u64 PS4_SYSV_ABI Transparents(GuestHooks::MidContext* context);
+
 /// The object id buffers (A6b-a): mid hook at 0x01c5c67d, continues at 0x01c5d2a4.
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* context);
 
