@@ -355,11 +355,11 @@ u64 PS4_SYSV_ABI ShadowViewPass(u64 pass, u64 ctx_object, u64 frame, u64 view, u
     Lock(pass + 0x4004);
     const u32 points = R<u32>(pass + 0x4000);
     if (points != 0) {
-        u64 mapped = 0;
+        u64 mapped[2] = {}; // the engine's mapped record is 16 bytes (pointer, row pitch, depth pitch)
         using Map = s32(PS4_SYSV_ABI*)(u64, u64, u32, u32, u32, u32, u64*);
-        const s32 mapped_ok = reinterpret_cast<Map>(ctx.Slot(0x98))(ctx_object, R<u64>(pass + 0x4180), 0, 4, 0, points << 4, &mapped);
+        const s32 mapped_ok = reinterpret_cast<Map>(ctx.Slot(0x98))(ctx_object, R<u64>(pass + 0x4180), 0, 4, 0, points << 4, mapped);
         if (mapped_ok >= 0) {
-            std::memcpy(reinterpret_cast<void*>(mapped), reinterpret_cast<const void*>(frame + 0x29e20), 0x10ull * points);
+            std::memcpy(reinterpret_cast<void*>(mapped[0]), reinterpret_cast<const void*>(frame + 0x29e20), 0x10ull * points);
             reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u32)>(ctx.Slot(0xc8))(ctx_object, R<u64>(pass + 0x4180), 0);
         } else {
             sv_map_failed.fetch_add(1, std::memory_order_relaxed);
