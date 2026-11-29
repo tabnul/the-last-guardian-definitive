@@ -38,6 +38,14 @@ u64 PS4_SYSV_ABI GBufferFirst(GuestHooks::MidContext* context);
 /// S6, the scene-textured G-buffer list, the env depth copy and the second depth pre-pass: mid hook at 0x01c5dbf5 (S5's end), continues at 0x01c5e049.
 u64 PS4_SYSV_ABI GBufferSecond(GuestHooks::MidContext* context);
 
+/// S7, the deferred decals: mid hook at 0x01c5e049 (S6's end), continues at 0x01c5e70c.
+u64 PS4_SYSV_ABI DeferredDecals(GuestHooks::MidContext* context);
+
+/// S8 study (TLG_VKB_RS_DUMP=s8): the cascade constants' inputs at 0x01c5e70c and the block render device + 0x2e20 .. 0x316f at 0x01c5fd06, a few frames into
+/// user/log/s8_dump.bin.
+u64 PS4_SYSV_ABI CascadeConstantsStart(GuestHooks::MidContext* context);
+u64 PS4_SYSV_ABI CascadeConstantsEnd(GuestHooks::MidContext* context);
+
 /// The object id buffers (A6b-a): mid hook at 0x01c5c67d, continues at 0x01c5d2a4.
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* context);
 

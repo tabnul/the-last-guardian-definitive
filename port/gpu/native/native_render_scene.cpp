@@ -53,6 +53,14 @@
 // frame parity (0x01c6e320); view + 0x760: depth only pre-pass; Pro off; 0x01c81ae0 on the current env. After: rbx = the view, r13 = the render device,
 // rsp + 0x80 = view + 0x760.
 //
+// S7, the deferred decals (L2858-3158, view + 0x6a0, count + 0x6a8). A unit cube (36 corners: the index table 0x025b0460 into the corner table 0x0691f0c0, filled once
+// from 0x024fd9a0) is appended to the decal vertex buffer (render device + 0x3ff8, after its + 0x3ff0 vertices, + 0x3ff0 += 36); targets = the default env set
+// (env + 0x80 targets from env + 0x50, at most 8) with the previous env depth; depth-stencil + 0x3bf8, rasterizer + 0x3c48, stage-1 slot ctx + 0xa28 = the current env
+// depth view, vertex buffer + 0x3ff8 (stride 16), input layout + 0x3d68, topology 4, VS + 0x7e8. Per decal whose object (0x01d67680 of its id) has textures: blend by
+// its mode (+ 0x158: 2 -> 3, 3 -> 4, else 2; render device + 0x3ca8[n]), PS + 0x8e8[0x40 + (+ 0xd4 bit 0) + 2 (blend 2)], its constants (decal + 0x10 .. + 0x13f) into
+// the block render device + 0x3510 written to the buffer + 0x3640, its textures (0x01c92b60) and a 36-vertex draw. Then the stage-1 slot table ctx + 0x980 is cleared.
+// After: r9 = the view, r13 = the render device.
+//
 // A6b-a, the object id buffers (line notes L2011-2451). When the view has any of its six instance features on (view + 0x510 / 0x528 / 0x540 / 0x558 / 0x570 / 0x588)
 // and the engine core's object system exists (0x069a1b40 + 0xf0 -> [0]), its item list (system + 0x20, 0x50 bytes an item, count + 0x40; the number of items the GPU
 // lists are sized for at + 0x28; lock + 0x50) fills three write-discard buffers of the render device for the GPU:
@@ -72,6 +80,7 @@
 #include <vector>
 #include <atomic>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <thread>
 #include <nlohmann/json.hpp>
@@ -158,6 +167,9 @@ constexpr u64 GBufferFirstEnd = 0x01c5dbf5, PostFilterDriver = 0x01c6ccb0, Clear
               DrawGBufferPrimitives = 0x01c76710;
 std::atomic<u64> s6_frames{0}, s6_scene_lists{0}, s6_zpasses{0};
 constexpr u64 GBufferSecondEnd = 0x01c5e049, ExCsDepthCopy = 0x0248e800, ProLodBias = 0x01c6e320, ProFrameParity = 0x0691f098, EnvFinish = 0x01c81ae0;
+std::atomic<u64> s7_frames{0}, s7_decals{0}, s7_frames_with{0}, s7_no_textures{0};
+constexpr u64 DeferredDecalsEnd = 0x01c5e70c, CubeGuard = 0x0691f0b0, CubeCorners = 0x0691f0c0, CubeCornerSource = 0x024fd9a0, CubeIndices = 0x025b0460,
+              GuardAcquire = 0x024bd958, GuardRelease = 0x024bd8e8, DecalObject = 0x01d67680, DecalTextures = 0x01c92b60, DrawVertices = 0x02488220;
 std::atomic<u64> s4_frames{0}, s4_probes{0}, s4_items{0}, s4_decals{0}, s4_decal_lights{0};
 constexpr u64 SceneRecordsEnd = 0x01c5c67d, SortFn = 0x024bd948, ItemCompare = 0x01c6cc80, DecalRecord = 0x01c59160, CasterList = 0x01c804a0,
               FrameHook = 0x01d4c160, FrameHookObject = 0x069a3838;
@@ -1404,6 +1416,166 @@ u64 PS4_SYSV_ABI GBufferSecond(GuestHooks::MidContext* c) {
     return Global(GBufferSecondEnd);
 }
 
+namespace {
+/// A shader slot of the draw context (64-bit reference counts at + 8, released through virtual + 0x10), as the engine's inline swap.
+void SetShader(u64 ctx, u64 slot, u64 shader, u8 dirty_bit) {
+    const u64 old = R<u64>(ctx + slot);
+    if (old == shader) {
+        return;
+    }
+    if (old != 0 && std::atomic_ref<u64>(*reinterpret_cast<u64*>(old + 8)).fetch_sub(1) == 1) {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(R<u64>(R<u64>(old) + 0x10))(old);
+    }
+    W<u64>(ctx + slot, shader);
+    if (shader != 0) {
+        std::atomic_ref<u64>(*reinterpret_cast<u64*>(shader + 8)).fetch_add(1);
+    }
+    W<u8>(ctx + 0x46a0, R<u8>(ctx + 0x46a0) | dirty_bit);
+}
+} // namespace
+
+u64 PS4_SYSV_ABI DeferredDecals(GuestHooks::MidContext* c) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 view = c->rbx, rd = c->r13, sp = c->rsp;
+    const u32 decals = R<u32>(view + 0x6a8);
+    if (decals != 0) {
+        s7_frames_with.fetch_add(1, std::memory_order_relaxed);
+        const u64 env_texture = reinterpret_cast<Call2>(Global(DefaultEnvTexture))(rd, R<u64>(view + 0x290));
+        const u64 env = R<u64>(env_texture);
+        const u32 targets = R<u32>(env + 0x80);
+        if (targets >= 9) {
+            return 0; // the engine's assert path (OMSetRenderTargets)
+        }
+        const u32 first = R<u32>(rd + 0x3ff0);
+        if (R<u8>(Global(CubeGuard)) == 0 && reinterpret_cast<s32(PS4_SYSV_ABI*)(u64)>(Global(GuardAcquire))(Global(CubeGuard)) != 0) {
+            std::memcpy(reinterpret_cast<void*>(Global(CubeCorners)), reinterpret_cast<const void*>(Global(CubeCornerSource)), 0x80);
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(GuardRelease))(Global(CubeGuard));
+        }
+        const s32 mapped = reinterpret_cast<MapFn>(Global(0x0247f990))(R<u64>(rd + 0x2d8), R<u64>(rd + 0x3ff8), 0, first != 0 ? 5 : 4, 0, 0, sp + 0x860);
+        if (mapped >= 0) {
+            const u64 out = R<u64>(sp + 0x860) + 16ull * first;
+            if (out != 0) {
+                for (u32 k = 0; k < 36; ++k) {
+                    const s64 index = R<s32>(Global(CubeIndices) + 4ull * k);
+                    std::memcpy(reinterpret_cast<void*>(out + 16ull * k), reinterpret_cast<const void*>(Global(CubeCorners) + 16 * index), 0x10);
+                }
+                W<u32>(rd + 0x3ff0, R<u32>(rd + 0x3ff0) + 0x24);
+            }
+        }
+        u64 ctx = R<u64>(rd + 0x2d8);
+        W<u32>(ctx + 0x4484, targets);
+        std::memcpy(reinterpret_cast<void*>(ctx + 0x4488), reinterpret_cast<const void*>(env + 0x50), 8ull * targets);
+        std::memset(reinterpret_cast<void*>(ctx + 0x4488 + 8ull * targets), 0, 8ull * (8 - targets));
+        W<u8>(ctx + 0x44c8, 1);
+        W<u64>(ctx + 0x44d0, R<u64>(R<u64>(rd + 0x3a8) + 0x30));
+        W<u8>(ctx + 0x44d8, 1);
+        if (R<u64>(ctx + 0x46c8) != R<u64>(rd + 0x3bf8)) {
+            W<u64>(ctx + 0x46c8, R<u64>(rd + 0x3bf8));
+            W<u8>(ctx + 0x46d8, 1);
+        }
+        SetRasterizer(rd, 0x3c48, 0x20);
+        ctx = R<u64>(rd + 0x2d8);
+        W<u64>(ctx + 0xa28, R<u64>(R<u64>(R<u64>(rd + 0x3b0) + 0x50) + 0x48));
+        W<u64>(ctx + 0x70, R<u64>(rd + 0x3ff8));
+        W<u32>(ctx + 0x170, 0x10);
+        W<u32>(ctx + 0x1f0, 0);
+        W<u64>(ctx + 0x68, R<u64>(rd + 0x3d68));
+        if (R<u32>(ctx + 0x4480) != 4) {
+            W<u32>(ctx + 0x4480, 4);
+            W<u8>(ctx + 0x447c, R<u8>(ctx + 0x447c) | 1);
+        }
+        SetShader(ctx, 0x4698, R<u64>(rd + 0x7e8), 1);
+        u32 blend = 0xffffffffu, pixel = 0xffffffffu;
+        for (u32 i = 0; i < R<u32>(view + 0x6a8); ++i) {
+            const u64 decal = R<u64>(R<u64>(view + 0x6a0) + 8ull * i);
+            const u64 object = reinterpret_cast<u64(PS4_SYSV_ABI*)(u32)>(Global(DecalObject))(R<u32>(decal));
+            if (object == 0 || R<u64>(object + 0x38) == 0) {
+                s7_no_textures.fetch_add(1, std::memory_order_relaxed);
+                continue;
+            }
+            const u32 mode = R<u32>(object + 0x158);
+            const u32 b = mode == 2 ? 3 : (mode == 3 ? 4 : 2);
+            if (blend != b) {
+                blend = b;
+                SetBlend(rd, 0x3ca8 + 8ull * b);
+            }
+            const u32 ps = (R<u32>(object + 0xd4) & 1) + (b == 2 ? 2 : 0) + 0x40;
+            if (pixel != ps) {
+                SetShader(R<u64>(rd + 0x2d8), 0x4690, R<u64>(rd + 16ull * ps + 0x8e8), 2);
+                pixel = ps;
+            }
+            std::memcpy(reinterpret_cast<void*>(rd + 0x3590), reinterpret_cast<const void*>(decal + 0xc0), 0x40);
+            std::memcpy(reinterpret_cast<void*>(rd + 0x3510), reinterpret_cast<const void*>(decal + 0x40), 0x40);
+            std::memcpy(reinterpret_cast<void*>(rd + 0x3550), reinterpret_cast<const void*>(decal + 0x80), 0x40);
+            std::memcpy(reinterpret_cast<void*>(rd + 0x35d0), reinterpret_cast<const void*>(decal + 0x100), 0x40);
+            std::memcpy(reinterpret_cast<void*>(rd + 0x3610), reinterpret_cast<const void*>(decal + 0x10), 0x10);
+            std::memcpy(reinterpret_cast<void*>(rd + 0x3620), reinterpret_cast<const void*>(decal + 0x20), 0x10);
+            std::memcpy(reinterpret_cast<void*>(rd + 0x3630), reinterpret_cast<const void*>(decal + 0x30), 0x10);
+            const u64 dc = R<u64>(rd + 0x2d8);
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u32, u64, u64, u32, u32)>(R<u64>(R<u64>(dc) + 0xd0))(dc, R<u64>(rd + 0x3640), 0, 0, rd + 0x3510, 0, 0);
+            reinterpret_cast<Call2>(Global(DecalTextures))(R<u64>(rd + 0x2d8), object);
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32)>(Global(DrawVertices))(R<u64>(rd + 0x2d8), 0x24, first);
+            s7_decals.fetch_add(1, std::memory_order_relaxed);
+        }
+        std::memset(reinterpret_cast<void*>(R<u64>(rd + 0x2d8) + 0x980), 0, 0x400);
+    }
+    c->r9 = view;
+    c->r13 = rd;
+    s7_frames.fetch_add(1, std::memory_order_relaxed);
+    return Global(DeferredDecalsEnd);
+}
+
+namespace {
+bool S8DumpOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_RS_DUMP"); return e != nullptr && std::string{e}.find("s8") != std::string::npos; }();
+    return on;
+}
+struct S8Dump {
+    std::vector<u8> sample;
+    bool armed{false};
+    u32 written{0};
+    u64 seen{0};
+};
+S8Dump t_s8d;
+} // namespace
+
+u64 PS4_SYSV_ABI CascadeConstantsStart(GuestHooks::MidContext* c) {
+    if (!S8DumpOn() || t_s8d.written >= 24) {
+        return 0;
+    }
+    const u64 view = c->r9;
+    if (++t_s8d.seen % 97 != 0 || R<u8>(view + 0xa49) == 0) {
+        return 0;
+    }
+    auto& v = t_s8d.sample;
+    v.assign(0x10 + 0xc00 + 4 * 0x100 + 0x350, 0);
+    W<u32>(reinterpret_cast<u64>(v.data()), R<u8>(view + 0xa49));
+    W<u32>(reinterpret_cast<u64>(v.data()) + 4, R<u32>(R<u64>(Global(0x0689eed8)) + 0x4118));
+    std::memcpy(v.data() + 0x10, reinterpret_cast<const void*>(view), 0xc00);
+    for (u32 i = 0; i < 4 && i < R<u8>(view + 0xa49); ++i) {
+        std::memcpy(v.data() + 0x10 + 0xc00 + 0x100 * i, reinterpret_cast<const void*>(R<u64>(view + 0x7a8 + 8ull * i)), 0x100);
+    }
+    t_s8d.armed = true;
+    return 0;
+}
+
+u64 PS4_SYSV_ABI CascadeConstantsEnd(GuestHooks::MidContext* c) {
+    if (!t_s8d.armed) {
+        return 0;
+    }
+    t_s8d.armed = false;
+    auto& v = t_s8d.sample;
+    std::memcpy(v.data() + 0x10 + 0xc00 + 0x400, reinterpret_cast<const void*>(c->r13 + 0x2e20), 0x350);
+    if (FILE* f = std::fopen("log/s8_dump.bin", t_s8d.written == 0 ? "wb" : "ab")) {
+        std::fwrite(v.data(), 1, v.size(), f);
+        std::fclose(f);
+        ++t_s8d.written;
+    }
+    return 0;
+}
+
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* c) {
     SceneRecordsVerifyEnd(c); // S4's verify end sits at this address
     if (LegacyOn()) {
@@ -1435,6 +1607,8 @@ nlohmann::json Report() {
             {"s3_light_records", {{"frames", s3_frames.load()}, {"lights", s3_lights.load()}, {"second_buffer", s3_second.load()}, {"projectors", s3_projectors.load()},
                                   {"verify_frames", s3_verify_frames.load()}, {"verify_records", s3_verify_records.load()}, {"verify_exact", s3_verify_exact.load()},
                                   {"verify_close", s3_verify_close.load()}, {"verify_differ", s3_verify_differ.load()}, {"first_differ_offset", s3_first_differ_offset.load()}}},
+            {"s7_deferred_decals", {{"frames", s7_frames.load()}, {"decals", s7_decals.load()}, {"frames_with_decals", s7_frames_with.load()},
+                                    {"without_textures", s7_no_textures.load()}}},
             {"s6_gbuffer_second", {{"frames", s6_frames.load()}, {"scene_lists", s6_scene_lists.load()}, {"z_passes", s6_zpasses.load()}}},
             {"s5_gbuffer_first", {{"frames", s5_frames.load()}, {"async_posts", s5_async_posts.load()}, {"label_waits", s5_waits.load()}, {"z_passes", s5_zpasses.load()},
                                   {"gbuffer_lists", s5_gbuffer.load()}}},

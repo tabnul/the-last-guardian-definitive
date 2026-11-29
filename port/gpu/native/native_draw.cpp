@@ -12808,6 +12808,15 @@ u64 FindHandler(const std::string& name) {
     if (name == "render_scene_s6") { // A6b (engine ownership plan)
         return reinterpret_cast<u64>(&NativeRenderScene::GBufferSecond);
     }
+    if (name == "render_scene_s7") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::DeferredDecals);
+    }
+    if (name == "render_scene_s8_start") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::CascadeConstantsStart);
+    }
+    if (name == "render_scene_s8_end") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::CascadeConstantsEnd);
+    }
     if (name == "job_loop_top") {
         return reinterpret_cast<u64>(&NativeJobGen::JobLoopTop);
     }
