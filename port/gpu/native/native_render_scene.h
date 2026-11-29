@@ -20,6 +20,11 @@ u64 PS4_SYSV_ABI CascadeShadows(GuestHooks::MidContext* context);
 /// S2, the scene setup: mid hook at 0x01c59cbd (S1's end), continues at 0x01c5a1d0.
 u64 PS4_SYSV_ABI SceneSetup(GuestHooks::MidContext* context);
 
+/// S3, the light records: mid hook at 0x01c5a1d0 (S2's end), continues at 0x01c5ba65. With TLG_VKB_RS_VERIFY=s3 the engine's code runs and ours is compared with it
+/// (S3VerifyEnd, a mid hook at 0x01c5ba65).
+u64 PS4_SYSV_ABI LightRecords(GuestHooks::MidContext* context);
+u64 PS4_SYSV_ABI LightRecordsVerifyEnd(GuestHooks::MidContext* context);
+
 /// The object id buffers (A6b-a): mid hook at 0x01c5c67d, continues at 0x01c5d2a4.
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* context);
 

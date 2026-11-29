@@ -2,6 +2,20 @@
   "ghidra_image_base": "0x1000000",
   "hooks": [
     {
+      "name": "RenderSceneS3VerifyEnd",
+      "ghidra": "0x1c5ba65",
+      "mode": "mid",
+      "handler": "render_scene_s3_verify_end",
+      "expect": "448bbc2464010000"
+    },
+    {
+      "name": "RenderSceneS3Lights",
+      "ghidra": "0x1c5a1d0",
+      "mode": "mid",
+      "handler": "render_scene_s3",
+      "expect": "488b842488010000"
+    },
+    {
       "name": "RenderSceneS2Setup",
       "ghidra": "0x1c59cbd",
       "mode": "mid",
