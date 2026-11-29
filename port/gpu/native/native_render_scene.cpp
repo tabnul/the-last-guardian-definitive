@@ -169,6 +169,13 @@
 // shader from the variant cache (0x01c8ffd0, key {0x01c905e0, rsp + 0x4c (| 0x200 with HDR + 0x18a51), 1}), 3 vertices; the lighting set moves to E[2].
 // After: r13 = the render device.
 //
+// S18b (L7629-7801), with the depth flag (rsp + 0x9b): the Pro LOD bias; D = DefaultEnvTexture (view + 0x290); the render object's viewport; targets
+// unbound; ClearRenderTargetView (D[4] + 0x50, the 0x02523930 colour); view + 0xa49: 0x01c6eaa0 (cascade shadow mask); per shadowed light slot: 0x01c6ed40
+// (decal boxes); one target (the lighting set + 0x50) with the previous env depth, depth-stencil default, blend + 0x3ca8; with view + 0x720 or + 0x4e0:
+// rasterizer + 0x3c40, ctx + 0xb10 .. = (+ 0x4080, the current env depth view, D[8] -> + 0x90 -> + 0x48, scene textures settings + 0x140 / + 0x148), the
+// forward pass of view + 0x718 (mode 0), the render object's viewport, 4 targets (the lighting set + 0x50, D[0] + 0x50 .. + 0x60) with the previous env + 0x30,
+// the forward pass of view + 0x4d8 (mode 2), the slots cleared; Pro off; 0x01c81ae0 on the previous env. After: rcx = the view, r12 = settings, r13 = the device.
+//
 // A6b-a, the object id buffers (line notes L2011-2451). When the view has any of its six instance features on (view + 0x510 / 0x528 / 0x540 / 0x558 / 0x570 / 0x588)
 // and the engine core's object system exists (0x069a1b40 + 0xf0 -> [0]), its item list (system + 0x20, 0x50 bytes an item, count + 0x40; the number of items the GPU
 // lists are sized for at + 0x28; lock + 0x50) fills three write-discard buffers of the render device for the GPU:
@@ -369,6 +376,7 @@ std::atomic<u64> s16_frames{0}, s16_forward{0}, s16_fullscreen{0};
 std::atomic<u64> s17_frames{0}, s17_fog{0}, s17_lit_slots{0};
 std::atomic<u64> s17b_frames{0}, s17b_march{0}, s17b_rebuilds{0}, s17b_errors{0};
 std::atomic<u64> s18a_frames{0}, s18a_applied{0};
+std::atomic<u64> s18b_frames{0}, s18b_depth_flag{0}, s18b_shadow_mask{0}, s18b_boxes{0}, s18b_forward{0};
 std::atomic<u64> s4_frames{0}, s4_probes{0}, s4_items{0}, s4_decals{0}, s4_decal_lights{0};
 constexpr u64 SceneRecordsEnd = 0x01c5c67d, SortFn = 0x024bd948, ItemCompare = 0x01c6cc80, DecalRecord = 0x01c59160, CasterList = 0x01c804a0,
               FrameHook = 0x01d4c160, FrameHookObject = 0x069a3838;
@@ -3425,6 +3433,92 @@ u64 PS4_SYSV_ABI FogApply(GuestHooks::MidContext* c) {
     return Global(0x01c661f6);
 }
 
+u64 PS4_SYSV_ABI LateDecals(GuestHooks::MidContext* c) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 rd = c->r13, sp = c->rsp;
+    const u64 view = R<u64>(sp + 0x3c0);
+    s18b_frames.fetch_add(1, std::memory_order_relaxed);
+    if (R<u8>(sp + 0x9b) != 0) {
+        if (R<u64>(rd + 0x8930) != 0) {
+            const float bias = R<u32>(Global(ProFrameParity)) != 0 ? R<float>(Global(0x024f1530)) : R<float>(Global(0x024f152c));
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float)>(Global(ProLodBias))(R<u64>(rd + 0x2d8), bias);
+        }
+        const u64 d = reinterpret_cast<Call2>(Global(DefaultEnvTexture))(rd, R<u64>(view + 0x290));
+        const u64 object = R<u64>(view + 0x290);
+        W<u64>(sp + 0x380, d);
+        W<u64>(sp + 0x330, object);
+        Viewport(rd, R<u32>(object + 0x4c), R<u32>(object + 0x50));
+        UnbindTargets(rd, 0);
+        std::memcpy(reinterpret_cast<void*>(sp + 0x860), reinterpret_cast<const void*>(Global(0x02523930)), 0x10);
+        const u64 d4 = R<u64>(d + 0x20);
+        const u64 previous_depth = R<u64>(R<u64>(rd + 0x3a8) + 0x48);
+        const u64 previous_depth_view = R<u64>(R<u64>(R<u64>(rd + 0x3a8) + 0x50) + 0x48);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(ClearRtv))(R<u64>(rd + 0x2d8), R<u64>(d4 + 0x50), sp + 0x860);
+        if (R<u8>(view + 0xa49) != 0) {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Global(0x01c6eaa0))(rd, d4, previous_depth, previous_depth_view, view);
+            s18b_shadow_mask.fetch_add(1, std::memory_order_relaxed);
+        }
+        for (u32 i = 0; i < R<u32>(rd + 0x4400); ++i) {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u32, u64)>(Global(0x01c6ed40))(rd, view, d4, previous_depth, previous_depth_view,
+                                                                                                    R<u32>(rd + 0x43f0 + 4ull * i), 1);
+            s18b_boxes.fetch_add(1, std::memory_order_relaxed);
+        }
+        {
+            const u64 ctx = R<u64>(rd + 0x2d8);
+            W<u32>(ctx + 0x4484, 1);
+            W<u64>(ctx + 0x4488, R<u64>(R<u64>(sp + 0xb8) + 0x50));
+            std::memset(reinterpret_cast<void*>(ctx + 0x4490), 0, 0x38);
+            W<u8>(ctx + 0x44c8, 1);
+            W<u64>(ctx + 0x44d0, previous_depth);
+            W<u8>(ctx + 0x44d8, 1);
+        }
+        SetDefaultDepthStencil(rd);
+        SetBlend(rd, 0x3ca8);
+        if (R<u32>(view + 0x720) != 0 || R<u32>(view + 0x4e0) != 0) {
+            const u64 d0 = R<u64>(d);
+            W<u64>(sp + 0x310, d0);
+            const u64 settings = R<u64>(R<u64>(view + 0x448) + 0x2b0);
+            const u64 probe = R<u64>(R<u64>(R<u64>(d + 0x40) + 0x90) + 0x48);
+            W<u64>(sp + 0x320, probe);
+            const u64 current_depth_view = R<u64>(R<u64>(R<u64>(rd + 0x3b0) + 0x50) + 0x48);
+            const u64 v140 = GpuView(rd, R<u64>(settings + 0x140));
+            W<u64>(sp + 0x2e0, view + 0x718);
+            const u64 v148 = GpuView(rd, R<u64>(settings + 0x148));
+            W<u64>(sp + 0x2c0, current_depth_view);
+            W<u64>(sp + 0x2d0, v148);
+            SetRasterizer(rd, 0x3c40, 0);
+            const u64 inputs[5] = {R<u64>(rd + 0x4080), current_depth_view, probe, v140, v148};
+            std::memcpy(reinterpret_cast<void*>(R<u64>(rd + 0x2d8) + 0xb10), inputs, sizeof(inputs));
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u32)>(Global(0x01c779a0))(rd, d, view, view + 0x718, 0);
+            Viewport(rd, R<u32>(object + 0x4c), R<u32>(object + 0x50));
+            {
+                const u64 ctx = R<u64>(rd + 0x2d8);
+                W<u32>(ctx + 0x4484, 4);
+                W<u64>(ctx + 0x4488, R<u64>(R<u64>(sp + 0xb8) + 0x50));
+                std::memcpy(reinterpret_cast<void*>(ctx + 0x4490), reinterpret_cast<const void*>(d0 + 0x50), 0x10);
+                W<u64>(ctx + 0x44a0, R<u64>(d0 + 0x60));
+                std::memset(reinterpret_cast<void*>(ctx + 0x44a8), 0, 0x20);
+                W<u8>(ctx + 0x44c8, 1);
+                W<u64>(ctx + 0x44d0, R<u64>(R<u64>(rd + 0x3a8) + 0x30));
+                W<u8>(ctx + 0x44d8, 1);
+                std::memcpy(reinterpret_cast<void*>(ctx + 0xb10), inputs, sizeof(inputs));
+            }
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u32)>(Global(0x01c779a0))(rd, d, view, view + 0x4d8, 2);
+            std::memset(reinterpret_cast<void*>(R<u64>(rd + 0x2d8) + 0xb10), 0, 0x28);
+            s18b_forward.fetch_add(1, std::memory_order_relaxed);
+        }
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(ProOff))(rd);
+        reinterpret_cast<Call2>(Global(EnvFinish))(R<u64>(rd + 0x3a8), R<u64>(rd + 0x2d8));
+        s18b_depth_flag.fetch_add(1, std::memory_order_relaxed);
+    }
+    c->rcx = view;
+    c->r12 = R<u64>(sp + 0xc0);
+    c->r13 = rd;
+    return Global(0x01c6674b);
+}
+
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* c) {
     SceneRecordsVerifyEnd(c); // S4's verify end sits at this address
     if (LegacyOn()) {
@@ -3456,6 +3550,8 @@ nlohmann::json Report() {
             {"s3_light_records", {{"frames", s3_frames.load()}, {"lights", s3_lights.load()}, {"second_buffer", s3_second.load()}, {"projectors", s3_projectors.load()},
                                   {"verify_frames", s3_verify_frames.load()}, {"verify_records", s3_verify_records.load()}, {"verify_exact", s3_verify_exact.load()},
                                   {"verify_close", s3_verify_close.load()}, {"verify_differ", s3_verify_differ.load()}, {"first_differ_offset", s3_first_differ_offset.load()}}},
+            {"s18b_late_decals", {{"frames", s18b_frames.load()}, {"depth_flag", s18b_depth_flag.load()}, {"shadow_mask", s18b_shadow_mask.load()}, {"boxes", s18b_boxes.load()},
+                                  {"forward", s18b_forward.load()}}},
             {"s18a_fog_apply", {{"frames", s18a_frames.load()}, {"applied", s18a_applied.load()}}},
             {"s17b_fog_passes", {{"frames", s17b_frames.load()}, {"march", s17b_march.load()}, {"rebuilds", s17b_rebuilds.load()}, {"errors", s17b_errors.load()}}},
             {"s17_fog_constants", {{"frames", s17_frames.load()}, {"fog", s17_fog.load()}, {"lit_slots", s17_lit_slots.load()}, {"verify_frames", s17_verify_frames.load()}, {"verify_words", s17_verify_words.load()}, {"verify_differ", s17_verify_differ.load()}, {"verify_first", s17_verify_first.load()}}},

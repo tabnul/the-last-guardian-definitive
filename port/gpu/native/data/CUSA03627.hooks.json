@@ -2,6 +2,13 @@
   "ghidra_image_base": "0x1000000",
   "hooks": [
     {
+      "name": "RenderSceneS18LateDecals",
+      "ghidra": "0x1c661f6",
+      "mode": "mid",
+      "handler": "render_scene_s18b",
+      "expect": "488b8c24c0030000"
+    },
+    {
       "name": "RenderSceneS18FogApply",
       "ghidra": "0x1c65e8e",
       "mode": "mid",

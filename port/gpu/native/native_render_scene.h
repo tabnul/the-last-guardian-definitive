@@ -85,6 +85,10 @@ u64 PS4_SYSV_ABI FogPasses(GuestHooks::MidContext* context);
 /// S18a, the fog apply (or the fog-off copy): mid hook at 0x01c65e8e (S17's join), continues at 0x01c661f6.
 u64 PS4_SYSV_ABI FogApply(GuestHooks::MidContext* context);
 
+/// S18b, the depth-flag decal set after lighting (cascade shadow mask, spot shadow decal boxes, the two forward lists): mid hook at 0x01c661f6 (S18a's end),
+/// continues at 0x01c6674b.
+u64 PS4_SYSV_ABI LateDecals(GuestHooks::MidContext* context);
+
 /// The object id buffers (A6b-a): mid hook at 0x01c5c67d, continues at 0x01c5d2a4.
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* context);
 
