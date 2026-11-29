@@ -96,6 +96,16 @@
 // depth-stencil + 0x3c40 (0), index format 0x39, input layout + 0x3d68, topology 4, the sky texture in stage-1 slot ctx + 0x980, one indexed draw in the Pro bracket.
 // After: r9 = the view, rbx = the render device.
 //
+// S12b (L4658-5153), the atmosphere path (scene + 0x2b8 = the sky settings S, scene + 0x2b0 = the env E): DrawSkyboxCloud (0x01c7fc90) at the second env set's size
+// times S + 0x12c (clamped to [0x024f1534, 1]); with the cloud targets (render device + 0x4040 / + 0x4050): the cloud target + 0x60 alone, its viewport; the
+// atmosphere block render device + 0x3810 .. 0x38cf (scattering colours from S's colour bytes times their scales (0x024f1538 = 1 / 255), the sun direction from the
+// view's sun (view + 0x334: + 0x340 .. 0x358) or from S + 0xb0 .. 0xbc as a quaternion's axis, the HDR scale tables 0x02538998 / 0x025389a0 by render device globals
+// + 0x18a51, S + 0x70 .. 0x153 copied) into the buffer + 0x38d0, bound at ctx + 0x2e0 and + 0x360; the atmosphere pass state (rasterizer + 0x3bf0, blend + 0x3ca8,
+// depth-stencil + 0x3c40, layout + 0x3d90, topology 4, VS + 0x818, PS + 0xd68) and its 11 textures (S + 0x28 .. 0x50, E + 0x140 / + 0x148, S + 0x58 / + 0x60) in
+// ctx + 0x988 .. 0x9d0; the cloud dome (render device + 0x4048: its render texture with buffers made once, vertex / index buffers, the mesh texture in ctx + 0x580,
+// blend + 0x3cb0, one indexed draw); then the composite: viewport of env2, no input layout, targets env2 + 0x50, env + 0x50, velocity, depth-stencil + 0x3c40, blend
+// + 0x3ca8, VS + 0x808, PS + 0xd58, the cloud target view in ctx + 0x980, a 3-vertex draw in the Pro bracket, stage-1 slots cleared.
+//
 // A6b-a, the object id buffers (line notes L2011-2451). When the view has any of its six instance features on (view + 0x510 / 0x528 / 0x540 / 0x558 / 0x570 / 0x588)
 // and the engine core's object system exists (0x069a1b40 + 0xf0 -> [0]), its item list (system + 0x20, 0x50 bytes an item, count + 0x40; the number of items the GPU
 // lists are sized for at + 0x28; lock + 0x50) fills three write-discard buffers of the render device for the GPU:
@@ -109,6 +119,8 @@
 // after: r13 = the render device, rcx = rbx = the view.
 
 #include <intrin.h>
+// the engine computes in plain float multiplies and adds (no fused multiply-add): keep ours the same, bit for bit
+#pragma clang fp contract(off)
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -208,7 +220,85 @@ constexpr u64 DeferredDecalsEnd = 0x01c5e70c, CubeGuard = 0x0691f0b0, CubeCorner
 std::atomic<u64> s9_frames{0};
 std::atomic<u64> s10a_frames{0}, s10a_simulations{0}, s10a_emitters{0}, s10_group_dispatches{0};
 std::atomic<u64> s11_frames{0}, s11_spot_boxes{0};
-std::atomic<u64> s12_frames{0}, s12_no_sky{0}, s12_mesh{0}, s12_atmosphere_engine{0};
+std::atomic<u64> s12_frames{0}, s12_no_sky{0}, s12_mesh{0}, s12_atmosphere_engine{0}, s12_atmosphere{0}, s12_clouds{0};
+std::atomic<u64> s12v_frames{0}, s12v_exact{0}, s12v_differ{0};
+std::atomic<u32> s12v_first_offset{0xffffffffu};
+thread_local u8 t_s12_ours[0xc0];
+thread_local bool t_s12_armed = false;
+bool S12VerifyOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_RS_VERIFY"); return e != nullptr && std::string{e}.find("s12") != std::string::npos; }();
+    return on;
+}
+/// The atmosphere constant block (render device + 0x3810, 0xc0 bytes) into `out`, in the engine's float order.
+void BuildAtmosphereBlock(u64 view, u8* out) {
+    const u64 scene = R<u64>(view + 0x448);
+    const u64 S = R<u64>(scene + 0x2b8), E = R<u64>(scene + 0x2b0);
+    const u64 o = reinterpret_cast<u64>(out);
+    const float k255 = R<float>(Global(0x024f1538));
+    const u8 hdr = R<u8>(R<u64>(Global(0x0689eed8)) + 0x18a51);
+    const float hdr_scale = R<float>(Global(0x02538998) + (hdr != 0 ? 4 : 0));
+    const float hdr_scale2 = R<float>(Global(0x025389a0) + 4ull * hdr);
+    const auto byte = [](u64 a) { return static_cast<float>(R<u8>(a)); };
+    const float sky_scale = R<float>(S + 0xa4) * k255;
+    const float c2 = sky_scale * byte(S + 0xa2), c1 = byte(S + 0xa1) * sky_scale, c0 = byte(S + 0xa0) * sky_scale;
+    const u32 a8 = R<u32>(S + 0xa8);
+    float r2, r1, r0;
+    if (R<u32>(view + 0x334) == 0) {
+        const float q7 = R<float>(S + 0xb8), q8 = R<float>(S + 0xb0), q152 = R<float>(S + 0xb4), q156 = R<float>(S + 0xbc);
+        const float f172 = static_cast<float>(R<u32>(S + 0xa0) >> 24) * k255;
+        W<float>(o + 0x30, (q8 * -q7 - q7 * q8) + (q152 * R<float>(Global(0x024f153c))) * q156);
+        const float f159 = q156 * q8 - q152 * q7;
+        W<float>(o + 0x34, f159 + f159);
+        W<float>(o + 0x38, (q152 * q152 - q7 * q7) - (q156 * q156 - q8 * q8));
+        W<u32>(o + 0x3c, 0);
+        W<float>(o + 0x40, c2);
+        W<float>(o + 0x44, c1);
+        W<float>(o + 0x48, c0);
+        W<float>(o + 0x4c, f172);
+        const float t = k255 * R<float>(S + 0xac);
+        const float g = t * hdr_scale;
+        r2 = (byte(S + 0xaa) * hdr_scale) * t;
+        r1 = g * byte(S + 0xa9);
+        r0 = g * static_cast<float>(a8 & 0xff);
+    } else {
+        std::memcpy(out + 0x30, reinterpret_cast<const void*>(view + 0x350), 0x10);
+        W<float>(o + 0x40, c2 * R<float>(view + 0x340));
+        W<float>(o + 0x44, c1 * R<float>(view + 0x344));
+        W<float>(o + 0x48, c0 * R<float>(view + 0x348));
+        W<u32>(o + 0x4c, R<u32>(view + 0x34c));
+        const float t = R<float>(S + 0xac) * k255;
+        r2 = ((c2 * hdr_scale) * byte(S + 0xaa)) * t;
+        r1 = ((c1 * hdr_scale) * t) * byte(S + 0xa9);
+        r0 = ((c0 * hdr_scale) * t) * static_cast<float>(a8 & 0xff);
+    }
+    W<float>(o + 0x50, r2);
+    W<float>(o + 0x54, r1);
+    W<float>(o + 0x58, r0);
+    W<float>(o + 0x5c, static_cast<float>(a8 >> 24) * k255);
+    const float u = k255 * R<float>(S + 0x6c), v = k255 * R<float>(E + 0x17c);
+    W<float>(o + 0x00, ((u * byte(S + 0x6a)) * byte(E + 0x17a)) * v);
+    W<float>(o + 0x04, ((byte(S + 0x69) * u) * v) * byte(E + 0x179));
+    W<float>(o + 0x08, ((static_cast<float>(R<u32>(S + 0x68) & 0xff) * u) * v) * byte(E + 0x178));
+    W<float>(o + 0x0c, static_cast<float>(R<u32>(S + 0x68) >> 24) * k255);
+    W<u32>(o + 0x10, R<u32>(S + 0x13c));
+    W<u32>(o + 0x14, R<u32>(S + 0x10c));
+    W<u32>(o + 0x18, R<u32>(S + 0x138));
+    W<float>(o + 0x1c, R<float>(S + 0x130) + R<float>(Global(0x024f1540)));
+    std::memcpy(out + 0x20, reinterpret_cast<const void*>(S + 0x114), 0x10);
+    std::memcpy(out + 0x60, reinterpret_cast<const void*>(S + 0x70), 0x30);
+    W<u32>(o + 0x90, R<u32>(S + 0x124));
+    W<u32>(o + 0x94, R<u32>(S + 0x128));
+    W<u32>(o + 0x98, R<u32>(S + 0x108));
+    W<u32>(o + 0x9c, 0);
+    W<u32>(o + 0xa0, R<u32>(S + 0x140));
+    W<u32>(o + 0xa4, R<u32>(S + 0x104));
+    W<u32>(o + 0xa8, R<u32>(S + 0x110));
+    const float density = R<float>(S + 0x14c);
+    W<float>(o + 0xac, density > 0.0f ? density : 0.0f);
+    W<u32>(o + 0xb0, R<u32>(S + 0x144));
+    W<float>(o + 0xb4, hdr_scale2 * R<float>(S + 0x148));
+    W<u64>(o + 0xb8, R<u64>(S + 0x150));
+}
 std::atomic<u64> s4_frames{0}, s4_probes{0}, s4_items{0}, s4_decals{0}, s4_decal_lights{0};
 constexpr u64 SceneRecordsEnd = 0x01c5c67d, SortFn = 0x024bd948, ItemCompare = 0x01c6cc80, DecalRecord = 0x01c59160, CasterList = 0x01c804a0,
               FrameHook = 0x01d4c160, FrameHookObject = 0x069a3838;
@@ -2095,6 +2185,178 @@ u64 PS4_SYSV_ABI ShadowMasks(GuestHooks::MidContext* c) {
     return Global(0x01c60de3);
 }
 
+namespace {
+u64 GpuView(u64 rd, u64 texture) {
+    const u64 gpu = reinterpret_cast<Call2>(Global(GetGpuTexture))(rd, texture);
+    return gpu != 0 ? R<u64>(gpu + 0x48) : 0;
+}
+float ClampCloudScale(float x) {
+    const float low = R<float>(Global(0x024f1534)), one = R<float>(Global(ShadowClearDepth));
+    if (low > x) {
+        return low;
+    }
+    return one > x ? x : one;
+}
+void Atmosphere(u64 rd, u64 view, u64 sp) {
+    const u64 scene = R<u64>(view + 0x448);
+    const u64 S = R<u64>(scene + 0x2b8), E = R<u64>(scene + 0x2b0);
+    const u64 env_texture = reinterpret_cast<Call2>(Global(DefaultEnvTexture))(rd, R<u64>(view + 0x290));
+    const u64 env = R<u64>(env_texture), env2 = R<u64>(env_texture + 8);
+    W<u32>(sp + 0x860, 0x3f800000);
+    const float scale = ClampCloudScale(R<float>(S + 0x12c));
+    const s64 w = static_cast<s64>(scale * static_cast<float>(R<u32>(env2 + 0x84)));
+    const s64 h = static_cast<s64>(scale * static_cast<float>(R<u32>(env2 + 0x88)));
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, s64, s64, u32)>(Global(0x01c7fc90))(rd, w, h, R<u32>(R<u64>(env + 0x20) + 0x3c));
+    s12_atmosphere.fetch_add(1, std::memory_order_relaxed);
+    if (R<u64>(rd + 0x4040) == 0 || R<u64>(rd + 0x4050) == 0) {
+        return;
+    }
+    {
+        const u64 ctx = R<u64>(rd + 0x2d8);
+        W<u32>(ctx + 0x4484, 1);
+        W<u64>(ctx + 0x4488, R<u64>(R<u64>(rd + 0x4050) + 0x60));
+        std::memset(reinterpret_cast<void*>(ctx + 0x4490), 0, 0x38);
+        W<u8>(ctx + 0x44c8, 1);
+        W<u64>(ctx + 0x44d0, 0);
+        W<u8>(ctx + 0x44d8, 1);
+        const u64 target = R<u64>(rd + 0x4050);
+        W<u32>(ctx + 0x44e8, 1);
+        W<u32>(ctx + 0x44ec, 0);
+        W<u32>(ctx + 0x44f0, 0);
+        W<float>(ctx + 0x44f4, static_cast<float>(R<u32>(target + 0x2c)));
+        W<float>(ctx + 0x44f8, static_cast<float>(R<u32>(target + 0x30)));
+        W<u32>(ctx + 0x44fc, 0);
+        W<u32>(ctx + 0x4500, 0x3f800000);
+        W<u8>(ctx + 0x466c, 1);
+    }
+    BuildAtmosphereBlock(view, reinterpret_cast<u8*>(rd + 0x3810));
+    {
+        const u64 ctx = R<u64>(rd + 0x2d8);
+        UpdateBuffer(ctx, R<u64>(rd + 0x38d0), rd + 0x3810);
+        W<u64>(ctx + 0x2e0, R<u64>(rd + 0x38d0));
+        W<u64>(ctx + 0x360, R<u64>(rd + 0x38d0));
+    }
+    SetDefaultDepthStencil(rd);
+    SetBlend(rd, 0x3ca8);
+    SetRasterizer(rd, 0x3c40, 0);
+    u64 ctx = R<u64>(rd + 0x2d8);
+    W<u64>(ctx + 0x68, R<u64>(rd + 0x3d90));
+    if (R<u32>(ctx + 0x4480) != 4) {
+        W<u32>(ctx + 0x4480, 4);
+        W<u8>(ctx + 0x447c, R<u8>(ctx + 0x447c) | 1);
+    }
+    SetShader(ctx, 0x4698, R<u64>(rd + 0x818), 1);
+    SetShader(ctx, 0x4690, R<u64>(rd + 0xd68), 2);
+    u64 views[11];
+    for (u32 k = 0; k < 6; ++k) {
+        views[k] = GpuView(rd, R<u64>(S + 0x28 + 8ull * k));
+    }
+    views[6] = GpuView(rd, R<u64>(E + 0x140));
+    views[7] = GpuView(rd, R<u64>(E + 0x148));
+    views[8] = GpuView(rd, R<u64>(S + 0x58));
+    views[9] = GpuView(rd, R<u64>(S + 0x60));
+    ctx = R<u64>(rd + 0x2d8);
+    for (u32 k = 0; k < 10; ++k) {
+        W<u64>(ctx + 0x988 + 8ull * k, views[k]);
+    }
+    // the cloud dome
+    u64 dome_texture = 0;
+    if (const u64 dome = R<u64>(rd + 0x4048); dome != 0) {
+        dome_texture = R<u64>(dome + 0x38);
+        if (dome_texture == 0) {
+            dome_texture = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(Global(0x024bd918))(0x28);
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(0x01c80b60))(dome_texture);
+            W<u64>(dome_texture, Global(0x026e6e48));
+            W<u64>(dome_texture + 0x20, 0);
+            reinterpret_cast<Call2>(Global(0x01c45ba0))(dome_texture, dome);
+            W<u64>(dome + 0x38, dome_texture);
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Global(0x01c45fb0))(dome_texture, R<u64>(rd + 0x2d8), dome, 0);
+        }
+    }
+    if (dome_texture != 0) {
+        const u64 work = R<u64>(dome_texture + 0x20);
+        const u64 vertex_view = R<u64>(R<u64>(work + 0x48) + 0x38);
+        const u64 index_object = R<u64>(work + 0x50);
+        const u64 index_view = index_object != 0 ? R<u64>(index_object + 0x38) : 0;
+        ctx = R<u64>(rd + 0x2d8);
+        W<u64>(ctx + 0x70, R<u64>(vertex_view + 0x20));
+        W<u32>(ctx + 0x170, R<u32>(vertex_view + 0x40));
+        W<u32>(ctx + 0x1f0, 0);
+        W<u64>(ctx + 0x58, index_view != 0 ? R<u64>(index_view + 0x20) : 0);
+        W<u64>(ctx + 0x60, 0x39);
+        const u64 none = R<u64>(R<u64>(R<u64>(Global(EngineCore)) + 0x38) + 0x20);
+        const u64 e = R<u64>(R<u64>(work + 0x60) + 0x30);
+        W<u64>(R<u64>(rd + 0x2d8) + 0x580, R<u64>(R<u64>((e != none ? e : 0) + 0x38) + 0x28));
+        SetBlend(rd, 0x3cb0);
+        const u64 mesh = R<u64>(R<u64>(rd + 0x4048) + 0x50);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, u32, u32)>(Global(0x0248e080))(R<u64>(rd + 0x2d8), static_cast<u32>(static_cast<u64>(R<u32>(mesh + 0x58)) / R<u32>(mesh + 0x44)), 0, 0, 1);
+        W<u64>(R<u64>(rd + 0x2d8) + 0x580, 0);
+    }
+    // the composite
+    ctx = R<u64>(rd + 0x2d8);
+    W<u32>(ctx + 0x44e8, 1);
+    W<u32>(ctx + 0x44ec, 0);
+    W<u32>(ctx + 0x44f0, 0);
+    W<float>(ctx + 0x44f4, static_cast<float>(R<u32>(env2 + 0x84)));
+    W<float>(ctx + 0x44f8, static_cast<float>(R<u32>(env2 + 0x88)));
+    W<u32>(ctx + 0x44fc, 0);
+    W<u32>(ctx + 0x4500, 0x3f800000);
+    W<u8>(ctx + 0x466c, 1);
+    W<u64>(R<u64>(rd + 0x2d8) + 0x68, 0);
+    ctx = R<u64>(rd + 0x2d8);
+    W<u32>(ctx + 0x4484, 3);
+    W<u64>(ctx + 0x4488, R<u64>(env2 + 0x50));
+    W<u64>(ctx + 0x4490, R<u64>(env + 0x50));
+    W<u64>(ctx + 0x4498, R<u64>(R<u64>(rd + 0x8920 + 8ull * R<u32>(rd + 0x8918)) + 0x60));
+    std::memset(reinterpret_cast<void*>(ctx + 0x44a0), 0, 0x28);
+    W<u8>(ctx + 0x44c8, 1);
+    W<u64>(ctx + 0x44d0, R<u64>(R<u64>(rd + 0x3a8) + 0x30));
+    W<u8>(ctx + 0x44d8, 1);
+    SetRasterizer(rd, 0x3c40, 0);
+    SetBlend(rd, 0x3ca8);
+    ctx = R<u64>(rd + 0x2d8);
+    SetShader(ctx, 0x4698, R<u64>(rd + 0x808), 1);
+    SetShader(ctx, 0x4690, R<u64>(rd + 0xd58), 2);
+    W<u64>(ctx + 0x980, R<u64>(R<u64>(rd + 0x4050) + 0x48));
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(ProOn))(rd);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32)>(Global(DrawVertices))(R<u64>(rd + 0x2d8), 3, 0);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(ProOff))(rd);
+    std::memset(reinterpret_cast<void*>(R<u64>(rd + 0x2d8) + 0x980), 0, 0x400);
+    s12_clouds.fetch_add(1, std::memory_order_relaxed);
+}
+} // namespace
+
+u64 PS4_SYSV_ABI SkyEnd(GuestHooks::MidContext* c) {
+    if (!t_s12_armed) {
+        return 0;
+    }
+    t_s12_armed = false;
+    const u8* engine = reinterpret_cast<const u8*>(c->rbx + 0x3810);
+    s12v_frames.fetch_add(1, std::memory_order_relaxed);
+    for (u32 w = 0; w < 0xc0; w += 4) {
+        if (std::memcmp(engine + w, t_s12_ours + w, 4) == 0) {
+            s12v_exact.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            s12v_differ.fetch_add(1, std::memory_order_relaxed);
+            u32 expected = 0xffffffffu;
+            static std::atomic<u32> logged{0};
+            if (logged.fetch_add(1) < 12) {
+                u32 a, b;
+                std::memcpy(&a, engine + w, 4);
+                std::memcpy(&b, t_s12_ours + w, 4);
+                LOG_WARNING(Render, "S12 verify: frame {} + {:#x}: engine {:#x}, ours {:#x}", s12v_frames.load(), w, a, b);
+            }
+            if (s12v_first_offset.compare_exchange_strong(expected, w)) {
+                u32 a, b;
+                std::memcpy(&a, engine + w, 4);
+                std::memcpy(&b, t_s12_ours + w, 4);
+                LOG_WARNING(Render, "S12 verify: atmosphere block + {:#x}: engine {:#x}, ours {:#x}", w, a, b);
+            }
+        }
+    }
+    return 0;
+}
+
 u64 PS4_SYSV_ABI Sky(GuestHooks::MidContext* c) {
     if (LegacyOn()) {
         return 0;
@@ -2106,8 +2368,17 @@ u64 PS4_SYSV_ABI Sky(GuestHooks::MidContext* c) {
         s12_no_sky.fetch_add(1, std::memory_order_relaxed);
     } else {
         if (R<u32>(R<u64>(R<u64>(view + 0x448) + 0x2b8) + 0xd0) != 0) {
-            s12_atmosphere_engine.fetch_add(1, std::memory_order_relaxed);
-            return 0; // S12b
+            if (S12VerifyOn()) {
+                BuildAtmosphereBlock(view, t_s12_ours);
+                t_s12_armed = R<u64>(rd + 0x4040) != 0 && R<u64>(rd + 0x4050) != 0; // the engine writes the block only with the cloud targets
+                s12_atmosphere_engine.fetch_add(1, std::memory_order_relaxed);
+                return 0;
+            }
+            Atmosphere(rd, view, sp);
+            c->r9 = view;
+            c->rbx = rd;
+            s12_frames.fetch_add(1, std::memory_order_relaxed);
+            return Global(0x01c61ebb);
         }
         const u64 env_texture = reinterpret_cast<Call2>(Global(DefaultEnvTexture))(rd, R<u64>(view + 0x290));
         const u64 env = R<u64>(env_texture), env2 = R<u64>(env_texture + 8);
@@ -2188,7 +2459,9 @@ nlohmann::json Report() {
             {"s3_light_records", {{"frames", s3_frames.load()}, {"lights", s3_lights.load()}, {"second_buffer", s3_second.load()}, {"projectors", s3_projectors.load()},
                                   {"verify_frames", s3_verify_frames.load()}, {"verify_records", s3_verify_records.load()}, {"verify_exact", s3_verify_exact.load()},
                                   {"verify_close", s3_verify_close.load()}, {"verify_differ", s3_verify_differ.load()}, {"first_differ_offset", s3_first_differ_offset.load()}}},
-            {"s12_sky", {{"frames", s12_frames.load()}, {"no_sky", s12_no_sky.load()}, {"mesh", s12_mesh.load()}, {"atmosphere_by_engine", s12_atmosphere_engine.load()}}},
+            {"s12_sky", {{"frames", s12_frames.load()}, {"no_sky", s12_no_sky.load()}, {"mesh", s12_mesh.load()}, {"atmosphere_by_engine", s12_atmosphere_engine.load()},
+                         {"atmosphere", s12_atmosphere.load()}, {"clouds", s12_clouds.load()}, {"verify_frames", s12v_frames.load()}, {"verify_exact_words", s12v_exact.load()},
+                         {"verify_differ_words", s12v_differ.load()}, {"verify_first_offset", s12v_first_offset.load()}}},
             {"s11_shadow_masks", {{"frames", s11_frames.load()}, {"spot_boxes", s11_spot_boxes.load()}}},
             {"s10_particles", {{"frames", s10a_frames.load()}, {"simulations", s10a_simulations.load()}, {"emitters", s10a_emitters.load()},
                                {"group_dispatches", s10_group_dispatches.load()}}},
