@@ -544,6 +544,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "SoundTask",
+      "ghidra": "0x1ad77e0",
+      "mode": "call",
+      "handler": "sound_task",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "SysAllocatorAlloc",
       "ghidra": "0x1d723f0",
       "mode": "call",

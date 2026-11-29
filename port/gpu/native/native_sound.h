@@ -27,6 +27,12 @@ u64 PS4_SYSV_ABI StreamThread(u64 thread, u64, u64, u64, u64, u64, u64, u64);
 /// result + 0x44). Call hook "sound_loader_thread".
 u64 PS4_SYSV_ABI LoaderThread(u64 thread, u64, u64, u64, u64, u64, u64, u64);
 
+/// A17c, the frame's sound task (ghidra 0x01ad77e0, rdi = the sound task object; native_sound_task.cpp): the listener and the loudest emitters
+/// near it, the emitter slots and their occlusion rays, Trico's tail and wetness, the camera's sound mode, the six sound object pools and their
+/// ticks. Call hook "sound_task".
+u64 PS4_SYSV_ABI SoundTask(u64 task, u64, u64, u64, u64, u64, u64, u64);
+nlohmann::json TaskReport();
+
 u64 FindHandler(const char* name);
 nlohmann::json Report();
 
