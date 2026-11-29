@@ -121,6 +121,10 @@ u64 PS4_SYSV_ABI OverlayItems(GuestHooks::MidContext* context);
 /// (render device + 0x12c bit 5) stay with the engine (0x01c6b692).
 u64 PS4_SYSV_ABI OverlayLists(GuestHooks::MidContext* context);
 
+/// S28, the view + 0x600 list, the display targets (and their clear), the UI sprite batches: mid hook at 0x01c6bc9e (S27's end), continues at 0x01c6c5a3
+/// (the HDR output, which stays with the engine, and the return).
+u64 PS4_SYSV_ABI UiSprites(GuestHooks::MidContext* context);
+
 /// The object id buffers (A6b-a): mid hook at 0x01c5c67d, continues at 0x01c5d2a4.
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* context);
 
