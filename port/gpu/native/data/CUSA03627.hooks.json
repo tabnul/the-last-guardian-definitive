@@ -329,6 +329,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "ScriptMgrGc",
+      "ghidra": "0x1d12950",
+      "mode": "call",
+      "handler": "script_gc",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "AnimJobDone",
       "ghidra": "0x1e4bb59",
       "mode": "mid",
