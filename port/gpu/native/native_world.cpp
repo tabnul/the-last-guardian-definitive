@@ -1007,6 +1007,83 @@ u64 PS4_SYSV_ABI ModifierTask(u64, u64, u64, u64, u64, u64, u64, u64) {
 }
 
 namespace {
+std::atomic<u64> drain_runs{0}, drain_released{0}, drain_full{0};
+/// An engine allocator block freed: blocks with the engine header (kind 10) go back to their allocator, others to the C library.
+void FreeBlock(u64 data) {
+    if (data == 0) {
+        return;
+    }
+    const u32 header = R<u32>(data - 0x10);
+    const u64 owner = (header & 0xff) == 10 ? AllocatorAt(header >> 16) : 0;
+    if (owner != 0) {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64)>(Vcall(owner, 0x30))(owner, data, 1);
+    } else {
+        W<u8>(data - 0x10, static_cast<u8>(header) | 0x80);
+        CallA(0x024bdc08, data - 0x10);
+    }
+}
+/// One object taken from the deferred-delete ring (0x06920428, 65536 entries; read 0x069a0428, write 0x069a042c, lock 0x069a0430).
+bool TakeDeferred(u64& object) {
+    SpinLock(Global(0x069a0430));
+    const u32 read = R<u32>(Global(0x069a0428));
+    const bool any = read != R<u32>(Global(0x069a042c));
+    if (any) {
+        object = R<u64>(Global(0x06920428) + 8ull * (read & 0xffff));
+        W<u32>(Global(0x069a0428), read + 1);
+    }
+    SpinUnlock(Global(0x069a0430));
+    return any;
+}
+} // namespace
+
+u64 PS4_SYSV_ABI DeferredDrain(u64 budget_us, u64, u64, u64, u64, u64, u64, u64) {
+    // ghidra 0x01cd5a40 (edi: time budget in microseconds), run by the main loop: objects whose last reference went on a thread that may not
+    // destroy (0x01cd54c0) are released here, on a thread marked as one that may (TCB - 0x48); returns how many are left
+    if (Off("deferred")) {
+        return 0;
+    }
+    drain_runs.fetch_add(1, std::memory_order_relaxed);
+    const u64 tcb = GuestTcb();
+    W<u8>(tcb - 0x48, 1);
+    const u64 ticks = u64{static_cast<u32>(budget_us)} * CallA(0x024bede8); // budget x counter frequency
+    const u64 start = CallA(0x024bedd8);
+    if (ticks < 1000000 || R<u32>(Global(0x069a0440)) != 0) {
+        // no budget (or held objects waiting): everything, then the held list (0x069a0438, lock 0x069a044c) released and freed
+        drain_full.fetch_add(1, std::memory_order_relaxed);
+        for (u64 o = 0; TakeDeferred(o);) {
+            Release(o);
+            drain_released.fetch_add(1, std::memory_order_relaxed);
+        }
+        SpinLock(Global(0x069a044c));
+        const u32 n = R<u32>(Global(0x069a0440));
+        const u64 held = R<u64>(Global(0x069a0438));
+        for (u32 i = 0; i < n; ++i) {
+            Release(R<u64>(held + 8ull * i));
+        }
+        W<u32>(Global(0x069a0440), 0);
+        FreeBlock(R<u64>(Global(0x069a0438)));
+        W<u64>(Global(0x069a0438), 0);
+        W<u32>(Global(0x069a0444), 0);
+        SpinUnlock(Global(0x069a044c));
+    } else {
+        const u64 limit = ticks / 1000000;
+        while (CallA(0x024bedd8) - start < limit) {
+            u64 o = 0;
+            if (!TakeDeferred(o)) {
+                break;
+            }
+            Release(o);
+            drain_released.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    W<u8>(tcb - 0x48, 0);
+    SpinLock(Global(0x069a0430));
+    const u32 left = R<u32>(Global(0x069a042c)) - R<u32>(Global(0x069a0428));
+    SpinUnlock(Global(0x069a0430));
+    return (1ull << 63) | left;
+}
+
+namespace {
 void EventPhase(u32 phase) {
     event_runs[phase - 1].fetch_add(1, std::memory_order_relaxed);
     const u64 events = R<u64>(R<u64>(Global(App)) + 0xd0);
@@ -1047,6 +1124,9 @@ u64 FindHandler(const char* name) {
     if (n == "world_step") {
         return reinterpret_cast<u64>(&WorldStep);
     }
+    if (n == "world_deferred_drain") {
+        return reinterpret_cast<u64>(&DeferredDrain);
+    }
     if (n == "world_modifier") {
         return reinterpret_cast<u64>(&ModifierTask);
     }
@@ -1082,6 +1162,7 @@ nlohmann::json Report() {
             {"step", {{"runs", step_runs.load()}, {"jobs", step_jobs.load()}, {"gathered", gathered}}},
             {"modifier", {{"runs", modifier_runs.load()}, {"entries_stepped", modifier_items.load()}, {"entry_changes", modifier_moves.load()},
                           {"live", {R<u32>(R<u64>(R<u64>(Global(App)) + 0xf8) + 0x140), R<u32>(R<u64>(R<u64>(Global(App)) + 0xf8) + 0x178)}}}},
+            {"deferred_drain", {{"runs", drain_runs.load()}, {"released", drain_released.load()}, {"full", drain_full.load()}}},
             {"allocator_sweep", {{"runs", sweep_runs.load()}, {"dropped", sweep_dropped.load()}}},
             {"volumes", {{"runs", volume_runs.load()}, {"nodes", volume_nodes.load()}, {"big", volume_big.load()},
                          {"pending", volume_pending.load()}, {"last_total", R<u32>(R<u64>(R<u64>(Global(App)) + 0x108) + 0x28)}}},

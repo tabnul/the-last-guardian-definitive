@@ -46,6 +46,11 @@ u64 PS4_SYSV_ABI EventTask(u64, u64, u64, u64, u64, u64, u64, u64);
 /// "world_modifier".
 u64 PS4_SYSV_ABI ModifierTask(u64, u64, u64, u64, u64, u64, u64, u64);
 
+/// A17d, the deferred-delete drain the main loop runs (ghidra 0x01cd5a40, edi: time budget in us): objects queued by the deferred delete
+/// (0x01cd54c0) are released on this thread, within the budget (no budget: all, plus the held list); returns how many are left. Call hook
+/// "world_deferred_drain".
+u64 PS4_SYSV_ABI DeferredDrain(u64 budget_us, u64, u64, u64, u64, u64, u64, u64);
+
 /// A17d, Task:EventPrePhysics / Task:EventBeginFrame (ghidra 0x01d0bf50 / 0x01d0c180): every event handler of that phase (+ 0x68 == 1 / 2)
 /// of the event manager (app + 0xd0, list + 0x30) run (0x01d27c60). Call hooks "world_event_pre_physics", "world_event_begin_frame".
 u64 PS4_SYSV_ABI EventPrePhysics(u64, u64, u64, u64, u64, u64, u64, u64);
