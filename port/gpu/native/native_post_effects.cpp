@@ -9,6 +9,7 @@
 #include <chrono>
 #include <string>
 #include <thread>
+#include <utility>
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
@@ -533,6 +534,314 @@ u64 PS4_SYSV_ABI VolumeListVerify(GuestHooks::MidContext* c) {
     return 0;
 }
 
+
+namespace {
+std::atomic<u64> pf_calls{0}, pf_engine_variant{0}, pf_skipped{0}, pf_mode[4]{}, pf_exposure{0}, pf_bloom{0}, pf_lens{0};
+
+/// A 64-bit counted engine object (+ 8): its two size words (+ 0x180 / + 0x184) read under one held reference, as the engine reads them.
+std::pair<u32, u32> HeldSize(u64 object) {
+    std::atomic_ref<s64> refs(*reinterpret_cast<s64*>(object + 8));
+    refs.fetch_add(1);
+    const std::pair<u32, u32> size{R<u32>(object + 0x180), R<u32>(object + 0x184)};
+    if (refs.fetch_sub(1) == 1) {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Virtual(object, 0x10))(object);
+    }
+    return size;
+}
+u64 GpuTextureView(u64 device, u64 texture) {
+    const u64 holder = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64)>(Global(0x01c59060))(device, texture);
+    return holder != 0 ? R<u64>(holder + 0x48) : 0;
+}
+u32 DivUp8(u32 v) {
+    return (v >> 3) + ((v & 7) != 0 ? 1 : 0);
+}
+
+/// The post filter's final shader variant: the key from the frame's filter flags and the mode, the device's variant list for the mode (+ 0x18b0 + 0x38 m).
+/// Returns the shader, or 0 when the variant is not built yet (the engine's function builds it).
+u64 PostVariantShader(u64 device, u32 flags, u32 mode) {
+    u32 f = mode == 3 ? flags : (flags | 0x200);
+    if (mode == 0) {
+        f &= ~0x10u;
+    }
+    const u32 low = ((f * 2) & 0x40) | ((f * 2) & 0x20) | (f & 0xb);
+    const u32 high = (f >> 2) & 0x10;
+    u32 key = ((f >> 1) & 0x380) | ((f & 0x80) != 0 ? low + high + 4 : low + high);
+    switch (mode) {
+    case 0:
+        key &= 0x3f0;
+        break;
+    case 1:
+        key &= 0x287;
+        break;
+    case 2:
+        key &= 0x28e;
+        break;
+    case 3:
+        key &= 0x2a0;
+        break;
+    default:
+        break;
+    }
+    const u64 table = device + 0x18b0 + 0x38ull * mode;
+    for (u32 i = 0; i < R<u32>(table + 8); ++i) {
+        const u64 entry = R<u64>(R<u64>(table) + 8ull * static_cast<s32>(i));
+        if (R<u32>(entry + 0x40) == key) {
+            return R<u32>(entry + 0x30) == 0 ? R<u64>(entry + 0x28) : R<u64>(device + 0x1008 + 0x10ull * R<u32>(device + 0x18d0 + 0x38ull * mode));
+        }
+    }
+    return 0;
+}
+
+struct PostInputs {
+    u64 set, env;
+    u32 flags;
+    u64 a, b;
+};
+/// The post filter's inputs: the view's tile cull set, the environment, the filter flags; false when post filtering is off (no first / second target).
+bool PostFilterInputs(u64 device, u64 view, u32 second, PostInputs& in) {
+    in.set = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64)>(Global(0x01c58e50))(device, R<u64>(view + 0x290));
+    in.env = R<u64>(R<u64>(view + (second != 0 ? 0x448 : 0x450)) + 0x2b0);
+    in.flags = R<u32>(in.set + 0x5c);
+    if (in.flags == 0) {
+        in.flags = R<u32>(in.env + 0x2e4);
+    }
+    if (R<u8>(device + 0x18a51) != 0) {
+        in.flags |= 0x400;
+    }
+    in.a = R<u64>(device + 0x2e0);
+    if (in.a == 0) {
+        return false;
+    }
+    in.b = R<u64>(R<u64>(R<u64>(device + (second != 0 ? 0x3a8 : 0x3b0)) + 0x50) + 0x48);
+    return in.b != 0;
+}
+
+void PostFilterBody(u64 out, u64 device, u64 ctx_object, u64 view, u32 mode, u32 second, u64 shader) {
+    const Context ctx{ctx_object};
+    std::memset(reinterpret_cast<void*>(out), 0, 0x18);
+    PostInputs in{};
+    if (!PostFilterInputs(device, view, second, in)) {
+        return;
+    }
+    const auto fence = [&] { return reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(ctx.Slot(0xa8))(ctx_object); };
+    const auto limits = [&](u32 value) {
+        if (reinterpret_cast<u8(PS4_SYSV_ABI*)(u64)>(ctx.Slot(0xc0))(ctx_object) == 0) {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, u32)>(ctx.Slot(0xb8))(ctx_object, value, 0, 0);
+        }
+    };
+    const auto samplers = [&](u32 first, u32 count, const u64* items) {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, const u64*)>(ctx.Slot(0x30))(ctx_object, first, count, items);
+    };
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Global(0x01c92420))(device + 0x2910, ctx_object, view, second); // environment constants
+    const u64 post = R<u64>(in.set + 0x48);
+    const u64 target = R<u64>(post + 0x1518);
+    // the scene inputs: [exposure, scene colour, environment A, environment B] and [first, second target]
+    u64 scene[4] = {0, R<u64>(R<u64>(R<u64>(R<u64>(in.set + 0x50) + 0x28) + 0x28) + 0x48), GpuTextureView(device, R<u64>(in.env + 0x100)),
+                    GpuTextureView(device, R<u64>(in.env + 0x108))};
+    if ((in.flags & 0x20) != 0 && R<u32>(in.env + 0x2e0) == 1) {
+        u32 index = R<u32>(device + 0x8918);
+        if ((R<u8>(in.env + 0x2e8) & 2) != 0) {
+            index ^= 1;
+        }
+        scene[0] = R<u64>(R<u64>(device + 0x8920 + 8ull * index) + 0x48);
+    }
+    u64 targets[2] = {in.a, in.b};
+    const u64 none[8] = {};
+    const u64 shared_constants[10] = {R<u64>(device + 0x2bc0), R<u64>(device + 0x2d00), R<u64>(device + 0x2db0), 0, R<u64>(device + 0x2e10),
+                                      R<u64>(device + 0x3170), R<u64>(device + 0x3240), R<u64>(device + 0x34b0), R<u64>(device + 0x3500),
+                                      R<u64>(device + 0x3640)};
+    if (mode == 0) {
+        // the luminance histogram
+        u64 uav = R<u64>(post + 0x10), input = in.a;
+        ctx.SetCsUavs(0, 1, &uav, nullptr);
+        ctx.SetCsResources(0, 1, &input);
+        ctx.SetCsShader(R<u64>(device + 0x1328));
+        ctx.Dispatch(0x10, 0x10, 1);
+        uav = input = 0;
+        ctx.SetCsUavs(0, 1, &uav, nullptr);
+        ctx.SetCsResources(0, 1, &input);
+        pf_exposure.fetch_add(1, std::memory_order_relaxed);
+        if ((in.flags & 0x10) != 0) {
+            // the bloom chain: a pass over the scene, then per level down and up
+            limits(0x5a);
+            u64 colour = R<u64>(device + 0x2e8);
+            if (colour == 0) {
+                colour = R<u64>(device + 0x2e0);
+            }
+            const u32 wide = R<u32>(in.env + 0x2f4);
+            const u64 constants[2] = {R<u64>(post + 0x2d0), R<u64>(post + 0x2f0)};
+            ctx.SetCsConstants(0, 2, constants);
+            const u64 sampler = R<u64>(device + 0x3bb0);
+            samplers(0, 1, &sampler);
+            const u64 size = R<u64>(post + 0x170);
+            std::memcpy(reinterpret_cast<void*>(post + 0x2e0), reinterpret_cast<const void*>(device + 0x3270), 0x10);
+            ctx.UpdateSubresource(R<u64>(post + 0x2f0), post + 0x2e0);
+            W<u8>(Global(0x06af6af4), wide != 0 ? 1 : 0);
+            W<u64>(post + 0x2c0, size);
+            W<u64>(post + 0x2c8, 0);
+            ctx.UpdateSubresource(R<u64>(post + 0x2d0), post + 0x2c0);
+            {
+                const u64 alternative = R<u64>(device + 0x4080);
+                const u64 inputs[5] = {colour, 0, R<u64>(R<u64>(R<u64>(in.set) + 0x38) + 0x48), R<u64>(device + 0x4060), alternative != 0 ? alternative : colour};
+                ctx.SetCsResources(0, 5, inputs);
+                u64 uavs[5];
+                std::memcpy(uavs, reinterpret_cast<const void*>(post + 0x148), sizeof(uavs));
+                ctx.SetCsUavs(0, 5, uavs, nullptr);
+            }
+            const u32 variant = (R<u8>(Global(0x06af6af4)) & 1) != 0 ? 0x31 : (R<u8>(device + 0x18a51) != 0 ? 0x2f : 0x2e);
+            ctx.SetCsShader(R<u64>(device + 0x1008 + 0x10ull * variant));
+            const u32 w0 = static_cast<u32>(size), h0 = static_cast<u32>(size >> 32);
+            ctx.Dispatch((w0 >> 4) + ((w0 & 0xe) != 0 ? 1 : 0), (h0 >> 4) + ((h0 & 0xe) != 0 ? 1 : 0), 1);
+            ctx.SetCsResources(0, 5, none);
+            ctx.SetCsUavs(0, 5, none, nullptr);
+            const u32 levels = (wide != 0 ? 1 : 0) + 4;
+            const u64 base = post + 0x280 + 8ull * (levels - 1);
+            for (u32 count = levels, step = 0; count != 0; --count, ++step) {
+                const u32 level = count - 1;
+                const u32 w = w0 >> level, h = h0 >> level;
+                W<u32>(post + 0x2c0, w);
+                W<u32>(post + 0x2c4, h);
+                W<u32>(post + 0x2c8, level);
+                W<u32>(post + 0x2cc, count);
+                ctx.UpdateSubresource(R<u64>(post + 0x2d0), post + 0x2c0);
+                const u64 at = base - 8ull * step;
+                const u32 gx = DivUp8(w), gy = DivUp8(h);
+                u64 uav = 0;
+                if (step != 0) {
+                    uav = R<u64>(at);
+                    ctx.SetCsUavs(0, 1, &uav, nullptr);
+                    const u64 inputs[2] = {R<u64>(post + 0x118), R<u64>(post + 0x180)};
+                    ctx.SetCsResources(0, 2, inputs);
+                    ctx.SetCsShader(R<u64>(device + 0x1308));
+                    ctx.Dispatch(gx, gy, 1);
+                    uav = 0;
+                    ctx.SetCsUavs(0, 1, &uav, nullptr);
+                    ctx.SetCsResources(0, 2, none);
+                    uav = R<u64>(at - 0x68);
+                    ctx.SetCsUavs(0, 1, &uav, nullptr);
+                    const u64 inputs2[2] = {R<u64>(post + 0x250), 0};
+                    ctx.SetCsResources(0, 2, inputs2);
+                } else {
+                    uav = R<u64>(at - 0x68);
+                    ctx.SetCsUavs(0, 1, &uav, nullptr);
+                    const u64 inputs[2] = {R<u64>(post + 0x118), 0};
+                    ctx.SetCsResources(0, 2, inputs);
+                }
+                ctx.SetCsShader(R<u64>(device + 0x12c8));
+                ctx.Dispatch(gx, gy, 1);
+                uav = 0;
+                ctx.SetCsUavs(0, 1, &uav, nullptr);
+                ctx.SetCsResources(0, 2, none);
+                uav = R<u64>(at - 0xd0);
+                ctx.SetCsUavs(0, 1, &uav, nullptr);
+                const u64 inputs3[2] = {R<u64>(post + 0x1e8), 0};
+                ctx.SetCsResources(0, 2, inputs3);
+                ctx.SetCsShader(R<u64>(device + 0x12d8));
+                ctx.Dispatch(gx, gy, 1);
+                uav = 0;
+                ctx.SetCsUavs(0, 1, &uav, nullptr);
+                ctx.SetCsResources(0, 2, none);
+            }
+            W<u64>(out, fence());
+            pf_bloom.fetch_add(1, std::memory_order_relaxed);
+        }
+        if ((in.flags & 0x20) != 0) {
+            // two passes at the target's size (exposure-dependent)
+            const auto [w, h] = HeldSize(R<u64>(target + 0x30));
+            ctx.SetCsConstants(0, 10, shared_constants);
+            limits(0);
+            u64 inputs[8] = {targets[0], targets[1], 0, R<u64>(post + 0x180), 0, scene[1], scene[2], scene[3]};
+            u64 uav = R<u64>(post + 0x1540);
+            ctx.SetCsUavs(0, 1, &uav, nullptr);
+            ctx.SetCsResources(0, 8, inputs);
+            ctx.SetCsShader(R<u64>(device + 0x1228));
+            ctx.Dispatch((w + 7) >> 3, (h + 7) >> 3, 1);
+            inputs[0] = R<u64>(post + 0x1538);
+            inputs[1] = in.b;
+            uav = R<u64>(post + 0x1568);
+            ctx.SetCsUavs(0, 1, &uav, nullptr);
+            ctx.SetCsResources(0, 8, inputs);
+            ctx.SetCsShader(R<u64>(device + 0x1238));
+            ctx.Dispatch((w + 7) >> 3, (h + 7) >> 3, 1);
+            targets[0] = R<u64>(post + 0x1560);
+            W<u64>(out + 8, fence());
+            pf_lens.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    // the final filter into the target
+    const auto [w, h] = HeldSize(R<u64>(target + 0x30));
+    limits(0x5a);
+    ctx.SetCsConstants(0, 10, shared_constants);
+    limits(0x90);
+    {
+        u64 uav = target;
+        ctx.SetCsUavs(0, 1, &uav, nullptr);
+        const u64 inputs[8] = {targets[0], targets[1], 0, R<u64>(post + 0x180), scene[0], scene[1], scene[2], scene[3]};
+        ctx.SetCsResources(0, 8, inputs);
+    }
+    ctx.SetCsShader(shader);
+    ctx.Dispatch(mode == 3 ? (w + 0xf) >> 4 : (w + 7) >> 3, (h + 7) >> 3, 1);
+    {
+        u64 uav = 0;
+        ctx.SetCsUavs(0, 1, &uav, nullptr);
+    }
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(ctx.Slot(0xa0))(ctx_object);
+    limits(0);
+    W<u64>(out + 0x10, fence());
+    if (second == 0) {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Global(0x01c92420))(device + 0x2910, ctx_object, view, 1);
+    }
+    if (mode < 4) {
+        pf_mode[mode].fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+/// The final variant's shader for these arguments, or 0 when the engine must run (not built yet, or post filtering off).
+u64 PostFilterShader(u64 device, u64 view, u32 mode, u32 second, bool& off) {
+    PostInputs in{};
+    off = !PostFilterInputs(device, view, second, in);
+    return off ? 0 : PostVariantShader(device, in.flags, mode);
+}
+} // namespace
+
+u64 PS4_SYSV_ABI PostFilterDriver(u64 out, u64 device, u64 ctx_object, u64 view, u64 mode, u64 second, u64, u64) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    bool off = false;
+    const u64 shader = PostFilterShader(device, view, static_cast<u32>(mode), static_cast<u32>(second), off);
+    if (VerifyOn("pf")) {
+        traced_args = {out, device, ctx_object, view, mode, second, shader, 0};
+        NativeCtxTrace::BeginEngine(ctx_object);
+        return 0;
+    }
+    if (off) {
+        std::memset(reinterpret_cast<void*>(out), 0, 0x18);
+        pf_skipped.fetch_add(1, std::memory_order_relaxed);
+        return 1;
+    }
+    if (shader == 0) {
+        pf_engine_variant.fetch_add(1, std::memory_order_relaxed); // the variant is built by the engine's function
+        return 0;
+    }
+    PostFilterBody(out, device, ctx_object, view, static_cast<u32>(mode), static_cast<u32>(second), shader);
+    pf_calls.fetch_add(1, std::memory_order_relaxed);
+    return 1;
+}
+
+u64 PS4_SYSV_ABI PostFilterEnd(GuestHooks::MidContext*) {
+    if (NativeCtxTrace::Active()) {
+        const auto a = traced_args;
+        NativeCtxTrace::Finish("post_filter", [&] {
+            if (a[6] != 0) { // variants built on this call are not compared
+                u64 scratch[3];
+                PostFilterBody(reinterpret_cast<u64>(scratch), a[1], a[2], a[3], static_cast<u32>(a[4]), static_cast<u32>(a[5]), a[6]);
+            }
+        });
+    }
+    return 0;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
     if (n == "post_tile_cull") {
@@ -546,6 +855,12 @@ u64 FindHandler(const char* name) {
     }
     if (n == "post_volume_list_verify") {
         return reinterpret_cast<u64>(&VolumeListVerify);
+    }
+    if (n == "post_filter") {
+        return reinterpret_cast<u64>(&PostFilterDriver);
+    }
+    if (n == "post_filter_end") {
+        return reinterpret_cast<u64>(&PostFilterEnd);
     }
     if (n == "post_shadow_views") {
         return reinterpret_cast<u64>(&ShadowViewPass);
@@ -565,6 +880,9 @@ nlohmann::json Report() {
             {"volume_list", {{"calls", vl_calls.load()}, {"rows", vl_rows.load()}, {"dispatches", vl_dispatches.load()}, {"added", vl_added.load()},
                              {"removed", vl_removed.load()}}},
             {"volume_list_verify", {{"calls", vlv_calls.load()}, {"words_differ", vlv_words_differ.load()}}},
+            {"post_filter", {{"calls", pf_calls.load()}, {"engine_variant", pf_engine_variant.load()}, {"off", pf_skipped.load()},
+                             {"modes", {pf_mode[0].load(), pf_mode[1].load(), pf_mode[2].load(), pf_mode[3].load()}}, {"exposure", pf_exposure.load()},
+                             {"bloom", pf_bloom.load()}, {"lens", pf_lens.load()}}},
             {"shadow_views_verify", {{"calls", svv_calls.load()}, {"views", svv_views.load()}, {"words_differ", svv_words_differ.load()}}}};
 }
 

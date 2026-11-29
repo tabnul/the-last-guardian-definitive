@@ -2,6 +2,20 @@
   "ghidra_image_base": "0x1000000",
   "hooks": [
     {
+      "name": "PostFilterDriverEnd",
+      "ghidra": "0x1c6e1b1",
+      "mode": "mid",
+      "handler": "post_filter_end",
+      "expect": "488b05e024a90048"
+    },
+    {
+      "name": "PostFilterDriver",
+      "ghidra": "0x1c6ccb0",
+      "mode": "call",
+      "handler": "post_filter",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "PostTileLightCullEnd",
       "ghidra": "0x1c99188",
       "mode": "mid",
