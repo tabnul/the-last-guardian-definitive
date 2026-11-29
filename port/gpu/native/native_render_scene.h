@@ -117,6 +117,10 @@ u64 PS4_SYSV_ABI FinalCopy(GuestHooks::MidContext* context);
 /// S26, the screen-space overlay lists (view + 0x618 / + 0x690 / + 0x630): mid hook at 0x01c6a943 (S25's end), continues at 0x01c6b1fd.
 u64 PS4_SYSV_ABI OverlayItems(GuestHooks::MidContext* context);
 
+/// S27, the in-world overlay lists view + 0x648 / + 0x5d0 / + 0x5e8: mid hook at 0x01c6b1fd (S26's end), continues at 0x01c6bc9e; the probe debug spheres
+/// (render device + 0x12c bit 5) stay with the engine (0x01c6b692).
+u64 PS4_SYSV_ABI OverlayLists(GuestHooks::MidContext* context);
+
 /// The object id buffers (A6b-a): mid hook at 0x01c5c67d, continues at 0x01c5d2a4.
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* context);
 

@@ -240,6 +240,10 @@
 // the "SpellBackground" kind (hash 0x0691f170 made once); 3 x + 0x40 vertices from + 0x3c. After: SRV 0x580 cleared, CBs back to + 0x2db0; + 0x630: the
 // shadow slot pass kind 0x12. After: r10 = the view, r12 = E, r13 = the device.
 //
+// S27 (L10565-10780): each list with its states and RenderDev_DrawIndexedAndAutoPasses (0x01c70820: device, view, kind, flag): + 0x648 (depth-stencil
+// + 0x3c08, blend + 0x3ca8, input layout + 0x3d80, VS + 0x638, kind 0x13, 1), + 0x5d0 (+ 0x3bf0, + 0x3cb0, + 0x3d80, VS + 0x628, 0xe, 1), + 0x5e8 (+ 0x3bf0,
+// + 0x3cb0, + 0x3d78, VS + 0x648, 0xf, 0); rasterizer + 0x3c40 and PS + 0x9e8 for all. After: r10 = the view, r12 = E, r13 = the device.
+//
 // A6b-a, the object id buffers (line notes L2011-2451). When the view has any of its six instance features on (view + 0x510 / 0x528 / 0x540 / 0x558 / 0x570 / 0x588)
 // and the engine core's object system exists (0x069a1b40 + 0xf0 -> [0]), its item list (system + 0x20, 0x50 bytes an item, count + 0x40; the number of items the GPU
 // lists are sized for at + 0x28; lock + 0x50) fills three write-discard buffers of the render device for the GPU:
@@ -449,6 +453,7 @@ std::atomic<u64> s23_frames{0}, s23_filters{0};
 std::atomic<u64> s24_frames{0}, s24_modes[6]{}, s24_pro{0}, s24_smaa{0}, s24_temporal{0};
 std::atomic<u64> s25_frames{0}, s25_waits{0}, s25_post{0}, s25_engine{0}, s25_debug{0};
 std::atomic<u64> s26_frames{0}, s26_items{0}, s26_holders{0};
+std::atomic<u64> s27_frames{0}, s27_lists{0}, s27_spheres{0};
 std::atomic<u64> s4_frames{0}, s4_probes{0}, s4_items{0}, s4_decals{0}, s4_decal_lights{0};
 constexpr u64 SceneRecordsEnd = 0x01c5c67d, SortFn = 0x024bd948, ItemCompare = 0x01c6cc80, DecalRecord = 0x01c59160, CasterList = 0x01c804a0,
               FrameHook = 0x01d4c160, FrameHookObject = 0x069a3838;
@@ -4440,6 +4445,44 @@ u64 PS4_SYSV_ABI OverlayItems(GuestHooks::MidContext* c) {
     return Global(0x01c6b1fd);
 }
 
+u64 PS4_SYSV_ABI OverlayLists(GuestHooks::MidContext* c) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 rd = c->r13, view = c->r10, e = c->r12;
+    struct List {
+        u32 count;
+        u32 depth_stencil, blend, layout, vs, kind, flag;
+    };
+    const List lists[3] = {{0x648, 0x3c08, 0x3ca8, 0x3d80, 0x638, 0x13, 1}, {0x5d0, 0x3bf0, 0x3cb0, 0x3d80, 0x628, 0xe, 1}, {0x5e8, 0x3bf0, 0x3cb0, 0x3d78, 0x648, 0xf, 0}};
+    for (const List& list : lists) {
+        if (R<u32>(view + list.count) == 0) {
+            continue;
+        }
+        const u64 g = R<u64>(rd + 0x2d8);
+        if (R<u64>(g + 0x46c8) != R<u64>(rd + list.depth_stencil)) {
+            W<u64>(g + 0x46c8, R<u64>(rd + list.depth_stencil));
+            W<u8>(g + 0x46d8, 1);
+        }
+        SetBlend(rd, list.blend);
+        SetRasterizer(rd, 0x3c40, 0);
+        W<u64>(R<u64>(rd + 0x2d8) + 0x68, R<u64>(rd + list.layout));
+        SetShader(R<u64>(rd + 0x2d8), 0x4698, R<u64>(rd + list.vs), 1);
+        SetShader(R<u64>(rd + 0x2d8), 0x4690, R<u64>(rd + 0x9e8), 2);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u32, u32)>(Global(0x01c70820))(rd, view, list.kind, list.flag);
+        s27_lists.fetch_add(1, std::memory_order_relaxed);
+    }
+    c->r10 = view;
+    c->r12 = e;
+    c->r13 = rd;
+    s27_frames.fetch_add(1, std::memory_order_relaxed);
+    if (R<u32>(view + 0x3d0) != 0 && (R<u8>(rd + 0x12c) & 0x20) != 0) {
+        s27_spheres.fetch_add(1, std::memory_order_relaxed);
+        return Global(0x01c6b692); // the probe debug spheres stay with the engine
+    }
+    return Global(0x01c6bc9e);
+}
+
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* c) {
     SceneRecordsVerifyEnd(c); // S4's verify end sits at this address
     if (LegacyOn()) {
@@ -4471,6 +4514,7 @@ nlohmann::json Report() {
             {"s3_light_records", {{"frames", s3_frames.load()}, {"lights", s3_lights.load()}, {"second_buffer", s3_second.load()}, {"projectors", s3_projectors.load()},
                                   {"verify_frames", s3_verify_frames.load()}, {"verify_records", s3_verify_records.load()}, {"verify_exact", s3_verify_exact.load()},
                                   {"verify_close", s3_verify_close.load()}, {"verify_differ", s3_verify_differ.load()}, {"first_differ_offset", s3_first_differ_offset.load()}}},
+            {"s27_overlay_lists", {{"frames", s27_frames.load()}, {"lists", s27_lists.load()}, {"spheres", s27_spheres.load()}}},
             {"s26_overlay", {{"frames", s26_frames.load()}, {"items", s26_items.load()}, {"holders", s26_holders.load()}}},
             {"s25_final_copy", {{"frames", s25_frames.load()}, {"waits", s25_waits.load()}, {"post", s25_post.load()}, {"engine", s25_engine.load()},
                                 {"debug", s25_debug.load()}}},
