@@ -584,6 +584,18 @@ u64 PS4_SYSV_ABI MeshAfterTick(u64, u64, u64, u64, u64, u64, u64, u64) {
     return 1ull << 63;
 }
 
+namespace {
+std::atomic<u64> before_runs{0}, before_meshes{0}, before_sections{0};
+} // namespace
+
+u64 PS4_SYSV_ABI MeshBeforeProbe(u64, u64, u64, u64, u64, u64, u64, u64) {
+    // a census only (the engine's Before tick still runs): how many query meshes (0x06833238) and sections (0x06833250) it would see
+    before_runs.fetch_add(1, std::memory_order_relaxed);
+    before_meshes.fetch_add(R<u32>(Global(0x06833238) + 8), std::memory_order_relaxed);
+    before_sections.fetch_add(R<u32>(Global(0x06833250) + 8), std::memory_order_relaxed);
+    return 0;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
     if (n == "spatial_point_tracker") {
@@ -607,6 +619,9 @@ u64 FindHandler(const char* name) {
     if (n == "spatial_mesh_after") {
         return reinterpret_cast<u64>(&MeshAfterTick);
     }
+    if (n == "spatial_mesh_before") {
+        return reinterpret_cast<u64>(&MeshBeforeProbe);
+    }
     if (n == "spatial_tracking_update") {
         return reinterpret_cast<u64>(&TrackingUpdate);
     }
@@ -624,6 +639,7 @@ nlohmann::json Report() {
                          {"meshes", navmesh_meshes.load()}}},
             {"nearest", {{"runs", nearest_runs.load()}, {"jobs", nearest_jobs.load()}}}};
     extra["after"] = {{"runs", after_runs.load()}, {"sections", after_sections.load()}, {"hits", after_hits.load()}, {"jobs", after_jobs.load()}};
+    extra["before"] = {{"runs", before_runs.load()}, {"meshes", before_meshes.load()}, {"sections", before_sections.load()}};
     out.update(extra);
     return out;
 }
