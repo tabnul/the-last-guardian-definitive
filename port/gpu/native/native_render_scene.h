@@ -114,6 +114,9 @@ u64 PS4_SYSV_ABI FinalAa(GuestHooks::MidContext* context);
 /// 0x01c6a943 (the UI lists); HDR output, the Pro checkerboard and the debug views return to the engine. No PS4 packet (TLG_VKB only).
 u64 PS4_SYSV_ABI FinalCopy(GuestHooks::MidContext* context);
 
+/// S26, the screen-space overlay lists (view + 0x618 / + 0x690 / + 0x630): mid hook at 0x01c6a943 (S25's end), continues at 0x01c6b1fd.
+u64 PS4_SYSV_ABI OverlayItems(GuestHooks::MidContext* context);
+
 /// The object id buffers (A6b-a): mid hook at 0x01c5c67d, continues at 0x01c5d2a4.
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* context);
 

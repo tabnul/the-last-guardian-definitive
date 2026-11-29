@@ -2,6 +2,13 @@
   "ghidra_image_base": "0x1000000",
   "hooks": [
     {
+      "name": "RenderSceneS26Overlay",
+      "ghidra": "0x1c6a943",
+      "mode": "mid",
+      "handler": "render_scene_s26",
+      "expect": "4c8b9424c0030000"
+    },
+    {
       "name": "RenderSceneS25FinalCopy",
       "ghidra": "0x1c69359",
       "mode": "mid",

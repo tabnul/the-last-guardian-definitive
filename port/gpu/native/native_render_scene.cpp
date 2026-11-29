@@ -231,6 +231,15 @@
 // RenderDev_DebugTargetQuad (0x01c6ffa0: S + 0x1510, identity, zero rect, 0); + 0x2e0 and S + 0x1510 / + 0x1518 restored. RenderDev_UpdateViewConstants
 // (0x01c90e20: rsp + 0x70, ctx, view, 1, 0.0); + 0x128 = scene + 0x304 (debug view mode). After: r12 = E, r13 = the device.
 //
+// S26 (L10169-10563). With view + 0x690, + 0x618 or + 0x630: screen-to-clip constants + 0x34c0 (2 / w, -2 / h, -1, 1 from engine core + 0x1d8) into the CB
+// + 0x3500; + 0x618: RenderDev_DrawShadowSlotPass (0x01c701e0, kind 0x11). The + 0x688 items (count + 0x690): depth-stencil + 0x3bf8, blend + 0x3cb0,
+// rasterizer + 0x3c18, input layout + 0x3d70, topology 4, stage CBs + 0x2900; per item with a mesh (+ 0x30): a mesh change binds its vertex / index
+// buffers (a RenderTexture holder 0x28 bytes made once: 0x01c80b60, vtable 0x026e6e48, 0x01c45ba0, 0x01c45fb0) and its texture (ctx + 0x580); blend by
+// + 0x44 (0: + 0x3cb0, 1: + 0x3cc0, 2: + 0x3cc8); inputs = the item texture (+ 0x20) twice; the item's two texture references (+ 0x20 / + 0x28) are released;
+// shaders VS + 0x418 / PS + 0x928, or with item constants (+ 0x38 kind; + 0x28e0 <- the item's 0x20 bytes into the CB + 0x2900) VS + 0x8d8 / PS + 0xfd8 for
+// the "SpellBackground" kind (hash 0x0691f170 made once); 3 x + 0x40 vertices from + 0x3c. After: SRV 0x580 cleared, CBs back to + 0x2db0; + 0x630: the
+// shadow slot pass kind 0x12. After: r10 = the view, r12 = E, r13 = the device.
+//
 // A6b-a, the object id buffers (line notes L2011-2451). When the view has any of its six instance features on (view + 0x510 / 0x528 / 0x540 / 0x558 / 0x570 / 0x588)
 // and the engine core's object system exists (0x069a1b40 + 0xf0 -> [0]), its item list (system + 0x20, 0x50 bytes an item, count + 0x40; the number of items the GPU
 // lists are sized for at + 0x28; lock + 0x50) fills three write-discard buffers of the render device for the GPU:
@@ -439,6 +448,7 @@ std::atomic<u64> s22_frames{0}, s22_pixel{0}, s22_compute{0}, s22_cleared{0}, s2
 std::atomic<u64> s23_frames{0}, s23_filters{0};
 std::atomic<u64> s24_frames{0}, s24_modes[6]{}, s24_pro{0}, s24_smaa{0}, s24_temporal{0};
 std::atomic<u64> s25_frames{0}, s25_waits{0}, s25_post{0}, s25_engine{0}, s25_debug{0};
+std::atomic<u64> s26_frames{0}, s26_items{0}, s26_holders{0};
 std::atomic<u64> s4_frames{0}, s4_probes{0}, s4_items{0}, s4_decals{0}, s4_decal_lights{0};
 constexpr u64 SceneRecordsEnd = 0x01c5c67d, SortFn = 0x024bd948, ItemCompare = 0x01c6cc80, DecalRecord = 0x01c59160, CasterList = 0x01c804a0,
               FrameHook = 0x01d4c160, FrameHookObject = 0x069a3838;
@@ -4272,6 +4282,164 @@ u64 PS4_SYSV_ABI FinalCopy(GuestHooks::MidContext* c) {
     return Global(0x01c6a943);
 }
 
+u64 PS4_SYSV_ABI OverlayItems(GuestHooks::MidContext* c) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 rd = c->r13, sp = c->rsp, e = c->r12;
+    const u64 view = R<u64>(sp + 0x3c0);
+    s26_frames.fetch_add(1, std::memory_order_relaxed);
+    if (R<u32>(view + 0x690) == 0 && R<u32>(view + 0x618) == 0 && R<u32>(view + 0x630) == 0) {
+        c->r10 = view;
+        c->r12 = e;
+        c->r13 = rd;
+        return Global(0x01c6b1fd);
+    }
+    {
+        const u64 size = R<u64>(R<u64>(Global(EngineCore)) + 0x1d8);
+        const u32 sign = R<u32>(Global(0x02523940));
+        const auto neg = [&](float v) {
+            u32 bits;
+            std::memcpy(&bits, &v, 4);
+            bits ^= sign;
+            float out;
+            std::memcpy(&out, &bits, 4);
+            return out;
+        };
+        const float w = static_cast<float>(static_cast<u32>(size)), h = static_cast<float>(static_cast<u32>(size >> 32));
+        const float one = R<float>(Global(0x024f151c));
+        const float sx = one / w;
+        const float sy = one / neg(h);
+        W<float>(rd + 0x34c0, sx + sx);
+        std::memset(reinterpret_cast<void*>(rd + 0x34c4), 0, 0x10);
+        W<float>(rd + 0x34d4, sy + sy);
+        std::memset(reinterpret_cast<void*>(rd + 0x34d8), 0, 0x10);
+        W<u32>(rd + 0x34e8, 0xbf800000u);
+        W<u32>(rd + 0x34ec, 0);
+        W<float>(rd + 0x34f0, neg(w * sx));
+        W<float>(rd + 0x34f4, neg(h * sy));
+        W<u32>(rd + 0x34f8, 0x80000000u);
+        W<u32>(rd + 0x34fc, 0x3f800000u);
+        UpdateBuffer(R<u64>(rd + 0x2d8), R<u64>(rd + 0x3500), rd + 0x34c0);
+    }
+    using SlotPass = void(PS4_SYSV_ABI*)(u64, u64, u32);
+    if (R<u32>(view + 0x618) != 0) {
+        reinterpret_cast<SlotPass>(Global(0x01c701e0))(rd, view, 0x11);
+    }
+    if (R<u32>(view + 0x690) != 0) {
+        const u64 g = R<u64>(rd + 0x2d8);
+        if (R<u64>(g + 0x46c8) != R<u64>(rd + 0x3bf8)) {
+            W<u64>(g + 0x46c8, R<u64>(rd + 0x3bf8));
+            W<u8>(g + 0x46d8, 1);
+        }
+        SetBlend(rd, 0x3cb0);
+        SetRasterizer(rd, 0x3c18, 0);
+        W<u64>(R<u64>(rd + 0x2d8) + 0x68, R<u64>(rd + 0x3d70));
+        Topology(rd, 4);
+        W<u64>(R<u64>(rd + 0x2d8) + 0x290, R<u64>(rd + 0x2900));
+        W<u64>(R<u64>(rd + 0x2d8) + 0x310, R<u64>(rd + 0x2900));
+        u32 blend_kind = 0;
+        u64 previous_mesh = 0;
+        W<u32>(sp + 0x380, 0);
+        W<u64>(sp + 0x370, rd + 0x28e0);
+        W<u64>(sp + 0x368, rd + 0x28f0);
+        W<u64>(sp + 0x3b0, 0);
+        for (u32 i = 0; i < R<u32>(view + 0x690); ++i) {
+            const u64 item = R<u64>(R<u64>(view + 0x688) + 8ull * static_cast<s32>(i));
+            const u64 mesh = R<u64>(item + 0x30);
+            const u64 ctx = R<u64>(rd + 0x2d8);
+            if (mesh != previous_mesh) {
+                if (mesh == 0) {
+                    continue;
+                }
+                u64 holder = R<u64>(mesh + 0x38);
+                if (holder == 0) {
+                    holder = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(Global(0x024bd918))(0x28);
+                    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(0x01c80b60))(holder);
+                    W<u64>(holder, Global(0x026e6e48));
+                    W<u64>(holder + 0x20, 0);
+                    reinterpret_cast<Call2>(Global(0x01c45ba0))(holder, mesh);
+                    W<u64>(mesh + 0x38, holder);
+                    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Global(0x01c45fb0))(holder, R<u64>(rd + 0x2d8), mesh, 0);
+                    s26_holders.fetch_add(1, std::memory_order_relaxed);
+                }
+                const u64 buffers = R<u64>(holder + 0x20);
+                const u64 vertices = R<u64>(R<u64>(buffers + 0x48) + 0x38);
+                const u64 index_object = R<u64>(buffers + 0x50);
+                const u64 indices = index_object != 0 ? R<u64>(index_object + 0x38) : 0;
+                const u64 g2 = R<u64>(rd + 0x2d8);
+                W<u64>(g2 + 0x70, R<u64>(vertices + 0x20));
+                W<u32>(g2 + 0x170, R<u32>(vertices + 0x40));
+                W<u32>(g2 + 0x1f0, 0);
+                W<u64>(g2 + 0x58, indices != 0 ? R<u64>(indices + 0x20) : 0);
+                W<u64>(g2 + 0x60, 0x39);
+                const u64 texture = R<u64>(R<u64>(holder + 0x20) + 0x58);
+                if (texture != 0 && R<u64>(texture + 0x38) != 0) {
+                    W<u64>(R<u64>(rd + 0x2d8) + 0x580, R<u64>(R<u64>(texture + 0x38) + 0x28));
+                }
+                previous_mesh = R<u64>(item + 0x30);
+                W<u64>(sp + 0x3b0, previous_mesh);
+            }
+            (void)ctx;
+            const u32 kind = R<u32>(item + 0x44);
+            if (blend_kind != kind) {
+                if (kind == 2) {
+                    SetBlend(rd, 0x3cc8);
+                } else if (kind == 1) {
+                    SetBlend(rd, 0x3cc0);
+                } else if (kind == 0) {
+                    SetBlend(rd, 0x3cb0);
+                }
+                blend_kind = kind;
+                W<u32>(sp + 0x380, kind);
+            }
+            {
+                const u64 a = GpuView(rd, R<u64>(item + 0x20));
+                const u64 b = GpuView(rd, R<u64>(item + 0x20));
+                W<u64>(R<u64>(rd + 0x2d8) + 0x980, a);
+                W<u64>(R<u64>(rd + 0x2d8) + 0x988, b);
+            }
+            ReleaseRef32(R<u64>(item + 0x20));
+            ReleaseRef32(R<u64>(item + 0x28));
+            const u64 g = R<u64>(rd + 0x2d8);
+            if (R<u32>(item + 0x38) == 0) {
+                SetShader(g, 0x4698, R<u64>(rd + 0x418), 1);
+                SetShader(g, 0x4690, R<u64>(rd + 0x928), 2);
+            } else {
+                std::memcpy(reinterpret_cast<void*>(rd + 0x28e0), reinterpret_cast<const void*>(item), 0x20);
+                UpdateBuffer(g, R<u64>(rd + 0x2900), rd + 0x28e0);
+                if (R<u8>(Global(0x0691f168)) == 0 && reinterpret_cast<s32(PS4_SYSV_ABI*)(u64)>(Global(GuardAcquire))(Global(0x0691f168)) != 0) {
+                    const u32 hash = reinterpret_cast<u32(PS4_SYSV_ABI*)(u64)>(Global(0x01e45080))(Global(0x025908ce));
+                    const u32 id = reinterpret_cast<u32(PS4_SYSV_ABI*)(u64, u32, u32, u32)>(Global(0x01e45240))(Global(0x025908ce), hash, 0xf, 0);
+                    W<u32>(Global(0x0691f170), id);
+                    reinterpret_cast<s32(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(0x024bd8c8))(Global(0x012086b0), Global(0x0691f170), Global(0x027040d0));
+                    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(GuardRelease))(Global(0x0691f168));
+                }
+                const u64 g3 = R<u64>(rd + 0x2d8);
+                if (R<u32>(item + 0x38) == R<u32>(Global(0x0691f170))) {
+                    SetShader(g3, 0x4698, R<u64>(rd + 0x8d8), 1);
+                    SetShader(g3, 0x4690, R<u64>(rd + 0xfd8), 2);
+                } else {
+                    SetShader(g3, 0x4698, R<u64>(rd + 0x418), 1);
+                    SetShader(g3, 0x4690, R<u64>(rd + 0x928), 2);
+                }
+            }
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32)>(Global(DrawVertices))(R<u64>(rd + 0x2d8), R<u32>(item + 0x40) * 3, R<u32>(item + 0x3c));
+            s26_items.fetch_add(1, std::memory_order_relaxed);
+        }
+        std::memset(reinterpret_cast<void*>(R<u64>(rd + 0x2d8) + 0x580), 0, 0x10);
+        W<u64>(R<u64>(rd + 0x2d8) + 0x290, R<u64>(rd + 0x2db0));
+        W<u64>(R<u64>(rd + 0x2d8) + 0x310, R<u64>(rd + 0x2db0));
+    }
+    if (R<u32>(view + 0x630) != 0) {
+        reinterpret_cast<SlotPass>(Global(0x01c701e0))(rd, view, 0x12);
+    }
+    c->r10 = view;
+    c->r12 = R<u64>(sp + 0xd0);
+    c->r13 = rd;
+    return Global(0x01c6b1fd);
+}
+
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* c) {
     SceneRecordsVerifyEnd(c); // S4's verify end sits at this address
     if (LegacyOn()) {
@@ -4303,6 +4471,7 @@ nlohmann::json Report() {
             {"s3_light_records", {{"frames", s3_frames.load()}, {"lights", s3_lights.load()}, {"second_buffer", s3_second.load()}, {"projectors", s3_projectors.load()},
                                   {"verify_frames", s3_verify_frames.load()}, {"verify_records", s3_verify_records.load()}, {"verify_exact", s3_verify_exact.load()},
                                   {"verify_close", s3_verify_close.load()}, {"verify_differ", s3_verify_differ.load()}, {"first_differ_offset", s3_first_differ_offset.load()}}},
+            {"s26_overlay", {{"frames", s26_frames.load()}, {"items", s26_items.load()}, {"holders", s26_holders.load()}}},
             {"s25_final_copy", {{"frames", s25_frames.load()}, {"waits", s25_waits.load()}, {"post", s25_post.load()}, {"engine", s25_engine.load()},
                                 {"debug", s25_debug.load()}}},
             {"s24_final_aa", {{"frames", s24_frames.load()}, {"pro", s24_pro.load()}, {"mode0", s24_modes[0].load()}, {"mode1", s24_modes[1].load()},
