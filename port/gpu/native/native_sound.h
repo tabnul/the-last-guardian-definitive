@@ -34,6 +34,8 @@ u64 PS4_SYSV_ABI SoundTask(u64 task, u64, u64, u64, u64, u64, u64, u64);
 /// A17c, Task:SndTickSub (ghidra 0x01252b20 -> 0x01af4120): the sub emitters' occlusion rays and re-homing, the physics impact sounds.
 /// Call hook "sound_tick_sub".
 u64 PS4_SYSV_ABI SoundTickSub(u64, u64, u64, u64, u64, u64, u64, u64);
+/// A17c, Task:SndDebugTick (ghidra 0x01252950 -> 0x01af3dc0): the sound debug view. Call hook "sound_debug_tick".
+u64 PS4_SYSV_ABI SoundDebugTick(u64, u64, u64, u64, u64, u64, u64, u64);
 nlohmann::json TaskReport();
 
 u64 FindHandler(const char* name);

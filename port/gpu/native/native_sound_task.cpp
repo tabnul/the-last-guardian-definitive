@@ -13,6 +13,7 @@
 #include <thread>
 #include <cstdlib>
 #include <cstring>
+#include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
 #include "native/native_draw.h"
@@ -1246,9 +1247,70 @@ u64 PS4_SYSV_ABI SoundTickSub(u64, u64, u64, u64, u64, u64, u64, u64) {
     return 1ull << 63;
 }
 
+u64 PS4_SYSV_ABI SoundDebugTick(u64, u64, u64, u64, u64, u64, u64, u64) {
+    // Task:SndDebugTick (ghidra 0x01252950 -> 0x01af3dc0 on the sub-sound object): with the sound debug view on (app + 0x1f4), every live sound
+    // object draws itself (voices + 0x208 from the last, pools 1-3 and 6 by their flags, pool 5 always)
+    if (TaskOff()) {
+        return 0;
+    }
+    const u64 sub = R<u64>(R<u64>(Global(0x06832568)) + 0x78);
+    if (R<u32>(R<u64>(Global(App)) + 0x1f4) == 0) {
+        return 1ull << 63;
+    }
+    auto call = [](u64 o, u32 slot) { reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Vcall(o, slot))(o); };
+    ArrayLock(sub + 0x208);
+    for (s32 i = R<s32>(sub + 0x210) - 1; i >= 0; --i) {
+        const u64 v = R<u64>(R<u64>(sub + 0x208) + 8ull * i);
+        if (R<u32>(v + 0x30) != 0) {
+            call(v, 0x50);
+        }
+    }
+    ArrayUnlock(sub + 0x208);
+    for (u64 o = R<u64>(sub + 0x170); o != 0;) {
+        const u64 next = R<u64>(o + 0x238);
+        if ((R<u8>(o + 0x24) & 1) != 0) {
+            call(o, 0x58);
+        }
+        o = next;
+    }
+    for (u64 o = R<u64>(sub + 0x1a8); o != 0;) {
+        const u64 next = R<u64>(o + 0x38);
+        if (R<u32>(o + 0x30) != 0) {
+            call(o, 0x50);
+        }
+        o = next;
+    }
+    for (u64 o = R<u64>(sub + 0xc8); o != 0;) {
+        const u64 next = R<u64>(o + 0x238);
+        if ((R<u8>(o + 0x24) & 1) != 0) {
+            call(o, 0x58);
+        }
+        o = next;
+    }
+    for (u64 o = R<u64>(sub + 0x138); o != 0;) {
+        const u64 next = R<u64>(o + 0x28);
+        call(o, 0x30);
+        o = next;
+    }
+    for (u64 o = R<u64>(sub + 0x100); o != 0;) {
+        const u64 next = R<u64>(o + 0x38);
+        if (R<u32>(o + 0x30) != 0) {
+            call(o, 0x50);
+        }
+        o = next;
+    }
+    return 1ull << 63;
+}
+
 nlohmann::json TaskReport() {
     nlohmann::json out = {{"runs", task_runs.load()}, {"emitters", task_emitters.load()}, {"events", task_events.load()},
                           {"sub", {{"runs", sub_runs.load()}, {"rays", sub_rays.load()}, {"impacts", sub_impacts.load()}}}};
+    if (const u64 app = R<u64>(Global(App)); app != 0 && R<u64>(app + 0x100) != 0) {
+        const u64 vt = R<u64>(R<u64>(app + 0x100));
+        out["manager_vtable"] = fmt::format("{:x}", vt - NativeDraw::ImageBase() + 0x1000000);
+        out["manager_pre"] = fmt::format("{:x}", R<u64>(vt + 0x20) - NativeDraw::ImageBase() + 0x1000000);
+        out["manager_tick"] = fmt::format("{:x}", R<u64>(vt + 0x28) - NativeDraw::ImageBase() + 0x1000000);
+    }
     // what the task keeps (same figures with the engine's task: TLG_SOUND_OFF=task)
     if (const u64 task = last_task.load(); task != 0) {
         nlohmann::json pools = nlohmann::json::array();
