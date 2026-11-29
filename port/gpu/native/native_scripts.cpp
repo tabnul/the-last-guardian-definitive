@@ -551,8 +551,63 @@ u64 PS4_SYSV_ABI ScriptManagerTick(u64, u64, u64, u64, u64, u64, u64, u64) {
     return 1;
 }
 
+
+namespace {
+constexpr u64 BehindQueue = 0x068906d0, BehindMessageKind = 0x069a25fc, BehindHandlers = 0x069a25d0, LuaCallNamed = 0x01ad4610,
+              BehindTickName = 0x02584731;
+std::atomic<u64> behind_runs{0}, behind_messages{0}, behind_handled{0};
+} // namespace
+
+u64 PS4_SYSV_ABI BehindPhysicsTick(u64, u64, u64, u64, u64, u64, u64, u64) {
+    // A13d (0x01252cf0, `BehindPhysicsScriptTickTask`'s run): the behind-physics message list drained under the script manager's lock (each message of its
+    // kind to the handler registered for its key: (value + 0x20, message, + 0x2c, + 0x30, + 0x34)), the last message released, then the Lua function
+    // `behindPhysicsTick` called through the engine's named-call helper with the scaled and the real step (two number arguments).
+    if (LegacyOn()) {
+        return 0;
+    }
+    if (R<u64>(Global(BehindQueue)) != 0) {
+        u64 message = 0;
+        {
+            ScriptLock lock{R<u64>(R<u64>(Global(App)) + 0x40)};
+            while (static_cast<s32>(CallG(NextMessage, R<u64>(Global(BehindQueue)), reinterpret_cast<u64>(&message))) != 0) {
+                behind_messages.fetch_add(1, std::memory_order_relaxed);
+                if (R<u32>(message + 0xc) != R<u32>(Global(BehindMessageKind))) {
+                    continue;
+                }
+                const u32 key = R<u32>(message + 0x28);
+                for (u64 node = R<u64>(R<u64>(Global(BehindHandlers)) + 0x870 + 8ull * (key & 0xf)); node != 0; node = R<u64>(node + 0x10)) {
+                    if (R<u32>(node) != key) {
+                        continue;
+                    }
+                    if (const u64 handler = R<u64>(node + 8); handler != 0) {
+                        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(handler)(R<u64>(message + 0x20), message, message + 0x2c, message + 0x30,
+                                                                                               message + 0x34);
+                        behind_handled.fetch_add(1, std::memory_order_relaxed);
+                    }
+                    break;
+                }
+            }
+        } // the lock is left before the message is released, as the engine does
+        if (message != 0) {
+            ReleaseRef32(message);
+        }
+    }
+    struct Argument {
+        u32 type, unused;
+        u64 value;
+    };
+    const u64 app = R<u64>(Global(App));
+    Argument args[2] = {{4, 0, R<u32>(app + 0x19c)}, {4, 0, R<u32>(app + 0x194)}}; // 4: a number (float bits)
+    CallG(LuaCallNamed, Global(BehindTickName), u64{2}, reinterpret_cast<u64>(args), u64{0});
+    behind_runs.fetch_add(1, std::memory_order_relaxed);
+    return 1;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (n == "script_behind_physics") {
+        return reinterpret_cast<u64>(&BehindPhysicsTick);
+    }
     if (n == "script_manager") {
         return reinterpret_cast<u64>(&ScriptManagerTick);
     }
@@ -569,6 +624,7 @@ nlohmann::json Report() {
     return {{"enabled", !LegacyOn()},
             {"manager", {{"runs", mgr_runs.load()}, {"engine", mgr_engine.load()}, {"timers", mgr_timers.load()}, {"commands", mgr_commands.load()},
                          {"messages", mgr_messages.load()}, {"lua_errors", mgr_errors.load()}, {"debug_records", mgr_debug.load()}}},
+            {"behind_physics", {{"runs", behind_runs.load()}, {"messages", behind_messages.load()}, {"handled", behind_handled.load()}}},
             {"lua_tick", {{"runs", tick_runs.load()}, {"called", tick_called.load()}, {"missing", tick_missing.load()}, {"errors", tick_errors.load()}}},
             {"gc", {{"runs", gc_runs.load()}, {"steps", gc_steps.load()}, {"cycles_finished", gc_cycles.load()}, {"budget_spent", gc_timeouts.load()}}}};
 }
