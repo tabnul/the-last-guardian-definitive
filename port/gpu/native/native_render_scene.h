@@ -76,6 +76,9 @@ u64 PS4_SYSV_ABI AmbientOcclusion(GuestHooks::MidContext* context);
 /// No PS4 packet (TLG_VKB only).
 u64 PS4_SYSV_ABI ForwardPasses(GuestHooks::MidContext* context);
 
+/// S17a, the volumetric fog constants: mid hook at 0x01c64abc (S16's end), continues at 0x01c650a3 (fog on) or 0x01c65e8e (fog off).
+u64 PS4_SYSV_ABI FogConstants(GuestHooks::MidContext* context);
+
 /// The object id buffers (A6b-a): mid hook at 0x01c5c67d, continues at 0x01c5d2a4.
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* context);
 

@@ -12839,6 +12839,9 @@ u64 FindHandler(const std::string& name) {
     if (name == "render_scene_s16") { // A6b (engine ownership plan)
         return reinterpret_cast<u64>(&NativeRenderScene::ForwardPasses);
     }
+    if (name == "render_scene_s17a") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::FogConstants);
+    }
     if (name == "job_loop_top") {
         return reinterpret_cast<u64>(&NativeJobGen::JobLoopTop);
     }

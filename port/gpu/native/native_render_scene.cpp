@@ -142,6 +142,16 @@
 // + 0x300 bit 1: the Pro LOD bias and RenderDev_FullscreenPassSequence (0x01c782a0) in the Pro bracket. After: r13 = the render device, r14 = the current env depth
 // view, rbx = the env feature bits, r12 = the env set, r15 = the view, rsp + 0x368 = scene + 0x300 bit 1.
 //
+// S17a (L6759-6994). Fog runs with env feature bit 0 and without the debug flag rsp + 0xb4; else on to 0x01c65e8e (rcx = the debug flag, rdx = 0). Targets
+// unbound; FrameData + 0x31ef0 block B: the 4 shadow slot indices (+ 0xf0) = -1, then for each of the view's lights (+ 0x2c8, 0x1f0 bytes, count + 0x2d0) the
+// render device's shadowed light slot (+ 0x43f0 order, + 0x41f0 records, mask high word of + 0x4400) with the same light object (+ 0x1d8) gets its index;
+// 0x01c7e430 (render device, current env size), 0x01c6fd40 (render device, + 0x40b8, current env depth view, + 0x4090 size); V = view state [9]: 0x01c95b90
+// (V + 0x300, view settings + 0xf0); one target slot (all empty); V + 0x310 .. + 0x1450 = B (0x1140 bytes), then from the view settings S (rsp + 0xc0): + 0x390
+// = S + 0x90, + 0x3a0 = S + 0xb0, + 0x3ac = S + 0xa0, + 0x3c0 = S + 0xc0, + 0x3e0 = the fog colour (bytes + 0xd6, + 0xd5, + 0xd4, + 0xd7 as floats times the
+// 0x02523980 scale), + 0x3f0 = S + 0xe0 normalised (0 when length <= 0x025389a8) with S + 0xec, + 0x3b4 = (int) B + 0x9c (the sample count), + 0x3b8 = 0,
+// + 0x3bc = S + 0xd0, + 0x3d0 = per lane (+ 0x4404 & 0x02523990 lane) ? 0x02523930 lane : 0; UpdateSubresource (V + 0x1450 <- V + 0x310) on the graphics context.
+// After: r13 = the graphics context, r14 = V, rbx = the sample count, the slots the passes read (rsp + 0x250 .. + 0x3c8).
+//
 // A6b-a, the object id buffers (line notes L2011-2451). When the view has any of its six instance features on (view + 0x510 / 0x528 / 0x540 / 0x558 / 0x570 / 0x588)
 // and the engine core's object system exists (0x069a1b40 + 0xf0 -> [0]), its item list (system + 0x20, 0x50 bytes an item, count + 0x40; the number of items the GPU
 // lists are sized for at + 0x28; lock + 0x50) fills three write-discard buffers of the render device for the GPU:
@@ -339,6 +349,7 @@ std::atomic<u64> s13_frames{0}, s13_depth_flag{0}, s13_callbacks{0};
 std::atomic<u64> s14_frames{0}, s14_lit{0}, s14_first_compute{0}, s14_first_pixel{0}, s14_second_compute{0}, s14_second_pixel{0}, s14_special{0};
 std::atomic<u64> s15_frames{0}, s15_second_pass{0}, s15_ssao{0}, s15_ao_plain{0}, s15_ao_shadowed{0}, s15_jitter{0};
 std::atomic<u64> s16_frames{0}, s16_forward{0}, s16_fullscreen{0};
+std::atomic<u64> s17_frames{0}, s17_fog{0}, s17_lit_slots{0};
 std::atomic<u64> s4_frames{0}, s4_probes{0}, s4_items{0}, s4_decals{0}, s4_decal_lights{0};
 constexpr u64 SceneRecordsEnd = 0x01c5c67d, SortFn = 0x024bd948, ItemCompare = 0x01c6cc80, DecalRecord = 0x01c59160, CasterList = 0x01c804a0,
               FrameHook = 0x01d4c160, FrameHookObject = 0x069a3838;
@@ -2945,6 +2956,163 @@ u64 PS4_SYSV_ABI ForwardPasses(GuestHooks::MidContext* c) {
     return Global(0x01c64abc);
 }
 
+namespace {
+/// The 4 shadow slots' light indices (S17a): -1, then each view light's index on the shadowed slot that holds the same light object.
+void FogShadowSlots(u64 rd, u64 view, u64 out) {
+    for (u32 k = 0; k < 4; ++k) {
+        W<u32>(out + 4ull * k, 0xffffffffu);
+    }
+    const u32 lights = R<u32>(view + 0x2d0);
+    for (u32 i = 0; i < lights; ++i) {
+        const u64 slots = R<u64>(rd + 0x4400);
+        const u32 count = static_cast<u32>(slots);
+        const u64 light = R<u64>(R<u64>(view + 0x2c8) + 0x1d8 + 0x1f0ull * static_cast<s32>(i));
+        for (u32 s = 0; s < count; ++s) {
+            const u64 record = R<u64>(rd + 0x41f0 + 0x10ull * R<u32>(rd + 0x43f0 + 4ull * s));
+            if (light == R<u64>(R<u64>(record + 0x2c8) + 0x1d8)) {
+                if (((static_cast<u32>(slots >> 32) >> (s & 31)) & 1) != 0) {
+                    W<u32>(out + 4ull * s, i);
+                    s17_lit_slots.fetch_add(1, std::memory_order_relaxed);
+                }
+                break;
+            }
+        }
+    }
+}
+/// The fog constant block from the frame block and the view settings; `dst` stands for V + 0x310. Returns the sample count.
+s32 FogBlock(u64 dst, u64 block, u64 settings, u32 shadowed) {
+    const auto at = [&](u32 offset) { return dst + offset - 0x310; };
+    std::memcpy(reinterpret_cast<void*>(dst), reinterpret_cast<const void*>(block), 0x1140);
+    std::memcpy(reinterpret_cast<void*>(at(0x390)), reinterpret_cast<const void*>(settings + 0x90), 0x10);
+    std::memcpy(reinterpret_cast<void*>(at(0x3a0)), reinterpret_cast<const void*>(settings + 0xb0), 0x10);
+    W<u32>(at(0x3ac), R<u32>(settings + 0xa0));
+    std::memcpy(reinterpret_cast<void*>(at(0x3c0)), reinterpret_cast<const void*>(settings + 0xc0), 0x10);
+    {
+        const u32 packed = R<u32>(settings + 0xd4);
+        const u32 lanes[4] = {R<u8>(settings + 0xd6), R<u8>(settings + 0xd5), packed, packed >> 24};
+        for (u32 k = 0; k < 4; ++k) {
+            const s32 value = static_cast<s32>(lanes[k] & R<u32>(Global(0x02523970) + 4ull * k));
+            W<float>(at(0x3e0) + 4ull * k, static_cast<float>(value) * R<float>(Global(0x02523980) + 4ull * k));
+        }
+    }
+    {
+        const float x = R<float>(settings + 0xe0), y = R<float>(settings + 0xe4), z = R<float>(settings + 0xe8);
+        const float length = std::sqrt(y * y + x * x + z * z);
+        float nx = 0.0f, ny = 0.0f, nz = 0.0f;
+        u32 w = 0;
+        if (static_cast<double>(length) > R<double>(Global(0x025389a8))) {
+            const float inverse = R<float>(Global(0x024f151c)) / length;
+            nx = inverse * x;
+            ny = inverse * y;
+            nz = inverse * z;
+            w = R<u32>(settings + 0xec);
+        }
+        W<float>(at(0x3f0), nx);
+        W<float>(at(0x3f4), ny);
+        W<float>(at(0x3f8), nz);
+        W<u32>(at(0x3fc), w);
+    }
+    const s32 samples = static_cast<s32>(R<float>(block + 0x9c));
+    W<s32>(at(0x3b4), samples);
+    W<u32>(at(0x3b8), 0);
+    W<u32>(at(0x3bc), R<u32>(settings + 0xd0));
+    for (u32 k = 0; k < 4; ++k) {
+        const bool on = (shadowed & R<u32>(Global(0x02523990) + 4ull * k)) != 0;
+        W<u32>(at(0x3d0) + 4ull * k, on ? R<u32>(Global(0x02523930) + 4ull * k) : 0);
+    }
+    return samples;
+}
+bool FogVerifyOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_RS_VERIFY"); return e != nullptr && std::string{e}.find("s17") != std::string::npos; }();
+    return on;
+}
+std::atomic<u64> s17_verify_frames{0}, s17_verify_words{0}, s17_verify_differ{0}, s17_verify_first{0xffffffffull};
+} // namespace
+
+u64 PS4_SYSV_ABI FogConstants(GuestHooks::MidContext* c) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 rd = c->r13, sp = c->rsp, features = c->rbx, env_texture = c->r12, depth_view = c->r14;
+    const bool debug = R<u32>(sp + 0xb4) != 0;
+    if (FogVerifyOn()) {
+        // ours from frame N against the engine's V + 0x310 of frame N, read before frame N + 1 writes it
+        static std::vector<u8> ours(0x1140);
+        static u64 pending = 0;
+        if (pending != 0) {
+            for (u32 k = 0; k < 0x1140 / 4; ++k) {
+                u32 a;
+                std::memcpy(&a, ours.data() + 4 * k, 4);
+                if (a != R<u32>(pending + 0x310 + 4ull * k)) {
+                    s17_verify_differ.fetch_add(1, std::memory_order_relaxed);
+                    if (0x310ull + 4 * k < s17_verify_first.load()) {
+                        s17_verify_first.store(0x310ull + 4 * k);
+                    }
+                }
+            }
+            s17_verify_words.fetch_add(0x1140 / 4, std::memory_order_relaxed);
+            s17_verify_frames.fetch_add(1, std::memory_order_relaxed);
+            pending = 0;
+        }
+        if ((features & 1) != 0 && !debug) {
+            const u64 dst = reinterpret_cast<u64>(ours.data());
+            FogBlock(dst, R<u64>(R<u64>(sp + 0xc8) + 0x31ef0), R<u64>(sp + 0xc0), R<u32>(rd + 0x4404));
+            FogShadowSlots(rd, R<u64>(sp + 0x3c0), dst + 0xf0);
+            pending = R<u64>(env_texture + 0x48);
+        }
+        return 0;
+    }
+    W<u32>(sp + 0x330, static_cast<u32>(features) & 1);
+    s17_frames.fetch_add(1, std::memory_order_relaxed);
+    if ((features & 1) == 0 || debug) {
+        c->rcx = debug ? 1 : 0;
+        c->rdx = 0;
+        return Global(0x01c65e8e);
+    }
+    W<u8>(sp + 0x270, 0);
+    W<u64>(sp + 0x280, depth_view);
+    UnbindTargets(rd, 0);
+    const u64 frame = R<u64>(sp + 0xc8);
+    FogShadowSlots(rd, R<u64>(sp + 0x3c0), R<u64>(frame + 0x31ef0) + 0xf0);
+    {
+        const u64 size = R<u64>(R<u64>(rd + 0x3b0) + 0x60);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32)>(Global(0x01c7e430))(rd, static_cast<u32>(size), static_cast<u32>(size >> 32));
+        const u64 shadow_size = R<u64>(rd + 0x4090);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32, u32)>(Global(0x01c6fd40))(rd, R<u64>(rd + 0x40b8), R<u64>(R<u64>(R<u64>(rd + 0x3b0) + 0x50) + 0x48),
+                                                                                         static_cast<u32>(shadow_size), static_cast<u32>(shadow_size >> 32));
+    }
+    const u64 env = R<u64>(env_texture);
+    const u64 fog = R<u64>(env_texture + 0x48);
+    const u64 settings = R<u64>(sp + 0xc0);
+    const u64 ctx = R<u64>(rd + 0x2d8);
+    W<u64>(sp + 0x3c8, rd);
+    W<u64>(sp + 0x380, R<u64>(rd + 0x40c8));
+    W<u64>(sp + 0x2d0, R<u64>(rd + 0x4060));
+    W<u64>(sp + 0x340, R<u64>(R<u64>(env + 0x20) + 0x48));
+    W<u64>(sp + 0x310, R<u64>(R<u64>(R<u64>(rd + 0x3a8) + 0x50) + 0x48));
+    W<u64>(sp + 0x2c0, R<u64>(rd + 0x4448));
+    const u32 shadowed = R<u32>(rd + 0x4404);
+    W<u32>(sp + 0x320, shadowed);
+    W<u64>(sp + 0x2e0, R<u64>(R<u64>(env + 0x38) + 0x48));
+    W<u64>(sp + 0x2b0, R<u64>(R<u64>(R<u64>(env_texture + 0x20) + 0x20) + 0x48));
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32)>(Global(0x01c95b90))(fog + 0x300, R<u32>(settings + 0xf0));
+    W<u32>(ctx + 0x4484, 1);
+    std::memset(reinterpret_cast<void*>(ctx + 0x4488), 0, 0x40);
+    W<u8>(ctx + 0x44c8, 1);
+    W<u64>(ctx + 0x44d0, 0);
+    W<u8>(ctx + 0x44d8, 1);
+    W<u64>(sp + 0x2a0, ctx + 0x4490);
+    W<u64>(sp + 0x250, ctx + 0x4488);
+    const s32 samples = FogBlock(fog + 0x310, R<u64>(frame + 0x31ef0), settings, shadowed);
+    W<s32>(sp + 0x260, samples);
+    UpdateBuffer(ctx, R<u64>(fog + 0x1450), fog + 0x310);
+    c->r13 = ctx;
+    c->r14 = fog;
+    c->rbx = static_cast<u32>(samples);
+    s17_fog.fetch_add(1, std::memory_order_relaxed);
+    return Global(0x01c650a3);
+}
+
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* c) {
     SceneRecordsVerifyEnd(c); // S4's verify end sits at this address
     if (LegacyOn()) {
@@ -2976,6 +3144,7 @@ nlohmann::json Report() {
             {"s3_light_records", {{"frames", s3_frames.load()}, {"lights", s3_lights.load()}, {"second_buffer", s3_second.load()}, {"projectors", s3_projectors.load()},
                                   {"verify_frames", s3_verify_frames.load()}, {"verify_records", s3_verify_records.load()}, {"verify_exact", s3_verify_exact.load()},
                                   {"verify_close", s3_verify_close.load()}, {"verify_differ", s3_verify_differ.load()}, {"first_differ_offset", s3_first_differ_offset.load()}}},
+            {"s17_fog_constants", {{"frames", s17_frames.load()}, {"fog", s17_fog.load()}, {"lit_slots", s17_lit_slots.load()}, {"verify_frames", s17_verify_frames.load()}, {"verify_words", s17_verify_words.load()}, {"verify_differ", s17_verify_differ.load()}, {"verify_first", s17_verify_first.load()}}},
             {"s16_forward", {{"frames", s16_frames.load()}, {"forward_passes", s16_forward.load()}, {"fullscreen", s16_fullscreen.load()}}},
             {"s15_ambient_occlusion", {{"frames", s15_frames.load()}, {"second_pass", s15_second_pass.load()}, {"ssao", s15_ssao.load()}, {"ao_plain", s15_ao_plain.load()},
                                        {"ao_shadowed", s15_ao_shadowed.load()}, {"jitter", s15_jitter.load()}}},
