@@ -305,6 +305,19 @@ bool LegacyOn() {
     static const bool on = [] { const char* e = std::getenv("TLG_LEGACY_ENGINE_RENDER_SCENE"); return e != nullptr && e[0] == '1'; }();
     return on;
 }
+/// One stage given back to the engine (debug bisect, 2026-11-29): TLG_LEGACY_RENDER_SCENE_STAGES=CascadeShadows,LightRecords,... names the stage handlers.
+bool LegacyOn(const char* stage) {
+    if (LegacyOn()) {
+        return true;
+    }
+    static const std::string list = [] {
+        const char* e = std::getenv("TLG_LEGACY_RENDER_SCENE_STAGES"); // names separated by ',' or ';'
+        std::string v = e != nullptr ? "," + std::string{e} + "," : std::string{};
+        std::replace(v.begin(), v.end(), ';', ',');
+        return v;
+    }();
+    return !list.empty() && list.find("," + std::string{stage} + ",") != std::string::npos;
+}
 
 struct SpinLock {
     std::atomic_ref<u32> word;
@@ -565,7 +578,7 @@ void FillIdBuffer(u64 rd, u64 sp, u64 system, SpinLock& lock, u32 kind, float ep
 } // namespace
 
 u64 PS4_SYSV_ABI CascadeShadows(GuestHooks::MidContext* c) {
-    if (LegacyOn()) {
+    if (LegacyOn("CascadeShadows")) {
         return 0;
     }
     const u64 rd = c->r13, view = c->r14, sp = c->rsp;
@@ -673,7 +686,7 @@ u64 PS4_SYSV_ABI CascadeShadows(GuestHooks::MidContext* c) {
 }
 
 u64 PS4_SYSV_ABI SceneSetup(GuestHooks::MidContext* c) {
-    if (LegacyOn()) {
+    if (LegacyOn("SceneSetup")) {
         return 0;
     }
     const u64 rd = c->r13, view = c->r14, sp = c->rsp;
@@ -955,7 +968,7 @@ thread_local S3Verify t_s3;
 } // namespace
 
 u64 PS4_SYSV_ABI LightRecords(GuestHooks::MidContext* c) {
-    if (LegacyOn()) {
+    if (LegacyOn("LightRecords")) {
         return 0;
     }
     const u64 rd = c->r13, view = c->r11, sp = c->rsp;
@@ -1381,7 +1394,7 @@ u64 PS4_SYSV_ABI SceneRecordsItemsMapped(GuestHooks::MidContext* c) {
 
 u64 PS4_SYSV_ABI SceneRecords(GuestHooks::MidContext* c) {
     LightRecordsVerifyEnd(c); // S3's verify end sits at this address
-    if (LegacyOn()) {
+    if (LegacyOn("SceneRecords")) {
         return 0;
     }
     const u64 rd = c->r13, view = c->r11, sp = c->rsp;
@@ -1525,7 +1538,7 @@ void Clear(u64 rd, u64 view_object, u64 color_slot) {
 } // namespace
 
 u64 PS4_SYSV_ABI GBufferFirst(GuestHooks::MidContext* c) {
-    if (LegacyOn() || !Core::Vkb::On()) {
+    if (LegacyOn("GBufferFirst") || !Core::Vkb::On()) {
         return 0; // the PS4 path needs the engine's wait packets
     }
     const u64 rd = c->r13, view = c->rcx, sp = c->rsp;
@@ -1635,7 +1648,7 @@ u64 PS4_SYSV_ABI GBufferFirst(GuestHooks::MidContext* c) {
 }
 
 u64 PS4_SYSV_ABI GBufferSecond(GuestHooks::MidContext* c) {
-    if (LegacyOn()) {
+    if (LegacyOn("GBufferSecond")) {
         return 0;
     }
     const u64 view = c->r10, rd = c->rbx, sp = c->rsp;
@@ -1728,7 +1741,7 @@ void SetShader(u64 ctx, u64 slot, u64 shader, u8 dirty_bit) {
 } // namespace
 
 u64 PS4_SYSV_ABI DeferredDecals(GuestHooks::MidContext* c) {
-    if (LegacyOn()) {
+    if (LegacyOn("DeferredDecals")) {
         return 0;
     }
     const u64 view = c->rbx, rd = c->r13, sp = c->rsp;
@@ -1936,7 +1949,7 @@ S8Dump t_s8d;
 } // namespace
 
 u64 PS4_SYSV_ABI CascadeConstantsStart(GuestHooks::MidContext* c) {
-    if (!LegacyOn() && !S8DumpOn()) {
+    if (!LegacyOn("CascadeConstantsStart") && !S8DumpOn()) {
         const u64 view = c->r9, rd = c->r13, sp = c->rsp;
         W<u8>(sp + 0x9b, R<u32>(view + 0x4e0) != 0 || R<u32>(view + 0x720) != 0 ? 1 : 0);
         if (S8VerifyOn()) {
@@ -2024,7 +2037,7 @@ u64 PS4_SYSV_ABI CascadeConstantsEnd(GuestHooks::MidContext* c) {
 
 u64 PS4_SYSV_ABI AsyncLabel(GuestHooks::MidContext* c) {
     CascadeConstantsEnd(c); // S8's verify / study end sits at this address
-    if (LegacyOn() || !Core::Vkb::On()) {
+    if (LegacyOn("AsyncLabel") || !Core::Vkb::On()) {
         return 0; // the PS4 path needs the engine's EOP packet
     }
     const u64 rd = c->r13, sp = c->rsp;
@@ -2077,7 +2090,7 @@ void EngineArrayPush(u64 array, u64 value) {
 } // namespace
 
 u64 PS4_SYSV_ABI ParticleSetup(GuestHooks::MidContext* c) {
-    if (LegacyOn()) {
+    if (LegacyOn("ParticleSetup")) {
         return 0;
     }
     const u64 sp = c->rsp, async_ctx = c->r13;
@@ -2311,7 +2324,7 @@ u64 PS4_SYSV_ABI ParticleSetup(GuestHooks::MidContext* c) {
 }
 
 u64 PS4_SYSV_ABI ShadowMasks(GuestHooks::MidContext* c) {
-    if (LegacyOn()) {
+    if (LegacyOn("ShadowMasks")) {
         return 0;
     }
     const u64 sp = c->rsp, async_ctx = c->r13;
@@ -2326,10 +2339,11 @@ u64 PS4_SYSV_ABI ShadowMasks(GuestHooks::MidContext* c) {
         const float bias = R<u32>(Global(ProFrameParity)) != 0 ? R<float>(Global(0x024f1530)) : R<float>(Global(0x024f152c));
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float)>(Global(ProLodBias))(R<u64>(rd + 0x2d8), bias);
     }
+    std::memset(reinterpret_cast<void*>(sp + 0x860), 0, 0x10); // the clear color: zero, as the engine writes it right before
     Clear(rd, R<u64>(R<u64>(env_texture + 0x20) + 0x50), sp + 0x860);
     const u64 mask = R<u64>(env_texture + 0x20);
     if (R<u8>(view + 0xa49) != 0) {
-        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Global(0x01c6eaa0))(rd, mask, depth, depth_view);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Global(0x01c6eaa0))(rd, mask, depth, depth_view, view); // 5 arguments: r8 = the view (the engine loads it right before)
     }
     for (u32 i = 0; i < R<u32>(rd + 0x4400); ++i) {
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u32, u32)>(Global(0x01c6ed40))(rd, view, mask, depth, depth_view, R<u32>(rd + 0x43f0 + 4ull * i), 0);
@@ -2345,6 +2359,9 @@ u64 PS4_SYSV_ABI ShadowMasks(GuestHooks::MidContext* c) {
     }
     c->rcx = view;
     c->r13 = rd;
+    c->r14 = depth; // the engine's registers at 0x01c60de3 (read there when the engine runs the stages after this one)
+    c->r15 = mask;
+    c->rbx = R<u32>(rd + 0x4400);
     s11_frames.fetch_add(1, std::memory_order_relaxed);
     return Global(0x01c60de3);
 }
@@ -2522,7 +2539,7 @@ u64 PS4_SYSV_ABI SkyEnd(GuestHooks::MidContext* c) {
 }
 
 u64 PS4_SYSV_ABI Sky(GuestHooks::MidContext* c) {
-    if (LegacyOn()) {
+    if (LegacyOn("Sky")) {
         return 0;
     }
     const u64 view = c->rcx, rd = c->r13, sp = c->rsp;
@@ -2654,7 +2671,7 @@ void AsyncLabelFor(u64 async_ctx) {
 
 u64 PS4_SYSV_ABI LightCull(GuestHooks::MidContext* c) {
     SkyEnd(c); // S12's verify end sits at this address
-    if (LegacyOn() || !Core::Vkb::On()) {
+    if (LegacyOn("LightCull") || !Core::Vkb::On()) {
         return 0; // the PS4 path needs the engine's EOP packet
     }
     const u64 view = c->r9, rd = c->rbx, sp = c->rsp;
@@ -2749,7 +2766,7 @@ bool SetTargetList(u64 rd, u64 set, u64 depth) {
 } // namespace
 
 u64 PS4_SYSV_ABI DeferredLighting(GuestHooks::MidContext* c) {
-    if (LegacyOn()) {
+    if (LegacyOn("DeferredLighting")) {
         return 0;
     }
     const u64 view = c->r12, rd = c->r13, sp = c->rsp;
@@ -2821,7 +2838,7 @@ u64 PS4_SYSV_ABI DeferredLighting(GuestHooks::MidContext* c) {
         const u64 v_t1 = t1 != 0 ? GpuView(rd, t1) : 0;
         // slots 0..20 (ctx + 0x1980 / + 0x980 .. + 0xa27): 7..16 are zero
         const u64 inputs[21] = {current_depth, gbuffer(0), gbuffer(1), gbuffer(2), gbuffer(3), 0, v_t1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                                R<u64>(rd + 0x87e8), R<u64>(rd + 0x4460), R<u64>(R<u64>(holder7 + 0x38) + 0x38), R<u64>(rd + 0x4060)};
+                                R<u64>(rd + 0x87e8), R<u64>(rd + 0x4460), R<u64>(holder7 + 0x38), R<u64>(rd + 0x4060)}; // slot 19: env set + 0x38 -> + 0x38 (one load, 0x01c632ca)
         u32 cs = 8, ps = 0x19;
         u64 special_views[10] = {};
         bool special = false;
@@ -2877,7 +2894,7 @@ u64 PS4_SYSV_ABI DeferredLighting(GuestHooks::MidContext* c) {
 }
 
 u64 PS4_SYSV_ABI AmbientOcclusion(GuestHooks::MidContext* c) {
-    if (LegacyOn() || !Core::Vkb::On()) {
+    if (LegacyOn("AmbientOcclusion") || !Core::Vkb::On()) {
         return 0; // the PS4 path needs the engine's wait packet
     }
     const u64 view = c->r14, rd = c->r13, sp = c->rsp, env_texture = c->r12, env = c->rdx;
@@ -3001,7 +3018,7 @@ u64 PS4_SYSV_ABI AmbientOcclusion(GuestHooks::MidContext* c) {
 }
 
 u64 PS4_SYSV_ABI ForwardPasses(GuestHooks::MidContext* c) {
-    if (LegacyOn() || !Core::Vkb::On()) {
+    if (LegacyOn("ForwardPasses") || !Core::Vkb::On()) {
         return 0; // the PS4 path needs the engine's EOP packet
     }
     const u64 rd = c->r13, view = c->r8, sp = c->rsp;
@@ -3143,7 +3160,7 @@ std::atomic<u64> s17_verify_frames{0}, s17_verify_words{0}, s17_verify_differ{0}
 } // namespace
 
 u64 PS4_SYSV_ABI FogConstants(GuestHooks::MidContext* c) {
-    if (LegacyOn()) {
+    if (LegacyOn("FogConstants")) {
         return 0;
     }
     const u64 rd = c->r13, sp = c->rsp, features = c->rbx, env_texture = c->r12, depth_view = c->r14;
@@ -3296,7 +3313,7 @@ void FogTileResources(u64 rd, u64 sp, u64 fog, u32 w, u32 h, u32 tiles) {
 } // namespace
 
 u64 PS4_SYSV_ABI FogPasses(GuestHooks::MidContext* c) {
-    if (LegacyOn()) {
+    if (LegacyOn("FogPasses")) {
         return 0;
     }
     const u64 g = c->r13, fog = c->r14, sp = c->rsp;
@@ -3443,7 +3460,7 @@ u64 PS4_SYSV_ABI FogPasses(GuestHooks::MidContext* c) {
 }
 
 u64 PS4_SYSV_ABI FogApply(GuestHooks::MidContext* c) {
-    if (LegacyOn()) {
+    if (LegacyOn("FogApply")) {
         return 0;
     }
     const u64 rd = c->r13, sp = c->rsp, e = c->r12, depth_view = c->r14;
@@ -3520,7 +3537,7 @@ u64 PS4_SYSV_ABI FogApply(GuestHooks::MidContext* c) {
 }
 
 u64 PS4_SYSV_ABI LateDecals(GuestHooks::MidContext* c) {
-    if (LegacyOn()) {
+    if (LegacyOn("LateDecals")) {
         return 0;
     }
     const u64 rd = c->r13, sp = c->rsp;
@@ -3606,7 +3623,7 @@ u64 PS4_SYSV_ABI LateDecals(GuestHooks::MidContext* c) {
 }
 
 u64 PS4_SYSV_ABI Transparents(GuestHooks::MidContext* c) {
-    if (LegacyOn() || !Core::Vkb::On()) {
+    if (LegacyOn("Transparents") || !Core::Vkb::On()) {
         return 0; // the PS4 path needs the engine's wait packet
     }
     const u64 rd = c->r13, view = c->rcx, sp = c->rsp;
@@ -3666,7 +3683,7 @@ u64 PS4_SYSV_ABI Transparents(GuestHooks::MidContext* c) {
 }
 
 u64 PS4_SYSV_ABI TemporalResolve(GuestHooks::MidContext* c) {
-    if (LegacyOn()) {
+    if (LegacyOn("TemporalResolve")) {
         return 0;
     }
     const u64 rd = c->r13, view = c->r14, sp = c->rsp, e = c->r12;
@@ -3768,7 +3785,7 @@ u64 PS4_SYSV_ABI TemporalResolve(GuestHooks::MidContext* c) {
 }
 
 u64 PS4_SYSV_ABI LateCallbacks(GuestHooks::MidContext* c) {
-    if (LegacyOn()) {
+    if (LegacyOn("LateCallbacks")) {
         return 0;
     }
     const u64 rd = c->r13, view = c->rcx, sp = c->rsp, e = c->r12;
@@ -3850,7 +3867,7 @@ u64 PS4_SYSV_ABI LateCallbacks(GuestHooks::MidContext* c) {
 }
 
 u64 PS4_SYSV_ABI BentNormals(GuestHooks::MidContext* c) {
-    if (LegacyOn()) {
+    if (LegacyOn("BentNormals")) {
         return 0;
     }
     const u64 rd = c->r13, sp = c->rsp, e = c->r12;
@@ -3968,7 +3985,7 @@ u64 PS4_SYSV_ABI BentNormals(GuestHooks::MidContext* c) {
 }
 
 u64 PS4_SYSV_ABI PostFilters(GuestHooks::MidContext* c) {
-    if (LegacyOn()) {
+    if (LegacyOn("PostFilters")) {
         return 0;
     }
     const u64 rd = c->r13, sp = c->rsp, e = c->r12;
@@ -4155,7 +4172,7 @@ void Smaa(u64 rd, u64 sp, u64 e, u64 target, u64 source) {
 } // namespace
 
 u64 PS4_SYSV_ABI FinalAa(GuestHooks::MidContext* c) {
-    if (LegacyOn()) {
+    if (LegacyOn("FinalAa")) {
         return 0;
     }
     const u64 rd = c->r13, sp = c->rsp;
@@ -4202,7 +4219,7 @@ u64 PS4_SYSV_ABI FinalAa(GuestHooks::MidContext* c) {
 }
 
 u64 PS4_SYSV_ABI FinalCopy(GuestHooks::MidContext* c) {
-    if (LegacyOn() || !Core::Vkb::On()) {
+    if (LegacyOn("FinalCopy") || !Core::Vkb::On()) {
         return 0; // the PS4 path needs the engine's wait packet
     }
     const u64 rd = c->r13, sp = c->rsp, e = c->r12, view = c->r10;
@@ -4297,7 +4314,7 @@ u64 PS4_SYSV_ABI FinalCopy(GuestHooks::MidContext* c) {
 }
 
 u64 PS4_SYSV_ABI OverlayItems(GuestHooks::MidContext* c) {
-    if (LegacyOn()) {
+    if (LegacyOn("OverlayItems")) {
         return 0;
     }
     const u64 rd = c->r13, sp = c->rsp, e = c->r12;
@@ -4455,7 +4472,7 @@ u64 PS4_SYSV_ABI OverlayItems(GuestHooks::MidContext* c) {
 }
 
 u64 PS4_SYSV_ABI OverlayLists(GuestHooks::MidContext* c) {
-    if (LegacyOn()) {
+    if (LegacyOn("OverlayLists")) {
         return 0;
     }
     const u64 rd = c->r13, view = c->r10, e = c->r12;
@@ -4551,7 +4568,7 @@ void BindMesh(u64 rd, u64 mesh) {
 } // namespace
 
 u64 PS4_SYSV_ABI UiSprites(GuestHooks::MidContext* c) {
-    if (LegacyOn()) {
+    if (LegacyOn("UiSprites")) {
         return 0;
     }
     const u64 rd = c->r13, view = c->r10, sp = c->rsp, e = c->r12;
@@ -4641,7 +4658,7 @@ u64 PS4_SYSV_ABI UiSprites(GuestHooks::MidContext* c) {
 
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* c) {
     SceneRecordsVerifyEnd(c); // S4's verify end sits at this address
-    if (LegacyOn()) {
+    if (LegacyOn("ObjectIdBuffers")) {
         return 0;
     }
     const u64 rd = c->r13, view = c->rbx, sp = c->rsp;
