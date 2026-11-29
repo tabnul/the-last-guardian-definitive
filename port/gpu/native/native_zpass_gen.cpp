@@ -4084,10 +4084,10 @@ void GenerateWet(Target& t, const WetPlan& p) {
                     }
                     wet_dispatches[3].fetch_add(1, std::memory_order_relaxed);
                     vcall(0x88, R<u64>(rd_s + 0x20), R<u64>(rd_c + 0x20), 0, 0, 0);
-                    u64 mapped = 0;
-                    const u64 status = reinterpret_cast<Virtual>(R<u64>(R<u64>(ctx) + 0x90))(ctx, R<u64>(rd_s + 0x20), 0, 1, 0, reinterpret_cast<u64>(&mapped), 0);
+                    u64 mapped[2] = {}; // the engine's mapped-subresource record is 16 bytes (pointer, row pitch, depth pitch)
+                    const u64 status = reinterpret_cast<Virtual>(R<u64>(R<u64>(ctx) + 0x90))(ctx, R<u64>(rd_s + 0x20), 0, 1, 0, reinterpret_cast<u64>(mapped), 0);
                     if (static_cast<s32>(status) >= 0) {
-                        std::memcpy(reinterpret_cast<void*>(destination), reinterpret_cast<const void*>(mapped), u64{dwords} << 2);
+                        std::memcpy(reinterpret_cast<void*>(destination), reinterpret_cast<const void*>(mapped[0]), u64{dwords} << 2);
                         vcall(0xc8, R<u64>(rd_s + 0x20), 0, 0, 0, 0);
                     }
                 }
