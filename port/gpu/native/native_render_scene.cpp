@@ -114,6 +114,18 @@
 // the view); the render object's viewport; the graphics context's compute wait (0x0247e510); a label for the async context (as S9, no EOP packet). After:
 // r12 = the view, r13 = the render device.
 //
+// S14 (L5450-6243). L = the lighting target set (rsp + 0xb8: env + 0x80 targets from env + 0x50, at most 8), depth = the previous env's + 0x48 view; scene textures
+// T0 / T1 = scene + 0x240 / + 0x248; E = the default env set (DefaultEnvTexture: E[0] its targets, E[4] / E[7] holders); rasterizer + 0x3bf0, blend + 0x3ca8,
+// depth-stencil + 0x3c18 (0), no input layout, topology 5. With lights (view + 0x480 or the second list view + 0x6d8), flags = scene + 0x300 (b0 = bit 0, b1 = bit 1):
+// first set (only without b1): blend + 0x3cd0 with the second list; inputs (current env depth, the 4 G-buffer views E[0] + 0x20 .. 0x38 -> + 0x48, 0, T0, T1, E[4] ->
+// + 0x20 -> + 0x48, light buffers + 0x4448 / + 0x4458, E[7] + 0x18 / + 0x90, 0, 0, + 0x4060); compute when scene + 0x2c8 -> + 0x24 == 1 (the 10 global CBs, no
+// targets, UAV = L + 0x20 -> + 0x50, CS + 0x1008[b0 * 2 (+ 4 with the second list)] and + 1, two DispatchIndirect of E[7] + 0x78 at 0xc and 0, the compute wait,
+// targets back), else pixel (VS + 0x698, PS + 0x8e8[0x15 + b0], a 3-vertex draw); slots cleared, blend + 0x3cd0. Second set: inputs (current env depth, the 4
+// G-buffer views, 0, T1, zeros, probes + 0x87e8, + 0x4460, E[7] + 0x38 -> + 0x38, + 0x4060) plus, with b0 or b1 and a special view object (view + 0x458, + 0x270 == 3,
+// + 0x258 == 7), its 7 + 3 textures (compute ctx + 0x1ac0 .., CS 9; pixel ctx + 0xac0 .., PS 0x1a / 0x1b / 0x1c by scene + 0x290); compute: DispatchWithFence
+// (0x02479810) of (L + 0x84 + 7) / 8 x (L + 0x88 + 7) / 8 with CS + 0x1008[8 or 9], targets back; pixel: VS + 0x6a8, PS + 0x8e8[0x19 ..], a 3-vertex draw; slots
+// cleared. After: r14 = the view, r13 = the render device, r12 = E, rdx = E[0]; rsp + 0x368 / + 0x3b0 = T0 / T1, + 0x380 = L + 0x50.
+//
 // A6b-a, the object id buffers (line notes L2011-2451). When the view has any of its six instance features on (view + 0x510 / 0x528 / 0x540 / 0x558 / 0x570 / 0x588)
 // and the engine core's object system exists (0x069a1b40 + 0xf0 -> [0]), its item list (system + 0x20, 0x50 bytes an item, count + 0x40; the number of items the GPU
 // lists are sized for at + 0x28; lock + 0x50) fills three write-discard buffers of the render device for the GPU:
@@ -308,6 +320,7 @@ void BuildAtmosphereBlock(u64 view, u8* out) {
     W<u64>(o + 0xb8, R<u64>(S + 0x150));
 }
 std::atomic<u64> s13_frames{0}, s13_depth_flag{0}, s13_callbacks{0};
+std::atomic<u64> s14_frames{0}, s14_lit{0}, s14_first_compute{0}, s14_first_pixel{0}, s14_second_compute{0}, s14_second_pixel{0}, s14_special{0};
 std::atomic<u64> s4_frames{0}, s4_probes{0}, s4_items{0}, s4_decals{0}, s4_decal_lights{0};
 constexpr u64 SceneRecordsEnd = 0x01c5c67d, SortFn = 0x024bd948, ItemCompare = 0x01c6cc80, DecalRecord = 0x01c59160, CasterList = 0x01c804a0,
               FrameHook = 0x01d4c160, FrameHookObject = 0x069a3838;
@@ -2575,6 +2588,152 @@ u64 PS4_SYSV_ABI LightCull(GuestHooks::MidContext* c) {
     return Global(0x01c626e4);
 }
 
+namespace {
+/// The lighting target set L as the engine's OMSetRenderTargets (count at L + 0x80, at most 8) with `depth`; false when the count is over 8 (the engine's assert).
+bool SetTargetList(u64 rd, u64 set, u64 depth) {
+    const u32 count = R<u32>(set + 0x80);
+    if (count >= 9) {
+        return false;
+    }
+    const u64 ctx = R<u64>(rd + 0x2d8);
+    W<u32>(ctx + 0x4484, count);
+    std::memcpy(reinterpret_cast<void*>(ctx + 0x4488), reinterpret_cast<const void*>(set + 0x50), 8ull * count);
+    std::memset(reinterpret_cast<void*>(ctx + 0x4488 + 8ull * count), 0, 8ull * (8 - count));
+    W<u8>(ctx + 0x44c8, 1);
+    W<u64>(ctx + 0x44d0, depth);
+    W<u8>(ctx + 0x44d8, 1);
+    return true;
+}
+} // namespace
+
+u64 PS4_SYSV_ABI DeferredLighting(GuestHooks::MidContext* c) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 view = c->r12, rd = c->r13, sp = c->rsp;
+    const u64 lights = R<u64>(sp + 0xb8);
+    if (R<u32>(lights + 0x80) >= 9) {
+        return 0; // the engine's assert path
+    }
+    const u64 depth = R<u64>(R<u64>(rd + 0x3a8) + 0x48);
+    W<u64>(sp + 0x380, lights + 0x50);
+    SetTargetList(rd, lights, depth);
+    const u64 scene = R<u64>(view + 0x448);
+    const u64 t0 = R<u64>(scene + 0x240), t1 = R<u64>(scene + 0x248);
+    W<u64>(sp + 0x368, t0);
+    const u64 env_texture = reinterpret_cast<Call2>(Global(DefaultEnvTexture))(rd, R<u64>(view + 0x290));
+    const u64 env = R<u64>(env_texture);
+    W<u64>(sp + 0x3b0, t1);
+    SetDefaultDepthStencil(rd);
+    SetBlend(rd, 0x3ca8);
+    SetRasterizer(rd, 0x3c18, 0);
+    W<u64>(R<u64>(rd + 0x2d8) + 0x68, 0);
+    Topology(rd, 5);
+    const u32 second_list = R<u32>(view + 0x6d8);
+    if ((R<u32>(view + 0x480) | second_list) != 0) {
+        s14_lit.fetch_add(1, std::memory_order_relaxed);
+        const u32 flags = R<u32>(scene + 0x300);
+        const u32 b0 = flags & 1, b1 = flags & 2;
+        const u64 current_depth = R<u64>(R<u64>(R<u64>(rd + 0x3b0) + 0x50) + 0x48);
+        const bool compute = R<u32>(R<u64>(scene + 0x2c8) + 0x24) == 1;
+        const auto gbuffer = [&](u32 k) { return R<u64>(R<u64>(env + 0x20 + 8ull * k) + 0x48); };
+        const u64 holder7 = R<u64>(env_texture + 0x38);
+        if (b1 == 0) {
+            if (second_list != 0) {
+                SetBlend(rd, 0x3cd0);
+            }
+            const u64 v_t0 = t0 != 0 ? GpuView(rd, t0) : 0, v_t1 = t1 != 0 ? GpuView(rd, t1) : 0;
+            const u64 inputs[16] = {current_depth, gbuffer(0), gbuffer(1), gbuffer(2), gbuffer(3), 0, v_t0, v_t1,
+                                    R<u64>(R<u64>(R<u64>(env_texture + 0x20) + 0x20) + 0x48), R<u64>(rd + 0x4448), R<u64>(rd + 0x4458), R<u64>(holder7 + 0x18),
+                                    R<u64>(holder7 + 0x90), 0, 0, R<u64>(rd + 0x4060)};
+            if (compute) {
+                const u32 shader = b0 * 2 + (second_list != 0 ? 4 : 0);
+                const u64 buffers[10] = {R<u64>(rd + 0x2bc0), R<u64>(rd + 0x2d00), R<u64>(rd + 0x2db0), 0, R<u64>(rd + 0x2e10), R<u64>(rd + 0x3170),
+                                         R<u64>(rd + 0x3240), R<u64>(rd + 0x34b0), R<u64>(rd + 0x3500), R<u64>(rd + 0x3640)};
+                std::memcpy(reinterpret_cast<void*>(sp + 0x7c0), buffers, sizeof(buffers));
+                const u64 ctx = R<u64>(rd + 0x2d8);
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, u64)>(Virtual(ctx, 0x28))(ctx, 0, 10, sp + 0x7c0);
+                UnbindTargets(rd, 0);
+                W<u64>(R<u64>(rd + 0x2d8) + 0x2098, R<u64>(R<u64>(lights + 0x20) + 0x50));
+                std::memcpy(reinterpret_cast<void*>(R<u64>(rd + 0x2d8) + 0x1980), inputs, sizeof(inputs));
+                W<u64>(R<u64>(rd + 0x2d8) + 0x4670, R<u64>(rd + 0x1008 + 0x10ull * shader));
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u32)>(Global(0x0248dec0))(R<u64>(rd + 0x2d8), R<u64>(holder7 + 0x78), 0xc);
+                W<u64>(R<u64>(rd + 0x2d8) + 0x4670, R<u64>(rd + 0x1008 + 0x10ull * (shader + 1)));
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u32)>(Global(0x0248dec0))(R<u64>(rd + 0x2d8), R<u64>(holder7 + 0x78), 0);
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(0x0247e510))(R<u64>(rd + 0x2d8));
+                W<u64>(R<u64>(rd + 0x2d8) + 0x2098, 0);
+                SetTargetList(rd, lights, R<u64>(R<u64>(rd + 0x3a8) + 0x48));
+                s14_first_compute.fetch_add(1, std::memory_order_relaxed);
+            } else {
+                SetShader(R<u64>(rd + 0x2d8), 0x4698, R<u64>(rd + 0x698), 1);
+                SetShader(R<u64>(rd + 0x2d8), 0x4690, R<u64>(rd + 0x8e8 + 0x10ull * (b0 + 0x15)), 2);
+                std::memcpy(reinterpret_cast<void*>(R<u64>(rd + 0x2d8) + 0x980), inputs, sizeof(inputs));
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32)>(Global(DrawVertices))(R<u64>(rd + 0x2d8), 3, 0);
+                s14_first_pixel.fetch_add(1, std::memory_order_relaxed);
+            }
+            std::memset(reinterpret_cast<void*>(R<u64>(rd + 0x2d8) + 0x980), 0, 0x80);
+            std::memset(reinterpret_cast<void*>(R<u64>(rd + 0x2d8) + 0x1980), 0, 0x80);
+            SetBlend(rd, 0x3cd0);
+        }
+        // the second set
+        const u64 v_t1 = t1 != 0 ? GpuView(rd, t1) : 0;
+        // slots 0..20 (ctx + 0x1980 / + 0x980 .. + 0xa27): 7..16 are zero
+        const u64 inputs[21] = {current_depth, gbuffer(0), gbuffer(1), gbuffer(2), gbuffer(3), 0, v_t1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                                R<u64>(rd + 0x87e8), R<u64>(rd + 0x4460), R<u64>(R<u64>(holder7 + 0x38) + 0x38), R<u64>(rd + 0x4060)};
+        u32 cs = 8, ps = 0x19;
+        u64 special_views[10] = {};
+        bool special = false;
+        if ((b1 | b0) != 0) {
+            const u64 object = R<u64>(view + 0x458);
+            if (object != 0 && R<u32>(object + 0x270) == 3 && R<u32>(object + 0x258) == 7) {
+                for (u32 k = 0; k < 7; ++k) {
+                    special_views[k] = GpuView(rd, R<u64>(R<u64>(R<u64>(view + 0x458) + 0x250) + 8ull * k));
+                }
+                for (u32 k = 0; k < 3; ++k) {
+                    special_views[7 + k] = GpuView(rd, R<u64>(R<u64>(R<u64>(view + 0x458) + 0x268) + 8ull * k));
+                }
+                special = true;
+                const u64 ctx = R<u64>(rd + 0x2d8);
+                if (compute) {
+                    std::memcpy(reinterpret_cast<void*>(ctx + 0x1ac0), special_views, sizeof(special_views));
+                    cs = 9;
+                } else {
+                    std::memcpy(reinterpret_cast<void*>(ctx + 0xac0), special_views, sizeof(special_views));
+                    const u32 kind = R<u32>(scene + 0x290);
+                    ps = kind == 2 ? 0x1c : (kind == 1 ? 0x1b : 0x1a);
+                }
+                s14_special.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        (void)special;
+        if (compute) {
+            UnbindTargets(rd, 0);
+            W<u64>(R<u64>(rd + 0x2d8) + 0x2098, R<u64>(R<u64>(lights + 0x20) + 0x50));
+            std::memcpy(reinterpret_cast<void*>(R<u64>(rd + 0x2d8) + 0x1980), inputs, sizeof(inputs));
+            W<u64>(R<u64>(rd + 0x2d8) + 0x4670, R<u64>(rd + 0x1008 + 0x10ull * cs));
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, u32)>(Global(0x02479810))(R<u64>(rd + 0x2d8), (R<u32>(lights + 0x84) + 7) >> 3,
+                                                                                          (R<u32>(lights + 0x88) + 7) >> 3, 1);
+            W<u64>(R<u64>(rd + 0x2d8) + 0x2098, 0);
+            SetTargetList(rd, lights, R<u64>(R<u64>(rd + 0x3a8) + 0x48));
+            s14_second_compute.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            SetShader(R<u64>(rd + 0x2d8), 0x4698, R<u64>(rd + 0x6a8), 1);
+            SetShader(R<u64>(rd + 0x2d8), 0x4690, R<u64>(rd + 0x8e8 + 0x10ull * ps), 2);
+            std::memcpy(reinterpret_cast<void*>(R<u64>(rd + 0x2d8) + 0x980), inputs, sizeof(inputs));
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32)>(Global(DrawVertices))(R<u64>(rd + 0x2d8), 3, 0);
+            s14_second_pixel.fetch_add(1, std::memory_order_relaxed);
+        }
+        std::memset(reinterpret_cast<void*>(R<u64>(rd + 0x2d8) + 0x980), 0, 0xa8);
+        std::memset(reinterpret_cast<void*>(R<u64>(rd + 0x2d8) + 0x1980), 0, 0xa8);
+    }
+    c->r14 = view;
+    c->r13 = rd;
+    c->r12 = env_texture;
+    c->rdx = env;
+    s14_frames.fetch_add(1, std::memory_order_relaxed);
+    return Global(0x01c63c52);
+}
+
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* c) {
     SceneRecordsVerifyEnd(c); // S4's verify end sits at this address
     if (LegacyOn()) {
@@ -2606,6 +2765,8 @@ nlohmann::json Report() {
             {"s3_light_records", {{"frames", s3_frames.load()}, {"lights", s3_lights.load()}, {"second_buffer", s3_second.load()}, {"projectors", s3_projectors.load()},
                                   {"verify_frames", s3_verify_frames.load()}, {"verify_records", s3_verify_records.load()}, {"verify_exact", s3_verify_exact.load()},
                                   {"verify_close", s3_verify_close.load()}, {"verify_differ", s3_verify_differ.load()}, {"first_differ_offset", s3_first_differ_offset.load()}}},
+            {"s14_lighting", {{"frames", s14_frames.load()}, {"lit", s14_lit.load()}, {"first_compute", s14_first_compute.load()}, {"first_pixel", s14_first_pixel.load()},
+                              {"second_compute", s14_second_compute.load()}, {"second_pixel", s14_second_pixel.load()}, {"special", s14_special.load()}}},
             {"s13_light_cull", {{"frames", s13_frames.load()}, {"depth_flag", s13_depth_flag.load()}, {"callbacks", s13_callbacks.load()}}},
             {"s12_sky", {{"frames", s12_frames.load()}, {"no_sky", s12_no_sky.load()}, {"mesh", s12_mesh.load()}, {"atmosphere_by_engine", s12_atmosphere_engine.load()},
                          {"atmosphere", s12_atmosphere.load()}, {"clouds", s12_clouds.load()}, {"verify_frames", s12v_frames.load()}, {"verify_exact_words", s12v_exact.load()},
