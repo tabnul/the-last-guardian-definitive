@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Engine ownership plan A10: see native_post_effects.h. Written from the engine's code read in Ghidra (no decompiler output copied).
 
+#include <intrin.h>
+
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -73,6 +75,107 @@ struct Context {
 std::atomic<u64> cull_calls{0};
 std::atomic<u64> sv_calls{0}, sv_points{0}, sv_views{0}, sv_singular{0}, sv_map_failed{0};
 std::atomic<u64> svv_calls{0}, svv_views{0}, svv_words_differ{0};
+
+std::atomic<u64> vl_calls{0}, vl_rows{0}, vl_dispatches{0}, vl_added{0}, vl_removed{0}, vlv_calls{0}, vlv_words_differ{0};
+
+u64 Virtual(u64 object, u64 offset) {
+    return R<u64>(R<u64>(object) + offset);
+}
+extern "C" uint32_t runtime_thread_tcb_offset(void);
+/// The guest thread's TCB (fs:[0] for the engine).
+u64 GuestTcb() {
+    return __readgsqword(runtime_thread_tcb_offset());
+}
+/// A 32-bit counted engine object (+ 8, 0xdeadc0de once destroyed): one reference dropped as the engine does.
+void ReleaseRef32(u64 object) {
+    if (object == 0 || R<u32>(object + 8) == 0xdeadc0deu) {
+        return;
+    }
+    std::atomic_ref<u32> refs(*reinterpret_cast<u32*>(object + 8));
+    if (refs.fetch_sub(1) != 1) {
+        return;
+    }
+    if ((R<u8>(GuestTcb() - 0x48) & 1) == 1) {
+        refs.store(0xdeadc0deu);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Virtual(object, 0x10))(object);
+    } else {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(0x01cd54c0))(object); // the engine's deferred delete
+    }
+}
+constexpr u64 Allocators = 0x069ac2c0;
+/// Engine arrays {ptr, u32 count, u32 capacity, u32 allocator id}: allocation and growth by the engine's allocators.
+u64 Resize(u64 items, u32 allocator_id, u64 bytes) {
+    if (items == 0) {
+        const u64 allocator = R<u64>(Global(Allocators) + 8ull * allocator_id);
+        return reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Virtual(allocator, 0x20))(allocator, bytes, 8, 1);
+    }
+    const u32 header = R<u32>(items - 0x10);
+    const u64 allocator = (header & 0xff) == 10 ? R<u64>(Global(Allocators) + 8ull * (header >> 16)) : 0;
+    return reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u32)>(Virtual(allocator, 0x28))(allocator, items, bytes, 8, 1);
+}
+
+/// The volume objects' intrusive lists: next at + 0x238, + 0x240 the address of the slot that points at the object (the head or the previous object's + 0x238).
+void ListUnlink(u64 object) {
+    const u64 next = R<u64>(object + 0x238), back = R<u64>(object + 0x240);
+    if (next != 0) {
+        W<u64>(next + 0x240, back);
+    }
+    if (back != 0) {
+        W<u64>(back, next);
+    }
+    W<u64>(object + 0x238, 0);
+    W<u64>(object + 0x240, 0);
+}
+void ListPushFront(u64 head, u64 object) {
+    const u64 first = R<u64>(head);
+    if (first != 0) {
+        W<u64>(first + 0x240, object + 0x238);
+    }
+    W<u64>(object + 0x238, first);
+    W<u64>(object + 0x240, head);
+    W<u64>(head, object);
+}
+/// The active array (volume list + 0xb0, count + 0xb8, capacity + 0xbc, allocator + 0xc0) grown as the engine grows it.
+void ArrayAppend(u64 list, u64 object) {
+    const u32 index = R<u32>(list + 0xb8), wanted = index + 1;
+    W<u32>(list + 0xb8, wanted);
+    if (wanted > R<u32>(list + 0xbc)) {
+        u32 step = (wanted >> 1) + 1;
+        step = step >= 0x80000 ? 0x80000 : step;
+        const u32 grown = step + wanted;
+        const u32 capacity = grown >= 0x1fffffff ? 0x1fffffff : grown;
+        W<u32>(list + 0xbc, capacity);
+        W<u64>(list + 0xb0, Resize(R<u64>(list + 0xb0), R<u32>(list + 0xc0), static_cast<u64>(capacity) << 3));
+    }
+    W<u64>(R<u64>(list + 0xb0) + 8ull * index, object);
+}
+
+#pragma clang fp contract(off)
+/// The constant row of one active volume (the engine keeps one row: the last active object's): its three axes (+ 0x70 / + 0x80 / + 0x90) with, per axis, the
+/// negated plane [-(a . (c + e)), -a] and the far distance -(-a . (e - c)), c = (a0 + a1 + a2) * K, e = + 0xa0.
+void VolumeRow(u64 object, u64 row) {
+    const float half = R<float>(Global(0x024f1dc4));
+    const auto f = [object](u32 offset) { return R<float>(object + offset); };
+    const float cx = ((f(0x70) + f(0x80)) + f(0x90)) * half, cy = ((f(0x74) + f(0x84)) + f(0x94)) * half, cz = ((f(0x78) + f(0x88)) + f(0x98)) * half;
+    const float px = cx + f(0xa0), py = cy + f(0xa4), pz = cz + f(0xa8);
+    const float nx = f(0xa0) - cx, ny = f(0xa4) - cy, nz = f(0xa8) - cz;
+    for (u32 axis = 0; axis < 3; ++axis) {
+        const u32 at = 0x70 + 0x10 * axis;
+        const float ax = f(at), ay = f(at + 4), az = f(at + 8);
+        const u64 out = row + 0x20 * axis; // + 0x20 / + 0x40 / + 0x60 of the list
+        W<float>(out + 0x10, ax);
+        W<float>(out + 0x14, ay);
+        W<float>(out + 0x18, az);
+        const float d = (ax * px + ay * py) + az * pz;
+        const float plane[4] = {-d, -ax, -ay, -az};
+        std::memcpy(reinterpret_cast<void*>(out + 0x1c), plane, sizeof(plane));
+        W<float>(out + 0x2c, -((nx * plane[1] + ny * plane[2]) + nz * plane[3]));
+    }
+    W<u32>(row + 0x00, R<u32>(object + 0x24c));
+    W<u64>(row + 0x04, 0);
+    W<float>(row + 0x0c, 1.0f);
+}
+#pragma clang fp contract(on)
 
 bool VerifyOn(const char* what) {
     static const std::string modes = [] { const char* e = std::getenv("TLG_VKB_PE_VERIFY"); return e != nullptr ? std::string{e} : std::string{}; }();
@@ -293,10 +396,125 @@ u64 PS4_SYSV_ABI ShadowViewVerify(GuestHooks::MidContext* c) {
     return 0;
 }
 
+u64 PS4_SYSV_ABI VolumeListPass(u64 ctx_object, u64 scene, u64, u64, u64, u64, u64, u64) {
+    if (LegacyOn() || VerifyOn("vl")) {
+        return 0;
+    }
+    const u64 list = R<u64>(Global(0x069f53e8));
+    vl_calls.fetch_add(1, std::memory_order_relaxed);
+    if (list == 0 || R<u64>(list + 0x80) == 0) {
+        return 1;
+    }
+    const float parameter = R<float>(R<u64>(R<u64>(scene + 0x448) + 0x2b0) + 0x158);
+    Lock(list + 0xc4); // the array's lock (released below)
+    // objects queued for removal (+ 0xa0): the last reference dropped, others back to the active list
+    for (u64 object = R<u64>(list + 0xa0); object != 0;) {
+        const u64 next = R<u64>(object + 0x238);
+        ListUnlink(object);
+        if (R<u32>(object + 8) == 1) {
+            ReleaseRef32(object);
+        } else {
+            ListPushFront(list + 0xa8, object);
+            ArrayAppend(list, object);
+        }
+        object = next;
+    }
+    Lock(list + 0xcc);
+    // new objects (+ 0x98): ones nobody else holds go to the free list, others are made active
+    for (u64 object = R<u64>(list + 0x98); object != 0;) {
+        const u64 next = R<u64>(object + 0x238);
+        ListUnlink(object);
+        if (R<u32>(object + 8) == 1) {
+            ListPushFront(list + 0xa0, object);
+        } else {
+            ListPushFront(list + 0xa8, object);
+            ArrayAppend(list, object);
+            vl_added.fetch_add(1, std::memory_order_relaxed);
+        }
+        object = next;
+    }
+    Unlock(list + 0xcc);
+    // active objects nobody else holds any more: to the free list, out of the array (swap with the last)
+    u32 end = R<u32>(list + 0xb8);
+    for (u32 i = 0; i < end; ++i) {
+        const u64 object = R<u64>(R<u64>(list + 0xb0) + 8ull * static_cast<s32>(i));
+        if (R<u32>(object + 8) != 1) {
+            continue;
+        }
+        ListUnlink(object);
+        ListPushFront(list + 0xa0, object);
+        const u32 count = R<u32>(list + 0xb8);
+        if (i < count - 1) {
+            W<u64>(R<u64>(list + 0xb0) + 8ull * i, R<u64>(R<u64>(list + 0xb0) + 8ull * (count - 1)));
+        }
+        W<u32>(list + 0xb8, R<u32>(list + 0xb8) - 1);
+        --end;
+        --i;
+        vl_removed.fetch_add(1, std::memory_order_relaxed);
+    }
+    W<u32>(list + 0xc8, R<u32>(list + 0xb8));
+    Unlock(list + 0xc4);
+    const float before = R<float>(list + 0xd0);
+    const bool changed = parameter < before || parameter > before; // the engine's ucomiss / jne: NaN counts as equal
+    if (!changed && R<u64>(list + 0xa8) == 0 && R<u8>(scene + 0xa49) == 0) {
+        return 1;
+    }
+    W<float>(list + 0xd0, parameter);
+    for (u64 object = R<u64>(list + 0xa8); object != 0; object = R<u64>(object + 0x238)) {
+        if ((R<u8>(object + 0x24) & 1) != 0 && (R<u8>(object + 0x24b) & 0x10) == 0) {
+            VolumeRow(object, list + 0x10);
+            vl_rows.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    const Context ctx{ctx_object};
+    const u64 device = Device();
+    ctx.UpdateSubresource(R<u64>(list + 0x80), list + 0x10);
+    u64 constants = R<u64>(list + 0x80), uav = R<u64>(R<u64>(list + 0x90) + 0x50), input = R<u64>(device + 0x41b0);
+    ctx.SetCsConstants(10, 1, &constants);
+    ctx.SetCsUavs(0, 1, &uav, nullptr);
+    ctx.SetCsResources(0, 1, &input);
+    ctx.SetCsShader(R<u64>(device + 0x10a8));
+    ctx.Dispatch58(1, R<u32>(list + 4), 1);
+    constants = uav = input = 0;
+    ctx.SetCsConstants(10, 1, &constants);
+    ctx.SetCsUavs(0, 1, &uav, nullptr);
+    ctx.SetCsResources(0, 1, &input);
+    vl_dispatches.fetch_add(1, std::memory_order_relaxed);
+    return 1;
+}
+
+u64 PS4_SYSV_ABI VolumeListVerify(GuestHooks::MidContext* c) {
+    // the engine's pass before its UpdateSubresource (0x01ee4cfa): r8 = the volume list; our row from the same active list
+    if (!VerifyOn("vl")) {
+        return 0;
+    }
+    const u64 list = c->r8;
+    u8 row[0x70];
+    std::memcpy(row, reinterpret_cast<const void*>(list + 0x10), sizeof(row));
+    for (u64 object = R<u64>(list + 0xa8); object != 0; object = R<u64>(object + 0x238)) {
+        if ((R<u8>(object + 0x24) & 1) != 0 && (R<u8>(object + 0x24b) & 0x10) == 0) {
+            VolumeRow(object, reinterpret_cast<u64>(row));
+        }
+    }
+    for (u32 k = 0; k < sizeof(row); k += 4) {
+        if (std::memcmp(row + k, reinterpret_cast<const void*>(list + 0x10 + k), 4) != 0) {
+            vlv_words_differ.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    vlv_calls.fetch_add(1, std::memory_order_relaxed);
+    return 0;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
     if (n == "post_tile_cull") {
         return reinterpret_cast<u64>(&TileLightCull);
+    }
+    if (n == "post_volume_list") {
+        return reinterpret_cast<u64>(&VolumeListPass);
+    }
+    if (n == "post_volume_list_verify") {
+        return reinterpret_cast<u64>(&VolumeListVerify);
     }
     if (n == "post_shadow_views") {
         return reinterpret_cast<u64>(&ShadowViewPass);
@@ -312,6 +530,9 @@ nlohmann::json Report() {
             {"tile_cull", {{"calls", cull_calls.load()}}},
             {"shadow_views", {{"calls", sv_calls.load()}, {"points", sv_points.load()}, {"views", sv_views.load()}, {"singular", sv_singular.load()},
                               {"map_failed", sv_map_failed.load()}}},
+            {"volume_list", {{"calls", vl_calls.load()}, {"rows", vl_rows.load()}, {"dispatches", vl_dispatches.load()}, {"added", vl_added.load()},
+                             {"removed", vl_removed.load()}}},
+            {"volume_list_verify", {{"calls", vlv_calls.load()}, {"words_differ", vlv_words_differ.load()}}},
             {"shadow_views_verify", {{"calls", svv_calls.load()}, {"views", svv_views.load()}, {"words_differ", svv_words_differ.load()}}}};
 }
 

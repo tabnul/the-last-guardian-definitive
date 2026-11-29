@@ -18,6 +18,10 @@ u64 PS4_SYSV_ABI TileLightCull(u64 cull, u64 ctx, u64 in0, u64 in1, u64 in2, u64
 /// verify mode TLG_VKB_PE_VERIFY=sv (mid hook "post_shadow_views_verify" at 0x01c44e03 compares our rows with the engine's).
 u64 PS4_SYSV_ABI ShadowViewPass(u64 pass, u64 ctx, u64 frame, u64 view, u64 scene, u64, u64 return_address, u64 caller_rsp);
 
+/// A10c, the volume list's compute pass (ghidra 0x01ee43e0, engine.db `VolumeList_ComputePass_guess`): the global volume list (0x069f53e8) kept (free / new /
+/// active objects, the active array), then when anything changed its constant row and one dispatch. Call hook "post_volume_list"; verify TLG_VKB_PE_VERIFY=vl.
+u64 PS4_SYSV_ABI VolumeListPass(u64 ctx, u64 scene, u64, u64, u64, u64, u64 return_address, u64 caller_rsp);
+
 /// The handler for a hooks.json name, 0 when the name is not one of ours.
 u64 FindHandler(const char* name);
 
