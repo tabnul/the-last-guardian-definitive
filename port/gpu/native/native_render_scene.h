@@ -72,6 +72,10 @@ u64 PS4_SYSV_ABI DeferredLighting(GuestHooks::MidContext* context);
 /// No PS4 packet (TLG_VKB only).
 u64 PS4_SYSV_ABI AmbientOcclusion(GuestHooks::MidContext* context);
 
+/// S16, the SSAO chain, the forward passes, the third graphics label and the fullscreen pass sequence: mid hook at 0x01c64680 (S15's end), continues at 0x01c64abc.
+/// No PS4 packet (TLG_VKB only).
+u64 PS4_SYSV_ABI ForwardPasses(GuestHooks::MidContext* context);
+
 /// The object id buffers (A6b-a): mid hook at 0x01c5c67d, continues at 0x01c5d2a4.
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* context);
 

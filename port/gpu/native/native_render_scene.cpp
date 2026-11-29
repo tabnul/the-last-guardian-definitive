@@ -135,6 +135,13 @@
 // CS globals + 0x1008[0xe + shadowed count (1..4), else 0x13]); both dispatch (H.w + 7) / 8 x (H.h + 7) / 8. A waits for its compute and gives a label that the
 // graphics stream waits for (the engine's WAIT_REG_MEM; census only here). After: r13 = the render device, r8 = the view, rsp + 0x370 = feature bit 6.
 //
+// S16 (L6610-6758): SSAO_ComputeChain (0x01c44560: render device + 0x4620, ctx, FrameData, the env set); the Pro LOD bias; depth-stencil default, rasterizer
+// + 0x3c38; the forward passes (RenderDev_DrawForwardPass 0x01c779a0) of view + 0x700 (when + 0x708; depth = the current env + 0x48) and view + 0x760 (when + 0x768;
+// depth + 0x30), each with blend + 0x3ca8 and 6 targets (the first lighting target, env + 0x50 .. 0x68 (rsp + 0xa0), velocity); Pro off; 0x01c81ae0 on the
+// current env; a label 0x11 the graphics stream sets to 0x10 at its end (the engine's EOP packet; the backend fence here), kept in rsp + 0x3b0; then unless scene
+// + 0x300 bit 1: the Pro LOD bias and RenderDev_FullscreenPassSequence (0x01c782a0) in the Pro bracket. After: r13 = the render device, r14 = the current env depth
+// view, rbx = the env feature bits, r12 = the env set, r15 = the view, rsp + 0x368 = scene + 0x300 bit 1.
+//
 // A6b-a, the object id buffers (line notes L2011-2451). When the view has any of its six instance features on (view + 0x510 / 0x528 / 0x540 / 0x558 / 0x570 / 0x588)
 // and the engine core's object system exists (0x069a1b40 + 0xf0 -> [0]), its item list (system + 0x20, 0x50 bytes an item, count + 0x40; the number of items the GPU
 // lists are sized for at + 0x28; lock + 0x50) fills three write-discard buffers of the render device for the GPU:
@@ -331,6 +338,7 @@ void BuildAtmosphereBlock(u64 view, u8* out) {
 std::atomic<u64> s13_frames{0}, s13_depth_flag{0}, s13_callbacks{0};
 std::atomic<u64> s14_frames{0}, s14_lit{0}, s14_first_compute{0}, s14_first_pixel{0}, s14_second_compute{0}, s14_second_pixel{0}, s14_special{0};
 std::atomic<u64> s15_frames{0}, s15_second_pass{0}, s15_ssao{0}, s15_ao_plain{0}, s15_ao_shadowed{0}, s15_jitter{0};
+std::atomic<u64> s16_frames{0}, s16_forward{0}, s16_fullscreen{0};
 std::atomic<u64> s4_frames{0}, s4_probes{0}, s4_items{0}, s4_decals{0}, s4_decal_lights{0};
 constexpr u64 SceneRecordsEnd = 0x01c5c67d, SortFn = 0x024bd948, ItemCompare = 0x01c6cc80, DecalRecord = 0x01c59160, CasterList = 0x01c804a0,
               FrameHook = 0x01d4c160, FrameHookObject = 0x069a3838;
@@ -2868,6 +2876,75 @@ u64 PS4_SYSV_ABI AmbientOcclusion(GuestHooks::MidContext* c) {
     return Global(0x01c64680);
 }
 
+u64 PS4_SYSV_ABI ForwardPasses(GuestHooks::MidContext* c) {
+    if (LegacyOn() || !Core::Vkb::On()) {
+        return 0; // the PS4 path needs the engine's EOP packet
+    }
+    const u64 rd = c->r13, view = c->r8, sp = c->rsp;
+    const u64 env_texture = R<u64>(sp + 0xd0);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Global(0x01c44560))(rd + 0x4620, R<u64>(rd + 0x2d8), R<u64>(sp + 0xc8), env_texture);
+    const auto lod_bias = [&] {
+        if (R<u64>(rd + 0x8930) != 0) {
+            const float bias = R<u32>(Global(ProFrameParity)) != 0 ? R<float>(Global(0x024f1530)) : R<float>(Global(0x024f152c));
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float)>(Global(ProLodBias))(R<u64>(rd + 0x2d8), bias);
+        }
+    };
+    lod_bias();
+    const u64 env = R<u64>(sp + 0xa0);
+    const u64 first = R<u64>(R<u64>(sp + 0x380));
+    const u64 velocity = R<u64>(R<u64>(rd + 0x8920 + 8ull * R<u32>(rd + 0x8918)) + 0x60);
+    SetDefaultDepthStencil(rd);
+    SetRasterizer(rd, 0x3c38, 0);
+    const auto forward = [&](u64 depth_field, u64 list) {
+        SetBlend(rd, 0x3ca8);
+        const u64 ctx = R<u64>(rd + 0x2d8);
+        W<u32>(ctx + 0x4484, 6);
+        W<u64>(ctx + 0x4488, first);
+        std::memcpy(reinterpret_cast<void*>(ctx + 0x4490), reinterpret_cast<const void*>(env + 0x50), 0x20);
+        W<u64>(ctx + 0x44b0, velocity);
+        std::memset(reinterpret_cast<void*>(ctx + 0x44b8), 0, 0x10);
+        W<u8>(ctx + 0x44c8, 1);
+        W<u64>(ctx + 0x44d0, R<u64>(R<u64>(rd + 0x3b0) + depth_field));
+        W<u8>(ctx + 0x44d8, 1);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u32)>(Global(0x01c779a0))(rd, env_texture, view, list, 0);
+        s16_forward.fetch_add(1, std::memory_order_relaxed);
+    };
+    if (R<u32>(view + 0x708) != 0) {
+        forward(0x48, R<u64>(sp + 0x50));
+    }
+    if (R<u32>(view + 0x768) != 0) {
+        forward(0x30, R<u64>(sp + 0x80));
+    }
+    W<u64>(sp + 0x3c0, view);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(ProOff))(rd);
+    reinterpret_cast<Call2>(Global(EnvFinish))(R<u64>(rd + 0x3b0), R<u64>(rd + 0x2d8));
+    {
+        const u64 label = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(0x02476350))(R<u64>(R<u64>(Global(0x06b03558)) + 0x10238), 8, 0x40);
+        W<u64>(label, 0x11);
+        NativeDraw::GraphicsLabelFence(label & 0xfffffffff8ull);
+        W<u64>(sp + 0x3b0, label);
+    }
+    const u64 current = R<u64>(rd + 0x3b0);
+    const u64 depth_view = R<u64>(R<u64>(current + 0x50) + 0x48);
+    const u64 features = R<u64>(sp + 0xa8);
+    const u32 flags = R<u32>(R<u64>(sp + 0x88) + 0x300);
+    W<u32>(sp + 0x368, flags & 2);
+    if ((flags & 2) == 0) {
+        lod_bias();
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u64, u32)>(Global(0x01c782a0))(rd, env_texture, R<u64>(sp + 0xb8), R<u64>(R<u64>(rd + 0x3b0) + 0x48),
+                                                                                                  view, depth_view, 0);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(ProOff))(rd);
+        s16_fullscreen.fetch_add(1, std::memory_order_relaxed);
+    }
+    c->r13 = rd;
+    c->r14 = depth_view;
+    c->rbx = features;
+    c->r12 = env_texture;
+    c->r15 = view;
+    s16_frames.fetch_add(1, std::memory_order_relaxed);
+    return Global(0x01c64abc);
+}
+
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* c) {
     SceneRecordsVerifyEnd(c); // S4's verify end sits at this address
     if (LegacyOn()) {
@@ -2899,6 +2976,7 @@ nlohmann::json Report() {
             {"s3_light_records", {{"frames", s3_frames.load()}, {"lights", s3_lights.load()}, {"second_buffer", s3_second.load()}, {"projectors", s3_projectors.load()},
                                   {"verify_frames", s3_verify_frames.load()}, {"verify_records", s3_verify_records.load()}, {"verify_exact", s3_verify_exact.load()},
                                   {"verify_close", s3_verify_close.load()}, {"verify_differ", s3_verify_differ.load()}, {"first_differ_offset", s3_first_differ_offset.load()}}},
+            {"s16_forward", {{"frames", s16_frames.load()}, {"forward_passes", s16_forward.load()}, {"fullscreen", s16_fullscreen.load()}}},
             {"s15_ambient_occlusion", {{"frames", s15_frames.load()}, {"second_pass", s15_second_pass.load()}, {"ssao", s15_ssao.load()}, {"ao_plain", s15_ao_plain.load()},
                                        {"ao_shadowed", s15_ao_shadowed.load()}, {"jitter", s15_jitter.load()}}},
             {"s14_lighting", {{"frames", s14_frames.load()}, {"lit", s14_lit.load()}, {"first_compute", s14_first_compute.load()}, {"first_pixel", s14_first_pixel.load()},
