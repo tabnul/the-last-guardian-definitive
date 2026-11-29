@@ -7,6 +7,7 @@
 #include <cmath>
 #include <chrono>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <string_view>
@@ -803,8 +804,907 @@ u64 PS4_SYSV_ABI PostPhysicsBody(GuestHooks::MidContext* c) {
     return Global(0x01e4cfe0); // a bare `ret`: back to the caller
 }
 
+// ===== A12e: 0x015a0160, the active character tick (asm in scratchpad ac2.asm). Labels L_xxxx = engine address 0x015axxxx.
+namespace {
+std::atomic<u64> active_runs{0}, active_rebuilds{0}, active_evals{0}, active_culled{0}, active_events{0}, active_ns{0}, active_lock_ns{0};
+
+/// The engine's 0x6180-byte frame below its 32-aligned rsp: S(off) = rsp + off.
+struct BigFrame {
+    alignas(32) u8 bytes[0x6180] = {};
+    u64 S(u32 off) {
+        return reinterpret_cast<u64>(bytes) + off;
+    }
+};
+/// One more reference to a name-table entry (0x02716230 + 0x20 x id: count + 0x10).
+void NameRef(u32 id) {
+    std::atomic_ref<s32>(*reinterpret_cast<s32*>(Global(0x02716230) + 0x20ull * id + 0x10)).fetch_add(1);
+}
+/// One reference dropped; the last frees the name (0x01e45a60).
+void NameUnref(u32 id) {
+    if (std::atomic_ref<s32>(*reinterpret_cast<s32*>(Global(0x02716230) + 0x20ull * id + 0x10)).fetch_sub(1) == 1) {
+        CallA(0x01e45a60, u64{id});
+    }
+}
+/// FreeBlock (above) for a block that may be null.
+void FreeIfAny(u64 block) {
+    if (block != 0) {
+        FreeBlock(block);
+    }
+}
+/// The app's reader count on its world (app + 0x108: + 0x23c count, + 0x248 the writer thread, who skips it).
+void WorldReadBegin() {
+    const u64 world = R<u64>(R<u64>(Global(App)) + 0x108);
+    if (CallA(0x024bdbd8) != R<u64>(world + 0x248)) {
+        CallA(0x0120d030, world + 0x23c);
+    }
+}
+void WorldReadEnd() {
+    const u64 world = R<u64>(R<u64>(Global(App)) + 0x108);
+    if (CallA(0x024bdbd8) != R<u64>(world + 0x248)) {
+        std::atomic_ref<s32>(*reinterpret_cast<s32*>(world + 0x23c)).fetch_sub(1);
+    }
+}
+/// A counted pointer slot set to `value` (exchange), the new one referenced, the old one released.
+void SetCounted(u64 slot, u64 value) {
+    const u64 old = std::atomic_ref<u64>(*reinterpret_cast<u64*>(slot)).exchange(value);
+    if (value == old) {
+        return;
+    }
+    if (value != 0 && R<u32>(value + 8) != 0xdeadc0deu) {
+        std::atomic_ref<u32>(*reinterpret_cast<u32*>(value + 8)).fetch_add(1);
+    }
+    if (old != 0 && R<u32>(old + 8) != 0xdeadc0deu) {
+        ReleaseRef32(old);
+    }
+}
+constexpr u64 TypeAnimEntity = 0x069ae2e0, TypeRigEntity = 0x069b1a20;
+} // namespace
+
+u64 PS4_SYSV_ABI ActiveTick(GuestHooks::MidContext* c) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 x = c->rdi;
+    const auto t0 = std::chrono::steady_clock::now();
+    struct Timer {
+        std::chrono::steady_clock::time_point t;
+        ~Timer() { active_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t).count(), std::memory_order_relaxed); }
+    } timer{t0};
+    float step;
+    std::memcpy(&step, c->ymm[0], 4);
+    if ((R<u8>(x + 0x4c) & 8) != 0) {
+        step = R<float>(R<u64>(Global(App)) + 0x194);
+    }
+    CallEach(R<u64>(x + 0x3a40), R<u32>(x + 0x3a48), 0x18);
+    BigFrame f;
+    const u64 tcb = GuestTcb();
+    u64 entity = 0, saved_allocator = 0, rebuilt_block = 0, rebuilt_made = 0;
+    u32 guided_result = 0; // the engine's eax into 0x015a2425
+    if (!(std::fabs(step) >= R<float>(Global(0x024ee164))) || R<u64>(x + 0x60) == 0 || R<u32>(x + 0x30) == 0 || (R<u32>(x + 0x4c) & 1) != 0) {
+        goto L_2df3;
+    }
+    entity = R<u64>(x + 0x28);
+    {
+        // the tick holds a reference on the entity
+        if (entity != 0 && R<u32>(entity + 8) != 0xdeadc0deu) {
+            std::atomic_ref<u32>(*reinterpret_cast<u32*>(entity + 8)).fetch_add(1);
+        }
+        // distance cull flag (+ 0x4c bit 12): set when the camera is farther than + 0x4e10 + K170, cleared when closer than + 0x4e10
+        const float limit = R<float>(x + 0x4e10);
+        u32 flags = R<u32>(x + 0x4c);
+        const bool check = (entity != 0 && 0.0f < limit) || (flags & 0x1000) != 0;
+        if (check) {
+            const u64 camera = R<u64>(R<u64>(R<u64>(Global(App)) + 0x108) + 0x2c8);
+            float dx = R<float>(camera + 0x120) - R<float>(entity + 0x120);
+            float dy = R<float>(camera + 0x124) - R<float>(entity + 0x124);
+            float dz = R<float>(camera + 0x128) - R<float>(entity + 0x128);
+            dx = dx * dx;
+            dy = dy * dy;
+            float s = dy + dx;
+            dz = dz * dz;
+            s = s + dz;
+            const float r = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(s)));
+            float a = r * r;
+            float r2 = r * R<float>(Global(0x024ee16c));
+            a = a * s;
+            a = a + R<float>(Global(0x024ee168));
+            r2 = r2 * s;
+            a = a * r2;
+            const float distance = s == 0.0f ? 0.0f : a;
+            if ((flags & 0x1000) == 0) {
+                const float far_limit = limit + R<float>(Global(0x024ee170));
+                if (distance > far_limit) {
+                    W<u32>(x + 0x4c, flags | 0x1000);
+                }
+            } else {
+                if (!(limit < 0.0f || limit != limit) && distance >= limit) {
+                    active_culled.fetch_add(1, std::memory_order_relaxed);
+                    goto L_2d8b;
+                }
+                W<u32>(x + 0x4c, flags & ~0x1000u);
+            }
+        }
+        const u32 carried = R<u32>(x + 0x4e04);
+        W<u32>(x + 0x4e08, carried);
+        W<u32>(x + 0x4e04, 0);
+        W<u32>(f.S(0x78), carried);
+        WorldReadBegin();
+        CallA(0x01d1b320, entity);
+        WorldReadEnd();
+        saved_allocator = R<u64>(tcb - 0x40);
+        if (saved_allocator == 0) {
+            saved_allocator = R<u64>(Global(Allocators));
+            W<u64>(tcb - 0x40, saved_allocator);
+        }
+        W<u64>(f.S(0x50), saved_allocator);
+        W<u64>(tcb - 0x40, R<u64>(x + 0x180));
+        // the rig's named channels re-bound when their count changed (+ 0x4ab8 vs rig + 0x30): names + 0x4ab0 / + 0x4ac8 / + 0x4ae0
+        const u64 rig = R<u64>(x + 0x4aa8);
+        W<u64>(f.S(0x88), rig);
+        if (rig != 0) {
+            const u32 n = R<u32>(x + 0x4ab8);
+            W<u32>(f.S(0x80), n);
+            if (R<u32>(rig + 0x30) != n && n == R<u32>(x + 0x4ad0) && n != 0 && R<u32>(x + 0x4ad0) != 0) {
+                CallA(0x0162bb90, rig);
+                for (u32 i = 0; i < n; ++i) {
+                    const u32 a = R<u32>(R<u64>(x + 0x4ab0) + 4ull * static_cast<s32>(i));
+                    NameRef(a);
+                    const u32 b = R<u32>(R<u64>(x + 0x4ac8) + 4ull * static_cast<s32>(i));
+                    NameRef(b);
+                    W<u32>(f.S(0x5150), b);
+                    const u32 cc = R<u32>(R<u64>(x + 0x4ae0) + 4ull * static_cast<s32>(i));
+                    NameRef(cc);
+                    W<u32>(f.S(0x4140), cc);
+                    CallA(0x0162b890, rig, u64{a}, f.S(0x5150), f.S(0x4140));
+                    if (cc != 0) {
+                        NameUnref(cc);
+                        W<u32>(f.S(0x4140), 0);
+                    }
+                    if (b != 0) {
+                        NameUnref(b);
+                        W<u32>(f.S(0x5150), 0);
+                    }
+                    if (a != 0) {
+                        NameUnref(a);
+                    }
+                }
+                if (const u64 e2 = R<u64>(x + 0x28); e2 != 0 && IsA(e2, TypeAnimEntity)) {
+                    if (const u64 anim = CallA(AnimOf, e2); anim != 0) {
+                        CallA(0x0162bca0, rig, anim);
+                    }
+                }
+            }
+        }
+    }
+    {
+        const auto l0 = std::chrono::steady_clock::now();
+        SpinLock(x + 0x94);
+        active_lock_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - l0).count(), std::memory_order_relaxed);
+    }
+    CallA(0x015a2e80, x + 0x46a0);
+    W<u64>(f.S(0x88), x + 0x46a0);
+    {
+        // a graph change (+ 0x60 new, + 0x68 current): the old graph's exit record 'XAER' to its node's exit handler (+ 0xda0 table), state freed
+        const u64 graph = R<u64>(x + 0x60), current = R<u64>(x + 0x68);
+        if (current == graph) {
+            goto L_0b2f;
+        }
+        if (current != 0) {
+            const u64 rec = f.S(0x5150);
+            W<u32>(rec, 0x52454158);
+            W<u32>(rec + 4, 0);
+            W<u32>(rec + 8, 0xffffffffu);
+            W<u32>(rec + 0xc, 0);
+            W<u64>(rec + 0x10, 0);
+            W<u64>(rec + 0x18, R<u64>(x + 0x180));
+            std::memset(reinterpret_cast<void*>(rec + 0x28), 0, 16);
+            W<u32>(rec + 0x38, 0);
+            const u64 table = R<u64>(x + 0x188);
+            W<u64>(rec + 0x40, table);
+            W<u64>(rec + 0x48, x + 0xda0);
+            W<u32>(rec + 0xd8, 0);
+            W<u64>(rec + 0xf0, x + 0x19a0);
+            for (u32 i = 0, n = R<u32>(table + 8); i < n; ++i) {
+                if (R<u64>(R<u64>(table + 0x10) + 8ull * i) == current) {
+                    W<u32>(rec + 0x38, i);
+                    break;
+                }
+            }
+            if (const u64 node = R<u64>(current + 0x28); node != 0) {
+                if (const s32 kind = R<s32>(node + 0x24); kind != 0) {
+                    if (const u64 handler = R<u64>(x + 0xda0 + 8ll * kind); handler != 0) {
+                        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(handler)(rec, node);
+                    }
+                }
+            }
+            FreeIfAny(R<u64>(x + 0x188));
+            if (const u64 state = R<u64>(x + 0x190); state != 0) {
+                CallA(0x01ca94b0, state);
+                FreeIfAny(state);
+            }
+            W<u64>(x + 0x188, 0);
+            W<u64>(x + 0x190, 0);
+        }
+        // no graph: the pose copied from the entity's animation (same bone count) or a rig entity's bones
+        if (R<u64>(x + 0x60) == 0) {
+            const u64 pose = R<u64>(x + 0x98), e = R<u64>(x + 0x28);
+            if (pose != 0 && e != 0) {
+                if (IsA(e, TypeAnimEntity)) {
+                    if (const u64 anim = CallA(AnimOf, e); anim != 0) {
+                        const u64 src = R<u64>(anim + 0x250), dst = R<u64>(x + 0x98);
+                        const s32 n = R<s32>(src);
+                        if (static_cast<u32>(n) == R<u32>(dst)) {
+                            const s32 last = n - 1 < 0 ? 0 : n - 1;
+                            std::memcpy(reinterpret_cast<void*>(dst), reinterpret_cast<const void*>(src), (static_cast<u32>(last) << 6) + 0x50u);
+                        }
+                    }
+                } else if (IsA(e, TypeRigEntity)) {
+                    const u32 n = R<u32>(pose);
+                    if (n - 1 < R<u32>(e + 0x48)) {
+                        u64 out = pose + 0x30;
+                        for (u32 i = 0; i != n; ++i) {
+                            const u64 bone = R<u64>(R<u64>(e + 0x40) + 8ull * static_cast<s32>(i));
+                            Copy16(out - 0x20, bone + 0xf0);
+                            Copy16(out - 0x10, bone + 0x110);
+                            Copy16(out, bone + 0x100);
+                            W<u32>(out + 0x10, 0);
+                            W<u32>(out + 0x14, R<u32>(bone + 0x210));
+                            out += 0x40;
+                        }
+                    }
+                }
+            }
+        }
+        FreeIfAny(R<u64>(x + 0x198));
+        W<u64>(x + 0x198, 0);
+        SetCounted(x + 0x68, R<u64>(x + 0x60));
+    }
+L_0b2f:
+    if (R<u64>(x + 0x68) != 0) {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Virtual(x, 0x68))(x);
+    }
+    if (R<u64>(x + 0x180) == 0) {
+        SetCounted(x + 0x68, 0);
+        goto L_2d64;
+    }
+    if (const u64 e = R<u64>(x + 0x28); e != 0 && IsA(e, TypeAnimEntity)) {
+        if (const u64 anim = CallA(AnimOf, e); anim != 0 && R<u32>(anim + 0x240) != R<u32>(x + 0xd0)) {
+            CallA(0x01cd3ed0, x + 0xa0);
+            CallA(0x01cd4ae0, x + 0xa0, R<u64>(x + 0x180), anim, u64{0}, u64{0}, u64{1});
+        }
+    }
+    if (R<u64>(x + 0x68) == 0) {
+        goto L_2425;
+    }
+    // ---- continues at 0x015a0c8d (next section)
+    {
+        // ---- 0x015a0c8d: the graph's state needs a rebuild when it has none (+ 0x188), its version changed (+ 0x90), or a watcher (+ 0x70 list,
+        // 0x01ca9810 per item with the entity) asks for it
+        const u64 current = R<u64>(x + 0x68);
+        const u64 table = R<u64>(x + 0x188);
+        bool rebuild = table == 0;
+        u32 changed = table != 0 && R<u32>(table) != R<u32>(current + 0x90) ? 1u : 0u;
+        W<u64>(f.S(0x80), current);
+        const float carried = R<float>(f.S(0x78));
+        u32 asked = 0;
+        if (const u32 n = R<u32>(x + 0x78); n != 0) {
+            for (u64 p = R<u64>(x + 0x70), end = p + 8ull * n; p != end;) {
+                const u64 item = R<u64>(p);
+                if (item != 0 && R<u32>(item + 8) != 0xdeadc0deu) {
+                    std::atomic_ref<u32>(*reinterpret_cast<u32*>(item + 8)).fetch_add(1);
+                }
+                const u32 r = static_cast<u32>(CallA(0x01ca9810, item, entity));
+                if (r != 0) {
+                    asked = 1;
+                }
+                if (item != 0 && R<u32>(item + 8) != 0xdeadc0deu) {
+                    ReleaseRef32(item);
+                }
+                p += 8;
+                if (r != 0) {
+                    break;
+                }
+            }
+        }
+        step = carried + step; // the step carried from the last tick (+ 0x4e04) added
+        rebuild = rebuild || (asked | changed) != 0;
+        if (!rebuild) {
+            goto L_183d;
+        }
+        active_rebuilds.fetch_add(1, std::memory_order_relaxed);
+        // the watcher list emptied
+        for (u32 i = 0; i < R<u32>(x + 0x78); ++i) {
+            const u64 slot = R<u64>(x + 0x70) + 8ull * i;
+            if (const u64 item = R<u64>(slot); item != 0) {
+                W<u64>(slot, 0);
+                if (R<u32>(item + 8) != 0xdeadc0deu) {
+                    ReleaseRef32(item);
+                }
+            }
+        }
+        W<u32>(x + 0x78, 0);
+        WorldReadBegin();
+        const u64 allocator = R<u64>(x + 0x180);
+        const auto make_record = [&](u64 visitor_a_vtable, u64 visitor_b_vtable, bool first) {
+            const u64 rec = f.S(0x5150);
+            W<u32>(rec, 0x434f4158); // 'XAOC'
+            W<u32>(rec + 4, 0);
+            W<u32>(rec + 8, 0xffffffffu);
+            W<u32>(rec + 0xc, 0);
+            W<u64>(rec + 0x10, 0);
+            W<u64>(rec + 0x18, allocator);
+            W<u64>(rec + 0x28, entity);
+            W<u64>(rec + 0x30, 0);
+            W<u32>(rec + 0x38, 0);
+            W<u64>(rec + 0x40, 0);
+            W<u64>(rec + 0x48, x + 0x5a0);
+            W<u32>(rec + 0xd8, 0);
+            W<u64>(rec + 0xf0, f.S(0x4140));
+            W<u64>(rec + 0xf8, f.S(0x3138));
+            W<u64>(rec + 0x100, x + 0x15a0);
+            W<u64>(rec + 0x108, first ? x + 0x70 : 0);
+            W<u64>(f.S(0x4140), Global(visitor_a_vtable));
+            W<u64>(f.S(0x3138), Global(visitor_b_vtable));
+        };
+        const auto visit = [&] {
+            if (const s32 kind = R<s32>(current + 0x24); kind != 0) {
+                if (const u64 handler = R<u64>(x + 0x5a0 + 8ll * kind); handler != 0) {
+                    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(handler)(f.S(0x5150), current);
+                }
+            }
+        };
+        // pass 1: the visitors count what the graph needs
+        make_record(0x026e8278, 0x026e7b10, true);
+        W<u64>(f.S(0x4148), 0);
+        W<u64>(f.S(0x3140), 0);
+        visit();
+        // the state block: header 0x30, then lo x 8, lo x 4, lo bytes (16-aligned), then hi bytes
+        const u64 counts = R<u64>(f.S(0x4148));
+        const u32 lo = static_cast<u32>(counts), hi = static_cast<u32>(counts >> 32);
+        const u32 at_b = 8 * lo + 0x30, at_c = 4 * lo + 8 * lo + 0x30, at_d = (lo + at_c + 0xf) & ~0xfu, total = hi + at_d;
+        u64 block = 0;
+        if (total != 0) {
+            block = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Virtual(allocator, 0x20))(allocator, total, 0x20, 1);
+        }
+        std::memset(reinterpret_cast<void*>(block), 0, total);
+        W<u32>(block + 4, total);
+        W<u32>(block + 8, R<u32>(f.S(0x4148)));
+        W<u64>(block + 0x10, block + 0x30);
+        W<u64>(block + 0x18, block + at_b);
+        W<u64>(block + 0x20, block + at_c);
+        W<u64>(block + 0x28, block + at_d);
+        const u64 made = CallA(0x01ca9320, f.S(0x3138), allocator);
+        W<u64>(f.S(0x78), made);
+        rebuilt_block = block;
+        rebuilt_made = made;
+        // pass 2: the visitors fill the block
+        make_record(0x026e8290, 0x026e7b30, false);
+        W<u32>(f.S(0x4148), 0);
+        W<u32>(f.S(0x3140), 0);
+        W<u64>(f.S(0x4150), block);
+        W<u64>(f.S(0x3148), made);
+        visit();
+        WorldReadEnd();
+        if (R<u64>(x + 0x188) == 0) {
+            goto L_172c;
+        }
+        // ---- continues at 0x015a121e
+        // ---- 0x015a121e: the graph (re)started: an 'XAIT' record with the node dispatch table (0x400 bytes at S(0x5150)) to 0x01cc4020
+        {
+            const u64 state = R<u64>(x + 0x190), table = R<u64>(x + 0x188);
+            const u64 hook = (R<u32>(x + 0x4de0) != 0 || R<u32>(x + 0x4df0) != 0) ? Global(0x01601990) : 0;
+            const u64 dispatch = f.S(0x5150);
+            std::memset(reinterpret_cast<void*>(dispatch), 0, 0x400);
+            // node kind -> handler, as the engine lays it out (offsets from the table start)
+            constexpr std::pair<u32, u64> handlers[] = {
+                {0x008, 0x01cc53f0}, {0x010, 0x01cc5db0}, {0x028, 0x01cc5fa0}, {0x030, 0x01cc61d0}, {0x100, 0x01cc4020}, {0x110, 0x01cc25c0},
+                {0x118, 0x01cc4230}, {0x120, 0x01cc4910}, {0x128, 0x01cc4b30}, {0x130, 0x01cc4d70}, {0x138, 0x01cc4fd0}, {0x140, 0x01cc5210},
+                {0x208, 0x01606fe0}, {0x210, 0x01cc4d70}, {0x218, 0x01cc4fd0}, {0x220, 0x01cc5210}, {0x228, 0x01cc4d70}, {0x230, 0x0160ab00},
+                {0x238, 0x0160e020}, {0x240, 0x016106e0}, {0x248, 0x016199c0}, {0x258, 0x0161e160}, {0x260, 0x01602180}, {0x268, 0x01603e30},
+                {0x270, 0x01606270}, {0x278, 0x01605e10}, {0x280, 0x01606900}, {0x288, 0x016233e0}, {0x290, 0x01622100}, {0x298, 0x01620520},
+                {0x2a0, 0x0160ffb0}, {0x2a8, 0x0161be80}, {0x2b0, 0x0161c900}, {0x2b8, 0x0161c4b0}, {0x2c0, 0x01619260},
+            };
+            for (const auto& [off, fn] : handlers) {
+                W<u64>(dispatch + off, Global(fn));
+            }
+            const u64 rec = f.S(0x4140);
+            W<u32>(rec, 0x54494158); // 'XAIT'
+            W<u32>(rec + 4, 2);
+            W<u32>(rec + 8, 0xffffffffu);
+            W<float>(rec + 0xc, step);
+            W<u64>(rec + 0x10, 0);
+            W<u64>(rec + 0x18, allocator);
+            W<u64>(rec + 0x28, entity);
+            W<u64>(rec + 0x30, 0);
+            W<u32>(rec + 0x38, 0);
+            W<u64>(rec + 0x40, table);
+            W<u64>(rec + 0x48, dispatch);
+            W<u32>(rec + 0xd8, 0);
+            W<u32>(rec + 0xf0, 0xbf800000u);
+            W<u32>(rec + 0xf4, 0xbf800000u);
+            W<u32>(rec + 0xf8, 0xffffffffu);
+            W<u64>(rec + 0x100, state);
+            W<u64>(rec + 0x108, 0);
+            std::memset(reinterpret_cast<void*>(rec + 0x118), 0, 16);
+            W<u64>(rec + 0x128, 0);
+            W<u64>(rec + 0x130, x + 0x5a0);
+            W<u64>(rec + 0x138, x + 0xda0);
+            W<u64>(rec + 0x140, x + 0x11a0);
+            W<u64>(rec + 0x148, x + 0x15a0);
+            W<u64>(rec + 0x150, x + 0x19a0);
+            W<u64>(rec + 0x158, x + 0x42a0);
+            std::memset(reinterpret_cast<void*>(rec + 0x160), 0, 16);
+            W<u32>(rec + 0x170, 0);
+            W<u64>(rec + 0x178, 0);
+            W<u64>(rec + 0x180, hook);
+            W<u64>(rec + 0x188, block);
+            W<u32>(rec + 0x190, 0);
+            W<u64>(rec + 0x198, block);
+            CallA(0x01cc4020, rec, current);
+            // then the node's enter record 'XAER' (handlers + 0xda0)
+            const u64 er = f.S(0x5150);
+            const u64 table2 = R<u64>(x + 0x188);
+            W<u32>(er, 0x52454158);
+            W<u32>(er + 4, 0);
+            W<u32>(er + 8, 0xffffffffu);
+            W<u32>(er + 0xc, 0);
+            W<u64>(er + 0x10, 0);
+            W<u64>(er + 0x18, R<u64>(x + 0x180));
+            std::memset(reinterpret_cast<void*>(er + 0x28), 0, 16);
+            W<u32>(er + 0x38, 0);
+            W<u64>(er + 0x40, table2);
+            W<u64>(er + 0x48, x + 0xda0);
+            W<u32>(er + 0xd8, 0);
+            W<u64>(er + 0xf0, x + 0x19a0);
+            for (u32 i = 0, n = R<u32>(table2 + 8); i < n; ++i) {
+                if (R<u64>(R<u64>(table2 + 0x10) + 8ull * i) == current) {
+                    W<u32>(er + 0x38, i);
+                    break;
+                }
+            }
+            if (const u64 node = R<u64>(current + 0x28); node != 0) {
+                if (const s32 kind = R<s32>(node + 0x24); kind != 0) {
+                    if (const u64 handler = R<u64>(x + 0xda0 + 8ll * kind); handler != 0) {
+                        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(handler)(er, node);
+                    }
+                }
+            }
+        }
+        goto L_1786;
+    }
+L_172c:
+    goto L_17cc;
+L_1786:
+    // ---- continues at 0x015a1786 (rax = R(x + 0x188), r13 = entity, r15 = x + 0x190)
+    FreeIfAny(R<u64>(x + 0x188));
+L_17cc:
+    {
+        // the rebuilt state block and visitor result take the place of the old ones (+ 0x188 version stamp, + 0x190)
+        if (const u64 old = R<u64>(x + 0x190); old != 0) {
+            CallA(0x01ca94b0, old);
+            FreeIfAny(old);
+        }
+        W<u32>(rebuilt_block, R<u32>(R<u64>(f.S(0x80)) + 0x90));
+        W<u64>(x + 0x188, rebuilt_block);
+        W<u64>(x + 0x190, rebuilt_made);
+    }
+L_183d:
+    if (R<u64>(x + 0x68) == 0 || R<u64>(x + 0x188) == 0) {
+        goto L_2425;
+    }
+    {
+        // ---- 0x015a185d: the evaluation proper
+        if (R<u64>(x + 0x4db0) == 0) {
+            W<u32>(x + 0x4db8, R<u64>(entity + 0x18) != R<u64>(Global(TypeAnimEntity)) ? 1u : 0u);
+            W<u64>(x + 0x4db0, CallA(0x01ca5600, x));
+        }
+        W<u32>(x + 0x29e4, 0);
+        std::memset(reinterpret_cast<void*>(x + 0x25d4), 0, 16);
+        CallA(0x0127a110, x + 0x29e8, u64{0});
+        u64 stages = R<u64>(x + 0x198);
+        if (stages == 0) {
+            // the pose stage list: + 0x50 nodes x 256 bytes (0x200 .. 0x10000), header 8 bytes then 0x60-byte entries
+            const u32 want = R<u32>(R<u64>(x + 0x68) + 0x50) << 8;
+            const u32 size = want < 0x200 ? 0x200u : (want < 0x10000 ? want : 0x10000u);
+            const u64 allocator = R<u64>(x + 0x180);
+            stages = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Virtual(allocator, 0x20))(allocator, size, 0x20, 1);
+            const u32 count = (size - 8) / 0x60;
+            W<u32>(stages, count);
+            W<u32>(stages + 4, 0);
+            std::memset(reinterpret_cast<void*>(stages + 8), 0, u64{count} * 0x60);
+            W<u64>(x + 0x198, stages);
+        }
+        W<u32>(stages + 4, 0);
+        W<u32>(f.S(0x3138), 0);
+        W<u64>(f.S(0x3140), R<u64>(x + 0x198));
+        const u64 rec = f.S(0x4140);
+        W<u32>(rec, 0x54494158); // 'XAIT'
+        W<u32>(rec + 4, 2);
+        W<u32>(rec + 8, 0xffffffffu);
+        const u32 flags = R<u32>(x + 0x4c);
+        W<float>(rec + 0xc, (flags & 0x10) != 0 ? 0.0f : step);
+        W<u64>(rec + 0x10, 0);
+        W<u64>(rec + 0x18, R<u64>(x + 0x180));
+        W<u64>(rec + 0x28, entity);
+        W<u64>(rec + 0x30, 0);
+        W<u32>(rec + 0x38, 0);
+        W<u64>(rec + 0x40, R<u64>(x + 0x188));
+        W<u64>(rec + 0x48, x + 0x9a0);
+        W<u32>(rec + 0xd8, 0);
+        W<u32>(rec + 0xf0, 0xbf800000u);
+        W<u32>(rec + 0xf4, 0xbf800000u);
+        W<u32>(rec + 0xf8, 0xffffffffu);
+        W<u64>(rec + 0x100, R<u64>(x + 0x190));
+        W<u64>(rec + 0x108, 0);
+        W<u32>(rec + 0x154, 0);
+        W<u64>(rec + 0x160, 0);
+        W<u32>(rec + 0x174, 0);
+        std::memset(reinterpret_cast<void*>(rec + 0x1b8), 0, 16);
+        W<u64>(rec + 0x110, f.S(0x3138));
+        W<u64>(rec + 0x118, x + 0x25c4);
+        W<u64>(rec + 0x120, x + 0x29e8);
+        W<u64>(rec + 0x128, x + 0x3aa0);
+        W<u64>(rec + 0x130, x + 0x5a0);
+        W<u64>(rec + 0x138, x + 0xda0);
+        W<u64>(rec + 0x140, x + 0x11a0);
+        W<u64>(rec + 0x148, x + 0x15a0);
+        W<u64>(rec + 0x150, x + 0x19a0);
+        W<u64>(rec + 0x158, x + 0x42a0);
+        W<u64>(rec + 0x168, x + 0x2a08);
+        W<u32>(rec + 0x170, ((flags >> 4) & 0x20) | 1);
+        W<u64>(rec + 0x178, x + 0x3a28);
+        W<u64>(rec + 0x180, (R<u32>(x + 0x4de0) != 0 || R<u32>(x + 0x4df0) != 0) ? Global(0x01601990) : 0);
+        if (entity != 0) {
+            Copy16(rec + 0x190, entity + 0x120);
+            Copy16(rec + 0x1a0, entity + 0x140);
+        } else {
+            Copy16(rec + 0x190, Global(IdentityQuat));
+            Copy16(rec + 0x1a0, Global(IdentityQuat));
+        }
+        W<u64>(rec + 0x1b0, x + 0x46a0);
+        W<u32>(rec + 0x1c8, 0);
+        W<u64>(rec + 0x1d0, 0);
+        if (R<u64>(x + 0x4db0) == 0) {
+            goto L_1cad;
+        }
+        CallA(EvaluateGraph, rec, R<u64>(x + 0x68));
+        active_evals.fetch_add(1, std::memory_order_relaxed);
+        W<u32>(x + 0x2a00, R<u32>(rec + 0xd8));
+        // ---- continues at 0x015a1c80
+        {
+            const u64 stages_now = R<u64>(x + 0x198);
+            const float used = static_cast<float>(static_cast<s64>(R<u32>(stages_now + 4)));
+            const float count = static_cast<float>(static_cast<s64>(R<u32>(stages_now)));
+            W<float>(x + 0x4e0c, used / count); // stage list fill
+            W<u32>(x + 0x4e1c, R<u32>(x + 0x4e1c) + 1);
+        }
+    }
+L_1cad:
+    {
+        // ---- 0x015a1cad: the next pose: the last entry of + 0x4a30 (count + 0x4a38, 16-byte {pose, counted}) or none
+        if (const u32 n = R<u32>(x + 0x4a38); n != 0) {
+            const u64 entry = R<u64>(x + 0x4a30) + 16ll * static_cast<s32>(n - 1);
+            SetCounted(x + 0x4a20, R<u64>(entry + 8));
+            W<u64>(x + 0x4a28, R<u64>(entry));
+        } else {
+            SetCounted(x + 0x4a20, 0);
+            W<u64>(x + 0x4a28, 0);
+        }
+        // a character flagged for the guide (+ 0x4c bit 10) asks the AI world (0x0188c460); a yes marks its attachment (class 0x06866278, + 0x12c)
+        u32 guided = 0;
+        if ((R<u8>(x + 0x4d) & 4) != 0) {
+            guided = static_cast<u32>(CallA(0x0188c460, R<u64>(R<u64>(Global(0x06832568)) + 0x70), x));
+            if (guided != 0) {
+                const u64 e = R<u64>(x + 0x28);
+                CallA(ReaderLock, e + 0x30);
+                u64 found = 0;
+                for (u32 i = 0, n = R<u32>(e + 0x60); i < n && found == 0; ++i) {
+                    const u64 item = R<u64>(R<u64>(e + 0x58) + 8ull * static_cast<s32>(i));
+                    if (item != 0 && IsA(item, 0x06866278)) {
+                        found = item;
+                    }
+                }
+                std::atomic_ref<s32>(*reinterpret_cast<s32*>(e + 0x30)).fetch_sub(1);
+                if (found != 0) {
+                    W<u32>(found + 0x12c, 1);
+                }
+            }
+        }
+        W<u32>(f.S(0x48), guided);
+        // record 'XAAS': the pose stages run (+ 0x198 list)
+        const u64 rec = f.S(0x5150);
+        const u64 stages = R<u64>(x + 0x198);
+        W<u32>(rec, 0x53414158);
+        W<u32>(rec + 4, 2);
+        W<u32>(rec + 8, 0xffffffffu);
+        W<float>(rec + 0xc, step);
+        W<u64>(rec + 0x10, 0);
+        W<u64>(rec + 0x18, R<u64>(x + 0x180));
+        W<u64>(rec + 0x28, entity);
+        W<u64>(rec + 0x30, 0);
+        W<u32>(rec + 0x38, 0);
+        std::memset(reinterpret_cast<void*>(rec + 0x40), 0, 16);
+        W<u32>(rec + 0xd8, 0);
+        W<u64>(rec + 0xf0, R<u64>(x + 0x4db0));
+        W<u64>(rec + 0xf8, stages);
+        W<u64>(rec + 0x100, x + 0x2a08);
+        W<u64>(rec + 0x610, ~0ull); // the two 16-entry stacks (top index -1 = empty) and a third index
+        W<u64>(rec + 0x618, ~0ull);
+        W<u64>(rec + 0x620, ~0ull);
+        W<u32>(rec + 0x628, 0);
+        W<u64>(rec + 0x630, 0);
+        if (entity != 0) {
+            Copy16(rec + 0x640, entity + 0x120);
+            Copy16(rec + 0x650, entity + 0x140);
+        } else {
+            Copy16(rec + 0x640, Global(IdentityQuat));
+            Copy16(rec + 0x650, Global(IdentityQuat));
+        }
+        W<u64>(rec + 0x660, x + 0x46a0);
+        std::memset(reinterpret_cast<void*>(rec + 0x668), 0, 16);
+        W<u32>(rec + 0x678, 0xffffffffu);
+        if (R<u64>(x + 0x4db0) == 0) {
+            goto L_2421;
+        }
+        for (u32 i = 0, n = R<u32>(stages + 4); i < n; ++i) {
+            const u64 entry = stages + 0x18 + 0x60ull * i;
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(R<u64>(entry - 0x10))(rec, entry);
+        }
+        if (R<s32>(rec + 0x610) < 0) {
+            goto L_2421;
+        }
+        // ---- continues at 0x015a20d0
+        // ---- 0x015a20d0: the stage results (XAAS stacks): the finished pose (+ 0x610 stack of pointers at + 0x108)
+        const s32 top_pose = R<s32>(rec + 0x610);
+        const u64 pose_out = R<u64>(rec + 0x108 + 8ll * top_pose);
+        W<s32>(rec + 0x610, top_pose - 1);
+        if (pose_out == 0) {
+            goto L_2421;
+        }
+        const u32 bones = R<u32>(pose_out);
+        const u32 pose_bytes = (static_cast<u32>(static_cast<s32>(bones) - 1 < 0 ? 0 : static_cast<s32>(bones) - 1) << 6) + 0x50;
+        bool copied = false;
+        if (const u64 pose = R<u64>(x + 0x98); pose != 0) {
+            if (R<u32>(pose) == bones) {
+                std::memcpy(reinterpret_cast<void*>(pose), reinterpret_cast<const void*>(pose_out), pose_bytes);
+                copied = true;
+            } else {
+                FreeBlock(pose);
+            }
+        }
+        if (!copied) {
+            u64 allocator = R<u64>(x + 0x180);
+            if (allocator == 0) {
+                allocator = R<u64>(tcb - 0x40);
+                if (allocator == 0) {
+                    allocator = R<u64>(Global(Allocators));
+                    W<u64>(tcb - 0x40, allocator);
+                }
+            }
+            const u64 pose = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Virtual(allocator, 0x20))(allocator, pose_bytes, 0x10, 1);
+            std::memcpy(reinterpret_cast<void*>(pose), reinterpret_cast<const void*>(pose_out), pose_bytes);
+            W<u64>(x + 0x98, pose);
+        }
+        // the bone matrices for the renderer (+ 0xd8, + 0xd0 bones, dirty bytes + 0xe8)
+        if (const u32 n = R<u32>(x + 0xd0); n != 0 && bones == n) {
+            std::memcpy(reinterpret_cast<void*>(R<u64>(x + 0xd8)), reinterpret_cast<const void*>(pose_out + 0x10), u64{n} << 6);
+            W<u32>(x + 0xf0, 1);
+            for (u32 i = 0; i < R<u32>(x + 0xd0); ++i) {
+                W<u8>(R<u64>(x + 0xe8) + i, 2);
+            }
+            W<u32>(x + 0xf4, 0);
+        }
+        FreeBlock(pose_out);
+        // root motion (+ 0x618 stack: translation, + 0x61c stack: rotation, identity 0x02511bd0 when empty), in the entity's frame
+        const u64 tops = R<u64>(rec + 0x618);
+        const s32 top_move = static_cast<s32>(tops), top_turn = static_cast<s32>(tops >> 32);
+        std::memset(reinterpret_cast<void*>(f.S(0x100)), 0, 16);
+        if (top_move >= 0) {
+            Copy16(f.S(0x100), rec + 0x210 + 16ll * top_move);
+            W<s32>(rec + 0x618, top_move - 1);
+        }
+        Copy16(x + 0x140, f.S(0x100));
+        if (top_turn >= 0) {
+            Copy16(x + 0x150, rec + 0x310 + 16ll * top_turn);
+            W<s32>(rec + 0x61c, top_turn - 1);
+        } else {
+            Copy16(x + 0x150, Global(0x02511bd0));
+        }
+        CallA(RotateVector, f.S(0xf0), x + 0x140, entity + 0x110);
+        Copy16(x + 0x160, f.S(0xf0));
+        Copy16(x + 0x170, x + 0x150);
+        // a spare buffer pair (+ 0x614 stack) freed
+        const s32 top_spare = R<s32>(rec + 0x614);
+        if (top_spare < 0) {
+            goto L_2421;
+        }
+        const u64 spare = R<u64>(rec + 0x188 + 8ll * top_spare);
+        W<s32>(rec + 0x614, top_spare - 1);
+        if (spare != 0) {
+            FreeIfAny(R<u64>(spare));
+            FreeBlock(spare);
+        }
+    }
+L_2421:
+    guided_result = R<u32>(f.S(0x48));
+L_2425:
+    W<u32>(f.S(0x48), guided_result);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Virtual(x, 0x78))(x);
+    {
+        // ---- 0x015a243b: condition results (+ 0x4de8, + 0x4df0 entries of 16 bytes {name a, name b, last true, last exists}):
+        // a change posts the event "ConditionResult.a[.b].True/False/NotExist" (0x01d2c2b0 on app + 0xd0)
+        const u32 n = R<u32>(x + 0x4df0);
+        for (u32 i = 0; i < n; ++i) {
+            const u64 entry = R<u64>(x + 0x4de8) + 16ll * static_cast<s32>(i);
+            CallA(0x015a2ff0, x, entry, u64{R<u32>(entry + 4)}, f.S(0x11c), f.S(0x118));
+            const u32 exists = R<u32>(f.S(0x11c)), truth = R<u32>(f.S(0x118));
+            const u64 e = R<u64>(x + 0x4de8) + 16ll * static_cast<s32>(i);
+            const u32 last_exists = R<u32>(e + 0xc);
+            const char* format = nullptr;
+            u64 buffer = 0;
+            const u32 a = R<u32>(e), b = R<u32>(e + 4);
+            if (exists != 0) {
+                if (last_exists == 0 || R<u32>(e + 8) != truth) {
+                    if (truth != 0) {
+                        format = b != 0 ? "ConditionResult.%s.%s.True" : "ConditionResult.%s.True";
+                        buffer = f.S(b != 0 ? 0x4140 : 0x5150);
+                    } else {
+                        format = b != 0 ? "ConditionResult.%s.%s.False" : "ConditionResult.%s.False";
+                        buffer = f.S(b != 0 ? 0x2130 : 0x3138);
+                    }
+                }
+            } else if (last_exists != 0) {
+                format = b != 0 ? "ConditionResult.%s.%s.NotExist" : "ConditionResult.%s.NotExist";
+                buffer = f.S(b != 0 ? 0x120 : 0x1128);
+            }
+            u32 id = 0;
+            if (format != nullptr) {
+                const char* text_a = reinterpret_cast<const char*>(R<u64>(Global(0x02716230) + 0x20ull * a));
+                char* out = reinterpret_cast<char*>(buffer);
+                if (b != 0) {
+                    std::snprintf(out, 0x1000, format, text_a, reinterpret_cast<const char*>(R<u64>(Global(0x02716230) + 0x20ull * b)));
+                } else {
+                    std::snprintf(out, 0x1000, format, text_a);
+                }
+                if (out[0] != 0) {
+                    const u32 hash = static_cast<u32>(CallA(0x01e45080, buffer));
+                    id = static_cast<u32>(CallA(0x01e45240, buffer, u64{hash}, u64{std::strlen(out)}, u64{0}));
+                }
+            }
+            if (id != 0) {
+                NameRef(id);
+                NameUnref(id);
+                const u64 app = R<u64>(Global(App));
+                const u32 owner = R<u32>(R<u64>(x + 0x28) + 0xc);
+                NameRef(id);
+                NameRef(owner);
+                NameRef(a);
+                u64 saved = R<u64>(tcb - 0x40);
+                const u64 base = R<u64>(Global(Allocators));
+                if (saved == 0) {
+                    saved = base;
+                }
+                W<u64>(tcb - 0x40, base);
+                const u64 event = CallA(0x024bd918, u64{0x18});
+                W<u32>(event + 8, 0);
+                W<u64>(event, Global(0x026cfa80));
+                NameRef(id);
+                W<u32>(event + 0xc, id);
+                NameRef(owner);
+                W<u32>(event + 0x10, owner);
+                NameRef(a);
+                W<u32>(event + 0x14, a);
+                CallA(0x01d2c2b0, R<u64>(app + 0xd0), event);
+                active_events.fetch_add(1, std::memory_order_relaxed);
+                if (const u32 refs = R<u32>(event + 8); refs == 0 || refs == 0xdeadc0deu) {
+                    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Virtual(event, 0x8))(event);
+                }
+                W<u64>(tcb - 0x40, saved);
+                if (a != 0) {
+                    NameUnref(a);
+                }
+                if (owner != 0) {
+                    NameUnref(owner);
+                }
+                NameUnref(id);
+            }
+            const u64 e2 = R<u64>(x + 0x4de8) + 16ll * static_cast<s32>(i);
+            W<u32>(e2 + 0xc, exists);
+            W<u32>(e2 + 8, truth);
+            if (id != 0) {
+                NameUnref(id);
+            }
+        }
+        // the guide flag: the guided answer above, or the current guide state (+ 0x4a08 list, key 0x06843fc0, + 0x38 vs 0x06843fc4)
+        u32 guide = 0;
+        if (const u32 m = R<u32>(x + 0x4a10); m != 0) {
+            const u32 key = R<u32>(Global(0x06843fc0));
+            for (u32 i = 0; i < m; ++i) {
+                const u64 item = R<u64>(R<u64>(x + 0x4a08) + 8ll * static_cast<s32>(i));
+                if (R<u32>(item + 0x34) == key) {
+                    const u32 state = R<u32>(item + 0x38);
+                    if (state != 0) {
+                        NameRef(state);
+                        guide = state == R<u32>(Global(0x06843fc4)) ? 1u : 0u;
+                        NameUnref(state);
+                    } else {
+                        guide = R<u32>(Global(0x06843fc4)) == 0 ? 1u : 0u;
+                    }
+                    break;
+                }
+            }
+        }
+        if ((guide | R<u32>(f.S(0x48))) != 0) {
+            const u64 e = R<u64>(x + 0x28);
+            CallA(ReaderLock, e + 0x30);
+            u64 found = 0;
+            for (u32 i = 0, k = R<u32>(e + 0x60); i < k && found == 0; ++i) {
+                const u64 item = R<u64>(R<u64>(e + 0x58) + 8ll * static_cast<s32>(i));
+                if (item != 0 && IsA(item, 0x069af820)) {
+                    found = item;
+                }
+            }
+            std::atomic_ref<s32>(*reinterpret_cast<s32*>(e + 0x30)).fetch_sub(1);
+            if (found != 0) {
+                W<u8>(found + 0x4c, R<u8>(found + 0x4c) | 1);
+            }
+            W<u64>(f.S(0x5150), 0);
+            WorldReadBegin();
+            CallA(0x015b6d30, e, f.S(0x5150));
+            WorldReadEnd();
+            if (const u64 list = R<u64>(f.S(0x5150)); list != 0) {
+                for (u32 i = 0; i < R<u32>(list + 0x40); ++i) {
+                    const u64 target = R<u64>(R<u64>(R<u64>(list + 0x38) + 8ll * static_cast<s32>(i)) + 0xa0);
+                    const s32 slot = R<s32>(target + 0x468) ^ 1;
+                    W<u32>(target + 0x460 + 4ll * slot, 0x3c);
+                }
+            }
+        }
+        // the next pose's look target named on the entity's look attachment (class 0x0687d320, + 0x4c)
+        if (R<u64>(x + 0x4a20) != 0) {
+            CallA(ReaderLock, entity + 0x30);
+            u64 look = 0;
+            for (u32 i = 0, k = R<u32>(entity + 0x60); i < k && look == 0; ++i) {
+                const u64 item = R<u64>(R<u64>(entity + 0x58) + 8ll * static_cast<s32>(i));
+                if (item != 0 && IsA(item, 0x0687d320)) {
+                    look = item;
+                }
+            }
+            std::atomic_ref<s32>(*reinterpret_cast<s32*>(entity + 0x30)).fetch_sub(1);
+            const u64 next = R<u64>(x + 0x4a20);
+            if (R<u32>(next + 0xb0) != 0 && look != 0) {
+                if (const u64 target = R<u64>(R<u64>(next + 0xa8)); target != 0) {
+                    const u32 name = R<u32>(target + 0x24);
+                    if (R<u32>(look + 0x4c) != name) {
+                        NameRef(name);
+                        if (const u32 old = R<u32>(look + 0x4c); old != 0) {
+                            NameUnref(old);
+                            W<u32>(look + 0x4c, 0);
+                        }
+                        W<u32>(look + 0x4c, name);
+                    }
+                }
+            }
+        }
+    }
+L_2d64:
+    std::atomic_ref<u32>(*reinterpret_cast<u32*>(x + 0x94)).store(0);
+    W<u64>(tcb - 0x40, R<u64>(f.S(0x50)));
+L_2d8b:
+    if (entity != 0 && R<u32>(entity + 8) != 0xdeadc0deu) {
+        ReleaseRef32(entity);
+    }
+L_2df3:
+    CallEach(R<u64>(x + 0x3a58), R<u32>(x + 0x3a60), 0x18);
+    active_runs.fetch_add(1, std::memory_order_relaxed);
+    return Global(0x01e4cfe0);
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (n == "anim_active_tick") {
+        return reinterpret_cast<u64>(&ActiveTick);
+    }
     if (n == "anim_post_physics_body") {
         return reinterpret_cast<u64>(&PostPhysicsBody);
     }
@@ -832,6 +1732,8 @@ nlohmann::json Report() {
                       {"removed", removed.load()}, {"updated", updated.load()}, {"jobs", jobs.load()}, {"stages", stages.load()}}},
             {"post_physics", {{"ticks", post_ticks.load()}, {"jobs", post_jobs.load()}}},
             {"post_physics_body", {{"runs", body_runs.load()}, {"evaluated", body_evaluated.load()}, {"moved", body_moved.load()}, {"turned", body_turned.load()}}},
+            {"active_tick", {{"runs", active_runs.load()}, {"rebuilds", active_rebuilds.load()}, {"evaluated", active_evals.load()}, {"culled", active_culled.load()},
+                             {"events", active_events.load()}, {"ms", active_ns.load() / 1000000}, {"lock_ms", active_lock_ns.load() / 1000000}}},
             {"idle_tick", {{"ticks", idle_ticks.load()}, {"buffers", idle_buffers.load()}, {"children", idle_children.load()}}},
             {"classes", [] {
                  nlohmann::json out = nlohmann::json::array();
