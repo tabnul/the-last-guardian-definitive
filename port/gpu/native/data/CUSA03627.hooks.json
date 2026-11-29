@@ -1996,6 +1996,13 @@
       "mode": "mid",
       "handler": "frame_main_loop",
       "expect": "4183bc24f8010000"
+    },
+    {
+      "name": "ScenePrepareSkin",
+      "ghidra": "0x1e13010",
+      "mode": "call",
+      "handler": "scene_prepare_skin",
+      "expect": "554889e541574156"
     }
   ]
 }

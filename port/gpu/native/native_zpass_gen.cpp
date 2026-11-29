@@ -52,6 +52,7 @@
 #include "native/native_scripts.h"
 #include "native/native_ai.h"
 #include "native/native_frame.h"
+#include "native/native_scene_prep.h"
 #include "native/native_site_gen.h"
 #include "native/native_debug_server.h"
 #include "native/native_vkb_graphics.h"
@@ -6206,6 +6207,7 @@ nlohmann::json Report() {
     out["scripts"] = NativeScripts::Report(); // A13 (native_scripts.cpp)
     out["ai"] = NativeAi::Report(); // A14 (native_ai.cpp)
     out["frame"] = NativeFrame::Report(); // A16 (native_frame.cpp)
+    out["scene_prep"] = NativeScenePrep::Report(); // A9 / A2 / A3 (native_scene_prep.cpp)
     out["site_generators"] = NativeSiteGen::Report(); // B7 (core/native_site_gen.cpp)
     nlohmann::json views_on = nlohmann::json::array();
     for (u32 i = 0; i < cfg.views.size(); ++i) {
