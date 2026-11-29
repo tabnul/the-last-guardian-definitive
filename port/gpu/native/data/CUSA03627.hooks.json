@@ -2,6 +2,27 @@
   "ghidra_image_base": "0x1000000",
   "hooks": [
     {
+      "name": "BeginRecordingB3End",
+      "ghidra": "0x1c4add8",
+      "mode": "mid",
+      "handler": "begin_recording_b3_end",
+      "expect": "4183be501e030000"
+    },
+    {
+      "name": "BeginRecordingB3Probe",
+      "ghidra": "0x1c4a9c9",
+      "mode": "mid",
+      "handler": "begin_recording_b3_probe",
+      "expect": "83c33fba01000000"
+    },
+    {
+      "name": "BeginRecordingB3",
+      "ghidra": "0x1c4a211",
+      "mode": "mid",
+      "handler": "begin_recording_b3",
+      "expect": "498b86901e030041"
+    },
+    {
       "name": "BeginRecordingB2",
       "ghidra": "0x1c496bf",
       "mode": "mid",

@@ -21,6 +21,14 @@ u64 PS4_SYSV_ABI FrameStart(GuestHooks::MidContext* context);
 /// CPU. Mid hook at 0x01c496bf, continues at 0x01c4a211.
 u64 PS4_SYSV_ABI RayGroup(GuestHooks::MidContext* context);
 
+/// B3, the AABB readback group (FrameData + 0x31e60): boxes against each mesh (skinned meshes with their current and previous vertices), the hit counter and
+/// buffer copied for the CPU. Mid hook at 0x01c4a211, continues at 0x01c4add8.
+u64 PS4_SYSV_ABI BoxGroup(GuestHooks::MidContext* context);
+
+/// Verify mode (TLG_VKB_BR_VERIFY=b3): the engine's AABB dispatch site (0x01c4a9c9) and the group's end (0x01c4add8, our dispatch list from the same state).
+u64 PS4_SYSV_ABI BoxProbe(GuestHooks::MidContext* context);
+u64 PS4_SYSV_ABI BoxVerifyEnd(GuestHooks::MidContext* context);
+
 [[nodiscard]] nlohmann::json Report();
 
 } // namespace Core::NativeBeginRecording

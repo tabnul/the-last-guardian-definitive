@@ -12,6 +12,9 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
+#include <string>
+#include <vector>
 #include <nlohmann/json.hpp>
 
 #include "native/native_begin_recording.h"
@@ -215,12 +218,13 @@ void UpdateBuffer(u64 ctx, u64 buffer, u64 source) {
 }
 
 /// The group entries' snapshots (the game's lists copied for this frame).
-void Snapshot(u64 entry, u64 first, u64 second, u64 third) {
+void Snapshot(u64 entry, u64 first, u64 second, u64 third, u64 third_offset) {
     reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(first))(entry + 0x10);
     reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(second))(entry + 0x28);
-    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(third))(entry + 0x58);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(third))(entry + third_offset);
 }
 
+std::atomic<u64> b3_frames{0}, b3_active{0}, b3_entries{0}, b3_boxes{0}, b3_dispatches{0}, b3_skinned{0}, b3_meshes{0};
 std::atomic<u64> b1_frames{0}, b1_direct{0}, b2_frames{0}, b2_groups{0}, b2_rays{0}, b2_dispatches{0}, b2_meshes{0};
 
 } // namespace
@@ -291,13 +295,13 @@ u64 PS4_SYSV_ABI RayGroup(GuestHooks::MidContext* c) {
         u64 last_index_view = 0;
         for (u32 g = 0; g < R<u32>(frame + 0x31e38); ++g) {
             const u64 entry = R<u64>(R<u64>(frame + 0x31e30) + 8ull * static_cast<s32>(g));
-            Snapshot(entry, 0x01583580, 0x01271ab0, 0x015836b0);
+            Snapshot(entry, 0x01583580, 0x01271ab0, 0x015836b0, 0x58);
             W<u32>(entry + 0x60, 0);
             Unlock(entry + 0x24);
             Unlock(entry + 0x3c);
             Unlock(entry + 0x6c);
             if (R<u32>(entry + 0x18) != 0 && R<u32>(entry + 0x30) != 0) {
-                Snapshot(entry, 0x01583580, 0x01271ab0, 0x015836b0);
+                Snapshot(entry, 0x01583580, 0x01271ab0, 0x015836b0, 0x58);
                 u32 total = R<u32>(entry + 0x18) + first;
                 total = total >= 0x80 ? 0x80 : total;
                 for (u32 m = 0; m < R<u32>(entry + 0x30); ++m) {
@@ -416,11 +420,261 @@ u64 PS4_SYSV_ABI RayGroup(GuestHooks::MidContext* c) {
     return Global(0x01c4a211);
 }
 
+namespace {
+/// One AABB dispatch: the constant block (render device + 0x2720 .. + 0x277f), the 4 inputs and the group count.
+struct BoxDispatch {
+    u8 constants[0x60];
+    u64 views[4];
+    u32 groups;
+};
+/// The AABB group's per-mesh dispatches of one entry, from the frame's state; `dry` only describes them (verify mode, after the engine's own run).
+template <class Sink>
+void BoxEntryDispatches(u64 rd, u64 entry, u32 e, u32 first, u32 total, Sink&& sink) {
+    for (u32 m = 0; m < R<u32>(entry + 0x30); ++m) {
+        const u64 mesh = R<u64>(R<u64>(entry + 0x28) + 8ull * static_cast<s32>(m));
+        const bool skinned = IsSkinned(mesh) && mesh != 0;
+        const u64 owner = skinned ? R<u64>(mesh + 0x100) : 0;
+        const u64 transform = R<u64>(mesh + 0x28);
+        if (transform == 0 || (R<u8>(transform + 0x24) & 1) == 0) {
+            continue;
+        }
+        const u64 buffer = skinned ? R<u64>(mesh + 0x1e0 + 8ull * R<u32>(mesh + 0x1f0)) : (R<u64>(mesh + 0x88) != 0 ? R<u64>(mesh + 0x88) : R<u64>(mesh + 0x80));
+        if (buffer == 0) {
+            continue;
+        }
+        const u64 buffers = R<u64>(BufferHolder(buffer) + 0x20);
+        const u64 index_object = R<u64>(buffers + 0x50);
+        if (index_object == 0) {
+            continue;
+        }
+        const u64 vertices = R<u64>(R<u64>(buffers + 0x48) + 0x38);
+        if (vertices == 0) {
+            continue;
+        }
+        const u64 indices = R<u64>(index_object + 0x38);
+        if (indices == 0) {
+            continue;
+        }
+        u64 previous = 0;
+        if (skinned) {
+            const u64 other = R<u64>(mesh + 0x1e0 + 8ull * (R<u32>(mesh + 0x1f0) ^ 1));
+            if (other != 0) {
+                previous = R<u64>(R<u64>(R<u64>(BufferHolder(other) + 0x20) + 0x48) + 0x38);
+            }
+        }
+        u32 triangles = 0;
+        for (u32 k = 0; k < R<u32>(mesh + 0x70); ++k) {
+            triangles += R<u32>(R<u64>(R<u64>(mesh + 0x68) + 8ull * static_cast<s32>(k)) + 0x60);
+        }
+        const u64 who = owner != 0 ? owner : mesh;
+        BoxDispatch d{};
+        const u32 fields[8] = {R<u32>(mesh + 0x50), R<u32>(who + 0x54), triangles, skinned ? 1u : 0u, first, total - first, m, e};
+        std::memcpy(d.constants, fields, sizeof(fields));
+        std::memcpy(d.constants + 0x20, reinterpret_cast<const void*>(transform + 0x70), 0x40);
+        d.views[0] = R<u64>(vertices + 0x28);
+        d.views[1] = previous != 0 ? R<u64>(previous + 0x28) : R<u64>(vertices + 0x28);
+        d.views[2] = R<u64>(indices + 0x28);
+        d.views[3] = R<u64>(rd + 0x27b0);
+        d.groups = (triangles + 0x3f) >> 6;
+        sink(d, skinned);
+    }
+}
+bool BoxVerifyOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_BR_VERIFY"); return e != nullptr && std::string{e}.find("b3") != std::string::npos; }();
+    return on;
+}
+std::vector<BoxDispatch> b3_engine_dispatches;
+std::atomic<u64> b3v_frames{0}, b3v_dispatches{0}, b3v_count_differ{0}, b3v_constants_differ{0}, b3v_views_differ{0}, b3v_groups_differ{0};
+std::atomic<u32> b3v_first_constant{0xffffffffu};
+} // namespace
+
+u64 PS4_SYSV_ABI BoxProbe(GuestHooks::MidContext* c) {
+    // the engine's dispatch site of the AABB group (verify mode): r13 = the render device, r15 = the async context, ebx = the triangles
+    if (BoxVerifyOn()) {
+        BoxDispatch d{};
+        std::memcpy(d.constants, reinterpret_cast<const void*>(c->r13 + 0x2720), 0x60);
+        std::memcpy(d.views, reinterpret_cast<const void*>(c->r15 + 0x1d18), sizeof(d.views));
+        d.groups = (static_cast<u32>(c->rbx) + 0x3f) >> 6;
+        b3_engine_dispatches.push_back(d);
+    }
+    return 0;
+}
+
+u64 PS4_SYSV_ABI BoxVerifyEnd(GuestHooks::MidContext* c) {
+    if (!BoxVerifyOn()) {
+        return 0;
+    }
+    const u64 frame = c->r14;
+    const u64 rd = R<u64>(c->rsp + 0xa8);
+    const u64 group = frame + 0x31e60;
+    std::vector<BoxDispatch> ours;
+    bool active = false;
+    for (u32 i = 0; i < R<u32>(group + 8); ++i) {
+        const u64 entry = R<u64>(R<u64>(group) + 8ull * i);
+        active |= R<u32>(entry + 0x18) != 0 && R<u32>(entry + 0x30) != 0;
+    }
+    if (active) {
+        u32 first = 0;
+        for (u32 e = 0; e < R<u32>(group + 8); ++e) {
+            const u64 entry = R<u64>(R<u64>(group) + 8ull * e);
+            if (R<u32>(entry + 0x18) == 0 || R<u32>(entry + 0x30) == 0) {
+                continue;
+            }
+            u32 total = R<u32>(entry + 0x18) + first;
+            total = total >= 0x20 ? 0x20 : total;
+            BoxEntryDispatches(rd, entry, e, first, total, [&](const BoxDispatch& d, bool) { ours.push_back(d); });
+            first = total;
+        }
+    }
+    b3v_frames.fetch_add(1, std::memory_order_relaxed);
+    if (ours.size() != b3_engine_dispatches.size()) {
+        b3v_count_differ.fetch_add(1, std::memory_order_relaxed);
+    }
+    const size_t n = std::min(ours.size(), b3_engine_dispatches.size());
+    for (size_t k = 0; k < n; ++k) {
+        const BoxDispatch& a = ours[k];
+        const BoxDispatch& b = b3_engine_dispatches[k];
+        if (std::memcmp(a.constants, b.constants, sizeof(a.constants)) != 0) {
+            b3v_constants_differ.fetch_add(1, std::memory_order_relaxed);
+            for (u32 x = 0; x < sizeof(a.constants); x += 4) {
+                if (std::memcmp(a.constants + x, b.constants + x, 4) != 0) {
+                    if (x < b3v_first_constant.load()) {
+                        b3v_first_constant.store(x);
+                    }
+                    break;
+                }
+            }
+        }
+        if (std::memcmp(a.views, b.views, sizeof(a.views)) != 0) {
+            b3v_views_differ.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (a.groups != b.groups) {
+            b3v_groups_differ.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    b3v_dispatches.fetch_add(n, std::memory_order_relaxed);
+    b3_engine_dispatches.clear();
+    return 0;
+}
+
+u64 PS4_SYSV_ABI BoxGroup(GuestHooks::MidContext* c) {
+    if (LegacyOn() || BoxVerifyOn()) {
+        return 0;
+    }
+    const u64 rd = c->r15, frame = c->r14, sp = c->rsp;
+    const u64 result = R<u64>(frame + 0x31e90);
+    const u64 group = frame + 0x31e60;
+    b3_frames.fetch_add(1, std::memory_order_relaxed);
+    if (R<u32>(group + 8) != 0) {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(0x01ce58e0))(group);
+        bool active = false;
+        for (u32 i = 0; i < R<u32>(group + 8); ++i) {
+            const u64 entry = R<u64>(R<u64>(group) + 8ull * static_cast<s32>(i));
+            W<u32>(entry + 0x50, 0);
+            if (R<u32>(entry + 0x18) != 0 && R<u32>(entry + 0x30) != 0) {
+                active = true;
+            }
+        }
+        Unlock(frame + 0x31e74);
+        if (active) {
+            b3_active.fetch_add(1, std::memory_order_relaxed);
+            const u64 device = R<u64>(Global(RenderDevice));
+            const u64 ctx = R<u64>(R<u64>(device + 0x2c8) + 0x30258);
+            W<u64>(ctx + 0x1d10, R<u64>(device + 0x17a8));
+            const u64 hits = R<u64>(rd + 0x27b8);
+            W<u64>(ctx + 0x2118, hits);
+            W<u32>(ctx + 0x2158, 0);
+            if (hits != 0) {
+                W<u32>(hits + 0x88, 0);
+            }
+            W<u64>(ctx + 0x21f8, R<u64>(rd + 0x2780));
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(0x01ce58e0))(group);
+            MeshSet set;
+            {
+                const u64 slot = R<u64>(GuestTcb() - 0x40);
+                set.allocator = slot != 0 ? R<u32>(slot + 0x18) : 0;
+            }
+            u32 first = 0;
+            for (u32 e = 0; e < R<u32>(group + 8); ++e) {
+                const u64 entry = R<u64>(R<u64>(group) + 8ull * static_cast<s32>(e));
+                if (R<u32>(entry + 0x18) == 0 || R<u32>(entry + 0x30) == 0) {
+                    continue;
+                }
+                Snapshot(entry, 0x01271980, 0x01271ab0, 0x01271be0, 0x48);
+                u32 total = R<u32>(entry + 0x18) + first;
+                total = total >= 0x20 ? 0x20 : total;
+                for (u32 m = 0; m < R<u32>(entry + 0x30); ++m) {
+                    set.Add(R<u64>(R<u64>(entry + 0x28) + 8ull * m));
+                }
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Global(AsyncMap))(R<u64>(rd + 0x2790), sp + 0x140);
+                {
+                    u32 boxes = R<u32>(entry + 0x18);
+                    boxes = boxes >= 0x20 ? 0x20 : boxes;
+                    const u64 out = R<u64>(sp + 0x140) + 0x20ull * first;
+                    for (u32 b = 0; b < boxes; ++b) {
+                        std::memcpy(reinterpret_cast<void*>(out + 0x20ull * b), reinterpret_cast<const void*>(R<u64>(entry + 0x10) + 0x20ull * b), 0x20);
+                    }
+                    b3_boxes.fetch_add(boxes, std::memory_order_relaxed);
+                }
+                BoxEntryDispatches(rd, entry, e, first, total, [&](const BoxDispatch& d, bool skinned) {
+                    std::memcpy(reinterpret_cast<void*>(rd + 0x2720), d.constants, sizeof(d.constants));
+                    UpdateBuffer(ctx, R<u64>(rd + 0x2780), rd + 0x2720);
+                    std::memcpy(reinterpret_cast<void*>(sp + 0x140), d.views, sizeof(d.views));
+                    std::memcpy(reinterpret_cast<void*>(ctx + 0x1d18), d.views, sizeof(d.views));
+                    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, u32)>(Global(Dispatch))(ctx, d.groups, 1, 1);
+                    b3_dispatches.fetch_add(1, std::memory_order_relaxed);
+                    if (skinned) {
+                        b3_skinned.fetch_add(1, std::memory_order_relaxed);
+                    }
+                });
+                Unlock(entry + 0x24);
+                Unlock(entry + 0x3c);
+                Unlock(entry + 0x5c);
+                first = total;
+                b3_entries.fetch_add(1, std::memory_order_relaxed);
+            }
+            if (result != 0) {
+                W<u32>(result + 0x28, R<u32>(group + 8));
+                W<u32>(result + 0x2c, first);
+                set.CopyInto(result + 0x40);
+            }
+            Unlock(frame + 0x31e74);
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(WaitForCompute))(ctx);
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(CounterReadback))(ctx, R<u64>(rd + 0x27a8), R<u64>(rd + 0x27b8));
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(AsyncCopy))(ctx, R<u64>(rd + 0x27a0), R<u64>(rd + 0x2798));
+            std::memset(reinterpret_cast<void*>(sp + 0xe0), 0, 0x18);
+            std::memset(reinterpret_cast<void*>(ctx + 0x1d18), 0, 0x18);
+            W<u64>(ctx + 0x2118, 0);
+            W<u64>(ctx + 0x1d10, 0);
+            W<u64>(ctx + 0x21f8, 0);
+            b3_meshes.fetch_add(set.count, std::memory_order_relaxed);
+            set.Release();
+            W<u64>(sp + 0x100, set.items);
+            W<u32>(sp + 0x108, set.count);
+            W<u32>(sp + 0x10c, set.capacity);
+            W<u32>(sp + 0x110, set.allocator);
+            W<u32>(sp + 0x114, 0);
+        }
+    }
+    c->rax = R<u64>(frame + 0x31e90);
+    c->r13 = R<u64>(sp + 0x78);
+    c->r14 = frame;
+    c->r15 = rd;
+    W<u64>(sp + 0xa8, rd);
+    W<u64>(sp + 0xb0, frame);
+    return Global(0x01c4add8);
+}
+
 nlohmann::json Report() {
     return {{"enabled", !LegacyOn()},
             {"b1_frame_start", {{"frames", b1_frames.load()}, {"direct_dispatches", b1_direct.load()}}},
             {"b2_ray_group", {{"frames", b2_frames.load()}, {"groups", b2_groups.load()}, {"rays", b2_rays.load()}, {"dispatches", b2_dispatches.load()},
-                              {"meshes", b2_meshes.load()}}}};
+                              {"meshes", b2_meshes.load()}}},
+            {"b3_box_group", {{"frames", b3_frames.load()}, {"active", b3_active.load()}, {"entries", b3_entries.load()}, {"boxes", b3_boxes.load()},
+                              {"dispatches", b3_dispatches.load()}, {"skinned", b3_skinned.load()}, {"meshes", b3_meshes.load()}}},
+            {"b3_verify", {{"frames", b3v_frames.load()}, {"dispatches", b3v_dispatches.load()}, {"count_differ", b3v_count_differ.load()},
+                           {"constants_differ", b3v_constants_differ.load()}, {"first_constant", b3v_first_constant.load()}, {"views_differ", b3v_views_differ.load()},
+                           {"groups_differ", b3v_groups_differ.load()}}}};
 }
 
 } // namespace Core::NativeBeginRecording

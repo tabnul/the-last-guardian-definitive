@@ -12787,6 +12787,15 @@ u64 FindHandler(const std::string& name) {
     if (name == "begin_recording_b2") { // A8b (engine ownership plan)
         return reinterpret_cast<u64>(&NativeBeginRecording::RayGroup);
     }
+    if (name == "begin_recording_b3") { // A8b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeBeginRecording::BoxGroup);
+    }
+    if (name == "begin_recording_b3_probe") { // A8b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeBeginRecording::BoxProbe);
+    }
+    if (name == "begin_recording_b3_end") { // A8b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeBeginRecording::BoxVerifyEnd);
+    }
     if (name == "job_loop_top") {
         return reinterpret_cast<u64>(&NativeJobGen::JobLoopTop);
     }
