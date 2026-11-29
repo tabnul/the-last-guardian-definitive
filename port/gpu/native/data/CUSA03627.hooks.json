@@ -325,8 +325,22 @@
       "name": "K2_AnimationTick",
       "ghidra": "0x1d0ded0",
       "mode": "call",
-      "handler": "k2_animation_tick",
+      "handler": "anim_tick",
       "expect": "554889e541574156"
+    },
+    {
+      "name": "AnimSortVerify",
+      "ghidra": "0x1d0e6ed",
+      "mode": "mid",
+      "handler": "anim_sort_verify",
+      "expect": "418bb5c000000048"
+    },
+    {
+      "name": "AnimSortVerifyEnd",
+      "ghidra": "0x1d0e712",
+      "mode": "mid",
+      "handler": "anim_sort_verify_end",
+      "expect": "488b052734c90448"
     },
     {
       "name": "AnimJobDone",

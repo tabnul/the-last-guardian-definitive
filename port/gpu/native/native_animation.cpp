@@ -1,0 +1,455 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Engine ownership plan A12: see native_animation.h. Written from the engine's code read in Ghidra (no decompiler output copied).
+
+#include <intrin.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
+#include <nlohmann/json.hpp>
+
+#include "native/native_animation.h"
+#include "native/native_draw.h"
+#include "native/native_hooks.h"
+
+namespace Core::NativeAnimation {
+namespace {
+
+template <class T>
+T R(u64 address) {
+    T value;
+    std::memcpy(&value, reinterpret_cast<const void*>(address), sizeof(T));
+    return value;
+}
+template <class T>
+void W(u64 address, T value) {
+    std::memcpy(reinterpret_cast<void*>(address), &value, sizeof(T));
+}
+u64 Global(u64 ghidra) {
+    return NativeDraw::ImageBase() + (ghidra - 0x1000000);
+}
+u64 Virtual(u64 object, u64 offset) {
+    return R<u64>(R<u64>(object) + offset);
+}
+bool LegacyOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_LEGACY_ENGINE_ANIMATION"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
+
+bool VerifyOn(const char* what) {
+    static const std::string modes = [] { const char* e = std::getenv("TLG_VKB_ANIM_VERIFY"); return e != nullptr ? std::string{e} : std::string{}; }();
+    return modes.find(what) != std::string::npos;
+}
+
+constexpr u64 App = 0x069a1b40, Allocators = 0x069ac2c0, JobSystem = 0x069f2b40;
+constexpr u64 MutexLock = 0x024bdbf8, MutexUnlock = 0x024bdbb8, LibcQsort = 0x024bd948;
+constexpr u64 UnregisterModule = 0x01cdcd90, DeferredDelete = 0x01cd54c0, UpdateModule = 0x01cbeb80;
+constexpr u64 NewJobGroup = 0x01e45da0, NewJob = 0x01e462c0, SubmitJob = 0x01e46050, ReleaseGroup = 0x01e4bd50, FreeJob = 0x01e4baf0;
+constexpr u64 CharacterJob = 0x01caa310, CharacterJobVtable = 0x026e7b80;
+
+std::atomic<u64> sortv_runs{0}, sortv_same{0}, sortv_differ{0};
+thread_local std::vector<u64> sort_expected, sort_input;
+std::atomic<bool> sort_first_taken{false};
+std::string sort_first;
+std::atomic<u64> ticks{0}, released{0}, added{0}, removed{0}, updated{0}, jobs{0}, stages{0}, engine_ticks{0};
+
+extern "C" uint32_t runtime_thread_tcb_offset(void);
+u64 GuestTcb() {
+    return __readgsqword(runtime_thread_tcb_offset());
+}
+
+void Call1(u64 ghidra, u64 a) {
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(ghidra))(a);
+}
+
+/// The engine's spin lock word: 0 -> 1, else a 100 us sleep and again.
+void SpinLock(u64 word) {
+    std::atomic_ref<u32> lock(*reinterpret_cast<u32*>(word));
+    for (;;) {
+        u32 expected = 0;
+        if (lock.compare_exchange_strong(expected, 1)) {
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+}
+void SpinUnlock(u64 word) {
+    u32 held = 1;
+    std::atomic_ref<u32>(*reinterpret_cast<u32*>(word)).compare_exchange_strong(held, 0);
+}
+
+/// One reference of a 32-bit counted engine object dropped; the last one destroys it (direct on a thread that may, else the engine's deferred delete).
+void ReleaseRef32(u64 object) {
+    std::atomic_ref<u32> refs(*reinterpret_cast<u32*>(object + 8));
+    if (refs.fetch_sub(1) != 1) {
+        return;
+    }
+    if ((R<u8>(GuestTcb() - 0x48) & 1) == 1) {
+        refs.store(0xdeadc0deu);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Virtual(object, 0x10))(object);
+    } else {
+        Call1(DeferredDelete, object);
+    }
+}
+
+/// The modules' intrusive list: next at + 0x38, + 0x40 the address of the slot that points at the node.
+void Unlink(u64 node) {
+    const u64 next = R<u64>(node + 0x38), slot = R<u64>(node + 0x40);
+    if (next != 0) {
+        W<u64>(next + 0x40, slot);
+    }
+    if (slot != 0) {
+        W<u64>(slot, next);
+    }
+    W<u64>(node + 0x38, 0);
+    W<u64>(node + 0x40, 0);
+}
+void PushFront(u64 node, u64 head) {
+    const u64 first = R<u64>(head);
+    if (first != 0) {
+        W<u64>(first + 0x40, node + 0x38);
+    }
+    W<u64>(node + 0x38, first);
+    W<u64>(node + 0x40, head);
+    W<u64>(head, node);
+}
+
+/// An engine pointer array {items, u32 count, u32 capacity, u32 allocator id}: one pointer appended, the engine's growth.
+void Append(u64 array, u64 value) {
+    const u32 index = R<u32>(array + 8), wanted = index + 1;
+    W<u32>(array + 8, wanted);
+    if (wanted > R<u32>(array + 0xc)) {
+        u32 step = (wanted >> 1) + 1;
+        step = step > 0x7ffff ? 0x80000 : step;
+        const u32 grown = step + wanted;
+        const u32 capacity = grown > 0x1ffffffe ? 0x1fffffff : grown;
+        W<u32>(array + 0xc, capacity);
+        u64 items = R<u64>(array);
+        if (items == 0) {
+            const u64 allocator = R<u64>(Global(Allocators) + 8ull * R<u32>(array + 0x10));
+            items = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Virtual(allocator, 0x20))(allocator, u64{capacity} << 3, 8, 1);
+        } else {
+            const u32 header = R<u32>(items - 0x10);
+            const u64 allocator = (header & 0xff) == 10 ? R<u64>(Global(Allocators) + 8ull * (header >> 16)) : 0;
+            items = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Virtual(allocator, 0x28))(allocator, items, u64{capacity} << 3, 8);
+        }
+        W<u64>(array, items);
+    }
+    W<u64>(R<u64>(array) + 8ull * index, value);
+}
+/// The element at `index` replaced by the last one (when it is not the last), the count one less.
+void SwapRemove(u64 array, u32 index) {
+    const u32 count = R<u32>(array + 8);
+    if (index < count - 1) {
+        W<u64>(R<u64>(array) + 8ull * index, R<u64>(R<u64>(array) + 8ull * (count - 1)));
+    }
+    W<u32>(array + 8, count - 1);
+}
+
+/// One module set of the manager: lists of released (`released_head`), new (`new_head`) and live modules (`live_head`), the live array, the copy of its
+/// count, the lock words. The character set's live modules also go into the manager's sorted array (+ 0xb8).
+struct ModuleSet {
+    u64 new_head, released_head, live_head, live, count_copy, list_lock, set_lock;
+    bool characters;
+};
+
+void Refresh(u64 manager, const ModuleSet& set) {
+    const u64 sorted = manager + 0xb8;
+    SpinLock(set.set_lock);
+    // modules released last tick: dropped (the character set first takes them out of the engine's tables)
+    for (u64 node = R<u64>(set.released_head); node != 0;) {
+        const u64 next = R<u64>(node + 0x38);
+        Unlink(node);
+        if (R<u32>(node + 8) == 1) {
+            if (set.characters) {
+                Call1(UnregisterModule, node);
+                if (R<u32>(node + 8) != 0xdeadc0deu) {
+                    ReleaseRef32(node);
+                }
+            } else {
+                ReleaseRef32(node);
+            }
+            released.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            PushFront(node, set.live_head);
+            Append(set.live, node);
+            if (set.characters) {
+                Append(sorted, node);
+            }
+        }
+        node = next;
+    }
+    // modules added since: the ones only the set holds wait one tick on the released list, the rest go live
+    SpinLock(set.list_lock);
+    for (u64 node = R<u64>(set.new_head); node != 0;) {
+        const u64 next = R<u64>(node + 0x38);
+        Unlink(node);
+        if (R<u32>(node + 8) == 1) {
+            PushFront(node, set.released_head);
+        } else {
+            PushFront(node, set.live_head);
+            Append(set.live, node);
+            if (set.characters) {
+                Append(sorted, node);
+            }
+            added.fetch_add(1, std::memory_order_relaxed);
+        }
+        node = next;
+    }
+    SpinUnlock(set.list_lock);
+    // live modules only the set still holds: to the released list
+    u32 kept = 0;
+    u32 bound = R<u32>(set.live + 8);
+    if (bound != 0) {
+        u32 i = 0;
+        do {
+            const u64 node = R<u64>(R<u64>(set.live) + 8ull * static_cast<s32>(i));
+            if (R<u32>(node + 8) == 1) {
+                Unlink(node);
+                PushFront(node, set.released_head);
+                SwapRemove(set.live, i);
+                if (set.characters) {
+                    const u32 count = R<u32>(sorted + 8);
+                    u32 found = 0xffffffffu;
+                    for (u32 k = 0; k < count; ++k) {
+                        if (R<u64>(R<u64>(sorted) + 8ull * k) == node) {
+                            found = k;
+                            break;
+                        }
+                    }
+                    if (found < count - 1) {
+                        W<u64>(R<u64>(sorted) + 8ull * found, R<u64>(R<u64>(sorted) + 8ull * (count - 1)));
+                    }
+                    W<u32>(sorted + 8, count - 1); // as the engine: one less even when the module was not found
+                }
+                removed.fetch_add(1, std::memory_order_relaxed);
+                --bound;
+                --i;
+            }
+            ++i;
+        } while (i < bound);
+        kept = R<u32>(set.live + 8);
+    }
+    W<u32>(set.count_copy, kept);
+    SpinUnlock(set.set_lock);
+}
+
+/// The engine's comparator of the character extensions (-1 or 1, never 0): stage (+ 0x54) up, priority (+ 0x58) down, then the object address.
+s32 Compare(u64 a, u64 b) {
+    s32 d = static_cast<s32>(R<u32>(a + 0x54) - R<u32>(b + 0x54));
+    if (d == 0) {
+        d = static_cast<s32>(R<u32>(b + 0x58) - R<u32>(a + 0x58));
+        if (d == 0) {
+            d = static_cast<s32>(static_cast<u32>((a - b) >> 5) * 0xdc852f7du);
+        }
+    }
+    return d > 0 ? 1 : -1;
+}
+s32 PS4_SYSV_ABI CompareItems(const u64* a, const u64* b) {
+    return Compare(*a, *b);
+}
+/// The character extensions sorted with the platform's qsort (the game's libc): the address tie break is not a true order (the objects are not evenly
+/// spaced), so the order within one stage and priority is qsort's own, and only the same qsort gives the engine's order.
+void SortItems(u64 items, u32 count) {
+    if (count < 2) {
+        return;
+    }
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Global(LibcQsort))(items, count, 8, reinterpret_cast<u64>(&CompareItems));
+}
+void SortCharacters(u64 sorted) {
+    SortItems(R<u64>(sorted), R<u32>(sorted + 8));
+}
+
+/// The job group entry of a handle {index, generation}: the job system's table slot when the generation matches.
+u64 GroupEntry(u64 handle) {
+    if (handle == 0) {
+        return 0;
+    }
+    const u64 table = R<u64>(R<u64>(Global(JobSystem)) + 0xa0);
+    const u64 entry = table + 0x28ull * static_cast<s32>(static_cast<u32>(handle));
+    return R<u32>(entry + 0x1c) == static_cast<u32>(handle >> 32) ? entry : 0;
+}
+void AddUse(u64 entry) {
+    std::atomic_ref<u32>(*reinterpret_cast<u32*>(entry + 0x18)).fetch_add(1);
+}
+
+void StartCharacterJobs(u64 manager) {
+    const u64 sorted = manager + 0xb8;
+    const u32 count = R<u32>(sorted + 8);
+    if (count == 0) {
+        return;
+    }
+    const u32 step = R<u32>(R<u64>(Global(App)) + 0x19c);
+    const u64 job_system = R<u64>(Global(JobSystem));
+    const u64 first = reinterpret_cast<u64(PS4_SYSV_ABI*)()>(Global(NewJobGroup))();
+    if (const u64 entry = GroupEntry(first); entry != 0) {
+        AddUse(entry);
+    }
+    const u64* items = reinterpret_cast<const u64*>(R<u64>(sorted));
+    u64 previous = 0, current = first;
+    u32 stage = 0;
+    for (u32 i = 0; i < count; ++i) {
+        const u64 ext = items[i];
+        const u32 ext_stage = R<u32>(ext + 0x54);
+        if (previous == 0 || ext_stage != stage) { // a new stage: its jobs run after the last stage's group
+            const u64 group = reinterpret_cast<u64(PS4_SYSV_ABI*)()>(Global(NewJobGroup))();
+            previous = current;
+            current = group;
+            stage = ext_stage;
+            stages.fetch_add(1, std::memory_order_relaxed);
+        }
+        struct Descriptor {
+            u64 callback;
+            u32 kind, unused;
+            u64 signal, sync;
+            u32 affinity;
+        } desc{};
+        const u32 flags = R<u32>(ext + 0x4c);
+        desc.callback = Global(CharacterJob);
+        desc.kind = (flags & 0x20) != 0 ? 0x50 : 0x20;
+        desc.signal = GroupEntry(current);
+        if (desc.signal != 0) {
+            AddUse(desc.signal);
+        }
+        desc.sync = (flags & 2) != 0 ? ext + 0x8c : ext + 0x90; // the extension's sync word: the job waits while it is set
+        desc.affinity = 0xffffffffu;
+        const u64 job = reinterpret_cast<u64(PS4_SYSV_ABI*)(Descriptor*)>(Global(NewJob))(&desc);
+        W<u64>(job + 0x38, 0);
+        W<u64>(job + 0x30, Global(CharacterJobVtable));
+        W<u64>(job + 0x40, ext);
+        W<u32>(job + 0x48, step);
+        const u64 counter = R<u64>(job + 0x10);
+        W<u64>(job + 0x38, counter != 0 ? (u64{R<u32>(counter + 0x1c)} << 32) | R<u32>(counter + 0x20) : 0);
+        u64 handle = job;
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64*)>(Global(SubmitJob))(previous, &handle);
+        if (std::atomic_ref<u32>(*reinterpret_cast<u32*>(job + 0x28)).fetch_sub(1) == 1) {
+            if ((R<u8>(job_system + 0x100) & 1) == 0) {
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Virtual(job_system, 0x70))(job_system, job);
+            } else {
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u32)>(Global(FreeJob))(job_system, job, 0xffffffffu);
+            }
+        }
+        if (desc.signal != 0) {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Global(ReleaseGroup))(job_system, desc.signal);
+        }
+        jobs.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (const u64 entry = GroupEntry(first); entry != 0) {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Global(ReleaseGroup))(R<u64>(Global(JobSystem)), entry);
+    }
+}
+
+using CallHook = u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u64, u64, u64);
+} // namespace
+
+u64 PS4_SYSV_ABI AnimationTick(u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 return_address, u64 caller_rsp) {
+    static const CallHook k2_note = reinterpret_cast<CallHook>(NativeDraw::FindHandler("k2_animation_tick"));
+    if (k2_note != nullptr) {
+        k2_note(a0, a1, a2, a3, a4, a5, return_address, caller_rsp); // the K2 census note at the task's start (debug; returns 0)
+    }
+    if (LegacyOn() || VerifyOn("sort")) {
+        engine_ticks.fetch_add(1, std::memory_order_relaxed);
+        return 0;
+    }
+    const u64 manager = R<u64>(R<u64>(Global(App)) + 0xb8);
+    const u64 mutex = manager + 8;
+    using Mutex = s32(PS4_SYSV_ABI*)(u64);
+
+    reinterpret_cast<Mutex>(Global(MutexLock))(mutex);
+    W<u32>(manager + 0x10, 1);
+    Refresh(manager, ModuleSet{manager + 0x48, manager + 0x50, manager + 0x58, manager + 0x60, manager + 0x78, manager + 0x7c, manager + 0x74, true});
+    W<u32>(manager + 0x10, 0);
+    reinterpret_cast<Mutex>(Global(MutexUnlock))(mutex);
+
+    SortCharacters(manager + 0xb8);
+
+    const float step = R<float>(R<u64>(Global(App)) + 0x19c);
+    reinterpret_cast<Mutex>(Global(MutexLock))(mutex);
+    W<u32>(manager + 0x10, 1);
+    Refresh(manager, ModuleSet{manager + 0x80, manager + 0x88, manager + 0x90, manager + 0x98, manager + 0xb0, manager + 0xb4, manager + 0xac, false});
+    W<u32>(manager + 0x10, 0);
+    reinterpret_cast<Mutex>(Global(MutexUnlock))(mutex);
+
+    // the update modules, once each with the frame step
+    const u32 modules = R<u32>(manager + 0xa0);
+    for (u32 i = 0; i < modules; ++i) {
+        const u64 module = R<u64>(R<u64>(manager + 0x98) + 8ull * static_cast<s32>(i));
+        if (R<u32>(module + 0x30) != 0) {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(float, u64)>(Global(UpdateModule))(step, module);
+            updated.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+
+    StartCharacterJobs(manager);
+    ticks.fetch_add(1, std::memory_order_relaxed);
+    return 1;
+}
+
+u64 PS4_SYSV_ABI SortVerifyBefore(GuestHooks::MidContext* c) {
+    // 0x01d0e6ed, the engine's tick before its qsort of the character extensions (r13 = manager): our sort of a copy
+    if (!VerifyOn("sort")) {
+        return 0;
+    }
+    const u64 sorted = c->r13 + 0xb8;
+    const u32 count = R<u32>(sorted + 8);
+    sort_expected.assign(reinterpret_cast<const u64*>(R<u64>(sorted)), reinterpret_cast<const u64*>(R<u64>(sorted)) + count);
+    sort_input = sort_expected;
+    SortItems(reinterpret_cast<u64>(sort_expected.data()), count);
+    return 0;
+}
+u64 PS4_SYSV_ABI SortVerifyAfter(GuestHooks::MidContext* c) {
+    // 0x01d0e712, after the engine's qsort: its order against ours
+    if (!VerifyOn("sort")) {
+        return 0;
+    }
+    const u64 sorted = c->r13 + 0xb8;
+    const u32 count = R<u32>(sorted + 8);
+    const bool same = count == sort_expected.size() && (count == 0 || std::memcmp(sort_expected.data(), reinterpret_cast<const void*>(R<u64>(sorted)), 8ull * count) == 0);
+    if (!same && !sort_first_taken.exchange(true)) {
+        std::string t = "in:";
+        for (const u64 v : sort_input) {
+            t += " " + std::to_string(v & 0xffffff) + "/" + std::to_string(static_cast<s32>(R<u32>(v + 0x54))) + "/" + std::to_string(static_cast<s32>(R<u32>(v + 0x58)));
+        }
+        t += " | engine:";
+        for (u32 i = 0; i < count; ++i) {
+            const u64 v = R<u64>(R<u64>(sorted) + 8ull * i);
+            t += " " + std::to_string(v & 0xffffff) + "/" + std::to_string(static_cast<s32>(R<u32>(v + 0x54))) + "/" + std::to_string(static_cast<s32>(R<u32>(v + 0x58)));
+        }
+        t += " | ours:";
+        for (const u64 v : sort_expected) {
+            t += " " + std::to_string(v & 0xffffff);
+        }
+        sort_first = t;
+    }
+    sortv_runs.fetch_add(1, std::memory_order_relaxed);
+    (same ? sortv_same : sortv_differ).fetch_add(1, std::memory_order_relaxed);
+    return 0;
+}
+
+u64 FindHandler(const char* name) {
+    const std::string_view n{name};
+    if (n == "anim_sort_verify") {
+        return reinterpret_cast<u64>(&SortVerifyBefore);
+    }
+    if (n == "anim_sort_verify_end") {
+        return reinterpret_cast<u64>(&SortVerifyAfter);
+    }
+    if (n == "anim_tick") {
+        return reinterpret_cast<u64>(&AnimationTick);
+    }
+    return 0;
+}
+
+nlohmann::json Report() {
+    return {{"enabled", !LegacyOn()},
+            {"tick", {{"ticks", ticks.load()}, {"engine_ticks", engine_ticks.load()}, {"released", released.load()}, {"added", added.load()},
+                      {"removed", removed.load()}, {"updated", updated.load()}, {"jobs", jobs.load()}, {"stages", stages.load()}}},
+            {"sort_verify", {{"runs", sortv_runs.load()}, {"same", sortv_same.load()}, {"differ", sortv_differ.load()}, {"first", sort_first_taken.load() ? sort_first : std::string{}}}}};
+}
+
+} // namespace Core::NativeAnimation
