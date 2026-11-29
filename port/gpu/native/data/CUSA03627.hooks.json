@@ -2,6 +2,13 @@
   "ghidra_image_base": "0x1000000",
   "hooks": [
     {
+      "name": "BeginRecordingB5",
+      "ghidra": "0x1c4c2f8",
+      "mode": "mid",
+      "handler": "begin_recording_b5",
+      "expect": "498bb7c002000048"
+    },
+    {
       "name": "BeginRecordingB3End",
       "ghidra": "0x1c4add8",
       "mode": "mid",

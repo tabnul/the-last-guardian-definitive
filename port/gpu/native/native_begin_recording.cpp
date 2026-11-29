@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <algorithm>
+#include <bit>
 #include <string>
 #include <vector>
 #include <nlohmann/json.hpp>
@@ -225,6 +226,8 @@ void Snapshot(u64 entry, u64 first, u64 second, u64 third, u64 third_offset) {
 }
 
 std::atomic<u64> b3_frames{0}, b3_active{0}, b3_entries{0}, b3_boxes{0}, b3_dispatches{0}, b3_skinned{0}, b3_meshes{0};
+std::atomic<u64> b4_frames{0}, b4_entries{0}, b4_items{0}, b4_jobs{0}, b4_pass1{0}, b4_kind1{0}, b4_kind2{0};
+std::atomic<u64> b5_frames{0}, b5_labels{0}, b5_pool_dry{0};
 std::atomic<u64> b1_frames{0}, b1_direct{0}, b2_frames{0}, b2_groups{0}, b2_rays{0}, b2_dispatches{0}, b2_meshes{0};
 
 } // namespace
@@ -665,6 +668,328 @@ u64 PS4_SYSV_ABI BoxGroup(GuestHooks::MidContext* c) {
     return Global(0x01c4add8);
 }
 
+namespace {
+/// The skinned mesh's GPU inputs for group C: current vertices, previous vertices (0 when none), indices, triangles, the 4x4 + 4x4 matrices. False when skipped.
+struct SkinnedInputs {
+    u64 vertices, previous, indices, owner;
+    u32 triangles;
+    u8 matrices[0x40];
+};
+bool GatherSkinned(u64 mesh, bool with_previous, SkinnedInputs& out) {
+    TaskReadGuard guard;
+    if (mesh == 0 || R<u32>(mesh + 0x30) == 0 || !IsSkinned(mesh)) {
+        guard.Leave();
+        return false;
+    }
+    std::memcpy(out.matrices, reinterpret_cast<const void*>(R<u64>(mesh + 0x28) + 0x70), 0x40);
+    guard.Leave();
+    const u64 buffer = R<u64>(mesh + 0x1e0 + 8ull * R<u32>(mesh + 0x1f0));
+    if (buffer == 0) {
+        return false;
+    }
+    out.owner = R<u64>(mesh + 0x100);
+    const u64 buffers = R<u64>(BufferHolder(buffer) + 0x20);
+    const u64 index_object = R<u64>(buffers + 0x50);
+    if (index_object == 0) {
+        return false;
+    }
+    out.vertices = R<u64>(R<u64>(buffers + 0x48) + 0x38);
+    if (out.vertices == 0) {
+        return false;
+    }
+    out.indices = R<u64>(index_object + 0x38);
+    if (out.indices == 0) {
+        return false;
+    }
+    out.previous = 0;
+    if (with_previous) {
+        const u64 other = R<u64>(mesh + 0x1e0 + 8ull * (R<u32>(mesh + 0x1f0) ^ 1));
+        if (other != 0) {
+            out.previous = R<u64>(R<u64>(R<u64>(BufferHolder(other) + 0x20) + 0x48) + 0x38);
+        }
+    }
+    out.triangles = 0;
+    for (u32 k = 0; k < R<u32>(mesh + 0x70); ++k) {
+        out.triangles += R<u32>(R<u64>(R<u64>(mesh + 0x68) + 8ull * static_cast<s32>(k)) + 0x60);
+    }
+    return true;
+}
+} // namespace
+
+u64 PS4_SYSV_ABI ItemGroup(GuestHooks::MidContext* c) {
+    BoxVerifyEnd(c); // B3's verify end sits at this address
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 rd = c->r15, frame = c->r14, sp = c->rsp;
+    const u64 result = c->rax;
+    const u64 group = frame + 0x31e48;
+    b4_frames.fetch_add(1, std::memory_order_relaxed);
+    if (R<u32>(group + 8) != 0) {
+        const u64 device = R<u64>(Global(RenderDevice));
+        const u64 ctx = R<u64>(R<u64>(device + 0x2c8) + 0x30258);
+        const u64 counters[4] = {R<u64>(rd + 0x2850), R<u64>(rd + 0x2878), R<u64>(rd + 0x2898), R<u64>(rd + 0x28b8)};
+        std::memcpy(reinterpret_cast<void*>(ctx + 0x2118), counters, sizeof(counters));
+        std::memset(reinterpret_cast<void*>(ctx + 0x2158), 0, 0x10);
+        for (u32 k = 0; k < 4; ++k) {
+            if (counters[k] != 0) {
+                W<u32>(counters[k] + 0x88, R<u32>(Global(0x025384f0) + 4ull * k));
+            }
+        }
+        W<u64>(ctx + 0x21f8, R<u64>(rd + 0x2820));
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(0x01c995b0))(group);
+        // the job list (0x20 bytes each: entry, index, first item, items, has kind 1, has kind 2), from the thread's allocator
+        u32 job_capacity = R<u32>(group + 8);
+        u32 allocator = 0;
+        {
+            const u64 slot = R<u64>(GuestTcb() - 0x40);
+            allocator = slot != 0 ? R<u32>(slot + 0x18) : 0;
+        }
+        u64 jobs = Resize(0, allocator, static_cast<u64>(job_capacity) << 5);
+        u32 job_count = 0;
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Global(AsyncMap))(R<u64>(rd + 0x2830), sp + 0xc8);
+        u32 first = 0, kind1 = 0, kind2 = 0;
+        for (u32 e = 0; e < R<u32>(group + 8); ++e) {
+            const u64 entry = R<u64>(R<u64>(group) + 8ull * static_cast<s32>(e));
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(0x012819c0))(entry + 0x30);
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(0x01271ab0))(entry + 0x18);
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(0x01281af0))(entry + 0x48);
+            for (u32 k = 0; k < R<u32>(entry + 0x38); ++k) {
+                W<u32>(R<u64>(entry + 0x30) + 0xf0ull * static_cast<s32>(k) + 0x60, 0);
+            }
+            W<u32>(entry + 0x50, 0);
+            Unlock(entry + 0x44);
+            Unlock(entry + 0x2c);
+            Unlock(entry + 0x5c);
+            if (R<u64>(entry + 0x10) == 0 || R<u32>(entry + 0x38) == 0) {
+                continue;
+            }
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(0x012819c0))(entry + 0x30);
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(0x01271ab0))(entry + 0x18);
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(0x01281af0))(entry + 0x48);
+            u32 total = R<u32>(entry + 0x38) + first;
+            total = total >= 0x100 ? 0x100 : total;
+            const u32 count = total - first;
+            u32 has1 = 0, has2 = 0;
+            for (u32 k = 0; k < count; ++k) {
+                const u64 item = R<u64>(entry + 0x30) + 0xf0ull * static_cast<s32>(k);
+                const u64 out = R<u64>(sp + 0xc8) + 0x70ull * (first + k);
+                W<u32>(out + 0x00, R<u32>(item + 0x38));
+                W<u32>(out + 0x04, R<u32>(item + 0x30));
+                W<u32>(out + 0x08, R<u32>(item + 0x34));
+                W<u32>(out + 0x0c, R<u32>(item + 0x3c));
+                std::memcpy(reinterpret_cast<void*>(out + 0x20), reinterpret_cast<const void*>(item + 0x40), 0x10);
+                std::memcpy(reinterpret_cast<void*>(out + 0x30), reinterpret_cast<const void*>(item + 0x50), 0x10);
+                W<u32>(out + 0x10, R<u32>(item + 0xb0));
+                std::memcpy(reinterpret_cast<void*>(out + 0x40), reinterpret_cast<const void*>(item + 0xc0), 0x10);
+                std::memcpy(reinterpret_cast<void*>(out + 0x50), reinterpret_cast<const void*>(item + 0xd0), 0x10);
+                std::memcpy(reinterpret_cast<void*>(out + 0x60), reinterpret_cast<const void*>(item), 0x10);
+                if (R<u32>(item + 0x3c) != 0) {
+                    has1 = 1;
+                    ++kind1;
+                }
+                if (R<u32>(item + 0xb0) != 0) {
+                    has2 = 1;
+                    ++kind2;
+                }
+            }
+            Unlock(entry + 0x44);
+            Unlock(entry + 0x2c);
+            Unlock(entry + 0x5c);
+            const u32 wanted = job_count + 1;
+            if (wanted > job_capacity) {
+                u32 step = (wanted >> 1) + 1;
+                step = step >= 0x20000 ? 0x20000 : step;
+                const u32 grown = step + wanted;
+                job_capacity = grown >= 0x1fffffff ? 0x1fffffff : grown;
+                jobs = Resize(jobs, allocator, static_cast<u64>(job_capacity) << 5);
+            }
+            const u64 job = jobs + 0x20ull * job_count;
+            W<u64>(job, entry);
+            W<u32>(job + 0x08, e);
+            W<u32>(job + 0x0c, first);
+            W<u32>(job + 0x10, count);
+            W<u32>(job + 0x14, has1);
+            W<u32>(job + 0x18, has2);
+            job_count = wanted;
+            first = total;
+            b4_entries.fetch_add(1, std::memory_order_relaxed);
+            b4_items.fetch_add(count, std::memory_order_relaxed);
+        }
+        const auto constants = [&](const SkinnedInputs& in, u64 mesh, u64 job, u32 sub) {
+            W<u32>(rd + 0x27c0, R<u32>(mesh + 0x50));
+            W<u32>(rd + 0x27c4, R<u32>((in.owner != 0 ? in.owner : mesh) + 0x54));
+            W<u32>(rd + 0x27c8, in.triangles);
+            W<u32>(rd + 0x27d0, R<u32>(job + 0x0c));
+            W<u32>(rd + 0x27d4, R<u32>(job + 0x10));
+            W<u32>(rd + 0x27d8, sub);
+            W<u32>(rd + 0x27dc, R<u32>(job + 0x08));
+            std::memcpy(reinterpret_cast<void*>(rd + 0x27e0), in.matrices, 0x40);
+        };
+        const auto run = [&](const u64 (&views)[5], u64 shader, u32 groups) {
+            std::memcpy(reinterpret_cast<void*>(sp + 0x100), views, sizeof(views));
+            std::memcpy(reinterpret_cast<void*>(ctx + 0x1d18), views, sizeof(views));
+            W<u64>(ctx + 0x1d10, R<u64>(R<u64>(Global(RenderDevice)) + shader));
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, u32)>(Global(Dispatch))(ctx, groups, 1, 1);
+        };
+        if (job_count != 0) {
+            // pass 1: the entry's own mesh (+ 0x10), over its items
+            for (u32 j = 0; j < job_count; ++j) {
+                const u64 job = jobs + 0x20ull * j;
+                const u64 mesh = R<u64>(R<u64>(job) + 0x10);
+                SkinnedInputs in{};
+                if (!GatherSkinned(mesh, false, in)) {
+                    continue;
+                }
+                constants(in, mesh, job, 0);
+                UpdateBuffer(ctx, R<u64>(rd + 0x2820), rd + 0x27c0);
+                const u64 views[5] = {R<u64>(in.vertices + 0x28), R<u64>(in.indices + 0x28), R<u64>(rd + 0x2848), 0, 0};
+                run(views, 0x1778, (R<u32>(job + 0x10) + 0x3f) >> 6);
+                b4_pass1.fetch_add(1, std::memory_order_relaxed);
+            }
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(WaitForCompute))(ctx);
+            W<u64>(ctx + 0x2118, 0);
+            W<u32>(ctx + 0x2158, 0);
+            // pass 2: every mesh of the entry (+ 0x18 list, or + 0x10 alone)
+            for (u32 j = 0; j < job_count; ++j) {
+                const u64 job = jobs + 0x20ull * j;
+                const u64 entry = R<u64>(job);
+                MeshSet list;
+                {
+                    const u64 slot = R<u64>(GuestTcb() - 0x40);
+                    list.allocator = slot != 0 ? R<u32>(slot + 0x18) : 0;
+                }
+                const u32 meshes = R<u32>(entry + 0x20);
+                if (meshes == 0) {
+                    list.capacity = 2;
+                    list.items = Resize(0, list.allocator, 2ull << 3);
+                    W<u64>(list.items, R<u64>(entry + 0x10));
+                    list.count = 1;
+                    AddRef32(R<u64>(entry + 0x10));
+                } else {
+                    list.capacity = meshes;
+                    list.items = Resize(0, list.allocator, static_cast<u64>(meshes) << 3);
+                    for (u32 m = 0; m < meshes; ++m) {
+                        const u64 mesh = R<u64>(R<u64>(entry + 0x18) + 8ull * m);
+                        W<u64>(list.items + 8ull * m, mesh);
+                        AddRef32(mesh);
+                    }
+                    list.count = meshes;
+                }
+                for (u32 m = 0; m < list.count; ++m) {
+                    const u64 mesh = R<u64>(list.items + 8ull * static_cast<s32>(m));
+                    SkinnedInputs in{};
+                    if (!GatherSkinned(mesh, true, in)) {
+                        continue;
+                    }
+                    constants(in, mesh, job, m);
+                    const u32 groups = (in.triangles + 0x3f) >> 6;
+                    if (R<u32>(job + 0x14) != 0) {
+                        UpdateBuffer(ctx, R<u64>(rd + 0x2820), rd + 0x27c0);
+                        const u64 views[5] = {R<u64>(in.vertices + 0x28), R<u64>(in.indices + 0x28), R<u64>(rd + 0x2848), R<u64>(rd + 0x2858), 0};
+                        run(views, 0x1788, groups);
+                        b4_kind1.fetch_add(1, std::memory_order_relaxed);
+                    }
+                    if (R<u32>(job + 0x18) != 0) {
+                        UpdateBuffer(ctx, R<u64>(rd + 0x2820), rd + 0x27c0);
+                        const u64 views[5] = {R<u64>(in.vertices + 0x28), in.previous != 0 ? R<u64>(in.previous + 0x28) : R<u64>(in.vertices + 0x28),
+                                              R<u64>(in.indices + 0x28), R<u64>(rd + 0x2848), R<u64>(rd + 0x2858)};
+                        run(views, 0x1798, groups);
+                        b4_kind2.fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
+                list.Release();
+            }
+            b4_jobs.fetch_add(job_count, std::memory_order_relaxed);
+        } else {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(WaitForCompute))(ctx);
+            W<u64>(ctx + 0x2118, 0);
+            W<u32>(ctx + 0x2158, 0);
+        }
+        if (result != 0) {
+            W<u32>(result + 0x88, R<u32>(group + 8));
+            W<u32>(result + 0x8c, first);
+            W<u32>(result + 0x90, kind2);
+            W<u32>(result + 0xa0, kind1);
+        }
+        Unlock(frame + 0x31e5c);
+        using Copy = void(PS4_SYSV_ABI*)(u64, u64, u64);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(WaitForCompute))(ctx);
+        reinterpret_cast<Copy>(Global(AsyncCopy))(ctx, R<u64>(rd + 0x2840), R<u64>(rd + 0x2838));
+        reinterpret_cast<Copy>(Global(CounterReadback))(ctx, R<u64>(rd + 0x2870), R<u64>(rd + 0x2878));
+        reinterpret_cast<Copy>(Global(AsyncCopy))(ctx, R<u64>(rd + 0x2868), R<u64>(rd + 0x2860));
+        reinterpret_cast<Copy>(Global(CounterReadback))(ctx, R<u64>(rd + 0x2890), R<u64>(rd + 0x2898));
+        reinterpret_cast<Copy>(Global(AsyncCopy))(ctx, R<u64>(rd + 0x2888), R<u64>(rd + 0x2880));
+        reinterpret_cast<Copy>(Global(CounterReadback))(ctx, R<u64>(rd + 0x28b0), R<u64>(rd + 0x28b8));
+        reinterpret_cast<Copy>(Global(AsyncCopy))(ctx, R<u64>(rd + 0x28a8), R<u64>(rd + 0x28a0));
+        std::memset(reinterpret_cast<void*>(sp + 0x140), 0, 0x28);
+        std::memset(reinterpret_cast<void*>(sp + 0x100), 0, 0x20);
+        std::memset(reinterpret_cast<void*>(ctx + 0x1d18), 0, 0x28);
+        std::memset(reinterpret_cast<void*>(ctx + 0x2118), 0, 0x20);
+        W<u64>(ctx + 0x1d10, 0);
+        W<u64>(ctx + 0x21f8, 0);
+        FreeItems(jobs);
+    }
+    c->r13 = R<u64>(sp + 0x78);
+    c->r14 = frame;
+    c->r15 = rd;
+    W<u64>(sp + 0xa8, rd);
+    W<u64>(sp + 0xb0, frame);
+    return Global(0x01c4c2f8);
+}
+
+namespace {
+int TrailingOnes(u64 v) {
+    return static_cast<int>(std::countr_zero(~v)); // 64 when all set, like tzcnt of 0
+}
+/// The label pool (render device + 0x2c8): 0x10118 the words, 0x10120 + 16 * w the 128-bit use mask of word group w, 0x10220 the full mask over the groups.
+/// The engine's own rules, kept as they are (a group's upper half is found but its lower half marked).
+u64 TakeLabel(u64 pool) {
+    const u64 full0 = R<u64>(pool + 0x10220), full1 = R<u64>(pool + 0x10228);
+    if ((~full0 | full1) == 0) {
+        return 0;
+    }
+    const int group = full0 == ~0ull ? TrailingOnes(full1) + 0x40 : TrailingOnes(full0);
+    const u64 masks = pool + 0x10120 + 16ull * static_cast<u32>(group);
+    const u64 low = R<u64>(masks), high = R<u64>(masks + 8);
+    const int bit = low != ~0ull ? TrailingOnes(low) : TrailingOnes(high) + 0x40;
+    const int index = group * 0x80 + bit;
+    if (index > 0x7ff) {
+        return 0;
+    }
+    const u64 now = low | (1ull << (bit & 0x3f));
+    W<u64>(masks + 8, high);
+    W<u64>(masks, now);
+    if ((~now | high) == 0) {
+        W<u64>(pool + 0x10228, full1);
+        W<u64>(pool + 0x10220, full0 | (1ull << (group & 0x3f)));
+    }
+    return index < 0 ? 0 : R<u64>(pool + 0x10118) + 8ull * static_cast<u32>(index);
+}
+} // namespace
+
+u64 PS4_SYSV_ABI Finish(GuestHooks::MidContext* c) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 rd = c->r15;
+    b5_frames.fetch_add(1, std::memory_order_relaxed);
+    if (R<u64>(rd + 0x2c0) == 0) {
+        const u64 label = TakeLabel(R<u64>(rd + 0x2c8));
+        if (label == 0) {
+            b5_pool_dry.fetch_add(1, std::memory_order_relaxed);
+            return 0; // the engine's path (it writes through the null word)
+        }
+        W<u64>(label, 1);
+        W<u64>(rd + 0x2c0, label);
+        b5_labels.fetch_add(1, std::memory_order_relaxed);
+    }
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Global(0x02472ed0))(c->r13, R<u64>(rd + 0x2c0)); // the async queue submit, its label word gets 0x11
+    W<u8>(Global(0x067d6b20), 1);
+    c->rax = R<u64>(Global(0x02700698));
+    return Global(0x01c4c415);
+}
+
 nlohmann::json Report() {
     return {{"enabled", !LegacyOn()},
             {"b1_frame_start", {{"frames", b1_frames.load()}, {"direct_dispatches", b1_direct.load()}}},
@@ -672,6 +997,9 @@ nlohmann::json Report() {
                               {"meshes", b2_meshes.load()}}},
             {"b3_box_group", {{"frames", b3_frames.load()}, {"active", b3_active.load()}, {"entries", b3_entries.load()}, {"boxes", b3_boxes.load()},
                               {"dispatches", b3_dispatches.load()}, {"skinned", b3_skinned.load()}, {"meshes", b3_meshes.load()}}},
+            {"b4_item_group", {{"frames", b4_frames.load()}, {"entries", b4_entries.load()}, {"items", b4_items.load()}, {"jobs", b4_jobs.load()},
+                               {"pass1", b4_pass1.load()}, {"kind1", b4_kind1.load()}, {"kind2", b4_kind2.load()}}},
+            {"b5_finish", {{"frames", b5_frames.load()}, {"labels", b5_labels.load()}, {"pool_dry", b5_pool_dry.load()}}},
             {"b3_verify", {{"frames", b3v_frames.load()}, {"dispatches", b3v_dispatches.load()}, {"count_differ", b3v_count_differ.load()},
                            {"constants_differ", b3v_constants_differ.load()}, {"first_constant", b3v_first_constant.load()}, {"views_differ", b3v_views_differ.load()},
                            {"groups_differ", b3v_groups_differ.load()}}}};

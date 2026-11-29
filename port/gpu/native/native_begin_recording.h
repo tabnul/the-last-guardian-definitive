@@ -25,6 +25,14 @@ u64 PS4_SYSV_ABI RayGroup(GuestHooks::MidContext* context);
 /// buffer copied for the CPU. Mid hook at 0x01c4a211, continues at 0x01c4add8.
 u64 PS4_SYSV_ABI BoxGroup(GuestHooks::MidContext* context);
 
+/// B4, readback group C (FrameData + 0x31e48): the entries' items packed into the async buffer, a pass over each entry's skinned mesh, then per mesh the kind-1 /
+/// kind-2 tests, the item buffer and three counters copied for the CPU. Mid hook at 0x01c4add8 (also the B3 verify end), continues at 0x01c4c2f8.
+u64 PS4_SYSV_ABI ItemGroup(GuestHooks::MidContext* context);
+
+/// B5, the end: the device's label word taken from its 2048-slot pool when it has none (render device + 0x2c0), the async compute queue submitted, the
+/// "recording began" flag set. Mid hook at 0x01c4c2f8, continues at the epilogue (0x01c4c415).
+u64 PS4_SYSV_ABI Finish(GuestHooks::MidContext* context);
+
 /// Verify mode (TLG_VKB_BR_VERIFY=b3): the engine's AABB dispatch site (0x01c4a9c9) and the group's end (0x01c4add8, our dispatch list from the same state).
 u64 PS4_SYSV_ABI BoxProbe(GuestHooks::MidContext* context);
 u64 PS4_SYSV_ABI BoxVerifyEnd(GuestHooks::MidContext* context);
