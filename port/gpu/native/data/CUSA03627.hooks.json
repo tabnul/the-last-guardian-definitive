@@ -537,6 +537,20 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "LoaderThread",
+      "ghidra": "0x1f7f6c0",
+      "mode": "call",
+      "handler": "load_thread",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "LoaderKick",
+      "ghidra": "0x1f7feb0",
+      "mode": "call",
+      "handler": "load_kick",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "CueSetConstantBuffer",
       "ghidra": "0x249fe90",
       "mode": "call",
