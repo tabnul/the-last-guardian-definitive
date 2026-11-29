@@ -30,6 +30,15 @@
 // S3, the light records (L800-1553): see engine-ownership-notes.md "S3 light records" for the record layout and the order of the float operations (kept, so the records
 // match the engine's to the bit where the engine's order is known; the inverse projection is a plain cofactor inverse and is checked with a tolerance).
 //
+// S4, the scene records (L1554-2010). Probes: view + 0x2b0 (0x60 each) into the buffer + 0x4428 (0x80 each: rows 1, 0, 2, 3, 4, 5, then 32 zero bytes). Items
+// (view + 0x3c8, count + 0x3d0, sorted by the engine's comparator 0x01c6cc80 when 2 or more): two passes (buffers + 0x4430 / + 0x4438, pass 1 = the items whose
+// object's kind word is 0x200), 0x100 per item from its + 0xb0 block, bounds, colours and flags; the item keeps its index at + 0x2d4. Decals (view + 0x2e0, count
+// + 0x2e8) and the second decal list (view + 0x2f8, count + 0x300): 0x240 records by the engine's decal record writer 0x01c59160 into the buffer + 0x3ff8 after its
+// first + 0x3ff0 records (mapped no-overwrite when that is not 0); the decals with a projector texture (flag 0x20, no spot shadow, projector slots left) also get a
+// light-style 0x170 record in + 0x4440 (count + 0x4414) and take a projector slot. Then the scene constant block (render device + 0x3180, 0xc0 bytes: sky / sun rows,
+// counts, the environment texture's size) is written into the buffer + 0x3240, and the two shadow-caster lists (+ 0x87e0, + 0x8808) are filled by 0x01c804a0.
+// After: rbx = the view, r13 = the render device, rsp + 0x60 = render device + 0x87e0.
+//
 // A6b-a, the object id buffers (line notes L2011-2451). When the view has any of its six instance features on (view + 0x510 / 0x528 / 0x540 / 0x558 / 0x570 / 0x588)
 // and the engine core's object system exists (0x069a1b40 + 0xf0 -> [0]), its item list (system + 0x20, 0x50 bytes an item, count + 0x40; the number of items the GPU
 // lists are sized for at + 0x28; lock + 0x50) fills three write-discard buffers of the render device for the GPU:
@@ -129,6 +138,9 @@ std::atomic<u64> s3_frames{0}, s3_lights{0}, s3_second{0}, s3_projectors{0}, s3_
     s3_verify_differ{0};
 std::atomic<u32> s3_first_differ_offset{0xffffffffu};
 constexpr u64 LightRecordsEnd = 0x01c5ba65;
+std::atomic<u64> s4_frames{0}, s4_probes{0}, s4_items{0}, s4_decals{0}, s4_decal_lights{0};
+constexpr u64 SceneRecordsEnd = 0x01c5c67d, SortFn = 0x024bd948, ItemCompare = 0x01c6cc80, DecalRecord = 0x01c59160, CasterList = 0x01c804a0,
+              FrameHook = 0x01d4c160, FrameHookObject = 0x069a3838;
 constexpr u64 SceneSetupEnd = 0x01c5a1d0, DefaultEnvTexture = 0x01c58e50, JitterTable = 0x01c92420;
 std::atomic<u64> s1_frames{0}, s1_clears{0}, s1_static_copies{0}, s1_zpasses{0};
 
@@ -714,7 +726,427 @@ u64 PS4_SYSV_ABI LightRecordsVerifyEnd(GuestHooks::MidContext* c) {
     return 0;
 }
 
+namespace {
+bool S4VerifyOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_RS_VERIFY"); return e != nullptr && std::string{e}.find("s4") != std::string::npos; }();
+    return on;
+}
+
+/// Where S4 writes. Live: the mapped engine buffers and the render device. Verify: host copies, compared with the engine's output at the stage end.
+struct S4Out {
+    bool live{true};
+    u64 probes{0}, items[2]{0, 0}, decals{0}, second{0};
+    bool probes_ok{false}, items_ok[2]{false, false}, decals_ok{false}, second_ok{false};
+    u32 item_count[2]{0, 0}, decal_first{0}, decal_end{0}, second_count{0}, projectors{0}, frame_projectors{0};
+    std::vector<u32> item_index; // verify: the + 0x2d4 values
+    std::vector<u64> item_order; // verify: the sorted list
+    u8 block[0xc0]{};
+    u8 stack7c0[0x40]{};
+};
+
+struct S4Verify {
+    bool armed{false};
+    S4Out ours;
+    std::vector<u8> probes, items[2], decals, second;
+    u64 engine_probes{0}, engine_items[2]{0, 0};
+};
+thread_local S4Verify t_s4;
+
+void BuildSceneRecords(u64 rd, u64 view, u64 sp, S4Out& o) {
+    const auto map = [&](u64 buffer, u32 mode, u32 size) {
+        return reinterpret_cast<MapFn>(Global(0x0247f990))(R<u64>(rd + 0x2d8), R<u64>(rd + buffer), 0, mode, 0, size, sp + 0x860);
+    };
+    // probes
+    const u32 probes = R<u32>(sp + 0x164);
+    if (probes != 0) {
+        o.probes_ok = !o.live || map(0x4428, 4, probes << 7) >= 0;
+        if (o.live && o.probes_ok) {
+            o.probes = R<u64>(sp + 0x860);
+        }
+        if (o.probes_ok) {
+            u64 out = o.probes;
+            for (u32 i = 0; i < probes; ++i, out += 0x80) {
+                const u64 src = R<u64>(view + 0x2b0) + 0x60ull * i;
+                std::memcpy(reinterpret_cast<void*>(out + 0x00), reinterpret_cast<const void*>(src + 0x10), 0x10);
+                std::memcpy(reinterpret_cast<void*>(out + 0x10), reinterpret_cast<const void*>(src + 0x00), 0x10);
+                std::memcpy(reinterpret_cast<void*>(out + 0x20), reinterpret_cast<const void*>(src + 0x20), 0x40);
+                std::memset(reinterpret_cast<void*>(out + 0x60), 0, 0x20);
+            }
+            s4_probes.fetch_add(o.live ? probes : 0, std::memory_order_relaxed);
+        }
+    }
+    // items (verify: a sorted copy of the list, the engine sorts the real one)
+    const u32 items = R<u32>(view + 0x3d0);
+    std::vector<u64> sorted;
+    u64 list = R<u64>(view + 0x3c8);
+    if (items != 0) {
+        if (!o.live) {
+            sorted.assign(reinterpret_cast<const u64*>(list), reinterpret_cast<const u64*>(list) + items);
+            list = reinterpret_cast<u64>(sorted.data());
+            o.item_index.assign(items, 0xffffffffu);
+        }
+        if (items >= 2) {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Global(SortFn))(list, items, 8, Global(ItemCompare));
+        }
+        for (u32 pass = 0; pass < 2; ++pass) {
+            o.items_ok[pass] = !o.live || map(0x4430 + 8 * pass, 4, 0) >= 0;
+            if (!o.items_ok[pass]) {
+                continue;
+            }
+            if (o.live) {
+                o.items[pass] = R<u64>(sp + 0x860);
+            }
+            const u64 out = o.items[pass];
+            u32 n = 0;
+            for (u32 i = 0; i < items; ++i) {
+                const u64 item = R<u64>(list + 8ull * i);
+                const u64 object = R<u64>(item + 0x280);
+                const u64 kind_holder = R<u64>(object + 0x68);
+                const u32 kind = R<u32>(kind_holder != 0 ? kind_holder + 0x10 : object + 0x84);
+                if ((kind == 0x200 ? 1u : 0u) != pass || R<s32>(item + 0x2d0) == -1) {
+                    continue;
+                }
+                const u64 r = out + (static_cast<u64>(n) << 8);
+                std::memcpy(reinterpret_cast<void*>(r), reinterpret_cast<const void*>(item + 0xb0), 0x40);
+                W<u64>(r + 0x40, R<u64>(item + 0x120));
+                W<u32>(r + 0x48, R<u32>(item + 0x128));
+                W<u32>(r + 0x4c, R<u32>(item + 0x250));
+                std::memcpy(reinterpret_cast<void*>(r + 0x80), reinterpret_cast<const void*>(item + 0x270), 0x10);
+                const float size = R<float>(item + 0x250), floor = R<float>(Global(Epsilon));
+                W<u64>(r + 0x50, R<u64>(item + 0x240));
+                W<u32>(r + 0x58, R<u32>(item + 0x248));
+                W<float>(r + 0x5c, size > floor ? size : floor);
+                W<u64>(r + 0x60, R<u64>(item + 0x2b0));
+                W<u32>(r + 0x68, R<u32>(item + 0x2b8));
+                W<u32>(r + 0x6c, R<u32>(item + 0x250));
+                std::memcpy(reinterpret_cast<void*>(r + 0x70), reinterpret_cast<const void*>(item + 0x2c0), 0x10);
+                W<u32>(r + 0x90, R<u32>(item + 0x2d0));
+                W<s32>(r + 0x94, static_cast<s32>(R<float>(item + 0x294)) + 0x10000);
+                W<u32>(r + 0x98, (R<u32>(item + 0x2a0) >> 2) & 1);
+                W<u32>(r + 0x9c, 0);
+                if (o.live) {
+                    W<u32>(item + 0x2d4, n);
+                } else {
+                    o.item_index[i] = n;
+                }
+                ++n;
+            }
+            o.item_count[pass] = n;
+            s4_items.fetch_add(o.live ? n : 0, std::memory_order_relaxed);
+        }
+    }
+    // the environment texture's size, sky rows, the sun shadow slot (rsp + 0x7c0 .. 0x7ff, read by the block below and later stages)
+    u32 env_lo = 0, env_hi = 0;
+    if (const u64 size = R<u64>(R<u64>(sp + 0xd0) + 0x38); size != 0) {
+        const u64 v = R<u64>(size);
+        env_lo = static_cast<u32>(v);
+        env_hi = static_cast<u32>(v >> 32);
+    }
+    u8* const s7c0 = o.live ? reinterpret_cast<u8*>(sp + 0x7c0) : o.stack7c0;
+    if (!o.live) {
+        std::memcpy(s7c0, reinterpret_cast<const void*>(sp + 0x7c0), 0x40);
+    }
+    const u32 decals = R<u32>(sp + 0x168);
+    if (R<u32>(view + 0x310) != 0) {
+        std::memcpy(s7c0, reinterpret_cast<const void*>(view + 0x320), 0x10);
+    }
+    u64 sun_slot = 0;
+    if (R<u32>(view + 0x334) != 0) {
+        std::memcpy(s7c0 + 0x20, reinterpret_cast<const void*>(view + 0x340), 0x10);
+        std::memcpy(s7c0 + 0x10, reinterpret_cast<const void*>(view + 0x350), 0x10);
+        u8 weights[0x80]{};
+        if (R<u32>(view + 0x338) != 0) {
+            const s64 slot = R<s32>(rd + 0x4400);
+            if (static_cast<u64>(slot) <= 0x1f) {
+                sun_slot = 1;
+                W<u32>(reinterpret_cast<u64>(weights) + 4 * slot, 0x3f800000);
+            }
+        }
+        if (o.live) {
+            std::memcpy(reinterpret_cast<void*>(sp + 0x860), weights, 0x10);
+            if (sun_slot != 0 && R<s32>(rd + 0x4400) >= 4) {
+                W<u32>(sp + 0x860 + 4ull * R<s32>(rd + 0x4400), 0x3f800000); // the engine's own store past the 4 weights
+            }
+        }
+        std::memcpy(s7c0 + 0x30, weights, 0x10);
+    }
+    // decals
+    const u32 decals2 = R<u32>(sp + 0x158);
+    u32 second_count = 0;
+    o.decal_first = R<u32>(rd + 0x3ff0);
+    o.decal_end = o.decal_first;
+    o.projectors = R<u32>(sp + 0x290);
+    o.frame_projectors = R<u32>(rd + 0x4140);
+    if (decals + decals2 != 0) {
+        const u32 first = o.decal_first;
+        o.decals_ok = !o.live || map(0x3ff8, first != 0 ? 5 : 4, 0) >= 0;
+        u64 out = 0;
+        if (o.decals_ok) {
+            if (o.live) {
+                o.decals = R<u64>(sp + 0x860) + 16ull * first;
+            }
+            out = o.decals;
+        }
+        if (o.decals_ok && out != 0) {
+            o.second_ok = !o.live || map(0x4440, 4, 0) >= 0;
+            if (o.second_ok) {
+                if (o.live) {
+                    o.second = R<u64>(sp + 0x860);
+                    W<u32>(rd + 0x4408, first);
+                }
+                const u64 fallback = R<u64>(R<u64>(R<u64>(Global(EngineCore)) + 0x38) + 0x30);
+                for (u32 i = 0; i < decals; ++i, out += 0x240) {
+                    const u64 light = R<u64>(view + 0x2e0) + 0x1f0ull * i;
+                    reinterpret_cast<Call2>(Global(DecalRecord))(out, light);
+                    if ((R<u8>(light) & 0x20) == 0) {
+                        continue;
+                    }
+                    const u64 rec = o.second + 0x170ull * second_count;
+                    std::memcpy(reinterpret_cast<void*>(rec), reinterpret_cast<const void*>(light + 0x150), 0x40);
+                    W<u64>(rec + 0xc0, R<u64>(light + 0xc0));
+                    W<u64>(rec + 0xc8, R<u64>(light + 0xc8));
+                    W<u32>(rec + 0xcc, R<u32>(light + 0x64));
+                    std::memcpy(reinterpret_cast<void*>(rec + 0xd0), reinterpret_cast<const void*>(light + 0x40), 0x10);
+                    std::memcpy(reinterpret_cast<void*>(rec + 0xe0), reinterpret_cast<const void*>(light + 0x50), 0x10);
+                    std::memcpy(reinterpret_cast<void*>(rec + 0xf0), reinterpret_cast<const void*>(light + 0x20), 0x10);
+                    W<u32>(rec + 0xfc, R<u32>(light + 0x60));
+                    const u32 flags = R<u32>(light);
+                    const s32 slot = SpotSlot(rd, light);
+                    float weights[4] = {0, 0, 0, 0};
+                    if (slot >= 0 && slot < 4) {
+                        weights[slot] = 1.0f;
+                    }
+                    const u64 texture = R<u64>(light + 0x1d0);
+                    if (o.projectors > 3 || texture == 0 || (flags & 0x20) == 0 || (flags & 2) != 0 || texture == fallback || o.frame_projectors > 3) {
+                        continue;
+                    }
+                    ++o.frame_projectors;
+                    if (o.live) {
+                        W<u32>(rd + 0x4140, o.frame_projectors);
+                        const u64 old = std::atomic_ref<u64>(*reinterpret_cast<u64*>(rd + 0x4120 + 8ull * o.projectors)).exchange(texture);
+                        if (old != texture) {
+                            if (R<u32>(texture + 8) != 0xdeadc0deu) {
+                                std::atomic_ref<u32>(*reinterpret_cast<u32*>(texture + 8)).fetch_add(1);
+                            }
+                            ReleaseRef32(old);
+                        }
+                        s3_projectors.fetch_add(1, std::memory_order_relaxed);
+                    }
+                    ++o.projectors;
+                    if (R<u64>(light + 0x1d0) == 0 || !(R<float>(light + 0x8c) > R<float>(Global(0x024f1558)))) {
+                        continue;
+                    }
+                    std::memcpy(reinterpret_cast<void*>(rec + 0x110), weights, 0x10);
+                    W<u32>(rec + 0x120, slot >= 0 ? 1 : 0);
+                    W<u32>(rec + 0x124, 0);
+                    W<u32>(rec + 0x128, slot >= 0 ? static_cast<u32>(slot) : 0);
+                    W<u32>(rec + 0x12c, o.projectors);
+                    std::memcpy(reinterpret_cast<void*>(rec + 0x130), reinterpret_cast<const void*>(light + 0x70), 0x10);
+                    std::memcpy(reinterpret_cast<void*>(rec + 0x140), reinterpret_cast<const void*>(light + 0x80), 0x10);
+                    W<u32>(rec + 0x100, R<u32>(light + 0x1c));
+                    W<u32>(rec + 0x104, R<u32>(light + 0x18));
+                    W<u64>(rec + 0x108, 0);
+                    ++second_count;
+                    s4_decal_lights.fetch_add(o.live ? 1 : 0, std::memory_order_relaxed);
+                }
+                u32 end = first + 36 * decals;
+                if (o.live) {
+                    W<u32>(sp + 0x290, o.projectors);
+                    W<u32>(rd + 0x440c, end);
+                }
+                for (u32 j = 0; j < decals2; ++j, out += 0x240) {
+                    reinterpret_cast<Call2>(Global(DecalRecord))(out, R<u64>(view + 0x2f8) + 0x1f0ull * j);
+                }
+                end += 36 * decals2;
+                o.decal_end = end;
+                if (o.live) {
+                    W<u32>(rd + 0x3ff0, end);
+                }
+                s4_decals.fetch_add(o.live ? decals + decals2 : 0, std::memory_order_relaxed);
+            }
+        }
+    }
+    o.second_count = second_count;
+    if (!o.live) {
+        o.item_order = std::move(sorted);
+    }
+    if (o.live) {
+        W<u32>(rd + 0x4414, second_count);
+    }
+    // the scene constant block (render device + 0x3180, 0xc0 bytes)
+    const u64 seconds = static_cast<u64>(R<u32>(rd + 0x4410)) | static_cast<u64>(second_count) << 32;
+    const u64 block = o.live ? rd + 0x3180 : reinterpret_cast<u64>(o.block);
+    std::memcpy(reinterpret_cast<void*>(block), s7c0, 0x40);
+    W<u64>(block + 0x40, sun_slot);
+    W<u64>(block + 0x48, 0);
+    W<u32>(block + 0x50, R<u32>(sp + 0x188));
+    W<u32>(block + 0x54, R<u32>(sp + 0x164));
+    W<u32>(block + 0x58, env_lo);
+    W<u32>(block + 0x5c, env_hi);
+    W<u64>(block + 0x60, seconds);
+    std::memcpy(reinterpret_cast<void*>(block + 0x68), reinterpret_cast<const void*>(sp + 0x820), 0x18);
+    std::memcpy(reinterpret_cast<void*>(block + 0x80), reinterpret_cast<const void*>(sp + 0x500), 0x10);
+    std::memcpy(reinterpret_cast<void*>(block + 0x90), reinterpret_cast<const void*>(sp + 0x840), 0x10);
+    std::memcpy(reinterpret_cast<void*>(block + 0xa0), reinterpret_cast<const void*>(sp + 0x570), 0x10);
+    std::memcpy(reinterpret_cast<void*>(block + 0xb0), reinterpret_cast<const void*>(sp + 0x560), 0x10);
+    if (!o.live) {
+        return;
+    }
+    W<u32>(rd + 0x20, R<u32>(rd + 0x4410));
+    const u64 ctx = R<u64>(rd + 0x2d8);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u32, u64, u64, u32, u32)>(R<u64>(R<u64>(ctx) + 0xd0))(ctx, R<u64>(rd + 0x3240), 0, 0, rd + 0x3180, 0, 0);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(FrameHook))(R<u64>(Global(FrameHookObject)));
+    W<u64>(sp + 0x60, rd + 0x87e0);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(CasterList))(rd + 0x87e0, R<u64>(rd + 0x2d8), view);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(CasterList))(rd + 0x8808, R<u64>(rd + 0x2d8), view);
+}
+
+std::atomic<u64> s4v_frames{0}, s4v_checked{0}, s4v_differ{0};
+std::atomic<u32> s4v_first_part{0};
+std::atomic<u64> s4v_part_differ[12]{};
+std::atomic<u64> s4v_index_reset{0};
+
+void S4Compare(u32 part, const void* engine, const void* ours, u64 bytes, u64 stride = 0, u64 used = 0) {
+    if (engine == nullptr || bytes == 0) {
+        return;
+    }
+    bool same = true;
+    if (stride == 0) {
+        same = std::memcmp(engine, ours, bytes) == 0;
+    } else {
+        for (u64 at = 0; at < bytes && same; at += stride) {
+            same = std::memcmp(static_cast<const u8*>(engine) + at, static_cast<const u8*>(ours) + at, used) == 0;
+        }
+    }
+    s4v_checked.fetch_add(1, std::memory_order_relaxed);
+    if (!same) {
+        s4v_differ.fetch_add(1, std::memory_order_relaxed);
+        s4v_part_differ[part].fetch_add(1, std::memory_order_relaxed);
+        u32 expected = 0;
+        if (s4v_first_part.compare_exchange_strong(expected, part)) {
+            const u8* e = static_cast<const u8*>(engine);
+            const u8* o = static_cast<const u8*>(ours);
+            for (u64 at = 0; at + 4 <= bytes; at += 4) {
+                if (std::memcmp(e + at, o + at, 4) != 0 && (stride == 0 || at % stride < used)) {
+                    u32 a, b;
+                    std::memcpy(&a, e + at, 4);
+                    std::memcpy(&b, o + at, 4);
+                    LOG_WARNING(Render, "S4 verify: part {} differs at {:#x}: engine {:#x}, ours {:#x}", part, at, a, b);
+                    break;
+                }
+            }
+        }
+    }
+}
+} // namespace
+
+u64 PS4_SYSV_ABI SceneRecordsProbeMapped(GuestHooks::MidContext* c) {
+    if (S4VerifyOn() && t_s4.armed) {
+        t_s4.engine_probes = c->rax >> 31 & 1 ? 0 : R<u64>(c->rsp + 0x860);
+    }
+    return 0;
+}
+
+u64 PS4_SYSV_ABI SceneRecordsItemsMapped(GuestHooks::MidContext* c) {
+    if (S4VerifyOn() && t_s4.armed && c->r12 < 2) {
+        t_s4.engine_items[c->r12] = c->rax >> 31 & 1 ? 0 : R<u64>(c->rsp + 0x860);
+    }
+    return 0;
+}
+
+u64 PS4_SYSV_ABI SceneRecords(GuestHooks::MidContext* c) {
+    LightRecordsVerifyEnd(c); // S3's verify end sits at this address
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 rd = c->r13, view = c->r11, sp = c->rsp;
+    if (S4VerifyOn()) {
+        // ours into host copies; the engine's code runs; SceneRecordsVerifyEnd (at 0x01c5c67d) compares
+        S4Verify& v = t_s4;
+        v.ours = S4Out{};
+        v.ours.live = false;
+        v.probes.assign(0x80ull * R<u32>(sp + 0x164) + 0x80, 0);
+        const u32 items = R<u32>(view + 0x3d0);
+        for (u32 p = 0; p < 2; ++p) {
+            v.items[p].assign(0x100ull * items + 0x100, 0);
+            v.ours.items[p] = reinterpret_cast<u64>(v.items[p].data());
+        }
+        const u32 decals = R<u32>(sp + 0x168) + R<u32>(sp + 0x158);
+        v.decals.assign(0x240ull * decals + 0x240, 0);
+        v.second.assign(0x170ull * R<u32>(sp + 0x168) + 0x170, 0);
+        v.ours.probes = reinterpret_cast<u64>(v.probes.data());
+        v.ours.decals = reinterpret_cast<u64>(v.decals.data());
+        v.ours.second = reinterpret_cast<u64>(v.second.data());
+        v.engine_probes = 0;
+        v.engine_items[0] = v.engine_items[1] = 0;
+        BuildSceneRecords(rd, view, sp, v.ours);
+        v.armed = true;
+        return 0;
+    }
+    S4Out out;
+    BuildSceneRecords(rd, view, sp, out);
+    W<u64>(sp + 0x3c0, view);
+    c->rbx = view;
+    c->r13 = rd;
+    s4_frames.fetch_add(1, std::memory_order_relaxed);
+    return Global(SceneRecordsEnd);
+}
+
+void SceneRecordsVerifyEnd(GuestHooks::MidContext* c) {
+    if (!S4VerifyOn() || !t_s4.armed) {
+        return;
+    }
+    S4Verify& v = t_s4;
+    v.armed = false;
+    const u64 rd = c->r13, view = c->rbx, sp = c->rsp;
+    s4v_frames.fetch_add(1, std::memory_order_relaxed);
+    const u32 probes = R<u32>(sp + 0x164);
+    if (v.engine_probes != 0) {
+        S4Compare(1, reinterpret_cast<const void*>(v.engine_probes), v.probes.data(), 0x80ull * probes);
+    }
+    for (u32 p = 0; p < 2; ++p) {
+        if (v.engine_items[p] != 0) {
+            S4Compare(2 + p, reinterpret_cast<const void*>(v.engine_items[p]), v.items[p].data(), 0x100ull * v.ours.item_count[p], 0x100, 0xa0);
+        }
+    }
+    const u32 items = R<u32>(view + 0x3d0);
+    if (!v.ours.item_index.empty()) {
+        // the engine sorted its list in place; ours was a sorted copy of the unsorted list, so the same order
+        std::vector<u32> engine_index(items);
+        for (u32 i = 0; i < items && i < v.ours.item_index.size(); ++i) {
+            // the skipped items (+ 0x2d0 == -1 at the stage start; the caster lists change + 0x2d0 later in the stage) keep their old index
+            engine_index[i] = v.ours.item_index[i] == 0xffffffffu ? 0xffffffffu : R<u32>(v.ours.item_order[i] + 0x2d4);
+            if (engine_index[i] == 0xffffffffu && v.ours.item_index[i] != 0xffffffffu) {
+                // reset by the item's (re)initialisation outside RenderScene (0x01a01558 writes -1) while the stage ran: not this stage's output
+                engine_index[i] = v.ours.item_index[i];
+                s4v_index_reset.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        S4Compare(4, engine_index.data(), v.ours.item_index.data(), 4ull * std::min<u64>(items, v.ours.item_index.size()));
+        if (items == v.ours.item_order.size()) {
+            S4Compare(10, reinterpret_cast<const void*>(R<u64>(view + 0x3c8)), v.ours.item_order.data(), 8ull * items); // the sort order
+        }
+    }
+    const u32 decals = R<u32>(sp + 0x168) + R<u32>(sp + 0x158);
+    if (decals != 0 && v.ours.second_ok) {
+        S4Compare(5, reinterpret_cast<const void*>(R<u64>(sp + 0x320) + 16ull * v.ours.decal_first), v.decals.data(), 0x240ull * decals);
+        // + 0x40 .. 0xbf of these records is not written by S4 (the buffer's old contents, read as such by the shader): not compared
+        const u8* engine_second = reinterpret_cast<const u8*>(R<u64>(sp + 0x370));
+        for (u32 i = 0; i < v.ours.second_count && engine_second != nullptr; ++i) {
+            std::memcpy(v.second.data() + 0x170ull * i + 0x40, engine_second + 0x170ull * i + 0x40, 0x80);
+        }
+        S4Compare(6, engine_second, v.second.data(), 0x170ull * v.ours.second_count, 0x170, 0x150);
+    }
+    const u32 counts_engine[4] = {R<u32>(rd + 0x4414), R<u32>(rd + 0x3ff0), R<u32>(sp + 0x290), R<u32>(rd + 0x4140)};
+    const u32 counts_ours[4] = {v.ours.second_count, v.ours.decal_end, decals != 0 && v.ours.second_ok ? v.ours.projectors : R<u32>(sp + 0x290),
+                                v.ours.frame_projectors};
+    S4Compare(7, counts_engine, counts_ours, sizeof(counts_engine));
+    S4Compare(8, reinterpret_cast<const void*>(rd + 0x3180), v.ours.block, 0xc0);
+    S4Compare(9, reinterpret_cast<const void*>(sp + 0x7c0), v.ours.stack7c0, 0x40);
+}
+
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* c) {
+    SceneRecordsVerifyEnd(c); // S4's verify end sits at this address
     if (LegacyOn()) {
         return 0;
     }
@@ -744,6 +1176,10 @@ nlohmann::json Report() {
             {"s3_light_records", {{"frames", s3_frames.load()}, {"lights", s3_lights.load()}, {"second_buffer", s3_second.load()}, {"projectors", s3_projectors.load()},
                                   {"verify_frames", s3_verify_frames.load()}, {"verify_records", s3_verify_records.load()}, {"verify_exact", s3_verify_exact.load()},
                                   {"verify_close", s3_verify_close.load()}, {"verify_differ", s3_verify_differ.load()}, {"first_differ_offset", s3_first_differ_offset.load()}}},
+            {"s4_verify", {{"frames", s4v_frames.load()}, {"checked", s4v_checked.load()}, {"differ", s4v_differ.load()}, {"first_part", s4v_first_part.load()}, {"index_reset_outside", s4v_index_reset.load()},
+                           {"part_differ", [] { nlohmann::json a = nlohmann::json::array(); for (auto& x : s4v_part_differ) a.push_back(x.load()); return a; }()}}},
+            {"s4_scene_records", {{"frames", s4_frames.load()}, {"probes", s4_probes.load()}, {"items", s4_items.load()}, {"decals", s4_decals.load()},
+                                  {"decal_lights", s4_decal_lights.load()}}},
             {"s2_scene_setup", {{"frames", s2_frames.load()}}},
             {"s1_cascade_shadows", {{"frames", s1_frames.load()}, {"clears", s1_clears.load()}, {"static_copies", s1_static_copies.load()}, {"z_passes", s1_zpasses.load()}}},
             {"a6b_a_object_ids", {{"frames", ids_frames.load()}, {"items", ids_items.load()}, {"map_failed", ids_map_failed.load()}}}};

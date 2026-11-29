@@ -25,6 +25,12 @@ u64 PS4_SYSV_ABI SceneSetup(GuestHooks::MidContext* context);
 u64 PS4_SYSV_ABI LightRecords(GuestHooks::MidContext* context);
 u64 PS4_SYSV_ABI LightRecordsVerifyEnd(GuestHooks::MidContext* context);
 
+/// S4, probes / items / decals and the scene constant block: mid hook at 0x01c5ba65 (S3's end), continues at 0x01c5c67d.
+u64 PS4_SYSV_ABI SceneRecords(GuestHooks::MidContext* context);
+/// TLG_VKB_RS_VERIFY=s4: the engine's probe / item buffers as mapped (mid hooks at 0x01c5baab and 0x01c5bba8, right after the maps).
+u64 PS4_SYSV_ABI SceneRecordsProbeMapped(GuestHooks::MidContext* context);
+u64 PS4_SYSV_ABI SceneRecordsItemsMapped(GuestHooks::MidContext* context);
+
 /// The object id buffers (A6b-a): mid hook at 0x01c5c67d, continues at 0x01c5d2a4.
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* context);
 

@@ -2,10 +2,24 @@
   "ghidra_image_base": "0x1000000",
   "hooks": [
     {
-      "name": "RenderSceneS3VerifyEnd",
+      "name": "RenderSceneS4ItemsMapped",
+      "ghidra": "0x1c5bba8",
+      "mode": "mid",
+      "handler": "render_scene_s4_items_mapped",
+      "expect": "4989db85c0"
+    },
+    {
+      "name": "RenderSceneS4ProbeMapped",
+      "ghidra": "0x1c5baab",
+      "mode": "mid",
+      "handler": "render_scene_s4_probe_mapped",
+      "expect": "4d89f385c0"
+    },
+    {
+      "name": "RenderSceneS4Records",
       "ghidra": "0x1c5ba65",
       "mode": "mid",
-      "handler": "render_scene_s3_verify_end",
+      "handler": "render_scene_s4",
       "expect": "448bbc2464010000"
     },
     {

@@ -12793,8 +12793,14 @@ u64 FindHandler(const std::string& name) {
     if (name == "render_scene_s3") { // A6b (engine ownership plan)
         return reinterpret_cast<u64>(&NativeRenderScene::LightRecords);
     }
-    if (name == "render_scene_s3_verify_end") { // A6b (engine ownership plan)
-        return reinterpret_cast<u64>(&NativeRenderScene::LightRecordsVerifyEnd);
+    if (name == "render_scene_s4") { // A6b (engine ownership plan): S4 also ends S3's verify (same address)
+        return reinterpret_cast<u64>(&NativeRenderScene::SceneRecords);
+    }
+    if (name == "render_scene_s4_probe_mapped") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::SceneRecordsProbeMapped);
+    }
+    if (name == "render_scene_s4_items_mapped") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::SceneRecordsItemsMapped);
     }
     if (name == "job_loop_top") {
         return reinterpret_cast<u64>(&NativeJobGen::JobLoopTop);
