@@ -122,6 +122,8 @@ bool EarlyFenceAllowed(bool covered, bool label_write = false);
 /// Read only probes (hooks `MaterialPressure` 0x1f7e520 / `MaterialMove` 0x1f7e850, handlers `native_material_pressure` / `native_material_move`): how often the helpers of PrepareMaterial ran and did work.
 u64 PS4_SYSV_ABI MaterialPressureProbe(u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret);
 u64 PS4_SYSV_ABI MaterialMoveProbe(u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret);
+/// The game's GPU heap free space (free_hold.guest_heap): total, largest free block, free blocks; sampled by A2 (native_scene_prep.cpp) every 64 frames.
+void SampleGuestHeap();
 /// Hook `B0_SwapChainBeginFrame` (0x2495480, `native_begin_frame_tick`): runs the original (the game's delete tick), then releases the held frees the raster thread is done with.
 u64 PS4_SYSV_ABI BeginFrameTick(u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret);
 
