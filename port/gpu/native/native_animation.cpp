@@ -50,12 +50,13 @@ constexpr u64 App = 0x069a1b40, Allocators = 0x069ac2c0, JobSystem = 0x069f2b40;
 constexpr u64 MutexLock = 0x024bdbf8, MutexUnlock = 0x024bdbb8, LibcQsort = 0x024bd948;
 constexpr u64 UnregisterModule = 0x01cdcd90, DeferredDelete = 0x01cd54c0, UpdateModule = 0x01cbeb80;
 constexpr u64 NewJobGroup = 0x01e45da0, NewJob = 0x01e462c0, SubmitJob = 0x01e46050, ReleaseGroup = 0x01e4bd50, FreeJob = 0x01e4baf0;
-constexpr u64 CharacterJob = 0x01caa310, CharacterJobVtable = 0x026e7b80;
+constexpr u64 CharacterJob = 0x01caa310, CharacterJobVtable = 0x026e7b80, PostPhysicsJob = 0x01caa360, PostPhysicsJobVtable = 0x026e7ba0;
 
 std::atomic<u64> sortv_runs{0}, sortv_same{0}, sortv_differ{0};
 thread_local std::vector<u64> sort_expected, sort_input;
 std::atomic<bool> sort_first_taken{false};
 std::string sort_first;
+std::atomic<u64> post_ticks{0}, post_jobs{0};
 std::atomic<u64> ticks{0}, released{0}, added{0}, removed{0}, updated{0}, jobs{0}, stages{0}, engine_ticks{0};
 
 extern "C" uint32_t runtime_thread_tcb_offset(void);
@@ -278,6 +279,37 @@ void AddUse(u64 entry) {
     std::atomic_ref<u32>(*reinterpret_cast<u32*>(entry + 0x18)).fetch_add(1);
 }
 
+/// The engine's job descriptor (FUN_01e462c0): callback, kind (bits 0xd clear: the job is a child of the running job), the group entry it signals, the sync
+/// word it waits on and the mask the worker tests that word with.
+struct JobDescriptor {
+    u64 callback;
+    u32 kind, unused;
+    u64 signal, sync;
+    u32 mask;
+};
+
+/// The engine's job pointer dropped after its start (the job system's free).
+void DropJob(u64 job) {
+    if (std::atomic_ref<u32>(*reinterpret_cast<u32*>(job + 0x28)).fetch_sub(1) != 1) {
+        return;
+    }
+    const u64 job_system = R<u64>(Global(JobSystem));
+    if ((R<u8>(job_system + 0x100) & 1) == 0) {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Virtual(job_system, 0x70))(job_system, job);
+    } else {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u32)>(Global(FreeJob))(job_system, job, 0xffffffffu);
+    }
+}
+/// A job's callback object (+ 0x30): vtable, its group handle (from the job's counter), the extension, the frame step.
+void FillJob(u64 job, u64 vtable, u64 ext, u32 step) {
+    W<u64>(job + 0x38, 0);
+    W<u64>(job + 0x30, Global(vtable));
+    W<u64>(job + 0x40, ext);
+    W<u32>(job + 0x48, step);
+    const u64 counter = R<u64>(job + 0x10);
+    W<u64>(job + 0x38, counter != 0 ? (u64{R<u32>(counter + 0x1c)} << 32) | R<u32>(counter + 0x20) : 0);
+}
+
 void StartCharacterJobs(u64 manager) {
     const u64 sorted = manager + 0xb8;
     const u32 count = R<u32>(sorted + 8);
@@ -303,12 +335,7 @@ void StartCharacterJobs(u64 manager) {
             stage = ext_stage;
             stages.fetch_add(1, std::memory_order_relaxed);
         }
-        struct Descriptor {
-            u64 callback;
-            u32 kind, unused;
-            u64 signal, sync;
-            u32 affinity;
-        } desc{};
+        JobDescriptor desc{};
         const u32 flags = R<u32>(ext + 0x4c);
         desc.callback = Global(CharacterJob);
         desc.kind = (flags & 0x20) != 0 ? 0x50 : 0x20;
@@ -317,23 +344,12 @@ void StartCharacterJobs(u64 manager) {
             AddUse(desc.signal);
         }
         desc.sync = (flags & 2) != 0 ? ext + 0x8c : ext + 0x90; // the extension's sync word: the job waits while it is set
-        desc.affinity = 0xffffffffu;
-        const u64 job = reinterpret_cast<u64(PS4_SYSV_ABI*)(Descriptor*)>(Global(NewJob))(&desc);
-        W<u64>(job + 0x38, 0);
-        W<u64>(job + 0x30, Global(CharacterJobVtable));
-        W<u64>(job + 0x40, ext);
-        W<u32>(job + 0x48, step);
-        const u64 counter = R<u64>(job + 0x10);
-        W<u64>(job + 0x38, counter != 0 ? (u64{R<u32>(counter + 0x1c)} << 32) | R<u32>(counter + 0x20) : 0);
+        desc.mask = 0xffffffffu;
+        const u64 job = reinterpret_cast<u64(PS4_SYSV_ABI*)(JobDescriptor*)>(Global(NewJob))(&desc);
+        FillJob(job, CharacterJobVtable, ext, step);
         u64 handle = job;
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64*)>(Global(SubmitJob))(previous, &handle);
-        if (std::atomic_ref<u32>(*reinterpret_cast<u32*>(job + 0x28)).fetch_sub(1) == 1) {
-            if ((R<u8>(job_system + 0x100) & 1) == 0) {
-                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Virtual(job_system, 0x70))(job_system, job);
-            } else {
-                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u32)>(Global(FreeJob))(job_system, job, 0xffffffffu);
-            }
-        }
+        DropJob(job);
         if (desc.signal != 0) {
             reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Global(ReleaseGroup))(job_system, desc.signal);
         }
@@ -390,6 +406,32 @@ u64 PS4_SYSV_ABI AnimationTick(u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u
     return 1;
 }
 
+u64 PS4_SYSV_ABI PostPhysicsTick(u64, u64, u64, u64, u64, u64, u64, u64) {
+    // A12b (0x01d0f1a0): one child job of the running task per active character extension (callback 0x01caa360: the extension's post-physics slot + 0x50
+    // unless its flag + 0x4c bit 2 is set). The engine leaves the descriptor's mask unwritten: the job has no sync word, so the mask is never read.
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 app = R<u64>(Global(App));
+    const u64 manager = R<u64>(app + 0xb8);
+    const u32 count = R<u32>(manager + 0xc0);
+    const u32 step = R<u32>(app + 0x19c);
+    for (u32 i = 0; i < count; ++i) {
+        const u64 ext = R<u64>(R<u64>(manager + 0xb8) + 8ull * static_cast<s32>(i));
+        if (R<u32>(ext + 0x30) == 0) {
+            continue;
+        }
+        JobDescriptor desc{};
+        desc.callback = Global(PostPhysicsJob);
+        const u64 job = reinterpret_cast<u64(PS4_SYSV_ABI*)(JobDescriptor*)>(Global(NewJob))(&desc);
+        FillJob(job, PostPhysicsJobVtable, ext, step);
+        DropJob(job);
+        post_jobs.fetch_add(1, std::memory_order_relaxed);
+    }
+    post_ticks.fetch_add(1, std::memory_order_relaxed);
+    return 1;
+}
+
 u64 PS4_SYSV_ABI SortVerifyBefore(GuestHooks::MidContext* c) {
     // 0x01d0e6ed, the engine's tick before its qsort of the character extensions (r13 = manager): our sort of a copy
     if (!VerifyOn("sort")) {
@@ -433,6 +475,9 @@ u64 PS4_SYSV_ABI SortVerifyAfter(GuestHooks::MidContext* c) {
 
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (n == "anim_post_physics") {
+        return reinterpret_cast<u64>(&PostPhysicsTick);
+    }
     if (n == "anim_sort_verify") {
         return reinterpret_cast<u64>(&SortVerifyBefore);
     }
@@ -449,6 +494,7 @@ nlohmann::json Report() {
     return {{"enabled", !LegacyOn()},
             {"tick", {{"ticks", ticks.load()}, {"engine_ticks", engine_ticks.load()}, {"released", released.load()}, {"added", added.load()},
                       {"removed", removed.load()}, {"updated", updated.load()}, {"jobs", jobs.load()}, {"stages", stages.load()}}},
+            {"post_physics", {{"ticks", post_ticks.load()}, {"jobs", post_jobs.load()}}},
             {"sort_verify", {{"runs", sortv_runs.load()}, {"same", sortv_same.load()}, {"differ", sortv_differ.load()}, {"first", sort_first_taken.load() ? sort_first : std::string{}}}}};
 }
 

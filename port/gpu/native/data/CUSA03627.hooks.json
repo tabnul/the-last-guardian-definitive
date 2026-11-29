@@ -343,6 +343,13 @@
       "expect": "488b052734c90448"
     },
     {
+      "name": "AnimPostPhysics",
+      "ghidra": "0x1d0f1a0",
+      "mode": "call",
+      "handler": "anim_post_physics",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "AnimJobDone",
       "ghidra": "0x1e4bb59",
       "mode": "mid",
