@@ -14,6 +14,11 @@ namespace Core::NativeScenePrep {
 /// a skin job (0x01e2c040) for each object of the second list that has work. Call hook "scene_prepare_skin".
 u64 PS4_SYSV_ABI PrepareSkin(u64 scene, u64, u64, u64, u64, u64, u64, u64);
 
+/// A2, the PrepareMaterial task body (ghidra 0x01e13270, rdi = the scene) without the PS4 heap mover (deleted: no moves, no texture detail drop, no
+/// label packet or wait): heap snapshots, state word steps, the released-resource sweep, the three material registry passes. Call hook
+/// "scene_prepare_material".
+u64 PS4_SYSV_ABI PrepareMaterial(u64 scene, u64, u64, u64, u64, u64, u64, u64);
+
 u64 FindHandler(const char* name);
 
 [[nodiscard]] nlohmann::json Report();

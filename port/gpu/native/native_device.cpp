@@ -1324,6 +1324,41 @@ bool EarlyFenceAllowed(bool covered, bool label_write) {
 /// and how often it did work (returned 1). Told apart: the pressure path (needs the pool figure) and the move path (needs a block in the real free list).
 std::atomic<u64> material_probe[6]; // pressure calls, pressure with arg 0, pressure did work, move calls, move did work, moves in frames where pressure did nothing
 
+/// A2 step 1 check: the game's GPU heap (Gomalloc, device + 0x100b8: free list + 0x70 of {address, size, next}, mutex + 0xa0) sampled every 64 mover
+/// calls: total free bytes and the largest free block, their lowest values in the run.
+std::atomic<u64> heap_samples{0}, heap_free_last{0}, heap_free_min{~0ull}, heap_largest_last{0}, heap_largest_min{~0ull}, heap_blocks_last{0}, heap_blocks_max{0};
+void SampleGuestHeap() {
+    const u64 image = Core::NativeDraw::ImageBase();
+    const u64 device = Rd<u64>(Rd<u64>(image + 0x0689eed8 - 0x1000000, 0), 0x2c8);
+    const u64 heap = device != 0 ? Rd<u64>(device, 0x100b8) : 0;
+    if (heap == 0) {
+        return;
+    }
+    using Fn = s32(PS4_SYSV_ABI*)(u64);
+    reinterpret_cast<Fn>(image + 0x024bdbf8 - 0x1000000)(heap + 0xa0);
+    u64 total = 0, largest = 0, blocks = 0;
+    for (u64 node = Rd<u64>(heap, 0x70); node != 0 && blocks < 1000000; node = Rd<u64>(node, 0x10)) {
+        const u64 size = Rd<u64>(node, 8);
+        total += size;
+        largest = std::max(largest, size);
+        ++blocks;
+    }
+    reinterpret_cast<Fn>(image + 0x024bdbb8 - 0x1000000)(heap + 0xa0);
+    heap_samples.fetch_add(1, std::memory_order_relaxed);
+    heap_free_last.store(total);
+    heap_largest_last.store(largest);
+    heap_blocks_last.store(blocks);
+    if (total < heap_free_min.load()) {
+        heap_free_min.store(total);
+    }
+    if (largest < heap_largest_min.load()) {
+        heap_largest_min.store(largest);
+    }
+    if (blocks > heap_blocks_max.load()) {
+        heap_blocks_max.store(blocks);
+    }
+}
+
 u64 PS4_SYSV_ABI MaterialPressureProbe(u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
     static const u64 original = Core::GuestHooks::OriginalEntry("MaterialPressure");
     if (original == 0) {
@@ -1342,6 +1377,16 @@ u64 PS4_SYSV_ABI MaterialMoveProbe(u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a
     static const u64 original = Core::GuestHooks::OriginalEntry("MaterialMove");
     if (original == 0) {
         return 0;
+    }
+    // A2 step 1 (engine ownership plan, 2026-11-29): TLG_VKB_NO_HEAP_MOVER=1 = the PS4 heap mover never moves (the guest heap is the game's copy; the
+    // textures live in Vulkan memory), so PrepareMaterial never builds its label packet nor waits on it
+    static const bool no_mover = [] { const char* e = std::getenv("TLG_VKB_NO_HEAP_MOVER"); return e != nullptr && e[0] == '1'; }();
+    if (static std::atomic<u64> calls{0}; calls.fetch_add(1, std::memory_order_relaxed) % 64 == 0) {
+        SampleGuestHeap();
+    }
+    if (no_mover) {
+        material_probe[5].fetch_add(1, std::memory_order_relaxed);
+        return 0x8000000000000000ull;
     }
     const bool sink = Core::Vkb::Stream::MoverSinkBegin(); // issue 130: its copies ahead of every draw made after its swap
     const u32 result = static_cast<u32>(reinterpret_cast<GuestFunction6>(original)(a0, a1, a2, a3, a4, a5));
@@ -1389,7 +1434,11 @@ nlohmann::json FreeHoldReport() {
                                     {"ge_64MB", {hold_bucket_count[4].load(), hold_bucket_bytes[4].load()}}, {"unknown_size", {hold_bucket_count[5].load(), hold_bucket_bytes[5].load()}},
                                     {"note", "[count, bytes] of every free the hold kept since the start"}}},
             {"material_probe", {{"pressure_helper_calls", material_probe[0].load()}, {"pressure_helper_calls_with_arg_0", material_probe[1].load()}, {"pressure_helper_did_work", material_probe[2].load()},
-                                {"move_helper_calls", material_probe[3].load()}, {"move_helper_did_work", material_probe[4].load()}}},
+                                {"move_helper_calls", material_probe[3].load()}, {"move_helper_did_work", material_probe[4].load()},
+                                {"moves_skipped_no_mover", material_probe[5].load()}}},
+            {"guest_heap", {{"samples", heap_samples.load()}, {"free_mb_last", heap_free_last.load() >> 20}, {"free_mb_min", heap_free_min.load() >> 20},
+                            {"largest_mb_last", heap_largest_last.load() >> 20}, {"largest_mb_min", heap_largest_min.load() >> 20},
+                            {"free_blocks_last", heap_blocks_last.load()}, {"free_blocks_max", heap_blocks_max.load()}}},
             {"frees_held", hold_count.load()},
             {"frees_done_at_once_raster_already_past", hold_at_once.load()},
             {"held_frees_released", hold_released.load()},

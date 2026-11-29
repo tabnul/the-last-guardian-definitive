@@ -2003,6 +2003,13 @@
       "mode": "call",
       "handler": "scene_prepare_skin",
       "expect": "554889e541574156"
+    },
+    {
+      "name": "ScenePrepareMaterial",
+      "ghidra": "0x1e13270",
+      "mode": "call",
+      "handler": "scene_prepare_material",
+      "expect": "554889e541574156"
     }
   ]
 }
