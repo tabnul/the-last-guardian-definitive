@@ -192,6 +192,14 @@
 // | 0x200 for HDR and & ~0x40 with rsp + 0x7c), 3 vertices, inputs cleared, the history index V9 + 0x1580 flips; else O = the lighting set. O goes to rsp + 0x3b0.
 // After: rcx = the view, r12 = E, r13 = the device.
 //
+// S21 (L8199-8414), O = rsp + 0x3b0 (S20's output set). Custom items: targets O with the current env + 0x48, depth-stencil + 0x3bf8, rasterizer + 0x3c40,
+// blend + 0x3d18, items with + 0x238 bit 3: virtual + 0x58 (item, 8, E). Without scene + 0x300 bit 1 (rsp + 0x368): FullscreenPassSequence phase 1 (device, E, O,
+// previous env + 0x48, view, previous depth view). Pro off. TransparentListPass (device, O, E, previous env twice, view, rsp + 0x380, not bit 2, 0). When an
+// item has bit 4: 0x01c7f9c0 (device, O + 0x20), targets O with the current env + 0x48, rasterizer + 0x3c40, ctx + 0xb10 / + 0xb18 = + 0x4080, the current depth
+// view, items with bit 4: virtual + 0x58 (item, 0x10, E). Then depth-stencil + 0x3bf8, blend + 0x3ca8, rasterizer + 0x3c18, vertex buffer 0 = + 0x4018 (stride
+// 0x10), input layout + 0x3d68, topology 5; on a camera cut (FrameData + 0x31ea8) or engine core + 0x1bc the velocity target is cleared to 0.
+// After: r12 = E, r13 = the device.
+//
 // A6b-a, the object id buffers (line notes L2011-2451). When the view has any of its six instance features on (view + 0x510 / 0x528 / 0x540 / 0x558 / 0x570 / 0x588)
 // and the engine core's object system exists (0x069a1b40 + 0xf0 -> [0]), its item list (system + 0x20, 0x50 bytes an item, count + 0x40; the number of items the GPU
 // lists are sized for at + 0x28; lock + 0x50) fills three write-discard buffers of the render device for the GPU:
@@ -395,6 +403,7 @@ std::atomic<u64> s18a_frames{0}, s18a_applied{0};
 std::atomic<u64> s18b_frames{0}, s18b_depth_flag{0}, s18b_shadow_mask{0}, s18b_boxes{0}, s18b_forward{0};
 std::atomic<u64> s19_frames{0}, s19_callbacks{0}, s19_gpu_jobs{0};
 std::atomic<u64> s20_frames{0}, s20_forward{0}, s20_resolve{0};
+std::atomic<u64> s21_frames{0}, s21_bit3{0}, s21_bit4{0}, s21_fullscreen{0}, s21_cuts{0};
 std::atomic<u64> s4_frames{0}, s4_probes{0}, s4_items{0}, s4_decals{0}, s4_decal_lights{0};
 constexpr u64 SceneRecordsEnd = 0x01c5c67d, SortFn = 0x024bd948, ItemCompare = 0x01c6cc80, DecalRecord = 0x01c59160, CasterList = 0x01c804a0,
               FrameHook = 0x01d4c160, FrameHookObject = 0x069a3838;
@@ -3699,6 +3708,88 @@ u64 PS4_SYSV_ABI TemporalResolve(GuestHooks::MidContext* c) {
     return Global(0x01c6723c);
 }
 
+u64 PS4_SYSV_ABI LateCallbacks(GuestHooks::MidContext* c) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 rd = c->r13, view = c->rcx, sp = c->rsp, e = c->r12;
+    const u64 out = R<u64>(sp + 0x3b0);
+    if (R<u32>(out + 0x80) >= 9 && R<u32>(view + 0x438) != 0) {
+        return 0; // the engine's assert path
+    }
+    const auto items = [&](u8 bit, u32 kind) {
+        for (u32 i = 0; i < R<u32>(view + 0x438); ++i) {
+            const u64 item = R<u64>(R<u64>(view + 0x430) + 8ull * static_cast<s32>(i));
+            if ((R<u8>(item + 0x238) & bit) != 0) {
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u64)>(Virtual(item, 0x58))(item, kind, e);
+                (kind == 8 ? s21_bit3 : s21_bit4).fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    };
+    if (R<u32>(view + 0x438) != 0) {
+        SetTargetList(rd, out, R<u64>(R<u64>(rd + 0x3b0) + 0x48));
+        const u64 ctx = R<u64>(rd + 0x2d8);
+        if (R<u64>(ctx + 0x46c8) != R<u64>(rd + 0x3bf8)) {
+            W<u64>(ctx + 0x46c8, R<u64>(rd + 0x3bf8));
+            W<u8>(ctx + 0x46d8, 1);
+        }
+        SetRasterizer(rd, 0x3c40, 0);
+        SetBlend(rd, 0x3d18);
+        items(8, 8);
+    }
+    if (R<u32>(sp + 0x368) == 0) {
+        const u64 previous = R<u64>(rd + 0x3a8);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u64, u32)>(Global(0x01c782a0))(rd, e, out, R<u64>(previous + 0x48), view,
+                                                                                                  R<u64>(R<u64>(previous + 0x50) + 0x48), 1);
+        s21_fullscreen.fetch_add(1, std::memory_order_relaxed);
+    }
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(ProOff))(rd);
+    {
+        const u32 not_bit2 = ((R<u32>(R<u64>(view + 0x448) + 0x300) >> 2) & 1) ^ 1;
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u64, u64, u64, u64)>(Global(0x01c72a20))(rd, out, e, R<u64>(rd + 0x3a8), R<u64>(rd + 0x3a8), view,
+                                                                                                            R<u32>(sp + 0x380), not_bit2, 0);
+    }
+    {
+        bool any = false;
+        for (u32 i = 0; i < R<u32>(view + 0x438) && !any; ++i) {
+            any = (R<u8>(R<u64>(R<u64>(view + 0x430) + 8ull * static_cast<s32>(i)) + 0x238) & 0x10) != 0;
+        }
+        if (any) {
+            reinterpret_cast<Call2>(Global(0x01c7f9c0))(rd, R<u64>(out + 0x20));
+            SetTargetList(rd, out, R<u64>(R<u64>(rd + 0x3b0) + 0x48));
+            SetRasterizer(rd, 0x3c40, 0);
+            const u64 ctx = R<u64>(rd + 0x2d8);
+            W<u64>(ctx + 0xb10, R<u64>(rd + 0x4080));
+            W<u64>(ctx + 0xb18, R<u64>(R<u64>(R<u64>(rd + 0x3b0) + 0x50) + 0x48));
+            items(0x10, 0x10);
+        }
+    }
+    {
+        const u64 ctx = R<u64>(rd + 0x2d8);
+        if (R<u64>(ctx + 0x46c8) != R<u64>(rd + 0x3bf8)) {
+            W<u64>(ctx + 0x46c8, R<u64>(rd + 0x3bf8));
+            W<u8>(ctx + 0x46d8, 1);
+        }
+        SetBlend(rd, 0x3ca8);
+        SetRasterizer(rd, 0x3c18, 0);
+        W<u64>(R<u64>(rd + 0x2d8) + 0x70, R<u64>(rd + 0x4018));
+        W<u32>(R<u64>(rd + 0x2d8) + 0x170, 0x10);
+        W<u32>(R<u64>(rd + 0x2d8) + 0x1f0, 0);
+        W<u64>(R<u64>(rd + 0x2d8) + 0x68, R<u64>(rd + 0x3d68));
+        Topology(rd, 5);
+    }
+    if (R<u32>(R<u64>(sp + 0xc8) + 0x31ea8) != 0 || R<u32>(R<u64>(Global(EngineCore)) + 0x1bc) != 0) {
+        std::memset(reinterpret_cast<void*>(sp + 0x860), 0, 0x10);
+        const u64 velocity = R<u64>(R<u64>(rd + 0x8920 + 8ull * R<u32>(rd + 0x8918)) + 0x60);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(ClearRtv))(R<u64>(rd + 0x2d8), velocity, sp + 0x860);
+        s21_cuts.fetch_add(1, std::memory_order_relaxed);
+    }
+    c->r12 = e;
+    c->r13 = rd;
+    s21_frames.fetch_add(1, std::memory_order_relaxed);
+    return Global(0x01c67866);
+}
+
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* c) {
     SceneRecordsVerifyEnd(c); // S4's verify end sits at this address
     if (LegacyOn()) {
@@ -3730,6 +3821,8 @@ nlohmann::json Report() {
             {"s3_light_records", {{"frames", s3_frames.load()}, {"lights", s3_lights.load()}, {"second_buffer", s3_second.load()}, {"projectors", s3_projectors.load()},
                                   {"verify_frames", s3_verify_frames.load()}, {"verify_records", s3_verify_records.load()}, {"verify_exact", s3_verify_exact.load()},
                                   {"verify_close", s3_verify_close.load()}, {"verify_differ", s3_verify_differ.load()}, {"first_differ_offset", s3_first_differ_offset.load()}}},
+            {"s21_late_callbacks", {{"frames", s21_frames.load()}, {"bit3", s21_bit3.load()}, {"bit4", s21_bit4.load()}, {"fullscreen", s21_fullscreen.load()},
+                                    {"cuts", s21_cuts.load()}}},
             {"s20_temporal", {{"frames", s20_frames.load()}, {"forward", s20_forward.load()}, {"resolve", s20_resolve.load()}}},
             {"s19_transparents", {{"frames", s19_frames.load()}, {"callbacks", s19_callbacks.load()}, {"gpu_jobs", s19_gpu_jobs.load()}}},
             {"s18b_late_decals", {{"frames", s18b_frames.load()}, {"depth_flag", s18b_depth_flag.load()}, {"shadow_mask", s18b_shadow_mask.load()}, {"boxes", s18b_boxes.load()},

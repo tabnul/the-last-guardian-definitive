@@ -96,6 +96,10 @@ u64 PS4_SYSV_ABI Transparents(GuestHooks::MidContext* context);
 /// S20, the view + 0x780 forward list and the temporal resolve: mid hook at 0x01c66b57 (S19's end), continues at 0x01c6723c.
 u64 PS4_SYSV_ABI TemporalResolve(GuestHooks::MidContext* context);
 
+/// S21, the bit-3 callbacks, the second fullscreen sequence, the second transparent list pass, the bit-4 callbacks, the post states and the velocity clear on
+/// cuts: mid hook at 0x01c6723c (S20's end), continues at 0x01c67866.
+u64 PS4_SYSV_ABI LateCallbacks(GuestHooks::MidContext* context);
+
 /// The object id buffers (A6b-a): mid hook at 0x01c5c67d, continues at 0x01c5d2a4.
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* context);
 
