@@ -51,6 +51,11 @@ u64 PS4_SYSV_ABI ModifierTask(u64, u64, u64, u64, u64, u64, u64, u64);
 /// "world_deferred_drain".
 u64 PS4_SYSV_ABI DeferredDrain(u64 budget_us, u64, u64, u64, u64, u64, u64, u64);
 
+/// A17d, the event handler run (ghidra 0x01d27c60, rdi = the handler), called by the three event phases: the handler's bindings kept
+/// subscribed to its event source, then each queued event offered to the matching bindings (registered callbacks, messages to named objects,
+/// Lua chunks and functions through Havok Script). Call hook "world_event_handler".
+u64 PS4_SYSV_ABI EventHandlerRun(u64 handler, u64, u64, u64, u64, u64, u64, u64);
+
 /// A17d, Task:EventPrePhysics / Task:EventBeginFrame (ghidra 0x01d0bf50 / 0x01d0c180): every event handler of that phase (+ 0x68 == 1 / 2)
 /// of the event manager (app + 0xd0, list + 0x30) run (0x01d27c60). Call hooks "world_event_pre_physics", "world_event_begin_frame".
 u64 PS4_SYSV_ABI EventPrePhysics(u64, u64, u64, u64, u64, u64, u64, u64);

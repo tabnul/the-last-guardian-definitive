@@ -13,6 +13,7 @@
 #include <vector>
 #include <nlohmann/json.hpp>
 
+#include "common/logging/log.h"
 #include "native/native_draw.h"
 #include "native/native_world.h"
 
@@ -1083,6 +1084,420 @@ u64 PS4_SYSV_ABI DeferredDrain(u64 budget_us, u64, u64, u64, u64, u64, u64, u64)
     return (1ull << 63) | left;
 }
 
+// ---- the event handler run (ghidra 0x01d27c60), called by the three event phases ----
+namespace {
+constexpr u64 EventRegistry = 0x069a25d0, NameTableAt = 0x02716230;
+std::atomic<u64> handler_runs{0}, handler_events{0}, handler_actions[6]{};
+
+const char* NameTextOf(u32 id) {
+    return reinterpret_cast<const char*>(R<u64>(Global(NameTableAt) + 0x20ull * id));
+}
+void NameRefRaw(u32 id) {
+    std::atomic_ref<s32>(*reinterpret_cast<s32*>(Global(NameTableAt) + 0x20ull * id + 0x10)).fetch_add(1);
+}
+void NameUnref(u32 id) {
+    if (id != 0 && std::atomic_ref<s32>(*reinterpret_cast<s32*>(Global(NameTableAt) + 0x20ull * id + 0x10)).fetch_sub(1) == 1) {
+        CallA(0x01e45a60, u64{id});
+    }
+}
+/// A name slot cleared (its reference dropped).
+void NameDrop(u64 slot) {
+    if (const u32 id = R<u32>(slot); id != 0) {
+        NameUnref(id);
+        W<u32>(slot, 0);
+    }
+}
+/// A name slot set to `id` (the engine's order: the new reference first, even for name 0).
+void NameSet(u64 slot, u32 id) {
+    if (R<u32>(slot) == id) {
+        return;
+    }
+    NameRefRaw(id);
+    NameDrop(slot);
+    W<u32>(slot, id);
+}
+/// The event registry's callback for an action id (16 chains at registry + 0x870; node: id + 0, function + 8, next + 0x10). The first node
+/// with the id answers, with or without a function.
+u64 EventCallback(u32 id) {
+    for (u64 n = R<u64>(R<u64>(Global(EventRegistry)) + 0x870 + 8ull * (id & 0xf)); n != 0; n = R<u64>(n + 0x10)) {
+        if (R<u32>(n) == id) {
+            return R<u64>(n + 8);
+        }
+    }
+    return 0;
+}
+
+// Havok Script (Lua) entry points the engine calls; its stack top is state + 0x48, base + 0x50, 16-byte values (tag + 0, value + 8)
+struct LuaValue {
+    u64 tag;
+    u64 value;
+};
+void LuaLock() {
+    const u64 o = R<u64>(R<u64>(Global(App)) + 0x40);
+    if (const u64 self = CallA(PthreadSelf); R<u64>(o + 0x10) != self) {
+        CallA(MutexLock, o + 8);
+        W<u64>(o + 0x10, self);
+    }
+    W<s32>(o + 0x18, R<s32>(o + 0x18) + 1);
+}
+void LuaUnlock() {
+    const u64 o = R<u64>(R<u64>(Global(App)) + 0x40);
+    W<s32>(o + 0x18, R<s32>(o + 0x18) - 1);
+    if (R<s32>(o + 0x18) == 0) {
+        W<u64>(o + 0x10, 0);
+        CallA(MutexUnlock, o + 8);
+    }
+}
+u64 LuaState() {
+    const u64 holder = R<u64>(R<u64>(R<u64>(Global(App)) + 0x40) + 0x20);
+    return holder != 0 ? R<u64>(holder + 8) : 0;
+}
+/// The Lua global named like "a.b.c" looked up segment by segment (each table lookup left on the stack); true when it ends on a function.
+bool LuaFindFunction(u64 L, u32 name) {
+    char text[0x400];
+    std::strncpy(text, NameTextOf(name), 0x3ff);
+    text[0x3ff] = 0;
+    char* segment = text;
+    for (;;) {
+        char* dot = std::strchr(segment, '.');
+        if (dot != nullptr) {
+            *dot = 0;
+        }
+        u32 tag;
+        u64 value;
+        if (segment == text) {
+            tag = R<u32>(L + 0x70); // the globals table
+            value = R<u64>(L + 0x78);
+        } else {
+            tag = R<u32>(R<u64>(L + 0x48) - 0x10);
+            value = R<u64>(R<u64>(L + 0x48) - 8);
+        }
+        CallA(0x01d505e0, L, reinterpret_cast<u64>(segment), u64{std::strlen(segment)});
+        const u64 key = R<u64>(L + 0x48);
+        const LuaValue r = reinterpret_cast<LuaValue(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Global(0x01ebb360))(
+            L, tag, value, R<u32>(key - 0x10), R<u64>(key - 8));
+        const u64 top = R<u64>(L + 0x48);
+        W<u32>(top - 0x10, static_cast<u32>(r.tag));
+        W<u64>(top - 8, r.value);
+        W<u64>(L + 0x48, top);
+        if (top - 0x10 < R<u64>(L + 0x50)) {
+            break;
+        }
+        const u32 t = R<u32>(top - 0x10) & 0xf;
+        if (t - 9 < 2 || t > 8 || dot == nullptr) {
+            break;
+        }
+        segment = dot + 1;
+        if (t != 5) { // only a table goes on
+            break;
+        }
+    }
+    const u64 top = R<u64>(L + 0x48);
+    return top - 0x10 >= R<u64>(L + 0x50) && (R<u32>(top - 0x10) & 0xf) - 9 < 2;
+}
+/// The handler function called with (handler, binding, the event's three names), one result.
+s32 LuaCallHandler(u64 L, u64 h, u64 b, u64 ev) {
+    CallA(0x01d519c0, L, h);
+    CallA(0x01d519c0, L, b);
+    for (const u32 off : {0xcu, 0x10u, 0x14u}) {
+        const u32 id = R<u32>(ev + off);
+        CallA(0x01d505e0, L, reinterpret_cast<u64>(NameTextOf(id)), u64{R<u16>(Global(NameTableAt) + 0x20ull * id + 0x14)});
+    }
+    return static_cast<s32>(CallA(0x01e9aa50, L, u64{5}, u64{1}, u64{0}));
+}
+/// A failed call: its message (or "Lua unknown error") popped and printed.
+void LuaReportError(u64 L) {
+    u64 top = R<u64>(L + 0x48);
+    u64 message = 0;
+    if (top - 0x10 >= R<u64>(L + 0x50)) {
+        message = CallA(0x01e75cd0, L, top - 0x10, u64{0});
+        top = R<u64>(L + 0x48);
+    }
+    W<u64>(L + 0x48, top - 0x10);
+    reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, ...)>(Global(0x01d4cc10))(L, Global(0x025937c6), message != 0 ? message : Global(0x025937b4));
+}
+/// The stack back to `saved` bytes above its base (new slots cleared), as the engine's inlined settop does.
+void LuaRestore(u64 L, u64 saved) {
+    const u64 shifted = saved << 0x1c;
+    u64 target;
+    if (static_cast<s32>(saved >> 4) >= 0) {
+        target = static_cast<u64>(static_cast<s64>(shifted) >> 0x1c) + R<u64>(L + 0x50);
+        for (u64 p = R<u64>(L + 0x48); p < target; p += 0x10) {
+            W<u32>(p, 0);
+        }
+    } else {
+        target = static_cast<u64>(static_cast<s64>(shifted + 0x100000000ull) >> 0x1c) + R<u64>(L + 0x48);
+    }
+    W<u64>(L + 0x48, target);
+}
+/// An engine array of 4-byte entries (data + 0, count + 8, capacity + 0xc, allocator + 0x10, lock + 0x14), on this thread's allocator.
+struct NameArray {
+    u64 data = 0;
+    u32 count = 0, capacity = 0, allocator = 0, lock = 0;
+};
+u32 ThreadAllocatorIndex() {
+    const u64 a = R<u64>(GuestTcb() - 0x40);
+    return a != 0 ? R<u32>(a + 0x18) : 0;
+}
+void FreeNames(NameArray& a, bool names) {
+    if (names) {
+        for (u32 k = 0; k < a.count; ++k) {
+            NameDrop(a.data + 4ull * k);
+        }
+    }
+    if (a.data != 0) {
+        FreeBlock(a.data);
+    }
+}
+
+/// One action of a binding for event `ev`; `go_on` (the binding's + 0x38) may be changed by a Lua handler's boolean result.
+void HandlerAction(u64 h, u64 b, u64 ev, u32& go_on) {
+    const u32 kind = R<u32>(b + 0x2c);
+    if (kind > 5) {
+        return;
+    }
+    handler_actions[kind].fetch_add(1, std::memory_order_relaxed);
+    switch (kind) {
+    case 0: { // a registered callback by id (+ 0x30) with the binding's argument (+ 0x34)
+        if (const u64 fn = EventCallback(R<u32>(b + 0x30)); fn != 0) {
+            u32 zero = 0;
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(fn)(h, ev, b + 0x34, reinterpret_cast<u64>(&zero),
+                                                                              Global(0x069a2504));
+        }
+        return;
+    }
+    case 1:
+    case 2: { // a message to a named object (+ 0x30, resolved relative to the handler): the binding's name (1) or the event's (2)
+        if (R<u32>(b + 0x30) == 0) {
+            return;
+        }
+        alignas(16) u32 out[4] = {};
+        CallA(0x01e1ca70, reinterpret_cast<u64>(out), h, b + 0x30);
+        const u32 id = out[0];
+        if (id != 0) {
+            alignas(16) u8 target[0x400] = {};
+            u64 extra = 0;
+            if (CallA(0x01d8d2f0, reinterpret_cast<u64>(NameTextOf(id)), reinterpret_cast<u64>(target), reinterpret_cast<u64>(&extra)) != 0) {
+                const u64 name_at = kind == 2 ? ev + 0x14 : b + 0x34;
+                alignas(16) u8 message[0x20] = {};
+                CallA(0x01e22b00, reinterpret_cast<u64>(message), reinterpret_cast<u64>(NameTextOf(R<u32>(name_at))), reinterpret_cast<u64>(target));
+                CallA(0x01d25700, reinterpret_cast<u64>(target), extra, reinterpret_cast<u64>(message), u64{1});
+            }
+            NameDrop(reinterpret_cast<u64>(target) + 0x18);
+            NameDrop(reinterpret_cast<u64>(target) + 0x14);
+        }
+        NameDrop(reinterpret_cast<u64>(&out[2]));
+        NameDrop(reinterpret_cast<u64>(&out[1]));
+        NameUnref(id);
+        return;
+    }
+    case 3: { // a Lua chunk (+ 0x30 its text) run
+        if (R<u32>(b + 0x30) == 0) {
+            return;
+        }
+        LuaLock();
+        const u64 L = LuaState();
+        if (L == 0) {
+            LOG_CRITICAL(Core, "[world] Havok Script: no Lua state for an event chunk (the engine asserts here)");
+            std::abort();
+        }
+        if (static_cast<s32>(CallA(0x01e7e2a0, L, R<u64>(L + 0x10) + 0x558, reinterpret_cast<u64>(NameTextOf(R<u32>(b + 0x30))))) != 0 ||
+            static_cast<s32>(CallA(0x01e9aa50, L, u64{0}, u64{0xffffffffu}, u64{0})) != 0) {
+            LuaReportError(L);
+        }
+        LuaUnlock();
+        return;
+    }
+    case 4: { // a Lua function (+ 0x30 "a.b.c"): a boolean result says whether later bindings still run
+        if (R<u32>(b + 0x30) == 0) {
+            return;
+        }
+        LuaLock();
+        const u64 L = LuaState();
+        const u64 saved = R<u64>(L + 0x48) - R<u64>(L + 0x50);
+        if (LuaFindFunction(L, R<u32>(b + 0x30))) {
+            if (LuaCallHandler(L, h, b, ev) != 0) {
+                LuaReportError(L);
+            } else if (const u64 top = R<u64>(L + 0x48); top - 0x10 >= R<u64>(L + 0x50)) {
+                const u32 t = R<u32>(top - 0x10) & 0xf;
+                if (t - 9 >= 2 && t <= 8 && t == 1) {
+                    go_on = R<u32>(top - 8) != 0 ? 1 : 0;
+                }
+            }
+        }
+        LuaRestore(L, saved);
+        LuaUnlock();
+        return;
+    }
+    case 5: { // a Lua function returning callback lists: each (id, two names, a value) run as a registered callback
+        const u32 index = ThreadAllocatorIndex();
+        NameArray ids, names_b, values, names_d;
+        names_d.allocator = ids.allocator = names_b.allocator = values.allocator = index;
+        if (R<u32>(b + 0x30) != 0) {
+            LuaLock();
+            const u64 L = LuaState();
+            const u64 saved = R<u64>(L + 0x48) - R<u64>(L + 0x50);
+            if (LuaFindFunction(L, R<u32>(b + 0x30))) {
+                if (LuaCallHandler(L, h, b, ev) != 0) {
+                    LuaReportError(L);
+                } else if (const u64 top = R<u64>(L + 0x48); top - 0x10 >= R<u64>(L + 0x50)) {
+                    const u32 t = R<u32>(top - 0x10) & 0xf;
+                    if (t == 0xc || t == 5) {
+                        CallA(0x01d25010, L, reinterpret_cast<u64>(&ids), reinterpret_cast<u64>(&names_b), reinterpret_cast<u64>(&values),
+                              reinterpret_cast<u64>(&names_d));
+                    }
+                }
+            }
+            LuaRestore(L, saved);
+            LuaUnlock();
+            for (u32 k = 0; k < ids.count; ++k) {
+                const u32 id = R<u32>(ids.data + 4ull * k);
+                if (id == R<u32>(Global(0x069a2500))) {
+                    continue;
+                }
+                if (const u64 fn = EventCallback(id); fn != 0) {
+                    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(fn)(h, ev, names_b.data + 4ull * k, values.data + 4ull * k,
+                                                                                      names_d.data + 4ull * k);
+                }
+            }
+        }
+        FreeNames(values, false);
+        FreeNames(names_b, true);
+        FreeNames(ids, true);
+        FreeNames(names_d, true);
+        return;
+    }
+    default:
+        return;
+    }
+}
+} // namespace
+
+u64 PS4_SYSV_ABI EventHandlerRun(u64 h, u64, u64, u64, u64, u64, u64, u64) {
+    // ghidra 0x01d27c60 (rdi = the handler): its bindings (+ 0x50, 0x48... each) kept matched to their event sources, then every queued event
+    // of its source (+ 0x48) offered to the bindings that match it
+    if (Off("events")) {
+        return 0;
+    }
+    handler_runs.fetch_add(1, std::memory_order_relaxed);
+    if (R<u32>(h + 0x30) == 0) {
+        if (R<u32>(h + 0x70) != 0 && R<u64>(h + 0x48) != 0) {
+            CallA(0x01777320, R<u64>(h + 0x48));
+        }
+        return 1ull << 63;
+    }
+    const u64 bindings = h + 0x50;
+    const u64 source_at = h + 0x48;
+    const u64 registry = R<u64>(Global(EventRegistry));
+    ArrayLock(bindings);
+    // the source changed (+ 0x20 bits 0-1): old subscriptions dropped, a new source (bit 0) taken from + 0x6c, the bindings' links cleared
+    if (const u32 flags = R<u32>(h + 0x20); (flags & 3) != 0) {
+        if (const u64 rec = R<u64>(source_at); rec != 0 && R<u32>(rec + 0x30) != 0) {
+            for (s32 i = R<s32>(rec + 0x30) - 1; i >= 0; --i) {
+                const u64 e = R<u64>(R<u64>(source_at) + 0x28) + 0xcull * static_cast<u32>(i);
+                for (u32 k = R<u32>(e + 8); k != 0; --k) {
+                    CallA(0x01d2a190, registry, e, e + 4, source_at);
+                }
+            }
+        }
+        if ((flags & 1) != 0) {
+            const u64 fresh = CallA(0x01d2b460, u64{R<u32>(h + 0x6c)});
+            const u64 old = std::atomic_ref<u64>(*reinterpret_cast<u64*>(source_at)).exchange(fresh);
+            if (fresh != old) {
+                AddRef(fresh);
+                Release(old);
+            }
+        }
+        for (u32 i = 0, n = R<u32>(h + 0x58); i < n; ++i) {
+            const u64 b = R<u64>(R<u64>(bindings) + 8ull * i);
+            NameDrop(b + 0x3c);
+            NameDrop(R<u64>(R<u64>(bindings) + 8ull * i) + 0x40);
+        }
+        W<u8>(h + 0x20, R<u8>(h + 0x20) & 0xfc);
+    }
+    const u32 nb = R<u32>(h + 0x58);
+    if (R<u64>(source_at) != 0 && nb != 0) {
+        // each binding's target name (+ 0x28; ".x" resolved relative to the handler, else "[invalid]") and its subscription (+ 0x24 / + 0x44
+        // against the subscribed + 0x3c / + 0x40)
+        for (u32 i = 0; i < nb; ++i) {
+            const auto binding = [&] { return R<u64>(R<u64>(bindings) + 8ull * i); };
+            u64 b = binding();
+            if (R<u32>(b + 0x48) != R<u32>(b + 0x28)) {
+                NameSet(b + 0x48, R<u32>(b + 0x28));
+                const u32 target = R<u32>(b + 0x28);
+                if (NameTextOf(target)[0] == '.') {
+                    alignas(16) u32 out[4] = {};
+                    CallA(0x01e1ca70, reinterpret_cast<u64>(out), h, b + 0x28);
+                    u32 resolved = out[0];
+                    if (resolved == 0) {
+                        static const u32 invalid = [] {
+                            const char* text = reinterpret_cast<const char*>(Global(0x02592da4)); // "[invalid]"
+                            const u64 hash = CallA(0x01e45080, reinterpret_cast<u64>(text));
+                            return static_cast<u32>(CallA(0x01e45240, reinterpret_cast<u64>(text), hash & 0xffffffffu, u64{9}, u64{0}));
+                        }();
+                        // the engine keeps this name in its own static (0x069a25c8, guard 0x069a25c0); ours is the same interned id
+                        resolved = R<u8>(Global(0x069a25c0)) != 0 ? R<u32>(Global(0x069a25c8)) : invalid;
+                    }
+                    NameSet(b + 0x44, resolved);
+                    NameDrop(reinterpret_cast<u64>(&out[2]));
+                    NameDrop(reinterpret_cast<u64>(&out[1]));
+                    NameDrop(reinterpret_cast<u64>(&out[0]));
+                } else {
+                    NameSet(b + 0x44, target);
+                }
+            }
+            if (R<u32>(b + 0x24) != R<u32>(b + 0x3c) || R<u32>(b + 0x44) != R<u32>(b + 0x40)) {
+                const u64 wanted = b + 0x24, wanted_target = b + 0x44;
+                if (R<u32>(b + 0x3c) != 0 || R<u32>(b + 0x40) != 0) {
+                    CallA(0x01d2a190, registry, b + 0x3c, b + 0x40, source_at);
+                    NameDrop(binding() + 0x3c);
+                    NameDrop(binding() + 0x40);
+                }
+                if ((R<u32>(wanted) != 0 || R<u32>(wanted_target) != 0) &&
+                    static_cast<u32>(CallA(0x01d2b600, registry, wanted, wanted_target, source_at)) != 0) {
+                    const u32 event_name = R<u32>(wanted);
+                    NameSet(binding() + 0x3c, event_name);
+                    const u32 target_name = R<u32>(wanted_target);
+                    NameSet(binding() + 0x40, target_name);
+                }
+            }
+        }
+        // the queued events (popped by 0x013c8d70 into a counted slot), each offered to the matching bindings in order; a binding whose
+        // + 0x38 is 0 (or a Lua handler that answered false) ends the offer
+        if (const u64 rec = R<u64>(source_at); R<u32>(rec + 0x30) != 0 && R<u32>(rec + 0x40) != 0) {
+            const u32 count = R<u32>(h + 0x58);
+            u64 ev = 0;
+            if (static_cast<u32>(CallA(0x013c8d70, rec, reinterpret_cast<u64>(&ev))) != 0) {
+                if (count == 0) {
+                    while (static_cast<u32>(CallA(0x013c8d70, R<u64>(source_at), reinterpret_cast<u64>(&ev))) != 0) {
+                    }
+                } else {
+                    do {
+                        handler_events.fetch_add(1, std::memory_order_relaxed);
+                        for (u32 j = 0; j < count; ++j) {
+                            const u64 b = R<u64>(R<u64>(bindings) + 8ull * j);
+                            const u32 event_name = R<u32>(b + 0x3c), target_name = R<u32>(b + 0x40);
+                            if ((event_name != 0 && event_name != R<u32>(ev + 0xc)) || (target_name != 0 && target_name != R<u32>(ev + 0x10))) {
+                                continue;
+                            }
+                            u32 go_on = R<u32>(b + 0x38);
+                            HandlerAction(h, b, ev, go_on);
+                            if (go_on == 0) {
+                                break;
+                            }
+                        }
+                    } while (static_cast<u32>(CallA(0x013c8d70, R<u64>(source_at), reinterpret_cast<u64>(&ev))) != 0);
+                }
+            }
+            const u64 last = ev;
+            ev = 0;
+            Release(last);
+        }
+    }
+    ArrayUnlock(bindings);
+    return 1ull << 63;
+}
+
 namespace {
 void EventPhase(u32 phase) {
     event_runs[phase - 1].fetch_add(1, std::memory_order_relaxed);
@@ -1124,6 +1539,9 @@ u64 FindHandler(const char* name) {
     if (n == "world_step") {
         return reinterpret_cast<u64>(&WorldStep);
     }
+    if (n == "world_event_handler") {
+        return reinterpret_cast<u64>(&EventHandlerRun);
+    }
     if (n == "world_deferred_drain") {
         return reinterpret_cast<u64>(&DeferredDrain);
     }
@@ -1162,6 +1580,9 @@ nlohmann::json Report() {
             {"step", {{"runs", step_runs.load()}, {"jobs", step_jobs.load()}, {"gathered", gathered}}},
             {"modifier", {{"runs", modifier_runs.load()}, {"entries_stepped", modifier_items.load()}, {"entry_changes", modifier_moves.load()},
                           {"live", {R<u32>(R<u64>(R<u64>(Global(App)) + 0xf8) + 0x140), R<u32>(R<u64>(R<u64>(Global(App)) + 0xf8) + 0x178)}}}},
+            {"event_handler", {{"runs", handler_runs.load()}, {"events", handler_events.load()},
+                               {"actions", {handler_actions[0].load(), handler_actions[1].load(), handler_actions[2].load(), handler_actions[3].load(),
+                                            handler_actions[4].load(), handler_actions[5].load()}}}},
             {"deferred_drain", {{"runs", drain_runs.load()}, {"released", drain_released.load()}, {"full", drain_full.load()}}},
             {"allocator_sweep", {{"runs", sweep_runs.load()}, {"dropped", sweep_dropped.load()}}},
             {"volumes", {{"runs", volume_runs.load()}, {"nodes", volume_nodes.load()}, {"big", volume_big.load()},
