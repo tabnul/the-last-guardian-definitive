@@ -31,6 +31,10 @@ u64 PS4_SYSV_ABI PathManagerRun(u64 manager, u64, u64, u64, u64, u64, u64, u64);
 /// jobs (our batch body). Call hook "spatial_volume_manager".
 u64 PS4_SYSV_ABI VolumeManagerRun(u64 manager, u64, u64, u64, u64, u64, u64, u64);
 
+/// navmeshmanager's run (ghidra 0x019a4370, rdi = the manager task): when the NavmeshUpdater thread is idle, the bodies that block
+/// navigation and the live navmeshes are handed to it and its semaphore signalled. Call hook "spatial_navmesh_manager".
+u64 PS4_SYSV_ABI NavmeshManagerRun(u64 manager, u64, u64, u64, u64, u64, u64, u64);
+
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
 

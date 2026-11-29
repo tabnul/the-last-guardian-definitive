@@ -537,6 +537,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "NavmeshManagerRun",
+      "ghidra": "0x19a4370",
+      "mode": "call",
+      "handler": "spatial_navmesh_manager",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "PathManagerRun",
       "ghidra": "0x18bda10",
       "mode": "call",

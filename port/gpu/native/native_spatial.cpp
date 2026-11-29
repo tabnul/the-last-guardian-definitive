@@ -315,6 +315,99 @@ u64 PS4_SYSV_ABI VolumeManagerRun(u64 m, u64, u64, u64, u64, u64, u64, u64) {
     return 1ull << 63;
 }
 
+namespace {
+std::atomic<u64> navmesh_runs{0}, navmesh_handoffs{0}, navmesh_bodies{0}, navmesh_meshes{0};
+/// An engine array of counted pointers (data + 0, count + 8, capacity + 0xc, allocator + 0x10) emptied (references dropped) and its
+/// storage set to exactly `n` entries, as the engine does before refilling it.
+void ResetCounted(u64 array, u32 n) {
+    for (u32 i = 0; i < R<u32>(array + 8); ++i) {
+        const u64 slot = R<u64>(array) + 8ull * i;
+        if (const u64 o = R<u64>(slot); o != 0) {
+            W<u64>(slot, 0);
+            Release(o);
+        }
+    }
+    W<u32>(array + 8, 0);
+    if (R<u32>(array + 0xc) == n) {
+        return;
+    }
+    W<u32>(array + 0xc, n);
+    const u64 data = R<u64>(array);
+    u64 fresh;
+    if (data != 0) {
+        const u64 a = AllocatorAt(R<u16>(data - 0xe));
+        fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(a, 0x28))(a, data, 8ull * n, 8, 1);
+    } else {
+        const u64 a = AllocatorAt(R<u32>(array + 0x10));
+        fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(a, 0x20))(a, 8ull * n, 8, 1);
+    }
+    W<u64>(array, fresh);
+}
+} // namespace
+
+u64 PS4_SYSV_ABI NavmeshManagerRun(u64 m, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("navmesh")) {
+        return 0;
+    }
+    navmesh_runs.fetch_add(1, std::memory_order_relaxed);
+    // only with navmeshes loaded (+ 0xa0) and when the updater thread is idle (its flag + 0xf8 taken here, released by the thread)
+    if (R<u32>(m + 0xa0) == 0) {
+        return 1ull << 63;
+    }
+    u32 idle = 0;
+    if (!std::atomic_ref<u32>(*reinterpret_cast<u32*>(m + 0xf8)).compare_exchange_strong(idle, 1)) {
+        return 1ull << 63;
+    }
+    // the bodies that block navigation (class 0x069af960: active + 0x30 with a shape + 0x58 that is moving (+ 0x58 bit 61), or flagged
+    // + 0x63 bit 5, or + 0xaa bits 0-2) handed over in + 0xc8
+    struct alignas(8) {
+        u64 data;
+        u32 count, capacity, allocator, lock;
+    } all{0, 0, 0, 0, 0};
+    if (const u64 a = R<u64>(GuestTcb() - 0x40); a != 0) {
+        all.allocator = R<u32>(a + 0x18);
+    }
+    CallA(0x01d897c0, R<u64>(Global(0x069af960)), reinterpret_cast<u64>(&all));
+    const u64 bodies = m + 0xc8;
+    ResetCounted(bodies, all.count);
+    for (u32 i = 0; i < all.count; ++i) {
+        const u64 b = R<u64>(all.data + 8ull * i);
+        const u64 shape = R<u64>(b + 0x58);
+        if (R<u32>(b + 0x30) == 0 || static_cast<u32>(shape) == 0) {
+            continue;
+        }
+        if (((shape >> 61) & 1) == 0 && (R<u8>(b + 0x63) & 0x20) == 0 && (R<u8>(b + 0xaa) & 7) == 0) {
+            continue;
+        }
+        AddRef(b);
+        u64 slot = b;
+        CallA(0x01246340, bodies, reinterpret_cast<u64>(&slot));
+        Release(b);
+        navmesh_bodies.fetch_add(1, std::memory_order_relaxed);
+    }
+    // the live navmeshes (+ 0x98, count + 0xa0; + 0x24 bit 0) in + 0xe0
+    const u32 n = R<u32>(m + 0xa0);
+    const u64 meshes = m + 0xe0;
+    ResetCounted(meshes, n);
+    for (u32 i = 0; i < n; ++i) {
+        const u64 mesh = R<u64>(R<u64>(m + 0x98) + 8ull * i);
+        if ((R<u8>(mesh + 0x24) & 1) == 0) {
+            continue;
+        }
+        AddRef(mesh);
+        u64 slot = mesh;
+        CallA(0x019a48d0, meshes, reinterpret_cast<u64>(&slot));
+        Release(mesh);
+        navmesh_meshes.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (all.data != 0) {
+        FreeBlock(all.data);
+    }
+    CallA(0x024bf028, R<u64>(m + 0x108), u64{1}); // sceKernelSignalSema: the NavmeshUpdater thread goes
+    navmesh_handoffs.fetch_add(1, std::memory_order_relaxed);
+    return 1ull << 63;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
     if (n == "spatial_point_tracker") {
@@ -329,6 +422,9 @@ u64 FindHandler(const char* name) {
     if (n == "spatial_volume_manager") {
         return reinterpret_cast<u64>(&VolumeManagerRun);
     }
+    if (n == "spatial_navmesh_manager") {
+        return reinterpret_cast<u64>(&NavmeshManagerRun);
+    }
     if (n == "spatial_tracking_update") {
         return reinterpret_cast<u64>(&TrackingUpdate);
     }
@@ -340,7 +436,9 @@ nlohmann::json Report() {
             {"tracking", {{"runs", tracking_runs.load()}, {"found", tracking_found.load()}, {"removed", tracking_removed.load()}}},
             {"update", {{"runs", update_runs.load()}, {"nodes", update_nodes.load()}}},
             {"paths", {{"runs", path_runs.load()}, {"steps", path_steps.load()}, {"dropped", path_dropped.load()}}},
-            {"volumes", {{"runs", volume_runs.load()}, {"jobs", volume_jobs.load()}, {"steps", volume_steps.load()}}}};
+            {"volumes", {{"runs", volume_runs.load()}, {"jobs", volume_jobs.load()}, {"steps", volume_steps.load()}}},
+            {"navmesh", {{"runs", navmesh_runs.load()}, {"handoffs", navmesh_handoffs.load()}, {"bodies", navmesh_bodies.load()},
+                         {"meshes", navmesh_meshes.load()}}}};
 }
 
 } // namespace Core::NativeSpatial
