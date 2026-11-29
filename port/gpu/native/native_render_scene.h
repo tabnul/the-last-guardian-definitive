@@ -68,6 +68,10 @@ u64 PS4_SYSV_ABI LightCull(GuestHooks::MidContext* context);
 /// S14, the deferred lighting (both light sets, compute and pixel paths): mid hook at 0x01c626e4 (S13's end), continues at 0x01c63c52.
 u64 PS4_SYSV_ABI DeferredLighting(GuestHooks::MidContext* context);
 
+/// S15, the second-list lighting pass, SSAO and AO on the async context and the graphics wait for it: mid hook at 0x01c63c52 (S14's end), continues at 0x01c64680.
+/// No PS4 packet (TLG_VKB only).
+u64 PS4_SYSV_ABI AmbientOcclusion(GuestHooks::MidContext* context);
+
 /// The object id buffers (A6b-a): mid hook at 0x01c5c67d, continues at 0x01c5d2a4.
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* context);
 

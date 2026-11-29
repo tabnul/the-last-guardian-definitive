@@ -126,6 +126,15 @@
 // (0x02479810) of (L + 0x84 + 7) / 8 x (L + 0x88 + 7) / 8 with CS + 0x1008[8 or 9], targets back; pixel: VS + 0x6a8, PS + 0x8e8[0x19 ..], a 3-vertex draw; slots
 // cleared. After: r14 = the view, r13 = the render device, r12 = E, rdx = E[0]; rsp + 0x368 / + 0x3b0 = T0 / T1, + 0x380 = L + 0x50.
 //
+// S15 (L6244-6609). View + 0x6c0 (not with scene + 0x300 bit 1): blend + 0x3cd0, rasterizer + 0x3c58 (0x10), topology 5, VS + 0x698, PS + 0xa58, the lighting inputs
+// (current env depth, G-buffer views, 0, T0, T1, E[4] -> + 0x20 -> + 0x48, + 0x4448, + 0x4458, E[7] + 0x18, 0, 0, 0, + 0x4060) in ctx + 0x980, a 3-vertex draw.
+// Async context A: the 10 global CBs; env feature bit 7: SSAO_ComputePasses (0x01ee43e0); bit 6: the AO history holder H (E2 + 0x50) flips its index (+ 0x14) when
+// the view runs (+ 0xa4c == -1); without shadowed lights (render device + 0x4410 / + 0x4414) the plain AO (CS globals + 0x10e8 into H[3 + index] + 0x50),
+// else the shadowed AO (12 inputs: projector views + 0x4120 .. 0x4138, shadow views + 0x4188 .. 0x41a0, + 0x4450, + 0x4470, E2[7] + 0x68, the previous history;
+// CB 12 = H[8] with its jitter (when engine core + 0x1bc == 0: the "_default_env" parameters + 0x2cc / + 0x2d0, two sines of the frame counter H + 0x10),
+// CS globals + 0x1008[0xe + shadowed count (1..4), else 0x13]); both dispatch (H.w + 7) / 8 x (H.h + 7) / 8. A waits for its compute and gives a label that the
+// graphics stream waits for (the engine's WAIT_REG_MEM; census only here). After: r13 = the render device, r8 = the view, rsp + 0x370 = feature bit 6.
+//
 // A6b-a, the object id buffers (line notes L2011-2451). When the view has any of its six instance features on (view + 0x510 / 0x528 / 0x540 / 0x558 / 0x570 / 0x588)
 // and the engine core's object system exists (0x069a1b40 + 0xf0 -> [0]), its item list (system + 0x20, 0x50 bytes an item, count + 0x40; the number of items the GPU
 // lists are sized for at + 0x28; lock + 0x50) fills three write-discard buffers of the render device for the GPU:
@@ -321,6 +330,7 @@ void BuildAtmosphereBlock(u64 view, u8* out) {
 }
 std::atomic<u64> s13_frames{0}, s13_depth_flag{0}, s13_callbacks{0};
 std::atomic<u64> s14_frames{0}, s14_lit{0}, s14_first_compute{0}, s14_first_pixel{0}, s14_second_compute{0}, s14_second_pixel{0}, s14_special{0};
+std::atomic<u64> s15_frames{0}, s15_second_pass{0}, s15_ssao{0}, s15_ao_plain{0}, s15_ao_shadowed{0}, s15_jitter{0};
 std::atomic<u64> s4_frames{0}, s4_probes{0}, s4_items{0}, s4_decals{0}, s4_decal_lights{0};
 constexpr u64 SceneRecordsEnd = 0x01c5c67d, SortFn = 0x024bd948, ItemCompare = 0x01c6cc80, DecalRecord = 0x01c59160, CasterList = 0x01c804a0,
               FrameHook = 0x01d4c160, FrameHookObject = 0x069a3838;
@@ -2734,6 +2744,130 @@ u64 PS4_SYSV_ABI DeferredLighting(GuestHooks::MidContext* c) {
     return Global(0x01c63c52);
 }
 
+u64 PS4_SYSV_ABI AmbientOcclusion(GuestHooks::MidContext* c) {
+    if (LegacyOn() || !Core::Vkb::On()) {
+        return 0; // the PS4 path needs the engine's wait packet
+    }
+    const u64 view = c->r14, rd = c->r13, sp = c->rsp, env_texture = c->r12, env = c->rdx;
+    const u64 scene = R<u64>(view + 0x448);
+    if (R<u32>(view + 0x6c0) != 0 && (R<u8>(scene + 0x300) & 2) == 0) {
+        SetDefaultDepthStencil(rd);
+        SetBlend(rd, 0x3cd0);
+        SetRasterizer(rd, 0x3c58, 0x10);
+        W<u64>(R<u64>(rd + 0x2d8) + 0x68, 0);
+        Topology(rd, 5);
+        SetShader(R<u64>(rd + 0x2d8), 0x4698, R<u64>(rd + 0x698), 1);
+        SetShader(R<u64>(rd + 0x2d8), 0x4690, R<u64>(rd + 0xa58), 2);
+        const u64 t0 = R<u64>(sp + 0x368), t1 = R<u64>(sp + 0x3b0);
+        const u64 v_t0 = t0 != 0 ? GpuView(rd, t0) : 0, v_t1 = t1 != 0 ? GpuView(rd, t1) : 0;
+        const auto gbuffer = [&](u32 k) { return R<u64>(R<u64>(env + 0x20 + 8ull * k) + 0x48); };
+        const u64 inputs[16] = {R<u64>(R<u64>(R<u64>(rd + 0x3b0) + 0x50) + 0x48), gbuffer(0), gbuffer(1), gbuffer(2), gbuffer(3), 0, v_t0, v_t1,
+                                R<u64>(R<u64>(R<u64>(env_texture + 0x20) + 0x20) + 0x48), R<u64>(rd + 0x4448), R<u64>(rd + 0x4458), R<u64>(R<u64>(env_texture + 0x38) + 0x18),
+                                0, 0, 0, R<u64>(rd + 0x4060)};
+        std::memcpy(reinterpret_cast<void*>(R<u64>(rd + 0x2d8) + 0x980), inputs, sizeof(inputs));
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32)>(Global(DrawVertices))(R<u64>(rd + 0x2d8), 3, 0);
+        std::memset(reinterpret_cast<void*>(R<u64>(rd + 0x2d8) + 0x980), 0, 0x80);
+        s15_second_pass.fetch_add(1, std::memory_order_relaxed);
+    }
+    const u64 async_ctx = R<u64>(sp + 0xd8);
+    const auto global_cbs = [&] {
+        const u64 buffers[10] = {R<u64>(rd + 0x2bc0), R<u64>(rd + 0x2d00), R<u64>(rd + 0x2db0), 0, R<u64>(rd + 0x2e10), R<u64>(rd + 0x3170),
+                                 R<u64>(rd + 0x3240), R<u64>(rd + 0x34b0), R<u64>(rd + 0x3500), R<u64>(rd + 0x3640)};
+        std::memcpy(reinterpret_cast<void*>(sp + 0x7c0), buffers, sizeof(buffers));
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, u64)>(Virtual(async_ctx, 0x28))(async_ctx, 0, 10, sp + 0x7c0);
+    };
+    global_cbs();
+    const u64 features = R<u64>(sp + 0xa8);
+    if (static_cast<s8>(static_cast<u8>(features)) < 0) {
+        reinterpret_cast<Call2>(Global(0x01ee43e0))(async_ctx, view);
+        s15_ssao.fetch_add(1, std::memory_order_relaxed);
+    }
+    W<u32>(sp + 0x370, static_cast<u32>(features) & 0x40);
+    if ((features & 0x40) != 0) {
+        const u64 globals = R<u64>(Global(0x0689eed8));
+        const u64 env2_texture = reinterpret_cast<Call2>(Global(DefaultEnvTexture))(rd, R<u64>(view + 0x290));
+        const u64 h = R<u64>(env2_texture + 0x50);
+        W<u32>(h + 0x14, R<s32>(view + 0xa4c) == -1 ? (R<u32>(h + 0x14) ^ 1) : 0);
+        const auto history = [&](u32 index) { return R<u64>(h + 0x18 + 8ull * index); };
+        const auto set_uav = [&](u64 value) {
+            W<u64>(sp + 0x840, value);
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, u64, u64)>(Virtual(async_ctx, 0x48))(async_ctx, 0, 1, sp + 0x840, 0);
+        };
+        const auto dispatch = [&](u64 shader) {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Virtual(async_ctx, 0x38))(async_ctx, shader, 0, 0);
+            const u64 size = R<u64>(h);
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, u32)>(Virtual(async_ctx, 0x58))(async_ctx, (static_cast<u32>(size) + 7) >> 3,
+                                                                                               (static_cast<u32>(size >> 32) + 7) >> 3, 1);
+        };
+        const u64 shadowed = R<u64>(rd + 0x4410);
+        if (shadowed == 0) {
+            set_uav(R<u64>(history(R<u32>(h + 0x14)) + 0x50));
+            dispatch(R<u64>(globals + 0x10e8));
+            set_uav(0);
+            s15_ao_plain.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            for (u32 k = 0; k < 4; ++k) {
+                W<u64>(sp + 0x860 + 8ull * k, GpuView(rd, R<u64>(rd + 0x4120 + 8ull * k)));
+            }
+            for (u32 k = 0; k < 4; ++k) {
+                W<u64>(sp + 0x880 + 8ull * k, R<u64>(rd + 0x4188 + 8ull * k));
+            }
+            W<u64>(sp + 0x8a0, R<u64>(rd + 0x4450));
+            W<u64>(sp + 0x8a8, R<u64>(rd + 0x4470));
+            W<u64>(sp + 0x8b0, R<u64>(R<u64>(env2_texture + 0x38) + 0x68));
+            W<u64>(sp + 0x8b8, 0);
+            global_cbs();
+            W<u64>(sp + 0x7c0, R<u64>(h + 0x40));
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, u64)>(Virtual(async_ctx, 0x28))(async_ctx, 0xc, 1, sp + 0x7c0);
+            if (R<u32>(R<u64>(Global(EngineCore)) + 0x1bc) == 0) {
+                if (R<u8>(Global(0x069f5528)) == 0 && reinterpret_cast<s32(PS4_SYSV_ABI*)(u64)>(Global(GuardAcquire))(Global(0x069f5528)) != 0) {
+                    // the "_default_env" parameter set's id, looked up once (string 0x0259f7b0), released at exit like the engine's
+                    const u32 hash = reinterpret_cast<u32(PS4_SYSV_ABI*)(u64)>(Global(0x01e45080))(Global(0x0259f7b0));
+                    const u32 id = reinterpret_cast<u32(PS4_SYSV_ABI*)(u64, u32, u32, u32)>(Global(0x01e45240))(Global(0x0259f7b0), hash, 0xc, 0);
+                    W<u32>(Global(0x069f5530), id);
+                    reinterpret_cast<s32(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(0x024bd8c8))(Global(0x012086b0), Global(0x069f5530), Global(0x027040d0));
+                    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(GuardRelease))(Global(0x069f5528));
+                }
+                const u64 record = R<u64>(Global(0x02716248) + 32ull * R<u32>(Global(0x069f5530)));
+                u64 chosen = (R<u8>(GuestTcb() - 0x38) & 1) != 0 ? record : 0;
+                if ((R<u16>(record + 0x16) & 4) != 0) {
+                    chosen = record;
+                }
+                const u64 parameters = R<u64>(chosen + 0x2b0);
+                const float amplitude = R<float>(parameters + 0x2cc);
+                const float x = static_cast<float>(R<u32>(h + 0x10)) * R<float>(parameters + 0x2d0);
+                const float y = x * R<float>(Global(0x024f1544));
+                using SinFn = float(PS4_SYSV_ABI*)(float, u32, u32);
+                const float half = R<float>(Global(0x024f1530));
+                W<float>(h + 0x30, reinterpret_cast<SinFn>(Global(0x024bda08))(x * R<float>(Global(0x024f1548)), 0, 0) * amplitude + half);
+                W<float>(h + 0x34, reinterpret_cast<SinFn>(Global(0x024bda08))(half + y, 0, 0) * amplitude + half);
+                W<u32>(h + 0x10, R<u32>(h + 0x10) + 1);
+                s15_jitter.fetch_add(1, std::memory_order_relaxed);
+            }
+            UpdateBuffer(async_ctx, R<u64>(h + 0x40), h + 0x30);
+            set_uav(R<u64>(history(R<u32>(h + 0x14)) + 0x50));
+            W<u64>(sp + 0x8b8, R<u64>(history(R<u32>(h + 0x14) ^ 1) + 0x48));
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, u64)>(Virtual(async_ctx, 0x40))(async_ctx, 0, 12, sp + 0x860);
+            u32 shader = 0x13;
+            if ((shadowed >> 32) == 0 && static_cast<u32>(shadowed) - 1 < 4) {
+                shader = static_cast<u32>(shadowed) + 0xe;
+            }
+            dispatch(R<u64>(globals + 0x1008 + 0x10ull * shader));
+            set_uav(0);
+            W<u64>(sp + 0x860, 0);
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, u64)>(Virtual(async_ctx, 0x40))(async_ctx, 0, 1, sp + 0x860);
+            s15_ao_shadowed.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Virtual(async_ctx, 0x78))(async_ctx);
+    const u64 label = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(Virtual(async_ctx, 0xa8))(async_ctx);
+    LabelWait(label);
+    c->r13 = rd;
+    c->r8 = view;
+    s15_frames.fetch_add(1, std::memory_order_relaxed);
+    return Global(0x01c64680);
+}
+
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* c) {
     SceneRecordsVerifyEnd(c); // S4's verify end sits at this address
     if (LegacyOn()) {
@@ -2765,6 +2899,8 @@ nlohmann::json Report() {
             {"s3_light_records", {{"frames", s3_frames.load()}, {"lights", s3_lights.load()}, {"second_buffer", s3_second.load()}, {"projectors", s3_projectors.load()},
                                   {"verify_frames", s3_verify_frames.load()}, {"verify_records", s3_verify_records.load()}, {"verify_exact", s3_verify_exact.load()},
                                   {"verify_close", s3_verify_close.load()}, {"verify_differ", s3_verify_differ.load()}, {"first_differ_offset", s3_first_differ_offset.load()}}},
+            {"s15_ambient_occlusion", {{"frames", s15_frames.load()}, {"second_pass", s15_second_pass.load()}, {"ssao", s15_ssao.load()}, {"ao_plain", s15_ao_plain.load()},
+                                       {"ao_shadowed", s15_ao_shadowed.load()}, {"jitter", s15_jitter.load()}}},
             {"s14_lighting", {{"frames", s14_frames.load()}, {"lit", s14_lit.load()}, {"first_compute", s14_first_compute.load()}, {"first_pixel", s14_first_pixel.load()},
                               {"second_compute", s14_second_compute.load()}, {"second_pixel", s14_second_pixel.load()}, {"special", s14_special.load()}}},
             {"s13_light_cull", {{"frames", s13_frames.load()}, {"depth_flag", s13_depth_flag.load()}, {"callbacks", s13_callbacks.load()}}},
