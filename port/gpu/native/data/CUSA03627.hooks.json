@@ -2,6 +2,13 @@
   "ghidra_image_base": "0x1000000",
   "hooks": [
     {
+      "name": "RenderSceneS24FinalAa",
+      "ghidra": "0x1c6831f",
+      "mode": "mid",
+      "handler": "render_scene_s24",
+      "expect": "488b8424c0000000"
+    },
+    {
       "name": "RenderSceneS23PostFilters",
       "ghidra": "0x1c68052",
       "mode": "mid",

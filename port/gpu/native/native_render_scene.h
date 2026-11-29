@@ -106,6 +106,10 @@ u64 PS4_SYSV_ABI BentNormals(GuestHooks::MidContext* context);
 /// S23, the lit scene export, the post filters and the final target set: mid hook at 0x01c68052 (S22's end), continues at 0x01c6831f.
 u64 PS4_SYSV_ABI PostFilters(GuestHooks::MidContext* context);
 
+/// S24, the final anti-aliasing pass (modes 0 / 1 / 4: one fullscreen pass; modes 2 / 3: SMAA, with the T2x resolve for SMAA kind 3; the Pro
+/// checkerboard stays with the engine): mid hook at 0x01c6831f (S23's end), continues at 0x01c69359.
+u64 PS4_SYSV_ABI FinalAa(GuestHooks::MidContext* context);
+
 /// The object id buffers (A6b-a): mid hook at 0x01c5c67d, continues at 0x01c5d2a4.
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* context);
 
