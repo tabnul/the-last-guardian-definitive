@@ -110,6 +110,10 @@ u64 PS4_SYSV_ABI PostFilters(GuestHooks::MidContext* context);
 /// checkerboard stays with the engine): mid hook at 0x01c6831f (S23's end), continues at 0x01c69359.
 u64 PS4_SYSV_ABI FinalAa(GuestHooks::MidContext* context);
 
+/// S25, the async AO label wait, the post chain after AA with the final copy, the view constants: mid hook at 0x01c69359 (S24's end), continues at
+/// 0x01c6a943 (the UI lists); HDR output, the Pro checkerboard and the debug views return to the engine. No PS4 packet (TLG_VKB only).
+u64 PS4_SYSV_ABI FinalCopy(GuestHooks::MidContext* context);
+
 /// The object id buffers (A6b-a): mid hook at 0x01c5c67d, continues at 0x01c5d2a4.
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* context);
 

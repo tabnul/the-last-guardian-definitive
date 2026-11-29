@@ -224,6 +224,13 @@
 // 0x20 -> + 0x48, velocity); kind 3: the resolve into the final target (PS + 0xfc8; current and, on consecutive frames, previous S + 0x90 views, velocity).
 // Then the final target with the current env + 0x30 depth, inputs cleared, S + 0xa0 flips, stage CBs back to + 0x2db0.
 //
+// S25 (L9424-9738). With the async AO path (settings + 0x27c bit 0) the graphics stream waits for an async label (the engine's WAIT_REG_MEM; census only
+// here). Non-HDR (+ 0x18a51 == 0), no debug flag and AA mode != 4: the lit export + 0x2e0 is set to the final view (E + 0x59 bit 0: S + 0x1538, else E[3] +
+// 0x20 [view + 0xa4c or 0] + 0x48), targets unbound, PostFilterDriver (rsp + 0x860, device, ctx, view, 3, rsp + 0x9c); then with + 0x3c8: 4 targets from
+// + 0x2f8 at the display viewport (rsp + 0x340 = 1), else E[3] (the view's slot, or the whole set) with the current env + 0x48 at its size; the final quad
+// RenderDev_DebugTargetQuad (0x01c6ffa0: S + 0x1510, identity, zero rect, 0); + 0x2e0 and S + 0x1510 / + 0x1518 restored. RenderDev_UpdateViewConstants
+// (0x01c90e20: rsp + 0x70, ctx, view, 1, 0.0); + 0x128 = scene + 0x304 (debug view mode). After: r12 = E, r13 = the device.
+//
 // A6b-a, the object id buffers (line notes L2011-2451). When the view has any of its six instance features on (view + 0x510 / 0x528 / 0x540 / 0x558 / 0x570 / 0x588)
 // and the engine core's object system exists (0x069a1b40 + 0xf0 -> [0]), its item list (system + 0x20, 0x50 bytes an item, count + 0x40; the number of items the GPU
 // lists are sized for at + 0x28; lock + 0x50) fills three write-discard buffers of the render device for the GPU:
@@ -431,6 +438,7 @@ std::atomic<u64> s21_frames{0}, s21_bit3{0}, s21_bit4{0}, s21_fullscreen{0}, s21
 std::atomic<u64> s22_frames{0}, s22_pixel{0}, s22_compute{0}, s22_cleared{0}, s22_resized{0};
 std::atomic<u64> s23_frames{0}, s23_filters{0};
 std::atomic<u64> s24_frames{0}, s24_modes[6]{}, s24_pro{0}, s24_smaa{0}, s24_temporal{0};
+std::atomic<u64> s25_frames{0}, s25_waits{0}, s25_post{0}, s25_engine{0}, s25_debug{0};
 std::atomic<u64> s4_frames{0}, s4_probes{0}, s4_items{0}, s4_decals{0}, s4_decal_lights{0};
 constexpr u64 SceneRecordsEnd = 0x01c5c67d, SortFn = 0x024bd948, ItemCompare = 0x01c6cc80, DecalRecord = 0x01c59160, CasterList = 0x01c804a0,
               FrameHook = 0x01d4c160, FrameHookObject = 0x069a3838;
@@ -4169,6 +4177,101 @@ u64 PS4_SYSV_ABI FinalAa(GuestHooks::MidContext* c) {
     return Global(0x01c69359);
 }
 
+u64 PS4_SYSV_ABI FinalCopy(GuestHooks::MidContext* c) {
+    if (LegacyOn() || !Core::Vkb::On()) {
+        return 0; // the PS4 path needs the engine's wait packet
+    }
+    const u64 rd = c->r13, sp = c->rsp, e = c->r12, view = c->r10;
+    const u64 settings = R<u64>(sp + 0xc0);
+    if ((R<u8>(settings + 0x27c) & 1) != 0) {
+        const u64 x = R<u64>(sp + 0xd8);
+        LabelWait(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(Virtual(x, 0xa8))(x));
+        s25_waits.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (R<u8>(rd + 0x18a51) != 0 || R<u64>(rd + 0x8930) != 0) {
+        s25_engine.fetch_add(1, std::memory_order_relaxed);
+        return Global(0x01c6942b); // HDR output / Pro checkerboard: the engine continues after its wait
+    }
+    W<u64>(sp + 0x310, 0);
+    W<u32>(sp + 0x340, 0);
+    if (R<u32>(sp + 0xb4) == 0 && R<u32>(sp + 0x94) != 4) {
+        const u64 s = R<u64>(e + 0x48);
+        const u64 saved_export = R<u64>(rd + 0x2e0);
+        W<u64>(sp + 0x380, saved_export);
+        const u64 saved_1510 = R<u64>(s + 0x1510), saved_1518 = R<u64>(s + 0x1518);
+        W<u64>(sp + 0x3b0, saved_1510);
+        if ((R<u8>(e + 0x59) & 1) != 0) {
+            W<u64>(rd + 0x2e0, R<u64>(s + 0x1538));
+        } else {
+            const u32 index = R<u32>(view + 0xa4c);
+            W<u64>(rd + 0x2e0, R<u64>(R<u64>(R<u64>(e + 0x18) + 0x20 + 8ull * (index != 0xffffffffu ? index : 0)) + 0x48));
+        }
+        UnbindTargets(rd, 0);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u32)>(Global(PostFilterDriver))(sp + 0x860, rd, R<u64>(rd + 0x2d8), view, 3, R<u32>(sp + 0x9c));
+        const u64 g = R<u64>(rd + 0x2d8);
+        if (R<u32>(rd + 0x3c8) != 0) {
+            W<u32>(sp + 0x340, 1);
+            W<u32>(g + 0x4484, 4);
+            W<u64>(g + 0x4488, R<u64>(rd + 0x2f8));
+            std::memset(reinterpret_cast<void*>(g + 0x4490), 0, 0x38);
+            W<u8>(g + 0x44c8, 1);
+            W<u64>(g + 0x44d0, 0);
+            W<u8>(g + 0x44d8, 1);
+            W<u32>(g + 0x44e8, 1);
+            W<u32>(g + 0x44ec, 0);
+            W<u32>(g + 0x44f0, 0);
+            W<float>(g + 0x44f4, R<float>(sp + 0x330));
+            W<float>(g + 0x44f8, R<float>(sp + 0x320));
+            W<u32>(g + 0x44fc, 0);
+            W<u32>(g + 0x4500, 0x3f800000);
+            W<u8>(g + 0x466c, 1);
+        } else {
+            W<u64>(sp + 0x370, saved_1518);
+            const u64 e3 = R<u64>(e + 0x18);
+            const u64 depth = R<u64>(R<u64>(rd + 0x3b0) + 0x48);
+            const u32 index = R<u32>(view + 0xa4c);
+            if (index != 0xffffffffu) {
+                W<u32>(g + 0x4484, 1);
+                W<u64>(g + 0x4488, R<u64>(e3 + 0x50 + 8ull * index));
+                std::memset(reinterpret_cast<void*>(g + 0x4490), 0, 0x38);
+                W<u8>(g + 0x44c8, 1);
+                W<u64>(g + 0x44d0, depth);
+                W<u8>(g + 0x44d8, 1);
+            } else {
+                W<u64>(sp + 0x368, depth);
+                SetTargetList(rd, e3, depth); // over 8 targets the engine asserts
+            }
+            W<u32>(sp + 0x340, 0);
+            Viewport(rd, R<u32>(e3 + 0x84), R<u32>(e3 + 0x88));
+        }
+        {
+            const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+            std::memcpy(reinterpret_cast<void*>(sp + 0x780), identity, sizeof(identity));
+            std::memset(reinterpret_cast<void*>(sp + 0x4e0), 0, 0x10);
+            W<u64>(sp + 0x310, 0);
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Global(0x01c6ffa0))(rd, R<u64>(s + 0x1510), sp + 0x780, sp + 0x4e0, 0);
+        }
+        W<u64>(rd + 0x2e0, saved_export);
+        W<u64>(R<u64>(e + 0x48) + 0x1510, saved_1510);
+        W<u64>(R<u64>(e + 0x48) + 0x1518, saved_1518);
+        s25_post.fetch_add(1, std::memory_order_relaxed);
+    }
+    s25_frames.fetch_add(1, std::memory_order_relaxed);
+    const u32 debug_view = R<u32>(R<u64>(sp + 0x88) + 0x304);
+    if (debug_view - 1 <= 0x16) {
+        s25_debug.fetch_add(1, std::memory_order_relaxed);
+        c->r10 = view;
+        c->r12 = e;
+        c->r13 = rd;
+        return Global(0x01c69c57); // the debug view switch stays with the engine
+    }
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32, float)>(Global(0x01c90e20))(R<u64>(sp + 0x70), R<u64>(rd + 0x2d8), view, 1, 0.0f);
+    W<u32>(rd + 0x128, debug_view);
+    c->r12 = e;
+    c->r13 = rd;
+    return Global(0x01c6a943);
+}
+
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* c) {
     SceneRecordsVerifyEnd(c); // S4's verify end sits at this address
     if (LegacyOn()) {
@@ -4200,6 +4303,8 @@ nlohmann::json Report() {
             {"s3_light_records", {{"frames", s3_frames.load()}, {"lights", s3_lights.load()}, {"second_buffer", s3_second.load()}, {"projectors", s3_projectors.load()},
                                   {"verify_frames", s3_verify_frames.load()}, {"verify_records", s3_verify_records.load()}, {"verify_exact", s3_verify_exact.load()},
                                   {"verify_close", s3_verify_close.load()}, {"verify_differ", s3_verify_differ.load()}, {"first_differ_offset", s3_first_differ_offset.load()}}},
+            {"s25_final_copy", {{"frames", s25_frames.load()}, {"waits", s25_waits.load()}, {"post", s25_post.load()}, {"engine", s25_engine.load()},
+                                {"debug", s25_debug.load()}}},
             {"s24_final_aa", {{"frames", s24_frames.load()}, {"pro", s24_pro.load()}, {"mode0", s24_modes[0].load()}, {"mode1", s24_modes[1].load()},
                               {"mode2", s24_modes[2].load()}, {"mode3", s24_modes[3].load()}, {"mode4", s24_modes[4].load()}, {"other", s24_modes[5].load()},
                               {"smaa", s24_smaa.load()}, {"temporal", s24_temporal.load()}}},
