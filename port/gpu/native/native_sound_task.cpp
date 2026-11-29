@@ -1302,6 +1302,460 @@ u64 PS4_SYSV_ABI SoundDebugTick(u64, u64, u64, u64, u64, u64, u64, u64) {
     return 1ull << 63;
 }
 
+// ---- the sound manager's frame steps (manager = app + 0x100) ----
+namespace {
+
+constexpr u64 OperatorNew = 0x024bd918, LibcMalloc = 0x024bdc18, RecordVt = 0x026f40f8, SetState = 0x011ec790, SetParam = 0x011ec670;
+std::atomic<u64> mgr_runs{0}, mgr_placements{0}, mgr_voices_started{0}, mgr_voices_ended{0}, mgr_bank_loads{0};
+
+bool MgrOff() {
+    static const bool off = [] {
+        const char* parts = std::getenv("TLG_SOUND_OFF");
+        return TaskOff() || (parts != nullptr && std::strstr(parts, "mgr") != nullptr);
+    }();
+    return off;
+}
+/// ucomiss + je: equal or unordered values count as unchanged.
+bool Differs(float a, float b) {
+    return a < b || a > b;
+}
+/// The engine's clamp idiom (two compares picking pointers): x at or above `hi_at` -> hi, then x below `lo_at` (or unordered) -> lo.
+float Clamp(float x, float hi_at, float hi, float lo_at, float lo) {
+    const float upper = x >= hi_at ? hi : x;
+    return x >= lo_at ? upper : lo;
+}
+void NameRefRaw(u32 id) {
+    std::atomic_ref<s32>(*reinterpret_cast<s32*>(Global(NameTable) + 0x20ull * id + 0x10)).fetch_add(1);
+}
+/// A manager record (base vtable: refs + 8 = 0, handle + 0xc = -1) put first on the list at `head` (next + 0x18, back link + 0x10), then its
+/// own vtable.
+u64 NewRecord(u64 size, u64 head, u64 vtable) {
+    const u64 o = CallA(OperatorNew, size);
+    W<u32>(o + 8, 0);
+    W<u64>(o, Global(RecordVt));
+    W<s32>(o + 0xc, -1);
+    const u64 first = R<u64>(head);
+    if (first != 0) {
+        W<u64>(first + 0x10, o + 0x18);
+    }
+    W<u64>(o + 0x18, first);
+    W<u64>(o + 0x10, head);
+    W<u64>(head, o);
+    W<u64>(o, Global(vtable));
+    return o;
+}
+/// A record marked and handed to its own delete (vtable + 8).
+void Drop(u64 o) {
+    W<u32>(o + 8, 1);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Vcall(o, 8))(o);
+}
+/// The marked records of the four lists deleted (ghidra 0x01f9fde0); bank records (+ 0x2a0) only once no voice uses them (+ 0x84).
+void Sweep(u64 mgr) {
+    auto sweep = [](u64 head, bool bank) {
+        for (u64 o = R<u64>(head); o != 0;) {
+            const u64 next = R<u64>(o + 0x18);
+            if (R<u32>(o + 8) != 0 && (!bank || R<u32>(o + 0x84) == 0)) {
+                Drop(o);
+            }
+            o = next;
+        }
+    };
+    sweep(mgr + 0x2a8, false);
+    sweep(mgr + 0x2b0, false);
+    sweep(mgr + 0x2a0, true);
+    sweep(mgr + 0x298, false);
+}
+/// Memory for a bank's data: the thread's allocator (first use: allocator 0), aligned 0x20; with none, the C library with the engine's header
+/// (kind 12).
+u64 BankMemory(u32 size) {
+    if (size == 0) {
+        return 0;
+    }
+    const u64 tcb = GuestTcb();
+    u64 a = R<u64>(tcb - 0x40);
+    if (a == 0) {
+        a = Allocator(0);
+        W<u64>(tcb - 0x40, a);
+    }
+    if (a != 0) {
+        return reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(a, 0x20))(a, size, 0x20, 1);
+    }
+    const u64 block = CallA(LibcMalloc, u64{size + 0x10});
+    if (block == 0) {
+        return 0;
+    }
+    W<u8>(block, 0xc);
+    W<u16>(block + 2, 0);
+    W<u8>(block + 1, 0);
+    W<u32>(block + 4, size);
+    W<u32>(block + 8, size + 0x10);
+    return block + 0x10;
+}
+void StopBanks() {
+    CallA(0x011a5270, u64{0});
+    CallA(0x011a5270, u64{1});
+}
+/// A bank's loaded data given back (0x011a4d10 hands out the block) and the record marked unloaded.
+void UnloadBank(u64 r) {
+    if (R<u32>(r + 0x24) != 0) {
+        StopBanks();
+        W<u32>(r + 0x24, 0);
+    }
+    u64 block = 0;
+    if (static_cast<s32>(CallA(0x011a4d10, reinterpret_cast<u64>(&block), u64{0})) >= 0 && block != 0) {
+        FreeBlock(block);
+    }
+    W<u32>(r + 0x20, 0);
+}
+/// The world's two bank slots (+ 0x2e8 the one going, + 0x2e0 the one coming, each + 0x258 its bank, bank + 0x50 its record): the old one
+/// unloaded, the new one loaded (record + 0x20), then started by its two names (+ 0x40 / + 0x44; none: the defaults) or stopped (bank + 0x48).
+void Banks(u64 world) {
+    const u64 going_at = R<u64>(world + 0x2e8), coming_at = R<u64>(world + 0x2e0);
+    const u64 going = going_at != 0 ? R<u64>(going_at + 0x258) : 0;
+    const u64 coming = coming_at != 0 ? R<u64>(coming_at + 0x258) : 0;
+    if (going != 0 && going != coming) {
+        if (const u64 r = R<u64>(going + 0x50); r != 0 && R<u32>(r + 0x20) != 0) {
+            UnloadBank(r);
+        }
+    }
+    const u64 r = coming != 0 ? R<u64>(coming + 0x50) : 0;
+    if (r == 0) {
+        return;
+    }
+    u32 started;
+    if (R<u32>(r + 0x20) != 0) {
+        started = R<u32>(r + 0x24);
+    } else {
+        if (R<s32>(r + 0xc) >= 0) {
+            u64 size = 0;
+            if (static_cast<s32>(CallA(0x011a4b30, u64{R<u32>(r + 0xc)}, reinterpret_cast<u64>(&size))) >= 0) {
+                const u64 data = BankMemory(static_cast<u32>(size));
+                if (static_cast<s32>(CallA(0x011a4bf0, u64{R<u32>(r + 0xc)}, data, size)) >= 0) {
+                    W<u32>(r + 0x20, 1);
+                    mgr_bank_loads.fetch_add(1, std::memory_order_relaxed);
+                } else {
+                    FreeBlock(data);
+                }
+            }
+        }
+        started = R<u32>(r + 0x24);
+    }
+    if (R<u32>(coming + 0x48) != 0) {
+        if (started == 0 && R<u32>(r + 0x20) != 0 && R<u32>(r + 0x24) == 0) {
+            const u32 first = R<u32>(coming + 0x40);
+            if (first != 0 && R<u32>(coming + 0x44) != 0) {
+                CallA(0x011a5100, reinterpret_cast<u64>(NameText(first)));
+                CallA(0x011a5100, reinterpret_cast<u64>(NameText(R<u32>(coming + 0x44))));
+            } else {
+                CallA(0x011a4e20, u64{0});
+                CallA(0x011a4e20, u64{1});
+            }
+            W<u32>(r + 0x24, 1);
+        }
+    } else if (started != 0 && R<u32>(r + 0x24) != 0) {
+        StopBanks();
+        W<u32>(r + 0x24, 0);
+    }
+}
+/// New sound sources: list + 0x98 (next + 0x28; source + 0x38: data + 0x28, size + 0x30) opened by 0x011da320 into a record (+ 0x50); list
+/// + 0xd0 (next + 0x28) made into bank records (0x88 bytes, by 0x01fa6470, + 0x48).
+void NewSources(u64 mgr) {
+    for (u64 item = R<u64>(mgr + 0x98); item != 0; item = R<u64>(item + 0x28)) {
+        const u64 source = R<u64>(item + 0x38);
+        if (source == 0 || R<u64>(item + 0x50) != 0) {
+            continue;
+        }
+        const u64 o = NewRecord(0x28, mgr + 0x298, 0x026f40b8);
+        W<u64>(o + 0x20, 0);
+        const u64 data = R<u64>(source + 0x28);
+        if (data != 0 && R<u32>(source + 0x30) != 0) {
+            const s32 handle = static_cast<s32>(CallA(0x011da320, data, u64{0}, u64{0}, u64{0}));
+            W<s32>(o + 0xc, handle);
+            if (handle >= 0) {
+                W<u64>(item + 0x50, o);
+                continue;
+            }
+        }
+        Drop(o);
+    }
+}
+void NewBankRecords(u64 mgr) {
+    for (u64 item = R<u64>(mgr + 0xd0); item != 0; item = R<u64>(item + 0x28)) {
+        const u64 source = R<u64>(item + 0x38);
+        if (source == 0 || R<u64>(item + 0x48) != 0) {
+            continue;
+        }
+        const u64 o = NewRecord(0x88, R<u64>(R<u64>(Global(App)) + 0x100) + 0x2a0, 0x026f3fd0);
+        W<u32>(o + 0x84, 0);
+        if (static_cast<u32>(CallA(0x01fa6470, o, R<u64>(source + 0x28), u64{R<u32>(source + 0x30)}, item + 0x40)) != 0) {
+            W<u64>(item + 0x48, o);
+        } else {
+            Drop(o);
+        }
+    }
+}
+/// A placement's matrix turned (item + 0x58 == 1): the engine's turn (0x01f9fed0, pi, axis 0x0252a580) taken into the base frame
+/// (0x06af6c70), then applied to the object's rows. The engine's operation order kept.
+void Turn(float* rows) {
+    alignas(16) float base[16];
+    std::memcpy(base, reinterpret_cast<const void*>(Global(0x06af6c70)), sizeof(base));
+    alignas(16) float turn[16];
+    alignas(16) float axis[4];
+    std::memcpy(axis, reinterpret_cast<const void*>(Global(0x0252a580)), sizeof(axis));
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, float)>(Global(0x01f9fed0))(reinterpret_cast<u64>(turn), reinterpret_cast<u64>(axis),
+                                                                               R<float>(Global(0x024f1fbc)));
+    const __m128 t0 = _mm_load_ps(turn), t1 = _mm_load_ps(turn + 4), t2 = _mm_load_ps(turn + 8), t3 = _mm_load_ps(turn + 12);
+    __m128 m[4];
+    for (int r = 0; r < 4; ++r) {
+        const float* g = base + 4 * r;
+        const __m128 a = _mm_add_ps(_mm_mul_ps(t0, _mm_set1_ps(g[0])), _mm_mul_ps(t1, _mm_set1_ps(g[1])));
+        const __m128 b = _mm_add_ps(_mm_mul_ps(t2, _mm_set1_ps(g[2])), _mm_mul_ps(t3, _mm_set1_ps(g[3])));
+        m[r] = _mm_add_ps(a, b);
+    }
+    for (int r = 0; r < 4; ++r) {
+        const float* x = rows + 4 * r;
+        const __m128 a = _mm_add_ps(_mm_mul_ps(m[0], _mm_set1_ps(x[0])), _mm_mul_ps(m[1], _mm_set1_ps(x[1])));
+        const __m128 b = _mm_add_ps(_mm_mul_ps(m[2], _mm_set1_ps(x[2])), _mm_mul_ps(m[3], _mm_set1_ps(x[3])));
+        _mm_storeu_ps(rows + 4 * r, _mm_add_ps(a, b));
+    }
+}
+/// Sound placements (list + 0x28, next + 0x38; object + 0x28): the object's matrix (+ 0xb0), position (+ 0x120) and its physics body's
+/// velocity (component of class 0x069af960, + 0x130) copied into the placement's record (+ 0x48, made on first use: 0x90 bytes).
+void Placements(u64 mgr) {
+    for (u64 item = R<u64>(mgr + 0x28); item != 0; item = R<u64>(item + 0x38)) {
+        alignas(16) float rows[16];
+        std::memcpy(rows, reinterpret_cast<const void*>(Global(0x06af6c70)), sizeof(rows));
+        alignas(16) u8 position[16] = {}, velocity[16] = {};
+        float level = 0.f;
+        if (const u64 o = R<u64>(item + 0x28); o != 0) {
+            AddRef(o);
+            if ((R<u8>(o + 0x24) & 1) != 0) {
+                const u64 wanted = R<u64>(Global(0x069af960));
+                CallA(0x0120d030, o + 0x30);
+                u64 body = 0;
+                for (u32 i = 0; i < R<u32>(o + 0x60) && body == 0; ++i) {
+                    const u64 c = R<u64>(R<u64>(o + 0x58) + 8ull * i);
+                    for (u64 k = c != 0 ? R<u64>(c + 0x18) : 0; k != 0; k = R<u64>(k)) {
+                        if (k == wanted) {
+                            body = c;
+                            break;
+                        }
+                    }
+                }
+                std::atomic_ref<s32>(*reinterpret_cast<s32*>(o + 0x30)).fetch_sub(1);
+                if (body != 0) {
+                    AddRef(body);
+                    std::memcpy(velocity, reinterpret_cast<const void*>(body + 0x130), 16);
+                }
+                std::memcpy(rows, reinterpret_cast<const void*>(o + 0xb0), sizeof(rows));
+                if (R<u32>(item + 0x58) == 1) {
+                    Turn(rows);
+                }
+                std::memcpy(position, reinterpret_cast<const void*>(o + 0x120), 16);
+                level = R<float>(item + 0x54);
+                Release(body);
+            }
+            Release(o);
+        }
+        u64 record = R<u64>(item + 0x48);
+        if (record == 0) {
+            record = NewRecord(0x90, mgr + 0x2b0, 0x026f40d8);
+            W<u64>(item + 0x48, record);
+        }
+        std::memcpy(reinterpret_cast<void*>(record + 0x20), rows, sizeof(rows));
+        std::memcpy(reinterpret_cast<void*>(record + 0x60), position, 16);
+        std::memcpy(reinterpret_cast<void*>(record + 0x70), velocity, 16);
+        W<u32>(record + 0x80, R<u32>(item + 0x50));
+        W<float>(record + 0x84, level);
+        mgr_placements.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+void Param(u64 mgr, u32 at, u64 name, auto value) {
+    if (Differs(R<float>(mgr + at), value())) {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float)>(Global(SetParam))(Global(name), value());
+        W<float>(mgr + at, value());
+    }
+}
+/// The listener (+ 0x160, else the world's camera + 0x2d8) after the sndx listener update (0x011e2eb0 on + 0x190; failed: that state
+/// cleared): the scene name (+ 0x2fc; under water + 0x13c: the water scene 0x06af6cb0), the sound mode 1-7 (+ 0x300) and eight parameters.
+u64 Listener(u64 mgr) {
+    u64 l = R<u64>(mgr + 0x160);
+    if (l == 0) {
+        l = R<u64>(R<u64>(R<u64>(Global(App)) + 0x108) + 0x2d8);
+    }
+    if (static_cast<s32>(CallA(0x011e2eb0, mgr + 0x190)) < 0) {
+        std::memset(reinterpret_cast<void*>(mgr + 0x190), 0, 0x108);
+        return l;
+    }
+    if (l == 0 || R<u32>(mgr + 0x1bc) == 0) {
+        return l;
+    }
+    u32 scene;
+    if (R<u32>(mgr + 0x13c) != 0) {
+        scene = R<u32>(Global(0x06af6cb0));
+        if (scene != 0) {
+            NameRefRaw(scene);
+        }
+    } else {
+        // the engine's copy of the name: a reference on entry 0 too
+        scene = R<u32>(l + 0x7c);
+        NameRefRaw(scene);
+        if (scene != 0) {
+            NameRefRaw(scene);
+            NameUnref(scene);
+        }
+    }
+    if (R<u32>(mgr + 0x2fc) != scene) {
+        CallA(SetState, Global(0x025a1d24), reinterpret_cast<u64>(NameText(scene)));
+        if (R<u32>(mgr + 0x2fc) != scene) {
+            NameRefRaw(scene);
+            if (const u32 old = R<u32>(mgr + 0x2fc); old != 0) {
+                NameUnref(old);
+                W<u32>(mgr + 0x2fc, 0);
+            }
+            W<u32>(mgr + 0x2fc, scene);
+        }
+    }
+    if (const u32 mode = R<u32>(l + 0x64); R<u32>(mgr + 0x300) != mode) {
+        static constexpr u64 modes[6] = {0x025a1d35, 0x025a1d3b, 0x025a1d41, 0x025a1d47, 0x025a1d4d, 0x025a1d53}; // mode2 .. mode7
+        CallA(SetState, Global(0x025a1d2a), Global(mode - 2 <= 5 ? modes[mode - 2] : 0x025a1d59));
+        W<u32>(mgr + 0x300, mode);
+    }
+    const float one = R<float>(Global(0x024f1fc0));
+    Param(mgr, 0x304, 0x025a1ecf, [&] { return R<float>(l + 0x80); });
+    Param(mgr, 0x308, 0x025a1d5f, [&] { return R<float>(l + 0x84); });                          // "lift"
+    Param(mgr, 0x30c, 0x025a1edd, [&] { return R<u32>(mgr + 0x13c) != 0 ? one : 0.f; });       // "underwater"
+    Param(mgr, 0x310, 0x025a1d64, [&] { return one > R<float>(l + 0x5c) ? one : 0.f; });       // "slow"
+    Param(mgr, 0x314, 0x025a1ee8, [&] { return R<float>(l + 0x88); });                          // "wind"
+    Param(mgr, 0x318, 0x025a1ef7, [&] { return R<float>(l + 0x8c); });                          // "wind_against"
+    Param(mgr, 0x31c, 0x025a1f2c, [&] { return R<float>(mgr + 0x2f4); });                       // "panner_angle"
+    Param(mgr, 0x320, 0x025a1f39, [&] { return R<float>(mgr + 0x2f8); });                       // "panner_distance"
+    NameUnref(scene);
+    return l;
+}
+/// The one-shot voices (+ 0xf8, 0x20 bytes each: owner + 0, sound name + 8, gain + 0xc, voice record + 0x10), last first: started on the
+/// owner's bank (by name 0x011ba7a0, else 0x011b9960), gain set (0x011bb2f0), removed once ended (state 0x011bc9b0 bits 0x180) or ownerless.
+void Voices(u64 mgr, float one) {
+    for (s32 i = R<s32>(mgr + 0x100) - 1; i >= 0; --i) {
+        const u64 e = R<u64>(mgr + 0xf8) + 0x20ull * static_cast<u32>(i);
+        if (const u64 owner = R<u64>(e); owner != 0) {
+            const u64 bank = R<u64>(owner + 0x48);
+            if (bank == 0 || R<s32>(bank + 0xc) < 0) {
+                continue;
+            }
+            u64 v = R<u64>(e + 0x10);
+            if (v == 0) {
+                v = NewRecord(0x40, mgr + 0x2a8, 0x026f3fb0);
+                W<u64>(v + 0x20, bank);
+                W<u64>(v + 0x28, 0xffffffffull);
+                W<u32>(v + 0x30, 0);
+                W<u32>(bank + 0x84, R<u32>(bank + 0x84) + 1);
+                W<u32>(v + 0x34, 0xfffffffeu);
+                W<u64>(e + 0x10, v);
+            }
+            s32 handle = R<s32>(v + 0xc);
+            if (handle < 0) {
+                const u32 name = R<u32>(e + 8);
+                const u64 bank_handle = R<u32>(bank + 0xc);
+                handle = static_cast<s32>(name != 0 ? CallA(0x011ba7a0, bank_handle, reinterpret_cast<u64>(NameText(name)), u64{1})
+                                                    : CallA(0x011b9960, bank_handle, u64{0}, u64{1}));
+                if (handle < 0) {
+                    continue;
+                }
+                W<s32>(v + 0xc, handle);
+                W<u32>(v + 0x2c, 2);
+                W<u32>(v + 0x28, 0xffffffffu);
+                W<u32>(v + 0x34, 0xfffffffeu);
+                mgr_voices_started.fetch_add(1, std::memory_order_relaxed);
+            }
+            W<u8>(v + 0x30, R<u8>(v + 0x30) & 0xfe);
+            const float g = R<float>(e + 0xc);
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float)>(Global(0x011bb2f0))(static_cast<u32>(handle), 0.f > g ? 0.f : (g >= one ? 1.f : g));
+            if ((CallA(0x011bc9b0, u64{static_cast<u32>(handle)}) & 0x180) == 0) {
+                continue;
+            }
+        }
+        if (const u64 v = R<u64>(e + 0x10); v != 0) {
+            Drop(v);
+        }
+        const u32 n = R<u32>(mgr + 0x100);
+        if (n - 1 > static_cast<u32>(i)) {
+            const u64 data = R<u64>(mgr + 0xf8);
+            CallA(0x01e410b0, data + 0x20ull * static_cast<u32>(i), data + 0x20ull * (n - 1));
+        }
+        CallA(0x01e411e0, R<u64>(mgr + 0xf8), u64{R<u32>(mgr + 0x100) - 1});
+        W<u32>(mgr + 0x100, R<u32>(mgr + 0x100) - 1);
+        mgr_voices_ended.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+} // namespace
+
+u64 PS4_SYSV_ABI SoundManagerPre(u64, u64, u64, u64, u64, u64, u64, u64) {
+    const u64 app = R<u64>(Global(App));
+    const u64 mgr = R<u64>(app + 0x100);
+    if (MgrOff() || mgr == 0 || R<u64>(R<u64>(mgr) + 0x20) != Global(0x01f9e4b0)) {
+        return 0;
+    }
+    mgr_runs.fetch_add(1, std::memory_order_relaxed);
+    CallA(0x01e3ae90, mgr); // the manager's own housekeeping (its lock + 8, list + 0x58); takes the manager although the decompile shows none
+    Sweep(mgr);
+    const float dt = R<float>(app + 0x19c);
+    NewSources(mgr);
+    Banks(R<u64>(R<u64>(Global(App)) + 0x108));
+    NewBankRecords(mgr);
+    Placements(mgr);
+    const u64 listener = Listener(mgr);
+    // the fades: + 0x134 toward its side (+ 0x131 / + 0x130 up, else down), 0 .. 0.1; + 0x2ec down while the listener is slow (+ 0x5c under
+    // 0.99), else up, 0 .. 1 (no listener: 1); + 0x2f0 twice as fast, down while vtable + 0x70 says so, 0.3 .. 1
+    const float step = R<float>(R<u64>(Global(App)) + 0x190);
+    const float one = R<float>(Global(0x024f1fc0));
+    {
+        const float x = R<float>(mgr + 0x134);
+        const float t = R<u8>(mgr + 0x131) != 0 || R<u8>(mgr + 0x130) != 0 ? x + step : x - step;
+        W<float>(mgr + 0x134, Clamp(t, R<float>(Global(0x024f1fc4)), 0.1f, 0.f, 0.f));
+    }
+    if (listener != 0) {
+        const float signed_step = R<float>(Global(0x024f1fc8)) > R<float>(listener + 0x5c) ? -step : step;
+        W<float>(mgr + 0x2ec, Clamp(signed_step + R<float>(mgr + 0x2ec), one, 1.f, 0.f, 0.f));
+    } else {
+        W<float>(mgr + 0x2ec, 1.f);
+    }
+    {
+        float twice = step + step;
+        if (static_cast<u32>(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(Vcall(mgr, 0x70))(mgr)) != 0) {
+            twice = -twice;
+        }
+        W<float>(mgr + 0x2f0, Clamp(twice + R<float>(mgr + 0x2f0), one, 1.f, R<float>(Global(0x024f1fcc)), 0.3f));
+    }
+    // the manager's tickers (+ 0x60, next + 0x38): their own step, then the manager's hook (+ 0x2e0) or its default (0x01fa0240)
+    for (u64 t = R<u64>(mgr + 0x60); t != 0; t = R<u64>(t + 0x38)) {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float)>(Vcall(t, 0x48))(t, R<float>(R<u64>(Global(App)) + 0x19c));
+        if (const u64 hook = R<u64>(mgr + 0x2e0); hook != 0) {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float)>(hook)(t, dt);
+        } else {
+            CallA(0x01fa0240, mgr, t);
+        }
+    }
+    if (const u8 on = R<u8>(mgr + 0x131) != 0 || R<u8>(mgr + 0x130) != 0; R<u8>(mgr + 0x138) != on) {
+        W<u8>(mgr + 0x138, on);
+    }
+    Voices(mgr, one);
+    const float master = R<float>(mgr + 0x12c);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(float)>(Global(0x011b97c0))(0.f > master ? 0.f : (master >= one ? 1.f : master));
+    return 1ull << 63;
+}
+
+u64 PS4_SYSV_ABI SoundManagerTick(u64, u64, u64, u64, u64, u64, u64, u64) {
+    const u64 app = R<u64>(Global(App));
+    const u64 mgr = R<u64>(app + 0x100);
+    if (MgrOff() || mgr == 0 || R<u64>(R<u64>(mgr) + 0x28) != Global(0x01fa4ca0)) {
+        return 0;
+    }
+    reinterpret_cast<void(PS4_SYSV_ABI*)(float)>(Global(0x011e2db0))(R<float>(app + 0x190));
+    return 1ull << 63;
+}
+
 nlohmann::json TaskReport() {
     nlohmann::json out = {{"runs", task_runs.load()}, {"emitters", task_emitters.load()}, {"events", task_events.load()},
                           {"sub", {{"runs", sub_runs.load()}, {"rays", sub_rays.load()}, {"impacts", sub_impacts.load()}}}};
@@ -1310,6 +1764,22 @@ nlohmann::json TaskReport() {
         out["manager_vtable"] = fmt::format("{:x}", vt - NativeDraw::ImageBase() + 0x1000000);
         out["manager_pre"] = fmt::format("{:x}", R<u64>(vt + 0x20) - NativeDraw::ImageBase() + 0x1000000);
         out["manager_tick"] = fmt::format("{:x}", R<u64>(vt + 0x28) - NativeDraw::ImageBase() + 0x1000000);
+        // the manager's state (same fields with the engine's step: TLG_SOUND_OFF=mgr)
+        const u64 mgr = R<u64>(app + 0x100);
+        auto count = [](u64 head) {
+            u32 n = 0;
+            for (u64 o = R<u64>(head); o != 0 && n < 100000; o = R<u64>(o + 0x18)) {
+                ++n;
+            }
+            return n;
+        };
+        out["manager"] = {{"runs", mgr_runs.load()}, {"placements", mgr_placements.load()}, {"voices_started", mgr_voices_started.load()},
+                          {"voices_ended", mgr_voices_ended.load()}, {"bank_loads", mgr_bank_loads.load()}, {"voices_live", R<u32>(mgr + 0x100)},
+                          {"records", {count(mgr + 0x298), count(mgr + 0x2a0), count(mgr + 0x2a8), count(mgr + 0x2b0)}},
+                          {"scene", R<u32>(mgr + 0x2fc) != 0 ? NameText(R<u32>(mgr + 0x2fc)) : ""}, {"mode", R<u32>(mgr + 0x300)},
+                          {"params", {R<float>(mgr + 0x304), R<float>(mgr + 0x308), R<float>(mgr + 0x30c), R<float>(mgr + 0x310),
+                                      R<float>(mgr + 0x314), R<float>(mgr + 0x318), R<float>(mgr + 0x31c), R<float>(mgr + 0x320)}},
+                          {"fades", {R<float>(mgr + 0x134), R<float>(mgr + 0x2ec), R<float>(mgr + 0x2f0)}}};
     }
     // what the task keeps (same figures with the engine's task: TLG_SOUND_OFF=task)
     if (const u64 task = last_task.load(); task != 0) {

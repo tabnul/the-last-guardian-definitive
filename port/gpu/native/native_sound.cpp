@@ -312,6 +312,12 @@ u64 FindHandler(const char* name) {
     if (n == "sound_task") {
         return reinterpret_cast<u64>(&SoundTask);
     }
+    if (n == "sound_mgr_pre") {
+        return reinterpret_cast<u64>(&SoundManagerPre);
+    }
+    if (n == "sound_mgr_tick") {
+        return reinterpret_cast<u64>(&SoundManagerTick);
+    }
     if (n == "sound_loader_thread") {
         return reinterpret_cast<u64>(&LoaderThread);
     }
