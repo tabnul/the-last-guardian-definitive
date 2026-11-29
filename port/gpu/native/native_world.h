@@ -46,6 +46,31 @@ u64 PS4_SYSV_ABI EventTask(u64, u64, u64, u64, u64, u64, u64, u64);
 /// "world_modifier".
 u64 PS4_SYSV_ABI ModifierTask(u64, u64, u64, u64, u64, u64, u64, u64);
 
+/// A17d, the deferred-delete drain the main loop runs (ghidra 0x01cd5a40, edi: time budget in us): objects queued by the deferred delete
+/// (0x01cd54c0) are released on this thread, within the budget (no budget: all, plus the held list); returns how many are left. Call hook
+/// "world_deferred_drain".
+u64 PS4_SYSV_ABI DeferredDrain(u64 budget_us, u64, u64, u64, u64, u64, u64, u64);
+
+/// A17d, the event handler run (ghidra 0x01d27c60, rdi = the handler), called by the three event phases: the handler's bindings kept
+/// subscribed to its event source, then each queued event offered to the matching bindings (registered callbacks, messages to named objects,
+/// Lua chunks and functions through Havok Script). Call hook "world_event_handler".
+u64 PS4_SYSV_ABI EventHandlerRun(u64 handler, u64, u64, u64, u64, u64, u64, u64);
+
+/// A17d, region load (ghidra 0x018c7bf0, rdi = the region), run by RegionTick: placed objects get the region's tag (parented to the region
+/// root or the shared-items region), other objects are queued, connected objects listed, then the script's RegionSetting.<name>.OnConnect.
+/// Call hook "world_region_load".
+u64 PS4_SYSV_ABI RegionLoad(u64 region, u64, u64, u64, u64, u64, u64, u64);
+
+/// A17d, the game step (ghidra 0x0126b200, rdi = the game object at app + 0x30), run by Task:Game: start-up regions and the title screen,
+/// the PlayGo dialog, play time, the save countdown, the command queue, the blocking-overlay mode and the input repeat. Call hook
+/// "world_game_step".
+u64 PS4_SYSV_ABI GameStep(u64 game, u64, u64, u64, u64, u64, u64, u64);
+
+/// A17d, region unload (ghidra 0x018c4eb0, rdi = the region), run by RegionTick: parts leave the active list, the region's root and node
+/// go, on a full unload (state 3) the script's OnDisconnect, shared items lose stale region tags and move home or detach, own objects lose
+/// their region tags; then the sub-parts. Call hook "world_region_unload".
+u64 PS4_SYSV_ABI RegionUnload(u64 region, u64, u64, u64, u64, u64, u64, u64);
+
 /// A17d, Task:EventPrePhysics / Task:EventBeginFrame (ghidra 0x01d0bf50 / 0x01d0c180): every event handler of that phase (+ 0x68 == 1 / 2)
 /// of the event manager (app + 0xd0, list + 0x30) run (0x01d27c60). Call hooks "world_event_pre_physics", "world_event_begin_frame".
 u64 PS4_SYSV_ABI EventPrePhysics(u64, u64, u64, u64, u64, u64, u64, u64);

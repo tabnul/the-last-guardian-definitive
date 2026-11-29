@@ -2276,6 +2276,41 @@
       "mode": "call",
       "handler": "scene_prepare_material",
       "expect": "554889e541574156"
+    },
+    {
+      "name": "RegionUnload",
+      "ghidra": "0x18c4eb0",
+      "mode": "call",
+      "handler": "world_region_unload",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "GameStep",
+      "ghidra": "0x126b200",
+      "mode": "call",
+      "handler": "world_game_step",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "RegionLoad",
+      "ghidra": "0x18c7bf0",
+      "mode": "call",
+      "handler": "world_region_load",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "EventHandlerRun",
+      "ghidra": "0x1d27c60",
+      "mode": "call",
+      "handler": "world_event_handler",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "DeferredDrain",
+      "ghidra": "0x1cd5a40",
+      "mode": "call",
+      "handler": "world_deferred_drain",
+      "expect": "554889e541574156"
     }
   ]
 }
