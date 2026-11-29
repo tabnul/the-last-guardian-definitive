@@ -3,7 +3,9 @@
 
 #include <intrin.h>
 
+#include <array>
 #include <atomic>
+#include <optional>
 #include <cmath>
 #include <chrono>
 #include <cstdlib>
@@ -377,6 +379,8 @@ void StartCharacterJobs(u64 manager) {
 using CallHook = u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u64, u64, u64);
 } // namespace
 
+void PlayProperty(float step, u64 module); // A12f, below
+
 u64 PS4_SYSV_ABI AnimationTick(u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 return_address, u64 caller_rsp) {
     static const CallHook k2_note = reinterpret_cast<CallHook>(NativeDraw::FindHandler("k2_animation_tick"));
     if (k2_note != nullptr) {
@@ -410,7 +414,7 @@ u64 PS4_SYSV_ABI AnimationTick(u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u
     for (u32 i = 0; i < modules; ++i) {
         const u64 module = R<u64>(R<u64>(manager + 0x98) + 8ull * static_cast<s32>(i));
         if (R<u32>(module + 0x30) != 0) {
-            reinterpret_cast<void(PS4_SYSV_ABI*)(float, u64)>(Global(UpdateModule))(step, module);
+            PlayProperty(step, module); // A12f: the engine's 0x01cbeb80
             updated.fetch_add(1, std::memory_order_relaxed);
         }
     }
@@ -1703,6 +1707,691 @@ L_2df3:
     return Global(0x01e4cfe0);
 }
 
+// ===== A12f: 0x01cbeb80, the property animation player (one update module of the animation manager; asm in scratchpad pa.asm).
+namespace {
+std::atomic<u64> prop_runs{0}, prop_written{0}, prop_skipped{0}, prop_no_target{0};
+std::array<std::atomic<u64>, 6> prop_modes{};
+std::atomic<u64> propv_runs{0}, propv_same{0}, propv_differ{0};
+std::atomic<bool> propv_first_taken{false};
+std::string propv_first;
+/// Same-run check (TLG_VKB_ANIM_VERIFY=prop): the property slot and the target's dirty word as they were before our player wrote them.
+thread_local u64 pv_target = 0, pv_slot = 0;
+thread_local u8 pv_slot_before[16];
+thread_local u32 pv_dirty_before = 0;
+
+/// A clip's key: kind (0 step, 1 linear, 2 cubic), value index, in-tangent index, out-tangent index, time.
+struct Key {
+    u64 at;
+    u16 Kind() const { return R<u16>(at); }
+    u16 Value() const { return R<u16>(at + 2); }
+    u16 InTangent() const { return R<u16>(at + 4); }
+    u16 OutTangent() const { return R<u16>(at + 6); }
+    float Time() const { return R<float>(at + 8); }
+};
+/// Where a time falls in a clip's key list (+ 0x28, + 0x30 keys), starting from the clip's hint (+ 0x48), which it moves on as the engine does.
+/// Returns the key before and the one after (the one after can be the end when the search did not move).
+std::pair<Key, Key> FindKeys(u64 clip, float t) {
+    const u64 keys = R<u64>(clip + 0x28);
+    const u32 n = R<u32>(clip + 0x30);
+    u32 counter = R<u32>(clip + 0x48);
+    u64 start = keys + 12ull * (counter % n);
+    if (!(t >= R<float>(start + 8))) {
+        counter = 0;
+        W<u32>(clip + 0x48, 0);
+        start = keys;
+    }
+    const u64 end = keys + 12ull * n;
+    u64 next = start + 12;
+    if (next < end) {
+        ++counter;
+        while (t > R<float>(next + 8)) {
+            W<u32>(clip + 0x48, counter);
+            next += 12;
+            ++counter;
+            if (next >= end) {
+                break;
+            }
+        }
+        start = next - 12;
+    }
+    return {Key{start}, Key{next}};
+}
+/// A sampled clip (no keys): the sample index for a time (rate + 0x40, sample count + 0x58; the length + 0x44 rewritten as the engine does).
+u64 SampleIndex(u64 clip, u32 count, float t) {
+    const float rate = R<float>(clip + 0x40);
+    W<float>(clip + 0x44, static_cast<float>(u64{count}) / rate);
+    const float at = rate * t;
+    const float last = static_cast<float>(u64{count - 1});
+    if (!(at >= 0.0f)) {
+        return 0;
+    }
+    const float clamped = _mm_cvtss_f32(_mm_min_ss(_mm_set_ss(at), _mm_set_ss(last)));
+    const float rounded = clamped + R<float>(Global(0x024f1648));
+    return static_cast<u64>(static_cast<s64>(static_cast<s32>(_mm_cvttss_si64(_mm_set_ss(rounded)))));
+}
+/// Which value of a clip a time picks before any blending between keys: the sampled index, the first key's value (t <= 0 or one key) or the last key's
+/// (t at or past the length); nullopt when the keys have to be searched.
+std::optional<u64> DirectIndex(u64 clip, u32 count, float t) {
+    const u32 n = R<u32>(clip + 0x30);
+    if (n == 0) {
+        return SampleIndex(clip, count, t);
+    }
+    const u64 keys = R<u64>(clip + 0x28);
+    if (!(t > 0.0f) || n == 1) {
+        return u64{R<u16>(keys + 2)};
+    }
+    if (t >= R<float>(clip + 0x44)) {
+        return u64{R<u16>(keys + 12ull * (n - 1) + 2)};
+    }
+    return std::nullopt;
+}
+/// The cubic (Hermite) weights of the engine between two keys: value before, value after, out-tangent before, in-tangent after.
+struct Hermite {
+    float h0, h1, h2, h3;
+};
+Hermite HermiteWeights(float t, Key a, Key b) {
+    const float dt = t - a.Time();
+    const float inv = 1.0f / (b.Time() - a.Time());
+    const float s = dt * inv;
+    const float inv2 = inv + inv;
+    const float s2 = s * s;
+    const float s2s = s2 - s;
+    float h1 = dt * inv2;
+    h1 = h1 - s2;
+    const float h3 = s2s * s;
+    h1 = h1 - s2s;
+    h1 = h1 * s;
+    float h2 = s2s - s;
+    h2 = h2 * s;
+    h2 = h2 + s;
+    return {1.0f - h1, h1, h2, h3};
+}
+/// One component: (h1 v1 + h2 t0) + (h0 v0 + h3 t1), the engine's order.
+float HermiteAt(const Hermite& h, float v0, float v1, float t0, float t1) {
+    const float left = h.h1 * v1 + h.h2 * t0;
+    const float right = h.h0 * v0 + h.h3 * t1;
+    return left + right;
+}
+float Blend(float to, float from, float weight) {
+    float d = to - from;
+    d = d * weight;
+    return d + from;
+}
+/// Fast 1/sqrt as the engine writes it: rsqrt and one step ((r r) x - 3) (r -0.5).
+float InvSqrtStep(float x) {
+    const float r = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(x)));
+    float a = r * r;
+    const float b = r * R<float>(Global(0x024f1658));
+    a = a * x;
+    a = a + R<float>(Global(0x024f165c));
+    return a * b;
+}
+
+/// An object-pointer property (type 0xc): the engine "assigns" the slot its own value when the object is of the property's class (+ 0x18 class id,
+/// looked up in the class table 0x069ae948); counted slots take a reference, release the old. A no-op unless the slot changes under it.
+void SelfAssignObject(u64 slot, u32 flags, u32 class_id) {
+    const u64 current = R<u64>(slot);
+    if ((flags & 0x20000) != 0) {
+        if (current == 0) {
+            W<u64>(slot, 0);
+        }
+        return;
+    }
+    std::atomic_ref<u64> word(*reinterpret_cast<u64*>(slot));
+    if (current == 0) {
+        const u64 old = word.exchange(0);
+        if (old != 0 && R<u32>(old + 8) != 0xdeadc0deu) {
+            ReleaseRef32(old);
+        }
+        return;
+    }
+    u64 cls = 0;
+    for (u64 e = R<u64>(R<u64>(Global(0x069ae948)) + 8ull * (class_id & 0x1ff)); e != 0; e = R<u64>(e + 0x10)) {
+        if (R<u32>(e) == class_id) {
+            cls = R<u64>(e + 8);
+            break;
+        }
+    }
+    u64 t = R<u64>(current + 0x18);
+    while (t != cls) {
+        t = R<u64>(t);
+        if (t == cls) {
+            break;
+        }
+        if (t == 0) {
+            return;
+        }
+    }
+    const u64 old = word.exchange(current);
+    if (old == current) {
+        return;
+    }
+    if (R<u32>(current + 8) != 0xdeadc0deu) {
+        std::atomic_ref<u32>(*reinterpret_cast<u32*>(current + 8)).fetch_add(1);
+    }
+    if (old != 0 && R<u32>(old + 8) != 0xdeadc0deu) {
+        ReleaseRef32(old);
+    }
+}
+
+/// The values of one clip at a time, under the clip's reader count (+ 0x4c): 2, 3 or 4 floats, or an 8-byte colour.
+void ReadVec2(u64 clip, float t, float out[2]) {
+    out[0] = out[1] = 0.0f;
+    const u32 count = R<u32>(clip + 0x58);
+    if (count == 0) {
+        return;
+    }
+    const u64 values = R<u64>(clip + 0x50);
+    if (const auto i = DirectIndex(clip, count, t)) {
+        out[0] = R<float>(values + 8 * *i);
+        out[1] = R<float>(values + 8 * *i + 4);
+        return;
+    }
+    const auto [a, b] = FindKeys(clip, t);
+    const u64 va = values + 8ull * a.Value();
+    if (a.Kind() == 2) {
+        const Hermite h = HermiteWeights(t, a, b);
+        const u64 tangents = R<u64>(clip + 0x68), vb = values + 8ull * b.Value();
+        const u64 ta = tangents + 8ull * a.OutTangent(), tb = tangents + 8ull * b.InTangent();
+        for (int c = 0; c < 2; ++c) {
+            out[c] = HermiteAt(h, R<float>(va + 4 * c), R<float>(vb + 4 * c), R<float>(ta + 4 * c), R<float>(tb + 4 * c));
+        }
+    } else if (a.Kind() == 1) {
+        const float u = (t - a.Time()) / (b.Time() - a.Time());
+        const float v = 1.0f - u;
+        const u64 vb = values + 8ull * b.Value();
+        for (int c = 0; c < 2; ++c) {
+            out[c] = v * R<float>(va + 4 * c) + u * R<float>(vb + 4 * c);
+        }
+    } else {
+        out[0] = R<float>(va);
+        out[1] = R<float>(va + 4);
+    }
+}
+void ReadVec3(u64 clip, float t, float out[3]) {
+    out[0] = out[1] = out[2] = 0.0f;
+    const u32 count = R<u32>(clip + 0x58);
+    if (count == 0) {
+        return;
+    }
+    const u64 values = R<u64>(clip + 0x50);
+    if (const auto i = DirectIndex(clip, count, t)) {
+        for (int c = 0; c < 3; ++c) {
+            out[c] = R<float>(values + 12 * *i + 4 * c);
+        }
+        return;
+    }
+    const auto [a, b] = FindKeys(clip, t);
+    const u64 va = values + 12ull * a.Value();
+    if (a.Kind() == 2) {
+        const Hermite h = HermiteWeights(t, a, b);
+        const u64 tangents = R<u64>(clip + 0x68), vb = values + 12ull * b.Value();
+        const u64 ta = tangents + 12ull * a.OutTangent(), tb = tangents + 12ull * b.InTangent();
+        for (int c = 0; c < 3; ++c) {
+            out[c] = HermiteAt(h, R<float>(va + 4 * c), R<float>(vb + 4 * c), R<float>(ta + 4 * c), R<float>(tb + 4 * c));
+        }
+    } else if (a.Kind() == 1) {
+        const float u = (t - a.Time()) / (b.Time() - a.Time());
+        const float v = 1.0f - u;
+        const u64 vb = values + 12ull * b.Value();
+        for (int c = 0; c < 3; ++c) {
+            out[c] = v * R<float>(va + 4 * c) + u * R<float>(vb + 4 * c);
+        }
+    } else {
+        for (int c = 0; c < 3; ++c) {
+            out[c] = R<float>(va + 4 * c);
+        }
+    }
+}
+void ReadQuat(u64 clip, float t, u64 out) {
+    const u32 count = R<u32>(clip + 0x58);
+    if (count == 0) {
+        Copy16(out, Global(0x025249d0)); // (0, 0, 0, 1)
+        return;
+    }
+    if (const auto i = DirectIndex(clip, count, t)) {
+        Copy16(out, R<u64>(clip + 0x50) + 16 * *i);
+        return;
+    }
+    const auto [a, b] = FindKeys(clip, t);
+    (void)b;
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, float)>(Global(0x01cc0fc0))(out, clip, a.at, t);
+}
+u64 ReadColor(u64 clip, float t) {
+    const u32 count = R<u32>(clip + 0x58);
+    if (count == 0) {
+        return 0x3f800000ff000000ull; // opaque black, intensity 1
+    }
+    if (const auto i = DirectIndex(clip, count, t)) {
+        return R<u64>(R<u64>(clip + 0x50) + 8 * *i);
+    }
+    const auto [a, b] = FindKeys(clip, t);
+    (void)b;
+    return reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, float)>(Global(0x01cc1db0))(clip, a.at, t);
+}
+void ClipReadBegin(u64 clip) {
+    CallA(ReaderLock, clip + 0x4c);
+}
+void ClipReadEnd(u64 clip) {
+    std::atomic_ref<s32>(*reinterpret_cast<s32*>(clip + 0x4c)).fetch_sub(1);
+}
+float EvalFloat(u64 clip, float t) {
+    return reinterpret_cast<float(PS4_SYSV_ABI*)(float, u64)>(Global(0x0120ce20))(t, clip);
+}
+void EvalVec4(u64 clip, float t, u64 out) {
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, float)>(Global(0x01cc0ca0))(out, clip, t);
+}
+/// The colour property (type 9: BGRA8 at + 0, intensity at + 4) blended towards 4 floats (r, g, b, a in 0..1 times intensity): the colour part
+/// renormalised so its largest length is 1 and the rest goes to the intensity.
+void BlendColorFloats(u64 slot, const float o[4], float w) {
+    const float k = R<float>(Global(0x024f1668)); // 1/255
+    const u32 cur = R<u32>(slot);
+    const float scale = k * R<float>(slot + 4);
+    const float c2 = scale * static_cast<float>(static_cast<s32>((cur >> 16) & 0xff));
+    const float c1 = static_cast<float>(static_cast<s32>((cur >> 8) & 0xff)) * scale;
+    const float c0 = static_cast<float>(static_cast<s32>(cur & 0xff)) * scale;
+    const float c3 = static_cast<float>(static_cast<s32>(cur >> 24)) * k;
+    const float r = Blend(o[0], c2, w), g = Blend(o[1], c1, w), b = Blend(o[2], c0, w), a = Blend(o[3], c3, w);
+    float len2 = r * r;
+    len2 = g * g + len2;
+    len2 = len2 + b * b;
+    const float rs = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(len2)));
+    float p = rs * rs;
+    float q = rs * R<float>(Global(0x024f1658));
+    p = p * len2;
+    p = p + R<float>(Global(0x024f165c));
+    q = q * len2;
+    const float len = len2 == 0.0f ? 0.0f : p * q;
+    const float big = _mm_cvtss_f32(_mm_max_ss(_mm_set_ss(len), _mm_set_ss(1.0f)));
+    const float f255 = R<float>(Global(0x024f164c)), half = R<float>(Global(0x024f1648));
+    const float inv = 1.0f / big;
+    const u32 out_a = static_cast<u32>(_mm_cvttss_si32(_mm_set_ss(a * f255 + half))) << 24;
+    const u32 out_g = static_cast<u32>(_mm_cvttss_si32(_mm_set_ss(g * f255 * inv + half))) & 0xff;
+    const u32 out_r = static_cast<u32>(_mm_cvttss_si32(_mm_set_ss(r * f255 * inv + half))) & 0xff;
+    const u32 out_b = static_cast<u32>(_mm_cvttss_si32(_mm_set_ss(b * f255 * inv + half))) & 0xff;
+    W<u32>(slot, out_a | (out_g << 8) | (out_r << 16) | out_b);
+    W<float>(slot + 4, big);
+}
+/// The colour property blended byte by byte towards a packed colour + intensity (mode 5).
+void BlendColorBytes(u64 slot, u32 cur, float cur_intensity, u64 value, float w) {
+    const float half = R<float>(Global(0x024f1648)), f255 = R<float>(Global(0x024f164c));
+    const u32 v = static_cast<u32>(value);
+    float value_intensity;
+    const u32 vi = static_cast<u32>(value >> 32);
+    std::memcpy(&value_intensity, &vi, 4);
+    u64 out = 0;
+    for (int byte = 0; byte < 4; ++byte) {
+        const float c = static_cast<float>(static_cast<s32>((cur >> (8 * byte)) & 0xff));
+        const float to = static_cast<float>(static_cast<s32>((v >> (8 * byte)) & 0xff));
+        float d = to - c;
+        d = d * w;
+        const float sum = (c + half) + d;
+        const u32 b = sum < 0.0f || sum != sum ? 0u : (static_cast<u32>(_mm_cvttss_si32(_mm_min_ss(_mm_set_ss(sum), _mm_set_ss(f255)))) & 0xff);
+        out |= u64{b} << (8 * byte);
+    }
+    const float intensity = Blend(value_intensity, cur_intensity, w);
+    u32 ib;
+    std::memcpy(&ib, &intensity, 4);
+    W<u64>(slot, out | (u64{ib} << 32));
+}
+/// A quaternion property (type 7 with flag 0x20) turned towards the clip's rotation: shortest way; slerp below a cosine of 0.95, else a
+/// normalised lerp (identity when it collapses).
+void BlendQuat(u64 slot, u64 q_at, float w) {
+    float c[4], q[4];
+    std::memcpy(c, reinterpret_cast<const void*>(slot), 16);
+    std::memcpy(q, reinterpret_cast<const void*>(q_at), 16);
+    float dot = q[1] * c[1] + q[0] * c[0];
+    dot = dot + (q[2] * c[2] + q[3] * c[3]);
+    if (!(dot >= 0.0f)) {
+        for (float& v : q) {
+            v = -v;
+        }
+    }
+    const float adot = std::fabs(dot);
+    float out[4];
+    if (!(adot >= R<float>(Global(0x024f1650)))) {
+        const float x = adot < -1.0f ? -1.0f : _mm_cvtss_f32(_mm_min_ss(_mm_set_ss(adot), _mm_set_ss(1.0f)));
+        const float angle = reinterpret_cast<float(PS4_SYSV_ABI*)(float)>(Global(0x024bda68))(x);
+        float s = adot * adot;
+        s = 1.0f - s;
+        const float inv_sin = InvSqrtStep(s);
+        const auto sine = reinterpret_cast<float(PS4_SYSV_ABI*)(float, u64, u64)>(Global(0x024bda08)); // _FSin(x, 0, 0)
+        const float a = sine(angle * (1.0f - w), 0, 0) * inv_sin;
+        const float b = sine(angle * w, 0, 0) * inv_sin;
+        for (int i = 0; i < 4; ++i) {
+            out[i] = b * q[i] + a * c[i];
+        }
+    } else {
+        float dot2 = q[1] * c[1] + q[0] * c[0];
+        dot2 = (q[2] * c[2] + q[3] * c[3]) + dot2;
+        if (!(dot2 >= 0.0f)) {
+            for (float& v : q) {
+                v = -v;
+            }
+        }
+        for (int i = 0; i < 4; ++i) {
+            out[i] = Blend(q[i], c[i], w);
+        }
+        float len2 = out[1] * out[1] + out[0] * out[0];
+        len2 = len2 + (out[2] * out[2] + out[3] * out[3]);
+        if (len2 > R<float>(Global(0x024f1654))) {
+            const float r = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(len2)));
+            const float b = r * R<float>(Global(0x024f1658));
+            float a = r * r;
+            a = a * len2;
+            a = a + R<float>(Global(0x024f165c));
+            a = a * b;
+            for (float& v : out) {
+                v = a * v;
+            }
+        } else {
+            std::memcpy(out, reinterpret_cast<const void*>(Global(0x025249d0)), 16);
+        }
+    }
+    std::memcpy(reinterpret_cast<void*>(slot), out, 16);
+}
+} // namespace
+
+void PlayPropertyOurs(float step, u64 m);
+/// TLG_VKB_ANIM_VERIFY=prop: ours first, its results kept and its writes undone, then the engine's 0x01cbeb80 on the same input; module, clip hint
+/// and length, property slot and dirty word compared bit for bit.
+void PlayProperty(float step, u64 m) {
+    if (!VerifyOn("prop")) {
+        PlayPropertyOurs(step, m);
+        return;
+    }
+    const u64 clip = R<u64>(m + 0x48);
+    u8 m_before[0x70], c_before[8] = {};
+    std::memcpy(m_before, reinterpret_cast<const void*>(m), sizeof(m_before));
+    if (clip != 0) {
+        std::memcpy(c_before, reinterpret_cast<const void*>(clip + 0x44), 8);
+    }
+    pv_target = pv_slot = 0;
+    PlayPropertyOurs(step, m);
+    const u64 target = pv_target, slot = pv_slot;
+    u8 m_ours[0x70], c_ours[8] = {}, s_ours[16] = {};
+    u32 d_ours = 0;
+    std::memcpy(m_ours, reinterpret_cast<const void*>(m), sizeof(m_ours));
+    if (clip != 0) {
+        std::memcpy(c_ours, reinterpret_cast<const void*>(clip + 0x44), 8);
+        std::memcpy(reinterpret_cast<void*>(clip + 0x44), c_before, 8);
+    }
+    if (slot != 0) {
+        std::memcpy(s_ours, reinterpret_cast<const void*>(slot), 16);
+        d_ours = R<u32>(target + 0x20);
+        std::memcpy(reinterpret_cast<void*>(slot), pv_slot_before, 16);
+        W<u32>(target + 0x20, pv_dirty_before);
+    }
+    std::memcpy(reinterpret_cast<void*>(m), m_before, sizeof(m_before));
+    reinterpret_cast<void(PS4_SYSV_ABI*)(float, u64)>(Global(UpdateModule))(step, m);
+    bool same = std::memcmp(m_ours, reinterpret_cast<const void*>(m), sizeof(m_ours)) == 0;
+    if (clip != 0) {
+        same = same && std::memcmp(c_ours, reinterpret_cast<const void*>(clip + 0x44), 8) == 0;
+    }
+    if (slot != 0) {
+        same = same && std::memcmp(s_ours, reinterpret_cast<const void*>(slot), 16) == 0 && d_ours == R<u32>(target + 0x20);
+    }
+    propv_runs.fetch_add(1, std::memory_order_relaxed);
+    (same ? propv_same : propv_differ).fetch_add(1, std::memory_order_relaxed);
+    if (!same && !propv_first_taken.exchange(true)) {
+        std::string d = fmt::format("mode {} slot {:x}: ours", clip != 0 ? R<u32>(clip + 0x24) : 99u, slot);
+        for (u8 b : s_ours) {
+            d += fmt::format(" {:02x}", b);
+        }
+        d += " engine";
+        for (int i = 0; slot != 0 && i < 16; ++i) {
+            d += fmt::format(" {:02x}", R<u8>(slot + i));
+        }
+        d += fmt::format(" dirty {:x}/{:x}; module same {}", d_ours, slot != 0 ? R<u32>(target + 0x20) : 0u, std::memcmp(m_ours, reinterpret_cast<const void*>(m), sizeof(m_ours)) == 0);
+        propv_first = d;
+    }
+}
+
+void PlayPropertyOurs(float step, u64 m) {
+    // A12f (0x01cbeb80): one property animation (module m: clip + 0x48, command + 0x64, flags + 0x60, time + 0x68, weight + 0x5c, member name + 0x58,
+    // target + 0x50 or the owner + 0x28). The command (1 play, 2 pause, 3 resume, 4 no loop, 5 stop) sets the flags; a playing clip advances its time,
+    // loops or finishes; the clip's value at that time is blended by the weight into the target's property, found by name through the target type's
+    // reflection (0x01d893b0: type, flags, dirty bits, offset, class); the dirty bits go to the target (+ 0x20).
+    const u64 clip = R<u64>(m + 0x48);
+    if (clip == 0) {
+        return;
+    }
+    prop_runs.fetch_add(1, std::memory_order_relaxed);
+    const u32 command = R<u32>(m + 0x64);
+    u32 flags = R<u32>(m + 0x60);
+    switch (command) {
+    case 1:
+        W<u32>(m + 0x68, 0);
+        flags = (flags & ~0x28u) + 8;
+        if ((R<u32>(m + 0x60) & 2) != 0) {
+            flags = (flags - 8) | 0x18;
+        } else {
+            flags &= ~0x30u;
+        }
+        W<u32>(m + 0x60, flags);
+        break;
+    case 2:
+        flags &= ~8u;
+        W<u32>(m + 0x60, flags);
+        break;
+    case 3:
+        flags |= 8;
+        W<u32>(m + 0x60, flags);
+        break;
+    case 4:
+        flags &= ~0x10u;
+        W<u32>(m + 0x60, flags);
+        break;
+    case 5:
+        W<u32>(m + 0x68, 0);
+        step = 0.0f;
+        flags = (flags & ~0x28u) | 8;
+        W<u32>(m + 0x60, flags);
+        break;
+    default:
+        break;
+    }
+    if ((flags & 0x28) == 8) {
+        float time = R<float>(m + 0x68);
+        if ((flags & 4) != 0) {
+            time = time + step;
+            W<float>(m + 0x68, time);
+        }
+        const float length = R<float>(clip + 0x44);
+        float t = 0.0f;
+        if (!(R<float>(Global(0x024f1644)) >= length)) {
+            t = time;
+            if ((flags & 0x10) != 0) {
+                t = reinterpret_cast<float(PS4_SYSV_ABI*)(float, float)>(Global(0x024bdb68))(time, length);
+            }
+        }
+        if (t >= length) {
+            W<u32>(m + 0x60, flags | 0x20);
+            W<float>(m + 0x68, length);
+        }
+        u32 name = R<u32>(m + 0x58);
+        NameRef(name);
+        u64 target = R<u64>(m + 0x50);
+        if (target == 0) {
+            const char* text = reinterpret_cast<const char*>(R<u64>(Global(0x02716230) + 0x20ull * name));
+            if (std::strchr(text, '.') == nullptr) {
+                target = R<u64>(m + 0x28);
+            } else {
+                // "object.member": the object by name (0x01e1ca70 -> {found, object name, member name}), the member name used from here on
+                u32 parts[8] = {};
+                CallA(0x01e1ca70, reinterpret_cast<u64>(parts), m, m + 0x58);
+                const u32 found = parts[0], object_name = parts[1], member = parts[2];
+                if (found != 0) {
+                    if (name != member) {
+                        NameRef(member);
+                        if (name != 0) {
+                            NameUnref(name);
+                        }
+                        name = member;
+                    }
+                    const u64 object = R<u64>(Global(0x02716230) + 0x20ull * object_name + 0x18);
+                    if (object != 0 && ((R<u8>(object + 0x16) & 4) != 0 || (R<u8>(GuestTcb() - 0x38) & 1) == 1)) {
+                        target = object;
+                    }
+                }
+                if (member != 0) {
+                    NameUnref(member);
+                }
+                if (object_name != 0) {
+                    NameUnref(object_name);
+                }
+                if (found != 0) {
+                    NameUnref(found);
+                }
+            }
+        }
+        if (target == 0) {
+            prop_no_target.fetch_add(1, std::memory_order_relaxed);
+            if (name != 0) {
+                NameUnref(name);
+            }
+        } else if (name != 0) {
+            // the reflection record: + 0 type, + 4 flags, + 8 dirty bits, + 0x10 offset, + 0x14 / + 0x18 names (+ 0x18 the class of an object member), + 0x20
+            alignas(16) u8 info[0x28] = {};
+            const u64 ri = reinterpret_cast<u64>(info);
+            u32 name_slot = name;
+            const u32 ok = static_cast<u32>(CallA(0x01d893b0, R<u64>(target + 0x18), reinterpret_cast<u64>(&name_slot), ri));
+            name = name_slot;
+            const u32 mode = R<u32>(clip + 0x24);
+            bool dirty = false;
+            pv_target = target;
+            pv_slot = target + R<u32>(ri + 0x10);
+            std::memcpy(pv_slot_before, reinterpret_cast<const void*>(pv_slot), 16);
+            pv_dirty_before = R<u32>(target + 0x20);
+            if (ok != 0 && mode <= 5) {
+                prop_modes[mode].fetch_add(1, std::memory_order_relaxed);
+                const u32 type = R<u32>(ri), pflags = R<u32>(ri + 4);
+                const u64 slot = target + R<u32>(ri + 0x10);
+                const float w = R<float>(m + 0x5c);
+                const auto other = [&] {
+                    // any other member type: marked dirty unless it is type 0 with a record of kind 3
+                    if (type != 0) {
+                        return true;
+                    }
+                    const u64 p = R<u64>(ri + 0x20);
+                    return p == 0 || R<u32>(p + 8) != 3;
+                };
+                if (mode == 0 && type == 9) {
+                    // the colour's intensity follows the float curve (not marked dirty)
+                    const float v = EvalFloat(clip, t);
+                    const float cur = R<float>(slot + 4);
+                    W<float>(slot + 4, Blend(v, cur, w));
+                } else if (mode == 3 && type == 9) {
+                    alignas(16) float o[4];
+                    EvalVec4(clip, t, reinterpret_cast<u64>(o));
+                    BlendColorFloats(slot, o, w);
+                } else if ((pflags & 1) != 0) {
+                } else if ((pflags & 0x10000) != 0) {
+                    dirty = true;
+                } else if (type == 0xc) {
+                    SelfAssignObject(slot, pflags, R<u32>(ri + 0x18));
+                    dirty = true;
+                } else if (mode == 0) {
+                    if (type == 4) {
+                        const float cur = R<float>(slot);
+                        const float v = EvalFloat(clip, t);
+                        W<float>(slot, Blend(v, cur, w));
+                        dirty = true;
+                    } else {
+                        dirty = other();
+                    }
+                } else if (mode == 1) {
+                    if (type == 5) {
+                        const float c0 = R<float>(slot), c1 = R<float>(slot + 4);
+                        float v[2];
+                        ClipReadBegin(clip);
+                        ReadVec2(clip, t, v);
+                        ClipReadEnd(clip);
+                        W<float>(slot, Blend(v[0], c0, w));
+                        W<float>(slot + 4, Blend(v[1], c1, w));
+                        dirty = true;
+                    } else {
+                        dirty = other();
+                    }
+                } else if (mode == 2) {
+                    if (type == 6) {
+                        const float c0 = R<float>(slot), c1 = R<float>(slot + 4), c2 = R<float>(slot + 8);
+                        float v[3];
+                        ClipReadBegin(clip);
+                        ReadVec3(clip, t, v);
+                        ClipReadEnd(clip);
+                        W<float>(slot, Blend(v[0], c0, w));
+                        W<float>(slot + 4, Blend(v[1], c1, w));
+                        W<float>(slot + 8, Blend(v[2], c2, w));
+                        dirty = true;
+                    } else {
+                        dirty = other();
+                    }
+                } else if (mode == 3) {
+                    if (type == 7) {
+                        if ((pflags & 0x20) == 0) {
+                            alignas(16) float c[4], o[4];
+                            std::memcpy(c, reinterpret_cast<const void*>(slot), 16);
+                            EvalVec4(clip, t, reinterpret_cast<u64>(o));
+                            for (int i = 0; i < 4; ++i) {
+                                c[i] = Blend(o[i], c[i], w);
+                            }
+                            std::memcpy(reinterpret_cast<void*>(slot), c, 16);
+                        }
+                        dirty = true;
+                    } else {
+                        dirty = other();
+                    }
+                } else if (mode == 4) {
+                    if (type == 7) {
+                        if ((pflags & 0x20) != 0) {
+                            alignas(16) u8 q[16];
+                            ClipReadBegin(clip);
+                            ReadQuat(clip, t, reinterpret_cast<u64>(q));
+                            ClipReadEnd(clip);
+                            BlendQuat(slot, reinterpret_cast<u64>(q), w);
+                        }
+                        dirty = true;
+                    } else {
+                        dirty = other();
+                    }
+                } else { // mode 5
+                    if (type == 9) {
+                        const u32 cur = R<u32>(slot);
+                        const float cur_intensity = R<float>(slot + 4);
+                        ClipReadBegin(clip);
+                        const u64 value = ReadColor(clip, t);
+                        ClipReadEnd(clip);
+                        BlendColorBytes(slot, cur, cur_intensity, value, w);
+                        dirty = true;
+                    } else {
+                        dirty = other();
+                    }
+                }
+            }
+            if (dirty) {
+                W<u32>(target + 0x20, R<u32>(target + 0x20) | R<u32>(ri + 8));
+                prop_written.fetch_add(1, std::memory_order_relaxed);
+            } else {
+                prop_skipped.fetch_add(1, std::memory_order_relaxed);
+            }
+            if (const u32 b = R<u32>(ri + 0x18); b != 0) {
+                NameUnref(b);
+            }
+            if (const u32 a = R<u32>(ri + 0x14); a != 0) {
+                NameUnref(a);
+            }
+            if (name != 0) {
+                NameUnref(name);
+            }
+        }
+    }
+    if (R<u32>(m + 0x64) == 5) {
+        W<u32>(m + 0x60, (R<u32>(m + 0x60) & ~0x28u) | 0x20);
+    }
+    W<u32>(m + 0x64, 0);
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
     if (n == "anim_active_tick") {
@@ -1737,6 +2426,9 @@ nlohmann::json Report() {
             {"post_physics_body", {{"runs", body_runs.load()}, {"evaluated", body_evaluated.load()}, {"moved", body_moved.load()}, {"turned", body_turned.load()}}},
             {"active_tick", {{"runs", active_runs.load()}, {"rebuilds", active_rebuilds.load()}, {"evaluated", active_evals.load()}, {"culled", active_culled.load()},
                              {"events", active_events.load()}, {"ms", active_ns.load() / 1000000}, {"lock_ms", active_lock_ns.load() / 1000000}}},
+            {"property", {{"runs", prop_runs.load()}, {"written", prop_written.load()}, {"skipped", prop_skipped.load()}, {"no_target", prop_no_target.load()},
+                          {"verify", {{"runs", propv_runs.load()}, {"same", propv_same.load()}, {"differ", propv_differ.load()}, {"first", propv_first_taken.load() ? propv_first : std::string{}}}},
+                          {"modes", {prop_modes[0].load(), prop_modes[1].load(), prop_modes[2].load(), prop_modes[3].load(), prop_modes[4].load(), prop_modes[5].load()}}}},
             {"idle_tick", {{"ticks", idle_ticks.load()}, {"buffers", idle_buffers.load()}, {"children", idle_children.load()}}},
             {"classes", [] {
                  nlohmann::json out = nlohmann::json::array();
