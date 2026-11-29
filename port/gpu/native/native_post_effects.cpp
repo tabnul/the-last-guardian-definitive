@@ -3,6 +3,7 @@
 
 #include <intrin.h>
 
+#include <array>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -13,6 +14,7 @@
 #include <string_view>
 #include <nlohmann/json.hpp>
 
+#include "native/native_ctx_trace.h"
 #include "native/native_draw.h"
 #include "native/native_hooks.h"
 #include "native/native_post_effects.h"
@@ -257,11 +259,38 @@ void ShadowViewRows(Sink&& sink) {
 
 } // namespace
 
+namespace {
+/// The arguments of the engine call being checked (TLG_VKB_PE_VERIFY trace modes): kept from its call hook to its end hook.
+thread_local std::array<u64, 8> traced_args{};
+
+void TileLightCullBody(u64 cull, u64 ctx_object, u64 in0, u64 in1, u64 in2, u64 view, u64 frame);
+} // namespace
+
 u64 PS4_SYSV_ABI TileLightCull(u64 cull, u64 ctx_object, u64 in0, u64 in1, u64 in2, u64 view, u64, u64 caller_rsp) {
     if (LegacyOn()) {
         return 0;
     }
     const u64 frame = R<u64>(caller_rsp); // the 7th argument: the frame's view constants
+    if (VerifyOn("tc")) {
+        traced_args = {cull, ctx_object, in0, in1, in2, view, frame, 0};
+        NativeCtxTrace::BeginEngine(ctx_object);
+        return 0;
+    }
+    TileLightCullBody(cull, ctx_object, in0, in1, in2, view, frame);
+    cull_calls.fetch_add(1, std::memory_order_relaxed);
+    return 1;
+}
+
+u64 PS4_SYSV_ABI TileLightCullEnd(GuestHooks::MidContext*) {
+    if (NativeCtxTrace::Active()) {
+        const auto a = traced_args;
+        NativeCtxTrace::Finish("tile_cull", [&] { TileLightCullBody(a[0], a[1], a[2], a[3], a[4], a[5], a[6]); });
+    }
+    return 0;
+}
+
+namespace {
+void TileLightCullBody(u64 cull, u64 ctx_object, u64 in0, u64 in1, u64 in2, u64 view, u64 frame) {
     const u64 device = Device();
     const Context ctx{ctx_object};
     const u64 tiles = R<u64>(cull); // tile counts x / y (two 32-bit words)
@@ -311,9 +340,8 @@ u64 PS4_SYSV_ABI TileLightCull(u64 cull, u64 ctx_object, u64 in0, u64 in1, u64 i
     ctx.SetCsUavs(0, 6, none, nullptr);
     ctx.SetCsResources(0, 8, none);
     ctx.SetCsShader(0);
-    cull_calls.fetch_add(1, std::memory_order_relaxed);
-    return 1;
 }
+} // namespace
 
 u64 PS4_SYSV_ABI ShadowViewPass(u64 pass, u64 ctx_object, u64 frame, u64 view, u64 scene, u64, u64, u64) {
     if (LegacyOn() || VerifyOn("sv")) {
@@ -510,6 +538,9 @@ u64 FindHandler(const char* name) {
     if (n == "post_tile_cull") {
         return reinterpret_cast<u64>(&TileLightCull);
     }
+    if (n == "post_tile_cull_end") {
+        return reinterpret_cast<u64>(&TileLightCullEnd);
+    }
     if (n == "post_volume_list") {
         return reinterpret_cast<u64>(&VolumeListPass);
     }
@@ -527,6 +558,7 @@ u64 FindHandler(const char* name) {
 
 nlohmann::json Report() {
     return {{"enabled", !LegacyOn()},
+            {"trace", NativeCtxTrace::Report()},
             {"tile_cull", {{"calls", cull_calls.load()}}},
             {"shadow_views", {{"calls", sv_calls.load()}, {"points", sv_points.load()}, {"views", sv_views.load()}, {"singular", sv_singular.load()},
                               {"map_failed", sv_map_failed.load()}}},
