@@ -537,6 +537,20 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "PathManagerRun",
+      "ghidra": "0x18bda10",
+      "mode": "call",
+      "handler": "spatial_path_manager",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "VolumeManagerRun",
+      "ghidra": "0x18dabf0",
+      "mode": "call",
+      "handler": "spatial_volume_manager",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "PointTrackerTick",
       "ghidra": "0x124deb0",
       "mode": "call",

@@ -23,6 +23,14 @@ u64 PS4_SYSV_ABI TrackingTick(u64, u64, u64, u64, u64, u64, u64, u64);
 /// "spatial_tracking_update".
 u64 PS4_SYSV_ABI TrackingUpdate(u64, u64, u64, u64, u64, u64, u64, u64);
 
+/// PathManager's run (ghidra 0x018bda10, rdi = the manager task): path settings loaded on the first run when asked, then every path
+/// stepped (vtable + 0x58) or removed once dead; the manager's clock advanced. Call hook "spatial_path_manager".
+u64 PS4_SYSV_ABI PathManagerRun(u64 manager, u64, u64, u64, u64, u64, u64, u64);
+
+/// VolumeManager's run (ghidra 0x018dabf0, rdi = the manager task): the volumes' managed lists settled, then the live volumes stepped in
+/// jobs (our batch body). Call hook "spatial_volume_manager".
+u64 PS4_SYSV_ABI VolumeManagerRun(u64 manager, u64, u64, u64, u64, u64, u64, u64);
+
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
 

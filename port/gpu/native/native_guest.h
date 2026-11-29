@@ -308,4 +308,105 @@ inline u64 NextComponent(u64 o, u64 class_global, u32& next) {
     return found;
 }
 
+/// One pointer appended to an engine array (data + 0, count + 8, capacity + 0xc, allocator + 0x10); growth count + min(count / 2 + 1,
+/// 0x80000), reallocated by the block's owner (header kind 10).
+inline void ArrayPush8(u64 array_at, u64 value) {
+    const u32 index = R<u32>(array_at + 8);
+    const u32 count = index + 1;
+    W<u32>(array_at + 8, count);
+    if (count > R<u32>(array_at + 0xc)) {
+        u32 step = (count >> 1) + 1;
+        step = step < 0x80000 ? step : 0x80000;
+        u32 capacity = step + count;
+        capacity = capacity < 0x1fffffff ? capacity : 0x1fffffff;
+        W<u32>(array_at + 0xc, capacity);
+        const u64 old = R<u64>(array_at);
+        u64 fresh;
+        if (old != 0) {
+            const u32 header = R<u32>(old - 0x10);
+            const u64 a = (header & 0xff) == 10 ? AllocatorAt(header >> 16) : 0;
+            fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(a, 0x28))(a, old, u64{capacity} * 8, 8, 1);
+        } else {
+            const u64 a = AllocatorAt(R<u32>(array_at + 0x10));
+            fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(a, 0x20))(a, u64{capacity} * 8, 8, 1);
+        }
+        W<u64>(array_at, fresh);
+    }
+    W<u64>(R<u64>(array_at) + 8ull * index, value);
+}
+/// The engine's managed-list pattern: an owner with three intrusive lists (new, dropped, live; link: next + `link`, back address + `link` +
+/// 8) and the live array. Dropped items end (`end`) when only the owner holds them, else go live again; new items (under their lock) go
+/// live, or straight to dropped; live items only the owner holds move to dropped (swap with the last, then `unlisted`). Returns whether any
+/// item moved.
+struct ListSet {
+    u32 fresh, dropped, live, array, fresh_lock, link;
+};
+inline void LinkOut(u64 node, u32 link) {
+    const u64 next = R<u64>(node + link);
+    if (next != 0) {
+        W<u64>(next + link + 8, R<u64>(node + link + 8));
+    }
+    if (const u64 back = R<u64>(node + link + 8); back != 0) {
+        W<u64>(back, R<u64>(node + link));
+    }
+    W<u64>(node + link, 0);
+    W<u64>(node + link + 8, 0);
+}
+inline void LinkFront(u64 head_at, u64 node, u32 link) {
+    if (const u64 first = R<u64>(head_at); first != 0) {
+        W<u64>(first + link + 8, node + link);
+    }
+    W<u64>(node + link, R<u64>(head_at));
+    W<u64>(node + link + 8, head_at);
+    W<u64>(head_at, node);
+}
+inline bool Settle(u64 owner, const ListSet& l, auto end, auto unlisted) {
+    bool moved = false;
+    const u64 array = owner + l.array;
+    for (u64 node = R<u64>(owner + l.dropped); node != 0;) {
+        const u64 next = R<u64>(node + l.link);
+        LinkOut(node, l.link);
+        if (R<u32>(node + 8) == 1) {
+            end(node);
+        } else {
+            LinkFront(owner + l.live, node, l.link);
+            ArrayPush8(array, node);
+        }
+        moved = true;
+        node = next;
+    }
+    SpinLock(owner + l.fresh_lock);
+    for (u64 node = R<u64>(owner + l.fresh); node != 0;) {
+        const u64 next = R<u64>(node + l.link);
+        LinkOut(node, l.link);
+        if (R<u32>(node + 8) == 1) {
+            LinkFront(owner + l.dropped, node, l.link);
+        } else {
+            LinkFront(owner + l.live, node, l.link);
+            ArrayPush8(array, node);
+        }
+        moved = true;
+        node = next;
+    }
+    SpinUnlock(owner + l.fresh_lock);
+    u32 n = R<u32>(array + 8);
+    for (u32 i = 0; i < n; ++i) {
+        const u64 node = R<u64>(R<u64>(array) + 8ull * i);
+        if (R<u32>(node + 8) != 1) {
+            continue;
+        }
+        LinkOut(node, l.link);
+        LinkFront(owner + l.dropped, node, l.link);
+        if (const u32 count = R<u32>(array + 8); count - 1 > i) {
+            W<u64>(R<u64>(array) + 8ull * i, R<u64>(R<u64>(array) + 8ull * (count - 1)));
+        }
+        W<u32>(array + 8, R<u32>(array + 8) - 1);
+        unlisted(node);
+        moved = true;
+        --n;
+        --i;
+    }
+    return moved;
+}
+
 } // namespace Core::NativeGuest

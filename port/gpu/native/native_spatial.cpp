@@ -5,6 +5,7 @@
 
 #include <xmmintrin.h>
 
+#include <algorithm>
 #include <atomic>
 #include <bit>
 #include <cstdlib>
@@ -220,6 +221,100 @@ u64 PS4_SYSV_ABI TrackingUpdate(u64, u64, u64, u64, u64, u64, u64, u64) {
     return 1ull << 63;
 }
 
+namespace {
+std::atomic<u64> path_runs{0}, path_steps{0}, path_dropped{0}, volume_runs{0}, volume_jobs{0}, volume_steps{0};
+
+/// A volume batch (our job body; the engine's is 0x018db310). `p` is the job + 0x30: the volume array at + 0x10, the frame time + 0x18,
+/// the first index + 0x1c, the count + 0x20. Each volume not asleep (vtable + 0x110 bit 1) is stepped (vtable + 0x50, time in xmm0).
+void PS4_SYSV_ABI VolumeBatch(u64 p) {
+    const u32 n = R<u32>(p + 0x20);
+    if (n == 0) {
+        return;
+    }
+    const float dt = R<float>(p + 0x18);
+    const u64 first = R<u64>(R<u64>(p + 0x10)) + 8ull * static_cast<u64>(R<s32>(p + 0x1c));
+    for (u32 k = 0; k < n; ++k) {
+        const u64 v = R<u64>(first + 8ull * k);
+        if ((reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(Vcall(v, 0x110))(v) & 2) == 0) {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float)>(Vcall(v, 0x50))(v, dt);
+        }
+    }
+    volume_steps.fetch_add(n, std::memory_order_relaxed);
+}
+} // namespace
+
+u64 PS4_SYSV_ABI PathManagerRun(u64 m, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("paths")) {
+        return 0;
+    }
+    path_runs.fetch_add(1, std::memory_order_relaxed);
+    const float dt = R<float>(R<u64>(Global(App)) + 0x194);
+    // first run: the path settings named at + 0xc0 loaded when asked (+ 0x98 bit 1), then the manager marked ready (bit 0)
+    if ((R<u32>(m + 0x98) & 1) == 0) {
+        if ((R<u32>(m + 0x98) & 2) != 0) {
+            CallA(0x018bdb30, m, reinterpret_cast<u64>(NameTextOf(R<u32>(m + 0xc0))));
+            CallA(0x01d4cc10, m, Global(0x02577984), reinterpret_cast<u64>(NameTextOf(R<u32>(m + 0xc0))));
+            W<u32>(m + 0x98, R<u32>(m + 0x98) & ~2u);
+        }
+        W<u32>(m + 0x98, R<u32>(m + 0x98) | 1);
+    }
+    // the paths (+ 0xa0, under its lock) from the last: live ones (+ 0x24 bit 0) stepped (vtable + 0x58, time in xmm0), others removed
+    const u64 paths = m + 0xa0;
+    ArrayLock(paths);
+    for (s32 i = R<s32>(paths + 8) - 1; i >= 0; --i) {
+        const u64 path = R<u64>(R<u64>(paths) + 8ull * static_cast<u32>(i));
+        if ((R<u8>(path + 0x24) & 1) == 0) {
+            CallA(0x018bdd30, paths, u64{static_cast<u32>(i)});
+            path_dropped.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float)>(Vcall(path, 0x58))(path, dt);
+            path_steps.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    s32 was = 1;
+    std::atomic_ref<s32>(*reinterpret_cast<s32*>(m + 0xb4)).compare_exchange_strong(was, 0);
+    W<float>(m + 0xd0, dt + R<float>(m + 0xd0));
+    return (1ull << 63) | static_cast<u32>(was);
+}
+
+u64 PS4_SYSV_ABI VolumeManagerRun(u64 m, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("volumes")) {
+        return 0;
+    }
+    volume_runs.fetch_add(1, std::memory_order_relaxed);
+    // the volumes' managed lists (at + 0x98: new + 0, dropped + 8, live + 0x10, array + 0x18, new-list lock + 0x34; link + 0x238) settled
+    // under the array lock, the live count kept at + 0xc8
+    const u64 l = m + 0x98;
+    ArrayLock(l + 0x18);
+    Settle(l, ListSet{0, 8, 0x10, 0x18, 0x34, 0x238}, [](u64 node) { Release(node); }, [](u64) {});
+    W<u32>(l + 0x30, R<u32>(l + 0x20));
+    ArrayUnlock(l + 0x18);
+    // the live volumes stepped in jobs of at least 16 (count / 16 + 1 when larger)
+    const u32 dt_bits = R<u32>(R<u64>(Global(App)) + 0x194);
+    const u32 batch = std::max<u32>(16, (R<u32>(m + 0xc8) >> 4) + 1);
+    struct alignas(8) Description {
+        u64 function, zero0, zero1, zero2;
+    } description{reinterpret_cast<u64>(&VolumeBatch), 0, 0, 0};
+    u32 left = R<u32>(m + 0xb8), first = 0;
+    while (left != 0) {
+        const u32 n = std::min(batch, left);
+        const u64 job = CallA(JobCreate, reinterpret_cast<u64>(&description));
+        W<u64>(job + 0x38, 0);
+        W<u64>(job + 0x30, Global(0x026da4d8));
+        W<u64>(job + 0x40, m + 0xb0);
+        W<u32>(job + 0x48, dt_bits);
+        W<u32>(job + 0x4c, first);
+        W<u32>(job + 0x50, n);
+        const u64 owner = R<u64>(job + 0x10);
+        W<u64>(job + 0x38, owner != 0 ? (u64{R<u32>(owner + 0x1c)} << 32) | R<u32>(owner + 0x20) : 0);
+        SubmitJob(job);
+        volume_jobs.fetch_add(1, std::memory_order_relaxed);
+        first += n;
+        left -= n;
+    }
+    return 1ull << 63;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
     if (n == "spatial_point_tracker") {
@@ -227,6 +322,12 @@ u64 FindHandler(const char* name) {
     }
     if (n == "spatial_tracking_tick") {
         return reinterpret_cast<u64>(&TrackingTick);
+    }
+    if (n == "spatial_path_manager") {
+        return reinterpret_cast<u64>(&PathManagerRun);
+    }
+    if (n == "spatial_volume_manager") {
+        return reinterpret_cast<u64>(&VolumeManagerRun);
     }
     if (n == "spatial_tracking_update") {
         return reinterpret_cast<u64>(&TrackingUpdate);
@@ -237,7 +338,9 @@ u64 FindHandler(const char* name) {
 nlohmann::json Report() {
     return {{"points", {{"runs", point_runs.load()}, {"queued", point_queued.load()}}},
             {"tracking", {{"runs", tracking_runs.load()}, {"found", tracking_found.load()}, {"removed", tracking_removed.load()}}},
-            {"update", {{"runs", update_runs.load()}, {"nodes", update_nodes.load()}}}};
+            {"update", {{"runs", update_runs.load()}, {"nodes", update_nodes.load()}}},
+            {"paths", {{"runs", path_runs.load()}, {"steps", path_steps.load()}, {"dropped", path_dropped.load()}}},
+            {"volumes", {{"runs", volume_runs.load()}, {"jobs", volume_jobs.load()}, {"steps", volume_steps.load()}}}};
 }
 
 } // namespace Core::NativeSpatial
