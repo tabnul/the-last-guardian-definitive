@@ -537,6 +537,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "GameStep",
+      "ghidra": "0x126b200",
+      "mode": "call",
+      "handler": "world_game_step",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "RegionLoad",
       "ghidra": "0x18c7bf0",
       "mode": "call",

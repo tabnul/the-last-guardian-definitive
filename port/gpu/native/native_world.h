@@ -61,6 +61,11 @@ u64 PS4_SYSV_ABI EventHandlerRun(u64 handler, u64, u64, u64, u64, u64, u64, u64)
 /// Call hook "world_region_load".
 u64 PS4_SYSV_ABI RegionLoad(u64 region, u64, u64, u64, u64, u64, u64, u64);
 
+/// A17d, the game step (ghidra 0x0126b200, rdi = the game object at app + 0x30), run by Task:Game: start-up regions and the title screen,
+/// the PlayGo dialog, play time, the save countdown, the command queue, the blocking-overlay mode and the input repeat. Call hook
+/// "world_game_step".
+u64 PS4_SYSV_ABI GameStep(u64 game, u64, u64, u64, u64, u64, u64, u64);
+
 /// A17d, Task:EventPrePhysics / Task:EventBeginFrame (ghidra 0x01d0bf50 / 0x01d0c180): every event handler of that phase (+ 0x68 == 1 / 2)
 /// of the event manager (app + 0xd0, list + 0x30) run (0x01d27c60). Call hooks "world_event_pre_physics", "world_event_begin_frame".
 u64 PS4_SYSV_ABI EventPrePhysics(u64, u64, u64, u64, u64, u64, u64, u64);

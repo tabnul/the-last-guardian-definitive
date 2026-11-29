@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <utility>
 #include <cstdlib>
 #include <cstring>
 #include <thread>
@@ -1645,6 +1646,262 @@ u64 PS4_SYSV_ABI RegionLoad(u64 region, u64, u64, u64, u64, u64, u64, u64) {
     return 1ull << 63;
 }
 
+// ---- the game step (ghidra 0x0126b200, rdi = the game object at app + 0x30), run by Task:Game ----
+namespace {
+std::atomic<u64> game_runs{0}, game_commands{0}, game_saves{0};
+/// A name kept in one of the engine's function statics (guard byte + id), interned on first use exactly as the engine does.
+u32 StaticName(u64 guard, u64 slot, u64 text, u32 length) {
+    if (R<u8>(Global(guard)) == 0 && static_cast<u32>(CallA(0x024bd958, Global(guard))) != 0) {
+        const u64 hash = CallA(0x01e45080, Global(text));
+        W<u32>(Global(slot), static_cast<u32>(CallA(0x01e45240, Global(text), hash & 0xffffffffu, u64{length}, u64{0})));
+        CallA(0x024bd8c8, Global(0x012086b0), Global(slot), Global(0x027040d0));
+        CallA(0x024bd8e8, Global(guard));
+    }
+    return R<u32>(Global(slot));
+}
+/// The live object of `name` when it is of the class held in global `class_global` (null class = none).
+u64 NamedOfClass(u32 name, u64 class_global) {
+    if (R<u64>(Global(class_global)) == 0) {
+        return 0;
+    }
+    const u64 o = NamedLive(name);
+    return o != 0 && IsClass(o, class_global) ? o : 0;
+}
+/// Start-up: the world base region connected first, then the first area's regions; once the base reports ready (+ 0x24 == 2) and the
+/// boot countdown 0x02706d40 runs out, the script's StartTitleScreen() and the menu mode 7.
+void BootRegions(u64 game) {
+    const u64 state_at = Global(0x06832b2c);
+    if (R<s32>(state_at) > 1) {
+        return;
+    }
+    const u32 base_name = StaticName(0x06832b30, 0x06832b38, 0x0253eb57, 0x14); // "RG_common_world_base"
+    constexpr u64 RegionClass = 0x06884c40;
+    if (R<s32>(state_at) == 1) {
+        if (R<u32>(R<u64>(game + 0x128) + 0x20) != 0) {
+            return;
+        }
+        const u64 base = NamedOfClass(base_name, RegionClass);
+        if (base == 0 || R<u32>(base + 0x24) != 2) {
+            return;
+        }
+        const u64 countdown = Global(0x02706d40);
+        W<s32>(countdown, R<s32>(countdown) - 1);
+        if (R<s32>(countdown) != 0) {
+            return;
+        }
+        CallA(0x01ad3e30, u64{0}, Global(0x0253eb82), u64{0}, u64{0}, u64{0}); // "StartTitleScreen()"
+        const u64 mode = R<u64>(game + 0x128);
+        W<u32>(mode + 0xfc, 7);
+        W<u32>(mode + 0xf8, 0);
+        W<u16>(mode + 0x100, 1);
+        W<s32>(state_at, R<s32>(state_at) + 1);
+        return;
+    }
+    if (R<s32>(state_at) != 0) {
+        return;
+    }
+    const u64 base = NamedOfClass(base_name, RegionClass);
+    if (base == 0) {
+        return;
+    }
+    CallA(0x018c6930, base);
+    W<u32>(base + 0xf8, 1);
+    W<s32>(state_at, R<s32>(state_at) + 1);
+    // "RG_s01_a01", "RG_s01_b01", "RG_s01_a01_2D"
+    for (const auto& [text, length] : {std::pair<u64, u32>{0x0253eb6c, 10}, {0x0253eb77, 10}, {0x0253ebd3, 13}}) {
+        const u64 hash = CallA(0x01e45080, Global(text));
+        const u32 id = static_cast<u32>(CallA(0x01e45240, Global(text), hash & 0xffffffffu, u64{length}, u64{0}));
+        const u64 region = NamedOfClass(id, RegionClass);
+        NameUnref(id);
+        if (region != 0) {
+            CallA(0x018c6930, region);
+        }
+    }
+}
+/// The PlayGo (download progress) dialog's states at app + 0xf58: 1 wait for the request, 2 open, 3 wait for it to finish, 4 close and
+/// signal the waiter.
+void PlayGoDialog() {
+    const u64 p = R<u64>(R<u64>(Global(App)) + 0xf58);
+    switch (R<u32>(p + 0xc)) {
+    case 1:
+        if (R<u32>(p + 0x48) == 0) {
+            W<u32>(p + 0xc, 2);
+        }
+        return;
+    case 2: {
+        CallA(0x024bf098); // scePlayGoDialogInitialize
+        // the chunks 0..count (+ 0x10) to show
+        const s32 last = R<s32>(p + 0x10);
+        std::vector<u16> chunks(static_cast<u32>(last) + 1u == 0 ? 0 : static_cast<u32>(last) + 1u);
+        for (u32 k = 0; k < chunks.size(); ++k) {
+            chunks[k] = static_cast<u16>(k);
+        }
+        alignas(16) u8 chunk_list[0x38] = {};
+        alignas(16) u8 option[0x50] = {};
+        alignas(16) u8 param[0x68] = {};
+        const auto put = [](u8* base, u32 at, auto value) { std::memcpy(base + at, &value, sizeof(value)); };
+        put(chunk_list, 8, reinterpret_cast<u64>(chunks.data()));
+        put(chunk_list, 0x10, static_cast<u32>(chunks.size()));
+        put(option, 8, reinterpret_cast<u64>(chunk_list));
+        put(option, 0x10, u32{1});
+        put(param, 0, u64{0x30});                                                                    // common dialog base size
+        put(param, 0x2c, static_cast<u32>(reinterpret_cast<u64>(param)) + 0xc0d1a109u);           // its magic
+        put(param, 0x30, u64{0x68});
+        put(param, 0x38, R<u32>(p + 8)); // user
+        put(param, 0x3c, u32{1});
+        put(param, 0x40, reinterpret_cast<u64>(option));
+        CallA(0x024bf088, reinterpret_cast<u64>(param)); // scePlayGoDialogOpen
+        W<u32>(p + 0xc, R<u32>(p + 0xc) + 1);
+        return;
+    }
+    case 3:
+        if (static_cast<s32>(CallA(0x024bf108)) == 3) { // scePlayGoDialogUpdateStatus: finished
+            W<u32>(p + 0xc, R<u32>(p + 0xc) + 1);
+        }
+        return;
+    case 4: {
+        alignas(16) u8 result[0x28] = {};
+        CallA(0x024bf0c8, reinterpret_cast<u64>(result)); // scePlayGoDialogGetResult
+        CallA(0x024bf078);                                // scePlayGoDialogTerminate
+        W<u32>(p + 0xc, 0);
+        if (R<u32>(p + 0x48) == 0) {
+            W<u32>(p + 0x48, 1);
+            CallA(0x024bf028, R<u64>(p + 0x38), u64{1}); // sceKernelSignalSema
+        }
+        return;
+    }
+    default:
+        return;
+    }
+}
+/// Play time while the player controller is active in normal play: whole seconds (+ 0x30) and the remainder (+ 0x34) of the save's
+/// counters (game + 0x108 -> + 0x38), and time weighted by the active companions' count (+ 0x58).
+void PlayTime(u64 game) {
+    if ((R<u8>(R<u64>(Global(0x06832568)) + 0x184) & 2) == 0) {
+        return;
+    }
+    const u64 counters = R<u64>(R<u64>(game + 0x108) + 0x38);
+    const float dt = R<float>(R<u64>(Global(App)) + 0x19c);
+    const u32 controller_name = StaticName(0x06890008, 0x06890010, 0x02583eb0, 0x15); // "Player_controller-ext"
+    const u64 controller = NamedOfClass(controller_name, 0x0687d320);
+    if (controller == 0 || R<u32>(controller + 0x38) == 0) {
+        return;
+    }
+    const u64 g = R<u64>(Global(0x06832568));
+    if (R<u32>(R<u64>(g + 0x70) + 0x2e8c) != 0 || (R<u8>(R<u64>(g + 0xb8) + 0x60) & 2) == 0) {
+        return;
+    }
+    const float t = dt + R<float>(counters + 0x34);
+    W<float>(counters + 0x34, t);
+    if (t >= 1.0f) {
+        const u32 whole = static_cast<u32>(static_cast<s64>(t));
+        W<u32>(counters + 0x30, R<u32>(counters + 0x30) + whole);
+        W<float>(counters + 0x34, R<float>(counters + 0x34) - static_cast<float>(whole));
+    }
+    const u64 party = R<u64>(R<u64>(g + 0x58) + 0x18);
+    CallA(0x01a9f030, party + 0x10);
+    u32 active = 0;
+    for (s32 k = 0, n = R<s32>(party + 0x18); k < n; ++k) {
+        active += R<u8>(R<u64>(R<u64>(party + 0x10) + 0xd0 + 0xf0ull * k) + 0x7c);
+    }
+    s32 expected = 1;
+    std::atomic_ref<s32>(*reinterpret_cast<s32*>(party + 0x24)).compare_exchange_strong(expected, 0);
+    W<float>(counters + 0x58, static_cast<float>(active) * dt + R<float>(counters + 0x58));
+}
+/// The save countdown (game + 0x108 -> + 0x60): when it runs out, the save memory is synced.
+void SaveCountdown(u64 game) {
+    const u64 s = R<u64>(game + 0x108);
+    float left = R<float>(s + 0x60);
+    if (0.0f >= left) {
+        return;
+    }
+    left -= R<float>(R<u64>(Global(App)) + 0x190);
+    W<float>(s + 0x60, left);
+    if (left > 0.0f) {
+        return;
+    }
+    alignas(16) u8 param[0x28] = {};
+    const u32 user = R<u32>(R<u64>(R<u64>(Global(App)) + 0xf50) + 8);
+    std::memcpy(param, &user, sizeof(user));
+    CallA(0x024be978, reinterpret_cast<u64>(param)); // sceSaveDataSyncSaveDataMemory
+    game_saves.fetch_add(1, std::memory_order_relaxed);
+}
+/// The command queue at app + 0xf68 (80 ids from + 4, -1 = empty): when its worker is idle (+ 0x178 == 0), the first id is taken, marked
+/// in the done bits (+ 0x14c) and handed over (+ 0x15c) with the worker's semaphore (+ 0x168).
+void CommandQueue() {
+    const u64 c = R<u64>(R<u64>(Global(App)) + 0xf68);
+    if (R<u8>(c) == 0) {
+        return;
+    }
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (R<u32>(c + 0x178) != 0) {
+        return;
+    }
+    const u64 m = R<u64>(c + 0x170);
+    CallA(MutexLock, m);
+    W<u32>(m + 8, 1);
+    const s32 id = R<s32>(c + 4);
+    if (id == -1) {
+        W<u32>(R<u64>(c + 0x170) + 8, 0);
+        CallA(MutexUnlock, R<u64>(c + 0x170));
+        return;
+    }
+    std::memmove(reinterpret_cast<void*>(c + 4), reinterpret_cast<const void*>(c + 8), 0x13c);
+    W<s32>(c + 0x140, -1);
+    W<u32>(R<u64>(c + 0x170) + 8, 0);
+    CallA(MutexUnlock, R<u64>(c + 0x170));
+    W<s32>(c + 0x15c, id);
+    std::atomic_ref<u32>(*reinterpret_cast<u32*>(c + 0x178)).exchange(1);
+    W<u32>(c + 0x14c + 4ull * static_cast<u64>(id >> 5), R<u32>(c + 0x14c + 4ull * static_cast<u64>(id >> 5)) | (1u << (id & 31)));
+    CallA(0x024bf028, R<u64>(c + 0x168), u64{1}); // sceKernelSignalSema
+    game_commands.fetch_add(1, std::memory_order_relaxed);
+}
+} // namespace
+
+u64 PS4_SYSV_ABI GameStep(u64 game, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("game")) {
+        return 0;
+    }
+    game_runs.fetch_add(1, std::memory_order_relaxed);
+    BootRegions(game);
+    W<u32>(R<u64>(R<u64>(Global(App)) + 0x98) + 0xc, R<u32>(R<u64>(game + 0x100) + 0x3c));
+    PlayGoDialog();
+    PlayTime(game);
+    SaveCountdown(game);
+    CommandQueue();
+    W<u32>(game + 0x184, R<u32>(game + 0x188));
+    W<u32>(game + 0x188, R<u32>(game + 0x188) & ~1u);
+    // a system overlay (app + 0x20) blocks play: menu mode 7 while it is up, back to 0 when it goes
+    const u64 app = R<u64>(Global(App));
+    const u64 mode = R<u64>(game + 0x128);
+    const s32 current = R<s32>(mode + 0xfc);
+    bool changed = false;
+    if (R<u32>(app + 0x20) != 0) {
+        if (current == 0) {
+            CallA(0x01d4cc10, u64{0}, Global(0x0253eb95), u64{R<u32>(app + 0x1a8)}); // "%d : blocking overlay started.\n"
+            W<u32>(R<u64>(game + 0x128) + 0xfc, 7);
+            changed = true;
+        }
+    } else if (current == 7) {
+        CallA(0x01d4cc10, u64{0}, Global(0x0253ebb5), u64{R<u32>(app + 0x1a8)}); // "%d : blocking overlay ended.\n"
+        W<u32>(R<u64>(game + 0x128) + 0xfc, 0);
+        changed = true;
+    }
+    if (changed) {
+        const u64 m2 = R<u64>(game + 0x128);
+        W<u32>(m2 + 0xf8, 0);
+        W<u16>(m2 + 0x100, 1);
+    }
+    // the input repeat (app + 0x38 -> + 0x110): 1 frame while playing (not paused, time running, mode <= 4), else 0x20
+    u32 repeat = 0x20;
+    const float dt = R<float>(R<u64>(Global(App)) + 0x19c);
+    if ((R<u8>(R<u64>(game + 0xb8) + 0x60) & 4) == 0 && (dt < 0.0f || dt > 0.0f) && R<s32>(R<u64>(game + 0x128) + 0xfc) <= 4) {
+        repeat = 1;
+    }
+    W<u32>(R<u64>(R<u64>(Global(App)) + 0x38) + 0x110, repeat);
+    return 1ull << 63;
+}
+
 namespace {
 void EventPhase(u32 phase) {
     event_runs[phase - 1].fetch_add(1, std::memory_order_relaxed);
@@ -1685,6 +1942,9 @@ u64 FindHandler(const char* name) {
     }
     if (n == "world_step") {
         return reinterpret_cast<u64>(&WorldStep);
+    }
+    if (n == "world_game_step") {
+        return reinterpret_cast<u64>(&GameStep);
     }
     if (n == "world_region_load") {
         return reinterpret_cast<u64>(&RegionLoad);
@@ -1730,6 +1990,7 @@ nlohmann::json Report() {
         gathered.push_back(g.load());
     }
     return {{"game_task_target", game_target},
+            {"game", {{"runs", game_runs.load()}, {"commands", game_commands.load()}, {"saves", game_saves.load()}}},
             {"gom", {{"runs", gom_runs.load()}, {"queued", gom_queued.load()}, {"objects", gom_objects.load()}, {"moved", gom_moved.load()},
                      {"expired", gom_expired.load()}}},
             {"region", {{"runs", region_runs.load()}, {"loads", region_loads.load()}, {"unloads", region_unloads.load()},
