@@ -544,6 +544,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "SndDebugTick",
+      "ghidra": "0x1252950",
+      "mode": "call",
+      "handler": "sound_debug_tick",
+      "expect": "488b0511fc5d0548"
+    },
+    {
       "name": "SndTickSub",
       "ghidra": "0x1252b20",
       "mode": "call",
