@@ -12821,6 +12821,7 @@ u64 FindHandler(const std::string& name) {
     }
     if (name == "render_frame_motion") { // A4b
         return reinterpret_cast<u64>(&NativeRenderFrame::MotionHistory);
+    }
     if (name == "render_scene_ids") { // A6b (engine ownership plan)
         return reinterpret_cast<u64>(&NativeRenderScene::ObjectIdBuffers);
     }
@@ -12916,8 +12917,10 @@ u64 FindHandler(const std::string& name) {
     }
     if (name == "render_scene_s28") { // A6b (engine ownership plan)
         return reinterpret_cast<u64>(&NativeRenderScene::UiSprites);
+    }
     if (name == "frame_rotate") { // A8 (engine ownership plan)
         return reinterpret_cast<u64>(&NativeFrameStart::FrameRotate);
+    }
     if (name == "begin_recording_b1") { // A8b (engine ownership plan)
         return reinterpret_cast<u64>(&NativeBeginRecording::FrameStart);
     }
@@ -12935,12 +12938,16 @@ u64 FindHandler(const std::string& name) {
     }
     if (name == "begin_recording_b5") { // A8b (engine ownership plan)
         return reinterpret_cast<u64>(&NativeBeginRecording::Finish);
+    }
     if (const u64 post_handler = NativePostEffects::FindHandler(std::string(name).c_str()); post_handler != 0) { // A10 (engine ownership plan)
         return post_handler;
+    }
     if (const u64 readback_handler = NativeReadbacks::FindHandler(std::string(name).c_str()); readback_handler != 0) { // A11 (engine ownership plan)
         return readback_handler;
+    }
     if (const u64 animation_handler = NativeAnimation::FindHandler(std::string(name).c_str()); animation_handler != 0) { // A12 (engine ownership plan)
         return animation_handler;
+    }
     if (const u64 scripts_handler = NativeScripts::FindHandler(std::string(name).c_str()); scripts_handler != 0) { // A13 (engine ownership plan)
         return scripts_handler;
     }
