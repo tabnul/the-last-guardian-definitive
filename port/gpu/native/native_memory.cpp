@@ -508,8 +508,229 @@ u64 PS4_SYSV_ABI SysDelete(u64 allocator, u64, u64, u64, u64, u64, u64, u64) {
     return 1;
 }
 
+// ===== A17a, the rest: Gomalloc's set-up and stats print, the allocator registration, the dlmalloc spaces' ownership test.
+namespace {
+std::atomic<u64> heaps_made{0}, dumps{0}, registered{0}, space_owns{0};
+constexpr u64 LibcStrlcpy = 0x024bdc98, LibcStrdup = 0x024bee58, MutexattrInit = 0x024bec88, MutexattrSettype = 0x024bed78, MutexInit = 0x024bed98,
+              MutexattrDestroy = 0x024becd8, RegistryLock = 0x015fed00, LibcMemset = 0x024bf4e8;
+} // namespace
+
+u64 PS4_SYSV_ABI HeapInit(u64 holder, u64 name, u64 base, u64 size, u64 bottom_up_from, u64 records_arg, u64, u64) {
+    // Gomalloc set-up (ghidra 0x0248f4a0: holder, name, block base, block size, bottom-up threshold, record count): the holder keeps the size; a
+    // zeroed 0x10f0-byte heap (its id: 0 for the first heap made, 1 for the second, else -1), the block as base + 0x48 / size + 0x50, the threshold
+    // + 0x60, no long-life range (+ 0x58 0, + 0x68 -1); the record pool; the free list: a head sentinel (address 1), the one free chunk (the whole
+    // block), a tail sentinel (address -1); the recursive heap mutex; then the stats print.
+    if (LegacyOn()) {
+        return 0;
+    }
+    if (base == 0 || size == 0) {
+        LOG_CRITICAL(Core, "[Gomalloc] JsGraphics.cpp Initialize ASSERT({})", base == 0 ? "pBufferTop != nullptr" : "bufferSize > 0");
+        std::abort(); // the engine traps (int 0x41)
+    }
+    W<u64>(holder + 8, size);
+    W<u64>(holder + 0x18, size);
+    W<u64>(holder + 0x10, 0);
+    W<u64>(holder + 0x20, 0);
+    W<u64>(holder + 0x28, size);
+    const u64 heap = Libc1(LibcMalloc, 0x10f0);
+    Libc3(LibcMemset, heap, 0, 0x10f0);
+    W<u64>(holder, heap);
+    W<u32>(heap, 0xffffffffu);
+    if (R<u32>(Global(0x06b033c4)) == 0) {
+        W<u32>(heap, 0);
+        W<u32>(Global(0x06b033c4), 1);
+    } else if (R<u32>(Global(0x06b033c8)) == 0) {
+        W<u32>(heap, 1);
+        W<u32>(Global(0x06b033c8), 1);
+    }
+    W<u64>(heap + 0x58, 0);
+    W<u64>(heap + 0x68, ~0ull);
+    W<u64>(heap + 0x48, base);
+    W<u64>(heap + 0x50, size);
+    W<u64>(heap + 0x60, bottom_up_from);
+    if (name != 0) {
+        Libc3(LibcStrlcpy, heap + 4, name, 0x3f);
+    }
+    const u32 records = static_cast<u32>(records_arg);
+    const u64 pool = Libc1(LibcMalloc, 0x28ull * records);
+    Libc3(LibcMemset, pool, 0, 0x28ull * records);
+    W<u64>(heap + 0x90, pool);
+    W<u32>(heap + 0x98, records);
+    const u64 head = TakeRecord(heap), chunk = TakeRecord(heap), tail = TakeRecord(heap);
+    W<u64>(head, 1);
+    W<u64>(head + 8, 0);
+    W<u64>(head + 0x18, 0);
+    W<u64>(heap + 0x70, head);
+    W<u64>(chunk, base);
+    W<u64>(chunk + 8, size);
+    W<u64>(chunk + 0x10, 0);
+    W<u64>(chunk + 0x18, head);
+    W<u64>(head + 0x10, chunk);
+    W<u64>(tail, ~0ull);
+    W<u64>(tail + 8, 0);
+    W<u64>(tail + 0x18, chunk);
+    W<u64>(chunk + 0x10, tail);
+    W<u64>(heap + 0x78, tail);
+    alignas(16) u8 attr[0x40] = {};
+    const u64 a = reinterpret_cast<u64>(attr);
+    Libc1(MutexattrInit, a);
+    Libc2(MutexattrSettype, a, 2); // recursive: the stats print takes it again
+    const s32 r = static_cast<s32>(Libc3(MutexInit, heap + 0xa0, a, name));
+    Libc1(MutexattrDestroy, a);
+    if (r < 0) {
+        LOG_ERROR(Core, "[Gomalloc] scePthreadMutexInit failed ret={:x}", static_cast<u32>(r));
+        Libc1(LibcFree, heap);
+    }
+    heaps_made.fetch_add(1, std::memory_order_relaxed);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Global(HeapDump))(R<u64>(holder), 1);
+    return 1;
+}
+
+u64 PS4_SYSV_ABI HeapDumpOurs(u64 heap, u64 detail_arg, u64, u64, u64, u64, u64, u64) {
+    // Gomalloc's stats print (ghidra 0x0246cef0: heap, with the per-kind table): used blocks per kind, vacant records, free chunks, largest block,
+    // used / free / total MB (and the "block is broken" check), long-life free
+    if (LegacyOn()) {
+        return 0;
+    }
+    dumps.fetch_add(1, std::memory_order_relaxed);
+    const bool detail = static_cast<u8>(detail_arg) != 0;
+    HeapLock lock(heap);
+    u32 used = 0, count[8] = {}, bytes[8] = {};
+    if (!detail) {
+        LOG_INFO(Core, "GomallocSpace {}:", reinterpret_cast<const char*>(heap + 4));
+    }
+    for (u32 b = 0; b < 0x200; ++b) {
+        for (u64 r = R<u64>(heap + 0xf0 + 8ull * b); r != 0 && Addr(r) != ~0ull; r = Next(r)) {
+            if (Size(r) != 0) {
+                ++used;
+                const u32 kind = R<u32>(r + 0x20) & 7;
+                ++count[kind];
+                bytes[kind] += static_cast<u32>(Size(r));
+            }
+        }
+    }
+    u32 vacant = 0, free_chunks = 0;
+    for (u32 i = 0, n = R<u32>(heap + 0x98); i < n; ++i) {
+        vacant += R<u64>(R<u64>(heap + 0x90) + 0x28ull * i) == 0 ? 1 : 0;
+    }
+    for (u64 c = R<u64>(heap + 0x70); c != 0; c = Next(c)) {
+        ++free_chunks;
+    }
+    if (detail) {
+        static constexpr const char* kinds[] = {"RenderTarget", "Depth/Stencil", "Texture", "Buffer", "CommandBuffer", "Shader", "Other"};
+        LOG_INFO(Core, "[Memblock statistics(Type)]");
+        for (int k = 0; k < 7; ++k) {
+            LOG_INFO(Core, "{:<16} n={:<8} size={}KB", kinds[k], count[k], bytes[k] >> 10);
+        }
+    }
+    u32 largest = Largest(R<u64>(heap + 0x70));
+    if (R<u64>(heap + 0x80) != 0) {
+        const u32 in_long = Largest(R<u64>(heap + 0x80));
+        largest = in_long < largest ? largest : in_long;
+    }
+    const float mb = R<float>(Global(0x024fa898));
+    LOG_INFO(Core, "Chunk stats [Use {}][Vacant {}][Free {}], Largest Block {:.3f} MB", used, vacant, free_chunks, static_cast<float>(largest) * mb);
+    u64 space[3] = {};
+    FreeSpace(heap, reinterpret_cast<u64>(space), 0, 0, 0, 0);
+    u64 used_bytes = 0;
+    for (u32 b = 0; b < 0x200; ++b) {
+        for (u64 r = R<u64>(heap + 0xf0 + 8ull * b); r != 0; r = Next(r)) {
+            used_bytes += Size(r);
+        }
+    }
+    if (R<u64>(heap + 0x50) != used_bytes + space[0]) {
+        LOG_ERROR(Core, "Gomalloc block is broken {} != {}(used) + {}(free)", R<u64>(heap + 0x50), used_bytes, space[0]);
+    }
+    LOG_INFO(Core, "Used {:.3f} MB, Free {:.3f} MB, Total {:.3f} MB{}", static_cast<float>(used_bytes) * mb, static_cast<float>(space[0]) * mb,
+             static_cast<float>(R<u64>(heap + 0x50)) * mb,
+             R<u64>(heap + 0x80) == 0 ? std::string{}
+                                       : fmt::format(", [Longlife] Free {:.3f}/{:.3f} MB", static_cast<float>(space[1]) * mb,
+                                                     static_cast<float>(R<u64>(heap + 0x58)) * mb));
+    return 1;
+}
+
+u64 PS4_SYSV_ABI RegisterAllocator(u64 allocator, u64 name, u64, u64, u64, u64, u64, u64) {
+    // The allocator base class's constructor (ghidra 0x01d67b50: allocator, name): no references, the base vtable, its name copied, index -1, + 0x20
+    // = 1; under the registry lock it takes the next free table slot (after start-up: the first empty one from the hint), the table holds a
+    // reference, the slot count, highest index and hint move.
+    if (LegacyOn()) {
+        return 0;
+    }
+    registered.fetch_add(1, std::memory_order_relaxed);
+    W<u32>(allocator + 8, 0);
+    W<u64>(allocator, Global(AllocatorBase));
+    W<u64>(allocator + 0x10, Libc1(LibcStrdup, name));
+    W<u32>(allocator + 0x18, 0xffffffffu);
+    W<u32>(allocator + 0x20, 1);
+    Libc1(RegistryLock, Global(0x069ac2b0));
+    s64 index = 0;
+    if ((R<u8>(Global(0x069ae2c0)) & 1) == 1) {
+        index = R<s32>(Global(0x069ae2cc));
+        while (index < 0x400 && R<u64>(Global(0x069ac2c0) + 8 * index) != 0) {
+            ++index;
+        }
+    } else {
+        index = R<u32>(Global(0x069ae2c8));
+        W<u32>(Global(0x069ae2c8), static_cast<u32>(index) + 1);
+    }
+    const s32 slot_index = static_cast<s32>(index);
+    W<s32>(allocator + 0x18, slot_index);
+    const u64 slot = Global(0x069ac2c0) + 8ll * slot_index;
+    const u64 old = std::atomic_ref<u64>(*reinterpret_cast<u64*>(slot)).exchange(allocator);
+    if (allocator != old) {
+        if (allocator != 0 && R<u32>(allocator + 8) != 0xdeadc0deu) {
+            std::atomic_ref<u32>(*reinterpret_cast<u32*>(allocator + 8)).fetch_add(1);
+        }
+        if (old != 0 && R<u32>(old + 8) != 0xdeadc0deu) {
+            std::atomic_ref<u32> refs(*reinterpret_cast<u32*>(old + 8));
+            if (refs.fetch_sub(1) == 1) {
+                if ((R<u8>(GuestTcb() - 0x48) & 1) == 1) {
+                    refs.store(0xdeadc0deu);
+                    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(R<u64>(R<u64>(old) + 0x10))(old);
+                } else {
+                    Libc1(0x01cd54c0, old); // the engine's deferred delete
+                }
+            }
+        }
+    }
+    W<u32>(Global(0x069ae2d0), R<u32>(Global(0x069ae2d0)) + 1);
+    if (R<s32>(Global(0x069ae2c4)) < slot_index) {
+        W<s32>(Global(0x069ae2c4), slot_index);
+    }
+    W<s32>(Global(0x069ae2cc), slot_index + 1);
+    std::atomic_ref<u32>(*reinterpret_cast<u32*>(Global(0x069ac2b0))).store(0);
+    return 1;
+}
+
+u64 PS4_SYSV_ABI SpaceOwns(u64 allocator, u64 ptr, u64, u64, u64, u64, u64, u64) {
+    // A dlmalloc space allocator's ownership test (vtable 0x026ea040 + 0x38, ghidra 0x01d71880): the pointer inside its space (state + 0x38: base
+    // + 0x18, size + 0x360), both ends excluded
+    if (LegacyOn()) {
+        return 0;
+    }
+    space_owns.fetch_add(1, std::memory_order_relaxed);
+    const u64 state = R<u64>(allocator + 0x38);
+    if (state == 0) {
+        return 1ull << 63;
+    }
+    const u64 start = R<u64>(state + 0x18);
+    return (1ull << 63) | (start < ptr && ptr < start + R<u64>(state + 0x360) ? 1u : 0u);
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (n == "mem_gomalloc_init") {
+        return reinterpret_cast<u64>(&HeapInit);
+    }
+    if (n == "mem_gomalloc_dump") {
+        return reinterpret_cast<u64>(&HeapDumpOurs);
+    }
+    if (n == "mem_allocator_register") {
+        return reinterpret_cast<u64>(&RegisterAllocator);
+    }
+    if (n == "mem_space_owns") {
+        return reinterpret_cast<u64>(&SpaceOwns);
+    }
     if (n == "mem_sys_alloc") {
         return reinterpret_cast<u64>(&SysAlloc);
     }
@@ -601,6 +822,7 @@ nlohmann::json Report() {
     }
     return {{"enabled", !LegacyOn()},
             {"allocators", table},
+            {"setup", {{"heaps_made", heaps_made.load()}, {"dumps", dumps.load()}, {"registered", registered.load()}, {"space_owns", space_owns.load()}}},
             {"sys", {{"allocs", sys_allocs.load()}, {"reallocs", sys_reallocs.load()}, {"frees", sys_frees.load()}, {"owns", sys_owns.load()},
                      {"rehomes", sys_rehomes.load()}, {"rehome_moved", sys_rehome_moved.load()}, {"destroyed", sys_destroyed.load()}}},
             {"garlic", holder != 0 ? CheckHeap(R<u64>(holder + 0x100b8)) : nlohmann::json(nullptr)},

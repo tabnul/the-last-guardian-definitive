@@ -586,6 +586,34 @@
       "expect": "554889e553504889"
     },
     {
+      "name": "GomallocInit",
+      "ghidra": "0x248f4a0",
+      "mode": "call",
+      "handler": "mem_gomalloc_init",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "GomallocDump",
+      "ghidra": "0x246cef0",
+      "mode": "call",
+      "handler": "mem_gomalloc_dump",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AllocatorRegister",
+      "ghidra": "0x1d67b50",
+      "mode": "call",
+      "handler": "mem_allocator_register",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SpaceAllocatorOwns",
+      "ghidra": "0x1d71880",
+      "mode": "call",
+      "handler": "mem_space_owns",
+      "expect": "488b47384885c074"
+    },
+    {
       "name": "CueSetConstantBuffer",
       "ghidra": "0x249fe90",
       "mode": "call",
