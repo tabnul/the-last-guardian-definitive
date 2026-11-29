@@ -19,39 +19,15 @@
 
 #include "common/logging/log.h"
 #include "native/native_draw.h"
+#include "native/native_guest.h"
+#include "native/native_spatial.h"
 #include "native/native_world.h"
 
 namespace Core::NativeWorld {
+using namespace Core::NativeGuest;
 namespace {
 
-template <class T>
-T R(u64 address) {
-    T value;
-    std::memcpy(&value, reinterpret_cast<const void*>(address), sizeof(T));
-    return value;
-}
-template <class T>
-void W(u64 address, T value) {
-    std::memcpy(reinterpret_cast<void*>(address), &value, sizeof(T));
-}
-u64 Global(u64 ghidra) {
-    return NativeDraw::ImageBase() + (ghidra - 0x1000000);
-}
-template <class... A>
-u64 CallA(u64 ghidra, A... a) {
-    return reinterpret_cast<u64(PS4_SYSV_ABI*)(A...)>(Global(ghidra))(a...);
-}
-u64 Vcall(u64 object, u32 slot) {
-    return R<u64>(R<u64>(object) + slot);
-}
-extern "C" uint32_t runtime_thread_tcb_offset(void);
-u64 GuestTcb() {
-    return __readgsqword(runtime_thread_tcb_offset());
-}
 
-constexpr u64 App = 0x069a1b40, ClassTable = 0x069ae948, DeferredDelete = 0x01cd54c0, PthreadSelf = 0x024bdbd8, MutexLock = 0x024bdbf8,
-              MutexUnlock = 0x024bdbb8, Gather = 0x01d89a30, Visit = 0x01d89d30, JobCreate = 0x01e462c0, JobRun = 0x01e4baf0,
-              JobPool = 0x069f2b40;
 
 bool Off(const char* part) {
     static const char* legacy = std::getenv("TLG_LEGACY_ENGINE_WORLD");
@@ -62,113 +38,7 @@ bool Off(const char* part) {
 std::atomic<u64> gom_runs{0}, gom_queued{0}, gom_objects{0}, gom_moved{0}, gom_expired{0}, region_runs{0}, region_loads{0},
     region_unloads{0}, step_runs{0}, step_jobs{0}, step_gathered[5]{}, event_runs[2]{}, event_handlers[2]{};
 
-/// The wait between lock tries. The engine waits 100 us on a PS4 timer; a Windows sleep of 100 us lasts ~1 ms, which cost ~10 fps in the
-/// cave (Modifier, 2026-11-29). Ours: CPU pauses first, then yields.
-void Backoff(u32& tries) {
-    if (++tries < 64) {
-        _mm_pause();
-    } else {
-        std::this_thread::yield();
-    }
-}
-/// A counted engine object's reference dropped (the last one destroys it, vtable + 0x10, on a thread that may; else the deferred delete).
-void Release(u64 object) {
-    if (object == 0 || R<u32>(object + 8) == 0xdeadc0deu) {
-        return;
-    }
-    std::atomic_ref<u32> refs(*reinterpret_cast<u32*>(object + 8));
-    if (refs.fetch_sub(1) != 1) {
-        return;
-    }
-    if ((R<u8>(GuestTcb() - 0x48) & 1) == 1) {
-        refs.store(0xdeadc0deu);
-        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Vcall(object, 0x10))(object);
-    } else {
-        CallA(DeferredDelete, object);
-    }
-}
-/// The engine's array spin lock (+ 0x14): 0 -> 1, else 100 us waits.
-void ArrayLock(u64 array_at) {
-    std::atomic_ref<u32> lock(*reinterpret_cast<u32*>(array_at + 0x14));
-    u32 tries = 0;
-    for (;;) {
-        u32 expected = 0;
-        if (lock.compare_exchange_strong(expected, 1)) {
-            return;
-        }
-        Backoff(tries);
-    }
-}
-void ArrayUnlock(u64 array_at) {
-    u32 held = 1;
-    std::atomic_ref<u32>(*reinterpret_cast<u32*>(array_at + 0x14)).compare_exchange_strong(held, 0);
-}
-/// A counted-pointer array (data + 0, count + 8) emptied: every slot cleared and released, the count to 0 (memory kept).
-void ArrayReleaseAll(u64 array_at) {
-    for (u32 i = 0; i < R<u32>(array_at + 8); ++i) {
-        const u64 slot = R<u64>(array_at) + 8ull * i;
-        if (const u64 o = R<u64>(slot); o != 0) {
-            W<u64>(slot, 0);
-            Release(o);
-        }
-    }
-    W<u32>(array_at + 8, 0);
-}
-/// The class table's recursive lock (+ 0x201028 mutex, + 0x201030 owner, + 0x201038 depth).
-void ClassLock() {
-    const u64 t = R<u64>(Global(ClassTable));
-    const u64 self = CallA(PthreadSelf);
-    if (R<u64>(t + 0x201030) != self) {
-        CallA(MutexLock, t + 0x201028);
-        W<u64>(t + 0x201030, self);
-    }
-    W<s32>(t + 0x201038, R<s32>(t + 0x201038) + 1);
-}
-void ClassUnlock() {
-    const u64 t = R<u64>(Global(ClassTable));
-    W<s32>(t + 0x201038, R<s32>(t + 0x201038) - 1);
-    if (R<s32>(t + 0x201038) == 0) {
-        W<u64>(t + 0x201030, 0);
-        CallA(MutexUnlock, t + 0x201028);
-    }
-}
-/// The live objects of a class (its global) gathered into `list` by the engine's enumerator with its filter callback, under the class lock.
-void GatherClass(u64 list, u64 class_global, u64 filter) {
-    ArrayReleaseAll(list);
-    ClassLock();
-    CallA(Gather, R<u64>(Global(class_global)), Global(filter), list);
-    ClassUnlock();
-}
-/// A job made from a description (function, 0, 0, 0) by the scheduler and handed to the pool once its last creation reference goes.
-void SubmitJob(u64 job) {
-    if (std::atomic_ref<s32>(*reinterpret_cast<s32*>(job + 0x28)).fetch_sub(1) != 1) {
-        return;
-    }
-    const u64 pool = R<u64>(Global(JobPool));
-    if ((R<u8>(pool + 0x100) & 1) == 0) {
-        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(pool, 0x70))(pool, job);
-    } else {
-        CallA(JobRun, pool, job, u64{0xffffffffu});
-    }
-}
 
-/// An object's end of life (ghidra 0x01d1f3c0): its body (+ 0x28) told to go (vtable + 0x30) under the world write lock.
-void Expire(u64 o) {
-    const u64 body = R<u64>(o + 0x28);
-    if (body == 0) {
-        return;
-    }
-    CallA(0x01e6f300, R<u64>(R<u64>(Global(App)) + 0x108));
-    // the owner's remove-component method takes the component too (rsi): it was missing here, which only worked while rsi held it by luck
-    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(body, 0x30))(body, o);
-    const u64 world = R<u64>(R<u64>(Global(App)) + 0x108);
-    if (std::atomic_ref<s32>(*reinterpret_cast<s32*>(world + 0x240)).fetch_sub(1) == 1) {
-        W<u64>(world + 0x248, 0);
-        std::atomic_ref<u32>(*reinterpret_cast<u32*>(world + 0x23c)).store(0);
-    }
-    ClassUnlock();
-    gom_expired.fetch_add(1, std::memory_order_relaxed);
-}
 
 /// |now - was| (the engine's blend of the two differences) at or above 1e-5 (0x024ef870); unordered counts as not moved.
 bool Moved(float now, float was) {
@@ -244,6 +114,7 @@ u64 PS4_SYSV_ABI GameObjectManagerTick(u64, u64, u64, u64, u64, u64, u64, u64) {
                     W<float>(o + 0x50, age);
                     if (age > life) {
                         Expire(o);
+                        gom_expired.fetch_add(1, std::memory_order_relaxed);
                     }
                 }
             } else {
@@ -360,46 +231,6 @@ u64 PS4_SYSV_ABI WorldStep(u64, u64, u64, u64, u64, u64, u64, u64) {
 }
 
 namespace {
-/// An object's class chain (+ 0x18, each class's parent at + 0) holds the class in `global`.
-bool IsClass(u64 object, u64 global) {
-    const u64 wanted = R<u64>(Global(global));
-    u64 c = R<u64>(object + 0x18);
-    if (c == wanted) {
-        return true;
-    }
-    for (;;) {
-        c = R<u64>(c);
-        if (c == wanted) {
-            return true;
-        }
-        if (c == 0) {
-            return false;
-        }
-    }
-}
-/// The world's read lock (+ 0x23c), skipped by the thread that holds its write lock (+ 0x248).
-void WorldReadLock(u64 world) {
-    if (CallA(PthreadSelf) != R<u64>(world + 0x248)) {
-        CallA(0x0120d030, world + 0x23c);
-    }
-}
-void WorldReadUnlock(u64 world) {
-    if (CallA(PthreadSelf) != R<u64>(world + 0x248)) {
-        std::atomic_ref<s32>(*reinterpret_cast<s32*>(world + 0x23c)).fetch_sub(1);
-    }
-}
-/// The end of the world write lock taken by 0x01e6f300: its depth (+ 0x240) down, at 0 the holder and readers cleared; then the class lock.
-void WorldWriteUnlock() {
-    const u64 world = R<u64>(R<u64>(Global(App)) + 0x108);
-    if (std::atomic_ref<s32>(*reinterpret_cast<s32*>(world + 0x240)).fetch_sub(1) == 1) {
-        W<u64>(world + 0x248, 0);
-        std::atomic_ref<u32>(*reinterpret_cast<u32*>(world + 0x23c)).store(0);
-    }
-    ClassUnlock();
-}
-u64 AllocatorAt(u32 index) {
-    return R<u64>(Global(0x069ac2c0) + 8ull * index);
-}
 
 std::atomic<u64> transform_runs{0}, transform_attach{0}, transform_nodes{0}, transform_jobs{0};
 } // namespace
@@ -510,26 +341,6 @@ u64 PS4_SYSV_ABI WorldTransform(u64, u64, u64, u64, u64, u64, u64, u64) {
 
 namespace {
 std::atomic<u64> volume_runs{0}, volume_nodes{0}, volume_big{0}, volume_pending{0};
-void SpinLock(u64 word) {
-    std::atomic_ref<u32> lock(*reinterpret_cast<u32*>(word));
-    u32 tries = 0;
-    for (;;) {
-        u32 expected = 0;
-        if (lock.compare_exchange_strong(expected, 1)) {
-            return;
-        }
-        Backoff(tries);
-    }
-}
-void SpinUnlock(u64 word) {
-    u32 held = 1;
-    std::atomic_ref<u32>(*reinterpret_cast<u32*>(word)).compare_exchange_strong(held, 0);
-}
-void AddRef(u64 object) {
-    if (object != 0 && R<u32>(object + 8) != 0xdeadc0deu) {
-        std::atomic_ref<u32>(*reinterpret_cast<u32*>(object + 8)).fetch_add(1);
-    }
-}
 void WaitUntil(auto done) {
     u32 tries = 0;
     while (!done()) {
@@ -751,32 +562,6 @@ void EventPushFront(u64 head_at, u64 node) {
     W<u64>(node + 0x40, head_at);
     W<u64>(head_at, node);
 }
-/// One pointer appended to an engine array (data + 0, count + 8, capacity + 0xc, allocator + 0x10); growth count + min(count / 2 + 1,
-/// 0x80000), reallocated by the block's owner (header kind 10).
-void ArrayPush8(u64 array_at, u64 value) {
-    const u32 index = R<u32>(array_at + 8);
-    const u32 count = index + 1;
-    W<u32>(array_at + 8, count);
-    if (count > R<u32>(array_at + 0xc)) {
-        u32 step = (count >> 1) + 1;
-        step = step < 0x80000 ? step : 0x80000;
-        u32 capacity = step + count;
-        capacity = capacity < 0x1fffffff ? capacity : 0x1fffffff;
-        W<u32>(array_at + 0xc, capacity);
-        const u64 old = R<u64>(array_at);
-        u64 fresh;
-        if (old != 0) {
-            const u32 header = R<u32>(old - 0x10);
-            const u64 a = (header & 0xff) == 10 ? AllocatorAt(header >> 16) : 0;
-            fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(a, 0x28))(a, old, u64{capacity} * 8, 8, 1);
-        } else {
-            const u64 a = AllocatorAt(R<u32>(array_at + 0x10));
-            fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(a, 0x20))(a, u64{capacity} * 8, 8, 1);
-        }
-        W<u64>(array_at, fresh);
-    }
-    W<u64>(R<u64>(array_at) + 8ull * index, value);
-}
 } // namespace
 
 u64 PS4_SYSV_ABI EventTask(u64, u64, u64, u64, u64, u64, u64, u64) {
@@ -867,83 +652,6 @@ u64 PS4_SYSV_ABI EventTask(u64, u64, u64, u64, u64, u64, u64, u64) {
 
 namespace {
 std::atomic<u64> modifier_runs{0}, modifier_items{0}, modifier_moves{0};
-/// The engine's managed-list pattern: an owner with three intrusive lists (new, dropped, live; link: next + `link`, back address + `link` +
-/// 8) and the live array. Dropped items end (`end`) when only the owner holds them, else go live again; new items (under their lock) go
-/// live, or straight to dropped; live items only the owner holds move to dropped (swap with the last, then `unlisted`). Returns whether any
-/// item moved.
-struct ListSet {
-    u32 fresh, dropped, live, array, fresh_lock, link;
-};
-void LinkOut(u64 node, u32 link) {
-    const u64 next = R<u64>(node + link);
-    if (next != 0) {
-        W<u64>(next + link + 8, R<u64>(node + link + 8));
-    }
-    if (const u64 back = R<u64>(node + link + 8); back != 0) {
-        W<u64>(back, R<u64>(node + link));
-    }
-    W<u64>(node + link, 0);
-    W<u64>(node + link + 8, 0);
-}
-void LinkFront(u64 head_at, u64 node, u32 link) {
-    if (const u64 first = R<u64>(head_at); first != 0) {
-        W<u64>(first + link + 8, node + link);
-    }
-    W<u64>(node + link, R<u64>(head_at));
-    W<u64>(node + link + 8, head_at);
-    W<u64>(head_at, node);
-}
-bool Settle(u64 owner, const ListSet& l, auto end, auto unlisted) {
-    bool moved = false;
-    const u64 array = owner + l.array;
-    for (u64 node = R<u64>(owner + l.dropped); node != 0;) {
-        const u64 next = R<u64>(node + l.link);
-        LinkOut(node, l.link);
-        if (R<u32>(node + 8) == 1) {
-            end(node);
-        } else {
-            LinkFront(owner + l.live, node, l.link);
-            ArrayPush8(array, node);
-        }
-        moved = true;
-        node = next;
-    }
-    SpinLock(owner + l.fresh_lock);
-    for (u64 node = R<u64>(owner + l.fresh); node != 0;) {
-        const u64 next = R<u64>(node + l.link);
-        LinkOut(node, l.link);
-        if (R<u32>(node + 8) == 1) {
-            LinkFront(owner + l.dropped, node, l.link);
-        } else {
-            LinkFront(owner + l.live, node, l.link);
-            ArrayPush8(array, node);
-        }
-        moved = true;
-        node = next;
-    }
-    SpinUnlock(owner + l.fresh_lock);
-    u32 n = R<u32>(array + 8);
-    for (u32 i = 0; i < n; ++i) {
-        const u64 node = R<u64>(R<u64>(array) + 8ull * i);
-        if (R<u32>(node + 8) != 1) {
-            continue;
-        }
-        LinkOut(node, l.link);
-        LinkFront(owner + l.dropped, node, l.link);
-        if (const u32 count = R<u32>(array + 8); count - 1 > i) {
-            W<u64>(R<u64>(array) + 8ull * i, R<u64>(R<u64>(array) + 8ull * (count - 1)));
-        }
-        W<u32>(array + 8, R<u32>(array + 8) - 1);
-        unlisted(node);
-        moved = true;
-        --n;
-        --i;
-    }
-    return moved;
-}
-void VcallVoid(u64 o, u32 slot) {
-    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Vcall(o, slot))(o);
-}
 } // namespace
 
 u64 PS4_SYSV_ABI ModifierTask(u64, u64, u64, u64, u64, u64, u64, u64) {
@@ -1014,20 +722,6 @@ u64 PS4_SYSV_ABI ModifierTask(u64, u64, u64, u64, u64, u64, u64, u64) {
 
 namespace {
 std::atomic<u64> drain_runs{0}, drain_released{0}, drain_full{0};
-/// An engine allocator block freed: blocks with the engine header (kind 10) go back to their allocator, others to the C library.
-void FreeBlock(u64 data) {
-    if (data == 0) {
-        return;
-    }
-    const u32 header = R<u32>(data - 0x10);
-    const u64 owner = (header & 0xff) == 10 ? AllocatorAt(header >> 16) : 0;
-    if (owner != 0) {
-        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64)>(Vcall(owner, 0x30))(owner, data, 1);
-    } else {
-        W<u8>(data - 0x10, static_cast<u8>(header) | 0x80);
-        CallA(0x024bdc08, data - 0x10);
-    }
-}
 /// One object taken from the deferred-delete ring (0x06920428, 65536 entries; read 0x069a0428, write 0x069a042c, lock 0x069a0430).
 bool TakeDeferred(u64& object) {
     SpinLock(Global(0x069a0430));
@@ -1091,36 +785,8 @@ u64 PS4_SYSV_ABI DeferredDrain(u64 budget_us, u64, u64, u64, u64, u64, u64, u64)
 
 // ---- the event handler run (ghidra 0x01d27c60), called by the three event phases ----
 namespace {
-constexpr u64 EventRegistry = 0x069a25d0, NameTableAt = 0x02716230;
 std::atomic<u64> handler_runs{0}, handler_events{0}, handler_actions[6]{};
 
-const char* NameTextOf(u32 id) {
-    return reinterpret_cast<const char*>(R<u64>(Global(NameTableAt) + 0x20ull * id));
-}
-void NameRefRaw(u32 id) {
-    std::atomic_ref<s32>(*reinterpret_cast<s32*>(Global(NameTableAt) + 0x20ull * id + 0x10)).fetch_add(1);
-}
-void NameUnref(u32 id) {
-    if (id != 0 && std::atomic_ref<s32>(*reinterpret_cast<s32*>(Global(NameTableAt) + 0x20ull * id + 0x10)).fetch_sub(1) == 1) {
-        CallA(0x01e45a60, u64{id});
-    }
-}
-/// A name slot cleared (its reference dropped).
-void NameDrop(u64 slot) {
-    if (const u32 id = R<u32>(slot); id != 0) {
-        NameUnref(id);
-        W<u32>(slot, 0);
-    }
-}
-/// A name slot set to `id` (the engine's order: the new reference first, even for name 0).
-void NameSet(u64 slot, u32 id) {
-    if (R<u32>(slot) == id) {
-        return;
-    }
-    NameRefRaw(id);
-    NameDrop(slot);
-    W<u32>(slot, id);
-}
 /// The event registry's callback for an action id (16 chains at registry + 0x870; node: id + 0, function + 8, next + 0x10). The first node
 /// with the id answers, with or without a function.
 u64 EventCallback(u32 id) {
@@ -1240,10 +906,6 @@ struct NameArray {
     u64 data = 0;
     u32 count = 0, capacity = 0, allocator = 0, lock = 0;
 };
-u32 ThreadAllocatorIndex() {
-    const u64 a = R<u64>(GuestTcb() - 0x40);
-    return a != 0 ? R<u32>(a + 0x18) : 0;
-}
 void FreeNames(NameArray& a, bool names) {
     if (names) {
         for (u32 k = 0; k < a.count; ++k) {
@@ -1506,14 +1168,6 @@ u64 PS4_SYSV_ABI EventHandlerRun(u64 h, u64, u64, u64, u64, u64, u64, u64) {
 // ---- region load (ghidra 0x018c7bf0), run by RegionTick ----
 namespace {
 std::atomic<u64> rload_runs{0}, rload_tags{0}, rload_kept{0}, rload_queued{0};
-/// The live object behind a name (name table + 0x18), if it is a finished resource (+ 0x16 bit 2) or this is a loading thread.
-u64 NamedLive(u32 name) {
-    const u64 o = R<u64>(Global(NameTableAt) + 0x20ull * name + 0x18);
-    if (o == 0 || ((R<u8>(o + 0x16) & 4) == 0 && (R<u8>(GuestTcb() - 0x38) & 1) == 0)) {
-        return 0;
-    }
-    return o;
-}
 /// A region tag (class 0x06884458: the region kind 0x068855c0 + 0x54, the region's name + 0x58) made and attached to `o` under the world
 /// write lock.
 void AttachRegionTag(u64 o, u64 region) {
@@ -1650,24 +1304,6 @@ u64 PS4_SYSV_ABI RegionLoad(u64 region, u64, u64, u64, u64, u64, u64, u64) {
 // ---- the game step (ghidra 0x0126b200, rdi = the game object at app + 0x30), run by Task:Game ----
 namespace {
 std::atomic<u64> game_runs{0}, game_commands{0}, game_saves{0};
-/// A name kept in one of the engine's function statics (guard byte + id), interned on first use exactly as the engine does.
-u32 StaticName(u64 guard, u64 slot, u64 text, u32 length) {
-    if (R<u8>(Global(guard)) == 0 && static_cast<u32>(CallA(0x024bd958, Global(guard))) != 0) {
-        const u64 hash = CallA(0x01e45080, Global(text));
-        W<u32>(Global(slot), static_cast<u32>(CallA(0x01e45240, Global(text), hash & 0xffffffffu, u64{length}, u64{0})));
-        CallA(0x024bd8c8, Global(0x012086b0), Global(slot), Global(0x027040d0));
-        CallA(0x024bd8e8, Global(guard));
-    }
-    return R<u32>(Global(slot));
-}
-/// The live object of `name` when it is of the class held in global `class_global` (null class = none).
-u64 NamedOfClass(u32 name, u64 class_global) {
-    if (R<u64>(Global(class_global)) == 0) {
-        return 0;
-    }
-    const u64 o = NamedLive(name);
-    return o != 0 && IsClass(o, class_global) ? o : 0;
-}
 /// Start-up: the world base region connected first, then the first area's regions; once the base reports ready (+ 0x24 == 2) and the
 /// boot countdown 0x02706d40 runs out, the script's StartTitleScreen() and the menu mode 7.
 void BootRegions(u64 game) {
@@ -1906,30 +1542,6 @@ u64 PS4_SYSV_ABI GameStep(u64 game, u64, u64, u64, u64, u64, u64, u64) {
 // ---- region unload (ghidra 0x018c4eb0), run by RegionTick ----
 namespace {
 std::atomic<u64> runload_runs{0}, runload_expired{0}, runload_moved{0};
-/// The next component of `o` (array + 0x58, count + 0x60, read lock + 0x30) of the class in `class_global`, from index `next` on.
-u64 NextComponent(u64 o, u64 class_global, u32& next) {
-    const u64 wanted = R<u64>(Global(class_global));
-    CallA(0x0120d030, o + 0x30);
-    u64 found = 0;
-    for (u32 k = next, n = R<u32>(o + 0x60); k < n; ++k) {
-        const u64 c = R<u64>(R<u64>(o + 0x58) + 8ull * k);
-        if (c == 0) {
-            continue;
-        }
-        bool match = R<u64>(c + 0x18) == wanted;
-        for (u64 cls = R<u64>(c + 0x18); !match && cls != 0;) {
-            cls = R<u64>(cls);
-            match = cls == wanted;
-        }
-        if (match) {
-            found = c;
-            next = k + 1;
-            break;
-        }
-    }
-    std::atomic_ref<s32>(*reinterpret_cast<s32*>(o + 0x30)).fetch_sub(1);
-    return found;
-}
 /// The region object "Region[<name>]", if loaded.
 u64 RegionNamed(u32 name) {
     char text[0x40];
@@ -2251,6 +1863,9 @@ u64 PS4_SYSV_ABI EventBeginFrame(u64, u64, u64, u64, u64, u64, u64, u64) {
 
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (const u64 spatial = NativeSpatial::FindHandler(name); spatial != 0) { // A17e (native_spatial.cpp)
+        return spatial;
+    }
     if (n == "world_gom_tick") {
         return reinterpret_cast<u64>(&GameObjectManagerTick);
     }
@@ -2313,6 +1928,7 @@ nlohmann::json Report() {
         gathered.push_back(g.load());
     }
     return {{"game_task_target", game_target},
+            {"spatial", NativeSpatial::Report()},
             {"post_anim", {{"runs", postanim_runs.load()}, {"nodes", postanim_calls[0].load()}, {"active", postanim_calls[1].load()},
                            {"dirty", postanim_calls[2].load()}, {"finals", postanim_calls[3].load()}}},
             {"game", {{"runs", game_runs.load()}, {"commands", game_commands.load()}, {"saves", game_saves.load()}}},

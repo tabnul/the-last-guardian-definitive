@@ -2318,6 +2318,69 @@
       "mode": "call",
       "handler": "world_post_anim",
       "expect": "554889e541565385"
+    },
+    {
+      "name": "MeshBeforeProbe",
+      "ghidra": "0x1257370",
+      "mode": "call",
+      "handler": "spatial_mesh_before",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "MeshNearestTick",
+      "ghidra": "0x125b8b0",
+      "mode": "call",
+      "handler": "spatial_mesh_nearest",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "MeshAfterTick",
+      "ghidra": "0x125af70",
+      "mode": "call",
+      "handler": "spatial_mesh_after",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "NavmeshManagerRun",
+      "ghidra": "0x19a4370",
+      "mode": "call",
+      "handler": "spatial_navmesh_manager",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PathManagerRun",
+      "ghidra": "0x18bda10",
+      "mode": "call",
+      "handler": "spatial_path_manager",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "VolumeManagerRun",
+      "ghidra": "0x18dabf0",
+      "mode": "call",
+      "handler": "spatial_volume_manager",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PointTrackerTick",
+      "ghidra": "0x124deb0",
+      "mode": "call",
+      "handler": "spatial_point_tracker",
+      "expect": "554889e541565348"
+    },
+    {
+      "name": "TrackingTick",
+      "ghidra": "0x1251a70",
+      "mode": "call",
+      "handler": "spatial_tracking_tick",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "TrackingUpdate",
+      "ghidra": "0x1252330",
+      "mode": "call",
+      "handler": "spatial_tracking_update",
+      "expect": "554889e541574156"
     }
   ]
 }
