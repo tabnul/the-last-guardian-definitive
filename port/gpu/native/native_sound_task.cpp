@@ -7,6 +7,8 @@
 #include <xmmintrin.h>
 
 #include <atomic>
+#include <cmath>
+#include <cstdio>
 #include <chrono>
 #include <thread>
 #include <cstdlib>
@@ -51,10 +53,13 @@ bool TaskOff() {
 
 constexpr u64 App = 0x069a1b40, AllocatorTable = 0x069ac2c0, NameTable = 0x02716230, DeferredDelete = 0x01cd54c0, NameFree = 0x01e45a60,
               NameHash = 0x01e45080, NameIntern = 0x01e45240, LibcFree = 0x024bdc08, PthreadSelf = 0x024bdbd8, MutexLock = 0x024bdbf8,
-              MutexUnlock = 0x024bdbb8;
+              MutexUnlock = 0x024bdbb8, PopEvent = 0x013c8d70;
 
-std::atomic<u64> task_runs{0}, task_emitters{0}, task_events{0}, last_task{0};
+std::atomic<u64> task_runs{0}, task_emitters{0}, task_events{0}, last_task{0}, sub_runs{0}, sub_rays{0}, sub_impacts{0};
 
+const char* NameText(u32 id) {
+    return reinterpret_cast<const char*>(R<u64>(Global(NameTable) + 0x20ull * id));
+}
 u64 Allocator(u32 index) {
     return R<u64>(Global(AllocatorTable) + 8ull * index);
 }
@@ -904,8 +909,346 @@ u64 PS4_SYSV_ABI SoundTask(u64 task, u64, u64, u64, u64, u64, u64, u64) {
     return 1ull << 63;
 }
 
+// ---- SndTickSub (ghidra 0x01af4120, on the sub-sound object sound config + 0x78) ----
+
+namespace {
+/// The world write lock as the engine takes it (0x01e6f300) and lets it go: the world's writer count (+ 0x240; at 0 its owner + 0x248 and its
+/// lock word + 0x23c cleared), then the class table's recursive lock.
+void WorldWriteEnd() {
+    const u64 world = R<u64>(R<u64>(Global(App)) + 0x108);
+    if (std::atomic_ref<s32>(*reinterpret_cast<s32*>(world + 0x240)).fetch_sub(1) == 1) {
+        W<u64>(world + 0x248, 0);
+        std::atomic_ref<u32>(*reinterpret_cast<u32*>(world + 0x23c)).store(0);
+    }
+    const u64 table = R<u64>(Global(0x069ae948));
+    W<s32>(table + 0x201038, R<s32>(table + 0x201038) - 1);
+    if (R<s32>(table + 0x201038) == 0) {
+        W<u64>(table + 0x201030, 0);
+        CallA(MutexUnlock, table + 0x201028);
+    }
+}
+/// An object behind a name (+ 0x16 bit 2 or a loading thread) without a class test.
+u64 NamedAny(u32 name) {
+    const u64 object = R<u64>(Global(NameTable) + 0x20ull * name + 0x18);
+    if (object == 0 || ((R<u8>(object + 0x16) & 4) == 0 && (R<u8>(GuestTcb() - 0x38) & 1) == 0)) {
+        return 0;
+    }
+    return object;
+}
+/// The material (class 0x0689cc28) of what a ray hit (hit + 0x28, its name + 0xc).
+u64 MaterialOf(u64 hit) {
+    if (hit == 0 || R<u64>(hit + 0x28) == 0) {
+        return 0;
+    }
+    return NamedObjectOf(R<u32>(R<u64>(hit + 0x28) + 0xc), 0x0689cc28);
+}
+/// An emitter's two occlusion values: the first (+ 0x88, also + 0x8c once when + 0x84 is set) and the second (+ 0x94, + 0x98 / + 0x90).
+void SetOcclusion(u64 e, u32 first, u32 second) {
+    if (R<u8>(e + 0x84) != 0) {
+        W<u32>(e + 0x8c, first);
+        W<u8>(e + 0x84, 0);
+    }
+    W<u32>(e + 0x88, first);
+    if (R<u8>(e + 0x90) != 0) {
+        W<u32>(e + 0x98, second);
+        W<u8>(e + 0x90, 0);
+    }
+    W<u32>(e + 0x94, second);
+}
+void OcclusionFromHit(u64 e, u64 hit) {
+    if (const u64 m = MaterialOf(hit); m != 0) {
+        SetOcclusion(e, R<u32>(m + 0x588), R<u32>(m + 0x58c));
+    } else {
+        SetOcclusion(e, 0, 0x42c80000u); // 0, 100
+    }
+}
+/// Hand the emitter `e` to `owner` (vtable + 0x28) under the world write lock: + 0x184 marks the move, 0x01d1f3c0 detaches it first.
+template <class Owner>
+void Reattach(u64 e, Owner owner_now) {
+    W<u32>(e + 0x184, 1);
+    CallA(0x01d1f3c0, e);
+    const u64 owner = owner_now(); // read after the detach, as the engine does
+    CallA(0x01e6f300, R<u64>(R<u64>(Global(App)) + 0x108));
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(owner, 0x28))(owner, e);
+    WorldWriteEnd();
+}
+float SubSqrt(float x) {
+    const float r = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(x)));
+    const float y = (r * r * x + R<float>(Global(0x024f0558))) * (r * R<float>(Global(0x024f055c)) * x);
+    return x == R<float>(Global(0x024f0564)) ? 0.0f : y;
+}
+/// The query's stored copy in the sub object (+ 0x280) back to empty.
+void ResetStoredQuery(u64 sub) {
+    W<float>(sub + 0x2c0, -1.0f);
+    Release(std::atomic_ref<u64>(*reinterpret_cast<u64*>(sub + 0x328)).exchange(0));
+}
+void EndStoredQuery(u64 sub, u64 query) {
+    W<u64>(sub + 0x310, 0);
+    W<u32>(sub + 0x2c4, 0xffffffffu);
+    W<u64>(sub + 0x330, 0);
+    if (const u64 hit = R<u64>(query + 0xa8); hit != 0) {
+        W<u64>(query + 0xa8, 0);
+        Release(hit);
+    }
+}
+
+/// One emitter of the sub set: a ray from its source to the listener camera decides its occlusion (from the hit's material); an emitter that
+/// follows another object (+ 0xd4 bit 16 / 17) is re-homed to the nearest occluded emitter of the main set or back to its object.
+void SubEmitter(u64 sub, u32 index, u64 camera) {
+    const u64 active = sub + 0x240;
+    auto e_at = [&] { return R<u64>(R<u64>(active) + 8ull * index); };
+    u64 e = e_at();
+    if (R<u32>(e + 0x30) == 0) {
+        return;
+    }
+    u32 flags = R<u32>(e + 0xd4);
+    if ((flags & 0x20000) == 0) {
+        CallA(0x01e389c0, e, R<u64>(e + 0x28));
+        e = e_at();
+        flags = R<u32>(e + 0xd4);
+    }
+    alignas(16) u8 from[16];
+    if ((flags & 0x30000) == 0x30000) {
+        const u64 o = NamedAny(R<u32>(e + 0x170));
+        if (o == 0) {
+            return;
+        }
+        std::memcpy(from, reinterpret_cast<void*>(o + 0x120), 16);
+    } else if (R<u32>(e + 0x150) != 0) {
+        std::memcpy(from, reinterpret_cast<void*>(e + 0x160), 16);
+    } else {
+        std::memcpy(from, reinterpret_cast<void*>(R<u64>(e + 0x28) + 0x120), 16);
+    }
+    std::memcpy(reinterpret_cast<void*>(sub + 0x290), from, 16);
+    std::memcpy(reinterpret_cast<void*>(sub + 0x2a0), reinterpret_cast<void*>(camera + 0x120), 16);
+    // the ray (a query of the engine's kind, run at once by the job system: vtable + 0x80 under its read lock + 0x360)
+    alignas(16) static thread_local u8 query_memory[0x1000];
+    const u64 q = reinterpret_cast<u64>(query_memory);
+    std::memset(query_memory, 0, sizeof(query_memory));
+    CallA(0x01282f20, q);
+    std::memcpy(reinterpret_cast<void*>(q + 0x10), reinterpret_cast<void*>(sub + 0x290), 16);
+    std::memcpy(reinterpret_cast<void*>(q + 0x20), reinterpret_cast<void*>(sub + 0x2a0), 16);
+    W<u64>(q, 0x80000000ull);
+    const u64 jobs = R<u64>(R<u64>(Global(App)) + 0xb0);
+    CallA(0x0120d030, jobs + 0x360);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(jobs, 0x80))(jobs, q);
+    std::atomic_ref<s32>(*reinterpret_cast<s32*>(jobs + 0x360)).fetch_sub(1);
+    sub_rays.fetch_add(1, std::memory_order_relaxed);
+    const float fraction = R<float>(q + 0x40);
+    const u64 hit = R<u64>(q + 0xa8);
+    e = e_at();
+    flags = R<u32>(e + 0xd4);
+    const bool clear = !(0.0f > fraction) && !(fraction > R<float>(Global(0x024f054c))) && hit != 0 && R<u32>(hit + 0x30) != 0;
+    if (!clear) {
+        if ((flags & 0x20000) == 0) {
+            SetOcclusion(e, 0, 0x42c80000u);
+        } else if ((flags & 0x10000) != 0) {
+            const u64 o = NamedAny(R<u32>(e + 0x170));
+            if (o != 0) {
+                SetOcclusion(e, 0, 0x42c80000u);
+                Reattach(e_at(), [&] { return o; });
+                W<u32>(e_at() + 0x124, 0);
+                W<u32>(e_at() + 0x184, 0);
+            }
+        }
+    } else if ((flags & 0x40000) != 0 || (flags & 0x18000) == 0) {
+        OcclusionFromHit(e, hit);
+    } else if ((flags & 0x30000) != 0x20000) {
+        const u64 m = MaterialOf(hit);
+        const float openness = m != 0 ? R<float>(m + 0x588) : 0.0f;
+        const u64 o = NamedAny(R<u32>(e + 0x170));
+        if (o != 0) {
+            const float ox = R<float>(o + 0x120), oy = R<float>(o + 0x124), oz = R<float>(o + 0x128);
+            float limit = R<float>(Global(0x024f0550));
+            if (!(openness >= R<float>(Global(0x024f0554)))) {
+                const float dx = R<float>(camera + 0x120) - ox, dy = R<float>(camera + 0x124) - oy, dz = R<float>(camera + 0x128) - oz;
+                limit = SubSqrt(dy * dy + (dx * dx + dz * dz));
+            }
+            // the nearest occluded emitter of the main set (+ 0x340, + 0x25c bits 2-3 == 4) closer than the limit takes it
+            for (u32 k = 0; k < R<u32>(sub + 0x348); ++k) {
+                const u64 other = R<u64>(R<u64>(sub + 0x340) + 8ull * k);
+                if ((R<u32>(other + 0x25c) & 0xc) != 4) {
+                    continue;
+                }
+                const float dx = R<float>(other + 0x120) - ox, dy = R<float>(other + 0x124) - oy, dz = R<float>(other + 0x128) - oz;
+                const float d = SubSqrt(dx * dx + dy * dy + dz * dz);
+                if (limit > d) {
+                    W<float>(e_at() + 0x124, d);
+                    Reattach(e_at(), [&] { return R<u64>(R<u64>(sub + 0x340) + 8ull * k); });
+                    W<u32>(R<u64>(R<u64>(sub + 0x240) + 8ull * index) + 0x184, 0);
+                    limit = d;
+                }
+            }
+            e = e_at();
+            W<u32>(e + 0xd4, R<u32>(e + 0xd4) | 0x20000);
+            OcclusionFromHit(e, hit);
+        }
+    }
+    ResetStoredQuery(sub);
+    EndStoredQuery(sub, q);
+}
+
+/// The physics contacts queue (+ 0x238): a hit hard enough (the largest |contact normal . velocity| above 0.001) lets every sound component
+/// (class 0x0689cfe0) of the first body react: kind 5 rings (+ 0x114 = 0.5), kind 2 plays "Impulse.Sound.enter" with "<sound>|<strength>|<other>".
+void Impacts(u64 sub) {
+    const u64 queue = R<u64>(sub + 0x238);
+    if (queue == 0) {
+        return;
+    }
+    alignas(16) u64 slot[2] = {};
+    auto first_of = [](u64 body, u64 class_global, u32 from, u32* next) -> u64 {
+        const u64 list = R<u64>(body + 0x28);
+        CallA(0x0120d030, list + 0x30);
+        const u64 wanted = R<u64>(Global(class_global));
+        u64 found = 0;
+        for (u32 i = from; i < R<u32>(list + 0x60); ++i) {
+            const u64 c = R<u64>(R<u64>(list + 0x58) + 8ull * i);
+            if (c == 0) {
+                continue;
+            }
+            bool is = false;
+            for (u64 k = R<u64>(c + 0x18); k != 0; k = R<u64>(k)) {
+                if (k == wanted) {
+                    is = true;
+                    break;
+                }
+            }
+            if (is) {
+                found = c;
+                if (next != nullptr) {
+                    *next = i + 1;
+                }
+                break;
+            }
+        }
+        std::atomic_ref<s32>(*reinterpret_cast<s32*>(list + 0x30)).fetch_sub(1);
+        return found;
+    };
+    while (static_cast<u32>(CallA(PopEvent, queue, reinterpret_cast<u64>(slot))) != 0) {
+        const u64 contact = slot[0];
+        const u64 a = R<u64>(contact + 0x20), b = R<u64>(contact + 0x28);
+        AddRef(a);
+        AddRef(b);
+        alignas(16) u8 copy[0x90];
+        std::memcpy(copy, reinterpret_cast<void*>(contact + 0x30), sizeof(copy));
+        if (R<u64>(a + 0x28) != 0 && R<u64>(b + 0x28) != 0) {
+            const u64 body_a = first_of(a, 0x069af960, 0, nullptr);
+            const u64 body_b = first_of(b, 0x069af960, 0, nullptr);
+            u32 n = 0;
+            std::memcpy(&n, copy + 0x7c, 4);
+            n = n < 4 ? n : 4; // the copied record holds at most this many
+            if (body_a != 0 && body_b != 0 && n != 0) {
+                const float vx = R<float>(body_a + 0x130), vy = R<float>(body_a + 0x134), vz = R<float>(body_a + 0x138);
+                float strength = 0.0f;
+                for (u32 i = 0; i < n; ++i) {
+                    float nx, ny, nz;
+                    std::memcpy(&nx, copy + 0x18 + 0x1c * i, 4);
+                    std::memcpy(&ny, copy + 0x1c + 0x1c * i, 4);
+                    std::memcpy(&nz, copy + 0x20 + 0x1c * i, 4);
+                    const float dot = std::fabs(vy * ny + vx * nx + vz * nz);
+                    strength = dot > strength ? dot : strength;
+                }
+                if (strength > R<float>(Global(0x024f0560))) {
+                    sub_impacts.fetch_add(1, std::memory_order_relaxed);
+                    u32 next = 0;
+                    for (u64 comp = first_of(a, 0x0689cfe0, 0, &next); comp != 0; comp = first_of(a, 0x0689cfe0, next, &next)) {
+                        if ((R<u64>(comp + 0x50) & 0x10) != 0 || !(R<float>(comp + 0x11c) <= 0.0f)) {
+                            continue;
+                        }
+                        const u32 kind = static_cast<u32>(R<u64>(comp + 0x50) >> 32);
+                        if (kind == 5) {
+                            W<u32>(comp + 0x114, 0x3f000000u);
+                        } else if (kind == 2) {
+                            W<float>(comp + 0x84, strength);
+                            if (strength > R<float>(comp + 0x98)) {
+                                W<float>(comp + 0x98, strength);
+                            }
+                            const u32 enter = Intern("Impulse.Sound.enter", 19, 0);
+                            char text[0x1000];
+                            std::snprintf(text, sizeof(text), "%s|%.3f|%s", NameText(R<u32>(comp + 0x5c)), static_cast<double>(strength),
+                                          NameText(R<u32>(R<u64>(body_b + 0x28) + 0xc)));
+                            const u32 detail = text[0] != 0 ? Intern(text, static_cast<u32>(std::strlen(text)), 0) : 0;
+                            SendEvent(enter, R<u32>(R<u64>(body_a + 0x28) + 0xc), detail);
+                            NameUnref(detail);
+                            NameUnref(enter);
+                        }
+                    }
+                }
+            }
+        }
+        Release(b);
+        Release(a);
+    }
+    if (slot[0] != 0) {
+        const u64 last = slot[0];
+        slot[0] = 0;
+        Release(last);
+    }
+}
+} // namespace
+
+u64 PS4_SYSV_ABI SoundTickSub(u64, u64, u64, u64, u64, u64, u64, u64) {
+    // Task:SndTickSub (ghidra 0x01252b20 -> 0x01af4120 on the sub-sound object, sound config + 0x78)
+    if (TaskOff()) {
+        return 0;
+    }
+    sub_runs.fetch_add(1, std::memory_order_relaxed);
+    const u64 sub = R<u64>(R<u64>(Global(0x06832568)) + 0x78);
+    const u64 listener = R<u64>(R<u64>(R<u64>(Global(App)) + 0x100) + 0x160);
+    if (listener != 0 && (R<u32>(sub + 0x248) != 0 || R<u32>(sub + 0x260) != 0 || R<u32>(sub + 0x278) != 0)) {
+        const u64 active = sub + 0x240, adds = sub + 0x258, removes = sub + 0x270;
+        ArrayLock(active);
+        ArrayLock(adds);
+        ArrayLock(removes);
+        ArrayLock(sub + 0x340);
+        for (u32 r = 0; r < R<u32>(removes + 8); ++r) {
+            const u64 gone = R<u64>(R<u64>(removes) + 8ull * r);
+            for (u32 i = 0; i < R<u32>(active + 8); ++i) {
+                if (R<u64>(R<u64>(active) + 8ull * i) != gone) {
+                    continue;
+                }
+                if (gone != 0) {
+                    W<u64>(R<u64>(active) + 8ull * i, 0);
+                    Release(gone);
+                }
+                std::memmove(reinterpret_cast<void*>(R<u64>(active) + 8ull * i), reinterpret_cast<void*>(R<u64>(active) + 8ull * i + 8),
+                             8ull * (R<u32>(active + 8) - i - 1));
+                W<u32>(active + 8, R<u32>(active + 8) - 1);
+                break;
+            }
+        }
+        for (u32 k = 0; k < R<u32>(adds + 8); ++k) {
+            const u64 o = R<u64>(R<u64>(adds) + 8ull * k);
+            W<u64>(ArrayPushSlot(active, 8, 0x80000), o);
+            AddRef(o);
+        }
+        // both lists emptied and their memory dropped
+        for (const u64 list : {removes, adds}) {
+            for (u32 k = 0; k < R<u32>(list + 8); ++k) {
+                const u64 at = R<u64>(list) + 8ull * k;
+                if (const u64 o = R<u64>(at); o != 0) {
+                    W<u64>(at, 0);
+                    Release(o);
+                }
+            }
+            ArrayClearShrink(list);
+        }
+        const u64 camera = R<u64>(listener + 0x28);
+        for (u32 i = 0; i < R<u32>(active + 8); ++i) {
+            SubEmitter(sub, i, camera);
+        }
+        ArrayUnlock(sub + 0x340);
+        ArrayUnlock(removes);
+        ArrayUnlock(adds);
+        ArrayUnlock(active);
+    }
+    Impacts(sub);
+    return 1ull << 63;
+}
+
 nlohmann::json TaskReport() {
-    nlohmann::json out = {{"runs", task_runs.load()}, {"emitters", task_emitters.load()}, {"events", task_events.load()}};
+    nlohmann::json out = {{"runs", task_runs.load()}, {"emitters", task_emitters.load()}, {"events", task_events.load()},
+                          {"sub", {{"runs", sub_runs.load()}, {"rays", sub_rays.load()}, {"impacts", sub_impacts.load()}}}};
     // what the task keeps (same figures with the engine's task: TLG_SOUND_OFF=task)
     if (const u64 task = last_task.load(); task != 0) {
         nlohmann::json pools = nlohmann::json::array();

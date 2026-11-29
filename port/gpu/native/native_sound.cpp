@@ -303,6 +303,9 @@ u64 FindHandler(const char* name) {
     if (n == "sound_stream_thread") {
         return reinterpret_cast<u64>(&StreamThread);
     }
+    if (n == "sound_tick_sub") {
+        return reinterpret_cast<u64>(&SoundTickSub);
+    }
     if (n == "sound_task") {
         return reinterpret_cast<u64>(&SoundTask);
     }
