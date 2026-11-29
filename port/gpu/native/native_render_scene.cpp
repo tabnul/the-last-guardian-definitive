@@ -90,6 +90,12 @@
 // (0x01c6ed40, DrawDecalBoxes) over (that target, the previous env's + 0x48 depth and + 0x50 -> + 0x48 view); Pro off; all targets unbound. After: rcx = the view,
 // r13 = the render device.
 //
+// S12 (L4512-4656). Without a sky object (view + 0x410): the second env set's + 0x50 cleared to the sky colour 0x02523960. With one and the scene's atmosphere flag
+// clear (scene + 0x2b8 -> + 0xd0 == 0): targets env2 + 0x50, env + 0x50, velocity (depth = the previous env), the sky mesh by its kind (+ 0x4c == 3: 36 indices, buffers
+// render device + 0x4020 / + 0x4028, VS + 0x7f8, PS + 0xd48; else 0x8e8 indices, + 0x4030 / + 0x4038, VS + 0x828, PS + 0xd78), rasterizer + 0x3bf0, blend + 0x3ca8,
+// depth-stencil + 0x3c40 (0), index format 0x39, input layout + 0x3d68, topology 4, the sky texture in stage-1 slot ctx + 0x980, one indexed draw in the Pro bracket.
+// After: r9 = the view, rbx = the render device.
+//
 // A6b-a, the object id buffers (line notes L2011-2451). When the view has any of its six instance features on (view + 0x510 / 0x528 / 0x540 / 0x558 / 0x570 / 0x588)
 // and the engine core's object system exists (0x069a1b40 + 0xf0 -> [0]), its item list (system + 0x20, 0x50 bytes an item, count + 0x40; the number of items the GPU
 // lists are sized for at + 0x28; lock + 0x50) fills three write-discard buffers of the render device for the GPU:
@@ -202,6 +208,7 @@ constexpr u64 DeferredDecalsEnd = 0x01c5e70c, CubeGuard = 0x0691f0b0, CubeCorner
 std::atomic<u64> s9_frames{0};
 std::atomic<u64> s10a_frames{0}, s10a_simulations{0}, s10a_emitters{0}, s10_group_dispatches{0};
 std::atomic<u64> s11_frames{0}, s11_spot_boxes{0};
+std::atomic<u64> s12_frames{0}, s12_no_sky{0}, s12_mesh{0}, s12_atmosphere_engine{0};
 std::atomic<u64> s4_frames{0}, s4_probes{0}, s4_items{0}, s4_decals{0}, s4_decal_lights{0};
 constexpr u64 SceneRecordsEnd = 0x01c5c67d, SortFn = 0x024bd948, ItemCompare = 0x01c6cc80, DecalRecord = 0x01c59160, CasterList = 0x01c804a0,
               FrameHook = 0x01d4c160, FrameHookObject = 0x069a3838;
@@ -2088,6 +2095,68 @@ u64 PS4_SYSV_ABI ShadowMasks(GuestHooks::MidContext* c) {
     return Global(0x01c60de3);
 }
 
+u64 PS4_SYSV_ABI Sky(GuestHooks::MidContext* c) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 view = c->rcx, rd = c->r13, sp = c->rsp;
+    if (R<u64>(view + 0x410) == 0) {
+        std::memcpy(reinterpret_cast<void*>(sp + 0x4f0), reinterpret_cast<const void*>(Global(0x02523960)), 0x10);
+        reinterpret_cast<ClearRtvFn>(Global(ClearRtv))(R<u64>(rd + 0x2d8), R<u64>(R<u64>(sp + 0xb8) + 0x50), sp + 0x4f0);
+        s12_no_sky.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        if (R<u32>(R<u64>(R<u64>(view + 0x448) + 0x2b8) + 0xd0) != 0) {
+            s12_atmosphere_engine.fetch_add(1, std::memory_order_relaxed);
+            return 0; // S12b
+        }
+        const u64 env_texture = reinterpret_cast<Call2>(Global(DefaultEnvTexture))(rd, R<u64>(view + 0x290));
+        const u64 env = R<u64>(env_texture), env2 = R<u64>(env_texture + 8);
+        {
+            const u64 ctx = R<u64>(rd + 0x2d8);
+            W<u32>(ctx + 0x4484, 3);
+            W<u64>(ctx + 0x4488, R<u64>(env2 + 0x50));
+            W<u64>(ctx + 0x4490, R<u64>(env + 0x50));
+            W<u64>(ctx + 0x4498, R<u64>(R<u64>(rd + 0x8920 + 8ull * R<u32>(rd + 0x8918)) + 0x60));
+            std::memset(reinterpret_cast<void*>(ctx + 0x44a0), 0, 0x28);
+            W<u8>(ctx + 0x44c8, 1);
+            W<u64>(ctx + 0x44d0, R<u64>(R<u64>(rd + 0x3a8) + 0x30));
+            W<u8>(ctx + 0x44d8, 1);
+        }
+        if (const u64 sky = R<u64>(view + 0x410); sky != 0) {
+            const bool small = R<u32>(sky + 0x4c) == 3;
+            const u32 indices = small ? 0x24 : 0x8e8;
+            const u64 vertices = R<u64>(rd + (small ? 0x4020 : 0x4030)), index_buffer = R<u64>(rd + (small ? 0x4028 : 0x4038));
+            const u64 vs = R<u64>(rd + (small ? 0x7f8 : 0x828)), ps = R<u64>(rd + (small ? 0xd48 : 0xd78));
+            SetDefaultDepthStencil(rd);
+            SetBlend(rd, 0x3ca8);
+            SetRasterizer(rd, 0x3c40, 0);
+            u64 ctx = R<u64>(rd + 0x2d8);
+            W<u64>(ctx + 0x70, vertices);
+            W<u32>(ctx + 0x170, 0x10);
+            W<u32>(ctx + 0x1f0, 0);
+            W<u64>(ctx + 0x58, index_buffer);
+            W<u64>(ctx + 0x60, 0x39);
+            W<u64>(ctx + 0x68, R<u64>(rd + 0x3d68));
+            if (R<u32>(ctx + 0x4480) != 4) {
+                W<u32>(ctx + 0x4480, 4);
+                W<u8>(ctx + 0x447c, R<u8>(ctx + 0x447c) | 1);
+            }
+            SetShader(ctx, 0x4698, vs, 1);
+            SetShader(ctx, 0x4690, ps, 2);
+            const u64 gpu = reinterpret_cast<Call2>(Global(GetGpuTexture))(rd, sky);
+            W<u64>(R<u64>(rd + 0x2d8) + 0x980, gpu != 0 ? R<u64>(gpu + 0x48) : 0);
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(ProOn))(rd);
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, u32, u32)>(Global(0x0248e080))(R<u64>(rd + 0x2d8), indices, 0, 0, 1);
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(ProOff))(rd);
+            s12_mesh.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    c->r9 = view;
+    c->rbx = rd;
+    s12_frames.fetch_add(1, std::memory_order_relaxed);
+    return Global(0x01c61ebb);
+}
+
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* c) {
     SceneRecordsVerifyEnd(c); // S4's verify end sits at this address
     if (LegacyOn()) {
@@ -2119,6 +2188,7 @@ nlohmann::json Report() {
             {"s3_light_records", {{"frames", s3_frames.load()}, {"lights", s3_lights.load()}, {"second_buffer", s3_second.load()}, {"projectors", s3_projectors.load()},
                                   {"verify_frames", s3_verify_frames.load()}, {"verify_records", s3_verify_records.load()}, {"verify_exact", s3_verify_exact.load()},
                                   {"verify_close", s3_verify_close.load()}, {"verify_differ", s3_verify_differ.load()}, {"first_differ_offset", s3_first_differ_offset.load()}}},
+            {"s12_sky", {{"frames", s12_frames.load()}, {"no_sky", s12_no_sky.load()}, {"mesh", s12_mesh.load()}, {"atmosphere_by_engine", s12_atmosphere_engine.load()}}},
             {"s11_shadow_masks", {{"frames", s11_frames.load()}, {"spot_boxes", s11_spot_boxes.load()}}},
             {"s10_particles", {{"frames", s10a_frames.load()}, {"simulations", s10a_simulations.load()}, {"emitters", s10a_emitters.load()},
                                {"group_dispatches", s10_group_dispatches.load()}}},
