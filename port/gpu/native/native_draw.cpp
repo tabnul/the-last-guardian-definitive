@@ -52,6 +52,7 @@
 #include "native/native_flight.h"
 #include "native/native_invariant.h"
 #include "native/native_job_gen.h"
+#include "native/native_render_frame.h"
 #include "native/native_game_time.h"
 #include "native/native_lua_dump.h"
 #include "native/native_site_gen.h"
@@ -12779,6 +12780,39 @@ u64 FindHandler(const std::string& name) {
     }
     if (const u64 site_handler = NativeSiteGen::FindHandler(std::string(name).c_str()); site_handler != 0) {
         return site_handler;
+    }
+    if (name == "render_frame_lights") { // A4a (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderFrame::LightRecords);
+    }
+    if (name == "render_frame_queries") { // A4k
+        return reinterpret_cast<u64>(&NativeRenderFrame::QueryResults);
+    }
+    if (name == "render_frame_env") { // A4j
+        return reinterpret_cast<u64>(&NativeRenderFrame::EnvPingPong);
+    }
+    if (name == "render_frame_compute_list") { // A4i
+        return reinterpret_cast<u64>(&NativeRenderFrame::ComputeList);
+    }
+    if (name == "render_frame_atlas") { // A4h
+        return reinterpret_cast<u64>(&NativeRenderFrame::ShadowAtlas);
+    }
+    if (name == "render_frame_exposure") { // A4g
+        return reinterpret_cast<u64>(&NativeRenderFrame::AutoExposure);
+    }
+    if (name == "render_frame_jobs") { // A4f
+        return reinterpret_cast<u64>(&NativeRenderFrame::RenderJobs);
+    }
+    if (name == "render_frame_views") { // A4e
+        return reinterpret_cast<u64>(&NativeRenderFrame::ViewScan);
+    }
+    if (name == "render_frame_dynamic") { // A4d
+        return reinterpret_cast<u64>(&NativeRenderFrame::DynamicResources);
+    }
+    if (name == "render_frame_secondary") { // A4c
+        return reinterpret_cast<u64>(&NativeRenderFrame::SecondaryViews);
+    }
+    if (name == "render_frame_motion") { // A4b
+        return reinterpret_cast<u64>(&NativeRenderFrame::MotionHistory);
     }
     if (name == "job_loop_top") {
         return reinterpret_cast<u64>(&NativeJobGen::JobLoopTop);

@@ -2,6 +2,83 @@
   "ghidra_image_base": "0x1000000",
   "hooks": [
     {
+      "name": "RenderFrameQueryResults",
+      "ghidra": "0x1c580c3",
+      "mode": "mid",
+      "handler": "render_frame_queries",
+      "expect": "4c8b442450baabaa"
+    },
+    {
+      "name": "RenderFrameEnvPingPong",
+      "ghidra": "0x1c56cdd",
+      "mode": "mid",
+      "handler": "render_frame_env",
+      "expect": "498b34244889dfe8"
+    },
+    {
+      "name": "RenderFrameComputeList",
+      "ghidra": "0x1c56d1c",
+      "mode": "mid",
+      "handler": "render_frame_compute_list",
+      "expect": "4c89a424c0000000"
+    },
+    {
+      "name": "RenderFrameShadowAtlas",
+      "ghidra": "0x1c584e6",
+      "mode": "mid",
+      "handler": "render_frame_atlas",
+      "expect": "4c8b742448c5f857"
+    },
+    {
+      "name": "RenderFrameAutoExposure",
+      "ghidra": "0x1c574e9",
+      "mode": "mid",
+      "handler": "render_frame_exposure",
+      "expect": "488b7c245031f648"
+    },
+    {
+      "name": "RenderFrameRenderJobs",
+      "ghidra": "0x1c57372",
+      "mode": "mid",
+      "handler": "render_frame_jobs",
+      "expect": "488b4c24504c8bb8"
+    },
+    {
+      "name": "RenderFrameViewScan",
+      "ghidra": "0x1c55b95",
+      "mode": "mid",
+      "handler": "render_frame_views",
+      "expect": "488b8424c8000000"
+    },
+    {
+      "name": "RenderFrameDynamicResources",
+      "ghidra": "0x1c556c5",
+      "mode": "mid",
+      "handler": "render_frame_dynamic",
+      "expect": "448bbee01e030044"
+    },
+    {
+      "name": "RenderFrameSecondaryViews",
+      "ghidra": "0x1c57805",
+      "mode": "mid",
+      "handler": "render_frame_secondary",
+      "expect": "488b8424d0000000"
+    },
+    {
+      "name": "RenderFrameMotionHistory",
+      "ghidra": "0x1c5790f",
+      "mode": "mid",
+      "handler": "render_frame_motion",
+      "expect": "4c89442450458d5c"
+    },
+    {
+      "name": "RenderFrameLightRecords",
+      "ghidra": "0x1c5571d",
+      "mode": "mid",
+      "handler": "render_frame_lights",
+      "expect": "498b80d80200004c"
+    },
+    {
       "name": "DrawIndexedCommon",
       "ghidra": "0x248e080",
       "mode": "call",
