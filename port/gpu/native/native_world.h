@@ -23,6 +23,11 @@ u64 PS4_SYSV_ABI RegionTick(u64, u64, u64, u64, u64, u64, u64, u64);
 /// the last class. Call hook "world_step".
 u64 PS4_SYSV_ABI WorldStep(u64, u64, u64, u64, u64, u64, u64, u64);
 
+/// A17d, Task:WorldTransform (ghidra 0x01d0c5b0 -> 0x01e6d7e0 on the world): the queued attachments attached (by class) and the queue
+/// emptied; then under the world read lock every transform tree updated, smallest first: trees under 6 nodes here, the others as jobs; a
+/// root of over 1000 nodes split into its children. Call hook "world_transform".
+u64 PS4_SYSV_ABI WorldTransform(u64, u64, u64, u64, u64, u64, u64, u64);
+
 /// A17d, Task:EventPrePhysics / Task:EventBeginFrame (ghidra 0x01d0bf50 / 0x01d0c180): every event handler of that phase (+ 0x68 == 1 / 2)
 /// of the event manager (app + 0xd0, list + 0x30) run (0x01d27c60). Call hooks "world_event_pre_physics", "world_event_begin_frame".
 u64 PS4_SYSV_ABI EventPrePhysics(u64, u64, u64, u64, u64, u64, u64, u64);

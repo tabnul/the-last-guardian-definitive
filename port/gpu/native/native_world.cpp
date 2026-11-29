@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <thread>
+#include <vector>
 #include <nlohmann/json.hpp>
 
 #include "native/native_draw.h"
@@ -145,9 +146,7 @@ void Expire(u64 o) {
     CallA(0x01e6f300, R<u64>(R<u64>(Global(App)) + 0x108));
     reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Vcall(body, 0x30))(body);
     const u64 world = R<u64>(R<u64>(Global(App)) + 0x108);
-    const s32 depth = R<s32>(world + 0x240);
-    W<s32>(world + 0x240, depth - 1);
-    if (depth == 1) {
+    if (std::atomic_ref<s32>(*reinterpret_cast<s32*>(world + 0x240)).fetch_sub(1) == 1) {
         W<u64>(world + 0x248, 0);
         std::atomic_ref<u32>(*reinterpret_cast<u32*>(world + 0x23c)).store(0);
     }
@@ -344,6 +343,155 @@ u64 PS4_SYSV_ABI WorldStep(u64, u64, u64, u64, u64, u64, u64, u64) {
 }
 
 namespace {
+/// An object's class chain (+ 0x18, each class's parent at + 0) holds the class in `global`.
+bool IsClass(u64 object, u64 global) {
+    const u64 wanted = R<u64>(Global(global));
+    u64 c = R<u64>(object + 0x18);
+    if (c == wanted) {
+        return true;
+    }
+    for (;;) {
+        c = R<u64>(c);
+        if (c == wanted) {
+            return true;
+        }
+        if (c == 0) {
+            return false;
+        }
+    }
+}
+/// The world's read lock (+ 0x23c), skipped by the thread that holds its write lock (+ 0x248).
+void WorldReadLock(u64 world) {
+    if (CallA(PthreadSelf) != R<u64>(world + 0x248)) {
+        CallA(0x0120d030, world + 0x23c);
+    }
+}
+void WorldReadUnlock(u64 world) {
+    if (CallA(PthreadSelf) != R<u64>(world + 0x248)) {
+        std::atomic_ref<s32>(*reinterpret_cast<s32*>(world + 0x23c)).fetch_sub(1);
+    }
+}
+/// The end of the world write lock taken by 0x01e6f300: its depth (+ 0x240) down, at 0 the holder and readers cleared; then the class lock.
+void WorldWriteUnlock() {
+    const u64 world = R<u64>(R<u64>(Global(App)) + 0x108);
+    if (std::atomic_ref<s32>(*reinterpret_cast<s32*>(world + 0x240)).fetch_sub(1) == 1) {
+        W<u64>(world + 0x248, 0);
+        std::atomic_ref<u32>(*reinterpret_cast<u32*>(world + 0x23c)).store(0);
+    }
+    ClassUnlock();
+}
+u64 AllocatorAt(u32 index) {
+    return R<u64>(Global(0x069ac2c0) + 8ull * index);
+}
+
+std::atomic<u64> transform_runs{0}, transform_attach{0}, transform_nodes{0}, transform_jobs{0};
+} // namespace
+
+u64 PS4_SYSV_ABI WorldTransform(u64, u64, u64, u64, u64, u64, u64, u64) {
+    // Task:WorldTransform (ghidra 0x01d0c5b0 -> 0x01e6d7e0 on the world)
+    if (Off("transform")) {
+        return 0;
+    }
+    transform_runs.fetch_add(1, std::memory_order_relaxed);
+    const u64 world = R<u64>(R<u64>(Global(App)) + 0x108);
+    // the queued attachments (+ 0x8338, 0x18 bytes each: target + 0, object + 8, bone + 0x10): attached by class, then the queue emptied
+    if (R<u32>(world + 0x8340) != 0) {
+        const u64 queue = world + 0x8338;
+        ArrayLock(queue);
+        const u32 n = R<u32>(world + 0x8340);
+        const u64 data = R<u64>(queue);
+        for (u32 i = 0; i < n; ++i) {
+            const u64 e = data + 0x18ull * i;
+            const u64 o = R<u64>(e + 8);
+            if (IsClass(o, 0x069a1f80)) {
+                CallA(0x01d1b720, o, R<u64>(e), u64{R<u32>(e + 0x10)});
+            } else if (IsClass(o, 0x069a20e0)) {
+                const u64 target = R<u64>(e);
+                CallA(0x01e6f300, R<u64>(R<u64>(Global(App)) + 0x108));
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(target, 0x28))(target, o);
+                WorldWriteUnlock();
+            }
+            transform_attach.fetch_add(1, std::memory_order_relaxed);
+        }
+        u64 counts = R<u64>(world + 0x8340);
+        for (u32 i = 0; i < static_cast<u32>(counts);) {
+            CallA(0x01d1cfa0, R<u64>(queue) + 0x18ull * i);
+            counts = R<u64>(world + 0x8340);
+            ++i;
+        }
+        W<u32>(world + 0x8340, 0);
+        if ((counts >> 32) != 0) {
+            W<u32>(world + 0x8344, 0);
+            const u64 old = R<u64>(queue);
+            u64 fresh;
+            if (old != 0) {
+                const u64 a = AllocatorAt(R<u16>(old - 0xe));
+                fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(a, 0x28))(a, old, 0, 8, 1);
+            } else {
+                const u64 a = AllocatorAt(R<u32>(world + 0x8348));
+                fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(a, 0x20))(a, 0, 8, 1);
+            }
+            W<u64>(queue, fresh);
+        }
+        ArrayUnlock(queue);
+    }
+    WorldReadLock(world);
+    W<u32>(world + 0x320, static_cast<u32>(CallA(0x01d1a360, world)));
+    // the transform roots (+ 0x40): small trees whole; a big root (+ 0x28 above 1000 nodes) split into its children, its own node done here
+    std::vector<u64> nodes;
+    nodes.reserve(0x200);
+    {
+        const u32 n = R<u32>(world + 0x48);
+        const u64 roots = R<u64>(world + 0x40);
+        for (u32 i = 0; i < n; ++i) {
+            const u64 root = R<u64>(roots + 8ull * i);
+            if (R<u32>(root + 0x28) < 0x3e9) {
+                nodes.push_back(root);
+                continue;
+            }
+            const u32 kids = R<u32>(root + 0x48);
+            const u64 kid_list = R<u64>(root + 0x40);
+            for (u32 k = 0; k < kids; ++k) {
+                nodes.push_back(R<u64>(kid_list + 8ull * k));
+            }
+            const u64 w = R<u64>(R<u64>(Global(App)) + 0x108);
+            WorldReadLock(w);
+            CallA(0x01d1b320, root);
+            WorldReadUnlock(R<u64>(R<u64>(Global(App)) + 0x108));
+        }
+    }
+    // smallest first (the engine's qsort with its comparer: node count + 0x28), so the order matches the engine's
+    CallA(0x024bd948, reinterpret_cast<u64>(nodes.data()), u64{static_cast<u32>(nodes.size())}, u64{8}, Global(0x01e6df40));
+    transform_nodes.fetch_add(nodes.size(), std::memory_order_relaxed);
+    struct alignas(8) Description {
+        u64 function, zero0, zero1, zero2;
+    } description{Global(0x01e6df50), 0, 0, 0};
+    const u64 total = world + 0x320;
+    for (const u64 node : nodes) {
+        if (R<u32>(node + 0x28) < 6) {
+            // a tree of under 6 nodes: done here, its count added
+            const u64 w = R<u64>(R<u64>(Global(App)) + 0x108);
+            WorldReadLock(w);
+            const s32 done = static_cast<s32>(CallA(0x01d1c3b0, node));
+            WorldReadUnlock(R<u64>(R<u64>(Global(App)) + 0x108));
+            std::atomic_ref<s32>(*reinterpret_cast<s32*>(total)).fetch_add(done);
+            continue;
+        }
+        const u64 job = CallA(JobCreate, reinterpret_cast<u64>(&description));
+        W<u64>(job + 0x38, 0);
+        W<u64>(job + 0x30, Global(0x026ed6a8));
+        W<u64>(job + 0x40, total);
+        W<u64>(job + 0x48, node);
+        const u64 owner = R<u64>(job + 0x10);
+        W<u64>(job + 0x38, owner != 0 ? (u64{R<u32>(owner + 0x1c)} << 32) | R<u32>(owner + 0x20) : 0);
+        SubmitJob(job);
+        transform_jobs.fetch_add(1, std::memory_order_relaxed);
+    }
+    WorldReadUnlock(world);
+    return 1ull << 63;
+}
+
+namespace {
 void EventPhase(u32 phase) {
     event_runs[phase - 1].fetch_add(1, std::memory_order_relaxed);
     const u64 events = R<u64>(R<u64>(Global(App)) + 0xd0);
@@ -384,6 +532,9 @@ u64 FindHandler(const char* name) {
     if (n == "world_step") {
         return reinterpret_cast<u64>(&WorldStep);
     }
+    if (n == "world_transform") {
+        return reinterpret_cast<u64>(&WorldTransform);
+    }
     if (n == "world_event_pre_physics") {
         return reinterpret_cast<u64>(&EventPrePhysics);
     }
@@ -402,6 +553,8 @@ nlohmann::json Report() {
                      {"expired", gom_expired.load()}}},
             {"region", {{"runs", region_runs.load()}, {"loads", region_loads.load()}, {"unloads", region_unloads.load()}}},
             {"step", {{"runs", step_runs.load()}, {"jobs", step_jobs.load()}, {"gathered", gathered}}},
+            {"transform", {{"runs", transform_runs.load()}, {"attached", transform_attach.load()}, {"nodes", transform_nodes.load()},
+                           {"jobs", transform_jobs.load()}, {"last_total", R<u32>(R<u64>(R<u64>(Global(App)) + 0x108) + 0x320)}}},
             {"events", {{"pre_physics", {event_runs[0].load(), event_handlers[0].load()}},
                         {"begin_frame", {event_runs[1].load(), event_handlers[1].load()}}}}};
 }

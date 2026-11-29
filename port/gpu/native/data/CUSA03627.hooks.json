@@ -537,6 +537,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "WorldTransform",
+      "ghidra": "0x1d0c5b0",
+      "mode": "call",
+      "handler": "world_transform",
+      "expect": "488b058955c90448"
+    },
+    {
       "name": "WorldGomTick",
       "ghidra": "0x1249170",
       "mode": "call",
