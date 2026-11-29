@@ -207,6 +207,10 @@
 // = A + 0x40, CS + 0x1148 into T[0] + 0x50, CS + 0x1158 into T[1] + 0x50 (inputs T[0] + 0x48, depth, E[7] + 0x68, H), (w + 7) / 8 x (h + 7) / 8, SRVs cleared.
 // Otherwise, once (A + 0xc): T + 0x50 / + 0x58 cleared to 0 and both fast clears eliminated (0x02479db0). After: r12 = E, r13 = the device.
 //
+// S23 (L8700-8790). Render device + 0x2e0 = the output set + 0x20 -> + 0x48; with post filters (rsp + 0x9c) and no debug flag: targets unbound,
+// PostFilterDriver (rsp + 0x860, device, graphics context, view, 0, count), stage-1 SRVs cleared (0x400 bytes); the display viewport (0x069b1824: w low
+// word, h high word; rsp + 0x330 / + 0x320 the floats); targets = E[3] with the current env + 0x48 and its viewport. After: r13 = the device.
+//
 // A6b-a, the object id buffers (line notes L2011-2451). When the view has any of its six instance features on (view + 0x510 / 0x528 / 0x540 / 0x558 / 0x570 / 0x588)
 // and the engine core's object system exists (0x069a1b40 + 0xf0 -> [0]), its item list (system + 0x20, 0x50 bytes an item, count + 0x40; the number of items the GPU
 // lists are sized for at + 0x28; lock + 0x50) fills three write-discard buffers of the render device for the GPU:
@@ -412,6 +416,7 @@ std::atomic<u64> s19_frames{0}, s19_callbacks{0}, s19_gpu_jobs{0};
 std::atomic<u64> s20_frames{0}, s20_forward{0}, s20_resolve{0};
 std::atomic<u64> s21_frames{0}, s21_bit3{0}, s21_bit4{0}, s21_fullscreen{0}, s21_cuts{0};
 std::atomic<u64> s22_frames{0}, s22_pixel{0}, s22_compute{0}, s22_cleared{0}, s22_resized{0};
+std::atomic<u64> s23_frames{0}, s23_filters{0};
 std::atomic<u64> s4_frames{0}, s4_probes{0}, s4_items{0}, s4_decals{0}, s4_decal_lights{0};
 constexpr u64 SceneRecordsEnd = 0x01c5c67d, SortFn = 0x024bd948, ItemCompare = 0x01c6cc80, DecalRecord = 0x01c59160, CasterList = 0x01c804a0,
               FrameHook = 0x01d4c160, FrameHookObject = 0x069a3838;
@@ -3916,6 +3921,45 @@ u64 PS4_SYSV_ABI BentNormals(GuestHooks::MidContext* c) {
     return Global(0x01c68052);
 }
 
+u64 PS4_SYSV_ABI PostFilters(GuestHooks::MidContext* c) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 rd = c->r13, sp = c->rsp, e = c->r12;
+    const u64 e3 = R<u64>(e + 0x18);
+    if (R<u32>(e3 + 0x80) >= 9) {
+        return 0; // the engine's assert path
+    }
+    W<u64>(rd + 0x2e0, R<u64>(R<u64>(R<u64>(sp + 0x3b0) + 0x20) + 0x48));
+    if (R<u32>(sp + 0x9c) != 0 && R<u32>(sp + 0xb4) == 0) {
+        UnbindTargets(rd, 0);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u32)>(Global(PostFilterDriver))(sp + 0x860, rd, R<u64>(rd + 0x2d8), R<u64>(sp + 0x3c0), 0,
+                                                                                                    R<u32>(sp + 0x9c));
+        std::memset(reinterpret_cast<void*>(R<u64>(rd + 0x2d8) + 0x980), 0, 0x400);
+        s23_filters.fetch_add(1, std::memory_order_relaxed);
+    }
+    {
+        const u32 display = R<u32>(Global(0x069b1824));
+        const float w = static_cast<float>(static_cast<s32>(display & 0xffff)), h = static_cast<float>(static_cast<s32>(display >> 16));
+        const u64 ctx = R<u64>(rd + 0x2d8);
+        W<float>(sp + 0x330, w);
+        W<u32>(ctx + 0x44e8, 1);
+        W<u32>(ctx + 0x44ec, 0);
+        W<u32>(ctx + 0x44f0, 0);
+        W<float>(ctx + 0x44f4, w);
+        W<float>(ctx + 0x44f8, h);
+        W<u32>(ctx + 0x44fc, 0);
+        W<u32>(ctx + 0x4500, 0x3f800000);
+        W<u8>(ctx + 0x466c, 1);
+        W<float>(sp + 0x320, h);
+    }
+    SetTargetList(rd, e3, R<u64>(R<u64>(rd + 0x3b0) + 0x48));
+    Viewport(rd, R<u32>(e3 + 0x84), R<u32>(e3 + 0x88));
+    c->r13 = rd;
+    s23_frames.fetch_add(1, std::memory_order_relaxed);
+    return Global(0x01c6831f);
+}
+
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* c) {
     SceneRecordsVerifyEnd(c); // S4's verify end sits at this address
     if (LegacyOn()) {
@@ -3947,6 +3991,7 @@ nlohmann::json Report() {
             {"s3_light_records", {{"frames", s3_frames.load()}, {"lights", s3_lights.load()}, {"second_buffer", s3_second.load()}, {"projectors", s3_projectors.load()},
                                   {"verify_frames", s3_verify_frames.load()}, {"verify_records", s3_verify_records.load()}, {"verify_exact", s3_verify_exact.load()},
                                   {"verify_close", s3_verify_close.load()}, {"verify_differ", s3_verify_differ.load()}, {"first_differ_offset", s3_first_differ_offset.load()}}},
+            {"s23_post_filters", {{"frames", s23_frames.load()}, {"filters", s23_filters.load()}}},
             {"s22_bent_normals", {{"frames", s22_frames.load()}, {"pixel", s22_pixel.load()}, {"compute", s22_compute.load()}, {"cleared", s22_cleared.load()},
                                   {"resized", s22_resized.load()}}},
             {"s21_late_callbacks", {{"frames", s21_frames.load()}, {"bit3", s21_bit3.load()}, {"bit4", s21_bit4.load()}, {"fullscreen", s21_fullscreen.load()},

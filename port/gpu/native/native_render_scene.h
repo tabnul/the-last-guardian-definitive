@@ -103,6 +103,9 @@ u64 PS4_SYSV_ABI LateCallbacks(GuestHooks::MidContext* context);
 /// S22, the bent-normal / AO object (clear once, or the pixel or async compute passes): mid hook at 0x01c67866 (S21's end), continues at 0x01c68052.
 u64 PS4_SYSV_ABI BentNormals(GuestHooks::MidContext* context);
 
+/// S23, the lit scene export, the post filters and the final target set: mid hook at 0x01c68052 (S22's end), continues at 0x01c6831f.
+u64 PS4_SYSV_ABI PostFilters(GuestHooks::MidContext* context);
+
 /// The object id buffers (A6b-a): mid hook at 0x01c5c67d, continues at 0x01c5d2a4.
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* context);
 
