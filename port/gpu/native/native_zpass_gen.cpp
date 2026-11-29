@@ -49,6 +49,7 @@
 #include "native/native_post_effects.h"
 #include "native/native_readbacks.h"
 #include "native/native_animation.h"
+#include "native/native_scripts.h"
 #include "native/native_site_gen.h"
 #include "native/native_debug_server.h"
 #include "native/native_vkb_graphics.h"
@@ -6200,6 +6201,7 @@ nlohmann::json Report() {
     out["post_effects"] = NativePostEffects::Report(); // A10 (native_post_effects.cpp)
     out["readbacks"] = NativeReadbacks::Report(); // A11 (native_readbacks.cpp)
     out["animation"] = NativeAnimation::Report(); // A12 (native_animation.cpp)
+    out["scripts"] = NativeScripts::Report(); // A13 (native_scripts.cpp)
     out["site_generators"] = NativeSiteGen::Report(); // B7 (core/native_site_gen.cpp)
     nlohmann::json views_on = nlohmann::json::array();
     for (u32 i = 0; i < cfg.views.size(); ++i) {
