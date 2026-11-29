@@ -17,6 +17,9 @@ namespace Core::NativeRenderScene {
 /// S1, the cascade shadow maps: mid hook at 0x01c59420 (after the prologue), continues at 0x01c59cbd.
 u64 PS4_SYSV_ABI CascadeShadows(GuestHooks::MidContext* context);
 
+/// S2, the scene setup: mid hook at 0x01c59cbd (S1's end), continues at 0x01c5a1d0.
+u64 PS4_SYSV_ABI SceneSetup(GuestHooks::MidContext* context);
+
 /// The object id buffers (A6b-a): mid hook at 0x01c5c67d, continues at 0x01c5d2a4.
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* context);
 

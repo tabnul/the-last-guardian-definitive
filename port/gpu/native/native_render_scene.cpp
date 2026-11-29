@@ -17,6 +17,16 @@
 // Z pass (pass record: list view + 0x478, kind i + 5, `static` = the cache flag of that cascade, view + 0xa08, mode 3).
 // Then the cleared cascades are decompressed. At the hook r13 = the render device, r14 = the view; the code after reads only r13 / r14.
 //
+// S2, the scene setup (L595-790). scene = view + 0x448, env = scene + 0x2b0 (its flags + 0x2e8, feature bits + 0x2e4). The main view's default environment texture set
+// (RenderDev_GetDefaultEnvTexture of the view's render object view + 0x290) is fetched and the previous frame's environment depth (render device + 0x3a8 -> + 0x30) is
+// cleared (depth 1.0, stencil 0x80, both). The view constants and the jitter / random table (0x01c92420) go into render device + 0x2910. The shader feature mask is built
+// from the env bits (bits 0, 1, 3 kept; bit 4 -> 0x20, bit 5 -> 0x40; bit 6 -> 0x10; bit 7 -> 4; bits 8-10 -> 0x80-0x200) and a sun-shadow flag (mask bit 0x40: env + 0x2e0
+// == 1). On a camera cut (FrameData + 0x31ea8) the env texture holder's + 0x108 is cleared. The 10 global constant buffers are bound on the compute stage (context virtual
+// + 0x28). The view's sun / sky rows (view + 0x370 .. 0x3af) and counts (+ 0x2b8 probes, + 0x2d0 lights, + 0x2e8, + 0x300, + 0x3d0) are kept for the later stages; the
+// render device takes the probe / light / item counts (+ 0x18 / + 0x1c / + 0x24). The four projector texture slots (render device + 0x4120) are reset to the resource
+// system's default (engine core + 0x38 -> + 0x30, reference counted; an old texture whose last reference goes is destroyed when the thread may, else handed to the
+// deferred delete). What the code after reads: r11 = the view, r13 = the render device, and the stack slots listed in Out (offsets from rsp).
+//
 // A6b-a, the object id buffers (line notes L2011-2451). When the view has any of its six instance features on (view + 0x510 / 0x528 / 0x540 / 0x558 / 0x570 / 0x588)
 // and the engine core's object system exists (0x069a1b40 + 0xf0 -> [0]), its item list (system + 0x20, 0x50 bytes an item, count + 0x40; the number of items the GPU
 // lists are sized for at + 0x28; lock + 0x50) fills three write-discard buffers of the render device for the GPU:
@@ -29,6 +39,7 @@
 // count * 16 or * 4), taken again while the ids are written, then the buffer is closed (virtual + 0xc8). At the hook r13 = the render device, rbx = the view;
 // after: r13 = the render device, rcx = rbx = the view.
 
+#include <intrin.h>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -81,6 +92,32 @@ using UnmapFn = void(PS4_SYSV_ABI*)(u64, u64, u32);
 constexpr u64 EngineCore = 0x069a1b40, Epsilon = 0x024f1528, ObjectIdBuffersEnd = 0x01c5d2a4;
 
 std::atomic<u64> ids_frames{0}, ids_items{0}, ids_map_failed{0};
+extern "C" uint32_t runtime_thread_tcb_offset(void);
+
+/// The guest thread's TCB (the engine reads it as fs:[0]; the port keeps it in a TEB TLS slot, src/runtime_thread.c).
+u64 GuestTcb() {
+    return __readgsqword(runtime_thread_tcb_offset());
+}
+
+/// An engine object with a 32-bit reference count at + 8 (0xdeadc0de once destroyed): the engine's release.
+void ReleaseRef32(u64 object) {
+    if (object == 0 || R<u32>(object + 8) == 0xdeadc0deu) {
+        return;
+    }
+    std::atomic_ref<u32> refs(*reinterpret_cast<u32*>(object + 8));
+    if (refs.fetch_sub(1) != 1) {
+        return;
+    }
+    if ((R<u8>(GuestTcb() - 0x48) & 1) == 1) {
+        refs.store(0xdeadc0deu);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(R<u64>(R<u64>(object) + 0x10))(object);
+    } else {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(0x01cd54c0))(object); // the engine's deferred delete
+    }
+}
+
+std::atomic<u64> s2_frames{0};
+constexpr u64 SceneSetupEnd = 0x01c5a1d0, DefaultEnvTexture = 0x01c58e50, JitterTable = 0x01c92420;
 std::atomic<u64> s1_frames{0}, s1_clears{0}, s1_static_copies{0}, s1_zpasses{0};
 
 constexpr u64 CascadeShadowsEnd = 0x01c59cbd, ShadowClearDepth = 0x024f151c, ShadowBlendFactors = 0x02523930;
@@ -286,6 +323,83 @@ u64 PS4_SYSV_ABI CascadeShadows(GuestHooks::MidContext* c) {
     return Global(CascadeShadowsEnd);
 }
 
+u64 PS4_SYSV_ABI SceneSetup(GuestHooks::MidContext* c) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 rd = c->r13, view = c->r14, sp = c->rsp;
+    const u64 scene = R<u64>(view + 0x448), env = R<u64>(scene + 0x2b0);
+    W<u64>(sp + 0x3c0, view);
+    W<u64>(sp + 0x68, R<u64>(view + 0x290));
+    W<u64>(sp + 0x88, scene);
+    W<u64>(sp + 0x58, R<u64>(scene + 0x248));
+    const u32 env_flag = R<u32>(env + 0x2e8) & 1;
+    const u64 env_texture = reinterpret_cast<Call2>(Global(DefaultEnvTexture))(rd, R<u64>(view + 0x290));
+    W<u64>(sp + 0xb8, R<u64>(env_texture + 8));
+    W<u64>(sp + 0xa0, R<u64>(env_texture));
+    reinterpret_cast<ClearDepthFn>(Global(ClearDepthStencil))(R<u64>(rd + 0x2d8), R<u64>(R<u64>(rd + 0x3a8) + 0x30), 3, 0x80, R<float>(Global(ShadowClearDepth)));
+    const u32 bits = R<u32>(env + 0x2e4);
+    W<u64>(sp + 0xa8, bits);
+    const u32 sun_value = (bits & 4) != 0 ? R<u32>(env + 0x230) : 0;
+    const u32 forced = R<u32>(rd + 0x128) == 0 ? sun_value : 0;
+    W<u64>(sp + 0xc0, env);
+    W<u32>(sp + 0xb4, env_flag);
+    W<u32>(sp + 0x7c, 0);
+    W<u64>(sp + 0x70, rd + 0x2910);
+    W<u32>(sp + 0x94, env_flag == 0 ? forced : 4);
+    const u64 ctx = R<u64>(rd + 0x2d8);
+    reinterpret_cast<ViewConstantsFn>(Global(ViewConstants))(rd + 0x2910, ctx, view, 0, 0.0f);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Global(JitterTable))(rd + 0x2910, ctx, view, 1);
+    const u32 doubled = bits * 2;
+    u32 mask = ((bits & 0xb) | (doubled & 0x20) | (doubled & 0x40)) + ((bits >> 2) & 0x10) + ((bits & 0x80) != 0 ? 4 : 0);
+    const u32 features = ((bits >> 1) & 0x380) | mask;
+    W<u64>(sp + 0x520, Global(0x01c905e0)); // the shader variant key {callback, features, 1} the lighting / TAA passes hand to the variant cache 0x01c8ffd0
+    W<u32>(sp + 0x528, features);
+    W<u32>(sp + 0x52c, 1);
+    if ((mask & 0x40) != 0) {
+        W<u32>(sp + 0x7c, R<u32>(env + 0x2e0) == 1 ? 1 : 0);
+    }
+    W<u32>(sp + 0x4c, features);
+    if (R<u32>(R<u64>(sp + 0xc8) + 0x31ea8) != 0) {
+        W<u64>(R<u64>(env_texture + 0x48) + 0x108, 0);
+    }
+    u64 buffers[10] = {R<u64>(rd + 0x2bc0), R<u64>(rd + 0x2d00), R<u64>(rd + 0x2db0), 0, R<u64>(rd + 0x2e10), R<u64>(rd + 0x3170),
+                       R<u64>(rd + 0x3240), R<u64>(rd + 0x34b0), R<u64>(rd + 0x3500), R<u64>(rd + 0x3640)};
+    std::memcpy(reinterpret_cast<void*>(sp + 0x7c0), buffers, sizeof(buffers));
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, u64)>(R<u64>(R<u64>(R<u64>(rd + 0x2d8)) + 0x28))(R<u64>(rd + 0x2d8), 0, 10, sp + 0x7c0);
+    std::memset(reinterpret_cast<void*>(sp + 0x7c0), 0, 0x40);
+    W<u64>(sp + 0xd0, env_texture);
+    std::memcpy(reinterpret_cast<void*>(sp + 0x828), reinterpret_cast<const void*>(R<u64>(scene + 0x2c8) + 0x40), 0x10);
+    std::memcpy(reinterpret_cast<void*>(sp + 0x500), reinterpret_cast<const void*>(view + 0x370), 0x10);
+    std::memcpy(reinterpret_cast<void*>(sp + 0x840), reinterpret_cast<const void*>(view + 0x380), 0x10);
+    std::memcpy(reinterpret_cast<void*>(sp + 0x570), reinterpret_cast<const void*>(view + 0x390), 0x10);
+    std::memcpy(reinterpret_cast<void*>(sp + 0x560), reinterpret_cast<const void*>(view + 0x3a0), 0x10);
+    W<u64>(sp + 0x168, R<u32>(view + 0x2e8));
+    W<u64>(sp + 0x188, R<u32>(view + 0x2d0));
+    W<u64>(sp + 0x158, R<u32>(view + 0x300));
+    const u32 probes = R<u32>(view + 0x2b8);
+    W<u32>(rd + 0x18, probes);
+    W<u32>(rd + 0x1c, R<u32>(view + 0x2d0));
+    W<u32>(sp + 0x164, probes);
+    W<u32>(rd + 0x24, R<u32>(view + 0x3d0));
+    W<u32>(rd + 0x4140, 0);
+    const u64 fallback = R<u64>(R<u64>(R<u64>(Global(EngineCore)) + 0x38) + 0x30);
+    for (u32 i = 0; i < 4; ++i) {
+        const u64 old = std::atomic_ref<u64>(*reinterpret_cast<u64*>(rd + 0x4120 + 8ull * i)).exchange(fallback);
+        if (old == fallback) {
+            continue;
+        }
+        if (fallback != 0 && R<u32>(fallback + 8) != 0xdeadc0deu) {
+            std::atomic_ref<u32>(*reinterpret_cast<u32*>(fallback + 8)).fetch_add(1);
+        }
+        ReleaseRef32(old);
+    }
+    c->r11 = view;
+    c->r13 = rd;
+    s2_frames.fetch_add(1, std::memory_order_relaxed);
+    return Global(SceneSetupEnd);
+}
+
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* c) {
     if (LegacyOn()) {
         return 0;
@@ -313,6 +427,7 @@ u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* c) {
 
 nlohmann::json Report() {
     return {{"legacy", LegacyOn()},
+            {"s2_scene_setup", {{"frames", s2_frames.load()}}},
             {"s1_cascade_shadows", {{"frames", s1_frames.load()}, {"clears", s1_clears.load()}, {"static_copies", s1_static_copies.load()}, {"z_passes", s1_zpasses.load()}}},
             {"a6b_a_object_ids", {{"frames", ids_frames.load()}, {"items", ids_items.load()}, {"map_failed", ids_map_failed.load()}}}};
 }
