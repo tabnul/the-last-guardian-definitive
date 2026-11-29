@@ -1914,6 +1914,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "AnimPostPhysicsBody",
+      "ghidra": "0x15a3130",
+      "mode": "mid",
+      "handler": "anim_post_physics_body",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "ScriptMgrGc",
       "ghidra": "0x1d12950",
       "mode": "call",

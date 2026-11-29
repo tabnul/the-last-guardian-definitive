@@ -4,6 +4,7 @@
 #include <intrin.h>
 
 #include <atomic>
+#include <cmath>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -538,8 +539,275 @@ u64 PS4_SYSV_ABI SortVerifyAfter(GuestHooks::MidContext* c) {
     return 0;
 }
 
+
+namespace {
+std::atomic<u64> body_runs{0}, body_evaluated{0}, body_moved{0}, body_turned{0};
+
+/// The engine's stack frame of 0x015a3130 mirrored byte for byte (records point into each other): At(off) = the engine's rbp - off.
+struct Frame {
+    alignas(32) u8 bytes[0x940] = {};
+    u64 At(u32 off) {
+        return reinterpret_cast<u64>(bytes) + sizeof(bytes) - off;
+    }
+};
+template <class... A>
+u64 CallA(u64 ghidra, A... a) {
+    return reinterpret_cast<u64(PS4_SYSV_ABI*)(A...)>(Global(ghidra))(a...);
+}
+void CallEach(u64 list, u32 count, u64 slot) {
+    for (u32 i = 0; i < count; ++i) {
+        const u64 object = R<u64>(list + 8ull * i);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Virtual(object, slot))(object);
+    }
+}
+void Copy16(u64 to, u64 from) {
+    std::memcpy(reinterpret_cast<void*>(to), reinterpret_cast<const void*>(from), 16);
+}
+/// x86 "equal" of ucomiss: equal or unordered.
+bool SameOrNan(float a, float b) {
+    return a == b || a != a || b != b;
+}
+
+constexpr u64 AnimType = 0x069ae2e0, AnimOf = 0x01d73040, EvaluateGraph = 0x01cceb00, RotateVector = 0x01272150, MulQuat = 0x01270d70;
+constexpr u64 DestroyPose = 0x01cc69b0, ApplyRoot = 0x01cac060, FinishAnim = 0x01e258b0, DetachEntity = 0x01d1d1b0, ReaderLock = 0x0120d030;
+constexpr u64 IdentityQuat = 0x06843fb0, RecordConstant = 0x024fb9e0, MinStep = 0x024ee174, LengthMin = 0x024ee178, AttachType = 0x068803a0;
+} // namespace
+
+u64 PS4_SYSV_ABI PostPhysicsBody(GuestHooks::MidContext* c) {
+    // A12d (0x015a3130, an animation extension's post-physics step, slot + 0x50, mid hook at its entry; xmm0 = the step): pre hooks (+ 0x3a70, slot
+    // + 0x18); with a step and a pose to evaluate: under the extension's lock (+ 0x94) and its allocator on the thread (TCB - 0x40 = + 0x180), the
+    // animation graph evaluated into the pose (record 'XAIT', 0x01cceb00), the pose stage callbacks run (record 'XAAS', list + 0x198), the pending poses
+    // freed (+ 0x3a28), the root motion applied to the entity (+ 0x28: position by + 0x160 x the scale, rotation by + 0x170, marked moved + 0x20 bit 0),
+    // the next pose taken (+ 0x4dd8 <- + 0x4a20), flags; post hooks (+ 0x3a88, slot + 0x18). Continues at a bare `ret` (0x01e4cfe0): back to the caller.
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 x = c->rdi;
+    float step;
+    std::memcpy(&step, c->ymm[0], 4);
+    if ((R<u8>(x + 0x4c) & 8) != 0) {
+        step = R<float>(R<u64>(Global(App)) + 0x194);
+    }
+    CallEach(R<u64>(x + 0x3a70), R<u32>(x + 0x3a78), 0x18);
+    if (std::fabs(step) >= R<float>(Global(MinStep)) && R<u64>(x + 0x60) != 0 && R<u64>(x + 0x68) != 0 && R<u32>(x + 0x30) != 0 &&
+        (R<u16>(x + 0x4c) & 0x1001) == 0) {
+        const float local_step = step + R<float>(x + 0x4e08);
+        const u64 tcb = GuestTcb();
+        u64 saved_allocator = R<u64>(tcb - 0x40);
+        if (saved_allocator == 0) {
+            saved_allocator = R<u64>(Global(Allocators));
+            W<u64>(tcb - 0x40, saved_allocator);
+        }
+        W<u64>(tcb - 0x40, R<u64>(x + 0x180));
+        const u64 entity = R<u64>(x + 0x28);
+        const u64 anim = entity != 0 && IsA(entity, AnimType) ? CallA(AnimOf, entity) : 0;
+        SpinLock(x + 0x94);
+        Frame f;
+        if (const u64 stages = R<u64>(x + 0x198); stages != 0) {
+            W<u32>(stages + 4, 0);
+            // record 'XAIT' (rbp - 0x210): the graph evaluation
+            W<u32>(f.At(0x8a8), 0);
+            W<u64>(f.At(0x8a0), R<u64>(x + 0x198));
+            W<u32>(f.At(0x210), 0x54494158);
+            W<u32>(f.At(0x20c), 3);
+            W<u32>(f.At(0x208), 0xffffffffu);
+            W<float>(f.At(0x204), local_step);
+            W<u64>(f.At(0x200), 0);
+            W<u64>(f.At(0x1f8), R<u64>(x + 0x180));
+            W<u64>(f.At(0x1e8), entity);
+            W<u64>(f.At(0x1e0), 0);
+            W<u32>(f.At(0x1d8), 0);
+            W<u64>(f.At(0x1d0), R<u64>(x + 0x188));
+            W<u64>(f.At(0x1c8), x + 0x3ea0);
+            W<u32>(f.At(0x138), 0);
+            W<u32>(f.At(0x120), 0xbf800000u);
+            W<u32>(f.At(0x11c), 0xbf800000u);
+            W<u32>(f.At(0x118), 0xffffffffu);
+            W<u64>(f.At(0x110), R<u64>(x + 0x190));
+            W<u64>(f.At(0x100), f.At(0x8a8));
+            W<u64>(f.At(0xa8), x + 0x2a08);
+            W<u64>(f.At(0x98), x + 0x3a28);
+            W<u64>(f.At(0x60), x + 0x46a0);
+            W<u64>(f.At(0x40), 0);
+            if (entity != 0) {
+                Copy16(f.At(0x80), entity + 0x120);
+                Copy16(f.At(0x70), entity + 0x140);
+            } else {
+                Copy16(f.At(0x80), Global(IdentityQuat));
+                Copy16(f.At(0x70), Global(IdentityQuat));
+            }
+            W<u32>(f.At(0xa0), 1);
+            CallA(EvaluateGraph, f.At(0x210), R<u64>(x + 0x68));
+            W<u32>(x + 0x4e20, R<u32>(x + 0x4e20) + 1);
+            body_evaluated.fetch_add(1, std::memory_order_relaxed);
+            // record 'XAAS' (rbp - 0x890): the pose stages
+            W<u32>(f.At(0x890), 0x53414158);
+            W<u32>(f.At(0x88c), 3);
+            W<u32>(f.At(0x888), 0xffffffffu);
+            W<float>(f.At(0x884), local_step);
+            W<u64>(f.At(0x880), 0);
+            W<u64>(f.At(0x878), R<u64>(x + 0x180));
+            W<u64>(f.At(0x860), 0);
+            W<u32>(f.At(0x858), 0);
+            W<u32>(f.At(0x7b8), 0);
+            W<u64>(f.At(0x798), R<u64>(x + 0x198));
+            W<u64>(f.At(0x7a0), R<u64>(x + 0x4db0));
+            W<u64>(f.At(0x788), R<u64>(x + 0x98));
+            W<u64>(f.At(0x708), 0);
+            W<u64>(f.At(0x278), ~0ull); // two stacks of 16-byte entries, top index -1 = empty
+            W<u64>(f.At(0x270), ~0ull);
+            W<u32>(f.At(0x280), 0);
+            W<u32>(f.At(0x27c), 0);
+            W<u32>(f.At(0x268), 0);
+            std::memcpy(reinterpret_cast<void*>(f.At(0x250)), reinterpret_cast<const void*>(Global(RecordConstant)), 32);
+            W<u64>(f.At(0x230), x + 0x46a0);
+            W<u32>(f.At(0x218), 0xffffffffu);
+            // the entity's rotation inverse applied to the root motion (+ 0x160)
+            W<float>(f.At(0x8d0), -R<float>(entity + 0x110));
+            W<float>(f.At(0x8cc), -R<float>(entity + 0x114));
+            W<float>(f.At(0x8c8), -R<float>(entity + 0x118));
+            W<u32>(f.At(0x8c4), R<u32>(entity + 0x11c));
+            CallA(RotateVector, f.At(0x8c0), x + 0x160, f.At(0x8d0));
+            if (const s32 top = R<s32>(f.At(0x278)); top < 15) {
+                Copy16(f.At(0x890) + 0x220 + 16ll * top, f.At(0x8c0));
+                W<s32>(f.At(0x278), top + 1);
+            }
+            if (const s32 top = R<s32>(f.At(0x274)); top <= 14) {
+                Copy16(f.At(0x890) + 0x320 + 16ll * top, x + 0x170);
+                W<s32>(f.At(0x274), top + 1);
+            }
+            W<u64>(f.At(0x790), x + 0x2a08);
+            W<u64>(f.At(0x868), entity);
+            Copy16(f.At(0x250), entity + 0x120);
+            Copy16(f.At(0x240), entity + 0x140);
+            W<u64>(f.At(0x260), x + 0xa0);
+            const u64 list = R<u64>(f.At(0x798));
+            for (u32 i = 0, n = R<u32>(list + 4); i < n; ++i) {
+                const u64 entry = list + 0x18 + 0x60ull * i;
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(R<u64>(entry - 0x10))(f.At(0x890), entry);
+            }
+        }
+        // the pending poses freed
+        for (u32 i = 0, n = R<u32>(x + 0x3a30); i < n; ++i) {
+            const u64 slot = R<u64>(x + 0x3a28) + 8ull * i;
+            CallA(DestroyPose, R<u64>(slot));
+            if (const u64 pose = R<u64>(slot); pose != 0) {
+                const u32 header = R<u32>(pose - 0x10);
+                const u64 allocator = (header & 0xff) == 10 ? R<u64>(Global(Allocators) + 8ull * (header >> 16)) : 0;
+                if (allocator != 0) {
+                    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64)>(Virtual(allocator, 0x30))(allocator, pose, 1);
+                } else {
+                    W<u8>(pose - 0x10, static_cast<u8>(header) | 0x80);
+                    CallA(LibcFree, pose - 0x10);
+                }
+            }
+        }
+        W<u32>(x + 0x3a30, 0);
+        // root motion onto the entity
+        if (anim != 0 && R<u64>(x + 0x98) != 0) {
+            CallA(ApplyRoot, R<u64>(x + 0x98), anim + 0x238);
+            CallA(FinishAnim, anim);
+            const float scale = R<float>(anim + 0x258);
+            const float ox = R<float>(entity + 0xf0), oy = R<float>(entity + 0xf4), oz = R<float>(entity + 0xf8);
+            float nx = scale * R<float>(x + 0x160);
+            float ny = scale * R<float>(x + 0x164);
+            float nz = scale * R<float>(x + 0x168);
+            nx = nx + ox;
+            ny = ny + oy;
+            nz = nz + oz;
+            if (!(SameOrNan(nx, ox) && SameOrNan(oy, ny) && SameOrNan(oz, nz))) {
+                W<float>(entity + 0xf0, nx);
+                W<float>(entity + 0xf4, ny);
+                W<float>(entity + 0xf8, nz);
+                W<u8>(entity + 0x20, R<u8>(entity + 0x20) | 1);
+                body_moved.fetch_add(1, std::memory_order_relaxed);
+            }
+            CallA(MulQuat, f.At(0x890), entity + 0x110, x + 0x170);
+            float q[4];
+            std::memcpy(q, reinterpret_cast<const void*>(f.At(0x890)), 16);
+            float len = q[0] * q[0];
+            const float yy = q[1] * q[1];
+            len = yy + len;
+            float zw = q[2] * q[2];
+            const float ww = q[3] * q[3];
+            zw = zw + ww;
+            len = len + zw;
+            if (len > R<float>(Global(LengthMin))) {
+                const float r = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(len)));
+                const float half = r * R<float>(Global(LengthMin) + 4);
+                float t = r * r;
+                t = t * len;
+                t = t + R<float>(Global(LengthMin) + 8);
+                const float inv = t * half;
+                for (float& v : q) {
+                    v = inv * v;
+                }
+            } else {
+                std::memcpy(q, reinterpret_cast<const void*>(Global(IdentityQuat)), 16);
+            }
+            if (!(SameOrNan(q[0], R<float>(entity + 0x110)) && SameOrNan(q[1], R<float>(entity + 0x114)) && SameOrNan(q[2], R<float>(entity + 0x118)) &&
+                  SameOrNan(q[3], R<float>(entity + 0x11c)))) {
+                std::memcpy(reinterpret_cast<void*>(entity + 0x110), q, 16);
+                W<u8>(entity + 0x20, R<u8>(entity + 0x20) | 1);
+                body_turned.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        // attachments: a matching attachment (+ 0x58 / + 0x60 under the reader count + 0x30, class 0x068803a0) runs the attach transforms (results
+        // unused by the engine past the math call)
+        if (R<u32>(x + 0x4af8) != 0) {
+            CallA(ReaderLock, entity + 0x30);
+            u64 found = 0;
+            for (u32 i = 0, n = R<u32>(entity + 0x60); i < n && found == 0; ++i) {
+                const u64 item = R<u64>(R<u64>(entity + 0x58) + 8ull * static_cast<s32>(i));
+                if (item != 0 && IsA(item, AttachType)) {
+                    found = item;
+                }
+            }
+            std::atomic_ref<s32>(*reinterpret_cast<s32*>(entity + 0x30)).fetch_sub(1);
+            if (anim != 0 && found != 0 && R<u32>(R<u64>(x + 0x4aa8) + 0x48) != 0) {
+                for (u32 i = 0; i < R<u32>(R<u64>(x + 0x4aa8) + 0x48); ++i) {
+                    if (i >= 4 && R<u32>(x + 0x4afc) == 1) {
+                        break;
+                    }
+                    const u64 bone = R<u64>(R<u64>(x + 0x4aa8) + 0x40) + 0x90ull * static_cast<s32>(i);
+                    if (R<u32>(bone + 0xc) != 0) {
+                        CallA(MulQuat, f.At(0x8e0), entity + 0x110, bone + 0x50);
+                    }
+                }
+            }
+        }
+        // the next pose: + 0x4dd8 <- + 0x4a20 (counted references)
+        const u64 next = R<u64>(x + 0x4a20);
+        const u64 old = std::atomic_ref<u64>(*reinterpret_cast<u64*>(x + 0x4dd8)).exchange(next);
+        if (next != old) {
+            if (next != 0 && R<u32>(next + 8) != 0xdeadc0deu) {
+                std::atomic_ref<u32>(*reinterpret_cast<u32*>(next + 8)).fetch_add(1);
+            }
+            if (old != 0 && R<u32>(old + 8) != 0xdeadc0deu) {
+                ReleaseRef32(old);
+            }
+        }
+        SpinUnlock(x + 0x94);
+        u32 flags = R<u32>(x + 0x4c);
+        if (static_cast<s8>(flags) < 0 && R<u32>(x + 0x2a00) == 2 && R<u64>(x + 0x28) != 0) {
+            CallA(DetachEntity, R<u64>(x + 0x28));
+            flags = R<u32>(x + 0x4c);
+        }
+        if ((flags & 0x10) != 0) {
+            W<u32>(x + 0x4c, (flags & ~0x12u) | 1);
+        }
+        W<u64>(tcb - 0x40, saved_allocator);
+    }
+    CallEach(R<u64>(x + 0x3a88), R<u32>(x + 0x3a90), 0x18);
+    body_runs.fetch_add(1, std::memory_order_relaxed);
+    return Global(0x01e4cfe0); // a bare `ret`: back to the caller
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (n == "anim_post_physics_body") {
+        return reinterpret_cast<u64>(&PostPhysicsBody);
+    }
     if (n == "anim_idle_tick") {
         return reinterpret_cast<u64>(&IdleCharacterTick);
     }
@@ -563,6 +831,7 @@ nlohmann::json Report() {
             {"tick", {{"ticks", ticks.load()}, {"engine_ticks", engine_ticks.load()}, {"released", released.load()}, {"added", added.load()},
                       {"removed", removed.load()}, {"updated", updated.load()}, {"jobs", jobs.load()}, {"stages", stages.load()}}},
             {"post_physics", {{"ticks", post_ticks.load()}, {"jobs", post_jobs.load()}}},
+            {"post_physics_body", {{"runs", body_runs.load()}, {"evaluated", body_evaluated.load()}, {"moved", body_moved.load()}, {"turned", body_turned.load()}}},
             {"idle_tick", {{"ticks", idle_ticks.load()}, {"buffers", idle_buffers.load()}, {"children", idle_children.load()}}},
             {"classes", [] {
                  nlohmann::json out = nlohmann::json::array();
