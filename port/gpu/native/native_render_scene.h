@@ -53,6 +53,9 @@ u64 PS4_SYSV_ABI AsyncLabel(GuestHooks::MidContext* context);
 /// (S9's end), continues at 0x01c60c79.
 u64 PS4_SYSV_ABI ParticleSetup(GuestHooks::MidContext* context);
 
+/// S11, the async wait, the cascade shadow mask and the spot shadow boxes: mid hook at 0x01c60c79 (S10's end), continues at 0x01c60de3.
+u64 PS4_SYSV_ABI ShadowMasks(GuestHooks::MidContext* context);
+
 /// The object id buffers (A6b-a): mid hook at 0x01c5c67d, continues at 0x01c5d2a4.
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* context);
 

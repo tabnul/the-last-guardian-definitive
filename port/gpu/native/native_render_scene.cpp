@@ -85,6 +85,11 @@
 // + 0x10, + 0x110 <- + 0x80, flag 1: + 0x150 <- + 0x120 with + 0x13c = the index count, flag 8: + 0x1b0 <- + 0x160, flag 0x10: + 0x1f0 <- + 0x1c0) and their dirty
 // words cleared. After: r13 = the view, r15 = A, rdi = the group list, eax = its count.
 //
+// S11 (L4455-4519): the async context waits for its compute (virtual + 0x78); 0x01c81ae0 on the previous env; the Pro LOD bias by frame parity; the default env's
+// shadow mask target (env set -> + 0x20 -> + 0x50) cleared; with cascades the cascade shadow mask pass (0x01c6eaa0) and per spot shadow slot its mask boxes
+// (0x01c6ed40, DrawDecalBoxes) over (that target, the previous env's + 0x48 depth and + 0x50 -> + 0x48 view); Pro off; all targets unbound. After: rcx = the view,
+// r13 = the render device.
+//
 // A6b-a, the object id buffers (line notes L2011-2451). When the view has any of its six instance features on (view + 0x510 / 0x528 / 0x540 / 0x558 / 0x570 / 0x588)
 // and the engine core's object system exists (0x069a1b40 + 0xf0 -> [0]), its item list (system + 0x20, 0x50 bytes an item, count + 0x40; the number of items the GPU
 // lists are sized for at + 0x28; lock + 0x50) fills three write-discard buffers of the render device for the GPU:
@@ -196,6 +201,7 @@ constexpr u64 DeferredDecalsEnd = 0x01c5e70c, CubeGuard = 0x0691f0b0, CubeCorner
               GuardAcquire = 0x024bd958, GuardRelease = 0x024bd8e8, DecalObject = 0x01d67680, DecalTextures = 0x01c92b60, DrawVertices = 0x02488220;
 std::atomic<u64> s9_frames{0};
 std::atomic<u64> s10a_frames{0}, s10a_simulations{0}, s10a_emitters{0}, s10_group_dispatches{0};
+std::atomic<u64> s11_frames{0}, s11_spot_boxes{0};
 std::atomic<u64> s4_frames{0}, s4_probes{0}, s4_items{0}, s4_decals{0}, s4_decal_lights{0};
 constexpr u64 SceneRecordsEnd = 0x01c5c67d, SortFn = 0x024bd948, ItemCompare = 0x01c6cc80, DecalRecord = 0x01c59160, CasterList = 0x01c804a0,
               FrameHook = 0x01d4c160, FrameHookObject = 0x069a3838;
@@ -2043,6 +2049,45 @@ u64 PS4_SYSV_ABI ParticleSetup(GuestHooks::MidContext* c) {
     return Global(0x01c60c79);
 }
 
+u64 PS4_SYSV_ABI ShadowMasks(GuestHooks::MidContext* c) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 sp = c->rsp, async_ctx = c->r13;
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Virtual(async_ctx, 0x78))(async_ctx);
+    W<u64>(sp + 0xd8, async_ctx);
+    const u64 rd = R<u64>(sp + 0x3c8), view = R<u64>(sp + 0x3c0);
+    reinterpret_cast<Call2>(Global(EnvFinish))(R<u64>(rd + 0x3a8), R<u64>(rd + 0x2d8));
+    const u64 previous = R<u64>(rd + 0x3a8);
+    const u64 depth = R<u64>(previous + 0x48), depth_view = R<u64>(R<u64>(previous + 0x50) + 0x48);
+    const u64 env_texture = reinterpret_cast<Call2>(Global(DefaultEnvTexture))(rd, R<u64>(view + 0x290));
+    if (R<u64>(rd + 0x8930) != 0) {
+        const float bias = R<u32>(Global(ProFrameParity)) != 0 ? R<float>(Global(0x024f1530)) : R<float>(Global(0x024f152c));
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float)>(Global(ProLodBias))(R<u64>(rd + 0x2d8), bias);
+    }
+    Clear(rd, R<u64>(R<u64>(env_texture + 0x20) + 0x50), sp + 0x860);
+    const u64 mask = R<u64>(env_texture + 0x20);
+    if (R<u8>(view + 0xa49) != 0) {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Global(0x01c6eaa0))(rd, mask, depth, depth_view);
+    }
+    for (u32 i = 0; i < R<u32>(rd + 0x4400); ++i) {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u32, u32)>(Global(0x01c6ed40))(rd, view, mask, depth, depth_view, R<u32>(rd + 0x43f0 + 4ull * i), 0);
+        s11_spot_boxes.fetch_add(1, std::memory_order_relaxed);
+    }
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(ProOff))(rd);
+    {
+        const u64 ctx = R<u64>(rd + 0x2d8);
+        std::memset(reinterpret_cast<void*>(ctx + 0x4484), 0, 0x44);
+        W<u8>(ctx + 0x44c8, 1);
+        W<u64>(ctx + 0x44d0, 0);
+        W<u8>(ctx + 0x44d8, 1);
+    }
+    c->rcx = view;
+    c->r13 = rd;
+    s11_frames.fetch_add(1, std::memory_order_relaxed);
+    return Global(0x01c60de3);
+}
+
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* c) {
     SceneRecordsVerifyEnd(c); // S4's verify end sits at this address
     if (LegacyOn()) {
@@ -2074,6 +2119,7 @@ nlohmann::json Report() {
             {"s3_light_records", {{"frames", s3_frames.load()}, {"lights", s3_lights.load()}, {"second_buffer", s3_second.load()}, {"projectors", s3_projectors.load()},
                                   {"verify_frames", s3_verify_frames.load()}, {"verify_records", s3_verify_records.load()}, {"verify_exact", s3_verify_exact.load()},
                                   {"verify_close", s3_verify_close.load()}, {"verify_differ", s3_verify_differ.load()}, {"first_differ_offset", s3_first_differ_offset.load()}}},
+            {"s11_shadow_masks", {{"frames", s11_frames.load()}, {"spot_boxes", s11_spot_boxes.load()}}},
             {"s10_particles", {{"frames", s10a_frames.load()}, {"simulations", s10a_simulations.load()}, {"emitters", s10a_emitters.load()},
                                {"group_dispatches", s10_group_dispatches.load()}}},
             {"s9_async_label", {{"frames", s9_frames.load()}}},
