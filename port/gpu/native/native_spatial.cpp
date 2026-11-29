@@ -408,6 +408,182 @@ u64 PS4_SYSV_ABI NavmeshManagerRun(u64 m, u64, u64, u64, u64, u64, u64, u64) {
     return 1ull << 63;
 }
 
+namespace {
+std::atomic<u64> nearest_runs{0}, nearest_jobs{0};
+/// A job from a description (function, second word, 0, 0) with the engine's payload vtable at + 0x30 and `fill` writing its fields from
+/// + 0x40; the owner pair at + 0x38 as the engine sets it; handed to the pool.
+template <class Fill>
+void Job(u64 function, u64 second, u64 vtable, Fill fill) {
+    struct alignas(8) Description {
+        u64 function, second, zero0, zero1;
+    } description{function, second, 0, 0};
+    const u64 job = CallA(JobCreate, reinterpret_cast<u64>(&description));
+    W<u64>(job + 0x38, 0);
+    W<u64>(job + 0x30, Global(vtable));
+    fill(job);
+    const u64 owner = R<u64>(job + 0x10);
+    W<u64>(job + 0x38, owner != 0 ? (u64{R<u32>(owner + 0x1c)} << 32) | R<u32>(owner + 0x20) : 0);
+    SubmitJob(job);
+}
+} // namespace
+
+u64 PS4_SYSV_ABI MeshNearestTick(u64, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("nearest")) {
+        return 0;
+    }
+    nearest_runs.fetch_add(1, std::memory_order_relaxed);
+    // the nearest-point queries (array 0x06833268), one engine job (0x01276300) each, under the array's lock
+    const u64 queries = Global(0x06833268);
+    ArrayLock(queries);
+    for (u32 i = 0; i < R<u32>(queries + 8); ++i) {
+        const u64 q = R<u64>(R<u64>(queries) + 8ull * i);
+        Job(Global(0x01276300), 0x50, 0x026d0e90, [q](u64 job) { W<u64>(job + 0x40, q); });
+        nearest_jobs.fetch_add(1, std::memory_order_relaxed);
+    }
+    ArrayUnlock(queries);
+    return 1ull << 63;
+}
+
+namespace {
+std::atomic<u64> after_runs{0}, after_sections{0}, after_hits{0}, after_jobs{0};
+/// The first usable node (+ 0xb4 >= 0, 0xc0 bytes each) of a record slot (0x1c bytes: active + 0, first + 4, count + 8), or `none`.
+s32 FirstNode(u64 slot, u64 nodes, s32 none) {
+    if (R<u32>(slot) == 0) {
+        return none;
+    }
+    const s32 first = R<s32>(slot + 4);
+    const u32 count = R<u32>(slot + 8);
+    for (u32 k = 1; k <= count; ++k) {
+        const s32 candidate = first + static_cast<s32>(k) - 1;
+        if (R<s32>(nodes + 0xc0ull * static_cast<u64>(static_cast<s64>(candidate)) + 0xb4) >= 0) {
+            return candidate;
+        }
+    }
+    return none;
+}
+/// The section's hit-pair array (+ 0x130: 0x1c-byte entries, count + 0x138, capacity + 0x13c, allocator + 0x140) given `capacity`
+/// entries (bytes = capacity / 2 * 0x38, as the engine computes from the hit count).
+void SizeHitPairs(u64 s, u32 capacity) {
+    if (R<u32>(s + 0x13c) == capacity) {
+        return;
+    }
+    W<u32>(s + 0x13c, capacity);
+    const u64 data = R<u64>(s + 0x130);
+    const u64 bytes = u64{capacity / 2} * 0x38;
+    u64 fresh;
+    if (data != 0) {
+        const u32 header = R<u32>(data - 0x10);
+        const u64 a = (header & 0xff) == 10 ? R<u64>(Global(0x069ac2c0) + 8ull * (header >> 16)) : 0;
+        fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(a, 0x28))(a, data, bytes, 4, 1);
+    } else {
+        const u64 a = AllocatorAt(R<u32>(s + 0x140));
+        fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(a, 0x20))(a, bytes, 4, 1);
+    }
+    W<u64>(s + 0x130, fresh);
+}
+} // namespace
+
+u64 PS4_SYSV_ABI MeshAfterTick(u64, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("after")) {
+        return 0;
+    }
+    after_runs.fetch_add(1, std::memory_order_relaxed);
+    const u64 sections = Global(0x06833250), meshes = Global(0x06833238);
+    ArrayLock(sections);
+    for (u32 i = 0; i < R<u32>(sections + 8); ++i) {
+        const u64 s = R<u64>(R<u64>(sections) + 8ull * i);
+        const u64 mesh = R<u64>(s + 0x38);
+        bool known = false;
+        for (u32 k = 0; k < R<u32>(meshes + 8) && !known; ++k) {
+            known = R<u64>(R<u64>(meshes) + 8ull * k) == mesh;
+        }
+        if (!known) {
+            continue;
+        }
+        after_sections.fetch_add(1, std::memory_order_relaxed);
+        // the section's record slot (index + 0x40 into the mesh's slots + 0x248) or else slot (~index & 1): its first usable node
+        const u64 slots = R<u64>(mesh + 0x248);
+        const s32 index = R<s32>(s + 0x40);
+        const u64 slot = slots + 0x1cull * static_cast<u64>(static_cast<s64>(index));
+        const u64 nodes = R<u64>(mesh + 0x230);
+        s32 hit = -1;
+        if (R<u32>(slot) != 0) {
+            hit = FirstNode(slot, nodes, -1);
+            if (hit < 0) {
+                hit = FirstNode(slots + 0x1cull * (~static_cast<u32>(index) & 1u), nodes, hit);
+            }
+        }
+        if (hit < 0) {
+            W<u32>(s + 0x108, 0);
+            W<u32>(s + 0x120, 0);
+            W<u32>(s + 0x138, 0);
+            SizeHitPairs(s, 0);
+            continue;
+        }
+        after_hits.fetch_add(1, std::memory_order_relaxed);
+        const u64 node = nodes + 0xc0ull * static_cast<u64>(hit);
+        W<u32>(s + 0x70, R<u32>(node + 0xb4));
+        W<u32>(s + 0x74, hit > 0 ? 1 : 0);
+        // the engine copies the slot's first node (not the usable one) here
+        std::memcpy(reinterpret_cast<void*>(s + 0x80),
+                    reinterpret_cast<const void*>(nodes + 0xc0ull * static_cast<u64>(static_cast<s64>(R<s32>(slot + 4)))), 16);
+        const u64 frame = R<u64>(mesh + 0x1d8) + 0x70ull * static_cast<u64>(static_cast<s64>(R<s32>(node + 0xb4)));
+        CallA(0x0128ac60, frame, s + 0x90, R<u64>(frame + 0x40), R<u64>(frame + 0x48), frame + 0x50, u64{R<u32>(frame + 0x60)}, node);
+        const float a = R<float>(s + 0xc0), b = R<float>(s + 0xc4), c = R<float>(s + 0xc8);
+        const u32 d = R<u32>(s + 0xcc);
+        W<u32>(s + 0x108, 0);
+        // each probe point (+ 0x10, 16 bytes each, count + 0x18) placed in the mesh's frame and resolved against the node; the chosen
+        // probe (+ 0x34, or all when negative) kept in the hits (+ 0x100, 0x90 bytes each)
+        alignas(16) u8 origin[16];
+        std::memcpy(origin, reinterpret_cast<const void*>(mesh + 0x190), 16);
+        for (u32 k = 0; k < R<u32>(s + 0x18); ++k) {
+            alignas(16) u8 placed[16], point[16], world[16], result[0x90];
+            CallA(0x01270d70, reinterpret_cast<u64>(placed), reinterpret_cast<u64>(origin), s + 0x50);
+            const u64 p = R<u64>(s + 0x10) + 0x10ull * k;
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float, float, float)>(Global(0x01275b00))(reinterpret_cast<u64>(point), R<float>(p),
+                                                                                             R<float>(p + 4), R<float>(p + 8));
+            CallA(0x01270d70, reinterpret_cast<u64>(world), reinterpret_cast<u64>(placed), reinterpret_cast<u64>(point));
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, float, float)>(Global(0x01275c30))(
+                reinterpret_cast<u64>(result), node, reinterpret_cast<u64>(world), R<float>(s + 0xc), 0.f);
+            if (const s32 chosen = R<s32>(s + 0x34); chosen < 0 || k == static_cast<u32>(chosen)) {
+                CallA(0x01276130, s + 0x100, reinterpret_cast<u64>(result));
+            }
+        }
+        const u32 hits = R<u32>(s + 0x108);
+        W<u32>(s + 0x120, 0);
+        W<u32>(s + 0x138, 0);
+        SizeHitPairs(s, hits * 2);
+        if (hits * 2 != 0) {
+            W<u32>(s + 0x138, hits * 2);
+            for (u32 k = 0; k < R<u32>(s + 0x138); ++k) {
+                std::memset(reinterpret_cast<void*>(R<u64>(s + 0x130) + 0x1cull * k), 0, 0x1c);
+            }
+        }
+        // one job (engine body 0x01272510) per hit
+        for (u32 j = 0; j < R<u32>(s + 0x108); ++j) {
+            Job(Global(0x01272510), 0x50, 0x026d0e70, [&](u64 job) {
+                W<u64>(job + 0x40, s + 0x118);
+                W<u64>(job + 0x48, s + 0x130);
+                W<u32>(job + 0x50, j);
+                W<u64>(job + 0x58, s + 0x148);
+                W<u64>(job + 0x60, mesh + 0x1d8);
+                W<u64>(job + 0x68, R<u64>(s + 0x100) + 0x90ull * j);
+                W<u64>(job + 0x70, R<u64>(s + 0x28));
+                W<u32>(job + 0x78, R<u32>(s + 0x30));
+                W<float>(job + 0x80, -a);
+                W<float>(job + 0x84, -b);
+                W<float>(job + 0x88, -c);
+                W<u32>(job + 0x8c, d);
+                W<u32>(job + 0x90, R<u32>(s + 0x70));
+                W<u64>(job + 0x98, R<u64>(s + 0x60));
+            });
+            after_jobs.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    ArrayUnlock(sections);
+    return 1ull << 63;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
     if (n == "spatial_point_tracker") {
@@ -425,6 +601,12 @@ u64 FindHandler(const char* name) {
     if (n == "spatial_navmesh_manager") {
         return reinterpret_cast<u64>(&NavmeshManagerRun);
     }
+    if (n == "spatial_mesh_nearest") {
+        return reinterpret_cast<u64>(&MeshNearestTick);
+    }
+    if (n == "spatial_mesh_after") {
+        return reinterpret_cast<u64>(&MeshAfterTick);
+    }
     if (n == "spatial_tracking_update") {
         return reinterpret_cast<u64>(&TrackingUpdate);
     }
@@ -432,13 +614,18 @@ u64 FindHandler(const char* name) {
 }
 
 nlohmann::json Report() {
-    return {{"points", {{"runs", point_runs.load()}, {"queued", point_queued.load()}}},
+    nlohmann::json extra = nlohmann::json::object();
+    nlohmann::json out = {{"points", {{"runs", point_runs.load()}, {"queued", point_queued.load()}}},
             {"tracking", {{"runs", tracking_runs.load()}, {"found", tracking_found.load()}, {"removed", tracking_removed.load()}}},
             {"update", {{"runs", update_runs.load()}, {"nodes", update_nodes.load()}}},
             {"paths", {{"runs", path_runs.load()}, {"steps", path_steps.load()}, {"dropped", path_dropped.load()}}},
             {"volumes", {{"runs", volume_runs.load()}, {"jobs", volume_jobs.load()}, {"steps", volume_steps.load()}}},
             {"navmesh", {{"runs", navmesh_runs.load()}, {"handoffs", navmesh_handoffs.load()}, {"bodies", navmesh_bodies.load()},
-                         {"meshes", navmesh_meshes.load()}}}};
+                         {"meshes", navmesh_meshes.load()}}},
+            {"nearest", {{"runs", nearest_runs.load()}, {"jobs", nearest_jobs.load()}}}};
+    extra["after"] = {{"runs", after_runs.load()}, {"sections", after_sections.load()}, {"hits", after_hits.load()}, {"jobs", after_jobs.load()}};
+    out.update(extra);
+    return out;
 }
 
 } // namespace Core::NativeSpatial

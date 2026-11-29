@@ -35,6 +35,14 @@ u64 PS4_SYSV_ABI VolumeManagerRun(u64 manager, u64, u64, u64, u64, u64, u64, u64
 /// navigation and the live navmeshes are handed to it and its semaphore signalled. Call hook "spatial_navmesh_manager".
 u64 PS4_SYSV_ABI NavmeshManagerRun(u64 manager, u64, u64, u64, u64, u64, u64, u64);
 
+/// Task:MeshSectionNearestQueryTick (ghidra 0x0125b8b0): one job (engine body 0x01276300) per queued nearest-point query. Call hook
+/// "spatial_mesh_nearest".
+u64 PS4_SYSV_ABI MeshNearestTick(u64, u64, u64, u64, u64, u64, u64, u64);
+
+/// Task:MeshSectionAfterQueryTick (ghidra 0x0125af70): for each queried mesh section of a known mesh, its first usable node, the probe
+/// points resolved against it, the hit pairs sized and cleared, one job (engine body 0x01272510) per hit. Call hook "spatial_mesh_after".
+u64 PS4_SYSV_ABI MeshAfterTick(u64, u64, u64, u64, u64, u64, u64, u64);
+
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
 
