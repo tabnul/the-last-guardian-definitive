@@ -41,6 +41,11 @@ u64 PS4_SYSV_ABI AllocatorSweep(u64 classes_held, u64, u64, u64, u64, u64, u64, 
 /// handlers end, new ones go live, live ones only the manager holds are dropped), then the phase-0 handlers run. Call hook "world_event".
 u64 PS4_SYSV_ABI EventTask(u64, u64, u64, u64, u64, u64, u64, u64);
 
+/// A17d, Task:Modifier (ghidra 0x01d0db00 -> 0x01d78420 on the modifier manager, app + 0xf8): its two managed lists settled (modifiers;
+/// stepped objects), each live modifier's entries settled and run by their requests, then the stepped objects stepped. Call hook
+/// "world_modifier".
+u64 PS4_SYSV_ABI ModifierTask(u64, u64, u64, u64, u64, u64, u64, u64);
+
 /// A17d, Task:EventPrePhysics / Task:EventBeginFrame (ghidra 0x01d0bf50 / 0x01d0c180): every event handler of that phase (+ 0x68 == 1 / 2)
 /// of the event manager (app + 0xd0, list + 0x30) run (0x01d27c60). Call hooks "world_event_pre_physics", "world_event_begin_frame".
 u64 PS4_SYSV_ABI EventPrePhysics(u64, u64, u64, u64, u64, u64, u64, u64);

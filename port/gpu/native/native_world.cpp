@@ -57,6 +57,15 @@ bool Off(const char* part) {
 std::atomic<u64> gom_runs{0}, gom_queued{0}, gom_objects{0}, gom_moved{0}, gom_expired{0}, region_runs{0}, region_loads{0},
     region_unloads{0}, step_runs{0}, step_jobs{0}, step_gathered[5]{}, event_runs[2]{}, event_handlers[2]{};
 
+/// The wait between lock tries. The engine waits 100 us on a PS4 timer; a Windows sleep of 100 us lasts ~1 ms, which cost ~10 fps in the
+/// cave (Modifier, 2026-11-29). Ours: CPU pauses first, then yields.
+void Backoff(u32& tries) {
+    if (++tries < 64) {
+        _mm_pause();
+    } else {
+        std::this_thread::yield();
+    }
+}
 /// A counted engine object's reference dropped (the last one destroys it, vtable + 0x10, on a thread that may; else the deferred delete).
 void Release(u64 object) {
     if (object == 0 || R<u32>(object + 8) == 0xdeadc0deu) {
@@ -76,12 +85,13 @@ void Release(u64 object) {
 /// The engine's array spin lock (+ 0x14): 0 -> 1, else 100 us waits.
 void ArrayLock(u64 array_at) {
     std::atomic_ref<u32> lock(*reinterpret_cast<u32*>(array_at + 0x14));
+    u32 tries = 0;
     for (;;) {
         u32 expected = 0;
         if (lock.compare_exchange_strong(expected, 1)) {
             return;
         }
-        std::this_thread::sleep_for(std::chrono::microseconds(100));
+        Backoff(tries);
     }
 }
 void ArrayUnlock(u64 array_at) {
@@ -246,12 +256,13 @@ u64 PS4_SYSV_ABI RegionTick(u64, u64, u64, u64, u64, u64, u64, u64) {
     }
     region_runs.fetch_add(1, std::memory_order_relaxed);
     std::atomic_ref<u32> lock(*reinterpret_cast<u32*>(Global(0x068855b8)));
+    u32 tries = 0;
     for (;;) {
         u32 expected = 0;
         if (lock.compare_exchange_strong(expected, 1)) {
             break;
         }
-        std::this_thread::sleep_for(std::chrono::microseconds(100));
+        Backoff(tries);
     }
     const u32 read = R<u32>(Global(0x068855b0));
     const bool any = read != R<u32>(Global(0x068855b4));
@@ -495,12 +506,13 @@ namespace {
 std::atomic<u64> volume_runs{0}, volume_nodes{0}, volume_big{0}, volume_pending{0};
 void SpinLock(u64 word) {
     std::atomic_ref<u32> lock(*reinterpret_cast<u32*>(word));
+    u32 tries = 0;
     for (;;) {
         u32 expected = 0;
         if (lock.compare_exchange_strong(expected, 1)) {
             return;
         }
-        std::this_thread::sleep_for(std::chrono::microseconds(100));
+        Backoff(tries);
     }
 }
 void SpinUnlock(u64 word) {
@@ -513,8 +525,9 @@ void AddRef(u64 object) {
     }
 }
 void WaitUntil(auto done) {
+    u32 tries = 0;
     while (!done()) {
-        std::this_thread::sleep_for(std::chrono::microseconds(100));
+        Backoff(tries);
     }
 }
 } // namespace
@@ -847,6 +860,153 @@ u64 PS4_SYSV_ABI EventTask(u64, u64, u64, u64, u64, u64, u64, u64) {
 }
 
 namespace {
+std::atomic<u64> modifier_runs{0}, modifier_items{0}, modifier_moves{0};
+/// The engine's managed-list pattern: an owner with three intrusive lists (new, dropped, live; link: next + `link`, back address + `link` +
+/// 8) and the live array. Dropped items end (`end`) when only the owner holds them, else go live again; new items (under their lock) go
+/// live, or straight to dropped; live items only the owner holds move to dropped (swap with the last, then `unlisted`). Returns whether any
+/// item moved.
+struct ListSet {
+    u32 fresh, dropped, live, array, fresh_lock, link;
+};
+void LinkOut(u64 node, u32 link) {
+    const u64 next = R<u64>(node + link);
+    if (next != 0) {
+        W<u64>(next + link + 8, R<u64>(node + link + 8));
+    }
+    if (const u64 back = R<u64>(node + link + 8); back != 0) {
+        W<u64>(back, R<u64>(node + link));
+    }
+    W<u64>(node + link, 0);
+    W<u64>(node + link + 8, 0);
+}
+void LinkFront(u64 head_at, u64 node, u32 link) {
+    if (const u64 first = R<u64>(head_at); first != 0) {
+        W<u64>(first + link + 8, node + link);
+    }
+    W<u64>(node + link, R<u64>(head_at));
+    W<u64>(node + link + 8, head_at);
+    W<u64>(head_at, node);
+}
+bool Settle(u64 owner, const ListSet& l, auto end, auto unlisted) {
+    bool moved = false;
+    const u64 array = owner + l.array;
+    for (u64 node = R<u64>(owner + l.dropped); node != 0;) {
+        const u64 next = R<u64>(node + l.link);
+        LinkOut(node, l.link);
+        if (R<u32>(node + 8) == 1) {
+            end(node);
+        } else {
+            LinkFront(owner + l.live, node, l.link);
+            ArrayPush8(array, node);
+        }
+        moved = true;
+        node = next;
+    }
+    SpinLock(owner + l.fresh_lock);
+    for (u64 node = R<u64>(owner + l.fresh); node != 0;) {
+        const u64 next = R<u64>(node + l.link);
+        LinkOut(node, l.link);
+        if (R<u32>(node + 8) == 1) {
+            LinkFront(owner + l.dropped, node, l.link);
+        } else {
+            LinkFront(owner + l.live, node, l.link);
+            ArrayPush8(array, node);
+        }
+        moved = true;
+        node = next;
+    }
+    SpinUnlock(owner + l.fresh_lock);
+    u32 n = R<u32>(array + 8);
+    for (u32 i = 0; i < n; ++i) {
+        const u64 node = R<u64>(R<u64>(array) + 8ull * i);
+        if (R<u32>(node + 8) != 1) {
+            continue;
+        }
+        LinkOut(node, l.link);
+        LinkFront(owner + l.dropped, node, l.link);
+        if (const u32 count = R<u32>(array + 8); count - 1 > i) {
+            W<u64>(R<u64>(array) + 8ull * i, R<u64>(R<u64>(array) + 8ull * (count - 1)));
+        }
+        W<u32>(array + 8, R<u32>(array + 8) - 1);
+        unlisted(node);
+        moved = true;
+        --n;
+        --i;
+    }
+    return moved;
+}
+void VcallVoid(u64 o, u32 slot) {
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Vcall(o, slot))(o);
+}
+} // namespace
+
+u64 PS4_SYSV_ABI ModifierTask(u64, u64, u64, u64, u64, u64, u64, u64) {
+    // Task:Modifier (ghidra 0x01d0db00 -> 0x01d78420 on the modifier manager, app + 0xf8)
+    if (Off("modifier")) {
+        return 0;
+    }
+    modifier_runs.fetch_add(1, std::memory_order_relaxed);
+    const u64 m = R<u64>(R<u64>(Global(App)) + 0xf8);
+    const auto release = [](u64 node) { Release(node); };
+    const auto none = [](u64) {};
+    // the modifiers (new + 0x120, dropped + 0x128, live + 0x130, array + 0x138; link + 0x28)
+    ArrayLock(m + 0x138);
+    Settle(m, ListSet{0x120, 0x128, 0x130, 0x138, 0x154, 0x28}, release, none);
+    W<u32>(m + 0x150, R<u32>(m + 0x140));
+    ArrayUnlock(m + 0x138);
+    // the stepped objects (new + 0x158, dropped + 0x160, live + 0x168, array + 0x170): told when they leave (vtable + 0x78)
+    ArrayLock(m + 0x170);
+    Settle(m, ListSet{0x158, 0x160, 0x168, 0x170, 0x18c, 0x28}, release, [](u64 node) { VcallVoid(node, 0x78); });
+    W<u32>(m + 0x188, R<u32>(m + 0x178));
+    ArrayUnlock(m + 0x170);
+    const float dt = R<float>(R<u64>(Global(App)) + 0x19c);
+    for (u64 a = R<u64>(m + 0x130); a != 0; a = R<u64>(a + 0x28)) {
+        VcallVoid(a, 0x50); // begin
+        SpinLock(a + 0x70);
+        // the modifier's entries (new + 0x38, dropped + 0x40, live + 0x48, array + 0x50; link + 0x38)
+        ArrayLock(a + 0x50);
+        const bool moved = Settle(a, ListSet{0x38, 0x40, 0x48, 0x50, 0x6c, 0x38}, release, none);
+        W<u32>(a + 0x68, R<u32>(a + 0x58));
+        ArrayUnlock(a + 0x50);
+        if (moved) {
+            VcallVoid(a, 0x48); // its entries changed
+            modifier_moves.fetch_add(1, std::memory_order_relaxed);
+        }
+        // each entry by its request (+ 0x4c: 3 leave, 2 enter, 1 check) while it is on (+ 0x30) with a target (+ 0x50), then stepped
+        const u32 n = R<u32>(a + 0x58);
+        const u64 entries = R<u64>(a + 0x50);
+        for (u32 i = 0; i < n; ++i) {
+            const u64 e = R<u64>(entries + 8ull * i);
+            const s32 request = R<s32>(e + 0x4c);
+            const bool active = R<u32>(e + 0x50) != 0 && R<u32>(e + 0x30) != 0;
+            if (request == 3) {
+                if (active) {
+                    VcallVoid(e, 0x58);
+                }
+            } else if (request == 2) {
+                if (active) {
+                    VcallVoid(e, 0x50);
+                }
+            } else if (request == 1 && !active &&
+                       static_cast<u32>(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(Vcall(e, 0x48))(e)) == 0) {
+                continue;
+            }
+            W<u32>(e + 0x4c, 0);
+            if (R<u32>(e + 0x30) != 0) {
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float)>(Vcall(e, 0x60))(e, dt);
+            }
+            modifier_items.fetch_add(1, std::memory_order_relaxed);
+        }
+        VcallVoid(a, 0x58); // end
+        SpinUnlock(a + 0x70);
+    }
+    for (u64 b = R<u64>(m + 0x168); b != 0; b = R<u64>(b + 0x28)) {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float)>(Vcall(b, 0x60))(b, dt);
+    }
+    return 1ull << 63;
+}
+
+namespace {
 void EventPhase(u32 phase) {
     event_runs[phase - 1].fetch_add(1, std::memory_order_relaxed);
     const u64 events = R<u64>(R<u64>(Global(App)) + 0xd0);
@@ -887,6 +1047,9 @@ u64 FindHandler(const char* name) {
     if (n == "world_step") {
         return reinterpret_cast<u64>(&WorldStep);
     }
+    if (n == "world_modifier") {
+        return reinterpret_cast<u64>(&ModifierTask);
+    }
     if (n == "world_event") {
         return reinterpret_cast<u64>(&EventTask);
     }
@@ -917,6 +1080,8 @@ nlohmann::json Report() {
                      {"expired", gom_expired.load()}}},
             {"region", {{"runs", region_runs.load()}, {"loads", region_loads.load()}, {"unloads", region_unloads.load()}}},
             {"step", {{"runs", step_runs.load()}, {"jobs", step_jobs.load()}, {"gathered", gathered}}},
+            {"modifier", {{"runs", modifier_runs.load()}, {"entries_stepped", modifier_items.load()}, {"entry_changes", modifier_moves.load()},
+                          {"live", {R<u32>(R<u64>(R<u64>(Global(App)) + 0xf8) + 0x140), R<u32>(R<u64>(R<u64>(Global(App)) + 0xf8) + 0x178)}}}},
             {"allocator_sweep", {{"runs", sweep_runs.load()}, {"dropped", sweep_dropped.load()}}},
             {"volumes", {{"runs", volume_runs.load()}, {"nodes", volume_nodes.load()}, {"big", volume_big.load()},
                          {"pending", volume_pending.load()}, {"last_total", R<u32>(R<u64>(R<u64>(Global(App)) + 0x108) + 0x28)}}},
