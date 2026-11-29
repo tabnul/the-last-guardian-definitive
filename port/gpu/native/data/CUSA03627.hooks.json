@@ -1940,6 +1940,27 @@
       "mode": "call",
       "handler": "script_behind_physics",
       "expect": "554889e541574156"
+    },
+    {
+      "name": "TaskRunCensus",
+      "ghidra": "0x1e4a857",
+      "mode": "mid",
+      "handler": "task_run_census",
+      "expect": "8b8784000000a801"
+    },
+    {
+      "name": "AiEntityJobs",
+      "ghidra": "0x1296260",
+      "mode": "call",
+      "handler": "ai_entity_jobs",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AiCondorTick",
+      "ghidra": "0x1295ff0",
+      "mode": "call",
+      "handler": "ai_condor_tick",
+      "expect": "554889e541574156"
     }
   ]
 }
