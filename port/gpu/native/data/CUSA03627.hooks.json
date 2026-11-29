@@ -308,6 +308,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "AnimActiveTick",
+      "ghidra": "0x15a0160",
+      "mode": "mid",
+      "handler": "anim_active_tick",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "K2_TaskObject",
       "ghidra": "0x15a0160",
       "mode": "mid",
@@ -361,13 +368,6 @@
       "ghidra": "0x15a3130",
       "mode": "mid",
       "handler": "anim_post_physics_body",
-      "expect": "554889e541574156"
-    },
-    {
-      "name": "AnimActiveTick",
-      "ghidra": "0x15a0160",
-      "mode": "mid",
-      "handler": "anim_active_tick",
       "expect": "554889e541574156"
     },
     {

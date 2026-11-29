@@ -860,6 +860,9 @@ void SetCounted(u64 slot, u64 value) {
 constexpr u64 TypeAnimEntity = 0x069ae2e0, TypeRigEntity = 0x069b1a20;
 } // namespace
 
+/// A12e (0x015a0160, the character animation extension's active tick, mid hook at its entry; xmm0 = the step). It shares its address with the K2
+/// hook K2_TaskObject (the lock-list fix): hooks on one address chain, the later installed runs first, and this one returns past the function, so
+/// its hooks.json entry must stay BEFORE K2_TaskObject (K2 runs first, returns 0, then this).
 u64 PS4_SYSV_ABI ActiveTick(GuestHooks::MidContext* c) {
     if (LegacyOn()) {
         return 0;
