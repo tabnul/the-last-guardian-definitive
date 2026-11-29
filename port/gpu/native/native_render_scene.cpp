@@ -39,6 +39,14 @@
 // counts, the environment texture's size) is written into the buffer + 0x3240, and the two shadow-caster lists (+ 0x87e0, + 0x8808) are filled by 0x01c804a0.
 // After: rbx = the view, r13 = the render device, rsp + 0x60 = render device + 0x87e0.
 //
+// S5 (L2452-2724). The first post stage is recorded on the async context (swapchain + 0x78[+ 0x38], PostFilterDriver 0x01c6ccb0) unless the env flag or the debug
+// flag is set; it returns up to two labels (rsp + 0x500 / + 0x510). The G-buffer target set of the default env textures (4 targets + velocity unless env + 0x59 bit 0,
+// depth = the previous env depth, viewport of the render object's size), the velocity target cleared; depth pre-passes of view + 0x700, view + 0x478 (only when it
+// has draws, its own blend / depth-stencil) and view + 0x6d0 (each in the Pro target-7 bracket 0x01c6e1e0 / 0x01c6e670). The graphics stream then waits for the
+// first label (the engine writes a WAIT_REG_MEM packet here; under our backend the async work is in the graphics stream's order already, the wait is census only, so
+// no packet is written), clears env + 0x60 / + 0x68, and draws the main view's G-buffer (DrawGBufferPrimitives 0x01c76710, velocity on unless env + 0x58 bit 8); the
+// second label wait (same); then view + 0x6d0 / + 0x6e8 with the second env set's + 0x50 as the sixth target. After: r10 = the view, rbx = the render device.
+//
 // A6b-a, the object id buffers (line notes L2011-2451). When the view has any of its six instance features on (view + 0x510 / 0x528 / 0x540 / 0x558 / 0x570 / 0x588)
 // and the engine core's object system exists (0x069a1b40 + 0xf0 -> [0]), its item list (system + 0x20, 0x50 bytes an item, count + 0x40; the number of items the GPU
 // lists are sized for at + 0x28; lock + 0x50) fills three write-discard buffers of the render device for the GPU:
@@ -66,6 +74,7 @@
 #include "native/native_draw.h"
 #include "native/native_hooks.h"
 #include "native/native_render_scene.h"
+#include "native/native_vkb.h"
 
 namespace Core::NativeRenderScene {
 namespace {
@@ -138,6 +147,9 @@ std::atomic<u64> s3_frames{0}, s3_lights{0}, s3_second{0}, s3_projectors{0}, s3_
     s3_verify_differ{0};
 std::atomic<u32> s3_first_differ_offset{0xffffffffu};
 constexpr u64 LightRecordsEnd = 0x01c5ba65;
+std::atomic<u64> s5_frames{0}, s5_async_posts{0}, s5_waits{0}, s5_zpasses{0}, s5_gbuffer{0};
+constexpr u64 GBufferFirstEnd = 0x01c5dbf5, PostFilterDriver = 0x01c6ccb0, ClearRtv = 0x02483380, ProOn = 0x01c6e1e0, ProOff = 0x01c6e670,
+              DrawGBufferPrimitives = 0x01c76710;
 std::atomic<u64> s4_frames{0}, s4_probes{0}, s4_items{0}, s4_decals{0}, s4_decal_lights{0};
 constexpr u64 SceneRecordsEnd = 0x01c5c67d, SortFn = 0x024bd948, ItemCompare = 0x01c6cc80, DecalRecord = 0x01c59160, CasterList = 0x01c804a0,
               FrameHook = 0x01d4c160, FrameHookObject = 0x069a3838;
@@ -1145,6 +1157,170 @@ void SceneRecordsVerifyEnd(GuestHooks::MidContext* c) {
     S4Compare(9, reinterpret_cast<const void*>(sp + 0x7c0), v.ours.stack7c0, 0x40);
 }
 
+namespace {
+using ClearRtvFn = void(PS4_SYSV_ABI*)(u64, u64, u64);
+using DrawGBufferFn = void(PS4_SYSV_ABI*)(u64, u32, u64, u64, u32, u32, u32);
+
+void SetDefaultDepthStencil(u64 rd) {
+    const u64 ctx = R<u64>(rd + 0x2d8);
+    if (R<u64>(ctx + 0x46c8) != R<u64>(rd + 0x3bf0)) {
+        W<u64>(ctx + 0x46c8, R<u64>(rd + 0x3bf0));
+        W<u8>(ctx + 0x46d8, 1);
+    }
+}
+void SetBlend(u64 rd, u64 blend_field) {
+    const u64 ctx = R<u64>(rd + 0x2d8);
+    W<u64>(ctx + 0x46f0, R<u64>(rd + blend_field));
+    std::memcpy(reinterpret_cast<void*>(ctx + 0x46f8), reinterpret_cast<const void*>(Global(ShadowBlendFactors)), 0x10);
+    W<u32>(ctx + 0x4708, 0xffffffffu);
+    W<u8>(ctx + 0x470c, 1);
+}
+void SetRasterizer(u64 rd, u64 field, u32 value) {
+    const u64 ctx = R<u64>(rd + 0x2d8);
+    W<u64>(ctx + 0x46e0, R<u64>(rd + field));
+    W<u32>(ctx + 0x46e8, value);
+    W<u8>(ctx + 0x46ec, 1);
+}
+/// DrawZPass with the plain pass record at rsp + 0x860 (the slot the engine uses; read after the stage).
+void ZPass(u64 rd, u64 sp, u64 list, u8 flag_0d) {
+    const u64 pass = sp + 0x860;
+    W<u64>(pass + 0x00, list);
+    W<u32>(pass + 0x08, 0);
+    W<u8>(pass + 0x0c, 0);
+    W<u8>(pass + 0x0d, flag_0d);
+    W<u32>(pass + 0x10, 0);
+    W<u8>(pass + 0x14, 0);
+    W<u32>(pass + 0x18, 0);
+    W<u8>(pass + 0x1c, 0);
+    W<u8>(pass + 0x1d, 0);
+    W<u32>(pass + 0x20, 3);
+    W<u64>(pass + 0x28, 0);
+    reinterpret_cast<Call2>(Global(DrawZPass))(rd, pass);
+    s5_zpasses.fetch_add(1, std::memory_order_relaxed);
+}
+/// The engine's inline label wait, without its packet: the async work it waits for is already ahead in our graphics stream's order.
+void LabelWait(u64 label) {
+    const u32 low = static_cast<u32>(label) & (label > 0xffff ? 0xfffffffcu : 0xffffu);
+    const u64 high = (label >> 32) & 0xffff;
+    Core::Vkb::Census::GraphicsWait(low | high << 32); // R6 census (note 36), as the InlineWait hooks
+    s5_waits.fetch_add(1, std::memory_order_relaxed);
+}
+void Clear(u64 rd, u64 view_object, u64 color_slot) {
+    std::memset(reinterpret_cast<void*>(color_slot), 0, 0x10);
+    reinterpret_cast<ClearRtvFn>(Global(ClearRtv))(R<u64>(rd + 0x2d8), view_object, color_slot);
+}
+} // namespace
+
+u64 PS4_SYSV_ABI GBufferFirst(GuestHooks::MidContext* c) {
+    if (LegacyOn() || !Core::Vkb::On()) {
+        return 0; // the PS4 path needs the engine's wait packets
+    }
+    const u64 rd = c->r13, view = c->rcx, sp = c->rsp;
+    const u64 swapchain = R<u64>(rd + 0x2d0);
+    const u64 async_ctx = R<u64>(swapchain + 8ull * R<u32>(swapchain + 0x38) + 0x78);
+    std::memset(reinterpret_cast<void*>(sp + 0x500), 0, 0x18);
+    W<u64>(sp + 0xd8, async_ctx);
+    if ((R<u32>(sp + 0xb4) | R<u32>(sp + 0x9c)) == 0) {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u32)>(Global(PostFilterDriver))(sp + 0x500, rd, async_ctx, view, 0, R<u32>(sp + 0x9c));
+        s5_async_posts.fetch_add(1, std::memory_order_relaxed);
+    }
+    const u64 object = R<u64>(view + 0x290);
+    const u64 env_texture = reinterpret_cast<Call2>(Global(DefaultEnvTexture))(rd, object);
+    const u64 env = R<u64>(env_texture), env2 = R<u64>(env_texture + 8);
+    W<u64>(sp + 0x3b0, env_texture);
+    W<u64>(sp + 0x380, env2);
+    {
+        const u64 ctx = R<u64>(rd + 0x2d8);
+        W<u32>(ctx + 0x44e8, 1);
+        W<u32>(ctx + 0x44ec, 0);
+        W<u32>(ctx + 0x44f0, 0);
+        W<float>(ctx + 0x44f4, static_cast<float>(R<u32>(object + 0x4c)));
+        W<float>(ctx + 0x44f8, static_cast<float>(R<u32>(object + 0x50)));
+        W<u32>(ctx + 0x44fc, 0);
+        W<u32>(ctx + 0x4500, 0x3f800000);
+        W<u8>(ctx + 0x466c, 1);
+    }
+    const auto velocity_target = [&] { return R<u64>(R<u64>(rd + 0x8920 + 8ull * R<u32>(rd + 0x8918)) + 0x60); };
+    const u64 depth = R<u64>(R<u64>(rd + 0x3a8) + 0x30);
+    {
+        const u64 ctx = R<u64>(rd + 0x2d8);
+        W<u32>(ctx + 0x4484, 5);
+        std::memcpy(reinterpret_cast<void*>(ctx + 0x4488), reinterpret_cast<const void*>(env + 0x50), 0x20);
+        W<u64>(ctx + 0x44a8, (R<u8>(env_texture + 0x59) & 1) != 0 ? 0 : velocity_target());
+        std::memset(reinterpret_cast<void*>(ctx + 0x44b0), 0, 0x18);
+        W<u8>(ctx + 0x44c8, 1);
+        W<u64>(ctx + 0x44d0, depth);
+        W<u8>(ctx + 0x44d8, 1);
+    }
+    Clear(rd, velocity_target(), sp + 0x860);
+    SetRasterizer(rd, 0x3c30, 0x20);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(ProOn))(rd);
+    if (R<u32>(view + 0x708) != 0) {
+        SetDefaultDepthStencil(rd);
+        SetBlend(rd, 0x3ca8);
+        ZPass(rd, sp, view + 0x700, 0);
+    }
+    W<u64>(sp + 0x50, view + 0x700);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(ProOff))(rd);
+    if (R<u32>(view + 0x480) != 0) {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(ProOn))(rd);
+        SetDefaultDepthStencil(rd);
+        SetBlend(rd, 0x3ce0);
+        SetRasterizer(rd, 0x3c28, 0x20);
+        ZPass(rd, sp, view + 0x478, 1);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(ProOff))(rd);
+    }
+    if (R<u32>(view + 0x6d8) != 0) {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(ProOn))(rd);
+        if (R<u32>(view + 0x6d8) != 0) {
+            SetDefaultDepthStencil(rd);
+            SetBlend(rd, 0x3ca8);
+            ZPass(rd, sp, view + 0x6d0, 0);
+        }
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(ProOff))(rd);
+    }
+    SetDefaultDepthStencil(rd);
+    SetBlend(rd, 0x3ca8);
+    if (const u64 label = R<u64>(sp + 0x500); label != 0) {
+        LabelWait(label);
+    }
+    W<u64>(sp + 0x370, env);
+    Clear(rd, R<u64>(env + 0x60), sp + 0x7c0);
+    Clear(rd, R<u64>(env + 0x68), sp + 0x820);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(ProOn))(rd);
+    const u32 velocity_on = (R<u32>(env_texture + 0x58) & 0x100) == 0 ? 1 : 0;
+    if (R<u32>(view + 0x480) != 0) {
+        reinterpret_cast<DrawGBufferFn>(Global(DrawGBufferPrimitives))(rd, 0, view + 0x478, R<u64>(view + 0x448), 0x20, 0, velocity_on);
+        s5_gbuffer.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (const u64 label = R<u64>(sp + 0x510); label != 0) {
+        LabelWait(label);
+    }
+    if (R<u32>(view + 0x6d8) != 0 || R<u32>(view + 0x6f0) != 0) {
+        Clear(rd, R<u64>(env2 + 0x50), sp + 0x860);
+        const auto targets = [&](u64 sixth) {
+            const u64 ctx = R<u64>(rd + 0x2d8);
+            W<u32>(ctx + 0x4484, 6);
+            std::memcpy(reinterpret_cast<void*>(ctx + 0x4488), reinterpret_cast<const void*>(env + 0x50), 0x20);
+            W<u64>(ctx + 0x44a8, velocity_target());
+            W<u64>(ctx + 0x44b0, sixth);
+            std::memset(reinterpret_cast<void*>(ctx + 0x44b8), 0, 0x10);
+            W<u8>(ctx + 0x44c8, 1);
+            W<u64>(ctx + 0x44d0, R<u64>(R<u64>(rd + 0x3a8) + 0x30));
+            W<u8>(ctx + 0x44d8, 1);
+        };
+        targets(R<u64>(env2 + 0x50));
+        reinterpret_cast<DrawGBufferFn>(Global(DrawGBufferPrimitives))(rd, 0, view + 0x6d0, R<u64>(view + 0x448), 0x20, 0, velocity_on);
+        reinterpret_cast<DrawGBufferFn>(Global(DrawGBufferPrimitives))(rd, 0, view + 0x6e8, R<u64>(view + 0x448), 0x20, 0, velocity_on);
+        s5_gbuffer.fetch_add(2, std::memory_order_relaxed);
+        targets(0);
+    }
+    c->r10 = view;
+    c->rbx = rd;
+    s5_frames.fetch_add(1, std::memory_order_relaxed);
+    return Global(GBufferFirstEnd);
+}
+
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* c) {
     SceneRecordsVerifyEnd(c); // S4's verify end sits at this address
     if (LegacyOn()) {
@@ -1176,6 +1352,8 @@ nlohmann::json Report() {
             {"s3_light_records", {{"frames", s3_frames.load()}, {"lights", s3_lights.load()}, {"second_buffer", s3_second.load()}, {"projectors", s3_projectors.load()},
                                   {"verify_frames", s3_verify_frames.load()}, {"verify_records", s3_verify_records.load()}, {"verify_exact", s3_verify_exact.load()},
                                   {"verify_close", s3_verify_close.load()}, {"verify_differ", s3_verify_differ.load()}, {"first_differ_offset", s3_first_differ_offset.load()}}},
+            {"s5_gbuffer_first", {{"frames", s5_frames.load()}, {"async_posts", s5_async_posts.load()}, {"label_waits", s5_waits.load()}, {"z_passes", s5_zpasses.load()},
+                                  {"gbuffer_lists", s5_gbuffer.load()}}},
             {"s4_verify", {{"frames", s4v_frames.load()}, {"checked", s4v_checked.load()}, {"differ", s4v_differ.load()}, {"first_part", s4v_first_part.load()}, {"index_reset_outside", s4v_index_reset.load()},
                            {"part_differ", [] { nlohmann::json a = nlohmann::json::array(); for (auto& x : s4v_part_differ) a.push_back(x.load()); return a; }()}}},
             {"s4_scene_records", {{"frames", s4_frames.load()}, {"probes", s4_probes.load()}, {"items", s4_items.load()}, {"decals", s4_decals.load()},
