@@ -726,6 +726,76 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "WorldModifier",
+      "ghidra": "0x1d0db00",
+      "mode": "call",
+      "handler": "world_modifier",
+      "expect": "488b053940c90448"
+    },
+    {
+      "name": "WorldEvent",
+      "ghidra": "0x1d0bd70",
+      "mode": "call",
+      "handler": "world_event",
+      "expect": "488b05c95dc90431"
+    },
+    {
+      "name": "AllocatorSweep",
+      "ghidra": "0x1d71f80",
+      "mode": "call",
+      "handler": "world_allocator_sweep",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "WorldVolumes",
+      "ghidra": "0x1d0c990",
+      "mode": "call",
+      "handler": "world_volumes",
+      "expect": "488b05a951c90448"
+    },
+    {
+      "name": "WorldTransform",
+      "ghidra": "0x1d0c5b0",
+      "mode": "call",
+      "handler": "world_transform",
+      "expect": "488b058955c90448"
+    },
+    {
+      "name": "WorldGomTick",
+      "ghidra": "0x1249170",
+      "mode": "call",
+      "handler": "world_gom_tick",
+      "expect": "488b05f1935e0548"
+    },
+    {
+      "name": "WorldRegionTick",
+      "ghidra": "0x1250990",
+      "mode": "call",
+      "handler": "world_region_tick",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "WorldStep",
+      "ghidra": "0x1d0c790",
+      "mode": "call",
+      "handler": "world_step",
+      "expect": "488b05a953c90448"
+    },
+    {
+      "name": "WorldEventPrePhysics",
+      "ghidra": "0x1d0bf50",
+      "mode": "call",
+      "handler": "world_event_pre_physics",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "WorldEventBeginFrame",
+      "ghidra": "0x1d0c180",
+      "mode": "call",
+      "handler": "world_event_begin_frame",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "CueSetConstantBuffer",
       "ghidra": "0x249fe90",
       "mode": "call",

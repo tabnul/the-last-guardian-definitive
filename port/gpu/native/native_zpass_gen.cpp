@@ -56,6 +56,7 @@
 #include "native/native_memory.h"
 #include "native/native_loading.h"
 #include "native/native_sound.h"
+#include "native/native_world.h"
 #include "native/native_site_gen.h"
 #include "native/native_debug_server.h"
 #include "native/native_vkb_graphics.h"
@@ -6214,6 +6215,7 @@ nlohmann::json Report() {
     out["memory"] = NativeMemory::Report(); // A17a (native_memory.cpp)
     out["loading"] = NativeLoading::Report(); // A17b (native_loading.cpp)
     out["sound"] = NativeSound::Report(); // A17c (native_sound.cpp)
+    out["world"] = NativeWorld::Report(); // A17d (native_world.cpp)
     out["site_generators"] = NativeSiteGen::Report(); // B7 (core/native_site_gen.cpp)
     nlohmann::json views_on = nlohmann::json::array();
     for (u32 i = 0; i < cfg.views.size(); ++i) {
