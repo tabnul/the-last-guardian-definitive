@@ -41,6 +41,9 @@ u64 PS4_SYSV_ABI Request(u64 manager, u64 out, u64 name_ptr, u64 flags, u64, u64
 /// A17b, a request whose object goes into a counted slot (ghidra 0x01e1fe90). Call hook "load_load".
 u64 PS4_SYSV_ABI Load(u64 manager, u64 slot, u64 name_ptr, u64 flags, u64, u64, u64, u64);
 
+/// A17b, the PlayGo watcher thread (ghidra 0x01dd5500): chunk locations asked again whenever woken. Call hook "load_playgo_thread".
+u64 PS4_SYSV_ABI PlayGoThread(u64 playgo, u64, u64, u64, u64, u64, u64, u64);
+
 u64 FindHandler(const char* name);
 nlohmann::json Report();
 

@@ -579,6 +579,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "PlayGoThread",
+      "ghidra": "0x1dd5500",
+      "mode": "call",
+      "handler": "load_playgo_thread",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "CueSetConstantBuffer",
       "ghidra": "0x249fe90",
       "mode": "call",

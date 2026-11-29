@@ -11,6 +11,7 @@
 #include <cstring>
 #include <string_view>
 #include <thread>
+#include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
 #include "common/logging/log.h"
@@ -52,11 +53,11 @@ constexpr u64 OperatorNew = 0x024bd918, OperatorDelete = 0x024bd8a8, WaitSema = 
 constexpr u64 LoadResource = 0x01e1fe90, ReleaseExtra = 0x012841f0, ClassTableTick = 0x01d8f390, PauseBarrier = 0x015fed00, DeferredDelete = 0x01cd54c0,
               NameFree = 0x01e45a60, RequestResource = 0x01e1f190, RunScriptFile = 0x01d542a0, NameHash = 0x01e45080, NameIntern = 0x01e45240,
               CameraSetUp = 0x01d1b720, RunCommand = 0x01d19470, PopEvent = 0x013c8d70, PthreadSelf = 0x024bdbd8, MutexLock = 0x024bdbf8,
-              MutexUnlock = 0x024bdbb8, LibcFree = 0x024bdc08, NamesPushBack = 0x0127f000, NamesErase = 0x0132dcb0, ClassTableNote = 0x01d8f280;
+              MutexUnlock = 0x024bdbb8, LibcFree = 0x024bdc08, NamesPushBack = 0x0127f000, NamesErase = 0x0132dcb0, ClassTableNote = 0x01d8f280, PlayGoGetLocus = 0x024bf0a8;
 
 std::atomic<u64> threads_started{0}, threads_ended{0}, requests{0}, loads{0}, run_here{0}, dropped{0}, to_ring{0}, ring_full{0}, kicks{0},
     completed{0}, sleeps{0}, paused_waits{0}, pending_calls{0}, task_runs{0}, watcher_events{0}, idle_frames{0},
-    request_calls{0}, in_flight_waits{0}, hits{0}, loads_done{0}, no_file{0}, mip_waits{0};
+    request_calls{0}, in_flight_waits{0}, hits{0}, loads_done{0}, no_file{0}, mip_waits{0}, playgo_runs{0}, playgo_checks{0};
 
 /// The engine's lock words here: 0 -> 1, else a 100 us wait and again; released 1 -> 0.
 void Lock(u64 word) {
@@ -683,6 +684,39 @@ u64 PS4_SYSV_ABI Load(u64 manager, u64 slot, u64 name_ptr, u64 flags, u64, u64, 
     return (1ull << 63) | ok;
 }
 
+u64 PS4_SYSV_ABI PlayGoThread(u64 playgo, u64, u64, u64, u64, u64, u64, u64) {
+    // the PlayGo watcher thread (ghidra 0x01dd5500, rdi = the PlayGo object: + 8 its handle, + 0x14 the 27 chunks' locations, + 0x38 its
+    // semaphore, + 0x48 its state, 2 = stop): woken by the semaphore, it asks where each chunk not yet on the local disk (location 3) is now,
+    // stores the answers and tells the file system (vtable + 0xe8) to look again
+    if (LegacyOn()) {
+        return 0;
+    }
+    playgo_runs.fetch_add(1, std::memory_order_relaxed);
+    CallA(WaitSema, R<u64>(playgo + 0x38), u64{1}, u64{0});
+    while (std::atomic_ref<u32>(*reinterpret_cast<u32*>(playgo + 0x48)).load() != 2) {
+        alignas(32) u16 chunks[0x20] = {};
+        alignas(32) u8 loci[0x20] = {};
+        u32 n = 0;
+        for (u16 c = 0; c < 0x1b; ++c) {
+            if (R<u8>(playgo + 0x14 + c) != 3) {
+                chunks[n++] = c;
+            }
+        }
+        if (n != 0) {
+            playgo_checks.fetch_add(1, std::memory_order_relaxed);
+            CallA(PlayGoGetLocus, u64{R<u32>(playgo + 8)}, reinterpret_cast<u64>(chunks), u64{n}, reinterpret_cast<u64>(loci));
+            for (u32 i = 0; i < n; ++i) {
+                W<u8>(playgo + 0x14 + chunks[i], loci[i]);
+            }
+            const u64 fs = R<u64>(R<u64>(Global(App)) + 0x28);
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(R<u64>(R<u64>(fs) + 0xe8))(fs);
+        }
+        std::atomic_ref<u32>(*reinterpret_cast<u32*>(playgo + 0x48)).exchange(0);
+        CallA(WaitSema, R<u64>(playgo + 0x38), u64{1}, u64{0});
+    }
+    return 1ull << 63;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
     if (n == "load_thread") {
@@ -700,6 +734,9 @@ u64 FindHandler(const char* name) {
     if (n == "load_load") {
         return reinterpret_cast<u64>(&Load);
     }
+    if (n == "load_playgo_thread") {
+        return reinterpret_cast<u64>(&PlayGoThread);
+    }
     if (n == "load_kick") {
         return reinterpret_cast<u64>(&Kick);
     }
@@ -707,11 +744,22 @@ u64 FindHandler(const char* name) {
 }
 
 nlohmann::json Report() {
-    return {{"enabled", !LegacyOn()},
+    // the loaders by data file extension (manager + 0xc8, 0x18 each), as ghidra addresses
+    nlohmann::json loaders = nlohmann::json::object();
+    if (const u64 app = R<u64>(Global(App)); app != 0) {
+        if (const u64 manager = R<u64>(app + 0x38); manager != 0) {
+            for (u32 i = 0, n = R<u32>(manager + 0xd0); i < n && i < 64; ++i) {
+                const u64 e = R<u64>(manager + 0xc8) + 0x18ull * i;
+                loaders[reinterpret_cast<const char*>(R<u64>(e))] = fmt::format("{:x}", R<u64>(e + 0x10) - NativeDraw::ImageBase() + 0x1000000);
+            }
+        }
+    }
+    return {{"enabled", !LegacyOn()}, {"extension_loaders", loaders},
             {"threads", {{"started", threads_started.load()}, {"ended", threads_ended.load()}, {"sleeps", sleeps.load()}, {"paused_waits", paused_waits.load()}}},
             {"requests", {{"taken", requests.load()}, {"loaded", loads.load()}, {"run_here", run_here.load()}, {"dropped", dropped.load()},
                           {"to_ring", to_ring.load()}, {"ring_full", ring_full.load()}}},
             {"kick", {{"calls", kicks.load()}, {"completed", completed.load()}}},
+            {"playgo", {{"threads", playgo_runs.load()}, {"checks", playgo_checks.load()}}},
             {"request", {{"calls", request_calls.load()}, {"hits", hits.load()}, {"loaded", loads_done.load()}, {"no_file", no_file.load()},
                          {"in_flight_waits", in_flight_waits.load()}, {"mip_waits", mip_waits.load()}}},
             {"task", {{"runs", task_runs.load()}, {"watcher_events", watcher_events.load()}, {"idle_frames", idle_frames.load()}, {"pending_calls", pending_calls.load()}}}};
