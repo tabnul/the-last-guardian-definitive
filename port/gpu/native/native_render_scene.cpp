@@ -195,7 +195,7 @@ std::atomic<u64> s7_frames{0}, s7_decals{0}, s7_frames_with{0}, s7_no_textures{0
 constexpr u64 DeferredDecalsEnd = 0x01c5e70c, CubeGuard = 0x0691f0b0, CubeCorners = 0x0691f0c0, CubeCornerSource = 0x024fd9a0, CubeIndices = 0x025b0460,
               GuardAcquire = 0x024bd958, GuardRelease = 0x024bd8e8, DecalObject = 0x01d67680, DecalTextures = 0x01c92b60, DrawVertices = 0x02488220;
 std::atomic<u64> s9_frames{0};
-std::atomic<u64> s10a_frames{0}, s10a_simulations{0}, s10a_emitters{0};
+std::atomic<u64> s10a_frames{0}, s10a_simulations{0}, s10a_emitters{0}, s10_group_dispatches{0};
 std::atomic<u64> s4_frames{0}, s4_probes{0}, s4_items{0}, s4_decals{0}, s4_decal_lights{0};
 constexpr u64 SceneRecordsEnd = 0x01c5c67d, SortFn = 0x024bd948, ItemCompare = 0x01c6cc80, DecalRecord = 0x01c59160, CasterList = 0x01c804a0,
               FrameHook = 0x01d4c160, FrameHookObject = 0x069a3838;
@@ -1782,6 +1782,31 @@ void UpdateBuffer(u64 ctx, u64 buffer, u64 source) {
 u64 Virtual(u64 object, u64 offset) {
     return R<u64>(R<u64>(object) + offset);
 }
+/// An engine growable array {ptr, u32 count, u32 capacity, u32 allocator id} of 8-byte items: append `value` with the engine's growth (count + count / 2 + 1, the step at
+/// most 0x80000, at most 0x1fffffff items) through its allocator table 0x069ac2c0 (virtual + 0x20 alloc, + 0x28 realloc; a block's allocator id at block - 0x10 >> 16).
+void EngineArrayPush(u64 array, u64 value) {
+    const u32 count = R<u32>(array + 8), capacity = R<u32>(array + 0xc);
+    const u32 wanted = count + 1;
+    W<u32>(array + 8, wanted);
+    u64 items = R<u64>(array);
+    if (wanted > capacity) {
+        u32 step = (wanted >> 1) + 1;
+        step = step >= 0x80000 ? 0x80000 : step;
+        u32 grown = step + wanted;
+        grown = grown >= 0x1fffffff ? 0x1fffffff : grown;
+        W<u32>(array + 0xc, grown);
+        if (items == 0) {
+            const u64 allocator = R<u64>(Global(0x069ac2c0) + 8ull * R<u32>(array + 0x10));
+            items = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Virtual(allocator, 0x20))(allocator, static_cast<u64>(grown) << 3, 8, 1);
+        } else {
+            const u32 header = R<u32>(items - 0x10);
+            const u64 allocator = (header & 0xff) == 10 ? R<u64>(Global(0x069ac2c0) + 8ull * (header >> 16)) : 0;
+            items = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u32)>(Virtual(allocator, 0x28))(allocator, items, static_cast<u64>(grown) << 3, 8, 1);
+        }
+        W<u64>(array, items);
+    }
+    W<u64>(items + 8ull * count, value);
+}
 } // namespace
 
 u64 PS4_SYSV_ABI ParticleSetup(GuestHooks::MidContext* c) {
@@ -1894,12 +1919,6 @@ u64 PS4_SYSV_ABI ParticleSetup(GuestHooks::MidContext* c) {
     const u64 groups = R<u64>(frame + 0x29df0);
     W<u64>(sp + 0x3b0, groups);
     reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(0x019efc40))(groups);
-    if (R<u32>(groups + 8) == 0) {
-        c->rdi = groups;
-        c->r13 = async_ctx;
-        s10a_frames.fetch_add(1, std::memory_order_relaxed);
-        return Global(0x01c60c02);
-    }
     for (u32 i = 0; i < R<u32>(groups + 8); ++i) {
         const u64 emitter = R<u64>(R<u64>(R<u64>(groups) + 0x18ull * i) + 0x5b0);
         if (R<s32>(view + 0xa4c) != -1) {
@@ -1925,12 +1944,103 @@ u64 PS4_SYSV_ABI ParticleSetup(GuestHooks::MidContext* c) {
         }
         s10a_emitters.fetch_add(1, std::memory_order_relaxed);
     }
-    c->r13 = view;
-    c->r15 = async_ctx;
-    c->rdi = groups;
-    c->rax = R<u32>(groups + 8);
+    // the simulation of each group with particles, its compute shader from the variant cache (render device globals + 0x1990, keyed by the emitter flags)
+    for (u32 i = 0; i < R<u32>(groups + 8); ++i) {
+        const u64 slot = R<u64>(groups) + 0x18ull * i;
+        const s32 count = R<s32>(slot + 8);
+        if (static_cast<u32>(count + 1) < 2) {
+            continue;
+        }
+        const u64 group = R<u64>(slot), emitter = R<u64>(group + 0x5b0);
+        const u32 alive = R<u32>(R<u32>(group + 0x2c4) != 0 ? group + 0x2c0 : group + 0x2b4);
+        const float radius = R<float>(group + 0xa4);
+        W<u32>(rd + 0x3a40, R<u32>(group + 0x2c8));
+        W<float>(rd + 0x3a44, static_cast<float>(alive));
+        W<float>(rd + 0x3a48, radius * radius);
+        W<u32>(rd + 0x3a4c, R<u32>(group + 0x5bc));
+        std::memcpy(reinterpret_cast<void*>(rd + 0x3a50), reinterpret_cast<const void*>(group + 0x540), 0x10);
+        W<u32>(rd + 0x3a60, R<u32>(group + 0x5c0));
+        W<u32>(rd + 0x3a64, R<u32>(group + 0x5c4));
+        W<u64>(rd + 0x3a68, 0);
+        std::memcpy(reinterpret_cast<void*>(rd + 0x3a90), reinterpret_cast<const void*>(group + 0x2d0), 0x40);
+        W<s32>(rd + 0x3b30, count);
+        W<u32>(rd + 0x3b34, alive);
+        W<u32>(rd + 0x3b38, R<u32>(slot + 0xc));
+        W<u32>(rd + 0x3b3c, 0);
+        UpdateBuffer(async_ctx, R<u64>(rd + 0x3b80), rd + 0x3990);
+        std::memset(reinterpret_cast<void*>(sp + 0x820), 0, 0x20);
+        W<u64>(sp + 0x820, R<u64>(emitter + 0x70));
+        W<u64>(sp + 0x828, R<u64>(emitter + 0x110));
+        W<u64>(sp + 0x830, R<u64>(emitter + 0x150));
+        if ((R<u32>(emitter + 8) & 8) != 0) {
+            W<u64>(sp + 0x838, R<u64>(emitter + 0x1b0));
+        } else if ((R<u32>(emitter + 8) & 0x10) != 0) {
+            W<u64>(sp + 0x838, R<u64>(emitter + 0x1f0));
+        }
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, u64)>(Virtual(async_ctx, 0x28))(async_ctx, 1, 4, sp + 0x820);
+        const u32 flags = R<u32>(emitter + 8);
+        W<u64>(sp + 0x840, Global(0x01c90b70));
+        W<u32>(sp + 0x848, flags);
+        W<u32>(sp + 0x84c, 0);
+        const u64 globals = R<u64>(Global(0x0689eed8));
+        const auto default_shader = [&] { return R<u64>(globals + 0x1008 + 0x10ull * R<u32>(globals + 0x19a8)); };
+        u64 shader = 0;
+        bool found = false;
+        for (u32 k = 0; k < R<u32>(globals + 0x1998); ++k) {
+            const u64 cached = R<u64>(R<u64>(globals + 0x1990) + 8ull * k);
+            if (R<u32>(cached + 0x40) == flags) {
+                shader = R<u32>(cached + 0x30) == 0 ? R<u64>(cached + 0x28) : default_shader();
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            const u64 entry = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(Global(0x024bd918))(0x48);
+            std::memset(reinterpret_cast<void*>(entry), 0, 0x48);
+            W<u64>(entry + 0x38, Global(0x01c905d0));
+            const s32 queued = reinterpret_cast<s32(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Global(0x01c8fa50))(R<u64>(globals + 0x1980), R<u64>(globals + 0x1988),
+                                                                                                         sp + 0x840, entry);
+            if (queued == 0) {
+                for (const u64 field : {u64{0x28}, u64{0x18}, u64{0x08}}) {
+                    const u64 object = R<u64>(entry + field);
+                    if (object == 0) {
+                        continue;
+                    }
+                    if (std::atomic_ref<u64>(*reinterpret_cast<u64*>(object + 8)).fetch_sub(1) == 1) {
+                        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Virtual(object, 0x10))(object);
+                    }
+                    if (field != 0x08) {
+                        W<u64>(entry + field, 0);
+                    }
+                }
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(0x024bd8a8))(entry);
+                shader = default_shader();
+            } else {
+                W<u32>(entry + 0x30, 0);
+                std::memcpy(reinterpret_cast<void*>(entry + 0x38), reinterpret_cast<const void*>(sp + 0x840), 0x10);
+                EngineArrayPush(globals + 0x1990, entry);
+                shader = R<u64>(entry + 0x28);
+            }
+        }
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Virtual(async_ctx, 0x38))(async_ctx, shader, 0, 0);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, u32)>(Virtual(async_ctx, 0x58))(async_ctx, static_cast<u32>(count + 0x3f) >> 6, 1, 1);
+        std::memset(reinterpret_cast<void*>(sp + 0x820), 0, 0x20);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, u64)>(Virtual(async_ctx, 0x28))(async_ctx, 1, 4, sp + 0x820);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Virtual(async_ctx, 0x38))(async_ctx, 0, 0, 0);
+        s10_group_dispatches.fetch_add(1, std::memory_order_relaxed);
+    }
+    {
+        u32 expected = 1;
+        std::atomic_ref<u32>(*reinterpret_cast<u32*>(groups + 0x14)).compare_exchange_strong(expected, 0); // the list's lock
+    }
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Virtual(async_ctx, 0x78))(async_ctx);
+    std::memset(reinterpret_cast<void*>(sp + 0x860), 0, 0x40);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, u64, u64)>(Virtual(async_ctx, 0x48))(async_ctx, 0, 6, sp + 0x860, 0);
+    std::memset(reinterpret_cast<void*>(sp + 0x7c0), 0, 0x40);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, u64)>(Virtual(async_ctx, 0x40))(async_ctx, 0, 6, sp + 0x7c0);
+    c->r13 = async_ctx;
     s10a_frames.fetch_add(1, std::memory_order_relaxed);
-    return Global(0x01c606a5);
+    return Global(0x01c60c79);
 }
 
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* c) {
@@ -1964,7 +2074,8 @@ nlohmann::json Report() {
             {"s3_light_records", {{"frames", s3_frames.load()}, {"lights", s3_lights.load()}, {"second_buffer", s3_second.load()}, {"projectors", s3_projectors.load()},
                                   {"verify_frames", s3_verify_frames.load()}, {"verify_records", s3_verify_records.load()}, {"verify_exact", s3_verify_exact.load()},
                                   {"verify_close", s3_verify_close.load()}, {"verify_differ", s3_verify_differ.load()}, {"first_differ_offset", s3_first_differ_offset.load()}}},
-            {"s10a_particle_setup", {{"frames", s10a_frames.load()}, {"simulations", s10a_simulations.load()}, {"emitters", s10a_emitters.load()}}},
+            {"s10_particles", {{"frames", s10a_frames.load()}, {"simulations", s10a_simulations.load()}, {"emitters", s10a_emitters.load()},
+                               {"group_dispatches", s10_group_dispatches.load()}}},
             {"s9_async_label", {{"frames", s9_frames.load()}}},
             {"s8_cascade_constants", {{"frames", s8_frames.load()}, {"verify_frames", s8v_frames.load()}, {"verify_words", s8v_words.load()}, {"verify_exact", s8v_exact.load()},
                                       {"verify_close_1e5", s8v_close.load()}, {"verify_differ", s8v_differ.load()}, {"max_relative_error", s8v_max_error_e9.load() * 1e-9}}},
