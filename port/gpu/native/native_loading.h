@@ -26,6 +26,13 @@ u64 PS4_SYSV_ABI LoaderThread(u64 loader, u64, u64, u64, u64, u64, u64, u64);
 /// on the completion ring has its callback run and is freed; the app's "loading" mark (app + 0x50, + 0x1b8) cleared. Call hook "load_kick".
 u64 PS4_SYSV_ABI Kick(u64 loader, u64, u64, u64, u64, u64, u64, u64);
 
+/// A17b, the frame's resource task (ghidra 0x01d0b590, no arguments): file watcher events, the kick, the "still loading" state and the "loaded"
+/// notice. Call hook "load_resource_task".
+u64 PS4_SYSV_ABI ResourceTask(u64, u64, u64, u64, u64, u64, u64, u64);
+
+/// A17b, how many requests wait in the two queues (ghidra 0x01e1fab0, rdi = the loader). Call hook "load_pending".
+u64 PS4_SYSV_ABI Pending(u64 loader, u64, u64, u64, u64, u64, u64, u64);
+
 u64 FindHandler(const char* name);
 nlohmann::json Report();
 

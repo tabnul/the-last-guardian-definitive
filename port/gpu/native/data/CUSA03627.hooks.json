@@ -551,6 +551,20 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "ResourceTask",
+      "ghidra": "0x1d0b590",
+      "mode": "call",
+      "handler": "load_resource_task",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "LoaderPending",
+      "ghidra": "0x1e1fab0",
+      "mode": "call",
+      "handler": "load_pending",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "CueSetConstantBuffer",
       "ghidra": "0x249fe90",
       "mode": "call",
