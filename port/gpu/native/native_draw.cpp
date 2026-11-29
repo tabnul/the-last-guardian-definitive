@@ -55,6 +55,7 @@
 #include "native/native_render_frame.h"
 #include "native/native_render_scene.h"
 #include "native/native_frame_start.h"
+#include "native/native_begin_recording.h"
 #include "native/native_game_time.h"
 #include "native/native_lua_dump.h"
 #include "native/native_site_gen.h"
@@ -12913,6 +12914,23 @@ u64 FindHandler(const std::string& name) {
         return reinterpret_cast<u64>(&NativeRenderScene::UiSprites);
     if (name == "frame_rotate") { // A8 (engine ownership plan)
         return reinterpret_cast<u64>(&NativeFrameStart::FrameRotate);
+    if (name == "begin_recording_b1") { // A8b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeBeginRecording::FrameStart);
+    }
+    if (name == "begin_recording_b2") { // A8b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeBeginRecording::RayGroup);
+    }
+    if (name == "begin_recording_b3") { // A8b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeBeginRecording::BoxGroup);
+    }
+    if (name == "begin_recording_b3_probe") { // A8b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeBeginRecording::BoxProbe);
+    }
+    if (name == "begin_recording_b3_end") { // A8b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeBeginRecording::ItemGroup);
+    }
+    if (name == "begin_recording_b5") { // A8b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeBeginRecording::Finish);
     }
     if (name == "job_loop_top") {
         return reinterpret_cast<u64>(&NativeJobGen::JobLoopTop);
