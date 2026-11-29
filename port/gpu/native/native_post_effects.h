@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Engine ownership plan A10 (2026-11-29, documents/tlg/native plan/engine/engine-ownership-plan.md): the render device's post effects done by our code, each engine
+// function whole (call hooks). TLG_LEGACY_ENGINE_POST_EFFECTS=1 gives them back to the engine.
+
+#pragma once
+
+#include <nlohmann/json_fwd.hpp>
+#include "common/types.h"
+
+namespace Core::NativePostEffects {
+
+/// A10a, the tile light cull (ghidra 0x01c98c50, `RenderDev_TileLightCull`): cull constants, the clear dispatch, the per-tile cull, the indirect list pass.
+/// Arguments: tile cull set, device context, 3 depth / light inputs, view, the frame's view constants (7th, on the stack). Call hook "post_tile_cull".
+u64 PS4_SYSV_ABI TileLightCull(u64 cull, u64 ctx, u64 in0, u64 in1, u64 in2, u64 view, u64 return_address, u64 caller_rsp);
+
+/// The handler for a hooks.json name, 0 when the name is not one of ours.
+u64 FindHandler(const char* name);
+
+[[nodiscard]] nlohmann::json Report();
+
+} // namespace Core::NativePostEffects
