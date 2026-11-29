@@ -9,8 +9,11 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <map>
+#include <mutex>
 #include <thread>
 #include <vector>
+#include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
 #include "native/native_animation.h"
@@ -50,13 +53,16 @@ constexpr u64 App = 0x069a1b40, Allocators = 0x069ac2c0, JobSystem = 0x069f2b40;
 constexpr u64 MutexLock = 0x024bdbf8, MutexUnlock = 0x024bdbb8, LibcQsort = 0x024bd948;
 constexpr u64 UnregisterModule = 0x01cdcd90, DeferredDelete = 0x01cd54c0, UpdateModule = 0x01cbeb80;
 constexpr u64 NewJobGroup = 0x01e45da0, NewJob = 0x01e462c0, SubmitJob = 0x01e46050, ReleaseGroup = 0x01e4bd50, FreeJob = 0x01e4baf0;
+constexpr u64 LibcFree = 0x024bdc08, AnimChildType = 0x0691f218, IdleStepA = 0x0159e070, IdleStepB = 0x01ca3700;
 constexpr u64 CharacterJob = 0x01caa310, CharacterJobVtable = 0x026e7b80, PostPhysicsJob = 0x01caa360, PostPhysicsJobVtable = 0x026e7ba0;
 
 std::atomic<u64> sortv_runs{0}, sortv_same{0}, sortv_differ{0};
 thread_local std::vector<u64> sort_expected, sort_input;
 std::atomic<bool> sort_first_taken{false};
 std::string sort_first;
-std::atomic<u64> post_ticks{0}, post_jobs{0};
+std::atomic<u64> post_ticks{0}, post_jobs{0}, idle_ticks{0}, idle_buffers{0}, idle_children{0};
+std::mutex class_mutex;
+std::map<std::pair<u64, u64>, u64> class_counts; // debug census: (slot + 0x48 or + 0x58 target, slot + 0x50 target) per character job
 std::atomic<u64> ticks{0}, released{0}, added{0}, removed{0}, updated{0}, jobs{0}, stages{0}, engine_ticks{0};
 
 extern "C" uint32_t runtime_thread_tcb_offset(void);
@@ -335,6 +341,12 @@ void StartCharacterJobs(u64 manager) {
             stage = ext_stage;
             stages.fetch_add(1, std::memory_order_relaxed);
         }
+        if (ticks.load(std::memory_order_relaxed) % 64 == 0) {
+            const u64 vt = R<u64>(ext);
+            const u64 tick_slot = R<u32>(ext + 0x30) != 0 ? R<u64>(vt + 0x48) : R<u64>(vt + 0x58);
+            std::scoped_lock lock{class_mutex};
+            ++class_counts[{tick_slot - NativeDraw::ImageBase() + 0x1000000, R<u64>(vt + 0x50) - NativeDraw::ImageBase() + 0x1000000}];
+        }
         JobDescriptor desc{};
         const u32 flags = R<u32>(ext + 0x4c);
         desc.callback = Global(CharacterJob);
@@ -432,6 +444,59 @@ u64 PS4_SYSV_ABI PostPhysicsTick(u64, u64, u64, u64, u64, u64, u64, u64) {
     return 1;
 }
 
+/// An engine heap block freed: through its allocator when its header (- 0x10) names one, else the C library's free with the header's freed bit set.
+void FreeBlock(u64 block) {
+    const u32 header = R<u32>(block - 0x10);
+    if ((header & 0xff) == 10) {
+        if (const u64 allocator = R<u64>(Global(Allocators) + 8ull * (header >> 16)); allocator != 0) {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u32)>(Virtual(allocator, 0x30))(allocator, block, 1);
+            return;
+        }
+    }
+    W<u8>(block - 0x10, static_cast<u8>(header) | 0x80);
+    Call1(LibcFree, block - 0x10);
+}
+/// Is the engine object of the class whose type record is at the global `type` (its type chain from + 0x18)?
+bool IsA(u64 object, u64 type) {
+    const u64 wanted = R<u64>(Global(type));
+    for (u64 t = R<u64>(object + 0x18); t != 0; t = R<u64>(t)) {
+        if (t == wanted) {
+            return true;
+        }
+    }
+    return false;
+}
+
+u64 PS4_SYSV_ABI IdleCharacterTick(u64 ext, u64, u64, u64, u64, u64, u64, u64) {
+    // A12c (0x0159de60, the character extension's slot + 0x58: its animation job when the extension is not active, + 0x30 == 0), under the extension's spin
+    // lock + 0x94: the pose buffer + 0x4db0 freed (when it holds entries) and dropped, the child animation objects of the right class (+ 0x68 list) told
+    // through their slot + 0x58, then the two engine steps the active tick also ends with (0x0159e070 on + 0x46a0, 0x01ca3700).
+    if (LegacyOn()) {
+        return 0;
+    }
+    SpinLock(ext + 0x94);
+    if (const u64 buffer = R<u64>(ext + 0x4db0); buffer != 0 && R<u32>(ext + 0x4db8) != 0) {
+        FreeBlock(buffer);
+        idle_buffers.fetch_add(1, std::memory_order_relaxed);
+    }
+    W<u64>(ext + 0x4db0, 0);
+    if (const u64 children = R<u64>(ext + 0x68); children != 0) {
+        const u32 count = R<u32>(children + 0x50);
+        for (u32 i = 0; i < count; ++i) {
+            const u64 child = R<u64>(R<u64>(children + 0x48) + 8ull * static_cast<s32>(i));
+            if (child != 0 && IsA(child, AnimChildType)) {
+                Call1(Virtual(child, 0x58) - NativeDraw::ImageBase() + 0x1000000, child);
+                idle_children.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    }
+    Call1(IdleStepA, ext + 0x46a0);
+    Call1(IdleStepB, ext);
+    SpinUnlock(ext + 0x94);
+    idle_ticks.fetch_add(1, std::memory_order_relaxed);
+    return 1;
+}
+
 u64 PS4_SYSV_ABI SortVerifyBefore(GuestHooks::MidContext* c) {
     // 0x01d0e6ed, the engine's tick before its qsort of the character extensions (r13 = manager): our sort of a copy
     if (!VerifyOn("sort")) {
@@ -475,6 +540,9 @@ u64 PS4_SYSV_ABI SortVerifyAfter(GuestHooks::MidContext* c) {
 
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (n == "anim_idle_tick") {
+        return reinterpret_cast<u64>(&IdleCharacterTick);
+    }
     if (n == "anim_post_physics") {
         return reinterpret_cast<u64>(&PostPhysicsTick);
     }
@@ -495,6 +563,15 @@ nlohmann::json Report() {
             {"tick", {{"ticks", ticks.load()}, {"engine_ticks", engine_ticks.load()}, {"released", released.load()}, {"added", added.load()},
                       {"removed", removed.load()}, {"updated", updated.load()}, {"jobs", jobs.load()}, {"stages", stages.load()}}},
             {"post_physics", {{"ticks", post_ticks.load()}, {"jobs", post_jobs.load()}}},
+            {"idle_tick", {{"ticks", idle_ticks.load()}, {"buffers", idle_buffers.load()}, {"children", idle_children.load()}}},
+            {"classes", [] {
+                 nlohmann::json out = nlohmann::json::array();
+                 std::scoped_lock lock{class_mutex};
+                 for (const auto& [k, v] : class_counts) {
+                     out.push_back({fmt::format("{:x}", k.first), fmt::format("{:x}", k.second), v});
+                 }
+                 return out;
+             }()},
             {"sort_verify", {{"runs", sortv_runs.load()}, {"same", sortv_same.load()}, {"differ", sortv_differ.load()}, {"first", sort_first_taken.load() ? sort_first : std::string{}}}}};
 }
 

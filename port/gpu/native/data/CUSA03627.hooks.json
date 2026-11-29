@@ -350,6 +350,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "AnimIdleTick",
+      "ghidra": "0x159de60",
+      "mode": "call",
+      "handler": "anim_idle_tick",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "AnimJobDone",
       "ghidra": "0x1e4bb59",
       "mode": "mid",
