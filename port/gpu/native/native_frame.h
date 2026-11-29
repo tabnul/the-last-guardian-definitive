@@ -7,6 +7,10 @@
 #include <nlohmann/json_fwd.hpp>
 #include "common/types.h"
 
+namespace Core::GuestHooks {
+struct MidContext;
+}
+
 namespace Core::NativeFrame {
 
 /// A16a, the task graph run (ghidra 0x01e4b3d0, rdi = the task manager, esi / edx = two flags passed to every task's run): every node reset (state + 0x80,
@@ -21,6 +25,12 @@ u64 PS4_SYSV_ABI TaskGraphRun(u64 manager, u64 flag_a, u64 flag_b, u64, u64, u64
 /// third and main rings; a job whose sync word still masks is parked on the blocked ring, else run (0x01e4baf0); with nothing, asleep on the system's
 /// semaphore. Call hook "frame_worker_main".
 u64 PS4_SYSV_ABI WorkerMain(u64 start, u64, u64, u64, u64, u64, u64, u64);
+
+/// A16c, the game's main loop (the loop at the end of the app's run 0x01d169b0, mid hook at its top 0x01d1828c, r12 = the app, r13 = the TCB): while not
+/// quitting or a restart is pending, per frame: objects gathered, marked and updated; the world step under the object lock; frame events; restart end;
+/// the app's pending callbacks; the frame's update (app slot + 0xc0) and render submission (+ 0xb8); the two frame records flipped and their targets
+/// reset; end of frame (+ 0x80). Then the engine's shutdown path 0x01d17b61. Mid hook "frame_main_loop".
+u64 PS4_SYSV_ABI MainLoop(GuestHooks::MidContext* c);
 
 u64 FindHandler(const char* name);
 
