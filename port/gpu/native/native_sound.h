@@ -36,6 +36,13 @@ u64 PS4_SYSV_ABI SoundTask(u64 task, u64, u64, u64, u64, u64, u64, u64);
 u64 PS4_SYSV_ABI SoundTickSub(u64, u64, u64, u64, u64, u64, u64, u64);
 /// A17c, Task:SndDebugTick (ghidra 0x01252950 -> 0x01af3dc0): the sound debug view. Call hook "sound_debug_tick".
 u64 PS4_SYSV_ABI SoundDebugTick(u64, u64, u64, u64, u64, u64, u64, u64);
+/// A17c, the sound manager's frame step (task 0x01d12c70 -> manager vtable + 0x20 = 0x01f9e4b0, manager = app + 0x100): dead records swept,
+/// new sound banks opened and the world's two bank slots loaded / started / stopped, sound placements copied from their objects, the listener's
+/// scene, sound mode and parameters, the fades, the manager's tickers, the one-shot voices (started, gain set, ended ones removed), the master
+/// gain. Call hook "sound_mgr_pre".
+u64 PS4_SYSV_ABI SoundManagerPre(u64, u64, u64, u64, u64, u64, u64, u64);
+/// A17c, the sound manager's tick (task 0x01d12e50 -> + 0x28 = 0x01fa4ca0): the sndx update with the frame time. Call hook "sound_mgr_tick".
+u64 PS4_SYSV_ABI SoundManagerTick(u64, u64, u64, u64, u64, u64, u64, u64);
 nlohmann::json TaskReport();
 
 u64 FindHandler(const char* name);

@@ -537,6 +537,20 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "SndMgrPre",
+      "ghidra": "0x1d12c70",
+      "mode": "call",
+      "handler": "sound_mgr_pre",
+      "expect": "488b05c9eec80448"
+    },
+    {
+      "name": "SndMgrTick",
+      "ghidra": "0x1d12e50",
+      "mode": "call",
+      "handler": "sound_mgr_tick",
+      "expect": "488b05e9ecc80448"
+    },
+    {
       "name": "SndDebugTick",
       "ghidra": "0x1252950",
       "mode": "call",
