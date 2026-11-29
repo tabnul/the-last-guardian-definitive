@@ -61,6 +61,15 @@
 // the block render device + 0x3510 written to the buffer + 0x3640, its textures (0x01c92b60) and a 36-vertex draw. Then the stage-1 slot table ctx + 0x980 is cleared.
 // After: r9 = the view, r13 = the render device.
 //
+// S8, the cascade shadow constants (L3159-3853), found with the input / output study (TLG_VKB_RS_DUMP=s8, 24 frames, 2 and 4 cascades) and checked against the
+// engine's code. Row-vector matrices: V = view + 0x00 (camera view, rigid), P = view + 0x80 (projection); per cascade view cv (view + 0x7a8[i]): C0 = cv + 0x00 (its
+// view, rigid), Pc = cv + 0x80 (its projection), cv + 0x40 = C0 Pc. Block render device + 0x2e20 (0x350 bytes, into the buffer + 0x3170):
+//   + 0x000 + 0x40 i  = cv + 0x40 (the cascade's view-projection)
+//   + 0x100 + 0x40 i  = (P^-1 (V^-1 C0)) Pc: clip of the camera -> clip of the cascade, in this float order (other orders differ by up to 0.8 % where terms cancel)
+//   + 0x250 + 0x40 i  = Pc^-1 C0^-1 (identity when |det Pc| <= 1e-5)
+//   + 0x200 view + 0x9d0 (splits), + 0x210 view + 0x9e0..0x9e8 * view + 0x360 and + 0x9ec, + 0x220 view + 0x9f0, + 0x230 shadow size, 1 / size, view + 0x364, 0,
+//   + 0x240 the cascade count, 0, 0, 0.  P^-1 is the identity when |det P| <= 1e-5. rsp + 0x9b = the depth-pass flag (view + 0x4e0, else view + 0x720).
+//
 // A6b-a, the object id buffers (line notes L2011-2451). When the view has any of its six instance features on (view + 0x510 / 0x528 / 0x540 / 0x558 / 0x570 / 0x588)
 // and the engine core's object system exists (0x069a1b40 + 0xf0 -> [0]), its item list (system + 0x20, 0x50 bytes an item, count + 0x40; the number of items the GPU
 // lists are sized for at + 0x28; lock + 0x50) fills three write-discard buffers of the render device for the GPU:
@@ -1528,6 +1537,107 @@ u64 PS4_SYSV_ABI DeferredDecals(GuestHooks::MidContext* c) {
 }
 
 namespace {
+bool S8VerifyOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_RS_VERIFY"); return e != nullptr && std::string{e}.find("s8") != std::string::npos; }();
+    return on;
+}
+struct Mat4 {
+    float m[4][4];
+};
+Mat4 LoadMat(u64 address) {
+    Mat4 r;
+    std::memcpy(r.m, reinterpret_cast<const void*>(address), sizeof(r.m));
+    return r;
+}
+/// Row-major float product, each dot product summed in k order (the engine's vmulss / vaddss chains).
+Mat4 Mul(const Mat4& a, const Mat4& b) {
+    Mat4 r;
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 4; ++j) {
+            float acc = a.m[i][0] * b.m[0][j];
+            acc = acc + a.m[i][1] * b.m[1][j];
+            acc = acc + a.m[i][2] * b.m[2][j];
+            acc = acc + a.m[i][3] * b.m[3][j];
+            r.m[i][j] = acc;
+        }
+    }
+    return r;
+}
+Mat4 Identity() {
+    Mat4 r{};
+    for (int i = 0; i < 4; ++i) {
+        r.m[i][i] = 1.0f;
+    }
+    return r;
+}
+/// The inverse of a rigid row-vector transform (rotation rows 0-2, translation row 3).
+Mat4 RigidInverse(const Mat4& v) {
+    Mat4 r = Identity();
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            r.m[i][j] = v.m[j][i];
+        }
+    }
+    for (int j = 0; j < 3; ++j) {
+        r.m[3][j] = -((v.m[3][0] * v.m[j][0] + v.m[3][1] * v.m[j][1]) + v.m[3][2] * v.m[j][2]);
+    }
+    return r;
+}
+/// The general inverse (in double, rounded), identity when |det| <= 1e-5 (the engine's guard 0x024f1528).
+Mat4 GuardedInverse(const Mat4& a) {
+    Vec4 rows[4];
+    for (int i = 0; i < 4; ++i) {
+        rows[i] = {a.m[i][0], a.m[i][1], a.m[i][2], a.m[i][3]};
+    }
+    Mat4 r;
+    if (!Inverse(rows, R<float>(Global(Epsilon)), &r.m[0][0])) {
+        return Identity();
+    }
+    return r;
+}
+
+/// The block render device + 0x2e20 (0x350 bytes) into `block`; `cascades` from view + 0xa49.
+void BuildCascadeBlock(u64 view, u8* block) {
+    const u32 cascades = std::min<u32>(R<u8>(view + 0xa49), 4);
+    const Mat4 inverse_projection = GuardedInverse(LoadMat(view + 0x80));
+    const Mat4 inverse_view = RigidInverse(LoadMat(view));
+    for (u32 i = 0; i < cascades; ++i) {
+        const u64 cv = R<u64>(view + 0x7a8 + 8ull * i);
+        std::memcpy(block + 0x40 * i, reinterpret_cast<const void*>(cv + 0x40), 0x40);
+        const Mat4 c0 = LoadMat(cv), pc = LoadMat(cv + 0x80);
+        const Mat4 camera_to_cascade = Mul(Mul(inverse_projection, Mul(inverse_view, c0)), pc);
+        std::memcpy(block + 0x100 + 0x40 * i, camera_to_cascade.m, 0x40);
+        Vec4 rows[4];
+        for (int k = 0; k < 4; ++k) {
+            rows[k] = {pc.m[k][0], pc.m[k][1], pc.m[k][2], pc.m[k][3]};
+        }
+        Mat4 inverse_pc;
+        const Mat4 back = Inverse(rows, R<float>(Global(Epsilon)), &inverse_pc.m[0][0]) ? Mul(inverse_pc, RigidInverse(c0)) : Identity();
+        std::memcpy(block + 0x250 + 0x40 * i, back.m, 0x40);
+    }
+    const u64 b = reinterpret_cast<u64>(block);
+    std::memcpy(block + 0x200, reinterpret_cast<const void*>(view + 0x9d0), 0x10);
+    const float lod = R<float>(view + 0x360);
+    W<float>(b + 0x210, lod * R<float>(view + 0x9e0));
+    W<float>(b + 0x214, lod * R<float>(view + 0x9e4));
+    W<float>(b + 0x218, lod * R<float>(view + 0x9e8));
+    W<u32>(b + 0x21c, R<u32>(view + 0x9ec));
+    std::memcpy(block + 0x220, reinterpret_cast<const void*>(view + 0x9f0), 0x10);
+    const float size = static_cast<float>(R<u32>(R<u64>(Global(0x0689eed8)) + 0x4118));
+    W<float>(b + 0x230, size);
+    W<float>(b + 0x234, R<float>(Global(ShadowClearDepth)) / size);
+    W<u32>(b + 0x238, R<u32>(view + 0x364));
+    W<u32>(b + 0x23c, 0);
+    W<u32>(b + 0x240, R<u8>(view + 0xa49));
+    W<u64>(b + 0x244, 0);
+    W<u32>(b + 0x24c, 0);
+}
+
+std::atomic<u64> s8_frames{0}, s8v_frames{0}, s8v_words{0}, s8v_exact{0}, s8v_close{0}, s8v_differ{0};
+std::atomic<u32> s8v_max_error_e9{0};
+thread_local u8 t_s8_ours[0x350];
+thread_local bool t_s8_armed = false;
+
 bool S8DumpOn() {
     static const bool on = [] { const char* e = std::getenv("TLG_VKB_RS_DUMP"); return e != nullptr && std::string{e}.find("s8") != std::string::npos; }();
     return on;
@@ -1542,6 +1652,29 @@ S8Dump t_s8d;
 } // namespace
 
 u64 PS4_SYSV_ABI CascadeConstantsStart(GuestHooks::MidContext* c) {
+    if (!LegacyOn() && !S8DumpOn()) {
+        const u64 view = c->r9, rd = c->r13, sp = c->rsp;
+        W<u8>(sp + 0x9b, R<u32>(view + 0x4e0) != 0 || R<u32>(view + 0x720) != 0 ? 1 : 0);
+        if (S8VerifyOn()) {
+            if (R<u8>(view + 0xa49) != 0) {
+                std::memset(t_s8_ours, 0, sizeof(t_s8_ours));
+                BuildCascadeBlock(view, t_s8_ours);
+                t_s8_armed = true;
+            }
+            return 0;
+        }
+        if (R<u8>(view + 0xa49) == 0) {
+            std::memset(reinterpret_cast<void*>(rd + 0x3060), 0, 0x10);
+        } else {
+            BuildCascadeBlock(view, reinterpret_cast<u8*>(rd + 0x2e20));
+        }
+        W<u64>(sp + 0x3c0, view);
+        const u64 ctx = R<u64>(rd + 0x2d8);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u32, u64, u64, u32, u32)>(R<u64>(R<u64>(ctx) + 0xd0))(ctx, R<u64>(rd + 0x3170), 0, 0, rd + 0x2e20, 0, 0);
+        c->r13 = rd;
+        s8_frames.fetch_add(1, std::memory_order_relaxed);
+        return Global(0x01c5fd06);
+    }
     if (!S8DumpOn() || t_s8d.written >= 24) {
         return 0;
     }
@@ -1562,6 +1695,35 @@ u64 PS4_SYSV_ABI CascadeConstantsStart(GuestHooks::MidContext* c) {
 }
 
 u64 PS4_SYSV_ABI CascadeConstantsEnd(GuestHooks::MidContext* c) {
+    if (t_s8_armed) {
+        t_s8_armed = false;
+        const u8* engine = reinterpret_cast<const u8*>(c->r13 + 0x2e20);
+        const u32 cascades = std::min<u32>(R<u8>(R<u64>(c->rsp + 0x3c0) + 0xa49), 4);
+        s8v_frames.fetch_add(1, std::memory_order_relaxed);
+        for (u32 w = 0; w < 0x350; w += 4) {
+            const u32 region = w < 0x100 ? w / 0x40 : (w < 0x200 ? (w - 0x100) / 0x40 : (w < 0x250 ? 0 : (w - 0x250) / 0x40));
+            if (w < 0x200 || w >= 0x250 ? region >= cascades : false) {
+                continue; // matrices of cascades that do not exist: old contents
+            }
+            s8v_words.fetch_add(1, std::memory_order_relaxed);
+            u32 a, b;
+            std::memcpy(&a, engine + w, 4);
+            std::memcpy(&b, t_s8_ours + w, 4);
+            if (a == b) {
+                s8v_exact.fetch_add(1, std::memory_order_relaxed);
+                continue;
+            }
+            float fa, fb;
+            std::memcpy(&fa, &a, 4);
+            std::memcpy(&fb, &b, 4);
+            const double error = std::fabs(static_cast<double>(fa) - fb) / std::max(1.0, std::fabs(static_cast<double>(fa)));
+            u32 e9 = static_cast<u32>(std::min(4.0e9, error * 1e9));
+            u32 seen = s8v_max_error_e9.load();
+            while (e9 > seen && !s8v_max_error_e9.compare_exchange_weak(seen, e9)) {
+            }
+            (error <= 1e-5 ? s8v_close : s8v_differ).fetch_add(1, std::memory_order_relaxed);
+        }
+    }
     if (!t_s8d.armed) {
         return 0;
     }
@@ -1607,6 +1769,8 @@ nlohmann::json Report() {
             {"s3_light_records", {{"frames", s3_frames.load()}, {"lights", s3_lights.load()}, {"second_buffer", s3_second.load()}, {"projectors", s3_projectors.load()},
                                   {"verify_frames", s3_verify_frames.load()}, {"verify_records", s3_verify_records.load()}, {"verify_exact", s3_verify_exact.load()},
                                   {"verify_close", s3_verify_close.load()}, {"verify_differ", s3_verify_differ.load()}, {"first_differ_offset", s3_first_differ_offset.load()}}},
+            {"s8_cascade_constants", {{"frames", s8_frames.load()}, {"verify_frames", s8v_frames.load()}, {"verify_words", s8v_words.load()}, {"verify_exact", s8v_exact.load()},
+                                      {"verify_close_1e5", s8v_close.load()}, {"verify_differ", s8v_differ.load()}, {"max_relative_error", s8v_max_error_e9.load() * 1e-9}}},
             {"s7_deferred_decals", {{"frames", s7_frames.load()}, {"decals", s7_decals.load()}, {"frames_with_decals", s7_frames_with.load()},
                                     {"without_textures", s7_no_textures.load()}}},
             {"s6_gbuffer_second", {{"frames", s6_frames.load()}, {"scene_lists", s6_scene_lists.load()}, {"z_passes", s6_zpasses.load()}}},

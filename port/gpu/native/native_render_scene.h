@@ -41,8 +41,8 @@ u64 PS4_SYSV_ABI GBufferSecond(GuestHooks::MidContext* context);
 /// S7, the deferred decals: mid hook at 0x01c5e049 (S6's end), continues at 0x01c5e70c.
 u64 PS4_SYSV_ABI DeferredDecals(GuestHooks::MidContext* context);
 
-/// S8 study (TLG_VKB_RS_DUMP=s8): the cascade constants' inputs at 0x01c5e70c and the block render device + 0x2e20 .. 0x316f at 0x01c5fd06, a few frames into
-/// user/log/s8_dump.bin.
+/// S8, the cascade shadow constants: mid hook at 0x01c5e70c (S7's end), continues at 0x01c5fd06. TLG_VKB_RS_VERIFY=s8: the engine's code runs and ours is compared
+/// at 0x01c5fd06 (CascadeConstantsEnd). TLG_VKB_RS_DUMP=s8: inputs and the engine's block of a few frames into user/log/s8_dump.bin (the study that found the formulas).
 u64 PS4_SYSV_ABI CascadeConstantsStart(GuestHooks::MidContext* context);
 u64 PS4_SYSV_ABI CascadeConstantsEnd(GuestHooks::MidContext* context);
 
