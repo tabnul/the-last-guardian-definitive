@@ -537,6 +537,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "SndTickSub",
+      "ghidra": "0x1252b20",
+      "mode": "call",
+      "handler": "sound_tick_sub",
+      "expect": "488b0541fa5d0548"
+    },
+    {
       "name": "SoundTask",
       "ghidra": "0x1ad77e0",
       "mode": "call",
