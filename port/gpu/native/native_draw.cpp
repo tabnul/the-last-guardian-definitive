@@ -57,6 +57,7 @@
 #include "native/native_frame_start.h"
 #include "native/native_begin_recording.h"
 #include "native/native_post_effects.h"
+#include "native/native_readbacks.h"
 #include "native/native_game_time.h"
 #include "native/native_lua_dump.h"
 #include "native/native_site_gen.h"
@@ -12934,6 +12935,8 @@ u64 FindHandler(const std::string& name) {
         return reinterpret_cast<u64>(&NativeBeginRecording::Finish);
     if (const u64 post_handler = NativePostEffects::FindHandler(std::string(name).c_str()); post_handler != 0) { // A10 (engine ownership plan)
         return post_handler;
+    if (const u64 readback_handler = NativeReadbacks::FindHandler(std::string(name).c_str()); readback_handler != 0) { // A11 (engine ownership plan)
+        return readback_handler;
     }
     if (name == "job_loop_top") {
         return reinterpret_cast<u64>(&NativeJobGen::JobLoopTop);

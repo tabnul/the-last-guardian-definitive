@@ -47,6 +47,7 @@
 #include "native/native_frame_start.h"
 #include "native/native_begin_recording.h"
 #include "native/native_post_effects.h"
+#include "native/native_readbacks.h"
 #include "native/native_site_gen.h"
 #include "native/native_debug_server.h"
 #include "native/native_vkb_graphics.h"
@@ -6196,6 +6197,7 @@ nlohmann::json Report() {
     out["frame_start"] = NativeFrameStart::Report(); // A8 (native_frame_start.cpp)
     out["begin_recording"] = NativeBeginRecording::Report(); // A8b (native_begin_recording.cpp)
     out["post_effects"] = NativePostEffects::Report(); // A10 (native_post_effects.cpp)
+    out["readbacks"] = NativeReadbacks::Report(); // A11 (native_readbacks.cpp)
     out["site_generators"] = NativeSiteGen::Report(); // B7 (core/native_site_gen.cpp)
     nlohmann::json views_on = nlohmann::json::array();
     for (u32 i = 0; i < cfg.views.size(); ++i) {
