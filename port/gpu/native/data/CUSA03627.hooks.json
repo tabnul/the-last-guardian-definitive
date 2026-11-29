@@ -621,6 +621,55 @@
       "expect": "488b47384885c074"
     },
     {
+      "name": "LoaderThread",
+      "ghidra": "0x1f7f6c0",
+      "mode": "call",
+      "handler": "load_thread",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "LoaderKick",
+      "ghidra": "0x1f7feb0",
+      "mode": "call",
+      "handler": "load_kick",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ResourceTask",
+      "ghidra": "0x1d0b590",
+      "mode": "call",
+      "handler": "load_resource_task",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "LoaderPending",
+      "ghidra": "0x1e1fab0",
+      "mode": "call",
+      "handler": "load_pending",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ResourceRequest",
+      "ghidra": "0x1e1f190",
+      "mode": "call",
+      "handler": "load_request",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ResourceLoad",
+      "ghidra": "0x1e1fe90",
+      "mode": "call",
+      "handler": "load_load",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PlayGoThread",
+      "ghidra": "0x1dd5500",
+      "mode": "call",
+      "handler": "load_playgo_thread",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "CueSetConstantBuffer",
       "ghidra": "0x249fe90",
       "mode": "call",
