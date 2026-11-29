@@ -2,6 +2,34 @@
   "ghidra_image_base": "0x1000000",
   "hooks": [
     {
+      "name": "PostLightVolumesEnd",
+      "ghidra": "0x1c793c7",
+      "mode": "mid",
+      "handler": "post_light_volumes_end",
+      "expect": "488b01483b842420"
+    },
+    {
+      "name": "PostLightVolumesSnap2",
+      "ghidra": "0x1c7935a",
+      "mode": "mid",
+      "handler": "post_light_volumes_snap2",
+      "expect": "31d2498bbc24d802"
+    },
+    {
+      "name": "PostLightVolumesSnap1",
+      "ghidra": "0x1c78c7e",
+      "mode": "mid",
+      "handler": "post_light_volumes_snap1",
+      "expect": "488b8c2480000000"
+    },
+    {
+      "name": "PostLightVolumes",
+      "ghidra": "0x1c782a0",
+      "mode": "call",
+      "handler": "post_light_volumes",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "PostFilterDriverEnd",
       "ghidra": "0x1c6e1b1",
       "mode": "mid",

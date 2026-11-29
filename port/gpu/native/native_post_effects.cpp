@@ -8,7 +8,9 @@
 #include <bit>
 #include <chrono>
 #include <string>
+#include <mutex>
 #include <thread>
+#include <vector>
 #include <utility>
 #include <cstdlib>
 #include <cstring>
@@ -842,6 +844,337 @@ u64 PS4_SYSV_ABI PostFilterEnd(GuestHooks::MidContext*) {
     return 0;
 }
 
+
+namespace {
+std::atomic<u64> lv_calls{0}, lv_volumes{0}, lv_skipped{0}, lv_shadowed{0}, lvv_runs{0}, lvv_same{0}, lvv_differ{0};
+std::string lvv_first;
+std::mutex lvv_mutex;
+
+/// The engine context's state a DrawAuto reads (its value fields; the dirty bytes are left out: the backend clears them at each draw).
+struct DrawSnapshot {
+    u32 count = 0, start = 0;
+    std::vector<u8> state;
+    bool operator==(const DrawSnapshot& o) const {
+        return count == o.count && start == o.start && state == o.state;
+    }
+};
+DrawSnapshot TakeSnapshot(u64 device, u64 ctx, u32 count, u32 start) {
+    static constexpr std::pair<u32, u32> regions[] = {{0x60, 0x78},     {0x170, 0x174},   {0x1f0, 0x1f4},   {0x2d0, 0x2d8},   {0x350, 0x358},
+                                                      {0x980, 0x9e0},   {0x4480, 0x4484}, {0x4484, 0x44c8}, {0x44d0, 0x44d8}, {0x44e8, 0x4504},
+                                                      {0x4690, 0x46a0}, {0x46c8, 0x46d0}, {0x46e0, 0x46ec}, {0x46f0, 0x470c}};
+    DrawSnapshot s;
+    s.count = count;
+    s.start = start;
+    for (const auto& [from, to] : regions) {
+        s.state.insert(s.state.end(), reinterpret_cast<const u8*>(ctx + from), reinterpret_cast<const u8*>(ctx + to));
+    }
+    s.state.insert(s.state.end(), reinterpret_cast<const u8*>(device + 0x3650), reinterpret_cast<const u8*>(device + 0x3780));
+    return s;
+}
+thread_local std::vector<DrawSnapshot>* lv_engine_snaps = nullptr;
+thread_local std::vector<DrawSnapshot>* lv_our_snaps = nullptr; // set: our dry run (draws are recorded, not made)
+
+/// A 64-bit counted object put into an engine context slot (the engine's own reference dance), its dirty bit raised.
+void SetCounted(u64 slot, u64 object, u64 dirty, u8 bit) {
+    const u64 old = R<u64>(slot);
+    if (old == object) {
+        return;
+    }
+    if (old != 0) {
+        if (std::atomic_ref<s64>(*reinterpret_cast<s64*>(old + 8)).fetch_sub(1) == 1) {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Virtual(old, 0x10))(old);
+        }
+    }
+    W<u64>(slot, object);
+    if (object != 0) {
+        std::atomic_ref<s64>(*reinterpret_cast<s64*>(object + 8)).fetch_add(1);
+    }
+    W<u8>(dirty, R<u8>(dirty) | bit);
+}
+/// A light texture's GPU view (the engine takes and drops a reference around the lookup).
+u64 LightTextureView(u64 device, u64 texture) {
+    if (texture != 0 && R<u32>(texture + 8) != 0xdeadc0deu) {
+        std::atomic_ref<u32>(*reinterpret_cast<u32*>(texture + 8)).fetch_add(1);
+        if (R<u32>(texture + 8) != 0xdeadc0deu) {
+            ReleaseRef32(texture);
+        }
+    }
+    return GpuTextureView(device, texture);
+}
+
+void DrawLightVolumesBody(u64 device, u64 gbuffer, u64 targets, u64 depth, u64 view, u64 depth_view, u32 eye) {
+    const u64 list = view + 0x2e0 + 0x18ull * eye;
+    if (R<u32>(list + 8) == 0) {
+        return;
+    }
+    const auto ctx = [device] { return R<u64>(device + 0x2d8); };
+    const auto draw = [&](u32 count, u32 start) {
+        if (lv_our_snaps != nullptr) {
+            lv_our_snaps->push_back(TakeSnapshot(device, ctx(), count, start));
+        } else {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32)>(Global(0x02488220))(ctx(), count, start);
+        }
+    };
+    const auto output_state = [&](u64 depth_target) {
+        const u64 c = ctx();
+        std::memset(reinterpret_cast<void*>(c + 0x4484), 0, 0x40);
+        W<u32>(c + 0x44c4, 0);
+        W<u8>(c + 0x44c8, 1);
+        W<u64>(c + 0x44d0, depth_target);
+        W<u8>(c + 0x44d8, 1);
+    };
+    const auto pipeline_state = [&](u64 blend, u64 stencil, u32 stencil_ref, u64 vertex_shader, u32 topology) {
+        u64 c = ctx();
+        if (R<u64>(c + 0x46c8) != R<u64>(device + 0x3bf8)) {
+            W<u64>(c + 0x46c8, R<u64>(device + 0x3bf8));
+            W<u8>(c + 0x46d8, 1);
+        }
+        c = ctx();
+        W<u64>(c + 0x46f0, blend);
+        std::memcpy(reinterpret_cast<void*>(c + 0x46f8), reinterpret_cast<const void*>(Global(0x02523b30)), 0x10);
+        W<u32>(c + 0x4708, 0xffffffffu);
+        W<u8>(c + 0x470c, 1);
+        c = ctx();
+        W<u64>(c + 0x46e0, stencil);
+        W<u32>(c + 0x46e8, stencil_ref);
+        W<u8>(c + 0x46ec, 1);
+        c = ctx();
+        W<u64>(c + 0x70, vertex_shader);
+        W<u32>(c + 0x170, 0x10);
+        W<u32>(c + 0x1f0, 0);
+        W<u64>(ctx() + 0x68, R<u64>(device + 0x3d68));
+        c = ctx();
+        if (R<u32>(c + 0x4480) != topology) {
+            W<u32>(c + 0x4480, topology);
+            W<u8>(c + 0x447c, R<u8>(c + 0x447c) | 1);
+        }
+    };
+    std::memset(reinterpret_cast<void*>(ctx() + 0x980), 0, 0x400);
+    output_state(0);
+    // the stack block the engine keeps per volume (its sp + 0x130 .. + 0x20f): the shadow weights, the pixel inputs 7..9, the light object's two outputs
+    alignas(16) u8 frame[0xe0] = {};
+    const auto at = [&frame](u32 sp) { return reinterpret_cast<u64>(frame) + (sp - 0x130); };
+    const u64 g0 = R<u64>(gbuffer);
+    const u64 inputs[5] = {R<u64>(R<u64>(g0 + 0x20) + 0x48), R<u64>(R<u64>(g0 + 0x28) + 0x48), R<u64>(R<u64>(g0 + 0x30) + 0x48), R<u64>(R<u64>(g0 + 0x38) + 0x48),
+                           R<u64>(R<u64>(R<u64>(gbuffer + 0x20) + 0x20) + 0x48)};
+    {
+        const u64 c = ctx(), constants = R<u64>(device + 0x3780);
+        W<u64>(c + 0x2d0, constants);
+        W<u64>(c + 0x350, constants);
+    }
+    const u32 first_vertex = R<u32>(device + 0x4408 + 4ull * eye);
+    const u64 global = Device();
+    for (u32 v = 0; v < R<u32>(list + 8); ++v) {
+        const u64 element = R<u64>(list) + 0x1f0ull * static_cast<s32>(v);
+        const u64 light = R<u64>(element + 0x1d8);
+        std::memset(reinterpret_cast<void*>(at(0x160)), 0, 0xb0);
+        if (R<u64>(element + 0x1e0) != 0) {
+            const u64 object = R<u64>(element + 0x1e0);
+            W<u64>(at(0x130), at(0x1a0));
+            W<u64>(at(0x138), at(0x160));
+            if (reinterpret_cast<s32(PS4_SYSV_ABI*)(u64, u64, u32, u32)>(Virtual(object, 0x58))(object, at(0x130), 0, 1) < 0) {
+                lv_skipped.fetch_add(1, std::memory_order_relaxed);
+                continue;
+            }
+        }
+        // the volume's constants (render device + 0x3650 .. + 0x377f)
+        const u64 projector = R<u64>(light + 0x398);
+        if (projector != 0) {
+            std::memcpy(reinterpret_cast<void*>(device + 0x3650), reinterpret_cast<const void*>(projector + 0x300), 0x40);
+        } else {
+            const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+            std::memcpy(reinterpret_cast<void*>(device + 0x3650), identity, sizeof(identity));
+        }
+        std::memcpy(reinterpret_cast<void*>(device + 0x3690), reinterpret_cast<const void*>(element + 0xc0), 0x10);
+        std::memcpy(reinterpret_cast<void*>(device + 0x36a0), reinterpret_cast<const void*>(element + 0x60), 0x10);
+        std::memcpy(reinterpret_cast<void*>(device + 0x36b0), reinterpret_cast<const void*>(element + 0x40), 0x10);
+        std::memcpy(reinterpret_cast<void*>(device + 0x36c0), reinterpret_cast<const void*>(element + 0x50), 0x10);
+        std::memcpy(reinterpret_cast<void*>(device + 0x36d0), reinterpret_cast<const void*>(element + 0x30), 0x10);
+        std::memset(reinterpret_cast<void*>(at(0x130)), 0, 0x10);
+        u32 shadowed = 0, slot = 0;
+        if ((R<u8>(element) & 2) != 0) {
+            for (u32 i = 0; i < R<u32>(global + 0x4400); ++i) {
+                const u64 shadow_light = R<u64>(global + 0x41f0 + 0x10ull * R<u32>(global + 0x43f0 + 4ull * i));
+                if (light == R<u64>(R<u64>(shadow_light + 0x2c8) + 0x1d8)) {
+                    if (i <= 0x1f) {
+                        W<float>(at(0x130) + 4ull * i, 1.0f); // past the 4 weights the engine writes on into its next stack slots
+                        shadowed = 1;
+                        slot = i;
+                    }
+                    break;
+                }
+            }
+        }
+        std::memcpy(reinterpret_cast<void*>(device + 0x36e0), reinterpret_cast<const void*>(at(0x130)), 0x10);
+        W<u32>(device + 0x36f0, shadowed);
+        W<u32>(device + 0x36f4, 0);
+        W<u32>(device + 0x36f8, slot);
+        W<u32>(device + 0x36fc, 0);
+        std::memcpy(reinterpret_cast<void*>(device + 0x3700), reinterpret_cast<const void*>(light + 0x310), 0x30);
+        W<u32>(device + 0x3730, R<u32>(light + 0x364));
+        W<u32>(device + 0x3734, R<u32>(light + 0x368));
+        W<u32>(device + 0x3738, R<u32>(light + 0x36c));
+        W<u32>(device + 0x373c, 0);
+        std::memcpy(reinterpret_cast<void*>(device + 0x3750), reinterpret_cast<const void*>(light + 0x340), 0x10);
+        std::memcpy(reinterpret_cast<void*>(device + 0x3740), reinterpret_cast<const void*>(light + 0x350), 0x10);
+        std::memcpy(reinterpret_cast<void*>(device + 0x3760), reinterpret_cast<const void*>(at(0x1a0)), 0x20);
+        Context{ctx()}.UpdateSubresource(R<u64>(device + 0x3780), device + 0x3650);
+        // pass 1: the volume into the stencil (no colour), 36 vertices of the device's volume vertex range
+        {
+            const u64 c = ctx();
+            W<u32>(c + 0x44e8, 1);
+            W<u32>(c + 0x44ec, 0);
+            W<u32>(c + 0x44f0, 0);
+            W<float>(c + 0x44f4, static_cast<float>(R<u32>(targets + 0x84)));
+            W<float>(c + 0x44f8, static_cast<float>(R<u32>(targets + 0x88)));
+            W<u32>(c + 0x44fc, 0);
+            W<float>(c + 0x4500, 1.0f);
+            W<u8>(c + 0x466c, 1);
+        }
+        output_state(depth);
+        pipeline_state(R<u64>(device + 0x3ce0), R<u64>(device + 0x3c70), 0, R<u64>(device + 0x3ff8), 4);
+        SetCounted(ctx() + 0x4698, R<u64>(device + 0x7a8), ctx() + 0x46a0, 1);
+        {
+            const u64 c = ctx(), pixel = R<u64>(c + 0x4690);
+            if (pixel != 0) {
+                if (std::atomic_ref<s64>(*reinterpret_cast<s64*>(pixel + 8)).fetch_sub(1) == 1) {
+                    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Virtual(pixel, 0x10))(pixel);
+                }
+                W<u64>(c + 0x4690, 0);
+                W<u8>(c + 0x46a0, R<u8>(c + 0x46a0) | 2);
+            }
+        }
+        draw(0x24, first_vertex + 0x24 * v);
+        // pass 2: the lit pixels (a fullscreen quad against the stencil)
+        {
+            const u64 c = ctx();
+            W<u32>(c + 0x4484, 1);
+            W<u64>(c + 0x4488, R<u64>(targets + 0x50));
+            std::memset(reinterpret_cast<void*>(c + 0x4490), 0, 0x38);
+            W<u8>(c + 0x44c8, 1);
+            W<u64>(c + 0x44d0, depth);
+            W<u8>(c + 0x44d8, 1);
+        }
+        {
+            const u64 c = ctx();
+            W<u64>(c + 0x980, depth_view);
+            std::memcpy(reinterpret_cast<void*>(c + 0x988), inputs, sizeof(inputs));
+            W<u64>(c + 0x9c0, R<u64>(at(0x150)));
+            std::memcpy(reinterpret_cast<void*>(c + 0x9b0), reinterpret_cast<const void*>(at(0x140)), 0x10);
+        }
+        pipeline_state(R<u64>(device + 0x3cd0), R<u64>(device + 0x3c78), 1, R<u64>(device + 0x4018), 5);
+        const u32 flags = R<u32>(element);
+        u32 variant = 0x3a;
+        if ((flags & 0x1000) == 0) {
+            const u32 shadow_bit = (flags >> 7) & 2;
+            if (eye == 1) {
+                variant = (flags & 0x80) != 0 ? (shadow_bit | 0x3d) : ((flags & 0x40) != 0 ? (shadow_bit | 0x3c) : 0x3b);
+            } else {
+                variant = (flags & 0x80) != 0 ? (shadow_bit + 0x37) : ((flags & 0x40) != 0 ? (shadow_bit + 0x36) : 0x35);
+            }
+        }
+        SetCounted(ctx() + 0x4698, R<u64>(device + 0x7d8), ctx() + 0x46a0, 1);
+        SetCounted(ctx() + 0x4690, R<u64>(device + 0x8e8 + 0x10ull * variant), ctx() + 0x46a0, 2);
+        // the light's textures (+ 0x378, then + 0x380 [1..3])
+        const u32 count = R<u32>(light + 0x388);
+        u64 textures[4] = {};
+        for (u32 k = 0; k < 4 && k < count; ++k) {
+            u64 texture = 0;
+            if (k == 0) {
+                texture = R<u64>(light + 0x378);
+            } else if (R<s32>(light + 0x388) > static_cast<s32>(k)) {
+                texture = R<u64>(R<u64>(light + 0x380) + 8ull * k);
+            }
+            textures[k] = LightTextureView(device, texture);
+        }
+        {
+            const u64 c = ctx();
+            std::memcpy(reinterpret_cast<void*>(c + 0x9b0), textures, sizeof(textures));
+            std::memcpy(reinterpret_cast<void*>(c + 0x9d0), reinterpret_cast<const void*>(at(0x168)), 0x10);
+        }
+        draw(4, 0);
+        std::memset(reinterpret_cast<void*>(ctx() + 0x980), 0, 0x400);
+        lv_volumes.fetch_add(1, std::memory_order_relaxed);
+        if (shadowed != 0) {
+            lv_shadowed.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    {
+        const u64 c = ctx();
+        std::memset(reinterpret_cast<void*>(c + 0x980), 0, 0x48);
+    }
+}
+} // namespace
+
+u64 PS4_SYSV_ABI DrawLightVolumes(u64 device, u64 gbuffer, u64 targets, u64 depth, u64 view, u64 depth_view, u64, u64 caller_rsp) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u32 eye = R<u32>(caller_rsp);
+    if (VerifyOn("lv")) {
+        traced_args = {device, gbuffer, targets, depth, view, depth_view, eye, 0};
+        lv_engine_snaps = new std::vector<DrawSnapshot>;
+        NativeCtxTrace::BeginEngine(R<u64>(device + 0x2d8));
+        return 0;
+    }
+    DrawLightVolumesBody(device, gbuffer, targets, depth, view, depth_view, eye);
+    lv_calls.fetch_add(1, std::memory_order_relaxed);
+    return 1;
+}
+
+u64 PS4_SYSV_ABI DrawLightVolumesSnap1(GuestHooks::MidContext* c) {
+    // the engine's first DrawAuto of a volume (0x01c78c7e): r13 = the context, r15d = the volume, [sp + 0x80] = the first vertex
+    if (lv_engine_snaps != nullptr) {
+        lv_engine_snaps->push_back(TakeSnapshot(c->r12, c->r13, 0x24, R<u32>(c->rsp + 0x80) + 0x24 * static_cast<u32>(c->r15)));
+    }
+    return 0;
+}
+u64 PS4_SYSV_ABI DrawLightVolumesSnap2(GuestHooks::MidContext* c) {
+    // the engine's second DrawAuto (0x01c7935a): r12 = the render device
+    if (lv_engine_snaps != nullptr) {
+        lv_engine_snaps->push_back(TakeSnapshot(c->r12, R<u64>(c->r12 + 0x2d8), 4, 0));
+    }
+    return 0;
+}
+u64 PS4_SYSV_ABI DrawLightVolumesEnd(GuestHooks::MidContext*) {
+    if (lv_engine_snaps == nullptr) {
+        return 0;
+    }
+    std::vector<DrawSnapshot> ours;
+    lv_our_snaps = &ours;
+    const auto a = traced_args;
+    NativeCtxTrace::Finish("light_volumes", [&] { DrawLightVolumesBody(a[0], a[1], a[2], a[3], a[4], a[5], static_cast<u32>(a[6])); });
+    lv_our_snaps = nullptr;
+    const bool same = ours == *lv_engine_snaps;
+    {
+        std::lock_guard lock{lvv_mutex};
+        if (!same && lvv_first.empty()) {
+            std::string s = "draws engine " + std::to_string(lv_engine_snaps->size()) + " / ours " + std::to_string(ours.size());
+            for (size_t k = 0; k < std::min(ours.size(), lv_engine_snaps->size()); ++k) {
+                const auto& e = (*lv_engine_snaps)[k];
+                const auto& o = ours[k];
+                if (!(e == o)) {
+                    s += "; draw " + std::to_string(k) + " count " + std::to_string(e.count) + "/" + std::to_string(o.count) + " start " + std::to_string(e.start) + "/" +
+                         std::to_string(o.start);
+                    for (size_t b = 0; b < std::min(e.state.size(), o.state.size()); ++b) {
+                        if (e.state[b] != o.state[b]) {
+                            s += " state byte " + std::to_string(b);
+                            break;
+                        }
+                    }
+                    break;
+                }
+            }
+            lvv_first = s;
+        }
+    }
+    lvv_runs.fetch_add(1, std::memory_order_relaxed);
+    (same ? lvv_same : lvv_differ).fetch_add(1, std::memory_order_relaxed);
+    delete lv_engine_snaps;
+    lv_engine_snaps = nullptr;
+    return 0;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
     if (n == "post_tile_cull") {
@@ -861,6 +1194,18 @@ u64 FindHandler(const char* name) {
     }
     if (n == "post_filter_end") {
         return reinterpret_cast<u64>(&PostFilterEnd);
+    }
+    if (n == "post_light_volumes") {
+        return reinterpret_cast<u64>(&DrawLightVolumes);
+    }
+    if (n == "post_light_volumes_snap1") {
+        return reinterpret_cast<u64>(&DrawLightVolumesSnap1);
+    }
+    if (n == "post_light_volumes_snap2") {
+        return reinterpret_cast<u64>(&DrawLightVolumesSnap2);
+    }
+    if (n == "post_light_volumes_end") {
+        return reinterpret_cast<u64>(&DrawLightVolumesEnd);
     }
     if (n == "post_shadow_views") {
         return reinterpret_cast<u64>(&ShadowViewPass);
@@ -883,6 +1228,11 @@ nlohmann::json Report() {
             {"post_filter", {{"calls", pf_calls.load()}, {"engine_variant", pf_engine_variant.load()}, {"off", pf_skipped.load()},
                              {"modes", {pf_mode[0].load(), pf_mode[1].load(), pf_mode[2].load(), pf_mode[3].load()}}, {"exposure", pf_exposure.load()},
                              {"bloom", pf_bloom.load()}, {"lens", pf_lens.load()}}},
+            {"light_volumes", {{"calls", lv_calls.load()}, {"volumes", lv_volumes.load()}, {"skipped", lv_skipped.load()}, {"shadowed", lv_shadowed.load()}}},
+            {"light_volumes_verify", {{"runs", lvv_runs.load()}, {"same", lvv_same.load()}, {"differ", lvv_differ.load()}, {"first", [] {
+                                          std::lock_guard lock{lvv_mutex};
+                                          return lvv_first;
+                                      }()}}},
             {"shadow_views_verify", {{"calls", svv_calls.load()}, {"views", svv_views.load()}, {"words_differ", svv_words_differ.load()}}}};
 }
 
