@@ -537,6 +537,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "WaterSamplerTick",
+      "ghidra": "0x124fd60",
+      "mode": "call",
+      "handler": "effects_water_sampler",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "WindSwingTick",
       "ghidra": "0x12502f0",
       "mode": "call",

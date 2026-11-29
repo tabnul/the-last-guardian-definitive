@@ -95,7 +95,7 @@ u64 PS4_SYSV_ABI AreaFxTick(u64, u64, u64, u64, u64, u64, u64, u64) {
         return 0;
     }
     area_runs.fetch_add(1, std::memory_order_relaxed);
-    if (float dt = FrameTime(); R<float>(Global(0x024eb070)) <= dt) {
+    if (float dt = FrameTime(); !(R<float>(Global(0x024eb070)) > dt)) {
         Walk(0x06883b30, 0x018a4d30, reinterpret_cast<u64>(&dt));
     }
     return 1ull << 63;
@@ -107,7 +107,7 @@ u64 ColorWalk(u64 threshold, u64 fn, u32 which) {
         return 0;
     }
     color_runs[which].fetch_add(1, std::memory_order_relaxed);
-    if (float dt = FrameTime(); R<float>(Global(threshold)) <= dt) {
+    if (float dt = FrameTime(); !(R<float>(Global(threshold)) > dt)) {
         ClassLock();
         Walk(0x06838618, fn, reinterpret_cast<u64>(&dt));
         ClassUnlock();
@@ -124,10 +124,114 @@ u64 PS4_SYSV_ABI ColorTick(u64, u64, u64, u64, u64, u64, u64, u64) {
     return ColorWalk(0x024eb078, 0x013da030, 1);
 }
 
+namespace {
+std::atomic<u64> water_runs{0}, water_samplers{0}, water_dropped{0};
+/// An engine array of 16-byte entries (counted pointer + 0, a value + 8): data + 0, count + 8, capacity + 0xc, allocator + 0x10.
+struct alignas(8) PairArray {
+    u64 data = 0;
+    u32 count = 0, capacity = 0, allocator = 0, lock = 0;
+};
+void ReleasePairs(PairArray& a) {
+    for (u32 k = 0; k < a.count; ++k) {
+        const u64 slot = a.data + 0x10ull * k;
+        if (const u64 o = R<u64>(slot); o != 0) {
+            W<u64>(slot, 0);
+            Release(o);
+        }
+    }
+    if (a.data != 0) {
+        FreeBlock(a.data);
+    }
+}
+/// The water class walk's callback (engine 0x018e4540): a water body that is off (+ 0x30 == 0), asleep (+ 0x9c bit 0) or busy (+ 0xe0)
+/// samples into a throwaway list when it has samples (+ 0xe4) and clears + 0x9d bit 0; otherwise it samples the frame's samplers. The
+/// sampling is the body's vtable + 0x48 (body, list, frame time in xmm0).
+u64 PS4_SYSV_ABI WaterBody(u64 w, u64 user) {
+    const float dt = R<float>(user + 8);
+    const auto sample = reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, float)>(Vcall(w, 0x48));
+    if (R<u32>(w + 0x30) != 0 && (R<u8>(w + 0x9c) & 1) == 0 && R<u32>(w + 0xe0) == 0) {
+        sample(w, R<u64>(user), dt);
+        return 1;
+    }
+    if (R<u32>(w + 0xe4) != 0) {
+        PairArray scratch;
+        scratch.allocator = ThreadAllocatorIndex();
+        sample(w, reinterpret_cast<u64>(&scratch), dt);
+        ReleasePairs(scratch);
+    }
+    W<u8>(w + 0x9d, R<u8>(w + 0x9d) & 0xfe);
+    return 1;
+}
+} // namespace
+
+u64 PS4_SYSV_ABI WaterSamplerTick(u64, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("water")) {
+        return 0;
+    }
+    water_runs.fetch_add(1, std::memory_order_relaxed);
+    const float dt = FrameTime();
+    if (R<float>(Global(0x024eb064)) > dt || R<u32>(R<u64>(Global(0x06885dc8)) + 0x88) == 0) {
+        return 1ull << 63;
+    }
+    // the frame's water samplers (0x0199b860), those without a live target (+ 0x38 -> + 0x30) dropped from the last back
+    PairArray samplers;
+    samplers.allocator = ThreadAllocatorIndex();
+    CallA(0x0199b860, reinterpret_cast<u64>(&samplers));
+    if (samplers.count != 0) {
+        for (s32 i = static_cast<s32>(samplers.count) - 1; i >= 0; --i) {
+            const u64 target = R<u64>(R<u64>(samplers.data + 0x10ull * static_cast<u32>(i)) + 0x38);
+            if (target != 0 && R<u32>(target + 0x30) != 0) {
+                continue;
+            }
+            const u32 last = samplers.count - 1;
+            if (static_cast<u32>(i) < last) {
+                const u64 at = samplers.data + 0x10ull * static_cast<u32>(i), from = samplers.data + 0x10ull * last;
+                const u64 moved = R<u64>(from);
+                const u64 old = std::atomic_ref<u64>(*reinterpret_cast<u64*>(at)).exchange(moved);
+                if (moved != old) {
+                    AddRef(moved);
+                    Release(old);
+                }
+                W<u64>(at + 8, R<u64>(from + 8));
+            }
+            const u64 tail = samplers.data + 0x10ull * (samplers.count - 1);
+            if (const u64 o = R<u64>(tail); o != 0) {
+                W<u64>(tail, 0);
+                Release(o);
+            }
+            samplers.count -= 1;
+            water_dropped.fetch_add(1, std::memory_order_relaxed);
+        }
+        water_samplers.fetch_add(samplers.count, std::memory_order_relaxed);
+        // every water body (class 0x06885dc8) samples them, under the class lock
+        struct alignas(8) {
+            u64 list;
+            float dt;
+        } user{reinterpret_cast<u64>(&samplers), dt};
+        ClassLock();
+        CallA(Gather, R<u64>(Global(0x06885dc8)), reinterpret_cast<u64>(&WaterBody), reinterpret_cast<u64>(&user));
+        ClassUnlock();
+        for (u32 k = 0; k < samplers.count; ++k) {
+            const u64 slot = samplers.data + 0x10ull * k;
+            if (const u64 o = R<u64>(slot); o != 0) {
+                W<u64>(slot, 0);
+                Release(o);
+            }
+        }
+    }
+    if (samplers.data != 0) {
+        FreeBlock(samplers.data);
+    }
+    return 1ull << 63;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
     if (n == "effects_wind_swing") {
         return reinterpret_cast<u64>(&WindSwingTick);
+    }
+    if (n == "effects_water_sampler") {
+        return reinterpret_cast<u64>(&WaterSamplerTick);
     }
     if (n == "effects_area_fx") {
         return reinterpret_cast<u64>(&AreaFxTick);
@@ -144,6 +248,7 @@ u64 FindHandler(const char* name) {
 nlohmann::json Report() {
     nlohmann::json out = {{"wind", {{"runs", wind_runs.load()}, {"objects", wind_objects.load()}, {"far", wind_far.load()}}},
                           {"area", {{"runs", area_runs.load()}}},
+                          {"water", {{"runs", water_runs.load()}, {"samplers", water_samplers.load()}, {"dropped", water_dropped.load()}}},
                           {"color", {color_runs[0].load(), color_runs[1].load()}}};
     return out;
 }

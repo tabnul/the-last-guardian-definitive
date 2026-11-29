@@ -24,6 +24,10 @@ u64 PS4_SYSV_ABI AreaFxTick(u64, u64, u64, u64, u64, u64, u64, u64);
 u64 PS4_SYSV_ABI ColorPrepareTick(u64, u64, u64, u64, u64, u64, u64, u64);
 u64 PS4_SYSV_ABI ColorTick(u64, u64, u64, u64, u64, u64, u64, u64);
 
+/// Task:WaterSamplerTick (ghidra 0x0124fd60): the frame's water samplers gathered (dead ones dropped), then every water body (class
+/// 0x06885dc8) samples them under the class lock (our callback; the body's vtable + 0x48). Call hook "effects_water_sampler".
+u64 PS4_SYSV_ABI WaterSamplerTick(u64, u64, u64, u64, u64, u64, u64, u64);
+
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
 
