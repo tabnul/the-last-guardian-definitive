@@ -670,6 +670,27 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "SndxOut",
+      "ghidra": "0x11f2190",
+      "mode": "call",
+      "handler": "sound_out_thread",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SndxStreamSchedule",
+      "ghidra": "0x11e0dd0",
+      "mode": "call",
+      "handler": "sound_stream_thread",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SndxLoader",
+      "ghidra": "0x11f6f80",
+      "mode": "call",
+      "handler": "sound_loader_thread",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "CueSetConstantBuffer",
       "ghidra": "0x249fe90",
       "mode": "call",
