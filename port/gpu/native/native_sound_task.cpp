@@ -171,12 +171,17 @@ u64 ArrayPushSlot(u64 array_at, u32 size, u32 step_cap) {
 /// The engine's spin lock on an array (+ 0x14): 0 -> 1, else 100 us waits.
 void ArrayLock(u64 array_at) {
     std::atomic_ref<u32> lock(*reinterpret_cast<u32*>(array_at + 0x14));
-    for (;;) {
+    for (u32 tries = 0;; ++tries) {
         u32 expected = 0;
         if (lock.compare_exchange_strong(expected, 1)) {
             return;
         }
-        std::this_thread::sleep_for(std::chrono::microseconds(100));
+        // the engine waits 100 us on a PS4 timer; a Windows sleep of 100 us lasts ~1 ms (cost ~10 fps in A17d's Modifier): pause, then yield
+        if (tries < 64) {
+            _mm_pause();
+        } else {
+            std::this_thread::yield();
+        }
     }
 }
 void ArrayUnlock(u64 array_at) {
@@ -693,12 +698,17 @@ void PushFront(u64 head, u64 node, u32 link) {
 }
 void IncomingLock(u64 word) {
     std::atomic_ref<u32> lock(*reinterpret_cast<u32*>(word));
-    for (;;) {
+    for (u32 tries = 0;; ++tries) {
         u32 expected = 0;
         if (lock.compare_exchange_strong(expected, 1)) {
             return;
         }
-        std::this_thread::sleep_for(std::chrono::microseconds(100));
+        // the engine waits 100 us on a PS4 timer; a Windows sleep of 100 us lasts ~1 ms (cost ~10 fps in A17d's Modifier): pause, then yield
+        if (tries < 64) {
+            _mm_pause();
+        } else {
+            std::this_thread::yield();
+        }
     }
 }
 /// A pool's frame: released objects only the pool still holds are dropped, the others live again; the incoming ones join the released (only
