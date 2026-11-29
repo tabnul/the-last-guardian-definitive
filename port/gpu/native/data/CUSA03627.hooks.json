@@ -537,6 +537,41 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "WorldGomTick",
+      "ghidra": "0x1249170",
+      "mode": "call",
+      "handler": "world_gom_tick",
+      "expect": "488b05f1935e0548"
+    },
+    {
+      "name": "WorldRegionTick",
+      "ghidra": "0x1250990",
+      "mode": "call",
+      "handler": "world_region_tick",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "WorldStep",
+      "ghidra": "0x1d0c790",
+      "mode": "call",
+      "handler": "world_step",
+      "expect": "488b05a953c90448"
+    },
+    {
+      "name": "WorldEventPrePhysics",
+      "ghidra": "0x1d0bf50",
+      "mode": "call",
+      "handler": "world_event_pre_physics",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "WorldEventBeginFrame",
+      "ghidra": "0x1d0c180",
+      "mode": "call",
+      "handler": "world_event_begin_frame",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "CueSetConstantBuffer",
       "ghidra": "0x249fe90",
       "mode": "call",
