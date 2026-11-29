@@ -2,6 +2,20 @@
   "ghidra_image_base": "0x1000000",
   "hooks": [
     {
+      "name": "PostShadowViewsVerify",
+      "ghidra": "0x1c44e03",
+      "mode": "mid",
+      "handler": "post_shadow_views_verify",
+      "expect": "498b864804000031"
+    },
+    {
+      "name": "PostShadowViews",
+      "ghidra": "0x1c44560",
+      "mode": "call",
+      "handler": "post_shadow_views",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "PostTileLightCull",
       "ghidra": "0x1c98c50",
       "mode": "call",

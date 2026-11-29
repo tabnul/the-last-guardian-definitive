@@ -13,6 +13,11 @@ namespace Core::NativePostEffects {
 /// Arguments: tile cull set, device context, 3 depth / light inputs, view, the frame's view constants (7th, on the stack). Call hook "post_tile_cull".
 u64 PS4_SYSV_ABI TileLightCull(u64 cull, u64 ctx, u64 in0, u64 in1, u64 in2, u64 view, u64 return_address, u64 caller_rsp);
 
+/// A10b, the shadow views' compute pass (ghidra 0x01c44560, engine.db `SSAO_ComputeChain_guess`, not SSAO): the frame's points (frame + 0x29e20) mapped into the pass
+/// buffer, the environment textures, per shadow view the inverse of its 4x4 and its size words, then one dispatch over the points. Call hook "post_shadow_views";
+/// verify mode TLG_VKB_PE_VERIFY=sv (mid hook "post_shadow_views_verify" at 0x01c44e03 compares our rows with the engine's).
+u64 PS4_SYSV_ABI ShadowViewPass(u64 pass, u64 ctx, u64 frame, u64 view, u64 scene, u64, u64 return_address, u64 caller_rsp);
+
 /// The handler for a hooks.json name, 0 when the name is not one of ours.
 u64 FindHandler(const char* name);
 
