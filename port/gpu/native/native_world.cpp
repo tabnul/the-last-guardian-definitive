@@ -159,7 +159,8 @@ void Expire(u64 o) {
         return;
     }
     CallA(0x01e6f300, R<u64>(R<u64>(Global(App)) + 0x108));
-    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Vcall(body, 0x30))(body);
+    // the owner's remove-component method takes the component too (rsi): it was missing here, which only worked while rsi held it by luck
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(body, 0x30))(body, o);
     const u64 world = R<u64>(R<u64>(Global(App)) + 0x108);
     if (std::atomic_ref<s32>(*reinterpret_cast<s32*>(world + 0x240)).fetch_sub(1) == 1) {
         W<u64>(world + 0x248, 0);
@@ -1902,6 +1903,251 @@ u64 PS4_SYSV_ABI GameStep(u64 game, u64, u64, u64, u64, u64, u64, u64) {
     return 1ull << 63;
 }
 
+// ---- region unload (ghidra 0x018c4eb0), run by RegionTick ----
+namespace {
+std::atomic<u64> runload_runs{0}, runload_expired{0}, runload_moved{0};
+/// The next component of `o` (array + 0x58, count + 0x60, read lock + 0x30) of the class in `class_global`, from index `next` on.
+u64 NextComponent(u64 o, u64 class_global, u32& next) {
+    const u64 wanted = R<u64>(Global(class_global));
+    CallA(0x0120d030, o + 0x30);
+    u64 found = 0;
+    for (u32 k = next, n = R<u32>(o + 0x60); k < n; ++k) {
+        const u64 c = R<u64>(R<u64>(o + 0x58) + 8ull * k);
+        if (c == 0) {
+            continue;
+        }
+        bool match = R<u64>(c + 0x18) == wanted;
+        for (u64 cls = R<u64>(c + 0x18); !match && cls != 0;) {
+            cls = R<u64>(cls);
+            match = cls == wanted;
+        }
+        if (match) {
+            found = c;
+            next = k + 1;
+            break;
+        }
+    }
+    std::atomic_ref<s32>(*reinterpret_cast<s32*>(o + 0x30)).fetch_sub(1);
+    return found;
+}
+/// The region object "Region[<name>]", if loaded.
+u64 RegionNamed(u32 name) {
+    char text[0x40];
+    std::snprintf(text, sizeof(text), "Region[%s]", NameTextOf(name));
+    u32 id = 0;
+    if (text[0] != 0) {
+        const u64 hash = CallA(0x01e45080, reinterpret_cast<u64>(text));
+        id = static_cast<u32>(CallA(0x01e45240, reinterpret_cast<u64>(text), hash & 0xffffffffu, u64{std::strlen(text)}, u64{0}));
+    }
+    const u64 region = NamedOfClass(id, 0x069a1f80);
+    NameUnref(id);
+    return region;
+}
+/// Components expired (0x01d1f3c0) after the scan that found them; true when there were any.
+bool ExpireAll(std::vector<u64>& held) {
+    for (const u64 c : held) {
+        Expire(c);
+    }
+    for (const u64 c : held) {
+        Release(c);
+    }
+    runload_expired.fetch_add(held.size(), std::memory_order_relaxed);
+    const bool any = !held.empty();
+    held.clear();
+    return any;
+}
+/// Re-parents node `o` under `parent`, keeping its world matrix (+ 0x70).
+void Reparent(u64 o, u64 parent) {
+    WorldReadLock(R<u64>(R<u64>(Global(App)) + 0x108));
+    CallA(0x01d1b320, o);
+    WorldReadUnlock(R<u64>(R<u64>(Global(App)) + 0x108));
+    alignas(16) u8 matrix[0x40];
+    std::memcpy(matrix, reinterpret_cast<const void*>(o + 0x70), sizeof(matrix));
+    CallA(0x01d1b720, o, parent, u64{0});
+    CallA(0x01d1e960, o, reinterpret_cast<u64>(matrix), u64{1});
+    runload_moved.fetch_add(1, std::memory_order_relaxed);
+}
+/// An engine array emptied of its storage (data + 0, count + 8, capacity + 0xc, allocator + 0x10): reallocated to 0 bytes as the engine does.
+void ShrinkToNothing(u64 array) {
+    W<u32>(array + 8, 0);
+    if (R<u32>(array + 0xc) == 0) {
+        return;
+    }
+    W<u32>(array + 0xc, 0);
+    const u64 data = R<u64>(array);
+    u64 fresh;
+    if (data != 0) {
+        const u64 a = AllocatorAt(R<u16>(data - 0xe));
+        fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(a, 0x28))(a, data, 0, 8, 1);
+    } else {
+        const u64 a = AllocatorAt(R<u32>(array + 0x10));
+        fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(a, 0x20))(a, 0, 8, 1);
+    }
+    W<u64>(array, fresh);
+}
+/// `o` removed from an object list (data + 0, count + 8) at its first place; true when it is (still) in it afterwards.
+bool StillListedAfterRemove(u64 list, u64 o, bool by_engine) {
+    const auto find = [&]() -> s32 {
+        for (u32 k = 0, n = R<u32>(list + 8); k < n; ++k) {
+            if (R<u64>(R<u64>(list) + 8ull * k) == o) {
+                return static_cast<s32>(k);
+            }
+        }
+        return -1;
+    };
+    if (const s32 at = find(); at >= 0) {
+        if (by_engine) {
+            CallA(0x018c66e0, list, u64{static_cast<u32>(at)});
+        } else {
+            const u32 n = R<u32>(list + 8);
+            if (static_cast<u32>(at) < n - 1) {
+                W<u64>(R<u64>(list) + 8ull * at, R<u64>(R<u64>(list) + 8ull * (n - 1)));
+            }
+            W<u32>(list + 8, n - 1);
+        }
+    }
+    return find() >= 0;
+}
+} // namespace
+
+u64 PS4_SYSV_ABI RegionUnload(u64 region, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("region")) {
+        return 0;
+    }
+    runload_runs.fetch_add(1, std::memory_order_relaxed);
+    const u32 state = R<u32>(region + 0x24);
+    constexpr u64 RegionClass = 0x069a1f80, TagClass = 0x06884458;
+    // the region's loaded parts (+ 0xe0) leave the active parts list 0x06884d98; their streamed components (class 0x0691f218) are told
+    for (u32 i = 0, n = R<u32>(region + 0xe8); i < n; ++i) {
+        const u64 part = R<u64>(R<u64>(region + 0xe0) + 8ull * i);
+        if (StillListedAfterRemove(Global(0x06884d98), part, false)) {
+            continue;
+        }
+        for (u32 k = 0, m = R<u32>(part + 0x50); k < m; ++k) {
+            const u64 c = R<u64>(R<u64>(part + 0x48) + 8ull * k);
+            if (c != 0 && IsClass(c, 0x0691f218)) {
+                // the engine leaves rsi unset here; in practice it is 0 (or count - 1 of a one-entry list), and the method (0x01d1a170 for
+                // most classes) does nothing more with a null second argument than return early: 0 stated explicitly
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(c, 0x40))(c, 0);
+            }
+        }
+    }
+    W<u32>(region + 0x100, 0);
+    ShrinkToNothing(region + 0x128);
+    CallA(0x0188d550, region + 0xc8, u64{0});
+    for (u32 i = 0; i < R<u32>(region + 0xe8); ++i) {
+        const u64 slot = R<u64>(region + 0xe0) + 8ull * i;
+        if (const u64 part = R<u64>(slot); part != 0) {
+            W<u64>(slot, 0);
+            Release(part);
+        }
+    }
+    ShrinkToNothing(region + 0xe0);
+    W<u32>(region + 0x24, 0);
+    if (state == 3) {
+        // a full unload: the script's RegionSetting.<name>.OnDisconnect, connected objects leave the connected list and are detached
+        char function[0x110];
+        std::snprintf(function, sizeof(function), "RegionSetting.%s.OnDisconnect", NameTextOf(R<u32>(region + 0x2c)));
+        CallA(0x01ad4610, reinterpret_cast<u64>(function), u64{0}, u64{0}, u64{0});
+        for (u32 i = 0, n = R<u32>(region + 0x88); i < n; ++i) {
+            const u64 o = NamedLive(R<u32>(R<u64>(region + 0x80) + 4ull * i));
+            if (o == 0) {
+                continue;
+            }
+            AddRef(o);
+            if (!StillListedAfterRemove(Global(0x06884d80), o, true) && IsClass(o, RegionClass)) {
+                CallA(0x01d1d1b0, o);
+            }
+            Release(o);
+        }
+    }
+    if (const u64 root = R<u64>(region + 0x120); root != 0) {
+        Expire(root);
+        Release(std::atomic_ref<u64>(*reinterpret_cast<u64*>(region + 0x120)).exchange(0));
+    }
+    if (const u64 node = R<u64>(region + 0x118); node != 0) {
+        CallA(0x01d1d1b0, node);
+        Release(std::atomic_ref<u64>(*reinterpret_cast<u64*>(region + 0x118)).exchange(0));
+    }
+    if (state == 3) {
+        bool expired_any = false;
+        std::vector<u64> held;
+        const char* shared_name = reinterpret_cast<const char*>(Global(0x02577bc3)); // "Region[common_shared_items]"
+        const u64 hash = CallA(0x01e45080, reinterpret_cast<u64>(shared_name));
+        const u32 id = static_cast<u32>(CallA(0x01e45240, reinterpret_cast<u64>(shared_name), hash & 0xffffffffu, u64{0x1b}, u64{0}));
+        const u64 shared = NamedOfClass(id, RegionClass);
+        NameUnref(id);
+        if (shared != 0 && R<u32>(shared + 0x48) != 0) {
+            // the shared-items region's children lose this region's tags and tags of regions no longer loaded
+            for (u32 i = 0; i < R<u32>(shared + 0x48); ++i) {
+                const u64 child = R<u64>(R<u64>(shared + 0x40) + 8ull * i);
+                u32 next = 0;
+                for (u64 tag = NextComponent(child, TagClass, next); tag != 0; tag = NextComponent(R<u64>(R<u64>(shared + 0x40) + 8ull * i), TagClass, next)) {
+                    if (R<u32>(tag + 0x58) == R<u32>(region + 0x2c) || RegionNamed(R<u32>(tag + 0x58)) == 0) {
+                        AddRef(tag);
+                        held.push_back(tag);
+                    }
+                }
+                expired_any |= ExpireAll(held);
+            }
+            // from the last child back: one tag left -> moved to that tag's region; none -> detached
+            for (s64 k = R<s32>(shared + 0x48); k >= 1; --k) {
+                const u64 child = R<u64>(R<u64>(shared + 0x40) + 8ull * (k - 1));
+                if (child == 0) {
+                    continue;
+                }
+                u32 next = 0, tags = 0, name = 0;
+                for (u64 tag = NextComponent(child, TagClass, next); tag != 0; tag = NextComponent(child, TagClass, next)) {
+                    NameSet(reinterpret_cast<u64>(&name), R<u32>(tag + 0x58));
+                    ++tags;
+                }
+                if (tags <= 1) {
+                    if (const u64 home = RegionNamed(name); home != 0) {
+                        W<u8>(child + 0x20, R<u8>(child + 0x20) | 1);
+                        Reparent(child, home);
+                    }
+                    if (tags == 0) {
+                        CallA(0x01d1d1b0, child);
+                    }
+                }
+                NameUnref(name);
+            }
+            if (expired_any) {
+                goto parts;
+            }
+        }
+        // this region's own objects lose all their region tags
+        for (u32 i = 0, n = R<u32>(region + 0x58); i < n; ++i) {
+            const u64 o = NamedLive(R<u32>(R<u64>(region + 0x50) + 4ull * i));
+            if (o == 0) {
+                continue;
+            }
+            AddRef(o);
+            if (IsClass(o, RegionClass)) {
+                u32 next = 0;
+                for (u64 tag = NextComponent(o, TagClass, next); tag != 0; tag = NextComponent(o, TagClass, next)) {
+                    if (R<u32>(tag + 0x54) == R<u32>(Global(0x068855c0))) {
+                        AddRef(tag);
+                        held.push_back(tag);
+                    }
+                }
+                ExpireAll(held);
+            }
+            Release(o);
+        }
+    }
+parts:
+    // its sub-parts (+ 0x38, count + 0x40) unloaded from the last, told whether this was a partial unload (state 2)
+    for (s32 k = R<s32>(region + 0x40) - 1; k >= 0; --k) {
+        CallA(0x018c4ca0, R<u64>(R<u64>(region + 0x38) + 8ull * k), region, u64{state == 2 ? 1u : 0u});
+    }
+    if (R<u32>(region + 0x104) != 0) {
+        CallA(0x018c6930, region);
+        W<u32>(region + 0x104, 0);
+    }
+    return 1ull << 63;
+}
+
 namespace {
 void EventPhase(u32 phase) {
     event_runs[phase - 1].fetch_add(1, std::memory_order_relaxed);
@@ -1942,6 +2188,9 @@ u64 FindHandler(const char* name) {
     }
     if (n == "world_step") {
         return reinterpret_cast<u64>(&WorldStep);
+    }
+    if (n == "world_region_unload") {
+        return reinterpret_cast<u64>(&RegionUnload);
     }
     if (n == "world_game_step") {
         return reinterpret_cast<u64>(&GameStep);
@@ -1994,7 +2243,8 @@ nlohmann::json Report() {
             {"gom", {{"runs", gom_runs.load()}, {"queued", gom_queued.load()}, {"objects", gom_objects.load()}, {"moved", gom_moved.load()},
                      {"expired", gom_expired.load()}}},
             {"region", {{"runs", region_runs.load()}, {"loads", region_loads.load()}, {"unloads", region_unloads.load()},
-                        {"load_body", {{"runs", rload_runs.load()}, {"tags", rload_tags.load()}, {"kept", rload_kept.load()}, {"queued", rload_queued.load()}}}}},
+                        {"load_body", {{"runs", rload_runs.load()}, {"tags", rload_tags.load()}, {"kept", rload_kept.load()}, {"queued", rload_queued.load()}}},
+                        {"unload_body", {{"runs", runload_runs.load()}, {"expired", runload_expired.load()}, {"moved", runload_moved.load()}}}}},
             {"step", {{"runs", step_runs.load()}, {"jobs", step_jobs.load()}, {"gathered", gathered}}},
             {"modifier", {{"runs", modifier_runs.load()}, {"entries_stepped", modifier_items.load()}, {"entry_changes", modifier_moves.load()},
                           {"live", {R<u32>(R<u64>(R<u64>(Global(App)) + 0xf8) + 0x140), R<u32>(R<u64>(R<u64>(Global(App)) + 0xf8) + 0x178)}}}},

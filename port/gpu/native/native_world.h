@@ -66,6 +66,11 @@ u64 PS4_SYSV_ABI RegionLoad(u64 region, u64, u64, u64, u64, u64, u64, u64);
 /// "world_game_step".
 u64 PS4_SYSV_ABI GameStep(u64 game, u64, u64, u64, u64, u64, u64, u64);
 
+/// A17d, region unload (ghidra 0x018c4eb0, rdi = the region), run by RegionTick: parts leave the active list, the region's root and node
+/// go, on a full unload (state 3) the script's OnDisconnect, shared items lose stale region tags and move home or detach, own objects lose
+/// their region tags; then the sub-parts. Call hook "world_region_unload".
+u64 PS4_SYSV_ABI RegionUnload(u64 region, u64, u64, u64, u64, u64, u64, u64);
+
 /// A17d, Task:EventPrePhysics / Task:EventBeginFrame (ghidra 0x01d0bf50 / 0x01d0c180): every event handler of that phase (+ 0x68 == 1 / 2)
 /// of the event manager (app + 0xd0, list + 0x30) run (0x01d27c60). Call hooks "world_event_pre_physics", "world_event_begin_frame".
 u64 PS4_SYSV_ABI EventPrePhysics(u64, u64, u64, u64, u64, u64, u64, u64);
