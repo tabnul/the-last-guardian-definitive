@@ -49,6 +49,10 @@ u64 PS4_SYSV_ABI CascadeConstantsEnd(GuestHooks::MidContext* context);
 /// S9, the graphics -> async label: mid hook at 0x01c5fd06 (S8's end), continues at 0x01c5fde0. No PS4 packet: the backend fence (InlineFenceA's) directly.
 u64 PS4_SYSV_ABI AsyncLabel(GuestHooks::MidContext* context);
 
+/// S10a, the GPU particle setup and the emitter constant uploads (async context): mid hook at 0x01c5fde0 (S9's end), continues at 0x01c606a5 (the group dispatch loop),
+/// 0x01c60c02 (no groups) or 0x01c60c79 (no particle buffer).
+u64 PS4_SYSV_ABI ParticleSetup(GuestHooks::MidContext* context);
+
 /// The object id buffers (A6b-a): mid hook at 0x01c5c67d, continues at 0x01c5d2a4.
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* context);
 

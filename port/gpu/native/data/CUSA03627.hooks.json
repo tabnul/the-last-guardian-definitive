@@ -2,6 +2,13 @@
   "ghidra_image_base": "0x1000000",
   "hooks": [
     {
+      "name": "RenderSceneS10aParticles",
+      "ghidra": "0x1c5fde0",
+      "mode": "mid",
+      "handler": "render_scene_s10a",
+      "expect": "488b8424c8000000"
+    },
+    {
       "name": "RenderSceneS8End",
       "ghidra": "0x1c5fd06",
       "mode": "mid",
