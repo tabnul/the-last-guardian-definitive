@@ -47,6 +47,12 @@
 // no packet is written), clears env + 0x60 / + 0x68, and draws the main view's G-buffer (DrawGBufferPrimitives 0x01c76710, velocity on unless env + 0x58 bit 8); the
 // second label wait (same); then view + 0x6d0 / + 0x6e8 with the second env set's + 0x50 as the sixth target. After: r10 = the view, rbx = the render device.
 //
+// S6 (L2725-2857). view + 0x6b8 (when + 0x6c0): the six G-buffer targets (velocity unless env + 0x58 bit 8), the scene's two textures (scene + 0x240 / + 0x248)
+// in stage-1 slots ctx + 0xa28 / + 0xa30, DrawGBufferPrimitives(kind 1, stencil 0x10), slots cleared, targets back without the sixth. Pro off; the previous env depth
+// decompressed and copied into the current env's (ExCsDepthCopy 0x0248e800, + 0x50 or + 0x58 by + 0x28); rasterizer + 0x3c30; Pro checkerboard: the texture LOD bias by
+// frame parity (0x01c6e320); view + 0x760: depth only pre-pass; Pro off; 0x01c81ae0 on the current env. After: rbx = the view, r13 = the render device,
+// rsp + 0x80 = view + 0x760.
+//
 // A6b-a, the object id buffers (line notes L2011-2451). When the view has any of its six instance features on (view + 0x510 / 0x528 / 0x540 / 0x558 / 0x570 / 0x588)
 // and the engine core's object system exists (0x069a1b40 + 0xf0 -> [0]), its item list (system + 0x20, 0x50 bytes an item, count + 0x40; the number of items the GPU
 // lists are sized for at + 0x28; lock + 0x50) fills three write-discard buffers of the render device for the GPU:
@@ -150,6 +156,8 @@ constexpr u64 LightRecordsEnd = 0x01c5ba65;
 std::atomic<u64> s5_frames{0}, s5_async_posts{0}, s5_waits{0}, s5_zpasses{0}, s5_gbuffer{0};
 constexpr u64 GBufferFirstEnd = 0x01c5dbf5, PostFilterDriver = 0x01c6ccb0, ClearRtv = 0x02483380, ProOn = 0x01c6e1e0, ProOff = 0x01c6e670,
               DrawGBufferPrimitives = 0x01c76710;
+std::atomic<u64> s6_frames{0}, s6_scene_lists{0}, s6_zpasses{0};
+constexpr u64 GBufferSecondEnd = 0x01c5e049, ExCsDepthCopy = 0x0248e800, ProLodBias = 0x01c6e320, ProFrameParity = 0x0691f098, EnvFinish = 0x01c81ae0;
 std::atomic<u64> s4_frames{0}, s4_probes{0}, s4_items{0}, s4_decals{0}, s4_decal_lights{0};
 constexpr u64 SceneRecordsEnd = 0x01c5c67d, SortFn = 0x024bd948, ItemCompare = 0x01c6cc80, DecalRecord = 0x01c59160, CasterList = 0x01c804a0,
               FrameHook = 0x01d4c160, FrameHookObject = 0x069a3838;
@@ -1321,6 +1329,81 @@ u64 PS4_SYSV_ABI GBufferFirst(GuestHooks::MidContext* c) {
     return Global(GBufferFirstEnd);
 }
 
+u64 PS4_SYSV_ABI GBufferSecond(GuestHooks::MidContext* c) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 view = c->r10, rd = c->rbx, sp = c->rsp;
+    const auto depth = [&] { return R<u64>(R<u64>(rd + 0x3a8) + 0x30); };
+    if (R<u32>(view + 0x6c0) != 0) {
+        const u64 env = R<u64>(sp + 0x370), env_texture = R<u64>(sp + 0x3b0), env2 = R<u64>(sp + 0x380);
+        const u32 no_velocity = R<u32>(env_texture + 0x58) & 0x100;
+        const u64 velocity = no_velocity != 0 ? 0 : R<u64>(R<u64>(rd + 0x8920 + 8ull * R<u32>(rd + 0x8918)) + 0x60);
+        const auto targets = [&](u64 sixth) {
+            const u64 ctx = R<u64>(rd + 0x2d8);
+            W<u32>(ctx + 0x4484, 6);
+            std::memcpy(reinterpret_cast<void*>(ctx + 0x4488), reinterpret_cast<const void*>(env + 0x50), 0x20);
+            W<u64>(ctx + 0x44a8, velocity);
+            W<u64>(ctx + 0x44b0, sixth);
+            std::memset(reinterpret_cast<void*>(ctx + 0x44b8), 0, 0x10);
+            W<u8>(ctx + 0x44c8, 1);
+            W<u64>(ctx + 0x44d0, depth());
+            W<u8>(ctx + 0x44d8, 1);
+        };
+        targets(R<u64>(env2 + 0x50));
+        const u64 scene = R<u64>(view + 0x448);
+        const auto gpu_view = [&](u64 texture) -> u64 {
+            if (texture == 0) {
+                return 0;
+            }
+            const u64 gpu = reinterpret_cast<Call2>(Global(GetGpuTexture))(rd, texture);
+            return gpu != 0 ? R<u64>(gpu + 0x48) : 0;
+        };
+        const u64 t0 = gpu_view(R<u64>(scene + 0x240));
+        const u64 t1 = gpu_view(R<u64>(scene + 0x248));
+        W<u64>(R<u64>(rd + 0x2d8) + 0xa28, t0);
+        W<u64>(R<u64>(rd + 0x2d8) + 0xa30, t1);
+        reinterpret_cast<DrawGBufferFn>(Global(DrawGBufferPrimitives))(rd, 1, view + 0x6b8, R<u64>(view + 0x448), 0x10, 0, no_velocity == 0 ? 1 : 0);
+        std::memset(reinterpret_cast<void*>(R<u64>(rd + 0x2d8) + 0xa28), 0, 0x10);
+        targets(0);
+        s6_scene_lists.fetch_add(1, std::memory_order_relaxed);
+    }
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(ProOff))(rd);
+    reinterpret_cast<Call2>(Global(DecompressDepth))(R<u64>(rd + 0x2d8), R<u64>(depth() + 0x30));
+    {
+        const u64 current = R<u64>(rd + 0x3b0), previous = R<u64>(rd + 0x3a8);
+        const u64 field = R<u64>(current + 0x28) != 0 ? 0x58 : 0x50;
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(ExCsDepthCopy))(R<u64>(rd + 0x2d8), R<u64>(R<u64>(current + field) + 0x40),
+                                                                                    R<u64>(R<u64>(previous + field) + 0x40));
+    }
+    SetRasterizer(rd, 0x3c30, 0x20);
+    if (R<u64>(rd + 0x8930) != 0) {
+        const float bias = R<u32>(Global(ProFrameParity)) != 0 ? R<float>(Global(0x024f1530)) : R<float>(Global(0x024f152c));
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float)>(Global(ProLodBias))(R<u64>(rd + 0x2d8), bias);
+    }
+    W<u64>(sp + 0x80, view + 0x760);
+    if (R<u32>(view + 0x768) != 0) {
+        if (const u64 d = depth(); d != 0) {
+            const u64 ctx = R<u64>(rd + 0x2d8);
+            W<u32>(ctx + 0x4484, 5);
+            std::memset(reinterpret_cast<void*>(ctx + 0x4488), 0, 0x40);
+            W<u8>(ctx + 0x44c8, 1);
+            W<u64>(ctx + 0x44d0, d);
+            W<u8>(ctx + 0x44d8, 1);
+        }
+        SetDefaultDepthStencil(rd);
+        SetBlend(rd, 0x3ca8);
+        ZPass(rd, sp, view + 0x760, 0);
+        s6_zpasses.fetch_add(1, std::memory_order_relaxed);
+    }
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(ProOff))(rd);
+    reinterpret_cast<Call2>(Global(EnvFinish))(R<u64>(rd + 0x3b0), R<u64>(rd + 0x2d8));
+    c->rbx = view;
+    c->r13 = rd;
+    s6_frames.fetch_add(1, std::memory_order_relaxed);
+    return Global(GBufferSecondEnd);
+}
+
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* c) {
     SceneRecordsVerifyEnd(c); // S4's verify end sits at this address
     if (LegacyOn()) {
@@ -1352,6 +1435,7 @@ nlohmann::json Report() {
             {"s3_light_records", {{"frames", s3_frames.load()}, {"lights", s3_lights.load()}, {"second_buffer", s3_second.load()}, {"projectors", s3_projectors.load()},
                                   {"verify_frames", s3_verify_frames.load()}, {"verify_records", s3_verify_records.load()}, {"verify_exact", s3_verify_exact.load()},
                                   {"verify_close", s3_verify_close.load()}, {"verify_differ", s3_verify_differ.load()}, {"first_differ_offset", s3_first_differ_offset.load()}}},
+            {"s6_gbuffer_second", {{"frames", s6_frames.load()}, {"scene_lists", s6_scene_lists.load()}, {"z_passes", s6_zpasses.load()}}},
             {"s5_gbuffer_first", {{"frames", s5_frames.load()}, {"async_posts", s5_async_posts.load()}, {"label_waits", s5_waits.load()}, {"z_passes", s5_zpasses.load()},
                                   {"gbuffer_lists", s5_gbuffer.load()}}},
             {"s4_verify", {{"frames", s4v_frames.load()}, {"checked", s4v_checked.load()}, {"differ", s4v_differ.load()}, {"first_part", s4v_first_part.load()}, {"index_reset_outside", s4v_index_reset.load()},

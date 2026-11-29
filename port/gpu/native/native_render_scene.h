@@ -35,6 +35,9 @@ u64 PS4_SYSV_ABI SceneRecordsItemsMapped(GuestHooks::MidContext* context);
 /// inside (the engine's WAIT_REG_MEM packets, hooks InlineWaitA / B) become direct calls: no packet is written.
 u64 PS4_SYSV_ABI GBufferFirst(GuestHooks::MidContext* context);
 
+/// S6, the scene-textured G-buffer list, the env depth copy and the second depth pre-pass: mid hook at 0x01c5dbf5 (S5's end), continues at 0x01c5e049.
+u64 PS4_SYSV_ABI GBufferSecond(GuestHooks::MidContext* context);
+
 /// The object id buffers (A6b-a): mid hook at 0x01c5c67d, continues at 0x01c5d2a4.
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* context);
 

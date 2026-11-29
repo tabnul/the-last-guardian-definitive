@@ -12805,6 +12805,9 @@ u64 FindHandler(const std::string& name) {
     if (name == "render_scene_s5") { // A6b (engine ownership plan)
         return reinterpret_cast<u64>(&NativeRenderScene::GBufferFirst);
     }
+    if (name == "render_scene_s6") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::GBufferSecond);
+    }
     if (name == "job_loop_top") {
         return reinterpret_cast<u64>(&NativeJobGen::JobLoopTop);
     }
