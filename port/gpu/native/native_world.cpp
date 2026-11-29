@@ -492,6 +492,177 @@ u64 PS4_SYSV_ABI WorldTransform(u64, u64, u64, u64, u64, u64, u64, u64) {
 }
 
 namespace {
+std::atomic<u64> volume_runs{0}, volume_nodes{0}, volume_big{0}, volume_pending{0};
+void SpinLock(u64 word) {
+    std::atomic_ref<u32> lock(*reinterpret_cast<u32*>(word));
+    for (;;) {
+        u32 expected = 0;
+        if (lock.compare_exchange_strong(expected, 1)) {
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+}
+void SpinUnlock(u64 word) {
+    u32 held = 1;
+    std::atomic_ref<u32>(*reinterpret_cast<u32*>(word)).compare_exchange_strong(held, 0);
+}
+void AddRef(u64 object) {
+    if (object != 0 && R<u32>(object + 8) != 0xdeadc0deu) {
+        std::atomic_ref<u32>(*reinterpret_cast<u32*>(object + 8)).fetch_add(1);
+    }
+}
+void WaitUntil(auto done) {
+    while (!done()) {
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+}
+} // namespace
+
+u64 PS4_SYSV_ABI WorldVolumes(u64, u64, u64, u64, u64, u64, u64, u64) {
+    // Task:WorldVolumes (ghidra 0x01d0c990 -> 0x01e6dff0 on the world)
+    if (Off("volumes")) {
+        return 0;
+    }
+    volume_runs.fetch_add(1, std::memory_order_relaxed);
+    const u64 world = R<u64>(R<u64>(Global(App)) + 0x108);
+    WorldReadLock(world);
+    W<u32>(world + 0x21c, ~(R<u32>(world + 0x24) >> 9) & 1);
+    // the trees to update: small roots whole, big roots (over 1000 nodes) by their children; each held while listed
+    std::vector<u64> nodes, big;
+    nodes.reserve(0x200);
+    {
+        const u32 n = R<u32>(world + 0x48);
+        const u64 roots = R<u64>(world + 0x40);
+        for (u32 i = 0; i < n; ++i) {
+            const u64 root = R<u64>(roots + 8ull * i);
+            if (R<u32>(root + 0x28) < 0x3e9) {
+                AddRef(root);
+                nodes.push_back(root);
+                continue;
+            }
+            const u32 kids = R<u32>(root + 0x48);
+            const u64 kid_list = R<u64>(root + 0x40);
+            for (u32 k = 0; k < kids; ++k) {
+                const u64 kid = R<u64>(kid_list + 8ull * k);
+                AddRef(kid);
+                nodes.push_back(kid);
+            }
+            AddRef(root);
+            big.push_back(root);
+            // the big root's "visible" flag (+ 0x21c): from its own bits (+ 0x24 & 0x600), else from its parent (+ 0x38: its flag, or the
+            // match of this root's region + 0x218 with the parent's + 0x220)
+            if ((R<u32>(root + 0x24) & 0x600) != 0) {
+                W<u32>(root + 0x21c, ~(R<u32>(root + 0x24) >> 9) & 1);
+            } else if (const u64 parent = R<u64>(root + 0x38); parent != 0) {
+                const s32 region = R<s32>(parent + 0x220);
+                W<u32>(root + 0x21c, region == -1 ? R<u32>(parent + 0x21c) : (R<s32>(root + 0x218) == region ? 1u : 0u));
+            }
+        }
+    }
+    volume_nodes.fetch_add(nodes.size(), std::memory_order_relaxed);
+    volume_big.fetch_add(big.size(), std::memory_order_relaxed);
+    // three helper jobs (0x01e6f280) and this thread take trees from the back of the list (0x01d1c410(node, 0)), counts summed
+    struct alignas(8) Shared {
+        u64 data;
+    } shared{reinterpret_cast<u64>(nodes.data())};
+    alignas(4) s32 remaining = static_cast<s32>(nodes.size()), done = -1, started = -1, sum = 0;
+    struct alignas(8) Description {
+        u64 function, zero0, group, zero2;
+    } description{Global(0x01e6f280), 0, 0, 0};
+    for (int j = 0; j < 3; ++j) {
+        const u64 job = CallA(JobCreate, reinterpret_cast<u64>(&description));
+        W<u64>(job + 0x38, 0);
+        W<u64>(job + 0x30, Global(0x026ed6c8));
+        W<u64>(job + 0x40, reinterpret_cast<u64>(&shared));
+        W<u64>(job + 0x48, reinterpret_cast<u64>(&remaining));
+        W<u64>(job + 0x50, reinterpret_cast<u64>(&done));
+        W<u64>(job + 0x58, reinterpret_cast<u64>(&started));
+        W<u64>(job + 0x60, reinterpret_cast<u64>(&sum));
+        const u64 owner = R<u64>(job + 0x10);
+        W<u64>(job + 0x38, owner != 0 ? (u64{R<u32>(owner + 0x1c)} << 32) | R<u32>(owner + 0x20) : 0);
+        SubmitJob(job);
+    }
+    std::atomic_ref<s32> remaining_ref(remaining), done_ref(done), started_ref(started), sum_ref(sum);
+    started_ref.fetch_add(1);
+    for (s32 i; (i = remaining_ref.fetch_sub(1)) > 0;) {
+        sum_ref.fetch_add(static_cast<s32>(CallA(0x01d1c410, nodes[static_cast<u32>(i) - 1], u64{0})));
+    }
+    done_ref.fetch_add(1);
+    if (started_ref.load() != 0) {
+        WaitUntil([&] { return done_ref.load() == started_ref.load(); });
+    }
+    WorldReadUnlock(world);
+    WaitUntil([&] { return done_ref.load() == 3; });
+    W<u32>(world + 0x28, static_cast<u32>(sum_ref.load()) + static_cast<u32>(big.size()));
+    // the big roots' own nodes (0x01d1c410(root, 1))
+    for (const u64 root : big) {
+        AddRef(root);
+        CallA(0x01d1c410, root, u64{1});
+        Release(root);
+    }
+    // the pending ring (+ 0x328, 4096 counted entries; read + 0x8328, write + 0x832c, lock + 0x8330): under the world write lock each taken
+    // and finished by class (0x069a1f80: 0x01d1d0b0; 0x069a20e0: the end of life 0x01d1f3c0)
+    const u64 ring_lock = world + 0x8330;
+    SpinLock(ring_lock);
+    const bool pending = R<u32>(world + 0x8328) != R<u32>(world + 0x832c);
+    SpinUnlock(ring_lock);
+    if (pending) {
+        CallA(0x01e6f300, world);
+        u64 held = 0;
+        for (;;) {
+            SpinLock(ring_lock);
+            if (R<u32>(world + 0x8328) == R<u32>(world + 0x832c)) {
+                SpinUnlock(ring_lock);
+                break;
+            }
+            const u32 slot = R<u32>(world + 0x8328) & 0xfff;
+            const u64 entry = R<u64>(world + 0x328 + 8ull * slot);
+            if (entry != held) {
+                AddRef(entry);
+                Release(held);
+            }
+            held = entry;
+            W<u32>(world + 0x8328, R<u32>(world + 0x8328) + 1);
+            if (const u64 o = R<u64>(world + 0x328 + 8ull * slot); o != 0) {
+                W<u64>(world + 0x328 + 8ull * slot, 0);
+                Release(o);
+            }
+            SpinUnlock(ring_lock);
+            volume_pending.fetch_add(1, std::memory_order_relaxed);
+            if (IsClass(held, 0x069a1f80)) {
+                CallA(0x01d1d0b0, held);
+            } else if (IsClass(held, 0x069a20e0)) {
+                CallA(0x01d1f3c0, held);
+            }
+        }
+        if (std::atomic_ref<s32>(*reinterpret_cast<s32*>(world + 0x240)).fetch_sub(1) == 1) {
+            W<u64>(world + 0x248, 0);
+            std::atomic_ref<u32>(*reinterpret_cast<u32*>(world + 0x23c)).store(0);
+        }
+        ClassUnlock();
+        const u64 last = held;
+        held = 0;
+        Release(last);
+    }
+    if (description.group != 0) {
+        CallA(0x01e4bd50, R<u64>(Global(JobPool)), description.group);
+        description.group = 0;
+    }
+    for (u64& o : nodes) {
+        const u64 x = o;
+        o = 0;
+        Release(x);
+    }
+    for (u64& o : big) {
+        const u64 x = o;
+        o = 0;
+        Release(x);
+    }
+    return 1ull << 63;
+}
+
+namespace {
 void EventPhase(u32 phase) {
     event_runs[phase - 1].fetch_add(1, std::memory_order_relaxed);
     const u64 events = R<u64>(R<u64>(Global(App)) + 0xd0);
@@ -532,6 +703,9 @@ u64 FindHandler(const char* name) {
     if (n == "world_step") {
         return reinterpret_cast<u64>(&WorldStep);
     }
+    if (n == "world_volumes") {
+        return reinterpret_cast<u64>(&WorldVolumes);
+    }
     if (n == "world_transform") {
         return reinterpret_cast<u64>(&WorldTransform);
     }
@@ -553,6 +727,8 @@ nlohmann::json Report() {
                      {"expired", gom_expired.load()}}},
             {"region", {{"runs", region_runs.load()}, {"loads", region_loads.load()}, {"unloads", region_unloads.load()}}},
             {"step", {{"runs", step_runs.load()}, {"jobs", step_jobs.load()}, {"gathered", gathered}}},
+            {"volumes", {{"runs", volume_runs.load()}, {"nodes", volume_nodes.load()}, {"big", volume_big.load()},
+                         {"pending", volume_pending.load()}, {"last_total", R<u32>(R<u64>(R<u64>(Global(App)) + 0x108) + 0x28)}}},
             {"transform", {{"runs", transform_runs.load()}, {"attached", transform_attach.load()}, {"nodes", transform_nodes.load()},
                            {"jobs", transform_jobs.load()}, {"last_total", R<u32>(R<u64>(R<u64>(Global(App)) + 0x108) + 0x320)}}},
             {"events", {{"pre_physics", {event_runs[0].load(), event_handlers[0].load()}},

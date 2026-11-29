@@ -537,6 +537,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "WorldVolumes",
+      "ghidra": "0x1d0c990",
+      "mode": "call",
+      "handler": "world_volumes",
+      "expect": "488b05a951c90448"
+    },
+    {
       "name": "WorldTransform",
       "ghidra": "0x1d0c5b0",
       "mode": "call",

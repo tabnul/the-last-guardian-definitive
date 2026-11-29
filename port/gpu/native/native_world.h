@@ -28,6 +28,11 @@ u64 PS4_SYSV_ABI WorldStep(u64, u64, u64, u64, u64, u64, u64, u64);
 /// root of over 1000 nodes split into its children. Call hook "world_transform".
 u64 PS4_SYSV_ABI WorldTransform(u64, u64, u64, u64, u64, u64, u64, u64);
 
+/// A17d, Task:WorldVolumes (ghidra 0x01d0c990 -> 0x01e6dff0 on the world): every transform tree's volumes updated by this thread and three
+/// helper jobs taking trees from one shared list (big roots by their children, then their own node), the total node count (+ 0x28), then the
+/// pending ring finished under the world write lock. Call hook "world_volumes".
+u64 PS4_SYSV_ABI WorldVolumes(u64, u64, u64, u64, u64, u64, u64, u64);
+
 /// A17d, Task:EventPrePhysics / Task:EventBeginFrame (ghidra 0x01d0bf50 / 0x01d0c180): every event handler of that phase (+ 0x68 == 1 / 2)
 /// of the event manager (app + 0xd0, list + 0x30) run (0x01d27c60). Call hooks "world_event_pre_physics", "world_event_begin_frame".
 u64 PS4_SYSV_ABI EventPrePhysics(u64, u64, u64, u64, u64, u64, u64, u64);
