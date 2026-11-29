@@ -1,0 +1,426 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Engine ownership plan A8b: BeginRecording (0x01c49540) in stages. Written from the engine's behaviour (documents/tlg/native plan/engine/render-engine/engine.db,
+// BeginRecording's line pass), not from decompiler output.
+//
+// The function runs twice a frame on the render thread: the second call only runs the skinning compute (pass 0) and stays the engine's. The first call (B1..)
+// records the frame's async compute work: pending direct dispatches, skinning, three readback groups the game reads back on the CPU (ray casts, AABB tests,
+// group C), then submits the async queue.
+
+#include <intrin.h>
+#include <xmmintrin.h>
+
+#include <atomic>
+#include <cstdlib>
+#include <cstring>
+#include <nlohmann/json.hpp>
+
+#include "native/native_begin_recording.h"
+#include "native/native_draw.h"
+#include "native/native_hooks.h"
+
+#pragma clang fp contract(off)
+
+namespace Core::NativeBeginRecording {
+namespace {
+
+template <class T>
+T R(u64 address) {
+    T value;
+    std::memcpy(&value, reinterpret_cast<const void*>(address), sizeof(T));
+    return value;
+}
+template <class T>
+void W(u64 address, T value) {
+    std::memcpy(reinterpret_cast<void*>(address), &value, sizeof(T));
+}
+u64 Global(u64 ghidra) {
+    return NativeDraw::ImageBase() + (ghidra - 0x1000000);
+}
+u64 Virtual(u64 object, u64 offset) {
+    return R<u64>(R<u64>(object) + offset);
+}
+
+bool LegacyOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_LEGACY_ENGINE_BEGIN_RECORDING"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
+
+constexpr u64 RenderDevice = 0x0689eed8, EngineCore = 0x069a1b40, Allocators = 0x069ac2c0, SkinnedClass = 0x069b1e28;
+constexpr u64 SkinningCompute = 0x01c93730, DispatchDirect = 0x02473340, AsyncMap = 0x02473600, Dispatch = 0x024711c0, WaitForCompute = 0x024712d0,
+              CounterReadback = 0x02471530, AsyncCopy = 0x024717c0, OperatorNew = 0x024bd918, ThreadSelf = 0x024bdbd8, Free = 0x024bdc08;
+
+extern "C" uint32_t runtime_thread_tcb_offset(void);
+/// The guest thread's TCB (fs:[0] for the engine).
+u64 GuestTcb() {
+    return __readgsqword(runtime_thread_tcb_offset());
+}
+
+/// The engine's lock word release (1 -> 0).
+void Unlock(u64 address) {
+    u32 held = 1;
+    std::atomic_ref<u32>(*reinterpret_cast<u32*>(address)).compare_exchange_strong(held, 0);
+}
+
+/// A 32-bit counted engine object (+ 8, 0xdeadc0de once destroyed): add / drop a reference as the engine does.
+void AddRef32(u64 object) {
+    if (object != 0 && R<u32>(object + 8) != 0xdeadc0deu) {
+        std::atomic_ref<u32>(*reinterpret_cast<u32*>(object + 8)).fetch_add(1);
+    }
+}
+void ReleaseRef32(u64 object) {
+    if (object == 0 || R<u32>(object + 8) == 0xdeadc0deu) {
+        return;
+    }
+    std::atomic_ref<u32> refs(*reinterpret_cast<u32*>(object + 8));
+    if (refs.fetch_sub(1) != 1) {
+        return;
+    }
+    if ((R<u8>(GuestTcb() - 0x48) & 1) == 1) {
+        refs.store(0xdeadc0deu);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Virtual(object, 0x10))(object);
+    } else {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(0x01cd54c0))(object); // the engine's deferred delete
+    }
+}
+
+/// Engine arrays {ptr, u32 count, u32 capacity, u32 allocator id}: allocation and growth by the engine's allocators.
+u64 AllocatorOf(u64 items) {
+    const u32 header = R<u32>(items - 0x10);
+    return (header & 0xff) == 10 ? R<u64>(Global(Allocators) + 8ull * (header >> 16)) : 0;
+}
+u64 Resize(u64 items, u32 allocator_id, u64 bytes) {
+    if (items == 0) {
+        const u64 allocator = R<u64>(Global(Allocators) + 8ull * allocator_id);
+        return reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Virtual(allocator, 0x20))(allocator, bytes, 8, 1);
+    }
+    const u64 allocator = AllocatorOf(items);
+    return reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u32)>(Virtual(allocator, 0x28))(allocator, items, bytes, 8, 1);
+}
+void FreeItems(u64 items) {
+    if (items == 0) {
+        return;
+    }
+    const u32 header = R<u32>(items - 0x10);
+    const u64 allocator = (header & 0xff) == 10 ? R<u64>(Global(Allocators) + 8ull * (header >> 16)) : 0;
+    if (allocator != 0) {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u32)>(Virtual(allocator, 0x30))(allocator, items, 1);
+    } else {
+        W<u8>(items - 0x10, static_cast<u8>(header) | 0x80);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(Free))(items - 0x10);
+    }
+}
+
+/// The meshes a readback group touches, each once, referenced (the engine's local set on the stack).
+struct MeshSet {
+    u64 items = 0;
+    u32 count = 0, capacity = 0, allocator = 0;
+    void Add(u64 mesh) {
+        for (u32 i = 0; i < count; ++i) {
+            if (R<u64>(items + 8ull * i) == mesh) {
+                return;
+            }
+        }
+        const u32 wanted = count + 1;
+        if (wanted > capacity) {
+            u32 step = (wanted >> 1) + 1;
+            step = step >= 0x80000 ? 0x80000 : step;
+            u32 grown = step + wanted;
+            capacity = grown >= 0x1fffffff ? 0x1fffffff : grown;
+            items = Resize(items, allocator, static_cast<u64>(capacity) << 3);
+        }
+        W<u64>(items + 8ull * count, mesh);
+        count = wanted;
+        AddRef32(mesh);
+    }
+    /// The engine's result object keeps this frame's set at `array` (+ 0x40 / count + 0x48 / capacity + 0x4c / allocator + 0x50).
+    void CopyInto(u64 array) const {
+        for (u32 i = 0; i < R<u32>(array + 8); ++i) {
+            const u64 old = R<u64>(R<u64>(array) + 8ull * i);
+            if (old != 0) {
+                W<u64>(R<u64>(array) + 8ull * i, 0);
+                ReleaseRef32(old);
+            }
+        }
+        W<u32>(array + 8, 0);
+        if (R<u32>(array + 0xc) != count) {
+            W<u32>(array + 0xc, count);
+            W<u64>(array, Resize(R<u64>(array), R<u32>(array + 0x10), static_cast<u64>(count) << 3));
+        }
+        if (count != 0) {
+            W<u32>(array + 8, count);
+            for (u32 i = 0; i < count; ++i) {
+                const u64 mesh = R<u64>(items + 8ull * i);
+                W<u64>(R<u64>(array) + 8ull * i, mesh);
+                AddRef32(mesh);
+            }
+        }
+    }
+    void Release() {
+        for (u32 i = 0; i < count; ++i) {
+            const u64 mesh = R<u64>(items + 8ull * i);
+            if (mesh != 0) {
+                W<u64>(items + 8ull * i, 0);
+                ReleaseRef32(mesh);
+            }
+        }
+        FreeItems(items);
+    }
+};
+
+/// The engine's task-service read guard around mesh state (engine core + 0x108: owner thread + 0x248, reader count + 0x23c).
+struct TaskReadGuard {
+    u64 service;
+    bool counted;
+    TaskReadGuard() : service(R<u64>(R<u64>(Global(EngineCore)) + 0x108)) {
+        counted = reinterpret_cast<u64(PS4_SYSV_ABI*)()>(Global(ThreadSelf))() != R<u64>(service + 0x248);
+        if (counted) {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(0x0120d030))(service + 0x23c);
+        }
+    }
+    void Leave() {
+        if (reinterpret_cast<u64(PS4_SYSV_ABI*)()>(Global(ThreadSelf))() != R<u64>(service + 0x248)) {
+            std::atomic_ref<u32>(*reinterpret_cast<u32*>(service + 0x23c)).fetch_sub(1);
+        }
+    }
+};
+
+/// The mesh's GPU buffers holder (a RenderTexture with its buffers, made once per mesh buffer object).
+u64 BufferHolder(u64 buffer) {
+    u64 holder = R<u64>(buffer + 0x38);
+    if (holder == 0) {
+        holder = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(Global(OperatorNew))(0x28);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(0x01c80b60))(holder);
+        W<u64>(holder, Global(0x026e6e48));
+        W<u64>(holder + 0x20, 0);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Global(0x01c45ba0))(holder, buffer);
+        W<u64>(buffer + 0x38, holder);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Global(0x01c45fb0))(holder, R<u64>(R<u64>(Global(RenderDevice)) + 0x2d8), buffer, 0);
+    }
+    return holder;
+}
+
+/// Whether the mesh's class chain (+ 0x18) reaches the skinned mesh class.
+bool IsSkinned(u64 mesh) {
+    const u64 skinned = R<u64>(Global(SkinnedClass));
+    for (u64 cls = R<u64>(mesh + 0x18); cls != 0; cls = R<u64>(cls)) {
+        if (cls == skinned) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void UpdateBuffer(u64 ctx, u64 buffer, u64 source) {
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u64, u64)>(Virtual(ctx, 0xd0))(ctx, buffer, 0, 0, source, 0, 0);
+}
+
+/// The group entries' snapshots (the game's lists copied for this frame).
+void Snapshot(u64 entry, u64 first, u64 second, u64 third) {
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(first))(entry + 0x10);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(second))(entry + 0x28);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(third))(entry + 0x58);
+}
+
+std::atomic<u64> b1_frames{0}, b1_direct{0}, b2_frames{0}, b2_groups{0}, b2_rays{0}, b2_dispatches{0}, b2_meshes{0};
+
+} // namespace
+
+u64 PS4_SYSV_ABI FrameStart(GuestHooks::MidContext* c) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 rd = c->r15, frame = c->rsi, sp = c->rsp;
+    const u64 async_ctx = R<u64>(R<u64>(R<u64>(Global(RenderDevice)) + 0x2c8) + 0x30258);
+    W<u64>(sp + 0x78, async_ctx);
+    const u64 pending = rd + 0x2a8;
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(0x01c4c440))(pending); // collects them under the lock + 0x2bc
+    for (u32 i = 0; i < R<u32>(pending + 8); ++i) {
+        const u64 entry = R<u64>(pending) + 0x18ull * static_cast<s32>(i);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Global(DispatchDirect))(async_ctx, R<u64>(entry), R<u64>(entry + 8), R<u32>(entry + 0x10));
+        b1_direct.fetch_add(1, std::memory_order_relaxed);
+    }
+    W<u32>(pending + 8, 0);
+    if (R<u32>(pending + 0xc) != 0) {
+        W<u32>(pending + 0xc, 0);
+        const u64 items = R<u64>(pending);
+        u64 resized;
+        if (items != 0) {
+            const u64 allocator = R<u64>(Global(Allocators) + 8ull * R<u16>(items - 0xe));
+            resized = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u32)>(Virtual(allocator, 0x28))(allocator, items, 0, 8, 1);
+        } else {
+            const u64 allocator = R<u64>(Global(Allocators) + 8ull * R<u32>(pending + 0x10));
+            resized = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Virtual(allocator, 0x20))(allocator, 0, 8, 1);
+        }
+        W<u64>(pending, resized);
+    }
+    Unlock(rd + 0x2bc);
+    W<u64>(sp + 0xb0, frame);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u32)>(Global(SkinningCompute))(rd + 0x1ce0, frame, 1);
+    c->r14 = frame;
+    c->r15 = rd;
+    b1_frames.fetch_add(1, std::memory_order_relaxed);
+    return Global(0x01c496bf);
+}
+
+u64 PS4_SYSV_ABI RayGroup(GuestHooks::MidContext* c) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 rd = c->r15, frame = c->r14, sp = c->rsp;
+    const u64 result = R<u64>(frame + 0x31e90);
+    W<u32>(rd + 0x2710, 0);
+    b2_frames.fetch_add(1, std::memory_order_relaxed);
+    if (R<u32>(frame + 0x31e38) != 0) {
+        const u64 device = R<u64>(Global(RenderDevice));
+        const u64 ctx = R<u64>(R<u64>(device + 0x2c8) + 0x30258);
+        W<u64>(ctx + 0x1d10, R<u64>(device + 0x1768));
+        const u64 hits = R<u64>(rd + 0x2708);
+        W<u64>(ctx + 0x2118, hits);
+        W<u32>(ctx + 0x2158, 0);
+        if (hits != 0) {
+            W<u32>(hits + 0x88, 0);
+        }
+        W<u64>(ctx + 0x21f8, R<u64>(rd + 0x26d0));
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(0x01ce57b0))(frame + 0x31e30);
+        MeshSet set;
+        {
+            const u64 slot = R<u64>(GuestTcb() - 0x40);
+            set.allocator = slot != 0 ? R<u32>(slot + 0x18) : 0;
+        }
+        u32 first = 0, groups = 0;
+        u64 last_index_view = 0;
+        for (u32 g = 0; g < R<u32>(frame + 0x31e38); ++g) {
+            const u64 entry = R<u64>(R<u64>(frame + 0x31e30) + 8ull * static_cast<s32>(g));
+            Snapshot(entry, 0x01583580, 0x01271ab0, 0x015836b0);
+            W<u32>(entry + 0x60, 0);
+            Unlock(entry + 0x24);
+            Unlock(entry + 0x3c);
+            Unlock(entry + 0x6c);
+            if (R<u32>(entry + 0x18) != 0 && R<u32>(entry + 0x30) != 0) {
+                Snapshot(entry, 0x01583580, 0x01271ab0, 0x015836b0);
+                u32 total = R<u32>(entry + 0x18) + first;
+                total = total >= 0x80 ? 0x80 : total;
+                for (u32 m = 0; m < R<u32>(entry + 0x30); ++m) {
+                    set.Add(R<u64>(R<u64>(entry + 0x28) + 8ull * m));
+                }
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Global(AsyncMap))(R<u64>(rd + 0x26e0), sp + 0x100);
+                {
+                    u32 rays = R<u32>(entry + 0x18);
+                    rays = rays >= 0x80 ? 0x80 : rays;
+                    const u64 out = R<u64>(sp + 0x100) + 0x20ull * first;
+                    const float half = R<float>(Global(0x024f14e8)), scale = R<float>(Global(0x024f14ec));
+                    for (u32 r = 0; r < rays; ++r) {
+                        const u64 in = R<u64>(entry + 0x10) + 0x20ull * r;
+                        std::memcpy(reinterpret_cast<void*>(out + 0x20ull * r), reinterpret_cast<const void*>(in), 0x10);
+                        const u64 src = R<u64>(entry + 0x10) + 0x20ull * r;
+                        const float x = R<float>(src + 0x10), y = R<float>(src + 0x14), z = R<float>(src + 0x18);
+                        const float length2 = y * y + x * x + z * z;
+                        const float estimate = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(length2)));
+                        const float factor = (estimate * estimate * length2 + half) * (estimate * scale);
+                        W<float>(out + 0x20ull * r + 0x10, factor * x);
+                        W<float>(out + 0x20ull * r + 0x14, factor * y);
+                        W<float>(out + 0x20ull * r + 0x18, factor * z);
+                        W<float>(out + 0x20ull * r + 0x1c, length2 == 0.0f ? 0.0f : length2 * factor);
+                    }
+                    b2_rays.fetch_add(rays, std::memory_order_relaxed);
+                }
+                for (u32 m = 0; m < R<u32>(entry + 0x30); ++m) {
+                    const u64 mesh = R<u64>(R<u64>(entry + 0x28) + 8ull * static_cast<s32>(m));
+                    TaskReadGuard guard;
+                    if (mesh == 0 || R<u32>(mesh + 0x30) == 0) {
+                        guard.Leave();
+                        continue;
+                    }
+                    const u64 transform = R<u64>(mesh + 0x28);
+                    guard.Leave();
+                    const u64 owner = IsSkinned(mesh) ? R<u64>(mesh + 0x100) : 0;
+                    const u64 buffer = R<u64>(mesh + 0x88) != 0 ? R<u64>(mesh + 0x88) : R<u64>(mesh + 0x80);
+                    if (buffer == 0) {
+                        continue;
+                    }
+                    const u64 holder = BufferHolder(buffer);
+                    const u64 buffers = R<u64>(holder + 0x20);
+                    const u64 index_object = R<u64>(buffers + 0x50);
+                    if (index_object == 0) {
+                        continue;
+                    }
+                    const u64 vertices = R<u64>(R<u64>(buffers + 0x48) + 0x38);
+                    if (vertices == 0) {
+                        continue;
+                    }
+                    const u64 indices = R<u64>(index_object + 0x38);
+                    if (indices == 0) {
+                        continue;
+                    }
+                    u32 triangles = 0;
+                    for (u32 k = 0; k < R<u32>(mesh + 0x70); ++k) {
+                        triangles += R<u32>(R<u64>(R<u64>(mesh + 0x68) + 8ull * static_cast<s32>(k)) + 0x60);
+                    }
+                    const u64 who = owner != 0 ? owner : mesh;
+                    W<u32>(rd + 0x2670, R<u32>(mesh + 0x50));
+                    W<u32>(rd + 0x2674, R<u32>(who + 0x54));
+                    W<u32>(rd + 0x2678, triangles);
+                    W<u32>(rd + 0x2680, first);
+                    W<u32>(rd + 0x2684, total - first);
+                    W<u32>(rd + 0x2688, m);
+                    W<u32>(rd + 0x268c, g);
+                    std::memcpy(reinterpret_cast<void*>(rd + 0x2690), reinterpret_cast<const void*>(transform + 0x70), 0x40);
+                    UpdateBuffer(ctx, R<u64>(rd + 0x26d0), rd + 0x2670);
+                    W<u64>(ctx + 0x1d18, R<u64>(vertices + 0x28));
+                    W<u64>(ctx + 0x1d20, R<u64>(indices + 0x28));
+                    W<u64>(ctx + 0x1d28, R<u64>(rd + 0x2700));
+                    last_index_view = R<u64>(indices + 0x28);
+                    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, u32)>(Global(Dispatch))(ctx, (triangles + 0x3f) >> 6, 1, 1);
+                    W<u32>(rd + 0x2710, 1);
+                    b2_dispatches.fetch_add(1, std::memory_order_relaxed);
+                }
+                Unlock(entry + 0x24);
+                Unlock(entry + 0x3c);
+                Unlock(entry + 0x6c);
+                first = total;
+                b2_groups.fetch_add(1, std::memory_order_relaxed);
+            }
+            groups = R<u32>(frame + 0x31e38);
+        }
+        if (result != 0) {
+            W<u32>(result + 0x58, groups);
+            W<u32>(result + 0x5c, first);
+            set.CopyInto(result + 0x40);
+        }
+        Unlock(frame + 0x31e44);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(WaitForCompute))(ctx);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(CounterReadback))(ctx, R<u64>(rd + 0x26f8), R<u64>(rd + 0x2708));
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(AsyncCopy))(ctx, R<u64>(rd + 0x26f0), R<u64>(rd + 0x26e8));
+        std::memset(reinterpret_cast<void*>(sp + 0x100), 0, 0x18);
+        std::memset(reinterpret_cast<void*>(ctx + 0x1d18), 0, 0x18);
+        W<u64>(ctx + 0x2118, 0);
+        W<u64>(ctx + 0x1d10, 0);
+        W<u64>(ctx + 0x21f8, 0);
+        b2_meshes.fetch_add(set.count, std::memory_order_relaxed);
+        set.Release();
+        // the engine's stack set and last view, read again by the next group's code
+        W<u64>(sp + 0x140, set.items);
+        W<u32>(sp + 0x148, set.count);
+        W<u32>(sp + 0x14c, set.capacity);
+        W<u32>(sp + 0x150, set.allocator);
+        W<u32>(sp + 0x154, 0);
+        if (last_index_view != 0) {
+            W<u64>(sp + 0xe8, last_index_view);
+        }
+    }
+    c->r13 = R<u64>(sp + 0x78);
+    c->r14 = frame;
+    c->r15 = rd;
+    W<u64>(sp + 0xa8, rd);
+    W<u64>(sp + 0xb0, frame);
+    return Global(0x01c4a211);
+}
+
+nlohmann::json Report() {
+    return {{"enabled", !LegacyOn()},
+            {"b1_frame_start", {{"frames", b1_frames.load()}, {"direct_dispatches", b1_direct.load()}}},
+            {"b2_ray_group", {{"frames", b2_frames.load()}, {"groups", b2_groups.load()}, {"rays", b2_rays.load()}, {"dispatches", b2_dispatches.load()},
+                              {"meshes", b2_meshes.load()}}}};
+}
+
+} // namespace Core::NativeBeginRecording

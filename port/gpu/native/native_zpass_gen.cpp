@@ -42,6 +42,7 @@
 #include "native/native_log.h"
 #include "native/native_zpass_gen.h"
 #include "native/native_job_gen.h"
+#include "native/native_begin_recording.h"
 #include "native/native_site_gen.h"
 #include "native/native_debug_server.h"
 #include "native/native_vkb_graphics.h"
@@ -6180,6 +6181,7 @@ nlohmann::json Report() {
     nlohmann::json out = nlohmann::json::object();
     out["enabled"] = cfg.on;
     out["job_loop"] = NativeJobGen::Report(); // B7 (core/native_job_gen.cpp)
+    out["begin_recording"] = NativeBeginRecording::Report(); // A8b (native_begin_recording.cpp)
     out["site_generators"] = NativeSiteGen::Report(); // B7 (core/native_site_gen.cpp)
     nlohmann::json views_on = nlohmann::json::array();
     for (u32 i = 0; i < cfg.views.size(); ++i) {

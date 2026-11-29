@@ -2,6 +2,20 @@
   "ghidra_image_base": "0x1000000",
   "hooks": [
     {
+      "name": "BeginRecordingB2",
+      "ghidra": "0x1c496bf",
+      "mode": "mid",
+      "handler": "begin_recording_b2",
+      "expect": "498b86901e030041"
+    },
+    {
+      "name": "BeginRecordingB1",
+      "ghidra": "0x1c49584",
+      "mode": "mid",
+      "handler": "begin_recording_b1",
+      "expect": "4d8db7a802000049"
+    },
+    {
       "name": "DrawIndexedCommon",
       "ghidra": "0x248e080",
       "mode": "call",
