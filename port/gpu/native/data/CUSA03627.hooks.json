@@ -537,6 +537,27 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "PointTrackerTick",
+      "ghidra": "0x124deb0",
+      "mode": "call",
+      "handler": "spatial_point_tracker",
+      "expect": "554889e541565348"
+    },
+    {
+      "name": "TrackingTick",
+      "ghidra": "0x1251a70",
+      "mode": "call",
+      "handler": "spatial_tracking_tick",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "TrackingUpdate",
+      "ghidra": "0x1252330",
+      "mode": "call",
+      "handler": "spatial_tracking_update",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "WorldPostAnim",
       "ghidra": "0x1e6f490",
       "mode": "call",
