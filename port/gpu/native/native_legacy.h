@@ -15,6 +15,8 @@
 ///
 /// Engine ownership plan (2026-11-28, branches own-a<N>-*): TLG_LEGACY_ENGINE_PASS_LOOPS=1 (A5) gives the forward / decal / skinning / wet / instancing loops and Z views
 /// 0 / 5 / 6 / 7 back to the engine.
+/// Engine ownership plan (2026-11-28, branches own-a<N>-*): TLG_LEGACY_ENGINE_SCENE_LOOPS=1 (A6) gives RenderScene's async job loop and the site loops (scene passes,
+/// begin recording, vertex clusters, emitters) back to the engine.
 /// Open backend switch (2026-11-17, api-contract.md W5 / L5 / L6 / L8, until its picture check): TLG_LEGACY_UPLOAD_BATCH=1 uploads a texture's new contents in the batch that
 /// runs before the frame (no order with the frame's work) instead of a job of the frame stream at the engine's call, and moved textures are not followed.
 /// Open backend switch (2026-11-17, api-contract.md Y6, until its picture check): TLG_LEGACY_ASYNCMAP_DEVICE=1 keeps our device copy of a buffer the engine hands the CPU
