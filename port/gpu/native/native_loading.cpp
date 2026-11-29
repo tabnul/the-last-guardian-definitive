@@ -58,6 +58,7 @@ constexpr u64 LoadResource = 0x01e1fe90, ReleaseExtra = 0x012841f0, ClassTableTi
 std::atomic<u64> threads_started{0}, threads_ended{0}, requests{0}, loads{0}, run_here{0}, dropped{0}, to_ring{0}, ring_full{0}, kicks{0},
     completed{0}, sleeps{0}, paused_waits{0}, pending_calls{0}, task_runs{0}, watcher_events{0}, idle_frames{0},
     request_calls{0}, in_flight_waits{0}, hits{0}, loads_done{0}, no_file{0}, mip_waits{0}, playgo_runs{0}, playgo_checks{0};
+std::atomic<u64> by_extension[8]{};
 
 /// The engine's lock words here: 0 -> 1, else a 100 us wait and again; released 1 -> 0.
 void Lock(u64 word) {
@@ -625,6 +626,7 @@ u64 PS4_SYSV_ABI Request(u64 manager, u64 out, u64 name_ptr, u64 flags_arg, u64,
             const u64 loaders = R<u64>(manager + 0xc8);
             for (u32 i = 0, n = R<u32>(manager + 0xd0); i < n; ++i) {
                 if (_stricmp(ext, reinterpret_cast<const char*>(R<u64>(loaders + 0x18ull * i))) == 0) {
+                    by_extension[std::min<u32>(i, 7)].fetch_add(1, std::memory_order_relaxed);
                     object = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(R<u64>(loaders + 0x18ull * i + 0x10))(
                         found, name_ptr, reinterpret_cast<u64>(path), load_flags);
                     break;
@@ -750,7 +752,8 @@ nlohmann::json Report() {
         if (const u64 manager = R<u64>(app + 0x38); manager != 0) {
             for (u32 i = 0, n = R<u32>(manager + 0xd0); i < n && i < 64; ++i) {
                 const u64 e = R<u64>(manager + 0xc8) + 0x18ull * i;
-                loaders[reinterpret_cast<const char*>(R<u64>(e))] = fmt::format("{:x}", R<u64>(e + 0x10) - NativeDraw::ImageBase() + 0x1000000);
+                loaders[reinterpret_cast<const char*>(R<u64>(e))] = {{"ghidra", fmt::format("{:x}", R<u64>(e + 0x10) - NativeDraw::ImageBase() + 0x1000000)},
+                                                                     {"loads", by_extension[std::min<u32>(i, 7)].load()}};
             }
         }
     }
