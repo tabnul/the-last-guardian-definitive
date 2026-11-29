@@ -71,6 +71,10 @@ u64 PS4_SYSV_ABI GameStep(u64 game, u64, u64, u64, u64, u64, u64, u64);
 /// their region tags; then the sub-parts. Call hook "world_region_unload".
 u64 PS4_SYSV_ABI RegionUnload(u64 region, u64, u64, u64, u64, u64, u64, u64);
 
+/// A17d, Task:WorldPostAnim (ghidra 0x01e6f490(world, a, b), the World task's second method): per phase, three class walks, then the
+/// world transform, the scene update and its listeners. Call hook "world_post_anim".
+u64 PS4_SYSV_ABI WorldPostAnim(u64 world, u64 a, u64 b, u64, u64, u64, u64, u64);
+
 /// A17d, Task:EventPrePhysics / Task:EventBeginFrame (ghidra 0x01d0bf50 / 0x01d0c180): every event handler of that phase (+ 0x68 == 1 / 2)
 /// of the event manager (app + 0xd0, list + 0x30) run (0x01d27c60). Call hooks "world_event_pre_physics", "world_event_begin_frame".
 u64 PS4_SYSV_ABI EventPrePhysics(u64, u64, u64, u64, u64, u64, u64, u64);

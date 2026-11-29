@@ -2311,6 +2311,13 @@
       "mode": "call",
       "handler": "world_deferred_drain",
       "expect": "554889e541574156"
+    },
+    {
+      "name": "WorldPostAnim",
+      "ghidra": "0x1e6f490",
+      "mode": "call",
+      "handler": "world_post_anim",
+      "expect": "554889e541565385"
     }
   ]
 }

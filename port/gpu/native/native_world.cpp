@@ -2148,6 +2148,77 @@ parts:
     return 1ull << 63;
 }
 
+// ---- Task:WorldPostAnim (the World task's second method, ghidra 0x01d0c7b0 -> 0x01e6f490(world, a, b)) ----
+namespace {
+std::atomic<u64> postanim_runs{0}, postanim_calls[4]{};
+// the class walk (0x01d89a30) calls these with (object, 0)
+u64 PS4_SYSV_ABI PostAnimNode(u64 o, u64) { // nodes flagged for detach (+ 0x25 bit 3)
+    if ((R<u8>(o + 0x25) & 8) != 0) {
+        CallA(0x01d1d1b0, o);
+    }
+    postanim_calls[0].fetch_add(1, std::memory_order_relaxed);
+    return 1;
+}
+u64 PS4_SYSV_ABI PostAnimActive(u64 o, u64) { // active objects (+ 0x30) told the frame's animation is done
+    if (R<u32>(o + 0x30) != 0) {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(o, 0x48))(o, 0);
+    }
+    postanim_calls[1].fetch_add(1, std::memory_order_relaxed);
+    return 1;
+}
+u64 PS4_SYSV_ABI PostAnimDirty(u64 o, u64) { // changed (+ 0x24 bit 0) or pending (+ 0x270) objects updated
+    if ((R<u8>(o + 0x24) & 1) != 0 || R<u32>(o + 0x270) != 0) {
+        CallA(0x01e22760, o, u64{0});
+    }
+    postanim_calls[2].fetch_add(1, std::memory_order_relaxed);
+    return 1;
+}
+} // namespace
+
+u64 PS4_SYSV_ABI WorldPostAnim(u64 world, u64 a, u64 b, u64, u64, u64, u64, u64) {
+    // the task runner calls it per phase b with a == 0 (a != 0: nothing, done); phases 0-2 walk three classes, phase 3 runs the world
+    // transform, the scene update (app + 0xb0) and the scene's listeners (+ 0x3c8, count + 0x3d0, vtable + 0x48); 1 = done, 0 = go on
+    if (Off("postanim")) {
+        return 0;
+    }
+    postanim_runs.fetch_add(1, std::memory_order_relaxed);
+    if (static_cast<u32>(a) != 0) {
+        return (1ull << 63) | 1;
+    }
+    const u32 phase = static_cast<u32>(b);
+    const auto walk = [](u64 class_global, u64 fn) { CallA(Gather, R<u64>(Global(class_global)), fn, u64{0}); };
+    switch (phase) {
+    case 0:
+        walk(0x069a1f80, reinterpret_cast<u64>(&PostAnimNode));
+        return 1ull << 63;
+    case 1:
+        walk(0x069af508, reinterpret_cast<u64>(&PostAnimActive));
+        return 1ull << 63;
+    case 2:
+        walk(0x069b1a20, reinterpret_cast<u64>(&PostAnimDirty));
+        return 1ull << 63;
+    case 3: {
+        // the world transform on this world (rdi, which the decompile hides): ours, or the engine's when that part is off
+        if (Off("transform")) {
+            CallA(0x01e6d7e0, world);
+        } else {
+            WorldTransform(0, 0, 0, 0, 0, 0, 0, 0);
+        }
+        const u64 scene = R<u64>(R<u64>(Global(App)) + 0xb0);
+        CallA(0x01db9ab0, scene);
+        const u64 listeners = R<u64>(R<u64>(R<u64>(Global(App)) + 0xb0) + 0x3c8);
+        for (u32 k = 0, n = R<u32>(R<u64>(R<u64>(Global(App)) + 0xb0) + 0x3d0); k < n; ++k) {
+            const u64 l = R<u64>(listeners + 8ull * k);
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Vcall(l, 0x48))(l);
+        }
+        postanim_calls[3].fetch_add(1, std::memory_order_relaxed);
+        return (1ull << 63) | 1;
+    }
+    default:
+        return 1ull << 63;
+    }
+}
+
 namespace {
 void EventPhase(u32 phase) {
     event_runs[phase - 1].fetch_add(1, std::memory_order_relaxed);
@@ -2188,6 +2259,9 @@ u64 FindHandler(const char* name) {
     }
     if (n == "world_step") {
         return reinterpret_cast<u64>(&WorldStep);
+    }
+    if (n == "world_post_anim") {
+        return reinterpret_cast<u64>(&WorldPostAnim);
     }
     if (n == "world_region_unload") {
         return reinterpret_cast<u64>(&RegionUnload);
@@ -2239,6 +2313,8 @@ nlohmann::json Report() {
         gathered.push_back(g.load());
     }
     return {{"game_task_target", game_target},
+            {"post_anim", {{"runs", postanim_runs.load()}, {"nodes", postanim_calls[0].load()}, {"active", postanim_calls[1].load()},
+                           {"dirty", postanim_calls[2].load()}, {"finals", postanim_calls[3].load()}}},
             {"game", {{"runs", game_runs.load()}, {"commands", game_commands.load()}, {"saves", game_saves.load()}}},
             {"gom", {{"runs", gom_runs.load()}, {"queued", gom_queued.load()}, {"objects", gom_objects.load()}, {"moved", gom_moved.load()},
                      {"expired", gom_expired.load()}}},
