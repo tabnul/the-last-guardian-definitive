@@ -9024,6 +9024,7 @@ void SkinRingRestore(const SkinRename& r) {
 }
 } // namespace
 
+
 u64 PS4_SYSV_ABI SkinWrites(u64 ring, u64 scene, u64 flag, u64 a3, u64 a4, u64 a5, u64 ret, u64 caller_rsp) {
     (void)a3, (void)a4, (void)a5, (void)ret, (void)caller_rsp;
     if (SkinRingOn() && IsHeapPointer(ring) && IsHeapPointer(scene)) {
@@ -12815,7 +12816,7 @@ u64 FindHandler(const std::string& name) {
         return reinterpret_cast<u64>(&NativeRenderScene::CascadeConstantsStart);
     }
     if (name == "render_scene_s8_end") { // A6b (engine ownership plan)
-        return reinterpret_cast<u64>(&NativeRenderScene::CascadeConstantsEnd);
+        return reinterpret_cast<u64>(&NativeRenderScene::AsyncLabel);
     }
     if (name == "job_loop_top") {
         return reinterpret_cast<u64>(&NativeJobGen::JobLoopTop);
@@ -14530,4 +14531,14 @@ u64 NextSeq() {
     return next_seq.load(std::memory_order_acquire);
 }
 
+} // namespace Core::NativeDraw
+
+namespace Core::NativeDraw {
+bool GraphicsLabelFence(u64 address) {
+    if (!Core::Vkb::On()) {
+        return false;
+    }
+    VkbGraphicsFence(address, 0x10, false);
+    return true;
+}
 } // namespace Core::NativeDraw

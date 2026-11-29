@@ -478,5 +478,8 @@ const StateTemplate* HardwareStateTemplate(const u32* prefix, u32 prefix_dwords,
 /// default state once and submits it every frame). Cached by the content; null for anything else.
 const StateTemplate* IndirectStateTemplate(const u32* packets, u32 dwords);
 
+/// RenderScene rewrite (engine ownership A6b): the engine's inline graphics end-of-pipe label (the store of 0x10 at `address` when the graphics work so far is done),
+/// without its PS4 packet: under the backend the same fence the InlineFence hooks record. False when the backend is off (the caller keeps the engine's code).
+bool GraphicsLabelFence(u64 address);
 
 } // namespace Core::NativeDraw

@@ -70,6 +70,10 @@
 //   + 0x200 view + 0x9d0 (splits), + 0x210 view + 0x9e0..0x9e8 * view + 0x360 and + 0x9ec, + 0x220 view + 0x9f0, + 0x230 shadow size, 1 / size, view + 0x364, 0,
 //   + 0x240 the cascade count, 0, 0, 0.  P^-1 is the identity when |det P| <= 1e-5. rsp + 0x9b = the depth-pass flag (view + 0x4e0, else view + 0x720).
 //
+// S9 (L3854-3883): a label from the engine's label pool (0x02476350 of [0x06b03558] + 0x10238, 8 bytes, 64 aligned) set to 0x11; the graphics stream stores 0x10
+// into it at its end of pipe (the engine writes an EOP packet; we record the backend's fence, as the InlineFenceA hook did, and write no packet); the async context
+// is handed the label (its virtual + 0xb0) and waits for it before its particle work. After: rsp + 0x3c8 = the render device, r13 = the async context.
+//
 // A6b-a, the object id buffers (line notes L2011-2451). When the view has any of its six instance features on (view + 0x510 / 0x528 / 0x540 / 0x558 / 0x570 / 0x588)
 // and the engine core's object system exists (0x069a1b40 + 0xf0 -> [0]), its item list (system + 0x20, 0x50 bytes an item, count + 0x40; the number of items the GPU
 // lists are sized for at + 0x28; lock + 0x50) fills three write-discard buffers of the render device for the GPU:
@@ -179,6 +183,7 @@ constexpr u64 GBufferSecondEnd = 0x01c5e049, ExCsDepthCopy = 0x0248e800, ProLodB
 std::atomic<u64> s7_frames{0}, s7_decals{0}, s7_frames_with{0}, s7_no_textures{0};
 constexpr u64 DeferredDecalsEnd = 0x01c5e70c, CubeGuard = 0x0691f0b0, CubeCorners = 0x0691f0c0, CubeCornerSource = 0x024fd9a0, CubeIndices = 0x025b0460,
               GuardAcquire = 0x024bd958, GuardRelease = 0x024bd8e8, DecalObject = 0x01d67680, DecalTextures = 0x01c92b60, DrawVertices = 0x02488220;
+std::atomic<u64> s9_frames{0};
 std::atomic<u64> s4_frames{0}, s4_probes{0}, s4_items{0}, s4_decals{0}, s4_decal_lights{0};
 constexpr u64 SceneRecordsEnd = 0x01c5c67d, SortFn = 0x024bd948, ItemCompare = 0x01c6cc80, DecalRecord = 0x01c59160, CasterList = 0x01c804a0,
               FrameHook = 0x01d4c160, FrameHookObject = 0x069a3838;
@@ -1738,6 +1743,24 @@ u64 PS4_SYSV_ABI CascadeConstantsEnd(GuestHooks::MidContext* c) {
     return 0;
 }
 
+u64 PS4_SYSV_ABI AsyncLabel(GuestHooks::MidContext* c) {
+    CascadeConstantsEnd(c); // S8's verify / study end sits at this address
+    if (LegacyOn() || !Core::Vkb::On()) {
+        return 0; // the PS4 path needs the engine's EOP packet
+    }
+    const u64 rd = c->r13, sp = c->rsp;
+    const u64 async_ctx = R<u64>(sp + 0xd8);
+    const u64 wait = R<u64>(R<u64>(async_ctx) + 0xb0);
+    const u64 label = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(0x02476350))(R<u64>(R<u64>(Global(0x06b03558)) + 0x10238), 8, 0x40);
+    W<u64>(label, 0x11);
+    NativeDraw::GraphicsLabelFence(label & 0xfffffffff8ull);
+    W<u64>(sp + 0x3c8, rd);
+    reinterpret_cast<Call2>(wait)(async_ctx, label);
+    c->r13 = async_ctx;
+    s9_frames.fetch_add(1, std::memory_order_relaxed);
+    return Global(0x01c5fde0);
+}
+
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* c) {
     SceneRecordsVerifyEnd(c); // S4's verify end sits at this address
     if (LegacyOn()) {
@@ -1769,6 +1792,7 @@ nlohmann::json Report() {
             {"s3_light_records", {{"frames", s3_frames.load()}, {"lights", s3_lights.load()}, {"second_buffer", s3_second.load()}, {"projectors", s3_projectors.load()},
                                   {"verify_frames", s3_verify_frames.load()}, {"verify_records", s3_verify_records.load()}, {"verify_exact", s3_verify_exact.load()},
                                   {"verify_close", s3_verify_close.load()}, {"verify_differ", s3_verify_differ.load()}, {"first_differ_offset", s3_first_differ_offset.load()}}},
+            {"s9_async_label", {{"frames", s9_frames.load()}}},
             {"s8_cascade_constants", {{"frames", s8_frames.load()}, {"verify_frames", s8v_frames.load()}, {"verify_words", s8v_words.load()}, {"verify_exact", s8v_exact.load()},
                                       {"verify_close_1e5", s8v_close.load()}, {"verify_differ", s8v_differ.load()}, {"max_relative_error", s8v_max_error_e9.load() * 1e-9}}},
             {"s7_deferred_decals", {{"frames", s7_frames.load()}, {"decals", s7_decals.load()}, {"frames_with_decals", s7_frames_with.load()},
