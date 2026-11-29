@@ -343,6 +343,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "AiProbeGrids",
+      "ghidra": "0x1296750",
+      "mode": "call",
+      "handler": "ai_probe_grids",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "AiCondorTick",
       "ghidra": "0x1295ff0",
       "mode": "call",

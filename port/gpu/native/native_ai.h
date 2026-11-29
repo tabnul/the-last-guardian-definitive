@@ -22,6 +22,9 @@ u64 PS4_SYSV_ABI CondorTick(u64 manager, u64, u64, u64, u64, u64, u64, u64);
 /// A14b, an Ai2 task's step (ghidra 0x01296260): the manager's job and the active character entities' jobs, chained one after the other.
 u64 PS4_SYSV_ABI EntityJobs(u64 manager, u64, u64, u64, u64, u64, u64, u64);
 
+/// A14c, an Ai2 task's step (ghidra 0x01296750): entity slot + 0x60 updates, then the world's probe grids laid out and their ray probes queued.
+u64 PS4_SYSV_ABI ProbeGrids(u64 manager, u64, u64, u64, u64, u64, u64, u64);
+
 u64 FindHandler(const char* name);
 
 [[nodiscard]] nlohmann::json Report();
