@@ -329,6 +329,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "TaskRunCensus",
+      "ghidra": "0x1e4a857",
+      "mode": "mid",
+      "handler": "task_run_census",
+      "expect": "8b8784000000a801"
+    },
+    {
       "name": "AnimJobDone",
       "ghidra": "0x1e4bb59",
       "mode": "mid",
