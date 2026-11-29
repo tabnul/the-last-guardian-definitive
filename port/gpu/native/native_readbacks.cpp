@@ -2,6 +2,7 @@
 // Engine ownership plan A11: see native_readbacks.h. Written from the engine's code read in Ghidra (no decompiler output copied).
 
 #include <intrin.h>
+#include <xmmintrin.h>
 
 #include <atomic>
 #include <cstdlib>
@@ -58,9 +59,9 @@ void Call1(u64 ghidra, u64 a) {
     reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(ghidra))(a);
 }
 u64 Map(u64 buffer) {
-    u64 out = 0;
-    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64*)>(Global(AsyncMap))(buffer, &out);
-    return out;
+    u64 out[2] = {}; // the engine's mapped record: data pointer, size and a zero word (16 bytes)
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64*)>(Global(AsyncMap))(buffer, out);
+    return out[0];
 }
 /// A 32-bit counted engine object: the engine's take-and-drop of one reference around a use (a destroyed object, 0xdeadc0de, is left as it is).
 void TouchRef32(u64 object) {
@@ -533,10 +534,145 @@ u64 PS4_SYSV_ABI StagingReaderEnd(GuestHooks::MidContext*) {
     return 0;
 }
 
+
+namespace {
+std::atomic<u64> fur_calls{0}, fur_pending{0}, fur_packed{0}, furv_runs{0}, furv_same{0}, furv_differ{0};
+
+/// An engine buffer's CPU data: its own storage (+ 0x50) unless it has a GPU copy that is not a plain upload (+ 0x38 -> + 0x20 -> + 0x30).
+u64 BufferData(u64 buffer) {
+    return (R<u64>(buffer + 0x38) == 0 || R<u32>(buffer + 0x40) - 1u < 2u) ? R<u64>(buffer + 0x50) : R<u64>(R<u64>(R<u64>(buffer + 0x38) + 0x20) + 0x30);
+}
+u32 Truncate(float v) {
+    return static_cast<u32>(_mm_cvttss_si64(_mm_set_ss(v))); // the engine's cvttss2si (64-bit, low half used)
+}
+/// The fur results packed for the game: each float4 into four bytes (min with the engine's limit, scaled, truncated; below 0 -> 0). The engine packs groups of
+/// four in a vector loop (NaN -> 0) when its output does not overlap the input, the rest one by one (NaN -> the limit), and so do we.
+void PackFur(u64 src, u64 out, u32 count) {
+    u32 first_scalar = 0;
+    if (count >= 4 && (count & ~3u) != 0) {
+        const u64 src_end = src + 0x10ull * (count - 1) + 0xc;
+        if (out + 4 > src_end || src > out + 4ull * count) {
+            const u32 vector = count & ~3u;
+            for (u32 i = 0; i < vector; ++i) {
+                const u32 lane = i & 3;
+                const float limit = R<float>(Global(0x02528580) + 4 * lane), scale = R<float>(Global(0x02528590) + 4 * lane);
+                u32 packed = 0;
+                for (u32 c = 0; c < 4; ++c) {
+                    const float v = R<float>(src + 0x10ull * i + 4 * c);
+                    const float m = v < limit ? v : limit; // vminps: the limit when either is NaN
+                    if (0.0f <= v) {
+                        packed |= Truncate(m * scale) << (8 * c);
+                    }
+                }
+                W<u32>(out + 4 + 4ull * i, packed);
+            }
+            first_scalar = vector;
+        }
+    }
+    const float limit = R<float>(Global(0x024f1d00)), scale = R<float>(Global(0x024f1d04));
+    for (u32 i = first_scalar; i < count; ++i) {
+        u32 packed = 0;
+        for (u32 c = 0; c < 4; ++c) {
+            const float v = R<float>(src + 0x10ull * i + 4 * c);
+            const float m = v < limit ? v : limit;
+            if (!(0.0f > v)) {
+                packed |= Truncate(m * scale) << (8 * c);
+            }
+        }
+        W<u32>(out + 4 + 4ull * i, packed);
+    }
+}
+
+/// Returns the engine function's value: 0 when no read-back was pending, else the element count + 1.
+u32 FurReadBody(u64 fur, u64 out, u32 channel, bool dry) {
+    const u64 results = R<u64>(fur + (channel != 0 ? 0x470 : 0x480));
+    if (results == 0) {
+        return 0;
+    }
+    const u64 shared = R<u64>(fur + 0x38);
+    if (shared == 0 || R<u32>(shared + 0x2d0) == 0) {
+        return 0;
+    }
+    const u32 second = channel == 0 ? 1 : 0;
+    if (!dry) {
+        u64 mapped[2] = {}; // the engine's mapped-subresource record: data pointer, row pitch, depth pitch (16 bytes)
+        using Map = s32(PS4_SYSV_ABI*)(u64, u64, u32, u32, u32, u32, u64*);
+        if (reinterpret_cast<Map>(Global(0x0247f990))(R<u64>(R<u64>(Global(RenderDevice)) + 0x2d8), R<u64>(shared + 0x2a0 + 8ull * second), 0, 1, 0, 0, mapped) >= 0) {
+            const u64 staging = R<u64>(shared + 0x2c0 + 8ull * second);
+            const u32 stride = R<u32>(staging + 0x44);
+            const u32 size = R<u32>(staging + 0x58);
+            std::memcpy(reinterpret_cast<void*>(BufferData(staging)), reinterpret_cast<const void*>(mapped[0]), size - size % stride);
+        }
+        W<u32>(shared + 0x2d0, 0);
+    }
+    const u32 count = R<u32>(results + 0x48);
+    if (out != 0) {
+        if (!dry) {
+            W<u32>(out, R<u32>(fur + 0x458));
+        }
+        PackFur(BufferData(results), out, count);
+        fur_packed.fetch_add(count, std::memory_order_relaxed);
+    }
+    return count + 1;
+}
+
+thread_local u64 fur_args[3] = {};
+thread_local bool fur_traced = false;
+} // namespace
+
+u64 PS4_SYSV_ABI FurReadResults(u64 fur, u64 out, u64 channel, u64, u64, u64, u64, u64) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    if (VerifyOn("fur")) {
+        fur_args[0] = fur;
+        fur_args[1] = out;
+        fur_args[2] = channel;
+        fur_traced = true;
+        return 0;
+    }
+    const u32 value = FurReadBody(fur, out, static_cast<u32>(channel), false);
+    fur_calls.fetch_add(1, std::memory_order_relaxed);
+    if (value != 0) {
+        fur_pending.fetch_add(1, std::memory_order_relaxed);
+    }
+    return (1ull << 63) | value; // the stub returns `value` to the caller
+}
+
+u64 PS4_SYSV_ABI FurReadResultsEnd(GuestHooks::MidContext* c) {
+    // the engine's common exit (0x01e65132): eax = its return value; its packed output is compared with ours packed again into scratch
+    if (!fur_traced) {
+        return 0;
+    }
+    fur_traced = false;
+    const u64 out = fur_args[1];
+    bool same = true;
+    const u64 results = R<u64>(fur_args[0] + (fur_args[2] != 0 ? 0x470 : 0x480));
+    if (out != 0 && results != 0 && static_cast<u32>(c->rax) != 0) {
+        const u32 count = R<u32>(results + 0x48);
+        std::vector<u8> scratch(4ull * count + 4);
+        PackFur(BufferData(results), reinterpret_cast<u64>(scratch.data()), count);
+        same = std::memcmp(scratch.data() + 4, reinterpret_cast<const void*>(out + 4), 4ull * count) == 0;
+    }
+    const u32 expected = results == 0 ? 0 : static_cast<u32>(c->rax); // the pending word is cleared by now: the value is checked by count
+    if (static_cast<u32>(c->rax) != 0 && results != 0 && expected != R<u32>(results + 0x48) + 1) {
+        same = false;
+    }
+    furv_runs.fetch_add(1, std::memory_order_relaxed);
+    (same ? furv_same : furv_differ).fetch_add(1, std::memory_order_relaxed);
+    return 0;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
     if (n == "readback_reader") {
         return reinterpret_cast<u64>(&StagingReader);
+    }
+    if (n == "readback_fur") {
+        return reinterpret_cast<u64>(&FurReadResults);
+    }
+    if (n == "readback_fur_end") {
+        return reinterpret_cast<u64>(&FurReadResultsEnd);
     }
     if (n == "readback_reader_end") {
         return reinterpret_cast<u64>(&StagingReaderEnd);
@@ -549,6 +685,8 @@ nlohmann::json Report() {
     return {{"enabled", !LegacyOn()},
             {"reader", {{"calls", sr_calls.load()}, {"rays", sr_rays.load()}, {"rays_kept", sr_rays_kept.load()}, {"boxes", sr_boxes.load()},
                         {"boxes_kept", sr_boxes_kept.load()}, {"index", sr_index.load()}, {"hits", sr_hits.load()}, {"items", sr_items.load()}}},
+            {"fur", {{"calls", fur_calls.load()}, {"pending", fur_pending.load()}, {"packed", fur_packed.load()}}},
+            {"fur_verify", {{"runs", furv_runs.load()}, {"same", furv_same.load()}, {"differ", furv_differ.load()}}},
             {"reader_verify", {{"runs", srv_runs.load()}, {"same", srv_same.load()}, {"differ", srv_differ.load()}, {"entries", srv_entries.load()},
                                {"writes", srv_writes.load()}, {"first", srv_first}}}};
 }

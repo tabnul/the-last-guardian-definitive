@@ -19,6 +19,11 @@ namespace Core::NativeReadbacks {
 u64 PS4_SYSV_ABI StagingReader(u64 device, u64 frame, u64, u64, u64, u64, u64 return_address, u64 caller_rsp);
 u64 PS4_SYSV_ABI StagingReaderEnd(GuestHooks::MidContext* context);
 
+/// A11b, the fur results read-back (ghidra 0x01e64c90, `Fur_MapReadGpuResults`): when the fur object's read-back is pending, Map READ of its staging buffer into the
+/// engine buffer's CPU data, the pending word cleared, and with an output array the results packed into bytes. Returns 0 or the element count + 1. Call hook
+/// "readback_fur"; verify TLG_VKB_RB_VERIFY=fur (end hook "readback_fur_end" at 0x01e65132).
+u64 PS4_SYSV_ABI FurReadResults(u64 fur, u64 out, u64 channel, u64, u64, u64, u64 return_address, u64 caller_rsp);
+
 u64 FindHandler(const char* name);
 
 [[nodiscard]] nlohmann::json Report();

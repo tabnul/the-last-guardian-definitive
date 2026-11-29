@@ -2,6 +2,20 @@
   "ghidra_image_base": "0x1000000",
   "hooks": [
     {
+      "name": "ReadbackFurEnd",
+      "ghidra": "0x1e65132",
+      "mode": "mid",
+      "handler": "readback_fur_end",
+      "expect": "488b0e483b4dd075"
+    },
+    {
+      "name": "ReadbackFur",
+      "ghidra": "0x1e64c90",
+      "mode": "call",
+      "handler": "readback_fur",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "ReadbackReaderEnd",
       "ghidra": "0x1c4df65",
       "mode": "mid",
