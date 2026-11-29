@@ -663,6 +663,190 @@ u64 PS4_SYSV_ABI WorldVolumes(u64, u64, u64, u64, u64, u64, u64, u64) {
 }
 
 namespace {
+std::atomic<u64> sweep_runs{0}, sweep_dropped{0};
+} // namespace
+
+u64 PS4_SYSV_ABI AllocatorSweep(u64 classes_held, u64, u64, u64, u64, u64, u64, u64) {
+    // ghidra 0x01d71f80 (edi: the caller holds the class lock): allocators only the table holds (refs 1) are dropped from the table
+    // (0x069ac2c0, top index 0x069ae2c4); their index is freed for reuse unless the frame keeps it
+    if (Off("allocators")) {
+        return 0;
+    }
+    sweep_runs.fetch_add(1, std::memory_order_relaxed);
+    const bool lock_classes = static_cast<u32>(classes_held) == 0;
+    if (lock_classes) {
+        ClassLock();
+    }
+    SpinLock(Global(0x069ac2b0));
+    for (s64 i = R<s32>(Global(0x069ae2c4)); i >= 0; --i) {
+        const u64 slot = Global(0x069ac2c0) + 8ull * static_cast<u64>(i);
+        const u64 a = R<u64>(slot);
+        if (a == 0 || R<u32>(a + 8) != 1) {
+            continue;
+        }
+        if (static_cast<s32>(i) == R<s32>(Global(0x069ae2c4))) {
+            W<s32>(Global(0x069ae2c4), static_cast<s32>(i) - 1);
+        }
+        const s32 index = R<s32>(a + 0x18);
+        const u64 app = R<u64>(Global(App));
+        const bool keep = app != 0 && R<u32>(app + 0xf38) == 1 && (R<u8>(Global(0x069ae2c0)) & 1) != 0 &&
+                          index < R<s32>(Global(0x069ae2c8)) && R<u32>(app + 0xf88) != 0;
+        if (!keep) {
+            W<s32>(a + 0x18, -1);
+            if (R<u64>(GuestTcb() - 0x40) == a) {
+                W<u64>(GuestTcb() - 0x40, 0);
+            }
+            const s32 low = R<s32>(Global(0x069ae2cc));
+            W<s32>(Global(0x069ae2cc), low <= index ? low : index);
+            W<s32>(Global(0x069ae2d0), R<s32>(Global(0x069ae2d0)) - 1);
+        }
+        Release(std::atomic_ref<u64>(*reinterpret_cast<u64*>(slot)).exchange(0));
+        sweep_dropped.fetch_add(1, std::memory_order_relaxed);
+    }
+    std::atomic_ref<u32>(*reinterpret_cast<u32*>(Global(0x069ac2b0))).store(0);
+    if (lock_classes) {
+        ClassUnlock();
+    }
+    return 1ull << 63;
+}
+
+namespace {
+std::atomic<u64> event_task_runs{0}, event_added{0}, event_dropped{0};
+/// The event lists' link (+ 0x38 next, + 0x40 the address that points at this node).
+void EventUnlink(u64 node) {
+    const u64 next = R<u64>(node + 0x38);
+    if (next != 0) {
+        W<u64>(next + 0x40, R<u64>(node + 0x40));
+    }
+    if (const u64 back = R<u64>(node + 0x40); back != 0) {
+        W<u64>(back, R<u64>(node + 0x38));
+    }
+    W<u64>(node + 0x38, 0);
+    W<u64>(node + 0x40, 0);
+}
+void EventPushFront(u64 head_at, u64 node) {
+    if (const u64 first = R<u64>(head_at); first != 0) {
+        W<u64>(first + 0x40, node + 0x38);
+    }
+    W<u64>(node + 0x38, R<u64>(head_at));
+    W<u64>(node + 0x40, head_at);
+    W<u64>(head_at, node);
+}
+/// One pointer appended to an engine array (data + 0, count + 8, capacity + 0xc, allocator + 0x10); growth count + min(count / 2 + 1,
+/// 0x80000), reallocated by the block's owner (header kind 10).
+void ArrayPush8(u64 array_at, u64 value) {
+    const u32 index = R<u32>(array_at + 8);
+    const u32 count = index + 1;
+    W<u32>(array_at + 8, count);
+    if (count > R<u32>(array_at + 0xc)) {
+        u32 step = (count >> 1) + 1;
+        step = step < 0x80000 ? step : 0x80000;
+        u32 capacity = step + count;
+        capacity = capacity < 0x1fffffff ? capacity : 0x1fffffff;
+        W<u32>(array_at + 0xc, capacity);
+        const u64 old = R<u64>(array_at);
+        u64 fresh;
+        if (old != 0) {
+            const u32 header = R<u32>(old - 0x10);
+            const u64 a = (header & 0xff) == 10 ? AllocatorAt(header >> 16) : 0;
+            fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(a, 0x28))(a, old, u64{capacity} * 8, 8, 1);
+        } else {
+            const u64 a = AllocatorAt(R<u32>(array_at + 0x10));
+            fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(a, 0x20))(a, u64{capacity} * 8, 8, 1);
+        }
+        W<u64>(array_at, fresh);
+    }
+    W<u64>(R<u64>(array_at) + 8ull * index, value);
+}
+} // namespace
+
+u64 PS4_SYSV_ABI EventTask(u64, u64, u64, u64, u64, u64, u64, u64) {
+    // Task:Event (ghidra 0x01d0bd70 -> 0x01d2ab50(event manager, phase 0))
+    if (Off("events")) {
+        return 0;
+    }
+    event_task_runs.fetch_add(1, std::memory_order_relaxed);
+    const u64 mgr = R<u64>(R<u64>(Global(App)) + 0xd0);
+    // the manager's recursive lock (mutex + 0, owner + 8, depth + 0x10)
+    if (const u64 self = CallA(PthreadSelf); R<u64>(mgr + 8) != self) {
+        CallA(MutexLock, mgr);
+        W<u64>(mgr + 8, self);
+    }
+    W<s32>(mgr + 0x10, R<s32>(mgr + 0x10) + 1);
+    const u64 active = mgr + 0x30; // the handler array; lists: + 0x18 new, + 0x20 dropped, + 0x28 live
+    ArrayLock(active);
+    // the dropped list: handlers only the manager holds end (their sounds released, 0x01d2a190, once per count); the rest live again
+    const u64 sounds = R<u64>(Global(0x069a25d0));
+    for (u64 node = R<u64>(mgr + 0x20); node != 0;) {
+        const u64 next = R<u64>(node + 0x38);
+        EventUnlink(node);
+        if (R<u32>(node + 8) == 1) {
+            const u64 held_at = node + 0x48;
+            if (const u64 held = R<u64>(held_at); held != 0 && R<u32>(held + 0x30) != 0) {
+                for (s32 i = R<s32>(held + 0x30) - 1; i >= 0; --i) {
+                    const u64 e = R<u64>(R<u64>(held_at) + 0x28) + 0xcull * static_cast<u32>(i);
+                    for (u32 k = R<u32>(e + 8); k != 0; --k) {
+                        CallA(0x01d2a190, sounds, e, e + 4, held_at);
+                    }
+                }
+            }
+            Release(node);
+            event_dropped.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            EventPushFront(mgr + 0x28, node);
+            ArrayPush8(active, node);
+        }
+        node = next;
+    }
+    // the new list (under its own lock + 0x4c): live unless only the manager holds it
+    SpinLock(mgr + 0x4c);
+    for (u64 node = R<u64>(mgr + 0x18); node != 0;) {
+        const u64 next = R<u64>(node + 0x38);
+        EventUnlink(node);
+        if (R<u32>(node + 8) == 1) {
+            EventPushFront(mgr + 0x20, node);
+        } else {
+            EventPushFront(mgr + 0x28, node);
+            ArrayPush8(active, node);
+            event_added.fetch_add(1, std::memory_order_relaxed);
+        }
+        node = next;
+    }
+    SpinUnlock(mgr + 0x4c);
+    // live handlers only the manager holds move to the dropped list (swap with the last)
+    u32 n = R<u32>(mgr + 0x38);
+    for (u32 i = 0; i < n; ++i) {
+        const u64 node = R<u64>(R<u64>(active) + 8ull * i);
+        if (R<u32>(node + 8) != 1) {
+            continue;
+        }
+        EventUnlink(node);
+        EventPushFront(mgr + 0x20, node);
+        if (const u32 count = R<u32>(mgr + 0x38); count - 1 > i) {
+            W<u64>(R<u64>(active) + 8ull * i, R<u64>(R<u64>(active) + 8ull * (count - 1)));
+        }
+        W<u32>(mgr + 0x38, R<u32>(mgr + 0x38) - 1);
+        --n;
+        --i;
+    }
+    W<u32>(mgr + 0x48, R<u32>(mgr + 0x38));
+    ArrayUnlock(active);
+    W<s32>(mgr + 0x10, R<s32>(mgr + 0x10) - 1);
+    if (R<s32>(mgr + 0x10) == 0) {
+        W<u64>(mgr + 8, 0);
+        CallA(MutexUnlock, mgr);
+    }
+    // the phase-0 handlers run (0x01d27c60)
+    for (u32 i = 0, count = R<u32>(mgr + 0x38); i < count; ++i) {
+        const u64 h = R<u64>(R<u64>(mgr + 0x30) + 8ull * i);
+        if (R<u32>(h + 0x68) == 0) {
+            CallA(0x01d27c60, h);
+        }
+    }
+    return 1ull << 63;
+}
+
+namespace {
 void EventPhase(u32 phase) {
     event_runs[phase - 1].fetch_add(1, std::memory_order_relaxed);
     const u64 events = R<u64>(R<u64>(Global(App)) + 0xd0);
@@ -703,6 +887,12 @@ u64 FindHandler(const char* name) {
     if (n == "world_step") {
         return reinterpret_cast<u64>(&WorldStep);
     }
+    if (n == "world_event") {
+        return reinterpret_cast<u64>(&EventTask);
+    }
+    if (n == "world_allocator_sweep") {
+        return reinterpret_cast<u64>(&AllocatorSweep);
+    }
     if (n == "world_volumes") {
         return reinterpret_cast<u64>(&WorldVolumes);
     }
@@ -727,11 +917,14 @@ nlohmann::json Report() {
                      {"expired", gom_expired.load()}}},
             {"region", {{"runs", region_runs.load()}, {"loads", region_loads.load()}, {"unloads", region_unloads.load()}}},
             {"step", {{"runs", step_runs.load()}, {"jobs", step_jobs.load()}, {"gathered", gathered}}},
+            {"allocator_sweep", {{"runs", sweep_runs.load()}, {"dropped", sweep_dropped.load()}}},
             {"volumes", {{"runs", volume_runs.load()}, {"nodes", volume_nodes.load()}, {"big", volume_big.load()},
                          {"pending", volume_pending.load()}, {"last_total", R<u32>(R<u64>(R<u64>(Global(App)) + 0x108) + 0x28)}}},
             {"transform", {{"runs", transform_runs.load()}, {"attached", transform_attach.load()}, {"nodes", transform_nodes.load()},
                            {"jobs", transform_jobs.load()}, {"last_total", R<u32>(R<u64>(R<u64>(Global(App)) + 0x108) + 0x320)}}},
-            {"events", {{"pre_physics", {event_runs[0].load(), event_handlers[0].load()}},
+            {"events", {{"task", {event_task_runs.load(), event_added.load(), event_dropped.load()}},
+                        {"live", R<u32>(R<u64>(R<u64>(Global(App)) + 0xd0) + 0x38)},
+                        {"pre_physics", {event_runs[0].load(), event_handlers[0].load()}},
                         {"begin_frame", {event_runs[1].load(), event_handlers[1].load()}}}}};
 }
 

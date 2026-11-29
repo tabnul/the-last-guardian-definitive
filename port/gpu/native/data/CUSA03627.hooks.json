@@ -537,6 +537,20 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "WorldEvent",
+      "ghidra": "0x1d0bd70",
+      "mode": "call",
+      "handler": "world_event",
+      "expect": "488b05c95dc90431"
+    },
+    {
+      "name": "AllocatorSweep",
+      "ghidra": "0x1d71f80",
+      "mode": "call",
+      "handler": "world_allocator_sweep",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "WorldVolumes",
       "ghidra": "0x1d0c990",
       "mode": "call",

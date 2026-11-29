@@ -33,6 +33,14 @@ u64 PS4_SYSV_ABI WorldTransform(u64, u64, u64, u64, u64, u64, u64, u64);
 /// pending ring finished under the world write lock. Call hook "world_volumes".
 u64 PS4_SYSV_ABI WorldVolumes(u64, u64, u64, u64, u64, u64, u64, u64);
 
+/// A17d, the frame's allocator sweep (ghidra 0x01d71f80, edi != 0: the caller holds the class lock): allocators held only by the allocator
+/// table are dropped from it. Call hook "world_allocator_sweep".
+u64 PS4_SYSV_ABI AllocatorSweep(u64 classes_held, u64, u64, u64, u64, u64, u64, u64);
+
+/// A17d, Task:Event (ghidra 0x01d0bd70 -> 0x01d2ab50(event manager app + 0xd0, phase 0)): the manager's handler lists settled (dropped
+/// handlers end, new ones go live, live ones only the manager holds are dropped), then the phase-0 handlers run. Call hook "world_event".
+u64 PS4_SYSV_ABI EventTask(u64, u64, u64, u64, u64, u64, u64, u64);
+
 /// A17d, Task:EventPrePhysics / Task:EventBeginFrame (ghidra 0x01d0bf50 / 0x01d0c180): every event handler of that phase (+ 0x68 == 1 / 2)
 /// of the event manager (app + 0xd0, list + 0x30) run (0x01d27c60). Call hooks "world_event_pre_physics", "world_event_begin_frame".
 u64 PS4_SYSV_ABI EventPrePhysics(u64, u64, u64, u64, u64, u64, u64, u64);
