@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
+#include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
 #include "common/logging/log.h"
@@ -41,6 +42,7 @@ u64 GuestTcb() {
 
 constexpr u64 MutexLock = 0x024bdbf8, MutexUnlock = 0x024bdbb8, HeapDump = 0x0246cef0;
 
+std::atomic<u64> sys_allocs{0}, sys_reallocs{0}, sys_frees{0}, sys_owns{0}, sys_rehomes{0}, sys_rehome_moved{0}, sys_destroyed{0};
 std::atomic<u64> allocs{0}, alloc_bytes{0}, alloc_failed{0}, top_down{0}, long_life{0}, frees{0}, free_bytes{0}, free_unknown{0}, free_lost{0},
     queries{0}, splits{0}, no_record{0};
 
@@ -364,6 +366,174 @@ u64 PS4_SYSV_ABI FreeSpace(u64 heap, u64 out, u64, u64, u64, u64) {
     return 1;
 }
 
+// ===== A17a, the engine's malloc-backed allocator class (vtable 0x026ea090, table 0x069ac2c0 entries of kind 0): every block carries a 16-byte header
+// before it: kind byte 10, the allocator's table index (+ 0x18 of the allocator) at + 2, the rounded size at + 4, the C library size at + 8.
+namespace {
+constexpr u64 LibcMalloc = 0x024bdc18, LibcFree = 0x024bdc08, LibcMemalign = 0x024bee68, LibcRealloc = 0x024bee78, LibcReallocAlign = 0x024bee88,
+              MspaceUsableSize = 0x024bd828, GlobalRealloc = 0x01208010, AllocatorBase = 0x026e9ff0, SplitAddress = 0x068322c0;
+u64 Libc1(u64 fn, u64 a) {
+    return reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(Global(fn))(a);
+}
+u64 Libc2(u64 fn, u64 a, u64 b) {
+    return reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64)>(Global(fn))(a, b);
+}
+u64 Libc3(u64 fn, u64 a, u64 b, u64 c) {
+    return reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(fn))(a, b, c);
+}
+u64 Header(u64 allocator, u64 block, u32 rounded, u64 total) {
+    W<u8>(block, 10);
+    W<u16>(block + 2, R<u16>(allocator + 0x18));
+    W<u32>(block + 4, rounded);
+    W<u32>(block + 8, static_cast<u32>(total));
+    return block + 0x10;
+}
+} // namespace
+
+u64 PS4_SYSV_ABI SysAlloc(u64 allocator, u64 size_arg, u64 align_arg, u64, u64, u64, u64, u64) {
+    // vtable + 0x20 (ghidra 0x01d723f0): size, alignment (both 32-bit); the alignment at least 32, the size rounded to it, + 16 for the header
+    if (LegacyOn()) {
+        return 0;
+    }
+    sys_allocs.fetch_add(1, std::memory_order_relaxed);
+    const u32 size = static_cast<u32>(size_arg), align = static_cast<u32>(align_arg);
+    if (size == 0) {
+        return 1ull << 63;
+    }
+    const u32 a = align > 0x20 ? align : 0x20;
+    const u32 rounded = (size + a - 1) & (0 - a);
+    const u64 total = u64{rounded} + 0x10;
+    const u64 block = align >= 0x21 ? Libc2(LibcMemalign, a, total) : Libc1(LibcMalloc, total);
+    return (1ull << 63) | (block == 0 ? 0 : Header(allocator, block, rounded, total));
+}
+
+u64 PS4_SYSV_ABI SysRealloc(u64 allocator, u64 ptr, u64 size_arg, u64 align_arg, u64, u64, u64, u64) {
+    // vtable + 0x28 (ghidra 0x01d72470): size 0 frees; the same rounded size keeps the block; else the C library's realloc (or memalign for none)
+    if (LegacyOn()) {
+        return 0;
+    }
+    sys_reallocs.fetch_add(1, std::memory_order_relaxed);
+    const u32 size = static_cast<u32>(size_arg), align = static_cast<u32>(align_arg);
+    if (size == 0) {
+        if (ptr != 0) {
+            Libc1(LibcFree, ptr - 0x10);
+        }
+        return 1ull << 63;
+    }
+    const u32 a = align > 0x20 ? align : 0x20;
+    u32 rounded = (size + a - 1) & (0 - a);
+    u64 block = 0, total = 0;
+    if (ptr != 0) {
+        if (R<u32>(ptr - 0xc) == rounded) {
+            return (1ull << 63) | ptr;
+        }
+        total = u64{rounded} + 0x10;
+        block = align >= 0x21 ? Libc3(LibcReallocAlign, ptr - 0x10, total, a) : Libc2(LibcRealloc, ptr - 0x10, total);
+    } else {
+        if (rounded == 0) {
+            return 1ull << 63;
+        }
+        rounded = (a - 1 + rounded) & (0 - a);
+        total = u64{rounded} + 0x10;
+        block = align >= 0x21 ? Libc2(LibcMemalign, a, total) : Libc1(LibcMalloc, total);
+    }
+    return (1ull << 63) | (block == 0 ? 0 : Header(allocator, block, rounded, total));
+}
+
+u64 PS4_SYSV_ABI SysFree(GuestHooks::MidContext* c) {
+    // vtable + 0x30 (ghidra 0x01d72550; mid hook after its null test, at 0x01d72555): the block with its header back to the C library
+    if (LegacyOn()) {
+        return 0;
+    }
+    sys_frees.fetch_add(1, std::memory_order_relaxed);
+    Libc1(LibcFree, c->rsi - 0x10);
+    return Global(0x01d72561); // its ret
+}
+
+u64 PS4_SYSV_ABI SysOwns(u64 allocator, u64 ptr, u64, u64, u64, u64, u64, u64) {
+    // vtable + 0x38 (ghidra 0x01d72570): the block's header names this allocator
+    if (LegacyOn()) {
+        return 0;
+    }
+    sys_owns.fetch_add(1, std::memory_order_relaxed);
+    const u32 header = R<u32>(ptr - 0x10);
+    const u64 owner = (header & 0xff) == 10 ? R<u64>(Global(0x069ac2c0) + 8ull * (header >> 16)) : 0;
+    return (1ull << 63) | (allocator == owner ? 1u : 0u);
+}
+
+u64 PS4_SYSV_ABI SysRehome(u64, u64 ptr, u64, u64, u64, u64, u64, u64) {
+    // vtable + 0x18 (ghidra 0x01d72390): a block in the wrong one of the C library's two spaces (small below 0x480001 bytes, large; split at the
+    // address 0x068322c0 holds) moved over by the global realloc; the new block, or the old when it failed
+    if (LegacyOn()) {
+        return 0;
+    }
+    sys_rehomes.fetch_add(1, std::memory_order_relaxed);
+    if (ptr == 0) {
+        return 1ull << 63;
+    }
+    const u64 block = ptr - 0x10;
+    const u64 usable = Libc1(MspaceUsableSize, block);
+    const bool high = block >= R<u64>(Global(SplitAddress));
+    const bool small = usable < 0x480001;
+    if (small == high) {
+        sys_rehome_moved.fetch_add(1, std::memory_order_relaxed);
+        const u64 moved = Libc2(GlobalRealloc, block, usable);
+        return (1ull << 63) | (moved != 0 ? moved + 0x10 : ptr);
+    }
+    return (1ull << 63) | ptr;
+}
+
+u64 PS4_SYSV_ABI SysDestroy(u64 allocator, u64, u64, u64, u64, u64, u64, u64) {
+    // vtable + 0 (ghidra 0x01d72330): back to the base allocator class, its name freed
+    if (LegacyOn()) {
+        return 0;
+    }
+    sys_destroyed.fetch_add(1, std::memory_order_relaxed);
+    W<u64>(allocator, Global(AllocatorBase));
+    Libc1(LibcFree, R<u64>(allocator + 0x10));
+    return 1;
+}
+
+u64 PS4_SYSV_ABI SysDelete(u64 allocator, u64, u64, u64, u64, u64, u64, u64) {
+    // vtable + 8 (ghidra 0x01d72350): as + 0, then the allocator object itself freed (its own header's freed bit set)
+    if (LegacyOn()) {
+        return 0;
+    }
+    sys_destroyed.fetch_add(1, std::memory_order_relaxed);
+    W<u64>(allocator, Global(AllocatorBase));
+    Libc1(LibcFree, R<u64>(allocator + 0x10));
+    if (allocator != 0) {
+        W<u8>(allocator - 0x10, R<u8>(allocator - 0x10) | 0x80);
+        Libc1(LibcFree, allocator - 0x10);
+    }
+    return 1;
+}
+
+u64 FindHandler(const char* name) {
+    const std::string_view n{name};
+    if (n == "mem_sys_alloc") {
+        return reinterpret_cast<u64>(&SysAlloc);
+    }
+    if (n == "mem_sys_realloc") {
+        return reinterpret_cast<u64>(&SysRealloc);
+    }
+    if (n == "mem_sys_free") {
+        return reinterpret_cast<u64>(&SysFree);
+    }
+    if (n == "mem_sys_owns") {
+        return reinterpret_cast<u64>(&SysOwns);
+    }
+    if (n == "mem_sys_rehome") {
+        return reinterpret_cast<u64>(&SysRehome);
+    }
+    if (n == "mem_sys_destroy") {
+        return reinterpret_cast<u64>(&SysDestroy);
+    }
+    if (n == "mem_sys_delete") {
+        return reinterpret_cast<u64>(&SysDelete);
+    }
+    return 0;
+}
+
 bool Owned() {
     return !LegacyOn();
 }
@@ -418,7 +588,21 @@ nlohmann::json CheckHeap(u64 heap) {
 
 nlohmann::json Report() {
     const u64 holder = R<u64>(Global(0x06b03558));
+    // the allocator table: index -> class (vtable) and name
+    nlohmann::json table = nlohmann::json::object();
+    for (u32 i = 0; i < 0x400; ++i) {
+        const u64 a = R<u64>(Global(0x069ac2c0) + 8ull * i);
+        if (a == 0) {
+            continue;
+        }
+        const u64 vt = R<u64>(a) - NativeDraw::ImageBase() + 0x1000000;
+        const u64 name = R<u64>(a + 0x10);
+        table[fmt::format("{}", i)] = fmt::format("{:x} {}", vt, name != 0 ? reinterpret_cast<const char*>(name) : "");
+    }
     return {{"enabled", !LegacyOn()},
+            {"allocators", table},
+            {"sys", {{"allocs", sys_allocs.load()}, {"reallocs", sys_reallocs.load()}, {"frees", sys_frees.load()}, {"owns", sys_owns.load()},
+                     {"rehomes", sys_rehomes.load()}, {"rehome_moved", sys_rehome_moved.load()}, {"destroyed", sys_destroyed.load()}}},
             {"garlic", holder != 0 ? CheckHeap(R<u64>(holder + 0x100b8)) : nlohmann::json(nullptr)},
             {"onion", holder != 0 ? CheckHeap(R<u64>(holder + 0x100e8)) : nlohmann::json(nullptr)},
             {"gomalloc",

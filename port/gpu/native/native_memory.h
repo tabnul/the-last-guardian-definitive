@@ -32,6 +32,12 @@ u64 PS4_SYSV_ABI FreeSpace(u64 heap, u64 out, u64, u64, u64, u64);
 /// plain result) unless TLG_LEGACY_ENGINE_MEMORY=1, then the engine's original entry.
 bool Owned();
 u64 Entry(const char* hook);
+
+/// A17a, the engine's malloc-backed allocator class (vtable 0x026ea090; allocator table 0x069ac2c0 entries of that kind): allocate (+ 0x20, 0x01d723f0),
+/// reallocate (+ 0x28, 0x01d72470), free (+ 0x30, mid hook after its null test 0x01d72555), owns (+ 0x38, 0x01d72570), re-home (+ 0x18, 0x01d72390),
+/// destroy (+ 0, 0x01d72330) and delete (+ 8, 0x01d72350). The other kind (vtable 0x026ea040) is Doug Lea's dlmalloc (an mspace in a block of its
+/// own): third-party code like Havok, entry / exit only; it stays.
+u64 FindHandler(const char* name);
 nlohmann::json Report();
 
 } // namespace Core::NativeMemory
