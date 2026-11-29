@@ -350,6 +350,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "AiManagerTick",
+      "ghidra": "0x1294860",
+      "mode": "call",
+      "handler": "ai_manager_tick",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "AiCondorTick",
       "ghidra": "0x1295ff0",
       "mode": "call",

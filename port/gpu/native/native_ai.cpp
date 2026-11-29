@@ -545,10 +545,201 @@ u64 PS4_SYSV_ABI ProbeGrids(u64 manager, u64, u64, u64, u64, u64, u64, u64) {
     return dry ? 0 : 1; // verifying: the engine does the tick
 }
 
+
+namespace {
+std::atomic<u64> manager_runs{0}, manager_added{0}, manager_removed{0}, manager_released{0}, manager_updates{0}, manager_jobs{0};
+
+/// The engine's short sleep while a spin lock is held elsewhere: a 100 us one-shot timer on the thread's sleep queue (TCB - 0x28), waited 1 us.
+void Nap(u64 tcb) {
+    struct {
+        s64 sec, nsec;
+    } when{0, 100000};
+    u32 timeout = 1;
+    const u64 queue = R<u64>(tcb - 0x28);
+    if (static_cast<s32>(CallG(0x024bd928, queue, u64{0}, reinterpret_cast<u64>(&when), u64{0})) == 0) {
+        alignas(16) u8 event[64] = {};
+        u32 got = 0;
+        if (static_cast<s32>(CallG(0x024bd8b8, queue, reinterpret_cast<u64>(event), u64{1}, reinterpret_cast<u64>(&got),
+                                   reinterpret_cast<u64>(&timeout))) != 0) {
+            CallG(0x024bd898, queue, u64{0});
+        }
+    } else {
+        CallG(0x024bd908, u64{1});
+    }
+}
+/// An entity's links in the manager's lists: next + 0x38, the address that points at it + 0x40.
+void Unlink(u64 node) {
+    const u64 next = R<u64>(node + 0x38);
+    if (next != 0) {
+        W<u64>(next + 0x40, R<u64>(node + 0x40));
+    }
+    if (const u64 back = R<u64>(node + 0x40); back != 0) {
+        W<u64>(back, R<u64>(node + 0x38));
+    }
+    W<u64>(node + 0x38, 0);
+    W<u64>(node + 0x40, 0);
+}
+void LinkFront(u64 head, u64 node) {
+    u64 first = 0;
+    if (const u64 old = R<u64>(head); old != 0) {
+        W<u64>(old + 0x40, node + 0x38);
+        first = R<u64>(head);
+    }
+    W<u64>(node + 0x38, first);
+    W<u64>(node + 0x40, head);
+    W<u64>(head, node);
+}
+/// Appends to the manager's entity array (+ 0x28, count + 0x30, capacity + 0x34, allocator index + 0x38), growing it by half (at most 0x80000) as the
+/// engine's array does.
+void Push(u64 manager, u64 node) {
+    const u64 count_capacity = R<u64>(manager + 0x30);
+    const u32 old = static_cast<u32>(count_capacity), count = old + 1;
+    W<u32>(manager + 0x30, count);
+    u64 items;
+    if (count > static_cast<u32>(count_capacity >> 32)) {
+        u32 capacity = (count >> 1) + 1;
+        if (capacity >= 0x80000) {
+            capacity = 0x80000;
+        }
+        capacity += count;
+        if (capacity >= 0x1fffffff) {
+            capacity = 0x1fffffff;
+        }
+        W<u32>(manager + 0x34, capacity);
+        const u64 bytes = capacity << 3;
+        if (const u64 storage = R<u64>(manager + 0x28); storage != 0) {
+            const u32 header = R<u32>(storage - 0x10);
+            const u64 allocator = (header & 0xff) == 10 ? R<u64>(Global(0x069ac2c0) + 8ull * (header >> 16)) : 0;
+            items = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Virtual(allocator, 0x28))(allocator, storage, bytes, 8, 1);
+        } else {
+            const u64 allocator = R<u64>(Global(0x069ac2c0) + 8ull * R<u32>(manager + 0x38));
+            items = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Virtual(allocator, 0x20))(allocator, bytes, 8, 1);
+        }
+        W<u64>(manager + 0x28, items);
+    } else {
+        items = R<u64>(manager + 0x28);
+    }
+    W<u64>(items + 8ull * old, node);
+}
+u64 AiWorld() {
+    return R<u64>(R<u64>(Global(0x06832568)) + 0x38);
+}
+/// Adds an entity to the live list (+ 0x20) and array, and tells the AI world (0x01290c80).
+void AddLive(u64 manager, u64 node) {
+    LinkFront(manager + 0x20, node);
+    Push(manager, node);
+    CallG(0x01290c80, AiWorld(), node);
+    manager_added.fetch_add(1, std::memory_order_relaxed);
+}
+} // namespace
+
+u64 PS4_SYSV_ABI ManagerTick(u64 manager, u64, u64, u64, u64, u64, u64, u64) {
+    // A14d (0x01294860, an Ai2 task's step): the manager's bookkeeping, then the characters. 0x01290420 on the array first; the parked list (+ 0x18): an
+    // entity only the manager holds (count + 8 = 1) is released, others go live; under the spin lock + 0x44 the new list (+ 0x10): held only by the
+    // manager -> parked, else live; then live entities held only by the manager leave the array (swap with the last) for the parked list, the AI world
+    // told (0x01290550); + 0x40 = the live count; lock + 0x3c freed. With a positive step: 0x014ff0c0 (+ 0x900), each active character's update
+    // (slot + 0x98), and a child job for each (0x01295090, vtable 026d1200).
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 tcb = __readgsqword(runtime_thread_tcb_offset());
+    CallG(0x01290420, manager + 0x28);
+    for (u64 node = R<u64>(manager + 0x18); node != 0;) {
+        const u64 next = R<u64>(node + 0x38);
+        Unlink(node);
+        if (R<u32>(node + 8) != 1) {
+            AddLive(manager, node);
+        } else {
+            std::atomic_ref<u32> count(*reinterpret_cast<u32*>(node + 8));
+            if (count.fetch_sub(1) == 1) {
+                if ((R<u8>(tcb - 0x48) & 1) == 1) {
+                    count.store(0xdeadc0deu);
+                    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Virtual(node, 0x10))(node);
+                } else {
+                    CallG(0x01cd54c0, node);
+                }
+            }
+            manager_released.fetch_add(1, std::memory_order_relaxed);
+        }
+        node = next;
+    }
+    std::atomic_ref<u32> lock(*reinterpret_cast<u32*>(manager + 0x44));
+    for (u32 free = 0; !lock.compare_exchange_strong(free, 1); free = 0) {
+        Nap(tcb);
+    }
+    for (u64 node = R<u64>(manager + 0x10); node != 0;) {
+        const u64 next = R<u64>(node + 0x38);
+        Unlink(node);
+        if (R<u32>(node + 8) == 1) {
+            LinkFront(manager + 0x18, node);
+        } else {
+            AddLive(manager, node);
+        }
+        node = next;
+    }
+    {
+        u32 held = 1;
+        lock.compare_exchange_strong(held, 0);
+    }
+    u32 limit = R<u32>(manager + 0x30);
+    for (u32 i = 0; i < limit; ++i) {
+        const u64 node = R<u64>(R<u64>(manager + 0x28) + 8ull * static_cast<s32>(i));
+        if (R<u32>(node + 8) != 1) {
+            continue;
+        }
+        Unlink(node);
+        LinkFront(manager + 0x18, node);
+        const u32 count = R<u32>(manager + 0x30);
+        if (count - 1 > i) {
+            const u64 items = R<u64>(manager + 0x28);
+            W<u64>(items + 8ull * i, R<u64>(items + 8ull * (count - 1)));
+        }
+        W<u32>(manager + 0x30, R<u32>(manager + 0x30) - 1);
+        CallG(0x01290550, AiWorld(), node);
+        manager_removed.fetch_add(1, std::memory_order_relaxed);
+        --limit;
+        --i;
+    }
+    W<u32>(manager + 0x40, R<u32>(manager + 0x30));
+    {
+        u32 held = 1;
+        std::atomic_ref<u32>(*reinterpret_cast<u32*>(manager + 0x3c)).compare_exchange_strong(held, 0);
+    }
+    const u32 step_bits = R<u32>(R<u64>(Global(App)) + 0x19c);
+    float step;
+    std::memcpy(&step, &step_bits, 4);
+    if (!(0.0f >= step)) {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(float, u64)>(Global(0x014ff0c0))(step, R<u64>(manager + 0x900));
+        const u32 count = R<u32>(manager + 0x30);
+        for (u32 i = 0; i < count; ++i) {
+            const u64 entity = R<u64>(R<u64>(manager + 0x28) + 8ull * static_cast<s32>(i));
+            if (Active(entity) && IsA(entity, TypeAiCharacter)) {
+                reinterpret_cast<void(PS4_SYSV_ABI*)(float, u64)>(Virtual(entity, 0x98))(step, entity);
+                manager_updates.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        const u32 count2 = R<u32>(manager + 0x30);
+        for (u32 i = 0; i < count2; ++i) {
+            const u64 entity = R<u64>(R<u64>(manager + 0x28) + 8ull * static_cast<s32>(i));
+            if (Active(entity) && IsA(entity, TypeAiCharacter)) {
+                JobDescriptor desc{};
+                desc.callback = Global(0x01295090);
+                DropJob(StartJob(desc, 0x026d1200, entity, step_bits));
+                manager_jobs.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    }
+    manager_runs.fetch_add(1, std::memory_order_relaxed);
+    return 1;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
     if (n == "ai_condor_tick") {
         return reinterpret_cast<u64>(&CondorTick);
+    }
+    if (n == "ai_manager_tick") {
+        return reinterpret_cast<u64>(&ManagerTick);
     }
     if (n == "ai_probe_grids") {
         return reinterpret_cast<u64>(&ProbeGrids);
@@ -574,6 +765,8 @@ nlohmann::json Report() {
             {"condor_tick", {{"runs", condor_runs.load()}, {"character_updates", condor_char.load()}, {"simple_updates", condor_simple.load()},
                              {"condor_lua", condor_lua.load()}}},
             {"entity_jobs", {{"runs", jobs_runs.load()}, {"jobs", jobs_started.load()}}},
+            {"manager_tick", {{"runs", manager_runs.load()}, {"added", manager_added.load()}, {"removed", manager_removed.load()},
+                              {"released", manager_released.load()}, {"updates", manager_updates.load()}, {"jobs", manager_jobs.load()}}},
             {"probe_grids", {{"runs", probe_runs.load()}, {"updates", probe_updates.load()}, {"grids", probe_grids.load()}, {"cells", probe_cells.load()},
                              {"queued", probe_queued.load()}, {"verify_same", verify_same.load()}, {"verify_differ", verify_differ.load()},
                              {"verify_first", [] { std::scoped_lock lock(verify_lock); return verify_first; }()}}},
