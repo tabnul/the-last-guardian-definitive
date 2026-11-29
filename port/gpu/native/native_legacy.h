@@ -12,6 +12,9 @@
 /// TLG_LEGACY_GENERATORS (57), TLG_LEGACY_BIND_BY_ADDRESS (56), TLG_LEGACY_RESOLVE_AT_CAPTURE (64), TLG_LEGACY_ONE_RECORDER (65; TLG_VKB_RECORDERS=1 is the single
 /// recorder), TLG_LEGACY_ENGINE_PS4_CALLS (76), TLG_LEGACY_TARGET_WORDS (77), TLG_LEGACY_LAYOUT_AT_BIND (66). Each passed its picture check; the old code is in git
 /// (bisect by commit). The whole PS4 backend path (TLG_VKB unset) stays until the owner's long play.
+///
+/// Engine ownership plan (2026-11-28, branches own-a<N>-*): TLG_LEGACY_ENGINE_PASS_LOOPS=1 (A5) gives the forward / decal / skinning / wet / instancing loops and Z views
+/// 0 / 5 / 6 / 7 back to the engine.
 /// Open backend switch (2026-11-17, api-contract.md W5 / L5 / L6 / L8, until its picture check): TLG_LEGACY_UPLOAD_BATCH=1 uploads a texture's new contents in the batch that
 /// runs before the frame (no order with the frame's work) instead of a job of the frame stream at the engine's call, and moved textures are not followed.
 /// Open backend switch (2026-11-17, api-contract.md Y6, until its picture check): TLG_LEGACY_ASYNCMAP_DEVICE=1 keeps our device copy of a buffer the engine hands the CPU
