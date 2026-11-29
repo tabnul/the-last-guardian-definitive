@@ -152,6 +152,16 @@
 // + 0x3bc = S + 0xd0, + 0x3d0 = per lane (+ 0x4404 & 0x02523990 lane) ? 0x02523930 lane : 0; UpdateSubresource (V + 0x1450 <- V + 0x310) on the graphics context.
 // After: r13 = the graphics context, r14 = V, rbx = the sample count, the slots the passes read (rsp + 0x250 .. + 0x3c8).
 //
+// S17b (L6995-7500), V = the fog object, all on the graphics context G. With samples: the tile grid = the screen (0x069b1820: w = bits 1..15, h = bits 17..)
+// / 32; when the tile texture V + 0x1478 is missing or of another size: a new RenderTexture (0x68 bytes, 0x01c80b60, vtable 0x026e74c0) created by 0x01c96220
+// (w, h, format 0x3d, 1 mip, flags 0xa8) with its render target view (0x98 bytes: vtable 0x026fe3b0, view id from 0x067d6b28, the device's view count + 0x10090,
+// resource + 0x40, format word 0x40000003d, 0x02491080), the tile buffer V + 0x1480 (tiles x 0x20 bytes, desc 0x025239a0) with its SRV + 0x1488 and UAV + 0x1490
+// ("DirectX call failed" log on errors); CB 2 = V + 0x1450; SRVs (+ 0x40c8, env G-buffer 0, V + 0x1498, + 0x14a0, 0), UAVs (tile texture + 0x50, tile UAV),
+// CS + 0x1818 over the tiles, SRV 4 = the tile SRV, CS + 0x1808 over the half screen / 8; cleared. Then the half-res pass into V + 0x1460 (stage CBs ctx + 0x290 /
+// + 0x310 = V + 0x1450, its viewport, depth-stencil + 0x3bf8, blend + 0x3ca8, rasterizer + 0x3c10, topology 5, VS + 0x838, PS + 0xef8, 9 inputs, 3 vertices),
+// two blur dispatches (CS + 0x13e8: V + 0x1460 -> + 0x1468, CS + 0x13f8: back), the composite into V + 0x1470 (PS + 0x8e8[100, or 0x62 | shadowed with samples]),
+// CBs back to + 0x2db0, the env viewport. After: r13 = the render device, r14 = the depth view, rbx = the env features, r12 = the env set, rcx = 0, rdx = 1.
+//
 // A6b-a, the object id buffers (line notes L2011-2451). When the view has any of its six instance features on (view + 0x510 / 0x528 / 0x540 / 0x558 / 0x570 / 0x588)
 // and the engine core's object system exists (0x069a1b40 + 0xf0 -> [0]), its item list (system + 0x20, 0x50 bytes an item, count + 0x40; the number of items the GPU
 // lists are sized for at + 0x28; lock + 0x50) fills three write-discard buffers of the render device for the GPU:
@@ -350,6 +360,7 @@ std::atomic<u64> s14_frames{0}, s14_lit{0}, s14_first_compute{0}, s14_first_pixe
 std::atomic<u64> s15_frames{0}, s15_second_pass{0}, s15_ssao{0}, s15_ao_plain{0}, s15_ao_shadowed{0}, s15_jitter{0};
 std::atomic<u64> s16_frames{0}, s16_forward{0}, s16_fullscreen{0};
 std::atomic<u64> s17_frames{0}, s17_fog{0}, s17_lit_slots{0};
+std::atomic<u64> s17b_frames{0}, s17b_march{0}, s17b_rebuilds{0}, s17b_errors{0};
 std::atomic<u64> s4_frames{0}, s4_probes{0}, s4_items{0}, s4_decals{0}, s4_decal_lights{0};
 constexpr u64 SceneRecordsEnd = 0x01c5c67d, SortFn = 0x024bd948, ItemCompare = 0x01c6cc80, DecalRecord = 0x01c59160, CasterList = 0x01c804a0,
               FrameHook = 0x01d4c160, FrameHookObject = 0x069a3838;
@@ -3110,7 +3121,223 @@ u64 PS4_SYSV_ABI FogConstants(GuestHooks::MidContext* c) {
     c->r14 = fog;
     c->rbx = static_cast<u32>(samples);
     s17_fog.fetch_add(1, std::memory_order_relaxed);
-    return Global(0x01c650a3);
+    return FogPasses(c); // 0x01c650a3 takes no hook (a branch at + 2)
+}
+
+namespace {
+/// Drops a 64-bit counted engine object in `slot` (virtual + 0x10 on the last reference) and clears the slot.
+void ReleaseSlot64(u64 slot) {
+    const u64 object = R<u64>(slot);
+    if (object == 0) {
+        return;
+    }
+    if (__atomic_fetch_sub(reinterpret_cast<u64*>(object + 8), 1ull, __ATOMIC_SEQ_CST) == 1) {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Virtual(object, 0x10))(object);
+    }
+    W<u64>(slot, 0);
+}
+/// The fog tile texture (w x h) with its render target view, and the tile buffer with its SRV and UAV.
+void FogTileResources(u64 rd, u64 sp, u64 fog, u32 w, u32 h, u32 tiles) {
+    const u64 texture = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(Global(0x024bd918))(0x68);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(0x01c80b60))(texture);
+    std::memset(reinterpret_cast<void*>(texture + 0x20), 0, 0x18);
+    std::memset(reinterpret_cast<void*>(texture + 0x40), 0, 0x20);
+    W<u64>(texture, Global(0x026e74c0));
+    W<u64>(texture + 0x60, 0);
+    W<u64>(fog + 0x1478, texture);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, u32, u32, u32, u64, u64, u64, u64, u64, u64, u64)>(Global(0x01c96220))(texture, w, h, 0, 1, 0xa8, 0x3d, 0x3d,
+                                                                                                                         0, 1, 1, 0, 0);
+    const u64 resource = R<u64>(texture + 0x40);
+    const u64 view = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(Global(0x024bd918))(0x98);
+    W<u64>(view + 0x08, 1);
+    W<u32>(view + 0x18, 0x16);
+    W<u64>(view + 0x10, __atomic_fetch_add(reinterpret_cast<u64*>(Global(0x067d6b28)), 1ull, __ATOMIC_SEQ_CST));
+    W<u64>(view + 0x20, 0);
+    W<u64>(view + 0x28, 0xffffffff00000000ull);
+    __atomic_fetch_add(reinterpret_cast<u64*>(R<u64>(Global(0x06b03558)) + 0x10090), 1ull, __ATOMIC_SEQ_CST);
+    std::memset(reinterpret_cast<void*>(view + 0x30), 0, 0x10);
+    W<u64>(view, Global(0x026fe3b0));
+    W<u64>(view + 0x30, resource);
+    __atomic_fetch_add(reinterpret_cast<u64*>(resource + 8), 1ull, __ATOMIC_SEQ_CST);
+    W<u64>(view + 0x40, 0x40000003dull);
+    W<u32>(view + 0x48, 0);
+    W<u64>(view + 0x4c, R<u64>(sp + 0x860));
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(0x02491080))(view);
+    W<u64>(texture + 0x60, view);
+    ReleaseSlot64(fog + 0x1480);
+    ReleaseSlot64(fog + 0x1488);
+    ReleaseSlot64(fog + 0x1490);
+    const u32 bytes = tiles * 0x20;
+    W<u32>(sp + 0x820, 0x40);
+    W<u32>(sp + 0x824, 1);
+    W<u32>(sp + 0x840, 0x40);
+    W<u32>(sp + 0x844, 1);
+    W<u32>(sp + 0x828, 0);
+    W<u32>(sp + 0x848, 0);
+    W<u32>(sp + 0x7c0, bytes);
+    W<u32>(sp + 0x7d4, 1);
+    W<u32>(sp + 0x84c, bytes);
+    std::memcpy(reinterpret_cast<void*>(sp + 0x7c4), reinterpret_cast<const void*>(Global(0x025239a0)), 0x10);
+    W<u32>(sp + 0x82c, bytes);
+    W<u32>(sp + 0x850, 0);
+    reinterpret_cast<s32(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Global(0x0246ddd0))(R<u64>(rd + 0x2c8), sp + 0x7c0, 0, fog + 0x1480);
+    const auto failed = [&](s32 hr, u32 line) {
+        if (hr < 0) {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32, s32)>(Global(0x01209040))(sp + 0x860, Global(0x0258eade), Global(0x025909dd), line, hr);
+            s17b_errors.fetch_add(1, std::memory_order_relaxed);
+        }
+    };
+    failed(reinterpret_cast<s32(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(0x02493620))(R<u64>(fog + 0x1480), sp + 0x820, fog + 0x1488), 0x209);
+    failed(reinterpret_cast<s32(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(0x024999e0))(R<u64>(fog + 0x1480), sp + 0x840, fog + 0x1490), 0x20a);
+    s17b_rebuilds.fetch_add(1, std::memory_order_relaxed);
+}
+} // namespace
+
+u64 PS4_SYSV_ABI FogPasses(GuestHooks::MidContext* c) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 g = c->r13, fog = c->r14, sp = c->rsp;
+    const s32 samples = static_cast<s32>(c->rbx);
+    const u64 rd = R<u64>(sp + 0x3c8);
+    using Set = void(PS4_SYSV_ABI*)(u64, u32, u32, u64);
+    using SetUav = void(PS4_SYSV_ABI*)(u64, u32, u32, u64, u64);
+    using SetCs = void(PS4_SYSV_ABI*)(u64, u64, u64, u64);
+    using Dispatch = void(PS4_SYSV_ABI*)(u64, u32, u32, u32);
+    const auto srvs = [&](u32 count, u64 list) { reinterpret_cast<Set>(Virtual(g, 0x40))(g, 0, count, list); };
+    const auto uavs = [&](u32 count, u64 list) { reinterpret_cast<SetUav>(Virtual(g, 0x48))(g, 0, count, list, 0); };
+    const auto shader = [&](u64 cs) { reinterpret_cast<SetCs>(Virtual(g, 0x38))(g, cs, 0, 0); };
+    const auto dispatch = [&](u32 x, u32 y) { reinterpret_cast<Dispatch>(Virtual(g, 0x50))(g, x, y, 1); };
+    if (samples > 0) {
+        const u32 screen = R<u32>(Global(0x069b1820));
+        const u32 w = (screen >> 1) & 0x7fff, h = screen >> 17;
+        const u32 tiles_x = (w + 0x1f) >> 5, tiles_y = (h + 0x1f) >> 5;
+        W<u32>(sp + 0x230, tiles_x);
+        W<u32>(sp + 0x220, tiles_y);
+        const u64 tile = R<u64>(fog + 0x1478);
+        if (tile == 0 || R<u32>(tile + 0x2c) != w || R<u32>(tile + 0x30) != h) {
+            FogTileResources(rd, sp, fog, w, h, tiles_x * tiles_y);
+        }
+        W<u64>(sp + 0x240, fog + 0x1490);
+        W<u64>(sp + 0x290, fog + 0x1488);
+        W<u64>(sp + 0x820, R<u64>(fog + 0x1450));
+        reinterpret_cast<Set>(Virtual(g, 0x28))(g, 2, 1, sp + 0x820);
+        W<u64>(sp + 0x860, R<u64>(sp + 0x380));
+        W<u64>(sp + 0x868, R<u64>(sp + 0x340));
+        std::memcpy(reinterpret_cast<void*>(sp + 0x870), reinterpret_cast<const void*>(fog + 0x1498), 0x10);
+        W<u64>(sp + 0x880, 0);
+        srvs(5, sp + 0x860);
+        W<u64>(sp + 0x7c0, R<u64>(R<u64>(fog + 0x1478) + 0x50));
+        W<u64>(sp + 0x7c8, R<u64>(fog + 0x1490));
+        uavs(2, sp + 0x7c0);
+        shader(R<u64>(rd + 0x1818));
+        dispatch(tiles_x, tiles_y);
+        W<u64>(sp + 0x7c8, 0);
+        W<u64>(sp + 0x880, R<u64>(fog + 0x1488));
+        uavs(2, sp + 0x7c0);
+        srvs(5, sp + 0x860);
+        shader(R<u64>(rd + 0x1808));
+        dispatch((((w + 1) >> 1) + 7) >> 3, (((h + 1) >> 1) + 7) >> 3);
+        std::memset(reinterpret_cast<void*>(sp + 0x860), 0, 0x28);
+        srvs(5, sp + 0x860);
+        std::memset(reinterpret_cast<void*>(sp + 0x7c0), 0, 0x10);
+        uavs(2, sp + 0x7c0);
+        s17b_march.fetch_add(1, std::memory_order_relaxed);
+    }
+    const auto viewport_of = [&](u64 object) { Viewport(rd, R<u32>(object + 0x2c), R<u32>(object + 0x30)); };
+    const auto one_target = [&](u64 target) {
+        W<u32>(g + 0x4484, 1);
+        W<u64>(g + 0x4488, target);
+        std::memset(reinterpret_cast<void*>(g + 0x4490), 0, 0x38);
+        W<u8>(g + 0x44c8, 1);
+        W<u64>(g + 0x44d0, 0);
+        W<u8>(g + 0x44d8, 1);
+    };
+    const u64 tile_view = R<u64>(fog + 0x1478) != 0 ? R<u64>(R<u64>(fog + 0x1478) + 0x48) : 0;
+    // the half-res pass
+    W<u64>(g + 0x290, R<u64>(fog + 0x1450));
+    W<u64>(g + 0x310, R<u64>(fog + 0x1450));
+    viewport_of(R<u64>(fog + 0x1460));
+    one_target(R<u64>(R<u64>(fog + 0x1460) + 0x60));
+    if (R<u64>(g + 0x46c8) != R<u64>(rd + 0x3bf8)) {
+        W<u64>(g + 0x46c8, R<u64>(rd + 0x3bf8));
+        W<u8>(g + 0x46d8, 1);
+    }
+    SetBlend(rd, 0x3ca8);
+    SetRasterizer(rd, 0x3c10, 0);
+    W<u64>(g + 0x68, 0);
+    Topology(rd, 5);
+    SetShader(g, 0x4698, R<u64>(rd + 0x838), 1);
+    SetShader(g, 0x4690, R<u64>(rd + 0xef8), 2);
+    W<u64>(sp + 0x290, tile_view);
+    {
+        const u64 inputs[9] = {R<u64>(sp + 0x380), R<u64>(sp + 0x340), tile_view, R<u64>(sp + 0x2b0), R<u64>(sp + 0x2e0), R<u64>(sp + 0x2d0), R<u64>(sp + 0x2c0), 0,
+                               R<u64>(sp + 0x310)};
+        std::memcpy(reinterpret_cast<void*>(g + 0x980), inputs, sizeof(inputs));
+    }
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32)>(Global(DrawVertices))(g, 3, 0);
+    W<u32>(g + 0x4484, 1);
+    std::memset(reinterpret_cast<void*>(g + 0x4488), 0, 0x40);
+    W<u8>(g + 0x44c8, 1);
+    W<u64>(g + 0x44d0, 0);
+    W<u8>(g + 0x44d8, 1);
+    // the two blurs
+    {
+        const u64 half = R<u64>(fog + 0x1460), blur = R<u64>(fog + 0x1468);
+        const u32 x = (R<u32>(half + 0x2c) + 7) >> 3, y = (R<u32>(half + 0x30) + 7) >> 3;
+        W<u64>(sp + 0x840, 0);
+        uavs(1, sp + 0x840);
+        W<u64>(sp + 0x860, R<u64>(half + 0x48));
+        W<u64>(sp + 0x868, R<u64>(half + 0x48));
+        srvs(2, sp + 0x860);
+        W<u64>(sp + 0x840, R<u64>(blur + 0x50));
+        uavs(1, sp + 0x840);
+        shader(R<u64>(rd + 0x13e8));
+        dispatch(x, y);
+        W<u64>(sp + 0x840, 0);
+        uavs(1, sp + 0x840);
+        W<u64>(sp + 0x860, R<u64>(blur + 0x48));
+        W<u64>(sp + 0x868, R<u64>(blur + 0x48));
+        srvs(2, sp + 0x860);
+        W<u64>(sp + 0x840, R<u64>(half + 0x50));
+        uavs(1, sp + 0x840);
+        shader(R<u64>(rd + 0x13f8));
+        dispatch(x, y);
+        shader(0);
+        W<u64>(sp + 0x840, 0);
+        uavs(1, sp + 0x840);
+        std::memset(reinterpret_cast<void*>(sp + 0x860), 0, 0x10);
+        srvs(2, sp + 0x860);
+    }
+    // the composite
+    viewport_of(R<u64>(fog + 0x1470));
+    one_target(R<u64>(R<u64>(fog + 0x1470) + 0x60));
+    {
+        const u64 inputs[9] = {R<u64>(sp + 0x380), R<u64>(sp + 0x340), tile_view, R<u64>(sp + 0x2b0), R<u64>(sp + 0x2e0), R<u64>(sp + 0x2d0), R<u64>(sp + 0x2c0),
+                               R<u64>(R<u64>(fog + 0x1460) + 0x48), R<u64>(sp + 0x310)};
+        std::memcpy(reinterpret_cast<void*>(g + 0x980), inputs, sizeof(inputs));
+    }
+    SetShader(g, 0x4698, R<u64>(rd + 0x838), 1);
+    {
+        const u32 index = samples > 0 ? (0x62u | (R<u32>(sp + 0x320) != 0 ? 1u : 0u)) : 100u;
+        SetShader(g, 0x4690, R<u64>(rd + 0x8e8 + 0x10ull * index), 2);
+    }
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32)>(Global(DrawVertices))(g, 3, 0);
+    std::memset(reinterpret_cast<void*>(g + 0x980), 0, 0x48);
+    W<u64>(g + 0x290, R<u64>(rd + 0x2db0));
+    W<u64>(g + 0x310, R<u64>(rd + 0x2db0));
+    {
+        const u64 env = R<u64>(sp + 0xa0);
+        Viewport(rd, R<u32>(env + 0x84), R<u32>(env + 0x88));
+    }
+    c->r13 = rd;
+    c->r14 = R<u64>(sp + 0x280);
+    c->rbx = R<u64>(sp + 0xa8);
+    c->r12 = R<u64>(sp + 0xd0);
+    c->rcx = R<u8>(sp + 0x270);
+    c->rdx = 1;
+    s17b_frames.fetch_add(1, std::memory_order_relaxed);
+    return Global(0x01c65e8e);
 }
 
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* c) {
@@ -3144,6 +3371,7 @@ nlohmann::json Report() {
             {"s3_light_records", {{"frames", s3_frames.load()}, {"lights", s3_lights.load()}, {"second_buffer", s3_second.load()}, {"projectors", s3_projectors.load()},
                                   {"verify_frames", s3_verify_frames.load()}, {"verify_records", s3_verify_records.load()}, {"verify_exact", s3_verify_exact.load()},
                                   {"verify_close", s3_verify_close.load()}, {"verify_differ", s3_verify_differ.load()}, {"first_differ_offset", s3_first_differ_offset.load()}}},
+            {"s17b_fog_passes", {{"frames", s17b_frames.load()}, {"march", s17b_march.load()}, {"rebuilds", s17b_rebuilds.load()}, {"errors", s17b_errors.load()}}},
             {"s17_fog_constants", {{"frames", s17_frames.load()}, {"fog", s17_fog.load()}, {"lit_slots", s17_lit_slots.load()}, {"verify_frames", s17_verify_frames.load()}, {"verify_words", s17_verify_words.load()}, {"verify_differ", s17_verify_differ.load()}, {"verify_first", s17_verify_first.load()}}},
             {"s16_forward", {{"frames", s16_frames.load()}, {"forward_passes", s16_forward.load()}, {"fullscreen", s16_fullscreen.load()}}},
             {"s15_ambient_occlusion", {{"frames", s15_frames.load()}, {"second_pass", s15_second_pass.load()}, {"ssao", s15_ssao.load()}, {"ao_plain", s15_ao_plain.load()},
