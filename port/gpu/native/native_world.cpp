@@ -7,10 +7,13 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <thread>
 #include <vector>
+#include <string>
+#include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
 #include "common/logging/log.h"
@@ -1498,6 +1501,150 @@ u64 PS4_SYSV_ABI EventHandlerRun(u64 h, u64, u64, u64, u64, u64, u64, u64) {
     return 1ull << 63;
 }
 
+// ---- region load (ghidra 0x018c7bf0), run by RegionTick ----
+namespace {
+std::atomic<u64> rload_runs{0}, rload_tags{0}, rload_kept{0}, rload_queued{0};
+/// The live object behind a name (name table + 0x18), if it is a finished resource (+ 0x16 bit 2) or this is a loading thread.
+u64 NamedLive(u32 name) {
+    const u64 o = R<u64>(Global(NameTableAt) + 0x20ull * name + 0x18);
+    if (o == 0 || ((R<u8>(o + 0x16) & 4) == 0 && (R<u8>(GuestTcb() - 0x38) & 1) == 0)) {
+        return 0;
+    }
+    return o;
+}
+/// A region tag (class 0x06884458: the region kind 0x068855c0 + 0x54, the region's name + 0x58) made and attached to `o` under the world
+/// write lock.
+void AttachRegionTag(u64 o, u64 region) {
+    u32 zero = 0;
+    const u64 tag = CallA(0x01d8ed90, R<u64>(Global(ClassTable)), R<u64>(Global(0x06884458)), reinterpret_cast<u64>(&zero), u64{0});
+    NameSet(tag + 0x54, R<u32>(Global(0x068855c0)));
+    NameSet(tag + 0x58, R<u32>(region + 0x2c));
+    CallA(0x01e6f300, R<u64>(R<u64>(Global(App)) + 0x108));
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(o, 0x28))(o, tag);
+    WorldWriteUnlock();
+    rload_tags.fetch_add(1, std::memory_order_relaxed);
+}
+/// `o` handed to an engine list (0x01246340 adds its own reference).
+void QueueObject(u64 list, u64 o) {
+    AddRef(o);
+    u64 slot = o;
+    CallA(0x01246340, list, reinterpret_cast<u64>(&slot));
+    Release(o);
+    rload_queued.fetch_add(1, std::memory_order_relaxed);
+}
+} // namespace
+
+u64 PS4_SYSV_ABI RegionLoad(u64 region, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("region")) {
+        return 0;
+    }
+    rload_runs.fetch_add(1, std::memory_order_relaxed);
+    CallA(0x018c79a0, region);
+    // the region's objects (names + 0x50, count + 0x58): placed nodes get the region's tag (parented to the region root + 0x118 when
+    // 0x018c45d0 says so, else to the shared-items region unless tagged already); other objects go to the region's list (+ 0x120 + 0x80)
+    const u32 n = R<u32>(region + 0x58);
+    for (u32 i = 0; i < n; ++i) {
+        const u64 o = NamedLive(R<u32>(R<u64>(region + 0x50) + 4ull * i));
+        if (o == 0) {
+            continue;
+        }
+        if (!IsClass(o, 0x069a1f80)) {
+            QueueObject(R<u64>(region + 0x120) + 0x80, o);
+            continue;
+        }
+        if (static_cast<u32>(CallA(0x018c45d0, o, R<u64>(region + 0x68) + 4ull * i)) != 0) {
+            CallA(0x01d1b720, o, R<u64>(region + 0x118), u64{0});
+            AttachRegionTag(o, region);
+            continue;
+        }
+        // an existing region tag on the object (its components + 0x58, count + 0x60, read lock + 0x30)?
+        const u64 tag_class = R<u64>(Global(0x06884458));
+        u32 next = 0;
+        const auto find = [&]() -> u64 {
+            CallA(0x0120d030, o + 0x30);
+            u64 found = 0;
+            const u32 count = R<u32>(o + 0x60);
+            const u64 list = R<u64>(o + 0x58);
+            for (u32 k = next; k < count; ++k) {
+                const u64 c = R<u64>(list + 8ull * k);
+                if (c == 0) {
+                    continue;
+                }
+                bool match = false;
+                for (u64 k2 = R<u64>(c + 0x18); k2 != 0; k2 = R<u64>(k2)) {
+                    if (k2 == tag_class) {
+                        match = true;
+                        break;
+                    }
+                }
+                if (R<u64>(c + 0x18) == tag_class) {
+                    match = true;
+                }
+                if (match) {
+                    found = c;
+                    next = k + 1;
+                    break;
+                }
+            }
+            std::atomic_ref<s32>(*reinterpret_cast<s32*>(o + 0x30)).fetch_sub(1);
+            return found;
+        };
+        bool tagged = false;
+        for (u64 c = find(); c != 0; c = find()) {
+            if (R<u32>(c + 0x54) == R<u32>(Global(0x068855c0)) && R<u32>(c + 0x58) == R<u32>(region + 0x2c)) {
+                tagged = true;
+                break;
+            }
+        }
+        if (tagged) {
+            rload_kept.fetch_add(1, std::memory_order_relaxed);
+            continue;
+        }
+        const char* shared_name = reinterpret_cast<const char*>(Global(0x02577bc3)); // "Region[common_shared_items]"
+        const u64 hash = CallA(0x01e45080, reinterpret_cast<u64>(shared_name));
+        const u32 id = static_cast<u32>(CallA(0x01e45240, reinterpret_cast<u64>(shared_name), hash & 0xffffffffu, u64{0x1b}, u64{0}));
+        const u64 shared = NamedLive(id);
+        NameUnref(id);
+        if (shared == 0) {
+            continue;
+        }
+        if (IsClass(shared, 0x069a1f80)) {
+            // re-parented to the shared-items region, keeping its world matrix (+ 0x70)
+            const u64 w = R<u64>(R<u64>(Global(App)) + 0x108);
+            WorldReadLock(w);
+            CallA(0x01d1b320, o);
+            WorldReadUnlock(R<u64>(R<u64>(Global(App)) + 0x108));
+            alignas(16) u8 matrix[0x40];
+            std::memcpy(matrix, reinterpret_cast<const void*>(o + 0x70), sizeof(matrix));
+            CallA(0x01d1b720, o, shared, u64{0});
+            CallA(0x01d1e960, o, reinterpret_cast<u64>(matrix), u64{1});
+        }
+        AttachRegionTag(o, region);
+    }
+    // the region's connected objects (names + 0x80, count + 0x88) to the connected list 0x06884d80, each told its slot (+ 0x98)
+    const u32 m = R<u32>(region + 0x88);
+    for (u32 i = 0; i < m; ++i) {
+        const u64 o = NamedLive(R<u32>(R<u64>(region + 0x80) + 4ull * i));
+        if (o == 0) {
+            continue;
+        }
+        QueueObject(Global(0x06884d80), o);
+        CallA(0x018c45d0, o, R<u64>(region + 0x98) + 4ull * i);
+    }
+    // the script's "RegionSetting.<region>.OnConnect" (true, the root's name, the region's name)
+    char function[0x110];
+    std::snprintf(function, sizeof(function), "RegionSetting.%s.OnConnect", NameTextOf(R<u32>(region + 0x2c)));
+    struct alignas(8) Argument {
+        u32 type, pad;
+        u64 value;
+    } arguments[3] = {{3, 0, 1},
+                      {2, 0, reinterpret_cast<u64>(NameTextOf(R<u32>(R<u64>(region + 0x118) + 0xc)))},
+                      {2, 0, reinterpret_cast<u64>(NameTextOf(R<u32>(region + 0x2c)))}};
+    CallA(0x01ad4610, reinterpret_cast<u64>(function), u64{3}, reinterpret_cast<u64>(arguments), u64{0});
+    CallA(0x0188d550, region + 0xc8, u64{0});
+    return 1ull << 63;
+}
+
 namespace {
 void EventPhase(u32 phase) {
     event_runs[phase - 1].fetch_add(1, std::memory_order_relaxed);
@@ -1539,6 +1686,9 @@ u64 FindHandler(const char* name) {
     if (n == "world_step") {
         return reinterpret_cast<u64>(&WorldStep);
     }
+    if (n == "world_region_load") {
+        return reinterpret_cast<u64>(&RegionLoad);
+    }
     if (n == "world_event_handler") {
         return reinterpret_cast<u64>(&EventHandlerRun);
     }
@@ -1571,12 +1721,19 @@ u64 FindHandler(const char* name) {
 
 nlohmann::json Report() {
     nlohmann::json gathered = nlohmann::json::array();
+    // Task:Game (ghidra 0x01d0c3b0) calls app + 0x30's vtable + 0x30: named here so the next step knows its function
+    std::string game_target;
+    if (const u64 app = R<u64>(Global(App)); app != 0 && R<u64>(app + 0x30) != 0) {
+        game_target = fmt::format("{:x}", R<u64>(R<u64>(R<u64>(app + 0x30)) + 0x30) - NativeDraw::ImageBase() + 0x1000000);
+    }
     for (const auto& g : step_gathered) {
         gathered.push_back(g.load());
     }
-    return {{"gom", {{"runs", gom_runs.load()}, {"queued", gom_queued.load()}, {"objects", gom_objects.load()}, {"moved", gom_moved.load()},
+    return {{"game_task_target", game_target},
+            {"gom", {{"runs", gom_runs.load()}, {"queued", gom_queued.load()}, {"objects", gom_objects.load()}, {"moved", gom_moved.load()},
                      {"expired", gom_expired.load()}}},
-            {"region", {{"runs", region_runs.load()}, {"loads", region_loads.load()}, {"unloads", region_unloads.load()}}},
+            {"region", {{"runs", region_runs.load()}, {"loads", region_loads.load()}, {"unloads", region_unloads.load()},
+                        {"load_body", {{"runs", rload_runs.load()}, {"tags", rload_tags.load()}, {"kept", rload_kept.load()}, {"queued", rload_queued.load()}}}}},
             {"step", {{"runs", step_runs.load()}, {"jobs", step_jobs.load()}, {"gathered", gathered}}},
             {"modifier", {{"runs", modifier_runs.load()}, {"entries_stepped", modifier_items.load()}, {"entry_changes", modifier_moves.load()},
                           {"live", {R<u32>(R<u64>(R<u64>(Global(App)) + 0xf8) + 0x140), R<u32>(R<u64>(R<u64>(Global(App)) + 0xf8) + 0x178)}}}},

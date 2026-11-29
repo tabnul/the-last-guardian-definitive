@@ -56,6 +56,11 @@ u64 PS4_SYSV_ABI DeferredDrain(u64 budget_us, u64, u64, u64, u64, u64, u64, u64)
 /// Lua chunks and functions through Havok Script). Call hook "world_event_handler".
 u64 PS4_SYSV_ABI EventHandlerRun(u64 handler, u64, u64, u64, u64, u64, u64, u64);
 
+/// A17d, region load (ghidra 0x018c7bf0, rdi = the region), run by RegionTick: placed objects get the region's tag (parented to the region
+/// root or the shared-items region), other objects are queued, connected objects listed, then the script's RegionSetting.<name>.OnConnect.
+/// Call hook "world_region_load".
+u64 PS4_SYSV_ABI RegionLoad(u64 region, u64, u64, u64, u64, u64, u64, u64);
+
 /// A17d, Task:EventPrePhysics / Task:EventBeginFrame (ghidra 0x01d0bf50 / 0x01d0c180): every event handler of that phase (+ 0x68 == 1 / 2)
 /// of the event manager (app + 0xd0, list + 0x30) run (0x01d27c60). Call hooks "world_event_pre_physics", "world_event_begin_frame".
 u64 PS4_SYSV_ABI EventPrePhysics(u64, u64, u64, u64, u64, u64, u64, u64);
