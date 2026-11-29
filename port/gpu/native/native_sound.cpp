@@ -303,6 +303,9 @@ u64 FindHandler(const char* name) {
     if (n == "sound_stream_thread") {
         return reinterpret_cast<u64>(&StreamThread);
     }
+    if (n == "sound_task") {
+        return reinterpret_cast<u64>(&SoundTask);
+    }
     if (n == "sound_loader_thread") {
         return reinterpret_cast<u64>(&LoaderThread);
     }
@@ -313,7 +316,8 @@ nlohmann::json Report() {
     return {{"enabled", !LegacyOn()},
             {"out", {{"rounds", out_rounds.load()}, {"ports_output", out_ports.load()}, {"errors", out_errors.load()}}},
             {"stream", {{"jobs", stream_jobs.load()}, {"open", stream_kinds[0].load()}, {"close", stream_kinds[1].load()}, {"read", stream_kinds[2].load()}}},
-            {"loader", {{"jobs", loader_jobs.load()}, {"retries", loader_retries.load()}, {"failed", loader_failed.load()}}}};
+            {"loader", {{"jobs", loader_jobs.load()}, {"retries", loader_retries.load()}, {"failed", loader_failed.load()}}},
+            {"task", TaskReport()}};
 }
 
 } // namespace Core::NativeSound

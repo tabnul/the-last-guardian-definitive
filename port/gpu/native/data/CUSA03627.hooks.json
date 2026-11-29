@@ -537,6 +537,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "SoundTask",
+      "ghidra": "0x1ad77e0",
+      "mode": "call",
+      "handler": "sound_task",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "SndxOut",
       "ghidra": "0x11f2190",
       "mode": "call",
