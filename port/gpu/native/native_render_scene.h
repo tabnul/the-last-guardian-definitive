@@ -82,6 +82,9 @@ u64 PS4_SYSV_ABI FogConstants(GuestHooks::MidContext* context);
 /// S17b, the volumetric fog passes (tile resources, light march, half-res pass, blurs, composite): run from S17a (0x01c650a3 takes no hook), continues at 0x01c65e8e.
 u64 PS4_SYSV_ABI FogPasses(GuestHooks::MidContext* context);
 
+/// S18a, the fog apply (or the fog-off copy): mid hook at 0x01c65e8e (S17's join), continues at 0x01c661f6.
+u64 PS4_SYSV_ABI FogApply(GuestHooks::MidContext* context);
+
 /// The object id buffers (A6b-a): mid hook at 0x01c5c67d, continues at 0x01c5d2a4.
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* context);
 

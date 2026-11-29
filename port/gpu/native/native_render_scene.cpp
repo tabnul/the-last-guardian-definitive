@@ -162,6 +162,13 @@
 // two blur dispatches (CS + 0x13e8: V + 0x1460 -> + 0x1468, CS + 0x13f8: back), the composite into V + 0x1470 (PS + 0x8e8[100, or 0x62 | shadowed with samples]),
 // CBs back to + 0x2db0, the env viewport. After: r13 = the render device, r14 = the depth view, rbx = the env features, r12 = the env set, rcx = 0, rdx = 1.
 //
+// S18a (L7501-7628). Without env features 0x41 or with the debug flag: 0x01c7f9c0 (render device, the lighting set + 0x20). Else: depth-stencil + 0x3bf8,
+// RenderDevSetup_CreateTarget4068 (0x01c7f790) at the lighting set's size, blend + 0x3ca8, rasterizer + 0x3c18, topology 5, two targets (E[2] + 0x50, render
+// device + 0x4078), sampler 0 = + 0x3ba0, inputs (E[1] -> + 0x20 -> + 0x48, the depth view, env + 0x20 -> + 0x48, E[8] -> + 0x90 -> + 0x48, scene textures
+// settings + 0x140 / + 0x148, the previous env depth view, the fog composite (V + 0x1470 + 0x48) when fog is on, + 0x4060, E[0] -> + 0x38 -> + 0x48), the
+// shader from the variant cache (0x01c8ffd0, key {0x01c905e0, rsp + 0x4c (| 0x200 with HDR + 0x18a51), 1}), 3 vertices; the lighting set moves to E[2].
+// After: r13 = the render device.
+//
 // A6b-a, the object id buffers (line notes L2011-2451). When the view has any of its six instance features on (view + 0x510 / 0x528 / 0x540 / 0x558 / 0x570 / 0x588)
 // and the engine core's object system exists (0x069a1b40 + 0xf0 -> [0]), its item list (system + 0x20, 0x50 bytes an item, count + 0x40; the number of items the GPU
 // lists are sized for at + 0x28; lock + 0x50) fills three write-discard buffers of the render device for the GPU:
@@ -361,6 +368,7 @@ std::atomic<u64> s15_frames{0}, s15_second_pass{0}, s15_ssao{0}, s15_ao_plain{0}
 std::atomic<u64> s16_frames{0}, s16_forward{0}, s16_fullscreen{0};
 std::atomic<u64> s17_frames{0}, s17_fog{0}, s17_lit_slots{0};
 std::atomic<u64> s17b_frames{0}, s17b_march{0}, s17b_rebuilds{0}, s17b_errors{0};
+std::atomic<u64> s18a_frames{0}, s18a_applied{0};
 std::atomic<u64> s4_frames{0}, s4_probes{0}, s4_items{0}, s4_decals{0}, s4_decal_lights{0};
 constexpr u64 SceneRecordsEnd = 0x01c5c67d, SortFn = 0x024bd948, ItemCompare = 0x01c6cc80, DecalRecord = 0x01c59160, CasterList = 0x01c804a0,
               FrameHook = 0x01d4c160, FrameHookObject = 0x069a3838;
@@ -3340,6 +3348,83 @@ u64 PS4_SYSV_ABI FogPasses(GuestHooks::MidContext* c) {
     return Global(0x01c65e8e);
 }
 
+u64 PS4_SYSV_ABI FogApply(GuestHooks::MidContext* c) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 rd = c->r13, sp = c->rsp, e = c->r12, depth_view = c->r14;
+    const u32 features = static_cast<u32>(c->rbx);
+    const bool debug = static_cast<u8>(c->rcx) != 0;
+    W<u32>(sp + 0x340, static_cast<u32>(c->rdx));
+    s18a_frames.fetch_add(1, std::memory_order_relaxed);
+    if ((features & 0x41) == 0 || debug) {
+        reinterpret_cast<Call2>(Global(0x01c7f9c0))(rd, R<u64>(R<u64>(sp + 0xb8) + 0x20));
+        return Global(0x01c661f6);
+    }
+    const u64 ctx = R<u64>(rd + 0x2d8);
+    if (R<u64>(ctx + 0x46c8) != R<u64>(rd + 0x3bf8)) {
+        W<u64>(ctx + 0x46c8, R<u64>(rd + 0x3bf8));
+        W<u8>(ctx + 0x46d8, 1);
+    }
+    {
+        const u64 target = R<u64>(R<u64>(sp + 0xb8) + 0x20);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32)>(Global(0x01c7f790))(rd, R<u32>(target + 0x2c), R<u32>(target + 0x30));
+    }
+    const auto pair = [&](u64 slot, u64 value) {
+        W<u64>(slot, value);
+        W<u64>(slot + 8, 0);
+    };
+    const u64 e1 = R<u64>(R<u64>(R<u64>(e + 0x8) + 0x20) + 0x48);
+    pair(sp + 0x2e0, R<u64>(rd + 0x4078));
+    pair(sp + 0x2d0, R<u64>(R<u64>(e + 0x10) + 0x50));
+    pair(sp + 0x320, R<u64>(R<u64>(R<u64>(sp + 0xa0) + 0x20) + 0x48));
+    pair(sp + 0x310, R<u64>(R<u64>(R<u64>(e + 0x40) + 0x90) + 0x48));
+    W<u64>(sp + 0x380, e1);
+    W<u64>(sp + 0x388, depth_view);
+    std::memset(reinterpret_cast<void*>(sp + 0x390), 0, 0x10);
+    const u64 settings = R<u64>(sp + 0xc0);
+    const u64 v140 = GpuView(rd, R<u64>(settings + 0x140));
+    const u64 v148 = GpuView(rd, R<u64>(settings + 0x148));
+    const u32 key_bits = R<u32>(sp + 0x4c);
+    W<u64>(sp + 0x860, Global(0x01c905e0));
+    W<u32>(sp + 0x868, key_bits);
+    W<u32>(sp + 0x86c, 1);
+    SetBlend(rd, 0x3ca8);
+    SetRasterizer(rd, 0x3c18, 0);
+    W<u64>(ctx + 0x68, 0);
+    Topology(rd, 5);
+    W<u32>(ctx + 0x4484, 2);
+    W<u64>(ctx + 0x4488, R<u64>(sp + 0x2d0));
+    W<u64>(ctx + 0x4490, R<u64>(sp + 0x2e0));
+    std::memset(reinterpret_cast<void*>(ctx + 0x4498), 0, 0x30);
+    W<u8>(ctx + 0x44c8, 1);
+    W<u64>(ctx + 0x44d0, 0);
+    W<u8>(ctx + 0x44d8, 1);
+    if (R<u64>(ctx + 0x1e50) != R<u64>(rd + 0x3ba0)) {
+        W<u64>(ctx + 0x1e50, R<u64>(rd + 0x3ba0));
+        W<u8>(ctx + 0x2085, R<u8>(ctx + 0x2085) | 4);
+    }
+    {
+        const u64 fog_view = R<u32>(sp + 0x330) != 0 ? R<u64>(R<u64>(R<u64>(e + 0x48) + 0x1470) + 0x48) : 0;
+        const u64 inputs[10] = {e1, depth_view, R<u64>(sp + 0x320), R<u64>(sp + 0x310), v140, v148, R<u64>(R<u64>(R<u64>(rd + 0x3a8) + 0x50) + 0x48), fog_view,
+                                R<u64>(rd + 0x4060), R<u64>(R<u64>(R<u64>(e) + 0x38) + 0x48)};
+        std::memcpy(reinterpret_cast<void*>(ctx + 0x980), inputs, sizeof(inputs));
+    }
+    u64 key = sp + 0x860;
+    if (R<u8>(rd + 0x18a51) != 0) {
+        W<u64>(sp + 0x7c0, Global(0x01c905e0));
+        W<u32>(sp + 0x7c8, key_bits | 0x200);
+        W<u32>(sp + 0x7cc, 1);
+        key = sp + 0x7c0;
+    }
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u32, u64)>(Global(0x01c8ffd0))(rd + 0x3e8, ctx, 1, key);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32)>(Global(DrawVertices))(ctx, 3, 0);
+    std::memset(reinterpret_cast<void*>(ctx + 0x980), 0, 0x50);
+    W<u64>(sp + 0xb8, R<u64>(e + 0x10));
+    s18a_applied.fetch_add(1, std::memory_order_relaxed);
+    return Global(0x01c661f6);
+}
+
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* c) {
     SceneRecordsVerifyEnd(c); // S4's verify end sits at this address
     if (LegacyOn()) {
@@ -3371,6 +3456,7 @@ nlohmann::json Report() {
             {"s3_light_records", {{"frames", s3_frames.load()}, {"lights", s3_lights.load()}, {"second_buffer", s3_second.load()}, {"projectors", s3_projectors.load()},
                                   {"verify_frames", s3_verify_frames.load()}, {"verify_records", s3_verify_records.load()}, {"verify_exact", s3_verify_exact.load()},
                                   {"verify_close", s3_verify_close.load()}, {"verify_differ", s3_verify_differ.load()}, {"first_differ_offset", s3_first_differ_offset.load()}}},
+            {"s18a_fog_apply", {{"frames", s18a_frames.load()}, {"applied", s18a_applied.load()}}},
             {"s17b_fog_passes", {{"frames", s17b_frames.load()}, {"march", s17b_march.load()}, {"rebuilds", s17b_rebuilds.load()}, {"errors", s17b_errors.load()}}},
             {"s17_fog_constants", {{"frames", s17_frames.load()}, {"fog", s17_fog.load()}, {"lit_slots", s17_lit_slots.load()}, {"verify_frames", s17_verify_frames.load()}, {"verify_words", s17_verify_words.load()}, {"verify_differ", s17_verify_differ.load()}, {"verify_first", s17_verify_first.load()}}},
             {"s16_forward", {{"frames", s16_frames.load()}, {"forward_passes", s16_forward.load()}, {"fullscreen", s16_fullscreen.load()}}},
