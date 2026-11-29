@@ -2,83 +2,6 @@
   "ghidra_image_base": "0x1000000",
   "hooks": [
     {
-      "name": "RenderFrameQueryResults",
-      "ghidra": "0x1c580c3",
-      "mode": "mid",
-      "handler": "render_frame_queries",
-      "expect": "4c8b442450baabaa"
-    },
-    {
-      "name": "RenderFrameEnvPingPong",
-      "ghidra": "0x1c56cdd",
-      "mode": "mid",
-      "handler": "render_frame_env",
-      "expect": "498b34244889dfe8"
-    },
-    {
-      "name": "RenderFrameComputeList",
-      "ghidra": "0x1c56d1c",
-      "mode": "mid",
-      "handler": "render_frame_compute_list",
-      "expect": "4c89a424c0000000"
-    },
-    {
-      "name": "RenderFrameShadowAtlas",
-      "ghidra": "0x1c584e6",
-      "mode": "mid",
-      "handler": "render_frame_atlas",
-      "expect": "4c8b742448c5f857"
-    },
-    {
-      "name": "RenderFrameAutoExposure",
-      "ghidra": "0x1c574e9",
-      "mode": "mid",
-      "handler": "render_frame_exposure",
-      "expect": "488b7c245031f648"
-    },
-    {
-      "name": "RenderFrameRenderJobs",
-      "ghidra": "0x1c57372",
-      "mode": "mid",
-      "handler": "render_frame_jobs",
-      "expect": "488b4c24504c8bb8"
-    },
-    {
-      "name": "RenderFrameViewScan",
-      "ghidra": "0x1c55b95",
-      "mode": "mid",
-      "handler": "render_frame_views",
-      "expect": "488b8424c8000000"
-    },
-    {
-      "name": "RenderFrameDynamicResources",
-      "ghidra": "0x1c556c5",
-      "mode": "mid",
-      "handler": "render_frame_dynamic",
-      "expect": "448bbee01e030044"
-    },
-    {
-      "name": "RenderFrameSecondaryViews",
-      "ghidra": "0x1c57805",
-      "mode": "mid",
-      "handler": "render_frame_secondary",
-      "expect": "488b8424d0000000"
-    },
-    {
-      "name": "RenderFrameMotionHistory",
-      "ghidra": "0x1c5790f",
-      "mode": "mid",
-      "handler": "render_frame_motion",
-      "expect": "4c89442450458d5c"
-    },
-    {
-      "name": "RenderFrameLightRecords",
-      "ghidra": "0x1c5571d",
-      "mode": "mid",
-      "handler": "render_frame_lights",
-      "expect": "498b80d80200004c"
-    },
-    {
       "name": "DrawIndexedCommon",
       "ghidra": "0x248e080",
       "mode": "call",
@@ -402,7 +325,7 @@
       "name": "K2_AnimationTick",
       "ghidra": "0x1d0ded0",
       "mode": "call",
-      "handler": "k2_animation_tick",
+      "handler": "anim_tick",
       "expect": "554889e541574156"
     },
     {
@@ -1498,6 +1421,524 @@
       "ghidra": "0x1f461f0",
       "mode": "call",
       "handler": "file_read_done",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "RenderFrameQueryResults",
+      "ghidra": "0x1c580c3",
+      "mode": "mid",
+      "handler": "render_frame_queries",
+      "expect": "4c8b442450baabaa"
+    },
+    {
+      "name": "RenderFrameEnvPingPong",
+      "ghidra": "0x1c56cdd",
+      "mode": "mid",
+      "handler": "render_frame_env",
+      "expect": "498b34244889dfe8"
+    },
+    {
+      "name": "RenderFrameComputeList",
+      "ghidra": "0x1c56d1c",
+      "mode": "mid",
+      "handler": "render_frame_compute_list",
+      "expect": "4c89a424c0000000"
+    },
+    {
+      "name": "RenderFrameShadowAtlas",
+      "ghidra": "0x1c584e6",
+      "mode": "mid",
+      "handler": "render_frame_atlas",
+      "expect": "4c8b742448c5f857"
+    },
+    {
+      "name": "RenderFrameAutoExposure",
+      "ghidra": "0x1c574e9",
+      "mode": "mid",
+      "handler": "render_frame_exposure",
+      "expect": "488b7c245031f648"
+    },
+    {
+      "name": "RenderFrameRenderJobs",
+      "ghidra": "0x1c57372",
+      "mode": "mid",
+      "handler": "render_frame_jobs",
+      "expect": "488b4c24504c8bb8"
+    },
+    {
+      "name": "RenderFrameViewScan",
+      "ghidra": "0x1c55b95",
+      "mode": "mid",
+      "handler": "render_frame_views",
+      "expect": "488b8424c8000000"
+    },
+    {
+      "name": "RenderFrameDynamicResources",
+      "ghidra": "0x1c556c5",
+      "mode": "mid",
+      "handler": "render_frame_dynamic",
+      "expect": "448bbee01e030044"
+    },
+    {
+      "name": "RenderFrameSecondaryViews",
+      "ghidra": "0x1c57805",
+      "mode": "mid",
+      "handler": "render_frame_secondary",
+      "expect": "488b8424d0000000"
+    },
+    {
+      "name": "RenderFrameMotionHistory",
+      "ghidra": "0x1c5790f",
+      "mode": "mid",
+      "handler": "render_frame_motion",
+      "expect": "4c89442450458d5c"
+    },
+    {
+      "name": "RenderFrameLightRecords",
+      "ghidra": "0x1c5571d",
+      "mode": "mid",
+      "handler": "render_frame_lights",
+      "expect": "498b80d80200004c"
+    },
+    {
+      "name": "RenderSceneS28Ui",
+      "ghidra": "0x1c6bc9e",
+      "mode": "mid",
+      "handler": "render_scene_s28",
+      "expect": "4183ba0006000000"
+    },
+    {
+      "name": "RenderSceneS27OverlayLists",
+      "ghidra": "0x1c6b1fd",
+      "mode": "mid",
+      "handler": "render_scene_s27",
+      "expect": "4183ba4806000000"
+    },
+    {
+      "name": "RenderSceneS26Overlay",
+      "ghidra": "0x1c6a943",
+      "mode": "mid",
+      "handler": "render_scene_s26",
+      "expect": "4c8b9424c0030000"
+    },
+    {
+      "name": "RenderSceneS25FinalCopy",
+      "ghidra": "0x1c69359",
+      "mode": "mid",
+      "handler": "render_scene_s25",
+      "expect": "488b8424c0000000"
+    },
+    {
+      "name": "RenderSceneS24FinalAa",
+      "ghidra": "0x1c6831f",
+      "mode": "mid",
+      "handler": "render_scene_s24",
+      "expect": "488b8424c0000000"
+    },
+    {
+      "name": "RenderSceneS23PostFilters",
+      "ghidra": "0x1c68052",
+      "mode": "mid",
+      "handler": "render_scene_s23",
+      "expect": "488b8424b0030000"
+    },
+    {
+      "name": "RenderSceneS22BentNormals",
+      "ghidra": "0x1c67866",
+      "mode": "mid",
+      "handler": "render_scene_s22",
+      "expect": "498b851044000085"
+    },
+    {
+      "name": "RenderSceneS21LateCallbacks",
+      "ghidra": "0x1c6723c",
+      "mode": "mid",
+      "handler": "render_scene_s21",
+      "expect": "83b938040000000f"
+    },
+    {
+      "name": "RenderSceneS20Temporal",
+      "ghidra": "0x1c66b57",
+      "mode": "mid",
+      "handler": "render_scene_s20",
+      "expect": "4c89f183b9800700"
+    },
+    {
+      "name": "RenderSceneS19Transparents",
+      "ghidra": "0x1c6674b",
+      "mode": "mid",
+      "handler": "render_scene_s19",
+      "expect": "83b938040000000f"
+    },
+    {
+      "name": "RenderSceneS18LateDecals",
+      "ghidra": "0x1c661f6",
+      "mode": "mid",
+      "handler": "render_scene_s18b",
+      "expect": "488b8c24c0030000"
+    },
+    {
+      "name": "RenderSceneS18FogApply",
+      "ghidra": "0x1c65e8e",
+      "mode": "mid",
+      "handler": "render_scene_s18a",
+      "expect": "f6c3410f94c008c8"
+    },
+    {
+      "name": "RenderSceneS17Fog",
+      "ghidra": "0x1c64abc",
+      "mode": "mid",
+      "handler": "render_scene_s17a",
+      "expect": "83bc24b400000000"
+    },
+    {
+      "name": "RenderSceneS16Forward",
+      "ghidra": "0x1c64680",
+      "mode": "mid",
+      "handler": "render_scene_s16",
+      "expect": "498bb5d802000048"
+    },
+    {
+      "name": "RenderSceneS15Ao",
+      "ghidra": "0x1c63c52",
+      "mode": "mid",
+      "handler": "render_scene_s15",
+      "expect": "4183bec006000000"
+    },
+    {
+      "name": "RenderSceneS14Lighting",
+      "ghidra": "0x1c626e4",
+      "mode": "mid",
+      "handler": "render_scene_s14",
+      "expect": "498b85a803000048"
+    },
+    {
+      "name": "RenderSceneS12End",
+      "ghidra": "0x1c61ebb",
+      "mode": "mid",
+      "handler": "render_scene_s12_end",
+      "expect": "4c8ba424d0000000"
+    },
+    {
+      "name": "RenderSceneS12Sky",
+      "ghidra": "0x1c60de3",
+      "mode": "mid",
+      "handler": "render_scene_s12",
+      "expect": "4989cc4883b91004"
+    },
+    {
+      "name": "RenderSceneS11ShadowMasks",
+      "ghidra": "0x1c60c79",
+      "mode": "mid",
+      "handler": "render_scene_s11",
+      "expect": "498b45004c89ef"
+    },
+    {
+      "name": "RenderSceneS10aParticles",
+      "ghidra": "0x1c5fde0",
+      "mode": "mid",
+      "handler": "render_scene_s10a",
+      "expect": "488b8424c8000000"
+    },
+    {
+      "name": "RenderSceneS8End",
+      "ghidra": "0x1c5fd06",
+      "mode": "mid",
+      "handler": "render_scene_s8_end",
+      "expect": "488b8424d8000000"
+    },
+    {
+      "name": "RenderSceneS8Start",
+      "ghidra": "0x1c5e70c",
+      "mode": "mid",
+      "handler": "render_scene_s8_start",
+      "expect": "4183b9e004000000"
+    },
+    {
+      "name": "RenderSceneS7Decals",
+      "ghidra": "0x1c5e049",
+      "mode": "mid",
+      "handler": "render_scene_s7",
+      "expect": "4989d94183b9a806"
+    },
+    {
+      "name": "RenderSceneS6GBufferSecond",
+      "ghidra": "0x1c5dbf5",
+      "mode": "mid",
+      "handler": "render_scene_s6",
+      "expect": "4183bac006000000"
+    },
+    {
+      "name": "RenderSceneS5GBufferFirst",
+      "ghidra": "0x1c5d2a4",
+      "mode": "mid",
+      "handler": "render_scene_s5",
+      "expect": "498b85d0020000"
+    },
+    {
+      "name": "RenderSceneS4ItemsMapped",
+      "ghidra": "0x1c5bba8",
+      "mode": "mid",
+      "handler": "render_scene_s4_items_mapped",
+      "expect": "4989db85c0"
+    },
+    {
+      "name": "RenderSceneS4ProbeMapped",
+      "ghidra": "0x1c5baab",
+      "mode": "mid",
+      "handler": "render_scene_s4_probe_mapped",
+      "expect": "4d89f385c0"
+    },
+    {
+      "name": "RenderSceneS4Records",
+      "ghidra": "0x1c5ba65",
+      "mode": "mid",
+      "handler": "render_scene_s4",
+      "expect": "448bbc2464010000"
+    },
+    {
+      "name": "RenderSceneS3Lights",
+      "ghidra": "0x1c5a1d0",
+      "mode": "mid",
+      "handler": "render_scene_s3",
+      "expect": "488b842488010000"
+    },
+    {
+      "name": "RenderSceneS2Setup",
+      "ghidra": "0x1c59cbd",
+      "mode": "mid",
+      "handler": "render_scene_s2",
+      "expect": "498b864804000049"
+    },
+    {
+      "name": "RenderSceneS1Cascades",
+      "ghidra": "0x1c59420",
+      "mode": "mid",
+      "handler": "render_scene_s1",
+      "expect": "410fb686490a0000"
+    },
+    {
+      "name": "RenderSceneObjectIds",
+      "ghidra": "0x1c5c67d",
+      "mode": "mid",
+      "handler": "render_scene_ids",
+      "expect": "4889d983b9100500"
+    },
+    {
+      "name": "RotateFrameResources",
+      "ghidra": "0x1c490e0",
+      "mode": "call",
+      "handler": "frame_rotate",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "BeginRecordingB5",
+      "ghidra": "0x1c4c2f8",
+      "mode": "mid",
+      "handler": "begin_recording_b5",
+      "expect": "498bb7c002000048"
+    },
+    {
+      "name": "BeginRecordingB3End",
+      "ghidra": "0x1c4add8",
+      "mode": "mid",
+      "handler": "begin_recording_b3_end",
+      "expect": "4183be501e030000"
+    },
+    {
+      "name": "BeginRecordingB3Probe",
+      "ghidra": "0x1c4a9c9",
+      "mode": "mid",
+      "handler": "begin_recording_b3_probe",
+      "expect": "83c33fba01000000"
+    },
+    {
+      "name": "BeginRecordingB3",
+      "ghidra": "0x1c4a211",
+      "mode": "mid",
+      "handler": "begin_recording_b3",
+      "expect": "498b86901e030041"
+    },
+    {
+      "name": "BeginRecordingB2",
+      "ghidra": "0x1c496bf",
+      "mode": "mid",
+      "handler": "begin_recording_b2",
+      "expect": "498b86901e030041"
+    },
+    {
+      "name": "BeginRecordingB1",
+      "ghidra": "0x1c49584",
+      "mode": "mid",
+      "handler": "begin_recording_b1",
+      "expect": "4d8db7a802000049"
+    },
+    {
+      "name": "PostLightVolumesEnd",
+      "ghidra": "0x1c793c7",
+      "mode": "mid",
+      "handler": "post_light_volumes_end",
+      "expect": "488b01483b842420"
+    },
+    {
+      "name": "PostLightVolumesSnap2",
+      "ghidra": "0x1c7935a",
+      "mode": "mid",
+      "handler": "post_light_volumes_snap2",
+      "expect": "31d2498bbc24d802"
+    },
+    {
+      "name": "PostLightVolumesSnap1",
+      "ghidra": "0x1c78c7e",
+      "mode": "mid",
+      "handler": "post_light_volumes_snap1",
+      "expect": "488b8c2480000000"
+    },
+    {
+      "name": "PostLightVolumes",
+      "ghidra": "0x1c782a0",
+      "mode": "call",
+      "handler": "post_light_volumes",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PostFilterDriverEnd",
+      "ghidra": "0x1c6e1b1",
+      "mode": "mid",
+      "handler": "post_filter_end",
+      "expect": "488b05e024a90048"
+    },
+    {
+      "name": "PostFilterDriver",
+      "ghidra": "0x1c6ccb0",
+      "mode": "call",
+      "handler": "post_filter",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PostTileLightCullEnd",
+      "ghidra": "0x1c99188",
+      "mode": "mid",
+      "handler": "post_tile_cull_end",
+      "expect": "488b050975a60048"
+    },
+    {
+      "name": "PostVolumeListVerify",
+      "ghidra": "0x1ee4cfa",
+      "mode": "mid",
+      "handler": "post_volume_list_verify",
+      "expect": "498bb08000000048"
+    },
+    {
+      "name": "PostVolumeList",
+      "ghidra": "0x1ee43e0",
+      "mode": "call",
+      "handler": "post_volume_list",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PostShadowViewsVerify",
+      "ghidra": "0x1c44e03",
+      "mode": "mid",
+      "handler": "post_shadow_views_verify",
+      "expect": "498b864804000031"
+    },
+    {
+      "name": "PostShadowViews",
+      "ghidra": "0x1c44560",
+      "mode": "call",
+      "handler": "post_shadow_views",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PostTileLightCull",
+      "ghidra": "0x1c98c50",
+      "mode": "call",
+      "handler": "post_tile_cull",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ReadbackFurEnd",
+      "ghidra": "0x1e65132",
+      "mode": "mid",
+      "handler": "readback_fur_end",
+      "expect": "488b0e483b4dd075"
+    },
+    {
+      "name": "ReadbackFur",
+      "ghidra": "0x1e64c90",
+      "mode": "call",
+      "handler": "readback_fur",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ReadbackReaderEnd",
+      "ghidra": "0x1c4df65",
+      "mode": "mid",
+      "handler": "readback_reader_end",
+      "expect": "488b052c27ab0048"
+    },
+    {
+      "name": "ReadbackReader",
+      "ghidra": "0x1c4c570",
+      "mode": "call",
+      "handler": "readback_reader",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AnimSortVerify",
+      "ghidra": "0x1d0e6ed",
+      "mode": "mid",
+      "handler": "anim_sort_verify",
+      "expect": "418bb5c000000048"
+    },
+    {
+      "name": "AnimSortVerifyEnd",
+      "ghidra": "0x1d0e712",
+      "mode": "mid",
+      "handler": "anim_sort_verify_end",
+      "expect": "488b052734c90448"
+    },
+    {
+      "name": "AnimPostPhysics",
+      "ghidra": "0x1d0f1a0",
+      "mode": "call",
+      "handler": "anim_post_physics",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AnimIdleTick",
+      "ghidra": "0x159de60",
+      "mode": "call",
+      "handler": "anim_idle_tick",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ScriptMgrGc",
+      "ghidra": "0x1d12950",
+      "mode": "call",
+      "handler": "script_gc",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "LuaTickTask",
+      "ghidra": "0x1d12590",
+      "mode": "call",
+      "handler": "script_lua_tick",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ScriptMgrTask",
+      "ghidra": "0x1d114f0",
+      "mode": "call",
+      "handler": "script_manager",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "BehindPhysicsScriptTick",
+      "ghidra": "0x1252cf0",
+      "mode": "call",
+      "handler": "script_behind_physics",
       "expect": "554889e541574156"
     }
   ]

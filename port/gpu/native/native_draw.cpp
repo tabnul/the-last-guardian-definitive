@@ -53,6 +53,7 @@
 #include "native/native_invariant.h"
 #include "native/native_job_gen.h"
 #include "native/native_render_frame.h"
+#include "native/native_render_scene.h"
 #include "native/native_game_time.h"
 #include "native/native_lua_dump.h"
 #include "native/native_site_gen.h"
@@ -9024,6 +9025,7 @@ void SkinRingRestore(const SkinRename& r) {
 }
 } // namespace
 
+
 u64 PS4_SYSV_ABI SkinWrites(u64 ring, u64 scene, u64 flag, u64 a3, u64 a4, u64 a5, u64 ret, u64 caller_rsp) {
     (void)a3, (void)a4, (void)a5, (void)ret, (void)caller_rsp;
     if (SkinRingOn() && IsHeapPointer(ring) && IsHeapPointer(scene)) {
@@ -12813,6 +12815,101 @@ u64 FindHandler(const std::string& name) {
     }
     if (name == "render_frame_motion") { // A4b
         return reinterpret_cast<u64>(&NativeRenderFrame::MotionHistory);
+    if (name == "render_scene_ids") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::ObjectIdBuffers);
+    }
+    if (name == "render_scene_s1") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::CascadeShadows);
+    }
+    if (name == "render_scene_s2") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::SceneSetup);
+    }
+    if (name == "render_scene_s3") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::LightRecords);
+    }
+    if (name == "render_scene_s4") { // A6b (engine ownership plan): S4 also ends S3's verify (same address)
+        return reinterpret_cast<u64>(&NativeRenderScene::SceneRecords);
+    }
+    if (name == "render_scene_s4_probe_mapped") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::SceneRecordsProbeMapped);
+    }
+    if (name == "render_scene_s4_items_mapped") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::SceneRecordsItemsMapped);
+    }
+    if (name == "render_scene_s5") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::GBufferFirst);
+    }
+    if (name == "render_scene_s6") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::GBufferSecond);
+    }
+    if (name == "render_scene_s7") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::DeferredDecals);
+    }
+    if (name == "render_scene_s8_start") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::CascadeConstantsStart);
+    }
+    if (name == "render_scene_s8_end") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::AsyncLabel);
+    }
+    if (name == "render_scene_s10a") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::ParticleSetup);
+    }
+    if (name == "render_scene_s11") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::ShadowMasks);
+    }
+    if (name == "render_scene_s12") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::Sky);
+    }
+    if (name == "render_scene_s12_end") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::LightCull);
+    }
+    if (name == "render_scene_s14") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::DeferredLighting);
+    }
+    if (name == "render_scene_s15") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::AmbientOcclusion);
+    }
+    if (name == "render_scene_s16") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::ForwardPasses);
+    }
+    if (name == "render_scene_s17a") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::FogConstants);
+    }
+    if (name == "render_scene_s18a") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::FogApply);
+    }
+    if (name == "render_scene_s18b") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::LateDecals);
+    }
+    if (name == "render_scene_s19") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::Transparents);
+    }
+    if (name == "render_scene_s20") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::TemporalResolve);
+    }
+    if (name == "render_scene_s21") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::LateCallbacks);
+    }
+    if (name == "render_scene_s22") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::BentNormals);
+    }
+    if (name == "render_scene_s23") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::PostFilters);
+    }
+    if (name == "render_scene_s24") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::FinalAa);
+    }
+    if (name == "render_scene_s25") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::FinalCopy);
+    }
+    if (name == "render_scene_s26") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::OverlayItems);
+    }
+    if (name == "render_scene_s27") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::OverlayLists);
+    }
+    if (name == "render_scene_s28") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::UiSprites);
     }
     if (name == "job_loop_top") {
         return reinterpret_cast<u64>(&NativeJobGen::JobLoopTop);
@@ -14527,4 +14624,14 @@ u64 NextSeq() {
     return next_seq.load(std::memory_order_acquire);
 }
 
+} // namespace Core::NativeDraw
+
+namespace Core::NativeDraw {
+bool GraphicsLabelFence(u64 address) {
+    if (!Core::Vkb::On()) {
+        return false;
+    }
+    VkbGraphicsFence(address, 0x10, false);
+    return true;
+}
 } // namespace Core::NativeDraw
