@@ -33,6 +33,14 @@ u64 PS4_SYSV_ABI ResourceTask(u64, u64, u64, u64, u64, u64, u64, u64);
 /// A17b, how many requests wait in the two queues (ghidra 0x01e1fab0, rdi = the loader). Call hook "load_pending".
 u64 PS4_SYSV_ABI Pending(u64 loader, u64, u64, u64, u64, u64, u64, u64);
 
+/// A17b, a resource request (ghidra 0x01e1f190: manager, out object, name, flags; bit 0 load, bit 1 reload): on a loader thread first the wait
+/// for GPU memory (mip maps dropped); one request per name at a time (the in-flight list); an existing object is the answer unless a load is
+/// asked; a load finds the data file "<root>/<name>.<ext>" and runs the loader registered for its extension. Call hook "load_request".
+u64 PS4_SYSV_ABI Request(u64 manager, u64 out, u64 name_ptr, u64 flags, u64, u64, u64, u64);
+
+/// A17b, a request whose object goes into a counted slot (ghidra 0x01e1fe90). Call hook "load_load".
+u64 PS4_SYSV_ABI Load(u64 manager, u64 slot, u64 name_ptr, u64 flags, u64, u64, u64, u64);
+
 u64 FindHandler(const char* name);
 nlohmann::json Report();
 

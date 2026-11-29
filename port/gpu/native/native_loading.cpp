@@ -13,6 +13,7 @@
 #include <thread>
 #include <nlohmann/json.hpp>
 
+#include "common/logging/log.h"
 #include "native/native_draw.h"
 #include "native/native_hooks.h"
 #include "native/native_loading.h"
@@ -50,10 +51,12 @@ constexpr u64 App = 0x069a1b40, Quit = 0x06af673c, ClassTable = 0x069ae948, Name
 constexpr u64 OperatorNew = 0x024bd918, OperatorDelete = 0x024bd8a8, WaitSema = 0x024bf058, SignalSema = 0x024bf028, SetEventFlag = 0x024befd8;
 constexpr u64 LoadResource = 0x01e1fe90, ReleaseExtra = 0x012841f0, ClassTableTick = 0x01d8f390, PauseBarrier = 0x015fed00, DeferredDelete = 0x01cd54c0,
               NameFree = 0x01e45a60, RequestResource = 0x01e1f190, RunScriptFile = 0x01d542a0, NameHash = 0x01e45080, NameIntern = 0x01e45240,
-              CameraSetUp = 0x01d1b720, RunCommand = 0x01d19470, PopEvent = 0x013c8d70;
+              CameraSetUp = 0x01d1b720, RunCommand = 0x01d19470, PopEvent = 0x013c8d70, PthreadSelf = 0x024bdbd8, MutexLock = 0x024bdbf8,
+              MutexUnlock = 0x024bdbb8, LibcFree = 0x024bdc08, NamesPushBack = 0x0127f000, NamesErase = 0x0132dcb0, ClassTableNote = 0x01d8f280;
 
 std::atomic<u64> threads_started{0}, threads_ended{0}, requests{0}, loads{0}, run_here{0}, dropped{0}, to_ring{0}, ring_full{0}, kicks{0},
-    completed{0}, sleeps{0}, paused_waits{0}, pending_calls{0}, task_runs{0}, watcher_events{0}, idle_frames{0};
+    completed{0}, sleeps{0}, paused_waits{0}, pending_calls{0}, task_runs{0}, watcher_events{0}, idle_frames{0},
+    request_calls{0}, in_flight_waits{0}, hits{0}, loads_done{0}, no_file{0}, mip_waits{0};
 
 /// The engine's lock words here: 0 -> 1, else a 100 us wait and again; released 1 -> 0.
 void Lock(u64 word) {
@@ -421,6 +424,265 @@ u64 PS4_SYSV_ABI ResourceTask(u64, u64, u64, u64, u64, u64, u64, u64) {
     return 1ull << 63;
 }
 
+namespace {
+void InFlightLock(u64 list) {
+    Lock(list + 0x14);
+}
+/// The class table's recursive lock (0x069ae948: mutex + 0x201028, owner thread + 0x201030, depth + 0x201038).
+void ClassTableLock(u64 table) {
+    const u64 self = CallA(PthreadSelf);
+    if (R<u64>(table + 0x201030) != self) {
+        CallA(MutexLock, table + 0x201028);
+        W<u64>(table + 0x201030, self);
+    }
+    W<s32>(table + 0x201038, R<s32>(table + 0x201038) + 1);
+}
+void ClassTableUnlock(u64 table) {
+    W<s32>(table + 0x201038, R<s32>(table + 0x201038) - 1);
+    if (R<s32>(table + 0x201038) == 0) {
+        W<u64>(table + 0x201030, 0);
+        CallA(MutexUnlock, table + 0x201028);
+    }
+}
+/// The in-flight names (manager + 0xe0: names + 0, count + 8; its lock + 0x14), one per resource being requested.
+s32 InFlightIndex(u64 list, u32 name) {
+    const u32 n = R<u32>(list + 8);
+    for (u32 i = 0; i < n; ++i) {
+        if (R<u32>(R<u64>(list) + 4ull * i) == name) {
+            return static_cast<s32>(i);
+        }
+    }
+    return -1;
+}
+/// While the loader is short of GPU memory (the pool's free size at or under 0x11a00000) a loader thread waits for mip maps to be dropped: 100 ms
+/// at a time, until the pool has room, a "mip maps removed" signal (+ 0x10c bit 2: then 33 ms more), or 22 waits.
+void WaitRemoveMipmaps(u64 manager) {
+    std::atomic_ref<u32> state(*reinterpret_cast<u32*>(manager + 0x10c));
+    state.fetch_and(~4u);
+    for (u32 waits = 0;; ++waits) {
+        if (R<s64>(R<u64>(R<u64>(Global(0x0689eed8)) + 0x2c8) + 0x100d0) <= 0x11a00000) {
+            state.fetch_or(2u);
+        } else {
+            state.fetch_and(~2u);
+        }
+        if ((state.load() & 2) == 0) {
+            break;
+        }
+        mip_waits.fetch_add(1, std::memory_order_relaxed);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if ((state.load() & 4) != 0) {
+            state.fetch_and(~4u);
+            std::this_thread::sleep_for(std::chrono::milliseconds(33));
+            break;
+        }
+        if (waits + 1 >= 0x16) {
+            LOG_WARNING(Core, "WaitRemoveMipmaps timeout");
+            break;
+        }
+    }
+    state.fetch_and(~2u);
+}
+/// The data file for a resource name: "<asset root>/<name>.*" listed by the file system (vtable + 0xa0); a listing holding a folder (kind 1)
+/// counts as none; else the last entry's extension is taken. `path` gets "<root>/<name>.<ext>"; returns the extension (inside `path`) or null.
+const char* FindDataFile(u64 app, u32 name, char* path, size_t size) {
+    std::snprintf(path, size - 1, "%s/%s.*", NameText(R<u32>(R<u64>(app + 0xe8) + 0x94)), NameText(name));
+    struct Listing {
+        u64 entries;
+        u32 count;
+        u32 pad;
+        u32 allocator;
+        u32 zero;
+    };
+    alignas(16) Listing list{};
+    const u64 allocator = R<u64>(GuestTcb() - 0x40);
+    list.allocator = allocator != 0 ? R<u32>(allocator + 0x18) : 0;
+    const u64 fs = R<u64>(app + 0x28);
+    const s32 listed = static_cast<s32>(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(R<u64>(R<u64>(fs) + 0xa0))(
+        fs, reinterpret_cast<u64>(path), 0, reinterpret_cast<u64>(&list), 0));
+    const char* ext = nullptr;
+    bool folder = false;
+    u64 last = 0;
+    if (listed != 0 && list.count != 0) {
+        for (u32 i = 0; i < list.count; ++i) {
+            if (R<u32>(list.entries + 0x28ull * i) == 1) {
+                folder = true;
+                break;
+            }
+        }
+        last = folder ? 0 : list.entries + 0x28ull * (list.count - 1);
+    }
+    if (!folder) {
+        const size_t len = std::strlen(path);
+        path[len - 2] = 0; // ".*" off
+        if (last != 0) {
+            if (const char* dot = std::strrchr(NameText(R<u32>(last + 4)), '.'); dot != nullptr) {
+                std::strncat(path, dot, size - std::strlen(path) - 1);
+            }
+            ext = path + len - 1;
+        }
+    }
+    for (u32 i = 0; i < list.count; ++i) {
+        const u64 entry_name = list.entries + 0x28ull * i + 4;
+        if (const u32 id = R<u32>(entry_name); id != 0) {
+            NameUnref(id);
+            W<u32>(entry_name, 0);
+        }
+    }
+    if (list.entries != 0) {
+        // the listing's memory: an engine allocator block (header kind 10) back to its allocator, else the C library's
+        const u32 header = R<u32>(list.entries - 0x10);
+        const u64 owner = (header & 0xff) == 10 ? R<u64>(Global(0x069ac2c0) + 8ull * (header >> 16)) : 0;
+        if (owner != 0) {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64)>(R<u64>(R<u64>(owner) + 0x30))(owner, list.entries, 1);
+        } else {
+            W<u8>(list.entries - 0x10, static_cast<u8>(header) | 0x80);
+            CallA(LibcFree, list.entries - 0x10);
+        }
+    }
+    return ext;
+}
+} // namespace
+
+u64 PS4_SYSV_ABI Request(u64 manager, u64 out, u64 name_ptr, u64 flags_arg, u64, u64, u64, u64) {
+    if (LegacyOn()) {
+        return 0;
+    }
+    request_calls.fetch_add(1, std::memory_order_relaxed);
+    const u32 flags = static_cast<u32>(flags_arg);
+    const u64 tcb = GuestTcb();
+    // the thread allocator during a request: the "Assets" allocator (table slot 3) unless the thread's is the one of index 2
+    u64 saved = R<u64>(tcb - 0x40);
+    if (saved == 0) {
+        saved = R<u64>(Global(0x069ac2c0));
+        W<u64>(tcb - 0x40, saved);
+    }
+    if (R<u32>(saved + 0x18) != 2) {
+        W<u64>(tcb - 0x40, R<u64>(Global(0x069ac2d8)));
+    }
+    const bool loader_thread = (R<u8>(tcb - 0x38) & 1) == 1;
+    if (loader_thread && (R<u32>(manager + 0x10c) & 8) == 0) {
+        WaitRemoveMipmaps(manager);
+    }
+    if (out != 0) {
+        W<u64>(out, 0);
+    }
+    const u32 name = R<u32>(name_ptr);
+    const u64 app = R<u64>(Global(App));
+    if (name == 0 || R<u32>(app + 0x1f8) != 0) {
+        W<u64>(tcb - 0x40, saved);
+        return 1ull << 63;
+    }
+    std::atomic_ref<s32>(*reinterpret_cast<s32*>(Global(NameTable) + 0x20ull * name + 0x10)).fetch_add(1);
+    // one request per name at a time: wait while another thread has it in flight, then mark it
+    const u64 list = R<u64>(app + 0x38) + 0xe0;
+    InFlightLock(list);
+    while (R<u32>(list + 8) != 0 && InFlightIndex(list, R<u32>(name_ptr)) >= 0) {
+        in_flight_waits.fetch_add(1, std::memory_order_relaxed);
+        Unlock(list + 0x14);
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+        InFlightLock(list);
+    }
+    CallA(NamesPushBack, list, name_ptr);
+    Unlock(list + 0x14);
+    // what is there already: on a loader thread any object of that name (counted in the class table), elsewhere only a resource (+ 0x16 bit 2)
+    u64 found = 0;
+    if (loader_thread) {
+        const u64 table = R<u64>(Global(ClassTable));
+        ClassTableLock(table);
+        if (const u64 object = NameObject(R<u32>(name_ptr)); object != 0) {
+            CallA(ClassTableNote, u64{R<u32>(R<u64>(Global(ClassTable)) + 0x1024)}, object);
+            found = object;
+        }
+        ClassTableUnlock(R<u64>(Global(ClassTable)));
+    } else if (const u64 object = NameObject(R<u32>(name_ptr)); object != 0 && (R<u8>(object + 0x16) & 4) != 0) {
+        found = object;
+    }
+    u64 result = 0, object = 0;
+    const u32 load_flags = (found != 0 && (flags & 2) == 0 ? 0u : 1u) | flags;
+    if ((load_flags & 1) == 0) {
+        // there and no reload asked: away from the loader threads it waits (1 ms steps) until it is loaded or nothing loads any more
+        hits.fetch_add(1, std::memory_order_relaxed);
+        if (!loader_thread && (R<u8>(found + 0x16) & 2) == 0) {
+            do {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                const u64 loader = R<u64>(manager + 0xf8);
+                if (R<u32>(loader + 0x30) == 0 && static_cast<u32>(Pending(loader, 0, 0, 0, 0, 0, 0, 0)) == 0) {
+                    break;
+                }
+            } while ((R<u8>(found + 0x16) & 2) == 0);
+        }
+        object = found;
+        result = 1;
+    } else {
+        // load it: the app hears "loading", the data file is found and handed to the loader for its extension (manager + 0xc8, 0x18 each:
+        // extension + 0, loader + 0x10), the "loaded" hook (+ 0x118, its value + 0x120) runs and the object is marked loaded (+ 0x16 bit 1)
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(R<u64>(R<u64>(app) + 0x20))(app, 0);
+        char path[0x400];
+        if (const char* ext = FindDataFile(app, R<u32>(name_ptr), path, sizeof(path)); ext != nullptr) {
+            loads_done.fetch_add(1, std::memory_order_relaxed);
+            object = found;
+            const u64 loaders = R<u64>(manager + 0xc8);
+            for (u32 i = 0, n = R<u32>(manager + 0xd0); i < n; ++i) {
+                if (_stricmp(ext, reinterpret_cast<const char*>(R<u64>(loaders + 0x18ull * i))) == 0) {
+                    object = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(R<u64>(loaders + 0x18ull * i + 0x10))(
+                        found, name_ptr, reinterpret_cast<u64>(path), load_flags);
+                    break;
+                }
+            }
+            if (object != 0) {
+                if (const u64 hook = R<u64>(manager + 0x118); hook != 0) {
+                    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(hook)(object, R<u64>(manager + 0x120));
+                }
+                W<u8>(object + 0x16, R<u8>(object + 0x16) | 2);
+            }
+            result = 1;
+        } else {
+            no_file.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    if (result != 0 && out != 0) {
+        W<u64>(out, object);
+    }
+    // no longer in flight
+    const u64 done_list = R<u64>(R<u64>(Global(App)) + 0x38) + 0xe0;
+    InFlightLock(done_list);
+    for (u32 i = R<u32>(done_list + 8); i-- > 0;) {
+        if (R<u32>(R<u64>(done_list) + 4ull * i) == name) {
+            CallA(NamesErase, done_list, u64{i});
+            break;
+        }
+    }
+    Unlock(done_list + 0x14);
+    NameUnref(name);
+    W<u64>(tcb - 0x40, saved);
+    return (1ull << 63) | result;
+}
+
+u64 PS4_SYSV_ABI Load(u64 manager, u64 slot, u64 name_ptr, u64 flags, u64, u64, u64, u64) {
+    // a request that keeps its result (ghidra 0x01e1fe90: manager, counted slot, name, flags): the request with flag 0x80, the object (or none)
+    // into the slot; on a loader thread its class table position is restored after
+    if (LegacyOn()) {
+        return 0;
+    }
+    const u64 tcb = GuestTcb();
+    const bool loader_thread = (R<u8>(tcb - 0x38) & 1) == 1;
+    const u32 mark = loader_thread ? R<u32>(R<u64>(tcb - 0x30) + 8) : 0;
+    alignas(16) u64 out[2] = {};
+    const u32 ok = static_cast<u32>(Request(manager, reinterpret_cast<u64>(out), name_ptr, (flags & 0xffffffffu) | 0x80, 0, 0, 0, 0));
+    const u64 object = ok != 0 ? out[0] : 0;
+    const u64 old = std::atomic_ref<u64>(*reinterpret_cast<u64*>(slot)).exchange(object);
+    if (old != object) {
+        if (object != 0 && R<u32>(object + 8) != 0xdeadc0deu) {
+            std::atomic_ref<u32>(*reinterpret_cast<u32*>(object + 8)).fetch_add(1);
+        }
+        Release(old);
+    }
+    if (loader_thread) {
+        CallA(ClassTableTick, R<u64>(Global(ClassTable)), u64{mark});
+    }
+    return (1ull << 63) | ok;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
     if (n == "load_thread") {
@@ -431,6 +693,12 @@ u64 FindHandler(const char* name) {
     }
     if (n == "load_pending") {
         return reinterpret_cast<u64>(&Pending);
+    }
+    if (n == "load_request") {
+        return reinterpret_cast<u64>(&Request);
+    }
+    if (n == "load_load") {
+        return reinterpret_cast<u64>(&Load);
     }
     if (n == "load_kick") {
         return reinterpret_cast<u64>(&Kick);
@@ -444,6 +712,8 @@ nlohmann::json Report() {
             {"requests", {{"taken", requests.load()}, {"loaded", loads.load()}, {"run_here", run_here.load()}, {"dropped", dropped.load()},
                           {"to_ring", to_ring.load()}, {"ring_full", ring_full.load()}}},
             {"kick", {{"calls", kicks.load()}, {"completed", completed.load()}}},
+            {"request", {{"calls", request_calls.load()}, {"hits", hits.load()}, {"loaded", loads_done.load()}, {"no_file", no_file.load()},
+                         {"in_flight_waits", in_flight_waits.load()}, {"mip_waits", mip_waits.load()}}},
             {"task", {{"runs", task_runs.load()}, {"watcher_events", watcher_events.load()}, {"idle_frames", idle_frames.load()}, {"pending_calls", pending_calls.load()}}}};
 }
 
