@@ -544,6 +544,83 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "SysAllocatorAlloc",
+      "ghidra": "0x1d723f0",
+      "mode": "call",
+      "handler": "mem_sys_alloc",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SysAllocatorRealloc",
+      "ghidra": "0x1d72470",
+      "mode": "call",
+      "handler": "mem_sys_realloc",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SysAllocatorFree",
+      "ghidra": "0x1d72555",
+      "mode": "mid",
+      "handler": "mem_sys_free",
+      "expect": "4883c6f04889f7e9"
+    },
+    {
+      "name": "SysAllocatorOwns",
+      "ghidra": "0x1d72570",
+      "mode": "call",
+      "handler": "mem_sys_owns",
+      "expect": "8b46f031c90fb6d0"
+    },
+    {
+      "name": "SysAllocatorRehome",
+      "ghidra": "0x1d72390",
+      "mode": "call",
+      "handler": "mem_sys_rehome",
+      "expect": "554889e541565348"
+    },
+    {
+      "name": "SysAllocatorDestroy",
+      "ghidra": "0x1d72330",
+      "mode": "call",
+      "handler": "mem_sys_destroy",
+      "expect": "488d05b97c970048"
+    },
+    {
+      "name": "SysAllocatorDelete",
+      "ghidra": "0x1d72350",
+      "mode": "call",
+      "handler": "mem_sys_delete",
+      "expect": "554889e553504889"
+    },
+    {
+      "name": "GomallocInit",
+      "ghidra": "0x248f4a0",
+      "mode": "call",
+      "handler": "mem_gomalloc_init",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "GomallocDump",
+      "ghidra": "0x246cef0",
+      "mode": "call",
+      "handler": "mem_gomalloc_dump",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AllocatorRegister",
+      "ghidra": "0x1d67b50",
+      "mode": "call",
+      "handler": "mem_allocator_register",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SpaceAllocatorOwns",
+      "ghidra": "0x1d71880",
+      "mode": "call",
+      "handler": "mem_space_owns",
+      "expect": "488b47384885c074"
+    },
+    {
       "name": "CueSetConstantBuffer",
       "ghidra": "0x249fe90",
       "mode": "call",

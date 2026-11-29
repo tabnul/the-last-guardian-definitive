@@ -63,6 +63,7 @@
 #include "native/native_ai.h"
 #include "native/native_frame.h"
 #include "native/native_scene_prep.h"
+#include "native/native_memory.h"
 #include "native/native_game_time.h"
 #include "native/native_lua_dump.h"
 #include "native/native_site_gen.h"
@@ -12962,6 +12963,9 @@ u64 FindHandler(const std::string& name) {
     }
     if (const u64 scene_prep_handler = NativeScenePrep::FindHandler(std::string(name).c_str()); scene_prep_handler != 0) { // A9 / A2 / A3 (engine ownership plan)
         return scene_prep_handler;
+    }
+    if (const u64 memory_handler = NativeMemory::FindHandler(std::string(name).c_str()); memory_handler != 0) { // A17a (engine ownership plan)
+        return memory_handler;
     }
     if (name == "job_loop_top") {
         return reinterpret_cast<u64>(&NativeJobGen::JobLoopTop);

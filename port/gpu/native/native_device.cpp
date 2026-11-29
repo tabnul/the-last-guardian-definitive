@@ -27,6 +27,7 @@
 #include "common/thread.h"
 #include "native/shadps4/core/guest_heap.h"
 #include "native/native_hooks.h"
+#include "native/native_memory.h"
 #include "native/native_draw.h"
 #include "native/native_log.h"
 #include "native/native_invariant.h"
@@ -1138,7 +1139,7 @@ bool FreeHoldOn() {
 
 /// Frees the held blocks the raster thread is done with (all of them when `all`). Any guest thread.
 void ReleaseHeld(bool all, bool ignore_frames = false) {
-    static const u64 original = Core::GuestHooks::OriginalEntry("GomallocFree");
+    static const u64 original = Core::NativeMemory::Entry("GomallocFree");
     if (original == 0) {
         return;
     }
@@ -1255,10 +1256,19 @@ PoolStatsSlot* PoolStatsSlotFor(u64 pool) {
 
 } // namespace
 
+/// A17a (engine ownership plan): where these three hooks used to let the engine's own Gomalloc function run (return 0), ours runs instead and its result
+/// is returned (TLG_LEGACY_ENGINE_MEMORY=1: the engine's again).
+u64 RunOwned(u64 entry, u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5) {
+    if (!Core::NativeMemory::Owned() || entry == 0) {
+        return 0;
+    }
+    return 0x8000000000000000ull | (reinterpret_cast<GuestFunction6>(entry)(a0, a1, a2, a3, a4, a5) & 0x7fffffffffffffffull);
+}
+
 u64 PS4_SYSV_ABI GomallocStats(u64 pool, u64 out, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
-    static const u64 original = Core::GuestHooks::OriginalEntry("GomallocStats");
+    static const u64 original = Core::NativeMemory::Entry("GomallocStats");
     if (original == 0 || pool == 0 || out == 0) {
-        return 0; // the original runs
+        return RunOwned(original, pool, out, a2, a3, a4, a5); // the original runs (A17a: ours)
     }
     reinterpret_cast<GuestFunction6>(original)(pool, out, a2, a3, a4, a5);
     PoolStatsSlot* slot = PoolStatsSlotFor(pool);
@@ -1550,10 +1560,10 @@ u64 PS4_SYSV_ABI BeginFrameTick(u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, 
 }
 
 u64 PS4_SYSV_ABI GomallocAlloc(u64 heap, u64 size, u64 alignment, u64 type, u64 a4, u64 a5, u64 ret) {
-    static const u64 original = Core::GuestHooks::OriginalEntry("GomallocAlloc");
+    static const u64 original = Core::NativeMemory::Entry("GomallocAlloc");
     const bool hold = FreeHoldOn();
     if (!hold || original == 0) {
-        return 0; // the original runs
+        return RunOwned(original, heap, size, alignment, type, a4, a5); // the original runs (A17a: ours)
     }
     if (hold) {
         ReleaseHeld(false);
@@ -1594,7 +1604,7 @@ u64 PS4_SYSV_ABI GomallocAlloc(u64 heap, u64 size, u64 alignment, u64 type, u64 
 }
 
 u64 PS4_SYSV_ABI GomallocFree(u64 heap, u64 address, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
-    static const u64 original = Core::GuestHooks::OriginalEntry("GomallocFree");
+    static const u64 original = Core::NativeMemory::Entry("GomallocFree");
     const u32 frames = DeferFrames();
     if (FreeHoldOn() && original != 0 && heap != 0 && address != 0) {
         u64 size = 0;
@@ -1609,7 +1619,7 @@ u64 PS4_SYSV_ABI GomallocFree(u64 heap, u64 address, u64 a2, u64 a3, u64 a4, u64
         const u64 need = RasterNeed();
         if (FreeHoldFrames() == 0 && HoldDone() >= need) {
             hold_at_once.fetch_add(1, std::memory_order_relaxed);
-            return 0; // the original runs
+            return RunOwned(original, heap, address, a2, a3, a4, a5); // the original runs (A17a: ours)
         }
         std::scoped_lock lock{deferred_mutex};
         held_frees.push_back({heap, address, size, need, FreeHoldFrames() != 0 ? EngineFrame() + FreeHoldFrames() : 0, false});
@@ -1628,7 +1638,7 @@ u64 PS4_SYSV_ABI GomallocFree(u64 heap, u64 address, u64 a2, u64 a3, u64 a4, u64
         return 0x8000000000000000ull; // the free runs later (ReleaseHeld)
     }
     if (frames == 0 || original == 0 || heap == 0 || address == 0) {
-        return 0; // the original runs
+        return RunOwned(original, heap, address, a2, a3, a4, a5); // the original runs (A17a: ours)
     }
     {
         // TLG_DEFER_HEAP=garlic|onion|other: only the frees of that heap are held (default all); the device keeps the garlic heap at +0x100b8 and the onion heap at +0x100e8
@@ -1637,7 +1647,7 @@ u64 PS4_SYSV_ABI GomallocFree(u64 heap, u64 address, u64 a2, u64 a3, u64 a4, u64
             const u64 holder = Rd<u64>(Core::NativeDraw::ImageBase() + 0x6b03558 - 0x1000000, 0);
             const char* kind = holder == 0 ? "other" : heap == Rd<u64>(holder, 0x100b8) ? "garlic" : heap == Rd<u64>(holder, 0x100e8) ? "onion" : "other";
             if (only != kind) {
-                return 0;
+                return RunOwned(original, heap, address, a2, a3, a4, a5); // A17a: ours
             }
         }
     }
@@ -1660,7 +1670,7 @@ u64 PS4_SYSV_ABI GomallocFree(u64 heap, u64 address, u64 a2, u64 a3, u64 a4, u64
 }
 
 void DrainDeferredFrees() {
-    static const u64 original = Core::GuestHooks::OriginalEntry("GomallocFree");
+    static const u64 original = Core::NativeMemory::Entry("GomallocFree");
     if (FreeHoldOn()) {
         ReleaseHeld(false);
     }
