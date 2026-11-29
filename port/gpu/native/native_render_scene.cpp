@@ -106,6 +106,14 @@
 // blend + 0x3cb0, one indexed draw); then the composite: viewport of env2, no input layout, targets env2 + 0x50, env + 0x50, velocity, depth-stencil + 0x3c40, blend
 // + 0x3ca8, VS + 0x808, PS + 0xd58, the cloud target view in ctx + 0x980, a 3-vertex draw in the Pro bracket, stage-1 slots cleared.
 //
+// S13 (L5156-5449). With the depth flag (rsp + 0x9b, S8): in the Pro bracket, depth only on the previous env depth, rasterizer + 0x3c28 (8): the Z passes of view
+// + 0x718 (when + 0x720) and view + 0x4d8 (when + 0x4e0), pass byte + 0x14 set; then at the render object's size, blend + 0x3d58, rasterizer + 0x3c48 (+ 0x3c68
+// when scene + 0x300 bit 2) (8), targets env + 0x60 / + 0x68 (rsp + 0xa0), topology 5, VS + 0x698, PS + 0xa68, a 3-vertex draw; targets unbound, Pro off, 0x01c81ae0
+// on the previous env. Then the view's custom render items (view + 0x430, count + 0x438, + 0x238 bit 0: their virtual + 0x50 (item, view)); targets unbound;
+// RenderDev_TileLightCull 0x01c98c50 (env set + 0x38, ctx, current and previous env depth views, the env + 0x38 -> + 0x48 view, the shadow caster list rsp + 0x60,
+// the view); the render object's viewport; the graphics context's compute wait (0x0247e510); a label for the async context (as S9, no EOP packet). After:
+// r12 = the view, r13 = the render device.
+//
 // A6b-a, the object id buffers (line notes L2011-2451). When the view has any of its six instance features on (view + 0x510 / 0x528 / 0x540 / 0x558 / 0x570 / 0x588)
 // and the engine core's object system exists (0x069a1b40 + 0xf0 -> [0]), its item list (system + 0x20, 0x50 bytes an item, count + 0x40; the number of items the GPU
 // lists are sized for at + 0x28; lock + 0x50) fills three write-discard buffers of the render device for the GPU:
@@ -299,6 +307,7 @@ void BuildAtmosphereBlock(u64 view, u8* out) {
     W<float>(o + 0xb4, hdr_scale2 * R<float>(S + 0x148));
     W<u64>(o + 0xb8, R<u64>(S + 0x150));
 }
+std::atomic<u64> s13_frames{0}, s13_depth_flag{0}, s13_callbacks{0};
 std::atomic<u64> s4_frames{0}, s4_probes{0}, s4_items{0}, s4_decals{0}, s4_decal_lights{0};
 constexpr u64 SceneRecordsEnd = 0x01c5c67d, SortFn = 0x024bd948, ItemCompare = 0x01c6cc80, DecalRecord = 0x01c59160, CasterList = 0x01c804a0,
               FrameHook = 0x01d4c160, FrameHookObject = 0x069a3838;
@@ -2428,6 +2437,144 @@ u64 PS4_SYSV_ABI Sky(GuestHooks::MidContext* c) {
     return Global(0x01c61ebb);
 }
 
+namespace {
+/// DrawZPass with a pass record at rsp + 0x860: bytes + 0x0d and + 0x14 as given, mode 3.
+void ZPassRecord(u64 rd, u64 sp, u64 list, u8 b0d, u8 b14) {
+    const u64 pass = sp + 0x860;
+    W<u64>(pass + 0x00, list);
+    W<u32>(pass + 0x08, 0);
+    W<u8>(pass + 0x0c, 0);
+    W<u8>(pass + 0x0d, b0d);
+    W<u32>(pass + 0x10, 0);
+    W<u8>(pass + 0x14, b14);
+    W<u32>(pass + 0x18, 0);
+    W<u8>(pass + 0x1c, 0);
+    W<u8>(pass + 0x1d, 0);
+    W<u32>(pass + 0x20, 3);
+    W<u64>(pass + 0x28, 0);
+    reinterpret_cast<Call2>(Global(DrawZPass))(rd, pass);
+}
+void UnbindTargets(u64 rd, u64 depth) {
+    const u64 ctx = R<u64>(rd + 0x2d8);
+    std::memset(reinterpret_cast<void*>(ctx + 0x4484), 0, 0x44);
+    W<u8>(ctx + 0x44c8, 1);
+    W<u64>(ctx + 0x44d0, depth);
+    W<u8>(ctx + 0x44d8, 1);
+}
+void DepthOnlyTarget(u64 rd, u64 depth) {
+    const u64 ctx = R<u64>(rd + 0x2d8);
+    W<u32>(ctx + 0x4484, 5);
+    std::memset(reinterpret_cast<void*>(ctx + 0x4488), 0, 0x40);
+    W<u8>(ctx + 0x44c8, 1);
+    W<u64>(ctx + 0x44d0, depth);
+    W<u8>(ctx + 0x44d8, 1);
+}
+void Viewport(u64 rd, u32 w, u32 h) {
+    const u64 ctx = R<u64>(rd + 0x2d8);
+    W<u32>(ctx + 0x44e8, 1);
+    W<u32>(ctx + 0x44ec, 0);
+    W<u32>(ctx + 0x44f0, 0);
+    W<float>(ctx + 0x44f4, static_cast<float>(w));
+    W<float>(ctx + 0x44f8, static_cast<float>(h));
+    W<u32>(ctx + 0x44fc, 0);
+    W<u32>(ctx + 0x4500, 0x3f800000);
+    W<u8>(ctx + 0x466c, 1);
+}
+void Topology(u64 rd, u32 topology) {
+    const u64 ctx = R<u64>(rd + 0x2d8);
+    if (R<u32>(ctx + 0x4480) != topology) {
+        W<u32>(ctx + 0x4480, topology);
+        W<u8>(ctx + 0x447c, R<u8>(ctx + 0x447c) | 1);
+    }
+}
+/// The engine's graphics -> async label (S9's idiom): label 0x11 from the label pool, the backend fence for 0x10 at the graphics end of pipe, handed to the async context.
+void AsyncLabelFor(u64 async_ctx) {
+    const u64 wait = R<u64>(R<u64>(async_ctx) + 0xb0);
+    const u64 label = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(0x02476350))(R<u64>(R<u64>(Global(0x06b03558)) + 0x10238), 8, 0x40);
+    W<u64>(label, 0x11);
+    NativeDraw::GraphicsLabelFence(label & 0xfffffffff8ull);
+    reinterpret_cast<Call2>(wait)(async_ctx, label);
+}
+} // namespace
+
+u64 PS4_SYSV_ABI LightCull(GuestHooks::MidContext* c) {
+    SkyEnd(c); // S12's verify end sits at this address
+    if (LegacyOn() || !Core::Vkb::On()) {
+        return 0; // the PS4 path needs the engine's EOP packet
+    }
+    const u64 view = c->r9, rd = c->rbx, sp = c->rsp;
+    const auto previous_depth = [&] { return R<u64>(R<u64>(rd + 0x3a8) + 0x30); };
+    if (R<u8>(sp + 0x9b) != 0) {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(ProOn))(rd);
+        UnbindTargets(rd, previous_depth());
+        SetRasterizer(rd, 0x3c28, 8);
+        if (R<u32>(view + 0x720) != 0) {
+            if (const u64 d = previous_depth(); d != 0) {
+                DepthOnlyTarget(rd, d);
+            }
+            SetDefaultDepthStencil(rd);
+            SetBlend(rd, 0x3ca8);
+            ZPassRecord(rd, sp, view + 0x718, 0, 1);
+        }
+        if (R<u32>(view + 0x4e0) != 0) {
+            if (const u64 d = previous_depth(); d != 0) {
+                DepthOnlyTarget(rd, d);
+            }
+            SetDefaultDepthStencil(rd);
+            SetBlend(rd, 0x3ca8);
+            ZPassRecord(rd, sp, view + 0x4d8, 0, 1);
+        }
+        const u64 object = R<u64>(view + 0x290);
+        Viewport(rd, R<u32>(object + 0x4c), R<u32>(object + 0x50));
+        SetDefaultDepthStencil(rd);
+        SetBlend(rd, 0x3d58);
+        SetRasterizer(rd, (R<u8>(R<u64>(view + 0x448) + 0x300) & 4) == 0 ? 0x3c48 : 0x3c68, 8);
+        {
+            const u64 env = R<u64>(sp + 0xa0);
+            const u64 ctx = R<u64>(rd + 0x2d8);
+            W<u32>(ctx + 0x4484, 2);
+            W<u64>(ctx + 0x4488, R<u64>(env + 0x60));
+            W<u64>(ctx + 0x4490, R<u64>(env + 0x68));
+            std::memset(reinterpret_cast<void*>(ctx + 0x4498), 0, 0x30);
+            W<u8>(ctx + 0x44c8, 1);
+            W<u64>(ctx + 0x44d0, previous_depth());
+            W<u8>(ctx + 0x44d8, 1);
+            W<u64>(ctx + 0x68, 0);
+        }
+        Topology(rd, 5);
+        SetShader(R<u64>(rd + 0x2d8), 0x4698, R<u64>(rd + 0x698), 1);
+        SetShader(R<u64>(rd + 0x2d8), 0x4690, R<u64>(rd + 0xa68), 2);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32)>(Global(DrawVertices))(R<u64>(rd + 0x2d8), 3, 0);
+        UnbindTargets(rd, 0);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(ProOff))(rd);
+        UnbindTargets(rd, 0);
+        reinterpret_cast<Call2>(Global(EnvFinish))(R<u64>(rd + 0x3a8), R<u64>(rd + 0x2d8));
+        s13_depth_flag.fetch_add(1, std::memory_order_relaxed);
+    }
+    for (u32 i = 0; i < R<u32>(view + 0x438); ++i) {
+        const u64 item = R<u64>(R<u64>(view + 0x430) + 8ull * i);
+        if ((R<u8>(item + 0x238) & 1) != 0) {
+            reinterpret_cast<Call2>(Virtual(item, 0x50))(item, view);
+            s13_callbacks.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    const u64 env_texture = R<u64>(sp + 0xd0);
+    const u64 current_depth = R<u64>(R<u64>(R<u64>(rd + 0x3b0) + 0x50) + 0x48), prior_depth = R<u64>(R<u64>(R<u64>(rd + 0x3a8) + 0x50) + 0x48);
+    UnbindTargets(rd, 0);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u64, u64)>(Global(0x01c98c50))(R<u64>(env_texture + 0x38), R<u64>(rd + 0x2d8), current_depth, prior_depth,
+                                                                                         R<u64>(R<u64>(R<u64>(sp + 0xa0) + 0x38) + 0x48), R<u64>(sp + 0x60), view);
+    {
+        const u64 object = R<u64>(sp + 0x68);
+        Viewport(rd, R<u32>(object + 0x4c), R<u32>(object + 0x50));
+    }
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(0x0247e510))(R<u64>(rd + 0x2d8));
+    AsyncLabelFor(R<u64>(sp + 0xd8));
+    c->r12 = view;
+    c->r13 = rd;
+    s13_frames.fetch_add(1, std::memory_order_relaxed);
+    return Global(0x01c626e4);
+}
+
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* c) {
     SceneRecordsVerifyEnd(c); // S4's verify end sits at this address
     if (LegacyOn()) {
@@ -2459,6 +2606,7 @@ nlohmann::json Report() {
             {"s3_light_records", {{"frames", s3_frames.load()}, {"lights", s3_lights.load()}, {"second_buffer", s3_second.load()}, {"projectors", s3_projectors.load()},
                                   {"verify_frames", s3_verify_frames.load()}, {"verify_records", s3_verify_records.load()}, {"verify_exact", s3_verify_exact.load()},
                                   {"verify_close", s3_verify_close.load()}, {"verify_differ", s3_verify_differ.load()}, {"first_differ_offset", s3_first_differ_offset.load()}}},
+            {"s13_light_cull", {{"frames", s13_frames.load()}, {"depth_flag", s13_depth_flag.load()}, {"callbacks", s13_callbacks.load()}}},
             {"s12_sky", {{"frames", s12_frames.load()}, {"no_sky", s12_no_sky.load()}, {"mesh", s12_mesh.load()}, {"atmosphere_by_engine", s12_atmosphere_engine.load()},
                          {"atmosphere", s12_atmosphere.load()}, {"clouds", s12_clouds.load()}, {"verify_frames", s12v_frames.load()}, {"verify_exact_words", s12v_exact.load()},
                          {"verify_differ_words", s12v_differ.load()}, {"verify_first_offset", s12v_first_offset.load()}}},

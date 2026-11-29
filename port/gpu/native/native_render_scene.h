@@ -61,6 +61,10 @@ u64 PS4_SYSV_ABI ShadowMasks(GuestHooks::MidContext* context);
 u64 PS4_SYSV_ABI Sky(GuestHooks::MidContext* context);
 u64 PS4_SYSV_ABI SkyEnd(GuestHooks::MidContext* context);
 
+/// S13, the depth-flag passes, the custom render callbacks, the tile light culling and the second graphics -> async label: mid hook at 0x01c61ebb (S12's end, also
+/// S12's verify end), continues at 0x01c626e4. No PS4 packet (TLG_VKB only).
+u64 PS4_SYSV_ABI LightCull(GuestHooks::MidContext* context);
+
 /// The object id buffers (A6b-a): mid hook at 0x01c5c67d, continues at 0x01c5d2a4.
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* context);
 
