@@ -544,6 +544,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "WorkerMain",
+      "ghidra": "0x1e4c420",
+      "mode": "call",
+      "handler": "frame_worker_main",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "CueSetConstantBuffer",
       "ghidra": "0x249fe90",
       "mode": "call",

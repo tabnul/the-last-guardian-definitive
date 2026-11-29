@@ -16,6 +16,12 @@ namespace Core::NativeFrame {
 /// list (slot + 0x80) and finishes (0x01e49580). Returns 1 when every run returned non-zero. Call hook "frame_graph_run".
 u64 PS4_SYSV_ABI TaskGraphRun(u64 manager, u64 flag_a, u64 flag_b, u64, u64, u64, u64, u64);
 
+/// A16b, the job system's worker thread body (ghidra 0x01e4c420, rdi = its start record, kind + 8): its sleep queue, start hook, then until the system
+/// stops (+ 0x118): kind 7 syncs with the app lock, kind 1 polls app + 0x48; a job from the main ring (kinds 0-5 first), the blocked ring, the second,
+/// third and main rings; a job whose sync word still masks is parked on the blocked ring, else run (0x01e4baf0); with nothing, asleep on the system's
+/// semaphore. Call hook "frame_worker_main".
+u64 PS4_SYSV_ABI WorkerMain(u64 start, u64, u64, u64, u64, u64, u64, u64);
+
 u64 FindHandler(const char* name);
 
 [[nodiscard]] nlohmann::json Report();
