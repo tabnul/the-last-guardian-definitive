@@ -537,6 +537,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "SmallAnimalPreComputeFrameTick",
+      "ghidra": "0x12484a0",
+      "mode": "call",
+      "handler": "systems_animal_precompute",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "mission_commands_break",
       "ghidra": "0x1960180",
       "mode": "call",

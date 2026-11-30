@@ -36,6 +36,10 @@ u64 PS4_SYSV_ABI FramerateLimitterTick(u64, u64, u64, u64, u64, u64, u64, u64);
 /// step (0x01953380) outside the list lock. Call hook "systems_mission_break".
 u64 PS4_SYSV_ABI MissionCommandsBreakTick(u64, u64, u64, u64, u64, u64, u64, u64);
 
+/// Task:SmallAnimalPreComputeFrameTick (ghidra 0x012484a0): the small animals' frame: draw list reset and filled, the flocks made once
+/// around Trico and stepped, the visible animals' boxes or render instances queued. Call hook "systems_animal_precompute".
+u64 PS4_SYSV_ABI SmallAnimalPreComputeTick(u64, u64, u64, u64, u64, u64, u64, u64);
+
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
 
