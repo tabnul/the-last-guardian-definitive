@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Engine ownership plan A3 (2026-11-30): the frame's scene culling done by our code. TLG_LEGACY_SCENE_CULL=1 gives it back to the
-// engine; TLG_SCENE_CULL_OFF=task,body per part.
+// engine; TLG_SCENE_CULL_OFF=task,body,init,planes,spawn,inline,sort,volume,settings,skin,cascades per part; TLG_SCENE_CULL_VERIFY=init,
+// planes,spawn,volume,skin,cascades compares each helper with the engine's.
 
 #pragma once
 
