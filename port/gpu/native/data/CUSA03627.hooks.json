@@ -523,6 +523,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "JobRunOurs",
+      "ghidra": "0x1e4baf0",
+      "mode": "call",
+      "handler": "frame_job_run",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "JobRun",
       "ghidra": "0x1e4baf0",
       "mode": "call",
@@ -2509,11 +2516,39 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "AppRun",
+      "ghidra": "0x1d169b0",
+      "mode": "call",
+      "handler": "frame_app_run",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "MainLoop",
       "ghidra": "0x1d1828c",
       "mode": "mid",
       "handler": "frame_main_loop",
       "expect": "4183bc24f8010000"
+    },
+    {
+      "name": "JobNewGroup",
+      "ghidra": "0x1e45da0",
+      "mode": "call",
+      "handler": "frame_job_group",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "JobNew",
+      "ghidra": "0x1e462c0",
+      "mode": "call",
+      "handler": "frame_job_new",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "JobSubmit",
+      "ghidra": "0x1e46050",
+      "mode": "call",
+      "handler": "frame_job_submit",
+      "expect": "554889e541574156"
     },
     {
       "name": "ScenePrepareSkin",
