@@ -66,6 +66,11 @@ u64 PS4_SYSV_ABI DemoManagerTick(u64 dm, u64, u64, u64, u64, u64, u64, u64);
 /// live points stepped (vtable + 0x48 / + 0x50, dt in xmm0), blocking boxes rebuilt, cooldown and clock run. Call hook "systems_navipoint".
 u64 PS4_SYSV_ABI SmallAnimalNaviPointTick(u64 mgr, u64, u64, u64, u64, u64, u64, u64);
 
+/// EnvironmentMgr (ghidra 0x018e4ed0, rdi = the manager): environment volume enter / leave events (live parameters from the volume's
+/// overrides or the area defaults), the eye adaptation level, then the blend toward the current volume's look (0x018e6d90 / 0x018e76d0)
+/// or, once settled, its overrides written into the area defaults. Call hook "systems_environment".
+u64 PS4_SYSV_ABI EnvironmentMgrTick(u64 mgr, u64, u64, u64, u64, u64, u64, u64);
+
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
 

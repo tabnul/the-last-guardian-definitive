@@ -1830,8 +1830,302 @@ u64 PS4_SYSV_ABI SmallAnimalNaviPointTick(u64 mgr, u64, u64, u64, u64, u64, u64,
     return 1ull << 63;
 }
 
+namespace {
+std::atomic<u64> env_runs{0}, env_enters{0}, env_leaves{0}, env_blends{0}, env_settled{0};
+
+/// The environment parameter set: bit in the override flags (+ 0xb4), offset in the area defaults ([[mgr + 0xb0] + 0x2b0]), offset in a
+/// parameter block (+ 0x38 of an environment component, [mgr + 0xd0] + 0x38, [mgr + 0xf8]), size.
+struct EnvField {
+    u32 bit, area, block, size;
+};
+constexpr EnvField kEnvFields[] = {{0x1, 0x50, 0x24, 4},      {0x2, 0x54, 0x28, 4},      {0x4, 0x90, 0x30, 16},     {0x8, 0xf4, 0x40, 4},
+                                   {0x10, 0xf8, 0x44, 4},     {0x2000, 0x268, 0x48, 4},  {0x20, 0x150, 0x70, 16},   {0x40, 0x160, 0x80, 16},
+                                   {0x80, 0x170, 0x90, 8},    {0x100, 0x178, 0x98, 8},   {0x200, 0x180, 0xa0, 8},   {0x400, 0x188, 0xa8, 4},
+                                   {0x800, 0x18c, 0xac, 4},   {0x1000, 0x190, 0xb0, 4},  {0x4000, 0x1a0, 0x50, 16}, {0x8000, 0x1e0, 0x60, 4}};
+void CopyBytes(u64 to, u64 from, u32 n) {
+    std::memmove(reinterpret_cast<void*>(to), reinterpret_cast<const void*>(from), n);
+}
+u64 AreaDefaults(u64 mgr) {
+    return R<u64>(R<u64>(mgr + 0xb0) + 0x2b0);
+}
+/// A parameter block filled from the area defaults.
+void EnvDefaults(u64 mgr, u64 block) {
+    const u64 area = AreaDefaults(mgr);
+    for (const EnvField& f : kEnvFields) {
+        CopyBytes(block + f.block, area + f.area, f.size);
+    }
+}
+/// The live parameters ([mgr + 0xd0] + 0x38) from a volume's block: overridden fields from it, the rest from the area defaults.
+void EnvOverride(u64 mgr, u64 source) {
+    const u64 area = AreaDefaults(mgr);
+    const u32 flags = R<u32>(source + 0xb4);
+    for (const EnvField& f : kEnvFields) {
+        const u64 from = (flags & f.bit) != 0 ? source + f.block : area + f.area;
+        CopyBytes(R<u64>(R<u64>(mgr + 0xd0) + 0x38) + f.block, from, f.size);
+    }
+}
+u64 VcallU64(u64 o, u32 slot) {
+    return reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(Vcall(o, slot))(o);
+}
+u32 InternFixed(u64 text, u32 length) {
+    const u64 hash = CallA(0x01e45080, text);
+    return static_cast<u32>(CallA(0x01e45240, text, hash & 0xffffffffu, u64{length}, u64{0}));
+}
+/// The current volume's look applied through vtable + 0x68 (to the "environment" target or the world's other one), then mixed by
+/// 0x018e6d90 into [mgr + 0xf8] with `weight`.
+void EnvApply(u64 mgr, u64 volume, u64 flags, u64 target, u64 block, float* weight) {
+    if ((flags & 8) != 0) {
+        const u64 name_at = VcallU64(volume, 0x78);
+        const u32 env = InternFixed(Global(0x0259c353), 0xb); // "environment"
+        const u32 name = R<u32>(name_at);
+        NameUnref(env);
+        const u64 to = name == env ? target : R<u64>(R<u64>(R<u64>(Global(0x06832568)) + 0x40) + 0x1e8);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64)>(Vcall(volume, 0x68))(volume, to, reinterpret_cast<u64>(weight));
+    }
+    CallA(0x018e6d90, mgr, R<u64>(mgr + 0xf8), R<u64>(R<u64>(mgr + 0xd0) + 0x38), block, reinterpret_cast<u64>(weight));
+}
+} // namespace
+
+u64 PS4_SYSV_ABI EnvironmentMgrTick(u64 mgr, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("environment")) {
+        return 0;
+    }
+    env_runs.fetch_add(1, std::memory_order_relaxed);
+    // 1. volume events (+ 0xe0): "Volume.Environment.enter" / ".leave" with the volume named + 0x10 (class [0x06885aa0])
+    if (R<u64>(mgr + 0xe0) != 0) {
+        u64 ev = 0;
+        while (static_cast<u32>(CallA(0x013c8d70, R<u64>(mgr + 0xe0), reinterpret_cast<u64>(&ev))) != 0) {
+            const u32 enter = InternFixed(Global(0x025786f6), 0x18);
+            const u32 kind = R<u32>(ev + 0xc);
+            NameUnref(enter);
+            if (kind == enter) {
+                const u64 vol = NamedOfClass(R<u32>(ev + 0x10), 0x06885aa0);
+                if (vol == 0) {
+                    continue;
+                }
+                env_enters.fetch_add(1, std::memory_order_relaxed);
+                if (static_cast<u32>(CallA(0x018e6af0, mgr, vol)) != 0) {
+                    W<u32>(mgr + 0xf0, 0);
+                    EnvDefaults(mgr, R<u64>(R<u64>(mgr + 0xd0) + 0x38));
+                } else if (R<u64>(mgr + 0xd8) != 0) {
+                    u32 next = 0;
+                    if (const u64 mine = NextComponent(vol, 0x0689a7f8, next); mine != 0) {
+                        u32 next2 = 0;
+                        const u64 current = NextComponent(R<u64>(mgr + 0xd8), 0x0689a7f8, next2);
+                        if (current == 0 || 0.f >= R<float>(current + 0x40)) {
+                            EnvOverride(mgr, R<u64>(mine + 0x38));
+                        } else {
+                            EnvDefaults(mgr, R<u64>(R<u64>(mgr + 0xd0) + 0x38));
+                        }
+                    }
+                }
+                u64 mark = 0x3f800000ffff0000ull;
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(vol, 0xd8))(vol, reinterpret_cast<u64>(&mark));
+                AddRef(vol);
+                u64 held = vol;
+                CallA(0x01783860, mgr + 0x98, reinterpret_cast<u64>(&held));
+                Release(vol);
+                continue;
+            }
+            const u32 leave = InternFixed(Global(0x0257870f), 0x18);
+            const u32 kind2 = R<u32>(ev + 0xc);
+            NameUnref(leave);
+            if (kind2 != leave) {
+                continue;
+            }
+            env_leaves.fetch_add(1, std::memory_order_relaxed);
+            const u64 vol = NamedOfClass(R<u32>(ev + 0x10), 0x06885aa0);
+            AddRef(vol);
+            s32 index = -1;
+            for (u32 k = 0; k < R<u32>(mgr + 0xa0); ++k) {
+                if (R<u64>(R<u64>(mgr + 0x98) + 8ull * k) == vol) {
+                    index = static_cast<s32>(k);
+                    break;
+                }
+            }
+            if (vol != 0) {
+                Release(vol);
+            }
+            u32 count = R<u32>(mgr + 0xa0);
+            if (index >= 0) {
+                u64 mark = 0x3f800000ff00ff00ull;
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(vol, 0xd8))(vol, reinterpret_cast<u64>(&mark));
+                const u64 at = R<u64>(mgr + 0x98) + 8ull * static_cast<u32>(index);
+                if (const u64 o = R<u64>(at); o != 0) {
+                    W<u64>(at, 0);
+                    Release(o);
+                }
+                std::memmove(reinterpret_cast<void*>(at), reinterpret_cast<const void*>(at + 8),
+                             static_cast<u32>(R<s32>(mgr + 0xa0) - index) * 8u - 8u);
+                count = R<u32>(mgr + 0xa0) - 1;
+                W<u32>(mgr + 0xa0, count);
+            }
+            const u64 current = R<u64>(mgr + 0xd8);
+            if (count == 0) {
+                if (current == 0) {
+                    continue;
+                }
+                Release(std::atomic_ref<u64>(*reinterpret_cast<u64*>(mgr + 0xd8)).exchange(0));
+                W<u32>(mgr + 0xf0, 0);
+                EnvDefaults(mgr, R<u64>(R<u64>(mgr + 0xd0) + 0x38));
+                continue;
+            }
+            if (current == vol) {
+                Release(std::atomic_ref<u64>(*reinterpret_cast<u64*>(mgr + 0xd8)).exchange(0));
+            }
+            for (u32 k = 0; k < R<u32>(mgr + 0xa0); ++k) {
+                if (static_cast<u32>(CallA(0x018e6af0, mgr, R<u64>(R<u64>(mgr + 0x98) + 8ull * k))) != 0) {
+                    W<u32>(mgr + 0xf0, 0);
+                }
+            }
+        }
+        if (ev != 0) {
+            const u64 e = ev;
+            ev = 0;
+            Release(e);
+        }
+    }
+    // 2. the eye adaptation level (area + 0x60): fixed from the camera, or eased toward the light's target
+    const u64 globals = R<u64>(Global(0x06832568));
+    if (const u64 area = AreaDefaults(mgr); R<u32>(area + 0x64) == 0) {
+        if (R<u32>(mgr + 0x10c) == 0) {
+            const float v = R<float>(R<u64>(globals + 0x100) + 0x48);
+            const float a = (v + v) + Gf(0x024ef978), floor = Gf(0x024ef97c);
+            W<float>(area + 0x60, a > floor ? a : floor);
+        } else {
+            const float d = R<float>(R<u64>(mgr + 0xb0) + 0x294);
+            const float lo = R<float>(area + 0x6c), hi = R<float>(area + 0x70);
+            const float t = R<float>(R<u64>(globals + 0x100) + 0x48) * Gf(0x024ef96c) + Gf(0x024ef970);
+            const float g = R<float>(t > d ? area + 0x74 : area + 0x78);
+            W<float>(Global(0x06885f7c), g);
+            const float x = (t / d) * R<float>(area + 0x68);
+            const float capped = x < hi ? x : hi;
+            const float target = x < lo ? lo : capped;
+            W<float>(Global(0x06885f74), target);
+            const float step = R<float>(R<u64>(Global(App)) + 0x194);
+            const float level = R<float>(Global(0x06885f70));
+            const float gs = g * step;
+            const float den = gs + Gf(0x024ef974);
+            const float speed = (gs * g * (target - level) + R<float>(Global(0x06885f78))) / (den * den);
+            W<float>(Global(0x06885f78), speed);
+            const float now = speed * step + level;
+            W<float>(Global(0x06885f70), now);
+            W<float>(area + 0x60, !(now >= lo) ? lo : (now < hi ? now : hi));
+        }
+    }
+    // 3. the blend toward the current volume's look ([mgr + 0xf8]), or the settled state
+    const u64 target = R<u64>(R<u64>(globals + 0x40) + 0x1148);
+    if (target == 0) {
+        return 1ull << 63;
+    }
+    {
+        const u64 f8 = R<u64>(mgr + 0xf8);
+        W<u32>(f8 + 0x24, 0);
+        W<u32>(f8 + 0x28, 0);
+        std::memset(reinterpret_cast<void*>(f8 + 0x30), 0, 0x1c);
+        std::memset(reinterpret_cast<void*>(f8 + 0x50), 0, 0x10);
+        W<u32>(f8 + 0x60, 0);
+        std::memset(reinterpret_cast<void*>(f8 + 0x70), 0, 0x40);
+        W<u64>(f8 + 0xb0, 0);
+    }
+    u64 comp;
+    if (const u64 cur = R<u64>(mgr + 0xd8); cur != 0) {
+        u32 next = 0;
+        comp = NextComponent(cur, 0x0689a7f8, next);
+    } else {
+        comp = R<u64>(mgr + 0xc8);
+    }
+    const float one = Gf(0x024ef974);
+    bool blending = false;
+    float f = one;
+    bool settled = false;
+    if (const float len = R<float>(comp + 0x40); 0.f >= len) {
+        settled = !(one > R<float>(mgr + 0xf4));
+    } else {
+        const float r = R<float>(mgr + 0xf0) / (len * Gf(0x024ef980));
+        if (!(r >= 0.f)) {
+            blending = true;
+            f = 0.f;
+        } else if (r >= one) {
+            settled = !(one > R<float>(mgr + 0xf4));
+        } else {
+            blending = true;
+            f = r;
+        }
+    }
+    if (settled) {
+        env_settled.fetch_add(1, std::memory_order_relaxed);
+        if (const u64 cur = R<u64>(mgr + 0xd8); cur != 0) {
+            const u64 area = AreaDefaults(mgr);
+            u32 next = 0;
+            const u64 c1 = NextComponent(cur, 0x0689a7f8, next);
+            const u64 ed = R<u64>(c1 + 0x38);
+            if (ed != 0) {
+                u32 next2 = 0;
+                const u64 c2 = NextComponent(R<u64>(mgr + 0xd8), 0x0689a7f8, next2);
+                const u64 other = R<u64>(c2 + 0x38);
+                float weight = 1.f;
+                const u64 v = R<u64>(mgr + 0xd8);
+                if (const u64 vflags = VcallU64(v, 0x110); (vflags & 8) == 0) {
+                    for (const EnvField& fl : kEnvFields) {
+                        CopyBytes(R<u64>(mgr + 0xf8) + fl.block, ed + fl.block, fl.size);
+                    }
+                } else {
+                    EnvApply(mgr, v, vflags, target, other, &weight);
+                }
+                const u32 flags = R<u32>(ed + 0xb4);
+                for (const EnvField& fl : kEnvFields) {
+                    if ((flags & fl.bit) != 0) {
+                        CopyBytes(area + fl.area, R<u64>(mgr + 0xf8) + fl.block, fl.size);
+                    }
+                }
+            }
+        }
+        const u64 g40 = R<u64>(R<u64>(Global(0x06832568)) + 0x40);
+        W<float>(AreaDefaults(mgr) + 0x278, R<float>(g40 + 0x1020) * R<float>(g40 + 0x101c));
+        return 1ull << 63;
+    }
+    env_blends.fetch_add(1, std::memory_order_relaxed);
+    if (const u64 cur = R<u64>(mgr + 0xd8); cur == 0) {
+        EnvDefaults(mgr, R<u64>(mgr + 0xf8));
+    } else {
+        u32 next = 0;
+        const u64 c = NextComponent(cur, 0x0689a7f8, next);
+        const u64 ed = R<u64>(c + 0x38);
+        float weight = 1.f;
+        EnvApply(mgr, cur, VcallU64(cur, 0x110), target, ed, &weight);
+        W<u32>(R<u64>(mgr + 0xf8) + 0xb4, R<u32>(ed + 0xb4));
+    }
+    const float was = R<float>(mgr + 0xf0);
+    W<float>(mgr + 0xf4, was);
+    alignas(4) float pick_one = 1.f, pick_zero = 0.f, w = 1.f;
+    const float* use;
+    if (R<u32>(mgr + 0x108) != 0) {
+        W<u32>(mgr + 0xf0, 0x47d2f000);
+        use = &pick_one;
+    } else {
+        W<float>(mgr + 0xf0, was + FrameTime());
+        w = one;
+        if (blending) {
+            const float twice = f + f;
+            if (twice >= one) {
+                w = ((twice + Gf(0x024ef984)) * (twice + Gf(0x024ef988)) + Gf(0x024ef984)) * Gf(0x024ef98c);
+            } else {
+                w = twice * f;
+            }
+        }
+        const float* below = !(w >= one) ? &w : &pick_one;
+        use = w >= 0.f ? below : &pick_zero;
+    }
+    CallA(0x018e76d0, mgr, R<u64>(R<u64>(mgr + 0xd0) + 0x38), R<u64>(mgr + 0xf8), reinterpret_cast<u64>(use));
+    return 1ull << 63;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (n == "systems_environment") {
+        return reinterpret_cast<u64>(&EnvironmentMgrTick);
+    }
     if (n == "systems_navipoint") {
         return reinterpret_cast<u64>(&SmallAnimalNaviPointTick);
     }
@@ -1896,7 +2190,10 @@ nlohmann::json Report() {
               {"unlinks", dm_unlinks.load()}, {"missing_names", dm_missing_names.load()}, {"switches", dm_switches.load()}}},
             {"navipoint",
              {{"runs", nv_runs.load()}, {"requests", nv_requests.load()}, {"no_id", nv_no_id.load()}, {"curve", nv_curve.load()}, {"nodes_seen", nv_nodes.load()}, {"found", nv_found.load()}, {"steps", nv_steps.load()},
-              {"boxes", nv_boxes.load()}, {"child", nv_child.load()}}}};
+              {"boxes", nv_boxes.load()}, {"child", nv_child.load()}}},
+            {"environment",
+             {{"runs", env_runs.load()}, {"enters", env_enters.load()}, {"leaves", env_leaves.load()}, {"blends", env_blends.load()},
+              {"settled", env_settled.load()}}}};
 }
 
 } // namespace Core::NativeSystems
