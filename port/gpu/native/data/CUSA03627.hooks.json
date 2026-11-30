@@ -2381,6 +2381,55 @@
       "mode": "call",
       "handler": "spatial_tracking_update",
       "expect": "554889e541574156"
+    },
+    {
+      "name": "DynamicLightManagerTask",
+      "ghidra": "0x124e810",
+      "mode": "call",
+      "handler": "effects_dynamic_light",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ElectricityEffectManagerTick",
+      "ghidra": "0x1249340",
+      "mode": "call",
+      "handler": "effects_electricity",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "WaterSamplerTick",
+      "ghidra": "0x124fd60",
+      "mode": "call",
+      "handler": "effects_water_sampler",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "WindSwingTick",
+      "ghidra": "0x12502f0",
+      "mode": "call",
+      "handler": "effects_wind_swing",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AreaFxTick",
+      "ghidra": "0x1250760",
+      "mode": "call",
+      "handler": "effects_area_fx",
+      "expect": "554889e5534883ec"
+    },
+    {
+      "name": "ColorPrepareTick",
+      "ghidra": "0x1251550",
+      "mode": "call",
+      "handler": "effects_color_prepare",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ColorTick",
+      "ghidra": "0x12517e0",
+      "mode": "call",
+      "handler": "effects_color_tick",
+      "expect": "554889e541574156"
     }
   ]
 }
