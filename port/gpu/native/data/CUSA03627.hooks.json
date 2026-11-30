@@ -2418,6 +2418,83 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "AiPrepareTick",
+      "ghidra": "0x12950d0",
+      "mode": "call",
+      "handler": "ai_prepare_tick",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AiPrepareVerifyName",
+      "ghidra": "0x1295280",
+      "mode": "mid",
+      "handler": "ai_prepare_verify_name",
+      "expect": "498b8c2450020000"
+    },
+    {
+      "name": "AiPrepareVerifyPush",
+      "ghidra": "0x1295ab6",
+      "mode": "mid",
+      "handler": "ai_prepare_verify_push",
+      "expect": "4d8bb008040000"
+    },
+    {
+      "name": "AiPrepareVerifyCall",
+      "ghidra": "0x1295b53",
+      "mode": "mid",
+      "handler": "ai_prepare_verify_call",
+      "expect": "498b78284881c630010000"
+    },
+    {
+      "name": "AiPrepareVerifyNext",
+      "ghidra": "0x1295b90",
+      "mode": "mid",
+      "handler": "ai_prepare_verify_next",
+      "expect": "488b45a048837da801"
+    },
+    {
+      "name": "AiPrepareVerifyCells",
+      "ghidra": "0x1295cce",
+      "mode": "mid",
+      "handler": "ai_prepare_verify_cells",
+      "expect": "8b4db8894da8"
+    },
+    {
+      "name": "AiPrepareVerifyEnd",
+      "ghidra": "0x1295fc2",
+      "mode": "mid",
+      "handler": "ai_prepare_verify_end",
+      "expect": "488b05cfa64601"
+    },
+    {
+      "name": "AiControllerPrepare",
+      "ghidra": "0x1246ea0",
+      "mode": "call",
+      "handler": "ai_controller_prepare",
+      "expect": "554889e541565348"
+    },
+    {
+      "name": "AiControllerTick",
+      "ghidra": "0x176ecb0",
+      "mode": "call",
+      "handler": "ai_controller_tick",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AiControllerVerifyJob",
+      "ghidra": "0x176efa0",
+      "mode": "mid",
+      "handler": "ai_controller_verify_job",
+      "expect": "488d7da8488d45b8"
+    },
+    {
+      "name": "AiControllerVerifyEnd",
+      "ghidra": "0x176f047",
+      "mode": "mid",
+      "handler": "ai_controller_verify_end",
+      "expect": "488b054a16f900"
+    },
+    {
       "name": "TaskGraphRun",
       "ghidra": "0x1e4b3d0",
       "mode": "call",

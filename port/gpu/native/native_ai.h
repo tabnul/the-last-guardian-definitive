@@ -28,6 +28,17 @@ u64 PS4_SYSV_ABI ProbeGrids(u64 manager, u64, u64, u64, u64, u64, u64, u64);
 /// A14d, an Ai2 task's step (ghidra 0x01294860): the AI manager's entity lists and array kept, then each active character's update and job.
 u64 PS4_SYSV_ABI ManagerTick(u64 manager, u64, u64, u64, u64, u64, u64, u64);
 
+/// A14 rest, the Ai2 prepare step (ghidra 0x012950d0, task Ai2PrepareTick): contact kinds reset, the contact decisions per entity name (contact
+/// component, filters, the "Condor" chain body, distance, holder lookup), the prepared entities' updates, the probe results applied to grid cells.
+/// TLG_LEGACY_AI_PREPARE=1 gives it back to the engine; TLG_VKB_AI_PREPARE_VERIFY=1 runs the engine's with same-state checks (mid hooks inside it).
+u64 PS4_SYSV_ABI PrepareTick(u64 manager, u64, u64, u64, u64, u64, u64, u64);
+
+/// A14 rest, the controller tasks: ControllerPrepareTick (ghidra 0x01246ea0, each awake controller's slot + 0x50) and ControllerTick's body
+/// (0x0176ecb0: woken / sleeping controllers moved between the set's two arrays, a job for each awake one). TLG_LEGACY_AI_CONTROLLER=1 gives them back;
+/// TLG_VKB_AI_CONTROLLER_VERIFY=1 works ControllerTick out on a model, runs the engine's and compares the arrays, places and jobs.
+u64 PS4_SYSV_ABI ControllerPrepareTick(u64, u64, u64, u64, u64, u64, u64, u64);
+u64 PS4_SYSV_ABI ControllerTick(u64 set, u64, u64, u64, u64, u64, u64, u64);
+
 u64 FindHandler(const char* name);
 
 [[nodiscard]] nlohmann::json Report();
