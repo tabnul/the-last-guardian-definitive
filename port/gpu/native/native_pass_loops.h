@@ -14,7 +14,7 @@ namespace Core::NativePassLoops {
 /// Set on the render thread while the engine's function runs under a verify: the backend's draw hooks report each draw.
 inline thread_local bool engine_recording = false;
 /// From the backend's draw hooks (TagAuto / TagIndexed) while engine_recording: the context state at an engine draw.
-void EngineDraw(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3);
+bool EngineDraw(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3); ///< true: our dry run's draw (recorded, not drawn)
 
 u64 FindHandler(const char* name);
 [[nodiscard]] nlohmann::json Report();

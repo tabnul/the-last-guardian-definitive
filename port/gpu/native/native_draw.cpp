@@ -7488,7 +7488,9 @@ u64 PS4_SYSV_ABI RingDiscover(u64 allocator, u64 a1, u64 a2, u64 a3, u64 a4, u64
 
 u64 PS4_SYSV_ABI TagIndexed(u64 ctx, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
     if (NativePassLoops::engine_recording) { // A5b verify: the engine's draw
-        NativePassLoops::EngineDraw(ctx, 0, a1 & 0xffffffffu, a2 & 0xffffffffu, a3 & 0xffffffffu);
+        if (NativePassLoops::EngineDraw(ctx, 0, a1 & 0xffffffffu, a2 & 0xffffffffu, a3 & 0xffffffffu)) {
+            return 1ull << 63;
+        }
     }
     return Tag(ctx, a1, a2, a3, ret, 0, (a4 & 0xff) != 0, false, a4, a5);
 }
@@ -11606,7 +11608,9 @@ u64 PS4_SYSV_ABI CueFlushHook(u64 cue, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u
 
 u64 PS4_SYSV_ABI TagAuto(u64 ctx, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
     if (NativePassLoops::engine_recording) { // A5b verify: the engine's draw
-        NativePassLoops::EngineDraw(ctx, 1, a1 & 0xffffffffu, a2 & 0xffffffffu, 0);
+        if (NativePassLoops::EngineDraw(ctx, 1, a1 & 0xffffffffu, a2 & 0xffffffffu, 0)) {
+            return 1ull << 63;
+        }
     }
     return Tag(ctx, a1, a2, a3, ret, 1, true, false, a4, a5);
 }

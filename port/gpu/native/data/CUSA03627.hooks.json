@@ -1830,6 +1830,20 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "PassForwardConstants",
+      "ghidra": "0x1c710f0",
+      "mode": "call",
+      "handler": "pass_forward_constants",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PassTransparentList",
+      "ghidra": "0x1c72a20",
+      "mode": "call",
+      "handler": "pass_transparent",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "RenderFrameDynamicTextures",
       "ghidra": "0x1c55a87",
       "mode": "mid",
