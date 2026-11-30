@@ -616,6 +616,234 @@ void SkinBounds(u64 o) {
     }
 }
 
+// ===== level 2: the sun's cascade setup (0x01ce4430) =====
+std::atomic<u64> cascade_setup_runs{0}, cascade_verify_runs{0}, cascade_verify_diffs{0}, cascade_fixed2{0}, cascade_fixed3{0}, cascade_drops{0};
+
+/// CVTTSS2SI: truncation, 0x80000000 when out of range (as the engine's conversion).
+s32 Trunc(float x) {
+    return _mm_cvtt_ss2si(_mm_set_ss(x));
+}
+/// sqrt(d2) the engine's way: RSQRT with one Newton step times d2, 0 for 0.
+float Length(float d2) {
+    const float r = Rsqrt(d2);
+    return d2 == 0.0f ? 0.0f : ((r * r) * d2 + -3.0f) * ((r * -0.5f) * d2);
+}
+/// 0x01ce4430: the cascades of environment `e` ("_default_env_cs") for camera `cam` and sun `sun` into description `o` (0x270 bytes):
+/// 2 to 4 cascades (e + 0x60); each takes the camera frustum slice between its split distances (e + 0x64 / e + 0x30 + i * 4, camera
+/// near / far / fov at cam + 0x1f8..0x200, corners through the camera's inverse e + 0x80 = cam + 0x90), a bounding sphere around the slice
+/// centre (radius snapped: whole units above 5, 1/32 above 0.1), a light rotation from the sun direction (sun + 0xb8, + 0xc8, + 0xd8)
+/// with the centre snapped to the shadow texels (e + 0x114 = texture size) into o + i * 0x40, and an orthographic projection into
+/// o + 0x100 + i * 0x40; cascades 2 and 3 may be fixed by the environment (e + 0xc0 / e + 0xec: centre, radius, depth, their cached
+/// shadow in o + 0x258 / 0x260). The tail: splits and settings, the sun's shadow fields, the fixed cascades' redraw flags.
+void CascadeSetupOurs(u64 e, u64 cam, u64 sun, u64 o) {
+    cascade_setup_runs.fetch_add(1, std::memory_order_relaxed);
+    W<u8>(e + 0x20, R<u8>(e + 0x20) & 0xf8);
+    Copy(e + 0x80, cam + 0x90, 0x40);
+    const float lx = R<float>(sun + 0xb8), ly = R<float>(sun + 0xc8), lz = R<float>(sun + 0xd8);
+    const u32 want = R<u32>(e + 0x60);
+    const u32 n = want < 2 ? 2 : (want < 4 ? want : 4);
+    const float nearz = R<float>(cam + 0x1f8), farz = R<float>(cam + 0x1fc), fov = R<float>(cam + 0x200);
+    float k = 1.0f;
+    if (!(20.0f >= fov)) {
+        k = 1.0f / reinterpret_cast<float(PS4_SYSV_ABI*)(float, u32, u32)>(Global(0x024bda08))(fov * R<float>(Global(0x024f1778)), 1, 0);
+    }
+    Zero(o + 0x258, 0x10);
+    W<u32>(o + 0x254, R<u32>(e + 0x10c));
+    const u32 old_size = R<u32>(e + 0x114);
+    const u32 size = R<u32>(R<u64>(R<u64>(R<u64>(Global(App)) + 0x48) + 0x130) + 0x44);
+    W<u32>(e + 0x114, size);
+    const u32 changed = old_size != size ? 1 : 0;
+    alignas(16) float A[4][16], B[4][16];
+    // The light frame: d = -sun normalised; b, a = (dx, dz) normalised; rows (-a, -b*dy, -dx), (0, c, -dy), (b, e, -dz).
+    const float nlx = -lx, nly = -ly, nlz = -lz;
+    const float len2 = (ly * ly + lx * lx) + lz * lz;
+    const float r0 = Rsqrt(len2);
+    const float s0 = ((r0 * r0) * len2 + -3.0f) * (r0 * -0.5f);
+    const float dx = s0 * nlx, dz = s0 * nlz, dy = s0 * nly;
+    const float len2b = dz * dz + dx * dx;
+    const float r1 = Rsqrt(len2b);
+    const float s1 = ((r1 * r1) * len2b + -3.0f) * (r1 * -0.5f);
+    const float a = s1 * dz, b = s1 * dx;
+    const float f = b * dy;
+    const float c = b * dx + dz * a;
+    const float ev = dy * -a;
+    const float inv_range = 1.0f / (k * (farz - nearz));
+    const auto M = [e](u32 i) { return R<float>(e + 0x80 + 4 * i); };
+    for (u32 i = 0; i < n; ++i) {
+        const float split_prev = R<float>(i == 0 ? e + 0x64 : e + 0x30 + 4 * (i - 1));
+        const float split = R<float>(e + 0x30 + 4 * i);
+        float p[8][3];
+        for (u32 j = 0; j < 8; ++j) {
+            const u64 t = Global(0x025dd910) + 16 * j;
+            const float x = R<float>(t), y = R<float>(t + 4), z = R<float>(t + 8);
+            const float inv = 1.0f / (((y * M(7) + x * M(3)) + z * M(11)) + M(15));
+            p[j][0] = (((y * M(4) + x * M(0)) + z * M(8)) + M(12)) * inv;
+            p[j][1] = (((y * M(5) + x * M(1)) + z * M(9)) + M(13)) * inv;
+            p[j][2] = (((M(6) * y + M(2) * x) + M(10) * z) + M(14)) * inv;
+        }
+        const float f1 = inv_range * (split_prev - nearz), f2 = (split - nearz) * inv_range;
+        for (u32 j = 0; j < 4; ++j) {
+            for (u32 q = 0; q < 3; ++q) {
+                const float lo = p[j][q], d = p[j + 4][q] - lo;
+                p[j][q] = d * f1 + lo;
+                p[j + 4][q] = d * f2 + lo;
+            }
+        }
+        float cxy[2];
+        for (u32 q = 0; q < 2; ++q) {
+            cxy[q] = (((((p[1][q] + p[0][q]) + (p[2][q] + p[3][q])) + (p[4][q] + p[5][q])) + p[6][q]) + p[7][q]) * 0.125f;
+        }
+        float cx = cxy[0], cy = cxy[1];
+        float cz = (p[7][2] + (((p[1][2] + p[0][2]) + (p[2][2] + p[3][2])) + ((p[4][2] + p[5][2]) + p[6][2]))) * 0.125f;
+        float len[8];
+        for (u32 j = 0; j < 8; ++j) {
+            const float ddx = p[j][0] - cx, ddy = p[j][1] - cy, ddz = p[j][2] - cz;
+            const float d2 = j < 2 ? (ddy * ddy + ddx * ddx) + ddz * ddz : ddy * ddy + (ddx * ddx + ddz * ddz);
+            len[j] = Length(d2);
+        }
+        const float m0 = MaxSS(MaxSS(MaxSS(len[0], len[2]), len[4]), len[6]);
+        const float m1 = MaxSS(MaxSS(MaxSS(len[1], len[3]), len[5]), len[7]);
+        float radius = MaxSS(m0, m1);
+        if (radius > 5.0f) {
+            radius = static_cast<float>(Trunc(radius + 0.5f));
+        } else if (radius > 0.1f) {
+            radius = static_cast<float>(Trunc(radius * 32.0f + 0.5f)) * 0.03125f;
+        }
+        float depth = (R<float>(e + 0x68) / f2) * radius;
+        if (i == 2 && R<u32>(e + 0xc0) != 0) {
+            cx = R<float>(e + 0xd0);
+            cy = R<float>(e + 0xd4);
+            cz = R<float>(e + 0xd8);
+            radius = R<float>(e + 0xe0);
+            depth = R<float>(e + 0xe8);
+            W<u32>(e + 0xe4, R<u32>(e + 0xe4) | changed);
+            cascade_fixed2.fetch_add(1, std::memory_order_relaxed);
+            W<u64>(o + 0x258, R<u64>(e + 0x70));
+        }
+        if (i == 3 && R<u32>(e + 0xec) != 0) {
+            depth = R<float>(e + 0x108);
+            cz = R<float>(e + 0xf8);
+            radius = R<float>(e + 0x100);
+            W<u32>(e + 0x104, R<u32>(e + 0x104) | changed);
+            cascade_fixed3.fetch_add(1, std::memory_order_relaxed);
+            cx = R<float>(e + 0xf0);
+            cy = R<float>(e + 0xf4);
+            W<u64>(o + 0x260, R<u64>(e + 0x78));
+        }
+        const float texel = (radius + radius) / static_cast<float>(static_cast<s64>(R<u32>(e + 0x114)));
+        const float u = cx * -a + cz * b;
+        const float v = (cx * -f + cz * ev) + cy * c;
+        const float wv = (cx * -dx + cz * -dz) + cy * -dy;
+        const float rt = 1.0f / texel;
+        const float su = static_cast<float>(Trunc(u * rt)) * texel;
+        const float sv = static_cast<float>(Trunc(v * rt)) * texel;
+        const float P = ((wv * -dx - depth * nlx) + su * -a) + sv * -f;
+        const float Q = (wv * -dy - depth * nly) + sv * c;
+        const float Rr = ((wv * -dz - depth * nlz) + su * b) + sv * ev;
+        float* m = A[i];
+        m[0] = -a;
+        m[1] = -f;
+        m[2] = -dx;
+        m[3] = 0.0f;
+        m[4] = 0.0f;
+        m[5] = c;
+        m[6] = -dy;
+        m[7] = 0.0f;
+        m[8] = b;
+        m[9] = ev;
+        m[10] = -dz;
+        m[11] = 0.0f;
+        m[12] = P * a - b * Rr;
+        m[13] = (P * f - Q * c) - ev * Rr;
+        m[14] = (P * dx + Q * dy) + Rr * dz;
+        m[15] = 1.0f;
+        float* pr = B[i];
+        std::memset(pr, 0, 64);
+        pr[0] = 1.0f / radius;
+        pr[5] = 1.0f / radius;
+        pr[10] = -1.0f / (depth + radius);
+        pr[14] = -0.0f;
+        pr[15] = 1.0f;
+    }
+    W<u32>(o + 0x240, R<u32>(e + 0x24));
+    W<u32>(o + 0x230, n);
+    Copy(o + 0x200, e + 0x30, 0x10);
+    Copy(o + 0x210, e + 0x40, 0x20);
+    for (u32 i = 0; i < n; ++i) {
+        std::memcpy(reinterpret_cast<void*>(o + 0x40ull * i), A[i], 0x40);
+        std::memcpy(reinterpret_cast<void*>(o + 0x100 + 0x40ull * i), B[i], 0x40);
+    }
+    W<u32>(o + 0x234, R<u32>(sun + 0x3ac));
+    W<u32>(o + 0x238, 1u << (R<u8>(sun + 0x3ac) & 31));
+    W<u32>(o + 0x23c, R<u32>(sun + 0x264));
+    if (R<u32>(e + 0xc0) != 0) {
+        W<u32>(o + 0x244, 1);
+        W<u32>(o + 0x24c, R<u32>(e + 0xe4));
+        W<u32>(e + 0xe4, 0);
+    } else {
+        W<u32>(o + 0x244, 0);
+        W<u32>(o + 0x24c, 1);
+        W<u32>(e + 0xe4, 1);
+    }
+    if (R<u32>(e + 0xec) != 0) {
+        W<u32>(o + 0x248, 1);
+        W<u32>(o + 0x250, R<u32>(e + 0x104));
+        W<u32>(e + 0x104, 0);
+    } else {
+        W<u32>(o + 0x248, 0);
+        W<u32>(o + 0x250, 1);
+        W<u32>(e + 0x104, 1);
+    }
+    if (R<u32>(e + 0x110) != 0) {
+        cascade_drops.fetch_add(1, std::memory_order_relaxed);
+        Release(std::atomic_ref<u64>(*reinterpret_cast<u64*>(e + 0x70)).exchange(0));
+        Release(std::atomic_ref<u64>(*reinterpret_cast<u64*>(e + 0x78)).exchange(0));
+        Zero(o + 0x258, 0x10);
+        if (R<u32>(R<u64>(Global(App)) + 0x1a8) % 30 == 0) {
+            W<u32>(o + 0x24c, 1);
+            W<u32>(o + 0x250, 1);
+        }
+    }
+}
+/// The cascade setup: ours, or the engine's with TLG_SCENE_CULL_OFF=cascades; TLG_SCENE_CULL_VERIFY=cascades runs the engine's first on
+/// a copy of the environment (its cached-shadow release switched off, that tail applied to its output by hand) and compares the
+/// description and the environment fields.
+void CascadeSetup(u64 e, u64 cam, u64 sun, u64 o) {
+    if (Off("cascades")) {
+        CallA(SetupCascades, e, cam, sun, o);
+        return;
+    }
+    if (!Verify("cascades")) {
+        CascadeSetupOurs(e, cam, sun, o);
+        return;
+    }
+    cascade_verify_runs.fetch_add(1, std::memory_order_relaxed);
+    alignas(16) u8 copy[0x120];
+    std::memcpy(copy, reinterpret_cast<const void*>(e), sizeof(copy));
+    const u64 ce = reinterpret_cast<u64>(copy);
+    const bool drop = R<u32>(e + 0x110) != 0;
+    W<u32>(ce + 0x110, 0);
+    alignas(32) u8 engine[0x270];
+    std::memcpy(engine, reinterpret_cast<const void*>(o), sizeof(engine));
+    const u64 eo = reinterpret_cast<u64>(engine);
+    CallA(SetupCascades, ce, cam, sun, eo);
+    if (drop) {
+        Zero(eo + 0x258, 0x10);
+        if (R<u32>(R<u64>(Global(App)) + 0x1a8) % 30 == 0) {
+            W<u32>(eo + 0x24c, 1);
+            W<u32>(eo + 0x250, 1);
+        }
+        W<u64>(ce + 0x70, 0);
+        W<u64>(ce + 0x78, 0);
+    }
+    W<u32>(ce + 0x110, R<u32>(e + 0x110));
+    CascadeSetupOurs(e, cam, sun, o);
+    if (std::memcmp(engine, reinterpret_cast<const void*>(o), sizeof(engine)) != 0 ||
+        std::memcmp(copy, reinterpret_cast<const void*>(e), sizeof(copy)) != 0) {
+        cascade_verify_diffs.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
 /// 0x01e0d160: one cull job, objects [J + 0x38, J + 0x3c] of the category list J + 0x30 for view J + 0x28 and pass J + 0x40: live,
 /// shown, drawable objects not excluded for the pass; skinned ones refreshed (0x01e2b500, once a frame; a negative + 0x188 forces them in
 /// once); unless forced in, the box against the view frustum and its occluder volumes (inside one and in none of its openings = hidden);
@@ -1627,7 +1855,7 @@ void Cascades(u64 p, u64 v0, u64 sun) {
     const u64 env = NamedOfClass(name, 0x069a12d8);
     alignas(32) u8 out[0x270] = {};
     const u64 o = reinterpret_cast<u64>(out);
-    CallA(SetupCascades, env, R<u64>(v0 + 0x140), sun, o);
+    CascadeSetup(env, R<u64>(v0 + 0x140), sun, o);
     Copy(v0 + 0x340, o, 0x268);
     const u32 n = R<u32>(o + 0x230);
     for (u32 c = 0; c < n; ++c) {
@@ -1906,6 +2134,8 @@ nlohmann::json Report() {
                         {"spawn_verify", {spawn_verify_runs.load(), spawn_verify_diffs.load()}},
                         {"volume_calls", volume_calls.load()}, {"volume_meshes", volume_meshes.load()},
                         {"skin_runs", skin_runs.load()}, {"skin_done", skin_done.load()},
+                        {"cascade_setups", cascade_setup_runs.load()}, {"cascade_fixed", {cascade_fixed2.load(), cascade_fixed3.load(), cascade_drops.load()}},
+                        {"cascade_verify", {cascade_verify_runs.load(), cascade_verify_diffs.load()}},
                         {"skin_verify", {skin_verify_runs.load(), skin_verify_diffs.load()}},
                         {"volume_verify", {volume_verify_runs.load(), volume_verify_diffs.load()}},
                         {"volume_diff_kinds", {volume_diff_kind[0].load(), volume_diff_kind[1].load(), volume_diff_kind[2].load(),
