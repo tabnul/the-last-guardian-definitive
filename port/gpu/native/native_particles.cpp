@@ -1627,8 +1627,40 @@ u64 PS4_SYSV_ABI ColSimTick(u64, u64, u64, u64, u64, u64, u64, u64) {
     return Sim(1);
 }
 
+namespace {
+std::atomic<u64> sr_runs{0}, sr_items{0};
+} // namespace
+u64 PS4_SYSV_ABI StepRangeJob(u64 job, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("steprange")) {
+        return 0;
+    }
+    sr_runs.fetch_add(1, std::memory_order_relaxed);
+    const u64 range = R<u64>(job + 0x18);
+    const u32 end = static_cast<u32>(range >> 32);
+    u32 i = static_cast<u32>(range);
+    if (i < end) {
+        const float dt = R<float>(job + 0x20);
+        do {
+            const u64 o = R<u64>(R<u64>(R<u64>(job + 0x10)) + 8ull * static_cast<u64>(static_cast<s64>(static_cast<s32>(i))));
+            if (o == 0) {
+                ++i;
+                continue;
+            }
+            sr_items.fetch_add(1, std::memory_order_relaxed);
+            AddRef(o);
+            const u32 n = static_cast<u32>(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, float)>(Vcall(o, 0x98))(o, dt));
+            i = n + i;
+            Release(o);
+        } while (i < end);
+    }
+    return 1ull << 63;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (std::string_view{name} == "particles_step_range") {
+        return reinterpret_cast<u64>(&StepRangeJob);
+    }
     if (n == "particles_sim") {
         return reinterpret_cast<u64>(&SimTick);
     }
@@ -1660,6 +1692,7 @@ nlohmann::json Report() {
         out[names[k]] = {{"runs", sim_runs[k].load()}, {"listed", sim_listed[k].load()}, {"emitters", sim_emitters[k].load()}, {"finished", sim_finished[k].load()}};
     }
     out["trico_prepare"] = {{"runs", prep_runs.load()}, {"particles", prep_particles.load()}};
+    out["step_range"] = {{"runs", sr_runs.load()}, {"items", sr_items.load()}};
     out["trico_step"] = {{"runs", ts_runs.load()},     {"bodies", ts_bodies.load()},     {"spheres", ts_spheres.load()},
                          {"pools", ts_pools.load()}, {"splashes", ts_splashes.load()}, {"returned", ts_returned.load()}};
     out["trico_proc"] = {{"runs", tp_runs.load()},       {"events", tp_events.load()},   {"slots", tp_slots.load()},

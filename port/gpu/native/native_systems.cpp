@@ -3720,8 +3720,54 @@ u64 PS4_SYSV_ABI OverlayTick(u64 o, u64, u64, u64, u64, u64, u64, u64) {
     return 1ull << 63;
 }
 
+namespace {
+std::atomic<u64> shc_runs{0}, shc_calls{0};
+} // namespace
+u64 PS4_SYSV_ABI ShapeCallback(u64 o, u64 arg, u64, u64, u64, u64, u64, u64) {
+    if (Off("shapecb")) {
+        return 0;
+    }
+    shc_runs.fetch_add(1, std::memory_order_relaxed);
+    if (R<u32>(o + 0x30) != 0) {
+        const float v = R<float>(arg);
+        if (static_cast<u32>(CallA(0x013d9260, o)) != 0 && R<u64>(o + 0x38) != 0) {
+            u64 shape = 0;
+            if (const u64 body = R<u64>(o + 0x28); body != 0) {
+                const u64 wanted = R<u64>(Global(0x068445e8));
+                CallA(0x0120d030, body + 0x30, u64{0});
+                for (u32 k = 0, n = R<u32>(body + 0x60); k < n; ++k) {
+                    const u64 c = R<u64>(R<u64>(body + 0x58) + 8ull * k);
+                    if (c == 0) {
+                        continue;
+                    }
+                    u64 cls = R<u64>(c + 0x18);
+                    bool hit = cls == wanted;
+                    while (!hit) {
+                        cls = R<u64>(cls);
+                        hit = cls == wanted;
+                        if (cls == 0) {
+                            break;
+                        }
+                    }
+                    if (hit) {
+                        shape = c;
+                        break;
+                    }
+                }
+                std::atomic_ref<u32>(*reinterpret_cast<u32*>(body + 0x30)).fetch_sub(1);
+            }
+            shc_calls.fetch_add(1, std::memory_order_relaxed);
+            CallA(0x013d8650, v, R<u64>(o + 0x38), shape);
+        }
+    }
+    return (1ull << 63) | 1;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (n == "systems_shape_cb") {
+        return reinterpret_cast<u64>(&ShapeCallback);
+    }
     if (n == "systems_spell") {
         return reinterpret_cast<u64>(&SpellTick);
     }
@@ -3808,6 +3854,7 @@ nlohmann::json Report() {
             {"guide",
              {{"runs", gd_runs.load()}, {"guides", gd_guides.load()}, {"removed", gd_removed.load()}, {"switches", gd_switches.load()},
               {"panels", gd_panels.load()}, {"icons", gd_icons.load()}, {"total_us", gd_ns.load() / 1000}}},
+            {"shape_cb", {{"runs", shc_runs.load()}, {"calls", shc_calls.load()}}},
             {"spell", {{"runs", sp_runs.load()}, {"idle", sp_idle.load()}, {"engine", sp_engine.load()}, {"skin", sp_skin.load()}}},
             {"overlay", {{"runs", ov_runs.load()}, {"engine", ov_engine.load()}, {"fades", ov_fades.load()}, {"spinners", ov_spinners.load()}, {"loads", ov_loads.load()}, {"pictures", ov_pictures.load()}}},
             {"fur", {{"runs", fur_runs.load()}, {"parts", fur_parts.load()}, {"setups", fur_setups.load()}, {"records", fur_records.load()}, {"us_per_run", fur_runs.load() ? fur_ns.load() / 1000 / fur_runs.load() : 0}}}};

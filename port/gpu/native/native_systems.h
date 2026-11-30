@@ -90,6 +90,10 @@ u64 PS4_SYSV_ABI OverlayTick(u64, u64, u64, u64, u64, u64, u64, u64);
 /// value); a spell that is on, a waiting message or uninitialised static names hand the frame to the engine. Call hook "systems_spell".
 u64 PS4_SYSV_ABI SpellTick(u64, u64, u64, u64, u64, u64, u64, u64);
 
+/// Callback 0x013d9f70 (rdi = object, rsi = &float): the body's shape component (class [068445e8]) handed to 0x013d8650 with the value;
+/// returns 1. Call hook "systems_shape_cb".
+u64 PS4_SYSV_ABI ShapeCallback(u64, u64, u64, u64, u64, u64, u64, u64);
+
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
 
