@@ -384,6 +384,238 @@ int PS4_SYSV_ABI FarFirst(u64 a, u64 b) {
     return !(R<float>(a + 8) >= R<float>(b + 8)) ? 1 : -1;
 }
 
+// ===== level 2: skinned bounds (0x01e2b500) =====
+std::atomic<u64> skin_runs{0}, skin_done{0}, skin_verify_runs{0}, skin_verify_diffs{0};
+
+/// The skeleton component of `o` among its components (o + 0x28, next + 0x38): the engine's inlined class search (the first one of
+/// class 0x069b1a20 whose class chain holds 0x069ae2e0, else the next component when it holds it).
+u64 SkinComponent(u64 o) {
+    u64 c = R<u64>(o + 0x28);
+    if (c == 0) {
+        return 0;
+    }
+    const u64 a = R<u64>(Global(0x069b1a20)), b = R<u64>(Global(0x069ae2e0));
+    const auto chain_has = [](u64 cls, u64 want) {
+        for (u64 s = R<u64>(cls); s != 0; s = R<u64>(s)) {
+            if (s == want) {
+                return true;
+            }
+        }
+        return false;
+    };
+    u64 k;
+    for (;;) {
+        const u64 cls = R<u64>(c + 0x18);
+        if (cls == a) {
+            k = a;
+            break;
+        }
+        if (chain_has(cls, a)) {
+            k = cls;
+            break;
+        }
+        c = R<u64>(c + 0x38);
+        if (c == 0) {
+            return 0;
+        }
+    }
+    if (k != b) {
+        if (!chain_has(k, b)) {
+            c = R<u64>(c + 0x38);
+        }
+        if (c == 0) {
+            return 0;
+        }
+        k = R<u64>(c + 0x18);
+    }
+    if (k == b || chain_has(k, b)) {
+        return c;
+    }
+    return 0;
+}
+/// The drawable's inverse matrix (d + 0x190) into `out` (generated from our asm trace; identity when |det| <= 1e-5).
+void SkinInverse(u64 out, u64 d) {
+    const float t3 = (R<float>(d + 0x1ac) * R<float>(d + 0x198)) - (R<float>(d + 0x1a8) * R<float>(d + 0x19c));
+    const float t6 = (R<float>(d + 0x1bc) * R<float>(d + 0x198)) - (R<float>(d + 0x1b8) * R<float>(d + 0x19c));
+    const float t10 = (R<float>(d + 0x1cc) * R<float>(d + 0x198)) - (R<float>(d + 0x1c8) * R<float>(d + 0x19c));
+    const float t12 = (R<float>(d + 0x1bc) * R<float>(d + 0x1a8)) - (R<float>(d + 0x1b8) * R<float>(d + 0x1ac));
+    const float t15 = (R<float>(d + 0x1cc) * R<float>(d + 0x1a8)) - (R<float>(d + 0x1c8) * R<float>(d + 0x1ac));
+    const float t18 = (R<float>(d + 0x1cc) * R<float>(d + 0x1b8)) - (R<float>(d + 0x1c8) * R<float>(d + 0x1bc));
+    const float t35 = ((R<float>(d + 0x1a4) * t18) - (R<float>(d + 0x1b4) * t15)) + (R<float>(d + 0x1c4) * t12);
+    const float t36 = ((R<float>(d + 0x1c4) * t6) - (R<float>(d + 0x1b4) * t10)) + (R<float>(d + 0x194) * t18);
+    const float t37 = ((R<float>(d + 0x1c4) * t3) - (R<float>(d + 0x1a4) * t10)) + (R<float>(d + 0x194) * t15);
+    const float t38 = ((R<float>(d + 0x1b4) * t3) - (R<float>(d + 0x1a4) * t6)) + (R<float>(d + 0x194) * t12);
+    const float t47 = (t37 * R<float>(d + 0x1b0)) + (t35 * R<float>(d + 0x190));
+    const float t48 = (t36 * R<float>(d + 0x1a0)) + (t38 * R<float>(d + 0x1c0));
+    const float t51 = t47 - t48;
+    const float t52 = t48 - t47;
+    const float t55 = (R<float>(d + 0x1a4) * R<float>(d + 0x190)) - (R<float>(d + 0x194) * R<float>(d + 0x1a0));
+    const float t58 = (R<float>(d + 0x1b4) * R<float>(d + 0x190)) - (R<float>(d + 0x1b0) * R<float>(d + 0x194));
+    const float t61 = (R<float>(d + 0x1c4) * R<float>(d + 0x190)) - (R<float>(d + 0x1c0) * R<float>(d + 0x194));
+    const float t65 = (R<float>(d + 0x1a0) * R<float>(d + 0x1b4)) - (R<float>(d + 0x1b0) * R<float>(d + 0x1a4));
+    const float t68 = (R<float>(d + 0x1a0) * R<float>(d + 0x1c4)) - (R<float>(d + 0x1c0) * R<float>(d + 0x1a4));
+    const float t70 = (R<float>(d + 0x1b0) * R<float>(d + 0x1c4)) - (R<float>(d + 0x1c0) * R<float>(d + 0x1b4));
+    const float t71 = 1.0f / t51;
+    const float t88 = -t71;
+    const float t96 = t71 * t35;
+    const float t97 = t88 * t36;
+    const float t98 = t71 * t37;
+    const float t99 = t88 * t38;
+    const float t100 = t88 * (((R<float>(d + 0x1a0) * t18) - (R<float>(d + 0x1b0) * t15)) + (R<float>(d + 0x1c0) * t12));
+    const float t101 = t71 * (((R<float>(d + 0x190) * t18) - (R<float>(d + 0x1b0) * t10)) + (R<float>(d + 0x1c0) * t6));
+    const float t102 = t88 * (((R<float>(d + 0x190) * t15) - (R<float>(d + 0x1a0) * t10)) + (R<float>(d + 0x1c0) * t3));
+    const float t103 = t71 * (((R<float>(d + 0x190) * t12) - (R<float>(d + 0x1a0) * t6)) + (R<float>(d + 0x1b0) * t3));
+    const float t108 = ((t70 * R<float>(d + 0x1ac)) + (t65 * R<float>(d + 0x1cc))) - (t68 * R<float>(d + 0x1bc));
+    const float t113 = ((t70 * R<float>(d + 0x19c)) + (t58 * R<float>(d + 0x1cc))) - (t61 * R<float>(d + 0x1bc));
+    const float t119 = ((t68 * R<float>(d + 0x19c)) + (t55 * R<float>(d + 0x1cc))) - (t61 * R<float>(d + 0x1ac));
+    const float t123 = ((t65 * R<float>(d + 0x19c)) + (t55 * R<float>(d + 0x1bc))) - (t58 * R<float>(d + 0x1ac));
+    const float t129 = ((t70 * R<float>(d + 0x1a8)) + (t65 * R<float>(d + 0x1c8))) - (t68 * R<float>(d + 0x1b8));
+    const float t135 = ((t58 * R<float>(d + 0x1c8)) - (t61 * R<float>(d + 0x1b8))) + (R<float>(d + 0x198) * t70);
+    const float t141 = ((t55 * R<float>(d + 0x1c8)) - (t61 * R<float>(d + 0x1a8))) + (R<float>(d + 0x198) * t68);
+    const float t143 = ((t55 * R<float>(d + 0x1b8)) - (t58 * R<float>(d + 0x1a8))) + (R<float>(d + 0x198) * t65);
+    const float t144 = t71 * t108;
+    const float t145 = t113 * t88;
+    const float t146 = t71 * t119;
+    const float t147 = t123 * t88;
+    const float t148 = t129 * t88;
+    const float t149 = t135 * t71;
+    const float t150 = t141 * t88;
+    const float t151 = t143 * t71;
+    W<float>(out + 0, ((((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? t96 : 1.0f)));
+    W<float>(out + 0x4, ((((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? t97 : 0.0f)));
+    W<float>(out + 0x8, ((((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? t98 : 0.0f)));
+    W<float>(out + 0xc, ((((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? t99 : 0.0f)));
+    W<float>(out + 0x10, ((((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? t100 : 0.0f)));
+    W<float>(out + 0x14, ((((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? t101 : 1.0f)));
+    W<float>(out + 0x18, ((((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? t102 : 0.0f)));
+    W<float>(out + 0x1c, ((((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? t103 : 0.0f)));
+    W<float>(out + 0x20, ((((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? t144 : 0.0f)));
+    W<float>(out + 0x24, ((((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? t145 : 0.0f)));
+    W<float>(out + 0x28, ((((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? t146 : 1.0f)));
+    W<float>(out + 0x2c, ((((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? t147 : 0.0f)));
+    W<float>(out + 0x30, ((((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? t148 : 0.0f)));
+    W<float>(out + 0x34, ((((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? t149 : 0.0f)));
+    W<float>(out + 0x38, ((((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? t150 : 0.0f)));
+    W<float>(out + 0x3c, ((((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? t151 : 1.0f)));
+}
+/// 0x01e2b500: a skinned object's bounds for this frame (once: o + 0x184 = the frame number): each bone sphere (o + 0x200, count
+/// + 0x208; its bone from the skeleton component's map for this mesh, o + 0xf8) moved by its bone's matrix and merged into a world box,
+/// written to the drawable (+ 0x170); the box in the object's own space (the engine's 0x018bb060 with the drawable's inverse) to o + 0xc0.
+void SkinBoundsOurs(u64 o) {
+    skin_runs.fetch_add(1, std::memory_order_relaxed);
+    const u32 stamp = R<u32>(o + 0x184);
+    if (stamp != ~0u && stamp == R<u32>(R<u64>(Global(App)) + 0x1a8)) {
+        return;
+    }
+    WorldReadLock(R<u64>(R<u64>(Global(App)) + 0x108));
+    WorldReadLock(R<u64>(R<u64>(Global(App)) + 0x108));
+    const u64 c = SkinComponent(o);
+    WorldReadUnlock(R<u64>(R<u64>(Global(App)) + 0x108));
+    if (c != 0 && CallA(0x01d73040, c) != 0 && R<u8>(c + 0x2b0) != 0) {
+        skin_done.fetch_add(1, std::memory_order_relaxed);
+        const u64 skel = CallA(0x01d73040, c);
+        const u64 key = R<u64>(o + 0xf8);
+        CallA(0x01d72ca0, c + 0x288);
+        u64 map = 0;
+        const u32 maps = R<u32>(c + 0x290);
+        for (u32 i = 0; i < maps; ++i) {
+            const u64 e = R<u64>(c + 0x288) + 0x20 * static_cast<s64>(static_cast<s32>(i));
+            if (R<u64>(R<u64>(e) + 0xf8) == key) {
+                map = e + 8;
+                break;
+            }
+        }
+        if (map == 0) {
+            // The engine's empty default map (a function static).
+            if (R<u8>(Global(0x069ae2f8)) == 0 && static_cast<u32>(CallA(0x024bd958, Global(0x069ae2f8))) != 0) {
+                Zero(Global(0x069ae300), 0x10);
+                W<u32>(Global(0x069ae310), ThreadAllocatorIndex());
+                W<u32>(Global(0x069ae314), 0);
+                CallA(0x024bd8c8, Global(0x01d73400), Global(0x069ae300), Global(0x027040d0));
+                CallA(0x024bd8e8, Global(0x069ae2f8));
+            }
+            map = Global(0x069ae300);
+        }
+        alignas(32) float box[8];
+        std::memcpy(box, reinterpret_cast<const void*>(Global(0x02500420)), 32);
+        u32 pending = 1;
+        std::atomic_ref<u32>(*reinterpret_cast<u32*>(c + 0x29c)).compare_exchange_strong(pending, 0);
+        const u32 count = R<u32>(o + 0x208);
+        if (count != 0) {
+            const float big = R<float>(Global(0x024f1c3c)), small = R<float>(Global(0x024f1c40));
+            float xlo = big, ylo = big, zlo = big, xhi = small, yhi = small, zhi = small;
+            const u64 bones = R<u64>(map);
+            const u32 nbones = R<u32>(skel + 0x240);
+            for (u32 i = 0; i != count; ++i) {
+                const s32 bone = R<s32>(bones + 4 * static_cast<s64>(static_cast<s32>(i)));
+                if (static_cast<u32>(bone) >= nbones) {
+                    continue;
+                }
+                const u64 m = R<u64>(R<u64>(skel + 0x238) + 8 * static_cast<s64>(bone));
+                const u64 s = R<u64>(o + 0x200) + 16 * static_cast<s64>(static_cast<s32>(i));
+                const float sx = R<float>(s), sy = R<float>(s + 4), sz = R<float>(s + 8), r = R<float>(s + 12);
+                const float cx = ((sy * R<float>(m + 0x1a0) + sx * R<float>(m + 0x190)) + sz * R<float>(m + 0x1b0)) + R<float>(m + 0x1c0);
+                const float cy = ((sy * R<float>(m + 0x1a4) + sx * R<float>(m + 0x194)) + sz * R<float>(m + 0x1b4)) + R<float>(m + 0x1c4);
+                const float cz = ((sy * R<float>(m + 0x1a8) + sx * R<float>(m + 0x198)) + sz * R<float>(m + 0x1b8)) + R<float>(m + 0x1c8);
+                const float x0 = MinSS(xlo, cx - r), y0 = MinSS(ylo, cy - r), z0 = MinSS(zlo, cz - r);
+                const float x1 = MaxSS(xhi, cx - r), y1 = MaxSS(yhi, cy - r), z1 = MaxSS(zhi, cz - r);
+                xlo = MinSS(x0, r + cx);
+                ylo = MinSS(y0, r + cy);
+                xhi = MaxSS(x1, r + cx);
+                yhi = MaxSS(y1, r + cy);
+                zlo = MinSS(z0, r + cz);
+                zhi = MaxSS(z1, r + cz);
+                box[0] = xlo;
+                box[1] = ylo;
+                box[2] = zlo;
+                box[4] = xhi;
+                box[5] = yhi;
+                box[6] = zhi;
+            }
+        }
+        alignas(32) float local[8];
+        std::memcpy(local, reinterpret_cast<const void*>(Global(0x02500420)), 32);
+        alignas(32) float inverse[16];
+        SkinInverse(reinterpret_cast<u64>(inverse), R<u64>(o + 0x28));
+        CallA(0x018bb060, reinterpret_cast<u64>(local), reinterpret_cast<u64>(box), reinterpret_cast<u64>(inverse));
+        std::memcpy(reinterpret_cast<void*>(o + 0xc0), local, 32);
+        std::memcpy(reinterpret_cast<void*>(R<u64>(o + 0x28) + 0x170), box, 32);
+        W<u32>(o + 0x184, R<u32>(R<u64>(Global(App)) + 0x1a8));
+    }
+    WorldReadUnlock(R<u64>(R<u64>(Global(App)) + 0x108));
+}
+/// The skinned bounds: ours, or the engine's with TLG_SCENE_CULL_OFF=skin; TLG_SCENE_CULL_VERIFY=skin runs the engine's first (when this
+/// frame's bounds are not made yet), keeps its result, puts the object back and runs ours, comparing the local box, the world box and
+/// the frame stamp.
+void SkinBounds(u64 o) {
+    if (Off("skin")) {
+        CallA(0x01e2b500, o);
+        return;
+    }
+    const u32 stamp = R<u32>(o + 0x184);
+    if (!Verify("skin") || (stamp != ~0u && stamp == R<u32>(R<u64>(Global(App)) + 0x1a8))) {
+        SkinBoundsOurs(o);
+        return;
+    }
+    skin_verify_runs.fetch_add(1, std::memory_order_relaxed);
+    const u64 d = R<u64>(o + 0x28);
+    u8 local[32], world[32], engine_local[32], engine_world[32];
+    std::memcpy(local, reinterpret_cast<const void*>(o + 0xc0), 32);
+    std::memcpy(world, reinterpret_cast<const void*>(d + 0x170), 32);
+    CallA(0x01e2b500, o);
+    const u32 engine_stamp = R<u32>(o + 0x184);
+    std::memcpy(engine_local, reinterpret_cast<const void*>(o + 0xc0), 32);
+    std::memcpy(engine_world, reinterpret_cast<const void*>(d + 0x170), 32);
+    std::memcpy(reinterpret_cast<void*>(o + 0xc0), local, 32);
+    std::memcpy(reinterpret_cast<void*>(d + 0x170), world, 32);
+    W<u32>(o + 0x184, stamp);
+    SkinBoundsOurs(o);
+    if (engine_stamp != R<u32>(o + 0x184) || std::memcmp(engine_local, reinterpret_cast<const void*>(o + 0xc0), 32) != 0 ||
+        std::memcmp(engine_world, reinterpret_cast<const void*>(d + 0x170), 32) != 0) {
+        skin_verify_diffs.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
 /// 0x01e0d160: one cull job, objects [J + 0x38, J + 0x3c] of the category list J + 0x30 for view J + 0x28 and pass J + 0x40: live,
 /// shown, drawable objects not excluded for the pass; skinned ones refreshed (0x01e2b500, once a frame; a negative + 0x188 forces them in
 /// once); unless forced in, the box against the view frustum and its occluder volumes (inside one and in none of its openings = hidden);
@@ -425,7 +657,7 @@ void CullRange(u64 p, u64 j) {
                         if (R<u32>(o + 0x18c) == 0) {
                             return;
                         }
-                        CallA(0x01e2b500, o);
+                        SkinBounds(o);
                         if (const u32 s = R<u32>(o + 0x188); static_cast<s32>(s) < 0) {
                             W<u32>(o + 0x188, s & 0x7fffffffu);
                             through = true;
@@ -1147,7 +1379,7 @@ std::vector<std::pair<u64, u32>> SaveForced(u64 p, u32 pass, u64 cats, u32 n) {
             if ((pass == 2 && (f & 0x109200) != 0) || (pass == 1 && (f & 0x101200) != 0) || (pass == 0 && (f & 0x400) != 0)) {
                 continue;
             }
-            CallA(0x01e2b500, o);
+            SkinBounds(o);
             saved.emplace_back(o, R<u32>(o + 0x188));
         }
     }
@@ -1673,6 +1905,8 @@ nlohmann::json Report() {
                         {"planes_verify", {planes_verify_runs.load(), planes_verify_diffs.load()}},
                         {"spawn_verify", {spawn_verify_runs.load(), spawn_verify_diffs.load()}},
                         {"volume_calls", volume_calls.load()}, {"volume_meshes", volume_meshes.load()},
+                        {"skin_runs", skin_runs.load()}, {"skin_done", skin_done.load()},
+                        {"skin_verify", {skin_verify_runs.load(), skin_verify_diffs.load()}},
                         {"volume_verify", {volume_verify_runs.load(), volume_verify_diffs.load()}},
                         {"volume_diff_kinds", {volume_diff_kind[0].load(), volume_diff_kind[1].load(), volume_diff_kind[2].load(),
                                                volume_diff_kind[3].load(), volume_diff_kind[4].load(), volume_diff_kind[5].load()}},
