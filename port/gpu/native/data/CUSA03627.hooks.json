@@ -537,6 +537,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "ElectricityEffectManagerTick",
+      "ghidra": "0x1249340",
+      "mode": "call",
+      "handler": "effects_electricity",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "WaterSamplerTick",
       "ghidra": "0x124fd60",
       "mode": "call",
