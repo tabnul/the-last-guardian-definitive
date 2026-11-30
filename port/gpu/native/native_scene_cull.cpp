@@ -524,6 +524,374 @@ u32 BuildVolume(float scale, u64 o, u64 eye, u64 rec, bool main) {
     return static_cast<u32>(
         reinterpret_cast<u64(PS4_SYSV_ABI*)(float, u64, u64, u64, u64)>(Global(0x01d8fdc0))(scale, o, eye, rec, u64{main ? 1u : 0u}));
 }
+// ===== level 2: the occluder volume builder (0x01d8fdc0) and the camera settings (0x01e70d00) =====
+std::atomic<u64> volume_calls{0}, volume_meshes{0}, volume_verify_runs{0}, volume_verify_diffs{0};
+std::atomic<u64> volume_diff_kind[6];
+
+/// One 16-byte record appended to an engine array at `a` (data + 0, count + 8, capacity + 0xc, allocator + `alloc_at`): growth limit
+/// 0x40000, the given alignment; `raw` = the owner read from the header's high word (the engine's two spellings). Returns the record.
+u64 Push16(u64 a, u64 align, bool raw) {
+    const u32 index = R<u32>(a + 8);
+    const u32 count = index + 1;
+    W<u32>(a + 8, count);
+    if (count > R<u32>(a + 0xc)) {
+        const u32 capacity = GrowTo(count, 0x40000);
+        W<u32>(a + 0xc, capacity);
+        W<u64>(a, raw ? GrowRaw(R<u64>(a), R<u32>(a + 0x10), u64{capacity} << 4, align)
+                      : Grow(R<u64>(a), R<u32>(a + 0x10), u64{capacity} << 4, align));
+    }
+    return R<u64>(a) + 16ull * index;
+}
+/// |a - b| as the engine forms it: (0 < a - b) ? a - b : b - a.
+float AbsDiff(float a, float b) {
+    const float d = a - b;
+    return 0.0f < d ? d : b - a;
+}
+/// 0x01d8fb30: the occluder vertex (obj + 0x248, count + 0x250) within 1e-5 of `p` on every axis, else `p` appended (w = 1).
+u32 VertexIndex(u64 obj, const float p[3]) {
+    const float eps = R<float>(Global(0x024f1978));
+    const u32 n = R<u32>(obj + 0x250);
+    for (u32 i = 0; i < n; ++i) {
+        const u64 v = R<u64>(obj + 0x248) + 16 * static_cast<s64>(static_cast<s32>(i));
+        if (!(AbsDiff(R<float>(v), p[0]) >= eps) && !(AbsDiff(R<float>(v + 4), p[1]) >= eps) && !(AbsDiff(R<float>(v + 8), p[2]) >= eps)) {
+            return i;
+        }
+    }
+    const u64 v = Push16(obj + 0x248, 0x10, true);
+    W<float>(v, p[0]);
+    W<float>(v + 4, p[1]);
+    W<float>(v + 8, p[2]);
+    W<u32>(v + 12, 0x3f800000u);
+    return n;
+}
+/// The occluder's mesh turned into its vertices, face planes (obj + 0x260), faces (+ 0x278: three vertices, plane) and edges (+ 0x290:
+/// two vertices, the face, the face across it or -1; edges between faces of one plane are left out). The first triangle's normal times
+/// obj + 0x2a8 pushes every vertex out. Done once (obj + 0x240).
+void OccluderMesh(u64 obj) {
+    volume_meshes.fetch_add(1, std::memory_order_relaxed);
+    W<u32>(obj + 0x250, 0);
+    W<u32>(obj + 0x268, 0);
+    W<u32>(obj + 0x280, 0);
+    W<u32>(obj + 0x298, 0);
+    const u64 mesh = R<u64>(obj + 0x238);
+    if (mesh == 0) {
+        return;
+    }
+    const u64 subs = R<u64>(mesh + 0x68);
+    const u32 nsub = R<u32>(mesh + 0x70);
+    const u32 first = R<u32>(R<u64>(subs) + 0x5c);
+    u32 indices = 0;
+    for (u32 i = 0; i < nsub; ++i) {
+        indices = R<u32>(R<u64>(subs + 8ull * i) + 0x60) * 3 + indices;
+    }
+    const u64 buffers = R<u64>(R<u64>(mesh + 0x88) != 0 ? mesh + 0x88 : mesh + 0x80);
+    const auto stream = [](u64 s) {
+        const u64 owner = R<u64>(s + 0x38);
+        return R<u64>((owner == 0 || R<u32>(s + 0x40) - 1u < 2) ? s + 0x50 : R<u64>(owner + 0x20) + 0x30);
+    };
+    const u64 vdata = stream(R<u64>(buffers + 0x48));
+    const u64 idata = stream(R<u64>(buffers + 0x50));
+    const u32 vbase = R<u32>(mesh + 0x50);
+    if (indices >= 3) {
+        float off[3] = {0.0f, 0.0f, 0.0f};
+        const float eps = R<float>(Global(0x024f1988));
+        for (u64 t = 0; t < indices / 3; ++t) {
+            const u32 tri = static_cast<u32>(t) * 3;
+            const u64 v0 = vdata + (u64{static_cast<u32>(R<u16>(idata + 2ull * (tri + first)) + vbase)} << 5);
+            const u64 v1 = vdata + (u64{static_cast<u32>(R<u16>(idata + 2ull * (first + 1 + tri)) + vbase)} << 5);
+            const u64 v2 = vdata + (u64{static_cast<u32>(R<u16>(idata + 2ull * (tri + first + 2)) + vbase)} << 5);
+            if (t == 0) {
+                const float push = R<float>(obj + 0x2a8);
+                if (Differs(0.0f, push)) {
+                    const float e1x = R<float>(v1) - R<float>(v0), e1y = R<float>(v1 + 4) - R<float>(v0 + 4), e1z = R<float>(v1 + 8) - R<float>(v0 + 8);
+                    const float e2x = R<float>(v2) - R<float>(v0), e2y = R<float>(v2 + 4) - R<float>(v0 + 4), e2z = R<float>(v2 + 8) - R<float>(v0 + 8);
+                    const float nx = e2z * e1y - e2y * e1z, nz = e2y * e1x - e2x * e1y, ny = e2x * e1z - e2z * e1x;
+                    const float len2 = (nx * nx + nz * nz) + ny * ny;
+                    float s = 0.0f;
+                    if (len2 + R<float>(Global(0x024f197c)) > 0.0f) {
+                        const float r = Rsqrt(len2);
+                        s = ((r * r) * len2 + -3.0f) * (r * -0.5f);
+                    }
+                    off[0] = (s * nx) * push;
+                    off[1] = (s * ny) * push;
+                    off[2] = (s * nz) * push;
+                }
+            }
+            const float p0[3] = {off[0] + R<float>(v0), off[1] + R<float>(v0 + 4), off[2] + R<float>(v0 + 8)};
+            const u32 k0 = VertexIndex(obj, p0);
+            const float p1[3] = {off[0] + R<float>(v1), off[1] + R<float>(v1 + 4), off[2] + R<float>(v1 + 8)};
+            const u32 k1 = VertexIndex(obj, p1);
+            const float p2[3] = {off[0] + R<float>(v2), off[1] + R<float>(v2 + 4), off[2] + R<float>(v2 + 8)};
+            const u32 k2 = VertexIndex(obj, p2);
+            const u64 vs = R<u64>(obj + 0x248);
+            const u64 a = vs + 16 * static_cast<s64>(static_cast<s32>(k0)), b = vs + 16 * static_cast<s64>(static_cast<s32>(k1)),
+                      c = vs + 16 * static_cast<s64>(static_cast<s32>(k2));
+            const float e2y = R<float>(c + 4) - R<float>(a + 4), e1z = R<float>(b + 8) - R<float>(a + 8), e2z = R<float>(c + 8) - R<float>(a + 8);
+            const float e1y = R<float>(b + 4) - R<float>(a + 4), e2x = R<float>(c) - R<float>(a), e1x = R<float>(b) - R<float>(a);
+            const float nx = e1z * e2y - e1y * e2z, ny = e1x * e2z - e1z * e2x, nz = e1y * e2x - e1x * e2y;
+            const float len2 = (nx * nx + nz * nz) + ny * ny;
+            const float r = Rsqrt(len2);
+            const float s = ((r * r) * len2 + -3.0f) * (r * -0.5f);
+            const float px = s * nx, py = s * ny, pz = s * nz;
+            const float d = (py * R<float>(a + 4) + px * R<float>(a)) + pz * R<float>(a + 8);
+            u32 plane = 0;
+            const u32 np = R<u32>(obj + 0x268);
+            bool found = false;
+            for (; plane < np; ++plane) {
+                const u64 q = R<u64>(obj + 0x260) + 16 * static_cast<s64>(static_cast<s32>(plane));
+                if (!(AbsDiff(R<float>(q), px) >= eps) && !(AbsDiff(R<float>(q + 4), py) >= eps) && !(AbsDiff(R<float>(q + 8), pz) >= eps) &&
+                    !(Abs(d + R<float>(q + 12)) >= eps)) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                plane = R<u32>(obj + 0x268);
+                const u64 q = Push16(obj + 0x260, 0x10, false);
+                W<float>(q, px);
+                W<float>(q + 4, py);
+                W<float>(q + 8, pz);
+                W<float>(q + 12, -d);
+            }
+            const u64 f = Push16(obj + 0x278, 4, false);
+            W<u32>(f, k0);
+            W<u32>(f + 4, k1);
+            W<u32>(f + 8, k2);
+            W<u32>(f + 12, plane);
+        }
+    }
+    // Edges: each face side once (sides matched on another face are marked used); kept unless both faces share a plane.
+    const u32 faces = R<u32>(obj + 0x280);
+    std::vector<u8> used(3ull * faces, 0);
+    for (u32 f = 0; f < R<u32>(obj + 0x280); ++f) {
+        for (u32 e = 0; e < 3; ++e) {
+            if (used[3ull * f + e] != 0) {
+                continue;
+            }
+            const u64 fa = R<u64>(obj + 0x278) + 16 * static_cast<s64>(static_cast<s32>(f));
+            const u32 a = R<u32>(fa + 4ull * e), b = R<u32>(fa + 4ull * (e + 1 == 3 ? 0 : e + 1));
+            bool keep = true;
+            s32 other = -1;
+            const u32 n = R<u32>(obj + 0x280);
+            for (u32 g = 0; g < n; ++g) {
+                if (g == f) {
+                    continue;
+                }
+                const u64 fg = R<u64>(obj + 0x278) + 16 * static_cast<s64>(static_cast<s32>(g));
+                bool match = false;
+                u32 k = 0;
+                for (; k < 3; ++k) {
+                    const u32 x = R<u32>(fg + 4ull * k), y = R<u32>(fg + 4ull * ((k + 1) % 3));
+                    if ((x == a && y == b) || (x == b && y == a)) {
+                        match = true;
+                        break;
+                    }
+                }
+                if (match) {
+                    used[3ull * g + k] = 1;
+                    keep = R<u32>(fa + 12) != R<u32>(fg + 12) ? keep : false;
+                    other = static_cast<s32>(g);
+                    break;
+                }
+            }
+            if (!keep) {
+                continue;
+            }
+            const u64 edge = Push16(obj + 0x290, 4, false);
+            W<u32>(edge, a);
+            W<u32>(edge + 4, b);
+            W<u32>(edge + 8, f);
+            W<s32>(edge + 12, other);
+        }
+    }
+}
+/// 0x01d8fdc0: occluder `obj` seen from `eye` into plane set `rec`: its face planes in world space that face the eye, then a plane through
+/// the eye for each silhouette edge (faces on both sides facing opposite ways); the edges' directions from the eye give a spread (1 for
+/// the first, times the clamped cosine to the first for each other). Kept (non-zero) when the spread is at most `scale`; with `main` the
+/// result is noted in obj + 0x2ac (1, 0, or -1 when nothing faces the eye).
+u32 VolumeOurs(float scale, u64 obj, u64 eye, u64 rec, bool main) {
+    volume_calls.fetch_add(1, std::memory_order_relaxed);
+    if (R<u32>(obj + 0x240) == 0) {
+        OccluderMesh(obj);
+        W<u32>(obj + 0x240, 1);
+    }
+    if (R<u32>(obj + 0x280) == 0) {
+        return 0;
+    }
+    const auto M = [obj](u32 off) { return R<float>(obj + off); };
+    const s32 np = R<s32>(obj + 0x268);
+    std::vector<float> facing(np > 0 ? static_cast<u32>(np) : 0);
+    for (s32 i = 0; i < np; ++i) {
+        const u64 q = R<u64>(obj + 0x260) + 16ull * static_cast<u32>(i);
+        const float nx = R<float>(q), ny = R<float>(q + 4), nz = R<float>(q + 8);
+        const float w0 = (ny * M(0x1a0) + nx * M(0x190)) + nz * M(0x1b0);
+        const float w1 = (ny * M(0x1a4) + nx * M(0x194)) + nz * M(0x1b4);
+        const float w2 = (ny * M(0x1a8) + nx * M(0x198)) + nz * M(0x1b8);
+        const float d = R<float>(q + 12) - ((w1 * M(0x1c4) + w0 * M(0x1c0)) + w2 * M(0x1c8));
+        const float s = ((w1 * R<float>(eye + 4) + w0 * R<float>(eye)) + w2 * R<float>(eye + 8)) + d * R<float>(eye + 12);
+        if (s > 0.0f) {
+            const u64 p = Push16(rec, 0x10, true);
+            W<float>(p, w0);
+            W<float>(p + 4, w1);
+            W<float>(p + 8, w2);
+            W<float>(p + 12, d);
+        }
+        facing[static_cast<u32>(i)] = s;
+    }
+    if (R<u32>(rec + 8) == 0) {
+        if (main) {
+            W<u32>(obj + 0x2ac, 0xbf800000u);
+        }
+        return 0;
+    }
+    float spread = R<float>(Global(0x024f198c));
+    float first[3] = {0.0f, 0.0f, 0.0f};
+    const u32 ne = R<u32>(obj + 0x298);
+    for (u32 e = 0; e != ne; ++e) {
+        const u64 edge = R<u64>(obj + 0x290) + 16 * static_cast<s64>(static_cast<s32>(e));
+        const auto face_facing = [&](s32 face) {
+            return face < 0 ? -1.0f : facing[R<u32>(R<u64>(obj + 0x278) + 16 * static_cast<s64>(face) + 12)];
+        };
+        const float fa = face_facing(R<s32>(edge + 8));
+        const float fb = face_facing(R<s32>(edge + 12));
+        if (fb * fa > 0.0f) {
+            continue;
+        }
+        const bool flip = !(fb < 0.0f) && !std::isnan(fb);
+        const u64 vs = R<u64>(obj + 0x248);
+        const u64 A = vs + 16 * static_cast<s64>(R<s32>(flip ? edge + 4 : edge));
+        const u64 B = vs + 16 * static_cast<s64>(R<s32>(flip ? edge : edge + 4));
+        const float ax = R<float>(A), ay = R<float>(A + 4), az = R<float>(A + 8);
+        const float bx = R<float>(B), by = R<float>(B + 4), bz = R<float>(B + 8);
+        const float a0 = (M(0x1a0) * ay + M(0x190) * ax) + M(0x1b0) * az;
+        const float wa0 = a0 + M(0x1c0);
+        const float a1 = (M(0x1a4) * ay + M(0x194) * ax) + M(0x1b4) * az;
+        const float a2 = (M(0x1a8) * ay + M(0x198) * ax) + M(0x1b8) * az;
+        const float b0 = (by * M(0x1a0) + bx * M(0x190)) + bz * M(0x1b0);
+        const float wa1 = a1 + M(0x1c4);
+        const float b1 = (by * M(0x1a4) + bx * M(0x194)) + bz * M(0x1b4);
+        const float wa2 = a2 + M(0x1c8);
+        const float b2 = (by * M(0x1a8) + bx * M(0x198)) + bz * M(0x1b8);
+        const float e0 = b0 - a0, e1 = b1 - a1, e2 = b2 - a2;
+        const float v1 = R<float>(eye + 4) - wa1, v2 = R<float>(eye + 8) - wa2, v0 = R<float>(eye) - wa0;
+        const float n0 = e2 * v1 - v2 * e1;
+        const float n1 = e1 * v0 - e0 * v1;
+        const float n2 = v2 * e0 - e2 * v0;
+        const float len2 = (n0 * n0 + n1 * n1) + n2 * n2;
+        const float r = Rsqrt(len2);
+        const float s = ((r * r) * len2 + -3.0f) * (r * -0.5f);
+        const float px = s * n0, py = s * n2, pz = s * n1;
+        const float d = pz * wa2 + (py * wa1 + px * wa0);
+        const u64 p = Push16(rec, 0x10, true);
+        W<float>(p, px);
+        W<float>(p + 4, py);
+        W<float>(p + 8, pz);
+        W<float>(p + 12, -d);
+        const float dx = ((wa0 + M(0x1c0)) + b0) * 0.5f - R<float>(eye);
+        const float dz = ((wa2 + M(0x1c8)) + b2) * 0.5f - R<float>(eye + 8);
+        const float dy = ((wa1 + M(0x1c4)) + b1) * 0.5f - R<float>(eye + 4);
+        const float l2 = (dx * dx + dz * dz) + dy * dy;
+        const float rl = Rsqrt(l2);
+        const float len = l2 == 0.0f ? 0.0f : ((rl * rl) * l2 + -3.0f) * ((rl * -0.5f) * l2);
+        const bool tiny = !(len >= R<float>(Global(0x024f1988)));
+        const __m128 x = tiny ? _mm_set1_ps(1.0f) : _mm_set1_ps(len);
+        const __m128 rc = _mm_rcp_ps(x);
+        const __m128 k = _mm_add_ps(rc, _mm_mul_ps(rc, _mm_sub_ps(_mm_set1_ps(1.0f), _mm_mul_ps(x, rc))));
+        alignas(16) float dir[4];
+        _mm_store_ps(dir, _mm_mul_ps(_mm_setr_ps(dx, dy, dz, 1.0f), k));
+        const float cx = tiny ? 0.0f : dir[0], cy = tiny ? 0.0f : dir[1], cz = tiny ? 0.0f : dir[2];
+        if (spread > 1.0f) {
+            first[0] = cx;
+            first[1] = cy;
+            first[2] = cz;
+            spread = 1.0f;
+        } else {
+            const float dot = (cz * first[2] + cx * first[0]) + cy * first[1];
+            spread = MaxSS(0.0f, dot) * spread;
+        }
+    }
+    if (main) {
+        W<float>(obj + 0x2ac, spread <= scale ? 1.0f : 0.0f);
+    }
+    return !(spread > scale) ? 1 : 0;
+}
+
+/// The volume builder: ours, or the engine's with TLG_SCENE_CULL_OFF=volume; TLG_SCENE_CULL_VERIFY=volume runs the engine's first on a
+/// copy of the occluder (its mesh data made again) into a scratch plane set and compares the result, the planes, obj + 0x2ac and the
+/// mesh data.
+u32 VolumeCall(float scale, u64 obj, u64 eye, u64 rec, bool main) {
+    if (Off("volume")) {
+        return BuildVolume(scale, obj, eye, rec, main);
+    }
+    if (!Verify("volume")) {
+        return VolumeOurs(scale, obj, eye, rec, main);
+    }
+    volume_verify_runs.fetch_add(1, std::memory_order_relaxed);
+    alignas(16) u8 copy[0x2b0];
+    std::memcpy(copy, reinterpret_cast<const void*>(obj), sizeof(copy));
+    const u64 c = reinterpret_cast<u64>(copy);
+    W<u32>(c + 0x240, 0);
+    for (const u32 at : {0x248u, 0x260u, 0x278u, 0x290u}) {
+        W<u64>(c + at, 0);
+        W<u32>(c + at + 8, 0);
+        W<u32>(c + at + 0xc, 0);
+    }
+    alignas(16) u8 scratch[0x20] = {};
+    const u64 sr = reinterpret_cast<u64>(scratch);
+    W<u32>(sr + 0x10, R<u32>(rec + 0x10));
+    const u32 engine = BuildVolume(scale, c, eye, sr, main);
+    const u32 ours = VolumeOurs(scale, obj, eye, rec, main);
+    u32 diffs = 0;
+    const auto kind = [&](u32 k) {
+        volume_diff_kind[k].fetch_add(1, std::memory_order_relaxed);
+        ++diffs;
+    };
+    if (engine != ours) {
+        kind(0);
+    }
+    if (R<u32>(sr + 8) != R<u32>(rec + 8) ||
+        std::memcmp(reinterpret_cast<const void*>(R<u64>(sr)), reinterpret_cast<const void*>(R<u64>(rec)), 16ull * R<u32>(rec + 8)) != 0) {
+        kind(1);
+    }
+    if (R<u32>(c + 0x2ac) != R<u32>(obj + 0x2ac)) {
+        kind(2);
+    }
+    for (const u32 at : {0x248u, 0x260u, 0x278u, 0x290u}) {
+        if (R<u32>(c + at + 8) != R<u32>(obj + at + 8) ||
+            std::memcmp(reinterpret_cast<const void*>(R<u64>(c + at)), reinterpret_cast<const void*>(R<u64>(obj + at)), 16ull * R<u32>(obj + at + 8)) != 0) {
+            kind(at == 0x248 ? 3 : at == 0x260 ? 4 : 5);
+        }
+        FreeBlock(R<u64>(c + at));
+    }
+    FreeBlock(R<u64>(sr));
+    if (diffs != 0) {
+        volume_verify_diffs.fetch_add(1, std::memory_order_relaxed);
+    }
+    return ours;
+}
+
+/// 0x01e70d00: the world's camera settings for the frame: the current instance becomes the previous (world + 0x2f8), a fresh instance
+/// of the settings resource (world + 0x2e0; its class + 0x2c bit 1 = none) becomes current (+ 0x2f0); without a previous one both match.
+void CameraSettings(u64 world) {
+    if (Off("settings")) {
+        CallA(0x01e70d00, world);
+        return;
+    }
+    SwapRef(world + 0x2f8, R<u64>(world + 0x2f0));
+    u64 fresh = 0;
+    if (const u64 d = R<u64>(world + 0x2e0); d != 0) {
+        const u64 cls = R<u64>(d + 0x18);
+        if ((R<u8>(cls + 0x2c) & 2) == 0) {
+            const u32 id = std::atomic_ref<u32>(*reinterpret_cast<u32*>(Global(0x069ae924))).fetch_add(1) + 1;
+            fresh = CallA(0x01d8a050, cls, u64{1}, d, u64{id});
+        }
+    }
+    SwapRef(world + 0x2f0, fresh);
+    if (R<u64>(world + 0x2f8) == 0) {
+        SwapRef(world + 0x2f8, R<u64>(world + 0x2f0));
+    }
+}
+
 /// A plane set record (data + 0, count + 8, capacity + 0xc = 6 planes of 16 bytes, allocator + 0x10) emptied and sized for six planes.
 void SixPlanes(u64 set) {
     W<u32>(set + 8, 0);
@@ -569,7 +937,7 @@ void Occluder(u64 v, u32 pass, u64 o) {
     }
     W<u32>(rec + 0x20, 0);
     W<u64>(rec + 0x30, o);
-    if (BuildVolume(R<float>(Global(0x024f1b30)), o, v + 0x150, rec, pass == 0) == 0) {
+    if (VolumeCall(R<float>(Global(0x024f1b30)), o, v + 0x150, rec, pass == 0) == 0) {
         W<u32>(v + 0x190, R<u32>(v + 0x190) - 1);
         return;
     }
@@ -608,7 +976,7 @@ void Occluder(u64 v, u32 pass, u64 o) {
             W<u32>(sub + 0x14, 0);
             SixPlanes(sub);
             W<u64>(sub + 0x18, c);
-            if (BuildVolume(R<float>(Global(0x024f1b34)), c, v + 0x150, sub, pass == 0) != 0) {
+            if (VolumeCall(R<float>(Global(0x024f1b34)), c, v + 0x150, sub, pass == 0) != 0) {
                 W<u32>(v + 0x194, R<u32>(v + 0x194) + 1);
                 subvolumes_built.fetch_add(1, std::memory_order_relaxed);
             } else if (const u32 now = R<u32>(rec + 0x20); now != 0) {
@@ -1106,7 +1474,7 @@ void CullViews(u64 p) {
     if (R<u32>(R<u64>(Global(App)) + 0x1bc) == 0) {
         EnvScroll(R<u64>(R<u64>(world + 0x2e0) + 0x2b8));
     }
-    CallA(0x01e70d00, world);
+    CameraSettings(world);
     {
         const u32 n = R<u32>(p + 0x78);
         const u64 list = R<u64>(p + 0x70);
@@ -1304,6 +1672,10 @@ nlohmann::json Report() {
                         {"init_verify", {init_verify_runs.load(), init_verify_diffs.load()}},
                         {"planes_verify", {planes_verify_runs.load(), planes_verify_diffs.load()}},
                         {"spawn_verify", {spawn_verify_runs.load(), spawn_verify_diffs.load()}},
+                        {"volume_calls", volume_calls.load()}, {"volume_meshes", volume_meshes.load()},
+                        {"volume_verify", {volume_verify_runs.load(), volume_verify_diffs.load()}},
+                        {"volume_diff_kinds", {volume_diff_kind[0].load(), volume_diff_kind[1].load(), volume_diff_kind[2].load(),
+                                               volume_diff_kind[3].load(), volume_diff_kind[4].load(), volume_diff_kind[5].load()}},
                         {"spawn_diff_kinds", [] {
                              nlohmann::json k = nlohmann::json::array();
                              for (auto& x : spawn_diff_kind) {
