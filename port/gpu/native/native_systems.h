@@ -32,6 +32,10 @@ u64 PS4_SYSV_ABI SmallAnimalPrepareTick(u64, u64, u64, u64, u64, u64, u64, u64);
 /// manager, AI interests). Call hook "systems_limiter".
 u64 PS4_SYSV_ABI FramerateLimitterTick(u64, u64, u64, u64, u64, u64, u64, u64);
 
+/// mission_commands_break (ghidra 0x01960180): finished mission commands dropped from the list, then each remaining one gets its break
+/// step (0x01953380) outside the list lock. Call hook "systems_mission_break".
+u64 PS4_SYSV_ABI MissionCommandsBreakTick(u64, u64, u64, u64, u64, u64, u64, u64);
+
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
 

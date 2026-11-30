@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
+#include <vector>
 #include <nlohmann/json.hpp>
 
 #include "native/native_guest.h"
@@ -235,8 +236,70 @@ u64 PS4_SYSV_ABI FramerateLimitterTick(u64, u64, u64, u64, u64, u64, u64, u64) {
     return 1ull << 63;
 }
 
+namespace {
+std::atomic<u64> break_runs{0}, break_commands{0}, break_dropped{0};
+}
+
+u64 PS4_SYSV_ABI MissionCommandsBreakTick(u64, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("break")) {
+        return 0;
+    }
+    break_runs.fetch_add(1, std::memory_order_relaxed);
+    // the mission command list ([0x068883a8] + 0x168, count + 0x170, lock + 0x17c): from the back, finished commands (+ 0x16 bit 1) only
+    // the list holds are dropped (the last one moved into the gap); the rest copied with a reference each, then, outside the lock, each
+    // copy gets its break step (0x01953380)
+    const u64 m = R<u64>(Global(0x068883a8));
+    const u64 list = m + 0x168;
+    ArrayLock(list);
+    for (s64 k = R<s32>(m + 0x170); k >= 1; --k) {
+        const u64 data = R<u64>(list);
+        const u32 i = static_cast<u32>(k - 1);
+        const u64 c = R<u64>(data + 8ull * i);
+        if (R<u32>(c + 8) != 1 || (R<u8>(c + 0x16) & 2) == 0) {
+            continue;
+        }
+        const u32 last = R<u32>(m + 0x170) - 1;
+        if (i < last) {
+            const u64 moved = R<u64>(data + 8ull * last);
+            const u64 old = std::atomic_ref<u64>(*reinterpret_cast<u64*>(data + 8ull * i)).exchange(moved);
+            if (moved != old) {
+                AddRef(moved);
+                Release(old);
+            }
+        }
+        const u64 tail = R<u64>(list) + 8ull * (R<u32>(m + 0x170) - 1);
+        if (const u64 o = R<u64>(tail); o != 0) {
+            W<u64>(tail, 0);
+            Release(o);
+        }
+        W<u32>(m + 0x170, R<u32>(m + 0x170) - 1);
+        break_dropped.fetch_add(1, std::memory_order_relaxed);
+    }
+    std::vector<u64> copies;
+    copies.reserve(R<u32>(m + 0x170));
+    for (u32 i = 0, n = R<u32>(m + 0x170); i < n; ++i) {
+        const u64 c = R<u64>(R<u64>(list) + 8ull * i);
+        copies.push_back(c);
+        AddRef(c);
+    }
+    ArrayUnlock(list);
+    for (const u64 c : copies) {
+        AddRef(c);
+        CallA(0x01953380, c);
+        Release(c);
+    }
+    for (const u64 c : copies) {
+        Release(c);
+    }
+    break_commands.fetch_add(copies.size(), std::memory_order_relaxed);
+    return 1ull << 63;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (n == "systems_mission_break") {
+        return reinterpret_cast<u64>(&MissionCommandsBreakTick);
+    }
     if (n == "systems_limiter") {
         return reinterpret_cast<u64>(&FramerateLimitterTick);
     }
@@ -262,7 +325,8 @@ nlohmann::json Report() {
             {"animal_prepare",
              {{"runs", animal_runs.load()}, {"animals", animal_count.load()}, {"hidden", animal_hidden.load()},
               {"refreshes", animal_refreshes.load()}}},
-            {"limiter", {{"runs", limiter_runs.load()}, {"switches", limiter_switches.load()}}}};
+            {"limiter", {{"runs", limiter_runs.load()}, {"switches", limiter_switches.load()}}},
+            {"mission_break", {{"runs", break_runs.load()}, {"commands", break_commands.load()}, {"dropped", break_dropped.load()}}}};
 }
 
 } // namespace Core::NativeSystems
