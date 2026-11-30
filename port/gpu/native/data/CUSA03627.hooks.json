@@ -540,7 +540,7 @@
       "name": "SpellSystem",
       "ghidra": "0x1af8f20",
       "mode": "call",
-      "handler": "probe_spell",
+      "handler": "systems_spell",
       "expect": "554889e541574156"
     },
     {

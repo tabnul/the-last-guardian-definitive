@@ -3162,18 +3162,44 @@ u64 FurBody() {
 }
 
 namespace {
-std::atomic<u64> pr_spell{0}, pr_spell_gate{0}, pr_spell_on{0}, pr_spell_state[16]{};
+std::atomic<u64> sp_runs{0}, sp_idle{0}, sp_engine{0}, sp_skin{0};
 } // namespace
-u64 PS4_SYSV_ABI SpellProbe(u64 s, u64, u64, u64, u64, u64, u64, u64) {
-    pr_spell.fetch_add(1, std::memory_order_relaxed);
-    if (R<u32>(R<u64>(R<u64>(Global(0x06832568)) + 0x100) + 0x30) != 0) {
-        pr_spell_gate.fetch_add(1, std::memory_order_relaxed);
-        if (R<u8>(s + 0xa0) != 0) {
-            pr_spell_on.fetch_add(1, std::memory_order_relaxed);
-        }
-        pr_spell_state[R<u32>(s + 0xa4) & 15].fetch_add(1, std::memory_order_relaxed);
+u64 PS4_SYSV_ABI SpellTick(u64 s, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("spell")) {
+        return 0;
     }
-    return 0;
+    sp_runs.fetch_add(1, std::memory_order_relaxed);
+    if (R<u32>(R<u64>(R<u64>(Global(0x06832568)) + 0x100) + 0x30) == 0) {
+        return 1ull << 63;
+    }
+    // The engine keeps a spell that is on (+ 0xa0, only set by the spell code itself), first-frame static names, and any frame with a
+    // message waiting: the queue (+ 0x250: read + 0x1c, write + 0x20, lock + 0x24) is checked under its lock exactly as its pop does.
+    if (R<u8>(s + 0xa0) != 0 || R<u8>(Global(0x0689d520)) == 0 || R<u8>(Global(0x0689d530)) == 0 || R<u8>(Global(0x06890e48)) == 0) {
+        sp_engine.fetch_add(1, std::memory_order_relaxed);
+        return 0;
+    }
+    const u64 q = R<u64>(s + 0x250);
+    SpinLock(q + 0x24);
+    const bool waiting = R<u32>(q + 0x1c) != R<u32>(q + 0x20);
+    SpinUnlock(q + 0x24);
+    if (waiting) {
+        sp_engine.fetch_add(1, std::memory_order_relaxed);
+        return 0;
+    }
+    sp_idle.fetch_add(1, std::memory_order_relaxed);
+    const u64 app = R<u64>(Global(App));
+    const float left = R<float>(s + 0x110) - R<float>(app + 0x19c);
+    W<float>(s + 0x110, left > 0.f ? left : 0.f);
+    // the boy's skin material (game/materials/SM_boya_skin_04): its + 0xb4 from + 0x48ea4, or from the effect world when negative
+    if (const u64 mat = NamedOfClass(R<u32>(Global(0x06890e50)), 0x069a3a28); mat != 0) {
+        sp_skin.fetch_add(1, std::memory_order_relaxed);
+        float x = R<float>(s + 0x48ea4);
+        if (0.f > x) {
+            x = R<float>(R<u64>(R<u64>(R<u64>(Global(0x06832568)) + 0x108) + 0x38) + 0x50);
+        }
+        W<float>(mat + 0xb4, x);
+    }
+    return 1ull << 63;
 }
 
 namespace {
@@ -3696,8 +3722,8 @@ u64 PS4_SYSV_ABI OverlayTick(u64 o, u64, u64, u64, u64, u64, u64, u64) {
 
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
-    if (n == "probe_spell") {
-        return reinterpret_cast<u64>(&SpellProbe);
+    if (n == "systems_spell") {
+        return reinterpret_cast<u64>(&SpellTick);
     }
     if (n == "systems_overlay") {
         return reinterpret_cast<u64>(&OverlayTick);
@@ -3782,9 +3808,7 @@ nlohmann::json Report() {
             {"guide",
              {{"runs", gd_runs.load()}, {"guides", gd_guides.load()}, {"removed", gd_removed.load()}, {"switches", gd_switches.load()},
               {"panels", gd_panels.load()}, {"icons", gd_icons.load()}, {"total_us", gd_ns.load() / 1000}}},
-            {"probe", {{"spell", pr_spell.load()}, {"spell_gate", pr_spell_gate.load()}, {"spell_on", pr_spell_on.load()},
-                       {"spell_states", [] { std::vector<u64> v; for (auto& x : pr_spell_state) v.push_back(x.load()); return v; }()},
-}},
+            {"spell", {{"runs", sp_runs.load()}, {"idle", sp_idle.load()}, {"engine", sp_engine.load()}, {"skin", sp_skin.load()}}},
             {"overlay", {{"runs", ov_runs.load()}, {"engine", ov_engine.load()}, {"fades", ov_fades.load()}, {"spinners", ov_spinners.load()}, {"loads", ov_loads.load()}, {"pictures", ov_pictures.load()}}},
             {"fur", {{"runs", fur_runs.load()}, {"parts", fur_parts.load()}, {"setups", fur_setups.load()}, {"records", fur_records.load()}, {"us_per_run", fur_runs.load() ? fur_ns.load() / 1000 / fur_runs.load() : 0}}}};
 }

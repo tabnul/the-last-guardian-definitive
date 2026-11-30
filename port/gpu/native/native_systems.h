@@ -86,6 +86,10 @@ u64 PS4_SYSV_ABI FurControlTick(u64, u64, u64, u64, u64, u64, u64, u64);
 /// Call hook "systems_overlay".
 u64 PS4_SYSV_ABI OverlayTick(u64, u64, u64, u64, u64, u64, u64, u64);
 
+/// _SpellSystemTask (ghidra 0x01af8f20, rdi = spell system): the idle frame is ours (gate, timer + 0x110, the boy's skin material
+/// value); a spell that is on, a waiting message or uninitialised static names hand the frame to the engine. Call hook "systems_spell".
+u64 PS4_SYSV_ABI SpellTick(u64, u64, u64, u64, u64, u64, u64, u64);
+
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
 
