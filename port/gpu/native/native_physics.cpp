@@ -798,6 +798,157 @@ std::atomic<u64> tick_runs{0};
 u64 PS4_SYSV_ABI SnoopTickHook(u64 s, u64, u64, u64, u64, u64, u64, u64) {
     return Own("snoop_tick", tick_runs, [s] { SnoopTick(s); });
 }
+
+// ----- part 5: the character pre-step -----
+/// A character shape taken out of its group (shape + 0x10: array, the shape's index + 8): the last moved into its place (its index
+/// fixed), under the group's lock (0x01dacdf0 / + 0x14); then the shape handed to the character world (manager + 0x370, virtual + 0x80).
+void ShapeRemove(u64 shape, u64 world) {
+    const u64 group = R<u64>(shape + 0x10);
+    CallA(0x01dacdf0, group);
+    s32 count = R<s32>(group + 8);
+    const u32 index = R<u32>(shape + 8);
+    const u32 last = static_cast<u32>(count) - 1;
+    if (index < last) {
+        W<u64>(R<u64>(group) + 8ull * index, R<u64>(R<u64>(group) + 8ull * last));
+        count = R<s32>(group + 8);
+    }
+    W<s32>(group + 8, count - 1);
+    if (static_cast<s32>(index) < static_cast<s32>(last)) {
+        W<u32>(R<u64>(R<u64>(group) + 8ll * static_cast<s32>(index)) + 8, index);
+    }
+    ArrayUnlock(group);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(world, 0x80))(world, shape);
+}
+/// The last reference of a counted object dropped the engine's way (no 0xdeadc0de check before the decrement).
+void DropLast(u64 o) {
+    if (std::atomic_ref<u32>(*reinterpret_cast<u32*>(o + 8)).fetch_sub(1) != 1) {
+        return;
+    }
+    if ((R<u8>(GuestTcb() - 0x48) & 1) == 1) {
+        std::atomic_ref<u32>(*reinterpret_cast<u32*>(o + 8)).store(0xdeadc0deu);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Vcall(o, 0x10))(o);
+    } else {
+        CallA(DeferredDelete, o);
+    }
+}
+/// 0x01db48e0 (PhysicsCharacterPreProc): under the manager's frame (no world check) and its character array lock (+ 0x80): characters to
+/// drop (+ 0x70) whose last holder is the list leave (their shape + 0x48 detached and removed) and are released, the others are kept
+/// (+ 0x78, the array, the manager's character list + 0x3c8); under the spin lock + 0x9c characters to file (+ 0x68) go to drop or kept;
+/// kept characters only the array holds move to drop (out of the array and the character list); + 0x98 = the count; then shapes with no
+/// body (+ 0x20) of + 0x2a0 removed, the character list sorted (0x01db5380) and each character stepped (+ 0xd8 = + 0xd4, virtual + 0x58).
+void CharacterPre(u64 p) {
+    _mm_setcsr(_mm_getcsr() | 0x8000);
+    const u64 tcb = GuestTcb();
+    u64 saved = R<u64>(tcb - 0x40);
+    if (saved == 0) {
+        saved = R<u64>(Global(0x069ac2c0));
+        W<u64>(tcb - 0x40, saved);
+    }
+    W<u64>(tcb - 0x40, R<u64>(p + 0x368));
+    const u64 self = CallA(PthreadSelf);
+    if (R<u64>(p + 0x338) != self) {
+        MutexLock(p + 0x330);
+        W<u64>(p + 0x338, self);
+    }
+    W<u32>(p + 0x340, R<u32>(p + 0x340) + 1);
+    CallA(0x01dacf20, p + 0x80);
+    const auto keep = [p](u64 c) {
+        LinkFront(p + 0x78, c);
+        ArrayAppend(p + 0x80, c);
+        ArrayAppend(R<u64>(R<u64>(Global(App)) + 0xb0) + 0x3c8, c);
+    };
+    for (u64 c = R<u64>(p + 0x70); c != 0;) {
+        const u64 next = R<u64>(c + 0x38);
+        Unlink(c);
+        if (R<u32>(c + 8) == 1) {
+            bool release = true;
+            if (const u64 shape = R<u64>(c + 0x48); shape != 0) {
+                if (const u64 body = R<u64>(shape + 0x20); body != 0) {
+                    W<u64>(body + 0x48, 0);
+                    W<u64>(shape + 0x20, 0);
+                }
+                ShapeRemove(shape, R<u64>(R<u64>(R<u64>(Global(App)) + 0xb0) + 0x370));
+                release = R<u32>(c + 8) != 0xdeadc0deu;
+            }
+            if (release) {
+                DropLast(c);
+            }
+        } else {
+            keep(c);
+        }
+        c = next;
+    }
+    SpinLock(p + 0x9c);
+    for (u64 c = R<u64>(p + 0x68); c != 0;) {
+        const u64 next = R<u64>(c + 0x38);
+        Unlink(c);
+        if (R<u32>(c + 8) == 1) {
+            LinkFront(p + 0x70, c);
+        } else {
+            keep(c);
+        }
+        c = next;
+    }
+    SpinUnlock(p + 0x9c);
+    u32 n = R<u32>(p + 0x88);
+    for (u32 i = 0; i < n; ++i) {
+        const u64 c = R<u64>(R<u64>(p + 0x80) + 8ll * static_cast<s32>(i));
+        if (R<u32>(c + 8) != 1) {
+            continue;
+        }
+        Unlink(c);
+        LinkFront(p + 0x70, c);
+        const u32 count = R<u32>(p + 0x88);
+        if (count - 1 > i) {
+            W<u64>(R<u64>(p + 0x80) + 8ull * i, R<u64>(R<u64>(p + 0x80) + 8ull * (count - 1)));
+        }
+        W<u32>(p + 0x88, R<u32>(p + 0x88) - 1);
+        const u64 m = R<u64>(R<u64>(Global(App)) + 0xb0);
+        u32 mc = R<u32>(m + 0x3d0);
+        u32 at = 0xffffffffu;
+        for (u32 k = 0; k < mc; ++k) {
+            if (R<u64>(R<u64>(m + 0x3c8) + 8ull * k) == c) {
+                at = k;
+                break;
+            }
+        }
+        if (mc - 1 > at) {
+            W<u64>(R<u64>(m + 0x3c8) + 8ull * at, R<u64>(R<u64>(m + 0x3c8) + 8ull * (mc - 1)));
+            mc = R<u32>(m + 0x3d0);
+        }
+        W<u32>(m + 0x3d0, mc - 1);
+        --n;
+        --i;
+    }
+    W<u32>(p + 0x98, R<u32>(p + 0x88));
+    ArrayUnlock(p + 0x80);
+    const s32 shapes = R<s32>(p + 0x2a8);
+    for (s32 i = 0; i < shapes; ++i) {
+        const u64 shape = R<u64>(R<u64>(p + 0x2a0) + 8ll * i);
+        if (R<u64>(shape + 0x20) == 0) {
+            ShapeRemove(shape, R<u64>(p + 0x370));
+        }
+    }
+    const u32 chars = R<u32>(p + 0x3d0);
+    if (chars >= 2) {
+        CallA(0x024bd948, R<u64>(p + 0x3c8), u64{chars}, u64{8}, Global(0x01db5380));
+    }
+    for (u32 i = 0; i < chars; ++i) {
+        const u64 c = R<u64>(R<u64>(p + 0x3c8) + 8ll * static_cast<s32>(i));
+        W<u32>(c + 0xd8, R<u32>(c + 0xd4));
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float)>(Vcall(c, 0x58))(c, R<float>(p + 0x39c));
+    }
+    W<u32>(p + 0x340, R<u32>(p + 0x340) - 1);
+    if (R<u32>(p + 0x340) == 0) {
+        W<u64>(p + 0x338, 0);
+        MutexUnlock(p + 0x330);
+    }
+    W<u64>(tcb - 0x40, saved);
+}
+std::atomic<u64> char_pre_runs{0};
+u64 PS4_SYSV_ABI CharacterPreHook(u64 p, u64, u64, u64, u64, u64, u64, u64) {
+    return Own("character_pre", char_pre_runs, [p] { CharacterPre(p); });
+}
 } // namespace
 
 u64 FindHandler(const char* name) {
@@ -847,6 +998,9 @@ u64 FindHandler(const char* name) {
     if (n == "phys_snoop_tick") {
         return reinterpret_cast<u64>(&SnoopTickHook);
     }
+    if (n == "phys_char_pre") {
+        return reinterpret_cast<u64>(&CharacterPreHook);
+    }
     return 0;
 }
 
@@ -858,6 +1012,7 @@ nlohmann::json Report() {
     out["part2"] = {{"phases", phase_runs.load()}, {"character", character_runs.load()}, {"ragdoll", ragdoll_runs.load()}};
     out["part3"] = {{"solver", solver_runs.load()}, {"delay_ragdoll", delay_runs.load()}};
     out["part4"] = {{"snoop_tick", tick_runs.load()}};
+    out["part5"] = {{"character_pre", char_pre_runs.load()}};
     out["snoop_groups"] = snoop_groups.load();
     out["verify"] = {{"snoop", {snoop_checks.load(), snoop_diffs.load()}}};
     std::lock_guard lock{diff_mutex};
