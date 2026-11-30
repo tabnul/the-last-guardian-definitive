@@ -4564,11 +4564,145 @@ static u64 SwingBody(u64 o, float dt) {
     return 1ull << 63;
 }
 
+namespace {
+std::atomic<u64> mk_runs{0}, mk_idle{0}, mk_lists{0}, mk_sends{0}, mk_engine{0};
+/// The body's write lock (+ 0x22c): 0 -> 0x10000 (the engine waits 100 us PS4 timer steps between tries; ours backs off).
+void BodyLock(u64 word) {
+    std::atomic_ref<u32> lock(*reinterpret_cast<u32*>(word));
+    u32 tries = 0;
+    for (;;) {
+        u32 free = 0;
+        if (lock.compare_exchange_strong(free, 0x10000u)) {
+            return;
+        }
+        Backoff(tries);
+    }
+}
+/// One pending-name list (data + at, count + at + 8) from index `start`: each name goes through 0x01959a20; kept names move to the done
+/// list `done`, the others are dropped and closed up.
+void MarkerList(u64 o, u32 at, u64 done, u32 start, u64 c, u64 d) {
+    for (u32 i = start; i < R<u32>(o + at + 8);) {
+        const u64 slot = R<u64>(o + at) + 4ull * static_cast<u64>(static_cast<s64>(static_cast<s32>(i)));
+        if (static_cast<u32>(CallA(0x01959a20, o, o + 0x70, slot, c, d)) == 0) {
+            const u64 data = R<u64>(o + at);
+            NameDrop(data + 4ull * i);
+            const u64 now = R<u64>(o + at);
+            std::memmove(reinterpret_cast<void*>(now + 4ull * i), reinterpret_cast<const void*>(now + 4ull * i + 4),
+                         static_cast<u32>((R<u32>(o + at + 8) - i) * 4 - 4));
+            W<u32>(o + at + 8, R<u32>(o + at + 8) - 1);
+            continue;
+        }
+        CallA(0x0127f000, o + done, R<u64>(o + at) + 4ull * static_cast<u64>(static_cast<s64>(static_cast<s32>(i))));
+        ++i;
+    }
+}
+} // namespace
+/// Callback 0x01953380 (rdi = breakable marker): under the body's write lock (+ 0x28 + 0x22c), the per-frame part of the breakable / partial
+/// object marker: the gate (world + 0x80 + 0x1c8), the delay count (+ 0x50), the pending-name lists (+ 0xd8 / + 0xf0 / + 0x108) and the
+/// two marker sends (+ 0x70 + 0xa0 / + 0xb8, 0x01958bd0). Set-up, tear-down and state changes are handed back to the engine before any write.
+u64 PS4_SYSV_ABI MarkerTick(u64 o, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("marker")) {
+        return 0;
+    }
+    mk_runs.fetch_add(1, std::memory_order_relaxed);
+    const u64 body = R<u64>(o + 0x28);
+    if (body != 0) {
+        BodyLock(body + 0x22c);
+    }
+    const auto done = [&] {
+        if (body != 0) {
+            std::atomic_ref<u32>(*reinterpret_cast<u32*>(body + 0x22c)).exchange(0);
+        }
+        return 1ull << 63;
+    };
+    const auto engine = [&] {
+        mk_engine.fetch_add(1, std::memory_order_relaxed);
+        if (body != 0) {
+            std::atomic_ref<u32>(*reinterpret_cast<u32*>(body + 0x22c)).exchange(0);
+        }
+        return u64{0};
+    };
+    if (R<s32>(o + 0x64) == 0) {
+        return done();
+    }
+    // set-up and tear-down states (0x01950500 / 0x019509a0 would work): the engine
+    if (R<s32>(o + 0x48) != 0 || R<u32>(o + 0x94) == 0 || R<u64>(o + 0x98) == 0 || R<s32>(o + 0x4c) == 0) {
+        return engine();
+    }
+    if (R<u32>(o + 0x7c) == 0) {
+        const u64 set = R<u64>(o + 0x98);
+        const u32 n = R<u32>(set + 0x48);
+        for (u32 i = 0; i < n; ++i) {
+            const u64 part = R<u64>(R<u64>(set + 0x40) + 8ull * i);
+            if (R<s32>(part + 0x28) != 0 || R<s32>(part + 0x38) == 0) {
+                return engine(); // a part to switch to
+            }
+        }
+    }
+    if (R<s32>(o + 0x60) == 0) {
+        mk_idle.fetch_add(1, std::memory_order_relaxed);
+        return done();
+    }
+    if (const u64 g = R<u64>(R<u64>(Global(0x06832568)) + 0x80); g != 0) {
+        const u64 x = R<u64>(g + 0x1c8);
+        if (x == 0) {
+            return done();
+        }
+        if (R<s32>(x + 0x3c) == 1 || static_cast<u32>(R<s32>(x + 0x30) - 1) <= 1) {
+            W<s32>(x + 0x64, 5);
+            return done();
+        }
+        if (R<s32>(x + 0x64) != 0) {
+            return done();
+        }
+    }
+    const s32 delay = R<s32>(o + 0x50);
+    if (delay > 0) {
+        W<s32>(o + 0x50, delay - 1);
+        return done();
+    }
+    if (delay == 0 && R<s32>(o + 0x5c) != 0) {
+        return engine();
+    }
+    const u64 b = R<u64>(o + 0x28);
+    if (b == 0 || (R<u8>(b + 0x24) & 1) == 0) {
+        return done();
+    }
+    if (R<s32>(o + 0x50) == 0 && (R<s32>(o + 0x58) == 0 || R<u32>(o + 0x7c) != R<u32>(o + 0x78))) {
+        return engine();
+    }
+    if (R<u64>(o + 0x70) == 0) {
+        return done();
+    }
+    mk_lists.fetch_add(1, std::memory_order_relaxed);
+    MarkerList(o, 0xd8, 0x120, R<u32>(o + 0x128), 0, 0);
+    MarkerList(o, 0xf0, 0x138, R<u32>(o + 0x140), 0, 1);
+    MarkerList(o, 0x108, 0x150, R<u32>(o + 0x158), 1, 0);
+    if (0.f < R<float>(R<u64>(Global(App)) + 0x19c)) {
+        for (const u32 at : {0xa0u, 0xb8u}) {
+            const u64 h = R<u64>(R<u64>(o + 0x70) + at);
+            if (h == 0) {
+                continue;
+            }
+            mk_sends.fetch_add(1, std::memory_order_relaxed);
+            const u64 text = R<u64>(Global(NameTableAt) + 0x20ull * R<u32>(o + 0xc));
+            AddRef(h);
+            u64 holder = h;
+            CallA(0x01958bd0, text, u64{0}, reinterpret_cast<u64>(&holder), u64{0});
+            holder = 0;
+            Release(h);
+        }
+    }
+    return done();
+}
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
     if (n.starts_with("probe_count_")) {
         static constexpr u64 (PS4_SYSV_ABI* kProbes[4])(u64, u64, u64, u64, u64, u64, u64, u64) = {CountProbe<0>, CountProbe<1>, CountProbe<2>, CountProbe<3>};
         return reinterpret_cast<u64>(kProbes[(n.back() - '0') & 3]);
+    }
+    if (n == "systems_marker") {
+        return reinterpret_cast<u64>(&MarkerTick);
     }
     if (n == "systems_swing") {
         return reinterpret_cast<u64>(&SwingTick);
@@ -4671,6 +4805,7 @@ nlohmann::json Report() {
             {"shape_cb", {{"runs", shc_runs.load()}, {"calls", shc_calls.load()}}},
             {"fade_cb", {{"runs", fdc_runs.load()}, {"steps", fdc_steps.load()}}},
             {"areafx", {{"runs", afx_runs.load()}, {"emitters", afx_emitters.load()}, {"bursts", afx_bursts.load()}, {"spawns", afx_spawns.load()}}},
+            {"marker", {{"runs", mk_runs.load()}, {"idle", mk_idle.load()}, {"lists", mk_lists.load()}, {"sends", mk_sends.load()}, {"engine", mk_engine.load()}}},
             {"swing", {{"runs", sw_runs.load()}, {"steps", sw_steps.load()}, {"syncs", sw_syncs.load()}, {"hits", sw_hits.load()}, {"inverses", sw_inverses.load()}}},
             {"probe_counts", {pr_hits[0].load(), pr_hits[1].load(), pr_hits[2].load(), pr_hits[3].load()}},
             {"spell", {{"runs", sp_runs.load()}, {"idle", sp_idle.load()}, {"engine", sp_engine.load()}, {"skin", sp_skin.load()}}},

@@ -573,12 +573,27 @@ namespace {
 std::atomic<u64> before_runs{0}, before_meshes{0}, before_sections{0};
 } // namespace
 
-u64 PS4_SYSV_ABI MeshBeforeProbe(u64, u64, u64, u64, u64, u64, u64, u64) {
-    // a census only (the engine's Before tick still runs): how many query meshes (0x06833238) and sections (0x06833250) it would see
+u64 PS4_SYSV_ABI MeshBeforeTick(u64, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("before")) {
+        return 0;
+    }
     before_runs.fetch_add(1, std::memory_order_relaxed);
-    before_meshes.fetch_add(R<u32>(Global(0x06833238) + 8), std::memory_order_relaxed);
+    // the query lock (0x0683324c, 0 -> 1; the engine waits 100 us PS4 timer steps between tries, ours backs off)
+    std::atomic_ref<u32> lock(*reinterpret_cast<u32*>(Global(0x0683324c)));
+    u32 tries = 0;
+    for (u32 free = 0; !lock.compare_exchange_strong(free, 1u); free = 0) {
+        Backoff(tries);
+    }
+    const u32 meshes = R<u32>(Global(0x06833238) + 8);
     before_sections.fetch_add(R<u32>(Global(0x06833250) + 8), std::memory_order_relaxed);
-    return 0;
+    u32 held = 1;
+    lock.compare_exchange_strong(held, 0u);
+    if (meshes != 0) {
+        // query meshes to step: the engine runs the whole tick (nothing written yet)
+        before_meshes.fetch_add(meshes, std::memory_order_relaxed);
+        return 0;
+    }
+    return 1ull << 63;
 }
 
 u64 FindHandler(const char* name) {
@@ -605,7 +620,7 @@ u64 FindHandler(const char* name) {
         return reinterpret_cast<u64>(&MeshAfterTick);
     }
     if (n == "spatial_mesh_before") {
-        return reinterpret_cast<u64>(&MeshBeforeProbe);
+        return reinterpret_cast<u64>(&MeshBeforeTick);
     }
     if (n == "spatial_tracking_update") {
         return reinterpret_cast<u64>(&TrackingUpdate);
@@ -624,7 +639,7 @@ nlohmann::json Report() {
                          {"meshes", navmesh_meshes.load()}}},
             {"nearest", {{"runs", nearest_runs.load()}, {"jobs", nearest_jobs.load()}}}};
     extra["after"] = {{"runs", after_runs.load()}, {"sections", after_sections.load()}, {"hits", after_hits.load()}, {"jobs", after_jobs.load()}};
-    extra["before"] = {{"runs", before_runs.load()}, {"meshes", before_meshes.load()}, {"sections", before_sections.load()}};
+    extra["before"] = {{"runs", before_runs.load()}, {"engine_meshes", before_meshes.load()}, {"sections", before_sections.load()}};
     out.update(extra);
     return out;
 }

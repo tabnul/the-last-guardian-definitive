@@ -2633,6 +2633,13 @@
       "mode": "call",
       "handler": "systems_swing",
       "expect": "554889e541574156"
+    },
+    {
+      "name": "BreakableMarker",
+      "ghidra": "0x1953380",
+      "mode": "call",
+      "handler": "systems_marker",
+      "expect": "554889e541574156"
     }
   ]
 }
