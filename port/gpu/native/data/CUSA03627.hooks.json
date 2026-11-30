@@ -2257,6 +2257,34 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "ComputeReadbackImageFlipped",
+      "ghidra": "0x1ee2ef0",
+      "mode": "call",
+      "handler": "readback_compute_flipped",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ComputeMapReadThreeBuffers",
+      "ghidra": "0x1ee31c0",
+      "mode": "call",
+      "handler": "readback_compute_three",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ComputeCopyMapTwoResources",
+      "ghidra": "0x1ee3430",
+      "mode": "call",
+      "handler": "readback_compute_pair",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ComputeDispatchAndReadback512K",
+      "ghidra": "0x1ee3550",
+      "mode": "call",
+      "handler": "readback_compute_dispatch",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "ReadbackReaderEnd",
       "ghidra": "0x1c4df65",
       "mode": "mid",

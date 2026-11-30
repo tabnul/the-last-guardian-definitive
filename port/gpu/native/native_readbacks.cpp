@@ -4,7 +4,9 @@
 #include <intrin.h>
 #include <xmmintrin.h>
 
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -663,8 +665,297 @@ u64 PS4_SYSV_ABI FurReadResultsEnd(GuestHooks::MidContext* c) {
     return 0;
 }
 
+namespace {
+
+// Keep submission and staging visibility on the existing Js/Vulkan path.
+// These entry points own the requests and the CPU copies that follow them.
+constexpr u64 Handled = 1ull << 63;
+constexpr u64 ImmediateContext = 0x2d8;
+constexpr u32 MapRead = 1;
+constexpr u32 ReadbackSize = 0x80000;
+
+struct MappedRead {
+    const u8* data = nullptr;
+    u32 row_pitch = 0;
+    u32 depth_pitch = 0;
+};
+static_assert(sizeof(MappedRead) == 16);
+
+struct ReadbackOutput {
+    u8* data;
+    u32 height;
+    u32 pitch;
+};
+
+ReadbackOutput ReadOutput(u64 descriptor) {
+    return {R<u8*>(descriptor), R<u32>(descriptor + 0xc), R<u32>(descriptor + 0x10)};
+}
+
+struct ComputeReadbackStats {
+    std::atomic<u64> calls{0};
+    std::atomic<u64> fallback{0};
+    std::atomic<u64> map_failures{0};
+    std::atomic<u64> invalid_output{0};
+    std::atomic<u64> outputs{0};
+    std::atomic<u64> bytes{0};
+    std::atomic<u64> last_caller_ghidra{0};
+};
+ComputeReadbackStats flipped_stats, triple_stats, pair_stats, dispatch_stats;
+std::atomic<u64> flipped_staging_created{0}, flipped_staging_failed{0}, triple_selector_miss{0};
+
+bool UseComputeReplacement(ComputeReadbackStats& stats, u64 caller) {
+    stats.calls.fetch_add(1, std::memory_order_relaxed);
+    const u64 image = NativeDraw::ImageBase();
+    if (image != 0 && caller >= image && caller - image < 0x1700000) {
+        stats.last_caller_ghidra.store(caller - image + 0x1000000, std::memory_order_relaxed);
+    }
+    static const bool legacy = [] {
+        const char* value = std::getenv("TLG_LEGACY_ENGINE_COMPUTE_READBACKS");
+        return value != nullptr && value[0] == '1';
+    }();
+    if (LegacyOn() || legacy) {
+        stats.fallback.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    return true;
+}
+
+u64 CurrentRenderDevice() {
+    return R<u64>(Global(RenderDevice));
+}
+
+MappedRead MapComputeRead(u64 ctx, u64 resource, ComputeReadbackStats& stats) {
+    using MapFn = s32(PS4_SYSV_ABI*)(u64, u64, u32, u32, u32, u32, MappedRead*);
+    MappedRead mapped{};
+    if (reinterpret_cast<MapFn>(Global(0x0247f990))(ctx, resource, 0, MapRead, 0, 0, &mapped) < 0 ||
+        mapped.data == nullptr) {
+        stats.map_failures.fetch_add(1, std::memory_order_relaxed);
+        return {};
+    }
+    return mapped;
+}
+
+void CopySubresource(u64 ctx, u64 dst, u64 src, u32 source_subresource = 0) {
+    using CopyFn = void(PS4_SYSV_ABI*)(u64, u64, u32, u64, u32);
+    reinterpret_cast<CopyFn>(Global(0x0247eb00))(ctx, dst, 0, src, source_subresource);
+}
+
+void RecordOutput(ComputeReadbackStats& stats, u64 size) {
+    stats.outputs.fetch_add(1, std::memory_order_relaxed);
+    stats.bytes.fetch_add(size, std::memory_order_relaxed);
+}
+
+// The three-buffer interface specifies bytes to copy per destination row with
+// its pitch. Equal pitches can use a single copy.
+void CopyPitchedOutput(const MappedRead& src, const ReadbackOutput& dst, ComputeReadbackStats& stats) {
+    if (dst.height == 0 || dst.pitch == 0) {
+        return;
+    }
+    if (dst.data == nullptr) {
+        stats.invalid_output.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    const u64 bytes = u64{dst.height} * dst.pitch;
+    if (src.row_pitch == dst.pitch) {
+        std::memcpy(dst.data, src.data, bytes);
+    } else {
+        for (u32 row = 0; row < dst.height; ++row) {
+            std::memcpy(dst.data + u64{row} * dst.pitch, src.data + u64{row} * src.row_pitch, dst.pitch);
+        }
+    }
+    RecordOutput(stats, bytes);
+}
+
+void CopyLinearOutput(const MappedRead& mapped, void* dst, u64 bytes, ComputeReadbackStats& stats) {
+    if (bytes == 0) {
+        return;
+    }
+    if (dst == nullptr) {
+        stats.invalid_output.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    std::memcpy(dst, mapped.data, bytes);
+    RecordOutput(stats, bytes);
+}
+
+u64 GetFlipStaging(u64 owner, u32 width, u32 height) {
+    const u64 slot = owner + 0x600;
+    const u64 old = R<u64>(slot);
+    if (old != 0) {
+        if (R<u32>(old + 0x180) == width && R<u32>(old + 0x184) == height) {
+            return old;
+        }
+        // Js textures carry a 64-bit reference count and destroy via slot 0x10.
+        std::atomic_ref<u64> refs(*reinterpret_cast<u64*>(old + 8));
+        if (refs.fetch_sub(1) == 1) {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Virtual(old, 0x10))(old);
+        }
+        W<u64>(slot, 0);
+    }
+    // Texture2D: one mip, one slice, RGBA16 float, one sample, staging, CPU read/write.
+    const std::array<u32, 11> desc{width, height, 1, 1, 10, 1, 0, 3, 0, 0x30000, 0};
+    using CreateFn = s32(PS4_SYSV_ABI*)(u64, const u32*, u64, u64);
+    const u64 js_device = R<u64>(CurrentRenderDevice() + 0x2c8);
+    if (reinterpret_cast<CreateFn>(Global(0x02477370))(js_device, desc.data(), 0, slot) < 0) {
+        flipped_staging_failed.fetch_add(1, std::memory_order_relaxed);
+        return 0;
+    }
+    const u64 staging = R<u64>(slot);
+    (staging != 0 ? flipped_staging_created : flipped_staging_failed).fetch_add(1, std::memory_order_relaxed);
+    return staging;
+}
+
+u64 PS4_SYSV_ABI ReadbackImageFlipped(u64 owner, u64 request, u64 subresource, u64 output, u64, u64, u64 caller, u64) {
+    if (!UseComputeReplacement(flipped_stats, caller)) {
+        return 0;
+    }
+    const u64 selector = R<u64>(request + 0x60);
+    if (R<u64>(selector + 0x38) == 0) {
+        return Handled | 1;
+    }
+    using FindTarget = u64(PS4_SYSV_ABI*)(u64, u64);
+    const u64 target = reinterpret_cast<FindTarget>(Global(0x01c58e50))(CurrentRenderDevice(), selector);
+    if (target == 0) {
+        return Handled | 1;
+    }
+    const u64 extent = R<u64>(target + 8);
+    const u32 width = R<u32>(extent + 0x84);
+    const u32 height = R<u32>(extent + 0x88);
+    const u64 staging = GetFlipStaging(owner, width, height);
+    if (staging == 0) {
+        return Handled | 1;
+    }
+    const u64 ctx = R<u64>(CurrentRenderDevice() + ImmediateContext);
+    const u64 src = R<u64>(R<u64>(R<u64>(target + 0x18) + 0x20) + 0x40);
+    const u32 mip = (R<u32>(request + 0xa0) & 2) != 0 ? static_cast<u32>(subresource) : 0;
+    CopySubresource(ctx, staging, src, mip);
+    const auto mapped = MapComputeRead(ctx, staging, flipped_stats);
+    if (mapped.data == nullptr || width == 0 || height == 0) {
+        return Handled | 1;
+    }
+    const auto dst = ReadOutput(output);
+    const u32 output_width = R<u32>(output + 8);
+    if (dst.data == nullptr || output_width == 0) {
+        flipped_stats.invalid_output.fetch_add(1, std::memory_order_relaxed);
+        return Handled | 1;
+    }
+    const u64 row_bytes = u64{width} * (dst.pitch / output_width);
+    if (row_bytes > dst.pitch || row_bytes > mapped.row_pitch) {
+        flipped_stats.invalid_output.fetch_add(1, std::memory_order_relaxed);
+        return Handled | 1;
+    }
+    if (row_bytes != 0) {
+        for (u32 row = 0; row < height; ++row) {
+            std::memcpy(dst.data + u64{height - 1 - row} * dst.pitch,
+                        mapped.data + u64{row} * mapped.row_pitch, row_bytes);
+        }
+        RecordOutput(flipped_stats, row_bytes * height);
+    }
+    return Handled | 1;
+}
+
+u64 PS4_SYSV_ABI MapReadThreeBuffers(u64, u64 request, u64 first, u64 second, u64 third, u64, u64 caller, u64) {
+    if (!UseComputeReplacement(triple_stats, caller)) {
+        return 0;
+    }
+    if (R<u64>(R<u64>(request + 0x60) + 0x38) != 0x1b0) {
+        triple_selector_miss.fetch_add(1, std::memory_order_relaxed);
+        return Handled;
+    }
+    const u64 device = CurrentRenderDevice();
+    const u64 ctx = R<u64>(device + ImmediateContext);
+    constexpr std::array<u64, 3> slots{0x3df8, 0x3e08, 0x3e00};
+    const std::array<u64, 3> outputs{first, second, third};
+    for (size_t i = 0; i < slots.size(); ++i) {
+        const auto mapped = MapComputeRead(ctx, R<u64>(device + slots[i]), triple_stats);
+        if (mapped.data != nullptr) {
+            CopyPitchedOutput(mapped, ReadOutput(outputs[i]), triple_stats);
+        }
+    }
+    return Handled | 1;
+}
+
+u64 PS4_SYSV_ABI CopyMapTwoResources(u64, u64 first, u64 second, u64, u64, u64, u64 caller, u64) {
+    if (!UseComputeReplacement(pair_stats, caller)) {
+        return 0;
+    }
+    const u64 ctx = R<u64>(CurrentRenderDevice() + ImmediateContext);
+    constexpr std::array<u64, 2> sources{0x8838, 0x8840};
+    const std::array<u64, 2> outputs{first, second};
+    for (size_t i = 0; i < sources.size(); ++i) {
+        const u64 device = CurrentRenderDevice();
+        CopySubresource(ctx, R<u64>(device + 0x8830), R<u64>(device + sources[i]));
+        const auto mapped = MapComputeRead(ctx, R<u64>(CurrentRenderDevice() + 0x8830), pair_stats);
+        if (mapped.data != nullptr) {
+            const u64 output = outputs[i];
+            const u32 bytes = R<u32>(output + 0xc) * mapped.row_pitch;
+            CopyLinearOutput(mapped, R<void*>(output), bytes, pair_stats);
+        }
+    }
+    return Handled | 1;
+}
+
+u64 PS4_SYSV_ABI DispatchAndReadback512K(u64 owner, u64 value, u64 output, u64, u64, u64, u64 caller, u64) {
+    if (!UseComputeReplacement(dispatch_stats, caller)) {
+        return 0;
+    }
+    const u64 device = CurrentRenderDevice();
+    const u64 ctx = R<u64>(device + ImmediateContext);
+    const auto dispatch = reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, u32)>(Global(0x02479810));
+    constexpr u64 CsUav = 0x2098, CsShader = 0x4670, CsConstant = 0x500, CsSrv = 0x1980;
+    W<u64>(ctx + CsUav, R<u64>(owner + 0x618));
+    W<u64>(ctx + CsShader, R<u64>(device + 0x17c8));
+    dispatch(ctx, 512, 1, 1);
+    W<u64>(ctx + CsUav, 0);
+
+    const u64 constants = owner + 0x620;
+    W(constants, std::array<u32, 4>{static_cast<u32>(value), 0, 0, 0});
+    using UpdateFn = void(PS4_SYSV_ABI*)(u64, u64, u32, u64, u64, u32, u32);
+    reinterpret_cast<UpdateFn>(Virtual(ctx, 0xd0))(ctx, R<u64>(owner + 0x630), 0, 0, constants, 0, 0);
+    W<u64>(ctx + CsConstant, R<u64>(owner + 0x630));
+    W<u64>(ctx + CsUav, R<u64>(owner + 0x618));
+    const u64 updated_device = CurrentRenderDevice();
+    W(ctx + CsSrv, R<std::array<u64, 2>>(updated_device + 0x8848));
+    W<u64>(ctx + CsShader, R<u64>(updated_device + 0x17b8));
+    const u32 width = R<u32>(updated_device + 0x8878);
+    const u32 height = R<u32>(updated_device + 0x887c);
+    dispatch(ctx, (width + 15) >> 4, (height + 15) >> 4, 1);
+    W<u64>(ctx + CsUav, 0);
+    W<u64>(ctx + CsConstant, 0);
+    W(ctx + CsSrv, std::array<u64, 2>{});
+
+    using CopyWhole = void(PS4_SYSV_ABI*)(u64, u64, u64);
+    reinterpret_cast<CopyWhole>(Global(0x0247e860))(ctx, R<u64>(owner + 0x610), R<u64>(owner + 0x608));
+    const auto mapped = MapComputeRead(ctx, R<u64>(owner + 0x610), dispatch_stats);
+    if (mapped.data != nullptr) {
+        CopyLinearOutput(mapped, reinterpret_cast<void*>(output), ReadbackSize, dispatch_stats);
+    }
+    return Handled | 1;
+}
+
+nlohmann::json ComputeReport(const ComputeReadbackStats& stats) {
+    return {{"calls", stats.calls.load()}, {"fallback", stats.fallback.load()},
+            {"map_failures", stats.map_failures.load()}, {"invalid_output", stats.invalid_output.load()},
+            {"outputs", stats.outputs.load()}, {"bytes", stats.bytes.load()},
+            {"last_caller_ghidra", stats.last_caller_ghidra.load()}};
+}
+
+} // namespace
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (n == "readback_compute_flipped") {
+        return reinterpret_cast<u64>(&ReadbackImageFlipped);
+    }
+    if (n == "readback_compute_three") {
+        return reinterpret_cast<u64>(&MapReadThreeBuffers);
+    }
+    if (n == "readback_compute_pair") {
+        return reinterpret_cast<u64>(&CopyMapTwoResources);
+    }
+    if (n == "readback_compute_dispatch") {
+        return reinterpret_cast<u64>(&DispatchAndReadback512K);
+    }
     if (n == "readback_reader") {
         return reinterpret_cast<u64>(&StagingReader);
     }
@@ -683,6 +974,10 @@ u64 FindHandler(const char* name) {
 nlohmann::json Report() {
     std::lock_guard lock{srv_mutex};
     return {{"enabled", !LegacyOn()},
+            {"compute", {{"flipped", ComputeReport(flipped_stats)}, {"three", ComputeReport(triple_stats)},
+                         {"pair", ComputeReport(pair_stats)}, {"dispatch_512k", ComputeReport(dispatch_stats)},
+                         {"staging_created", flipped_staging_created.load()}, {"staging_failed", flipped_staging_failed.load()},
+                         {"selector_miss", triple_selector_miss.load()}}},
             {"reader", {{"calls", sr_calls.load()}, {"rays", sr_rays.load()}, {"rays_kept", sr_rays_kept.load()}, {"boxes", sr_boxes.load()},
                         {"boxes_kept", sr_boxes_kept.load()}, {"index", sr_index.load()}, {"hits", sr_hits.load()}, {"items", sr_items.load()}}},
             {"fur", {{"calls", fur_calls.load()}, {"pending", fur_pending.load()}, {"packed", fur_packed.load()}}},
