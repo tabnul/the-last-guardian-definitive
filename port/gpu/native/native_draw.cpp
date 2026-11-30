@@ -53,6 +53,7 @@
 #include "native/native_invariant.h"
 #include "native/native_job_gen.h"
 #include "native/native_render_frame.h"
+#include "native/native_pass_loops.h"
 #include "native/native_render_scene.h"
 #include "native/native_frame_start.h"
 #include "native/native_begin_recording.h"
@@ -7486,6 +7487,9 @@ u64 PS4_SYSV_ABI RingDiscover(u64 allocator, u64 a1, u64 a2, u64 a3, u64 a4, u64
 }
 
 u64 PS4_SYSV_ABI TagIndexed(u64 ctx, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
+    if (NativePassLoops::engine_recording) { // A5b verify: the engine's draw
+        NativePassLoops::EngineDraw(ctx, 0, a1 & 0xffffffffu, a2 & 0xffffffffu, a3 & 0xffffffffu);
+    }
     return Tag(ctx, a1, a2, a3, ret, 0, (a4 & 0xff) != 0, false, a4, a5);
 }
 bool ExecEligibleCompute(u64 ctx, u64 seq, u64 caller) {
@@ -11601,6 +11605,9 @@ u64 PS4_SYSV_ABI CueFlushHook(u64 cue, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u
 }
 
 u64 PS4_SYSV_ABI TagAuto(u64 ctx, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
+    if (NativePassLoops::engine_recording) { // A5b verify: the engine's draw
+        NativePassLoops::EngineDraw(ctx, 1, a1 & 0xffffffffu, a2 & 0xffffffffu, 0);
+    }
     return Tag(ctx, a1, a2, a3, ret, 1, true, false, a4, a5);
 }
 
@@ -12870,6 +12877,9 @@ u64 FindHandler(const std::string& name) {
     }
     if (name == "render_frame_motion") { // A4b
         return reinterpret_cast<u64>(&NativeRenderFrame::MotionHistory);
+    }
+    if (const u64 h = NativePassLoops::FindHandler(name.c_str()); h != 0) { // A5b
+        return h;
     }
     if (name == "render_frame_dyntex") { // A4 rest
         return reinterpret_cast<u64>(&NativeRenderFrame::DynamicTextures);

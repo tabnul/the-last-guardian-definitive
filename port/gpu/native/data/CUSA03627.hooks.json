@@ -1760,6 +1760,48 @@
       "expect": "498b80d80200004c"
     },
     {
+      "name": "PassSunShadowMask",
+      "ghidra": "0x1c6eaa0",
+      "mode": "call",
+      "handler": "pass_sun_mask",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PassDownsampleDepth",
+      "ghidra": "0x1c6fd40",
+      "mode": "call",
+      "handler": "pass_downsample",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PassFullscreenTri",
+      "ghidra": "0x1c71500",
+      "mode": "call",
+      "handler": "pass_fullscreen",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PassDebugTargetQuad",
+      "ghidra": "0x1c6ffa0",
+      "mode": "call",
+      "handler": "pass_debug_quad",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PassSpareTarget",
+      "ghidra": "0x1c7f790",
+      "mode": "call",
+      "handler": "pass_spare_target",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PassLightingFallback",
+      "ghidra": "0x1c7f9c0",
+      "mode": "call",
+      "handler": "pass_lighting_fallback",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "RenderFrameDynamicTextures",
       "ghidra": "0x1c55a87",
       "mode": "mid",
