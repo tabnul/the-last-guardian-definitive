@@ -1823,6 +1823,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "PassShadowedLightMask",
+      "ghidra": "0x1c6ed40",
+      "mode": "call",
+      "handler": "pass_light_mask",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "RenderFrameDynamicTextures",
       "ghidra": "0x1c55a87",
       "mode": "mid",

@@ -630,6 +630,210 @@ void SkyboxCloud(u64 rd, u32 w, u32 h, u32 samples) {
     CallA(0x02483380, R<u64>(rd + 0x2d8), R<u64>(R<u64>(rd + 0x4050) + 0x60), reinterpret_cast<u64>(zero));
 }
 
+
+// ----- part 3: the shadowed light mask -----
+/// The light mask constants (render device + 0x2dc0 .. + 0x2e0c): the light's projection (light + 0x90) inverted (identity when its
+/// determinant is within 1e-5 of 0) times the view's two matrices (view + 0x210, + 0x250) and the light's rows + 0xd0 .. + 0x10c, the atlas
+/// size and its inverse, the light's + 8 / + 4 words. Generated from our trace of the engine's code (float order kept, no FMA).
+void LightMaskConstants(u64 rd, u64 light, u64 view) {
+    const float t3 = (R<float>(light + 0xac) * R<float>(light + 0x98)) - (R<float>(light + 0xa8) * R<float>(light + 0x9c));
+    const float t6 = (R<float>(light + 0xbc) * R<float>(light + 0x98)) - (R<float>(light + 0xb8) * R<float>(light + 0x9c));
+    const float t10 = (R<float>(light + 0xcc) * R<float>(light + 0x98)) - (R<float>(light + 0xc8) * R<float>(light + 0x9c));
+    const float t12 = (R<float>(light + 0xbc) * R<float>(light + 0xa8)) - (R<float>(light + 0xb8) * R<float>(light + 0xac));
+    const float t15 = (R<float>(light + 0xcc) * R<float>(light + 0xa8)) - (R<float>(light + 0xc8) * R<float>(light + 0xac));
+    const float t18 = (R<float>(light + 0xcc) * R<float>(light + 0xb8)) - (R<float>(light + 0xc8) * R<float>(light + 0xbc));
+    const float t35 = (R<float>(light + 0x94) * t12) + ((R<float>(light + 0xb4) * t3) - (R<float>(light + 0xa4) * t6));
+    const float t36 = (R<float>(light + 0x94) * t15) + ((R<float>(light + 0xc4) * t3) - (R<float>(light + 0xa4) * t10));
+    const float t37 = (R<float>(light + 0x94) * t18) + ((R<float>(light + 0xc4) * t6) - (R<float>(light + 0xb4) * t10));
+    const float t38 = (R<float>(light + 0xc4) * t12) + ((R<float>(light + 0xa4) * t18) - (R<float>(light + 0xb4) * t15));
+    const float t47 = (t36 * R<float>(light + 0xb0)) + (t38 * R<float>(light + 0x90));
+    const float t48 = (t37 * R<float>(light + 0xa0)) + (t35 * R<float>(light + 0xc0));
+    const float t51 = t47 - t48;
+    const float t52 = t48 - t47;
+    const float t56 = (R<float>(light + 0xa4) * R<float>(light + 0x90)) - (R<float>(light + 0x94) * R<float>(light + 0xa0));
+    const float t59 = (R<float>(light + 0xb4) * R<float>(light + 0x90)) - (R<float>(light + 0xb0) * R<float>(light + 0x94));
+    const float t61 = (R<float>(light + 0xc4) * R<float>(light + 0x90)) - (R<float>(light + 0xc0) * R<float>(light + 0x94));
+    const float t65 = (R<float>(light + 0xa0) * R<float>(light + 0xb4)) - (R<float>(light + 0xb0) * R<float>(light + 0xa4));
+    const float t67 = (R<float>(light + 0xa0) * R<float>(light + 0xc4)) - (R<float>(light + 0xc0) * R<float>(light + 0xa4));
+    const float t70 = (R<float>(light + 0xb0) * R<float>(light + 0xc4)) - (R<float>(light + 0xc0) * R<float>(light + 0xb4));
+    const float t71 = 1.0f / t51;
+    const float t72 = -t71;
+    const float t76 = t35 * t72;
+    const float t77 = t36 * t71;
+    const float t78 = t37 * t72;
+    const float t79 = t38 * t71;
+    const float t101 = t71 * (((R<float>(light + 0x90) * t12) - (R<float>(light + 0xa0) * t6)) + (R<float>(light + 0xb0) * t3));
+    const float t102 = t72 * (((R<float>(light + 0x90) * t15) - (R<float>(light + 0xa0) * t10)) + (R<float>(light + 0xc0) * t3));
+    const float t103 = t71 * (((R<float>(light + 0x90) * t18) - (R<float>(light + 0xb0) * t10)) + (R<float>(light + 0xc0) * t6));
+    const float t104 = t72 * (((R<float>(light + 0xa0) * t18) - (R<float>(light + 0xb0) * t15)) + (R<float>(light + 0xc0) * t12));
+    const float t109 = ((t70 * R<float>(light + 0xac)) + (t65 * R<float>(light + 0xcc))) - (t67 * R<float>(light + 0xbc));
+    const float t114 = (t61 * R<float>(light + 0xbc)) - ((t70 * R<float>(light + 0x9c)) + (t59 * R<float>(light + 0xcc)));
+    const float t119 = ((t67 * R<float>(light + 0x9c)) + (t56 * R<float>(light + 0xcc))) - (t61 * R<float>(light + 0xac));
+    const float t129 = (t67 * R<float>(light + 0xb8)) - ((t70 * R<float>(light + 0xa8)) + (t65 * R<float>(light + 0xc8)));
+    const float t134 = ((t70 * R<float>(light + 0x98)) + (t59 * R<float>(light + 0xc8))) - (t61 * R<float>(light + 0xb8));
+    const float t148 = ((t65 * R<float>(light + 0x98)) + (t56 * R<float>(light + 0xb8))) - (t59 * R<float>(light + 0xa8));
+    const float t156 = (((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? t76 : 0.0f);
+    const float t157 = (((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? t77 : 0.0f);
+    const float t158 = (((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? t78 : 0.0f);
+    const float t159 = (((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? t79 : 1.0f);
+    const float t161 = (((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? (t71 * t148) : 1.0f);
+    const float t162 = (((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? (((t59 * R<float>(light + 0xac)) - ((t65 * R<float>(light + 0x9c)) + (t56 * R<float>(light + 0xbc)))) * t71) : 0.f);
+    const float t163 = (((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? (t71 * t119) : 1.0f);
+    const float t164 = (((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? (t71 * t114) : 0.f);
+    const float t165 = (((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? (t71 * t109) : 0.f);
+    const float t167 = (((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? t101 : 0.0f);
+    const float t168 = (((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? t102 : 0.0f);
+    const float t169 = (((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? t103 : 1.0f);
+    const float t170 = (((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? t104 : 0.0f);
+    const float t172 = (((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? (t71 * t134) : 0.f);
+    const float t173 = (((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? (((t61 * R<float>(light + 0xa8)) - ((t67 * R<float>(light + 0x98)) + (t56 * R<float>(light + 0xc8)))) * t71) : 0.f);
+    const float t176 = (((0.0f < t51 ? t51 : t52) > 9.999999747378752e-06f) ? (t129 * t71) : 0.f);
+    const float t238 = ((R<float>(view + 0x214) * t170) + (R<float>(view + 0x210) * t159)) + ((R<float>(view + 0x218) * t165) + (R<float>(view + 0x21c) * t176));
+    const float t239 = ((R<float>(view + 0x214) * t169) + (R<float>(view + 0x210) * t158)) + ((R<float>(view + 0x218) * t164) + (R<float>(view + 0x21c) * t172));
+    const float t240 = ((R<float>(view + 0x214) * t168) + (R<float>(view + 0x210) * t157)) + ((R<float>(view + 0x218) * t163) + (R<float>(view + 0x21c) * t173));
+    const float t241 = ((R<float>(view + 0x214) * t167) + (R<float>(view + 0x210) * t156)) + ((R<float>(view + 0x218) * t162) + (R<float>(view + 0x21c) * t161));
+    const float t242 = ((R<float>(view + 0x224) * t170) + (R<float>(view + 0x220) * t159)) + ((R<float>(view + 0x228) * t165) + (R<float>(view + 0x22c) * t176));
+    const float t243 = ((R<float>(view + 0x224) * t169) + (R<float>(view + 0x220) * t158)) + ((R<float>(view + 0x228) * t164) + (R<float>(view + 0x22c) * t172));
+    const float t244 = ((R<float>(view + 0x224) * t168) + (R<float>(view + 0x220) * t157)) + ((R<float>(view + 0x228) * t163) + (R<float>(view + 0x22c) * t173));
+    const float t245 = ((R<float>(view + 0x224) * t167) + (R<float>(view + 0x220) * t156)) + ((R<float>(view + 0x228) * t162) + (R<float>(view + 0x22c) * t161));
+    const float t294 = ((R<float>(view + 0x234) * t170) + (R<float>(view + 0x230) * t159)) + ((R<float>(view + 0x238) * t165) + (R<float>(view + 0x23c) * t176));
+    const float t295 = ((R<float>(view + 0x234) * t169) + (R<float>(view + 0x230) * t158)) + ((R<float>(view + 0x238) * t164) + (R<float>(view + 0x23c) * t172));
+    const float t296 = ((R<float>(view + 0x234) * t168) + (R<float>(view + 0x230) * t157)) + ((R<float>(view + 0x238) * t163) + (R<float>(view + 0x23c) * t173));
+    const float t297 = ((R<float>(view + 0x234) * t167) + (R<float>(view + 0x230) * t156)) + ((R<float>(view + 0x238) * t162) + (R<float>(view + 0x23c) * t161));
+    const float t298 = ((R<float>(view + 0x244) * t170) + (R<float>(view + 0x240) * t159)) + ((R<float>(view + 0x248) * t165) + (R<float>(view + 0x24c) * t176));
+    const float t299 = ((R<float>(view + 0x244) * t169) + (R<float>(view + 0x240) * t158)) + ((R<float>(view + 0x248) * t164) + (R<float>(view + 0x24c) * t172));
+    const float t300 = ((R<float>(view + 0x244) * t168) + (R<float>(view + 0x240) * t157)) + ((R<float>(view + 0x248) * t163) + (R<float>(view + 0x24c) * t173));
+    const float t301 = ((R<float>(view + 0x244) * t167) + (R<float>(view + 0x240) * t156)) + ((R<float>(view + 0x248) * t162) + (R<float>(view + 0x24c) * t161));
+    const float t350 = ((t242 * R<float>(view + 0x254)) + (t238 * R<float>(view + 0x250))) + ((t294 * R<float>(view + 0x258)) + (t298 * R<float>(view + 0x25c)));
+    const float t351 = ((t243 * R<float>(view + 0x254)) + (t239 * R<float>(view + 0x250))) + ((t295 * R<float>(view + 0x258)) + (t299 * R<float>(view + 0x25c)));
+    const float t352 = ((t244 * R<float>(view + 0x254)) + (t240 * R<float>(view + 0x250))) + ((t296 * R<float>(view + 0x258)) + (t300 * R<float>(view + 0x25c)));
+    const float t353 = ((t241 * R<float>(view + 0x250)) + (t301 * R<float>(view + 0x25c))) + ((t245 * R<float>(view + 0x254)) + (t297 * R<float>(view + 0x258)));
+    const float t354 = ((t242 * R<float>(view + 0x264)) + (t238 * R<float>(view + 0x260))) + ((t294 * R<float>(view + 0x268)) + (t298 * R<float>(view + 0x26c)));
+    const float t355 = ((t243 * R<float>(view + 0x264)) + (t239 * R<float>(view + 0x260))) + ((t295 * R<float>(view + 0x268)) + (t299 * R<float>(view + 0x26c)));
+    const float t356 = ((t244 * R<float>(view + 0x264)) + (t240 * R<float>(view + 0x260))) + ((t296 * R<float>(view + 0x268)) + (t300 * R<float>(view + 0x26c)));
+    const float t357 = ((t245 * R<float>(view + 0x264)) + (t241 * R<float>(view + 0x260))) + ((t297 * R<float>(view + 0x268)) + (t301 * R<float>(view + 0x26c)));
+    const float t406 = ((R<float>(view + 0x270) * t238) + (R<float>(view + 0x278) * t294)) + ((R<float>(view + 0x274) * t242) + (R<float>(view + 0x27c) * t298));
+    const float t407 = ((R<float>(view + 0x270) * t239) + (R<float>(view + 0x278) * t295)) + ((R<float>(view + 0x274) * t243) + (R<float>(view + 0x27c) * t299));
+    const float t408 = ((R<float>(view + 0x270) * t240) + (R<float>(view + 0x278) * t296)) + ((R<float>(view + 0x274) * t244) + (R<float>(view + 0x27c) * t300));
+    const float t409 = ((R<float>(view + 0x270) * t241) + (R<float>(view + 0x278) * t297)) + ((R<float>(view + 0x274) * t245) + (R<float>(view + 0x27c) * t301));
+    const float t410 = ((R<float>(view + 0x280) * t238) + (R<float>(view + 0x288) * t294)) + ((R<float>(view + 0x284) * t242) + (R<float>(view + 0x28c) * t298));
+    const float t411 = ((R<float>(view + 0x280) * t239) + (R<float>(view + 0x288) * t295)) + ((R<float>(view + 0x284) * t243) + (R<float>(view + 0x28c) * t299));
+    const float t412 = ((R<float>(view + 0x280) * t240) + (R<float>(view + 0x288) * t296)) + ((R<float>(view + 0x284) * t244) + (R<float>(view + 0x28c) * t300));
+    const float t413 = ((R<float>(view + 0x280) * t241) + (R<float>(view + 0x288) * t297)) + ((R<float>(view + 0x284) * t245) + (R<float>(view + 0x28c) * t301));
+    const float t430 = (R<float>(light + 0xe0) * t351) + (R<float>(light + 0xd0) * t350);
+    const float t431 = (R<float>(light + 0xe4) * t351) + (R<float>(light + 0xd4) * t350);
+    const float t432 = (R<float>(light + 0xe8) * t351) + (R<float>(light + 0xd8) * t350);
+    const float t433 = (R<float>(light + 0xec) * t351) + (R<float>(light + 0xdc) * t350);
+    const float t434 = (R<float>(light + 0xe0) * t355) + (R<float>(light + 0xd0) * t354);
+    const float t435 = (R<float>(light + 0xe4) * t355) + (R<float>(light + 0xd4) * t354);
+    const float t436 = (R<float>(light + 0xe8) * t355) + (R<float>(light + 0xd8) * t354);
+    const float t437 = (R<float>(light + 0xec) * t355) + (R<float>(light + 0xdc) * t354);
+    const float t438 = R<float>(light + 0xf0) * t352;
+    const float t439 = R<float>(light + 0xf4) * t352;
+    const float t440 = R<float>(light + 0xf8) * t352;
+    const float t441 = R<float>(light + 0xfc) * t352;
+    const float t442 = R<float>(light + 0xf0) * t356;
+    const float t443 = R<float>(light + 0xf4) * t356;
+    const float t444 = R<float>(light + 0xf8) * t356;
+    const float t445 = R<float>(light + 0xfc) * t356;
+    const float t462 = ((R<float>(light + 0x100) * t353) + t438) + t430;
+    const float t463 = ((R<float>(light + 0x104) * t353) + t439) + t431;
+    const float t464 = ((R<float>(light + 0x108) * t353) + t440) + t432;
+    const float t465 = ((R<float>(light + 0x10c) * t353) + t441) + t433;
+    const float t466 = ((R<float>(light + 0x100) * t357) + t442) + t434;
+    const float t467 = ((R<float>(light + 0x104) * t357) + t443) + t435;
+    const float t468 = ((R<float>(light + 0x108) * t357) + t444) + t436;
+    const float t469 = ((R<float>(light + 0x10c) * t357) + t445) + t437;
+    const float t518 = ((t407 * R<float>(light + 0xe0)) + (t406 * R<float>(light + 0xd0))) + ((t408 * R<float>(light + 0xf0)) + (t409 * R<float>(light + 0x100)));
+    const float t519 = ((t407 * R<float>(light + 0xe4)) + (t406 * R<float>(light + 0xd4))) + ((t408 * R<float>(light + 0xf4)) + (t409 * R<float>(light + 0x104)));
+    const float t520 = ((t407 * R<float>(light + 0xe8)) + (t406 * R<float>(light + 0xd8))) + ((t408 * R<float>(light + 0xf8)) + (t409 * R<float>(light + 0x108)));
+    const float t521 = ((t407 * R<float>(light + 0xec)) + (t406 * R<float>(light + 0xdc))) + ((t408 * R<float>(light + 0xfc)) + (t409 * R<float>(light + 0x10c)));
+    const float t522 = ((t410 * R<float>(light + 0xd0)) + (t413 * R<float>(light + 0x100))) + ((t411 * R<float>(light + 0xe0)) + (t412 * R<float>(light + 0xf0)));
+    const float t523 = ((t410 * R<float>(light + 0xd4)) + (t413 * R<float>(light + 0x104))) + ((t411 * R<float>(light + 0xe4)) + (t412 * R<float>(light + 0xf4)));
+    const float t524 = ((t410 * R<float>(light + 0xd8)) + (t413 * R<float>(light + 0x108))) + ((t411 * R<float>(light + 0xe8)) + (t412 * R<float>(light + 0xf8)));
+    const float t525 = ((t410 * R<float>(light + 0xdc)) + (t413 * R<float>(light + 0x10c))) + ((t411 * R<float>(light + 0xec)) + (t412 * R<float>(light + 0xfc)));
+    const float t526 = 1.0f / static_cast<float>(static_cast<s64>(R<u32>(rd + 0x4118)));
+    W<float>(rd + 0x2dc0, t462);
+    W<float>(rd + 0x2dc4, t463);
+    W<float>(rd + 0x2dc8, t464);
+    W<float>(rd + 0x2dcc, t465);
+    W<float>(rd + 0x2dd0, t466);
+    W<float>(rd + 0x2dd4, t467);
+    W<float>(rd + 0x2dd8, t468);
+    W<float>(rd + 0x2ddc, t469);
+    W<float>(rd + 0x2de0, t518);
+    W<float>(rd + 0x2de4, t519);
+    W<float>(rd + 0x2de8, t520);
+    W<float>(rd + 0x2dec, t521);
+    W<float>(rd + 0x2df0, t522);
+    W<float>(rd + 0x2df4, t523);
+    W<float>(rd + 0x2df8, t524);
+    W<float>(rd + 0x2dfc, t525);
+    W<float>(rd + 0x2e00, static_cast<float>(static_cast<s64>(R<u32>(rd + 0x4118))));
+    W<float>(rd + 0x2e04, t526);
+    W<u32>(rd + 0x2e08, R<u32>(light + 0x8));
+    W<u32>(rd + 0x2e0c, R<u32>(light + 0x4));
+}
+/// 0x01c6ed40: a shadowed spot light's mask into `mask` (its + 0x50 view, viewport + 0x84 x + 0x88) over `depth` for atlas slot `slot`
+/// (render device + 0x41f0 + 0x10 * slot: the light view (+ 0x2c8 = the light), its first vertex + 0xc, its atlas index + 8). Unless
+/// `from_volume`, the light's volume is first drawn into the depth's stencil (no colour target, depth-stencil + 0x3bf8, blend + 0x3ce0,
+/// rasterizer + 0x3c70, the volume constants + 0x3ff8, triangles, vertex shader + 0x7a8, no pixel shader, 0x24 vertices). Then the
+/// constants, and the mask: blend + 0x3ca8 [8 + slot] (0x02523a60), rasterizer + 0x3c48 (stencil 8) with `from_volume` else + 0x3c78
+/// (stencil 1), cascade constants + 0x4018, sampler + 0x3d68, strip, vertex shader + 0x7b8, pixel shader + 0xbf8, SRVs = the depth view
+/// and the atlas texture + 0x4188 [index], 4 vertices.
+void ShadowedLightMask(u64 rd, u64 view, u64 mask, u64 depth, u64 depth_view, u32 slot, u32 from_volume) {
+    const u64 entry = rd + 0x41f0 + (u64{slot} << 4);
+    const u64 light = R<u64>(R<u64>(entry) + 0x2c8);
+    Viewport(R<u64>(rd + 0x2d8), R<u32>(mask + 0x84), R<u32>(mask + 0x88));
+    if (from_volume == 0) {
+        const u64 ctx = R<u64>(rd + 0x2d8);
+        std::memset(reinterpret_cast<void*>(ctx + 0x4484), 0, 0x44);
+        W<u8>(ctx + 0x44c8, 1);
+        W<u64>(ctx + 0x44d0, depth);
+        W<u8>(ctx + 0x44d8, 1);
+        DepthStencil(ctx, R<u64>(rd + 0x3bf8));
+        Blend(R<u64>(rd + 0x2d8), R<u64>(rd + 0x3ce0), 0x02523a60);
+        Rasterizer(R<u64>(rd + 0x2d8), R<u64>(rd + 0x3c70), 0);
+        const u64 c = R<u64>(rd + 0x2d8);
+        W<u64>(c + 0x70, R<u64>(rd + 0x3ff8));
+        W<u32>(c + 0x170, 0x10);
+        W<u32>(c + 0x1f0, 0);
+        W<u64>(R<u64>(rd + 0x2d8) + 0x68, R<u64>(rd + 0x3d68));
+        Topology(R<u64>(rd + 0x2d8), 4);
+        VertexShader(R<u64>(rd + 0x2d8), R<u64>(rd + 0x7a8));
+        PixelShader(R<u64>(rd + 0x2d8), 0);
+        DrawAuto(R<u64>(rd + 0x2d8), 0x24, R<u32>(entry + 0xc));
+    }
+    LightMaskConstants(rd, light, view);
+    {
+        const u64 c = R<u64>(rd + 0x2d8);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u32, u64, u64, u32, u32)>(Vcall(c, 0xd0))(c, R<u64>(rd + 0x2e10), 0, 0, rd + 0x2dc0, 0, 0);
+    }
+    Targets(R<u64>(rd + 0x2d8), 1, R<u64>(mask + 0x50), depth);
+    DepthStencil(R<u64>(rd + 0x2d8), R<u64>(rd + 0x3bf8));
+    Blend(R<u64>(rd + 0x2d8), R<u64>(rd + 0x3ca8 + 8ull * (slot + 8)), 0x02523a60);
+    if (from_volume != 0) {
+        Rasterizer(R<u64>(rd + 0x2d8), R<u64>(rd + 0x3c48), 8);
+    } else {
+        Rasterizer(R<u64>(rd + 0x2d8), R<u64>(rd + 0x3c78), 1);
+    }
+    {
+        const u64 c = R<u64>(rd + 0x2d8);
+        W<u64>(c + 0x70, R<u64>(rd + 0x4018));
+        W<u32>(c + 0x170, 0x10);
+        W<u32>(c + 0x1f0, 0);
+    }
+    W<u64>(R<u64>(rd + 0x2d8) + 0x68, R<u64>(rd + 0x3d68));
+    Topology(R<u64>(rd + 0x2d8), 5);
+    VertexShader(R<u64>(rd + 0x2d8), R<u64>(rd + 0x7b8));
+    PixelShader(R<u64>(rd + 0x2d8), R<u64>(rd + 0xbf8));
+    const u64 ctx = R<u64>(rd + 0x2d8);
+    W<u64>(ctx + 0x980, depth_view);
+    W<u64>(ctx + 0x988, R<u64>(rd + 0x4188 + 8ull * R<u32>(entry + 8)));
+    DrawAuto(R<u64>(rd + 0x2d8), 4, 0);
+    ClearSrvs(R<u64>(rd + 0x2d8));
+}
+
 // ----- call hooks -----
 u64 Ctx(u64 rd) {
     return R<u64>(rd + 0x2d8);
@@ -680,6 +884,11 @@ u64 PS4_SYSV_ABI SkyboxCloudHook(u64 rd, u64 w, u64 h, u64 samples, u64, u64, u6
     CounterOf("skybox").runs.fetch_add(1, std::memory_order_relaxed);
     return Handled;
 }
+u64 PS4_SYSV_ABI ShadowedLightMaskHook(u64 rd, u64 view, u64 mask, u64 depth, u64 depth_view, u64 slot, u64, u64 caller_rsp) {
+    const u64 from_volume = R<u32>(caller_rsp);
+    return Run("light_mask", "PassShadowedLightMask", Ctx(rd), {rd, view, mask, depth, depth_view, slot, from_volume, 0},
+               [&] { ShadowedLightMask(rd, view, mask, depth, depth_view, static_cast<u32>(slot), static_cast<u32>(from_volume)); });
+}
 } // namespace
 
 void EngineDraw(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3) {
@@ -716,6 +925,9 @@ u64 FindHandler(const char* name) {
     }
     if (n == "pass_skybox") {
         return reinterpret_cast<u64>(&SkyboxCloudHook);
+    }
+    if (n == "pass_light_mask") {
+        return reinterpret_cast<u64>(&ShadowedLightMaskHook);
     }
     return 0;
 }
