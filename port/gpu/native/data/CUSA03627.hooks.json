@@ -1858,6 +1858,34 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "PhysSnoopPre",
+      "ghidra": "0x1dc7d00",
+      "mode": "call",
+      "handler": "phys_snoop_pre",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysSnoopPost",
+      "ghidra": "0x1dc7f80",
+      "mode": "call",
+      "handler": "phys_snoop_post",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysUpdate",
+      "ghidra": "0x1db9040",
+      "mode": "call",
+      "handler": "phys_update",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysEnd",
+      "ghidra": "0x1db96a0",
+      "mode": "call",
+      "handler": "phys_end",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "RenderFrameDynamicTextures",
       "ghidra": "0x1c55a87",
       "mode": "mid",
