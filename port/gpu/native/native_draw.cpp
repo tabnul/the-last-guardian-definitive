@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+﻿// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
@@ -12213,6 +12213,26 @@ u64 PS4_SYSV_ABI SceneGroupAdvanceHook(Core::GuestHooks::MidContext* ctx) {
     return 0;
 }
 
+/// A1 level 2: our BuildBatches (native_scene_draw.cpp) run inside the same slot ring copy as the engine's 0x01e05330 under its hook.
+void SlotRingAround(u64 frame, void (*body)(void*), void* ctx) {
+    const VAddr base = image_base.load(std::memory_order_relaxed);
+    if (!SlotRingOn() || !IsHeapPointer(frame) || base == 0) {
+        body(ctx);
+        return;
+    }
+    SlotRingCheck("next call");
+    const u32 group = Rd<u32>(base + SceneSlotGroupGhidra - 0x1000000, 0);
+    const u32 before = Rd<u32>(frame, 0x31ea4);
+    body(ctx);
+    const u32 after = Rd<u32>(frame, 0x31ea4);
+    const u32 group_after = Rd<u32>(base + SceneSlotGroupGhidra - 0x1000000, 0);
+    if (group_after != group || after < before) {
+        c_sr_group_reset.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    SlotRingCopy(group, before, after);
+}
+
 u64 PS4_SYSV_ABI SceneSlotWrites(u64 frame, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
     (void)a1, (void)a2, (void)a3, (void)a4, (void)a5, (void)ret;
     if (SlotRingRun("SceneSlotWrites", frame, a1, a2, a3, a4, a5)) {
@@ -12224,7 +12244,18 @@ u64 PS4_SYSV_ABI SceneSlotWrites(u64 frame, u64 a1, u64 a2, u64 a3, u64 a4, u64 
 /// L3: `FUN_01e07330(frame data, kind, flag, a4, object, matrix source, a7)` is the second writer of the scene slot ring: for `kind != 0x14` it takes the next slot (count at `[frame data + 0x31ea4]`)
 /// and stores 0x8c bytes of matrix products straight into the slot's buffer memory, with no Map. Announced here, before the function runs, with the same one slot lookahead as the hook of
 /// `FUN_01e05330` (before this hook it was only announced one frame late, by the next call of that function or by the frame start flush).
+namespace {
+thread_local std::vector<std::array<u64, 6>>* t_matrix_call_log = nullptr;
+} // namespace
+/// A1 level 2 check: the calls of 0x01e07330 on this thread are logged into `log` while it is set (nullptr ends it).
+void SetMatrixCallLog(std::vector<std::array<u64, 6>>* log) {
+    t_matrix_call_log = log;
+}
+
 u64 PS4_SYSV_ABI SceneSlotWritesMatrices(u64 frame, u64 kind, u64 a1, u64 a2, u64 a3, u64 a4, u64 ret) {
+    if (t_matrix_call_log != nullptr) {
+        t_matrix_call_log->push_back({frame, kind, a1, a2, a3, a4});
+    }
     (void)a1, (void)a2, (void)a3, (void)a4, (void)ret;
     static std::atomic<u64> calls{0}, slot_calls{0};
     const u64 n = calls.fetch_add(1, std::memory_order_relaxed) + 1;
