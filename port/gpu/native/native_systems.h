@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Engine ownership plan A17h (2026-11-30, documents/tlg/native plan/engine/engine-ownership-plan.md, a17-breakdown.md): game systems and
+// UI tasks done by our code. TLG_LEGACY_ENGINE_SYSTEMS=1 gives them back to the engine; TLG_SYSTEMS_OFF=<part,...> per part.
+
+#pragma once
+
+#include <nlohmann/json_fwd.hpp>
+#include "common/types.h"
+
+namespace Core::NativeSystems {
+
+/// Task:CondEvalTask (ghidra 0x012465c0): under the class lock, every condition evaluator (class 0x06890270) whose body is active and that
+/// is not paused evaluates its conditions with the frame value (App + 0x1a8), then drops the finished ones only it still holds (our
+/// callback for 0x01ad0ce0). Call hook "systems_cond_eval".
+u64 PS4_SYSV_ABI CondEvalTick(u64, u64, u64, u64, u64, u64, u64, u64);
+
+/// Task:TimerExtTick (ghidra 0x0124fad0): with time running, under the class lock, every active timer (class 0x06885660) stepped by its
+/// vtable + 0x48 with the frame time (our callback for 0x018c9210). Call hook "systems_timer".
+u64 PS4_SYSV_ABI TimerExtTick(u64, u64, u64, u64, u64, u64, u64, u64);
+
+/// _SubtitleSystemTask (ghidra 0x01b08fb0, rdi = the task): when subtitles are on (+ 0xa0), they are laid out (0x01c2f260) unless the
+/// game is paused for a menu (App + 0x1bc), then drawn (0x01c30320). Call hook "systems_subtitle".
+u64 PS4_SYSV_ABI SubtitleTick(u64 task, u64, u64, u64, u64, u64, u64, u64);
+
+/// Task:SmallAnimalPrepareTick (ghidra 0x01248070): with time running, the small animals ([0x06832568] + 0xc8, array + 0xd8 under its
+/// lock) prepare their frame (vtable + 0x98, dt in xmm0); hidden ones (+ 0x180) leave the world (0x01d1d1b0 on their node); the queued
+/// refreshes (+ 0x150) set bit 0 of their state (vtable + 0x110 / + 0x118) and the queue is emptied. Call hook "systems_animal_prepare".
+u64 PS4_SYSV_ABI SmallAnimalPrepareTick(u64, u64, u64, u64, u64, u64, u64, u64);
+
+/// Task:FramerateLimitter (ghidra 0x0125c510): the frame's TSC stamp ([0x06832568] + 0x158); when the frame-rate mode bit (App + 0x50 ->
+/// + 0x100 bit 3) changes, seven tasks' dependencies are rewired (Lua, script GC, behind-physics scripts, world transform, editor, object
+/// manager, AI interests). Call hook "systems_limiter".
+u64 PS4_SYSV_ABI FramerateLimitterTick(u64, u64, u64, u64, u64, u64, u64, u64);
+
+/// mission_commands_break (ghidra 0x01960180): finished mission commands dropped from the list, then each remaining one gets its break
+/// step (0x01953380) outside the list lock. Call hook "systems_mission_break".
+u64 PS4_SYSV_ABI MissionCommandsBreakTick(u64, u64, u64, u64, u64, u64, u64, u64);
+
+/// The hook handler for a name, or 0.
+u64 FindHandler(const char* name);
+
+/// Counters for the zpassgen report ("systems").
+nlohmann::json Report();
+
+} // namespace Core::NativeSystems

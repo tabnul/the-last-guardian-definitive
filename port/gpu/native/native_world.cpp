@@ -22,6 +22,7 @@
 #include "native/native_guest.h"
 #include "native/native_effects.h"
 #include "native/native_particles.h"
+#include "native/native_systems.h"
 #include "native/native_spatial.h"
 #include "native/native_world.h"
 
@@ -1871,6 +1872,9 @@ u64 FindHandler(const char* name) {
     if (const u64 particles = NativeParticles::FindHandler(name); particles != 0) { // A17g (native_particles.cpp)
         return particles;
     }
+    if (const u64 systems = NativeSystems::FindHandler(name); systems != 0) { // A17h (native_systems.cpp)
+        return systems;
+    }
     if (const u64 spatial = NativeSpatial::FindHandler(name); spatial != 0) { // A17e (native_spatial.cpp)
         return spatial;
     }
@@ -1939,6 +1943,7 @@ nlohmann::json Report() {
             {"spatial", NativeSpatial::Report()},
             {"effects", NativeEffects::Report()},
             {"particles", NativeParticles::Report()},
+            {"systems", NativeSystems::Report()},
             {"post_anim", {{"runs", postanim_runs.load()}, {"nodes", postanim_calls[0].load()}, {"active", postanim_calls[1].load()},
                            {"dirty", postanim_calls[2].load()}, {"finals", postanim_calls[3].load()}}},
             {"game", {{"runs", game_runs.load()}, {"commands", game_commands.load()}, {"saves", game_saves.load()}}},
