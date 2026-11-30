@@ -106,6 +106,10 @@ u64 PS4_SYSV_ABI AreaFxEmitters(u64, u64, u64, u64, u64, u64, u64, u64);
 /// limits with bounce, a new rotation blended into the body, Lua Swing.Hit.enter / leave. Call hook "systems_swing".
 u64 PS4_SYSV_ABI SwingTick(u64, u64, u64, u64, u64, u64, u64, u64);
 
+/// Callback 0x01953380 (rdi = breakable marker): the per-frame part under the body's write lock (gate, delay, pending-name lists, marker
+/// sends); set-up, tear-down and state changes go to the engine. Call hook "systems_marker".
+u64 PS4_SYSV_ABI MarkerTick(u64, u64, u64, u64, u64, u64, u64, u64);
+
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
 
