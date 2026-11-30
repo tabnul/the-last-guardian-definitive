@@ -1,16 +1,19 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+﻿// SPDX-License-Identifier: GPL-2.0-or-later
 // Engine ownership plan A1: the scene-to-frame snapshot (SceneDraw) done by our code. Written from the engine's code read in Ghidra (asm
 // and decompile side by side, float order traced from the asm; no decompiler output copied). Off with TLG_LEGACY_SCENE_DRAW=1, per part
 // with TLG_SCENE_DRAW_OFF=task,body.
 
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fmt/format.h>
 #include <immintrin.h>
 #include <string_view>
 #include <nlohmann/json.hpp>
 
+#include "common/logging/log.h"
 #include "native/native_guest.h"
 #include "native/native_scene_draw.h"
 
@@ -28,6 +31,15 @@ float Neg(float x) {
 }
 u64 AlignUp16(u64 x) {
     return (x + 15) & ~u64{15};
+}
+void AddLight(u64 v, u64 l);
+/// One light into a view record: ours (level 2), or the engine's 0x01e01fe0 with TLG_SCENE_DRAW_OFF=lights.
+void LightCall(u64 v, u64 l) {
+    if (Off("lights")) {
+        CallA(0x01e01fe0, v, l);
+    } else {
+        AddLight(v, l);
+    }
 }
 } // namespace
 
@@ -74,7 +86,7 @@ void ExtraView(u64 fd, u64 view, u64 extra) {
     W<u64>(R<u64>(fd + 0x31e28) + 0x7a0, rec);
     W<u64>(fd + 0x31e20, rec);
     W<u8>(rec + 0xa50, R<u8>(extra + 0x5c0));
-    CallA(0x01e01fe0, R<u64>(fd + 0x31e20), R<u64>(R<u64>(extra + 0x198)));
+    LightCall(R<u64>(fd + 0x31e20), R<u64>(R<u64>(extra + 0x198)));
     AddBatches(fd, R<u64>(extra + 0x1b0), R<u32>(extra + 0x1b8));
     W<u64>(fd + 0x31e20, R<u64>(fd + 0x31e28));
     W<u64>(fd + 0x31e28, 0);
@@ -372,7 +384,7 @@ void MainView(u64 fd, u64 scene, u64 p, u64 main) {
             W<u8>(R<u64>(fd + 0x31e20) + 0xa44 + i, R<u8>(p + 0x310 + 4ull * i));
         }
         for (u32 i = 0, n = R<u32>(p + 0x1a0); i < n; ++i) {
-            CallA(0x01e01fe0, R<u64>(fd + 0x31e20), R<u64>(R<u64>(p + 0x198) + 8ull * i));
+            LightCall(R<u64>(fd + 0x31e20), R<u64>(R<u64>(p + 0x198) + 8ull * i));
         }
         for (u32 i = 0, n = R<u32>(scene + 0x258); i < n; ++i) {
             ArrayPush8(R<u64>(fd + 0x31e20) + 0x3b0, R<u64>(R<u64>(scene + 0x250) + 8ull * i));
@@ -528,6 +540,410 @@ void MainView(u64 fd, u64 scene, u64 p, u64 main) {
 }
 } // namespace
 
+
+// ===== level 2: lights (0x01e01fe0 and its records 0x01e02680 / 0x01e03d00) =====
+namespace {
+std::atomic<u64> light_runs{0}, light_spots{0}, light_verify_runs{0}, light_verify_diffs{0};
+std::atomic<u32> light_diff_at[0x1f0 / 4];
+bool LightVerify() {
+    static const char* v = std::getenv("TLG_SCENE_DRAW_VERIFY");
+    return v != nullptr && std::strstr(v, "lights") != nullptr;
+}
+/// One more element in an engine array (data + 0, count + 8, capacity + 0xc, allocator + 0x10; blocks aligned 16): grown by
+/// (count / 2 + 1, at most `step_max`) when full, the block's allocator from its header word (- 0xe). Returns the data; `index` = old count.
+u64 GrowSlot(u64 array_at, u32 elem, u32 step_max, u32& index) {
+    const u32 old = R<u32>(array_at + 8);
+    const u32 n = old + 1;
+    W<u32>(array_at + 8, n);
+    index = old;
+    u64 data = R<u64>(array_at);
+    if (n > R<u32>(array_at + 0xc)) {
+        const u32 half = (n >> 1) + 1;
+        const u32 step = half < step_max ? half : step_max;
+        const u32 want = step + n;
+        const u32 cap = want < 0x1fffffffu ? want : 0x1fffffffu;
+        W<u32>(array_at + 0xc, cap);
+        const u64 bytes = u64{static_cast<u32>(cap * elem)};
+        if (data == 0) {
+            const u64 a = AllocatorAt(R<u32>(array_at + 0x10));
+            data = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(a, 0x20))(a, bytes, 0x10, 1);
+        } else {
+            const u64 a = AllocatorAt(R<u16>(data - 0xe));
+            data = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(a, 0x28))(a, data, bytes, 0x10, 1);
+        }
+        W<u64>(array_at, data);
+    }
+    return data;
+}
+/// The light's distance fade at `p` (+ 0x370 fade distance, + 0x374 fade length): 1 unless + 0x370 > 0, then (dist - len) clamped 0..1.
+float LightFade(u64 l, u64 p) {
+    if (0.f >= R<float>(l + 0x370)) {
+        return 1.0f;
+    }
+    const float dx = R<float>(p) - R<float>(l + 0x1c0), dy = R<float>(p + 4) - R<float>(l + 0x1c4), dz = R<float>(p + 8) - R<float>(l + 0x1c8);
+    const float t = (R<float>(l + 0x370) - EngLen(((dy * dy) + (dx * dx)) + (dz * dz))) / R<float>(l + 0x374);
+    const float m = t < 1.0f ? t : 1.0f;
+    return t < 0.f ? 0.f : m;
+}
+/// The engine's cos (_FSin with the cos flag).
+float EngCos(float x) {
+    return reinterpret_cast<float(PS4_SYSV_ABI*)(float, u32, u32)>(Global(0x024bda08))(x, 1, 0);
+}
+/// 0x01e02680: a spot light's 0x1f0-byte record: flags, colour (plain and faded), a column of the caster object's inverse matrix, the cone
+/// (two cosines), parameters, the light matrix L and its projection P (x and y by 1 / aspect), the inverse of L * P (clip to world: the
+/// inverse of L, then the product and its inverse; these float kernels are generated from our asm trace so every sum keeps the engine's
+/// order), the caster's two extra matrices, shadow colour and two counted pointers (mask object, named projector texture).
+void SpotRecord(u64 out, u64 l, u64 p) {
+    const u64 o = R<u64>(l + 0x398);
+    {
+        const float t10 = (R<float>(o + 0x1ac) * R<float>(o + 0x198)) - (R<float>(o + 0x1a8) * R<float>(o + 0x19c));
+        const float t11 = (R<float>(o + 0x1bc) * R<float>(o + 0x198)) - (R<float>(o + 0x1b8) * R<float>(o + 0x19c));
+        const float t15 = (R<float>(o + 0x1cc) * R<float>(o + 0x198)) - (R<float>(o + 0x1c8) * R<float>(o + 0x19c));
+        const float t18 = (R<float>(o + 0x1bc) * R<float>(o + 0x1a8)) - (R<float>(o + 0x1b8) * R<float>(o + 0x1ac));
+        const float t27 = (R<float>(o + 0x1cc) * R<float>(o + 0x1a8)) - (R<float>(o + 0x1c8) * R<float>(o + 0x1ac));
+        const float t28 = (R<float>(o + 0x1cc) * R<float>(o + 0x1b8)) - (R<float>(o + 0x1c8) * R<float>(o + 0x1bc));
+        const float t47 = (R<float>(o + 0x194) * t27) + ((R<float>(o + 0x1c4) * t10) - (t15 * R<float>(o + 0x1a4)));
+        const float t79 = (t47 * R<float>(o + 0x1b0)) + ((((R<float>(o + 0x1a4) * t28) - (R<float>(o + 0x1b4) * t27)) + (R<float>(o + 0x1c4) * t18)) * R<float>(o + 0x190));
+        const float t80 = (((R<float>(o + 0x194) * t28) + ((R<float>(o + 0x1c4) * t11) - (t15 * R<float>(o + 0x1b4)))) * R<float>(o + 0x1a0)) + ((((R<float>(o + 0x1b4) * t10) - (R<float>(o + 0x1a4) * t11)) + (R<float>(o + 0x194) * t18)) * R<float>(o + 0x1c0));
+        const float t83 = t79 - t80;
+        const float t100 = 1.0f / t83;
+        const float cmp0 = (0.f < t83 ? t83 : (t80 - t79));
+        if (cmp0 > 9.99999975e-06f) {
+            W<float>(out + 0x40, (t100 * t47));
+            W<float>(out + 0x44, -((((t27 * R<float>(o + 0x190)) - (R<float>(o + 0x1a0) * t15)) + (R<float>(o + 0x1c0) * t10)) * t100));
+            W<float>(out + 0x48, (t100 * (((((R<float>(o + 0x1a0) * R<float>(o + 0x1c4)) - (R<float>(o + 0x1c0) * R<float>(o + 0x1a4))) * R<float>(o + 0x19c)) + (((R<float>(o + 0x1a4) * R<float>(o + 0x190)) - (R<float>(o + 0x194) * R<float>(o + 0x1a0))) * R<float>(o + 0x1cc))) + (((R<float>(o + 0x1c0) * R<float>(o + 0x194)) - (R<float>(o + 0x1c4) * R<float>(o + 0x190))) * R<float>(o + 0x1ac)))));
+        } else {
+            W<u32>(out + 0x40, R<u32>(Global(0x069b1708)));
+            W<u32>(out + 0x44, R<u32>(Global(0x069b1718)));
+            W<u32>(out + 0x48, R<u32>(Global(0x069b1728)));
+        }
+    }
+    W<u32>(out, R<u32>(l + 0x238));
+    const float k = R<float>(l + 0x24c) * 0.003921568859f;
+    const float c0 = k * static_cast<float>(R<u8>(l + 0x24a)), c1 = static_cast<float>(R<u8>(l + 0x249)) * k,
+                c2 = static_cast<float>(R<u8>(l + 0x248)) * k;
+    W<float>(out + 0x20, c0);
+    W<float>(out + 0x24, c1);
+    W<float>(out + 0x28, c2);
+    W<u32>(out + 0x2c, R<u32>(l + 0x24c));
+    const float fade = LightFade(l, p);
+    W<float>(out + 0x30, c0 * fade);
+    W<float>(out + 0x34, c1 * fade);
+    W<float>(out + 0x38, c2 * fade);
+    W<u32>(out + 0x3c, R<u32>(l + 0x24c));
+    W<u32>(out + 0x4c, 0x3f800000u);
+    const float outer = EngCos((0.008726646192f * R<float>(l + 0x270)) * R<float>(l + 0x274));
+    const float inner = EngCos(0.008726646192f * R<float>(l + 0x270));
+    const float span = outer - inner;
+    W<float>(out + 0x50, inner);
+    W<float>(out + 0x54, (span == 0.f || span != span) ? 100000000.0f : 1.0f / span);
+    W<u32>(out + 0x58, R<u32>(o + 0x41c));
+    W<float>(out + 0x5c, R<float>(l + 0x260) == 0.f ? 9.99999975e-06f : R<float>(l + 0x260));
+    W<u32>(out + 0x60, R<u32>(l + 0x25c));
+    W<u32>(out + 0x64, R<u32>(l + 0x258));
+    W<u32>(out + 0x68, R<u32>(o + 0x424));
+    W<u32>(out + 0x6c, R<u32>(o + 0x41c));
+    std::memcpy(reinterpret_cast<void*>(out + 0x90), reinterpret_cast<const void*>(l + 0x190), 0x40);
+    {
+        const float f = 1.0f / R<float>(l + 0x3b0);
+        for (u32 r = 0; r < 4; ++r) {
+            W<float>(out + 0xd0 + 16 * r, f * R<float>(o + 0x240 + 16 * r));
+            W<float>(out + 0xd4 + 16 * r, f * R<float>(o + 0x244 + 16 * r));
+            W<u64>(out + 0xd8 + 16 * r, R<u64>(o + 0x248 + 16 * r));
+        }
+    }
+    {
+        float i00, i01, i02, i03, i10, i11, i12, i13, i20, i21, i22, i23, i30, i31, i32, i33;
+        {
+            const float t149 = (R<float>(l + 0x1ac) * R<float>(l + 0x198)) - (R<float>(l + 0x1a8) * R<float>(l + 0x19c));
+            const float t152 = (R<float>(l + 0x1bc) * R<float>(l + 0x198)) - (R<float>(l + 0x1b8) * R<float>(l + 0x19c));
+            const float t155 = (R<float>(l + 0x1cc) * R<float>(l + 0x198)) - (R<float>(l + 0x1c8) * R<float>(l + 0x19c));
+            const float t158 = (R<float>(l + 0x1bc) * R<float>(l + 0x1a8)) - (R<float>(l + 0x1b8) * R<float>(l + 0x1ac));
+            const float t161 = (R<float>(l + 0x1cc) * R<float>(l + 0x1a8)) - (R<float>(l + 0x1c8) * R<float>(l + 0x1ac));
+            const float t164 = (R<float>(l + 0x1cc) * R<float>(l + 0x1b8)) - (R<float>(l + 0x1c8) * R<float>(l + 0x1bc));
+            const float t181 = ((R<float>(l + 0x1b4) * t149) - (t152 * R<float>(l + 0x1a4))) + (R<float>(l + 0x194) * t158);
+            const float t182 = ((R<float>(l + 0x1c4) * t149) - (t155 * R<float>(l + 0x1a4))) + (R<float>(l + 0x194) * t161);
+            const float t183 = ((R<float>(l + 0x1c4) * t152) - (t155 * R<float>(l + 0x1b4))) + (R<float>(l + 0x194) * t164);
+            const float t184 = ((R<float>(l + 0x1a4) * t164) - (t161 * R<float>(l + 0x1b4))) + (R<float>(l + 0x1c4) * t158);
+            const float t193 = (t182 * R<float>(l + 0x1b0)) + (t184 * R<float>(l + 0x190));
+            const float t194 = (t181 * R<float>(l + 0x1c0)) + (t183 * R<float>(l + 0x1a0));
+            const float t197 = t193 - t194;
+            const float t201 = (R<float>(l + 0x1a4) * R<float>(l + 0x190)) - (R<float>(l + 0x194) * R<float>(l + 0x1a0));
+            const float t204 = (R<float>(l + 0x1b4) * R<float>(l + 0x190)) - (R<float>(l + 0x1b0) * R<float>(l + 0x194));
+            const float t207 = (R<float>(l + 0x1c4) * R<float>(l + 0x190)) - (R<float>(l + 0x1c0) * R<float>(l + 0x194));
+            const float t210 = (R<float>(l + 0x1a0) * R<float>(l + 0x1b4)) - (R<float>(l + 0x1b0) * R<float>(l + 0x1a4));
+            const float t213 = (R<float>(l + 0x1a0) * R<float>(l + 0x1c4)) - (R<float>(l + 0x1c0) * R<float>(l + 0x1a4));
+            const float t216 = (R<float>(l + 0x1b0) * R<float>(l + 0x1c4)) - (R<float>(l + 0x1c0) * R<float>(l + 0x1b4));
+            const float t217 = 1.0f / t197;
+            const float t222 = -0.0f - t217;
+            const float t259 = ((t213 * R<float>(l + 0x19c)) + (t201 * R<float>(l + 0x1cc))) - (t207 * R<float>(l + 0x1ac));
+            const float t268 = ((t210 * R<float>(l + 0x19c)) + (t201 * R<float>(l + 0x1bc))) - (t204 * R<float>(l + 0x1ac));
+            const float cmp3 = (0.f < t197 ? t197 : (t194 - t193));
+            if (cmp3 > 9.99999975e-06f) {
+                i03 = t181 * t222;
+                i02 = t182 * t217;
+                i01 = t183 * t222;
+                i00 = t184 * t217;
+                i13 = t217 * (((R<float>(l + 0x190) * t158) - (R<float>(l + 0x1a0) * t152)) + (R<float>(l + 0x1b0) * t149));
+                i12 = t222 * (((R<float>(l + 0x190) * t161) - (R<float>(l + 0x1a0) * t155)) + (R<float>(l + 0x1c0) * t149));
+                i11 = t217 * (((R<float>(l + 0x190) * t164) - (R<float>(l + 0x1b0) * t155)) + (R<float>(l + 0x1c0) * t152));
+                i10 = t222 * (((R<float>(l + 0x1a0) * t164) - (R<float>(l + 0x1b0) * t161)) + (R<float>(l + 0x1c0) * t158));
+                i31 = t217 * (((t216 * R<float>(l + 0x198)) + (t204 * R<float>(l + 0x1c8))) - (t207 * R<float>(l + 0x1b8)));
+                i21 = t222 * (((t216 * R<float>(l + 0x19c)) + (t204 * R<float>(l + 0x1cc))) - (t207 * R<float>(l + 0x1bc)));
+                i32 = (((t213 * R<float>(l + 0x198)) + (t201 * R<float>(l + 0x1c8))) - (t207 * R<float>(l + 0x1a8))) * t222;
+                i22 = t217 * t259;
+                i30 = (((t216 * R<float>(l + 0x1a8)) + (t210 * R<float>(l + 0x1c8))) - (t213 * R<float>(l + 0x1b8))) * t222;
+                i20 = t217 * (((t216 * R<float>(l + 0x1ac)) + (t210 * R<float>(l + 0x1cc))) - (t213 * R<float>(l + 0x1bc)));
+                i33 = t217 * (((R<float>(l + 0x198) * t210) + (t201 * R<float>(l + 0x1b8))) - (t204 * R<float>(l + 0x1a8)));
+                i23 = t268 * t222;
+            } else {
+                float d[16];
+                std::memcpy(d, reinterpret_cast<const void*>(Global(0x069b1700)), 64);
+                i00 = d[0], i01 = d[1], i02 = d[2], i03 = d[3], i10 = d[4], i11 = d[5], i12 = d[6], i13 = d[7];
+                i20 = d[8], i21 = d[9], i22 = d[10], i23 = d[11], i30 = d[12], i31 = d[13], i32 = d[14], i33 = d[15];
+            }
+        }
+        const float t108 = 1.0f / R<float>(l + 0x3b0);
+        const float t139 = t108 * R<float>(o + 0x264);
+        const float t140 = t108 * R<float>(o + 0x240);
+        const float t141 = t108 * R<float>(o + 0x244);
+        const float t142 = t108 * R<float>(o + 0x250);
+        const float t143 = t108 * R<float>(o + 0x254);
+        const float t144 = t108 * R<float>(o + 0x260);
+        const float t145 = t108 * R<float>(o + 0x270);
+        const float t146 = t108 * R<float>(o + 0x274);
+        const float t209 = ((R<float>(out + 0xe8) * i01) + (R<float>(out + 0xd8) * i00)) + ((R<float>(o + 0x268) * i02) + (i03 * R<float>(o + 0x278)));
+        const float t216 = ((R<float>(out + 0xec) * i01) + (R<float>(out + 0xdc) * i00)) + ((i02 * R<float>(o + 0x26c)) + (R<float>(o + 0x27c) * i03));
+        const float t237 = ((t140 * i00) + ((t142 * i01) + (t144 * i02))) + (t145 * i03);
+        const float t238 = ((t140 * i10) + ((t142 * i11) + (t144 * i12))) + (t145 * i13);
+        const float t265 = (((t143 * i11) + (t141 * i10)) + (t139 * i12)) + (t146 * i13);
+        const float t266 = (((t143 * i01) + (t141 * i00)) + (t139 * i02)) + (t146 * i03);
+        const float t275 = ((R<float>(out + 0xe8) * i11) + (R<float>(out + 0xd8) * i10)) + ((R<float>(o + 0x268) * i12) + (R<float>(o + 0x278) * i13));
+        const float t282 = ((R<float>(out + 0xec) * i11) + (R<float>(out + 0xdc) * i10)) + ((R<float>(o + 0x26c) * i12) + (i13 * R<float>(o + 0x27c)));
+        const float t307 = (((i21 * t142) + (t140 * i20)) + (t144 * i22)) + (i23 * t145);
+        const float t308 = (((i31 * t142) + (t140 * i30)) + (t144 * i32)) + (i33 * t145);
+        const float t335 = (((t143 * i31) + (i30 * t141)) + (t139 * i32)) + (t146 * i33);
+        const float t336 = (((t143 * i21) + (i20 * t141)) + (t139 * i22)) + (t146 * i23);
+        const float t363 = ((R<float>(out + 0xe8) * i31) + (R<float>(out + 0xd8) * i30)) + ((R<float>(o + 0x268) * i32) + (R<float>(o + 0x278) * i33));
+        const float t364 = ((R<float>(out + 0xe8) * i21) + (R<float>(out + 0xd8) * i20)) + ((R<float>(o + 0x268) * i22) + (R<float>(o + 0x278) * i23));
+        const float t392 = ((R<float>(out + 0xec) * i31) + (R<float>(out + 0xdc) * i30)) + ((R<float>(o + 0x26c) * i32) + (R<float>(o + 0x27c) * i33));
+        const float t393 = ((R<float>(out + 0xec) * i21) + (R<float>(out + 0xdc) * i20)) + ((R<float>(o + 0x26c) * i22) + (R<float>(o + 0x27c) * i23));
+        const float t397 = (t282 * t209) - (t216 * t275);
+        const float t406 = (t392 * t209) - (t216 * t363);
+        const float t407 = (t393 * t209) - (t216 * t364);
+        const float t418 = (t392 * t275) - (t282 * t363);
+        const float t419 = (t393 * t275) - (t282 * t364);
+        const float t424 = (t392 * t364) - (t393 * t363);
+        const float t433 = (t424 * t265) - (t418 * t336);
+        const float t434 = (t424 * t266) + (t407 * t335);
+        const float t437 = t419 * t335;
+        const float t438 = t406 * t336;
+        const float t441 = t433 + t437;
+        const float t446 = t434 - t438;
+        const float t465 = ((t418 * t266) + (t397 * t335)) - (t265 * t406);
+        const float t466 = ((t419 * t266) + (t397 * t336)) - (t265 * t407);
+        const float t477 = (t465 * t307) + (t441 * t237);
+        const float t478 = (t466 * t308) + (t446 * t238);
+        const float t481 = t477 - t478;
+        const float t485 = (t265 * t237) - (t266 * t238);
+        const float t488 = (t336 * t237) - (t266 * t307);
+        const float t491 = (t335 * t237) - (t266 * t308);
+        const float t495 = (t336 * t238) - (t265 * t307);
+        const float t498 = (t335 * t238) - (t265 * t308);
+        const float t500 = (t335 * t307) - (t336 * t308);
+        const float t502 = 1.0f / t481;
+        const float t503 = -t502;
+        const float t507 = t502 * t441;
+        const float t508 = t446 * t503;
+        const float t509 = t502 * t465;
+        const float t510 = t466 * t503;
+        const float t530 = (((t419 * t308) + (t424 * t238)) - (t418 * t307)) * t503;
+        const float t531 = t502 * (((t407 * t308) + (t424 * t237)) - (t406 * t307));
+        const float t532 = (((t397 * t308) + (t418 * t237)) - (t406 * t238)) * t503;
+        const float t533 = t502 * (((t397 * t307) + (t419 * t237)) - (t407 * t238));
+        const float t538 = ((t392 * t495) + (t282 * t500)) - (t393 * t498);
+        const float t563 = ((t363 * t495) + (t275 * t500)) - (t364 * t498);
+        const float cmp4 = (0.f < t481 ? t481 : (t478 - t477));
+        if (cmp4 > 9.99999975e-06f) {
+            W<float>(out + 0x110, t507);
+            W<float>(out + 0x114, t508);
+            W<float>(out + 0x118, t509);
+            W<float>(out + 0x11c, t510);
+            W<float>(out + 0x120, t530);
+            W<float>(out + 0x124, t531);
+            W<float>(out + 0x128, t532);
+            W<float>(out + 0x12c, t533);
+            W<float>(out + 0x130, (t502 * t538));
+            W<float>(out + 0x134, ((((t392 * t488) + (t216 * t500)) - (t393 * t491)) * t503));
+            W<float>(out + 0x138, (t502 * (((t392 * t485) + (t216 * t498)) - (t282 * t491))));
+            W<float>(out + 0x13c, ((((t393 * t485) + (t216 * t495)) - (t282 * t488)) * t503));
+            W<float>(out + 0x140, (t563 * t503));
+            W<float>(out + 0x144, (t502 * (((t363 * t488) + (t209 * t500)) - (t364 * t491))));
+            W<float>(out + 0x148, ((((t363 * t485) + (t209 * t498)) - (t275 * t491)) * t503));
+            W<float>(out + 0x14c, (t502 * (((t364 * t485) + (t209 * t495)) - (t275 * t488))));
+        } else {
+            std::memcpy(reinterpret_cast<void*>(out + 0x110), reinterpret_cast<const void*>(Global(0x069b1700)), 64);
+        }
+    }
+    std::memcpy(reinterpret_cast<void*>(out + 0x150), reinterpret_cast<const void*>(o + 0x280), 0x80);
+    W<u32>(out + 4, R<u32>(l + 0x264));
+    W<u32>(out + 8, R<u32>(l + 0x268));
+    W<u32>(out + 0xc, R<u32>(l + 0x3b0));
+    W<u32>(out + 0x10, R<u32>(l + 0x270));
+    SwapRef(out + 0x1d0, (R<u8>(l + 0x240) & 0x20) != 0 ? R<u64>(l + 0x300) : 0);
+    W<u32>(out + 0x70, R<u32>(l + 0x2e4));
+    W<u32>(out + 0x74, R<u32>(l + 0x2f0));
+    W<u32>(out + 0x78, R<u32>(l + 0x2ec));
+    W<u32>(out + 0x7c, R<u32>(l + 0x2e8));
+    W<float>(out + 0x80, static_cast<float>(R<u8>(l + 0x2f6)) * 0.003921568859f);
+    W<float>(out + 0x84, static_cast<float>(R<u8>(l + 0x2f5)) * 0.003921568859f);
+    W<float>(out + 0x88, static_cast<float>(R<u8>(l + 0x2f4)) * 0.003921568859f);
+    W<float>(out + 0x8c, (R<float>(l + 0x3b4) + 1.0f) * R<float>(l + 0x2f8));
+    W<u32>(out + 0x14, R<u32>(l + 0x2f0));
+    W<u32>(out + 0x18, R<u32>(l + 0x254));
+    W<u32>(out + 0x1c, R<u32>(l + 0x250));
+    W<u64>(out + 0x1d8, l);
+    const u32 tex = R<u32>(l + 0x360);
+    SwapRef(out + 0x1e0, tex != 0 ? NamedOfClass(tex, 0x069ae320) : 0);
+}
+/// 0x01e03d00: the view's sun block (+ 0x330): name, on, the cast flag, shadow index, colour, the negated direction, two parameters.
+void SunBlock(u64 b, u64 l) {
+    NameSet(b, R<u32>(l + 0xc));
+    W<u32>(b + 4, 1);
+    W<u32>(b + 8, (R<u32>(l + 0x238) >> 1) & 1);
+    W<u32>(b + 0xc, R<u32>(l + 0x3ac));
+    const float k = R<float>(l + 0x24c) * 0.003921568859f;
+    W<float>(b + 0x10, k * static_cast<float>(R<u8>(l + 0x24a)));
+    W<float>(b + 0x14, static_cast<float>(R<u8>(l + 0x249)) * k);
+    W<float>(b + 0x18, static_cast<float>(R<u8>(l + 0x248)) * k);
+    W<u32>(b + 0x1c, R<u32>(l + 0x24c));
+    W<float>(b + 0x20, -R<float>(l + 0xb8));
+    W<float>(b + 0x24, -R<float>(l + 0xc8));
+    W<float>(b + 0x28, -R<float>(l + 0xd8));
+    W<u32>(b + 0x2c, 0);
+    W<u32>(b + 0x30, R<u32>(l + 0x264));
+    W<u32>(b + 0x34, R<u32>(l + 0x268));
+}
+/// The spot record, checked against the engine's when TLG_SCENE_DRAW_VERIFY=lights (the engine's into a scratch copy, compared bytewise).
+void SpotRecordChecked(u64 rec, u64 l, u64 p) {
+    SpotRecord(rec, l, p);
+    if (!LightVerify()) {
+        return;
+    }
+    alignas(16) u8 scratch[0x1f0] = {};
+    CallA(0x01e02680, reinterpret_cast<u64>(scratch), l, p);
+    light_verify_runs.fetch_add(1, std::memory_order_relaxed);
+    // + 0x1e8..0x1ef: never written by the engine (left from the record's earlier use)
+    if (std::memcmp(scratch, reinterpret_cast<const void*>(rec), 0x1e8) != 0) {
+        const bool print = light_verify_diffs.fetch_add(1, std::memory_order_relaxed) < 4;
+        for (u32 i = 0; i < 0x1e8; i += 4) {
+            if (std::memcmp(scratch + i, reinterpret_cast<const void*>(rec + i), 4) != 0) {
+                light_diff_at[i / 4].fetch_add(1, std::memory_order_relaxed);
+                if (print) {
+                    LOG_WARNING(Core, "scene_draw verify: spot record +0x{:x} ours {:08x} engine {:08x}", i, R<u32>(rec + i),
+                                *reinterpret_cast<u32*>(scratch + i));
+                }
+            }
+        }
+    }
+    SwapRef(reinterpret_cast<u64>(scratch) + 0x1d0, 0);
+    SwapRef(reinterpret_cast<u64>(scratch) + 0x1e0, 0);
+}
+/// 0x01e01fe0: one light into the view record `v`: kind 0 point light (0x60-byte record, at most 256), kind 1 spot (shadowed into one of
+/// two cast lists of 64, else the plain list of 256; 0x1f0-byte record), kind 2 ambient (+ 0x310..0x32c), kind 3 sun (+ 0x330).
+void AddLight(u64 v, u64 l) {
+    light_runs.fetch_add(1, std::memory_order_relaxed);
+    switch (R<u32>(l + 0x23c)) {
+    case 0: {
+        if (R<u32>(v + 0x2b8) >= 0x100) {
+            return;
+        }
+        W<u32>(l + 0x3a8, R<u32>(v + 0x2b8));
+        u32 i = 0;
+        const u64 data = GrowSlot(v + 0x2b0, 0x60, 0xaaaa, i);
+        const float k = R<float>(l + 0x24c) * 0.003921568859f;
+        const float c0 = k * static_cast<float>(R<u8>(l + 0x24a)), c1 = static_cast<float>(R<u8>(l + 0x249)) * k,
+                    c2 = static_cast<float>(R<u8>(l + 0x248)) * k;
+        const float fade = LightFade(l, v + 0x140);
+        const u64 r = data + 0x60ull * i;
+        W<float>(r, c0 * fade);
+        W<float>(r + 4, c1 * fade);
+        W<float>(r + 8, c2 * fade);
+        W<u32>(r + 0xc, R<u32>(l + 0x25c));
+        W<u64>(r + 0x10, R<u64>(l + 0x1c0));
+        W<u32>(r + 0x18, R<u32>(l + 0x1c8));
+        W<u32>(r + 0x1c, R<u32>(l + 0x258));
+        W<u64>(r + 0x20, R<u64>(l + 0x250));
+        W<u32>(r + 0x28, R<u32>(l + 0x260));
+        W<u32>(r + 0x2c, 0);
+        for (u32 s = 0; s < 2; ++s) {
+            const u32 base = s == 0 ? 0x290 : 0x2c0;
+            float x = 0.f, y = 0.f, z = 0.f, w = 9.99999972e-10f;
+            if (R<s32>(l + 0x278) > static_cast<s32>(s)) {
+                const float lim = R<float>(l + base + 0x14);
+                w = lim > 9.99999975e-06f ? lim : 9.99999975e-06f;
+                if (!(0.f > R<float>(l + base + 0x10))) {
+                    const float inv = 1.0f / R<float>(l + base + 0x10);
+                    const float sc = inv * R<float>(l + 0x258);
+                    w = w * inv;
+                    x = sc * R<float>(l + base);
+                    y = sc * R<float>(l + base + 4);
+                    z = sc * R<float>(l + base + 8);
+                }
+            }
+            W<float>(r + 0x30 + 0x10 * s, x);
+            W<float>(r + 0x34 + 0x10 * s, y);
+            W<float>(r + 0x38 + 0x10 * s, z);
+            W<float>(r + 0x3c + 0x10 * s, w);
+        }
+        W<u32>(r + 0x50, R<u32>(l + 0x2e0));
+        W<float>(r + 0x54, static_cast<float>(R<s32>(l + 0x27c)));
+        W<u64>(r + 0x58, 0);
+        return;
+    }
+    case 1: {
+        light_spots.fetch_add(1, std::memory_order_relaxed);
+        const u64 flags = R<u64>(l + 0x238);
+        const bool cast = (flags >> 32) == 1 && R<u64>(R<u64>(R<u64>(Global(App)) + 0x38) + 0x30) != R<u64>(l + 0x378) &&
+                          (flags & 2) == 0 && (R<u8>(v + 0xa40) & 4) == 0;
+        u64 data = 0;
+        u32 i = 0;
+        if (cast) {
+            const u64 list = v + 0x2e0 + 0x18ull * ((flags >> 9) & 1);
+            if (R<u32>(list + 8) >= 0x40) {
+                return;
+            }
+            data = GrowSlot(list, 0x1f0, 0x2108, i);
+        } else {
+            if (R<u32>(v + 0x2d0) >= 0x100) {
+                return;
+            }
+            W<u32>(l + 0x3a8, R<u32>(v + 0x2d0));
+            data = GrowSlot(v + 0x2c8, 0x1f0, 0x2108, i);
+        }
+        const u64 rec = data + 0x1f0ull * i;
+        W<u64>(rec + 0x1d0, 0);
+        W<u64>(rec + 0x1e0, 0);
+        SpotRecordChecked(rec, l, v + 0x140);
+        return;
+    }
+    case 2: {
+        W<u32>(v + 0x310, 1);
+        const float k = R<float>(l + 0x24c) * 0.003921568859f;
+        W<float>(v + 0x320, k * static_cast<float>(R<u8>(l + 0x24a)));
+        W<float>(v + 0x324, static_cast<float>(R<u8>(l + 0x249)) * k);
+        W<float>(v + 0x328, static_cast<float>(R<u8>(l + 0x248)) * k);
+        W<u32>(v + 0x32c, R<u32>(l + 0x24c));
+        return;
+    }
+    case 3:
+        SunBlock(v + 0x330, l);
+        return;
+    default:
+        return;
+    }
+}
+} // namespace
 
 // ===== part 3: tail, the swaying-spawner system (1e195a6 .. 1e1a628) =====
 namespace {
@@ -1203,7 +1619,7 @@ void SceneSnapshot(u64 scene, u64 fd) {
         views.fetch_add(1, std::memory_order_relaxed);
         CallA(0x01dff9a0, fd, R<u64>(p + 0x138), R<u64>(p + 0x140), u64{R<u32>(p + 0x5b8) | 4});
         W<u8>(R<u64>(fd + 0x31e20) + 0xa50, R<u8>(p + 0x5c0));
-        CallA(0x01e01fe0, R<u64>(fd + 0x31e20), R<u64>(R<u64>(p + 0x198)));
+        LightCall(R<u64>(fd + 0x31e20), R<u64>(R<u64>(p + 0x198)));
         NameSet(R<u64>(fd + 0x31e20) + 0x790, R<u32>(R<u64>(R<u64>(p + 0x198)) + 0xc));
         AddBatches(fd, R<u64>(p + 0x1b0), R<u32>(p + 0x1b8));
         if (const u64 extra = R<u64>(p + 0x5b0); extra != 0) {
@@ -1268,7 +1684,15 @@ u64 FindHandler(const char* name) {
 }
 
 nlohmann::json Report() {
-    return {{"task_runs", task_runs.load()},   {"body_runs", body_runs.load()},     {"views", views.load()},
+    nlohmann::json diff_at = nlohmann::json::array();
+    for (u32 i = 0; i < 0x1f0 / 4; ++i) {
+        if (const u32 n = light_diff_at[i].load(); n != 0) {
+            diff_at.push_back({fmt::format("{:x}", i * 4), n});
+        }
+    }
+    return {{"lights", {{"runs", light_runs.load()}, {"spots", light_spots.load()}, {"verify_runs", light_verify_runs.load()},
+                        {"verify_diffs", light_verify_diffs.load()}, {"diff_at", diff_at}}},
+            {"task_runs", task_runs.load()},   {"body_runs", body_runs.load()},     {"views", views.load()},
             {"main_views", main_views.load()}, {"extra_views", extra_views.load()}, {"spawners", spawners_stepped.load()},
             {"wind_sources", wind_sources.load()}};
 }
