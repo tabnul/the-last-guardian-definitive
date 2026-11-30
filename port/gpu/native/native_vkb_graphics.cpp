@@ -71,6 +71,31 @@
 
 extern "C" int runtime_memory_read_backing(uintptr_t address, void* data, uint64_t size);
 
+// debug (race hunt 2026-12-01, TLG_VKB_DEAD_VIEW_CHECK=1): the last draw binding of each view seen by FastRow, for the view destructor's check
+namespace Core::Vkb {
+namespace {
+struct BoundNote {
+    u64 view, submit;
+    u32 stage_slot, pgm;
+};
+BoundNote g_bound[1u << 16];
+u32 BoundIndex(u64 view) {
+    return static_cast<u32>((view >> 4) * 0x9e3779b97f4a7c15ull >> 48);
+}
+} // namespace
+void NoteBound(u64 view, u32 stage, u32 slot, u32 pgm) {
+    g_bound[BoundIndex(view)] = {view, GraphicsSubmits(), stage << 8 | slot, pgm};
+}
+bool BoundInfo(u64 view, u64& submit, u32& stage_slot, u32& pgm) {
+    const BoundNote n = g_bound[BoundIndex(view)];
+    if (n.view != view) {
+        return false;
+    }
+    submit = n.submit, stage_slot = n.stage_slot, pgm = n.pgm;
+    return true;
+}
+} // namespace Core::Vkb
+
 namespace Core::Vkb::Graphics {
 
 namespace {
@@ -3038,6 +3063,36 @@ bool FastRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector<
             continue;
         }
         // a buffer view
+        static const bool dead_check = [] { const char* v = std::getenv("TLG_VKB_DEAD_VIEW_CHECK"); return v != nullptr && v[0] == '1'; }();
+        if (dead_check) { // debug (race hunt 2026-12-01): a bound view that is dead or points at a dead / implausible buffer, logged and dropped
+            const u32 refs = Rd<u32>(object, 8);
+            const u64 vb = Rd<u64>(object, 0x30);
+            const bool vb_ok = vb >= 0x10000 && vb < (1ull << 40);
+            const u32 vb_refs = vb_ok ? Rd<u32>(vb, 8) : 0;
+            struct Seen { u64 object, id, buffer, serial, vt; };
+            static Seen last_good[2][128];
+            static std::atomic<u32> dead_logged{0};
+            if (refs == 0xdeadc0deu || !vb_ok || vb_refs == 0xdeadc0deu) {
+                if (const Seen& g = last_good[st.index & 1][src.slot & 127]; dead_logged.fetch_add(1) < 8) {
+                    std::fprintf(stdout, "Dead view slot %u: vs %08x ps-stage %u; last good view %llx id %llx buffer %llx vt %llx at serial %llu\n", src.slot,
+                                 static_cast<u32>(info.pgm_hash), st.index, static_cast<unsigned long long>(g.object), static_cast<unsigned long long>(g.id),
+                                 static_cast<unsigned long long>(g.buffer), static_cast<unsigned long long>(g.vt), static_cast<unsigned long long>(g.serial));
+                }
+                const u64 base = Core::NativeDraw::ImageBase();
+                const auto guest = [base](u64 v) { return v >= base && v < base + 0x8000000 ? v - base + 0x1000000 : v; };
+                std::fprintf(stdout, "Dead view: serial %llu stage %u slot %u view %llx refs %x vt %llx id %llx kind %u buffer %llx refs %x vt %llx\n",
+                             static_cast<unsigned long long>(serial), st.index, src.slot, static_cast<unsigned long long>(object), refs,
+                             static_cast<unsigned long long>(guest(Rd<u64>(object, 0))), static_cast<unsigned long long>(Rd<u64>(object, 0x10)),
+                             Rd<u32>(object, 0x44), static_cast<unsigned long long>(vb), vb_refs,
+                             static_cast<unsigned long long>(vb_ok ? guest(Rd<u64>(vb, 0)) : 0));
+                std::fflush(stdout);
+                return false;
+            }
+            const u64 base = Core::NativeDraw::ImageBase();
+            Seen& g = last_good[st.index & 1][src.slot & 127];
+            Core::Vkb::NoteBound(object, st.index, src.slot, static_cast<u32>(info.pgm_hash));
+            g = {object, Rd<u64>(object, 0x10), vb, serial, Rd<u64>(object, 0) - base + 0x1000000};
+        }
         const bool by_pointer = RowByPointer();
         const u32 gen = by_pointer ? Core::Vkb::ObjectPointerGen(object) : 0;
         const u64 epoch = by_pointer ? Core::Vkb::Indexed::Epoch() : 0;

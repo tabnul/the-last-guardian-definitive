@@ -24,6 +24,11 @@
 #include "native/native_hooks.h"
 #include "native/native_physics_trico.h"
 
+namespace Core::Vkb {
+bool BoundInfo(u64 view, u64& submit, u32& stage_slot, u32& pgm);
+u64 GraphicsSubmits();
+}
+
 namespace Core::NativePhysicsTrico {
 namespace {
 
@@ -3945,6 +3950,29 @@ void BeforeBody(u64 p) {
     }
 }
 
+
+// debug (race hunt 2026-12-01, TLG_VKB_DEAD_VIEW_CHECK=1): JsView_Destruct 0x0249bcc0 (call hook, the engine still runs it): a view destroyed within
+// three submissions of its last draw binding is logged with its slot, the shader and the caller.
+std::atomic<u64> views_dead_soon{0};
+u64 PS4_SYSV_ABI DbgViewDestruct(u64 view, u64, u64, u64, u64, u64, u64 ret, u64) {
+    static const bool on = EnvOne("TLG_VKB_DEAD_VIEW_CHECK");
+    if (!on) {
+        return 0;
+    }
+    u64 submit = 0;
+    u32 ss = 0, pgm = 0;
+    if (Core::Vkb::BoundInfo(view, submit, ss, pgm)) {
+        const u64 now = Core::Vkb::GraphicsSubmits();
+        if (now <= submit + 3 && views_dead_soon.fetch_add(1) < 60) {
+            const u64 base = Global(0x01000000);
+            std::fprintf(stdout, "View destroyed after binding: view %llx stage %u slot %u vs %08x bound at submit %llu now %llu refs %x caller %llx\n",
+                         static_cast<unsigned long long>(view), ss >> 8, ss & 0xff, pgm, static_cast<unsigned long long>(submit),
+                         static_cast<unsigned long long>(now), R<u32>(view + 8), static_cast<unsigned long long>(ret - base + 0x01000000));
+            std::fflush(stdout);
+        }
+    }
+    return 0;
+}
 } // namespace
 
 u64 PS4_SYSV_ABI JustAfter(u64, u64, u64, u64, u64, u64, u64, u64) {
@@ -4010,6 +4038,7 @@ u64 FindHandler(const char* name) {
         {"trico_after", reinterpret_cast<u64>(&JustAfter)},
         {"trico_gather", reinterpret_cast<u64>(&Gather)},
         {"trico_before", reinterpret_cast<u64>(&Before)},
+        {"dbg_view_destruct", reinterpret_cast<u64>(&DbgViewDestruct)},
         {"trico_gather_v_ray0", reinterpret_cast<u64>(&GatherRayStart)},
         {"trico_gather_v_ray1", reinterpret_cast<u64>(&GatherRayCast)},
         {"trico_gather_v_stick", reinterpret_cast<u64>(&GatherStick)},

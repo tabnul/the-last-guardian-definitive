@@ -2178,6 +2178,13 @@
       "mode": "call",
       "handler": "trico_before",
       "expect": "554889e541574156"
+    },
+    {
+      "name": "DbgViewDestruct",
+      "ghidra": "0x249bcc0",
+      "mode": "call",
+      "handler": "dbg_view_destruct",
+      "expect": "554889e541574156"
     }
 
 
