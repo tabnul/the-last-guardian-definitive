@@ -537,6 +537,34 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "CondEvalTask",
+      "ghidra": "0x12465c0",
+      "mode": "call",
+      "handler": "systems_cond_eval",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "TimerExtTick",
+      "ghidra": "0x124fad0",
+      "mode": "call",
+      "handler": "systems_timer",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SubtitleSystemTask",
+      "ghidra": "0x1b08fb0",
+      "mode": "call",
+      "handler": "systems_subtitle",
+      "expect": "554889e553504889"
+    },
+    {
+      "name": "SmallAnimalPrepareTick",
+      "ghidra": "0x1248070",
+      "mode": "call",
+      "handler": "systems_animal_prepare",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "TricoParticleGen",
       "ghidra": "0x125bda0",
       "mode": "call",
