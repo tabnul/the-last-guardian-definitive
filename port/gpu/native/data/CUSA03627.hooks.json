@@ -2598,6 +2598,34 @@
       "mode": "call",
       "handler": "systems_overlay",
       "expect": "554889e541574156"
+    },
+    {
+      "name": "AreaFxEmitters",
+      "ghidra": "0x18a4d30",
+      "mode": "call",
+      "handler": "systems_areafx",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "FadeCallback",
+      "ghidra": "0x13da030",
+      "mode": "call",
+      "handler": "systems_fade_cb",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ShapeCallback",
+      "ghidra": "0x13d9f70",
+      "mode": "call",
+      "handler": "systems_shape_cb",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "StepRangeJob",
+      "ghidra": "0x19ec1b0",
+      "mode": "call",
+      "handler": "particles_step_range",
+      "expect": "554889e541574156"
     }
   ]
 }

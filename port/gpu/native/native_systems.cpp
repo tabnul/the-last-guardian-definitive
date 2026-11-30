@@ -4,6 +4,7 @@
 // subtitle,animal.
 
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -3363,7 +3364,7 @@ u64 UiList() {
 void UiMaterial(u64 tex) {
     alignas(16) u32 zero[4] = {};
     alignas(16) float a[4] = {}, b[4] = {};
-    CallA(0x01d2fd30, UiList(), reinterpret_cast<u64>(zero), tex, tex, reinterpret_cast<u64>(a), reinterpret_cast<u64>(b));
+    CallA(0x01d2fd30, UiList(), reinterpret_cast<u64>(zero), tex, tex, reinterpret_cast<u64>(a), reinterpret_cast<u64>(b), 0.f);
 }
 /// 0x01d30100: an axis-aligned quad (x, y, w, h, u0, v0, u1, v1) with an ARGB colour.
 void UiQuad(u32 color, float x, float y, float w, float h, float u0, float v0, float u1, float v1) {
@@ -3720,8 +3721,392 @@ u64 PS4_SYSV_ABI OverlayTick(u64 o, u64, u64, u64, u64, u64, u64, u64) {
     return 1ull << 63;
 }
 
+namespace {
+std::atomic<u64> fdc_runs{0}, fdc_steps{0};
+/// The body's first component whose class chain reaches [068445e8] (read lock + 0x30 taken with rsi = 0), as 0x013d9f70 / 0x013da030 do.
+u64 ShapeOf(u64 body) {
+    const u64 wanted = R<u64>(Global(0x068445e8));
+    CallA(0x0120d030, body + 0x30, u64{0});
+    u64 shape = 0;
+    for (u32 k = 0, n = R<u32>(body + 0x60); k < n; ++k) {
+        const u64 c = R<u64>(R<u64>(body + 0x58) + 8ull * k);
+        if (c == 0) {
+            continue;
+        }
+        u64 cls = R<u64>(c + 0x18);
+        bool hit = cls == wanted;
+        while (!hit && cls != 0) {
+            cls = R<u64>(cls);
+            hit = cls == wanted;
+        }
+        if (hit) {
+            shape = c;
+            break;
+        }
+    }
+    std::atomic_ref<u32>(*reinterpret_cast<u32*>(body + 0x30)).fetch_sub(1);
+    return shape;
+}
+/// One colour channel: (a + 0.5) + (b - a) * k, 0 when negative, else min(255) truncated.
+u64 FadeChannel(u8 a, u8 b, float k) {
+    const float fa = static_cast<float>(a);
+    const float v = (fa + Gf(0x024ec06c)) + (static_cast<float>(b) - fa) * k;
+    if (!(v >= 0.f)) {
+        return 0;
+    }
+    const float m = v < Gf(0x024ec070) ? v : Gf(0x024ec070);
+    return static_cast<u8>(static_cast<s32>(m));
+}
+/// ARGB from + c0 / + c1 and a float from + f0 / + f1, both blended by k: the 8 bytes written at the target's + 0x98.
+u64 FadePack(u64 o, u32 c0, u32 c1, u32 f0, u32 f1, float k) {
+    const float lo = R<float>(o + f0);
+    const float v = (R<float>(o + f1) - lo) * k + lo;
+    return FadeChannel(R<u8>(o + c0), R<u8>(o + c1), k) | FadeChannel(R<u8>(o + c0 + 1), R<u8>(o + c1 + 1), k) << 8 |
+           FadeChannel(R<u8>(o + c0 + 2), R<u8>(o + c1 + 2), k) << 16 | FadeChannel(R<u8>(o + c0 + 3), R<u8>(o + c1 + 3), k) << 24 |
+           u64{std::bit_cast<u32>(v)} << 32;
+}
+} // namespace
+u64 PS4_SYSV_ABI FadeCallback(u64 o, u64 arg, u64, u64, u64, u64, u64, u64) {
+    if (Off("fadecb")) {
+        return 0;
+    }
+    fdc_runs.fetch_add(1, std::memory_order_relaxed);
+    if (R<u32>(o + 0x30) == 0) {
+        return (1ull << 63) | 1;
+    }
+    const float dt = R<float>(arg);
+    if (static_cast<u32>(CallA(0x013d9260, o)) == 0) {
+        return (1ull << 63) | 1;
+    }
+    fdc_steps.fetch_add(1, std::memory_order_relaxed);
+    if (R<u64>(o + 0x38) != 0) {
+        const u64 body = R<u64>(o + 0x28);
+        const u64 shape = body != 0 ? ShapeOf(body) : 0;
+        CallA(0x013d72e0, dt, R<u64>(o + 0x38), shape);
+    }
+    if (const u64 x = R<u64>(o + 0x40); x != 0) {
+        CallA(0x013ddb90, dt, x);
+    }
+    const float f50 = R<float>(o + 0x50);
+    const float time = f50 > Gf(0x024ec064) ? f50 : Gf(0x024ec064);
+    W<float>(o + 0x50, time);
+    float k = R<float>(o + 0x4c);
+    const u32 mode = R<u32>(o + 0x48);
+    bool step = false;
+    if (mode == 0 && k > 0.f) {
+        k = k - dt / time;
+        step = true;
+    } else if (mode == 1 && !(k >= Gf(0x024ec068))) {
+        k = k + dt / time;
+        step = true;
+    }
+    if (step) {
+        W<float>(o + 0x4c, k);
+        const float upper = k < Gf(0x024ec068) || k != k ? k : 1.f;
+        k = k >= 0.f ? upper : 0.f;
+        W<float>(o + 0x4c, k);
+    }
+    const u64 second = FadePack(o, 0x5c, 0x6c, 0x60, 0x70, k);
+    if (const u64 t = R<u64>(o + 0x78); t != 0) {
+        W<u64>(t + 0x98, FadePack(o, 0x54, 0x64, 0x58, 0x68, k));
+    }
+    if (const u64 t = R<u64>(o + 0x80); t != 0) {
+        W<u64>(t + 0x98, second);
+    }
+    return (1ull << 63) | 1;
+}
+
+namespace {
+std::atomic<u64> shc_runs{0}, shc_calls{0};
+} // namespace
+u64 PS4_SYSV_ABI ShapeCallback(u64 o, u64 arg, u64, u64, u64, u64, u64, u64) {
+    if (Off("shapecb")) {
+        return 0;
+    }
+    shc_runs.fetch_add(1, std::memory_order_relaxed);
+    if (R<u32>(o + 0x30) != 0) {
+        const float v = R<float>(arg);
+        if (static_cast<u32>(CallA(0x013d9260, o)) != 0 && R<u64>(o + 0x38) != 0) {
+            const u64 body = R<u64>(o + 0x28);
+            const u64 shape = body != 0 ? ShapeOf(body) : 0;
+            shc_calls.fetch_add(1, std::memory_order_relaxed);
+            CallA(0x013d8650, v, R<u64>(o + 0x38), shape);
+        }
+    }
+    return (1ull << 63) | 1;
+}
+
+namespace {
+std::atomic<u64> afx_runs{0}, afx_emitters{0}, afx_bursts{0}, afx_spawns{0};
+/// The class chain of `o` (+ 0x18, parent at + 0) reaches the class in `class_global` (read now).
+bool ChainHas(u64 o, u64 class_global) {
+    const u64 wanted = R<u64>(Global(class_global));
+    for (u64 c = R<u64>(o + 0x18);;) {
+        if (c == wanted) {
+            return true;
+        }
+        c = R<u64>(c);
+        if (c == wanted) {
+            return true;
+        }
+        if (c == 0) {
+            return false;
+        }
+    }
+}
+/// Posts the Lua call object (vtable 026cfa80, 0x18 bytes: refs + 8, names + 0xc / + 0x10 / + 0x14) to the script queue [App + 0xd0], with
+/// the thread allocator set to allocator 0 around the allocation, as the engine does.
+void PostLuaCall(u32 a, u32 b, u32 c) {
+    const u64 queue = R<u64>(R<u64>(Global(App)) + 0xd0);
+    const u64 names = Global(NameTableAt);
+    const auto ref = [&](u32 id) { std::atomic_ref<s32>(*reinterpret_cast<s32*>(names + 0x20ull * id + 0x10)).fetch_add(1); };
+    ref(a);
+    ref(b);
+    ref(c);
+    const u64 tls = GuestTcb() - 0x40;
+    const u64 zero = R<u64>(Global(0x069ac2c0));
+    u64 saved = R<u64>(tls);
+    if (saved == 0) {
+        W<u64>(tls, zero);
+        saved = zero;
+    }
+    W<u64>(tls, zero);
+    const u64 call = CallA(0x024bd918, u64{0x18});
+    W<u32>(call + 8, 0);
+    W<u64>(call, Global(0x026cfa80));
+    ref(a);
+    W<u32>(call + 0xc, a);
+    ref(b);
+    W<u32>(call + 0x10, b);
+    ref(c);
+    W<u32>(call + 0x14, c);
+    CallA(0x01d2c2b0, queue, call);
+    if (const u32 refs = R<u32>(call + 8); refs == 0 || refs == 0xdeadc0deu) {
+        VcallVoid(call, 0x8);
+    }
+    W<u64>(tls, saved);
+    NameUnref(c);
+    NameUnref(b);
+    NameUnref(a);
+    NameUnref(a);
+}
+} // namespace
+/// Callback 0x018a4d30 (rdi = area effect owner, rsi = &dt): one message from + 0x240 picks a source (class [06885aa0]) and a scale object
+/// (class [06883b28]); every emitter (+ 0x40, class [06883b20]) runs its cooldown, its spawn rate and, when a source is set, a new burst
+/// (count and gap from the source's band); each spawn takes a random point on the emitter's quadric patch, makes a world object facing the
+/// patch normal and hands it to the emitter's target (+ 0x268) and Lua AreaFx.fire. Returns 1.
+u64 PS4_SYSV_ABI AreaFxEmitters(u64 o, u64 arg, u64, u64, u64, u64, u64, u64) {
+    if (Off("areafx")) {
+        return 0;
+    }
+    afx_runs.fetch_add(1, std::memory_order_relaxed);
+    if ((R<u8>(o + 0x24) & 1) == 0) {
+        return (1ull << 63) | 1;
+    }
+    const float dt = R<float>(arg);
+    u64 msg = 0, source = 0, scale = 0;
+    if (const u64 q = R<u64>(o + 0x240); q != 0 && static_cast<u32>(CallA(0x013c8d70, q, reinterpret_cast<u64>(&msg))) != 0) {
+        source = NamedOfClass(R<u32>(msg + 0x14), 0x06885aa0);
+        scale = NamedOfClass(R<u32>(msg + 0x10), 0x06883b28);
+    }
+    const u32 n = R<u32>(o + 0x48);
+    const auto rnd = [] { return static_cast<float>(static_cast<s32>(CallA(0x024bda48))); };
+    for (u32 i = 0; i != n; ++i) {
+        const u64 e = R<u64>(R<u64>(o + 0x40) + 8ull * static_cast<u64>(static_cast<s64>(static_cast<s32>(i))));
+        if (e == 0 || !ChainHas(e, 0x06883b20) || (R<u8>(e + 0x264) & 2) != 0 || R<u64>(e + 0x268) == 0) {
+            continue;
+        }
+        afx_emitters.fetch_add(1, std::memory_order_relaxed);
+        if (const u32 f = R<u32>(e + 0x20); (f & 0x20) != 0) {
+            W<u32>(e + 0x25c, R<u32>(e + 0x254));
+            W<u32>(e + 0x20, f & ~0x20u);
+        }
+        const u32 count = R<u32>(e + 0x48);
+        const u64 limit = R<u64>(e + 0x310);
+        float cool;
+        if (count < static_cast<u32>(limit)) {
+            cool = R<float>(e + 0x240);
+        } else {
+            W<u32>(e + 0x240, static_cast<u32>(limit >> 32));
+            cool = R<float>(e + 0x240);
+        }
+        if (cool > 0.f) {
+            const float left = cool - dt;
+            W<float>(e + 0x240, 0.f > left ? 0.f : left);
+            continue;
+        }
+        if (const float rate = R<float>(e + 0x25c); !(0.f >= rate)) {
+            const float v = rate * dt + R<float>(e + 0x260);
+            const s64 whole = static_cast<s64>(v);
+            W<u32>(e + 0x244, R<u32>(e + 0x244) + static_cast<u32>(whole));
+            W<float>(e + 0x260, v - static_cast<float>(static_cast<u32>(whole)));
+            const float drop = R<float>(e + 0x258);
+            W<float>(e + 0x25c, rate - (0.f > drop ? 0.f : drop) * dt);
+        }
+        bool burst = source != 0;
+        if (burst && R<u32>(e + 0x31c) != 0) {
+            const u64 id = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(Vcall(source, 0x80))(source);
+            burst = R<u32>(id) == R<u32>(e + 0x31c);
+        }
+        if (burst) {
+            afx_bursts.fetch_add(1, std::memory_order_relaxed);
+            const u64 level = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(Vcall(source, 0xa8))(source);
+            const float s = R<float>(scale + 0x238) * R<float>(level);
+            u32 band = static_cast<u32>(static_cast<s64>(s * Gf(0x024ef798)));
+            if (band >= 3) {
+                band = 3;
+            }
+            const float lo = R<float>(e + 0x280 + 4ull * band);
+            const float span = R<float>(e + 0x270 + 4ull * band) - lo;
+            const float r1 = rnd();
+            W<u32>(e + 0x244, static_cast<u32>(static_cast<s64>((lo + Gf(0x024ef7a0)) + (Gf(0x024ef79c) * r1) * span)));
+            const float glo = R<float>(e + 0x2a0 + 4ull * band);
+            const float gspan = R<float>(e + 0x290 + 4ull * band) - glo;
+            const float r2 = rnd();
+            W<float>(e + 0x248, (r2 * Gf(0x024ef79c)) * gspan + glo);
+            W<u32>(e + 0x24c, band);
+            W<float>(e + 0x250, s);
+        }
+        if (R<u32>(e + 0x244) == 0) {
+            continue;
+        }
+        if (const float gap = R<float>(e + 0x248); !(0.f >= gap)) {
+            W<float>(e + 0x248, gap - dt);
+            continue;
+        }
+        W<u32>(e + 0x244, R<u32>(e + 0x244) - 1);
+        {
+            const u32 b = R<u32>(e + 0x24c);
+            const float hi = R<float>(e + 0x2b0 + 4ull * b), lo = R<float>(e + 0x2c0 + 4ull * b);
+            const float r = rnd();
+            W<float>(e + 0x248, ((hi - lo) * Gf(0x024ef79c)) * r + lo);
+        }
+        if (count >= static_cast<u32>(limit)) {
+            continue;
+        }
+        if ((rnd() * Gf(0x024ef7a4) + Gf(0x024ef7a8)) > R<float>(e + 0x318)) {
+            continue;
+        }
+        afx_spawns.fetch_add(1, std::memory_order_relaxed);
+        // a random point on the patch: x, z in [-0.5, 0.5] scaled + offset, y from the quadric, then the emitter's matrix (+ 0x70..)
+        const float u = Gf(0x024ef7a0) - rnd() * Gf(0x024ef79c);
+        const float w = Gf(0x024ef7a0) - rnd() * Gf(0x024ef79c);
+        const float z = w * R<float>(e + 0x308) + R<float>(e + 0x2fc);
+        const float x = u * R<float>(e + 0x300) + R<float>(e + 0x2ec);
+        const float z2 = z * z, x2 = x * x;
+        const float y = ((x2 * R<float>(e + 0x2e0) + R<float>(e + 0x2e8)) * x) +
+                        ((x2 * R<float>(e + 0x2e4) + z2 * R<float>(e + 0x2f4)) + ((z2 * R<float>(e + 0x2f0) + R<float>(e + 0x2f8)) * z));
+        alignas(16) float pos[4];
+        pos[0] = (y * R<float>(e + 0x80) + (x * R<float>(e + 0x70) + z * R<float>(e + 0x90))) + R<float>(e + 0xa0);
+        pos[1] = (y * R<float>(e + 0x84) + (x * R<float>(e + 0x74) + z * R<float>(e + 0x94))) + R<float>(e + 0xa4);
+        pos[2] = (y * R<float>(e + 0x88) + (x * R<float>(e + 0x78) + z * R<float>(e + 0x98))) + R<float>(e + 0xa8);
+        pos[3] = 1.f;
+        const float t = R<float>(e + 0x2dc);
+        const float nx = (R<float>(e + 0x2d0) - R<float>(e + 0x80)) * t + R<float>(e + 0x80);
+        const float ny = (R<float>(e + 0x2d4) - R<float>(e + 0x84)) * t + R<float>(e + 0x84);
+        const float nz = (R<float>(e + 0x2d8) - R<float>(e + 0x88)) * t + R<float>(e + 0x88);
+        const u32 w8c = R<u32>(e + 0x8c);
+        const float sq = (nx * nx + nz * nz) + ny * ny;
+        float inv = 0.f;
+        if (sq + Gf(0x024ef7ac) > 0.f) {
+            const float y0 = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(sq)));
+            inv = ((y0 * y0) * sq + Gf(0x024ef7b4)) * (y0 * Gf(0x024ef7b0));
+        }
+        const float dx = inv * nx, dy = inv * ny, dz = inv * nz;
+        u32 key = 0;
+        const u64 obj = CallA(0x01d8ed90, R<u64>(Global(ClassTable)), R<u64>(Global(0x069a1f80)), reinterpret_cast<u64>(&key), u64{0});
+        W<u8>(obj + 0x16, R<u8>(obj + 0x16) | 1);
+        CallA(0x01d1b720, obj, e, u64{0});
+        alignas(16) float facing[8] = {};
+        CallA(0x01272270, R<float>(Global(0x06883bd0)), R<float>(Global(0x06883bd4)), R<float>(Global(0x06883bd8)), dx, dy, dz,
+              reinterpret_cast<u64>(facing));
+        CallA(0x01d1e460, obj, reinterpret_cast<u64>(facing), reinterpret_cast<u64>(pos));
+        VcallVoid(obj, 0x38);
+        W<u8>(obj + 0x24, R<u8>(obj + 0x24) | 0x40);
+        // the spawn message (0xb0 bytes, as the engine's listeners read it)
+        alignas(32) u8 m[0xb0] = {};
+        const u64 mm = reinterpret_cast<u64>(m);
+        W<u32>(mm + 0x58, 0xffffffffu);
+        W<u32>(mm + 0x98, ThreadAllocatorIndex());
+        SwapRef(mm, obj);
+        SwapRef(mm + 8, 0);
+        std::memcpy(m + 0x10, pos, 16);
+        W<float>(mm + 0x20, dx);
+        W<float>(mm + 0x24, dy);
+        W<float>(mm + 0x28, dz);
+        W<u32>(mm + 0x2c, w8c);
+        W<u32>(mm + 0x30, R<u32>(e + 0x250));
+        SwapRef(mm + 0x40, obj);
+        SwapRef(mm + 0x48, obj);
+        W<u64>(mm + 0x70, R<u64>(e + 0x320));
+        W<u64>(mm + 0x78, R<u64>(e + 0x328));
+        W<u32>(mm + 0x80, R<u32>(e + 0x330));
+        const u64 target = R<u64>(e + 0x268);
+        const u32 listeners = R<u32>(target + 0x30);
+        bool deliver = true;
+        if (listeners != 0) {
+            bool any_set = false, any_clear = false;
+            for (u32 k = 0; k != listeners; ++k) {
+                const u64 l = R<u64>(R<u64>(target + 0x28) + 8ull * static_cast<u64>(static_cast<s64>(static_cast<s32>(k))));
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u64)>(Vcall(l, 0x28))(l, R<u32>(R<u64>(Global(App)) + 0x1a8), R<u64>(mm));
+                if (R<u32>(R<u64>(R<u64>(target + 0x28) + 8ull * static_cast<u64>(static_cast<s64>(static_cast<s32>(k)))) + 0x48) != 0) {
+                    any_set = true;
+                } else {
+                    any_clear = true;
+                }
+            }
+            deliver = any_set && !(any_clear && (R<u32>(target + 0x24) & 2) != 0);
+        }
+        if (deliver && (R<u32>(target + 0x24) & 1) == 0) {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(target, 0x28))(target, mm);
+        }
+        if (const u64 owner = R<u64>(e + 0x38); owner != 0) {
+            const u32 fire = InternFixed(Global(0x02577542), 0xb); // "AreaFx.fire"
+            PostLuaCall(fire, R<u32>(e + 0xc), R<u32>(R<u64>(e + 0x38) + 0x210));
+        }
+        CallA(0x012a37d0, mm);
+    }
+    if (const u32 mode = R<u32>(o + 0x238); mode == 1 || mode == 2) {
+        u32 key = 0;
+        const u64 x = CallA(0x01d8ed90, R<u64>(Global(ClassTable)), R<u64>(Global(mode == 1 ? 0x06883b20 : 0x06883b28)), reinterpret_cast<u64>(&key),
+                            u64{0});
+        CallA(0x01d1b720, x, o, u64{0});
+        W<u32>(o + 0x238, 0);
+    }
+    if (n != R<u32>(o + 0x23c)) {
+        CallA(0x018a40d0, o);
+    }
+    if (msg != 0) {
+        const u64 m = msg;
+        msg = 0;
+        Release(m);
+    }
+    return (1ull << 63) | 1;
+}
+
+namespace {
+std::atomic<u64> pr_hits[4]{};
+template <int I>
+u64 PS4_SYSV_ABI CountProbe(u64, u64, u64, u64, u64, u64, u64, u64) {
+    pr_hits[I].fetch_add(1, std::memory_order_relaxed);
+    return 0;
+}
+} // namespace
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (n.starts_with("probe_count_")) {
+        static constexpr u64 (PS4_SYSV_ABI* kProbes[4])(u64, u64, u64, u64, u64, u64, u64, u64) = {CountProbe<0>, CountProbe<1>, CountProbe<2>, CountProbe<3>};
+        return reinterpret_cast<u64>(kProbes[(n.back() - '0') & 3]);
+    }
+    if (n == "systems_areafx") {
+        return reinterpret_cast<u64>(&AreaFxEmitters);
+    }
+    if (n == "systems_fade_cb") {
+        return reinterpret_cast<u64>(&FadeCallback);
+    }
+    if (n == "systems_shape_cb") {
+        return reinterpret_cast<u64>(&ShapeCallback);
+    }
     if (n == "systems_spell") {
         return reinterpret_cast<u64>(&SpellTick);
     }
@@ -3808,6 +4193,10 @@ nlohmann::json Report() {
             {"guide",
              {{"runs", gd_runs.load()}, {"guides", gd_guides.load()}, {"removed", gd_removed.load()}, {"switches", gd_switches.load()},
               {"panels", gd_panels.load()}, {"icons", gd_icons.load()}, {"total_us", gd_ns.load() / 1000}}},
+            {"shape_cb", {{"runs", shc_runs.load()}, {"calls", shc_calls.load()}}},
+            {"fade_cb", {{"runs", fdc_runs.load()}, {"steps", fdc_steps.load()}}},
+            {"areafx", {{"runs", afx_runs.load()}, {"emitters", afx_emitters.load()}, {"bursts", afx_bursts.load()}, {"spawns", afx_spawns.load()}}},
+            {"probe_counts", {pr_hits[0].load(), pr_hits[1].load(), pr_hits[2].load(), pr_hits[3].load()}},
             {"spell", {{"runs", sp_runs.load()}, {"idle", sp_idle.load()}, {"engine", sp_engine.load()}, {"skin", sp_skin.load()}}},
             {"overlay", {{"runs", ov_runs.load()}, {"engine", ov_engine.load()}, {"fades", ov_fades.load()}, {"spinners", ov_spinners.load()}, {"loads", ov_loads.load()}, {"pictures", ov_pictures.load()}}},
             {"fur", {{"runs", fur_runs.load()}, {"parts", fur_parts.load()}, {"setups", fur_setups.load()}, {"records", fur_records.load()}, {"us_per_run", fur_runs.load() ? fur_ns.load() / 1000 / fur_runs.load() : 0}}}};

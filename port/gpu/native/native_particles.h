@@ -47,6 +47,10 @@ u64 PS4_SYSV_ABI TricoProcTick(u64 t, u64, u64, u64, u64, u64, u64, u64);
 /// pools, and each frame its bone vertices moved and splashes started where they meet water fast enough. Call hook "particles_trico_step".
 u64 PS4_SYSV_ABI TricoSimTick(u64 t, u64 mode, u64, u64, u64, u64, u64, u64);
 
+/// Job 0x019ec1b0 (rdi = job: + 0x10 -> array, + 0x18 begin, + 0x1c end, + 0x20 dt): each object's vt + 0x98(dt) steps the index by its
+/// result (an empty slot by 1). Call hook "particles_step_range".
+u64 PS4_SYSV_ABI StepRangeJob(u64, u64, u64, u64, u64, u64, u64, u64);
+
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
 
