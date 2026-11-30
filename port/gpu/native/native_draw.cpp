@@ -12198,6 +12198,26 @@ u64 PS4_SYSV_ABI SceneGroupAdvanceHook(Core::GuestHooks::MidContext* ctx) {
     return 0;
 }
 
+/// A1 level 2: our BuildBatches (native_scene_draw.cpp) run inside the same slot ring copy as the engine's 0x01e05330 under its hook.
+void SlotRingAround(u64 frame, void (*body)(void*), void* ctx) {
+    const VAddr base = image_base.load(std::memory_order_relaxed);
+    if (!SlotRingOn() || !IsHeapPointer(frame) || base == 0) {
+        body(ctx);
+        return;
+    }
+    SlotRingCheck("next call");
+    const u32 group = Rd<u32>(base + SceneSlotGroupGhidra - 0x1000000, 0);
+    const u32 before = Rd<u32>(frame, 0x31ea4);
+    body(ctx);
+    const u32 after = Rd<u32>(frame, 0x31ea4);
+    const u32 group_after = Rd<u32>(base + SceneSlotGroupGhidra - 0x1000000, 0);
+    if (group_after != group || after < before) {
+        c_sr_group_reset.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    SlotRingCopy(group, before, after);
+}
+
 u64 PS4_SYSV_ABI SceneSlotWrites(u64 frame, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
     (void)a1, (void)a2, (void)a3, (void)a4, (void)a5, (void)ret;
     if (SlotRingRun("SceneSlotWrites", frame, a1, a2, a3, a4, a5)) {

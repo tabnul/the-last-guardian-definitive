@@ -4,6 +4,7 @@
 // with TLG_SCENE_DRAW_OFF=task,body.
 
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -11,13 +12,18 @@
 #include <fmt/format.h>
 #include <immintrin.h>
 #include <string_view>
+#include <utility>
 #include <vector>
 #include <nlohmann/json.hpp>
 
 #include "common/logging/log.h"
 #include "native/native_guest.h"
+#include "native/native_hooks.h"
 #include "native/native_scene_draw.h"
 
+namespace Core::NativeDraw {
+void SlotRingAround(u64 frame, void (*body)(void*), void* ctx);
+}
 namespace Core::NativeSceneDraw {
 using namespace Core::NativeGuest;
 namespace {
@@ -34,6 +40,7 @@ u64 AlignUp16(u64 x) {
     return (x + 15) & ~u64{15};
 }
 void AddLight(u64 v, u64 l);
+void BatchCall(u64 fd, u64 list, u64 obj, u64 mask, float dist);
 void AddViewChecked(u64 fd, u64 cam, u64 v, u32 flags);
 /// A view record: ours (level 2), or the engine's 0x01dff9a0 with TLG_SCENE_DRAW_OFF=views.
 void ViewCall(u64 fd, u64 cam, u64 v, u32 flags) {
@@ -60,7 +67,7 @@ using BatchFn = void(PS4_SYSV_ABI*)(u64, u64, u64, u64, float);
 /// FrameData_BuildBatches 0x01e05330 for each 16-byte entry of a draw list (count read once): (fd, 0, object, 0, xmm0 = 0).
 void AddBatches(u64 fd, u64 list, u32 n) {
     for (u32 i = 0; i < n; ++i) {
-        reinterpret_cast<BatchFn>(Global(0x01e05330))(fd, 0, R<u64>(list + 16ull * i), 0, 0.f);
+        BatchCall(fd, 0, R<u64>(list + 16ull * i), 0, 0.f);
     }
 }
 /// The 64 bytes at 0x069b1700 (a default 4x4 matrix) into a view record field.
@@ -220,7 +227,7 @@ void SplitView(u64 fd, u64 n, u32 flags, u32 mask) {
     const u64 list = R<u64>(n + 0x1b0);
     const u32 count = R<u32>(n + 0x1b8);
     for (u32 i = 0; i < count; ++i) {
-        reinterpret_cast<BatchFn>(Global(0x01e05330))(fd, 0, R<u64>(list + 16ull * i), mask, 0.f);
+        BatchCall(fd, 0, R<u64>(list + 16ull * i), mask, 0.f);
     }
     W<u64>(fd + 0x31e20, R<u64>(fd + 0x31e28));
     W<u64>(fd + 0x31e28, 0);
@@ -452,7 +459,7 @@ void MainView(u64 fd, u64 scene, u64 p, u64 main) {
             const u64 list = R<u64>(p + 0x1b0 + 0x18ull * l);
             const u32 n = R<u32>(p + 0x1b8 + 0x18ull * l);
             for (u32 k = 0; k < n; ++k) {
-                reinterpret_cast<BatchFn>(Global(0x01e05330))(fd, l, R<u64>(list + 16ull * k), 0, R<float>(list + 16ull * k + 8));
+                BatchCall(fd, l, R<u64>(list + 16ull * k), 0, R<float>(list + 16ull * k + 8));
             }
         }
         if (R<u32>(scene + 0x290) != 0) {
@@ -525,7 +532,7 @@ void MainView(u64 fd, u64 scene, u64 p, u64 main) {
         if (R<u32>(R<u64>(Global(App)) + 0x1f4) != 0) {
             for (u32 i = 0, n = R<u32>(scene + 0x1e0); i < n; ++i) {
                 const u64 item = R<u64>(R<u64>(scene + 0x1d8) + 8ull * i);
-                reinterpret_cast<BatchFn>(Global(0x01e05330))(fd, R<u32>(item + 0x48), item, 0, 0.f);
+                BatchCall(fd, R<u32>(item + 0x48), item, 0, 0.f);
             }
         }
         const u64 t = R<u64>(fd + 0x31ef0);
@@ -1670,6 +1677,558 @@ void FreeLocalArray(LocalArray& a) {
         FreeBlock(a.data);
     }
 }
+// ===== level 2: BuildBatches (0x01e05330) =====
+std::atomic<u64> batch_runs{0}, batch_heads{0}, batch_objects{0};
+/// One more element in an engine array (data + 0, count + 8, capacity + 0xc, allocator + 0x10): grown by (count / 2 + 1, at most
+/// `step_max`) when full (blocks aligned `align`, the block's allocator from its header word - 0xe). Returns the data; `index` = old count.
+u64 GrowN(u64 array_at, u32 elem, u32 align, u32 step_max, u32& index) {
+    const u32 old = R<u32>(array_at + 8);
+    const u32 n = old + 1;
+    W<u32>(array_at + 8, n);
+    index = old;
+    u64 data = R<u64>(array_at);
+    if (n > R<u32>(array_at + 0xc)) {
+        const u32 half = (n >> 1) + 1;
+        const u32 step = half < step_max ? half : step_max;
+        const u32 want = step + n;
+        const u32 cap = want < 0x1fffffffu ? want : 0x1fffffffu;
+        W<u32>(array_at + 0xc, cap);
+        const u64 bytes = u64{static_cast<u32>(cap * elem)};
+        if (data == 0) {
+            const u64 a = AllocatorAt(R<u32>(array_at + 0x10));
+            data = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(a, 0x20))(a, bytes, align, 1);
+        } else {
+            const u64 a = AllocatorAt(R<u16>(data - 0xe));
+            data = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(a, 0x28))(a, data, bytes, align, 1);
+        }
+        W<u64>(array_at, data);
+    }
+    return data;
+}
+void PushPtr(u64 array_at, u64 value) {
+    u32 i = 0;
+    const u64 d = GrowN(array_at, 8, 8, 0x80000, i);
+    W<u64>(d + 8ull * i, value);
+}
+/// `value` inserted at `pos` of an engine array (count read before the insert), elements above moved up (the engine's memmove 0x024bf538).
+void InsertAt(u64 array_at, u32 elem, u32 step_max, u32 pos, u64 value) {
+    const u32 above = R<u32>(array_at + 8) - pos;
+    u32 i = 0;
+    const u64 d = GrowN(array_at, elem, elem, step_max, i);
+    if (above == 0) {
+        if (elem == 8) {
+            W<u64>(d + 8ull * i, value);
+        } else {
+            W<u32>(d + 4ull * i, static_cast<u32>(value));
+        }
+        return;
+    }
+    std::memmove(reinterpret_cast<void*>(d + elem + u64{elem} * pos), reinterpret_cast<const void*>(d + u64{elem} * pos), u64{above * elem});
+    const u64 at = R<u64>(array_at) + u64{elem} * pos;
+    if (elem == 8) {
+        W<u64>(at, value);
+    } else {
+        W<u32>(at, static_cast<u32>(value));
+    }
+}
+/// The next scene slot (ring 0x069b1630 + group 0x069b1678, index fd + 0x31ea4): when the ring is used up, 256 more slot objects (0x140
+/// bytes each, with a 0x130-byte GPU buffer made by 0x0246ddd0 at + 0x130) are added first.
+u64 NextSlot(u64 fd) {
+    u32 group = R<u32>(Global(0x069b1678));
+    u32 at = R<u32>(fd + 0x31ea4);
+    {
+        const u64 ring = Global(0x069b1630) + 0x18ull * group;
+        if (R<u32>(ring + 8) <= at) {
+            const u32 want = R<u32>(ring + 8) + 0x100;
+            if (R<u32>(ring + 0xc) < want) {
+                W<u32>(ring + 0xc, want);
+                const u64 bytes = u64{static_cast<u32>(want << 3)};
+                const u64 data = R<u64>(ring);
+                u64 fresh;
+                if (data == 0) {
+                    const u64 a = AllocatorAt(R<u32>(ring + 0x10));
+                    fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(a, 0x20))(a, bytes, 8, 1);
+                } else {
+                    const u64 a = AllocatorAt(R<u16>(data - 0xe));
+                    fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(a, 0x28))(a, data, bytes, 8, 1);
+                }
+                W<u64>(ring, fresh);
+            }
+            for (int k = 0; k < 0x100; ++k) {
+                const u64 o = CallA(0x024bd918, u64{0x140});
+                std::memset(reinterpret_cast<void*>(o), 0, 0x138);
+                struct alignas(16) BufferDesc {
+                    u32 size, pad0, kind, pad1;
+                    u64 extra;
+                } desc{0x130, 0, 4, 0, 0};
+                CallA(0x0246ddd0, R<u64>(R<u64>(Global(0x0689eed8)) + 0x2c8), reinterpret_cast<u64>(&desc), u64{0}, o + 0x130);
+                PushPtr(Global(0x069b1630) + 0x18ull * R<u32>(Global(0x069b1678)), o);
+            }
+            group = R<u32>(Global(0x069b1678));
+            at = R<u32>(fd + 0x31ea4);
+        }
+    }
+    const u64 slot = R<u64>(R<u64>(Global(0x069b1630) + 0x18ull * group) + 8ull * static_cast<u64>(static_cast<s64>(static_cast<s32>(at))));
+    W<u32>(fd + 0x31ea4, at + 1);
+    return slot;
+}
+/// A mesh's render object (0x500 bytes, made on first use: constructor 0x01c80b60, vtable 0x026f0170, set up by 0x01eeb440 / 0x01eeb610).
+void MakeRenderObject(u64 mesh) {
+    batch_objects.fetch_add(1, std::memory_order_relaxed);
+    W<u32>(mesh + 0x1e4, 1);
+    const u64 o = CallA(0x024bd918, u64{0x500});
+    CallA(0x01c80b60, o);
+    W<u64>(o, Global(0x026f0170));
+    for (const u32 base : {0x20u, 0xd0u, 0x180u, 0x230u, 0x2e0u, 0x390u}) {
+        std::memset(reinterpret_cast<void*>(o + base), 0, 0xa0);
+        W<u64>(o + base + 0xa0, 0);
+    }
+    W<u32>(o + 0x440, 0);
+    W<u32>(o + 0x444, 0);
+    W<u32>(o + 0x448, 1);
+    W<u64>(o + 0x4e0, 0);
+    W<u32>(o + 0x4e8, 0);
+    W<u64>(o + 0x4f0, 0);
+    W<u32>(o + 0x4f8, 0);
+    CallA(0x01eeb440, o, mesh);
+    W<u64>(mesh + 0x38, o);
+    CallA(0x01eeb610, o, mesh);
+}
+/// 0x01e05330: the batches of one scene object `obj` for draw list `list` of the current view (fd + 0x31e20), `mask` the view's LOD bits,
+/// `dist` its distance. Its instances (the LOD sub-list when the mask picks one, else the instance source / + 0x68) are sorted into six
+/// mesh kinds; each kind gets 0x38-byte instance records and a 0x80-byte batch head (kinds 2 and 4: one head per instance, kept sorted
+/// by the mesh key in the view's sorted lists) with a scene slot, pushed to the view's list for its kind and the object's flags; the
+/// head's shader data comes from 0x01e03e40.
+void BuildBatches(u64 fd, u32 list, u64 obj, u32 mask, float dist) {
+    batch_runs.fetch_add(1, std::memory_order_relaxed);
+    if (R<u64>(obj + 0x28) == 0) {
+        return;
+    }
+    const u64 src = R<u64>(obj + 0x98);
+    const u32 flags = R<u32>(obj + 0x38);
+    const bool via_src = src != 0 && R<u64>(src + 0x38) == obj;
+    u64 inst = via_src ? reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(Vcall(src, 0x40))(src) : obj + 0x68;
+    LocalArray lod = NewLocalArray();
+    const u64 lod_at = reinterpret_cast<u64>(&lod);
+    const u32 objmask = R<u32>(obj + 0xb0);
+    bool proceed = true;
+    if ((objmask & mask) >= 2 && R<u32>(obj + 0xe8) != 0) {
+        const u32 pick = static_cast<u32>(std::popcount(objmask & (mask - 1)));
+        if (R<u32>(obj + 0xe8) > pick) {
+            const u64 lists = R<u64>(obj + 0xe0);
+            const u32 n0 = R<u32>(R<u64>(lists + 8ull * pick) + 0x30);
+            if (n0 == 0) {
+                proceed = false;
+            } else {
+                if (lod.capacity < n0) {
+                    lod.capacity = n0;
+                    const u64 bytes = u64{static_cast<u32>(n0 << 3)};
+                    const u64 a = AllocatorAt(lod.allocator);
+                    lod.data = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(a, 0x20))(a, bytes, 8, 1);
+                }
+                for (u32 i = 0; i < R<u32>(R<u64>(lists + 8ull * pick) + 0x30); ++i) {
+                    const u64 p = R<u64>(R<u64>(R<u64>(lists + 8ull * pick) + 0x28) + 8ull * static_cast<u64>(static_cast<s64>(static_cast<s32>(i))));
+                    AddRef(p);
+                    u32 at = 0;
+                    const u64 d = GrowN(lod_at, 8, 8, 0x80000, at);
+                    W<u64>(d + 8ull * at, p);
+                    AddRef(p);
+                    Release(p);
+                }
+                inst = lod_at;
+            }
+        }
+    }
+    if (proceed) {
+        u64 model;
+        u32 kind;
+        if (via_src) {
+            model = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(Vcall(src, 0x30))(src);
+            kind = static_cast<u32>(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(Vcall(src, 0x38))(src));
+        } else {
+            model = R<u64>(R<u64>(obj + 0x88) != 0 ? obj + 0x88 : obj + 0x80);
+            kind = R<u32>(obj + 0x50);
+        }
+        u64 mat = 0;
+        if ((flags & 0x40) == 0) {
+            if (const u64 p = R<u64>(obj + 0xa8); p != 0) {
+                AddRef(p);
+                Release(p);
+                mat = R<u32>(p + 0x48) == R<u32>(R<u64>(model + 0x48) + 0x48) ? p : 0;
+            }
+        }
+        const u32 n = R<u32>(inst + 8);
+        if (n != 0) {
+            u32 counts[6] = {0, 0, 0, 0, 0, 0};
+            const u64 recs = AlignUp16(R<u64>(fd + 0x5b8));
+            W<u64>(fd + 0x5b8, recs + static_cast<u32>(n * 0x18));
+            for (u32 i = 0; i < n; ++i) {
+                const u64 e = R<u64>(R<u64>(inst) + 8ull * static_cast<u64>(static_cast<s64>(static_cast<s32>(i))));
+                const u64 sub = R<u64>(e + 0x50);
+                u64 mesh = R<u64>(R<u64>(e + 0x38) != 0 ? e + 0x38 : e + 0x28);
+                u32 k = 0;
+                bool classify = mesh != 0;
+                if (mesh == 0 && sub != 0 && (mesh = R<u64>(sub + 0x50)) != 0) {
+                    AddRef(mesh);
+                    Release(mesh);
+                    classify = true;
+                }
+                if (!classify) {
+                    mesh = CallA(0x01d67680, u64{0});
+                } else {
+                    switch (R<u32>(mesh + 0x15c)) {
+                    case 1: k = 3; break;
+                    case 2: k = R<u32>(mesh + 0x158) != 0 ? 2 : 1; break;
+                    case 3: k = 4; break;
+                    case 4: k = 5; break;
+                    default: k = 0; break;
+                    }
+                }
+                const u32 mf = R<u32>(mesh + 0xd4);
+                const u64 r = recs + 0x18ull * i;
+                if ((mf & 0x200) == 0 && ((mf & 0x800) == 0 || (R<u8>(R<u64>(fd + 0x31e20) + 0xa40) & 0xc) == 0)) {
+                    ++counts[k];
+                    W<u64>(r + 8, sub);
+                    W<u64>(r + 0x10, mesh);
+                    W<u32>(r, k);
+                } else {
+                    W<u32>(r, 0xffffffffu);
+                }
+            }
+            u64 groups[6] = {0, 0, 0, 0, 0, 0};
+            for (u32 k = 0; k < 6; ++k) {
+                if (counts[k] == 0) {
+                    continue;
+                }
+                const u64 g = AlignUp16(R<u64>(fd + 0x5b8));
+                W<u64>(fd + 0x5b8, g + static_cast<u32>(counts[k] * 0x38));
+                for (u32 j = 0; j < counts[k]; ++j) {
+                    W<u64>(g + 0x38ull * j, 0x3f800000ffffffffull);
+                }
+                W<u32>(fd + 0x29de4, R<u32>(fd + 0x29de4) + counts[k]);
+                groups[k] = g;
+            }
+            u32 fill[6] = {0, 0, 0, 0, 0, 0};
+            for (u32 i = 0; i < n; ++i) {
+                const u64 r = recs + 0x18ull * i;
+                const u32 k = R<u32>(r);
+                if (k == 0xffffffffu) {
+                    continue;
+                }
+                const u64 g = groups[k] + 0x38ull * fill[k]++;
+                const u64 sub = R<u64>(r + 8), mesh = R<u64>(r + 0x10);
+                const u64 e = R<u64>(R<u64>(inst) + 8ull * i);
+                W<u8>(g + 0x20, R<u8>(e + 0x58));
+                W<u32>(g + 0x10, R<u32>(e + 0x5c));
+                W<u32>(g + 0x14, R<u32>(e + 0x60));
+                W<u64>(g + 0x18, mesh);
+                if (sub != 0) {
+                    W<u8>(g + 0x21, R<u8>(sub + 0x78));
+                    W<u64>(g, R<u64>(sub + 0x70));
+                    W<u64>(g + 8, R<u64>(sub + 0x40));
+                }
+                W<u32>(g + 0x24, 0xffffffffu);
+                W<u64>(g + 0x28, e);
+                if (R<u64>(mesh + 0x38) == 0) {
+                    MakeRenderObject(mesh);
+                    W<u32>(g + 0x30, 1);
+                } else {
+                    W<u32>(g + 0x30, R<u32>(R<u64>(mesh + 0x38) + 0x448) == 0 ? 0u : 1u);
+                }
+            }
+            const bool special = mat != 0 && list == 0;
+            for (u32 k = 0; k < 6; ++k) {
+                u32 count = counts[k];
+                if (count == 0) {
+                    continue;
+                }
+                u32 nth = 0, sorted = 0;
+                bool more = false;
+                do {
+                    const u64 g0 = groups[k];
+                    u64 grec = g0;
+                    const u64 head = AlignUp16(R<u64>(fd + 0x5b8));
+                    W<u64>(fd + 0x5b8, head + 0x80);
+                    std::memcpy(reinterpret_cast<void*>(head), reinterpret_cast<const void*>(Global(0x02500220)), 32);
+                    W<u32>(fd + 0x29dd4, R<u32>(fd + 0x29dd4) + 1);
+                    batch_heads.fetch_add(1, std::memory_order_relaxed);
+                    const u64 slot = NextSlot(fd);
+                    W<u64>(head + 0x68, slot);
+                    const u64 cb = R<u64>(R<u64>(slot + 0x130) + 0x30);
+                    W<u32>(cb + 0xd0, kind);
+                    more = false;
+                    if ((flags & 0x101020) == 0) {
+                        const u64 v = R<u64>(fd + 0x31e20);
+                        const u64 vo = R<u64>(v + 0x290);
+                        if (vo == 0 || R<s32>(vo + 0x40) > 1) {
+                            PushPtr(v + 0x478 + 0x18ull * list, head);
+                        } else if (k == 2 || k == 4) {
+                            if (k == 4) {
+                                sorted = 1;
+                            }
+                            const u32 key = R<u32>(R<u64>(g0 + 0x18) + 0x160);
+                            grec = g0 + 0x38ull * nth;
+                            const u64 keys = v + 0x730 + 0x18ull * sorted, heads = v + 0x760 + 0x18ull * sorted;
+                            const u32 kn = R<u32>(keys + 8);
+                            u32 pos = 0;
+                            while (pos < kn && key > R<u32>(R<u64>(keys) + 4ull * static_cast<u64>(static_cast<s64>(static_cast<s32>(pos))))) {
+                                ++pos;
+                            }
+                            InsertAt(heads, 8, 0x80000, pos, head);
+                            InsertAt(R<u64>(fd + 0x31e20) + 0x730 + 0x18ull * sorted, 4, 0x100000, pos, key);
+                            count = 1;
+                            ++nth;
+                            more = nth < counts[k];
+                        } else if (k == 0) {
+                            PushPtr(special ? v + 0x6b8 : v + 0x478 + 0x18ull * list, head);
+                        } else if (k == 1) {
+                            PushPtr(v + 0x700, head);
+                        } else if (k == 3) {
+                            PushPtr(v + 0x718, head);
+                        } else {
+                            PushPtr(special ? v + 0x6b8 : (dist >= 200.0f ? v + 0x6e8 : v + 0x6d0), head);
+                        }
+                    }
+                    CallA(0x01e03e40, fd, obj, R<u64>(fd + 0x31e20), head, u64{static_cast<s32>(list) < 0xd ? 1u : 0u});
+                    W<u64>(head + 0x20, model);
+                    u32 shade = 0;
+                    if (R<u32>(obj + 0x34) == 1) {
+                        W<u64>(head + 0x28, R<u64>(obj + 0x1e0 + 8ull * (R<u32>(obj + 0x1f0) ^ 1)));
+                        shade = R<u32>(obj + 0x160);
+                    } else {
+                        W<u64>(head + 0x28, 0);
+                    }
+                    W<u32>(cb + 0xd4, shade);
+                    W<u32>(cb + 0xd8, R<u32>(obj + 0x64));
+                    W<u64>(head + 0x30, R<u64>(obj + 0x90));
+                    W<u64>(head + 0x40, mat);
+                    W<u64>(head + 0x38, 0);
+                    W<u64>(head + 0x48, src);
+                    W<u64>(head + 0x50, 0);
+                    W<u64>(head + 0x58, grec);
+                    W<u16>(head + 0x64, static_cast<u16>(count));
+                    W<u32>(head + 0x60, kind);
+                    W<u16>(head + 0x66, 0);
+                    W<u64>(head + 0x70, obj);
+                    u16 bits = 0;
+                    if (!(0.f >= R<float>(obj + 0x64))) {
+                        bits = 0x10;
+                        W<u16>(head + 0x66, bits);
+                    }
+                    for (const auto [flag, at] : {std::pair<u32, u32>{0x20, 0x640}, {0x1000, 0x610}, {0x100000, 0x628}}) {
+                        if ((flags & flag) != 0) {
+                            PushPtr(R<u64>(fd + 0x31e20) + at, head);
+                            bits = static_cast<u16>(R<u16>(head + 0x66) | 1);
+                            W<u16>(head + 0x66, bits);
+                        }
+                    }
+                    if (((0xcull >> (R<u8>(obj + 0x40) & 63)) & 1) != 0) {
+                        bits |= 4;
+                        W<u16>(head + 0x66, bits);
+                    }
+                    if ((R<u8>(obj + 0x3a) & 1) != 0) {
+                        bits |= 8;
+                        W<u16>(head + 0x66, bits);
+                    }
+                    const u64 shared = R<u64>(obj + 0xa0);
+                    if (shared != 0) {
+                        u64 node = R<u64>(fd + 0x29e10);
+                        while (node != 0 && R<u64>(node + 8) != shared) {
+                            node = R<u64>(node);
+                        }
+                        if (node == 0) {
+                            node = AlignUp16(R<u64>(fd + 0x5b8));
+                            W<u64>(fd + 0x5b8, node + 0x18);
+                            if (R<u64>(fd + 0x29e10) == 0) {
+                                W<u64>(fd + 0x29e10, node);
+                            }
+                            if (const u64 tail = R<u64>(fd + 0x29e18); tail != 0) {
+                                W<u64>(tail, node);
+                            }
+                            W<u64>(node, 0);
+                            W<u64>(node + 8, shared);
+                            W<u64>(fd + 0x29e18, node);
+                        }
+                        W<u64>(node + 0x10, head);
+                        W<u64>(head + 0x38, node);
+                    }
+                    if (R<u32>(obj + 0x34) == 1) {
+                        W<u8>(head + 0x66, R<u8>(head + 0x66) | 2);
+                    }
+                    if (shared != 0) {
+                        W<u8>(head + 0x66, R<u8>(head + 0x66) | 2);
+                    }
+                } while (more);
+            }
+        }
+    }
+    for (u32 i = 0; i < lod.count; ++i) {
+        const u64 slot = lod.data + 8ull * i;
+        if (const u64 p = R<u64>(slot); p != 0) {
+            W<u64>(slot, 0);
+            Release(p);
+        }
+    }
+    FreeLocalArray(lod);
+}
+/// One BuildBatches call: ours inside the same slot ring copy as the engine's hook, or the engine's 0x01e05330 with TLG_SCENE_DRAW_OFF=batches.
+struct BatchArgs {
+    u64 fd, obj;
+    u32 list, mask;
+    float dist;
+};
+std::atomic<u64> batch_verify_runs{0}, batch_verify_diffs{0};
+std::atomic<u32> batch_diff_kind[6];
+bool BatchVerify() {
+    static const char* v = std::getenv("TLG_SCENE_DRAW_VERIFY");
+    return v != nullptr && std::strstr(v, "batches") != nullptr;
+}
+/// BuildBatches checked against the engine's (TLG_SCENE_DRAW_VERIFY=batches): the engine's runs once to learn its arena block and slots, the
+/// state it changed is put back (frame counters, arena pointer, slot index, shared-node tail, the view's lists: count and contents), arena
+/// block and slot memory filled with 0xcd, the engine's runs again (its result kept), state back and filled again, ours runs; then the frame
+/// counters, arena block, slot memory, view lists and node tail are compared. Ours runs last, so its result is the one that stays.
+void BuildBatchesChecked(u64 fd, u32 list, u64 obj, u32 mask, float dist) {
+    static const u64 engine = [] { const u64 e = Core::GuestHooks::OriginalEntry("SceneSlotWrites"); return e != 0 ? e : Global(0x01e05330); }();
+    const auto run_engine = [&] { reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, float)>(engine)(fd, list, obj, mask, dist); };
+    const u64 v = R<u64>(fd + 0x31e20);
+    if (v == 0) {
+        BuildBatches(fd, list, obj, mask, dist);
+        return;
+    }
+    const u32 offs[] = {0x478u + 0x18u * list, 0x610, 0x628, 0x640, 0x6b8, 0x6d0, 0x6e8, 0x700, 0x718, 0x730, 0x748, 0x760, 0x778};
+    struct Arr {
+        u32 off, elem, count;
+        std::vector<u8> bytes;
+    };
+    std::vector<Arr> before;
+    for (const u32 off : offs) {
+        Arr a{off, off == 0x730 || off == 0x748 ? 4u : 8u, R<u32>(v + off + 8), {}};
+        a.bytes.resize(u64{a.count} * a.elem);
+        if (!a.bytes.empty()) {
+            std::memcpy(a.bytes.data(), reinterpret_cast<const void*>(R<u64>(v + off)), a.bytes.size());
+        }
+        before.push_back(std::move(a));
+    }
+    const u64 a0 = R<u64>(fd + 0x5b8);
+    const u32 de4 = R<u32>(fd + 0x29de4), dd4 = R<u32>(fd + 0x29dd4), slot0 = R<u32>(fd + 0x31ea4);
+    const u64 lhead = R<u64>(fd + 0x29e10), ltail = R<u64>(fd + 0x29e18);
+    const u64 tail_next = ltail != 0 ? R<u64>(ltail) : 0;
+    const auto rollback = [&] {
+        W<u64>(fd + 0x5b8, a0);
+        W<u32>(fd + 0x29de4, de4);
+        W<u32>(fd + 0x29dd4, dd4);
+        W<u32>(fd + 0x31ea4, slot0);
+        W<u64>(fd + 0x29e10, lhead);
+        W<u64>(fd + 0x29e18, ltail);
+        if (ltail != 0) {
+            W<u64>(ltail, tail_next);
+        }
+        for (const Arr& a : before) {
+            W<u32>(v + a.off + 8, a.count);
+            if (!a.bytes.empty()) {
+                std::memcpy(reinterpret_cast<void*>(R<u64>(v + a.off)), a.bytes.data(), a.bytes.size());
+            }
+        }
+    };
+    run_engine();
+    const u64 a1 = R<u64>(fd + 0x5b8);
+    const u32 slot1 = R<u32>(fd + 0x31ea4);
+    const u32 group = R<u32>(Global(0x069b1678));
+    std::vector<u64> slots;
+    for (u32 i = slot0; i < slot1; ++i) {
+        const u64 s = R<u64>(R<u64>(Global(0x069b1630) + 0x18ull * group) + 8ull * i);
+        slots.push_back(R<u64>(R<u64>(s + 0x130) + 0x30));
+    }
+    const auto fill = [&] {
+        std::memset(reinterpret_cast<void*>(a0), 0xcd, a1 - a0);
+        for (const u64 m : slots) {
+            std::memset(reinterpret_cast<void*>(m), 0xcd, 0x130);
+        }
+    };
+    struct Out {
+        u64 arena_end = 0, lhead = 0, ltail = 0, tail_next = 0;
+        u32 de4 = 0, dd4 = 0, slot = 0;
+        std::vector<u8> arena, slot_mem;
+        std::vector<std::vector<u8>> arrays;
+        std::vector<u32> counts;
+    };
+    const auto take = [&] {
+        Out o;
+        o.arena_end = R<u64>(fd + 0x5b8);
+        o.de4 = R<u32>(fd + 0x29de4);
+        o.dd4 = R<u32>(fd + 0x29dd4);
+        o.slot = R<u32>(fd + 0x31ea4);
+        o.lhead = R<u64>(fd + 0x29e10);
+        o.ltail = R<u64>(fd + 0x29e18);
+        o.tail_next = ltail != 0 ? R<u64>(ltail) : 0;
+        o.arena.assign(reinterpret_cast<const u8*>(a0), reinterpret_cast<const u8*>(a1));
+        for (const u64 m : slots) {
+            o.slot_mem.insert(o.slot_mem.end(), reinterpret_cast<const u8*>(m), reinterpret_cast<const u8*>(m) + 0x130);
+        }
+        for (const Arr& a : before) {
+            const u32 n = R<u32>(v + a.off + 8);
+            o.counts.push_back(n);
+            const u8* d = reinterpret_cast<const u8*>(R<u64>(v + a.off));
+            o.arrays.emplace_back(d, d + u64{n} * a.elem);
+        }
+        return o;
+    };
+    rollback();
+    fill();
+    run_engine();
+    const Out e = take();
+    rollback();
+    fill();
+    BuildBatches(fd, list, obj, mask, dist);
+    const Out o = take();
+    batch_verify_runs.fetch_add(1, std::memory_order_relaxed);
+    int kind = -1;
+    u64 at = 0;
+    if (o.arena_end != e.arena_end || o.slot != e.slot) {
+        kind = 0;
+    } else if (o.de4 != e.de4 || o.dd4 != e.dd4 || o.lhead != e.lhead || o.ltail != e.ltail || o.tail_next != e.tail_next) {
+        kind = 1;
+    } else if (o.arena != e.arena) {
+        kind = 2;
+        while (o.arena[at] == e.arena[at]) {
+            ++at;
+        }
+    } else if (o.slot_mem != e.slot_mem) {
+        kind = 3;
+        while (o.slot_mem[at] == e.slot_mem[at]) {
+            ++at;
+        }
+    } else if (o.counts != e.counts || o.arrays != e.arrays) {
+        kind = 4;
+        while (at < o.counts.size() && o.counts[at] == e.counts[at] && o.arrays[at] == e.arrays[at]) {
+            ++at;
+        }
+        at = at < o.counts.size() ? offs[at] : 0;
+    }
+    if (kind >= 0) {
+        batch_diff_kind[kind].fetch_add(1, std::memory_order_relaxed);
+        if (batch_verify_diffs.fetch_add(1, std::memory_order_relaxed) < 8) {
+            LOG_WARNING(Core, "scene_draw verify: batches kind {} at +0x{:x} (list {} obj {:#x} arena {:#x}/{:#x} slots {}/{})", kind, at, list, obj,
+                        o.arena_end - a0, e.arena_end - a0, o.slot - slot0, e.slot - slot0);
+        }
+    }
+}
+void BatchBody(void* p) {
+    const BatchArgs& a = *static_cast<const BatchArgs*>(p);
+    if (BatchVerify()) {
+        BuildBatchesChecked(a.fd, a.list, a.obj, a.mask, a.dist);
+    } else {
+        BuildBatches(a.fd, a.list, a.obj, a.mask, a.dist);
+    }
+}
+void BatchCall(u64 fd, u64 list, u64 obj, u64 mask, float dist) {
+    if (Off("batches")) {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, float)>(Global(0x01e05330))(fd, list, obj, mask, dist);
+        return;
+    }
+    BatchArgs a{fd, obj, static_cast<u32>(list), static_cast<u32>(mask), dist};
+    Core::NativeDraw::SlotRingAround(fd, &BatchBody, &a);
+}
 /// The engine's angle wrap into (-pi, pi]: -2 pi when above pi, + 2 pi added back when below -pi (in that order).
 float WrapAngle(float a) {
     float adj = 3.14159274f < a ? -6.28318548f : 0.f;
@@ -2399,7 +2958,10 @@ nlohmann::json Report() {
             view_diffs.push_back({i < 0xa60 / 4 ? fmt::format("r{:x}", i * 4) : fmt::format("b{:x}", i * 4 - 0xa60), k});
         }
     }
-    return {{"views", {{"runs", view_runs.load()}, {"found", view_found.load()}, {"verify_runs", view_verify_runs.load()},
+    return {{"batches", {{"runs", batch_runs.load()}, {"heads", batch_heads.load()}, {"render_objects_made", batch_objects.load()},
+                         {"verify_runs", batch_verify_runs.load()}, {"verify_diffs", batch_verify_diffs.load()},
+                         {"diff_kinds", {batch_diff_kind[0].load(), batch_diff_kind[1].load(), batch_diff_kind[2].load(), batch_diff_kind[3].load(), batch_diff_kind[4].load(), batch_diff_kind[5].load()}}}},
+            {"views", {{"runs", view_runs.load()}, {"found", view_found.load()}, {"verify_runs", view_verify_runs.load()},
                        {"verify_diffs", view_verify_diffs.load()}, {"diff_at", view_diffs}}},
             {"lights", {{"runs", light_runs.load()}, {"spots", light_spots.load()}, {"verify_runs", light_verify_runs.load()},
                         {"verify_diffs", light_verify_diffs.load()}, {"diff_at", diff_at}}},
