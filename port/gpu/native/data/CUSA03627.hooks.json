@@ -2549,6 +2549,27 @@
       "mode": "call",
       "handler": "systems_navipoint",
       "expect": "554889e541574156"
+    },
+    {
+      "name": "TricoParticleProc",
+      "ghidra": "0x19e8620",
+      "mode": "call",
+      "handler": "particles_trico_proc",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ParticleProc",
+      "ghidra": "0x1d99620",
+      "mode": "call",
+      "handler": "particles_proc",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "GuideSystem",
+      "ghidra": "0x190fdf0",
+      "mode": "call",
+      "handler": "systems_guide",
+      "expect": "554889e541574156"
     }
   ]
 }

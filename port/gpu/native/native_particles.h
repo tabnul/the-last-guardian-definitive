@@ -24,6 +24,18 @@ u64 PS4_SYSV_ABI TricoGenTick(u64, u64, u64, u64, u64, u64, u64, u64);
 /// generic manager's pending lists cleared, every visible Trico particle prepared (0x019ffc90). Call hook "particles_trico_prepare".
 u64 PS4_SYSV_ABI TricoPrepareTick(u64, u64, u64, u64, u64, u64, u64, u64);
 
+/// The generic particle process (ghidra 0x01d99620, rdi = the process): emitter lists settled (managed lists + 0x18 .. + 0x30, link
+/// + 0x238), each live emitter started once (system [06af64d8] + draw manager [06af6120]), curve changes passed on, its command run
+/// (1 allocate the particle arrays and attach the "<name>_btch" batch, 2 / 3 / 6 pause bits, 5 restart, 7 stop), then running systems
+/// stepped. Call hook "particles_proc".
+u64 PS4_SYSV_ABI ProcTick(u64 proc, u64, u64, u64, u64, u64, u64, u64);
+
+/// The Trico particle process (ghidra 0x019e8620, rdi = the Trico particle manager): camera copied, named-group events run, new
+/// particles moved into the 0x800-slot table, every slot dropped / set up (first frames, at most 30 a frame) / run (timed end, velocity,
+/// camera-distance fade, speed start / stop), user lists rebuilt, pending starts and stops, draw-list jobs of 64.
+/// Call hook "particles_trico_proc".
+u64 PS4_SYSV_ABI TricoProcTick(u64 t, u64, u64, u64, u64, u64, u64, u64);
+
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
 
