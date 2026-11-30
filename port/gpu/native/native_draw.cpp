@@ -56,6 +56,7 @@
 #include "native/native_pass_loops.h"
 #include "native/native_scene_prepare.h"
 #include "native/native_physics.h"
+#include "native/native_physics_trico.h"
 #include "native/native_render_scene.h"
 #include "native/native_frame_start.h"
 #include "native/native_begin_recording.h"
@@ -9383,11 +9384,12 @@ u64 PS4_SYSV_ABI Sr2PointTracker(u64, u64, u64, u64, u64, u64, u64) {
     }
     return 0;
 }
-u64 PS4_SYSV_ABI Sr2TricoAnimPost(u64, u64, u64, u64, u64, u64, u64) {
+u64 PS4_SYSV_ABI Sr2TricoAnimPost(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f, u64 g) {
     if (K2Census::On()) {
         Guarded([&]() -> u64 { K2Census::TaskStarted("TricoPhysicsExtTick_AnimationPostPhysicsTick"); return 0; });
     }
-    return 0;
+    // A15 Trico: the task body is ours (native_physics_trico.cpp); this address takes one hook, so the census note above stays here
+    return NativePhysicsTrico::AnimPost(a, b, c, d, e, f, g, 0);
 }
 
 /// Mid hook at the entry of 017d3f40 (Trico's contact producer): the return addresses up the frame-pointer chain (game functions keep rbp), as ghidra addresses
@@ -12885,6 +12887,9 @@ u64 FindHandler(const std::string& name) {
         return reinterpret_cast<u64>(&NativeRenderFrame::MotionHistory);
     }
     if (const u64 h = NativePhysics::FindHandler(name.c_str()); h != 0) { // A15
+        return h;
+    }
+    if (const u64 h = NativePhysicsTrico::FindHandler(name.c_str()); h != 0) { // A15 Trico
         return h;
     }
     if (const u64 h = NativeScenePrepare::FindHandler(name.c_str()); h != 0) { // A1b / A1c

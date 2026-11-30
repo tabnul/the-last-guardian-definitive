@@ -1970,6 +1970,176 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "TricoJustAfter",
+      "ghidra": "0x124c710",
+      "mode": "call",
+      "handler": "trico_after",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "TricoAfterVTop",
+      "ghidra": "0x124c7be",
+      "mode": "mid",
+      "handler": "trico_after_v_top",
+      "expect": "4d8b87100200004d"
+    },
+    {
+      "name": "TricoAfterVHigh",
+      "ghidra": "0x124c982",
+      "mode": "mid",
+      "handler": "trico_after_v_high",
+      "expect": "418b862c01000089"
+    },
+    {
+      "name": "TricoAfterVLow",
+      "ghidra": "0x124c9bf",
+      "mode": "mid",
+      "handler": "trico_after_v_low",
+      "expect": "418b862c01000089"
+    },
+    {
+      "name": "TricoAfterVSlack",
+      "ghidra": "0x124ca38",
+      "mode": "mid",
+      "handler": "trico_after_v_slack",
+      "expect": "418b862c01000089"
+    },
+    {
+      "name": "TricoAfterVSpeed",
+      "ghidra": "0x124ca68",
+      "mode": "mid",
+      "handler": "trico_after_v_speed",
+      "expect": "c4c17a1080300100"
+    },
+    {
+      "name": "TricoAfterVTrail",
+      "ghidra": "0x124d02c",
+      "mode": "mid",
+      "handler": "trico_after_v_trail",
+      "expect": "4c89f7488d75c041"
+    },
+    {
+      "name": "TricoAfterVBurst",
+      "ghidra": "0x124d32d",
+      "mode": "mid",
+      "handler": "trico_after_v_burst",
+      "expect": "4889df488d75c0e8"
+    },
+    {
+      "name": "TricoAfterVDamping",
+      "ghidra": "0x124d380",
+      "mode": "mid",
+      "handler": "trico_after_v_damping",
+      "expect": "8b9d30ffffff4183"
+    },
+    {
+      "name": "TricoAfterVSettle",
+      "ghidra": "0x124d450",
+      "mode": "mid",
+      "handler": "trico_after_v_settle",
+      "expect": "41837f3000741941"
+    },
+    {
+      "name": "TricoAfterVEnd",
+      "ghidra": "0x124d4ea",
+      "mode": "mid",
+      "handler": "trico_after_v_end",
+      "expect": "41ffc44139dc0f85"
+    },
+    {
+      "name": "TricoAfterVImpact",
+      "ghidra": "0x124d9e7",
+      "mode": "mid",
+      "handler": "trico_after_v_impact",
+      "expect": "c5fa114344ff4348"
+    },
+    {
+      "name": "TricoAfterVClamp0",
+      "ghidra": "0x124dac0",
+      "mode": "mid",
+      "handler": "trico_after_v_clamp0",
+      "expect": "c4c17a109d300100"
+    },
+    {
+      "name": "TricoAfterVClamp1",
+      "ghidra": "0x124dc2a",
+      "mode": "mid",
+      "handler": "trico_after_v_clamp1",
+      "expect": "48c7434400000000"
+    },
+    {
+      "name": "TricoAnimVLinkTop",
+      "ghidra": "0x1249f6e",
+      "mode": "mid",
+      "handler": "trico_anim_v_link_top",
+      "expect": "488b4b40488b4338"
+    },
+    {
+      "name": "TricoAnimVLinkPlace",
+      "ghidra": "0x124a33d",
+      "mode": "mid",
+      "handler": "trico_anim_v_link_place",
+      "expect": "31d24c89e7488db5"
+    },
+    {
+      "name": "TricoAnimVLinkEnd",
+      "ghidra": "0x124a410",
+      "mode": "mid",
+      "handler": "trico_anim_v_link_end",
+      "expect": "4983c7a041ffce0f"
+    },
+    {
+      "name": "TricoAnimVChainPlace",
+      "ghidra": "0x124a71c",
+      "mode": "mid",
+      "handler": "trico_anim_v_chain_place",
+      "expect": "89853cfeffffe829"
+    },
+    {
+      "name": "TricoAnimVFollowHead",
+      "ghidra": "0x124a902",
+      "mode": "mid",
+      "handler": "trico_anim_v_follow_head",
+      "expect": "498b442428488b0d"
+    },
+    {
+      "name": "TricoAnimVSnapHead",
+      "ghidra": "0x124ac27",
+      "mode": "mid",
+      "handler": "trico_anim_v_snap_head",
+      "expect": "498d7e304889bd40"
+    },
+    {
+      "name": "TricoAnimVFollowJoint",
+      "ghidra": "0x124aabe",
+      "mode": "mid",
+      "handler": "trico_anim_v_follow_joint",
+      "expect": "4489bd2cfeffffe8"
+    },
+    {
+      "name": "TricoAnimVSnapPre",
+      "ghidra": "0x124afe5",
+      "mode": "mid",
+      "handler": "trico_anim_v_snap_pre",
+      "expect": "498b8d4001000048"
+    },
+    {
+      "name": "TricoAnimVSnapPlace",
+      "ghidra": "0x124b136",
+      "mode": "mid",
+      "handler": "trico_anim_v_snap_place",
+      "expect": "89856cfeffffe80f"
+    },
+    {
+      "name": "TricoAnimVSnapJoint",
+      "ghidra": "0x124b5ea",
+      "mode": "mid",
+      "handler": "trico_anim_v_snap_joint",
+      "expect": "ba010000004c89ff"
+    }
+
+,
+    {
       "name": "RenderFrameDynamicTextures",
       "ghidra": "0x1c55a87",
       "mode": "mid",

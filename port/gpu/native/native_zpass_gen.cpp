@@ -46,6 +46,7 @@
 #include "native/native_pass_loops.h"
 #include "native/native_scene_prepare.h"
 #include "native/native_physics.h"
+#include "native/native_physics_trico.h"
 #include "native/native_render_scene.h"
 #include "native/native_frame_start.h"
 #include "native/native_begin_recording.h"
@@ -6208,6 +6209,7 @@ nlohmann::json Report() {
     out["pass_loops"] = NativePassLoops::Report(); // A5b (native_pass_loops.cpp)
     out["scene_prepare"] = NativeScenePrepare::Report(); // A1b / A1c (native_scene_prepare.cpp)
     out["physics"] = NativePhysics::Report(); // A15 (native_physics.cpp)
+    out["physics_trico"] = NativePhysicsTrico::Report(); // A15 Trico (native_physics_trico.cpp)
     out["render_scene"] = NativeRenderScene::Report(); // A6b (native_render_scene.cpp)
     out["frame_start"] = NativeFrameStart::Report(); // A8 (native_frame_start.cpp)
     out["begin_recording"] = NativeBeginRecording::Report(); // A8b (native_begin_recording.cpp)

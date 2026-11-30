@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Engine ownership plan A15, Trico's physics tasks (2026-11-30, documents/tlg/native plan/engine/engine-ownership-plan.md): the TricoPhysicsExt task
+// bodies done by our code (call hooks, native_physics_trico.cpp). The ext object is the post-physics block's + 0x58 (*(0x06832568) + 0x58).
+//
+// Off: TLG_LEGACY_PHYSICS=1 (all of A15) or TLG_LEGACY_TRICO_PHYSICS=1 (this part), or per task TLG_TRICO_PHYSICS_OFF=after,anim,gather,before.
+// Verify: TLG_TRICO_PHYSICS_VERIFY=after,anim,gather,before (or all): the engine's task runs and mid hooks at its call sites and stores compare what the
+// engine computes there with what ours computes from the same state (floats bit for bit, branch choices, the objects called).
+
+#pragma once
+
+#include <nlohmann/json_fwd.hpp>
+#include "common/types.h"
+
+namespace Core::NativePhysicsTrico {
+
+/// Task:TricoPhysicsExtTick_JustAfterPhysicsEnd (ghidra 0x0124c710).
+u64 PS4_SYSV_ABI JustAfter(u64, u64, u64, u64, u64, u64, u64, u64);
+/// Task:TricoPhysicsExtTick_AnimationPostPhysicsTick (ghidra 0x01249ed0); its hook also runs the K2 census note the address had before (SR2).
+u64 PS4_SYSV_ABI AnimPost(u64, u64, u64, u64, u64, u64, u64, u64);
+
+u64 FindHandler(const char* name);
+
+[[nodiscard]] nlohmann::json Report();
+
+} // namespace Core::NativePhysicsTrico
