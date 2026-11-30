@@ -43,8 +43,9 @@ u64 PS4_SYSV_ABI MeshNearestTick(u64, u64, u64, u64, u64, u64, u64, u64);
 /// points resolved against it, the hit pairs sized and cleared, one job (engine body 0x01272510) per hit. Call hook "spatial_mesh_after".
 u64 PS4_SYSV_ABI MeshAfterTick(u64, u64, u64, u64, u64, u64, u64, u64);
 
-/// Task:MeshSectionBeforeQueryTick (ghidra 0x01257370): census only for now (the engine's tick runs). Call hook "spatial_mesh_before".
-u64 PS4_SYSV_ABI MeshBeforeProbe(u64, u64, u64, u64, u64, u64, u64, u64);
+/// Task:MeshSectionBeforeQueryTick (ghidra 0x01257370): the query lock and the empty frame are ours; with query meshes the engine runs the
+/// tick (handed back before any write). Call hook "spatial_mesh_before".
+u64 PS4_SYSV_ABI MeshBeforeTick(u64, u64, u64, u64, u64, u64, u64, u64);
 
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
