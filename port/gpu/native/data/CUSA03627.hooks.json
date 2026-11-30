@@ -537,6 +537,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "FramerateLimitter",
+      "ghidra": "0x125c510",
+      "mode": "call",
+      "handler": "systems_limiter",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "CondEvalTask",
       "ghidra": "0x12465c0",
       "mode": "call",

@@ -27,6 +27,11 @@ u64 PS4_SYSV_ABI SubtitleTick(u64 task, u64, u64, u64, u64, u64, u64, u64);
 /// refreshes (+ 0x150) set bit 0 of their state (vtable + 0x110 / + 0x118) and the queue is emptied. Call hook "systems_animal_prepare".
 u64 PS4_SYSV_ABI SmallAnimalPrepareTick(u64, u64, u64, u64, u64, u64, u64, u64);
 
+/// Task:FramerateLimitter (ghidra 0x0125c510): the frame's TSC stamp ([0x06832568] + 0x158); when the frame-rate mode bit (App + 0x50 ->
+/// + 0x100 bit 3) changes, seven tasks' dependencies are rewired (Lua, script GC, behind-physics scripts, world transform, editor, object
+/// manager, AI interests). Call hook "systems_limiter".
+u64 PS4_SYSV_ABI FramerateLimitterTick(u64, u64, u64, u64, u64, u64, u64, u64);
+
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
 

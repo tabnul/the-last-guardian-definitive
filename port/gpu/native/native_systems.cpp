@@ -188,8 +188,58 @@ u64 PS4_SYSV_ABI SmallAnimalPrepareTick(u64, u64, u64, u64, u64, u64, u64, u64) 
     return 1ull << 63;
 }
 
+namespace {
+std::atomic<u64> limiter_runs{0}, limiter_switches{0};
+/// A frame task by name (interned with create = 1, as the engine does), if it is a task (class 0x069f2a08); the name reference dropped.
+u64 TaskNamed(u64 text, u32 length) {
+    const u64 hash = CallA(0x01e45080, Global(text));
+    const u32 id = static_cast<u32>(CallA(0x01e45240, Global(text), hash & 0xffffffffu, u64{length}, u64{1}));
+    const u64 task = NamedOfClass(id, 0x069f2a08);
+    NameUnref(id);
+    return task;
+}
+} // namespace
+
+u64 PS4_SYSV_ABI FramerateLimitterTick(u64, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("limiter")) {
+        return 0;
+    }
+    limiter_runs.fetch_add(1, std::memory_order_relaxed);
+    const u64 g = R<u64>(Global(0x06832568));
+    W<u64>(g + 0x158, CallA(0x024bef68)); // sceKernelReadTsc
+    const u32 mode = (R<u32>(R<u64>(R<u64>(Global(App)) + 0x50) + 0x100) >> 3) & 1;
+    if (R<u32>(g + 0x19c) == mode) {
+        return 1ull << 63;
+    }
+    W<u32>(g + 0x19c, mode);
+    limiter_switches.fetch_add(1, std::memory_order_relaxed);
+    const u64 lua = TaskNamed(0x0259269a, 0xc);           // Task:LuaTick
+    const u64 gc = TaskNamed(0x025926b7, 0x10);           // Task:ScriptMgrGc
+    const u64 behind = TaskNamed(0x0253e5ad, 0x1c);       // Task:BehindPhysicsScriptTick
+    const u64 transform = TaskNamed(0x02592205, 0x13);    // Task:WorldTransform
+    const u64 editor = TaskNamed(0x0259270f, 0xb);        // Task:Editor
+    const u64 objects = TaskNamed(0x0253df33, 0x1a);      // Task:GameObjectManagerTick
+    const u64 interests = TaskNamed(0x0253dd9a, 0x15);    // Task:Ai2InterestsTick
+    // the two task orders: the same eight edges, made (0x01e473b0) or unmade (0x01e47530) by mode; mode 1 swaps the two calls
+    const u64 add = mode == 0 ? 0x01e473b0 : 0x01e47530, remove = mode == 0 ? 0x01e47530 : 0x01e473b0;
+    if (editor != 0) {
+        CallA(add, editor, lua);
+    }
+    CallA(add, R<u64>(g + 0x80), lua);
+    CallA(add, objects, lua);
+    CallA(add, transform, lua);
+    CallA(remove, lua, behind);
+    CallA(add, gc, behind);
+    CallA(add, gc, lua);
+    CallA(remove, interests, gc);
+    return 1ull << 63;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (n == "systems_limiter") {
+        return reinterpret_cast<u64>(&FramerateLimitterTick);
+    }
     if (n == "systems_cond_eval") {
         return reinterpret_cast<u64>(&CondEvalTick);
     }
@@ -211,7 +261,8 @@ nlohmann::json Report() {
             {"subtitle", {{"runs", subtitle_runs.load()}}},
             {"animal_prepare",
              {{"runs", animal_runs.load()}, {"animals", animal_count.load()}, {"hidden", animal_hidden.load()},
-              {"refreshes", animal_refreshes.load()}}}};
+              {"refreshes", animal_refreshes.load()}}},
+            {"limiter", {{"runs", limiter_runs.load()}, {"switches", limiter_switches.load()}}}};
 }
 
 } // namespace Core::NativeSystems
