@@ -304,6 +304,24 @@ inline void NameSet(u64 slot, u32 id) {
     NameDrop(slot);
     W<u32>(slot, id);
 }
+/// A name looked up from text of known length (hash 0x01e45080, find 0x01e45240 with create = 0): 0 when unknown.
+inline u32 InternFixed(u64 text, u32 length) {
+    const u64 hash = CallA(0x01e45080, text);
+    return static_cast<u32>(CallA(0x01e45240, text, hash & 0xffffffffu, u64{length}, u64{0}));
+}
+/// A counted pointer slot set to `o` (exchanged; the new one referenced, the old one released, unless they are the same).
+inline void SwapRef(u64 slot, u64 o) {
+    const u64 old = std::atomic_ref<u64>(*reinterpret_cast<u64*>(slot)).exchange(o);
+    if (o != old) {
+        AddRef(o);
+        Release(old);
+    }
+}
+/// The class's default instance (name 0) from the class table (0x01d8ed90).
+inline u64 ClassDefault(u64 class_global) {
+    u32 zero = 0;
+    return CallA(0x01d8ed90, R<u64>(Global(ClassTable)), R<u64>(Global(class_global)), reinterpret_cast<u64>(&zero), u64{0});
+}
 inline u32 ThreadAllocatorIndex() {
     const u64 a = R<u64>(GuestTcb() - 0x40);
     return a != 0 ? R<u32>(a + 0x18) : 0;

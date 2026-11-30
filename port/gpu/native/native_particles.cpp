@@ -6,6 +6,9 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <cstdio>
+#include <utility>
+#include <immintrin.h>
 #include <string_view>
 #include <nlohmann/json.hpp>
 
@@ -289,6 +292,326 @@ void Prepare(u64 t) {
 
 } // namespace
 
+namespace {
+std::atomic<u64> pp_runs{0}, pp_emitters{0}, pp_started{0}, pp_commands{0}, pp_alloc{0}, pp_restart{0}, pp_fail{0};
+
+/// A block from the thread's allocator (made the default one when empty; vtable + 0x20, 32-byte aligned), or the C library with the
+/// engine's block header when there is no allocator at all; 0 for size 0 or on failure.
+u64 ThreadBlock(u32 size) {
+    if (size == 0) {
+        return 0;
+    }
+    const u64 tcb = GuestTcb();
+    u64 a = R<u64>(tcb - 0x40);
+    if (a == 0) {
+        a = AllocatorAt(0);
+        W<u64>(tcb - 0x40, a);
+    }
+    if (a != 0) {
+        return reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(a, 0x20))(a, size, 0x20, 1);
+    }
+    const u64 p = CallA(0x024bdc18, u64{size} + 0x10);
+    if (p == 0) {
+        return 0;
+    }
+    W<u8>(p, 0xc);
+    W<u8>(p + 1, 0);
+    W<u16>(p + 2, 0);
+    W<u32>(p + 4, size);
+    W<u32>(p + 8, size + 0x10);
+    return p + 0x10;
+}
+/// vtable + 0x28 of the emitter (attach a part) under the world write lock.
+void EmitterAttach(u64 e, u64 part) {
+    CallA(0x01e6f300, R<u64>(R<u64>(Global(App)) + 0x108));
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(e, 0x28))(e, part);
+    WorldWriteUnlock();
+}
+/// The free-slot chain of the particle array (0x50 bytes each, next index at + 0x44, -1 ends it).
+void ParticleChain(u64 a, u32 count) {
+    u32 i = 0;
+    for (; i + 1 < count; ++i) {
+        W<s32>(a + 0x50ull * i + 0x44, static_cast<s32>(i + 1));
+    }
+    W<s32>(a + 0x50ull * i + 0x44, -1);
+}
+/// The batch holder (0x90 bytes, + 0x88 the default of class [069a14c8]) made for an emitter whose flags ask for one (+ 0x248 bit 0x40).
+void BatchHolder(u64 e, u64 sys) {
+    const u64 o = CallA(0x024bd918, u64{0x90});
+    W<u64>(o + 0x80, 0);
+    W<u64>(o + 0x88, 0);
+    W<u64>(sys + 0x98, o);
+    const u64 part = ClassDefault(0x069a14c8);
+    W<u64>(o + 0x88, part);
+    EmitterAttach(e, part);
+    const u64 shape = R<u64>(e + 0x310);
+    W<u32>(shape + 0x20, R<u32>(shape + 0x20) | 0x40);
+}
+/// The emitter's draw part: batch "<name>_btch" (class [069b1080]) given material "<name>_mtrl" (class [069a3998]) and handed to the
+/// draw manager (+ 0x320, 0x01dfb730); false when either is missing or the manager already has one.
+bool EmitterDraw(u64 e) {
+    const u64 mgr = R<u64>(e + 0x320);
+    if (R<u64>(mgr + 0x28) != 0) {
+        return false;
+    }
+    const char* name = NameTextOf(R<u32>(e + 0xc));
+    const auto find = [&](const char* suffix, u64 class_global) {
+        char text[0x1000];
+        std::snprintf(text, sizeof(text), "%s%s", name, suffix);
+        u32 id = 0;
+        if (text[0] != 0) {
+            id = InternFixed(reinterpret_cast<u64>(text), static_cast<u32>(std::strlen(text)));
+        }
+        u32 key = id;
+        const u64 o = CallA(0x01d8ed90, R<u64>(Global(ClassTable)), R<u64>(Global(class_global)), reinterpret_cast<u64>(&key), u64{0});
+        return std::pair{o, id};
+    };
+    const auto [batch, batch_id] = find("_btch", 0x069b1080);
+    AddRef(batch);
+    NameUnref(batch_id);
+    if (batch == 0) {
+        return false;
+    }
+    const auto [material, material_id] = find("_mtrl", 0x069a3998);
+    NameUnref(material_id);
+    bool ok = false;
+    if (material != 0) {
+        SwapRef(batch + 0x50, material);
+        W<u64>(batch + 0x58, 3);
+        W<u32>(batch + 0x60, 0);
+        u64 list = batch;
+        CallA(0x01dfb730, mgr, u64{0}, reinterpret_cast<u64>(&list), u64{1}, u64{0}, u64{0}, u64{0}, u64{0});
+        W<u8>(mgr + 0x38, R<u8>(mgr + 0x38) | 1);
+        CallA(0x01f70450, mgr, e);
+        EmitterAttach(e, mgr);
+        ok = true;
+    }
+    Release(batch);
+    return ok;
+}
+/// Command 1: the particle system's arrays sized from the emission rate (particles, 0x50 each; 0x30 each; colours when the emitter has
+/// a colour curve (+ 0x300), 0x70 each; sizes when it has a size curve (+ 0x2f8), 4 + 8 each), its counters reset, then the draw part.
+void EmitterAllocate(u64 e) {
+    const u64 sys = R<u64>(e + 0x318);
+    if (R<u64>(sys + 0x28) != 0 || R<u64>(sys + 0x38) != 0) {
+        return;
+    }
+    const u32 flags = R<u32>(e + 0x248);
+    const float rate = R<float>(e + 0x24c), cap = R<float>(e + 0x254);
+    float life = R<float>(Global(0x024f199c));
+    if ((flags & 2) == 0) {
+        life = R<float>(Global(0x024f19a0));
+        if ((flags & 0x100) == 0) {
+            life = R<float>(e + 0x26c) + R<float>(e + 0x268);
+            if ((flags & 1) == 0) {
+                life = life < cap ? life : cap;
+            }
+        }
+    }
+    const float want = life * rate;
+    if (!(want >= R<float>(Global(0x024f199c)))) {
+        return;
+    }
+    u32 n = static_cast<u32>(_mm_cvttss_si64(_mm_set_ss(std::ceil(want))));
+    n = n >= 10000 ? 10000 : n;
+    const u64 a = ThreadBlock(n * 0x50);
+    W<u64>(sys + 0x38, a);
+    if (a == 0) {
+        return;
+    }
+    const u64 b = ThreadBlock(n * 0x30);
+    W<u64>(sys + 0x40, b);
+    if (b == 0) {
+        FreeBlock(a);
+        W<u64>(sys + 0x38, 0);
+        return;
+    }
+    W<u64>(sys + 0xac, 0xffffffffull);
+    ParticleChain(a, n);
+    if (R<u64>(sys + 0x48) == 0 && R<u64>(e + 0x300) != 0) {
+        W<u64>(sys + 0x48, ThreadBlock(n * 0x70));
+    }
+    if (R<u64>(sys + 0x88) == 0 && R<u64>(e + 0x2f8) != 0) {
+        const u64 d = ThreadBlock(n * 4);
+        W<u64>(sys + 0x88, d);
+        if (d != 0) {
+            const u64 f = ThreadBlock(n * 8);
+            W<u64>(sys + 0x90, f);
+            if (f == 0) {
+                FreeBlock(d);
+                W<u64>(sys + 0x88, 0);
+            }
+        }
+    }
+    if ((flags & 0x40) != 0 && R<u64>(sys + 0x98) == 0) {
+        BatchHolder(e, sys);
+    }
+    W<u32>(sys + 0xa0, 0);
+    W<u32>(sys + 0xa4, n);
+    W<u32>(sys + 0xa8, 0);
+    W<float>(sys + 0xb4, 1.f);
+    W<u32>(sys + 0xb8, 0);
+    W<float>(sys + 0xbc, cap);
+    AddRef(sys);
+    EmitterAttach(e, sys);
+    pp_alloc.fetch_add(1, std::memory_order_relaxed);
+    if (EmitterDraw(e)) {
+        W<u32>(e + 0x32c, 3);
+    } else {
+        pp_fail.fetch_add(1, std::memory_order_relaxed);
+        CallA(0x01f70cf0, R<u64>(e + 0x318));
+    }
+}
+/// Command 5: a running system restarted (free chain rebuilt, counters reset) and its draw part's batch rewound.
+void EmitterRestart(u64 e) {
+    pp_restart.fetch_add(1, std::memory_order_relaxed);
+    const u64 sys = R<u64>(e + 0x318);
+    if (const u64 a = R<u64>(sys + 0x38); a != 0) {
+        W<u64>(sys + 0xac, 0xffffffffull);
+        ParticleChain(a, R<u32>(sys + 0xa4));
+        W<u32>(sys + 0x68, 0);
+        if (R<u64>(sys + 0x98) == 0 && (R<u32>(e + 0x248) & 0x40) != 0) {
+            BatchHolder(e, sys);
+        }
+        W<u32>(sys + 0xa0, 0);
+        W<u32>(sys + 0xa8, 0);
+        W<u64>(sys + 0xb4, 0);
+        W<u32>(sys + 0xbc, R<u32>(e + 0x254));
+    }
+    const u64 mgr = R<u64>(e + 0x320);
+    const u64 batch = R<u64>(R<u64>(mgr + 0x68));
+    AddRef(batch);
+    W<u64>(batch + 0x5c, 0);
+    Release(std::atomic_ref<u64>(*reinterpret_cast<u64*>(mgr + 0x80)).exchange(0));
+    W<u8>(mgr + 0x38, R<u8>(mgr + 0x38) | 1);
+    CallA(0x01f70450, mgr, e);
+    Release(batch);
+}
+/// The emitter's shape part (default of class [06af64e0]) set when its flags ask for one and none is set.
+void EmitterShape(u64 e) {
+    if (R<u64>(e + 0x310) == 0 && (R<u8>(e + 0x248) & 0x40) != 0) {
+        SwapRef(e + 0x310, ClassDefault(0x06af64e0));
+    }
+}
+} // namespace
+
+u64 PS4_SYSV_ABI ProcTick(u64 proc, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("proc")) {
+        return 0;
+    }
+    pp_runs.fetch_add(1, std::memory_order_relaxed);
+    // 1. the emitter lists settled under the owner's mutex and the live array's lock
+    CallA(MutexLock, proc + 8);
+    W<u32>(proc + 0x10, 1);
+    ArrayLock(proc + 0x30);
+    Settle(proc, ListSet{0x18, 0x20, 0x28, 0x30, 0x4c, 0x238}, [](u64 node) { Release(node); }, [](u64) {});
+    W<u32>(proc + 0x48, R<u32>(proc + 0x38));
+    ArrayUnlock(proc + 0x30);
+    W<u32>(proc + 0x10, 0);
+    CallA(MutexUnlock, proc + 8);
+    // 2. every live emitter: started once (system + draw manager), curve changes, then its command (+ 0x328)
+    for (u64 e = R<u64>(proc + 0x28); e != 0; e = R<u64>(e + 0x238)) {
+        pp_emitters.fetch_add(1, std::memory_order_relaxed);
+        if ((R<u8>(e + 0x32c) & 1) == 0) {
+            W<u8>(e + 0x24, R<u8>(e + 0x24) & 0xef);
+            const u64 sys = ClassDefault(0x06af64d8);
+            AddRef(sys);
+            const u64 mgr = ClassDefault(0x06af6120);
+            bool ok = false;
+            if (mgr != 0) {
+                AddRef(mgr);
+                if (sys != 0) {
+                    SwapRef(e + 0x318, sys);
+                    SwapRef(e + 0x320, mgr);
+                    if ((R<u8>(e + 0x248) & 8) != 0) {
+                        W<u32>(e + 0x328, 1);
+                    }
+                    ok = true;
+                    W<u32>(e + 0x32c, 1);
+                }
+                Release(mgr);
+            }
+            Release(sys);
+            if (!ok) {
+                continue;
+            }
+            pp_started.fetch_add(1, std::memory_order_relaxed);
+        }
+        if ((R<u8>(e + 0x24) & 1) == 0) {
+            continue;
+        }
+        u32 changed = R<u32>(e + 0x20);
+        W<u32>(e + 0x20, changed & ~0x30u);
+        for (const u32 at : {0x2f8u, 0x300u, 0x308u}) {
+            if (const u64 c = R<u64>(e + at); c != 0) {
+                const u32 v = R<u32>(c + 0x20);
+                changed |= v;
+                W<u32>(c + 0x20, v & ~0x30u);
+            }
+        }
+        if ((changed & 0x30) != 0 && (R<u32>(e + 0x32c) & 2) != 0) {
+            if ((changed & 0x20) != 0 && R<u64>(e + 0x320) != 0) {
+                CallA(0x01f70450, R<u64>(e + 0x320), e);
+            }
+            if ((changed & 0x10) != 0) {
+                CallA(0x01f708c0, e, u64{1});
+                W<u32>(e + 0x328, 1);
+            }
+        }
+        if ((R<u8>(e + 0x24) & 1) == 0) {
+            continue;
+        }
+        const u64 cmd = R<u64>(e + 0x328);
+        const u32 state = static_cast<u32>(cmd >> 32);
+        pp_commands.fetch_add(static_cast<u32>(cmd) != 0 ? 1 : 0, std::memory_order_relaxed);
+        switch (static_cast<u32>(cmd)) {
+        case 1:
+            if ((state & 2) == 0) {
+                EmitterShape(e);
+                EmitterAllocate(e);
+            }
+            break;
+        case 2:
+            if ((state & 2) != 0) {
+                W<u32>(e + 0x32c, state | 0xc);
+            }
+            break;
+        case 3:
+            if ((state & 2) != 0) {
+                W<u32>(e + 0x32c, state & ~0xcu);
+            }
+            break;
+        case 5:
+            if ((state & 2) != 0) {
+                W<u32>(e + 0x32c, state & ~0xcu);
+                EmitterShape(e);
+                EmitterRestart(e);
+            }
+            break;
+        case 6:
+            if ((state & 2) != 0) {
+                W<u32>(e + 0x32c, (state & ~0xcu) | 4);
+            }
+            break;
+        case 7:
+            CallA(0x01f708c0, e, u64{1});
+            break;
+        default:
+            break;
+        }
+        W<u32>(e + 0x328, 0);
+    }
+    // 3. running systems stepped (0x01f71470) when the owner asks for it
+    if (R<u32>(R<u64>(proc) + 0x58) != 0) {
+        for (u64 e = R<u64>(proc + 0x28); e != 0; e = R<u64>(e + 0x238)) {
+            if ((R<u8>(e + 0x32c) & 2) != 0 && (R<u8>(e + 0x24) & 1) != 0) {
+                CallA(0x01f71470, R<u64>(e + 0x318), e);
+            }
+        }
+    }
+    return 1ull << 63;
+}
+
 u64 PS4_SYSV_ABI TricoPrepareTick(u64, u64, u64, u64, u64, u64, u64, u64) {
     if (Off("tricoprepare")) {
         return 0;
@@ -323,6 +646,9 @@ u64 FindHandler(const char* name) {
     if (n == "particles_colsim") {
         return reinterpret_cast<u64>(&ColSimTick);
     }
+    if (n == "particles_proc") {
+        return reinterpret_cast<u64>(&ProcTick);
+    }
     if (n == "particles_trico_prepare") {
         return reinterpret_cast<u64>(&TricoPrepareTick);
     }
@@ -339,6 +665,9 @@ nlohmann::json Report() {
         out[names[k]] = {{"runs", sim_runs[k].load()}, {"listed", sim_listed[k].load()}, {"emitters", sim_emitters[k].load()}, {"finished", sim_finished[k].load()}};
     }
     out["trico_prepare"] = {{"runs", prep_runs.load()}, {"particles", prep_particles.load()}};
+    out["proc"] = {{"runs", pp_runs.load()},         {"emitters", pp_emitters.load()}, {"started", pp_started.load()},
+                   {"commands", pp_commands.load()}, {"allocated", pp_alloc.load()},   {"restarted", pp_restart.load()},
+                   {"draw_missing", pp_fail.load()}};
     out["trico_gen"] = {{"runs", gen_runs.load()}, {"commands", gen_commands.load()}, {"jobs", gen_jobs.load()}};
     return out;
 }

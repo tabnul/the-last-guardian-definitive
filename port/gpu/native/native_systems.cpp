@@ -1867,10 +1867,6 @@ void EnvOverride(u64 mgr, u64 source) {
 u64 VcallU64(u64 o, u32 slot) {
     return reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(Vcall(o, slot))(o);
 }
-u32 InternFixed(u64 text, u32 length) {
-    const u64 hash = CallA(0x01e45080, text);
-    return static_cast<u32>(CallA(0x01e45240, text, hash & 0xffffffffu, u64{length}, u64{0}));
-}
 /// The current volume's look applied through vtable + 0x68 (to the "environment" target or the world's other one), then mixed by
 /// 0x018e6d90 into [mgr + 0xf8] with `weight`.
 void EnvApply(u64 mgr, u64 volume, u64 flags, u64 target, u64 block, float* weight) {
