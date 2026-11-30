@@ -2535,6 +2535,20 @@
       "mode": "call",
       "handler": "systems_animal_precompute",
       "expect": "554889e541574156"
+    },
+    {
+      "name": "EnvironmentMgr",
+      "ghidra": "0x18e4ed0",
+      "mode": "call",
+      "handler": "systems_environment",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SmallAnimalNaviPointManager",
+      "ghidra": "0x1582100",
+      "mode": "call",
+      "handler": "systems_navipoint",
+      "expect": "554889e541574156"
     }
   ]
 }

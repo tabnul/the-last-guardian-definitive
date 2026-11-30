@@ -647,7 +647,7 @@ namespace {
 std::atomic<u64> mc_runs{0}, mc_commands{0}, mc_links{0}, mc_blends{0}, mc_blend_ends{0}, mc_ticks{0};
 
 /// clear() of an engine array whose block owner is taken from the header's upper half without the kind check (as this engine code does).
-void ShrinkRaw(u64 a) {
+void ShrinkRaw(u64 a, u64 align = 8) {
     const u32 capacity = R<u32>(a + 0xc);
     W<u32>(a + 8, 0);
     if (capacity == 0) {
@@ -658,10 +658,10 @@ void ShrinkRaw(u64 a) {
     u64 fresh;
     if (data == 0) {
         const u64 owner = AllocatorAt(R<u32>(a + 0x10));
-        fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(owner, 0x20))(owner, 0, 8, 1);
+        fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(owner, 0x20))(owner, 0, align, 1);
     } else {
         const u64 owner = AllocatorAt(R<u16>(data - 0xe));
-        fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(owner, 0x28))(owner, data, 0, 8, 1);
+        fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(owner, 0x28))(owner, data, 0, align, 1);
     }
     W<u64>(a, fresh);
 }
@@ -1525,8 +1525,610 @@ u64 PS4_SYSV_ABI DemoManagerTick(u64 dm, u64, u64, u64, u64, u64, u64, u64) {
     return 1ull << 63;
 }
 
+namespace {
+std::atomic<u64> nv_runs{0}, nv_requests{0}, nv_no_id{0}, nv_curve{0}, nv_nodes{0}, nv_found{0}, nv_steps{0}, nv_boxes{0}, nv_child{0};
+
+/// An entry appended to an engine array (data, count + 8, capacity + 0xc, allocator + 0x10) with this code's growth (count / 2 + 1, at
+/// most `step_cap`) and the block owner from the header's upper half; the new entry's address.
+u64 AppendRaw(u64 a, u32 size, u32 step_cap, u64 align) {
+    const u32 index = R<u32>(a + 8);
+    const u32 count = index + 1;
+    W<u32>(a + 8, count);
+    if (count > R<u32>(a + 0xc)) {
+        u32 step = (count >> 1) + 1;
+        step = step < step_cap ? step : step_cap;
+        u32 capacity = step + count;
+        capacity = capacity < 0x1fffffff ? capacity : 0x1fffffff;
+        W<u32>(a + 0xc, capacity);
+        const u64 data = R<u64>(a);
+        u64 fresh;
+        if (data == 0) {
+            const u64 owner = AllocatorAt(R<u32>(a + 0x10));
+            fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(owner, 0x20))(owner, u64{capacity * size}, align, 1);
+        } else {
+            const u64 owner = AllocatorAt(R<u16>(data - 0xe));
+            fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(owner, 0x28))(owner, data, u64{capacity * size},
+                                                                                                    align, 1);
+        }
+        W<u64>(a, fresh);
+    }
+    return R<u64>(a) + u64{size} * index;
+}
+/// The unit vector scale this code uses: rsqrt with one Newton step when |v|^2 + epsilon > 0, else 0 (|v|^2 summed y, x, then z).
+float UnitScale(const float* v) {
+    const float len2 = (v[1] * v[1] + v[0] * v[0]) + v[2] * v[2];
+    if (!(len2 + Gf(0x024edeb4) > 0.f)) {
+        return 0.f;
+    }
+    const float r = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(len2)));
+    return (r * r * len2 + Gf(0x024edebc)) * (r * Gf(0x024edeb8));
+}
+/// A rotation from two axes (each normalised) and their third (their cross product), as a 4x4 the engine's 0x012705b0 turns into a
+/// quaternion (16 bytes at `out`). `aw` / `bw` are the raw fourth words of the two axis rows.
+void AxesToQuat(u64 out, const float* a_in, u32 aw, const float* b_in, u32 bw) {
+    const float ka = UnitScale(a_in);
+    const float a[3] = {ka * a_in[0], ka * a_in[1], ka * a_in[2]};
+    const float kb = UnitScale(b_in);
+    const float b[3] = {kb * b_in[0], kb * b_in[1], kb * b_in[2]};
+    alignas(16) u32 m[16];
+    const float c[3] = {b[2] * a[1] - b[1] * a[2], b[0] * a[2] - b[2] * a[0], b[1] * a[0] - b[0] * a[1]};
+    std::memcpy(&m[0], c, 12);
+    m[3] = 0;
+    std::memcpy(&m[4], a, 12);
+    m[7] = aw;
+    std::memcpy(&m[8], b, 12);
+    m[11] = bw;
+    std::memcpy(&m[12], reinterpret_cast<const void*>(Global(0x06843330)), 16);
+    CallA(0x012705b0, out, reinterpret_cast<u64>(m));
+}
+/// A navigation request's result fields reset to the engine's defaults (+ 0x60 .. + 0x11f).
+void ResetRequest(u64 r) {
+    W<u8>(r + 0x60, 0);
+    std::memcpy(reinterpret_cast<void*>(r + 0x70), reinterpret_cast<const void*>(Global(0x024fb900)), 32);
+    std::memcpy(reinterpret_cast<void*>(r + 0x90), reinterpret_cast<const void*>(Global(0x025113c0)), 16);
+    W<u32>(r + 0xa0, 0);
+    W<u32>(r + 0xa4, 0);
+    W<u32>(r + 0xa8, 0);
+    W<u8>(r + 0xb0, 0);
+    std::memcpy(reinterpret_cast<void*>(r + 0xc0), reinterpret_cast<const void*>(Global(0x024fb900)), 32);
+    std::memcpy(reinterpret_cast<void*>(r + 0xe0), reinterpret_cast<const void*>(Global(0x025113c0)), 16);
+    W<u32>(r + 0xf0, 0);
+    W<u32>(r + 0xf4, 0);
+    W<u32>(r + 0xf8, 0);
+    std::memcpy(reinterpret_cast<void*>(r + 0x100), reinterpret_cast<const void*>(Global(0x024fb900)), 32);
+    W<u8>(r + 0x54, 0);
+}
+/// A request for a point of the area's navigation points (manager + 0x110: points + 0x10, links + 0x28, nodes + 0x58 of 0x80 bytes).
+void PointRequest(u64 mgr, u64 r) {
+    ResetRequest(r);
+    const u64 m = R<u64>(mgr + 0x110);
+    CallA(0x01583580, m + 0x10);
+    CallA(0x01271ab0, m + 0x28);
+    CallA(0x015836b0, m + 0x58);
+    const u64 area = R<u64>(mgr + 0x110);
+    const s32 want = R<s32>(r + 0x120);
+    nv_nodes.fetch_add(R<u32>(area + 0x60), std::memory_order_relaxed);
+    for (u32 i = 0, n = R<u32>(area + 0x60); i < n; ++i) {
+        const u64 e = R<u64>(area + 0x58) + 0x80ull * i;
+        if (want != R<s32>(e + 0x6c)) {
+            continue;
+        }
+        nv_found.fetch_add(1, std::memory_order_relaxed);
+        const u64 p = R<u64>(area + 0x10) + 0x20ull * static_cast<u64>(static_cast<s64>(want));
+        const float f = R<float>(e + 0xc);
+        W<u8>(r + 0x60, 1);
+        W<float>(r + 0x70, f * R<float>(p + 0x10) + R<float>(p));
+        W<float>(r + 0x74, f * R<float>(p + 0x14) + R<float>(p + 4));
+        W<float>(r + 0x78, f * R<float>(p + 0x18) + R<float>(p + 8));
+        W<u32>(r + 0x7c, R<u32>(p + 0xc));
+        std::memcpy(reinterpret_cast<void*>(r + 0x80), reinterpret_cast<const void*>(e), 32);
+        W<u32>(r + 0xa0, R<u32>(e + 0x60));
+        W<u32>(r + 0xa4, R<u32>(e + 0x64));
+        W<u32>(r + 0xa8, R<u32>(e + 0x70));
+        const u64 link = R<u64>(R<u64>(R<u64>(mgr + 0x110) + 0x28) + 8ull * static_cast<u64>(static_cast<s64>(R<s32>(e + 0x68))));
+        const u64 old = std::atomic_ref<u64>(*reinterpret_cast<u64*>(r + 0x130)).exchange(link);
+        if (link != old) {
+            AddRef(link);
+            Release(old);
+        }
+        W<u8>(r + 0x54, R<u8>(r + 0x50));
+        break;
+    }
+    const u64 done = R<u64>(mgr + 0x110);
+    ArrayUnlock(done + 0x10);
+    ArrayUnlock(done + 0x28);
+    ArrayUnlock(done + 0x58);
+}
+/// A request for a frame of the request's own curve (+ 0x128: frames + 0x30 of 0xf0 bytes): the offset from the old position, the old
+/// and new frame rotations, the frame copied.
+void CurveRequest(u64 r) {
+    float old_pos[3] = {R<float>(r + 0x70), R<float>(r + 0x74), R<float>(r + 0x78)};
+    const float old_a[3] = {R<float>(r + 0x80), R<float>(r + 0x84), R<float>(r + 0x88)};
+    const float old_b[3] = {R<float>(r + 0x90), R<float>(r + 0x94), R<float>(r + 0x98)};
+    const u32 old_aw = R<u32>(r + 0x8c), old_bw = R<u32>(r + 0x9c);
+    ResetRequest(r);
+    const u64 curve = R<u64>(r + 0x128);
+    CallA(0x012819c0, curve + 0x30);
+    CallA(0x01271ab0, curve + 0x18);
+    CallA(0x01281af0, curve + 0x48);
+    const u64 frames = R<u64>(r + 0x128);
+    const s32 want = R<s32>(r + 0x120);
+    for (u32 i = 0, n = R<u32>(frames + 0x38); i < n; ++i) {
+        const u64 e = R<u64>(frames + 0x30) + 0xf0ull * i;
+        if (want != R<s32>(e + 0xe0)) {
+            continue;
+        }
+        nv_found.fetch_add(1, std::memory_order_relaxed);
+        W<float>(r + 0x100, R<float>(e) - old_pos[0]);
+        W<float>(r + 0x104, R<float>(e + 4) - old_pos[1]);
+        W<float>(r + 0x108, R<float>(e + 8) - old_pos[2]);
+        W<u32>(r + 0x10c, R<u32>(e + 0xc));
+        alignas(16) u8 unused[16];
+        AxesToQuat(reinterpret_cast<u64>(unused), old_a, old_aw, old_b, old_bw); // the engine computes and drops it
+        const float a[3] = {R<float>(e + 0x10), R<float>(e + 0x14), R<float>(e + 0x18)};
+        const float b[3] = {R<float>(e + 0x20), R<float>(e + 0x24), R<float>(e + 0x28)};
+        alignas(16) u8 q[16];
+        AxesToQuat(reinterpret_cast<u64>(q), a, R<u32>(e + 0x1c), b, R<u32>(e + 0x2c));
+        std::memcpy(reinterpret_cast<void*>(r + 0x110), q, 16);
+        W<u8>(r + 0x60, 1);
+        std::memcpy(reinterpret_cast<void*>(r + 0x70), reinterpret_cast<const void*>(e), 48);
+        W<u32>(r + 0xa0, R<u32>(e + 0x30));
+        W<u32>(r + 0xa4, R<u32>(e + 0x34));
+        W<u32>(r + 0xa8, R<u32>(e + 0x38));
+        if (R<u32>(e + 0x3c) != 0) {
+            W<u8>(r + 0xb0, R<u32>(e + 0x60) == 1 ? 1 : 0);
+            std::memcpy(reinterpret_cast<void*>(r + 0xc0), reinterpret_cast<const void*>(e + 0x70), 48);
+            W<u32>(r + 0xf0, R<u32>(e + 0xa0));
+            W<u32>(r + 0xf4, R<u32>(e + 0xa4));
+            W<u32>(r + 0xf8, R<u32>(e + 0xac));
+        }
+        W<u8>(r + 0x54, R<u8>(r + 0x50));
+        break;
+    }
+    const u64 done = R<u64>(r + 0x128);
+    ArrayUnlock(done + 0x30);
+    ArrayUnlock(done + 0x18);
+    ArrayUnlock(done + 0x48);
+}
+} // namespace
+
+u64 PS4_SYSV_ABI SmallAnimalNaviPointTick(u64 mgr, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("navipoint")) {
+        return 0;
+    }
+    nv_runs.fetch_add(1, std::memory_order_relaxed);
+    // 1. the debug child (+ 0x188) made when + 0x184 is 1, else taken down
+    const u64 child_at = mgr + 0x188;
+    if (const u64 child = R<u64>(child_at); R<u32>(mgr + 0x184) == 1) {
+        if (child == 0) {
+            CallA(0x01270080, child_at, u64{0}, u64{0});
+            W<u32>(R<u64>(child_at) + 0x100, R<u32>(R<u64>(child_at) + 0x100) & ~2u);
+            nv_child.fetch_add(1, std::memory_order_relaxed);
+        }
+    } else if (child != 0) {
+        struct alignas(8) {
+            u64 owner, two;
+        } walk{child, 2};
+        for (u32 b = 0; b < 0x80; ++b) {
+            for (u64 node = R<u64>(child + 0x110 + 8ull * b); node != 0; node = R<u64>(node + 0x18)) {
+                CallA(0x0126d530, reinterpret_cast<u64>(&walk), R<u64>(node), R<u64>(node + 0x10));
+            }
+        }
+        CallA(0x0126dfd0, child + 0x108);
+        CallA(0x01d1f3c0, child);
+        Release(std::atomic_ref<u64>(*reinterpret_cast<u64*>(child_at)).exchange(0));
+        nv_child.fetch_add(1, std::memory_order_relaxed);
+    }
+    const float dt = FrameTime();
+    if (0.f >= dt) {
+        return 1ull << 63;
+    }
+    // 2. queued point requests (+ 0x138 under + 0x130): curve frames (+ 0x54 set) or navigation points
+    SpinLock(mgr + 0x130);
+    for (u32 i = 0; i < R<u32>(mgr + 0x140); ++i) {
+        const u64 r = R<u64>(R<u64>(mgr + 0x138) + 8ull * i);
+        nv_requests.fetch_add(1, std::memory_order_relaxed);
+        if (R<s32>(r + 0x120) == -1) {
+            nv_no_id.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (R<u8>(r + 0x54) != 0) {
+            nv_curve.fetch_add(1, std::memory_order_relaxed);
+            CurveRequest(r);
+        } else {
+            PointRequest(mgr, r);
+        }
+        W<s32>(r + 0x120, -1);
+        W<u8>(r + 0xc, 1);
+    }
+    for (u32 i = 0; i < R<u32>(mgr + 0x140); ++i) {
+        const u64 at = R<u64>(mgr + 0x138) + 8ull * i;
+        if (const u64 o = R<u64>(at); o != 0) {
+            W<u64>(at, 0);
+            Release(o);
+        }
+    }
+    ShrinkRaw(mgr + 0x138);
+    SpinUnlock(mgr + 0x130);
+    // 3. listeners (+ 0xf8) told the area (vtable + 0xa0)
+    for (u32 i = 0; i < R<u32>(mgr + 0x100); ++i) {
+        const u64 o = R<u64>(R<u64>(mgr + 0xf8) + 8ull * i);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(o, 0xa0))(o, R<u64>(mgr + 0x110));
+    }
+    // 4. the animals (+ 0xb0) copied with a reference under their lock, then the active ones (+ 0x30) step (vtable + 0x48) from the back
+    {
+        struct alignas(8) {
+            u64 data;
+            u32 count, capacity, allocator, lock;
+        } held{0, 0, 0, ThreadAllocatorIndex(), 0};
+        CallA(0x015837e0, mgr + 0xb0);
+        for (u32 i = 0; i < R<u32>(mgr + 0xb8); ++i) {
+            const u64 o = R<u64>(R<u64>(mgr + 0xb0) + 8ull * i);
+            W<u64>(AppendRaw(reinterpret_cast<u64>(&held), 8, 0x80000, 8), o);
+            AddRef(o);
+        }
+        ArrayUnlock(mgr + 0xb0);
+        for (s64 k = held.count; k >= 1; --k) {
+            const u64 o = R<u64>(held.data + 8ull * static_cast<u64>(k - 1));
+            if (R<u32>(o + 0x30) != 0) {
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float)>(Vcall(o, 0x48))(o, dt);
+                nv_steps.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        for (u32 i = 0; i < held.count; ++i) {
+            const u64 at = held.data + 8ull * i;
+            if (const u64 o = R<u64>(at); o != 0) {
+                W<u64>(at, 0);
+                Release(o);
+            }
+        }
+        FreeBlock(held.data);
+    }
+    // 5. the live points (+ 0x98, under the engine's lock) step (vtable + 0x50) from the back
+    CallA(0x01581e70, mgr + 0x98);
+    for (s64 k = R<s32>(mgr + 0xa0); k >= 1; --k) {
+        const u64 o = R<u64>(R<u64>(mgr + 0x98) + 8ull * static_cast<u64>(k - 1));
+        if ((R<u8>(o + 0x24) & 1) != 0) {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float)>(Vcall(o, 0x50))(o, dt);
+            nv_steps.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    ArrayUnlock(mgr + 0x98);
+    // 6. the blocking boxes (+ 0x168, 0x20 bytes) rebuilt from the gathered bodies (0x0199b860, 16-byte entries)
+    ShrinkRaw(mgr + 0x168, 0x10);
+    {
+        struct alignas(8) {
+            u64 data;
+            u32 count, capacity, allocator, lock;
+        } all{0, 0, 0, ThreadAllocatorIndex(), 0};
+        CallA(0x0199b860, reinterpret_cast<u64>(&all));
+        for (s32 i = static_cast<s32>(all.count) - 1; i >= 0; --i) {
+            const u64 c = R<u64>(R<u64>(all.data + 0x10ull * static_cast<u32>(i)) + 0x38);
+            if (c == 0 || R<u32>(c + 0x30) == 0) {
+                continue;
+            }
+            const u64 b = R<u64>(c + 0x28);
+            if (b == 0) {
+                continue;
+            }
+            const u64 slot = AppendRaw(mgr + 0x168, 0x20, 0x20000, 0x10);
+            std::memcpy(reinterpret_cast<void*>(slot), reinterpret_cast<const void*>(b + 0x170), 32);
+            nv_boxes.fetch_add(1, std::memory_order_relaxed);
+        }
+        for (u32 i = 0; i < all.count; ++i) {
+            const u64 at = all.data + 0x10ull * i;
+            if (const u64 o = R<u64>(at); o != 0) {
+                W<u64>(at, 0);
+                Release(o);
+            }
+        }
+        FreeBlock(all.data);
+    }
+    // 7. the cooldown (+ 0xd0) runs down to 0, the clock (+ 0xc8) runs on
+    const float cool = R<float>(mgr + 0xd0);
+    W<float>(mgr + 0xd0, 0.f < cool ? cool - dt : 0.f);
+    W<float>(mgr + 0xc8, dt + R<float>(mgr + 0xc8));
+    return 1ull << 63;
+}
+
+namespace {
+std::atomic<u64> env_runs{0}, env_enters{0}, env_leaves{0}, env_blends{0}, env_settled{0};
+
+/// The environment parameter set: bit in the override flags (+ 0xb4), offset in the area defaults ([[mgr + 0xb0] + 0x2b0]), offset in a
+/// parameter block (+ 0x38 of an environment component, [mgr + 0xd0] + 0x38, [mgr + 0xf8]), size.
+struct EnvField {
+    u32 bit, area, block, size;
+};
+constexpr EnvField kEnvFields[] = {{0x1, 0x50, 0x24, 4},      {0x2, 0x54, 0x28, 4},      {0x4, 0x90, 0x30, 16},     {0x8, 0xf4, 0x40, 4},
+                                   {0x10, 0xf8, 0x44, 4},     {0x2000, 0x268, 0x48, 4},  {0x20, 0x150, 0x70, 16},   {0x40, 0x160, 0x80, 16},
+                                   {0x80, 0x170, 0x90, 8},    {0x100, 0x178, 0x98, 8},   {0x200, 0x180, 0xa0, 8},   {0x400, 0x188, 0xa8, 4},
+                                   {0x800, 0x18c, 0xac, 4},   {0x1000, 0x190, 0xb0, 4},  {0x4000, 0x1a0, 0x50, 16}, {0x8000, 0x1e0, 0x60, 4}};
+void CopyBytes(u64 to, u64 from, u32 n) {
+    std::memmove(reinterpret_cast<void*>(to), reinterpret_cast<const void*>(from), n);
+}
+u64 AreaDefaults(u64 mgr) {
+    return R<u64>(R<u64>(mgr + 0xb0) + 0x2b0);
+}
+/// A parameter block filled from the area defaults.
+void EnvDefaults(u64 mgr, u64 block) {
+    const u64 area = AreaDefaults(mgr);
+    for (const EnvField& f : kEnvFields) {
+        CopyBytes(block + f.block, area + f.area, f.size);
+    }
+}
+/// The live parameters ([mgr + 0xd0] + 0x38) from a volume's block: overridden fields from it, the rest from the area defaults.
+void EnvOverride(u64 mgr, u64 source) {
+    const u64 area = AreaDefaults(mgr);
+    const u32 flags = R<u32>(source + 0xb4);
+    for (const EnvField& f : kEnvFields) {
+        const u64 from = (flags & f.bit) != 0 ? source + f.block : area + f.area;
+        CopyBytes(R<u64>(R<u64>(mgr + 0xd0) + 0x38) + f.block, from, f.size);
+    }
+}
+u64 VcallU64(u64 o, u32 slot) {
+    return reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(Vcall(o, slot))(o);
+}
+u32 InternFixed(u64 text, u32 length) {
+    const u64 hash = CallA(0x01e45080, text);
+    return static_cast<u32>(CallA(0x01e45240, text, hash & 0xffffffffu, u64{length}, u64{0}));
+}
+/// The current volume's look applied through vtable + 0x68 (to the "environment" target or the world's other one), then mixed by
+/// 0x018e6d90 into [mgr + 0xf8] with `weight`.
+void EnvApply(u64 mgr, u64 volume, u64 flags, u64 target, u64 block, float* weight) {
+    if ((flags & 8) != 0) {
+        const u64 name_at = VcallU64(volume, 0x78);
+        const u32 env = InternFixed(Global(0x0259c353), 0xb); // "environment"
+        const u32 name = R<u32>(name_at);
+        NameUnref(env);
+        const u64 to = name == env ? target : R<u64>(R<u64>(R<u64>(Global(0x06832568)) + 0x40) + 0x1e8);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64)>(Vcall(volume, 0x68))(volume, to, reinterpret_cast<u64>(weight));
+    }
+    CallA(0x018e6d90, mgr, R<u64>(mgr + 0xf8), R<u64>(R<u64>(mgr + 0xd0) + 0x38), block, reinterpret_cast<u64>(weight));
+}
+} // namespace
+
+u64 PS4_SYSV_ABI EnvironmentMgrTick(u64 mgr, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("environment")) {
+        return 0;
+    }
+    env_runs.fetch_add(1, std::memory_order_relaxed);
+    // 1. volume events (+ 0xe0): "Volume.Environment.enter" / ".leave" with the volume named + 0x10 (class [0x06885aa0])
+    if (R<u64>(mgr + 0xe0) != 0) {
+        u64 ev = 0;
+        while (static_cast<u32>(CallA(0x013c8d70, R<u64>(mgr + 0xe0), reinterpret_cast<u64>(&ev))) != 0) {
+            const u32 enter = InternFixed(Global(0x025786f6), 0x18);
+            const u32 kind = R<u32>(ev + 0xc);
+            NameUnref(enter);
+            if (kind == enter) {
+                const u64 vol = NamedOfClass(R<u32>(ev + 0x10), 0x06885aa0);
+                if (vol == 0) {
+                    continue;
+                }
+                env_enters.fetch_add(1, std::memory_order_relaxed);
+                if (static_cast<u32>(CallA(0x018e6af0, mgr, vol)) != 0) {
+                    W<u32>(mgr + 0xf0, 0);
+                    EnvDefaults(mgr, R<u64>(R<u64>(mgr + 0xd0) + 0x38));
+                } else if (R<u64>(mgr + 0xd8) != 0) {
+                    u32 next = 0;
+                    if (const u64 mine = NextComponent(vol, 0x0689a7f8, next); mine != 0) {
+                        u32 next2 = 0;
+                        const u64 current = NextComponent(R<u64>(mgr + 0xd8), 0x0689a7f8, next2);
+                        if (current == 0 || 0.f >= R<float>(current + 0x40)) {
+                            EnvOverride(mgr, R<u64>(mine + 0x38));
+                        } else {
+                            EnvDefaults(mgr, R<u64>(R<u64>(mgr + 0xd0) + 0x38));
+                        }
+                    }
+                }
+                u64 mark = 0x3f800000ffff0000ull;
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(vol, 0xd8))(vol, reinterpret_cast<u64>(&mark));
+                AddRef(vol);
+                u64 held = vol;
+                CallA(0x01783860, mgr + 0x98, reinterpret_cast<u64>(&held));
+                Release(vol);
+                continue;
+            }
+            const u32 leave = InternFixed(Global(0x0257870f), 0x18);
+            const u32 kind2 = R<u32>(ev + 0xc);
+            NameUnref(leave);
+            if (kind2 != leave) {
+                continue;
+            }
+            env_leaves.fetch_add(1, std::memory_order_relaxed);
+            const u64 vol = NamedOfClass(R<u32>(ev + 0x10), 0x06885aa0);
+            AddRef(vol);
+            s32 index = -1;
+            for (u32 k = 0; k < R<u32>(mgr + 0xa0); ++k) {
+                if (R<u64>(R<u64>(mgr + 0x98) + 8ull * k) == vol) {
+                    index = static_cast<s32>(k);
+                    break;
+                }
+            }
+            if (vol != 0) {
+                Release(vol);
+            }
+            u32 count = R<u32>(mgr + 0xa0);
+            if (index >= 0) {
+                u64 mark = 0x3f800000ff00ff00ull;
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(vol, 0xd8))(vol, reinterpret_cast<u64>(&mark));
+                const u64 at = R<u64>(mgr + 0x98) + 8ull * static_cast<u32>(index);
+                if (const u64 o = R<u64>(at); o != 0) {
+                    W<u64>(at, 0);
+                    Release(o);
+                }
+                std::memmove(reinterpret_cast<void*>(at), reinterpret_cast<const void*>(at + 8),
+                             static_cast<u32>(R<s32>(mgr + 0xa0) - index) * 8u - 8u);
+                count = R<u32>(mgr + 0xa0) - 1;
+                W<u32>(mgr + 0xa0, count);
+            }
+            const u64 current = R<u64>(mgr + 0xd8);
+            if (count == 0) {
+                if (current == 0) {
+                    continue;
+                }
+                Release(std::atomic_ref<u64>(*reinterpret_cast<u64*>(mgr + 0xd8)).exchange(0));
+                W<u32>(mgr + 0xf0, 0);
+                EnvDefaults(mgr, R<u64>(R<u64>(mgr + 0xd0) + 0x38));
+                continue;
+            }
+            if (current == vol) {
+                Release(std::atomic_ref<u64>(*reinterpret_cast<u64*>(mgr + 0xd8)).exchange(0));
+            }
+            for (u32 k = 0; k < R<u32>(mgr + 0xa0); ++k) {
+                if (static_cast<u32>(CallA(0x018e6af0, mgr, R<u64>(R<u64>(mgr + 0x98) + 8ull * k))) != 0) {
+                    W<u32>(mgr + 0xf0, 0);
+                }
+            }
+        }
+        if (ev != 0) {
+            const u64 e = ev;
+            ev = 0;
+            Release(e);
+        }
+    }
+    // 2. the eye adaptation level (area + 0x60): fixed from the camera, or eased toward the light's target
+    const u64 globals = R<u64>(Global(0x06832568));
+    if (const u64 area = AreaDefaults(mgr); R<u32>(area + 0x64) == 0) {
+        if (R<u32>(mgr + 0x10c) == 0) {
+            const float v = R<float>(R<u64>(globals + 0x100) + 0x48);
+            const float a = (v + v) + Gf(0x024ef978), floor = Gf(0x024ef97c);
+            W<float>(area + 0x60, a > floor ? a : floor);
+        } else {
+            const float d = R<float>(R<u64>(mgr + 0xb0) + 0x294);
+            const float lo = R<float>(area + 0x6c), hi = R<float>(area + 0x70);
+            const float t = R<float>(R<u64>(globals + 0x100) + 0x48) * Gf(0x024ef96c) + Gf(0x024ef970);
+            const float g = R<float>(t > d ? area + 0x74 : area + 0x78);
+            W<float>(Global(0x06885f7c), g);
+            const float x = (t / d) * R<float>(area + 0x68);
+            const float capped = x < hi ? x : hi;
+            const float target = x < lo ? lo : capped;
+            W<float>(Global(0x06885f74), target);
+            const float step = R<float>(R<u64>(Global(App)) + 0x194);
+            const float level = R<float>(Global(0x06885f70));
+            const float gs = g * step;
+            const float den = gs + Gf(0x024ef974);
+            const float speed = (gs * g * (target - level) + R<float>(Global(0x06885f78))) / (den * den);
+            W<float>(Global(0x06885f78), speed);
+            const float now = speed * step + level;
+            W<float>(Global(0x06885f70), now);
+            W<float>(area + 0x60, !(now >= lo) ? lo : (now < hi ? now : hi));
+        }
+    }
+    // 3. the blend toward the current volume's look ([mgr + 0xf8]), or the settled state
+    const u64 target = R<u64>(R<u64>(globals + 0x40) + 0x1148);
+    if (target == 0) {
+        return 1ull << 63;
+    }
+    {
+        const u64 f8 = R<u64>(mgr + 0xf8);
+        W<u32>(f8 + 0x24, 0);
+        W<u32>(f8 + 0x28, 0);
+        std::memset(reinterpret_cast<void*>(f8 + 0x30), 0, 0x1c);
+        std::memset(reinterpret_cast<void*>(f8 + 0x50), 0, 0x10);
+        W<u32>(f8 + 0x60, 0);
+        std::memset(reinterpret_cast<void*>(f8 + 0x70), 0, 0x40);
+        W<u64>(f8 + 0xb0, 0);
+    }
+    u64 comp;
+    if (const u64 cur = R<u64>(mgr + 0xd8); cur != 0) {
+        u32 next = 0;
+        comp = NextComponent(cur, 0x0689a7f8, next);
+    } else {
+        comp = R<u64>(mgr + 0xc8);
+    }
+    const float one = Gf(0x024ef974);
+    bool blending = false;
+    float f = one;
+    bool settled = false;
+    if (const float len = R<float>(comp + 0x40); 0.f >= len) {
+        settled = !(one > R<float>(mgr + 0xf4));
+    } else {
+        const float r = R<float>(mgr + 0xf0) / (len * Gf(0x024ef980));
+        if (!(r >= 0.f)) {
+            blending = true;
+            f = 0.f;
+        } else if (r >= one) {
+            settled = !(one > R<float>(mgr + 0xf4));
+        } else {
+            blending = true;
+            f = r;
+        }
+    }
+    if (settled) {
+        env_settled.fetch_add(1, std::memory_order_relaxed);
+        if (const u64 cur = R<u64>(mgr + 0xd8); cur != 0) {
+            const u64 area = AreaDefaults(mgr);
+            u32 next = 0;
+            const u64 c1 = NextComponent(cur, 0x0689a7f8, next);
+            const u64 ed = R<u64>(c1 + 0x38);
+            if (ed != 0) {
+                u32 next2 = 0;
+                const u64 c2 = NextComponent(R<u64>(mgr + 0xd8), 0x0689a7f8, next2);
+                const u64 other = R<u64>(c2 + 0x38);
+                float weight = 1.f;
+                const u64 v = R<u64>(mgr + 0xd8);
+                if (const u64 vflags = VcallU64(v, 0x110); (vflags & 8) == 0) {
+                    for (const EnvField& fl : kEnvFields) {
+                        CopyBytes(R<u64>(mgr + 0xf8) + fl.block, ed + fl.block, fl.size);
+                    }
+                } else {
+                    EnvApply(mgr, v, vflags, target, other, &weight);
+                }
+                const u32 flags = R<u32>(ed + 0xb4);
+                for (const EnvField& fl : kEnvFields) {
+                    if ((flags & fl.bit) != 0) {
+                        CopyBytes(area + fl.area, R<u64>(mgr + 0xf8) + fl.block, fl.size);
+                    }
+                }
+            }
+        }
+        const u64 g40 = R<u64>(R<u64>(Global(0x06832568)) + 0x40);
+        W<float>(AreaDefaults(mgr) + 0x278, R<float>(g40 + 0x1020) * R<float>(g40 + 0x101c));
+        return 1ull << 63;
+    }
+    env_blends.fetch_add(1, std::memory_order_relaxed);
+    if (const u64 cur = R<u64>(mgr + 0xd8); cur == 0) {
+        EnvDefaults(mgr, R<u64>(mgr + 0xf8));
+    } else {
+        u32 next = 0;
+        const u64 c = NextComponent(cur, 0x0689a7f8, next);
+        const u64 ed = R<u64>(c + 0x38);
+        float weight = 1.f;
+        EnvApply(mgr, cur, VcallU64(cur, 0x110), target, ed, &weight);
+        W<u32>(R<u64>(mgr + 0xf8) + 0xb4, R<u32>(ed + 0xb4));
+    }
+    const float was = R<float>(mgr + 0xf0);
+    W<float>(mgr + 0xf4, was);
+    alignas(4) float pick_one = 1.f, pick_zero = 0.f, w = 1.f;
+    const float* use;
+    if (R<u32>(mgr + 0x108) != 0) {
+        W<u32>(mgr + 0xf0, 0x47d2f000);
+        use = &pick_one;
+    } else {
+        W<float>(mgr + 0xf0, was + FrameTime());
+        w = one;
+        if (blending) {
+            const float twice = f + f;
+            if (twice >= one) {
+                w = ((twice + Gf(0x024ef984)) * (twice + Gf(0x024ef988)) + Gf(0x024ef984)) * Gf(0x024ef98c);
+            } else {
+                w = twice * f;
+            }
+        }
+        const float* below = !(w >= one) ? &w : &pick_one;
+        use = w >= 0.f ? below : &pick_zero;
+    }
+    CallA(0x018e76d0, mgr, R<u64>(R<u64>(mgr + 0xd0) + 0x38), R<u64>(mgr + 0xf8), reinterpret_cast<u64>(use));
+    return 1ull << 63;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (n == "systems_environment") {
+        return reinterpret_cast<u64>(&EnvironmentMgrTick);
+    }
+    if (n == "systems_navipoint") {
+        return reinterpret_cast<u64>(&SmallAnimalNaviPointTick);
+    }
     if (n == "systems_demo") {
         return reinterpret_cast<u64>(&DemoManagerTick);
     }
@@ -1585,7 +2187,13 @@ nlohmann::json Report() {
               {"probes", bh_probes.load()}, {"stamps", bh_stamps.load()}}},
             {"demo",
              {{"runs", dm_runs.load()}, {"idle", dm_idle.load()}, {"demos", dm_demos.load()}, {"links", dm_links.load()},
-              {"unlinks", dm_unlinks.load()}, {"missing_names", dm_missing_names.load()}, {"switches", dm_switches.load()}}}};
+              {"unlinks", dm_unlinks.load()}, {"missing_names", dm_missing_names.load()}, {"switches", dm_switches.load()}}},
+            {"navipoint",
+             {{"runs", nv_runs.load()}, {"requests", nv_requests.load()}, {"no_id", nv_no_id.load()}, {"curve", nv_curve.load()}, {"nodes_seen", nv_nodes.load()}, {"found", nv_found.load()}, {"steps", nv_steps.load()},
+              {"boxes", nv_boxes.load()}, {"child", nv_child.load()}}},
+            {"environment",
+             {{"runs", env_runs.load()}, {"enters", env_enters.load()}, {"leaves", env_leaves.load()}, {"blends", env_blends.load()},
+              {"settled", env_settled.load()}}}};
 }
 
 } // namespace Core::NativeSystems
