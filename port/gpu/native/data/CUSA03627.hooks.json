@@ -2796,6 +2796,20 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "SceneCullTask",
+      "ghidra": "0x1d0cd50",
+      "mode": "call",
+      "handler": "scene_cull_task",
+      "expect": "488b05e94dc90448"
+    },
+    {
+      "name": "SceneCullBody",
+      "ghidra": "0x1e0eec0",
+      "mode": "call",
+      "handler": "scene_cull_body",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "SceneDrawTask",
       "ghidra": "0x1d0d4d0",
       "mode": "call",
