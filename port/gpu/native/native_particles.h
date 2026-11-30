@@ -30,6 +30,12 @@ u64 PS4_SYSV_ABI TricoPrepareTick(u64, u64, u64, u64, u64, u64, u64, u64);
 /// stepped. Call hook "particles_proc".
 u64 PS4_SYSV_ABI ProcTick(u64 proc, u64, u64, u64, u64, u64, u64, u64);
 
+/// The Trico particle process (ghidra 0x019e8620, rdi = the Trico particle manager): camera copied, named-group events run, new
+/// particles moved into the 0x800-slot table, every slot dropped / set up (first frames, at most 30 a frame) / run (timed end, velocity,
+/// camera-distance fade, speed start / stop), user lists rebuilt, pending starts and stops, draw-list jobs of 64.
+/// Call hook "particles_trico_proc".
+u64 PS4_SYSV_ABI TricoProcTick(u64 t, u64, u64, u64, u64, u64, u64, u64);
+
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
 
