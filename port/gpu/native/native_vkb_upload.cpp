@@ -82,6 +82,7 @@ std::unordered_map<u64, vk::Pipeline> pipelines; ///< by (tile mode, bits, sampl
 
 std::atomic<u64> c_uploads{0}, c_tiled{0}, c_linear{0}, c_bytes{0}, c_no_desc{0}, c_not_in_place{0}, c_texel_mismatch{0}, c_samples{0}, c_unsupported_bits{0}, c_batches{0},
     c_record_ns{0}, c_pipelines{0}, c_alloc_failed{0}, c_stream_uploads{0}, c_stream_tiled{0}, c_stream_bytes{0};
+std::atomic<u64> c_payload_uploads{0}, c_payload_bytes{0}, c_payload_short{0}, c_payload_failed{0};
 
 /// TextureContentsInStream's temporary buffers: freed once the graphics submit `after` is done (under `mutex`)
 struct Retired {
@@ -89,6 +90,7 @@ struct Retired {
     OwnedBuffer buffer{};
 };
 std::deque<Retired> retired;
+std::vector<Retired> retired_payloads; ///< keyed by the exact stream timeline value
 
 u64 NowNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -115,6 +117,29 @@ bool MakeBuffer(u64 size, vk::BufferUsageFlags usage, bool host, OwnedBuffer& ou
         *mapped = info.pMappedData;
     }
     return true;
+}
+
+bool StagePayload(std::span<const u8> payload, u64 bytes, bool tiled, OwnedBuffer& out, BufferWindow& window) {
+    if (bytes == 0 || bytes > payload.size()) {
+        c_payload_short.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    void* mapped = nullptr;
+    const auto usage = tiled ? vk::BufferUsageFlagBits::eStorageBuffer : vk::BufferUsageFlagBits::eTransferSrc;
+    if (!MakeBuffer(bytes, usage, true, out, &mapped)) {
+        return false;
+    }
+    if (mapped != nullptr) {
+        std::memcpy(mapped, payload.data(), bytes);
+        if (vmaFlushAllocation(instance->GetAllocator(), out.allocation, 0, bytes) == VK_SUCCESS) {
+            window.buffer = vk::Buffer{out.buffer};
+            window.offset = 0;
+            return true;
+        }
+    }
+    vmaDestroyBuffer(instance->GetAllocator(), out.buffer, out.allocation);
+    out = {};
+    return false;
 }
 
 /// The detiling pipeline of a layout (what VideoCore::TileManager::GetTilingPipeline builds, with our own layout); null when the bit width has no shader
@@ -179,6 +204,16 @@ vk::CommandBuffer Cmd() {
 }
 
 void CollectLocked() {
+    if (!retired_payloads.empty()) {
+        const u64 completed = Stream::CompletedValue();
+        std::erase_if(retired_payloads, [&](const Retired& entry) {
+            if (entry.after > completed) {
+                return false;
+            }
+            vmaDestroyBuffer(instance->GetAllocator(), entry.buffer.buffer, entry.buffer.allocation);
+            return true;
+        });
+    }
     while (!retired.empty() && Core::Vkb::GraphicsSubmitDone(retired.front().after)) {
         vmaDestroyBuffer(instance->GetAllocator(), retired.front().buffer.buffer, retired.front().buffer.allocation);
         retired.pop_front();
@@ -360,7 +395,8 @@ bool TextureContents(u64 texture_id, vk::Image image, vk::Format format, u32 mip
     return true;
 }
 
-bool TextureContentsInStream(u64 texture_id, vk::Image image, vk::Format format, u32 mips, u32 layers, u32 subresource) {
+bool TextureContentsInStream(u64 texture_id, vk::Image image, vk::Format format, u32 mips, u32 layers, u32 subresource,
+                             std::span<const u8> payload) {
     NativeDesc::ImageDesc desc;
     if (instance == nullptr || !NativeImageDesc::DeriveDesc(texture_id, 0, desc)) {
         c_no_desc.fetch_add(1, std::memory_order_relaxed);
@@ -375,8 +411,9 @@ bool TextureContentsInStream(u64 texture_id, vk::Image image, vk::Format format,
         c_texel_mismatch.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
-    const BufferWindow window = SourceWindow(info.guest_address, info.guest_size);
-    if (!window.buffer || info.guest_size == 0) {
+    const bool from_payload = !payload.empty();
+    BufferWindow window = from_payload ? BufferWindow{} : SourceWindow(info.guest_address, info.guest_size);
+    if ((!from_payload && !window.buffer) || info.guest_size == 0) {
         c_not_in_place.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
@@ -408,48 +445,72 @@ bool TextureContentsInStream(u64 texture_id, vk::Image image, vk::Format format,
         });
     }
     vk::Pipeline detile{};
-    OwnedBuffer linear{}, params{};
+    OwnedBuffer linear{}, params{}, staging{};
     u32 groups = 0;
-    if (info.props.is_tiled) {
+    if (copies.empty()) {
+        return false;
+    }
+    if (from_payload || info.props.is_tiled) {
         std::scoped_lock lock{mutex};
-        detile = DetilePipeline(info);
-        if (!detile) {
+        if (info.props.is_tiled) {
+            detile = DetilePipeline(info);
+        }
+        if (info.props.is_tiled && !detile) {
             c_unsupported_bits.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
-        void* mapped = nullptr;
-        if (!MakeBuffer(guest_size, vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferSrc, false, linear) ||
-            !MakeBuffer(sizeof(TilingInfo), vk::BufferUsageFlagBits::eUniformBuffer, true, params, &mapped) || mapped == nullptr) {
-            if (linear.buffer) {
-                vmaDestroyBuffer(instance->GetAllocator(), linear.buffer, linear.allocation);
-            }
-            if (params.buffer) {
-                vmaDestroyBuffer(instance->GetAllocator(), params.buffer, params.allocation);
-            }
+        if (from_payload && !StagePayload(payload, guest_size, info.props.is_tiled, staging, window)) {
+            c_payload_failed.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
-        TilingInfo p{};
-        p.bank_swizzle = info.bank_swizzle;
-        p.micro_tiled_mips = info.micro_tiled_mips;
-        p.num_mips = info.resources.levels;
-        for (u32 m = 0; m < p.num_mips && m < VideoCore::Vkb::MAX_MIPS; ++m) {
-            p.mips[m] = info.mips_layout[m];
-            if (info.props.is_block) {
-                p.mips[m].pitch = std::max<u16>((p.mips[m].pitch + 3) / 4, 1U);
-                p.mips[m].height = std::max<u16>((p.mips[m].height + 3) / 4, 1U);
+        if (detile) {
+            const auto discard = [&] {
+                for (const OwnedBuffer& buffer : {staging, linear, params}) {
+                    if (buffer.buffer) {
+                        vmaDestroyBuffer(instance->GetAllocator(), buffer.buffer, buffer.allocation);
+                    }
+                }
+                if (from_payload) {
+                    c_payload_failed.fetch_add(1, std::memory_order_relaxed);
+                }
+            };
+            void* mapped = nullptr;
+            if (!MakeBuffer(guest_size, vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferSrc, false, linear) ||
+                !MakeBuffer(sizeof(TilingInfo), vk::BufferUsageFlagBits::eUniformBuffer, true, params, &mapped) || mapped == nullptr) {
+                discard();
+                return false;
             }
+            TilingInfo p{};
+            p.bank_swizzle = info.bank_swizzle;
+            p.micro_tiled_mips = info.micro_tiled_mips;
+            p.num_mips = info.resources.levels;
+            for (u32 m = 0; m < p.num_mips && m < VideoCore::Vkb::MAX_MIPS; ++m) {
+                p.mips[m] = info.mips_layout[m];
+                if (info.props.is_block) {
+                    p.mips[m].pitch = std::max<u16>((p.mips[m].pitch + 3) / 4, 1U);
+                    p.mips[m].height = std::max<u16>((p.mips[m].height + 3) / 4, 1U);
+                }
+            }
+            std::memcpy(mapped, &p, sizeof(p));
+            if (from_payload && vmaFlushAllocation(instance->GetAllocator(), params.allocation, 0, sizeof(p)) != VK_SUCCESS) {
+                discard();
+                return false;
+            }
+            groups = static_cast<u32>((guest_size / (info.num_bits / 8)) / 64);
+            // the job runs in the next graphics submit at the latest; three submits later nothing uses them
+            if (!from_payload) {
+                const u64 after = Core::Vkb::GraphicsSubmits() + 3;
+                retired.push_back({after, linear});
+                retired.push_back({after, params});
+            }
+            c_stream_tiled.fetch_add(1, std::memory_order_relaxed);
         }
-        std::memcpy(mapped, &p, sizeof(p));
-        groups = static_cast<u32>((guest_size / (info.num_bits / 8)) / 64);
-        // the job runs in the next graphics submit at the latest; three submits later nothing uses them
-        const u64 after = Core::Vkb::GraphicsSubmits() + 3;
-        retired.push_back({after, linear});
-        retired.push_back({after, params});
-        c_stream_tiled.fetch_add(1, std::memory_order_relaxed);
     }
     const vk::PipelineLayout layout = pipeline_layout;
     Stream::NoteBytes(Stream::Work::UploadCpuWritten, guest_size);
     Stream::Defer(Stream::Work::UploadCpuWritten, [window, guest_size, image, detile, layout, groups, linear = linear.buffer, params = params.buffer,
+                                                   staging, payload_linear = from_payload ? linear : OwnedBuffer{},
+                                                   payload_params = from_payload ? params : OwnedBuffer{},
                                                    copies = std::move(copies)](vk::CommandBuffer cmd) mutable {
         vk::Buffer source = window.buffer;
         u64 source_offset = window.offset;
@@ -475,7 +536,21 @@ bool TextureContentsInStream(u64 texture_id, vk::Image image, vk::Format format,
         }
         Stream::Hazard(cmd, {Stream::BufferUse(source, source_offset, guest_size, false), Stream::ImageUse(image, true)}, Stream::Agent::Transfer);
         cmd.copyBufferToImage(source, image, vk::ImageLayout::eGeneral, copies);
+        if (staging.buffer) {
+            // A queued job cannot retire until the submission that actually records it completes.
+            std::scoped_lock lock{mutex};
+            const u64 after = Stream::RecordingValue();
+            retired_payloads.push_back({after, staging});
+            if (payload_linear.buffer) {
+                retired_payloads.push_back({after, payload_linear});
+                retired_payloads.push_back({after, payload_params});
+            }
+        }
     });
+    if (staging.buffer) {
+        c_payload_uploads.fetch_add(1, std::memory_order_relaxed);
+        c_payload_bytes.fetch_add(guest_size, std::memory_order_relaxed);
+    }
     c_stream_uploads.fetch_add(1, std::memory_order_relaxed);
     c_stream_bytes.fetch_add(guest_size, std::memory_order_relaxed);
     return true;
@@ -546,6 +621,8 @@ nlohmann::json Report() {
             {"skipped_multisampled", c_samples.load()},
             {"skipped_bit_width_without_shader", c_unsupported_bits.load()},
             {"staging_allocations_failed", c_alloc_failed.load()},
+            {"file_payload", {{"uploads", c_payload_uploads.load()}, {"bytes", c_payload_bytes.load()},
+                              {"short", c_payload_short.load()}, {"failed", c_payload_failed.load()}}},
             {"in_stream", {{"uploads", c_stream_uploads.load()}, {"tiled", c_stream_tiled.load()}, {"mb", c_stream_bytes.load() >> 20}}}};
 }
 

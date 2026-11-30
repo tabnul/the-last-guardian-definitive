@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <span>
 #include <nlohmann/json_fwd.hpp>
 #include "common/types.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_common.h"
@@ -31,7 +32,9 @@ bool TextureContents(u64 texture_id, vk::Image image, vk::Format format, u32 mip
 /// a GPU copy into it): the stream's hazard barriers order it after earlier work on the image (and on the memory) and before later reads. The image must already be GENERAL.
 /// Its temporary buffers are freed three graphics submits later. False (counted): as TextureContents.
 /// `subresource` (mip + layer x mips): only that one; ~0u: all (api-contract.md L5 / review A3)
-bool TextureContentsInStream(u64 texture_id, vk::Image image, vk::Format format, u32 mips, u32 layers, u32 subresource = ~0u);
+/// A completed file payload is copied into owned staging before returning.
+bool TextureContentsInStream(u64 texture_id, vk::Image image, vk::Format format, u32 mips, u32 layers,
+                             u32 subresource = ~0u, std::span<const u8> payload = {});
 
 /// A buffer copy in the batch (kill-experiment TLG_VKB_HOST_CACHE)
 void CopyBuffer(vk::Buffer source, u64 source_offset, vk::Buffer destination, u64 destination_offset, u64 bytes);

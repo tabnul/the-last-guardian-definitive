@@ -12287,21 +12287,22 @@ std::mutex mutex;
 std::vector<Pending> pending;
 std::atomic<u64> c_sync{0}, c_async{0}, c_done{0}, c_done_single{0}, c_done_scanned{0}, c_done_unmatched{0}, c_done_error{0}, c_textures{0}, c_dropped{0};
 std::atomic<s32> scan_offset{-1}; ///< where the op keeps its buffer, relative to its attributes (found at run time, logged once)
-void Loaded(u64 buf, u64 len) {
-    c_textures.fetch_add(Core::Vkb::MemoryLoaded(buf, len), std::memory_order_relaxed);
+std::atomic<u64> c_gnf_payload_reads{0};
+void Loaded(u64 buf, u64 len, bool gnf_payload = false) {
+    c_textures.fetch_add(Core::Vkb::MemoryLoaded(buf, len, gnf_payload), std::memory_order_relaxed);
     static std::atomic<u32> n{0};
     if (n.fetch_add(1, std::memory_order_relaxed) % 32 == 0) { // /stats key file_loads
         Core::DebugServer::Publish("file_loads", nlohmann::json{{"sync_reads", c_sync.load()}, {"async_reads", c_async.load()}, {"async_done", c_done.load()},
                                                                 {"done_single", c_done_single.load()}, {"done_scanned", c_done_scanned.load()},
                                                                 {"done_unmatched", c_done_unmatched.load()}, {"done_with_error", c_done_error.load()},
                                                                 {"pending_dropped", c_dropped.load()}, {"texture_uploads", c_textures.load()},
-                                                                {"buffer_at_attr_offset", scan_offset.load()}});
+                                                                {"buffer_at_attr_offset", scan_offset.load()},
+                                                                {"gnf_payload_reads", c_gnf_payload_reads.load()}});
     }
 }
 } // namespace FileLoads
 
 u64 PS4_SYSV_ABI FileReadSync(u64 fs, u64 fh, u64 buf, u64 len, u64 a4, u64 a5, u64 ret) {
-    (void)ret;
     const u64 original = Core::GuestHooks::OriginalEntry("FileReadSync");
     if (!Core::Vkb::On() || original == 0) {
         return 0;
@@ -12309,7 +12310,17 @@ u64 PS4_SYSV_ABI FileReadSync(u64 fs, u64 fh, u64 buf, u64 len, u64 a4, u64 a5, 
     const u64 result = reinterpret_cast<GuestFunction6>(original)(fs, fh, buf, len, a4, a5);
     FileLoads::c_sync.fetch_add(1, std::memory_order_relaxed);
     if (buf != 0 && result != 0) {
-        FileLoads::Loaded(buf, std::min(result, len));
+        // This return site is after the GNF texel read, rather than the header read.
+        constexpr u64 GnfPayloadReturn = 0x01c98539 - 0x1000000;
+        const bool gnf = result == len && ret == ImageBase() + GnfPayloadReturn;
+        if (gnf) {
+            FileLoads::c_gnf_payload_reads.fetch_add(1, std::memory_order_relaxed);
+        }
+        static const bool stage_gnf = [] {
+            const char* mode = std::getenv("TLG_VKB_A18_GNF_STAGING");
+            return mode != nullptr && mode[0] == '1';
+        }();
+        FileLoads::Loaded(buf, std::min(result, len), gnf && stage_gnf);
     }
     return 0x8000000000000000ull | (result & 0x7fffffffffffffffull);
 }

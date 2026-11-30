@@ -4054,7 +4054,7 @@ bool ClearDepthStencil(u64 view_id, u32 flags, float depth, u32 stencil) {
     return true;
 }
 
-void TextureCpuWritten(u64 texture_id, u32 subresource) {
+static void UploadCpuWritten(u64 texture_id, u32 subresource, std::span<const u8> payload) {
     if (!On() || !device_ready) {
         return;
     }
@@ -4100,7 +4100,8 @@ void TextureCpuWritten(u64 texture_id, u32 subresource) {
         if (ContractCensusOn()) {
             ContractNote("L5 cpu rewrite of a texture, in the stream");
         }
-        if (Upload::TextureContentsInStream(texture_id, image, format, mips, layers, subresource)) {
+        if (Upload::TextureContentsInStream(texture_id, image, format, mips, layers, subresource, payload) ||
+            (!payload.empty() && Upload::TextureContentsInStream(texture_id, image, format, mips, layers, subresource))) {
             c_reupload_done.fetch_add(1, std::memory_order_relaxed);
             c_reupload_in_stream.fetch_add(1, std::memory_order_relaxed);
             return;
@@ -4111,8 +4112,12 @@ void TextureCpuWritten(u64 texture_id, u32 subresource) {
     }
 }
 
-std::atomic<u64> c_loaded_reads{0}, c_loaded_textures{0}, c_loaded_buffers{0};
-u32 MemoryLoaded(u64 address, u64 bytes) {
+void TextureCpuWritten(u64 texture_id, u32 subresource) {
+    UploadCpuWritten(texture_id, subresource, {});
+}
+
+std::atomic<u64> c_loaded_reads{0}, c_loaded_textures{0}, c_loaded_buffers{0}, c_gnf_matches{0};
+u32 MemoryLoaded(u64 address, u64 bytes, bool gnf_payload) {
     // the engine read a file straight into this memory (Fios, on its I/O thread): a texture there was copied before its data arrived (the probe volumes of the
     // lighting pass 0x775d0654 are streamed in after they are first bound: magenta / green / red ambient light, note 81); its image gets the contents again
     if (!On() || !device_ready || bytes == 0) {
@@ -4137,19 +4142,29 @@ u32 MemoryLoaded(u64 address, u64 bytes) {
             it->second.size_tried = true;
         }
     }
-    boost::container::small_vector<u64, 4> ids;
+    struct LoadedTexture {
+        u64 id;
+        bool whole_gnf;
+    };
+    boost::container::small_vector<LoadedTexture, 4> ids;
     {
         std::scoped_lock lock{mutex};
         for (const auto& [id, img] : images) {
             // note 84: only textures the engine fills (a render target's or UAV's contents are ours alone: the stale memory under it overwrote them, the false
             // colour of 2026-11-16), and only over the engine's own memory size (our image can be larger)
             if (img.address != 0 && !img.is_depth && !img.gpu_written && img.guest_bytes != 0 && img.address < address + bytes && address < img.address + img.guest_bytes) {
-                ids.push_back(id);
+                const bool whole_gnf = gnf_payload && img.type == vk::ImageType::e2D && img.layers == 1 &&
+                                       img.address == address && img.guest_bytes <= bytes;
+                ids.push_back({id, whole_gnf});
             }
         }
     }
-    for (const u64 id : ids) {
-        TextureCpuWritten(id);
+    for (const auto& [id, whole_gnf] : ids) {
+        if (whole_gnf) {
+            c_gnf_matches.fetch_add(1, std::memory_order_relaxed);
+        }
+        const auto payload = whole_gnf ? std::span{reinterpret_cast<const u8*>(address), static_cast<size_t>(bytes)} : std::span<const u8>{};
+        UploadCpuWritten(id, ~0u, payload);
     }
     c_loaded_textures.fetch_add(ids.size(), std::memory_order_relaxed);
     // buffers (plan D4): a static buffer's device copy made at its first bind (R3d) over the range gets the read's bytes,
@@ -4897,6 +4912,7 @@ nlohmann::json ObjectsReport() {
                           {"contents_wanted", c_upload_wanted.load()},
                           {"contents_uploaded", c_upload_done.load()},
                           {"upload", Upload::Report()},
+                          {"a18_gnf_matches", c_gnf_matches.load()},
                           {"device_buffers", {{"made", c_dev_buffers.load()}, {"failed", c_dev_failed.load()}, {"mb_live", c_dev_bytes.load() >> 20},
                                               {"destroyed", c_dev_destroyed.load()}, {"replaced_at_same_memory", c_dev_replaced.load()},
                                               {"no_initial_data", c_dev_no_initial.load()}, {"cpu_writes_copied", c_cpu_writes.load()},
