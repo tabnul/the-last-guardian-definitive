@@ -136,9 +136,10 @@ inline void SubmitJob(u64 job) {
 /// + 0x40; the owner pair at + 0x38 as the engine sets it; handed to the pool.
 template <class Fill>
 inline void Job(u64 function, u64 second, u64 vtable, Fill fill) {
+    // JobCreate (0x01e462c0) reads a dword at + 0x20 too (the engine leaves its stack there): zero here
     struct alignas(8) Description {
-        u64 function, second, zero0, zero1;
-    } description{function, second, 0, 0};
+        u64 function, second, zero0, zero1, zero2;
+    } description{function, second, 0, 0, 0};
     const u64 job = CallA(JobCreate, reinterpret_cast<u64>(&description));
     W<u64>(job + 0x38, 0);
     W<u64>(job + 0x30, Global(vtable));

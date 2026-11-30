@@ -77,6 +77,11 @@ u64 PS4_SYSV_ABI EnvironmentMgrTick(u64 mgr, u64, u64, u64, u64, u64, u64, u64);
 /// Call hook "systems_guide".
 u64 PS4_SYSV_ABI GuideSystemTick(u64 mgr, u64, u64, u64, u64, u64, u64, u64);
 
+/// _FurControlManager (ghidra 0x015ad5f0, no arguments): every fur control (class [06844270]) of a live body: whose fur it is (Trico
+/// "Condor" / bird "Arico"), its six fur slots and the mask that shows them, owner parts (wind, shape weights, skin set), fur parameter
+/// objects, the fur buffers handed to the GPU side on their timers, then each fur part's material constants. Call hook "systems_fur".
+u64 PS4_SYSV_ABI FurControlTick(u64, u64, u64, u64, u64, u64, u64, u64);
+
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
 
