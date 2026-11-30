@@ -44,6 +44,12 @@ u64 PS4_SYSV_ABI SmallAnimalPreComputeTick(u64, u64, u64, u64, u64, u64, u64, u6
 /// mode set, Trico's paint colours applied in state 0. Frames with the debug treasure overlay on go to the engine. Call hook "systems_menu".
 u64 PS4_SYSV_ABI MenuManagerTick(u64 menu, u64, u64, u64, u64, u64, u64, u64);
 
+/// mission_commands (ghidra 0x0195dcf0, rdi = the mission command manager): queued commands added to the running list or moved to the
+/// finishing list, link records rebuilt from the link list for links inside a group, groups cleared, the mission light blended (slerp,
+/// colour, level; Lua MissionCallback_Tick_Light at its end), finishing / running / third-list commands stepped (vtable + 0x48) and the
+/// finished ones dropped, timed entries counted down. Call hook "systems_missions".
+u64 PS4_SYSV_ABI MissionCommandsTick(u64 mc, u64, u64, u64, u64, u64, u64, u64);
+
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
 

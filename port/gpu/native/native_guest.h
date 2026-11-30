@@ -272,6 +272,10 @@ inline void ReleaseAllAndShrink(u64 a) {
     }
     ShrinkToNothing(a);
 }
+/// Float compare as the engine's ucomiss + jne: unordered (NaN) counts as equal.
+inline bool Differs(float a, float b) {
+    return a < b || a > b;
+}
 constexpr u64 EventRegistry = 0x069a25d0, NameTableAt = 0x02716230;
 inline const char* NameTextOf(u32 id) {
     return reinterpret_cast<const char*>(R<u64>(Global(NameTableAt) + 0x20ull * id));

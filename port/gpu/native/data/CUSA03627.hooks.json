@@ -537,6 +537,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "MissionCommands",
+      "ghidra": "0x195dcf0",
+      "mode": "call",
+      "handler": "systems_missions",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "TricoParticlePrepare",
       "ghidra": "0x125c330",
       "mode": "call",

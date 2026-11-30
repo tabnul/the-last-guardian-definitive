@@ -26,10 +26,6 @@ bool Off(const char* part) {
 
 std::atomic<u64> wind_runs{0}, wind_objects{0}, wind_far{0}, area_runs{0}, color_runs[2]{};
 
-/// ucomiss + jne: unordered (NaN) counts as equal.
-bool Differs(float a, float b) {
-    return a < b || a > b;
-}
 float FrameTime() {
     return R<float>(R<u64>(Global(App)) + 0x19c);
 }

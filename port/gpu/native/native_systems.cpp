@@ -4,10 +4,12 @@
 // subtitle,animal.
 
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
 #include <vector>
+#include <immintrin.h>
 #include <nlohmann/json.hpp>
 
 #include "native/native_guest.h"
@@ -641,8 +643,417 @@ u64 PS4_SYSV_ABI MenuManagerTick(u64 menu, u64, u64, u64, u64, u64, u64, u64) {
     return 1ull << 63;
 }
 
+namespace {
+std::atomic<u64> mc_runs{0}, mc_commands{0}, mc_links{0}, mc_blends{0}, mc_blend_ends{0}, mc_ticks{0};
+
+/// clear() of an engine array whose block owner is taken from the header's upper half without the kind check (as this engine code does).
+void ShrinkRaw(u64 a) {
+    const u32 capacity = R<u32>(a + 0xc);
+    W<u32>(a + 8, 0);
+    if (capacity == 0) {
+        return;
+    }
+    W<u32>(a + 0xc, 0);
+    const u64 data = R<u64>(a);
+    u64 fresh;
+    if (data == 0) {
+        const u64 owner = AllocatorAt(R<u32>(a + 0x10));
+        fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(owner, 0x20))(owner, 0, 8, 1);
+    } else {
+        const u64 owner = AllocatorAt(R<u16>(data - 0xe));
+        fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(owner, 0x28))(owner, data, 0, 8, 1);
+    }
+    W<u64>(a, fresh);
+}
+/// A counted object pushed onto a mission list by the engine's 0x0195fca0 (with a reference held around the call, as the engine does).
+void PushHeld(u64 list, u64 o) {
+    AddRef(o);
+    u64 holder = o;
+    CallA(0x0195fca0, list, reinterpret_cast<u64>(&holder));
+    Release(o);
+}
+/// From the back of a mission list: entries only the list holds that are finished (+ 0x16 bit 1) leave (the last one moved into the
+/// gap); others get `step`.
+template <class Step>
+void SweepList(u64 list, Step step) {
+    for (s64 k = R<s32>(list + 8); k >= 1; --k) {
+        const u32 i = static_cast<u32>(k - 1);
+        const u64 data = R<u64>(list);
+        const u64 e = R<u64>(data + 8ull * i);
+        if (R<u32>(e + 8) == 1 && (R<u8>(e + 0x16) & 2) != 0) {
+            const u32 last = R<u32>(list + 8) - 1;
+            if (i < last) {
+                const u64 moved = R<u64>(data + 8ull * last);
+                const u64 old = std::atomic_ref<u64>(*reinterpret_cast<u64*>(data + 8ull * i)).exchange(moved);
+                if (moved != old) {
+                    AddRef(moved);
+                    Release(old);
+                }
+            }
+            const u64 tail = R<u64>(list) + 8ull * (R<u32>(list + 8) - 1);
+            if (const u64 o = R<u64>(tail); o != 0) {
+                W<u64>(tail, 0);
+                Release(o);
+            }
+            W<u32>(list + 8, R<u32>(list + 8) - 1);
+        } else {
+            step(e);
+        }
+    }
+}
+/// The mission light blend (+ 0x148 node, from + 0x150, to + 0x158, duration + 0x160, time + 0x164): rotation slerped (nlerp when the
+/// two are close), colour bytes and level mixed; at the end the node leaves the world and Lua's MissionCallback_Tick_Light(to's name)
+/// is called.
+void LightBlend(u64 mc) {
+    const float duration = R<float>(mc + 0x160);
+    if (!Differs(duration, R<float>(mc + 0x164))) {
+        return;
+    }
+    mc_blends.fetch_add(1, std::memory_order_relaxed);
+    const float stepped = R<float>(mc + 0x164) + FrameTime();
+    const float now = duration < stepped ? duration : stepped;
+    W<float>(mc + 0x164, now);
+    const u64 from = R<u64>(mc + 0x150), to = R<u64>(mc + 0x158);
+    float q0[4], q1[4];
+    std::memcpy(q0, reinterpret_cast<const void*>(from + 0x110), 16);
+    std::memcpy(q1, reinterpret_cast<const void*>(to + 0x110), 16);
+    const auto dot = [&] { return (q1[1] * q0[1] + q1[0] * q0[0]) + (q1[2] * q0[2] + q1[3] * q0[3]); };
+    const auto flip = [&] {
+        for (float& v : q1) {
+            v = -v;
+        }
+    };
+    const float d = dot();
+    if (!(d >= 0.f)) {
+        flip();
+    }
+    const float f = now / duration;
+    const float ad = std::fabs(d);
+    const float one = R<float>(Global(0x024efc24)), half = R<float>(Global(0x024efc1c)), three = R<float>(Global(0x024efc20));
+    const auto rsq = [&](float x) {
+        const float r = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(x)));
+        return (r * r * x + three) * (r * half);
+    };
+    float out[4];
+    if (!(ad >= R<float>(Global(0x024efc14)))) {
+        // slerp: theta = acos(clamp(|dot|)), weights sin(theta (1 - f)) / sin(theta) and sin(theta f) / sin(theta)
+        const float low = R<float>(Global(0x024efc28));
+        const float clamped = ad < low ? low : (ad < one ? ad : one);
+        const float theta = reinterpret_cast<float(PS4_SYSV_ABI*)(float)>(Global(0x024bda68))(clamped); // acosf
+        const float inv = rsq(one - ad * ad);
+        const auto fsin = reinterpret_cast<float(PS4_SYSV_ABI*)(float, u64, u64)>(Global(0x024bda08)); // _FSin
+        const float a = fsin(theta * (one - f), 0, 0) * inv;
+        const float b = fsin(theta * f, 0, 0) * inv;
+        for (u32 k = 0; k < 4; ++k) {
+            out[k] = b * q1[k] + a * q0[k];
+        }
+    } else {
+        if (!(dot() >= 0.f)) {
+            flip();
+        }
+        for (u32 k = 0; k < 4; ++k) {
+            out[k] = (q1[k] - q0[k]) * f + q0[k];
+        }
+        const float len2 = (out[1] * out[1] + out[0] * out[0]) + (out[2] * out[2] + out[3] * out[3]);
+        if (len2 > R<float>(Global(0x024efc18))) {
+            const float k = rsq(len2);
+            for (float& v : out) {
+                v = k * v;
+            }
+        } else {
+            std::memcpy(out, reinterpret_cast<const void*>(Global(0x068883c0)), 16); // the identity rotation
+        }
+    }
+    u64 node = R<u64>(mc + 0x148);
+    if (Differs(out[0], R<float>(node + 0x110)) || Differs(out[1], R<float>(node + 0x114)) || Differs(out[2], R<float>(node + 0x118)) ||
+        Differs(out[3], R<float>(node + 0x11c))) {
+        std::memcpy(reinterpret_cast<void*>(node + 0x110), out, 16);
+        W<u8>(node + 0x20, R<u8>(node + 0x20) | 1);
+        node = R<u64>(mc + 0x148);
+    }
+    const float g = one - f;
+    const u32 c0 = R<u32>(from + 0x248), c1 = R<u32>(to + 0x248);
+    const auto mix = [&](u32 shift) {
+        return static_cast<u32>(static_cast<s32>(static_cast<float>(static_cast<s32>((c1 >> shift) & 0xff)) * f +
+                                                 static_cast<float>(static_cast<s32>((c0 >> shift) & 0xff)) * g));
+    };
+    W<u32>(node + 0x248, (mix(0) & 0xff) | ((mix(8) & 0xff) << 8) | ((mix(16) & 0xff) << 16) | (mix(24) << 24));
+    W<float>(node + 0x24c, f * R<float>(to + 0x24c) + g * R<float>(from + 0x24c));
+    if (Differs(R<float>(mc + 0x160), R<float>(mc + 0x164))) {
+        return;
+    }
+    mc_blend_ends.fetch_add(1, std::memory_order_relaxed);
+    CallA(0x01d1d1b0, R<u64>(mc + 0x148));
+    Release(std::atomic_ref<u64>(*reinterpret_cast<u64*>(mc + 0x148)).exchange(0));
+    W<u32>(to + 0x240, R<u32>(to + 0x240) & ~1u);
+    // Lua (Havok Script), under the script lock (App + 0x40: mutex + 8, owner + 0x10, depth + 0x18), as the engine does it inline
+    const u64 lock = R<u64>(R<u64>(Global(App)) + 0x40);
+    const u64 self = CallA(PthreadSelf);
+    if (R<u64>(lock + 0x10) != self) {
+        CallA(MutexLock, lock + 8);
+        W<u64>(lock + 0x10, self);
+    }
+    W<s32>(lock + 0x18, R<s32>(lock + 0x18) + 1);
+    const u64 vm = R<u64>(R<u64>(R<u64>(Global(App)) + 0x40) + 0x20);
+    const u64 L = vm != 0 ? R<u64>(vm + 8) : 0;
+    const u64 saved = R<u64>(L + 0x48) - R<u64>(L + 0x50);
+    const u32 globals = R<u32>(L + 0x70);
+    const u64 globals_value = R<u64>(L + 0x78);
+    CallA(0x01d505e0, L, Global(0x0257c3ae), u64{0x1a}); // push "MissionCallback_Tick_Light"
+    {
+        const u64 top = R<u64>(L + 0x48);
+        struct Pair {
+            u64 type, value;
+        };
+        const Pair got = reinterpret_cast<Pair(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Global(0x01ebb360))(
+            L, globals, globals_value, R<u32>(top - 0x10), R<u64>(top - 8)); // the global's value (rax, rdx)
+        const u64 t = R<u64>(L + 0x48);
+        W<u32>(t - 0x10, static_cast<u32>(got.type));
+        W<u64>(t - 8, got.value);
+        W<u64>(L + 0x48, t);
+    }
+    const u64 slot = R<u64>(L + 0x48) - 0x10;
+    if (slot >= R<u64>(L + 0x50) && (R<u32>(slot) & 0xf) - 9 <= 1) { // a function
+        if (const char* s = NameTextOf(R<u32>(R<u64>(mc + 0x158) + 0xc)); s != nullptr) {
+            CallA(0x01d505e0, L, reinterpret_cast<u64>(s), static_cast<u64>(CallA(0x024bd938, reinterpret_cast<u64>(s)))); // strlen
+        } else {
+            const u64 t = R<u64>(L + 0x48);
+            W<u32>(t, 0); // nil
+            W<u64>(L + 0x48, t + 0x10);
+        }
+        if (static_cast<u32>(CallA(0x01e9aa50, L, u64{1}, u64{0}, u64{0})) != 0) { // pcall(1 argument)
+            u64 message = 0;
+            if (R<u64>(L + 0x48) - 0x10 >= R<u64>(L + 0x50)) {
+                message = CallA(0x01e75cd0, L, R<u64>(L + 0x48) - 0x10, u64{0}); // the error text
+            }
+            W<u64>(L + 0x48, R<u64>(L + 0x48) - 0x10);
+            CallA(0x01d4cc10, u64{0}, Global(0x025937c6), message != 0 ? message : Global(0x025937b4)); // the engine's log
+        }
+    }
+    // settop(saved): the stack back to its height before the call, new slots nil
+    const s64 index = static_cast<s64>(saved << 28) >> 28;
+    const s32 slots = static_cast<s32>(saved >> 4);
+    u64 top = R<u64>(L + 0x48);
+    u64 target;
+    if (slots < 0) {
+        target = top + static_cast<u64>((static_cast<s64>(saved << 28) + 0x100000000ll) >> 28);
+    } else {
+        target = R<u64>(L + 0x50) + static_cast<u64>(index);
+        for (; top < target; top += 0x10) {
+            W<u32>(top, 0);
+        }
+    }
+    W<u64>(L + 0x48, target);
+    const u64 unlock = R<u64>(R<u64>(Global(App)) + 0x40);
+    W<s32>(unlock + 0x18, R<s32>(unlock + 0x18) - 1);
+    if (R<s32>(unlock + 0x18) == 0) {
+        W<u64>(unlock + 0x10, 0);
+        CallA(MutexUnlock, unlock + 8);
+    }
+}
+} // namespace
+
+u64 PS4_SYSV_ABI MissionCommandsTick(u64 mc, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("missions")) {
+        return 0;
+    }
+    mc_runs.fetch_add(1, std::memory_order_relaxed);
+    // 1. queued commands (+ 0x250: 16-byte { op, counted object }) under their lock: op != 0 adds the object to the running list (+ 0x180);
+    // op 0 moves it from the running list to the finishing list (+ 0x198)
+    const u64 queue = mc + 0x250, running = mc + 0x180, finishing = mc + 0x198;
+    CallA(0x0195f640, queue);
+    if (const u32 n = R<u32>(mc + 0x258); n != 0) {
+        for (u32 c = 0; c < n; ++c) {
+            const u64 entry = R<u64>(queue) + 0x10ull * c;
+            const u64 o = R<u64>(entry + 8);
+            mc_commands.fetch_add(1, std::memory_order_relaxed);
+            if (R<u32>(entry) != 0) {
+                CallA(0x0195fb70, running);
+                PushHeld(running, o);
+                ArrayUnlock(running);
+                continue;
+            }
+            CallA(0x0195fb70, running);
+            CallA(0x0195fb70, finishing);
+            AddRef(o);
+            s32 found = -1;
+            for (u32 k = 0; k < R<u32>(running + 8); ++k) {
+                if (R<u64>(R<u64>(running) + 8ull * k) == o) {
+                    found = static_cast<s32>(k);
+                    break;
+                }
+            }
+            Release(o);
+            if (found >= 0) {
+                const u64 at = R<u64>(running) + 8ull * static_cast<u32>(found);
+                if (const u64 old = R<u64>(at); old != 0) {
+                    W<u64>(at, 0);
+                    Release(old);
+                }
+                std::memmove(reinterpret_cast<void*>(R<u64>(running) + 8ull * static_cast<u32>(found)),
+                             reinterpret_cast<const void*>(R<u64>(running) + 8ull * static_cast<u32>(found) + 8),
+                             static_cast<u32>(R<s32>(mc + 0x188) - found) * 8u - 8u);
+                W<s32>(mc + 0x188, R<s32>(mc + 0x188) - 1);
+                PushHeld(finishing, o);
+            }
+            ArrayUnlock(finishing);
+            ArrayUnlock(running);
+        }
+        for (u32 c = 0; c < R<u32>(mc + 0x258); ++c) {
+            const u64 at = R<u64>(queue) + 0x10ull * c + 8;
+            if (const u64 o = R<u64>(at); o != 0) {
+                W<u64>(at, 0);
+                Release(o);
+            }
+        }
+    }
+    ShrinkRaw(queue);
+    ArrayUnlock(queue);
+    // 2. the link records (+ 0xb0, 0xa8 bytes each) rebuilt from the link list (+ 0x98): a link whose two ends are both in one of the
+    // groups (+ 0xc8, 24-byte { objects, count }) is recorded once
+    CallA(0x0195f770, mc + 0xb0, u64{0});
+    if (const u64 links = R<u64>(mc + 0x98); links != 0) {
+        u64 cursor = 0;
+        while (static_cast<u32>(CallA(0x013c8d70, R<u64>(mc + 0x98), reinterpret_cast<u64>(&cursor))) != 0) {
+            struct alignas(8) {
+                u32 name_a, name_b;
+                u64 a, b;
+                u8 block[0x80];
+                u8 tail[16];
+            } t{};
+            CallA(0x0195f8b0, reinterpret_cast<u64>(&t.a), cursor + 0x20); // ends (counted) and the 0x80-byte block copied
+            std::memcpy(t.tail, reinterpret_cast<const void*>(cursor + 0xb0), 16);
+            if (R<u64>(t.a + 0x28) != 0 && R<u64>(t.b + 0x28) != 0) {
+                bool done = false;
+                for (u32 g = 0; !done && g < R<u32>(mc + 0xd0); ++g) {
+                    const u64 group = R<u64>(mc + 0xc8) + 0x18ull * g;
+                    for (u32 k = 0, m = R<u32>(group + 8); k < m; ++k) {
+                        const u64 p = R<u64>(R<u64>(group) + 8ull * k);
+                        if (p != t.a && p != t.b) {
+                            continue;
+                        }
+                        // append a record (+ 0xb0: data, count + 0xb8, capacity + 0xbc, allocator + 0xc0; growth cap 0x6186)
+                        const u32 index = R<u32>(mc + 0xb8);
+                        const u32 count = index + 1;
+                        W<u32>(mc + 0xb8, count);
+                        if (count > R<u32>(mc + 0xbc)) {
+                            u32 grow = (count >> 1) + 1;
+                            grow = grow < 0x6186 ? grow : 0x6186;
+                            u32 capacity = grow + count;
+                            capacity = capacity < 0x1fffffff ? capacity : 0x1fffffff;
+                            W<u32>(mc + 0xbc, capacity);
+                            const u64 old = R<u64>(mc + 0xb0);
+                            u64 fresh;
+                            if (old != 0) {
+                                const u32 header = R<u32>(old - 0x10);
+                                const u64 a = (header & 0xff) == 10 ? AllocatorAt(header >> 16) : 0;
+                                fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(a, 0x28))(
+                                    a, old, u64{capacity * 0xa8u}, 8, 1);
+                            } else {
+                                const u64 a = AllocatorAt(R<u32>(mc + 0xc0));
+                                fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(a, 0x20))(
+                                    a, u64{capacity * 0xa8u}, 8, 1);
+                            }
+                            W<u64>(mc + 0xb0, fresh);
+                        }
+                        const u64 r = R<u64>(mc + 0xb0) + 0xa8ull * index;
+                        NameRefRaw(t.name_a);
+                        W<u32>(r, t.name_a);
+                        NameRefRaw(t.name_b);
+                        W<u32>(r + 4, t.name_b);
+                        W<u64>(r + 8, t.a);
+                        AddRef(t.a);
+                        W<u64>(r + 0x10, t.b);
+                        AddRef(t.b);
+                        std::memcpy(reinterpret_cast<void*>(r + 0x18), t.block, 0x80);
+                        std::memcpy(reinterpret_cast<void*>(r + 0x98), t.tail, 16);
+                        mc_links.fetch_add(1, std::memory_order_relaxed);
+                        done = true;
+                        break;
+                    }
+                }
+            }
+            if (const u64 b = t.b; b != 0) {
+                t.b = 0;
+                Release(b);
+            }
+            if (const u64 a = t.a; a != 0) {
+                t.a = 0;
+                Release(a);
+            }
+            NameUnref(t.name_b);
+            NameUnref(t.name_a);
+        }
+        if (cursor != 0) {
+            const u64 c = cursor;
+            cursor = 0;
+            Release(c);
+        }
+    }
+    // 3. the groups cleared (0x012841f0 each) and their array emptied
+    for (u32 g = 0; g < R<u32>(mc + 0xd0); ++g) {
+        CallA(0x012841f0, R<u64>(mc + 0xc8) + 0x18ull * g);
+    }
+    ShrinkToNothing(mc + 0xc8);
+    CallA(0x0195fa60, mc);
+    // 4. the light blend
+    LightBlend(mc);
+    // 5. finishing commands step (vtable + 0x48, from the back) and are let go
+    CallA(0x0195fb70, finishing);
+    for (s64 k = R<s32>(mc + 0x1a0); k >= 1; --k) {
+        VcallVoid(R<u64>(R<u64>(finishing) + 8ull * static_cast<u64>(k - 1)), 0x48);
+        mc_ticks.fetch_add(1, std::memory_order_relaxed);
+    }
+    ArrayUnlock(finishing);
+    for (u32 k = 0; k < R<u32>(mc + 0x1a0); ++k) {
+        const u64 at = R<u64>(finishing) + 8ull * k;
+        if (const u64 o = R<u64>(at); o != 0) {
+            W<u64>(at, 0);
+            Release(o);
+        }
+    }
+    ShrinkRaw(finishing);
+    // 6. running commands: finished ones leave, the others step unless paused (+ 0x40)
+    CallA(0x0195fb70, running);
+    SweepList(running, [](u64 e) {
+        if (R<u32>(e + 0x40) == 0) {
+            VcallVoid(e, 0x48);
+            mc_ticks.fetch_add(1, std::memory_order_relaxed);
+        }
+    });
+    ArrayUnlock(running);
+    // 7. the third list (+ 0x1b0): finished ones leave, the others step outside its lock
+    const u64 third = mc + 0x1b0;
+    CallA(0x0195fd90, third);
+    SweepList(third, [third](u64 e) {
+        ArrayUnlock(third);
+        VcallVoid(e, 0x48);
+        mc_ticks.fetch_add(1, std::memory_order_relaxed);
+        CallA(0x0195fd90, third);
+    });
+    ArrayUnlock(third);
+    // 8. timed entries (+ 0x1f0 -> + 0x28 list) count down (+ 0x28); those at their end removed (0x018c66e0)
+    if (R<u64>(mc + 0x1f0) != 0) {
+        SpinLock(mc + 0x1e8);
+        const u64 timed = R<u64>(mc + 0x1f0);
+        for (s32 i = R<s32>(timed + 0x30) - 1; i >= 0; --i) {
+            const u64 e = R<u64>(R<u64>(timed + 0x28) + 8ull * static_cast<u32>(i));
+            const s32 left = R<s32>(e + 0x28);
+            W<s32>(e + 0x28, left - 1);
+            if (left < 2) {
+                CallA(0x018c66e0, timed + 0x28, static_cast<u64>(static_cast<u32>(i)));
+            }
+        }
+        SpinUnlock(mc + 0x1e8);
+    }
+    return 1ull << 63;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (n == "systems_missions") {
+        return reinterpret_cast<u64>(&MissionCommandsTick);
+    }
     if (n == "systems_menu") {
         return reinterpret_cast<u64>(&MenuManagerTick);
     }
@@ -683,7 +1094,10 @@ nlohmann::json Report() {
              {{"runs", pre_runs.load()}, {"spawned", pre_spawned.load()}, {"flocks", pre_flocks.load()}, {"simple", pre_simple.load()},
               {"instanced", pre_instanced.load()}}},
             {"menu", {{"runs", menu_runs.load()}, {"debug_frames_to_engine", menu_debug_frames.load()}, {"paints", menu_paints.load()},
-                      {"tables_read", Paint().ok}}}};
+                      {"tables_read", Paint().ok}}},
+            {"missions",
+             {{"runs", mc_runs.load()}, {"commands", mc_commands.load()}, {"links", mc_links.load()}, {"blends", mc_blends.load()},
+              {"blend_ends", mc_blend_ends.load()}, {"steps", mc_ticks.load()}}}};
 }
 
 } // namespace Core::NativeSystems
