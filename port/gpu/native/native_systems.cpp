@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
+#include <utility>
 #include <vector>
 #include <immintrin.h>
 #include <nlohmann/json.hpp>
@@ -2577,8 +2578,594 @@ u64 GuideBody(u64 mgr) {
     return 1ull << 63;
 }
 
+namespace {
+std::atomic<u64> fur_ns{0}, fur_runs{0}, fur_parts{0}, fur_setups{0}, fur_records{0};
+
+u32 InternCreate(u64 text, u32 length) {
+    const u64 hash = CallA(0x01e45080, text);
+    return static_cast<u32>(CallA(0x01e45240, text, hash & 0xffffffffu, u64{length}, u64{1}));
+}
+/// Whether `owner` is `p` or above it on the parent chain (+ 0x38), stopping at an object named "_world".
+bool FurUnder(u64 p, u64 owner) {
+    if (p == owner) {
+        return true;
+    }
+    for (;;) {
+        const u32 world = InternFixed(Global(0x025920d6), 6); // "_world"
+        NameUnref(world);
+        if (R<u32>(p + 0xc) == world) {
+            return false;
+        }
+        p = R<u64>(p + 0x38);
+        if (p == owner) {
+            return true;
+        }
+    }
+}
+/// A counted-pointer array resized to exactly `n` bytes of slots (the engine's shrink / grow to a fixed capacity, align 8).
+void FurRealloc(u64 a, u32 bytes) {
+    const u64 old = R<u64>(a);
+    u64 fresh;
+    if (old != 0) {
+        const u32 header = R<u32>(old - 0x10);
+        const u64 owner = (header & 0xff) == 10 ? AllocatorAt(header >> 16) : 0;
+        fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(owner, 0x28))(owner, old, bytes, 8, 1);
+    } else {
+        const u64 owner = AllocatorAt(R<u32>(a + 0x10));
+        fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(owner, 0x20))(owner, bytes, 8, 1);
+    }
+    W<u64>(a, fresh);
+}
+/// First frame of a fur control: its six fur slots (+ 0x60: FurWing00..02, FurTail00..02) from the "FurType" list items owned by the body.
+void FurSlots(u64 f, u64 body) {
+    const u64 types = R<u64>(R<u64>(Global(0x06832568)) + 0x48);
+    const u32 type = InternFixed(Global(0x02598a18), 7); // "FurType"
+    u64 list = 0;
+    for (u64 n = R<u64>(types + 0x28 + 8ull * (type & 0xff)); n != 0; n = R<u64>(n + 0x10)) {
+        if (R<u32>(n) == type && R<u32>(n + 4) == type) {
+            list = R<u64>(n + 8);
+            break;
+        }
+    }
+    NameUnref(type);
+    if (list == 0) {
+        return;
+    }
+    fur_setups.fetch_add(1, std::memory_order_relaxed);
+    const u64 a = f + 0x60;
+    const u64 cc = R<u64>(a + 8);
+    const u32 old = static_cast<u32>(cc), count = old + 6;
+    W<u32>(a + 8, count);
+    if (count > static_cast<u32>(cc >> 32)) {
+        W<u32>(a + 0xc, count);
+        FurRealloc(a, count * 8);
+    }
+    for (u32 k = 0; k < 6; ++k) {
+        W<u64>(R<u64>(a) + 8ull * (old + k), 0);
+    }
+    static constexpr u64 kNames[6] = {0x0255125c, 0x02551266, 0x02551270, 0x0255127a, 0x02551284, 0x0255128e};
+    for (u32 i = 0; i < R<u32>(list + 8); ++i) {
+        const u64 it = R<u64>(R<u64>(list) + 8ull * i);
+        if (R<u32>(it + 0x30) == 0 || !FurUnder(R<u64>(it + 0x28), body)) {
+            continue;
+        }
+        for (u32 k = 0; k < 6; ++k) {
+            const u32 id = InternFixed(Global(kNames[k]), 9);
+            const u32 name = R<u32>(R<u64>(R<u64>(list) + 8ull * i) + 0x58);
+            NameUnref(id);
+            if (name == id) {
+                SwapRef(R<u64>(a) + 8ull * k, R<u64>(R<u64>(R<u64>(list) + 8ull * i) + 0x28));
+            }
+        }
+    }
+    u64 q = R<u64>(a + 8);
+    for (u32 j = 0; j < static_cast<u32>(q); ++j) {
+        if (R<u64>(R<u64>(a) + 8ull * j) != 0) {
+            return;
+        }
+    }
+    for (u32 j = 0; j < static_cast<u32>(q);) {
+        const u64 at = R<u64>(a) + 8ull * j;
+        if (const u64 o = R<u64>(at); o != 0) {
+            W<u64>(at, 0);
+            Release(o);
+        }
+        q = R<u64>(a + 8);
+        ++j;
+    }
+    W<u32>(a + 8, 0);
+    if (static_cast<u32>(q >> 32) != 0) {
+        W<u32>(a + 0xc, 0);
+        FurRealloc(a, 0);
+    }
+}
+/// The fur parameter objects (+ 0x178, one per fur part in + 0x38): bounds reset, a free "<base>_param_NN" name found and its object
+/// made (class [06844268]), the part's two textures referenced, and the base name's hash.
+void FurParams(u64 f) {
+    CallA(0x015b0d40, f + 0x38, R<u64>(f + 0x28));
+    const u32 n = R<u32>(f + 0x40);
+    if (n == 0) {
+        return;
+    }
+    const u64 a = f + 0x178;
+    u64 q = R<u64>(a + 8);
+    for (u32 j = 0; j < static_cast<u32>(q);) {
+        const u64 at = R<u64>(a) + 8ull * j;
+        if (const u64 o = R<u64>(at); o != 0) {
+            W<u64>(at, 0);
+            Release(o);
+        }
+        q = R<u64>(a + 8);
+        ++j;
+    }
+    W<u32>(a + 8, 0);
+    if (static_cast<u32>(q >> 32) != n) {
+        W<u32>(a + 0xc, n);
+        FurRealloc(a, n * 8);
+    }
+    W<u32>(a + 8, n);
+    for (u32 j = 0; j < R<u32>(a + 8); ++j) {
+        W<u64>(R<u64>(a) + 8ull * j, 0);
+    }
+    for (u32 i = 0; i < R<u32>(f + 0x40); ++i) {
+        const u64 c = R<u64>(R<u64>(f + 0x38) + 8ull * i);
+        for (const auto& [at, v] : {std::pair{0xc0u, 0xc1f00000u}, {0xc4u, 0xc1f00000u}, {0xc8u, 0xc1f00000u}, {0xccu, 0x3f800000u},
+                                    {0xd0u, 0x41f00000u}, {0xd4u, 0x41f00000u}, {0xd8u, 0x41f00000u}, {0xdcu, 0x3f800000u}}) {
+            W<u32>(c + at, v);
+        }
+        const u64 m = R<u64>(c + 0xa0);
+        if (m == 0) {
+            continue;
+        }
+        const char* full = NameTextOf(R<u32>(R<u64>(c + 0x28) + 0x210));
+        const char* base = full;
+        if (full != nullptr && std::strchr(full, '/') != nullptr) {
+            const char* at = full;
+            for (;;) {
+                const char* next = std::strchr(at + 1, '/');
+                base = at + 1;
+                if (next == nullptr) {
+                    break;
+                }
+                at = next;
+            }
+        }
+        char text[0x200];
+        for (u32 k = 0;; ++k) {
+            reinterpret_cast<int(PS4_SYSV_ABI*)(char*, const char*, ...)>(Global(0x024bdb58))(
+                text, reinterpret_cast<const char*>(Global(0x025512ab)), base, reinterpret_cast<const char*>(Global(0x025512b5)), k);
+            u32 id = 0;
+            if (text[0] != 0) {
+                id = InternFixed(reinterpret_cast<u64>(text), static_cast<u32>(std::strlen(text)));
+            }
+            const u64 live = NamedLive(id);
+            NameUnref(id);
+            if (live == 0) {
+                break;
+            }
+        }
+        u32 id = 0;
+        if (text[0] != 0) {
+            id = InternFixed(reinterpret_cast<u64>(text), static_cast<u32>(std::strlen(text)));
+        }
+        u32 key = id;
+        const u64 param = CallA(0x01d8ed90, R<u64>(Global(ClassTable)), R<u64>(Global(0x06844268)), reinterpret_cast<u64>(&key), u64{0});
+        SwapRef(R<u64>(f + 0x178) + 8ull * i, param);
+        NameUnref(id);
+        SwapRef(R<u64>(R<u64>(f + 0x178) + 8ull * i) + 0x28, R<u64>(m + 0x120));
+        SwapRef(R<u64>(R<u64>(f + 0x178) + 8ull * i) + 0x30, R<u64>(m + 0x128));
+        u32 h[3] = {0xdeadbeefu, 0xdeadbeefu, 0xdeadbeefu};
+        CallA(0x01d32850, reinterpret_cast<u64>(h), reinterpret_cast<u64>(base), u64{static_cast<u32>(std::strlen(base))});
+        u32 aa = h[0], b = h[1], cc = h[2];
+        const auto rol = [](u32 x, u32 r) { return (x << r) | (x >> (32 - r)); };
+        cc ^= b;
+        cc -= rol(b, 14);
+        aa ^= cc;
+        aa -= rol(cc, 11);
+        b ^= aa;
+        b -= rol(aa, 25);
+        cc ^= b;
+        cc -= rol(b, 16);
+        aa ^= cc;
+        aa -= rol(cc, 4);
+        b ^= aa;
+        b -= rol(aa, 14);
+        cc ^= b;
+        cc -= rol(b, 24);
+        W<u32>(R<u64>(R<u64>(f + 0x178) + 8ull * i) + 0x38, cc);
+    }
+}
+/// The fur buffers in the effect world (+ 0x108 of [06832568]): kind 0 or 1 records (one per fur part, 0x01e64c90 writes its words) and,
+/// for kind 1, a kind 2 record of the skin bits (+ 0x1a8 skin set: per "_skin_#" entry its name hash 0x019a1020, count and bits).
+u64 FurRecords(u64 f, u32 kind, u32 fill, u64 buffer, bool skin) {
+    const u32 parts = R<u32>(f + 0x40);
+    W<u32>(buffer, parts + (skin ? 1 : 0));
+    u64 cur = buffer + 4 + 12ull * (parts + (skin ? 1 : 0));
+    const auto record = [&](u32 i) -> u64 {
+        return static_cast<s32>(i) >= 0 && R<s32>(buffer) > static_cast<s32>(i) ? buffer + 4 + 12ull * i : 0;
+    };
+    u32 i = 0;
+    for (; i < R<u32>(f + 0x40); ++i) {
+        const u32 words = static_cast<u32>(CallA(0x01e64c90, R<u64>(R<u64>(R<u64>(f + 0x38) + 8ull * i) + 0xa0), cur, u64{fill}));
+        const u64 r = record(i);
+        W<u32>(r, kind);
+        W<u32>(r + 4, words * 4);
+        W<u32>(r + 8, static_cast<u32>(cur) - static_cast<u32>(buffer));
+        cur += 4ull * words;
+        fur_records.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (skin) {
+        if (const u64 s = R<u64>(f + 0x1a8); s != 0) {
+            CallA(0x0199dbd0, s + 0x1a0);
+            u32 total = R<u32>(s + 0x1a8);
+            for (u32 k = 0, n = R<u32>(s + 0x1a8); k < n; ++k) {
+                total += R<u32>(R<u64>(s + 0x1a0) + 0x20ull * k + 0x18) << 16;
+            }
+            SpinUnlock(s + 0x1b4);
+            W<u32>(cur, total);
+            CallA(0x0199dbd0, s + 0x1a0);
+            u32 w = 1;
+            for (u32 k = 0, n = R<u32>(s + 0x1a8); k < n; ++k) {
+                const u64 e = R<u64>(s + 0x1a0) + 0x20ull * k;
+                if (R<u64>(e + 0x10) == 0) {
+                    continue;
+                }
+                W<u32>(cur + 4ull * w, static_cast<u32>(CallA(0x019a1020, reinterpret_cast<u64>(NameTextOf(R<u32>(R<u64>(e) + 0xc))))));
+                W<u32>(cur + 4ull * (w + 1), R<u32>(e + 0x18));
+                u32 j = 0;
+                for (; j < R<u32>(e + 0x18); ++j) {
+                    W<u32>(cur + 4ull * (w + 2 + j), R<u32>(R<u64>(e + 0x10) + 4ull * j));
+                }
+                w += j + 2;
+            }
+            SpinUnlock(s + 0x1b4);
+            const u64 r = record(i);
+            W<u32>(r, 2);
+            W<u32>(r + 4, w * 4);
+            W<u32>(r + 8, static_cast<u32>(cur) - static_cast<u32>(buffer));
+            cur += 4ull * w;
+        }
+    }
+    return cur;
+}
+float FurPow(float x) {
+    return reinterpret_cast<float(PS4_SYSV_ABI*)(float, float)>(Global(0x024bf558))(x, Gf(0x024ee1e4));
+}
+/// A colour from three bytes and a strength, linearised (x^(1/2.2)... as the engine's powf) into a material vector.
+void FurColor(u64 dst, u64 f, u32 bytes, u32 strength) {
+    const float k = Gf(0x024ee1e0) * R<float>(f + strength);
+    const float c2 = k * static_cast<float>(R<u8>(f + bytes + 2));
+    const float c1 = static_cast<float>(R<u8>(f + bytes + 1)) * k;
+    const float c0 = static_cast<float>(R<u8>(f + bytes)) * k;
+    const float p2 = FurPow(c2);
+    const float p1 = FurPow(c1);
+    const float p0 = FurPow(c0);
+    W<float>(dst, p2);
+    W<float>(dst + 4, p1);
+    W<float>(dst + 8, p0);
+    W<u32>(dst + 0xc, 0);
+}
+} // namespace
+
+u64 FurBody();
+u64 PS4_SYSV_ABI FurControlTick(u64, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("fur")) {
+        return 0;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    const u64 r = FurBody();
+    fur_ns.fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed);
+    return r;
+}
+u64 FurBody() {
+    fur_runs.fetch_add(1, std::memory_order_relaxed);
+    struct alignas(8) {
+        u64 data;
+        u32 count, capacity, allocator, lock;
+    } furs{0, 0, 0, ThreadAllocatorIndex(), 0};
+    CallA(0x01d897c0, R<u64>(Global(0x06844270)), reinterpret_cast<u64>(&furs));
+    const s32 n = static_cast<s32>(furs.count);
+    for (s32 fi = 0; fi < n; ++fi) {
+        const u64 f = R<u64>(furs.data + 8ull * fi);
+        const u64 body = R<u64>(f + 0x28);
+        if (body == 0 || (R<u8>(body + 0x24) & 1) == 0) {
+            continue;
+        }
+        fur_parts.fetch_add(1, std::memory_order_relaxed);
+        const u32 saved = R<u32>(f + 0x54);
+        W<u32>(f + 0x54, 0);
+        // 1. whose fur (Trico "Condor" or the bird "Arico"), once
+        if ((R<u32>(f + 0x50) & 0x38) == 0) {
+            W<u32>(f + 0x50, R<u32>(f + 0x50) | 0x20);
+            const u32 condor = InternCreate(Global(0x025a5c7b), 6);
+            const u64 c = NamedOfClass(condor, 0x069a1f80);
+            NameUnref(condor);
+            if (c != 0 && FurUnder(body, c)) {
+                W<u32>(f + 0x50, (R<u32>(f + 0x50) & 0xffff3fd7u) | 0xc008);
+            }
+            const u32 arico = InternCreate(Global(0x025866b7), 5);
+            const u64 b = NamedOfClass(arico, 0x069a1f80);
+            NameUnref(arico);
+            if (b != 0 && FurUnder(body, b)) {
+                W<u32>(f + 0x50, (R<u32>(f + 0x50) & ~0x30u) | 0x10);
+            }
+        }
+        // 2. the six fur slots and which of them show (+ 0x58 picks a mask)
+        if (R<u32>(f + 0x68) == 0) {
+            FurSlots(f, body);
+        }
+        if (R<u32>(f + 0x68) != 0) {
+            const s32 pick = R<s32>(f + 0x58);
+            W<s32>(f + 0x5c, pick);
+            const u64 mask = static_cast<u64>(static_cast<s64>(pick)) <= 5 ? R<u64>(Global(0x025af440) + 8ull * static_cast<u32>(pick)) : 0;
+            for (u32 j = 0; j < 6; ++j) {
+                if (const u64 s = R<u64>(R<u64>(f + 0x60) + 8ull * j); s != 0) {
+                    W<u32>(s + 0x24, ((mask >> j) & 1) != 0 ? R<u32>(s + 0x24) & ~0x200u : R<u32>(s + 0x24) | 0x200);
+                }
+            }
+        }
+        // 3. owner parts: wind (+ 0x1b0), the shape component and its two weights, the skin set
+        if (R<u64>(f + 0x1b0) == 0) {
+            WorldReadLock(R<u64>(R<u64>(Global(App)) + 0x108));
+            CallA(0x015b05f0, body, f + 0x1b0);
+            WorldReadUnlock(R<u64>(R<u64>(Global(App)) + 0x108));
+        }
+        if (const u64 x = R<u64>(f + 0x1b0); x != 0) {
+            W<u32>(x + 0x1a8, R<u32>(f + 0x154));
+        }
+        if (const u64 g = R<u64>(f + 0x190); g != 0) {
+            if ((R<u8>(f + 0x50) & 4) == 0) {
+                for (u32 k = 0; k < R<u32>(g + 0x5a0); ++k) {
+                    W<float>(f + 0x78 + 4ull * k, R<float>(R<u64>(f + 0xd0) + 4ull * k) * R<float>(R<u64>(g + 0x598) + 4ull * k));
+                }
+                W<u64>(f + 0x120, R<u64>(g + 0x5b0));
+            }
+        } else {
+            u32 next = 0;
+            u64 c = NextComponent(body, 0x068445e8, next);
+            if (c == 0) {
+                if (const u64 p = R<u64>(body + 0x38); p != 0) {
+                    next = 0;
+                    c = NextComponent(p, 0x068445e8, next);
+                }
+            }
+            SwapRef(f + 0x190, c);
+            if (R<u64>(f + 0x198) == 0) {
+                const u64 parent = R<u64>(body + 0x38);
+                WorldReadLock(R<u64>(R<u64>(Global(App)) + 0x108));
+                CallA(0x015b0900, parent, Global(0x015b07d0), f + 0x198);
+                WorldReadUnlock(R<u64>(R<u64>(Global(App)) + 0x108));
+            }
+            if (R<u64>(f + 0x1a0) == 0) {
+                const u64 parent = R<u64>(body + 0x38);
+                WorldReadLock(R<u64>(R<u64>(Global(App)) + 0x108));
+                CallA(0x015b0900, parent, Global(0x015b0a20), f + 0x1a0);
+                WorldReadUnlock(R<u64>(R<u64>(Global(App)) + 0x108));
+            }
+            if (R<u64>(f + 0x198) != 0 && R<u64>(f + 0x1a0) != 0) {
+                W<u32>(f + 0x120, R<u32>(R<u64>(f + 0x198) + 0x100));
+                W<u32>(f + 0x124, R<u32>(R<u64>(f + 0x1a0) + 0x100));
+            }
+        }
+        if (R<u32>(f + 0x180) != 0) {
+            const bool alt = R<u32>(f + 0x15c) == 0xe664a436u;
+            const u64 s1 = Global(alt ? 0x025af494 : 0x025af47c), s2 = Global(alt ? 0x025af488 : 0x025af470);
+            const auto param = [&](u32 j) { return R<u64>(R<u64>(R<u64>(f + 0x178) + 8ull * j) + 0x30); };
+            for (u32 k = 0; k < R<u32>(f + 0x180); ++k) {
+                W<u32>(param(k) + 0x3c, R<u32>(f + 0x11c));
+            }
+            for (u32 k = 0; k < 3; ++k) {
+                if (const u32 j = R<u32>(s2 + 4 * k); j < R<u32>(f + 0x180)) {
+                    W<float>(param(j) + 0x3c, R<float>(f + 0x11c) * R<float>(f + 0x120));
+                }
+                if (const u32 j = R<u32>(s1 + 4 * k); j < R<u32>(f + 0x180)) {
+                    W<float>(param(j) + 0x3c, R<float>(f + 0x11c) * R<float>(f + 0x124));
+                }
+            }
+        }
+        if (const u64 q = R<u64>(f + 0x50); (static_cast<u32>(q) & 0x10000) != 0) {
+            W<u32>(f + 0x50, static_cast<u32>(q) & 0xfff9ffffu);
+            W<u32>(f + 0x54, static_cast<u32>(q >> 32) | 0x10000);
+        }
+        if ((saved & 0x10000) != 0) {
+            u32 flag = 0x40000;
+            if (const u64 s = R<u64>(f + 0x1a8); s != 0) {
+                CallA(0x0199dbd0, s + 0x1a0);
+                float total = 0.f, set = 0.f;
+                for (u32 k = 0, cnt = R<u32>(s + 0x1a8); k < cnt; ++k) {
+                    const u64 e = R<u64>(s + 0x1a0) + 0x20ull * k;
+                    const u64 bits = R<u64>(e + 0x10);
+                    if (bits == 0 || std::strstr(NameTextOf(R<u32>(R<u64>(e) + 0xc)), "_skin_#") == nullptr) {
+                        continue;
+                    }
+                    const u32 m = R<u32>(e + 0x18);
+                    total = static_cast<float>(static_cast<s64>(m)) + total;
+                    for (u32 j = 0; j < m; ++j) {
+                        if (R<u32>(bits + 4ull * j) != 0) {
+                            set = set + Gf(0x024ee1d8);
+                        }
+                    }
+                }
+                SpinUnlock(s + 0x1b4);
+                flag = set / total >= Gf(0x024ee1dc) ? 0x20000 : 0x40000;
+            }
+            W<u32>(f + 0x50, R<u32>(f + 0x50) | flag);
+        }
+        if (const u64 s = R<u64>(f + 0x1a8); s != 0) {
+            W<u64>(s + 0x254, R<u64>(f + 0x14c));
+            if ((R<u32>(f + 0x50) & 0x12000) != 0) {
+                W<u32>(s + 0x1b8, R<u32>(s + 0x1b8) | 4);
+            }
+        } else {
+            u32 next = 0;
+            SwapRef(f + 0x1a8, NextComponent(body, 0x06888b40, next));
+        }
+        if (R<u32>(f + 0x168) == 0) {
+            CallA(0x015b0b50, f + 0x160, R<u64>(f + 0x28));
+            if (R<u32>(f + 0x168) >= 2) {
+                for (u32 k = 1; k < R<u32>(f + 0x168); ++k) {
+                    const u64 s = R<u64>(R<u64>(f + 0x160) + 8ull * k);
+                    W<u32>(s + 0x24, R<u32>(s + 0x24) | 0x200);
+                }
+            }
+        }
+        if (R<u32>(f + 0x180) == 0) {
+            FurParams(f);
+        }
+        // 4. Trico's fur buffers to the GPU side (timers + 0x1d0 / + 0x1d4 / + 0x1d8)
+        if ((R<u8>(f + 0x50) & 8) != 0) {
+            const u64 fx = R<u64>(R<u64>(Global(0x06832568)) + 0x108);
+            const u64 timers = R<u64>(f + 0x1d0);
+            u32 left = 0;
+            if (static_cast<u32>(timers) != 0) {
+                left = static_cast<u32>(timers) - 1;
+                W<u32>(f + 0x1d0, left);
+            }
+            if (R<u32>(fx + 0x5c) != 0) {
+                W<u32>(f + 0x50, R<u32>(f + 0x50) | 0x4000);
+                left = 5;
+                W<u32>(f + 0x1d0, 5);
+            }
+            u32 wait = static_cast<u32>(timers >> 32);
+            if (R<u32>(fx + 0x58) != 0) {
+                if (left == 0) {
+                    W<u32>(f + 0x50, R<u32>(f + 0x50) | 0x1000);
+                }
+                W<u32>(fx + 0x58, 0);
+                wait = R<u32>(f + 0x1d4);
+            }
+            if (static_cast<s32>(wait) > 0) {
+                W<u32>(f + 0x1d4, wait - 1);
+                if (wait - 1 == 0) {
+                    const u64 w = R<u64>(R<u64>(Global(0x06832568)) + 0x108);
+                    const u64 buffer = R<u64>(w + 0x48);
+                    if (static_cast<u32>(FurRecords(f, 0, 1, buffer, false)) != static_cast<u32>(buffer)) {
+                        SpinLock(w + 0x24);
+                        CallA(0x024bf4a8, R<u64>(w + 0x40) + 0x52000, R<u64>(w + 0x48), u64{0x20000});
+                        CallA(0x01e20300, R<u64>(R<u64>(Global(App)) + 0xf50), R<u64>(w + 0x40));
+                        SpinUnlock(w + 0x24);
+                    }
+                }
+            }
+            if ((R<u32>(f + 0x50) & 0x1000) != 0) {
+                W<u32>(f + 0x1d4, 3);
+            }
+            if (const s32 t = R<s32>(f + 0x1d8); t > 0) {
+                W<s32>(f + 0x1d8, t - 1);
+                if (t - 1 == 0) {
+                    const u64 w = R<u64>(R<u64>(Global(0x06832568)) + 0x108);
+                    const u64 buffer = R<u64>(w + 0x50);
+                    if (static_cast<u32>(FurRecords(f, 1, 0, buffer, true)) != static_cast<u32>(buffer)) {
+                        CallA(0x01acb3e0, w);
+                    }
+                }
+            }
+            const u32 fl = R<u32>(f + 0x50);
+            if ((fl & 0x2000) != 0) {
+                W<u32>(f + 0x1d8, 3);
+            }
+            if ((fl & 0x4000) != 0 && static_cast<u32>(CallA(0x015b0f70, f, u64{0})) != 0) {
+                W<u32>(fx + 0x5c, 0);
+            }
+            if (static_cast<s16>(R<u16>(f + 0x50)) < 0 && static_cast<u32>(CallA(0x015b0f70, f, u64{1})) != 0) {
+                W<u8>(f + 0x51, R<u8>(f + 0x51) & 0x7f);
+            }
+        }
+        // 5. every fur part's material: flags, colours (powf 1/2.2), fur shape, wind, weights (+ 0x78, 24 of them), damping
+        for (u32 pi = 0; pi < R<u32>(f + 0x40); ++pi) {
+            const u64 c = R<u64>(R<u64>(f + 0x38) + 8ull * pi);
+            if (const u64 mat = R<u64>(c + 0xa0); mat != 0) {
+                u32 fl = R<u32>(f + 0x50);
+                u32 mf = R<u32>(mat + 0x40);
+                if ((fl & 0x1000) != 0) {
+                    mf |= 0x20000000;
+                    W<u32>(mat + 0x40, mf);
+                    fl = R<u32>(f + 0x50);
+                }
+                if ((fl & 0x2000) != 0) {
+                    mf |= 0x2000000;
+                    W<u32>(mat + 0x40, mf);
+                    fl = R<u32>(f + 0x50);
+                }
+                mf = (fl & 2) != 0 ? (mf | 0x10) : (mf & ~0x10u);
+                W<u32>(mat + 0x40, mf);
+                fl = R<u32>(f + 0x50);
+                if ((fl & 0x100) != 0) {
+                    mf |= 0x10000000;
+                    W<u32>(mat + 0x40, mf);
+                    fl = R<u32>(f + 0x50);
+                }
+                const bool still = (fl & 0x800) != 0;
+                const float sway = still ? 0.f : R<float>(f + 0x10c);
+                const float wave = still ? 0.f : R<float>(f + 0xf8);
+                FurColor(mat + 0x3c0, f, 0xe8, 0xec);
+                FurColor(mat + 0x3d0, f, 0xf0, 0xf4);
+                W<float>(mat + 0x44c, wave);
+                FurColor(mat + 0x3a0, f, 0xfc, 0x100);
+                FurColor(mat + 0x3b0, f, 0x104, 0x108);
+                W<float>(mat + 0x450, sway);
+                W<float>(mat + 0x2ec, Gf(0x024ee1d8) / R<float>(f + 0x110));
+                W<u32>(mat + 0x3e0, R<u32>(f + 0x158));
+                W<u32>(mat + 0x3e4, 0);
+                W<u64>(mat + 0x3e8, 0);
+                W<float>(mat + 0x2d8, Gf(0x024ee1e8) * R<float>(f + 0x114));
+                W<float>(mat + 0x2dc, Gf(0x024ee1e8) * R<float>(f + 0x118));
+                const float s = Gf(0x024ee1e0) * R<float>(f + 0x150);
+                W<float>(mat + 0x300, s * static_cast<float>(R<u8>(f + 0x14e)));
+                W<float>(mat + 0x304, s * static_cast<float>(R<u8>(f + 0x14d)));
+                W<float>(mat + 0x308, s * static_cast<float>(R<u8>(f + 0x14c)));
+                W<float>(mat + 0x30c, Gf(0x024ee1e0) * static_cast<float>(R<u8>(f + 0x14f)));
+                W<u32>(mat + 0x310, R<u32>(f + 0x138));
+                W<float>(mat + 0x314, static_cast<float>(R<s32>(f + 0x13c)));
+                W<u32>(mat + 0x318, 0);
+                W<float>(mat + 0x31c, 1.f);
+                std::memcpy(reinterpret_cast<void*>(mat + 0x320), reinterpret_cast<const void*>(f + 0x128), 16);
+                W<u32>(mat + 0x330, R<u32>(f + 0x144));
+                W<u32>(mat + 0x334, R<u32>(f + 0x148));
+                W<u32>(mat + 0x338, R<u32>(f + 0x140));
+                W<u32>(mat + 0x33c, 0);
+                float energy = 0.f;
+                for (u32 k = 0; k < 0x18; k += 4) {
+                    const float x0 = R<float>(f + 0x78 + 4ull * k);
+                    const float x1 = k + 1 <= 0x14 ? R<float>(f + 0x7c + 4ull * k) : 0.f;
+                    const float x2 = k + 2 <= 0x14 ? R<float>(f + 0x80 + 4ull * k) : 0.f;
+                    const float x3 = k + 3 <= 0x14 ? R<float>(f + 0x84 + 4ull * k) : 0.f;
+                    W<float>(mat + 0x340 + 4ull * k, x0);
+                    W<float>(mat + 0x344 + 4ull * k, x1);
+                    W<float>(mat + 0x348 + 4ull * k, x2);
+                    W<float>(mat + 0x34c + 4ull * k, x3);
+                    const float l0 = x3 * x3, l1 = x0 * x0, l2 = x1 * x1, l3 = x2 * x2;
+                    energy = ((l0 + l2) + (l1 + l3)) + energy;
+                }
+                const float damp = energy > 0.f ? Gf(0x024ee1d8) : Gf(0x024ee1ec) * R<float>(mat + 0x440);
+                W<float>(mat + 0x440, damp);
+                W<float>(mat + 0x39c, damp);
+            }
+            W<u32>(c + 0x38, (R<u32>(c + 0x38) & ~1u) | (R<u32>(f + 0x50) & 1));
+        }
+        // 6. fur strands moving up while still pushed down flip back
+        for (u32 pi = 0; pi < R<u32>(f + 0x180); ++pi) {
+            const u64 x = R<u64>(R<u64>(R<u64>(f + 0x178) + 8ull * pi) + 0x28);
+            for (u32 k = 0, cnt = R<u32>(x + 0x30); k != cnt; ++k) {
+                const u64 v = R<u64>(R<u64>(x + 0x28) + 8ull * k);
+                const float v60 = R<float>(v + 0x60), v50 = R<float>(v + 0x50);
+                if (!(0.f >= v60) && v50 > 0.f) {
+                    W<float>(v + 0x50, -v60);
+                    W<float>(R<u64>(R<u64>(R<u64>(R<u64>(R<u64>(f + 0x178) + 8ull * pi) + 0x28) + 0x28) + 8ull * k) + 0x60, -v50);
+                }
+            }
+        }
+        W<u32>(f + 0x50, R<u32>(f + 0x50) & 0xfffe8c7fu);
+    }
+    FreeBlock(furs.data);
+    return 1ull << 63;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (n == "systems_fur") {
+        return reinterpret_cast<u64>(&FurControlTick);
+    }
     if (n == "systems_guide") {
         return reinterpret_cast<u64>(&GuideSystemTick);
     }
@@ -2655,7 +3242,8 @@ nlohmann::json Report() {
               {"settled", env_settled.load()}}},
             {"guide",
              {{"runs", gd_runs.load()}, {"guides", gd_guides.load()}, {"removed", gd_removed.load()}, {"switches", gd_switches.load()},
-              {"panels", gd_panels.load()}, {"icons", gd_icons.load()}, {"total_us", gd_ns.load() / 1000}}}};
+              {"panels", gd_panels.load()}, {"icons", gd_icons.load()}, {"total_us", gd_ns.load() / 1000}}},
+            {"fur", {{"runs", fur_runs.load()}, {"parts", fur_parts.load()}, {"setups", fur_setups.load()}, {"records", fur_records.load()}, {"us_per_run", fur_runs.load() ? fur_ns.load() / 1000 / fur_runs.load() : 0}}}};
 }
 
 } // namespace Core::NativeSystems

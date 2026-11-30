@@ -537,6 +537,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "FurControlManager",
+      "ghidra": "0x15ad5f0",
+      "mode": "call",
+      "handler": "systems_fur",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "TricoParticleSim",
       "ghidra": "0x19ec2f0",
       "mode": "call",
