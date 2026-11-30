@@ -1802,6 +1802,27 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "PassShadowSlot",
+      "ghidra": "0x1c701e0",
+      "mode": "call",
+      "handler": "pass_shadow_slot",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PassIndexedAuto",
+      "ghidra": "0x1c70820",
+      "mode": "call",
+      "handler": "pass_indexed_auto",
+      "expect": "4863c2488d044083"
+    },
+    {
+      "name": "PassSkybox",
+      "ghidra": "0x1c7fc90",
+      "mode": "call",
+      "handler": "pass_skybox",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "RenderFrameDynamicTextures",
       "ghidra": "0x1c55a87",
       "mode": "mid",
