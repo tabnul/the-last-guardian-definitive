@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <bit>
+#include <chrono>
 #include <cstdio>
 #include <utility>
 #include <immintrin.h>
@@ -497,7 +498,7 @@ void EmitterShape(u64 e) {
 } // namespace
 
 u64 PS4_SYSV_ABI ProcTick(u64 proc, u64, u64, u64, u64, u64, u64, u64) {
-    if (Off("proc")) {
+    if (Off("genproc")) {
         return 0;
     }
     pp_runs.fetch_add(1, std::memory_order_relaxed);
@@ -614,7 +615,7 @@ u64 PS4_SYSV_ABI ProcTick(u64 proc, u64, u64, u64, u64, u64, u64, u64) {
 }
 
 namespace {
-std::atomic<u64> tp_runs{0}, tp_events{0}, tp_slots{0}, tp_dropped{0}, tp_setups{0}, tp_running{0}, tp_overflow{0};
+std::atomic<u64> tp_ns{0}, tp_runs{0}, tp_events{0}, tp_slots{0}, tp_dropped{0}, tp_setups{0}, tp_running{0}, tp_overflow{0};
 
 float Kf(u64 ghidra) {
     return R<float>(Global(ghidra));
@@ -987,10 +988,17 @@ void TricoEvents(u64 t) {
 }
 } // namespace
 
+u64 TricoProcBody(u64 t);
 u64 PS4_SYSV_ABI TricoProcTick(u64 t, u64, u64, u64, u64, u64, u64, u64) {
     if (Off("tricoproc")) {
         return 0;
     }
+    const auto t0 = std::chrono::steady_clock::now();
+    const u64 r = TricoProcBody(t);
+    tp_ns.fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed);
+    return r;
+}
+u64 TricoProcBody(u64 t) {
     tp_runs.fetch_add(1, std::memory_order_relaxed);
     W<u32>(t + 0x2158, 3);
     const float scale = R<float>(Global(0x02714174));
@@ -1201,7 +1209,7 @@ nlohmann::json Report() {
     out["trico_prepare"] = {{"runs", prep_runs.load()}, {"particles", prep_particles.load()}};
     out["trico_proc"] = {{"runs", tp_runs.load()},       {"events", tp_events.load()},   {"slots", tp_slots.load()},
                          {"dropped", tp_dropped.load()}, {"setups", tp_setups.load()},   {"running", tp_running.load()},
-                         {"overflow", tp_overflow.load()}};
+                         {"overflow", tp_overflow.load()}, {"us_per_run", tp_runs.load() ? tp_ns.load() / 1000 / tp_runs.load() : 0}};
     out["proc"] = {{"runs", pp_runs.load()},         {"emitters", pp_emitters.load()}, {"started", pp_started.load()},
                    {"commands", pp_commands.load()}, {"allocated", pp_alloc.load()},   {"restarted", pp_restart.load()},
                    {"draw_missing", pp_fail.load()}};

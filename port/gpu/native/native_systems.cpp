@@ -4,6 +4,7 @@
 // subtitle,animal.
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -2118,7 +2119,7 @@ u64 PS4_SYSV_ABI EnvironmentMgrTick(u64 mgr, u64, u64, u64, u64, u64, u64, u64) 
 }
 
 namespace {
-std::atomic<u64> gd_runs{0}, gd_guides{0}, gd_removed{0}, gd_switches{0}, gd_panels{0}, gd_icons{0};
+std::atomic<u64> gd_ns{0}, gd_runs{0}, gd_guides{0}, gd_removed{0}, gd_switches{0}, gd_panels{0}, gd_icons{0};
 
 /// A guide's C++ pointer-to-member callback (function + `fn`, this-adjustment + `adj`, object base + 0x18): a virtual one (odd value) is
 /// looked up in the object's vtable. Returns the low byte (a bool).
@@ -2200,10 +2201,17 @@ void SpriteTexture(u64 texture) {
 }
 } // namespace
 
+u64 GuideBody(u64 mgr);
 u64 PS4_SYSV_ABI GuideSystemTick(u64 mgr, u64, u64, u64, u64, u64, u64, u64) {
     if (Off("guide")) {
         return 0;
     }
+    const auto t0 = std::chrono::steady_clock::now();
+    const u64 r = GuideBody(mgr);
+    gd_ns.fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed);
+    return r;
+}
+u64 GuideBody(u64 mgr) {
     if (R<u32>(R<u64>(R<u64>(Global(0x06832568)) + 0x100) + 0x2c) == 0 || R<u8>(mgr + 0xa0) == 0) {
         return 1ull << 63;
     }
@@ -2647,7 +2655,7 @@ nlohmann::json Report() {
               {"settled", env_settled.load()}}},
             {"guide",
              {{"runs", gd_runs.load()}, {"guides", gd_guides.load()}, {"removed", gd_removed.load()}, {"switches", gd_switches.load()},
-              {"panels", gd_panels.load()}, {"icons", gd_icons.load()}}}};
+              {"panels", gd_panels.load()}, {"icons", gd_icons.load()}, {"total_us", gd_ns.load() / 1000}}}};
 }
 
 } // namespace Core::NativeSystems
