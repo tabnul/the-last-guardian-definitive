@@ -12871,6 +12871,15 @@ u64 FindHandler(const std::string& name) {
     if (name == "render_frame_motion") { // A4b
         return reinterpret_cast<u64>(&NativeRenderFrame::MotionHistory);
     }
+    if (name == "render_frame_dyntex") { // A4 rest
+        return reinterpret_cast<u64>(&NativeRenderFrame::DynamicTextures);
+    }
+    if (name == "render_frame_label_a") { // A4 rest
+        return reinterpret_cast<u64>(&NativeRenderFrame::LabelBeforeJobs);
+    }
+    if (name == "render_frame_label_b") { // A4 rest
+        return reinterpret_cast<u64>(&NativeRenderFrame::LabelInstancesWait);
+    }
     if (name == "render_scene_ids") { // A6b (engine ownership plan)
         return reinterpret_cast<u64>(&NativeRenderScene::ObjectIdBuffers);
     }

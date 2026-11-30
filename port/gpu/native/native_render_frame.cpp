@@ -99,9 +99,12 @@
 #include <thread>
 #include <nlohmann/json.hpp>
 
+#include "common/logging/log.h"
 #include "native/native_draw.h"
+#include "native/native_guest.h"
 #include "native/native_hooks.h"
 #include "native/native_render_frame.h"
+#include "native/native_vkb.h"
 
 namespace Core::NativeRenderFrame {
 namespace {
@@ -271,6 +274,333 @@ u64 PS4_SYSV_ABI DynamicResources(GuestHooks::MidContext* c) {
     return Global(DynamicResourcesEnd);
 }
 
+// ===== A4 rest (2026-11-30): dynamic textures, first-frame targets + default environment check, the two graphics -> async labels =====
+namespace {
+/// TLG_RENDER_FRAME_OFF=dyntex,targets,labels hands one of these sections back to the engine.
+bool PartOff(const char* part) {
+    static const char* parts = std::getenv("TLG_RENDER_FRAME_OFF");
+    return parts != nullptr && std::strstr(parts, part) != nullptr;
+}
+std::atomic<u64> dyntex_frames{0}, dyntex_filled{0}, dyntex_dropped{0};
+std::atomic<u64> target_frames{0}, target_rebuilds{0}, target_display_mode{0}, target_display_failed{0}, env_missing{0};
+std::atomic<u64> label_a{0}, label_b{0}, instance_runs{0}, tail_frames{0};
+constexpr u64 DynTextures = 0x069f2dc0, DynTexturesLock = 0x069f2dd4, DynTextureFill = 0x01c98930, WaitForCompute = 0x0247e510,
+              DynTexturesEnd = 0x01c55b8c;
+constexpr u64 FirstFrameFlag = 0x0691f09c, DisplaySize = 0x069b1820, DoubleWidth = 0x069b1828, EnvResize = 0x01eee4a0, EnvCheckEnd = 0x01c56cdd;
+constexpr u64 GuestNew = 0x024bd918, ObjectInit = 0x01c80b60, TargetInit = 0x01c96220, ViewInit = 0x02491080, ViewIds = 0x067d6b28,
+              JsDevice = 0x06b03558;
+constexpr u64 SetBufferAttribute = 0x024bdd68, SubmitChangeBufferAttribute = 0x024bdd88, ModeSetAny = 0x024bdd28,
+              ConfigureOutputMode = 0x024bdd08;
+constexpr u64 LabelAlloc = 0x02476350, InstanceBufferRun = 0x01ee5130, LabelAEnd = 0x01c57372, LabelBEnd = 0x01c57805;
+using Call3 = void(PS4_SYSV_ABI*)(u64, u64, u64);
+using Call4 = void(PS4_SYSV_ABI*)(u64, u64, u64, u64);
+using New1 = u64(PS4_SYSV_ABI*)(u64);
+using TargetInitFn = void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64);
+using LabelAllocFn = u64(PS4_SYSV_ABI*)(u64, u64, u64);
+
+/// A counted engine object (32-bit count at + 8) released the engine's way (count - 1; the last one destroys it, virtual + 0x10; the
+/// dead mark 0xdeadc0de skips it) and its slot left alone.
+void ReleaseCounted(u64 o) {
+    NativeGuest::Release(o);
+}
+/// 0x01e4d480: the dynamic texture `i` taken out of the engine's list (data + 0, count + 8): the last one moves into its place (the
+/// moved one gains a reference, the removed one loses one), the last slot is cleared (its reference dropped) and the count goes down.
+void RemoveDynTexture(u64 list, u32 i) {
+    const u32 count = R<u32>(list + 8);
+    const u64 data = R<u64>(list);
+    if (count - 1 > i) {
+        const u64 last = R<u64>(data + 8ull * (count - 1));
+        const u64 removed = std::atomic_ref<u64>(*reinterpret_cast<u64*>(data + 8ull * i)).exchange(last);
+        if (last != removed) {
+            if (last != 0 && R<u32>(last + 8) != 0xdeadc0deu) {
+                std::atomic_ref<u32>(*reinterpret_cast<u32*>(last + 8)).fetch_add(1);
+            }
+            ReleaseCounted(removed);
+        }
+    }
+    const u64 slot = R<u64>(list) + 8ull * (R<u32>(list + 8) - 1);
+    if (const u64 o = R<u64>(slot); o != 0) {
+        W<u64>(slot, 0);
+        ReleaseCounted(o);
+    }
+    W<u32>(list + 8, R<u32>(list + 8) - 1);
+}
+/// An engine array of 8-byte entries at `a` (data, count + 8, capacity + 0xc, allocator index + 0x10) sized for `capacity` entries.
+void Reserve8(u64 a, u32 capacity) {
+    W<u32>(a + 0xc, capacity);
+    const u64 old = R<u64>(a);
+    if (old == 0) {
+        const u64 alloc = R<u64>(Global(AllocatorTable) + 8ull * R<u32>(a + 0x10));
+        W<u64>(a, reinterpret_cast<AllocFn>(R<u64>(R<u64>(alloc) + 0x20))(alloc, u64{capacity} << 3, 8, 1));
+    } else {
+        const u64 alloc = R<u64>(Global(AllocatorTable) + 8ull * R<u16>(old - 0xe));
+        W<u64>(a, reinterpret_cast<ReallocFn>(R<u64>(R<u64>(alloc) + 0x28))(alloc, old, u64{capacity} << 3, 8, 1));
+    }
+}
+/// 0x01e4da60: the engine's dynamic textures (list 0x069f2dc0, count + 8, under the lock + 0x14) copied into `out`; a texture whose
+/// last reference is the list's (count 1) and that is marked for removal (+ 0x16 bit 1) is taken out of the list instead.
+void GatherDynTextures(u64 out) {
+    SpinLock lock(Global(DynTexturesLock));
+    lock.Take();
+    const u64 list = Global(DynTextures);
+    if (R<u32>(out + 0xc) < R<u32>(list + 8)) {
+        Reserve8(out, R<u32>(list + 8));
+    }
+    for (s32 i = 0; i < R<s32>(list + 8); ++i) {
+        const u64 t = R<u64>(R<u64>(list) + 8ull * static_cast<u32>(i));
+        if (R<u32>(t + 8) == 1 && (R<u8>(t + 0x16) & 2) != 0) {
+            RemoveDynTexture(list, static_cast<u32>(i));
+            dyntex_dropped.fetch_add(1, std::memory_order_relaxed);
+            --i;
+            continue;
+        }
+        const u32 n = R<u32>(out + 8);
+        W<u32>(out + 8, n + 1);
+        if (n + 1 > R<u32>(out + 0xc)) {
+            const u32 grow = std::min((n + 1) / 2 + 1, 0x80000u) + n + 1;
+            Reserve8(out, std::min(grow, 0x1fffffffu));
+        }
+        W<u64>(R<u64>(out) + 8ull * n, t);
+    }
+    lock.Give();
+}
+} // namespace
+
+/// Mid hook 0x01c55a87 (after the light records): the frame's dynamic textures. The engine's list is copied (dropping textures only the
+/// list still holds) into the array on the stack at rsp + 0x240 (allocator: the thread's, tls - 0x40 -> + 0x18); each texture marked
+/// for filling (+ 0x16 bit 1) that has its fill source (+ 0x38) is filled (0x01c98930, the backend's DynTextureFill); the graphics
+/// context waits for compute (0x0247e510); the array is freed. rsp + 0x40 keeps the thread block for later sections. After: r12 = the
+/// render device, r14 (the view count) untouched.
+u64 PS4_SYSV_ABI DynamicTextures(GuestHooks::MidContext* c) {
+    if (LegacyOn() || PartOff("dyntex")) {
+        return 0;
+    }
+    const u64 sp = c->rsp, rd = R<u64>(sp + 0x50), tcb = NativeGuest::GuestTcb();
+    W<u64>(sp + 0x40, tcb);
+    const u64 out = sp + 0x240;
+    W<u64>(out, 0);
+    W<u64>(out + 8, 0);
+    const u64 thread_alloc = R<u64>(tcb - 0x40);
+    W<u32>(out + 0x10, thread_alloc != 0 ? R<u32>(thread_alloc + 0x18) : 0);
+    W<u32>(out + 0x14, 0);
+    GatherDynTextures(out);
+    const u64 data = R<u64>(out);
+    const u32 n = R<u32>(out + 8);
+    u64 filled = 0;
+    for (u32 i = 0; i < n; ++i) {
+        const u64 t = R<u64>(data + 8ull * i);
+        if ((R<u8>(t + 0x16) & 2) != 0 && R<u64>(t + 0x38) != 0) {
+            reinterpret_cast<Call2>(Global(DynTextureFill))(R<u64>(t + 0x38), t);
+            ++filled;
+        }
+    }
+    reinterpret_cast<Call1>(Global(WaitForCompute))(R<u64>(rd + 0x2d8));
+    NativeGuest::FreeBlock(data);
+    c->r12 = c->rax = rd;
+    dyntex_frames.fetch_add(1, std::memory_order_relaxed);
+    dyntex_filled.fetch_add(filled, std::memory_order_relaxed);
+    return Global(DynTexturesEnd);
+}
+
+namespace {
+/// A display target slot of the render device emptied (count - 1, non-atomic as the engine; at 1 or below the wrapper's virtual + 8).
+void DropTarget(u64 slot) {
+    if (const u64 o = R<u64>(slot); o != 0) {
+        const s32 refs = R<s32>(o + 8);
+        W<s32>(o + 8, refs - 1);
+        if (refs <= 1) {
+            reinterpret_cast<Call1>(R<u64>(R<u64>(o) + 8))(o);
+        }
+        W<u64>(slot, 0);
+    }
+}
+/// A render target wrapper (0x68 bytes, vtable 0x026e74c0) put in `slot`, its texture made (0x01c96220: w x h, bind flags `bind`, format
+/// `format`, `samples`) and its render-target view (0x98 bytes: vtables 0x026fe4b0 -> 0x026fe110 -> 0x026fe3b0, the next view id, the
+/// device's live-view count, the texture referenced, the view kind and format, 8 bytes of the engine's stack at rsp + 0x240 in the
+/// description's unused words; 0x02491080) kept at wrapper + 0x60.
+void MakeTarget(u64 slot, u32 w, u32 h, u32 bind, u32 format, u32 samples, u32 kind, u64 sp) {
+    const u64 o = reinterpret_cast<New1>(Global(GuestNew))(0x68);
+    reinterpret_cast<Call1>(Global(ObjectInit))(o);
+    std::memset(reinterpret_cast<void*>(o + 0x20), 0, 0x10);
+    W<u64>(o + 0x30, 0);
+    std::memset(reinterpret_cast<void*>(o + 0x40), 0, 0x20);
+    W<u64>(o, Global(0x026e74c0));
+    W<u64>(o + 0x60, 0);
+    W<u64>(slot, o);
+    reinterpret_cast<TargetInitFn>(Global(TargetInit))(o, w, h, 0, 1, bind, format, format, 0, samples, 1, 0, 0);
+    const u64 tex = R<u64>(o + 0x40);
+    const u64 v = reinterpret_cast<New1>(Global(GuestNew))(0x98);
+    W<u64>(v, Global(0x026fe4b0));
+    W<u64>(v + 8, 1);
+    W<u32>(v + 0x18, 0x16);
+    W<u64>(v + 0x10, std::atomic_ref<u64>(*reinterpret_cast<u64*>(Global(ViewIds))).fetch_add(1));
+    W<u64>(v, Global(0x026fe110));
+    W<u64>(v + 0x20, 0);
+    W<u64>(v + 0x28, 0xffffffff00000000ull);
+    std::atomic_ref<u64>(*reinterpret_cast<u64*>(R<u64>(Global(JsDevice)) + 0x10090)).fetch_add(1);
+    std::memset(reinterpret_cast<void*>(v + 0x30), 0, 0x10);
+    W<u64>(v, Global(0x026fe3b0));
+    W<u64>(v + 0x30, tex);
+    std::atomic_ref<u64>(*reinterpret_cast<u64*>(tex + 8)).fetch_add(1);
+    W<u64>(v + 0x40, (u64{kind} << 32) | format);
+    W<u32>(v + 0x48, 0);
+    W<u64>(v + 0x4c, R<u64>(sp + 0x240));
+    reinterpret_cast<Call1>(Global(ViewInit))(v);
+    W<u64>(o + 0x60, v);
+}
+/// The display mode for the HDR setting (render device + 0x18a51): the swap chain's buffers get the pixel format (HDR 0x88740000, else
+/// 0x88000000; pitch from the first buffer's + 0x80 bits 13-26, + 1; the display size words of 0x069b1820) and the output mode is set
+/// again (any mode, HDR: byte 6 = 0xc). The engine asserts on a failure; ours logs it.
+void DisplayMode(u64 rd, u64 sp, bool hdr, u64 display) {
+    target_display_mode.fetch_add(1, std::memory_order_relaxed);
+    const u64 sc = R<u64>(rd + 0x2d0);
+    const u64 attr = sp + 0x210, mode = sp + 0xf0;
+    const u32 pitch = ((R<u32>(R<u64>(sc + 0x90) + 0x80) >> 0xd) & 0x3fff) + 1;
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, u32, u32, u32, u32)>(Global(SetBufferAttribute))(
+        attr, hdr ? 0x88740000u : 0x88000000u, 0, 0, static_cast<u32>((display >> 32) & 0xffff), static_cast<u32>(display >> 48), pitch);
+    if (reinterpret_cast<s32(PS4_SYSV_ABI*)(u32, u32, u64)>(Global(SubmitChangeBufferAttribute))(R<u32>(sc + 0x520), 0, attr) < 0) {
+        target_display_failed.fetch_add(1, std::memory_order_relaxed);
+        LOG_ERROR(Render, "A4 RenderFrame: the display buffer attribute change failed (HDR {})", hdr);
+    }
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32)>(Global(ModeSetAny))(mode, 0x20);
+    if (hdr) {
+        W<u8>(mode + 6, 0xc);
+    }
+    if (reinterpret_cast<s32(PS4_SYSV_ABI*)(u32, u32, u64, u32, u32, u32)>(Global(ConfigureOutputMode))(R<u32>(sc + 0x520), 0, mode, 0, 0x20,
+                                                                                                         0x10) < 0) {
+        target_display_failed.fetch_add(1, std::memory_order_relaxed);
+        LOG_ERROR(Render, "A4 RenderFrame: the display output mode change failed (HDR {})", hdr);
+    }
+}
+/// The first frame, or an HDR change (+ 0x18a52 against + 0x18a51) or a rebuild request (+ 0x18a53): the display mode when HDR changed,
+/// the main view's size and the default environment's resize (0x01eee4a0) to the display size, the swap chain's current buffers
+/// (+ 0x2f0 / + 0x2f8, the one two on + 0x300; each one referenced), and the display targets made again: two at the display size
+/// (format 0x22), two multisampled (format 0x2a, 2 samples) and four at twice the width (format 0x1a) when the display is doubled
+/// (0x069b1828). FrameData + 0x31ea8 = 2.
+void RebuildTargets(u64 rd, u64 main, u64 sp, u64 frame_data) {
+    target_rebuilds.fetch_add(1, std::memory_order_relaxed);
+    W<u8>(Global(FirstFrameFlag), 1);
+    W<u8>(rd + 0x18a53, 0);
+    const u64 display = R<u64>(Global(DisplaySize));
+    const u32 w = display & 0xffff, h = (display >> 16) & 0xffff;
+    const u8 hdr = R<u8>(rd + 0x18a51);
+    if (R<u8>(rd + 0x18a52) != hdr) {
+        DisplayMode(rd, sp, hdr != 0, display);
+        W<u8>(rd + 0x18a52, R<u8>(rd + 0x18a51));
+    }
+    W<u64>(sp + 0x48, main);
+    W<u32>(sp + 0xc0, w);
+    W<u32>(sp + 0xb8, h);
+    const u64 object = R<u64>(main + 0x290);
+    W<u32>(object + 0x4c, w);
+    W<u32>(object + 0x50, h);
+    const u64 env = reinterpret_cast<EnvFn>(Global(DefaultEnvTexture))(rd, R<u64>(main + 0x290));
+    reinterpret_cast<Call4>(Global(EnvResize))(env, w, h, R<u32>(env + 0x58));
+    const u64 sc = R<u64>(rd + 0x2d0);
+    const auto take = [](u64 dst, u64 buffer) {
+        W<u64>(dst, buffer);
+        std::atomic_ref<u64>(*reinterpret_cast<u64*>(buffer + 8)).fetch_add(1);
+    };
+    take(rd + 0x2f0, R<u64>(sc + 0x90 + 0x48ull * R<u32>(sc + 0x530)));
+    take(rd + 0x2f8, R<u64>(sc + 0x98 + 0x48ull * R<u32>(sc + 0x530)));
+    take(rd + 0x300, R<u64>(sc + 0xa0 + 0x48ull * ((R<u32>(sc + 0x530) + 2) % 3)));
+    W<u64>(rd + 0x2e0, 0);
+    DropTarget(rd + 0x8920);
+    MakeTarget(rd + 0x8920, w, h, 0x28, 0x22, 1, 4, sp);
+    DropTarget(rd + 0x8928);
+    MakeTarget(rd + 0x8928, w, h, 0x28, 0x22, 1, 4, sp);
+    DropTarget(rd + 0x8930);
+    DropTarget(rd + 0x8938);
+    const bool doubled = R<u16>(Global(DoubleWidth)) != 0;
+    if (doubled) {
+        MakeTarget(rd + 0x8930, w, h, 0x28, 0x2a, 2, 6, sp);
+        MakeTarget(rd + 0x8938, w, h, 0x28, 0x2a, 2, 6, sp);
+    }
+    for (u32 slot = 0x8940; slot <= 0x8958; slot += 8) {
+        DropTarget(rd + slot);
+    }
+    if (doubled) {
+        W<u32>(sp + 0xc0, w * 2);
+        for (u32 slot = 0x8940; slot <= 0x8958; slot += 8) {
+            MakeTarget(rd + slot, w * 2, h, 0xa8, 0x1a, 1, 4, sp);
+        }
+    }
+    W<u32>(sp + 0x3c, 0);
+    W<u32>(frame_data + 0x31ea8, 2);
+}
+} // namespace
+
+/// After the view scan (chained from ViewScan; its end 0x01c55ce0 cannot take a hook): the first-frame / HDR target block, else rsp + 0x3c
+/// = 1; then the main view's default environment is looked up (the engine prints "%p" when it is missing; ours counts it). Continues
+/// at 0x01c56cdd (A4j) with rbx = rdi = the render device, r12 = the main view + 0x290, r13 = r14 = the main view, r15 = FrameData.
+u64 TargetsAndEnv(GuestHooks::MidContext* c, u64 rd, u64 main) {
+    const u64 sp = c->rsp, frame_data = R<u64>(sp + 0xc8);
+    target_frames.fetch_add(1, std::memory_order_relaxed);
+    const u16 state = R<u16>(rd + 0x18a52);
+    if ((R<u8>(Global(FirstFrameFlag)) & 1) != 0 && static_cast<u8>(state) == R<u8>(rd + 0x18a51) && state <= 0xff) {
+        W<u32>(sp + 0x3c, (state & 0xff00u) | 1);
+    } else {
+        RebuildTargets(rd, main, sp, frame_data);
+    }
+    if (reinterpret_cast<EnvFn>(Global(DefaultEnvTexture))(rd, R<u64>(main + 0x290)) == 0) {
+        env_missing.fetch_add(1, std::memory_order_relaxed);
+    }
+    c->rbx = c->rdi = rd;
+    c->r12 = main + 0x290;
+    c->r13 = c->r14 = main;
+    c->r15 = frame_data;
+    return Global(EnvCheckEnd);
+}
+
+namespace {
+/// The graphics -> async label (the engine's FenceEop idiom): a label (8 bytes, 0x40 aligned, from the Js device's frame ring) holding 0x11,
+/// the backend's end-of-pipe store of 0x10 on the graphics queue (the engine writes a PM4 EVENT_WRITE_EOP; the Vulkan backend does not
+/// read it, so it is not written), and the async context's wait for it (virtual + 0xb0). Only under the Vulkan backend.
+void AsyncWaitsGraphics(u64 rd) {
+    const u64 sc = R<u64>(rd + 0x2d0);
+    const u64 async_ctx = R<u64>(sc + 0x78 + 8ull * R<u32>(sc + 0x38));
+    const u64 wait = R<u64>(R<u64>(async_ctx) + 0xb0);
+    const u64 label = reinterpret_cast<LabelAllocFn>(Global(LabelAlloc))(R<u64>(R<u64>(Global(JsDevice)) + 0x10238), 8, 0x40);
+    W<u64>(label, 0x11);
+    NativeDraw::GraphicsLabelFence(label & 0xfffffffff8ull);
+    reinterpret_cast<Call2>(wait)(async_ctx, label);
+}
+} // namespace
+
+/// Mid hook 0x01c5728c (after the compute list): the first graphics -> async label, before the engine's render jobs. Stores FrameData
+/// (r15) and the main view (r14) to rsp + 0xc8 / + 0x48 as the engine does; after: rax = the engine core (A4f).
+u64 PS4_SYSV_ABI LabelBeforeJobs(GuestHooks::MidContext* c) {
+    if (LegacyOn() || PartOff("labels") || !Core::Vkb::On()) {
+        return 0; // the PS4 path needs the engine's EOP packet
+    }
+    W<u64>(c->rsp + 0xc8, c->r15);
+    W<u64>(c->rsp + 0x48, c->r14);
+    AsyncWaitsGraphics(c->rdi);
+    c->rax = R<u64>(Global(EngineCore));
+    label_a.fetch_add(1, std::memory_order_relaxed);
+    return Global(LabelAEnd);
+}
+
+/// Mid hook 0x01c576f0 (after the auto-exposure): the second label when the main view wants it (r12 = its "no label" bit clear and
+/// rsp + 0x3c's low byte set), the instance buffer compute (0x01ee5130 on render device + 0x2070 with FrameData) and the graphics
+/// context's compute wait. After: rbx = FrameData, r14 = rcx = the render device (A4c).
+u64 PS4_SYSV_ABI LabelInstancesWait(GuestHooks::MidContext* c) {
+    if (LegacyOn() || PartOff("labels") || !Core::Vkb::On()) {
+        return 0;
+    }
+    const u64 sp = c->rsp, rd = R<u64>(sp + 0x50), frame_data = R<u64>(sp + 0xc8);
+    if (static_cast<u32>(c->r12) == 0 && R<u8>(sp + 0x3c) != 0) {
+        AsyncWaitsGraphics(rd);
+        label_b.fetch_add(1, std::memory_order_relaxed);
+    }
+    reinterpret_cast<Call2>(Global(InstanceBufferRun))(rd + 0x2070, frame_data);
+    reinterpret_cast<Call1>(Global(WaitForCompute))(R<u64>(rd + 0x2d8));
+    c->rbx = frame_data;
+    c->r14 = c->rcx = rd;
+    instance_runs.fetch_add(1, std::memory_order_relaxed);
+    return Global(LabelBEnd);
+}
+
 u64 PS4_SYSV_ABI ViewScan(GuestHooks::MidContext* c) {
     if (LegacyOn()) {
         return 0;
@@ -325,8 +655,11 @@ u64 PS4_SYSV_ABI ViewScan(GuestHooks::MidContext* c) {
         reinterpret_cast<Call0>(Global(CreateMainTargets))(rd);
         scan_resolution_changes.fetch_add(1, std::memory_order_relaxed);
     }
-    c->rdi = c->rbx = rd;
-    return Global(ViewScanEnd);
+    if (PartOff("targets")) {
+        c->rdi = c->rbx = rd;
+        return Global(ViewScanEnd);
+    }
+    return TargetsAndEnv(c, rd, main);
 }
 
 namespace {
@@ -688,7 +1021,15 @@ u64 PS4_SYSV_ABI ShadowAtlas(GuestHooks::MidContext* c) {
     c->rsi = frame_data;
     c->r12 = mask;
     atlas_frames.fetch_add(1, std::memory_order_relaxed);
-    return Global(ShadowAtlasEnd);
+    if (PartOff("tail")) {
+        return Global(ShadowAtlasEnd);
+    }
+    // RenderFrame's tail (0x01c58df1 -> 0x01c58e0d): the shadow mask stored, then RenderScene (0x01c593d0, A6b) with the render device,
+    // FrameData, the main view and "not the first-frame rebuild" (rsp + 0x3c low byte, inverted).
+    W<u32>(rd + 0x4404, mask);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Global(0x01c593d0))(rd, frame_data, main, (R<u8>(c->rsp + 0x3c) ^ 1u) & 0xff);
+    tail_frames.fetch_add(1, std::memory_order_relaxed);
+    return Global(RenderFrameEnd);
 }
 
 u64 PS4_SYSV_ABI AutoExposure(GuestHooks::MidContext* c) {
@@ -821,7 +1162,8 @@ u64 PS4_SYSV_ABI SecondaryViews(GuestHooks::MidContext* c) {
     }
     c->r8 = rd;
     secondary_frames.fetch_add(1, std::memory_order_relaxed);
-    return Global(SecondaryViewsEnd);
+    c->r12 = R<u32>(Global(FrameCounter)); // the engine's next instruction (0x01c57908), then A4b's hook
+    return Global(SecondaryViewsEnd + 7);
 }
 
 u64 PS4_SYSV_ABI MotionHistory(GuestHooks::MidContext* c) {
@@ -885,7 +1227,12 @@ nlohmann::json Report() {
             {"a4e_view_scan", {{"frames", scan_frames.load()}, {"without_main_view", scan_without_main.load()}, {"secondary_views", scan_secondary.load()},
                                {"resolution_changes", scan_resolution_changes.load()}}},
             {"a4d_dynamic_resources", {{"frames", dynamic_frames.load()}, {"updates", dynamic_updates.load()}}},
-            {"a4c_secondary_views", {{"frames", secondary_frames.load()}, {"views", secondary_views.load()}, {"map_failed", secondary_map_failed.load()}}}};
+            {"a4c_secondary_views", {{"frames", secondary_frames.load()}, {"views", secondary_views.load()}, {"map_failed", secondary_map_failed.load()}}},
+            {"rest_dynamic_textures", {{"frames", dyntex_frames.load()}, {"filled", dyntex_filled.load()}, {"dropped", dyntex_dropped.load()}}},
+            {"rest_targets", {{"frames", target_frames.load()}, {"rebuilds", target_rebuilds.load()}, {"display_mode", target_display_mode.load()},
+                              {"display_failed", target_display_failed.load()}, {"env_missing", env_missing.load()}}},
+            {"rest_labels", {{"before_jobs", label_a.load()}, {"after_exposure", label_b.load()}, {"instance_runs", instance_runs.load()}}},
+            {"rest_tail_render_scene", tail_frames.load()}};
 }
 
 } // namespace Core::NativeRenderFrame

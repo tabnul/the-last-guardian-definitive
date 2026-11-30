@@ -1760,6 +1760,27 @@
       "expect": "498b80d80200004c"
     },
     {
+      "name": "RenderFrameDynamicTextures",
+      "ghidra": "0x1c55a87",
+      "mode": "mid",
+      "handler": "render_frame_dyntex",
+      "expect": "c5f857c0c5f81184"
+    },
+    {
+      "name": "RenderFrameLabelBeforeJobs",
+      "ghidra": "0x1c5728c",
+      "mode": "mid",
+      "handler": "render_frame_label_a",
+      "expect": "488b87d00200004c"
+    },
+    {
+      "name": "RenderFrameLabelInstancesWait",
+      "ghidra": "0x1c576f0",
+      "mode": "mid",
+      "handler": "render_frame_label_b",
+      "expect": "488b4c24500f85e4"
+    },
+    {
       "name": "RenderSceneS28Ui",
       "ghidra": "0x1c6bc9e",
       "mode": "mid",

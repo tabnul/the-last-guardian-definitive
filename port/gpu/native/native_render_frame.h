@@ -47,6 +47,13 @@ u64 PS4_SYSV_ABI SecondaryViews(GuestHooks::MidContext* context);
 /// The per-object history for motion vectors (A4b): mid hook at 0x01c5790f, continues at 0x01c580c3.
 u64 PS4_SYSV_ABI MotionHistory(GuestHooks::MidContext* context);
 
+/// A4 rest: the dynamic textures (mid hook 0x01c55a87), the first label (0x01c5728c), the second label + instance compute (0x01c576f0).
+u64 PS4_SYSV_ABI DynamicTextures(GuestHooks::MidContext* context);
+
+u64 PS4_SYSV_ABI LabelBeforeJobs(GuestHooks::MidContext* context);
+
+u64 PS4_SYSV_ABI LabelInstancesWait(GuestHooks::MidContext* context);
+
 [[nodiscard]] nlohmann::json Report();
 
 } // namespace Core::NativeRenderFrame
