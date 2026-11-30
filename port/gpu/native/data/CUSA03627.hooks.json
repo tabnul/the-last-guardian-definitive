@@ -1935,6 +1935,27 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "PhysSolverPre",
+      "ghidra": "0x1250ec0",
+      "mode": "call",
+      "handler": "phys_solver_pre",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysSolverPost",
+      "ghidra": "0x1251330",
+      "mode": "call",
+      "handler": "phys_solver_post",
+      "expect": "554889e541565348"
+    },
+    {
+      "name": "PhysDelayRagdollPost",
+      "ghidra": "0x1256f90",
+      "mode": "call",
+      "handler": "phys_delay_ragdoll",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "RenderFrameDynamicTextures",
       "ghidra": "0x1c55a87",
       "mode": "mid",

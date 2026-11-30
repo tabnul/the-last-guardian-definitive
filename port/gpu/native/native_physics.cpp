@@ -533,15 +533,16 @@ void RagdollStep(bool post) {
     ArrayUnlock(list);
 }
 std::atomic<u64> phase_runs{0}, character_runs{0}, ragdoll_runs{0};
+/// result: the hooked function's return value (the engine's lock-guarded tasks return their unlock's old value, 1).
 template <class F>
-u64 Own(const char* part, std::atomic<u64>& counter, F f) {
+u64 Own(const char* part, std::atomic<u64>& counter, F f, u64 result = 0) {
     if (Off(part)) {
         engine_runs.fetch_add(1, std::memory_order_relaxed);
         return 0;
     }
     f();
     counter.fetch_add(1, std::memory_order_relaxed);
-    return Handled;
+    return Handled | result;
 }
 u64 PS4_SYSV_ABI BeginPhase0Hook(u64 p, u64, u64, u64, u64, u64, u64, u64) {
     return Own("phases", phase_runs, [p] { BeginPhase0(p); });
@@ -556,13 +557,131 @@ u64 PS4_SYSV_ABI ColliderFeedbackHook(u64, u64, u64, u64, u64, u64, u64, u64) {
     return Own("character", character_runs, [] { ColliderFeedback(); });
 }
 u64 PS4_SYSV_ABI RagdollStartHook(u64, u64, u64, u64, u64, u64, u64, u64) {
-    return Own("ragdoll", ragdoll_runs, [] { RagdollStart(); });
+    return Own("ragdoll", ragdoll_runs, [] { RagdollStart(); }, 1);
 }
 u64 PS4_SYSV_ABI RagdollPreHook(u64, u64, u64, u64, u64, u64, u64, u64) {
-    return Own("ragdoll", ragdoll_runs, [] { RagdollStep(false); });
+    return Own("ragdoll", ragdoll_runs, [] { RagdollStep(false); }, 1);
 }
 u64 PS4_SYSV_ABI RagdollPostHook(u64, u64, u64, u64, u64, u64, u64, u64) {
-    return Own("ragdoll", ragdoll_runs, [] { RagdollStep(true); });
+    return Own("ragdoll", ragdoll_runs, [] { RagdollStep(true); }, 1);
+}
+
+// ----- part 3: the penetration solver and the delayed ragdoll step (the post-physics block, 0x06832568) -----
+u64 PostBlock(u32 at) {
+    return R<u64>(R<u64>(Global(0x06832568)) + at);
+}
+/// 0x01250ec0 (Task:RBPenetrationSolverPreProcess): the solver (+ 0x120): pending entries (+ 0x28) moved into its list (+ 0x10,
+/// 0x01aac5d0 each, then 0x01aac200), entries without a body (+ 0x30 == 0) dropped from the back (the last moved in), then each entry
+/// with an owner (+ 0x28) and + 0x34 refreshed (owner virtual + 0x38, + 0x40 = owner + 0x140, + 0x50 = owner + 0x120, + 0x60 = 1),
+/// else + 0x60 = 0.
+void PenetrationPre() {
+    const u64 s = PostBlock(0x120);
+    ArrayLock(s + 0x28);
+    {
+        const u32 n = R<u32>(s + 0x30);
+        u64 at = R<u64>(s + 0x28);
+        for (u32 i = 0; i < n; ++i, at += 8) {
+            CallA(0x01aac5d0, s + 0x10, at);
+        }
+    }
+    CallA(0x01aac200, s + 0x28);
+    ArrayUnlock(s + 0x28);
+    ArrayLock(s + 0x10);
+    for (s32 i = static_cast<s32>(R<u32>(s + 0x18)) - 1; i >= 0; --i) {
+        if (R<u32>(R<u64>(R<u64>(s + 0x10) + 8ull * static_cast<u32>(i)) + 0x30) != 0) {
+            continue;
+        }
+        const u32 count = R<u32>(s + 0x18);
+        if (static_cast<u32>(i) < count - 1) {
+            const u64 data = R<u64>(s + 0x10);
+            const u64 slot = data + 8ull * static_cast<u32>(i);
+            const u64 last = R<u64>(data + 8ull * (count - 1));
+            const u64 old = std::atomic_ref<u64>(*reinterpret_cast<u64*>(slot)).exchange(last);
+            if (last != old) {
+                if (last != 0 && R<u32>(last + 8) != 0xdeadc0deu) {
+                    std::atomic_ref<u32>(*reinterpret_cast<u32*>(last + 8)).fetch_add(1);
+                }
+                Release(old);
+            }
+        }
+        const u64 last_slot = R<u64>(s + 0x10) + 8ull * (R<u32>(s + 0x18) - 1);
+        if (const u64 o = R<u64>(last_slot); o != 0) {
+            W<u64>(last_slot, 0);
+            Release(o);
+        }
+        W<u32>(s + 0x18, R<u32>(s + 0x18) - 1);
+    }
+    for (u32 i = 0; i < R<u32>(s + 0x18); ++i) {
+        const u64 e = R<u64>(R<u64>(s + 0x10) + 8ll * static_cast<s32>(i));
+        const u64 b = R<u64>(e + 0x28);
+        if (b == 0 || R<u32>(e + 0x34) == 0) {
+            W<u32>(e + 0x60, 0);
+            continue;
+        }
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Vcall(b, 0x38))(b);
+        std::memcpy(reinterpret_cast<void*>(e + 0x40), reinterpret_cast<const void*>(b + 0x140), 0x10);
+        std::memcpy(reinterpret_cast<void*>(e + 0x50), reinterpret_cast<const void*>(b + 0x120), 0x10);
+        W<u32>(e + 0x60, 1);
+    }
+    ArrayUnlock(s + 0x10);
+}
+/// 0x01251330 (Task:RBPenetrationSolverPostProcess): each solver entry resolved (0x01bff510) under the list lock.
+void PenetrationPost() {
+    const u64 s = PostBlock(0x120);
+    ArrayLock(s + 0x10);
+    for (u32 i = 0; i < R<u32>(s + 0x18); ++i) {
+        CallA(0x01bff510, R<u64>(R<u64>(s + 0x10) + 8ll * static_cast<s32>(i)));
+    }
+    ArrayUnlock(s + 0x10);
+}
+/// A plain spin lock word (0 -> 1), the engine's 100 us timer waits replaced by pauses / yields.
+void SpinLock(u64 at) {
+    std::atomic_ref<u32> lock(*reinterpret_cast<u32*>(at));
+    u32 tries = 0;
+    for (;;) {
+        u32 expected = 0;
+        if (lock.compare_exchange_strong(expected, 1)) {
+            return;
+        }
+        Backoff(tries);
+    }
+}
+void SpinUnlock(u64 at) {
+    u32 held = 1;
+    std::atomic_ref<u32>(*reinterpret_cast<u32*>(at)).compare_exchange_strong(held, 0);
+}
+/// 0x01256f90 (Task:DelayRagdollPostPhysicsTick): when its step time (+ 0x24) moves, under its lock (+ 0x38) each live ragdoll of its
+/// list (+ 0xa0) not held (+ 0x44 bit 2) told the post-physics step late (virtual + 0x58: owner, step time).
+void DelayRagdollPost() {
+    const u64 d = PostBlock(0x98);
+    if (!Moving(R<float>(d + 0x24))) {
+        return;
+    }
+    SpinLock(d + 0x38);
+    u32 n = R<u32>(d + 0xa8);
+    for (u32 i = 0; i < n; ++i) {
+        const u64 r = R<u64>(R<u64>(d + 0xa0) + 8ll * static_cast<s32>(i));
+        if ((R<u8>(r + 0x44) & 4) != 0 || !Moving(R<float>(d + 0x24))) {
+            continue;
+        }
+        const u64 o = R<u64>(r + 0x28);
+        if (!RagdollLive(r, o)) {
+            continue;
+        }
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, float)>(Vcall(r, 0x58))(r, o, R<float>(d + 0x24));
+        n = R<u32>(d + 0xa8);
+    }
+    SpinUnlock(d + 0x38);
+}
+std::atomic<u64> solver_runs{0}, delay_runs{0};
+u64 PS4_SYSV_ABI PenetrationPreHook(u64, u64, u64, u64, u64, u64, u64, u64) {
+    return Own("solver_pre", solver_runs, [] { PenetrationPre(); }, 1);
+}
+u64 PS4_SYSV_ABI PenetrationPostHook(u64, u64, u64, u64, u64, u64, u64, u64) {
+    return Own("solver_post", solver_runs, [] { PenetrationPost(); }, 1);
+}
+u64 PS4_SYSV_ABI DelayRagdollPostHook(u64, u64, u64, u64, u64, u64, u64, u64) {
+    return Own("ragdoll", delay_runs, [] { DelayRagdollPost(); });
 }
 } // namespace
 
@@ -601,6 +720,15 @@ u64 FindHandler(const char* name) {
     if (n == "phys_ragdoll_post") {
         return reinterpret_cast<u64>(&RagdollPostHook);
     }
+    if (n == "phys_solver_pre") {
+        return reinterpret_cast<u64>(&PenetrationPreHook);
+    }
+    if (n == "phys_solver_post") {
+        return reinterpret_cast<u64>(&PenetrationPostHook);
+    }
+    if (n == "phys_delay_ragdoll") {
+        return reinterpret_cast<u64>(&DelayRagdollPostHook);
+    }
     return 0;
 }
 
@@ -610,6 +738,7 @@ nlohmann::json Report() {
     out["ours"] = {{"snoop_pre", snoop_pre_runs.load()}, {"snoop_post", snoop_post_runs.load()}, {"update", update_runs.load()}, {"end", end_runs.load()}};
     out["engine"] = engine_runs.load();
     out["part2"] = {{"phases", phase_runs.load()}, {"character", character_runs.load()}, {"ragdoll", ragdoll_runs.load()}};
+    out["part3"] = {{"solver", solver_runs.load()}, {"delay_ragdoll", delay_runs.load()}};
     out["snoop_groups"] = snoop_groups.load();
     out["verify"] = {{"snoop", {snoop_checks.load(), snoop_diffs.load()}}};
     std::lock_guard lock{diff_mutex};
