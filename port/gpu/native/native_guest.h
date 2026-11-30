@@ -132,6 +132,21 @@ inline void SubmitJob(u64 job) {
         CallA(JobRun, pool, job, u64{0xffffffffu});
     }
 }
+/// A job from a description (function, second word, 0, 0) with the engine's payload vtable at + 0x30 and `fill` writing its fields from
+/// + 0x40; the owner pair at + 0x38 as the engine sets it; handed to the pool.
+template <class Fill>
+inline void Job(u64 function, u64 second, u64 vtable, Fill fill) {
+    struct alignas(8) Description {
+        u64 function, second, zero0, zero1;
+    } description{function, second, 0, 0};
+    const u64 job = CallA(JobCreate, reinterpret_cast<u64>(&description));
+    W<u64>(job + 0x38, 0);
+    W<u64>(job + 0x30, Global(vtable));
+    fill(job);
+    const u64 owner = R<u64>(job + 0x10);
+    W<u64>(job + 0x38, owner != 0 ? (u64{R<u32>(owner + 0x1c)} << 32) | R<u32>(owner + 0x20) : 0);
+    SubmitJob(job);
+}
 /// An object's end of life (ghidra 0x01d1f3c0): its body (+ 0x28) told to go (vtable + 0x30) under the world write lock.
 inline void Expire(u64 o) {
     const u64 body = R<u64>(o + 0x28);

@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Engine ownership plan A17g (2026-11-30, documents/tlg/native plan/engine/engine-ownership-plan.md, a17-breakdown.md): particle tasks
+// done by our code. TLG_LEGACY_ENGINE_PARTICLES=1 gives them back to the engine; TLG_PARTICLES_OFF=<part,...> per part.
+
+#pragma once
+
+#include <nlohmann/json_fwd.hpp>
+#include "common/types.h"
+
+namespace Core::NativeParticles {
+
+/// Task:ParticleSim / Task:ParticleColSim (ghidra 0x01d0dce0 / 0x01d0d910, both forward to 0x01d9c1e0): the particle manager learns
+/// whether time runs (+ 0x58); then every visible, enabled emitter of the kind (with a collision body + 0x308 for ColSim, without for
+/// Sim) is stepped (0x01f71d50); one that finishes posts its "finished" event and is stopped. Call hooks "particles_sim",
+/// "particles_colsim".
+u64 PS4_SYSV_ABI SimTick(u64, u64, u64, u64, u64, u64, u64, u64);
+u64 PS4_SYSV_ABI ColSimTick(u64, u64, u64, u64, u64, u64, u64, u64);
+
+/// Task:TricoParticleGen (ghidra 0x0125bda0, forwards to 0x019ebb80 with mode 0): the Trico particle command ring drained (ends and
+/// refreshes), then the frame's generation step handed to jobs of 32 emitters. Call hook "particles_trico_gen".
+u64 PS4_SYSV_ABI TricoGenTick(u64, u64, u64, u64, u64, u64, u64, u64);
+
+/// The hook handler for a name, or 0.
+u64 FindHandler(const char* name);
+
+/// Counters for the zpassgen report ("particles").
+nlohmann::json Report();
+
+} // namespace Core::NativeParticles

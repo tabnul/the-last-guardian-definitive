@@ -410,21 +410,6 @@ u64 PS4_SYSV_ABI NavmeshManagerRun(u64 m, u64, u64, u64, u64, u64, u64, u64) {
 
 namespace {
 std::atomic<u64> nearest_runs{0}, nearest_jobs{0};
-/// A job from a description (function, second word, 0, 0) with the engine's payload vtable at + 0x30 and `fill` writing its fields from
-/// + 0x40; the owner pair at + 0x38 as the engine sets it; handed to the pool.
-template <class Fill>
-void Job(u64 function, u64 second, u64 vtable, Fill fill) {
-    struct alignas(8) Description {
-        u64 function, second, zero0, zero1;
-    } description{function, second, 0, 0};
-    const u64 job = CallA(JobCreate, reinterpret_cast<u64>(&description));
-    W<u64>(job + 0x38, 0);
-    W<u64>(job + 0x30, Global(vtable));
-    fill(job);
-    const u64 owner = R<u64>(job + 0x10);
-    W<u64>(job + 0x38, owner != 0 ? (u64{R<u32>(owner + 0x1c)} << 32) | R<u32>(owner + 0x20) : 0);
-    SubmitJob(job);
-}
 } // namespace
 
 u64 PS4_SYSV_ABI MeshNearestTick(u64, u64, u64, u64, u64, u64, u64, u64) {
