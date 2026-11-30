@@ -2061,6 +2061,104 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "SetupTraceTex2D",
+      "ghidra": "0x2477370",
+      "mode": "call",
+      "handler": "setup_trace_tex2d",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SetupTraceTex1D",
+      "ghidra": "0x2477740",
+      "mode": "call",
+      "handler": "setup_trace_tex1d",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SetupTraceSrv",
+      "ghidra": "0x2493620",
+      "mode": "call",
+      "handler": "setup_trace_srv",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SetupTraceUav",
+      "ghidra": "0x24999e0",
+      "mode": "call",
+      "handler": "setup_trace_uav",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SetupTraceViewInit",
+      "ghidra": "0x2491080",
+      "mode": "call",
+      "handler": "setup_trace_viewinit",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SetupTraceBuffer",
+      "ghidra": "0x246ddd0",
+      "mode": "call",
+      "handler": "setup_trace_buffer",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SetupTraceBlend",
+      "ghidra": "0x246d7f0",
+      "mode": "call",
+      "handler": "setup_trace_blend",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SetupTraceDepthStencil",
+      "ghidra": "0x2474e00",
+      "mode": "call",
+      "handler": "setup_trace_depthstencil",
+      "expect": "554889e541565348"
+    },
+    {
+      "name": "SetupTraceTarget",
+      "ghidra": "0x1c96220",
+      "mode": "call",
+      "handler": "setup_trace_target",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SetupTraceTargetSet",
+      "ghidra": "0x1c81180",
+      "mode": "call",
+      "handler": "setup_trace_targetset",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SetupTraceDepthOwner",
+      "ghidra": "0x1c81670",
+      "mode": "call",
+      "handler": "setup_trace_depthowner",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SetupTraceRelease",
+      "ghidra": "0x1eed240",
+      "mode": "call",
+      "handler": "setup_trace_release",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SetupTraceVolumeSize",
+      "ghidra": "0x1eeaff0",
+      "mode": "call",
+      "handler": "setup_trace_volumesize",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SetupTraceSsao",
+      "ghidra": "0x1c95b90",
+      "mode": "call",
+      "handler": "setup_trace_ssao",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "PostProcessResourceSetup",
       "ghidra": "0x1eebdf0",
       "mode": "call",
@@ -2075,17 +2173,17 @@
       "expect": "554889e541574156"
     },
     {
-      "name": "SmaaResourceSetupProbe",
+      "name": "SmaaResourceSetup",
       "ghidra": "0x1eebfc0",
       "mode": "call",
-      "handler": "smaa_setup_probe",
+      "handler": "smaa_setup",
       "expect": "554889e541574156"
     },
     {
-      "name": "TileCullResourceSetupProbe",
+      "name": "TileCullResourceSetup",
       "ghidra": "0x1eee4a0",
       "mode": "call",
-      "handler": "tile_setup_probe",
+      "handler": "tile_setup",
       "expect": "554889e541574156"
     },
     {

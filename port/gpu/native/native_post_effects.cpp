@@ -1339,16 +1339,568 @@ u64 PS4_SYSV_ABI BloomSetup(u64 bundle, u64 width, u64 height, u64 format, u64, 
     return SetupHandled;
 }
 
-// Observe the original callers so the next replacement can target configurations
-// the game actually uses at startup and on resize.
-u64 PS4_SYSV_ABI SmaaSetupProbe(u64, u64 width, u64 height, u64, u64, u64, u64, u64) {
-    smaa_input.Observe(static_cast<u32>(width), static_cast<u32>(height), 0);
-    return 0;
+// ---- A10 setup, the rest: SMAA 0x01eebfc0 (+ 0x01eecf40) and tile cull 0x01eee4a0 -------------------------------------------------------
+// Both are sequences of render API calls (texture / view / buffer / state creation, the engine's target wrappers 0x01c96220 / 0x01c81180 /
+// 0x01c81670) on objects the engine owns and later tears down itself (0x01eed240, called first by tile cull, stays the engine's). Ours
+// makes the same calls with the same descriptors in the same order, builds the owner objects with the same vtables and fields, and
+// builds SMAA's two render-target views inline as the engine does (not through 0x02491370, whose backend hook would see them earlier).
+// Check: TLG_POST_SETUP_TRACE=1 logs every render API call made inside these setups ("setup-trace" lines, pointers named by the slot
+// they came from), for the engine's run (TLG_LEGACY_ENGINE_POST_SETUP=smaa,tile) and ours, to be compared line by line.
+
+template <class... A>
+u64 CallG(u64 ghidra, A... a) {
+    return reinterpret_cast<u64(PS4_SYSV_ABI*)(A...)>(Global(ghidra))(a...);
+}
+constexpr u64 GuestNew = 0x024bd918, GuestNewArray = 0x024bd9e8, GuestDeleteArray = 0x024bd9f8, ObjectInit = 0x01c80b60;
+constexpr u64 TargetInit = 0x01c96220, TargetSetInit = 0x01c81180, DepthOwnerInit = 0x01c81670, ViewInit = 0x02491080;
+constexpr u64 CreateTexture1D = 0x02477740, CreateBuffer = 0x0246ddd0, CreateBlend = 0x0246d7f0, CreateDepthStencil = 0x02474e00;
+
+/// A render API object's reference dropped (64-bit count at + 8; the last one destroys it through vtable + 0x10).
+void JsRelease(u64 o) {
+    if (std::atomic_ref<u64>(*reinterpret_cast<u64*>(o + 8)).fetch_sub(1) == 1) {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(R<u64>(R<u64>(o) + 0x10))(o);
+    }
+}
+s32 Tex2D(const std::array<u32, 11>& desc, u64 init, u64 out) {
+    return static_cast<s32>(CallG(SetupCreateTexture2D, R<u64>(Device() + 0x2c8), reinterpret_cast<u64>(desc.data()), init, out));
+}
+s32 Srv(u64 res, const std::array<u32, 4>& desc, u64 out) {
+    return static_cast<s32>(CallG(SetupCreateSrv, res, reinterpret_cast<u64>(desc.data()), out));
+}
+s32 Uav(u64 res, const std::array<u32, 5>& desc, u64 out) {
+    return static_cast<s32>(CallG(SetupCreateUav, res, reinterpret_cast<u64>(desc.data()), out));
+}
+void Buffer(u64 js, const std::array<u32, 6>& desc, u64 out) {
+    CallG(CreateBuffer, js, reinterpret_cast<u64>(desc.data()), u64{0}, out);
+}
+/// The initial data of an immutable texture: data, row pitch, slice pitch.
+struct InitData {
+    u64 data;
+    u32 pitch, slice;
+};
+std::array<u32, 8> Const8(u64 ghidra) {
+    std::array<u32, 8> v;
+    std::memcpy(v.data(), reinterpret_cast<const void*>(Global(ghidra)), 32);
+    return v;
+}
+std::array<u32, 4> Const4(u64 ghidra) {
+    std::array<u32, 4> v;
+    std::memcpy(v.data(), reinterpret_cast<const void*>(Global(ghidra)), 16);
+    return v;
+}
+/// SMAA's immutable lookup textures (160x560 / 64x16 2D, 90 / 128 texel 1D) with initial data from the image: the temporary texture
+/// reference is dropped once its view exists.
+void LookupTexture2D(u64 desc_ghidra, u64 data_ghidra, u32 pitch, u32 slice, u64 srv_ghidra, u64 srv_out) {
+    const std::array<u32, 8> c = Const8(desc_ghidra);
+    const std::array<u32, 11> desc{c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], 8, 0, 0};
+    const InitData init{Global(data_ghidra), pitch, slice};
+    u64 tex = 0;
+    Tex2D(desc, reinterpret_cast<u64>(&init), reinterpret_cast<u64>(&tex));
+    Srv(tex, Const4(srv_ghidra), srv_out);
+    JsRelease(tex);
+}
+void LookupTexture1D(u32 width, u64 data_ghidra, u32 pitch, u64 srv_out) {
+    std::array<u32, 8> desc = Const8(0x02500760);
+    desc[0] = width;
+    const InitData init{Global(data_ghidra), pitch, pitch};
+    u64 tex = 0;
+    CallG(CreateTexture1D, R<u64>(Device() + 0x2c8), reinterpret_cast<u64>(desc.data()), reinterpret_cast<u64>(&init),
+          reinterpret_cast<u64>(&tex));
+    Srv(tex, Const4(0x025290f0), srv_out);
+    JsRelease(tex);
+}
+/// SMAA's render-target wrapper (0x68 bytes, vtable 0x026e74c0): the target (0x01c96220) and its render-target view built in place as
+/// the engine's SMAA setup does (vtables 0x026fe4b0 -> 0x026fe110 -> 0x026fe3b0, the next view id, the live-view count, then 0x02491080).
+u64 SmaaTargetWrapper() {
+    const u64 o = CallG(GuestNew, u64{0x68});
+    CallG(ObjectInit, o);
+    std::memset(reinterpret_cast<void*>(o + 0x20), 0, 0x10);
+    W<u64>(o + 0x30, 0);
+    std::memset(reinterpret_cast<void*>(o + 0x40), 0, 0x20);
+    W<u64>(o, Global(0x026e74c0));
+    W<u64>(o + 0x60, 0);
+    return o;
+}
+void SmaaTarget(u64 wrapper, u32 w, u32 h, u32 format) {
+    CallG(TargetInit, wrapper, u64{w}, u64{h}, u64{0}, u64{1}, u64{0x28}, u64{format}, u64{format}, u64{0}, u64{1}, u64{1}, u64{0}, u64{0});
+    const u64 tex = R<u64>(wrapper + 0x40);
+    const u64 v = CallG(GuestNew, u64{0x98});
+    W<u64>(v, Global(0x026fe4b0));
+    W<u64>(v + 8, 1);
+    W<u32>(v + 0x18, 0x16);
+    W<u64>(v + 0x10, std::atomic_ref<u64>(*reinterpret_cast<u64*>(Global(0x067d6b28))).fetch_add(1));
+    W<u64>(v, Global(0x026fe110));
+    W<u64>(v + 0x20, 0);
+    W<u64>(v + 0x28, 0xffffffff00000000ull);
+    const u64 holder = R<u64>(Global(0x06b03558));
+    std::atomic_ref<u64>(*reinterpret_cast<u64*>(holder + 0x10090)).fetch_add(1);
+    std::memset(reinterpret_cast<void*>(v + 0x30), 0, 0x10);
+    W<u64>(v, Global(0x026fe3b0));
+    W<u64>(v + 0x30, tex);
+    std::atomic_ref<u64>(*reinterpret_cast<u64*>(tex + 8)).fetch_add(1);
+    W<u64>(v + 0x40, (u64{4} << 32) | format);
+    W<u32>(v + 0x48, 0);
+    W<u64>(v + 0x4c, 0); // the engine leaves 8 stack bytes here (unused words of the view description)
+    CallG(ViewInit, v);
+    W<u64>(wrapper + 0x60, v);
+}
+/// 0x01eecf40: a 16x16 texture (format 0x29, shader resource + unordered access) with its views, and a CPU-readable staging copy.
+void ExposureTextures(u64 b) {
+    const std::array<u32, 8> c = Const8(0x025007a0);
+    std::array<u32, 11> desc{c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], 0x88, 0, 0};
+    Tex2D(desc, 0, b);
+    desc[7] = 3;
+    desc[8] = 0;
+    desc[9] = 0x20000;
+    Tex2D(desc, 0, b + 0x18);
+    Srv(R<u64>(b), Const4(0x02529110), b + 8);
+    Uav(R<u64>(b), {0x29, 4, 0, 0, 0}, b + 0x10);
+}
+/// 0x01eebfc0: SMAA's resources for a w x h frame: the area / search lookup textures, two render targets at the display size (format by
+/// the device's +0x18a51), constants, the blend state and three depth-stencil states, four bloom chains at half size, two constant buffers,
+/// the SSAO block (+0x300: constants, cleared fields, 0x01c95b90, two 1D lookups), five post-process targets (+0x1500's format 0x1c without
+/// +0x18a51), the two exposure texture sets, last a constant buffer at +0x40.
+void SmaaSetupOurs(u64 s, u32 w, u32 h) {
+    const u64 dev = Device();
+    W<u32>(s + 0x1578, w);
+    W<u32>(s + 0x157c, h);
+    const u32 format = R<u8>(dev + 0x18a53) != 0 ? 0xa : 0x1a;
+    const u32 disp = R<u32>(Global(0x069b1820));
+    const u32 dw = (disp & 0xffff) << (R<u16>(Global(0x069b1828)) != 0 ? 1 : 0), dh = disp >> 16;
+    W<u32>(s + 0x100, dw);
+    W<u32>(s + 0x104, dh);
+    LookupTexture2D(0x025006e0, 0x025b1760, 0x140, 0x2bc00, 0x02529090, s + 0x80);
+    LookupTexture2D(0x02500700, 0x025dd360, 0x40, 0x400, 0x025290a0, s + 0x88);
+    W<u64>(s + 0x90, SmaaTargetWrapper());
+    W<u64>(s + 0x98, SmaaTargetWrapper());
+    const u32 target_format = R<u8>(Device() + 0x18a51) != 0 ? 0x1a : 0x57;
+    SmaaTarget(R<u64>(s + 0x90), dw, dh, target_format);
+    SmaaTarget(R<u64>(s + 0x98), dw, dh, target_format);
+    W<u32>(s + 0xa0, 0);
+    const u64 js = R<u64>(Device() + 0x2c8);
+    const std::array<u32, 4> cb32 = Const4(0x025290b0), cb16 = Const4(0x025290d0);
+    Buffer(js, {cb32[0], cb32[1], cb32[2], cb32[3], 0, 0}, s + 0xd0);
+    {
+        // blend: alpha-to-coverage and independent blend off, eight targets with blending off, the factors from 0x025290c0, mask 0xf
+        alignas(16) u8 blend[0x104] = {};
+        const std::array<u32, 4> f = Const4(0x025290c0);
+        for (u32 k = 0; k < 8; ++k) {
+            const u32 e = 4 + 0x20 * k;
+            std::memcpy(blend + e + 4, f.data(), 16);
+            blend[e + 0x1c] = 0xf;
+        }
+        CallG(CreateBlend, reinterpret_cast<u64>(blend), s + 0xe0);
+    }
+    {
+        alignas(16) u8 ds[0x30] = {};
+        CallG(CreateDepthStencil, reinterpret_cast<u64>(ds), s + 0xe8);
+        ds[0xc] = 1;
+        ds[0xd] = 0xff;
+        ds[0xe] = 0xff;
+        std::memcpy(ds + 0x10, reinterpret_cast<const void*>(Global(0x02500720)), 0x20);
+        CallG(CreateDepthStencil, reinterpret_cast<u64>(ds), s + 0xf0);
+        std::memcpy(ds + 0x10, reinterpret_cast<const void*>(Global(0x02500740)), 0x20);
+        CallG(CreateDepthStencil, reinterpret_cast<u64>(ds), s + 0xf8);
+    }
+    const u64 js2 = R<u64>(Device() + 0x2c8);
+    W<u32>(s + 0x2b0, w);
+    W<u32>(s + 0x2b4, h);
+    Buffer(js2, {cb16[0], cb16[1], cb16[2], cb16[3], 0, 0}, s + 0x2d0);
+    Buffer(js2, {cb16[0], cb16[1], cb16[2], cb16[3], 0, 0}, s + 0x2f0);
+    for (const u32 off : {0x110u, 0x178u, 0x1e0u, 0x248u}) {
+        CallG(0x01f82b50, s + off, u64{w >> 1}, u64{h >> 1}, u64{format});
+    }
+    const std::array<u32, 4> cbs = Const4(0x025290e0);
+    const u64 js3 = R<u64>(Device() + 0x2c8);
+    W<u32>(s + 0x300, w);
+    W<u32>(s + 0x304, h >> (h > 0x438 ? 1 : 0));
+    Buffer(js3, {cbs[0], cbs[1], cbs[2], cbs[3], 0, 0}, s + 0x1450);
+    std::memset(reinterpret_cast<void*>(s + 0x1460), 0, 0x40);
+    W<u64>(s + 0x14a0, 0);
+    CallG(0x01c95b90, s + 0x300, u64{0});
+    LookupTexture1D(0x5a, 0x02714200, 0x2d0, s + 0x1498);
+    LookupTexture1D(0x80, 0x027144d0, 0x400, s + 0x14a0);
+    CallG(0x01eebdf0, s + 0x14b0, u64{w}, u64{h}, u64{format});
+    CallG(0x01eebdf0, s + 0x14d8, u64{w}, u64{h}, u64{format});
+    W<u32>(s + 0x1580, 0);
+    CallG(0x01eebdf0, s + 0x1500, u64{w}, u64{h}, u64{R<u8>(Device() + 0x18a51) != 0 ? format : 0x1cu});
+    CallG(0x01eebdf0, s + 0x1528, u64{w}, u64{h}, u64{format});
+    CallG(0x01eebdf0, s + 0x1550, u64{w}, u64{h}, u64{format});
+    ExposureTextures(s);
+    ExposureTextures(s + 0x50);
+    Buffer(R<u64>(Device() + 0x2c8), {cb16[0], cb16[1], cb16[2], cb16[3], 0, 0}, s + 0x40);
+}
+/// The tile-cull target set wrapper (0x90 bytes, vtable 0x026e74e0) made through 0x01c81180 (formats, count, size, clear, flags).
+void TargetSet(u64 slot, u64 formats, u32 count, u32 w, u32 h, u32 clear, u32 flags) {
+    const u64 o = CallG(GuestNew, u64{0x90});
+    CallG(ObjectInit, o);
+    W<u64>(o, Global(0x026e74e0));
+    std::memset(reinterpret_cast<void*>(o + 0x20), 0, 0x6c);
+    W<u64>(slot, o);
+    CallG(TargetSetInit, o, formats, u64{count}, u64{w}, u64{h}, u64{clear}, u64{flags});
+}
+/// A structured buffer (size, the descriptor words from 0x02529130 or `c`, last word) with a buffer view and an unordered view of
+/// `elements` elements of `format`.
+void TileBuffer(u64 js, u32 bytes, const std::array<u32, 4>& c, u32 last, u64 out, u32 format, u32 elements, u64 srv, u64 uav) {
+    Buffer(js, {bytes, c[0], c[1], c[2], c[3], last}, out);
+    Srv(R<u64>(out), {format, 1, 0, elements}, srv);
+    Uav(R<u64>(out), {format, 1, 0, elements, 0}, uav);
+}
+/// 0x01eee4a0: the tile-cull resources for a w x h frame (bundle t, flags): the old ones released first (0x01eed240, the engine's), two
+/// depth owners (+0x28 / +0x30), four target sets (+0 / +8 / +0x18 / +0x20, +0x18 depth-like when flags bit 8 of +0x59), with flag 2 the
+/// per-tile light lists (32-pixel tiles: four buffers with their views, the counters, the 8-pixel tile grid), the helper at +0x40, the
+/// 128x72x128 volume pair (+0x50, two 3D targets from one cleared 9 MB block, sized by 0x01eeaff0), with flag 4 the SMAA child (+0x48,
+/// 0x01eebfc0) and its target set (+0x10).
+void TileSetupOurs(u64 t, u32 w, u32 h, u32 flags) {
+    CallG(0x01eed240, t, u64{w}, u64{h}, u64{flags});
+    W<u32>(t + 0x58, flags);
+    const bool alt = R<u8>(Device() + 0x18a53) != 0;
+    for (const u32 off : {0x28u, 0x30u}) {
+        const u64 o = CallG(GuestNew, u64{0x68});
+        CallG(ObjectInit, o);
+        W<u64>(o, Global(0x026f0190));
+        std::memset(reinterpret_cast<void*>(o + 0x40), 0, 0x20);
+        std::memset(reinterpret_cast<void*>(o + 0x20), 0, 0x20);
+        W<u64>(o + 0x60, 0);
+        W<u64>(t + off, o);
+        CallG(DepthOwnerInit, o, u64{w}, u64{h});
+    }
+    const u32 format = alt ? 0xa : 0x1a;
+    alignas(16) u32 formats[4] = {0x18, format, 0x1c, 0x1c};
+    const u64 f = reinterpret_cast<u64>(formats);
+    TargetSet(t, f, 4, w, h, 0, 0x20);
+    formats[0] = format;
+    TargetSet(t + 8, f, 1, w, h, 0, 0xa0);
+    if ((R<u8>(t + 0x59) & 1) == 0) {
+        formats[0] = format;
+        TargetSet(t + 0x18, f, 1, w, h, 0, 0x20);
+    } else {
+        TargetSet(t + 0x18, Global(0x025de990), 1, w, h, 0xffff, 0x20);
+    }
+    TargetSet(t + 0x20, Global(0x025de994), 1, w, h, 0, 0x20);
+    if ((R<u8>(t + 0x58) & 2) != 0) {
+        const u64 b = CallG(GuestNew, u64{0x160});
+        std::memset(reinterpret_cast<void*>(b), 0, 0x158);
+        W<u64>(t + 0x38, b);
+        const u64 js = R<u64>(Device() + 0x2c8);
+        const std::array<u32, 4> c120 = Const4(0x02529120), c130 = Const4(0x02529130), c140 = Const4(0x02529140),
+                                 c150 = Const4(0x02529150), c160 = Const4(0x02529160);
+        Buffer(js, {c120[0], c120[1], c120[2], c120[3], 0, 0}, b + 0x150);
+        const u32 tx = (w + 0x1f) >> 5, ty = (h + 0x1f) >> 5, tiles = tx * ty;
+        TileBuffer(js, tiles * 0x80, c130, 0, b + 0x10, 0x39, tiles * 0x40, b + 0x18, b + 0x20);
+        TileBuffer(js, tiles * 0x20, c130, 0, b + 0x28, 0x39, tiles * 0x10, b + 0x38, b + 0x48);
+        TileBuffer(js, tiles * 0x10, c130, 0, b + 0x30, 0x39, tiles * 8, b + 0x40, b + 0x50);
+        TileBuffer(js, tiles * 8, c130, 0, b + 0x60, 0x11, tiles, b + 0x68, b + 0x70);
+        Buffer(js, {c140[0], c140[1], c140[2], c140[3], 0x30, 0xc}, b + 0x78);
+        Uav(R<u64>(b + 0x78), {c150[0], c150[1], c150[2], c150[3], 1}, b + 0x80);
+        Buffer(js, {tiles * 0x80, c160[0], c160[1], c160[2], c160[3], 4}, b + 0x88);
+        Srv(R<u64>(b + 0x88), {0, 1, 0, tiles * 0x20}, b + 0x90);
+        Uav(R<u64>(b + 0x88), {0, 1, 0, tiles * 0x20, 0}, b + 0x98);
+        const u32 gx = (w + 7) >> 3;
+        W<u32>(b, tx);
+        W<u32>(b + 4, ty);
+        W<u32>(b + 8, gx);
+        W<u32>(b + 0xc, ((h + 7) >> 3) * gx);
+        W<u32>(b + 0x58, (tx + 0x3f) >> 6);
+    }
+    W<u64>(t + 0x40, CallG(0x01ee4170));
+    const u64 v = CallG(GuestNew, u64{0x50});
+    std::memset(reinterpret_cast<void*>(v + 0xc), 0, 0x3c);
+    W<u64>(t + 0x50, v);
+    W<u32>(v, 0x80);
+    W<u32>(v + 4, 0x48);
+    W<u32>(v + 8, 0x80);
+    const u32 disp = R<u32>(Global(0x069b1820));
+    const u64 block = CallG(GuestNewArray, u64{0x900000});
+    std::memset(reinterpret_cast<void*>(block), 0, 0x900000);
+    for (const u32 off : {0x18u, 0x20u}) {
+        const u64 o = CallG(GuestNew, u64{0x60});
+        CallG(ObjectInit, o);
+        const u64 size = R<u64>(v);
+        const u32 depth = R<u32>(v + 8);
+        W<u64>(o, Global(0x026e7670));
+        std::memset(reinterpret_cast<void*>(o + 0x20), 0, 0x10);
+        W<u64>(o + 0x30, 0);
+        std::memset(reinterpret_cast<void*>(o + 0x40), 0, 0x20);
+        CallG(TargetInit, o, size & 0xffffffffu, size >> 32, u64{depth}, u64{1}, u64{0x80}, u64{0xa}, u64{0}, block, u64{1}, u64{1}, u64{0}, u64{0});
+        W<u64>(v + off, o);
+    }
+    CallG(GuestDeleteArray, block);
+    CallG(0x01eeaff0, v, u64{(disp >> 1) & 0x7fff}, u64{disp >> 17});
+    if ((R<u8>(t + 0x58) & 4) != 0) {
+        const u64 s = CallG(GuestNew, u64{0x1590});
+        std::memset(reinterpret_cast<void*>(s), 0, 0x20);
+        W<u32>(s + 0x20, 0x3f800000);
+        std::memset(reinterpret_cast<void*>(s + 0x30), 0, 0x10);
+        W<u64>(s + 0x40, 0);
+        std::memset(reinterpret_cast<void*>(s + 0x50), 0, 0x20);
+        W<u32>(s + 0x70, 0x3f800000);
+        W<u32>(s + 0xa0, 0);
+        std::memset(reinterpret_cast<void*>(s + 0xb0), 0, 0x20);
+        W<u64>(s + 0xd0, 0);
+        W<u64>(s + 0xe0, 0);
+        std::memset(reinterpret_cast<void*>(s + 0x80), 0, 0x10);
+        std::memset(reinterpret_cast<void*>(s + 0x2c0), 0, 0x10);
+        W<u64>(s + 0x2d0, 0);
+        std::memset(reinterpret_cast<void*>(s + 0x2e0), 0, 0x10);
+        W<u64>(s + 0x2f0, 0);
+        std::memset(reinterpret_cast<void*>(s + 0x310), 0, 0x1148);
+        std::memset(reinterpret_cast<void*>(s + 0x1460), 0, 0x40);
+        W<u64>(s + 0x14a0, 0);
+        for (const u32 off : {0x14b8u, 0x14e0u, 0x1508u, 0x1530u, 0x1558u}) {
+            std::memset(reinterpret_cast<void*>(s + off), 0, 0x20);
+        }
+        std::memset(reinterpret_cast<void*>(s + 0x100), 0, 0x1b8);
+        W<u64>(t + 0x48, s);
+        CallG(0x01eebfc0, s, u64{w}, u64{h});
+        formats[0] = format;
+        TargetSet(t + 0x10, f, 1, w, h, 0, 0xa0);
+    }
 }
 
-u64 PS4_SYSV_ABI TileSetupProbe(u64, u64 width, u64 height, u64 flags, u64, u64, u64, u64) {
-    tile_setup_input.Observe(static_cast<u32>(width), static_cast<u32>(height), static_cast<u32>(flags));
+// ---- the setup trace (TLG_POST_SETUP_TRACE=1) ----
+struct TraceCall {
+    std::string text;
+    std::vector<u64> pointers; ///< raw pointer arguments, named at the end
+    u64 out = 0;               ///< the slot the call writes its object into (0: none)
+};
+thread_local std::vector<TraceCall>* t_trace = nullptr;
+thread_local int t_trace_depth = 0;
+std::atomic<u64> trace_runs{0}, trace_calls{0};
+bool TraceOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_POST_SETUP_TRACE"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
+std::string Hex(u64 p, u32 n) {
+    std::string s;
+    for (u32 i = 0; i < n; ++i) {
+        s += fmt::format("{:02x}", R<u8>(p + i));
+    }
+    return s;
+}
+/// One traced call: its name, the plain words, descriptor bytes as hex, pointer arguments as placeholders "@k".
+void Trace(std::string_view name, std::initializer_list<u64> pointers, std::string text, u64 out = 0) {
+    if (t_trace == nullptr) {
+        return;
+    }
+    TraceCall c{fmt::format("{} {}", name, text), std::vector<u64>(pointers), out};
+    t_trace->push_back(std::move(c));
+    trace_calls.fetch_add(1, std::memory_order_relaxed);
+}
+u64 PS4_SYSV_ABI TraceTex2D(u64, u64 desc, u64 init, u64 out, u64, u64, u64, u64) {
+    if (t_trace != nullptr) {
+        Trace("tex2d", {init != 0 ? R<u64>(init) : 0, out}, fmt::format("desc {} init {} out @1", Hex(desc, 0x2c), init != 0 ? "@0 " + Hex(init + 8, 8) : "none"), out);
+    }
     return 0;
+}
+u64 PS4_SYSV_ABI TraceTex1D(u64, u64 desc, u64 init, u64 out, u64, u64, u64, u64) {
+    if (t_trace != nullptr) {
+        Trace("tex1d", {init != 0 ? R<u64>(init) : 0, out}, fmt::format("desc {} init {} out @1", Hex(desc, 0x1c), init != 0 ? "@0 " + Hex(init + 8, 8) : "none"), out);
+    }
+    return 0;
+}
+u64 PS4_SYSV_ABI TraceSrv(u64 res, u64 desc, u64 out, u64, u64, u64, u64, u64) {
+    if (t_trace != nullptr) {
+        Trace("srv", {res, out}, fmt::format("res @0 desc {} out @1", Hex(desc, 0x10)), out);
+    }
+    return 0;
+}
+u64 PS4_SYSV_ABI TraceUav(u64 res, u64 desc, u64 out, u64, u64, u64, u64, u64) {
+    if (t_trace != nullptr) {
+        Trace("uav", {res, out}, fmt::format("res @0 desc {} out @1", Hex(desc, R<u32>(desc + 4) == 4 ? 12 : 0x14)), out);
+    }
+    return 0;
+}
+u64 PS4_SYSV_ABI TraceViewInit(u64 view, u64, u64, u64, u64, u64, u64, u64) {
+    if (t_trace != nullptr) {
+        Trace("viewinit", {R<u64>(view + 0x30), R<u64>(view), R<u64>(view + 8)},
+              fmt::format("res @0 vt @1 refs {} kind {:x} desc {} +0x20 {:x} +0x28 {:x}", R<u64>(view + 8), R<u32>(view + 0x18),
+                          Hex(view + 0x40, 12), R<u64>(view + 0x20), R<u64>(view + 0x28)));
+    }
+    return 0;
+}
+u64 PS4_SYSV_ABI TraceBuffer(u64, u64 desc, u64 init, u64 out, u64, u64, u64, u64) {
+    if (t_trace != nullptr) {
+        Trace("buffer", {out}, fmt::format("desc {} init {:x} out @0", Hex(desc, 0x18), init), out);
+    }
+    return 0;
+}
+u64 PS4_SYSV_ABI TraceBlend(u64 desc, u64 out, u64, u64, u64, u64, u64, u64) {
+    if (t_trace != nullptr) {
+        std::string d = Hex(desc, 2);
+        for (u32 k = 0; k < 8; ++k) {
+            const u64 e = desc + 4 + 0x20 * k;
+            d += " " + Hex(e, 1) + "." + Hex(e + 4, 0x18) + "." + Hex(e + 0x1c, 1);
+        }
+        Trace("blend", {out}, fmt::format("desc {} out @0", d), out);
+    }
+    return 0;
+}
+u64 PS4_SYSV_ABI TraceDepthStencil(u64 desc, u64 out, u64, u64, u64, u64, u64, u64) {
+    if (t_trace != nullptr) {
+        Trace("depthstencil", {out}, fmt::format("desc {} out @0", Hex(desc, 0x30)), out);
+    }
+    return 0;
+}
+u64 PS4_SYSV_ABI TraceTargetInit(u64 o, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64, u64 rsp) {
+    if (t_trace != nullptr) {
+        Trace("target", {o, R<u64>(rsp + 0x10)},
+              fmt::format("obj @0 vt {:x} {} {} {} {} {:x} | {:x} {:x} data @1 {:x} {:x} {:x} {:x}", R<u64>(o) - NativeDraw::ImageBase(), static_cast<u32>(a1),
+                          static_cast<u32>(a2), static_cast<u32>(a3), static_cast<u32>(a4), static_cast<u32>(a5), R<u32>(rsp), R<u32>(rsp + 8),
+                          R<u32>(rsp + 0x18), R<u32>(rsp + 0x20), R<u64>(rsp + 0x28), R<u32>(rsp + 0x30)));
+    }
+    return 0;
+}
+u64 PS4_SYSV_ABI TraceTargetSet(u64 o, u64 formats, u64 count, u64 w, u64 h, u64 clear, u64, u64 rsp) {
+    if (t_trace != nullptr) {
+        Trace("targetset", {o}, fmt::format("obj @0 vt {:x} formats {} count {} {}x{} clear {:x} flags {:x}", R<u64>(o) - NativeDraw::ImageBase(),
+                                            Hex(formats, 4 * static_cast<u32>(count)), static_cast<u32>(count), static_cast<u32>(w),
+                                            static_cast<u32>(h), static_cast<u32>(clear), R<u32>(rsp)));
+    }
+    return 0;
+}
+u64 PS4_SYSV_ABI TraceDepthOwner(u64 o, u64 w, u64 h, u64, u64, u64, u64, u64) {
+    if (t_trace != nullptr) {
+        Trace("depthowner", {o}, fmt::format("obj @0 vt {:x} {}x{}", R<u64>(o) - NativeDraw::ImageBase(), static_cast<u32>(w), static_cast<u32>(h)));
+    }
+    return 0;
+}
+u64 PS4_SYSV_ABI TraceRelease(u64 t, u64, u64, u64, u64, u64, u64, u64) {
+    if (t_trace != nullptr) {
+        Trace("release", {t}, "bundle @0");
+    }
+    return 0;
+}
+u64 PS4_SYSV_ABI TraceVolumeSize(u64 o, u64 a, u64 b, u64, u64, u64, u64, u64) {
+    if (t_trace != nullptr) {
+        Trace("volumesize", {o}, fmt::format("obj @0 {} {} | {}", static_cast<u32>(a), static_cast<u32>(b), Hex(o, 0x50)));
+    }
+    return 0;
+}
+u64 PS4_SYSV_ABI TraceSsao(u64 o, u64 a, u64, u64, u64, u64, u64, u64) {
+    if (t_trace != nullptr) {
+        Trace("ssao", {o}, fmt::format("obj @0 {} | {}", static_cast<u32>(a), Hex(o, 0x10)));
+    }
+    return 0;
+}
+/// The trace's pointers named: an object reached from the root's slots (labels by path), a slot inside one, an object some earlier call
+/// wrote into its slot, an image address, a stack address.
+void TraceFlush(u64 root, std::string_view what) {
+    std::vector<TraceCall>& calls = *t_trace;
+    struct Obj {
+        u64 base, size;
+        std::string label;
+    };
+    std::vector<Obj> objs{{root, what == "tile" ? 0x60u : 0x1590u, std::string{what}}};
+    const auto add = [&](u64 p, u64 size, std::string label) {
+        if (p > 0x10000 && (p >> 47) == 0) {
+            objs.push_back({p, size, std::move(label)});
+        }
+    };
+    if (what == "tile") {
+        for (u32 off = 0; off < 0x58; off += 8) {
+            add(R<u64>(root + off), off == 0x38 ? 0x160 : off == 0x48 ? 0x1590 : off == 0x50 ? 0x50 : 0x90, fmt::format("tile+{:x}", off));
+        }
+        if (const u64 v = R<u64>(root + 0x50); v != 0) {
+            add(R<u64>(v + 0x18), 0x60, "tile+50+18");
+            add(R<u64>(v + 0x20), 0x60, "tile+50+20");
+        }
+    }
+    const u64 smaa = what == "tile" ? R<u64>(root + 0x48) : root;
+    if (smaa != 0) {
+        for (const u32 off : {0x90u, 0x98u}) {
+            const u64 wr = R<u64>(smaa + off);
+            add(wr, 0x68, fmt::format("smaa+{:x}", off));
+            if (wr != 0) {
+                add(R<u64>(wr + 0x60), 0x98, fmt::format("smaa+{:x}+60", off));
+            }
+        }
+    }
+    const u64 image = NativeDraw::ImageBase();
+    u8 here = 0;
+    const u64 stack = reinterpret_cast<u64>(&here);
+    const auto name = [&](u64 p, size_t at) -> std::string {
+        if (p == 0) {
+            return "0";
+        }
+        for (const Obj& o : objs) {
+            if (p >= o.base && p < o.base + o.size) {
+                return fmt::format("[{}+{:x}]", o.label, p - o.base);
+            }
+        }
+        for (size_t k = 0; k < at; ++k) {
+            if (calls[k].out != 0 && R<u64>(calls[k].out) == p) {
+                return fmt::format("obj#{}", k);
+            }
+        }
+        if (p >= image && p < image + 0x6000000) {
+            return fmt::format("G{:x}", p - image + 0x1000000);
+        }
+        if (p - stack + 0x100000 < 0x200000) {
+            return "stack";
+        }
+        return "heap";
+    };
+    for (size_t k = 0; k < calls.size(); ++k) {
+        std::string line = calls[k].text;
+        for (size_t i = calls[k].pointers.size(); i-- > 0;) {
+            const std::string token = fmt::format("@{}", i);
+            for (size_t pos = line.find(token); pos != std::string::npos; pos = line.find(token, pos + 1)) {
+                line.replace(pos, token.size(), name(calls[k].pointers[i], k));
+            }
+        }
+        LOG_WARNING(Core, "setup-trace {} {}: {}", what, k, line);
+    }
+    for (const Obj& o : objs) {
+        LOG_WARNING(Core, "setup-trace {} object {} size {:x}: vt {}", what, o.label, o.size, name(R<u64>(o.base), calls.size()));
+    }
+}
+/// Runs a setup (ours or the engine's) with the trace on when asked; nested setups (SMAA inside tile cull) join the outer trace.
+template <class F>
+void Traced(u64 root, std::string_view what, F&& run) {
+    if (!TraceOn()) {
+        run();
+        return;
+    }
+    std::vector<TraceCall> local;
+    const bool outer = t_trace == nullptr;
+    if (outer) {
+        t_trace = &local;
+    }
+    ++t_trace_depth;
+    run();
+    --t_trace_depth;
+    if (outer) {
+        trace_runs.fetch_add(1, std::memory_order_relaxed);
+        TraceFlush(root, what);
+        t_trace = nullptr;
+    }
+}
+SetupCounters smaa_setup, tile_setup;
+
+u64 PS4_SYSV_ABI SmaaSetup(u64 s, u64 w, u64 h, u64, u64, u64, u64, u64) {
+    smaa_input.Observe(static_cast<u32>(w), static_cast<u32>(h), 0);
+    if (LegacySetup("smaa")) {
+        smaa_setup.fallback_calls.fetch_add(1, std::memory_order_relaxed);
+        static const u64 original = Core::GuestHooks::OriginalEntry("SmaaResourceSetup");
+        Traced(s, "smaa", [&] { reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64)>(original)(s, w, h); });
+        return SetupHandled;
+    }
+    smaa_setup.calls.fetch_add(1, std::memory_order_relaxed);
+    Traced(s, "smaa", [&] { SmaaSetupOurs(s, static_cast<u32>(w), static_cast<u32>(h)); });
+    return SetupHandled;
+}
+u64 PS4_SYSV_ABI TileSetup(u64 t, u64 w, u64 h, u64 flags, u64, u64, u64, u64) {
+    tile_setup_input.Observe(static_cast<u32>(w), static_cast<u32>(h), static_cast<u32>(flags));
+    if (LegacySetup("tile")) {
+        tile_setup.fallback_calls.fetch_add(1, std::memory_order_relaxed);
+        static const u64 original = Core::GuestHooks::OriginalEntry("TileCullResourceSetup");
+        Traced(t, "tile", [&] { reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(original)(t, w, h, flags); });
+        return SetupHandled;
+    }
+    tile_setup.calls.fetch_add(1, std::memory_order_relaxed);
+    Traced(t, "tile", [&] { TileSetupOurs(t, static_cast<u32>(w), static_cast<u32>(h), static_cast<u32>(flags)); });
+    return SetupHandled;
 }
 
 nlohmann::json SetupReport(const SetupCounters& stats) {
@@ -1367,11 +1919,53 @@ u64 FindHandler(const char* name) {
     if (n == "bloom_setup") {
         return reinterpret_cast<u64>(&BloomSetup);
     }
-    if (n == "smaa_setup_probe") {
-        return reinterpret_cast<u64>(&SmaaSetupProbe);
+    if (n == "smaa_setup") {
+        return reinterpret_cast<u64>(&SmaaSetup);
     }
-    if (n == "tile_setup_probe") {
-        return reinterpret_cast<u64>(&TileSetupProbe);
+    if (n == "tile_setup") {
+        return reinterpret_cast<u64>(&TileSetup);
+    }
+    if (n == "setup_trace_tex2d") {
+        return reinterpret_cast<u64>(&TraceTex2D);
+    }
+    if (n == "setup_trace_tex1d") {
+        return reinterpret_cast<u64>(&TraceTex1D);
+    }
+    if (n == "setup_trace_srv") {
+        return reinterpret_cast<u64>(&TraceSrv);
+    }
+    if (n == "setup_trace_uav") {
+        return reinterpret_cast<u64>(&TraceUav);
+    }
+    if (n == "setup_trace_viewinit") {
+        return reinterpret_cast<u64>(&TraceViewInit);
+    }
+    if (n == "setup_trace_buffer") {
+        return reinterpret_cast<u64>(&TraceBuffer);
+    }
+    if (n == "setup_trace_blend") {
+        return reinterpret_cast<u64>(&TraceBlend);
+    }
+    if (n == "setup_trace_depthstencil") {
+        return reinterpret_cast<u64>(&TraceDepthStencil);
+    }
+    if (n == "setup_trace_target") {
+        return reinterpret_cast<u64>(&TraceTargetInit);
+    }
+    if (n == "setup_trace_targetset") {
+        return reinterpret_cast<u64>(&TraceTargetSet);
+    }
+    if (n == "setup_trace_depthowner") {
+        return reinterpret_cast<u64>(&TraceDepthOwner);
+    }
+    if (n == "setup_trace_release") {
+        return reinterpret_cast<u64>(&TraceRelease);
+    }
+    if (n == "setup_trace_volumesize") {
+        return reinterpret_cast<u64>(&TraceVolumeSize);
+    }
+    if (n == "setup_trace_ssao") {
+        return reinterpret_cast<u64>(&TraceSsao);
     }
     if (n == "post_tile_cull") {
         return reinterpret_cast<u64>(&TileLightCull);
@@ -1414,7 +2008,8 @@ u64 FindHandler(const char* name) {
 
 nlohmann::json Report() {
     return {{"enabled", !LegacyOn()},
-            {"setup", {{"postprocess", SetupReport(post_setup)}, {"bloom", SetupReport(bloom_setup)},
+            {"setup", {{"postprocess", SetupReport(post_setup)}, {"bloom", SetupReport(bloom_setup)}, {"smaa", SetupReport(smaa_setup)},
+                       {"tile_cull", SetupReport(tile_setup)}, {"trace", {{"runs", trace_runs.load()}, {"calls", trace_calls.load()}}},
                        {"inputs", {{"postprocess", post_input.Report("format")}, {"bloom", bloom_input.Report("format")},
                                    {"smaa", smaa_input.Report()}, {"tile_cull", tile_setup_input.Report("flags")}}}}},
             {"trace", NativeCtxTrace::Report()},
