@@ -8,7 +8,9 @@
 
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
@@ -95,7 +97,7 @@ u64 Ext() {
 std::atomic<u64> after_runs{0}, after_engine{0}, anim_runs{0}, anim_engine{0};
 std::atomic<u64> checks{0}, diffs{0};
 std::atomic<u64> springs{0}, springs_active{0}, impacts{0}, clamps{0}, links{0}, chains{0}, snaps{0};
-std::atomic<u64> gather_runs{0}, gather_engine{0}, spear_steps{0}, spear_sticks{0}, spear_rays{0}, spear_mesh_hits{0}, spear_direct_hits{0};
+std::atomic<u64> before_runs{0}, before_engine{0}, gather_runs{0}, gather_engine{0}, spear_steps{0}, spear_sticks{0}, spear_rays{0}, spear_mesh_hits{0}, spear_direct_hits{0};
 void Count(std::atomic<u64>& c) {
     c.fetch_add(1, std::memory_order_relaxed);
 }
@@ -2368,6 +2370,1581 @@ u64 PS4_SYSV_ABI GatherTriangle(MidContext* c) { // 0x01aa474a: the triangle sea
     return 0;
 }
 
+
+// =====================================================================================================================================================
+// Just-before (0x01ab07b0, JustBeforePhysicsStart's body; rdi = the ext): the ext's messages, then its managers in the engine's order (B: + 0x50 list,
+// C: + 0x10 link pairs, D: + 0x20 swings, E: the timer list, F: + 0x28 pushes, G: + 0x30 force fields, H: + 0x38 set, J: + 0x48 set).
+// =====================================================================================================================================================
+
+/// A physics command record reserved in the message manager's buffer (call under MgrLock): its address, 0 when the buffer is full.
+u64 RecordAt(u64 mgr, u32 size) {
+    const u64 q = R<u64>(mgr + 0x390);
+    const u32 used = static_cast<u32>(q);
+    const u32 next = used + size;
+    if (next >= static_cast<u32>(q >> 32)) {
+        return 0;
+    }
+    W<u32>(mgr + 0x390, next);
+    return R<u64>(mgr + 0x388) + used;
+}
+/// A name reference taken as the engine does before a record (0 stays 0).
+u32 NameHold(u64 o) {
+    const u32 id = R<u32>(o + 0xc);
+    if (id != 0) {
+        G::NameRefRaw(id);
+    }
+    return id;
+}
+/// A world-read-locked call of a one-argument engine function (0x01d1b320 / 0x01d1c3b0).
+void WorldCall(u64 f, u64 a) {
+    G::WorldReadLock(World());
+    CallA(f, a);
+    G::WorldReadUnlock(World());
+}
+/// A 16-byte pending list {op, object} emptied with its objects released (the count read again each step), then shrunk (header kind tested).
+void Pending16Clear(u64 a) {
+    for (u32 k = 0; k < R<u32>(a + 8); ++k) {
+        const u64 slot = R<u64>(a) + 16ull * k + 8;
+        if (const u64 o = R<u64>(slot); o != 0) {
+            W<u64>(slot, 0);
+            G::Release(o);
+        }
+    }
+    G::ShrinkToNothing(a);
+}
+/// An atomic slot cleared and its old object released.
+void SlotClear(u64 slot) {
+    G::Release(std::atomic_ref<u64>(*reinterpret_cast<u64*>(slot)).exchange(0));
+}
+
+// ---- A: the ext's message queue (+ 0x58): each message to its handler from the table at 0x0688fbe0 (11 x {key, handler}) ----
+void BeforeMessages(u64 p) {
+    alignas(16) u64 msg[2] = {0, 0};
+    const u64 slot = reinterpret_cast<u64>(&msg[0]);
+    while (static_cast<u32>(CallA(0x013c8d70, R<u64>(p + 0x58), slot)) != 0) {
+        const u32 key = R<u32>(msg[0] + 0xc);
+        const u64 table = Global(0x0688fbe0);
+        for (u32 i = 0; i < 11; ++i) {
+            if (key == R<u32>(table + 16ull * i)) {
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(R<u64>(table + 16ull * i + 8))(msg[0]);
+                break;
+            }
+        }
+    }
+    if (const u64 o = msg[0]; o != 0) {
+        msg[0] = 0;
+        G::Release(o);
+    }
+}
+
+// ---- B: the + 0x50 list: pending adds / removes (+ 0x28, {op, object}), then each object's step (0x01c426f0) ----
+void BeforeListB(u64 p) {
+    const u64 m = R<u64>(p + 0x50);
+    G::SpinLock(m + 0x24);
+    CallA(0x01c01240, m + 0x28);
+    const u32 pn = R<u32>(m + 0x30);
+    const u64 pd = R<u64>(m + 0x28);
+    for (u32 k = 0; k < pn; ++k) {
+        const u64 e = pd + 16ull * k;
+        const u64 o = R<u64>(e + 8);
+        if (R<u32>(e) != 0) {
+            G::ArrayPush8(m + 0x10, o);
+            G::AddRef(o);
+            continue;
+        }
+        const u32 n = R<u32>(m + 0x18);
+        for (u32 i = 0; i < n; ++i) {
+            const u64 items = R<u64>(m + 0x10);
+            if (R<u64>(items + 8ull * i) != o) {
+                continue;
+            }
+            if (o != 0) {
+                W<u64>(items + 8ull * i, 0);
+                G::Release(o);
+            }
+            const u64 d = R<u64>(m + 0x10);
+            CallA(0x024bf538, d + 8ull * i, d + 8ull * i + 8, u64{(R<u32>(m + 0x18) - i - 1) * 8u});
+            W<u32>(m + 0x18, R<u32>(m + 0x18) - 1);
+            break;
+        }
+    }
+    Pending16Clear(m + 0x28);
+    G::ArrayUnlock(m + 0x28);
+    const u32 n = R<u32>(m + 0x18);
+    for (u32 i = 0; i < n; ++i) {
+        CallA(0x01c426f0, R<u64>(R<u64>(m + 0x10) + 8ull * i));
+    }
+    G::SpinUnlock(m + 0x24);
+}
+
+// ---- C: the + 0x10 link pairs (0x60-byte entries {link, end a, end b, two matrices}) ----
+constexpr u32 PairSize = 0x60;
+/// A pair's record (type 8, 0x60 bytes): both ends' names and the entry's two matrices, for the physics side.
+void PairRecord(u64 e, u64 a, u64 b) {
+    const u32 nb = NameHold(b);
+    const u32 na = NameHold(a);
+    alignas(16) u8 mats[0x40];
+    std::memcpy(mats, reinterpret_cast<const void*>(e + 0x20), 0x40);
+    const u64 mgr = R<u64>(R<u64>(Global(App)) + 0xb0);
+    MgrLock(mgr);
+    if (const u64 rec = RecordAt(mgr, 0x60); rec != 0) {
+        W<u64>(rec + 8, 0x6000000008ull);
+        W<u64>(rec, Global(0x026d3e38));
+        G::NameRefRaw(na);
+        W<u32>(rec + 0x10, na);
+        W<u64>(rec, Global(0x026df208));
+        G::NameRefRaw(nb);
+        W<u32>(rec + 0x14, nb);
+        std::memcpy(reinterpret_cast<void*>(rec + 0x20), mats, 0x40);
+    }
+    MgrUnlock(mgr);
+    G::NameUnref(nb);
+    G::NameUnref(na);
+}
+void BeforePairs(u64 p) {
+    const u64 m = R<u64>(p + 0x10);
+    CallA(0x01a992d0, m + 0x10);
+    CallA(0x01a99870, m + 0x28);
+    const u32 pn = R<u32>(m + 0x30);
+    const u64 pd = R<u64>(m + 0x28);
+    for (u32 k = 0; k < pn; ++k) {
+        const u64 link = R<u64>(pd + 8ull * k);
+        const u32 at = R<u32>(m + 0x18);
+        W<u32>(m + 0x18, at + 1);
+        if (at + 1 > R<u32>(m + 0x1c)) {
+            GrowArray(m + 0x10, at + 1, 0xaaaa, PairSize, 0x10, 0);
+        }
+        const u64 e = R<u64>(m + 0x10) + u64{PairSize} * at;
+        W<u64>(e, link);
+        G::AddRef(link);
+        W<u64>(e + 8, 0);
+        W<u64>(e + 0x10, 0);
+        std::memset(reinterpret_cast<void*>(e + 0x20), 0, 0x40); // the engine copies an unset stack block here; pass 2 writes it before use
+    }
+    G::ReleaseAllAndShrink(m + 0x28);
+    G::ArrayUnlock(m + 0x28);
+    u32 n = R<u32>(m + 0x18);
+    for (s32 i = static_cast<s32>(n) - 1; i >= 0; --i) {
+        const u32 iu = static_cast<u32>(i);
+        if (R<u32>(R<u64>(R<u64>(m + 0x10) + u64{PairSize} * iu) + 0x30) != 0) {
+            continue;
+        }
+        if (const u64 a = R<u64>(R<u64>(m + 0x10) + u64{PairSize} * iu + 8); a != 0) {
+            CallA(0x01a99a70, a, R<u64>(R<u64>(m + 0x10) + u64{PairSize} * iu + 0x10));
+            n = R<u32>(m + 0x18);
+        }
+        if (iu < n - 1) {
+            const u64 d = R<u64>(m + 0x10);
+            const u64 dst = d + u64{PairSize} * iu;
+            const u64 src = d + u64{PairSize} * (n - 1);
+            for (u32 f = 0; f < 0x18; f += 8) {
+                G::SwapRef(dst + f, R<u64>(src + f));
+            }
+            std::memcpy(reinterpret_cast<void*>(dst + 0x20), reinterpret_cast<const void*>(src + 0x20), 0x40);
+            n = R<u32>(m + 0x18);
+        }
+        CallA(0x01a99400, R<u64>(m + 0x10) + u64{PairSize} * (n - 1));
+        n = R<u32>(m + 0x18) - 1;
+        W<u32>(m + 0x18, n);
+    }
+    if (static_cast<s32>(n) <= 0) {
+        G::SpinUnlock(m + 0x24);
+        return;
+    }
+    // pass 1: each link's ends refreshed (0x01a98f60), an end that changed told (0x01a99a70)
+    for (u32 i = 0; i < n; ++i) {
+        const u64 l = R<u64>(R<u64>(m + 0x10) + u64{PairSize} * i);
+        CallA(0x01a98f60, l + 0x40, R<u64>(l + 0x28));
+        const u64 x = R<u64>(l + 0x40);
+        if (x == 0) {
+            continue;
+        }
+        const u64 c = R<u64>(R<u64>(m + 0x10) + u64{PairSize} * i + 0x10);
+        if (c == 0) {
+            continue;
+        }
+        const u64 s = R<u64>(l + 0x38);
+        if (s == c && (R<u8>(l + 0x34) & 1) == 0) {
+            if (s == 0) {
+                continue;
+            }
+            if (R<u32>(s + 0x30) == 0) {
+                CallA(0x01a99a70, x, s);
+                SlotClear(l + 0x38);
+                continue;
+            }
+            if (R<u32>(x + 0x30) != 0) {
+                continue;
+            }
+            CallA(0x01a99a70, x, s);
+            continue;
+        }
+        CallA(0x01a99a70, x, c);
+    }
+    // pass 2: live pairs place their bodies (records for the physics side), dead ones drop their ends
+    for (u32 i = 0; i < n; ++i) {
+        const u64 off = u64{PairSize} * i;
+        const u64 l = R<u64>(R<u64>(m + 0x10) + off);
+        CallA(0x01a98f60, l + 0x40, R<u64>(l + 0x28));
+        u64 d = R<u64>(m + 0x10);
+        const u64 x = R<u64>(l + 0x40);
+        const u64 l2 = R<u64>(d + off);
+        const u64 s = R<u64>(l2 + 0x38);
+        const u64 ba = x != 0 ? R<u64>(x + 0x28) : 0;
+        const u64 bb = s != 0 ? R<u64>(s + 0x28) : 0;
+        if (ba == 0 || (R<u32>(l2 + 0x34) & 1) != 0 || bb == 0 || (R<u32>(ba + 0x24) & 1) == 0 || (R<u8>(bb + 0x24) & 1) == 0) {
+            SlotClear(d + off + 8);
+            SlotClear(R<u64>(m + 0x10) + off + 0x10);
+            continue;
+        }
+        if (R<u64>(d + off + 8) != x || R<u64>(d + off + 0x10) != s) {
+            WorldCall(0x01d1b320, bb);
+            WorldCall(0x01d1b320, ba);
+            const M4 r = Mul(ba + 0x70, bb + 0xb0);
+            std::memcpy(reinterpret_cast<void*>(R<u64>(m + 0x10) + off + 0x20), r.m, 0x40);
+            d = R<u64>(m + 0x10);
+        }
+        const u64 e = d + off;
+        const u64 xa = R<u64>(x + 0x28);
+        u64 sb = 0;
+        if (xa != 0 && (sb = R<u64>(s + 0x28)) != 0) {
+            u32 kind = R<u32>(s + 0xac);
+            if (R<u32>(x + 0xac) != kind) {
+                W<u32>(x + 0xac, kind);
+                W<u8>(x + 0x20, R<u8>(x + 0x20) | 0x10);
+                kind = R<u32>(s + 0xac);
+            }
+            if (kind - 1 < 3) {
+                PairRecord(e, x, s);
+                kind = R<u32>(s + 0xac);
+            }
+            if ((kind | 2) == 2) {
+                const M4 w = Mul(e + 0x20, sb + 0x70);
+                CallA(0x01d1e960, xa, reinterpret_cast<u64>(w.m), u64{0});
+                G::VcallVoid(xa, 0x38);
+            }
+        }
+        G::SwapRef(R<u64>(m + 0x10) + off + 8, x);
+        G::SwapRef(R<u64>(m + 0x10) + off + 0x10, s);
+    }
+    G::SpinUnlock(m + 0x24);
+}
+
+
+// ---- D: the + 0x20 swing set (the springs the just-after task reads): pending adds (0x01bfd850) / removes, then per live entry its swing turn, axis
+// and curve; E: the timer list (0x0689c8a0) counted on under the same lock ----
+/// The engine's fast length with constants k0 / k1: ((r*r)*s + k0) * ((r*k1)*s), 0 when s == 0.
+float LenK(float s, u64 k0, u64 k1) {
+    const float r = Rsqrt(s);
+    float a = r * r;
+    float b = r * K(k1);
+    a = a * s;
+    b = b * s;
+    a = a + K(k0);
+    const float v = a * b;
+    return s == 0.0f ? 0.0f : v;
+}
+__m128 Vec(u64 ghidra) {
+    return _mm_loadu_ps(reinterpret_cast<const float*>(Global(ghidra)));
+}
+/// The engine's per-lane v / d by reciprocal estimate and one refinement: v * (r + r * (1 - d * r)), r = rcpps(d).
+__m128 DivRcp(__m128 v, __m128 d) {
+    const __m128 r = _mm_rcp_ps(d);
+    __m128 t = _mm_mul_ps(d, r);
+    t = _mm_sub_ps(Vec(0x0251d890), t);
+    t = _mm_mul_ps(r, t);
+    t = _mm_add_ps(r, t);
+    return _mm_mul_ps(v, t);
+}
+void SwingTurn(u64 e) {
+    alignas(16) float q[4] = {R<float>(e + 0x150), R<float>(e + 0x154), R<float>(e + 0x158), R<float>(e + 0x15c)};
+    const float hi = R<float>(e + 0x178);
+    const float lo = MinSS(hi, R<float>(e + 0x174));
+    const float top = MaxSS(lo, hi);
+    if (top + lo > K(0x024f04b4) && top - lo > K(0x024f04b0)) {
+        const float span = lo - top;
+        const s32 r = static_cast<s32>(CallA(0x024bda48));
+        float a = span * K(0x024f04b8);
+        a = a * static_cast<float>(r);
+        a = a + top;
+        const u32 kind = R<u32>(e + 0x170);
+        alignas(16) float axis[4];
+        if (kind == 0) {
+            axis[0] = K(0x024f04bc);
+            axis[1] = axis[2] = axis[3] = 0.0f;
+        } else {
+            _mm_store_ps(axis, Vec(kind == 1 ? 0x0251d870 : 0x0251d880));
+        }
+        alignas(16) float turn[4];
+        alignas(16) float out[4];
+        reinterpret_cast<void(PS4_SYSV_ABI*)(float, float, float, float, u64)>(Global(0x0126d960))(axis[0], axis[1], axis[2], a,
+                                                                                                    reinterpret_cast<u64>(turn));
+        CallA(0x01272150, reinterpret_cast<u64>(out), reinterpret_cast<u64>(q), reinterpret_cast<u64>(turn));
+        std::memcpy(q, out, 16);
+    }
+    float s = q[0] * q[0];
+    const float zz = q[2] * q[2];
+    const float yy = q[1] * q[1];
+    s = s + zz;
+    s = yy + s;
+    const float len = LenK(s, 0x024f04c0, 0x024f04c4);
+    const bool small = !(len >= K(0x024f04b4));
+    alignas(16) float d[4] = {len, len, len, len};
+    const float* dv = small ? reinterpret_cast<const float*>(Global(0x02538640)) : d;
+    alignas(16) float nq[4] = {q[0] / dv[0], q[1] / dv[1], q[2] / dv[2], q[3] / dv[3]};
+    const float* res = small ? reinterpret_cast<const float*>(Global(0x0251d870)) : nq;
+    W<float>(e + 0x160, res[0]);
+    W<float>(e + 0x164, res[1]);
+    W<float>(e + 0x168, res[2]);
+    W<float>(e + 0x16c, q[3]);
+    const __m128 v = _mm_loadu_ps(reinterpret_cast<const float*>(e + 0x190));
+    alignas(16) float vv[4];
+    _mm_store_ps(vv, v);
+    float s2 = vv[0] * vv[0];
+    const float y2 = vv[1] * vv[1];
+    s2 = y2 + s2;
+    const float z2 = vv[2] * vv[2];
+    s2 = s2 + z2;
+    const float len2 = LenK(s2, 0x024f04c0, 0x024f04c4);
+    const bool small2 = !(len2 >= K(0x024f04b4));
+    alignas(16) float nv[4];
+    _mm_store_ps(nv, DivRcp(v, small2 ? Vec(0x0251d890) : _mm_set1_ps(len2)));
+    const float* res2 = small2 ? reinterpret_cast<const float*>(Global(0x0251d870)) : nv;
+    W<float>(e + 0x1a0, res2[0]);
+    W<float>(e + 0x1a4, res2[1]);
+    W<float>(e + 0x1a8, res2[2]);
+    W<float>(e + 0x1ac, vv[3]);
+    W<u32>(e + 0x20, 0);
+}
+float AbsBits(float v) {
+    return std::bit_cast<float>(std::bit_cast<u32>(v) & R<u32>(Global(0x0251d8b0)));
+}
+void SwingCurve(u64 e, u64 body) {
+    const float h = R<float>(e + 0x124) * K(0x024f04c8);
+    const float d = R<float>(e + 0xa4) - R<float>(e + 0xb0);
+    const float c = R<float>(e + 0x134);
+    const float hc = h - c;
+    const float ch = c - h;
+    float t = 0.0f;
+    if (d >= ch) {
+        t = K(0x024f04bc);
+        if (!(d > hc)) {
+            t = (hc + d) / (hc + hc);
+        }
+    }
+    W<float>(e + 0x1f4, R<float>(e + 0x124));
+    W<float>(e + 0x1f8, d);
+    W<u32>(e + 0x1fc, std::bit_cast<u32>(c) ^ R<u32>(Global(0x0251d8a0)));
+    W<float>(e + 0x200, hc);
+    W<float>(e + 0x204, t);
+    W<u32>(e + 0x208, 0);
+    W<u32>(e + 0x20c, 0);
+    W<u32>(e + 0x1f0, 1);
+    u32 flags = R<u32>(e + 0x120);
+    if ((flags & 2) != 0) {
+        return;
+    }
+    const float b4 = R<float>(body + 0xc4);
+    const float b3 = R<float>(body + 0xbc);
+    float v2 = 0.0f;
+    float v1 = b4 * R<float>(e + 0x138);
+    if (!(t >= K(0x024f04bc))) {
+        const float tt = t + t;
+        const float p = b4 - v1;
+        float n = v1 - b4;
+        float w = tt + K(0x024f04c0);
+        n = n * K(0x024f04cc);
+        const float t2 = t * t;
+        const float pt = p * tt;
+        n = pt + n;
+        w = w * t2;
+        w = w * b3;
+        n = n * t2;
+        v2 = w + b3;
+        v1 = n + b4;
+    }
+    if (AbsBits(b3 - v2) > K(0x024f04b0)) {
+        W<float>(body + 0xbc, v2);
+        W<u8>(body + 0x20, R<u8>(body + 0x20) | 2);
+        flags = R<u32>(e + 0x120);
+    }
+    W<float>(e + 0x140, t);
+    W<float>(e + 0x148, v2);
+    if ((flags & 8) == 0) {
+        return;
+    }
+    if (AbsBits(R<float>(body + 0xc4) - v1) > K(0x024f04b0)) {
+        W<float>(body + 0xc4, v1);
+        W<u8>(body + 0x20, R<u8>(body + 0x20) | 2);
+    }
+    W<float>(e + 0x144, v1);
+}
+void Timers(float dt) {
+    const u32 n = R<u32>(Global(0x0689c8a8));
+    if (n == 0 || !(dt > 0.0f)) {
+        return;
+    }
+    for (u32 i = 0; i < n; ++i) {
+        const u64 o = R<u64>(R<u64>(Global(0x0689c8a0)) + 8ll * static_cast<s32>(i));
+        const u64 x = R<u64>(o + 0x28);
+        if (x == 0) {
+            continue;
+        }
+        s32 v = 0;
+        bool reset = false;
+        float t = R<float>(o + 0x38);
+        if (0.0f > t) {
+            reset = true;
+        } else {
+            t = t + dt;
+            W<float>(o + 0x38, t);
+            float f = t + K(0x024f04b0);
+            f = f * K(0x024f04d0);
+            v = _mm_cvtt_ss2si(_mm_set_ss(std::floor(f)));
+            W<s32>(o + 0x3c, v);
+            const u32 kind = R<u32>(o + 0x34);
+            const s32 lim = R<s32>(x + 0x48);
+            if (kind == 1) {
+                if (v >= lim) {
+                    W<u8>(x + 0x24, R<u8>(x + 0x24) | 0x80);
+                    v = R<s32>(o + 0x3c);
+                }
+            } else if (kind == 2 && v >= lim) {
+                reset = true;
+            }
+        }
+        if (reset) {
+            W<u64>(o + 0x38, 0);
+            v = 0;
+        }
+        W<s32>(x + 0x220, v);
+    }
+}
+void BeforeSwings(u64 p, float dt) {
+    const u64 m = R<u64>(p + 0x20);
+    CallA(0x01bfd720, m + 0x28);
+    const u32 pn = R<u32>(m + 0x30);
+    const u64 pd = R<u64>(m + 0x28);
+    for (u32 k = 0; k < pn; ++k) {
+        const u64 o = R<u64>(pd + 16ull * k + 8);
+        if (R<u32>(pd + 16ull * k) != 0) {
+            alignas(16) u64 local[2] = {o, 0};
+            G::AddRef(o);
+            CallA(0x01bfd850, m + 0x10, reinterpret_cast<u64>(&local[0]));
+            local[0] = 0;
+            G::Release(o);
+            continue;
+        }
+        CallA(0x01bfd920, m + 0x10);
+        G::AddRef(o);
+        s32 at = -1;
+        const u32 n = R<u32>(m + 0x18);
+        const u64 items = R<u64>(m + 0x10);
+        for (u32 i = 0; i < n; ++i) {
+            if (R<u64>(items + 8ull * i) == o) {
+                at = static_cast<s32>(i);
+                break;
+            }
+        }
+        G::Release(o);
+        if (at >= 0) {
+            const u32 last = R<u32>(m + 0x18) - 1;
+            if (static_cast<u32>(at) < last) {
+                const u64 d = R<u64>(m + 0x10);
+                G::SwapRef(d + 8ull * static_cast<u32>(at), R<u64>(d + 8ull * last));
+            }
+            const u64 d = R<u64>(m + 0x10);
+            const u32 l2 = R<u32>(m + 0x18) - 1;
+            if (const u64 x = R<u64>(d + 8ull * l2); x != 0) {
+                W<u64>(d + 8ull * l2, 0);
+                G::Release(x);
+            }
+            W<u32>(m + 0x18, R<u32>(m + 0x18) - 1);
+        }
+        G::SpinUnlock(m + 0x24);
+    }
+    Pending16Clear(m + 0x28);
+    G::ArrayUnlock(m + 0x28);
+    if (!(dt >= K(0x024f04b0))) {
+        return;
+    }
+    CallA(0x01bfd920, m + 0x10);
+    const u32 n = R<u32>(m + 0x18);
+    for (u32 i = 0; i < n; ++i) {
+        const u64 e = R<u64>(R<u64>(m + 0x10) + 8ll * static_cast<s32>(i));
+        CallA(0x01a98f60, e + 0x210, R<u64>(e + 0x28));
+        const u64 body = R<u64>(e + 0x210);
+        std::memset(reinterpret_cast<void*>(e + 0x1f0), 0, 0x20);
+        if (body == 0 || (R<u32>(e + 0x120) & 1) != 0 || (R<u32>(body + 0xac) | 2) != 3) {
+            continue;
+        }
+        const u32 curve = R<u32>(e + 0xe4);
+        if ((R<u8>(e + 0x20) & 1) != 0) {
+            SwingTurn(e);
+        }
+        W<u32>(e + 0x1e4, 1);
+        W<u32>(e + 0x1ec, R<u32>(body + 0xc4));
+        W<u32>(e + 0x1e8, R<u32>(body + 0xbc));
+        if (curve == 0) {
+            W<u32>(e + 0x140, 0);
+            continue;
+        }
+        SwingCurve(e, body);
+    }
+    CallA(0x01bfd290);
+    Timers(dt);
+    G::ArrayUnlock(Global(0x0689c8a0));
+    G::SpinUnlock(m + 0x24);
+}
+
+
+// ---- F: the + 0x28 push set: pending adds / removes, then (step time not below K(0x024f04b4)) each live entry's push (+ 0x60 direction times the
+// strength, at the entry's local point + 0x100 placed by its owner's matrix) sent to the physics side: message 5 (0x01bfe140) + record 7 ----
+/// A thread-allocator block grown to `cap` elements of `elem` bytes (the engine's local list: header owner when set, else the thread's allocator).
+u64 LocalGrow(u64 data, u32 cap, u32 elem, u32 alloc) {
+    if (data != 0) {
+        const u32 header = R<u32>(data - 0x10);
+        const u64 owner = (header & 0xff) == 10 ? G::AllocatorAt(header >> 16) : 0;
+        return reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(G::Vcall(owner, 0x28))(owner, data, u64{cap * elem}, 0x10, 1);
+    }
+    const u64 owner = G::AllocatorAt(alloc);
+    return reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(G::Vcall(owner, 0x20))(owner, u64{cap * elem}, 0x10, 1);
+}
+/// A type-7 record (0x20 bytes, vtable 0x026d74b8) naming `name` (its own reference), for the physics side.
+void Record7(u64 mgr, u32 name) {
+    MgrLock(mgr);
+    if (const u64 rec = RecordAt(mgr, 0x20); rec != 0) {
+        W<u64>(rec + 8, 0x1800000007ull);
+        W<u64>(rec, Global(0x026d3e38));
+        G::NameRefRaw(name);
+        W<u32>(rec + 0x10, name);
+        W<u64>(rec, Global(0x026d74b8));
+    }
+    MgrUnlock(mgr);
+}
+void BeforePushes(u64 p) {
+    const u64 m = R<u64>(p + 0x28);
+    G::SpinLock(m + 0x24);
+    CallA(0x01bfdf70, m + 0x28);
+    const u32 pn = R<u32>(m + 0x30);
+    const u64 pd = R<u64>(m + 0x28);
+    for (u32 k = 0; k < pn; ++k) {
+        const u64 o = R<u64>(pd + 16ull * k + 8);
+        if (R<u32>(pd + 16ull * k) != 0) {
+            G::ArrayPush8(m + 0x10, o);
+            G::AddRef(o);
+            continue;
+        }
+        const u32 n = R<u32>(m + 0x18);
+        const u64 items = R<u64>(m + 0x10);
+        s32 at = -1;
+        for (u32 i = 0; i < n; ++i) {
+            if (R<u64>(items + 8ull * i) == o) {
+                at = static_cast<s32>(i);
+                break;
+            }
+        }
+        if (at < 0) {
+            continue;
+        }
+        if (static_cast<u32>(at) < n - 1) {
+            G::SwapRef(items + 8ull * static_cast<u32>(at), R<u64>(items + 8ull * (n - 1)));
+        }
+        const u64 d = R<u64>(m + 0x10);
+        const u32 last = R<u32>(m + 0x18) - 1;
+        if (const u64 x = R<u64>(d + 8ull * last); x != 0) {
+            W<u64>(d + 8ull * last, 0);
+            G::Release(x);
+        }
+        W<u32>(m + 0x18, R<u32>(m + 0x18) - 1);
+    }
+    Pending16Clear(m + 0x28);
+    G::ArrayUnlock(m + 0x28);
+    if (K(0x024f04b4) > R<float>(R<u64>(Global(App)) + 0x19c)) {
+        G::SpinUnlock(m + 0x24);
+        return;
+    }
+    const u32 alloc = G::ThreadAllocatorIndex();
+    const u32 n = R<u32>(m + 0x18);
+    if (n == 0) {
+        G::SpinUnlock(m + 0x24);
+        return;
+    }
+    const u64 mgr = R<u64>(R<u64>(Global(App)) + 0xb0);
+    u64 list = 0;
+    u32 count = 0, cap = 0;
+    for (u32 i = 0; i < n; ++i) {
+        const u64 e = R<u64>(R<u64>(m + 0x10) + 8ll * static_cast<s32>(i));
+        if (R<u32>(e + 0x30) == 0) {
+            continue;
+        }
+        const u64 rb = R<u64>(e + 0x28);
+        CallA(0x01a98f60, e + 0x110, rb);
+        const u64 body = R<u64>(e + 0x110);
+        if (body == 0 || R<u32>(body + 0xac) != 1) {
+            continue;
+        }
+        const float x0 = R<float>(e + 0xf0) * R<float>(e + 0x80);
+        const float x1 = R<float>(e + 0xf4);
+        W<u32>(e + 0x34, R<u32>(e + 0x34) | 0x40000);
+        const float s = (0.0f <= x1) ? MinSS(x1, x0) : x0;
+        if (s > K(0x024f04b4)) {
+            const float b = R<float>(e + 0x104), a = R<float>(e + 0x100), c = R<float>(e + 0x108);
+            const float f0 = s * R<float>(e + 0x60), f1 = s * R<float>(e + 0x64), f2 = s * R<float>(e + 0x68);
+            const u32 w = R<u32>(e + 0x6c);
+            float p0 = a * R<float>(rb + 0x70);
+            const float t80 = b * R<float>(rb + 0x80);
+            const float t90 = c * R<float>(rb + 0x90);
+            const float t88 = b * R<float>(rb + 0x88);
+            p0 = t80 + p0;
+            p0 = p0 + t90;
+            p0 = p0 + R<float>(rb + 0xa0);
+            float p1 = a * R<float>(rb + 0x74);
+            const float t84 = b * R<float>(rb + 0x84);
+            float p2 = a * R<float>(rb + 0x78);
+            const float t98 = c * R<float>(rb + 0x98);
+            p1 = t84 + p1;
+            const float t94 = c * R<float>(rb + 0x94);
+            p2 = t88 + p2;
+            p2 = p2 + t98;
+            p2 = p2 + R<float>(rb + 0xa8);
+            p1 = p1 + t94;
+            p1 = p1 + R<float>(rb + 0xa4);
+            const u32 at = count;
+            ++count;
+            if (count > cap) {
+                u32 step = (count >> 1) + 1;
+                step = step < 0x15555 ? step : 0x15555;
+                cap = step + count;
+                cap = cap < 0x1fffffffu ? cap : 0x1fffffffu;
+                list = LocalGrow(list, cap, 0x30, alloc);
+            }
+            const u64 r = list + 0x30ull * at;
+            W<u64>(r, body);
+            W<float>(r + 0x10, f0);
+            W<float>(r + 0x14, f1);
+            W<float>(r + 0x18, f2);
+            W<u32>(r + 0x1c, w);
+            W<float>(r + 0x20, p0);
+            W<float>(r + 0x24, p1);
+            W<float>(r + 0x28, p2);
+            W<u32>(r + 0x2c, 0x3f800000u);
+        }
+        W<float>(e + 0xf8, s);
+    }
+    for (u32 j = 0; j < count; ++j) {
+        const u64 r = list + 0x30ull * j;
+        alignas(16) u8 msg[0x40] = {};
+        const u64 mp = reinterpret_cast<u64>(msg);
+        W<u64>(mp, Global(0x026e5d60));
+        W<u32>(mp + 8, 5);
+        W<u32>(mp + 0xc, 0x40);
+        const u32 name = NameHold(R<u64>(r));
+        W<u32>(mp + 0x10, name);
+        std::memcpy(msg + 0x20, reinterpret_cast<const void*>(r + 0x10), 0x20);
+        CallA(0x01bfe140, mgr, mp, u64{1});
+        const u32 name2 = NameHold(R<u64>(r));
+        Record7(mgr, name2);
+        G::NameUnref(name2);
+        W<u64>(mp, Global(0x026d3e38));
+        if (name != 0) {
+            G::NameUnref(name);
+            W<u32>(mp + 0x10, 0);
+        }
+    }
+    G::FreeBlock(list);
+    G::SpinUnlock(m + 0x24);
+}
+
+float Neg2(float v);
+
+// ---- G: the + 0x30 force fields (0x80 each at + 0x28; new ones at + 0x58 added by 0x01aa68f0): each started field (+ 0x70 <= 0) pushes each entry's
+// body by its shape (+ 0: 0 sphere, 1 box, 2 cylinder, 3 cone in the ground plane; size + 4 ..) and direction kind (+ 0x1c: 0 fixed, 1 flat axis,
+// 2 radial, 3 flat radial, 4 cone-limited radial); the push goes out as message 3 (0x017be990) + record 7; fields end when + 0x6c runs out ----
+float FSin(float x) { // libc _FSin(x, 1, 0) as the engine calls it
+    return reinterpret_cast<float(PS4_SYSV_ABI*)(float, u32, s32)>(Global(0x024bda08))(x, 1, 0);
+}
+struct FieldDir {
+    u32 x, y, z, w; ///< bit patterns as the engine carries them in edi / r8d / r9d / eax
+};
+/// LenK whose zero test compares with K(0x024f04e8) (the radial direction kinds).
+float LenE(float s) {
+    const float r = Rsqrt(s);
+    float a = r * r;
+    float b = r * K(0x024f04c4);
+    a = a * s;
+    a = a + K(0x024f04c0);
+    b = b * s;
+    const float v = a * b;
+    return s == K(0x024f04e8) ? 0.0f : v;
+}
+/// 1 / length refinement without a zero test: ((r*r)*s + K4c0) * (r*K4c4).
+float InvLen(float s) {
+    const float r = Rsqrt(s);
+    float a = r * r;
+    a = a * s;
+    a = a + K(0x024f04c0);
+    const float b = r * K(0x024f04c4);
+    return a * b;
+}
+FieldDir DirOf(const float* v, u32 w) {
+    return {Bits(v[0]), Bits(v[1]), Bits(v[2]), w};
+}
+/// The direction kinds (+ 0x1c) for field F and owner rb; false = the engine's default (0, 1, 0, 0).
+bool FieldDirection(u64 F, u64 rb, FieldDir& out) {
+    const u32 kind = R<u32>(F + 0x1c);
+    const float* ones = reinterpret_cast<const float*>(Global(0x0251d890));
+    switch (kind) {
+    case 0:
+        out = {R<u32>(F + 0x20), R<u32>(F + 0x24), R<u32>(F + 0x28), 0x3f800000u};
+        return true;
+    case 1: {
+        const float f50 = R<float>(F + 0x50), f58 = R<float>(F + 0x58), f28 = R<float>(F + 0x28), f24 = R<float>(F + 0x24);
+        float s = f50 * f50;
+        const float zz = f58 * f58;
+        s = zz + s;
+        const float len = LenK(s, 0x024f04c0, 0x024f04c4);
+        const bool small = !(len >= K(0x024f04b4));
+        const float* d = small ? reinterpret_cast<const float*>(Global(0x02538640)) : nullptr;
+        alignas(16) float h[4];
+        if (small) {
+            std::memcpy(h, reinterpret_cast<const void*>(F + 0x50), 16);
+        } else {
+            (void)d;
+            h[0] = f50 / len;
+            h[1] = 0.0f;
+            h[2] = f58 / len;
+            h[3] = K(0x024f04bc) / len;
+        }
+        if (small) {
+            // the engine divides by the table only to throw the result away; h is the field's own + 0x50
+        }
+        const float a = f28 * h[0];
+        const float c = f28 * h[2];
+        float s2 = f24 * f24;
+        const float cc = c * c;
+        const float aa = a * a;
+        s2 = cc + s2;
+        s2 = s2 + aa;
+        const float len2 = LenK(s2, 0x024f04c0, 0x024f04c4);
+        const bool small2 = !(len2 >= K(0x024f04b4));
+        alignas(16) float res[4];
+        _mm_store_ps(res, DivRcp(_mm_setr_ps(a, f24, c, K(0x024f04bc)), small2 ? _mm_loadu_ps(ones) : _mm_set1_ps(len2)));
+        if (small2) {
+            out = {R<u32>(F + 0x50), R<u32>(F + 0x54), R<u32>(F + 0x58), 0x3f800000u};
+        } else {
+            out = DirOf(res, 0x3f800000u);
+        }
+        return true;
+    }
+    case 2: {
+        const float x = R<float>(rb + 0x120) - R<float>(F + 0x40);
+        const float y = R<float>(rb + 0x124) - R<float>(F + 0x44);
+        const float z = R<float>(rb + 0x128) - R<float>(F + 0x48);
+        const float w = R<float>(rb + 0x12c);
+        float s = x * x;
+        const float yy = y * y;
+        s = yy + s;
+        const float zz = z * z;
+        s = s + zz;
+        const float len = LenE(s);
+        const bool small = !(len >= K(0x024f04b4));
+        alignas(16) float res[4];
+        _mm_store_ps(res, DivRcp(_mm_setr_ps(x, y, z, w), small ? _mm_loadu_ps(ones) : _mm_set1_ps(len)));
+        const float* r = small ? reinterpret_cast<const float*>(Global(0x0251d870)) : res;
+        out = DirOf(r, Bits(w));
+        return true;
+    }
+    case 3: {
+        const float a = R<float>(rb + 0x120) - R<float>(F + 0x40);
+        const float b = R<float>(rb + 0x128) - R<float>(F + 0x48);
+        const float na = R<float>(F + 0x40) - R<float>(rb + 0x120);
+        const float nb = R<float>(F + 0x48) - R<float>(rb + 0x128);
+        float pa = (0.0f < a) ? a : na;
+        float pb = (0.0f < b) ? b : nb;
+        pa = pa * pa;
+        pb = pb * pb;
+        const float s = pb + pa;
+        const float len = LenK(s, 0x024f04c0, 0x024f04c4);
+        float ax, cz, w;
+        if (len >= K(0x024f04b4)) {
+            ax = a;
+            cz = b;
+            w = K(0x024f04bc);
+        } else {
+            u8& flip = *reinterpret_cast<u8*>(Global(0x0688f278));
+            const u8 dl = flip;
+            ax = dl != 0 ? 1.0f : 0.0f;
+            cz = dl != 0 ? 0.0f : 1.0f;
+            w = 0.0f;
+            flip = static_cast<u8>(dl ^ 1);
+        }
+        float s2 = cz * cz;
+        const float aa = ax * ax;
+        s2 = s2 + aa;
+        const float len2 = LenE(s2);
+        const bool small = !(len2 >= K(0x024f04b4));
+        const float* d = small ? reinterpret_cast<const float*>(Global(0x02538640)) : nullptr;
+        alignas(16) float t[4];
+        t[0] = ax / (small ? d[0] : len2);
+        t[1] = 0.0f;
+        t[2] = cz / (small ? d[2] : len2);
+        t[3] = w / (small ? d[3] : len2);
+        const float* r = small ? reinterpret_cast<const float*>(Global(0x0251d870)) : t;
+        out = DirOf(r, Bits(w));
+        return true;
+    }
+    case 4: {
+        const float r120 = R<float>(rb + 0x120), r128 = R<float>(rb + 0x128), r124 = R<float>(rb + 0x124), r12c = R<float>(rb + 0x12c);
+        const float lo = MaxSS(0.0f, R<float>(F + 0x2c));
+        const float f30 = MinSS(R<float>(F + 0x30), K(0x024f04d4));
+        const float f20 = R<float>(F + 0x20), f24 = R<float>(F + 0x24), f28 = R<float>(F + 0x28);
+        alignas(16) const float fdir[4] = {f20, f24, f28, 1.0f};
+        const float x = r120 - R<float>(F + 0x40);
+        const float z = r128 - R<float>(F + 0x48);
+        const float y = r124 - R<float>(F + 0x44);
+        float s = x * x;
+        const float zz = z * z;
+        const float yy = y * y;
+        s = s + zz;
+        s = s + yy;
+        const float len = LenK(s, 0x024f04c0, 0x024f04c4);
+        const bool small = !(len >= K(0x024f04b4));
+        const float hi = MaxSS(lo, f30);
+        alignas(16) float res[4];
+        _mm_store_ps(res, DivRcp(_mm_setr_ps(x, y, z, r12c), small ? _mm_loadu_ps(ones) : _mm_set1_ps(len)));
+        const float* n = small ? fdir : res;
+        const float nx = n[0], ny = n[1], nz = n[2];
+        const float t0 = nx * f20;
+        float dot = nz * f28;
+        const float t2 = ny * f24;
+        dot = dot + t0;
+        float clo = K(0x024f04bc);
+        if (lo > K(0x024f04b4)) {
+            clo = 0.0f;
+            if (!(lo >= K(0x024f04e0))) {
+                clo = FSin(lo * K(0x024f04d8));
+            }
+        }
+        float chi = K(0x024f04bc);
+        dot = dot + t2;
+        if (hi > K(0x024f04b4)) {
+            chi = 0.0f;
+            if (!(hi >= K(0x024f04e0))) {
+                chi = FSin(hi * K(0x024f04d8));
+            }
+        }
+        const bool le_lo = !(dot > clo);
+        if (dot >= chi && le_lo) {
+            out = {Bits(nx), Bits(ny), Bits(nz), Bits(r12c)};
+            return true;
+        }
+        float ax, ay, az;
+        float g = AbsBits(dot);
+        g = g + K(0x024f04dc);
+        g = AbsBits(g);
+        if (g >= K(0x024f04b4)) {
+            const float b1 = ny * f28;
+            const float b3 = nx * f24;
+            float c0 = nz * f24;
+            const float b2 = nz * f20;
+            c0 = c0 - b1;
+            float c1 = nx * f28;
+            c1 = c1 - b2;
+            float c2 = ny * f20;
+            c2 = c2 - b3;
+            float q = c0 * c0;
+            const float q1 = c1 * c1;
+            q = q + q1;
+            const float q2 = c2 * c2;
+            q = q + q2;
+            const float k = InvLen(q);
+            ax = k * c0;
+            ay = k * c1;
+            az = k * c2;
+        } else {
+            float e0 = f20 + K(0x024f04dc);
+            float q = f24 * f24;
+            const float q2 = f28 * f28;
+            q = q + q2;
+            e0 = e0 * e0;
+            q = e0 + q;
+            float ox = R<float>(F + 0x40), oz;
+            if (q > K(0x024f04b4)) {
+                ox = ox + K(0x024f04e4);
+                oz = R<float>(F + 0x48);
+            } else {
+                oz = K(0x024f04e4) + R<float>(F + 0x48);
+            }
+            const float px = r120 - ox;
+            const float pz = r128 - oz;
+            const float py = r124 - R<float>(F + 0x44);
+            float s3 = px * px;
+            const float pzz = pz * pz;
+            s3 = s3 + pzz;
+            const float pyy = py * py;
+            s3 = s3 + pyy;
+            const float k = InvLen(s3);
+            const float ky = k * py, kz = k * pz, kx = k * px;
+            float c0 = kz * f24;
+            const float m4 = ky * f28;
+            float c1a = kz * f20;
+            float c2 = ky * f20;
+            c0 = c0 - m4;
+            const float m5 = kx * f28;
+            const float m6 = kx * f24;
+            const float c1 = m5 - c1a;
+            c2 = c2 - m6;
+            float q3 = c0 * c0;
+            const float q4 = c1 * c1;
+            q3 = q4 + q3;
+            const float q5 = c2 * c2;
+            q3 = q3 + q5;
+            const float k2 = InvLen(q3);
+            ax = k2 * c0;
+            ay = k2 * c1;
+            az = k2 * c2;
+        }
+        float angle = (clo < dot) ? lo : hi;
+        angle = angle * K(0x024f04d8);
+        alignas(16) float qv[4];
+        reinterpret_cast<void(PS4_SYSV_ABI*)(float, float, float, float, u64)>(Global(0x0126d960))(ax, ay, az, angle, reinterpret_cast<u64>(qv));
+        const float q0 = qv[0], q1 = qv[1], q2 = qv[2], q3 = qv[3];
+        float A = q3 * f20;
+        A = A - q2 * f24;
+        A = A + q1 * f28;
+        float B = q2 * f20;
+        B = B - q0 * f28;
+        B = B + q3 * f24;
+        float C = q0 * f24;
+        C = C - q1 * f20;
+        C = q3 * f28 + C;
+        float D = Neg2(f24 * q1);
+        D = D - (q2 * f28 + q0 * f20);
+        float X = C * q1 - (B * q2 + D * q0);
+        X = A * q3 + X;
+        float Y = B * q3 - (C * q0 + D * q1);
+        Y = A * q2 + Y;
+        float Z = B * q0 + (C * q3 - D * q2);
+        Z = Z - A * q1;
+        float Wv = A * q0 + (C * q2 + B * q1);
+        Wv = D * q3 + Wv;
+        out = {Bits(X), Bits(Y), Bits(Z), Bits(Wv)};
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+float Neg2(float v) {
+    return std::bit_cast<float>(std::bit_cast<u32>(v) ^ R<u32>(Global(0x0251d8a0)));
+}
+/// Lanes 0 / 1 of `v` made positive where 0 < lane (else sign flipped), lanes 2 / 3 by lane 1's test: the engine's packed abs.
+__m128 PackedAbs(__m128 v) {
+    alignas(16) float a[4], n[4], r[4];
+    _mm_store_ps(a, v);
+    _mm_store_ps(n, _mm_xor_ps(v, Vec(0x0251d8a0)));
+    const bool m0 = 0.0f < a[0], m1 = 0.0f < a[1];
+    r[0] = m0 ? a[0] : n[0];
+    r[1] = m1 ? a[1] : n[1];
+    r[2] = m1 ? a[2] : n[2];
+    r[3] = m1 ? a[3] : n[3];
+    return _mm_load_ps(r);
+}
+/// The box shape's inside margin (0x01372ee0 turns the offset into the box's frame by angle -F + 0x10): min over the three axes of |size| - |offset|,
+/// and the largest |size|; false when outside.
+__attribute__((target("sse4.1"))) bool BoxMargin(u64 F, u64 rb, float& margin, float& biggest) {
+    const __m128 m = Vec(0x0251d8a0);
+    alignas(16) float dv[4];
+    {
+        alignas(16) float p[4] = {R<float>(rb + 0x120), R<float>(rb + 0x124), 0.0f, 0.0f};
+        _mm_store_ps(dv, _mm_sub_ps(_mm_loadu_ps(reinterpret_cast<const float*>(F + 0x40)), _mm_load_ps(p)));
+    }
+    const __m128 d = _mm_load_ps(dv);
+    const float dz0 = R<float>(F + 0x48) - R<float>(rb + 0x128);
+    alignas(16) float o[4];
+    {
+        const __m128 arg = _mm_xor_ps(_mm_set_ss(R<float>(F + 0x10)), m);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(__m128, u64)>(Global(0x01372ee0))(arg, reinterpret_cast<u64>(o));
+    }
+    const __m128 o0 = _mm_set_ss(o[0]), o1 = _mm_set_ss(o[1]), o2 = _mm_set_ss(o[2]), o3 = _mm_set_ss(o[3]);
+    const __m128 dz = _mm_set_ss(dz0);
+    __m128 x0 = _mm_movehdup_ps(d);                       // (d1, d1, d3, d3)
+    __m128 x2 = _mm_mul_ss(o3, d);                        // o3*d0
+    __m128 x4 = _mm_insert_ps(dz, d, 0x1c);               // (dz, d0, 0, 0)
+    __m128 x10 = dz;
+    const __m128 x7 = _mm_insert_ps(o2, o0, 0x10);        // (o2, o0, 0, 0)
+    __m128 x3 = _mm_mul_ss(o2, x0);                       // o2*d1
+    __m128 x6 = _mm_mul_ss(o2, x10);                      // o2*dz
+    x2 = _mm_sub_ss(x2, x3);
+    x3 = _mm_mul_ss(o1, dz);
+    const __m128 x9 = _mm_add_ss(x2, x3);                 // P
+    x3 = _mm_castpd_ps(_mm_load_sd(reinterpret_cast<const double*>(o))); // (o0, o1, 0, 0)
+    x2 = _mm_insert_ps(x0, dz, 0x10);                     // (d1, dz, d3, d3)
+    x0 = _mm_mul_ss(x0, o1);
+    x3 = _mm_mul_ps(x3, x4);
+    x4 = _mm_insert_ps(o3, o3, 0x10);                     // (o3, o3, 0, 0)
+    x0 = _mm_xor_ps(x0, m);
+    x2 = _mm_mul_ps(x4, x2);
+    x4 = _mm_mul_ps(x7, d);
+    __m128 x5 = _mm_mul_ss(_mm_set_ss(o[0]), d);         // o0*d0
+    x3 = _mm_sub_ps(x4, x3);
+    x5 = _mm_add_ss(x6, x5);
+    x4 = _mm_xor_ps(o1, m);                               // (-o1, m1, m2, m3)
+    x2 = _mm_add_ps(x3, x2);                              // V
+    x3 = _mm_xor_ps(x7, m);                               // (-o2, -o0, ..)
+    x10 = _mm_sub_ss(x0, x5);                             // Q
+    x6 = _mm_insert_ps(x4, o3, 0x10);                     // (-o1, o3, ..)
+    const __m128 x11 = _mm_movehdup_ps(x3);               // (-o0, -o0, ..)
+    x0 = _mm_shuffle_ps(x2, x2, 0xe1);                    // (V1, V0, V2, V3)
+    x5 = _mm_moveldup_ps(x10);
+    x4 = _mm_insert_ps(x11, x4, 0x10);                    // (-o0, -o1, ..)
+    x0 = _mm_mul_ps(x0, x6);
+    x6 = _mm_insert_ps(o3, x3, 0x1c);                     // (o3, -o2, 0, 0)
+    x3 = _mm_mul_ss(x10, x3);                             // Q*(-o2)
+    x4 = _mm_mul_ps(x5, x4);
+    x5 = _mm_moveldup_ps(x9);
+    x5 = _mm_mul_ps(x5, x6);
+    x6 = _mm_mul_ps(x2, x7);
+    x4 = _mm_sub_ps(x4, x6);
+    x0 = _mm_addsub_ps(x4, x0);
+    x4 = _mm_add_ps(x0, x5);
+    x0 = _mm_sub_ps(x0, x5);
+    x0 = _mm_blend_ps(x4, x0, 0x2);
+    x4 = PackedAbs(x0);                                   // |R0|, |R1|
+    const __m128 size = PackedAbs(_mm_castpd_ps(_mm_load_sd(reinterpret_cast<const double*>(F + 4)))); // |F4|, |F8|
+    x0 = _mm_movehdup_ps(x2);
+    __m128 x1 = _mm_mul_ss(x2, x11);                      // V0*(-o0)
+    x2 = _mm_mul_ss(x9, o1);                              // P*o1
+    x0 = _mm_mul_ss(x0, o3);                              // V1*o3
+    x0 = _mm_add_ss(x0, x3);
+    x0 = _mm_sub_ss(x0, x1);
+    const __m128 ab = Vec(0x0251d8b0);
+    x0 = _mm_sub_ss(x0, x2);                              // Rz
+    x1 = _mm_and_ps(x0, ab);
+    x0 = _mm_and_ps(_mm_set_ss(R<float>(F + 0xc)), ab);  // |Fc|
+    x2 = _mm_sub_ps(size, x4);
+    x1 = _mm_sub_ss(x0, x1);
+    x1 = _mm_set_ss(MinSS(_mm_cvtss_f32(x2), _mm_cvtss_f32(x1)));
+    x2 = _mm_movehdup_ps(x2);
+    margin = MinSS(_mm_cvtss_f32(x2), _mm_cvtss_f32(x1));
+    if (!(margin > 0.0f)) {
+        return false;
+    }
+    alignas(16) float sz[4];
+    _mm_store_ps(sz, size);
+    biggest = MaxSS(MaxSS(sz[0], sz[1]), _mm_cvtss_f32(x0));
+    return true;
+}
+/// The field's falloff: ((K4dc + F68) * ratio + K4bc) * F34.
+float Falloff(u64 F, float ratio) {
+    float a = K(0x024f04dc) + R<float>(F + 0x68);
+    a = a * ratio;
+    a = a + K(0x024f04bc);
+    return a * R<float>(F + 0x34);
+}
+/// One entry's push from field F: the magnitude by shape, the direction by kind; false = no push. dir defaults (0, 1, 0, 0).
+bool FieldPush(u64 F, u64 rb, float& mag, FieldDir& dir) {
+    mag = 0.0f;
+    dir = {0, 0x3f800000u, 0, 0};
+    const u32 shape = R<u32>(F);
+    const float r = R<float>(F + 4);
+    float dist = 0.0f;
+    switch (shape) {
+    case 0: {
+        float x = R<float>(F + 0x40) - R<float>(rb + 0x120);
+        float y = R<float>(F + 0x44) - R<float>(rb + 0x124);
+        float z = R<float>(F + 0x48) - R<float>(rb + 0x128);
+        x = x * x;
+        y = y * y;
+        float s = y + x;
+        z = z * z;
+        s = s + z;
+        const float len = LenK(s, 0x024f04c0, 0x024f04c4);
+        dist = (0.0f < s) ? len : 0.0f;
+        if (dist >= r) {
+            return false; // the engine's default with magnitude 0
+        }
+        mag = Falloff(F, dist / r);
+        break;
+    }
+    case 1: {
+        float margin = 0.0f, biggest = 0.0f;
+        if (!BoxMargin(F, rb, margin, biggest)) {
+            return false;
+        }
+        mag = Falloff(F, margin / biggest);
+        break;
+    }
+    case 2:
+    case 3: {
+        const float ady = AbsBits(R<float>(F + 0x44) - R<float>(rb + 0x124));
+        if (ady > R<float>(F + (shape == 2 ? 0x8 : 0x14))) {
+            return false;
+        }
+        const float x = R<float>(rb + 0x120) - R<float>(F + 0x40);
+        const float z = R<float>(rb + 0x128) - R<float>(F + 0x48);
+        const float xx = x * x;
+        const float zz = z * z;
+        const float s = zz + xx;
+        const float len = LenK(s, 0x024f04c0, 0x024f04c4);
+        if (shape == 2) {
+            if (len >= r) {
+                return false;
+            }
+            mag = Falloff(F, len / r);
+            break;
+        }
+        const float R10 = R<float>(F + 0x10);
+        if (len >= R10) {
+            return false;
+        }
+        if (!(len > K(0x024f04b4)) || !(K(0x024f04d4) > R<float>(F + 0x18))) {
+            mag = R<float>(F + 0x34);
+            break;
+        }
+        const float inv = K(0x024f04bc) / len;
+        const float t0 = x * r;
+        const float t1 = z * R<float>(F + 0xc);
+        float c = t1 + t0;
+        c = c * inv;
+        const float lim = FSin(R<float>(F + 0x18) * K(0x024f04d8));
+        if (!(c > lim)) {
+            mag = 0.0f;
+            dir = {0, 0x3f800000u, 0, 0};
+            return true; // the engine pushes nothing here (magnitude 0)
+        }
+        mag = Falloff(F, len / R10);
+        break;
+    }
+    default:
+        return false;
+    }
+    if (!(mag > K(0x024f04e8))) {
+        return true; // default direction, this magnitude
+    }
+    FieldDir d{};
+    if (FieldDirection(F, rb, d)) {
+        dir = d;
+    }
+    return true;
+}
+void BeforeFields(u64 p, float dt) {
+    const u64 m = R<u64>(p + 0x30);
+    G::SpinLock(m + 0x24);
+    CallA(0x01aa6690, m + 0x28);
+    CallA(0x01aa67c0, m + 0x40);
+    const u32 pn = R<u32>(m + 0x48);
+    const u64 pd = R<u64>(m + 0x40);
+    for (u32 k = 0; k < pn; ++k) {
+        const u64 e = pd + 16ull * k;
+        const u64 o = R<u64>(e + 8);
+        if (R<u32>(e) != 0) {
+            G::ArrayPush8(m + 0x10, o);
+            G::AddRef(o);
+            continue;
+        }
+        const u32 n = R<u32>(m + 0x18);
+        for (u32 i = 0; i < n; ++i) {
+            const u64 items = R<u64>(m + 0x10);
+            if (R<u64>(items + 8ull * i) != o) {
+                continue;
+            }
+            if (o != 0) {
+                W<u64>(items + 8ull * i, 0);
+                G::Release(o);
+            }
+            const u64 d = R<u64>(m + 0x10);
+            CallA(0x024bf538, d + 8ull * i, d + 8ull * i + 8, u64{(R<u32>(m + 0x18) - i - 1) * 8u});
+            W<u32>(m + 0x18, R<u32>(m + 0x18) - 1);
+            break;
+        }
+    }
+    Pending16Clear(m + 0x40);
+    G::ArrayUnlock(m + 0x40);
+    CallA(0x01aa6690, m + 0x58);
+    const u32 fresh = R<u32>(m + 0x60);
+    for (u32 k = 0; k < fresh; ++k) {
+        CallA(0x01aa68f0, m + 0x28, R<u64>(m + 0x58) + 0x80ull * k);
+    }
+    {
+        const u32 room = R<u32>(m + 0x64);
+        W<u32>(m + 0x60, 0);
+        if (room != 0) {
+            W<u32>(m + 0x64, 0);
+            const u64 data = R<u64>(m + 0x58);
+            u64 nb;
+            if (data != 0) {
+                const u32 header = R<u32>(data - 0x10);
+                const u64 owner = (header & 0xff) == 10 ? G::AllocatorAt(header >> 16) : 0;
+                nb = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(G::Vcall(owner, 0x28))(owner, data, 0, 0x10, 1);
+            } else {
+                const u64 owner = G::AllocatorAt(R<u32>(m + 0x68));
+                nb = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(G::Vcall(owner, 0x20))(owner, 0, 0x10, 1);
+            }
+            W<u64>(m + 0x58, nb);
+        }
+    }
+    G::ArrayUnlock(m + 0x58);
+    const u32 nf = R<u32>(m + 0x30);
+    if (nf != 0) {
+        const u32 ni = R<u32>(m + 0x18);
+        const float scale = dt * K(0x024f04d0);
+        const u64 mgr = R<u64>(R<u64>(Global(App)) + 0xb0);
+        for (u32 f = 0; f < nf; ++f) {
+            const u64 F = R<u64>(m + 0x28) + 0x80ull * static_cast<s32>(f);
+            if (R<float>(F + 0x70) <= 0.0f && ni != 0) {
+                for (u32 j = 0; j < ni; ++j) {
+                    const u64 e = R<u64>(R<u64>(m + 0x10) + 8ll * static_cast<s32>(j));
+                    if ((R<u8>(e + 0x34) & 1) != 0) {
+                        continue;
+                    }
+                    const u64 rb = R<u64>(e + 0x28);
+                    CallA(0x01a98f60, e + 0x50, rb);
+                    const u64 body = R<u64>(e + 0x50);
+                    if (body == 0 || (R<u32>(body + 0xac) | 2) != 3) {
+                        continue;
+                    }
+                    float mag = 0.0f;
+                    FieldDir dir{};
+                    if (!FieldPush(F, rb, mag, dir)) {
+                        mag = 0.0f;
+                        dir = {0, 0x3f800000u, 0, 0};
+                    }
+                    float m2 = mag * R<float>(e + 0x38);
+                    if (!(m2 > K(0x024f04b4))) {
+                        continue;
+                    }
+                    alignas(16) u8 msg[0x40] = {};
+                    const u64 mp = reinterpret_cast<u64>(msg);
+                    W<u64>(mp, Global(0x026d7498));
+                    W<u32>(mp + 8, 3);
+                    W<u32>(mp + 0xc, 0x40);
+                    const u32 name = NameHold(body);
+                    W<u32>(mp + 0x10, name);
+                    m2 = m2 * scale;
+                    W<float>(mp + 0x24, m2 * std::bit_cast<float>(dir.y));
+                    W<float>(mp + 0x20, m2 * std::bit_cast<float>(dir.x));
+                    W<float>(mp + 0x28, m2 * std::bit_cast<float>(dir.z));
+                    W<u32>(mp + 0x2c, dir.w);
+                    const float e44 = R<float>(e + 0x44), e40 = R<float>(e + 0x40), e48 = R<float>(e + 0x48);
+                    for (u32 c = 0; c < 3; ++c) {
+                        float v = e44 * R<float>(rb + 0x80 + 4 * c) + e40 * R<float>(rb + 0x70 + 4 * c);
+                        v = v + e48 * R<float>(rb + 0x90 + 4 * c);
+                        v = v + R<float>(rb + 0xa0 + 4 * c);
+                        W<float>(mp + 0x30 + 4 * c, v);
+                    }
+                    W<u32>(mp + 0x3c, 0x3f800000u);
+                    CallA(0x017be990, mgr, mp, u64{1});
+                    W<u64>(mp, Global(0x026d3e38));
+                    if (name != 0) {
+                        G::NameUnref(name);
+                        W<u32>(mp + 0x10, 0);
+                    }
+                    const u32 name2 = NameHold(body);
+                    Record7(mgr, name2);
+                    G::NameUnref(name2);
+                }
+            }
+            const float t = R<float>(F + 0x70);
+            W<float>(F + 0x6c, R<float>(F + 0x6c) - dt);
+            W<float>(F + 0x70, t - dt);
+        }
+        for (s32 i = static_cast<s32>(nf) - 1; i >= 0; --i) {
+            const u64 d = R<u64>(m + 0x28);
+            const u64 F = d + 0x80ull * static_cast<u32>(i);
+            if (K(0x024f04b4) >= R<float>(F + 0x6c)) {
+                CallA(0x024bf538, F, F + 0x80, u64{(R<u32>(m + 0x30) - static_cast<u32>(i) - 1) * 0x80u});
+                W<u32>(m + 0x30, R<u32>(m + 0x30) - 1);
+            }
+        }
+    }
+    G::ArrayUnlock(m + 0x28);
+    G::SpinUnlock(m + 0x24);
+}
+
+// ---- H / I: the + 0x38 set: entries whose chain length (+ 0x28, next + 0x38) changed leave the list and are re-added (0x01bfbe60); pending adds
+// (0x01bfbe60) / removes; then each entry's step (virtual + 0x50) and, for live ones of class 0x0689e690 (0x01c33360), its object + 0x28 synced to the
+// world (0x01d1c3b0, under the world read lock) ----
+u64 LocalAlloc(u32 bytes, u32 alloc) {
+    const u64 owner = G::AllocatorAt(alloc);
+    return reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(G::Vcall(owner, 0x20))(owner, bytes, 8, 1);
+}
+/// A pointer appended to a local list (data, count, cap): growth (count / 2 + 1 up to 0x80000), header owner or the thread allocator.
+void LocalPush(u64& data, u32& count, u32& cap, u64 v, u32 alloc) {
+    const u32 at = count;
+    ++count;
+    if (count > cap) {
+        u32 step = (count >> 1) + 1;
+        step = step < 0x80000 ? step : 0x80000;
+        cap = step + count;
+        cap = cap < 0x1fffffffu ? cap : 0x1fffffffu;
+        if (data != 0) {
+            const u32 header = R<u32>(data - 0x10);
+            const u64 owner = (header & 0xff) == 10 ? G::AllocatorAt(header >> 16) : 0;
+            data = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(G::Vcall(owner, 0x28))(owner, data, u64{cap} * 8, 8, 1);
+        } else {
+            data = LocalAlloc(cap * 8, alloc);
+        }
+    }
+    W<u64>(data + 8ull * at, v);
+}
+/// Item i of an object array (data + 0x10 of m) cleared, released and closed up (memmove), the count down.
+void ItemRemove(u64 m, u32 i) {
+    const u64 slot = R<u64>(m + 0x10) + 8ull * i;
+    if (const u64 x = R<u64>(slot); x != 0) {
+        W<u64>(slot, 0);
+        G::Release(x);
+    }
+    const u64 d = R<u64>(m + 0x10);
+    CallA(0x024bf538, d + 8ull * i, d + 8ull * i + 8, u64{(R<u32>(m + 0x18) - i - 1) * 8u});
+    W<u32>(m + 0x18, R<u32>(m + 0x18) - 1);
+}
+/// The engine's class test by its parent chain (+ 0x18, then each parent's first word).
+bool ClassChain(u64 o, u64 class_global) {
+    const u64 target = R<u64>(Global(class_global));
+    u64 c = R<u64>(o + 0x18);
+    if (c == target) {
+        return true;
+    }
+    do {
+        c = R<u64>(c);
+        if (c == target) {
+            return true;
+        }
+    } while (c != 0);
+    return false;
+}
+void BeforeSetH(u64 p) {
+    const u64 m = R<u64>(p + 0x38);
+    CallA(0x01bfc0e0, m + 0x10);
+    const u32 alloc = G::ThreadAllocatorIndex();
+    const u32 n = R<u32>(m + 0x18);
+    u64 local = n != 0 ? LocalAlloc(n * 8, alloc) : 0;
+    u32 count = 0, cap = n;
+    for (s32 i = static_cast<s32>(n) - 1; i >= 0; --i) {
+        const u32 iu = static_cast<u32>(i);
+        const u64 o = R<u64>(R<u64>(m + 0x10) + 8ull * iu);
+        u32 c = 0;
+        for (u64 x = R<u64>(o + 0x28); x != 0; x = R<u64>(x + 0x38)) {
+            ++c;
+        }
+        if (c == R<u32>(o + 0x34)) {
+            continue;
+        }
+        LocalPush(local, count, cap, o, alloc);
+        W<u32>(R<u64>(R<u64>(m + 0x10) + 8ull * iu) + 0x34, c);
+        ItemRemove(m, iu);
+    }
+    for (u32 j = 0; j < count; ++j) {
+        CallA(0x01bfbe60, m, R<u64>(local + 8ull * j));
+    }
+    G::FreeBlock(local);
+    CallA(0x01bfc210, m + 0x28);
+    const u32 pn = R<u32>(m + 0x30);
+    const u64 pd = R<u64>(m + 0x28);
+    for (u32 k = 0; k < pn; ++k) {
+        const u64 o = R<u64>(pd + 16ull * k + 8);
+        if (R<u32>(pd + 16ull * k) != 0) {
+            CallA(0x01bfbe60, m, o);
+            continue;
+        }
+        G::AddRef(o);
+        s32 at = -1;
+        const u32 cnt = R<u32>(m + 0x18);
+        const u64 items = R<u64>(m + 0x10);
+        for (u32 i = 0; i < cnt; ++i) {
+            if (R<u64>(items + 8ull * i) == o) {
+                at = static_cast<s32>(i);
+                break;
+            }
+        }
+        G::Release(o);
+        if (at >= 0) {
+            ItemRemove(m, static_cast<u32>(at));
+        }
+    }
+    Pending16Clear(m + 0x28);
+    G::ArrayUnlock(m + 0x28);
+    const u32 n2 = R<u32>(m + 0x18);
+    if (n2 != 0) {
+        u64 list = LocalAlloc(n2 * 8, alloc);
+        u32 cnt = 0, room = n2;
+        for (u32 i = 0; i < n2; ++i) {
+            G::VcallVoid(R<u64>(R<u64>(m + 0x10) + 8ll * static_cast<s32>(i)), 0x50);
+            const u64 o = R<u64>(R<u64>(m + 0x10) + 8ll * static_cast<s32>(i));
+            if (!ClassChain(o, 0x0689e690) || static_cast<u32>(CallA(0x01c33360, o)) == 0) {
+                continue;
+            }
+            LocalPush(list, cnt, room, R<u64>(R<u64>(R<u64>(m + 0x10) + 8ll * static_cast<s32>(i)) + 0x28), alloc);
+        }
+        for (u32 j = 0; j < cnt; ++j) {
+            WorldCall(0x01d1c3b0, R<u64>(list + 8ll * static_cast<s32>(j)));
+        }
+        G::FreeBlock(list);
+    }
+    G::SpinUnlock(m + 0x24);
+}
+
+// ---- J: the + 0x48 set, kept sorted by chain depth (+ 0x38: links through + 0x50 objects whose component of class 0x0689eb68 leads on): entries
+// whose depth changed are re-added (0x01bfe880); pending adds go in at their depth, removes leave; then each entry's tick (0x01c3cb20, step time) ----
+u32 ChainDepth(u64 o) {
+    u32 c = 0;
+    u64 node = R<u64>(o + 0x50);
+    while (node != 0) {
+        const u64 target = R<u64>(Global(0x0689eb68));
+        CallA(0x0120d030, node + 0x30);
+        u64 sel = 0;
+        const u32 cnt = R<u32>(node + 0x60);
+        if (cnt != 0) {
+            const u64 data = R<u64>(node + 0x58);
+            for (u32 k = 0; k < cnt; ++k) {
+                const u64 x = R<u64>(data + 8ll * static_cast<s32>(k));
+                if (x == 0) {
+                    continue;
+                }
+                u64 cls = R<u64>(x + 0x18);
+                bool hit = cls == target;
+                if (!hit) {
+                    do {
+                        cls = R<u64>(cls);
+                        hit = cls == target;
+                    } while (!hit && cls != 0);
+                }
+                if (hit) {
+                    sel = x;
+                    break;
+                }
+            }
+        }
+        ++c;
+        std::atomic_ref<s32>(*reinterpret_cast<s32*>(node + 0x30)).fetch_sub(1);
+        if (sel == 0) {
+            break;
+        }
+        node = R<u64>(sel + 0x50);
+    }
+    return c;
+}
+void BeforeSetJ(u64 p) {
+    const u64 m = R<u64>(p + 0x48);
+    G::SpinLock(m + 0x24);
+    const u32 alloc = G::ThreadAllocatorIndex();
+    const u32 n = R<u32>(m + 0x18);
+    u64 local = n != 0 ? LocalAlloc(n * 8, alloc) : 0;
+    u32 count = 0, cap = n;
+    for (s32 i = static_cast<s32>(n) - 1; i >= 0; --i) {
+        const u32 iu = static_cast<u32>(i);
+        const u64 o = R<u64>(R<u64>(m + 0x10) + 8ull * iu);
+        const u32 old = R<u32>(o + 0x38);
+        const u32 c = ChainDepth(o);
+        W<u32>(o + 0x38, c);
+        if (old == c) {
+            continue;
+        }
+        LocalPush(local, count, cap, R<u64>(R<u64>(m + 0x10) + 8ull * iu), alloc);
+        ItemRemove(m, iu);
+    }
+    for (u32 j = 0; j < count; ++j) {
+        CallA(0x01bfe880, m, R<u64>(local + 8ll * static_cast<s32>(j)));
+    }
+    G::FreeBlock(local);
+    CallA(0x01bfe980, m + 0x28);
+    const u32 pn = R<u32>(m + 0x30);
+    const u64 pd = R<u64>(m + 0x28);
+    for (u32 k = 0; k < pn; ++k) {
+        const u64 o = R<u64>(pd + 16ull * k + 8);
+        if (R<u32>(pd + 16ull * k) == 0) {
+            const u32 cnt = R<u32>(m + 0x18);
+            const u64 items = R<u64>(m + 0x10);
+            for (u32 i = 0; i < cnt; ++i) {
+                if (R<u64>(items + 8ll * static_cast<s32>(i)) == o) {
+                    ItemRemove(m, i);
+                    break;
+                }
+            }
+            continue;
+        }
+        const u32 c = ChainDepth(o);
+        W<u32>(o + 0x38, c);
+        const u32 cnt = R<u32>(m + 0x18);
+        u32 at = 0;
+        if (cnt != 0) {
+            const u64 items = R<u64>(m + 0x10);
+            for (at = 0; at < cnt; ++at) {
+                if (R<u32>(R<u64>(items + 8ll * static_cast<s32>(at)) + 0x38) > c) {
+                    break;
+                }
+            }
+        }
+        alignas(16) u64 hold[2] = {o, 0};
+        G::AddRef(o);
+        if (at == cnt) {
+            CallA(0x01bfeb90, m + 0x10, reinterpret_cast<u64>(&hold[0]));
+        } else {
+            const u32 tail = cnt - at;
+            const u32 total = R<u32>(m + 0x18);
+            W<u32>(m + 0x18, total + 1);
+            if (total + 1 > R<u32>(m + 0x1c)) {
+                GrowArray(m + 0x10, total + 1, 0x80000, 8, 8, 0);
+            }
+            const u64 d = R<u64>(m + 0x10);
+            CallA(0x024bf538, d + 8ull * at + 8, d + 8ull * at, u64{tail * 8u});
+            W<u64>(R<u64>(m + 0x10) + 8ull * at, o);
+            G::AddRef(o);
+        }
+        hold[0] = 0;
+        G::Release(o);
+    }
+    Pending16Clear(m + 0x28);
+    G::ArrayUnlock(m + 0x28);
+    const u32 n3 = R<u32>(m + 0x18);
+    if (n3 != 0) {
+        const float dt = R<float>(R<u64>(Global(App)) + 0x19c);
+        for (u32 i = 0; i < n3; ++i) {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float)>(Global(0x01c3cb20))(R<u64>(R<u64>(m + 0x10) + 8ll * static_cast<s32>(i)), dt);
+        }
+    }
+    G::SpinUnlock(m + 0x24);
+}
+
+bool Skip(const char* part) { // debug only: TLG_TRICO_BEFORE_SKIP=a,b,c,d,f,g,h,j leaves that section undone
+    return EnvHas("TLG_TRICO_BEFORE_SKIP", part);
+}
+void BeforeBody(u64 p) {
+    using C = std::chrono::steady_clock;
+    C::time_point t[9];
+    t[0] = C::now();
+    if (!Skip("a")) BeforeMessages(p);
+    t[1] = C::now();
+    if (!Skip("b")) BeforeListB(p);
+    t[2] = C::now();
+    if (!Skip("c")) BeforePairs(p);
+    t[3] = C::now();
+    const float dt = R<float>(R<u64>(Global(App)) + 0x19c);
+    if (!Skip("d")) BeforeSwings(p, dt);
+    t[4] = C::now();
+    if (!Skip("f")) BeforePushes(p);
+    t[5] = C::now();
+    const float dt2 = R<float>(R<u64>(Global(App)) + 0x19c);
+    if (!(K(0x024f04b4) >= dt2) && !Skip("g")) {
+        BeforeFields(p, dt2);
+    }
+    t[6] = C::now();
+    if (!Skip("h")) BeforeSetH(p);
+    t[7] = C::now();
+    if (!Skip("j")) BeforeSetJ(p);
+    t[8] = C::now();
+    const auto us = [&](int i) { return static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(t[i + 1] - t[i]).count()); };
+    const long long total = static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(t[8] - t[0]).count());
+    if (total > 300) { // debug: slow frames of the just-before body, per section
+        std::fprintf(stdout, "Trico before slow: %lld us (a %lld b %lld c %lld d %lld f %lld g %lld h %lld j %lld)\n", total, us(0), us(1), us(2), us(3),
+                     us(4), us(5), us(6), us(7));
+        std::fflush(stdout);
+    }
+}
+
 } // namespace
 
 u64 PS4_SYSV_ABI JustAfter(u64, u64, u64, u64, u64, u64, u64, u64) {
@@ -2390,6 +3967,29 @@ u64 PS4_SYSV_ABI Gather(u64 m, u64, u64, u64, u64, u64, u64, u64) {
     return Handled | 1;
 }
 
+std::atomic<u64> before_ns{0};
+u64 PS4_SYSV_ABI Before(u64 p, u64, u64, u64, u64, u64, u64, u64) {
+    // Opt-in (TLG_TRICO_BEFORE=1) until the port race it exposes is fixed: with ours the heaviest save crashed 2 of 4 runs in the G-buffer draws,
+    // and the engine's own body crashes there too when it runs 1.5 ms late (TLG_TRICO_BEFORE_DELAY_US=1500), so the bug is a timing race elsewhere.
+    static const bool opted = EnvOne("TLG_TRICO_BEFORE");
+    if (!opted || Off("before") || Verify("before")) {
+        before_engine.fetch_add(1, std::memory_order_relaxed);
+        if (const char* d = std::getenv("TLG_TRICO_BEFORE_DELAY_US"); d != nullptr) { // debug: engine body after a busy wait
+            const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(std::atoi(d));
+            while (std::chrono::steady_clock::now() < until) {
+                _mm_pause();
+            }
+        }
+        return 0;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    BeforeBody(p);
+    before_ns.fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),
+                        std::memory_order_relaxed);
+    before_runs.fetch_add(1, std::memory_order_relaxed);
+    return Handled | 1;
+}
+
 u64 PS4_SYSV_ABI AnimPost(u64, u64, u64, u64, u64, u64, u64, u64) {
     if (Off("anim") || Verify("anim")) {
         anim_engine.fetch_add(1, std::memory_order_relaxed);
@@ -2409,6 +4009,7 @@ u64 FindHandler(const char* name) {
     static const Entry table[] = {
         {"trico_after", reinterpret_cast<u64>(&JustAfter)},
         {"trico_gather", reinterpret_cast<u64>(&Gather)},
+        {"trico_before", reinterpret_cast<u64>(&Before)},
         {"trico_gather_v_ray0", reinterpret_cast<u64>(&GatherRayStart)},
         {"trico_gather_v_ray1", reinterpret_cast<u64>(&GatherRayCast)},
         {"trico_gather_v_stick", reinterpret_cast<u64>(&GatherStick)},
@@ -2448,6 +4049,7 @@ u64 FindHandler(const char* name) {
 nlohmann::json Report() {
     nlohmann::json out;
     out["after"] = {{"ours", after_runs.load()}, {"engine", after_engine.load()}};
+    out["before"] = {{"ours", before_runs.load()}, {"engine", before_engine.load()}, {"ns", before_ns.load()}};
     out["anim"] = {{"ours", anim_runs.load()}, {"engine", anim_engine.load()}};
     out["gather"] = {{"ours", gather_runs.load()},          {"engine", gather_engine.load()},  {"spear_steps", spear_steps.load()},
                      {"sticks", spear_sticks.load()},       {"rays", spear_rays.load()},       {"mesh_hits", spear_mesh_hits.load()},

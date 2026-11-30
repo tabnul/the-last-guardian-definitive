@@ -2171,6 +2171,13 @@
       "mode": "mid",
       "handler": "trico_gather_v_tri",
       "expect": "4989c44d8b6d1049"
+    },
+    {
+      "name": "TricoBefore",
+      "ghidra": "0x1ab07b0",
+      "mode": "call",
+      "handler": "trico_before",
+      "expect": "554889e541574156"
     }
 
 

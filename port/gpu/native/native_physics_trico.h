@@ -3,6 +3,7 @@
 // bodies done by our code (call hooks, native_physics_trico.cpp). The ext object is the post-physics block's + 0x58 (*(0x06832568) + 0x58).
 //
 // Off: TLG_LEGACY_PHYSICS=1 (all of A15) or TLG_LEGACY_TRICO_PHYSICS=1 (this part), or per task TLG_TRICO_PHYSICS_OFF=after,anim,gather,before.
+// Just-before (0x01ab07b0) is opt-in: TLG_TRICO_BEFORE=1 (debug: TLG_TRICO_BEFORE_SKIP=a,b,c,d,f,g,h,j; TLG_TRICO_BEFORE_DELAY_US=n delays the engine body).
 // Verify: TLG_TRICO_PHYSICS_VERIFY=after,anim,gather,before (or all): the engine's task runs and mid hooks at its call sites and stores compare what the
 // engine computes there with what ours computes from the same state (floats bit for bit, branch choices, the objects called).
 
@@ -17,6 +18,8 @@ namespace Core::NativePhysicsTrico {
 u64 PS4_SYSV_ABI JustAfter(u64, u64, u64, u64, u64, u64, u64, u64);
 /// GatherScene_PhysicsStart's body (ghidra 0x01aa06d0): the spear manager (rdi = the ext's + 0x18 object).
 u64 PS4_SYSV_ABI Gather(u64 m, u64, u64, u64, u64, u64, u64, u64);
+/// JustBeforePhysicsStart's body (ghidra 0x01ab07b0): the ext (rdi = *(0x06832568) + 0x58).
+u64 PS4_SYSV_ABI Before(u64 p, u64, u64, u64, u64, u64, u64, u64);
 /// Task:TricoPhysicsExtTick_AnimationPostPhysicsTick (ghidra 0x01249ed0); its hook also runs the K2 census note the address had before (SR2).
 u64 PS4_SYSV_ABI AnimPost(u64, u64, u64, u64, u64, u64, u64, u64);
 
