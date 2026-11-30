@@ -17,6 +17,7 @@
 #include <string_view>
 #include <nlohmann/json.hpp>
 
+#include "common/logging/log.h"
 #include "native/native_ctx_trace.h"
 #include "native/native_draw.h"
 #include "native/native_hooks.h"
@@ -1175,8 +1176,203 @@ u64 PS4_SYSV_ABI DrawLightVolumesEnd(GuestHooks::MidContext*) {
     return 0;
 }
 
+namespace {
+
+// Engine render API descriptors. Texture creation and view publication stay on the
+// existing API so the Vulkan backend sees the same resource and lifetime events.
+struct SetupTextureDesc {
+    u32 width;
+    u32 height;
+    u32 mip_levels;
+    u32 array_size;
+    u32 format;
+    u32 sample_count;
+    u32 sample_quality;
+    u32 usage;
+    u32 bind_flags;
+    u32 cpu_access;
+    u32 misc_flags;
+};
+static_assert(sizeof(SetupTextureDesc) == 0x2c);
+constexpr u32 Texture2DView = 4;
+constexpr u32 PostProcessBindings = 0xa8;
+constexpr u32 BloomBindings = 0x88;
+constexpr u32 BloomMipLevels = 5;
+constexpr u64 SetupCreateTexture2D = 0x02477370;
+constexpr u64 SetupCreateSrv = 0x02493620;
+constexpr u64 SetupCreateUav = 0x024999e0;
+constexpr u64 SetupCreateRtv = 0x02491370;
+constexpr u64 SetupHandled = 1ull << 63;
+
+struct SetupCounters {
+    std::atomic<u64> calls{0};
+    std::atomic<u64> fallback_calls{0};
+    std::atomic<u64> textures{0};
+    std::atomic<u64> srvs{0};
+    std::atomic<u64> uavs{0};
+    std::atomic<u64> rtvs{0};
+    std::atomic<u64> failures{0};
+};
+SetupCounters post_setup, bloom_setup;
+
+struct SetupInput {
+    std::mutex mutex;
+    u64 calls = 0;
+    u32 width = 0;
+    u32 height = 0;
+    u32 option = 0;
+
+    void Observe(u32 new_width, u32 new_height, u32 new_option) {
+        std::lock_guard lock{mutex};
+        width = new_width;
+        height = new_height;
+        option = new_option;
+        ++calls;
+    }
+
+    nlohmann::json Report(std::string_view option_name = {}) {
+        std::lock_guard lock{mutex};
+        nlohmann::json report = {{"calls", calls}, {"width", width}, {"height", height}};
+        if (!option_name.empty()) {
+            report[std::string{option_name}] = option;
+        }
+        return report;
+    }
+};
+SetupInput post_input, bloom_input, smaa_input, tile_setup_input;
+
+bool LegacySetup(std::string_view part) {
+    static const char* off = std::getenv("TLG_LEGACY_ENGINE_POST_SETUP");
+    if (LegacyOn() || (off != nullptr && std::string_view{off} == "1")) {
+        return true;
+    }
+    std::string_view list = off != nullptr ? off : "";
+    while (!list.empty()) {
+        const auto end = list.find(',');
+        if (list.substr(0, end) == part) {
+            return true;
+        }
+        if (end == std::string_view::npos) {
+            break;
+        }
+        list.remove_prefix(end + 1);
+    }
+    return false;
+}
+
+bool RecordSetupResult(s32 result, u64 slot, std::atomic<u64>& count, SetupCounters& stats, std::string_view part,
+                       std::string_view resource) {
+    if (result >= 0 && R<u64>(slot) != 0) {
+        count.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+    stats.failures.fetch_add(1, std::memory_order_relaxed);
+    LOG_ERROR(Core, "A10 {}: failed to create {} (result {:#x})", part, resource, static_cast<u32>(result));
+    return false;
+}
+
+bool CreateSetupTexture(u64 slot, const SetupTextureDesc& desc, SetupCounters& stats, std::string_view part) {
+    const u64 js_device = R<u64>(Device() + 0x2c8);
+    using Create = s32(PS4_SYSV_ABI*)(u64, const SetupTextureDesc*, u64, u64);
+    const s32 result = reinterpret_cast<Create>(Global(SetupCreateTexture2D))(js_device, &desc, 0, slot);
+    return RecordSetupResult(result, slot, stats.textures, stats, part, "texture");
+}
+
+void CreateSetupView(u64 entry, u64 texture, const u32* desc, u64 slot, std::atomic<u64>& count, SetupCounters& stats,
+                     std::string_view part, std::string_view resource) {
+    using Create = s32(PS4_SYSV_ABI*)(u64, const u32*, u64);
+    const s32 result = reinterpret_cast<Create>(Global(entry))(texture, desc, slot);
+    RecordSetupResult(result, slot, count, stats, part, resource);
+}
+
+void CreateSetupSrv(u64 texture, u32 format, u32 mip_levels, u64 slot, SetupCounters& stats, std::string_view part) {
+    const std::array<u32, 6> desc{format, Texture2DView, 0, mip_levels, 0, 0};
+    CreateSetupView(SetupCreateSrv, texture, desc.data(), slot, stats.srvs, stats, part, "SRV");
+}
+
+void CreateSetupUav(u64 texture, u32 format, u32 mip, u64 slot, SetupCounters& stats, std::string_view part) {
+    const std::array<u32, 5> desc{format, Texture2DView, mip, 0, 0};
+    CreateSetupView(SetupCreateUav, texture, desc.data(), slot, stats.uavs, stats, part, "UAV");
+}
+
+u64 PS4_SYSV_ABI PostProcessSetup(u64 bundle, u64 width, u64 height, u64 format, u64, u64, u64, u64) {
+    constexpr std::string_view part = "postprocess";
+    post_input.Observe(static_cast<u32>(width), static_cast<u32>(height), static_cast<u32>(format));
+    if (LegacySetup(part)) {
+        post_setup.fallback_calls.fetch_add(1, std::memory_order_relaxed);
+        return 0;
+    }
+    post_setup.calls.fetch_add(1, std::memory_order_relaxed);
+    const u32 dxgi_format = static_cast<u32>(format);
+    W<u32>(bundle, dxgi_format);
+    const SetupTextureDesc desc{static_cast<u32>(width), static_cast<u32>(height), 1, 1, dxgi_format, 1, 0, 0,
+                                PostProcessBindings, 0, 0};
+    if (CreateSetupTexture(bundle + 0x08, desc, post_setup, part)) {
+        const u64 texture = R<u64>(bundle + 0x08);
+        CreateSetupSrv(texture, dxgi_format, 1, bundle + 0x10, post_setup, part);
+        CreateSetupUav(texture, dxgi_format, 0, bundle + 0x18, post_setup, part);
+        CreateSetupView(SetupCreateRtv, texture, nullptr, bundle + 0x20, post_setup.rtvs, post_setup, part, "RTV");
+    }
+    return SetupHandled;
+}
+
+u64 PS4_SYSV_ABI BloomSetup(u64 bundle, u64 width, u64 height, u64 format, u64, u64, u64, u64) {
+    constexpr std::string_view part = "bloom";
+    bloom_input.Observe(static_cast<u32>(width), static_cast<u32>(height), static_cast<u32>(format));
+    if (LegacySetup(part)) {
+        bloom_setup.fallback_calls.fetch_add(1, std::memory_order_relaxed);
+        return 0;
+    }
+    bloom_setup.calls.fetch_add(1, std::memory_order_relaxed);
+    const u32 dxgi_format = static_cast<u32>(format);
+    const SetupTextureDesc desc{static_cast<u32>(width), static_cast<u32>(height), BloomMipLevels, 1, dxgi_format, 1, 0, 0,
+                                BloomBindings, 0, 0};
+    W<u32>(bundle + 0x60, desc.width);
+    W<u32>(bundle + 0x64, desc.height);
+    if (CreateSetupTexture(bundle, desc, bloom_setup, part)) {
+        const u64 texture = R<u64>(bundle);
+        CreateSetupSrv(texture, dxgi_format, BloomMipLevels, bundle + 0x08, bloom_setup, part);
+        for (u32 mip = 0; mip < BloomMipLevels; ++mip) {
+            CreateSetupUav(texture, dxgi_format, mip, bundle + 0x38 + sizeof(u64) * mip, bloom_setup, part);
+        }
+    }
+    return SetupHandled;
+}
+
+// Observe the original callers so the next replacement can target configurations
+// the game actually uses at startup and on resize.
+u64 PS4_SYSV_ABI SmaaSetupProbe(u64, u64 width, u64 height, u64, u64, u64, u64, u64) {
+    smaa_input.Observe(static_cast<u32>(width), static_cast<u32>(height), 0);
+    return 0;
+}
+
+u64 PS4_SYSV_ABI TileSetupProbe(u64, u64 width, u64 height, u64 flags, u64, u64, u64, u64) {
+    tile_setup_input.Observe(static_cast<u32>(width), static_cast<u32>(height), static_cast<u32>(flags));
+    return 0;
+}
+
+nlohmann::json SetupReport(const SetupCounters& stats) {
+    return {{"calls", stats.calls.load()}, {"fallback_calls", stats.fallback_calls.load()},
+            {"textures", stats.textures.load()}, {"srvs", stats.srvs.load()}, {"uavs", stats.uavs.load()},
+            {"rtvs", stats.rtvs.load()}, {"failures", stats.failures.load()}};
+}
+
+} // namespace
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (n == "postprocess_setup") {
+        return reinterpret_cast<u64>(&PostProcessSetup);
+    }
+    if (n == "bloom_setup") {
+        return reinterpret_cast<u64>(&BloomSetup);
+    }
+    if (n == "smaa_setup_probe") {
+        return reinterpret_cast<u64>(&SmaaSetupProbe);
+    }
+    if (n == "tile_setup_probe") {
+        return reinterpret_cast<u64>(&TileSetupProbe);
+    }
     if (n == "post_tile_cull") {
         return reinterpret_cast<u64>(&TileLightCull);
     }
@@ -1218,6 +1414,9 @@ u64 FindHandler(const char* name) {
 
 nlohmann::json Report() {
     return {{"enabled", !LegacyOn()},
+            {"setup", {{"postprocess", SetupReport(post_setup)}, {"bloom", SetupReport(bloom_setup)},
+                       {"inputs", {{"postprocess", post_input.Report("format")}, {"bloom", bloom_input.Report("format")},
+                                   {"smaa", smaa_input.Report()}, {"tile_cull", tile_setup_input.Report("flags")}}}}},
             {"trace", NativeCtxTrace::Report()},
             {"tile_cull", {{"calls", cull_calls.load()}}},
             {"shadow_views", {{"calls", sv_calls.load()}, {"points", sv_points.load()}, {"views", sv_views.load()}, {"singular", sv_singular.load()},

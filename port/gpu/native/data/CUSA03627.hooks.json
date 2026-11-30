@@ -2061,6 +2061,34 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "PostProcessResourceSetup",
+      "ghidra": "0x1eebdf0",
+      "mode": "call",
+      "handler": "postprocess_setup",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "BloomResourceSetup",
+      "ghidra": "0x1f82b50",
+      "mode": "call",
+      "handler": "bloom_setup",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SmaaResourceSetupProbe",
+      "ghidra": "0x1eebfc0",
+      "mode": "call",
+      "handler": "smaa_setup_probe",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "TileCullResourceSetupProbe",
+      "ghidra": "0x1eee4a0",
+      "mode": "call",
+      "handler": "tile_setup_probe",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "PostFilterDriverEnd",
       "ghidra": "0x1c6e1b1",
       "mode": "mid",
