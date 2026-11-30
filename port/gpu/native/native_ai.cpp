@@ -17,6 +17,7 @@
 #include <nlohmann/json.hpp>
 
 #include "native/native_ai.h"
+#include "native/native_camera.h"
 #include "native/native_draw.h"
 #include "native/native_hooks.h"
 
@@ -1525,6 +1526,9 @@ u64 PS4_SYSV_ABI ControllerVerifyEnd(GuestHooks::MidContext*) { // 0x0176f047: t
 
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (const u64 camera = NativeCamera::FindHandler(name); camera != 0) { // A14 rest part 2 (native_camera.cpp)
+        return camera;
+    }
     if (n == "ai_controller_prepare") {
         return reinterpret_cast<u64>(&ControllerPrepareTick);
     }
@@ -1607,6 +1611,7 @@ nlohmann::json Report() {
                             {"verify", ControllerVerifyOn()}, {"verify_same", cv_same.load()}, {"verify_differ", cv_differ.load()},
                             {"verify_jobs_same", cv_jobs_same.load()}, {"verify_jobs_differ", cv_jobs_differ.load()},
                             {"verify_first", [] { std::scoped_lock lock(cv_lock); return cv_first; }()}}},
+            {"camera", NativeCamera::Report()},
             {"census_on", CensusOn()}, {"calls", census_calls.load()}, {"no_task", census_no_task.load()}, {"task_runs", tasks}};
 }
 
