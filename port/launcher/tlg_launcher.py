@@ -629,15 +629,26 @@ TK_TO_SDL = {
     'Control_R': 'Right Ctrl', 'Alt_L': 'Left Alt', 'Alt_R': 'Right Alt', 'Return': 'Return', 'Tab': 'Tab',
     'BackSpace': 'Backspace', 'Up': 'Up', 'Down': 'Down', 'Left': 'Left', 'Right': 'Right', 'Delete': 'Delete',
     'Insert': 'Insert', 'Home': 'Home', 'End': 'End', 'Prior': 'PageUp', 'Next': 'PageDown',
-    'Caps_Lock': 'CapsLock', 'comma': ',', 'period': '.', 'minus': '-', 'equal': '=', 'slash': '/',
+    # The comma is "Comma": a bare ',' splits the key_map entries (issue #115).
+    'Caps_Lock': 'CapsLock', 'comma': 'Comma', 'period': '.', 'minus': '-', 'equal': '=', 'slash': '/',
     'semicolon': ';', 'apostrophe': "'", 'bracketleft': '[', 'bracketright': ']', 'backslash': '\\',
     'grave': '`', 'KP_Enter': 'Keypad Enter',
+    # The rest of the numpad (issue #115); with NumLock off Tk names the digits by their arrows.
+    'KP_Add': 'Keypad +', 'KP_Subtract': 'Keypad -', 'KP_Multiply': 'Keypad *', 'KP_Divide': 'Keypad /',
+    'KP_Decimal': 'Keypad .', 'KP_Delete': 'Keypad .', 'KP_Insert': 'Keypad 0', 'KP_End': 'Keypad 1',
+    'KP_Down': 'Keypad 2', 'KP_Next': 'Keypad 3', 'KP_Left': 'Keypad 4', 'KP_Begin': 'Keypad 5',
+    'KP_Right': 'Keypad 6', 'KP_Home': 'Keypad 7', 'KP_Up': 'Keypad 8', 'KP_Prior': 'Keypad 9',
 }
+# Windows key codes of the numpad: Tk there may name its keys as the main ones ('8', 'Up').
+WIN_NUMPAD = {**{0x60 + n: f'Keypad {n}' for n in range(10)}, 0x6A: 'Keypad *', 0x6B: 'Keypad +',
+              0x6D: 'Keypad -', 0x6E: 'Keypad .', 0x6F: 'Keypad /'}
 TK_MOUSE = {1: 'Mouse Left', 2: 'Mouse Middle', 3: 'Mouse Right', 8: 'Mouse X1', 9: 'Mouse X2'}
 
 
-def sdl_key_name(keysym):
+def sdl_key_name(keysym, keycode=None):
     """The SDL name of a Tk key, or None (Esc releases the mouse in game; F-keys are the port's)."""
+    if sys.platform == 'win32' and keycode in WIN_NUMPAD:
+        return WIN_NUMPAD[keycode]
     if keysym in TK_TO_SDL:
         return TK_TO_SDL[keysym]
     if len(keysym) == 1 and keysym.isalnum():
@@ -2555,7 +2566,9 @@ class Launcher:
                                      fill=ACCENT)
             label = c.create_text(left + 95, height - 36, text=play_text, fill=BG, font=(SERIF, 13))
             c.create_window(300, 40, window=self.panel, anchor='nw', width=width - 340, height=height - 80)
-        self.home_items['status'] = c.create_text(left, status_y, text='', anchor='w', fill=MUTED,
+        # Anchored at the bottom: a long message wraps upward only, so it never covers the cache
+        # and music links or PLAY below it (issue #114: the narrow side column took 5 lines).
+        self.home_items['status'] = c.create_text(left, status_y + 9, text='', anchor='sw', fill=MUTED,
                                                   font=(SERIF, 11 if home else 10, 'italic'), width=status_width)
         cache = c.create_text(left, cache_y, text=self.t('home_cache'), anchor='w', fill=MUTED,
                               font=(SERIF, 9), tags='cache')
@@ -2878,14 +2891,24 @@ class Launcher:
         if index < 0:
             return
         tlg_run.USER_DIR.mkdir(parents=True, exist_ok=True)
-        tlg_run.update_ini(tlg_run.USER_DIR / 'tlg.ini', {**self.presets[index][1], 'game_smaa': 1})  # as the in-game menu (SetUpscaler)
-        self.ini_stamp = self.ini_files_stamp()  # our own write: nothing to reload
+        ini_path = tlg_run.USER_DIR / 'tlg.ini'
+        old_ini = tlg_run.read_ini(ini_path)
+        values = {**self.presets[index][1], 'game_smaa': 1}  # as the in-game menu (SetUpscaler)
         if index == preset_share.DECK_INDEX:  # the Steam Deck entry: its resolution and frame rate too
-            self.settings.update(preset_share.DECK_SETTINGS)
-            tlg_run.save_settings(self.settings)
-            for key, value in preset_share.DECK_SETTINGS.items():
-                box, values = self.combo_boxes[key]
-                box.current(values.index(value))
+            preset_share.remember_before_deck(self.settings, old_ini)
+            new_settings = dict(preset_share.DECK_SETTINGS)
+        else:  # leaving the Deck entry puts back what it changed (issue #112)
+            new_settings, leave_ini = preset_share.leave_deck(self.settings, old_ini, tlg_run.DEFAULT_SETTINGS)
+            values = {**leave_ini, **values}
+        tlg_run.update_ini(ini_path, values)
+        self.ini_stamp = self.ini_files_stamp()  # our own write: nothing to reload
+        self.settings.update(new_settings)
+        tlg_run.save_settings(self.settings)
+        for key, value in new_settings.items():
+            box, choices = self.combo_boxes[key]
+            if value in choices:
+                box.current(choices.index(value))
+        if new_settings:
             self.refresh_status()
         self.reload_ini()
         self.refresh_preset()
@@ -3035,7 +3058,7 @@ class Launcher:
                 if event.keysym == 'Escape':
                     done(None)
                 else:
-                    done(sdl_key_name(event.keysym))
+                    done(sdl_key_name(event.keysym, event.keycode))
                 return 'break'
 
             def mouse(event):
@@ -3751,6 +3774,15 @@ class Launcher:
             self.root.clipboard_clear()
             self.root.clipboard_append(text)
             note.configure(text=self.t('disc_check_copied'))
+
+        def closed(event):
+            # The 'saved as' line has done its job once the window is gone (issue #114: it stayed
+            # in the status line until a restart). Left alone if something newer replaced it.
+            if event.widget is win and self.status.winfo_exists() and \
+                    self.status.cget('text') == self.t('disc_check_done', file=path.name):
+                self.status.configure(text='')
+                self.refresh_home()
+        win.bind('<Destroy>', closed)
         ttk.Button(buttons, text=self.t('close'), command=win.destroy).pack(side='right')
         ttk.Button(buttons, text=self.t('disc_check_open'), command=lambda: tlg_run.open_external(path)).pack(
             side='right', padx=(0, 6))
@@ -3760,6 +3792,19 @@ class Launcher:
         self.root.clipboard_clear()
         self.root.clipboard_append(tlg_run.play_command())
         self.home.itemconfig(self.home_items['status'], text=self.t('copy_command'))
+        # Back to the normal status line after a few seconds (issue #114).
+        if getattr(self, 'copy_note_timer', None):
+            self.root.after_cancel(self.copy_note_timer)
+        self.copy_note_timer = self.root.after(8000, self.end_copy_note)
+
+    def end_copy_note(self):
+        self.copy_note_timer = None
+        item = self.home_items.get('status') if getattr(self, 'home_items', None) else None
+        try:
+            if item and self.home.itemcget(item, 'text') == self.t('copy_command'):
+                self.refresh_home()
+        except tk.TclError:   # page redrawn or closed meanwhile: nothing to put back
+            pass
 
     def toggle_music(self, item):
         on = not self.settings.get('menu_music', True)
