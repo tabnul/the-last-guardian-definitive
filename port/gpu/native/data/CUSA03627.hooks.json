@@ -1844,6 +1844,20 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "ScenePrepare",
+      "ghidra": "0x1e13e60",
+      "mode": "call",
+      "handler": "scene_prepare",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SceneGather",
+      "ghidra": "0x1e12130",
+      "mode": "call",
+      "handler": "scene_gather",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "RenderFrameDynamicTextures",
       "ghidra": "0x1c55a87",
       "mode": "mid",
