@@ -3327,20 +3327,367 @@ void OvFadeList(u64 o) {
 }
 } // namespace
 
-/// OverlayScreenTick states 0 (nothing), 1 (fade list) and 7 (spinner) are ours; 2 (loading screen), 3 (title logo), 4 (ending call) and
-/// 5 / 6 (staff roll) still run in the engine.
+namespace {
+std::atomic<u64> ov_loads{0}, ov_pictures{0};
+u64 UiList() {
+    const u64 a = R<u64>(Global(App));
+    return R<u64>(a + 0x78 + 8ull * R<u32>(a + 0x90));
+}
+/// 0x01d2fd30: the UI list's material for the next quads (one texture twice, no parameters).
+void UiMaterial(u64 tex) {
+    alignas(16) u32 zero[4] = {};
+    alignas(16) float a[4] = {}, b[4] = {};
+    CallA(0x01d2fd30, UiList(), reinterpret_cast<u64>(zero), tex, tex, reinterpret_cast<u64>(a), reinterpret_cast<u64>(b));
+}
+/// 0x01d30100: an axis-aligned quad (x, y, w, h, u0, v0, u1, v1) with an ARGB colour.
+void UiQuad(u32 color, float x, float y, float w, float h, float u0, float v0, float u1, float v1) {
+    CallA(0x01d30100, x, y, w, h, u0, v0, u1, v1, UiList(), u64{color});
+}
+/// 0x01d302d0: a quad from four corners (8 floats) with two parameters and an ARGB colour.
+void UiCorners(float p, float q, const float* corners, u32 color) {
+    CallA(0x01d302d0, p, q, UiList(), reinterpret_cast<u64>(corners), u64{color});
+}
+u32 Alpha(float a) {
+    return (static_cast<u32>(static_cast<s32>(a * Gf(0x024eb1f0))) << 24) | 0xffffffu;
+}
+/// Five random picture parameters (+ 0xdc..+ 0xec = 1 - rand / 2^30) and the picture's time (+ 0xc4 = 1.5 - rand / 2^29.4...).
+void OvRands(u64 o) {
+    for (const u32 at : {0xdcu, 0xe0u, 0xe4u, 0xe8u, 0xecu}) {
+        const float r = static_cast<float>(static_cast<s32>(CallA(0x024bda48)));
+        W<float>(o + at, Gf(0x024eb1d4) - r * Gf(0x024eb228));
+    }
+    const float r = static_cast<float>(static_cast<s32>(CallA(0x024bda48)));
+    W<float>(o + 0xc4, r * Gf(0x024eb22c) + Gf(0x024eb1fc));
+}
+u64 OvLoad(u64 name_at) {
+    u64 out = 0;
+    CallA(0x01e1f190, R<u64>(R<u64>(Global(App)) + 0x38), reinterpret_cast<u64>(&out), name_at, u64{0});
+    return out;
+}
+/// The next picture (+ 0x80 name list [index]) is requested from the resource loader (its + 0xf8 queue, callback 0x0127f0d0).
+void OvRequest(u64 o, s32 index) {
+    const u64 rm = R<u64>(R<u64>(Global(App)) + 0x38);
+    const u64 at = R<u64>(o + 0x80) + 4ull * static_cast<u64>(static_cast<s64>(index));
+    W<u32>(rm + 0x100, 1);
+    CallA(0x01f80b30, R<u64>(rm + 0xf8), at, Global(0x0127f0d0), o + 0x80, u64{1}, u64{0});
+}
+/// The picture now shown (+ 0xb8) becomes the one fading out (+ 0xb0), with its parameters (+ 0xdc.. -> + 0xc8.., + 0xc4 -> + 0xc0).
+void OvShift(u64 o) {
+    SwapRef(o + 0xb0, R<u64>(o + 0xb8));
+    SwapRef(o + 0xb8, 0);
+    std::memcpy(reinterpret_cast<void*>(o + 0xc8), reinterpret_cast<const void*>(o + 0xdc), 0x14);
+    W<u32>(o + 0xc0, R<u32>(o + 0xc4));
+}
+/// The picture's quad from 0x0127f180 (origin, two edges for time t and its parameters), scaled from 1920 x 1080 to the screen:
+/// corners origin, + edge a, + a + b, + b.
+void OvQuad(u64 tex, float t, u64 params, float sx, float sy, float* p, float* a, float* b, float* corners) {
+    p[0] = 0.f;
+    p[1] = 0.f;
+    a[0] = static_cast<float>(TexW(tex));
+    a[1] = 0.f;
+    b[0] = 0.f;
+    b[1] = static_cast<float>(TexH(tex));
+    CallA(0x0127f180, t, reinterpret_cast<u64>(p), reinterpret_cast<u64>(a), reinterpret_cast<u64>(b), params);
+    const float ax = a[0] + p[0], ay = a[1] + p[1];
+    corners[0] = p[0] * sx;
+    corners[1] = p[1] * sy;
+    corners[2] = ax * sx;
+    corners[3] = ay * sy;
+    corners[4] = (ax + b[0]) * sx;
+    corners[5] = (ay + b[1]) * sy;
+    corners[6] = (b[0] + p[0]) * sx;
+    corners[7] = (b[1] + p[1]) * sy;
+}
+/// State 2: the loading screen. Pictures game/textures/ui/loading/loading_01..65 in a shuffled list (+ 0x80), shown one after another:
+/// sub-state + 0x9c 0 start, 100 first fade, 200 show (+ 0xf0 clock), 201 cross-fade to the next, 300-303 the end fades (+ 0x101 set);
+/// the old picture (+ 0xb0) and the new one (+ 0xb8) are drawn as moving quads with mirrored edge strips, under the hole mask (+ 0xa0).
+void OvLoading(u64 o) {
+    ov_loads.fetch_add(1, std::memory_order_relaxed);
+    if (R<u8>(o + 0x100) != 0) {
+        CallA(0x01279e90, o + 0x80);
+        W<u8>(o + 0x100, 0);
+    }
+    u32 names[65];
+    for (u32 k = 0; k < 65; ++k) {
+        names[k] = InternCreate(Global(0x0253efc7 + 0x24ull * k), 0x23);
+    }
+    const u64 app = R<u64>(Global(App));
+    const float dt = R<float>(app + 0x194);
+    const float back2 = Gf(0x024eb208) - dt;
+    const float back4 = Gf(0x024eb1c8) - dt;
+    const float one = Gf(0x024eb1d4);
+    u32 top_color = 0xffffffffu;
+    float new_t = 0.f, black = 0.f, full = one, old_t = 0.f, edge = 0.f;
+    u64 list_at = o + 0x80;
+    s32 s = R<s32>(o + 0x9c);
+    bool draw = true;
+    for (;;) {
+        if (s <= 200) {
+            if (s == 0) {
+                for (u32 k = 0; k < 65; ++k) {
+                    CallA(0x0127f000, o + 0x80, reinterpret_cast<u64>(&names[k]));
+                }
+                CallA(0x0127ec10, reinterpret_cast<u64>(&list_at), u64{1});
+                const u64 rm = R<u64>(R<u64>(Global(App)) + 0x38);
+                u32 mask = InternCreate(Global(0x0253f8eb), 0x24);
+                u64 out = 0;
+                CallA(0x01e1f190, rm, reinterpret_cast<u64>(&out), reinterpret_cast<u64>(&mask), u64{0});
+                NameUnref(mask);
+                SwapRef(o + 0xa0, out);
+                SwapRef(o + 0xb0, 0);
+                SwapRef(o + 0xb8, OvLoad(R<u64>(o + 0x80)));
+                OvRands(o);
+                W<u32>(o + 0xf0, 0);
+                W<u64>(o + 0x98, 0x6400000001ull);
+                s = 100;
+                continue;
+            }
+            if (s == 100) {
+                const float x = dt + R<float>(o + 0xf0);
+                W<float>(o + 0xf0, x);
+                if (x >= Gf(0x024eb20c)) {
+                    OvShift(o);
+                    OvRequest(o, R<s32>(o + 0x98));
+                    W<float>(o + 0xf0, back2 + R<float>(o + 0xf0));
+                    s = 200;
+                    W<s32>(o + 0x9c, 200);
+                    continue;
+                }
+                new_t = x * Gf(0x024eb21c);
+                old_t = 0.f;
+                edge = one;
+                full = one;
+                break;
+            }
+            if (s == 200) {
+                const float x = dt + R<float>(o + 0xf0);
+                W<float>(o + 0xf0, x);
+                if (!(x >= Gf(0x024eb224) - R<float>(o + 0xc0))) {
+                    old_t = (x + Gf(0x024eb20c)) * Gf(0x024eb21c);
+                    edge = 0.f;
+                    break;
+                }
+                if (R<u8>(o + 0x101) != 0) {
+                    s = 300;
+                    W<s32>(o + 0x9c, 300);
+                    continue;
+                }
+                SwapRef(o + 0xb8, OvLoad(R<u64>(o + 0x80) + 4ull * static_cast<u64>(static_cast<s64>(R<s32>(o + 0x98)))));
+                OvRands(o);
+                const u64 q = R<u64>(o + 0x98);
+                W<u32>(o + 0x98, static_cast<u32>(q) + 1);
+                W<float>(o + 0xf0, (back4 + R<float>(o + 0xc0)) + R<float>(o + 0xf0));
+                s = static_cast<s32>(q >> 32) + 1;
+                W<s32>(o + 0x9c, s);
+                continue;
+            }
+            old_t = 0.f;
+            edge = 0.f;
+            break;
+        }
+        if (static_cast<u32>(s - 300) <= 3) {
+            if (s == 300) {
+                SwapRef(o + 0xb8, R<u64>(o + 0xb0));
+                SwapRef(o + 0xb0, 0);
+                std::memcpy(reinterpret_cast<void*>(o + 0xdc), reinterpret_cast<const void*>(o + 0xc8), 0x14);
+                W<u32>(o + 0xc4, R<u32>(o + 0xc0));
+                W<u32>(o + 0xf0, 0);
+                s = R<s32>(o + 0x9c) + 1;
+                W<s32>(o + 0x9c, s);
+                continue;
+            }
+            if (s == 301) {
+                const float was = R<float>(o + 0xf0);
+                const float x = was + dt;
+                W<float>(o + 0xf0, x);
+                if (x >= Gf(0x024eb20c)) {
+                    W<float>(o + 0xf0, was + Gf(0x024eb208));
+                    SwapRef(o + 0xb8, 0);
+                    full = 0.f;
+                    black = one;
+                    s = R<s32>(o + 0x9c) + 1;
+                    W<s32>(o + 0x9c, s);
+                    continue;
+                }
+                const float left = Gf(0x024eb20c) - x;
+                edge = left * Gf(0x024eb210);
+                new_t = ((x + Gf(0x024eb218)) - R<float>(o + 0xc4)) * Gf(0x024eb21c);
+                top_color = (static_cast<u32>(static_cast<s32>(left * Gf(0x024eb220))) << 24) | 0xffffffu;
+                old_t = 0.f;
+                full = 0.f;
+                black = one;
+                break;
+            }
+            if (s == 302) {
+                const float was = R<float>(o + 0xf0);
+                const float x = was + dt;
+                W<float>(o + 0xf0, x);
+                if (x >= Gf(0x024eb1fc)) {
+                    W<float>(o + 0xf0, was + Gf(0x024eb214));
+                    s = 0x12f;
+                    W<s32>(o + 0x9c, 0x12f);
+                    continue;
+                }
+                top_color = 0xffffffu;
+                new_t = 0.f;
+                old_t = 0.f;
+                edge = 0.f;
+                full = 0.f;
+                black = one;
+                break;
+            }
+            const float x = dt + R<float>(o + 0xf0);
+            W<float>(o + 0xf0, x);
+            if (x >= Gf(0x024eb20c)) {
+                CallA(0x01279e90, o + 0x80);
+                W<u32>(o + 0xfc, 0);
+                W<u32>(o + 0xf8, 0);
+                W<u16>(o + 0x100, 1);
+                draw = false;
+                break;
+            }
+            top_color = 0xffffffu;
+            black = (Gf(0x024eb20c) - x) * Gf(0x024eb210);
+            new_t = 0.f;
+            old_t = 0.f;
+            edge = 0.f;
+            full = 0.f;
+            break;
+        }
+        if (s == 0xc9) {
+            const float x = dt + R<float>(o + 0xf0);
+            W<float>(o + 0xf0, x);
+            if (x >= Gf(0x024eb20c)) {
+                OvShift(o);
+                u32 index = R<u32>(o + 0x98);
+                if (index >= R<u32>(o + 0x88) - 1) {
+                    CallA(0x0127ec10, reinterpret_cast<u64>(&list_at), u64{0});
+                    index = 0;
+                    W<u32>(o + 0x98, 0);
+                }
+                ++index;
+                W<u32>(o + 0x98, index);
+                OvRequest(o, static_cast<s32>(index));
+                W<float>(o + 0xf0, back2 + R<float>(o + 0xf0));
+                s = 200;
+                W<s32>(o + 0x9c, 200);
+                continue;
+            }
+            edge = x * Gf(0x024eb210);
+            new_t = x * Gf(0x024eb21c);
+            old_t = ((x + Gf(0x024eb218)) - R<float>(o + 0xc0)) * Gf(0x024eb21c);
+            break;
+        }
+        old_t = 0.f;
+        edge = 0.f;
+        break;
+    }
+    if (draw) {
+        ov_pictures.fetch_add(1, std::memory_order_relaxed);
+        const u64 dim = R<u64>(R<u64>(R<u64>(Global(App)) + 0xe8) + 0x40);
+        const float sw = static_cast<float>(static_cast<u32>(dim));
+        const float sh = static_cast<float>(static_cast<u32>(dim >> 32));
+        if (black > 0.f) {
+            const u32 id = InternCreate(Global(0x02597198), 0xe); // "_black_texture"
+            const u64 tex = NamedOfClass(id, 0x069f2db8);
+            NameUnref(id);
+            if (tex != 0) {
+                UiMaterial(tex);
+                UiQuad(Alpha(black), 0.f, 0.f, sw, sh, 0.f, 0.f, 0.f, 0.f);
+            }
+        }
+        const float sx = sw * Gf(0x024eb1e0);
+        const float sy = sh * Gf(0x024eb1e4);
+        if (R<u64>(o + 0xb0) != 0 || R<u64>(o + 0xb8) != 0) {
+            const u64 t = R<u64>(o + 0xb0) != 0 ? R<u64>(o + 0xb0) : R<u64>(o + 0xb8);
+            UiMaterial(t);
+            UiQuad(Alpha(full), 0.f, 0.f, sw, sh, 0.f, 0.f, 0.f, 0.f);
+            if (const u64 old = R<u64>(o + 0xb0); old != 0) {
+                float p[2], a[2], b[2];
+                alignas(32) float c[8];
+                OvQuad(old, old_t, o + 0xc8, sx, sy, p, a, b, c);
+                UiMaterial(old);
+                UiQuad(0xffffffffu, 0.f, 0.f, Gf(0x024eb230), Gf(0x024eb1dc), 0.f, 0.f, 0.f, 0.f);
+                UiCorners(one, one, c, 0xffffffffu);
+            }
+        }
+        if (const u64 fresh = R<u64>(o + 0xb8); fresh != 0) {
+            float p[2], a[2], b[2];
+            alignas(32) float c[8];
+            OvQuad(fresh, new_t, o + 0xdc, sx, sy, p, a, b, c);
+            const float a0 = a[0], a1 = a[1], b0 = b[0], b1 = b[1], p0 = p[0], p1 = p[1];
+            const float sa0 = a0 * sx, sa1 = a1 * sy, sb0 = b0 * sx, sb1 = b1 * sy;
+            const float sa0x2 = sa0 + sa0, sa1x2 = sa1 + sa1;
+            const float c0x = c[0], c0y = c[1];
+            alignas(32) float e1[8], e2[8], e3[8], e4[8];
+            e1[0] = (-sa0 - sb0) + c0x;
+            e1[1] = (-sa1 - sb1) + c0y;
+            e1[2] = (sa0x2 - sb0) + c0x;
+            e1[3] = (sa1x2 - sb1) + c0y;
+            e1[4] = c0x + sa0x2;
+            e1[5] = c0y + sa1x2;
+            e1[6] = sx * (p0 - a0);
+            e1[7] = sy * (p1 - a1);
+            e2[0] = sx * ((b0 - a0) + p0);
+            e2[1] = sy * ((b1 - a1) + p1);
+            const float wide0 = sx * (b0 + a0), wide1 = sy * (b1 + a1);
+            e2[2] = (sb0 + sa0x2) + c0x;
+            e2[3] = (sb1 + sa1x2) + c0y;
+            e2[4] = (wide0 + wide0) + c0x;
+            e2[5] = (wide1 + wide1) + c0y;
+            e2[6] = ((sb0 + sb0) - sa0) + c0x;
+            e2[7] = ((sb1 + sb1) - sa1) + c0y;
+            e3[0] = c0x - sa0;
+            e3[1] = c0y - sa1;
+            e3[2] = c0x;
+            e3[3] = c0y;
+            e3[4] = sb0 + c0x;
+            e3[5] = sb1 + c0y;
+            e3[6] = sx * (b0 - a0) + c0x;
+            e3[7] = sy * (b1 - a1) + c0y;
+            e4[0] = sa0 + c0x;
+            e4[1] = sa1 + c0y;
+            e4[2] = c0x + sa0x2;
+            e4[3] = c0y + sa1x2;
+            e4[4] = c0x + (sb0 + sa0x2);
+            e4[5] = c0y + (sb1 + sa1x2);
+            e4[6] = c0x + wide0;
+            e4[7] = c0y + wide1;
+            UiMaterial(fresh);
+            const u32 color = Alpha(edge);
+            UiCorners(one, one, c, color);
+            UiCorners(0.f, 0.f, e1, color);
+            UiCorners(0.f, 0.f, e2, color);
+            UiCorners(0.f, 0.f, e3, color);
+            UiCorners(0.f, 0.f, e4, color);
+        }
+        if (const u64 mask = R<u64>(o + 0xa0); mask != 0) {
+            UiMaterial(mask);
+            UiQuad(top_color, 0.f, 0.f, sw, sh, 0.f, 0.f, one, one);
+        }
+    }
+    for (u32 k = 65; k-- > 0;) {
+        NameUnref(names[k]);
+    }
+}
+} // namespace
+
+/// OverlayScreenTick states 0 (nothing), 1 (fade list), 2 (loading screen) and 7 (spinner) are ours; 3 (title logo), 4 (ending call)
+/// and 5 / 6 (staff roll) still run in the engine.
 u64 PS4_SYSV_ABI OverlayTick(u64 o, u64, u64, u64, u64, u64, u64, u64) {
     if (Off("overlay")) {
         return 0;
     }
     const u32 state = R<u32>(o + 0xfc);
-    if (state - 2 < 5) {
+    if (state - 3 < 4) {
         ov_engine.fetch_add(1, std::memory_order_relaxed);
         return 0;
     }
     ov_runs.fetch_add(1, std::memory_order_relaxed);
     if (state == 1) {
         OvFadeList(o);
+    } else if (state == 2) {
+        OvLoading(o);
     } else if (state == 7) {
         OvSpinner(o, R<float>(R<u64>(Global(App)) + 0x18c));
     }
@@ -3438,7 +3785,7 @@ nlohmann::json Report() {
             {"probe", {{"spell", pr_spell.load()}, {"spell_gate", pr_spell_gate.load()}, {"spell_on", pr_spell_on.load()},
                        {"spell_states", [] { std::vector<u64> v; for (auto& x : pr_spell_state) v.push_back(x.load()); return v; }()},
 }},
-            {"overlay", {{"runs", ov_runs.load()}, {"engine", ov_engine.load()}, {"fades", ov_fades.load()}, {"spinners", ov_spinners.load()}}},
+            {"overlay", {{"runs", ov_runs.load()}, {"engine", ov_engine.load()}, {"fades", ov_fades.load()}, {"spinners", ov_spinners.load()}, {"loads", ov_loads.load()}, {"pictures", ov_pictures.load()}}},
             {"fur", {{"runs", fur_runs.load()}, {"parts", fur_parts.load()}, {"setups", fur_setups.load()}, {"records", fur_records.load()}, {"us_per_run", fur_runs.load() ? fur_ns.load() / 1000 / fur_runs.load() : 0}}}};
 }
 
