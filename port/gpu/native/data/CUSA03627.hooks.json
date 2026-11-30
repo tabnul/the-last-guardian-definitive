@@ -2138,10 +2138,10 @@
       "expect": "554889e541574156"
     },
     {
-      "name": "SetupTraceRelease",
+      "name": "TileCullResourceTeardown",
       "ghidra": "0x1eed240",
       "mode": "call",
-      "handler": "setup_trace_release",
+      "handler": "tile_teardown",
       "expect": "554889e541574156"
     },
     {

@@ -3,10 +3,12 @@
 
 #include <intrin.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <initializer_list>
 #include <string>
 #include <mutex>
 #include <thread>
@@ -1341,7 +1343,7 @@ u64 PS4_SYSV_ABI BloomSetup(u64 bundle, u64 width, u64 height, u64 format, u64, 
 
 // ---- A10 setup, the rest: SMAA 0x01eebfc0 (+ 0x01eecf40) and tile cull 0x01eee4a0 -------------------------------------------------------
 // Both are sequences of render API calls (texture / view / buffer / state creation, the engine's target wrappers 0x01c96220 / 0x01c81180 /
-// 0x01c81670) on objects the engine owns and later tears down itself (0x01eed240, called first by tile cull, stays the engine's). Ours
+// 0x01c81670) on objects with the engine's ABI. Ours
 // makes the same calls with the same descriptors in the same order, builds the owner objects with the same vtables and fields, and
 // builds SMAA's two render-target views inline as the engine does (not through 0x02491370, whose backend hook would see them earlier).
 // Check: TLG_POST_SETUP_TRACE=1 logs every render API call made inside these setups ("setup-trace" lines, pointers named by the slot
@@ -1352,6 +1354,7 @@ u64 CallG(u64 ghidra, A... a) {
     return reinterpret_cast<u64(PS4_SYSV_ABI*)(A...)>(Global(ghidra))(a...);
 }
 constexpr u64 GuestNew = 0x024bd918, GuestNewArray = 0x024bd9e8, GuestDeleteArray = 0x024bd9f8, ObjectInit = 0x01c80b60;
+constexpr u64 GuestDelete = 0x024bd8a8;
 constexpr u64 TargetInit = 0x01c96220, TargetSetInit = 0x01c81180, DepthOwnerInit = 0x01c81670, ViewInit = 0x02491080;
 constexpr u64 CreateTexture1D = 0x02477740, CreateBuffer = 0x0246ddd0, CreateBlend = 0x0246d7f0, CreateDepthStencil = 0x02474e00;
 
@@ -1360,6 +1363,122 @@ void JsRelease(u64 o) {
     if (std::atomic_ref<u64>(*reinterpret_cast<u64*>(o + 8)).fetch_sub(1) == 1) {
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(R<u64>(R<u64>(o) + 0x10))(o);
     }
+}
+
+void ReleaseSlot(u64 slot) {
+    if (const u64 object = R<u64>(slot); object != 0) {
+        JsRelease(object);
+        W<u64>(slot, 0);
+    }
+}
+
+void CallDestructor(u64 object) {
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(R<u64>(R<u64>(object) + 8))(object);
+}
+
+void ReleaseTileVolumes(u64 volumes) {
+    for (const u32 offset : {0x18, 0x20, 0x28}) {
+        if (const u64 object = R<u64>(volumes + offset); object != 0) {
+            CallDestructor(object);
+            W<u64>(volumes + offset, 0);
+        }
+    }
+    if (const u64 object = R<u64>(volumes + 0x40); object != 0) {
+        JsRelease(object);
+    }
+    CallG(GuestDelete, volumes);
+}
+
+void ReleaseTileBuffers(u64 buffers) {
+    // Setup gives the last tile grid buffer both an SRV at +0x90 and a UAV at +0x98.
+    // Drop the UAV too, so it cannot keep the old buffer alive across a rebuild.
+    for (const u32 offset : {0x150, 0x98, 0x90, 0x88, 0x80, 0x78, 0x10, 0x18, 0x20, 0x28,
+                             0x38, 0x48, 0x30, 0x40, 0x50, 0x60, 0x68, 0x70, 0x150}) {
+        ReleaseSlot(buffers + offset);
+    }
+    CallG(GuestDelete, buffers);
+}
+
+void ReleaseSmaa(u64 smaa) {
+    // Five arrays of four render API objects, released in the owner's order. The cleanup
+    // checks them again after the first round of child cleanup, including on partially built owners.
+    const auto release_arrays = [smaa](std::initializer_list<u32> starts) {
+        for (const u32 start : starts) {
+            for (u32 index = 0; index < 4; ++index) {
+                ReleaseSlot(smaa + 8 * (start + index));
+            }
+        }
+    };
+    const auto release_bloom = [smaa](std::initializer_list<u32> offsets) {
+        for (const u32 offset : offsets) {
+            CallG(0x01f828f0, smaa + offset);
+        }
+    };
+    release_arrays({0x2ab, 0x2a6});
+    for (const u32 index : {8, 10, 0xd, 0xc, 0xb, 0, 3, 2, 1}) {
+        ReleaseSlot(smaa + 8 * index);
+    }
+    release_arrays({0x2a1, 0x29c, 0x297});
+    CallG(0x01c95980, smaa + 0x300); // Tile/SMAA embedded target bundle.
+    release_bloom({0x110, 0x178, 0x1e0, 0x248});
+    ReleaseSlot(smaa + 0x2d0);
+    ReleaseSlot(smaa + 0x2f0);
+    CallG(0x01c95800, smaa + 0x80); // Embedded target set.
+
+    release_arrays({0x2ab, 0x2a6, 0x2a1, 0x29c, 0x297});
+    CallG(0x01c95980, smaa + 0x300);
+    ReleaseSlot(smaa + 0x1450);
+    release_bloom({0x110, 0x178, 0x1e0, 0x248});
+    ReleaseSlot(smaa + 0x2d0);
+    if (R<u64>(smaa + 0x2f0) != 0) {
+        ReleaseSlot(smaa + 0x2f0);
+        ReleaseSlot(smaa + 0x2d0);
+    }
+    release_bloom({0x248, 0x1e0, 0x178, 0x110});
+    CallG(0x01c95800, smaa + 0x80);
+    ReleaseSlot(smaa + 0xd0);
+    if (const u64 object = R<u64>(smaa + 0x40); object != 0) {
+        JsRelease(object);
+    }
+    CallG(GuestDelete, smaa);
+}
+
+std::atomic<u64> teardown_calls{0}, teardown_fallback{0}, teardown_populated{0};
+
+u64 ReleaseTileTargets(u64 bundle) {
+    const auto slots = R<std::array<u64, 11>>(bundle);
+    const bool populated = std::any_of(slots.begin(), slots.end(), [](u64 object) { return object != 0; });
+    if (populated) {
+        teardown_populated.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (LegacySetup("teardown")) {
+        teardown_fallback.fetch_add(1, std::memory_order_relaxed);
+        return 0; // Run the original entry.
+    }
+    teardown_calls.fetch_add(1, std::memory_order_relaxed);
+    for (const u32 offset : {0x18, 0x20, 0x08, 0x10, 0x00, 0x28, 0x30}) {
+        const u64 object = R<u64>(bundle + offset);
+        if (object != 0) {
+            const u32 refs = R<u32>(object + 8);
+            W<u32>(object + 8, refs - 1);
+            if (static_cast<s32>(refs) <= 1) {
+                CallDestructor(object);
+            }
+            W<u64>(bundle + offset, 0);
+        }
+    }
+    if (const u64 volumes = R<u64>(bundle + 0x50); volumes != 0) {
+        ReleaseTileVolumes(volumes);
+    }
+    if (const u64 buffers = R<u64>(bundle + 0x38); buffers != 0) {
+        ReleaseTileBuffers(buffers);
+    }
+    if (const u64 smaa = R<u64>(bundle + 0x48); smaa != 0) {
+        ReleaseSmaa(smaa);
+    }
+    CallG(0x01ee3aa0, R<u64>(bundle + 0x40)); // Shared helper release and allocator bookkeeping.
+    std::memset(reinterpret_cast<void*>(bundle + 0x38), 0, 0x24);
+    return SetupHandled;
 }
 s32 Tex2D(const std::array<u32, 11>& desc, u64 init, u64 out) {
     return static_cast<s32>(CallG(SetupCreateTexture2D, R<u64>(Device() + 0x2c8), reinterpret_cast<u64>(desc.data()), init, out));
@@ -1546,7 +1665,7 @@ void TileBuffer(u64 js, u32 bytes, const std::array<u32, 4>& c, u32 last, u64 ou
     Srv(R<u64>(out), {format, 1, 0, elements}, srv);
     Uav(R<u64>(out), {format, 1, 0, elements, 0}, uav);
 }
-/// 0x01eee4a0: the tile-cull resources for a w x h frame (bundle t, flags): the old ones released first (0x01eed240, the engine's), two
+/// 0x01eee4a0: the tile-cull resources for a w x h frame (bundle t, flags): the old ones released first (0x01eed240), two
 /// depth owners (+0x28 / +0x30), four target sets (+0 / +8 / +0x18 / +0x20, +0x18 depth-like when flags bit 8 of +0x59), with flag 2 the
 /// per-tile light lists (32-pixel tiles: four buffers with their views, the counters, the 8-pixel tile grid), the helper at +0x40, the
 /// 128x72x128 volume pair (+0x50, two 3D targets from one cleared 9 MB block, sized by 0x01eeaff0), with flag 4 the SMAA child (+0x48,
@@ -1765,11 +1884,11 @@ u64 PS4_SYSV_ABI TraceDepthOwner(u64 o, u64 w, u64 h, u64, u64, u64, u64, u64) {
     }
     return 0;
 }
-u64 PS4_SYSV_ABI TraceRelease(u64 t, u64, u64, u64, u64, u64, u64, u64) {
+u64 PS4_SYSV_ABI TileTeardown(u64 t, u64, u64, u64, u64, u64, u64, u64) {
     if (t_trace != nullptr) {
         Trace("release", {t}, "bundle @0");
     }
-    return 0;
+    return ReleaseTileTargets(t);
 }
 u64 PS4_SYSV_ABI TraceVolumeSize(u64 o, u64 a, u64 b, u64, u64, u64, u64, u64) {
     if (t_trace != nullptr) {
@@ -1925,6 +2044,9 @@ u64 FindHandler(const char* name) {
     if (n == "tile_setup") {
         return reinterpret_cast<u64>(&TileSetup);
     }
+    if (n == "tile_teardown") {
+        return reinterpret_cast<u64>(&TileTeardown);
+    }
     if (n == "setup_trace_tex2d") {
         return reinterpret_cast<u64>(&TraceTex2D);
     }
@@ -1957,9 +2079,6 @@ u64 FindHandler(const char* name) {
     }
     if (n == "setup_trace_depthowner") {
         return reinterpret_cast<u64>(&TraceDepthOwner);
-    }
-    if (n == "setup_trace_release") {
-        return reinterpret_cast<u64>(&TraceRelease);
     }
     if (n == "setup_trace_volumesize") {
         return reinterpret_cast<u64>(&TraceVolumeSize);
@@ -2010,6 +2129,8 @@ nlohmann::json Report() {
     return {{"enabled", !LegacyOn()},
             {"setup", {{"postprocess", SetupReport(post_setup)}, {"bloom", SetupReport(bloom_setup)}, {"smaa", SetupReport(smaa_setup)},
                        {"tile_cull", SetupReport(tile_setup)}, {"trace", {{"runs", trace_runs.load()}, {"calls", trace_calls.load()}}},
+                       {"teardown", {{"calls", teardown_calls.load()}, {"fallback_calls", teardown_fallback.load()},
+                                     {"populated_calls", teardown_populated.load()}}},
                        {"inputs", {{"postprocess", post_input.Report("format")}, {"bloom", bloom_input.Report("format")},
                                    {"smaa", smaa_input.Report()}, {"tile_cull", tile_setup_input.Report("flags")}}}}},
             {"trace", NativeCtxTrace::Report()},
