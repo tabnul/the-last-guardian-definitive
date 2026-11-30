@@ -4,6 +4,7 @@
 // color.
 
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
@@ -25,6 +26,10 @@ bool Off(const char* part) {
 
 std::atomic<u64> wind_runs{0}, wind_objects{0}, wind_far{0}, area_runs{0}, color_runs[2]{};
 
+/// ucomiss + jne: unordered (NaN) counts as equal.
+bool Differs(float a, float b) {
+    return a < b || a > b;
+}
 float FrameTime() {
     return R<float>(R<u64>(Global(App)) + 0x19c);
 }
@@ -310,7 +315,7 @@ void StepLink(u64 e, float dt) {
         const float px = t * dx + R<float>(from + 0x120), py = t * dy + R<float>(from + 0x124), pz = t * dz + R<float>(from + 0x128);
         const u32 pw = R<u32>(from + 0x12c);
         const u64 node = R<u64>(R<u64>(e + 0x1208) + 8ull * i);
-        if (px != R<float>(node + 0xf0) || py != R<float>(node + 0xf4) || pz != R<float>(node + 0xf8)) {
+        if (Differs(px, R<float>(node + 0xf0)) || Differs(py, R<float>(node + 0xf4)) || Differs(pz, R<float>(node + 0xf8))) {
             W<float>(node + 0xf0, px);
             W<float>(node + 0xf4, py);
             W<float>(node + 0xf8, pz);
@@ -396,8 +401,108 @@ u64 PS4_SYSV_ABI ElectricityTick(u64, u64, u64, u64, u64, u64, u64, u64) {
     return 1ull << 63;
 }
 
+namespace {
+std::atomic<u64> light_runs{0}, light_lights{0}, light_restarts{0};
+/// The engine's 1D value noise: integer hash of the 16-bit lattice point, smoothed with its neighbours, then interpolated linearly.
+float Hash16(u32 k) {
+    k &= 0xffff;
+    const u32 u = (k << 13) ^ k;
+    return static_cast<float>(static_cast<s32>(((u * u * 0x3d21u + 0xc09cdu) * u + 0x5208dd0du) & 0x7fffffffu));
+}
+float Noise(float x) {
+    const float k1 = R<float>(Global(0x024eb04c)), one = R<float>(Global(0x024eb044)), k2 = R<float>(Global(0x024eb048));
+    const s32 i = static_cast<s32>(x);
+    const float frac = x - static_cast<float>(i);
+    const u32 n = static_cast<u32>(i);
+    const float hm = Hash16(n + 0xffff), h0 = Hash16(n), h1 = Hash16(n + 1), h2 = Hash16(n + 2);
+    const float s0 = (h1 + hm) * k2 + (h0 * k1 + one);
+    const float s1 = (h1 * k1 + one) + (h2 + h0) * k2;
+    return (s1 - s0) * frac + s0;
+}
+u8 Channel(float v) {
+    return static_cast<u8>(static_cast<s32>(v));
+}
+/// One flickering light (its node + 0x28; flags + 0x70: bit 0 off, bit 3 colour, bit 1 intensity, bit 2 position jitter). Its noise
+/// phase (+ 0x48) restarts at a random point when it was off or its node moved, then runs at |speed| (+ 0x74), wrapping at 65536.
+void StepLight(u64 l, float dt) {
+    const u64 node = R<u64>(l + 0x28);
+    if (node == 0 || (R<u32>(l + 0x70) & 1) != 0) {
+        W<u32>(l + 0x48, 0xbf800000u); // -1: restart when it comes back
+        return;
+    }
+    float phase = R<float>(l + 0x48);
+    u32 flags = R<u32>(l + 0x70);
+    if (0.f > phase || Differs(R<float>(l + 0x60), R<float>(node + 0xf0)) || Differs(R<float>(l + 0x64), R<float>(node + 0xf4)) ||
+        Differs(R<float>(l + 0x68), R<float>(node + 0xf8))) {
+        std::memcpy(reinterpret_cast<void*>(l + 0x50), reinterpret_cast<const void*>(node + 0xf0), 16);
+        phase = static_cast<float>(static_cast<u32>(CallA(0x024bda48)) & 0xffff); // the guest's rand()
+        W<float>(l + 0x48, phase);
+        flags = R<u32>(l + 0x70);
+        light_restarts.fetch_add(1, std::memory_order_relaxed);
+    }
+    phase = std::fabs(R<float>(l + 0x74)) * dt + phase;
+    if (R<float>(Global(0x024eb038)) < phase) {
+        phase = phase + R<float>(Global(0x024eb034));
+    }
+    W<float>(l + 0x48, phase);
+    if ((flags & 8) != 0) {
+        const u8 b = Channel(Noise(phase + R<float>(Global(0x024eb03c))) * R<float>(l + 0xa0) + static_cast<float>(R<u8>(l + 0x92)));
+        const u8 g = Channel(Noise(phase + R<float>(Global(0x024eb050))) * R<float>(l + 0xa4) + static_cast<float>(R<u8>(l + 0x91)));
+        const u8 r = Channel(Noise(phase + R<float>(Global(0x024eb054))) * R<float>(l + 0xa8) + static_cast<float>(R<u8>(l + 0x90)));
+        const float level = Noise(R<float>(l + 0x48)) * R<float>(l + 0xac) + R<float>(l + 0x94);
+        W<u8>(node + 0x248, r);
+        W<u8>(node + 0x249, g);
+        W<u8>(node + 0x24a, b);
+        W<float>(node + 0x24c, level);
+    } else if ((flags & 2) != 0) {
+        W<float>(node + 0x24c, Noise(phase) * R<float>(l + 0x7c) + R<float>(l + 0x78));
+    }
+    if ((R<u8>(l + 0x70) & 4) != 0) {
+        const float step = R<float>(l + 0x8c), at = R<float>(l + 0x48);
+        const float x = Noise(at + step) * R<float>(l + 0x80) + R<float>(l + 0x50);
+        const float y = Noise(at + (step + step)) * R<float>(l + 0x84) + R<float>(l + 0x54);
+        const float z = Noise(at + step * R<float>(Global(0x024eb058))) * R<float>(l + 0x88) + R<float>(l + 0x58);
+        W<float>(l + 0x60, x);
+        W<float>(l + 0x64, y);
+        W<float>(l + 0x68, z);
+        W<u32>(l + 0x6c, R<u32>(l + 0x5c));
+        if (Differs(x, R<float>(node + 0xf0)) || Differs(y, R<float>(node + 0xf4)) || Differs(z, R<float>(node + 0xf8))) {
+            std::memcpy(reinterpret_cast<void*>(node + 0xf0), reinterpret_cast<const void*>(l + 0x60), 16);
+            W<u8>(node + 0x20, R<u8>(node + 0x20) | 1);
+        }
+    }
+}
+} // namespace
+
+u64 PS4_SYSV_ABI DynamicLightTick(u64, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("light")) {
+        return 0;
+    }
+    light_runs.fetch_add(1, std::memory_order_relaxed);
+    const float dt = FrameTime();
+    if (R<float>(Global(0x024eb030)) > dt) {
+        return 1ull << 63;
+    }
+    // the light manager's managed lists (new + 0x10 under + 0x44, dropped + 0x18, live + 0x20, link + 0x38, live array + 0x28) settled
+    // under the array's lock; + 0x40 keeps the live count
+    const u64 m = R<u64>(R<u64>(Global(0x06832568)) + 0xc0);
+    ArrayLock(m + 0x28);
+    Settle(m, ListSet{0x10, 0x18, 0x20, 0x28, 0x44, 0x38}, [](u64 node) { Release(node); }, [](u64) {});
+    W<u32>(m + 0x40, R<u32>(m + 0x30));
+    ArrayUnlock(m + 0x28);
+    const u32 count = R<u32>(m + 0x30);
+    for (u32 i = 0; i < count; ++i) {
+        StepLight(R<u64>(R<u64>(m + 0x28) + 8ull * i), dt);
+    }
+    light_lights.fetch_add(count, std::memory_order_relaxed);
+    return 1ull << 63;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (n == "effects_dynamic_light") {
+        return reinterpret_cast<u64>(&DynamicLightTick);
+    }
     if (n == "effects_electricity") {
         return reinterpret_cast<u64>(&ElectricityTick);
     }
@@ -424,7 +529,8 @@ nlohmann::json Report() {
                           {"area", {{"runs", area_runs.load()}}},
                           {"water", {{"runs", water_runs.load()}, {"samplers", water_samplers.load()}, {"dropped", water_dropped.load()}}},
                           {"color", {color_runs[0].load(), color_runs[1].load()}},
-                          {"electricity", {{"runs", elec_runs.load()}, {"links", elec_links.load()}, {"nodes", elec_nodes.load()}}}};
+                          {"electricity", {{"runs", elec_runs.load()}, {"links", elec_links.load()}, {"nodes", elec_nodes.load()}}},
+                          {"light", {{"runs", light_runs.load()}, {"lights", light_lights.load()}, {"restarts", light_restarts.load()}}}};
     return out;
 }
 

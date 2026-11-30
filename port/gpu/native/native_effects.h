@@ -33,6 +33,10 @@ u64 PS4_SYSV_ABI WaterSamplerTick(u64, u64, u64, u64, u64, u64, u64, u64);
 /// "_effect" layer. Call hook "effects_electricity".
 u64 PS4_SYSV_ABI ElectricityTick(u64, u64, u64, u64, u64, u64, u64, u64);
 
+/// Task:DynamicLightManagerTask (ghidra 0x0124e810): while time runs, the light manager's lists settled, then every live flickering
+/// light stepped: noise colour / intensity / position jitter written to its node. Call hook "effects_dynamic_light".
+u64 PS4_SYSV_ABI DynamicLightTick(u64, u64, u64, u64, u64, u64, u64, u64);
+
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
 
