@@ -98,6 +98,10 @@ u64 PS4_SYSV_ABI ShapeCallback(u64, u64, u64, u64, u64, u64, u64, u64);
 /// 1 up, time + 0x50) and two ARGB + float blends written at + 0x78 / + 0x80 targets' + 0x98; returns 1. Call hook "systems_fade_cb".
 u64 PS4_SYSV_ABI FadeCallback(u64, u64, u64, u64, u64, u64, u64, u64);
 
+/// Callback 0x018a4d30 (rdi = area effect owner, rsi = &dt): emitter cooldowns, spawn rates, bursts and spawned world objects handed to the
+/// emitter target and Lua AreaFx.fire; returns 1. Call hook "systems_areafx".
+u64 PS4_SYSV_ABI AreaFxEmitters(u64, u64, u64, u64, u64, u64, u64, u64);
+
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
 

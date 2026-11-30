@@ -537,6 +537,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "AreaFxEmitters",
+      "ghidra": "0x18a4d30",
+      "mode": "call",
+      "handler": "systems_areafx",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "FadeCallback",
       "ghidra": "0x13da030",
       "mode": "call",
