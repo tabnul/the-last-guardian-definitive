@@ -1970,6 +1970,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "PhysicsBegin",
+      "ghidra": "0x1db53b0",
+      "mode": "call",
+      "handler": "phys_begin",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "RenderFrameDynamicTextures",
       "ghidra": "0x1c55a87",
       "mode": "mid",

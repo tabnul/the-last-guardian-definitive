@@ -688,25 +688,25 @@ u64 PS4_SYSV_ABI DelayRagdollPostHook(u64, u64, u64, u64, u64, u64, u64, u64) {
 // ----- part 4: the watch tick -----
 // Watch entries are linked into intrusive lists: + 0x38 the next entry, + 0x40 the slot that points at this one (a list head or the
 // previous entry's + 0x38). Heads: + 0x20 (entries to (re)file), + 0x28 (entries to drop), + 0x30 (watched); + 0x38 the watched array.
-void Unlink(u64 e) {
-    const u64 next = R<u64>(e + 0x38);
+void Unlink(u64 e, u32 link = 0x38) {
+    const u64 next = R<u64>(e + link);
     if (next != 0) {
-        W<u64>(next + 0x40, R<u64>(e + 0x40));
+        W<u64>(next + link + 8, R<u64>(e + link + 8));
     }
-    if (const u64 slot = R<u64>(e + 0x40); slot != 0) {
-        W<u64>(slot, R<u64>(e + 0x38));
+    if (const u64 slot = R<u64>(e + link + 8); slot != 0) {
+        W<u64>(slot, R<u64>(e + link));
     }
-    W<u64>(e + 0x38, 0);
-    W<u64>(e + 0x40, 0);
+    W<u64>(e + link, 0);
+    W<u64>(e + link + 8, 0);
 }
-void LinkFront(u64 head, u64 e) {
+void LinkFront(u64 head, u64 e, u32 link = 0x38) {
     u64 first = 0;
     if (R<u64>(head) != 0) {
-        W<u64>(R<u64>(head) + 0x40, e + 0x38);
+        W<u64>(R<u64>(head) + link + 8, e + link);
         first = R<u64>(head);
     }
-    W<u64>(e + 0x38, first);
-    W<u64>(e + 0x40, head);
+    W<u64>(e + link, first);
+    W<u64>(e + link + 8, head);
     W<u64>(head, e);
 }
 /// The watched array (+ 0x38, count + 0x40, capacity + 0x44, allocator + 0x48) grown the engine's way and the entry appended.
@@ -802,9 +802,9 @@ u64 PS4_SYSV_ABI SnoopTickHook(u64 s, u64, u64, u64, u64, u64, u64, u64) {
 // ----- part 5: the character pre-step -----
 /// A character shape taken out of its group (shape + 0x10: array, the shape's index + 8): the last moved into its place (its index
 /// fixed), under the group's lock (0x01dacdf0 / + 0x14); then the shape handed to the character world (manager + 0x370, virtual + 0x80).
-void ShapeRemove(u64 shape, u64 world) {
+void ShapeRemove(u64 shape, u64 world, u64 group_lock = 0x01dacdf0, u32 method = 0x80) {
     const u64 group = R<u64>(shape + 0x10);
-    CallA(0x01dacdf0, group);
+    CallA(group_lock, group);
     s32 count = R<s32>(group + 8);
     const u32 index = R<u32>(shape + 8);
     const u32 last = static_cast<u32>(count) - 1;
@@ -817,7 +817,7 @@ void ShapeRemove(u64 shape, u64 world) {
         W<u32>(R<u64>(R<u64>(group) + 8ll * static_cast<s32>(index)) + 8, index);
     }
     ArrayUnlock(group);
-    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(world, 0x80))(world, shape);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(world, method))(world, shape);
 }
 /// The last reference of a counted object dropped the engine's way (no 0xdeadc0de check before the decrement).
 void DropLast(u64 o) {
@@ -949,6 +949,199 @@ std::atomic<u64> char_pre_runs{0};
 u64 PS4_SYSV_ABI CharacterPreHook(u64 p, u64, u64, u64, u64, u64, u64, u64) {
     return Own("character_pre", char_pre_runs, [p] { CharacterPre(p); });
 }
+
+// ----- part 6: the physics start step -----
+/// One of the manager's four rosters at `base`: + 0 entries to file, + 8 entries to drop, + 0x10 kept entries, + 0x18 the kept array
+/// (its lock taken by `array_lock`, released at + 0x14), + 0x30 the count copy, + 0x34 the spin lock of the file list. Entries link at
+/// + 0x28 / + 0x30. Entries to drop whose last holder is the list leave: their shape (`shape_at`, 0 = none) detached from its back
+/// object (shape + `back_at`, whose `shape_at` is cleared), taken out of its group (`group_lock`) and handed to the world (virtual
+/// `method`), then released; the others are kept. Entries to file go to drop (last holder) or kept; kept entries only the array holds
+/// move to drop.
+void Roster(u64 p, u32 base, u64 array_lock, u32 shape_at, u32 back_at, u64 group_lock, u32 method) {
+    const u64 file = p + base, drop = p + base + 8, kept = p + base + 0x10, array = p + base + 0x18;
+    CallA(array_lock, array);
+    const auto keep = [&](u64 e) {
+        LinkFront(kept, e, 0x28);
+        ArrayAppend(array, e);
+    };
+    for (u64 e = R<u64>(drop); e != 0;) {
+        const u64 next = R<u64>(e + 0x28);
+        Unlink(e, 0x28);
+        if (R<u32>(e + 8) == 1) {
+            bool release = true;
+            if (const u64 s = shape_at != 0 ? R<u64>(e + shape_at) : 0; s != 0) {
+                if (const u64 back = R<u64>(s + back_at); back != 0) {
+                    W<u64>(back + shape_at, 0);
+                    W<u64>(s + back_at, 0);
+                }
+                ShapeRemove(s, R<u64>(R<u64>(R<u64>(Global(App)) + 0xb0) + 0x370), group_lock, method);
+                release = R<u32>(e + 8) != 0xdeadc0deu;
+            }
+            if (release) {
+                DropLast(e);
+            }
+        } else {
+            keep(e);
+        }
+        e = next;
+    }
+    SpinLock(p + base + 0x34);
+    for (u64 e = R<u64>(file); e != 0;) {
+        const u64 next = R<u64>(e + 0x28);
+        Unlink(e, 0x28);
+        if (R<u32>(e + 8) == 1) {
+            LinkFront(drop, e, 0x28);
+        } else {
+            keep(e);
+        }
+        e = next;
+    }
+    SpinUnlock(p + base + 0x34);
+    u32 n = R<u32>(array + 8);
+    for (u32 i = 0; i < n; ++i) {
+        const u64 e = R<u64>(R<u64>(array) + 8ll * static_cast<s32>(i));
+        if (R<u32>(e + 8) != 1) {
+            continue;
+        }
+        Unlink(e, 0x28);
+        LinkFront(drop, e, 0x28);
+        const u32 count = R<u32>(array + 8);
+        if (count - 1 > i) {
+            W<u64>(R<u64>(array) + 8ull * i, R<u64>(R<u64>(array) + 8ull * (count - 1)));
+        }
+        W<u32>(array + 8, R<u32>(array + 8) - 1);
+        --n;
+        --i;
+    }
+    W<u32>(p + base + 0x30, R<u32>(array + 8));
+    ArrayUnlock(array);
+}
+/// The engine's parallel walk over an array (`array`, count `n`): up to 0x13 entries the caller walks them all; above, four pool jobs
+/// (`job`, payload vtable `vtable`; payload + 0x10 the holder of the manager, + 0x18 the array, + 0x20 / + 0x24 the range, + 0x28 the
+/// done counter) take a fifth each and the caller walks the rest, then waits for the four.
+template <class Walk>
+void Spread(u64 job, u64 vtable, u64 holder, u64 array, u32 n, Walk walk) {
+    if (n <= 0x13) {
+        walk(0u, n);
+        return;
+    }
+    const u32 q = n / 5;
+    u32 done = 0;
+    for (u32 k = 0; k < 4; ++k) {
+        Job(Global(job), 0, vtable, [&](u64 j) {
+            W<u64>(j + 0x40, holder);
+            W<u64>(j + 0x48, array);
+            W<u32>(j + 0x50, k * q);
+            W<u32>(j + 0x54, (k + 1) * q);
+            W<u64>(j + 0x58, reinterpret_cast<u64>(&done));
+        });
+    }
+    walk(4 * q, n);
+    while (std::atomic_ref<u32>(done).load() < 4) {
+        std::this_thread::yield();
+    }
+}
+/// A walk run by the engine's range function (context: vtable, 0, holder, array, range, counter; the range passed apart).
+struct alignas(8) RangeContext {
+    u64 vtable, zero, holder, array;
+    u32 lo, hi;
+    u64 counter;
+};
+void SpreadRange(u64 range, u64 job, u64 vtable, u64 holder, u64 array, u32 n) {
+    RangeContext context{Global(vtable), 0, holder, array, 0, 0, 0};
+    Spread(job, vtable, holder, array, n, [&](u32 lo, u32 hi) {
+        CallA(range, reinterpret_cast<u64>(&context), u64{lo}, u64{hi});
+    });
+}
+/// 0x01db53b0 (PhysicsBegin, Task:PhysicsBegin through 0x01d10790): under the manager's frame, the world swapped when its source
+/// changed (the source's last holder dropped; a world with no bodies + 0x20 removed, virtual + 0x80; a new one made from the source,
+/// virtual + 0x78); with a world, the four rosters (bodies + 0x180, + 0x228, + 0x1b8, + 0x1f0) settled with the engine's list steps
+/// between them, then eight walks over the manager's arrays (two through 0x01db2b50), and the manager's own begin (virtual + 0x50).
+void PhysicsBegin(u64 p) {
+    _mm_setcsr(_mm_getcsr() | 0x8000);
+    W<u32>(p + 0x3bc, 0);
+    const u64 tcb = GuestTcb();
+    u64 saved = R<u64>(tcb - 0x40);
+    if (saved == 0) {
+        saved = R<u64>(Global(0x069ac2c0));
+        W<u64>(tcb - 0x40, saved);
+    }
+    W<u64>(tcb - 0x40, R<u64>(p + 0x368));
+    const u64 self = CallA(PthreadSelf);
+    if (R<u64>(p + 0x338) != self) {
+        MutexLock(p + 0x330);
+        W<u64>(p + 0x338, self);
+    }
+    W<u32>(p + 0x340, R<u32>(p + 0x340) + 1);
+    W<u32>(p + 0x3b4, 1);
+    const u64 worlds = R<u64>(p + 0x370);
+    if (const u64 d = R<u64>(p + 0x260); d != 0 && R<u32>(d + 8) == 1) {
+        Release(std::atomic_ref<u64>(*reinterpret_cast<u64*>(p + 0x260)).exchange(0));
+    }
+    bool body = true;
+    if (const u64 w = R<u64>(p + 0x268); w == 0 || R<u64>(w + 0x20) == 0) {
+        if (w != 0) {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(worlds, 0x80))(worlds, w);
+            W<u64>(p + 0x268, 0);
+        }
+        u64 made = 0;
+        if (const u64 d = R<u64>(p + 0x260); d != 0) {
+            made = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64)>(Vcall(worlds, 0x78))(worlds, d, 0);
+        }
+        if (made == 0) {
+            body = false;
+        } else {
+            W<u64>(p + 0x268, made);
+            W<u32>(R<u64>(p + 0x260) + 0x20, 0);
+        }
+    }
+    if (body) {
+        Roster(p, 0x180, 0x01dae550, 0x38, 0x18, 0x01dae420, 0x20);
+        CallA(0x01db1c00, p + 0x148);
+        CallA(0x01db1c00, p + 0x110);
+        CallA(0x01db2240, p + 0x30);
+        Roster(p, 0x228, 0x01dae680, 0, 0, 0, 0);
+        CallA(0x01db2240, p + 0xa0);
+        CallA(0x01db2240, p + 0xd8);
+        Roster(p, 0x1b8, 0x01dad7d0, 0x48, 0x20, 0x01dad6a0, 0x50);
+        Roster(p, 0x1f0, 0x01dada30, 0x40, 0x20, 0x01dad900, 0x68);
+        u64 holder = p;
+        const u64 h = reinterpret_cast<u64>(&holder);
+        SpreadRange(0x01db2f80, 0x01db35e0, 0x026eb150, h, p + 0x48, R<u32>(p + 0x50));
+        Spread(0x01db2ac0, 0x026eb110, h, p + 0x240, R<u32>(p + 0x248), [p](u32 lo, u32 hi) {
+            for (u32 i = lo; i < hi; ++i) {
+                const u64 e = R<u64>(R<u64>(p + 0x240) + 8ll * static_cast<s32>(i));
+                W<u32>(e + 0x20, (R<u32>(e + 0x20) * 2) & 2);
+            }
+        });
+        CallA(0x01db2b50, h, p + 0x128);
+        CallA(0x01db2b50, h, p + 0x160);
+        SpreadRange(0x01db3d00, 0x01db3e80, 0x026eb1b0, h, p + 0x48, R<u32>(p + 0x50));
+        SpreadRange(0x01db3ed0, 0x01db4150, 0x026eb1d0, h, p + 0xb8, R<u32>(p + 0xc0));
+        SpreadRange(0x01db37f0, 0x01db39f0, 0x026eb170, h, p + 0x1d0, R<u32>(p + 0x1d8));
+        Spread(0x01db3a20, 0x026eb190, h, p + 0x208, R<u32>(p + 0x210), [p](u32 lo, u32 hi) {
+            for (u32 i = lo; i < hi; ++i) {
+                const u64 e = R<u64>(R<u64>(p + 0x208) + 8ll * static_cast<s32>(i));
+                if ((R<u8>(e + 0x16) & 2) != 0 && (R<u8>(e + 0x20) & 3) != 0) {
+                    CallA(0x01db3610, p, e);
+                }
+            }
+        });
+        SpreadRange(0x01db41a0, 0x01db48b0, 0x026eb1f0, h, p + 0xf0, R<u32>(p + 0xf8));
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Vcall(p, 0x50))(p);
+    }
+    W<u32>(p + 0x340, R<u32>(p + 0x340) - 1);
+    if (R<u32>(p + 0x340) == 0) {
+        W<u64>(p + 0x338, 0);
+        MutexUnlock(p + 0x330);
+    }
+    W<u64>(tcb - 0x40, saved);
+}
+std::atomic<u64> begin_runs{0};
+/// The task reads the step's return value: the engine leaves its thread block there.
+u64 PS4_SYSV_ABI PhysicsBeginHook(u64 p, u64, u64, u64, u64, u64, u64, u64) {
+    return Own("begin", begin_runs, [p] { PhysicsBegin(p); }, GuestTcb());
+}
 } // namespace
 
 u64 FindHandler(const char* name) {
@@ -1001,6 +1194,9 @@ u64 FindHandler(const char* name) {
     if (n == "phys_char_pre") {
         return reinterpret_cast<u64>(&CharacterPreHook);
     }
+    if (n == "phys_begin") {
+        return reinterpret_cast<u64>(&PhysicsBeginHook);
+    }
     return 0;
 }
 
@@ -1013,6 +1209,7 @@ nlohmann::json Report() {
     out["part3"] = {{"solver", solver_runs.load()}, {"delay_ragdoll", delay_runs.load()}};
     out["part4"] = {{"snoop_tick", tick_runs.load()}};
     out["part5"] = {{"character_pre", char_pre_runs.load()}};
+    out["part6"] = {{"begin", begin_runs.load()}};
     out["snoop_groups"] = snoop_groups.load();
     out["verify"] = {{"snoop", {snoop_checks.load(), snoop_diffs.load()}}};
     std::lock_guard lock{diff_mutex};
