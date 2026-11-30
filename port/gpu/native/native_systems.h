@@ -82,6 +82,14 @@ u64 PS4_SYSV_ABI GuideSystemTick(u64 mgr, u64, u64, u64, u64, u64, u64, u64);
 /// objects, the fur buffers handed to the GPU side on their timers, then each fur part's material constants. Call hook "systems_fur".
 u64 PS4_SYSV_ABI FurControlTick(u64, u64, u64, u64, u64, u64, u64, u64);
 
+/// OverlayScreenTick (ghidra 0x0127a200, rdi = overlay screen): states 0, 1 (fade list), 2 (loading screen) and 7 (spinner) ours, 3-6 the engine's.
+/// Call hook "systems_overlay".
+u64 PS4_SYSV_ABI OverlayTick(u64, u64, u64, u64, u64, u64, u64, u64);
+
+/// _SpellSystemTask (ghidra 0x01af8f20, rdi = spell system): the idle frame is ours (gate, timer + 0x110, the boy's skin material
+/// value); a spell that is on, a waiting message or uninitialised static names hand the frame to the engine. Call hook "systems_spell".
+u64 PS4_SYSV_ABI SpellTick(u64, u64, u64, u64, u64, u64, u64, u64);
+
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
 
