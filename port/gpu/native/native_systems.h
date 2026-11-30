@@ -71,6 +71,12 @@ u64 PS4_SYSV_ABI SmallAnimalNaviPointTick(u64 mgr, u64, u64, u64, u64, u64, u64,
 /// or, once settled, its overrides written into the area defaults. Call hook "systems_environment".
 u64 PS4_SYSV_ABI EnvironmentMgrTick(u64 mgr, u64, u64, u64, u64, u64, u64, u64);
 
+/// _GuideSystemTask (ghidra 0x0190fdf0, rdi = the guide system): the on-screen controller guides: fades and state machine per guide
+/// (callbacks are C++ pointers to members), finished guides leave (Lua GuideSystem.CallExit / CallOutOfView), the shown guide chosen by
+/// priority, side guides by group, shown counts run down, then each guide's 9-slice panel, parts and button icons drawn.
+/// Call hook "systems_guide".
+u64 PS4_SYSV_ABI GuideSystemTick(u64 mgr, u64, u64, u64, u64, u64, u64, u64);
+
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
 

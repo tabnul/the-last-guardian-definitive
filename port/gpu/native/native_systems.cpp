@@ -2121,8 +2121,463 @@ u64 PS4_SYSV_ABI EnvironmentMgrTick(u64 mgr, u64, u64, u64, u64, u64, u64, u64) 
     return 1ull << 63;
 }
 
+namespace {
+std::atomic<u64> gd_runs{0}, gd_guides{0}, gd_removed{0}, gd_switches{0}, gd_panels{0}, gd_icons{0};
+
+/// A guide's C++ pointer-to-member callback (function + `fn`, this-adjustment + `adj`, object base + 0x18): a virtual one (odd value) is
+/// looked up in the object's vtable. Returns the low byte (a bool).
+u32 GuidePmf(u64 g, u32 fn, u32 adj) {
+    u64 f = R<u64>(g + fn);
+    const u64 self = g + 0x18 + R<u64>(g + adj);
+    if ((f & 1) != 0) {
+        f = R<u64>(R<u64>(self) + f - 1);
+    }
+    return static_cast<u32>(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(f)(self)) & 0xff;
+}
+/// The fade toward the guide's count-based alpha (+ 0xc8 shown of + 0xcc; + 0x17 forces full): fade A fields + 0x90 .. + 0xa4 set;
+/// whether the alpha changes.
+bool GuideFadeSetup(u64 g) {
+    const float cur = static_cast<float>(R<u8>(g + 0xef));
+    float target = Gf(0x024efa00);
+    if (R<u8>(g + 0x17) == 0) {
+        const s32 shown = R<s32>(g + 0xc8), total = R<s32>(g + 0xcc);
+        if (shown <= 0) {
+            target = 0.f;
+        } else if (total >= 2) {
+            const float v = static_cast<float>(shown - 1) / static_cast<float>(total - 1) * Gf(0x024efa04) + Gf(0x024efa08);
+            target = static_cast<float>(static_cast<u8>(static_cast<s32>(v)));
+        }
+    }
+    const float d = target - cur;
+    const bool changed = Differs(d, 0.f);
+    W<u8>(g + 0x90, changed ? 1 : 0);
+    W<float>(g + 0x94, changed ? 0.f : Gf(0x024ef9f0));
+    W<float>(g + 0x98, R<float>(Global(0x02538938) + 4ull * (changed ? 1 : 0)));
+    W<float>(g + 0x9c, changed ? d : 0.f);
+    W<float>(g + 0xa0, cur);
+    W<float>(g + 0xa4, target);
+    return changed;
+}
+void GuideFade(u64 g, u32 mode, float speed) {
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, float)>(Global(0x01bc3000))(g, mode, speed);
+}
+void GuideShow(u64 mgr, u64 g, u32 mode, float speed) {
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, float)>(Global(0x01bba020))(mgr + 0x98, g, mode, speed);
+}
+/// The guide removed from an engine pointer list (data + 0, count + 8) by index, with a reference held around it as the engine does.
+void GuideUnlist(u64 list, u64 g) {
+    AddRef(g);
+    for (u32 k = 0; k < R<u32>(list + 8); ++k) {
+        const u64 at = R<u64>(list) + 8ull * k;
+        if (R<u64>(at) != g) {
+            continue;
+        }
+        if (const u64 o = R<u64>(at); o != 0) {
+            W<u64>(at, 0);
+            Release(o);
+        }
+        std::memmove(reinterpret_cast<void*>(at), reinterpret_cast<const void*>(at + 8), (R<u32>(list + 8) - k) * 8u - 8u);
+        W<u32>(list + 8, R<u32>(list + 8) - 1);
+        break;
+    }
+    Release(g);
+}
+void GuideLua(u64 text, u32 value) {
+    struct alignas(8) {
+        u32 type, pad, value, pad2;
+    } arg{3, 0, value, 0};
+    CallA(0x01ad4610, Global(text), u64{1}, reinterpret_cast<u64>(&arg), u64{0});
+}
+void Sprite(u32 color, float x, float y, float w, float h, float u0, float v0, float u1, float v1) {
+    const u64 app = R<u64>(Global(App));
+    const u64 ctx = R<u64>(app + 0x78 + 8ull * R<u32>(app + 0x90));
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, float, float, float, float, float, float, float, float)>(Global(0x01d30100))(
+        ctx, color, x, y, w, h, u0, v0, u1, v1);
+}
+void SpriteTexture(u64 texture) {
+    const u64 app = R<u64>(Global(App));
+    const u64 ctx = R<u64>(app + 0x78 + 8ull * R<u32>(app + 0x90));
+    u32 zero4 = 0;
+    alignas(16) u8 a[16]{}, b[16]{};
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u64, float)>(Global(0x01d2fd30))(
+        ctx, reinterpret_cast<u64>(&zero4), texture, texture, reinterpret_cast<u64>(a), reinterpret_cast<u64>(b), 0.f);
+}
+} // namespace
+
+u64 PS4_SYSV_ABI GuideSystemTick(u64 mgr, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("guide")) {
+        return 0;
+    }
+    if (R<u32>(R<u64>(R<u64>(Global(0x06832568)) + 0x100) + 0x2c) == 0 || R<u8>(mgr + 0xa0) == 0) {
+        return 1ull << 63;
+    }
+    gd_runs.fetch_add(1, std::memory_order_relaxed);
+    W<u32>(mgr + 0x1b0, 0);
+    const float one = Gf(0x024ef9f0), dt = R<float>(R<u64>(Global(App)) + 0x194);
+    bool active = false;
+    // 1. every guide (+ 0x118, from the back): fades, state machine, finished ones leave
+    for (s64 idx = R<s32>(mgr + 0x120); idx >= 1; --idx) {
+        const u64 g = R<u64>(R<u64>(mgr + 0x118) + 8ull * static_cast<u64>(idx - 1));
+        gd_guides.fetch_add(1, std::memory_order_relaxed);
+        const u32 state = R<u32>(g + 0x10);
+        bool post = true;
+        const auto apply = [&] { reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float)>(Global(0x01bc2cd0))(g + 0x248, dt); };
+        if (state == 4) {
+            if (GuidePmf(g, 0x18, 0x20) == 0) {
+                GuideFade(g, 0, Gf(0x024ef9fc));
+            } else if (R<u8>(g + 0x16) == 0) {
+                apply();
+            } else if (R<u32>(g + 0x10) != 4) {
+                W<u8>(g + 0x16, 1);
+            } else {
+                W<u8>(g + 0x16, 0);
+                if (GuideFadeSetup(g)) {
+                    W<u32>(g + 0x10, 5);
+                    post = false;
+                }
+            }
+        } else {
+            bool fade_a = R<u8>(g + 0x90) != 0;
+            if (fade_a) {
+                const float t = R<float>(g + 0x94) + dt;
+                W<float>(g + 0x94, t);
+                const float dur = R<float>(g + 0x98);
+                float v;
+                if (t >= dur) {
+                    W<u8>(g + 0x90, 0);
+                    fade_a = false;
+                    v = R<float>(g + 0xa4);
+                } else {
+                    v = t * R<float>(g + 0x9c) / dur + R<float>(g + 0xa0);
+                }
+                const u8 alpha = static_cast<u8>(static_cast<s32>(v));
+                for (const u32 at : {0xefu, 0x13fu, 0x1dfu, 0x237u, 0x287u, 0x18fu}) {
+                    W<u8>(g + at, alpha);
+                }
+            }
+            bool fade_b = R<u8>(g + 0xa8) != 0;
+            if (fade_b) {
+                const float t = R<float>(g + 0xac) + dt;
+                W<float>(g + 0xac, t);
+                const float q = t / R<float>(g + 0xb0);
+                const float r = one < q ? one : q;
+                const float s = (r * r) * (r * Gf(0x024ef9f4) + Gf(0x024ef9f8));
+                float x, y;
+                if (s >= one) {
+                    W<u8>(g + 0xa8, 0);
+                    fade_b = false;
+                    x = R<float>(g + 0xbc);
+                    y = R<float>(g + 0xc0);
+                } else {
+                    const float u = one - s;
+                    x = s * R<float>(g + 0xbc) + u * R<float>(g + 0xb4);
+                    y = s * R<float>(g + 0xc0) + u * R<float>(g + 0xb8);
+                }
+                const auto at = [&](u32 o, float v) { W<float>(g + o, v); };
+                at(0xf4, x), at(0xf8, y), at(0x110, x), at(0x114, y);
+                at(0x120, x + R<float>(g + 0x118)), at(0x124, y + R<float>(g + 0x11c));
+                at(0x160, x), at(0x164, y);
+                at(0x170, x + R<float>(g + 0x168)), at(0x174, y + R<float>(g + 0x16c));
+                at(0x208, x), at(0x20c, y);
+                const float x3 = x + R<float>(g + 0x210), y3 = y + R<float>(g + 0x214);
+                at(0x218, x3), at(0x21c, y3);
+                at(0x1b0, x), at(0x1b4, y);
+                at(0x1c0, x + R<float>(g + 0x1b8)), at(0x1c4, y + R<float>(g + 0x1bc));
+                at(0x258, x3), at(0x25c, y3);
+                at(0x268, x3 + R<float>(g + 0x260)), at(0x26c, y3 + R<float>(g + 0x264));
+            }
+            switch (state) {
+            case 2:
+            case 3:
+                if (fade_b) {
+                    if (!fade_a) {
+                        apply();
+                    }
+                } else if (!fade_a) {
+                    W<u32>(g + 0x10, 4);
+                    apply();
+                }
+                break;
+            case 5:
+                if (!fade_a) {
+                    W<u32>(g + 0x10, 4);
+                    apply();
+                }
+                break;
+            case 6:
+                if (!fade_b) {
+                    W<u32>(g + 0x10, 4);
+                }
+                if (!fade_a) {
+                    apply();
+                }
+                break;
+            case 7:
+                if (!fade_a) {
+                    W<u32>(g + 0x10, 1);
+                    apply();
+                }
+                break;
+            default:
+                if (!fade_a) {
+                    apply();
+                }
+                break;
+            }
+        }
+        if (!post) {
+            active = true;
+            continue;
+        }
+        const u32 now = R<u32>(g + 0x10);
+        if (static_cast<s32>(now) >= 2) {
+            if (now != 4 && now != 7) {
+                active = true;
+            }
+            continue;
+        }
+        // finished (state 0 / 1)
+        gd_removed.fetch_add(1, std::memory_order_relaxed);
+        if (R<u8>(g + 0xd1) != 0) {
+            bool in_b = false;
+            for (u32 k = 0; k < R<u32>(mgr + 0x108); ++k) {
+                if (R<u64>(R<u64>(mgr + 0x100) + 8ull * k) == g) {
+                    in_b = true;
+                    break;
+                }
+            }
+            GuideUnlist(in_b ? mgr + 0x100 : mgr + 0xe8, g);
+            W<u8>(g + 0xd1, 0);
+            if (R<u8>(g + 0x14) != 0) {
+                W<u8>(g + 0x14, 0);
+                W<u32>(g + 0x88, 0);
+                if (R<u64>(g + 0x48) != 0) {
+                    GuidePmf(g, 0x48, 0x50);
+                }
+                if (R<u8>(g + 0x83) != 0) {
+                    GuideLua(0x0258bf78, R<u32>(g + 0x8c)); // GuideSystem.CallExit
+                }
+            }
+        }
+        if (R<u64>(mgr + 0xb0) == g) {
+            Release(std::atomic_ref<u64>(*reinterpret_cast<u64*>(mgr + 0xb0)).exchange(0));
+        }
+        if (R<u8>(g + 0x15) != 0) {
+            W<u8>(g + 0x15, 0);
+            W<u32>(g + 0x88, 0);
+            if (R<u8>(g + 0x85) != 0) {
+                GuideLua(0x0258bf5e, R<u32>(g + 0x8c)); // GuideSystem.CallOutOfView
+            }
+        }
+        GuideUnlist(mgr + 0x118, g);
+        W<u8>(mgr + 0xa1, 1);
+    }
+    const u64 player = mgr + 0x98;
+    const auto refresh = [&] {
+        if (R<u8>(mgr + 0xa1) != 0) {
+            CallA(0x01bbbcf0, player);
+        }
+    };
+    bool countdown = true;
+    if (0.f >= R<float>(R<u64>(Global(App)) + 0x198)) {
+        refresh();
+        countdown = false;
+    } else if (!active) {
+        if (R<u32>(mgr + 0x150) == 0) {
+            // 2. which guide shows: a higher-priority (+ 0xc) ready one replaces the current one (+ 0xb0)
+            W<u8>(mgr + 0x188, 1);
+            u64 shown = 0;
+            const auto take = [&](u64 e) {
+                const u64 old = std::atomic_ref<u64>(*reinterpret_cast<u64*>(mgr + 0xb0)).exchange(e);
+                if (e != old) {
+                    AddRef(e);
+                    Release(old);
+                }
+                gd_switches.fetch_add(1, std::memory_order_relaxed);
+            };
+            if (const u64 cur = R<u64>(mgr + 0xb0); cur != 0) {
+                const u32 prio = R<u32>(cur + 0xc);
+                for (u32 k = 0, n = R<u32>(mgr + 0xf0); k < n; ++k) {
+                    const u64 e = R<u64>(R<u64>(mgr + 0xe8) + 8ull * k);
+                    if (R<u32>(e + 0xc) <= prio) {
+                        break;
+                    }
+                    if (GuidePmf(e, 0x18, 0x20) == 0) {
+                        continue;
+                    }
+                    const u64 c = R<u64>(mgr + 0xb0);
+                    if (R<u32>(e + 0xe4) == R<u32>(c + 0xe4)) {
+                        GuideFade(c, 0, Gf(0x024efa0c));
+                        GuideShow(mgr, e, 1, Gf(0x024efa10));
+                    } else {
+                        GuideFade(c, 0, Gf(0x024ef9fc));
+                        GuideShow(mgr, e, 0, Gf(0x024ef9fc));
+                    }
+                    take(e);
+                    break;
+                }
+                shown = R<u64>(mgr + 0xb0);
+            } else {
+                for (u32 k = 0, n = R<u32>(mgr + 0xf0); k < n; ++k) {
+                    const u64 e = R<u64>(R<u64>(mgr + 0xe8) + 8ull * k);
+                    if (GuidePmf(e, 0x18, 0x20) == 0) {
+                        continue;
+                    }
+                    GuideShow(mgr, e, 0, Gf(0x024ef9fc));
+                    take(e);
+                    shown = e;
+                    break;
+                }
+            }
+            if (shown != 0 && R<u8>(shown + 0xd2) != 0) {
+                if (R<u32>(mgr + 0x120) >= 2) {
+                    for (u32 k = 0; k < R<u32>(mgr + 0x120); ++k) {
+                        const u64 g = R<u64>(R<u64>(mgr + 0x118) + 8ull * k);
+                        if (g != R<u64>(mgr + 0xb0)) {
+                            GuideFade(g, 0, Gf(0x024ef9fc));
+                        }
+                    }
+                }
+            } else {
+                // 3. side guides (+ 0x100): a ready one shows unless a visible sibling of its group (+ 0xe4) outranks it
+                for (u32 k = 0, n = R<u32>(mgr + 0x108); k < n; ++k) {
+                    const u64 e = R<u64>(R<u64>(mgr + 0x100) + 8ull * k);
+                    if (R<u8>(e + 0x15) != 0 || GuidePmf(e, 0x18, 0x20) == 0 || R<u8>(e + 0x14) == 0) {
+                        continue;
+                    }
+                    const u64 group = R<u64>(mgr + 0xd0) + 0x18ull * static_cast<u64>(static_cast<s64>(R<s32>(e + 0xe4) - 1));
+                    u64 sel = 0;
+                    s32 visible = 0;
+                    for (s32 j = R<s32>(group + 8) - 1; j >= 0; --j) {
+                        const u64 s = R<u64>(R<u64>(group) + 8ull * static_cast<u32>(j));
+                        if (R<u8>(s + 0x15) == 0) {
+                            continue;
+                        }
+                        if (sel == 0 && (R<u32>(s + 0x10) == 7 || R<u32>(e + 0xc) > R<u32>(s + 0xc))) {
+                            sel = s;
+                        }
+                        ++visible;
+                    }
+                    if (visible > 0 && sel != 0) {
+                        GuideFade(sel, 0, Gf(0x024efa0c));
+                        GuideShow(mgr, e, 1, Gf(0x024efa10));
+                    } else if (visible == 0) {
+                        GuideShow(mgr, e, 0, Gf(0x024ef9fc));
+                    }
+                }
+            }
+            W<u8>(mgr + 0x188, 0);
+            if (const u32 n = R<u32>(mgr + 0x198); n != 0) {
+                for (u32 k = 0; k < n; ++k) {
+                    const u64 q = R<u64>(mgr + 0x190) + 0x10ull * k;
+                    CallA(0x01bba340, player, R<u64>(q), u64{R<u8>(q + 8)});
+                }
+                W<u32>(mgr + 0x198, 0);
+            }
+        }
+        refresh();
+    }
+    if (R<u32>(mgr + 0x120) == 0) {
+        return 1ull << 63;
+    }
+    // 4. shown counts run down; at zero the guide's next round starts (+ 0xd8 of + 0xdc)
+    if (countdown) {
+        for (u32 k = 0; k < R<u32>(mgr + 0x120); ++k) {
+            const u64 g = R<u64>(R<u64>(mgr + 0x118) + 8ull * k);
+            if (R<u8>(g + 0x90) != 0 || R<u8>(g + 0xa8) != 0 || R<u8>(g + 0x86) == 0 || GuidePmf(g, 0x28, 0x30) == 0) {
+                continue;
+            }
+            s32 left = R<s32>(g + 0xc8) - 1;
+            left = left < 0 ? 0 : left;
+            W<s32>(g + 0xc8, left);
+            if (left > 0) {
+                if (R<u32>(g + 0x10) == 4) {
+                    W<u8>(g + 0x16, 0);
+                    if (GuideFadeSetup(g)) {
+                        W<u32>(g + 0x10, 5);
+                    }
+                } else {
+                    W<u8>(g + 0x16, 1);
+                }
+            } else {
+                s32 round = 1;
+                if (R<u32>(g + 0xdc) != 0) {
+                    const s32 cur = R<s32>(g + 0xd8), last = R<s32>(g + 0xdc);
+                    round = cur >= last ? last : cur + 1;
+                }
+                W<s32>(g + 0xd8, round);
+                GuideFade(g, 1, Gf(0x024ef9fc));
+            }
+        }
+    }
+    // 5. the panels: a 9-slice frame around each guide, its parts, the button icons
+    const u32 count = R<u32>(mgr + 0x120);
+    if (count == 0) {
+        return 1ull << 63;
+    }
+    const u64 screen = R<u64>(R<u64>(R<u64>(Global(App)) + 0xe8) + 0x40);
+    const float sw = static_cast<float>(static_cast<s64>(static_cast<u32>(screen)));
+    const float sh = static_cast<float>(static_cast<s64>(screen >> 32));
+    const float sx = sw * Gf(0x024efa14), sy = sh * Gf(0x024efa18);
+    const float cw = sw * Gf(0x024efa20), ch = sh * Gf(0x024efa24);
+    alignas(8) float scale[2] = {sx, sy};
+    const float a28 = Gf(0x024efa28), a30 = Gf(0x024efa30), a34 = Gf(0x024efa34), a2c = Gf(0x024efa2c), a1c = Gf(0x024efa1c);
+    for (u32 i = 0; i != count; ++i) {
+        const u64 g = R<u64>(R<u64>(mgr + 0x118) + 8ull * i);
+        gd_panels.fetch_add(1, std::memory_order_relaxed);
+        SpriteTexture(R<u64>(g + 0x1e8));
+        const u32 color = R<u32>(g + 0x1dc);
+        const float x0 = R<float>(g + 0x1c0), y0 = R<float>(g + 0x1c4);
+        const float ew = a1c + R<float>(g + 0x1f0), eh = a1c + R<float>(g + 0x1f4);
+        const float w = 0.f > ew ? 0.f : ew, h = 0.f > eh ? 0.f : eh;
+        const float X0 = sx * x0, WS = sx * w, HS = sy * h, Y0 = sy * y0;
+        const float x1 = a2c + x0, X1 = x1 * sx, X2 = (x1 + w) * sx;
+        const float y1 = a2c + y0, Y1 = y1 * sy, Y2 = (y1 + h) * sy;
+        Sprite(color, X0, Y0, cw, ch, 0.f, 0.f, a28, a28);
+        Sprite(color, X1, Y0, WS, ch, a28, 0.f, a30, a28);
+        Sprite(color, X2, Y0, cw, ch, a30, 0.f, a34, a28);
+        Sprite(color, X0, Y1, cw, HS, 0.f, a28, a28, a30);
+        Sprite(color, X1, Y1, WS, HS, a28, a28, a30, a30);
+        Sprite(color, X2, Y1, cw, HS, a30, a28, a34, a30);
+        Sprite(color, X0, Y2, cw, ch, 0.f, a30, a28, a34);
+        Sprite(color, X1, Y2, WS, ch, a28, a30, a30, a34);
+        Sprite(color, X2, Y2, cw, ch, a30, a30, a34, a34);
+        if (R<u32>(g + 0x138) != 0) {
+            CallA(0x01bc2a40, g + 0x100, reinterpret_cast<u64>(scale));
+        }
+        CallA(0x01bc2a40, g + 0x1f8, reinterpret_cast<u64>(scale));
+        if (R<u8>(g + 0x298) != 0) {
+            SpriteTexture(R<u64>(g + 0x290));
+            const u8 alpha = R<u8>(g + 0x287);
+            W<u8>(g + 0x2fb, alpha);
+            W<u8>(g + 0x303, alpha);
+            W<u8>(g + 0x30b, alpha);
+            for (u32 k = 0, n = R<u32>(g + 0x2e8); k < n; ++k) {
+                const u64 e = R<u64>(R<u64>(g + 0x2e0) + 8ull * k);
+                u64 tint;
+                if (R<u8>(e + 0x29) != 0) {
+                    tint = R<u8>(e + 0x2a) != 0 ? g + 0x300 : g + 0x2f8;
+                } else {
+                    tint = R<u8>(e + 0x28) != 0 ? g + 0x308 : g + 0x2f8;
+                }
+                Sprite(R<u32>(tint), (R<float>(e + 0x10) + R<float>(g + 0x268)) * sx, (R<float>(e + 0x14) + R<float>(g + 0x26c)) * sy,
+                       Gf(0x024efa38) * sw, Gf(0x024efa3c) * sh, R<float>(e + 0x18), R<float>(e + 0x1c), R<float>(e + 0x20),
+                       R<float>(e + 0x24));
+                gd_icons.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        if (R<u64>(g + 0x198) != 0) {
+            CallA(0x01bc2a40, g + 0x150, reinterpret_cast<u64>(scale));
+        }
+    }
+    return 1ull << 63;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (n == "systems_guide") {
+        return reinterpret_cast<u64>(&GuideSystemTick);
+    }
     if (n == "systems_environment") {
         return reinterpret_cast<u64>(&EnvironmentMgrTick);
     }
@@ -2193,7 +2648,10 @@ nlohmann::json Report() {
               {"boxes", nv_boxes.load()}, {"child", nv_child.load()}}},
             {"environment",
              {{"runs", env_runs.load()}, {"enters", env_enters.load()}, {"leaves", env_leaves.load()}, {"blends", env_blends.load()},
-              {"settled", env_settled.load()}}}};
+              {"settled", env_settled.load()}}},
+            {"guide",
+             {{"runs", gd_runs.load()}, {"guides", gd_guides.load()}, {"removed", gd_removed.load()}, {"switches", gd_switches.load()},
+              {"panels", gd_panels.load()}, {"icons", gd_icons.load()}}}};
 }
 
 } // namespace Core::NativeSystems
