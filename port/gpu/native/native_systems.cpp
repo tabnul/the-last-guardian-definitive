@@ -3856,7 +3856,8 @@ bool ChainHas(u64 o, u64 class_global) {
 }
 /// Posts the Lua call object (vtable 026cfa80, 0x18 bytes: refs + 8, names + 0xc / + 0x10 / + 0x14) to the script queue [App + 0xd0], with
 /// the thread allocator set to allocator 0 around the allocation, as the engine does.
-void PostLuaCall(u32 a, u32 b, u32 c) {
+/// `a_held`: the caller holds one more reference of `a` (an interned name), dropped here.
+void PostLuaCall(u32 a, u32 b, u32 c, bool a_held = true) {
     const u64 queue = R<u64>(R<u64>(Global(App)) + 0xd0);
     const u64 names = Global(NameTableAt);
     const auto ref = [&](u32 id) { std::atomic_ref<s32>(*reinterpret_cast<s32*>(names + 0x20ull * id + 0x10)).fetch_add(1); };
@@ -3888,7 +3889,9 @@ void PostLuaCall(u32 a, u32 b, u32 c) {
     NameUnref(c);
     NameUnref(b);
     NameUnref(a);
-    NameUnref(a);
+    if (a_held) {
+        NameUnref(a);
+    }
 }
 } // namespace
 /// Callback 0x018a4d30 (rdi = area effect owner, rsi = &dt): one message from + 0x240 picks a source (class [06885aa0]) and a scale object
@@ -4092,11 +4095,483 @@ u64 PS4_SYSV_ABI CountProbe(u64, u64, u64, u64, u64, u64, u64, u64) {
     return 0;
 }
 } // namespace
+namespace {
+std::atomic<u64> sw_runs{0}, sw_steps{0}, sw_syncs{0}, sw_hits{0}, sw_inverses{0};
+float Rsqrt(float x) {
+    return _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(x)));
+}
+/// sqrt as the engine writes it: 0 when sq == 0, else ((y*y)*sq - 3) * ((y*-0.5)*sq) with y = rsqrtss(sq)
+float SwLen(float sq) {
+    const float y = Rsqrt(sq);
+    const float a = (y * y) * sq + Gf(0x024f1d3c);
+    const float b = (y * Gf(0x024f1d40)) * sq;
+    return sq == 0.f ? 0.f : a * b;
+}
+/// 1/sqrt by one Newton step: ((y*y)*sq - 3) * (y*-0.5)
+float SwInv(float sq) {
+    const float y = Rsqrt(sq);
+    return ((y * y) * sq + Gf(0x024f1d3c)) * (y * Gf(0x024f1d40));
+}
+/// ucomiss + jne / je: "differs" only when ordered and not equal
+bool Differs(float a, float b) {
+    return a < b || a > b;
+}
+float Neg(float x) {
+    return std::bit_cast<float>(std::bit_cast<u32>(x) ^ 0x80000000u);
+}
+/// A function-local static name of the engine (__cxa_guard): made with the engine's guard calls when still unset.
+u32 StaticName(u64 guard, u64 var, u64 text, u32 length) {
+    if (R<u8>(Global(guard)) == 0 && static_cast<u32>(CallA(0x024bd958, Global(guard))) != 0) {
+        const u32 id = InternFixed(Global(text), length);
+        W<u32>(Global(var), id);
+        CallA(0x024bd8c8, Global(0x012086b0), Global(var), Global(0x027040d0));
+        CallA(0x024bd8e8, Global(guard));
+    }
+    return R<u32>(Global(var));
+}
+/// The world's object lock (App + 0x108): + 0x23c read count unless this thread owns it (+ 0x248).
+void WorldObjectEnter(bool enter) {
+    const u64 w = R<u64>(R<u64>(Global(App)) + 0x108);
+    if (CallA(PthreadSelf) != R<u64>(w + 0x248)) {
+        if (enter) {
+            CallA(0x0120d030, w + 0x23c);
+        } else {
+            std::atomic_ref<u32>(*reinterpret_cast<u32*>(w + 0x23c)).fetch_sub(1);
+        }
+    }
+}
+} // namespace
+
+static u64 SwingBody(u64 o, float dt);
+/// Callback 0x01e68040 (rdi = swing, xmm0 = dt): a hanging object (chain, rope, bell) swung by its holder's motion, wind and gravity.
+u64 PS4_SYSV_ABI SwingTick(u64 o, u64, u64, u64, u64, u64, u64, u64 caller_rsp) {
+    if (Off("swing")) {
+        return 0;
+    }
+    // the swing hit Lua names are function statics: the first use is left to the engine
+    sw_runs.fetch_add(1, std::memory_order_relaxed);
+    return SwingBody(o, R<float>(caller_rsp - 224)); // xmm0 saved by the call stub
+}
+static u64 SwingBody(u64 o, float dt) {
+    const u64 L = R<u64>(o + 0x170);
+    if (L == 0) {
+        return 1ull << 63;
+    }
+    const u64 body = R<u64>(o + 0x28);
+    float w300;
+    // 1. first frame (+ 0xfc == -1, NaN counts as equal): the body's pose is taken as the rest pose
+    if (!Differs(Gf(0x024f1d24), R<float>(o + 0xfc))) {
+        std::memcpy(reinterpret_cast<void*>(o + 0x190), reinterpret_cast<const void*>(body + 0xf0), 16);
+        std::memcpy(reinterpret_cast<void*>(o + 0x180), reinterpret_cast<const void*>(body + 0x110), 16);
+        std::memcpy(reinterpret_cast<void*>(o + 0x1b0), reinterpret_cast<const void*>(body + 0x140), 16);
+        W<u32>(o + 0x110, 0);
+        W<u32>(o + 0x114, 0);
+        std::memset(reinterpret_cast<void*>(o + 0xf0), 0, 16);
+        std::memcpy(reinterpret_cast<void*>(o + 0x100), reinterpret_cast<const void*>(Global(0x02528700)), 16);
+        W<float>(o + 0x118, 1.f);
+        W<float>(o + 0x11c, 1.f);
+        std::memcpy(reinterpret_cast<void*>(o + 0x120), reinterpret_cast<const void*>(o + 0x190), 16);
+        std::memcpy(reinterpret_cast<void*>(o + 0x130), reinterpret_cast<const void*>(body + 0x70), 0x40);
+        w300 = 0.f;
+        if ((R<u32>(o + 0x178) & 4) != 0) {
+            W<u8>(o + 0x36, R<u8>(o + 0x36) | 1);
+            W<u32>(o + 0x1a0, 0);
+            W<u32>(o + 0x1c0, 0x3dcccccdu);
+            W<u32>(o + 0x94, 0x3f000000u);
+        }
+    } else {
+        w300 = R<float>(o + 0xfc);
+    }
+    const u32 flags = R<u32>(o + 0x178);
+    u64 M = body;
+    if ((flags & 2) != 0) {
+        M = R<u64>(body + 0x38);
+        if (M == 0) {
+            M = body;
+        }
+    }
+    if (!(dt > 0.f) || (flags & 1) != 0) {
+        // 2. paused: the body is put back on the stored pose
+        sw_syncs.fetch_add(1, std::memory_order_relaxed);
+        if (Differs(R<float>(body + 0xf0), R<float>(o + 0x190)) || Differs(R<float>(body + 0xf4), R<float>(o + 0x194)) ||
+            Differs(R<float>(body + 0xf8), R<float>(o + 0x198))) {
+            std::memcpy(reinterpret_cast<void*>(body + 0xf0), reinterpret_cast<const void*>(o + 0x190), 16);
+            W<u8>(body + 0x20, R<u8>(body + 0x20) | 1);
+        }
+        if (Differs(R<float>(body + 0x110), R<float>(o + 0x180)) || Differs(R<float>(body + 0x114), R<float>(o + 0x184)) ||
+            Differs(R<float>(body + 0x118), R<float>(o + 0x188)) || Differs(R<float>(body + 0x11c), R<float>(o + 0x18c))) {
+            std::memcpy(reinterpret_cast<void*>(body + 0x110), reinterpret_cast<const void*>(o + 0x180), 16);
+            W<u8>(body + 0x20, R<u8>(body + 0x20) | 1);
+        }
+    } else {
+        sw_steps.fetch_add(1, std::memory_order_relaxed);
+        // 3. state in
+        float s2f0 = R<float>(o + 0xf8);
+        const float wind = R<u64>(o + 0xe8) != 0 ? R<float>(R<u64>(o + 0xe8)) : 0.f;
+        const float L40 = R<float>(L + 0x40);
+        const u32 keep10c = R<u32>(o + 0x10c), keep11c = R<u32>(o + 0x11c);
+        const float o110 = R<float>(o + 0x110), o114 = R<float>(o + 0x114), o118 = R<float>(o + 0x118);
+        const float o100 = R<float>(o + 0x100), o104 = R<float>(o + 0x104), o108 = R<float>(o + 0x108);
+        const float prev0 = R<float>(o + 0x120), prev1 = R<float>(o + 0x124), prev2 = R<float>(o + 0x128);
+        s32 seg = static_cast<s32>(R<float>(o + 0xf0));
+        const float pos40 = R<float>(o + 0xf4);
+        CallA(0x01e6f300, R<u64>(R<u64>(Global(App)) + 0x108));
+        WorldObjectEnter(true);
+        CallA(0x01d1b320, body);
+        WorldObjectEnter(false);
+        {
+            const u64 w = R<u64>(R<u64>(Global(App)) + 0x108);
+            if (std::atomic_ref<s32>(*reinterpret_cast<s32*>(w + 0x240)).fetch_sub(1) == 1) {
+                W<u64>(w + 0x248, 0);
+                std::atomic_ref<u32>(*reinterpret_cast<u32*>(w + 0x23c)).exchange(0);
+            }
+        }
+        const float gust = wind * Gf(0x024f1d28);
+        {
+            const u64 ct = R<u64>(Global(ClassTable));
+            W<s32>(ct + 0x201038, R<s32>(ct + 0x201038) - 1);
+            if (R<s32>(ct + 0x201038) == 0) {
+                W<u64>(ct + 0x201030, 0);
+                CallA(0x024bdbb8, ct + 0x201028);
+            }
+        }
+        // 4. the holder's matrix (rows a, b, c, t; a / c swapped by flag 2) and its inverse by cofactors
+        const auto row = [&](u32 at, float* r) { std::memcpy(r, reinterpret_cast<const void*>(M + at), 16); };
+        float a[4], b[4], c[4], t[4];
+        const bool f2 = (R<u8>(o + 0x178) & 2) != 0;
+        row(f2 ? 0x70 : 0x90, a);
+        row(0x80, b);
+        row(f2 ? 0x90 : 0x70, c);
+        row(0xa0, t);
+        const float k0 = c[3] * a[2] - c[2] * a[3], k1 = c[3] * b[2] - c[2] * b[3];
+        const float p0 = a[2] * t[3] - a[3] * t[2], p1 = b[2] * t[3] - b[3] * t[2];
+        const float q0 = a[2] * b[3] - a[3] * b[2], q1 = c[2] * t[3] - c[3] * t[2];
+        const float r0 = (q0 * t[1] - p0 * b[1]) + a[1] * p1;
+        const float r1 = (q1 * b[1] - p1 * c[1]) + t[1] * k1;
+        const float r2 = (k0 * t[1] - p0 * c[1]) + q1 * a[1];
+        const float r3 = (k1 * a[1] + q0 * c[1]) - k0 * b[1];
+        const float e0 = r0 * c[0] + r1 * a[0], e1 = r2 * b[0] + r3 * t[0];
+        const float det = e0 - e1;
+        const float absdet = 0.f < det ? det : e1 - e0;
+        const float mn = gust < Gf(0x024f1d2c) ? gust : Gf(0x024f1d2c);
+        const float W8 = gust < Gf(0x024f1d68) ? 0.f : mn;
+        float P0, P1, A, B0, B1, C, D, E0, E1;
+        if (!(absdet <= Gf(0x024f1d30))) {
+            sw_inverses.fetch_add(1, std::memory_order_relaxed);
+            const float inv = Gf(0x024f1d2c) / det, ninv = Gf(0x024f1d34) - inv;
+            const float u0 = a[0] * t[1] - a[1] * t[0], u1 = c[1] * b[0] - c[0] * b[1];
+            const float v0 = c[1] * a[0] - c[0] * a[1], v1 = t[1] * b[0] - t[0] * b[1];
+            const float w0 = c[0] * t[1] - c[1] * t[0], w1 = a[0] * b[1] - a[1] * b[0];
+            P0 = inv * r0;
+            P1 = inv * r1;
+            A = ninv * r2;
+            C = ((q1 * b[0] - c[0] * p1) + t[0] * k1) * ninv;
+            B0 = inv * ((t[0] * k0 + q1 * a[0]) - p0 * c[0]);
+            B1 = ((q0 * t[0] + a[0] * p1) - p0 * b[0]) * ninv;
+            D = inv * ((t[3] * u1 - v1 * c[3]) + w0 * b[3]);
+            E0 = ((w0 * a[3] + v0 * t[3]) - u0 * c[3]) * ninv;
+            E1 = ((w1 * t[3] + v1 * a[3]) - u0 * b[3]) * inv;
+        } else {
+            P0 = Gf(0x069f35e8);
+            P1 = Gf(0x069f35e0);
+            A = Gf(0x069f35e4);
+            C = Gf(0x069f35f0);
+            B0 = Gf(0x069f35f4);
+            B1 = Gf(0x069f35f8);
+            D = Gf(0x069f3600);
+            E0 = Gf(0x069f3604);
+            E1 = Gf(0x069f3608);
+        }
+        // 5. Lua Swing.Hit.enter / leave when the hit bit (+ 0x9c bit 3) changed
+        if ((R<u8>(o + 0x36) & 2) != 0) {
+            if (((R<u32>(o + 0x1a4) ^ R<u32>(o + 0x9c)) & 8) != 0) {
+                sw_hits.fetch_add(1, std::memory_order_relaxed);
+                const u32 name = (R<u32>(o + 0x9c) & 8) != 0 ? StaticName(0x069f38e8, 0x069f38f0, 0x02598ca3, 0xf)
+                                                              : StaticName(0x069f38f8, 0x069f3900, 0x02598cb3, 0xf);
+                PostLuaCall(name, R<u32>(o + 0xc), 0, false);
+            }
+            W<u32>(o + 0x1a4, R<u32>(o + 0x9c));
+        }
+        // 6. the stored rows g, h, j (+ 0x130..) in the holder's frame
+        float g[4], h[4], j[4];
+        std::memcpy(g, reinterpret_cast<const void*>(o + 0x130), 16);
+        std::memcpy(h, reinterpret_cast<const void*>(o + 0x140), 16);
+        std::memcpy(j, reinterpret_cast<const void*>(o + 0x150), 16);
+        const float s_h = h[1] * B0 + (h[0] * A + h[2] * E0);
+        const float hv0 = h[0] * P0 + (h[1] * B1 + h[2] * E1);
+        const float hv1 = h[0] * P1 + (h[1] * C + h[2] * D);
+        const float s_j = j[0] * P1 + (j[1] * C + j[2] * D);
+        const float jv0 = j[0] * A + (j[1] * B0 + j[2] * E0);
+        const float jv1 = j[0] * P0 + (j[1] * B1 + j[2] * E1);
+        W<u8>(o + 0x36, R<u8>(o + 0x36) | 4);
+        const float om = Gf(0x024f1d2c) - W8;
+        const float o80 = R<float>(o + 0x80);
+        const float x2 = (o80 * R<float>(o + 0x60)) * om, x4 = (o80 * R<float>(o + 0x64)) * om, x1 = (o80 * R<float>(o + 0x68)) * om;
+        const float gx = (x4 * B0 + x2 * A) + x1 * E0;
+        const float gy = (x4 * B1 + x2 * P0) + x1 * E1;
+        const float gz = (x4 * C + x2 * P1) + x1 * D;
+        const float d0 = t[0] - prev0, d1 = t[1] - prev1, d2 = t[2] - prev2;
+        const float dz = P1 * d0 + (C * d1 + D * d2);
+        const float dx = A * d0 + (B0 * d1 + E0 * d2);
+        const float dy = P0 * d0 + (B1 * d1 + E1 * d2);
+        const float f1a0 = (0.f < W8 ? W8 : Gf(0x024f1d2c)) * R<float>(o + 0x1a0);
+        const float ddx = dx * f1a0, ddy = dy * f1a0, ddz = f1a0 * dz;
+        // 7. the push along the holder's limits (L + 0x5c..0x70)
+        float fx = 0.f, fy = 0.f, fz = 0.f;
+        const float leng = SwLen(gz * gz + (gx * gx + gy * gy));
+        if (leng > 0.f) {
+            const float inv = Gf(0x024f1d2c) / leng;
+            const float mg0 = Neg(g[0]), mg1 = Neg(g[1]), mg2 = Neg(g[2]);
+            const float gyy = (mg0 * P0) + ((mg1 * B1) + (mg2 * E1));
+            const float gxx = (B0 * mg1) + ((mg0 * A) + (E0 * mg2));
+            const float gzz = (mg0 * P1) + ((C * mg1) + (mg2 * D));
+            const float nz = inv * gz, nx = inv * gx, ny = inv * gy;
+            const float dotg = (nx * gxx + nz * gzz) + ny * gyy;
+            const float kg = 0.f < dotg ? R<float>(L + 0x68) : Neg(R<float>(L + 0x5c));
+            const float doth = (nx * s_h + nz * hv1) + ny * hv0;
+            const float kh = 0.f < doth ? R<float>(L + 0x6c) : Neg(R<float>(L + 0x60));
+            const float dotj = (nx * jv0 + nz * s_j) + ny * jv1;
+            const float kj = 0.f < dotj ? R<float>(L + 0x70) : Neg(R<float>(L + 0x64));
+            const float F = (kh * doth + kg * dotg) + kj * dotj;
+            fx = F * gx;
+            fy = F * gy;
+            fz = F * gz;
+        }
+        const float lenF = SwLen(fz * fz + (fy * fy + fx * fx));
+        // 8. the swing segment (L + 0x28 table: + 0x7c threshold, + 0x80 time) and its position
+        const u64 arr = R<u64>(L + 0x28);
+        const auto entry = [&](s32 k) { return R<u64>(arr + 8ull * static_cast<u64>(static_cast<s64>(k))); };
+        bool check_down = seg > 0;
+        if (!check_down) {
+            const u64 e = entry(seg + 1);
+            if (lenF >= R<float>(e + 0x7c)) {
+                w300 = R<float>(e + 0x80);
+                s2f0 = 0.f;
+                if (seg >= 0) {
+                    seg = 1;
+                    check_down = true;
+                } else {
+                    ++seg;
+                }
+            }
+        }
+        if (check_down) {
+            const u64 e = entry(seg - 1);
+            if (!(lenF > R<float>(e + 0x7c))) {
+                w300 = R<float>(e + 0x80);
+                --seg;
+                s2f0 = 0.f;
+            }
+        }
+        const float fi = static_cast<float>(seg);
+        float pos;
+        if (w300 > 0.f && !(s2f0 > w300)) {
+            const float r = s2f0 / w300;
+            s2f0 = s2f0 + dt;
+            pos = ((r * dt) * (fi - pos40)) + pos40;
+        } else {
+            pos = fi;
+        }
+        const float B98_0 = B0 * Gf(0x02528710), B98_1 = B1 * Gf(0x02528714), C98 = C * Gf(0x024f1d38);
+        const s32 n = static_cast<s32>(pos);
+        const float frac = n <= 1 ? pos - static_cast<float>(n) : 0.f;
+        const float om2 = Gf(0x024f1d2c) - frac;
+        const u64 ea = entry(n % 2), eb = entry((n + 1) % 2);
+        const auto part_a = [&](u32 at) { return om2 * R<float>(ea + at); };
+        const auto part_b = [&](u32 at) { return frac * R<float>(eb + at); };
+        const auto lerp = [&](u32 at) { return part_b(at) + part_a(at); };
+        const float l38 = lerp(0x38), l40 = lerp(0x40), l44 = lerp(0x44), l48 = lerp(0x48), l50 = lerp(0x50);
+        const float c38 = (l38 * om) + W8 * Gf(0x024f1d44);
+        const float c40 = (l40 * om) + W8 * Gf(0x024f1d44);
+        const float l48W = l48 * W8;
+        // 9. velocities: vx / va (o + 0x104 / 0x108 / 0x100) about h, wx / wy / wz (o + 0x114 / 0x118 / 0x110) about j
+        const float vx = ((o104 - ddx) + ((c40 * c38) + fx) * dt) * l44;
+        const float va0 = l44 * ((o108 - ddy) + dt * fy);
+        const float va1 = l44 * ((o100 - ddz) + dt * fz);
+        const float dot = (va0 * hv0 + va1 * hv1) + vx * s_h;
+        float vx2 = vx - dot * s_h, va0b = va0 - dot * hv0, va1b = va1 - dot * hv1;
+        const float px = vx2 * dt + s_h * L40;
+        const float pa0 = dt * va0b + hv0 * L40, pa1 = dt * va1b + hv1 * L40;
+        const float wx = ((o114 - ddx) + dt * (l48W * B98_0 + fx)) * l44;
+        const float wy = ((o118 - ddy) + dt * (l48W * B98_1 + (c38 + fy))) * l44;
+        const float wz = ((o110 - ddz) + (l48W * C98 + fz) * dt) * l44;
+        const float dotw = (wx * jv0 + wz * s_j) + wy * jv1;
+        float wz2 = wz - dotw * s_j;
+        float wx2 = wx - dotw * jv0;
+        const float wy2 = wy - dotw * jv1;
+        const float qz = wz2 * dt + s_j * L40, qx = dt * wx2 + jv0 * L40, qy = dt * wy2 + jv1 * L40;
+        const float iq = SwInv((qx * qx + qz * qz) + qy * qy);
+        const float nqz = iq * qz, nqx = iq * qx, nqy = iq * qy;
+        const float ec0 = nqx * pa0 - nqy * px, ec1 = nqy * pa1 - nqz * pa0, ec2 = nqz * px - nqx * pa1;
+        const float ie = SwInv(ec1 * ec1 + (ec0 * ec0 + ec2 * ec2));
+        const float ne2 = ie * ec2, ne0 = ie * ec0, ne1 = ie * ec1;
+        const float m170 = ne1 * nqy - ne2 * nqx;
+        const float m160 = ne2 * nqz - ne0 * nqy;
+        const float m358 = ne0 * nqx - ne1 * nqz;
+        // 10. angles, the segment limits (+ 0x50..0x68) and the bounce (+ 0x70)
+        float pitch;
+        float yawr, rollr;
+        if (m358 > Gf(0x024f1d48)) {
+            if (!(m358 >= Gf(0x024f1d50))) {
+                const float as = reinterpret_cast<float(PS4_SYSV_ABI*)(float)>(Global(0x024bda88))(ne1 * nqz - ne0 * nqx);
+                yawr = reinterpret_cast<float(PS4_SYSV_ABI*)(float, float)>(Global(0x024bda18))(Neg(ne2), nqy);
+                rollr = reinterpret_cast<float(PS4_SYSV_ABI*)(float, float)>(Global(0x024bda18))(m170, m160);
+                pitch = as * Gf(0x024f1d58);
+            } else {
+                yawr = reinterpret_cast<float(PS4_SYSV_ABI*)(float, float)>(Global(0x024bda18))(Neg(ne2), nqy);
+                rollr = reinterpret_cast<float(PS4_SYSV_ABI*)(float, float)>(Global(0x024bda18))(m170, m160);
+                pitch = Gf(0x024f1d54);
+            }
+        } else {
+            yawr = reinterpret_cast<float(PS4_SYSV_ABI*)(float, float)>(Global(0x024bda18))(Neg(ne2), nqy);
+            rollr = reinterpret_cast<float(PS4_SYSV_ABI*)(float, float)>(Global(0x024bda18))(m170, m160);
+            pitch = Gf(0x024f1d4c);
+        }
+        const float l54 = lerp(0x54), l70 = lerp(0x70);
+        float yaw = Gf(0x024f1d58) * yawr;
+        if (l50 > pitch) {
+            pitch = l50;
+            wx2 = Neg(l70 * wx2);
+        } else if (const float l60 = lerp(0x60); !(l60 >= pitch)) {
+            pitch = l60;
+            wx2 = Neg(l70 * wx2);
+        }
+        const float l58 = lerp(0x58);
+        float roll = rollr * Gf(0x024f1d58);
+        if (l54 > yaw) {
+            yaw = l54;
+            wz2 = Neg(l70 * wz2);
+        } else if (const float l64 = lerp(0x64); !(l64 >= yaw)) {
+            yaw = l64;
+            wz2 = Neg(l70 * wz2);
+        }
+        bool bounce = false;
+        if (l58 > roll) {
+            roll = l58;
+            bounce = true;
+        } else if (const float l68 = lerp(0x68); !(l68 >= roll)) {
+            roll = l68;
+            bounce = true;
+        }
+        if (bounce) {
+            const float k = Neg(l70);
+            va1b = va1b * k;
+            vx2 = vx2 * k;
+            va0b = va0b * k;
+        }
+        const auto fsin = [](float x, u32 cosine) {
+            return reinterpret_cast<float(PS4_SYSV_ABI*)(float, u32, u32)>(Global(0x024bda08))(x, cosine, 0);
+        };
+        const float pr = pitch * Gf(0x024f1d5c), yr = yaw * Gf(0x024f1d5c), rr = roll * Gf(0x024f1d5c);
+        const float sp = fsin(pr, 0), cp = fsin(pr, 1), sy = fsin(yr, 0), cy = fsin(yr, 1), sr = fsin(rr, 0), cr = fsin(rr, 1);
+        const float R00 = cr * cy + sr * (sy * sp);
+        const float R01 = cr * (sy * sp) - sr * cy;
+        const float R02 = sy * cp;
+        const float X3 = sr * (cy * sp) - cr * sy;
+        const float X4 = cr * (cy * sp) + sr * sy;
+        const float crcp = cr * cp, srcp = sr * cp, cycp = cy * cp, nsp = Neg(sp);
+        alignas(16) float rows[16];
+        for (u32 k = 0; k < 4; ++k) {
+            rows[k] = (R01 * b[k] + R00 * a[k]) + R02 * c[k];
+            rows[4 + k] = crcp * b[k] + (srcp * a[k] + c[k] * nsp);
+            rows[8 + k] = (X4 * b[k] + X3 * a[k]) + (cycp * c[k] + 0.f * t[k]);
+            rows[12 + k] = t[k];
+        }
+        // 11. state out
+        W<float>(o + 0x100, va1b);
+        W<float>(o + 0x104, vx2);
+        W<float>(o + 0x108, va0b);
+        W<u32>(o + 0x10c, keep10c);
+        W<float>(o + 0x110, wz2);
+        W<float>(o + 0x114, wx2);
+        W<float>(o + 0x118, wy2);
+        W<u32>(o + 0x11c, keep11c);
+        std::memcpy(reinterpret_cast<void*>(o + 0x120), t, 16);
+        W<float>(o + 0xf0, fi);
+        W<float>(o + 0xf4, pos);
+        W<float>(o + 0xf8, s2f0);
+        W<float>(o + 0xfc, w300);
+        std::memcpy(reinterpret_cast<void*>(o + 0x130), rows, 64);
+        // 12. the body's rotation: the rows' quaternion blended into + 0x1b0 by + 0x1c0
+        alignas(16) float mat[16];
+        if ((R<u8>(o + 0x178) & 2) != 0) {
+            std::memcpy(mat, rows, 64);
+        } else {
+            std::memcpy(mat, rows + 8, 16);
+            std::memcpy(mat + 4, rows + 4, 16);
+            std::memcpy(mat + 8, rows, 16);
+            std::memcpy(mat + 12, rows + 12, 16);
+        }
+        alignas(16) float q[4], place[4];
+        CallA(0x012705b0, reinterpret_cast<u64>(q), reinterpret_cast<u64>(mat));
+        std::memcpy(place, t, 16);
+        float Q0[4];
+        std::memcpy(Q0, reinterpret_cast<const void*>(o + 0x1b0), 16);
+        const float alpha = R<float>(o + 0x1c0);
+        const float qdot = (Q0[1] * q[1] + Q0[0] * q[0]) + (Q0[2] * q[2] + Q0[3] * q[3]);
+        if (!(qdot >= 0.f)) {
+            for (float& x : q) {
+                x = Neg(x);
+            }
+        }
+        const float ad = std::bit_cast<float>(std::bit_cast<u32>(qdot) & 0x7fffffffu);
+        float out[4];
+        if (!(ad >= Gf(0x024f1d60))) {
+            const float lim = ad < Gf(0x024f1d2c) ? ad : Gf(0x024f1d2c);
+            const float x = ad < Gf(0x024f1d24) ? Gf(0x024f1d24) : lim;
+            const float th = reinterpret_cast<float(PS4_SYSV_ABI*)(float)>(Global(0x024bda68))(x);
+            const float is = SwInv(Gf(0x024f1d2c) - ad * ad);
+            const float w0 = fsin(th * (Gf(0x024f1d2c) - alpha), 0) * is;
+            const float w1 = fsin(th * alpha, 0) * is;
+            for (u32 k = 0; k < 4; ++k) {
+                out[k] = w0 * Q0[k] + w1 * q[k];
+            }
+        } else {
+            const float d2 = (q[2] * Q0[2] + q[3] * Q0[3]) + (q[1] * Q0[1] + q[0] * Q0[0]);
+            if (!(d2 >= 0.f)) {
+                for (float& x : q) {
+                    x = Neg(x);
+                }
+            }
+            for (u32 k = 0; k < 4; ++k) {
+                out[k] = (q[k] - Q0[k]) * alpha + Q0[k];
+            }
+            const float s = (out[1] * out[1] + out[0] * out[0]) + (out[2] * out[2] + out[3] * out[3]);
+            if (s > Gf(0x024f1d64)) {
+                const float inv = SwInv(s);
+                for (float& x : out) {
+                    x = inv * x;
+                }
+            } else {
+                std::memcpy(out, reinterpret_cast<const void*>(Global(0x069f3610)), 16);
+            }
+        }
+        std::memcpy(reinterpret_cast<void*>(o + 0x1b0), out, 16);
+        if ((R<u8>(o + 0x178) & 2) == 0) {
+            CallA(0x01d1d830, body, reinterpret_cast<u64>(place));
+        }
+        CallA(0x01d1dc90, body, o + 0x1b0);
+        std::memcpy(reinterpret_cast<void*>(o + 0x190), reinterpret_cast<const void*>(body + 0xf0), 16);
+        std::memcpy(reinterpret_cast<void*>(o + 0x180), reinterpret_cast<const void*>(body + 0x110), 16);
+    }
+    // 13. the body's transform is rebuilt and published under the world object lock
+    WorldObjectEnter(true);
+    CallA(0x01d1c3b0, body);
+    WorldObjectEnter(false);
+    WorldObjectEnter(true);
+    CallA(0x01d1c410, body, u64{0});
+    WorldObjectEnter(false);
+    return 1ull << 63;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
     if (n.starts_with("probe_count_")) {
         static constexpr u64 (PS4_SYSV_ABI* kProbes[4])(u64, u64, u64, u64, u64, u64, u64, u64) = {CountProbe<0>, CountProbe<1>, CountProbe<2>, CountProbe<3>};
         return reinterpret_cast<u64>(kProbes[(n.back() - '0') & 3]);
+    }
+    if (n == "systems_swing") {
+        return reinterpret_cast<u64>(&SwingTick);
     }
     if (n == "systems_areafx") {
         return reinterpret_cast<u64>(&AreaFxEmitters);
@@ -4196,6 +4671,7 @@ nlohmann::json Report() {
             {"shape_cb", {{"runs", shc_runs.load()}, {"calls", shc_calls.load()}}},
             {"fade_cb", {{"runs", fdc_runs.load()}, {"steps", fdc_steps.load()}}},
             {"areafx", {{"runs", afx_runs.load()}, {"emitters", afx_emitters.load()}, {"bursts", afx_bursts.load()}, {"spawns", afx_spawns.load()}}},
+            {"swing", {{"runs", sw_runs.load()}, {"steps", sw_steps.load()}, {"syncs", sw_syncs.load()}, {"hits", sw_hits.load()}, {"inverses", sw_inverses.load()}}},
             {"probe_counts", {pr_hits[0].load(), pr_hits[1].load(), pr_hits[2].load(), pr_hits[3].load()}},
             {"spell", {{"runs", sp_runs.load()}, {"idle", sp_idle.load()}, {"engine", sp_engine.load()}, {"skin", sp_skin.load()}}},
             {"overlay", {{"runs", ov_runs.load()}, {"engine", ov_engine.load()}, {"fades", ov_fades.load()}, {"spinners", ov_spinners.load()}, {"loads", ov_loads.load()}, {"pictures", ov_pictures.load()}}},

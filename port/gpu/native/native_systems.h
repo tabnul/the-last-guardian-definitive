@@ -102,6 +102,10 @@ u64 PS4_SYSV_ABI FadeCallback(u64, u64, u64, u64, u64, u64, u64, u64);
 /// emitter target and Lua AreaFx.fire; returns 1. Call hook "systems_areafx".
 u64 PS4_SYSV_ABI AreaFxEmitters(u64, u64, u64, u64, u64, u64, u64, u64);
 
+/// Callback 0x01e68040 (rdi = swing, xmm0 = dt): a hanging object swung by its holder's motion, wind and gravity: segment limits, angle
+/// limits with bounce, a new rotation blended into the body, Lua Swing.Hit.enter / leave. Call hook "systems_swing".
+u64 PS4_SYSV_ABI SwingTick(u64, u64, u64, u64, u64, u64, u64, u64);
+
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
 
