@@ -1049,8 +1049,298 @@ u64 PS4_SYSV_ABI MissionCommandsTick(u64 mc, u64, u64, u64, u64, u64, u64, u64) 
     return 1ull << 63;
 }
 
+namespace {
+std::atomic<u64> bh_runs{0}, bh_heads{0}, bh_cells{0}, bh_grids{0}, bh_probes{0}, bh_stamps{0};
+
+float Fsin(float x, u32 quarter) { // the C library's _FSin: quarter 0 = sin, 1 = cos
+    return reinterpret_cast<float(PS4_SYSV_ABI*)(float, u64, u64)>(Global(0x024bda08))(x, quarter, 0);
+}
+float Gf(u64 ghidra) {
+    return R<float>(Global(ghidra));
+}
+/// A grid cell (0x40 bytes): + 0 index, + 4 distance, + 0x10 direction, + 0x20 touched, + 0x24 far enough, + 0x30 weight.
+void Stamp(u64 head, u64 cell, float dist) {
+    if (!(dist >= R<float>(cell + 4))) {
+        W<float>(cell + 4, dist);
+        W<u32>(cell + 0x20, 1);
+        W<u32>(cell + 0x24, dist >= R<float>(head + 0x90) ? 1u : 0u);
+    }
+}
+/// One head's grid (head = object + 0x4e8, state = head + 0x160, ghidra 0x0125d170's loop body).
+void BirdHead(u64 head) {
+    const u64 state = R<u64>(head + 0x160);
+    u32 box[8];
+    std::memcpy(box, reinterpret_cast<const void*>(head + 0x170), 32);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u64, u64, float, float)>(Global(0x01a1b5e0))(
+        state, reinterpret_cast<u64>(box), R<u64>(head + 0x168), 0, 0x6000000, state + 0x3120, state + 0x3870, R<float>(state + 0x3a50),
+        R<float>(state + 0x3a54));
+    u8 pose[32];
+    std::memcpy(pose, reinterpret_cast<const void*>(state), 32);
+    const u32 f24 = R<u32>(state + 0x24), across = R<u32>(state + 0x2c), down = R<u32>(state + 0x30), f20 = R<u32>(state + 0x20);
+    // 1. the cell block (re)made when the grid size changed
+    if (const u64 old = R<u64>(head + 0xc0); old == 0 || R<u32>(head + 0xf4) != down || R<u32>(head + 0xfc) != across) {
+        if (old != 0) {
+            CallA(0x024bd9f8, old); // delete[]
+            W<u64>(head + 0xc0, 0);
+        }
+        const u64 tcb = GuestTcb();
+        const u64 fallback = R<u64>(Global(0x069ac2c0));
+        u64 saved = R<u64>(tcb - 0x40);
+        if (saved == 0) {
+            saved = fallback;
+            W<u64>(tcb - 0x40, fallback);
+        }
+        const u32 n = down * across;
+        W<u64>(tcb - 0x40, fallback);
+        const u64 cells = CallA(0x024bd9e8, u64{n} << 6); // new[] from the default allocator
+        for (u32 i = 0; i < n; ++i) {
+            const u64 c = cells + 0x40ull * i;
+            W<u64>(c, 0);
+            std::memset(reinterpret_cast<void*>(c + 0x10), 0, 0x20);
+            W<u32>(c + 0x30, 0);
+        }
+        W<u64>(head + 0xc0, cells);
+        W<u64>(tcb - 0x40, saved);
+        float fa, fd;
+        std::memcpy(&fa, &f24, 4);
+        std::memcpy(&fd, &f20, 4);
+        const float half = Gf(0x024eb0cc);
+        W<u32>(head + 0xf4, down);
+        W<u32>(head + 0xfc, across);
+        W<u32>(head + 0xf0, f20);
+        W<u32>(head + 0xf8, f24);
+        W<u32>(head + 0x100, R<u32>(state + 0x28));
+        W<float>(head + 0x108, fa / static_cast<float>(static_cast<s64>(across)));
+        W<float>(head + 0x10c, fd / static_cast<float>(static_cast<s64>(down)));
+        W<float>(head + 0x110, fa * half);
+        W<float>(head + 0x114, fd * half);
+        W<u32>(head + 0x118, n);
+        bh_grids.fetch_add(1, std::memory_order_relaxed);
+    }
+    // 2. the pose and its rotation matrix (the quaternion's vector part negated)
+    std::memcpy(reinterpret_cast<void*>(head + 0xd0), pose, 32);
+    const u32 sign = R<u32>(Global(0x02507af0));
+    alignas(16) u32 q[4] = {R<u32>(head + 0xe0) ^ sign, R<u32>(head + 0xe4) ^ sign, R<u32>(head + 0xe8) ^ sign, R<u32>(head + 0xec)};
+    alignas(16) u8 matrix[64];
+    CallA(0x013731a0, reinterpret_cast<u64>(matrix), reinterpret_cast<u64>(q));
+    std::memcpy(reinterpret_cast<void*>(head + 0x120), matrix, 64);
+    // 3. every cell from the animation's samples: distance, touched, far enough, and its direction on the sphere
+    const u32 count = R<u32>(head + 0xf4) * R<u32>(head + 0xfc);
+    bh_cells.fetch_add(count, std::memory_order_relaxed);
+    if (count != 0) {
+        const u64 samples = R<u64>(state + 0x38);
+        const float half = Gf(0x024eb0cc), scale = Gf(0x024eb0d0);
+        const float b0 = half * R<float>(head + 0x10c) - R<float>(head + 0x114);
+        const float a0 = half * R<float>(head + 0x108) - R<float>(head + 0x110);
+        for (u32 i = 0; i < count; ++i) {
+            const u64 c = R<u64>(head + 0xc0) + 0x40ull * i;
+            W<u32>(c, i);
+            W<u32>(c + 4, R<u32>(samples + 0x20ull * i + 0xc));
+            W<u32>(c + 0x20, R<u32>(samples + 0x20ull * i + 0x10));
+            W<u32>(c + 0x24, R<float>(c + 4) >= R<float>(head + 0x90) ? 1u : 0u);
+            W<u32>(c + 0x28, 0);
+            W<u32>(c + 0x2c, 0);
+            const u32 w = R<u32>(head + 0xf4);
+            const u32 row = i / w, col = i % w;
+            const float a = (static_cast<float>(static_cast<s64>(row)) * R<float>(head + 0x108) + a0) * scale;
+            const float b = (static_cast<float>(static_cast<s64>(col)) * R<float>(head + 0x10c) + b0) * scale;
+            const float sa = Fsin(a, 0), cb = Fsin(b, 1);
+            W<float>(c + 0x10, cb * sa);
+            W<float>(c + 0x14, Fsin(b, 0));
+            const float ca = Fsin(a, 1);
+            W<float>(c + 0x18, Fsin(b, 1) * ca);
+        }
+    }
+    // 4. weights: 20 for far cells, 15 for near, 5 less when touched, 2 less per near or touched neighbour (the engine's neighbour tests)
+    const s32 total = static_cast<s32>(R<u32>(head + 0xf4) * R<u32>(head + 0xfc));
+    for (s32 ci = 0; ci != total; ++ci) {
+        const u64 data = R<u64>(head + 0xc0);
+        const u64 c = data + 0x40ull * static_cast<u32>(ci);
+        const s32 base = (R<u32>(c + 0x24) == 1 ? 20 : 15) - (R<u32>(c + 0x20) != 0 ? 5 : 0);
+        W<s32>(c + 0x30, base);
+        const s32 idx = R<s32>(c);
+        const s32 w = R<s32>(head + 0xf4);
+        s32 near = 0;
+        const auto score = [&](s64 at) {
+            const u64 e = R<u64>(head + 0xc0) + static_cast<u64>(at) * 0x40;
+            near += (R<u32>(e + 0x24) == 0 ? 1 : 0) + (R<u32>(e + 0x20) == 1 ? 1 : 0);
+        };
+        if (idx >= 0) {
+            const s32 n = R<s32>(head + 0xfc) * w;
+            if (idx < n) {
+                const s32 row = idx / w;
+                const s64 prev = static_cast<s64>(idx - 1), sw = w, sn = n;
+                for (s64 k = 0; k < 3; ++k) {
+                    if ((idx - 1 + static_cast<s32>(k)) / w != row) {
+                        continue;
+                    }
+                    const s64 up = prev - sw + k, mid = prev + k, down_at = sw + prev + k;
+                    if (up < sn && static_cast<u32>(w + 1) != static_cast<u32>(k) && up >= 0) {
+                        score(up);
+                    }
+                    if (mid < sn && k != 1 && mid >= 0) {
+                        score(mid);
+                    }
+                    if (down_at < sn && static_cast<u32>(w + static_cast<s32>(k) - 1) != 0 && down_at >= 0) {
+                        score(down_at);
+                    }
+                }
+            }
+        }
+        W<s32>(c + 0x30, base - 2 * near);
+    }
+    W<u32>(head + 0x104, 1);
+    // 5. contact probes (+ 0x9c0, 0x30 bytes: centre + 0x10, + 0x1c, radius + 0x20) stamp their distance into the cell they point at and
+    // its row / column neighbours
+    const u32 probes = R<u32>(head + 0x9c8);
+    const s32 w = R<s32>(head + 0xf4);
+    const float k00 = Gf(0x0688ae00), k04 = Gf(0x0688ae04), k08 = Gf(0x0688ae08), k0c = Gf(0x0688ae0c);
+    alignas(16) float zero4[4];
+    std::memcpy(zero4, reinterpret_cast<const void*>(Global(0x0688add0)), 16);
+    for (u32 p = 0; p < probes; ++p) {
+        bh_probes.fetch_add(1, std::memory_order_relaxed);
+        const u64 e = R<u64>(head + 0x9c0) + 0x30ull * p;
+        const float dx = R<float>(e + 0x10) - R<float>(head + 0xd0);
+        const float dy = R<float>(e + 0x14) - R<float>(head + 0xd4);
+        const float dz = R<float>(e + 0x18) - R<float>(head + 0xd8);
+        const float len2 = (dy * dy + dx * dx) + dz * dz;
+        float len = 0.f;
+        if (len2 != 0.f) {
+            const float r = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(len2)));
+            len = (r * r * len2 + Gf(0x024eb0d4)) * (r * Gf(0x024eb0d8) * len2);
+        }
+        // the length vector with the engine's small-value guards (lane 0 by a compare mask, lanes 1-3 by unordered-low tests)
+        const float d0 = len < k00 ? zero4[0] : len;
+        const float d1 = !(len >= k04) ? zero4[1] : len;
+        const float d2 = !(len >= k08) ? zero4[2] : len;
+        const float d3 = !(len >= k0c) ? zero4[3] : len;
+        const __m128 d = _mm_setr_ps(d0, d1, d2, d3);
+        const __m128 rcp = _mm_rcp_ps(d);
+        const __m128 one = _mm_loadu_ps(reinterpret_cast<const float*>(Global(0x02507b00)));
+        const __m128 inv = _mm_add_ps(rcp, _mm_mul_ps(rcp, _mm_sub_ps(one, _mm_mul_ps(d, rcp))));
+        alignas(16) float unit[4];
+        _mm_store_ps(unit, _mm_mul_ps(_mm_setr_ps(dx, dy, dz, R<float>(e + 0x1c)), inv));
+        const float sub = len - R<float>(e + 0x20);
+        const float dist = 0.f > sub ? 0.f : sub;
+        if (dist >= R<float>(head + 0x100)) {
+            continue;
+        }
+        const float nx = !(len >= k00) ? 0.f : unit[0];
+        const float ny = !(len >= k04) ? 0.f : unit[1];
+        const float nz = !(len >= k08) ? 0.f : unit[2];
+        const auto m = [&](u32 off) { return R<float>(head + off); };
+        const float a = (ny * m(0x130) + nx * m(0x120)) + nz * m(0x140);
+        const float b = (ny * m(0x134) + nx * m(0x124)) + nz * m(0x144);
+        const float cc = (ny * m(0x138) + nx * m(0x128)) + nz * m(0x148);
+        const float l2 = (b * b + a * a) + cc * cc;
+        float k = 0.f;
+        if (l2 + Gf(0x024eb0dc) > 0.f) {
+            const float r = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(l2)));
+            k = (r * r * l2 + Gf(0x024eb0d4)) * (r * Gf(0x024eb0d8));
+        }
+        alignas(16) float dir[4] = {k * a, k * b, k * cc, 1.f};
+        const s32 cell = static_cast<s32>(CallA(0x01a20050, head, reinterpret_cast<u64>(dir), u64{1}));
+        if (cell < 0) {
+            continue;
+        }
+        bh_stamps.fetch_add(1, std::memory_order_relaxed);
+        const u64 cells = R<u64>(head + 0xc0);
+        const auto angles = [&](float x, float y, float z, float* out) {
+            alignas(16) float rot[4];
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float, float, float, float, float, float)>(Global(0x01272270))(
+                reinterpret_cast<u64>(rot), Gf(0x0688af50), Gf(0x0688af54), Gf(0x0688af58), x, y, z);
+            CallA(0x0131dfb0, reinterpret_cast<u64>(out), reinterpret_cast<u64>(rot));
+        };
+        alignas(16) float hit[4], at[4];
+        angles(nx, ny, nz, hit);
+        const u64 cp = cells + 0x40ull * static_cast<u32>(cell);
+        angles(R<float>(cp + 0x10), R<float>(cp + 0x14), R<float>(cp + 0x18), at);
+        s32 vert = hit[1] > at[1] ? 1 : -1;
+        s32 horiz = hit[0] > at[0] ? -1 : 1;
+        const s32 row = cell / w;
+        const s32 row2 = (horiz + cell) / w;
+        if (row != row2) {
+            horiz = 0;
+        }
+        vert *= w;
+        const auto at_cell = [&](s32 i) { return R<u64>(head + 0xc0) + 0x40ull * static_cast<u32>(i); };
+        if (cell != 0 && cell < R<s32>(head + 0x118)) {
+            Stamp(head, at_cell(cell), dist);
+        }
+        vert += cell;
+        const s32 side = cell + horiz;
+        if (row == row2 && side >= 0 && side < R<s32>(head + 0x118)) {
+            Stamp(head, at_cell(side), dist);
+        }
+        if (side != vert && vert >= 0 && vert < R<s32>(head + 0x118)) {
+            Stamp(head, at_cell(vert), dist);
+        }
+        const s32 corner = horiz + vert;
+        if (row == row2 && corner >= 0 && corner < R<s32>(head + 0x118)) {
+            Stamp(head, at_cell(corner), dist);
+        }
+    }
+    // 6. finish: 0x01a203f0, four jobs (0x01a20f20, part 1-4) plus our 0x01a20fc0 calls, then wait until all five are done
+    CallA(0x01a203f0, head);
+    s32 done = 0;
+    for (u32 part = 1; part <= 4; ++part) {
+        Job(Global(0x01a20f20), 0, 0x026de2b8, [&](u64 job) {
+            W<u64>(job + 0x40, head);
+            W<u32>(job + 0x48, part);
+            W<u64>(job + 0x50, reinterpret_cast<u64>(&done));
+        });
+    }
+    if (const s32 n = R<s32>(head + 0x298); n > 0) {
+        const u64 target = R<u64>(head + 0x280) + 0x1a0;
+        for (s32 i = 0; i < n; ++i) {
+            CallA(0x01a20fc0, head, R<u64>(head + 0x290) + 0x50ull * static_cast<u32>(i), u64{0}, target);
+        }
+    }
+    std::atomic_ref<s32> finished(done);
+    finished.fetch_add(1);
+    for (u32 tries = 0; finished.load() != 5;) {
+        Backoff(tries);
+    }
+    W<u64>(head + 0x160, 0);
+    W<u64>(head + 0x168, 0);
+}
+} // namespace
+
+u64 PS4_SYSV_ABI BirdHeadPostAnimTick(u64, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("birdhead")) {
+        return 0;
+    }
+    bh_runs.fetch_add(1, std::memory_order_relaxed);
+    struct alignas(8) {
+        u64 data;
+        u32 count, capacity, allocator, lock;
+    } all{0, 0, 0, 0, 0};
+    if (const u64 a = R<u64>(GuestTcb() - 0x40); a != 0) {
+        all.allocator = R<u32>(a + 0x18);
+    }
+    CallA(0x01d897c0, R<u64>(Global(0x068445e8)), reinterpret_cast<u64>(&all));
+    for (u32 i = 0; i < all.count; ++i) {
+        const u64 o = R<u64>(all.data + 8ull * i);
+        const u64 body = R<u64>(o + 0x28);
+        if (body == 0 || (R<u8>(body + 0x24) & 1) == 0) {
+            continue;
+        }
+        const u64 head = R<u64>(o + 0x4e8);
+        if (head == 0 || R<u64>(head + 0x160) == 0 || R<u64>(head + 0x168) == 0) {
+            continue;
+        }
+        bh_heads.fetch_add(1, std::memory_order_relaxed);
+        BirdHead(head);
+    }
+    FreeBlock(all.data);
+    return 1ull << 63;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (n == "systems_birdhead") {
+        return reinterpret_cast<u64>(&BirdHeadPostAnimTick);
+    }
     if (n == "systems_missions") {
         return reinterpret_cast<u64>(&MissionCommandsTick);
     }
@@ -1097,7 +1387,10 @@ nlohmann::json Report() {
                       {"tables_read", Paint().ok}}},
             {"missions",
              {{"runs", mc_runs.load()}, {"commands", mc_commands.load()}, {"links", mc_links.load()}, {"blends", mc_blends.load()},
-              {"blend_ends", mc_blend_ends.load()}, {"steps", mc_ticks.load()}}}};
+              {"blend_ends", mc_blend_ends.load()}, {"steps", mc_ticks.load()}}},
+            {"birdhead",
+             {{"runs", bh_runs.load()}, {"heads", bh_heads.load()}, {"cells", bh_cells.load()}, {"grids_made", bh_grids.load()},
+              {"probes", bh_probes.load()}, {"stamps", bh_stamps.load()}}}};
 }
 
 } // namespace Core::NativeSystems
