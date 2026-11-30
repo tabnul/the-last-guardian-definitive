@@ -40,6 +40,10 @@ u64 PS4_SYSV_ABI MissionCommandsBreakTick(u64, u64, u64, u64, u64, u64, u64, u64
 /// around Trico and stepped, the visible animals' boxes or render instances queued. Call hook "systems_animal_precompute".
 u64 PS4_SYSV_ABI SmallAnimalPreComputeTick(u64, u64, u64, u64, u64, u64, u64, u64);
 
+/// MenuManagerInstance (ghidra 0x01915320, rdi = the menu manager): pending paint request found, the menu state machine stepped, the HUD
+/// mode set, Trico's paint colours applied in state 0. Frames with the debug treasure overlay on go to the engine. Call hook "systems_menu".
+u64 PS4_SYSV_ABI MenuManagerTick(u64 menu, u64, u64, u64, u64, u64, u64, u64);
+
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
 

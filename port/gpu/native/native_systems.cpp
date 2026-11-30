@@ -451,8 +451,229 @@ u64 PS4_SYSV_ABI SmallAnimalPreComputeTick(u64, u64, u64, u64, u64, u64, u64, u6
     return 1ull << 63;
 }
 
+namespace {
+std::atomic<u64> menu_runs{0}, menu_debug_frames{0}, menu_paints{0};
+
+/// Trico's paint colours: the engine builds two 8-entry tables ({ colour, float } each; A = Trico's colour, B = the spray material's)
+/// on its stack from immediates in its code (0x019159a2-0x01915b6c). We read them from that code once, so no game data lives here.
+struct PaintTables {
+    u32 a_colour[8], b_colour[8];
+    float a_value[8], b_value[8];
+    bool ok;
+};
+const PaintTables& Paint() {
+    static const PaintTables tables = [] {
+        PaintTables t{};
+        u8 frame[0x100] = {}; // rbp - 0x100 .. rbp
+        u32 stores = 0;
+        for (u64 pc = Global(0x019159a2), end = Global(0x01915b6c); pc < end;) {
+            const u8 op = R<u8>(pc), modrm = R<u8>(pc + 1);
+            const bool byte_store = op == 0xc6, dword_store = op == 0xc7;
+            if ((!byte_store && !dword_store) || (modrm != 0x45 && modrm != 0x85)) {
+                return t; // not the expected code: leave ok false
+            }
+            const s32 disp = modrm == 0x45 ? static_cast<s8>(R<u8>(pc + 2)) : R<s32>(pc + 2);
+            const u64 imm_at = pc + (modrm == 0x45 ? 3 : 6);
+            if (disp >= 0 || disp < -0x100) {
+                return t;
+            }
+            if (byte_store) {
+                frame[0x100 + disp] = R<u8>(imm_at);
+                pc = imm_at + 1;
+            } else {
+                std::memcpy(frame + 0x100 + disp, reinterpret_cast<const void*>(imm_at), 4);
+                pc = imm_at + 4;
+            }
+            ++stores;
+        }
+        for (u32 i = 0; i < 8; ++i) {
+            std::memcpy(&t.a_colour[i], frame + 0x100 - 0x70 + 8 * i, 4);
+            std::memcpy(&t.a_value[i], frame + 0x100 - 0x6c + 8 * i, 4);
+            std::memcpy(&t.b_colour[i], frame + 0x100 - 0xb0 + 8 * i, 4);
+            std::memcpy(&t.b_value[i], frame + 0x100 - 0xac + 8 * i, 4);
+        }
+        t.ok = stores == 80;
+        return t;
+    }();
+    return tables;
+}
+
+/// The live object of a name (interned with create = 1) when it is of the class in `class_global`; the name reference dropped.
+u64 ObjectNamed(u64 text, u32 length, u64 class_global) {
+    const u64 hash = CallA(0x01e45080, Global(text));
+    const u32 id = static_cast<u32>(CallA(0x01e45240, Global(text), hash & 0xffffffffu, u64{length}, u64{1}));
+    const u64 o = NamedOfClass(id, class_global);
+    NameUnref(id);
+    return o;
+}
+} // namespace
+
+u64 PS4_SYSV_ABI MenuManagerTick(u64 menu, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("menu") || !Paint().ok) {
+        return 0;
+    }
+    const u64 g = R<u64>(Global(0x06832568));
+    // the debug treasure-state overlay (a dev display, printed with varargs float calls) stays the engine's: such frames are handed back
+    if (R<u64>(Global(0x06890220)) != 0 && R<u32>(R<u64>(g + 0x100) + 0x80) != 0) {
+        menu_debug_frames.fetch_add(1, std::memory_order_relaxed);
+        return 0;
+    }
+    menu_runs.fetch_add(1, std::memory_order_relaxed);
+    SpinLock(menu + 0x21c);
+    const u64 app = R<u64>(Global(App));
+    if (R<u8>(menu + 0x220) != 0) {
+        W<u8>(menu + 0x220, 0);
+    } else if (R<u32>(app + 0xf38) != 1 && R<u32>(app + 0x204) != 0) {
+        W<u8>(menu + 0x221, 1);
+    }
+    // whether a pending request (list + 0x1e8, walked by 0x013c8d70 with a counted cursor) names the paint request ([0x068873a8])
+    bool paint_request = false;
+    if (const u64 list = R<u64>(menu + 0x1e8); list != 0) {
+        u64 cursor = 0;
+        while (static_cast<u32>(CallA(0x013c8d70, R<u64>(menu + 0x1e8), reinterpret_cast<u64>(&cursor))) != 0) {
+            if (R<u32>(Global(0x068873a8)) == R<u32>(cursor + 0xc)) {
+                paint_request = true;
+            }
+        }
+        if (cursor != 0) {
+            const u64 c = cursor;
+            cursor = 0;
+            Release(c);
+        }
+    }
+    if (R<u8>(menu + 0x222) == 0 && R<u8>(menu + 0x221) != 0 && R<u32>(R<u64>(menu + 0x238) + 0x60) != 0) {
+        CallA(0x01916040, menu);
+    }
+    // the menu state machine: a requested state (+ 0x210) becomes current (+ 0x20c; state 0 clears + 0xa0 and resets three parts); the
+    // HUD mode ([0x06832568] + 0x100 -> + 0x5c) follows; states 1-5 step (vtable + 0x98 .. + 0xb8) while they ask to go on
+    u64 next = R<u32>(menu + 0x210);
+    for (;;) {
+        const s32 requested = static_cast<s32>(next);
+        if (requested != -1) {
+            W<s32>(menu + 0x20c, requested);
+            W<u32>(menu + 0x210, 0xffffffffu);
+            if (requested == 0) {
+                W<u64>(menu + 0xa0, 0);
+                CallA(0x01916c60, menu + 0xa8, u64{0});
+                CallA(0x01916e00, menu + 0xe0);
+                CallA(0x01916f60, menu + 0x110);
+            }
+        }
+        const u64 hud = R<u64>(g + 0x100);
+        const u32 state = R<u32>(menu + 0x20c);
+        bool hidden = state - 1 < 4;
+        if (!hidden) {
+            const u32 screen = R<u32>(R<u64>(g + 0x128) + 0xfc);
+            hidden = screen == 3 || R<u32>(menu + 0x1dc) != 0 || screen == 4;
+        }
+        if (hidden) {
+            W<u32>(hud + 0x5c, 0);
+        } else {
+            const u32 id = R<u32>(R<u64>(R<u64>(g + 0x108) + 0x38) + 0x2cc);
+            NameRefRaw(id);
+            if (id == 0) {
+                W<u32>(R<u64>(g + 0x100) + 0x5c, 1);
+            } else {
+                NameUnref(id);
+                W<u32>(R<u64>(g + 0x100) + 0x5c, 2);
+            }
+        }
+        const u32 current = R<u32>(menu + 0x20c);
+        if (current - 1 > 4) {
+            next = R<u64>(menu + 0x210);
+            break;
+        }
+        const u32 slot = 0x98 + 8 * (current - 1);
+        u8 go_on;
+        if (current == 5) {
+            go_on = static_cast<u8>(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64)>(Vcall(menu, slot))(menu, 0));
+        } else {
+            go_on = static_cast<u8>(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(Vcall(menu, slot))(menu));
+        }
+        next = R<u64>(menu + 0x210);
+        if (go_on == 0) {
+            break;
+        }
+    }
+    const s32 pending = static_cast<s32>(next);
+    if ((pending == -1 ? static_cast<s32>(R<u32>(menu + 0x20c)) : pending) != 5) {
+        while (static_cast<u8>(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64)>(Vcall(menu, 0xb8))(menu, 1)) != 0) {
+        }
+    }
+    W<s32>(menu + 0x210, pending);
+    W<u8>(menu + 0x214, static_cast<u8>(next >> 32));
+    if ((R<u32>(menu + 0x20c) & ~1u) != 4) {
+        VcallVoid(menu, 0x80);
+        if (R<u32>(menu + 0x20c) == 0 && R<u32>(R<u64>(R<u64>(g + 0x108) + 0x38) + 0x2d4) != 0) {
+            // Trico's paint: the colour index (+ 0x224) moves with two buttons (App + 0xe7c bits 4 / 5); Trico's colour goes to the player
+            // settings and his paint component (class 0x06844270 on "condorA_model"), the spray material (class 0x069a3a28) gets its colour
+            menu_paints.fetch_add(1, std::memory_order_relaxed);
+            u64 paint = 0;
+            if (const u64 condor = ObjectNamed(0x025a5c7b, 6, 0x069a1f80); condor != 0) {
+                u32 index = 0;
+                for (;;) {
+                    const u64 c = CallA(0x01d1d340, condor, R<u64>(Global(0x069b1a20)), reinterpret_cast<u64>(&index));
+                    if (c == 0) {
+                        break;
+                    }
+                    if (CallA(0x024bda38, reinterpret_cast<u64>(NameTextOf(R<u32>(c + 0xc))), Global(0x02579dad)) != 0) { // strstr
+                        u32 from = 0;
+                        paint = NextComponent(c, 0x06844270, from);
+                        break;
+                    }
+                }
+            }
+            const PaintTables& t = Paint();
+            u32 colour_index = R<u32>(menu + 0x224);
+            u32 buttons = R<u32>(app + 0xe7c);
+            if ((buttons & 0x10) != 0) {
+                colour_index = (colour_index + 1) & 7;
+                W<u32>(menu + 0x224, colour_index);
+                buttons = R<u32>(app + 0xe7c);
+            }
+            if ((buttons & 0x20) != 0) {
+                colour_index = (colour_index + 7) & 7;
+                W<u32>(menu + 0x224, colour_index);
+            }
+            const float shade = 0.f > t.a_value[colour_index] ? R<float>(Global(0x024efa40)) : R<float>(Global(0x024efa44));
+            const u64 settings = R<u64>(R<u64>(g + 0x108) + 0x30);
+            W<float>(settings + 0x344, shade);
+            W<u64>(R<u64>(R<u64>(g + 0x108) + 0x30) + 0x33c, u64{t.a_colour[colour_index]} | 0x3f80000000000000ull);
+            const u32 spray = R<u32>(menu + 0x224);
+            const u32 spray_colour = t.b_colour[spray];
+            const float spray_value = t.b_value[spray];
+            if (paint != 0) {
+                W<u64>(paint + 0x14c, R<u64>(R<u64>(R<u64>(g + 0x108) + 0x30) + 0x33c));
+                if ((R<u32>(paint + 0x50) & 0x20000) == 0) {
+                    W<u32>(paint + 0x50, R<u32>(paint + 0x50) | 0x10000);
+                } else {
+                    CallA(0x01d87210, R<u64>(app + 0xf68), Global(0x02579dbb)); // the trophy "TROPHY_Paint_Trico"
+                }
+            }
+            if (const u64 material = ObjectNamed(0x02579dce, 0x27, 0x069a3a28); material != 0) {
+                W<u32>(material + 0x98, spray_colour);
+                W<float>(material + 0x9c, spray_value);
+            }
+            if (R<u8>(menu + 0x230) != 0) {
+                W<u8>(menu + 0x230, 0);
+            }
+            if (paint_request) {
+                if (paint != 0) {
+                    W<u8>(paint + 0x51, R<u8>(paint + 0x51) | 0x20);
+                }
+                W<u8>(menu + 0x230, 1);
+            }
+        }
+    }
+    SpinUnlock(menu + 0x21c);
+    return 1ull << 63;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (n == "systems_menu") {
+        return reinterpret_cast<u64>(&MenuManagerTick);
+    }
     if (n == "systems_animal_precompute") {
         return reinterpret_cast<u64>(&SmallAnimalPreComputeTick);
     }
@@ -488,7 +709,9 @@ nlohmann::json Report() {
             {"mission_break", {{"runs", break_runs.load()}, {"commands", break_commands.load()}, {"dropped", break_dropped.load()}}},
             {"animal_precompute",
              {{"runs", pre_runs.load()}, {"spawned", pre_spawned.load()}, {"flocks", pre_flocks.load()}, {"simple", pre_simple.load()},
-              {"instanced", pre_instanced.load()}}}};
+              {"instanced", pre_instanced.load()}}},
+            {"menu", {{"runs", menu_runs.load()}, {"debug_frames_to_engine", menu_debug_frames.load()}, {"paints", menu_paints.load()},
+                      {"tables_read", Paint().ok}}}};
 }
 
 } // namespace Core::NativeSystems
