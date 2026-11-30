@@ -647,7 +647,7 @@ namespace {
 std::atomic<u64> mc_runs{0}, mc_commands{0}, mc_links{0}, mc_blends{0}, mc_blend_ends{0}, mc_ticks{0};
 
 /// clear() of an engine array whose block owner is taken from the header's upper half without the kind check (as this engine code does).
-void ShrinkRaw(u64 a) {
+void ShrinkRaw(u64 a, u64 align = 8) {
     const u32 capacity = R<u32>(a + 0xc);
     W<u32>(a + 8, 0);
     if (capacity == 0) {
@@ -658,10 +658,10 @@ void ShrinkRaw(u64 a) {
     u64 fresh;
     if (data == 0) {
         const u64 owner = AllocatorAt(R<u32>(a + 0x10));
-        fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(owner, 0x20))(owner, 0, 8, 1);
+        fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(owner, 0x20))(owner, 0, align, 1);
     } else {
         const u64 owner = AllocatorAt(R<u16>(data - 0xe));
-        fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(owner, 0x28))(owner, data, 0, 8, 1);
+        fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(owner, 0x28))(owner, data, 0, align, 1);
     }
     W<u64>(a, fresh);
 }
@@ -1525,8 +1525,316 @@ u64 PS4_SYSV_ABI DemoManagerTick(u64 dm, u64, u64, u64, u64, u64, u64, u64) {
     return 1ull << 63;
 }
 
+namespace {
+std::atomic<u64> nv_runs{0}, nv_requests{0}, nv_no_id{0}, nv_curve{0}, nv_nodes{0}, nv_found{0}, nv_steps{0}, nv_boxes{0}, nv_child{0};
+
+/// An entry appended to an engine array (data, count + 8, capacity + 0xc, allocator + 0x10) with this code's growth (count / 2 + 1, at
+/// most `step_cap`) and the block owner from the header's upper half; the new entry's address.
+u64 AppendRaw(u64 a, u32 size, u32 step_cap, u64 align) {
+    const u32 index = R<u32>(a + 8);
+    const u32 count = index + 1;
+    W<u32>(a + 8, count);
+    if (count > R<u32>(a + 0xc)) {
+        u32 step = (count >> 1) + 1;
+        step = step < step_cap ? step : step_cap;
+        u32 capacity = step + count;
+        capacity = capacity < 0x1fffffff ? capacity : 0x1fffffff;
+        W<u32>(a + 0xc, capacity);
+        const u64 data = R<u64>(a);
+        u64 fresh;
+        if (data == 0) {
+            const u64 owner = AllocatorAt(R<u32>(a + 0x10));
+            fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(owner, 0x20))(owner, u64{capacity * size}, align, 1);
+        } else {
+            const u64 owner = AllocatorAt(R<u16>(data - 0xe));
+            fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(owner, 0x28))(owner, data, u64{capacity * size},
+                                                                                                    align, 1);
+        }
+        W<u64>(a, fresh);
+    }
+    return R<u64>(a) + u64{size} * index;
+}
+/// The unit vector scale this code uses: rsqrt with one Newton step when |v|^2 + epsilon > 0, else 0 (|v|^2 summed y, x, then z).
+float UnitScale(const float* v) {
+    const float len2 = (v[1] * v[1] + v[0] * v[0]) + v[2] * v[2];
+    if (!(len2 + Gf(0x024edeb4) > 0.f)) {
+        return 0.f;
+    }
+    const float r = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(len2)));
+    return (r * r * len2 + Gf(0x024edebc)) * (r * Gf(0x024edeb8));
+}
+/// A rotation from two axes (each normalised) and their third (their cross product), as a 4x4 the engine's 0x012705b0 turns into a
+/// quaternion (16 bytes at `out`). `aw` / `bw` are the raw fourth words of the two axis rows.
+void AxesToQuat(u64 out, const float* a_in, u32 aw, const float* b_in, u32 bw) {
+    const float ka = UnitScale(a_in);
+    const float a[3] = {ka * a_in[0], ka * a_in[1], ka * a_in[2]};
+    const float kb = UnitScale(b_in);
+    const float b[3] = {kb * b_in[0], kb * b_in[1], kb * b_in[2]};
+    alignas(16) u32 m[16];
+    const float c[3] = {b[2] * a[1] - b[1] * a[2], b[0] * a[2] - b[2] * a[0], b[1] * a[0] - b[0] * a[1]};
+    std::memcpy(&m[0], c, 12);
+    m[3] = 0;
+    std::memcpy(&m[4], a, 12);
+    m[7] = aw;
+    std::memcpy(&m[8], b, 12);
+    m[11] = bw;
+    std::memcpy(&m[12], reinterpret_cast<const void*>(Global(0x06843330)), 16);
+    CallA(0x012705b0, out, reinterpret_cast<u64>(m));
+}
+/// A navigation request's result fields reset to the engine's defaults (+ 0x60 .. + 0x11f).
+void ResetRequest(u64 r) {
+    W<u8>(r + 0x60, 0);
+    std::memcpy(reinterpret_cast<void*>(r + 0x70), reinterpret_cast<const void*>(Global(0x024fb900)), 32);
+    std::memcpy(reinterpret_cast<void*>(r + 0x90), reinterpret_cast<const void*>(Global(0x025113c0)), 16);
+    W<u32>(r + 0xa0, 0);
+    W<u32>(r + 0xa4, 0);
+    W<u32>(r + 0xa8, 0);
+    W<u8>(r + 0xb0, 0);
+    std::memcpy(reinterpret_cast<void*>(r + 0xc0), reinterpret_cast<const void*>(Global(0x024fb900)), 32);
+    std::memcpy(reinterpret_cast<void*>(r + 0xe0), reinterpret_cast<const void*>(Global(0x025113c0)), 16);
+    W<u32>(r + 0xf0, 0);
+    W<u32>(r + 0xf4, 0);
+    W<u32>(r + 0xf8, 0);
+    std::memcpy(reinterpret_cast<void*>(r + 0x100), reinterpret_cast<const void*>(Global(0x024fb900)), 32);
+    W<u8>(r + 0x54, 0);
+}
+/// A request for a point of the area's navigation points (manager + 0x110: points + 0x10, links + 0x28, nodes + 0x58 of 0x80 bytes).
+void PointRequest(u64 mgr, u64 r) {
+    ResetRequest(r);
+    const u64 m = R<u64>(mgr + 0x110);
+    CallA(0x01583580, m + 0x10);
+    CallA(0x01271ab0, m + 0x28);
+    CallA(0x015836b0, m + 0x58);
+    const u64 area = R<u64>(mgr + 0x110);
+    const s32 want = R<s32>(r + 0x120);
+    nv_nodes.fetch_add(R<u32>(area + 0x60), std::memory_order_relaxed);
+    for (u32 i = 0, n = R<u32>(area + 0x60); i < n; ++i) {
+        const u64 e = R<u64>(area + 0x58) + 0x80ull * i;
+        if (want != R<s32>(e + 0x6c)) {
+            continue;
+        }
+        nv_found.fetch_add(1, std::memory_order_relaxed);
+        const u64 p = R<u64>(area + 0x10) + 0x20ull * static_cast<u64>(static_cast<s64>(want));
+        const float f = R<float>(e + 0xc);
+        W<u8>(r + 0x60, 1);
+        W<float>(r + 0x70, f * R<float>(p + 0x10) + R<float>(p));
+        W<float>(r + 0x74, f * R<float>(p + 0x14) + R<float>(p + 4));
+        W<float>(r + 0x78, f * R<float>(p + 0x18) + R<float>(p + 8));
+        W<u32>(r + 0x7c, R<u32>(p + 0xc));
+        std::memcpy(reinterpret_cast<void*>(r + 0x80), reinterpret_cast<const void*>(e), 32);
+        W<u32>(r + 0xa0, R<u32>(e + 0x60));
+        W<u32>(r + 0xa4, R<u32>(e + 0x64));
+        W<u32>(r + 0xa8, R<u32>(e + 0x70));
+        const u64 link = R<u64>(R<u64>(R<u64>(mgr + 0x110) + 0x28) + 8ull * static_cast<u64>(static_cast<s64>(R<s32>(e + 0x68))));
+        const u64 old = std::atomic_ref<u64>(*reinterpret_cast<u64*>(r + 0x130)).exchange(link);
+        if (link != old) {
+            AddRef(link);
+            Release(old);
+        }
+        W<u8>(r + 0x54, R<u8>(r + 0x50));
+        break;
+    }
+    const u64 done = R<u64>(mgr + 0x110);
+    ArrayUnlock(done + 0x10);
+    ArrayUnlock(done + 0x28);
+    ArrayUnlock(done + 0x58);
+}
+/// A request for a frame of the request's own curve (+ 0x128: frames + 0x30 of 0xf0 bytes): the offset from the old position, the old
+/// and new frame rotations, the frame copied.
+void CurveRequest(u64 r) {
+    float old_pos[3] = {R<float>(r + 0x70), R<float>(r + 0x74), R<float>(r + 0x78)};
+    const float old_a[3] = {R<float>(r + 0x80), R<float>(r + 0x84), R<float>(r + 0x88)};
+    const float old_b[3] = {R<float>(r + 0x90), R<float>(r + 0x94), R<float>(r + 0x98)};
+    const u32 old_aw = R<u32>(r + 0x8c), old_bw = R<u32>(r + 0x9c);
+    ResetRequest(r);
+    const u64 curve = R<u64>(r + 0x128);
+    CallA(0x012819c0, curve + 0x30);
+    CallA(0x01271ab0, curve + 0x18);
+    CallA(0x01281af0, curve + 0x48);
+    const u64 frames = R<u64>(r + 0x128);
+    const s32 want = R<s32>(r + 0x120);
+    for (u32 i = 0, n = R<u32>(frames + 0x38); i < n; ++i) {
+        const u64 e = R<u64>(frames + 0x30) + 0xf0ull * i;
+        if (want != R<s32>(e + 0xe0)) {
+            continue;
+        }
+        nv_found.fetch_add(1, std::memory_order_relaxed);
+        W<float>(r + 0x100, R<float>(e) - old_pos[0]);
+        W<float>(r + 0x104, R<float>(e + 4) - old_pos[1]);
+        W<float>(r + 0x108, R<float>(e + 8) - old_pos[2]);
+        W<u32>(r + 0x10c, R<u32>(e + 0xc));
+        alignas(16) u8 unused[16];
+        AxesToQuat(reinterpret_cast<u64>(unused), old_a, old_aw, old_b, old_bw); // the engine computes and drops it
+        const float a[3] = {R<float>(e + 0x10), R<float>(e + 0x14), R<float>(e + 0x18)};
+        const float b[3] = {R<float>(e + 0x20), R<float>(e + 0x24), R<float>(e + 0x28)};
+        alignas(16) u8 q[16];
+        AxesToQuat(reinterpret_cast<u64>(q), a, R<u32>(e + 0x1c), b, R<u32>(e + 0x2c));
+        std::memcpy(reinterpret_cast<void*>(r + 0x110), q, 16);
+        W<u8>(r + 0x60, 1);
+        std::memcpy(reinterpret_cast<void*>(r + 0x70), reinterpret_cast<const void*>(e), 48);
+        W<u32>(r + 0xa0, R<u32>(e + 0x30));
+        W<u32>(r + 0xa4, R<u32>(e + 0x34));
+        W<u32>(r + 0xa8, R<u32>(e + 0x38));
+        if (R<u32>(e + 0x3c) != 0) {
+            W<u8>(r + 0xb0, R<u32>(e + 0x60) == 1 ? 1 : 0);
+            std::memcpy(reinterpret_cast<void*>(r + 0xc0), reinterpret_cast<const void*>(e + 0x70), 48);
+            W<u32>(r + 0xf0, R<u32>(e + 0xa0));
+            W<u32>(r + 0xf4, R<u32>(e + 0xa4));
+            W<u32>(r + 0xf8, R<u32>(e + 0xac));
+        }
+        W<u8>(r + 0x54, R<u8>(r + 0x50));
+        break;
+    }
+    const u64 done = R<u64>(r + 0x128);
+    ArrayUnlock(done + 0x30);
+    ArrayUnlock(done + 0x18);
+    ArrayUnlock(done + 0x48);
+}
+} // namespace
+
+u64 PS4_SYSV_ABI SmallAnimalNaviPointTick(u64 mgr, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("navipoint")) {
+        return 0;
+    }
+    nv_runs.fetch_add(1, std::memory_order_relaxed);
+    // 1. the debug child (+ 0x188) made when + 0x184 is 1, else taken down
+    const u64 child_at = mgr + 0x188;
+    if (const u64 child = R<u64>(child_at); R<u32>(mgr + 0x184) == 1) {
+        if (child == 0) {
+            CallA(0x01270080, child_at, u64{0}, u64{0});
+            W<u32>(R<u64>(child_at) + 0x100, R<u32>(R<u64>(child_at) + 0x100) & ~2u);
+            nv_child.fetch_add(1, std::memory_order_relaxed);
+        }
+    } else if (child != 0) {
+        struct alignas(8) {
+            u64 owner, two;
+        } walk{child, 2};
+        for (u32 b = 0; b < 0x80; ++b) {
+            for (u64 node = R<u64>(child + 0x110 + 8ull * b); node != 0; node = R<u64>(node + 0x18)) {
+                CallA(0x0126d530, reinterpret_cast<u64>(&walk), R<u64>(node), R<u64>(node + 0x10));
+            }
+        }
+        CallA(0x0126dfd0, child + 0x108);
+        CallA(0x01d1f3c0, child);
+        Release(std::atomic_ref<u64>(*reinterpret_cast<u64*>(child_at)).exchange(0));
+        nv_child.fetch_add(1, std::memory_order_relaxed);
+    }
+    const float dt = FrameTime();
+    if (0.f >= dt) {
+        return 1ull << 63;
+    }
+    // 2. queued point requests (+ 0x138 under + 0x130): curve frames (+ 0x54 set) or navigation points
+    SpinLock(mgr + 0x130);
+    for (u32 i = 0; i < R<u32>(mgr + 0x140); ++i) {
+        const u64 r = R<u64>(R<u64>(mgr + 0x138) + 8ull * i);
+        nv_requests.fetch_add(1, std::memory_order_relaxed);
+        if (R<s32>(r + 0x120) == -1) {
+            nv_no_id.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (R<u8>(r + 0x54) != 0) {
+            nv_curve.fetch_add(1, std::memory_order_relaxed);
+            CurveRequest(r);
+        } else {
+            PointRequest(mgr, r);
+        }
+        W<s32>(r + 0x120, -1);
+        W<u8>(r + 0xc, 1);
+    }
+    for (u32 i = 0; i < R<u32>(mgr + 0x140); ++i) {
+        const u64 at = R<u64>(mgr + 0x138) + 8ull * i;
+        if (const u64 o = R<u64>(at); o != 0) {
+            W<u64>(at, 0);
+            Release(o);
+        }
+    }
+    ShrinkRaw(mgr + 0x138);
+    SpinUnlock(mgr + 0x130);
+    // 3. listeners (+ 0xf8) told the area (vtable + 0xa0)
+    for (u32 i = 0; i < R<u32>(mgr + 0x100); ++i) {
+        const u64 o = R<u64>(R<u64>(mgr + 0xf8) + 8ull * i);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(o, 0xa0))(o, R<u64>(mgr + 0x110));
+    }
+    // 4. the animals (+ 0xb0) copied with a reference under their lock, then the active ones (+ 0x30) step (vtable + 0x48) from the back
+    {
+        struct alignas(8) {
+            u64 data;
+            u32 count, capacity, allocator, lock;
+        } held{0, 0, 0, ThreadAllocatorIndex(), 0};
+        CallA(0x015837e0, mgr + 0xb0);
+        for (u32 i = 0; i < R<u32>(mgr + 0xb8); ++i) {
+            const u64 o = R<u64>(R<u64>(mgr + 0xb0) + 8ull * i);
+            W<u64>(AppendRaw(reinterpret_cast<u64>(&held), 8, 0x80000, 8), o);
+            AddRef(o);
+        }
+        ArrayUnlock(mgr + 0xb0);
+        for (s64 k = held.count; k >= 1; --k) {
+            const u64 o = R<u64>(held.data + 8ull * static_cast<u64>(k - 1));
+            if (R<u32>(o + 0x30) != 0) {
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float)>(Vcall(o, 0x48))(o, dt);
+                nv_steps.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        for (u32 i = 0; i < held.count; ++i) {
+            const u64 at = held.data + 8ull * i;
+            if (const u64 o = R<u64>(at); o != 0) {
+                W<u64>(at, 0);
+                Release(o);
+            }
+        }
+        FreeBlock(held.data);
+    }
+    // 5. the live points (+ 0x98, under the engine's lock) step (vtable + 0x50) from the back
+    CallA(0x01581e70, mgr + 0x98);
+    for (s64 k = R<s32>(mgr + 0xa0); k >= 1; --k) {
+        const u64 o = R<u64>(R<u64>(mgr + 0x98) + 8ull * static_cast<u64>(k - 1));
+        if ((R<u8>(o + 0x24) & 1) != 0) {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float)>(Vcall(o, 0x50))(o, dt);
+            nv_steps.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    ArrayUnlock(mgr + 0x98);
+    // 6. the blocking boxes (+ 0x168, 0x20 bytes) rebuilt from the gathered bodies (0x0199b860, 16-byte entries)
+    ShrinkRaw(mgr + 0x168, 0x10);
+    {
+        struct alignas(8) {
+            u64 data;
+            u32 count, capacity, allocator, lock;
+        } all{0, 0, 0, ThreadAllocatorIndex(), 0};
+        CallA(0x0199b860, reinterpret_cast<u64>(&all));
+        for (s32 i = static_cast<s32>(all.count) - 1; i >= 0; --i) {
+            const u64 c = R<u64>(R<u64>(all.data + 0x10ull * static_cast<u32>(i)) + 0x38);
+            if (c == 0 || R<u32>(c + 0x30) == 0) {
+                continue;
+            }
+            const u64 b = R<u64>(c + 0x28);
+            if (b == 0) {
+                continue;
+            }
+            const u64 slot = AppendRaw(mgr + 0x168, 0x20, 0x20000, 0x10);
+            std::memcpy(reinterpret_cast<void*>(slot), reinterpret_cast<const void*>(b + 0x170), 32);
+            nv_boxes.fetch_add(1, std::memory_order_relaxed);
+        }
+        for (u32 i = 0; i < all.count; ++i) {
+            const u64 at = all.data + 0x10ull * i;
+            if (const u64 o = R<u64>(at); o != 0) {
+                W<u64>(at, 0);
+                Release(o);
+            }
+        }
+        FreeBlock(all.data);
+    }
+    // 7. the cooldown (+ 0xd0) runs down to 0, the clock (+ 0xc8) runs on
+    const float cool = R<float>(mgr + 0xd0);
+    W<float>(mgr + 0xd0, 0.f < cool ? cool - dt : 0.f);
+    W<float>(mgr + 0xc8, dt + R<float>(mgr + 0xc8));
+    return 1ull << 63;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (n == "systems_navipoint") {
+        return reinterpret_cast<u64>(&SmallAnimalNaviPointTick);
+    }
     if (n == "systems_demo") {
         return reinterpret_cast<u64>(&DemoManagerTick);
     }
@@ -1585,7 +1893,10 @@ nlohmann::json Report() {
               {"probes", bh_probes.load()}, {"stamps", bh_stamps.load()}}},
             {"demo",
              {{"runs", dm_runs.load()}, {"idle", dm_idle.load()}, {"demos", dm_demos.load()}, {"links", dm_links.load()},
-              {"unlinks", dm_unlinks.load()}, {"missing_names", dm_missing_names.load()}, {"switches", dm_switches.load()}}}};
+              {"unlinks", dm_unlinks.load()}, {"missing_names", dm_missing_names.load()}, {"switches", dm_switches.load()}}},
+            {"navipoint",
+             {{"runs", nv_runs.load()}, {"requests", nv_requests.load()}, {"no_id", nv_no_id.load()}, {"curve", nv_curve.load()}, {"nodes_seen", nv_nodes.load()}, {"found", nv_found.load()}, {"steps", nv_steps.load()},
+              {"boxes", nv_boxes.load()}, {"child", nv_child.load()}}}};
 }
 
 } // namespace Core::NativeSystems

@@ -537,6 +537,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "SmallAnimalNaviPointManager",
+      "ghidra": "0x1582100",
+      "mode": "call",
+      "handler": "systems_navipoint",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "DemoManager",
       "ghidra": "0x1879a40",
       "mode": "call",
