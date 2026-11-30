@@ -537,6 +537,27 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "TricoParticleGen",
+      "ghidra": "0x125bda0",
+      "mode": "call",
+      "handler": "particles_trico_gen",
+      "expect": "488b05c1675d0531"
+    },
+    {
+      "name": "ParticleSim",
+      "ghidra": "0x1d0dce0",
+      "mode": "call",
+      "handler": "particles_sim",
+      "expect": "488b05593ec90431"
+    },
+    {
+      "name": "ParticleColSim",
+      "ghidra": "0x1d0d910",
+      "mode": "call",
+      "handler": "particles_colsim",
+      "expect": "488b052942c904ba"
+    },
+    {
       "name": "DynamicLightManagerTask",
       "ghidra": "0x124e810",
       "mode": "call",
