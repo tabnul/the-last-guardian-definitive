@@ -4,6 +4,7 @@
 // subtitle,animal.
 
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -3721,6 +3722,101 @@ u64 PS4_SYSV_ABI OverlayTick(u64 o, u64, u64, u64, u64, u64, u64, u64) {
 }
 
 namespace {
+std::atomic<u64> fdc_runs{0}, fdc_steps{0};
+/// The body's first component whose class chain reaches [068445e8] (read lock + 0x30 taken with rsi = 0), as 0x013d9f70 / 0x013da030 do.
+u64 ShapeOf(u64 body) {
+    const u64 wanted = R<u64>(Global(0x068445e8));
+    CallA(0x0120d030, body + 0x30, u64{0});
+    u64 shape = 0;
+    for (u32 k = 0, n = R<u32>(body + 0x60); k < n; ++k) {
+        const u64 c = R<u64>(R<u64>(body + 0x58) + 8ull * k);
+        if (c == 0) {
+            continue;
+        }
+        u64 cls = R<u64>(c + 0x18);
+        bool hit = cls == wanted;
+        while (!hit && cls != 0) {
+            cls = R<u64>(cls);
+            hit = cls == wanted;
+        }
+        if (hit) {
+            shape = c;
+            break;
+        }
+    }
+    std::atomic_ref<u32>(*reinterpret_cast<u32*>(body + 0x30)).fetch_sub(1);
+    return shape;
+}
+/// One colour channel: (a + 0.5) + (b - a) * k, 0 when negative, else min(255) truncated.
+u64 FadeChannel(u8 a, u8 b, float k) {
+    const float fa = static_cast<float>(a);
+    const float v = (fa + Gf(0x024ec06c)) + (static_cast<float>(b) - fa) * k;
+    if (!(v >= 0.f)) {
+        return 0;
+    }
+    const float m = v < Gf(0x024ec070) ? v : Gf(0x024ec070);
+    return static_cast<u8>(static_cast<s32>(m));
+}
+/// ARGB from + c0 / + c1 and a float from + f0 / + f1, both blended by k: the 8 bytes written at the target's + 0x98.
+u64 FadePack(u64 o, u32 c0, u32 c1, u32 f0, u32 f1, float k) {
+    const float lo = R<float>(o + f0);
+    const float v = (R<float>(o + f1) - lo) * k + lo;
+    return FadeChannel(R<u8>(o + c0), R<u8>(o + c1), k) | FadeChannel(R<u8>(o + c0 + 1), R<u8>(o + c1 + 1), k) << 8 |
+           FadeChannel(R<u8>(o + c0 + 2), R<u8>(o + c1 + 2), k) << 16 | FadeChannel(R<u8>(o + c0 + 3), R<u8>(o + c1 + 3), k) << 24 |
+           u64{std::bit_cast<u32>(v)} << 32;
+}
+} // namespace
+u64 PS4_SYSV_ABI FadeCallback(u64 o, u64 arg, u64, u64, u64, u64, u64, u64) {
+    if (Off("fadecb")) {
+        return 0;
+    }
+    fdc_runs.fetch_add(1, std::memory_order_relaxed);
+    if (R<u32>(o + 0x30) == 0) {
+        return (1ull << 63) | 1;
+    }
+    const float dt = R<float>(arg);
+    if (static_cast<u32>(CallA(0x013d9260, o)) == 0) {
+        return (1ull << 63) | 1;
+    }
+    fdc_steps.fetch_add(1, std::memory_order_relaxed);
+    if (R<u64>(o + 0x38) != 0) {
+        const u64 body = R<u64>(o + 0x28);
+        const u64 shape = body != 0 ? ShapeOf(body) : 0;
+        CallA(0x013d72e0, dt, R<u64>(o + 0x38), shape);
+    }
+    if (const u64 x = R<u64>(o + 0x40); x != 0) {
+        CallA(0x013ddb90, dt, x);
+    }
+    const float f50 = R<float>(o + 0x50);
+    const float time = f50 > Gf(0x024ec064) ? f50 : Gf(0x024ec064);
+    W<float>(o + 0x50, time);
+    float k = R<float>(o + 0x4c);
+    const u32 mode = R<u32>(o + 0x48);
+    bool step = false;
+    if (mode == 0 && k > 0.f) {
+        k = k - dt / time;
+        step = true;
+    } else if (mode == 1 && !(k >= Gf(0x024ec068))) {
+        k = k + dt / time;
+        step = true;
+    }
+    if (step) {
+        W<float>(o + 0x4c, k);
+        const float upper = k < Gf(0x024ec068) || k != k ? k : 1.f;
+        k = k >= 0.f ? upper : 0.f;
+        W<float>(o + 0x4c, k);
+    }
+    const u64 second = FadePack(o, 0x5c, 0x6c, 0x60, 0x70, k);
+    if (const u64 t = R<u64>(o + 0x78); t != 0) {
+        W<u64>(t + 0x98, FadePack(o, 0x54, 0x64, 0x58, 0x68, k));
+    }
+    if (const u64 t = R<u64>(o + 0x80); t != 0) {
+        W<u64>(t + 0x98, second);
+    }
+    return (1ull << 63) | 1;
+}
+
+namespace {
 std::atomic<u64> shc_runs{0}, shc_calls{0};
 } // namespace
 u64 PS4_SYSV_ABI ShapeCallback(u64 o, u64 arg, u64, u64, u64, u64, u64, u64) {
@@ -3731,31 +3827,8 @@ u64 PS4_SYSV_ABI ShapeCallback(u64 o, u64 arg, u64, u64, u64, u64, u64, u64) {
     if (R<u32>(o + 0x30) != 0) {
         const float v = R<float>(arg);
         if (static_cast<u32>(CallA(0x013d9260, o)) != 0 && R<u64>(o + 0x38) != 0) {
-            u64 shape = 0;
-            if (const u64 body = R<u64>(o + 0x28); body != 0) {
-                const u64 wanted = R<u64>(Global(0x068445e8));
-                CallA(0x0120d030, body + 0x30, u64{0});
-                for (u32 k = 0, n = R<u32>(body + 0x60); k < n; ++k) {
-                    const u64 c = R<u64>(R<u64>(body + 0x58) + 8ull * k);
-                    if (c == 0) {
-                        continue;
-                    }
-                    u64 cls = R<u64>(c + 0x18);
-                    bool hit = cls == wanted;
-                    while (!hit) {
-                        cls = R<u64>(cls);
-                        hit = cls == wanted;
-                        if (cls == 0) {
-                            break;
-                        }
-                    }
-                    if (hit) {
-                        shape = c;
-                        break;
-                    }
-                }
-                std::atomic_ref<u32>(*reinterpret_cast<u32*>(body + 0x30)).fetch_sub(1);
-            }
+            const u64 body = R<u64>(o + 0x28);
+            const u64 shape = body != 0 ? ShapeOf(body) : 0;
             shc_calls.fetch_add(1, std::memory_order_relaxed);
             CallA(0x013d8650, v, R<u64>(o + 0x38), shape);
         }
@@ -3765,6 +3838,9 @@ u64 PS4_SYSV_ABI ShapeCallback(u64 o, u64 arg, u64, u64, u64, u64, u64, u64) {
 
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (n == "systems_fade_cb") {
+        return reinterpret_cast<u64>(&FadeCallback);
+    }
     if (n == "systems_shape_cb") {
         return reinterpret_cast<u64>(&ShapeCallback);
     }
@@ -3855,6 +3931,7 @@ nlohmann::json Report() {
              {{"runs", gd_runs.load()}, {"guides", gd_guides.load()}, {"removed", gd_removed.load()}, {"switches", gd_switches.load()},
               {"panels", gd_panels.load()}, {"icons", gd_icons.load()}, {"total_us", gd_ns.load() / 1000}}},
             {"shape_cb", {{"runs", shc_runs.load()}, {"calls", shc_calls.load()}}},
+            {"fade_cb", {{"runs", fdc_runs.load()}, {"steps", fdc_steps.load()}}},
             {"spell", {{"runs", sp_runs.load()}, {"idle", sp_idle.load()}, {"engine", sp_engine.load()}, {"skin", sp_skin.load()}}},
             {"overlay", {{"runs", ov_runs.load()}, {"engine", ov_engine.load()}, {"fades", ov_fades.load()}, {"spinners", ov_spinners.load()}, {"loads", ov_loads.load()}, {"pictures", ov_pictures.load()}}},
             {"fur", {{"runs", fur_runs.load()}, {"parts", fur_parts.load()}, {"setups", fur_setups.load()}, {"records", fur_records.load()}, {"us_per_run", fur_runs.load() ? fur_ns.load() / 1000 / fur_runs.load() : 0}}}};

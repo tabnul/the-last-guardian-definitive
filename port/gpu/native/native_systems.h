@@ -94,6 +94,10 @@ u64 PS4_SYSV_ABI SpellTick(u64, u64, u64, u64, u64, u64, u64, u64);
 /// returns 1. Call hook "systems_shape_cb".
 u64 PS4_SYSV_ABI ShapeCallback(u64, u64, u64, u64, u64, u64, u64, u64);
 
+/// Callback 0x013da030 (rdi = object, rsi = &dt): the shape step (0x013d72e0), + 0x40 step, the fade factor + 0x4c (mode + 0x48: 0 down,
+/// 1 up, time + 0x50) and two ARGB + float blends written at + 0x78 / + 0x80 targets' + 0x98; returns 1. Call hook "systems_fade_cb".
+u64 PS4_SYSV_ABI FadeCallback(u64, u64, u64, u64, u64, u64, u64, u64);
+
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
 
