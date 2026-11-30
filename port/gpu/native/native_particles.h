@@ -20,6 +20,10 @@ u64 PS4_SYSV_ABI ColSimTick(u64, u64, u64, u64, u64, u64, u64, u64);
 /// refreshes), then the frame's generation step handed to jobs of 32 emitters. Call hook "particles_trico_gen".
 u64 PS4_SYSV_ABI TricoGenTick(u64, u64, u64, u64, u64, u64, u64, u64);
 
+/// Task:TricoParticlePrepare (ghidra 0x0125c330, forwards to 0x019ef060): particle buffers and global lists flipped and emptied, the
+/// generic manager's pending lists cleared, every visible Trico particle prepared (0x019ffc90). Call hook "particles_trico_prepare".
+u64 PS4_SYSV_ABI TricoPrepareTick(u64, u64, u64, u64, u64, u64, u64, u64);
+
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
 

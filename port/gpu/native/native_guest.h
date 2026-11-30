@@ -240,6 +240,42 @@ inline void FreeBlock(u64 data) {
         CallA(0x024bdc08, data - 0x10);
     }
 }
+/// An engine array's count set to 0 and, when it had room, its block shrunk to nothing by its allocator (the engine's clear()).
+inline void ShrinkToNothing(u64 a) {
+    const u32 capacity = R<u32>(a + 0xc);
+    W<u32>(a + 8, 0);
+    if (capacity == 0) {
+        return;
+    }
+    W<u32>(a + 0xc, 0);
+    const u64 data = R<u64>(a);
+    u64 fresh;
+    if (data == 0) {
+        const u64 owner = AllocatorAt(R<u32>(a + 0x10));
+        fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(owner, 0x20))(owner, 0, 8, 1);
+    } else {
+        const u32 header = R<u32>(data - 0x10);
+        const u64 owner = (header & 0xff) == 10 ? AllocatorAt(header >> 16) : 0;
+        fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(owner, 0x28))(owner, data, 0, 8, 1);
+    }
+    W<u64>(a, fresh);
+}
+/// An engine pointer array (data + 0, count + 8, capacity + 0xc, allocator + 0x10) emptied: every entry released (the count read again
+/// each step), then, when it had room, shrunk to nothing by its allocator.
+inline void ReleaseAllAndShrink(u64 a) {
+    for (u32 i = 0; i < R<u32>(a + 8); ++i) {
+        const u64 slot = R<u64>(a) + 8ull * i;
+        if (const u64 o = R<u64>(slot); o != 0) {
+            W<u64>(slot, 0);
+            Release(o);
+        }
+    }
+    ShrinkToNothing(a);
+}
+/// Float compare as the engine's ucomiss + jne: unordered (NaN) counts as equal.
+inline bool Differs(float a, float b) {
+    return a < b || a > b;
+}
 constexpr u64 EventRegistry = 0x069a25d0, NameTableAt = 0x02716230;
 inline const char* NameTextOf(u32 id) {
     return reinterpret_cast<const char*>(R<u64>(Global(NameTableAt) + 0x20ull * id));

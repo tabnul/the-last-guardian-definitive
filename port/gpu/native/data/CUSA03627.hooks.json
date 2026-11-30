@@ -2493,6 +2493,48 @@
       "mode": "call",
       "handler": "systems_animal_prepare",
       "expect": "554889e541574156"
+    },
+    {
+      "name": "DemoManager",
+      "ghidra": "0x1879a40",
+      "mode": "call",
+      "handler": "systems_demo",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "BirdHeadPostAnim",
+      "ghidra": "0x125d170",
+      "mode": "call",
+      "handler": "systems_birdhead",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "MissionCommands",
+      "ghidra": "0x195dcf0",
+      "mode": "call",
+      "handler": "systems_missions",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "TricoParticlePrepare",
+      "ghidra": "0x125c330",
+      "mode": "call",
+      "handler": "particles_trico_prepare",
+      "expect": "488b0531625d0548"
+    },
+    {
+      "name": "MenuManagerInstance",
+      "ghidra": "0x1915320",
+      "mode": "call",
+      "handler": "systems_menu",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SmallAnimalPreComputeFrameTick",
+      "ghidra": "0x12484a0",
+      "mode": "call",
+      "handler": "systems_animal_precompute",
+      "expect": "554889e541574156"
     }
   ]
 }

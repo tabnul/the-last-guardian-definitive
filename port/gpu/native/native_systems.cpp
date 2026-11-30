@@ -4,10 +4,12 @@
 // subtitle,animal.
 
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
 #include <vector>
+#include <immintrin.h>
 #include <nlohmann/json.hpp>
 
 #include "native/native_guest.h"
@@ -78,34 +80,6 @@ u64 PS4_SYSV_ABI TimerEach(u64 o, u64 user) {
     return 1;
 }
 
-/// An engine pointer array (data + 0, count + 8, capacity + 0xc, allocator + 0x10) emptied: every entry released (the count read again
-/// each step), then, when it had room, shrunk to nothing by its allocator.
-void ReleaseAllAndShrink(u64 a) {
-    for (u32 i = 0; i < R<u32>(a + 8); ++i) {
-        const u64 slot = R<u64>(a) + 8ull * i;
-        if (const u64 o = R<u64>(slot); o != 0) {
-            W<u64>(slot, 0);
-            Release(o);
-        }
-    }
-    const u32 capacity = R<u32>(a + 0xc);
-    W<u32>(a + 8, 0);
-    if (capacity == 0) {
-        return;
-    }
-    W<u32>(a + 0xc, 0);
-    const u64 data = R<u64>(a);
-    u64 fresh;
-    if (data == 0) {
-        const u64 owner = AllocatorAt(R<u32>(a + 0x10));
-        fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(owner, 0x20))(owner, 0, 8, 1);
-    } else {
-        const u32 header = R<u32>(data - 0x10);
-        const u64 owner = (header & 0xff) == 10 ? AllocatorAt(header >> 16) : 0;
-        fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(owner, 0x28))(owner, data, 0, 8, 1);
-    }
-    W<u64>(a, fresh);
-}
 
 } // namespace
 
@@ -295,8 +269,1279 @@ u64 PS4_SYSV_ABI MissionCommandsBreakTick(u64, u64, u64, u64, u64, u64, u64, u64
     return 1ull << 63;
 }
 
+namespace {
+std::atomic<u64> pre_runs{0}, pre_spawned{0}, pre_flocks{0}, pre_simple{0}, pre_instanced{0};
+
+/// The view whose list takes render instances: the camera holder's own (+ 0x28) unless it defers to the app's current view (+ 0x134 bit 0).
+u64 InstanceView() {
+    const u64 holder = R<u64>(R<u64>(Global(0x06832568)) + 0x98);
+    if ((R<u8>(holder + 0x134) & 1) == 0) {
+        return R<u64>(holder + 0x28);
+    }
+    const u64 app = R<u64>(Global(App));
+    return R<u64>(app + 0x58 + 8ull * R<u32>(app + 0x88));
+}
+
+/// 32 bytes appended to an engine array of 32-byte entries (data + 0x10, count + 0x18, capacity + 0x1c, allocator + 0x20 of `owner`;
+/// growth count + min(count / 2 + 1, 0x20000), 16-byte aligned); returns the new entry's index.
+u32 Push32(u64 owner, const void* entry) {
+    const u32 index = R<u32>(owner + 0x18);
+    const u32 count = index + 1;
+    W<u32>(owner + 0x18, count);
+    if (count > R<u32>(owner + 0x1c)) {
+        u32 step = (count >> 1) + 1;
+        step = step < 0x20000 ? step : 0x20000;
+        u32 capacity = step + count;
+        capacity = capacity < 0x1fffffff ? capacity : 0x1fffffff;
+        W<u32>(owner + 0x1c, capacity);
+        const u64 old = R<u64>(owner + 0x10);
+        u64 fresh;
+        if (old != 0) {
+            const u32 header = R<u32>(old - 0x10);
+            const u64 a = (header & 0xff) == 10 ? AllocatorAt(header >> 16) : 0;
+            fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(a, 0x28))(a, old, u64{capacity} << 5, 0x10, 1);
+        } else {
+            const u64 a = AllocatorAt(R<u32>(owner + 0x20));
+            fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(a, 0x20))(a, u64{capacity} << 5, 0x10, 1);
+        }
+        W<u64>(owner + 0x10, fresh);
+    }
+    std::memcpy(reinterpret_cast<void*>(R<u64>(owner + 0x10) + 0x20ull * index), entry, 0x20);
+    return index;
+}
+} // namespace
+
+u64 PS4_SYSV_ABI SmallAnimalPreComputeTick(u64, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("precompute")) {
+        return 0;
+    }
+    pre_runs.fetch_add(1, std::memory_order_relaxed);
+    const u64 app = R<u64>(Global(App));
+    if (0.f >= R<float>(app + 0x19c)) {
+        return 1ull << 63;
+    }
+    const u64 m = R<u64>(R<u64>(Global(0x06832568)) + 0xc8);
+    // the frame's draw list for small animals (+ 0x110): reset (0x015847c0), its bounds reset (0x017f3e00 with [0x024eafd4] in xmm0 and the
+    // 16 bytes at 0x02507a20), then every animal (+ 0xf8, count + 0x100) adds itself (vtable + 0xa8)
+    CallA(0x015847c0, R<u64>(m + 0x110));
+    alignas(16) u8 bounds[16];
+    std::memcpy(bounds, reinterpret_cast<const void*>(Global(0x02507a20)), 16);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, float)>(Global(0x017f3e00))(R<u64>(m + 0x110) + 0x28, reinterpret_cast<u64>(bounds),
+                                                                               R<float>(Global(0x024eafd4)));
+    for (u32 i = 0; i < R<u32>(m + 0x100); ++i) {
+        const u64 a = R<u64>(R<u64>(m + 0xf8) + 8ull * i);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(a, 0xa8))(a, R<u64>(m + 0x110));
+    }
+    if (!(0.f >= R<float>(app + 0x19c))) {
+        // the flocks (+ 0x118, count + 0x120): made once around Trico ("Condor", created by name if missing): 11 flocks (0x140 bytes,
+        // constructor 0x01556a80) placed at Trico's position plus each table offset (0x024faa40, 32 bytes each: offset, direction) turned
+        // by Trico's rotation (0x01272150), + 0x50 = 1, added by 0x015845d0
+        if (R<u32>(m + 0x120) == 0) {
+            const u64 hash = CallA(0x01e45080, Global(0x025a5c7b));
+            const u32 id = static_cast<u32>(CallA(0x01e45240, Global(0x025a5c7b), hash & 0xffffffffu, u64{6}, u64{1}));
+            const u64 condor = NamedLive(id);
+            NameUnref(id);
+            if (condor != 0) {
+                for (u32 k = 0; k < 11; ++k) {
+                    const u64 f = CallA(0x024bd918, u64{0x140}); // operator new
+                    CallA(0x01556a80, f);
+                    AddRef(f);
+                    const float px = R<float>(condor + 0x120), py = R<float>(condor + 0x124), pz = R<float>(condor + 0x128);
+                    alignas(16) u8 rotation[16];
+                    std::memcpy(rotation, reinterpret_cast<const void*>(condor + 0x140), 16);
+                    alignas(16) float turned[4];
+                    const u64 table = Global(0x024faa40) + 0x20ull * k;
+                    CallA(0x01272150, reinterpret_cast<u64>(turned), table, reinterpret_cast<u64>(rotation));
+                    W<float>(f + 0x10, px + turned[0]);
+                    W<float>(f + 0x14, py + turned[1]);
+                    W<float>(f + 0x18, pz + turned[2]);
+                    W<float>(f + 0x1c, turned[3]);
+                    alignas(16) u8 direction[16];
+                    CallA(0x01272150, reinterpret_cast<u64>(direction), table + 0x10, reinterpret_cast<u64>(rotation));
+                    std::memcpy(reinterpret_cast<void*>(f + 0x20), direction, 16);
+                    W<u8>(f + 0x50, 1);
+                    u64 holder = f;
+                    CallA(0x015845d0, m + 0x118, reinterpret_cast<u64>(&holder));
+                    Release(f);
+                    pre_spawned.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+        }
+        // every flock stepped (0x01584470 with a counted holder)
+        for (u32 i = 0; i < R<u32>(m + 0x120); ++i) {
+            const u64 f = R<u64>(R<u64>(m + 0x118) + 8ull * i);
+            AddRef(f);
+            u64 holder = f;
+            CallA(0x01584470, m, reinterpret_cast<u64>(&holder));
+            Release(f);
+            pre_flocks.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    // the visible animals (+ 0x138, count + 0x140) under + 0x130: plain ones add their 32-byte box (+ 0x10) to the draw list; those with a
+    // render instance (+ 0x50 set, + 0x53 clear, + 0x54 set) refresh it (0x01281800, 0x01282190 with the block below), swap its model
+    // (+ 0x130 into instance + 0x10) and queue it on the view
+    SpinLock(m + 0x130);
+    for (u32 i = 0; i < R<u32>(m + 0x140); ++i) {
+        const u64 a = R<u64>(R<u64>(m + 0x138) + 8ull * i);
+        if (R<u8>(a + 0x54) == 0 || R<u8>(a + 0x50) == 0 || R<u8>(a + 0x53) != 0) {
+            alignas(16) u8 box[32];
+            std::memcpy(box, reinterpret_cast<const void*>(a + 0x10), 32);
+            W<u32>(a + 0x120, Push32(R<u64>(m + 0x110), box));
+            W<u16>(a + 0x53, 0);
+            pre_simple.fetch_add(1, std::memory_order_relaxed);
+            continue;
+        }
+        const u64 instance = R<u64>(a + 0x128);
+        CallA(0x01281800, instance);
+        alignas(16) u8 block[0x100] = {};
+        std::memcpy(block + 0xc0, reinterpret_cast<const void*>(Global(0x024faba0)), 32);
+        const u8 lit = R<u8>(a + 0x51);
+        const u64 src = (lit != 0 && R<u8>(a + 0x52) != 0 && R<u8>(a + 0xb0) != 0) ? a + 0xc0 : a + 0x70; // the lit pose or the base one
+        std::memcpy(block, reinterpret_cast<const void*>(src), 0x38);
+        std::memcpy(block + 0x38, reinterpret_cast<const void*>(src + 0x38), 4);
+        const u32 model_index = R<u32>(instance + 0x38);
+        W<u64>(reinterpret_cast<u64>(block) + 0xe0, model_index);
+        W<u32>(reinterpret_cast<u64>(block) + 0x3c, lit);
+        std::memcpy(block + 0x40, reinterpret_cast<const void*>(a + 0x30), 16);
+        W<float>(reinterpret_cast<u64>(block) + 0x50, R<float>(a + 0x40) + R<float>(a + 0x30));
+        W<float>(reinterpret_cast<u64>(block) + 0x54, R<float>(a + 0x44) + R<float>(a + 0x34));
+        W<float>(reinterpret_cast<u64>(block) + 0x58, R<float>(a + 0x38) + R<float>(a + 0x48));
+        W<u32>(reinterpret_cast<u64>(block) + 0x5c, R<u32>(a + 0x3c));
+        const u64 model = R<u64>(a + 0x130);
+        const u64 old = std::atomic_ref<u64>(*reinterpret_cast<u64*>(instance + 0x10)).exchange(model);
+        if (model != old) {
+            AddRef(model);
+            Release(old);
+        }
+        W<u32>(a + 0x120, model_index);
+        CallA(0x01282190, R<u64>(a + 0x128) + 0x30, reinterpret_cast<u64>(block));
+        CallA(0x01ce5bd0, InstanceView() + 0x31e30, R<u64>(a + 0x128));
+        pre_instanced.fetch_add(1, std::memory_order_relaxed);
+    }
+    SpinUnlock(m + 0x130);
+    if (R<u32>(R<u64>(m + 0x110) + 0x30) != 0) {
+        CallA(0x01ce5a10, InstanceView() + 0x31e30, R<u64>(m + 0x110)); // rsi = the draw list (asm; the decompile hides it)
+    }
+    return 1ull << 63;
+}
+
+namespace {
+std::atomic<u64> menu_runs{0}, menu_debug_frames{0}, menu_paints{0};
+
+/// Trico's paint colours: the engine builds two 8-entry tables ({ colour, float } each; A = Trico's colour, B = the spray material's)
+/// on its stack from immediates in its code (0x019159a2-0x01915b6c). We read them from that code once, so no game data lives here.
+struct PaintTables {
+    u32 a_colour[8], b_colour[8];
+    float a_value[8], b_value[8];
+    bool ok;
+};
+const PaintTables& Paint() {
+    static const PaintTables tables = [] {
+        PaintTables t{};
+        u8 frame[0x100] = {}; // rbp - 0x100 .. rbp
+        u32 stores = 0;
+        for (u64 pc = Global(0x019159a2), end = Global(0x01915b6c); pc < end;) {
+            const u8 op = R<u8>(pc), modrm = R<u8>(pc + 1);
+            const bool byte_store = op == 0xc6, dword_store = op == 0xc7;
+            if ((!byte_store && !dword_store) || (modrm != 0x45 && modrm != 0x85)) {
+                return t; // not the expected code: leave ok false
+            }
+            const s32 disp = modrm == 0x45 ? static_cast<s8>(R<u8>(pc + 2)) : R<s32>(pc + 2);
+            const u64 imm_at = pc + (modrm == 0x45 ? 3 : 6);
+            if (disp >= 0 || disp < -0x100) {
+                return t;
+            }
+            if (byte_store) {
+                frame[0x100 + disp] = R<u8>(imm_at);
+                pc = imm_at + 1;
+            } else {
+                std::memcpy(frame + 0x100 + disp, reinterpret_cast<const void*>(imm_at), 4);
+                pc = imm_at + 4;
+            }
+            ++stores;
+        }
+        for (u32 i = 0; i < 8; ++i) {
+            std::memcpy(&t.a_colour[i], frame + 0x100 - 0x70 + 8 * i, 4);
+            std::memcpy(&t.a_value[i], frame + 0x100 - 0x6c + 8 * i, 4);
+            std::memcpy(&t.b_colour[i], frame + 0x100 - 0xb0 + 8 * i, 4);
+            std::memcpy(&t.b_value[i], frame + 0x100 - 0xac + 8 * i, 4);
+        }
+        t.ok = stores == 80;
+        return t;
+    }();
+    return tables;
+}
+
+/// The live object of a name (interned with create = 1) when it is of the class in `class_global`; the name reference dropped.
+u64 ObjectNamed(u64 text, u32 length, u64 class_global) {
+    const u64 hash = CallA(0x01e45080, Global(text));
+    const u32 id = static_cast<u32>(CallA(0x01e45240, Global(text), hash & 0xffffffffu, u64{length}, u64{1}));
+    const u64 o = NamedOfClass(id, class_global);
+    NameUnref(id);
+    return o;
+}
+} // namespace
+
+u64 PS4_SYSV_ABI MenuManagerTick(u64 menu, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("menu") || !Paint().ok) {
+        return 0;
+    }
+    const u64 g = R<u64>(Global(0x06832568));
+    // the debug treasure-state overlay (a dev display, printed with varargs float calls) stays the engine's: such frames are handed back
+    if (R<u64>(Global(0x06890220)) != 0 && R<u32>(R<u64>(g + 0x100) + 0x80) != 0) {
+        menu_debug_frames.fetch_add(1, std::memory_order_relaxed);
+        return 0;
+    }
+    menu_runs.fetch_add(1, std::memory_order_relaxed);
+    SpinLock(menu + 0x21c);
+    const u64 app = R<u64>(Global(App));
+    if (R<u8>(menu + 0x220) != 0) {
+        W<u8>(menu + 0x220, 0);
+    } else if (R<u32>(app + 0xf38) != 1 && R<u32>(app + 0x204) != 0) {
+        W<u8>(menu + 0x221, 1);
+    }
+    // whether a pending request (list + 0x1e8, walked by 0x013c8d70 with a counted cursor) names the paint request ([0x068873a8])
+    bool paint_request = false;
+    if (const u64 list = R<u64>(menu + 0x1e8); list != 0) {
+        u64 cursor = 0;
+        while (static_cast<u32>(CallA(0x013c8d70, R<u64>(menu + 0x1e8), reinterpret_cast<u64>(&cursor))) != 0) {
+            if (R<u32>(Global(0x068873a8)) == R<u32>(cursor + 0xc)) {
+                paint_request = true;
+            }
+        }
+        if (cursor != 0) {
+            const u64 c = cursor;
+            cursor = 0;
+            Release(c);
+        }
+    }
+    if (R<u8>(menu + 0x222) == 0 && R<u8>(menu + 0x221) != 0 && R<u32>(R<u64>(menu + 0x238) + 0x60) != 0) {
+        CallA(0x01916040, menu);
+    }
+    // the menu state machine: a requested state (+ 0x210) becomes current (+ 0x20c; state 0 clears + 0xa0 and resets three parts); the
+    // HUD mode ([0x06832568] + 0x100 -> + 0x5c) follows; states 1-5 step (vtable + 0x98 .. + 0xb8) while they ask to go on
+    u64 next = R<u32>(menu + 0x210);
+    for (;;) {
+        const s32 requested = static_cast<s32>(next);
+        if (requested != -1) {
+            W<s32>(menu + 0x20c, requested);
+            W<u32>(menu + 0x210, 0xffffffffu);
+            if (requested == 0) {
+                W<u64>(menu + 0xa0, 0);
+                CallA(0x01916c60, menu + 0xa8, u64{0});
+                CallA(0x01916e00, menu + 0xe0);
+                CallA(0x01916f60, menu + 0x110);
+            }
+        }
+        const u64 hud = R<u64>(g + 0x100);
+        const u32 state = R<u32>(menu + 0x20c);
+        bool hidden = state - 1 < 4;
+        if (!hidden) {
+            const u32 screen = R<u32>(R<u64>(g + 0x128) + 0xfc);
+            hidden = screen == 3 || R<u32>(menu + 0x1dc) != 0 || screen == 4;
+        }
+        if (hidden) {
+            W<u32>(hud + 0x5c, 0);
+        } else {
+            const u32 id = R<u32>(R<u64>(R<u64>(g + 0x108) + 0x38) + 0x2cc);
+            NameRefRaw(id);
+            if (id == 0) {
+                W<u32>(R<u64>(g + 0x100) + 0x5c, 1);
+            } else {
+                NameUnref(id);
+                W<u32>(R<u64>(g + 0x100) + 0x5c, 2);
+            }
+        }
+        const u32 current = R<u32>(menu + 0x20c);
+        if (current - 1 > 4) {
+            next = R<u64>(menu + 0x210);
+            break;
+        }
+        const u32 slot = 0x98 + 8 * (current - 1);
+        u8 go_on;
+        if (current == 5) {
+            go_on = static_cast<u8>(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64)>(Vcall(menu, slot))(menu, 0));
+        } else {
+            go_on = static_cast<u8>(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(Vcall(menu, slot))(menu));
+        }
+        next = R<u64>(menu + 0x210);
+        if (go_on == 0) {
+            break;
+        }
+    }
+    const s32 pending = static_cast<s32>(next);
+    if ((pending == -1 ? static_cast<s32>(R<u32>(menu + 0x20c)) : pending) != 5) {
+        while (static_cast<u8>(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64)>(Vcall(menu, 0xb8))(menu, 1)) != 0) {
+        }
+    }
+    W<s32>(menu + 0x210, pending);
+    W<u8>(menu + 0x214, static_cast<u8>(next >> 32));
+    if ((R<u32>(menu + 0x20c) & ~1u) != 4) {
+        VcallVoid(menu, 0x80);
+        if (R<u32>(menu + 0x20c) == 0 && R<u32>(R<u64>(R<u64>(g + 0x108) + 0x38) + 0x2d4) != 0) {
+            // Trico's paint: the colour index (+ 0x224) moves with two buttons (App + 0xe7c bits 4 / 5); Trico's colour goes to the player
+            // settings and his paint component (class 0x06844270 on "condorA_model"), the spray material (class 0x069a3a28) gets its colour
+            menu_paints.fetch_add(1, std::memory_order_relaxed);
+            u64 paint = 0;
+            if (const u64 condor = ObjectNamed(0x025a5c7b, 6, 0x069a1f80); condor != 0) {
+                u32 index = 0;
+                for (;;) {
+                    const u64 c = CallA(0x01d1d340, condor, R<u64>(Global(0x069b1a20)), reinterpret_cast<u64>(&index));
+                    if (c == 0) {
+                        break;
+                    }
+                    if (CallA(0x024bda38, reinterpret_cast<u64>(NameTextOf(R<u32>(c + 0xc))), Global(0x02579dad)) != 0) { // strstr
+                        u32 from = 0;
+                        paint = NextComponent(c, 0x06844270, from);
+                        break;
+                    }
+                }
+            }
+            const PaintTables& t = Paint();
+            u32 colour_index = R<u32>(menu + 0x224);
+            u32 buttons = R<u32>(app + 0xe7c);
+            if ((buttons & 0x10) != 0) {
+                colour_index = (colour_index + 1) & 7;
+                W<u32>(menu + 0x224, colour_index);
+                buttons = R<u32>(app + 0xe7c);
+            }
+            if ((buttons & 0x20) != 0) {
+                colour_index = (colour_index + 7) & 7;
+                W<u32>(menu + 0x224, colour_index);
+            }
+            const float shade = 0.f > t.a_value[colour_index] ? R<float>(Global(0x024efa40)) : R<float>(Global(0x024efa44));
+            const u64 settings = R<u64>(R<u64>(g + 0x108) + 0x30);
+            W<float>(settings + 0x344, shade);
+            W<u64>(R<u64>(R<u64>(g + 0x108) + 0x30) + 0x33c, u64{t.a_colour[colour_index]} | 0x3f80000000000000ull);
+            const u32 spray = R<u32>(menu + 0x224);
+            const u32 spray_colour = t.b_colour[spray];
+            const float spray_value = t.b_value[spray];
+            if (paint != 0) {
+                W<u64>(paint + 0x14c, R<u64>(R<u64>(R<u64>(g + 0x108) + 0x30) + 0x33c));
+                if ((R<u32>(paint + 0x50) & 0x20000) == 0) {
+                    W<u32>(paint + 0x50, R<u32>(paint + 0x50) | 0x10000);
+                } else {
+                    CallA(0x01d87210, R<u64>(app + 0xf68), Global(0x02579dbb)); // the trophy "TROPHY_Paint_Trico"
+                }
+            }
+            if (const u64 material = ObjectNamed(0x02579dce, 0x27, 0x069a3a28); material != 0) {
+                W<u32>(material + 0x98, spray_colour);
+                W<float>(material + 0x9c, spray_value);
+            }
+            if (R<u8>(menu + 0x230) != 0) {
+                W<u8>(menu + 0x230, 0);
+            }
+            if (paint_request) {
+                if (paint != 0) {
+                    W<u8>(paint + 0x51, R<u8>(paint + 0x51) | 0x20);
+                }
+                W<u8>(menu + 0x230, 1);
+            }
+        }
+    }
+    SpinUnlock(menu + 0x21c);
+    return 1ull << 63;
+}
+
+namespace {
+std::atomic<u64> mc_runs{0}, mc_commands{0}, mc_links{0}, mc_blends{0}, mc_blend_ends{0}, mc_ticks{0};
+
+/// clear() of an engine array whose block owner is taken from the header's upper half without the kind check (as this engine code does).
+void ShrinkRaw(u64 a) {
+    const u32 capacity = R<u32>(a + 0xc);
+    W<u32>(a + 8, 0);
+    if (capacity == 0) {
+        return;
+    }
+    W<u32>(a + 0xc, 0);
+    const u64 data = R<u64>(a);
+    u64 fresh;
+    if (data == 0) {
+        const u64 owner = AllocatorAt(R<u32>(a + 0x10));
+        fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(owner, 0x20))(owner, 0, 8, 1);
+    } else {
+        const u64 owner = AllocatorAt(R<u16>(data - 0xe));
+        fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(owner, 0x28))(owner, data, 0, 8, 1);
+    }
+    W<u64>(a, fresh);
+}
+/// A counted object pushed onto a mission list by the engine's 0x0195fca0 (with a reference held around the call, as the engine does).
+void PushHeld(u64 list, u64 o) {
+    AddRef(o);
+    u64 holder = o;
+    CallA(0x0195fca0, list, reinterpret_cast<u64>(&holder));
+    Release(o);
+}
+/// From the back of a mission list: entries only the list holds that are finished (+ 0x16 bit 1) leave (the last one moved into the
+/// gap); others get `step`.
+template <class Step>
+void SweepList(u64 list, Step step) {
+    for (s64 k = R<s32>(list + 8); k >= 1; --k) {
+        const u32 i = static_cast<u32>(k - 1);
+        const u64 data = R<u64>(list);
+        const u64 e = R<u64>(data + 8ull * i);
+        if (R<u32>(e + 8) == 1 && (R<u8>(e + 0x16) & 2) != 0) {
+            const u32 last = R<u32>(list + 8) - 1;
+            if (i < last) {
+                const u64 moved = R<u64>(data + 8ull * last);
+                const u64 old = std::atomic_ref<u64>(*reinterpret_cast<u64*>(data + 8ull * i)).exchange(moved);
+                if (moved != old) {
+                    AddRef(moved);
+                    Release(old);
+                }
+            }
+            const u64 tail = R<u64>(list) + 8ull * (R<u32>(list + 8) - 1);
+            if (const u64 o = R<u64>(tail); o != 0) {
+                W<u64>(tail, 0);
+                Release(o);
+            }
+            W<u32>(list + 8, R<u32>(list + 8) - 1);
+        } else {
+            step(e);
+        }
+    }
+}
+/// The mission light blend (+ 0x148 node, from + 0x150, to + 0x158, duration + 0x160, time + 0x164): rotation slerped (nlerp when the
+/// two are close), colour bytes and level mixed; at the end the node leaves the world and Lua's MissionCallback_Tick_Light(to's name)
+/// is called.
+void LightBlend(u64 mc) {
+    const float duration = R<float>(mc + 0x160);
+    if (!Differs(duration, R<float>(mc + 0x164))) {
+        return;
+    }
+    mc_blends.fetch_add(1, std::memory_order_relaxed);
+    const float stepped = R<float>(mc + 0x164) + FrameTime();
+    const float now = duration < stepped ? duration : stepped;
+    W<float>(mc + 0x164, now);
+    const u64 from = R<u64>(mc + 0x150), to = R<u64>(mc + 0x158);
+    float q0[4], q1[4];
+    std::memcpy(q0, reinterpret_cast<const void*>(from + 0x110), 16);
+    std::memcpy(q1, reinterpret_cast<const void*>(to + 0x110), 16);
+    const auto dot = [&] { return (q1[1] * q0[1] + q1[0] * q0[0]) + (q1[2] * q0[2] + q1[3] * q0[3]); };
+    const auto flip = [&] {
+        for (float& v : q1) {
+            v = -v;
+        }
+    };
+    const float d = dot();
+    if (!(d >= 0.f)) {
+        flip();
+    }
+    const float f = now / duration;
+    const float ad = std::fabs(d);
+    const float one = R<float>(Global(0x024efc24)), half = R<float>(Global(0x024efc1c)), three = R<float>(Global(0x024efc20));
+    const auto rsq = [&](float x) {
+        const float r = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(x)));
+        return (r * r * x + three) * (r * half);
+    };
+    float out[4];
+    if (!(ad >= R<float>(Global(0x024efc14)))) {
+        // slerp: theta = acos(clamp(|dot|)), weights sin(theta (1 - f)) / sin(theta) and sin(theta f) / sin(theta)
+        const float low = R<float>(Global(0x024efc28));
+        const float clamped = ad < low ? low : (ad < one ? ad : one);
+        const float theta = reinterpret_cast<float(PS4_SYSV_ABI*)(float)>(Global(0x024bda68))(clamped); // acosf
+        const float inv = rsq(one - ad * ad);
+        const auto fsin = reinterpret_cast<float(PS4_SYSV_ABI*)(float, u64, u64)>(Global(0x024bda08)); // _FSin
+        const float a = fsin(theta * (one - f), 0, 0) * inv;
+        const float b = fsin(theta * f, 0, 0) * inv;
+        for (u32 k = 0; k < 4; ++k) {
+            out[k] = b * q1[k] + a * q0[k];
+        }
+    } else {
+        if (!(dot() >= 0.f)) {
+            flip();
+        }
+        for (u32 k = 0; k < 4; ++k) {
+            out[k] = (q1[k] - q0[k]) * f + q0[k];
+        }
+        const float len2 = (out[1] * out[1] + out[0] * out[0]) + (out[2] * out[2] + out[3] * out[3]);
+        if (len2 > R<float>(Global(0x024efc18))) {
+            const float k = rsq(len2);
+            for (float& v : out) {
+                v = k * v;
+            }
+        } else {
+            std::memcpy(out, reinterpret_cast<const void*>(Global(0x068883c0)), 16); // the identity rotation
+        }
+    }
+    u64 node = R<u64>(mc + 0x148);
+    if (Differs(out[0], R<float>(node + 0x110)) || Differs(out[1], R<float>(node + 0x114)) || Differs(out[2], R<float>(node + 0x118)) ||
+        Differs(out[3], R<float>(node + 0x11c))) {
+        std::memcpy(reinterpret_cast<void*>(node + 0x110), out, 16);
+        W<u8>(node + 0x20, R<u8>(node + 0x20) | 1);
+        node = R<u64>(mc + 0x148);
+    }
+    const float g = one - f;
+    const u32 c0 = R<u32>(from + 0x248), c1 = R<u32>(to + 0x248);
+    const auto mix = [&](u32 shift) {
+        return static_cast<u32>(static_cast<s32>(static_cast<float>(static_cast<s32>((c1 >> shift) & 0xff)) * f +
+                                                 static_cast<float>(static_cast<s32>((c0 >> shift) & 0xff)) * g));
+    };
+    W<u32>(node + 0x248, (mix(0) & 0xff) | ((mix(8) & 0xff) << 8) | ((mix(16) & 0xff) << 16) | (mix(24) << 24));
+    W<float>(node + 0x24c, f * R<float>(to + 0x24c) + g * R<float>(from + 0x24c));
+    if (Differs(R<float>(mc + 0x160), R<float>(mc + 0x164))) {
+        return;
+    }
+    mc_blend_ends.fetch_add(1, std::memory_order_relaxed);
+    CallA(0x01d1d1b0, R<u64>(mc + 0x148));
+    Release(std::atomic_ref<u64>(*reinterpret_cast<u64*>(mc + 0x148)).exchange(0));
+    W<u32>(to + 0x240, R<u32>(to + 0x240) & ~1u);
+    // Lua (Havok Script), under the script lock (App + 0x40: mutex + 8, owner + 0x10, depth + 0x18), as the engine does it inline
+    const u64 lock = R<u64>(R<u64>(Global(App)) + 0x40);
+    const u64 self = CallA(PthreadSelf);
+    if (R<u64>(lock + 0x10) != self) {
+        CallA(MutexLock, lock + 8);
+        W<u64>(lock + 0x10, self);
+    }
+    W<s32>(lock + 0x18, R<s32>(lock + 0x18) + 1);
+    const u64 vm = R<u64>(R<u64>(R<u64>(Global(App)) + 0x40) + 0x20);
+    const u64 L = vm != 0 ? R<u64>(vm + 8) : 0;
+    const u64 saved = R<u64>(L + 0x48) - R<u64>(L + 0x50);
+    const u32 globals = R<u32>(L + 0x70);
+    const u64 globals_value = R<u64>(L + 0x78);
+    CallA(0x01d505e0, L, Global(0x0257c3ae), u64{0x1a}); // push "MissionCallback_Tick_Light"
+    {
+        const u64 top = R<u64>(L + 0x48);
+        struct Pair {
+            u64 type, value;
+        };
+        const Pair got = reinterpret_cast<Pair(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Global(0x01ebb360))(
+            L, globals, globals_value, R<u32>(top - 0x10), R<u64>(top - 8)); // the global's value (rax, rdx)
+        const u64 t = R<u64>(L + 0x48);
+        W<u32>(t - 0x10, static_cast<u32>(got.type));
+        W<u64>(t - 8, got.value);
+        W<u64>(L + 0x48, t);
+    }
+    const u64 slot = R<u64>(L + 0x48) - 0x10;
+    if (slot >= R<u64>(L + 0x50) && (R<u32>(slot) & 0xf) - 9 <= 1) { // a function
+        if (const char* s = NameTextOf(R<u32>(R<u64>(mc + 0x158) + 0xc)); s != nullptr) {
+            CallA(0x01d505e0, L, reinterpret_cast<u64>(s), static_cast<u64>(CallA(0x024bd938, reinterpret_cast<u64>(s)))); // strlen
+        } else {
+            const u64 t = R<u64>(L + 0x48);
+            W<u32>(t, 0); // nil
+            W<u64>(L + 0x48, t + 0x10);
+        }
+        if (static_cast<u32>(CallA(0x01e9aa50, L, u64{1}, u64{0}, u64{0})) != 0) { // pcall(1 argument)
+            u64 message = 0;
+            if (R<u64>(L + 0x48) - 0x10 >= R<u64>(L + 0x50)) {
+                message = CallA(0x01e75cd0, L, R<u64>(L + 0x48) - 0x10, u64{0}); // the error text
+            }
+            W<u64>(L + 0x48, R<u64>(L + 0x48) - 0x10);
+            CallA(0x01d4cc10, u64{0}, Global(0x025937c6), message != 0 ? message : Global(0x025937b4)); // the engine's log
+        }
+    }
+    // settop(saved): the stack back to its height before the call, new slots nil
+    const s64 index = static_cast<s64>(saved << 28) >> 28;
+    const s32 slots = static_cast<s32>(saved >> 4);
+    u64 top = R<u64>(L + 0x48);
+    u64 target;
+    if (slots < 0) {
+        target = top + static_cast<u64>((static_cast<s64>(saved << 28) + 0x100000000ll) >> 28);
+    } else {
+        target = R<u64>(L + 0x50) + static_cast<u64>(index);
+        for (; top < target; top += 0x10) {
+            W<u32>(top, 0);
+        }
+    }
+    W<u64>(L + 0x48, target);
+    const u64 unlock = R<u64>(R<u64>(Global(App)) + 0x40);
+    W<s32>(unlock + 0x18, R<s32>(unlock + 0x18) - 1);
+    if (R<s32>(unlock + 0x18) == 0) {
+        W<u64>(unlock + 0x10, 0);
+        CallA(MutexUnlock, unlock + 8);
+    }
+}
+} // namespace
+
+u64 PS4_SYSV_ABI MissionCommandsTick(u64 mc, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("missions")) {
+        return 0;
+    }
+    mc_runs.fetch_add(1, std::memory_order_relaxed);
+    // 1. queued commands (+ 0x250: 16-byte { op, counted object }) under their lock: op != 0 adds the object to the running list (+ 0x180);
+    // op 0 moves it from the running list to the finishing list (+ 0x198)
+    const u64 queue = mc + 0x250, running = mc + 0x180, finishing = mc + 0x198;
+    CallA(0x0195f640, queue);
+    if (const u32 n = R<u32>(mc + 0x258); n != 0) {
+        for (u32 c = 0; c < n; ++c) {
+            const u64 entry = R<u64>(queue) + 0x10ull * c;
+            const u64 o = R<u64>(entry + 8);
+            mc_commands.fetch_add(1, std::memory_order_relaxed);
+            if (R<u32>(entry) != 0) {
+                CallA(0x0195fb70, running);
+                PushHeld(running, o);
+                ArrayUnlock(running);
+                continue;
+            }
+            CallA(0x0195fb70, running);
+            CallA(0x0195fb70, finishing);
+            AddRef(o);
+            s32 found = -1;
+            for (u32 k = 0; k < R<u32>(running + 8); ++k) {
+                if (R<u64>(R<u64>(running) + 8ull * k) == o) {
+                    found = static_cast<s32>(k);
+                    break;
+                }
+            }
+            Release(o);
+            if (found >= 0) {
+                const u64 at = R<u64>(running) + 8ull * static_cast<u32>(found);
+                if (const u64 old = R<u64>(at); old != 0) {
+                    W<u64>(at, 0);
+                    Release(old);
+                }
+                std::memmove(reinterpret_cast<void*>(R<u64>(running) + 8ull * static_cast<u32>(found)),
+                             reinterpret_cast<const void*>(R<u64>(running) + 8ull * static_cast<u32>(found) + 8),
+                             static_cast<u32>(R<s32>(mc + 0x188) - found) * 8u - 8u);
+                W<s32>(mc + 0x188, R<s32>(mc + 0x188) - 1);
+                PushHeld(finishing, o);
+            }
+            ArrayUnlock(finishing);
+            ArrayUnlock(running);
+        }
+        for (u32 c = 0; c < R<u32>(mc + 0x258); ++c) {
+            const u64 at = R<u64>(queue) + 0x10ull * c + 8;
+            if (const u64 o = R<u64>(at); o != 0) {
+                W<u64>(at, 0);
+                Release(o);
+            }
+        }
+    }
+    ShrinkRaw(queue);
+    ArrayUnlock(queue);
+    // 2. the link records (+ 0xb0, 0xa8 bytes each) rebuilt from the link list (+ 0x98): a link whose two ends are both in one of the
+    // groups (+ 0xc8, 24-byte { objects, count }) is recorded once
+    CallA(0x0195f770, mc + 0xb0, u64{0});
+    if (const u64 links = R<u64>(mc + 0x98); links != 0) {
+        u64 cursor = 0;
+        while (static_cast<u32>(CallA(0x013c8d70, R<u64>(mc + 0x98), reinterpret_cast<u64>(&cursor))) != 0) {
+            struct alignas(8) {
+                u32 name_a, name_b;
+                u64 a, b;
+                u8 block[0x80];
+                u8 tail[16];
+            } t{};
+            CallA(0x0195f8b0, reinterpret_cast<u64>(&t.a), cursor + 0x20); // ends (counted) and the 0x80-byte block copied
+            std::memcpy(t.tail, reinterpret_cast<const void*>(cursor + 0xb0), 16);
+            if (R<u64>(t.a + 0x28) != 0 && R<u64>(t.b + 0x28) != 0) {
+                bool done = false;
+                for (u32 g = 0; !done && g < R<u32>(mc + 0xd0); ++g) {
+                    const u64 group = R<u64>(mc + 0xc8) + 0x18ull * g;
+                    for (u32 k = 0, m = R<u32>(group + 8); k < m; ++k) {
+                        const u64 p = R<u64>(R<u64>(group) + 8ull * k);
+                        if (p != t.a && p != t.b) {
+                            continue;
+                        }
+                        // append a record (+ 0xb0: data, count + 0xb8, capacity + 0xbc, allocator + 0xc0; growth cap 0x6186)
+                        const u32 index = R<u32>(mc + 0xb8);
+                        const u32 count = index + 1;
+                        W<u32>(mc + 0xb8, count);
+                        if (count > R<u32>(mc + 0xbc)) {
+                            u32 grow = (count >> 1) + 1;
+                            grow = grow < 0x6186 ? grow : 0x6186;
+                            u32 capacity = grow + count;
+                            capacity = capacity < 0x1fffffff ? capacity : 0x1fffffff;
+                            W<u32>(mc + 0xbc, capacity);
+                            const u64 old = R<u64>(mc + 0xb0);
+                            u64 fresh;
+                            if (old != 0) {
+                                const u32 header = R<u32>(old - 0x10);
+                                const u64 a = (header & 0xff) == 10 ? AllocatorAt(header >> 16) : 0;
+                                fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(a, 0x28))(
+                                    a, old, u64{capacity * 0xa8u}, 8, 1);
+                            } else {
+                                const u64 a = AllocatorAt(R<u32>(mc + 0xc0));
+                                fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(a, 0x20))(
+                                    a, u64{capacity * 0xa8u}, 8, 1);
+                            }
+                            W<u64>(mc + 0xb0, fresh);
+                        }
+                        const u64 r = R<u64>(mc + 0xb0) + 0xa8ull * index;
+                        NameRefRaw(t.name_a);
+                        W<u32>(r, t.name_a);
+                        NameRefRaw(t.name_b);
+                        W<u32>(r + 4, t.name_b);
+                        W<u64>(r + 8, t.a);
+                        AddRef(t.a);
+                        W<u64>(r + 0x10, t.b);
+                        AddRef(t.b);
+                        std::memcpy(reinterpret_cast<void*>(r + 0x18), t.block, 0x80);
+                        std::memcpy(reinterpret_cast<void*>(r + 0x98), t.tail, 16);
+                        mc_links.fetch_add(1, std::memory_order_relaxed);
+                        done = true;
+                        break;
+                    }
+                }
+            }
+            if (const u64 b = t.b; b != 0) {
+                t.b = 0;
+                Release(b);
+            }
+            if (const u64 a = t.a; a != 0) {
+                t.a = 0;
+                Release(a);
+            }
+            NameUnref(t.name_b);
+            NameUnref(t.name_a);
+        }
+        if (cursor != 0) {
+            const u64 c = cursor;
+            cursor = 0;
+            Release(c);
+        }
+    }
+    // 3. the groups cleared (0x012841f0 each) and their array emptied
+    for (u32 g = 0; g < R<u32>(mc + 0xd0); ++g) {
+        CallA(0x012841f0, R<u64>(mc + 0xc8) + 0x18ull * g);
+    }
+    ShrinkToNothing(mc + 0xc8);
+    CallA(0x0195fa60, mc);
+    // 4. the light blend
+    LightBlend(mc);
+    // 5. finishing commands step (vtable + 0x48, from the back) and are let go
+    CallA(0x0195fb70, finishing);
+    for (s64 k = R<s32>(mc + 0x1a0); k >= 1; --k) {
+        VcallVoid(R<u64>(R<u64>(finishing) + 8ull * static_cast<u64>(k - 1)), 0x48);
+        mc_ticks.fetch_add(1, std::memory_order_relaxed);
+    }
+    ArrayUnlock(finishing);
+    for (u32 k = 0; k < R<u32>(mc + 0x1a0); ++k) {
+        const u64 at = R<u64>(finishing) + 8ull * k;
+        if (const u64 o = R<u64>(at); o != 0) {
+            W<u64>(at, 0);
+            Release(o);
+        }
+    }
+    ShrinkRaw(finishing);
+    // 6. running commands: finished ones leave, the others step unless paused (+ 0x40)
+    CallA(0x0195fb70, running);
+    SweepList(running, [](u64 e) {
+        if (R<u32>(e + 0x40) == 0) {
+            VcallVoid(e, 0x48);
+            mc_ticks.fetch_add(1, std::memory_order_relaxed);
+        }
+    });
+    ArrayUnlock(running);
+    // 7. the third list (+ 0x1b0): finished ones leave, the others step outside its lock
+    const u64 third = mc + 0x1b0;
+    CallA(0x0195fd90, third);
+    SweepList(third, [third](u64 e) {
+        ArrayUnlock(third);
+        VcallVoid(e, 0x48);
+        mc_ticks.fetch_add(1, std::memory_order_relaxed);
+        CallA(0x0195fd90, third);
+    });
+    ArrayUnlock(third);
+    // 8. timed entries (+ 0x1f0 -> + 0x28 list) count down (+ 0x28); those at their end removed (0x018c66e0)
+    if (R<u64>(mc + 0x1f0) != 0) {
+        SpinLock(mc + 0x1e8);
+        const u64 timed = R<u64>(mc + 0x1f0);
+        for (s32 i = R<s32>(timed + 0x30) - 1; i >= 0; --i) {
+            const u64 e = R<u64>(R<u64>(timed + 0x28) + 8ull * static_cast<u32>(i));
+            const s32 left = R<s32>(e + 0x28);
+            W<s32>(e + 0x28, left - 1);
+            if (left < 2) {
+                CallA(0x018c66e0, timed + 0x28, static_cast<u64>(static_cast<u32>(i)));
+            }
+        }
+        SpinUnlock(mc + 0x1e8);
+    }
+    return 1ull << 63;
+}
+
+namespace {
+std::atomic<u64> bh_runs{0}, bh_heads{0}, bh_cells{0}, bh_grids{0}, bh_probes{0}, bh_stamps{0};
+
+float Fsin(float x, u32 quarter) { // the C library's _FSin: quarter 0 = sin, 1 = cos
+    return reinterpret_cast<float(PS4_SYSV_ABI*)(float, u64, u64)>(Global(0x024bda08))(x, quarter, 0);
+}
+float Gf(u64 ghidra) {
+    return R<float>(Global(ghidra));
+}
+/// A grid cell (0x40 bytes): + 0 index, + 4 distance, + 0x10 direction, + 0x20 touched, + 0x24 far enough, + 0x30 weight.
+void Stamp(u64 head, u64 cell, float dist) {
+    if (!(dist >= R<float>(cell + 4))) {
+        W<float>(cell + 4, dist);
+        W<u32>(cell + 0x20, 1);
+        W<u32>(cell + 0x24, dist >= R<float>(head + 0x90) ? 1u : 0u);
+    }
+}
+/// One head's grid (head = object + 0x4e8, state = head + 0x160, ghidra 0x0125d170's loop body).
+void BirdHead(u64 head) {
+    const u64 state = R<u64>(head + 0x160);
+    u32 box[8];
+    std::memcpy(box, reinterpret_cast<const void*>(head + 0x170), 32);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u64, u64, float, float)>(Global(0x01a1b5e0))(
+        state, reinterpret_cast<u64>(box), R<u64>(head + 0x168), 0, 0x6000000, state + 0x3120, state + 0x3870, R<float>(state + 0x3a50),
+        R<float>(state + 0x3a54));
+    u8 pose[32];
+    std::memcpy(pose, reinterpret_cast<const void*>(state), 32);
+    const u32 f24 = R<u32>(state + 0x24), across = R<u32>(state + 0x2c), down = R<u32>(state + 0x30), f20 = R<u32>(state + 0x20);
+    // 1. the cell block (re)made when the grid size changed
+    if (const u64 old = R<u64>(head + 0xc0); old == 0 || R<u32>(head + 0xf4) != down || R<u32>(head + 0xfc) != across) {
+        if (old != 0) {
+            CallA(0x024bd9f8, old); // delete[]
+            W<u64>(head + 0xc0, 0);
+        }
+        const u64 tcb = GuestTcb();
+        const u64 fallback = R<u64>(Global(0x069ac2c0));
+        u64 saved = R<u64>(tcb - 0x40);
+        if (saved == 0) {
+            saved = fallback;
+            W<u64>(tcb - 0x40, fallback);
+        }
+        const u32 n = down * across;
+        W<u64>(tcb - 0x40, fallback);
+        const u64 cells = CallA(0x024bd9e8, u64{n} << 6); // new[] from the default allocator
+        for (u32 i = 0; i < n; ++i) {
+            const u64 c = cells + 0x40ull * i;
+            W<u64>(c, 0);
+            std::memset(reinterpret_cast<void*>(c + 0x10), 0, 0x20);
+            W<u32>(c + 0x30, 0);
+        }
+        W<u64>(head + 0xc0, cells);
+        W<u64>(tcb - 0x40, saved);
+        float fa, fd;
+        std::memcpy(&fa, &f24, 4);
+        std::memcpy(&fd, &f20, 4);
+        const float half = Gf(0x024eb0cc);
+        W<u32>(head + 0xf4, down);
+        W<u32>(head + 0xfc, across);
+        W<u32>(head + 0xf0, f20);
+        W<u32>(head + 0xf8, f24);
+        W<u32>(head + 0x100, R<u32>(state + 0x28));
+        W<float>(head + 0x108, fa / static_cast<float>(static_cast<s64>(across)));
+        W<float>(head + 0x10c, fd / static_cast<float>(static_cast<s64>(down)));
+        W<float>(head + 0x110, fa * half);
+        W<float>(head + 0x114, fd * half);
+        W<u32>(head + 0x118, n);
+        bh_grids.fetch_add(1, std::memory_order_relaxed);
+    }
+    // 2. the pose and its rotation matrix (the quaternion's vector part negated)
+    std::memcpy(reinterpret_cast<void*>(head + 0xd0), pose, 32);
+    const u32 sign = R<u32>(Global(0x02507af0));
+    alignas(16) u32 q[4] = {R<u32>(head + 0xe0) ^ sign, R<u32>(head + 0xe4) ^ sign, R<u32>(head + 0xe8) ^ sign, R<u32>(head + 0xec)};
+    alignas(16) u8 matrix[64];
+    CallA(0x013731a0, reinterpret_cast<u64>(matrix), reinterpret_cast<u64>(q));
+    std::memcpy(reinterpret_cast<void*>(head + 0x120), matrix, 64);
+    // 3. every cell from the animation's samples: distance, touched, far enough, and its direction on the sphere
+    const u32 count = R<u32>(head + 0xf4) * R<u32>(head + 0xfc);
+    bh_cells.fetch_add(count, std::memory_order_relaxed);
+    if (count != 0) {
+        const u64 samples = R<u64>(state + 0x38);
+        const float half = Gf(0x024eb0cc), scale = Gf(0x024eb0d0);
+        const float b0 = half * R<float>(head + 0x10c) - R<float>(head + 0x114);
+        const float a0 = half * R<float>(head + 0x108) - R<float>(head + 0x110);
+        for (u32 i = 0; i < count; ++i) {
+            const u64 c = R<u64>(head + 0xc0) + 0x40ull * i;
+            W<u32>(c, i);
+            W<u32>(c + 4, R<u32>(samples + 0x20ull * i + 0xc));
+            W<u32>(c + 0x20, R<u32>(samples + 0x20ull * i + 0x10));
+            W<u32>(c + 0x24, R<float>(c + 4) >= R<float>(head + 0x90) ? 1u : 0u);
+            W<u32>(c + 0x28, 0);
+            W<u32>(c + 0x2c, 0);
+            const u32 w = R<u32>(head + 0xf4);
+            const u32 row = i / w, col = i % w;
+            const float a = (static_cast<float>(static_cast<s64>(row)) * R<float>(head + 0x108) + a0) * scale;
+            const float b = (static_cast<float>(static_cast<s64>(col)) * R<float>(head + 0x10c) + b0) * scale;
+            const float sa = Fsin(a, 0), cb = Fsin(b, 1);
+            W<float>(c + 0x10, cb * sa);
+            W<float>(c + 0x14, Fsin(b, 0));
+            const float ca = Fsin(a, 1);
+            W<float>(c + 0x18, Fsin(b, 1) * ca);
+        }
+    }
+    // 4. weights: 20 for far cells, 15 for near, 5 less when touched, 2 less per near or touched neighbour (the engine's neighbour tests)
+    const s32 total = static_cast<s32>(R<u32>(head + 0xf4) * R<u32>(head + 0xfc));
+    for (s32 ci = 0; ci != total; ++ci) {
+        const u64 data = R<u64>(head + 0xc0);
+        const u64 c = data + 0x40ull * static_cast<u32>(ci);
+        const s32 base = (R<u32>(c + 0x24) == 1 ? 20 : 15) - (R<u32>(c + 0x20) != 0 ? 5 : 0);
+        W<s32>(c + 0x30, base);
+        const s32 idx = R<s32>(c);
+        const s32 w = R<s32>(head + 0xf4);
+        s32 near = 0;
+        const auto score = [&](s64 at) {
+            const u64 e = R<u64>(head + 0xc0) + static_cast<u64>(at) * 0x40;
+            near += (R<u32>(e + 0x24) == 0 ? 1 : 0) + (R<u32>(e + 0x20) == 1 ? 1 : 0);
+        };
+        if (idx >= 0) {
+            const s32 n = R<s32>(head + 0xfc) * w;
+            if (idx < n) {
+                const s32 row = idx / w;
+                const s64 prev = static_cast<s64>(idx - 1), sw = w, sn = n;
+                for (s64 k = 0; k < 3; ++k) {
+                    if ((idx - 1 + static_cast<s32>(k)) / w != row) {
+                        continue;
+                    }
+                    const s64 up = prev - sw + k, mid = prev + k, down_at = sw + prev + k;
+                    if (up < sn && static_cast<u32>(w + 1) != static_cast<u32>(k) && up >= 0) {
+                        score(up);
+                    }
+                    if (mid < sn && k != 1 && mid >= 0) {
+                        score(mid);
+                    }
+                    if (down_at < sn && static_cast<u32>(w + static_cast<s32>(k) - 1) != 0 && down_at >= 0) {
+                        score(down_at);
+                    }
+                }
+            }
+        }
+        W<s32>(c + 0x30, base - 2 * near);
+    }
+    W<u32>(head + 0x104, 1);
+    // 5. contact probes (+ 0x9c0, 0x30 bytes: centre + 0x10, + 0x1c, radius + 0x20) stamp their distance into the cell they point at and
+    // its row / column neighbours
+    const u32 probes = R<u32>(head + 0x9c8);
+    const s32 w = R<s32>(head + 0xf4);
+    const float k00 = Gf(0x0688ae00), k04 = Gf(0x0688ae04), k08 = Gf(0x0688ae08), k0c = Gf(0x0688ae0c);
+    alignas(16) float zero4[4];
+    std::memcpy(zero4, reinterpret_cast<const void*>(Global(0x0688add0)), 16);
+    for (u32 p = 0; p < probes; ++p) {
+        bh_probes.fetch_add(1, std::memory_order_relaxed);
+        const u64 e = R<u64>(head + 0x9c0) + 0x30ull * p;
+        const float dx = R<float>(e + 0x10) - R<float>(head + 0xd0);
+        const float dy = R<float>(e + 0x14) - R<float>(head + 0xd4);
+        const float dz = R<float>(e + 0x18) - R<float>(head + 0xd8);
+        const float len2 = (dy * dy + dx * dx) + dz * dz;
+        float len = 0.f;
+        if (len2 != 0.f) {
+            const float r = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(len2)));
+            len = (r * r * len2 + Gf(0x024eb0d4)) * (r * Gf(0x024eb0d8) * len2);
+        }
+        // the length vector with the engine's small-value guards (lane 0 by a compare mask, lanes 1-3 by unordered-low tests)
+        const float d0 = len < k00 ? zero4[0] : len;
+        const float d1 = !(len >= k04) ? zero4[1] : len;
+        const float d2 = !(len >= k08) ? zero4[2] : len;
+        const float d3 = !(len >= k0c) ? zero4[3] : len;
+        const __m128 d = _mm_setr_ps(d0, d1, d2, d3);
+        const __m128 rcp = _mm_rcp_ps(d);
+        const __m128 one = _mm_loadu_ps(reinterpret_cast<const float*>(Global(0x02507b00)));
+        const __m128 inv = _mm_add_ps(rcp, _mm_mul_ps(rcp, _mm_sub_ps(one, _mm_mul_ps(d, rcp))));
+        alignas(16) float unit[4];
+        _mm_store_ps(unit, _mm_mul_ps(_mm_setr_ps(dx, dy, dz, R<float>(e + 0x1c)), inv));
+        const float sub = len - R<float>(e + 0x20);
+        const float dist = 0.f > sub ? 0.f : sub;
+        if (dist >= R<float>(head + 0x100)) {
+            continue;
+        }
+        const float nx = !(len >= k00) ? 0.f : unit[0];
+        const float ny = !(len >= k04) ? 0.f : unit[1];
+        const float nz = !(len >= k08) ? 0.f : unit[2];
+        const auto m = [&](u32 off) { return R<float>(head + off); };
+        const float a = (ny * m(0x130) + nx * m(0x120)) + nz * m(0x140);
+        const float b = (ny * m(0x134) + nx * m(0x124)) + nz * m(0x144);
+        const float cc = (ny * m(0x138) + nx * m(0x128)) + nz * m(0x148);
+        const float l2 = (b * b + a * a) + cc * cc;
+        float k = 0.f;
+        if (l2 + Gf(0x024eb0dc) > 0.f) {
+            const float r = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(l2)));
+            k = (r * r * l2 + Gf(0x024eb0d4)) * (r * Gf(0x024eb0d8));
+        }
+        alignas(16) float dir[4] = {k * a, k * b, k * cc, 1.f};
+        const s32 cell = static_cast<s32>(CallA(0x01a20050, head, reinterpret_cast<u64>(dir), u64{1}));
+        if (cell < 0) {
+            continue;
+        }
+        bh_stamps.fetch_add(1, std::memory_order_relaxed);
+        const u64 cells = R<u64>(head + 0xc0);
+        const auto angles = [&](float x, float y, float z, float* out) {
+            alignas(16) float rot[4];
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float, float, float, float, float, float)>(Global(0x01272270))(
+                reinterpret_cast<u64>(rot), Gf(0x0688af50), Gf(0x0688af54), Gf(0x0688af58), x, y, z);
+            CallA(0x0131dfb0, reinterpret_cast<u64>(out), reinterpret_cast<u64>(rot));
+        };
+        alignas(16) float hit[4], at[4];
+        angles(nx, ny, nz, hit);
+        const u64 cp = cells + 0x40ull * static_cast<u32>(cell);
+        angles(R<float>(cp + 0x10), R<float>(cp + 0x14), R<float>(cp + 0x18), at);
+        s32 vert = hit[1] > at[1] ? 1 : -1;
+        s32 horiz = hit[0] > at[0] ? -1 : 1;
+        const s32 row = cell / w;
+        const s32 row2 = (horiz + cell) / w;
+        if (row != row2) {
+            horiz = 0;
+        }
+        vert *= w;
+        const auto at_cell = [&](s32 i) { return R<u64>(head + 0xc0) + 0x40ull * static_cast<u32>(i); };
+        if (cell != 0 && cell < R<s32>(head + 0x118)) {
+            Stamp(head, at_cell(cell), dist);
+        }
+        vert += cell;
+        const s32 side = cell + horiz;
+        if (row == row2 && side >= 0 && side < R<s32>(head + 0x118)) {
+            Stamp(head, at_cell(side), dist);
+        }
+        if (side != vert && vert >= 0 && vert < R<s32>(head + 0x118)) {
+            Stamp(head, at_cell(vert), dist);
+        }
+        const s32 corner = horiz + vert;
+        if (row == row2 && corner >= 0 && corner < R<s32>(head + 0x118)) {
+            Stamp(head, at_cell(corner), dist);
+        }
+    }
+    // 6. finish: 0x01a203f0, four jobs (0x01a20f20, part 1-4) plus our 0x01a20fc0 calls, then wait until all five are done
+    CallA(0x01a203f0, head);
+    s32 done = 0;
+    for (u32 part = 1; part <= 4; ++part) {
+        Job(Global(0x01a20f20), 0, 0x026de2b8, [&](u64 job) {
+            W<u64>(job + 0x40, head);
+            W<u32>(job + 0x48, part);
+            W<u64>(job + 0x50, reinterpret_cast<u64>(&done));
+        });
+    }
+    if (const s32 n = R<s32>(head + 0x298); n > 0) {
+        const u64 target = R<u64>(head + 0x280) + 0x1a0;
+        for (s32 i = 0; i < n; ++i) {
+            CallA(0x01a20fc0, head, R<u64>(head + 0x290) + 0x50ull * static_cast<u32>(i), u64{0}, target);
+        }
+    }
+    std::atomic_ref<s32> finished(done);
+    finished.fetch_add(1);
+    for (u32 tries = 0; finished.load() != 5;) {
+        Backoff(tries);
+    }
+    W<u64>(head + 0x160, 0);
+    W<u64>(head + 0x168, 0);
+}
+} // namespace
+
+u64 PS4_SYSV_ABI BirdHeadPostAnimTick(u64, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("birdhead")) {
+        return 0;
+    }
+    bh_runs.fetch_add(1, std::memory_order_relaxed);
+    struct alignas(8) {
+        u64 data;
+        u32 count, capacity, allocator, lock;
+    } all{0, 0, 0, 0, 0};
+    if (const u64 a = R<u64>(GuestTcb() - 0x40); a != 0) {
+        all.allocator = R<u32>(a + 0x18);
+    }
+    CallA(0x01d897c0, R<u64>(Global(0x068445e8)), reinterpret_cast<u64>(&all));
+    for (u32 i = 0; i < all.count; ++i) {
+        const u64 o = R<u64>(all.data + 8ull * i);
+        const u64 body = R<u64>(o + 0x28);
+        if (body == 0 || (R<u8>(body + 0x24) & 1) == 0) {
+            continue;
+        }
+        const u64 head = R<u64>(o + 0x4e8);
+        if (head == 0 || R<u64>(head + 0x160) == 0 || R<u64>(head + 0x168) == 0) {
+            continue;
+        }
+        bh_heads.fetch_add(1, std::memory_order_relaxed);
+        BirdHead(head);
+    }
+    FreeBlock(all.data);
+    return 1ull << 63;
+}
+
+namespace {
+std::atomic<u64> dm_runs{0}, dm_idle{0}, dm_demos{0}, dm_links{0}, dm_unlinks{0}, dm_missing_names{0}, dm_switches{0};
+} // namespace
+
+u64 PS4_SYSV_ABI DemoManagerTick(u64 dm, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("demo")) {
+        return 0;
+    }
+    dm_runs.fetch_add(1, std::memory_order_relaxed);
+    // 1. the demo lists settled (new + 0xa0, dropped + 0xa8, live + 0xb0; link + 0x238; live array + 0xb8 under its lock + 0xcc)
+    CallA(0x01879290, dm + 0xb8);
+    Settle(dm, ListSet{0xa0, 0xa8, 0xb0, 0xb8, 0xd4, 0x238}, [](u64 node) { Release(node); }, [](u64) {});
+    W<u32>(dm + 0xd0, R<u32>(dm + 0xc0));
+    ArrayUnlock(dm + 0xb8);
+    // time stopped and not forced (+ 0x2e94 bit 4): nothing more this frame
+    if (!Differs(0.f, FrameTime()) && (R<u8>(dm + 0x2e94) & 0x10) == 0) {
+        dm_idle.fetch_add(1, std::memory_order_relaxed);
+        return 1ull << 63;
+    }
+    CallA(0x0187abd0, dm);
+    // 2. the linked actors (+ 0xd8 array; each holds a counted link + 0x80 to the live object named + 0x24 of class [0x069a1f80])
+    for (u32 i = 0; i < R<u32>(dm + 0xe0); ++i) {
+        const u64 e = R<u64>(R<u64>(dm + 0xd8) + 8ull * i);
+        const u64 slot = e + 0x80;
+        if (const u64 cur = R<u64>(slot); cur != 0) {
+            if ((R<u8>(cur + 0x24) & 1) == 0) { // gone: the link dropped
+                Release(std::atomic_ref<u64>(*reinterpret_cast<u64*>(slot)).exchange(0));
+                dm_unlinks.fetch_add(1, std::memory_order_relaxed);
+            }
+            continue;
+        }
+        const u64 o = NamedOfClass(R<u32>(e + 0x24), 0x069a1f80);
+        if (o == 0 || (R<u8>(o + 0x24) & 1) == 0) {
+            continue;
+        }
+        const u64 old = std::atomic_ref<u64>(*reinterpret_cast<u64*>(slot)).exchange(o);
+        if (o != old) {
+            AddRef(o);
+            Release(old);
+            dm_links.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    // 3. the name slots of + 0xf0 cleared, its array emptied
+    for (u32 i = 0; i < R<u32>(dm + 0xf8); ++i) {
+        const u64 e = R<u64>(R<u64>(dm + 0xf0) + 8ull * i);
+        if (R<u32>(e + 0x88) != 0) {
+            NameSet(e + 0x88, 0);
+        }
+    }
+    ShrinkRaw(dm + 0xf0);
+    // 4. the sequence player (+ 0xdc8) reset and fed every entry of the list at + 0x2e70
+    CallA(0x0127a110, dm + 0xdc8, u64{0});
+    if (const u64 list = R<u64>(dm + 0x2e70); list != 0) {
+        u64 cursor = 0;
+        while (static_cast<u32>(CallA(0x013c8d70, R<u64>(dm + 0x2e70), reinterpret_cast<u64>(&cursor))) != 0) {
+            CallA(0x0127f000, dm + 0xdc8, cursor + 0x10);
+        }
+        if (cursor != 0) {
+            const u64 c = cursor;
+            cursor = 0;
+            Release(c);
+        }
+    }
+    // 5. watched objects (+ 0x550, 0x18 bytes, counted object + 8) that are gone leave, from the back
+    for (s32 i = R<s32>(dm + 0x558) - 1; i >= 0; --i) {
+        const u64 entry = R<u64>(dm + 0x550) + 0x18ull * static_cast<u32>(i);
+        const u64 o = R<u64>(entry + 8);
+        if (o != 0 && (R<u8>(o + 0x24) & 1) != 0) {
+            continue;
+        }
+        if (o != 0) {
+            W<u64>(entry + 8, 0);
+            Release(o);
+        }
+        const u64 at = R<u64>(dm + 0x550) + 0x18ull * static_cast<u32>(i);
+        std::memmove(reinterpret_cast<void*>(at), reinterpret_cast<const void*>(at + 0x18),
+                     static_cast<u32>((R<s32>(dm + 0x558) - i) * 0x18 - 0x18));
+        W<s32>(dm + 0x558, R<s32>(dm + 0x558) - 1);
+    }
+    // 6. the 128 hash buckets of resource names (+ 0x138, chain + 0x18, text + 0): names with no live object of class [0x069a1f80]
+    // are collected and handed to 0x0187ae10 (+ 0x130)
+    {
+        const u32 allocator = ThreadAllocatorIndex();
+        u64 ids = 0;
+        u32 count = 0, capacity = 0;
+        for (u32 b = 0; b < 0x80; ++b) {
+            for (u64 node = R<u64>(dm + 0x138 + 8ull * b); node != 0; node = R<u64>(node + 0x18)) {
+                const u64 text = R<u64>(node);
+                u32 id = 0;
+                if (text != 0 && R<u8>(text) != 0) {
+                    const u32 hash = static_cast<u32>(CallA(0x01e45080, text));
+                    const u64 length = CallA(0x024bd938, text);
+                    id = static_cast<u32>(CallA(0x01e45240, text, u64{hash}, length, u64{0}));
+                }
+                if (NamedOfClass(id, 0x069a1f80) == 0) {
+                    const u32 index = count++;
+                    if (count > capacity) {
+                        u32 step = (count >> 1) + 1;
+                        step = step < 0x100000 ? step : 0x100000;
+                        capacity = step + count;
+                        capacity = capacity < 0x1fffffff ? capacity : 0x1fffffff;
+                        if (ids != 0) {
+                            const u32 header = R<u32>(ids - 0x10);
+                            const u64 a = (header & 0xff) == 10 ? AllocatorAt(header >> 16) : 0;
+                            ids = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(a, 0x28))(a, ids, u64{capacity * 4u},
+                                                                                                                4, 1);
+                        } else {
+                            const u64 a = AllocatorAt(allocator);
+                            ids = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(a, 0x20))(a, u64{capacity * 4u}, 4, 1);
+                        }
+                    }
+                    NameRefRaw(id);
+                    W<u32>(ids + 4ull * index, id);
+                }
+                NameUnref(id);
+            }
+        }
+        dm_missing_names.fetch_add(count, std::memory_order_relaxed);
+        for (u32 k = 0; k < count; ++k) {
+            CallA(0x0187ae10, dm + 0x130, reinterpret_cast<u64>(NameTextOf(R<u32>(ids + 4ull * k))));
+        }
+        for (u32 k = 0; k < count; ++k) {
+            if (const u32 id = R<u32>(ids + 4ull * k); id != 0) {
+                NameUnref(id);
+                W<u32>(ids + 4ull * k, 0);
+            }
+        }
+        FreeBlock(ids);
+    }
+    // 7. whether every live demo lets the world go on (0 when one is playing a cut that holds the player)
+    u32 free_run = 1;
+    if ((R<u8>(dm + 0x2e90) & 1) == 0) {
+        const u32 demos = R<u32>(dm + 0xc0);
+        for (u32 k = 0; k < demos; ++k) {
+            const u64 d = R<u64>(R<u64>(dm + 0xb8) + 8ull * k);
+            dm_demos.fetch_add(1, std::memory_order_relaxed);
+            if (R<u32>(d + 0x414) == 0) {
+                continue;
+            }
+            W<u32>(d + 0x410, 0);
+            if ((R<u8>(d + 0x24) & 1) == 0 || static_cast<u32>(CallA(0x018941d0, d, dm)) == 0) {
+                continue;
+            }
+            const u64 cut = R<u64>(d + 0x320);
+            if (cut == 0 || (R<u8>(cut + 0xe4) & 1) == 0) {
+                free_run = 0;
+                continue;
+            }
+            const u32 n = R<u32>(d + 0x350);
+            const u32 player = n != 0 ? R<u32>(R<u64>(d + 0x260) + 0x2e38) : 0;
+            for (u32 j = 0; j < n; ++j) {
+                if (R<u32>(R<u64>(R<u64>(d + 0x348) + 8ull * j) + 0x24) == player) {
+                    free_run = 0;
+                    break;
+                }
+            }
+        }
+    }
+    // 8. the player's control component (class [0x0687d320] on [0x06832568] + 0x40 -> + 0x1e8) told when that changes
+    const u64 holder = R<u64>(Global(0x06832568)) + 0x40;
+    if (R<u32>(dm + 0x2e04) != 0) {
+        free_run = 1;
+    }
+    bool tell = true;
+    if (R<u32>(dm + 0x2e00) == free_run) {
+        tell = false;
+        if (free_run == 0) {
+            if (const u64 p = R<u64>(R<u64>(holder) + 0x1e8); p != 0) {
+                u32 next = 0;
+                const u64 c = NextComponent(p, 0x0687d320, next);
+                tell = c == 0 || R<u32>(c + 0x38) != 0;
+            }
+        }
+    }
+    if (tell) {
+        if (const u64 p = R<u64>(R<u64>(holder) + 0x1e8); p != 0) {
+            u32 next = 0;
+            if (const u64 c = NextComponent(p, 0x0687d320, next); c != 0) {
+                W<u32>(c + 0x38, free_run);
+                W<u32>(dm + 0x2e00, free_run);
+                dm_switches.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    }
+    W<u32>(dm + 0x568, R<u32>(dm + 0x558));
+    W<u32>(dm + 0x2e78, R<u32>(dm + 0x2e78) + 1);
+    return 1ull << 63;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (n == "systems_demo") {
+        return reinterpret_cast<u64>(&DemoManagerTick);
+    }
+    if (n == "systems_birdhead") {
+        return reinterpret_cast<u64>(&BirdHeadPostAnimTick);
+    }
+    if (n == "systems_missions") {
+        return reinterpret_cast<u64>(&MissionCommandsTick);
+    }
+    if (n == "systems_menu") {
+        return reinterpret_cast<u64>(&MenuManagerTick);
+    }
+    if (n == "systems_animal_precompute") {
+        return reinterpret_cast<u64>(&SmallAnimalPreComputeTick);
+    }
     if (n == "systems_mission_break") {
         return reinterpret_cast<u64>(&MissionCommandsBreakTick);
     }
@@ -326,7 +1571,21 @@ nlohmann::json Report() {
              {{"runs", animal_runs.load()}, {"animals", animal_count.load()}, {"hidden", animal_hidden.load()},
               {"refreshes", animal_refreshes.load()}}},
             {"limiter", {{"runs", limiter_runs.load()}, {"switches", limiter_switches.load()}}},
-            {"mission_break", {{"runs", break_runs.load()}, {"commands", break_commands.load()}, {"dropped", break_dropped.load()}}}};
+            {"mission_break", {{"runs", break_runs.load()}, {"commands", break_commands.load()}, {"dropped", break_dropped.load()}}},
+            {"animal_precompute",
+             {{"runs", pre_runs.load()}, {"spawned", pre_spawned.load()}, {"flocks", pre_flocks.load()}, {"simple", pre_simple.load()},
+              {"instanced", pre_instanced.load()}}},
+            {"menu", {{"runs", menu_runs.load()}, {"debug_frames_to_engine", menu_debug_frames.load()}, {"paints", menu_paints.load()},
+                      {"tables_read", Paint().ok}}},
+            {"missions",
+             {{"runs", mc_runs.load()}, {"commands", mc_commands.load()}, {"links", mc_links.load()}, {"blends", mc_blends.load()},
+              {"blend_ends", mc_blend_ends.load()}, {"steps", mc_ticks.load()}}},
+            {"birdhead",
+             {{"runs", bh_runs.load()}, {"heads", bh_heads.load()}, {"cells", bh_cells.load()}, {"grids_made", bh_grids.load()},
+              {"probes", bh_probes.load()}, {"stamps", bh_stamps.load()}}},
+            {"demo",
+             {{"runs", dm_runs.load()}, {"idle", dm_idle.load()}, {"demos", dm_demos.load()}, {"links", dm_links.load()},
+              {"unlinks", dm_unlinks.load()}, {"missing_names", dm_missing_names.load()}, {"switches", dm_switches.load()}}}};
 }
 
 } // namespace Core::NativeSystems

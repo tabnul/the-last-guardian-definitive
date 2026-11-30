@@ -36,6 +36,31 @@ u64 PS4_SYSV_ABI FramerateLimitterTick(u64, u64, u64, u64, u64, u64, u64, u64);
 /// step (0x01953380) outside the list lock. Call hook "systems_mission_break".
 u64 PS4_SYSV_ABI MissionCommandsBreakTick(u64, u64, u64, u64, u64, u64, u64, u64);
 
+/// Task:SmallAnimalPreComputeFrameTick (ghidra 0x012484a0): the small animals' frame: draw list reset and filled, the flocks made once
+/// around Trico and stepped, the visible animals' boxes or render instances queued. Call hook "systems_animal_precompute".
+u64 PS4_SYSV_ABI SmallAnimalPreComputeTick(u64, u64, u64, u64, u64, u64, u64, u64);
+
+/// MenuManagerInstance (ghidra 0x01915320, rdi = the menu manager): pending paint request found, the menu state machine stepped, the HUD
+/// mode set, Trico's paint colours applied in state 0. Frames with the debug treasure overlay on go to the engine. Call hook "systems_menu".
+u64 PS4_SYSV_ABI MenuManagerTick(u64 menu, u64, u64, u64, u64, u64, u64, u64);
+
+/// mission_commands (ghidra 0x0195dcf0, rdi = the mission command manager): queued commands added to the running list or moved to the
+/// finishing list, link records rebuilt from the link list for links inside a group, groups cleared, the mission light blended (slerp,
+/// colour, level; Lua MissionCallback_Tick_Light at its end), finishing / running / third-list commands stepped (vtable + 0x48) and the
+/// finished ones dropped, timed entries counted down. Call hook "systems_missions".
+u64 PS4_SYSV_ABI MissionCommandsTick(u64 mc, u64, u64, u64, u64, u64, u64, u64);
+
+/// Task:BirdHeadPostAnimTick (ghidra 0x0125d170): for each live bird head with new animation data (+ 0x160 / + 0x168), the engine's
+/// sampler (0x01a1b5e0) runs, the cell grid is (re)made, each cell gets distance, flags and its sphere direction, the neighbour weights
+/// are set, contact probes stamp their distance into the cells they point at, then four jobs (0x01a20f20) and 0x01a20fc0 finish it and
+/// the task waits for them. Call hook "systems_birdhead".
+u64 PS4_SYSV_ABI BirdHeadPostAnimTick(u64, u64, u64, u64, u64, u64, u64, u64);
+
+/// DemoManager (ghidra 0x01879a40, rdi = the demo manager): demo lists settled; with time running: actor links refreshed by name, name
+/// slots cleared, the sequence player fed, gone watched objects dropped, resource names without a live object handed on, and whether a
+/// playing demo holds the player passed to the player's control component. Call hook "systems_demo".
+u64 PS4_SYSV_ABI DemoManagerTick(u64 dm, u64, u64, u64, u64, u64, u64, u64);
+
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
 

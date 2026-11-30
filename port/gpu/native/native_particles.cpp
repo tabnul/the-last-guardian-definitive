@@ -179,7 +179,124 @@ void Gen(u64 m, u32 mode) {
     W<u32>(m + 0x2158, 2);
 }
 
+std::atomic<u64> prep_runs{0}, prep_particles{0};
+
+/// A render slot reset for the coming frame when it is in use (+ 0x40 is 1 or 2): + 0x48 = 0, + 0x80 bit 1 set.
+void ResetSlot(u64 slot) {
+    if (R<u32>(slot + 0x40) - 1 <= 1) {
+        W<u32>(slot + 0x48, 0);
+        W<u8>(slot + 0x80, R<u8>(slot + 0x80) | 2);
+    }
+}
+/// Entry `k` of a buffer's slot list (+ 0x60, count + 0x68), the engine's "none" object (App + 0x38 -> + 0x20) as 0; 0 past the end.
+u64 SlotOf(u64 buffer, u32 k) {
+    if (k >= R<u32>(buffer + 0x68)) {
+        return 0;
+    }
+    const u64 s = R<u64>(R<u64>(buffer + 0x60) + 8ull * k);
+    return s == R<u64>(R<u64>(R<u64>(Global(App)) + 0x38) + 0x20) ? 0 : s;
+}
+
+/// The engine's 0x019ef060 (rdi = the Trico particle manager): the generic particle buffers flip (+ 0x54) and the new front's render
+/// slots are reset; the global particle lists (0x069aeb00, index 0x069aeaf8) flip and the new one is emptied; the generic manager's
+/// pending lists are cleared under its lock; then, when a step runs (+ 0x2154), every visible Trico particle prepares itself
+/// (0x019ffc90) against the buffers and up to five slots; three per-frame lists are emptied.
+void Prepare(u64 t) {
+    const u64 m = R<u64>(R<u64>(R<u64>(Global(App)) + 0xf0));
+    if (m == 0) {
+        return;
+    }
+    if (R<u32>(m + 0x58) != 0) {
+        const s32 front = R<s32>(m + 0x54) ^ 1;
+        W<s32>(m + 0x54, front);
+        for (const u64 b : {R<u64>(m + 8ull * front), R<u64>(m + 0x10 + 8ull * R<s32>(m + 0x54))}) {
+            ResetSlot(R<u64>(b + 0x48));
+            if (const u64 s = R<u64>(b + 0x50); s != 0) {
+                ResetSlot(s);
+            }
+            if (const u64 s = R<u64>(b + 0x58); s != 0) {
+                ResetSlot(s);
+            }
+        }
+        for (u32 k = 0; k < 5; ++k) {
+            ResetSlot(SlotOf(R<u64>(m + 8ull * R<s32>(m + 0x54)), k)); // the engine reads + 0x40 of a missing slot too (never seen)
+        }
+    }
+    const u32 which = R<u32>(Global(0x069aeaf8)) ^ 1;
+    W<u32>(Global(0x069aeaf8), which);
+    ArrayLock(R<u64>(Global(0x069aeb00) + 8ull * which)); // 0x019efc40
+    const u64 list = R<u64>(Global(0x069aeb00) + 8ull * R<u32>(Global(0x069aeaf8)));
+    for (u32 i = 0; i < R<u32>(list + 8); ++i) {
+        const u64 slot = R<u64>(list) + 0x18ull * i; // 24-byte entries, a counted object first
+        if (const u64 o = R<u64>(slot); o != 0) {
+            W<u64>(slot, 0);
+            Release(o);
+        }
+    }
+    W<u32>(list + 8, 0);
+    W<u32>(Global(0x069aeaf0) + 4ull * R<u32>(Global(0x069aeaf8)), 0);
+    ArrayUnlock(R<u64>(Global(0x069aeb00) + 8ull * R<u32>(Global(0x069aeaf8))));
+    SpinLock(m + 0x50);
+    for (u32 i = 0; i < R<u32>(m + 0x28); ++i) {
+        CallA(0x019efd70, R<u64>(m + 0x20) + 0x50ull * i); // each pending entry (0x50 bytes) finished
+    }
+    ShrinkToNothing(m + 0x20);
+    ReleaseAllAndShrink(m + 0x38);
+    SpinUnlock(m + 0x50);
+    W<u32>(t + 0xa1d0, 0);
+    if (R<u32>(t + 0x2154) != 0) {
+        const u64 particles = t + 0x40;
+        ArrayLock(particles); // 0x019f0190
+        const u32 n = R<u32>(t + 0x48);
+        if (n != 0) {
+            // the two buffers held for a moment (the engine takes and drops a reference on each)
+            const u64 back = R<u64>(m + 8ull * R<s32>(m + 0x54));
+            AddRef(back);
+            Release(back);
+            const u64 front = R<u64>(m + 0x10 + 8ull * R<s32>(m + 0x54));
+            AddRef(front);
+            Release(front);
+            struct alignas(16) {
+                u32 one;
+                u32 pad[3];
+                u64 slots[10]; // five 16-byte slots, the pointer first
+            } view{};
+            view.one = 1;
+            const u32 count = R<u32>(back + 0x68);
+            for (u32 k = 0; k < count && k < 5; ++k) {
+                view.slots[2 * k] = SlotOf(back, k);
+            }
+            const u64 global = R<u64>(Global(0x069aeb00) + 8ull * R<u32>(Global(0x069aeaf8)));
+            ArrayLock(global);
+            for (u32 i = 0; i != n; ++i) {
+                const u64 p = R<u64>(R<u64>(particles) + 8ull * i);
+                const u64 body = R<u64>(p + 0x28);
+                if (body == 0 || (R<u8>(body + 0x274) & 2) == 0 || (R<u8>(body + 0x24) & 1) == 0) {
+                    continue;
+                }
+                CallA(0x019ffc90, p, R<u32>(p + 0x1f0) != 0 ? front : back, reinterpret_cast<u64>(&view), global,
+                      reinterpret_cast<u64>(&view.slots[0]));
+                prep_particles.fetch_add(1, std::memory_order_relaxed);
+            }
+            ArrayUnlock(global);
+        }
+        ArrayUnlock(particles);
+    }
+    for (const u32 at : {0x2160u, 0x2178u, 0x2190u}) {
+        ArrayReleaseAll(t + at);
+    }
+}
+
 } // namespace
+
+u64 PS4_SYSV_ABI TricoPrepareTick(u64, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("tricoprepare")) {
+        return 0;
+    }
+    prep_runs.fetch_add(1, std::memory_order_relaxed);
+    Prepare(TricoParticles());
+    return 1ull << 63;
+}
 
 u64 PS4_SYSV_ABI TricoGenTick(u64, u64, u64, u64, u64, u64, u64, u64) {
     if (Off("tricogen")) {
@@ -206,6 +323,9 @@ u64 FindHandler(const char* name) {
     if (n == "particles_colsim") {
         return reinterpret_cast<u64>(&ColSimTick);
     }
+    if (n == "particles_trico_prepare") {
+        return reinterpret_cast<u64>(&TricoPrepareTick);
+    }
     if (n == "particles_trico_gen") {
         return reinterpret_cast<u64>(&TricoGenTick);
     }
@@ -218,6 +338,7 @@ nlohmann::json Report() {
     for (u32 k = 0; k < 2; ++k) {
         out[names[k]] = {{"runs", sim_runs[k].load()}, {"listed", sim_listed[k].load()}, {"emitters", sim_emitters[k].load()}, {"finished", sim_finished[k].load()}};
     }
+    out["trico_prepare"] = {{"runs", prep_runs.load()}, {"particles", prep_particles.load()}};
     out["trico_gen"] = {{"runs", gen_runs.load()}, {"commands", gen_commands.load()}, {"jobs", gen_jobs.load()}};
     return out;
 }
