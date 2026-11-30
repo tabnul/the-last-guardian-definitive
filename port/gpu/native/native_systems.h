@@ -82,6 +82,10 @@ u64 PS4_SYSV_ABI GuideSystemTick(u64 mgr, u64, u64, u64, u64, u64, u64, u64);
 /// objects, the fur buffers handed to the GPU side on their timers, then each fur part's material constants. Call hook "systems_fur".
 u64 PS4_SYSV_ABI FurControlTick(u64, u64, u64, u64, u64, u64, u64, u64);
 
+/// OverlayScreenTick (ghidra 0x0127a200, rdi = overlay screen): states 0, 1 (fade list) and 7 (spinner) ours, 2-6 the engine's.
+/// Call hook "systems_overlay".
+u64 PS4_SYSV_ABI OverlayTick(u64, u64, u64, u64, u64, u64, u64, u64);
+
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
 

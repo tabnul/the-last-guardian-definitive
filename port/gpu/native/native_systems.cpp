@@ -3161,8 +3161,200 @@ u64 FurBody() {
     return 1ull << 63;
 }
 
+namespace {
+std::atomic<u64> pr_spell{0}, pr_spell_gate{0}, pr_spell_on{0}, pr_spell_state[16]{};
+} // namespace
+u64 PS4_SYSV_ABI SpellProbe(u64 s, u64, u64, u64, u64, u64, u64, u64) {
+    pr_spell.fetch_add(1, std::memory_order_relaxed);
+    if (R<u32>(R<u64>(R<u64>(Global(0x06832568)) + 0x100) + 0x30) != 0) {
+        pr_spell_gate.fetch_add(1, std::memory_order_relaxed);
+        if (R<u8>(s + 0xa0) != 0) {
+            pr_spell_on.fetch_add(1, std::memory_order_relaxed);
+        }
+        pr_spell_state[R<u32>(s + 0xa4) & 15].fetch_add(1, std::memory_order_relaxed);
+    }
+    return 0;
+}
+
+namespace {
+std::atomic<u64> ov_runs{0}, ov_engine{0}, ov_fades{0}, ov_spinners{0};
+using UiFill = void(PS4_SYSV_ABI*)(u64, u32, u64, u32, float, float, float, float, float, float, float, float);
+/// 0x01cec3c0: a 2D textured quad (x, y, w, h, u0, v0, u1, v1) on the UI list [069a1608] with an ARGB colour (texture 0 = plain colour).
+void OvFill(u32 color, u64 texture, float x, float y, float w, float h, float u0, float v0, float u1, float v1) {
+    reinterpret_cast<UiFill>(Global(0x01cec3c0))(R<u64>(Global(0x069a1608)), color, texture, 0, x, y, w, h, u0, v0, u1, v1);
+}
+u32 TexW(u64 t) {
+    const u64 d = R<u64>(t + 0x68);
+    return d != 0 ? R<u32>(d + 0x10) : R<u32>(t + 0x84);
+}
+u32 TexH(u64 t) {
+    const u64 d = R<u64>(t + 0x68);
+    return d != 0 ? R<u32>(d + 0x14) : R<u32>(t + 0x88);
+}
+float FloorF(float x) {
+    return std::floor(x); // roundss mode 9
+}
+/// The loading spinner: frame strip + 0x10 (frames = width / height), frame from the fraction of time t, 64 x 64 at screen centre - 128.
+void OvSpinner(u64 o, float t) {
+    ov_spinners.fetch_add(1, std::memory_order_relaxed);
+    const u64 tex = R<u64>(o + 0x10);
+    const u32 frames = TexW(tex) / TexH(tex);
+    const u64 app = R<u64>(Global(App));
+    const float n = static_cast<float>(static_cast<s64>(frames));
+    const float step = Gf(0x024eb1d4) / n;
+    const float whole = static_cast<float>(static_cast<u32>(static_cast<s64>(t)));
+    const float u0 = FloorF((t - whole) * n) * step;
+    const u64 screen = R<u64>(app + 0x1d8);
+    const float x = FloorF(static_cast<float>(static_cast<u32>(screen)) + Gf(0x024eb1f4));
+    const float y = FloorF(static_cast<float>(static_cast<u32>(screen >> 32)) + Gf(0x024eb1f4));
+    OvFill(0xffffffffu, tex, x, y, Gf(0x024eb1f8), Gf(0x024eb1f8), u0, 0.f, u0 + step, Gf(0x024eb1d4));
+}
+void OvBlack() {
+    OvFill(0xff000000u, 0, 0.f, 0.f, Gf(0x024eb234), Gf(0x024eb234), 0.f, 0.f, Gf(0x024eb1d4), Gf(0x024eb1d4));
+}
+/// State 1: the fade list (+ 0x18, 0x28-byte entries: delay, fade in, hold, fade out, wait, texture + 0x18, step + 0x20; index + 0x30,
+/// clock + 0xf8). Each entry: black screen, its picture centred at screen height / 1080 scale with the fade alpha; past the last entry the
+/// list is freed and the spinner shows.
+void OvFadeList(u64 o) {
+    const u64 cc = R<u64>(o + 0x20);
+    const s32 index = R<s32>(o + 0x30);
+    if (static_cast<u32>(index) >= static_cast<u32>(cc)) {
+        u64 q = cc;
+        for (u32 i = 0; i < static_cast<u32>(q); ++i) {
+            const u64 at = R<u64>(o + 0x18) + 0x28ull * i + 0x18;
+            if (const u64 tex = R<u64>(at); tex != 0) {
+                W<u64>(at, 0);
+                Release(tex);
+            }
+            q = R<u64>(o + 0x20);
+        }
+        W<u32>(o + 0x20, 0);
+        if ((q >> 32) != 0) {
+            W<u32>(o + 0x24, 0);
+            const u64 data = R<u64>(o + 0x18);
+            u64 fresh;
+            if (data != 0) {
+                const u64 owner = AllocatorAt(R<u16>(data - 0xe));
+                fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(owner, 0x28))(owner, data, 0, 8, 1);
+            } else {
+                const u64 owner = AllocatorAt(R<u32>(o + 0x28));
+                fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(owner, 0x20))(owner, 0, 8, 1);
+            }
+            W<u64>(o + 0x18, fresh);
+        }
+        W<u32>(o + 0xf8, 0);
+        const float t = R<float>(R<u64>(Global(App)) + 0x18c);
+        OvBlack();
+        OvSpinner(o, t);
+        return;
+    }
+    ov_fades.fetch_add(1, std::memory_order_relaxed);
+    const u64 app = R<u64>(Global(App));
+    const u64 e = R<u64>(o + 0x18) + 0x28ull * static_cast<u64>(static_cast<s64>(index));
+    const float dt = R<float>(app + 0x194);
+    const float one = Gf(0x024eb1d4);
+    float alpha = 0.f;
+    const auto clock = [&] { return R<float>(o + 0xf8); };
+    for (;;) {
+        const s32 s = R<s32>(e + 0x20);
+        if (s == 0) {
+            W<u32>(o + 0xf8, 0);
+            W<s32>(e + 0x20, R<s32>(e + 0x20) + 1);
+            continue;
+        }
+        if (s == 1) {
+            if (clock() >= R<float>(e)) {
+                W<s32>(e + 0x20, 100);
+                W<float>(o + 0xf8, clock() - R<float>(e));
+                continue;
+            }
+            break;
+        }
+        if (s == 100) {
+            W<s32>(e + 0x20, 101);
+            continue;
+        }
+        if (s == 101) {
+            if (clock() >= R<float>(e + 4)) {
+                W<float>(o + 0xf8, clock() - R<float>(e + 4));
+                W<s32>(e + 0x20, 200);
+                alpha = one;
+                continue;
+            }
+            alpha = clock() / R<float>(e + 4);
+            break;
+        }
+        if (s == 200) {
+            if (clock() >= R<float>(e + 8)) {
+                W<float>(o + 0xf8, clock() - R<float>(e + 8));
+                W<s32>(e + 0x20, 300);
+                alpha = one;
+                continue;
+            }
+            alpha = one;
+            break;
+        }
+        if (s == 300) {
+            if (clock() >= R<float>(e + 0xc)) {
+                W<s32>(e + 0x20, 400);
+                alpha = 0.f;
+                W<float>(o + 0xf8, clock() - R<float>(e + 0xc));
+                continue;
+            }
+            alpha = (R<float>(e + 0xc) - clock()) / R<float>(e + 0xc);
+            break;
+        }
+        if (s == 400 && clock() >= R<float>(e + 0x10)) {
+            W<s32>(o + 0x30, R<s32>(o + 0x30) + 1);
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(app, 0x68))(app, 0x65, e + 0xc, e + 0x20);
+        }
+        break;
+    }
+    OvBlack();
+    if (const u64 tex = R<u64>(e + 0x18); tex != 0) {
+        const u64 g = R<u64>(Global(App));
+        const float sw = static_cast<float>(R<u32>(g + 0x1d8));
+        const float sh = static_cast<float>(R<u32>(g + 0x1dc));
+        const float scale = sh * Gf(0x024eb1e4);
+        const float w = static_cast<float>(TexW(tex)) * scale;
+        const float x = FloorF((sw - w) * Gf(0x024eb210));
+        const float h = static_cast<float>(TexH(tex)) * scale;
+        const float y = FloorF((sh - h) * Gf(0x024eb210));
+        const u32 color = (static_cast<u32>(static_cast<s32>(alpha * Gf(0x024eb1f0))) << 24) | 0xffffffu;
+        OvFill(color, tex, x, y, w, h, 0.f, 0.f, one, one);
+    }
+    W<float>(o + 0xf8, dt + R<float>(o + 0xf8));
+}
+} // namespace
+
+/// OverlayScreenTick states 0 (nothing), 1 (fade list) and 7 (spinner) are ours; 2 (loading screen), 3 (title logo), 4 (ending call) and
+/// 5 / 6 (staff roll) still run in the engine.
+u64 PS4_SYSV_ABI OverlayTick(u64 o, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("overlay")) {
+        return 0;
+    }
+    const u32 state = R<u32>(o + 0xfc);
+    if (state - 2 < 5) {
+        ov_engine.fetch_add(1, std::memory_order_relaxed);
+        return 0;
+    }
+    ov_runs.fetch_add(1, std::memory_order_relaxed);
+    if (state == 1) {
+        OvFadeList(o);
+    } else if (state == 7) {
+        OvSpinner(o, R<float>(R<u64>(Global(App)) + 0x18c));
+    }
+    return 1ull << 63;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (n == "probe_spell") {
+        return reinterpret_cast<u64>(&SpellProbe);
+    }
+    if (n == "systems_overlay") {
+        return reinterpret_cast<u64>(&OverlayTick);
+    }
     if (n == "systems_fur") {
         return reinterpret_cast<u64>(&FurControlTick);
     }
@@ -3243,6 +3435,10 @@ nlohmann::json Report() {
             {"guide",
              {{"runs", gd_runs.load()}, {"guides", gd_guides.load()}, {"removed", gd_removed.load()}, {"switches", gd_switches.load()},
               {"panels", gd_panels.load()}, {"icons", gd_icons.load()}, {"total_us", gd_ns.load() / 1000}}},
+            {"probe", {{"spell", pr_spell.load()}, {"spell_gate", pr_spell_gate.load()}, {"spell_on", pr_spell_on.load()},
+                       {"spell_states", [] { std::vector<u64> v; for (auto& x : pr_spell_state) v.push_back(x.load()); return v; }()},
+}},
+            {"overlay", {{"runs", ov_runs.load()}, {"engine", ov_engine.load()}, {"fades", ov_fades.load()}, {"spinners", ov_spinners.load()}}},
             {"fur", {{"runs", fur_runs.load()}, {"parts", fur_parts.load()}, {"setups", fur_setups.load()}, {"records", fur_records.load()}, {"us_per_run", fur_runs.load() ? fur_ns.load() / 1000 / fur_runs.load() : 0}}}};
 }
 

@@ -537,6 +537,20 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "SpellSystem",
+      "ghidra": "0x1af8f20",
+      "mode": "call",
+      "handler": "probe_spell",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "OverlayScreen",
+      "ghidra": "0x127a200",
+      "mode": "call",
+      "handler": "systems_overlay",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "FurControlManager",
       "ghidra": "0x15ad5f0",
       "mode": "call",
