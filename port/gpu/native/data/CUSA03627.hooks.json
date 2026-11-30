@@ -1956,6 +1956,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "PhysSnoopTick",
+      "ghidra": "0x1dc7720",
+      "mode": "call",
+      "handler": "phys_snoop_tick",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "RenderFrameDynamicTextures",
       "ghidra": "0x1c55a87",
       "mode": "mid",

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Engine ownership plan A15: see native_physics.h. Written from the engine's code (0x01dc7d00, 0x01dc7f80, 0x01db9040, 0x01db96a0).
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
@@ -683,6 +684,120 @@ u64 PS4_SYSV_ABI PenetrationPostHook(u64, u64, u64, u64, u64, u64, u64, u64) {
 u64 PS4_SYSV_ABI DelayRagdollPostHook(u64, u64, u64, u64, u64, u64, u64, u64) {
     return Own("ragdoll", delay_runs, [] { DelayRagdollPost(); });
 }
+
+// ----- part 4: the watch tick -----
+// Watch entries are linked into intrusive lists: + 0x38 the next entry, + 0x40 the slot that points at this one (a list head or the
+// previous entry's + 0x38). Heads: + 0x20 (entries to (re)file), + 0x28 (entries to drop), + 0x30 (watched); + 0x38 the watched array.
+void Unlink(u64 e) {
+    const u64 next = R<u64>(e + 0x38);
+    if (next != 0) {
+        W<u64>(next + 0x40, R<u64>(e + 0x40));
+    }
+    if (const u64 slot = R<u64>(e + 0x40); slot != 0) {
+        W<u64>(slot, R<u64>(e + 0x38));
+    }
+    W<u64>(e + 0x38, 0);
+    W<u64>(e + 0x40, 0);
+}
+void LinkFront(u64 head, u64 e) {
+    u64 first = 0;
+    if (R<u64>(head) != 0) {
+        W<u64>(R<u64>(head) + 0x40, e + 0x38);
+        first = R<u64>(head);
+    }
+    W<u64>(e + 0x38, first);
+    W<u64>(e + 0x40, head);
+    W<u64>(head, e);
+}
+/// The watched array (+ 0x38, count + 0x40, capacity + 0x44, allocator + 0x48) grown the engine's way and the entry appended.
+void ArrayAppend(u64 a, u64 e) {
+    const u32 n = R<u32>(a + 8);
+    const u32 next = n + 1;
+    W<u32>(a + 8, next);
+    if (R<u32>(a + 0xc) < next) {
+        u32 cap = std::min((next >> 1) + 1, 0x80000u) + next;
+        if (cap >= 0x1fffffffu) {
+            cap = 0x1fffffff;
+        }
+        W<u32>(a + 0xc, cap);
+        const u64 data = R<u64>(a);
+        u64 block;
+        if (data != 0) {
+            const u32 h = R<u32>(data - 0x10);
+            const u64 owner = (h & 0xff) == 10 ? R<u64>(Global(0x069ac2c0) + 8ull * (h >> 16)) : 0;
+            block = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u32, u32, u32)>(Vcall(owner, 0x28))(owner, data, cap << 3, 8, 1);
+        } else {
+            const u64 alloc = R<u64>(Global(0x069ac2c0) + 8ull * R<u32>(a + 0x10));
+            block = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u32, u32, u32)>(Vcall(alloc, 0x20))(alloc, cap << 3, 8, 1);
+        }
+        W<u64>(a, block);
+    }
+    W<u64>(R<u64>(a) + 8ull * n, e);
+}
+/// 0x01dc7720 (RBSnoopTick body): under the watch mutex (+ 0x10) and the array lock (+ 0x38): entries to drop (+ 0x28) unlinked, released
+/// when only the list held them, else watched (+ 0x30 and the array); under the spin lock + 0x54 entries to file (+ 0x20) go to drop when
+/// only the list holds them, else watched; then watched entries only the array holds move to drop (the last array entry moved in);
+/// + 0x50 = the watched count.
+void SnoopTick(u64 s) {
+    MutexLock(s + 0x10);
+    W<u32>(s + 0x18, 1);
+    ArrayLock(s + 0x38);
+    for (u64 e = R<u64>(s + 0x28); e != 0;) {
+        const u64 next = R<u64>(e + 0x38);
+        Unlink(e);
+        if (R<u32>(e + 8) == 1) {
+            if (std::atomic_ref<u32>(*reinterpret_cast<u32*>(e + 8)).fetch_sub(1) == 1) {
+                if ((R<u8>(GuestTcb() - 0x48) & 1) == 1) {
+                    std::atomic_ref<u32>(*reinterpret_cast<u32*>(e + 8)).store(0xdeadc0deu);
+                    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Vcall(e, 0x10))(e);
+                } else {
+                    CallA(DeferredDelete, e);
+                }
+            }
+        } else {
+            LinkFront(s + 0x30, e);
+            ArrayAppend(s + 0x38, e);
+        }
+        e = next;
+    }
+    SpinLock(s + 0x54);
+    for (u64 e = R<u64>(s + 0x20); e != 0;) {
+        const u64 next = R<u64>(e + 0x38);
+        Unlink(e);
+        if (R<u32>(e + 8) == 1) {
+            LinkFront(s + 0x28, e);
+        } else {
+            LinkFront(s + 0x30, e);
+            ArrayAppend(s + 0x38, e);
+        }
+        e = next;
+    }
+    SpinUnlock(s + 0x54);
+    u32 n = R<u32>(s + 0x40);
+    for (u32 i = 0; i < n; ++i) {
+        const u64 e = R<u64>(R<u64>(s + 0x38) + 8ll * static_cast<s32>(i));
+        if (R<u32>(e + 8) != 1) {
+            continue;
+        }
+        Unlink(e);
+        LinkFront(s + 0x28, e);
+        const u32 count = R<u32>(s + 0x40);
+        if (count - 1 > i) {
+            W<u64>(R<u64>(s + 0x38) + 8ull * i, R<u64>(R<u64>(s + 0x38) + 8ull * (count - 1)));
+        }
+        W<u32>(s + 0x40, count - 1);
+        --n;
+        --i;
+    }
+    W<u32>(s + 0x50, R<u32>(s + 0x40));
+    ArrayUnlock(s + 0x38);
+    W<u32>(s + 0x18, 0);
+    MutexUnlock(s + 0x10);
+}
+std::atomic<u64> tick_runs{0};
+u64 PS4_SYSV_ABI SnoopTickHook(u64 s, u64, u64, u64, u64, u64, u64, u64) {
+    return Own("snoop_tick", tick_runs, [s] { SnoopTick(s); });
+}
 } // namespace
 
 u64 FindHandler(const char* name) {
@@ -729,6 +844,9 @@ u64 FindHandler(const char* name) {
     if (n == "phys_delay_ragdoll") {
         return reinterpret_cast<u64>(&DelayRagdollPostHook);
     }
+    if (n == "phys_snoop_tick") {
+        return reinterpret_cast<u64>(&SnoopTickHook);
+    }
     return 0;
 }
 
@@ -739,6 +857,7 @@ nlohmann::json Report() {
     out["engine"] = engine_runs.load();
     out["part2"] = {{"phases", phase_runs.load()}, {"character", character_runs.load()}, {"ragdoll", ragdoll_runs.load()}};
     out["part3"] = {{"solver", solver_runs.load()}, {"delay_ragdoll", delay_runs.load()}};
+    out["part4"] = {{"snoop_tick", tick_runs.load()}};
     out["snoop_groups"] = snoop_groups.load();
     out["verify"] = {{"snoop", {snoop_checks.load(), snoop_diffs.load()}}};
     std::lock_guard lock{diff_mutex};
