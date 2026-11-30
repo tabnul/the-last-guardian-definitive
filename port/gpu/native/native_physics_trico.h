@@ -15,6 +15,8 @@ namespace Core::NativePhysicsTrico {
 
 /// Task:TricoPhysicsExtTick_JustAfterPhysicsEnd (ghidra 0x0124c710).
 u64 PS4_SYSV_ABI JustAfter(u64, u64, u64, u64, u64, u64, u64, u64);
+/// GatherScene_PhysicsStart's body (ghidra 0x01aa06d0): the spear manager (rdi = the ext's + 0x18 object).
+u64 PS4_SYSV_ABI Gather(u64 m, u64, u64, u64, u64, u64, u64, u64);
 /// Task:TricoPhysicsExtTick_AnimationPostPhysicsTick (ghidra 0x01249ed0); its hook also runs the K2 census note the address had before (SR2).
 u64 PS4_SYSV_ABI AnimPost(u64, u64, u64, u64, u64, u64, u64, u64);
 

@@ -2136,7 +2136,43 @@
       "mode": "mid",
       "handler": "trico_anim_v_snap_joint",
       "expect": "ba010000004c89ff"
+    },
+    {
+      "name": "TricoGather",
+      "ghidra": "0x1aa06d0",
+      "mode": "call",
+      "handler": "trico_gather",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "TricoGatherVRay0",
+      "ghidra": "0x1aa214d",
+      "mode": "mid",
+      "handler": "trico_gather_v_ray0",
+      "expect": "c5fa108030010000"
+    },
+    {
+      "name": "TricoGatherVRay1",
+      "ghidra": "0x1aa2460",
+      "mode": "mid",
+      "handler": "trico_gather_v_ray1",
+      "expect": "488b034889df4c89"
+    },
+    {
+      "name": "TricoGatherVStick",
+      "ghidra": "0x1aa27b6",
+      "mode": "mid",
+      "handler": "trico_gather_v_stick",
+      "expect": "8985bcfeffff488b"
+    },
+    {
+      "name": "TricoGatherVTri",
+      "ghidra": "0x1aa474a",
+      "mode": "mid",
+      "handler": "trico_gather_v_tri",
+      "expect": "4989c44d8b6d1049"
     }
+
 
 ,
     {

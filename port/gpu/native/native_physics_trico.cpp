@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <map>
 #include <mutex>
 #include <string>
@@ -94,6 +95,7 @@ u64 Ext() {
 std::atomic<u64> after_runs{0}, after_engine{0}, anim_runs{0}, anim_engine{0};
 std::atomic<u64> checks{0}, diffs{0};
 std::atomic<u64> springs{0}, springs_active{0}, impacts{0}, clamps{0}, links{0}, chains{0}, snaps{0};
+std::atomic<u64> gather_runs{0}, gather_engine{0}, spear_steps{0}, spear_sticks{0}, spear_rays{0}, spear_mesh_hits{0}, spear_direct_hits{0};
 void Count(std::atomic<u64>& c) {
     c.fetch_add(1, std::memory_order_relaxed);
 }
@@ -1327,6 +1329,1045 @@ u64 PS4_SYSV_ABI AnimSnapJoint(MidContext* c) { // 0x0124b5ea: [rbp - 0xb0] the 
     return 0;
 }
 
+// =====================================================================================================================================================
+// GatherScene_PhysicsStart body (0x01aa06d0): the spear manager (the ext's + 0x18; `m` below). Its spear entries (+ 0x10, 0xf0 bytes each, lock
+// + 0x24) are added / removed from the pending list (+ 0x88, lock + 0x9c); its watched objects (+ 0x70) likewise from + 0xa0 (lock + 0xb4). With
+// the step running, each live spear in flight is raycast (the ray submitted to the physics manager), stuck into what it hit (0x01aa5070) when
+// the hit's material allows, or pulled out of what it sticks in when shaken hard; the hit lists (+ 0x28, + 0x40) stick spears at triangle hits.
+// Entry fields: + 0 / + 4 ray state, + 0x10 ray start, + 0x20 ray end, + 0x40 hit time, + 0x44, + 0x90, + 0xa8 hit object, + 0xb0, + 0xc0 ray
+// result, + 0xc8 hit record, + 0xd0 the spear, + 0xd8 the stick, + 0xe0 stick kind, + 0xe4 material kind.
+// =====================================================================================================================================================
+
+constexpr u32 SpearSize = 0xf0;
+u64 SpearAt(u64 m, u32 i) {
+    return R<u64>(m + 0x10) + u64{SpearSize} * static_cast<s32>(i);
+}
+/// The engine's array grow (count + min(count / 2 + 1, cap_step) + 0, at most 0x1fffffff) for `elem`-byte elements aligned `align`.
+void GrowArray(u64 a, u32 count, u32 cap_step, u32 elem, u32 align, u64 fallback_alloc) {
+    u32 step = (count >> 1) + 1;
+    step = step < cap_step ? step : cap_step;
+    u32 cap = step + count;
+    cap = cap < 0x1fffffffu ? cap : 0x1fffffffu;
+    W<u32>(a + 0xc, cap);
+    const u64 data = R<u64>(a);
+    u64 fresh;
+    if (data != 0) {
+        const u32 header = R<u32>(data - 0x10);
+        const u64 owner = (header & 0xff) == 10 ? G::AllocatorAt(header >> 16) : 0;
+        fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(G::Vcall(owner, 0x28))(owner, data, u64{cap * elem}, align, 1);
+    } else {
+        const u64 owner = fallback_alloc != 0 ? fallback_alloc : G::AllocatorAt(R<u32>(a + 0x10));
+        fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(G::Vcall(owner, 0x20))(owner, u64{cap * elem}, align, 1);
+    }
+    W<u64>(a, fresh);
+}
+/// A 16-byte pending list (+ 0: count lo / room hi at + 8, allocator + 0x10) emptied: objects released, count 0, the block shrunk by the allocator
+/// whose index is the block header's upper half (the engine skips the header kind test here).
+void PendingClear(u64 a) {
+    for (u32 k = 0; k < R<u32>(a + 8); ++k) {
+        const u64 slot = R<u64>(a) + 16ull * k + 8;
+        if (const u64 o = R<u64>(slot); o != 0) {
+            W<u64>(slot, 0);
+            G::Release(o);
+        }
+    }
+    const u32 room = R<u32>(a + 0xc);
+    W<u32>(a + 8, 0);
+    if (room == 0) {
+        return;
+    }
+    W<u32>(a + 0xc, 0);
+    const u64 data = R<u64>(a);
+    u64 fresh;
+    if (data != 0) {
+        const u64 owner = G::AllocatorAt(R<u16>(data - 0xe));
+        fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(G::Vcall(owner, 0x28))(owner, data, 0, 8, 1);
+    } else {
+        const u64 owner = G::AllocatorAt(R<u32>(a + 0x10));
+        fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(G::Vcall(owner, 0x20))(owner, 0, 8, 1);
+    }
+    W<u64>(a, fresh);
+}
+/// A zero-filled engine object from operator new (0x024bd918) with its vtable, a 0x10-byte header and three empty arrays whose allocator slots
+/// take the thread's allocator index (the constructors the engine inlines here).
+u64 NewListObject(u32 size, u64 vtable, std::initializer_list<u32> alloc_slots) {
+    const u64 o = CallA(0x024bd918, u64{size});
+    std::memset(reinterpret_cast<void*>(o), 0, size);
+    W<u64>(o, Global(vtable));
+    for (const u32 at : alloc_slots) {
+        W<u32>(o + at, G::ThreadAllocatorIndex());
+        W<u32>(o + at + 4, 0);
+    }
+    return o;
+}
+void SpearsPending(u64 m) {
+    const u64 pend = m + 0x88;
+    CallA(0x01a9ddc0, pend);
+    const u32 n = R<u32>(m + 0x90);
+    const u64 base = R<u64>(m + 0x88);
+    for (u32 k = 0; k < n; ++k) {
+        const u64 rec = base + 16ull * k;
+        const u64 sp = R<u64>(rec + 8);
+        if (R<u32>(rec) == 0) {
+            if (sp == 0 || R<u32>(m + 0x18) == 0) {
+                continue;
+            }
+            const u32 count = R<u32>(m + 0x18);
+            u32 i = 0;
+            while (i < count && R<u64>(SpearAt(m, i) + 0xd0) != sp) {
+                ++i;
+            }
+            if (i >= count) {
+                continue;
+            }
+            if (const u64 st = R<u64>(SpearAt(m, i) + 0xd8); st != 0) {
+                W<u8>(st + 0x24, R<u8>(st + 0x24) | 0x80);
+                CallA(0x01abc230, R<u64>(R<u64>(R<u64>(R<u64>(Global(PostBlock)) + 0x108) + 0x38) + 0x68), u64{R<u32>(sp + 0xc)});
+            }
+            CallA(0x01a9f030, m + 0x10);
+            const u32 last = R<u32>(m + 0x18) - 1;
+            if (i < last) {
+                const u64 d = SpearAt(m, i), s = SpearAt(m, last);
+                W<u64>(d, R<u64>(s));
+                std::memcpy(reinterpret_cast<void*>(d + 0x10), reinterpret_cast<const void*>(s + 0x10), 0x30);
+                W<u32>(d + 0x40, R<u32>(s + 0x40));
+                W<u32>(d + 0x44, R<u32>(s + 0x44));
+                std::memcpy(reinterpret_cast<void*>(d + 0x50), reinterpret_cast<const void*>(s + 0x50), 0x40);
+                W<u64>(d + 0x90, R<u64>(s + 0x90));
+                std::memcpy(reinterpret_cast<void*>(d + 0x98), reinterpret_cast<const void*>(s + 0x98), 0x10);
+                G::SwapRef(d + 0xa8, R<u64>(s + 0xa8));
+                W<u64>(d + 0xb0, R<u64>(s + 0xb0));
+                G::SwapRef(d + 0xc0, R<u64>(s + 0xc0));
+                G::SwapRef(d + 0xc8, R<u64>(s + 0xc8));
+                G::SwapRef(d + 0xd0, R<u64>(s + 0xd0));
+                G::SwapRef(d + 0xd8, R<u64>(s + 0xd8));
+                W<u64>(d + 0xe0, R<u64>(s + 0xe0));
+            }
+            CallA(0x01a9d2c0, SpearAt(m, R<u32>(m + 0x18) - 1));
+            W<u32>(m + 0x18, R<u32>(m + 0x18) - 1);
+            G::ArrayUnlock(m + 0x10);
+            continue;
+        }
+        // a new spear entry: built on our stack by the entry constructor, with its two result lists, copied into the array, then destroyed
+        alignas(16) u8 e[0x100] = {};
+        const u64 E = reinterpret_cast<u64>(e);
+        CallA(0x01282f20, E);
+        std::memset(e + 0xc0, 0, 0x20);
+        G::SwapRef(E + 0xc0, NewListObject(0x70, 0x026d4ec8, {0x20, 0x38, 0x68}));
+        G::SwapRef(E + 0xc8, NewListObject(0x60, 0x026d0f60, {0x28, 0x40, 0x58}));
+        W<u32>(E + 0xe0, 0);
+        W<u32>(E + 0x40, 0xbf800000u);
+        G::SwapRef(E + 0xa8, 0);
+        W<u64>(E + 0x90, 0);
+        W<u32>(E + 0x44, 0xffffffffu);
+        W<u64>(E + 0xb0, 0);
+        G::SwapRef(E + 0xd0, sp);
+        CallA(0x015847c0, R<u64>(E + 0xc0));
+        CallA(0x01a9e4e0, sp + 0x48);
+        CallA(0x01a9f030, m + 0x10);
+        const u32 at = R<u32>(m + 0x18);
+        W<u32>(m + 0x18, at + 1);
+        if (at + 1 > R<u32>(m + 0x1c)) {
+            GrowArray(m + 0x10, at + 1, 0x4444, SpearSize, 0x10, 0);
+        }
+        const u64 d = R<u64>(m + 0x10) + u64{SpearSize} * at;
+        W<u64>(d, R<u64>(E));
+        std::memcpy(reinterpret_cast<void*>(d + 0x10), e + 0x10, 0x30);
+        W<u64>(d + 0x40, R<u64>(E + 0x40));
+        std::memcpy(reinterpret_cast<void*>(d + 0x50), e + 0x50, 0x40);
+        W<u64>(d + 0xa0, R<u64>(E + 0xa0));
+        std::memcpy(reinterpret_cast<void*>(d + 0x90), e + 0x90, 0x10);
+        W<u64>(d + 0xa8, R<u64>(E + 0xa8));
+        G::AddRef(R<u64>(E + 0xa8));
+        W<u64>(d + 0xb0, R<u64>(E + 0xb0));
+        for (const u32 f : {0xc0u, 0xc8u, 0xd0u, 0xd8u}) {
+            W<u64>(d + f, R<u64>(E + f));
+            G::AddRef(R<u64>(E + f));
+        }
+        W<u64>(d + 0xe0, R<u64>(E + 0xe0));
+        G::ArrayUnlock(m + 0x10);
+        CallA(0x01a9d2c0, E);
+    }
+    PendingClear(pend);
+    G::ArrayUnlock(pend);
+}
+void WatchedPending(u64 m) {
+    const u64 pend = m + 0xa0;
+    CallA(0x01a9e1d0, pend);
+    const u32 n = R<u32>(m + 0xa8);
+    const u64 base = R<u64>(m + 0xa0);
+    for (u32 k = 0; k < n; ++k) {
+        const u64 rec = base + 16ull * k;
+        const u64 o = R<u64>(rec + 8);
+        if (R<u32>(rec) != 0) {
+            G::ArrayPush8(m + 0x70, o);
+            G::AddRef(o);
+            continue;
+        }
+        const u32 count = R<u32>(m + 0x78);
+        if (count == 0) {
+            continue;
+        }
+        u32 i = 0;
+        while (i < count && R<u64>(R<u64>(m + 0x70) + 8ull * i) != o) {
+            ++i;
+        }
+        if (i >= count) {
+            continue;
+        }
+        if (i < count - 1) {
+            G::SwapRef(R<u64>(m + 0x70) + 8ull * i, R<u64>(R<u64>(m + 0x70) + 8ull * (count - 1)));
+        }
+        const u64 slot = R<u64>(m + 0x70) + 8ull * (R<u32>(m + 0x78) - 1);
+        if (const u64 held = R<u64>(slot); held != 0) {
+            W<u64>(slot, 0);
+            G::Release(held);
+        }
+        W<u32>(m + 0x78, R<u32>(m + 0x78) - 1);
+    }
+    PendingClear(pend);
+    G::ArrayUnlock(pend);
+}
+/// The sum of the spears' stuck flags (+ 0x7c byte), under the entry lock.
+u32 StuckCount(u64 m) {
+    CallA(0x01a9f030, m + 0x10);
+    u32 total = 0;
+    const s32 n = R<s32>(m + 0x18);
+    for (s32 i = 0; i < n; ++i) {
+        total += R<u8>(R<u64>(SpearAt(m, static_cast<u32>(i)) + 0xd0) + 0x7c);
+    }
+    G::ArrayUnlock(m + 0x10);
+    return total;
+}
+/// A hit triangle's material word (the mesh's + 0x38 table: + 0x50 inline, else the shared block's + 0x30) field from a global (shift lo, width hi).
+u32 MaterialField(u64 mesh, u32 tri, u64 field_global) {
+    const u64 shared = R<u64>(mesh + 0x38);
+    const u64 at = (shared == 0 || R<u32>(mesh + 0x40) - 1 < 2) ? mesh + 0x50 : R<u64>(shared + 0x20) + 0x30;
+    const u32 word = R<u32>(R<u64>(at) + 4ull * tri);
+    const u64 f = R<u64>(Global(field_global));
+    const u32 shift = static_cast<u32>(f) & 31;
+    const u32 width = static_cast<u32>(f >> 32) & 31;
+    return (word >> shift) & ((1u << width) - 1u);
+}
+/// The material kind a spear sticks with for triangle `tri` of the hit object's surface component (class 0x06833540): -1 when it does not stick
+/// (no surface, not stickable, a blocked surface kind 3 / 4 / 0x14 / 0x15, a kind outside 0xb0e04900, or a triangle in the 0x025afa00 table).
+s32 StickKind(u64 surface_owner, u32 tri) {
+    const u64 comp = FirstComponent(surface_owner, 0x06833540);
+    if (comp == 0) {
+        return -1;
+    }
+    const u64 mesh = R<u64>(comp + 0x38);
+    if (MaterialField(mesh, tri, 0x068335e0) == 0) {
+        return -1;
+    }
+    const u32 b = MaterialField(mesh, tri, 0x06833608);
+    if (b <= 0x15 && ((0x300018u >> b) & 1) != 0) {
+        return -1;
+    }
+    const u32 kind = MaterialField(mesh, tri, 0x068335b8);
+    if (kind > 0x1f || ((0xb0e04900u >> kind) & 1) == 0) {
+        return -1;
+    }
+    for (u32 k = 0; k <= 0x3d; ++k) {
+        if (R<u32>(Global(0x025afa00) + 4ull * k) == tri) {
+            return -1;
+        }
+    }
+    return static_cast<s32>(kind);
+}
+u64 SelectedScene() {
+    const u64 post = R<u64>(R<u64>(Global(PostBlock)) + 0x98);
+    if ((R<u8>(post + 0x134) & 1) == 0) {
+        return R<u64>(post + 0x28);
+    }
+    const u64 app = R<u64>(Global(App));
+    return R<u64>(app + 8ull * R<u32>(app + 0x88) + 0x58);
+}
+float LenG(float s) { // the same fast length with the gather's constants (0x024f041c / 0x024f0420 / 0x024f0434)
+    const float r = Rsqrt(s);
+    float a = r * r;
+    a = a * s;
+    a = a + K(0x024f041c);
+    float b = r * K(0x024f0420);
+    b = b * s;
+    const float v = a * b;
+    return s == K(0x024f0434) ? 0.0f : v;
+}
+struct ScriptArg {
+    u32 type, pad;
+    u64 value;
+};
+void Script(u64 name_global, u32 count, ScriptArg* args) {
+    CallA(0x01ad4610, Global(name_global), u64{count}, reinterpret_cast<u64>(args), u64{0});
+}
+void SpearStuckNote(u64 owner) {
+    ScriptArg a[1] = {{2, 0, reinterpret_cast<u64>(G::NameTextOf(R<u32>(owner + 0xc)))}};
+    Script(0x02582e31, 1, a);
+}
+/// The stick start: the ray direction normalized (the engine's fast 1/sqrt) and the hit point on the ray result (its + 0x10 segment at + 0x58's t).
+struct StickStart {
+    alignas(16) float pos[4];
+    alignas(16) float dir[4];
+};
+StickStart StickStartOf(u64 e) {
+    StickStart s{};
+    const float d0 = R<float>(e + 0x10) - R<float>(e + 0x20);
+    const float d1 = R<float>(e + 0x14) - R<float>(e + 0x24);
+    const float d2 = R<float>(e + 0x18) - R<float>(e + 0x28);
+    float sq = d1 * d1;
+    sq = sq + d0 * d0;
+    sq = sq + d2 * d2;
+    const float r = Rsqrt(sq);
+    float a = r * r;
+    a = a * sq;
+    a = a + K(0x024f041c);
+    const float inv = a * (r * K(0x024f0420));
+    s.dir[0] = inv * d0;
+    s.dir[1] = inv * d1;
+    s.dir[2] = inv * d2;
+    W<u32>(reinterpret_cast<u64>(&s.dir[3]), R<u32>(e + 0x1c));
+    const u64 res = R<u64>(e + 0xc0);
+    const u64 seg = R<u64>(res + 0x10);
+    const float t = R<float>(R<u64>(res + 0x58) + 0xc);
+    s.pos[0] = t * R<float>(seg + 0x10) + R<float>(seg);
+    s.pos[1] = t * R<float>(seg + 0x14) + R<float>(seg + 4);
+    s.pos[2] = t * R<float>(seg + 0x18) + R<float>(seg + 8);
+    W<u32>(reinterpret_cast<u64>(&s.pos[3]), R<u32>(seg + 0xc));
+    return s;
+}
+/// The dropped-items region object (named "Region[common_dropped_items]", class 0x069a1f80) that a stuck spear's body is handed to.
+void HandToRegion(u64 sp) {
+    const u32 id = G::InternFixed(Global(0x0258c11b), 0x1c);
+    bool none = true;
+    u64 region = 0;
+    if (R<u64>(Global(0x069a1f80)) != 0) {
+        const u64 o = G::NamedLive(id);
+        if (o != 0 && G::IsClass(o, 0x069a1f80)) {
+            none = false;
+            region = o;
+            G::AddRef(o);
+        }
+    }
+    G::NameUnref(id);
+    if (const u64 ent = CallA(0x01a9cbb0, R<u64>(sp + 0x28)); ent != 0) {
+        G::AddRef(ent);
+        if (const u64 body = R<u64>(ent + 0x28); body != 0) {
+            G::AddRef(body);
+            if (!none) {
+                const u64 grp = R<u64>(body + 0x38);
+                u64 comp = 0, list = 0;
+                if (grp != 0) {
+                    G::AddRef(grp);
+                    comp = FirstComponent(grp, 0x0689b9a8);
+                    if (comp != 0) {
+                        G::AddRef(comp);
+                        list = CallA(0x0197e2e0, R<u64>(R<u64>(Global(PostBlock)) + 0x80), comp);
+                        if (list != 0) {
+                            G::AddRef(list);
+                            CallA(0x01580b60, list + 0x30);
+                            for (u32 k = 0, n = R<u32>(list + 0x38); k < n; ++k) {
+                                if (R<u64>(R<u64>(list + 0x30) + 8ull * k) == body) {
+                                    CallA(0x014ee620, list + 0x30, u64{k});
+                                    break;
+                                }
+                            }
+                            G::ArrayUnlock(list + 0x30);
+                        }
+                    }
+                }
+                W<u8>(body + 0x25, R<u8>(body + 0x25) | 8);
+                CallA(0x01d1cc10, body, region, u64{1});
+                W<u8>(sp + 0x35, R<u8>(sp + 0x35) | 2);
+                G::Release(list);
+                G::Release(comp);
+                G::Release(grp);
+            }
+            G::Release(body);
+        }
+        G::Release(ent);
+    }
+    if (!none) {
+        G::Release(region);
+    }
+}
+void ResetRay(u64 e) {
+    W<u32>(e, 0);
+    W<u32>(e + 4, 0);
+    W<u32>(e + 0x40, 0xbf800000u);
+    G::SwapRef(e + 0xa8, 0);
+    W<u64>(e + 0x90, 0);
+    W<u32>(e + 0x44, 0xffffffffu);
+    W<u64>(e + 0xb0, 0);
+}
+void StickAtRayHit(u64 m, u64 e, u64 sp, u64 owner, u64 rb, u32 tri, u32 kind) {
+    StickStart s = StickStartOf(e);
+    const u64 stick = CallA(0x01aa5070, reinterpret_cast<u64>(s.pos), reinterpret_cast<u64>(s.dir), rb, R<u64>(rb + 0x28), sp, u64{0});
+    G::SwapRef(e + 0xd8, stick);
+    W<u32>(e + 0xe4, kind);
+    const u64 names = R<u64>(R<u64>(Global(0x068337c0)) + 0x28);
+    const u64 table = R<u64>(names) + 0x68;
+    const u64 kind_text = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64)>(G::Vcall(table, 0x28))(table, u64{kind}, Global(0x025a08de));
+    ScriptArg a[3] = {{2, 0, Global(0x025a5c7b)}, {2, 0, reinterpret_cast<u64>(G::NameTextOf(R<u32>(owner + 0xc)))}, {2, 0, kind_text}};
+    Script(0x02582de4, 3, a);
+    Script(0x02582e18, 3, a);
+    SpearStuckNote(owner);
+    if ((R<u8>(sp + 0x34) & 8) == 0) {
+        HandToRegion(sp);
+    }
+    const u64 res = R<u64>(e + 0xc0);
+    const u64 hit = R<u64>(res + 0x58);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, float, float)>(Global(0x01aa5bc0))(R<u64>(e + 0xc8), R<u64>(R<u64>(res + 0x28)), u64{R<u32>(hit + 0x70)},
+                                                                                         R<float>(hit + 0x60), R<float>(hit + 0x64));
+    alignas(16) u32 note[4] = {R<u32>(R<u64>(R<u64>(e + 0xc0) + 0x58) + 0x70), R<u32>(R<u64>(R<u64>(e + 0xc0) + 0x58) + 0x60),
+                               R<u32>(R<u64>(R<u64>(e + 0xc0) + 0x58) + 0x64), R<u32>(sp + 0xc)};
+    CallA(0x01abc0d0, R<u64>(R<u64>(R<u64>(R<u64>(Global(PostBlock)) + 0x108) + 0x38) + 0x68), reinterpret_cast<u64>(note));
+    W<u32>(e + 0x40, 0xbf800000u);
+    G::SwapRef(e + 0xa8, 0);
+    W<u64>(e + 0x90, 0);
+    W<u32>(e + 0x44, 0xffffffffu);
+    W<u64>(e + 0xb0, 0);
+    CallA(0x015847c0, R<u64>(e + 0xc0));
+    (void)m;
+    (void)tri;
+}
+/// The ray of a spear in flight: from its owner's place plus the rotated tip offset (+ 0x3c), along its velocity times + 0x40 * K(0x024f0428) *
+/// the step; the entry's ray state set to 0x400000 and the entry handed to the physics manager's ray queue (App + 0xb0, virtual + 0x80).
+struct RayPlan {
+    float start[3], end[3];
+    u32 w;
+};
+RayPlan RayOf(u64 sp, u64 owner, u64 rb) {
+    RayPlan r{};
+    const float v0 = R<float>(rb + 0x130), v1 = R<float>(rb + 0x134), v2 = R<float>(rb + 0x138);
+    r.w = R<u32>(owner + 0x12c);
+    const float p0 = R<float>(owner + 0x120), p1 = R<float>(owner + 0x124), p2 = R<float>(owner + 0x128);
+    alignas(16) float q[4];
+    std::memcpy(q, reinterpret_cast<const void*>(owner + 0x140), 16);
+    alignas(16) float off[4] = {R<float>(sp + 0x3c), 0.0f, 0.0f, 0.0f};
+    W<u32>(reinterpret_cast<u64>(&off[3]), 0x3f800000u);
+    alignas(16) float out[4] = {};
+    const float s = R<float>(sp + 0x40);
+    CallA(0x01272150, reinterpret_cast<u64>(out), reinterpret_cast<u64>(off), reinterpret_cast<u64>(q));
+    float f = s * K(0x024f0428);
+    f = f * R<float>(R<u64>(Global(App)) + 0x19c);
+    r.start[0] = out[0] + p0;
+    r.start[1] = out[1] + p1;
+    r.start[2] = out[2] + p2;
+    r.end[0] = f * v0 + r.start[0];
+    r.end[1] = f * v1 + r.start[1];
+    r.end[2] = f * v2 + r.start[2];
+    return r;
+}
+void CastRay(u64 e, u64 sp, u64 owner, u64 rb) {
+    const RayPlan r = RayOf(sp, owner, rb);
+    ResetRay(e);
+    W<float>(e + 0x10, r.start[0]);
+    W<float>(e + 0x14, r.start[1]);
+    W<float>(e + 0x18, r.start[2]);
+    W<u32>(e + 0x1c, r.w);
+    W<float>(e + 0x20, r.end[0]);
+    W<float>(e + 0x24, r.end[1]);
+    W<float>(e + 0x28, r.end[2]);
+    W<u32>(e + 0x2c, r.w);
+    W<u32>(e, 0x400000);
+    const u64 mgr = R<u64>(R<u64>(Global(App)) + 0xb0);
+    CallA(0x0120d030, mgr + 0x360);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(G::Vcall(mgr, 0x80))(mgr, e);
+    std::atomic_ref<s32>(*reinterpret_cast<s32*>(mgr + 0x360)).fetch_sub(1);
+}
+/// Before casting: when the spear flies at Trico (the "Condor" GPU raycast target, class 0x069ae2e0 under a 0x069b02d0 object), its ray also goes to
+/// the GPU raycast list of the entry's ray result (+ 0xc0's + 0x10, 32-byte records) with its own speed scale (+ 0x44).
+void GpuRay(u64 e, u64 sp, u64 owner, u64 rb) {
+    u64 target = 0;
+    const u64 rb_owner = R<u64>(rb + 0x28);
+    const u64 res = R<u64>(e + 0xc0);
+    if (rb_owner != 0 && G::IsClass(rb_owner, 0x069b02c8)) {
+        target = R<u64>(rb_owner + 0x38);
+    }
+    CallA(0x015847c0, res);
+    const u32 condor = G::StaticName(0x0688d108, 0x0688d110, 0x025a5c7b, 6);
+    G::StaticName(0x0688d118, 0x0688d120, 0x02582e53, 0x10);
+    u64 top = target;
+    if (R<u64>(Global(0x069ae2e0)) != 0) {
+        const u64 o = R<u64>(Global(G::NameTableAt) + 0x20ull * condor + 0x18);
+        if (o != 0 && ((R<u16>(o + 0x16) & 4) != 0 || (R<u8>(G::GuestTcb() - 0x38) & 1) != 0) && G::IsClass(o, 0x069ae2e0)) {
+            top = CallA(0x01d73160, o);
+        }
+    }
+    if (top == 0 || !G::IsClass(top, 0x069b02d0)) {
+        return;
+    }
+    u64 t = R<u64>(top + 0x38);
+    while (t != 0 && !G::IsClass(t, 0x069ae2e0)) {
+        t = R<u64>(t + 0x38);
+    }
+    if (t == 0 || CallA(0x01d73160, t) != top || R<u32>(t + 0xc) != condor) {
+        return;
+    }
+    u32 it1 = 0;
+    for (;;) {
+        const u64 c1 = CallA(0x01d1d340, t, R<u64>(Global(0x069b1a20)), reinterpret_cast<u64>(&it1));
+        if (c1 == 0) {
+            return;
+        }
+        u32 it2 = 0;
+        for (;;) {
+            const u64 c2 = CallA(0x01d1d340, c1, R<u64>(Global(0x069ae2d8)), reinterpret_cast<u64>(&it2));
+            if (c2 == 0) {
+                break;
+            }
+            const u64 comp = FirstComponent(c2, 0x069b1e28);
+            if (comp == 0 || (R<u8>(comp + 0x39) & 8) == 0) {
+                continue;
+            }
+            u64 slot = comp;
+            G::AddRef(comp);
+            CallA(0x017f3d30, res + 0x28, reinterpret_cast<u64>(&slot));
+            if (comp != 0) {
+                slot = 0;
+                G::Release(comp);
+            }
+            const u64 list = R<u64>(e + 0xc0);
+            if (R<u32>(list + 0x30) != 0) {
+                const float v0 = R<float>(rb + 0x130), v1 = R<float>(rb + 0x134), v2 = R<float>(rb + 0x138);
+                const u32 w = R<u32>(owner + 0x12c);
+                const float p0 = R<float>(owner + 0x120), p1 = R<float>(owner + 0x124), p2 = R<float>(owner + 0x128);
+                alignas(16) float q[4];
+                std::memcpy(q, reinterpret_cast<const void*>(owner + 0x140), 16);
+                alignas(16) float off[4] = {R<float>(sp + 0x3c), 0.0f, 0.0f, 0.0f};
+                W<u32>(reinterpret_cast<u64>(&off[3]), 0x3f800000u);
+                const float s = R<float>(sp + 0x44);
+                alignas(16) float out[4] = {};
+                CallA(0x01272150, reinterpret_cast<u64>(out), reinterpret_cast<u64>(off), reinterpret_cast<u64>(q));
+                const float a0 = p0 + out[0], a1 = p1 + out[1], a2 = p2 + out[2];
+                const float f = s * R<float>(R<u64>(Global(App)) + 0x19c);
+                const float b0 = f * v0, b1 = f * v1, b2 = f * v2;
+                const u32 at = R<u32>(list + 0x18);
+                W<u32>(list + 0x18, at + 1);
+                if (at + 1 > R<u32>(list + 0x1c)) {
+                    GrowArray(list + 0x10, at + 1, 0x20000, 0x20, 0x10, 0);
+                }
+                const u64 rec = R<u64>(list + 0x10) + 0x20ull * at;
+                W<float>(rec, a0);
+                W<float>(rec + 4, a1);
+                W<float>(rec + 8, a2);
+                W<u32>(rec + 0xc, w);
+                W<float>(rec + 0x10, b0);
+                W<float>(rec + 0x14, b1);
+                W<float>(rec + 0x18, b2);
+                W<u32>(rec + 0x1c, w);
+                CallA(0x01ce5a10, SelectedScene() + 0x31e30, list);
+            }
+            return;
+        }
+    }
+}
+/// The distance-ordered list of resting spears (8-byte {index, distance} records, farthest first), used to cap them at 20.
+struct RestList {
+    u64 data = 0;
+    u32 count = 0, room = 0;
+    u64 alloc_slot = 0;
+};
+void RestInsert(RestList& l, u32 index, float dist) {
+    u32 k = 0;
+    for (; k < l.count; ++k) {
+        if (dist > R<float>(l.data + 8ull * k + 4)) {
+            break;
+        }
+    }
+    const u32 n = l.count + 1;
+    if (n > l.room) {
+        u32 step = (n >> 1) + 1;
+        step = step < 0x80000 ? step : 0x80000;
+        u32 cap = step + n;
+        cap = cap < 0x1fffffffu ? cap : 0x1fffffffu;
+        l.room = cap;
+        if (l.data != 0) {
+            const u32 header = R<u32>(l.data - 0x10);
+            const u64 owner = (header & 0xff) == 10 ? G::AllocatorAt(header >> 16) : 0;
+            l.data = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(G::Vcall(owner, 0x28))(owner, l.data, u64{cap * 8}, 4, 1);
+        } else {
+            const u64 owner = R<u64>(l.alloc_slot);
+            l.data = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(G::Vcall(owner, 0x20))(owner, u64{cap * 8}, 4, 1);
+        }
+    }
+    if (k < l.count) {
+        CallA(0x024bf538, l.data + 8ull * k + 8, l.data + 8ull * k, u64{static_cast<u32>((l.count - k) * 8)});
+    }
+    W<u32>(l.data + 8ull * k, index);
+    W<float>(l.data + 8ull * k + 4, dist);
+    l.count = n;
+}
+void SpearStep(u64 m, u32 i, RestList* rest) {
+    const u64 e = SpearAt(m, i);
+    const u64 sp = R<u64>(e + 0xd0);
+    const u64 owner = R<u64>(sp + 0x28);
+    if (owner == 0 || (R<u32>(sp + 0x34) & 1) != 0 || (R<u8>(owner + 0x24) & 1) == 0) {
+        return;
+    }
+    CallA(0x01a98f60, sp + 0x80, owner);
+    const u64 rb = R<u64>(sp + 0x80);
+    if (rb == 0 || R<u32>(rb + 0x58) == 0) {
+        return;
+    }
+    if (R<u64>(e + 0xd8) != 0) {
+        // stuck: pulled out when shaken past one of the manager's thresholds (+ 0x58, 16 bytes: + 4 linear, + 8 angular, + 0xc used)
+        if ((R<u32>(sp + 0x34) & 0xf2) == 0 && StuckCount(m) >= 6 && R<u32>(m + 0x60) != 0) {
+            const float v0 = R<float>(rb + 0x130), v1 = R<float>(rb + 0x134), a1 = R<float>(rb + 0x144);
+            float lin = v1 * v1;
+            lin = lin + v0 * v0;
+            lin = lin + R<float>(rb + 0x138) * R<float>(rb + 0x138);
+            float ang = a1 * a1;
+            ang = ang + R<float>(rb + 0x140) * R<float>(rb + 0x140);
+            ang = ang + R<float>(rb + 0x148) * R<float>(rb + 0x148);
+            for (u32 k = 0; k < R<u32>(m + 0x60); ++k) {
+                const u64 thr = R<u64>(m + 0x58) + 16ull * k;
+                if (R<u8>(thr + 0xc) != 0 || !(ang > R<float>(thr + 8) || lin > R<float>(thr + 4))) {
+                    continue;
+                }
+                const u64 o = CallA(0x01a9cbb0, R<u64>(sp + 0x28));
+                const u64 hash = CallA(0x01e45080, Global(0x02582d50));
+                const u32 id = static_cast<u32>(CallA(0x01e45240, Global(0x02582d50), hash & 0xffffffffu, u64{0xe}, u64{1}));
+                G::NameSet(o + 0x7c, id);
+                CallA(0x01953380, o);
+                G::NameUnref(id);
+                if (R<u8>(sp + 0x7c) != 0) {
+                    for (u32 j = 0, n = R<u32>(m + 0x18); j < n; ++j) {
+                        if (R<u64>(SpearAt(m, j) + 0xd0) == sp) {
+                            CallA(0x01a9f160, m, u64{j}, u64{1});
+                            break;
+                        }
+                    }
+                }
+                W<u8>(thr + 0xc, 1);
+                return;
+            }
+        }
+        if (R<u64>(e + 0xd8) == 0) {
+            return;
+        }
+        const u64 hitrec = R<u64>(e + 0xc8);
+        if (R<u64>(hitrec + 0x10) == 0 || R<u32>(hitrec + 0x38) == 0) {
+            return;
+        }
+        CallA(0x01ce5bd0, SelectedScene() + 0x31e30, hitrec);
+        return;
+    }
+    // in flight
+    bool reset = (R<u32>(sp + 0x34) & 0x40) != 0 || StuckCount(m) > 9;
+    if (!reset) {
+        const float t = R<float>(e + 0x40);
+        const u64 hitobj = R<u64>(e + 0xa8);
+        const u64 res = R<u64>(e + 0xc0);
+        if (!(0.0f > t) && !(t >= K(0x024f0418)) && hitobj != 0 && R<u32>(hitobj + 0x50) == 0 &&
+            R<u64>(R<u64>(hitobj + 0x28) + 0x18) == R<u64>(Global(0x069b02c8)) && R<u32>(res + 0x60) != 0) {
+            const u32 tri = R<u32>(R<u64>(res + 0x58) + 0x70);
+            const s32 kind = StickKind(R<u64>(R<u64>(R<u64>(res + 0x28)) + 0x28), tri);
+            if (kind >= 0) {
+                Count(spear_sticks);
+                StickAtRayHit(m, e, sp, owner, rb, tri, static_cast<u32>(kind));
+                return;
+            }
+        }
+        if ((R<u8>(sp + 0x34) & 1) == 0) {
+            float dot = R<float>(owner + 0xc0) * R<float>(rb + 0x134);
+            dot = dot + R<float>(owner + 0xb0) * R<float>(rb + 0x130);
+            dot = dot + R<float>(owner + 0xd0) * R<float>(rb + 0x138);
+            if (dot > R<float>(sp + 0x38)) {
+                const float t2 = R<float>(e + 0x40);
+                if (!(0.0f > t2) && !(t2 > K(0x024f0418))) {
+                    GpuRay(e, sp, owner, rb);
+                }
+                Count(spear_rays);
+                CastRay(e, sp, owner, rb);
+                return;
+            }
+        }
+    }
+    ResetRay(e);
+    CallA(0x015847c0, R<u64>(e + 0xc0));
+    if (rest == nullptr) {
+        return;
+    }
+    const float v0 = R<float>(rb + 0x130), v1 = R<float>(rb + 0x134);
+    float s = v1 * v1;
+    s = s + v0 * v0;
+    s = s + R<float>(rb + 0x138) * R<float>(rb + 0x138);
+    if (LenG(s) >= K(0x024f0424) || (R<u8>(sp + 0x34) & 0xf4) != 0) {
+        return;
+    }
+    const u64 player = R<u64>(R<u64>(R<u64>(Global(PostBlock)) + 0x40) + 0x98);
+    const float d0 = R<float>(player + 0x120) - R<float>(owner + 0x120);
+    const float d1 = R<float>(player + 0x124) - R<float>(owner + 0x124);
+    const float d2 = R<float>(player + 0x128) - R<float>(owner + 0x128);
+    float dd = d1 * d1;
+    dd = dd + d0 * d0;
+    dd = dd + d2 * d2;
+    RestInsert(*rest, i, LenG(dd));
+}
+/// The engine's "too far / unseen" test (0x01697140 with K(0x024f0418), K(0x024f042c)): true marks the object for removal.
+bool Unseen(u64 o) {
+    const u64 r = reinterpret_cast<u64(PS4_SYSV_ABI*)(float, float, u64, u64, u64)>(Global(0x01697140))(
+        K(0x024f0418), K(0x024f042c), R<u64>(R<u64>(Global(PostBlock)) + 0x40), R<u64>(o + 0x28),
+        reinterpret_cast<u64>(G::NameTextOf(R<u32>(o + 0xc))));
+    const float a = R<float>(r + 0x50);
+    return K(0x024f0418) != a && !std::isnan(a) && !(0.0f < R<float>(r + 0xd8)) && !std::isnan(R<float>(r + 0xd8));
+}
+void WatchedStep(u64 m) {
+    const u32 n = R<u32>(m + 0x78);
+    for (u32 k = 0; k < n; ++k) {
+        const u64 o = R<u64>(R<u64>(m + 0x70) + 8ll * static_cast<s32>(k));
+        const u32 kind = R<u32>(o + 0x34);
+        CallA(0x01a98f60, o + 0x40, R<u64>(o + 0x28));
+        const u64 rb = R<u64>(o + 0x40);
+        if (rb == 0 || R<u32>(rb + 0x58) == 0 || kind == 0 || R<u32>(rb + 0xac) != 1) {
+            continue;
+        }
+        u32 rest = 0;
+        if (R<u32>(o + 0x38) == 1) {
+            rest = R<u32>(rb + 0x150);
+        } else if (R<u32>(o + 0x38) == 0) {
+            const float v0 = R<float>(rb + 0x130), v1 = R<float>(rb + 0x134);
+            float s = v1 * v1;
+            s = s + v0 * v0;
+            s = s + R<float>(rb + 0x138) * R<float>(rb + 0x138);
+            rest = !(LenG(s) >= K(0x024f0424)) ? 1 : 0;
+        } else {
+            continue;
+        }
+        if (rest == 0) {
+            continue;
+        }
+        const u32 now = R<u32>(o + 0x34);
+        if (now == 2) {
+            const u64 world = R<u64>(R<u64>(Global(App)) + 0x108);
+            CallA(0x018ca1b0, world, rb);
+            CallA(0x018ca1b0, R<u64>(R<u64>(Global(App)) + 0x108), o);
+        } else if (now == 1) {
+            if (Unseen(o)) {
+                const u64 b = R<u64>(o + 0x28);
+                W<u8>(b + 0x24, R<u8>(b + 0x24) | 0x80);
+            }
+        }
+    }
+}
+/// The ray-triangle search over a hit record's mesh (Moller-Trumbore in the engine's operation order; no u + v <= 1 test, as the engine).
+struct TriHit {
+    s32 tri = -1;
+    float t, u = 0.0f, v = 0.0f, hit[3];
+};
+TriHit TriangleHit(u64 node, u64 mesh) {
+    TriHit h;
+    h.t = K(0x024f0430);
+    h.hit[0] = h.hit[1] = h.hit[2] = K(0x024f0430);
+    const float o0 = R<float>(node + 0xf0), o1 = R<float>(node + 0xf4), o2 = R<float>(node + 0xf8);
+    alignas(16) float rm[16] = {};
+    CallA(0x013731a0, reinterpret_cast<u64>(rm), node + 0x110);
+    const float g0 = K(0x0688d020), g1 = K(0x0688d024), g2 = K(0x0688d028);
+    float D0 = g1 * rm[4];
+    D0 = D0 + g0 * rm[0];
+    D0 = D0 + g2 * rm[8];
+    float D2 = g1 * rm[6];
+    D2 = D2 + g0 * rm[2];
+    D2 = D2 + g2 * rm[10];
+    float D1 = g1 * rm[5];
+    D1 = D1 + g0 * rm[1];
+    D1 = D1 + g2 * rm[9];
+    const u64 bufs = R<u64>(R<u64>(mesh + 0x88) != 0 ? mesh + 0x88 : mesh + 0x80);
+    const u32 count = R<u32>(mesh + 0x5c);
+    if (count == 0) {
+        return h;
+    }
+    const u32 base = R<u32>(mesh + 0x50);
+    const u32 start = R<u32>(mesh + 0x54);
+    const u64 vs = R<u64>(bufs + 0x48), is = R<u64>(bufs + 0x50);
+    const u32 istride = R<u32>(is + 0x44), vstride = R<u32>(vs + 0x44);
+    const auto block = [](u64 s) {
+        const u64 shared = R<u64>(s + 0x38);
+        return R<u64>((shared == 0 || R<u32>(s + 0x40) - 1 < 2) ? s + 0x50 : R<u64>(shared + 0x20) + 0x30);
+    };
+    u32 at = 0;
+    s32 tri = 0;
+    for (u32 k = 0; k < count; k += 3, at += 3 * istride, ++tri) {
+        const u64 idx = block(is);
+        const u32 i0 = R<u16>(idx + static_cast<u32>(start * istride + at)) + base;
+        const u32 i1 = R<u16>(idx + static_cast<u32>((start + 1) * istride + at)) + base;
+        const u32 i2 = R<u16>(idx + static_cast<u32>((start + 2) * istride + at)) + base;
+        const u64 vd = block(vs);
+        const u64 A = vd + static_cast<u32>(i2 * vstride), B = vd + static_cast<u32>(i1 * vstride), C = vd + static_cast<u32>(i0 * vstride);
+        const float a0 = R<float>(A), a1 = R<float>(A + 4), a2 = R<float>(A + 8);
+        const float e1z = R<float>(B + 8) - a2, e1x = R<float>(B) - a0, e1y = R<float>(B + 4) - a1;
+        const float e2x = R<float>(C) - a0, e2y = R<float>(C + 4) - a1, e2z = R<float>(C + 8) - a2;
+        const float P0 = e2z * D1 - e2y * D2;
+        const float P1 = e2x * D2 - e2z * D0;
+        const float P2 = e2y * D0 - e2x * D1;
+        float det = P0 * e1x;
+        det = det + P2 * e1z;
+        det = det + P1 * e1y;
+        if (!(Abs(det) > K(0x024f0414))) {
+            continue;
+        }
+        const float inv = K(0x024f0418) / det;
+        const float T0 = o0 - a0, T1 = o1 - a1, T2 = o2 - a2;
+        float uu = P0 * T0;
+        uu = uu + P2 * T2;
+        uu = uu + P1 * T1;
+        const float u = inv * uu;
+        if (!(u >= K(0x024f0434)) || u > K(0x024f0418)) {
+            continue;
+        }
+        const float Q0 = e1z * T1 - e1y * T2;
+        const float Q2 = e1y * T0 - e1x * T1;
+        const float Q1 = e1x * T2 - e1z * T0;
+        float vv = Q0 * D0;
+        vv = vv + Q2 * D2;
+        vv = vv + Q1 * D1;
+        const float v = inv * vv;
+        if (!(v >= K(0x024f0434)) || v > K(0x024f0418)) {
+            continue;
+        }
+        float tt = Q1 * e2y;
+        tt = tt + Q0 * e2x;
+        tt = tt + e2z * Q2;
+        const float t = inv * tt;
+        if (!(t >= K(0x024f0434)) || t >= h.t) {
+            continue;
+        }
+        h.t = t;
+        h.tri = tri;
+        h.u = u;
+        h.v = v;
+        h.hit[2] = t * D2 + o2;
+        h.hit[1] = t * D1 + o1;
+        h.hit[0] = t * D0 + o0;
+    }
+    return h;
+}
+/// The stick placed at a triangle hit: the hit point through the target's matrix (+ 0x70 rows), the direction against the node's + 0x70 normal.
+StickStart HitPlacement(const TriHit& h, u64 node, u64 target_matrix_owner) {
+    StickStart s{};
+    const u64 M = R<u64>(target_matrix_owner + 0x28);
+    const float h0 = h.hit[0], h1 = h.hit[1], h2 = h.hit[2];
+    float p0 = h1 * R<float>(M + 0x80);
+    p0 = p0 + h0 * R<float>(M + 0x70);
+    p0 = p0 + h2 * R<float>(M + 0x90);
+    p0 = p0 + R<float>(M + 0xa0);
+    float p1 = h1 * R<float>(M + 0x84);
+    p1 = p1 + h0 * R<float>(M + 0x74);
+    p1 = p1 + h2 * R<float>(M + 0x94);
+    p1 = p1 + R<float>(M + 0xa4);
+    float p2 = h1 * R<float>(M + 0x88);
+    p2 = p2 + h0 * R<float>(M + 0x78);
+    p2 = p2 + h2 * R<float>(M + 0x98);
+    p2 = p2 + R<float>(M + 0xa8);
+    s.pos[0] = p0;
+    s.pos[1] = p1;
+    s.pos[2] = p2;
+    W<u32>(reinterpret_cast<u64>(&s.pos[3]), 0x3f800000u);
+    s.dir[0] = Neg(R<float>(node + 0x70));
+    s.dir[1] = Neg(R<float>(node + 0x74));
+    s.dir[2] = Neg(R<float>(node + 0x78));
+    W<u32>(reinterpret_cast<u64>(&s.dir[3]), 0x3f800000u);
+    return s;
+}
+s32 SpearIndex(u64 m, u64 sp) {
+    const s32 n = R<s32>(m + 0x18);
+    for (s32 i = 0; i < n; ++i) {
+        if (R<u64>(SpearAt(m, static_cast<u32>(i)) + 0xd0) == sp) {
+            return i;
+        }
+    }
+    return -1;
+}
+void Unstick(u64 m, u64 sp) {
+    if (sp == 0 || R<u8>(sp + 0x7c) == 0) {
+        return;
+    }
+    for (u32 j = 0, n = R<u32>(m + 0x18); j < n; ++j) {
+        if (R<u64>(SpearAt(m, j) + 0xd0) == sp) {
+            CallA(0x01a9f160, m, u64{j}, u64{0});
+            return;
+        }
+    }
+}
+void MeshHits(u64 m) {
+    const u32 n = R<u32>(m + 0x30);
+    for (u32 k = 0; k < n; ++k) {
+        const u64 rec = R<u64>(m + 0x28) + 0x28ull * static_cast<s32>(k);
+        const u64 sp = R<u64>(rec), node = R<u64>(rec + 8), mesh = R<u64>(rec + 0x18), other = R<u64>(rec + 0x20);
+        const s32 idx = SpearIndex(m, sp);
+        if (idx < 0) {
+            continue;
+        }
+        Unstick(m, sp);
+        const TriHit h = TriangleHit(node, mesh);
+        if (h.tri < 0) {
+            continue;
+        }
+        const u64 e = R<u64>(m + 0x10) + u64{SpearSize} * idx;
+        const u64 owner = R<u64>(sp + 0x28);
+        CallA(0x01a98f60, sp + 0x80, owner);
+        const u64 rb = R<u64>(sp + 0x80);
+        StickStart s = HitPlacement(h, node, other);
+        alignas(16) float q[4] = {};
+        CallA(0x012705b0, reinterpret_cast<u64>(q), node + 0x70);
+        CallA(0x01d1dc90, owner, reinterpret_cast<u64>(q));
+        G::VcallVoid(owner, 0x38);
+        const u64 stick = CallA(0x01aa5070, reinterpret_cast<u64>(s.pos), reinterpret_cast<u64>(s.dir), rb, owner, sp, u64{1});
+        G::SwapRef(e + 0xd8, stick);
+        W<u32>(e + 0xe0, 0xf);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, float, float)>(Global(0x01aa5bc0))(R<u64>(e + 0xc8), other != 0 ? other : mesh,
+                                                                                             u64{static_cast<u32>(h.tri)}, h.u, h.v);
+        const s32 kind = StickKind(R<u64>(R<u64>(R<u64>(e + 0xc8) + 0x10) + 0x28), static_cast<u32>(h.tri));
+        W<u32>(e + 0xe4, kind >= 0 ? static_cast<u32>(kind) : 0xbu);
+        W<u8>(sp + 0x34, R<u8>(sp + 0x34) | 8);
+        SpearStuckNote(owner);
+        Count(spear_mesh_hits);
+    }
+    W<u32>(m + 0x30, 0);
+}
+void DirectHits(u64 m) {
+    const u32 n = R<u32>(m + 0x48);
+    for (u32 k = 0; k < n; ++k) {
+        const u64 rec = R<u64>(m + 0x40) + 0x20ull * static_cast<s32>(k);
+        const u64 sp = R<u64>(rec);
+        const u64 hit = R<u64>(rec + 8);
+        const u32 tri = R<u32>(rec + 0x10);
+        const u64 owner = R<u64>(sp + 0x28);
+        CallA(0x01a98f60, sp + 0x80, owner);
+        const s32 idx = SpearIndex(m, sp);
+        if (idx < 0) {
+            continue;
+        }
+        const u64 rb = R<u64>(sp + 0x80);
+        Unstick(m, sp);
+        const u64 e = R<u64>(m + 0x10) + u64{SpearSize} * idx;
+        StickStart s{};
+        std::memcpy(s.dir, reinterpret_cast<const void*>(Global(0x0688d030)), 16);
+        const u64 stick = CallA(0x01aa5070, reinterpret_cast<u64>(s.pos), reinterpret_cast<u64>(s.dir), rb, owner, sp, u64{1});
+        G::SwapRef(e + 0xd8, stick);
+        W<u32>(e + 0xe0, 0xa);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, float, float)>(Global(0x01aa5bc0))(R<u64>(e + 0xc8), hit, u64{tri}, R<float>(rec + 0x14),
+                                                                                             R<float>(rec + 0x18));
+        const s32 kind = StickKind(R<u64>(R<u64>(R<u64>(e + 0xc8) + 0x10) + 0x28), tri);
+        W<u32>(e + 0xe4, kind >= 0 ? static_cast<u32>(kind) : 0xbu);
+        if (R<u8>(rec + 0x1c) != 0) {
+            W<u8>(sp + 0x34, R<u8>(sp + 0x34) | 8);
+        }
+        SpearStuckNote(owner);
+        Count(spear_direct_hits);
+    }
+    W<u32>(m + 0x48, 0);
+}
+void GatherBody(u64 m) {
+    SpearsPending(m);
+    WatchedPending(m);
+    for (s32 i = R<s32>(m + 0x18) - 1; i >= 0; --i) {
+        if (R<u32>(R<u64>(SpearAt(m, static_cast<u32>(i)) + 0xd0) + 8) == 1) {
+            CallA(0x01a9f160, m, u64{static_cast<u32>(i)}, u64{0});
+        }
+    }
+    if (!(K(0x024f0414) > R<float>(R<u64>(Global(App)) + 0x19c))) {
+        const u32 n = R<u32>(m + 0x18);
+        RestList rest;
+        RestList* list = nullptr;
+        rest.alloc_slot = Global(0x069ac2c0) + 8ull * G::ThreadAllocatorIndex();
+        if (n > 0x14) {
+            const u64 owner = R<u64>(rest.alloc_slot);
+            rest.data = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(G::Vcall(owner, 0x20))(owner, u64{n * 8}, 4, 1);
+            rest.room = n;
+            list = &rest;
+        }
+        for (u32 i = 0; i < n; ++i) {
+            Count(spear_steps);
+            SpearStep(m, i, list);
+        }
+        if (list != nullptr && rest.count != 0) {
+            s32 excess = static_cast<s32>(n) - 0x14;
+            for (u32 k = 1; excess > 0; ++k) {
+                const u64 sp = R<u64>(SpearAt(m, k - 1) + 0xd0);
+                if (Unseen(sp)) {
+                    if (const u64 o = CallA(0x01a9cbb0, R<u64>(sp + 0x28)); o != 0) {
+                        --excess;
+                        const u64 b = R<u64>(o + 0x28);
+                        W<u32>(b + 0x24, R<u32>(b + 0x24) | 0x80);
+                    }
+                }
+                if (k >= rest.count) {
+                    break;
+                }
+            }
+        }
+        WatchedStep(m);
+        G::FreeBlock(rest.data);
+    }
+    for (u64 at = 0; at != 0x480; at += 0x60) {
+        const u64 g = Global(0x0688cb20) + at;
+        const u64 o = R<u64>(g);
+        if (o != 0 && R<u32>(o + 8) == 1 && (R<u8>(o + 0x16) & 2) != 0) {
+            CallA(0x01a9d600, g);
+        }
+    }
+    MeshHits(m);
+    DirectHits(m);
+}
+
+// ---- gather checks ----
+struct GatherCheckState {
+    RayPlan ray{};
+    u64 entry = 0;
+    bool ray_ready = false;
+};
+thread_local GatherCheckState gc;
+u64 GatherEntryOf(const MidContext* c) {
+    return R<u64>(c->rbp - 0x1d0) + R<u64>(c->rbp - 0x200);
+}
+u64 PS4_SYSV_ABI GatherRayStart(MidContext* c) { // 0x01aa214d: rax rigid body, r12 owner, r13 spear
+    if (!Verify("gather")) {
+        return 0;
+    }
+    gc.ray = RayOf(c->r13, c->r12, c->rax);
+    gc.entry = GatherEntryOf(c);
+    gc.ray_ready = true;
+    return 0;
+}
+u64 PS4_SYSV_ABI GatherRayCast(MidContext* c) { // 0x01aa2460: r15 the entry about to be queued
+    if (!Verify("gather") || !gc.ray_ready) {
+        return 0;
+    }
+    gc.ray_ready = false;
+    const u64 e = c->r15;
+    const RayPlan& r = gc.ray;
+    Check(e == gc.entry && SameBits(R<float>(e + 0x10), r.start[0]) && SameBits(R<float>(e + 0x14), r.start[1]) && SameBits(R<float>(e + 0x18), r.start[2]) &&
+              SameBits(R<float>(e + 0x20), r.end[0]) && SameBits(R<float>(e + 0x24), r.end[1]) && SameBits(R<float>(e + 0x28), r.end[2]) &&
+              R<u32>(e + 0x1c) == r.w && R<u32>(e + 0x2c) == r.w && R<u32>(e) == 0x400000,
+          "gather: ray", c->rip);
+    return 0;
+}
+u64 PS4_SYSV_ABI GatherStick(MidContext* c) { // 0x01aa27b6: [rbp - 0x150] stick place, [rbp - 0x140] direction (r10 + rdi the entry)
+    if (!Verify("gather")) {
+        return 0;
+    }
+    const StickStart s = StickStartOf(c->r10 + c->rdi);
+    Check(std::memcmp(reinterpret_cast<const void*>(c->rbp - 0x140), s.dir, 16) == 0 &&
+              std::memcmp(reinterpret_cast<const void*>(c->rbp - 0x150), s.pos, 12) == 0,
+          "gather: stick start", c->rip);
+    return 0;
+}
+u64 PS4_SYSV_ABI GatherTriangle(MidContext* c) { // 0x01aa474a: the triangle search result for hit record [rbp - 0x250]
+    if (!Verify("gather")) {
+        return 0;
+    }
+    const u64 m = R<u64>(c->rbp - 0x1e0);
+    const u64 rec = R<u64>(m + 0x28) + 0x28ull * static_cast<s32>(R<u32>(c->rbp - 0x250));
+    const TriHit h = TriangleHit(R<u64>(rec + 8), R<u64>(rec + 0x18));
+    Check(h.tri == R<s32>(c->rbp - 0x210) && SameBits(h.t, R<float>(c->rbp - 0x208)) && SameBits(h.u, R<float>(c->rbp - 0x228)) &&
+              SameBits(h.v, R<float>(c->rbp - 0x230)) && SameBits(h.hit[0], R<float>(c->rbp - 0x248)) && SameBits(h.hit[1], R<float>(c->rbp - 0x240)) &&
+              SameBits(h.hit[2], R<float>(c->rbp - 0x238)),
+          "gather: triangle hit", c->rip);
+    return 0;
+}
+
 } // namespace
 
 u64 PS4_SYSV_ABI JustAfter(u64, u64, u64, u64, u64, u64, u64, u64) {
@@ -1336,6 +2377,16 @@ u64 PS4_SYSV_ABI JustAfter(u64, u64, u64, u64, u64, u64, u64, u64) {
     }
     JustAfterBody();
     after_runs.fetch_add(1, std::memory_order_relaxed);
+    return Handled | 1;
+}
+
+u64 PS4_SYSV_ABI Gather(u64 m, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("gather") || Verify("gather")) {
+        gather_engine.fetch_add(1, std::memory_order_relaxed);
+        return 0;
+    }
+    GatherBody(m);
+    gather_runs.fetch_add(1, std::memory_order_relaxed);
     return Handled | 1;
 }
 
@@ -1357,6 +2408,11 @@ u64 FindHandler(const char* name) {
     };
     static const Entry table[] = {
         {"trico_after", reinterpret_cast<u64>(&JustAfter)},
+        {"trico_gather", reinterpret_cast<u64>(&Gather)},
+        {"trico_gather_v_ray0", reinterpret_cast<u64>(&GatherRayStart)},
+        {"trico_gather_v_ray1", reinterpret_cast<u64>(&GatherRayCast)},
+        {"trico_gather_v_stick", reinterpret_cast<u64>(&GatherStick)},
+        {"trico_gather_v_tri", reinterpret_cast<u64>(&GatherTriangle)},
         {"trico_after_v_top", reinterpret_cast<u64>(&AfterLoopTop)},
         {"trico_after_v_high", reinterpret_cast<u64>(&AfterEffectHigh)},
         {"trico_after_v_low", reinterpret_cast<u64>(&AfterEffectLow)},
@@ -1393,6 +2449,9 @@ nlohmann::json Report() {
     nlohmann::json out;
     out["after"] = {{"ours", after_runs.load()}, {"engine", after_engine.load()}};
     out["anim"] = {{"ours", anim_runs.load()}, {"engine", anim_engine.load()}};
+    out["gather"] = {{"ours", gather_runs.load()},          {"engine", gather_engine.load()},  {"spear_steps", spear_steps.load()},
+                     {"sticks", spear_sticks.load()},       {"rays", spear_rays.load()},       {"mesh_hits", spear_mesh_hits.load()},
+                     {"direct_hits", spear_direct_hits.load()}};
     out["verify"] = {{"checks", checks.load()}, {"diffs", diffs.load()}};
     out["paths"] = {{"springs", springs.load()},  {"springs_active", springs_active.load()}, {"impacts", impacts.load()}, {"clamps", clamps.load()},
                     {"links", links.load()},      {"chains", chains.load()},                 {"snaps", snaps.load()}};
