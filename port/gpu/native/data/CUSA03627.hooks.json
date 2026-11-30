@@ -537,6 +537,20 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "SceneDrawTask",
+      "ghidra": "0x1d0d4d0",
+      "mode": "call",
+      "handler": "scene_draw_task",
+      "expect": "554889e541565348"
+    },
+    {
+      "name": "SceneSnapshotBody",
+      "ghidra": "0x1e15db0",
+      "mode": "call",
+      "handler": "scene_draw_body",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "BreakableMarker",
       "ghidra": "0x1953380",
       "mode": "call",
