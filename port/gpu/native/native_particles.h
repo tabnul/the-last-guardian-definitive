@@ -36,6 +36,17 @@ u64 PS4_SYSV_ABI ProcTick(u64 proc, u64, u64, u64, u64, u64, u64, u64);
 /// Call hook "particles_trico_proc".
 u64 PS4_SYSV_ABI TricoProcTick(u64 t, u64, u64, u64, u64, u64, u64, u64);
 
+/// The Trico particle process (ghidra 0x019e8620, rdi = the Trico particle manager): camera copied, named-group events run, new
+/// particles moved into the 0x800-slot table, every slot dropped / set up (first frames, at most 30 a frame) / run (timed end, velocity,
+/// camera-distance fade, speed start / stop), user lists rebuilt, pending starts and stops, draw-list jobs of 64.
+/// Call hook "particles_trico_step".
+u64 PS4_SYSV_ABI TricoProcTick(u64 t, u64, u64, u64, u64, u64, u64, u64);
+
+/// The Trico particle step (ghidra 0x019ec2f0, rdi = the Trico particle manager, esi = mode for the jobs): step jobs of 32 over the draw
+/// list, then every Trico body (class [0689c370]) set up once (bone names, three splash emitters, a sphere per bone mesh) with splash
+/// pools, and each frame its bone vertices moved and splashes started where they meet water fast enough. Call hook "particles_trico_step".
+u64 PS4_SYSV_ABI TricoSimTick(u64 t, u64 mode, u64, u64, u64, u64, u64, u64);
+
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
 

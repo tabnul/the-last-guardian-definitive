@@ -6,11 +6,11 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
-#include <bit>
-#include <chrono>
 #include <cstdio>
 #include <utility>
 #include <immintrin.h>
+#include <bit>
+#include <chrono>
 #include <string_view>
 #include <nlohmann/json.hpp>
 
@@ -1151,6 +1151,456 @@ u64 TricoProcBody(u64 t) {
     return 1ull << 63;
 }
 
+namespace {
+std::atomic<u64> ts_runs{0}, ts_bodies{0}, ts_spheres{0}, ts_pools{0}, ts_splashes{0}, ts_returned{0};
+
+/// An engine array (data, count + 8, capacity + 0xc, allocator + 0x10) grown by one element of `size` bytes (step at most `step_cap`,
+/// allocator alignment `align`); the new element's address.
+u64 PushSlot(u64 a, u32 size, u32 step_cap, u32 align) {
+    const u32 index = R<u32>(a + 8);
+    const u32 count = index + 1;
+    W<u32>(a + 8, count);
+    if (count > R<u32>(a + 0xc)) {
+        u32 step = (count >> 1) + 1;
+        step = step >= step_cap ? step_cap : step;
+        u32 capacity = step + count;
+        capacity = capacity >= 0x1fffffff ? 0x1fffffff : capacity;
+        W<u32>(a + 0xc, capacity);
+        const u64 old = R<u64>(a);
+        u64 fresh;
+        if (old != 0) {
+            const u32 header = R<u32>(old - 0x10);
+            const u64 owner = (header & 0xff) == 10 ? AllocatorAt(header >> 16) : 0;
+            fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(owner, 0x28))(owner, old, capacity * size, align, 1);
+        } else {
+            const u64 owner = AllocatorAt(R<u32>(a + 0x10));
+            fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(owner, 0x20))(owner, capacity * size, align, 1);
+        }
+        W<u64>(a, fresh);
+    }
+    return R<u64>(a) + u64{index} * size;
+}
+/// A counted-pointer array emptied and sized to `n` empty slots (capacity exactly `n`), as the engine resets the Trico splash pools.
+void ResetSlots(u64 a, u32 n) {
+    u64 cc = R<u64>(a + 8);
+    for (u32 i = 0; i < static_cast<u32>(cc);) {
+        const u64 at = R<u64>(a) + 8ull * i;
+        if (const u64 o = R<u64>(at); o != 0) {
+            W<u64>(at, 0);
+            Release(o);
+        }
+        cc = R<u64>(a + 8);
+        ++i;
+    }
+    W<u32>(a + 8, 0);
+    if (static_cast<u32>(cc >> 32) != n) {
+        W<u32>(a + 0xc, n);
+        const u64 old = R<u64>(a);
+        u64 fresh;
+        if (old != 0) {
+            const u32 header = R<u32>(old - 0x10);
+            const u64 owner = (header & 0xff) == 10 ? AllocatorAt(header >> 16) : 0;
+            fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(owner, 0x28))(owner, old, n * 8u, 8, 1);
+        } else {
+            const u64 owner = AllocatorAt(R<u32>(a + 0x10));
+            fresh = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(owner, 0x20))(owner, n * 8u, 8, 1);
+        }
+        W<u64>(a, fresh);
+    }
+    if (n != 0) {
+        W<u32>(a + 8, n);
+        for (u32 i = 0; i < R<u32>(a + 8); ++i) {
+            W<u64>(R<u64>(a) + 8ull * i, 0);
+        }
+    }
+}
+/// The tail segment of a bone name: "Tail_End" is 24, "Tail_<n>" is n, else -1.
+u32 TailIndex(const char* name) {
+    if (std::strstr(name, "Tail_End") != nullptr) {
+        return 0x18;
+    }
+    const char* tail = std::strstr(name, "Tail");
+    if (tail == nullptr) {
+        return 0xffffffffu;
+    }
+    return static_cast<u32>(CallA(0x024bd968, reinterpret_cast<u64>(tail + 5), u64{0}, u64{10}));
+}
+/// A name looked up from text (create = 0) and pushed into a name array (4-byte ids, step at most 0x100000).
+void NamePush(u64 a, u64 text, u32 length) {
+    const u32 id = InternFixed(Global(text), length);
+    const u64 slot = PushSlot(a, 4, 0x100000, 4);
+    NameRefRaw(id);
+    W<u32>(slot, id);
+    NameUnref(id);
+}
+/// First frames of a Trico body: its effect pool and water class, the bone names, three splash emitters (table 026e5b30), then a sphere
+/// per matching bone mesh (bounds of its vertices) with the vertices copied.
+bool TricoBodySetup(u64 e) {
+    if (R<u32>(e + 0x78) == 0) {
+        NamePush(e + 0x70, 0x0258d6fc, 8);  // Rd_Foot_
+        NamePush(e + 0x70, 0x0258d705, 8);  // Rd_Hand_
+        NamePush(e + 0x70, 0x0258d70e, 10); // Rd_ArmLow_
+        NamePush(e + 0x70, 0x0258d719, 10); // Rd_LegLow_
+        NamePush(e + 0x70, 0x0258d724, 9);  // Rd_LegUp_
+        NamePush(e + 0x70, 0x0258d72e, 12); // Rd_FootBase_
+        NamePush(e + 0x70, 0x0258d73b, 10); // Rd_Spine4_
+        NamePush(e + 0x70, 0x0258d746, 8);  // Rd_Tail_
+    }
+    if (R<u32>(e + 0x40) == 0) {
+        for (u64 k = 0; k != 3; ++k) {
+            const u64 s = ClassDefault(0x0689c368);
+            u64 held = s;
+            AddRef(s);
+            CallA(0x01bf9ed0, e + 0x38, reinterpret_cast<u64>(&held));
+            Release(s);
+            const u64 row = Global(0x026e5b30) + 0x20 * k;
+            W<u32>(s + 0x24, R<u32>(row));
+            W<u64>(s + 0x30, R<u64>(row + 0x10));
+            W<u64>(s + 0x3c, R<u64>(row + 0x18));
+            const char* text = reinterpret_cast<const char*>(R<u64>(row + 8));
+            u32 id = 0;
+            if (text[0] != 0) {
+                id = InternFixed(reinterpret_cast<u64>(text), static_cast<u32>(std::strlen(text)));
+            }
+            u64 res = 0;
+            u32 key = id;
+            CallA(0x01e1f190, R<u64>(R<u64>(Global(App)) + 0x38), reinterpret_cast<u64>(&res), reinterpret_cast<u64>(&key), u64{0});
+            NameUnref(key);
+            SwapRef(s + 0x28, res);
+        }
+    }
+    struct alignas(8) {
+        u64 data;
+        u32 count, capacity, allocator, lock;
+    } parts{0, 0, 0, ThreadAllocatorIndex(), 0};
+    u64 body = R<u64>(e + 0x28);
+    if ((R<u8>(e + 0x34) & 0x10) != 0) {
+        body = R<u64>(body + 0x38);
+    }
+    if (body == 0) {
+        FreeBlock(parts.data);
+        return false;
+    }
+    const u64 world = R<u64>(R<u64>(Global(App)) + 0x108);
+    WorldReadLock(world);
+    CallA(0x01bf9fa0, body, reinterpret_cast<u64>(&parts));
+    const u32 n = parts.count;
+    for (u32 i = 0; i != n; ++i) {
+        const u64 o = R<u64>(parts.data + 8ull * i);
+        const char* name = NameTextOf(R<u32>(o + 0xc));
+        bool match = false;
+        for (u32 k = 0, names = R<u32>(e + 0x78); k < names && !match; ++k) {
+            match = std::strstr(name, NameTextOf(R<u32>(R<u64>(e + 0x70) + 4ull * k))) != nullptr;
+        }
+        if (!match) {
+            continue;
+        }
+        u32 next = 0;
+        const u64 mesh = NextComponent(o, 0x069af960, next);
+        struct alignas(16) {
+            u64 data;
+            u32 count, capacity, allocator, lock;
+            u64 owner;
+        } verts{0, 0, 0, ThreadAllocatorIndex(), 0, mesh};
+        AddRef(mesh);
+        CallA(0x01bfa1c0, reinterpret_cast<u64>(&verts), R<u64>(mesh + 0x68));
+        const u32 nv = verts.count;
+        float lo[3]{0.f, 0.f, 0.f}, hi[3]{0.f, 0.f, 0.f};
+        for (u32 v = 0; v != nv; ++v) {
+            for (u32 a = 0; a < 3; ++a) {
+                const float x = R<float>(verts.data + 0x60ull * v + 4 * a);
+                lo[a] = lo[a] < x ? lo[a] : x;
+                hi[a] = hi[a] > x ? hi[a] : x;
+            }
+        }
+        const float dx = lo[0] - hi[0], dy = lo[1] - hi[1], dz = lo[2] - hi[2];
+        const float sq = (dy * dy + dx * dx) + dz * dz;
+        const float y = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(sq)));
+        const float len = sq == Kf(0x024eff7c) ? 0.f : ((y * y) * sq + Kf(0x024eff70)) * ((y * Kf(0x024eff74)) * sq);
+        const float sphere[4] = {(lo[0] + hi[0]) * Kf(0x0251bbd0), (lo[1] + hi[1]) * Kf(0x0251bbd4), (lo[2] + hi[2]) * Kf(0x0251bbd8),
+                                 len * Kf(0x0251bbdc)};
+        const u32 tail = TailIndex(NameTextOf(R<u32>(R<u64>(mesh + 0x28) + 0x210)));
+        const u64 c = PushSlot(e + 0x50, 0x40, 0x10000, 0x10);
+        W<u32>(c, tail);
+        std::memcpy(reinterpret_cast<void*>(c + 0x10), sphere, 16);
+        W<u64>(c + 0x20, 0);
+        W<u32>(c + 0x28, nv);
+        W<u32>(c + 0x2c, nv);
+        W<u32>(c + 0x30, ThreadAllocatorIndex());
+        W<u32>(c + 0x34, 0);
+        if (nv != 0) {
+            const u64 owner = AllocatorAt(R<u32>(c + 0x30));
+            const u64 copy = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(owner, 0x20))(owner, nv * 0x60u, 0x10, 1);
+            W<u64>(c + 0x20, copy);
+            for (u32 v = 0; v != nv; ++v) {
+                std::memcpy(reinterpret_cast<void*>(copy + 0x60ull * v), reinterpret_cast<const void*>(verts.data + 0x60ull * v), 0x5c);
+            }
+        }
+        W<u64>(c + 0x38, verts.owner);
+        AddRef(verts.owner);
+        if (const u64 held = verts.owner; held != 0) {
+            verts.owner = 0;
+            Release(held);
+        }
+        FreeBlock(verts.data);
+        ts_spheres.fetch_add(1, std::memory_order_relaxed);
+    }
+    WorldReadUnlock(R<u64>(R<u64>(Global(App)) + 0x108));
+    for (u32 i = 0; i < n; ++i) {
+        const u64 at = parts.data + 8ull * i;
+        if (const u64 o = R<u64>(at); o != 0) {
+            W<u64>(at, 0);
+            Release(o);
+        }
+    }
+    FreeBlock(parts.data);
+    return true;
+}
+/// A splash emitter's particle pool (+ 0x30 of them) made once its effect is known: free list + 0x70 (count + 0x88), live list + 0x50
+/// (count + 0x68), particles from the effect's class (0x01d8a050) marked + 0x280 bit 0.
+void TricoSplashPool(u64 s) {
+    const u32 n = R<u32>(s + 0x30);
+    ResetSlots(s + 0x70, n);
+    ResetSlots(s + 0x50, n);
+    W<u32>(s + 0x88, 0);
+    W<u32>(s + 0x68, 0);
+    for (u32 i = 0; i != n; ++i) {
+        const u64 effect = R<u64>(s + 0x28);
+        const u64 cls = R<u64>(effect + 0x18);
+        u64 p = 0;
+        if ((R<u8>(cls + 0x2c) & 2) == 0) {
+            const u32 serial = std::atomic_ref<u32>(*reinterpret_cast<u32*>(Global(0x069ae924))).fetch_add(1) + 1;
+            p = CallA(0x01d8a050, cls, u64{1}, effect, u64{serial});
+        }
+        W<u8>(p + 0x280, R<u8>(p + 0x280) | 1);
+        const s32 k = R<s32>(s + 0x88);
+        W<s32>(s + 0x88, k + 1);
+        SwapRef(R<u64>(s + 0x70) + 8ll * k, p);
+    }
+    ts_pools.fetch_add(1, std::memory_order_relaxed);
+}
+/// The frame of a Trico body: finished splashes back to their pools, each bone sphere's vertices moved with the body (speeds + 0x50 /
+/// + 0x54, facing rotations + 0x30 / + 0x40, cool-down + 0x58), and a splash started where a vertex meets water fast enough.
+void TricoBodyFrame(u64 e, float dt, float inv_dt) {
+    const u32 name = R<u32>(R<u64>(e + 0x90) + 0x48);
+    NameRefRaw(name);
+    if (R<u32>(e + 0x98) != name) {
+        NameRefRaw(name);
+        NameDrop(e + 0x98);
+        W<u32>(e + 0x98, name);
+        W<u32>(e + 0x9c, TailIndex(NameTextOf(name)));
+    }
+    for (u32 si = 0; si < R<u32>(e + 0x40); ++si) {
+        const u64 s = R<u64>(R<u64>(e + 0x38) + 8ull * si);
+        for (s64 k = R<s32>(s + 0x68); k >= 1; --k) {
+            if ((R<u8>(R<u64>(R<u64>(s + 0x50) + 8ull * (k - 1)) + 0x274) & 2) != 0) {
+                continue;
+            }
+            const s32 j = R<s32>(s + 0x88);
+            W<s32>(s + 0x88, j + 1);
+            SwapRef(R<u64>(s + 0x70) + 8ll * j, R<u64>(R<u64>(s + 0x50) + 8ull * (k - 1)));
+            const s32 last = R<s32>(s + 0x68) - 1;
+            W<s32>(s + 0x68, last);
+            SwapRef(R<u64>(s + 0x50) + 8ull * (k - 1), R<u64>(R<u64>(s + 0x50) + 8ll * last));
+            ts_returned.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    const auto turn = reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float, float, float, float, float, float)>(Global(0x01272270));
+    for (u32 ci = 0; ci < R<u32>(e + 0x58); ++ci) {
+        const u64 c = R<u64>(e + 0x50) + 0x40ull * ci;
+        if (R<s32>(c) > R<s32>(e + 0x9c)) {
+            continue;
+        }
+        const u64 m = R<u64>(R<u64>(c + 0x38) + 0x28);
+        for (u32 vi = 0; vi < R<u32>(c + 0x28); ++vi) {
+            const u64 v = R<u64>(c + 0x20) + 0x60ull * vi;
+            const float m70 = R<float>(m + 0x70), m80 = R<float>(m + 0x80), m90 = R<float>(m + 0x90);
+            const float m74 = R<float>(m + 0x74), m84 = R<float>(m + 0x84), m94 = R<float>(m + 0x94);
+            const float m78 = R<float>(m + 0x78), m88 = R<float>(m + 0x88), m98 = R<float>(m + 0x98);
+            const float px = R<float>(v), py = R<float>(v + 4), pz = R<float>(v + 8);
+            const float x = ((m80 * py + m70 * px) + m90 * pz) + R<float>(m + 0xa0);
+            const float y = ((m84 * py + m74 * px) + m94 * pz) + R<float>(m + 0xa4);
+            const float z = ((m88 * py + m78 * px) + m98 * pz) + R<float>(m + 0xa8);
+            const float nx = R<float>(v + 0x10), ny = R<float>(v + 0x14), nz = R<float>(v + 0x18);
+            const float wx = (m80 * ny + m70 * nx) + m90 * nz;
+            const float wy = (m84 * ny + m74 * nx) + m94 * nz;
+            const float wz = (m88 * ny + m78 * nx) + m98 * nz;
+            const float ex = x - R<float>(v + 0x20), ey = y - R<float>(v + 0x24), ez = z - R<float>(v + 0x28);
+            W<float>(v + 0x50, ((wy * ey + wx * ex) + wz * ez) * inv_dt);
+            W<float>(R<u64>(c + 0x20) + 0x60ull * vi + 0x54, ey * inv_dt);
+            const u64 v2 = R<u64>(c + 0x20) + 0x60ull * vi;
+            W<float>(v2 + 0x20, x);
+            W<float>(v2 + 0x24, y);
+            W<float>(v2 + 0x28, z);
+            W<float>(v2 + 0x2c, 1.f);
+            alignas(16) float q[4];
+            turn(reinterpret_cast<u64>(q), 0.f, 0.f, Kf(0x024eff78), wx, 0.f, wz);
+            std::memcpy(reinterpret_cast<void*>(v2 + 0x30), q, 16);
+            const u64 v3 = R<u64>(c + 0x20) + 0x60ull * vi;
+            turn(reinterpret_cast<u64>(q), 0.f, 0.f, Kf(0x024eff78), ex, ey, ez);
+            std::memcpy(reinterpret_cast<void*>(v3 + 0x40), q, 16);
+            const u64 v4 = R<u64>(c + 0x20) + 0x60ull * vi;
+            W<float>(v4 + 0x58, R<float>(v4 + 0x58) - dt);
+        }
+        for (u32 si = 0; si < R<u32>(e + 0x40); ++si) {
+            const u64 s = R<u64>(R<u64>(e + 0x38) + 8ull * si);
+            if ((R<u8>(s + 0x24) & 1) != 0 || R<u64>(Global(0x069b1a20)) == 0) {
+                continue;
+            }
+            u64 owner = NamedLive(R<u32>(s + 0x48));
+            if (owner != 0 && !IsClass(owner, 0x069b1a20)) {
+                owner = 0;
+            }
+            u64 water = 0;
+            if (owner != 0) {
+                AddRef(owner);
+                WorldReadLock(R<u64>(R<u64>(Global(App)) + 0x108));
+                CallA(0x018cfe80, owner, Global(0x01bfa9d0), reinterpret_cast<u64>(&water));
+                WorldReadUnlock(R<u64>(R<u64>(Global(App)) + 0x108));
+            }
+            if (water != 0) {
+                AddRef(water);
+                const u64 box = R<u64>(R<u64>(water + 0x38) + 0x28);
+                const float cx = R<float>(c + 0x10), cy = R<float>(c + 0x14), cz = R<float>(c + 0x18), r = R<float>(c + 0x1c);
+                bool inside = box != 0;
+                if (inside) {
+                    const float sx = ((cy * R<float>(m + 0x80) + cx * R<float>(m + 0x70)) + cz * R<float>(m + 0x90)) + R<float>(m + 0xa0);
+                    inside = r + sx >= R<float>(box + 0x170) && !(sx - r > R<float>(box + 0x180));
+                    if (inside) {
+                        const float sy = ((cy * R<float>(m + 0x84) + cx * R<float>(m + 0x74)) + cz * R<float>(m + 0x94)) + R<float>(m + 0xa4);
+                        inside = r + sy >= R<float>(box + 0x174) && !(sy - r > R<float>(box + 0x184));
+                        if (inside) {
+                            const float sz =
+                                ((cy * R<float>(m + 0x88) + cx * R<float>(m + 0x78)) + cz * R<float>(m + 0x98)) + R<float>(m + 0xa8);
+                            inside = sz + r >= R<float>(box + 0x178) && !(sz - r > R<float>(box + 0x188));
+                        }
+                    }
+                }
+                if (inside) {
+                    for (u32 vi = 0; vi < R<u32>(c + 0x28); ++vi) {
+                        const u64 v = R<u64>(c + 0x20) + 0x60ull * vi;
+                        if (!(0.f >= R<float>(v + 0x58))) {
+                            continue;
+                        }
+                        alignas(16) float surface[4]{};
+                        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64)>(R<u64>(Global(0x027140c8)))(reinterpret_cast<u64>(surface),
+                                                                                                        water, v + 0x20);
+                        const float d = (surface[3] + R<float>(box + 0x124)) - R<float>(v + 0x24);
+                        if (std::fabs(d) > R<float>(s + 0x34)) {
+                            continue;
+                        }
+                        const u32 f = R<u32>(s + 0x24);
+                        const u64 pool = R<u64>(e + 0x68);
+                        const bool fast = ((f & 4) != 0 && R<float>(v + 0x54) >= R<float>(s + 0x3c)) ||
+                                          ((f & 8) != 0 && -R<float>(v + 0x54) >= R<float>(s + 0x40)) ||
+                                          ((f & 2) != 0 && R<float>(v + 0x50) >= R<float>(s + 0x38));
+                        if (!fast || R<u32>(s + 0x88) == 0) {
+                            continue;
+                        }
+                        W<u32>(v + 0x58, R<u32>(s + 0x44));
+                        const s32 k = R<s32>(s + 0x68);
+                        const u32 side = R<u32>(s + 0x24) & 2;
+                        W<s32>(s + 0x68, k + 1);
+                        const u64 slot = R<u64>(s + 0x50) + 8ll * k;
+                        const s32 j = R<s32>(s + 0x88) - 1;
+                        W<s32>(s + 0x88, j);
+                        SwapRef(slot, R<u64>(R<u64>(s + 0x70) + 8ll * j));
+                        const u64 p = R<u64>(slot);
+                        CallA(0x01d1b720, p, pool, u64{0});
+                        alignas(16) float at[4];
+                        at[0] = R<float>(v + 0x20);
+                        at[1] = d + R<float>(v + 0x24);
+                        std::memcpy(&at[2], reinterpret_cast<const void*>(v + 0x28), 8);
+                        CallA(0x01d1d830, p, reinterpret_cast<u64>(at));
+                        CallA(0x01d1dc90, p, side != 0 ? v + 0x40 : v + 0x30);
+                        WorldReadLock(R<u64>(R<u64>(Global(App)) + 0x108));
+                        CallA(0x01d1c3b0, p);
+                        WorldReadUnlock(R<u64>(R<u64>(Global(App)) + 0x108));
+                        VcallVoid(p, 0x50);
+                        ts_splashes.fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
+                Release(water);
+            }
+            if (owner != 0) {
+                Release(owner);
+            }
+        }
+    }
+    NameUnref(name);
+}
+} // namespace
+
+u64 PS4_SYSV_ABI TricoSimTick(u64 t, u64 mode, u64, u64, u64, u64, u64, u64) {
+    if (Off("tricostep")) {
+        return 0;
+    }
+    ts_runs.fetch_add(1, std::memory_order_relaxed);
+    W<u32>(t + 0x2158, 2);
+    if (R<u32>(t + 0x2154) == 0) {
+        W<u32>(t + 0x2158, 0);
+        return 1ull << 63;
+    }
+    const float dt = R<float>(Global(0x02714170)) * R<float>(R<u64>(Global(App)) + 0x19c);
+    // 1. the particle step jobs of 32 over the draw list (+ 0x58), with the frame time and the caller's mode
+    CallA(0x019e8420, t + 0x58);
+    for (u32 left = R<u32>(t + 0x60), from = 0; left != 0;) {
+        const u32 chunk = left > 0x20 ? 0x20 : left;
+        Job(Global(0x019eee70), 0x20, 0x026dd2b8, [&](u64 job) {
+            W<u64>(job + 0x40, t + 0x58);
+            W<u32>(job + 0x48, from);
+            W<u32>(job + 0x4c, from + chunk);
+            W<float>(job + 0x50, dt);
+            W<u32>(job + 0x54, static_cast<u32>(mode));
+        });
+        from += chunk;
+        left -= chunk;
+    }
+    W<u32>(t + 0x2158, 0);
+    // 2. every Trico body (class [0689c370]): set up once, then its splashes
+    if (dt > 0.f) {
+        struct alignas(8) {
+            u64 data;
+            u32 count, capacity, allocator, lock;
+        } bodies{0, 0, 0, ThreadAllocatorIndex(), 0};
+        const u32 n = static_cast<u32>(CallA(0x01d897c0, R<u64>(Global(0x0689c370)), reinterpret_cast<u64>(&bodies)));
+        const float inv_dt = Kf(0x024eff78) / dt;
+        for (u32 i = 0; i != n; ++i) {
+            const u64 e = R<u64>(bodies.data + 8ull * i);
+            ts_bodies.fetch_add(1, std::memory_order_relaxed);
+            const u32 pool_name = InternFixed(Global(0x0258d6ef), 0xc); // "_effect_pool"
+            W<u64>(e + 0x68, NamedLive(pool_name));
+            NameUnref(pool_name);
+            if (R<u64>(e + 0x68) == 0) {
+                const u32 pool_id = InternFixed(Global(0x0258d6ef), 0xc);
+                u32 key = pool_id;
+                W<u64>(e + 0x68, CallA(0x01d8ed90, R<u64>(Global(ClassTable)), R<u64>(Global(0x069b1a20)), reinterpret_cast<u64>(&key), u64{0}));
+                NameUnref(pool_id);
+                CallA(0x01d1b720, R<u64>(e + 0x68), R<u64>(R<u64>(Global(App)) + 0x108), u64{0});
+            }
+            if (R<u64>(e + 0x28) != 0) {
+                if (R<u64>(e + 0x90) == 0) {
+                    SwapRef(e + 0x90, R<u64>(R<u64>(R<u64>(Global(0x06832568)) + 0x38) + 0x8f8));
+                }
+                if (R<u32>(e + 0x5c) != 0 || TricoBodySetup(e)) {
+                    for (u32 si = 0; si < R<u32>(e + 0x40); ++si) {
+                        const u64 s = R<u64>(R<u64>(e + 0x38) + 8ull * si);
+                        if (R<u32>(s + 0x5c) == 0 && R<u64>(s + 0x28) != 0) {
+                            TricoSplashPool(s);
+                        }
+                    }
+                }
+            }
+            if ((R<u8>(e + 0x34) & 1) == 0) {
+                TricoBodyFrame(e, dt, inv_dt);
+            }
+        }
+        FreeBlock(bodies.data);
+    }
+    ArrayUnlock(t + 0x58);
+    return 1ull << 63;
+}
+
 u64 PS4_SYSV_ABI TricoPrepareTick(u64, u64, u64, u64, u64, u64, u64, u64) {
     if (Off("tricoprepare")) {
         return 0;
@@ -1191,6 +1641,9 @@ u64 FindHandler(const char* name) {
     if (n == "particles_trico_proc") {
         return reinterpret_cast<u64>(&TricoProcTick);
     }
+    if (n == "particles_trico_step") {
+        return reinterpret_cast<u64>(&TricoSimTick);
+    }
     if (n == "particles_trico_prepare") {
         return reinterpret_cast<u64>(&TricoPrepareTick);
     }
@@ -1207,6 +1660,8 @@ nlohmann::json Report() {
         out[names[k]] = {{"runs", sim_runs[k].load()}, {"listed", sim_listed[k].load()}, {"emitters", sim_emitters[k].load()}, {"finished", sim_finished[k].load()}};
     }
     out["trico_prepare"] = {{"runs", prep_runs.load()}, {"particles", prep_particles.load()}};
+    out["trico_step"] = {{"runs", ts_runs.load()},     {"bodies", ts_bodies.load()},     {"spheres", ts_spheres.load()},
+                         {"pools", ts_pools.load()}, {"splashes", ts_splashes.load()}, {"returned", ts_returned.load()}};
     out["trico_proc"] = {{"runs", tp_runs.load()},       {"events", tp_events.load()},   {"slots", tp_slots.load()},
                          {"dropped", tp_dropped.load()}, {"setups", tp_setups.load()},   {"running", tp_running.load()},
                          {"overflow", tp_overflow.load()}, {"us_per_run", tp_runs.load() ? tp_ns.load() / 1000 / tp_runs.load() : 0}};

@@ -537,6 +537,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "TricoParticleSim",
+      "ghidra": "0x19ec2f0",
+      "mode": "call",
+      "handler": "particles_trico_step",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "TricoParticleProc",
       "ghidra": "0x19e8620",
       "mode": "call",
