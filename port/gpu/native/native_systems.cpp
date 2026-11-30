@@ -1336,8 +1336,200 @@ u64 PS4_SYSV_ABI BirdHeadPostAnimTick(u64, u64, u64, u64, u64, u64, u64, u64) {
     return 1ull << 63;
 }
 
+namespace {
+std::atomic<u64> dm_runs{0}, dm_idle{0}, dm_demos{0}, dm_links{0}, dm_unlinks{0}, dm_missing_names{0}, dm_switches{0};
+} // namespace
+
+u64 PS4_SYSV_ABI DemoManagerTick(u64 dm, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("demo")) {
+        return 0;
+    }
+    dm_runs.fetch_add(1, std::memory_order_relaxed);
+    // 1. the demo lists settled (new + 0xa0, dropped + 0xa8, live + 0xb0; link + 0x238; live array + 0xb8 under its lock + 0xcc)
+    CallA(0x01879290, dm + 0xb8);
+    Settle(dm, ListSet{0xa0, 0xa8, 0xb0, 0xb8, 0xd4, 0x238}, [](u64 node) { Release(node); }, [](u64) {});
+    W<u32>(dm + 0xd0, R<u32>(dm + 0xc0));
+    ArrayUnlock(dm + 0xb8);
+    // time stopped and not forced (+ 0x2e94 bit 4): nothing more this frame
+    if (!Differs(0.f, FrameTime()) && (R<u8>(dm + 0x2e94) & 0x10) == 0) {
+        dm_idle.fetch_add(1, std::memory_order_relaxed);
+        return 1ull << 63;
+    }
+    CallA(0x0187abd0, dm);
+    // 2. the linked actors (+ 0xd8 array; each holds a counted link + 0x80 to the live object named + 0x24 of class [0x069a1f80])
+    for (u32 i = 0; i < R<u32>(dm + 0xe0); ++i) {
+        const u64 e = R<u64>(R<u64>(dm + 0xd8) + 8ull * i);
+        const u64 slot = e + 0x80;
+        if (const u64 cur = R<u64>(slot); cur != 0) {
+            if ((R<u8>(cur + 0x24) & 1) == 0) { // gone: the link dropped
+                Release(std::atomic_ref<u64>(*reinterpret_cast<u64*>(slot)).exchange(0));
+                dm_unlinks.fetch_add(1, std::memory_order_relaxed);
+            }
+            continue;
+        }
+        const u64 o = NamedOfClass(R<u32>(e + 0x24), 0x069a1f80);
+        if (o == 0 || (R<u8>(o + 0x24) & 1) == 0) {
+            continue;
+        }
+        const u64 old = std::atomic_ref<u64>(*reinterpret_cast<u64*>(slot)).exchange(o);
+        if (o != old) {
+            AddRef(o);
+            Release(old);
+            dm_links.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    // 3. the name slots of + 0xf0 cleared, its array emptied
+    for (u32 i = 0; i < R<u32>(dm + 0xf8); ++i) {
+        const u64 e = R<u64>(R<u64>(dm + 0xf0) + 8ull * i);
+        if (R<u32>(e + 0x88) != 0) {
+            NameSet(e + 0x88, 0);
+        }
+    }
+    ShrinkRaw(dm + 0xf0);
+    // 4. the sequence player (+ 0xdc8) reset and fed every entry of the list at + 0x2e70
+    CallA(0x0127a110, dm + 0xdc8, u64{0});
+    if (const u64 list = R<u64>(dm + 0x2e70); list != 0) {
+        u64 cursor = 0;
+        while (static_cast<u32>(CallA(0x013c8d70, R<u64>(dm + 0x2e70), reinterpret_cast<u64>(&cursor))) != 0) {
+            CallA(0x0127f000, dm + 0xdc8, cursor + 0x10);
+        }
+        if (cursor != 0) {
+            const u64 c = cursor;
+            cursor = 0;
+            Release(c);
+        }
+    }
+    // 5. watched objects (+ 0x550, 0x18 bytes, counted object + 8) that are gone leave, from the back
+    for (s32 i = R<s32>(dm + 0x558) - 1; i >= 0; --i) {
+        const u64 entry = R<u64>(dm + 0x550) + 0x18ull * static_cast<u32>(i);
+        const u64 o = R<u64>(entry + 8);
+        if (o != 0 && (R<u8>(o + 0x24) & 1) != 0) {
+            continue;
+        }
+        if (o != 0) {
+            W<u64>(entry + 8, 0);
+            Release(o);
+        }
+        const u64 at = R<u64>(dm + 0x550) + 0x18ull * static_cast<u32>(i);
+        std::memmove(reinterpret_cast<void*>(at), reinterpret_cast<const void*>(at + 0x18),
+                     static_cast<u32>((R<s32>(dm + 0x558) - i) * 0x18 - 0x18));
+        W<s32>(dm + 0x558, R<s32>(dm + 0x558) - 1);
+    }
+    // 6. the 128 hash buckets of resource names (+ 0x138, chain + 0x18, text + 0): names with no live object of class [0x069a1f80]
+    // are collected and handed to 0x0187ae10 (+ 0x130)
+    {
+        const u32 allocator = ThreadAllocatorIndex();
+        u64 ids = 0;
+        u32 count = 0, capacity = 0;
+        for (u32 b = 0; b < 0x80; ++b) {
+            for (u64 node = R<u64>(dm + 0x138 + 8ull * b); node != 0; node = R<u64>(node + 0x18)) {
+                const u64 text = R<u64>(node);
+                u32 id = 0;
+                if (text != 0 && R<u8>(text) != 0) {
+                    const u32 hash = static_cast<u32>(CallA(0x01e45080, text));
+                    const u64 length = CallA(0x024bd938, text);
+                    id = static_cast<u32>(CallA(0x01e45240, text, u64{hash}, length, u64{0}));
+                }
+                if (NamedOfClass(id, 0x069a1f80) == 0) {
+                    const u32 index = count++;
+                    if (count > capacity) {
+                        u32 step = (count >> 1) + 1;
+                        step = step < 0x100000 ? step : 0x100000;
+                        capacity = step + count;
+                        capacity = capacity < 0x1fffffff ? capacity : 0x1fffffff;
+                        if (ids != 0) {
+                            const u32 header = R<u32>(ids - 0x10);
+                            const u64 a = (header & 0xff) == 10 ? AllocatorAt(header >> 16) : 0;
+                            ids = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Vcall(a, 0x28))(a, ids, u64{capacity * 4u},
+                                                                                                                4, 1);
+                        } else {
+                            const u64 a = AllocatorAt(allocator);
+                            ids = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Vcall(a, 0x20))(a, u64{capacity * 4u}, 4, 1);
+                        }
+                    }
+                    NameRefRaw(id);
+                    W<u32>(ids + 4ull * index, id);
+                }
+                NameUnref(id);
+            }
+        }
+        dm_missing_names.fetch_add(count, std::memory_order_relaxed);
+        for (u32 k = 0; k < count; ++k) {
+            CallA(0x0187ae10, dm + 0x130, reinterpret_cast<u64>(NameTextOf(R<u32>(ids + 4ull * k))));
+        }
+        for (u32 k = 0; k < count; ++k) {
+            if (const u32 id = R<u32>(ids + 4ull * k); id != 0) {
+                NameUnref(id);
+                W<u32>(ids + 4ull * k, 0);
+            }
+        }
+        FreeBlock(ids);
+    }
+    // 7. whether every live demo lets the world go on (0 when one is playing a cut that holds the player)
+    u32 free_run = 1;
+    if ((R<u8>(dm + 0x2e90) & 1) == 0) {
+        const u32 demos = R<u32>(dm + 0xc0);
+        for (u32 k = 0; k < demos; ++k) {
+            const u64 d = R<u64>(R<u64>(dm + 0xb8) + 8ull * k);
+            dm_demos.fetch_add(1, std::memory_order_relaxed);
+            if (R<u32>(d + 0x414) == 0) {
+                continue;
+            }
+            W<u32>(d + 0x410, 0);
+            if ((R<u8>(d + 0x24) & 1) == 0 || static_cast<u32>(CallA(0x018941d0, d, dm)) == 0) {
+                continue;
+            }
+            const u64 cut = R<u64>(d + 0x320);
+            if (cut == 0 || (R<u8>(cut + 0xe4) & 1) == 0) {
+                free_run = 0;
+                continue;
+            }
+            const u32 n = R<u32>(d + 0x350);
+            const u32 player = n != 0 ? R<u32>(R<u64>(d + 0x260) + 0x2e38) : 0;
+            for (u32 j = 0; j < n; ++j) {
+                if (R<u32>(R<u64>(R<u64>(d + 0x348) + 8ull * j) + 0x24) == player) {
+                    free_run = 0;
+                    break;
+                }
+            }
+        }
+    }
+    // 8. the player's control component (class [0x0687d320] on [0x06832568] + 0x40 -> + 0x1e8) told when that changes
+    const u64 holder = R<u64>(Global(0x06832568)) + 0x40;
+    if (R<u32>(dm + 0x2e04) != 0) {
+        free_run = 1;
+    }
+    bool tell = true;
+    if (R<u32>(dm + 0x2e00) == free_run) {
+        tell = false;
+        if (free_run == 0) {
+            if (const u64 p = R<u64>(R<u64>(holder) + 0x1e8); p != 0) {
+                u32 next = 0;
+                const u64 c = NextComponent(p, 0x0687d320, next);
+                tell = c == 0 || R<u32>(c + 0x38) != 0;
+            }
+        }
+    }
+    if (tell) {
+        if (const u64 p = R<u64>(R<u64>(holder) + 0x1e8); p != 0) {
+            u32 next = 0;
+            if (const u64 c = NextComponent(p, 0x0687d320, next); c != 0) {
+                W<u32>(c + 0x38, free_run);
+                W<u32>(dm + 0x2e00, free_run);
+                dm_switches.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    }
+    W<u32>(dm + 0x568, R<u32>(dm + 0x558));
+    W<u32>(dm + 0x2e78, R<u32>(dm + 0x2e78) + 1);
+    return 1ull << 63;
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (n == "systems_demo") {
+        return reinterpret_cast<u64>(&DemoManagerTick);
+    }
     if (n == "systems_birdhead") {
         return reinterpret_cast<u64>(&BirdHeadPostAnimTick);
     }
@@ -1390,7 +1582,10 @@ nlohmann::json Report() {
               {"blend_ends", mc_blend_ends.load()}, {"steps", mc_ticks.load()}}},
             {"birdhead",
              {{"runs", bh_runs.load()}, {"heads", bh_heads.load()}, {"cells", bh_cells.load()}, {"grids_made", bh_grids.load()},
-              {"probes", bh_probes.load()}, {"stamps", bh_stamps.load()}}}};
+              {"probes", bh_probes.load()}, {"stamps", bh_stamps.load()}}},
+            {"demo",
+             {{"runs", dm_runs.load()}, {"idle", dm_idle.load()}, {"demos", dm_demos.load()}, {"links", dm_links.load()},
+              {"unlinks", dm_unlinks.load()}, {"missing_names", dm_missing_names.load()}, {"switches", dm_switches.load()}}}};
 }
 
 } // namespace Core::NativeSystems

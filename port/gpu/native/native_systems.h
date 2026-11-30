@@ -56,6 +56,11 @@ u64 PS4_SYSV_ABI MissionCommandsTick(u64 mc, u64, u64, u64, u64, u64, u64, u64);
 /// the task waits for them. Call hook "systems_birdhead".
 u64 PS4_SYSV_ABI BirdHeadPostAnimTick(u64, u64, u64, u64, u64, u64, u64, u64);
 
+/// DemoManager (ghidra 0x01879a40, rdi = the demo manager): demo lists settled; with time running: actor links refreshed by name, name
+/// slots cleared, the sequence player fed, gone watched objects dropped, resource names without a live object handed on, and whether a
+/// playing demo holds the player passed to the player's control component. Call hook "systems_demo".
+u64 PS4_SYSV_ABI DemoManagerTick(u64 dm, u64, u64, u64, u64, u64, u64, u64);
+
 /// The hook handler for a name, or 0.
 u64 FindHandler(const char* name);
 
