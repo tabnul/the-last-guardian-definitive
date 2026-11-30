@@ -7,6 +7,7 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 #include <immintrin.h>
 #include <nlohmann/json.hpp>
@@ -295,6 +296,274 @@ u64 PS4_SYSV_ABI EndHook(u64 p, u64, u64, u64, u64, u64, u64, u64) {
     return Handled;
 }
 
+
+// ----- part 2: the step phases, characters, ragdolls -----
+/// The manager and a copy of the step side by side (the engine's frame: manager at rbp - 0x48, the step right after it).
+struct alignas(16) WithManager {
+    u8 bytes[0x18]; // manager + 0, step + 8
+};
+static_assert(sizeof(StepInfo) == 0x10);
+/// 0x01db8e10 (PhysicsBeginPhase0): the world's pre-step (virtual + 0x150), the manager's flush (0x01db0cd0 with 1), virtual + 0x158,
+/// the begin callback (+ 0x28), then under the job counter + 0x360 (0x015fed00 before and after, cleared between) the two body lists
+/// (+ 0x270, + 0x288) told the step twice (0x01db8580 with the step, 0x01db8980 with the manager and a copy), then virtual + 0x58.
+void BeginPhase0(u64 p) {
+    ManagerFrame(p, [p] {
+        StepInfo step = Step(p);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Vcall(p, 0x150))(p);
+        CallA(0x01db0cd0, p, u64{1});
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Vcall(p, 0x158))(p);
+        if (const u64 cb = R<u64>(p + 0x28); cb != 0) {
+            reinterpret_cast<void(PS4_SYSV_ABI*)()>(cb)();
+        }
+        CallA(0x015fed00, p + 0x360);
+        u64 with_step = reinterpret_cast<u64>(&step);
+        CallA(0x01db8580, reinterpret_cast<u64>(&with_step), p + 0x270);
+        CallA(0x01db8580, reinterpret_cast<u64>(&with_step), p + 0x288);
+        WithManager ctx{};
+        std::memcpy(ctx.bytes, &p, 8);
+        std::memcpy(reinterpret_cast<u8*>(&ctx) + 8, &step, 0x10);
+        CallA(0x01db8980, reinterpret_cast<u64>(&ctx), p + 0x270);
+        CallA(0x01db8980, reinterpret_cast<u64>(&ctx), p + 0x288);
+        std::atomic_ref<u32>(*reinterpret_cast<u32*>(p + 0x360)).store(0);
+        CallA(0x015fed00, p + 0x360);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(p, 0x58))(p, reinterpret_cast<u64>(&step));
+    });
+}
+/// 0x01db91b0 (PhysicsEndPhase0): the world's post-step (virtual + 0x68 with the step), the body list + 0x270 told the step (virtual
+/// + 0x40 each; 20 or more: 4 jobs 0x01db8d80 over the first 4/5 in fifths, the rest here, then a wait for the 4), the world lock's
+/// release 0x01e6d7e0 (App + 0x108), + 0x3bc + 1.
+void EndPhase0(u64 p) {
+    ManagerFrame(p, [p] {
+        StepInfo step = Step(p);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(p, 0x68))(p, reinterpret_cast<u64>(&step));
+        WithManager ctx{};
+        std::memcpy(ctx.bytes, &p, 8);
+        std::memcpy(reinterpret_cast<u8*>(&ctx) + 8, &step, 0x10);
+        u32 done = 0;
+        const u64 list = p + 0x270;
+        const u32 n = R<u32>(p + 0x278);
+        const u64 step_copy = reinterpret_cast<u64>(&ctx) + 8;
+        const auto tell = [&](u32 i) {
+            const u64 o = R<u64>(R<u64>(list) + 8ll * static_cast<s32>(i));
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(o, 0x40))(o, step_copy);
+        };
+        if (n < 0x14) {
+            for (u32 i = 0; i < n; ++i) {
+                tell(i);
+            }
+        } else {
+            const u32 fifth = n / 5;
+            const u32 four = static_cast<u32>((u64{n} * 0xcccccccdull) >> 32) & 0xfffffffcu;
+            const u32 bounds[5] = {0, fifth, fifth * 2, fifth * 3, four};
+            for (u32 j = 0; j < 4; ++j) {
+                Job(Global(0x01db8d80), 0, 0x026eb250, [&](u64 job) {
+                    W<u64>(job + 0x40, reinterpret_cast<u64>(&ctx));
+                    W<u64>(job + 0x48, list);
+                    W<u32>(job + 0x50, bounds[j]);
+                    W<u32>(job + 0x54, bounds[j + 1]);
+                    W<u64>(job + 0x58, reinterpret_cast<u64>(&done));
+                });
+            }
+            for (u32 i = four; i < n; ++i) {
+                tell(i);
+            }
+            while (std::atomic_ref<u32>(done).load() < 4) {
+                std::this_thread::yield();
+            }
+        }
+        CallA(0x01e6d7e0, R<u64>(R<u64>(Global(App)) + 0x108));
+        W<u32>(p + 0x3bc, R<u32>(p + 0x3bc) + 1);
+    });
+}
+/// A job group handle (index low, generation high) to its entry in the pool's table (pool + 0xa0, 0x28 each); 0 when stale.
+u64 GroupEntry(u64 handle) {
+    if (handle == 0) {
+        return 0;
+    }
+    const u64 e = R<u64>(R<u64>(Global(JobPool)) + 0xa0) + 0x28ll * static_cast<s32>(handle);
+    return R<u32>(e + 0x1c) == static_cast<u32>(handle >> 32) ? e : 0;
+}
+/// 0x01db97c0 (PhysicsCharacterPostProc): one job (0x01db9a70) per active character (+ 0xdc and + 0xe0 both 0) of the manager's list
+/// (+ 0x3c8), chained by the characters' phase (+ 0xd8): a phase's jobs go into the previous phase's group and signal their own.
+void CharacterPost(u64 p) {
+    if (R<u32>(p + 0x3d0) == 0) {
+        return;
+    }
+    const u64 first = CallA(0x01e45da0);
+    std::atomic_ref<u32>(*reinterpret_cast<u32*>(GroupEntry(first) + 0x18)).fetch_add(1);
+    u64 a = 0, b = first;
+    u32 phase = 0;
+    const u32 count = R<u32>(p + 0x3d0);
+    for (u32 i = 0; i < count; ++i) {
+        const u64 ch = R<u64>(R<u64>(p + 0x3c8) + 8ull * i);
+        if (R<u32>(ch + 0xdc) != 0 || R<u32>(ch + 0xe0) != 0) {
+            continue;
+        }
+        const u32 ph = R<u32>(ch + 0xd8);
+        u64 signal, into;
+        if (a != 0 && ph == phase) {
+            signal = b;
+            into = a;
+        } else {
+            phase = ph;
+            signal = CallA(0x01e45da0);
+            into = b;
+        }
+        const u64 entry = GroupEntry(signal);
+        if (entry != 0) {
+            std::atomic_ref<u32>(*reinterpret_cast<u32*>(entry + 0x18)).fetch_add(1);
+        }
+        struct alignas(8) Description {
+            u64 function;
+            u32 zero, pad;
+            u64 entry, zero2;
+        } description{Global(0x01db9a70), 0, 0, entry, 0};
+        const u32 dt = R<u32>(p + 0x39c);
+        const u64 job = CallA(JobCreate, reinterpret_cast<u64>(&description));
+        W<u64>(job + 0x38, 0);
+        W<u64>(job + 0x30, Global(0x026eb270));
+        W<u64>(job + 0x40, ch);
+        W<u32>(job + 0x48, dt);
+        const u64 owner = R<u64>(job + 0x10);
+        W<u64>(job + 0x38, owner != 0 ? (u64{R<u32>(owner + 0x1c)} << 32) | R<u32>(owner + 0x20) : 0);
+        u64 handle = job;
+        CallA(0x01e46050, into, reinterpret_cast<u64>(&handle));
+        SubmitJob(job);
+        if (entry != 0) {
+            CallA(0x01e4bd50, R<u64>(Global(JobPool)), entry);
+        }
+        a = into;
+        b = signal;
+    }
+    if (const u64 e = GroupEntry(first); e != 0) {
+        CallA(0x01e4bd50, R<u64>(Global(JobPool)), e);
+    }
+}
+/// 0x01d110f0 (Task:PhysicsCharacterColliderFeedback): every character of the manager told the step time (virtual + 0x60).
+void ColliderFeedback() {
+    const u64 p = R<u64>(R<u64>(Global(App)) + 0xb0);
+    const u32 n = R<u32>(p + 0x3d0);
+    for (u32 i = 0; i < n; ++i) {
+        const u64 ch = R<u64>(R<u64>(p + 0x3c8) + 8ull * i);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float)>(Vcall(ch, 0x60))(ch, R<float>(p + 0x39c));
+    }
+}
+/// A ragdoll's owner (+ 0x28) is an object of the class 0x069b02d0 (its class chain from + 0x18), active (+ 0x24 bit 0), and the
+/// ragdoll has a body (+ 0x34, + 0x38).
+bool RagdollLive(u64 r, u64 o) {
+    if (o == 0) {
+        return false;
+    }
+    const u64 target = R<u64>(Global(0x069b02d0));
+    u64 c = R<u64>(o + 0x18);
+    while (c != target) {
+        c = R<u64>(c);
+        if (c == 0) {
+            return false;
+        }
+    }
+    return (R<u8>(o + 0x24) & 1) != 0 && R<u32>(r + 0x34) != 0 && R<u32>(r + 0x38) != 0;
+}
+/// The engine's "time moves" test (|dt| >= 1e-05, 0x024f17d4 / d8 / dc); not a number counts as still.
+bool Moving(float dt) {
+    return std::fabs(dt) >= R<float>(Global(0x024f17d4));
+}
+/// 0x01d0fa50 (Task:RagdollStart): under the ragdoll list lock (App + 0xc0, list + 8): finished ragdolls (only the list holds them,
+/// + 0x16 bit 1) dropped from the back; then the list sorted (0x01df5110) and each live one started (virtual + 0x48: owner, step time).
+void RagdollStart() {
+    const u64 m = R<u64>(R<u64>(Global(App)) + 0xc0);
+    const u64 list = m + 8;
+    ArrayLock(list);
+    for (s32 i = static_cast<s32>(R<u32>(m + 0x10)) - 1; i >= 0; --i) {
+        const u64 r = R<u64>(R<u64>(list) + 8ll * i);
+        if (R<u32>(r + 8) != 1 || (R<u8>(r + 0x16) & 2) == 0) {
+            continue;
+        }
+        const u64 slot = R<u64>(list) + 8ull * static_cast<u32>(i);
+        if (const u64 o = R<u64>(slot); o != 0) {
+            W<u64>(slot, 0);
+            Release(o);
+        }
+        const u64 at = R<u64>(m + 8) + 8ull * static_cast<u32>(i);
+        CallA(0x024bf538, at, at + 8, u64{static_cast<u32>((R<u32>(m + 0x10) - static_cast<u32>(i)) * 8 - 8)});
+        W<u32>(m + 0x10, R<u32>(m + 0x10) - 1);
+    }
+    ArrayUnlock(list);
+    const float dt = R<float>(R<u64>(Global(App)) + 0x19c);
+    ArrayLock(list);
+    u32 n = R<u32>(m + 0x10);
+    if (n >= 2) {
+        CallA(0x024bd948, R<u64>(m + 8), u64{n}, u64{8}, Global(0x01df5110));
+        n = R<u32>(m + 0x10);
+    }
+    for (u32 i = 0; i < n; ++i) {
+        const u64 r = R<u64>(R<u64>(list) + 8ll * static_cast<s32>(i));
+        if ((R<u8>(r + 0x44) & 1) != 0 || !Moving(dt)) {
+            continue;
+        }
+        const u64 o = R<u64>(r + 0x28);
+        if (!RagdollLive(r, o)) {
+            continue;
+        }
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, float)>(Vcall(r, 0x48))(r, o, dt);
+        n = R<u32>(m + 0x10);
+    }
+    ArrayUnlock(list);
+}
+/// 0x01d0fe50 / 0x01d10120 (Task:RagdollPrePhysics / PostPhysics): under the list lock, each live ragdoll not held (+ 0x44 bit 1; for
+/// post bit 2 and + 0x3c) told the step time (virtual + 0x50 / + 0x58).
+void RagdollStep(bool post) {
+    const u64 m = R<u64>(R<u64>(Global(App)) + 0xc0);
+    const float dt = R<float>(R<u64>(Global(App)) + 0x19c);
+    const u64 list = m + 8;
+    ArrayLock(list);
+    u32 n = R<u32>(m + 0x10);
+    for (u32 i = 0; i < n; ++i) {
+        const u64 r = R<u64>(R<u64>(list) + 8ll * static_cast<s32>(i));
+        if ((R<u8>(r + 0x44) & (post ? 4 : 2)) != 0 || (post && R<u32>(r + 0x3c) != 0) || !Moving(dt)) {
+            continue;
+        }
+        const u64 o = R<u64>(r + 0x28);
+        if (!RagdollLive(r, o)) {
+            continue;
+        }
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, float)>(Vcall(r, post ? 0x58 : 0x50))(r, o, dt); // the owner too (rsi)
+        n = R<u32>(m + 0x10);
+    }
+    ArrayUnlock(list);
+}
+std::atomic<u64> phase_runs{0}, character_runs{0}, ragdoll_runs{0};
+template <class F>
+u64 Own(const char* part, std::atomic<u64>& counter, F f) {
+    if (Off(part)) {
+        engine_runs.fetch_add(1, std::memory_order_relaxed);
+        return 0;
+    }
+    f();
+    counter.fetch_add(1, std::memory_order_relaxed);
+    return Handled;
+}
+u64 PS4_SYSV_ABI BeginPhase0Hook(u64 p, u64, u64, u64, u64, u64, u64, u64) {
+    return Own("phases", phase_runs, [p] { BeginPhase0(p); });
+}
+u64 PS4_SYSV_ABI EndPhase0Hook(u64 p, u64, u64, u64, u64, u64, u64, u64) {
+    return Own("phases", phase_runs, [p] { EndPhase0(p); });
+}
+u64 PS4_SYSV_ABI CharacterPostHook(u64 p, u64, u64, u64, u64, u64, u64, u64) {
+    return Own("character", character_runs, [p] { CharacterPost(p); });
+}
+u64 PS4_SYSV_ABI ColliderFeedbackHook(u64, u64, u64, u64, u64, u64, u64, u64) {
+    return Own("character", character_runs, [] { ColliderFeedback(); });
+}
+u64 PS4_SYSV_ABI RagdollStartHook(u64, u64, u64, u64, u64, u64, u64, u64) {
+    return Own("ragdoll", ragdoll_runs, [] { RagdollStart(); });
+}
+u64 PS4_SYSV_ABI RagdollPreHook(u64, u64, u64, u64, u64, u64, u64, u64) {
+    return Own("ragdoll", ragdoll_runs, [] { RagdollStep(false); });
+}
+u64 PS4_SYSV_ABI RagdollPostHook(u64, u64, u64, u64, u64, u64, u64, u64) {
+    return Own("ragdoll", ragdoll_runs, [] { RagdollStep(true); });
+}
 } // namespace
 
 u64 FindHandler(const char* name) {
@@ -311,6 +580,27 @@ u64 FindHandler(const char* name) {
     if (n == "phys_end") {
         return reinterpret_cast<u64>(&EndHook);
     }
+    if (n == "phys_begin_phase0") {
+        return reinterpret_cast<u64>(&BeginPhase0Hook);
+    }
+    if (n == "phys_end_phase0") {
+        return reinterpret_cast<u64>(&EndPhase0Hook);
+    }
+    if (n == "phys_char_post") {
+        return reinterpret_cast<u64>(&CharacterPostHook);
+    }
+    if (n == "phys_collider_feedback") {
+        return reinterpret_cast<u64>(&ColliderFeedbackHook);
+    }
+    if (n == "phys_ragdoll_start") {
+        return reinterpret_cast<u64>(&RagdollStartHook);
+    }
+    if (n == "phys_ragdoll_pre") {
+        return reinterpret_cast<u64>(&RagdollPreHook);
+    }
+    if (n == "phys_ragdoll_post") {
+        return reinterpret_cast<u64>(&RagdollPostHook);
+    }
     return 0;
 }
 
@@ -319,6 +609,7 @@ nlohmann::json Report() {
     out["legacy"] = LegacyOn();
     out["ours"] = {{"snoop_pre", snoop_pre_runs.load()}, {"snoop_post", snoop_post_runs.load()}, {"update", update_runs.load()}, {"end", end_runs.load()}};
     out["engine"] = engine_runs.load();
+    out["part2"] = {{"phases", phase_runs.load()}, {"character", character_runs.load()}, {"ragdoll", ragdoll_runs.load()}};
     out["snoop_groups"] = snoop_groups.load();
     out["verify"] = {{"snoop", {snoop_checks.load(), snoop_diffs.load()}}};
     std::lock_guard lock{diff_mutex};

@@ -1886,6 +1886,55 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "PhysBeginPhase0",
+      "ghidra": "0x1db8e10",
+      "mode": "call",
+      "handler": "phys_begin_phase0",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysEndPhase0",
+      "ghidra": "0x1db91b0",
+      "mode": "call",
+      "handler": "phys_end_phase0",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysCharacterPost",
+      "ghidra": "0x1db97c0",
+      "mode": "call",
+      "handler": "phys_char_post",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysColliderFeedback",
+      "ghidra": "0x1d110f0",
+      "mode": "call",
+      "handler": "phys_collider_feedback",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysRagdollStart",
+      "ghidra": "0x1d0fa50",
+      "mode": "call",
+      "handler": "phys_ragdoll_start",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysRagdollPre",
+      "ghidra": "0x1d0fe50",
+      "mode": "call",
+      "handler": "phys_ragdoll_pre",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysRagdollPost",
+      "ghidra": "0x1d10120",
+      "mode": "call",
+      "handler": "phys_ragdoll_post",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "RenderFrameDynamicTextures",
       "ghidra": "0x1c55a87",
       "mode": "mid",
