@@ -3,6 +3,7 @@
 // and decompile side by side, float order traced from the asm; no decompiler output copied). Off with TLG_LEGACY_SCENE_DRAW=1, per part
 // with TLG_SCENE_DRAW_OFF=task,body.
 
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cmath>
@@ -23,6 +24,7 @@
 
 namespace Core::NativeDraw {
 void SlotRingAround(u64 frame, void (*body)(void*), void* ctx);
+void SetMatrixCallLog(std::vector<std::array<u64, 6>>* log);
 }
 namespace Core::NativeSceneDraw {
 using namespace Core::NativeGuest;
@@ -41,6 +43,7 @@ u64 AlignUp16(u64 x) {
 }
 void AddLight(u64 v, u64 l);
 void BatchCall(u64 fd, u64 list, u64 obj, u64 mask, float dist);
+void BatchConstants(u64 fd, u64 obj, u64 v, u64 head, bool near);
 void AddViewChecked(u64 fd, u64 cam, u64 v, u32 flags);
 /// A view record: ours (level 2), or the engine's 0x01dff9a0 with TLG_SCENE_DRAW_OFF=views.
 void ViewCall(u64 fd, u64 cam, u64 v, u32 flags) {
@@ -442,7 +445,7 @@ void MainView(u64 fd, u64 scene, u64 p, u64 main) {
             std::memcpy(reinterpret_cast<void*>(head), reinterpret_cast<const void*>(Global(0x025002a0)), 32);
             W<u32>(fd + 0x29dd4, R<u32>(fd + 0x29dd4) + 1);
             ArrayPush8(R<u64>(fd + 0x31e20) + 0x418, head);
-            CallA(0x01e03e40, fd, g, R<u64>(fd + 0x31e20), head, u64{0});
+            BatchConstants(fd, g, R<u64>(fd + 0x31e20), head, false);
             W<u64>(head + 0x20, source);
             W<u64>(head + 0x30, R<u64>(g + 0x90));
             W<u64>(head + 0x38, 0);
@@ -2836,6 +2839,334 @@ void WindField(u64 frame_app) {
 }
 } // namespace
 
+// ===== level 2: the immediate-primitive drawer (0x01cecd60) =====
+namespace {
+std::atomic<u64> prim_runs{0}, prim_engine{0}, prim_quads{0}, prim_verify_runs{0}, prim_verify_diffs{0}, prim_verify_skipped{0};
+std::atomic<u32> prim_diff_kind[4];
+bool PrimVerify() {
+    static const char* v = std::getenv("TLG_SCENE_DRAW_VERIFY");
+    return v != nullptr && std::strstr(v, "prims") != nullptr;
+}
+/// Ours writing into side buffers instead of the engine's rings, the 0x01e07330 calls recorded (the check).
+struct PrimShadow {
+    std::vector<u8> rects, verts;
+    std::vector<std::array<u64, 6>> calls;
+    float header[4] = {};
+};
+/// n more elements from an engine vertex ring (+ 0x38 upload, + 0x40 kind, + 0x44 stride, + 0x48 count, + 0x50 data, + 0x58 bytes): when
+/// full, a kind-2 ring grows (0x01cea0e0; the old upload handed to 0x01c45a70), any other kind gives up (`failed`). The first new element.
+u64 RingTake(u64 rb, u32 n, bool& failed) {
+    failed = false;
+    const u32 stride = R<u32>(rb + 0x44);
+    const u32 cap = R<u32>(rb + 0x58) / stride;
+    u32 want = R<u32>(rb + 0x48) + n;
+    u64 dest;
+    if (cap < want) {
+        if (R<u32>(rb + 0x40) != 2) {
+            failed = true;
+            return 0;
+        }
+        CallA(0x01cea0e0, rb + 0x50, u64{static_cast<u32>((cap + n) * stride)});
+        if (const u64 old = R<u64>(rb + 0x38); old != 0) {
+            if (const u64 o = R<u64>(R<u64>(Global(App)) + 0x48); o != 0) {
+                CallA(0x01c45a70, o, old);
+            }
+        }
+        W<u64>(rb + 0x38, 0);
+        want = R<u32>(rb + 0x48) + n;
+        dest = u64{static_cast<u32>(R<u32>(rb + 0x44) * R<u32>(rb + 0x48))} + R<u64>(rb + 0x50);
+    } else {
+        dest = u64{static_cast<u32>(R<u32>(rb + 0x48) * stride)} + R<u64>(rb + 0x50);
+    }
+    W<u32>(rb + 0x48, want);
+    return dest;
+}
+u64 Take(u64 rb, u32 n, bool& failed, PrimShadow* sh, bool rects) {
+    if (sh == nullptr) {
+        return RingTake(rb, n, failed);
+    }
+    failed = false;
+    std::vector<u8>& b = rects ? sh->rects : sh->verts;
+    const u64 at = b.size();
+    b.resize(at + u64{n} * R<u32>(rb + 0x44));
+    return reinterpret_cast<u64>(b.data()) + at;
+}
+void PrimDraw(PrimShadow* sh, u64 fd, u32 tris, u64 mat, u64 rings, u32 start) {
+    if (sh != nullptr) {
+        sh->calls.push_back({fd, 0x14, 0, tris, mat, rings});
+    } else {
+        CallA(0x01e07330, fd, u64{0x14}, u64{0}, u64{tris}, mat, rings, u64{start});
+    }
+}
+/// One vertex: position x y, depth, colour (bits), texture u v.
+void Vert(u64 d, u32 k, float x, float y, float z, u32 col, float u, float v) {
+    const u64 a = d + 0x18ull * k;
+    W<float>(a, x);
+    W<float>(a + 4, y);
+    W<float>(a + 8, z);
+    W<u32>(a + 0xc, col);
+    W<float>(a + 0x10, u);
+    W<float>(a + 0x14, v);
+}
+/// The engine's own function is needed when a debug section (boxes, lines, triangles, custom draws, points) has items or a text item uses
+/// the custom font (item + 0x36 bit 0): none seen in the cave or the heaviest save.
+bool PrimsSupported(u64 p) {
+    for (const u32 off : {0x1a0u, 0x1b8u, 0x1d0u, 0x1e8u, 0x200u}) {
+        if (R<u32>(p + off) != 0) {
+            return false;
+        }
+    }
+    const u32 n = R<u32>(p + 0x188);
+    const u64 items = R<u64>(p + 0x180);
+    for (u32 i = 0; i < n; ++i) {
+        const u64 it = items + 0x38ull * i;
+        if (R<u32>(it + 0x30) != 0 && (R<u8>(it + 0x36) & 1) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+/// 0x01cecd60 (p = 0x069a1608's object): the screen rect list (entry 0 = the whole screen, from 0x069b1824 / 26) into its ring, the 2D view
+/// (AddView with camera App + 0x118), then the 2D items (0x38 bytes each): text in the builtin font (glyphs at p + 0x28, string pool
+/// p + 0x228, optional clip rect; 6 vertices per glyph, one draw per item) and textured quads (runs of items with one texture: one draw;
+/// item + 0x36 bit 2: a line of thickness + 0x28), each draw with the texture set in the material's slot (p + 0x160 -> + 0x40). Last the
+/// current view is cleared. `sh`: the check's side buffers (no rings, no slot, no view, no draws).
+void Prims(u64 p, u64 fd, u64 cam, PrimShadow* sh) {
+    const u64 app = R<u64>(Global(App));
+    const u64 rects = R<u64>(p + 0x210);
+    const float hw = static_cast<float>(static_cast<s32>(R<u16>(Global(0x069b1824))));
+    const float hh = static_cast<float>(static_cast<s32>(R<u16>(Global(0x069b1826))));
+    if (sh == nullptr) {
+        W<u32>(rects, 0);
+        W<u32>(rects + 4, 0);
+        W<float>(rects + 8, static_cast<float>(static_cast<s64>(R<u32>(app + 0x1d8))));
+        W<float>(rects + 0xc, static_cast<float>(static_cast<s64>(R<u32>(app + 0x1dc))));
+        W<float>(rects + 8, hw);
+        W<float>(rects + 0xc, hh);
+    } else {
+        sh->header[0] = 0.f;
+        sh->header[1] = 0.f;
+        sh->header[2] = hw;
+        sh->header[3] = hh;
+    }
+    const u32 nr = R<u32>(p + 0x218);
+    bool failed = false;
+    const u64 rd = Take(R<u64>(R<u64>(p + 0x168) + 0x58), nr, failed, sh, true);
+    if (failed || rd == 0) {
+        return;
+    }
+    std::memcpy(reinterpret_cast<void*>(rd), reinterpret_cast<const void*>(rects), static_cast<u32>(nr << 4));
+    if (sh == nullptr) {
+        ViewCall(fd, R<u64>(app + 0x118), cam, 0);
+    }
+    const u32 count = R<u32>(p + 0x188);
+    if (count != 0) {
+        const u64 holder = R<u64>(p + 0x30);
+        const u64 img = R<u64>(holder + 0x68);
+        const u32 tw = R<u32>(img != 0 ? img + 0x10 : holder + 0x84), th = R<u32>(img != 0 ? img + 0x14 : holder + 0x88);
+        const float one = R<float>(Global(0x024f17a4));
+        const float inv_w = one / static_cast<float>(static_cast<s64>(tw)), inv_h = one / static_cast<float>(static_cast<s64>(th));
+        const float c3 = R<float>(Global(0x024f17a8)), c5 = R<float>(Global(0x024f17ac));
+        const u64 slot = R<u64>(p + 0x160) + 0x40;
+        u32 i = 0;
+        while (i < count) {
+            const u64 items = R<u64>(p + 0x180);
+            const u64 it = items + 0x38ull * i;
+            const u8 bits = R<u8>(it + 0x36);
+            u32 clip = 0;
+            float x0c = 0.f, y0c = 0.f, x1c = 0.f, y1c = 0.f;
+            if ((bits & 2) != 0) {
+                clip = R<u16>(it + 0x34);
+                const u64 r = R<u64>(p + 0x210) + 16ull * clip;
+                x0c = R<float>(r);
+                y0c = R<float>(r + 4);
+                x1c = x0c + R<float>(r + 8);
+                y1c = y0c + R<float>(r + 0xc);
+            }
+            const u32 str = R<u32>(it + 0x30);
+            u32 next = i + 1;
+            if (str != 0) {
+                const float sy = R<float>(it + 0x14), sx = R<float>(it + 0x10);
+                float x = R<float>(it + 8), y = R<float>(it + 0xc);
+                const u32 col = R<u32>(it + 0x2c);
+                const u64 s = R<u64>(p + 0x228) + str;
+                const u32 len = static_cast<u32>(std::strlen(reinterpret_cast<const char*>(s)));
+                if (len != 0) {
+                    if (sh == nullptr) {
+                        SwapRef(slot, R<u64>(p + 0x30));
+                    }
+                    const float z = static_cast<float>(static_cast<s32>(clip));
+                    const u32 start = R<u32>(R<u64>(R<u64>(p + 0x168) + 0x48) + 0x48);
+                    u32 tris = 0;
+                    for (u32 k = 0; k < len; ++k) {
+                        const s8 c = R<s8>(s + k);
+                        if (c == 0) {
+                            break;
+                        }
+                        const float p0 = R<float>(p);
+                        if (c == 9) {
+                            x = (p0 + p0) + x;
+                        } else if (c == 10) {
+                            y = (sy * p0) + y;
+                            x = R<float>(it + 8);
+                        } else if (c >= 0x20) {
+                            const u64 g = R<u64>(p + 0x28) + static_cast<u64>((static_cast<s64>(c) - 0x1f) * 0x10);
+                            const float y1 = (sy * p0) + y;
+                            const float gx0 = (static_cast<float>(R<s16>(g + 8)) * sx) + x;
+                            const float gx1 = (static_cast<float>(R<s16>(g + 0xa)) * sx) + gx0;
+                            x = gx0 + (static_cast<float>(R<s16>(g + 0xc)) * sx);
+                            if ((bits & 2) != 0 && !(y1 > y0c && !(y >= y1c) && !(gx0 >= x1c) && gx1 > x0c)) {
+                                continue;
+                            }
+                            const float u0 = static_cast<float>(static_cast<s32>(R<u16>(g))) * inv_w;
+                            const float v0 = static_cast<float>(static_cast<s32>(R<u16>(g + 2))) * inv_h;
+                            const float u1 = static_cast<float>(static_cast<s32>(R<u16>(g + 4))) * inv_w;
+                            const float v1 = static_cast<float>(static_cast<s32>(R<u16>(g + 6))) * inv_h;
+                            bool f = false;
+                            const u64 d = Take(R<u64>(R<u64>(p + 0x168) + 0x48), 6, f, sh, false);
+                            if (f || d == 0) {
+                                break;
+                            }
+                            Vert(d, 0, gx0, y, z, col, u0, v0);
+                            Vert(d, 1, gx1, y, z, col, u1, v0);
+                            Vert(d, 2, gx1, y1, z, col, u1, v1);
+                            Vert(d, 3, gx0, y, z, col, u0, v0);
+                            Vert(d, 4, gx1, y1, z, col, u1, v1);
+                            Vert(d, 5, gx0, y1, z, col, u0, v1);
+                            tris += 2;
+                        }
+                    }
+                    prim_quads.fetch_add(tris / 2, std::memory_order_relaxed);
+                    if (tris != 0) {
+                        PrimDraw(sh, fd, tris, R<u64>(p + 0x160), R<u64>(p + 0x168), start);
+                    }
+                    if (sh == nullptr) {
+                        SwapRef(slot, 0);
+                    }
+                }
+            } else if (const u64 tex = R<u64>(it); tex != 0) {
+                u32 end = i + 1;
+                while (end < count && R<u32>(items + 0x38ull * end + 0x30) == 0 && R<u64>(items + 0x38ull * end) == tex) {
+                    ++end;
+                }
+                next = end;
+                if (sh == nullptr) {
+                    SwapRef(slot, tex);
+                }
+                const u32 n = end - i;
+                const u64 vr = R<u64>(R<u64>(p + 0x168) + 0x48);
+                const u32 start = R<u32>(vr + 0x48);
+                bool f = false;
+                const u64 d = Take(vr, n * 6, f, sh, false);
+                if (f || d == 0) {
+                    break; // the engine gives up on the rest of the items (the texture stays in the slot)
+                }
+                for (u32 k = 0; k < n; ++k) {
+                    const u64 q = R<u64>(p + 0x180) + 0x38ull * (i + k);
+                    const u64 o = d + 0x90ull * k;
+                    const u32 col = R<u32>(q + 0x2c);
+                    const float u0 = R<float>(q + 0x18), v0 = R<float>(q + 0x1c), u1 = R<float>(q + 0x20), v1 = R<float>(q + 0x24);
+                    const float x0 = R<float>(q + 8), y0 = R<float>(q + 0xc), a = R<float>(q + 0x10), b = R<float>(q + 0x14);
+                    const float z = static_cast<float>(static_cast<s32>(R<u16>(q + 0x34)));
+                    if ((R<u8>(q + 0x36) & 4) == 0) {
+                        const float x1 = a + x0, y1 = b + y0;
+                        Vert(o, 0, x0, y0, z, col, u0, v0);
+                        Vert(o, 1, x1, y0, z, col, u1, v0);
+                        Vert(o, 2, x1, y1, z, col, u1, v1);
+                        Vert(o, 3, x0, y0, z, col, u0, v0);
+                        Vert(o, 4, x1, y1, z, col, u1, v1);
+                        Vert(o, 5, x0, y1, z, col, u0, v1);
+                    } else {
+                        const float dx = a - x0, dy = b - y0;
+                        const float sq = (dy * dy) + (dx * dx);
+                        const float r = rsqrt(sq);
+                        const float sc = ((r * r) * sq + c3) * (r * c5);
+                        const float th2 = R<float>(q + 0x28);
+                        const float ox = sc * (dx * th2), oy = sc * (dy * th2);
+                        Vert(o, 0, x0 - oy, ox + y0, z, col, u0, v0);
+                        Vert(o, 1, a - oy, ox + b, z, col, u1, v0);
+                        Vert(o, 2, oy + a, b - ox, z, col, u1, v1);
+                        Vert(o, 3, x0 - oy, ox + y0, z, col, u0, v0);
+                        Vert(o, 4, oy + a, b - ox, z, col, u1, v1);
+                        Vert(o, 5, oy + x0, y0 - ox, z, col, u0, v1);
+                    }
+                }
+                prim_quads.fetch_add(n, std::memory_order_relaxed);
+                PrimDraw(sh, fd, n * 2, R<u64>(p + 0x160), R<u64>(p + 0x168), start);
+                if (sh == nullptr) {
+                    SwapRef(slot, 0);
+                }
+            }
+            i = next;
+        }
+    }
+    if (sh == nullptr) {
+        W<u64>(fd + 0x31e20, 0);
+        W<u64>(fd + 0x31e28, 0);
+    }
+}
+/// The drawer: ours, or the engine's with TLG_SCENE_DRAW_OFF=prims or when a section ours does not cover has items (counted). With
+/// TLG_SCENE_DRAW_VERIFY=prims the engine's runs for real (its 0x01e07330 calls logged), ours into side buffers, and the rect and
+/// vertex bytes, the screen rect and the draw calls are compared.
+void PrimsCall(u64 p, u64 fd, u64 cam) {
+    prim_runs.fetch_add(1, std::memory_order_relaxed);
+    if (Off("prims") || !PrimsSupported(p)) {
+        prim_engine.fetch_add(1, std::memory_order_relaxed);
+        CallA(0x01cecd60, p, fd, cam);
+        return;
+    }
+    if (!PrimVerify()) {
+        Prims(p, fd, cam, nullptr);
+        return;
+    }
+    const u64 rings = R<u64>(p + 0x168);
+    const u64 vr = R<u64>(rings + 0x48), rr = R<u64>(rings + 0x58);
+    const u64 vdata = R<u64>(vr + 0x50), rdata = R<u64>(rr + 0x50);
+    const u32 vc0 = R<u32>(vr + 0x48), rc0 = R<u32>(rr + 0x48);
+    std::vector<std::array<u64, 6>> log;
+    Core::NativeDraw::SetMatrixCallLog(&log);
+    CallA(0x01cecd60, p, fd, cam);
+    Core::NativeDraw::SetMatrixCallLog(nullptr);
+    const u32 vc1 = R<u32>(vr + 0x48), rc1 = R<u32>(rr + 0x48);
+    if (R<u64>(vr + 0x50) != vdata || R<u64>(rr + 0x50) != rdata || vc1 < vc0 || rc1 < rc0) {
+        prim_verify_skipped.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    PrimShadow sh;
+    Prims(p, fd, cam, &sh);
+    prim_verify_runs.fetch_add(1, std::memory_order_relaxed);
+    const u64 rects = R<u64>(p + 0x210);
+    const u32 vs = R<u32>(vr + 0x44), rs = R<u32>(rr + 0x44);
+    int kind = -1;
+    u64 at = 0;
+    if (std::memcmp(sh.header, reinterpret_cast<const void*>(rects), 16) != 0) {
+        kind = 0;
+    } else if (sh.rects.size() != u64{rc1 - rc0} * rs ||
+               std::memcmp(sh.rects.data(), reinterpret_cast<const void*>(rdata + u64{rc0} * rs), sh.rects.size()) != 0) {
+        kind = 1;
+    } else if (sh.verts.size() != u64{vc1 - vc0} * vs) {
+        kind = 2;
+        at = sh.verts.size();
+    } else if (!sh.verts.empty() && std::memcmp(sh.verts.data(), reinterpret_cast<const void*>(vdata + u64{vc0} * vs), sh.verts.size()) != 0) {
+        kind = 2;
+        const u8* e = reinterpret_cast<const u8*>(vdata + u64{vc0} * vs);
+        while (sh.verts[at] == e[at]) {
+            ++at;
+        }
+    } else if (sh.calls != log) {
+        kind = 3;
+        at = log.size() * 1000 + sh.calls.size();
+    }
+    if (kind >= 0) {
+        prim_diff_kind[kind].fetch_add(1, std::memory_order_relaxed);
+        if (prim_verify_diffs.fetch_add(1, std::memory_order_relaxed) < 8) {
+            LOG_WARNING(Core, "scene_draw verify: prims kind {} at {:#x} (vertex bytes ours {} engine {})", kind, at, sh.verts.size(),
+                        u64{vc1 - vc0} * vs);
+        }
+    }
+}
+} // namespace
+
 // ===== part 5: the tail driver (1e195a6 .. 1e1bb73) =====
 namespace {
 /// Everything after the views: the swaying spawners (registry 0x069f2fa8, kept sorted in the list 0x069f2f20 under lock 0x069f2f34), the
@@ -2949,7 +3280,7 @@ void SceneTail(u64 fd, u64 scene, u64 main) {
     }
     FreeLocalArray(ticked);
     FreeLocalArray(spawners);
-    CallA(0x01cecd60, R<u64>(Global(0x069a1608)), fd, R<u64>(main + 0x140));
+    PrimsCall(R<u64>(Global(0x069a1608)), fd, R<u64>(main + 0x140));
     CallA(0x01ceb1c0, R<u64>(Global(0x069a1608)));
     CallA(0x01e44190, fd + 0x31ed8);
     for (u32 i = 0, n = R<u32>(scene + 0x48); i < n; ++i) {
@@ -3106,6 +3437,9 @@ nlohmann::json Report() {
                          {"constants_ours", constants_ours.load()}, {"constants_engine", constants_engine.load()},
                          {"verify_runs", batch_verify_runs.load()}, {"verify_diffs", batch_verify_diffs.load()},
                          {"diff_kinds", {batch_diff_kind[0].load(), batch_diff_kind[1].load(), batch_diff_kind[2].load(), batch_diff_kind[3].load(), batch_diff_kind[4].load(), batch_diff_kind[5].load()}}}},
+            {"prims", {{"runs", prim_runs.load()}, {"engine", prim_engine.load()}, {"quads", prim_quads.load()}, {"verify_runs", prim_verify_runs.load()},
+                       {"verify_diffs", prim_verify_diffs.load()}, {"verify_skipped", prim_verify_skipped.load()},
+                       {"diff_kinds", {prim_diff_kind[0].load(), prim_diff_kind[1].load(), prim_diff_kind[2].load(), prim_diff_kind[3].load()}}}},
             {"views", {{"runs", view_runs.load()}, {"found", view_found.load()}, {"verify_runs", view_verify_runs.load()},
                        {"verify_diffs", view_verify_diffs.load()}, {"diff_at", view_diffs}}},
             {"lights", {{"runs", light_runs.load()}, {"spots", light_spots.load()}, {"verify_runs", light_verify_runs.load()},
