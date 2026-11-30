@@ -1731,6 +1731,150 @@ void InsertAt(u64 array_at, u32 elem, u32 step_max, u32 pos, u64 value) {
         W<u32>(at, static_cast<u32>(value));
     }
 }
+std::atomic<u64> constants_ours{0}, constants_engine{0};
+float rsqrt(float x) {
+    return _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(x)));
+}
+/// vmaxss a, b: a when a > b, else b (b for NaN).
+float maxss(float a, float b) {
+    return a > b ? a : b;
+}
+/// 0x01e03e40: a batch head's per-object constants into its slot buffer (head + 0x68 -> + 0x130 -> + 0x30) and its bounds. The usual
+/// object (flags & 0x10109e == 0): the model matrix and its previous frame, the model times the view rows (row 3 from the default matrix,
+/// the position made camera-relative), those times the projection (`near`: the near projection v + 0x80, else v + 0x1d0) and the axis
+/// scales' reciprocals (generated from our asm trace). Flags 0x101000: the default matrix and the model scaled by two screen constants;
+/// flags 0x10: the view's own matrices. The billboard paths (flags 0x80 / 8 / 4 / 2; none seen in the cave or the heaviest save) still run
+/// in the engine's function (counted).
+void BatchConstants(u64 fd, u64 obj, u64 v, u64 head, bool near) {
+    const u64 m = R<u64>(obj + 0x28);
+    if (m == 0) {
+        return;
+    }
+    const u32 flags = R<u32>(obj + 0x38);
+    const u64 s = R<u64>(R<u64>(R<u64>(head + 0x68) + 0x130) + 0x30);
+    if ((flags & 0x10109e) == 0) {
+        const u64 pv = v + (near ? 0x80 : 0x1d0);
+        const float t53 = ((R<float>(v + 0x10) * R<float>(m + 0x194)) + (R<float>(v) * R<float>(m + 0x190))) + ((R<float>(v + 0x20) * R<float>(m + 0x198)) + (R<float>(Global(0x69b1730)) * R<float>(m + 0x19c)));
+        const float t54 = ((R<float>(v + 0x14) * R<float>(m + 0x194)) + (R<float>(v + 0x4) * R<float>(m + 0x190))) + ((R<float>(v + 0x24) * R<float>(m + 0x198)) + (R<float>(Global(0x69b1734)) * R<float>(m + 0x19c)));
+        const float t55 = ((R<float>(v + 0x18) * R<float>(m + 0x194)) + (R<float>(v + 0x8) * R<float>(m + 0x190))) + ((R<float>(v + 0x28) * R<float>(m + 0x198)) + (R<float>(Global(0x69b1738)) * R<float>(m + 0x19c)));
+        const float t56 = ((R<float>(v + 0x1c) * R<float>(m + 0x194)) + (R<float>(v + 0xc) * R<float>(m + 0x190))) + ((R<float>(v + 0x2c) * R<float>(m + 0x198)) + (R<float>(Global(0x69b173c)) * R<float>(m + 0x19c)));
+        const float t57 = ((R<float>(v + 0x10) * R<float>(m + 0x1a4)) + (R<float>(v) * R<float>(m + 0x1a0))) + ((R<float>(v + 0x20) * R<float>(m + 0x1a8)) + (R<float>(Global(0x69b1730)) * R<float>(m + 0x1ac)));
+        const float t58 = ((R<float>(v + 0x14) * R<float>(m + 0x1a4)) + (R<float>(v + 0x4) * R<float>(m + 0x1a0))) + ((R<float>(v + 0x24) * R<float>(m + 0x1a8)) + (R<float>(Global(0x69b1734)) * R<float>(m + 0x1ac)));
+        const float t59 = ((R<float>(v + 0x18) * R<float>(m + 0x1a4)) + (R<float>(v + 0x8) * R<float>(m + 0x1a0))) + ((R<float>(v + 0x28) * R<float>(m + 0x1a8)) + (R<float>(Global(0x69b1738)) * R<float>(m + 0x1ac)));
+        const float t60 = ((R<float>(v + 0x1c) * R<float>(m + 0x1a4)) + (R<float>(v + 0xc) * R<float>(m + 0x1a0))) + ((R<float>(v + 0x2c) * R<float>(m + 0x1a8)) + (R<float>(Global(0x69b173c)) * R<float>(m + 0x1ac)));
+        const float t83 = R<float>(m + 0x1c4) - R<float>(v + 0x144);
+        const float t84 = ((R<float>(v + 0x10) * R<float>(m + 0x1b4)) + (R<float>(v) * R<float>(m + 0x1b0))) + ((R<float>(v + 0x20) * R<float>(m + 0x1b8)) + (R<float>(Global(0x69b1730)) * R<float>(m + 0x1bc)));
+        const float t85 = ((R<float>(v + 0x14) * R<float>(m + 0x1b4)) + (R<float>(v + 0x4) * R<float>(m + 0x1b0))) + ((R<float>(v + 0x24) * R<float>(m + 0x1b8)) + (R<float>(Global(0x69b1734)) * R<float>(m + 0x1bc)));
+        const float t86 = ((R<float>(v + 0x18) * R<float>(m + 0x1b4)) + (R<float>(v + 0x8) * R<float>(m + 0x1b0))) + ((R<float>(v + 0x28) * R<float>(m + 0x1b8)) + (R<float>(Global(0x69b1738)) * R<float>(m + 0x1bc)));
+        const float t87 = ((R<float>(v + 0x1c) * R<float>(m + 0x1b4)) + (R<float>(v + 0xc) * R<float>(m + 0x1b0))) + ((R<float>(v + 0x2c) * R<float>(m + 0x1b8)) + (R<float>(Global(0x69b173c)) * R<float>(m + 0x1bc)));
+        const float t88 = R<float>(m + 0x1c0) - R<float>(v + 0x140);
+        const float t101 = R<float>(m + 0x1c8) - R<float>(v + 0x148);
+        const float t114 = ((t83 * R<float>(v + 0x10)) + (t88 * R<float>(v))) + ((t101 * R<float>(v + 0x20)) + (R<float>(Global(0x69b1730)) * R<float>(m + 0x1cc)));
+        const float t115 = ((t83 * R<float>(v + 0x14)) + (t88 * R<float>(v + 0x4))) + ((t101 * R<float>(v + 0x24)) + (R<float>(Global(0x69b1734)) * R<float>(m + 0x1cc)));
+        const float t116 = ((t83 * R<float>(v + 0x18)) + (t88 * R<float>(v + 0x8))) + ((t101 * R<float>(v + 0x28)) + (R<float>(Global(0x69b1738)) * R<float>(m + 0x1cc)));
+        const float t117 = ((t83 * R<float>(v + 0x1c)) + (t88 * R<float>(v + 0xc))) + ((t101 * R<float>(v + 0x2c)) + (R<float>(Global(0x69b173c)) * R<float>(m + 0x1cc)));
+        const float t128 = ((R<float>(m + 0x1b4) * R<float>(m + 0x1b4)) + (R<float>(m + 0x1b0) * R<float>(m + 0x1b0))) + (R<float>(m + 0x1b8) * R<float>(m + 0x1b8));
+        const float t129 = ((R<float>(m + 0x194) * R<float>(m + 0x194)) + (R<float>(m + 0x190) * R<float>(m + 0x190))) + (R<float>(m + 0x198) * R<float>(m + 0x198));
+        const float t130 = ((R<float>(m + 0x1a4) * R<float>(m + 0x1a4)) + (R<float>(m + 0x1a0) * R<float>(m + 0x1a0))) + (R<float>(m + 0x1a8) * R<float>(m + 0x1a8));
+        const float t131 = rsqrt(t129);
+        const float t132 = rsqrt(t130);
+        const float t138 = rsqrt(t128);
+        W<float>(s + 0x70, R<float>(m + 0x1b0));
+        W<float>(s + 0x74, R<float>(m + 0x1b4));
+        W<float>(s + 0x78, R<float>(m + 0x1b8));
+        W<float>(s + 0x7c, R<float>(m + 0x1bc));
+        W<float>(s + 0x80, R<float>(m + 0x1c0));
+        W<float>(s + 0x84, R<float>(m + 0x1c4));
+        W<float>(s + 0x88, R<float>(m + 0x1c8));
+        W<float>(s + 0x8c, R<float>(m + 0x1cc));
+        W<float>(s + 0x50, R<float>(m + 0x190));
+        W<float>(s + 0x54, R<float>(m + 0x194));
+        W<float>(s + 0x58, R<float>(m + 0x198));
+        W<float>(s + 0x5c, R<float>(m + 0x19c));
+        W<float>(s + 0x60, R<float>(m + 0x1a0));
+        W<float>(s + 0x64, R<float>(m + 0x1a4));
+        W<float>(s + 0x68, R<float>(m + 0x1a8));
+        W<float>(s + 0x6c, R<float>(m + 0x1ac));
+        W<float>(s + 0x100, R<float>(m + 0x1f0));
+        W<float>(s + 0x104, R<float>(m + 0x1f4));
+        W<float>(s + 0x108, R<float>(m + 0x1f8));
+        W<float>(s + 0x10c, R<float>(m + 0x1fc));
+        W<float>(s + 0x110, R<float>(m + 0x200));
+        W<float>(s + 0x114, R<float>(m + 0x204));
+        W<float>(s + 0x118, R<float>(m + 0x208));
+        W<float>(s + 0x11c, R<float>(m + 0x20c));
+        W<float>(s + 0xe0, R<float>(m + 0x1d0));
+        W<float>(s + 0xe4, R<float>(m + 0x1d4));
+        W<float>(s + 0xe8, R<float>(m + 0x1d8));
+        W<float>(s + 0xec, R<float>(m + 0x1dc));
+        W<float>(s + 0xf0, R<float>(m + 0x1e0));
+        W<float>(s + 0xf4, R<float>(m + 0x1e4));
+        W<float>(s + 0xf8, R<float>(m + 0x1e8));
+        W<float>(s + 0xfc, R<float>(m + 0x1ec));
+        W<float>(s + 0x120, (1.0f / (maxss(9.999999747378752e-06f, (t129 == 0.f ? 0.f : ((((t131 * t131) * t129) + -3.0f) * ((t131 * -0.5f) * t129)))))));
+        W<float>(s + 0x124, (1.0f / (maxss(9.999999747378752e-06f, (t130 == 0.f ? 0.f : ((((t132 * t132) * t130) + -3.0f) * ((t132 * -0.5f) * t130)))))));
+        W<float>(s + 0x128, (1.0f / (maxss(9.999999747378752e-06f, (t128 == 0.f ? 0.f : ((((t138 * t138) * t128) + -3.0f) * ((t138 * -0.5f) * t128)))))));
+        W<u32>(s + 0x12c, 0x3f800000u);
+        W<float>(s + 0x90, t53);
+        W<float>(s + 0x94, t54);
+        W<float>(s + 0x98, t55);
+        W<float>(s + 0x9c, t56);
+        W<float>(s + 0xa0, t57);
+        W<float>(s + 0xa4, t58);
+        W<float>(s + 0xa8, t59);
+        W<float>(s + 0xac, t60);
+        W<float>(s + 0xb0, t84);
+        W<float>(s + 0xb4, t85);
+        W<float>(s + 0xb8, t86);
+        W<float>(s + 0xbc, t87);
+        W<float>(s + 0xc0, t114);
+        W<float>(s + 0xc4, t115);
+        W<float>(s + 0xc8, t116);
+        W<float>(s + 0xcc, t117);
+        W<float>(s + 0x10, (((R<float>(pv + 0x10) * t54) + (R<float>(pv) * t53)) + ((R<float>(pv + 0x20) * t55) + (R<float>(pv + 0x30) * t56))));
+        W<float>(s + 0x14, (((R<float>(pv + 0x14) * t54) + (R<float>(pv + 0x4) * t53)) + ((R<float>(pv + 0x24) * t55) + (R<float>(pv + 0x34) * t56))));
+        W<float>(s + 0x18, (((R<float>(pv + 0x18) * t54) + (R<float>(pv + 0x8) * t53)) + ((R<float>(pv + 0x28) * t55) + (R<float>(pv + 0x38) * t56))));
+        W<float>(s + 0x1c, (((R<float>(pv + 0x1c) * t54) + (R<float>(pv + 0xc) * t53)) + ((R<float>(pv + 0x2c) * t55) + (R<float>(pv + 0x3c) * t56))));
+        W<float>(s + 0x20, (((R<float>(pv + 0x10) * t58) + (R<float>(pv) * t57)) + ((R<float>(pv + 0x20) * t59) + (R<float>(pv + 0x30) * t60))));
+        W<float>(s + 0x24, (((R<float>(pv + 0x14) * t58) + (R<float>(pv + 0x4) * t57)) + ((R<float>(pv + 0x24) * t59) + (R<float>(pv + 0x34) * t60))));
+        W<float>(s + 0x28, (((R<float>(pv + 0x18) * t58) + (R<float>(pv + 0x8) * t57)) + ((R<float>(pv + 0x28) * t59) + (R<float>(pv + 0x38) * t60))));
+        W<float>(s + 0x2c, (((R<float>(pv + 0x1c) * t58) + (R<float>(pv + 0xc) * t57)) + ((R<float>(pv + 0x2c) * t59) + (R<float>(pv + 0x3c) * t60))));
+        W<float>(s + 0x30, (((R<float>(pv + 0x10) * t85) + (R<float>(pv) * t84)) + ((R<float>(pv + 0x20) * t86) + (R<float>(pv + 0x30) * t87))));
+        W<float>(s + 0x34, (((R<float>(pv + 0x14) * t85) + (R<float>(pv + 0x4) * t84)) + ((R<float>(pv + 0x24) * t86) + (R<float>(pv + 0x34) * t87))));
+        W<float>(s + 0x38, (((R<float>(pv + 0x18) * t85) + (R<float>(pv + 0x8) * t84)) + ((R<float>(pv + 0x28) * t86) + (R<float>(pv + 0x38) * t87))));
+        W<float>(s + 0x3c, (((R<float>(pv + 0x1c) * t85) + (R<float>(pv + 0xc) * t84)) + ((R<float>(pv + 0x2c) * t86) + (R<float>(pv + 0x3c) * t87))));
+        W<float>(s + 0x40, (((R<float>(pv + 0x10) * t115) + (R<float>(pv) * t114)) + ((R<float>(pv + 0x20) * t116) + (R<float>(pv + 0x30) * t117))));
+        W<float>(s + 0x44, (((R<float>(pv + 0x14) * t115) + (R<float>(pv + 0x4) * t114)) + ((R<float>(pv + 0x24) * t116) + (R<float>(pv + 0x34) * t117))));
+        W<float>(s + 0x48, (((R<float>(pv + 0x18) * t115) + (R<float>(pv + 0x8) * t114)) + ((R<float>(pv + 0x28) * t116) + (R<float>(pv + 0x38) * t117))));
+        W<float>(s + 0x4c, (((R<float>(pv + 0x1c) * t115) + (R<float>(pv + 0xc) * t114)) + ((R<float>(pv + 0x2c) * t116) + (R<float>(pv + 0x3c) * t117))));
+    } else if ((flags & 0x10) != 0) {
+        std::memcpy(reinterpret_cast<void*>(s + 0xe0), reinterpret_cast<const void*>(m + 0x1d0), 0x40);
+        std::memcpy(reinterpret_cast<void*>(s + 0x90), reinterpret_cast<const void*>(v), 0x40);
+        std::memcpy(reinterpret_cast<void*>(s + 0x10), reinterpret_cast<const void*>(v + (near ? 0x40 : 0x190)), 0x40);
+    } else if ((flags & 0x101000) != 0) {
+        std::memcpy(reinterpret_cast<void*>(s + 0xe0), reinterpret_cast<const void*>(m + 0x1d0), 0x40);
+        std::memcpy(reinterpret_cast<void*>(s + 0x90), reinterpret_cast<const void*>(Global(0x069b1700)), 0x40);
+        const float sx = R<float>(Global(0x024f1af8)), sy = R<float>(Global(0x024f1afc));
+        for (u32 r = 0; r < 4; ++r) {
+            W<float>(s + 0x10 + 0x10 * r, sx * R<float>(m + 0x190 + 0x10 * r));
+            W<float>(s + 0x14 + 0x10 * r, sy * R<float>(m + 0x194 + 0x10 * r));
+            W<u32>(s + 0x18 + 0x10 * r, 0);
+            W<u32>(s + 0x1c + 0x10 * r, R<u32>(m + 0x19c + 0x10 * r));
+        }
+    } else {
+        constants_engine.fetch_add(1, std::memory_order_relaxed);
+        CallA(0x01e03e40, fd, obj, v, head, u64{near ? 1u : 0u});
+        return;
+    }
+    constants_ours.fetch_add(1, std::memory_order_relaxed);
+    if (const u64 shared = R<u64>(obj + 0xa0); shared != 0) {
+        std::memcpy(reinterpret_cast<void*>(head), reinterpret_cast<const void*>(shared + 0x50), 0x20);
+        W<u32>(head + 0xc, R<u32>(obj + 0xc8));
+        W<u32>(head + 0x1c, R<u32>(obj + 0xd8));
+    } else {
+        std::memcpy(reinterpret_cast<void*>(head), reinterpret_cast<const void*>(obj + 0xc0), 0x20);
+    }
+}
 /// The next scene slot (ring 0x069b1630 + group 0x069b1678, index fd + 0x31ea4): when the ring is used up, 256 more slot objects (0x140
 /// bytes each, with a 0x130-byte GPU buffer made by 0x0246ddd0 at + 0x130) are added first.
 u64 NextSlot(u64 fd) {
@@ -1989,7 +2133,7 @@ void BuildBatches(u64 fd, u32 list, u64 obj, u32 mask, float dist) {
                             PushPtr(special ? v + 0x6b8 : (dist >= 200.0f ? v + 0x6e8 : v + 0x6d0), head);
                         }
                     }
-                    CallA(0x01e03e40, fd, obj, R<u64>(fd + 0x31e20), head, u64{static_cast<s32>(list) < 0xd ? 1u : 0u});
+                    BatchConstants(fd, obj, R<u64>(fd + 0x31e20), head, static_cast<s32>(list) < 0xd);
                     W<u64>(head + 0x20, model);
                     u32 shade = 0;
                     if (R<u32>(obj + 0x34) == 1) {
@@ -2959,6 +3103,7 @@ nlohmann::json Report() {
         }
     }
     return {{"batches", {{"runs", batch_runs.load()}, {"heads", batch_heads.load()}, {"render_objects_made", batch_objects.load()},
+                         {"constants_ours", constants_ours.load()}, {"constants_engine", constants_engine.load()},
                          {"verify_runs", batch_verify_runs.load()}, {"verify_diffs", batch_verify_diffs.load()},
                          {"diff_kinds", {batch_diff_kind[0].load(), batch_diff_kind[1].load(), batch_diff_kind[2].load(), batch_diff_kind[3].load(), batch_diff_kind[4].load(), batch_diff_kind[5].load()}}}},
             {"views", {{"runs", view_runs.load()}, {"found", view_found.load()}, {"verify_runs", view_verify_runs.load()},
