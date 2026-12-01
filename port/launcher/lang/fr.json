@@ -390,6 +390,7 @@
     "launcher.audio_native": "Audio : natif (module de la console trouvé).",
     "launcher.audio_builtin": "Audio : mixeur intégré. Des problèmes de son sont possibles (écho, sons manquants). Solution : placez libSceNgs2.sprx dans le dossier des modules système de la console (Paramètres).",
     "launcher.missing": "Manquant",
+    "launcher.game_file_wrong": "Un fichier du jeu n'est pas dans la version requise ({detail}). Recopiez sce_module/libc.prx depuis votre propre dump du jeu de base dans le dossier du jeu, puis relancez.",
     "launcher.not_built": "Port non compilé (lancez build.sh)",
     "launcher.preparing": "Préparation du jeu…",
     "launcher.running": "En jeu — journal :",

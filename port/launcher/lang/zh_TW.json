@@ -415,6 +415,7 @@
     "launcher.audio_native": "音訊：原生（已找到主機模組）。",
     "launcher.audio_builtin": "音訊：內建混音器。可能出現聲音問題（回音、聲音缺失）。解決方法：將 libSceNgs2.sprx 放入主機系統模組資料夾（設定）。",
     "launcher.missing": "缺失",
+    "launcher.game_file_wrong": "某個遊戲檔案的版本與遊戲所需的不同（{detail}）。請從你自己的基礎遊戲傾印中將 sce_module/libc.prx 複製回遊戲資料夾，然後重新啟動。",
     "launcher.not_built": "移植版尚未構建（請執行 build.sh）",
     "launcher.preparing": "正在準備遊戲…",
     "launcher.running": "遊戲中 — 日誌：",

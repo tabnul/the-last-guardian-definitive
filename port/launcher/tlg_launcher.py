@@ -585,6 +585,7 @@ TEXT = {
     'audio_native': 'Audio: native (console module found).',
     'audio_builtin': 'Audio: built-in mixer. Sound problems may occur (echo, missing sounds). To fix: put libSceNgs2.sprx in the console system modules folder (Settings).',
     'missing': 'Missing',
+    'game_file_wrong': 'A game file is a different version than the game needs ({detail}). Copy sce_module/libc.prx from your own base game dump back into the game folder, then start again.',
     'not_built': 'Port not built (run build.sh)',
     'preparing': 'Preparing the game…',
     'running': 'Playing — log:',
@@ -3632,7 +3633,8 @@ class Launcher:
             if point:
                 self.end_practice()
             self.practice = False
-            self.lines.put(('error', str(error)))
+            self.lines.put(('error', self.t('game_file_wrong', detail=error)
+                            if isinstance(error, tlg_run.GameFileError) else str(error)))
             return
         self.lines.put(f"{self.t('running')} {log}")
         tail = logtail.LogTail(log)

@@ -390,6 +390,7 @@
     "launcher.audio_native": "音频：原生（已找到主机模块）。",
     "launcher.audio_builtin": "音频：内置混音器。可能出现声音问题（回声、声音缺失）。解决方法：将 libSceNgs2.sprx 放入主机系统模块文件夹（设置）。",
     "launcher.missing": "缺失",
+    "launcher.game_file_wrong": "某个游戏文件的版本与游戏所需的不同（{detail}）。请从你自己的基础游戏转储中将 sce_module/libc.prx 复制回游戏文件夹，然后重新启动。",
     "launcher.not_built": "移植版尚未构建（请运行 build.sh）",
     "launcher.preparing": "正在准备游戏…",
     "launcher.running": "游戏中 — 日志：",
