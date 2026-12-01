@@ -331,6 +331,8 @@ TEXT = {
     'sharpening_hint': ('Sharpens the image. With DLSS, FSR or TAA it is their own sharpening (scene only); with '
                         "Built-in it is AMD CAS on the final picture. Up to 100% the upscaler's own sharpening; "
                         'every 100% above adds one more pass (CAS stops at 100%). Default 175%.'),
+    'sharpening_enable': 'Enable sharpening',
+    'sharpening_disable': 'Disable sharpening',
     'color_adjust': 'Color adjustments',
     'color_brightness': 'Brightness (0 = unchanged)',
     'color_contrast': 'Contrast (1 = unchanged)',
@@ -583,6 +585,7 @@ TEXT = {
     'audio_native': 'Audio: native (console module found).',
     'audio_builtin': 'Audio: built-in mixer. Sound problems may occur (echo, missing sounds). To fix: put libSceNgs2.sprx in the console system modules folder (Settings).',
     'missing': 'Missing',
+    'game_file_wrong': 'A game file is a different version than the game needs ({detail}). Copy sce_module/libc.prx from your own base game dump back into the game folder, then start again.',
     'not_built': 'Port not built (run build.sh)',
     'preparing': 'Preparing the game…',
     'running': 'Playing — log:',
@@ -2725,14 +2728,18 @@ class Launcher:
         ini = dict(INI_DEFAULTS)
         ini.update({k: v for k, v in tlg_run.read_ini(tlg_run.USER_DIR / 'tlg.ini').items() if k in ini})
         self.ini_vars = getattr(self, 'ini_vars', {})
-        ttk.Label(parent, text=self.t('sharpening')).grid(row=row + 1, column=0, sticky='w')
+        name = ttk.Label(parent, text=self.t('sharpening'))
+        name.grid(row=row + 1, column=0, sticky='w')
         cell = ttk.Frame(parent)
         cell.grid(row=row + 1, column=1, sticky='w', padx=6, pady=2)
         # One Sharpening setting (2026-11-07): sharpen + sharpness, used by the AA step or by CAS.
         self.sharpen_var = tk.BooleanVar(value=ini['sharpen'] not in ('0', ''))
         box = ttk.Checkbutton(cell, variable=self.sharpen_var, command=self.filters_changed)
         box.pack(side='left')
-        self.hint_mark(cell, 'sharpening_hint', box).pack(side='left', padx=(4, 0))
+        # The box says what a click does (issue #126); the full help stays on the name and the "?".
+        add_tooltip(box, lambda: self.t('sharpening_disable' if self.sharpen_var.get() else 'sharpening_enable'))
+        # The question mark in the hint column like every other row (issue #126).
+        self.hint_mark(parent, 'sharpening_hint', name).grid(row=row + 1, column=2, sticky='w', padx=(4, 0))
         self.sharpen_shown = ttk.Label(cell, width=5)
         self.sharpen_strength = ttk.Scale(cell, from_=0, to=400, length=110, command=self.strength_moved)
         self.sharpen_strength.pack(side='left', padx=(8, 4))
@@ -3626,7 +3633,8 @@ class Launcher:
             if point:
                 self.end_practice()
             self.practice = False
-            self.lines.put(('error', str(error)))
+            self.lines.put(('error', self.t('game_file_wrong', detail=error)
+                            if isinstance(error, tlg_run.GameFileError) else str(error)))
             return
         self.lines.put(f"{self.t('running')} {log}")
         tail = logtail.LogTail(log)

@@ -475,6 +475,7 @@ end
 // The start of the function the tick runs: objects are looked up again every run.
 constexpr std::string_view PerRun = R"(
 return function()
+if _TLG_COLARM then pcall(_TLG_COLARM) end
 B.run=(B.run or 0)+1
 local pp=FindObject('_default_env_pp')
 local cam=FindObject('_trico_camera')
@@ -549,6 +550,36 @@ void FunQueue(const std::string& code) {
     std::lock_guard lock(fun_mutex);
     fun_queue += "\ndo local ok,e=pcall(function()\n" + code + "\nend) if not ok then L('fun error: '..tostring(e)) end end\n";
 }
+
+// Column jump fix (workaround, issue #120): s14_CondorClash _000_Start, Trico's small slide turn
+// on a column (c_column_turn_15_*) pushes his AI point away and back at ~146 m/s above 30 FPS, so
+// the game warps him (proxy error rescue) or he freezes before the jump down. While he is on the
+// last column (his chosen jump is Jump_column_to_stand, the jump down) and plays a slide turn (and
+// 60 frames after) the frame rate is capped at 30, the same
+// switch as the slow-motion fixes (no effect at 30 FPS). The Trico stage script does not load
+// through tlg_lua_load and exists only in s14 (some time after the scene starts), so every settings
+// tick (PerRun) looks for it and wraps its Exec once per script load ("column jump fix on").
+constexpr std::string_view ColumnCapLua = R"(
+_TLG_COLARM=function()
+local T=Ai2 and Ai2.Condor and Ai2.Condor.StageScripts and Ai2.Condor.StageScripts.CondorClash
+if T and not T._tlg_exec then
+  T._tlg_exec=T.Exec
+  local hold,on=0,false
+  T.Exec=function(self,props)
+    pcall(function()
+      local i=props.currentInfo
+      local s=i and i.selectSpAction
+      local last=type(s)=='table' and s.name=='Jump_column_to_stand'
+      if last and props.isColumnMovementMode and i.isPlayingSlideAnim then hold=60 elseif hold>0 then hold=hold-1 end
+      local c=hold>0
+      if c~=on then on=c L('column cap '..(c and 'on' or 'off')) end
+    end)
+    return T._tlg_exec(self,props)
+  end
+  L('column jump fix on')
+end end
+)";
+
 
 // Grip log (TLG_GRIP_LOG=1, AMD fall-off test 2026-11-09): per tick the boy's physics state, what he
 // rides or holds, his and Trico's position and the game's frame time. Quiet while nothing changes;
@@ -819,6 +850,7 @@ std::string SetChunk() {
     code += TlgLab::Lua(s.wind_skip.load());
     code += DevChunk();
     code += FunChunk();
+    code += ColumnCapLua;
     code += PerRun;
     // Proof that the game's exit list ran (config and perpetual data are saved there, gameflag.lua).
     code += "if not _TLGEXITCB and type(ExitCallback)=='table' then _TLGEXITCB=true "
@@ -1018,6 +1050,19 @@ bool GameEdits(std::string& patched, std::string_view name) {
         for (size_t at = patched.find(LoadEnd); at != std::string::npos;
              at = patched.find(LoadEnd, at + LoadEnd.size() + Loaded.size())) {
             patched.insert(at + LoadEnd.size(), Loaded);
+            changed = true;
+        }
+        // Issue #121 (mirror missing from the boy's hand): StartStage wipes the hide list
+        // (Reset_Game -> Reset_Sub_A) without showing what is on it, so an object hidden at that
+        // moment stays hidden for good (the mirror in s04-s14). Show the hidden models first. Only the
+        // models: the game's PopHidingObject_RecAll also turns physics back on, which mid stage
+        // switch made the boy fall through the floors.
+        static constexpr std::string_view ResetGame = "self:Reset_Game()";
+        if (const size_t at = patched.find(ResetGame); at != std::string::npos) {
+            patched.insert(at,
+                           "pcall(function() for _, r in pairs(MissionScript_State.stack_Visible_Active) do"
+                           " for _, n in ipairs(r.hidden or {}) do local o = FindObject(n)"
+                           " if o then o.renderableFlags = '~Hidden' end end end end) ");
             changed = true;
         }
         // A stage started from the QA menu or the Extras tab is loaded on top of the current one (StartStage
@@ -1276,6 +1321,12 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
             slowmo = text == "slowmo on";
             TlgSettings::Get().credits_fps_lock = slowmo ? 30u : 0u;
         }
+        // Column jump fix (s14, see PatchChunk): 30 FPS while Trico's column slide turn runs.
+        static bool column = false;
+        if (text == "column cap on" || text == "column cap off") {
+            column = text == "column cap on";
+            TlgSettings::Get().credits_fps_lock = (slowmo || column) ? 30u : 0u;
+        }
         // Bridge fix (s10): the cap ends with the slow-motion cutscene, not the speed reset.
         if (slowmo && text.starts_with("demo game/stages/s10_Pit/demo/pi_160_p04_A ") &&
             text.find("finish") != std::string_view::npos) {
@@ -1329,7 +1380,10 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
                 if (!scene.starts_with("s06_FallingBridge ") && !scene.starts_with("s10_Pit ")) {
                     slowmo = false;
                 }
-                TlgSettings::Get().credits_fps_lock = credits ? credits_fps : slowmo ? 30u : 0u;
+                if (!scene.starts_with("s14_CondorClash ")) {
+                    column = false;
+                }
+                TlgSettings::Get().credits_fps_lock = credits ? credits_fps : (slowmo || column) ? 30u : 0u;
             }
         }
         return original(L, options, Empty.data(), Empty.size(), name);

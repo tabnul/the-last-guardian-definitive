@@ -133,7 +133,7 @@ MENU = [
           'Default 1, the game\'s own; 0.75 tames the over-lit SDR image outdoors.', lo=0.5, hi=2.0),
     _menu('Performance', 'fps_limit', 'choice', '0', 'Frame rate limit',
           'Caps the presented frames (never above the game frame rate chosen above).',
-          choices=(('30', '30'), ('60', '60'), ('120', '120'), ('240', '240'),
+          choices=(('30', '30'), ('60', '60'), ('90', '90'), ('120', '120'), ('240', '240'),
                    ('0', 'Unlimited'))),
     _menu('Performance', 'credits_fps', 'choice', '30', 'End credits frame rate',
           ('The end credits run at this rate whatever the limit above says. 30 is advised: the PS4 runs them '
