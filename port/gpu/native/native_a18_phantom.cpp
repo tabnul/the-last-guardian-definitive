@@ -239,6 +239,21 @@ void CensusAlloc(u32 which, u64 caller, u64 address, u64 size, u64 type) {
     s.types |= 1ull << (type & 63);
     census_live[address] = {caller, size};
 }
+void CensusRetag(u64 address, u64 key) {
+    if (!CensusOn()) {
+        return;
+    }
+    std::scoped_lock lock{census_mutex};
+    if (const auto it = census_live.find(address); it != census_live.end() && it->second.first != key) {
+        auto& old = census_sites[it->second.first];
+        const u64 size = it->second.second;
+        old.count -= 1, old.bytes -= size, old.live_count -= 1, old.live_bytes -= size;
+        auto& s = census_sites[key];
+        s.which = old.which;
+        s.count += 1, s.bytes += size, s.live_count += 1, s.live_bytes += size;
+        it->second.first = key;
+    }
+}
 void CensusFree(u64 address) {
     if (!CensusOn()) {
         return;
@@ -276,7 +291,7 @@ nlohmann::json Report() {
         }
         out["census"]["live_bytes"] = {{"garlic", live[0]}, {"onion", live[1]}};
         out["census"]["allocated_bytes"] = {{"garlic", total[0]}, {"onion", total[1]}};
-        for (size_t i = 0; i < sites.size() && i < 40; ++i) {
+        for (size_t i = 0; i < sites.size() && i < 60; ++i) {
             const auto& [caller, s] = sites[i];
             out["census"]["sites"].push_back({{"caller", fmt::format("{:#x}", caller)}, {"heap", s.which == 0 ? "garlic" : "onion"}, {"count", s.count},
                                               {"bytes", s.bytes}, {"live_count", s.live_count}, {"live_bytes", s.live_bytes}, {"types", s.types}});

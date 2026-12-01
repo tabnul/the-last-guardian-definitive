@@ -47,6 +47,8 @@ void CountGuestReadRefused();
 /// A18 step 3 census (debug, TLG_A18_CENSUS=1): every engine GPU allocation (0 garlic, 1 onion) by its caller, live bytes kept until the free
 void CensusAlloc(u32 which, u64 caller, u64 address, u64 size, u64 type);
 void CensusFree(u64 address);
+/// A live allocation moved to another census key (buffers by their description: 0xb + usage, CPU access, initial data, bind, misc)
+void CensusRetag(u64 address, u64 key);
 
 [[nodiscard]] nlohmann::json Report();
 

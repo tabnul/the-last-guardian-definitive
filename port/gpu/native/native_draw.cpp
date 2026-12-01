@@ -11817,6 +11817,14 @@ u64 PS4_SYSV_ABI ResourceBufferCreated(u64 device, u64 description, u64 initial,
             }
         }
         NativeResources::NoteBufferObject(created);
+        if (created != 0 && description != 0) { // A18 step 3 census (TLG_A18_CENSUS=1): the buffer's memory filed by its description
+            Guarded([&]() -> u64 {
+                const u64 key = 0xb000000000ull | u64{Rd<u32>(description, 4) & 0xf} << 32 | u64{Rd<u32>(description, 0xc) != 0} << 28 | u64{initial != 0} << 24 |
+                                u64{Rd<u32>(description, 8) & 0xfff} << 12 | (Rd<u32>(description, 0x10) & 0xfff);
+                Core::A18::CensusRetag(Rd<u64>(created, 0x30), key);
+                return 0;
+            });
+        }
         Guarded([&]() -> u64 { NativeDevice::NoteResource(created); return 0; }); // B1
         NativeRegistry::NoteBufferCreated(created);
         if (Core::Vkb::CbInPlaceOn()) { // note 98: the per-object constant buffer pool's creation sites (FrameData_BuildBatches, FrameData_AddRenderable, Engine_RegisterModules)
