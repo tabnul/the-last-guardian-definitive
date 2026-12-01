@@ -309,6 +309,13 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     if (const auto it = p.find("sema_spin"); it != p.end()) {
         SetSemaSpin(std::strtoull(it->second.c_str(), nullptr, 10));
     }
+    if (const auto it = p.find("sema_spin_main"); it != p.end()) { // K8: only the engine's task manager thread ("main") spins
+        const u64 us = std::strtoull(it->second.c_str(), nullptr, 10);
+        sema_spin_us.store(us, std::memory_order_relaxed);
+        if (sema_spin_cycles != nullptr) {
+            *sema_spin_cycles = us != 0 ? (static_cast<u64>(static_cast<double>(us) * TscPerUs()) | (u64{1} << 63)) : 0;
+        }
+    }
     if (const auto it = p.find("no_cs_waw"); it != p.end()) {
         no_cs_waw.store(it->second == "1", std::memory_order_relaxed);
     }

@@ -186,6 +186,8 @@ void runtime_thread_attach_host(const char *name) {
     GuestThread *t=runtime_thread_current();
     snprintf(t->name,sizeof(t->name),"%s",name ? name : "host");
 }
+/* K8 test (runtime_sema.c): the calling thread's guest name, "" when it has no guest record (never creates one) */
+const char *runtime_thread_current_name(void) { return current ? current->name : ""; }
 void runtime_thread_attach_main(void) {
     GuestThread *t=runtime_thread_current();
     snprintf(t->name,sizeof(t->name),"main");

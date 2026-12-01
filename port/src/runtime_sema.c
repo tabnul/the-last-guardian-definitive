@@ -16,6 +16,10 @@
 #if defined(__x86_64__) || defined(_M_X64)
 #include <x86intrin.h>
 #endif
+#ifdef _WIN32
+#include <windows.h>
+#include <wchar.h>
+#endif
 #define ERR(n) ((int32_t)(UINT32_C(0x80020000)|(n)))
 /* Profiler hooks of the original fix (issue #41): the profiler is not in this build, so they do nothing. */
 #define OS_PROF(var,name) void *var=NULL
@@ -132,7 +136,14 @@ static int32_t wait_count_fast(uint32_t id,int32_t need,uint32_t *timeout,int bl
     Sema *s=lookup_fast(id);
     if (!s) { tlggpu_prof_leave(p_call); return ERR(3); }
     if (block) meter(M_WAITS,1);
-    const uint64_t spin=block ? __atomic_load_n(&runtime_sema_spin_cycles,__ATOMIC_RELAXED) : 0;
+    uint64_t spin=block ? __atomic_load_n(&runtime_sema_spin_cycles,__ATOMIC_RELAXED) : 0;
+    if (spin>>63) { /* K8: bit 63 = only the game's "main" thread spins (the engine's task manager) */
+        static _Thread_local int is_main=-1;
+        if (is_main<0) {
+            is_main=!strcmp(runtime_thread_current_name(),"main"); /* the guest name (runtime_thread_attach_main) */
+        }
+        spin=is_main ? spin&~(UINT64_C(1)<<63) : 0;
+    }
     if (spin && __atomic_load_n(&s->count,__ATOMIC_RELAXED)<need) { /* K4: spin on the count before taking the lock and maybe sleeping */
         const uint64_t t0=__rdtsc(), end=t0+spin;
         int hit=0;
