@@ -20,6 +20,7 @@
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
+#include "native/native_c_path.h"
 #include "native/native_animation.h"
 #include "native/native_draw.h"
 #include "native/native_hooks.h"
@@ -926,6 +927,7 @@ u64 PS4_SYSV_ABI ActiveTick(GuestHooks::MidContext* c) {
             } else {
                 if (!(limit < 0.0f || limit != limit) && distance >= limit) {
                     active_culled.fetch_add(1, std::memory_order_relaxed);
+                    TLG_C_PATH("a12e_distance_cull", "character {:#x} culled at distance {}", x, distance);
                     goto L_2d8b;
                 }
                 W<u32>(x + 0x4c, flags & ~0x1000u);
@@ -2266,6 +2268,25 @@ void PlayPropertyOurs(float step, u64 m) {
             if (ok != 0 && mode <= 5) {
                 prop_modes[mode].fetch_add(1, std::memory_order_relaxed);
                 const u32 type = R<u32>(ri), pflags = R<u32>(ri + 4);
+                switch (mode) {
+                case 1:
+                    TLG_C_PATH("a12f_blend_mode1", "property blend mode 1 type {}", type);
+                    break;
+                case 2:
+                    TLG_C_PATH("a12f_blend_mode2", "property blend mode 2 type {}", type);
+                    break;
+                case 3:
+                    TLG_C_PATH("a12f_blend_mode3", "property blend mode 3 type {}", type);
+                    break;
+                case 4:
+                    TLG_C_PATH("a12f_blend_mode4", "property blend mode 4 type {}", type);
+                    break;
+                case 5:
+                    TLG_C_PATH("a12f_blend_mode5", "property blend mode 5 type {}", type);
+                    break;
+                default:
+                    break;
+                }
                 const u64 slot = target + R<u32>(ri + 0x10);
                 const float w = R<float>(m + 0x5c);
                 const auto other = [&] {

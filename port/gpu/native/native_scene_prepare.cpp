@@ -13,6 +13,7 @@
 #include <nlohmann/json.hpp>
 
 #include "common/logging/log.h"
+#include "native/native_c_path.h"
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
 #include "native/native_scene_prepare.h"
@@ -300,6 +301,7 @@ void OverlayBatch(u64 batch) {
         if (R<u32>(vb + 0x48) + need > room) {
             if (R<u32>(vb + 0x40) == 2) {
                 CallA(0x01cea0e0, vb + 0x50, u64{(room + need) * stride});
+                TLG_C_PATH("a1bc_overlay_vb_growth", "overlay vertex ring grown to {:#x} bytes", (room + need) * stride);
                 if (const u64 old = R<u64>(vb + 0x38); old != 0) {
                     if (const u64 owner = R<u64>(R<u64>(Global(App)) + 0x48); owner != 0) {
                         CallA(0x01c45a70, owner, old);
@@ -351,6 +353,7 @@ void SceneRefs(u64 scene) {
     if (n == 0) {
         return;
     }
+    TLG_C_PATH("a1bc_ref_compaction", "reference list compaction ({} entries)", n);
     u32 i = 0;
     do {
         while (R<u64>(R<u64>(scene + 0x1d8) + 8ull * static_cast<s32>(i)) == 0) {

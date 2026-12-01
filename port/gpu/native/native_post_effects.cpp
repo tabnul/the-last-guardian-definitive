@@ -20,6 +20,7 @@
 #include <nlohmann/json.hpp>
 
 #include "common/logging/log.h"
+#include "native/native_c_path.h"
 #include "native/native_ctx_trace.h"
 #include "native/native_draw.h"
 #include "native/native_hooks.h"
@@ -1999,6 +2000,10 @@ SetupCounters smaa_setup, tile_setup;
 
 u64 PS4_SYSV_ABI SmaaSetup(u64 s, u64 w, u64 h, u64, u64, u64, u64, u64) {
     smaa_input.Observe(static_cast<u32>(w), static_cast<u32>(h), 0);
+    // start-up builds twice (1080p, then 4K); a third build is a size change during play
+    if (static std::atomic<u32> builds{0}; builds.fetch_add(1, std::memory_order_relaxed) >= 2) {
+        TLG_C_PATH("a10_smaa_rebuild", "rebuilt at {}x{} after {} presents", w, h, Core::DebugServer::PresentCount());
+    }
     if (LegacySetup("smaa")) {
         smaa_setup.fallback_calls.fetch_add(1, std::memory_order_relaxed);
         static const u64 original = Core::GuestHooks::OriginalEntry("SmaaResourceSetup");
@@ -2011,6 +2016,10 @@ u64 PS4_SYSV_ABI SmaaSetup(u64 s, u64 w, u64 h, u64, u64, u64, u64, u64) {
 }
 u64 PS4_SYSV_ABI TileSetup(u64 t, u64 w, u64 h, u64 flags, u64, u64, u64, u64) {
     tile_setup_input.Observe(static_cast<u32>(w), static_cast<u32>(h), static_cast<u32>(flags));
+    // start-up builds twice (1080p, then 4K); a third build is a size change during play
+    if (static std::atomic<u32> builds{0}; builds.fetch_add(1, std::memory_order_relaxed) >= 2) {
+        TLG_C_PATH("a10_tile_rebuild", "rebuilt at {}x{} after {} presents", w, h, Core::DebugServer::PresentCount());
+    }
     if (LegacySetup("tile")) {
         tile_setup.fallback_calls.fetch_add(1, std::memory_order_relaxed);
         static const u64 original = Core::GuestHooks::OriginalEntry("TileCullResourceSetup");

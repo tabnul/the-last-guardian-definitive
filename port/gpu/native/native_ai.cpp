@@ -16,6 +16,7 @@
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
+#include "native/native_c_path.h"
 #include "native/native_ai.h"
 #include "native/native_camera.h"
 #include "native/native_draw.h"
@@ -848,6 +849,7 @@ struct Action {
 /// array (+ 0x20, count + 0x28, lock + 0x34) does not already hold for the entity's link (+ 0x38 -> + 0x38, id + 0xc) is followed: the named object's
 /// contact component, its filters, the "Condor" chain body found by id, its distance against the kind's threshold, then the holder's chain lookup.
 Action Decide(u64 context, u64 entity, s64 k, u64 tcb) {
+    TLG_C_PATH("a14_contact_decision", "contact decision entity {:#x} name {}", entity, k);
     Action none;
     for (u32 c = 0; c < 5; ++c) {
         if (R<u32>(entity + 0x28c) != R<u32>(Global(ContactTable) + 8ull * c)) {
@@ -1006,10 +1008,12 @@ void Apply(const Action& a) {
         }
         W<u32>(items + 4ull * old, 0xcu);
         prep_push.fetch_add(1, std::memory_order_relaxed);
+        TLG_C_PATH("a14_contact_marker_push", "contact marker 0xc pushed");
     } else if (a.kind == 2) {
         const u32 slot = static_cast<u32>(CallG(0x014b8a40, R<u64>(a.component + 0x28), a.body + 0x130));
         CallG(0x014b9110, a.component, u64{R<u32>(Global(CallKindTable) + 4ull * slot)});
         prep_call.fetch_add(1, std::memory_order_relaxed);
+        TLG_C_PATH("a14_contact_chain_call", "contact chain body call");
     }
 }
 

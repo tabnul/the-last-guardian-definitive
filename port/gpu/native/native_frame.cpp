@@ -13,6 +13,7 @@
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
+#include "native/native_c_path.h"
 #include "native/native_draw.h"
 #include "native/native_frame.h"
 #include "native/native_hooks.h"
@@ -700,6 +701,9 @@ void Unquote(u64 arg, u64 out) {
 u64 MakeHeap(u64 record) {
     const u32 kind = R<u32>(record + 0x44);
     const bool space = kind == 1;
+    if (space) {
+        TLG_C_PATH("a16_space_heap", "memory record of kind 1 (a dlmalloc space of {:#x} bytes)", R<u32>(record + 0x48));
+    }
     if (kind > 1 || (space && R<u32>(record + 0x48) == 0)) {
         return 0;
     }
@@ -1000,6 +1004,9 @@ u64 PS4_SYSV_ABI AppRun(u64 app, u64 argc, u64 argv, u64, u64, u64, u64, u64) {
         }
         startup_user_heaps.store(user_count);
         if (user_count != 0) {
+            TLG_C_PATH("a16_user_heaps", "memory.cfg user heaps: {}", user_count);
+        }
+        if (user_count != 0) {
             keep = R<u64>(tcb - 0x40);
         }
         W<u8>(Global(HeapsMade), 1);
@@ -1134,13 +1141,18 @@ u64 PS4_SYSV_ABI AppRun(u64 app, u64 argc, u64 argv, u64, u64, u64, u64, u64) {
                 continue;
             }
             if (StrEq(arg, Global(0x025927b5))) { // -W: nothing here
+                TLG_C_PATH("a16_argument_w", "-W argument");
             } else if (StrEq(arg, Global(0x025927b8))) {
+                TLG_C_PATH("a16_argument_n", "-n argument");
                 W<u32>(app + 0x204, 0);
             } else if (StrEq(arg, Global(0x025927bb))) {
+                TLG_C_PATH("a16_argument_copy", "-copy argument");
                 W<u32>(app + 0x208, 1);
             } else if (StrEq(arg, Global(0x02595ac3))) {
+                TLG_C_PATH("a16_argument_reboot", "-reboot argument");
                 W<u32>(app + 0x20c, 1);
             } else if (StrEq(arg, Global(0x025927c1))) {
+                TLG_C_PATH("a16_argument_force2k", "-force2k argument");
                 W<u32>(app + 0x210, 1);
             }
             ++i;
@@ -1181,6 +1193,7 @@ u64 PS4_SYSV_ABI AppRun(u64 app, u64 argc, u64 argv, u64, u64, u64, u64, u64) {
         LoopBody(app, tcb);
     } else {
         startup_bails.fetch_add(1, std::memory_order_relaxed);
+        TLG_C_PATH("a16_startup_bail", "start-up did not finish");
         W<u64>(tcb - 0x40, saved);
     }
     // shutdown: log, app slot + 0x90, the object manager deleted, then (when the heaps were made) the six defaults dropped, frame events (1), every
@@ -1208,6 +1221,7 @@ u64 PS4_SYSV_ABI AppRun(u64 app, u64 argc, u64 argv, u64, u64, u64, u64, u64) {
         W<u32>(Global(0x069ae2c8), 0);
     }
     shutdowns.fetch_add(1, std::memory_order_relaxed);
+    TLG_C_PATH("a16_shutdown", "app shutdown");
     return (1ull << 63) | R<u32>(app + 0x1fc);
 }
 

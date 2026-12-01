@@ -2044,6 +2044,14 @@ u64 FindHandler(const char* name) {
     return 0;
 }
 
+/// A u32 of an App sub-object (App + `slot` -> + `field`) for the reports, 0 while the object is not made yet (a report asked for at boot
+/// read App + 0xf8 -> + 0x140 before it existed and crashed).
+u32 AppField32(u64 slot, u64 field) {
+    const u64 app = R<u64>(Global(App));
+    const u64 o = app != 0 ? R<u64>(app + slot) : 0;
+    return o != 0 ? R<u32>(o + field) : 0u;
+}
+
 nlohmann::json Report() {
     nlohmann::json gathered = nlohmann::json::array();
     // Task:Game (ghidra 0x01d0c3b0) calls app + 0x30's vtable + 0x30: named here so the next step knows its function
@@ -2073,18 +2081,18 @@ nlohmann::json Report() {
                         {"unload_body", {{"runs", runload_runs.load()}, {"expired", runload_expired.load()}, {"moved", runload_moved.load()}}}}},
             {"step", {{"runs", step_runs.load()}, {"jobs", step_jobs.load()}, {"gathered", gathered}}},
             {"modifier", {{"runs", modifier_runs.load()}, {"entries_stepped", modifier_items.load()}, {"entry_changes", modifier_moves.load()},
-                          {"live", {R<u32>(R<u64>(R<u64>(Global(App)) + 0xf8) + 0x140), R<u32>(R<u64>(R<u64>(Global(App)) + 0xf8) + 0x178)}}}},
+                          {"live", {AppField32(0xf8, 0x140), AppField32(0xf8, 0x178)}}}},
             {"event_handler", {{"runs", handler_runs.load()}, {"events", handler_events.load()},
                                {"actions", {handler_actions[0].load(), handler_actions[1].load(), handler_actions[2].load(), handler_actions[3].load(),
                                             handler_actions[4].load(), handler_actions[5].load()}}}},
             {"deferred_drain", {{"runs", drain_runs.load()}, {"released", drain_released.load()}, {"full", drain_full.load()}}},
             {"allocator_sweep", {{"runs", sweep_runs.load()}, {"dropped", sweep_dropped.load()}}},
             {"volumes", {{"runs", volume_runs.load()}, {"nodes", volume_nodes.load()}, {"big", volume_big.load()},
-                         {"pending", volume_pending.load()}, {"last_total", R<u32>(R<u64>(R<u64>(Global(App)) + 0x108) + 0x28)}}},
+                         {"pending", volume_pending.load()}, {"last_total", AppField32(0x108, 0x28)}}},
             {"transform", {{"runs", transform_runs.load()}, {"attached", transform_attach.load()}, {"nodes", transform_nodes.load()},
-                           {"jobs", transform_jobs.load()}, {"last_total", R<u32>(R<u64>(R<u64>(Global(App)) + 0x108) + 0x320)}}},
+                           {"jobs", transform_jobs.load()}, {"last_total", AppField32(0x108, 0x320)}}},
             {"events", {{"task", {event_task_runs.load(), event_added.load(), event_dropped.load()}},
-                        {"live", R<u32>(R<u64>(R<u64>(Global(App)) + 0xd0) + 0x38)},
+                        {"live", AppField32(0xd0, 0x38)},
                         {"pre_physics", {event_runs[0].load(), event_handlers[0].load()}},
                         {"begin_frame", {event_runs[1].load(), event_handlers[1].load()}}}}};
 }

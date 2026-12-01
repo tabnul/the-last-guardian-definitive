@@ -13,6 +13,7 @@
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
+#include "native/native_c_path.h"
 #include "native/native_hooks.h"
 #include "native/native_draw.h"
 #include "native/native_site_gen.h"
@@ -866,6 +867,7 @@ void Apply7(const Plan& p, Writer& w) {
 // counter `[[rsp + 0x40]]` is not zero (otherwise the engine runs it). The loop's second piece (0x01c4bea6 .. 0x01c4bfa8, shader 0x1798) is not reached in the default scene (0 per frame).
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 bool Scan8(MidContext* c, Plan& p, const char*& reason, bool& no_work) {
+    TLG_C_PATH("a6_begin_recording_loop_3", "site begin_recording_loop_3 reached");
     p.rsp = c->rsp;
     const u64 system = c->r13;
     const u64 holder = R<u64>(p.rsp + 0xa8);
@@ -952,6 +954,7 @@ void Apply8(const Plan& p, Writer& w) {
 }
 
 bool Scan9(MidContext* c, Plan& p, const char*& reason, bool& no_work) {
+    TLG_C_PATH("a6_begin_recording_loop_4", "site begin_recording_loop_4 reached");
     p.rsp = c->rsp;
     const u64 system = c->r12;
     const u64 holder = c->r15;

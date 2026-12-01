@@ -279,6 +279,7 @@
 #include <nlohmann/json.hpp>
 
 #include "common/logging/log.h"
+#include "native/native_c_path.h"
 #include "native/native_draw.h"
 #include "native/native_hooks.h"
 #include "native/native_render_scene.h"
@@ -4497,6 +4498,7 @@ u64 PS4_SYSV_ABI OverlayLists(GuestHooks::MidContext* c) {
         SetShader(R<u64>(rd + 0x2d8), 0x4690, R<u64>(rd + 0x9e8), 2);
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u32, u32)>(Global(0x01c70820))(rd, view, list.kind, list.flag);
         s27_lists.fetch_add(1, std::memory_order_relaxed);
+        TLG_C_PATH("a6b_s27_overlay_list", "S27 in-world overlay list + {:#x}: {} entries", list.count, R<u32>(view + list.count));
     }
     c->r10 = view;
     c->r12 = e;

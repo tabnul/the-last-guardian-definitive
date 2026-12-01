@@ -18,6 +18,7 @@
 #include <nlohmann/json.hpp>
 
 #include "common/logging/log.h"
+#include "native/native_c_path.h"
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
 #include "native/native_scene_draw.h"
@@ -1866,6 +1867,7 @@ void BatchConstants(u64 fd, u64 obj, u64 v, u64 head, bool near) {
         }
     } else {
         constants_engine.fetch_add(1, std::memory_order_relaxed);
+        TLG_C_PATH("a1_billboard_constants", "billboard batch constants (object flags {:#x}), engine function", flags);
         CallA(0x01e03e40, fd, obj, v, head, u64{near ? 1u : 0u});
         return;
     }
@@ -3112,6 +3114,9 @@ void PrimsCall(u64 p, u64 fd, u64 cam) {
     prim_runs.fetch_add(1, std::memory_order_relaxed);
     if (Off("prims") || !PrimsSupported(p)) {
         prim_engine.fetch_add(1, std::memory_order_relaxed);
+        if (!Off("prims")) {
+            TLG_C_PATH("a1_debug_prims", "debug primitive section or custom-font text, engine function");
+        }
         CallA(0x01cecd60, p, fd, cam);
         return;
     }

@@ -15,6 +15,7 @@
 #include <immintrin.h>
 #include <nlohmann/json.hpp>
 
+#include "native/native_c_path.h"
 #include "native/native_guest.h"
 #include "native/native_scene_cull.h"
 
@@ -796,6 +797,7 @@ void CascadeSetupOurs(u64 e, u64 cam, u64 sun, u64 o) {
     }
     if (R<u32>(e + 0x110) != 0) {
         cascade_drops.fetch_add(1, std::memory_order_relaxed);
+        TLG_C_PATH("a3_cached_shadow_drop", "cascade setup: cached shadow dropped (env + 0x110)");
         Release(std::atomic_ref<u64>(*reinterpret_cast<u64*>(e + 0x70)).exchange(0));
         Release(std::atomic_ref<u64>(*reinterpret_cast<u64*>(e + 0x78)).exchange(0));
         Zero(o + 0x258, 0x10);
@@ -1831,6 +1833,7 @@ void LightView(u64 p, u64 light, u32 index) {
         W<u8>(light + 0x241, R<u8>(light + 0x241) | 8);
     }
     cached_views.fetch_add(1, std::memory_order_relaxed);
+    TLG_C_PATH("a3_cached_light_shadow", "cached light shadow view for light {:#x}", light);
     const u64 m = NewView(p);
     W<u64>(m + 0x130, R<u64>(light + 0x3a0));
     Copy(m + 0x10, R<u64>(light + 0x398) + 0x280, 0x40);
@@ -1997,6 +2000,7 @@ void CullViews(u64 p) {
             continue;
         }
         extra_views.fetch_add(1, std::memory_order_relaxed);
+        TLG_C_PATH("a3_extra_camera_view", "extra camera view");
         const u64 item_stamp = R<u64>(item + 0x60), item_cam = R<u64>(item + 0x68);
         const u64 w = NewView(p);
         Link(p + 0x1bb28, p + 0x1bb30, w);

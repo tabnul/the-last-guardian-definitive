@@ -1009,7 +1009,7 @@ void Note(const std::string& kind, const std::string& detail) {
         file << line;
     }
     TLG_LOG(RUNTIME, Error, "rare event {} (#{}), saved in user/log/rare_events.txt: {}", kind, n, detail);
-    if (n == 1) {
+    if (n == 1 && DebugServer::PresentCount() != 0) { // before the first frame the reports would read game state not made yet (crashed at boot)
         DebugServer::snapshot_now.store(true);
     }
 }

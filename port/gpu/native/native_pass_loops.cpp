@@ -16,6 +16,7 @@
 #include <nlohmann/json.hpp>
 
 #include "common/logging/log.h"
+#include "native/native_c_path.h"
 #include "native/native_ctx_trace.h"
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
@@ -548,6 +549,7 @@ void ShadowSlotPass(u64 rd, u64 view, s32 kind) {
 /// scale + 4; constant slots + 0x290 / + 0x310 = + 0x2db0), bit 1: per part texture (part + 8 through 0x01c59060, its + 0x48 view as SRV;
 /// a part without one is not drawn).
 void IndexedAutoPasses(u64 rd, u64 view, s32 kind, u32 flags) {
+    TLG_C_PATH("a5b_indexed_auto", "indexed / auto list pass kind {:#x} flags {}", kind, flags);
     const u64 list = view + 0x478 + 0x18 * static_cast<s64>(kind);
     if (R<u32>(list + 8) != 0) {
         u64 prev = 0;

@@ -15,6 +15,7 @@
 #include <vector>
 #include <nlohmann/json.hpp>
 
+#include "native/native_c_path.h"
 #include "native/native_draw.h"
 #include "native/native_hooks.h"
 #include "native/native_readbacks.h"
@@ -806,6 +807,7 @@ u64 GetFlipStaging(u64 owner, u32 width, u32 height) {
 }
 
 u64 PS4_SYSV_ABI ReadbackImageFlipped(u64 owner, u64 request, u64 subresource, u64 output, u64, u64, u64 caller, u64) {
+    TLG_C_PATH("a11_readback_image_flipped", "ComputeInterface readback from {:#x}", caller);
     if (!UseComputeReplacement(flipped_stats, caller)) {
         return 0;
     }
@@ -855,6 +857,7 @@ u64 PS4_SYSV_ABI ReadbackImageFlipped(u64 owner, u64 request, u64 subresource, u
 }
 
 u64 PS4_SYSV_ABI MapReadThreeBuffers(u64, u64 request, u64 first, u64 second, u64 third, u64, u64 caller, u64) {
+    TLG_C_PATH("a11_map_read_three_buffers", "ComputeInterface readback from {:#x}", caller);
     if (!UseComputeReplacement(triple_stats, caller)) {
         return 0;
     }
@@ -876,6 +879,7 @@ u64 PS4_SYSV_ABI MapReadThreeBuffers(u64, u64 request, u64 first, u64 second, u6
 }
 
 u64 PS4_SYSV_ABI CopyMapTwoResources(u64, u64 first, u64 second, u64, u64, u64, u64 caller, u64) {
+    TLG_C_PATH("a11_copy_map_two_resources", "ComputeInterface readback from {:#x}", caller);
     if (!UseComputeReplacement(pair_stats, caller)) {
         return 0;
     }
@@ -896,6 +900,7 @@ u64 PS4_SYSV_ABI CopyMapTwoResources(u64, u64 first, u64 second, u64, u64, u64, 
 }
 
 u64 PS4_SYSV_ABI DispatchAndReadback512K(u64 owner, u64 value, u64 output, u64, u64, u64, u64 caller, u64) {
+    TLG_C_PATH("a11_dispatch_readback_512k", "ComputeInterface readback from {:#x}", caller);
     if (!UseComputeReplacement(dispatch_stats, caller)) {
         return 0;
     }

@@ -18,6 +18,7 @@
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
+#include "native/native_c_path.h"
 #include "native/native_camera.h"
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
@@ -524,6 +525,7 @@ void CamRun::Events() {
     const auto pop = [&] { return static_cast<u32>(CallA(0x013c8d70, P(0xff0), reinterpret_cast<u64>(&ev))) != 0; };
     while (pop()) {
         cam_events.fetch_add(1, std::memory_order_relaxed);
+        TLG_C_PATH("a14_camera_event", "camera event kind {:#x}", G::R<u32>(ev + 0xc));
         const u32 kind = G::R<u32>(ev + 0xc);
         if (kind == G::R<u32>(Global(0x06876f20))) {
             CallA(0x0127f000, c + 0x1220, ev + 0x14);
@@ -1379,6 +1381,7 @@ void CamRun::Probes() {
         }
         m.W<u64>(e + 0xdc, 0x200000001ull);
         if ((m.R<u8>(c + 0x113c) & 1) != 0 && !m.dry) { // debug view: the probe's screen box
+            TLG_C_PATH("a14_camera_debug_boxes", "camera debug probe boxes");
             const u32 vis_color = visible ? 0xffffb010u : 0xffff0000u;
             u32 color = blocked ? 0xfff050ffu : 0xff00ff00u;
             if (dist >= near) {
@@ -1577,6 +1580,9 @@ struct AfterRun {
                     if (G::R<u8>(out[1]) == 2) {
                         to_next = false;
                         after_clip_done.fetch_add(m.dry ? 0 : 1, std::memory_order_relaxed);
+                        if (!m.dry) {
+                            TLG_C_PATH("a14_camera_clip_done", "camera clip done");
+                        }
                         if ((flags & 2) != 0) {
                             if ((flags & 4) != 0) {
                                 m.W<u32>(c + 0x194, flags & ~4u);
@@ -1607,6 +1613,7 @@ struct AfterRun {
                         return;
                     }
                     after_next.fetch_add(1, std::memory_order_relaxed);
+                    TLG_C_PATH("a14_camera_anim_next", "CamAnimNext");
                     const u32 pick = (m.R<u8>(c + 0x96c) & 1) != 0 ? 3 : (m.R<u32>(c + 0x968) + 1) % 3;
                     m.W<u32>(c + 0x968, pick);
                     m.W<u32>(c + 0x718, 1);
@@ -1626,6 +1633,7 @@ struct AfterRun {
                         return;
                     }
                     after_reset.fetch_add(1, std::memory_order_relaxed);
+                    TLG_C_PATH("a14_camera_anim_reset", "camera anim reset");
                     const u32 want = G::R<u32>(Global(0x068770a4));
                     G::NameSet(c + 0x710, want);
                     G::NameSet(m.R<u64>(c + 0x2b8) + 0x88, want);
@@ -2081,6 +2089,7 @@ void PhysicsLoop(bool dry, std::vector<u64>& picked) {
 u64 PS4_SYSV_ABI BridgeCopy(u64 o, u64) {
     if (const u64 body = G::R<u64>(o + 0x28); body != 0) {
         bridge_copies.fetch_add(1, std::memory_order_relaxed);
+        TLG_C_PATH("a14_bridge_body", "bridge object {:#x} with body {:#x}", o, body);
         G::W<u64>(o + 0x30, G::R<u64>(body + 0x120));
         G::W<u64>(o + 0x38, G::R<u64>(body + 0x128));
         G::W<u64>(o + 0x40, G::R<u64>(body + 0x140));
@@ -2261,6 +2270,9 @@ u64 PS4_SYSV_ABI SensorDelayPost(u64, u64, u64, u64, u64, u64, u64, u64) {
         return 1;
     }
     DelayLoop(false, picked);
+    if (!picked.empty()) {
+        TLG_C_PATH("a14_delay_sensor", "delay sensors {}", picked.size());
+    }
     sensor_runs[3].fetch_add(1, std::memory_order_relaxed);
     sensor_calls[3].fetch_add(picked.size(), std::memory_order_relaxed);
     return 1;

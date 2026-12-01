@@ -100,6 +100,7 @@
 #include <nlohmann/json.hpp>
 
 #include "common/logging/log.h"
+#include "native/native_c_path.h"
 #include "native/native_draw.h"
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
@@ -351,6 +352,7 @@ void GatherDynTextures(u64 out) {
         if (R<u32>(t + 8) == 1 && (R<u8>(t + 0x16) & 2) != 0) {
             RemoveDynTexture(list, static_cast<u32>(i));
             dyntex_dropped.fetch_add(1, std::memory_order_relaxed);
+            TLG_C_PATH("a4rest_dyntex_removal", "dynamic texture {:#x} removed (only the list held it)", t);
             --i;
             continue;
         }
@@ -485,6 +487,7 @@ void RebuildTargets(u64 rd, u64 main, u64 sp, u64 frame_data) {
     const u32 w = display & 0xffff, h = (display >> 16) & 0xffff;
     const u8 hdr = R<u8>(rd + 0x18a51);
     if (R<u8>(rd + 0x18a52) != hdr) {
+        TLG_C_PATH("a4rest_display_mode", "display mode change (HDR {})", hdr);
         DisplayMode(rd, sp, hdr != 0, display);
         W<u8>(rd + 0x18a52, R<u8>(rd + 0x18a51));
     }
@@ -544,6 +547,7 @@ u64 TargetsAndEnv(GuestHooks::MidContext* c, u64 rd, u64 main) {
     }
     if (reinterpret_cast<EnvFn>(Global(DefaultEnvTexture))(rd, R<u64>(main + 0x290)) == 0) {
         env_missing.fetch_add(1, std::memory_order_relaxed);
+        TLG_C_PATH("a4rest_env_missing", "default environment missing");
     }
     c->rbx = c->rdi = rd;
     c->r12 = main + 0x290;
@@ -686,6 +690,7 @@ void Topology(u64 ctx, u32 topology) {
     }
 }
 void BorderQuad(u64 rd, float a, float b, float c, float d) {
+    TLG_C_PATH("a4h_border_quad", "spot shadow atlas border quad");
     W<float>(rd + 0x4590, a);
     W<float>(rd + 0x4594, b);
     W<float>(rd + 0x4598, c);
@@ -825,6 +830,7 @@ u64 PS4_SYSV_ABI ComputeList(GuestHooks::MidContext* c) {
         return Global(ComputeListEnd);
     }
     const u64 list = R<u64>(frame_data + 0x31e78);
+    TLG_C_PATH("a4i_compute_list", "main-view compute list: {} entries", R<u32>(frame_data + 0x31e80));
     for (u32 i = 0; i < R<u32>(frame_data + 0x31e80); ++i) {
         const u64 entry = R<u64>(list + 8ull * i);
         const u64 holder = R<u64>(entry + 0x288);
