@@ -78,6 +78,7 @@ void NoteQueryGen();
 /// (a live read stage 2 must publish). Image index set at the RenderScene calls (capture on the render thread and the pass workers inside it).
 void TwinImage(u32 image); ///< 0 = the tick's first image, 1 = the second, ~0u = outside
 void TwinRead(u32 site, u64 address, u64 size);
+void TwinPass(u64 dsv, u64 rtv0); ///< the pass of the draws captured next on this thread (its depth / first colour target): the census per pass
 [[nodiscard]] bool TwinCensusOn();
 
 } // namespace Core::TestDelay

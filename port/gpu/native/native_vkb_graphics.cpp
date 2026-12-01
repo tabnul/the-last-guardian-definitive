@@ -2036,6 +2036,9 @@ bool AaDrawJitter(u64 ctx, const Variant& v, const VkbVulkan::FixedState& fixed,
 }
 
 void Record(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u64 a1, u64 a2, u64 a3) {
+    if (Core::TestDelay::TwinCensusOn()) [[unlikely]] { // stage 2 census per pass
+        Core::TestDelay::TwinPass(Rd<u64>(ctx, CtxDepthStencilView), Rd<u64>(ctx, CtxRenderTargets));
+    }
     if (Core::Vkb::FillReadersOn() || Core::Vkb::R3dTraceSize() != 0) {
         Core::Vkb::CensusTag((v.has_ps && v.ps.info ? v.ps.info->pgm_hash : 0x10000000000ull) | (v.vs.info ? u64{v.vs.info->pgm_hash} << 32 : 0)); // note 49 census: a draw, its pixel shader (debug R3d trace: vertex shader above)
     }
@@ -3288,6 +3291,9 @@ inline void BatchCutIfFull() {
     }
 }
 bool LeanAppend(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u64 a1, u64 a2, u64 a3) {
+    if (Core::TestDelay::TwinCensusOn()) [[unlikely]] { // stage 2 census per pass
+        Core::TestDelay::TwinPass(Rd<u64>(ctx, CtxDepthStencilView), Rd<u64>(ctx, CtxRenderTargets));
+    }
     // issue 134: with AA on, the lean path takes the job path's jitter decision (AaDrawJitter, same game order); before, AA sent every draw down the job path (DLAA
     // and FSR 3.1 condor 112 fps against 120 with AA off, the GPU half idle). The motion pass and SMAA stay on the job path (their recording-time notes).
     // TLG_VKB_AA_LEAN=0: the old rule (no lean draws with AA on)

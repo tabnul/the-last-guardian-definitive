@@ -72,6 +72,14 @@ std::atomic<bool> twin_census{false};
 std::atomic<u32> twin_image{~0u};
 std::mutex twin_mutex;
 std::unordered_map<u64, u64> twin_first; ///< key -> hash seen in the tick's first image
+struct TwinPassStats {
+    u64 dsv = 0, rtv0 = 0;
+    u64 reads[2]{}, ticks[2]{}, last_tick[2]{~0ull, ~0ull};
+    u64 same = 0, missing = 0, moved = 0;
+};
+std::unordered_map<u64, TwinPassStats> twin_passes; ///< pass key -> counts over the run
+u64 twin_tick = 0;
+thread_local u64 t_twin_dsv = 0, t_twin_rtv0 = 0;
 std::unordered_set<u64> twin_hashes; ///< (site, hash) seen in the first image: a key missing in image 1 whose bytes image 0 had elsewhere = moved
 constexpr u32 TwinSites = 8;
 std::array<std::atomic<u64>, TwinSites> c_tw_first{}, c_tw_same{}, c_tw_differ{}, c_tw_missing{}, c_tw_moved{}, c_tw_bytes_differ{};
@@ -291,6 +299,22 @@ nlohmann::json ReportJson() {
                              {"bytes_differ", c_tw_bytes_differ[k].load()}});
         }
         j["twin_census"] = sites;
+        std::vector<const TwinPassStats*> list;
+        {
+            std::scoped_lock lock{twin_mutex};
+            for (const auto& [k, ps] : twin_passes) {
+                list.push_back(&ps);
+            }
+            std::sort(list.begin(), list.end(), [](const TwinPassStats* a, const TwinPassStats* b) { return a->reads[0] + a->reads[1] > b->reads[0] + b->reads[1]; });
+            nlohmann::json passes = nlohmann::json::array();
+            for (size_t i = 0; i < list.size() && i < 32; ++i) {
+                const TwinPassStats& ps = *list[i];
+                passes.push_back({{"dsv", ps.dsv}, {"rtv0", ps.rtv0}, {"reads0", ps.reads[0]}, {"reads1", ps.reads[1]}, {"ticks0", ps.ticks[0]}, {"ticks1", ps.ticks[1]},
+                                  {"same", ps.same}, {"missing", ps.missing}, {"moved", ps.moved}});
+            }
+            j["twin_passes"] = passes;
+            j["twin_ticks"] = twin_tick;
+        }
     }
     j["ids"] = {{"ticks", c_ticks.load()}, {"images", c_images.load()}, {"query_gens", c_query_gens.load()}, {"flips", c_flips.load()}};
     j["k7"] = {{"on", k7_on.load()}, {"cap_us", k7_cap_us.load()}, {"gates", c_k7_gates.load()}, {"waits", c_k7_waits.load()}, {"wait_us", c_k7_wait_us.load()},
@@ -364,6 +388,11 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
         const bool on = it->second == "1";
         twin_census.store(on, std::memory_order_relaxed);
         if (on) {
+            {
+                std::scoped_lock lock{twin_mutex};
+                twin_passes.clear();
+                twin_tick = 0;
+            }
             twin_on.store(true, std::memory_order_relaxed);
         }
     }
@@ -743,8 +772,13 @@ void TwinImage(u32 image) {
         std::scoped_lock lock{twin_mutex};
         twin_first.clear();
         twin_hashes.clear();
+        ++twin_tick;
     }
     twin_image.store(image, std::memory_order_release);
+}
+
+void TwinPass(u64 dsv, u64 rtv0) {
+    t_twin_dsv = dsv, t_twin_rtv0 = rtv0;
 }
 
 void TwinRead(u32 site, u64 address, u64 size) {
@@ -769,6 +803,12 @@ void TwinRead(u32 site, u64 address, u64 size) {
     }
     const u64 key = (address * 0x9e3779b97f4a7c15ull) ^ (size << 40) ^ (u64{site} << 60);
     std::scoped_lock lock{twin_mutex};
+    TwinPassStats& ps = twin_passes[(t_twin_dsv * 0x9e3779b97f4a7c15ull) ^ t_twin_rtv0];
+    ps.dsv = t_twin_dsv, ps.rtv0 = t_twin_rtv0;
+    ps.reads[image]++;
+    if (ps.last_tick[image] != twin_tick) {
+        ps.last_tick[image] = twin_tick, ps.ticks[image]++;
+    }
     if (image == 0) {
         twin_first[key] = h;
         twin_hashes.insert(h ^ (u64{site} << 60));
@@ -778,11 +818,14 @@ void TwinRead(u32 site, u64 address, u64 size) {
     const auto it = twin_first.find(key);
     if (it == twin_first.end()) {
         c_tw_missing[site].fetch_add(1, std::memory_order_relaxed);
+        ps.missing++;
         if (twin_hashes.contains(h ^ (u64{site} << 60))) {
+            ps.moved++;
             c_tw_moved[site].fetch_add(1, std::memory_order_relaxed); // same bytes at another address (ring slot per image)
         }
     } else if (it->second == h) {
         c_tw_same[site].fetch_add(1, std::memory_order_relaxed);
+        ps.same++;
     } else {
         c_tw_differ[site].fetch_add(1, std::memory_order_relaxed);
         c_tw_bytes_differ[site].fetch_add(n, std::memory_order_relaxed);
