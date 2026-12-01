@@ -49,6 +49,9 @@ bool ArenaRange(u64& base, u64& bytes);
 /// whatever of theirs is not address-less takes arena memory
 bool ArenaSite(u64 caller);
 void CountArenaSite(u32 which);
+/// Level 7: every other engine GPU allocation takes arena memory, except callers named in TLG_A18_L7_SKIP=<hex>,<hex>,... (debug: a bisect keeps them in
+/// the PS4 heaps). The arena counts as engine memory for the backend's pointer checks (guest_heap.h own_low / own_high).
+bool Level7Site(u64 caller);
 void CountRedirectedRead(bool async, u64 bytes);
 
 /// Debug stages: 0 loader create calls seen, 1 marked file textures, 2 2D inits under the mark, 3 2D inits that qualify, 4 phantom allocations asked

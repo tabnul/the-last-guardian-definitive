@@ -12726,7 +12726,7 @@ u64 PS4_SYSV_ABI GpuAlloc(u64 device, u64 size, u64 alignment, u64 type, u64 a4,
     }
     // level 6: every other texture / buffer allocation (garlic or onion) takes memory of our arena: out of the PS4 block, CPU and GPU see it as before
     // level 7: every engine GPU allocation (the device ring, context heaps, queries, shader code too): the PS4 GPU heaps are no longer used
-    if ((Core::A18::NoGuestLevel() >= 6 && Core::A18::ArenaSite(ret - ImageBase() + 0x1000000)) || Core::A18::NoGuestLevel() >= 7) {
+    if ((Core::A18::NoGuestLevel() >= 6 && Core::A18::ArenaSite(ret - ImageBase() + 0x1000000)) || (Core::A18::NoGuestLevel() >= 7 && Core::A18::Level7Site(ret - ImageBase() + 0x1000000))) {
         if (const u64 own = Core::A18::ArenaAlloc(size & 0xffffffffull, alignment & 0xffffffffull); own != 0) {
             Core::A18::CountArenaSite(Which);
             std::atomic_ref<u64>(*reinterpret_cast<u64*>(device + (Which == 0 ? 0x10098 : 0x100a8))).fetch_add(1);

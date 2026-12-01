@@ -17,6 +17,7 @@
 
 #include "common/logging/log.h"
 #include "native/native_a18_phantom.h"
+#include "native/shadps4/core/guest_heap.h"
 
 namespace Core::A18 {
 namespace {
@@ -99,6 +100,9 @@ bool TryReserve(u64& best_base, u64& best_size) {
                         arena_base = reinterpret_cast<u64>(a);
                         arena_end = arena_base + arena;
                         arena_free[arena_base] = arena;
+                        // engine memory now: the backend's pointer checks (guest_heap.h) accept it (level 7 puts shader blocks and engine objects here)
+                        Core::g_guest_heap.own_low = arena_base;
+                        Core::g_guest_heap.own_high = arena_end;
                         LOG_INFO(Render_Vulkan, "A18: arena {:#x}..{:#x} committed ({} MB)", arena_base, arena_end, arena >> 20);
                     }
                 }
@@ -221,6 +225,24 @@ bool ArenaSite(u64 caller) {
 }
 void CountArenaSite(u32 which) {
     c_arena_site[which & 1].fetch_add(1, std::memory_order_relaxed);
+}
+bool Level7Site(u64 caller) {
+    static const std::vector<u64> skip = [] { // debug: TLG_A18_L7_SKIP=<hex>,<hex>,... callers kept in PS4 memory at level 7
+        std::vector<u64> out;
+        if (const char* e = std::getenv("TLG_A18_L7_SKIP")) {
+            for (const char* p = e; *p != 0;) {
+                char* end = nullptr;
+                const u64 v = std::strtoull(p, &end, 16);
+                if (end == p) {
+                    break;
+                }
+                out.push_back(v);
+                p = *end == ',' ? end + 1 : end;
+            }
+        }
+        return out;
+    }();
+    return std::find(skip.begin(), skip.end(), caller) == skip.end();
 }
 bool ArenaRange(u64& base, u64& bytes) {
     if (arena_base == 0) {
