@@ -7,6 +7,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <vector>
 #include <atomic>
 #include <cstdlib>
 #include <map>
@@ -30,13 +31,15 @@ u64 live_bytes = 0, peak_bytes = 0;
 std::atomic<u64> c_allocs{0}, c_frees{0}, c_full{0}, c_memsets{0}, c_payloads{0}, c_payload_bytes{0}, c_payload_short{0}, c_uploads{0},
     c_unmatched{0}, c_refused{0};
 std::atomic<u64> c_stage[5]{};
+std::atomic<u64> c_reason[8]{};
+constexpr const char* ReasonNames[8] = {"array", "cube", "samples", "uav_bind", "external", "initial_data", "volume_or_1d", "array_or_cube_taken"};
 thread_local bool t_file_texture = false;
 thread_local bool t_phantom_next = false;
 
 /// Reserves the range below 1 TB (a T# base holds 40 bits): the free hole the process has there (VirtualQuery) with the highest start, up to 32 GB of it
-/// (at least 4 GB). The emulator reserves most of the guest space, so fixed bases are not free.
+/// (at least 4 GB, else the largest hole of 1 GB or more). The emulator reserves most of the guest space, so fixed bases are not free.
 void Reserve() {
-    u64 best_base = 0, best_size = 0;
+    u64 best_base = 0, best_size = 0, big_base = 0, big_size = 0;
     MEMORY_BASIC_INFORMATION info{};
     for (u64 at = 0x10000; at < (1ull << 40) && VirtualQuery(reinterpret_cast<void*>(at), &info, sizeof(info)) != 0;
          at = reinterpret_cast<u64>(info.BaseAddress) + info.RegionSize) {
@@ -48,6 +51,12 @@ void Reserve() {
         if (end > start && end - start >= (4ull << 30)) {
             best_base = start, best_size = end - start; // the last (highest) hole wins
         }
+        if (end > start && end - start >= (1ull << 30) && end - start > big_size) {
+            big_base = start, big_size = end - start; // else the largest of 1 GB or more (2026-12-01: this build leaves no 4 GB hole; the largest is ~3.8 GB)
+        }
+    }
+    if (best_size == 0) {
+        best_base = big_base, best_size = big_size;
     }
     if (best_size != 0) {
         const u64 size = std::min(best_size, RangeBytes);
@@ -61,16 +70,31 @@ void Reserve() {
         }
     }
     LOG_ERROR(Render_Vulkan, "A18: no free hole of 4 GB or more below 1 TB (largest high hole {:#x} + {:#x}): textures keep their guest memory", best_base, best_size);
+    // the free holes below 1 TB, largest first (debug: why the range could not be had)
+    std::vector<std::pair<u64, u64>> holes;
+    for (u64 at = 0x10000; at < (1ull << 40) && VirtualQuery(reinterpret_cast<void*>(at), &info, sizeof(info)) != 0;
+         at = reinterpret_cast<u64>(info.BaseAddress) + info.RegionSize) {
+        if (info.State == MEM_FREE && info.RegionSize >= (64ull << 20)) {
+            holes.push_back({info.RegionSize, reinterpret_cast<u64>(info.BaseAddress)});
+        }
+    }
+    std::sort(holes.rbegin(), holes.rend());
+    for (size_t i = 0; i < holes.size() && i < 8; ++i) {
+        LOG_ERROR(Render_Vulkan, "A18: free hole {:#x} + {:#x} ({} MB)", holes[i].second, holes[i].first, holes[i].first >> 20);
+    }
 }
 
 } // namespace
 
-bool NoGuestOn() {
-    static const bool on = [] {
+int NoGuestLevel() {
+    static const int level = [] {
         const char* e = std::getenv("TLG_VKB_A18_NO_GUEST");
-        return e != nullptr && e[0] == '1';
+        return e != nullptr && e[0] >= '1' && e[0] <= '9' ? e[0] - '0' : 0;
     }();
-    return on;
+    return level;
+}
+bool NoGuestOn() {
+    return NoGuestLevel() >= 1;
 }
 
 bool IsPhantom(u64 address) {
@@ -157,6 +181,9 @@ bool TakePhantomNext() {
 void CountStage(int stage) {
     c_stage[stage].fetch_add(1, std::memory_order_relaxed);
 }
+void CountReason(int reason) {
+    c_reason[reason].fetch_add(1, std::memory_order_relaxed);
+}
 void CountMemsetSkipped() {
     c_memsets.fetch_add(1, std::memory_order_relaxed);
 }
@@ -183,6 +210,10 @@ nlohmann::json Report() {
     out["guest_bytes_saved"] = {{"live", live_bytes}, {"peak", peak_bytes}};
     out["zero_fills_skipped"] = c_memsets.load();
     out["stages"] = {c_stage[0].load(), c_stage[1].load(), c_stage[2].load(), c_stage[3].load(), c_stage[4].load()};
+    out["level"] = NoGuestLevel();
+    for (int i = 0; i < 8; ++i) {
+        out["not_plain_2d"][ReasonNames[i]] = c_reason[i].load();
+    }
     out["payload_reads"] = {{"reads", c_payloads.load()}, {"bytes", c_payload_bytes.load()}, {"short", c_payload_short.load()}};
     out["uploads"] = {{"from_payload", c_uploads.load()}, {"unmatched", c_unmatched.load()}, {"guest_reads_refused", c_refused.load()}};
     return out;

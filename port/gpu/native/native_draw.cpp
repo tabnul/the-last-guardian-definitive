@@ -11858,6 +11858,9 @@ u64 PS4_SYSV_ABI ResourceTextureInitAnnounced(u64 object, u64 a1, u64 a2, u64 a3
     }
     if constexpr (Kind != 1) {
         // the 1D and 3D hooks sit on the creation functions (device, description, initial data, out), not on the object's initialization: the texture is `*out` after the call
+        if (Core::A18::NoGuestOn() && Core::A18::FileTexture()) {
+            Core::A18::CountReason(6);
+        }
         t_last_garlic_address = 0;
         const u64 created_result = reinterpret_cast<GuestFunction6>(original)(object, a1, a2, a3, a4, a5);
         Guarded([&]() -> u64 {
@@ -11873,13 +11876,27 @@ u64 PS4_SYSV_ABI ResourceTextureInitAnnounced(u64 object, u64 a1, u64 a2, u64 a3
     }
     // A18 step 2: a file texture without the UAV flag that is a plain 2D texture (description a1: one layer + 0xc, one sample + 0x14, no UAV bind + 0x20 bit 0x80,
     // not a cube / external memory + 0x28 bits 0x4 / 0x80000; no initial data a2) gets an address that owns no memory (native_a18_phantom.cpp)
+    // level 2 (piece 2): 2D arrays and cubes too (the payload holds every layer in the guest layout, which the payload upload copies as it would from memory)
     if (Core::A18::NoGuestOn() && Core::A18::FileTexture()) {
         Core::A18::CountStage(2);
-    }
-    if (Core::A18::NoGuestOn() && Core::A18::FileTexture() && a2 == 0 && a1 != 0 && Rd<u32>(a1, 0xc) == 1 && Rd<u32>(a1, 0x14) == 1 && (Rd<u32>(a1, 0x20) & 0x80) == 0 &&
-        (Rd<u32>(a1, 0x28) & (0x4 | 0x80000)) == 0) {
-        Core::A18::SetPhantomNext(true);
-        Core::A18::CountStage(3);
+        if (a1 != 0) {
+            const u32 layers = Rd<u32>(a1, 0xc), misc = Rd<u32>(a1, 0x28);
+            const bool array = layers != 1, cube = (misc & 0x4) != 0, samples = Rd<u32>(a1, 0x14) != 1, uav = (Rd<u32>(a1, 0x20) & 0x80) != 0,
+                       external = (misc & 0x80000) != 0, initial = a2 != 0;
+            const bool level2 = Core::A18::NoGuestLevel() >= 2;
+            for (const auto& [why, reason] : std::initializer_list<std::pair<bool, int>>{{array, 0}, {cube, 1}, {samples, 2}, {uav, 3}, {external, 4}, {initial, 5}}) {
+                if (why) {
+                    Core::A18::CountReason(reason);
+                }
+            }
+            if (!samples && !uav && !external && !initial && (level2 || (!array && !cube))) {
+                Core::A18::SetPhantomNext(true);
+                Core::A18::CountStage(3);
+                if (array || cube) {
+                    Core::A18::CountReason(7);
+                }
+            }
+        }
     }
     const u64 result = reinterpret_cast<GuestFunction6>(original)(object, a1, a2, a3, a4, a5);
     Core::A18::SetPhantomNext(false);
