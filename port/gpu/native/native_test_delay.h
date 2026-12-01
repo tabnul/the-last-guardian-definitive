@@ -57,4 +57,10 @@ void AtTaskStart(u32 id);
 [[nodiscard]] bool SchedAll();
 void NoteSchedPoll(u32 moved);
 
+/// Bound for running two engine tasks side by side (design review section 24, /test_delay?drop_dep=<task vtable>:<input vtable>+...; Ghidra
+/// addresses, hex): the poll treats the input task as finished as soon as the input's own inputs are finished (the two run side by side, not
+/// free). Implies sched_all. The game's data may not allow it: results in that window may be wrong. Kill experiment only.
+[[nodiscard]] bool DropDepsOn();
+[[nodiscard]] bool DropDep(u64 task_vtable, u64 input_vtable);
+
 } // namespace Core::TestDelay

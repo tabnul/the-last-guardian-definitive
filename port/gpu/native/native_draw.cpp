@@ -7332,6 +7332,12 @@ u64 SchedPollAll(u64 m) {
     const auto rd32 = [](u64 address) { return *reinterpret_cast<const volatile u32*>(address); };
     const auto rd64 = [](u64 address) { return *reinterpret_cast<const volatile u64*>(address); };
     const auto wr64 = [](u64 address, u64 value) { *reinterpret_cast<volatile u64*>(address) = value; };
+    const bool drops = Core::TestDelay::DropDepsOn();
+    const u64 base = ImageBase();
+    const auto vtable_of = [&](u64 object) -> u64 {
+        const u64 vt = rd64(object);
+        return vt >= base && vt < base + 0x4000000 ? vt - base + 0x1000000 : 0;
+    };
     u32 moved = 0;
     u64 prev = 0;
     u64 node = rd64(m + 0x58);
@@ -7339,11 +7345,23 @@ u64 SchedPollAll(u64 m) {
         const u64 next = rd64(node + 0x90);
         const u64 deps = rd64(node + 0x40);
         const u32 count = rd32(node + 0x48);
+        const auto finished = [&](u64 dep) {
+            const u32 pending = rd32(dep + 0x78);
+            return rd32(dep + 0x80) == 3 ? pending == 1 : pending == 0;
+        };
         bool ok = true;
         for (u32 i = 0; ok && i < count; ++i) {
             const u64 dep = rd64(deps + 8ull * i);
-            const u32 pending = rd32(dep + 0x78);
-            ok = rd32(dep + 0x80) == 3 ? pending == 1 : pending == 0;
+            if (drops && Core::TestDelay::DropDep(vtable_of(node), vtable_of(dep))) {
+                // side by side: wait only for the input's own inputs
+                const u64 deps2 = rd64(dep + 0x40);
+                const u32 count2 = rd32(dep + 0x48);
+                for (u32 k = 0; ok && k < count2 && k < 512; ++k) {
+                    ok = finished(rd64(deps2 + 8ull * k));
+                }
+                continue;
+            }
+            ok = finished(dep);
         }
         if (!ok) {
             prev = node;
@@ -7375,7 +7393,7 @@ u64 SchedPollAll(u64 m) {
 }
 
 u64 PS4_SYSV_ABI SchedPoll(u64 manager, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret, u64 caller_rsp) {
-    const bool all = manager != 0 && Core::TestDelay::SchedAll();
+    const bool all = manager != 0 && (Core::TestDelay::SchedAll() || Core::TestDelay::DropDepsOn());
     if (!FrameTimeline::capture_active.load(std::memory_order_relaxed) || manager == 0) {
         return all ? SchedPollAll(manager) : 0;
     }

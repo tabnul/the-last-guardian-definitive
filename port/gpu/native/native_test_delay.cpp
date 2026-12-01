@@ -66,6 +66,10 @@ std::atomic<bool> no_capture{false};
 std::atomic<bool> no_cs_waw{false};
 std::atomic<bool> sched_all{false};
 std::atomic<u64> c_sched_polls{0}, c_sched_moved{0}, c_sched_multi{0}, c_sched_idle{0};
+constexpr u32 MaxDropDeps = 8;
+std::array<std::atomic<u64>, MaxDropDeps * 2> drop_deps{}; ///< pairs (task vtable, input vtable); 0 = empty
+std::atomic<u32> drop_count{0};
+std::array<std::atomic<u64>, MaxDropDeps> c_drop_used{};
 
 // K7: the render side starts after the physics step
 std::atomic<bool> k7_on{false};
@@ -263,6 +267,11 @@ nlohmann::json ReportJson() {
     j["no_cs_waw"] = no_cs_waw.load();
     j["sched_all"] = {{"on", sched_all.load()}, {"polls", c_sched_polls.load()}, {"moved", c_sched_moved.load()}, {"polls_moving_several", c_sched_multi.load()},
                       {"polls_idle", c_sched_idle.load()}};
+    nlohmann::json drops = nlohmann::json::array();
+    for (u32 i = 0; i < drop_count.load(); ++i) {
+        drops.push_back({{"task", fmt::format("{:#x}", drop_deps[2 * i].load())}, {"input", fmt::format("{:#x}", drop_deps[2 * i + 1].load())}, {"used", c_drop_used[i].load()}});
+    }
+    j["drop_dep"] = drops;
     j["k7"] = {{"on", k7_on.load()}, {"cap_us", k7_cap_us.load()}, {"gates", c_k7_gates.load()}, {"waits", c_k7_waits.load()}, {"wait_us", c_k7_wait_us.load()},
                {"capped", c_k7_capped.load()}, {"offset_us", k7_offset_us.load()}, {"offsets", c_k7_offsets.load()}, {"ids_known", id_phys_update.load() != ~0u && id_phys_end.load() != ~0u && id_begin_rec.load() != ~0u}};
     j["sema"] = SemaJson();
@@ -285,6 +294,7 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
         no_capture.store(false, std::memory_order_relaxed);
         no_cs_waw.store(false, std::memory_order_relaxed);
         sched_all.store(false, std::memory_order_relaxed);
+        drop_count.store(0, std::memory_order_release);
         k7_on.store(false, std::memory_order_relaxed);
         k7_offset_us.store(0, std::memory_order_relaxed);
         SetSemaSpin(0);
@@ -323,6 +333,28 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     }
     if (const auto it = p.find("sched_all"); it != p.end()) {
         sched_all.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("drop_dep"); it != p.end()) { // task:input+task:input (hex Ghidra vtables)
+        drop_count.store(0, std::memory_order_release);
+        u32 n = 0;
+        for (const char* q = it->second.c_str(); *q != 0 && n < MaxDropDeps;) {
+            char* end = nullptr;
+            const u64 task = std::strtoull(q, &end, 16);
+            if (end == q || *end != ':') {
+                break;
+            }
+            const char* q2 = end + 1;
+            const u64 input = std::strtoull(q2, &end, 16);
+            if (end == q2) {
+                break;
+            }
+            drop_deps[2 * n].store(task, std::memory_order_relaxed);
+            drop_deps[2 * n + 1].store(input, std::memory_order_relaxed);
+            c_drop_used[n].store(0, std::memory_order_relaxed);
+            ++n;
+            q = (*end == '+' || *end == ' ' || *end == ',') ? end + 1 : end;
+        }
+        drop_count.store(n, std::memory_order_release);
     }
     if (const auto it = p.find("no_cs_waw"); it != p.end()) {
         no_cs_waw.store(it->second == "1", std::memory_order_relaxed);
@@ -656,6 +688,21 @@ bool SkipDispatch(u64 groups, bool indirect, u64 hash) {
 
 bool SchedAll() {
     return sched_all.load(std::memory_order_relaxed);
+}
+
+bool DropDepsOn() {
+    return drop_count.load(std::memory_order_acquire) != 0;
+}
+
+bool DropDep(u64 task_vtable, u64 input_vtable) {
+    const u32 n = drop_count.load(std::memory_order_acquire);
+    for (u32 i = 0; i < n; ++i) {
+        if (drop_deps[2 * i].load(std::memory_order_relaxed) == task_vtable && drop_deps[2 * i + 1].load(std::memory_order_relaxed) == input_vtable) {
+            c_drop_used[i].fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+    }
+    return false;
 }
 
 void NoteSchedPoll(u32 moved) {
