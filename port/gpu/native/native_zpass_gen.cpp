@@ -46,6 +46,8 @@
 #include "native/native_pass_loops.h"
 #include "native/native_scene_prepare.h"
 #include "native/native_physics.h"
+#include "native/native_physics_delay.h"
+#include "native/native_physics_trico.h"
 #include "native/native_render_scene.h"
 #include "native/native_frame_start.h"
 #include "native/native_begin_recording.h"
@@ -837,6 +839,9 @@ void ScanImpl(ScanArgs& args) {
                 const u64 holder = R<u64>(views_array + u64{i} * 8);
                 level.gtable[3 + i] = holder != 0 ? R<u64>(holder + 0x28) : 0;
             }
+            if (NativePhysicsTrico::DbgViewCheckOn()) {
+                NativePhysicsTrico::DbgNoteGroup(group_inner, group_object);
+            }
             level.table_dwords = 3 + views_count;
             group_bits = (1ull << 40) | (u64(plan.indirect_mode != 0) << 32) | R<u32>(group_inner + 0x40);
         }
@@ -1437,6 +1442,9 @@ void ScanGBuffer(GScanArgs& a) {
             for (u32 i = 0; i < views_count; ++i) {
                 const u64 holder = R<u64>(views_array + u64{i} * 8);
                 gb.level.gtable[3 + i] = holder != 0 ? R<u64>(holder + 0x28) : 0;
+            }
+            if (NativePhysicsTrico::DbgViewCheckOn()) {
+                NativePhysicsTrico::DbgNoteGroup(R<u64>(group + 8), group_object);
             }
             gb.level.table_dwords = 3 + views_count;
             gb.v68_group = plan.indirect_mode == 0 ? R<u64>(rd + 0x3da8) : R<u64>(rd + 0x3d90);
@@ -4228,6 +4236,13 @@ void ScanInst(InstScanArgs& a) {
         }
         const u32 flags = R<u32>(sys + 0x40);
         const u64 rd = R<u64>(sys + 0x38);
+        if (NativePhysicsTrico::DbgViewCheckOn()) {
+            NativePhysicsTrico::DbgInstNote(sys, (flags & 0x40000000u) != 0 ? "B4 scan sees the mark (declines: the engine loop refreshes)" : "B4 scan visits");
+        }
+        if (NativePhysicsTrico::InstPendingClaimed(sys)) {
+            p.Decline("a system with a source change published after the refresh claimed its mark (TLG_INST_CLAIM)");
+            return;
+        }
         if (static_cast<s32>(flags) < 0 || rd == 0 || (flags & 0x40000000u) != 0) {
             p.Decline("a system's render object is not ready (the loop creates or rebuilds it)");
             return;
@@ -6140,6 +6155,9 @@ bool InstEnabled() {
 }
 
 bool HandleInst(u64 holder, u64 scene, u64 original_loop) {
+    if (NativePhysicsTrico::DbgViewCheckOn()) {
+        NativePhysicsTrico::DbgInstNote(1, "HandleInst called");
+    }
     const IConfig& cfg = ICfg();
     if (!cfg.on || original_loop == 0) {
         return false;
@@ -6208,6 +6226,8 @@ nlohmann::json Report() {
     out["pass_loops"] = NativePassLoops::Report(); // A5b (native_pass_loops.cpp)
     out["scene_prepare"] = NativeScenePrepare::Report(); // A1b / A1c (native_scene_prepare.cpp)
     out["physics"] = NativePhysics::Report(); // A15 (native_physics.cpp)
+    out["physics_delay"] = NativePhysicsDelay::Report(); // A15 delayed tasks (native_physics_delay.cpp)
+    out["physics_trico"] = NativePhysicsTrico::Report(); // A15 Trico (native_physics_trico.cpp)
     out["render_scene"] = NativeRenderScene::Report(); // A6b (native_render_scene.cpp)
     out["frame_start"] = NativeFrameStart::Report(); // A8 (native_frame_start.cpp)
     out["begin_recording"] = NativeBeginRecording::Report(); // A8b (native_begin_recording.cpp)
