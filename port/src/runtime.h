@@ -75,6 +75,7 @@ uintptr_t runtime_sema_resolve(const char *name);
 void runtime_sema_report(void);
 unsigned runtime_sema_waiters(uint32_t id);
 int32_t runtime_sema_signal(uint32_t id, int32_t count);
+void runtime_sema_test_hooks(void (**meters_fn)(uint64_t *, int), volatile uint64_t **spin);
 uintptr_t runtime_time_resolve(const char *name);
 void runtime_content_configure(const uint32_t values[5]);
 uintptr_t runtime_content_resolve(const char *name);

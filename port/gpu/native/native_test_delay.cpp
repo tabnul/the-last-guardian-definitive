@@ -12,6 +12,8 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <x86intrin.h>
 #include <nlohmann/json.hpp>
 
 #include "common/logging/log.h"
@@ -60,6 +62,49 @@ std::atomic<u64> c_render{0}, c_resolver{0}, c_record{0}, c_gpu{0}, c_present{0}
 std::atomic<bool> armed{false};
 std::atomic<bool> no_capture{false};
 std::atomic<bool> no_cs_waw{false};
+
+// K4: the game's kernel semaphores (src/runtime_sema.c): meters in TSC cycles and the spin-before-sleep setting, handed over at boot
+void (*sema_meters_fn)(u64*, int) = nullptr;
+volatile u64* sema_spin_cycles = nullptr;
+std::atomic<u64> sema_spin_us{0};
+double TscPerUs() {
+    static const double rate = [] {
+        const auto t0 = std::chrono::steady_clock::now();
+        const u64 c0 = __rdtsc();
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        const u64 c1 = __rdtsc();
+        const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+        return static_cast<double>(c1 - c0) / us;
+    }();
+    return rate;
+}
+void SetSemaSpin(u64 us) {
+    sema_spin_us.store(us, std::memory_order_relaxed);
+    if (sema_spin_cycles != nullptr) {
+        *sema_spin_cycles = static_cast<u64>(static_cast<double>(us) * TscPerUs());
+    }
+}
+nlohmann::json SemaJson() {
+    nlohmann::json j;
+    j["spin_us"] = sema_spin_us.load();
+    if (sema_meters_fn == nullptr) {
+        j["meters"] = "not connected";
+        return j;
+    }
+    u64 m[9]{};
+    sema_meters_fn(m, 9);
+    const double r = TscPerUs();
+    j["signals"] = m[0];
+    j["signal_us_total"] = static_cast<double>(m[1]) / r;
+    j["wakes"] = m[2];
+    j["blocks"] = m[3];
+    j["blocked_us_total"] = static_cast<double>(m[4]) / r;
+    j["wake_latency_us_total"] = static_cast<double>(m[5]) / r;
+    j["spin_hits"] = m[6];
+    j["spin_us_total"] = static_cast<double>(m[7]) / r;
+    j["waits"] = m[8];
+    return j;
+}
 std::atomic<u64> skip_below{0}, c_skipped_dispatches{0};
 std::mutex skip_keep_mutex;
 std::vector<u64> skip_keep{0xe15f3156, 0x9369a7f3, 0x950403da, 0xb664417a, 0xb5a91460, 0xbdcd8c92};
@@ -158,6 +203,7 @@ nlohmann::json ReportJson() {
     j["spans_registered"] = spans;
     j["no_capture"] = no_capture.load();
     j["no_cs_waw"] = no_cs_waw.load();
+    j["sema"] = SemaJson();
     j["skip_dispatch_below"] = skip_below.load();
     j["skipped_dispatches"] = c_skipped_dispatches.load();
     return j;
@@ -176,6 +222,7 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
         }
         no_capture.store(false, std::memory_order_relaxed);
         no_cs_waw.store(false, std::memory_order_relaxed);
+        SetSemaSpin(0);
         skip_below.store(0, std::memory_order_relaxed);
         std::scoped_lock lock{task_names_mutex};
         tasks_asked.clear();
@@ -193,6 +240,9 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
             skip_keep.push_back(h);
             q = (*end == '+' || *end == ' ' || *end == ',') ? end + 1 : end;
         }
+    }
+    if (const auto it = p.find("sema_spin"); it != p.end()) {
+        SetSemaSpin(std::strtoull(it->second.c_str(), nullptr, 10));
     }
     if (const auto it = p.find("no_cs_waw"); it != p.end()) {
         no_cs_waw.store(it->second == "1", std::memory_order_relaxed);
@@ -407,3 +457,8 @@ void AtTaskEnd(u32 id) {
 }
 
 } // namespace Core::TestDelay
+
+extern "C" void tlggpu_set_sema_test(void (*meters)(u64* out, int n), volatile u64* spin_cycles) {
+    Core::TestDelay::sema_meters_fn = meters;
+    Core::TestDelay::sema_spin_cycles = spin_cycles;
+}

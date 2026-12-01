@@ -119,6 +119,8 @@ void tlggpu_set_wait_hooks(TlgGpuWaitBegin begin, TlgGpuWaitEnd end);
  * (VKB: a backend wait that holds a game worker keeps the game's job scheduler awake, issue 78). */
 typedef int32_t (*TlgGpuGameSemaSignal)(uint32_t id, int32_t count);
 void tlggpu_set_game_sema_signal(TlgGpuGameSemaSignal signal);
+/* K4 hand-off test (native_test_delay.cpp, /test_delay?sema_spin=us): the semaphores' meters (TSC cycles) and their spin-before-sleep setting */
+void tlggpu_set_sema_test(void (*meters)(uint64_t *out, int n), volatile uint64_t *spin_cycles);
 /* The game executable's address range, so diagnostics (TLG_FAULT_PROFILE) print guest offsets. */
 void tlggpu_set_guest_image(uintptr_t base, uint64_t size);
 /* VKB: the engine-to-Vulkan backend's guest hooks (TLG_VKB=1; the hooks file of the game), once the eboot is loaded and patched. Nothing without TLG_VKB. */
