@@ -11,6 +11,7 @@
 #include <nlohmann/json.hpp>
 
 #include "common/logging/log.h"
+#include "native/native_a18_phantom.h"
 #include "native/native_c_path.h"
 #include "native/native_draw.h"
 #include "native/native_hooks.h"
@@ -18,6 +19,8 @@
 
 namespace Core::NativeMemory {
 namespace {
+/// A18 step 5: the garlic heap made at its small size (0 otherwise); its free-space answers get the removed bytes back (FreeSpace).
+std::atomic<u64> garlic_heap{0};
 
 template <class T>
 T R(u64 address) {
@@ -362,6 +365,11 @@ u64 PS4_SYSV_ABI FreeSpace(u64 heap, u64 out, u64, u64, u64, u64) {
             in_long += Size(c);
             total += Size(c);
         }
+        // A18 step 5: the garlic heap lost its PS4 GPU block (256 MB instead of the eboot's size); every reader of its free space (the loader's wait,
+        // the mip budget, the per-frame snapshot) sees the room the full heap had, which at A18 level 7 held nothing either
+        if (heap == garlic_heap.load(std::memory_order_relaxed)) {
+            total += GarlicRemovedBytes();
+        }
         W<u64>(out, total);
         W<u64>(out + 8, in_long);
         W<u64>(out + 0x10, chunks);
@@ -535,11 +543,14 @@ u64 PS4_SYSV_ABI HeapInit(u64 holder, u64 name, u64 base, u64 size, u64 bottom_u
         LOG_CRITICAL(Core, "[Gomalloc] JsGraphics.cpp Initialize ASSERT({})", base == 0 ? "pBufferTop != nullptr" : "bufferSize > 0");
         std::abort(); // the engine traps (int 0x41)
     }
-    W<u64>(holder + 8, size);
-    W<u64>(holder + 0x18, size);
+    // A18 step 5: the garlic heap at its small size shows the size the eboot asked for (its totals and first free snapshot), like its FreeSpace
+    const bool garlic_small_heap = size == (256ull << 20) && GarlicRemovedBytes() != 0;
+    const u64 shown = garlic_small_heap ? size + GarlicRemovedBytes() : size;
+    W<u64>(holder + 8, shown);
+    W<u64>(holder + 0x18, shown);
     W<u64>(holder + 0x10, 0);
     W<u64>(holder + 0x20, 0);
-    W<u64>(holder + 0x28, size);
+    W<u64>(holder + 0x28, shown);
     const u64 heap = Libc1(LibcMalloc, 0x10f0);
     Libc3(LibcMemset, heap, 0, 0x10f0);
     W<u64>(holder, heap);
@@ -588,6 +599,9 @@ u64 PS4_SYSV_ABI HeapInit(u64 holder, u64 name, u64 base, u64 size, u64 bottom_u
     if (r < 0) {
         LOG_ERROR(Core, "[Gomalloc] scePthreadMutexInit failed ret={:x}", static_cast<u32>(r));
         Libc1(LibcFree, heap);
+    }
+    if (garlic_small_heap) { // the garlic heap at its A18 step 5 size (the onion heap is 96 MB)
+        garlic_heap.store(heap, std::memory_order_relaxed);
     }
     heaps_made.fetch_add(1, std::memory_order_relaxed);
     reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Global(HeapDump))(R<u64>(holder), 1);
@@ -726,8 +740,38 @@ u64 PS4_SYSV_ABI SpaceOwns(u64 allocator, u64 ptr, u64, u64, u64, u64, u64, u64)
     return (1ull << 63) | (start < ptr && ptr < start + R<u64>(state + 0x360) ? 1u : 0u);
 }
 
+namespace {
+std::atomic<u64> garlic_small{0}, garlic_removed{0}, garlic_asked{0};
+/// A18 step 5 (2026-12-01): the render set-up 0x01dd39d0 sizes the garlic (GPU) heap at 0x01dd3a46 (mov r15d, imm32; the eboot patch makes it 4064 MB).
+/// With every engine GPU allocation in our own memory (A18 level 7) the heap keeps only Gomalloc's bookkeeping (~4 MB), so it gets 256 MB and the
+/// PS4 GPU block is gone (the runtime's direct memory pool shrinks to match). TLG_VKB_A18_NO_GUEST below 7, or the PS4 path (TLG_VKB not 1), keeps the full size.
+constexpr u64 GarlicSmallBytes = 256ull << 20;
+u64 PS4_SYSV_ABI GarlicSize(GuestHooks::MidContext* c) {
+    // the same rule as the runtime's pool (src/runtime_memory.c): our Vulkan backend on (TLG_VKB=1) and A18 level 7 or more
+    static const bool vkb = [] { const char* e = std::getenv("TLG_VKB"); return e != nullptr && e[0] == '1'; }();
+    if (!vkb || Core::A18::NoGuestLevel() < 7) {
+        return 0;
+    }
+    const u64 asked = garlic_asked.load(std::memory_order_relaxed); // the displaced mov r15d's imm32 (the eboot patch's size), read before the hook
+    garlic_removed.store(asked > GarlicSmallBytes ? asked - GarlicSmallBytes : 0, std::memory_order_relaxed);
+    c->r15 = GarlicSmallBytes;
+    if (garlic_small.fetch_add(1, std::memory_order_relaxed) == 0) {
+        LOG_INFO(Core, "A18: garlic heap {} MB (PS4 GPU block removed; TLG_VKB_A18_NO_GUEST=0 restores it)", GarlicSmallBytes >> 20);
+    }
+    return Global(0x01dd3a4c);
+}
+} // namespace
+
+u64 GarlicRemovedBytes() {
+    return garlic_removed.load(std::memory_order_relaxed);
+}
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (n == "mem_a18_garlic_size") {
+        // resolved while the hooks are read, before any is written: the site still holds the eboot's mov r15d, imm32
+        garlic_asked.store(R<u32>(Global(0x01dd3a48)), std::memory_order_relaxed);
+        return reinterpret_cast<u64>(&GarlicSize);
+    }
     if (n == "mem_gomalloc_init") {
         return reinterpret_cast<u64>(&HeapInit);
     }
@@ -831,7 +875,7 @@ nlohmann::json Report() {
     }
     return {{"enabled", !LegacyOn()},
             {"allocators", table},
-            {"setup", {{"heaps_made", heaps_made.load()}, {"dumps", dumps.load()}, {"registered", registered.load()}, {"space_owns", space_owns.load()}}},
+            {"setup", {{"heaps_made", heaps_made.load()}, {"dumps", dumps.load()}, {"registered", registered.load()}, {"space_owns", space_owns.load()}, {"a18_garlic_small", garlic_small.load()}, {"a18_garlic_removed_mb", garlic_removed.load() >> 20}}},
             {"sys", {{"allocs", sys_allocs.load()}, {"reallocs", sys_reallocs.load()}, {"frees", sys_frees.load()}, {"owns", sys_owns.load()},
                      {"rehomes", sys_rehomes.load()}, {"rehome_moved", sys_rehome_moved.load()}, {"destroyed", sys_destroyed.load()}}},
             {"garlic", holder != 0 ? CheckHeap(R<u64>(holder + 0x100b8)) : nlohmann::json(nullptr)},

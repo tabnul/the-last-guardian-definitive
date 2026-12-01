@@ -475,7 +475,10 @@ void WaitRemoveMipmaps(u64 manager) {
             break;
         }
         mip_waits.fetch_add(1, std::memory_order_relaxed);
-        TLG_C_PATH("a17b_mip_wait", "GPU memory wait (WaitRemoveMipmaps)");
+        if (Core::DebugServer::PresentCount() != 0) { // before the first frame the free-space snapshot is still 0 (set at device start): a normal wait
+            TLG_C_PATH("a17b_mip_wait", "GPU memory wait (WaitRemoveMipmaps): garlic free snapshot {:#x}, presents {}",
+                       R<s64>(R<u64>(R<u64>(Global(0x0689eed8)) + 0x2c8) + 0x100d0), Core::DebugServer::PresentCount());
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         if ((state.load() & 4) != 0) {
             state.fetch_and(~4u);

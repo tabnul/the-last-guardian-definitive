@@ -37,6 +37,9 @@ u64 Entry(const char* hook);
 /// reallocate (+ 0x28, 0x01d72470), free (+ 0x30, mid hook after its null test 0x01d72555), owns (+ 0x38, 0x01d72570), re-home (+ 0x18, 0x01d72390),
 /// destroy (+ 0, 0x01d72330) and delete (+ 8, 0x01d72350). The other kind (vtable 0x026ea040) is Doug Lea's dlmalloc (an mspace in a block of its
 /// own): third-party code like Havok, entry / exit only; it stays.
+/// A18 step 5: the bytes the garlic heap lost when the PS4 GPU block was removed (its size asked minus 256 MB; 0 when it keeps its full size).
+/// The garlic heap's free-space answer (FreeSpace) adds them back, so the loader and the mip budget see the room they saw with the full heap.
+u64 GarlicRemovedBytes();
 u64 FindHandler(const char* name);
 nlohmann::json Report();
 

@@ -656,6 +656,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "A18_GarlicSize",
+      "ghidra": "0x1dd3a46",
+      "mode": "mid",
+      "handler": "mem_a18_garlic_size",
+      "expect": "41bf"
+    },
+    {
       "name": "GomallocDump",
       "ghidra": "0x246cef0",
       "mode": "call",

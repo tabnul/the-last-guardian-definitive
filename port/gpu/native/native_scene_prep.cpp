@@ -324,7 +324,7 @@ u64 PS4_SYSV_ABI PrepareMaterial(u64 scene, u64, u64, u64, u64, u64, u64, u64) {
     const u64 device = R<u64>(R<u64>(Global(RenderDevice)) + 0x2c8);
     u64 snapshot[2] = {};
     CallG(HeapStats, R<u64>(device + 0x100b8), reinterpret_cast<u64>(snapshot));
-    W<u64>(device + 0x100d0, snapshot[0]);
+    W<u64>(device + 0x100d0, snapshot[0]); // (A18 step 5: the garlic heap's answer already counts its removed block, NativeMemory::FreeSpace)
     W<u64>(device + 0x100d8, snapshot[1]);
     const u64 device2 = R<u64>(R<u64>(Global(RenderDevice)) + 0x2c8);
     CallG(HeapStats, R<u64>(device2 + 0x100e8), reinterpret_cast<u64>(snapshot));
