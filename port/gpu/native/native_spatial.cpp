@@ -16,6 +16,7 @@
 #include <vector>
 #include <nlohmann/json.hpp>
 
+#include "native/native_c_path.h"
 #include "native/native_guest.h"
 #include "native/native_spatial.h"
 
@@ -1265,6 +1266,7 @@ u64 PS4_SYSV_ABI MeshBeforeTick(u64, u64, u64, u64, u64, u64, u64, u64) {
     before_sections.fetch_add(R<u32>(Global(0x06833250) + 8), std::memory_order_relaxed);
     for (u32 i = 0; i < R<u32>(Global(0x06833238) + 8); ++i) {
         before_meshes.fetch_add(1, std::memory_order_relaxed);
+        TLG_C_PATH("a17_before_query_mesh", "query mesh {:#x} ({} meshes)", R<u64>(R<u64>(Global(0x06833238)) + 8ull * i), R<u32>(Global(0x06833238) + 8));
         BqMesh(R<u64>(R<u64>(Global(0x06833238)) + 8ull * static_cast<u64>(static_cast<s64>(static_cast<s32>(i)))));
     }
     u32 held = 1;

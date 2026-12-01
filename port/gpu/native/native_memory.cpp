@@ -11,6 +11,7 @@
 #include <nlohmann/json.hpp>
 
 #include "common/logging/log.h"
+#include "native/native_c_path.h"
 #include "native/native_draw.h"
 #include "native/native_hooks.h"
 #include "native/native_memory.h"
@@ -237,6 +238,7 @@ u64 PS4_SYSV_ABI Alloc(u64 heap, u64 size, u64 alignment, u64 kind_arg, u64, u64
     bool try_long = true;
     if (kind == 2 && R<u64>(heap + 0x80) != 0) {
         long_life.fetch_add(1, std::memory_order_relaxed);
+        TLG_C_PATH("a17a_long_life", "heap {:#x} size {:#x}", heap, size);
         rec = TakeBottomUp(heap, R<u64>(heap + 0x80), rounded, align);
         if (rec == 0) {
             rec = TakeBottomUp(heap, R<u64>(heap + 0x70), rounded, align);
@@ -261,6 +263,7 @@ u64 PS4_SYSV_ABI Alloc(u64 heap, u64 size, u64 alignment, u64 kind_arg, u64, u64
                   largest, rounded);
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Global(HeapDump))(heap, 0);
         alloc_failed.fetch_add(1, std::memory_order_relaxed);
+        TLG_C_PATH("a17a_out_of_memory", "heap {:#x} size {:#x}", heap, size);
         return 0;
     }
     const u64 bucket = heap + 0xf0 + ((Addr(rec) >> 3) & 0xff8);
@@ -292,6 +295,7 @@ u64 PS4_SYSV_ABI Free(u64 heap, u64 address, u64, u64, u64, u64) {
         LOG_ERROR(Core, "[Gomalloc] Tried to release non-allocated pointer {:#x}", address);
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Global(HeapDump))(heap, 1);
         free_unknown.fetch_add(1, std::memory_order_relaxed);
+        TLG_C_PATH("a17a_unknown_free", "heap {:#x} address {:#x}", heap, address);
         return 1;
     }
     W<u64>(rec + 0x10, 0);
@@ -455,6 +459,7 @@ u64 PS4_SYSV_ABI SysOwns(u64 allocator, u64 ptr, u64, u64, u64, u64, u64, u64) {
         return 0;
     }
     sys_owns.fetch_add(1, std::memory_order_relaxed);
+    TLG_C_PATH("a17a_sys_owns", "allocator {:#x} ptr {:#x}", allocator, ptr);
     const u32 header = R<u32>(ptr - 0x10);
     const u64 owner = (header & 0xff) == 10 ? R<u64>(Global(0x069ac2c0) + 8ull * (header >> 16)) : 0;
     return (1ull << 63) | (allocator == owner ? 1u : 0u);
@@ -467,6 +472,7 @@ u64 PS4_SYSV_ABI SysRehome(u64, u64 ptr, u64, u64, u64, u64, u64, u64) {
         return 0;
     }
     sys_rehomes.fetch_add(1, std::memory_order_relaxed);
+    TLG_C_PATH("a17a_sys_rehome", "ptr {:#x}", ptr);
     if (ptr == 0) {
         return 1ull << 63;
     }
@@ -488,6 +494,7 @@ u64 PS4_SYSV_ABI SysDestroy(u64 allocator, u64, u64, u64, u64, u64, u64, u64) {
         return 0;
     }
     sys_destroyed.fetch_add(1, std::memory_order_relaxed);
+    TLG_C_PATH("a17a_sys_destroy", "allocator {:#x}", allocator);
     W<u64>(allocator, Global(AllocatorBase));
     Libc1(LibcFree, R<u64>(allocator + 0x10));
     return 1;
@@ -499,6 +506,7 @@ u64 PS4_SYSV_ABI SysDelete(u64 allocator, u64, u64, u64, u64, u64, u64, u64) {
         return 0;
     }
     sys_destroyed.fetch_add(1, std::memory_order_relaxed);
+    TLG_C_PATH("a17a_sys_delete", "allocator {:#x}", allocator);
     W<u64>(allocator, Global(AllocatorBase));
     Libc1(LibcFree, R<u64>(allocator + 0x10));
     if (allocator != 0) {
@@ -709,6 +717,7 @@ u64 PS4_SYSV_ABI SpaceOwns(u64 allocator, u64 ptr, u64, u64, u64, u64, u64, u64)
         return 0;
     }
     space_owns.fetch_add(1, std::memory_order_relaxed);
+    TLG_C_PATH("a17a_space_owns", "allocator {:#x} ptr {:#x}", allocator, ptr);
     const u64 state = R<u64>(allocator + 0x38);
     if (state == 0) {
         return 1ull << 63;

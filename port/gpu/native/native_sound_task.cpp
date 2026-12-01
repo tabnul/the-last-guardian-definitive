@@ -16,6 +16,7 @@
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
+#include "native/native_c_path.h"
 #include "native/native_draw.h"
 #include "native/native_sound.h"
 
@@ -1268,6 +1269,7 @@ u64 PS4_SYSV_ABI SoundDebugTick(u64, u64, u64, u64, u64, u64, u64, u64) {
         return 1ull << 63;
     }
     auto call = [](u64 o, u32 slot) { reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Vcall(o, slot))(o); };
+    TLG_C_PATH("a17c_sound_debug_view", "sound debug view on");
     ArrayLock(sub + 0x208);
     for (s32 i = R<s32>(sub + 0x210) - 1; i >= 0; --i) {
         const u64 v = R<u64>(R<u64>(sub + 0x208) + 8ull * i);
@@ -1442,7 +1444,9 @@ void Banks(u64 world) {
                 const u64 data = BankMemory(static_cast<u32>(size));
                 if (static_cast<s32>(CallA(0x011a4bf0, u64{R<u32>(r + 0xc)}, data, size)) >= 0) {
                     W<u32>(r + 0x20, 1);
-                    mgr_bank_loads.fetch_add(1, std::memory_order_relaxed);
+                    if (mgr_bank_loads.fetch_add(1, std::memory_order_relaxed) != 0) {
+                        TLG_C_PATH("a17c_bank_swap", "second world bank load {:#x}", r); // the first load comes at start
+                    }
                 } else {
                     FreeBlock(data);
                 }
@@ -1559,6 +1563,7 @@ void Placements(u64 mgr) {
                 }
                 std::memcpy(rows, reinterpret_cast<const void*>(o + 0xb0), sizeof(rows));
                 if (R<u32>(item + 0x58) == 1) {
+                    TLG_C_PATH("a17c_turned_placement", "placement item {:#x} turned", item);
                     Turn(rows);
                 }
                 std::memcpy(position, reinterpret_cast<const void*>(o + 0x120), 16);
@@ -1603,6 +1608,7 @@ u64 Listener(u64 mgr) {
     u32 scene;
     if (R<u32>(mgr + 0x13c) != 0) {
         scene = R<u32>(Global(0x06af6cb0));
+        TLG_C_PATH("a17c_water_scene", "under water: scene {}", scene);
         if (scene != 0) {
             NameRefRaw(scene);
         }
@@ -1677,6 +1683,7 @@ void Voices(u64 mgr, float one) {
                 W<u32>(v + 0x28, 0xffffffffu);
                 W<u32>(v + 0x34, 0xfffffffeu);
                 mgr_voices_started.fetch_add(1, std::memory_order_relaxed);
+                TLG_C_PATH("a17c_one_shot_voice", "one-shot voice {:#x}", v);
             }
             W<u8>(v + 0x30, R<u8>(v + 0x30) & 0xfe);
             const float g = R<float>(e + 0xc);

@@ -15,6 +15,7 @@
 #include <immintrin.h>
 #include <nlohmann/json.hpp>
 
+#include "native/native_c_path.h"
 #include "native/native_guest.h"
 #include "native/native_systems.h"
 
@@ -4148,6 +4149,7 @@ void SpMessages(u64 s, u32 chant, u32 carry) {
         do {
             sp_messages.fetch_add(1, std::memory_order_relaxed);
             const u32 kind = R<u32>(msg + 0xc);
+            TLG_C_PATH("a17_spell_message", "spell {:#x} message kind {:#x}", s, kind);
             if (kind == R<u32>(Global(0x0689d4d0))) { // a chant
                 SpChantVoice();
                 const float wait = R<float>(s + 0x110);
@@ -4420,6 +4422,7 @@ void SpStates(u64 s, float dt, s32 dc0) {
         return;
     }
     case 2: { // opening (fade): + 0x48e93 alpha from + 0xa8 / + 0x70
+        TLG_C_PATH("a17_spell_state2", "spell {:#x} state 2", s);
         const float t = R<float>(s + 0xa8) - dt;
         W<float>(s + 0xa8, t);
         if (t > 0.f) {
@@ -4545,6 +4548,7 @@ void SpStates(u64 s, float dt, s32 dc0) {
         return;
     }
     case 4: { // ending: one glyph per cell taken until all 200 are back in the free list, then 5 (or 6 / 7 for the dome kinds)
+        TLG_C_PATH("a17_spell_state4", "spell {:#x} state 4", s);
         for (u64 cell = s + 0x130; cell != s + 0x250; cell += 0x18) {
             for (u32 i = 0, n = R<u32>(cell + 8); i < n; ++i) {
                 if (SpTakeGlyph(s, R<u64>(R<u64>(cell) + 8ull * i))) {
@@ -4588,6 +4592,7 @@ void SpStates(u64 s, float dt, s32 dc0) {
         return;
     }
     case 5: { // closing: brightness back from + 0xf0 to 1 over + 0x74
+        TLG_C_PATH("a17_spell_state5", "spell {:#x} state 5", s);
         const float t = R<float>(s + 0xa8) - dt;
         W<float>(s + 0xa8, t);
         if (t > 0.f) {
@@ -4607,6 +4612,7 @@ void SpStates(u64 s, float dt, s32 dc0) {
     }
     case 6:
     case 7: {
+        TLG_C_PATH("a17_spell_state6_7", "spell {:#x} state {}", s, R<u32>(s + 0xa4));
         const float t = R<float>(s + 0xa8) - dt;
         W<float>(s + 0xa8, t);
         if (t > 0.f) {
@@ -4632,6 +4638,7 @@ void SpStates(u64 s, float dt, s32 dc0) {
         return;
     }
     case 8: {
+        TLG_C_PATH("a17_spell_state8", "spell {:#x} state 8", s);
         const float t = R<float>(s + 0xa8) - dt;
         W<float>(s + 0xa8, t);
         if (t > 0.f) {
@@ -4838,6 +4845,9 @@ u64 PS4_SYSV_ABI OverlayTick(u64 o, u64, u64, u64, u64, u64, u64, u64) {
     }
     const u32 state = R<u32>(o + 0xfc);
     ov_runs.fetch_add(1, std::memory_order_relaxed);
+    if (state == 4) {
+        TLG_C_PATH("a17_overlay_state4", "overlay {:#x} state 4", o);
+    }
     if (state == 3 || state == 4) {
         OvTimedPicture(o, state);
     } else if (state == 5 || state == 6) {

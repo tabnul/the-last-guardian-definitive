@@ -14,6 +14,7 @@
 #include <string_view>
 #include <nlohmann/json.hpp>
 
+#include "native/native_c_path.h"
 #include "native/native_guest.h"
 #include "native/native_particles.h"
 
@@ -717,6 +718,7 @@ u64 Sim(u32 collision) {
             alive = static_cast<u32>(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, float)>(Global(0x01f71d50))(R<u64>(e + 0x318), e, dt));
         } else {
             en_runs.fetch_add(1, std::memory_order_relaxed);
+            TLG_C_PATH("a17_effect_node", "emitter {:#x} (shape kind {})", e, R<u64>(e + 0x2f0) != 0 ? R<u32>(R<u64>(e + 0x2f0) + 0x24) : 99u);
             alive = EffectNodeUpdate(R<u64>(e + 0x318), e, dt) ? 1u : 0u;
         }
         if (alive == 0) {

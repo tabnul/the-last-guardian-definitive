@@ -30,6 +30,7 @@
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
+#include "native/native_c_path.h"
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
 #include "native/native_physics_trico.h"
@@ -2468,6 +2469,7 @@ void BeforeListB(u64 p) {
             continue;
         }
         const u32 n = R<u32>(m + 0x18);
+        TLG_C_PATH("a15_trico_before_list_remove", "+ 0x50 list pending remove of {:#x}", o);
         for (u32 i = 0; i < n; ++i) {
             const u64 items = R<u64>(m + 0x10);
             if (R<u64>(items + 8ull * i) != o) {
@@ -4348,6 +4350,7 @@ u64 PS4_SYSV_ABI Before(u64 p, u64, u64, u64, u64, u64, u64, u64) {
         }
         return 0;
     }
+    TLG_C_PATH("a15_trico_before_ours", "just-before body run by ours (TLG_TRICO_BEFORE=1)");
     const auto t0 = std::chrono::steady_clock::now();
     BeforeBody(p);
     before_ns.fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),

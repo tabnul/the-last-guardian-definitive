@@ -15,6 +15,7 @@
 #include <nlohmann/json.hpp>
 
 #include "common/logging/log.h"
+#include "native/native_c_path.h"
 #include "native/native_draw.h"
 #include "native/native_hooks.h"
 #include "native/native_loading.h"
@@ -249,6 +250,7 @@ u64 PS4_SYSV_ABI LoaderThread(u64 loader, u64, u64, u64, u64, u64, u64, u64) {
                         to_ring.fetch_add(1, std::memory_order_relaxed);
                     } else {
                         ring_full.fetch_add(1, std::memory_order_relaxed); // the engine drops it too
+                        TLG_C_PATH("a17b_ring_full", "completion ring full");
                     }
                     Unlock(loader + 0x12060);
                 }
@@ -266,6 +268,7 @@ u64 PS4_SYSV_ABI LoaderThread(u64 loader, u64, u64, u64, u64, u64, u64, u64) {
             W<u64>(tcb - 0x30, 0);
             CallA(SetEventFlag, R<u64>(loader + 0x10), u64{1});
             threads_ended.fetch_add(1, std::memory_order_relaxed);
+            TLG_C_PATH("a17b_loader_quit", "loader thread quit");
             return 1;
         }
     }
@@ -395,6 +398,7 @@ u64 PS4_SYSV_ABI ResourceTask(u64, u64, u64, u64, u64, u64, u64, u64) {
             const u64 event = slot[0];
             const u32 type = R<u32>(event + 0xc);
             watcher_events.fetch_add(1, std::memory_order_relaxed);
+            TLG_C_PATH("a17b_watcher_event", "file watcher event");
             if (type == R<u32>(Global(0x069a25e0))) {
                 FileChanged(manager, event);
             } else if (type == R<u32>(Global(0x069a25e4))) {
@@ -471,6 +475,7 @@ void WaitRemoveMipmaps(u64 manager) {
             break;
         }
         mip_waits.fetch_add(1, std::memory_order_relaxed);
+        TLG_C_PATH("a17b_mip_wait", "GPU memory wait (WaitRemoveMipmaps)");
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         if ((state.load() & 4) != 0) {
             state.fetch_and(~4u);
@@ -580,6 +585,7 @@ u64 PS4_SYSV_ABI Request(u64 manager, u64 out, u64 name_ptr, u64 flags_arg, u64,
     InFlightLock(list);
     while (R<u32>(list + 8) != 0 && InFlightIndex(list, R<u32>(name_ptr)) >= 0) {
         in_flight_waits.fetch_add(1, std::memory_order_relaxed);
+        TLG_C_PATH("a17b_in_flight_wait", "two threads asking for one name {}", name);
         Unlock(list + 0x14);
         std::this_thread::sleep_for(std::chrono::microseconds(100));
         InFlightLock(list);
@@ -706,6 +712,7 @@ u64 PS4_SYSV_ABI PlayGoThread(u64 playgo, u64, u64, u64, u64, u64, u64, u64) {
         }
         if (n != 0) {
             playgo_checks.fetch_add(1, std::memory_order_relaxed);
+            TLG_C_PATH("a17b_playgo_check", "PlayGo chunk check");
             CallA(PlayGoGetLocus, u64{R<u32>(playgo + 8)}, reinterpret_cast<u64>(chunks), u64{n}, reinterpret_cast<u64>(loci));
             for (u32 i = 0; i < n; ++i) {
                 W<u8>(playgo + 0x14 + chunks[i], loci[i]);

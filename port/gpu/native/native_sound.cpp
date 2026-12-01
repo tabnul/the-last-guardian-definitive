@@ -10,6 +10,7 @@
 #include <nlohmann/json.hpp>
 
 #include "common/logging/log.h"
+#include "native/native_c_path.h"
 #include "native/native_draw.h"
 #include "native/native_sound.h"
 
@@ -108,6 +109,7 @@ u64 PS4_SYSV_ABI OutputThread(u64 thread, u64, u64, u64, u64, u64, u64, u64) {
         main_handle = R<s32>(Global(PortStates) + 12ull * main + 8);
     } else {
         LOG_ERROR(Core, "[sndx] Unknown audio out output ID ({})", 0);
+        TLG_C_PATH("a17c_unknown_output", "unknown audio output start");
     }
     const s32 pad_handle = R<u8>(Global(0x06805fe8)) != 0 ? R<s32>(Global(0x06806078)) : -1;
     alignas(16) u8 main_state[0x20] = {};
@@ -149,6 +151,7 @@ u64 PS4_SYSV_ABI OutputThread(u64 thread, u64, u64, u64, u64, u64, u64, u64) {
         u32 next_quiet = 0;
         if (r < 0) {
             out_errors.fetch_add(1, std::memory_order_relaxed);
+            TLG_C_PATH("a17c_output_error", "audio out error {}", r);
             if (quiet == 0) {
                 LOG_ERROR(Core, "[sndx] Error: sceAudioOutOutputs() {:x},{}", static_cast<u32>(r), count);
                 next_quiet = 1000;
@@ -179,6 +182,7 @@ u64 PS4_SYSV_ABI StreamThread(u64 thread, u64, u64, u64, u64, u64, u64, u64) {
             const u32 kind = R<u32>(entry + 8);
             const u64 job = R<u64>(entry);
             stream_jobs.fetch_add(1, std::memory_order_relaxed);
+            TLG_C_PATH("a17c_stream_job", "stream job kind {}", kind);
             if (kind < 3) {
                 stream_kinds[kind].fetch_add(1, std::memory_order_relaxed);
             }
@@ -233,6 +237,7 @@ u64 PS4_SYSV_ABI LoaderThread(u64 thread, u64, u64, u64, u64, u64, u64, u64) {
                 break;
             }
             loader_jobs.fetch_add(1, std::memory_order_relaxed);
+            TLG_C_PATH("a17c_bank_loader_job", "bank loader job {:#x}", job);
             const u32 kind = R<u32>(job);
             const u64 path = R<u64>(job + 8);
             alignas(16) u64 handle[2] = {}, info_out[2] = {};

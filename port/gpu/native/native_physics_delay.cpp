@@ -14,6 +14,7 @@
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
+#include "native/native_c_path.h"
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
 #include "native/native_physics_delay.h"
@@ -68,6 +69,7 @@ void DebugSleep(u32 ms) {
     const u32 us = ms * 1000;
     std::this_thread::sleep_for(std::chrono::microseconds(us < 100 ? 100 : std::min<u32>(us, 999999)));
     debug_sleeps.fetch_add(1, std::memory_order_relaxed);
+    TLG_C_PATH("a15_delay_debug_wait", "delayed task debug wait {} ms", ms);
 }
 
 // ----- 0x01254880 (Task:DelayPostPhysicsComputeGather) -----
@@ -126,6 +128,7 @@ void GatherSkins(u64 d) {
         return;
     }
     gather_flagged.fetch_add(1, std::memory_order_relaxed);
+    TLG_C_PATH("a15_delay_gather_flagged", "gather flag 0x10 branch");
     struct alignas(8) List {
         u64 data;
         u32 count, capacity, allocator, zero;
