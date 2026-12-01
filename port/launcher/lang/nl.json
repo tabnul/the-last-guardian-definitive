@@ -415,6 +415,7 @@
     "launcher.audio_native": "Audio: native (consolemodule gevonden).",
     "launcher.audio_builtin": "Audio: ingebouwde mixer. Er kunnen geluidsproblemen optreden (echo, ontbrekende geluiden). Oplossing: zet libSceNgs2.sprx in de map met systeemmodules van de console (Instellingen).",
     "launcher.missing": "Ontbreekt",
+    "launcher.game_file_wrong": "Een gamebestand is een andere versie dan de game nodig heeft ({detail}). Kopieer sce_module/libc.prx uit je eigen dump van de basisgame terug naar de gamemap en start opnieuw.",
     "launcher.not_built": "Port niet gebouwd (voer build.sh uit)",
     "launcher.preparing": "Game voorbereiden…",
     "launcher.running": "Speelt — log:",

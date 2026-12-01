@@ -390,6 +390,7 @@
     "launcher.audio_native": "オーディオ：ネイティブ（本体モジュールを検出）。",
     "launcher.audio_builtin": "オーディオ：内蔵ミキサー。音の問題（エコー、音が出ない）が起こる場合があります。解決するには、libSceNgs2.sprx を本体のシステムモジュールのフォルダーに入れてください（設定）。",
     "launcher.missing": "見つかりません",
+    "launcher.game_file_wrong": "ゲームファイルのバージョンが必要なものと異なります（{detail}）。ご自身のベースゲームのダンプから sce_module/libc.prx をゲームフォルダーにコピーし直してから、もう一度起動してください。",
     "launcher.not_built": "ポートがビルドされていません（build.sh を実行してください）",
     "launcher.preparing": "ゲームを準備中…",
     "launcher.running": "プレイ中 — ログ：",

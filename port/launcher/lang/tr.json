@@ -415,6 +415,7 @@
     "launcher.audio_native": "Ses: yerel (konsol modülü bulundu).",
     "launcher.audio_builtin": "Ses: yerleşik karıştırıcı. Ses sorunları olabilir (yankı, eksik sesler). Çözüm: libSceNgs2.sprx dosyasını konsol sistem modülleri klasörüne koyun (Ayarlar).",
     "launcher.missing": "Eksik",
+    "launcher.game_file_wrong": "Bir oyun dosyası, oyunun ihtiyaç duyduğundan farklı bir sürüm ({detail}). Kendi temel oyun dökümünüzdeki sce_module/libc.prx dosyasını oyun klasörüne geri kopyalayın ve yeniden başlatın.",
     "launcher.not_built": "Port derlenmemiş (build.sh çalıştırın)",
     "launcher.preparing": "Oyun hazırlanıyor…",
     "launcher.running": "Oynanıyor — günlük:",

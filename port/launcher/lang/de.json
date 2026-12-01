@@ -390,6 +390,7 @@
     "launcher.audio_native": "Audio: nativ (Konsolenmodul gefunden).",
     "launcher.audio_builtin": "Audio: eingebauter Mixer. Tonprobleme möglich (Hall, fehlende Geräusche). Abhilfe: libSceNgs2.sprx in den Ordner der Konsolen-Systemmodule legen (Einstellungen).",
     "launcher.missing": "Fehlt",
+    "launcher.game_file_wrong": "Eine Spieldatei hat eine andere Version, als das Spiel braucht ({detail}). Kopiere sce_module/libc.prx aus deinem eigenen Dump des Basisspiels zurück in den Spielordner und starte erneut.",
     "launcher.not_built": "Port nicht gebaut (build.sh ausführen)",
     "launcher.preparing": "Spiel wird vorbereitet…",
     "launcher.running": "Spielt — Log:",
