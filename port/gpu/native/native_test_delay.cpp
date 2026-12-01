@@ -20,6 +20,7 @@
 #include "common/logging/log.h"
 #include "native/native_debug_server.h"
 #include "native/native_vkb_stream.h"
+#include "native/native_hooks.h"
 #include "native/shadps4/video_core/host_shaders/vkb_spin_comp.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_instance.h"
 #include "native/shadps4/video_core/thread_usage.h"
@@ -72,6 +73,51 @@ std::atomic<u64> c_k7_offsets{0};
 std::atomic<u32> id_phys_update{~0u}, id_phys_end{~0u}, id_begin_rec{~0u};
 std::atomic<bool> phys_active{false};
 std::atomic<u64> c_k7_gates{0}, c_k7_waits{0}, c_k7_wait_us{0}, c_k7_capped{0};
+
+// ---- Task profiler (/task_profile?seconds=8&hz=1000, perf-leads "profile inside the critical tasks"): every thread that runs engine task spans
+// registers a slot with its current task (the innermost span); a sampler suspends each such thread, reads its instruction pointer and the slot,
+// and counts (task, game-image offset). Only while a profile runs; nothing otherwise beyond a relaxed load per span.
+struct TaskSlot {
+    std::atomic<u32> tid{0};
+    std::atomic<u32> task{~0u}; ///< innermost running span id, ~0u none
+    u32 stack[16]{};
+    u32 depth = 0;
+};
+constexpr u32 MaxTaskSlots = 64;
+std::array<TaskSlot, MaxTaskSlots> task_slots;
+std::atomic<u32> task_slot_count{0};
+std::atomic<bool> task_profiling{false};
+thread_local TaskSlot* t_slot = nullptr;
+TaskSlot* MySlot() {
+    if (t_slot == nullptr) {
+        const u32 i = task_slot_count.fetch_add(1, std::memory_order_relaxed);
+        if (i >= MaxTaskSlots) {
+            static TaskSlot overflow;
+            t_slot = &overflow;
+            return nullptr;
+        }
+        t_slot = &task_slots[i];
+#ifdef _WIN32
+        t_slot->tid.store(GetCurrentThreadId(), std::memory_order_release);
+#endif
+    }
+    return t_slot->tid.load(std::memory_order_relaxed) != 0 ? t_slot : nullptr;
+}
+void SlotPush(u32 id) {
+    if (TaskSlot* sl = MySlot(); sl != nullptr) {
+        if (sl->depth < 16) {
+            sl->stack[sl->depth] = id;
+        }
+        ++sl->depth;
+        sl->task.store(id, std::memory_order_relaxed);
+    }
+}
+void SlotPop() {
+    if (TaskSlot* sl = MySlot(); sl != nullptr && sl->depth > 0) {
+        --sl->depth;
+        sl->task.store(sl->depth > 0 && sl->depth <= 16 ? sl->stack[sl->depth - 1] : ~0u, std::memory_order_relaxed);
+    }
+}
 
 // K4: the game's kernel semaphores (src/runtime_sema.c): meters in TSC cycles and the spin-before-sleep setting, handed over at boot
 void (*sema_meters_fn)(u64*, int) = nullptr;
@@ -378,6 +424,110 @@ nlohmann::json LayoutEndpoint(const Core::DebugServer::Params& p) {
     return j;
 }
 
+nlohmann::json TaskProfile(const Core::DebugServer::Params& p) {
+    nlohmann::json j;
+#ifdef _WIN32
+    const double seconds = p.contains("seconds") ? std::atof(p.at("seconds").c_str()) : 8.0;
+    const u32 hz = p.contains("hz") ? static_cast<u32>(std::strtoul(p.at("hz").c_str(), nullptr, 10)) : 1000u;
+    const u64 base = Core::GuestHooks::EbootBase();
+    for (auto& sl : task_slots) { // fresh stacks: spans that began before the profile are not known (their samples count as "(none)" until they end)
+        sl.depth = 0;
+        sl.task.store(~0u, std::memory_order_relaxed);
+    }
+    task_profiling.store(true, std::memory_order_release);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300)); // slots of threads that run spans register now
+    const u32 n_slots = std::min(task_slot_count.load(), MaxTaskSlots);
+    std::vector<HANDLE> handles(n_slots, nullptr);
+    for (u32 i = 0; i < n_slots; ++i) {
+        handles[i] = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, task_slots[i].tid.load());
+    }
+    std::unordered_map<u64, u32> counts; // (task << 32) | image offset (or 0xffffffff outside the image)
+    std::unordered_map<u32, std::unordered_map<u64, u32>> host;      // task -> instruction pointer outside the game image -> samples
+    u64 samples = 0;
+    const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+    const auto period = std::chrono::nanoseconds(1'000'000'000ull / std::max(hz, 1u));
+    auto next = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() < end) {
+        for (u32 i = 0; i < n_slots; ++i) {
+            if (handles[i] == nullptr || SuspendThread(handles[i]) == static_cast<DWORD>(-1)) {
+                continue;
+            }
+            CONTEXT ctx{};
+            ctx.ContextFlags = CONTEXT_CONTROL;
+            const bool ok = GetThreadContext(handles[i], &ctx) != 0;
+            const u32 task = task_slots[i].task.load(std::memory_order_relaxed);
+            ResumeThread(handles[i]);
+            if (!ok) {
+                continue;
+            }
+            const u64 off = ctx.Rip >= base && ctx.Rip - base < 0x8000000ull ? ctx.Rip - base : 0xffffffffull;
+            ++counts[(static_cast<u64>(task) << 32) | off];
+            if (off == 0xffffffffull) {
+                ++host[task][ctx.Rip];
+            }
+            ++samples;
+        }
+        next += period;
+        std::this_thread::sleep_until(next);
+    }
+    task_profiling.store(false, std::memory_order_release);
+    for (HANDLE h : handles) {
+        if (h != nullptr) {
+            CloseHandle(h);
+        }
+    }
+    // per task: samples and the image offsets (Ghidra address = offset + 0x1000000)
+    std::unordered_map<u32, std::vector<std::pair<u32, u32>>> per;
+    std::unordered_map<u32, u64> per_total;
+    for (const auto& [k, c] : counts) {
+        per[static_cast<u32>(k >> 32)].push_back({static_cast<u32>(k), c});
+        per_total[static_cast<u32>(k >> 32)] += c;
+    }
+    j["samples"] = samples;
+    j["threads"] = n_slots;
+    j["seconds"] = seconds;
+    j["hz"] = hz;
+    j["note"] = "per task: samples and [ghidra address, samples] of the sampled instruction (0 = outside the game image: our code, system, driver)";
+    auto& tasks = j["tasks"] = nlohmann::json::object();
+    std::scoped_lock lock{task_names_mutex};
+    for (auto& [task, list] : per) {
+        std::sort(list.begin(), list.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+        const std::string name = task == ~0u ? std::string{"(none)"} : task < MaxTaskIds && !task_names[task].empty() ? task_names[task] : fmt::format("span {}", task);
+        auto& t = tasks[name];
+        t["samples"] = per_total[task];
+        auto& top = t["top"] = nlohmann::json::array();
+        for (size_t i = 0; i < list.size() && i < 400; ++i) {
+            top.push_back({list[i].first == 0xffffffffu ? 0u : list[i].first + 0x1000000u, list[i].second});
+        }
+        // outside the game image: module + offset (tlg-probe.exe offsets resolve with llvm-symbolizer)
+        std::unordered_map<std::string, u32> by_place;
+        for (const auto& [rip, c] : host[task]) {
+            HMODULE module = nullptr;
+            std::string place = "unknown";
+            if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(rip), &module) &&
+                module != nullptr) {
+                char path[MAX_PATH]{};
+                GetModuleFileNameA(module, path, MAX_PATH);
+                std::string mod{path};
+                mod = mod.substr(mod.find_last_of("\/") + 1);
+                place = fmt::format("{}+{:#x}", mod, rip - reinterpret_cast<u64>(module));
+            }
+            by_place[place] += c;
+        }
+        std::vector<std::pair<std::string, u32>> places(by_place.begin(), by_place.end());
+        std::sort(places.begin(), places.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+        auto& hj = t["host"] = nlohmann::json::array();
+        for (size_t i = 0; i < places.size() && i < 300; ++i) {
+            hj.push_back({places[i].first, places[i].second});
+        }
+    }
+#else
+    (void)p;
+    j["error"] = "Windows only";
+#endif
+    return j;
+}
+
 void RegisterEndpoint() {
     static std::once_flag once;
     std::call_once(once, [] {
@@ -387,6 +537,8 @@ void RegisterEndpoint() {
         Core::DebugServer::Register("/test_layout",
                                     "K1 / K6 thread layout test: ?render=mask&backend=mask&engine=mask&havok=mask&other=mask (logical CPU bits), ?prio_<group>=-2..2 (thread priority), ?off=1; no arguments: the state",
                                     LayoutEndpoint);
+        Core::DebugServer::Register("/task_profile", "?seconds=8&hz=1000: samples every thread that runs engine task spans; per task the game-image addresses (spans file on)",
+                                    TaskProfile);
         if (d_render.load() + d_resolver.load() + d_record.load() + d_gpu.load() + d_present.load() != 0 || !tasks_asked.empty()) {
             LOG_WARNING(Core, "TEST DELAY ON at start: render {} us, resolver {} us, record {} us, gpu {} us ({} MHz), present {} us, tasks '{}'", d_render.load(),
                         d_resolver.load(), d_record.load(), d_gpu.load(), gpu_mhz.load(), d_present.load(), tasks_asked);
@@ -496,6 +648,9 @@ bool NoCapture() {
 }
 
 void AtTaskStart(u32 id) {
+    if (task_profiling.load(std::memory_order_relaxed)) {
+        SlotPush(id);
+    }
     if (id == id_phys_update.load(std::memory_order_relaxed)) {
         phys_active.store(true, std::memory_order_release);
         return;
@@ -551,6 +706,9 @@ void AtTaskStart(u32 id) {
 }
 
 void AtTaskEnd(u32 id) {
+    if (task_profiling.load(std::memory_order_relaxed)) {
+        SlotPop();
+    }
     if (id == id_phys_end.load(std::memory_order_relaxed)) {
         phys_active.store(false, std::memory_order_release);
     }
