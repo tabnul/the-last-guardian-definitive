@@ -36,6 +36,10 @@ bool TextureContents(u64 texture_id, vk::Image image, vk::Format format, u32 mip
 bool TextureContentsInStream(u64 texture_id, vk::Image image, vk::Format format, u32 mips, u32 layers,
                              u32 subresource = ~0u, std::span<const u8> payload = {});
 
+/// A18 step 3: host bytes into a device buffer, as a job of the frame stream (staged now, so `data` may go away on return); the staging buffer is freed once the
+/// submission that records the job is done. False when staging fails.
+bool BufferBytesInStream(vk::Buffer destination, u64 destination_offset, std::span<const u8> data);
+
 /// A buffer copy in the batch (kill-experiment TLG_VKB_HOST_CACHE)
 void CopyBuffer(vk::Buffer source, u64 source_offset, vk::Buffer destination, u64 destination_offset, u64 bytes);
 

@@ -556,6 +556,32 @@ bool TextureContentsInStream(u64 texture_id, vk::Image image, vk::Format format,
     return true;
 }
 
+bool BufferBytesInStream(vk::Buffer destination, u64 destination_offset, std::span<const u8> data) {
+    if (instance == nullptr || data.empty()) {
+        return false;
+    }
+    OwnedBuffer staging{};
+    BufferWindow window{};
+    {
+        std::scoped_lock lock{mutex};
+        if (!StagePayload(data, data.size(), false, staging, window)) {
+            return false;
+        }
+    }
+    const u64 bytes = data.size();
+    Stream::NoteBytes(Stream::Work::UploadCpuWritten, bytes);
+    Stream::Defer(Stream::Work::UploadCpuWritten, [staging, destination, destination_offset, bytes](vk::CommandBuffer cmd) {
+        const vk::Buffer source{staging.buffer};
+        Stream::Hazard(cmd, {Stream::BufferUse(source, 0, bytes, false), Stream::BufferUse(destination, destination_offset, bytes, true)});
+        cmd.copyBuffer(source, destination, vk::BufferCopy{0, destination_offset, bytes});
+        std::scoped_lock lock{mutex};
+        retired_payloads.push_back({Stream::RecordingValue(), staging});
+    });
+    c_payload_uploads.fetch_add(1, std::memory_order_relaxed);
+    c_payload_bytes.fetch_add(bytes, std::memory_order_relaxed);
+    return true;
+}
+
 void CopyBuffer(vk::Buffer source, u64 source_offset, vk::Buffer destination, u64 destination_offset, u64 bytes) {
     std::scoped_lock lock{mutex};
     if (instance == nullptr) {

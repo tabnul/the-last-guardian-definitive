@@ -31,11 +31,13 @@ u64 live_bytes = 0, peak_bytes = 0;
 std::atomic<u64> c_allocs{0}, c_frees{0}, c_full{0}, c_memsets{0}, c_payloads{0}, c_payload_bytes{0}, c_payload_short{0}, c_uploads{0},
     c_unmatched{0}, c_refused{0};
 std::atomic<u64> c_stage[5]{};
-std::atomic<u64> c_reason[10]{};
-constexpr const char* ReasonNames[10] = {"array", "cube", "samples", "uav_bind", "external", "initial_data", "volume_or_1d", "array_or_cube_taken", "volume_taken", "target_taken"};
+std::atomic<u64> c_reason[11]{};
+constexpr const char* ReasonNames[11] = {"array", "cube", "samples", "uav_bind", "external", "initial_data", "volume_or_1d", "array_or_cube_taken", "volume_taken", "target_taken", "buffer_taken"};
 thread_local bool t_file_texture = false;
 thread_local bool t_phantom_next = false;
 thread_local bool t_phantom_target = false;
+thread_local bool t_phantom_buffer = false;
+std::atomic<u64> c_buffer_loads{0}, c_buffer_load_bytes{0}, c_buffer_load_failed{0}, c_buffer_load_missed{0}, c_reads_sync{0}, c_reads_async{0}, c_reads_bytes{0};
 
 /// Reserves the range below 1 TB (a T# base holds 40 bits): the free hole the process has there (VirtualQuery) with the highest start, up to 32 GB of it
 /// (at least 4 GB, else the largest hole of 1 GB or more). The emulator reserves most of the guest space, so fixed bases are not free.
@@ -190,6 +192,29 @@ bool TakePhantomTarget(u64 caller) {
     return true;
 }
 
+void SetPhantomBufferNext(bool on) {
+    t_phantom_buffer = on;
+}
+bool TakePhantomBuffer(u64 caller) {
+    if (!t_phantom_buffer || caller != 0x0246e2eb) {
+        return false;
+    }
+    t_phantom_buffer = false;
+    return true;
+}
+void CountBufferLoad(u64 bytes, bool ok) {
+    if (bytes == 0 && !ok) {
+        c_buffer_load_missed.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    (ok ? c_buffer_loads : c_buffer_load_failed).fetch_add(1, std::memory_order_relaxed);
+    c_buffer_load_bytes.fetch_add(ok ? bytes : 0, std::memory_order_relaxed);
+}
+void CountRedirectedRead(bool async, u64 bytes) {
+    (async ? c_reads_async : c_reads_sync).fetch_add(1, std::memory_order_relaxed);
+    c_reads_bytes.fetch_add(bytes, std::memory_order_relaxed);
+}
+
 void CountStage(int stage) {
     c_stage[stage].fetch_add(1, std::memory_order_relaxed);
 }
@@ -276,11 +301,14 @@ nlohmann::json Report() {
     out["zero_fills_skipped"] = c_memsets.load();
     out["stages"] = {c_stage[0].load(), c_stage[1].load(), c_stage[2].load(), c_stage[3].load(), c_stage[4].load()};
     out["level"] = NoGuestLevel();
-    for (int i = 0; i < 10; ++i) {
+    for (int i = 0; i < 11; ++i) {
         out["not_plain_2d"][ReasonNames[i]] = c_reason[i].load();
     }
     out["payload_reads"] = {{"reads", c_payloads.load()}, {"bytes", c_payload_bytes.load()}, {"short", c_payload_short.load()}};
     out["uploads"] = {{"from_payload", c_uploads.load()}, {"unmatched", c_unmatched.load()}, {"guest_reads_refused", c_refused.load()}};
+    out["buffers"] = {{"redirected_reads", {{"sync", c_reads_sync.load()}, {"async", c_reads_async.load()}, {"bytes", c_reads_bytes.load()}}},
+                      {"device_loads", c_buffer_loads.load()}, {"device_load_bytes", c_buffer_load_bytes.load()}, {"load_failed", c_buffer_load_failed.load()},
+                      {"reads_into_no_buffer", c_buffer_load_missed.load()}};
     if (CensusOn()) {
         std::scoped_lock census_lock{census_mutex};
         std::vector<std::pair<u64, CensusSite>> sites(census_sites.begin(), census_sites.end());

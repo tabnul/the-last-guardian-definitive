@@ -11803,7 +11803,15 @@ u64 PS4_SYSV_ABI ResourceBufferCreated(u64 device, u64 description, u64 initial,
     if (original == 0) {
         return 0;
     }
+    // A18 step 3 level 5: an immutable buffer (description + 4 usage 1) without initial data, CPU access (+ 0xc), UAV bind (+ 8 bit 0x80) or external memory
+    // (misc + 0x10 bit 0x80000) gets an address of our range: the file reads that fill it go to host memory and into its device buffer
+    if (Core::A18::NoGuestLevel() >= 5 && description != 0 && initial == 0 && Rd<u32>(description, 4) == 1 && Rd<u32>(description, 0xc) == 0 &&
+        (Rd<u32>(description, 8) & 0x80) == 0 && (Rd<u32>(description, 0x10) & 0x80000) == 0) {
+        Core::A18::SetPhantomBufferNext(true);
+        Core::A18::CountReason(10);
+    }
     reinterpret_cast<GuestFunction6>(original)(device, description, initial, out, a4, a5);
+    Core::A18::SetPhantomBufferNext(false);
     NoteLife(0, ret);
     if (out != 0) {
         const u64 created = Guarded([&] { return Rd<u64>(out, 0); });
@@ -12357,6 +12365,13 @@ std::vector<Pending> pending;
 std::atomic<u64> c_sync{0}, c_async{0}, c_done{0}, c_done_single{0}, c_done_scanned{0}, c_done_unmatched{0}, c_done_error{0}, c_textures{0}, c_dropped{0};
 std::atomic<s32> scan_offset{-1}; ///< where the op keeps its buffer, relative to its attributes (found at run time, logged once)
 std::atomic<u64> c_gnf_payload_reads{0};
+/// A18 step 3: an async read into address-less memory goes to a host buffer (keyed by its pointer, the buffer the read was given); its completion hands the
+/// bytes to the backend for the address-less range (under `mutex`)
+struct Redirect {
+    u64 phantom;
+    std::unique_ptr<std::vector<u8>> host;
+};
+std::unordered_map<u64, Redirect> redirects;
 void Loaded(u64 buf, u64 len, bool gnf_payload = false) {
     c_textures.fetch_add(Core::Vkb::MemoryLoaded(buf, len, gnf_payload), std::memory_order_relaxed);
     static std::atomic<u32> n{0};
@@ -12423,10 +12438,36 @@ u64 PS4_SYSV_ABI A18PayloadRead(Core::GuestHooks::MidContext* c) {
     return ImageBase() + (0x01c98539 - 0x1000000);
 }
 
+/// A18 step 3: mid hook at 0x01e2026d in Asset_LoadCdatBuffer 0x01e20000: after the file read into a new index buffer whose size was rounded up to 4 bytes, the
+/// engine writes a zero word at its end ([r14 + 0x30] + 2 * (([rbp - 0x1050] >> 1) - 1), 0x01e2027b). For an address-less buffer the zero goes into its device
+/// buffer; the code continues at 0x01e20281 (rax / rcx as the engine leaves them; nothing after reads them).
+u64 PS4_SYSV_ABI A18PadWord(Core::GuestHooks::MidContext* c) {
+    const u64 memory = Rd<u64>(c->r14, 0x30);
+    if (!Core::A18::IsPhantom(memory)) {
+        return 0;
+    }
+    const u32 index = (Rd<u32>(c->rbp - 0x1050, 0) >> 1) - 1;
+    const u16 zero = 0;
+    Core::Vkb::MemoryLoaded(memory + 2ull * index, 2, false, reinterpret_cast<const u8*>(&zero));
+    c->rax = memory;
+    c->rcx = index;
+    return ImageBase() + (0x01e20281 - 0x1000000);
+}
+
 u64 PS4_SYSV_ABI FileReadSync(u64 fs, u64 fh, u64 buf, u64 len, u64 a4, u64 a5, u64 ret) {
     const u64 original = Core::GuestHooks::OriginalEntry("FileReadSync");
     if (!Core::Vkb::On() || original == 0) {
         return 0;
+    }
+    if (Core::A18::IsPhantom(buf) && len != 0) { // A18 step 3: a read into address-less memory goes to a host buffer, its bytes to the backend
+        std::vector<u8> host(static_cast<size_t>(len));
+        const u64 got = reinterpret_cast<GuestFunction6>(original)(fs, fh, reinterpret_cast<u64>(host.data()), len, a4, a5);
+        FileLoads::c_sync.fetch_add(1, std::memory_order_relaxed);
+        Core::A18::CountRedirectedRead(false, got);
+        if (got != 0 && got <= len) {
+            Core::Vkb::MemoryLoaded(buf, got, false, host.data());
+        }
+        return 0x8000000000000000ull | (got & 0x7fffffffffffffffull);
     }
     const u64 result = reinterpret_cast<GuestFunction6>(original)(fs, fh, buf, len, a4, a5);
     FileLoads::c_sync.fetch_add(1, std::memory_order_relaxed);
@@ -12450,6 +12491,22 @@ u64 PS4_SYSV_ABI FileReadAsync(u64 fs, u64 fh, u64 offset, u64 buf, u64 len, u64
     (void)fs, (void)offset, (void)a5, (void)ret;
     if (!Core::Vkb::On() || buf == 0 || len == 0) {
         return 0; // the original runs
+    }
+    if (Core::A18::IsPhantom(buf)) { // A18 step 3: the read goes to a host buffer, handed to the backend at its completion
+        static const u64 original = Core::GuestHooks::OriginalEntry("FileReadAsync");
+        if (original != 0) {
+            auto host = std::make_unique<std::vector<u8>>(static_cast<size_t>(len));
+            const u64 host_ptr = reinterpret_cast<u64>(host->data());
+            {
+                std::scoped_lock lock{FileLoads::mutex};
+                FileLoads::redirects[host_ptr] = {buf, std::move(host)};
+                FileLoads::pending.push_back({static_cast<u32>(fh), host_ptr, len, Core::FrameTimeline::Now()});
+            }
+            FileLoads::c_async.fetch_add(1, std::memory_order_relaxed);
+            Core::A18::CountRedirectedRead(true, len);
+            const u64 result = reinterpret_cast<GuestFunction6>(original)(fs, fh, offset, host_ptr, len, a5);
+            return 0x8000000000000000ull | (result & 0x7fffffffffffffffull);
+        }
     }
     FileLoads::c_async.fetch_add(1, std::memory_order_relaxed);
     const u64 now = Core::FrameTimeline::Now();
@@ -12531,10 +12588,33 @@ u64 PS4_SYSV_ABI FileReadDone(u64 fs, u64 op, u64 event, u64 error, u64 a4, u64 
             }
         }
     }
+    // A18 step 3: a range that is a redirected read's host buffer: its bytes go to the address-less range it was meant for (the host buffer is freed when the
+    // read itself is the one that finished, i.e. its pending entry is gone)
+    std::vector<std::pair<u64, std::unique_ptr<std::vector<u8>>>> done_hosts;
+    std::vector<std::pair<u64, u64>> plain;
+    {
+        std::scoped_lock lock{FileLoads::mutex};
+        for (const auto& [buf, len] : ranges) {
+            const auto it = FileLoads::redirects.find(buf);
+            if (it == FileLoads::redirects.end()) {
+                plain.push_back({buf, len});
+                continue;
+            }
+            const bool still_pending = std::any_of(FileLoads::pending.begin(), FileLoads::pending.end(), [&](const FileLoads::Pending& e) { return e.buf == buf; });
+            if (still_pending) {
+                continue; // (an unmatched completion of another read on the file: this one's bytes are not known to be there yet)
+            }
+            done_hosts.push_back({it->second.phantom, std::move(it->second.host)});
+            FileLoads::redirects.erase(it);
+        }
+    }
     if (static_cast<s32>(error) != 0) {
         return 0; // review B2: a failed read brought no data (the engine marks its file state failed, 01f461f0): nothing is uploaded; the pending entry is gone
     }
-    for (const auto& [buf, len] : ranges) {
+    for (const auto& [phantom, host] : done_hosts) {
+        Core::Vkb::MemoryLoaded(phantom, host->size(), false, host->data());
+    }
+    for (const auto& [buf, len] : plain) {
         FileLoads::Loaded(buf, len);
     }
     return 0; // the original runs (it deletes the op)
@@ -12624,7 +12704,8 @@ u64 PS4_SYSV_ABI GpuAlloc(u64 device, u64 size, u64 alignment, u64 type, u64 a4,
     }
     if constexpr (Which == 0) {
         // A18 step 2: the texture's memory is an address of our range, nothing allocated (the engine's live allocation count + 0x10098 still counts it)
-        if (Core::A18::NoGuestOn() && (Core::A18::TakePhantomNext() || Core::A18::TakePhantomTarget(ret - ImageBase() + 0x1000000))) {
+        if (Core::A18::NoGuestOn() && (Core::A18::TakePhantomNext() || Core::A18::TakePhantomTarget(ret - ImageBase() + 0x1000000) ||
+                                       Core::A18::TakePhantomBuffer(ret - ImageBase() + 0x1000000))) {
             Core::A18::CountStage(4);
             if (const u64 phantom = Core::A18::PhantomAlloc(size & 0xffffffffull, alignment & 0xffffffffull); phantom != 0) {
                 std::atomic_ref<u64>(*reinterpret_cast<u64*>(device + 0x10098)).fetch_add(1);
@@ -13271,6 +13352,9 @@ u64 FindHandler(const std::string& name) {
     }
     if (name == "a18_payload_read") {
         return reinterpret_cast<u64>(&A18PayloadRead);
+    }
+    if (name == "a18_pad_word") {
+        return reinterpret_cast<u64>(&A18PadWord);
     }
     if (name == "resource_texture_init_3d") {
         return reinterpret_cast<u64>(&ResourceTextureInitAnnounced<2>);

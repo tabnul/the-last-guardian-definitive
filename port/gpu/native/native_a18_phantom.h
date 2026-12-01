@@ -12,7 +12,8 @@
 
 namespace Core::A18 {
 
-/// TLG_VKB_A18_NO_GUEST=1 (plain 2D file textures), =2 also 2D arrays and cubes, =3 also 3D textures, =4 also render and depth targets
+/// TLG_VKB_A18_NO_GUEST=1 (plain 2D file textures), =2 also 2D arrays and cubes, =3 also 3D textures, =4 also render and depth targets,
+/// =5 also immutable buffers created without initial data
 bool NoGuestOn();
 int NoGuestLevel();
 
@@ -33,11 +34,18 @@ bool TakePhantomNext();
 /// returning at 0x02499438 colour, 0x024988b3 depth) takes it, the depth's side surfaces keep their memory.
 void SetPhantomTargetNext(bool on);
 bool TakePhantomTarget(u64 caller);
+/// Level 5 (step 3 piece 2): an immutable buffer without initial data (JsDevice_CreateBuffer's garlic allocation, return 0x0246e2eb) is address-less.
+void SetPhantomBufferNext(bool on);
+bool TakePhantomBuffer(u64 caller);
+/// A file read into address-less buffers: bytes copied into their device buffers (ok) or a read that hit none (bytes 0, !ok)
+void CountBufferLoad(u64 bytes, bool ok);
+void CountRedirectedRead(bool async, u64 bytes);
 
 /// Debug stages: 0 loader create calls seen, 1 marked file textures, 2 2D inits under the mark, 3 2D inits that qualify, 4 phantom allocations asked
 void CountStage(int stage);
 /// Why a marked file texture is not plain 2D: 0 array, 1 cube, 2 samples, 3 UAV bind, 4 external memory, 5 initial data, 6 a 1D / 3D creation,
-/// 7 an array or cube taken address-less (level 2), 8 a 3D texture taken address-less (level 3), 9 a render / depth target taken (level 4)
+/// 7 an array or cube taken address-less (level 2), 8 a 3D texture taken address-less (level 3), 9 a render / depth target taken (level 4),
+/// 10 an immutable buffer taken (level 5)
 void CountReason(int reason);
 void CountMemsetSkipped();
 void CountPayload(u64 bytes, bool whole);

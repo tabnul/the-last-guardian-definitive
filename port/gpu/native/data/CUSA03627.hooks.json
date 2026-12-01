@@ -3371,6 +3371,13 @@
       "mode": "mid",
       "handler": "a18_payload_read",
       "expect": "4c89e74889de89c9"
+    },
+    {
+      "name": "A18PadWord",
+      "ghidra": "0x1e2026d",
+      "mode": "mid",
+      "handler": "a18_pad_word",
+      "expect": "8b8db0efffff498b"
     }
   ]
 }

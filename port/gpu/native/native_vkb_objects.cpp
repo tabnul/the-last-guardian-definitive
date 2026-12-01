@@ -1679,7 +1679,10 @@ void BufferCreated(const Object& buffer) {
     }
     c_buffers.fetch_add(1, std::memory_order_relaxed);
     const bool dynamic_device = DynamicDeviceOn() && buffer.usage == UsageDynamic && (buffer.cpu_access & 0x20000) == 0; // (never one the CPU reads)
-    if (((buffer.bind & BindUnorderedAccess) != 0 || dynamic_device) && buffer.address != 0 && buffer.bytes != 0) {
+    // A18 step 3 (level 5): an address-less buffer (immutable, filled by file reads) lives in device memory from its creation, zero-filled; the bytes
+    // of the reads into it come in through MemoryLoaded
+    const bool phantom = A18::IsPhantom(buffer.address);
+    if (((buffer.bind & BindUnorderedAccess) != 0 || dynamic_device || phantom) && buffer.address != 0 && buffer.bytes != 0) {
         if (dynamic_device && (buffer.bind & BindUnorderedAccess) == 0) {
             c_dyn_device.fetch_add(1, std::memory_order_relaxed);
         }
@@ -4241,7 +4244,37 @@ u32 MemoryLoaded(u64 address, u64 bytes, bool gnf_payload, const u8* data) {
         });
     }
     c_loaded_buffers.fetch_add(copies.size(), std::memory_order_relaxed);
-    return static_cast<u32>(ids.size() + copies.size());
+    // A18 step 3: a read into address-less buffers: their device buffers get the read's bytes (from the host buffer the read went to)
+    u32 phantom_buffers = 0;
+    if (data != nullptr && A18::IsPhantom(address)) {
+        struct PhantomCopy {
+            VkBuffer device;
+            u64 offset, from, bytes;
+        };
+        std::vector<PhantomCopy> pcopies;
+        {
+            std::scoped_lock lock{mutex};
+            auto d = device_buffers.upper_bound(address);
+            if (d != device_buffers.begin() && std::prev(d)->second.end > address) {
+                --d;
+            }
+            for (; d != device_buffers.end() && d->first < address + bytes; ++d) {
+                const u64 lo = std::max(address, d->first), hi = std::min(address + bytes, d->second.end);
+                if (lo < hi) {
+                    pcopies.push_back({d->second.buffer, lo - d->first, lo - address, hi - lo});
+                }
+            }
+        }
+        for (const PhantomCopy& c : pcopies) {
+            const bool ok = Upload::BufferBytesInStream(vk::Buffer{c.device}, c.offset, std::span<const u8>{data + c.from, static_cast<size_t>(c.bytes)});
+            A18::CountBufferLoad(c.bytes, ok);
+            phantom_buffers += ok ? 1 : 0;
+        }
+        if (pcopies.empty()) {
+            A18::CountBufferLoad(0, false);
+        }
+    }
+    return static_cast<u32>(ids.size() + copies.size() + phantom_buffers);
 }
 
 u32 ReuploadVolumes() {
