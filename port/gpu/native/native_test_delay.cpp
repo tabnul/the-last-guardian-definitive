@@ -64,6 +64,13 @@ std::atomic<bool> armed{false};
 std::atomic<bool> no_capture{false};
 std::atomic<bool> no_cs_waw{false};
 
+// K7: the render side starts after the physics step
+std::atomic<bool> k7_on{false};
+std::atomic<u64> k7_cap_us{3000};
+std::atomic<u32> id_phys_update{~0u}, id_phys_end{~0u}, id_begin_rec{~0u};
+std::atomic<bool> phys_active{false};
+std::atomic<u64> c_k7_gates{0}, c_k7_waits{0}, c_k7_wait_us{0}, c_k7_capped{0};
+
 // K4: the game's kernel semaphores (src/runtime_sema.c): meters in TSC cycles and the spin-before-sleep setting, handed over at boot
 void (*sema_meters_fn)(u64*, int) = nullptr;
 volatile u64* sema_spin_cycles = nullptr;
@@ -204,6 +211,8 @@ nlohmann::json ReportJson() {
     j["spans_registered"] = spans;
     j["no_capture"] = no_capture.load();
     j["no_cs_waw"] = no_cs_waw.load();
+    j["k7"] = {{"on", k7_on.load()}, {"cap_us", k7_cap_us.load()}, {"gates", c_k7_gates.load()}, {"waits", c_k7_waits.load()}, {"wait_us", c_k7_wait_us.load()},
+               {"capped", c_k7_capped.load()}, {"ids_known", id_phys_update.load() != ~0u && id_phys_end.load() != ~0u && id_begin_rec.load() != ~0u}};
     j["sema"] = SemaJson();
     j["skip_dispatch_below"] = skip_below.load();
     j["skipped_dispatches"] = c_skipped_dispatches.load();
@@ -223,6 +232,7 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
         }
         no_capture.store(false, std::memory_order_relaxed);
         no_cs_waw.store(false, std::memory_order_relaxed);
+        k7_on.store(false, std::memory_order_relaxed);
         SetSemaSpin(0);
         skip_below.store(0, std::memory_order_relaxed);
         std::scoped_lock lock{task_names_mutex};
@@ -242,6 +252,10 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
             q = (*end == '+' || *end == ' ' || *end == ',') ? end + 1 : end;
         }
     }
+    if (const auto it = p.find("k7"); it != p.end()) {
+        k7_on.store(it->second == "1", std::memory_order_relaxed);
+    }
+    set("k7_cap_us", k7_cap_us);
     if (const auto it = p.find("sema_spin"); it != p.end()) {
         SetSemaSpin(std::strtoull(it->second.c_str(), nullptr, 10));
     }
@@ -443,6 +457,10 @@ void RegisterTask(u32 id, const char* name) {
     if (id >= MaxTaskIds || name == nullptr) {
         return;
     }
+    const std::string_view nm{name};
+    if (nm == "Task:PhysicsUpdatePhase0") id_phys_update.store(id);
+    if (nm == "Task:PhysicsEndPhase0") id_phys_end.store(id);
+    if (nm == "RenderDev_BeginRecording") id_begin_rec.store(id);
     std::scoped_lock lock{task_names_mutex};
     task_names[id] = name;
     if (!tasks_asked.empty()) {
@@ -473,7 +491,54 @@ bool NoCapture() {
     return no_capture.load(std::memory_order_relaxed);
 }
 
+void AtTaskStart(u32 id) {
+    if (id == id_phys_update.load(std::memory_order_relaxed)) {
+        phys_active.store(true, std::memory_order_release);
+        return;
+    }
+    if (id != id_begin_rec.load(std::memory_order_relaxed) || !k7_on.load(std::memory_order_relaxed)) {
+        return;
+    }
+    static thread_local int is_render = -1; // RenderDev_BeginRecording also runs on a worker for the query pass: only the render thread waits
+    if (is_render < 0) {
+        is_render = 0;
+#ifdef _WIN32
+        PWSTR desc = nullptr;
+        if (SUCCEEDED(GetThreadDescription(GetCurrentThread(), &desc)) && desc != nullptr) {
+            is_render = std::wstring_view{desc} == L"ps4render" ? 1 : 0;
+            LocalFree(desc);
+        }
+#endif
+    }
+    if (is_render != 1) {
+        return;
+    }
+    c_k7_gates.fetch_add(1, std::memory_order_relaxed);
+    if (!phys_active.load(std::memory_order_acquire)) {
+        return;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto cap = t0 + std::chrono::microseconds(k7_cap_us.load(std::memory_order_relaxed));
+    bool capped = false;
+    while (phys_active.load(std::memory_order_acquire)) {
+        if (std::chrono::steady_clock::now() >= cap) {
+            capped = true;
+            break;
+        }
+        _mm_pause();
+    }
+    c_k7_waits.fetch_add(1, std::memory_order_relaxed);
+    c_k7_wait_us.fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count()),
+                           std::memory_order_relaxed);
+    if (capped) {
+        c_k7_capped.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
 void AtTaskEnd(u32 id) {
+    if (id == id_phys_end.load(std::memory_order_relaxed)) {
+        phys_active.store(false, std::memory_order_release);
+    }
     if (id < MaxTaskIds) {
         if (const u32 us = task_us[id].load(std::memory_order_relaxed); us != 0) {
             BusyWaitUs(us);

@@ -31,6 +31,9 @@ void AtPresent();
 void RegisterTask(u32 id, const char* name);
 /// A task span ends (every run, capture or not)
 void AtTaskEnd(u32 id);
+/// A task span starts (every run): K7 gate (/test_delay?k7=1, spans file on): the render thread's RenderDev_BeginRecording waits while the frame's physics
+/// step runs (Task:PhysicsUpdatePhase0 entered, Task:PhysicsEndPhase0 not yet ended), at most k7_cap_us (default 3000). Test only.
+void AtTaskStart(u32 id);
 
 /// K2 (design review 2026-12-01): /test_delay?no_capture=1 makes every engine draw return before our capture, live (TLG_VKB_TEST_NO_CAPTURE=1 does it from
 /// the start); ?off=1 clears it. Kill experiment only: nothing is drawn.

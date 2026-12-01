@@ -554,6 +554,7 @@ bool InstallHook(Hook& hook, u8* image_base, u64 image_size) {
 // once. Entries: {"name": "...", "slot": ghidra address of the vtable slot, "target": ghidra address of the function the slot holds}; the slot must hold the target
 // or the entry is refused.
 u64 PS4_SYSV_ABI SpanEnter(u64 id) {
+    Core::TestDelay::AtTaskStart(static_cast<u32>(id)); // K7 test only (off unless set)
     return FrameTimeline::capture_active.load(std::memory_order_relaxed) ? FrameTimeline::Now() : 0;
 }
 
