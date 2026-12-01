@@ -51,8 +51,9 @@ constexpr u64 ArenaMaxBytes = 2ull << 30;
 
 /// Reserves the range below 1 TB (a T# base holds 40 bits): the free hole the process has there (VirtualQuery) with the highest start, up to 32 GB of it
 /// (at least 4 GB, else the largest hole of 1 GB or more). The emulator reserves most of the guest space, so fixed bases are not free.
-void Reserve() {
-    u64 best_base = 0, best_size = 0, big_base = 0, big_size = 0;
+bool TryReserve(u64& best_base, u64& best_size) {
+    best_base = 0, best_size = 0;
+    u64 big_base = 0, big_size = 0;
     MEMORY_BASIC_INFORMATION info{};
     for (u64 at = 0x10000; at < (1ull << 40) && VirtualQuery(reinterpret_cast<void*>(at), &info, sizeof(info)) != 0;
          at = reinterpret_cast<u64>(info.BaseAddress) + info.RegionSize) {
@@ -103,9 +104,22 @@ void Reserve() {
                 }
             }
             LOG_INFO(Render_Vulkan, "A18: address-less texture range {:#x}..{:#x} reserved (nothing committed)", range_base, range_end);
-            return;
+            return true;
         }
     }
+    return false;
+}
+/// The range (and the arena): tried again with a fresh scan when the reservation fails (at level 7 the first allocation comes early in the start, while
+/// other threads still reserve address space: a hole seen free can be gone a moment later)
+void Reserve() {
+    u64 best_base = 0, best_size = 0;
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        if (TryReserve(best_base, best_size)) {
+            return;
+        }
+        Sleep(2);
+    }
+    MEMORY_BASIC_INFORMATION info{};
     LOG_ERROR(Render_Vulkan, "A18: no free hole of 4 GB or more below 1 TB (largest high hole {:#x} + {:#x}): textures keep their guest memory", best_base, best_size);
     // the free holes below 1 TB, largest first (debug: why the range could not be had)
     std::vector<std::pair<u64, u64>> holes;

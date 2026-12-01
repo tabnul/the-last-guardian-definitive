@@ -13,7 +13,7 @@
 namespace Core::A18 {
 
 /// TLG_VKB_A18_NO_GUEST=1 (plain 2D file textures), =2 also 2D arrays and cubes, =3 also 3D textures, =4 also render and depth targets,
-/// =5 also immutable buffers created without initial data (in our arena), =6 every other texture / buffer in the arena and UAV-only textures address-less
+/// =5 also immutable buffers created without initial data (in our arena), =6 every other texture / buffer in the arena and UAV-only textures address-less, =7 every engine GPU allocation in the arena
 bool NoGuestOn();
 int NoGuestLevel();
 
