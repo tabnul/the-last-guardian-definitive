@@ -207,6 +207,8 @@
     "launcher.aa_no_xess": "XeSS no está disponible aquí (solo Windows, necesita libxess.dll): funciona como FSR 3.1",
     "launcher.sharpening": "Nitidez",
     "launcher.sharpening_hint": "Aumenta la nitidez de la imagen. Con DLSS, FSR o TAA es su propia nitidez (solo la escena); con Integrado es AMD CAS sobre la imagen final. Hasta 100% la nitidez propia del escalador; cada 100% por encima añade una pasada más (CAS se detiene en 100%). Predeterminado 175%.",
+    "launcher.sharpening_enable": "Activar nitidez",
+    "launcher.sharpening_disable": "Desactivar nitidez",
     "launcher.color_adjust": "Ajustes de color",
     "launcher.color_brightness": "Brillo (0 = sin cambios)",
     "launcher.color_contrast": "Contraste (1 = sin cambios)",

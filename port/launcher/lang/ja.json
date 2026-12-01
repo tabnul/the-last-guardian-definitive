@@ -207,6 +207,8 @@
     "launcher.aa_no_xess": "ここでは XeSS を使えません（Windows のみ、libxess.dll が必要）：FSR 3.1で動作します",
     "launcher.sharpening": "シャープネス",
     "launcher.sharpening_hint": "画像をシャープにします。DLSS、FSR、TAAではそれぞれ自身のシャープ化（シーンのみ）、内蔵では最終画像へのAMD CASです。100%まではアップスケーラー自身のシャープ化で、100%を超えるごとに1パス追加されます（CASは100%まで）。デフォルトは175%。",
+    "launcher.sharpening_enable": "シャープ化を有効にする",
+    "launcher.sharpening_disable": "シャープ化を無効にする",
     "launcher.color_adjust": "色調整",
     "launcher.color_brightness": "明るさ（0 = 変更なし）",
     "launcher.color_contrast": "コントラスト（1 = 変更なし）",

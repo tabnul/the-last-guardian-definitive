@@ -207,6 +207,8 @@
     "launcher.aa_no_xess": "XeSS ist hier nicht verfügbar (nur Windows, braucht libxess.dll): Es läuft als FSR 3.1",
     "launcher.sharpening": "Schärfen",
     "launcher.sharpening_hint": "Schärft das Bild. Mit DLSS, FSR oder TAA ist es deren eigene Schärfung (nur die Szene); mit Eingebaut ist es AMD CAS auf dem fertigen Bild. Bis 100% die eigene Schärfung des Upscalers; jede weiteren 100% fügen einen Durchgang hinzu (CAS endet bei 100%). Standard 175%.",
+    "launcher.sharpening_enable": "Schärfen einschalten",
+    "launcher.sharpening_disable": "Schärfen ausschalten",
     "launcher.color_adjust": "Farbanpassungen",
     "launcher.color_brightness": "Helligkeit (0 = unverändert)",
     "launcher.color_contrast": "Kontrast (1 = unverändert)",

@@ -230,6 +230,8 @@
     "launcher.aa_no_xess": "XeSS тут недоступний (лише Windows, потрібен libxess.dll): працює як FSR 3.1",
     "launcher.sharpening": "Різкість",
     "launcher.sharpening_hint": "Підвищує різкість зображення. З DLSS, FSR або TAA це їхня власна різкість (лише сцена); з Вбудованим — AMD CAS на фінальному зображенні. До 100% — власна різкість апскейлера; кожні 100% понад це додають ще один прохід (CAS зупиняється на 100%). Типово 175%.",
+    "launcher.sharpening_enable": "Увімкнути різкість",
+    "launcher.sharpening_disable": "Вимкнути різкість",
     "launcher.color_adjust": "Корекція кольору",
     "launcher.color_brightness": "Яскравість (0 = без змін)",
     "launcher.color_contrast": "Контраст (1 = без змін)",

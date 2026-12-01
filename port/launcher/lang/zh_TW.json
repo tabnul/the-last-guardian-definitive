@@ -230,6 +230,8 @@
     "launcher.aa_no_xess": "此處無法使用 XeSS（僅限 Windows，需要 libxess.dll）：將以 FSR 3.1 執行",
     "launcher.sharpening": "銳化",
     "launcher.sharpening_hint": "銳化畫面。使用 DLSS、FSR 或 TAA 時為它們自帶的銳化（僅場景）；使用內建時為作用於最終畫面的 AMD CAS。100% 以內為超解析度自帶的銳化；超過 100% 後每多 100% 增加一次銳化（CAS 止於 100%）。預設 175%。",
+    "launcher.sharpening_enable": "開啟銳化",
+    "launcher.sharpening_disable": "關閉銳化",
     "launcher.color_adjust": "色彩調整",
     "launcher.color_brightness": "亮度（0 = 不變）",
     "launcher.color_contrast": "對比度（1 = 不變）",
