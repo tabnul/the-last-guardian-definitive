@@ -31,10 +31,11 @@ u64 live_bytes = 0, peak_bytes = 0;
 std::atomic<u64> c_allocs{0}, c_frees{0}, c_full{0}, c_memsets{0}, c_payloads{0}, c_payload_bytes{0}, c_payload_short{0}, c_uploads{0},
     c_unmatched{0}, c_refused{0};
 std::atomic<u64> c_stage[5]{};
-std::atomic<u64> c_reason[9]{};
-constexpr const char* ReasonNames[9] = {"array", "cube", "samples", "uav_bind", "external", "initial_data", "volume_or_1d", "array_or_cube_taken", "volume_taken"};
+std::atomic<u64> c_reason[10]{};
+constexpr const char* ReasonNames[10] = {"array", "cube", "samples", "uav_bind", "external", "initial_data", "volume_or_1d", "array_or_cube_taken", "volume_taken", "target_taken"};
 thread_local bool t_file_texture = false;
 thread_local bool t_phantom_next = false;
+thread_local bool t_phantom_target = false;
 
 /// Reserves the range below 1 TB (a T# base holds 40 bits): the free hole the process has there (VirtualQuery) with the highest start, up to 32 GB of it
 /// (at least 4 GB, else the largest hole of 1 GB or more). The emulator reserves most of the guest space, so fixed bases are not free.
@@ -178,6 +179,17 @@ bool TakePhantomNext() {
     return was;
 }
 
+void SetPhantomTargetNext(bool on) {
+    t_phantom_target = on;
+}
+bool TakePhantomTarget(u64 caller) {
+    if (!t_phantom_target || (caller != 0x02499438 && caller != 0x024988b3)) {
+        return false;
+    }
+    t_phantom_target = false;
+    return true;
+}
+
 void CountStage(int stage) {
     c_stage[stage].fetch_add(1, std::memory_order_relaxed);
 }
@@ -201,6 +213,44 @@ void CountGuestReadRefused() {
     c_refused.fetch_add(1, std::memory_order_relaxed);
 }
 
+namespace {
+struct CensusSite {
+    u64 count = 0, bytes = 0, live_count = 0, live_bytes = 0;
+    u32 which = 0;
+    u64 types = 0;
+};
+std::mutex census_mutex;
+std::unordered_map<u64, CensusSite> census_sites;                 // caller (ghidra address) -> totals
+std::unordered_map<u64, std::pair<u64, u64>> census_live;         // address -> caller, size
+bool CensusOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_A18_CENSUS"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
+} // namespace
+
+void CensusAlloc(u32 which, u64 caller, u64 address, u64 size, u64 type) {
+    if (!CensusOn() || address == 0) {
+        return;
+    }
+    std::scoped_lock lock{census_mutex};
+    auto& s = census_sites[caller];
+    s.which = which;
+    s.count += 1, s.bytes += size, s.live_count += 1, s.live_bytes += size;
+    s.types |= 1ull << (type & 63);
+    census_live[address] = {caller, size};
+}
+void CensusFree(u64 address) {
+    if (!CensusOn()) {
+        return;
+    }
+    std::scoped_lock lock{census_mutex};
+    if (const auto it = census_live.find(address); it != census_live.end()) {
+        auto& s = census_sites[it->second.first];
+        s.live_count -= 1, s.live_bytes -= it->second.second;
+        census_live.erase(it);
+    }
+}
+
 nlohmann::json Report() {
     nlohmann::json out;
     out["on"] = NoGuestOn();
@@ -211,11 +261,27 @@ nlohmann::json Report() {
     out["zero_fills_skipped"] = c_memsets.load();
     out["stages"] = {c_stage[0].load(), c_stage[1].load(), c_stage[2].load(), c_stage[3].load(), c_stage[4].load()};
     out["level"] = NoGuestLevel();
-    for (int i = 0; i < 9; ++i) {
+    for (int i = 0; i < 10; ++i) {
         out["not_plain_2d"][ReasonNames[i]] = c_reason[i].load();
     }
     out["payload_reads"] = {{"reads", c_payloads.load()}, {"bytes", c_payload_bytes.load()}, {"short", c_payload_short.load()}};
     out["uploads"] = {{"from_payload", c_uploads.load()}, {"unmatched", c_unmatched.load()}, {"guest_reads_refused", c_refused.load()}};
+    if (CensusOn()) {
+        std::scoped_lock census_lock{census_mutex};
+        std::vector<std::pair<u64, CensusSite>> sites(census_sites.begin(), census_sites.end());
+        std::sort(sites.begin(), sites.end(), [](const auto& a, const auto& b) { return a.second.live_bytes > b.second.live_bytes; });
+        u64 live[2]{}, total[2]{};
+        for (const auto& [caller, s] : sites) {
+            live[s.which & 1] += s.live_bytes, total[s.which & 1] += s.bytes;
+        }
+        out["census"]["live_bytes"] = {{"garlic", live[0]}, {"onion", live[1]}};
+        out["census"]["allocated_bytes"] = {{"garlic", total[0]}, {"onion", total[1]}};
+        for (size_t i = 0; i < sites.size() && i < 40; ++i) {
+            const auto& [caller, s] = sites[i];
+            out["census"]["sites"].push_back({{"caller", fmt::format("{:#x}", caller)}, {"heap", s.which == 0 ? "garlic" : "onion"}, {"count", s.count},
+                                              {"bytes", s.bytes}, {"live_count", s.live_count}, {"live_bytes", s.live_bytes}, {"types", s.types}});
+        }
+    }
     return out;
 }
 

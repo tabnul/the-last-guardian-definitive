@@ -12,7 +12,7 @@
 
 namespace Core::A18 {
 
-/// TLG_VKB_A18_NO_GUEST=1 (plain 2D file textures), =2 also 2D arrays and cubes, =3 also 3D textures
+/// TLG_VKB_A18_NO_GUEST=1 (plain 2D file textures), =2 also 2D arrays and cubes, =3 also 3D textures, =4 also render and depth targets
 bool NoGuestOn();
 int NoGuestLevel();
 
@@ -29,16 +29,24 @@ bool FileTexture();
 /// The 2D initialization of such a texture qualifies: the next garlic allocation on this thread is a phantom one (taken once).
 void SetPhantomNext(bool on);
 bool TakePhantomNext();
+/// Level 4 (step 3 piece 1): a render / depth target's 2D initialization qualifies; only the main surface's allocation (JsTexture2D_Initialize's calls
+/// returning at 0x02499438 colour, 0x024988b3 depth) takes it, the depth's side surfaces keep their memory.
+void SetPhantomTargetNext(bool on);
+bool TakePhantomTarget(u64 caller);
 
 /// Debug stages: 0 loader create calls seen, 1 marked file textures, 2 2D inits under the mark, 3 2D inits that qualify, 4 phantom allocations asked
 void CountStage(int stage);
 /// Why a marked file texture is not plain 2D: 0 array, 1 cube, 2 samples, 3 UAV bind, 4 external memory, 5 initial data, 6 a 1D / 3D creation,
-/// 7 an array or cube taken address-less (level 2), 8 a 3D texture taken address-less (level 3)
+/// 7 an array or cube taken address-less (level 2), 8 a 3D texture taken address-less (level 3), 9 a render / depth target taken (level 4)
 void CountReason(int reason);
 void CountMemsetSkipped();
 void CountPayload(u64 bytes, bool whole);
 void CountUpload(bool matched);
 void CountGuestReadRefused();
+
+/// A18 step 3 census (debug, TLG_A18_CENSUS=1): every engine GPU allocation (0 garlic, 1 onion) by its caller, live bytes kept until the free
+void CensusAlloc(u32 which, u64 caller, u64 address, u64 size, u64 type);
+void CensusFree(u64 address);
 
 [[nodiscard]] nlohmann::json Report();
 

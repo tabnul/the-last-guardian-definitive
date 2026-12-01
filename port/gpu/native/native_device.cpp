@@ -1609,6 +1609,7 @@ u64 PS4_SYSV_ABI GomallocFree(u64 heap, u64 address, u64 a2, u64 a3, u64 a4, u64
     if (Core::A18::PhantomFree(address)) { // A18 step 2: an address-less texture's address goes back to our range (no PS4 memory behind it)
         return 0x8000000000000000ull;
     }
+    Core::A18::CensusFree(address); // A18 step 3 census (TLG_A18_CENSUS=1)
     const u32 frames = DeferFrames();
     if (FreeHoldOn() && original != 0 && heap != 0 && address != 0) {
         u64 size = 0;

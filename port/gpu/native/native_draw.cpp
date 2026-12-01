@@ -11906,8 +11906,16 @@ u64 PS4_SYSV_ABI ResourceTextureInitAnnounced(u64 object, u64 a1, u64 a2, u64 a3
             }
         }
     }
+    // level 4 (step 3 piece 1): a render or depth target (bind + 0x20 bits 0x20 / 0x40) the CPU never touches (usage + 0x1c default, CPU access + 0x24 none,
+    // no initial data, not external memory): its main surface gets an address of our range (our image is the only copy; the GPU makes its contents)
+    if (Core::A18::NoGuestLevel() >= 4 && !Core::A18::FileTexture() && a2 == 0 && a1 != 0 && (Rd<u32>(a1, 0x20) & (0x20 | 0x40)) != 0 &&
+        Rd<u32>(a1, 0x1c) == 0 && Rd<u32>(a1, 0x24) == 0 && (Rd<u32>(a1, 0x28) & 0x80000) == 0) {
+        Core::A18::SetPhantomTargetNext(true);
+        Core::A18::CountReason(9);
+    }
     const u64 result = reinterpret_cast<GuestFunction6>(original)(object, a1, a2, a3, a4, a5);
     Core::A18::SetPhantomNext(false);
+    Core::A18::SetPhantomTargetNext(false);
     Guarded([&]() -> u64 {
         NativeDevice::NoteTextureCreated(object); // note 114 (before its initial data is announced)
         const u64 memory = Rd<u64>(object, 0x30);
@@ -12608,7 +12616,7 @@ u64 PS4_SYSV_ABI GpuAlloc(u64 device, u64 size, u64 alignment, u64 type, u64 a4,
     }
     if constexpr (Which == 0) {
         // A18 step 2: the texture's memory is an address of our range, nothing allocated (the engine's live allocation count + 0x10098 still counts it)
-        if (Core::A18::NoGuestOn() && Core::A18::TakePhantomNext()) {
+        if (Core::A18::NoGuestOn() && (Core::A18::TakePhantomNext() || Core::A18::TakePhantomTarget(ret - ImageBase() + 0x1000000))) {
             Core::A18::CountStage(4);
             if (const u64 phantom = Core::A18::PhantomAlloc(size & 0xffffffffull, alignment & 0xffffffffull); phantom != 0) {
                 std::atomic_ref<u64>(*reinterpret_cast<u64*>(device + 0x10098)).fetch_add(1);
@@ -12619,6 +12627,7 @@ u64 PS4_SYSV_ABI GpuAlloc(u64 device, u64 size, u64 alignment, u64 type, u64 a4,
         }
     }
     const u64 result = reinterpret_cast<GuestDraw6>(original)(device, size, alignment, type, a4, a5);
+    Core::A18::CensusAlloc(Which, ret - ImageBase() + 0x1000000, result, size & 0xffffffffull, type); // A18 step 3 census (TLG_A18_CENSUS=1)
     if constexpr (Which == 0) {
         t_last_garlic_address = result;
         t_last_garlic_size = size & 0xffffffffull;
