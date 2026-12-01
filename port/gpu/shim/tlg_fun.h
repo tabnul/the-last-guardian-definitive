@@ -143,6 +143,7 @@ inline constexpr const char* HelmetHelp =
     "save, and is kept for the next start.";
 void CountTricos();
 int Tricos(); // the extra Tricos the game reported last; -1 before the first report
+int TrustLevel(); // Trico's trust in the boy (1-16) for the trust meter; 0 = no Trico or meter off
 // Trico's disco eyes: the game's own random eye colours (EyeColorRandom, normally only in a few
 // story spots), driven by our own tick. A jump turns them off.
 void Disco(bool on);

@@ -914,6 +914,14 @@
     "menu:shader_prebuild": {
       "name": "셰이더 미리 빌드",
       "what": "시작할 때 포트에 포함된 셰이더 목록의 셰이더를 백그라운드에서 빌드하여, 처음 보는 장소에서 끊김이 줄어듭니다. 업데이트 후나 셰이더 캐시를 지운 후 첫 시작은 더 오래 걸립니다: 스테이지 로딩이 빌드가 끝날 때까지 기다립니다. 목록에는 빌드 레시피만 있고 게임 코드는 없습니다. 다음 시작부터 적용됩니다. 기본값은 켜짐입니다."
+    },
+    "menu:mod_mischief": {
+      "name": "복원된 트로피",
+      "what": "개발자가 출시 전에 삭제한 트로피로, 규칙도 그들이 정한 그대로입니다. 트리코가 잠들어 있거나 누워 있는 동안 물건 세 개를 올려 두고 그대로 두세요. 트로피 탭의 별도 항목에 표시되며 24개에는 포함되지 않습니다."
+    },
+    "menu:trust_meter": {
+      "name": "신뢰도 표시",
+      "what": "트리코가 소년을 얼마나 신뢰하는지 화면 왼쪽 아래에 표시합니다. 이 값은 게임이 직접 관리하며 장마다 올라갑니다(1~16). 신뢰가 높을수록 트리코가 흥분했을 때 소년이 더 가까이 다가갈 수 있습니다."
     }
   },
   "menu": {
@@ -1339,6 +1347,14 @@
     "Realistic tree shade": "사실적인 나무 그늘",
     "Build shaders ahead": "셰이더 미리 빌드",
     "At start, builds the shaders of the shader list that comes with the port in the background, so places you see for the first time stutter less. The first start after an update or after clearing the shader cache takes longer: loading a stage waits until the build is done. The list holds only build recipes, no game code. Applies at the next start. On by default.": "시작할 때 포트에 포함된 셰이더 목록의 셰이더를 백그라운드에서 빌드하여, 처음 보는 장소에서 끊김이 줄어듭니다. 업데이트 후나 셰이더 캐시를 지운 후 첫 시작은 더 오래 걸립니다: 스테이지 로딩이 빌드가 끝날 때까지 기다립니다. 목록에는 빌드 레시피만 있고 게임 코드는 없습니다. 다음 시작부터 적용됩니다. 기본값은 켜짐입니다.",
-    "Building shaders %u%%": "셰이더 빌드 중 %u%%"
+    "Building shaders %u%%": "셰이더 빌드 중 %u%%",
+    "Restored trophy": "복원된 트로피",
+    "A trophy the developers cut before release, with their own rule: put three things on Trico while he sleeps or lies down, and let them stay there. It shows in its own section of the Trophies tab and does not count toward the 24.": "개발자가 출시 전에 삭제한 트로피로, 규칙도 그들이 정한 그대로입니다. 트리코가 잠들어 있거나 누워 있는 동안 물건 세 개를 올려 두고 그대로 두세요. 트로피 탭의 별도 항목에 표시되며 24개에는 포함되지 않습니다.",
+    "Trust meter": "신뢰도 표시",
+    "Shows how much Trico trusts the boy, bottom left on the screen. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset.": "트리코가 소년을 얼마나 신뢰하는지 화면 왼쪽 아래에 표시합니다. 이 값은 게임이 직접 관리하며 장마다 올라갑니다(1~16). 신뢰가 높을수록 트리코가 흥분했을 때 소년이 더 가까이 다가갈 수 있습니다.",
+    "Mischief": "장난",
+    "Put three things on Trico while he sleeps, and let them stay there.": "트리코가 자는 동안 물건 세 개를 올려 두고 그대로 두세요.",
+    "Restored (cut from the game)": "복원됨 (게임에서 삭제됨)",
+    "Trust": "신뢰"
   }
 }

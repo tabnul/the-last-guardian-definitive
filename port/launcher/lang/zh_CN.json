@@ -907,6 +907,14 @@
     "menu:shader_prebuild": {
       "name": "预先构建着色器",
       "what": "启动时在后台构建移植版自带的着色器列表中的着色器，让第一次看到的地方更少卡顿。更新后或清除着色器缓存后的首次启动会更久：关卡加载会等待构建完成。列表只包含构建配方，不含游戏代码。下次启动时生效。默认开启。"
+    },
+    "menu:mod_mischief": {
+      "name": "复原奖杯",
+      "what": "开发者在发售前删掉的一个奖杯，规则也是他们定的：在 Trico 睡觉或躺下时，把三样东西放到它身上，并让它们留在那里。它显示在奖杯页的单独区域，不计入 24 个奖杯。"
+    },
+    "menu:trust_meter": {
+      "name": "信任度表",
+      "what": "在屏幕左下角显示 Trico 对少年的信任程度。这个数值由游戏自己保存，并随章节逐步提高（1 到 16）：它越信任少年，Trico 不安时少年就能靠得越近。"
     }
   },
   "menu": {
@@ -1326,6 +1334,14 @@
     "Realistic tree shade": "真实树荫",
     "Build shaders ahead": "预先构建着色器",
     "At start, builds the shaders of the shader list that comes with the port in the background, so places you see for the first time stutter less. The first start after an update or after clearing the shader cache takes longer: loading a stage waits until the build is done. The list holds only build recipes, no game code. Applies at the next start. On by default.": "启动时在后台构建移植版自带的着色器列表中的着色器，让第一次看到的地方更少卡顿。更新后或清除着色器缓存后的首次启动会更久：关卡加载会等待构建完成。列表只包含构建配方，不含游戏代码。下次启动时生效。默认开启。",
-    "Building shaders %u%%": "正在构建着色器 %u%%"
+    "Building shaders %u%%": "正在构建着色器 %u%%",
+    "Restored trophy": "复原奖杯",
+    "A trophy the developers cut before release, with their own rule: put three things on Trico while he sleeps or lies down, and let them stay there. It shows in its own section of the Trophies tab and does not count toward the 24.": "开发者在发售前删掉的一个奖杯，规则也是他们定的：在 Trico 睡觉或躺下时，把三样东西放到它身上，并让它们留在那里。它显示在奖杯页的单独区域，不计入 24 个奖杯。",
+    "Trust meter": "信任度表",
+    "Shows how much Trico trusts the boy, bottom left on the screen. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset.": "在屏幕左下角显示 Trico 对少年的信任程度。这个数值由游戏自己保存，并随章节逐步提高（1 到 16）：它越信任少年，Trico 不安时少年就能靠得越近。",
+    "Mischief": "恶作剧",
+    "Put three things on Trico while he sleeps, and let them stay there.": "在 Trico 睡觉时把三样东西放到它身上，并让它们留在那里。",
+    "Restored (cut from the game)": "复原（从游戏中删掉的内容）",
+    "Trust": "信任"
   }
 }

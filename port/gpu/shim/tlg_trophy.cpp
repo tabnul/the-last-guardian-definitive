@@ -11,6 +11,7 @@
 #include <deque>
 #include <mutex>
 
+#include "tlg_extra_icons.h"
 #include "tlg_settings.h"
 
 namespace TlgTrophy {
@@ -164,6 +165,24 @@ int key_state = 0;
 std::vector<Entry> entries;
 std::deque<Entry> toasts;
 
+// The restored trophies (not in the trophy file): the game never sees them, so the console's count
+// and unlock flags stay the game's own. Names in English; the overlay translates them.
+std::vector<Entry> MakeExtras() {
+    Entry e;
+    e.id = Mischief;
+    e.grade = 'R';
+    e.name = "Mischief";
+    e.detail = "Put three things on Trico while he sleeps, and let them stay there.";
+    return {e};
+}
+std::vector<Entry> extras = MakeExtras();
+
+Entry* Find(int id) {
+    for (auto& e : entries) if (e.id == id) return &e;
+    for (auto& e : extras) if (e.id == id) return &e;
+    return nullptr;
+}
+
 void LoadStore() {
     FILE* f = std::fopen(store_path.c_str(), "r");
     if (!f) return;
@@ -171,7 +190,7 @@ void LoadStore() {
     while (std::fgets(line, sizeof(line), f)) {
         int id = -1; long long at = 0;
         if (line[0] == '#' || std::sscanf(line, "%d %lld", &id, &at) != 2) continue;
-        for (auto& e : entries) if (e.id == id && !e.unlocked_at) e.unlocked_at = at > 0 ? at : 1;
+        if (Entry* e = Find(id); e && !e->unlocked_at) e->unlocked_at = at > 0 ? at : 1;
     }
     std::fclose(f);
 }
@@ -181,8 +200,9 @@ void SaveStore() {
     FILE* f = std::fopen(tmp.c_str(), "w");
     if (!f) { std::printf("Trophies: cannot write %s\n", store_path.c_str()); return; }
     std::fprintf(f, "# trophy id, unlock time (Unix seconds), name; written by the game\n");
-    for (const auto& e : entries)
-        if (e.unlocked_at) std::fprintf(f, "%d %lld %s\n", e.id, (long long)e.unlocked_at, DisplayName(e).c_str());
+    for (const auto* list : {&entries, &extras})
+        for (const auto& e : *list)
+            if (e.unlocked_at) std::fprintf(f, "%d %lld %s\n", e.id, (long long)e.unlocked_at, DisplayName(e).c_str());
     std::fclose(f);
     std::remove(store_path.c_str());
     std::rename(tmp.c_str(), store_path.c_str());
@@ -287,6 +307,7 @@ void Setup(std::vector<unsigned char> trp, std::vector<unsigned char> npbind, st
         }
     }
     entries.clear();
+    extras = MakeExtras();
     for (const auto& f : TrpEntries(trp_file)) {
         int id = -1;
         if (f.name.size() == 11 && std::sscanf(f.name.c_str(), "TROP%3d.PNG", &id) == 1 && id >= 0 && id < 128) {
@@ -307,17 +328,14 @@ void Setup(std::vector<unsigned char> trp, std::vector<unsigned char> npbind, st
 
 bool Unlock(int id) {
     std::scoped_lock lock{mutex};
-    for (auto& e : entries) {
-        if (e.id != id) continue;
-        if (e.unlocked_at) return false;
-        e.unlocked_at = (int64_t)std::time(nullptr);
-        SaveStore();
-        Entry toast = e;
-        toast.icon_png.clear();
-        toasts.push_back(std::move(toast));
-        return true;
-    }
-    return false;
+    Entry* e = Find(id);
+    if (!e || e->unlocked_at) return false;
+    e->unlocked_at = (int64_t)std::time(nullptr);
+    if (!store_path.empty()) SaveStore();
+    Entry toast = *e;
+    toast.icon_png.clear();
+    toasts.push_back(std::move(toast));
+    return true;
 }
 
 void UnlockFlags(uint32_t flags[4]) {
@@ -348,7 +366,14 @@ std::vector<Entry> List(int* state, std::string* title) {
     return out;
 }
 
+std::vector<Entry> ListExtra() {
+    std::scoped_lock lock{mutex};
+    return extras;
+}
+
 std::vector<unsigned char> IconPng(int id) {
+    if (id == Mischief)
+        return {std::begin(TlgExtraIcons::MischiefPng), std::end(TlgExtraIcons::MischiefPng)};
     std::scoped_lock lock{mutex};
     for (const auto& e : entries)
         if (e.id == id) return e.icon_png;
