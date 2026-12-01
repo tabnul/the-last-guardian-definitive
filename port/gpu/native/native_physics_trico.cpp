@@ -3996,6 +3996,186 @@ std::unordered_map<u64, u64> dbg_watch; // group that listed a freed holder -> t
 bool Plausible(u64 p) {
     return p >= 0x10000 && p < (1ull << 40) && (p & 7) == 0;
 }
+
+// ---- the instance group refresh (race hunt 2026-12-01, owner-approved patch) ----
+// The writer (FUN_01e5f310, game side) marks an inner for a refresh with a plain `or byte [inner + 0x43], 0x40` (bit 30 of + 0x40, 0x1e5f514) and only
+// later publishes the changed sources (+ 0x88 entries: new pointer, flag 0x10000000); it ends with `and byte [inner + 0x43], 0xe3` (0x1e6129d).
+// InstanceBufferCompute (render side) tests bit 30 at 0x1ee7818, rebuilds the group's sources, then clears bit 30 at 0x1ee83f7 / 0x1ee83fc with a plain
+// read-modify-write: a mark that lands during the rebuild is wiped, and a mark taken before the writer published its sources rebuilds nothing new.
+// TLG_INST_CLAIM=1: the render side claims the mark atomically BEFORE the rebuild (lock and), counts any source still flagged 0x10000000 as a mark (a change
+// published after an earlier claim), and drops the late clear, so a mark or a change that arrives during the rebuild stays pending for the next frame.
+bool InstClaimOn() {
+    static const bool on = EnvOne("TLG_INST_CLAIM");
+    return on;
+}
+u32 PendingSources(u64 inner) {
+    u32 mask = 0;
+    const u64 src = R<u64>(inner + 0x88);
+    const u32 n = R<u32>(inner + 0x90);
+    for (u32 k = 0; k < n && k < 32 && Plausible(src); ++k) {
+        if ((R<u32>(src + 16ull * k + 8) & 0x10000000u) != 0) {
+            mask |= 1u << k;
+        }
+    }
+    return mask;
+}
+std::atomic<u64> claims{0}, claims_pending_only{0}, late_clears_skipped{0}, lost_marks{0}, overlaps{0}, ev_marks{0}, ev_ends{0}, ev_tests{0}, ev_clears{0};
+// trace (TLG_VKB_DEAD_VIEW_CHECK=1): per inner the last events; printed when something goes wrong on that inner, and live for a while after
+struct InstEvent {
+    u64 seq;
+    u32 tid;
+    const char* what;
+    u32 flags, pending;
+    u64 extra;
+};
+struct InstTrace {
+    InstEvent ring[24]{};
+    u32 at{0}, live{0};
+    u64 pub_gen{0}, inst_gen{0}, claim_seq{0}, mark_seq{0};
+    u32 claim_tid{0};
+};
+std::atomic<u64> inst_seq{0};
+std::unordered_map<u64, InstTrace> inst_traces; // under dbg_groups_lock
+u32 Tid() {
+#ifdef _WIN32
+    return static_cast<u32>(GetCurrentThreadId());
+#else
+    return 0;
+#endif
+}
+void PrintEvent(u64 inner, const InstEvent& e) {
+    std::fprintf(stdout, "  inst %llx #%llu tid %u %s flags %x pending %x extra %llx\n", static_cast<unsigned long long>(inner),
+                 static_cast<unsigned long long>(e.seq), e.tid, e.what, e.flags, e.pending, static_cast<unsigned long long>(e.extra));
+}
+void DumpTrace(u64 inner, InstTrace& t, const char* why) {
+    std::fprintf(stdout, "Inst trace %llx (%s): pub_gen %llu inst_gen %llu\n", static_cast<unsigned long long>(inner), why,
+                 static_cast<unsigned long long>(t.pub_gen), static_cast<unsigned long long>(t.inst_gen));
+    for (u32 k = 0; k < 24; ++k) {
+        const InstEvent& e = t.ring[(t.at + k) % 24];
+        if (e.what != nullptr) {
+            PrintEvent(inner, e);
+        }
+    }
+    std::fflush(stdout);
+    t.live = 24;
+    if (inner != 1) { // the instance loop's calls, to interleave by number
+        InstTrace& calls = inst_traces[1];
+        for (u32 k = 0; k < 24; ++k) {
+            const InstEvent& e = calls.ring[(calls.at + k) % 24];
+            if (e.what != nullptr) {
+                PrintEvent(1, e);
+            }
+        }
+        calls.live = 24;
+    }
+}
+std::atomic<u32> dumps{0};
+InstTrace& Note(u64 inner, const char* what, u64 extra) {
+    InstTrace& t = inst_traces[inner];
+    InstEvent& e = t.ring[t.at++ % 24];
+    const bool real = Plausible(inner); // inner 1: the per-frame pseudo entry (the instance loop's calls)
+    e = {inst_seq.fetch_add(1) + 1, Tid(), what, real ? R<u32>(inner + 0x40) : 0u, real ? PendingSources(inner) : 0u, extra};
+    if (t.live != 0) {
+        --t.live;
+        PrintEvent(inner, e);
+        std::fflush(stdout);
+    }
+    return t;
+}
+void Dump(u64 inner, InstTrace& t, const char* why) {
+    if (dumps.fetch_add(1) < 30) {
+        DumpTrace(inner, t, why);
+    }
+}
+// writer: the mark (r15 = inner)
+u64 PS4_SYSV_ABI InstMark(GuestHooks::MidContext* c) {
+    ev_marks.fetch_add(1, std::memory_order_relaxed);
+    if (DbgViewCheckOn()) {
+        std::lock_guard lock(dbg_groups_lock);
+        InstTrace& t = Note(c->r15, "writer mark (before or 0x40)", 0);
+        t.mark_seq = inst_seq.load();
+        if (t.claim_seq != 0 && t.claim_tid != 0) { // a refresh is between its claim and its clear: the mark lands during the rebuild
+            overlaps.fetch_add(1);
+            Dump(c->r15, t, "OVERLAP: mark during a rebuild");
+        }
+    }
+    return 0;
+}
+// writer: the end (sources published; r15 = inner)
+u64 PS4_SYSV_ABI InstWriterEnd(GuestHooks::MidContext* c) {
+    ev_ends.fetch_add(1, std::memory_order_relaxed);
+    if (DbgViewCheckOn()) {
+        std::lock_guard lock(dbg_groups_lock);
+        InstTrace& t = Note(c->r15, "writer end (sources published)", 0);
+        if (PendingSources(c->r15) != 0) {
+            ++t.pub_gen;
+        }
+        if (t.claim_seq != 0 && t.claim_tid != 0) {
+            overlaps.fetch_add(1);
+            Dump(c->r15, t, "OVERLAP: publish during a rebuild");
+        }
+    }
+    return 0;
+}
+// render: the refresh test (0x1ee7818: test eax, 0x40000000; r14 = inner, eax = the flags the code read)
+u64 PS4_SYSV_ABI InstClaim(GuestHooks::MidContext* c) {
+    ev_tests.fetch_add(1, std::memory_order_relaxed);
+    const u64 inner = c->r14;
+    if (InstClaimOn()) {
+        const u32 old = std::atomic_ref<u32>(*reinterpret_cast<u32*>(inner + 0x40)).fetch_and(~0x40000000u);
+        const u32 pending = PendingSources(inner);
+        const bool marked = (old & 0x40000000u) != 0 || pending != 0;
+        if (marked) {
+            claims.fetch_add(1, std::memory_order_relaxed);
+            if ((old & 0x40000000u) == 0) {
+                claims_pending_only.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        if (DbgViewCheckOn()) {
+            std::lock_guard lock(dbg_groups_lock);
+            InstTrace& t = Note(inner, marked ? "render claim (patched, rebuild)" : "render claim (patched, nothing)", old);
+            if (marked) {
+                t.claim_seq = inst_seq.load(), t.claim_tid = Tid(), t.inst_gen = t.pub_gen;
+            }
+        }
+        c->rax = (c->rax & ~0xffffffffull) | (old & ~0x40000000u);
+        return marked ? Global(0x1ee7823) : Global(0x1ee8400);
+    }
+    if (DbgViewCheckOn()) {
+        std::lock_guard lock(dbg_groups_lock);
+        const bool marked = (static_cast<u32>(c->rax) & 0x40000000u) != 0;
+        InstTrace& t = Note(inner, marked ? "render test (original, rebuild)" : "render test (original, nothing)", c->rax & 0xffffffffull);
+        if (marked) {
+            t.claim_seq = inst_seq.load(), t.claim_tid = Tid(), t.inst_gen = t.pub_gen;
+        }
+    }
+    return 0;
+}
+// render: the late clear (0x1ee83f7: and eax, 0xbfffffff; then mov [r14 + 0x40], eax)
+u64 PS4_SYSV_ABI InstLateClear(GuestHooks::MidContext* c) {
+    ev_clears.fetch_add(1, std::memory_order_relaxed);
+    const u64 inner = c->r14;
+    if (InstClaimOn()) {
+        late_clears_skipped.fetch_add(1, std::memory_order_relaxed);
+        if (DbgViewCheckOn()) {
+            std::lock_guard lock(dbg_groups_lock);
+            InstTrace& t = Note(inner, "render rebuild done (patched, no clear)", 0);
+            t.claim_seq = 0, t.claim_tid = 0;
+        }
+        c->rax = (c->rax & ~0xffffffffull) | R<u32>(inner + 0x40);
+        return Global(0x1ee8400);
+    }
+    if (DbgViewCheckOn()) {
+        std::lock_guard lock(dbg_groups_lock);
+        InstTrace& t = Note(inner, "render clear (original)", c->rax & 0xffffffffull);
+        if (t.mark_seq > t.claim_seq && t.claim_seq != 0) { // the writer marked after the rebuild started: this clear wipes that mark
+            lost_marks.fetch_add(1);
+            Dump(inner, t, "LOST MARK: the clear wipes a mark made during the rebuild");
+        }
+        t.claim_seq = 0, t.claim_tid = 0;
+    }
+    return 0;
+}
 u64 PS4_SYSV_ABI DbgHolderDelete(u64 holder, u64, u64, u64, u64, u64, u64 ret, u64 rsp) {
     if (!DbgViewCheckOn()) {
         return 0;
@@ -4019,6 +4199,13 @@ u64 PS4_SYSV_ABI DbgHolderDelete(u64 holder, u64, u64, u64, u64, u64, u64 ret, u
             }
             dbg_freed[holder] = Core::Vkb::GraphicsSubmits();
             dbg_watch[group] = holder;
+            {
+                InstTrace& t = Note(inner, "holder freed while listed (render frame start)", holder);
+                static std::atomic<u32> samples{0};
+                if (samples.fetch_add(1) < 2) {
+                    Dump(inner, t, "sample: first frees (trace continues live)");
+                }
+            }
             if (holders_listed_freed.fetch_add(1) >= 40) {
                 return 0;
             }
@@ -4059,6 +4246,7 @@ u64 PS4_SYSV_ABI DbgHolderDelete(u64 holder, u64, u64, u64, u64, u64, u64 ret, u
                 void* frames[24];
                 const USHORT nf = RtlCaptureStackBackTrace(0, 24, frames, nullptr);
                 const u64 mod = reinterpret_cast<u64>(GetModuleHandleW(nullptr));
+                s += fmt::format(" | caller host exe+{:x}", ret - mod);
                 s += " | host";
                 for (USHORT f = 0; f < nf; ++f) {
                     const u64 a = reinterpret_cast<u64>(frames[f]);
@@ -4079,12 +4267,27 @@ bool DbgViewCheckOn() {
     static const bool on = EnvOne("TLG_VKB_DEAD_VIEW_CHECK");
     return on;
 }
+bool InstPendingClaimed(u64 inner) {
+    return InstClaimOn() && PendingSources(inner) != 0;
+}
+void DbgInstNote(u64 inner, const char* what) {
+    std::lock_guard lock(dbg_groups_lock);
+    Note(inner, what, 0);
+}
 void DbgNoteGroup(u64 inner, u64 group) {
     std::lock_guard lock(dbg_groups_lock);
     dbg_groups[group] = inner;
     // the plan is about to bind this table: a holder freed while listed means the group missed its refresh (InstanceBufferCompute, inner + 0x40 bit 30)
     const u32 n = R<u32>(group + 0xe0);
     const u64 arr = R<u64>(group + 0xd8);
+    {
+        InstTrace& t = Note(inner, "draw (G-buffer plan reads the table)", Plausible(arr) && n != 0 ? R<u64>(arr) : 0);
+        const u32 fl = R<u32>(inner + 0x40);
+        static std::atomic<u32> behind{0};
+        if (t.pub_gen > t.inst_gen && (fl & 0x40000000u) == 0 && PendingSources(inner) == 0 && behind.fetch_add(1) < 20) {
+            Dump(inner, t, "GENERATION BEHIND: a published change that no refresh installed and none is pending");
+        }
+    }
     if (const auto w = dbg_watch.find(group); w != dbg_watch.end()) {
         std::fprintf(stdout, "Watched group drawn: group %llx freed holder %llx table[0] now %llx inner %llx inner+40 %x src0 fl %x\n",
                      static_cast<unsigned long long>(group), static_cast<unsigned long long>(w->second), static_cast<unsigned long long>(Plausible(arr) ? R<u64>(arr) : 0),
@@ -4106,6 +4309,7 @@ void DbgNoteGroup(u64 inner, u64 group) {
         }
         std::fprintf(stdout, "%s\n", s.c_str());
         std::fflush(stdout);
+        Dump(inner, inst_traces[inner], "STALE TABLE at draw");
     }
 }
 
@@ -4174,6 +4378,10 @@ u64 FindHandler(const char* name) {
         {"trico_before", reinterpret_cast<u64>(&Before)},
         {"dbg_view_destruct", reinterpret_cast<u64>(&DbgViewDestruct)},
         {"dbg_holder_delete", reinterpret_cast<u64>(&DbgHolderDelete)},
+        {"inst_mark", reinterpret_cast<u64>(&InstMark)},
+        {"inst_writer_end", reinterpret_cast<u64>(&InstWriterEnd)},
+        {"inst_claim", reinterpret_cast<u64>(&InstClaim)},
+        {"inst_late_clear", reinterpret_cast<u64>(&InstLateClear)},
         {"trico_gather_v_ray0", reinterpret_cast<u64>(&GatherRayStart)},
         {"trico_gather_v_ray1", reinterpret_cast<u64>(&GatherRayCast)},
         {"trico_gather_v_stick", reinterpret_cast<u64>(&GatherStick)},
@@ -4219,6 +4427,9 @@ nlohmann::json Report() {
                      {"sticks", spear_sticks.load()},       {"rays", spear_rays.load()},       {"mesh_hits", spear_mesh_hits.load()},
                      {"direct_hits", spear_direct_hits.load()}};
     out["verify"] = {{"checks", checks.load()}, {"diffs", diffs.load()}};
+    out["inst_refresh"] = {{"claim_on", InstClaimOn()},           {"claims", claims.load()},     {"claims_pending_only", claims_pending_only.load()},
+                           {"late_clears_skipped", late_clears_skipped.load()}, {"lost_marks", lost_marks.load()}, {"overlaps", overlaps.load()},
+                           {"marks", ev_marks.load()}, {"writer_ends", ev_ends.load()}, {"tests", ev_tests.load()}, {"clears", ev_clears.load()}};
     out["paths"] = {{"springs", springs.load()},  {"springs_active", springs_active.load()}, {"impacts", impacts.load()}, {"clamps", clamps.load()},
                     {"links", links.load()},      {"chains", chains.load()},                 {"snaps", snaps.load()}};
     std::lock_guard lock{diff_mutex};

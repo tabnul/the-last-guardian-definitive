@@ -4235,6 +4235,13 @@ void ScanInst(InstScanArgs& a) {
         }
         const u32 flags = R<u32>(sys + 0x40);
         const u64 rd = R<u64>(sys + 0x38);
+        if (NativePhysicsTrico::DbgViewCheckOn()) {
+            NativePhysicsTrico::DbgInstNote(sys, (flags & 0x40000000u) != 0 ? "B4 scan sees the mark (declines: the engine loop refreshes)" : "B4 scan visits");
+        }
+        if (NativePhysicsTrico::InstPendingClaimed(sys)) {
+            p.Decline("a system with a source change published after the refresh claimed its mark (TLG_INST_CLAIM)");
+            return;
+        }
         if (static_cast<s32>(flags) < 0 || rd == 0 || (flags & 0x40000000u) != 0) {
             p.Decline("a system's render object is not ready (the loop creates or rebuilds it)");
             return;
@@ -6147,6 +6154,9 @@ bool InstEnabled() {
 }
 
 bool HandleInst(u64 holder, u64 scene, u64 original_loop) {
+    if (NativePhysicsTrico::DbgViewCheckOn()) {
+        NativePhysicsTrico::DbgInstNote(1, "HandleInst called");
+    }
     const IConfig& cfg = ICfg();
     if (!cfg.on || original_loop == 0) {
         return false;

@@ -29,6 +29,9 @@ u64 FindHandler(const char* name);
 /// delete hook (0x01c450a0) logs a holder still listed in one of them.
 void DbgNoteGroup(u64 inner, u64 group);
 bool DbgViewCheckOn();
+void DbgInstNote(u64 inner, const char* what);
+/// TLG_INST_CLAIM=1: a source of the inner still flagged changed (0x10000000) without the mark: the engine loop must run to refresh it.
+bool InstPendingClaimed(u64 inner);
 
 [[nodiscard]] nlohmann::json Report();
 

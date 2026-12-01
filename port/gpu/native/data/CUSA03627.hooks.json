@@ -2192,6 +2192,34 @@
       "mode": "call",
       "handler": "dbg_holder_delete",
       "expect": "554889e541565348"
+    },
+    {
+      "name": "InstWriterMark",
+      "ghidra": "0x1e5f514",
+      "mode": "mid",
+      "handler": "inst_mark",
+      "expect": "41804f4340498b87"
+    },
+    {
+      "name": "InstWriterEnd",
+      "ghidra": "0x1e6129d",
+      "mode": "mid",
+      "handler": "inst_writer_end",
+      "expect": "41806743e34983bf"
+    },
+    {
+      "name": "InstRefreshClaim",
+      "ghidra": "0x1ee7818",
+      "mode": "mid",
+      "handler": "inst_claim",
+      "expect": "a9000000400f84dd"
+    },
+    {
+      "name": "InstRefreshLateClear",
+      "ghidra": "0x1ee83f7",
+      "mode": "mid",
+      "handler": "inst_late_clear",
+      "expect": "25ffffffbf418946"
     }
 
 
