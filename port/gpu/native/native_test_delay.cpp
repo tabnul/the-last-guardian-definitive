@@ -17,7 +17,16 @@
 #include "native/native_vkb_stream.h"
 #include "native/shadps4/video_core/host_shaders/vkb_spin_comp.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_instance.h"
+#include "native/shadps4/video_core/thread_usage.h"
 #include "native/vkb_core/vkb_device.h"
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#undef MemoryBarrier // (a Windows macro; vk::MemoryBarrier is used below)
+#endif
 
 namespace Core::TestDelay {
 
@@ -176,12 +185,81 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     return ReportJson();
 }
 
+// ---- K1 thread layout test (/test_layout, design review 2026-12-01): affinity masks by thread group, applied live, re-applied about once a second for
+// threads made since. Groups by thread name: render = ps4render*, backend = vkb:* and tlg:Present, engine = workerThread* and main, havok =
+// HavokWorkerThread, other = everything else. A mask of 0 (or ?off=1) = every logical CPU of the process. Test only.
+constexpr const char* LayoutGroups[] = {"render", "backend", "engine", "havok", "other"};
+std::array<std::atomic<u64>, 5> layout_mask{};
+std::atomic<bool> layout_on{false};
+std::atomic<u64> c_layout_threads{0}, c_layout_applied{0};
+
+u32 GroupOf(const std::string& name) {
+    if (name.starts_with("ps4render")) return 0;
+    if (name.starts_with("vkb:") || name == "tlg:Present") return 1;
+    if (name.starts_with("workerThread") || name == "main") return 2;
+    if (name == "HavokWorkerThread") return 3;
+    return 4;
+}
+
+void ApplyLayout() {
+#ifdef _WIN32
+    DWORD_PTR process = 0, system = 0;
+    GetProcessAffinityMask(GetCurrentProcess(), &process, &system);
+    u64 n = 0;
+    for (const auto& [tid, name] : VideoCore::ThreadNames()) {
+        const u64 m = layout_mask[GroupOf(name)].load(std::memory_order_relaxed);
+        if (const HANDLE h = OpenThread(THREAD_SET_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION, FALSE, tid); h != nullptr) {
+            if (SetThreadAffinityMask(h, m != 0 ? static_cast<DWORD_PTR>(m & process) : process) != 0) {
+                ++n;
+            }
+            CloseHandle(h);
+        }
+    }
+    c_layout_threads.store(n, std::memory_order_relaxed);
+    c_layout_applied.fetch_add(1, std::memory_order_relaxed);
+#endif
+}
+
+nlohmann::json LayoutEndpoint(const Core::DebugServer::Params& p) {
+    if (p.contains("off")) {
+        for (auto& m : layout_mask) {
+            m.store(0, std::memory_order_relaxed);
+        }
+    }
+    for (u32 g = 0; g < 5; ++g) {
+        if (const auto it = p.find(LayoutGroups[g]); it != p.end()) {
+            layout_mask[g].store(std::strtoull(it->second.c_str(), nullptr, 0), std::memory_order_relaxed);
+        }
+    }
+    bool any = false;
+    for (const auto& m : layout_mask) {
+        any |= m.load(std::memory_order_relaxed) != 0;
+    }
+    if (p.size() != 0) {
+        ApplyLayout(); // (also resets every thread to the process mask when all are 0)
+        layout_on.store(any, std::memory_order_relaxed);
+        LOG_WARNING(Core, "TEST LAYOUT: render {:#x} backend {:#x} engine {:#x} havok {:#x} other {:#x} ({} threads)", layout_mask[0].load(), layout_mask[1].load(),
+                    layout_mask[2].load(), layout_mask[3].load(), layout_mask[4].load(), c_layout_threads.load());
+    }
+    nlohmann::json j;
+    for (u32 g = 0; g < 5; ++g) {
+        j["masks"][LayoutGroups[g]] = fmt::format("{:#x}", layout_mask[g].load());
+    }
+    j["on"] = layout_on.load();
+    j["threads_set"] = c_layout_threads.load();
+    j["applied"] = c_layout_applied.load();
+    return j;
+}
+
 void RegisterEndpoint() {
     static std::once_flag once;
     std::call_once(once, [] {
         Core::DebugServer::Register("/test_delay",
                                     "sensitivity test delays: ?render=us&resolver=us&record=us&gpu=us&present=us&task=name@us+name@us, ?off=1; no arguments: the state",
                                     Endpoint);
+        Core::DebugServer::Register("/test_layout",
+                                    "K1 thread layout test: ?render=mask&backend=mask&engine=mask&havok=mask&other=mask (logical CPU bits), ?off=1; no arguments: the state",
+                                    LayoutEndpoint);
         if (d_render.load() + d_resolver.load() + d_record.load() + d_gpu.load() + d_present.load() != 0 || !tasks_asked.empty()) {
             LOG_WARNING(Core, "TEST DELAY ON at start: render {} us, resolver {} us, record {} us, gpu {} us ({} MHz), present {} us, tasks '{}'", d_render.load(),
                         d_resolver.load(), d_record.load(), d_gpu.load(), gpu_mhz.load(), d_present.load(), tasks_asked);
@@ -240,6 +318,12 @@ void AtGraphicsSubmit() {
 
 void AtPresent() {
     RegisterEndpoint();
+    if (layout_on.load(std::memory_order_relaxed)) { // threads made since the layout was set get it too
+        static u32 n = 0;
+        if (++n % 120 == 0) {
+            ApplyLayout();
+        }
+    }
     if (const u64 us = d_present.load(std::memory_order_relaxed); us != 0) {
         BusyWaitUs(us);
         c_present.fetch_add(1, std::memory_order_relaxed);
