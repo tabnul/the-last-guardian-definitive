@@ -63,4 +63,8 @@ void NoteSchedPoll(u32 moved);
 [[nodiscard]] bool DropDepsOn();
 [[nodiscard]] bool DropDep(u64 task_vtable, u64 input_vtable);
 
+/// Redesign twin bound: /test_delay?twin=1 renders each frame's scene twice (RenderScene a second time, same state). Test only.
+[[nodiscard]] bool Twin();
+void NoteTwin();
+
 } // namespace Core::TestDelay

@@ -66,6 +66,8 @@ std::atomic<bool> no_capture{false};
 std::atomic<bool> no_cs_waw{false};
 std::atomic<bool> sched_all{false};
 std::atomic<u64> c_sched_polls{0}, c_sched_moved{0}, c_sched_multi{0}, c_sched_idle{0};
+std::atomic<bool> twin_on{false};
+std::atomic<u64> c_twins{0};
 constexpr u32 MaxDropDeps = 8;
 std::array<std::atomic<u64>, MaxDropDeps * 2> drop_deps{}; ///< pairs (task vtable, input vtable); 0 = empty
 std::atomic<u32> drop_count{0};
@@ -272,6 +274,7 @@ nlohmann::json ReportJson() {
         drops.push_back({{"task", fmt::format("{:#x}", drop_deps[2 * i].load())}, {"input", fmt::format("{:#x}", drop_deps[2 * i + 1].load())}, {"used", c_drop_used[i].load()}});
     }
     j["drop_dep"] = drops;
+    j["twin"] = {{"on", twin_on.load()}, {"twins", c_twins.load()}};
     j["k7"] = {{"on", k7_on.load()}, {"cap_us", k7_cap_us.load()}, {"gates", c_k7_gates.load()}, {"waits", c_k7_waits.load()}, {"wait_us", c_k7_wait_us.load()},
                {"capped", c_k7_capped.load()}, {"offset_us", k7_offset_us.load()}, {"offsets", c_k7_offsets.load()}, {"ids_known", id_phys_update.load() != ~0u && id_phys_end.load() != ~0u && id_begin_rec.load() != ~0u}};
     j["sema"] = SemaJson();
@@ -295,6 +298,7 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
         no_cs_waw.store(false, std::memory_order_relaxed);
         sched_all.store(false, std::memory_order_relaxed);
         drop_count.store(0, std::memory_order_release);
+        twin_on.store(false, std::memory_order_relaxed);
         k7_on.store(false, std::memory_order_relaxed);
         k7_offset_us.store(0, std::memory_order_relaxed);
         SetSemaSpin(0);
@@ -333,6 +337,9 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     }
     if (const auto it = p.find("sched_all"); it != p.end()) {
         sched_all.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("twin"); it != p.end()) {
+        twin_on.store(it->second == "1", std::memory_order_relaxed);
     }
     if (const auto it = p.find("drop_dep"); it != p.end()) { // task:input+task:input (hex Ghidra vtables)
         drop_count.store(0, std::memory_order_release);
@@ -688,6 +695,14 @@ bool SkipDispatch(u64 groups, bool indirect, u64 hash) {
 
 bool SchedAll() {
     return sched_all.load(std::memory_order_relaxed);
+}
+
+bool Twin() {
+    return twin_on.load(std::memory_order_relaxed);
+}
+
+void NoteTwin() {
+    c_twins.fetch_add(1, std::memory_order_relaxed);
 }
 
 bool DropDepsOn() {
