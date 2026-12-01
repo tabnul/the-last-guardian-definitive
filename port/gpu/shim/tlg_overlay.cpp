@@ -899,7 +899,7 @@ void PerformanceTab() {
     // shortcuts: they crash TLG (it needs precise readbacks).
     ImGui::SeparatorText(TR("Live"));
     if (BeginRows("##live")) {
-        static const char* const fps_labels[] = {"30", "60", "120", "240", TR("Unlimited")};
+        static const char* const fps_labels[] = {"30", "60", "90", "120", "240", TR("Unlimited")};
         // tlg: the engine ceiling is the launch's frame rate mode (launcher, TLG_FPS): a limit above it
         // has no effect.
         const char* fps_tip = s.applied_engine_fps <= 30
