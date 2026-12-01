@@ -283,6 +283,10 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.mod_horns = i != 0;
     } else if (key == "mod_foxtail") {
         v.mod_foxtail = i != 0;
+    } else if (key == "mod_mischief") {
+        v.mod_mischief = i != 0;
+    } else if (key == "trust_meter") {
+        v.trust_meter = i != 0;
     } else if (key == "mod_plays") {
         v.mod_plays = i != 0;
     } else if (key == "mod_throw_up") {
@@ -549,6 +553,7 @@ void Load() {
         {"TLG_MOD_TREASURES", "mod_treasures"},     {"TLG_MOD_HORNS", "mod_horns"},
         {"TLG_MOD_PLAYS", "mod_plays"},             {"TLG_MOD_THROW_UP", "mod_throw_up"},
         {"TLG_MOD_HINTS", "mod_hints"},             {"TLG_MOD_FOXTAIL", "mod_foxtail"},
+        {"TLG_MOD_MISCHIEF", "mod_mischief"},       {"TLG_TRUST_METER", "trust_meter"},
         {"TLG_CAS", "cas"},                          {"TLG_COLOR_ADJUST", "color_adjust"},
         {"TLG_HDR", "hdr"},                          {"TLG_FG", "frame_generation"},
         {"TLG_ARENA_RELEASE", "arena_release"},      {"TLG_GC_LIVE_BUDGET", "gc_live_budget"},
@@ -980,6 +985,8 @@ void Save() {
                  int(v.mod_horns.load()), int(v.mod_foxtail.load()));
     std::fprintf(file, "mod_plays=%d\nmod_throw_up=%d\nmod_hints=%d\n", int(v.mod_plays.load()),
                  v.mod_throw_up.load(), int(v.mod_hints.load()));
+    std::fprintf(file, "mod_mischief=%d\ntrust_meter=%d\n", int(v.mod_mischief.load()),
+                 int(v.trust_meter.load()));
     std::fprintf(file, "leaf_ao=%d\n", v.leaf_ao.load());
     for (const auto& [name, member] : EffectKeys)
         std::fprintf(file, "%s=%d\n", name, (v.*member).load());

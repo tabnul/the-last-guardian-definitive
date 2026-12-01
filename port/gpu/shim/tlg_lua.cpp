@@ -19,6 +19,7 @@
 #include "tlg_overlay.h"
 #include "tlg_settings.h"
 #include "tlg_toggles.h"
+#include "tlg_trophy.h"
 #include "video_core/renderer_vulkan/shader_list.h"
 #include "video_core/renderer_vulkan/shader_recipe.h"
 #include "../tlggpu.h"
@@ -476,6 +477,8 @@ end
 constexpr std::string_view PerRun = R"(
 return function()
 if _TLG_COLARM then pcall(_TLG_COLARM) end
+if _TLGMISCHIEF and _TLG_TROPHYARM then pcall(_TLG_TROPHYARM) end
+if _TLG_TRUST then pcall(_TLG_TRUST) end
 B.run=(B.run or 0)+1
 local pp=FindObject('_default_env_pp')
 local cam=FindObject('_trico_camera')
@@ -513,6 +516,7 @@ std::string DevChunk() {
 std::mutex fun_mutex;
 std::string fun_queue;
 std::atomic<int> fun_tricos{-1};
+std::atomic<int> trust_level{0}; // Trico's trust (MischiefLua _TLG_TRUST), 0 = none or meter off
 std::atomic<bool> disco{false}; // Trico's disco eyes (TlgFun::Disco)
 std::atomic<bool> eye_custom{false}; // Trico's own eye colour (TlgFun::EyeColour)
 std::string size_pending; // the latest Trico size, under fun_mutex: a slider drag sends only the last
@@ -580,6 +584,70 @@ if T and not T._tlg_exec then
 end end
 )";
 
+
+// Mods > Restored trophy (tlg.ini mod_mischief): the developers' cut trophy TROPHY_Set_on_Sleeping_Trico
+// (ai2/condor/condorcommontrophy.lua, commented out with its two calls). Their own rule, run from the
+// game's own trophy tick (Ai2.TrophyScript.Tick, condorscripttick.lua): while Trico sleeps or lies
+// down, count the barrels, pots, helmets, shields and bolts inside his volume JudgeVol_Outer_Trophy24
+// (still in his data, ai2volumeentitycondor.bod), less the one in the boy's hands; at least
+// TrophySetupTbl.Set_on_Sleeping_Trico (3) for 3 s unlocks it. Their timer never started (nil), so
+// it is ours here. The settings tick (PerRun) wraps the tick once per script load while it is on.
+// "trophy mischief" goes to the C++ side, which unlocks the restored trophy (TlgTrophy::Mischief).
+constexpr std::string_view MischiefLua = R"(
+local MISCHIEF_SUB={'Barrel','Pot_Mini','TC_Barrel','TC_Barrel_pullOut','CA_Barrel','FF_Barrel','FB_Pot_Mini',
+  'TreasurePot_Gold','TreasurePot_Silver','TreasurePot_Bronze','Pot_Bronz','Helmet','Mirror_Shield','Bolt'}
+local function MischiefJudge(st)
+  local U=Ai2.Utils
+  local pp=U.GetAIProps('Player')
+  local props=U.GetAIProps('Condor')
+  if not pp or not props then return end
+  local info=props.currentInfo
+  local mode=info.controlMode
+  local asleep=mode=='SLEEP' or mode=='LIEDOWN'
+  local n=0
+  if asleep then
+    local ok,list=U.IsInVolumeSubTypeByAssetName(props,'JudgeVol_Outer_Trophy24',MISCHIEF_SUB)
+    if ok and type(list)=='table' then
+      for _ in pairs(list) do n=n+1 end
+      local ext=pp.currentInfo and pp.currentInfo.ai2Ext
+      local held=ext and ext.attachingInterestName
+      if held and held~='' and U.IsInVolumeByAssetName(props,'JudgeVol_Outer_Trophy24',held) then n=n-1 end
+    end
+  end
+  if asleep~=st.asleep or n~=st.n then
+    st.asleep,st.n=asleep,n L('mischief '..tostring(mode)..' things '..n)
+  end
+  local need=(TrophySetupTbl and tonumber(TrophySetupTbl.Set_on_Sleeping_Trico)) or 3
+  if n>=need then
+    st.t=st.t+(tonumber(info.dt) or 0)
+    if st.t>=3 and not st.done then st.done=true L('trophy mischief') end
+  else st.t=0 end
+end
+_TLG_TROPHYARM=function()
+  local T=Ai2 and Ai2.TrophyScript
+  if not T or type(T.Tick)~='function' or T._tlg_tick then return end
+  T._tlg_tick=T.Tick
+  local st={t=0,n=-1}
+  T.Tick=function(this,...)
+    if _TLGMISCHIEF then
+      local ok,err=pcall(MischiefJudge,st)
+      if not ok and not st.err then st.err=true L('mischief error '..tostring(err)) end
+    end
+    return T._tlg_tick(this,...)
+  end
+  L('mischief judge on')
+end
+-- Mods > Trust meter (tlg.ini trust_meter): the game's own trust level (GetTrustLevel: one step per
+-- stage, 1 to 16; 1 while Trico wears the other Trico's mask), sent when it changes; 0 = no Trico.
+_TLG_TRUST=function()
+  local lv=0
+  if _TLGTRUSTON and Ai2 and Ai2.Utils and Ai2.Utils.GetAIProps('Condor') then
+    local ok,v=pcall(Ai2.CommonScript.Condor.GetTrustLevel)
+    lv=ok and tonumber(v) or 0
+  end
+  if lv~=_TLGTRUSTLV then _TLGTRUSTLV=lv L('trust '..lv) end
+end
+)";
 
 // Grip log (TLG_GRIP_LOG=1, AMD fall-off test 2026-11-09): per tick the boy's physics state, what he
 // rides or holds, his and Trico's position and the game's frame time. Quiet while nothing changes;
@@ -851,6 +919,9 @@ std::string SetChunk() {
     code += DevChunk();
     code += FunChunk();
     code += ColumnCapLua;
+    code += MischiefLua;
+    code += std::string("_TLGMISCHIEF=") + (s.mod_mischief.load() ? "true" : "false") +
+            " _TLGTRUSTON=" + (s.trust_meter.load() ? "true" : "false") + "\n";
     code += PerRun;
     // Proof that the game's exit list ran (config and perpetual data are saved there, gameflag.lua).
     code += "if not _TLGEXITCB and type(ExitCallback)=='table' then _TLGEXITCB=true "
@@ -1339,6 +1410,14 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
             start_due = std::chrono::steady_clock::now() + std::chrono::seconds(1);
             start_due_set = true;
         }
+        // Restored trophy (MischiefLua): only while the switch is on.
+        if (text == "trophy mischief" && TlgSettings::Get().mod_mischief.load()) {
+            const bool fresh = TlgTrophy::Unlock(TlgTrophy::Mischief);
+            std::printf("Trophies: restored trophy Mischief %s\n", fresh ? "unlocked" : "was already unlocked");
+        }
+        if (text.starts_with("trust ")) {
+            trust_level = std::atoi(std::string(text.substr(6)).c_str());
+        }
         if (text.starts_with("fun tricos ")) {
             fun_tricos = std::atoi(std::string(text.substr(11)).c_str());
         }
@@ -1671,6 +1750,10 @@ void CountTricos() {
 
 int Tricos() {
     return fun_tricos;
+}
+
+int TrustLevel() {
+    return trust_level;
 }
 
 // EyeColorRandomSet('START') saves the eye colours in work.eyeDemoRandom_Backup (which must exist)

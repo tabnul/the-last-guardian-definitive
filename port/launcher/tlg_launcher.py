@@ -1908,7 +1908,7 @@ class Launcher:
         texts[-1].grid(row=1, column=0, columnspan=2, sticky='w', pady=(6, 0))
         ini = tlg_run.read_ini(tlg_run.USER_DIR / 'tlg.ini')
         for index, key in enumerate(('trico_fur', 'trico_helmet', 'mod_treasures', 'mod_horns', 'mod_foxtail', 'mod_plays',
-                    'mod_throw_up', 'mod_hints', 'leaf_ao'), start=1):
+                    'mod_throw_up', 'mod_hints', 'leaf_ao', 'mod_mischief', 'trust_meter'), start=1):
             item = next(i for i in backports_table.MENU if i.key == key)
             mod = section(grid, item.name)
             mod.columnconfigure(1, weight=1)   # spare width goes right of the control

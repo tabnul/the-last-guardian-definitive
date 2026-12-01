@@ -195,6 +195,14 @@ MENU = [
           'Tree crowns look flat and too bright: the light inside them has no shadow between the layers of '
           'leaves. This darkens the light inside the crowns.',
           choices=(('0', 'Off'), ('1', 'Low'), ('2', 'Medium'), ('3', 'High'), ('4', 'Extreme'))),
+    _menu('Fun', 'mod_mischief', 'bool', '0', 'Restored trophy',
+          'A trophy the developers cut before release, with their own rule: put three things on Trico while he '
+          'sleeps or lies down, and let them stay there. It shows in its own section of the Trophies tab and '
+          'does not count toward the 24.'),
+    _menu('Fun', 'trust_meter', 'bool', '0', 'Trust meter',
+          'Shows how much Trico trusts the boy, bottom left on the screen. The game keeps this value and raises '
+          'it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico '
+          'is upset.'),
     _menu('Performance', 'frames_queued', 'choice', '1', 'Frames queued',
           'More frames queued: steadier FPS, slower response to input.',
           choices=(('1', '1 (lowest latency)'), ('2', '2'),
