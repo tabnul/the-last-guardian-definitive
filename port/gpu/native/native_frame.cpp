@@ -16,6 +16,7 @@
 #include "native/native_c_path.h"
 #include "native/native_draw.h"
 #include "native/native_frame.h"
+#include "native/native_test_delay.h"
 #include "native/native_hooks.h"
 
 namespace Core::NativeFrame {
@@ -303,6 +304,7 @@ void LoopBody(u64 app, u64 tcb) {
     };
     // runs while the app is not quitting (+ 0x1f8) or a restart is pending (+ 0x1c8)
     while (R<u32>(app + 0x1f8) == 0 || R<u32>(app + 0x1c8) != 0) {
+        Core::TestDelay::NoteTick(); // decoupling stage 1: one simulation tick
         // objects: gathered, each marked for this frame (+ 0x16 bit 1), updated; the manager's "changed" flag cleared
         const u64 manager = R<u64>(Global(ObjectManager));
         W<u64>(tcb - 0x40, 0);

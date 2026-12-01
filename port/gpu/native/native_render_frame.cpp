@@ -105,6 +105,7 @@
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
 #include "native/native_render_frame.h"
+#include "native/native_render_scene.h"
 #include "native/native_test_delay.h"
 #include "native/native_vkb.h"
 
@@ -1035,13 +1036,18 @@ u64 PS4_SYSV_ABI ShadowAtlas(GuestHooks::MidContext* c) {
     // FrameData, the main view and "not the first-frame rebuild" (rsp + 0x3c low byte, inverted).
     W<u32>(rd + 0x4404, mask);
     const u32 rebuild_flag = (R<u8>(c->rsp + 0x3c) ^ 1u) & 0xff;
+    const bool twin = Core::TestDelay::Twin();
+    NativeRenderScene::SetDeferConsume(twin); // decoupling stage 1: the tick's consumed lists are released by its last image only
     reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Global(0x01c593d0))(rd, frame_data, main, rebuild_flag);
+    Core::TestDelay::NoteImage();
+    NativeRenderScene::SetDeferConsume(false);
     // redesign twin bound (test only, /test_delay?twin=1): the scene of this same simulation state rendered a second time (RenderScene only: RenderFrame's
     // per-frame updates A4a-k, BeginRecording's queries and the flip stay once). Measures whether the render path (render thread, recorders, GPU) can
     // produce images faster than the coupled cadence: images a second = 2 x presents. Visual history (temporal resolve, fog, GPU particles) runs twice.
-    if (Core::TestDelay::Twin()) [[unlikely]] {
+    if (twin) [[unlikely]] {
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Global(0x01c593d0))(rd, frame_data, main, rebuild_flag);
         Core::TestDelay::NoteTwin();
+        Core::TestDelay::NoteImage();
     }
     tail_frames.fetch_add(1, std::memory_order_relaxed);
     return Global(RenderFrameEnd);

@@ -67,6 +67,7 @@ std::atomic<bool> no_cs_waw{false};
 std::atomic<bool> sched_all{false};
 std::atomic<u64> c_sched_polls{0}, c_sched_moved{0}, c_sched_multi{0}, c_sched_idle{0};
 std::atomic<bool> twin_on{false};
+std::atomic<u64> c_ticks{0}, c_images{0}, c_query_gens{0}, c_flips{0};
 std::atomic<u64> c_twins{0};
 constexpr u32 MaxDropDeps = 8;
 std::array<std::atomic<u64>, MaxDropDeps * 2> drop_deps{}; ///< pairs (task vtable, input vtable); 0 = empty
@@ -275,6 +276,7 @@ nlohmann::json ReportJson() {
     }
     j["drop_dep"] = drops;
     j["twin"] = {{"on", twin_on.load()}, {"twins", c_twins.load()}};
+    j["ids"] = {{"ticks", c_ticks.load()}, {"images", c_images.load()}, {"query_gens", c_query_gens.load()}, {"flips", c_flips.load()}};
     j["k7"] = {{"on", k7_on.load()}, {"cap_us", k7_cap_us.load()}, {"gates", c_k7_gates.load()}, {"waits", c_k7_waits.load()}, {"wait_us", c_k7_wait_us.load()},
                {"capped", c_k7_capped.load()}, {"offset_us", k7_offset_us.load()}, {"offsets", c_k7_offsets.load()}, {"ids_known", id_phys_update.load() != ~0u && id_phys_end.load() != ~0u && id_begin_rec.load() != ~0u}};
     j["sema"] = SemaJson();
@@ -613,6 +615,7 @@ void BusyWaitUs(u64 us) {
 
 void AtFlip() {
     RegisterEndpoint();
+    c_flips.fetch_add(1, std::memory_order_relaxed);
     if (const u64 us = d_render.load(std::memory_order_relaxed); us != 0) {
         BusyWaitUs(us);
         c_render.fetch_add(1, std::memory_order_relaxed);
@@ -695,6 +698,16 @@ bool SkipDispatch(u64 groups, bool indirect, u64 hash) {
 
 bool SchedAll() {
     return sched_all.load(std::memory_order_relaxed);
+}
+
+void NoteTick() {
+    c_ticks.fetch_add(1, std::memory_order_relaxed);
+}
+void NoteImage() {
+    c_images.fetch_add(1, std::memory_order_relaxed);
+}
+void NoteQueryGen() {
+    c_query_gens.fetch_add(1, std::memory_order_relaxed);
 }
 
 bool Twin() {

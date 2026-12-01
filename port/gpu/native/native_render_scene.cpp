@@ -286,6 +286,13 @@
 #include "native/native_vkb.h"
 
 namespace Core::NativeRenderScene {
+/// Decoupling stage 1: the frame's draw lists that RenderScene CONSUMES (S26 overlay items, S28 UI sprites: each drawn item drops the frame's
+/// reference) are per-tick data. While the scene is rendered more than once for one tick, only the last image releases them.
+thread_local bool t_defer_consume = false;
+std::atomic<u64> c_deferred_releases{0};
+void SetDeferConsume(bool defer) {
+    t_defer_consume = defer;
+}
 namespace {
 
 template <class T>
@@ -4431,8 +4438,12 @@ u64 PS4_SYSV_ABI OverlayItems(GuestHooks::MidContext* c) {
                 W<u64>(R<u64>(rd + 0x2d8) + 0x980, a);
                 W<u64>(R<u64>(rd + 0x2d8) + 0x988, b);
             }
-            ReleaseRef32(R<u64>(item + 0x20));
-            ReleaseRef32(R<u64>(item + 0x28));
+            if (!t_defer_consume) {
+                ReleaseRef32(R<u64>(item + 0x20));
+                ReleaseRef32(R<u64>(item + 0x28));
+            } else {
+                c_deferred_releases.fetch_add(2, std::memory_order_relaxed);
+            }
             const u64 g = R<u64>(rd + 0x2d8);
             if (R<u32>(item + 0x38) == 0) {
                 SetShader(g, 0x4698, R<u64>(rd + 0x418), 1);
@@ -4622,8 +4633,12 @@ u64 PS4_SYSV_ABI UiSprites(GuestHooks::MidContext* c) {
             const u64 batch = R<u64>(R<u64>(view + 0x670) + 8ull * static_cast<s32>(i));
             const u64 texture = R<u64>(batch);
             if (R<u32>(texture + 0x60) >= 2) {
-                ReleaseRef32(texture);
-                s28_released.fetch_add(1, std::memory_order_relaxed);
+                if (!t_defer_consume) {
+                    ReleaseRef32(texture);
+                    s28_released.fetch_add(1, std::memory_order_relaxed);
+                } else {
+                    c_deferred_releases.fetch_add(1, std::memory_order_relaxed);
+                }
                 continue;
             }
             const u64 mesh = R<u64>(batch + 0x10);
@@ -4640,7 +4655,11 @@ u64 PS4_SYSV_ABI UiSprites(GuestHooks::MidContext* c) {
             const u32 ps = (format == 0x54 || format == 0x1f) ? 0x908 : (format == 0x50 ? 0x918 : 0x8f8);
             SetShader(R<u64>(rd + 0x2d8), 0x4690, R<u64>(rd + ps), 2);
             W<u64>(R<u64>(rd + 0x2d8) + 0x980, GpuView(rd, R<u64>(batch)));
-            ReleaseRef32(R<u64>(batch));
+            if (!t_defer_consume) {
+                ReleaseRef32(R<u64>(batch));
+            } else {
+                c_deferred_releases.fetch_add(1, std::memory_order_relaxed);
+            }
             const u8 kind = R<u8>(batch + 0x1c);
             Topology(rd, R<u32>(Global(0x025384d0) + 4ull * kind));
             const u32 n = R<u32>(batch + 0xc);
@@ -4689,6 +4708,7 @@ nlohmann::json Report() {
             {"s3_light_records", {{"frames", s3_frames.load()}, {"lights", s3_lights.load()}, {"second_buffer", s3_second.load()}, {"projectors", s3_projectors.load()},
                                   {"verify_frames", s3_verify_frames.load()}, {"verify_records", s3_verify_records.load()}, {"verify_exact", s3_verify_exact.load()},
                                   {"verify_close", s3_verify_close.load()}, {"verify_differ", s3_verify_differ.load()}, {"first_differ_offset", s3_first_differ_offset.load()}}},
+            {"deferred_releases", c_deferred_releases.load()},
             {"s28_ui", {{"frames", s28_frames.load()}, {"list", s28_list.load()}, {"sprites", s28_sprites.load()}, {"released", s28_released.load()},
                         {"cleared", s28_cleared.load()}}},
             {"s27_overlay_lists", {{"frames", s27_frames.load()}, {"lists", s27_lists.load()}, {"spheres", s27_spheres.load()}}},

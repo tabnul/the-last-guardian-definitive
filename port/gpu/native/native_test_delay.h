@@ -67,4 +67,10 @@ void NoteSchedPoll(u32 moved);
 [[nodiscard]] bool Twin();
 void NoteTwin();
 
+/// Decoupling stage 1 ids (always on, one relaxed add each): simulation ticks (the frame loop's passes), images (RenderScene calls), query
+/// generations (BeginRecording B5 label submits), flips. In "/test_delay" -> "ids"; normal play must read 1 : 1 : 1 : 1.
+void NoteTick();
+void NoteImage();
+void NoteQueryGen();
+
 } // namespace Core::TestDelay

@@ -7,6 +7,7 @@
 // group C), then submits the async queue.
 
 #include <intrin.h>
+#include "native/native_test_delay.h"
 #include <xmmintrin.h>
 
 #include <atomic>
@@ -974,6 +975,7 @@ u64 PS4_SYSV_ABI Finish(GuestHooks::MidContext* c) {
     }
     const u64 rd = c->r15;
     b5_frames.fetch_add(1, std::memory_order_relaxed);
+    Core::TestDelay::NoteQueryGen(); // decoupling stage 1: one query generation (B2-B4 recorded, B5 label next)
     if (R<u64>(rd + 0x2c0) == 0) {
         const u64 label = TakeLabel(R<u64>(rd + 0x2c8));
         if (label == 0) {

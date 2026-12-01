@@ -129,5 +129,7 @@ u64 PS4_SYSV_ABI UiSprites(GuestHooks::MidContext* context);
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* context);
 
 [[nodiscard]] nlohmann::json Report();
+/// Decoupling stage 1: true while an image that is not the tick's last renders (S26 / S28 keep the frame's references for the last one).
+void SetDeferConsume(bool defer);
 
 } // namespace Core::NativeRenderScene
