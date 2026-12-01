@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Engine ownership plan A17g: particle tasks done by our code. Written from the engine's code read in Ghidra (asm and decompile side by
-// side; no decompiler output copied). Off with TLG_LEGACY_ENGINE_PARTICLES=1, per part with TLG_PARTICLES_OFF=sim,colsim.
+// side; no decompiler output copied). Off with TLG_LEGACY_ENGINE_PARTICLES=1, per part with TLG_PARTICLES_OFF=sim,colsim,effectnode.
 
 #include <atomic>
 #include <cmath>
@@ -75,6 +75,623 @@ void PostFinished(u64 e) {
     NameUnref(event_name);
 }
 
+// ===== EffectNode_Update (A17 rest): ours, from the engine's asm (f_01f71d50); no FMA in the engine, so none here =====
+#pragma clang fp contract(off)
+std::atomic<u64> en_runs{0}, en_spawned{0};
+float Gf(u64 ghidra) {
+    return R<float>(Global(ghidra));
+}
+struct EnParticleView {
+    static u64 At(u64 n, s32 i) {
+        return R<u64>(n + 0x38) + 0x50ull * static_cast<u64>(static_cast<s64>(i));
+    }
+};
+/// Segment 1: ages. Flags 3 (looping): every live particle ages (none dies here); stopped (+ 0x32c bit 2): all go to the free list.
+/// Otherwise each ages, runs the node hook, and leaves the live list when its age is not in (floor, lifetime).
+void EnAge(u64 n, u64 e, float dt) {
+    const u32 f = R<u32>(e + 0x248);
+    const u32 stop = (R<u32>(e + 0x32c) >> 2) & 1;
+    if ((f & 3) == 3) {
+        s32 i = R<s32>(n + 0xac);
+        if (stop == 0) {
+            for (; i >= 0; i = R<s32>(EnParticleView::At(n, i) + 0x44)) {
+                const u64 p = EnParticleView::At(n, i);
+                W<float>(p + 0x3c, dt + R<float>(p + 0x3c));
+            }
+            return;
+        }
+        W<s32>(n + 0xac, -1);
+        if (i >= 0) {
+            // the list is pushed onto the free list one by one (the head first)
+            s32 next = R<s32>(EnParticleView::At(n, i) + 0x44);
+            W<s32>(EnParticleView::At(n, i) + 0x44, R<s32>(n + 0xb0));
+            W<s32>(n + 0xb0, i);
+            s32 prev = i;
+            while (next >= 0) {
+                const s32 cur = next;
+                next = R<s32>(EnParticleView::At(n, cur) + 0x44);
+                W<s32>(EnParticleView::At(n, cur) + 0x44, prev);
+                prev = cur;
+                W<s32>(n + 0xb0, cur);
+            }
+        }
+        W<u32>(n + 0xa8, 0);
+        return;
+    }
+    u64 prev = 0;
+    for (s32 i = R<s32>(n + 0xac); i >= 0;) {
+        const u64 p = EnParticleView::At(n, i);
+        const float age = dt + R<float>(p + 0x3c);
+        const s32 next = R<s32>(p + 0x44);
+        W<float>(p + 0x3c, age);
+        if (const u64 hook = R<u64>(n + 0x98); hook != 0) {
+            CallA(0x01f771b0, hook, e); // (two arguments: the hook object and the emitter)
+        }
+        if (age > Gf(0x024f1efc) && age < R<float>(p + 0x40)) {
+            prev = p;
+        } else {
+            if (prev != 0) {
+                W<s32>(prev + 0x44, next);
+            } else {
+                W<s32>(n + 0xac, next);
+            }
+            W<s32>(p + 0x44, R<s32>(n + 0xb0));
+            W<s32>(n + 0xb0, i);
+            W<u32>(n + 0xa8, R<u32>(n + 0xa8) - 1);
+        }
+        i = next;
+    }
+}
+/// Segment 2: how many particles to spawn this step (0 = none).
+u32 EnSpawnCount(u64 n, u64 e, float dt) {
+    const u32 f = R<u32>(e + 0x248);
+    const u32 g = R<u32>(e + 0x32c);
+    const u32 stop = (g >> 2) & 1;
+    if ((f & 2) == 0) {
+        if (stop != 0) {
+            return 0;
+        }
+        const float t = dt + R<float>(n + 0xb8);
+        if ((f & 1) == 0 && (!(t > 0.f) || t >= R<float>(n + 0xbc))) { // (flag bit 0: no time window)
+            return 0;
+        }
+        const float rate = R<float>(e + 0x24c);
+        const float x = rate * std::fabs(dt) + R<float>(n + 0xb4);
+        const float y = (f & 0x100) != 0 ? rate + Gf(0x024f1eb4) : x;
+        const u32 room = R<u32>(n + 0xa4) - R<u32>(n + 0xa8);
+        u32 cnt = static_cast<u32>(static_cast<s32>(y));
+        cnt = cnt < room ? cnt : room;
+        W<float>(n + 0xb4, x - static_cast<float>(static_cast<u64>(cnt)));
+        W<float>(n + 0xb8, t);
+        return cnt;
+    }
+    const float b8 = R<float>(n + 0xb8);
+    if (b8 != 0.f && !std::isnan(b8)) { // ucomiss + jne: unordered falls through
+        return 0;
+    }
+    W<u32>(n + 0xb4, 0);
+    W<u32>(n + 0xb8, 0x3f800000u);
+    return static_cast<u32>(static_cast<s64>(R<float>(e + 0x24c) + Gf(0x024f1eb4)));
+}
+float EnRand() { // (float)(s32)rand()
+    return static_cast<float>(static_cast<s32>(CallA(0x024bda48)));
+}
+float EnFsin(float x, u32 quarter) { // the C library's _FSin: quarter 0 = sin, 1 = cos
+    return reinterpret_cast<float(PS4_SYSV_ABI*)(float, u64, u64)>(Global(0x024bda08))(x, quarter, 0);
+}
+/// rsqrtss + one Newton step as the engine writes it: r = (y y len - 3) (y * -0.5), y = rsqrt(len).
+float EnRsqrt(float len) {
+    const float y = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(len)));
+    return (y * y * len + Gf(0x024f1ed8)) * (y * Gf(0x024f1edc));
+}
+struct EnV4 {
+    float x, y, z, w;
+};
+/// A new particle's local position by the shape's kind (shape + 0x24; centre + 0x28..0x30, size + 0x7c..0x88):
+/// 0 the centre, 1 a ball (radius + 0x7c, random direction by two angles), 2 a square patch (half side + 0x88) across the normal
+/// (+ 0x7c..0x84), 3 a point on the segment centre .. centre + (+ 0x7c..0x84), 4 a box (half extents + 0x7c..0x84).
+void EnShapePoint(u64 sh, u32 kind, float& lx, float& ly, float& lz) {
+    const float cx = R<float>(sh + 0x28), cy = R<float>(sh + 0x2c), cz = R<float>(sh + 0x30);
+    const float c30 = Gf(0x024f1ec0), c29 = Gf(0x024f1ec4), minus1 = Gf(0x024f1ec8);
+    switch (kind) {
+    case 1: {
+        const float rad = EnRand() * (c30 * R<float>(sh + 0x7c));
+        const float theta = EnRand() * Gf(0x024f1eec);
+        const float phi = EnRand() * Gf(0x024f1ef0) + Gf(0x024f1ef4);
+        const float st = EnFsin(theta, 0), ct = EnFsin(theta, 1), sp = EnFsin(phi, 0), cp = EnFsin(phi, 1);
+        lx = (rad * ct) * cp + cx;
+        ly = (rad * st) * cp + cy;
+        lz = rad * sp + cz;
+        return;
+    }
+    case 2: {
+        const float nx = R<float>(sh + 0x7c), ny = R<float>(sh + 0x80), nz = R<float>(sh + 0x84);
+        const float ax = std::fabs(nx), ay = 0.f < ny ? ny : -ny, az = 0.f < nz ? nz : -nz;
+        float ux, uy, uz; // a unit vector across the normal, picked by its largest component
+        if (ay > ax && ay > az) {
+            const float r = EnRsqrt(ny * ny + nx * nx);
+            ux = r * ny, uy = -(nx * r), uz = 0.f;
+        } else if (az > ax && az > ay) {
+            const float r = EnRsqrt(nz * nz + ny * ny);
+            ux = 0.f, uy = r * nz, uz = -(ny * r);
+        } else {
+            const float l2 = nz * nz + nx * nx;
+            const float r = l2 + Gf(0x024f1ee8) > 0.f ? EnRsqrt(l2) : 0.f;
+            ux = -(nz * r), uy = 0.f, uz = r * nx;
+        }
+        const float vx = uy * nz - uz * ny, vy = uz * nx - ux * nz, vz = ux * ny - uy * nx;
+        const float half = R<float>(sh + 0x88);
+        const float a = (EnRand() * c29 + minus1) * half;
+        const float b = (EnRand() * c29 + minus1) * half;
+        lx = (a * ux + cx) + b * vx;
+        ly = (a * uy + cy) + b * vy;
+        lz = (a * uz + cz) + b * vz;
+        return;
+    }
+    case 3: {
+        const float t = EnRand() * c30;
+        lx = t * R<float>(sh + 0x7c) + cx;
+        ly = t * R<float>(sh + 0x80) + cy;
+        lz = t * R<float>(sh + 0x84) + cz;
+        return;
+    }
+    case 4: {
+        const float ex = R<float>(sh + 0x7c), ey = R<float>(sh + 0x80), ez = R<float>(sh + 0x84);
+        const float r1 = EnRand(), r2 = EnRand(), r3 = EnRand();
+        lx = (r1 * c29 + minus1) * ex + cx;
+        ly = (r2 * c29 + minus1) * ey + cy;
+        lz = (r3 * c29 + minus1) * ez + cz;
+        return;
+    }
+    default:
+        lx = cx, ly = cy, lz = cz;
+        return;
+    }
+}
+/// One particle: taken from the free list, placed by its shape through the emitter matrix, given a life, rotation, velocity (the shape's
+/// direction in a cone, spun around itself), spin, size, colour and its previous position one 1/60 s step back. Returns false when no
+/// particle was made (its start age is out of [floor, life]).
+bool EnSpawnPoint(u64 n, u64 e, u64 shape0, u32 kind, float t0, u32 posmask_dt) {
+    const float c = Gf(0x024f1ec0); // 2^-30
+    const float life = (R<float>(e + 0x26c) * c) * EnRand() + R<float>(e + 0x268);
+    const float age = (posmask_dt != 0 ? 0.f : life) + t0;
+    if (!(age >= Gf(0x024f1efc)) || age > life) {
+        return false;
+    }
+    const s32 idx = R<s32>(n + 0xb0);
+    const u64 base = R<u64>(n + 0x38);
+    const u64 p = base + 0x50ull * static_cast<u64>(static_cast<s64>(idx));
+    W<s32>(n + 0xb0, R<s32>(p + 0x44));
+    W<s32>(p + 0x44, R<s32>(n + 0xac));
+    W<s32>(n + 0xac, idx);
+    W<u32>(n + 0xa8, R<u32>(n + 0xa8) + 1);
+    float lx, ly, lz;
+    EnShapePoint(shape0, kind, lx, ly, lz);
+    W<float>(p + 0x3c, age);
+    W<float>(p + 0x40, life);
+    const auto M = [e](u32 o) { return R<float>(e + o); };
+    const float wx = kind == 2 ? (lx * M(0x70) + M(0xa0)) + (ly * M(0x80) + lz * M(0x90)) // (kind 2 adds in its own order)
+                               : ((ly * M(0x80) + lx * M(0x70)) + lz * M(0x90)) + M(0xa0);
+    const float wy = ((ly * M(0x84) + lx * M(0x74)) + lz * M(0x94)) + M(0xa4);
+    const float wz = ((ly * M(0x88) + lx * M(0x78)) + lz * M(0x98)) + M(0xa8);
+    const u64 sh = R<u64>(e + 0x2f0);
+    float rot = ((c * R<float>(sh + 0x54)) * EnRand() + R<float>(sh + 0x50)) * Gf(0x024f1ecc);
+    const bool odd = (idx & 1) != 0;
+    const bool mirror = (R<u32>(e + 0x248) & 0x10) != 0;
+    if (odd && mirror) {
+        rot = -rot;
+    }
+    W<float>(p + 0, wx);
+    W<float>(p + 4, wy);
+    W<float>(p + 8, wz);
+    W<float>(p + 0xc, rot);
+    const u64 s3 = R<u64>(e + 0x2f0);
+    const float dx = R<float>(s3 + 0x34), dy = R<float>(s3 + 0x38), dz = R<float>(s3 + 0x3c);
+    alignas(16) EnV4 v{dx, dy, dz, 0.f};
+    float vx = dx, vy = dy, vz = dz;
+    const float len2 = (dy * dy + dx * dx) + dz * dz;
+    const float cone = R<float>(s3 + 0x44);
+    if (len2 > Gf(0x024f1ed0) && !(Gf(0x024f1ed4) >= cone)) {
+        const float base_angle = R<float>(s3 + 0x40);
+        const bool big_y = std::fabs(dy) > Gf(0x024f1ed4);
+        const float a0 = big_y ? -dy : dx;
+        const float a2 = big_y ? dz : 0.f;
+        const float a1 = big_y ? 0.f : -dz;
+        const float r = EnRsqrt((a2 * a2 + a0 * a0) + a1 * a1);
+        const float ax = r * a1, ay = r * a2, az = r * a0; // xmm0 / xmm1 / xmm2 of 0x0126d960 (as the engine passes them)
+        const float angle = (cone * c) * EnRand() + base_angle;
+        alignas(16) float q[4];
+        alignas(16) EnV4 out{};
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float, float, float, float)>(Global(0x0126d960))(reinterpret_cast<u64>(q), ax, ay, az, angle);
+        CallA(0x01272150, reinterpret_cast<u64>(&out), reinterpret_cast<u64>(&v), reinterpret_cast<u64>(q));
+        v = out;
+        const float spin_angle = EnRand() * Gf(0x024f1ee0);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float, float, float, float)>(Global(0x0126d960))(reinterpret_cast<u64>(q), dx, dy, dz, spin_angle);
+        alignas(16) EnV4 out2{};
+        CallA(0x01272150, reinterpret_cast<u64>(&out2), reinterpret_cast<u64>(&v), reinterpret_cast<u64>(q));
+        v = out2;
+        const float rn = EnRsqrt((v.y * v.y + v.x * v.x) + v.z * v.z);
+        v.x = rn * v.x;
+        v.y = rn * v.y;
+        v.z = rn * v.z;
+        vx = v.x, vy = v.y, vz = v.z;
+    }
+    const float speed = (c * R<float>(s3 + 0x4c)) * EnRand() + R<float>(s3 + 0x48);
+    v.x = speed * vx;
+    v.y = speed * vy;
+    v.z = speed * vz;
+    if ((R<u8>(e + 0x248) & 0x80) != 0) {
+        const float x = v.x, y = v.y, z = v.z;
+        v.x = (y * M(0x80) + x * M(0x70)) + z * M(0x90);
+        v.y = (y * M(0x84) + x * M(0x74)) + z * M(0x94);
+        v.z = (y * M(0x88) + x * M(0x78)) + z * M(0x98);
+        v.w = 1.f;
+    }
+    float spin = ((c * R<float>(s3 + 0x5c)) * EnRand() + R<float>(s3 + 0x58)) * Gf(0x024f1ecc);
+    if (odd && mirror) {
+        spin = -spin;
+    }
+    v.w = spin;
+    std::memcpy(reinterpret_cast<void*>(p + 0x20), &v, 16);
+    const u64 s4 = R<u64>(e + 0x2f0);
+    const float size_rng = c * R<float>(s4 + 0x64);
+    const float size = (EnRand() * size_rng + R<float>(s4 + 0x60)) * Gf(0x024f1eb4);
+    W<float>(p + 0x38, size);
+    const u64 s5 = R<u64>(e + 0x2f0);
+    const float k = EnRand() * c;
+    const u32 rgba = R<u32>(s5 + 0x74);
+    const auto ch = [k](u32 b) { return static_cast<u64>(static_cast<u8>(static_cast<s32>(static_cast<float>(static_cast<s32>(b)) * k))); };
+    const u64 colour = ch(rgba & 0xff) | (ch((rgba >> 8) & 0xff) << 8) | (ch((rgba >> 16) & 0xff) << 16) | (ch(rgba >> 24) << 24) |
+                       0x3f80000000000000ull;
+    W<u64>(p + 0x30, colour);
+    const float g = Gf(0x024f1ee4); // 1/60
+    W<float>(p + 0x10, R<float>(p + 0) - g * R<float>(p + 0x20));
+    W<float>(p + 0x14, R<float>(p + 4) - g * R<float>(p + 0x24));
+    W<float>(p + 0x18, R<float>(p + 8) - g * R<float>(p + 0x28));
+    W<u32>(p + 0x1c, R<u32>(p + 0xc));
+    CallA(0x01f78890, R<u64>(n + 0x48), static_cast<u64>(static_cast<s64>(idx)), e);
+    if (const u64 frames = R<u64>(n + 0x88); frames != 0) {
+        const u64 s6 = R<u64>(e + 0x2f8);
+        W<u16>(frames + 4ull * static_cast<u64>(idx), static_cast<u16>(static_cast<u32>(CallA(0x024bda48)) % R<u32>(s6 + 0x24)));
+        W<u16>(frames + 4ull * static_cast<u64>(idx) + 2, static_cast<u16>(static_cast<u32>(CallA(0x024bda48)) % R<u32>(s6 + 0x28)));
+    }
+    return true;
+}
+/// The spawn step: the emitter's chance (e + 0x250, clamped to [0, 1]; 0.99998 or more = all) thins the count; then each particle comes
+/// from the shape (kinds 0-4; no shape or another kind: the engine's 0x01f71070), spread over this step's time.
+void EnSpawn(u64 n, u64 e, float dt, u32 cnt) {
+    const float p = R<float>(e + 0x250);
+    float chance = 0.f;
+    if (!(0.f > p)) {
+        chance = p < Gf(0x024f1eb8) ? p : Gf(0x024f1eb8);
+    }
+    if (!(Gf(0x024f1ebc) <= chance)) {
+        u32 k = 0;
+        for (u32 i = 0; i < cnt; ++i) {
+            if (!(EnRand() * Gf(0x024f1ec0) > chance)) {
+                ++k;
+            }
+        }
+        cnt = k;
+        if (cnt == 0) {
+            return;
+        }
+    }
+    const u64 shape = R<u64>(e + 0x2f0);
+    const u32 kind = shape != 0 ? R<u32>(shape + 0x24) : 5;
+    if (shape == 0 || kind > 4) {
+        CallA(0x01f71070, dt, n, e, u64{cnt});
+        return;
+    }
+    float spread = 0.f, t0 = 0.f;
+    if ((R<u32>(e + 0x248) & 2) == 0) {
+        t0 = dt;
+        spread = dt / static_cast<float>(static_cast<u64>(cnt));
+    }
+    const u32 mask = 0.f < dt ? 1u : 0u;
+    do {
+        if (R<s32>(n + 0xb0) < 0) {
+            break;
+        }
+        --cnt;
+        if (EnSpawnPoint(n, e, shape, kind, t0, mask)) {
+            en_spawned.fetch_add(1, std::memory_order_relaxed);
+        }
+        t0 = t0 - spread;
+    } while (cnt != 0);
+}
+float EnDist(float d2) { // d2 * rsqrt(d2) with one Newton step in the engine's order; 0 for d2 == 0
+    const float y = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(d2)));
+    const float t = (y * y) * d2 + Gf(0x024f1ed8);
+    const float r = t * ((y * Gf(0x024f1edc)) * d2);
+    return d2 == 0.f ? 0.f : r;
+}
+/// The force fields' push at the emitter (app + 0x108 field list, + 0x2b0 / count + 0x2b8): each active field (+ 0x28 object, + 0x24 bit 0)
+/// pushes with its strength (+ 0x40..+ 0x48, in its frame) faded over its edge (+ 0x60 inner radius, + 0x64 width) by the emitter's distance.
+void EnFields(u64 e, float& gx, float& gy, float& gz) {
+    const u64 list = R<u64>(R<u64>(Global(App)) + 0x108);
+    const u32 count = R<u32>(list + 0x2b8);
+    if (count == 0) {
+        gx = 0.f + gx, gy = 0.f + gy, gz = 0.f + gz; // (the engine adds its zero lanes)
+        return;
+    }
+    float ax = 0.f, ay = 0.f, az = 0.f;
+    for (u32 i = 0; i < count; ++i) {
+        const u64 a = R<u64>(R<u64>(list + 0x2b0) + 8ull * i);
+        const u64 f = R<u64>(a + 0x28);
+        float fx = R<float>(Global(0x06af5c80)), fy = R<float>(Global(0x06af5c84)), fz = R<float>(Global(0x06af5c88));
+        if (f != 0 && (R<u8>(f + 0x24) & 1) != 0) {
+            const float ex = R<float>(e + 0x120), ey = R<float>(e + 0x124), ez = R<float>(e + 0x128);
+            const auto F = [f](u32 o) { return R<float>(f + o); };
+            const float px = ((ey * F(0xc0) + ex * F(0xb0)) + ez * F(0xd0)) + F(0xe0);
+            const float py = ((ey * F(0xc4) + ex * F(0xb4)) + ez * F(0xd4)) + F(0xe4);
+            const float pz = ((ey * F(0xc8) + ex * F(0xb8)) + ez * F(0xd8)) + F(0xe8);
+            const float dx = px - R<float>(a + 0x50), dz = pz - R<float>(a + 0x58), dy = py - R<float>(a + 0x54);
+            const float dist = EnDist((dx * dx + dz * dz) + dy * dy);
+            const float inner = R<float>(a + 0x60), width = R<float>(a + 0x64);
+            if (!(dist >= width + inner)) {
+                const float w = width > Gf(0x024f1ed4) ? width : Gf(0x024f1ed4);
+                const float k = (dist - inner) / w;
+                const float m = k < Gf(0x024f1eb8) ? k : Gf(0x024f1eb8);
+                const float s = k < 0.f ? Gf(0x024f1eb8) : Gf(0x024f1eb8) - m;
+                const float lx = s * R<float>(a + 0x40), ly = s * R<float>(a + 0x44), lz = s * R<float>(a + 0x48);
+                fx = (ly * F(0x80) + lx * F(0x70)) + lz * F(0x90);
+                fy = (ly * F(0x84) + lx * F(0x74)) + lz * F(0x94);
+                fz = (ly * F(0x88) + lx * F(0x78)) + lz * F(0x98);
+            }
+        }
+        ax = fx + ax, ay = fy + ay, az = fz + az;
+    }
+    gx = ax + gx, gy = ay + gy, gz = az + gz;
+}
+/// The live particles move: half-step velocity into the position (and the spin into the rotation), velocity += gravity dt, speed capped
+/// (e + 0x258) and damped (e + 0x25c); the previous position (+ 0x10) keeps the old one.
+void EnMove(u64 n, u64 e, float dt) {
+    float gx = 0.f, gy = 0.f, gz = 0.f;
+    if (const u64 sh = R<u64>(e + 0x2f0); sh != 0) {
+        gx = R<float>(sh + 0x68), gy = R<float>(sh + 0x6c), gz = R<float>(sh + 0x70);
+    }
+    if ((R<u32>(e + 0x248) & 0x200) != 0) {
+        EnFields(e, gx, gy, gz);
+    }
+    const float ax = gx * dt, ay = gy * dt, az = gz * dt;
+    const float half = Gf(0x024f1eb4);
+    const float hx = ax * half, hy = ay * half, hz = az * half;
+    for (s32 i = R<s32>(n + 0xac); i >= 0;) {
+        const u64 p = R<u64>(n + 0x38) + 0x50ull * static_cast<u64>(static_cast<s64>(i));
+        const float vx = R<float>(p + 0x20), vy = R<float>(p + 0x24), vz = R<float>(p + 0x28), spin = R<float>(p + 0x2c);
+        const float mid[4] = {vx + hx, vy + hy, vz + hz, spin};
+        float cur[4];
+        std::memcpy(cur, reinterpret_cast<const void*>(p), 16);
+        std::memcpy(reinterpret_cast<void*>(p + 0x10), cur, 16);
+        for (u32 k = 0; k < 4; ++k) {
+            cur[k] = dt * mid[k] + cur[k];
+        }
+        std::memcpy(reinterpret_cast<void*>(p), cur, 16);
+        float nx = vx + ax, ny = vy + ay, nz = vz + az;
+        W<float>(p + 0x20, nx);
+        W<float>(p + 0x24, ny);
+        W<float>(p + 0x28, nz);
+        const float spd = EnDist((ny * ny + nx * nx) + nz * nz);
+        const float cap = R<float>(e + 0x258);
+        if (spd > cap) {
+            const float k = cap / spd;
+            nx = k * nx, ny = k * ny, nz = k * nz;
+            W<float>(p + 0x20, nx);
+            W<float>(p + 0x24, ny);
+            W<float>(p + 0x28, nz);
+        }
+        const float damp = R<float>(e + 0x25c);
+        W<float>(p + 0x20, nx * damp);
+        W<float>(p + 0x24, ny * damp);
+        W<float>(p + 0x28, nz * damp);
+        i = R<s32>(p + 0x44);
+    }
+}
+float EnSin(float x) {
+    return reinterpret_cast<float(PS4_SYSV_ABI*)(float, u64, u64)>(Global(0x024bda08))(x, 0, 0);
+}
+/// Turbulence ([n + 0x48], 0x70 bytes per particle): two sine sets of the age move each particle by the change of their sum.
+void EnTurbulence(u64 n, u64 e) {
+    const u64 t = R<u64>(n + 0x48);
+    if (t == 0) {
+        return;
+    }
+    const u64 nn = R<u64>(e + 0x318);
+    for (s32 i = R<s32>(nn + 0xac); i >= 0;) {
+        const u64 p = R<u64>(nn + 0x38) + 0x50ull * static_cast<u64>(static_cast<s64>(i));
+        const u64 r = R<u64>(n + 0x48) + 0x70ull * static_cast<u64>(static_cast<s64>(i));
+        const auto F = [r](u32 o) { return R<float>(r + o); };
+        const float age = R<float>(p + 0x3c);
+        const float s0 = EnSin((age + F(0x50)) * F(0x30)), s1 = EnSin((age + F(0x54)) * F(0x34)), s2 = EnSin((age + F(0x58)) * F(0x38));
+        EnSin(F(0x3c));
+        const float x1 = s0 * F(0x10), y1 = s1 * F(0x14), z1 = s2 * F(0x18);
+        const float t0 = EnSin((age + F(0x60)) * F(0x40)), t1 = EnSin((age + F(0x64)) * F(0x44)), t2 = EnSin((age + F(0x68)) * F(0x48));
+        EnSin(F(0x4c));
+        const float nx = t0 * F(0x20) + x1, ny = t1 * F(0x24) + y1, nz = t2 * F(0x28) + z1;
+        W<float>(p + 0, (nx - F(0)) + R<float>(p + 0));
+        W<float>(p + 4, (ny - F(4)) + R<float>(p + 4));
+        W<float>(p + 8, (nz - F(8)) + R<float>(p + 8));
+        W<float>(r + 0, nx);
+        W<float>(r + 4, ny);
+        W<float>(r + 8, nz);
+        W<u32>(r + 0xc, 0);
+        i = R<s32>(p + 0x44);
+    }
+}
+/// Sub-emitter births: live particles picked by the child's chance (e + 0x308, + 0x2c) are copied (position twice, + 0xa0 the particle) into
+/// [n + 0x60] (0xb0 each, up to n + 0x80); a non-empty batch is queued for the effect system ([app + 0xb0] + 0x388, under its lock).
+void EnSubEmitters(u64 n, u64 e) {
+    const u64 child = R<u64>(e + 0x308);
+    if (R<u32>(n + 0x80) == 0 || R<u64>(n + 0x60) == 0 || (R<u8>(child + 0x24) & 1) == 0) {
+        return;
+    }
+    const u64 nn = R<u64>(e + 0x318);
+    const float v = R<float>(child + 0x2c);
+    float chance = 0.f;
+    if (!(0.f > v)) {
+        chance = v < Gf(0x024f1eb8) ? v : 1.f;
+    }
+    s32 i = R<s32>(nn + 0xac);
+    if (i < 0) {
+        W<u32>(n + 0x68, 0);
+        return;
+    }
+    u32 k = 0;
+    for (; i >= 0;) {
+        const u64 p = R<u64>(nn + 0x38) + 0x50ull * static_cast<u64>(static_cast<s64>(i));
+        const float r = EnRand() * Gf(0x024f1ec0);
+        if (r < chance) {
+            const u64 rec = R<u64>(n + 0x60) + 0xb0ull * k;
+            ++k;
+            std::memcpy(reinterpret_cast<void*>(rec), reinterpret_cast<const void*>(p), 16);
+            std::memcpy(reinterpret_cast<void*>(R<u64>(n + 0x60) + 0xb0ull * (k - 1) + 0x10), reinterpret_cast<const void*>(p), 16);
+            W<u64>(R<u64>(n + 0x60) + 0xb0ull * (k - 1) + 0xa0, p);
+            if (k == R<u32>(n + 0x80)) {
+                break;
+            }
+        }
+        i = R<s32>(p + 0x44);
+    }
+    W<u32>(n + 0x68, k);
+    if (k == 0) {
+        return;
+    }
+    const u64 sys = R<u64>(R<u64>(Global(App)) + 0xb0);
+    const u64 self = CallA(0x024bdbd8);
+    if (R<u64>(sys + 0x350) != self) {
+        CallA(0x024bdbf8, sys + 0x348);
+        W<u64>(sys + 0x350, self);
+    }
+    W<u32>(sys + 0x358, R<u32>(sys + 0x358) + 1);
+    const u32 used = R<u32>(sys + 0x390), cap = R<u32>(sys + 0x394);
+    if (used + 0x30 < cap) {
+        const u64 entry = R<u64>(sys + 0x388) + used;
+        W<u64>(entry, Global(0x026d0eb0));
+        W<u64>(entry + 8, R<u64>(n + 0x58));
+        W<u64>(entry, Global(0x026d0f88));
+        u8 tmp[0x1c];
+        std::memcpy(tmp, reinterpret_cast<const void*>(n + 0x60), 0x1c);
+        std::memcpy(reinterpret_cast<void*>(entry + 0x10), tmp, 0x1c);
+        W<u32>(sys + 0x390, used + 0x30);
+    }
+    W<u32>(sys + 0x358, R<u32>(sys + 0x358) - 1);
+    if (R<u32>(sys + 0x358) == 0) {
+        W<u64>(sys + 0x350, 0);
+        CallA(0x024bdbb8, sys + 0x348);
+    }
+}
+/// The engine's inlined 4x4 inverse by cofactors (the same operation order as InvertShadowMatrix, native_post_effects.cpp): false when
+/// |det| <= eps.
+bool EnInverse(const float* m4, float* out, float eps) {
+    const auto e = [m4](u32 r, u32 c) { return m4[4 * r + c]; };
+    const float m00 = e(0, 0), m01 = e(0, 1), m02 = e(0, 2), m03 = e(0, 3);
+    const float m10 = e(1, 0), m11 = e(1, 1), m12 = e(1, 2), m13 = e(1, 3);
+    const float m20 = e(2, 0), m21 = e(2, 1), m22 = e(2, 2), m23 = e(2, 3);
+    const float m30 = e(3, 0), m31 = e(3, 1), m32 = e(3, 2), m33 = e(3, 3);
+    const float r01 = m13 * m02 - m12 * m03, r02 = m23 * m02 - m22 * m03, r03 = m33 * m02 - m32 * m03;
+    const float r12 = m23 * m12 - m22 * m13, r13 = m33 * m12 - m32 * m13, r23 = m33 * m22 - m32 * m23;
+    const float l01 = m11 * m00 - m01 * m10, l02 = m21 * m00 - m20 * m01, l03 = m31 * m00 - m30 * m01;
+    const float l12 = m10 * m21 - m20 * m11, l13 = m10 * m31 - m30 * m11, l23 = m20 * m31 - m30 * m21;
+    const float p0 = (m11 * r23 - m21 * r13) + m31 * r12, p1 = (m31 * r02 - m21 * r03) + m01 * r23;
+    const float p2 = (m31 * r01 - m11 * r03) + m01 * r13, p3 = (m21 * r01 - m11 * r02) + m01 * r12;
+    const float even = p2 * m20 + p0 * m00, odd = p3 * m30 + p1 * m10;
+    const float det = even - odd;
+    const float abs_det = 0.0f < det ? det : odd - even;
+    if (!(abs_det > eps)) {
+        return false;
+    }
+    const float q0 = (m10 * r23 - m20 * r13) + m30 * r12, q1 = (m00 * r23 - m20 * r03) + m30 * r02;
+    const float q2 = (m00 * r13 - m10 * r03) + m30 * r01, q3 = (m00 * r12 - m10 * r02) + m20 * r01;
+    const float c0 = (l23 * m13 + l12 * m33) - l13 * m23, c1 = (l23 * m03 + l02 * m33) - l03 * m23;
+    const float c2 = (l13 * m03 + l01 * m33) - l03 * m13, c3 = (l12 * m03 + l01 * m23) - l02 * m13;
+    const float d0 = (l23 * m12 + l12 * m32) - l13 * m22, d1 = (l23 * m02 + l02 * m32) - l03 * m22;
+    const float d2 = (l13 * m02 + l01 * m32) - l03 * m12, d3 = (l12 * m02 + l01 * m22) - l02 * m12;
+    const float inv = 1.0f / det, neg = -inv;
+    const float values[16] = {inv * p0, neg * p1, inv * p2, neg * p3, neg * q0, inv * q1, neg * q2, inv * q3,
+                              inv * c0, c1 * neg, inv * c2, c3 * neg, d0 * neg, inv * d1, d2 * neg, inv * d3};
+    std::memcpy(out, values, sizeof(values));
+    return true;
+}
+float EnAbsDiff(float a, float b) {
+    const float d = a - b;
+    return 0.f < d ? d : b - a;
+}
+/// The node hook ([n + 0x98]): its world matrix W = the attachment's matrix (0x012703c0 from the transform e + 0x310: rotation + 0x40,
+/// position + 0x30) times the emitter rows (e + 0x70..0xac) at + 0, the inverse at + 0x40 (identity rows 0x02500900 / 0x025008e0 when
+/// singular); the linked node ([[hook + 0x80] + 0x68]) takes the half extent (+ 0x50..0x58) with + 0x5c, the position and the rotation
+/// when any part moved by 1e-4 or more (+ 0x20 bit 0 marks it).
+void EnHook(u64 n, u64 e) {
+    const u64 h = R<u64>(n + 0x98);
+    if (h == 0) {
+        return;
+    }
+    const u64 o = R<u64>(e + 0x310);
+    W<u32>(o + 0x20, R<u32>(o + 0x20) & ~0x40u);
+    const float sx = R<float>(o + 0x50), sy = R<float>(o + 0x54), sz = R<float>(o + 0x58);
+    const u32 sw = R<u32>(o + 0x5c);
+    alignas(16) float pos[4], rot[4], m[16];
+    std::memcpy(pos, reinterpret_cast<const void*>(o + 0x30), 16);
+    std::memcpy(rot, reinterpret_cast<const void*>(o + 0x40), 16);
+    CallA(0x012703c0, reinterpret_cast<u64>(m), reinterpret_cast<u64>(rot), reinterpret_cast<u64>(pos));
+    alignas(16) float w[16];
+    for (u32 i = 0; i < 4; ++i) {
+        for (u32 c = 0; c < 4; ++c) {
+            const float e0 = R<float>(e + 0x70 + 4 * c), e1 = R<float>(e + 0x80 + 4 * c), e2 = R<float>(e + 0x90 + 4 * c), e3 = R<float>(e + 0xa0 + 4 * c);
+            w[4 * i + c] = (e1 * m[4 * i + 1] + e0 * m[4 * i + 0]) + (e2 * m[4 * i + 2] + e3 * m[4 * i + 3]);
+        }
+    }
+    std::memcpy(reinterpret_cast<void*>(h), w, 64);
+    alignas(16) float inv[16];
+    if (!EnInverse(w, inv, Gf(0x024f1ed4))) {
+        std::memcpy(inv, reinterpret_cast<const void*>(Global(0x02500900)), 32);
+        std::memcpy(inv + 8, reinterpret_cast<const void*>(Global(0x025008e0)), 32);
+    }
+    std::memcpy(reinterpret_cast<void*>(h + 0x40), inv, 64);
+    const u64 link = R<u64>(h + 0x80);
+    if (link == 0) {
+        return;
+    }
+    const u64 node = R<u64>(link + 0x68);
+    const float half = Gf(0x024f1eb4);
+    const float hx = half * sx, hy = half * sy, hz = half * sz;
+    const float tol = Gf(0x024f1ef8);
+    if (EnAbsDiff(R<float>(node + 0xd0), hx) >= tol || EnAbsDiff(R<float>(node + 0xd4), hy) >= tol || EnAbsDiff(R<float>(node + 0xd8), hz) >= tol) {
+        W<float>(node + 0xd0, hx);
+        W<float>(node + 0xd4, hy);
+        W<float>(node + 0xd8, hz);
+        W<u32>(node + 0xdc, sw);
+        W<u8>(node + 0x20, R<u8>(node + 0x20) | 1);
+    }
+    if (EnAbsDiff(R<float>(node + 0x40), pos[0]) >= tol || EnAbsDiff(R<float>(node + 0x44), pos[1]) >= tol ||
+        EnAbsDiff(R<float>(node + 0x48), pos[2]) >= tol) {
+        std::memcpy(reinterpret_cast<void*>(node + 0x40), pos, 16);
+        W<u8>(node + 0x20, R<u8>(node + 0x20) | 1);
+    }
+    if (EnAbsDiff(R<float>(node + 0x50), rot[0]) >= tol || EnAbsDiff(R<float>(node + 0x54), rot[1]) >= tol ||
+        EnAbsDiff(R<float>(node + 0x58), rot[2]) >= tol || EnAbsDiff(R<float>(node + 0x5c), rot[3]) >= tol) {
+        std::memcpy(reinterpret_cast<void*>(node + 0x50), rot, 16);
+        W<u8>(node + 0x20, R<u8>(node + 0x20) | 1);
+    }
+}
+/// EffectNode_Update (0x01f71d50): one emitter's particles for a step: age (and drop the dead), spawn, move (gravity, force fields, speed
+/// cap, damping), turbulence, sub-emitter births, the node hook's matrices. Alive while particles live or the emitter loops (+ 0x248 bit 0
+/// with + 0x32c bit 3).
+bool EffectNodeUpdate(u64 n, u64 e, float dt) {
+    EnAge(n, e, dt);
+    if (const u32 cnt = EnSpawnCount(n, e, dt); cnt != 0) {
+        EnSpawn(n, e, dt, cnt);
+    }
+    if (R<u32>(n + 0xa8) != 0) {
+        EnMove(n, e, dt);
+        EnTurbulence(n, e);
+        EnSubEmitters(n, e);
+        EnHook(n, e);
+    }
+    return (((R<u32>(e + 0x32c) & 8) >> 3) & (R<u32>(e + 0x248) & 1)) != 0 || R<u32>(n + 0xa8) != 0;
+}
+#pragma clang fp contract(on)
+
 /// The engine's 0x01d9c1e0: manager + 0x58 = |dt| >= [0x024f19a4]; with time running, the emitter list (+ 0x238) walked.
 u64 Sim(u32 collision) {
     if (Off(collision != 0 ? "colsim" : "sim")) {
@@ -95,7 +712,13 @@ u64 Sim(u32 collision) {
             continue;
         }
         sim_emitters[collision].fetch_add(1, std::memory_order_relaxed);
-        const u32 alive = static_cast<u32>(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, float)>(Global(0x01f71d50))(R<u64>(e + 0x318), e, dt));
+        u32 alive;
+        if (Off("effectnode")) {
+            alive = static_cast<u32>(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, float)>(Global(0x01f71d50))(R<u64>(e + 0x318), e, dt));
+        } else {
+            en_runs.fetch_add(1, std::memory_order_relaxed);
+            alive = EffectNodeUpdate(R<u64>(e + 0x318), e, dt) ? 1u : 0u;
+        }
         if (alive == 0) {
             sim_finished[collision].fetch_add(1, std::memory_order_relaxed);
             PostFinished(e);
@@ -1702,6 +2325,7 @@ nlohmann::json Report() {
                    {"commands", pp_commands.load()}, {"allocated", pp_alloc.load()},   {"restarted", pp_restart.load()},
                    {"draw_missing", pp_fail.load()}};
     out["trico_gen"] = {{"runs", gen_runs.load()}, {"commands", gen_commands.load()}, {"jobs", gen_jobs.load()}};
+    out["effect_node"] = {{"runs", en_runs.load()}, {"spawned", en_spawned.load()}};
     return out;
 }
 
