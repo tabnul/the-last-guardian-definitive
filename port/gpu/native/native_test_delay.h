@@ -32,4 +32,8 @@ void RegisterTask(u32 id, const char* name);
 /// A task span ends (every run, capture or not)
 void AtTaskEnd(u32 id);
 
+/// K2 (design review 2026-12-01): /test_delay?no_capture=1 makes every engine draw return before our capture, live (TLG_VKB_TEST_NO_CAPTURE=1 does it from
+/// the start); ?off=1 clears it. Kill experiment only: nothing is drawn.
+[[nodiscard]] bool NoCapture();
+
 } // namespace Core::TestDelay

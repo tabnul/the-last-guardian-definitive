@@ -47,6 +47,7 @@
 #include "native/native_target_inputs.h"
 #include "native/native_vkb_objects.h"
 #include "native/native_vkb_stream.h"
+#include "native/native_test_delay.h"
 #include "native/native_vkb_util.h"
 #include "native/shadps4/shader_recompiler/ir/passes/ir_passes.h"
 #include "native/shadps4/shader_recompiler/backend/bindings.h"
@@ -4054,7 +4055,7 @@ void Draw(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3) {
     // GPU-driven bound, kill experiment only (TLG_VKB_TEST_NO_CAPTURE=1, nothing is drawn): every draw returns before our capture, so the render thread runs the
     // engine alone: the fps ceiling of moving all per-draw work off the CPU
     static const bool no_capture = [] { const char* e = std::getenv("TLG_VKB_TEST_NO_CAPTURE"); return e != nullptr && e[0] == '1'; }();
-    if (no_capture) {
+    if (no_capture || Core::TestDelay::NoCapture()) { // (K2: also live through /test_delay?no_capture=1)
         c_draws.fetch_add(1, std::memory_order_relaxed);
         return;
     }

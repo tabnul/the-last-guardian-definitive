@@ -56,6 +56,7 @@ std::string tasks_asked = [] { const char* e = std::getenv("TLG_TEST_DELAY_TASK"
 
 std::atomic<u64> c_render{0}, c_resolver{0}, c_record{0}, c_gpu{0}, c_present{0}, c_gpu_skipped{0};
 std::atomic<bool> armed{false};
+std::atomic<bool> no_capture{false};
 
 std::string_view StripTask(std::string_view v) {
     return v.starts_with("Task:") ? v.substr(5) : v;
@@ -149,6 +150,7 @@ nlohmann::json ReportJson() {
     j["tasks"] = tasks;
     j["task_list"] = tasks_asked;
     j["spans_registered"] = spans;
+    j["no_capture"] = no_capture.load();
     return j;
 }
 
@@ -163,9 +165,13 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
         for (std::atomic<u64>* v : {&d_render, &d_resolver, &d_record, &d_gpu, &d_present}) {
             v->store(0, std::memory_order_relaxed);
         }
+        no_capture.store(false, std::memory_order_relaxed);
         std::scoped_lock lock{task_names_mutex};
         tasks_asked.clear();
         ApplyTaskList(tasks_asked);
+    }
+    if (const auto it = p.find("no_capture"); it != p.end()) {
+        no_capture.store(it->second == "1", std::memory_order_relaxed);
     }
     set("render", d_render);
     set("resolver", d_resolver);
@@ -339,6 +345,10 @@ void RegisterTask(u32 id, const char* name) {
     if (!tasks_asked.empty()) {
         ApplyTaskList(tasks_asked);
     }
+}
+
+bool NoCapture() {
+    return no_capture.load(std::memory_order_relaxed);
 }
 
 void AtTaskEnd(u32 id) {
