@@ -537,6 +537,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "JobRunOurs",
+      "ghidra": "0x1e4baf0",
+      "mode": "call",
+      "handler": "frame_job_run",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "JobRun",
       "ghidra": "0x1e4baf0",
       "mode": "call",
@@ -2925,6 +2932,181 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "AiPrepareTick",
+      "ghidra": "0x12950d0",
+      "mode": "call",
+      "handler": "ai_prepare_tick",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AiPrepareVerifyName",
+      "ghidra": "0x1295280",
+      "mode": "mid",
+      "handler": "ai_prepare_verify_name",
+      "expect": "498b8c2450020000"
+    },
+    {
+      "name": "AiPrepareVerifyPush",
+      "ghidra": "0x1295ab6",
+      "mode": "mid",
+      "handler": "ai_prepare_verify_push",
+      "expect": "4d8bb008040000"
+    },
+    {
+      "name": "AiPrepareVerifyCall",
+      "ghidra": "0x1295b53",
+      "mode": "mid",
+      "handler": "ai_prepare_verify_call",
+      "expect": "498b78284881c630010000"
+    },
+    {
+      "name": "AiPrepareVerifyNext",
+      "ghidra": "0x1295b90",
+      "mode": "mid",
+      "handler": "ai_prepare_verify_next",
+      "expect": "488b45a048837da801"
+    },
+    {
+      "name": "AiPrepareVerifyCells",
+      "ghidra": "0x1295cce",
+      "mode": "mid",
+      "handler": "ai_prepare_verify_cells",
+      "expect": "8b4db8894da8"
+    },
+    {
+      "name": "AiPrepareVerifyEnd",
+      "ghidra": "0x1295fc2",
+      "mode": "mid",
+      "handler": "ai_prepare_verify_end",
+      "expect": "488b05cfa64601"
+    },
+    {
+      "name": "AiControllerPrepare",
+      "ghidra": "0x1246ea0",
+      "mode": "call",
+      "handler": "ai_controller_prepare",
+      "expect": "554889e541565348"
+    },
+    {
+      "name": "AiControllerTick",
+      "ghidra": "0x176ecb0",
+      "mode": "call",
+      "handler": "ai_controller_tick",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AiControllerVerifyJob",
+      "ghidra": "0x176efa0",
+      "mode": "mid",
+      "handler": "ai_controller_verify_job",
+      "expect": "488d7da8488d45b8"
+    },
+    {
+      "name": "CameraManager",
+      "ghidra": "0x1679e70",
+      "mode": "call",
+      "handler": "camera_manager",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "CameraAfterAnime",
+      "ghidra": "0x1697800",
+      "mode": "call",
+      "handler": "camera_after_anime",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "CameraControllerUpdate",
+      "ghidra": "0x1ba2130",
+      "mode": "call",
+      "handler": "camera_controller_update",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "Ai2PhysicsTick",
+      "ghidra": "0x1247b80",
+      "mode": "call",
+      "handler": "ai2_physics",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "Ai2PlayerEntityBridgeTick",
+      "ghidra": "0x1247de0",
+      "mode": "call",
+      "handler": "ai2_bridge",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SensorPrepareTick",
+      "ghidra": "0x1246850",
+      "mode": "call",
+      "handler": "sensor_prepare",
+      "expect": "554889e541565348"
+    },
+    {
+      "name": "SensorPrePhysicsBody",
+      "ghidra": "0x184fc30",
+      "mode": "call",
+      "handler": "sensor_prephysics",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SensorPostPhysicsTick",
+      "ghidra": "0x1246c60",
+      "mode": "call",
+      "handler": "sensor_post",
+      "expect": "554889e541565348"
+    },
+    {
+      "name": "DelaySensorPostPhysicsTick",
+      "ghidra": "0x1256c30",
+      "mode": "call",
+      "handler": "sensor_delay_post",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "CameraCallAi2Physics",
+      "ghidra": "0x1247bfc",
+      "mode": "mid",
+      "handler": "camera_call_rdi",
+      "expect": "488b07c5fa1045e4"
+    },
+    {
+      "name": "CameraCallSensorPrepare",
+      "ghidra": "0x12468a7",
+      "mode": "mid",
+      "handler": "camera_call_rdi",
+      "expect": "488b07c5fa1045ec"
+    },
+    {
+      "name": "CameraCallSensorPrePhysics",
+      "ghidra": "0x184ff26",
+      "mode": "mid",
+      "handler": "camera_call_rbx",
+      "expect": "488b03c5fa1045c4"
+    },
+    {
+      "name": "CameraCallSensorPost",
+      "ghidra": "0x1246cb7",
+      "mode": "mid",
+      "handler": "camera_call_rdi",
+      "expect": "488b07c5fa1045ec"
+    },
+    {
+      "name": "CameraCallDelaySensorPost",
+      "ghidra": "0x1256d73",
+      "mode": "mid",
+      "handler": "camera_call_rdi",
+      "expect": "488b07c5fa104580"
+    },
+    {
+      "name": "AiControllerVerifyEnd",
+      "ghidra": "0x176f047",
+      "mode": "mid",
+      "handler": "ai_controller_verify_end",
+      "expect": "488b054a16f900"
+    },
+    {
       "name": "TaskGraphRun",
       "ghidra": "0x1e4b3d0",
       "mode": "call",
@@ -2939,11 +3121,39 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "AppRun",
+      "ghidra": "0x1d169b0",
+      "mode": "call",
+      "handler": "frame_app_run",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "MainLoop",
       "ghidra": "0x1d1828c",
       "mode": "mid",
       "handler": "frame_main_loop",
       "expect": "4183bc24f8010000"
+    },
+    {
+      "name": "JobNewGroup",
+      "ghidra": "0x1e45da0",
+      "mode": "call",
+      "handler": "frame_job_group",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "JobNew",
+      "ghidra": "0x1e462c0",
+      "mode": "call",
+      "handler": "frame_job_new",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "JobSubmit",
+      "ghidra": "0x1e46050",
+      "mode": "call",
+      "handler": "frame_job_submit",
+      "expect": "554889e541574156"
     },
     {
       "name": "ScenePrepareSkin",
