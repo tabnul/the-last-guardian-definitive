@@ -14,6 +14,7 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <x86intrin.h>
 #include <nlohmann/json.hpp>
 
@@ -67,6 +68,13 @@ std::atomic<bool> no_cs_waw{false};
 std::atomic<bool> sched_all{false};
 std::atomic<u64> c_sched_polls{0}, c_sched_moved{0}, c_sched_multi{0}, c_sched_idle{0};
 std::atomic<bool> twin_on{false};
+std::atomic<bool> twin_census{false};
+std::atomic<u32> twin_image{~0u};
+std::mutex twin_mutex;
+std::unordered_map<u64, u64> twin_first; ///< key -> hash seen in the tick's first image
+std::unordered_set<u64> twin_hashes; ///< (site, hash) seen in the first image: a key missing in image 1 whose bytes image 0 had elsewhere = moved
+constexpr u32 TwinSites = 8;
+std::array<std::atomic<u64>, TwinSites> c_tw_first{}, c_tw_same{}, c_tw_differ{}, c_tw_missing{}, c_tw_moved{}, c_tw_bytes_differ{};
 std::atomic<u64> c_ticks{0}, c_images{0}, c_query_gens{0}, c_flips{0};
 std::atomic<u64> c_twins{0};
 constexpr u32 MaxDropDeps = 8;
@@ -275,7 +283,15 @@ nlohmann::json ReportJson() {
         drops.push_back({{"task", fmt::format("{:#x}", drop_deps[2 * i].load())}, {"input", fmt::format("{:#x}", drop_deps[2 * i + 1].load())}, {"used", c_drop_used[i].load()}});
     }
     j["drop_dep"] = drops;
-    j["twin"] = {{"on", twin_on.load()}, {"twins", c_twins.load()}};
+    j["twin"] = {{"on", twin_on.load()}, {"twins", c_twins.load()}, {"census", twin_census.load()}};
+    {
+        nlohmann::json sites = nlohmann::json::array();
+        for (u32 k = 0; k < TwinSites; ++k) {
+            sites.push_back({{"first", c_tw_first[k].load()}, {"same", c_tw_same[k].load()}, {"differ", c_tw_differ[k].load()}, {"missing", c_tw_missing[k].load()}, {"moved", c_tw_moved[k].load()},
+                             {"bytes_differ", c_tw_bytes_differ[k].load()}});
+        }
+        j["twin_census"] = sites;
+    }
     j["ids"] = {{"ticks", c_ticks.load()}, {"images", c_images.load()}, {"query_gens", c_query_gens.load()}, {"flips", c_flips.load()}};
     j["k7"] = {{"on", k7_on.load()}, {"cap_us", k7_cap_us.load()}, {"gates", c_k7_gates.load()}, {"waits", c_k7_waits.load()}, {"wait_us", c_k7_wait_us.load()},
                {"capped", c_k7_capped.load()}, {"offset_us", k7_offset_us.load()}, {"offsets", c_k7_offsets.load()}, {"ids_known", id_phys_update.load() != ~0u && id_phys_end.load() != ~0u && id_begin_rec.load() != ~0u}};
@@ -301,6 +317,7 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
         sched_all.store(false, std::memory_order_relaxed);
         drop_count.store(0, std::memory_order_release);
         twin_on.store(false, std::memory_order_relaxed);
+        twin_census.store(false, std::memory_order_relaxed);
         k7_on.store(false, std::memory_order_relaxed);
         k7_offset_us.store(0, std::memory_order_relaxed);
         SetSemaSpin(0);
@@ -342,6 +359,13 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     }
     if (const auto it = p.find("twin"); it != p.end()) {
         twin_on.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("twin_census"); it != p.end()) {
+        const bool on = it->second == "1";
+        twin_census.store(on, std::memory_order_relaxed);
+        if (on) {
+            twin_on.store(true, std::memory_order_relaxed);
+        }
     }
     if (const auto it = p.find("drop_dep"); it != p.end()) { // task:input+task:input (hex Ghidra vtables)
         drop_count.store(0, std::memory_order_release);
@@ -708,6 +732,61 @@ void NoteImage() {
 }
 void NoteQueryGen() {
     c_query_gens.fetch_add(1, std::memory_order_relaxed);
+}
+
+bool TwinCensusOn() {
+    return twin_census.load(std::memory_order_relaxed);
+}
+
+void TwinImage(u32 image) {
+    if (image == 0 && twin_census.load(std::memory_order_relaxed)) {
+        std::scoped_lock lock{twin_mutex};
+        twin_first.clear();
+        twin_hashes.clear();
+    }
+    twin_image.store(image, std::memory_order_release);
+}
+
+void TwinRead(u32 site, u64 address, u64 size) {
+    if (!twin_census.load(std::memory_order_relaxed) || address == 0 || size == 0 || site >= TwinSites) {
+        return;
+    }
+    const u32 image = twin_image.load(std::memory_order_acquire);
+    if (image > 1) {
+        return;
+    }
+    u64 h = 0xcbf29ce484222325ull;
+    const u8* p = reinterpret_cast<const u8*>(address);
+    const u64 n = std::min<u64>(size, 65536);
+    u64 k = 0;
+    for (; k + 8 <= n; k += 8) {
+        u64 w;
+        std::memcpy(&w, p + k, 8);
+        h = (h ^ w) * 0x100000001b3ull;
+    }
+    for (; k < n; ++k) {
+        h = (h ^ p[k]) * 0x100000001b3ull;
+    }
+    const u64 key = (address * 0x9e3779b97f4a7c15ull) ^ (size << 40) ^ (u64{site} << 60);
+    std::scoped_lock lock{twin_mutex};
+    if (image == 0) {
+        twin_first[key] = h;
+        twin_hashes.insert(h ^ (u64{site} << 60));
+        c_tw_first[site].fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    const auto it = twin_first.find(key);
+    if (it == twin_first.end()) {
+        c_tw_missing[site].fetch_add(1, std::memory_order_relaxed);
+        if (twin_hashes.contains(h ^ (u64{site} << 60))) {
+            c_tw_moved[site].fetch_add(1, std::memory_order_relaxed); // same bytes at another address (ring slot per image)
+        }
+    } else if (it->second == h) {
+        c_tw_same[site].fetch_add(1, std::memory_order_relaxed);
+    } else {
+        c_tw_differ[site].fetch_add(1, std::memory_order_relaxed);
+        c_tw_bytes_differ[site].fetch_add(n, std::memory_order_relaxed);
+    }
 }
 
 bool Twin() {

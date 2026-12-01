@@ -73,4 +73,11 @@ void NoteTick();
 void NoteImage();
 void NoteQueryGen();
 
+/// Decoupling stage 2 census (/test_delay?twin_census=1, implies twin): bytes the scene copies at the draw (capture-time sites) hashed per image
+/// and compared between the tick's two images by (site, address, size): a key whose bytes differ = data the game rewrote while the tick rendered
+/// (a live read stage 2 must publish). Image index set at the RenderScene calls (capture on the render thread and the pass workers inside it).
+void TwinImage(u32 image); ///< 0 = the tick's first image, 1 = the second, ~0u = outside
+void TwinRead(u32 site, u64 address, u64 size);
+[[nodiscard]] bool TwinCensusOn();
+
 } // namespace Core::TestDelay

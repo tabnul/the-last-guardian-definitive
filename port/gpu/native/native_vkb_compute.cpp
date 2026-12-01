@@ -966,6 +966,7 @@ void Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
     };
     // R7 (note 56): a constant buffer renamed outside the frame ring: its bytes copied now, at the dispatch
     const auto copy_at_dispatch = [&](u32 index, u64 address, u64 size) {
+        Core::TestDelay::TwinRead(4, address, size); // stage 2 census: R7 copy at the dispatch
         const Stream::Slice slice = Stream::HostRing(size, alignment);
         std::memcpy(slice.data, reinterpret_cast<const void*>(address), size);
         if (index < guest_of.size()) {

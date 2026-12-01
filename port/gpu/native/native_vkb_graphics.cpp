@@ -1383,6 +1383,7 @@ bool BindStage(u64 ctx, Stage& st, vk::CommandBuffer cmd, VkbShader::PushData& p
         const auto& desc = info.buffers[i];
         // R7 (note 56): a constant buffer the engine renamed outside the frame ring gets its bytes copied now, at the draw (a D3D11 driver's per-draw version)
         const auto copy_at_draw = [&](u64 address, u64 size) {
+            Core::TestDelay::TwinRead(0, address, size); // stage 2 census: R7 copy at the draw
             const Stream::Slice slice = Stream::HostRing(size, alignment);
             std::memcpy(slice.data, reinterpret_cast<const void*>(address), size);
             push.buf_offsets[buffer_index] = 0;
@@ -1759,10 +1760,12 @@ bool BuildRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector
                 size = Rd<u32>(object, 0x180);
                 if (address != 0 && size != 0) {
                     if (Core::Vkb::ConstantInRing(address, size, w)) {
+                        Core::TestDelay::TwinRead(3, address, size); // stage 2 census: frame-ring constants (read by the GPU in place)
                         ok = true;
                     } else if (Core::Vkb::R7NoCopy()) { // bound / bisect (TLG_VKB_R7_NO_CB_COPY=1): in place, not copied
                         ok = Core::Vkb::FindBuffer(address, size, w);
                     } else if (size <= 65536) { // R7: copied at the draw (a D3D11 driver's per-draw version)
+                        Core::TestDelay::TwinRead(1, address, size); // stage 2 census: BuildRow copy
                         const Stream::Slice slice = RowSlice(size);
                         std::memcpy(slice.data, reinterpret_cast<const void*>(address), size);
                         w.buffer = slice.buffer, w.offset = slice.offset, w.device = false;
@@ -3051,6 +3054,7 @@ bool FastRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector<
                     row[at++] = ~0u, row[at++] = ~0u, row[at++] = ~0u;
                     continue;
                 }
+                Core::TestDelay::TwinRead(2, address, size); // stage 2 census: FastRow copy
                 const Stream::Slice slice = RowSlice(size);
                 std::memcpy(slice.data, reinterpret_cast<const void*>(address), size);
                 w.buffer = slice.buffer, w.offset = slice.offset, w.device = false;
