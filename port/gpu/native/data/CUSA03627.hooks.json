@@ -2185,6 +2185,13 @@
       "mode": "call",
       "handler": "dbg_view_destruct",
       "expect": "554889e541574156"
+    },
+    {
+      "name": "DbgHolderDelete",
+      "ghidra": "0x1c450a0",
+      "mode": "call",
+      "handler": "dbg_holder_delete",
+      "expect": "554889e541565348"
     }
 
 

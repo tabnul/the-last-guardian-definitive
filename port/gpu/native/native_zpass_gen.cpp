@@ -838,6 +838,9 @@ void ScanImpl(ScanArgs& args) {
                 const u64 holder = R<u64>(views_array + u64{i} * 8);
                 level.gtable[3 + i] = holder != 0 ? R<u64>(holder + 0x28) : 0;
             }
+            if (NativePhysicsTrico::DbgViewCheckOn()) {
+                NativePhysicsTrico::DbgNoteGroup(group_inner, group_object);
+            }
             level.table_dwords = 3 + views_count;
             group_bits = (1ull << 40) | (u64(plan.indirect_mode != 0) << 32) | R<u32>(group_inner + 0x40);
         }
@@ -1438,6 +1441,9 @@ void ScanGBuffer(GScanArgs& a) {
             for (u32 i = 0; i < views_count; ++i) {
                 const u64 holder = R<u64>(views_array + u64{i} * 8);
                 gb.level.gtable[3 + i] = holder != 0 ? R<u64>(holder + 0x28) : 0;
+            }
+            if (NativePhysicsTrico::DbgViewCheckOn()) {
+                NativePhysicsTrico::DbgNoteGroup(R<u64>(group + 8), group_object);
             }
             gb.level.table_dwords = 3 + views_count;
             gb.v68_group = plan.indirect_mode == 0 ? R<u64>(rd + 0x3da8) : R<u64>(rd + 0x3d90);

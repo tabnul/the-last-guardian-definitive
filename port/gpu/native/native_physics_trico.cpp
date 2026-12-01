@@ -17,6 +17,16 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <unordered_map>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
@@ -3973,7 +3983,131 @@ u64 PS4_SYSV_ABI DbgViewDestruct(u64 view, u64, u64, u64, u64, u64, u64 ret, u64
     }
     return 0;
 }
+
+// debug (race hunt 2026-12-01, TLG_VKB_DEAD_VIEW_CHECK=1): the G-buffer stage 0 slots 83+ are an instance group's view table (group + 0xd8, count + 0xe0,
+// each a view holder 0x48 bytes vt 0x026e6e28, cached by its source buffer at + 0x38, NOT owned by the group). The groups the plan read are kept here;
+// the holder's deleting destructor 0x01c450a0 (call hook, the engine still runs it) logs a holder that a live group still lists: the group, its inner,
+// the inner's sources (+ 0x88, 16 bytes each, count + 0x90) and the guest return addresses on the stack.
+std::mutex dbg_groups_lock;
+std::unordered_map<u64, u64> dbg_groups; // group -> inner
+std::atomic<u64> holders_listed_freed{0}, stale_tables{0};
+std::unordered_map<u64, u64> dbg_freed; // holder freed while listed -> submit count at the free
+std::unordered_map<u64, u64> dbg_watch; // group that listed a freed holder -> that holder (first draw after the free is logged)
+bool Plausible(u64 p) {
+    return p >= 0x10000 && p < (1ull << 40) && (p & 7) == 0;
+}
+u64 PS4_SYSV_ABI DbgHolderDelete(u64 holder, u64, u64, u64, u64, u64, u64 ret, u64 rsp) {
+    if (!DbgViewCheckOn()) {
+        return 0;
+    }
+    const u64 group_vt = Global(0x026f0150);
+    std::lock_guard lock(dbg_groups_lock);
+    for (auto it = dbg_groups.begin(); it != dbg_groups.end();) {
+        const u64 group = it->first, inner = it->second;
+        if (R<u64>(group) != group_vt || R<u64>(inner + 0x38) != group) {
+            it = dbg_groups.erase(it); // the group is gone or replaced
+            continue;
+        }
+        const u32 n = R<u32>(group + 0xe0);
+        const u64 arr = R<u64>(group + 0xd8);
+        for (u32 i = 0; i < n && i < 64 && Plausible(arr); ++i) {
+            if (R<u64>(arr + 8ull * i) != holder) {
+                continue;
+            }
+            if (dbg_freed.size() > 4096) {
+                dbg_freed.clear();
+            }
+            dbg_freed[holder] = Core::Vkb::GraphicsSubmits();
+            dbg_watch[group] = holder;
+            if (holders_listed_freed.fetch_add(1) >= 40) {
+                return 0;
+            }
+            const u64 base = Global(0x01000000);
+            const auto g = [&](u64 a) { return static_cast<unsigned long long>(a - base + 0x01000000); };
+            std::string s = fmt::format("Listed holder freed: holder {:x} (view {:x} gpu buffer {:x}) group {:x} index {}/{} inner {:x} inner+40 {:x} caller {:x} stack",
+                                        holder, R<u64>(holder + 0x28), R<u64>(holder + 0x20), group, i, n, inner, R<u32>(inner + 0x40), g(ret));
+            u32 found = 0;
+            for (u64 a = rsp; a < rsp + 0x600 && found < 14; a += 8) {
+                const u64 v = R<u64>(a);
+                if (v >= base + 0x00ff5000 - 0x01000000 && v < base + 0x024f0000 - 0x01000000) {
+                    s += fmt::format(" {:x}", g(v));
+                    ++found;
+                }
+            }
+            s += " | sources";
+            const u64 src = R<u64>(inner + 0x88);
+            const u32 sn = R<u32>(inner + 0x90);
+            for (u32 k = 0; k < sn && k < 16 && Plausible(src); ++k) {
+                const u64 e = src + 16ull * k;
+                const u64 p = R<u64>(e);
+                const u32 fl = R<u32>(e + 8);
+                u64 x = 0, buf = 0;
+                if ((fl & 0xf00000) == 0x200000 && Plausible(p)) {
+                    const u64 at = R<u64>(p + 0x88) != 0 ? p + 0x88 : p + 0x80;
+                    x = R<u64>(at);
+                    buf = Plausible(x) ? R<u64>(x + 0x48) : 0;
+                } else if ((fl & 0xf00000) == 0x100000 && Plausible(p)) {
+                    x = R<u64>(p);
+                    buf = Plausible(x) ? R<u64>(x + 0x48) : 0;
+                } else {
+                    buf = p;
+                }
+                s += fmt::format(" [{} {:x} fl {:x} x {:x} buf {:x} cached {:x}]", k, p, fl, x, buf, Plausible(buf) ? R<u64>(buf + 0x38) : 0);
+            }
+#ifdef _WIN32
+            {
+                void* frames[24];
+                const USHORT nf = RtlCaptureStackBackTrace(0, 24, frames, nullptr);
+                const u64 mod = reinterpret_cast<u64>(GetModuleHandleW(nullptr));
+                s += " | host";
+                for (USHORT f = 0; f < nf; ++f) {
+                    const u64 a = reinterpret_cast<u64>(frames[f]);
+                    s += a >= mod && a < mod + 0x10000000 ? fmt::format(" exe+{:x}", a - mod) : fmt::format(" {:x}", a);
+                }
+            }
+#endif
+            std::fprintf(stdout, "%s\n", s.c_str());
+            std::fflush(stdout);
+        }
+        ++it;
+    }
+    return 0;
+}
 } // namespace
+
+bool DbgViewCheckOn() {
+    static const bool on = EnvOne("TLG_VKB_DEAD_VIEW_CHECK");
+    return on;
+}
+void DbgNoteGroup(u64 inner, u64 group) {
+    std::lock_guard lock(dbg_groups_lock);
+    dbg_groups[group] = inner;
+    // the plan is about to bind this table: a holder freed while listed means the group missed its refresh (InstanceBufferCompute, inner + 0x40 bit 30)
+    const u32 n = R<u32>(group + 0xe0);
+    const u64 arr = R<u64>(group + 0xd8);
+    if (const auto w = dbg_watch.find(group); w != dbg_watch.end()) {
+        std::fprintf(stdout, "Watched group drawn: group %llx freed holder %llx table[0] now %llx inner %llx inner+40 %x src0 fl %x\n",
+                     static_cast<unsigned long long>(group), static_cast<unsigned long long>(w->second), static_cast<unsigned long long>(Plausible(arr) ? R<u64>(arr) : 0),
+                     static_cast<unsigned long long>(inner), R<u32>(inner + 0x40), R<u32>(R<u64>(inner + 0x88) + 8));
+        std::fflush(stdout);
+        dbg_watch.erase(w);
+    }
+    for (u32 i = 0; i < n && i < 64 && Plausible(arr); ++i) {
+        const auto f = dbg_freed.find(R<u64>(arr + 8ull * i));
+        if (f == dbg_freed.end() || stale_tables.fetch_add(1) >= 60) {
+            continue;
+        }
+        std::string s = fmt::format("Stale group table: group {:x} index {}/{} holder {:x} freed at submit {} now {} inner {:x} inner+40 {:x} | sources", group, i, n,
+                                    f->first, f->second, Core::Vkb::GraphicsSubmits(), inner, R<u32>(inner + 0x40));
+        const u64 src = R<u64>(inner + 0x88);
+        const u32 sn = R<u32>(inner + 0x90);
+        for (u32 k = 0; k < sn && k < 16 && Plausible(src); ++k) {
+            s += fmt::format(" [{} {:x} fl {:x}]", k, R<u64>(src + 16ull * k), R<u32>(src + 16ull * k + 8));
+        }
+        std::fprintf(stdout, "%s\n", s.c_str());
+        std::fflush(stdout);
+    }
+}
 
 u64 PS4_SYSV_ABI JustAfter(u64, u64, u64, u64, u64, u64, u64, u64) {
     if (Off("after") || Verify("after")) {
@@ -4039,6 +4173,7 @@ u64 FindHandler(const char* name) {
         {"trico_gather", reinterpret_cast<u64>(&Gather)},
         {"trico_before", reinterpret_cast<u64>(&Before)},
         {"dbg_view_destruct", reinterpret_cast<u64>(&DbgViewDestruct)},
+        {"dbg_holder_delete", reinterpret_cast<u64>(&DbgHolderDelete)},
         {"trico_gather_v_ray0", reinterpret_cast<u64>(&GatherRayStart)},
         {"trico_gather_v_ray1", reinterpret_cast<u64>(&GatherRayCast)},
         {"trico_gather_v_stick", reinterpret_cast<u64>(&GatherStick)},

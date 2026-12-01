@@ -25,6 +25,11 @@ u64 PS4_SYSV_ABI AnimPost(u64, u64, u64, u64, u64, u64, u64, u64);
 
 u64 FindHandler(const char* name);
 
+/// debug (race hunt, TLG_VKB_DEAD_VIEW_CHECK=1): an instance group (vt 0x026f0150, inner + 0x38) whose view table the G-buffer plan read; the holder
+/// delete hook (0x01c450a0) logs a holder still listed in one of them.
+void DbgNoteGroup(u64 inner, u64 group);
+bool DbgViewCheckOn();
+
 [[nodiscard]] nlohmann::json Report();
 
 } // namespace Core::NativePhysicsTrico
