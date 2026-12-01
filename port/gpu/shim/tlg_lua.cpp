@@ -1239,6 +1239,27 @@ bool GameEdits(std::string& patched, std::string_view name) {
         std::printf("Lua: tail catch fix (30 FPS during slow motion)\n");
         return true;
     }
+    // Column jump fix (workaround, issue #120): s14_CondorClash _000_Start, Trico's small slide
+    // turn on a column (c_column_turn_15_*) pushes his AI point away and back at ~146 m/s above
+    // 30 FPS, so the game warps him (proxy error rescue) or he freezes before the jump down.
+    // While he is on a column and plays a slide turn (and 60 frames after) the frame rate is
+    // capped at 30, the same switch as the slow-motion fixes. Only this stage's Trico script.
+    if (s.applied_engine_fps.load() > 30 &&
+        name.ends_with("ai2/condor/stage/s14_condorclash.lua")) {
+        static constexpr std::string_view Anchor = "local dt   = info.dt";
+        const size_t at = patched.find(Anchor);
+        if (at == std::string::npos) {
+            return false;
+        }
+        patched.insert(at + Anchor.size(),
+                       " do local w=props.isColumnMovementMode and info.isPlayingSlideAnim"
+                       " if w then self._tlg_ch=60 elseif (self._tlg_ch or 0)>0 then self._tlg_ch=self._tlg_ch-1 end"
+                       " local c=(self._tlg_ch or 0)>0 if c~=(self._tlg_con or false) then self._tlg_con=c"
+                       " local f=(loadstring or load)('--TLGLOG column cap '..(c and 'on' or 'off')) if f then f() end"
+                       " end end");
+        std::printf("Lua: column jump fix (30 FPS during the column slide turn)\n");
+        return true;
+    }
     return false;
 }
 } // namespace
@@ -1288,6 +1309,12 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
         if (text == "slowmo on" || text == "slowmo off") {
             slowmo = text == "slowmo on";
             TlgSettings::Get().credits_fps_lock = slowmo ? 30u : 0u;
+        }
+        // Column jump fix (s14, see PatchChunk): 30 FPS while Trico's column slide turn runs.
+        static bool column = false;
+        if (text == "column cap on" || text == "column cap off") {
+            column = text == "column cap on";
+            TlgSettings::Get().credits_fps_lock = (slowmo || column) ? 30u : 0u;
         }
         // Bridge fix (s10): the cap ends with the slow-motion cutscene, not the speed reset.
         if (slowmo && text.starts_with("demo game/stages/s10_Pit/demo/pi_160_p04_A ") &&
@@ -1342,7 +1369,10 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
                 if (!scene.starts_with("s06_FallingBridge ") && !scene.starts_with("s10_Pit ")) {
                     slowmo = false;
                 }
-                TlgSettings::Get().credits_fps_lock = credits ? credits_fps : slowmo ? 30u : 0u;
+                if (!scene.starts_with("s14_CondorClash ")) {
+                    column = false;
+                }
+                TlgSettings::Get().credits_fps_lock = credits ? credits_fps : (slowmo || column) ? 30u : 0u;
             }
         }
         return original(L, options, Empty.data(), Empty.size(), name);
