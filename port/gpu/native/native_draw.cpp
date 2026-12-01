@@ -11860,9 +11860,17 @@ u64 PS4_SYSV_ABI ResourceTextureInitAnnounced(u64 object, u64 a1, u64 a2, u64 a3
         // the 1D and 3D hooks sit on the creation functions (device, description, initial data, out), not on the object's initialization: the texture is `*out` after the call
         if (Core::A18::NoGuestOn() && Core::A18::FileTexture()) {
             Core::A18::CountReason(6);
+            // level 3 (piece 3): a 3D file texture (JsTexture3D_Initialize 0x02476850: description a1 = width, height, depth, mips, format, usage, bind
+            // + 0x18, cpu, misc + 0x20; memory from one JsDevice_AllocGpuMemory, never zero-filled) without initial data, UAV bind (0x80 / 0x20) or external
+            // memory (misc 0x80000 / 0x20000) gets an address of our range; the loader's payload read then fills our volume image as for the 2D ones
+            if (Kind == 2 && Core::A18::NoGuestLevel() >= 3 && a2 == 0 && a1 != 0 && (Rd<u32>(a1, 0x18) & 0xa0) == 0 && (Rd<u32>(a1, 0x20) & 0xa0000) == 0) {
+                Core::A18::SetPhantomNext(true);
+                Core::A18::CountReason(8);
+            }
         }
         t_last_garlic_address = 0;
         const u64 created_result = reinterpret_cast<GuestFunction6>(original)(object, a1, a2, a3, a4, a5);
+        Core::A18::SetPhantomNext(false);
         Guarded([&]() -> u64 {
             const u64 texture = a3 != 0 ? Rd<u64>(a3, 0) : 0;
             NativeDevice::NoteTextureCreated(texture); // note 114 (before its initial data is announced)

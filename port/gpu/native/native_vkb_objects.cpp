@@ -4165,7 +4165,9 @@ u32 MemoryLoaded(u64 address, u64 bytes, bool gnf_payload, const u8* data) {
             // colour of 2026-11-16), and only over the engine's own memory size (our image can be larger)
             if (img.address != 0 && !img.is_depth && !img.gpu_written && img.guest_bytes != 0 && img.address < address + bytes && address < img.address + img.guest_bytes) {
                 // A18 step 2 level 2: 2D arrays and cubes of an address-less texture take the whole payload too (every layer in the guest layout)
-                const bool whole_gnf = gnf_payload && img.type == vk::ImageType::e2D && (img.layers == 1 || A18::IsPhantom(img.address)) &&
+                // level 3: a 3D one too (the volume upload reads the payload as it would the memory)
+                const bool whole_gnf = gnf_payload && (img.type == vk::ImageType::e2D || (img.type == vk::ImageType::e3D && A18::IsPhantom(img.address))) &&
+                                       (img.layers == 1 || A18::IsPhantom(img.address)) &&
                                        img.address == address && img.guest_bytes <= bytes;
                 if (A18::IsPhantom(img.address)) { // A18 step 2: an address-less texture takes the whole payload or nothing (no guest memory to fall back on)
                     A18::CountUpload(whole_gnf);

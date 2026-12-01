@@ -31,8 +31,8 @@ u64 live_bytes = 0, peak_bytes = 0;
 std::atomic<u64> c_allocs{0}, c_frees{0}, c_full{0}, c_memsets{0}, c_payloads{0}, c_payload_bytes{0}, c_payload_short{0}, c_uploads{0},
     c_unmatched{0}, c_refused{0};
 std::atomic<u64> c_stage[5]{};
-std::atomic<u64> c_reason[8]{};
-constexpr const char* ReasonNames[8] = {"array", "cube", "samples", "uav_bind", "external", "initial_data", "volume_or_1d", "array_or_cube_taken"};
+std::atomic<u64> c_reason[9]{};
+constexpr const char* ReasonNames[9] = {"array", "cube", "samples", "uav_bind", "external", "initial_data", "volume_or_1d", "array_or_cube_taken", "volume_taken"};
 thread_local bool t_file_texture = false;
 thread_local bool t_phantom_next = false;
 
@@ -211,7 +211,7 @@ nlohmann::json Report() {
     out["zero_fills_skipped"] = c_memsets.load();
     out["stages"] = {c_stage[0].load(), c_stage[1].load(), c_stage[2].load(), c_stage[3].load(), c_stage[4].load()};
     out["level"] = NoGuestLevel();
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < 9; ++i) {
         out["not_plain_2d"][ReasonNames[i]] = c_reason[i].load();
     }
     out["payload_reads"] = {{"reads", c_payloads.load()}, {"bytes", c_payload_bytes.load()}, {"short", c_payload_short.load()}};

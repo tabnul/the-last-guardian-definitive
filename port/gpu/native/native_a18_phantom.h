@@ -12,7 +12,7 @@
 
 namespace Core::A18 {
 
-/// TLG_VKB_A18_NO_GUEST=1 (plain 2D file textures), =2 also 2D arrays and cubes
+/// TLG_VKB_A18_NO_GUEST=1 (plain 2D file textures), =2 also 2D arrays and cubes, =3 also 3D textures
 bool NoGuestOn();
 int NoGuestLevel();
 
@@ -33,7 +33,7 @@ bool TakePhantomNext();
 /// Debug stages: 0 loader create calls seen, 1 marked file textures, 2 2D inits under the mark, 3 2D inits that qualify, 4 phantom allocations asked
 void CountStage(int stage);
 /// Why a marked file texture is not plain 2D: 0 array, 1 cube, 2 samples, 3 UAV bind, 4 external memory, 5 initial data, 6 a 1D / 3D creation,
-/// 7 an array or cube taken address-less (level 2)
+/// 7 an array or cube taken address-less (level 2), 8 a 3D texture taken address-less (level 3)
 void CountReason(int reason);
 void CountMemsetSkipped();
 void CountPayload(u64 bytes, bool whole);
