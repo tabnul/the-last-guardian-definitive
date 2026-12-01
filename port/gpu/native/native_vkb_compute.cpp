@@ -42,6 +42,7 @@
 #include "native/native_vkb_write_window.h"
 #include "native/native_vkb_objects.h"
 #include "native/native_vkb_stream.h"
+#include "native/native_test_delay.h"
 #include "native/native_vkb_util.h"
 #include "native/shadps4/shader_recompiler/backend/bindings.h"
 #include "native/shadps4/shader_recompiler/backend/spirv/emit_spirv.h"
@@ -1390,6 +1391,9 @@ void Dispatch(u64 ctx, u32 x, u32 y, u32 z, u64 indirect_address) {
     if (!skip_device.empty() && it->second->info && std::find(skip_device.begin(), skip_device.end(), it->second->info->pgm_hash) != skip_device.end()) {
         return;
     }
+    if (Core::TestDelay::SkipDispatch(u64{x} * y * z, indirect_address != 0, it->second->info ? it->second->info->pgm_hash : 0)) { // K3 kill experiment only (off unless set)
+        return;
+    }
     if (!no_record) {
         Record(ctx, shader, *it->second, x, y, z, indirect_address);
     }
@@ -1449,6 +1453,9 @@ void DispatchAsync(u64 jcc, u32 x, u32 y, u32 z) {
         return out;
     }();
     if (!skip_hashes.empty() && it->second->info && std::find(skip_hashes.begin(), skip_hashes.end(), it->second->info->pgm_hash) != skip_hashes.end()) {
+        return;
+    }
+    if (Core::TestDelay::SkipDispatch(u64{x} * y * z, false, it->second->info ? it->second->info->pgm_hash : 0)) { // K3 kill experiment only (off unless set)
         return;
     }
     Record(jcc, shader, *it->second, x, y, z, 0);

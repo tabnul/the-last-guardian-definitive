@@ -36,4 +36,16 @@ void AtTaskEnd(u32 id);
 /// the start); ?off=1 clears it. Kill experiment only: nothing is drawn.
 [[nodiscard]] bool NoCapture();
 
+/// K3 (design review 2026-12-01): /test_delay?skip_dispatch_below=N skips every non-indirect compute dispatch (device context and async) with fewer than N
+/// workgroups, live; 0 / ?off=1 = none skipped. Kill experiment only: the picture and the game's GPU results are wrong.
+/// NOT a valid GPU bound (2026-12-01): the skipped dispatches include producers of counters / indirect arguments, so later indirect work explodes
+/// (spears: 7.7 -> 68 ms frames, GPU 63 ms busy). Kept for reference.
+/// Never skipped: the physics query pass the game's CPU reads back (rays e15f3156, boxes 9369a7f3, items 950403da / b664417a, their skinning b5a91460 /
+/// bdcd8c92; skipping them leaves null objects in game code), plus ?skip_keep=hex+hex.
+[[nodiscard]] bool SkipDispatch(u64 groups, bool indirect, u64 hash);
+
+/// K3b: /test_delay?no_cs_waw=1 drops the barriers whose only hazard is compute buffer write-after-write (live form of TLG_VKB_TEST_SKIP_CS_WAW, note 32):
+/// the GPU does the same work with more overlap; results in that window may be wrong. Kill experiment only.
+[[nodiscard]] bool NoCsWaw();
+
 } // namespace Core::TestDelay

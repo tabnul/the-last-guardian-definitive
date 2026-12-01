@@ -7,6 +7,7 @@
 #include "native/native_timeline.h"
 #include "native/native_framewalk.h"
 #include "native/native_vkb_stream.h"
+#include "native/native_test_delay.h"
 #include "native/native_vkb.h"
 
 #include <tuple>
@@ -1098,7 +1099,7 @@ bool Hazard(vk::CommandBuffer cmd, std::span<const Use> uses, Agent agent) {
         }
     }
     static const bool skip_cs_waw = [] { const char* e = std::getenv("TLG_VKB_TEST_SKIP_CS_WAW"); return e != nullptr && e[0] == '1'; }(); // note 32 bound test only
-    if (src != 0 && skip_cs_waw && only_cs_buffer_waw) {
+    if (src != 0 && (skip_cs_waw || Core::TestDelay::NoCsWaw()) && only_cs_buffer_waw) { // (K3b: also live through /test_delay?no_cs_waw=1)
         src = 0;
     }
     const bool quiet = cls == 2 && QuietChainOn() && IsQuietChain(hazard_tag);

@@ -3,7 +3,9 @@
 
 #include "native/native_test_delay.h"
 
+#include <algorithm>
 #include <array>
+#include <vector>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -57,6 +59,10 @@ std::string tasks_asked = [] { const char* e = std::getenv("TLG_TEST_DELAY_TASK"
 std::atomic<u64> c_render{0}, c_resolver{0}, c_record{0}, c_gpu{0}, c_present{0}, c_gpu_skipped{0};
 std::atomic<bool> armed{false};
 std::atomic<bool> no_capture{false};
+std::atomic<bool> no_cs_waw{false};
+std::atomic<u64> skip_below{0}, c_skipped_dispatches{0};
+std::mutex skip_keep_mutex;
+std::vector<u64> skip_keep{0xe15f3156, 0x9369a7f3, 0x950403da, 0xb664417a, 0xb5a91460, 0xbdcd8c92};
 
 std::string_view StripTask(std::string_view v) {
     return v.starts_with("Task:") ? v.substr(5) : v;
@@ -151,6 +157,9 @@ nlohmann::json ReportJson() {
     j["task_list"] = tasks_asked;
     j["spans_registered"] = spans;
     j["no_capture"] = no_capture.load();
+    j["no_cs_waw"] = no_cs_waw.load();
+    j["skip_dispatch_below"] = skip_below.load();
+    j["skipped_dispatches"] = c_skipped_dispatches.load();
     return j;
 }
 
@@ -166,9 +175,27 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
             v->store(0, std::memory_order_relaxed);
         }
         no_capture.store(false, std::memory_order_relaxed);
+        no_cs_waw.store(false, std::memory_order_relaxed);
+        skip_below.store(0, std::memory_order_relaxed);
         std::scoped_lock lock{task_names_mutex};
         tasks_asked.clear();
         ApplyTaskList(tasks_asked);
+    }
+    set("skip_dispatch_below", skip_below);
+    if (const auto it = p.find("skip_keep"); it != p.end()) {
+        std::scoped_lock lock{skip_keep_mutex};
+        for (const char* q = it->second.c_str(); *q != 0;) {
+            char* end = nullptr;
+            const u64 h = std::strtoull(q, &end, 16);
+            if (end == q) {
+                break;
+            }
+            skip_keep.push_back(h);
+            q = (*end == '+' || *end == ' ' || *end == ',') ? end + 1 : end;
+        }
+    }
+    if (const auto it = p.find("no_cs_waw"); it != p.end()) {
+        no_cs_waw.store(it->second == "1", std::memory_order_relaxed);
     }
     if (const auto it = p.find("no_capture"); it != p.end()) {
         no_capture.store(it->second == "1", std::memory_order_relaxed);
@@ -345,6 +372,25 @@ void RegisterTask(u32 id, const char* name) {
     if (!tasks_asked.empty()) {
         ApplyTaskList(tasks_asked);
     }
+}
+
+bool SkipDispatch(u64 groups, bool indirect, u64 hash) {
+    const u64 below = skip_below.load(std::memory_order_relaxed);
+    if (below == 0 || indirect || groups >= below) {
+        return false;
+    }
+    {
+        std::scoped_lock lock{skip_keep_mutex};
+        if (std::find(skip_keep.begin(), skip_keep.end(), hash) != skip_keep.end()) {
+            return false;
+        }
+    }
+    c_skipped_dispatches.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+bool NoCsWaw() {
+    return no_cs_waw.load(std::memory_order_relaxed);
 }
 
 bool NoCapture() {
