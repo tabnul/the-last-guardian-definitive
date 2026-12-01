@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#ifdef _WIN32
+#include <intrin.h>
+#endif
 #include "native/shadps4/video_core/thread_usage.h"
 
 #ifdef _WIN32
@@ -99,9 +102,9 @@ void ForEachProcessThread(ACCESS_MASK access, Fn&& fn) {
 
 std::vector<ThreadUsage> ThreadUsageSampler::Sample(double* total_out, double min_percent,
                                                     size_t max_threads) {
-    FILETIME now_ft;
-    GetSystemTimeAsFileTime(&now_ft);
-    const ULONGLONG now = FileTimeValue(now_ft);
+    // tlg 2026-12-01 (perf-leads): thread cycles (QueryThreadCycleTime) against the time stamp counter, not GetThreadTimes: those advance only in timer
+    // ticks (15.6 ms) and are charged per tick, so busy threads read in coarse equal steps
+    const ULONGLONG now = __rdtsc();
     const ULONGLONG interval = last_wall != 0 ? now - last_wall : 0;
 
     std::vector<ThreadUsage> entries;
@@ -109,11 +112,10 @@ std::vector<ThreadUsage> ThreadUsageSampler::Sample(double* total_out, double mi
 
     std::unordered_map<u32, u64> current;
     ForEachProcessThread(THREAD_QUERY_LIMITED_INFORMATION, [&](HANDLE thread, DWORD tid) {
-        FILETIME creation, exit_time, kernel, user;
-        if (!GetThreadTimes(thread, &creation, &exit_time, &kernel, &user)) {
+        ULONG64 cpu = 0;
+        if (!QueryThreadCycleTime(thread, &cpu)) {
             return;
         }
-        const ULONGLONG cpu = FileTimeValue(kernel) + FileTimeValue(user);
         current[tid] = cpu;
         const auto it = last_cpu.find(tid);
         if (interval != 0 && it != last_cpu.end() && cpu >= it->second) {
