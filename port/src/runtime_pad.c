@@ -836,19 +836,20 @@ static void record_sample(const PadData *d) {
     if (!checked) { path=getenv("TLG_PAD_RECORD"); checked=1; }
     if (!path || !*path || !sdl_ready) return;
     const bool *k=SDL_GetKeyboardState(NULL);
-    const int f9=k && k[SDL_SCANCODE_F9];
+    /* Shift+F9 (owner 2026-12-01): F9 alone is the frame profiler */
+    const int f9=k && k[SDL_SCANCODE_F9] && (k[SDL_SCANCODE_LSHIFT] || k[SDL_SCANCODE_RSHIFT]);
     if (f9 && !f9_was_down) {
         if (record_file) {
             fclose(record_file); record_file=NULL;
             printf("Runtime: pad recording stopped (%s)\n",path);
             tlggpu_overlay_notice("Actions recorded",3.0f);
-            timeline_write("F9 recording stopped",0);
+            timeline_write("Shift+F9 recording stopped",0);
         } else if ((record_file=fopen(path,"w"))) {
             record_start=now_us();
             memset(&record_last,0xff,sizeof(record_last));
-            printf("Runtime: pad recording started (%s, F9 stops)\n",path);
-            tlggpu_overlay_notice("Recording now (F9 stops)",3.0f);
-            timeline_write("F9 recording started",1);
+            printf("Runtime: pad recording started (%s, Shift+F9 stops)\n",path);
+            tlggpu_overlay_notice("Recording now (Shift+F9 stops)",3.0f);
+            timeline_write("Shift+F9 recording started",1);
         }
     }
     f9_was_down=f9;

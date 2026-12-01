@@ -21,7 +21,7 @@ bool Handle(SDL_Keycode key, SDL_Keymod mod) {
     switch (key) {
     case SDLK_F9:
         // F9: the frame profiler (a 10 s capture into user/log/timeline_f9_<time>.bin/.json) or stops a running one. Shift+F9: the probe profiler
-        // (10 s of the named probes; report user/log/prof_<time>.html), or stops it.
+        // (10 s of the named probes; report user/log/prof_<time>.html), or stops it; with the pad recorder on (TLG_PAD_RECORD) Shift+F9 is the recorder's.
         if (shift || Core::Prof::Recording()) {
             if (!Core::Prof::Stop()) {
                 Core::Prof::Start(Core::Prof::DefaultConfig());
