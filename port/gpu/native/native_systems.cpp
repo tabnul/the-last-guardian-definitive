@@ -3164,44 +3164,8 @@ u64 FurBody() {
 
 namespace {
 std::atomic<u64> sp_runs{0}, sp_idle{0}, sp_engine{0}, sp_skin{0};
+std::atomic<u64> sp_messages{0}, sp_active{0}, sp_glyphs{0};
 } // namespace
-u64 PS4_SYSV_ABI SpellTick(u64 s, u64, u64, u64, u64, u64, u64, u64) {
-    if (Off("spell")) {
-        return 0;
-    }
-    sp_runs.fetch_add(1, std::memory_order_relaxed);
-    if (R<u32>(R<u64>(R<u64>(Global(0x06832568)) + 0x100) + 0x30) == 0) {
-        return 1ull << 63;
-    }
-    // The engine keeps a spell that is on (+ 0xa0, only set by the spell code itself), first-frame static names, and any frame with a
-    // message waiting: the queue (+ 0x250: read + 0x1c, write + 0x20, lock + 0x24) is checked under its lock exactly as its pop does.
-    if (R<u8>(s + 0xa0) != 0 || R<u8>(Global(0x0689d520)) == 0 || R<u8>(Global(0x0689d530)) == 0 || R<u8>(Global(0x06890e48)) == 0) {
-        sp_engine.fetch_add(1, std::memory_order_relaxed);
-        return 0;
-    }
-    const u64 q = R<u64>(s + 0x250);
-    SpinLock(q + 0x24);
-    const bool waiting = R<u32>(q + 0x1c) != R<u32>(q + 0x20);
-    SpinUnlock(q + 0x24);
-    if (waiting) {
-        sp_engine.fetch_add(1, std::memory_order_relaxed);
-        return 0;
-    }
-    sp_idle.fetch_add(1, std::memory_order_relaxed);
-    const u64 app = R<u64>(Global(App));
-    const float left = R<float>(s + 0x110) - R<float>(app + 0x19c);
-    W<float>(s + 0x110, left > 0.f ? left : 0.f);
-    // the boy's skin material (game/materials/SM_boya_skin_04): its + 0xb4 from + 0x48ea4, or from the effect world when negative
-    if (const u64 mat = NamedOfClass(R<u32>(Global(0x06890e50)), 0x069a3a28); mat != 0) {
-        sp_skin.fetch_add(1, std::memory_order_relaxed);
-        float x = R<float>(s + 0x48ea4);
-        if (0.f > x) {
-            x = R<float>(R<u64>(R<u64>(R<u64>(Global(0x06832568)) + 0x108) + 0x38) + 0x50);
-        }
-        W<float>(mat + 0xb4, x);
-    }
-    return 1ull << 63;
-}
 
 namespace {
 std::atomic<u64> ov_runs{0}, ov_engine{0}, ov_fades{0}, ov_spinners{0};
@@ -3941,6 +3905,930 @@ void OvStaffRoll(u64 o, u32 state) {
     }
 }
 } // namespace
+
+// ---- A17 rest part 2: SpellSystem_Tick 0x01af8f20 (converted from its asm) ----
+namespace {
+/// The engine's console command (0x418 bytes, vtable 0x026d1298 over the event 0x026cfa80: names + 0xc kind [069a25f8], + 0x10 / + 0x14 name 0,
+/// text + 0x18, 0x400 bytes) posted to the event system (app + 0xd0, 0x01d2c2b0), made with the first allocator as the thread's; the stack copy
+/// the engine builds first takes and drops its own name references (name 0's count only grows, as in the engine).
+void SpPostCommand(const char* text) {
+    const u32 kind = R<u32>(Global(0x069a25f8));
+    NameRefRaw(kind); // the stack event's names: kind, 0, 0
+    NameRefRaw(0);
+    NameRefRaw(0);
+    char buffer[0x400] = {};
+    std::strncpy(buffer, text, 0x3ff);
+    buffer[0x3ff] = 0;
+    const u64 app = R<u64>(Global(App));
+    const u64 queue = R<u64>(app + 0xd0);
+    const u64 tcb = GuestTcb();
+    const u64 first = R<u64>(Global(0x069ac2c0));
+    u64 saved = R<u64>(tcb - 0x40);
+    if (saved == 0) {
+        W<u64>(tcb - 0x40, first);
+        saved = first;
+    }
+    W<u64>(tcb - 0x40, first);
+    const u64 command = CallA(0x024bd918, u64{0x418});
+    W<u32>(command + 8, 0);
+    NameRefRaw(kind);
+    W<u32>(command + 0xc, kind);
+    NameRefRaw(0);
+    W<u32>(command + 0x10, 0);
+    NameRefRaw(0);
+    W<u32>(command + 0x14, 0);
+    W<u64>(command, Global(0x026d1298));
+    std::memcpy(reinterpret_cast<void*>(command + 0x18), buffer, 0x400);
+    CallA(0x01d2c2b0, queue, command);
+    if (const u32 refs = R<u32>(command + 8); refs == 0 || refs == 0xdeadc0deu) {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Vcall(command, 8))(command);
+    }
+    W<u64>(tcb - 0x40, saved);
+    NameUnref(0); // (skips 0, as the engine does)
+    NameUnref(0);
+    NameUnref(kind);
+}
+/// A name looked up from C text (create 0), 0 for an empty text: a counted reference the caller drops.
+u32 SpLookup(const char* text) {
+    if (text[0] == 0) {
+        return 0;
+    }
+    const u64 hash = CallA(0x01e45080, reinterpret_cast<u64>(text));
+    return static_cast<u32>(CallA(0x01e45240, reinterpret_cast<u64>(text), hash & 0xffffffffu, u64{std::strlen(text)}, u64{0}));
+}
+/// A function static name interned with create 1 (guard byte, slot), as SpellSystem_Tick's SpellChant / BoyCarry.
+u32 SpStaticCreate(u64 guard, u64 slot, u64 text, u32 length) {
+    if (R<u8>(Global(guard)) == 0 && static_cast<u32>(CallA(0x024bd958, Global(guard))) != 0) {
+        const u64 hash = CallA(0x01e45080, Global(text));
+        W<u32>(Global(slot), static_cast<u32>(CallA(0x01e45240, Global(text), hash & 0xffffffffu, u64{length}, u64{1})));
+        CallA(0x024bd8c8, Global(0x012086b0), Global(slot), Global(0x027040d0));
+        CallA(0x024bd8e8, Global(guard));
+    }
+    return R<u32>(Global(slot));
+}
+/// One pointer taken out of an engine array (data + 0, count + 8): the first match swapped with the last (none found: only the count drops).
+void SpArrayRemove(u64 array_at, u64 value) {
+    u32 count = R<u32>(array_at + 8);
+    u32 found = 0xffffffffu;
+    for (u32 k = 0; k < count; ++k) {
+        if (R<u64>(R<u64>(array_at) + 8ull * k) == value) {
+            found = k;
+            break;
+        }
+    }
+    if (count - 1 > found) {
+        W<u64>(R<u64>(array_at) + 8ull * found, R<u64>(R<u64>(array_at) + 8ull * (count - 1)));
+        count = R<u32>(array_at + 8);
+    }
+    W<u32>(array_at + 8, count - 1);
+}
+/// A glyph's frame in the glyph sheet: table 0x025b0330 [glyph + 0x130] (6 bytes per glyph) at `column`: 4 bits u, 4 bits v, cell
+/// [0689e358] x [0689e35c]; + 0x204 the frame, + 0x1e0..+ 0x1ec its rectangle, + 0x1f1 `flag`.
+void SpGlyphFrame(u64 g, u64 column, u8 flag) {
+    const u16 frame = R<u16>(Global(0x025b0330) + 6ll * static_cast<s64>(R<s32>(g + 0x130)) + column);
+    W<u16>(g + 0x204, frame);
+    const float cu = R<float>(Global(0x0689e358)), cv = R<float>(Global(0x0689e35c));
+    const float u = static_cast<float>(static_cast<s32>(frame & 0xf)) * cu;
+    W<float>(g + 0x1e0, u);
+    W<float>(g + 0x1e8, u + R<float>(Global(0x0689e358)));
+    const float v = static_cast<float>(static_cast<s32>(static_cast<u8>(frame) >> 4)) * cv;
+    W<float>(g + 0x1e4, v);
+    W<float>(g + 0x1ec, v + R<float>(Global(0x0689e35c)));
+    W<u8>(g + 0x1f1, flag);
+}
+/// The glyph's animation (+ 0x1f0 on, + 0x1f4 kind, + 0x1f8 rate, + 0x1fc step 1/15, + 0x200 clock).
+void SpGlyphAnim(u64 g, u32 kind, u32 rate_bits) {
+    W<u8>(g + 0x1f0, 1);
+    W<u32>(g + 0x1f4, kind);
+    W<u32>(g + 0x1f8, rate_bits);
+    W<u32>(g + 0x1fc, 0x3d888889u);
+    W<u32>(g + 0x200, 0);
+}
+/// A glyph's 8 linked effects released (+ 0x220 + 0x48 k kind 2: 0x01c20b30 on + 0x230 / + 0x238, then on + 0x128 / k, counter [0689e200]
+/// up, 0x01c20d50 on + 0x128 with it).
+void SpGlyphUnlink(u64 g) {
+    for (u32 k = 0; k < 8; ++k) {
+        const u64 e = g + 0x220 + 0x48ull * k;
+        if (R<u32>(e) != 2) {
+            continue;
+        }
+        CallA(0x01c20b30, R<u64>(e + 0x10), u64{R<u32>(e + 0x18)});
+        CallA(0x01c20b30, g + 0x128, u64{k});
+        const u32 n = R<u32>(Global(0x0689e200)) + 1;
+        W<u32>(Global(0x0689e200), n);
+        CallA(0x01c20d50, g + 0x128, u64{n});
+    }
+}
+/// The screen cell of a glyph (+ 0x10 x, + 0x14 y): 4 columns of 480, 4 rows of 270 (row 3 below 1080, row 0 above -270), row * 4 + column.
+s32 SpCell(u64 g) {
+    const s32 y = static_cast<s32>(R<float>(g + 0x14));
+    const s32 x = static_cast<s32>(R<float>(g + 0x10));
+    s32 column = 0;
+    if (x >= -0x1df) {
+        column = x > 0x77f ? 3 : x / 480;
+    }
+    s32 row = (y / 270) * 4;
+    if (y > 0x437) {
+        row = 0xc;
+    }
+    if (y < -0x10d) {
+        row = 0;
+    }
+    return row + column;
+}
+} // namespace
+
+namespace {
+/// Message 0x0689d4d0 (a chant): the boy's voice emitter ([06890e40] + 0x30 -> + 0x58, of the class [06886930]) gets a fresh play record
+/// (0xb0 bytes, + 0x58 = -1, + 0x98 the thread allocator's index): its parts (+ 0x28 / count + 0x30) play first (vtable + 0x28 with the
+/// app's frame number + 0x1a8 and the record's first word), then the emitter itself unless flags + 0x24 bit 0 (or bit 1 when some part
+/// is idle, + 0x48 == 0, and some is not); 0x012a37d0 ends the record.
+void SpChantVoice() {
+    const u64 owner = R<u64>(R<u64>(Global(0x06890e40)) + 0x30);
+    const u64 e = R<u64>(owner + 0x58);
+    if (e == 0) {
+        return;
+    }
+    const u64 wanted = R<u64>(Global(0x06886930));
+    bool hit = false;
+    for (u64 cls = R<u64>(e + 0x18); cls != 0; cls = R<u64>(cls)) {
+        if (cls == wanted) {
+            hit = true;
+            break;
+        }
+    }
+    if (!hit) {
+        return;
+    }
+    alignas(16) u8 record[0xb0] = {};
+    const u64 rec = reinterpret_cast<u64>(record);
+    W<u32>(rec + 0x58, 0xffffffffu);
+    const u64 alloc = R<u64>(GuestTcb() - 0x40);
+    W<u32>(rec + 0x98, alloc != 0 ? R<u32>(alloc + 0x18) : 0u);
+    const u32 parts = R<u32>(e + 0x30);
+    bool call_self = true;
+    if (parts != 0) {
+        bool any_idle = false, any_busy = false;
+        for (u32 k = 0; k < parts; ++k) {
+            const u64 part = R<u64>(R<u64>(e + 0x28) + 8ull * k);
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64)>(Vcall(part, 0x28))(part, u64{R<u32>(R<u64>(Global(App)) + 0x1a8)}, R<u64>(rec));
+            if (R<u32>(R<u64>(R<u64>(e + 0x28) + 8ull * k) + 0x48) != 0) {
+                any_busy = true;
+            } else {
+                any_idle = true;
+            }
+        }
+        call_self = any_busy && !(any_idle && (R<u32>(e + 0x24) & 2) != 0);
+    }
+    if (call_self && (R<u32>(e + 0x24) & 1) == 0) {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(e, 0x28))(e, rec);
+    }
+    CallA(0x012a37d0, rec);
+}
+/// The spell's parameter set by name (the list [06890e40] + 0x38, count + 0x40; none = 0) becomes the current one (+ 0x48ea8): its
+/// values copied into the spell (+ 0xbc, + 0xb4, + 0xe0 count clamped 0..200, + 0xc0 = 0, + 0xec / + 0xf0 / + 0xf8 range, + 0xb8 = 0,
+/// + 0xc4, + 0xc8, + 0xcc) and the Lua side told (SpellSystem.ChangeParam with the set).
+void SpChangeParam(u64 s, u32 id) {
+    const u64 list = R<u64>(Global(0x06890e40));
+    u64 found = 0;
+    for (u32 k = 0, n = R<u32>(list + 0x40); k < n; ++k) {
+        const u64 p = R<u64>(R<u64>(list + 0x38) + 8ull * k);
+        if (R<u32>(p + 0xc) == id) {
+            found = p;
+            break;
+        }
+    }
+    SwapRef(s + 0x48ea8, found);
+    const u64 p = R<u64>(s + 0x48ea8);
+    W<u32>(s + 0xbc, R<u32>(p + 0x30));
+    W<u32>(s + 0xb4, R<u32>(p + 0x28));
+    s32 count = R<s32>(p + 0x2c);
+    count = count >= 0xc9 ? 0xc8 : count;
+    count = count < 0 ? 0 : count;
+    W<s32>(s + 0xe0, count);
+    W<u32>(s + 0xc0, 0);
+    const float lo = R<float>(p + 0x68), hi = R<float>(p + 0x6c);
+    W<float>(s + 0xec, lo);
+    W<float>(s + 0xf0, hi);
+    W<float>(s + 0xf8, hi - lo);
+    W<u32>(s + 0xb8, 0);
+    W<u32>(s + 0xc4, R<u32>(p + 0x40));
+    W<u32>(s + 0xc8, R<u32>(p + 0x38));
+    W<u32>(s + 0xcc, R<u32>(p + 0x3c));
+    struct Arg {
+        u32 type, pad;
+        u64 value;
+    } arg{1, 0, found};
+    CallA(0x01ad4610, Global(0x0258e3e2), u64{1}, reinterpret_cast<u64>(&arg), u64{0});
+}
+/// SpellSystem.SetNextName (Lua) with the text; on success the next spell's name (+ 0x48ea0) becomes it.
+void SpSetNextName(u64 s, const char* text) {
+    struct Arg {
+        u32 type, pad;
+        u64 value;
+    } arg{2, 0, reinterpret_cast<u64>(text)};
+    if (static_cast<u32>(CallA(0x01ad4610, Global(0x0258e3fa), u64{1}, reinterpret_cast<u64>(&arg), u64{0})) == 0) {
+        return;
+    }
+    const u32 id = SpLookup(text);
+    if (R<u32>(s + 0x48ea0) != id) {
+        NameRefRaw(id);
+        NameDrop(s + 0x48ea0);
+        W<u32>(s + 0x48ea0, id);
+    }
+    NameUnref(id);
+}
+u32 SpIndexArg(u64 msg) {
+    return static_cast<u32>(CallA(0x024bd968, R<u64>(Global(NameTableAt) + 0x20ull * R<u32>(msg + 0x14)), u64{0}, u64{10})) & 0x1f;
+}
+/// The spell task's messages (+ 0x250 queue, 0x013c8d70): chant, carry, ready, and the boy-skin value commands.
+void SpMessages(u64 s, u32 chant, u32 carry) {
+    u64 msg = 0;
+    if (static_cast<u32>(CallA(0x013c8d70, R<u64>(s + 0x250), reinterpret_cast<u64>(&msg))) != 0) {
+        do {
+            sp_messages.fetch_add(1, std::memory_order_relaxed);
+            const u32 kind = R<u32>(msg + 0xc);
+            if (kind == R<u32>(Global(0x0689d4d0))) { // a chant
+                SpChantVoice();
+                const float wait = R<float>(s + 0x110);
+                if (wait == 0.f || std::isnan(wait)) {
+                    if (R<u32>(s + 0xa4) == 0) {
+                        char text[0x1000];
+                        std::snprintf(text, sizeof(text), "SpellSystem:Start('%s')\n", NameTextOf(chant));
+                        SpPostCommand(text);
+                    } else {
+                        u64 at = R<u64>(R<u64>(Global(0x06890e40)) + 0x38);
+                        while (R<u32>(R<u64>(at) + 0xc) != chant) {
+                            at += 8;
+                        }
+                        W<float>(s + 0xbc, R<float>(s + 0xbc) + R<float>(R<u64>(at) + 0x30));
+                    }
+                }
+            } else if (kind == R<u32>(Global(0x0689d4c8))) { // carry: "BoyCarry" + the message's name
+                if (const u64 p = R<u64>(s + 0x48ea8); p != 0 && R<s32>(p + 0x64) < 0) {
+                    break;
+                }
+                char text[0x1000];
+                std::snprintf(text, sizeof(text), "%s%s", NameTextOf(carry), NameTextOf(R<u32>(msg + 0x14)));
+                const u32 state = R<u32>(s + 0xa4);
+                if (state - 1 < 2) {
+                    // playing: nothing
+                } else if (state == 3) {
+                    const u32 id = SpLookup(text);
+                    if (R<u32>(R<u64>(s + 0x48ea8) + 0xc) != id) {
+                        SpChangeParam(s, id);
+                    }
+                    NameUnref(id);
+                } else if (state == 0) {
+                    char start[0x1000];
+                    std::snprintf(start, sizeof(start), "SpellSystem:Start('%s')\n", text);
+                    SpPostCommand(start);
+                } else if (text[0] != 0) {
+                    const u32 id = SpLookup(text);
+                    const u32 next = R<u32>(s + 0x48ea0);
+                    NameUnref(id);
+                    if (next != id) {
+                        SpSetNextName(s, text);
+                    }
+                } else if (R<u32>(s + 0x48ea0) != 0) {
+                    SpSetNextName(s, text);
+                }
+            } else if (kind == R<u32>(Global(0x0689d4cc))) { // ready: a playing spell ends
+                if (R<u32>(s + 0xb0) == 1 && (R<u32>(s + 0xa4) | 2) == 3) {
+                    W<u64>(s + 0xa4, 4);
+                }
+            } else if (kind == R<u32>(Global(0x0689d4d4))) {
+                const u64 skin = R<u64>(R<u64>(R<u64>(Global(0x06832568)) + 0x108) + 0x38);
+                W<float>(skin + 0x50, Gf(0x024f056c) + R<float>(skin + 0x50));
+            } else if (kind == R<u32>(Global(0x0689d4d8))) {
+                const u32 k = SpIndexArg(msg);
+                const u64 skin = R<u64>(R<u64>(R<u64>(Global(0x06832568)) + 0x108) + 0x38);
+                W<u32>(R<u64>(skin + 0x38) + 4ull * k, R<u32>(skin + 0x50));
+            } else if (kind == R<u32>(Global(0x0689d4dc))) {
+                const u32 k = SpIndexArg(msg);
+                const u64 skin = R<u64>(R<u64>(R<u64>(Global(0x06832568)) + 0x108) + 0x38);
+                W<u32>(s + 0x48ea4, R<u32>(R<u64>(skin + 0x38) + 4ull * k));
+            } else if (kind == R<u32>(Global(0x0689d4e0))) {
+                W<u32>(s + 0x48ea4, 0xbf800000u);
+            }
+        } while (static_cast<u32>(CallA(0x013c8d70, R<u64>(s + 0x250), reinterpret_cast<u64>(&msg))) != 0);
+    }
+    if (const u64 m = msg; m != 0) {
+        msg = 0;
+        Release(m);
+    }
+}
+} // namespace
+
+namespace {
+/// One glyph removed from its screen cell at `index`: the cell's array closes the gap (memmove), the glyph goes back to the free list
+/// (+ 0x118) after its effects are released.
+void SpGlyphFree(u64 s, u64 cell, u32 index, u64 g) {
+    const u64 data = R<u64>(cell);
+    CallA(0x024bf538, data + 8ull * index, data + 8ull * index + 8, u64{(R<u32>(cell + 8) - index) * 8u - 8u});
+    W<u32>(cell + 8, R<u32>(cell + 8) - 1);
+    W<u32>(g, 0);
+    if (R<u8>(g + 0x206) != 0) {
+        SpGlyphUnlink(g);
+    }
+    W<u32>(g + 0x208, 0);
+    W<u8>(g + 0x206, 0);
+    W<s32>(g + 0x130, -1);
+    ArrayPush8(s + 0x118, g);
+}
+/// The glyphs of every screen cell step (states 1 wait, 2 shown, 3 fading, 4 dying) and are re-filed by position.
+void SpGlyphsStep(u64 s, float dt) {
+    for (u64 cell = s + 0x130; cell != s + 0x250; cell += 0x18) {
+        s32 n = R<s32>(cell + 8);
+        if (n <= 0) {
+            continue;
+        }
+        for (s32 i = 0; i < n;) {
+            const u64 g = R<u64>(R<u64>(cell) + 8ull * static_cast<u32>(i));
+            sp_glyphs.fetch_add(1, std::memory_order_relaxed);
+            bool step_anim = false; // 0x01c2d9a0 (the glyph's animation) before the re-filing
+            bool freed = false;
+            switch (R<u32>(g)) {
+            case 1: {
+                const float t = R<float>(g + 0xc) - dt;
+                W<float>(g + 0xc, t);
+                if (t > 0.f) {
+                    if (R<u8>(g + 0x1f0) == 0) {
+                        SpGlyphAnim(g, 1, 0x3f800000u);
+                        SpGlyphFrame(g, 2, 1);
+                    }
+                } else {
+                    W<u32>(g + 0x208, (R<s32>(g + 0x130) != 1 ? 1u : 0u) + 3u);
+                    W<u8>(g + 0x206, 1);
+                    W<u32>(g, 2);
+                    if (R<u32>(g + 0x1f4) != 1) {
+                        SpGlyphAnim(g, 1, 0x3f800000u);
+                        SpGlyphFrame(g, 2, 1);
+                    }
+                }
+                step_anim = true;
+                break;
+            }
+            case 2: {
+                CallA(0x01c2d9a0, dt, g);
+                const float t = R<float>(g + 8) - dt;
+                W<float>(g + 8, t);
+                if (t > Gf(0x024f0598)) {
+                    break;
+                }
+                const u64 fx = R<u64>(Global(0x06890e38));
+                W<s32>(fx + 0x44, R<s32>(fx + 0x44) - 1);
+                if (const s32 c = R<s32>(g + 0x594); c >= 0) {
+                    SpArrayRemove(fx + 0x1c0 + 0x18ull * static_cast<u64>(c), g);
+                    W<s32>(g + 0x594, -1);
+                }
+                W<u32>(g, 4);
+                if (R<u8>(g + 0x206) != 0) {
+                    SpGlyphUnlink(g);
+                }
+                W<u32>(g + 0x208, 0);
+                W<u8>(g + 0x206, 0);
+                SpGlyphAnim(g, 2, 0x40000000u);
+                SpGlyphFrame(g, 4, 0);
+                break;
+            }
+            case 3:
+                if (R<u8>(g + 0x1f0) != 0) {
+                    step_anim = true;
+                } else {
+                    SpGlyphFree(s, cell, static_cast<u32>(i), g);
+                    freed = true;
+                }
+                break;
+            case 4: {
+                const float a = Gf(0x024f0570) + R<float>(g + 0x580);
+                W<float>(g + 0x580, a);
+                if (a > 0.f) {
+                    step_anim = true;
+                } else {
+                    SpGlyphFree(s, cell, static_cast<u32>(i), g);
+                    freed = true;
+                }
+                break;
+            }
+            default:
+                break;
+            }
+            if (freed) {
+                --n; // the same index holds the next glyph now
+                if (i < n) {
+                    continue;
+                }
+                break;
+            }
+            if (step_anim) {
+                CallA(0x01c2d9a0, dt, g);
+            }
+            if (const s32 c = R<s32>(g + 0x594); c >= 0) {
+                const s32 to = SpCell(g);
+                if (to != c) {
+                    SpArrayRemove(s + 0x258 + 0x18ull * static_cast<u64>(c), g);
+                    ArrayPush8(s + 0x258 + 0x18ull * static_cast<u64>(to), g);
+                    W<s32>(g + 0x594, to);
+                }
+            }
+            ++i;
+        }
+    }
+}
+} // namespace
+
+namespace {
+/// The spell's speed kind steps (+ 0xb8 through the table 0x025af9a0) until one with a duration (+ 0xc4) other than 0: kind 0 duration
+/// + 0x40 rates + 0x38 -> + 0x3c, kind 1 + 0x44 + 0x3c -> + 0x3c, kind 2 + 0x48 + 0x3c -> + 0x38, kind 3 + 0x4c + 0x38 -> + 0x38 (rates into
+/// + 0xc8 / + 0xcc).
+void SpNextSpeed(u64 s, float duration) {
+    u32 kind = R<u32>(s + 0xb8);
+    do {
+        kind = R<u32>(Global(0x025af9a0) + 4ull * kind);
+        W<u32>(s + 0xb8, kind);
+        if (kind <= 3) {
+            const u64 p = R<u64>(s + 0x48ea8);
+            static constexpr u32 dur[4] = {0x40, 0x44, 0x48, 0x4c}, from[4] = {0x38, 0x3c, 0x3c, 0x38}, to[4] = {0x3c, 0x3c, 0x38, 0x38};
+            duration = R<float>(p + dur[kind]);
+            W<float>(s + 0xc4, duration);
+            W<u32>(s + 0xc8, R<u32>(p + from[kind]));
+            W<u32>(s + 0xcc, R<u32>(p + to[kind]));
+        }
+    } while (duration == 0.f || std::isnan(duration));
+}
+u8 SpByte255(float x) {
+    return static_cast<u8>(static_cast<s32>(x * Gf(0x024f0574)));
+}
+/// The first glyph of a screen cell that 0x01c2e090 takes (it starts its fade): the spell's glyph count (+ 0xdc) drops and it leaves its
+/// position cell.
+bool SpTakeGlyph(u64 s, u64 g) {
+    if (static_cast<u8>(CallA(0x01c2e090, g)) == 0) {
+        return false;
+    }
+    W<s32>(s + 0xdc, R<s32>(s + 0xdc) - 1);
+    if (const s32 c = R<s32>(g + 0x594); c >= 0) {
+        SpArrayRemove(s + 0x258 + 0x18ull * static_cast<u64>(c), g);
+        W<s32>(g + 0x594, -1);
+    }
+    return true;
+}
+/// Up to `limit` glyphs of cell k taken (limit counts down from the parameter's + 0x34 - 1, at least one left).
+s32 SpTakeFromCell(u64 s, u32 k, s32 limit) {
+    s32 taken = 0;
+    const u64 cell = s + 0x130 + 0x18ull * k;
+    const u32 n = R<u32>(cell + 8);
+    if (limit < 2 || n == 0) {
+        return 0;
+    }
+    --limit;
+    for (u32 i = 0; i < n; ++i) {
+        if (SpTakeGlyph(s, R<u64>(R<u64>(cell) + 8ull * i))) {
+            ++taken;
+            if (limit < 2) {
+                break;
+            }
+            --limit;
+        }
+    }
+    return taken;
+}
+/// The state machine step (+ 0xa4: 1 opening, 2 opening fade, 3 playing, 4 ending, 5 closing, 6 / 7 the dark dome, 8 its fade).
+void SpStates(u64 s, float dt, s32 dc0) {
+    const u64 fx = s + 0x98;
+    const u64 p = R<u64>(s + 0x48ea8);
+    s32 removed = 0; // edx / [rsp + 0x140] for 0x01c1d610
+    switch (R<u32>(s + 0xa4)) {
+    case 1: { // opening: the brightness (+ 0xf4) from + 0xf0 to 1 over the parameter's + 0x70
+        const float t = R<float>(s + 0xa8) - dt;
+        W<float>(s + 0xa8, t);
+        float b = R<float>(s + 0xf0);
+        if (t > 0.f) {
+            b = ((Gf(0x024f056c) - b) * t) / R<float>(p + 0x70) + b;
+            W<float>(s + 0xf4, b);
+        } else {
+            W<float>(s + 0xf4, b);
+            W<u64>(s + 0xa4, 3);
+            if (!(0.f < R<float>(s + 0x48e9c))) {
+                CallA(0x01c1d420, fx);
+                b = R<float>(s + 0xf4);
+            }
+            W<u32>(s + 0xbc, 0x3f800000u);
+        }
+        W<float>(R<u64>(s + 0x48e88) + 0x28, b);
+        CallA(0x01c1d610, dt, fx, u64{static_cast<u32>(dc0)}, u64{0});
+        return;
+    }
+    case 2: { // opening (fade): + 0x48e93 alpha from + 0xa8 / + 0x70
+        const float t = R<float>(s + 0xa8) - dt;
+        W<float>(s + 0xa8, t);
+        if (t > 0.f) {
+            W<u8>(s + 0x48e93, SpByte255(t / R<float>(p + 0x70)));
+        } else {
+            W<u8>(s + 0x48e93, 0);
+            W<u64>(s + 0xa4, 3);
+            if (!(0.f < R<float>(s + 0x48e9c))) {
+                CallA(0x01c1d420, fx);
+            }
+            W<u32>(s + 0xbc, 0x3f800000u);
+        }
+        CallA(0x01c1d610, dt, fx, u64{static_cast<u32>(dc0)}, u64{0});
+        return;
+    }
+    case 3: { // playing: glyphs taken by the active cells (app + 0xe7c mask over the table 0x025b0300), the speed (+ 0xbc) runs
+        W<float>(s + 0xa8, dt + R<float>(s + 0xa8));
+        if (const float w = R<float>(s + 0x48e9c); !(0.f >= w)) {
+            const float left = w - dt;
+            W<float>(s + 0x48e9c, left);
+            if (!(left > 0.f)) {
+                CallA(0x01c1d420, fx);
+            }
+        }
+        const u32 mask = R<u32>(R<u64>(Global(App)) + 0xe7c);
+        s32 cells = 0;
+        for (u32 k = 0; k < 12; ++k) {
+            if ((R<u32>(Global(0x025b0300) + 4ull * k) & mask) == 0) {
+                continue;
+            }
+            removed += SpTakeFromCell(s, k, R<s32>(R<u64>(s + 0x48ea8) + 0x34));
+            ++cells;
+        }
+        if (cells > 0) {
+            if (cells < R<s32>(s + 0xdc)) {
+                // one glyph per active cell, from cells drawn at random by their glyph counts (prefix sums, rand() % total)
+                u32 sums[12];
+                u32 run = 0;
+                for (u32 k = 0; k < 12; ++k) {
+                    run += R<u32>(s + 0x138 + 0x18ull * k);
+                    sums[k] = run;
+                }
+                u32 total = run;
+                for (s32 j = 0; j < cells; ++j) {
+                    const u32 r = static_cast<u32>(CallA(0x024bda48)) % total;
+                    u32 k = 0;
+                    while (k < 12 && !(r < sums[k])) {
+                        ++k;
+                    }
+                    if (k == 12) {
+                        continue;
+                    }
+                    const u64 cell = s + 0x130 + 0x18ull * k;
+                    s32 got = 0;
+                    for (u32 i = 0, n = R<u32>(cell + 8); i < n; ++i) {
+                        if (SpTakeGlyph(s, R<u64>(R<u64>(cell) + 8ull * i))) {
+                            got = 1;
+                            if (j < cells - 1) {
+                                --total;
+                                for (u32 m = k; m < 12; ++m) {
+                                    --sums[m];
+                                }
+                            }
+                            break;
+                        }
+                    }
+                    removed += got;
+                }
+            } else {
+                // every cell: its glyphs taken (all but... the count's own limit), until the spell has none left
+                for (u32 k = 0; k < 12; ++k) {
+                    const u64 cell = s + 0x130 + 0x18ull * k;
+                    s32 n = R<s32>(cell + 8);
+                    if (n <= 0) {
+                        continue;
+                    }
+                    s32 got = 0;
+                    const u32 count = static_cast<u32>(n);
+                    for (u32 i = 0; i < count; ++i) {
+                        if (SpTakeGlyph(s, R<u64>(R<u64>(cell) + 8ull * i))) {
+                            ++got;
+                            if (n < 2) {
+                                break;
+                            }
+                            --n;
+                        }
+                    }
+                    removed += got;
+                    if (R<s32>(s + 0xdc) <= 0) {
+                        break;
+                    }
+                }
+            }
+        }
+        if (R<s32>(s + 0xdc) == 0 && !(R<s32>(R<u64>(s + 0x48ea8) + 0x64) < 0)) {
+            CallA(0x01c1d610, dt, fx, u64{static_cast<u32>(dc0)}, u64{static_cast<u32>(removed)});
+            CallA(0x01c1c270, fx);
+            W<u64>(s + 0xa4, 4);
+            return;
+        }
+        const float t = dt + R<float>(s + 0xc0);
+        W<float>(s + 0xc0, t);
+        const float duration = R<float>(s + 0xc4);
+        const float bc = R<float>(s + 0xbc);
+        const float f = t / duration;
+        if ((R<u32>(s + 0xb8) | 2) == 2) {
+            if (!(f > Gf(0x024f056c))) {
+                const float c8 = R<float>(s + 0xc8);
+                W<float>(s + 0xbc, ((R<float>(s + 0xcc) - c8) * f + c8) * dt + bc);
+            } else {
+                W<float>(s + 0xbc, bc + dt * R<float>(s + 0xcc));
+                W<float>(s + 0xc0, t - duration);
+                SpNextSpeed(s, duration);
+            }
+        } else {
+            W<float>(s + 0xbc, bc + dt * R<float>(s + 0xcc));
+            if (f > Gf(0x024f056c)) {
+                W<float>(s + 0xc0, t - duration);
+                SpNextSpeed(s, duration);
+            }
+        }
+        CallA(0x01c1d610, dt, fx, u64{static_cast<u32>(dc0)}, u64{static_cast<u32>(removed)});
+        return;
+    }
+    case 4: { // ending: one glyph per cell taken until all 200 are back in the free list, then 5 (or 6 / 7 for the dome kinds)
+        for (u64 cell = s + 0x130; cell != s + 0x250; cell += 0x18) {
+            for (u32 i = 0, n = R<u32>(cell + 8); i < n; ++i) {
+                if (SpTakeGlyph(s, R<u64>(R<u64>(cell) + 8ull * i))) {
+                    break;
+                }
+            }
+        }
+        W<u32>(s + 0xbc, 0);
+        CallA(0x01c1d610, dt, fx, u64{static_cast<u32>(dc0)}, u64{0});
+        // the world's tint back to 1 ([06832568] + 0x144) and the app's (+ 0x1b8) from the first of + 0x140 / + 0x148 / + 0x14c that is not 1
+        const u64 g = R<u64>(Global(0x06832568));
+        W<u32>(g + 0x144, 0x3f800000u);
+        const float one = Gf(0x024f056c);
+        const auto same = [one](float v) { return v == one || std::isnan(v); }; // ucomiss + jne: unordered counts as equal
+        float v = R<float>(g + 0x140);
+        if (same(v)) {
+            v = R<float>(g + 0x148);
+            if (same(v)) {
+                v = R<float>(g + 0x14c);
+                if (same(v)) {
+                    v = one;
+                }
+            }
+        }
+        W<float>(R<u64>(Global(App)) + 0x1b8, v);
+        if (R<u32>(s + 0x120) != 200) { // glyphs still out (the free list holds all 200 when done)
+            return;
+        }
+        const u32 b0 = R<u32>(s + 0xb0);
+        if ((b0 & ~1u) == 2) {
+            W<u32>(s + 0xa4, (b0 != 2 ? 1u : 0u) | 6u);
+            W<u32>(s + 0xa8, R<u32>(R<u64>(s + 0x48ea8) + 0x74));
+            W<u32>(s + 0x48e90, 0xffffffffu);
+            W<u32>(s + 0x48e94, 0x3f800000u);
+            W<u8>(s + 0x48e93, 0);
+        } else {
+            W<u32>(s + 0xa4, 5);
+            W<u32>(s + 0xa8, R<u32>(R<u64>(s + 0x48ea8) + 0x74));
+        }
+        CallA(0x01ad4610, Global(0x0258e412), u64{0}, u64{0}, u64{0}); // the Lua side told the spell ends
+        return;
+    }
+    case 5: { // closing: brightness back from + 0xf0 to 1 over + 0x74
+        const float t = R<float>(s + 0xa8) - dt;
+        W<float>(s + 0xa8, t);
+        if (t > 0.f) {
+            const float one = Gf(0x024f056c);
+            const float b = ((R<float>(s + 0xf0) - one) * t) / R<float>(p + 0x74) + one;
+            W<float>(s + 0xf4, b);
+            W<float>(R<u64>(s + 0x48e88) + 0x28, b);
+        } else {
+            W<u32>(s + 0xa4, 9);
+            W<u32>(s + 0xa8, 0);
+            W<u16>(s + 0xa1, 0x100);
+            W<u32>(s + 0x110, R<u32>(p + 0x90));
+            W<u32>(R<u64>(s + 0x48e88) + 0x28, 0x3f800000u);
+            W<u8>(s + 0x48e93, 0);
+        }
+        return;
+    }
+    case 6:
+    case 7: {
+        const float t = R<float>(s + 0xa8) - dt;
+        W<float>(s + 0xa8, t);
+        if (t > 0.f) {
+            float x = t / R<float>(p + 0x74);
+            if (R<u32>(s + 0xa4) != 6) {
+                W<u8>(s + 0x48e93, SpByte255(Gf(0x024f056c) - x));
+            } else {
+                const float y = Gf(0x024f0580) - R<float>(s + 0xfc);
+                const float r = y + y * (x * Gf(0x024f0578) + Gf(0x024f057c));
+                W<float>(s + 0x104, 0.f > r ? 0.f : r);
+            }
+        } else {
+            const u32 hold = R<u32>(p + 0x78);
+            W<u32>(s + 0x110, R<u32>(p + 0x90));
+            CallA(0x01c1bfa0, fx);
+            W<u32>(s + 0xa4, 8);
+            W<u8>(s + 0xa0, 1);
+            W<u32>(s + 0x10c, hold);
+            W<u32>(s + 0xa8, hold);
+            W<u8>(s + 0xa1, 0);
+            W<u8>(s + 0x48e93, 0xff);
+        }
+        return;
+    }
+    case 8: {
+        const float t = R<float>(s + 0xa8) - dt;
+        W<float>(s + 0xa8, t);
+        if (t > 0.f) {
+            W<u8>(s + 0x48e93, SpByte255(t / R<float>(s + 0x10c)));
+        } else {
+            W<u32>(s + 0xa4, 9);
+            W<u32>(s + 0xa8, 0);
+            W<u8>(s + 0xa2, 1);
+            W<u8>(s + 0x48e93, 0);
+        }
+        return;
+    }
+    default:
+        return;
+    }
+}
+} // namespace
+
+namespace {
+/// A glyph's 9 corner points (x, y pairs): point i = (X1 b_i + X0 a_i + X2, Y1 b_i + Y0 a_i + Y2) over the glyph's screen frame
+/// (X0, Y0 + 0x1b4 / + 0x1b8, X1, Y1 + 0x1c0 / + 0x1c4, X2, Y2 + 0x1cc / + 0x1d0) and the shape table a_i, b_i ([0689d5b0] + 8 i); points
+/// 1..8 move by their effect offset (ox, oy) times the glyph style's scale ([0689dc00] + 0x40 style + 8 (i - 1)) times the screen scale.
+/// Clamped (a glyph whose centre + 0x134 / + 0x138 is off the inner screen box): points 1..8 kept in [0689d560] .. [0689d56c].
+void SpPoints(u64 g, float sx, float sy, const float* ox, const float* oy, bool clamp, float* out) {
+    const float x0 = R<float>(g + 0x1b4), y0 = R<float>(g + 0x1b8), x1 = R<float>(g + 0x1c0), y1 = R<float>(g + 0x1c4);
+    const float x2 = R<float>(g + 0x1cc), y2 = R<float>(g + 0x1d0);
+    const u64 style = Global(0x0689dc00) + 0x40ull * R<u32>(g + 0x504);
+    const float lo_x = R<float>(Global(0x0689d560)), lo_y = R<float>(Global(0x0689d564));
+    const float hi_x = R<float>(Global(0x0689d568)), hi_y = R<float>(Global(0x0689d56c));
+    for (u32 i = 0; i < 9; ++i) {
+        const float a = R<float>(Global(0x0689d5b0) + 8ull * i), b = R<float>(Global(0x0689d5b4) + 8ull * i);
+        float x = x1 * b + x0 * a + x2;
+        float y = y1 * b + y0 * a + y2;
+        if (i != 0) {
+            x = x + R<float>(style + 8ull * (i - 1)) * ox[i - 1] * sx;
+            y = y + R<float>(style + 8ull * (i - 1) + 4) * oy[i - 1] * sy;
+            if (clamp) {
+                x = lo_x <= x ? (x < hi_x ? x : hi_x) : lo_x;
+                y = lo_y <= y ? (y < hi_y ? y : hi_y) : lo_y;
+            }
+        }
+        out[2 * i] = x;
+        out[2 * i + 1] = y;
+    }
+}
+/// Whether the glyph's centre (+ 0x134, + 0x138) is off the box [0689d550] .. [0689d55c] (unordered counts as off, as the engine's jb).
+bool SpOffBox(u64 g) {
+    const float x = R<float>(g + 0x134), y = R<float>(g + 0x138);
+    return !(x >= R<float>(Global(0x0689d550))) || x > R<float>(Global(0x0689d558)) || R<float>(Global(0x0689d554)) > y ||
+           y > R<float>(Global(0x0689d55c));
+}
+/// The spell's picture: the background (SpellBackground material on + 0x48e80, the frame's time + 0x108, brightness + 0x104, dark or
+/// tinted), every glyph (9-point quads, 0x01d303f0, or with effect weights 0x01d30540), and in states 2 / 7 / 8 a full-screen colour.
+void SpDraw(u64 s) {
+    const u64 app = R<u64>(Global(App));
+    const u64 screen = R<u64>(R<u64>(app + 0xe8) + 0x40);
+    const float scr_w = static_cast<float>(static_cast<u32>(screen)), scr_h = static_cast<float>(static_cast<u32>(screen >> 32));
+    const float sx = scr_w * Gf(0x024f0584), sy = scr_h * Gf(0x024f0588);
+    W<float>(Global(0x0689d560), sx * R<float>(Global(0x0689d540)));
+    W<float>(Global(0x0689d564), sy * R<float>(Global(0x0689d544)));
+    W<float>(Global(0x0689d568), sx * R<float>(Global(0x0689d548)));
+    W<float>(Global(0x0689d56c), sy * R<float>(Global(0x0689d54c)));
+    const u64 param = R<u64>(R<u64>(Global(0x06890e40)) + 0x30);
+    const u64 list = UiList();
+    const u8 tinted = R<u8>(s + 0xa3);
+    u32 name = InternCreate(Global(0x025908ce), 0xf); // "SpellBackground"
+    const float aspect = (scr_w / scr_h) * Gf(0x024f058c);
+    const float time = R<float>(s + 0x108) * Gf(0x024f0590);
+    alignas(16) float a[4] = {R<float>(s + 0x104), time, -0.3f, 0.5f};
+    W<u32>(reinterpret_cast<u64>(a) + 8, 0xbe99999au);
+    W<u32>(reinterpret_cast<u64>(a) + 12, 0x3f000000u);
+    alignas(16) u32 b[4] = {};
+    if (tinted != 0) {
+        b[0] = 0x3f800000u;
+        b[1] = R<u32>(param + 0x30);
+    } else {
+        b[0] = R<u32>(param + 0x30);
+        b[1] = 0x3f800000u;
+    }
+    alignas(16) u32 name_slot[4] = {name, 0, 0, 0};
+    CallA(0x01d2fd30, list, reinterpret_cast<u64>(name_slot), R<u64>(s + 0x48e80), u64{0}, reinterpret_cast<u64>(a), reinterpret_cast<u64>(b), time);
+    NameUnref(name);
+    const float half = Gf(0x024f058c);
+    UiQuad(tinted != 0 ? 0xff636961u : 0xff000000u, 0.f, 0.f, scr_w, scr_h, half - aspect, 0.f, aspect + half, Gf(0x024f056c));
+    UiMaterial(R<u64>(Global(0x0689d368)));
+    if (const u64 d = R<u64>(UiList() + 0x18); d != 0) {
+        W<u32>(d + 0x84, 1);
+    }
+    const float fade = Gf(0x024f056c) - R<float>(param + 0x30);
+    for (u64 cell = s + 0x130; cell != s + 0x250; cell += 0x18) {
+        for (u32 i = 0, n = R<u32>(cell + 8); i < n; ++i) {
+            const u64 g = R<u64>(R<u64>(cell) + 8ull * i);
+            W<float>(g + 0x1b4, sx * R<float>(g + 0x190));
+            W<float>(g + 0x1b8, sy * R<float>(g + 0x194));
+            W<u32>(g + 0x1bc, 0);
+            W<float>(g + 0x1c0, sx * R<float>(g + 0x19c));
+            W<float>(g + 0x1c4, sy * R<float>(g + 0x1a0));
+            W<u32>(g + 0x1c8, 0);
+            W<float>(g + 0x1cc, sx * R<float>(g + 0x1a8));
+            W<float>(g + 0x1d0, sy * R<float>(g + 0x1ac));
+            W<u32>(g + 0x1d4, 0x3f800000u);
+            float ox[8], oy[8];
+            for (u32 k = 0; k < 8; ++k) {
+                ox[k] = R<float>(g + 0x258 + 0x48ull * k);
+                oy[k] = R<float>(g + 0x25c + 0x48ull * k);
+            }
+            const u32 color = R<u32>(g + 0x1d8);
+            const float u0 = R<float>(g + 0x1e0), v0 = R<float>(g + 0x1e4), u1 = R<float>(g + 0x1e8), v1 = R<float>(g + 0x1ec);
+            alignas(16) float pts[18];
+            const s32 effects = R<s32>(g + 0x20c);
+            if (effects > 0 && R<u32>(g + 0x130) != 0) {
+                alignas(16) float weights[9] = {};
+                for (s32 j = 0; j < effects; ++j) {
+                    const s32 idx = R<s32>(R<u64>(g + 0x510 + 8ull * static_cast<u32>(j)) + 4);
+                    weights[idx + 1] = 30.f;
+                    weights[R<s32>(Global(0x025b03e8) + 8ll * idx)] = 30.f;
+                    weights[R<s32>(Global(0x025b03ec) + 8ll * idx)] = 30.f;
+                }
+                SpPoints(g, sx, sy, ox, oy, SpOffBox(g), pts);
+                CallA(0x01d30540, u0, v0, u1, v1, UiList(), reinterpret_cast<u64>(pts), u64{color}, reinterpret_cast<u64>(weights));
+                continue;
+            }
+            if (effects > 0) {
+                // kind 0 with effects: an active even slot (kind + 0x220 + 0x90 k == 2) pulls its two neighbours' offsets by 0.3 of its own
+                const float c = R<float>(Global(0x0251e3e0)); // 0.3 (both lanes)
+                if (R<u32>(g + 0x220) == 2) {
+                    ox[1] = ox[1] + ox[0] * c, oy[1] = oy[1] + oy[0] * R<float>(Global(0x0251e3e4));
+                    ox[7] = ox[7] + ox[0] * c, oy[7] = oy[7] + oy[0] * R<float>(Global(0x0251e3e4));
+                }
+                if (R<u32>(g + 0x2b0) == 2) {
+                    ox[1] = ox[1] + ox[2] * c, oy[1] = oy[1] + oy[2] * R<float>(Global(0x0251e3e4));
+                    ox[3] = ox[3] + ox[2] * c, oy[3] = oy[3] + oy[2] * R<float>(Global(0x0251e3e4));
+                }
+                if (R<u32>(g + 0x340) == 2) {
+                    const float k = Gf(0x024f0594);
+                    ox[3] = ox[3] + k * ox[4], oy[3] = oy[3] + k * oy[4];
+                    ox[5] = ox[5] + k * ox[4], oy[5] = oy[5] + k * oy[4];
+                }
+                if (R<u32>(g + 0x3d0) == 2) {
+                    ox[5] = ox[5] + ox[6] * c, oy[5] = oy[5] + oy[6] * R<float>(Global(0x0251e3e4));
+                    ox[7] = ox[7] + ox[6] * c, oy[7] = oy[7] + oy[6] * R<float>(Global(0x0251e3e4));
+                }
+            }
+            SpPoints(g, sx, sy, ox, oy, SpOffBox(g), pts);
+            const u32 alpha = static_cast<u32>(static_cast<s32>(static_cast<float>(static_cast<s32>(color >> 24)) * fade));
+            CallA(0x01d303f0, u0, v0, u1, v1, UiList(), reinterpret_cast<u64>(pts), u64{(color & 0xffffffu) | (alpha << 24)});
+        }
+    }
+    if (const u32 st = R<u32>(s + 0xa4); st < 9 && ((0x184u >> st) & 1) != 0) {
+        const u64 tex = R<u64>(R<u64>(app + 0x38) + 0x30);
+        UiMaterial(tex);
+        UiQuad(R<u32>(s + 0x48e90), 0.f, 0.f, scr_w, scr_h, 0.f, 0.f, Gf(0x024f056c), Gf(0x024f056c));
+    }
+}
+} // namespace
+
+/// SpellSystem_Tick (0x01af8f20), whole body ours (A17 rest part 2): the wait (+ 0x110), the messages (chant, carry, ready, skin values),
+/// and while a spell is on (+ 0xa0): the glyphs' step, the state machine and the picture; then the boy's skin material.
+u64 PS4_SYSV_ABI SpellTick(u64 s, u64, u64, u64, u64, u64, u64, u64) {
+    if (Off("spell")) {
+        return 0;
+    }
+    sp_runs.fetch_add(1, std::memory_order_relaxed);
+    if (R<u32>(R<u64>(R<u64>(Global(0x06832568)) + 0x100) + 0x30) == 0) {
+        return 1ull << 63;
+    }
+    const float left = R<float>(s + 0x110) - R<float>(R<u64>(Global(App)) + 0x19c);
+    W<float>(s + 0x110, left > 0.f ? left : 0.f);
+    const u32 chant = SpStaticCreate(0x0689d520, 0x0689d528, 0x0258e3b5, 10); // "SpellChant"
+    const u32 carry = SpStaticCreate(0x0689d530, 0x0689d538, 0x0258e3c0, 8);  // "BoyCarry"
+    SpMessages(s, chant, carry);
+    if (R<u8>(s + 0xa0) != 0) {
+        sp_active.fetch_add(1, std::memory_order_relaxed);
+        const float dt = R<float>(R<u64>(Global(App)) + 0x198);
+        if (!(dt == 0.f || std::isnan(dt))) { // (ucomiss + je: unordered skips too)
+            const s32 dc0 = R<s32>(s + 0xdc);
+            W<float>(s + 0x108, dt + R<float>(s + 0x108));
+            W<u32>(s + 0x48e74, 0);
+            W<u32>(s + 0x48dd0, 0);
+            SpGlyphsStep(s, dt);
+            SpStates(s, dt, dc0);
+        }
+        SpDraw(s);
+    } else {
+        sp_idle.fetch_add(1, std::memory_order_relaxed);
+    }
+    // the boy's skin material (game/materials/SM_boya_skin_04): its + 0xb4 from + 0x48ea4, or from the effect world when negative
+    if (const u64 mat = NamedOfClass(StaticName(0x06890e48, 0x06890e50, 0x02584fe7, 0x1e), 0x069a3a28); mat != 0) {
+        sp_skin.fetch_add(1, std::memory_order_relaxed);
+        float x = R<float>(s + 0x48ea4);
+        if (0.f > x) {
+            x = R<float>(R<u64>(R<u64>(R<u64>(Global(0x06832568)) + 0x108) + 0x38) + 0x50);
+        }
+        W<float>(mat + 0xb4, x);
+    }
+    return 1ull << 63;
+}
 
 /// OverlayScreenTick (0x0127a200), every state ours: 0 (nothing), 1 (fade list), 2 (loading screen), 3 (title logo), 4 (ending call), 5 / 6
 /// (staff roll), 7 (spinner). States 3-6 are converted from the engine's code and not yet seen running (no test scene reaches them).
@@ -5051,7 +5939,7 @@ nlohmann::json Report() {
             {"marker", {{"runs", mk_runs.load()}, {"idle", mk_idle.load()}, {"lists", mk_lists.load()}, {"sends", mk_sends.load()}, {"engine", mk_engine.load()}}},
             {"swing", {{"runs", sw_runs.load()}, {"steps", sw_steps.load()}, {"syncs", sw_syncs.load()}, {"hits", sw_hits.load()}, {"inverses", sw_inverses.load()}}},
             {"probe_counts", {pr_hits[0].load(), pr_hits[1].load(), pr_hits[2].load(), pr_hits[3].load()}},
-            {"spell", {{"runs", sp_runs.load()}, {"idle", sp_idle.load()}, {"engine", sp_engine.load()}, {"skin", sp_skin.load()}}},
+            {"spell", {{"runs", sp_runs.load()}, {"idle", sp_idle.load()}, {"active", sp_active.load()}, {"messages", sp_messages.load()}, {"glyphs", sp_glyphs.load()}, {"skin", sp_skin.load()}}},
             {"overlay", {{"runs", ov_runs.load()}, {"engine", ov_engine.load()}, {"fades", ov_fades.load()}, {"spinners", ov_spinners.load()}, {"loads", ov_loads.load()}, {"pictures", ov_pictures.load()}, {"titles", ov_titles.load()}, {"rolls", ov_rolls.load()}}},
             {"fur", {{"runs", fur_runs.load()}, {"parts", fur_parts.load()}, {"setups", fur_setups.load()}, {"records", fur_records.load()}, {"us_per_run", fur_runs.load() ? fur_ns.load() / 1000 / fur_runs.load() : 0}}}};
 }
