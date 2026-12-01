@@ -19,6 +19,11 @@ inline bool IsHeapPointer(u64 pointer) {
     return (pointer >= Core::g_guest_heap.heap_low && pointer < Core::g_guest_heap.heap_high) ||
            (pointer >= Core::g_guest_heap.own_low && pointer < Core::g_guest_heap.own_high);
 }
+/// A18 level 7: [address, address + size) lies in our arena (engine GPU memory we own: fetch shaders, rings, heaps). The PS4 memory manager does
+/// not know it, so its IsValidMapping says no for these; readers of engine GPU memory ask this too.
+inline bool IsOwnArena(u64 address, u64 size) {
+    return Core::g_guest_heap.own_low != 0 && address >= Core::g_guest_heap.own_low && address + size <= Core::g_guest_heap.own_high;
+}
 inline bool IsGuestAddress(u64 address) {
     return (address >= Core::g_guest_heap.wide_low && address < Core::g_guest_heap.wide_high) ||
            (address >= Core::g_guest_heap.own_low && address < Core::g_guest_heap.own_high);

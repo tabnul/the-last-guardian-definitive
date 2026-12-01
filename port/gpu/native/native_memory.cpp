@@ -749,7 +749,8 @@ constexpr u64 GarlicSmallBytes = 256ull << 20;
 u64 PS4_SYSV_ABI GarlicSize(GuestHooks::MidContext* c) {
     // the same rule as the runtime's pool (src/runtime_memory.c): our Vulkan backend on (TLG_VKB=1) and A18 level 7 or more
     static const bool vkb = [] { const char* e = std::getenv("TLG_VKB"); return e != nullptr && e[0] == '1'; }();
-    if (!vkb || Core::A18::NoGuestLevel() < 7) {
+    static const bool full = [] { const char* e = std::getenv("TLG_A18_GARLIC_FULL"); return e != nullptr && e[0] == '1'; }(); // bisect switch
+    if (!vkb || Core::A18::NoGuestLevel() < 7 || full) {
         return 0;
     }
     const u64 asked = garlic_asked.load(std::memory_order_relaxed); // the displaced mov r15d's imm32 (the eboot patch's size), read before the hook

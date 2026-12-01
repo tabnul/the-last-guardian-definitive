@@ -36,8 +36,8 @@ static uint64_t pool_size_bytes(void) {
          * default) the garlic heap is 256 MB instead of the eboot patch's 4064 MB, so the pool drops by 3808 MB (at least 2560 MB:
          * CPU heap 1688 + onion 96 + garlic 256 + the rings, with room). TLG_VKB_A18_NO_GUEST=0..6 or TLG_VKB not 1 keeps the full pool;
          * the same rule as the garlic hook (gpu/native/native_memory.cpp GarlicSize). */
-        const char *a18 = getenv("TLG_VKB_A18_NO_GUEST"), *vkb = getenv("TLG_VKB");
-        if (vkb && vkb[0] == '1' && (!a18 || !a18[0] || (a18[0] >= '7' && a18[0] <= '9'))) {
+        const char *a18 = getenv("TLG_VKB_A18_NO_GUEST"), *vkb = getenv("TLG_VKB"), *full = getenv("TLG_A18_GARLIC_FULL");
+        if (vkb && vkb[0] == '1' && (!a18 || !a18[0] || (a18[0] >= '7' && a18[0] <= '9')) && !(full && full[0] == '1')) {
             mb = mb > 3808 + 2560 ? mb - 3808 : 2560;
         }
         size = mb * 1024 * 1024;
