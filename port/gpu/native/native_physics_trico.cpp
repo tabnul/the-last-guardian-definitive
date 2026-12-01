@@ -59,6 +59,11 @@ bool EnvOne(const char* var) {
     const char* v = std::getenv(var);
     return v != nullptr && v[0] == '1';
 }
+/// On unless the variable is set to 0 (switches made default on).
+bool EnvNotZero(const char* var) {
+    const char* v = std::getenv(var);
+    return v == nullptr || v[0] != '0';
+}
 bool EnvHas(const char* var, const char* part) {
     const char* v = std::getenv(var);
     return v != nullptr && (std::strstr(v, part) != nullptr || std::strstr(v, "all") != nullptr);
@@ -4007,7 +4012,7 @@ bool Plausible(u64 p) {
 // TLG_INST_CLAIM=1: the render side claims the mark atomically BEFORE the rebuild (lock and), counts any source still flagged 0x10000000 as a mark (a change
 // published after an earlier claim), and drops the late clear, so a mark or a change that arrives during the rebuild stays pending for the next frame.
 bool InstClaimOn() {
-    static const bool on = EnvOne("TLG_INST_CLAIM");
+    static const bool on = EnvNotZero("TLG_INST_CLAIM"); // default on since 2026-12-01 (owner); =0 the engine's plain clear
     return on;
 }
 u32 PendingSources(u64 inner) {
@@ -4339,7 +4344,7 @@ std::atomic<u64> before_ns{0};
 u64 PS4_SYSV_ABI Before(u64 p, u64, u64, u64, u64, u64, u64, u64) {
     // Opt-in (TLG_TRICO_BEFORE=1) until the port race it exposes is fixed: with ours the heaviest save crashed 2 of 4 runs in the G-buffer draws,
     // and the engine's own body crashes there too when it runs 1.5 ms late (TLG_TRICO_BEFORE_DELAY_US=1500), so the bug is a timing race elsewhere.
-    static const bool opted = EnvOne("TLG_TRICO_BEFORE");
+    static const bool opted = EnvNotZero("TLG_TRICO_BEFORE"); // default on since 2026-12-01 (owner); =0 the engine's body
     if (!opted || Off("before") || Verify("before")) {
         before_engine.fetch_add(1, std::memory_order_relaxed);
         if (const char* d = std::getenv("TLG_TRICO_BEFORE_DELAY_US"); d != nullptr) { // debug: engine body after a busy wait
@@ -4350,7 +4355,6 @@ u64 PS4_SYSV_ABI Before(u64 p, u64, u64, u64, u64, u64, u64, u64) {
         }
         return 0;
     }
-    TLG_C_PATH("a15_trico_before_ours", "just-before body run by ours (TLG_TRICO_BEFORE=1)");
     const auto t0 = std::chrono::steady_clock::now();
     BeforeBody(p);
     before_ns.fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),

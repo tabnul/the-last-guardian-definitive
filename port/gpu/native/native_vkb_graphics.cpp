@@ -5,6 +5,7 @@
 #include "native/native_vkb_shader_dump.h"
 #include "native/native_framewalk.h"
 #include "native/native_debug_server.h"
+#include "native/native_c_path.h"
 #include "native/native_marker.h"
 #include "native/native_vkb_graphics.h"
 #include "native/native_vkb_indexed.h"
@@ -3064,7 +3065,11 @@ bool FastRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector<
         }
         // a buffer view
         static const bool dead_check = [] { const char* v = std::getenv("TLG_VKB_DEAD_VIEW_CHECK"); return v != nullptr && v[0] == '1'; }();
-        if (dead_check) { // debug (race hunt 2026-12-01): a bound view that is dead or points at a dead / implausible buffer, logged and dropped
+        // the guard (default on since 2026-12-01, owner: the A15 race stays possible, so a dead view is dropped and logged instead of crashing the
+        // GPU; TLG_VKB_DEAD_VIEW_GUARD=0 off): a bound view that is dead or points at a dead / implausible buffer. The debug mode adds the prints
+        // and the last-good bookkeeping (race hunt 2026-12-01).
+        static const bool dead_guard = [] { const char* v = std::getenv("TLG_VKB_DEAD_VIEW_GUARD"); return v == nullptr || v[0] != '0'; }();
+        if (dead_check || dead_guard) {
             const u32 refs = Rd<u32>(object, 8);
             const u64 vb = Rd<u64>(object, 0x30);
             const bool vb_ok = vb >= 0x10000 && vb < (1ull << 40);
@@ -3073,6 +3078,11 @@ bool FastRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector<
             static Seen last_good[2][128];
             static std::atomic<u32> dead_logged{0};
             if (refs == 0xdeadc0deu || !vb_ok || vb_refs == 0xdeadc0deu) {
+                TLG_RARE("dead_view_bound", "stage {} slot {} vs {:08x}: view {:#x} refs {:#x} buffer {:#x} refs {:#x} (draw dropped; the A15 G-buffer race)", st.index,
+                         src.slot, static_cast<u32>(info.pgm_hash), object, refs, vb, vb_refs);
+                if (!dead_check) {
+                    return false;
+                }
                 if (const Seen& g = last_good[st.index & 1][src.slot & 127]; dead_logged.fetch_add(1) < 8) {
                     std::fprintf(stdout, "Dead view slot %u: vs %08x ps-stage %u; last good view %llx id %llx buffer %llx vt %llx at serial %llu\n", src.slot,
                                  static_cast<u32>(info.pgm_hash), st.index, static_cast<unsigned long long>(g.object), static_cast<unsigned long long>(g.id),
@@ -3088,10 +3098,12 @@ bool FastRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector<
                 std::fflush(stdout);
                 return false;
             }
-            const u64 base = Core::NativeDraw::ImageBase();
-            Seen& g = last_good[st.index & 1][src.slot & 127];
-            Core::Vkb::NoteBound(object, st.index, src.slot, static_cast<u32>(info.pgm_hash));
-            g = {object, Rd<u64>(object, 0x10), vb, serial, Rd<u64>(object, 0) - base + 0x1000000};
+            if (dead_check) {
+                const u64 base = Core::NativeDraw::ImageBase();
+                Seen& g = last_good[st.index & 1][src.slot & 127];
+                Core::Vkb::NoteBound(object, st.index, src.slot, static_cast<u32>(info.pgm_hash));
+                g = {object, Rd<u64>(object, 0x10), vb, serial, Rd<u64>(object, 0) - base + 0x1000000};
+            }
         }
         const bool by_pointer = RowByPointer();
         const u32 gen = by_pointer ? Core::Vkb::ObjectPointerGen(object) : 0;
