@@ -180,6 +180,10 @@ Each setting shows what the game originally used and what we recommend.
   between each pair of real ones, and works with any upscaler setting, the game's own (Built-in)
   included. It needs a game frame rate above 30, so it is off at 30 FPS. Off by default.
 - **Frame rate:** 30 (as on PS4), 60 or unlocked. On an RTX 5090, unlocked runs at about 90-120 FPS.
+  The frame rate limit in the port's menu caps it at 30, 60, 90, 120 or 240 (or Unlimited); 90 and
+  up only matter in the unlocked mode. A few scenes always drop to 30 FPS for a moment to fix a game
+  bug (the falling and collapsing bridges, Trico's jump down from the last pillar in the Condor Clash
+  stage); no limit setting overrules that.
 - **Steam Deck (experimental):** a graphics preset in the launcher, next to Stock and
   Recommended, sets the game up for a Steam Deck: 1280x800, 30 FPS, no upscaling, frame
   generation off, and every graphics setting at Stock (as on PS4). It is new and still being tuned: tell us how it runs.
