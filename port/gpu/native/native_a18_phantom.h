@@ -34,11 +34,17 @@ bool TakePhantomNext();
 /// returning at 0x02499438 colour, 0x024988b3 depth) takes it, the depth's side surfaces keep their memory.
 void SetPhantomTargetNext(bool on);
 bool TakePhantomTarget(u64 caller);
-/// Level 5 (step 3 piece 2): an immutable buffer without initial data (JsDevice_CreateBuffer's garlic allocation, return 0x0246e2eb) is address-less.
+/// Level 5 (step 3 piece 2): an immutable buffer without initial data (JsDevice_CreateBuffer's garlic allocation, return 0x0246e2eb) gets memory of our own
+/// arena instead of the PS4 block: committed host memory (the bottom of our range, up to 1 GB), imported into Vulkan like the block (HostImport), so the
+/// engine's CPU readers / writers and the file reads work on it as before and our backend treats it as any buffer memory.
 void SetPhantomBufferNext(bool on);
 bool TakePhantomBuffer(u64 caller);
 /// A file read into address-less buffers: bytes copied into their device buffers (ok) or a read that hit none (bytes 0, !ok)
 void CountBufferLoad(u64 bytes, bool ok);
+/// The arena (level 5): an aligned block, 0 when full; the block back (false: not the arena's); the arena's range for the host import (false: none)
+u64 ArenaAlloc(u64 size, u64 alignment);
+bool ArenaFree(u64 address);
+bool ArenaRange(u64& base, u64& bytes);
 void CountRedirectedRead(bool async, u64 bytes);
 
 /// Debug stages: 0 loader create calls seen, 1 marked file textures, 2 2D inits under the mark, 3 2D inits that qualify, 4 phantom allocations asked

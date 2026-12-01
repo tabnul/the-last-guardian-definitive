@@ -87,6 +87,7 @@ private:
     u32 memory_type_bits{0};
     u64 alignment{4096};
     std::array<Chunk, MaxChunks> chunks{};
+    std::array<Chunk, 8> own_chunks{}; ///< A18 step 3: our own committed arena (Core::A18::ArenaRange), imported the same way
     std::mutex mutex;
     std::atomic<u64> imported_bytes{0};
     std::atomic<u32> imported_chunks{0}, failed_chunks{0};

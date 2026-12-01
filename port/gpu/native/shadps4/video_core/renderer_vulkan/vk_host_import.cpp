@@ -26,6 +26,10 @@ int runtime_memory_pool_is_gpu(uint64_t* exec_dropped);
 #endif
 }
 
+namespace Core::A18 {
+bool ArenaRange(u64& base, u64& bytes); // native_a18_phantom.cpp
+}
+
 namespace VkbVulkan {
 
 namespace GpuPool {
@@ -241,6 +245,14 @@ HostImport::HostImport(const Instance& instance_) : instance{instance_} {
 
 HostImport::~HostImport() {
     const auto device = instance.GetDevice();
+    for (auto& chunk : own_chunks) {
+        if (chunk.buffer) {
+            device.destroyBuffer(chunk.buffer);
+        }
+        if (chunk.memory) {
+            device.freeMemory(chunk.memory);
+        }
+    }
     for (auto& chunk : chunks) {
         if (chunk.buffer) {
             device.destroyBuffer(chunk.buffer);
@@ -360,6 +372,27 @@ bool HostImport::ImportChunk(u32 index, Chunk& chunk, u8* backing_base, u64 sect
 HostImport::Window HostImport::Find(VAddr address, u64 size) {
     if (!available || size == 0) {
         return {};
+    }
+    // A18 step 3: our own buffer arena (host memory we own, outside the guest block): its chunks are imported from its own pages
+    if (u64 own_base = 0, own_bytes = 0; Core::A18::ArenaRange(own_base, own_bytes) && address >= own_base && address + size <= own_base + own_bytes) {
+        const u64 offset = address - own_base;
+        const u32 index = static_cast<u32>(offset / ChunkBytes);
+        if (index >= own_chunks.size()) {
+            return {};
+        }
+        std::scoped_lock lock{mutex};
+        Chunk& chunk = own_chunks[index];
+        if (!chunk.tried) {
+            chunk.tried = true;
+            if (!ImportChunk(index, chunk, reinterpret_cast<u8*>(own_base), own_bytes)) {
+                failed_chunks.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        const u64 in_chunk = offset - u64{index} * ChunkBytes;
+        if (!chunk.buffer || in_chunk + size > chunk.bytes) {
+            return {};
+        }
+        return {chunk.buffer, in_chunk, chunk.bytes - in_chunk};
     }
     void* base = nullptr;
     u64 offset = 0, section_bytes = 0;

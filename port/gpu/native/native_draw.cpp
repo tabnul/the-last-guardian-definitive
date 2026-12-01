@@ -12704,8 +12704,16 @@ u64 PS4_SYSV_ABI GpuAlloc(u64 device, u64 size, u64 alignment, u64 type, u64 a4,
     }
     if constexpr (Which == 0) {
         // A18 step 2: the texture's memory is an address of our range, nothing allocated (the engine's live allocation count + 0x10098 still counts it)
-        if (Core::A18::NoGuestOn() && (Core::A18::TakePhantomNext() || Core::A18::TakePhantomTarget(ret - ImageBase() + 0x1000000) ||
-                                       Core::A18::TakePhantomBuffer(ret - ImageBase() + 0x1000000))) {
+        // level 5: an immutable buffer without initial data: memory of our own arena (host memory we own, imported into Vulkan), not the PS4 block
+        if (Core::A18::NoGuestOn() && Core::A18::TakePhantomBuffer(ret - ImageBase() + 0x1000000)) {
+            if (const u64 own = Core::A18::ArenaAlloc(size & 0xffffffffull, alignment & 0xffffffffull); own != 0) {
+                std::atomic_ref<u64>(*reinterpret_cast<u64*>(device + 0x10098)).fetch_add(1);
+                t_last_garlic_address = own;
+                t_last_garlic_size = size & 0xffffffffull;
+                return (1ull << 63) | own;
+            }
+        }
+        if (Core::A18::NoGuestOn() && (Core::A18::TakePhantomNext() || Core::A18::TakePhantomTarget(ret - ImageBase() + 0x1000000))) {
             Core::A18::CountStage(4);
             if (const u64 phantom = Core::A18::PhantomAlloc(size & 0xffffffffull, alignment & 0xffffffffull); phantom != 0) {
                 std::atomic_ref<u64>(*reinterpret_cast<u64*>(device + 0x10098)).fetch_add(1);
