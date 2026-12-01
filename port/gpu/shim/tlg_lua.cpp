@@ -1020,6 +1020,19 @@ bool GameEdits(std::string& patched, std::string_view name) {
             patched.insert(at + LoadEnd.size(), Loaded);
             changed = true;
         }
+        // Issue #121 (mirror missing from the boy's hand): StartStage wipes the hide list
+        // (Reset_Game -> Reset_Sub_A) without showing what is on it, so an object hidden at that
+        // moment stays hidden for good (the mirror in s04-s14). Show the hidden models first. Only the
+        // models: the game's PopHidingObject_RecAll also turns physics back on, which mid stage
+        // switch made the boy fall through the floors.
+        static constexpr std::string_view ResetGame = "self:Reset_Game()";
+        if (const size_t at = patched.find(ResetGame); at != std::string::npos) {
+            patched.insert(at,
+                           "pcall(function() for _, r in pairs(MissionScript_State.stack_Visible_Active) do"
+                           " for _, n in ipairs(r.hidden or {}) do local o = FindObject(n)"
+                           " if o then o.renderableFlags = '~Hidden' end end end end) ");
+            changed = true;
+        }
         // A stage started from the QA menu or the Extras tab is loaded on top of the current one (StartStage
         // unloads nothing), so each switch held two stages and ran the GPU heap out of memory.
         // Do what the game's own restart does: disconnect the stage's regions, preload the new
