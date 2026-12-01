@@ -3697,21 +3697,264 @@ void OvLoading(u64 o) {
         NameUnref(names[k]);
     }
 }
+
+std::atomic<u64> ov_titles{0}, ov_rolls{0};
+/// A picture by name (interned, created) requested from the resource loader and held in `slot` (as the engine does: the request's object swapped in).
+void OvPicture(u64 slot, u64 text, u32 length) {
+    u32 name = InternCreate(Global(text), length);
+    const u64 out = OvLoad(reinterpret_cast<u64>(&name));
+    NameUnref(name);
+    SwapRef(slot, out);
+}
+/// The state's end: the picture (+ 0x38) dropped, state 0, clock 0, start flag set (+ 0x100 = 1, + 0x101 = 0).
+void OvEndPicture(u64 o) {
+    SwapRef(o + 0x38, 0);
+    W<u32>(o + 0xfc, 0);
+    W<u32>(o + 0xf8, 0);
+    W<u16>(o + 0x100, 1);
+}
+/// States 3 (title logo game/textures/ui/title_logo/title, full screen) and 4 (ending call SYS_ENDING_ENDCALL_1, centred): one picture faded
+/// in, held and faded out on the clock + 0xf8, then the state ends. Times: state 3 from the game parameters ([06832568] + 0xd0 -> + 0x238:
+/// + 0x78 in, + 0x7c hold, + 0x80 out, step app + 0x19c); state 4 fixed 1.5 / 9.5 / 11 s (fade 2/3 per second, step app + 0x194).
+/// + 0x101 set (skip) ends it at once.
+void OvTimedPicture(u64 o, u32 state) {
+    ov_titles.fetch_add(1, std::memory_order_relaxed);
+    if (R<u8>(o + 0x100) != 0) {
+        W<u8>(o + 0x100, 0);
+        state == 3 ? OvPicture(o + 0x38, 0x0253f910, 0x21) : OvPicture(o + 0x38, 0x0253f932, 0x2e);
+        W<u32>(o + 0xf8, 0);
+    }
+    if (R<u8>(o + 0x101) != 0) {
+        OvEndPicture(o);
+        return;
+    }
+    const float one = Gf(0x024eb1d4);
+    const u64 app = R<u64>(Global(App));
+    const u32 step_at = state == 3 ? 0x19c : 0x194;
+    const float t = R<float>(o + 0xf8);
+    float in = 0.f, hold = 0.f, out = 0.f, alpha = one;
+    bool linear_in = false;
+    if (state == 3) {
+        const u64 p = R<u64>(R<u64>(R<u64>(Global(0x06832568)) + 0xd0) + 0x238);
+        in = R<float>(p + 0x78);
+        hold = in + R<float>(p + 0x7c);
+        out = R<float>(p + 0x80);
+    } else {
+        in = Gf(0x024eb1fc);
+        hold = Gf(0x024eb200);
+        out = Gf(0x024eb204);
+    }
+    if (in <= t) {
+        if (hold <= t) {
+            const bool past_out = state == 3 ? hold + out <= t : out <= t;
+            if (past_out) {
+                OvEndPicture(o);
+                W<u32>(o + 0xf8, R<u32>(app + step_at));
+                return;
+            }
+            alpha = state == 3 ? (hold - t) / out + one : (hold - t) * Gf(0x024eb1d0) + one;
+            linear_in = true;
+        } else {
+            W<float>(o + 0xf8, t + R<float>(app + step_at));
+        }
+    } else {
+        alpha = state == 3 ? t / in : t * Gf(0x024eb1d0);
+        linear_in = true;
+    }
+    if (linear_in) {
+        W<float>(o + 0xf8, t + R<float>(app + step_at));
+        if (alpha == 0.f) {
+            return;
+        }
+    }
+    const u64 screen = R<u64>(R<u64>(app + 0xe8) + 0x40);
+    const float sx = static_cast<float>(static_cast<u32>(screen)) * Gf(0x024eb1e0);
+    const float sy = static_cast<float>(static_cast<u32>(screen >> 32)) * Gf(0x024eb1e4);
+    UiMaterial(R<u64>(o + 0x38));
+    const u64 tex = R<u64>(o + 0x38);
+    const u32 w = TexW(tex), h = TexH(tex);
+    float x = 0.f, y = 0.f;
+    if (state == 4) {
+        x = (Gf(0x024eb1e8) - static_cast<float>(w >> 1)) * sx;
+        y = (Gf(0x024eb1ec) - static_cast<float>(h >> 1)) * sy;
+    }
+    UiQuad(Alpha(alpha), x, y, static_cast<float>(w) * sx, static_cast<float>(h) * sy, 0.f, 0.f, one, one);
+}
+/// A name looked up (not created) and its reference dropped again: the id, to compare with a held name.
+u32 OvNameId(u64 text, u32 length) {
+    const u32 id = InternFixed(Global(text), length);
+    NameUnref(id);
+    return id;
+}
+/// The staff roll's end: its slots dropped (0x01280180 on + 0x40), state 0, clock 0, start flag set.
+void OvEndRoll(u64 o) {
+    CallA(0x01280180, o + 0x40);
+    W<u32>(o + 0xfc, 0);
+    W<u32>(o + 0xf8, 0);
+    W<u16>(o + 0x100, 1);
+}
+/// States 5 / 6: the staff roll (game/objects/ui/credit_ed/StaffrollParam, _FLY for 6, held at the game parameters + 0x70: page names + 0x28,
+/// count + 0x30, height + 0x40, duration + 0x44). Pages of 4096 lines scroll up at height / (duration - 4) over the movie frame (+ 0x40):
+/// page + 0x48 at + 0x64, the next (+ 0x50) loaded below it when the page's bottom is on screen and the one after queued (0x01280420); a 4 s
+/// start wait (+ 0x6c); the scrolled distance + 0x68 against the end + 0x70; the script's events (+ 0x74: bgFadeOut starts the black fade
+/// over 1.5 s, bgClear drops the frame, + 0x7c); the spinner when loading; done at full black past the height, or on skip (+ 0x101).
+void OvStaffRoll(u64 o, u32 state) {
+    ov_rolls.fetch_add(1, std::memory_order_relaxed);
+    const float one = Gf(0x024eb1d4);
+    const u64 param_slot = R<u64>(R<u64>(R<u64>(Global(0x06832568)) + 0xd0) + 0x238) + 0x70;
+    if (R<u8>(o + 0x100) != 0) {
+        u32 name = InternFixed(Global(state == 6 ? 0x0253f961 : 0x0253f98e), state == 6 ? 0x2c : 0x28);
+        const u64 out = OvLoad(reinterpret_cast<u64>(&name));
+        NameUnref(name);
+        SwapRef(param_slot, out);
+    }
+    const u64 param = R<u64>(R<u64>(R<u64>(R<u64>(Global(0x06832568)) + 0xd0) + 0x238) + 0x70);
+    const u32 count = R<u32>(param + 0x30);
+    const float duration = R<float>(param + 0x44);
+    float dt = 0.f;
+    if (R<s32>(R<u64>(Global(App)) + 0x1bc) == 0) {
+        dt = R<float>(R<u64>(Global(App)) + 0x19c);
+    }
+    const float height = static_cast<float>(R<s32>(param + 0x40) + 0x438);
+    if (R<u8>(o + 0x100) != 0) {
+        W<u8>(o + 0x100, 0);
+        CallA(0x01280180, o + 0x40);
+        SwapRef(o + 0x48, OvLoad(R<u64>(param + 0x28)));
+        OvPicture(o + 0x40, 0x0253f9b7, 0x2f);
+        W<u32>(o + 0x64, 0x44870000u); // 1080
+        W<u32>(o + 0x6c, 0x40800000u); // 4 s
+        W<float>(o + 0x70, height);
+        if (1 < R<s32>(param + 0x30)) {
+            const u64 rm = R<u64>(R<u64>(Global(App)) + 0x38);
+            W<u32>(rm + 0x100, 1);
+            CallA(0x01f80b30, R<u64>(rm + 0xf8), R<u64>(param + 0x28) + 4, Global(0x01280420), o + 0x40, u64{1}, u64{0});
+        }
+    }
+    if (R<u32>(o + 0x78) == 0) {
+        const u32 fade_out = OvNameId(0x0253ee5d, 9);
+        if (R<u32>(o + 0x74) == fade_out) {
+            W<u32>(o + 0x70, R<u32>(o + 0x68));
+            W<u32>(o + 0x78, 1);
+        }
+        const u32 clear = OvNameId(0x0253ee67, 7);
+        if (R<u32>(o + 0x74) == clear) {
+            W<u32>(o + 0x7c, 1);
+            NameDrop(o + 0x74);
+            W<u32>(o + 0x78, 0);
+        }
+    }
+    const float span = duration + Gf(0x024eb1c8);
+    float fade = 0.f;
+    bool waiting = false;
+    if (!(0.f >= R<float>(o + 0x6c))) {
+        const float left = R<float>(o + 0x6c) - dt;
+        W<float>(o + 0x6c, left);
+        if (left > 0.f) {
+            waiting = true;
+        } else if (left >= 0.f) {
+            dt = 0.f;
+        } else {
+            W<u32>(o + 0x6c, 0);
+            dt = Gf(0x024eb1cc);
+        }
+    }
+    const float rate = height / span;
+    if (R<float>(o + 0x68) > R<float>(o + 0x70)) {
+        fade = ((R<float>(o + 0x68) - R<float>(o + 0x70)) / rate) * Gf(0x024eb1d0);
+        if (fade > one) {
+            const u32 fade_out = OvNameId(0x0253ee5d, 9);
+            fade = one;
+            if (R<u32>(o + 0x74) == fade_out) {
+                NameDrop(o + 0x74);
+                W<u32>(o + 0x78, 0);
+            }
+        }
+    }
+    const float page_y = R<float>(o + 0x64) + Gf(0x024eb1d8);
+    if (0.f >= page_y) {
+        SwapRef(o + 0x48, R<u64>(o + 0x50));
+        SwapRef(o + 0x50, 0);
+        W<s32>(o + 0x60, R<s32>(o + 0x60) + 1);
+        W<float>(o + 0x64, R<float>(o + 0x64) + Gf(0x024eb1d8));
+        if (R<u64>(o + 0x48) == 0) {
+            OvEndRoll(o);
+        }
+    } else if (page_y <= Gf(0x024eb1dc) && R<u64>(o + 0x50) == 0 && static_cast<u32>(R<s32>(o + 0x60) + 1) < count) {
+        const u32 next = static_cast<u32>(R<s32>(o + 0x60) + 1);
+        SwapRef(o + 0x50, OvLoad(R<u64>(param + 0x28) + 4ull * static_cast<u64>(static_cast<s64>(static_cast<s32>(next)))));
+        const s64 after = static_cast<s64>(R<s32>(o + 0x60)) + 2;
+        if (static_cast<s32>(after) < R<s32>(param + 0x30)) {
+            const u64 rm = R<u64>(R<u64>(Global(App)) + 0x38);
+            W<u32>(rm + 0x100, 1);
+            CallA(0x01f80b30, R<u64>(rm + 0xf8), R<u64>(param + 0x28) + 4ull * static_cast<u64>(after), Global(0x01280420), o + 0x40, u64{1}, u64{0});
+        }
+    }
+    const u64 screen = R<u64>(R<u64>(R<u64>(Global(App)) + 0xe8) + 0x40);
+    const float sw = static_cast<float>(static_cast<u32>(screen)), sh = static_cast<float>(static_cast<u32>(screen >> 32));
+    const float sx = sw * Gf(0x024eb1e0), sy = sh * Gf(0x024eb1e4);
+    if (R<u32>(o + 0x7c) == 0) {
+        if (const u64 frame = R<u64>(o + 0x40); frame != 0) {
+            UiMaterial(frame);
+            const u64 t = R<u64>(o + 0x40);
+            const u32 w = TexW(t), h = TexH(t);
+            UiQuad(0xffffffffu, (Gf(0x024eb1e8) - static_cast<float>(w >> 1)) * sx, (Gf(0x024eb1ec) - static_cast<float>(h >> 1)) * sy,
+                   static_cast<float>(w) * sx, static_cast<float>(h) * sy, 0.f, 0.f, one, one);
+        }
+        if (0.f < fade) {
+            const u32 black = InternCreate(Global(0x02597198), 0xe);
+            const u64 tex = NamedOfClass(black, 0x069f2db8);
+            NameUnref(black);
+            if (tex != 0) {
+                UiMaterial(tex);
+                UiQuad(Alpha(fade), 0.f, 0.f, sw, sh, 0.f, 0.f, 0.f, 0.f);
+            }
+        }
+    }
+    if (const u64 page = R<u64>(o + 0x48); page != 0) {
+        UiMaterial(page);
+        const u64 t = R<u64>(o + 0x48);
+        const u32 w = TexW(t), h = TexH(t);
+        const float e = one / static_cast<float>(h * 2);
+        UiQuad(0xffffffffu, (Gf(0x024eb1e8) - static_cast<float>(w >> 1)) * sx, sy * R<float>(o + 0x64), static_cast<float>(w) * sx,
+               static_cast<float>(h) * sy, 0.f, e, one, one - e);
+    }
+    if (const u64 next = R<u64>(o + 0x50); next != 0) {
+        UiMaterial(next);
+        const u64 t = R<u64>(o + 0x50);
+        const u32 w = TexW(t), h = TexH(t);
+        const u32 page_h = TexH(R<u64>(o + 0x48));
+        UiQuad(0xffffffffu, (Gf(0x024eb1e8) - static_cast<float>(w >> 1)) * sx, (R<float>(o + 0x64) + Gf(0x024eb1d8)) * sy,
+               static_cast<float>(w) * sx, static_cast<float>(h) * sy, 0.f, one / static_cast<float>(h * 2), one,
+               one - one / static_cast<float>(page_h * 2));
+    }
+    if (!waiting) {
+        const float d = rate * dt;
+        W<float>(o + 0x64, R<float>(o + 0x64) - d);
+        W<float>(o + 0x68, d + R<float>(o + 0x68));
+    }
+    const u64 app = R<u64>(Global(App));
+    if (R<s32>(app + 0x20) != 0) {
+        OvSpinner(o, R<float>(app + 0x18c));
+    }
+    if ((fade == one && height < R<float>(o + 0x68)) || R<u8>(o + 0x101) != 0) {
+        OvEndRoll(o);
+    }
+}
 } // namespace
 
-/// OverlayScreenTick states 0 (nothing), 1 (fade list), 2 (loading screen) and 7 (spinner) are ours; 3 (title logo), 4 (ending call)
-/// and 5 / 6 (staff roll) still run in the engine.
+/// OverlayScreenTick (0x0127a200), every state ours: 0 (nothing), 1 (fade list), 2 (loading screen), 3 (title logo), 4 (ending call), 5 / 6
+/// (staff roll), 7 (spinner). States 3-6 are converted from the engine's code and not yet seen running (no test scene reaches them).
 u64 PS4_SYSV_ABI OverlayTick(u64 o, u64, u64, u64, u64, u64, u64, u64) {
     if (Off("overlay")) {
         return 0;
     }
     const u32 state = R<u32>(o + 0xfc);
-    if (state - 3 < 4) {
-        ov_engine.fetch_add(1, std::memory_order_relaxed);
-        return 0;
-    }
     ov_runs.fetch_add(1, std::memory_order_relaxed);
-    if (state == 1) {
+    if (state == 3 || state == 4) {
+        OvTimedPicture(o, state);
+    } else if (state == 5 || state == 6) {
+        OvStaffRoll(o, state);
+    } else if (state == 1) {
         OvFadeList(o);
     } else if (state == 2) {
         OvLoading(o);
@@ -4809,7 +5052,7 @@ nlohmann::json Report() {
             {"swing", {{"runs", sw_runs.load()}, {"steps", sw_steps.load()}, {"syncs", sw_syncs.load()}, {"hits", sw_hits.load()}, {"inverses", sw_inverses.load()}}},
             {"probe_counts", {pr_hits[0].load(), pr_hits[1].load(), pr_hits[2].load(), pr_hits[3].load()}},
             {"spell", {{"runs", sp_runs.load()}, {"idle", sp_idle.load()}, {"engine", sp_engine.load()}, {"skin", sp_skin.load()}}},
-            {"overlay", {{"runs", ov_runs.load()}, {"engine", ov_engine.load()}, {"fades", ov_fades.load()}, {"spinners", ov_spinners.load()}, {"loads", ov_loads.load()}, {"pictures", ov_pictures.load()}}},
+            {"overlay", {{"runs", ov_runs.load()}, {"engine", ov_engine.load()}, {"fades", ov_fades.load()}, {"spinners", ov_spinners.load()}, {"loads", ov_loads.load()}, {"pictures", ov_pictures.load()}, {"titles", ov_titles.load()}, {"rolls", ov_rolls.load()}}},
             {"fur", {{"runs", fur_runs.load()}, {"parts", fur_parts.load()}, {"setups", fur_setups.load()}, {"records", fur_records.load()}, {"us_per_run", fur_runs.load() ? fur_ns.load() / 1000 / fur_runs.load() : 0}}}};
 }
 
