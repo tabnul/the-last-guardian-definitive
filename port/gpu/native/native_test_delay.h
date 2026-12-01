@@ -51,4 +51,10 @@ void AtTaskStart(u32 id);
 /// the GPU does the same work with more overlap; results in that window may be wrong. Kill experiment only.
 [[nodiscard]] bool NoCsWaw();
 
+/// Task manager prototype (design review 2026-12-01 section 21, /test_delay?sched_all=1): the engine's poll (FUN_01e4b060, on its task manager thread)
+/// moves every ready node to the ready list in one pass and skips its yield when it moved any (the engine's moves one node per call and yields after
+/// each). Same thread, same order. Off unless set.
+[[nodiscard]] bool SchedAll();
+void NoteSchedPoll(u32 moved);
+
 } // namespace Core::TestDelay

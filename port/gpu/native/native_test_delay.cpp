@@ -64,6 +64,8 @@ std::atomic<u64> c_render{0}, c_resolver{0}, c_record{0}, c_gpu{0}, c_present{0}
 std::atomic<bool> armed{false};
 std::atomic<bool> no_capture{false};
 std::atomic<bool> no_cs_waw{false};
+std::atomic<bool> sched_all{false};
+std::atomic<u64> c_sched_polls{0}, c_sched_moved{0}, c_sched_multi{0}, c_sched_idle{0};
 
 // K7: the render side starts after the physics step
 std::atomic<bool> k7_on{false};
@@ -259,6 +261,8 @@ nlohmann::json ReportJson() {
     j["spans_registered"] = spans;
     j["no_capture"] = no_capture.load();
     j["no_cs_waw"] = no_cs_waw.load();
+    j["sched_all"] = {{"on", sched_all.load()}, {"polls", c_sched_polls.load()}, {"moved", c_sched_moved.load()}, {"polls_moving_several", c_sched_multi.load()},
+                      {"polls_idle", c_sched_idle.load()}};
     j["k7"] = {{"on", k7_on.load()}, {"cap_us", k7_cap_us.load()}, {"gates", c_k7_gates.load()}, {"waits", c_k7_waits.load()}, {"wait_us", c_k7_wait_us.load()},
                {"capped", c_k7_capped.load()}, {"offset_us", k7_offset_us.load()}, {"offsets", c_k7_offsets.load()}, {"ids_known", id_phys_update.load() != ~0u && id_phys_end.load() != ~0u && id_begin_rec.load() != ~0u}};
     j["sema"] = SemaJson();
@@ -280,6 +284,7 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
         }
         no_capture.store(false, std::memory_order_relaxed);
         no_cs_waw.store(false, std::memory_order_relaxed);
+        sched_all.store(false, std::memory_order_relaxed);
         k7_on.store(false, std::memory_order_relaxed);
         k7_offset_us.store(0, std::memory_order_relaxed);
         SetSemaSpin(0);
@@ -315,6 +320,9 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
         if (sema_spin_cycles != nullptr) {
             *sema_spin_cycles = us != 0 ? (static_cast<u64>(static_cast<double>(us) * TscPerUs()) | (u64{1} << 63)) : 0;
         }
+    }
+    if (const auto it = p.find("sched_all"); it != p.end()) {
+        sched_all.store(it->second == "1", std::memory_order_relaxed);
     }
     if (const auto it = p.find("no_cs_waw"); it != p.end()) {
         no_cs_waw.store(it->second == "1", std::memory_order_relaxed);
@@ -644,6 +652,21 @@ bool SkipDispatch(u64 groups, bool indirect, u64 hash) {
     }
     c_skipped_dispatches.fetch_add(1, std::memory_order_relaxed);
     return true;
+}
+
+bool SchedAll() {
+    return sched_all.load(std::memory_order_relaxed);
+}
+
+void NoteSchedPoll(u32 moved) {
+    c_sched_polls.fetch_add(1, std::memory_order_relaxed);
+    c_sched_moved.fetch_add(moved, std::memory_order_relaxed);
+    if (moved > 1) {
+        c_sched_multi.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (moved == 0) {
+        c_sched_idle.fetch_add(1, std::memory_order_relaxed);
+    }
 }
 
 bool NoCsWaw() {
