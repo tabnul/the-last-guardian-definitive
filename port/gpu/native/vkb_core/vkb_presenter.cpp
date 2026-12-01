@@ -19,6 +19,7 @@
 #include "native/native_frame_gate.h"
 #include "native/native_hooks.h"
 #include "native/native_prof.h"
+#include "native/native_test_delay.h"
 #include "native/native_timeline.h"
 #include "native/native_vkb_objects.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_platform.h"
@@ -582,6 +583,7 @@ bool Presenter::PresentImage(Frame* frame, vk::Image source, bool real, bool is_
     if (real) {
         info.fence = frame->present_done;
     }
+    Core::TestDelay::AtPresent(); // sensitivity test only (TLG_TEST_DELAY_PRESENT_US, off unless set)
     present_scheduler.Flush(info);
     {
         std::scoped_lock submit_lock{Scheduler::submit_mutex};

@@ -30,6 +30,7 @@
 #include "native/native_prof.h"
 #include "native/native_hooks.h"
 #include "native/native_draw.h"
+#include "native/native_test_delay.h"
 #include "core/memory.h"
 
 #ifdef _WIN32
@@ -557,6 +558,7 @@ u64 PS4_SYSV_ABI SpanEnter(u64 id) {
 }
 
 void PS4_SYSV_ABI SpanExit(u64 id, u64 start) {
+    Core::TestDelay::AtTaskEnd(static_cast<u32>(id)); // sensitivity test only (TLG_TEST_DELAY_TASK, off unless set): inside the span
     if (start != 0) {
         const u64 end = FrameTimeline::Now();
         FrameTimeline::Record(FrameTimeline::GuestSpan, (end - start) | (id << 48), end, start);
@@ -689,6 +691,7 @@ void InstallSpans(VAddr base, u64 image_size) {
 #endif
             span_names_installed.push_back(name);
             FrameTimeline::RegisterSpan(id, name);
+            Core::TestDelay::RegisterTask(id, name.c_str());
             ++installed;
         }
     } catch (const std::exception& e) {

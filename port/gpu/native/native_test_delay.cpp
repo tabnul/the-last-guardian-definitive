@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Sensitivity test switches: see native_test_delay.h. Test only, all off unless set.
+
+#include "native/native_test_delay.h"
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <nlohmann/json.hpp>
+
+#include "common/logging/log.h"
+#include "native/native_debug_server.h"
+#include "native/native_vkb_stream.h"
+#include "native/shadps4/video_core/host_shaders/vkb_spin_comp.h"
+#include "native/shadps4/video_core/renderer_vulkan/vk_instance.h"
+#include "native/vkb_core/vkb_device.h"
+
+namespace Core::TestDelay {
+
+namespace Stream = Core::Vkb::Stream;
+
+namespace {
+
+u64 EnvUs(const char* name) {
+    const char* e = std::getenv(name);
+    return e != nullptr && *e != '\0' ? std::strtoull(e, nullptr, 10) : 0ull;
+}
+
+// the delays (us); start values from the environment, changed live by /test_delay
+std::atomic<u64> d_render{EnvUs("TLG_TEST_DELAY_RENDER_US")};
+std::atomic<u64> d_resolver{EnvUs("TLG_TEST_DELAY_RESOLVER_US")};
+std::atomic<u64> d_record{EnvUs("TLG_TEST_DELAY_RECORD_US")};
+std::atomic<u64> d_gpu{EnvUs("TLG_TEST_DELAY_GPU_US")};
+std::atomic<u64> d_present{EnvUs("TLG_TEST_DELAY_PRESENT_US")};
+std::atomic<u64> gpu_mhz{EnvUs("TLG_TEST_DELAY_GPU_MHZ") != 0 ? EnvUs("TLG_TEST_DELAY_GPU_MHZ") : 2250ull};
+
+constexpr u32 MaxTaskIds = 4096;
+std::array<std::atomic<u32>, MaxTaskIds> task_us{};
+std::array<std::atomic<u64>, MaxTaskIds> task_runs{};
+std::mutex task_names_mutex;
+std::array<std::string, MaxTaskIds> task_names; ///< every registered span (names given or not)
+std::string tasks_asked = [] { const char* e = std::getenv("TLG_TEST_DELAY_TASK"); return e != nullptr ? std::string{e} : std::string{}; }();
+
+std::atomic<u64> c_render{0}, c_resolver{0}, c_record{0}, c_gpu{0}, c_present{0}, c_gpu_skipped{0};
+std::atomic<bool> armed{false};
+
+std::string_view StripTask(std::string_view v) {
+    return v.starts_with("Task:") ? v.substr(5) : v;
+}
+
+/// `list` = name@us[+name@us...]: each registered span of that name gets its delay; every other span none (task_names_mutex held)
+void ApplyTaskList(const std::string& list) {
+    for (u32 id = 0; id < MaxTaskIds; ++id) {
+        if (task_names[id].empty()) {
+            continue;
+        }
+        u32 us = 0;
+        size_t pos = 0;
+        while (pos < list.size()) {
+            const size_t end = std::min(list.find('+', pos), list.size());
+            const std::string_view item{list.data() + pos, end - pos};
+            const size_t at = item.rfind('@');
+            if (at != std::string_view::npos && StripTask(item.substr(0, at)) == StripTask(task_names[id])) {
+                us = static_cast<u32>(std::strtoul(std::string{item.substr(at + 1)}.c_str(), nullptr, 10));
+            }
+            pos = end + 1;
+        }
+        if (us != task_us[id].load(std::memory_order_relaxed)) {
+            task_us[id].store(us, std::memory_order_relaxed);
+            if (us != 0) {
+                LOG_WARNING(Core, "TEST DELAY ON: task {} +{} us at each run", task_names[id], us);
+            }
+        }
+    }
+}
+
+// GPU spin pipeline (made on first use, on the recording thread)
+std::once_flag spin_once;
+vk::PipelineLayout spin_layout{};
+vk::Pipeline spin_pipeline{};
+bool spin_ok = false;
+
+void MakeSpin() {
+    const VkbVulkan::Instance& instance = Core::Vkb::Device::Instance();
+    if (!instance.IsShaderSubgroupClockSupported()) {
+        LOG_ERROR(Render_Vulkan, "test delay: the GPU delay needs VK_KHR_shader_clock (shaderSubgroupClock): GPU delay off");
+        return;
+    }
+    const vk::Device device = instance.GetDevice();
+    const vk::PushConstantRange range{.stageFlags = vk::ShaderStageFlagBits::eCompute, .offset = 0, .size = sizeof(u32)};
+    spin_layout = device.createPipelineLayout({.pushConstantRangeCount = 1, .pPushConstantRanges = &range}).value;
+    const std::span<const u32> code{VKB_SPIN_COMP};
+    const vk::ShaderModule module = device.createShaderModule({.codeSize = code.size_bytes(), .pCode = code.data()}).value;
+    const auto [r, pipeline] = device.createComputePipeline({}, {.stage = {.stage = vk::ShaderStageFlagBits::eCompute, .module = module, .pName = "main"}, .layout = spin_layout});
+    device.destroyShaderModule(module);
+    if (r != vk::Result::eSuccess) {
+        LOG_ERROR(Render_Vulkan, "test delay: spin pipeline failed: GPU delay off");
+        return;
+    }
+    spin_pipeline = pipeline;
+    spin_ok = true;
+}
+
+void RecordSpin(vk::CommandBuffer cmd, u64 us) {
+    std::call_once(spin_once, MakeSpin);
+    if (!spin_ok) {
+        c_gpu_skipped.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    // a serial step: everything before it finishes first, everything after waits for it (the stream's own barrier tracking does not see these: more order, never less)
+    const vk::MemoryBarrier all{.srcAccessMask = vk::AccessFlagBits::eMemoryWrite, .dstAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite};
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eAllCommands, {}, all, {}, {});
+    cmd.bindPipeline(vk::PipelineBindPoint::eCompute, spin_pipeline);
+    const u32 cycles = static_cast<u32>(us * gpu_mhz.load(std::memory_order_relaxed));
+    cmd.pushConstants(spin_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(cycles), &cycles);
+    cmd.dispatch(1, 1, 1);
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eAllCommands, {}, all, {}, {});
+    c_gpu.fetch_add(1, std::memory_order_relaxed);
+}
+
+nlohmann::json ReportJson() {
+    nlohmann::json j;
+    j["us"] = {{"render", d_render.load()}, {"resolver", d_resolver.load()}, {"record", d_record.load()}, {"gpu", d_gpu.load()}, {"present", d_present.load()},
+               {"gpu_mhz", gpu_mhz.load()}};
+    j["ran"] = {{"render", c_render.load()}, {"resolver", c_resolver.load()}, {"record", c_record.load()}, {"gpu", c_gpu.load()}, {"gpu_skipped", c_gpu_skipped.load()},
+                {"present", c_present.load()}};
+    nlohmann::json tasks = nlohmann::json::object();
+    u32 spans = 0;
+    std::scoped_lock lock{task_names_mutex};
+    for (u32 i = 0; i < MaxTaskIds; ++i) {
+        spans += task_names[i].empty() ? 0 : 1;
+        if (const u32 us = task_us[i].load(std::memory_order_relaxed); us != 0) {
+            tasks[task_names[i]] = {{"us", us}, {"runs", task_runs[i].load()}};
+        }
+    }
+    j["tasks"] = tasks;
+    j["task_list"] = tasks_asked;
+    j["spans_registered"] = spans;
+    return j;
+}
+
+/// /test_delay?render=us&resolver=us&record=us&gpu=us&present=us&gpu_mhz=n&task=name@us+name@us ; ?off=1 clears every delay; no arguments: the state
+nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
+    const auto set = [&p](const char* key, std::atomic<u64>& v) {
+        if (const auto it = p.find(key); it != p.end()) {
+            v.store(std::strtoull(it->second.c_str(), nullptr, 10), std::memory_order_relaxed);
+        }
+    };
+    if (p.contains("off")) {
+        for (std::atomic<u64>* v : {&d_render, &d_resolver, &d_record, &d_gpu, &d_present}) {
+            v->store(0, std::memory_order_relaxed);
+        }
+        std::scoped_lock lock{task_names_mutex};
+        tasks_asked.clear();
+        ApplyTaskList(tasks_asked);
+    }
+    set("render", d_render);
+    set("resolver", d_resolver);
+    set("record", d_record);
+    set("gpu", d_gpu);
+    set("present", d_present);
+    set("gpu_mhz", gpu_mhz);
+    if (const auto it = p.find("task"); it != p.end()) {
+        std::scoped_lock lock{task_names_mutex};
+        tasks_asked = it->second;
+        ApplyTaskList(tasks_asked);
+    }
+    if (p.size() != 0) {
+        LOG_WARNING(Core, "TEST DELAY set: render {} us, resolver {} us, record {} us, gpu {} us, present {} us, tasks '{}'", d_render.load(), d_resolver.load(),
+                    d_record.load(), d_gpu.load(), d_present.load(), tasks_asked);
+    }
+    return ReportJson();
+}
+
+void RegisterEndpoint() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        Core::DebugServer::Register("/test_delay",
+                                    "sensitivity test delays: ?render=us&resolver=us&record=us&gpu=us&present=us&task=name@us+name@us, ?off=1; no arguments: the state",
+                                    Endpoint);
+        if (d_render.load() + d_resolver.load() + d_record.load() + d_gpu.load() + d_present.load() != 0 || !tasks_asked.empty()) {
+            LOG_WARNING(Core, "TEST DELAY ON at start: render {} us, resolver {} us, record {} us, gpu {} us ({} MHz), present {} us, tasks '{}'", d_render.load(),
+                        d_resolver.load(), d_record.load(), d_gpu.load(), gpu_mhz.load(), d_present.load(), tasks_asked);
+        }
+    });
+}
+
+} // namespace
+
+void BusyWaitUs(u64 us) {
+    if (us == 0) {
+        return;
+    }
+    const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(us);
+    while (std::chrono::steady_clock::now() < until) {
+    }
+}
+
+void AtFlip() {
+    RegisterEndpoint();
+    if (const u64 us = d_render.load(std::memory_order_relaxed); us != 0) {
+        BusyWaitUs(us);
+        c_render.fetch_add(1, std::memory_order_relaxed);
+    }
+    if ((d_resolver.load(std::memory_order_relaxed) | d_record.load(std::memory_order_relaxed) | d_gpu.load(std::memory_order_relaxed)) != 0) {
+        armed.store(true, std::memory_order_relaxed);
+    }
+}
+
+void AtGraphicsSubmit() {
+    if (!armed.exchange(false, std::memory_order_relaxed)) {
+        return;
+    }
+    if (const u64 us = d_resolver.load(std::memory_order_relaxed); us != 0) {
+        Stream::DeferPrepared(Stream::Work::Other,
+                              [us] {
+                                  BusyWaitUs(us);
+                                  c_resolver.fetch_add(1, std::memory_order_relaxed);
+                              },
+                              [](vk::CommandBuffer) {});
+    }
+    const u64 record = d_record.load(std::memory_order_relaxed);
+    const u64 gpu = d_gpu.load(std::memory_order_relaxed);
+    if (record != 0 || gpu != 0) {
+        Stream::Defer(Stream::Work::Other, [record, gpu](vk::CommandBuffer cmd) {
+            if (record != 0) {
+                BusyWaitUs(record);
+                c_record.fetch_add(1, std::memory_order_relaxed);
+            }
+            if (gpu != 0) {
+                RecordSpin(cmd, gpu);
+            }
+        });
+    }
+}
+
+void AtPresent() {
+    RegisterEndpoint();
+    if (const u64 us = d_present.load(std::memory_order_relaxed); us != 0) {
+        BusyWaitUs(us);
+        c_present.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+void RegisterTask(u32 id, const char* name) {
+    if (id >= MaxTaskIds || name == nullptr) {
+        return;
+    }
+    std::scoped_lock lock{task_names_mutex};
+    task_names[id] = name;
+    if (!tasks_asked.empty()) {
+        ApplyTaskList(tasks_asked);
+    }
+}
+
+void AtTaskEnd(u32 id) {
+    if (id < MaxTaskIds) {
+        if (const u32 us = task_us[id].load(std::memory_order_relaxed); us != 0) {
+            BusyWaitUs(us);
+            task_runs[id].fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+}
+
+} // namespace Core::TestDelay

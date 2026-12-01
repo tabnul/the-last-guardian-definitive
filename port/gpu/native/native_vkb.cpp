@@ -23,6 +23,7 @@
 #include "native/native_display.h"
 #include "native/native_frame_events.h"
 #include "native/native_frame_gate.h"
+#include "native/native_test_delay.h"
 #include "native/native_framewalk.h"
 #include "native/native_timeline.h"
 #include "native/native_vkb_compute.h"
@@ -593,6 +594,7 @@ void SubmitGraphics() {
     // V3b: the frame's recorded work goes to the GPU; its fences, label writes and copies run on this thread once the GPU has finished it (what a fence starts, the display
     // refresh of a flip among it, must stay off other threads: it uses the scheduler the raster thread uses)
     if (OverlapOn()) {
+        Core::TestDelay::AtGraphicsSubmit(); // sensitivity test only (TLG_TEST_DELAY_RESOLVER / RECORD / GPU, off unless set)
         // V4g: the submit is a job of the recording thread (after every job the frame made); the uploads, the submit and the frame's records go from there
         const u64 index = c_submits[0].load(std::memory_order_relaxed);
         Stream::DeferUnlocked([entries = Take(GraphicsQueue), index, made = std::chrono::steady_clock::now()](vk::CommandBuffer) mutable {
@@ -666,6 +668,7 @@ void FlipNow(const NativeFlip::Request& request);
 }
 
 void Flip(const NativeFlip::Request& request) {
+    Core::TestDelay::AtFlip(); // sensitivity test only (TLG_TEST_DELAY_*, off unless set)
     Stream::Drain(); // V4g: the frame is submitted (by the recording thread) before the presenter takes its picture
     FlipNow(request);
 }
