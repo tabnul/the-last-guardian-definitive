@@ -162,6 +162,8 @@ u64 PS4_SYSV_ABI LuaTick(u64, u64, u64, u64, u64, u64, u64, u64) {
     return 1;
 }
 
+std::atomic<s64> gc_heap_kb{0}, gc_heap_max_kb{0};
+
 u64 PS4_SYSV_ABI ScriptGc(u64, u64, u64, u64, u64, u64, u64, u64) {
     if (LegacyOn()) {
         return 0;
@@ -171,7 +173,14 @@ u64 PS4_SYSV_ABI ScriptGc(u64, u64, u64, u64, u64, u64, u64, u64) {
     W<s32>(Global(GcHeapKb), heap_kb);
     Gc(lock.State(), GcRestart, 1);
     const u64 start = Call0(ReadTsc);
-    const float seconds = (static_cast<float>(heap_kb) * R<float>(Global(GcBudgetPerKb))) / R<float>(Global(TscRate));
+    float seconds = (static_cast<float>(heap_kb) * R<float>(Global(GcBudgetPerKb))) / R<float>(Global(TscRate));
+    // bound test only (TLG_TEST_GC_SCALE=<factor>, 2026-12-01): the per-frame budget scaled; heap size reported (gc.heap_kb) to see it stays flat
+    static const float scale = [] { const char* e = std::getenv("TLG_TEST_GC_SCALE"); return e != nullptr ? static_cast<float>(std::atof(e)) : 1.0f; }();
+    seconds *= scale;
+    gc_heap_kb.store(heap_kb, std::memory_order_relaxed);
+    if (heap_kb > gc_heap_max_kb.load(std::memory_order_relaxed)) {
+        gc_heap_max_kb.store(heap_kb, std::memory_order_relaxed);
+    }
     const u64 deadline = FloatToU64(seconds) + start;
     bool finished = false;
     for (;;) {
@@ -626,7 +635,8 @@ nlohmann::json Report() {
                          {"messages", mgr_messages.load()}, {"lua_errors", mgr_errors.load()}, {"debug_records", mgr_debug.load()}}},
             {"behind_physics", {{"runs", behind_runs.load()}, {"messages", behind_messages.load()}, {"handled", behind_handled.load()}}},
             {"lua_tick", {{"runs", tick_runs.load()}, {"called", tick_called.load()}, {"missing", tick_missing.load()}, {"errors", tick_errors.load()}}},
-            {"gc", {{"runs", gc_runs.load()}, {"steps", gc_steps.load()}, {"cycles_finished", gc_cycles.load()}, {"budget_spent", gc_timeouts.load()}}}};
+            {"gc", {{"runs", gc_runs.load()}, {"steps", gc_steps.load()}, {"cycles_finished", gc_cycles.load()}, {"budget_spent", gc_timeouts.load()},
+                    {"heap_kb", gc_heap_kb.load()}, {"heap_max_kb", gc_heap_max_kb.load()}}}};
 }
 
 } // namespace Core::NativeScripts
