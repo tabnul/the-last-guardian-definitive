@@ -47,7 +47,7 @@ std::map<u64, u64> arena_free;           // address -> size
 std::unordered_map<u64, u64> arena_live; // address -> size
 u64 arena_live_bytes = 0, arena_peak_bytes = 0;
 std::atomic<u64> c_arena_allocs{0}, c_arena_frees{0}, c_arena_full{0};
-constexpr u64 ArenaMaxBytes = 1ull << 30;
+constexpr u64 ArenaMaxBytes = 2ull << 30;
 
 /// Reserves the range below 1 TB (a T# base holds 40 bits): the free hole the process has there (VirtualQuery) with the highest start, up to 32 GB of it
 /// (at least 4 GB, else the largest hole of 1 GB or more). The emulator reserves most of the guest space, so fixed bases are not free.
@@ -77,17 +77,31 @@ void Reserve() {
         if (void* p = VirtualAlloc(reinterpret_cast<void*>(base), size, MEM_RESERVE, PAGE_NOACCESS); p != nullptr) {
             range_base = reinterpret_cast<u64>(p);
             range_end = range_base + size;
-            if (NoGuestLevel() >= 5) { // level 5: the bottom of the range, committed, is the buffer arena (the address-less part starts above it)
-                const u64 arena = std::min<u64>(ArenaMaxBytes, size / 2) & ~u64{0xffff};
-                if (arena != 0 && VirtualAlloc(reinterpret_cast<void*>(range_base), arena, MEM_COMMIT, PAGE_READWRITE) != nullptr) {
-                    arena_base = range_base;
-                    arena_end = range_base + arena;
-                    arena_free[arena_base] = arena;
-                    range_base = arena_end;
-                    LOG_INFO(Render_Vulkan, "A18: buffer arena {:#x}..{:#x} committed", arena_base, arena_end);
+            free_blocks[range_base] = range_end - range_base;
+            if (NoGuestLevel() >= 5) {
+                // level 5 / 6: the arena (host memory we own, committed) in the largest free hole left below 1 TB, up to 2 GB
+                u64 hole_base = 0, hole_size = 0;
+                for (u64 at = 0x10000; at < (1ull << 40) && VirtualQuery(reinterpret_cast<void*>(at), &info, sizeof(info)) != 0;
+                     at = reinterpret_cast<u64>(info.BaseAddress) + info.RegionSize) {
+                    if (info.State != MEM_FREE) {
+                        continue;
+                    }
+                    const u64 hs = (reinterpret_cast<u64>(info.BaseAddress) + 0xffff) & ~u64{0xffff};
+                    const u64 he = std::min<u64>(reinterpret_cast<u64>(info.BaseAddress) + info.RegionSize, 1ull << 40) & ~u64{0xffff};
+                    if (he > hs && he - hs > hole_size) {
+                        hole_base = hs, hole_size = he - hs;
+                    }
+                }
+                const u64 arena = std::min<u64>(ArenaMaxBytes, hole_size) & ~u64{0xffff};
+                if (arena >= (256ull << 20)) {
+                    if (void* a = VirtualAlloc(reinterpret_cast<void*>(hole_base), arena, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); a != nullptr) {
+                        arena_base = reinterpret_cast<u64>(a);
+                        arena_end = arena_base + arena;
+                        arena_free[arena_base] = arena;
+                        LOG_INFO(Render_Vulkan, "A18: arena {:#x}..{:#x} committed ({} MB)", arena_base, arena_end, arena >> 20);
+                    }
                 }
             }
-            free_blocks[range_base] = range_end - range_base;
             LOG_INFO(Render_Vulkan, "A18: address-less texture range {:#x}..{:#x} reserved (nothing committed)", range_base, range_end);
             return;
         }
@@ -178,6 +192,21 @@ bool ArenaFree(u64 address) {
     arena_free[start] = size;
     c_arena_frees.fetch_add(1, std::memory_order_relaxed);
     return true;
+}
+std::atomic<u64> c_arena_site[2]{};
+bool ArenaSite(u64 caller) {
+    switch (caller) {
+    case 0x0246e2eb: case 0x0246e39e:                                                 // JsDevice_CreateBuffer (garlic / onion)
+    case 0x02499438: case 0x024988b3: case 0x024988e6: case 0x0249890a: case 0x02497e98: // JsTexture2D_Initialize (garlic)
+    case 0x02499463: case 0x02497ecb:                                                 // (its other garlic / onion surfaces)
+    case 0x02476ff3:                                                                  // JsTexture3D_Initialize
+        return true;
+    default:
+        return false;
+    }
+}
+void CountArenaSite(u32 which) {
+    c_arena_site[which & 1].fetch_add(1, std::memory_order_relaxed);
 }
 bool ArenaRange(u64& base, u64& bytes) {
     if (arena_base == 0) {
@@ -273,7 +302,7 @@ void SetPhantomTargetNext(bool on) {
     t_phantom_target = on;
 }
 bool TakePhantomTarget(u64 caller) {
-    if (!t_phantom_target || (caller != 0x02499438 && caller != 0x024988b3)) {
+    if (!t_phantom_target || (caller != 0x02499438 && caller != 0x024988b3 && !(caller == 0x02497e98 && NoGuestLevel() >= 6))) {
         return false;
     }
     t_phantom_target = false;
@@ -394,7 +423,7 @@ nlohmann::json Report() {
     }
     out["payload_reads"] = {{"reads", c_payloads.load()}, {"bytes", c_payload_bytes.load()}, {"short", c_payload_short.load()}};
     out["uploads"] = {{"from_payload", c_uploads.load()}, {"unmatched", c_unmatched.load()}, {"guest_reads_refused", c_refused.load()}};
-    out["arena"] = {{"range", {arena_base, arena_end}}, {"allocs", c_arena_allocs.load()}, {"frees", c_arena_frees.load()}, {"full", c_arena_full.load()},
+    out["arena"] = {{"range", {arena_base, arena_end}}, {"level6_garlic", c_arena_site[0].load()}, {"level6_onion", c_arena_site[1].load()}, {"allocs", c_arena_allocs.load()}, {"frees", c_arena_frees.load()}, {"full", c_arena_full.load()},
                     {"live_bytes", arena_live_bytes}, {"peak_bytes", arena_peak_bytes}, {"live", arena_live.size()}};
     out["buffers"] = {{"redirected_reads", {{"sync", c_reads_sync.load()}, {"async", c_reads_async.load()}, {"bytes", c_reads_bytes.load()}}},
                       {"device_loads", c_buffer_loads.load()}, {"device_load_bytes", c_buffer_load_bytes.load()}, {"load_failed", c_buffer_load_failed.load()},

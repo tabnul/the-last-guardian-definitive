@@ -11924,7 +11924,8 @@ u64 PS4_SYSV_ABI ResourceTextureInitAnnounced(u64 object, u64 a1, u64 a2, u64 a3
     }
     // level 4 (step 3 piece 1): a render or depth target (bind + 0x20 bits 0x20 / 0x40) the CPU never touches (usage + 0x1c default, CPU access + 0x24 none,
     // no initial data, not external memory): its main surface gets an address of our range (our image is the only copy; the GPU makes its contents)
-    if (Core::A18::NoGuestLevel() >= 4 && !Core::A18::FileTexture() && a2 == 0 && a1 != 0 && (Rd<u32>(a1, 0x20) & (0x20 | 0x40)) != 0 &&
+    if (Core::A18::NoGuestLevel() >= 4 && !Core::A18::FileTexture() && a2 == 0 && a1 != 0 &&
+        (Rd<u32>(a1, 0x20) & (Core::A18::NoGuestLevel() >= 6 ? (0x20 | 0x40 | 0x80) : (0x20 | 0x40))) != 0 && // level 6: GPU-written (UAV) textures too
         Rd<u32>(a1, 0x1c) == 0 && Rd<u32>(a1, 0x24) == 0 && (Rd<u32>(a1, 0x28) & 0x80000) == 0) {
         Core::A18::SetPhantomTargetNext(true);
         Core::A18::CountReason(9);
@@ -12721,6 +12722,18 @@ u64 PS4_SYSV_ABI GpuAlloc(u64 device, u64 size, u64 alignment, u64 type, u64 a4,
                 t_last_garlic_size = size & 0xffffffffull;
                 return (1ull << 63) | phantom;
             }
+        }
+    }
+    // level 6: every other texture / buffer allocation (garlic or onion) takes memory of our arena: out of the PS4 block, CPU and GPU see it as before
+    if (Core::A18::NoGuestLevel() >= 6 && Core::A18::ArenaSite(ret - ImageBase() + 0x1000000)) {
+        if (const u64 own = Core::A18::ArenaAlloc(size & 0xffffffffull, alignment & 0xffffffffull); own != 0) {
+            Core::A18::CountArenaSite(Which);
+            std::atomic_ref<u64>(*reinterpret_cast<u64*>(device + (Which == 0 ? 0x10098 : 0x100a8))).fetch_add(1);
+            if constexpr (Which == 0) {
+                t_last_garlic_address = own;
+                t_last_garlic_size = size & 0xffffffffull;
+            }
+            return (1ull << 63) | own;
         }
     }
     const u64 result = reinterpret_cast<GuestDraw6>(original)(device, size, alignment, type, a4, a5);

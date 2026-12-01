@@ -13,7 +13,7 @@
 namespace Core::A18 {
 
 /// TLG_VKB_A18_NO_GUEST=1 (plain 2D file textures), =2 also 2D arrays and cubes, =3 also 3D textures, =4 also render and depth targets,
-/// =5 also immutable buffers created without initial data
+/// =5 also immutable buffers created without initial data (in our arena), =6 every other texture / buffer in the arena and UAV-only textures address-less
 bool NoGuestOn();
 int NoGuestLevel();
 
@@ -45,6 +45,10 @@ void CountBufferLoad(u64 bytes, bool ok);
 u64 ArenaAlloc(u64 size, u64 alignment);
 bool ArenaFree(u64 address);
 bool ArenaRange(u64& base, u64& bytes);
+/// Level 6: the engine's texture and buffer allocation sites (JsDevice_CreateBuffer garlic / onion, JsTexture2D_Initialize's surfaces, JsTexture3D_Initialize):
+/// whatever of theirs is not address-less takes arena memory
+bool ArenaSite(u64 caller);
+void CountArenaSite(u32 which);
 void CountRedirectedRead(bool async, u64 bytes);
 
 /// Debug stages: 0 loader create calls seen, 1 marked file textures, 2 2D inits under the mark, 3 2D inits that qualify, 4 phantom allocations asked
