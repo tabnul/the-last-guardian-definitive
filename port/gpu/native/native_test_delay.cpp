@@ -69,17 +69,23 @@ std::atomic<bool> sched_all{false};
 std::atomic<u64> c_sched_polls{0}, c_sched_moved{0}, c_sched_multi{0}, c_sched_idle{0};
 std::atomic<bool> twin_on{false};
 std::atomic<bool> twin_census{false};
+std::atomic<bool> publish_ids{[] { const char* e = std::getenv("TLG_PUBLISH_OBJECT_IDS"); return e != nullptr && e[0] == '1'; }()};
 std::atomic<u32> twin_image{~0u};
 std::mutex twin_mutex;
 std::unordered_map<u64, u64> twin_first; ///< key -> hash seen in the tick's first image
 struct TwinPassStats {
     u64 dsv = 0, rtv0 = 0;
-    u64 reads[2]{}, ticks[2]{}, last_tick[2]{~0ull, ~0ull};
+    u64 reads[2]{}, draws[2]{}, ticks[2]{}, last_tick[2]{~0ull, ~0ull};
     u64 same = 0, missing = 0, moved = 0;
 };
 std::unordered_map<u64, TwinPassStats> twin_passes; ///< pass key -> counts over the run
 u64 twin_tick = 0;
 thread_local u64 t_twin_dsv = 0, t_twin_rtv0 = 0;
+thread_local bool t_twin_override = false;
+thread_local u32 t_twin_image = ~0u;
+u32 ImageHere() {
+    return t_twin_override ? t_twin_image : twin_image.load(std::memory_order_acquire);
+}
 std::unordered_set<u64> twin_hashes; ///< (site, hash) seen in the first image: a key missing in image 1 whose bytes image 0 had elsewhere = moved
 constexpr u32 TwinSites = 8;
 std::array<std::atomic<u64>, TwinSites> c_tw_first{}, c_tw_same{}, c_tw_differ{}, c_tw_missing{}, c_tw_moved{}, c_tw_bytes_differ{};
@@ -291,7 +297,7 @@ nlohmann::json ReportJson() {
         drops.push_back({{"task", fmt::format("{:#x}", drop_deps[2 * i].load())}, {"input", fmt::format("{:#x}", drop_deps[2 * i + 1].load())}, {"used", c_drop_used[i].load()}});
     }
     j["drop_dep"] = drops;
-    j["twin"] = {{"on", twin_on.load()}, {"twins", c_twins.load()}, {"census", twin_census.load()}};
+    j["twin"] = {{"on", twin_on.load()}, {"twins", c_twins.load()}, {"census", twin_census.load()}, {"publish_ids", publish_ids.load()}};
     {
         nlohmann::json sites = nlohmann::json::array();
         for (u32 k = 0; k < TwinSites; ++k) {
@@ -309,7 +315,7 @@ nlohmann::json ReportJson() {
             nlohmann::json passes = nlohmann::json::array();
             for (size_t i = 0; i < list.size() && i < 32; ++i) {
                 const TwinPassStats& ps = *list[i];
-                passes.push_back({{"dsv", ps.dsv}, {"rtv0", ps.rtv0}, {"reads0", ps.reads[0]}, {"reads1", ps.reads[1]}, {"ticks0", ps.ticks[0]}, {"ticks1", ps.ticks[1]},
+                passes.push_back({{"dsv", ps.dsv}, {"rtv0", ps.rtv0}, {"reads0", ps.reads[0]}, {"reads1", ps.reads[1]}, {"draws0", ps.draws[0]}, {"draws1", ps.draws[1]}, {"ticks0", ps.ticks[0]}, {"ticks1", ps.ticks[1]},
                                   {"same", ps.same}, {"missing", ps.missing}, {"moved", ps.moved}});
             }
             j["twin_passes"] = passes;
@@ -342,6 +348,7 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
         drop_count.store(0, std::memory_order_release);
         twin_on.store(false, std::memory_order_relaxed);
         twin_census.store(false, std::memory_order_relaxed);
+        publish_ids.store(false, std::memory_order_relaxed);
         k7_on.store(false, std::memory_order_relaxed);
         k7_offset_us.store(0, std::memory_order_relaxed);
         SetSemaSpin(0);
@@ -383,6 +390,9 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     }
     if (const auto it = p.find("twin"); it != p.end()) {
         twin_on.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("publish_ids"); it != p.end()) {
+        publish_ids.store(it->second == "1", std::memory_order_relaxed);
     }
     if (const auto it = p.find("twin_census"); it != p.end()) {
         const bool on = it->second == "1";
@@ -763,6 +773,14 @@ void NoteQueryGen() {
     c_query_gens.fetch_add(1, std::memory_order_relaxed);
 }
 
+u32 TwinImageNow() {
+    return ImageHere();
+}
+
+void TwinImageThread(bool on, u32 image) {
+    t_twin_override = on, t_twin_image = image;
+}
+
 bool TwinCensusOn() {
     return twin_census.load(std::memory_order_relaxed);
 }
@@ -779,13 +797,21 @@ void TwinImage(u32 image) {
 
 void TwinPass(u64 dsv, u64 rtv0) {
     t_twin_dsv = dsv, t_twin_rtv0 = rtv0;
+    const u32 image = ImageHere();
+    if (image > 1) {
+        return;
+    }
+    std::scoped_lock lock{twin_mutex};
+    TwinPassStats& ps = twin_passes[(dsv * 0x9e3779b97f4a7c15ull) ^ rtv0];
+    ps.dsv = dsv, ps.rtv0 = rtv0;
+    ps.draws[image]++;
 }
 
 void TwinRead(u32 site, u64 address, u64 size) {
     if (!twin_census.load(std::memory_order_relaxed) || address == 0 || size == 0 || site >= TwinSites) {
         return;
     }
-    const u32 image = twin_image.load(std::memory_order_acquire);
+    const u32 image = ImageHere();
     if (image > 1) {
         return;
     }
@@ -830,6 +856,10 @@ void TwinRead(u32 site, u64 address, u64 size) {
         c_tw_differ[site].fetch_add(1, std::memory_order_relaxed);
         c_tw_bytes_differ[site].fetch_add(n, std::memory_order_relaxed);
     }
+}
+
+bool PublishIds() {
+    return publish_ids.load(std::memory_order_relaxed);
 }
 
 bool Twin() {

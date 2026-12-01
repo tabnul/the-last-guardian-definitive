@@ -22,6 +22,7 @@
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
 #include "native/native_scene_draw.h"
+#include "native/native_render_scene.h"
 
 namespace Core::NativeDraw {
 void SlotRingAround(u64 frame, void (*body)(void*), void* ctx);
@@ -3404,6 +3405,8 @@ u64 PS4_SYSV_ABI SceneDrawTask(u64, u64, u64, u64, u64, u64, u64, u64) {
         }
     }
     state.store(1, std::memory_order_release);
+    Core::NativeRenderScene::SampleObjectListAtSceneDraw(); // decoupling stage 2 census
+    Core::NativeRenderScene::PublishObjectIds(side, fd); // decoupling stage 2: this frame's object ids, before the game rebuilds the list
     CallA(0x01dfdea0, fd);
     const u64 scene = R<u64>(R<u64>(Global(App)) + 0xa8);
     if (Off("body")) {

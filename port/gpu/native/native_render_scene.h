@@ -133,5 +133,10 @@ u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* context);
 void SetDeferConsume(bool defer);
 /// Decoupling stage 1: true while an image that is not the tick's first renders (tick-owned work such as S10's particle simulation is skipped).
 void SetExtraImage(bool extra);
+/// Decoupling stage 2 census: the engine object system's item list count at the tick's start (game thread, LoopBody top).
+void SampleObjectListAtTick(bool twin);
+void SampleObjectListAtSceneDraw(); ///< the same, at the SceneDraw snapshot (game worker)
+/// Decoupling stage 2: the object ids of the engine object list computed for frame data `fd` (side 0 / 1) at its SceneDraw (game worker).
+void PublishObjectIds(u32 side, u64 fd);
 
 } // namespace Core::NativeRenderScene

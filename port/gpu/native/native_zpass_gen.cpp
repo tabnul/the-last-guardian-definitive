@@ -34,6 +34,7 @@
 #endif
 #include <windows.h>
 #endif
+#include "native/native_test_delay.h"
 #include "native/native_linux.h" // Linux side of the Windows calls (empty on Windows)
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
@@ -4930,6 +4931,7 @@ struct ParTask {
     Core::Vkb::Stream::Splice* splice{};
     u8* arena{};
     u64 arena_size{};
+    u32 twin_image{~0u}; ///< decoupling stage 2 census: the image that handed this pass over (the worker may still run when the next image starts)
 };
 struct ParState {
     std::mutex m;
@@ -5189,7 +5191,9 @@ void ParWorkerMain(u32 index) {
         const auto t0 = std::chrono::steady_clock::now();
         Core::Vkb::Graphics::SetDepthPass(task.kind == 0);
         Core::Vkb::Stream::SinkTo(task.splice);
+        Core::TestDelay::TwinImageThread(true, task.twin_image);
         ParWork(task, index);
+        Core::TestDelay::TwinImageThread(false, ~0u);
         Core::Vkb::Graphics::FlushBatch();
         Core::Vkb::Graphics::SetDepthPass(false);
         Core::Vkb::Stream::SinkTo(nullptr);
@@ -5479,6 +5483,7 @@ void ParSend(ParTask task) {
         return;
     }
     task.splice = Core::Vkb::Stream::OpenSplice();
+    task.twin_image = Core::TestDelay::TwinImageNow();
     {
         std::scoped_lock lock{ps.m};
         ps.tasks.push_back(task);

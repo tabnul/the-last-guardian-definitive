@@ -65,6 +65,9 @@ void NoteSchedPoll(u32 moved);
 
 /// Redesign twin bound: /test_delay?twin=1 renders each frame's scene twice (RenderScene a second time, same state). Test only.
 [[nodiscard]] bool Twin();
+/// Decoupling stage 2 (/test_delay?publish_ids=1, or TLG_PUBLISH_OBJECT_IDS=1): the object id buffers (A6b-a) filled from ids computed at
+/// SceneDraw for that frame data, not from the engine object list the game is already rebuilding for the next tick.
+[[nodiscard]] bool PublishIds();
 void NoteTwin();
 
 /// Decoupling stage 1 ids (always on, one relaxed add each): simulation ticks (the frame loop's passes), images (RenderScene calls), query
@@ -80,5 +83,7 @@ void TwinImage(u32 image); ///< 0 = the tick's first image, 1 = the second, ~0u 
 void TwinRead(u32 site, u64 address, u64 size);
 void TwinPass(u64 dsv, u64 rtv0); ///< the pass of the draws captured next on this thread (its depth / first colour target): the census per pass
 [[nodiscard]] bool TwinCensusOn();
+[[nodiscard]] u32 TwinImageNow(); ///< 0 / 1 inside the twin's images, ~0u outside (this thread's override first)
+void TwinImageThread(bool on, u32 image); ///< a pass worker runs a pass handed over by `image` (it may outlive that image)
 
 } // namespace Core::TestDelay

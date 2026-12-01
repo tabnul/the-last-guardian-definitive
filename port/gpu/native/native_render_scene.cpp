@@ -271,6 +271,7 @@
 #include <cmath>
 #include <string>
 #include <vector>
+#include <array>
 #include <atomic>
 #include <cstdlib>
 #include <cstdio>
@@ -283,6 +284,7 @@
 #include "native/native_draw.h"
 #include "native/native_hooks.h"
 #include "native/native_render_scene.h"
+#include "native/native_test_delay.h"
 #include "native/native_vkb.h"
 
 namespace Core::NativeRenderScene {
@@ -354,6 +356,7 @@ using UnmapFn = void(PS4_SYSV_ABI*)(u64, u64, u32);
 constexpr u64 EngineCore = 0x069a1b40, Epsilon = 0x024f1528, ObjectIdBuffersEnd = 0x01c5d2a4;
 
 std::atomic<u64> ids_frames{0}, ids_items{0}, ids_map_failed{0};
+std::array<std::atomic<u64>, 2> ids_items_image{}; ///< stage 2: items per twin image (kind 2 list), set while the twin census runs
 extern "C" uint32_t runtime_thread_tcb_offset(void);
 
 /// The guest thread's TCB (the engine reads it as fs:[0]; the port keeps it in a TEB TLS slot, src/runtime_thread.c).
@@ -588,6 +591,11 @@ void FillIdBuffer(u64 rd, u64 sp, u64 system, SpinLock& lock, u32 kind, float ep
     lock.Give();
     reinterpret_cast<UnmapFn>(R<u64>(vtable + 0xc8))(ctx, buffer, 0);
     ids_items.fetch_add(count, std::memory_order_relaxed);
+    if (kind == 2) {
+        if (const u32 image = Core::TestDelay::TwinImageNow(); image < 2) {
+            ids_items_image[image].fetch_add(count, std::memory_order_relaxed);
+        }
+    }
 }
 
 } // namespace
@@ -4688,7 +4696,167 @@ u64 PS4_SYSV_ABI UiSprites(GuestHooks::MidContext* c) {
     return Global(0x01c6c5a3);
 }
 
+namespace {
+/// Stage 2 census of the object system's item list (count + 0x40, items + 0x20, 0x50 bytes each): who sees how many, and whether the second
+/// image sees the first image's items with more appended (a list the game thread fills while the tick renders) or a rewritten list.
+std::atomic<u64> ol_tick_n[3]{}, ol_tick_sum[3]{}, ol_img_n[3]{}, ol_img_sum[3]{}, ol_prefix_same{0}, ol_prefix_differ{0}, ol_shrunk{0};
+u32 ol_img0_count = 0;
+u64 ol_img0_hash = 0;
+u64 ObjectSystem() {
+    const u64 core = R<u64>(Global(EngineCore));
+    if (core == 0) {
+        return 0;
+    }
+    const u64 holder = R<u64>(core + 0xf0);
+    return holder != 0 ? R<u64>(holder) : 0;
+}
+u64 HashBytes(u64 address, u64 n) {
+    u64 h = 0xcbf29ce484222325ull;
+    for (u64 k = 0; k + 8 <= n; k += 8) {
+        h = (h ^ R<u64>(address + k)) * 0x100000001b3ull;
+    }
+    return h;
+}
+} // namespace
+
+void SampleObjectListAtTick(bool twin) {
+    const u64 system = ObjectSystem();
+    if (system == 0) {
+        return;
+    }
+    const u32 i = twin ? 1 : 0;
+    ol_tick_n[i].fetch_add(1, std::memory_order_relaxed);
+    ol_tick_sum[i].fetch_add(R<u32>(system + 0x40), std::memory_order_relaxed);
+}
+
+namespace {
+/// Stage 2 publication of the object id buffers' data: one copy per frame data side, written by SceneDraw (which first waited for that side
+/// to be free, state 3) and read by RenderScene's A6b-a for the frame it renders. Same rules as FillIdBuffer.
+struct PublishedIds {
+    u64 fd = 0;
+    u32 sized = 0, count = 0;
+    std::vector<u32> groups[2]; ///< count x uint4
+    std::vector<u32> singles;   ///< count x uint
+};
+PublishedIds g_published[2];
+std::atomic<u64> pub_made{0}, pub_used{0}, pub_no_slot{0};
+} // namespace
+
+void PublishObjectIds(u32 side, u64 fd) {
+    if (side > 1) {
+        return;
+    }
+    PublishedIds& p = g_published[side];
+    p.fd = 0;
+    if (!Core::TestDelay::PublishIds()) {
+        return;
+    }
+    const u64 system = ObjectSystem();
+    if (system == 0) {
+        return;
+    }
+    const float epsilon = R<float>(Global(Epsilon));
+    SpinLock lock{system + 0x50};
+    lock.Take();
+    p.sized = R<u32>(system + 0x28);
+    p.count = R<u32>(system + 0x40);
+    const u64 items = R<u64>(system + 0x20);
+    for (u32 kind = 0; kind < 2; ++kind) {
+        p.groups[kind].assign(4ull * p.count, 0u);
+    }
+    p.singles.assign(p.count, 0u);
+    for (u32 i = 0; i < p.count; ++i) {
+        const u64 item = items + 0x50ull * i;
+        for (u32 kind = 0; kind < 2; ++kind) {
+            u32 n = 0;
+            for (u32 slot = 0; slot < 4; ++slot) {
+                const u64 object = R<u64>(item + 8 + 0x20ull * kind + 8ull * slot);
+                if (CountsInGroup(object, epsilon)) {
+                    p.groups[kind][4ull * i + n] = (R<u32>(object + 0x3a8) + 1) & 0xffff;
+                    ++n;
+                }
+            }
+        }
+        const u64 object = R<u64>(item + 0x48);
+        if (object != 0 && (R<u8>(object + 0x24) & 1) != 0 && R<s32>(object + 0x2d4) >= 0) {
+            p.singles[i] = (R<u32>(object + 0x2d4) + 1) & 0xffff;
+        }
+    }
+    lock.Give();
+    p.fd = fd;
+    pub_made.fetch_add(1, std::memory_order_relaxed);
+}
+
+namespace {
+/// The published ids for the frame data that holds `view` (the view slots live inside the frame data), or nullptr.
+const PublishedIds* PublishedFor(u64 view) {
+    for (const PublishedIds& p : g_published) {
+        if (p.fd != 0 && view >= p.fd && view < p.fd + 0x31f00) {
+            return &p;
+        }
+    }
+    return nullptr;
+}
+
+/// FillIdBuffer from the published copy.
+void FillIdBufferPublished(u64 rd, u64 sp, const PublishedIds& p, u32 kind) {
+    const u32 bytes = kind == 2 ? p.sized << 2 : p.sized << 4;
+    if (bytes == 0) {
+        return;
+    }
+    const u64 ctx = R<u64>(rd + 0x2d8), vtable = R<u64>(ctx);
+    const u64 buffer = R<u64>(rd + 0x8880 + 8ull * kind);
+    if (reinterpret_cast<MapFn>(R<u64>(vtable + 0x98))(ctx, buffer, 0, 4, 0, bytes, sp + 0x820) < 0) {
+        ids_map_failed.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    const u64 out = R<u64>(sp + 0x820);
+    const u32 count = std::min(p.count, p.sized);
+    if (kind == 2) {
+        std::memcpy(reinterpret_cast<void*>(out), p.singles.data(), 4ull * count);
+    } else {
+        std::memcpy(reinterpret_cast<void*>(out), p.groups[kind].data(), 16ull * count);
+    }
+    reinterpret_cast<UnmapFn>(R<u64>(vtable + 0xc8))(ctx, buffer, 0);
+    ids_items.fetch_add(count, std::memory_order_relaxed);
+    if (kind == 2) {
+        if (const u32 image = Core::TestDelay::TwinImageNow(); image < 2) {
+            ids_items_image[image].fetch_add(count, std::memory_order_relaxed);
+        }
+    }
+}
+} // namespace
+
+void SampleObjectListAtSceneDraw() {
+    if (const u64 system = ObjectSystem(); system != 0) {
+        ol_tick_n[2].fetch_add(1, std::memory_order_relaxed);
+        ol_tick_sum[2].fetch_add(R<u32>(system + 0x40), std::memory_order_relaxed);
+    }
+}
+
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* c) {
+    if (const u64 system = ObjectSystem(); system != 0) { // stage 2 census
+        SpinLock lock{system + 0x50};
+        lock.Take();
+        const u32 count = R<u32>(system + 0x40);
+        const u64 items = R<u64>(system + 0x20);
+        const u32 image = Core::TestDelay::TwinImageNow();
+        const u32 slot = image < 2 ? image : 2;
+        ol_img_n[slot].fetch_add(1, std::memory_order_relaxed);
+        ol_img_sum[slot].fetch_add(count, std::memory_order_relaxed);
+        if (image == 0) {
+            ol_img0_count = count, ol_img0_hash = items != 0 ? HashBytes(items, 0x50ull * count) : 0;
+        } else if (image == 1) {
+            if (count < ol_img0_count) {
+                ol_shrunk.fetch_add(1, std::memory_order_relaxed);
+            } else if (items != 0 && HashBytes(items, 0x50ull * ol_img0_count) == ol_img0_hash) {
+                ol_prefix_same.fetch_add(1, std::memory_order_relaxed);
+            } else {
+                ol_prefix_differ.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        lock.Give();
+    }
     SceneRecordsVerifyEnd(c); // S4's verify end sits at this address
     if (LegacyOn("ObjectIdBuffers")) {
         return 0;
@@ -4699,7 +4867,19 @@ u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* c) {
         features |= R<u32>(view + offset) != 0;
     }
     const u64 system = features ? R<u64>(R<u64>(R<u64>(Global(EngineCore)) + 0xf0)) : 0;
-    if (system != 0) {
+    const PublishedIds* published = system != 0 && Core::TestDelay::PublishIds() ? PublishedFor(view) : nullptr;
+    if (system != 0 && Core::TestDelay::PublishIds() && published == nullptr) {
+        pub_no_slot.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (published != nullptr) { // stage 2: the ids published at this frame's SceneDraw
+        W<u64>(sp + 0x3c8, rd);
+        W<u64>(sp + 0x380, system);
+        for (u32 kind = 0; kind < 3; ++kind) {
+            FillIdBufferPublished(rd, sp, *published, kind);
+        }
+        pub_used.fetch_add(1, std::memory_order_relaxed);
+        ids_frames.fetch_add(1, std::memory_order_relaxed);
+    } else if (system != 0) {
         W<u64>(sp + 0x3c8, rd);
         W<u64>(sp + 0x380, system);
         SpinLock lock{system + 0x50};
@@ -4768,7 +4948,7 @@ nlohmann::json Report() {
                                   {"decal_lights", s4_decal_lights.load()}}},
             {"s2_scene_setup", {{"frames", s2_frames.load()}}},
             {"s1_cascade_shadows", {{"frames", s1_frames.load()}, {"clears", s1_clears.load()}, {"static_copies", s1_static_copies.load()}, {"z_passes", s1_zpasses.load()}}},
-            {"a6b_a_object_ids", {{"frames", ids_frames.load()}, {"items", ids_items.load()}, {"map_failed", ids_map_failed.load()}}}};
+            {"a6b_a_object_ids", {{"frames", ids_frames.load()}, {"items", ids_items.load()}, {"items_image0", ids_items_image[0].load()}, {"items_image1", ids_items_image[1].load()}, {"list", {{"tick_n", {ol_tick_n[0].load(), ol_tick_n[1].load(), ol_tick_n[2].load()}}, {"tick_sum", {ol_tick_sum[0].load(), ol_tick_sum[1].load(), ol_tick_sum[2].load()}}, {"img_n", {ol_img_n[0].load(), ol_img_n[1].load(), ol_img_n[2].load()}}, {"img_sum", {ol_img_sum[0].load(), ol_img_sum[1].load(), ol_img_sum[2].load()}}, {"published", {{"made", pub_made.load()}, {"used", pub_used.load()}, {"no_slot", pub_no_slot.load()}}}, {"prefix_same", ol_prefix_same.load()}, {"prefix_differ", ol_prefix_differ.load()}, {"shrunk", ol_shrunk.load()}}}, {"map_failed", ids_map_failed.load()}}}};
 }
 
 } // namespace Core::NativeRenderScene
