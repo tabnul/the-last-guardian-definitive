@@ -5,12 +5,14 @@
 
 #include <intrin.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <utility>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <thread>
 #include <vector>
 #include <string>
@@ -20,6 +22,7 @@
 #include "common/logging/log.h"
 #include "native/native_draw.h"
 #include "native/native_guest.h"
+#include "native/native_hooks.h"
 #include "native/native_effects.h"
 #include "native/native_particles.h"
 #include "native/native_scene_cull.h"
@@ -569,10 +572,105 @@ void EventPushFront(u64 head_at, u64 node) {
 }
 } // namespace
 
-u64 PS4_SYSV_ABI EventTask(u64, u64, u64, u64, u64, u64, u64, u64) {
+// A13 rest (2026-11-30): TLG_VKB_EVENT_VERIFY=1 checks the three event tasks against the engine's on the same state: our model of the bookkeeping (phase 0:
+// dropped / new / live lists and the handler array) and of which handlers run in which order is worked out first, then the engine's task runs (its
+// handler runs still reach our 0x01d27c60, which records them), then the array, both lists and the run order are compared.
+namespace {
+thread_local std::vector<u64>* event_record = nullptr;
+std::atomic<u64> ev_same{0}, ev_differ{0}, ev_runs_checked{0};
+std::mutex ev_lock;
+std::string ev_first;
+bool EventVerifyOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_EVENT_VERIFY"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
+std::vector<u64> Chain(u64 head_at) {
+    std::vector<u64> out;
+    for (u64 n = R<u64>(head_at); n != 0 && out.size() < 100000; n = R<u64>(n + 0x38)) {
+        out.push_back(n);
+    }
+    return out;
+}
+u64 VerifyEventPhase(u32 phase, const char* hook, u64 a0, u64 a1) {
+    const u64 mgr = R<u64>(R<u64>(Global(App)) + 0xd0);
+    std::vector<u64> array, live, dropped;
+    for (u32 i = 0; i < R<u32>(mgr + 0x38); ++i) {
+        array.push_back(R<u64>(R<u64>(mgr + 0x30) + 8ull * i));
+    }
+    const bool books = phase == 0;
+    if (books) { // the model of the bookkeeping (references + 8 read now)
+        live = Chain(mgr + 0x28);
+        const auto front = [](std::vector<u64>& list, u64 node) { list.insert(list.begin(), node); };
+        const auto unlink = [](std::vector<u64>& list, u64 node) { std::erase(list, node); };
+        for (const u64 node : Chain(mgr + 0x20)) {
+            if (R<u32>(node + 8) != 1) {
+                front(live, node);
+                array.push_back(node);
+            }
+        }
+        for (const u64 node : Chain(mgr + 0x18)) {
+            if (R<u32>(node + 8) == 1) {
+                front(dropped, node);
+            } else {
+                front(live, node);
+                array.push_back(node);
+            }
+        }
+        for (size_t i = 0; i < array.size(); ++i) {
+            if (R<u32>(array[i] + 8) != 1) {
+                continue;
+            }
+            unlink(live, array[i]);
+            front(dropped, array[i]);
+            array[i] = array.back();
+            array.pop_back();
+            --i;
+        }
+    }
+    std::vector<u64> expected_runs;
+    for (const u64 h : array) {
+        if (R<u32>(h + 0x68) == phase) {
+            expected_runs.push_back(h);
+        }
+    }
+    std::vector<u64> runs;
+    event_record = &runs;
+    const u64 original = GuestHooks::OriginalEntry(hook);
+    reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64)>(original)(a0, a1);
+    event_record = nullptr;
+    std::vector<u64> after;
+    for (u32 i = 0; i < R<u32>(mgr + 0x38); ++i) {
+        after.push_back(R<u64>(R<u64>(mgr + 0x30) + 8ull * i));
+    }
+    std::string why;
+    if (after != array) {
+        why = fmt::format("phase {} array engine {} ours {}", phase, after.size(), array.size());
+    } else if (books && Chain(mgr + 0x28) != live) {
+        why = fmt::format("phase 0 live list engine {} ours {}", Chain(mgr + 0x28).size(), live.size());
+    } else if (books && Chain(mgr + 0x20) != dropped) {
+        why = fmt::format("phase 0 dropped list engine {} ours {}", Chain(mgr + 0x20).size(), dropped.size());
+    } else if (runs != expected_runs) {
+        why = fmt::format("phase {} runs engine {} ours {}", phase, runs.size(), expected_runs.size());
+    }
+    (why.empty() ? ev_same : ev_differ).fetch_add(1, std::memory_order_relaxed);
+    ev_runs_checked.fetch_add(runs.size(), std::memory_order_relaxed);
+    if (!why.empty()) {
+        std::scoped_lock lock(ev_lock);
+        if (ev_first.empty()) {
+            ev_first = why;
+        }
+    }
+    return 1ull << 63;
+}
+} // namespace
+
+u64 PS4_SYSV_ABI EventTask(u64 a0, u64 a1, u64, u64, u64, u64, u64, u64) {
     // Task:Event (ghidra 0x01d0bd70 -> 0x01d2ab50(event manager, phase 0))
     if (Off("events")) {
         return 0;
+    }
+    if (EventVerifyOn()) {
+        return VerifyEventPhase(0, "WorldEvent", a0, a1);
     }
     event_task_runs.fetch_add(1, std::memory_order_relaxed);
     const u64 mgr = R<u64>(R<u64>(Global(App)) + 0xd0);
@@ -1052,6 +1150,9 @@ u64 PS4_SYSV_ABI EventHandlerRun(u64 h, u64, u64, u64, u64, u64, u64, u64) {
         return 0;
     }
     handler_runs.fetch_add(1, std::memory_order_relaxed);
+    if (event_record != nullptr) {
+        event_record->push_back(h);
+    }
     if (R<u32>(h + 0x30) == 0) {
         if (R<u32>(h + 0x70) != 0 && R<u64>(h + 0x48) != 0) {
             CallA(0x01777320, R<u64>(h + 0x48));
@@ -1851,16 +1952,22 @@ void EventPhase(u32 phase) {
 }
 } // namespace
 
-u64 PS4_SYSV_ABI EventPrePhysics(u64, u64, u64, u64, u64, u64, u64, u64) {
+u64 PS4_SYSV_ABI EventPrePhysics(u64 a0, u64 a1, u64, u64, u64, u64, u64, u64) {
     if (Off("events")) {
         return 0;
+    }
+    if (EventVerifyOn()) {
+        return VerifyEventPhase(1, "WorldEventPrePhysics", a0, a1);
     }
     EventPhase(1);
     return 1ull << 63;
 }
-u64 PS4_SYSV_ABI EventBeginFrame(u64, u64, u64, u64, u64, u64, u64, u64) {
+u64 PS4_SYSV_ABI EventBeginFrame(u64 a0, u64 a1, u64, u64, u64, u64, u64, u64) {
     if (Off("events")) {
         return 0;
+    }
+    if (EventVerifyOn()) {
+        return VerifyEventPhase(2, "WorldEventBeginFrame", a0, a1);
     }
     EventPhase(2);
     return 1ull << 63;
@@ -1947,7 +2054,9 @@ nlohmann::json Report() {
     for (const auto& g : step_gathered) {
         gathered.push_back(g.load());
     }
-    return {{"game_task_target", game_target},
+    return {{"event_verify", {{"on", EventVerifyOn()}, {"same", ev_same.load()}, {"differ", ev_differ.load()}, {"handler_runs", ev_runs_checked.load()},
+                              {"first", [] { std::scoped_lock lock(ev_lock); return ev_first; }()}}},
+            {"game_task_target", game_target},
             {"spatial", NativeSpatial::Report()},
             {"effects", NativeEffects::Report()},
             {"particles", NativeParticles::Report()},
