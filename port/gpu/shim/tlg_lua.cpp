@@ -475,6 +475,7 @@ end
 // The start of the function the tick runs: objects are looked up again every run.
 constexpr std::string_view PerRun = R"(
 return function()
+if _TLG_COLARM then pcall(_TLG_COLARM) end
 B.run=(B.run or 0)+1
 local pp=FindObject('_default_env_pp')
 local cam=FindObject('_trico_camera')
@@ -549,6 +550,36 @@ void FunQueue(const std::string& code) {
     std::lock_guard lock(fun_mutex);
     fun_queue += "\ndo local ok,e=pcall(function()\n" + code + "\nend) if not ok then L('fun error: '..tostring(e)) end end\n";
 }
+
+// Column jump fix (workaround, issue #120): s14_CondorClash _000_Start, Trico's small slide turn
+// on a column (c_column_turn_15_*) pushes his AI point away and back at ~146 m/s above 30 FPS, so
+// the game warps him (proxy error rescue) or he freezes before the jump down. While he is on the
+// last column (his chosen jump is Jump_column_to_stand, the jump down) and plays a slide turn (and
+// 60 frames after) the frame rate is capped at 30, the same
+// switch as the slow-motion fixes (no effect at 30 FPS). The Trico stage script does not load
+// through tlg_lua_load and exists only in s14 (some time after the scene starts), so every settings
+// tick (PerRun) looks for it and wraps its Exec once per script load ("column jump fix on").
+constexpr std::string_view ColumnCapLua = R"(
+_TLG_COLARM=function()
+local T=Ai2 and Ai2.Condor and Ai2.Condor.StageScripts and Ai2.Condor.StageScripts.CondorClash
+if T and not T._tlg_exec then
+  T._tlg_exec=T.Exec
+  local hold,on=0,false
+  T.Exec=function(self,props)
+    pcall(function()
+      local i=props.currentInfo
+      local s=i and i.selectSpAction
+      local last=type(s)=='table' and s.name=='Jump_column_to_stand'
+      if last and props.isColumnMovementMode and i.isPlayingSlideAnim then hold=60 elseif hold>0 then hold=hold-1 end
+      local c=hold>0
+      if c~=on then on=c L('column cap '..(c and 'on' or 'off')) end
+    end)
+    return T._tlg_exec(self,props)
+  end
+  L('column jump fix on')
+end end
+)";
+
 
 // Grip log (TLG_GRIP_LOG=1, AMD fall-off test 2026-11-09): per tick the boy's physics state, what he
 // rides or holds, his and Trico's position and the game's frame time. Quiet while nothing changes;
@@ -819,6 +850,7 @@ std::string SetChunk() {
     code += TlgLab::Lua(s.wind_skip.load());
     code += DevChunk();
     code += FunChunk();
+    code += ColumnCapLua;
     code += PerRun;
     // Proof that the game's exit list ran (config and perpetual data are saved there, gameflag.lua).
     code += "if not _TLGEXITCB and type(ExitCallback)=='table' then _TLGEXITCB=true "
@@ -1237,27 +1269,6 @@ bool GameEdits(std::string& patched, std::string_view name) {
         }
         patched.insert(0, SlowMoWrapper);
         std::printf("Lua: tail catch fix (30 FPS during slow motion)\n");
-        return true;
-    }
-    // Column jump fix (workaround, issue #120): s14_CondorClash _000_Start, Trico's small slide
-    // turn on a column (c_column_turn_15_*) pushes his AI point away and back at ~146 m/s above
-    // 30 FPS, so the game warps him (proxy error rescue) or he freezes before the jump down.
-    // While he is on a column and plays a slide turn (and 60 frames after) the frame rate is
-    // capped at 30, the same switch as the slow-motion fixes. Only this stage's Trico script.
-    if (s.applied_engine_fps.load() > 30 &&
-        name.ends_with("ai2/condor/stage/s14_condorclash.lua")) {
-        static constexpr std::string_view Anchor = "local dt   = info.dt";
-        const size_t at = patched.find(Anchor);
-        if (at == std::string::npos) {
-            return false;
-        }
-        patched.insert(at + Anchor.size(),
-                       " do local w=props.isColumnMovementMode and info.isPlayingSlideAnim"
-                       " if w then self._tlg_ch=60 elseif (self._tlg_ch or 0)>0 then self._tlg_ch=self._tlg_ch-1 end"
-                       " local c=(self._tlg_ch or 0)>0 if c~=(self._tlg_con or false) then self._tlg_con=c"
-                       " local f=(loadstring or load)('--TLGLOG column cap '..(c and 'on' or 'off')) if f then f() end"
-                       " end end");
-        std::printf("Lua: column jump fix (30 FPS during the column slide turn)\n");
         return true;
     }
     return false;
