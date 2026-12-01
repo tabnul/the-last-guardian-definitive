@@ -1045,7 +1045,9 @@ u64 PS4_SYSV_ABI ShadowAtlas(GuestHooks::MidContext* c) {
     // per-frame updates A4a-k, BeginRecording's queries and the flip stay once). Measures whether the render path (render thread, recorders, GPU) can
     // produce images faster than the coupled cadence: images a second = 2 x presents. Visual history (temporal resolve, fog, GPU particles) runs twice.
     if (twin) [[unlikely]] {
+        NativeRenderScene::SetExtraImage(true);
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Global(0x01c593d0))(rd, frame_data, main, rebuild_flag);
+        NativeRenderScene::SetExtraImage(false);
         Core::TestDelay::NoteTwin();
         Core::TestDelay::NoteImage();
     }

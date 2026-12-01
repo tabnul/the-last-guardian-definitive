@@ -293,6 +293,13 @@ std::atomic<u64> c_deferred_releases{0};
 void SetDeferConsume(bool defer) {
     t_defer_consume = defer;
 }
+/// Decoupling stage 1: an image that is not the tick's first. Tick-owned work in RenderScene (S10: the GPU particle simulation, its emitter
+/// uploads and group dispatches) runs for the tick's first image only; later images draw the simulated particles.
+thread_local bool t_extra_image = false;
+std::atomic<u64> c_s10_extra_skipped{0};
+void SetExtraImage(bool extra) {
+    t_extra_image = extra;
+}
 namespace {
 
 template <class T>
@@ -2111,6 +2118,10 @@ u64 PS4_SYSV_ABI ParticleSetup(GuestHooks::MidContext* c) {
         s10a_frames.fetch_add(1, std::memory_order_relaxed);
         return Global(0x01c60c79);
     };
+    if (t_extra_image) { // decoupling stage 1: the particles are simulated once a tick (by its first image)
+        c_s10_extra_skipped.fetch_add(1, std::memory_order_relaxed);
+        return skip();
+    }
     const u64 buffers = R<u64>(frame + 0x29de8);
     if (buffers == 0) {
         return skip();
@@ -4709,6 +4720,7 @@ nlohmann::json Report() {
                                   {"verify_frames", s3_verify_frames.load()}, {"verify_records", s3_verify_records.load()}, {"verify_exact", s3_verify_exact.load()},
                                   {"verify_close", s3_verify_close.load()}, {"verify_differ", s3_verify_differ.load()}, {"first_differ_offset", s3_first_differ_offset.load()}}},
             {"deferred_releases", c_deferred_releases.load()},
+            {"s10_extra_image_skipped", c_s10_extra_skipped.load()},
             {"s28_ui", {{"frames", s28_frames.load()}, {"list", s28_list.load()}, {"sprites", s28_sprites.load()}, {"released", s28_released.load()},
                         {"cleared", s28_cleared.load()}}},
             {"s27_overlay_lists", {{"frames", s27_frames.load()}, {"lists", s27_lists.load()}, {"spheres", s27_spheres.load()}}},
