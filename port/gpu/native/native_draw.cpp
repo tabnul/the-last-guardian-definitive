@@ -56,6 +56,7 @@
 #include "native/native_pass_loops.h"
 #include "native/native_scene_prepare.h"
 #include "native/native_physics.h"
+#include "native/native_physics_delay.h"
 #include "native/native_render_scene.h"
 #include "native/native_frame_start.h"
 #include "native/native_begin_recording.h"
@@ -12885,6 +12886,9 @@ u64 FindHandler(const std::string& name) {
         return reinterpret_cast<u64>(&NativeRenderFrame::MotionHistory);
     }
     if (const u64 h = NativePhysics::FindHandler(name.c_str()); h != 0) { // A15
+        return h;
+    }
+    if (const u64 h = NativePhysicsDelay::FindHandler(name.c_str()); h != 0) { // A15 delayed tasks
         return h;
     }
     if (const u64 h = NativeScenePrepare::FindHandler(name.c_str()); h != 0) { // A1b / A1c

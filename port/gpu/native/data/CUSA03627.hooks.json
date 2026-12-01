@@ -357,10 +357,24 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "PhysDelayGather",
+      "ghidra": "0x1254880",
+      "mode": "call",
+      "handler": "phys_delay_gather",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "K2_Gather",
       "ghidra": "0x1254880",
       "mode": "call",
       "handler": "k2_gather",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysDelayFrame",
+      "ghidra": "0x1255570",
+      "mode": "call",
+      "handler": "phys_delay_frame",
       "expect": "554889e541574156"
     },
     {
@@ -1953,6 +1967,27 @@
       "ghidra": "0x1256f90",
       "mode": "call",
       "handler": "phys_delay_ragdoll",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysDelayCollect",
+      "ghidra": "0x12558a0",
+      "mode": "call",
+      "handler": "phys_delay_collect",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysDelayAnim",
+      "ghidra": "0x1255c50",
+      "mode": "call",
+      "handler": "phys_delay_anim",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysDelayProxy",
+      "ghidra": "0x1256850",
+      "mode": "call",
+      "handler": "phys_delay_proxy",
       "expect": "554889e541574156"
     },
     {
