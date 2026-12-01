@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <x86intrin.h>
 #include <nlohmann/json.hpp>
 
@@ -273,6 +274,12 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
 // HavokWorkerThread, other = everything else. A mask of 0 (or ?off=1) = every logical CPU of the process. Test only.
 constexpr const char* LayoutGroups[] = {"render", "backend", "engine", "havok", "other"};
 std::array<std::atomic<u64>, 5> layout_mask{};
+// K6: thread priority by group (Windows THREAD_PRIORITY_*: -2 lowest .. 2 highest); kNoPrio = leave it. Each thread's own priority is kept from the
+// first change and given back by ?off=1.
+constexpr int kNoPrio = 100;
+std::array<std::atomic<int>, 5> layout_prio{kNoPrio, kNoPrio, kNoPrio, kNoPrio, kNoPrio};
+std::mutex prio_mutex;
+std::unordered_map<u32, int> prio_original;
 std::atomic<bool> layout_on{false};
 std::atomic<u64> c_layout_threads{0}, c_layout_applied{0};
 
@@ -291,9 +298,18 @@ void ApplyLayout() {
     u64 n = 0;
     for (const auto& [tid, name] : VideoCore::ThreadNames()) {
         const u64 m = layout_mask[GroupOf(name)].load(std::memory_order_relaxed);
-        if (const HANDLE h = OpenThread(THREAD_SET_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION, FALSE, tid); h != nullptr) {
+        const int pr = layout_prio[GroupOf(name)].load(std::memory_order_relaxed);
+        if (const HANDLE h = OpenThread(THREAD_SET_INFORMATION | THREAD_QUERY_INFORMATION, FALSE, tid); h != nullptr) {
             if (SetThreadAffinityMask(h, m != 0 ? static_cast<DWORD_PTR>(m & process) : process) != 0) {
                 ++n;
+            }
+            std::scoped_lock lock{prio_mutex};
+            if (pr != kNoPrio) {
+                prio_original.try_emplace(tid, GetThreadPriority(h));
+                SetThreadPriority(h, pr);
+            } else if (const auto it = prio_original.find(tid); it != prio_original.end()) {
+                SetThreadPriority(h, it->second); // back to its own priority
+                prio_original.erase(it);
             }
             CloseHandle(h);
         }
@@ -308,15 +324,24 @@ nlohmann::json LayoutEndpoint(const Core::DebugServer::Params& p) {
         for (auto& m : layout_mask) {
             m.store(0, std::memory_order_relaxed);
         }
+        for (auto& pr : layout_prio) {
+            pr.store(kNoPrio, std::memory_order_relaxed);
+        }
     }
     for (u32 g = 0; g < 5; ++g) {
         if (const auto it = p.find(LayoutGroups[g]); it != p.end()) {
             layout_mask[g].store(std::strtoull(it->second.c_str(), nullptr, 0), std::memory_order_relaxed);
         }
+        if (const auto it = p.find(std::string{"prio_"} + LayoutGroups[g]); it != p.end()) {
+            layout_prio[g].store(std::clamp(std::atoi(it->second.c_str()), -2, 2), std::memory_order_relaxed);
+        }
     }
     bool any = false;
     for (const auto& m : layout_mask) {
         any |= m.load(std::memory_order_relaxed) != 0;
+    }
+    for (const auto& pr : layout_prio) {
+        any |= pr.load(std::memory_order_relaxed) != kNoPrio;
     }
     if (p.size() != 0) {
         ApplyLayout(); // (also resets every thread to the process mask when all are 0)
@@ -327,6 +352,7 @@ nlohmann::json LayoutEndpoint(const Core::DebugServer::Params& p) {
     nlohmann::json j;
     for (u32 g = 0; g < 5; ++g) {
         j["masks"][LayoutGroups[g]] = fmt::format("{:#x}", layout_mask[g].load());
+        j["priority"][LayoutGroups[g]] = layout_prio[g].load() == kNoPrio ? nlohmann::json("own") : nlohmann::json(layout_prio[g].load());
     }
     j["on"] = layout_on.load();
     j["threads_set"] = c_layout_threads.load();
@@ -341,7 +367,7 @@ void RegisterEndpoint() {
                                     "sensitivity test delays: ?render=us&resolver=us&record=us&gpu=us&present=us&task=name@us+name@us, ?off=1; no arguments: the state",
                                     Endpoint);
         Core::DebugServer::Register("/test_layout",
-                                    "K1 thread layout test: ?render=mask&backend=mask&engine=mask&havok=mask&other=mask (logical CPU bits), ?off=1; no arguments: the state",
+                                    "K1 / K6 thread layout test: ?render=mask&backend=mask&engine=mask&havok=mask&other=mask (logical CPU bits), ?prio_<group>=-2..2 (thread priority), ?off=1; no arguments: the state",
                                     LayoutEndpoint);
         if (d_render.load() + d_resolver.load() + d_record.load() + d_gpu.load() + d_present.load() != 0 || !tasks_asked.empty()) {
             LOG_WARNING(Core, "TEST DELAY ON at start: render {} us, resolver {} us, record {} us, gpu {} us ({} MHz), present {} us, tasks '{}'", d_render.load(),
