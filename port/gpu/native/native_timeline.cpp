@@ -24,6 +24,8 @@
 #include "native/native_prof.h"
 #include "native/native_stall.h"
 #include "native/native_timeline.h"
+
+extern "C" void tlggpu_overlay_notice(const char* text, float seconds); // shim/tlggpu.cpp
 #include "native/shadps4/video_core/thread_usage.h"
 
 extern "C" size_t runtime_thread_names(uint64_t* os_tids, char (*names)[32], size_t max); // src/runtime.h
@@ -241,6 +243,9 @@ void WriteCapture(const std::string& tag) {
     }
     std::ofstream(base.string() + ".json") << j.dump(1);
     LOG_INFO(Render, "timeline capture '{}': {} events ({} lost) written to {}.bin", tag, count, lost, base.string());
+    if (tag.rfind("f9_", 0) == 0) { // the F9 key's capture (native_dev_keys.cpp): tell the player it is on disk
+        tlggpu_overlay_notice("Frame report saved", 4.0f);
+    }
 }
 } // namespace
 
