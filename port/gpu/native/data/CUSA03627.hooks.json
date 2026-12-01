@@ -3060,6 +3060,27 @@
       "mode": "call",
       "handler": "scene_draw_body",
       "expect": "554889e541574156"
+    },
+    {
+      "name": "A18FileTexture",
+      "ghidra": "0x2495f20",
+      "mode": "call",
+      "handler": "a18_file_texture",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "A18SkipZeroFill",
+      "ghidra": "0x249877b",
+      "mode": "mid",
+      "handler": "a18_skip_zero_fill",
+      "expect": "4c89f231db488b78"
+    },
+    {
+      "name": "A18PayloadRead",
+      "ghidra": "0x1c98527",
+      "mode": "mid",
+      "handler": "a18_payload_read",
+      "expect": "4c89e74889de89c9"
     }
   ]
 }

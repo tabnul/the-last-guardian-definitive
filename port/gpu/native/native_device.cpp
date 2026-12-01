@@ -23,6 +23,7 @@
 
 #include "common/logging/log.h"
 #include "common/path_util.h"
+#include "native/native_a18_phantom.h"
 #include "native/native_texture_version.h"
 #include "common/thread.h"
 #include "native/shadps4/core/guest_heap.h"
@@ -1605,6 +1606,9 @@ u64 PS4_SYSV_ABI GomallocAlloc(u64 heap, u64 size, u64 alignment, u64 type, u64 
 
 u64 PS4_SYSV_ABI GomallocFree(u64 heap, u64 address, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
     static const u64 original = Core::NativeMemory::Entry("GomallocFree");
+    if (Core::A18::PhantomFree(address)) { // A18 step 2: an address-less texture's address goes back to our range (no PS4 memory behind it)
+        return 0x8000000000000000ull;
+    }
     const u32 frames = DeferFrames();
     if (FreeHoldOn() && original != 0 && heap != 0 && address != 0) {
         u64 size = 0;

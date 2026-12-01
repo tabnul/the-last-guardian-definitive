@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Engine ownership plan A18 step 2: the address range of address-less textures (see native_a18_phantom.h).
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstdlib>
+#include <map>
+#include <mutex>
+#include <unordered_map>
+#include <nlohmann/json.hpp>
+
+#include "common/logging/log.h"
+#include "native/native_a18_phantom.h"
+
+namespace Core::A18 {
+namespace {
+
+constexpr u64 RangeBytes = 32ull << 30; // 32 GB of address space, nothing committed
+std::once_flag reserve_once;
+u64 range_base = 0, range_end = 0;
+std::mutex mutex;
+std::map<u64, u64> free_blocks;             // address -> size
+std::unordered_map<u64, u64> live_blocks;   // address -> size
+u64 live_bytes = 0, peak_bytes = 0;
+std::atomic<u64> c_allocs{0}, c_frees{0}, c_full{0}, c_memsets{0}, c_payloads{0}, c_payload_bytes{0}, c_payload_short{0}, c_uploads{0},
+    c_unmatched{0}, c_refused{0};
+std::atomic<u64> c_stage[5]{};
+thread_local bool t_file_texture = false;
+thread_local bool t_phantom_next = false;
+
+/// Reserves the range below 1 TB (a T# base holds 40 bits): the free hole the process has there (VirtualQuery) with the highest start, up to 32 GB of it
+/// (at least 4 GB). The emulator reserves most of the guest space, so fixed bases are not free.
+void Reserve() {
+    u64 best_base = 0, best_size = 0;
+    MEMORY_BASIC_INFORMATION info{};
+    for (u64 at = 0x10000; at < (1ull << 40) && VirtualQuery(reinterpret_cast<void*>(at), &info, sizeof(info)) != 0;
+         at = reinterpret_cast<u64>(info.BaseAddress) + info.RegionSize) {
+        if (info.State != MEM_FREE) {
+            continue;
+        }
+        const u64 start = (reinterpret_cast<u64>(info.BaseAddress) + 0xffff) & ~u64{0xffff};
+        const u64 end = std::min<u64>(reinterpret_cast<u64>(info.BaseAddress) + info.RegionSize, 1ull << 40) & ~u64{0xffff};
+        if (end > start && end - start >= (4ull << 30)) {
+            best_base = start, best_size = end - start; // the last (highest) hole wins
+        }
+    }
+    if (best_size != 0) {
+        const u64 size = std::min(best_size, RangeBytes);
+        const u64 base = best_base + best_size - size; // the top of the hole
+        if (void* p = VirtualAlloc(reinterpret_cast<void*>(base), size, MEM_RESERVE, PAGE_NOACCESS); p != nullptr) {
+            range_base = reinterpret_cast<u64>(p);
+            range_end = range_base + size;
+            free_blocks[range_base] = size;
+            LOG_INFO(Render_Vulkan, "A18: address-less texture range {:#x}..{:#x} reserved (nothing committed)", range_base, range_end);
+            return;
+        }
+    }
+    LOG_ERROR(Render_Vulkan, "A18: no free hole of 4 GB or more below 1 TB (largest high hole {:#x} + {:#x}): textures keep their guest memory", best_base, best_size);
+}
+
+} // namespace
+
+bool NoGuestOn() {
+    static const bool on = [] {
+        const char* e = std::getenv("TLG_VKB_A18_NO_GUEST");
+        return e != nullptr && e[0] == '1';
+    }();
+    return on;
+}
+
+bool IsPhantom(u64 address) {
+    return range_base != 0 && address >= range_base && address < range_end;
+}
+
+u64 PhantomAlloc(u64 size, u64 alignment) {
+    std::call_once(reserve_once, Reserve);
+    if (range_base == 0 || size == 0) {
+        return 0;
+    }
+    const u64 align = std::max<u64>(alignment, 256);
+    const u64 bytes = (size + 255) & ~u64{255};
+    std::scoped_lock lock{mutex};
+    for (auto it = free_blocks.begin(); it != free_blocks.end(); ++it) {
+        const u64 start = (it->first + align - 1) & ~(align - 1);
+        const u64 end = it->first + it->second;
+        if (start + bytes > end) {
+            continue;
+        }
+        const u64 block = it->first;
+        free_blocks.erase(it);
+        if (start > block) {
+            free_blocks[block] = start - block;
+        }
+        if (start + bytes < end) {
+            free_blocks[start + bytes] = end - (start + bytes);
+        }
+        live_blocks[start] = bytes;
+        live_bytes += bytes;
+        peak_bytes = std::max(peak_bytes, live_bytes);
+        c_allocs.fetch_add(1, std::memory_order_relaxed);
+        return start;
+    }
+    c_full.fetch_add(1, std::memory_order_relaxed);
+    return 0;
+}
+
+bool PhantomFree(u64 address) {
+    if (!IsPhantom(address)) {
+        return false;
+    }
+    std::scoped_lock lock{mutex};
+    const auto live = live_blocks.find(address);
+    if (live == live_blocks.end()) {
+        return true; // ours, already free (a double free is the engine's bug; nothing to undo)
+    }
+    u64 start = address, size = live->second;
+    live_bytes -= size;
+    live_blocks.erase(live);
+    // coalesce with the neighbours
+    if (auto next = free_blocks.find(start + size); next != free_blocks.end()) {
+        size += next->second;
+        free_blocks.erase(next);
+    }
+    if (auto prev = free_blocks.lower_bound(start); prev != free_blocks.begin()) {
+        --prev;
+        if (prev->first + prev->second == start) {
+            start = prev->first;
+            size += prev->second;
+            free_blocks.erase(prev);
+        }
+    }
+    free_blocks[start] = size;
+    c_frees.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+void SetFileTexture(bool on) {
+    t_file_texture = on;
+}
+bool FileTexture() {
+    return t_file_texture;
+}
+void SetPhantomNext(bool on) {
+    t_phantom_next = on;
+}
+bool TakePhantomNext() {
+    const bool was = t_phantom_next;
+    t_phantom_next = false;
+    return was;
+}
+
+void CountStage(int stage) {
+    c_stage[stage].fetch_add(1, std::memory_order_relaxed);
+}
+void CountMemsetSkipped() {
+    c_memsets.fetch_add(1, std::memory_order_relaxed);
+}
+void CountPayload(u64 bytes, bool whole) {
+    c_payloads.fetch_add(1, std::memory_order_relaxed);
+    c_payload_bytes.fetch_add(bytes, std::memory_order_relaxed);
+    if (!whole) {
+        c_payload_short.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+void CountUpload(bool matched) {
+    (matched ? c_uploads : c_unmatched).fetch_add(1, std::memory_order_relaxed);
+}
+void CountGuestReadRefused() {
+    c_refused.fetch_add(1, std::memory_order_relaxed);
+}
+
+nlohmann::json Report() {
+    nlohmann::json out;
+    out["on"] = NoGuestOn();
+    std::scoped_lock lock{mutex};
+    out["range"] = {range_base, range_end};
+    out["textures"] = {{"made", c_allocs.load()}, {"freed", c_frees.load()}, {"live", live_blocks.size()}, {"range_full", c_full.load()}};
+    out["guest_bytes_saved"] = {{"live", live_bytes}, {"peak", peak_bytes}};
+    out["zero_fills_skipped"] = c_memsets.load();
+    out["stages"] = {c_stage[0].load(), c_stage[1].load(), c_stage[2].load(), c_stage[3].load(), c_stage[4].load()};
+    out["payload_reads"] = {{"reads", c_payloads.load()}, {"bytes", c_payload_bytes.load()}, {"short", c_payload_short.load()}};
+    out["uploads"] = {{"from_payload", c_uploads.load()}, {"unmatched", c_unmatched.load()}, {"guest_reads_refused", c_refused.load()}};
+    return out;
+}
+
+} // namespace Core::A18

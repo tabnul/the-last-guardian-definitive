@@ -55,6 +55,7 @@
 #include "native/native_render_frame.h"
 #include "native/native_pass_loops.h"
 #include "native/native_scene_prepare.h"
+#include "native/native_a18_phantom.h"
 #include "native/native_physics.h"
 #include "native/native_render_scene.h"
 #include "native/native_frame_start.h"
@@ -11867,7 +11868,18 @@ u64 PS4_SYSV_ABI ResourceTextureInitAnnounced(u64 object, u64 a1, u64 a2, u64 a3
         });
         return 0x8000000000000000ull | (created_result & 0x7fffffffffffffffull);
     }
+    // A18 step 2: a file texture without the UAV flag that is a plain 2D texture (description a1: one layer + 0xc, one sample + 0x14, no UAV bind + 0x20 bit 0x80,
+    // not a cube / external memory + 0x28 bits 0x4 / 0x80000; no initial data a2) gets an address that owns no memory (native_a18_phantom.cpp)
+    if (Core::A18::NoGuestOn() && Core::A18::FileTexture()) {
+        Core::A18::CountStage(2);
+    }
+    if (Core::A18::NoGuestOn() && Core::A18::FileTexture() && a2 == 0 && a1 != 0 && Rd<u32>(a1, 0xc) == 1 && Rd<u32>(a1, 0x14) == 1 && (Rd<u32>(a1, 0x20) & 0x80) == 0 &&
+        (Rd<u32>(a1, 0x28) & (0x4 | 0x80000)) == 0) {
+        Core::A18::SetPhantomNext(true);
+        Core::A18::CountStage(3);
+    }
     const u64 result = reinterpret_cast<GuestFunction6>(original)(object, a1, a2, a3, a4, a5);
+    Core::A18::SetPhantomNext(false);
     Guarded([&]() -> u64 {
         NativeDevice::NoteTextureCreated(object); // note 114 (before its initial data is announced)
         const u64 memory = Rd<u64>(object, 0x30);
@@ -12315,6 +12327,58 @@ void Loaded(u64 buf, u64 len, bool gnf_payload = false) {
 }
 } // namespace FileLoads
 
+/// A18 step 2: call hook at JsTex_CreateResourceFromGnmTexture 0x02495f20 (device, GNF header, ..., out, flags r8): from the file loader's call (return 0x01c984c3) with
+/// flags without the UAV bit (0x80), the creation runs marked as a file texture (the 2D initialization then decides).
+u64 PS4_SYSV_ABI A18FileTexture(u64 a0, u64 a1, u64 a2, u64 a3, u64 flags, u64 a5, u64 ret) {
+    if (Core::A18::NoGuestOn()) {
+        Core::A18::CountStage(0);
+    }
+    if (!Core::A18::NoGuestOn() || ret != ImageBase() + (0x01c984c3 - 0x1000000) || (flags & 0x80) != 0) {
+        return 0;
+    }
+    static const u64 original = Core::GuestHooks::OriginalEntry("A18FileTexture");
+    if (original == 0) {
+        return 0;
+    }
+    Core::A18::CountStage(1);
+    Core::A18::SetFileTexture(true);
+    const u64 result = reinterpret_cast<GuestFunction6>(original)(a0, a1, a2, a3, flags, a5);
+    Core::A18::SetFileTexture(false);
+    return (1ull << 63) | (result & 0x7fffffffffffffffull);
+}
+/// A18 step 2: mid hook at 0x0249877b in JsTexture2D_Initialize (rax = the texture, its memory + 0x30): the zero fill (memset at 0x02498784) of an address-less
+/// texture is skipped (rbx = 0 as the code before the call sets it).
+u64 PS4_SYSV_ABI A18SkipZeroFill(Core::GuestHooks::MidContext* c) {
+    if (!Core::A18::IsPhantom(Rd<u64>(c->rax, 0x30))) {
+        return 0;
+    }
+    c->rbx = 0;
+    Core::A18::CountMemsetSkipped();
+    return ImageBase() + (0x02498789 - 0x1000000);
+}
+/// A18 step 2: mid hook at 0x01c98527, the argument setup of the loader's payload read (0x01c98536, file vtable + 0x18: file r12, rbx, the texture's memory rdx,
+/// bytes ecx; the size is kept at [rbp - 0x298] for the check after): for an address-less texture the file is read into a host buffer, our image gets its
+/// contents from it, and the registers and the size slot are as after the call (rax the read's result), continuing at 0x01c98539.
+u64 PS4_SYSV_ABI A18PayloadRead(Core::GuestHooks::MidContext* c) {
+    if (!Core::A18::IsPhantom(c->rdx)) {
+        return 0;
+    }
+    const u64 bytes = c->rcx & 0xffffffffull;
+    c->rdi = c->r12;
+    c->rsi = c->rbx;
+    c->rcx = bytes;
+    *reinterpret_cast<u64*>(c->rbp - 0x298) = bytes;
+    std::vector<u8> host(static_cast<size_t>(bytes));
+    const u64 read = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Rd<u64>(Rd<u64>(c->rdi, 0), 0x18))(c->rdi, c->rsi, reinterpret_cast<u64>(host.data()), bytes);
+    c->rax = read;
+    const bool whole = read == bytes;
+    Core::A18::CountPayload(read, whole);
+    if (whole) {
+        Core::Vkb::MemoryLoaded(c->rdx, bytes, true, host.data());
+    }
+    return ImageBase() + (0x01c98539 - 0x1000000);
+}
+
 u64 PS4_SYSV_ABI FileReadSync(u64 fs, u64 fh, u64 buf, u64 len, u64 a4, u64 a5, u64 ret) {
     const u64 original = Core::GuestHooks::OriginalEntry("FileReadSync");
     if (!Core::Vkb::On() || original == 0) {
@@ -12513,6 +12577,18 @@ u64 PS4_SYSV_ABI GpuAlloc(u64 device, u64 size, u64 alignment, u64 type, u64 a4,
     (void)ret;
     if (original == 0) {
         return 0;
+    }
+    if constexpr (Which == 0) {
+        // A18 step 2: the texture's memory is an address of our range, nothing allocated (the engine's live allocation count + 0x10098 still counts it)
+        if (Core::A18::NoGuestOn() && Core::A18::TakePhantomNext()) {
+            Core::A18::CountStage(4);
+            if (const u64 phantom = Core::A18::PhantomAlloc(size & 0xffffffffull, alignment & 0xffffffffull); phantom != 0) {
+                std::atomic_ref<u64>(*reinterpret_cast<u64*>(device + 0x10098)).fetch_add(1);
+                t_last_garlic_address = phantom;
+                t_last_garlic_size = size & 0xffffffffull;
+                return (1ull << 63) | phantom;
+            }
+        }
     }
     const u64 result = reinterpret_cast<GuestDraw6>(original)(device, size, alignment, type, a4, a5);
     if constexpr (Which == 0) {
@@ -13135,6 +13211,15 @@ u64 FindHandler(const std::string& name) {
     }
     if (name == "resource_texture_init_2d") {
         return reinterpret_cast<u64>(&ResourceTextureInitAnnounced<1>);
+    }
+    if (name == "a18_file_texture") { // A18 step 2 (native_a18_phantom.cpp)
+        return reinterpret_cast<u64>(&A18FileTexture);
+    }
+    if (name == "a18_skip_zero_fill") {
+        return reinterpret_cast<u64>(&A18SkipZeroFill);
+    }
+    if (name == "a18_payload_read") {
+        return reinterpret_cast<u64>(&A18PayloadRead);
     }
     if (name == "resource_texture_init_3d") {
         return reinterpret_cast<u64>(&ResourceTextureInitAnnounced<2>);

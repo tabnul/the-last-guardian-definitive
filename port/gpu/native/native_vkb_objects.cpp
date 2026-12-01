@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "native/vkb_core/vkb_device.h"
+#include "native/native_a18_phantom.h"
 #include "native/native_vkb_objects.h"
 #include "native/native_vkb_indexed.h"
 #include "native/native_gpu_read_trap.h"
@@ -1181,7 +1182,7 @@ void TextureCreated(const Object& texture) {
             image_at_address[texture.address] = texture.id;
         }
         fresh = img != nullptr && !known && !img->is_depth && (texture.bind & (BindRenderTarget | BindDepthStencil)) == 0 && texture.usage != UsageDynamic &&
-                texture.usage != UsageStaging;
+                texture.usage != UsageStaging && !A18::IsPhantom(texture.address); // A18 step 2: an address-less texture's contents come from its payload only
         if (fresh && !t_new_images.empty() && t_new_images.back().image == img->image) {
             fresh_image = t_new_images.back();
             t_new_images.pop_back(); // note 66: its upload leaves it in GENERAL
@@ -4058,6 +4059,7 @@ static void UploadCpuWritten(u64 texture_id, u32 subresource, std::span<const u8
     if (!On() || !device_ready) {
         return;
     }
+    bool phantom = false;
     vk::Image image{};
     vk::Format format{};
     u32 mips = 0, layers = 0;
@@ -4075,6 +4077,11 @@ static void UploadCpuWritten(u64 texture_id, u32 subresource, std::span<const u8
             BumpViewEpoch(); // note 46: A1 memo answers may change
         }
         image = img.image, format = img.format, mips = img.mips, layers = img.layers, layout = img.layout;
+        phantom = A18::IsPhantom(img.address);
+    }
+    if (phantom && payload.empty()) { // A18 step 2: its contents come only from its file payload
+        A18::CountGuestReadRefused();
+        return;
     }
     c_reupload_wanted.fetch_add(1, std::memory_order_relaxed);
     if (ContractCensusOn()) { // api-contract.md R9 (debug): our image's size against the engine's live T# (a moved texture's T# is rewritten to its logical size)
@@ -4101,11 +4108,15 @@ static void UploadCpuWritten(u64 texture_id, u32 subresource, std::span<const u8
             ContractNote("L5 cpu rewrite of a texture, in the stream");
         }
         if (Upload::TextureContentsInStream(texture_id, image, format, mips, layers, subresource, payload) ||
-            (!payload.empty() && Upload::TextureContentsInStream(texture_id, image, format, mips, layers, subresource))) {
+            (!payload.empty() && !phantom && Upload::TextureContentsInStream(texture_id, image, format, mips, layers, subresource))) {
             c_reupload_done.fetch_add(1, std::memory_order_relaxed);
             c_reupload_in_stream.fetch_add(1, std::memory_order_relaxed);
             return;
         }
+    }
+    if (phantom) { // A18 step 2: the payload upload failed and there is no guest memory to read instead
+        A18::CountGuestReadRefused();
+        return;
     }
     if (Upload::TextureContents(texture_id, image, format, mips, layers, layout, subresource)) {
         c_reupload_done.fetch_add(1, std::memory_order_relaxed);
@@ -4117,7 +4128,7 @@ void TextureCpuWritten(u64 texture_id, u32 subresource) {
 }
 
 std::atomic<u64> c_loaded_reads{0}, c_loaded_textures{0}, c_loaded_buffers{0}, c_gnf_matches{0};
-u32 MemoryLoaded(u64 address, u64 bytes, bool gnf_payload) {
+u32 MemoryLoaded(u64 address, u64 bytes, bool gnf_payload, const u8* data) {
     // the engine read a file straight into this memory (Fios, on its I/O thread): a texture there was copied before its data arrived (the probe volumes of the
     // lighting pass 0x775d0654 are streamed in after they are first bound: magenta / green / red ambient light, note 81); its image gets the contents again
     if (!On() || !device_ready || bytes == 0) {
@@ -4155,6 +4166,12 @@ u32 MemoryLoaded(u64 address, u64 bytes, bool gnf_payload) {
             if (img.address != 0 && !img.is_depth && !img.gpu_written && img.guest_bytes != 0 && img.address < address + bytes && address < img.address + img.guest_bytes) {
                 const bool whole_gnf = gnf_payload && img.type == vk::ImageType::e2D && img.layers == 1 &&
                                        img.address == address && img.guest_bytes <= bytes;
+                if (A18::IsPhantom(img.address)) { // A18 step 2: an address-less texture takes the whole payload or nothing (no guest memory to fall back on)
+                    A18::CountUpload(whole_gnf);
+                    if (!whole_gnf) {
+                        continue;
+                    }
+                }
                 ids.push_back({id, whole_gnf});
             }
         }
@@ -4163,7 +4180,7 @@ u32 MemoryLoaded(u64 address, u64 bytes, bool gnf_payload) {
         if (whole_gnf) {
             c_gnf_matches.fetch_add(1, std::memory_order_relaxed);
         }
-        const auto payload = whole_gnf ? std::span{reinterpret_cast<const u8*>(address), static_cast<size_t>(bytes)} : std::span<const u8>{};
+        const auto payload = whole_gnf ? std::span{data != nullptr ? data : reinterpret_cast<const u8*>(address), static_cast<size_t>(bytes)} : std::span<const u8>{};
         UploadCpuWritten(id, ~0u, payload);
     }
     c_loaded_textures.fetch_add(ids.size(), std::memory_order_relaxed);
@@ -4913,6 +4930,7 @@ nlohmann::json ObjectsReport() {
                           {"contents_uploaded", c_upload_done.load()},
                           {"upload", Upload::Report()},
                           {"a18_gnf_matches", c_gnf_matches.load()},
+                          {"a18_no_guest", A18::Report()},
                           {"device_buffers", {{"made", c_dev_buffers.load()}, {"failed", c_dev_failed.load()}, {"mb_live", c_dev_bytes.load() >> 20},
                                               {"destroyed", c_dev_destroyed.load()}, {"replaced_at_same_memory", c_dev_replaced.load()},
                                               {"no_initial_data", c_dev_no_initial.load()}, {"cpu_writes_copied", c_cpu_writes.load()},
