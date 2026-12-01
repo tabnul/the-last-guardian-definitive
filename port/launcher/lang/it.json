@@ -230,6 +230,8 @@
     "launcher.aa_no_xess": "XeSS non è disponibile qui (solo Windows, richiede libxess.dll): gira come FSR 3.1",
     "launcher.sharpening": "Nitidezza",
     "launcher.sharpening_hint": "Rende l'immagine più nitida. Con DLSS, FSR o TAA è la loro nitidezza (solo la scena); con Integrato è AMD CAS sull'immagine finale. Fino a 100% la nitidezza dell'upscaler stesso; ogni 100% in più aggiunge un passaggio (CAS si ferma a 100%). Predefinito 175%.",
+    "launcher.sharpening_enable": "Attiva nitidezza",
+    "launcher.sharpening_disable": "Disattiva nitidezza",
     "launcher.color_adjust": "Regolazioni colore",
     "launcher.color_brightness": "Luminosità (0 = invariata)",
     "launcher.color_contrast": "Contrasto (1 = invariato)",

@@ -230,6 +230,8 @@
     "launcher.aa_no_xess": "XeSS burada kullanılamaz (yalnızca Windows, libxess.dll gerekir): FSR 3.1 olarak çalışır",
     "launcher.sharpening": "Keskinleştirme",
     "launcher.sharpening_hint": "Görüntüyü keskinleştirir. DLSS, FSR veya TAA ile onların kendi keskinleştirmesidir (yalnızca sahne); Yerleşik ile son resimde AMD CAS'tır. %100'e kadar ölçekleyicinin kendi keskinleştirmesi; %100'ün üstündeki her %100 bir geçiş daha ekler (CAS %100'de durur). Varsayılan %175.",
+    "launcher.sharpening_enable": "Keskinleştirmeyi aç",
+    "launcher.sharpening_disable": "Keskinleştirmeyi kapat",
     "launcher.color_adjust": "Renk ayarları",
     "launcher.color_brightness": "Parlaklık (0 = değişmez)",
     "launcher.color_contrast": "Kontrast (1 = değişmez)",
