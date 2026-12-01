@@ -67,6 +67,8 @@ std::atomic<bool> no_cs_waw{false};
 // K7: the render side starts after the physics step
 std::atomic<bool> k7_on{false};
 std::atomic<u64> k7_cap_us{3000};
+std::atomic<u64> k7_offset_us{0}; ///< K7b: the render thread's BeginRecording starts this much later (yielding its core), 0 = off
+std::atomic<u64> c_k7_offsets{0};
 std::atomic<u32> id_phys_update{~0u}, id_phys_end{~0u}, id_begin_rec{~0u};
 std::atomic<bool> phys_active{false};
 std::atomic<u64> c_k7_gates{0}, c_k7_waits{0}, c_k7_wait_us{0}, c_k7_capped{0};
@@ -212,7 +214,7 @@ nlohmann::json ReportJson() {
     j["no_capture"] = no_capture.load();
     j["no_cs_waw"] = no_cs_waw.load();
     j["k7"] = {{"on", k7_on.load()}, {"cap_us", k7_cap_us.load()}, {"gates", c_k7_gates.load()}, {"waits", c_k7_waits.load()}, {"wait_us", c_k7_wait_us.load()},
-               {"capped", c_k7_capped.load()}, {"ids_known", id_phys_update.load() != ~0u && id_phys_end.load() != ~0u && id_begin_rec.load() != ~0u}};
+               {"capped", c_k7_capped.load()}, {"offset_us", k7_offset_us.load()}, {"offsets", c_k7_offsets.load()}, {"ids_known", id_phys_update.load() != ~0u && id_phys_end.load() != ~0u && id_begin_rec.load() != ~0u}};
     j["sema"] = SemaJson();
     j["skip_dispatch_below"] = skip_below.load();
     j["skipped_dispatches"] = c_skipped_dispatches.load();
@@ -233,6 +235,7 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
         no_capture.store(false, std::memory_order_relaxed);
         no_cs_waw.store(false, std::memory_order_relaxed);
         k7_on.store(false, std::memory_order_relaxed);
+        k7_offset_us.store(0, std::memory_order_relaxed);
         SetSemaSpin(0);
         skip_below.store(0, std::memory_order_relaxed);
         std::scoped_lock lock{task_names_mutex};
@@ -256,6 +259,7 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
         k7_on.store(it->second == "1", std::memory_order_relaxed);
     }
     set("k7_cap_us", k7_cap_us);
+    set("k7_offset_us", k7_offset_us);
     if (const auto it = p.find("sema_spin"); it != p.end()) {
         SetSemaSpin(std::strtoull(it->second.c_str(), nullptr, 10));
     }
@@ -496,7 +500,8 @@ void AtTaskStart(u32 id) {
         phys_active.store(true, std::memory_order_release);
         return;
     }
-    if (id != id_begin_rec.load(std::memory_order_relaxed) || !k7_on.load(std::memory_order_relaxed)) {
+    const u64 offset = k7_offset_us.load(std::memory_order_relaxed);
+    if (id != id_begin_rec.load(std::memory_order_relaxed) || (!k7_on.load(std::memory_order_relaxed) && offset == 0)) {
         return;
     }
     static thread_local int is_render = -1; // RenderDev_BeginRecording also runs on a worker for the query pass: only the render thread waits
@@ -512,6 +517,16 @@ void AtTaskStart(u32 id) {
     }
     if (is_render != 1) {
         return;
+    }
+    if (offset != 0) { // K7b: a fixed later start; the core is given away while waiting
+        const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(offset);
+        while (std::chrono::steady_clock::now() < until) {
+            std::this_thread::yield();
+        }
+        c_k7_offsets.fetch_add(1, std::memory_order_relaxed);
+        if (!k7_on.load(std::memory_order_relaxed)) {
+            return;
+        }
     }
     c_k7_gates.fetch_add(1, std::memory_order_relaxed);
     if (!phys_active.load(std::memory_order_acquire)) {
