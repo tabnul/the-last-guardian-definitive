@@ -414,10 +414,51 @@ local function Helmet(m)
   end
 end
 -- Field of view: every camera mode has its own GameCameraParam (Base_FovDeg 70 as shipped).
+-- gamecamera_param_ref is the live camera the game blends toward the current mode each frame:
+-- widening it too fed our own result back into the blend and the view grew on and on (#119).
+-- The game also copies widened params (the cutscene param at the title screen): a value we wrote
+-- keeps the game's value it came from (W), so a copy is not widened a second time.
+-- fresh: the game has just written its own value (OverwriteParam), it is the new base.
+local function FovOne(o,n,pct,fresh)
+  local W=B.fovw or {} B.fovw=W
+  local key='fov|'..n
+  local s,e=tostring(o.Base_FovDeg),B[key]
+  if fresh then B[key]={b=o.Base_FovDeg,w=s}
+  elseif W[s] and (not e or s~=e.w) then B[key]={b=W[s],w=s} end
+  Scale(o,key,'Base_FovDeg',pct)
+  if B[key] then W[tostring(o.Base_FovDeg)]=B[key].b end
+end
+-- The game makes camera params on the spot (a lever, Trico's jump: a clone filled from its tables
+-- by GameCamera.OverwriteParam); they are not in the list made at the area load, so the wrap
+-- widens each one right after the game fills it.
+local function FovWrap()
+  local G=GameCamera
+  if type(G)~='table' or type(G.OverwriteParam)~='function' or G.OverwriteParam==B.fovwf then return end
+  local orig=G.OverwriteParam
+  B.fovwf=function(modified,obj,...)
+    if type(obj)=='string' then obj=FindObject(obj) end
+    local before=obj and obj.Base_FovDeg
+    local r=orig(modified,obj,...)
+    local pct=B.fovpct
+    if obj and pct and pct~=100 and type(obj.Base_FovDeg)=='number' then
+      local ok,n=pcall(function() return obj:GetName() end)
+      if ok and type(n)=='string' and n~='gamecamera_param_ref' then
+        FovOne(obj,n,pct,obj.Base_FovDeg~=before)
+        B.fovc=(B.fovc or 0)+1
+      end
+    end
+    return r
+  end
+  G.OverwriteParam=B.fovwf
+end
 local function Fov(deg)
   if deg==70 and not B.fovd then return end
+  local pct=deg*100/70
+  B.fovpct=pct
+  FovWrap()
   for _,n in ipairs(Each('fovl','GameCameraParam','gamecamera_param')) do
-    Scale(FindObject(n),'fov|'..n,'Base_FovDeg',deg*100/70)
+    local o=FindObject(n)
+    if o and n~='gamecamera_param_ref' then FovOne(o,n,pct) end
   end
   B.fovd=deg~=70
 end
