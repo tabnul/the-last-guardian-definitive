@@ -115,6 +115,8 @@
 ///   TLG_CROSS_WAIT=0           the asynchronous stream waits for every graphics submission before its entry instead of the graphics ticks its accesses need (note 189)
 ///   TLG_ASC_LANE=0             queue 1 operations run in push order behind the graphics ones instead of in the compute lane (note 188)
 ///   TLG_COMPACT_TAKE=0         a hook-planned draw is taken with its whole record (binding list copy, register grouping, inputs hash) instead of its header and user data (note 186)
+///   TLG_VKB_SPLICE_AHEAD=0     the resolver waits at a worker pass's placeholder until the pass is made, instead of a runner thread taking it (2026-12-02, parallel-passes-research.md)
+///   TLG_VKB_PAR_GSPLIT=0       a G-buffer worker pass stays whole on one worker instead of two chunks (2026-12-02)
 ///   TLG_LEGACY_FILL_DOUBLING=1 our pattern fill copies the pattern once and doubles it (about 20 barriers, 2 ms a frame) instead of one dispatch of fill_pattern.comp (note 30)
 namespace Core::Legacy {
 
