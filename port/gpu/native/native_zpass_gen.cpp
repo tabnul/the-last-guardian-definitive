@@ -4914,7 +4914,7 @@ bool ParOn() { // default on under TLG_VKB since 2026-11-21 (owner play: heavies
 }
 std::atomic<u64> c_par_group_publish{0}; // P2: instance group binds made on the engine's thread at hand-overs
 constexpr size_t ParCtxBytes = 0x13100; // the device context's words our draw path reads (the highest: + 0x130e8)
-constexpr u32 ParSlots = 4;
+constexpr u32 ParSlots = 8; // (2026-12-02: 4 -> 8, room for the G-buffer chunks next to the cascade passes)
 // the render device's words the worker reads (the highest: the visibility lists at + 0x10988, 0x18 each, list index at + 0x10978): copied at the hand-over like the context.
 // The worker used to read the live render device after the engine's thread had moved on to its next pass (a cascade drawn with the next pass's setup: the sun's shadow
 // map wrong for a frame or two, owner play 2026-11-21)
@@ -5208,7 +5208,7 @@ void ParWorkerMain(u32 index) {
     }
 }
 std::array<std::array<std::atomic<u64>, 2>, 12> g_refuse{}; ///< ParKickG census: [reason][passes, batches]
-std::atomic<u64> c_gsplit{0}; ///< G-buffer passes split over two workers
+std::atomic<u64> c_gsplit{0}, c_gchunks{0}; ///< G-buffer passes split over the workers, their chunks
 constexpr u32 GSplitMinBatches = 64;
 void ParPublish() {
     ParState& ps = PS();
@@ -5234,6 +5234,7 @@ void ParPublish() {
         }
         out["gbuffer_kick_passes_batches"] = g;
         out["gbuffer_split_passes"] = c_gsplit.load();
+        out["gbuffer_split_chunks"] = c_gchunks.load();
     }
     DebugServer::Publish("par_zpass", std::move(out));
 }
@@ -5643,48 +5644,70 @@ bool ParKickG(u64 rd, u64 mode, u64 list, u64 args, u64 flags, u64 query_mode) {
     // 2026-12-02 (look-up view of the heaviest save: one worker walking ~3,500 draws was the frame's chain, the recorder waiting at its splice 6 ms a frame):
     // a large pass is split in two chunks of about equal primitives, each with its own copy slot taken here, before the hand-over below changes the context
     // (both chunks start from the pass's state), and its own splice placeholder, opened in order. The engine-visible end state stays the whole list's.
-    u32 slot2 = ParSlots;
-    if (Core::TestDelay::GSplit() && batches >= GSplitMinBatches && ParWorkers() >= 2) {
-        slot2 = ParSnapshot(ctx, rd);
-        if (slot2 != ParSlots && !ParCopyList(slot2, 0, list)) {
-            PS().busy[slot2].store(false, std::memory_order_release);
-            slot2 = ParSlots;
+    // N chunks (TLG_VKB_PAR_GCHUNKS / /test_delay?gchunks=N, at most the pass workers), cut at equal shares of the primitives
+    std::array<u32, 4> slots{slot, ParSlots, ParSlots, ParSlots};
+    u32 chunks = 1;
+    const u32 want = Core::TestDelay::GSplit() && batches >= GSplitMinBatches ? std::min<u32>({Core::TestDelay::GChunks(), ParWorkers(), 4u}) : 1u;
+    for (; chunks < want; ++chunks) {
+        const u32 extra = ParSnapshot(ctx, rd);
+        if (extra == ParSlots) {
+            break;
         }
-        if (slot2 != ParSlots) {
-            ParState::ListCopy& first = PS().lists[slot];
-            ParState::ListCopy& second = PS().lists[slot2];
-            const u32 count = static_cast<u32>(first.batches.size());
-            u64 total = 0;
-            std::vector<u32> weight(count, 1);
-            std::pair<std::vector<u32>*, const std::vector<u64>*> weigh{&weight, &first.batches}; // each batch weighs its primitive count
-            (void)NativeDraw::GuardedCall(
-                [](void* p) {
-                    auto* w = static_cast<std::pair<std::vector<u32>*, const std::vector<u64>*>*>(p);
-                    for (size_t i = 0; i < w->second->size(); ++i) {
-                        const u64 batch = (*w->second)[i];
-                        (*w->first)[i] = batch != 0 ? std::max<u32>(1, R<u16>(batch + 100)) : 1;
-                    }
-                },
-                &weigh);
-            for (const u32 w : weight) {
-                total += w;
+        if (!ParCopyList(extra, 0, list)) {
+            PS().busy[extra].store(false, std::memory_order_release);
+            break;
+        }
+        slots[chunks] = extra;
+    }
+    if (chunks > 1) {
+        const std::vector<u64> all = PS().lists[slot].batches;
+        const u32 count = static_cast<u32>(all.size());
+        std::vector<u32> weight(count, 1);
+        std::pair<std::vector<u32>*, const std::vector<u64>*> weigh{&weight, &all}; // each batch weighs its primitive count
+        (void)NativeDraw::GuardedCall(
+            [](void* p) {
+                auto* w = static_cast<std::pair<std::vector<u32>*, const std::vector<u64>*>*>(p);
+                for (size_t i = 0; i < w->second->size(); ++i) {
+                    const u64 batch = (*w->second)[i];
+                    (*w->first)[i] = batch != 0 ? std::max<u32>(1, R<u16>(batch + 100)) : 1;
+                }
+            },
+            &weigh);
+        u64 total = 0;
+        for (const u32 w : weight) {
+            total += w;
+        }
+        std::array<u32, 5> cut{};
+        cut[chunks] = count;
+        u64 acc = 0;
+        u32 i = 0;
+        for (u32 c = 1; c < chunks; ++c) {
+            for (; i < count && acc * chunks < total * c; ++i) {
+                acc += weight[i];
             }
-            u32 split_at = 0;
-            for (u64 acc = 0; split_at < count && acc * 2 < total; ++split_at) {
-                acc += weight[split_at];
+            cut[c] = i;
+        }
+        bool ok = true;
+        for (u32 c = 0; c < chunks; ++c) {
+            ok &= cut[c + 1] > cut[c];
+        }
+        if (!ok) {
+            for (u32 c = 1; c < chunks; ++c) {
+                PS().busy[slots[c]].store(false, std::memory_order_release);
+                slots[c] = ParSlots;
             }
-            if (split_at == 0 || split_at >= count) {
-                PS().busy[slot2].store(false, std::memory_order_release);
-                slot2 = ParSlots;
-            } else {
-                second.batches.erase(second.batches.begin(), second.batches.begin() + split_at);
-                const u64 second_array = reinterpret_cast<u64>(second.batches.data());
-                const u32 second_count = count - split_at;
-                std::memcpy(second.list.data(), &second_array, 8);
-                std::memcpy(second.list.data() + 8, &second_count, 4);
-                std::memcpy(first.list.data() + 8, &split_at, 4);
-                c_gsplit.fetch_add(1, std::memory_order_relaxed);
+            chunks = 1;
+        } else {
+            for (u32 c = 0; c < chunks; ++c) {
+                ParState::ListCopy& lc = PS().lists[slots[c]];
+                lc.batches.assign(all.begin() + cut[c], all.begin() + cut[c + 1]);
+                const u64 array = reinterpret_cast<u64>(lc.batches.data());
+                const u32 n = cut[c + 1] - cut[c];
+                std::memcpy(lc.list.data(), &array, 8);
+                std::memcpy(lc.list.data() + 8, &n, 4);
             }
+            c_gsplit.fetch_add(1, std::memory_order_relaxed);
+            c_gchunks.fetch_add(chunks, std::memory_order_relaxed);
         }
     }
     if (Core::TestDelay::GbufHalf()) [[unlikely]] { // bound test: half the batches
@@ -5761,14 +5784,11 @@ bool ParKickG(u64 rd, u64 mode, u64 list, u64 args, u64 flags, u64 query_mode) {
     task.mode = mode, task.list = list, task.args = args, task.flags = flags, task.query_mode = query_mode;
     task.view = ParGView;
     task.slot = slot;
-    if (slot2 != ParSlots) {
-        ParTask task2 = task;
-        ParSend(task);
-        task2.slot = slot2;
-        ParSend(task2);
-        return true;
+    for (u32 c = 0; c < chunks; ++c) { // in order: each chunk's splice placeholder opens after the one before
+        ParTask t = task;
+        t.slot = slots[c];
+        ParSend(t);
     }
-    ParSend(task);
     return true;
 }
 /// The engine's thread: hand the pass to the worker. False: nothing done (the caller runs the pass as before).

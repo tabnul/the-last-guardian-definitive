@@ -108,6 +108,8 @@ void XtickTag(u64 tag);
 [[nodiscard]] bool GbufHalf();
 /// The G-buffer worker pass split in two chunks for both pass workers (TLG_VKB_PAR_GSPLIT, default 1; /test_delay?gsplit=0|1 for the A/B)
 [[nodiscard]] bool GSplit();
+/// How many chunks a split G-buffer pass gets (TLG_VKB_PAR_GCHUNKS, default 2; /test_delay?gchunks=N; capped by the pass workers)
+[[nodiscard]] u32 GChunks();
 /// Extra frames test (/test_delay?xshots=N): the next N extra presents and N game presents each saved as a screenshot (user/screenshots/xshot_extra_K.png,
 /// xshot_real_K.png); called on the present thread right before a present, returns the path when this present is one of them
 [[nodiscard]] std::string XShotPath(bool extra);
