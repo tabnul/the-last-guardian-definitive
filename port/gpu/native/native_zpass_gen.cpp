@@ -5073,6 +5073,9 @@ void ParDone(const Target& t, const ParTask& task, u64 steps) {
 u64 ParListFor(u32 slot, bool desc);
 void ParWorkG(ParTask& task, u32 index) {
     ParState& ps = PS();
+    if (Core::TestDelay::GSkip()) [[unlikely]] { // bound test: no walk, no jobs (the caller still closes the placeholder and frees the slot)
+        return;
+    }
     GPlan plan;
     plan.mode = static_cast<u32>(task.mode);
     plan.flags = static_cast<u32>(task.flags);
@@ -5654,6 +5657,13 @@ bool ParKickG(u64 rd, u64 mode, u64 list, u64 args, u64 flags, u64 query_mode) {
     // 2026-12-02 (look-up view of the heaviest save: one worker walking ~3,500 draws was the frame's chain, the recorder waiting at its splice 6 ms a frame):
     // a large pass is split in two chunks of about equal primitives, each with its own copy slot taken here, before the hand-over below changes the context
     // (both chunks start from the pass's state), and its own splice placeholder, opened in order. The engine-visible end state stays the whole list's.
+    if (Core::TestDelay::GbufHalf()) [[unlikely]] { // bound test: half the batches
+        ParState::ListCopy& lc = PS().lists[slot];
+        u32 n;
+        std::memcpy(&n, lc.list.data() + 8, 4);
+        n /= 2;
+        std::memcpy(lc.list.data() + 8, &n, 4);
+    }
     // N chunks (TLG_VKB_PAR_GCHUNKS / /test_delay?gchunks=N, at most the pass workers), cut at equal shares of the primitives
     std::array<u32, 4> slots{slot, ParSlots, ParSlots, ParSlots};
     u32 chunks = 1;
@@ -5670,7 +5680,14 @@ bool ParKickG(u64 rd, u64 mode, u64 list, u64 args, u64 flags, u64 query_mode) {
         slots[chunks] = extra;
     }
     if (chunks > 1) {
-        const std::vector<u64> all = PS().lists[slot].batches;
+        std::vector<u64> all = PS().lists[slot].batches;
+        {
+            u32 listed; // (the half bound test shortens the copy's count, not its vector)
+            std::memcpy(&listed, PS().lists[slot].list.data() + 8, 4);
+            if (listed < all.size()) {
+                all.resize(listed);
+            }
+        }
         const u32 count = static_cast<u32>(all.size());
         std::vector<u32> weight(count, 1);
         std::pair<std::vector<u32>*, const std::vector<u64>*> weigh{&weight, &all}; // each batch weighs its primitive count
@@ -5719,13 +5736,6 @@ bool ParKickG(u64 rd, u64 mode, u64 list, u64 args, u64 flags, u64 query_mode) {
             c_gsplit.fetch_add(1, std::memory_order_relaxed);
             c_gchunks.fetch_add(chunks, std::memory_order_relaxed);
         }
-    }
-    if (Core::TestDelay::GbufHalf()) [[unlikely]] { // bound test: half the batches
-        ParState::ListCopy& lc = PS().lists[slot];
-        u32 n;
-        std::memcpy(&n, lc.list.data() + 8, 4);
-        n /= 2;
-        std::memcpy(lc.list.data() + 8, &n, 4);
     }
     g_refuse[11][0].fetch_add(1, std::memory_order_relaxed); // taken
     g_refuse[11][1].fetch_add(batches, std::memory_order_relaxed);

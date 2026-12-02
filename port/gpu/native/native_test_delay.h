@@ -106,6 +106,8 @@ void XtickTag(u64 tag);
 [[nodiscard]] u32 ExtraStill();
 /// Bound test (/test_delay?gbuf_half=1): the G-buffer pass a worker takes gets only the first half of its batches (wrong picture: measures the walk's cost on the chain)
 [[nodiscard]] bool GbufHalf();
+/// Bound test (/test_delay?gskip=1): the G-buffer worker passes make no jobs (the walk skipped; placeholders still opened and closed; wrong picture)
+[[nodiscard]] bool GSkip();
 /// The G-buffer worker pass split in two chunks for both pass workers (TLG_VKB_PAR_GSPLIT, default 1; /test_delay?gsplit=0|1 for the A/B)
 [[nodiscard]] bool GSplit();
 /// How many chunks a split G-buffer pass gets (TLG_VKB_PAR_GCHUNKS, default 2; /test_delay?gchunks=N; capped by the pass workers)

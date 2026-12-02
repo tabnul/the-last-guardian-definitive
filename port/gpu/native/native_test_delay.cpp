@@ -103,6 +103,7 @@ std::array<std::atomic<u64>, 2> xcensus_images{};
 std::atomic<bool> job_times_on{false};
 std::atomic<u32> xshots_extra{0}, xshots_real{0}, xshots_total{0};
 std::atomic<bool> gbuf_half{false};
+std::atomic<bool> gskip{false};
 std::atomic<u32> gchunks{[] { const char* e = std::getenv("TLG_VKB_PAR_GCHUNKS"); return e != nullptr ? static_cast<u32>(std::atoi(e)) : 2u; }()};
 std::atomic<bool> gsplit{[] { const char* e = std::getenv("TLG_VKB_PAR_GSPLIT"); return e == nullptr || e[0] != '0'; }()};
 std::atomic<u32> extra_still{[] { const char* e = std::getenv("TLG_EXTRA_FRAMES_STILL"); return e != nullptr ? static_cast<u32>(std::atoi(e)) : 0u; }()};
@@ -533,6 +534,9 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     }
     if (const auto it = p.find("gsplit"); it != p.end()) {
         gsplit.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("gskip"); it != p.end()) {
+        gskip.store(it->second == "1", std::memory_order_relaxed);
     }
     if (const auto it = p.find("gbuf_half"); it != p.end()) {
         gbuf_half.store(it->second == "1", std::memory_order_relaxed);
@@ -1148,6 +1152,10 @@ u32 GChunks() {
 
 bool GSplit() {
     return gsplit.load(std::memory_order_relaxed);
+}
+
+bool GSkip() {
+    return gskip.load(std::memory_order_relaxed);
 }
 
 bool GbufHalf() {
