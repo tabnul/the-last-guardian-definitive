@@ -1272,18 +1272,44 @@ u32 SplitJobs() {
 }
 } // namespace
 
+namespace {
+std::vector<std::unique_ptr<Job>> TakeReleased(u32 queue);
+void AddToSubmission(std::unique_ptr<Job> job);
+void RunJob(Job& job, bool lock_held = false);
+} // namespace
+
 extern std::atomic<void (*)(u32)> g_before_enqueue; // R3b (defined at Enqueue)
 thread_local u32 t_submit_source = 0; ///< D4-10 counts: who asked for the submit being closed (Submit's `source`)
-u64 Submit(u32 source) {
-    t_submit_source = source;
+namespace {
+struct Snapshot;
+void FillSnapshot(Snapshot* out);
+u64 SubmitImpl(u32 queue, Snapshot* snap) {
+    t_submit_source = queue == 0 ? 1u : (queue <= 64 ? 2u : 0u); // D4-10 counts: 1 graphics submit, 2 async compute submit, 0 other
     if (auto* hook = g_before_enqueue.load(std::memory_order_acquire)) {
         hook(~0u); // R3b: the open batch belongs to this submission
     }
     if (Recorders() > 1 && on_recorder && t_rec == &shared_rec) {
+        for (std::unique_ptr<Job>& job : TakeReleased(queue)) { // issue 74: the queue's held jobs, in stream order (their Prepare ran in stream order)
+            AddToSubmission(std::move(job));
+        }
+        if (snap != nullptr) {
+            FillSnapshot(snap);
+        }
         return CloseSubmission(); // R4a: on the resolver (the engine's submit job)
     }
     std::scoped_lock lock{mutex};
+    for (std::unique_ptr<Job>& job : TakeReleased(queue)) { // issue 74: the single recorder / the direct path: recorded now, in stream order
+        RunJob(*job, true);
+    }
+    if (snap != nullptr) {
+        FillSnapshot(snap);
+    }
     return SubmitLocked();
+}
+} // namespace
+
+u64 Submit(u32 queue) {
+    return SubmitImpl(queue, nullptr);
 }
 
 namespace {
@@ -1466,12 +1492,14 @@ void CopyInStream(vk::Buffer source, u64 source_offset, vk::Buffer destination, 
 }
 
 namespace {
-void RunJob(Job& job) {
+std::atomic<u64> c_held_at_split{0};
+size_t HeldCount();
+void RunJob(Job& job, bool lock_held) {
     t_job_census_tag = job.census_tag, t_job_census_program = job.census_program;
     if (job.locked || !job.transitions.empty()) {
         const bool shared = t_rec == &shared_rec; // R4a: a recording thread's state is its own (no lock; its submission is cut by the resolver)
         std::unique_lock lock{mutex, std::defer_lock};
-        if (shared) {
+        if (shared && !lock_held) {
             lock.lock();
         }
         const vk::CommandBuffer cmd = Begin();
@@ -1507,6 +1535,7 @@ void RunJob(Job& job) {
             if (const u32 split = SplitJobs(); shared && split != 0 && (t_rec->jobs_in_cmd += job.weight) >= split && !t_rec->query_open) {
                 (void)SubmitLocked(); // its records (none: the engine's fences go with the engine's submits) need nothing
                 c_splits.fetch_add(1, std::memory_order_relaxed);
+                c_held_at_split.fetch_add(HeldCount(), std::memory_order_relaxed); // issue 74: held work stays out of a split (the mutex is held)
             }
             return;
         }
@@ -1557,6 +1586,223 @@ std::atomic<u64> c_r4a_submissions{0}, c_r4a_jobs{0}, c_r4a_transition_jobs{0}, 
 struct TransitionJob final : Job {
     void Run(vk::CommandBuffer) override {}
 };
+
+/// Issue 74 (TLG_VKB_RELEASE_AT_SUBMIT, default on; =0: every cut sends all work made so far, as before). The stream is one list of jobs in call order, cut into GPU
+/// submissions at the game's submits of its queues and every TLG_VKB_SPLIT jobs. Before, every cut sent all of it: an async compute submit (or a split) also sent
+/// device context work the game had not submitted yet, and the GPU read data the game still writes between its call and its graphics submit (the still walls' light
+/// list, issue 74). Now a job of a game queue (Job::queue) is held until the game's submit of that queue, then goes in stream order; work of no queue goes at the
+/// next cut. The game's GPU waits between its queues are kept: a queue's held work behind a wait for a label (NoteWait) whose signal (NoteSignal, earlier in the
+/// stream) is still held stays held until that signal has gone, as the console's queue stops at the wait. A split cuts only released work. Each held job's Prepare
+/// (its late buffer lookups) still runs in stream order, where it is made: our tables follow the engine's deletions in that order (R2a). Its layout changes go into
+/// the stream at once (images keep one layout: later work of another queue may use the image). Nothing of ours waits on held work: a held job has no timeline value
+/// until it is in a submission. The R4a path: the resolver's (no lock). The single recorder and the direct path: under `mutex`.
+bool ReleaseAtSubmitOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_RELEASE_AT_SUBMIT"); return e == nullptr || e[0] != '0'; }();
+    return on;
+}
+constexpr u8 MarkSignal = 1, MarkWait = 2;
+struct MarkJob final : Job {
+    void Run(vk::CommandBuffer) override {}
+    u64 label{};
+};
+u64 LabelOf(const Job& job) {
+    return static_cast<const MarkJob&>(job).label;
+}
+struct Held {
+    std::unique_ptr<Job> job;
+    u64 graphics_cut; ///< the graphics submits that released before it was held
+    u64 seq;          ///< the game's submit of its queue that released it (its number, per queue); 0: not yet
+};
+std::deque<Held> held;
+std::array<u32, 65> held_count{};          ///< held entries per queue
+std::unordered_map<u64, u32> held_signals; ///< held signal marks per label
+std::array<u64, 65> submit_seq{};          ///< the game's submits per queue
+/// After a cut: per queue, the oldest submit whose work is still held (behind a wait; ~0: none), and the number of the submit just made
+struct Snapshot {
+    std::array<u64, 65> oldest_waiting;
+    u64 seq;
+};
+Snapshot snapshot{};
+u64 graphics_cuts = 0;
+/// A compute queue's job still held at the second graphics submit after it was held goes then (our objects are destroyed three graphics submits after their delete);
+/// more than MaxHeld held jobs: all go at once. Both are counted (released_early) and should never happen.
+constexpr size_t MaxHeld = 1u << 17;
+std::atomic<u64> c_held{0}, c_held_most{0}, c_released{0}, c_held_at_compute_cut{0}, c_held_at_graphics_cut{0}, c_released_early{0}, c_submit_no_queue{0};
+std::atomic<u64> c_signals_held{0}, c_waits_held{0}, c_wait_blocks{0}, c_done_later{0}, c_done_later_most_jobs{0}, c_wait_before_signal{0}, c_flip_graphics_waiting{0};
+std::atomic<bool> graphics_waiting{false}; ///< after the last cut: submitted device context work is still held behind a wait
+std::array<std::atomic<u64>, 65> c_held_by_queue{};
+size_t HeldCount() {
+    return held.size();
+}
+bool Holds(const Job& job) {
+    return ReleaseAtSubmitOn() && (job.locked || job.mark != 0) && job.queue <= 64;
+}
+void WarnEarly(const char* why) {
+    static std::atomic<bool> warned{false};
+    if (!warned.exchange(true)) {
+        LOG_WARNING(Render_Vulkan, "vkb: held work of a game queue went to the GPU before that queue's submit ({}; counted: stream.release_at_submit.released_early)", why);
+    }
+}
+void Forget(const Job& job) {
+    --held_count[job.queue];
+    if (job.mark == MarkSignal) {
+        if (const auto it = held_signals.find(LabelOf(job)); it != held_signals.end() && --it->second == 0) {
+            held_signals.erase(it);
+        }
+    }
+}
+/// The jobs to send now, in stream order: every submitted job whose queue is not stopped at a wait for a label with a held signal before it
+std::vector<std::unique_ptr<Job>> Pump() {
+    std::vector<std::unique_ptr<Job>> out;
+    for (;;) {
+        std::array<bool, 65> stopped{};
+        std::unordered_map<u64, u32> signals_before; ///< held signals passed so far in this walk
+        bool signal_went = false, wait_stopped = false;
+        std::deque<Held> keep;
+        for (Held& h : held) {
+            const Job& j = *h.job;
+            const u8 q = j.queue;
+            if (!stopped[q] && h.seq != 0) {
+                if (j.mark == MarkWait) {
+                    if (!signals_before.contains(LabelOf(j))) {
+                        if (held_signals.contains(LabelOf(j))) {
+                            c_wait_before_signal.fetch_add(1, std::memory_order_relaxed); // the label's held signal was made after the wait (not modelled: counted)
+                        }
+                        Forget(j); // its signal has gone: the wait is met
+                        continue;
+                    }
+                    stopped[q] = true;
+                    wait_stopped = true;
+                    c_wait_blocks.fetch_add(1, std::memory_order_relaxed);
+                } else {
+                    Forget(j);
+                    if (j.mark == MarkSignal) {
+                        signal_went = true;
+                    } else {
+                        out.push_back(std::move(h.job));
+                        c_released.fetch_add(1, std::memory_order_relaxed);
+                    }
+                    continue;
+                }
+            }
+            stopped[q] = true; // the queue's later work keeps its place behind this
+            if (h.job->mark == MarkSignal) {
+                ++signals_before[LabelOf(*h.job)];
+            }
+            keep.push_back(std::move(h));
+        }
+        held.swap(keep);
+        if (!signal_went || !wait_stopped) {
+            return out;
+        }
+    }
+}
+/// At the game's submit of `queue`: its held work (and a compute queue's work held over a graphics submit, at the next one) is submitted; what can go, in order
+std::vector<std::unique_ptr<Job>> TakeReleased(u32 queue) {
+    if (queue > 64) {
+        c_submit_no_queue.fetch_add(1, std::memory_order_relaxed); // a cut that is no game submit releases nothing
+        return {};
+    }
+    const bool graphics = queue == Core::Vkb::GraphicsQueue;
+    if (graphics) {
+        ++graphics_cuts;
+    }
+    snapshot.seq = ++submit_seq[queue];
+    snapshot.oldest_waiting.fill(~0ull);
+    if (held.empty()) {
+        graphics_waiting.store(false, std::memory_order_release);
+        return {};
+    }
+    u64 left = 0;
+    for (Held& h : held) {
+        if (h.seq != 0) {
+            continue;
+        }
+        if (h.job->queue == queue) {
+            h.seq = snapshot.seq;
+        } else if (graphics && graphics_cuts - h.graphics_cut >= 2) {
+            h.seq = ++submit_seq[h.job->queue]; // as if its queue had submitted
+            c_released_early.fetch_add(1, std::memory_order_relaxed);
+            WarnEarly("a compute queue's work held over a graphics submit");
+        } else {
+            ++left;
+        }
+    }
+    (graphics ? c_held_at_graphics_cut : c_held_at_compute_cut).fetch_add(left, std::memory_order_relaxed);
+    std::vector<std::unique_ptr<Job>> out = Pump();
+    for (const Held& h : held) {
+        if (h.seq != 0) {
+            snapshot.oldest_waiting[h.job->queue] = std::min(snapshot.oldest_waiting[h.job->queue], h.seq);
+        }
+    }
+    graphics_waiting.store(snapshot.oldest_waiting[Core::Vkb::GraphicsQueue] != ~0ull, std::memory_order_release);
+    return out;
+}
+/// Holds `job` (work or a mark); true: taken. `emit` sends a job now (the layout changes of a held job, and everything when too much is held).
+template <class Emit>
+bool Hold(std::unique_ptr<Job>& job, Emit&& emit) {
+    if (!Holds(*job)) {
+        return false;
+    }
+    if (!job->transitions.empty()) {
+        auto t = std::make_unique<TransitionJob>();
+        t->locked = false;
+        t->transitions.swap(job->transitions);
+        emit(std::move(t));
+    }
+    const u8 q = job->queue;
+    if (job->mark == MarkSignal) {
+        if (held_count[q] == 0) {
+            job.reset(); // the queue's work before it has gone: the signal has too
+            return true;
+        }
+        ++held_signals[LabelOf(*job)];
+        c_signals_held.fetch_add(1, std::memory_order_relaxed);
+    } else if (job->mark == MarkWait) {
+        if (!held_signals.contains(LabelOf(*job))) {
+            job.reset(); // no signal of the label is held: met at once
+            return true;
+        }
+        c_waits_held.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        c_held_by_queue[q].fetch_add(1, std::memory_order_relaxed);
+        c_held.fetch_add(1, std::memory_order_relaxed);
+    }
+    ++held_count[q];
+    held.push_back({std::move(job), graphics_cuts, 0});
+    if (held.size() > c_held_most.load(std::memory_order_relaxed)) {
+        c_held_most.store(held.size(), std::memory_order_relaxed);
+    }
+    if (held.size() >= MaxHeld) {
+        WarnEarly("too much held work");
+        std::deque<Held> all;
+        all.swap(held);
+        held_count.fill(0);
+        held_signals.clear();
+        for (Held& h : all) {
+            c_released_early.fetch_add(1, std::memory_order_relaxed); // a job sent, or a signal / wait mark given up
+            if (h.job->mark == 0) {
+                emit(std::move(h.job));
+            }
+        }
+    }
+    return true;
+}
+void FillSnapshot(Snapshot* out) {
+    *out = snapshot;
+}
+/// The single recorder and the direct path
+bool HoldDirect(std::unique_ptr<Job>& job) {
+    if (!Holds(*job)) {
+        if (job->mark != 0) {
+            job.reset(); // a mark with the switch off: nothing (its layout changes: none, marks are made outside the engine's calls that set them)
+            return true;
+        }
+        return false;
+    }
+    std::scoped_lock lock{mutex};
+    return Hold(job, [](std::unique_ptr<Job> j) { RunJob(*j, true); });
+}
 void FlushBatch() {
     if (batch.empty() || open_worker == nullptr) {
         return;
@@ -1656,11 +1902,20 @@ void AddToSubmission(std::unique_ptr<Job> job) {
     if (const u32 split = SplitJobs(); counts && split != 0 && (open_jobs += weight) >= split && !open_query) {
         (void)CloseSubmission();
         c_splits.fetch_add(1, std::memory_order_relaxed);
+        c_held_at_split.fetch_add(held.size(), std::memory_order_relaxed); // issue 74: held work stays out of a split
     } else if (batch.size() >= 32) {
         FlushBatch();
     }
 }
 void Resolve(std::unique_ptr<Job> job) {
+    if (job->mark != 0) { // issue 74: a signal or wait of a game queue (no GPU work)
+        (void)Hold(job, [](std::unique_ptr<Job> j) {
+            if (j->locked || !j->transitions.empty()) {
+                AddToSubmission(std::move(j));
+            }
+        });
+        return;
+    }
     if (!job->locked || !job->transitions.empty()) {
         HoldForRunners();
     }
@@ -1682,6 +1937,17 @@ void Resolve(std::unique_ptr<Job> job) {
     t_preparing = job.get();
     job->Prepare();
     t_preparing = nullptr;
+    if (Hold(job, [](std::unique_ptr<Job> j) {
+            if (!j->locked && j->transitions.empty()) {
+                return;
+            }
+            if (!j->locked) {
+                c_r4a_transition_jobs.fetch_add(1, std::memory_order_relaxed);
+            }
+            AddToSubmission(std::move(j));
+        })) {
+        return; // issue 74: until the game's submit of its queue
+    }
     AddToSubmission(std::move(job));
 }
 void WorkerThread(u32 index) {
@@ -1920,7 +2186,7 @@ void RecorderThread() {
                     for (auto& inner : take) {
                         if (Recorders() > 1) {
                             Resolve(std::move(inner));
-                        } else {
+                        } else if (!HoldDirect(inner)) { // issue 74: held until the game's submit of its queue
                             RunJob(*inner);
                         }
                     }
@@ -1948,6 +2214,9 @@ void RecorderThread() {
         if (Recorders() > 1) {
             Resolve(std::move(job));
             continue;
+        }
+        if (HoldDirect(job)) {
+            continue; // issue 74: until the game's submit of its queue
         }
         if (!RecTimesOn()) {
             RunJob(*job);
@@ -2073,15 +2342,60 @@ void CloseSplice(Splice* splice) {
         delete splice;
     }
 }
+namespace {
+/// Issue 74: the kinds of work only a game queue's call makes (a draw, dispatch, copy, clear, fill or query); made outside such a call, it is counted
+std::array<std::atomic<u64>, static_cast<u32>(Work::Count) + 1> c_untagged{}; ///< [Count]: a query
+std::atomic<u64> c_unknown_queue{0};
+bool QueueWork(const Job& job) {
+    switch (job.work) {
+    case Work::Draw: case Work::Dispatch: case Work::Copy: case Work::Clear: case Work::CopyBuffer: case Work::CopyGds: case Work::Fill:
+        return true;
+    default:
+        return job.query != 0;
+    }
+}
+/// The job's queue: the one whose call made it. Unlocked jobs (submits, deletions, the objects tick) and our copies of what the CPU wrote have none.
+/// The queue was taken where the job was made (Job::queue): a draw batch made at its first draw and enqueued at a later call keeps its draws' queue.
+void TagQueue(Job& job) {
+    if (job.mark != 0 || job.splice || !ReleaseAtSubmitOn()) {
+        return; // a mark: its queue is set where it is made; a splice placeholder: its jobs carry their own; switch off: nothing is held
+    }
+    if (!job.locked || job.work == Work::Upload || job.work == Work::UploadInitial || job.work == Work::UploadCpuWritten) {
+        job.queue = Core::Vkb::NoQueue;
+        return;
+    }
+    const u8 q = job.queue;
+    if (q <= 64) {
+        return;
+    }
+    job.queue = Core::Vkb::NoQueue;
+    if (q == Core::Vkb::UnknownQueue) {
+        c_unknown_queue.fetch_add(1, std::memory_order_relaxed);
+    } else if (QueueWork(job)) {
+        c_untagged[job.query != 0 ? static_cast<u32>(Work::Count) : static_cast<u32>(job.work)].fetch_add(1, std::memory_order_relaxed);
+    } else {
+        return;
+    }
+    static std::atomic<bool> warned{false};
+    if (!warned.exchange(true)) {
+        LOG_WARNING(Render_Vulkan, "vkb: {} work made outside a hook that names its game queue goes to the GPU at the next cut (issue 74; counted: stream.release_at_submit.{})",
+                    q == Core::Vkb::UnknownQueue ? "a compute context's (queue not read)" : "a draw, dispatch, copy, clear, fill or query's",
+                    q == Core::Vkb::UnknownQueue ? "unknown_queue" : "untagged");
+    }
+}
+} // namespace
 void EnqueueImpl(std::unique_ptr<Job> job) {
     if (Core::TestDelay::OwnCensusOn()) [[unlikely]] {
         job->census_tag = Core::TestDelay::OwnJobTag(), job->census_program = Core::TestDelay::OwnJobProgram();
     } else {
         job->census_tag = 0;
     }
-    job->transitions.swap(pending_transitions);
-    pending_transitions.clear();
+    if (job->mark == 0) { // issue 74: a mark carries no layout change (the next job does)
+        job->transitions.swap(pending_transitions);
+        pending_transitions.clear();
+    }
     c_jobs.fetch_add(1, std::memory_order_relaxed);
+    TagQueue(*job); // issue 74 (before a splice takes it: its queue was taken where it was made)
     if (t_mover) { // issue 130: the heap mover's copies ahead of every draw made after its swap
         if (PushToOldestSplice(job)) {
             c_mover_into_splice.fetch_add(1, std::memory_order_relaxed);
@@ -2099,7 +2413,9 @@ void EnqueueImpl(std::unique_ptr<Job> job) {
         return;
     }
     if (!RecorderOn()) {
-        RunJob(*job);
+        if (!HoldDirect(job)) {
+            RunJob(*job);
+        }
         return;
     }
     static std::once_flag started;
@@ -2121,6 +2437,69 @@ void EnqueueImpl(std::unique_ptr<Job> job) {
     }
 }
 
+namespace {
+struct PendingDone {
+    u32 queue;
+    u64 seq;
+    std::function<void(u64)> done;
+};
+std::mutex done_mutex;
+std::deque<PendingDone> pending_dones; ///< in the order of their submits
+/// The `done`s run one at a time: they touch the submit bookkeeping of native_vkb.cpp, which the game's submits ran on one thread before. On the recorder paths every
+/// submit runs on the resolver (or the single recorder); on the direct path (TLG_VKB_RECORDER=0) a deferred one can run on another engine thread's submit.
+std::mutex done_run_mutex;
+} // namespace
+void SubmitQueue(u32 queue, std::function<void(u64)> done) {
+    if (!ReleaseAtSubmitOn() || queue > 64) {
+        done(Submit(queue));
+        return;
+    }
+    Snapshot snap{};
+    const u64 value = SubmitImpl(queue, &snap);
+    std::vector<std::function<void(u64)>> ready;
+    {
+        std::scoped_lock lock{done_mutex};
+        pending_dones.push_back({queue, snap.seq, std::move(done)});
+        for (auto it = pending_dones.begin(); it != pending_dones.end();) {
+            if (it->seq >= snap.oldest_waiting[it->queue]) { // part of that submit's work still waits behind another queue's signal
+                ++it;
+                continue;
+            }
+            ready.push_back(std::move(it->done));
+            it = pending_dones.erase(it);
+        }
+        if (!pending_dones.empty() && pending_dones.back().queue == queue && pending_dones.back().seq == snap.seq) {
+            c_done_later.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (pending_dones.size() > c_done_later_most_jobs.load(std::memory_order_relaxed)) {
+            c_done_later_most_jobs.store(pending_dones.size(), std::memory_order_relaxed);
+        }
+    }
+    std::scoped_lock run_lock{done_run_mutex};
+    for (std::function<void(u64)>& d : ready) {
+        d(value);
+    }
+}
+namespace {
+void NoteMark(u32 queue, u64 label, u8 mark) {
+    if (!ReleaseAtSubmitOn() || !Ready() || queue > 64 || label == 0) {
+        return;
+    }
+    auto job = std::make_unique<MarkJob>();
+    job->locked = false;
+    job->queue = static_cast<u8>(queue);
+    job->mark = mark;
+    job->label = label & 0xfffffffffffcull; // the label's dword pair (as the async census keys it)
+    Enqueue(std::move(job));
+}
+} // namespace
+void NoteSignal(u32 queue, u64 label) {
+    NoteMark(queue, label, MarkSignal);
+}
+void NoteWait(u32 queue, u64 label) {
+    NoteMark(queue, label, MarkWait);
+}
+
 void Drain() {
     if (!RecorderOn() || on_recorder) {
         return;
@@ -2132,6 +2511,9 @@ void Drain() {
             break;
         }
         recorder_idle_gen.wait(gen, std::memory_order_seq_cst);
+    }
+    if (graphics_waiting.load(std::memory_order_acquire)) {
+        c_flip_graphics_waiting.fetch_add(1, std::memory_order_relaxed); // issue 74: the flip's frame still has device context work behind a wait (counted)
     }
     if (Recorders() > 1) { // R4a: and the submissions the resolver closed are on the queue
         const u64 target = closed_value.load(std::memory_order_acquire);
@@ -2966,6 +3348,47 @@ std::vector<Stamps> FinishedStamps() {
     return out;
 }
 
+namespace {
+/// Issue 74: stats.json `stream.release_at_submit`
+nlohmann::json ReleaseReport() {
+    static constexpr std::array<const char*, static_cast<u32>(Work::Count) + 1> kinds{"draw", "dispatch", "copy", "clear", "other", "upload", "copy_buffer", "copy_gds",
+                                                                                     "fill", "upload_initial", "upload_cpu_written", "query"};
+    nlohmann::json untagged = nlohmann::json::object();
+    for (u32 i = 0; i < kinds.size(); ++i) {
+        if (const u64 n = c_untagged[i].load(); n != 0) {
+            untagged[kinds[i]] = n;
+        }
+    }
+    nlohmann::json by_queue = nlohmann::json::object();
+    for (u32 q = 0; q < c_held_by_queue.size(); ++q) {
+        if (const u64 n = c_held_by_queue[q].load(); n != 0) {
+            by_queue[q == 0 ? std::string{"graphics"} : fmt::format("compute_{}", q)] = n;
+        }
+    }
+    return {{"on", ReleaseAtSubmitOn()},
+            {"what", "a job of a game queue goes to the GPU only after the game's submit of that queue (TLG_VKB_RELEASE_AT_SUBMIT, =0 off)"},
+            {"held", c_held.load()},
+            {"held_by_queue", std::move(by_queue)},
+            {"released_at_its_submit", c_released.load()},
+            {"most_held_at_once", c_held_most.load()},
+            {"held_jobs_left_at_compute_submits", c_held_at_compute_cut.load()},
+            {"held_jobs_left_at_graphics_submits", c_held_at_graphics_cut.load()},
+            {"held_jobs_left_at_splits", c_held_at_split.load()},
+            {"released_early", c_released_early.load()},
+            {"cross_queue", {{"what", "the game's GPU waits between its queues (a queue's work behind a wait for a held signal stays held)"},
+                             {"signals_held", c_signals_held.load()},
+                             {"waits_held", c_waits_held.load()},
+                             {"times_a_queue_stopped_at_a_wait", c_wait_blocks.load()},
+                             {"submits_done_later", c_done_later.load()},
+                             {"waits_made_before_their_held_signal", c_wait_before_signal.load()},
+                             {"flips_with_device_work_still_waiting", c_flip_graphics_waiting.load()},
+                             {"most_submits_waiting_at_once", c_done_later_most_jobs.load()}}},
+            {"untagged", std::move(untagged)},
+            {"unknown_queue", c_unknown_queue.load()},
+            {"submits_of_no_queue", c_submit_no_queue.load()}};
+}
+} // namespace
+
 nlohmann::json Report() {
     nlohmann::json work = nlohmann::json::object();
     {
@@ -3022,6 +3445,7 @@ nlohmann::json Report() {
                                return t;
                            }()}, {"most_queued", c_jobs_most.load()}, {"producer_waits_queue_full", c_job_waits_full.load()},
                           {"overlap_census", OverlapCensus::On() ? OverlapCensus::Report() : nlohmann::json{}}, {"hoisted_uploads", {{"on", HoistOn()}, {"hoisted", c_hoisted.load()}, {"mb", c_hoisted_bytes.load() >> 20}, {"in_place", c_hoist_in_place.load()}}}, {"drains", c_drains.load()}, {"splices", c_splices.load()}, {"splice_jobs", c_splice_jobs.load()}, {"splice_waits", c_splice_waits.load()}, {"splice_wait_us", c_splice_wait_us.load()}, {"ahead", {{"on", Core::TestDelay::SpliceAhead()}, {"splices", c_ahead_splices.load()}, {"no_runner", c_ahead_no_runner.load()}, {"query_open", c_ahead_query_open.load()}, {"held_jobs", c_ahead_held_jobs.load()}, {"held_us", c_ahead_held_us.load()}, {"runner_wait_us", c_ahead_runner_wait_us.load()}, {"jobs", c_ahead_jobs.load()}, {"unlocked", c_ahead_unlocked.load()}}}, {"splice_wait_us_by_label", [] { nlohmann::json j = nlohmann::json::array(); for (u32 i = 0; i < 16; ++i) { j.push_back({c_splice_by[i].load(), c_splice_wait_us_by[i].load()}); } return j; }()}, {"split_submits", c_splits.load()},
+                          {"release_at_submit", ReleaseReport()},
                           {"r4a_recorders_submissions_jobs_transition_jobs_worker_waits_batches", {Recorders(), c_r4a_submissions.load(), c_r4a_jobs.load(), c_r4a_transition_jobs.load(), c_r4a_worker_waits.load(), c_r4a_batches.load()}},
                           {"stage_own_overlap", c_stage_own_overlap.load()},
                           {"drain_wait_ms_mean", c_drains.load() ? static_cast<double>(c_drain_us.load()) / 1e3 / static_cast<double>(c_drains.load()) : 0.0}}},
@@ -3097,3 +3521,21 @@ nlohmann::json Report() {
 }
 
 } // namespace Core::Vkb::Stream
+
+namespace Core::Vkb {
+namespace {
+thread_local u8 t_queue = NoQueue; ///< issue 74: the queue of the jobs this thread makes now
+} // namespace
+QueueScope::QueueScope(u32 queue) : saved(t_queue) {
+    t_queue = queue <= 64 || queue == UnknownQueue ? static_cast<u8>(queue) : NoQueue;
+}
+QueueScope::~QueueScope() {
+    t_queue = saved;
+}
+u8 CurrentQueue() {
+    return t_queue;
+}
+bool ReleaseAtSubmit() {
+    return Stream::ReleaseAtSubmitOn();
+}
+} // namespace Core::Vkb
