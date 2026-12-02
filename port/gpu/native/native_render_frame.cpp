@@ -107,6 +107,7 @@
 #include "native/native_render_frame.h"
 #include "native/native_render_scene.h"
 #include "native/native_test_delay.h"
+#include "native/native_vkb_stream.h"
 #include "native/native_vkb.h"
 
 namespace Core::NativeRenderFrame {
@@ -1040,6 +1041,7 @@ u64 PS4_SYSV_ABI ShadowAtlas(GuestHooks::MidContext* c) {
     NativeRenderScene::SetDeferConsume(twin); // decoupling stage 1: the tick's consumed lists are released by its last image only
     Core::TestDelay::TwinImage(twin ? 0u : ~0u);
     Core::TestDelay::XtickBegin(frame_data); // stage 2 cross-tick probe
+    Core::Vkb::Stream::TestTickCopy();         // stage 2 bound: a copy per tick of the tick outputs images read (test only, off)
     Core::TestDelay::XtickScene(true);
     reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Global(0x01c593d0))(rd, frame_data, main, rebuild_flag);
     Core::TestDelay::NoteImage();

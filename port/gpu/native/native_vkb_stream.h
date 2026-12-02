@@ -336,6 +336,9 @@ u64 HostRingGeneration();
 /// Kill-experiment TLG_VKB_HOST_SCRATCH=1 (wrong picture, fps bound only): a 256 MiB zeroed device-local buffer that stands in for every engine buffer read in place
 /// (guest memory over the bus); null when the switch is off
 [[nodiscard]] vk::Buffer HostScratch();
+/// Decoupling stage 2 bound (test only, TLG_VKB_TEST_TICK_COPY_MB=N): once a tick, before the scene, N MB copied between two halves of a device buffer, as a copy
+/// per tick of the tick outputs images read would cost (nothing reads the copy)
+void TestTickCopy();
 constexpr u64 HostScratchBytes = 256ull << 20;
 /// Kill-experiment TLG_VKB_HOST_CACHE=1 (fps bound; the data is a snapshot of the first use, stale after): a 2 GiB device-local arena that holds a copy of every engine buffer
 /// range read in place; null when the switch is off

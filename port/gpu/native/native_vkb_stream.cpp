@@ -70,7 +70,12 @@ struct OwnedBuffer {
     VmaAllocation allocation{};
     void* mapped{};
 };
-OwnedBuffer ring_buffer, gds_buffer, null_buffer, scratch_buffer;
+OwnedBuffer ring_buffer, gds_buffer, null_buffer, scratch_buffer, tick_copy_buffer;
+u64 TickCopyBytes() {
+    static const u64 b = [] { const char* e = std::getenv("TLG_VKB_TEST_TICK_COPY_MB"); return e != nullptr ? std::strtoull(e, nullptr, 10) << 20 : 0ull; }();
+    return b;
+}
+std::atomic<u64> c_tick_copies{0};
 // V4h staging: a device ring the submissions' read-only in-place ranges are copied into
 OwnedBuffer stage_buffer;
 constexpr u64 StageBytes = 512ull << 20, StageMaxRange = 8ull << 20;
@@ -557,6 +562,9 @@ void Init(const VkbVulkan::Instance& instance_) {
     }
     if (HostCacheOn()) {
         MakeBuffer(HostCacheBytes, usage | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, false, cache_arena);
+    }
+    if (TickCopyBytes() != 0) {
+        MakeBuffer(2 * TickCopyBytes(), usage, false, tick_copy_buffer);
     }
     if (HostScratchOn()) {
         MakeBuffer(HostScratchBytes, usage | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, false, scratch_buffer);
@@ -2022,6 +2030,25 @@ vk::Buffer HostCacheArena() {
 vk::Buffer HostScratch() {
     return vk::Buffer{scratch_buffer.buffer};
 }
+namespace {
+struct TickCopyJob final : Job {
+    void Run(vk::CommandBuffer cmd) override {
+        const vk::Buffer b{tick_copy_buffer.buffer};
+        const u64 n = TickCopyBytes();
+        Hazard(cmd, {BufferUse(b, 0, n, false), BufferUse(b, n, n, true)}, Agent::Transfer);
+        cmd.copyBuffer(b, b, vk::BufferCopy{0, n, n});
+    }
+};
+} // namespace
+void TestTickCopy() {
+    if (TickCopyBytes() == 0 || !tick_copy_buffer.buffer) {
+        return;
+    }
+    auto job = std::make_unique<TickCopyJob>();
+    job->work = Work::CopyBuffer;
+    Enqueue(std::move(job));
+    c_tick_copies.fetch_add(1, std::memory_order_relaxed);
+}
 vk::Buffer NullBuffer() {
     return vk::Buffer{null_buffer.buffer};
 }
@@ -2840,6 +2867,7 @@ nlohmann::json Report() {
              }()},
             {"staging_gpu", {{"note", "the staging command buffer's GPU time (after its barrier): not part of gpu_ms_by_work"},
                              {"ms_total", static_cast<double>(stage_gpu_ns_total) / 1e6}, {"timed_submissions", stage_gpu_timed}}},
+            {"test_tick_copies", c_tick_copies.load()},
             {"barrier_causes", [] {
                  nlohmann::json j = nlohmann::json::object();
                  const char* kinds[6] = {"draw", "dispatch", "copy", "clear", "other", "none"};
