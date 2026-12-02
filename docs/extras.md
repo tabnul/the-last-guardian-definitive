@@ -96,8 +96,9 @@ from 1 at the start to 16 at the end. It never shows it. Trico uses it when he i
 trusts the boy, the closer the boy can come. While Trico wears the other Trico's mask (Trico's
 helmet), it drops to 1.
 
-Tick **Trust meter** on the launcher's Extras page or in the in-game menu. A small meter with a food
-barrel and Trico's paw shows bottom left, with 16 steps. It hides in menus, while loading and in photo mode.
+Pick **Trust meter** on the launcher's Extras page or in the in-game menu: **Always**, or **Only in the
+pause menu** (it shows while the game's pause menu is open). A small meter with a food barrel and
+Trico's paw shows bottom left, with 16 steps. It hides in our menu, while loading and in photo mode.
 
 ![The trust meter bottom left: Trust 2 / 16](screenshots/extras/trust-meter.jpg)
 

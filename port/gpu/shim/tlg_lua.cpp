@@ -414,10 +414,51 @@ local function Helmet(m)
   end
 end
 -- Field of view: every camera mode has its own GameCameraParam (Base_FovDeg 70 as shipped).
+-- gamecamera_param_ref is the live camera the game blends toward the current mode each frame:
+-- widening it too fed our own result back into the blend and the view grew on and on (#119).
+-- The game also copies widened params (the cutscene param at the title screen): a value we wrote
+-- keeps the game's value it came from (W), so a copy is not widened a second time.
+-- fresh: the game has just written its own value (OverwriteParam), it is the new base.
+local function FovOne(o,n,pct,fresh)
+  local W=B.fovw or {} B.fovw=W
+  local key='fov|'..n
+  local s,e=tostring(o.Base_FovDeg),B[key]
+  if fresh then B[key]={b=o.Base_FovDeg,w=s}
+  elseif W[s] and (not e or s~=e.w) then B[key]={b=W[s],w=s} end
+  Scale(o,key,'Base_FovDeg',pct)
+  if B[key] then W[tostring(o.Base_FovDeg)]=B[key].b end
+end
+-- The game makes camera params on the spot (a lever, Trico's jump: a clone filled from its tables
+-- by GameCamera.OverwriteParam); they are not in the list made at the area load, so the wrap
+-- widens each one right after the game fills it.
+local function FovWrap()
+  local G=GameCamera
+  if type(G)~='table' or type(G.OverwriteParam)~='function' or G.OverwriteParam==B.fovwf then return end
+  local orig=G.OverwriteParam
+  B.fovwf=function(modified,obj,...)
+    if type(obj)=='string' then obj=FindObject(obj) end
+    local before=obj and obj.Base_FovDeg
+    local r=orig(modified,obj,...)
+    local pct=B.fovpct
+    if obj and pct and pct~=100 and type(obj.Base_FovDeg)=='number' then
+      local ok,n=pcall(function() return obj:GetName() end)
+      if ok and type(n)=='string' and n~='gamecamera_param_ref' then
+        FovOne(obj,n,pct,obj.Base_FovDeg~=before)
+        B.fovc=(B.fovc or 0)+1
+      end
+    end
+    return r
+  end
+  G.OverwriteParam=B.fovwf
+end
 local function Fov(deg)
   if deg==70 and not B.fovd then return end
+  local pct=deg*100/70
+  B.fovpct=pct
+  FovWrap()
   for _,n in ipairs(Each('fovl','GameCameraParam','gamecamera_param')) do
-    Scale(FindObject(n),'fov|'..n,'Base_FovDeg',deg*100/70)
+    local o=FindObject(n)
+    if o and n~='gamecamera_param_ref' then FovOne(o,n,pct) end
   end
   B.fovd=deg~=70
 end
@@ -921,7 +962,7 @@ std::string SetChunk() {
     code += ColumnCapLua;
     code += MischiefLua;
     code += std::string("_TLGMISCHIEF=") + (s.mod_mischief.load() ? "true" : "false") +
-            " _TLGTRUSTON=" + (s.trust_meter.load() ? "true" : "false") + "\n";
+            " _TLGTRUSTON=" + (s.trust_meter.load() != 0 ? "true" : "false") + "\n";
     code += PerRun;
     // Proof that the game's exit list ran (config and perpetual data are saved there, gameflag.lua).
     code += "if not _TLGEXITCB and type(ExitCallback)=='table' then _TLGEXITCB=true "
@@ -1346,6 +1387,10 @@ bool GameEdits(std::string& patched, std::string_view name) {
 }
 } // namespace
 
+// Set while the slow-motion 30 FPS cap runs: the unlocked mode's raw game step (#97, probe.c
+// install_slowmo_step) gives way to the game's own rounded step, as in the 30 FPS game.
+extern "C" volatile unsigned char tlg_slowmo_game_step = 0;
+
 extern "C" void tlg_lua_status(uintptr_t loadbuffer) {
     original = reinterpret_cast<LoadFn>(loadbuffer);
 }
@@ -1391,6 +1436,7 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
         if (text == "slowmo on" || text == "slowmo off") {
             slowmo = text == "slowmo on";
             TlgSettings::Get().credits_fps_lock = slowmo ? 30u : 0u;
+            tlg_slowmo_game_step = slowmo;
         }
         // Column jump fix (s14, see PatchChunk): 30 FPS while Trico's column slide turn runs.
         static bool column = false;
@@ -1402,6 +1448,7 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
         if (slowmo && text.starts_with("demo game/stages/s10_Pit/demo/pi_160_p04_A ") &&
             text.find("finish") != std::string_view::npos) {
             slowmo = false;
+            tlg_slowmo_game_step = 0;
             TlgSettings::Get().credits_fps_lock = 0u;
             std::printf("Lua: bridge fix: 30 FPS cap ends with pi_160_p04_A\n");
         }
@@ -1458,6 +1505,7 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
                 // The slow motion spans mission scenes; only leaving the stage ends it.
                 if (!scene.starts_with("s06_FallingBridge ") && !scene.starts_with("s10_Pit ")) {
                     slowmo = false;
+                    tlg_slowmo_game_step = 0;
                 }
                 if (!scene.starts_with("s14_CondorClash ")) {
                     column = false;

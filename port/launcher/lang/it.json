@@ -921,7 +921,12 @@
     },
     "menu:trust_meter": {
       "name": "Indicatore di fiducia",
-      "what": "Mostra in basso a sinistra sullo schermo quanto Trico si fida del ragazzo. Il gioco tiene questo valore e lo alza capitolo dopo capitolo (da 1 a 16): più si fida del ragazzo, più il ragazzo può avvicinarsi quando Trico è agitato."
+      "what": "Mostra in basso a sinistra quanto Trico si fida del ragazzo: sempre, oppure solo mentre il menu di pausa del gioco è aperto. Il gioco tiene questo valore e lo alza capitolo dopo capitolo (da 1 a 16): più si fida del ragazzo, più il ragazzo può avvicinarsi quando Trico è agitato.",
+      "choices": {
+        "0": "No",
+        "1": "Sempre",
+        "2": "Solo nel menu di pausa"
+      }
     }
   },
   "menu": {
@@ -1351,10 +1356,12 @@
     "Restored trophy": "Trofeo ripristinato",
     "A trophy the developers cut before release, with their own rule: put three things on Trico while he sleeps or lies down, and let them stay there. It shows in its own section of the Trophies tab and does not count toward the 24.": "Un trofeo che gli sviluppatori hanno tagliato prima dell'uscita, con la loro regola: metti tre oggetti su Trico mentre dorme o è sdraiato e lasciali lì. Compare in una sezione a parte della scheda Trofei e non conta per i 24.",
     "Trust meter": "Indicatore di fiducia",
-    "Shows how much Trico trusts the boy, bottom left on the screen. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset.": "Mostra in basso a sinistra sullo schermo quanto Trico si fida del ragazzo. Il gioco tiene questo valore e lo alza capitolo dopo capitolo (da 1 a 16): più si fida del ragazzo, più il ragazzo può avvicinarsi quando Trico è agitato.",
     "Mischief": "Birichinata",
     "Put three things on Trico while he sleeps, and let them stay there.": "Metti tre oggetti su Trico mentre dorme e lasciali lì.",
     "Restored (cut from the game)": "Ripristinati (tagliati dal gioco)",
-    "Trust": "Fiducia"
+    "Trust": "Fiducia",
+    "Shows how much Trico trusts the boy, bottom left: always, or only while the game's pause menu is open. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset.": "Mostra in basso a sinistra quanto Trico si fida del ragazzo: sempre, oppure solo mentre il menu di pausa del gioco è aperto. Il gioco tiene questo valore e lo alza capitolo dopo capitolo (da 1 a 16): più si fida del ragazzo, più il ragazzo può avvicinarsi quando Trico è agitato.",
+    "Always": "Sempre",
+    "Only in the pause menu": "Solo nel menu di pausa"
   }
 }

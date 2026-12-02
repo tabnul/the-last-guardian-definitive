@@ -199,10 +199,11 @@ MENU = [
           'A trophy the developers cut before release, with their own rule: put three things on Trico while he '
           'sleeps or lies down, and let them stay there. It shows in its own section of the Trophies tab and '
           'does not count toward the 24.'),
-    _menu('Fun', 'trust_meter', 'bool', '0', 'Trust meter',
-          'Shows how much Trico trusts the boy, bottom left on the screen. The game keeps this value and raises '
-          'it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico '
-          'is upset.'),
+    _menu('Fun', 'trust_meter', 'choice', '0', 'Trust meter',
+          "Shows how much Trico trusts the boy, bottom left: always, or only while the game's pause menu is "
+          'open. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the '
+          'boy, the closer the boy can come when Trico is upset.',
+          choices=(('0', 'Off'), ('1', 'Always'), ('2', 'Only in the pause menu'))),
     _menu('Performance', 'frames_queued', 'choice', '1', 'Frames queued',
           'More frames queued: steadier FPS, slower response to input.',
           choices=(('1', '1 (lowest latency)'), ('2', '2'),
