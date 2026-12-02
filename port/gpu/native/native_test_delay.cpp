@@ -92,6 +92,17 @@ std::unordered_set<u64> twin_hashes; ///< (site, hash) seen in the first image: 
 constexpr u32 TwinSites = 12;
 // cross-tick probe
 std::atomic<bool> xtick_on{false};
+std::atomic<bool> own_on{false};
+std::mutex own_mutex;
+struct OwnHandle {
+    u64 write_gen = 0, writer_program = 0, gen_written = 0, last_read_gen = 0, versioned_for = 0;
+    std::vector<std::pair<u64, u64>> ranges; ///< written by tick work in write_gen
+    u64 scene_reads = 0, overlap_reads = 0, overlap_bytes = 0, same_gen = 0, older_gen = 0, versioned_bytes = 0, scene_writes = 0, reader_program = 0;
+    bool whole = false;
+};
+std::unordered_map<u64, OwnHandle> own_handles;
+std::atomic<u64> c_own_whole_versions{0}, c_own_uses{0}, c_own_untagged{0}, c_own_tick_written{0}, c_own_versioned{0};
+std::atomic<u64> own_first_gen{0}, own_last_gen{0};
 std::mutex x_mutex;
 struct XManifest {
     u64 gen = 0;
@@ -352,6 +363,32 @@ nlohmann::json ReportJson() {
             }
             j["xtick"]["tags"] = tj;
         }
+        {
+            std::scoped_lock lock{own_mutex};
+            std::vector<std::pair<u64, const OwnHandle*>> hs;
+            u64 tick_handles = 0, whole_read = 0;
+            for (const auto& [h, o] : own_handles) {
+                tick_handles += o.write_gen != 0 ? 1 : 0;
+                whole_read += o.whole && o.overlap_reads != 0 ? 1 : 0;
+                if (o.overlap_reads != 0) {
+                    hs.push_back({h, &o});
+                }
+            }
+            std::sort(hs.begin(), hs.end(), [](const auto& a, const auto& b) { return a.second->versioned_bytes > b.second->versioned_bytes; });
+            nlohmann::json list = nlohmann::json::array();
+            for (size_t i = 0; i < hs.size() && i < 40; ++i) {
+                const OwnHandle& o = *hs[i].second;
+                char wp[24], rp[24];
+                std::snprintf(wp, sizeof(wp), "%016llx", static_cast<unsigned long long>(o.writer_program));
+                std::snprintf(rp, sizeof(rp), "%016llx", static_cast<unsigned long long>(o.reader_program));
+                list.push_back({{"whole", o.whole}, {"writer", wp}, {"reader", rp}, {"scene_reads", o.scene_reads}, {"overlap_reads", o.overlap_reads},
+                                {"overlap_bytes", o.overlap_bytes}, {"versioned_bytes", o.versioned_bytes}, {"same_gen", o.same_gen}, {"older_gen", o.older_gen},
+                                {"scene_writes", o.scene_writes}});
+            }
+            j["own"] = {{"on", own_on.load()}, {"uses", c_own_uses.load()}, {"untagged", c_own_untagged.load()}, {"tick_written_bytes", c_own_tick_written.load()},
+                        {"versioned_bytes", c_own_versioned.load()}, {"handles_tick_written", tick_handles}, {"handles_read_by_scene", hs.size()}, {"whole_handles_read_by_scene", whole_read}, {"whole_versions", c_own_whole_versions.load()},
+                        {"gens", own_last_gen.load() - own_first_gen.load()}, {"top", list}};
+        }
         std::vector<const TwinPassStats*> list;
         {
             std::scoped_lock lock{twin_mutex};
@@ -397,6 +434,7 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
         twin_census.store(false, std::memory_order_relaxed);
         publish_ids.store(false, std::memory_order_relaxed);
         xtick_on.store(false, std::memory_order_relaxed);
+        own_on.store(false, std::memory_order_relaxed);
         k7_on.store(false, std::memory_order_relaxed);
         k7_offset_us.store(0, std::memory_order_relaxed);
         SetSemaSpin(0);
@@ -438,6 +476,15 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     }
     if (const auto it = p.find("twin"); it != p.end()) {
         twin_on.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("own"); it != p.end()) {
+        const bool on = it->second == "1";
+        if (on) {
+            std::scoped_lock lock{own_mutex};
+            own_handles.clear();
+            own_first_gen.store(0), own_last_gen.store(0);
+        }
+        own_on.store(on, std::memory_order_relaxed);
     }
     if (const auto it = p.find("xtick"); it != p.end()) {
         xtick_on.store(it->second == "1", std::memory_order_relaxed);
@@ -954,7 +1001,7 @@ void XRecord(u32 site, u64 address, u64 size) {
 } // namespace
 
 void XtickPublished(u64 fd) {
-    if (!xtick_on.load(std::memory_order_relaxed)) {
+    if (!xtick_on.load(std::memory_order_relaxed) && !own_on.load(std::memory_order_relaxed)) {
         return;
     }
     std::scoped_lock lock{x_mutex};
@@ -965,7 +1012,7 @@ void XtickPublished(u64 fd) {
 }
 
 void XtickBegin(u64 fd) {
-    if (!xtick_on.load(std::memory_order_relaxed)) {
+    if (!xtick_on.load(std::memory_order_relaxed) && !own_on.load(std::memory_order_relaxed)) {
         x_cur_gen.store(0, std::memory_order_relaxed);
         return;
     }
@@ -1006,6 +1053,93 @@ u64 XtickGenNow() {
 
 void XtickScene(bool in_scene) {
     x_in_scene.store(in_scene, std::memory_order_relaxed);
+}
+
+bool OwnCensusOn() {
+    return own_on.load(std::memory_order_relaxed);
+}
+
+u64 OwnJobTag() {
+    const bool scene = t_x_scene >= 0 ? t_x_scene == 1 : x_in_scene.load(std::memory_order_relaxed);
+    return XtickGenNow() | (scene ? 1ull << 63 : 0);
+}
+
+u64 OwnJobProgram() {
+    return t_x_tag;
+}
+
+void OwnUse(u64 handle, u64 begin, u64 end, bool write, u64 tag, u64 program) {
+    if (handle == 0) {
+        return;
+    }
+    c_own_uses.fetch_add(1, std::memory_order_relaxed);
+    const u64 gen = tag & ~(1ull << 63);
+    const bool scene = (tag >> 63) != 0;
+    if (gen == 0) {
+        c_own_untagged.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    const bool whole = begin == 0 && end == ~0ull;
+    std::scoped_lock lock{own_mutex};
+    u64 first = own_first_gen.load(std::memory_order_relaxed);
+    if (first == 0 || gen < first) {
+        own_first_gen.store(gen, std::memory_order_relaxed);
+    }
+    if (gen > own_last_gen.load(std::memory_order_relaxed)) {
+        own_last_gen.store(gen, std::memory_order_relaxed);
+    }
+    OwnHandle& o = own_handles[handle];
+    o.whole |= whole;
+    if (!scene) {
+        if (!write) {
+            return;
+        }
+        if (o.write_gen != gen) {
+            o.write_gen = gen, o.ranges.clear(), o.gen_written = 0;
+        }
+        o.writer_program = program;
+        const u64 bytes = whole ? 0 : end - begin;
+        o.gen_written += bytes;
+        c_own_tick_written.fetch_add(bytes, std::memory_order_relaxed);
+        if (o.ranges.size() < 256) {
+            o.ranges.push_back({begin, end});
+        } else {
+            o.ranges[0] = {std::min(o.ranges[0].first, begin), std::max(o.ranges[0].second, end)};
+        }
+        return;
+    }
+    if (write) {
+        ++o.scene_writes;
+        return;
+    }
+    ++o.scene_reads;
+    if (o.write_gen == 0) {
+        return;
+    }
+    u64 overlap = 0;
+    bool hit = false;
+    for (const auto& [b, e] : o.ranges) {
+        const u64 lo = std::max(b, begin), hi = std::min(e, end);
+        if (lo < hi || (whole && (b != e))) {
+            hit = true;
+            overlap += whole ? 0 : hi - lo;
+        }
+    }
+    if (!hit) {
+        return;
+    }
+    ++o.overlap_reads;
+    o.overlap_bytes += overlap;
+    o.reader_program = program;
+    (gen == o.write_gen ? o.same_gen : o.older_gen)++;
+    if (o.versioned_for != o.write_gen) { // what a copy per tick would move: each tick-write of this resource that an image reads, once
+        o.versioned_for = o.write_gen;
+        o.versioned_bytes += o.gen_written;
+        c_own_versioned.fetch_add(o.gen_written, std::memory_order_relaxed);
+        if (o.whole) {
+            c_own_whole_versions.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
 }
 
 void XtickTag(u64 tag) {

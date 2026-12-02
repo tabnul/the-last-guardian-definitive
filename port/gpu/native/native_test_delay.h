@@ -91,7 +91,14 @@ void XtickEnd();                       ///< RenderFrame tail, after them
 [[nodiscard]] u64 XtickGenNow();       ///< the generation captured on this thread (a pass worker: the one that handed the pass over)
 void XtickThread(bool on, u64 gen);
 void XtickScene(bool in_scene);       ///< RenderFrame tail: inside the RenderScene call(s) (per-image work) or not (per-tick work)
-void XtickTag(u64 tag);              ///< the program the next reads on this thread belong to (compute: its pgm hash), 0 = none    ///< a pass worker runs a pass of generation `gen` ///< the pass of the draws captured next on this thread (its depth / first colour target): the census per pass
+void XtickTag(u64 tag);
+/// Decoupling stage 2, owner 2 census (/test_delay?own=1): every GPU use the stream's hazard check sees, tagged with the generation and
+/// scene / tick of the call that made the job: which resources per-tick work (outside RenderScene) writes and per-image work (inside) reads,
+/// and how many bytes a tick would need a copy per tick for an image rendered after the next tick.
+[[nodiscard]] bool OwnCensusOn();
+[[nodiscard]] u64 OwnJobTag();              ///< at Enqueue (capture thread): generation | scene << 63
+[[nodiscard]] u64 OwnJobProgram();          ///< at Enqueue: the program of the call (XtickTag)
+void OwnUse(u64 handle, u64 begin, u64 end, bool write, u64 tag, u64 program); ///< recording thread, per use              ///< the program the next reads on this thread belong to (compute: its pgm hash), 0 = none    ///< a pass worker runs a pass of generation `gen` ///< the pass of the draws captured next on this thread (its depth / first colour target): the census per pass
 [[nodiscard]] bool TwinCensusOn();
 [[nodiscard]] u32 TwinImageNow(); ///< 0 / 1 inside the twin's images, ~0u outside (this thread's override first)
 void TwinImageThread(bool on, u32 image); ///< a pass worker runs a pass handed over by `image` (it may outlive that image)

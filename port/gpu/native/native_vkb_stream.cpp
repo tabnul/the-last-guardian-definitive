@@ -1015,6 +1015,7 @@ bool HoistCopy(vk::Buffer src, u64 src_offset, vk::Buffer dst, u64 dst_offset, u
     c_hoisted_bytes.fetch_add(size, std::memory_order_relaxed);
     return true;
 }
+thread_local u64 t_job_census_tag = 0, t_job_census_program = 0; ///< owner-2 census: the job being recorded on this thread
 bool Hazard(vk::CommandBuffer cmd, std::span<const Use> uses, Agent agent) {
     if (LegacyBarriers()) {
         EndPassLocked(EndWhy::Barrier);
@@ -1022,6 +1023,11 @@ bool Hazard(vk::CommandBuffer cmd, std::span<const Use> uses, Agent agent) {
         return true;
     }
     c_hazard_checks.fetch_add(1, std::memory_order_relaxed);
+    if (Core::TestDelay::OwnCensusOn()) [[unlikely]] {
+        for (const Use& u : uses) {
+            Core::TestDelay::OwnUse(u.handle, u.begin, u.end, u.write, t_job_census_tag, t_job_census_program);
+        }
+    }
     if (HoistOn()) {
         for (const Use& u : uses) {
             if (u.handle != 0) {
@@ -1438,6 +1444,7 @@ void CopyInStream(vk::Buffer source, u64 source_offset, vk::Buffer destination, 
 
 namespace {
 void RunJob(Job& job) {
+    t_job_census_tag = job.census_tag, t_job_census_program = job.census_program;
     if (job.locked || !job.transitions.empty()) {
         const bool shared = t_rec == &shared_rec; // R4a: a recording thread's state is its own (no lock; its submission is cut by the resolver)
         std::unique_lock lock{mutex, std::defer_lock};
@@ -1889,6 +1896,11 @@ void CloseSplice(Splice* splice) {
     }
 }
 void EnqueueImpl(std::unique_ptr<Job> job) {
+    if (Core::TestDelay::OwnCensusOn()) [[unlikely]] {
+        job->census_tag = Core::TestDelay::OwnJobTag(), job->census_program = Core::TestDelay::OwnJobProgram();
+    } else {
+        job->census_tag = 0;
+    }
     job->transitions.swap(pending_transitions);
     pending_transitions.clear();
     c_jobs.fetch_add(1, std::memory_order_relaxed);
