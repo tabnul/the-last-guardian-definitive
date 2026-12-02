@@ -1491,7 +1491,13 @@ void RunJob(Job& job) {
 u32 Recorders() {
     static const u32 n = [] {
         const char* e = std::getenv("TLG_VKB_RECORDERS");
-        return e != nullptr && e[0] != 0 ? std::clamp(static_cast<u32>(std::atoi(e)), 1u, 4u) : 2u;
+        // RT POC: the ray scene (one capture buffer, one BLAS/TLAS, the trace passes) is built for one recording thread; two threads building and reading it at
+        // once hang the GPU (12-02 night: freezes / device lost a few seconds into the scene). RT on = one recorder unless asked otherwise.
+        const char* rt = std::getenv("TLG_VKB_RT");
+        const u32 def = rt != nullptr && rt[0] == '1' ? 1u : 2u;
+        const u32 v = e != nullptr && e[0] != 0 ? std::clamp(static_cast<u32>(std::atoi(e)), 1u, 4u) : def;
+        LOG_ERROR(Render_Vulkan, "vkb recorders: {} (RT {})", v, def == 1u ? "on: one recorder" : "off");
+        return v;
     }();
     return RecorderOn() ? n : 1u;
 }

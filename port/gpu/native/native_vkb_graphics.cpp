@@ -1277,6 +1277,69 @@ std::mutex g_live_dump_mutex;
 std::string g_live_dump_label; ///< debug: the label of the armed live image dump (TLG_VKB_DRAW_CENSUS_TRIGGER "... ps=<hash>")
 std::atomic<u64> g_live_dump_ps{0};
 std::atomic<u64> g_live_dump_vs{0}; ///< debug: "<label> vs=<hash>": the first draw of that vertex shader is dumped (as ps= does)
+/// PT P1: the frame's lamp records (92 dwords each, the game's own layout), copied at the lamp step's draw; the path tracer reads the newest copy
+namespace RtLights {
+constexpr u32 kDwords = 92, kMax = 256;
+std::mutex mu;
+std::vector<u32> records; ///< kDwords per lamp
+u32 count = 0;
+u64 frames = 0;
+float vm[16]{};    ///< the camera matrix at the lamp step (688-byte buffer, +80, as at the sun step)
+bool vm_ok = false;
+} // namespace RtLights
+
+/// mode 1: copy + log; mode 2: log only (no copy kept)
+void RtLightsFromDraw(const boost::container::small_vector<std::pair<u64, u64>, 32>& guest, int mode) {
+    static u32 said = 0;
+    const bool log = said++ % 600 == 0;
+    if (said % 120 == 1) {
+        LOG_ERROR(Render_Vulkan, "RT lamps: lamp step call {}", said);
+    }
+    std::string sizes;
+    u64 best = 0, best_size = 0, cam = 0;
+    for (const auto& [address, size] : guest) {
+        sizes += fmt::format(" {}", size);
+        if (address != 0 && size == 688) {
+            cam = address + 80;
+        }
+        if (address != 0 && size >= RtLights::kDwords * 4 && size % (RtLights::kDwords * 4) == 0 && size > best_size) {
+            best = address, best_size = size;
+        }
+    }
+    if (best == 0) {
+        if (log) {
+            LOG_ERROR(Render_Vulkan, "RT lamps: no lamp buffer at the lamp step (sizes{})", sizes);
+        }
+        return;
+    }
+    const u32 n = std::min<u32>(static_cast<u32>(best_size / (RtLights::kDwords * 4)), RtLights::kMax);
+    const u32* src = reinterpret_cast<const u32*>(best);
+    if (mode == 1) {
+        std::lock_guard lk{RtLights::mu};
+        RtLights::records.assign(src, src + n * RtLights::kDwords);
+        RtLights::count = n;
+        ++RtLights::frames;
+        if (cam != 0) {
+            std::memcpy(RtLights::vm, reinterpret_cast<const void*>(cam), sizeof(RtLights::vm));
+            RtLights::vm_ok = true;
+        }
+    }
+    if (log && cam != 0) {
+        const float* m = reinterpret_cast<const float*>(cam);
+        LOG_ERROR(Render_Vulkan, "RT lamps: camera matrix at the lamp step {:.3f} {:.3f} {:.3f} {:.3f} | {:.3f} {:.3f} {:.3f} {:.3f} | {:.3f} {:.3f} {:.3f} {:.3f} | {:.3f} {:.3f} {:.3f} {:.3f}",
+                  m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12], m[13], m[14], m[15]);
+    }
+    if (log) {
+        LOG_ERROR(Render_Vulkan, "RT lamps: lamp step seen, buffer {} bytes = {} records (sizes{})", best_size, n, sizes);
+        for (u32 i = 0; i < std::min<u32>(n, 24); ++i) {
+            const float* f = reinterpret_cast<const float*>(src + i * RtLights::kDwords);
+            const u32* w = src + i * RtLights::kDwords;
+            LOG_ERROR(Render_Vulkan, "RT lamp {}: pos {:.2f} {:.2f} {:.2f} range {:.2f} dir {:.2f} {:.2f} {:.2f} cone {:.3f} {:.3f} max {:.2f} exp {:.2f} col {:.3f} {:.3f} {:.3f} w {:.3f} s {:.3f} shadow {} | head {:.3f} {:.3f} {:.3f} {:.3f}",
+                      i, f[48], f[49], f[50], f[51], f[52], f[53], f[54], f[56], f[57], f[58], f[59], f[60], f[61], f[62], f[63], f[64], w[72], f[0], f[1], f[2], f[3]);
+        }
+    }
+}
+
 void DrawDumpLine(const std::string& line) {
     static std::mutex m;
     std::scoped_lock lock{m};
@@ -2651,6 +2714,11 @@ void Record(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u
             LOG_ERROR(Render_Vulkan, "RT sun: the shadow step's buffers were not found ({} buffers)", b.guest.size());
         }
     }
+    // PT P1: the game's lamp step (tiled light list) reads every lamp as a 92-dword record (368 bytes) from one buffer; copy it for the path tracer
+    static const int lamps_mode = [] { const char* e = std::getenv("TLG_VKB_RT_LAMPS"); return e != nullptr ? std::atoi(e) : 1; }();
+    if (lamps_mode != 0 && job->ps_hash == 0x88a0a0cbull) {
+        RtLightsFromDraw(b.guest, lamps_mode);
+    }
     job->debug_id = 0, job->capture = false;
     job->vs_hash = v.vs.info ? v.vs.info->pgm_hash : 0ull;
     if (Core::FrameWalk::DebuggerMode()) [[unlikely]] { // note 91
@@ -3622,6 +3690,9 @@ const float* cam_ptr = nullptr;
 constexpr u32 kSunVerts = 12u << 20; ///< 201 MB of the capture buffer
 constexpr u32 kCutBase = 8u << 20;   ///< from this vertex on: the cut-out draws (leaves, grass), a geometry of their own in the ray scene
 u32 cut_cursor = 0;                  ///< vertices of cut-out draws captured since the last trace
+/// which screen-size passes go into the ray scene, by their colour target count (bit n = n targets); PT live key capmask (12-02: one of them
+/// holds the scene again with another depth mapping, the camera rays hit it short)
+std::atomic<u32> cap_mask{0x60u}; // 12-02: the material pass (5) and the character pass (6, the boy); 3 and 0 hold the room again with another depth mapping
 constexpr u32 kPairs = 256;
 std::mutex sun_mutex;
 std::atomic<u64> sun_view{0}; ///< the depth view of the chosen sun pass (0: not chosen yet)
@@ -3785,6 +3856,21 @@ static const u32 kSunSpv[] =
 static const u32 kBlurSpv[] =
 #include "rt_shaders/rt_blur.frag.inc"
 ;
+static const u32 kPtSpv[] =
+#include "rt_shaders/rt_pt.frag.inc"
+;
+static const u32 kPtcSpv[] =
+#include "rt_shaders/rt_ptc.frag.inc"
+;
+static const u32 kGlowSpv[] =
+#include "rt_shaders/rt_glow.frag.inc"
+;
+static const u32 kMeterSpv[] =
+#include "rt_shaders/rt_meter.frag.inc"
+;
+static const u32 kPdepthSpv[] =
+#include "rt_shaders/rt_pdepth.frag.inc"
+;
 constexpr u32 kMaxTris = RtCapture::kSunVerts / 3;
 bool ready = false, failed = false, built = false;
 VkBuffer verts{}, blas_buf{}, tlas_buf{}, scratch{}, inst{};
@@ -3910,12 +3996,18 @@ bool Init() {
     }
     pack_pipe = pr.value;
     // shadow layout (pipeline per color format, made at the first trace)
-    const std::array<vk::DescriptorSetLayoutBinding, 4> sb{{{0, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment},
+    // PT: 4 = the lamp list (view space), 5 = the main pass's surface colour target, 6 = the auto brightness meter (second pass) or the light history
+    // (path trace pass), 7 = the frame before's view distance; push constants 128 bytes (the first 64 as before)
+    const std::array<vk::DescriptorSetLayoutBinding, 8> sb{{{0, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment},
                                                             {1, vk::DescriptorType::eAccelerationStructureKHR, 1, vk::ShaderStageFlagBits::eFragment},
                                                             {2, vk::DescriptorType::eUniformBuffer, 1, vk::ShaderStageFlagBits::eFragment},
-                                                            {3, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment}}};
-    shadow_dsl = dev.createDescriptorSetLayout(vk::DescriptorSetLayoutCreateInfo{.flags = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR, .bindingCount = 4, .pBindings = sb.data()}).value;
-    const vk::PushConstantRange spc{vk::ShaderStageFlagBits::eFragment, 0, 64};
+                                                            {3, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment},
+                                                            {4, vk::DescriptorType::eUniformBuffer, 1, vk::ShaderStageFlagBits::eFragment},
+                                                            {5, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment},
+                                                            {6, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment},
+                                                            {7, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment}}};
+    shadow_dsl = dev.createDescriptorSetLayout(vk::DescriptorSetLayoutCreateInfo{.flags = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR, .bindingCount = 8, .pBindings = sb.data()}).value;
+    const vk::PushConstantRange spc{vk::ShaderStageFlagBits::eFragment, 0, 128};
     shadow_layout = dev.createPipelineLayout(vk::PipelineLayoutCreateInfo{.setLayoutCount = 1, .pSetLayouts = &shadow_dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &spc}).value;
     sampler = dev.createSampler(vk::SamplerCreateInfo{.magFilter = vk::Filter::eNearest, .minFilter = vk::Filter::eNearest}).value;
     LOG_ERROR(Render_Vulkan, "RT prototype: acceleration structures made (BLAS {} MB, scratch {} MB, max {} triangles)", bs.accelerationStructureSize >> 20,
@@ -3979,13 +4071,16 @@ vk::Pipeline FullPipe(const u32* spv, size_t size, vk::Format format, bool multi
     const vk::PipelineDepthStencilStateCreateInfo ds{};
     vk::PipelineColorBlendAttachmentState att{.colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG | vk::ColorComponentFlagBits::eB};
     float history = 0.0f;
-    if (format == vk::Format::eR8G8B8A8Unorm) {
+    if (format == vk::Format::eR8G8B8A8Unorm || format == vk::Format::eR16G16B16A16Sfloat) {
         // the raw result is mixed into the results of the frames before it (takes out frame-to-frame jumps)
-        history = std::clamp(EnvVec("TLG_VKB_RT_BOUNCE", {0.4f, 0.85f, 2.0f, 0.0f})[1], 0.0f, 0.98f);
+        history = std::clamp(EnvVec(format == vk::Format::eR16G16B16A16Sfloat ? "TLG_VKB_RT_PT_HISTORY" : "TLG_VKB_RT_BOUNCE", {0.4f, 0.85f, 2.0f, 0.0f})[1], 0.0f, 0.98f);
         att.colorWriteMask |= vk::ColorComponentFlagBits::eA;
         att.blendEnable = true;
         att.srcColorBlendFactor = vk::BlendFactor::eOneMinusConstantAlpha, att.dstColorBlendFactor = vk::BlendFactor::eConstantAlpha, att.colorBlendOp = vk::BlendOp::eAdd;
         att.srcAlphaBlendFactor = vk::BlendFactor::eOneMinusConstantAlpha, att.dstAlphaBlendFactor = vk::BlendFactor::eConstantAlpha, att.alphaBlendOp = vk::BlendOp::eAdd;
+    }
+    if (format == vk::Format::eR32G32B32A32Sfloat) { // PT light list from the picture: all four, no blend
+        att.colorWriteMask |= vk::ColorComponentFlagBits::eA;
     }
     if (multiply) {
         att.blendEnable = true;
@@ -4005,6 +4100,16 @@ vk::Pipeline FullPipe(const u32* spv, size_t size, vk::Format format, bool multi
                                                     .colorBlendOp = vk::BlendOp::eAdd, .srcAlphaBlendFactor = vk::BlendFactor::eZero, .dstAlphaBlendFactor = vk::BlendFactor::eOne,
                                                     .alphaBlendOp = vk::BlendOp::eAdd,
                                                     .colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG | vk::ColorComponentFlagBits::eB};
+    }
+    if (full_pipe_sun == 4) { // the path trace result: result = src.rgb + picture * src.a
+        att = vk::PipelineColorBlendAttachmentState{.blendEnable = true, .srcColorBlendFactor = vk::BlendFactor::eOne, .dstColorBlendFactor = vk::BlendFactor::eSrcAlpha,
+                                                    .colorBlendOp = vk::BlendOp::eAdd, .srcAlphaBlendFactor = vk::BlendFactor::eZero, .dstAlphaBlendFactor = vk::BlendFactor::eOne,
+                                                    .alphaBlendOp = vk::BlendOp::eAdd,
+                                                    .colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG | vk::ColorComponentFlagBits::eB};
+    }
+    if (full_pipe_sun == 5) { // the path trace pass (mixes its history itself) and its view distance: written as is
+        att = vk::PipelineColorBlendAttachmentState{.colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG | vk::ColorComponentFlagBits::eB |
+                                                                      vk::ColorComponentFlagBits::eA};
     }
     vk::PipelineColorBlendStateCreateInfo cb{.attachmentCount = 1, .pAttachments = &att};
     cb.blendConstants[3] = history;
@@ -4202,6 +4307,530 @@ void Beams(vk::CommandBuffer cmd, vk::ImageView target_view, vk::Format format, 
     cmd.endRendering();
     RtCapture::MemBarrier(cmd);
 }
+/// PT v1 (12-02 night): the path trace pass. Settings in a text file of "key=value" lines (path in TLG_VKB_RT_PTLIVE), read again twice a second;
+/// TLG_VKB_RT_PT=<mode> sets the start mode (0 = the older ambient pass, 1 = light added, 2 = light replaced); F6 switches add <-> replace.
+namespace Pt {
+struct Settings {
+    float mode = 0, reach = 30, rays = 6, bias = 0.01f, ao = 0.4f, ao_reach = 1.0f;
+    float glow = 4, glow_thr = 0.7f, lamp_k = 1, widen = 2.5f, soft = 0.15f, sun_k = 2.5f, sky_k = 0.6f, floor = 0.03f;
+    // brightness per mode: added light (exposure), replace mode (rexposure, on top of the auto brightness when autob = 1)
+    float exposure = 0.3f, rexposure = 1, autob = 1;
+    float albedo = 2, albedo_gain = 1, debug = 0, div = 2;
+    // glowing surfaces as lights (flames, lanterns, lit windows): strength, shadow rays per pixel, nearest distance (no blow-up next to them),
+    // which pixels count: brightest channel above gthr and colour (saturation) above gsat (0.35 still took sunlit stone, 12-02)
+    float glight = 30, grays = 2, gnear = 0.5f, gthr = 0.6f, gsat = 0.55f;
+    // calm light (12-02): share of the frames before that stays (moved along with the camera), blur reach and step (light texels), light from a bounce
+    // hit that is off screen (its colour unknown; was black, the room came out flat and dark)
+    float hist = 0.9f, blur = 3, stride = 1, hidden = 0.1f;
+    float capmask = 96; // RtCapture::cap_mask (0x60)
+    float gpull = 1.0f; // glowing-surface lights moved this far toward the camera (flames write no depth: their light sits on the wall behind them,
+                        // where the torch's own bowl blocks it from everything below)
+    float tl = 0, tlx = 0, tly = 0, tlz = 3, tlr = 6; // test lamp (Lamps)
+};
+Settings s;
+bool loaded = false;
+VkBuffer lamp_buf{};
+VmaAllocation lamp_a{};
+u8* lamp_ptr = nullptr;
+constexpr u32 kSlot = 1280, kSlots = 4;
+u32 slot = 0;
+VkImage img{};
+VmaAllocation img_a{};
+vk::ImageView view{};
+u32 w = 0, h = 0;
+vk::Pipeline raw{}, comp{}, pdepth_pipe{};
+vk::Format comp_format{};
+void Load() {
+    if (!loaded) {
+        if (const char* e = std::getenv("TLG_VKB_RT_PT")) {
+            s.mode = static_cast<float>(std::atof(e));
+        }
+        loaded = true;
+    }
+    static const char* path = std::getenv("TLG_VKB_RT_PTLIVE");
+    static u32 tick = 0;
+    if (path == nullptr || tick++ % 30 != 0) {
+        return;
+    }
+    // only when the file changed (so F6 is not undone by the next read)
+    static std::filesystem::file_time_type seen{};
+    std::error_code ec;
+    const auto when = std::filesystem::last_write_time(path, ec);
+    if (ec || when == seen) {
+        return;
+    }
+    seen = when;
+    std::FILE* f = std::fopen(path, "r");
+    if (f == nullptr) {
+        return;
+    }
+    char key[64];
+    float v = 0;
+    const std::pair<const char*, float*> keys[] = {{"mode", &s.mode},       {"reach", &s.reach},     {"rays", &s.rays},         {"bias", &s.bias},
+                                                   {"ao", &s.ao},           {"ao_reach", &s.ao_reach}, {"glow", &s.glow},       {"glow_thr", &s.glow_thr},
+                                                   {"lamp", &s.lamp_k},     {"widen", &s.widen},     {"soft", &s.soft},         {"sun", &s.sun_k},
+                                                   {"sky", &s.sky_k},       {"exposure", &s.exposure}, {"floor", &s.floor},     {"albedo", &s.albedo},
+                                                   {"albedo_gain", &s.albedo_gain}, {"debug", &s.debug}, {"div", &s.div},
+                                                   {"glight", &s.glight}, {"grays", &s.grays}, {"gnear", &s.gnear}, {"gthr", &s.gthr}, {"gsat", &s.gsat},
+                                                   {"rexposure", &s.rexposure}, {"autob", &s.autob}, {"hist", &s.hist}, {"blur", &s.blur},
+                                                   {"stride", &s.stride}, {"hidden", &s.hidden}, {"capmask", &s.capmask}, {"gpull", &s.gpull},
+                                                   {"tl", &s.tl}, {"tlx", &s.tlx}, {"tly", &s.tly}, {"tlz", &s.tlz}, {"tlr", &s.tlr}};
+    while (std::fscanf(f, " %63[^=]=%f", key, &v) == 2) {
+        for (const auto& [name, dst] : keys) {
+            if (std::strcmp(name, key) == 0) {
+                *dst = v;
+            }
+        }
+    }
+    std::fclose(f);
+    RtCapture::cap_mask.store(static_cast<u32>(s.capmask), std::memory_order_relaxed);
+    LOG_ERROR(Render_Vulkan, "RT PT settings: ray scene from screen passes with colour target counts mask 0x{:x}", static_cast<u32>(s.capmask));
+    LOG_ERROR(Render_Vulkan, "RT PT settings: mode {} reach {} rays {} ao {} glow {} (from {}) lamp {} widen {} sun {} sky {} exposure {} floor {} albedo target {} x{} debug {} div {}", s.mode,
+              s.reach, s.rays, s.ao, s.glow, s.glow_thr, s.lamp_k, s.widen, s.sun_k, s.sky_k, s.exposure, s.floor, s.albedo, s.albedo_gain, s.debug, s.div);
+    LOG_ERROR(Render_Vulkan, "RT PT settings: glowing surfaces as lights: strength {} rays {} near {} brightness from {} colour from {}", s.glight, s.grays, s.gnear, s.gthr, s.gsat);
+    LOG_ERROR(Render_Vulkan, "RT PT settings: brightness added {} replace {} auto {}", s.exposure, s.rexposure, s.autob > 0.5f ? "on" : "off");
+    LOG_ERROR(Render_Vulkan, "RT PT settings: history kept {} blur reach {} step {} off-screen hit light {}", s.hist, s.blur, s.stride, s.hidden);
+}
+/// auto brightness for replace mode (rt_meter.frag): one texel, mixed over the frames
+VkImage meter_img{};
+VmaAllocation meter_a{};
+vk::ImageView meter_view{};
+vk::Pipeline meter_pipe{};
+bool MeterTarget(vk::CommandBuffer cmd) {
+    if (meter_view) {
+        return true;
+    }
+    const VkImageCreateInfo ici{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R16G16B16A16_SFLOAT, .extent = {1, 1, 1}, .mipLevels = 1,
+                                .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+                                .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                                .sharingMode = VK_SHARING_MODE_EXCLUSIVE, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+    VmaAllocationCreateInfo alloc{};
+    alloc.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    if (vmaCreateImage(instance->GetAllocator(), &ici, &alloc, &meter_img, &meter_a, nullptr) != VK_SUCCESS) {
+        return false;
+    }
+    const auto r = instance->GetDevice().createImageView(vk::ImageViewCreateInfo{.image = vk::Image{meter_img}, .viewType = vk::ImageViewType::e2D,
+                                                                                .format = vk::Format::eR16G16B16A16Sfloat, .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}});
+    if (r.result != vk::Result::eSuccess) {
+        return false;
+    }
+    meter_view = r.value;
+    const vk::ImageMemoryBarrier ib{.dstAccessMask = vk::AccessFlagBits::eTransferWrite, .oldLayout = vk::ImageLayout::eUndefined, .newLayout = vk::ImageLayout::eGeneral,
+                                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = vk::Image{meter_img},
+                                    .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eTransfer, {}, {}, {}, ib);
+    // start from "same brightness" (no NaN from an uncleared image carried on by the mixing)
+    cmd.clearColorImage(vk::Image{meter_img}, vk::ImageLayout::eGeneral, vk::ClearColorValue{std::array<float, 4>{1.0f, 1.0f, 0.0f, 1.0f}},
+                        vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1});
+    RtCapture::MemBarrier(cmd);
+    LOG_ERROR(Render_Vulkan, "RT PT: auto brightness meter made");
+    return true;
+}
+/// one raw-size picture (light history: RGBA16F, view distance: R32F)
+bool Image(vk::CommandBuffer cmd, VkFormat format, u32 tw, u32 th, VkImage& image, VmaAllocation& a, vk::ImageView& v) {
+    const VkImageCreateInfo ici{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = format, .extent = {tw, th, 1}, .mipLevels = 1,
+                                .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+                                .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                                .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+    VmaAllocationCreateInfo alloc{};
+    alloc.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    v = vk::ImageView{};
+    if (vmaCreateImage(instance->GetAllocator(), &ici, &alloc, &image, &a, nullptr) != VK_SUCCESS) {
+        return false;
+    }
+    const auto r = instance->GetDevice().createImageView(vk::ImageViewCreateInfo{.image = vk::Image{image}, .viewType = vk::ImageViewType::e2D, .format = vk::Format{format},
+                                                                                .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}});
+    if (r.result != vk::Result::eSuccess) {
+        return false;
+    }
+    v = r.value;
+    const vk::ImageMemoryBarrier ib{.dstAccessMask = vk::AccessFlagBits::eColorAttachmentWrite | vk::AccessFlagBits::eShaderRead, .oldLayout = vk::ImageLayout::eUndefined,
+                                    .newLayout = vk::ImageLayout::eGeneral, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                    .image = vk::Image{image}, .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eAllCommands, {}, {}, {}, ib);
+    return true;
+}
+/// the light: two pictures taking turns (this frame's result; the frame before's = its history), and the frame before's view distance
+/// (a new set when the size changes; the old one stays behind: rare, prototype)
+VkImage himg[2]{}, pdimg{};
+VmaAllocation ha[2]{}, pda{};
+vk::ImageView hview[2]{}, pdview{};
+u32 cur = 0;
+bool have_hist = false;
+bool Target(vk::CommandBuffer cmd, u32 tw, u32 th) {
+    if (view && w == tw && h == th) {
+        return true;
+    }
+    view = vk::ImageView{};
+    have_hist = false;
+    if (!Image(cmd, VK_FORMAT_R16G16B16A16_SFLOAT, tw, th, himg[0], ha[0], hview[0]) || !Image(cmd, VK_FORMAT_R16G16B16A16_SFLOAT, tw, th, himg[1], ha[1], hview[1]) ||
+        !Image(cmd, VK_FORMAT_R32_SFLOAT, tw, th, pdimg, pda, pdview)) {
+        return false;
+    }
+    cur = 0, view = hview[0], w = tw, h = th;
+    LOG_ERROR(Render_Vulkan, "RT PT: light targets {}x{} (float, two for the history, + view distance)", tw, th);
+    return true;
+}
+/// general 4x4 inverse (column-major)
+bool Invert(const float* m, float* inv) {
+    float t[16];
+    t[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
+    t[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] - m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
+    t[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] + m[8] * m[7] * m[13] + m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
+    t[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] - m[8] * m[6] * m[13] - m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
+    t[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] - m[9] * m[3] * m[14] - m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
+    t[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] + m[8] * m[3] * m[14] + m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
+    t[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] - m[8] * m[3] * m[13] - m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
+    t[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] + m[8] * m[2] * m[13] + m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
+    t[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] + m[5] * m[3] * m[14] + m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
+    t[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] - m[4] * m[3] * m[14] - m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
+    t[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] + m[4] * m[3] * m[13] + m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
+    t[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] - m[4] * m[2] * m[13] - m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
+    t[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] - m[5] * m[3] * m[10] - m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
+    t[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] + m[4] * m[3] * m[10] + m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
+    t[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] - m[4] * m[3] * m[9] - m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
+    t[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
+    const float det = m[0] * t[0] + m[1] * t[4] + m[2] * t[8] + m[3] * t[12];
+    if (!(std::fabs(det) > 1e-12f)) {
+        return false;
+    }
+    for (int i = 0; i < 16; ++i) {
+        inv[i] = t[i] / det;
+    }
+    return true;
+}
+/// column-major r = a * b
+void Mul(const float* a, const float* b, float* r) {
+    for (int c = 0; c < 4; ++c) {
+        for (int k = 0; k < 4; ++k) {
+            float v = 0.0f;
+            for (int i = 0; i < 4; ++i) {
+                v += a[i * 4 + k] * b[c * 4 + i];
+            }
+            r[c * 4 + k] = v;
+        }
+    }
+}
+float prev_vm[16]{};
+bool prev_ok = false;
+/// the history block after the lamp list (mat4 + vec4 at byte 1040 of the slot): the camera move since the frame before in the ray space
+/// (x right, y as clip y, z = distance in front) = S * before * inverse(now) * S, S = flip z (the game's camera matrix from the lamp step looks down -z)
+void Reproj(float* out, bool gap) {
+    float now[16];
+    bool now_ok = false;
+    {
+        std::lock_guard lk{RtLights::mu};
+        now_ok = RtLights::vm_ok;
+        std::memcpy(now, RtLights::vm, sizeof(now));
+    }
+    float m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    float inv[16];
+    bool known = false;
+    if (now_ok && prev_ok && Invert(now, inv)) {
+        float t[16];
+        Mul(prev_vm, inv, t);
+        for (int c = 0; c < 4; ++c) {
+            for (int r = 0; r < 4; ++r) {
+                m[c * 4 + r] = t[c * 4 + r] * ((r == 2) != (c == 2) ? -1.0f : 1.0f);
+            }
+        }
+        known = true;
+    }
+    if (now_ok) {
+        std::memcpy(prev_vm, now, sizeof(now));
+        prev_ok = true;
+    }
+    std::memcpy(out, m, sizeof(m));
+    out[16] = have_hist && !gap ? 1.0f : 0.0f;
+    out[17] = s.hist, out[18] = s.hidden, out[19] = s.gpull;
+    static u32 said = 0;
+    if (said++ % 600 == 0) {
+        LOG_ERROR(Render_Vulkan, "RT PT history: {} (camera {}), keep {:.2f}, off-screen hit light {:.2f}, move this frame {:.3f} {:.3f} {:.3f}", out[16] > 0.5f ? "on" : "off",
+                  known ? "known" : "not known: no move", s.hist, s.hidden, m[12], m[13], m[14]);
+    }
+}
+/// the light list from the picture (rt_glow.frag): 32 x 16 cells, two texels each
+VkImage glow_img{};
+VmaAllocation glow_a{};
+vk::ImageView glow_view{};
+vk::Pipeline glow_pipe{};
+bool GlowTarget(vk::CommandBuffer cmd) {
+    if (glow_view) {
+        return true;
+    }
+    const VkImageCreateInfo ici{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R32G32B32A32_SFLOAT, .extent = {64, 16, 1}, .mipLevels = 1,
+                                .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+                                .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                                .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+    VmaAllocationCreateInfo alloc{};
+    alloc.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    if (vmaCreateImage(instance->GetAllocator(), &ici, &alloc, &glow_img, &glow_a, nullptr) != VK_SUCCESS) {
+        return false;
+    }
+    const auto r = instance->GetDevice().createImageView(vk::ImageViewCreateInfo{.image = vk::Image{glow_img}, .viewType = vk::ImageViewType::e2D,
+                                                                                .format = vk::Format::eR32G32B32A32Sfloat, .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}});
+    if (r.result != vk::Result::eSuccess) {
+        return false;
+    }
+    glow_view = r.value;
+    const vk::ImageMemoryBarrier ib{.dstAccessMask = vk::AccessFlagBits::eColorAttachmentWrite | vk::AccessFlagBits::eShaderRead, .oldLayout = vk::ImageLayout::eUndefined,
+                                    .newLayout = vk::ImageLayout::eGeneral, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                    .image = vk::Image{glow_img}, .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eAllCommands, {}, {}, {}, ib);
+    LOG_ERROR(Render_Vulkan, "RT PT: glow light list 32x16 cells made");
+    return true;
+}
+/// the game's lamps in the ray space (x right, y up, z = distance in front), into this frame's slot of the lamp buffer; returns the slot's offset
+u32 Lamps(const std::array<float, 4>& lens, u32& shown, u32& in_front) {
+    if (lamp_ptr == nullptr) {
+        void* m = nullptr;
+        if (!RtCapture::Make(kSlot * kSlots, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true, lamp_buf, lamp_a, &m) || m == nullptr) {
+            return ~0u;
+        }
+        lamp_ptr = static_cast<u8*>(m);
+    }
+    slot = (slot + 1) % kSlots;
+    float* out = reinterpret_cast<float*>(lamp_ptr + slot * kSlot);
+    std::memset(out, 0, kSlot);
+    shown = 0, in_front = 0;
+    std::lock_guard lk{RtLights::mu};
+    if (!RtLights::vm_ok) {
+        return slot * kSlot;
+    }
+    const float* vm = RtLights::vm;
+    const u32 n = std::min<u32>(RtLights::count, 16);
+    static u32 said = 0;
+    const bool log = said++ % 600 == 0;
+    const u32 all = RtLights::count;
+    (void)n;
+    for (u32 i = 0; i < all && shown < 16; ++i) {
+        const float* f = reinterpret_cast<const float*>(RtLights::records.data() + i * RtLights::kDwords);
+        // the record list holds empty slots and the same lamp more than once
+        if (f[51] <= 0.0f || f[60] + f[61] + f[62] <= 0.0f) {
+            continue;
+        }
+        bool twice = false;
+        for (u32 j = 0; j < i && !twice; ++j) {
+            const float* g = reinterpret_cast<const float*>(RtLights::records.data() + j * RtLights::kDwords);
+            twice = g[48] == f[48] && g[49] == f[49] && g[50] == f[50] && g[51] == f[51];
+        }
+        if (twice) {
+            continue;
+        }
+        float* l = out + 4 + shown * 16;
+        const float px = f[48], py = f[49], pz = f[50];
+        l[0] = px * vm[0] + py * vm[4] + pz * vm[8] + vm[12];
+        l[1] = px * vm[1] + py * vm[5] + pz * vm[9] + vm[13];
+        l[2] = -(px * vm[2] + py * vm[6] + pz * vm[10] + vm[14]);
+        l[3] = f[51];
+        const float k = f[64] > 0.0f ? f[64] : 1.0f;
+        l[4] = f[60] * k, l[5] = f[61] * k, l[6] = f[62] * k;
+        const bool spot = f[56] > 0.0f && f[56] < 0.9999f;
+        l[7] = spot ? 1.0f : 0.0f;
+        const float dx = f[52], dy = f[53], dz = f[54];
+        l[8] = dx * vm[0] + dy * vm[4] + dz * vm[8];
+        l[9] = dx * vm[1] + dy * vm[5] + dz * vm[9];
+        l[10] = -(dx * vm[2] + dy * vm[6] + dz * vm[10]);
+        const float lo = std::min(f[56], f[57] > 0.0f ? f[57] : f[56]), hi = std::max(f[56], f[57]);
+        l[11] = lo, l[12] = hi > lo ? hi : std::min(lo + 0.02f, 1.0f);
+        if (l[2] > 0.1f) {
+            l[13] = l[0] * lens[0] / l[2] * 0.5f + 0.5f;
+            l[14] = l[1] * lens[1] / l[2] * lens[2] * 0.5f + 0.5f;
+            l[15] = 1.0f;
+            ++in_front;
+        }
+        if (log) {
+            LOG_ERROR(Render_Vulkan, "RT PT lamp {}: view {:.2f} {:.2f} {:.2f} reach {:.1f} col {:.2f} {:.2f} {:.2f} spot {} ({:.3f}..{:.3f}) dir {:.2f} {:.2f} {:.2f} screen {:.3f} {:.3f}{}", i, l[0], l[1], l[2],
+                      l[3], l[4], l[5], l[6], spot, l[11], l[12], l[8], l[9], l[10], l[13], l[14], l[15] > 0.5f ? "" : " (behind)");
+        }
+        ++shown;
+    }
+    // test lamp (live keys tl = strength, 0 off; tlx tly tlz = view position; tlr = reach): a warm point light placed by hand, to check the
+    // shadows of the boy and Trico without hunting for a torch next to them
+    if (s.tl > 0.0f && shown < 16) {
+        float* l = out + 4 + shown * 16;
+        l[0] = s.tlx, l[1] = s.tly, l[2] = s.tlz, l[3] = s.tlr;
+        l[4] = s.tl, l[5] = s.tl * 0.6f, l[6] = s.tl * 0.3f, l[7] = 0.0f;
+        if (l[2] > 0.1f) {
+            l[13] = l[0] * lens[0] / l[2] * 0.5f + 0.5f;
+            l[14] = l[1] * lens[1] / l[2] * lens[2] * 0.5f + 0.5f;
+            l[15] = 1.0f;
+        }
+        if (log) {
+            LOG_ERROR(Render_Vulkan, "RT PT test lamp: view {:.2f} {:.2f} {:.2f} reach {:.1f} strength {:.2f}", l[0], l[1], l[2], l[3], s.tl);
+        }
+        ++shown;
+    }
+    out[0] = static_cast<float>(shown);
+    out[1] = s.glight, out[2] = s.grays, out[3] = s.gnear;
+    return slot * kSlot;
+}
+} // namespace Pt
+void PtShade(vk::CommandBuffer cmd, vk::ImageView target_view, vk::Format target_format, u32 extent_w, u32 extent_h, vk::ImageView dview) {
+    const Pt::Settings& s = Pt::s;
+    const u32 div = static_cast<u32>(std::clamp(s.div, 1.0f, 4.0f));
+    const u32 raw_w = std::max(extent_w / div, 1u), raw_h = std::max(extent_h / div, 1u);
+    if (!Pt::Target(cmd, raw_w, raw_h)) {
+        return;
+    }
+    if (!Pt::raw) {
+        full_pipe_sun = 5;
+        Pt::raw = FullPipe(kPtSpv, sizeof(kPtSpv), vk::Format::eR16G16B16A16Sfloat, false);
+        Pt::pdepth_pipe = FullPipe(kPdepthSpv, sizeof(kPdepthSpv), vk::Format::eR32Sfloat, false);
+        full_pipe_sun = 0;
+    }
+    if (!Pt::comp || Pt::comp_format != target_format) {
+        full_pipe_sun = 4;
+        Pt::comp = FullPipe(kPtcSpv, sizeof(kPtcSpv), target_format, false);
+        full_pipe_sun = 0;
+        Pt::comp_format = target_format;
+        LOG_ERROR(Render_Vulkan, "RT PT: pipelines made for {}", vk::to_string(target_format));
+    }
+    if (!Pt::glow_pipe) {
+        full_pipe_sun = 0;
+        Pt::glow_pipe = FullPipe(kGlowSpv, sizeof(kGlowSpv), vk::Format::eR32G32B32A32Sfloat, false);
+    }
+    if (!Pt::meter_pipe) {
+        full_pipe_sun = 0;
+        Pt::meter_pipe = FullPipe(kMeterSpv, sizeof(kMeterSpv), vk::Format::eR16G16B16A16Sfloat, false);
+    }
+    if (!Pt::raw || !Pt::pdepth_pipe || !Pt::comp || !Pt::glow_pipe || !Pt::meter_pipe || !Pt::GlowTarget(cmd) || !Pt::MeterTarget(cmd)) {
+        return;
+    }
+    const bool replace = s.mode > 1.5f, auto_b = replace && s.autob > 0.5f;
+    static const std::array<float, 4> lens = EnvVec("TLG_VKB_RT_LENS", {1.06f, 2.54f, -1.0f, 3.0f});
+    u32 lamps = 0, in_front = 0;
+    const u32 lamp_off = Pt::Lamps(lens, lamps, in_front);
+    if (lamp_off == ~0u) {
+        return;
+    }
+    // the history (light of the frame before, moved along with the camera; the view-distance check drops what is no longer the same surface)
+    Pt::Reproj(reinterpret_cast<float*>(Pt::lamp_ptr + lamp_off + 1040), false);
+    const vk::ImageView hnow = Pt::hview[Pt::cur], hbefore = Pt::hview[Pt::cur ^ 1u];
+    // the surface colour: one of the main pass's color targets (picked live, "albedo=<n>"); the picture itself when that one is missing
+    const u32 ai = static_cast<u32>(std::clamp(s.albedo, 0.0f, 7.0f));
+    const vk::ImageView albedo = main_colors[ai] ? main_colors[ai] : target_view;
+    static u32 frame = 0;
+    if (frame % 600 == 0) {
+        u32 targets = 0;
+        for (const auto& c : main_colors) {
+            targets += c ? 1 : 0;
+        }
+        LOG_ERROR(Render_Vulkan, "RT PT: mode {} ({}), {} lamps ({} in front), surface colour = main target {} of {}{}, sun {} ({:.2f} {:.2f} {:.2f}), light at {}x{}", s.mode,
+                  s.mode > 1.5f ? "replace" : "add", lamps, in_front, ai, targets, main_colors[ai] ? "" : " (missing: the picture)", sun_seen ? "seen" : "not seen", beam_sun[0],
+                  beam_sun[1], beam_sun[2], raw_w, raw_h);
+    }
+    const float sun_k = sun_seen ? s.sun_k : 0.0f;
+    const std::array<float, 32> pc{s.reach, s.ao, s.rays, s.bias,
+                                   fit_a, fit_b, lens[2], 0.0f,
+                                   static_cast<float>(frame++ % 64), 1.0f / extent_w, 1.0f / extent_h, built ? 1.0f : 0.0f,
+                                   lens[0], lens[1], auto_b ? 1.0f : 0.0f, lens[3],
+                                   s.glow, s.glow_thr, s.lamp_k, s.widen,
+                                   s.debug, s.ao_reach, s.soft, s.floor,
+                                   beam_sun[0], beam_sun[1], beam_sun[2], sun_k,
+                                   s.sky_k, replace ? s.rexposure : s.exposure, s.mode, s.albedo_gain};
+    std::array<float, 32> pc_raw = pc;
+    pc_raw[9] = 1.0f / raw_w, pc_raw[10] = 1.0f / raw_h;
+    const vk::RenderingAttachmentInfo color{.imageView = target_view, .imageLayout = vk::ImageLayout::eGeneral, .loadOp = vk::AttachmentLoadOp::eLoad, .storeOp = vk::AttachmentStoreOp::eStore};
+    const vk::RenderingAttachmentInfo rawa{.imageView = hnow, .imageLayout = vk::ImageLayout::eGeneral, .loadOp = vk::AttachmentLoadOp::eDontCare, .storeOp = vk::AttachmentStoreOp::eStore};
+    const vk::DescriptorImageInfo di{sampler, dview, vk::ImageLayout::eGeneral};
+    const vk::DescriptorImageInfo ci{sampler, target_view, vk::ImageLayout::eGeneral};
+    const vk::DescriptorImageInfo li{sampler, hnow, vk::ImageLayout::eGeneral};
+    const vk::DescriptorImageInfo hi{sampler, hbefore, vk::ImageLayout::eGeneral};
+    const vk::DescriptorImageInfo pdi{sampler, Pt::pdview, vk::ImageLayout::eGeneral};
+    const vk::DescriptorImageInfo al{sampler, albedo, vk::ImageLayout::eGeneral};
+    const vk::WriteDescriptorSetAccelerationStructureKHR wa{.accelerationStructureCount = 1, .pAccelerationStructures = &tlas};
+    const vk::DescriptorBufferInfo lb{Pt::lamp_buf, lamp_off, 16 + 16 * 64 + 80};
+    const vk::DescriptorImageInfo gi{sampler, Pt::glow_view, vk::ImageLayout::eGeneral};
+    const std::array<vk::WriteDescriptorSet, 7> sw{{{.dstBinding = 0, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &di},
+                                                    {.pNext = &wa, .dstBinding = 1, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eAccelerationStructureKHR},
+                                                    {.dstBinding = 3, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &ci},
+                                                    {.dstBinding = 4, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eUniformBuffer, .pBufferInfo = &lb},
+                                                    {.dstBinding = 5, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &gi},
+                                                    {.dstBinding = 6, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &hi},
+                                                    {.dstBinding = 7, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &pdi}}};
+    // 0. the light list from the picture (glowing surfaces: lanterns, torches, lit windows), before anything of ours is drawn on it
+    {
+        std::array<float, 32> pg = pc;
+        pg[16] = s.gsat, pg[17] = s.gthr;
+        const std::array<vk::WriteDescriptorSet, 2> gw{{{.dstBinding = 0, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &di},
+                                                        {.dstBinding = 3, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &ci}}};
+        const vk::RenderingAttachmentInfo ga{.imageView = Pt::glow_view, .imageLayout = vk::ImageLayout::eGeneral, .loadOp = vk::AttachmentLoadOp::eDontCare,
+                                             .storeOp = vk::AttachmentStoreOp::eStore};
+        cmd.beginRendering(vk::RenderingInfo{.renderArea = {{0, 0}, {64, 16}}, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &ga});
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, Pt::glow_pipe);
+        cmd.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, shadow_layout, 0, gw);
+        cmd.pushConstants(shadow_layout, vk::ShaderStageFlagBits::eFragment, 0, 128, pg.data());
+        cmd.setViewport(0, vk::Viewport{0.0f, 0.0f, 64.0f, 16.0f, 0.0f, 1.0f});
+        cmd.setScissor(0, vk::Rect2D{{0, 0}, {64, 16}});
+        cmd.draw(3, 1, 0, 0);
+        cmd.endRendering();
+        RtCapture::MemBarrier(cmd);
+    }
+    const vk::DescriptorImageInfo mi{sampler, Pt::meter_view, vk::ImageLayout::eGeneral};
+    const std::array<vk::WriteDescriptorSet, 4> bw{{{.dstBinding = 0, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &di},
+                                                    {.dstBinding = 3, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &li},
+                                                    {.dstBinding = 5, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &al},
+                                                    {.dstBinding = 6, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &mi}}};
+    cmd.beginRendering(vk::RenderingInfo{.renderArea = {{0, 0}, {raw_w, raw_h}}, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &rawa});
+    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, Pt::raw);
+    cmd.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, shadow_layout, 0, sw);
+    cmd.pushConstants(shadow_layout, vk::ShaderStageFlagBits::eFragment, 0, 128, pc_raw.data());
+    cmd.setViewport(0, vk::Viewport{0.0f, 0.0f, static_cast<float>(raw_w), static_cast<float>(raw_h), 0.0f, 1.0f});
+    cmd.setScissor(0, vk::Rect2D{{0, 0}, {raw_w, raw_h}});
+    cmd.draw(3, 1, 0, 0);
+    cmd.endRendering();
+    RtCapture::MemBarrier(cmd);
+    // this frame's view distance at the light's size, for the next frame's history check (after the raw pass, which read the frame before's)
+    {
+        const std::array<vk::WriteDescriptorSet, 1> pw{{{.dstBinding = 0, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &di}}};
+        const vk::RenderingAttachmentInfo pa{.imageView = Pt::pdview, .imageLayout = vk::ImageLayout::eGeneral, .loadOp = vk::AttachmentLoadOp::eDontCare,
+                                             .storeOp = vk::AttachmentStoreOp::eStore};
+        cmd.beginRendering(vk::RenderingInfo{.renderArea = {{0, 0}, {raw_w, raw_h}}, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &pa});
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, Pt::pdepth_pipe);
+        cmd.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, shadow_layout, 0, pw);
+        cmd.pushConstants(shadow_layout, vk::ShaderStageFlagBits::eFragment, 0, 128, pc_raw.data());
+        cmd.setViewport(0, vk::Viewport{0.0f, 0.0f, static_cast<float>(raw_w), static_cast<float>(raw_h), 0.0f, 1.0f});
+        cmd.setScissor(0, vk::Rect2D{{0, 0}, {raw_w, raw_h}});
+        cmd.draw(3, 1, 0, 0);
+        cmd.endRendering();
+        RtCapture::MemBarrier(cmd);
+        Pt::have_hist = true;
+    }
+    // auto brightness (replace mode): the game's picture and ours at brightness 1, measured on the same pixels before the picture is replaced
+    if (auto_b) {
+        const std::array<vk::WriteDescriptorSet, 3> mw{{{.dstBinding = 0, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &li},
+                                                        {.dstBinding = 3, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &ci},
+                                                        {.dstBinding = 5, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &al}}};
+        const vk::RenderingAttachmentInfo ma{.imageView = Pt::meter_view, .imageLayout = vk::ImageLayout::eGeneral, .loadOp = vk::AttachmentLoadOp::eLoad,
+                                             .storeOp = vk::AttachmentStoreOp::eStore};
+        cmd.beginRendering(vk::RenderingInfo{.renderArea = {{0, 0}, {1, 1}}, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &ma});
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, Pt::meter_pipe);
+        cmd.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, shadow_layout, 0, mw);
+        cmd.pushConstants(shadow_layout, vk::ShaderStageFlagBits::eFragment, 0, 128, pc.data());
+        cmd.setViewport(0, vk::Viewport{0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f});
+        cmd.setScissor(0, vk::Rect2D{{0, 0}, {1, 1}});
+        cmd.draw(3, 1, 0, 0);
+        cmd.endRendering();
+        RtCapture::MemBarrier(cmd);
+        static u32 said = 0;
+        if (said++ % 600 == 0) {
+            LOG_ERROR(Render_Vulkan, "RT PT: auto brightness pass runs (replace mode, brightness setting x{:.2f})", s.rexposure);
+        }
+    }
+    cmd.beginRendering(vk::RenderingInfo{.renderArea = {{0, 0}, {extent_w, extent_h}}, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &color});
+    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, Pt::comp);
+    std::array<float, 32> pc_comp = pc;
+    pc_comp[8] = s.stride, pc_comp[15] = s.blur;
+    cmd.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, shadow_layout, 0, bw);
+    cmd.pushConstants(shadow_layout, vk::ShaderStageFlagBits::eFragment, 0, 128, pc_comp.data());
+    cmd.setViewport(0, vk::Viewport{0.0f, 0.0f, static_cast<float>(extent_w), static_cast<float>(extent_h), 0.0f, 1.0f});
+    cmd.setScissor(0, vk::Rect2D{{0, 0}, {extent_w, extent_h}});
+    cmd.draw(3, 1, 0, 0);
+    cmd.endRendering();
+    RtCapture::MemBarrier(cmd);
+    Pt::cur ^= 1u;
+}
 void Shade(vk::CommandBuffer cmd, vk::ImageView target_view, vk::Format target_format, u32 extent_w, u32 extent_h) {
     if (!Init()) {
         return;
@@ -4274,9 +4903,39 @@ void Shade(vk::CommandBuffer cmd, vk::ImageView target_view, vk::Format target_f
         cmd.copyImageToBuffer(dimg, vk::ImageLayout::eGeneral, probe, pc0);
         RtCapture::MemBarrier(cmd);
     }
-    // live switch: F2 turns the effect off and on
-    {
-        static bool on = false, was = false; // off at the start: F2 turns the corner shading on
+    // live switch F2. Path trace runs (TLG_VKB_RT_PT=1/2): off -> light added -> game light replaced -> traced light only -> off (the whole effect, the
+    // game's own picture when off). Other runs: the corner shading off / on, off at the start.
+    static const bool pt_run = [] { const char* e = std::getenv("TLG_VKB_RT_PT"); return e != nullptr && std::atoi(e) > 0; }();
+    Pt::Load();
+    if (pt_run) {
+        static int state = -1, was = 0;
+        static float file_debug = 0.0f;
+        if (state < 0) {
+            state = Pt::s.mode > 1.5f ? 2 : 1;
+        }
+        const int down = (GetAsyncKeyState(0x71) & 0x8000) != 0 ? 1 : 0;
+        const bool shift = (GetAsyncKeyState(0x10) & 0x8000) != 0, ctrl = (GetAsyncKeyState(0x11) & 0x8000) != 0;
+        if (down && !was && (shift || ctrl)) {
+            // Shift+F2 brighter, Ctrl+F2 darker: the traced light as a whole, of the mode on screen (the live file sets each source on its own)
+            float& e = Pt::s.mode > 1.5f ? Pt::s.rexposure : Pt::s.exposure;
+            e = std::clamp(e * (shift ? 1.25f : 0.8f), 0.05f, 20.0f);
+            LOG_ERROR(Render_Vulkan, "RT PT: {}+F2 -> brightness ({}) x{:.2f}", shift ? "Shift" : "Ctrl", Pt::s.mode > 1.5f ? "replace" : "added", e);
+        } else if (down && !was) {
+            if (state != 3) {
+                file_debug = Pt::s.debug;
+            }
+            state = (state + 1) % 4;
+            Pt::s.mode = state == 0 ? 0.0f : state == 2 ? 2.0f : 1.0f;
+            Pt::s.debug = state == 3 ? 3.0f : file_debug;
+            static const char* names[] = {"off (the game's own picture)", "traced light added", "game light replaced", "traced light only"};
+            LOG_ERROR(Render_Vulkan, "RT PT: F2 -> {}", names[state]);
+        }
+        was = down;
+        if (state == 0) {
+            return;
+        }
+    } else {
+        static bool on = false, was = false;
         const bool down = (GetAsyncKeyState(0x71) & 0x8000) != 0;
         if (down && !was) {
             on = !on;
@@ -4287,6 +4946,12 @@ void Shade(vk::CommandBuffer cmd, vk::ImageView target_view, vk::Format target_f
             Beams(cmd, target_view, target_format, extent_w, extent_h, dview);
             return;
         }
+    }
+    if (Pt::s.mode > 0.5f) {
+        PtShade(cmd, target_view, target_format, extent_w, extent_h, dview);
+        c_traces.fetch_add(1, std::memory_order_relaxed);
+        Beams(cmd, target_view, target_format, extent_w, extent_h, dview);
+        return;
     }
     // 3. the raw ambient shading into its own picture, then smoothed onto the main pass's color target
     // the rays run at a fraction of the picture's size (2 = half in both directions); the smoothing pass brings it back to full size
@@ -4534,9 +5199,21 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
             RtCapture::main_w = pass.extent.width, RtCapture::main_h = pass.extent.height;
         }
     }
-    const bool rt_capture = rt_dw && pass.extent.width == RtCapture::main_w && pass.extent.height == RtCapture::main_h && RtCapture::Ready();
-    if (rt_capture && pass.color_count > 0) {
+    const bool rt_capture = rt_dw && pass.extent.width == RtCapture::main_w && pass.extent.height == RtCapture::main_h && RtCapture::Ready() &&
+                            ((RtCapture::cap_mask.load(std::memory_order_relaxed) >> std::min<u32>(pass.color_count, 31u)) & 1u) != 0;
+    // PT: the surface colour comes from the main pass with several targets (the game's material pass); the later one-target passes (glass, effects) would overwrite it
+    if (rt_capture && pass.color_count >= 3) {
+        static u32 said = 0;
+        if (said++ % 2000 == 0) {
+            LOG_ERROR(Render_Vulkan, "RT PT: material pass with {} color targets ({}x{}), first format {}", pass.color_count, pass.extent.width, pass.extent.height,
+                      vk::to_string(static_cast<vk::Format>(color_format0)));
+        }
         for (u32 i = 0; i < 8; ++i) {
+            RtTrace::main_colors[i] = i < pass.color_count ? pass.colors[i] : vk::ImageView{};
+        }
+    }
+    if (rt_capture && pass.color_count > 0) {
+        for (u32 i = 0; i < 0; ++i) {
             RtTrace::main_colors[i] = i < pass.color_count ? pass.colors[i] : vk::ImageView{};
         }
         RtTrace::main_formats[0] = static_cast<vk::Format>(color_format0);
