@@ -5177,6 +5177,7 @@ void ParWork(ParTask& task, u32 index) {
     }
     ParDone(t, task, plan.steps.size());
 }
+std::array<std::atomic<u64>, 16> g_worker_ns_by{}, g_worker_tasks_by{}; ///< census: worker walk time and tasks by pass (view, 15 = G-buffer chunk)
 void ParWorkerMain(u32 index) {
 #ifdef _WIN32
     SetThreadDescription(GetCurrentThread(), index == 0 ? L"vkb:Pass1" : index == 1 ? L"vkb:Pass2" : index == 2 ? L"vkb:Pass3" : L"vkb:Pass4");
@@ -5204,7 +5205,10 @@ void ParWorkerMain(u32 index) {
         Core::Vkb::Stream::SinkTo(nullptr);
         Core::Vkb::Stream::CloseSplice(task.splice);
         ps.busy[task.slot].store(false, std::memory_order_release);
-        ps.worker_ns.fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed);
+        const u64 worked = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+        ps.worker_ns.fetch_add(worked, std::memory_order_relaxed);
+        g_worker_ns_by[task.kind == 1 ? 15u : (task.view & 15u)].fetch_add(worked, std::memory_order_relaxed);
+        g_worker_tasks_by[task.kind == 1 ? 15u : (task.view & 15u)].fetch_add(1, std::memory_order_relaxed);
     }
 }
 std::array<std::array<std::atomic<u64>, 2>, 12> g_refuse{}; ///< ParKickG census: [reason][passes, batches]
@@ -5235,6 +5239,11 @@ void ParPublish() {
         out["gbuffer_kick_passes_batches"] = g;
         out["gbuffer_split_passes"] = c_gsplit.load();
         out["gbuffer_split_chunks"] = c_gchunks.load();
+        nlohmann::json wb = nlohmann::json::array();
+        for (u32 i = 0; i < 16; ++i) {
+            wb.push_back({g_worker_tasks_by[i].load(), g_worker_ns_by[i].load() / 1000});
+        }
+        out["worker_tasks_us_by_pass"] = wb;
     }
     DebugServer::Publish("par_zpass", std::move(out));
 }
@@ -5502,6 +5511,7 @@ void ParSend(ParTask task) {
         return;
     }
     task.splice = Core::Vkb::Stream::OpenSplice();
+    task.splice->label = task.kind == 1 ? 15u : (task.view & 15u); // census: the wait by pass
     task.twin_image = Core::TestDelay::TwinImageNow();
     task.xtick_gen = Core::TestDelay::XtickGenNow();
     {

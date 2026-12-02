@@ -181,6 +181,7 @@ std::mutex ring_mutex; ///< V4g: the host ring (filled where calls are resolved,
 thread_local std::vector<Transition> pending_transitions;
 thread_local Splice* t_sink = nullptr; ///< P1: this thread's jobs go into a placeholder
 std::atomic<u64> c_splices{0}, c_splice_jobs{0}, c_splice_waits{0}, c_splice_wait_us{0};
+std::array<std::atomic<u64>, 16> c_splice_wait_us_by{}, c_splice_by{}; ///< census: the wait and the placeholders by Splice::label
 /// note 60: the hand-over from the engine's threads to the recording thread is a lock-free multi-producer queue (Vyukov's intrusive MPSC: a producer links its job
 /// with one atomic exchange, call order kept); the recorder is woken only when it sleeps, and the flip's Drain waits on an idle counter. Before: a mutex, a deque and
 /// two condition variables, locked and notified per job by both threads (note 59: about 9 % of the render thread in lock waits and SRW locks).
@@ -1730,6 +1731,7 @@ void RecorderThread() {
             }
         }
         if (job->splice) { // P1 / P2: the pass made on another thread, its jobs in this place, each as soon as it is made
+            c_splice_by[static_cast<Splice*>(job.get())->label & 15].fetch_add(1, std::memory_order_relaxed);
             auto* sp = static_cast<Splice*>(job.get());
             c_splices.fetch_add(1, std::memory_order_relaxed);
             if (!job->transitions.empty()) { // the layout changes the engine's thread decided before the placeholder (they ride on its next job: this one)
@@ -1773,6 +1775,7 @@ void RecorderThread() {
                 }
                 sp->pushed.wait(state, std::memory_order_acquire);
                 c_splice_wait_us.fetch_add((RecNs() - w0) / 1000, std::memory_order_relaxed);
+                c_splice_wait_us_by[sp->label & 15].fetch_add((RecNs() - w0) / 1000, std::memory_order_relaxed);
             }
             job.release();
             if (sp->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
@@ -2851,7 +2854,7 @@ nlohmann::json Report() {
                                t["enqueue_on_producers"] = c_enqueue_ns.load() / 1000000;
                                return t;
                            }()}, {"most_queued", c_jobs_most.load()}, {"producer_waits_queue_full", c_job_waits_full.load()},
-                          {"overlap_census", OverlapCensus::On() ? OverlapCensus::Report() : nlohmann::json{}}, {"hoisted_uploads", {{"on", HoistOn()}, {"hoisted", c_hoisted.load()}, {"mb", c_hoisted_bytes.load() >> 20}, {"in_place", c_hoist_in_place.load()}}}, {"drains", c_drains.load()}, {"splices", c_splices.load()}, {"splice_jobs", c_splice_jobs.load()}, {"splice_waits", c_splice_waits.load()}, {"splice_wait_us", c_splice_wait_us.load()}, {"split_submits", c_splits.load()},
+                          {"overlap_census", OverlapCensus::On() ? OverlapCensus::Report() : nlohmann::json{}}, {"hoisted_uploads", {{"on", HoistOn()}, {"hoisted", c_hoisted.load()}, {"mb", c_hoisted_bytes.load() >> 20}, {"in_place", c_hoist_in_place.load()}}}, {"drains", c_drains.load()}, {"splices", c_splices.load()}, {"splice_jobs", c_splice_jobs.load()}, {"splice_waits", c_splice_waits.load()}, {"splice_wait_us", c_splice_wait_us.load()}, {"splice_wait_us_by_label", [] { nlohmann::json j = nlohmann::json::array(); for (u32 i = 0; i < 16; ++i) { j.push_back({c_splice_by[i].load(), c_splice_wait_us_by[i].load()}); } return j; }()}, {"split_submits", c_splits.load()},
                           {"r4a_recorders_submissions_jobs_transition_jobs_worker_waits_batches", {Recorders(), c_r4a_submissions.load(), c_r4a_jobs.load(), c_r4a_transition_jobs.load(), c_r4a_worker_waits.load(), c_r4a_batches.load()}},
                           {"stage_own_overlap", c_stage_own_overlap.load()},
                           {"drain_wait_ms_mean", c_drains.load() ? static_cast<double>(c_drain_us.load()) / 1e3 / static_cast<double>(c_drains.load()) : 0.0}}},
