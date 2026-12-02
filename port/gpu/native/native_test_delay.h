@@ -96,6 +96,8 @@ void XtickTag(u64 tag);
 /// scene / tick of the call that made the job: which resources per-tick work (outside RenderScene) writes and per-image work (inside) reads,
 /// and how many bytes a tick would need a copy per tick for an image rendered after the next tick.
 [[nodiscard]] bool OwnCensusOn();
+/// CPU census of the engine's job workers (/test_delay?job_times=1): wall time per job callback, time in the worker loop outside jobs and semaphore sleeps
+[[nodiscard]] bool JobTimesOn();
 [[nodiscard]] u64 OwnJobTag();              ///< at Enqueue (capture thread): generation | scene << 63
 [[nodiscard]] u64 OwnJobProgram();          ///< at Enqueue: the program of the call (XtickTag)
 void OwnUse(u64 handle, u64 begin, u64 end, bool write, u64 tag, u64 program); ///< recording thread, per use              ///< the program the next reads on this thread belong to (compute: its pgm hash), 0 = none    ///< a pass worker runs a pass of generation `gen` ///< the pass of the draws captured next on this thread (its depth / first colour target): the census per pass
