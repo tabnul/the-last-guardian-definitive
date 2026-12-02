@@ -3,7 +3,7 @@
 
 #include <chrono>
 #include <unordered_map>
-#include <intrin.h>
+#include "native/native_intrin.h"
 
 #include <atomic>
 #include <cstdlib>

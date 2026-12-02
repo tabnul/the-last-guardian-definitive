@@ -264,7 +264,7 @@
 // count * 16 or * 4), taken again while the ids are written, then the buffer is closed (virtual + 0xc8). At the hook r13 = the render device, rbx = the view;
 // after: r13 = the render device, rcx = rbx = the view.
 
-#include <intrin.h>
+#include "native/native_intrin.h"
 // the engine computes in plain float multiplies and adds (no fused multiply-add): keep ours the same, bit for bit
 #pragma clang fp contract(off)
 #include <algorithm>

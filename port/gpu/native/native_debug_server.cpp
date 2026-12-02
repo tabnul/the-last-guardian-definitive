@@ -998,7 +998,11 @@ void Note(const std::string& kind, const std::string& detail) {
     const auto now = std::chrono::system_clock::now();
     const std::time_t t = std::chrono::system_clock::to_time_t(now);
     std::tm local{};
+#ifdef _WIN32
     localtime_s(&local, &t);
+#else
+    localtime_r(&t, &local);
+#endif
     char when[32]{};
     std::strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", &local);
     // the mission scene the game is in (the Lua "mission" marker): where in the game the event came up
