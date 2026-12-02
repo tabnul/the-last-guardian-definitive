@@ -3644,7 +3644,8 @@ u64 PS4_SYSV_ABI Transparents(GuestHooks::MidContext* c) {
         for (u32 i = 0; i < R<u32>(view + 0x438); ++i) {
             const u64 item = R<u64>(R<u64>(view + 0x430) + 8ull * static_cast<s32>(i));
             if ((R<u8>(item + 0x238) & 4) != 0) {
-                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u64)>(Virtual(item, 0x58))(item, 4, env_texture);
+                // The engine's loop passes the view as the fourth argument; effect items read it.
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u64, u64)>(Virtual(item, 0x58))(item, 4, env_texture, view);
                 s19_callbacks.fetch_add(1, std::memory_order_relaxed);
             }
         }
@@ -3798,7 +3799,8 @@ u64 PS4_SYSV_ABI LateCallbacks(GuestHooks::MidContext* c) {
         for (u32 i = 0; i < R<u32>(view + 0x438); ++i) {
             const u64 item = R<u64>(R<u64>(view + 0x430) + 8ull * static_cast<s32>(i));
             if ((R<u8>(item + 0x238) & bit) != 0) {
-                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u64)>(Virtual(item, 0x58))(item, kind, e);
+                // The view is the fourth argument, as in the engine's loop (see Transparents).
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u64, u64)>(Virtual(item, 0x58))(item, kind, e, view);
                 (kind == 8 ? s21_bit3 : s21_bit4).fetch_add(1, std::memory_order_relaxed);
             }
         }
