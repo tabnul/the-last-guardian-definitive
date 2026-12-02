@@ -1387,6 +1387,10 @@ bool GameEdits(std::string& patched, std::string_view name) {
 }
 } // namespace
 
+// Set while the slow-motion 30 FPS cap runs: the unlocked mode's raw game step (#97, probe.c
+// install_slowmo_step) gives way to the game's own rounded step, as in the 30 FPS game.
+extern "C" volatile unsigned char tlg_slowmo_game_step = 0;
+
 extern "C" void tlg_lua_status(uintptr_t loadbuffer) {
     original = reinterpret_cast<LoadFn>(loadbuffer);
 }
@@ -1432,6 +1436,7 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
         if (text == "slowmo on" || text == "slowmo off") {
             slowmo = text == "slowmo on";
             TlgSettings::Get().credits_fps_lock = slowmo ? 30u : 0u;
+            tlg_slowmo_game_step = slowmo;
         }
         // Column jump fix (s14, see PatchChunk): 30 FPS while Trico's column slide turn runs.
         static bool column = false;
@@ -1443,6 +1448,7 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
         if (slowmo && text.starts_with("demo game/stages/s10_Pit/demo/pi_160_p04_A ") &&
             text.find("finish") != std::string_view::npos) {
             slowmo = false;
+            tlg_slowmo_game_step = 0;
             TlgSettings::Get().credits_fps_lock = 0u;
             std::printf("Lua: bridge fix: 30 FPS cap ends with pi_160_p04_A\n");
         }
@@ -1499,6 +1505,7 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
                 // The slow motion spans mission scenes; only leaving the stage ends it.
                 if (!scene.starts_with("s06_FallingBridge ") && !scene.starts_with("s10_Pit ")) {
                     slowmo = false;
+                    tlg_slowmo_game_step = 0;
                 }
                 if (!scene.starts_with("s14_CondorClash ")) {
                     column = false;

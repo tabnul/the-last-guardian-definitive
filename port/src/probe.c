@@ -1524,6 +1524,49 @@ static void install_height_pull_fix(Segment *segments, uint64_t count) {
     printf("Height pull: ready\n");
 }
 
+/* s06 tail catch / s10 bridge: the slow motion runs capped at 30 FPS, but the unlocked mode's raw
+ * game step (#97 game_step_raw, tlg_patches.py) still replaces SmoothDeltaTime's rounded 1/360 s
+ * step there, and the boy then falls short of Trico's tail (the pure 30 FPS mode and unlocked
+ * without game_step_raw both catch it). While the cap runs (tlg_slowmo_game_step, tlg_lua.cpp)
+ * a stub at the patched site runs the game's own rounding again; otherwise the raw step stays.
+ * Installed only when the game_step_raw bytes are there (unlocked mode). */
+extern volatile unsigned char tlg_slowmo_game_step;
+
+static void install_slowmo_step(Segment *segments, uint64_t count) {
+    static const uint64_t site = 0xd1665a, back = 0xd16668, scale = 0x14f1818; /* 1/360 */
+    /* game_step_raw: vmovss xmm0, [rdi+0x19c]; 6-byte nop */
+    static const unsigned char raw[14] = {0xc5,0xfa,0x10,0x87,0x9c,0x01,0x00,0x00, 0x66,0x0f,0x1f,0x44,0x00,0x00};
+    if (!mapped(segments, count, site, 14) || memcmp(image + site, raw, 14)) return;
+    unsigned char *stub = allocate(page_size), *s = stub;
+    const uintptr_t flag = (uintptr_t)&tlg_slowmo_game_step, to_back = (uintptr_t)image + back,
+                    to_scale = (uintptr_t)image + scale;
+    /* lea rsp,[rsp-128]; push rax; mov rax, &flag; cmp byte [rax], 0; pop rax; lea rsp,[rsp+128] */
+    static const unsigned char a[] = {0x48,0x8d,0x64,0x24,0x80, 0x50, 0x48,0xb8};
+    memcpy(s, a, sizeof a); s += sizeof a; memcpy(s, &flag, 8); s += 8;
+    static const unsigned char b[] = {0x80,0x38,0x00, 0x58, 0x48,0x8d,0xa4,0x24,0x80,0x00,0x00,0x00};
+    memcpy(s, b, sizeof b); s += sizeof b;
+    *s++ = 0x75; *s++ = 8 + 14;                                     /* jne rounded */
+    memcpy(s, raw, 8); s += 8;                                      /* vmovss xmm0, [rdi+0x19c] */
+    *s++ = 0xff; *s++ = 0x25; memset(s, 0, 4); s += 4; memcpy(s, &to_back, 8); s += 8;
+    /* rounded: vroundss xmm0,xmm0,xmm0,9; lea rsp,[rsp-128]; push rax; mov rax, &scale;
+     * vmulss xmm0,xmm0,[rax]; pop rax; lea rsp,[rsp+128]; jmp back */
+    static const unsigned char c[] = {0xc4,0xe3,0x79,0x0a,0xc0,0x09, 0x48,0x8d,0x64,0x24,0x80, 0x50, 0x48,0xb8};
+    memcpy(s, c, sizeof c); s += sizeof c; memcpy(s, &to_scale, 8); s += 8;
+    static const unsigned char d[] = {0xc5,0xfa,0x59,0x00, 0x58, 0x48,0x8d,0xa4,0x24,0x80,0x00,0x00,0x00};
+    memcpy(s, d, sizeof d); s += sizeof d;
+    *s++ = 0xff; *s++ = 0x25; memset(s, 0, 4); s += 4; memcpy(s, &to_back, 8);
+    const int64_t delta = (int64_t)(uintptr_t)stub - (int64_t)(uintptr_t)(image + site + 5);
+    if (delta < INT32_MIN || delta > INT32_MAX) {
+        printf("Slow-motion step: unavailable (outside relative-jump range)\n");
+        return;
+    }
+    protect(stub, page_size, 5);
+    const int32_t relative = (int32_t)delta;
+    image[site] = 0xe9; memcpy(image + site + 1, &relative, 4);
+    memset(image + site + 5, 0x90, 9);
+    printf("Slow-motion step: ready (game's own step while the slow-motion cap runs)\n");
+}
+
 /* TLGPATCH (tlg_patches.py): the patches' image base, then byte writes at image offsets, applied
  * after relocation. A write may replace a whole base-relative pointer slot (60/90 FPS++ swap
  * function pointers): the patch holds the address at the patches' base, rebased here. */
@@ -2022,6 +2065,7 @@ int main(int argc, char **argv) {
     if (gpu_enabled) install_reinit_lock(segments, ns);
     if (gpu_enabled) install_trico_guard(segments, ns);
     install_height_pull_fix(segments, ns);
+    if (gpu_enabled) install_slowmo_step(segments, ns);
 #ifdef _WIN32
     printf("Guest TCB loads redirected to the TEB TLS slot: %" PRIu64 "\n", patch_tcb_loads(segments, ns));
 #endif
