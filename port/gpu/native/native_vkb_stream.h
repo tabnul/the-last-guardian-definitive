@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -23,6 +24,10 @@ class Instance;
 namespace Core::Vkb::ShadowProxy {
 struct Proxy;
 }
+namespace Core::Vkb {
+/// Issue 74: the game queue of the jobs this thread makes now (native_vkb.h: QueueScope)
+[[nodiscard]] u8 CurrentQueue();
+} // namespace Core::Vkb
 
 namespace Core::Vkb::Stream {
 
@@ -58,6 +63,10 @@ struct Job {
     u64 query_address{}; ///< D4-10: the query's block (for the continuation in the next submission)
     u32 weight{1}; ///< G2: the jobs it stands for in the submission split (a batch: its draws)
     bool splice{false}; ///< P1 (parallel passes): a Splice placeholder (the resolver waits for its jobs and handles them in its place)
+    /// issue 74: the game queue the job belongs to: the one of the hook it is made in (Core::Vkb::CurrentQueue(); a draw batch: its first draw's). 0xff NoQueue: none.
+    /// Uploads and unlocked jobs are set to NoQueue where they are enqueued.
+    u8 queue{Core::Vkb::CurrentQueue()};
+    u8 mark{}; ///< issue 74: 0 work; 1 the queue signals a label here, 2 the queue waits for a label here (NoteSignal / NoteWait: no GPU work)
     std::vector<Transition> transitions;
     /// issue 111: buffer copies its Prepare asked for (CopyInStream): recorded in the stream in front of the job
     struct Copy {
@@ -325,8 +334,18 @@ void NotePassDraw(u32 flags, u64 ps_hash, u32 format, const vk::Viewport& viewpo
 void BreakPass(vk::CommandBuffer cmd);
 
 /// Submits what was recorded since the last submit; returns the timeline value that is reached when it is done (the last value when nothing was recorded).
-/// `source` (debug, the D4-10 counts): 1 the engine's graphics submit, 2 its async compute submit, 0 other.
-u64 Submit(u32 source = 0);
+/// Issue 74: `queue` is the game queue whose submit this is (0 graphics, 1..64 a compute queue): its held jobs are released into the submission first, in stream order;
+/// held jobs of other queues stay held (0xff: none released).
+u64 Submit(u32 queue = 0xff);
+/// Issue 74: the game's submit of `queue` (0 graphics, 1..64 a compute queue). Its held work is released (Submit(queue)); `done` runs with the timeline value after which
+/// all of it is done: at once (on this thread), or, while part of it still waits behind another queue's signal the game has not submitted yet (NoteWait), at the later
+/// submit that sends the last of it (on that submit's thread). `done`s run in the order of their submits.
+void SubmitQueue(u32 queue, std::function<void(u64)> done);
+/// Issue 74: the game's GPU waits between its queues, at their place in the stream: `queue`'s work signals `label` (a fence it writes) / waits until `label` is
+/// signalled. A held job of a queue behind a wait for a label whose signal is still held stays held until that signal goes (the console's queue stops at the wait).
+/// Nothing when TLG_VKB_RELEASE_AT_SUBMIT=0.
+void NoteSignal(u32 queue, u64 label);
+void NoteWait(u32 queue, u64 label);
 /// The last value handed out by Submit
 [[nodiscard]] u64 LastValue();
 /// R4a: the timeline value the command buffer being recorded on this thread goes out with (inside a job; LastValue() + 1 on the single recorder)
