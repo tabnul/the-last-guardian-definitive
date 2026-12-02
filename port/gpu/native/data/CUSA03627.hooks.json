@@ -195,6 +195,243 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "CopyStructureCount",
+      "ghidra": "0x247e770",
+      "mode": "call",
+      "handler": "tag_copy_structure_count",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "LG1_SetPredication",
+      "ghidra": "0x247e4a0",
+      "mode": "call",
+      "handler": "open_item_predication",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "LG1_BeginPredication",
+      "ghidra": "0x2481610",
+      "mode": "call",
+      "handler": "open_item_predication",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "LG1_EndPredication",
+      "ghidra": "0x24816b0",
+      "mode": "call",
+      "handler": "open_item_predication",
+      "expect": "554889e553504889"
+    },
+    {
+      "name": "LG3_WriteTimestamp",
+      "ghidra": "0x2481240",
+      "mode": "count",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "LG3_AscWriteTimestamp",
+      "ghidra": "0x24725c0",
+      "mode": "count",
+      "expect": "554889e541565348"
+    },
+    {
+      "name": "LG4_LabelWait",
+      "ghidra": "0x2480e20",
+      "mode": "count",
+      "expect": "554889e541565348"
+    },
+    {
+      "name": "LG5_AscGetResourceAddress",
+      "ghidra": "0x2471ce0",
+      "mode": "count",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "LG6_AscInlineData",
+      "ghidra": "0x24724e0",
+      "mode": "count",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "LG7_BeginDispatchDraw",
+      "ghidra": "0x249ec50",
+      "mode": "count",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "OpenItem_FurResults",
+      "ghidra": "0x1e64c90",
+      "mode": "call",
+      "handler": "open_item_fur_results",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SR2_PointTrackerManagerTick",
+      "ghidra": "0x124deb0",
+      "mode": "call",
+      "handler": "sr2_point_tracker",
+      "expect": "554889e541565348"
+    },
+    {
+      "name": "SR2_TricoAnimPostPhysicsTick",
+      "ghidra": "0x1249ed0",
+      "mode": "call",
+      "handler": "sr2_trico_anim_post",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "K2_RegisterGroupA",
+      "ghidra": "0x1ce5a10",
+      "mode": "call",
+      "handler": "k2_register_a",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "K2_RegisterGroupB",
+      "ghidra": "0x1ce5da0",
+      "mode": "call",
+      "handler": "k2_register_b",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "K2_RegisterGroupC",
+      "ghidra": "0x1ce5bd0",
+      "mode": "call",
+      "handler": "k2_register_c",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "K2_TricoChain",
+      "ghidra": "0x17d3f40",
+      "mode": "mid",
+      "handler": "k2_trico_chain",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AnimActiveTick",
+      "ghidra": "0x15a0160",
+      "mode": "mid",
+      "handler": "anim_active_tick",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "K2_TaskObject",
+      "ghidra": "0x15a0160",
+      "mode": "mid",
+      "handler": "k2_task_object",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "K2_Enqueue",
+      "ghidra": "0x1e4ac30",
+      "mode": "mid",
+      "handler": "k2_enqueue",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "K2_AnimationTick",
+      "ghidra": "0x1d0ded0",
+      "mode": "call",
+      "handler": "anim_tick",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AnimJobDone",
+      "ghidra": "0x1e4bb59",
+      "mode": "mid",
+      "handler": "anim_job_done",
+      "expect": "498b4424304c89f7"
+    },
+    {
+      "name": "AnimJobDonePrio",
+      "ghidra": "0x1e4bb95",
+      "mode": "mid",
+      "handler": "anim_job_done",
+      "expect": "498b4424304c89f7"
+    },
+    {
+      "name": "AnimGroupRelease",
+      "ghidra": "0x1e4bd50",
+      "mode": "call",
+      "handler": "anim_group_release",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysDelayGather",
+      "ghidra": "0x1254880",
+      "mode": "call",
+      "handler": "phys_delay_gather",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "K2_Gather",
+      "ghidra": "0x1254880",
+      "mode": "call",
+      "handler": "k2_gather",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysDelayFrame",
+      "ghidra": "0x1255570",
+      "mode": "call",
+      "handler": "phys_delay_frame",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AnimQueryRecording",
+      "ghidra": "0x1255570",
+      "mode": "mid",
+      "handler": "anim_query_recording",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "WaitRenderChain",
+      "ghidra": "0x1c4efb0",
+      "mode": "mid",
+      "handler": "wait_render_chain",
+      "expect": "554889e5534881ec"
+    },
+    {
+      "name": "LockListRefill",
+      "ghidra": "0x12532a0",
+      "mode": "mid",
+      "handler": "lock_list_refill",
+      "expect": "418b842434010000"
+    },
+    {
+      "name": "QueryCarryAfterReset",
+      "ghidra": "0x12770b0",
+      "mode": "call",
+      "handler": "query_carry_after_reset",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "K2_FrameDataReset",
+      "ghidra": "0x1dfdea0",
+      "mode": "call",
+      "handler": "k2_frame_reset",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "T2_CGbufVariant",
+      "ghidra": "0x18b4090",
+      "mode": "call",
+      "handler": "note_c_gbuf_variant",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "T2_VertexCacheCopy",
+      "ghidra": "0x1d84830",
+      "mode": "count",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "T2_WaterSimulate",
+      "ghidra": "0x199bf00",
+      "mode": "count",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "AscCopyResource",
       "ghidra": "0x24717c0",
       "mode": "call",
@@ -300,6 +537,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "JobRunOurs",
+      "ghidra": "0x1e4baf0",
+      "mode": "call",
+      "handler": "frame_job_run",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "JobRun",
       "ghidra": "0x1e4baf0",
       "mode": "call",
@@ -318,6 +562,265 @@
       "ghidra": "0x1e4a6f0",
       "mode": "call",
       "handler": "sched_dispatch",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SndMgrPre",
+      "ghidra": "0x1d12c70",
+      "mode": "call",
+      "handler": "sound_mgr_pre",
+      "expect": "488b05c9eec80448"
+    },
+    {
+      "name": "SndMgrTick",
+      "ghidra": "0x1d12e50",
+      "mode": "call",
+      "handler": "sound_mgr_tick",
+      "expect": "488b05e9ecc80448"
+    },
+    {
+      "name": "SndDebugTick",
+      "ghidra": "0x1252950",
+      "mode": "call",
+      "handler": "sound_debug_tick",
+      "expect": "488b0511fc5d0548"
+    },
+    {
+      "name": "SndTickSub",
+      "ghidra": "0x1252b20",
+      "mode": "call",
+      "handler": "sound_tick_sub",
+      "expect": "488b0541fa5d0548"
+    },
+    {
+      "name": "SoundTask",
+      "ghidra": "0x1ad77e0",
+      "mode": "call",
+      "handler": "sound_task",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SysAllocatorAlloc",
+      "ghidra": "0x1d723f0",
+      "mode": "call",
+      "handler": "mem_sys_alloc",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SysAllocatorRealloc",
+      "ghidra": "0x1d72470",
+      "mode": "call",
+      "handler": "mem_sys_realloc",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SysAllocatorFree",
+      "ghidra": "0x1d72555",
+      "mode": "mid",
+      "handler": "mem_sys_free",
+      "expect": "4883c6f04889f7e9"
+    },
+    {
+      "name": "SysAllocatorOwns",
+      "ghidra": "0x1d72570",
+      "mode": "call",
+      "handler": "mem_sys_owns",
+      "expect": "8b46f031c90fb6d0"
+    },
+    {
+      "name": "SysAllocatorRehome",
+      "ghidra": "0x1d72390",
+      "mode": "call",
+      "handler": "mem_sys_rehome",
+      "expect": "554889e541565348"
+    },
+    {
+      "name": "SysAllocatorDestroy",
+      "ghidra": "0x1d72330",
+      "mode": "call",
+      "handler": "mem_sys_destroy",
+      "expect": "488d05b97c970048"
+    },
+    {
+      "name": "SysAllocatorDelete",
+      "ghidra": "0x1d72350",
+      "mode": "call",
+      "handler": "mem_sys_delete",
+      "expect": "554889e553504889"
+    },
+    {
+      "name": "GomallocInit",
+      "ghidra": "0x248f4a0",
+      "mode": "call",
+      "handler": "mem_gomalloc_init",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "A18_GarlicSize",
+      "ghidra": "0x1dd3a46",
+      "mode": "mid",
+      "handler": "mem_a18_garlic_size",
+      "expect": "41bf"
+    },
+    {
+      "name": "GomallocDump",
+      "ghidra": "0x246cef0",
+      "mode": "call",
+      "handler": "mem_gomalloc_dump",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AllocatorRegister",
+      "ghidra": "0x1d67b50",
+      "mode": "call",
+      "handler": "mem_allocator_register",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SpaceAllocatorOwns",
+      "ghidra": "0x1d71880",
+      "mode": "call",
+      "handler": "mem_space_owns",
+      "expect": "488b47384885c074"
+    },
+    {
+      "name": "LoaderThread",
+      "ghidra": "0x1f7f6c0",
+      "mode": "call",
+      "handler": "load_thread",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "LoaderKick",
+      "ghidra": "0x1f7feb0",
+      "mode": "call",
+      "handler": "load_kick",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ResourceTask",
+      "ghidra": "0x1d0b590",
+      "mode": "call",
+      "handler": "load_resource_task",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "LoaderPending",
+      "ghidra": "0x1e1fab0",
+      "mode": "call",
+      "handler": "load_pending",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ResourceRequest",
+      "ghidra": "0x1e1f190",
+      "mode": "call",
+      "handler": "load_request",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ResourceLoad",
+      "ghidra": "0x1e1fe90",
+      "mode": "call",
+      "handler": "load_load",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PlayGoThread",
+      "ghidra": "0x1dd5500",
+      "mode": "call",
+      "handler": "load_playgo_thread",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SndxOut",
+      "ghidra": "0x11f2190",
+      "mode": "call",
+      "handler": "sound_out_thread",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SndxStreamSchedule",
+      "ghidra": "0x11e0dd0",
+      "mode": "call",
+      "handler": "sound_stream_thread",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SndxLoader",
+      "ghidra": "0x11f6f80",
+      "mode": "call",
+      "handler": "sound_loader_thread",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "WorldModifier",
+      "ghidra": "0x1d0db00",
+      "mode": "call",
+      "handler": "world_modifier",
+      "expect": "488b053940c90448"
+    },
+    {
+      "name": "WorldEvent",
+      "ghidra": "0x1d0bd70",
+      "mode": "call",
+      "handler": "world_event",
+      "expect": "488b05c95dc90431"
+    },
+    {
+      "name": "AllocatorSweep",
+      "ghidra": "0x1d71f80",
+      "mode": "call",
+      "handler": "world_allocator_sweep",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "WorldVolumes",
+      "ghidra": "0x1d0c990",
+      "mode": "call",
+      "handler": "world_volumes",
+      "expect": "488b05a951c90448"
+    },
+    {
+      "name": "WorldTransform",
+      "ghidra": "0x1d0c5b0",
+      "mode": "call",
+      "handler": "world_transform",
+      "expect": "488b058955c90448"
+    },
+    {
+      "name": "WorldGomTick",
+      "ghidra": "0x1249170",
+      "mode": "call",
+      "handler": "world_gom_tick",
+      "expect": "488b05f1935e0548"
+    },
+    {
+      "name": "WorldRegionTick",
+      "ghidra": "0x1250990",
+      "mode": "call",
+      "handler": "world_region_tick",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "WorldStep",
+      "ghidra": "0x1d0c790",
+      "mode": "call",
+      "handler": "world_step",
+      "expect": "488b05a953c90448"
+    },
+    {
+      "name": "WorldEventPrePhysics",
+      "ghidra": "0x1d0bf50",
+      "mode": "call",
+      "handler": "world_event_pre_physics",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "WorldEventBeginFrame",
+      "ghidra": "0x1d0c180",
+      "mode": "call",
+      "handler": "world_event_begin_frame",
       "expect": "554889e541574156"
     },
     {
@@ -809,6 +1312,34 @@
       "handler": "native_material_pressure"
     },
     {
+      "name": "ProbeFaceCopy",
+      "ghidra": "0x1c80691",
+      "mode": "mid",
+      "handler": "probe_face_copy",
+      "expect": "488b7da84889de48"
+    },
+    {
+      "name": "AabbReadStart",
+      "ghidra": "0x1c4c5de",
+      "mode": "mid",
+      "handler": "aabb_read_start",
+      "expect": "4c8bba901e030041"
+    },
+    {
+      "name": "AabbReadCheck",
+      "ghidra": "0x1c4cd08",
+      "mode": "mid",
+      "handler": "aabb_read_check",
+      "expect": "488b8560fbffff4c"
+    },
+    {
+      "name": "TextureMove",
+      "ghidra": "0x1c97a00",
+      "mode": "call",
+      "expect": "554889e541574156",
+      "handler": "texture_move"
+    },
+    {
       "name": "MaterialMove",
       "ghidra": "0x1f7e850",
       "mode": "call",
@@ -1131,6 +1662,13 @@
       "expect": "c4413857c0c5f828"
     },
     {
+      "name": "GameTimeContinuousStep",
+      "ghidra": "0x1d16670",
+      "mode": "mid",
+      "handler": "continuous_step",
+      "expect": "c5fa11879c010000"
+    },
+    {
       "name": "LuaDumpLoadBuffer",
       "ghidra": "0x1e7e430",
       "mode": "mid",
@@ -1171,6 +1709,1892 @@
       "mode": "call",
       "handler": "file_read_done",
       "expect": "554889e541574156"
+    },
+    {
+      "name": "RenderFrameQueryResults",
+      "ghidra": "0x1c580c3",
+      "mode": "mid",
+      "handler": "render_frame_queries",
+      "expect": "4c8b442450baabaa"
+    },
+    {
+      "name": "RenderFrameEnvPingPong",
+      "ghidra": "0x1c56cdd",
+      "mode": "mid",
+      "handler": "render_frame_env",
+      "expect": "498b34244889dfe8"
+    },
+    {
+      "name": "RenderFrameComputeList",
+      "ghidra": "0x1c56d1c",
+      "mode": "mid",
+      "handler": "render_frame_compute_list",
+      "expect": "4c89a424c0000000"
+    },
+    {
+      "name": "RenderFrameShadowAtlas",
+      "ghidra": "0x1c584e6",
+      "mode": "mid",
+      "handler": "render_frame_atlas",
+      "expect": "4c8b742448c5f857"
+    },
+    {
+      "name": "RenderFrameAutoExposure",
+      "ghidra": "0x1c574e9",
+      "mode": "mid",
+      "handler": "render_frame_exposure",
+      "expect": "488b7c245031f648"
+    },
+    {
+      "name": "RenderFrameRenderJobs",
+      "ghidra": "0x1c57372",
+      "mode": "mid",
+      "handler": "render_frame_jobs",
+      "expect": "488b4c24504c8bb8"
+    },
+    {
+      "name": "RenderFrameViewScan",
+      "ghidra": "0x1c55b95",
+      "mode": "mid",
+      "handler": "render_frame_views",
+      "expect": "488b8424c8000000"
+    },
+    {
+      "name": "RenderFrameDynamicResources",
+      "ghidra": "0x1c556c5",
+      "mode": "mid",
+      "handler": "render_frame_dynamic",
+      "expect": "448bbee01e030044"
+    },
+    {
+      "name": "RenderFrameSecondaryViews",
+      "ghidra": "0x1c57805",
+      "mode": "mid",
+      "handler": "render_frame_secondary",
+      "expect": "488b8424d0000000"
+    },
+    {
+      "name": "RenderFrameMotionHistory",
+      "ghidra": "0x1c5790f",
+      "mode": "mid",
+      "handler": "render_frame_motion",
+      "expect": "4c89442450458d5c"
+    },
+    {
+      "name": "RenderFrameLightRecords",
+      "ghidra": "0x1c5571d",
+      "mode": "mid",
+      "handler": "render_frame_lights",
+      "expect": "498b80d80200004c"
+    },
+    {
+      "name": "PassSunShadowMask",
+      "ghidra": "0x1c6eaa0",
+      "mode": "call",
+      "handler": "pass_sun_mask",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PassDownsampleDepth",
+      "ghidra": "0x1c6fd40",
+      "mode": "call",
+      "handler": "pass_downsample",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PassFullscreenTri",
+      "ghidra": "0x1c71500",
+      "mode": "call",
+      "handler": "pass_fullscreen",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PassDebugTargetQuad",
+      "ghidra": "0x1c6ffa0",
+      "mode": "call",
+      "handler": "pass_debug_quad",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PassSpareTarget",
+      "ghidra": "0x1c7f790",
+      "mode": "call",
+      "handler": "pass_spare_target",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PassLightingFallback",
+      "ghidra": "0x1c7f9c0",
+      "mode": "call",
+      "handler": "pass_lighting_fallback",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PassShadowSlot",
+      "ghidra": "0x1c701e0",
+      "mode": "call",
+      "handler": "pass_shadow_slot",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PassIndexedAuto",
+      "ghidra": "0x1c70820",
+      "mode": "call",
+      "handler": "pass_indexed_auto",
+      "expect": "4863c2488d044083"
+    },
+    {
+      "name": "PassSkybox",
+      "ghidra": "0x1c7fc90",
+      "mode": "call",
+      "handler": "pass_skybox",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PassShadowedLightMask",
+      "ghidra": "0x1c6ed40",
+      "mode": "call",
+      "handler": "pass_light_mask",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PassForwardConstants",
+      "ghidra": "0x1c710f0",
+      "mode": "call",
+      "handler": "pass_forward_constants",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PassTransparentList",
+      "ghidra": "0x1c72a20",
+      "mode": "call",
+      "handler": "pass_transparent",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ScenePrepare",
+      "ghidra": "0x1e13e60",
+      "mode": "call",
+      "handler": "scene_prepare",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SceneGather",
+      "ghidra": "0x1e12130",
+      "mode": "call",
+      "handler": "scene_gather",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysSnoopPre",
+      "ghidra": "0x1dc7d00",
+      "mode": "call",
+      "handler": "phys_snoop_pre",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysSnoopPost",
+      "ghidra": "0x1dc7f80",
+      "mode": "call",
+      "handler": "phys_snoop_post",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysUpdate",
+      "ghidra": "0x1db9040",
+      "mode": "call",
+      "handler": "phys_update",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysEnd",
+      "ghidra": "0x1db96a0",
+      "mode": "call",
+      "handler": "phys_end",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysBeginPhase0",
+      "ghidra": "0x1db8e10",
+      "mode": "call",
+      "handler": "phys_begin_phase0",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysEndPhase0",
+      "ghidra": "0x1db91b0",
+      "mode": "call",
+      "handler": "phys_end_phase0",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysCharacterPost",
+      "ghidra": "0x1db97c0",
+      "mode": "call",
+      "handler": "phys_char_post",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysColliderFeedback",
+      "ghidra": "0x1d110f0",
+      "mode": "call",
+      "handler": "phys_collider_feedback",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysRagdollStart",
+      "ghidra": "0x1d0fa50",
+      "mode": "call",
+      "handler": "phys_ragdoll_start",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysRagdollPre",
+      "ghidra": "0x1d0fe50",
+      "mode": "call",
+      "handler": "phys_ragdoll_pre",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysRagdollPost",
+      "ghidra": "0x1d10120",
+      "mode": "call",
+      "handler": "phys_ragdoll_post",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysSolverPre",
+      "ghidra": "0x1250ec0",
+      "mode": "call",
+      "handler": "phys_solver_pre",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysSolverPost",
+      "ghidra": "0x1251330",
+      "mode": "call",
+      "handler": "phys_solver_post",
+      "expect": "554889e541565348"
+    },
+    {
+      "name": "PhysDelayRagdollPost",
+      "ghidra": "0x1256f90",
+      "mode": "call",
+      "handler": "phys_delay_ragdoll",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysDelayCollect",
+      "ghidra": "0x12558a0",
+      "mode": "call",
+      "handler": "phys_delay_collect",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysDelayAnim",
+      "ghidra": "0x1255c50",
+      "mode": "call",
+      "handler": "phys_delay_anim",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysDelayProxy",
+      "ghidra": "0x1256850",
+      "mode": "call",
+      "handler": "phys_delay_proxy",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysSnoopTick",
+      "ghidra": "0x1dc7720",
+      "mode": "call",
+      "handler": "phys_snoop_tick",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysCharacterPre",
+      "ghidra": "0x1db48e0",
+      "mode": "call",
+      "handler": "phys_char_pre",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysicsBegin",
+      "ghidra": "0x1db53b0",
+      "mode": "call",
+      "handler": "phys_begin",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "TricoJustAfter",
+      "ghidra": "0x124c710",
+      "mode": "call",
+      "handler": "trico_after",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "TricoAfterVTop",
+      "ghidra": "0x124c7be",
+      "mode": "mid",
+      "handler": "trico_after_v_top",
+      "expect": "4d8b87100200004d"
+    },
+    {
+      "name": "TricoAfterVHigh",
+      "ghidra": "0x124c982",
+      "mode": "mid",
+      "handler": "trico_after_v_high",
+      "expect": "418b862c01000089"
+    },
+    {
+      "name": "TricoAfterVLow",
+      "ghidra": "0x124c9bf",
+      "mode": "mid",
+      "handler": "trico_after_v_low",
+      "expect": "418b862c01000089"
+    },
+    {
+      "name": "TricoAfterVSlack",
+      "ghidra": "0x124ca38",
+      "mode": "mid",
+      "handler": "trico_after_v_slack",
+      "expect": "418b862c01000089"
+    },
+    {
+      "name": "TricoAfterVSpeed",
+      "ghidra": "0x124ca68",
+      "mode": "mid",
+      "handler": "trico_after_v_speed",
+      "expect": "c4c17a1080300100"
+    },
+    {
+      "name": "TricoAfterVTrail",
+      "ghidra": "0x124d02c",
+      "mode": "mid",
+      "handler": "trico_after_v_trail",
+      "expect": "4c89f7488d75c041"
+    },
+    {
+      "name": "TricoAfterVBurst",
+      "ghidra": "0x124d32d",
+      "mode": "mid",
+      "handler": "trico_after_v_burst",
+      "expect": "4889df488d75c0e8"
+    },
+    {
+      "name": "TricoAfterVDamping",
+      "ghidra": "0x124d380",
+      "mode": "mid",
+      "handler": "trico_after_v_damping",
+      "expect": "8b9d30ffffff4183"
+    },
+    {
+      "name": "TricoAfterVSettle",
+      "ghidra": "0x124d450",
+      "mode": "mid",
+      "handler": "trico_after_v_settle",
+      "expect": "41837f3000741941"
+    },
+    {
+      "name": "TricoAfterVEnd",
+      "ghidra": "0x124d4ea",
+      "mode": "mid",
+      "handler": "trico_after_v_end",
+      "expect": "41ffc44139dc0f85"
+    },
+    {
+      "name": "TricoAfterVImpact",
+      "ghidra": "0x124d9e7",
+      "mode": "mid",
+      "handler": "trico_after_v_impact",
+      "expect": "c5fa114344ff4348"
+    },
+    {
+      "name": "TricoAfterVClamp0",
+      "ghidra": "0x124dac0",
+      "mode": "mid",
+      "handler": "trico_after_v_clamp0",
+      "expect": "c4c17a109d300100"
+    },
+    {
+      "name": "TricoAfterVClamp1",
+      "ghidra": "0x124dc2a",
+      "mode": "mid",
+      "handler": "trico_after_v_clamp1",
+      "expect": "48c7434400000000"
+    },
+    {
+      "name": "TricoAnimVLinkTop",
+      "ghidra": "0x1249f6e",
+      "mode": "mid",
+      "handler": "trico_anim_v_link_top",
+      "expect": "488b4b40488b4338"
+    },
+    {
+      "name": "TricoAnimVLinkPlace",
+      "ghidra": "0x124a33d",
+      "mode": "mid",
+      "handler": "trico_anim_v_link_place",
+      "expect": "31d24c89e7488db5"
+    },
+    {
+      "name": "TricoAnimVLinkEnd",
+      "ghidra": "0x124a410",
+      "mode": "mid",
+      "handler": "trico_anim_v_link_end",
+      "expect": "4983c7a041ffce0f"
+    },
+    {
+      "name": "TricoAnimVChainPlace",
+      "ghidra": "0x124a71c",
+      "mode": "mid",
+      "handler": "trico_anim_v_chain_place",
+      "expect": "89853cfeffffe829"
+    },
+    {
+      "name": "TricoAnimVFollowHead",
+      "ghidra": "0x124a902",
+      "mode": "mid",
+      "handler": "trico_anim_v_follow_head",
+      "expect": "498b442428488b0d"
+    },
+    {
+      "name": "TricoAnimVSnapHead",
+      "ghidra": "0x124ac27",
+      "mode": "mid",
+      "handler": "trico_anim_v_snap_head",
+      "expect": "498d7e304889bd40"
+    },
+    {
+      "name": "TricoAnimVFollowJoint",
+      "ghidra": "0x124aabe",
+      "mode": "mid",
+      "handler": "trico_anim_v_follow_joint",
+      "expect": "4489bd2cfeffffe8"
+    },
+    {
+      "name": "TricoAnimVSnapPre",
+      "ghidra": "0x124afe5",
+      "mode": "mid",
+      "handler": "trico_anim_v_snap_pre",
+      "expect": "498b8d4001000048"
+    },
+    {
+      "name": "TricoAnimVSnapPlace",
+      "ghidra": "0x124b136",
+      "mode": "mid",
+      "handler": "trico_anim_v_snap_place",
+      "expect": "89856cfeffffe80f"
+    },
+    {
+      "name": "TricoAnimVSnapJoint",
+      "ghidra": "0x124b5ea",
+      "mode": "mid",
+      "handler": "trico_anim_v_snap_joint",
+      "expect": "ba010000004c89ff"
+    },
+    {
+      "name": "TricoGather",
+      "ghidra": "0x1aa06d0",
+      "mode": "call",
+      "handler": "trico_gather",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "TricoGatherVRay0",
+      "ghidra": "0x1aa214d",
+      "mode": "mid",
+      "handler": "trico_gather_v_ray0",
+      "expect": "c5fa108030010000"
+    },
+    {
+      "name": "TricoGatherVRay1",
+      "ghidra": "0x1aa2460",
+      "mode": "mid",
+      "handler": "trico_gather_v_ray1",
+      "expect": "488b034889df4c89"
+    },
+    {
+      "name": "TricoGatherVStick",
+      "ghidra": "0x1aa27b6",
+      "mode": "mid",
+      "handler": "trico_gather_v_stick",
+      "expect": "8985bcfeffff488b"
+    },
+    {
+      "name": "TricoGatherVTri",
+      "ghidra": "0x1aa474a",
+      "mode": "mid",
+      "handler": "trico_gather_v_tri",
+      "expect": "4989c44d8b6d1049"
+    },
+    {
+      "name": "TricoBefore",
+      "ghidra": "0x1ab07b0",
+      "mode": "call",
+      "handler": "trico_before",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "DbgViewDestruct",
+      "ghidra": "0x249bcc0",
+      "mode": "call",
+      "handler": "dbg_view_destruct",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "DbgHolderDelete",
+      "ghidra": "0x1c450a0",
+      "mode": "call",
+      "handler": "dbg_holder_delete",
+      "expect": "554889e541565348"
+    },
+    {
+      "name": "InstWriterMark",
+      "ghidra": "0x1e5f514",
+      "mode": "mid",
+      "handler": "inst_mark",
+      "expect": "41804f4340498b87"
+    },
+    {
+      "name": "InstWriterEnd",
+      "ghidra": "0x1e6129d",
+      "mode": "mid",
+      "handler": "inst_writer_end",
+      "expect": "41806743e34983bf"
+    },
+    {
+      "name": "InstRefreshClaim",
+      "ghidra": "0x1ee7818",
+      "mode": "mid",
+      "handler": "inst_claim",
+      "expect": "a9000000400f84dd"
+    },
+    {
+      "name": "InstRefreshLateClear",
+      "ghidra": "0x1ee83f7",
+      "mode": "mid",
+      "handler": "inst_late_clear",
+      "expect": "25ffffffbf418946"
+    }
+
+
+,
+    {
+      "name": "RenderFrameDynamicTextures",
+      "ghidra": "0x1c55a87",
+      "mode": "mid",
+      "handler": "render_frame_dyntex",
+      "expect": "c5f857c0c5f81184"
+    },
+    {
+      "name": "RenderFrameLabelBeforeJobs",
+      "ghidra": "0x1c5728c",
+      "mode": "mid",
+      "handler": "render_frame_label_a",
+      "expect": "488b87d00200004c"
+    },
+    {
+      "name": "RenderFrameLabelInstancesWait",
+      "ghidra": "0x1c576f0",
+      "mode": "mid",
+      "handler": "render_frame_label_b",
+      "expect": "488b4c24500f85e4"
+    },
+    {
+      "name": "RenderSceneS28Ui",
+      "ghidra": "0x1c6bc9e",
+      "mode": "mid",
+      "handler": "render_scene_s28",
+      "expect": "4183ba0006000000"
+    },
+    {
+      "name": "RenderSceneS27OverlayLists",
+      "ghidra": "0x1c6b1fd",
+      "mode": "mid",
+      "handler": "render_scene_s27",
+      "expect": "4183ba4806000000"
+    },
+    {
+      "name": "RenderSceneS26Overlay",
+      "ghidra": "0x1c6a943",
+      "mode": "mid",
+      "handler": "render_scene_s26",
+      "expect": "4c8b9424c0030000"
+    },
+    {
+      "name": "RenderSceneS25FinalCopy",
+      "ghidra": "0x1c69359",
+      "mode": "mid",
+      "handler": "render_scene_s25",
+      "expect": "488b8424c0000000"
+    },
+    {
+      "name": "RenderSceneS24FinalAa",
+      "ghidra": "0x1c6831f",
+      "mode": "mid",
+      "handler": "render_scene_s24",
+      "expect": "488b8424c0000000"
+    },
+    {
+      "name": "RenderSceneS23PostFilters",
+      "ghidra": "0x1c68052",
+      "mode": "mid",
+      "handler": "render_scene_s23",
+      "expect": "488b8424b0030000"
+    },
+    {
+      "name": "RenderSceneS22BentNormals",
+      "ghidra": "0x1c67866",
+      "mode": "mid",
+      "handler": "render_scene_s22",
+      "expect": "498b851044000085"
+    },
+    {
+      "name": "RenderSceneS21LateCallbacks",
+      "ghidra": "0x1c6723c",
+      "mode": "mid",
+      "handler": "render_scene_s21",
+      "expect": "83b938040000000f"
+    },
+    {
+      "name": "RenderSceneS20Temporal",
+      "ghidra": "0x1c66b57",
+      "mode": "mid",
+      "handler": "render_scene_s20",
+      "expect": "4c89f183b9800700"
+    },
+    {
+      "name": "RenderSceneS19Transparents",
+      "ghidra": "0x1c6674b",
+      "mode": "mid",
+      "handler": "render_scene_s19",
+      "expect": "83b938040000000f"
+    },
+    {
+      "name": "RenderSceneS18LateDecals",
+      "ghidra": "0x1c661f6",
+      "mode": "mid",
+      "handler": "render_scene_s18b",
+      "expect": "488b8c24c0030000"
+    },
+    {
+      "name": "RenderSceneS18FogApply",
+      "ghidra": "0x1c65e8e",
+      "mode": "mid",
+      "handler": "render_scene_s18a",
+      "expect": "f6c3410f94c008c8"
+    },
+    {
+      "name": "RenderSceneS17Fog",
+      "ghidra": "0x1c64abc",
+      "mode": "mid",
+      "handler": "render_scene_s17a",
+      "expect": "83bc24b400000000"
+    },
+    {
+      "name": "RenderSceneS16Forward",
+      "ghidra": "0x1c64680",
+      "mode": "mid",
+      "handler": "render_scene_s16",
+      "expect": "498bb5d802000048"
+    },
+    {
+      "name": "RenderSceneS15Ao",
+      "ghidra": "0x1c63c52",
+      "mode": "mid",
+      "handler": "render_scene_s15",
+      "expect": "4183bec006000000"
+    },
+    {
+      "name": "RenderSceneS14Lighting",
+      "ghidra": "0x1c626e4",
+      "mode": "mid",
+      "handler": "render_scene_s14",
+      "expect": "498b85a803000048"
+    },
+    {
+      "name": "RenderSceneS12End",
+      "ghidra": "0x1c61ebb",
+      "mode": "mid",
+      "handler": "render_scene_s12_end",
+      "expect": "4c8ba424d0000000"
+    },
+    {
+      "name": "RenderSceneS12Sky",
+      "ghidra": "0x1c60de3",
+      "mode": "mid",
+      "handler": "render_scene_s12",
+      "expect": "4989cc4883b91004"
+    },
+    {
+      "name": "RenderSceneS11ShadowMasks",
+      "ghidra": "0x1c60c79",
+      "mode": "mid",
+      "handler": "render_scene_s11",
+      "expect": "498b45004c89ef"
+    },
+    {
+      "name": "RenderSceneS10aParticles",
+      "ghidra": "0x1c5fde0",
+      "mode": "mid",
+      "handler": "render_scene_s10a",
+      "expect": "488b8424c8000000"
+    },
+    {
+      "name": "RenderSceneS8End",
+      "ghidra": "0x1c5fd06",
+      "mode": "mid",
+      "handler": "render_scene_s8_end",
+      "expect": "488b8424d8000000"
+    },
+    {
+      "name": "RenderSceneS8Start",
+      "ghidra": "0x1c5e70c",
+      "mode": "mid",
+      "handler": "render_scene_s8_start",
+      "expect": "4183b9e004000000"
+    },
+    {
+      "name": "RenderSceneS7Decals",
+      "ghidra": "0x1c5e049",
+      "mode": "mid",
+      "handler": "render_scene_s7",
+      "expect": "4989d94183b9a806"
+    },
+    {
+      "name": "RenderSceneS6GBufferSecond",
+      "ghidra": "0x1c5dbf5",
+      "mode": "mid",
+      "handler": "render_scene_s6",
+      "expect": "4183bac006000000"
+    },
+    {
+      "name": "RenderSceneS5GBufferFirst",
+      "ghidra": "0x1c5d2a4",
+      "mode": "mid",
+      "handler": "render_scene_s5",
+      "expect": "498b85d0020000"
+    },
+    {
+      "name": "RenderSceneS4ItemsMapped",
+      "ghidra": "0x1c5bba8",
+      "mode": "mid",
+      "handler": "render_scene_s4_items_mapped",
+      "expect": "4989db85c0"
+    },
+    {
+      "name": "RenderSceneS4ProbeMapped",
+      "ghidra": "0x1c5baab",
+      "mode": "mid",
+      "handler": "render_scene_s4_probe_mapped",
+      "expect": "4d89f385c0"
+    },
+    {
+      "name": "RenderSceneS4Records",
+      "ghidra": "0x1c5ba65",
+      "mode": "mid",
+      "handler": "render_scene_s4",
+      "expect": "448bbc2464010000"
+    },
+    {
+      "name": "RenderSceneS3Lights",
+      "ghidra": "0x1c5a1d0",
+      "mode": "mid",
+      "handler": "render_scene_s3",
+      "expect": "488b842488010000"
+    },
+    {
+      "name": "RenderSceneS2Setup",
+      "ghidra": "0x1c59cbd",
+      "mode": "mid",
+      "handler": "render_scene_s2",
+      "expect": "498b864804000049"
+    },
+    {
+      "name": "RenderSceneS1Cascades",
+      "ghidra": "0x1c59420",
+      "mode": "mid",
+      "handler": "render_scene_s1",
+      "expect": "410fb686490a0000"
+    },
+    {
+      "name": "RenderSceneObjectIds",
+      "ghidra": "0x1c5c67d",
+      "mode": "mid",
+      "handler": "render_scene_ids",
+      "expect": "4889d983b9100500"
+    },
+    {
+      "name": "RotateFrameResources",
+      "ghidra": "0x1c490e0",
+      "mode": "call",
+      "handler": "frame_rotate",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "BeginRecordingB5",
+      "ghidra": "0x1c4c2f8",
+      "mode": "mid",
+      "handler": "begin_recording_b5",
+      "expect": "498bb7c002000048"
+    },
+    {
+      "name": "BeginRecordingB3End",
+      "ghidra": "0x1c4add8",
+      "mode": "mid",
+      "handler": "begin_recording_b3_end",
+      "expect": "4183be501e030000"
+    },
+    {
+      "name": "BeginRecordingB3Probe",
+      "ghidra": "0x1c4a9c9",
+      "mode": "mid",
+      "handler": "begin_recording_b3_probe",
+      "expect": "83c33fba01000000"
+    },
+    {
+      "name": "BeginRecordingB3",
+      "ghidra": "0x1c4a211",
+      "mode": "mid",
+      "handler": "begin_recording_b3",
+      "expect": "498b86901e030041"
+    },
+    {
+      "name": "BeginRecordingB2",
+      "ghidra": "0x1c496bf",
+      "mode": "mid",
+      "handler": "begin_recording_b2",
+      "expect": "498b86901e030041"
+    },
+    {
+      "name": "BeginRecordingB1",
+      "ghidra": "0x1c49584",
+      "mode": "mid",
+      "handler": "begin_recording_b1",
+      "expect": "4d8db7a802000049"
+    },
+    {
+      "name": "PostLightVolumesEnd",
+      "ghidra": "0x1c793c7",
+      "mode": "mid",
+      "handler": "post_light_volumes_end",
+      "expect": "488b01483b842420"
+    },
+    {
+      "name": "PostLightVolumesSnap2",
+      "ghidra": "0x1c7935a",
+      "mode": "mid",
+      "handler": "post_light_volumes_snap2",
+      "expect": "31d2498bbc24d802"
+    },
+    {
+      "name": "PostLightVolumesSnap1",
+      "ghidra": "0x1c78c7e",
+      "mode": "mid",
+      "handler": "post_light_volumes_snap1",
+      "expect": "488b8c2480000000"
+    },
+    {
+      "name": "PostLightVolumes",
+      "ghidra": "0x1c782a0",
+      "mode": "call",
+      "handler": "post_light_volumes",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SetupTraceTex2D",
+      "ghidra": "0x2477370",
+      "mode": "call",
+      "handler": "setup_trace_tex2d",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SetupTraceTex1D",
+      "ghidra": "0x2477740",
+      "mode": "call",
+      "handler": "setup_trace_tex1d",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SetupTraceSrv",
+      "ghidra": "0x2493620",
+      "mode": "call",
+      "handler": "setup_trace_srv",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SetupTraceUav",
+      "ghidra": "0x24999e0",
+      "mode": "call",
+      "handler": "setup_trace_uav",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SetupTraceViewInit",
+      "ghidra": "0x2491080",
+      "mode": "call",
+      "handler": "setup_trace_viewinit",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SetupTraceBuffer",
+      "ghidra": "0x246ddd0",
+      "mode": "call",
+      "handler": "setup_trace_buffer",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SetupTraceBlend",
+      "ghidra": "0x246d7f0",
+      "mode": "call",
+      "handler": "setup_trace_blend",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SetupTraceDepthStencil",
+      "ghidra": "0x2474e00",
+      "mode": "call",
+      "handler": "setup_trace_depthstencil",
+      "expect": "554889e541565348"
+    },
+    {
+      "name": "SetupTraceTarget",
+      "ghidra": "0x1c96220",
+      "mode": "call",
+      "handler": "setup_trace_target",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SetupTraceTargetSet",
+      "ghidra": "0x1c81180",
+      "mode": "call",
+      "handler": "setup_trace_targetset",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SetupTraceDepthOwner",
+      "ghidra": "0x1c81670",
+      "mode": "call",
+      "handler": "setup_trace_depthowner",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "TileCullResourceTeardown",
+      "ghidra": "0x1eed240",
+      "mode": "call",
+      "handler": "tile_teardown",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SetupTraceVolumeSize",
+      "ghidra": "0x1eeaff0",
+      "mode": "call",
+      "handler": "setup_trace_volumesize",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SetupTraceSsao",
+      "ghidra": "0x1c95b90",
+      "mode": "call",
+      "handler": "setup_trace_ssao",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PostProcessResourceSetup",
+      "ghidra": "0x1eebdf0",
+      "mode": "call",
+      "handler": "postprocess_setup",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "BloomResourceSetup",
+      "ghidra": "0x1f82b50",
+      "mode": "call",
+      "handler": "bloom_setup",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SmaaResourceSetup",
+      "ghidra": "0x1eebfc0",
+      "mode": "call",
+      "handler": "smaa_setup",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "TileCullResourceSetup",
+      "ghidra": "0x1eee4a0",
+      "mode": "call",
+      "handler": "tile_setup",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PostFilterDriverEnd",
+      "ghidra": "0x1c6e1b1",
+      "mode": "mid",
+      "handler": "post_filter_end",
+      "expect": "488b05e024a90048"
+    },
+    {
+      "name": "PostFilterDriver",
+      "ghidra": "0x1c6ccb0",
+      "mode": "call",
+      "handler": "post_filter",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PostTileLightCullEnd",
+      "ghidra": "0x1c99188",
+      "mode": "mid",
+      "handler": "post_tile_cull_end",
+      "expect": "488b050975a60048"
+    },
+    {
+      "name": "PostVolumeListVerify",
+      "ghidra": "0x1ee4cfa",
+      "mode": "mid",
+      "handler": "post_volume_list_verify",
+      "expect": "498bb08000000048"
+    },
+    {
+      "name": "PostVolumeList",
+      "ghidra": "0x1ee43e0",
+      "mode": "call",
+      "handler": "post_volume_list",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PostShadowViewsVerify",
+      "ghidra": "0x1c44e03",
+      "mode": "mid",
+      "handler": "post_shadow_views_verify",
+      "expect": "498b864804000031"
+    },
+    {
+      "name": "PostShadowViews",
+      "ghidra": "0x1c44560",
+      "mode": "call",
+      "handler": "post_shadow_views",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PostTileLightCull",
+      "ghidra": "0x1c98c50",
+      "mode": "call",
+      "handler": "post_tile_cull",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ReadbackFurEnd",
+      "ghidra": "0x1e65132",
+      "mode": "mid",
+      "handler": "readback_fur_end",
+      "expect": "488b0e483b4dd075"
+    },
+    {
+      "name": "ReadbackFur",
+      "ghidra": "0x1e64c90",
+      "mode": "call",
+      "handler": "readback_fur",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ComputeReadbackImageFlipped",
+      "ghidra": "0x1ee2ef0",
+      "mode": "call",
+      "handler": "readback_compute_flipped",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ComputeMapReadThreeBuffers",
+      "ghidra": "0x1ee31c0",
+      "mode": "call",
+      "handler": "readback_compute_three",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ComputeCopyMapTwoResources",
+      "ghidra": "0x1ee3430",
+      "mode": "call",
+      "handler": "readback_compute_pair",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ComputeDispatchAndReadback512K",
+      "ghidra": "0x1ee3550",
+      "mode": "call",
+      "handler": "readback_compute_dispatch",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ReadbackReaderEnd",
+      "ghidra": "0x1c4df65",
+      "mode": "mid",
+      "handler": "readback_reader_end",
+      "expect": "488b052c27ab0048"
+    },
+    {
+      "name": "ReadbackReader",
+      "ghidra": "0x1c4c570",
+      "mode": "call",
+      "handler": "readback_reader",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AnimSortVerify",
+      "ghidra": "0x1d0e6ed",
+      "mode": "mid",
+      "handler": "anim_sort_verify",
+      "expect": "418bb5c000000048"
+    },
+    {
+      "name": "AnimSortVerifyEnd",
+      "ghidra": "0x1d0e712",
+      "mode": "mid",
+      "handler": "anim_sort_verify_end",
+      "expect": "488b052734c90448"
+    },
+    {
+      "name": "AnimPostPhysics",
+      "ghidra": "0x1d0f1a0",
+      "mode": "call",
+      "handler": "anim_post_physics",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AnimIdleTick",
+      "ghidra": "0x159de60",
+      "mode": "call",
+      "handler": "anim_idle_tick",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AnimPostPhysicsBody",
+      "ghidra": "0x15a3130",
+      "mode": "mid",
+      "handler": "anim_post_physics_body",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ScriptMgrGc",
+      "ghidra": "0x1d12950",
+      "mode": "call",
+      "handler": "script_gc",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "LuaTickTask",
+      "ghidra": "0x1d12590",
+      "mode": "call",
+      "handler": "script_lua_tick",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ScriptMgrTask",
+      "ghidra": "0x1d114f0",
+      "mode": "call",
+      "handler": "script_manager",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "BehindPhysicsScriptTick",
+      "ghidra": "0x1252cf0",
+      "mode": "call",
+      "handler": "script_behind_physics",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "TaskRunCensus",
+      "ghidra": "0x1e4a857",
+      "mode": "mid",
+      "handler": "task_run_census",
+      "expect": "8b8784000000a801"
+    },
+    {
+      "name": "AiEntityJobs",
+      "ghidra": "0x1296260",
+      "mode": "call",
+      "handler": "ai_entity_jobs",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AiProbeGrids",
+      "ghidra": "0x1296750",
+      "mode": "call",
+      "handler": "ai_probe_grids",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AiManagerTick",
+      "ghidra": "0x1294860",
+      "mode": "call",
+      "handler": "ai_manager_tick",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AiCondorTick",
+      "ghidra": "0x1295ff0",
+      "mode": "call",
+      "handler": "ai_condor_tick",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AiPrepareTick",
+      "ghidra": "0x12950d0",
+      "mode": "call",
+      "handler": "ai_prepare_tick",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AiPrepareVerifyName",
+      "ghidra": "0x1295280",
+      "mode": "mid",
+      "handler": "ai_prepare_verify_name",
+      "expect": "498b8c2450020000"
+    },
+    {
+      "name": "AiPrepareVerifyPush",
+      "ghidra": "0x1295ab6",
+      "mode": "mid",
+      "handler": "ai_prepare_verify_push",
+      "expect": "4d8bb008040000"
+    },
+    {
+      "name": "AiPrepareVerifyCall",
+      "ghidra": "0x1295b53",
+      "mode": "mid",
+      "handler": "ai_prepare_verify_call",
+      "expect": "498b78284881c630010000"
+    },
+    {
+      "name": "AiPrepareVerifyNext",
+      "ghidra": "0x1295b90",
+      "mode": "mid",
+      "handler": "ai_prepare_verify_next",
+      "expect": "488b45a048837da801"
+    },
+    {
+      "name": "AiPrepareVerifyCells",
+      "ghidra": "0x1295cce",
+      "mode": "mid",
+      "handler": "ai_prepare_verify_cells",
+      "expect": "8b4db8894da8"
+    },
+    {
+      "name": "AiPrepareVerifyEnd",
+      "ghidra": "0x1295fc2",
+      "mode": "mid",
+      "handler": "ai_prepare_verify_end",
+      "expect": "488b05cfa64601"
+    },
+    {
+      "name": "AiControllerPrepare",
+      "ghidra": "0x1246ea0",
+      "mode": "call",
+      "handler": "ai_controller_prepare",
+      "expect": "554889e541565348"
+    },
+    {
+      "name": "AiControllerTick",
+      "ghidra": "0x176ecb0",
+      "mode": "call",
+      "handler": "ai_controller_tick",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AiControllerVerifyJob",
+      "ghidra": "0x176efa0",
+      "mode": "mid",
+      "handler": "ai_controller_verify_job",
+      "expect": "488d7da8488d45b8"
+    },
+    {
+      "name": "CameraManager",
+      "ghidra": "0x1679e70",
+      "mode": "call",
+      "handler": "camera_manager",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "CameraAfterAnime",
+      "ghidra": "0x1697800",
+      "mode": "call",
+      "handler": "camera_after_anime",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "CameraControllerUpdate",
+      "ghidra": "0x1ba2130",
+      "mode": "call",
+      "handler": "camera_controller_update",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "Ai2PhysicsTick",
+      "ghidra": "0x1247b80",
+      "mode": "call",
+      "handler": "ai2_physics",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "Ai2PlayerEntityBridgeTick",
+      "ghidra": "0x1247de0",
+      "mode": "call",
+      "handler": "ai2_bridge",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SensorPrepareTick",
+      "ghidra": "0x1246850",
+      "mode": "call",
+      "handler": "sensor_prepare",
+      "expect": "554889e541565348"
+    },
+    {
+      "name": "SensorPrePhysicsBody",
+      "ghidra": "0x184fc30",
+      "mode": "call",
+      "handler": "sensor_prephysics",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SensorPostPhysicsTick",
+      "ghidra": "0x1246c60",
+      "mode": "call",
+      "handler": "sensor_post",
+      "expect": "554889e541565348"
+    },
+    {
+      "name": "DelaySensorPostPhysicsTick",
+      "ghidra": "0x1256c30",
+      "mode": "call",
+      "handler": "sensor_delay_post",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "CameraCallAi2Physics",
+      "ghidra": "0x1247bfc",
+      "mode": "mid",
+      "handler": "camera_call_rdi",
+      "expect": "488b07c5fa1045e4"
+    },
+    {
+      "name": "CameraCallSensorPrepare",
+      "ghidra": "0x12468a7",
+      "mode": "mid",
+      "handler": "camera_call_rdi",
+      "expect": "488b07c5fa1045ec"
+    },
+    {
+      "name": "CameraCallSensorPrePhysics",
+      "ghidra": "0x184ff26",
+      "mode": "mid",
+      "handler": "camera_call_rbx",
+      "expect": "488b03c5fa1045c4"
+    },
+    {
+      "name": "CameraCallSensorPost",
+      "ghidra": "0x1246cb7",
+      "mode": "mid",
+      "handler": "camera_call_rdi",
+      "expect": "488b07c5fa1045ec"
+    },
+    {
+      "name": "CameraCallDelaySensorPost",
+      "ghidra": "0x1256d73",
+      "mode": "mid",
+      "handler": "camera_call_rdi",
+      "expect": "488b07c5fa104580"
+    },
+    {
+      "name": "AiControllerVerifyEnd",
+      "ghidra": "0x176f047",
+      "mode": "mid",
+      "handler": "ai_controller_verify_end",
+      "expect": "488b054a16f900"
+    },
+    {
+      "name": "TaskGraphRun",
+      "ghidra": "0x1e4b3d0",
+      "mode": "call",
+      "handler": "frame_graph_run",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "WorkerMain",
+      "ghidra": "0x1e4c420",
+      "mode": "call",
+      "handler": "frame_worker_main",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AppRun",
+      "ghidra": "0x1d169b0",
+      "mode": "call",
+      "handler": "frame_app_run",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "MainLoop",
+      "ghidra": "0x1d1828c",
+      "mode": "mid",
+      "handler": "frame_main_loop",
+      "expect": "4183bc24f8010000"
+    },
+    {
+      "name": "JobNewGroup",
+      "ghidra": "0x1e45da0",
+      "mode": "call",
+      "handler": "frame_job_group",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "JobNew",
+      "ghidra": "0x1e462c0",
+      "mode": "call",
+      "handler": "frame_job_new",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "JobSubmit",
+      "ghidra": "0x1e46050",
+      "mode": "call",
+      "handler": "frame_job_submit",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ScenePrepareSkin",
+      "ghidra": "0x1e13010",
+      "mode": "call",
+      "handler": "scene_prepare_skin",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ScenePrepareMaterial",
+      "ghidra": "0x1e13270",
+      "mode": "call",
+      "handler": "scene_prepare_material",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "RegionUnload",
+      "ghidra": "0x18c4eb0",
+      "mode": "call",
+      "handler": "world_region_unload",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "GameStep",
+      "ghidra": "0x126b200",
+      "mode": "call",
+      "handler": "world_game_step",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "RegionLoad",
+      "ghidra": "0x18c7bf0",
+      "mode": "call",
+      "handler": "world_region_load",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "EventHandlerRun",
+      "ghidra": "0x1d27c60",
+      "mode": "call",
+      "handler": "world_event_handler",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "DeferredDrain",
+      "ghidra": "0x1cd5a40",
+      "mode": "call",
+      "handler": "world_deferred_drain",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "WorldPostAnim",
+      "ghidra": "0x1e6f490",
+      "mode": "call",
+      "handler": "world_post_anim",
+      "expect": "554889e541565385"
+    },
+    {
+      "name": "MeshBeforeProbe",
+      "ghidra": "0x1257370",
+      "mode": "call",
+      "handler": "spatial_mesh_before",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "MeshNearestTick",
+      "ghidra": "0x125b8b0",
+      "mode": "call",
+      "handler": "spatial_mesh_nearest",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "MeshAfterTick",
+      "ghidra": "0x125af70",
+      "mode": "call",
+      "handler": "spatial_mesh_after",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "NavmeshManagerRun",
+      "ghidra": "0x19a4370",
+      "mode": "call",
+      "handler": "spatial_navmesh_manager",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PathManagerRun",
+      "ghidra": "0x18bda10",
+      "mode": "call",
+      "handler": "spatial_path_manager",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "VolumeManagerRun",
+      "ghidra": "0x18dabf0",
+      "mode": "call",
+      "handler": "spatial_volume_manager",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PointTrackerTick",
+      "ghidra": "0x124deb0",
+      "mode": "call",
+      "handler": "spatial_point_tracker",
+      "expect": "554889e541565348"
+    },
+    {
+      "name": "TrackingTick",
+      "ghidra": "0x1251a70",
+      "mode": "call",
+      "handler": "spatial_tracking_tick",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "TrackingUpdate",
+      "ghidra": "0x1252330",
+      "mode": "call",
+      "handler": "spatial_tracking_update",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "DynamicLightManagerTask",
+      "ghidra": "0x124e810",
+      "mode": "call",
+      "handler": "effects_dynamic_light",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ElectricityEffectManagerTick",
+      "ghidra": "0x1249340",
+      "mode": "call",
+      "handler": "effects_electricity",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "WaterSamplerTick",
+      "ghidra": "0x124fd60",
+      "mode": "call",
+      "handler": "effects_water_sampler",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "WindSwingTick",
+      "ghidra": "0x12502f0",
+      "mode": "call",
+      "handler": "effects_wind_swing",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AreaFxTick",
+      "ghidra": "0x1250760",
+      "mode": "call",
+      "handler": "effects_area_fx",
+      "expect": "554889e5534883ec"
+    },
+    {
+      "name": "ColorPrepareTick",
+      "ghidra": "0x1251550",
+      "mode": "call",
+      "handler": "effects_color_prepare",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ColorTick",
+      "ghidra": "0x12517e0",
+      "mode": "call",
+      "handler": "effects_color_tick",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "TricoParticleGen",
+      "ghidra": "0x125bda0",
+      "mode": "call",
+      "handler": "particles_trico_gen",
+      "expect": "488b05c1675d0531"
+    },
+    {
+      "name": "ParticleSim",
+      "ghidra": "0x1d0dce0",
+      "mode": "call",
+      "handler": "particles_sim",
+      "expect": "488b05593ec90431"
+    },
+    {
+      "name": "ParticleColSim",
+      "ghidra": "0x1d0d910",
+      "mode": "call",
+      "handler": "particles_colsim",
+      "expect": "488b052942c904ba"
+    },
+    {
+      "name": "mission_commands_break",
+      "ghidra": "0x1960180",
+      "mode": "call",
+      "handler": "systems_mission_break",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "FramerateLimitter",
+      "ghidra": "0x125c510",
+      "mode": "call",
+      "handler": "systems_limiter",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "CondEvalTask",
+      "ghidra": "0x12465c0",
+      "mode": "call",
+      "handler": "systems_cond_eval",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "TimerExtTick",
+      "ghidra": "0x124fad0",
+      "mode": "call",
+      "handler": "systems_timer",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SubtitleSystemTask",
+      "ghidra": "0x1b08fb0",
+      "mode": "call",
+      "handler": "systems_subtitle",
+      "expect": "554889e553504889"
+    },
+    {
+      "name": "SmallAnimalPrepareTick",
+      "ghidra": "0x1248070",
+      "mode": "call",
+      "handler": "systems_animal_prepare",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "DemoManager",
+      "ghidra": "0x1879a40",
+      "mode": "call",
+      "handler": "systems_demo",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "BirdHeadPostAnim",
+      "ghidra": "0x125d170",
+      "mode": "call",
+      "handler": "systems_birdhead",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "MissionCommands",
+      "ghidra": "0x195dcf0",
+      "mode": "call",
+      "handler": "systems_missions",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "TricoParticlePrepare",
+      "ghidra": "0x125c330",
+      "mode": "call",
+      "handler": "particles_trico_prepare",
+      "expect": "488b0531625d0548"
+    },
+    {
+      "name": "MenuManagerInstance",
+      "ghidra": "0x1915320",
+      "mode": "call",
+      "handler": "systems_menu",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SmallAnimalPreComputeFrameTick",
+      "ghidra": "0x12484a0",
+      "mode": "call",
+      "handler": "systems_animal_precompute",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "EnvironmentMgr",
+      "ghidra": "0x18e4ed0",
+      "mode": "call",
+      "handler": "systems_environment",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SmallAnimalNaviPointManager",
+      "ghidra": "0x1582100",
+      "mode": "call",
+      "handler": "systems_navipoint",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "TricoParticleProc",
+      "ghidra": "0x19e8620",
+      "mode": "call",
+      "handler": "particles_trico_proc",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ParticleProc",
+      "ghidra": "0x1d99620",
+      "mode": "call",
+      "handler": "particles_proc",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "GuideSystem",
+      "ghidra": "0x190fdf0",
+      "mode": "call",
+      "handler": "systems_guide",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "FurControlManager",
+      "ghidra": "0x15ad5f0",
+      "mode": "call",
+      "handler": "systems_fur",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "TricoParticleSim",
+      "ghidra": "0x19ec2f0",
+      "mode": "call",
+      "handler": "particles_trico_step",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SpellSystem",
+      "ghidra": "0x1af8f20",
+      "mode": "call",
+      "handler": "systems_spell",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "OverlayScreen",
+      "ghidra": "0x127a200",
+      "mode": "call",
+      "handler": "systems_overlay",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AreaFxEmitters",
+      "ghidra": "0x18a4d30",
+      "mode": "call",
+      "handler": "systems_areafx",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "FadeCallback",
+      "ghidra": "0x13da030",
+      "mode": "call",
+      "handler": "systems_fade_cb",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ShapeCallback",
+      "ghidra": "0x13d9f70",
+      "mode": "call",
+      "handler": "systems_shape_cb",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "StepRangeJob",
+      "ghidra": "0x19ec1b0",
+      "mode": "call",
+      "handler": "particles_step_range",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SwingSolver",
+      "ghidra": "0x1e68040",
+      "mode": "call",
+      "handler": "systems_swing",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "BreakableMarker",
+      "ghidra": "0x1953380",
+      "mode": "call",
+      "handler": "systems_marker",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SceneCullTask",
+      "ghidra": "0x1d0cd50",
+      "mode": "call",
+      "handler": "scene_cull_task",
+      "expect": "488b05e94dc90448"
+    },
+    {
+      "name": "SceneCullBody",
+      "ghidra": "0x1e0eec0",
+      "mode": "call",
+      "handler": "scene_cull_body",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SceneDrawTask",
+      "ghidra": "0x1d0d4d0",
+      "mode": "call",
+      "handler": "scene_draw_task",
+      "expect": "554889e541565348"
+    },
+    {
+      "name": "SceneSnapshotBody",
+      "ghidra": "0x1e15db0",
+      "mode": "call",
+      "handler": "scene_draw_body",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "A18FileTexture",
+      "ghidra": "0x2495f20",
+      "mode": "call",
+      "handler": "a18_file_texture",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "A18SkipZeroFill",
+      "ghidra": "0x249877b",
+      "mode": "mid",
+      "handler": "a18_skip_zero_fill",
+      "expect": "4c89f231db488b78"
+    },
+    {
+      "name": "A18PayloadRead",
+      "ghidra": "0x1c98527",
+      "mode": "mid",
+      "handler": "a18_payload_read",
+      "expect": "4c89e74889de89c9"
+    },
+    {
+      "name": "A18PadWord",
+      "ghidra": "0x1e2026d",
+      "mode": "mid",
+      "handler": "a18_pad_word",
+      "expect": "8b8db0efffff498b"
     }
   ]
 }

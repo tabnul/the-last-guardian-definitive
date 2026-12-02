@@ -1,0 +1,735 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Sensitivity test switches: see native_test_delay.h. Test only, all off unless set.
+
+#include "native/native_test_delay.h"
+
+#include <algorithm>
+#include <array>
+#include <vector>
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <unordered_map>
+#include <x86intrin.h>
+#include <nlohmann/json.hpp>
+
+#include "common/logging/log.h"
+#include "native/native_debug_server.h"
+#include "native/native_vkb_stream.h"
+#include "native/native_hooks.h"
+#include "native/shadps4/video_core/host_shaders/vkb_spin_comp.h"
+#include "native/shadps4/video_core/renderer_vulkan/vk_instance.h"
+#include "native/shadps4/video_core/thread_usage.h"
+#include "native/vkb_core/vkb_device.h"
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#undef MemoryBarrier // (a Windows macro; vk::MemoryBarrier is used below)
+#endif
+
+namespace Core::TestDelay {
+
+namespace Stream = Core::Vkb::Stream;
+
+namespace {
+
+u64 EnvUs(const char* name) {
+    const char* e = std::getenv(name);
+    return e != nullptr && *e != '\0' ? std::strtoull(e, nullptr, 10) : 0ull;
+}
+
+// the delays (us); start values from the environment, changed live by /test_delay
+std::atomic<u64> d_render{EnvUs("TLG_TEST_DELAY_RENDER_US")};
+std::atomic<u64> d_resolver{EnvUs("TLG_TEST_DELAY_RESOLVER_US")};
+std::atomic<u64> d_record{EnvUs("TLG_TEST_DELAY_RECORD_US")};
+std::atomic<u64> d_gpu{EnvUs("TLG_TEST_DELAY_GPU_US")};
+std::atomic<u64> d_present{EnvUs("TLG_TEST_DELAY_PRESENT_US")};
+std::atomic<u64> gpu_mhz{EnvUs("TLG_TEST_DELAY_GPU_MHZ") != 0 ? EnvUs("TLG_TEST_DELAY_GPU_MHZ") : 2250ull};
+
+constexpr u32 MaxTaskIds = 4096;
+std::array<std::atomic<u32>, MaxTaskIds> task_us{};
+std::array<std::atomic<u64>, MaxTaskIds> task_runs{};
+std::mutex task_names_mutex;
+std::array<std::string, MaxTaskIds> task_names; ///< every registered span (names given or not)
+std::string tasks_asked = [] { const char* e = std::getenv("TLG_TEST_DELAY_TASK"); return e != nullptr ? std::string{e} : std::string{}; }();
+
+std::atomic<u64> c_render{0}, c_resolver{0}, c_record{0}, c_gpu{0}, c_present{0}, c_gpu_skipped{0};
+std::atomic<bool> armed{false};
+std::atomic<bool> no_capture{false};
+std::atomic<bool> no_cs_waw{false};
+
+// K7: the render side starts after the physics step
+std::atomic<bool> k7_on{false};
+std::atomic<u64> k7_cap_us{3000};
+std::atomic<u64> k7_offset_us{0}; ///< K7b: the render thread's BeginRecording starts this much later (yielding its core), 0 = off
+std::atomic<u64> c_k7_offsets{0};
+std::atomic<u32> id_phys_update{~0u}, id_phys_end{~0u}, id_begin_rec{~0u};
+std::atomic<bool> phys_active{false};
+std::atomic<u64> c_k7_gates{0}, c_k7_waits{0}, c_k7_wait_us{0}, c_k7_capped{0};
+
+// ---- Task profiler (/task_profile?seconds=8&hz=1000, perf-leads "profile inside the critical tasks"): every thread that runs engine task spans
+// registers a slot with its current task (the innermost span); a sampler suspends each such thread, reads its instruction pointer and the slot,
+// and counts (task, game-image offset). Only while a profile runs; nothing otherwise beyond a relaxed load per span.
+struct TaskSlot {
+    std::atomic<u32> tid{0};
+    std::atomic<u32> task{~0u}; ///< innermost running span id, ~0u none
+    u32 stack[16]{};
+    u32 depth = 0;
+};
+constexpr u32 MaxTaskSlots = 64;
+std::array<TaskSlot, MaxTaskSlots> task_slots;
+std::atomic<u32> task_slot_count{0};
+std::atomic<bool> task_profiling{false};
+thread_local TaskSlot* t_slot = nullptr;
+TaskSlot* MySlot() {
+    if (t_slot == nullptr) {
+        const u32 i = task_slot_count.fetch_add(1, std::memory_order_relaxed);
+        if (i >= MaxTaskSlots) {
+            static TaskSlot overflow;
+            t_slot = &overflow;
+            return nullptr;
+        }
+        t_slot = &task_slots[i];
+#ifdef _WIN32
+        t_slot->tid.store(GetCurrentThreadId(), std::memory_order_release);
+#endif
+    }
+    return t_slot->tid.load(std::memory_order_relaxed) != 0 ? t_slot : nullptr;
+}
+void SlotPush(u32 id) {
+    if (TaskSlot* sl = MySlot(); sl != nullptr) {
+        if (sl->depth < 16) {
+            sl->stack[sl->depth] = id;
+        }
+        ++sl->depth;
+        sl->task.store(id, std::memory_order_relaxed);
+    }
+}
+void SlotPop() {
+    if (TaskSlot* sl = MySlot(); sl != nullptr && sl->depth > 0) {
+        --sl->depth;
+        sl->task.store(sl->depth > 0 && sl->depth <= 16 ? sl->stack[sl->depth - 1] : ~0u, std::memory_order_relaxed);
+    }
+}
+
+// K4: the game's kernel semaphores (src/runtime_sema.c): meters in TSC cycles and the spin-before-sleep setting, handed over at boot
+void (*sema_meters_fn)(u64*, int) = nullptr;
+volatile u64* sema_spin_cycles = nullptr;
+std::atomic<u64> sema_spin_us{0};
+double TscPerUs() {
+    static const double rate = [] {
+        const auto t0 = std::chrono::steady_clock::now();
+        const u64 c0 = __rdtsc();
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        const u64 c1 = __rdtsc();
+        const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+        return static_cast<double>(c1 - c0) / us;
+    }();
+    return rate;
+}
+void SetSemaSpin(u64 us) {
+    sema_spin_us.store(us, std::memory_order_relaxed);
+    if (sema_spin_cycles != nullptr) {
+        *sema_spin_cycles = static_cast<u64>(static_cast<double>(us) * TscPerUs());
+    }
+}
+nlohmann::json SemaJson() {
+    nlohmann::json j;
+    j["spin_us"] = sema_spin_us.load();
+    if (sema_meters_fn == nullptr) {
+        j["meters"] = "not connected";
+        return j;
+    }
+    u64 m[9]{};
+    sema_meters_fn(m, 9);
+    const double r = TscPerUs();
+    j["signals"] = m[0];
+    j["signal_us_total"] = static_cast<double>(m[1]) / r;
+    j["wakes"] = m[2];
+    j["blocks"] = m[3];
+    j["blocked_us_total"] = static_cast<double>(m[4]) / r;
+    j["wake_latency_us_total"] = static_cast<double>(m[5]) / r;
+    j["spin_hits"] = m[6];
+    j["spin_us_total"] = static_cast<double>(m[7]) / r;
+    j["waits"] = m[8];
+    return j;
+}
+std::atomic<u64> skip_below{0}, c_skipped_dispatches{0};
+std::mutex skip_keep_mutex;
+std::vector<u64> skip_keep{0xe15f3156, 0x9369a7f3, 0x950403da, 0xb664417a, 0xb5a91460, 0xbdcd8c92};
+
+std::string_view StripTask(std::string_view v) {
+    return v.starts_with("Task:") ? v.substr(5) : v;
+}
+
+/// `list` = name@us[+name@us...]: each registered span of that name gets its delay; every other span none (task_names_mutex held)
+void ApplyTaskList(const std::string& list) {
+    for (u32 id = 0; id < MaxTaskIds; ++id) {
+        if (task_names[id].empty()) {
+            continue;
+        }
+        u32 us = 0;
+        size_t pos = 0;
+        while (pos < list.size()) {
+            const size_t end = std::min(list.find('+', pos), list.size());
+            const std::string_view item{list.data() + pos, end - pos};
+            const size_t at = item.rfind('@');
+            if (at != std::string_view::npos && StripTask(item.substr(0, at)) == StripTask(task_names[id])) {
+                us = static_cast<u32>(std::strtoul(std::string{item.substr(at + 1)}.c_str(), nullptr, 10));
+            }
+            pos = end + 1;
+        }
+        if (us != task_us[id].load(std::memory_order_relaxed)) {
+            task_us[id].store(us, std::memory_order_relaxed);
+            if (us != 0) {
+                LOG_WARNING(Core, "TEST DELAY ON: task {} +{} us at each run", task_names[id], us);
+            }
+        }
+    }
+}
+
+// GPU spin pipeline (made on first use, on the recording thread)
+std::once_flag spin_once;
+vk::PipelineLayout spin_layout{};
+vk::Pipeline spin_pipeline{};
+bool spin_ok = false;
+
+void MakeSpin() {
+    const VkbVulkan::Instance& instance = Core::Vkb::Device::Instance();
+    if (!instance.IsShaderSubgroupClockSupported()) {
+        LOG_ERROR(Render_Vulkan, "test delay: the GPU delay needs VK_KHR_shader_clock (shaderSubgroupClock): GPU delay off");
+        return;
+    }
+    const vk::Device device = instance.GetDevice();
+    const vk::PushConstantRange range{.stageFlags = vk::ShaderStageFlagBits::eCompute, .offset = 0, .size = sizeof(u32)};
+    spin_layout = device.createPipelineLayout({.pushConstantRangeCount = 1, .pPushConstantRanges = &range}).value;
+    const std::span<const u32> code{VKB_SPIN_COMP};
+    const vk::ShaderModule module = device.createShaderModule({.codeSize = code.size_bytes(), .pCode = code.data()}).value;
+    const auto [r, pipeline] = device.createComputePipeline({}, {.stage = {.stage = vk::ShaderStageFlagBits::eCompute, .module = module, .pName = "main"}, .layout = spin_layout});
+    device.destroyShaderModule(module);
+    if (r != vk::Result::eSuccess) {
+        LOG_ERROR(Render_Vulkan, "test delay: spin pipeline failed: GPU delay off");
+        return;
+    }
+    spin_pipeline = pipeline;
+    spin_ok = true;
+}
+
+void RecordSpin(vk::CommandBuffer cmd, u64 us) {
+    std::call_once(spin_once, MakeSpin);
+    if (!spin_ok) {
+        c_gpu_skipped.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    // a serial step: everything before it finishes first, everything after waits for it (the stream's own barrier tracking does not see these: more order, never less)
+    const vk::MemoryBarrier all{.srcAccessMask = vk::AccessFlagBits::eMemoryWrite, .dstAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite};
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eAllCommands, {}, all, {}, {});
+    cmd.bindPipeline(vk::PipelineBindPoint::eCompute, spin_pipeline);
+    const u32 cycles = static_cast<u32>(us * gpu_mhz.load(std::memory_order_relaxed));
+    cmd.pushConstants(spin_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(cycles), &cycles);
+    cmd.dispatch(1, 1, 1);
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eAllCommands, {}, all, {}, {});
+    c_gpu.fetch_add(1, std::memory_order_relaxed);
+}
+
+nlohmann::json ReportJson() {
+    nlohmann::json j;
+    j["us"] = {{"render", d_render.load()}, {"resolver", d_resolver.load()}, {"record", d_record.load()}, {"gpu", d_gpu.load()}, {"present", d_present.load()},
+               {"gpu_mhz", gpu_mhz.load()}};
+    j["ran"] = {{"render", c_render.load()}, {"resolver", c_resolver.load()}, {"record", c_record.load()}, {"gpu", c_gpu.load()}, {"gpu_skipped", c_gpu_skipped.load()},
+                {"present", c_present.load()}};
+    nlohmann::json tasks = nlohmann::json::object();
+    u32 spans = 0;
+    std::scoped_lock lock{task_names_mutex};
+    for (u32 i = 0; i < MaxTaskIds; ++i) {
+        spans += task_names[i].empty() ? 0 : 1;
+        if (const u32 us = task_us[i].load(std::memory_order_relaxed); us != 0) {
+            tasks[task_names[i]] = {{"us", us}, {"runs", task_runs[i].load()}};
+        }
+    }
+    j["tasks"] = tasks;
+    j["task_list"] = tasks_asked;
+    j["spans_registered"] = spans;
+    j["no_capture"] = no_capture.load();
+    j["no_cs_waw"] = no_cs_waw.load();
+    j["k7"] = {{"on", k7_on.load()}, {"cap_us", k7_cap_us.load()}, {"gates", c_k7_gates.load()}, {"waits", c_k7_waits.load()}, {"wait_us", c_k7_wait_us.load()},
+               {"capped", c_k7_capped.load()}, {"offset_us", k7_offset_us.load()}, {"offsets", c_k7_offsets.load()}, {"ids_known", id_phys_update.load() != ~0u && id_phys_end.load() != ~0u && id_begin_rec.load() != ~0u}};
+    j["sema"] = SemaJson();
+    j["skip_dispatch_below"] = skip_below.load();
+    j["skipped_dispatches"] = c_skipped_dispatches.load();
+    return j;
+}
+
+/// /test_delay?render=us&resolver=us&record=us&gpu=us&present=us&gpu_mhz=n&task=name@us+name@us ; ?off=1 clears every delay; no arguments: the state
+nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
+    const auto set = [&p](const char* key, std::atomic<u64>& v) {
+        if (const auto it = p.find(key); it != p.end()) {
+            v.store(std::strtoull(it->second.c_str(), nullptr, 10), std::memory_order_relaxed);
+        }
+    };
+    if (p.contains("off")) {
+        for (std::atomic<u64>* v : {&d_render, &d_resolver, &d_record, &d_gpu, &d_present}) {
+            v->store(0, std::memory_order_relaxed);
+        }
+        no_capture.store(false, std::memory_order_relaxed);
+        no_cs_waw.store(false, std::memory_order_relaxed);
+        k7_on.store(false, std::memory_order_relaxed);
+        k7_offset_us.store(0, std::memory_order_relaxed);
+        SetSemaSpin(0);
+        skip_below.store(0, std::memory_order_relaxed);
+        std::scoped_lock lock{task_names_mutex};
+        tasks_asked.clear();
+        ApplyTaskList(tasks_asked);
+    }
+    set("skip_dispatch_below", skip_below);
+    if (const auto it = p.find("skip_keep"); it != p.end()) {
+        std::scoped_lock lock{skip_keep_mutex};
+        for (const char* q = it->second.c_str(); *q != 0;) {
+            char* end = nullptr;
+            const u64 h = std::strtoull(q, &end, 16);
+            if (end == q) {
+                break;
+            }
+            skip_keep.push_back(h);
+            q = (*end == '+' || *end == ' ' || *end == ',') ? end + 1 : end;
+        }
+    }
+    if (const auto it = p.find("k7"); it != p.end()) {
+        k7_on.store(it->second == "1", std::memory_order_relaxed);
+    }
+    set("k7_cap_us", k7_cap_us);
+    set("k7_offset_us", k7_offset_us);
+    if (const auto it = p.find("sema_spin"); it != p.end()) {
+        SetSemaSpin(std::strtoull(it->second.c_str(), nullptr, 10));
+    }
+    if (const auto it = p.find("sema_spin_main"); it != p.end()) { // K8: only the engine's task manager thread ("main") spins
+        const u64 us = std::strtoull(it->second.c_str(), nullptr, 10);
+        sema_spin_us.store(us, std::memory_order_relaxed);
+        if (sema_spin_cycles != nullptr) {
+            *sema_spin_cycles = us != 0 ? (static_cast<u64>(static_cast<double>(us) * TscPerUs()) | (u64{1} << 63)) : 0;
+        }
+    }
+    if (const auto it = p.find("no_cs_waw"); it != p.end()) {
+        no_cs_waw.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("no_capture"); it != p.end()) {
+        no_capture.store(it->second == "1", std::memory_order_relaxed);
+    }
+    set("render", d_render);
+    set("resolver", d_resolver);
+    set("record", d_record);
+    set("gpu", d_gpu);
+    set("present", d_present);
+    set("gpu_mhz", gpu_mhz);
+    if (const auto it = p.find("task"); it != p.end()) {
+        std::scoped_lock lock{task_names_mutex};
+        tasks_asked = it->second;
+        ApplyTaskList(tasks_asked);
+    }
+    if (p.size() != 0) {
+        LOG_WARNING(Core, "TEST DELAY set: render {} us, resolver {} us, record {} us, gpu {} us, present {} us, tasks '{}'", d_render.load(), d_resolver.load(),
+                    d_record.load(), d_gpu.load(), d_present.load(), tasks_asked);
+    }
+    return ReportJson();
+}
+
+// ---- K1 thread layout test (/test_layout, design review 2026-12-01): affinity masks by thread group, applied live, re-applied about once a second for
+// threads made since. Groups by thread name: render = ps4render*, backend = vkb:* and tlg:Present, engine = workerThread* and main, havok =
+// HavokWorkerThread, other = everything else. A mask of 0 (or ?off=1) = every logical CPU of the process. Test only.
+constexpr const char* LayoutGroups[] = {"render", "backend", "engine", "havok", "other"};
+std::array<std::atomic<u64>, 5> layout_mask{};
+// K6: thread priority by group (Windows THREAD_PRIORITY_*: -2 lowest .. 2 highest); kNoPrio = leave it. Each thread's own priority is kept from the
+// first change and given back by ?off=1.
+constexpr int kNoPrio = 100;
+std::array<std::atomic<int>, 5> layout_prio{kNoPrio, kNoPrio, kNoPrio, kNoPrio, kNoPrio};
+std::mutex prio_mutex;
+std::unordered_map<u32, int> prio_original;
+std::atomic<bool> layout_on{false};
+std::atomic<u64> c_layout_threads{0}, c_layout_applied{0};
+
+u32 GroupOf(const std::string& name) {
+    if (name.starts_with("ps4render")) return 0;
+    if (name.starts_with("vkb:") || name == "tlg:Present") return 1;
+    if (name.starts_with("workerThread") || name == "main") return 2;
+    if (name == "HavokWorkerThread") return 3;
+    return 4;
+}
+
+void ApplyLayout() {
+#ifdef _WIN32
+    DWORD_PTR process = 0, system = 0;
+    GetProcessAffinityMask(GetCurrentProcess(), &process, &system);
+    u64 n = 0;
+    for (const auto& [tid, name] : VideoCore::ThreadNames()) {
+        const u64 m = layout_mask[GroupOf(name)].load(std::memory_order_relaxed);
+        const int pr = layout_prio[GroupOf(name)].load(std::memory_order_relaxed);
+        if (const HANDLE h = OpenThread(THREAD_SET_INFORMATION | THREAD_QUERY_INFORMATION, FALSE, tid); h != nullptr) {
+            if (SetThreadAffinityMask(h, m != 0 ? static_cast<DWORD_PTR>(m & process) : process) != 0) {
+                ++n;
+            }
+            std::scoped_lock lock{prio_mutex};
+            if (pr != kNoPrio) {
+                prio_original.try_emplace(tid, GetThreadPriority(h));
+                SetThreadPriority(h, pr);
+            } else if (const auto it = prio_original.find(tid); it != prio_original.end()) {
+                SetThreadPriority(h, it->second); // back to its own priority
+                prio_original.erase(it);
+            }
+            CloseHandle(h);
+        }
+    }
+    c_layout_threads.store(n, std::memory_order_relaxed);
+    c_layout_applied.fetch_add(1, std::memory_order_relaxed);
+#endif
+}
+
+nlohmann::json LayoutEndpoint(const Core::DebugServer::Params& p) {
+    if (p.contains("off")) {
+        for (auto& m : layout_mask) {
+            m.store(0, std::memory_order_relaxed);
+        }
+        for (auto& pr : layout_prio) {
+            pr.store(kNoPrio, std::memory_order_relaxed);
+        }
+    }
+    for (u32 g = 0; g < 5; ++g) {
+        if (const auto it = p.find(LayoutGroups[g]); it != p.end()) {
+            layout_mask[g].store(std::strtoull(it->second.c_str(), nullptr, 0), std::memory_order_relaxed);
+        }
+        if (const auto it = p.find(std::string{"prio_"} + LayoutGroups[g]); it != p.end()) {
+            layout_prio[g].store(std::clamp(std::atoi(it->second.c_str()), -2, 2), std::memory_order_relaxed);
+        }
+    }
+    bool any = false;
+    for (const auto& m : layout_mask) {
+        any |= m.load(std::memory_order_relaxed) != 0;
+    }
+    for (const auto& pr : layout_prio) {
+        any |= pr.load(std::memory_order_relaxed) != kNoPrio;
+    }
+    if (p.size() != 0) {
+        ApplyLayout(); // (also resets every thread to the process mask when all are 0)
+        layout_on.store(any, std::memory_order_relaxed);
+        LOG_WARNING(Core, "TEST LAYOUT: render {:#x} backend {:#x} engine {:#x} havok {:#x} other {:#x} ({} threads)", layout_mask[0].load(), layout_mask[1].load(),
+                    layout_mask[2].load(), layout_mask[3].load(), layout_mask[4].load(), c_layout_threads.load());
+    }
+    nlohmann::json j;
+    for (u32 g = 0; g < 5; ++g) {
+        j["masks"][LayoutGroups[g]] = fmt::format("{:#x}", layout_mask[g].load());
+        j["priority"][LayoutGroups[g]] = layout_prio[g].load() == kNoPrio ? nlohmann::json("own") : nlohmann::json(layout_prio[g].load());
+    }
+    j["on"] = layout_on.load();
+    j["threads_set"] = c_layout_threads.load();
+    j["applied"] = c_layout_applied.load();
+    return j;
+}
+
+nlohmann::json TaskProfile(const Core::DebugServer::Params& p) {
+    nlohmann::json j;
+#ifdef _WIN32
+    const double seconds = p.contains("seconds") ? std::atof(p.at("seconds").c_str()) : 8.0;
+    const u32 hz = p.contains("hz") ? static_cast<u32>(std::strtoul(p.at("hz").c_str(), nullptr, 10)) : 1000u;
+    const u64 base = Core::GuestHooks::EbootBase();
+    for (auto& sl : task_slots) { // fresh stacks: spans that began before the profile are not known (their samples count as "(none)" until they end)
+        sl.depth = 0;
+        sl.task.store(~0u, std::memory_order_relaxed);
+    }
+    task_profiling.store(true, std::memory_order_release);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300)); // slots of threads that run spans register now
+    const u32 n_slots = std::min(task_slot_count.load(), MaxTaskSlots);
+    std::vector<HANDLE> handles(n_slots, nullptr);
+    for (u32 i = 0; i < n_slots; ++i) {
+        handles[i] = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, task_slots[i].tid.load());
+    }
+    std::unordered_map<u64, u32> counts; // (task << 32) | image offset (or 0xffffffff outside the image)
+    std::unordered_map<u32, std::unordered_map<u64, u32>> host;      // task -> instruction pointer outside the game image -> samples
+    u64 samples = 0;
+    const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+    const auto period = std::chrono::nanoseconds(1'000'000'000ull / std::max(hz, 1u));
+    auto next = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() < end) {
+        for (u32 i = 0; i < n_slots; ++i) {
+            if (handles[i] == nullptr || SuspendThread(handles[i]) == static_cast<DWORD>(-1)) {
+                continue;
+            }
+            CONTEXT ctx{};
+            ctx.ContextFlags = CONTEXT_CONTROL;
+            const bool ok = GetThreadContext(handles[i], &ctx) != 0;
+            const u32 task = task_slots[i].task.load(std::memory_order_relaxed);
+            ResumeThread(handles[i]);
+            if (!ok) {
+                continue;
+            }
+            const u64 off = ctx.Rip >= base && ctx.Rip - base < 0x8000000ull ? ctx.Rip - base : 0xffffffffull;
+            ++counts[(static_cast<u64>(task) << 32) | off];
+            if (off == 0xffffffffull) {
+                ++host[task][ctx.Rip];
+            }
+            ++samples;
+        }
+        next += period;
+        std::this_thread::sleep_until(next);
+    }
+    task_profiling.store(false, std::memory_order_release);
+    for (HANDLE h : handles) {
+        if (h != nullptr) {
+            CloseHandle(h);
+        }
+    }
+    // per task: samples and the image offsets (Ghidra address = offset + 0x1000000)
+    std::unordered_map<u32, std::vector<std::pair<u32, u32>>> per;
+    std::unordered_map<u32, u64> per_total;
+    for (const auto& [k, c] : counts) {
+        per[static_cast<u32>(k >> 32)].push_back({static_cast<u32>(k), c});
+        per_total[static_cast<u32>(k >> 32)] += c;
+    }
+    j["samples"] = samples;
+    j["threads"] = n_slots;
+    j["seconds"] = seconds;
+    j["hz"] = hz;
+    j["note"] = "per task: samples and [ghidra address, samples] of the sampled instruction (0 = outside the game image: our code, system, driver)";
+    auto& tasks = j["tasks"] = nlohmann::json::object();
+    std::scoped_lock lock{task_names_mutex};
+    for (auto& [task, list] : per) {
+        std::sort(list.begin(), list.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+        const std::string name = task == ~0u ? std::string{"(none)"} : task < MaxTaskIds && !task_names[task].empty() ? task_names[task] : fmt::format("span {}", task);
+        auto& t = tasks[name];
+        t["samples"] = per_total[task];
+        auto& top = t["top"] = nlohmann::json::array();
+        for (size_t i = 0; i < list.size() && i < 400; ++i) {
+            top.push_back({list[i].first == 0xffffffffu ? 0u : list[i].first + 0x1000000u, list[i].second});
+        }
+        // outside the game image: module + offset (tlg-probe.exe offsets resolve with llvm-symbolizer)
+        std::unordered_map<std::string, u32> by_place;
+        for (const auto& [rip, c] : host[task]) {
+            HMODULE module = nullptr;
+            std::string place = "unknown";
+            if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(rip), &module) &&
+                module != nullptr) {
+                char path[MAX_PATH]{};
+                GetModuleFileNameA(module, path, MAX_PATH);
+                std::string mod{path};
+                mod = mod.substr(mod.find_last_of("\/") + 1);
+                place = fmt::format("{}+{:#x}", mod, rip - reinterpret_cast<u64>(module));
+            }
+            by_place[place] += c;
+        }
+        std::vector<std::pair<std::string, u32>> places(by_place.begin(), by_place.end());
+        std::sort(places.begin(), places.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+        auto& hj = t["host"] = nlohmann::json::array();
+        for (size_t i = 0; i < places.size() && i < 300; ++i) {
+            hj.push_back({places[i].first, places[i].second});
+        }
+    }
+#else
+    (void)p;
+    j["error"] = "Windows only";
+#endif
+    return j;
+}
+
+void RegisterEndpoint() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        Core::DebugServer::Register("/test_delay",
+                                    "sensitivity test delays: ?render=us&resolver=us&record=us&gpu=us&present=us&task=name@us+name@us, ?off=1; no arguments: the state",
+                                    Endpoint);
+        Core::DebugServer::Register("/test_layout",
+                                    "K1 / K6 thread layout test: ?render=mask&backend=mask&engine=mask&havok=mask&other=mask (logical CPU bits), ?prio_<group>=-2..2 (thread priority), ?off=1; no arguments: the state",
+                                    LayoutEndpoint);
+        Core::DebugServer::Register("/task_profile", "?seconds=8&hz=1000: samples every thread that runs engine task spans; per task the game-image addresses (spans file on)",
+                                    TaskProfile);
+        if (d_render.load() + d_resolver.load() + d_record.load() + d_gpu.load() + d_present.load() != 0 || !tasks_asked.empty()) {
+            LOG_WARNING(Core, "TEST DELAY ON at start: render {} us, resolver {} us, record {} us, gpu {} us ({} MHz), present {} us, tasks '{}'", d_render.load(),
+                        d_resolver.load(), d_record.load(), d_gpu.load(), gpu_mhz.load(), d_present.load(), tasks_asked);
+        }
+    });
+}
+
+} // namespace
+
+void BusyWaitUs(u64 us) {
+    if (us == 0) {
+        return;
+    }
+    const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(us);
+    while (std::chrono::steady_clock::now() < until) {
+    }
+}
+
+void AtFlip() {
+    RegisterEndpoint();
+    if (const u64 us = d_render.load(std::memory_order_relaxed); us != 0) {
+        BusyWaitUs(us);
+        c_render.fetch_add(1, std::memory_order_relaxed);
+    }
+    if ((d_resolver.load(std::memory_order_relaxed) | d_record.load(std::memory_order_relaxed) | d_gpu.load(std::memory_order_relaxed)) != 0) {
+        armed.store(true, std::memory_order_relaxed);
+    }
+}
+
+void AtGraphicsSubmit() {
+    if (!armed.exchange(false, std::memory_order_relaxed)) {
+        return;
+    }
+    if (const u64 us = d_resolver.load(std::memory_order_relaxed); us != 0) {
+        Stream::DeferPrepared(Stream::Work::Other,
+                              [us] {
+                                  BusyWaitUs(us);
+                                  c_resolver.fetch_add(1, std::memory_order_relaxed);
+                              },
+                              [](vk::CommandBuffer) {});
+    }
+    const u64 record = d_record.load(std::memory_order_relaxed);
+    const u64 gpu = d_gpu.load(std::memory_order_relaxed);
+    if (record != 0 || gpu != 0) {
+        Stream::Defer(Stream::Work::Other, [record, gpu](vk::CommandBuffer cmd) {
+            if (record != 0) {
+                BusyWaitUs(record);
+                c_record.fetch_add(1, std::memory_order_relaxed);
+            }
+            if (gpu != 0) {
+                RecordSpin(cmd, gpu);
+            }
+        });
+    }
+}
+
+void AtPresent() {
+    RegisterEndpoint();
+    if (layout_on.load(std::memory_order_relaxed)) { // threads made since the layout was set get it too
+        static u32 n = 0;
+        if (++n % 120 == 0) {
+            ApplyLayout();
+        }
+    }
+    if (const u64 us = d_present.load(std::memory_order_relaxed); us != 0) {
+        BusyWaitUs(us);
+        c_present.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+void RegisterTask(u32 id, const char* name) {
+    if (id >= MaxTaskIds || name == nullptr) {
+        return;
+    }
+    const std::string_view nm{name};
+    if (nm == "Task:PhysicsUpdatePhase0") id_phys_update.store(id);
+    if (nm == "Task:PhysicsEndPhase0") id_phys_end.store(id);
+    if (nm == "RenderDev_BeginRecording") id_begin_rec.store(id);
+    std::scoped_lock lock{task_names_mutex};
+    task_names[id] = name;
+    if (!tasks_asked.empty()) {
+        ApplyTaskList(tasks_asked);
+    }
+}
+
+bool SkipDispatch(u64 groups, bool indirect, u64 hash) {
+    const u64 below = skip_below.load(std::memory_order_relaxed);
+    if (below == 0 || indirect || groups >= below) {
+        return false;
+    }
+    {
+        std::scoped_lock lock{skip_keep_mutex};
+        if (std::find(skip_keep.begin(), skip_keep.end(), hash) != skip_keep.end()) {
+            return false;
+        }
+    }
+    c_skipped_dispatches.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+bool NoCsWaw() {
+    return no_cs_waw.load(std::memory_order_relaxed);
+}
+
+bool NoCapture() {
+    return no_capture.load(std::memory_order_relaxed);
+}
+
+void AtTaskStart(u32 id) {
+    if (task_profiling.load(std::memory_order_relaxed)) {
+        SlotPush(id);
+    }
+    if (id == id_phys_update.load(std::memory_order_relaxed)) {
+        phys_active.store(true, std::memory_order_release);
+        return;
+    }
+    const u64 offset = k7_offset_us.load(std::memory_order_relaxed);
+    if (id != id_begin_rec.load(std::memory_order_relaxed) || (!k7_on.load(std::memory_order_relaxed) && offset == 0)) {
+        return;
+    }
+    static thread_local int is_render = -1; // RenderDev_BeginRecording also runs on a worker for the query pass: only the render thread waits
+    if (is_render < 0) {
+        is_render = 0;
+#ifdef _WIN32
+        PWSTR desc = nullptr;
+        if (SUCCEEDED(GetThreadDescription(GetCurrentThread(), &desc)) && desc != nullptr) {
+            is_render = std::wstring_view{desc} == L"ps4render" ? 1 : 0;
+            LocalFree(desc);
+        }
+#endif
+    }
+    if (is_render != 1) {
+        return;
+    }
+    if (offset != 0) { // K7b: a fixed later start; the core is given away while waiting
+        const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(offset);
+        while (std::chrono::steady_clock::now() < until) {
+            std::this_thread::yield();
+        }
+        c_k7_offsets.fetch_add(1, std::memory_order_relaxed);
+        if (!k7_on.load(std::memory_order_relaxed)) {
+            return;
+        }
+    }
+    c_k7_gates.fetch_add(1, std::memory_order_relaxed);
+    if (!phys_active.load(std::memory_order_acquire)) {
+        return;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto cap = t0 + std::chrono::microseconds(k7_cap_us.load(std::memory_order_relaxed));
+    bool capped = false;
+    while (phys_active.load(std::memory_order_acquire)) {
+        if (std::chrono::steady_clock::now() >= cap) {
+            capped = true;
+            break;
+        }
+        _mm_pause();
+    }
+    c_k7_waits.fetch_add(1, std::memory_order_relaxed);
+    c_k7_wait_us.fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count()),
+                           std::memory_order_relaxed);
+    if (capped) {
+        c_k7_capped.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+void AtTaskEnd(u32 id) {
+    if (task_profiling.load(std::memory_order_relaxed)) {
+        SlotPop();
+    }
+    if (id == id_phys_end.load(std::memory_order_relaxed)) {
+        phys_active.store(false, std::memory_order_release);
+    }
+    if (id < MaxTaskIds) {
+        if (const u32 us = task_us[id].load(std::memory_order_relaxed); us != 0) {
+            BusyWaitUs(us);
+            task_runs[id].fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+}
+
+} // namespace Core::TestDelay
+
+extern "C" void tlggpu_set_sema_test(void (*meters)(u64* out, int n), volatile u64* spin_cycles) {
+    Core::TestDelay::sema_meters_fn = meters;
+    Core::TestDelay::sema_spin_cycles = spin_cycles;
+}

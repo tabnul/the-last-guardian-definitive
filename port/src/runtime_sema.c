@@ -13,6 +13,13 @@
 #include <pthread.h>
 #include <errno.h>
 #include <time.h>
+#if defined(__x86_64__) || defined(_M_X64)
+#include <x86intrin.h>
+#endif
+#ifdef _WIN32
+#include <windows.h>
+#include <wchar.h>
+#endif
 #define ERR(n) ((int32_t)(UINT32_C(0x80020000)|(n)))
 /* Profiler hooks of the original fix (issue #41): the profiler is not in this build, so they do nothing. */
 #define OS_PROF(var,name) void *var=NULL
@@ -24,6 +31,7 @@ typedef struct Waiter {
     int done;
     pthread_cond_t event;  /* the slow path's condition variable, made for this wait */
     pthread_cond_t *wake;  /* the condition variable a signal wakes (&event, or the waiting thread's own in the fast path) */
+    uint64_t signaled_tsc; /* K4 meters: when a signal handed this waiter its count */
     struct Waiter *next;
 } Waiter;
 typedef struct Sema {
@@ -40,6 +48,13 @@ static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static Sema *registry;
 static uint32_t next_id=1;
 static size_t created, deleted, acquired, signaled, timed_out;
+/* K4 hand-off test (design review 2026-12-01, fast path only): meters in TSC cycles, and a spin before a wait blocks (runtime_sema_spin_cycles, 0 = off,
+ * set live by the GPU library's /test_delay?sema_spin=us). Test only. */
+static volatile uint64_t runtime_sema_spin_cycles;
+enum { M_SIGNALS, M_SIGNAL_CYCLES, M_WAKES, M_BLOCKS, M_BLOCK_CYCLES, M_WAKE_LATENCY_CYCLES, M_SPIN_HITS, M_SPIN_CYCLES, M_WAITS, M_COUNT };
+static uint64_t meters[M_COUNT];
+static void meter(int i,uint64_t v) { __atomic_add_fetch(&meters[i],v,__ATOMIC_RELAXED); }
+static void sema_meters(uint64_t *out,int n) { for (int i=0;i<n && i<M_COUNT;++i) out[i]=__atomic_load_n(&meters[i],__ATOMIC_RELAXED); }
 static Sema *find(uint32_t id) {
     for (Sema *s=registry;s;s=s->next) if (s->id==id) return s;
     return NULL;
@@ -120,6 +135,25 @@ static int32_t wait_count_fast(uint32_t id,int32_t need,uint32_t *timeout,int bl
     void *p_call=tlggpu_prof_enter(block ? wait_site : poll_site);
     Sema *s=lookup_fast(id);
     if (!s) { tlggpu_prof_leave(p_call); return ERR(3); }
+    if (block) meter(M_WAITS,1);
+    uint64_t spin=block ? __atomic_load_n(&runtime_sema_spin_cycles,__ATOMIC_RELAXED) : 0;
+    if (spin>>63) { /* K8: bit 63 = only the game's "main" thread spins (the engine's task manager) */
+        static _Thread_local int is_main=-1;
+        if (is_main<0) {
+            is_main=!strcmp(runtime_thread_current_name(),"main"); /* the guest name (runtime_thread_attach_main) */
+        }
+        spin=is_main ? spin&~(UINT64_C(1)<<63) : 0;
+    }
+    if (spin && __atomic_load_n(&s->count,__ATOMIC_RELAXED)<need) { /* K4: spin on the count before taking the lock and maybe sleeping */
+        const uint64_t t0=__rdtsc(), end=t0+spin;
+        int hit=0;
+        while (__rdtsc()<end) {
+            if (__atomic_load_n(&s->count,__ATOMIC_RELAXED)>=need) { hit=1; break; }
+            _mm_pause();
+        }
+        meter(M_SPIN_CYCLES,__rdtsc()-t0);
+        if (hit) meter(M_SPIN_HITS,1);
+    }
     OS_PROF(p_lock,"os.sem_lock_own (the semaphore's own lock, TLG_SEMA_FAST)");
     pthread_mutex_lock(&s->mu);
     tlggpu_prof_leave(p_lock);
@@ -140,6 +174,7 @@ static int32_t wait_count_fast(uint32_t id,int32_t need,uint32_t *timeout,int bl
         struct timespec end={.tv_sec=(time_t)(deadline/1000000000),.tv_nsec=(long)(deadline%1000000000)};
         runtime_wait_begin(timeout ? "semaphore (timed)" : "semaphore",(const void *)(uintptr_t)id,s->name,NULL,frame);
         OS_PROF(p_blocked,"wait.os_sem_blocked (game thread: a kernel semaphore has no count)");
+        const uint64_t blocked_at=__rdtsc();
         while (!w.done) {
             int e=timeout ? pthread_cond_timedwait(w.wake,&s->mu,&end) : pthread_cond_wait(w.wake,&s->mu);
             if (e==ETIMEDOUT && !w.done) {
@@ -149,6 +184,11 @@ static int32_t wait_count_fast(uint32_t id,int32_t need,uint32_t *timeout,int bl
             } else if (e!=ETIMEDOUT) host_check(e);
         }
         tlggpu_prof_leave(p_blocked);
+        {
+            const uint64_t resumed=__rdtsc();
+            meter(M_BLOCKS,1); meter(M_BLOCK_CYCLES,resumed-blocked_at);
+            if (w.signaled_tsc && resumed>w.signaled_tsc) meter(M_WAKE_LATENCY_CYCLES,resumed-w.signaled_tsc);
+        }
         runtime_wait_end();
         result=w.result;
         if (!result) __atomic_add_fetch(&acquired,1,__ATOMIC_RELAXED);
@@ -238,6 +278,7 @@ static int32_t wait_count(uint32_t id,int32_t need,uint32_t *timeout,int block,u
 static ABI int32_t sem_wait(uint32_t id,int32_t need,uint32_t *timeout) { return wait_count(id,need,timeout,1,RUNTIME_GUEST_FRAME()); }
 static ABI int32_t sem_poll(uint32_t id,int32_t need) { return wait_count(id,need,NULL,0,0); }
 static int32_t signal_fast(uint32_t id,int32_t count) {
+    const uint64_t t0=__rdtsc();
     Sema *s=lookup_fast(id);
     if (!s) return ERR(3);
     OS_PROF(p_lock,"os.sem_lock_own (the semaphore's own lock, TLG_SEMA_FAST)");
@@ -253,10 +294,12 @@ static int32_t signal_fast(uint32_t id,int32_t count) {
             Waiter *w=*p;
             if (w->need>s->count) { p=&w->next; continue; }
             s->count-=w->need; *p=w->next; w->done=1;
+            w->signaled_tsc=__rdtsc(); meter(M_WAKES,1);
             host_check(pthread_cond_signal(w->wake));
         }
     }
     pthread_mutex_unlock(&s->mu);
+    meter(M_SIGNALS,1); meter(M_SIGNAL_CYCLES,__rdtsc()-t0);
     return result;
 }
 static ABI int32_t sem_signal(uint32_t id,int32_t count) {
@@ -342,6 +385,10 @@ static ABI int32_t sem_delete(uint32_t id) {
     pthread_mutex_unlock(&lock);
     return 0;
 }
+/* The game's signal for host code (the GPU library, tlggpu_set_game_sema_signal): the same as the game's call. */
+int32_t runtime_sema_signal(uint32_t id, int32_t count) { return sem_signal(id,count); }
+/* K4: the meters and the spin setting for the GPU library's test endpoint (tlggpu_set_sema_test) */
+void runtime_sema_test_hooks(void (**meters_fn)(uint64_t *,int),volatile uint64_t **spin) { *meters_fn=sema_meters; *spin=&runtime_sema_spin_cycles; }
 /* Read-only test/diagnostic snapshot, not exposed to guest code. */
 unsigned runtime_sema_waiters(uint32_t id) {
     if (fast_mode()) {

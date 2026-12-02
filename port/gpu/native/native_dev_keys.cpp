@@ -4,6 +4,8 @@
 
 #include "native/native_dev_keys.h"
 
+extern "C" void tlggpu_overlay_notice(const char* text, float seconds); // shim/tlggpu.cpp
+
 #include <ctime>
 #include <string>
 #include "native/native_capture.h"
@@ -21,13 +23,20 @@ bool Handle(SDL_Keycode key, SDL_Keymod mod) {
     switch (key) {
     case SDLK_F9:
         // F9: the frame profiler (a 10 s capture into user/log/timeline_f9_<time>.bin/.json) or stops a running one. Shift+F9: the probe profiler
-        // (10 s of the named probes; report user/log/prof_<time>.html), or stops it.
+        // (10 s of the named probes; report user/log/prof_<time>.html), or stops it; with the pad recorder on (TLG_PAD_RECORD) Shift+F9 is the recorder's.
+        // (owner 2026-12-01) an on-screen notice says it started, stopped and (native_timeline.cpp) was saved
         if (shift || Core::Prof::Recording()) {
             if (!Core::Prof::Stop()) {
                 Core::Prof::Start(Core::Prof::DefaultConfig());
+                tlggpu_overlay_notice("Probe report: recording 10 s (Shift+F9 stops)", 3.0f);
+            } else {
+                tlggpu_overlay_notice("Probe report: stopped", 3.0f);
             }
         } else if (!Core::FrameTimeline::StopCapture()) {
             Core::FrameTimeline::StartCapture(10, "f9_" + std::to_string(static_cast<long long>(std::time(nullptr))));
+            tlggpu_overlay_notice("Frame report: recording 10 s (F9 stops)", 3.0f);
+        } else {
+            tlggpu_overlay_notice("Frame report: stopped, saving", 3.0f);
         }
         return true;
     case SDLK_F8:

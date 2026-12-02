@@ -14,7 +14,8 @@
 namespace TlgSettings {
 
 enum Upscaler : int { UpscalerOff = 0, UpscalerFsr3 = 1, UpscalerFsr4 = 2, UpscalerFsr411 = 3,
-                      UpscalerTaa = 4, UpscalerDlss = 5, UpscalerCount };
+                      UpscalerTaa = 4, UpscalerDlss = 5, UpscalerXess = 6,
+                      UpscalerCount };
 /// FSR 4 v07 or FSR 4.1.1: the same inputs, settings and placement in the frame.
 inline bool IsFsr4(int upscaler) {
     return upscaler == UpscalerFsr4 || upscaler == UpscalerFsr411;
@@ -43,6 +44,12 @@ enum PadCombo : uint32_t {
     PadComboQuit = PadShare | PadOptions, PadComboMenu = PadR3 | PadL2, PadComboQa = PadL1 | PadL3,
     PadComboPhoto = PadL3 | PadR3,
 };
+/// Keyboard quit key (tlg.ini quit_key, "ctrl+x"): modifier bits, and the key as 'a'..'z',
+/// '0'..'9' or QuitKeyF1 + n (F1..F12); key 0 = off.
+enum QuitKey : uint32_t {
+    QuitModCtrl = 1u << 0, QuitModAlt = 1u << 1, QuitModShift = 1u << 2, QuitKeyF1 = 0x100,
+    QuitKeyDefaultMods = QuitModCtrl, QuitKeyDefaultKey = 'x',
+};
 
 struct Values {
     std::atomic<int> upscaler{UpscalerFsr3};
@@ -68,6 +75,9 @@ struct Values {
     /// DLAA (NVIDIA DLSS at native size on the game's motion vectors, vk_temporal_upscaler);
     /// off: the game's own SMAA only. F8 switches it (a label shows which one for a moment).
     std::atomic<bool> dlaa{true};
+    /// With dlaa off at native size: the game's own SMAA (true, "Game's own") or no anti-aliasing
+    /// at all (false, "Off"; its weight pass is cleared). Choosing any upscaler sets it back.
+    std::atomic<bool> game_smaa{true};
     /// Debug (launcher, at start; tlg_lua.cpp): the game's level select and QA menu.
     std::atomic<bool> level_select{false};
     /// Enhancements (menu, live): shadow map resolution as a multiple of the game's 2048
@@ -80,6 +90,9 @@ struct Values {
         boy_wind{100}, tree_wind{100}, fog_distance{100}, haze_fringe{0};
     /// Grass animated every frame (1, default) or every 4th frame as shipped (0); tlg_lua.cpp.
     std::atomic<int> grass_smooth{1};
+    /// Lite shadows (1) or as shipped (0): the closest of the sun's four shadow layers left out
+    /// (first split distance -1), as the game's own *_Lite cascade presets do; tlg_lua.cpp.
+    std::atomic<int> shadow_lite{0};
     /// Lab tab (menu, live; tuning tests): texture LOD bias under DLAA in quarter steps (-4 =
     /// -1.0, the DLSS guide value), anisotropic filtering forced on mipmapped textures (0 = the
     /// game's own), the half-resolution effect targets drawn at 2x (fog, particles, AO;
@@ -133,6 +146,12 @@ struct Values {
     /// write next to them blocks the copy back) until VRAM is critical, instead of freeing them
     /// and losing that picture. From SpartanPort (@maze1377). Live. Off: freed as before.
     std::atomic<bool> keep_gpu_textures{true};
+    /// Performance > Build shaders ahead (tlg.ini shader_prebuild, env TLG_SHADER_PREBUILD wins):
+    /// at start the shader list next to the executable (ShaderList::Path) is built into the shader
+    /// cache in the background, and a stage load waits for that build. On by default. Read at
+    /// start only (startup_shader_prebuild); a change applies at the next start.
+    std::atomic<bool> shader_prebuild{true};
+    bool startup_shader_prebuild = true;
     /// Buffer memory return from v0.5.2 (SotC port, issue #38), each live, all on by default.
     /// arena_release: give buffer memory back when the game unmaps it (env TLG_ARENA_RELEASE).
     /// gc_live_budget: the texture collector follows the driver's budget (TLG_GC_LIVE_BUDGET).
@@ -147,12 +166,44 @@ struct Values {
     /// tlg.ini trico_drool, env TLG_TRICO_DROOL wins): 0 = off as shipped, 1 = always,
     /// 2 = as the developers planned (only while he wants a smell pot or the boy's smell bottle).
     std::atomic<int> trico_drool{0};
+    /// Trico's helmet (tlg.ini trico_helmet, env TLG_TRICO_HELMET wins; tlg_lua.cpp Helmet):
+    /// 0 = as the story has it, 1 = armour helmet, 2 = broken helmet, 3 = the other Trico's mask,
+    /// 4 = none. Kept through story look changes and stage loads.
+    std::atomic<int> trico_helmet{0};
+    /// Trico's coat (Extras tab, live; tlg.ini trico_fur): percent of the game's own fur and feather
+    /// length, 0..500, written into his FurTypes through Lua (tlg_lua.cpp Fur). 100 = as shipped.
+    std::atomic<int> trico_fur{100};
+    /// Button icons in the game's hints (issue #61; tlg.ini button_icons, env TLG_BUTTON_ICONS wins):
+    /// 0 = automatic (follows the controller used last), 1 = PlayStation (the game's own), 2 = Xbox.
+    /// See XboxIcons().
+    std::atomic<int> button_icons{0};
+    /// Hide the game's button hints (issue #84; tlg.ini hide_hints, env TLG_HIDE_HINTS wins): the
+    /// hint boxes are never shown, the game's tutorial logic runs on (tlg_lua.cpp HideHints). Live.
+    std::atomic<bool> hide_hints{false};
+    /// The trophy pop-up and chime on an unlock (issue #60; tlg.ini trophy_popup). Off: unlocks are
+    /// still saved and listed in the Trophies tab, only the pop-up and sound are left out. Live.
+    std::atomic<bool> trophy_popup{false};
+    /// Not a setting: the controller used last is an Xbox-style one (runtime_pad.c, tlggpu_pad_kind).
+    std::atomic<bool> pad_is_xbox{false};
+    /// The hints show an Xbox pad: picture swapped in vk_texture_pack.cpp, glow moved in tlg_lua.cpp.
+    bool XboxIcons() const {
+        const int icons = button_icons.load();
+        return icons == 2 || (icons == 0 && pad_is_xbox.load());
+    }
+    /// Trico's moves bar (Trico Tricks tab and the F12 bar, in game only): the favourite moves
+    /// (tlg.ini trico_favourites, control command names, comma separated, at most 16; the menu
+    /// thread only) and the last group shown (trico_bar_group: 0 = favourites, then the groups).
+    std::string trico_favourites;
+    std::atomic<int> trico_bar_group{0};
     /// Mods > All treasures (tlg.ini mod_treasures, env TLG_MOD_TREASURES wins): owns every treasure
     /// and opens the Treasures menu. Written to the save: turning it off takes nothing back.
     std::atomic<bool> mod_treasures{false};
     /// Mods > ICO horns (tlg.ini mod_horns, env TLG_MOD_HORNS wins): the boy wears ICO-style horns
     /// (own models, tlg_lua.cpp Horns).
     std::atomic<bool> mod_horns{false};
+    /// Mods > Foxtail toy (tlg.ini mod_foxtail, env TLG_MOD_FOXTAIL wins): the Trico Tricks buttons
+    /// Foxtail and Foxtail play give the boy the cut foxtail toy (own model, tlg_lua.cpp FoxtailLua).
+    std::atomic<bool> mod_foxtail{false};
     /// Mods > Trico plays (tlg.ini mod_plays, env TLG_MOD_PLAYS wins): the developers' sealed act
     /// where he sniffs the boy and paws at him (tlg_lua.cpp Plays). On by default (user 2026-11-14).
     std::atomic<bool> mod_plays{true};
@@ -163,6 +214,9 @@ struct Values {
     /// hints cut on 2016-09-20 play again where their triggers are (tlg_lua.cpp CutHints). Off by
     /// default: they give puzzle solutions away.
     std::atomic<bool> mod_hints{false};
+    /// Extras > Realistic tree shade (tlg.ini leaf_ao): darker ambient light inside tree crowns, 0 = off
+    /// (default), 1..4 = low, medium, high, extreme. Live (LeafAoLive); TLG_LEAF_AO wins.
+    std::atomic<int> leaf_ao{0};
     /// Set by tlg_lua.cpp when the game ends a stage load; the texture cache takes it.
     std::atomic<bool> stage_loaded{false};
     // Startup: tlg_run.py turns them into patches and environment variables; "Apply and restart".
@@ -197,6 +251,9 @@ struct Values {
     /// DLSS (tlg_dlss.dll, NVIDIA RTX) is ready, or why not (null before the device exists).
     std::atomic<bool> dlss_supported{false};
     std::atomic<const char*> dlss_problem{nullptr};
+    /// XeSS (Intel's libxess.dll, Windows) is ready, or why not (null before the device exists).
+    std::atomic<bool> xess_supported{false};
+    std::atomic<const char*> xess_problem{nullptr};
     /// DLSS frame generation (NVIDIA RTX 40 or newer) can run: -1 not checked yet, 0 no, 1 yes.
     /// Set by the presenter on its first frame.
     std::atomic<int> dlss_fg_supported{-1};
@@ -210,12 +267,24 @@ struct Values {
     /// Sound output (src/runtime_audio.c through tlggpu_audio_settings), applied at the next start:
     /// the playback device's name (empty = system default) and "always send 7.1".
     std::string audio_device;
+    std::string trophy_key; // tlg: PS4 trophy key, 32 hex digits (issue #60); empty = numbered trophies
     std::atomic<bool> audio_surround{false};
     /// Controller button combos (Controls tab + launcher Controller page, tlg.ini pad_combo_*):
     /// PadCombo bits. Quit game (held 2 s, tlg_overlay.cpp), our menu (tlg_overlay.cpp) and the
     /// QA menu of level_select (tlg_lua.cpp) and photo mode on/off (tlg_overlay.cpp). Defaults are the combos the port always used.
     std::atomic<uint32_t> combo_quit{PadComboQuit}, combo_menu{PadComboMenu}, combo_qa{PadComboQa},
         combo_photo{PadComboPhoto};
+    /// Keyboard quit (Controls tab + launcher Controller page, tlg.ini quit_key; tlg_overlay.cpp):
+    /// QuitKey modifier bits and key, key 0 = off. Default Ctrl+X (issue #86: the old fixed Alt+Q
+    /// clashed with the RTSS overlay key).
+    std::atomic<uint32_t> quit_key_mods{QuitKeyDefaultMods}, quit_key{QuitKeyDefaultKey};
+    /// Photo mode buttons (Controls tab + launcher Controller page, tlg.ini pad_photo_*): one
+    /// button each (PadCombo bit). Read by tlg_overlay.cpp, which hands the held state to the
+    /// photo camera tick (TlgFun::PhotoPad). photo_invert_y: pushing the right stick forward
+    /// looks down (default on, user 2026-11-16).
+    std::atomic<uint32_t> photo_shot{PadCross}, photo_up{PadR2}, photo_down{PadL2}, photo_fast{PadR1},
+        photo_slow{PadL1}, photo_help{PadUp}, photo_world{PadDown}, photo_sticks{PadLeft};
+    std::atomic<bool> photo_invert_y{true};
 
     /// Startup settings for the explicit TLG_RENDER_RES compatibility patch only.
     int startup_preset = NativeAA;
@@ -230,8 +299,16 @@ Values& Get();
 /// "share+options" (tlg.ini) <-> PadCombo bits; unknown names are skipped, an empty result keeps `fallback`.
 uint32_t ParseCombo(const std::string& text, uint32_t fallback);
 std::string ComboText(uint32_t bits);
-/// "Share + Options" for the menus.
+/// "Share + Options" for the menus; Xbox names ("View + Menu") while the game shows Xbox icons.
 std::string ComboLabel(uint32_t bits);
+/// "ctrl+x" / "alt+f4" / "off" (tlg.ini) <-> quit key; false (nothing changed) on unknown or not
+/// allowed text. Allowed: a letter or a number with Ctrl or Alt, or F1..F12 (F9/F10 only with a
+/// modifier: the port uses them alone). Same rule as the launcher (pad_page.py quit_key_allowed).
+bool ParseQuitKey(const std::string& text, uint32_t& mods, uint32_t& key);
+bool QuitKeyAllowed(uint32_t mods, uint32_t key);
+std::string QuitKeyText(uint32_t mods, uint32_t key);
+/// "Ctrl+X" for the menus, empty when off.
+std::string QuitKeyLabel(uint32_t mods, uint32_t key);
 
 /// Pack folders with an index.txt under TLG_TEXPACK_DIR (default "texpack"), sorted; read once.
 const std::vector<std::string>& TexturePackNames();
@@ -239,8 +316,10 @@ const std::vector<std::string>& TexturePackNames();
 std::string TexturePackDir(int index);
 
 /// Graphics presets: the look settings (Image tab, texture rows of the Lab tab) as one set.
-/// 0 = Stock (the game as shipped), 1 = Recommended (the defaults), then the files
-/// presets/<name>.ini next to tlg.ini, sorted. The launcher uses the same files.
+/// 0 = Stock (the game as shipped), 1 = Recommended (the defaults), 2 = Low-end PC (Stock with
+/// shadows at 50% distance and Lite shadows), then the files presets/<name>.ini next to tlg.ini, sorted. The
+/// launcher uses the same files.
+constexpr int BuiltInPresets = 3;
 std::vector<std::string> GraphicsPresetNames();
 /// Sets the preset's values (live; the caller saves tlg.ini).
 void ApplyGraphicsPreset(int index);
@@ -248,7 +327,7 @@ void ApplyGraphicsPreset(int index);
 int MatchingGraphicsPreset();
 /// Writes presets/<name>.ini from the current values; returns its index, or -1.
 int SaveGraphicsPreset(const std::string& name);
-/// Removes a saved preset (index 2 and up).
+/// Removes a saved preset (index BuiltInPresets and up).
 void DeleteGraphicsPreset(int index);
 
 /// Reads the file, then the environment overrides. Called once at start.
@@ -257,6 +336,8 @@ void Load();
 void ConfigureUpscalerSupport(bool fsr4, bool fsr411);
 /// After device creation: DLSS availability; a DLSS setting falls back to FSR 3.1 without it.
 void ConfigureDlssSupport(bool available, const char* problem);
+/// The renderer's XeSS check; kept in tlg.ini (xess_supported) for the launcher.
+void ConfigureXessSupport(bool available, const char* problem);
 /// The presenter's DLSS frame generation check; kept in tlg.ini (dlss_fg_supported) for the launcher.
 void ConfigureDlssFgSupport(bool available);
 /// The frame rate settings rule frame generation out: the game runs at 30 FPS (launch mode or
@@ -273,6 +354,12 @@ int RenderPreset();
 bool ResolutionNeedsRestart();
 /// A startup graphics option differs from the one this launch started with.
 bool GraphicsNeedRestart();
+/// Realistic tree shade (leaf_ambient_occlusion_pass.cpp): the material entries the shader pass treats
+/// as leaves (0: TLG_LEAF_AO=off, the pass is left out), read once at start.
+unsigned LeafAoMaterials();
+/// The live strength (0..1, 0 = off) and radius in metres, from TLG_LEAF_AO=<s>[,<r>] or else
+/// the menu level. Called per compute dispatch.
+void LeafAoLive(float& strength, float& radius);
 /// TLG_SETTINGS_RELOAD=<file> (tests): when the file appears it is removed and tlg.ini is read
 /// again, so a script can switch live options without the menu. Called once per frame.
 void ReloadIfRequested();
@@ -315,7 +402,7 @@ void SetUpscaler(int upscaler);
 int DefaultAaUpscaler();
 
 /// tlg: the anti-aliasing row (menu, launcher): one choice over dlaa + upscaler (native size).
-enum AaMode : int { AaOff = 0, AaDlaa, AaFsr3Native, AaFsr4Native, AaModeCount };
+enum AaMode : int { AaOff = 0, AaDlaa, AaFsr3Native, AaFsr4Native, AaXessNative, AaModeCount };
 int AaModeOf();
 /// Sets dlaa and the upscaler for a mode.
 void SetAaMode(int mode);

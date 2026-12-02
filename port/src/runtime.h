@@ -53,6 +53,12 @@ extern RuntimeTimelineHooks runtime_timeline;
 void runtime_pad_set_image(uintptr_t image, uint64_t size);
 /* VKB: the backing view's window of a guest range (the engine-to-Vulkan backend's host import) */
 int runtime_memory_backing_window(uintptr_t address, uint64_t size, void **base, uint64_t *offset, uint64_t *section_bytes);
+/* VKB GPU pool (Linux, TLG_VKB_GPU_POOL): a provider returns a file (dma-buf) of `bytes` bytes that the runtime maps as the guest
+ * pool instead of its memfd, or -1. Accepted (0) only before the pool exists. Not on Windows. */
+typedef int (*RuntimePoolProvider)(uint64_t bytes);
+int runtime_memory_set_pool_provider(RuntimePoolProvider provider);
+/* 1 when the pool is the GPU's memory; *exec_dropped: guest requests for execute permission on it that were dropped */
+int runtime_memory_pool_is_gpu(uint64_t *exec_dropped);
 const char *runtime_import_name(const char *name);
 uintptr_t runtime_rwlock_resolve(const char *name);
 void runtime_rwlock_report(void);
@@ -68,6 +74,8 @@ int32_t *runtime_errno(void);
 uintptr_t runtime_sema_resolve(const char *name);
 void runtime_sema_report(void);
 unsigned runtime_sema_waiters(uint32_t id);
+int32_t runtime_sema_signal(uint32_t id, int32_t count);
+void runtime_sema_test_hooks(void (**meters_fn)(uint64_t *, int), volatile uint64_t **spin);
 uintptr_t runtime_time_resolve(const char *name);
 void runtime_content_configure(const uint32_t values[5]);
 uintptr_t runtime_content_resolve(const char *name);
@@ -191,6 +199,7 @@ size_t runtime_thread_snapshot(RuntimeThreadInfo *out, size_t max);
 /* VKB: OS thread id and full guest name of every guest (or attached host) thread record, for the frame timeline's thread names (the OS name holds
  * 15 characters, and a thread renamed by another thread or the main thread has none). Returns how many were written (at most max). */
 size_t runtime_thread_names(uint64_t *os_tids, char (*names)[32], size_t max);
+const char *runtime_thread_current_name(void);
 /* One line: "waiting on mutex 'name' 0x... for 1234 ms, held by 'Main'" ("running" without a
  * wait). threads/count resolve owners to names. */
 void runtime_freeze_describe_wait(char *out, size_t size, const RuntimeWait *wait, uint64_t now_ms,

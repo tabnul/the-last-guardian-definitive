@@ -64,9 +64,13 @@ LANGUAGES_EU = {'en': 1, 'fr': 2, 'es_ES': 3, 'de': 4, 'it': 5, 'nl': 6, 'pt_PT'
 # engine ids follow (ko 9, zh_TW 10, zh_CN 11); one the disc lacks falls back to English.
 LANGUAGES_ASIA = {'en': 1, 'ko': 9, 'zh_TW': 10, 'zh_CN': 11}
 LANGUAGES_BY_TITLE = {'CUSA03627': LANGUAGES_US, 'CUSA03745': LANGUAGES_EU,
-                      'CUSA04936': LANGUAGES_ASIA, 'CUSA04943': LANGUAGES_ASIA}
+                      'CUSA04936': LANGUAGES_ASIA, 'CUSA04937': LANGUAGES_ASIA,
+                      'CUSA04943': LANGUAGES_ASIA}
 DEFAULT_LANGUAGE_BY_TITLE = {'CUSA03627': 'es_LA', 'CUSA03745': 'es_ES',
-                             'CUSA04936': 'ko', 'CUSA04943': 'zh_CN'}
+                             'CUSA04936': 'ko', 'CUSA04937': 'zh_TW', 'CUSA04943': 'zh_CN'}
+# Discs added on a player's request but never run here: the language table and default are a
+# guess (Asia disc, Traditional Chinese assumed). check_game shows a warning until a log confirms.
+UNTESTED_TITLES = {'CUSA04937'}
 
 
 def game_languages(game_dir=''):
@@ -222,11 +226,11 @@ DEBUG_FLAGS = (
     ('flag_fault_nodrain', 'TLG_FAULT_NODRAIN', '1', None, False),     # #38
     ('flag_pipeline_binaries', 'TLG_PIPELINE_BINARIES', '1', '0', False),  # NVIDIA 595 crash
     ('flag_object_motion', 'TLG_OBJECT_MOTION', '1', '0', False),      # ~10% FPS; unguarded reads
-    ('flag_arena_free', 'TLG_ARENA_FREE', '1', None, False),           # #79: out of memory, 8 GB AMD
     ('flag_granule', 'TLG_RESIDENCY_GRANULE_MB', None, '0', True),    # #79: AMD Windows submit OOM
     ('flag_sema_fast', 'TLG_SEMA_FAST', None, '0', True),            # #41 (@thearturord)
     ('flag_vk_validation', 'TLG_VK_VALIDATION', '1', None, False),     # needs the Vulkan SDK layer
     ('game_tail_climb', 'TLG_TAIL_CLIMB_FIX', '1', None, True),       # PR #171, eboot patch, every GPU
+    ('game_trophy_test', 'TLG_TROPHY_TEST', 'next', None, False),     # #60: unlock one trophy after 20 s
     # Possible RDNA2 (older AMD) gains, ports of @YsraEstudos PRs #172-#174; no gain on RDNA4 / RTX.
     ('rdna_memory_priority', 'TLG_MEMORY_PRIORITY', '1', None, False),  # PR #172
     ('rdna_wave64', 'TLG_WAVE64_STAGES', '1', None, False),            # PR #173
@@ -275,10 +279,10 @@ def backend_on(settings):
     return settings.get('renderer', 'default') == 'vulkan'
 
 
-# Picking the engine-to-Vulkan backend in the launcher sets these (the owner's settings for it, 2026-11-16):
-# 4K, a fixed 120 FPS (not the uncapped mode) and the boot logos skipped.
+# Picking the engine-to-Vulkan backend in the launcher sets these (the owner's settings for it, 2026-11-16; unlocked since
+# 2026-11-21: the real-time game step makes it smooth): 4K, unlocked FPS and the boot logos skipped.
 # Each can be changed afterwards; picking the backend again sets them again.
-BACKEND_DEFAULTS = {'resolution': '3840x2160', 'frame_rate': '120', 'skip_logos': True}
+BACKEND_DEFAULTS = {'resolution': '3840x2160', 'frame_rate': 'unlocked', 'skip_logos': True}
 
 
 def their_renderer_flag(name):
@@ -347,6 +351,10 @@ DEFAULT_KEYS = {
     'cross': 'Space', 'circle': 'Left Shift', 'square': 'E|Mouse Middle', 'triangle': 'Q|Mouse Left',
     'l1': '1', 'r1': '3|Mouse Right', 'l2': 'R', 'r2': 'F', 'l3': 'Z', 'r3': 'C', 'options': 'Return',
     'touchpad_left': 'Tab', 'touchpad_right': 'Backspace', 'up': 'I', 'down': 'K', 'left': 'J', 'right': 'L',
+    # No buttons: the left stick, the right stick and the simulated motion sensor (issue #104).
+    'move_up': 'W', 'move_down': 'S', 'move_left': 'A', 'move_right': 'D',
+    'camera_up': 'Up', 'camera_down': 'Down', 'camera_left': 'Left', 'camera_right': 'Right',
+    'tilt_right': 'T', 'tilt_left': 'G', 'shake': 'Y',
 }
 # Synced with tlg.ini both ways: the in-game menu saves them there.
 INI_KEYS = ('mouse_enabled', 'mouse_sensitivity', 'mouse_invert_y', 'key_map', 'menu_confirm')
@@ -415,6 +423,12 @@ def load_settings():
         if settings.get('vram_budget_mb') == 5000:
             settings['vram_budget_mb'] = DEFAULT_SETTINGS['vram_budget_mb']
         settings['budget_default_2026_11'] = True
+    # Once (2026-11-21): the old 'unlocked' (held at the display refresh, at most 120) becomes the
+    # stable 120 FPS mode; 'unlocked' is now the experimental mode without a limit, picked anew.
+    if not settings.get('frame_rate_2026_11'):
+        if settings.get('frame_rate') == 'unlocked':
+            settings['frame_rate'] = '120'
+        settings['frame_rate_2026_11'] = True
     # The in-game menu may have changed the mouse since: tlg.ini wins for those keys.
     ini = read_ini(user_dir() / 'tlg.ini')
     try:
@@ -447,7 +461,7 @@ def save_settings(settings):
 # Messages about the player's game folder the Qt launcher can show; none blocks only as a
 # warning in this port (check_game reports missing files and the unbuilt probe).
 TEXT = {}
-WARNINGS = {'old_version'}   # check_game: shown, but Play stays enabled
+WARNINGS = {'old_version', 'fps_unsupported', 'untested_disc'}   # check_game: shown, but Play stays enabled
 
 
 def message(key, **fmt):
@@ -493,40 +507,43 @@ def check_game(game_dir):
             problems.append(('missing', name))
     version = game_version(Path(game_image.safe_files_dir(game_dir)))
     if version is not None:
-        problems.append(('old_version', version))
+        problems.append(version)
+    title = shader_cache.title_id(game_image.safe_files_dir(game_dir)) if game_dir else None
+    if title in UNTESTED_TITLES:
+        problems.append(('untested_disc', title))
     if not PROBE.is_file():
         problems.append(('not_built', str(PROBE)))
     return problems
 
 
-EBOOT_103_SHA256 = '91dce685be81f8f6bc88097d4fc7a62e97ca08d109621c57fe9371ae125feb3c'  # tlg_patches.py
 _version_cache = {}
 
 
 def game_version(game):
-    """The game's version (APP_VER of sce_sys/param.sfo) when it is older than update 01.03 and
-    eboot.bin is not the plain 1.03 build either; None when the folder is 1.03 or cannot be read.
-    The port is made for the 1.03 eboot: older ones start at 30 FPS without the port's patches.
-    A merged dump can keep the base game's param.sfo, so the eboot hash has the last word."""
+    """A check_game warning about eboot.bin, or None when it holds the 1.03 game code the frame
+    rate patches expect (or the folder cannot be read). ('old_version', APP_VER) when param.sfo
+    is older than update 01.03 too; else ('fps_unsupported', ''). The bytes decide, not the
+    file hash: 1.03 dumps of other regions and dump tools differ elsewhere in the file (#87).
+    With either warning the game starts at 30 FPS without the frame rate patches."""
     try:
         sfo, eboot = game / 'sce_sys' / 'param.sfo', game / 'eboot.bin'
-        stamp = (str(game), sfo.stat().st_mtime_ns, eboot.stat().st_mtime_ns, eboot.stat().st_size)
+        stamp = (str(game), eboot.stat().st_mtime_ns, eboot.stat().st_size,
+                 sfo.stat().st_mtime_ns if sfo.is_file() else 0)
     except OSError:
         return None
     if stamp in _version_cache:
         return _version_cache[stamp]
     result = None
     try:
-        from prepare import sfo as read_sfo
-        app_ver = str(read_sfo(sfo.read_bytes()).get('APP_VER', ''))
-        if re.fullmatch(r'\d{2}\.\d{2}', app_ver) and app_ver < '01.03':
-            import hashlib
-            digest = hashlib.sha256()
-            with eboot.open('rb') as f:
-                for block in iter(lambda: f.read(1 << 20), b''):
-                    digest.update(block)
-            if digest.hexdigest() != EBOOT_103_SHA256:
-                result = app_ver
+        import tlg_patches
+        elf = tlg_patches.read_eboot_elf(game)
+        if not tlg_patches.fps_patches_fit(elf):   # None: unreadable or a broken SELF
+            result = ('fps_unsupported', '')
+            if sfo.is_file():
+                from prepare import sfo as read_sfo
+                app_ver = str(read_sfo(sfo.read_bytes()).get('APP_VER', ''))
+                if re.fullmatch(r'\d{2}\.\d{2}', app_ver) and app_ver < '01.03':
+                    result = ('old_version', app_ver)
     except (OSError, ValueError, ImportError, struct.error):
         result = None
     _version_cache[stamp] = result
@@ -955,6 +972,72 @@ def texture_packs(folder):
     return sorted(entry.name for entry in folder.iterdir() if (entry / 'index.txt').is_file())
 
 
+# tlg.ini upscaler names, as TlgSettings::UpscalerName (gpu/shim/tlg_settings.cpp)
+INI_UPSCALERS = ('off', 'fsr3', 'fsr4', 'fsr411', 'taa', 'dlss')
+
+
+def ini_int(ini, key, default):
+    """A tlg.ini number as the game reads it (TlgSettings::Set: C atoi; a key that is not there keeps the default)."""
+    if key not in ini:
+        return default
+    match = re.match(r'[ \t\n\v\f\r]*([+-]?[0-9]+)', ini[key])
+    return int(match.group(1)) if match else 0
+
+
+def loaded_upscaler(ini):
+    """The upscaler the game itself loads from tlg.ini (TlgSettings::Load, before the card checks): a name it does not
+    know keeps its default (fsr3); a file from before the AA row (no aa_row), and every upscaler but off, fsr3, fsr4 and
+    taa (dlss, fsr411), load as dlss; anti-aliasing off (dlaa=0) loads as off. Not mirrored: the environment overrides
+    TLG_UPSCALER / TLG_DLAA (test runs), and spaces before a key (read_ini strips them, the game does not)."""
+    upscaler = ini.get('upscaler', 'fsr3')
+    if upscaler not in INI_UPSCALERS:
+        upscaler = 'fsr3'
+    if ini_int(ini, 'aa_row', 0) == 0 or upscaler not in ('off', 'fsr3', 'fsr4', 'taa'):
+        upscaler = 'dlss'
+    if ini_int(ini, 'dlaa', 1) == 0 and upscaler != 'off':
+        upscaler = 'off'
+    return upscaler
+
+
+def backend_aa_env(settings, ini):
+    """The Video page's Anti-aliasing and Frame generation rows for the engine-to-Vulkan backend
+    (TLG_VKB_AA / TLG_VKB_FG, gpu/native/native_vkb_aa.cpp). The backend draws at the output size
+    (no upscaler), so the row's choice is its anti-aliasing. The choice is what the game itself loads
+    from tlg.ini (loaded_upscaler), so every value the file can hold reaches the backend: dlss as DLAA,
+    fsr3, fsr4, taa and off as they are (the backend says it when it has no AA for one, and runs
+    FSR 3.1: owner, pull request 51, "The game is never left without AA"). With nothing chosen yet (no
+    aa_row in tlg.ini: a fresh launch) the backend decides (TLG_VKB_AA=auto: DLAA if DLSS is
+    installed, else FSR 4 on an RDNA 4 card, else FSR 3.1; owner, pull request 51). Frame generation:
+    the row's 1 = DLSS, 2 = FSR (as TLG_FG for the normal renderer), on top of an anti-aliasing (it takes
+    the AA's depth and motion), off at a 30 FPS game rate. TLG_VKB_AA_CHOICE=0: the old table (only dlss, fsr3, fsr4 reached the backend)."""
+    env = {}
+    # tlg.ini dlss_supported / dlss_fg_supported are the default renderer's own DLSS checks: they never run with the
+    # backend (which loads DLSS through its own glue, tlg_dlss.dll), so they say nothing here
+    if os.environ.get('TLG_VKB_AA_CHOICE', '1') == '0':
+        if ini.get('aa_row', '0') in ('0', ''):
+            choice = 'auto'
+        elif ini.get('dlaa', '1') in ('0', ''):
+            choice = 'off'
+        else:
+            choice = ini.get('upscaler', 'dlss')
+        aa = {'auto': 'auto', 'dlss': 'dlaa', 'fsr3': 'fsr3', 'fsr4': 'fsr4'}.get(choice)
+    else:
+        loaded = loaded_upscaler(ini)
+        if ini_int(ini, 'aa_row', 0) == 0 and loaded != 'off':
+            aa = 'auto'                     # nothing chosen yet (fresh launch, or a tlg.ini from before the row)
+        else:
+            aa = 'dlaa' if loaded == 'dlss' else loaded
+    blocked = settings.get('frame_rate') == '30' or ini.get('fps_limit') == '30'
+    fg = {'1': 'dlss', '2': 'fsr'}.get(ini.get('frame_generation', '0')) if not blocked else None
+    if fg and aa in (None, 'off'):
+        aa = 'dlaa'                         # frame generation needs an anti-aliasing's inputs
+    if aa:
+        env['TLG_VKB_AA'] = aa
+    if fg:
+        env['TLG_VKB_FG'] = fg
+    return env
+
+
 def build_env(settings, extra=None):
     env = dict(os.environ)
     for key, value in DEFAULT_ENV.items():
@@ -1002,7 +1085,16 @@ def build_env(settings, extra=None):
     # 30/60: a 240 Hz vblank shows a late frame ~4 ms late instead of a whole 60 Hz vblank later
     # (bench 2026-10-25: frames over 1.5x median 360 -> 13 in the garden); the limiter keeps the
     # flips at the engine rate (driver.cpp PresentThread).
-    env.setdefault('TLG_VBLANK_HZ', '0' if applied_frame_rate == 'unlocked' else '240')
+    # Unlocked (2026-11-21, parallel-passes-research.md section 14): a 1000 Hz tick (presents land within 1 ms; no 120 ceiling:
+    # GetFrameLimit applies only to the 480 Hz tick) and the game moves its world by the real frame time (TLG_GAME_STEP=raw: the
+    # engine's smoothed step cut to 1/360 s made camera moves judder above 60 FPS; owner play OK).
+    env.setdefault('TLG_VBLANK_HZ', '1000' if applied_frame_rate == 'unlocked' else '240')
+    if applied_frame_rate == 'unlocked':
+        env.setdefault('TLG_GAME_STEP', 'raw')
+    elif applied_frame_rate == '120':
+        # 120 (2026-11-21): the game's own step while it holds 120, the real frame time while it runs below (TLG_GAME_STEP=auto); the 240 Hz
+        # tick stays (its slots match 120 exactly). Heaviest save, frames below 120: off by > 20 % 26.6 -> 11.7 %; at 120 the same.
+        env.setdefault('TLG_GAME_STEP', 'auto')
     # The game renders natively at the patched size: the upscaler stays off (vk_temporal_upscaler).
     if applied_resolution:
         env['TLG_RESOLUTION_PATCH'] = applied_resolution
@@ -1066,27 +1158,48 @@ def build_env(settings, extra=None):
     # The renderer (M3 (7)): with the backend, the default renderer's own variables are left out.
     if backend_on(settings):
         env.setdefault('TLG_VKB', '1')
+        # One frame in flight (the CPU prepares the next frame while the GPU draws this one): what every backend measurement and
+        # owner play ran with (tools/dev/play_start.ps1); the launcher had left the frame gate's default 0 (owner, 2026-11-21:
+        # "more fps when you launch it"). TLG_FRAMES_IN_FLIGHT set outside wins.
+        env.setdefault('TLG_FRAMES_IN_FLIGHT', '1')
         for key in THEIR_RENDERER_ENV:
             if key not in os.environ:
                 env.pop(key, None)
+        # the Video page's anti-aliasing / frame generation (TLG_VKB_AA / TLG_VKB_FG set outside win)
+        for key, value in backend_aa_env(settings, read_ini(user_dir() / 'tlg.ini')).items():
+            env.setdefault(key, value)
     if extra:
         env.update(extra)
     return env
 
 
-def build_ico_horns(data, force=False):
-    """Mods > ICO horns: builds the horn models (ico_horns.py) into <user>/mods-builtin, where the game
-    mounts them. Only called when the player turns the horns on. Returns None or the error text."""
-    horns = Path(data) / 'mods-builtin' / 'trico_other.psarc'
-    if horns.is_file() and not force:
+# What the models archive holds; written next to it (trico_other.txt), so an older archive is built
+# again. 1 = ICO horns only (no stamp file), 2 = horns and the foxtail toy. The in-game menu reads it
+# too (tlg_overlay.cpp models_version).
+MODELS_VERSION = 2
+MOD_MODEL_KEYS = ('mod_horns', 'mod_foxtail')   # the mods that need the models
+
+
+def build_mod_models(data, force=False):
+    """Mods > ICO horns and Foxtail toy: builds our own models (foxtail.py, horns included) into
+    <user>/mods-builtin, where the game mounts them. Only called when the player turns one of them on.
+    Returns None or the error text."""
+    models = Path(data) / 'mods-builtin' / 'trico_other.psarc'
+    stamp = models.with_suffix('.txt')
+    try:
+        current = int(stamp.read_text().strip()) if stamp.is_file() else (1 if models.is_file() else 0)
+    except ValueError:
+        current = 0
+    if current >= MODELS_VERSION and models.is_file() and not force:
         return None
     try:
-        import ico_horns
-        horns.parent.mkdir(parents=True, exist_ok=True)
-        ico_horns.write(str(horns))
+        import foxtail
+        models.parent.mkdir(parents=True, exist_ok=True)
+        foxtail.write(str(models))
+        stamp.write_text(f'{MODELS_VERSION}\n')
         return None
-    except Exception as error:  # never blocks the game: only the ICO horns stay away
-        print(f'ICO horns: could not build the models: {error}')
+    except Exception as error:  # never blocks the game: only the ICO horns and the foxtail stay away
+        print(f'Mods: could not build the models: {error}')
         return str(error)
 
 
@@ -1226,8 +1339,9 @@ def launch(settings, seconds=0, extra_env=None, detached=False, header=()):
         'menu_confirm': settings.get('menu_confirm', 'cross'),
         'key_map': key_map_spec(key_map) if isinstance(key_map, dict) else str(key_map),
     })
-    if read_ini(data / 'tlg.ini').get('mod_horns', '0') not in ('0', ''):
-        build_ico_horns(data)   # only for players who turned the horns on; built once
+    ini = read_ini(data / 'tlg.ini')
+    if any(ini.get(key, '0') not in ('0', '') for key in MOD_MODEL_KEYS):
+        build_mod_models(data)   # only for players who turned the horns or the foxtail on; built once
     log = new_log()
     try:   # saves copied aside before every start; never blocks the game
         import savemanager

@@ -12,8 +12,11 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+#include <ctime>
+#include <map>
 #include <fmt/format.h>
 #include <httplib.h>
+#include "tlg_toggles.h" // TlgStats::SceneLabel (the open items' scene)
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "common/memory_patcher.h"
@@ -36,11 +39,7 @@
 #include "native/native_timeline.h"
 #include "native/native_registry.h"
 #include "native/native_frame_gate.h"
-#include "native/native_updates.h"
 #include "native/native_drain_audit.h"
-#include "native/native_uploads.h"
-#include "native/native_ring_census.h"
-#include "native/native_hook_ring.h"
 #include "native/native_zpass_gen.h"
 #include "native/native_resources.h"
 #include "core/memory.h"
@@ -169,12 +168,14 @@ nlohmann::json Native(const Params&) {
     j["clear_exec"] = live.clear_exec.load();
     j["asc_begin_stripped"] = live.asc_begin_stripped.load();
     j["counter_readback"] = live.counter_readback.load();
+    j["counter_value"] = {{"stream", live.counter_value_stream.load()}, {"not_ours", live.counter_value_not_ours.load()}};
     j["async_copy_exec"] = live.async_copy_exec.load();
     j["device_begin_stripped"] = live.device_begin_stripped.load();
     j["sync_units_stripped"] = live.sync_units_stripped.load();
     j["sync_acquires_stripped"] = live.sync_acquires_stripped.load();
     j["sync_events_stripped"] = live.sync_events_stripped.load();
     j["barrier_calls_skipped"] = live.barrier_calls_skipped.load();
+    j["aabb_table_lock"] = {{"waits", live.aabb_table_lock_waits.load()}, {"timeouts", live.aabb_table_lock_timeouts.load()}};
     {
         nlohmann::json audit;
         audit["dispatches"] = live.cs_audit_dispatches.load();
@@ -652,19 +653,11 @@ void RegisterBuiltins() {
                  }
                  return Core::NativeRegistry::Report();
              });
-    Register("/updates", "?start=1 turns the update audit on (N5a): buffer Maps the engine announces, and which CPU write faults they cover",
-             [](const Params& params) {
-                 return Core::NativeUpdates::Report();
-             });
-    Register("/uploads", "(N5c, TLG_NATIVE_UPLOADS=1) announced writes, how many were published, queued before records and uploaded before the draws that use them",
-             [](const Params&) { return Core::NativeUploads::Report(); });
     Register("/drain", "(N6a, TLG_DRAIN_AUDIT=1) the command processor's wait for queued memory writes: did any guest read of the planning touch a pending write",
              [](const Params&) { return Core::DrainAudit::Report(); });
     Register("/zpassgen", "(N6.3i, TLG_ZPASS_GEN=1) the cascade generator: passes generated, run by the loop, declined (and why), verify runs and their differences, the learned variant table",
              [](const Params&) { return Core::NativeZPassGen::Report(); });
     Register("/threads", "CPU use of the busiest threads since the previous call", Threads);
-    Register("/hook_ring", "TLG_HOOK_RING=1 (F1 class 1a shadow): front constant copies compared with a ring filled at the writes", [](const Params&) { return Core::HookRing::Report(); });
-    Register("/ring_census", "TLG_RING_CENSUS=1 (design review F1): frame ring bytes the GPU reads, announced by a hook or silent", [](const Params&) { return Core::RingCensus::Report(); });
     Register("/memory", "?addr=0x..&size=N (max 65536): guest memory as hex", Memory);
     Register("/log", "?lines=N&filter=text&file=shad_log.txt: tail of a log file", Log);
     Register("/profile",
@@ -846,7 +839,8 @@ void AppendStatsHistory(const nlohmann::json& snapshot) {
     }
     line["rare_events"] = rare_total;
     nlohmann::json invariants;
-    for (const auto& [name, value] : Core::Invariant::Report().items()) {
+    const nlohmann::json report = Core::Invariant::Report(); // kept alive: items() only refers to it (a temporary dies before the loop body)
+    for (const auto& [name, value] : report.items()) {
         invariants[name] = value["count"];
     }
     line["invariants"] = invariants;
@@ -934,13 +928,17 @@ void Start(u16 port) {
                     periodic_snapshot_valid = true;
                 }
             };
-            const bool self_test = std::getenv("TLG_RARE_EVENT_TEST") != nullptr; // development: one made up event after 3 s, to see the file and the snapshot
+            // development: one made up rare event and open item after TLG_RARE_EVENT_TEST seconds (a number; 3 otherwise), to see the files and the snapshot
+            const char* self_test_env = std::getenv("TLG_RARE_EVENT_TEST");
+            const bool self_test = self_test_env != nullptr;
+            const u32 self_test_ticks = self_test && std::atoi(self_test_env) > 0 ? static_cast<u32>(std::atoi(self_test_env)) * 10u : 30u;
             u32 ticks = 0;
             while (!stop.stop_requested()) {
                 for (int i = 0; i < 200 && !stop.stop_requested(); ++i) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                    if (self_test && ++ticks == 30) {
+                    if (self_test && ++ticks == self_test_ticks) {
                         Core::RareEvents::Note("self_test", "made up by TLG_RARE_EVENT_TEST");
+                        Core::RareEvents::OpenItem("self_test", "made up by TLG_RARE_EVENT_TEST");
                     }
                     if (snapshot_now.exchange(false)) {
                         std::string kind;
@@ -997,17 +995,27 @@ void Note(const std::string& kind, const std::string& detail) {
     if (n > 5) {
         return; // counted, not written again
     }
-    const auto unix_s = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    const auto line = fmt::format("[{}] uptime {:.1f} s, {} #{}: {}\n", unix_s, DebugServer::UptimeMs() / 1000.0, kind, n, detail);
+    const auto now = std::chrono::system_clock::now();
+    const std::time_t t = std::chrono::system_clock::to_time_t(now);
+    std::tm local{};
+    localtime_s(&local, &t);
+    char when[32]{};
+    std::strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", &local);
+    // the mission scene the game is in (the Lua "mission" marker): where in the game the event came up
+    const auto line = fmt::format("[{}] uptime {:.1f} s, scene \"{}\", {} #{}: {}\n", when, DebugServer::UptimeMs() / 1000.0, TlgStats::SceneLabel(), kind, n, detail);
     {
         std::scoped_lock lk{DebugServer::rare_mutex};
         std::ofstream file{Common::FS::GetUserPath(Common::FS::PathType::LogDir) / "rare_events.txt", std::ios::app | std::ios::binary};
         file << line;
     }
     TLG_LOG(RUNTIME, Error, "rare event {} (#{}), saved in user/log/rare_events.txt: {}", kind, n, detail);
-    if (n == 1) {
+    if (n == 1 && DebugServer::PresentCount() != 0) { // before the first frame the reports would read game state not made yet (crashed at boot)
         DebugServer::snapshot_now.store(true);
     }
+}
+
+void OpenItem(const std::string& id, const std::string& detail) {
+    Note("open_item_" + id, detail);
 }
 
 } // namespace Core::RareEvents

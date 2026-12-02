@@ -11,6 +11,7 @@
 // The frame time is the engine clock's raw frame time (`[0x069a1b40 (ghidra)] + 0x190`, written by FUN_01d16480 every frame, before smoothing, the snap and the pause / slow motion
 // scale), so a paused game keeps its environment animating as the console does. Switch: `TLG_GAME_TIME=0` turns it off (the factor is 1).
 
+#include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -22,6 +23,7 @@
 #include "native/native_debug_server.h"
 #include "native/native_game_time.h"
 #include "native/native_hooks.h"
+#include "native/native_timeline.h"
 
 namespace Core::NativeGameTime {
 
@@ -78,6 +80,87 @@ float Factor() {
     return factor;
 }
 
+/// Frame pacing (2026-11-21, parallel-passes-research.md section 14): TLG_GAME_STEP=raw makes the game move its world by the real frame time. FUN_01d16480 first
+/// stores the unsmoothed step at clock + 0x19c (raw frame time, clamped, times the time scales; 0 when paused), then overrides it with a smoothed step cut to
+/// 1/360 s (the filter object at clock + 0xb0). The hook sits on the override's store (0x01d16670, VMOVSS [RDI + 0x19c], XMM0, where both branches meet) and puts
+/// the unsmoothed step back into XMM0 (and into the filter's copy, + 0x39c); the catch-up term after it then stays near zero. Measured: speed per frame
+/// sd 0.175 -> 0.121, frames off by > 20 % 23 -> 8 % (the step against the frames' screen time, owner capture).
+/// TLG_GAME_STEP=raw: always the real frame time. =auto (the launcher's 120 mode): the game's own step while it holds its frame rate (the step is then an exact
+/// 3/360 s and the limiter paces the presents: steadier than the raw time's +-1 ms), the real frame time while it runs below (dips: the rounded step alternates 3
+/// and 4 units and the error term corrects in jumps). Below = the game's smoothed frame time (the filter, + 0x3a0) over 1.05 x the target (1 / TLG_ENGINE_FPS),
+/// back above at 1.02 x. Heaviest save at 4224x2376, 120 mode (~110 fps): frames whose motion is off by > 20 % 33.5 -> 10.0 % (raw, with the 1000 Hz tick).
+enum class StepMode { Game, Raw, Auto };
+StepMode Mode() {
+    static const StepMode mode = [] {
+        const char* e = std::getenv("TLG_GAME_STEP");
+        const std::string_view v = e != nullptr ? e : "";
+        return v == "raw" ? StepMode::Raw : v == "auto" ? StepMode::Auto : StepMode::Game;
+    }();
+    return mode;
+}
+bool ContinuousStepOn() {
+    return Mode() != StepMode::Game;
+}
+float TargetFrameTime() {
+    static const float t = [] {
+        const char* e = std::getenv("TLG_ENGINE_FPS");
+        const int fps = e != nullptr ? std::atoi(e) : 0;
+        return fps > 0 ? 1.0f / static_cast<float>(fps) : 0.0f;
+    }();
+    return t;
+}
+std::atomic<u64> c_continuous{0}, c_auto_raw_frames{0}, c_auto_switches{0};
+bool auto_raw = false; // (the game's main thread only)
+u64 PS4_SYSV_ABI ContinuousStep(GuestHooks::MidContext* context) {
+    if (!ContinuousStepOn()) {
+        return 0;
+    }
+    if (Mode() == StepMode::Auto) {
+        const float target = TargetFrameTime();
+        float smooth = 0.0f;
+        if (context->rax != 0) {
+            std::memcpy(&smooth, reinterpret_cast<const void*>(context->rax + 0x3a0), sizeof(smooth));
+        }
+        const bool was = auto_raw;
+        auto_raw = target > 0.0f && (auto_raw ? smooth > target * 1.02f : smooth > target * 1.05f);
+        if (auto_raw != was) {
+            c_auto_switches.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (!auto_raw) {
+            return 0; // the game's step
+        }
+        c_auto_raw_frames.fetch_add(1, std::memory_order_relaxed);
+    }
+    float step;
+    std::memcpy(&step, reinterpret_cast<const void*>(context->rdi + 0x19c), sizeof(step)); // (not yet overwritten: the hooked store writes it)
+    // TLG_GAME_STEP_AVG=N: one shared step for the world, characters, animation and physics (they must match: a separate physics step made the boy slide,
+    // 2026-11-21), the average of the last N raw steps: steadier for Havok, close to the real time for the camera. Pause (step 0) resets the history.
+    // default 3 since 2026-11-21 (owner play OK: boy walks normally, contacts steadier); TLG_GAME_STEP_AVG=1: the raw step
+    static const u32 avg_n = [] { const char* e = std::getenv("TLG_GAME_STEP_AVG"); const int n = e != nullptr ? std::atoi(e) : 3; return static_cast<u32>(std::clamp(n, 1, 8)); }();
+    if (avg_n > 1) {
+        static float history[8]{};
+        static u32 count = 0, at = 0;
+        if (step < 1e-5f) {
+            count = 0, at = 0;
+        } else {
+            history[at] = step;
+            at = (at + 1) % avg_n;
+            count = std::min(count + 1, avg_n);
+            float sum = 0.0f;
+            for (u32 i = 0; i < count; ++i) {
+                sum += history[i];
+            }
+            step = sum / static_cast<float>(count);
+        }
+    }
+    std::memcpy(context->ymm[0], &step, sizeof(step));
+    if (context->rax != 0) {
+        std::memcpy(reinterpret_cast<void*>(context->rax + 0x39c), &step, sizeof(step));
+    }
+    c_continuous.fetch_add(1, std::memory_order_relaxed);
+    return 0;
+}
+
 template <u32 Site, u32 Reg>
 u64 PS4_SYSV_ABI ScaleRegister(GuestHooks::MidContext* context) {
     const u64 n = calls[Site].fetch_add(1, std::memory_order_relaxed);
@@ -92,6 +175,25 @@ u64 PS4_SYSV_ABI ScaleRegister(GuestHooks::MidContext* context) {
 }
 } // namespace
 
+void NoteClock() {
+    const u64 image = GuestHooks::EbootBase();
+    if (image == 0) {
+        return;
+    }
+    const u64 clock = *reinterpret_cast<const u64*>(image + ClockSlotImageOffset);
+    if (clock == 0) {
+        return;
+    }
+    u32 raw = 0, step = 0, error = 0, smooth = 0;
+    std::memcpy(&raw, reinterpret_cast<const void*>(clock + 0x190), 4);
+    std::memcpy(&step, reinterpret_cast<const void*>(clock + 0x19c), 4);
+    std::memcpy(&error, reinterpret_cast<const void*>(clock + 0x1a4), 4);
+    if (const u64 filter = *reinterpret_cast<const u64*>(clock + 0xb0); filter != 0) {
+        std::memcpy(&smooth, reinterpret_cast<const void*>(filter + 0x3a0), 4);
+    }
+    FrameTimeline::Record(FrameTimeline::GameClock, u64{raw} | (u64{step} << 32), FrameTimeline::Now(), u64{error} | (u64{smooth} << 32));
+}
+
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
     if (n == "env_phase_dt") {
@@ -105,6 +207,9 @@ u64 FindHandler(const char* name) {
     }
     if (n == "particle_dt_c") {
         return reinterpret_cast<u64>(&ScaleRegister<3, 6>);
+    }
+    if (n == "continuous_step") {
+        return reinterpret_cast<u64>(&ContinuousStep);
     }
     return 0;
 }
@@ -126,6 +231,8 @@ void Report() {
                                        {"factor_min", f(min_factor_bits.load())},
                                        {"factor_max", f(max_factor_bits.load())},
                                        {"unreadable_or_implausible_frame_time", fallbacks.load()},
+                                       {"continuous_step", {{"on", ContinuousStepOn()}, {"auto", Mode() == StepMode::Auto}, {"frames", c_continuous.load()},
+                                                            {"auto_raw_frames", c_auto_raw_frames.load()}, {"auto_switches", c_auto_switches.load()}}},
                                        {"note", "factor = raw frame time * 30; 1 at 30 fps, 0.25 at 120 fps"}});
 }
 

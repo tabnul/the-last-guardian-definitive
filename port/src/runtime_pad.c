@@ -3,12 +3,13 @@
  *
  * Default keyboard layout (TLG_KEY_MAP or tlg.ini key_map changes the buttons, see
  * apply_button_map):
- *   WASD left stick, arrow keys right stick, Space Cross (jump), LShift Circle, E Square,
+ *   WASD left stick, arrow keys right stick (move_* and camera_* in the key map), Space Cross (jump), LShift Circle, E Square,
  *   Q Triangle (grab), 1 L1, 3 R1 (call Trico), R L2, F R2, Z L3, C R3,
  *   Enter Options, Tab left touchpad (photo mode), Backspace right touchpad (pause menu),
  *   IJKL d-pad (I up, K down, J left, L right).
- *   T / G tilt and Y shakes the simulated motion sensor (sample_motion); Tab + arrows swipes
- *   the touchpad (apply_swipe).
+ *   T / G tilt and Y shakes the simulated motion sensor (sample_motion; tilt_right, tilt_left
+ *   and shake in the key map); the left touchpad key + the camera keys swipes the touchpad
+ *   (apply_swipe).
  * Mouse (while the window has it, see tlggpu_mouse_take; Esc releases it, a click takes it back):
  *   motion turns the camera (right stick, src/mouse_stick.h), left button Triangle (grab and
  *   hold on), right button R1 (call Trico), middle button Square. X1/X2 and the wheel are free
@@ -27,6 +28,10 @@
 #include <sys/stat.h>
 #ifdef _WIN32
 #include <windows.h> /* VKB: VirtualQuery (auto start) */
+#else
+#include <sys/uio.h> /* VKB: process_vm_readv (auto start, Linux) */
+#include <unistd.h>
+#include <errno.h>
 #endif
 
 #define ERR_INVALID_ARG ((int32_t)0x80920001)
@@ -42,6 +47,12 @@ enum {
     /* Host-only sources, never shown to the game: a click on one side of the touchpad from a
      * button or key without a touch surface (play_click turns them into a touch and a click). */
     CLICK_LEFT=0x40000000, CLICK_RIGHT=0x80000000,
+    /* Keyboard-map actions that are no button (issue #104): the stick directions and the
+     * simulated motion sensor. Host-only as well; sample_host takes them out of the buttons. */
+    KEY_MOVE_UP=0x10000, KEY_MOVE_DOWN=0x20000, KEY_MOVE_LEFT=0x40000, KEY_MOVE_RIGHT=0x80000,
+    KEY_CAM_UP=0x200000, KEY_CAM_DOWN=0x400000, KEY_CAM_LEFT=0x800000, KEY_CAM_RIGHT=0x1000000,
+    KEY_TILT_RIGHT=0x2000000, KEY_TILT_LEFT=0x4000000, KEY_SHAKE=0x8000000,
+    KEY_ACTIONS=0x0fef0000,
 };
 typedef struct { uint16_t x, y; uint8_t id, reserve[3]; } PadTouch;
 typedef struct {
@@ -191,6 +202,11 @@ static SDL_Gamepad *current_gamepad(void) {
         if (gamepads[i] && gamepads[i]!=gamepad && gamepad_allowed(gamepads[i]) && (!gamepad || gamepad_active(gamepads[i]))) {
             if (gamepad) printf("Runtime: gamepad in use: %s\n",SDL_GetGamepadName(gamepads[i]));
             gamepad=gamepads[i];
+            /* Button icons: Automatic (issue #61). Xbox pads and unknown ones (Xbox layout on a
+             * PC, as on the launcher's Controller page) get the Xbox hint picture. */
+            const SDL_GamepadType type=SDL_GetGamepadType(gamepad);
+            tlggpu_pad_kind(type==SDL_GAMEPAD_TYPE_XBOX360 || type==SDL_GAMEPAD_TYPE_XBOXONE ||
+                            type==SDL_GAMEPAD_TYPE_STANDARD || type==SDL_GAMEPAD_TYPE_UNKNOWN);
             break;
         }
     return gamepad;
@@ -203,13 +219,20 @@ static SDL_Gamepad *current_gamepad(void) {
  * map also takes the mouse: Mouse Left/Middle/Right/X1/X2, Wheel Up/Down/Left/Right.
  * touchpad_left (alias touchpad) and touchpad_right are the two sides of the touchpad click:
  * photo mode and the pause menu. Back/View (Share on a DualSense) is the right click, and with
- * L1 held the left one. Sticks, triggers, the real touchpad click and the overlay shortcuts are
- * not remapped. */
+ * L1 held the left one; misc1 (Share on Xbox Series pads, Mute on a DualSense) is the left one too.
+ * The keyboard map also has the stick directions and the motion keys: move_up/down/left/right
+ * (left stick), camera_up/down/left/right (right stick), tilt_right, tilt_left and shake.
+ * Gamepad sticks and triggers, the real touchpad click and the overlay shortcuts are not
+ * remapped. */
 static const struct { const char *name; uint32_t ps; } ps_names[]={
     {"cross",BTN_CROSS}, {"circle",BTN_CIRCLE}, {"square",BTN_SQUARE}, {"triangle",BTN_TRIANGLE},
     {"l1",BTN_L1}, {"r1",BTN_R1}, {"l2",BTN_L2}, {"r2",BTN_R2}, {"l3",BTN_L3}, {"r3",BTN_R3},
     {"options",BTN_OPTIONS}, {"touchpad",CLICK_LEFT}, {"touchpad_left",CLICK_LEFT}, {"touchpad_right",CLICK_RIGHT},
     {"up",BTN_UP}, {"down",BTN_DOWN}, {"left",BTN_LEFT}, {"right",BTN_RIGHT},
+    /* Keyboard map only (apply_button_map). */
+    {"move_up",KEY_MOVE_UP}, {"move_down",KEY_MOVE_DOWN}, {"move_left",KEY_MOVE_LEFT}, {"move_right",KEY_MOVE_RIGHT},
+    {"camera_up",KEY_CAM_UP}, {"camera_down",KEY_CAM_DOWN}, {"camera_left",KEY_CAM_LEFT}, {"camera_right",KEY_CAM_RIGHT},
+    {"tilt_right",KEY_TILT_RIGHT}, {"tilt_left",KEY_TILT_LEFT}, {"shake",KEY_SHAKE},
 };
 /* Mouse sources in the keyboard map: MOUSE_SOURCE + bit of TlgGpuMouse (SDL button - 1), then
  * the wheel directions (pulses, see sample_mouse). */
@@ -227,11 +250,11 @@ static ButtonMap pad_map={{
     {SDL_GAMEPAD_BUTTON_WEST,BTN_SQUARE}, {SDL_GAMEPAD_BUTTON_NORTH,BTN_TRIANGLE},
     {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,BTN_L1}, {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,BTN_R1},
     {SDL_GAMEPAD_BUTTON_LEFT_STICK,BTN_L3}, {SDL_GAMEPAD_BUTTON_RIGHT_STICK,BTN_R3},
-    {SDL_GAMEPAD_BUTTON_START,BTN_OPTIONS}, {SDL_GAMEPAD_BUTTON_BACK,CLICK_RIGHT},
+    {SDL_GAMEPAD_BUTTON_START,BTN_OPTIONS}, {SDL_GAMEPAD_BUTTON_MISC1,CLICK_LEFT}, {SDL_GAMEPAD_BUTTON_BACK,CLICK_RIGHT},
     {SDL_GAMEPAD_BUTTON_TOUCHPAD,BTN_TOUCHPAD},
     {SDL_GAMEPAD_BUTTON_DPAD_UP,BTN_UP}, {SDL_GAMEPAD_BUTTON_DPAD_DOWN,BTN_DOWN},
     {SDL_GAMEPAD_BUTTON_DPAD_LEFT,BTN_LEFT}, {SDL_GAMEPAD_BUTTON_DPAD_RIGHT,BTN_RIGHT},
-},15};
+},16};
 static ButtonMap key_map={{
     {SDL_SCANCODE_SPACE,BTN_CROSS}, {SDL_SCANCODE_LSHIFT,BTN_CIRCLE}, {SDL_SCANCODE_E,BTN_SQUARE},
     {SDL_SCANCODE_Q,BTN_TRIANGLE}, {SDL_SCANCODE_1,BTN_L1}, {SDL_SCANCODE_3,BTN_R1},
@@ -239,7 +262,22 @@ static ButtonMap key_map={{
     {SDL_SCANCODE_RETURN,BTN_OPTIONS}, {SDL_SCANCODE_TAB,CLICK_LEFT}, {SDL_SCANCODE_BACKSPACE,CLICK_RIGHT},
     {SDL_SCANCODE_I,BTN_UP}, {SDL_SCANCODE_K,BTN_DOWN}, {SDL_SCANCODE_J,BTN_LEFT}, {SDL_SCANCODE_L,BTN_RIGHT},
     {MOUSE_LEFT,BTN_TRIANGLE}, {MOUSE_RIGHT,BTN_R1}, {MOUSE_MIDDLE,BTN_SQUARE},
-},20};
+    {SDL_SCANCODE_W,KEY_MOVE_UP}, {SDL_SCANCODE_S,KEY_MOVE_DOWN}, {SDL_SCANCODE_A,KEY_MOVE_LEFT}, {SDL_SCANCODE_D,KEY_MOVE_RIGHT},
+    {SDL_SCANCODE_UP,KEY_CAM_UP}, {SDL_SCANCODE_DOWN,KEY_CAM_DOWN}, {SDL_SCANCODE_LEFT,KEY_CAM_LEFT}, {SDL_SCANCODE_RIGHT,KEY_CAM_RIGHT},
+    {SDL_SCANCODE_T,KEY_TILT_RIGHT}, {SDL_SCANCODE_G,KEY_TILT_LEFT}, {SDL_SCANCODE_Y,KEY_SHAKE},
+},31};
+/* What the keyboard map presses now: PS4 buttons and KEY_* actions. `mouse`: sample_mouse's bits. */
+static uint32_t key_map_pressed(const bool *k, uint32_t mouse) {
+    uint32_t pressed=0;
+    if (!k) return 0;
+    for (size_t i=0;i<key_map.count;++i) {
+        const int source=key_map.entries[i].source;
+        const bool down=source>=MOUSE_SOURCE ? source<MOUSE_SOURCE_END && (mouse>>(source-MOUSE_SOURCE) & 1)
+                                             : source<SDL_SCANCODE_COUNT && k[source];
+        if (down) pressed|=key_map.entries[i].ps;
+    }
+    return pressed;
+}
 
 static char *trim(char *text) {
     while (*text==' ' || *text=='\t') ++text;
@@ -282,6 +320,7 @@ static int apply_button_map(ButtonMap *map, const char *spec, bool keyboard) {
         entry=next;
         uint32_t ps=0;
         for (size_t i=0;i<sizeof(ps_names)/sizeof(*ps_names);++i) if (!SDL_strcasecmp(button,ps_names[i].name)) ps=ps_names[i].ps;
+        if (!keyboard) ps&=~(uint32_t)KEY_ACTIONS; /* the gamepad has its sticks and sensors */
         const bool none=!SDL_strcasecmp(names,"none");
         int sources[8], count=0;
         for (char *name=names, *bar; name && !none; name=bar) {
@@ -375,9 +414,10 @@ static void sample_motion(PadData *d, SDL_Gamepad *g, const bool *k) {
     /* Simulated tilt: target roll/pitch from keys or the modifier + right stick. */
     float roll=0, pitch=0;
     int shake=0, simulated=0;
-    if ((k && k[SDL_SCANCODE_T]) || (injected_motion & 1)) { roll=1.5708f; simulated=1; }
-    if ((k && k[SDL_SCANCODE_G]) || (injected_motion & 2)) { roll=-1.5708f; simulated=1; }
-    if ((k && k[SDL_SCANCODE_Y]) || (injected_motion & 4)) { shake=1; simulated=1; }
+    const uint32_t keys=key_map_pressed(k,0); /* keys only: the mouse is sampled later */
+    if ((keys & KEY_TILT_RIGHT) || (injected_motion & 1)) { roll=1.5708f; simulated=1; }
+    if ((keys & KEY_TILT_LEFT) || (injected_motion & 2)) { roll=-1.5708f; simulated=1; }
+    if ((keys & KEY_SHAKE) || (injected_motion & 4)) { shake=1; simulated=1; }
     if (g) {
         const int sticks=SDL_GetGamepadButton(g,SDL_GAMEPAD_BUTTON_LEFT_STICK) && SDL_GetGamepadButton(g,SDL_GAMEPAD_BUTTON_RIGHT_STICK);
         static int sensor_mode=-1; /* tlg_pc: off by default, see above */
@@ -434,10 +474,11 @@ static void sample_motion(PadData *d, SDL_Gamepad *g, const bool *k) {
     d->orientation[0]=motion.q.x; d->orientation[1]=motion.q.y; d->orientation[2]=motion.q.z; d->orientation[3]=motion.q.w;
 }
 /* Touchpad swipes for controllers without a touchpad ("Open Door": swipe right): hold View/
- * Select/- (gamepad) or Tab (keyboard) and push the right stick (arrow keys): a finger moves
+ * Select/- (gamepad) or the left touchpad key (keyboard: Tab) and push the right stick (the
+ * camera keys: arrows): a finger moves
  * from the middle of the pad toward that side. A quick tap without moving still clicks. */
 static struct { int active; } swipe;
-static void apply_swipe(PadData *d, SDL_Gamepad *g, const bool *k) {
+static void apply_swipe(PadData *d, SDL_Gamepad *g, uint32_t keys) {
     float x=0, y=0;
     int held=0;
     if (g && SDL_GetGamepadButton(g,SDL_GAMEPAD_BUTTON_BACK)) {
@@ -445,12 +486,12 @@ static void apply_swipe(PadData *d, SDL_Gamepad *g, const bool *k) {
         x=(float)SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHTX)/32767.f;
         y=(float)SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHTY)/32767.f;
     }
-    if (k && k[SDL_SCANCODE_TAB]) {
+    if (keys & CLICK_LEFT) {
         held=1;
-        if (k[SDL_SCANCODE_LEFT]) x=-1;
-        if (k[SDL_SCANCODE_RIGHT]) x=1;
-        if (k[SDL_SCANCODE_UP]) y=-1;
-        if (k[SDL_SCANCODE_DOWN]) y=1;
+        if (keys & KEY_CAM_LEFT) x=-1;
+        if (keys & KEY_CAM_RIGHT) x=1;
+        if (keys & KEY_CAM_UP) y=-1;
+        if (keys & KEY_CAM_DOWN) y=1;
     }
     if (!held) { swipe.active=0; return; }
     if (!swipe.active && x*x+y*y<0.09f) return; /* not moved yet: still a click */
@@ -561,18 +602,17 @@ static void sample_host(PadData *d) {
     /* The keyboard works with or without a gamepad: its buttons add to the pad's, and a stick
      * follows the keys only while one of them is held. */
     if (!k) return;
-    key_axis(&d->left_x,k[SDL_SCANCODE_A],k[SDL_SCANCODE_D]);
-    key_axis(&d->left_y,k[SDL_SCANCODE_W],k[SDL_SCANCODE_S]);
-    key_axis(&d->right_x,k[SDL_SCANCODE_LEFT],k[SDL_SCANCODE_RIGHT]);
-    key_axis(&d->right_y,k[SDL_SCANCODE_UP],k[SDL_SCANCODE_DOWN]);
+    /* The camera keys come before the mouse (its motion adds to them), so a mouse button or the
+     * wheel can move (left stick) but not turn the camera. */
+    const uint32_t held=key_map_pressed(k,0);
+    key_axis(&d->right_x,held & KEY_CAM_LEFT,held & KEY_CAM_RIGHT);
+    key_axis(&d->right_y,held & KEY_CAM_UP,held & KEY_CAM_DOWN);
     const uint32_t mouse=sample_mouse(d); /* adds to the right stick */
-    for (size_t i=0;i<key_map.count;++i) {
-        const int source=key_map.entries[i].source;
-        const bool down=source>=MOUSE_SOURCE ? source<MOUSE_SOURCE_END && (mouse>>(source-MOUSE_SOURCE) & 1)
-                                             : source<SDL_SCANCODE_COUNT && k[source];
-        if (down) d->buttons|=key_map.entries[i].ps;
-    }
-    apply_swipe(d,g,k); /* after the key map: Tab+arrows swipe instead of clicking */
+    const uint32_t keys=key_map_pressed(k,mouse);
+    key_axis(&d->left_x,keys & KEY_MOVE_LEFT,keys & KEY_MOVE_RIGHT);
+    key_axis(&d->left_y,keys & KEY_MOVE_UP,keys & KEY_MOVE_DOWN);
+    d->buttons|=keys & ~(uint32_t)KEY_ACTIONS;
+    apply_swipe(d,g,keys); /* after the key map: Tab+arrows swipe instead of clicking */
     if (d->buttons & BTN_L2) d->l2=255;
     if (d->buttons & BTN_R2) d->r2=255;
 }
@@ -601,6 +641,23 @@ static int auto_readable(uint64_t address, size_t size) {
     for (uint64_t at=address; at<address+size;) {
         if (!VirtualQuery((const void *)(uintptr_t)at,&info,sizeof(info)) || info.State!=MEM_COMMIT || (info.Protect&(PAGE_NOACCESS|PAGE_GUARD))) return 0;
         at=(uint64_t)(uintptr_t)info.BaseAddress+info.RegionSize;
+    }
+#else
+    /* Linux: the kernel copies the range from this process; EFAULT when a page of it is not mapped or not readable
+     * (the counterpart of the VirtualQuery test above, without touching the memory from this thread). */
+    unsigned char copy[64];
+    for (uint64_t at=address; at<address+size;) {
+        size_t n=(size_t)(address+size-at); if (n>sizeof(copy)) n=sizeof(copy);
+        struct iovec local={copy,n}, remote={(void *)(uintptr_t)at,n};
+        const ssize_t got=process_vm_readv(getpid(),&local,1,&remote,1,0);
+        if (got!=(ssize_t)n) { /* short count: the range ends in a page that is not readable */
+            /* EFAULT is the answer "not readable"; any other error means the test itself cannot run here
+             * (ptrace policy, seccomp): said once, the auto start then never presses anything. */
+            static int told;
+            if (got<0 && errno!=EFAULT && !told) { told=1; fprintf(stderr,"TLG_AUTO_START: readability test unavailable (process_vm_readv: errno %d), auto start presses nothing\n",errno); }
+            return 0;
+        }
+        at+=n;
     }
 #endif
     return 1;
@@ -680,6 +737,97 @@ static void read_inject(void) {
  * "replay" in TLG_PAD_FILE (scripted tests repeat a route the player ran once). Lines: ms buttons
  * lx ly rx ry l2 r2, written when the state changes. */
 typedef struct { uint32_t ms, buttons; uint8_t axes[4], l2, r2; } PadSample;
+/* Pad timeline (with TLG_PAD_RECORD or TLG_PAD_TIMELINE): TLG_PAD_TIMELINE=<file>, else <TLG_PAD_RECORD>.timeline.txt, lists the game's
+ * scene, cutscene and fade events (tlg_lua.cpp: "mission", "demo", "fade out") and the F9 presses / the replay start, one per line:
+ * <ms since the first event> <ms since F9 or the replay start, "-" before> <event>. A headless replay reads from it when to start after
+ * the scene loads and when the cutscene ends. */
+static pthread_mutex_t timeline_mutex=PTHREAD_MUTEX_INITIALIZER;
+static FILE *timeline_file;
+static uint64_t timeline_t0, timeline_mark; /* timeline_mark: F9 or the replay start (0: none yet) */
+/* TLG_PAD_REPLAY_AFTER=<event text>@<ms>: the replay starts <ms> after the first timeline event that contains <event text> (e.g.
+ * "FA_a04_AntennaRoom_001@7974": where the player pressed F9 after the scene loaded), instead of waiting for "replay" in TLG_PAD_FILE. */
+static uint64_t replay_due; /* now_us() time the replay starts at (0: none) */
+static void replay_after(const char *event) {
+    static int done;
+    const char *want=getenv("TLG_PAD_REPLAY_AFTER");
+    const char *at=want ? strrchr(want,'@') : NULL;
+    if (done || !at) return;
+    char text[256];
+    const size_t n=(size_t)(at-want) < sizeof text-1 ? (size_t)(at-want) : sizeof text-1;
+    memcpy(text,want,n); text[n]=0;
+    if (!n || !strstr(event,text)) return;
+    done=1;
+    replay_due=now_us()+(uint64_t)strtoull(at+1,NULL,10)*1000u;
+    printf("Runtime: pad replay due %s ms after '%s'\n",at+1,event);
+}
+/* TLG_PAD_REPLAY_SYNC=<the recording's timeline file>: the replay's clock follows the recorded run. When the game logs the next event
+ * the recording logged (same text, in order; only cutscene steps and the stage's own scenes, up to 15 recorded ones may be missing), the replay clock is set to that event's recorded
+ * time, so a cutscene that starts later than in the recording does not leave the later inputs early. */
+typedef struct { uint32_t ms; char text[160]; } SyncEvent;
+static SyncEvent *sync_events; static size_t sync_count, sync_next; static int sync_loaded;
+/* the events the sync lines up on: cutscene steps and the stage's own scenes (not the helper scenes, "_Worker ..." / "... sub_...", nor the
+ * cutscene "ready" lines, which come and go with loading) */
+static int sync_wanted(const char *text) {
+    if (!strncmp(text,"mission ",8)) return text[8]!='_' && !strstr(text," sub_");
+    if (!strncmp(text,"demo ",5)) { const char *sp=strrchr(text,' '); return sp && strcmp(sp," ready"); }
+    return 0;
+}
+static void sync_load(void) {
+    sync_loaded=1;
+    const char *path=getenv("TLG_PAD_REPLAY_SYNC");
+    FILE *f=path && *path ? fopen(path,"r") : NULL;
+    if (!f) return;
+    char line[256]; size_t cap=0;
+    while (fgets(line,sizeof line,f)) {
+        unsigned long long t0, since; int used=0;
+        if (sscanf(line,"%llu %llu %n",&t0,&since,&used)!=2 || !used) continue;
+        char *text=line+used; text[strcspn(text,"\r\n")]=0;
+        if (!strncmp(text,"F9 ",3) || !strcmp(text,"replay started")) continue;
+        if (!sync_wanted(text)) continue;
+        if (sync_count==cap && !(sync_events=realloc(sync_events,(cap=cap ? cap*2 : 256)*sizeof(*sync_events)))) { sync_count=0; break; }
+        sync_events[sync_count].ms=(uint32_t)since;
+        snprintf(sync_events[sync_count].text,sizeof sync_events[sync_count].text,"%s",text);
+        ++sync_count;
+    }
+    fclose(f);
+    printf("Runtime: pad replay sync: %zu recorded events from %s\n",sync_count,path);
+}
+static void sync_event(const char *event, uint64_t t) {
+    if (!replay_start) return;
+    if (!sync_loaded) sync_load();
+    if (!sync_wanted(event)) return;
+    for (size_t j=sync_next; j<sync_count && j<sync_next+16; ++j) {
+        if (strcmp(sync_events[j].text,event)) continue;
+        const long long shift=(long long)((t-replay_start)/1000)-(long long)sync_events[j].ms;
+        replay_start=t-(uint64_t)sync_events[j].ms*1000u;
+        sync_next=j+1;
+        printf("Runtime: pad replay sync at '%s': %+lld ms\n",event,shift);
+        return;
+    }
+}
+static void timeline_write(const char *event, int mark) {
+    static int checked;
+    pthread_mutex_lock(&timeline_mutex);
+    replay_after(event);
+    sync_event(event,now_us());
+    if (!checked) {
+        checked=1;
+        const char *path=getenv("TLG_PAD_TIMELINE"), *rec=getenv("TLG_PAD_RECORD");
+        char p[1024];
+        if ((!path || !*path) && rec && *rec) { snprintf(p,sizeof p,"%s.timeline.txt",rec); path=p; }
+        if (path && *path) timeline_file=fopen(path,"w");
+        timeline_t0=now_us();
+    }
+    if (timeline_file) {
+        const uint64_t t=now_us();
+        if (mark) timeline_mark=t;
+        if (timeline_mark) fprintf(timeline_file,"%llu %llu %s\n",(unsigned long long)((t-timeline_t0)/1000),(unsigned long long)((t-timeline_mark)/1000),event);
+        else fprintf(timeline_file,"%llu - %s\n",(unsigned long long)((t-timeline_t0)/1000),event);
+        fflush(timeline_file);
+    }
+    pthread_mutex_unlock(&timeline_mutex);
+}
+void tlg_pad_timeline(const char *event) { timeline_write(event,0); }
 static FILE *record_file;
 static uint64_t record_start;
 static PadSample record_last;
@@ -688,15 +836,20 @@ static void record_sample(const PadData *d) {
     if (!checked) { path=getenv("TLG_PAD_RECORD"); checked=1; }
     if (!path || !*path || !sdl_ready) return;
     const bool *k=SDL_GetKeyboardState(NULL);
-    const int f9=k && k[SDL_SCANCODE_F9];
+    /* Shift+F9 (owner 2026-12-01): F9 alone is the frame profiler */
+    const int f9=k && k[SDL_SCANCODE_F9] && (k[SDL_SCANCODE_LSHIFT] || k[SDL_SCANCODE_RSHIFT]);
     if (f9 && !f9_was_down) {
         if (record_file) {
             fclose(record_file); record_file=NULL;
             printf("Runtime: pad recording stopped (%s)\n",path);
+            tlggpu_overlay_notice("Actions recorded",3.0f);
+            timeline_write("Shift+F9 recording stopped",0);
         } else if ((record_file=fopen(path,"w"))) {
             record_start=now_us();
             memset(&record_last,0xff,sizeof(record_last));
-            printf("Runtime: pad recording started (%s, F9 stops)\n",path);
+            printf("Runtime: pad recording started (%s, Shift+F9 stops)\n",path);
+            tlggpu_overlay_notice("Recording now (Shift+F9 stops)",3.0f);
+            timeline_write("Shift+F9 recording started",1);
         }
     }
     f9_was_down=f9;
@@ -712,6 +865,7 @@ static void record_sample(const PadData *d) {
 }
 static PadSample *replay; static size_t replay_count, replay_next;
 static void replay_sample(PadData *d) {
+    if (!replay_armed && replay_due && now_us()>=replay_due) { replay_armed=1; replay_start=0; replay_due=0; }
     if (!replay_armed) return;
     if (!replay_start) {
         static int loaded;
@@ -729,6 +883,7 @@ static void replay_sample(PadData *d) {
             printf("Runtime: pad replay of %zu samples from %s\n",replay_count,path ? path : "(unset)");
         }
         replay_start=now_us();
+        timeline_write("replay started",1);
         replay_next=0;
     }
     const uint32_t ms=(uint32_t)((now_us()-replay_start)/1000);
@@ -748,7 +903,7 @@ static void replay_sample(PadData *d) {
 static int hold_after_capture;
 static void sample(PadData *d) {
     sample_host(d);
-    if (tlggpu_overlay_captures_input()) { hold_after_capture=1; click.side=-1; return; }
+    if (tlggpu_overlay_captures_input()) { hold_after_capture=1; click.side=-1; tlggpu_pad_game_buttons(0); return; }
     record_sample(d); /* the click sources as they are: a replay plays them again */
     read_inject();
     replay_sample(d);
@@ -762,6 +917,15 @@ static void sample(PadData *d) {
     if (hold_after_capture) {
         if (d->buttons) d->buttons=0;
         else hold_after_capture=0;
+    }
+    tlggpu_pad_game_buttons(d->buttons);
+    /* Photo mode with the world running and the sticks on the camera: the camera takes the
+     * sticks, the boy gets none of the controller (only Options and the touchpad: pause, photo
+     * mode). The photo buttons were read above (game buttons). */
+    if (tlggpu_photo_takes_pad(d->left_x,d->left_y,d->right_x,d->right_y)) {
+        d->left_x=d->left_y=d->right_x=d->right_y=128;
+        d->l2=d->r2=0;
+        d->buttons&=BTN_OPTIONS|BTN_TOUCHPAD;
     }
 }
 

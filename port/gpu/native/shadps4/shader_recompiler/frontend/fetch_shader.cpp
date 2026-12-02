@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "native/shadps4/core/guest_heap.h"
 #include <utility>
 #include "common/assert.h"
 #include "core/memory.h"
@@ -46,6 +47,10 @@ bool ParseFetchShader(const VkbShader::Info& info, FetchShaderData& out_fetch_da
         return false;
     }
 
+    if (replay_fetch) [[unlikely]] { // tlg: the shader list's build process (fetch_shader.h)
+        out_fetch_data = *replay_fetch;
+        return true;
+    }
     out_fetch_data.attributes.clear();
 
     struct VsharpLoad {
@@ -55,7 +60,13 @@ bool ParseFetchShader(const VkbShader::Info& info, FetchShaderData& out_fetch_da
     std::array<VsharpLoad, 104> loads{};
 
     const auto* code = GetFetchShaderCode(info, info.fetch_shader_sgpr_base);
-    if (!Core::Memory::Instance()->IsValidMapping(reinterpret_cast<VAddr>(code), sizeof(u32))) {
+    // tlg: in the recipe build process the recorded guest memory answers (guest_valid_hook, info.h); the game has none set
+    // tlg A18 level 7 (2026-12-01 fix): the engine's fetch shaders are allocated in our arena (JsDeviceContext_PrepareDraw 0x0248c438), which the PS4
+    // memory manager does not know: without the arena check every draw with an input layout lost its pipeline (title text, title brightness, Trico's eyes)
+    const bool readable = guest_valid_hook ? guest_valid_hook(code, sizeof(u32))
+                                           : (IsOwnArena(reinterpret_cast<u64>(code), sizeof(u32)) ||
+                                              Core::Memory::Instance()->IsValidMapping(reinterpret_cast<VAddr>(code), sizeof(u32)));
+    if (!readable) {
         // a stale pointer of the draw state (the game freed or never set the fetch shader): there is no code to read
         return false;
     }
@@ -137,6 +148,9 @@ bool ParseFetchShader(const VkbShader::Info& info, FetchShaderData& out_fetch_da
     }
 
     out_fetch_data.size = (ptr - code) * sizeof(u32);
+    if (guest_read_hook) [[unlikely]] { // tlg: shader recipes (info.h): the code as far as it was read
+        guest_read_hook(code, code, out_fetch_data.size);
+    }
     return true;
 }
 

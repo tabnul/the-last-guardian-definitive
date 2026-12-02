@@ -72,6 +72,11 @@ if [[ -d fsr4_shaders/opt ]]; then
     cp fsr4_shaders/opt/*native* "$dest/fsr4_shaders/opt/" 2>/dev/null || true
 fi
 cp fsr4_shaders/LICENSE-FSR4-v07.txt "$dest/"
+# The shader list: the game finds it in shader-list/ one folder above out/ (ShaderList::Path),
+# so the first start builds the known shaders in the background. Recipes only, no game code.
+[[ -f shader-list/shaders.tlgsl ]] || { echo 'shader-list/shaders.tlgsl is missing' >&2; exit 1; }
+mkdir -p "$dest/shader-list"
+cp shader-list/*.tlgsl "$dest/shader-list/"
 cp -r scripts "$dest/"
 find "$dest" -name __pycache__ -prune -exec rm -r {} +
 cp LICENSE packaging/README-player.md "$dest/"
@@ -79,7 +84,9 @@ cp packaging/linux/install_desktop.sh "$dest/"
 # The release name (vYYYY.MM.DD-<commit> or the pushed v* tag, as the CI publishes it): the launcher
 # shows it and compares it with the latest release.
 if [[ ${GITHUB_REF:-} == refs/tags/v* ]]; then echo "$GITHUB_REF_NAME" > "$dest/VERSION"
-elif [[ -n ${GITHUB_SHA:-} ]]; then printf 'v%s-%s\n' "$(date -u +%Y.%m.%d)" "${GITHUB_SHA::7}" > "$dest/VERSION"; fi
+elif [[ -n ${GITHUB_SHA:-} ]]; then printf 'v%s-%s\n' "$(date -u +%Y.%m.%d)" "${GITHUB_SHA::7}" > "$dest/VERSION"
+elif sha=$(git rev-parse --short=7 HEAD 2>/dev/null); then printf 'v%s-%s
+' "$(date -u +%Y.%m.%d)" "$sha" > "$dest/VERSION"; fi
 # Line 2: the full commit, printed at the top of every game log (tlg_run.build_info).
 commit=${GITHUB_SHA:-$(git rev-parse HEAD 2>/dev/null || true)}
 if [[ -f "$dest/VERSION" && -n $commit ]]; then echo "commit $commit" >> "$dest/VERSION"; fi

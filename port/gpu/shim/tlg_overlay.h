@@ -52,12 +52,16 @@ void UpdateTextInput(SDL_Window* window);
 void SetLoading(bool active, u32 done, u32 total);
 /// Background cache warm-up: a small corner note while the game runs; `total` 0 hides it.
 void SetBackgroundLoading(u32 done, u32 total);
+/// Background shader build (shader_prebuild): the same corner note; `total` 0 hides it.
+void SetShaderBuild(u32 done, u32 total);
 
 /// Whether anything is drawn this frame (menu open or FPS counter on).
 bool Visible();
 
 /// Present thread: draws into `view` (layout ColorAttachmentOptimal).
 void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent);
+/// Frame generation: the presenter marks the generated images it presents, so the counter shows real frames and frames on screen apart
+void SetPresentingGenerated(bool generated);
 
 /// A short message at the top of the screen for `seconds` (any thread), e.g. an input mode change.
 void Notice(const std::string& text, float seconds);
@@ -66,9 +70,13 @@ void Notice(const std::string& text, float seconds);
 bool TakeScreenshotRequest();
 /// The game's pause menu opened or closed (shows the quit hint).
 void SetPauseMenu(bool open);
+bool PauseMenuOpen();
 
 /// The menu is open or a text entry is shown: the game's input is held neutral.
 bool CapturesInput();
+
+/// Pad thread: the buttons the game reads now (PS4 pad bits), for the photo mode buttons.
+void SetGameButtons(u32 buttons);
 
 /// Window thread: the game's text dialog (sceImeDialog). Shown as a box on screen until
 /// `active` is false; typing goes to the window (sdl_window), the box only displays it.

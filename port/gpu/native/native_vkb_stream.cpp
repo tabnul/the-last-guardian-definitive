@@ -1,11 +1,17 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "native/native_vkb_objects.h"
+#include "native/native_debug_server.h" // RareEvents::OpenItem
 #include "native/native_flight.h"
 #include "native/native_timeline.h"
+#include "native/native_framewalk.h"
 #include "native/native_vkb_stream.h"
+#include "native/native_test_delay.h"
 #include "native/native_vkb.h"
 
+#include <tuple>
+#include <map>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -17,6 +23,7 @@
 #include <mutex>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 #include <nlohmann/json.hpp>
@@ -33,6 +40,21 @@
 #endif
 
 namespace Core::Vkb::Stream {
+namespace {
+std::atomic<bool> frame_capture{false};    ///< note 91: draws made now belong to the frame capture
+std::atomic<u64> capture_jobs_left{0};      ///< note 91: captured draws not yet recorded
+std::atomic<u32> capture_passes{0};         ///< note 91: passes of the capture
+std::mutex capture_mutex;                   ///< note 91: the capture's tables
+nlohmann::json capture_rows = nlohmann::json::array();
+std::map<std::tuple<VkBuffer, u64, u64>, u32> capture_buffer_index;
+std::unordered_map<u64, double> capture_draw_ms; ///< draw id -> GPU ms
+u64 capture_buffer_bytes = 0;
+constexpr u64 CaptureBufferLimit = 2048ull << 20, CaptureBufferMax = 128ull << 20;
+u64 SteadyNs() {
+    return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+} // namespace
+bool StampsForcedFull();
 
 namespace {
 
@@ -70,6 +92,7 @@ std::mutex stage_mutex; ///< R4a: the staging ring, its regions and its stamps (
 std::atomic<u64> c_stage_ring{0}, c_stage_ring_bytes{0}; ///< R3 census: copies whose source is the frame ring
 std::atomic<u64> c_stage_own_overlap{0};
 std::atomic<u64> c_staged{0}, c_staged_bytes{0}, c_stage_reused{0}, c_stage_written{0}, c_stage_too_big{0}, c_stage_waits{0};
+std::atomic<u64> c_stage_covered{0}, c_stage_merged{0}, c_stage_merge_too_big{0}; ///< issue 111: reads inside a staged region, copies that took in overlapping regions, unions over the size limit
 // V5b occlusion queries
 constexpr u32 QuerySlots = 2048;
 vk::QueryPool occlusion_pool{};
@@ -77,7 +100,19 @@ struct QuerySlot {
     u64 address{};
     u64 value{}; ///< the timeline value of the submission that ended it
     bool pending{};
+    bool cut{};     ///< D4-10: ended at a submission's end while the engine's query goes on (its count is part of the interval's)
+    bool chained{}; ///< D4-10: begun at the next submission's start to carry an interval on (its answer adds the earlier parts)
 };
+/// D4-10 (open-items.md): the engine's occlusion query counts every draw between its begin and its end, whatever is submitted in between (on PS4 the Z pass
+/// counters are dumped at both ends, across submits). A Vulkan query lives in one command buffer, so an interval cut by a submission goes on in a new query at
+/// the next submission's start; the block is "seen" when any part was. LEGACY(query_cut): TLG_LEGACY_QUERY_CUT=1 ends the query at the submit (a part count).
+bool QueryCarryOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_LEGACY_QUERY_CUT"); return !(e != nullptr && e[0] == '1'); }();
+    return on;
+}
+std::unordered_map<u64, bool> query_chain_seen; ///< D4-10: per block, "seen" so far over the cut parts of its open interval (blocks_mutex)
+std::atomic<u64> c_q_carried{0}, c_q_chained_answers{0};
+std::array<std::atomic<u64>, 3> c_q_carried_by{}; ///< D4-10: submissions closed inside a query, by who asked for the submit (other, graphics, async compute)
 std::array<QuerySlot, QuerySlots> query_slots{};
 u32 query_next = 0;
 struct QueryBlock {
@@ -103,6 +138,12 @@ void WriteAnswerLocked(u64 address, bool seen) {
 bool StageOn() {
     // default on since 2026-11-14 (gameplay 58.6 -> 84.2 fps); =0 LEGACY(vkb_stage): read in place over the bus
     static const bool on = [] { const char* e = std::getenv("TLG_VKB_STAGE"); return e == nullptr || e[0] != '0'; }();
+    return on;
+}
+/// Issue 111: a staged read reuses this submission's copy of the memory around it, not only a copy of the very same range. All copies of a submission run in front
+/// of it, so a covering copy holds the same bytes as a copy of its own. =0 LEGACY(vkb_stage_merge): a copy is reused only for the same offset and size.
+bool StageMergeOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_STAGE_MERGE"); return e == nullptr || e[0] != '0'; }();
     return on;
 }
 bool HostScratchOn() {
@@ -133,6 +174,8 @@ RangeSet frame_written; ///< V4i: engine memory our GPU work wrote in place this
 std::mutex frame_written_mutex; ///< R4a: noted by the recording threads
 std::mutex ring_mutex; ///< V4g: the host ring (filled where calls are resolved, reset at the submit)
 thread_local std::vector<Transition> pending_transitions;
+thread_local Splice* t_sink = nullptr; ///< P1: this thread's jobs go into a placeholder
+std::atomic<u64> c_splices{0}, c_splice_jobs{0}, c_splice_waits{0}, c_splice_wait_us{0};
 /// note 60: the hand-over from the engine's threads to the recording thread is a lock-free multi-producer queue (Vyukov's intrusive MPSC: a producer links its job
 /// with one atomic exchange, call order kept); the recorder is woken only when it sleeps, and the flip's Drain waits on an idle counter. Before: a mutex, a deque and
 /// two condition variables, locked and notified per job by both threads (note 59: about 9 % of the render thread in lock waits and SRW locks).
@@ -178,6 +221,9 @@ Job* QueuePop() {
     return nullptr;
 }
 thread_local bool on_recorder = false;
+thread_local Job* t_preparing = nullptr; ///< issue 111: the job whose Prepare runs now on the resolver (CopyInStream goes with it)
+thread_local bool t_in_locked_run = false; ///< issue 111: a locked job's Run on this recording thread (its lock held, its command buffer begun)
+std::atomic<u64> c_copies_first{0}, c_copies_first_mb{0}, c_copies_first_in_run{0}, c_copies_first_own_job{0};
 std::atomic<u64> c_jobs{0}, c_job_waits_full{0}, c_drains{0}, c_drain_us{0}, c_jobs_most{0};
 /// note 45: the recording thread's time: running jobs by kind (unlocked jobs = submits under "submit"), asleep on an empty queue, and the producers' enqueue
 std::atomic<u64> c_rec_run_ns[static_cast<u32>(Work::Count) + 1]{}, c_rec_run_n[static_cast<u32>(Work::Count) + 1]{}, c_rec_sleep_ns{0}, c_rec_sleeps{0}, c_enqueue_ns{0};
@@ -274,6 +320,12 @@ struct Segment {
     u32 stamp;
     Work work;
 };
+/// note 91: debugger mode: a timestamp after every draw; the draw's GPU time runs from the stamp before it in the same command buffer
+struct DrawStamp {
+    u32 stamp, prev;
+    u64 id, vs, ps;
+    u32 count, instances;
+};
 /// R5 meter: one render pass of the command buffer, between its two timestamps (begin before beginRendering, end after endRendering)
 struct PassStamp {
     u32 begin{~0u}, end{~0u};
@@ -296,6 +348,8 @@ struct Rec {
     std::deque<std::pair<u64, vk::CommandBuffer>> in_flight;
     vk::CommandBuffer stage_cmd{}; ///< the copies for `current`, submitted in front of it
     std::unordered_map<StageKey, u64, StageKeyHash> stage_map; ///< this submission's copies
+    /// issue 111 (TLG_VKB_STAGE_MERGE): this submission's copies as regions that do not overlap: (buffer handle, start in it) -> (end, offset in the ring)
+    std::map<std::pair<u64, u64>, std::pair<u64, u64>> stage_regions;
     u32 stage_stamp_open = ~0u;
     bool query_open = false;
     u32 query_open_index = 0;
@@ -303,16 +357,28 @@ struct Rec {
     bool pass_open = false;
     Pass open_pass{};
     RangeSet written_since, read_since; ///< V4d: what the commands since the last barrier wrote and read
+    bool quiet_chain = false;           ///< every write noted since the last full release came from a QuietChain shader (lantern waits)
+    std::vector<std::pair<u32, u32>> chain_records; ///< exact rule: the record ranges the chain's dispatches since the last full release wrote
+    std::vector<u32> chain_slots;                  ///< exact rule: the particle slots (not 0) they wrote
     RangeSet cmd_written;               ///< V4h: what this command buffer's GPU work wrote (not cleared by barriers)
     u32 stat_count = 0;
     bool stat_open = false;
     u32 stamp_count = 0;
     bool stamping = false; ///< the current command buffer has a free pool
+    bool lean = true;      ///< the current command buffer's stamps are lean (decided at its begin: full with TLG_VKB_STAMPS=1 or in debugger mode, note 87)
     u64 generation = 0;
     std::vector<Segment> segments; ///< the current command buffer's: where each run of one kind of work begins (its timestamp)
     Work current_work = Work::Count;
     std::vector<PassStamp> pass_stamps; ///< the current command buffer's
+    std::vector<DrawStamp> draw_stamps; ///< note 91: the current command buffer's (debugger mode)
+    u32 last_stamp = ~0u;               ///< note 91: the newest stamp written in the current command buffer
+    std::vector<vk::Image> pass_images; ///< note 91: the open pass's attachments (colours, then depth)
+    u32 capture_pass = ~0u;             ///< note 91: the open pass's index in the frame capture (~0: no captured draw in it yet)
+    std::vector<std::tuple<vk::Buffer, u64, u64, u32>> capture_buffers; ///< note 91: buffer ranges of captured draws, copied at the pass end (with their file index)
     u32 jobs_in_cmd = 0;
+    std::unordered_set<u64> census_touched; ///< census: handles the current command buffer's commands touched
+    std::vector<std::pair<u64, u64>> touched; ///< U1: (handle, generation) of what the current command buffer's commands touched (open addressing, reset by generation)
+    u64 census_generation = 0;
     u64 value = 0; ///< R4a: the timeline value of the submission this thread records (0: the shared recorder, which takes the next value at its submit)
 };
 Rec shared_rec;
@@ -327,6 +393,9 @@ void FullBarrierLocked(vk::CommandBuffer cmd) {
     cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &barrier});
     t_rec->written_since.clear();
     t_rec->read_since.clear();
+    t_rec->quiet_chain = true; // nothing is outstanding
+    t_rec->chain_records.clear();
+    t_rec->chain_slots.clear();
 }
 struct PassKey {
     u8 kind;
@@ -348,6 +417,8 @@ struct Submitted {
     u32 pool, count;
     std::vector<Segment> segments; ///< closed by the stamp at index count - 1 (written at the submit)
     std::vector<PassStamp> passes;
+    bool lean = true;
+    std::vector<DrawStamp> draws;
 };
 constexpr u32 WorkKinds = static_cast<u32>(Work::Count);
 constexpr const char* WorkNames[WorkKinds] = {"draws", "dispatches", "copies_texture", "clears", "other", "uploads_first_bind", "copies_buffer", "copies_gds", "fills",
@@ -422,11 +493,14 @@ vk::CommandBuffer Begin() {
                 t_rec->current.resetQueryPool(stat_pools[pool], 0, MaxPassStats);
             }
         }
+        t_rec->lean = !StampsForcedFull() && !Core::FrameWalk::DebuggerMode(); // note 87: debugger mode records full GPU stamps (one relaxed load otherwise)
         t_rec->stamp_count = 0;
         t_rec->stat_count = 0;
         t_rec->stat_open = false;
         t_rec->segments.clear();
         t_rec->pass_stamps.clear();
+        t_rec->draw_stamps.clear();
+        t_rec->last_stamp = ~0u;
         t_rec->current_work = Work::Count;
         t_rec->cmd_written.clear();
         // V4d: what earlier submissions (the upload batch, the frame before) wrote is visible to this one
@@ -553,6 +627,17 @@ void EndPassLocked(u32 why = EndWhy::Break) {
         if (!t_rec->pass_stamps.empty() && t_rec->pass_stamps.back().end == ~0u && t_rec->pass_stamps.back().begin != ~0u) {
             t_rec->pass_stamps.back().end = StampLocked(t_rec->current);
         }
+        if (t_rec->capture_pass != ~0u) { // note 91: the frame capture: this pass's targets as they are after it, and the buffers its draws read
+            for (u32 a = 0; a < t_rec->pass_images.size(); ++a) {
+                Core::Vkb::DumpImageHandle(t_rec->current, t_rec->pass_images[a],
+                                           fmt::format("capture/pass{:04}_{}{}", t_rec->capture_pass, a < t_rec->open_pass.color_count ? "color" : "depth", a));
+            }
+            for (const auto& [buffer, offset, range, index] : t_rec->capture_buffers) {
+                Core::Vkb::DumpBuffer(t_rec->current, buffer, offset, range, fmt::format("capture/buffers/b{:05}", index));
+            }
+            t_rec->capture_buffers.clear();
+            t_rec->capture_pass = ~0u;
+        }
     }
     t_rec->pass_open = false;
 }
@@ -586,7 +671,243 @@ thread_local u64 hazard_tag = 0;
 void SetHazardTag(u64 tag) {
     hazard_tag = tag;
 }
+thread_local bool t_job_async = false;
+void SetJobAsync(bool async) {
+    t_job_async = async;
+}
+/// GPU census (TLG_VKB_OVERLAP_CENSUS=1, run with one recording thread: TLG_VKB_RECORDERS=1, so the hazard checks come in stream order):
+/// (1) overlap: for each run of async compute dispatches (a batch), the ranges it writes and reads; then the graphics work after it, job by job, until the first job that
+///     reads or writes what the batch wrote, or writes what it read (that job and all after it depend on the batch: the rest could run beside it on a second queue);
+/// (2) uploads: a CPU-written buffer copy whose destination no earlier command of its command buffer touched could move to the front of that command buffer.
+namespace OverlapCensus {
+bool On() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_OVERLAP_CENSUS"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
+struct Span {
+    u64 begin{~0ull}, end{0};
+};
+struct Sample {
+    u32 batch_dispatches{}, draw_jobs{}, dispatch_jobs{}, other_jobs{};
+    bool conflict{};
+    u32 conflict_kind{}; // 0 reads a batch write, 1 writes a batch write, 2 writes a batch read
+    u32 conflict_work{};
+    u64 conflict_tag{};
+    bool conflict_image{};
+};
+std::mutex m;
+std::unordered_map<u64, Span> written, read;
+bool in_batch = false, in_prefix = false;
+Sample cur;
+std::vector<Sample> samples;
+u64 batches = 0, big_batches = 0, big_draw_jobs = 0, big_dispatch_jobs = 0, big_other_jobs = 0, big_conflicts = 0;
+u64 up_total = 0, up_front = 0, up_bytes = 0, up_front_bytes = 0;
+std::unordered_set<u64> images; // handles noted as images (ImageUse: the whole range)
+void Close() {
+    ++batches;
+    if (cur.batch_dispatches >= 50) {
+        ++big_batches;
+        big_draw_jobs += cur.draw_jobs;
+        big_dispatch_jobs += cur.dispatch_jobs;
+        big_other_jobs += cur.other_jobs;
+        big_conflicts += cur.conflict ? 1 : 0;
+        if (samples.size() < 64) {
+            samples.push_back(cur);
+        }
+    }
+    in_prefix = false;
+}
+bool Hit(const std::unordered_map<u64, Span>& set, const Use& u) {
+    const auto it = set.find(u.handle);
+    return it != set.end() && u.begin < it->second.end && it->second.begin < u.end;
+}
+// v2: per frame, every range each side wrote (a few spans per buffer, merged); each job is checked against what the other side wrote earlier in the frame
+struct Spans {
+    std::vector<Span> v;
+    void Add(u64 b, u64 e) {
+        for (Span& x : v) {
+            if (b <= x.end && x.begin <= e) {
+                x.begin = std::min(x.begin, b);
+                x.end = std::max(x.end, e);
+                return;
+            }
+        }
+        if (v.size() < 256) {
+            v.push_back({b, e});
+        } else {
+            v[0].begin = std::min(v[0].begin, b), v[0].end = std::max(v[0].end, e);
+        }
+    }
+    bool Hit(u64 b, u64 e) const {
+        for (const Span& x : v) {
+            if (b < x.end && x.begin < e) {
+                return true;
+            }
+        }
+        return false;
+    }
+};
+std::unordered_map<u64, Spans> fa_written, fg_written; // this frame: async writes, graphics writes
+u64 frame_seen = 0;
+std::atomic<u64> frame_now{0};
+u64 v2_frames = 0, g_jobs = 0, g_dep = 0, g_dep_first_job = 0, a_jobs = 0, a_dep = 0, g_jobs_this = 0, g_first_dep_this = ~0ull;
+std::map<u64, u64> g_dep_by_tag, a_dep_by_tag;
+void NoteV2(std::span<const Use> uses, u32 work, bool async, u64 tag) {
+    const u64 f = frame_now.load(std::memory_order_relaxed);
+    if (f != frame_seen) {
+        frame_seen = f;
+        fa_written.clear();
+        fg_written.clear();
+        ++v2_frames;
+        if (g_first_dep_this != ~0ull) {
+            g_dep_first_job += g_first_dep_this;
+        }
+        g_jobs_this = 0;
+        g_first_dep_this = ~0ull;
+    }
+    auto& other = async ? fg_written : fa_written;
+    bool dep = false;
+    for (const Use& u : uses) {
+        if (u.handle == 0) {
+            continue;
+        }
+        if (const auto it = other.find(u.handle); it != other.end() && it->second.Hit(u.begin, u.end)) {
+            dep = true;
+            break;
+        }
+    }
+    if (async) {
+        ++a_jobs;
+        if (dep) {
+            ++a_dep;
+            ++a_dep_by_tag[tag];
+        }
+    } else {
+        ++g_jobs;
+        ++g_jobs_this;
+        if (dep) {
+            ++g_dep;
+            ++g_dep_by_tag[work == static_cast<u32>(Work::Dispatch) ? tag : (u64{work} << 56)];
+            if (g_first_dep_this == ~0ull) {
+                g_first_dep_this = g_jobs_this;
+            }
+        }
+    }
+    auto& mine = async ? fa_written : fg_written;
+    for (const Use& u : uses) {
+        if (u.handle != 0 && u.write) {
+            mine[u.handle].Add(u.begin, u.end);
+        }
+    }
+}
+void Note(std::span<const Use> uses, u32 work, bool async, u64 tag) {
+    std::scoped_lock lock{m};
+    NoteV2(uses, work, async, tag);
+    if (async) {
+        if (!in_batch) {
+            if (in_prefix) {
+                Close(); // the next batch came first: everything since the last one was independent of it
+            }
+            written.clear();
+            read.clear();
+            cur = Sample{};
+            in_batch = true;
+        }
+        ++cur.batch_dispatches;
+        for (const Use& u : uses) {
+            if (u.handle == 0) {
+                continue;
+            }
+            Span& sp = (u.write ? written : read)[u.handle];
+            sp.begin = std::min(sp.begin, u.begin);
+            sp.end = std::max(sp.end, u.end);
+        }
+        return;
+    }
+    if (in_batch) {
+        in_batch = false;
+        in_prefix = true;
+    }
+    if (!in_prefix) {
+        return;
+    }
+    for (const Use& u : uses) {
+        if (u.handle == 0) {
+            continue;
+        }
+        const bool raw = Hit(written, u);
+        const bool war = u.write && Hit(read, u);
+        if (raw || war) {
+            cur.conflict = true;
+            cur.conflict_kind = raw ? (u.write ? 1 : 0) : 2;
+            cur.conflict_work = work;
+            cur.conflict_tag = tag;
+            cur.conflict_image = u.end == ~0ull && u.begin == 0;
+            Close();
+            return;
+        }
+    }
+    (work == static_cast<u32>(Work::Draw) ? cur.draw_jobs : work == static_cast<u32>(Work::Dispatch) ? cur.dispatch_jobs : cur.other_jobs) += 1;
+}
+nlohmann::json Report() {
+    std::scoped_lock lock{m};
+    nlohmann::json list = nlohmann::json::array();
+    for (const Sample& x : samples) {
+        list.push_back({{"batch", x.batch_dispatches}, {"independent_draw_jobs", x.draw_jobs}, {"independent_dispatch_jobs", x.dispatch_jobs}, {"independent_other_jobs", x.other_jobs},
+                        {"ended_by", x.conflict ? (x.conflict_kind == 0 ? "reads a batch write" : x.conflict_kind == 1 ? "writes a batch write" : "writes a batch read") : "next batch"},
+                        {"by_work", x.conflict_work}, {"by_tag", fmt::format("{:#x}", x.conflict_tag)}, {"whole_resource", x.conflict_image}});
+    }
+    const auto top = [](const std::map<u64, u64>& by) {
+        std::vector<std::pair<u64, u64>> v(by.begin(), by.end());
+        std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+        nlohmann::json out = nlohmann::json::object();
+        for (size_t i = 0; i < v.size() && i < 12; ++i) {
+            out[fmt::format("{:#x}", v[i].first)] = v[i].second;
+        }
+        return out;
+    };
+    const double fr = static_cast<double>(std::max<u64>(v2_frames, 1));
+    nlohmann::json v2 = {{"frames", v2_frames}, {"graphics_jobs_per_frame", g_jobs / fr}, {"graphics_jobs_reading_or_writing_async_writes_per_frame", g_dep / fr},
+                         {"first_such_graphics_job_mean_index", g_dep_first_job / fr}, {"async_jobs_per_frame", a_jobs / fr},
+                         {"async_jobs_reading_or_writing_graphics_writes_per_frame", a_dep / fr}, {"graphics_dep_by_kind_or_shader", top(g_dep_by_tag)},
+                         {"async_dep_by_shader", top(a_dep_by_tag)}};
+    return {{"v2", v2}, {"batches", batches}, {"big_batches", big_batches}, {"big_independent_draw_jobs", big_draw_jobs}, {"big_independent_dispatch_jobs", big_dispatch_jobs},
+            {"big_independent_other_jobs", big_other_jobs}, {"big_ended_by_conflict", big_conflicts}, {"samples", list},
+            {"uploads", {{"cpu_written_copies", up_total}, {"movable_to_front", up_front}, {"mb", up_bytes >> 20}, {"movable_mb", up_front_bytes >> 20}}}};
+}
+} // namespace OverlapCensus
+void SetLanternFootprint(const LanternFootprint* footprint);
 namespace {
+/// Lantern waits (live issue #98): the game updates the lantern flames with ~150 tiny dispatches of these shaders per frame on the terrace
+/// (s04 FA_b01). Each one writes buffers the ones before it wrote, so each got a full wait, ~2.7 ms per frame on an RTX 5090.
+/// Measured 11-21: the dispatches never touch the same particle records or the per-particle side records (readback of every
+/// dispatch's range, 451 submissions, 0 shared), so among themselves they need no wait. What they do need is the work before
+/// them: the first one after any other command keeps its wait, made full so that only these shaders' writes stay outstanding.
+/// After that, a write-after-write between two of them is skipped. TLG_VKB_LANTERN_WAITS=0 turns it off.
+constexpr std::array<u64, 4> kQuietChain{0x1171c360, 0xa4f2ed2d, 0x82c47ba4, 0x7a83ef95};
+bool QuietChainOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_LANTERN_WAITS"); return e == nullptr || e[0] != '0'; }();
+    return on;
+}
+bool IsQuietChain(u64 tag) {
+    return std::find(kQuietChain.begin(), kQuietChain.end(), tag) != kQuietChain.end();
+}
+std::atomic<u64> c_quiet_skipped{0}, c_quiet_overlap{0}, c_quiet_unknown{0};
+thread_local const LanternFootprint* t_lantern = nullptr;
+/// Exact rule: does this dispatch's footprint miss everything the chain wrote since its last full release?
+bool LanternDisjoint(const LanternFootprint& f) {
+    for (const auto& [b, e] : t_rec->chain_records) {
+        if (f.record_begin < e && b < f.record_end) {
+            return false;
+        }
+    }
+    for (u32 i = 0; i < f.slot_count; ++i) {
+        if (std::find(t_rec->chain_slots.begin(), t_rec->chain_slots.end(), f.slots[i]) != t_rec->chain_slots.end()) {
+            return false;
+        }
+    }
+    return true;
+}
 /// R5 census (note 70, `TLG_VKB_BARRIER_BY_SHADER=1`, debug only): per dispatch shader (the hazard tag), the commands checked, the barriers they got and the first cause
 struct ShaderBarriers {
     u64 checked{}, barriers{};
@@ -638,6 +959,62 @@ void LogHazard(std::span<const Use> uses) {
 }
 } // namespace
 
+void SetLanternFootprint(const LanternFootprint* footprint) {
+    t_lantern = footprint;
+}
+bool IsLanternShader(u64 hash) {
+    return IsQuietChain(hash);
+}
+bool HoistOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_HOIST_UPLOADS"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
+constexpr u64 TouchedSlots = 1u << 14;
+inline u64 TouchHash(u64 h) {
+    return ((h >> 4) * 0x9e3779b97f4a7c15ull) >> 50; // 14 bits
+}
+/// U1: true if the current command buffer touched `handle`; `mark` adds it
+bool Touched(u64 handle, bool mark) {
+    auto& t = t_rec->touched;
+    if (t.empty()) {
+        t.assign(TouchedSlots, {0, 0});
+    }
+    const u64 gen = t_rec->generation;
+    for (u64 i = 0, at = TouchHash(handle); i < 16; ++i, at = (at + 1) & (TouchedSlots - 1)) {
+        auto& e = t[at];
+        if (e.second != gen) { // free in this command buffer
+            if (mark) {
+                e = {handle, gen};
+            }
+            return false;
+        }
+        if (e.first == handle) {
+            return true;
+        }
+    }
+    return true; // a full probe run: say touched (the copy stays in place: always correct)
+}
+void Touch(u64 handle) {
+    (void)Touched(handle, true);
+}
+std::atomic<u64> c_hoisted{0}, c_hoisted_bytes{0}, c_hoist_in_place{0};
+void EnsureStageCmd();
+bool HoistCopy(vk::Buffer src, u64 src_offset, vk::Buffer dst, u64 dst_offset, u64 size) {
+    if (!HoistOn() || !t_rec->current) {
+        return false;
+    }
+    const u64 handle = reinterpret_cast<u64>(static_cast<VkBuffer>(dst));
+    if (Touched(handle, false) || Touches(t_rec->cmd_written, BufferUse(src, src_offset, size, false)) != 0) { // (the source: our GPU work in this command buffer wrote it)
+        c_hoist_in_place.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    EnsureStageCmd();
+    t_rec->stage_cmd.copyBuffer(src, dst, vk::BufferCopy{src_offset, dst_offset, size});
+    Touch(handle); // a second copy into it in this command buffer goes in place (after the first, behind the current command buffer's first barrier)
+    c_hoisted.fetch_add(1, std::memory_order_relaxed);
+    c_hoisted_bytes.fetch_add(size, std::memory_order_relaxed);
+    return true;
+}
 bool Hazard(vk::CommandBuffer cmd, std::span<const Use> uses, Agent agent) {
     if (LegacyBarriers()) {
         EndPassLocked(EndWhy::Barrier);
@@ -645,6 +1022,39 @@ bool Hazard(vk::CommandBuffer cmd, std::span<const Use> uses, Agent agent) {
         return true;
     }
     c_hazard_checks.fetch_add(1, std::memory_order_relaxed);
+    if (HoistOn()) {
+        for (const Use& u : uses) {
+            if (u.handle != 0) {
+                Touch(u.handle);
+            }
+        }
+    }
+    if (OverlapCensus::On()) [[unlikely]] {
+        OverlapCensus::Note(uses, static_cast<u32>(t_rec->current_work), t_job_async, hazard_tag);
+        if (t_rec->census_generation != t_rec->generation) {
+            t_rec->census_generation = t_rec->generation;
+            t_rec->census_touched.clear();
+        }
+        if (t_rec->current_work == Work::UploadCpuWritten) {
+            for (const Use& u : uses) {
+                if (u.write && u.handle != 0) {
+                    const bool front = t_rec->census_touched.count(u.handle) == 0;
+                    std::scoped_lock lock{OverlapCensus::m};
+                    ++OverlapCensus::up_total;
+                    OverlapCensus::up_bytes += u.end - u.begin;
+                    if (front) {
+                        ++OverlapCensus::up_front;
+                        OverlapCensus::up_front_bytes += u.end - u.begin;
+                    }
+                }
+            }
+        }
+        for (const Use& u : uses) {
+            if (u.handle != 0) {
+                t_rec->census_touched.insert(u.handle);
+            }
+        }
+    }
     u8 cls = static_cast<u8>(agent);
     if (cls == 0) {
         cls = t_rec->current_work == Work::Draw ? 1 : t_rec->current_work == Work::Dispatch ? 2 : (IsCopyKind(t_rec->current_work) || t_rec->current_work == Work::Clear || IsUploadKind(t_rec->current_work)) ? 4 : 7;
@@ -689,9 +1099,26 @@ bool Hazard(vk::CommandBuffer cmd, std::span<const Use> uses, Agent agent) {
         }
     }
     static const bool skip_cs_waw = [] { const char* e = std::getenv("TLG_VKB_TEST_SKIP_CS_WAW"); return e != nullptr && e[0] == '1'; }(); // note 32 bound test only
-    if (src != 0 && skip_cs_waw && only_cs_buffer_waw) {
+    if (src != 0 && (skip_cs_waw || Core::TestDelay::NoCsWaw()) && only_cs_buffer_waw) { // (K3b: also live through /test_delay?no_cs_waw=1)
         src = 0;
     }
+    const bool quiet = cls == 2 && QuietChainOn() && IsQuietChain(hazard_tag);
+    if (src != 0 && quiet && only_cs_buffer_waw && t_rec->quiet_chain) {
+        // exact rule: only the earlier lantern dispatches' writes are outstanding; skip the wait when this one's records and slots (read from the engine's records
+        // before it ran) miss all of theirs
+        if (t_lantern == nullptr || !t_lantern->known) {
+            c_quiet_unknown.fetch_add(1, std::memory_order_relaxed);
+        } else if (!LanternDisjoint(*t_lantern)) {
+            c_quiet_overlap.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            src = 0;
+            c_quiet_skipped.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    if (src != 0 && quiet) {
+        src = 7; // the wait it keeps releases everything, so only lantern writes stay outstanding after it
+    }
+    const bool released_all = src == 7;
     if (src != 0) {
         LogHazard(uses);
         EndPassLocked(EndWhy::Barrier);
@@ -716,10 +1143,22 @@ bool Hazard(vk::CommandBuffer cmd, std::span<const Use> uses, Agent agent) {
         c_barrier_src[src & 7].fetch_add(1, std::memory_order_relaxed);
         c_hazard_barriers.fetch_add(1, std::memory_order_relaxed);
     }
+    t_rec->quiet_chain = quiet && (t_rec->quiet_chain || released_all) && t_lantern != nullptr && t_lantern->known;
+    if (released_all) { // the full release: only this dispatch's writes are outstanding now
+        t_rec->chain_records.clear();
+        t_rec->chain_slots.clear();
+    }
+    if (t_rec->quiet_chain) {
+        t_rec->chain_records.push_back({t_lantern->record_begin, t_lantern->record_end});
+        t_rec->chain_slots.insert(t_rec->chain_slots.end(), t_lantern->slots.begin(), t_lantern->slots.begin() + t_lantern->slot_count);
+    } else {
+        t_rec->chain_records.clear();
+        t_rec->chain_slots.clear();
+    }
     for (const Use& u : uses) {
         if (u.handle != 0) {
             Note(u.write ? t_rec->written_since : t_rec->read_since, u, cls);
-            if (u.write && StageOn()) {
+            if (u.write && (StageOn() || HoistOn())) {
                 Note(t_rec->cmd_written, u, cls);
             }
         }
@@ -783,6 +1222,13 @@ bool UsePass(vk::CommandBuffer cmd, const Pass& pass, std::span<const Use> attac
     cmd.beginRendering(info);
     t_rec->pass_open = true;
     t_rec->open_pass = pass;
+    t_rec->pass_images.clear();
+    t_rec->capture_pass = ~0u;
+    if (frame_capture.load(std::memory_order_relaxed) || capture_jobs_left.load(std::memory_order_relaxed) != 0) { // note 91
+        for (const Use& u : attachments) {
+            t_rec->pass_images.push_back(vk::Image{reinterpret_cast<VkImage>(u.handle)});
+        }
+    }
     c_passes.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
@@ -800,7 +1246,13 @@ u32 SplitJobs() {
 }
 } // namespace
 
-u64 Submit() {
+extern std::atomic<void (*)(u32)> g_before_enqueue; // R3b (defined at Enqueue)
+thread_local u32 t_submit_source = 0; ///< D4-10 counts: who asked for the submit being closed (Submit's `source`)
+u64 Submit(u32 source) {
+    t_submit_source = source;
+    if (auto* hook = g_before_enqueue.load(std::memory_order_acquire)) {
+        hook(~0u); // R3b: the open batch belongs to this submission
+    }
     if (Recorders() > 1 && on_recorder && t_rec == &shared_rec) {
         return CloseSubmission(); // R4a: on the resolver (the engine's submit job)
     }
@@ -832,6 +1284,9 @@ u64 SubmitLocked() {
             }
             t_rec->query_open = false;
             c_q_cut_by_submit.fetch_add(1, std::memory_order_relaxed);
+            // open item D4-10: the engine's query interval goes on past this submit; our Vulkan query counts only what this command buffer drew
+            Core::RareEvents::OpenItem("D4-10", fmt::format("an explicit submit inside an occlusion query (block {:#x}): the query ended at the submit",
+                                                            t_rec->query_open_address));
         }
         if (t_rec->stamping && !t_rec->segments.empty()) {
             (void)StampLocked(t_rec->current); // closes the last segment
@@ -860,13 +1315,22 @@ u64 SubmitLocked() {
             stage_stamped.push_back({value, t_rec->stage_stamp_open});
         }
         t_rec->stage_stamp_open = ~0u;
+#if defined(__clang__)
         cmd_infos[cmd_count++] = {.commandBuffer = t_rec->stage_cmd};
+#else // GCC: {..} also matches operator=(VkCommandBufferSubmitInfo const&) and is ambiguous
+        cmd_infos[cmd_count++] = vk::CommandBufferSubmitInfo{.commandBuffer = t_rec->stage_cmd};
+#endif
         t_rec->in_flight.emplace_back(value, t_rec->stage_cmd);
         t_rec->stage_map.clear(); // a copy serves its submission only: the CPU may add to a bound range before a later draw of the same frame
+        t_rec->stage_regions.clear();
         t_rec->stage_cmd = vk::CommandBuffer{};
     }
     if (t_rec->current) {
+#if defined(__clang__)
         cmd_infos[cmd_count++] = {.commandBuffer = t_rec->current};
+#else // GCC: {..} also matches operator=(VkCommandBufferSubmitInfo const&) and is ambiguous
+        cmd_infos[cmd_count++] = vk::CommandBufferSubmitInfo{.commandBuffer = t_rec->current};
+#endif
     }
     const vk::SemaphoreSubmitInfo signal{.semaphore = timeline, .value = value, .stageMask = vk::PipelineStageFlagBits2::eAllCommands};
     const vk::SubmitInfo2 submit{.commandBufferInfoCount = cmd_count, .pCommandBufferInfos = cmd_infos.data(), .signalSemaphoreInfoCount = 1, .pSignalSemaphoreInfos = &signal};
@@ -888,12 +1352,14 @@ u64 SubmitLocked() {
         const u32 pool = static_cast<u32>(t_rec->generation % StampPools);
         std::scoped_lock stamp_lock{stamp_mutex};
         if (t_rec->stamp_count != 0) {
-            stamped.push_back({value, t_rec->generation, pool, t_rec->stamp_count, std::move(t_rec->segments), std::move(t_rec->pass_stamps)}); // its pool is freed once read
+            stamped.push_back({value, t_rec->generation, pool, t_rec->stamp_count, std::move(t_rec->segments), std::move(t_rec->pass_stamps), t_rec->lean, std::move(t_rec->draw_stamps)}); // its pool is freed once read
         } else {
             pool_busy[pool] = false;
         }
         t_rec->segments.clear();
         t_rec->pass_stamps.clear();
+        t_rec->draw_stamps.clear();
+        t_rec->last_stamp = ~0u;
     }
     t_rec->stamping = false;
     t_rec->current = vk::CommandBuffer{};
@@ -934,6 +1400,43 @@ bool OnRecorder() {
 }
 
 namespace {
+/// issue 111 (CopyInStream): lock held (the recording's), outside a pass, with the stream's hazard barriers as any copy job
+void RecordCopiesLocked(vk::CommandBuffer cmd, std::span<const Job::Copy> copies) {
+    EndPassLocked(EndWhy::Job + static_cast<u32>(Work::Upload));
+    MarkWork(cmd, Work::Upload);
+    t_rec->current_has_work = true;
+    for (const Job::Copy& c : copies) {
+        if (c.source) {
+            (void)Hazard(cmd, {BufferUse(c.source, c.source_offset, c.bytes, false), BufferUse(c.destination, 0, c.bytes, true)});
+            cmd.copyBuffer(c.source, c.destination, vk::BufferCopy{c.source_offset, 0, c.bytes});
+        } else {
+            (void)Hazard(cmd, {BufferUse(c.destination, 0, c.bytes, true)});
+            cmd.fillBuffer(c.destination, 0, VK_WHOLE_SIZE, 0);
+        }
+        c_copies_first.fetch_add(1, std::memory_order_relaxed);
+        c_copies_first_mb.fetch_add(c.bytes, std::memory_order_relaxed);
+    }
+}
+} // namespace
+
+void CopyInStream(vk::Buffer source, u64 source_offset, vk::Buffer destination, u64 bytes) {
+    const Job::Copy c{source, source_offset, destination, bytes};
+    if (t_preparing != nullptr) {
+        t_preparing->copies_first.push_back(c);
+        return;
+    }
+    if (on_recorder && RecorderOn() && t_in_locked_run && t_rec != nullptr && t_rec->current) {
+        const Work was = t_rec->current_work; // a job's Run (the single recorder): its lock is held, its command buffer begun; its own kind is back after
+        RecordCopiesLocked(t_rec->current, std::span<const Job::Copy>{&c, 1});
+        MarkWork(t_rec->current, was);
+        c_copies_first_in_run.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    c_copies_first_own_job.fetch_add(1, std::memory_order_relaxed); // (not from a job's Prepare or Run: a job of its own, behind what is queued)
+    Defer(Work::Upload, [c](vk::CommandBuffer cmd) { RecordCopiesLocked(cmd, std::span<const Job::Copy>{&c, 1}); });
+}
+
+namespace {
 void RunJob(Job& job) {
     if (job.locked || !job.transitions.empty()) {
         const bool shared = t_rec == &shared_rec; // R4a: a recording thread's state is its own (no lock; its submission is cut by the resolver)
@@ -960,13 +1463,18 @@ void RunJob(Job& job) {
             t_rec->current_has_work = true;
         }
         if (job.locked) {
+            if (!job.copies_first.empty()) {
+                RecordCopiesLocked(cmd, job.copies_first); // issue 111: in front of the job that asked for them
+            }
             if (job.work != Work::Draw) {
                 EndPassLocked(EndWhy::Job + static_cast<u32>(job.work));
             }
             MarkWork(cmd, job.work);
             t_rec->current_has_work = true;
+            t_in_locked_run = true;
             job.Run(cmd);
-            if (const u32 split = SplitJobs(); shared && split != 0 && ++t_rec->jobs_in_cmd >= split && !t_rec->query_open) {
+            t_in_locked_run = false;
+            if (const u32 split = SplitJobs(); shared && split != 0 && (t_rec->jobs_in_cmd += job.weight) >= split && !t_rec->query_open) {
                 (void)SubmitLocked(); // its records (none: the engine's fences go with the engine's submits) need nothing
                 c_splits.fetch_add(1, std::memory_order_relaxed);
             }
@@ -1006,6 +1514,8 @@ Worker* open_worker = nullptr;    ///< the resolver's open submission (none: nul
 u64 open_value = 0;
 u32 open_jobs = 0;
 bool open_query = false;
+u64 open_query_address = 0; ///< D4-10: the block of the open query
+bool resume_query = false;  ///< D4-10: a submission closed inside a query: the next one begins with its continuation
 std::vector<Item> batch; ///< items for open_worker not handed over yet
 std::atomic<u64> c_r4a_submissions{0}, c_r4a_jobs{0}, c_r4a_transition_jobs{0}, c_r4a_worker_waits{0}, c_r4a_batches{0};
 struct TransitionJob final : Job {
@@ -1034,6 +1544,24 @@ u64 CloseSubmission() {
         return std::max(closed_value.load(std::memory_order_relaxed), last_value.load(std::memory_order_relaxed));
     }
     const u64 value = open_value;
+    if (open_query && QueryCarryOn()) {
+        // D4-10: the engine submits inside an occlusion query: this submission's part of it ends here, the next submission carries it on
+        struct CutQuery {
+            void operator()(vk::CommandBuffer cmd) const {
+                QueryCut(cmd);
+            }
+        };
+        auto cut = std::make_unique<FnJob<CutQuery>>(CutQuery{});
+        cut->work = Work::Other;
+        batch.push_back({cut.release(), value});
+        resume_query = true;
+        const u32 source = std::min<u32>(t_submit_source, 2);
+        if (c_q_carried_by[source].fetch_add(1, std::memory_order_relaxed) < 5) {
+            static constexpr const char* names[] = {"other", "the engine's graphics submit", "the engine's async compute submit"};
+            LOG_WARNING(Render_Vulkan, "D4-10: {} closed a submission inside the occlusion query of block {:#x}; the next submission carries it on", names[source],
+                    open_query_address);
+        }
+    }
     batch.push_back({nullptr, value});
     FlushBatch();
     closed_value.store(value, std::memory_order_release);
@@ -1046,14 +1574,32 @@ void AddToSubmission(std::unique_ptr<Job> job) {
     if (open_worker == nullptr) {
         open_value = next_value.fetch_add(1, std::memory_order_relaxed) + 1;
         open_worker = &workers[open_value % Recorders()];
+        if (resume_query) { // D4-10: the query cut at the last submission goes on first thing in this one
+            resume_query = false;
+            if (open_query) {
+                struct ResumeQuery {
+                    u64 address;
+                    void operator()(vk::CommandBuffer cmd) const {
+                        QueryBegin(cmd, address, true);
+                    }
+                };
+                auto resume = std::make_unique<FnJob<ResumeQuery>>(ResumeQuery{open_query_address});
+                resume->work = Work::Other;
+                batch.push_back({resume.release(), open_value});
+            }
+        }
     }
     if (job->query != 0) {
         open_query = job->query > 0;
+        if (open_query) {
+            open_query_address = job->query_address;
+        }
     }
     const bool counts = job->locked;
+    const u32 weight = job->weight;
     batch.push_back({job.release(), open_value});
     c_r4a_jobs.fetch_add(1, std::memory_order_relaxed);
-    if (const u32 split = SplitJobs(); counts && split != 0 && ++open_jobs >= split && !open_query) {
+    if (const u32 split = SplitJobs(); counts && split != 0 && (open_jobs += weight) >= split && !open_query) {
         (void)CloseSubmission();
         c_splits.fetch_add(1, std::memory_order_relaxed);
     } else if (batch.size() >= 32) {
@@ -1076,7 +1622,9 @@ void Resolve(std::unique_ptr<Job> job) {
         job->Run(vk::CommandBuffer{});
         return;
     }
+    t_preparing = job.get();
     job->Prepare();
+    t_preparing = nullptr;
     AddToSubmission(std::move(job));
 }
 void WorkerThread(u32 index) {
@@ -1166,6 +1714,57 @@ void RecorderThread() {
             while (std::chrono::steady_clock::now() < until) {
             }
         }
+        if (job->splice) { // P1 / P2: the pass made on another thread, its jobs in this place, each as soon as it is made
+            auto* sp = static_cast<Splice*>(job.get());
+            c_splices.fetch_add(1, std::memory_order_relaxed);
+            if (!job->transitions.empty()) { // the layout changes the engine's thread decided before the placeholder (they ride on its next job: this one)
+                auto t = std::make_unique<TransitionJob>();
+                t->transitions.swap(job->transitions);
+                if (Recorders() > 1) {
+                    Resolve(std::move(t));
+                } else {
+                    RunJob(*t);
+                }
+            }
+            size_t next = 0;
+            for (;;) {
+                const u32 state = sp->pushed.load(std::memory_order_acquire);
+                const u32 count = state & 0x7fffffffu;
+                if (next < count) {
+                    std::vector<std::unique_ptr<Job>> take;
+                    {
+                        std::scoped_lock lock{sp->m};
+                        for (; next < sp->jobs.size(); ++next) {
+                            take.push_back(std::move(sp->jobs[next]));
+                        }
+                    }
+                    c_splice_jobs.fetch_add(take.size(), std::memory_order_relaxed);
+                    for (auto& inner : take) {
+                        if (Recorders() > 1) {
+                            Resolve(std::move(inner));
+                        } else {
+                            RunJob(*inner);
+                        }
+                    }
+                    continue;
+                }
+                if ((state & 0x80000000u) != 0) {
+                    break;
+                }
+                c_splice_waits.fetch_add(1, std::memory_order_relaxed);
+                const u64 w0 = RecNs();
+                if (Recorders() > 1) {
+                    FlushBatch(); // what is resolved so far goes to its recording thread while we wait
+                }
+                sp->pushed.wait(state, std::memory_order_acquire);
+                c_splice_wait_us.fetch_add((RecNs() - w0) / 1000, std::memory_order_relaxed);
+            }
+            job.release();
+            if (sp->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                delete sp;
+            }
+            continue;
+        }
         const u32 kind = job->locked ? static_cast<u32>(job->work) : static_cast<u32>(Work::Count);
         if (Recorders() > 1) {
             Resolve(std::move(job));
@@ -1191,7 +1790,17 @@ bool JobPoolOn() {
     return on;
 }
 void EnqueueImpl(std::unique_ptr<Job> job);
+std::atomic<void (*)(u32)> g_before_enqueue{nullptr};
+void SetBeforeEnqueue(void (*hook)(u32)) {
+    g_before_enqueue.store(hook, std::memory_order_release);
+}
+void EnqueueNoHook(std::unique_ptr<Job> job) {
+    EnqueueImpl(std::move(job));
+}
 void Enqueue(std::unique_ptr<Job> job) {
+    if (auto* hook = g_before_enqueue.load(std::memory_order_acquire)) {
+        hook(static_cast<u32>(job->work));
+    }
     if (!RecTimesOn()) {
         EnqueueImpl(std::move(job));
         return;
@@ -1200,10 +1809,105 @@ void Enqueue(std::unique_ptr<Job> job) {
     EnqueueImpl(std::move(job));
     c_enqueue_ns.fetch_add(RecNs() - e0, std::memory_order_relaxed);
 }
+std::atomic<u64> g_order_serial{1};
+std::atomic<u32> g_open_splices{0};
+u64 OrderSerial() {
+    return g_order_serial.fetch_add(1, std::memory_order_acq_rel);
+}
+u64 SinkOpenSerial() {
+    return t_sink != nullptr ? t_sink->open_serial : 0;
+}
+u32 OpenSplices() {
+    return g_open_splices.load(std::memory_order_acquire);
+}
+std::mutex open_splices_mutex;
+std::vector<Splice*> open_splices; ///< (open_splices_mutex) placeholders not yet closed, in stream order
+thread_local bool t_mover = false; ///< issue 130: this thread runs the engine's heap mover
+std::atomic<u64> c_mover_into_splice{0}, c_mover_into_stream{0};
+bool MoverSinkBegin() {
+    static const bool legacy = [] { const char* e = std::getenv("TLG_LEGACY_MOVER_IN_STREAM"); return e != nullptr && e[0] == '1'; }();
+    if (legacy || t_sink != nullptr || t_mover) {
+        return false;
+    }
+    t_mover = true;
+    return true;
+}
+bool MoverIntoSplice() {
+    return t_mover && g_open_splices.load(std::memory_order_acquire) != 0;
+}
+void MoverSinkEnd(bool begun) {
+    if (begun) {
+        t_mover = false;
+    }
+}
+/// A heap mover job into the oldest placeholder still open (under the registry lock, so the placeholder cannot be freed meanwhile; under its own lock, so it is not
+/// closed meanwhile); false: none open
+bool PushToOldestSplice(std::unique_ptr<Job>& job) {
+    std::scoped_lock lock{open_splices_mutex};
+    for (Splice* s : open_splices) {
+        std::scoped_lock splice_lock{s->m};
+        if (s->closed.load(std::memory_order_acquire) != 0) {
+            continue;
+        }
+        s->jobs.push_back(std::move(job));
+        s->pushed.fetch_add(1, std::memory_order_acq_rel);
+        s->pushed.notify_all();
+        return true;
+    }
+    return false;
+}
+Splice* OpenSplice() {
+    auto job = std::make_unique<Splice>();
+    job->work = Work::Draw;
+    job->open_serial = OrderSerial();
+    g_open_splices.fetch_add(1, std::memory_order_acq_rel);
+    {
+        std::scoped_lock lock{open_splices_mutex};
+        open_splices.push_back(job.get());
+    }
+    Splice* p = job.get();
+    Enqueue(std::move(job));
+    return p;
+}
+void SinkTo(Splice* splice) {
+    t_sink = splice;
+}
+void CloseSplice(Splice* splice) {
+    {
+        std::scoped_lock lock{open_splices_mutex};
+        std::erase(open_splices, splice);
+    }
+    g_open_splices.fetch_sub(1, std::memory_order_acq_rel);
+    {
+        std::scoped_lock splice_lock{splice->m}; // (a heap mover job pushed under this lock is counted before the close)
+        splice->closed.store(1, std::memory_order_release);
+        splice->pushed.fetch_or(0x80000000u, std::memory_order_acq_rel);
+    }
+    splice->pushed.notify_all();
+    if (splice->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+        delete splice;
+    }
+}
 void EnqueueImpl(std::unique_ptr<Job> job) {
     job->transitions.swap(pending_transitions);
     pending_transitions.clear();
     c_jobs.fetch_add(1, std::memory_order_relaxed);
+    if (t_mover) { // issue 130: the heap mover's copies ahead of every draw made after its swap
+        if (PushToOldestSplice(job)) {
+            c_mover_into_splice.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        c_mover_into_stream.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (t_sink != nullptr) { // P1: a pass made on another thread (P2: the resolver takes it now)
+        {
+            std::scoped_lock lock{t_sink->m};
+            t_sink->jobs.push_back(std::move(job));
+        }
+        t_sink->pushed.fetch_add(1, std::memory_order_acq_rel);
+        t_sink->pushed.notify_all();
+        return;
+    }
     if (!RecorderOn()) {
         RunJob(*job);
         return;
@@ -1271,6 +1975,10 @@ void Wait(u64 value) {
     c_wait_us_total.fetch_add(us, std::memory_order_relaxed);
 }
 
+std::atomic<u64> g_ring_generation{0};
+u64 HostRingGeneration() {
+    return g_ring_generation.load(std::memory_order_acquire);
+}
 Slice HostRing(u64 size, u64 alignment) {
     std::scoped_lock lock{ring_mutex};
     alignment = std::max<u64>(alignment, 16);
@@ -1278,6 +1986,7 @@ Slice HostRing(u64 size, u64 alignment) {
     if (at + size > RingBytes) {
         at = 0;
         c_ring_wraps.fetch_add(1, std::memory_order_relaxed);
+        g_ring_generation.fetch_add(1, std::memory_order_release); // R3c: per-thread chunks taken before the wrap are not used further
         Wait(last_value.load(std::memory_order_relaxed)); // V4f: frames may still be on the GPU; the ring's start is reused only after they are done (a wrap is rare)
     }
     frame_ring_bytes += size;
@@ -1289,6 +1998,9 @@ Slice HostRing(u64 size, u64 alignment) {
     return {vk::Buffer{ring_buffer.buffer}, at, static_cast<u8*>(ring_buffer.mapped) + at};
 }
 
+vk::Buffer HostRingBuffer() {
+    return vk::Buffer{ring_buffer.buffer};
+}
 vk::Buffer GdsBuffer() {
     return vk::Buffer{gds_buffer.buffer};
 }
@@ -1316,18 +2028,22 @@ void NoteBytes(Work work, u64 bytes) {
 u32 Stamp(vk::CommandBuffer cmd) {
     return StampsLean() ? ~0u : StampLocked(cmd);
 }
-bool StampsLean() {
+bool StampsForcedFull() {
     // R5 (note 31): lean by default; the detailed meters (per kind, per pass, per dispatch) cost about 0.9 ms of GPU a frame (+9 fps without them).
-    // TLG_VKB_STAMPS=1 (or TLG_VKB_PASS_STATS=1 / TLG_VKB_PASS_DUMP=1, which need them) turns them back on.
+    // TLG_VKB_STAMPS=1 (or TLG_VKB_PASS_STATS=1 / TLG_VKB_PASS_DUMP=1, which need them) turns them on for the whole run.
     static const bool on = [] {
         for (const char* name : {"TLG_VKB_STAMPS", "TLG_VKB_PASS_STATS", "TLG_VKB_PASS_DUMP"}) {
             if (const char* e = std::getenv(name); e != nullptr && e[0] == '1') {
-                return false;
+                return true;
             }
         }
-        return true;
+        return false;
     }();
     return on;
+}
+bool StampsLean() {
+    // note 87: decided per command buffer at its begin (full with TLG_VKB_STAMPS=1, and while debugger mode records)
+    return t_rec->lean;
 }
 
 void NoteInPlaceWrite(vk::Buffer buffer, u64 offset, u64 size) {
@@ -1338,8 +2054,10 @@ void NoteInPlaceWrite(vk::Buffer buffer, u64 offset, u64 size) {
 }
 
 void NewFrame() {
+    OverlapCensus::frame_now.fetch_add(1, std::memory_order_relaxed);
     std::scoped_lock lock{mutex};
     t_rec->stage_map.clear();
+    t_rec->stage_regions.clear();
     std::scoped_lock written_lock{frame_written_mutex};
     frame_written.clear();
 }
@@ -1355,7 +2073,7 @@ void FirstAnswer(u64 address, u32 pairs) {
     }
 }
 
-void QueryBegin(vk::CommandBuffer cmd, u64 address) {
+void QueryBegin(vk::CommandBuffer cmd, u64 address, bool chained) {
     if (!occlusion_pool) {
         return;
     }
@@ -1371,14 +2089,32 @@ void QueryBegin(vk::CommandBuffer cmd, u64 address) {
         if (query_slots[index].pending) {
             c_q_dropped.fetch_add(1, std::memory_order_relaxed);
         }
-        query_slots[index] = {address, 0, false};
+        query_slots[index] = {address, 0, false, false, chained};
     }
     cmd.resetQueryPool(occlusion_pool, index, 1);
     cmd.beginQuery(occlusion_pool, index, {});
     t_rec->query_open = true;
     t_rec->query_open_index = index;
     t_rec->query_open_address = address;
-    c_q_begun.fetch_add(1, std::memory_order_relaxed);
+    if (!chained) {
+        c_q_begun.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+void QueryCut(vk::CommandBuffer cmd) {
+    if (!t_rec->query_open) {
+        return;
+    }
+    cmd.endQuery(occlusion_pool, t_rec->query_open_index);
+    {
+        std::scoped_lock blocks_lock{blocks_mutex};
+        QuerySlot& slot = query_slots[t_rec->query_open_index];
+        slot.pending = true;
+        slot.cut = true;
+        slot.value = RecValue(); // this command buffer's
+    }
+    t_rec->query_open = false;
+    c_q_carried.fetch_add(1, std::memory_order_relaxed);
 }
 
 void QueryEnd(vk::CommandBuffer cmd, u64 address) {
@@ -1403,7 +2139,11 @@ void PollQueries() {
     std::scoped_lock lock{mutex};
     const u64 done = CompletedValue();
     std::scoped_lock blocks_lock{blocks_mutex};
-    for (u32 index = 0; index < QuerySlots; ++index) {
+    // in issue order: from the oldest slot (the next one to be handed out) around the ring, so a newer answer for the same block is written last
+    // (api-contract review B4: index order wrote an older answer over a newer one across the wrap)
+    const u32 oldest = query_next;
+    for (u32 k = 0; k < QuerySlots; ++k) {
+        const u32 index = (oldest + k) % QuerySlots;
         QuerySlot& slot = query_slots[index];
         if (!slot.pending || slot.value > done) {
             continue;
@@ -1415,7 +2155,18 @@ void PollQueries() {
             continue;
         }
         slot.pending = false;
-        const bool seen = result[0] != 0;
+        bool seen = result[0] != 0;
+        if (slot.chained) { // D4-10: the earlier parts of this interval (the GPU finishes submissions in order, and this loop goes in issue order)
+            if (const auto it = query_chain_seen.find(slot.address); it != query_chain_seen.end()) {
+                seen = seen || it->second;
+                query_chain_seen.erase(it);
+            }
+            c_q_chained_answers.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (slot.cut) {
+            query_chain_seen[slot.address] = seen; // the interval goes on in a chained query: no answer yet
+            continue;
+        }
         (seen ? c_q_seen : c_q_hidden).fetch_add(1, std::memory_order_relaxed);
         WriteAnswerLocked(slot.address, seen);
     }
@@ -1435,18 +2186,61 @@ bool StageRead(vk::Buffer& buffer, u64& offset, u64 size) {
         return false;
     }
     const StageKey key{u.handle, offset, size};
-    if (const auto it = t_rec->stage_map.find(key); it != t_rec->stage_map.end()) {
-        buffer = vk::Buffer{stage_buffer.buffer};
-        offset = it->second;
-        c_stage_reused.fetch_add(1, std::memory_order_relaxed);
-        return true;
+    const bool merge = StageMergeOn();
+    if (!merge) {
+        if (const auto it = t_rec->stage_map.find(key); it != t_rec->stage_map.end()) {
+            buffer = vk::Buffer{stage_buffer.buffer};
+            offset = it->second;
+            c_stage_reused.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
     }
+    // issue 111: what is copied. Without merging: the read itself. With it: from the read's start rounded down to 256 bytes (the ring offset keeps the read's
+    // offset modulo 256, so every alignment the draw met still holds), widened over the regions of this submission it overlaps; a region that holds the read
+    // already is used as it is. Before: draws reading the same buffer with a different end (an index range up to the draw's last index) copied it once each.
+    u64 copy_from = offset, copy_size = size;
+    bool keep = false; // the copy is kept as a region of this submission
+    if (merge) {
+        auto& regions = t_rec->stage_regions;
+        u64 lo = offset & ~255ull, hi = offset + size;
+        auto next = regions.upper_bound({u.handle, offset});
+        auto first = next;
+        if (next != regions.begin()) {
+            const auto before = std::prev(next);
+            if (before->first.first == u.handle && before->second.first > lo) {
+                if (before->second.first >= offset + size) {
+                    buffer = vk::Buffer{stage_buffer.buffer};
+                    offset = before->second.second + (offset - before->first.second);
+                    c_stage_covered.fetch_add(1, std::memory_order_relaxed);
+                    return true;
+                }
+                first = before;
+                lo = std::min(lo, before->first.second);
+            }
+        }
+        auto last = next;
+        while (last != regions.end() && last->first.first == u.handle && last->first.second < hi) {
+            hi = std::max(hi, last->second.first);
+            ++last;
+        }
+        if (hi - lo <= StageMaxRange) {
+            if (first != last) {
+                c_stage_merged.fetch_add(1, std::memory_order_relaxed);
+            }
+            copy_from = lo, copy_size = hi - lo, keep = true;
+            regions.erase(first, last); // the union takes their place (draws recorded before keep their own copies)
+        } else {
+            c_stage_merge_too_big.fetch_add(1, std::memory_order_relaxed); // the union would pass the size limit: the read alone, not kept as a region
+        }
+    }
+    size = copy_size; // the ring space and the copy below are for the copied range
     std::unique_lock stage_lock{stage_mutex}; // R4a: the ring, its regions and its stamps are shared by the recording threads
     const u64 mine = RecValue();
     u64 at = (stage_head + 255) & ~255ull;
     if (at + size > StageBytes) {
         at = 0;
         t_rec->stage_map.clear(); // (copies of this frame before the wrap are not reused after it)
+        t_rec->stage_regions.clear();
     }
     // the region is free once the submissions that used it are done on the GPU: the ring is used in order, so only its oldest regions can be in the way
     u64 wait_for = 0;
@@ -1469,6 +2263,25 @@ bool StageRead(vk::Buffer& buffer, u64& offset, u64 size) {
         Wait(wait_for);
         c_stage_waits.fetch_add(1, std::memory_order_relaxed);
     }
+    EnsureStageCmd();
+    t_rec->stage_cmd.copyBuffer(buffer, vk::Buffer{stage_buffer.buffer}, vk::BufferCopy{copy_from, at, size});
+    if (keep) {
+        t_rec->stage_regions.insert_or_assign({u.handle, copy_from}, std::pair<u64, u64>{copy_from + size, at});
+    } else if (!merge) {
+        t_rec->stage_map.emplace(key, at);
+    }
+    if (u64 rh = 0, rb = 0, re = 0; Core::Vkb::FrameRingInPlace(rh, rb, re) && rh == u.handle && copy_from >= rb && copy_from + size <= re) {
+        c_stage_ring.fetch_add(1, std::memory_order_relaxed);
+        c_stage_ring_bytes.fetch_add(size, std::memory_order_relaxed);
+    }
+    buffer = vk::Buffer{stage_buffer.buffer};
+    offset = at + (offset - copy_from);
+    c_staged.fetch_add(1, std::memory_order_relaxed);
+    c_staged_bytes.fetch_add(size, std::memory_order_relaxed);
+    return true;
+}
+/// The command buffer in front of the current one (V4h copies, U1 hoisted uploads): made at its first use, with its barrier
+void EnsureStageCmd() {
     if (!t_rec->stage_cmd) {
         MakePool();
         const vk::CommandBufferAllocateInfo ai{.commandPool = t_rec->pool, .level = vk::CommandBufferLevel::ePrimary, .commandBufferCount = 1};
@@ -1492,17 +2305,6 @@ bool StageRead(vk::Buffer& buffer, u64& offset, u64 size) {
             t_rec->stage_cmd.writeTimestamp2(vk::PipelineStageFlagBits2::eAllCommands, stage_stamp_pool, t_rec->stage_stamp_open);
         }
     }
-    t_rec->stage_cmd.copyBuffer(buffer, vk::Buffer{stage_buffer.buffer}, vk::BufferCopy{offset, at, size});
-    t_rec->stage_map.emplace(key, at);
-    if (u64 rh = 0, rb = 0, re = 0; Core::Vkb::FrameRingInPlace(rh, rb, re) && rh == u.handle && offset >= rb && offset + size <= re) {
-        c_stage_ring.fetch_add(1, std::memory_order_relaxed);
-        c_stage_ring_bytes.fetch_add(size, std::memory_order_relaxed);
-    }
-    buffer = vk::Buffer{stage_buffer.buffer};
-    offset = at;
-    c_staged.fetch_add(1, std::memory_order_relaxed);
-    c_staged_bytes.fetch_add(size, std::memory_order_relaxed);
-    return true;
 }
 
 namespace {
@@ -1512,6 +2314,7 @@ u32 StampLocked(vk::CommandBuffer cmd) {
         return ~0u;
     }
     cmd.writeTimestamp2(vk::PipelineStageFlagBits2::eAllCommands, stamp_pools[t_rec->generation % StampPools], t_rec->stamp_count);
+    t_rec->last_stamp = t_rec->stamp_count;
     return t_rec->stamp_count++;
 }
 } // namespace
@@ -1569,6 +2372,115 @@ void TimelineGpuPass(u64 kind, u64 begin, u64 end, u64 detail) {
         FrameTimeline::Record(FrameTimeline::GpuPass, (end - begin) | (kind << 56), GpuToCpuNs(end), detail);
     }
 }
+/// note 87: GPU passes in debugger mode (Shift+F5 until the freeze). Every command buffer begun then has full stamps (per pass, per dispatch run; about 0.9 ms of
+/// GPU a frame, accepted while recording), so the freeze's timeline holds every pass, and this keeps per submission its GPU time, its slowest passes and its
+/// dispatch time: the newest RecentSubmissions and the WorstSubmissions slowest since debugger mode started. The freeze writes them (gpu_passes.json).
+/// Off debugger mode nothing here runs: the stamps stay lean.
+constexpr size_t RecentSubmissions = 600, WorstSubmissions = 16, PassesKept = 8;
+struct GpuPass {
+    double ms;
+    u8 kind;
+    u32 width, height, draws, colors, format, flags;
+    u64 ps;
+};
+struct GpuDraw {
+    double ms;
+    u64 id, vs, ps;
+    u32 count, instances;
+};
+struct GpuSubmission {
+    u64 at_ns, value;
+    double ms, dispatch_ms;
+    u32 passes, dispatch_runs;
+    std::vector<GpuPass> top;
+    std::vector<GpuDraw> top_draws; ///< note 91: the slowest draws (debugger mode)
+};
+std::deque<GpuSubmission> gpu_recent;  ///< newest last (under the stamp lock)
+std::vector<GpuSubmission> gpu_worst;  ///< slowest first
+u64 gpu_noted = 0;
+bool gpu_was_debugging = false;
+/// note 90: pixel shaders of slow passes waiting for their dump, and the ones already dumped in this recording (under arm_mutex)
+std::mutex arm_mutex;
+std::vector<u64> armed_ps, dumped_ps;
+std::atomic<u32> armed_count{0};
+constexpr double SlowPassArmMs = 20.0;
+
+void NoteGpuPassesLocked(const Submitted& s, const std::vector<u64>& ns) {
+    const bool on = Core::FrameWalk::DebuggerMode();
+    if (on != gpu_was_debugging) {
+        gpu_was_debugging = on;
+        if (on) {
+            gpu_recent.clear(), gpu_worst.clear(), gpu_noted = 0; // a new recording starts empty
+            std::scoped_lock arm_lock{arm_mutex};
+            armed_ps.clear(), dumped_ps.clear();
+            armed_count.store(0, std::memory_order_relaxed);
+        }
+    }
+    if (!on || s.lean || s.count == 0 || s.segments.empty() || s.count > ns.size()) {
+        return;
+    }
+    const u64 first = ns[s.segments.front().stamp], end = ns[s.count - 1];
+    if (end < first) {
+        return;
+    }
+    GpuSubmission rec{.at_ns = SteadyNs(), .value = s.value, .ms = static_cast<double>(end - first) / 1e6, .dispatch_ms = 0, .passes = static_cast<u32>(s.passes.size()),
+                      .dispatch_runs = 0, .top = {}};
+    for (size_t i = 0; i < s.segments.size(); ++i) {
+        if (s.segments[i].work == Work::Dispatch) {
+            const u64 a = ns[s.segments[i].stamp], b = i + 1 < s.segments.size() ? ns[s.segments[i + 1].stamp] : end;
+            if (b >= a) {
+                rec.dispatch_ms += static_cast<double>(b - a) / 1e6;
+                ++rec.dispatch_runs;
+            }
+        }
+    }
+    for (const PassStamp& p : s.passes) {
+        if (p.begin < s.count && p.end < s.count && ns[p.end] >= ns[p.begin]) {
+            rec.top.push_back({static_cast<double>(ns[p.end] - ns[p.begin]) / 1e6, p.kind, p.width, p.height, p.draws, p.colors, p.format, p.flags, p.ps});
+        }
+    }
+    std::sort(rec.top.begin(), rec.top.end(), [](const GpuPass& a, const GpuPass& b) { return a.ms > b.ms; });
+    for (const GpuPass& p : rec.top) { // note 90: arm the slow passes' pixel shaders for a full draw dump
+        if (p.ms >= SlowPassArmMs && p.ps != 0) {
+            std::scoped_lock arm_lock{arm_mutex};
+            if (std::ranges::find(armed_ps, p.ps) == armed_ps.end() && std::ranges::find(dumped_ps, p.ps) == dumped_ps.end()) {
+                armed_ps.push_back(p.ps);
+                armed_count.fetch_add(1, std::memory_order_relaxed);
+                LOG_WARNING(Render_Vulkan, "vkb: debugger mode: pass of {:.1f} ms, pixel shader {:#x} armed: its next draw dumps its images and buffers", p.ms, p.ps);
+            }
+        }
+    }
+    for (const DrawStamp& d : s.draws) { // note 91
+        if (d.stamp < s.count && d.prev < s.count && ns[d.stamp] >= ns[d.prev]) {
+            const double dms = static_cast<double>(ns[d.stamp] - ns[d.prev]) / 1e6;
+            rec.top_draws.push_back({dms, d.id, d.vs, d.ps, d.count, d.instances});
+            std::scoped_lock cap_lock{capture_mutex};
+            if (!capture_rows.empty() || frame_capture.load(std::memory_order_relaxed)) {
+                capture_draw_ms[d.id] = dms;
+            }
+        }
+    }
+    std::sort(rec.top_draws.begin(), rec.top_draws.end(), [](const GpuDraw& a, const GpuDraw& b) { return a.ms > b.ms; });
+    if (rec.top_draws.size() > 16) {
+        rec.top_draws.resize(16);
+    }
+    if (rec.top.size() > PassesKept) {
+        rec.top.resize(PassesKept);
+    }
+    ++gpu_noted;
+    if (gpu_worst.size() < WorstSubmissions || rec.ms > gpu_worst.back().ms) {
+        gpu_worst.push_back(rec);
+        std::sort(gpu_worst.begin(), gpu_worst.end(), [](const GpuSubmission& a, const GpuSubmission& b) { return a.ms > b.ms; });
+        if (gpu_worst.size() > WorstSubmissions) {
+            gpu_worst.pop_back();
+        }
+    }
+    gpu_recent.push_back(std::move(rec));
+    if (gpu_recent.size() > RecentSubmissions) {
+        gpu_recent.pop_front();
+    }
+}
+
 void TimelineSubmissionLocked(const Submitted& s, const std::vector<u64>& ns) {
     if (!gpu_clock.valid || s.count == 0 || s.segments.empty() || s.count > ns.size()) {
         return;
@@ -1579,7 +2491,7 @@ void TimelineSubmissionLocked(const Submitted& s, const std::vector<u64>& ns) {
         return;
     }
     FrameTimeline::Record(FrameTimeline::GpuCommandBuffer, end - first, GpuToCpuNs(end), s.value);
-    if (StampsLean()) {
+    if (s.lean) {
         TimelineGpuPass(GpuKindSubmission, first, end, s.value);
         return;
     }
@@ -1595,6 +2507,132 @@ void TimelineSubmissionLocked(const Submitted& s, const std::vector<u64>& ns) {
     }
 }
 } // namespace
+
+void SetFrameCapture(bool on) {
+    if (on) {
+        std::scoped_lock lock{capture_mutex};
+        capture_rows = nlohmann::json::array();
+        capture_buffer_index.clear();
+        capture_draw_ms.clear();
+        capture_buffer_bytes = 0;
+        capture_passes.store(0);
+    }
+    frame_capture.store(on, std::memory_order_relaxed);
+}
+bool FrameCaptureOn() {
+    return frame_capture.load(std::memory_order_relaxed);
+}
+void CaptureDrawQueued() {
+    capture_jobs_left.fetch_add(1, std::memory_order_relaxed);
+}
+u64 CaptureJobsLeft() {
+    return capture_jobs_left.load(std::memory_order_relaxed);
+}
+
+u32 NoteCapturedDraw(nlohmann::json row, std::span<const vk::DescriptorBufferInfo> buffers) {
+    if (t_rec->capture_pass == ~0u) {
+        t_rec->capture_pass = capture_passes.fetch_add(1, std::memory_order_relaxed);
+    }
+    nlohmann::json files = nlohmann::json::array();
+    {
+        std::scoped_lock lock{capture_mutex};
+        for (const vk::DescriptorBufferInfo& b : buffers) {
+            if (!b.buffer || b.range == VK_WHOLE_SIZE || b.range == 0) {
+                files.push_back(nullptr);
+                continue;
+            }
+            const auto key = std::make_tuple(static_cast<VkBuffer>(b.buffer), static_cast<u64>(b.offset), static_cast<u64>(b.range));
+            auto it = capture_buffer_index.find(key);
+            if (it == capture_buffer_index.end()) {
+                if (b.range > CaptureBufferMax || capture_buffer_bytes + b.range > CaptureBufferLimit) {
+                    files.push_back("skipped (size limit)");
+                    continue;
+                }
+                const u32 index = static_cast<u32>(capture_buffer_index.size());
+                it = capture_buffer_index.emplace(key, index).first;
+                capture_buffer_bytes += b.range;
+                t_rec->capture_buffers.emplace_back(b.buffer, b.offset, b.range, index);
+            }
+            files.push_back(fmt::format("buffers/b{:05}_{}B.gpu", it->second, b.range));
+        }
+        row["pass"] = t_rec->capture_pass;
+        row["buffer_files"] = std::move(files);
+        capture_rows.push_back(std::move(row));
+    }
+    capture_jobs_left.fetch_sub(1, std::memory_order_relaxed);
+    return t_rec->capture_pass;
+}
+
+void StampDraw(u64 id, u64 vs, u64 ps, u32 count, u32 instances) {
+    if (!t_rec->stamping || t_rec->lean || t_rec->stamp_count + 8 >= MaxStamps) {
+        return;
+    }
+    const u32 prev = t_rec->last_stamp;
+    const u32 stamp = StampLocked(t_rec->current);
+    if (stamp != ~0u && prev != ~0u) {
+        t_rec->draw_stamps.push_back({stamp, prev, id, vs, ps, count, instances});
+    }
+}
+
+nlohmann::json CaptureReport() {
+    std::scoped_lock lock{capture_mutex};
+    nlohmann::json rows = capture_rows;
+    for (auto& r : rows) {
+        if (const auto it = capture_draw_ms.find(r.value("id", 0ull)); it != capture_draw_ms.end()) {
+            r["gpu_ms"] = it->second;
+        }
+    }
+    return {{"note", "frame capture (note 91): every draw of one frame, in the order the game made them; pass = the passNNNN_* files (each attachment after that pass, "
+                     "full size, raw texels: vkb_dump_png.py); buffer_files = the ranges the draw read as the GPU had them after its pass (buffers/); gpu_ms = the draw's GPU "
+                     "time (from the stamp before it in its command buffer); images = the draw's image views (handles)"},
+            {"passes", capture_passes.load()}, {"buffers_written", capture_buffer_index.size()}, {"buffer_mb", static_cast<double>(capture_buffer_bytes) / (1 << 20)},
+            {"draws", rows}};
+}
+
+bool TakeSlowPsArm(u64 ps_hash) {
+    if (armed_count.load(std::memory_order_relaxed) == 0) {
+        return false;
+    }
+    std::scoped_lock lock{arm_mutex};
+    const auto it = std::ranges::find(armed_ps, ps_hash);
+    if (it == armed_ps.end()) {
+        return false;
+    }
+    armed_ps.erase(it);
+    armed_count.fetch_sub(1, std::memory_order_relaxed);
+    dumped_ps.push_back(ps_hash);
+    return true;
+}
+
+nlohmann::json GpuPassReport() {
+    std::scoped_lock lock{stamp_mutex};
+    const u64 now = SteadyNs();
+    const auto one = [&](const GpuSubmission& r) {
+        nlohmann::json passes = nlohmann::json::array();
+        for (const GpuPass& p : r.top) {
+            passes.push_back({{"ms", p.ms}, {"kind", p.kind == 0 ? "depth" : p.kind == 1 ? "color" : "gbuffer"}, {"size", fmt::format("{}x{}", p.width, p.height)},
+                              {"draws", p.draws}, {"colors", p.colors}, {"format", p.format}, {"flags", p.flags}, {"ps", fmt::format("{:016x}", p.ps)}});
+        }
+        nlohmann::json draws = nlohmann::json::array();
+        for (const GpuDraw& d : r.top_draws) {
+            draws.push_back({{"ms", d.ms}, {"draw_id", d.id}, {"vs", fmt::format("{:016x}", d.vs)}, {"ps", fmt::format("{:016x}", d.ps)}, {"count", d.count},
+                             {"instances", d.instances}});
+        }
+        return nlohmann::json{{"seconds_before_the_report", static_cast<double>(now - r.at_ns) / 1e9}, {"timeline_value", r.value}, {"gpu_ms", r.ms}, {"passes", r.passes},
+                              {"dispatch_ms", r.dispatch_ms}, {"dispatch_runs", r.dispatch_runs}, {"slowest_passes", passes}, {"slowest_draws", draws}};
+    };
+    nlohmann::json worst = nlohmann::json::array(), recent = nlohmann::json::array();
+    for (const GpuSubmission& r : gpu_worst) {
+        worst.push_back(one(r));
+    }
+    for (const GpuSubmission& r : gpu_recent) {
+        recent.push_back(one(r));
+    }
+    return {{"note", "debugger mode (Shift+F5 .. freeze): every submission of the frame stream with full GPU stamps; worst = the slowest since debugger mode started, "
+                     "recent = the newest (oldest first). Per submission its GPU ms, dispatch time and its slowest passes (kind, size, draws, ps = pixel shader hash; "
+                     "flags: 1 depth, 2 stencil, 4 depth test, 8 stencil test, 16 depth bounds, 32 depth write). The timeline of the freeze has every pass as well."},
+            {"submissions_noted", gpu_noted}, {"worst", worst}, {"recent", recent}};
+}
 
 std::vector<Stamps> FinishedStamps() {
     std::scoped_lock lock{mutex};
@@ -1636,6 +2674,7 @@ std::vector<Stamps> FinishedStamps() {
         if (capture) {
             TimelineSubmissionLocked(s, r.ns);
         }
+        NoteGpuPassesLocked(s, r.ns);
         static const bool dump = [] { const char* e = std::getenv("TLG_VKB_PASS_DUMP"); return e != nullptr && e[0] == '1'; }();
         static u64 dump_seen = 0;
         static u32 dump_left = 24; // the submissions of about two frames, after 9,000 timed ones (gameplay)
@@ -1748,13 +2787,17 @@ nlohmann::json Report() {
         last["gpu_busy_pct_of_the_window"] = work_last_window_span_ns ? 100.0 * static_cast<double>(work_last_window_total_ns) / static_cast<double>(work_last_window_span_ns) : 0.0;
         last["window_ms"] = static_cast<double>(work_last_window_span_ns) / 1e6;
         work["note"] = "GPU ms per timed submission of the frame stream, by kind of work (timestamps where the kind changes); last_window: the newest 500 finished submissions";
-        work["stamps"] = StampsLean() ? "lean: the total and busy share are right; the whole submission counts as its first kind (TLG_VKB_STAMPS=1 for the split by kind)" : "full";
+        work["stamps"] = StampsForcedFull() ? "full (TLG_VKB_STAMPS=1)" : Core::FrameWalk::DebuggerMode() ? "full (debugger mode)" : "lean: the total and busy share are right; the whole submission counts as its first kind (TLG_VKB_STAMPS=1 or debugger mode for the split by kind)";
         work["timed_submissions"] = work_submits, work["whole_run"] = all, work["last_window"] = last;
     }
     return {{"occlusion", {{"begun", c_q_begun.load()}, {"ended", c_q_ended.load()}, {"seen", c_q_seen.load()}, {"hidden", c_q_hidden.load()},
                            {"first_answers_visible", c_q_first.load()}, {"nested_ignored", c_q_nested.load()}, {"dropped_unanswered", c_q_dropped.load()},
-                           {"ended_by_a_submit", c_q_cut_by_submit.load()}, {"end_without_begin", c_q_unmatched_end.load()}}},
-            {"staging", {{"on", StageOn()}, {"copies", c_staged.load()}, {"mb_copied", c_staged_bytes.load() >> 20}, {"reused_in_a_submission", c_stage_reused.load()}, {"copies_from_the_frame_ring", c_stage_ring.load()},
+                           {"ended_by_a_submit", c_q_cut_by_submit.load()}, {"end_without_begin", c_q_unmatched_end.load()},
+                           {"carried_across_a_submit", c_q_carried.load()}, {"chained_answers", c_q_chained_answers.load()},
+                           {"carry_by_submit", {{"other", c_q_carried_by[0].load()}, {"graphics", c_q_carried_by[1].load()}, {"async_compute", c_q_carried_by[2].load()}}}}},
+            {"copies_in_front_of_a_job", {{"copies", c_copies_first.load()}, {"mb", c_copies_first_mb.load() >> 20}, {"recorded_in_a_run", c_copies_first_in_run.load()}, {"as_a_job_of_their_own", c_copies_first_own_job.load()}}},
+            {"staging", {{"on", StageOn()}, {"copies", c_staged.load()}, {"mb_copied", c_staged_bytes.load() >> 20}, {"reused_in_a_submission", c_stage_reused.load()}, {"merge", StageMergeOn()}, {"reads_inside_a_staged_region", c_stage_covered.load()},
+                          {"copies_that_took_in_overlapping_regions", c_stage_merged.load()}, {"unions_over_the_size_limit", c_stage_merge_too_big.load()}, {"copies_from_the_frame_ring", c_stage_ring.load()},
                          {"mb_from_the_frame_ring", c_stage_ring_bytes.load() >> 20},
                          {"left_in_place_gpu_written", c_stage_written.load()}, {"left_in_place_too_big", c_stage_too_big.load()}, {"waits_for_the_ring", c_stage_waits.load()}}},
             {"recorder", {{"on", RecorderOn()}, {"jobs", c_jobs.load()},
@@ -1769,7 +2812,7 @@ nlohmann::json Report() {
                                t["enqueue_on_producers"] = c_enqueue_ns.load() / 1000000;
                                return t;
                            }()}, {"most_queued", c_jobs_most.load()}, {"producer_waits_queue_full", c_job_waits_full.load()},
-                          {"drains", c_drains.load()}, {"split_submits", c_splits.load()},
+                          {"overlap_census", OverlapCensus::On() ? OverlapCensus::Report() : nlohmann::json{}}, {"hoisted_uploads", {{"on", HoistOn()}, {"hoisted", c_hoisted.load()}, {"mb", c_hoisted_bytes.load() >> 20}, {"in_place", c_hoist_in_place.load()}}}, {"drains", c_drains.load()}, {"splices", c_splices.load()}, {"splice_jobs", c_splice_jobs.load()}, {"splice_waits", c_splice_waits.load()}, {"splice_wait_us", c_splice_wait_us.load()}, {"split_submits", c_splits.load()},
                           {"r4a_recorders_submissions_jobs_transition_jobs_worker_waits_batches", {Recorders(), c_r4a_submissions.load(), c_r4a_jobs.load(), c_r4a_transition_jobs.load(), c_r4a_worker_waits.load(), c_r4a_batches.load()}},
                           {"stage_own_overlap", c_stage_own_overlap.load()},
                           {"drain_wait_ms_mean", c_drains.load() ? static_cast<double>(c_drain_us.load()) / 1e3 / static_cast<double>(c_drains.load()) : 0.0}}},
@@ -1816,7 +2859,7 @@ nlohmann::json Report() {
                  }
                  return j;
              }()},
-            {"barriers", {{"legacy_rule", LegacyBarriers()}, {"full_barriers", FullBarriers()}, {"commands_checked", c_hazard_checks.load()}, {"barriers_for_a_hazard", c_hazard_barriers.load()},
+            {"barriers", {{"legacy_rule", LegacyBarriers()}, {"full_barriers", FullBarriers()}, {"commands_checked", c_hazard_checks.load()}, {"barriers_for_a_hazard", c_hazard_barriers.load()}, {"lantern_waits_skipped_overlap_unknown", {c_quiet_skipped.load(), c_quiet_overlap.load(), c_quiet_unknown.load()}},
                           {"barriers_at_command_buffer_begin", c_begin_barriers.load()}}},
             {"submits", c_submits.load()},
             {"submits_with_nothing_recorded", c_empty_submits.load()},

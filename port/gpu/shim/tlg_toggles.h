@@ -155,13 +155,14 @@ inline std::atomic<std::uint64_t> download_compared_bytes{0}, download_changed_b
 inline std::atomic<std::uint64_t> scene_epoch{0};
 inline std::mutex scene_label_mutex;
 inline std::string scene_label{"(boot)"};
+/// The label is kept always (once per scene change): the open items log names the scene a hit came from (native_debug_server.cpp, RareEvents::OpenItem).
 inline void SetScene(std::string_view label) {
-    if (!write_attrib) {
-        return;
-    }
     {
         std::scoped_lock lock{scene_label_mutex};
         scene_label.assign(label);
+    }
+    if (!write_attrib) {
+        return;
     }
     scene_epoch.fetch_add(1, std::memory_order_release);
 }
@@ -217,9 +218,9 @@ inline std::atomic<std::uint64_t> arena_resident_bytes{0};
 /// tlg (issue #38): arena memory given back on unmap.
 inline std::atomic<std::uint64_t> arena_released{0};
 /// tlg (issue #79): sparse arena bookkeeping for the memory lines at an out-of-memory stop:
-/// arenas alive and the address space they reserve, arenas freed after a migration, device
+/// arenas alive and the address space they reserve, device
 /// memory allocations backing them, sparse binds handed to the driver since the start.
-inline std::atomic<std::uint64_t> arena_live_count{0}, arena_live_bytes{0}, arena_freed_count{0},
+inline std::atomic<std::uint64_t> arena_live_count{0}, arena_live_bytes{0},
     arena_backing_allocs{0}, arena_binds_total{0};
 /// Texture cache region lookups (ForEachImageInRegion) and the images they looked at, for the
 /// memory report: stale images in the page table make every lookup slower.

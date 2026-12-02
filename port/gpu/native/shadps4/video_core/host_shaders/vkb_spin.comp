@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// tlg sensitivity test (TLG_TEST_DELAY_GPU_US, native_test_delay.cpp): one invocation that spins for `cycles` SM clock cycles. Recorded once a frame between two
+// full barriers, so the GPU's frame stream gets a serial step of a known length.
+
+#version 450 core
+#extension GL_ARB_shader_clock : require
+
+layout(local_size_x = 1) in;
+
+layout(push_constant) uniform Params {
+    uint cycles;
+};
+
+void main() {
+    const uint start = clock2x32ARB().x;
+    for (;;) {
+        if (clock2x32ARB().x - start >= cycles) { // (the low word wraps at 2^32 cycles: well above any test length)
+            break;
+        }
+    }
+}

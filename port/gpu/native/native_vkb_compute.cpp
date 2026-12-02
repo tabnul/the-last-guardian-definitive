@@ -1,9 +1,14 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "native/native_vkb_aa.h"
+#include "native/native_vkb_shader_dump.h"
+#include "native/native_framewalk.h"
 #include "native/native_debug_server.h"
 #include "native/native_marker.h"
 #include "native/native_vkb_compute.h"
+#include "native/native_vkb_shader_recipe.h"
+#include "native/native_vkb_shader_store.h"
 #include "native/native_device.h"
 
 #include "native/shadps4/video_core/renderer_vulkan/vk_common.h"
@@ -18,6 +23,8 @@
 #include <memory>
 #include <filesystem>
 #include <mutex>
+#include <map>
+#include <set>
 #include <unordered_set>
 #include <unordered_map>
 #include <vector>
@@ -25,6 +32,7 @@
 #include <nlohmann/json.hpp>
 
 #include "common/logging/log.h"
+#include "tlg_settings.h"
 #include "native/shadps4/core/guest_heap.h"
 #include "native/native_dispatch_inputs.h"
 #include "native/native_draw.h"
@@ -34,6 +42,7 @@
 #include "native/native_vkb_write_window.h"
 #include "native/native_vkb_objects.h"
 #include "native/native_vkb_stream.h"
+#include "native/native_test_delay.h"
 #include "native/native_vkb_util.h"
 #include "native/shadps4/shader_recompiler/backend/bindings.h"
 #include "native/shadps4/shader_recompiler/backend/spirv/emit_spirv.h"
@@ -73,6 +82,7 @@ struct Variant {
     bool has_flat{}, multi_binding{};
     bool async{}; ///< compiled for the async compute context
     bool ok{};
+    u32 grid_x{0}; ///< native replacement module (research section 13): the game's 1x1x1 dispatch runs as grid_x groups (0: as the game asks)
     std::vector<Core::Vkb::WriteWindow::Window> windows; ///< R5 (note 38): per buffer binding, the range one dispatch can write
 };
 
@@ -82,6 +92,171 @@ bool WriteWindowsOn() {
     return on;
 }
 std::atomic<u64> c_window_narrowed{0}, c_window_whole{0}, c_window_empty{0};
+
+/// Wide loops (research section 35; replaces the decompiled module of section 13, removed 2026-11-21): some game compute shaders run as one workgroup that walks a
+/// list with a loop "i = global id; i += workgroup size". Our recompiled module is patched at run time (nothing of the game ships): the step becomes the whole
+/// grid (workgroup size * groups), and the backend dispatches the game's 1x1x1 as WideGrid groups. Each item is still visited once.
+/// Default on since 2026-11-28 (owner picture check OK); TLG_VKB_WIDE_CULL=0 runs the game's loop as it is.
+bool NativeCullOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_WIDE_CULL"); return e == nullptr || e[0] != '0'; }();
+    return on;
+}
+constexpr u32 WideGrid = 64;
+constexpr std::array<u64, 1> WideLoopShaders{0xa3c4525b}; ///< the culling loop (research sections 12, 30-34)
+std::atomic<u64> c_native_cull_modules{0}, c_native_cull_dispatches{0}, c_native_cull_failed{0};
+
+/// The SPIR-V patch: exactly one loop counter `phi = OpIAdd(phi, local size x)` that starts at `workgroup id x * local size x + ...` (our recompiler's global
+/// thread id): its step becomes local size x * the grid's groups. Anything else leaves the module as it is (false).
+bool WidenGridLoop(std::vector<u32>& spv) {
+    constexpr u32 OpEntryPoint = 15, OpExecutionMode = 16, OpTypePointer = 32, OpConstant = 43, OpVariable = 59, OpLoad = 61, OpDecorate = 71,
+                  OpCompositeExtract = 81, OpIAdd = 128, OpIMul = 132, OpPhi = 245;
+    constexpr u32 DecorationBuiltIn = 11, NumWorkgroups = 24, WorkgroupId = 26;
+    if (spv.size() < 5 || spv[0] != 0x07230203u) {
+        return false;
+    }
+    struct Ins {
+        size_t at;
+        u32 op, wc;
+    };
+    std::vector<Ins> ins;
+    for (size_t i = 5; i < spv.size();) {
+        const u32 wc = spv[i] >> 16;
+        if (wc == 0 || i + wc > spv.size()) {
+            return false;
+        }
+        ins.push_back({i, spv[i] & 0xffffu, wc});
+        i += wc;
+    }
+    std::unordered_map<u32, size_t> def;
+    size_t wg_decorate = ~size_t{0}, entry = ~size_t{0};
+    u32 wg_var = 0, entries = 0, local_x = 0;
+    for (size_t k = 0; k < ins.size(); ++k) {
+        const u32* w = &spv[ins[k].at];
+        const u32 op = ins[k].op, wc = ins[k].wc;
+        if (op == OpDecorate && wc >= 4 && w[2] == DecorationBuiltIn) {
+            if (w[3] == WorkgroupId) {
+                wg_var = w[1], wg_decorate = k;
+            } else if (w[3] == NumWorkgroups) {
+                return false; // already uses the grid size: not the shape this patch knows
+            }
+        } else if (op == OpEntryPoint) {
+            ++entries, entry = k;
+        } else if (op == OpExecutionMode && wc >= 6 && w[2] == 17) { // LocalSize
+            local_x = (w[4] == 1 && w[5] == 1) ? w[3] : 0;
+        } else if (op == OpTypePointer && wc >= 4) {
+            def[w[1]] = k;
+        } else if ((op == OpConstant || op == OpVariable || op == OpLoad || op == OpIAdd || op == OpIMul || op == OpCompositeExtract || op == OpPhi) && wc >= 3) {
+            def[w[2]] = k;
+        }
+    }
+    if (wg_var == 0 || entries != 1 || local_x == 0) {
+        return false;
+    }
+    const auto op_of = [&](u32 id) -> const u32* {
+        const auto it = def.find(id);
+        return it == def.end() ? nullptr : &spv[ins[it->second].at];
+    };
+    const auto is_op = [&](const u32* w, u32 op) { return w != nullptr && (w[0] & 0xffffu) == op; };
+    const auto is_local_x = [&](u32 id) {
+        const u32* c = op_of(id);
+        return is_op(c, OpConstant) && (c[0] >> 16) == 4 && c[3] == local_x;
+    };
+    // the start: workgroup id x * local size x + (something): each group starts at its own items, so a wider step visits every item once
+    const auto starts_at_group = [&](u32 id) {
+        const u32* a = op_of(id);
+        if (!is_op(a, OpIAdd)) {
+            return false;
+        }
+        for (const u32 term : {a[3], a[4]}) {
+            const u32* m = op_of(term);
+            if (!is_op(m, OpIMul)) {
+                continue;
+            }
+            for (int s = 0; s < 2; ++s) {
+                const u32 x = s == 0 ? m[3] : m[4], c = s == 0 ? m[4] : m[3];
+                const u32* e = op_of(x);
+                if (!is_local_x(c) || !is_op(e, OpCompositeExtract) || (e[0] >> 16) != 5 || e[4] != 0) {
+                    continue;
+                }
+                const u32* l = op_of(e[3]);
+                if (is_op(l, OpLoad) && l[3] == wg_var) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    const auto wg_it = def.find(wg_var);
+    if (wg_it == def.end() || ins[wg_it->second].op != OpVariable) {
+        return false;
+    }
+    const size_t var_k = wg_it->second;
+    const u32 ptr_type = spv[ins[var_k].at + 1];
+    const u32* ptr = op_of(ptr_type);
+    if (!is_op(ptr, OpTypePointer) || ptr[2] != 1) { // Input
+        return false;
+    }
+    const u32 vec_type = ptr[3];
+    size_t add_k = ~size_t{0};
+    u32 add_slot = 0, step_const = 0;
+    for (size_t k = 0; k < ins.size(); ++k) {
+        if (ins[k].op != OpPhi || ins[k].wc != 7) { // a counter: one start value, one step value
+            continue;
+        }
+        const u32* w = &spv[ins[k].at];
+        for (int j = 0; j < 2; ++j) {
+            const u32 step_id = w[3 + 2 * j], start_id = w[3 + 2 * (1 - j)];
+            const u32* a = op_of(step_id);
+            if (!is_op(a, OpIAdd) || (a[0] >> 16) != 5) {
+                continue;
+            }
+            const u32 slot = a[3] == w[2] ? 4 : a[4] == w[2] ? 3 : 0;
+            if (slot == 0 || !is_local_x(a[slot])) {
+                continue;
+            }
+            if (!starts_at_group(start_id)) {
+                return false; // a loop by the local size that does not start at the group's items: widening it would visit items twice
+            }
+            if (add_k != ~size_t{0}) {
+                return false; // two such loops: not the shape this patch knows
+            }
+            add_k = def[step_id], add_slot = slot, step_const = a[slot];
+        }
+    }
+    if (add_k == ~size_t{0}) {
+        return false;
+    }
+    const u32 uint_type = spv[ins[add_k].at + 1];
+    const u32 bound = spv[3];
+    const u32 nwg = bound, ld = bound + 1, ex = bound + 2, mul = bound + 3;
+    std::vector<u32> out(spv.begin(), spv.begin() + 5);
+    out[3] = bound + 4;
+    out.reserve(spv.size() + 24);
+    for (size_t k = 0; k < ins.size(); ++k) {
+        const u32* w = &spv[ins[k].at];
+        if (k == entry) {
+            out.push_back(((ins[k].wc + 1) << 16) | OpEntryPoint);
+            out.insert(out.end(), w + 1, w + ins[k].wc);
+            out.push_back(nwg); // the interface lists every input
+            continue;
+        }
+        if (k == add_k) {
+            out.insert(out.end(), {(4u << 16) | OpLoad, vec_type, ld, nwg, (5u << 16) | OpCompositeExtract, uint_type, ex, ld, 0u, (5u << 16) | OpIMul, uint_type, mul, ex, step_const});
+            const size_t at = out.size();
+            out.insert(out.end(), w, w + ins[k].wc);
+            out[at + add_slot] = mul; // the step: the whole grid
+            continue;
+        }
+        out.insert(out.end(), w, w + ins[k].wc);
+        if (k == wg_decorate) {
+            out.insert(out.end(), {(4u << 16) | OpDecorate, nwg, DecorationBuiltIn, NumWorkgroups});
+        } else if (k == var_k) {
+            out.insert(out.end(), {(4u << 16) | OpVariable, ptr_type, nwg, 1u});
+        }
+    }
+    spv = std::move(out);
+    return true;
+}
 
 std::mutex mutex;
 std::unordered_map<u64, std::unique_ptr<Variant>> variants; ///< by variant key
@@ -218,21 +393,11 @@ bool Ready() {
     }
     instance = &Core::Vkb::Device::Instance();
     profile = Core::Vkb::Device::Profile();
+    Core::Vkb::ShaderStore::Open(profile); // TLG_VKB_SHADER_PREBUILD (no-op when off)
     pools = std::make_unique<VkbShader::Pools>();
     Stream::Init(*instance);
+    Core::Vkb::Aa::Init(*instance);
     return true;
-}
-
-vk::ImageViewType ViewTypeOf(VkbAmdGpu::ImageType type) {
-    switch (type) {
-    case VkbAmdGpu::ImageType::Color1D: return vk::ImageViewType::e2D; // note 41: the module declares 1D images as 2D
-    case VkbAmdGpu::ImageType::Color1DArray: return vk::ImageViewType::e2DArray;
-    case VkbAmdGpu::ImageType::Color2DArray:
-    case VkbAmdGpu::ImageType::Color2DMsaaArray: return vk::ImageViewType::e2DArray;
-    case VkbAmdGpu::ImageType::Color3D: return vk::ImageViewType::e3D;
-    case VkbAmdGpu::ImageType::Cube: return vk::ImageViewType::eCube;
-    default: return vk::ImageViewType::e2D;
-    }
 }
 
 /// Compiles the variant of the shader bound at `ctx` (mutex held)
@@ -286,7 +451,21 @@ void Compile(u64 ctx, u64 shader, Variant& v) {
     v.info->pgm_base = params.Base();
     VkbShader::Backend::Bindings binding{};
     std::vector<u32> spv;
-    {
+    // TLG_VKB_SHADER_MEMO / TLG_VKB_SHADER_PREBUILD (shader store): a program translated before with the same inputs, in this session (or an earlier one, on disk), is taken from the store, with
+    // its write windows (they also depend on the local size, the salt); the debug census works on the translated program, so with it on every program is translated
+    namespace Store = Core::Vkb::ShaderStore;
+    const Store::Mode store_mode = Core::Vkb::FlatCensus::On() ? Store::Mode::Off : Store::GetMode();
+    if (Core::Vkb::FlatCensus::On() && Store::GetMode() != Store::Mode::Off) {
+        Store::NoteBypass();
+    }
+    const VkbShader::RuntimeInfo runtime_in = runtime;
+    const Store::Inputs store_in{.params = params, .runtime = runtime_in, .start = binding, .salt = v.program.num_thread_x.full};
+    Store::Translation stored;
+    const bool found = store_mode != Store::Mode::Off && Store::Find(store_in, stored);
+    if (!found || store_mode == Store::Mode::Check) {
+        // TLG_VKB_SHADER_RECIPES: a program the store lacks also keeps its recipe (the guest memory the translation reads, recorded on this thread)
+        Core::Vkb::ShaderRecipe::Recording recording{!found && store_mode != Store::Mode::Off && Store::OnDisk() && Core::Vkb::ShaderRecipe::On()};
+        const u64 translate_t0 = NowNs();
         const auto program = VkbShader::TranslateProgram(params.code, *pools, *v.info, runtime, profile);
         if (v.info->translation_failed) {
             c_failed_translation.fetch_add(1, std::memory_order_relaxed);
@@ -294,6 +473,8 @@ void Compile(u64 ctx, u64 shader, Variant& v) {
             return;
         }
         spv = VkbShader::Backend::SPIRV::EmitSPIRV(profile, runtime, program, binding);
+        // (2026-11-21: the native parallel culling module for 0xa3c4525b was removed: it was decompiled from the game's shader and must not ship. To come back
+        // made at run time from the player's own game files (a SPIR-V patch of the recompiled module: start = global id, stride = the whole grid).)
         // debug (tint hunt, 2026-11-16): TLG_VKB_DUMP_SPV=<shader hashes, hex, comma separated> writes each variant's module to log/vkb_spv/cs_<hash>_<n>.spv (compare with the
         // fork renderer's TLG_DUMP_SHADERS=1 dumps)
         static const std::vector<u64> dump_spv = [] { // comma separated hashes
@@ -306,7 +487,7 @@ void Compile(u64 ctx, u64 shader, Variant& v) {
                         break;
                     }
                     out.push_back(h);
-                    p = *end == ',' ? end + 1 : end;
+                    p = (*end == ',' || *end == '+') ? end + 1 : end;
                 }
             }
             return out;
@@ -333,9 +514,33 @@ void Compile(u64 ctx, u64 shader, Variant& v) {
                                    : std::string{});
             }
         }
+        if (!found) {
+            Store::NoteBuild(params.hash, static_cast<u32>(VkbShader::HwStage::Compute));
+            if (store_mode != Store::Mode::Off && Store::Keep(store_in, profile, *v.info, runtime, binding, spv, v.windows, NowNs() - translate_t0)) {
+                recording.Take(store_in, *v.info, v.program.num_thread_x.full);
+            }
+        }
+    }
+    if (found && (store_mode != Store::Mode::Check || Store::Same(store_in, stored, *v.info, runtime, binding, spv, v.windows))) {
+        v.info = std::move(stored.info);
+        runtime = stored.runtime;
+        binding = stored.end;
+        spv = std::move(stored.spv);
+        v.windows = std::move(stored.windows);
+    }
+    if (NativeCullOn() && std::ranges::find(WideLoopShaders, v.info->pgm_hash & 0xffffffffull) != WideLoopShaders.end()) {
+        // section 35: patched after the store (the store keeps the plain translation)
+        if (WidenGridLoop(spv)) {
+            v.grid_x = WideGrid;
+            c_native_cull_modules.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            c_native_cull_failed.fetch_add(1, std::memory_order_relaxed);
+            LOG_WARNING(Render_Vulkan, "vkb wide loop: shader {:#x} does not have the loop shape, left as it is", v.info->pgm_hash);
+        }
     }
     const vk::Device device = instance->GetDevice();
     v.module = VkbVulkan::CompileSPV(spv, device);
+    Core::Vkb::ShaderDump::Keep(v.async ? Core::Vkb::ShaderDump::Stage::AsyncCompute : Core::Vkb::ShaderDump::Stage::Compute, v.info->pgm_hash, spv, params.code); // note 89
     // our layout: the module's ABI (storage buffers, then images, then samplers; one push-descriptor set; the push data block)
     u32 index = 0;
     boost::container::small_vector<vk::DescriptorSetLayoutBinding, 32> bindings;
@@ -399,7 +604,7 @@ void Compile(u64 ctx, u64 shader, Variant& v) {
     for (const auto& image : v.info->images) {
         const Source s = SourceOf(image.sharp_fetch, flat, false, false);
         v.images.push_back(s);
-        v.image_types.push_back(ViewTypeOf(image.GetSharp(*v.info).GetHostViewType(image.is_array)));
+        v.image_types.push_back(Core::Vkb::ModuleViewType(image.GetSharp(*v.info).GetHostViewType(image.is_array)));
         (s.cls == Source::Class::Slot ? c_img_slot : c_img_unmapped).fetch_add(1, std::memory_order_relaxed);
     }
     for (const auto& sampler : v.info->samplers) {
@@ -503,8 +708,189 @@ void FrameDumpDispatch(u64 ctx, const Variant& v, std::vector<std::pair<u64, std
     }
 }
 
+
+/// Lantern census (debug, TLG_VKB_LANTERN_CENSUS=1): the four particle shaders tabnul's lantern change skips the waits between (0x1171c360, 0xa4f2ed2d, 0x82c47ba4,
+/// 0x7a83ef95; note 38: data-indexed read-modify-write). For an exact rule (a wait only where two dispatches really touch the same entries) the CPU must be able to read
+/// each dispatch's index data before it runs. Per (shader, binding): binds, written by the shader, kept on our device (the CPU's copy is stale), overlapping a range some
+/// compute dispatch wrote earlier (GPU-written), CPU-readable (none of these). Plus a binary dump of the first dispatches (log/lantern_census.bin): per dispatch its
+/// shader, groups, the first 128 dwords of its constant buffer 0 and every read-only binding that is CPU-readable (its first 64 KB), for an offline overlap check.
+namespace {
+constexpr std::array<u64, 4> LanternShaders{0x1171c360, 0xa4f2ed2d, 0x82c47ba4, 0x7a83ef95};
+bool LanternCensusOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_LANTERN_CENSUS"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
+struct LanternStat {
+    u64 binds{}, written{}, on_device{}, gpu_written{}, cpu_readable{}, size_max{};
+    u32 kind{}, slot{};
+};
+std::mutex lantern_mutex;
+std::map<std::pair<u64, u32>, LanternStat> lantern_stats;
+struct WrittenRange {
+    u64 begin, end, submit;
+};
+std::vector<WrittenRange> lantern_written; ///< ranges compute dispatches wrote (any shader), newest last, kept 8 submits
+u64 lantern_dispatches = 0, lantern_dumped = 0, lantern_bytes = 0;
+std::set<std::pair<u64, u64>> lantern_snaps; ///< (submit, address) already written
+std::vector<std::pair<u64, u64>> lantern_state; ///< the ranges the lantern shaders write (their particle state)
+std::map<std::string, u64> lantern_readers; ///< other shaders that read those ranges: 'cs <hash> b<binding>' / 'draw vs <hash> ps <hash> s<stage> slot <n>'
+u64 lantern_hit_base = 0; ///< the state range the last hit fell in
+bool LanternStateHit(u64 address, u64 size) {
+    for (const auto& [b, e] : lantern_state) {
+        if (b < address + size && address < e) {
+            lantern_hit_base = b;
+            return true;
+        }
+    }
+    return false;
+}
+std::FILE* lantern_file = nullptr;
+void LanternNote(u64 hash, const Variant& v, const boost::container::small_vector<std::pair<u64, u64>, 16>& guest_of, u32 x, u32 y, u32 z) {
+    const u64 submit = Core::Vkb::GraphicsSubmits();
+    const bool lantern = std::find(LanternShaders.begin(), LanternShaders.end(), hash) != LanternShaders.end();
+    std::scoped_lock lock{lantern_mutex};
+    // every dispatch's written ranges (the GPU-written check)
+    while (!lantern_written.empty() && lantern_written.front().submit + 8 < submit) {
+        lantern_written.erase(lantern_written.begin());
+    }
+    if (lantern_written.size() > 200000) {
+        lantern_written.erase(lantern_written.begin(), lantern_written.begin() + 100000);
+    }
+    if (!lantern) {
+        for (u32 i = 0; i < guest_of.size() && i < v.info->buffers.size(); ++i) {
+            if (v.info->buffers[i].is_written && guest_of[i].first != 0) {
+                lantern_written.push_back({guest_of[i].first, guest_of[i].first + guest_of[i].second, submit});
+            }
+            if (guest_of[i].first != 0 && LanternStateHit(guest_of[i].first, guest_of[i].second)) {
+                ++lantern_readers[fmt::format("cs {:#x} b{}{} reads {:#x}+{:#x} (state {:#x})", hash, i, v.info->buffers[i].is_written ? " W" : "", guest_of[i].first, guest_of[i].second, lantern_hit_base)];
+            }
+        }
+        return;
+    }
+    ++lantern_dispatches;
+    const bool dump = lantern_dumped < 40000;
+    if (dump && lantern_file == nullptr) {
+        const auto path = Common::FS::GetUserPath(Common::FS::PathType::LogDir) / "lantern_census.bin";
+        lantern_file = std::fopen(path.string().c_str(), "wb");
+    }
+    std::vector<u8> record;
+    const auto put = [&](const void* p, size_t n) { record.insert(record.end(), static_cast<const u8*>(p), static_cast<const u8*>(p) + n); };
+    if (dump) {
+        const u32 magic = 0x4c414e54; // 'LANT'
+        put(&magic, 4);
+        put(&submit, 8);
+        put(&hash, 8);
+        put(&x, 4), put(&y, 4), put(&z, 4);
+    }
+    u32 cb0_binding = ~0u;
+    for (u32 i = 0; i < v.buffers.size() && i < guest_of.size() && i < v.info->buffers.size(); ++i) {
+        const Source& src = v.buffers[i];
+        const bool written = v.info->buffers[i].is_written;
+        const u64 address = guest_of[i].first, size = guest_of[i].second;
+        LanternStat& s = lantern_stats[{hash, i}];
+        s.kind = src.cls == Source::Class::Slot ? src.kind : 100 + static_cast<u32>(src.cls);
+        s.slot = src.slot;
+        ++s.binds;
+        s.size_max = std::max(s.size_max, size);
+        if (src.cls == Source::Class::Slot && src.kind == 3 && src.slot == 0) {
+            cb0_binding = i;
+        }
+        if (written) {
+            ++s.written;
+        }
+        bool on_device = false, gpu_written = false;
+        if (address != 0 && size != 0) {
+            on_device = Core::Vkb::BufferOnDevice(address, size);
+            for (const WrittenRange& r : lantern_written) {
+                if (r.begin < address + size && address < r.end) {
+                    gpu_written = true;
+                    break;
+                }
+            }
+        }
+        s.on_device += on_device ? 1 : 0;
+        s.gpu_written += gpu_written ? 1 : 0;
+        const bool readable = !written && !on_device && !gpu_written && address != 0 && size != 0;
+        s.cpu_readable += readable ? 1 : 0;
+        if (written && address != 0) {
+            lantern_written.push_back({address, address + size, submit});
+            if (std::find(lantern_state.begin(), lantern_state.end(), std::pair<u64, u64>{address, address + size}) == lantern_state.end()) {
+                lantern_state.push_back({address, address + size});
+            }
+        }
+    }
+    if (dump) {
+        std::array<u32, 128> cb0{};
+        if (cb0_binding == ~0u && !guest_of.empty() && guest_of[0].first != 0 && guest_of[0].second <= 4096) {
+            cb0_binding = 0;
+        }
+        if (cb0_binding != ~0u && guest_of[cb0_binding].first != 0) {
+            const u64 n = std::min<u64>(guest_of[cb0_binding].second, sizeof(cb0));
+            std::memcpy(cb0.data(), reinterpret_cast<const void*>(guest_of[cb0_binding].first), n);
+        }
+        put(cb0.data(), sizeof(cb0));
+        u32 count = 0;
+        for (u32 i = 0; i < guest_of.size() && i < v.info->buffers.size(); ++i) {
+            count += i != cb0_binding && guest_of[i].first != 0 ? 1 : 0;
+        }
+        put(&count, 4);
+        for (u32 i = 0; i < guest_of.size() && i < v.info->buffers.size(); ++i) {
+            if (i == cb0_binding || guest_of[i].first == 0) {
+                continue;
+            }
+            const u64 address = guest_of[i].first, size = guest_of[i].second;
+            const u32 written = v.info->buffers[i].is_written ? 1 : 0;
+            const u32 device = Core::Vkb::BufferOnDevice(address, size) ? (Core::Vkb::BufferGpuWrites(address, size) ? 1u : 2u) : 0u;
+            put(&i, 4), put(&address, 8), put(&size, 8), put(&written, 4), put(&device, 4);
+            // a CPU-readable buffer's bytes once per submission (up to 8 MB; the file stops at 768 MB)
+            if (!written && device != 1 && lantern_snaps.insert({submit, address}).second && lantern_bytes < (768ull << 20)) {
+                const u32 bytes = static_cast<u32>(std::min<u64>(size, 8ull << 20));
+                std::vector<u8> snap;
+                const u32 smagic = 0x534e4150; // 'SNAP'
+                snap.insert(snap.end(), reinterpret_cast<const u8*>(&smagic), reinterpret_cast<const u8*>(&smagic) + 4);
+                snap.insert(snap.end(), reinterpret_cast<const u8*>(&submit), reinterpret_cast<const u8*>(&submit) + 8);
+                snap.insert(snap.end(), reinterpret_cast<const u8*>(&address), reinterpret_cast<const u8*>(&address) + 8);
+                snap.insert(snap.end(), reinterpret_cast<const u8*>(&bytes), reinterpret_cast<const u8*>(&bytes) + 4);
+                snap.insert(snap.end(), reinterpret_cast<const u8*>(address), reinterpret_cast<const u8*>(address) + bytes);
+                if (lantern_file != nullptr) {
+                    std::fwrite(snap.data(), 1, snap.size(), lantern_file);
+                }
+                lantern_bytes += snap.size();
+            }
+        }
+        if (lantern_file != nullptr) {
+            std::fwrite(record.data(), 1, record.size(), lantern_file);
+            if (++lantern_dumped % 500 == 0 || lantern_dumped == 40000) {
+                std::fflush(lantern_file);
+            }
+        }
+    }
+    if (lantern_dispatches % 3000 == 1) {
+        std::string text;
+        for (const auto& [key, s] : lantern_stats) {
+            text += fmt::format(" | {:#x} b{} k{} s{}: binds {} written {} device {} gpu_written {} cpu_readable {} max {}B", key.first, key.second, s.kind, s.slot, s.binds,
+                                s.written, s.on_device, s.gpu_written, s.cpu_readable, s.size_max);
+        }
+        for (const auto& [name, n] : lantern_readers) {
+            text += fmt::format(" || reader {}: {}", name, n);
+        }
+        LOG_WARNING(Render_Vulkan, "lantern census: {} dispatches, {} dumped{}", lantern_dispatches, lantern_dumped, text);
+    }
+}
+} // namespace
+/// Lantern census: a draw's buffer view reads the lantern shaders' particle state (called by the graphics side)
+void LanternDrawReadImpl(u64 address, u64 size, u64 vs_hash, u64 ps_hash, u32 stage, u32 slot) {
+    std::scoped_lock lock{lantern_mutex};
+    if (LanternStateHit(address, size)) {
+        ++lantern_readers[fmt::format("draw vs {:#x} ps {:#x} s{} slot {} reads {:#x}+{:#x} (state {:#x})", vs_hash, ps_hash, stage, slot, address, size, lantern_hit_base)];
+    }
+}
 void Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_address) {
-    if (Core::Vkb::FillReadersOn()) {
+    if (v.grid_x != 0 && indirect_address == 0 && x == 1 && y == 1 && z == 1) {
+        x = v.grid_x;
+        c_native_cull_dispatches.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (Core::Vkb::FillReadersOn() || Core::Vkb::R3dTraceSize() != 0) {
         Core::Vkb::CensusTag((1ull << 63) | shader); // note 49 census: compute, the engine's shader id
     }
     if (v.multi_binding) {
@@ -514,6 +900,7 @@ void Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
     const u64 t0 = DispatchTimesOn() ? NowNs() : 0; // note 60: no clock reads per dispatch with the timers off
     const u64 alignment = instance->StorageMinAlignment();
     VkbShader::PushData push{};
+    TlgSettings::LeafAoLive(push.xoffset, push.yoffset); // the leaf ambient occlusion pass reads them (PushData::LeafAoStrengthIndex/RadiusIndex)
     boost::container::small_vector<vk::DescriptorBufferInfo, 16> buffer_infos;
     boost::container::small_vector<vk::DescriptorImageInfo, 16> image_infos;
     boost::container::small_vector<vk::WriteDescriptorSet, 32> writes;
@@ -538,6 +925,39 @@ void Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
         stageable.back() = !w.device && !v.info->buffers[index].is_written ? 1 : 0;
         uses.push_back(Stream::BufferUse(w.buffer, w.offset, size, v.info->buffers[index].is_written));
         Core::Vkb::NoteBind(0, w, size, v.info->buffers[index].is_written);
+        if (Core::Vkb::R3dTraceSize() != 0 && size == Core::Vkb::R3dTraceSize()) { // debug R3d trace: the traced buffer bound to a compute shader
+            static std::mutex last_mutex;
+            static std::map<std::pair<u64, u32>, std::pair<u64, u64>> last; // (shader, binding) -> (address, binds)
+            bool changed = false;
+            u64 count = 0;
+            {
+                std::scoped_lock lock{last_mutex};
+                auto& [a, c] = last[{shader, index}];
+                changed = a != address;
+                a = address;
+                count = ++c;
+            }
+            if (changed || count % 10 == 0) {
+                LOG_WARNING(Render_Vulkan, "vkb R3d trace: compute {:#x} binding {} at {:#x} ({} bytes): written {}, device copy {}, bind #{} submit {}", shader, index, address, size,
+                            v.info->buffers[index].is_written, w.device, count, Core::Vkb::GraphicsSubmits());
+            }
+            // the input's device copy as the dispatch sees it, at a few of its binds after a first-bind copy (its 3rd, 30th and 300th bind of that buffer)
+            static std::unordered_map<u64, u32> binds_of;
+            static std::mutex binds_mutex;
+            u32 n = 0;
+            {
+                std::scoped_lock lock{binds_mutex};
+                n = ++binds_of[address];
+            }
+            static const bool dump_on = [] { const char* e = std::getenv("TLG_VKB_R3D_DUMP"); return e != nullptr && e[0] == '1'; }();
+            if (dump_on && !v.info->buffers[index].is_written && w.device && (n == 3 || n == 30 || n == 300)) {
+                const Core::Vkb::BufferWindow dw = w;
+                const u64 bytes = size, at = address, submit = Core::Vkb::GraphicsSubmits();
+                Stream::Defer(Stream::Work::Other, [dw, bytes, at, n, submit](vk::CommandBuffer cmd) {
+                    Core::Vkb::DumpBuffer(cmd, dw.buffer, dw.offset, bytes, fmt::format("r3d/{:x}_s{}_dev_bind{}", at, submit, n));
+                });
+            }
+        }
         return true;
     };
     const auto bind_range = [&](u32 index, u64 address, u64 size) {
@@ -581,8 +1001,10 @@ void Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
         }
         const bool view = (src.kind == 1 && (Rd<u32>(object, 0x44) == 1 || Rd<u32>(object, 0x44) == 0xb)) || (src.kind == 4 && Rd<u32>(object, 0x44) == 1);
         const u64 buffer = view ? Rd<u64>(object, 0x30) : 0;
-        const u64 size = buffer != 0 ? Rd<u32>(buffer, 0x180) : 0;
-        return size != 0 && Core::Vkb::BufferOfObject(buffer, 0, size, w) && bind_window(index, Rd<u64>(buffer, 0x30), size, w);
+        const u64 bytes = buffer != 0 ? Rd<u32>(buffer, 0x180) : 0;
+        u64 offset = 0, size = bytes; // api-contract.md V4 / review A6: the view's own range of its buffer (SRV kind 1, UAV kind 4)
+        Core::Vkb::ViewRange(object, src.kind == 1, buffer, bytes, offset, size);
+        return bytes != 0 && Core::Vkb::BufferOfObject(buffer, offset, size, w) && bind_window(index, Rd<u64>(buffer, 0x30) + offset, size, w);
     };
     for (u32 i = 0; i < v.buffers.size(); ++i) {
         const Source& src = v.buffers[i];
@@ -636,6 +1058,32 @@ void Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
             return;
         }
     }
+    if (LanternCensusOn() && v.info) {
+        LanternNote(v.info->pgm_hash, v, guest_of, x, y, z);
+    }
+    // lantern waits, exact rule: the records this dispatch processes (constant buffer binding 0: count at dword 104, first at 106; thread i takes record first + i while
+    // i < count) and the particle slot each names (binding 1, the CPU-written emitter records of 60 dwords: slot at dword 6); all four shaders have this layout
+    Stream::LanternFootprint lantern{};
+    if (v.info && Stream::IsLanternShader(v.info->pgm_hash) && guest_of.size() >= 2 && v.buffers.size() >= 2 && v.buffers[0].cls == Source::Class::Slot && v.buffers[0].kind == 3 &&
+        v.buffers[1].cls == Source::Class::Slot && v.buffers[1].kind == 1 && guest_of[0].first != 0 && guest_of[0].second >= 107 * 4 && guest_of[1].first != 0 && indirect_address == 0) {
+        const u32 count = *reinterpret_cast<const u32*>(guest_of[0].first + 104 * 4);
+        const u32 first = *reinterpret_cast<const u32*>(guest_of[0].first + 106 * 4);
+        const u32 n = count; // (every record the guard lets through: a superset of what the threads reach, so the footprint is never too small)
+        bool ok = n <= 4096 && (static_cast<u64>(first) + n) * 240 <= guest_of[1].second;
+        for (u32 g = 0; ok && g < n; ++g) {
+            const u32 slot = *reinterpret_cast<const u32*>(guest_of[1].first + (static_cast<u64>(first + g) * 60 + 6) * 4);
+            if (slot == 0) {
+                continue;
+            }
+            if (lantern.slot_count == lantern.slots.size()) {
+                ok = false; // more slots than the footprint holds: keep the wait
+                break;
+            }
+            lantern.slots[lantern.slot_count++] = slot;
+        }
+        lantern.known = ok;
+        lantern.record_begin = first, lantern.record_end = first + n;
+    }
     if (WriteWindowsOn() && !v.windows.empty()) {
         const auto read_cb = [&](u32 binding, u32 index, u64& out) {
             if (binding >= guest_of.size() || guest_of[binding].first == 0 || (static_cast<u64>(index) + 1) * 4 > guest_of[binding].second) {
@@ -681,11 +1129,13 @@ void Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
     }
     // samplers: ours from the engine sampler's description
     boost::container::small_vector<vk::DescriptorImageInfo, 8> sampler_infos;
+    const Core::Vkb::Aa::SamplerLook look = Core::Vkb::Aa::LookFor(0); // issue 42: compute gets the anisotropy setting, never the scene bias (their rule)
     for (u32 si = 0; si < v.samplers.size(); ++si) {
         const Source& src = v.samplers[si];
         const u64 object = src.cls == Source::Class::Slot ? SlotObject(ctx, src.kind, src.slot, v.async) : 0;
         const bool compare = si < v.info->samplers.size() && v.info->samplers[si].is_depth;
-        const vk::Sampler sampler = object != 0 ? Core::Vkb::SamplerFor(object, compare) : vk::Sampler{};
+        const Core::Vkb::Aa::SamplerLook own = Core::Vkb::Aa::ForSampler(look, compare);
+        const vk::Sampler sampler = object != 0 ? Core::Vkb::SamplerFor(object, compare, own.bias_q, own.aniso) : vk::Sampler{};
         if (!sampler) {
             c_skip_sampler.fetch_add(1, std::memory_order_relaxed);
             return;
@@ -707,26 +1157,39 @@ void Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
     for (u32 i = 0; i < image_infos.size(); ++i) {
         image_types.push_back(v.info->images[i].is_written ? vk::DescriptorType::eStorageImage : vk::DescriptorType::eSampledImage);
     }
-    // the async context's append / consume counters that start at a value: our GDS gets it in front of the dispatch (the engine's DMA packet on the console)
-    if (v.async) {
+    // append / consume counters that start at a value: our GDS gets it in front of the dispatch (the engine's DMA packet on the console). Both contexts do it:
+    // the async one (PrepareDispatch 0246f8e0: GDS base ctx + 0x22f8, UAVs + 0x2118, initial counts + 0x2158, cleared to -1 once written) and the device context
+    // (api-contract.md W7, FUN_0247dad0: GDS base ctx + 0x130b8, UAVs + 0x2098, initial counts + 0x20d8, written before every dispatch until the UAVs are set again)
+    {
         const u64 shader_obj = shader;
-        const u32 counter_base = Rd<u32>(ctx, 0x22f8);
-        for (u32 mask = Rd<u32>(shader_obj, 0x100), index = 0; mask != 0; mask >>= 1, ++index) {
+        const u32 counter_base = Rd<u32>(ctx, v.async ? 0x22f8 : 0x130b8);
+        const u64 uavs = v.async ? 0x2118 : 0x2098, inits = v.async ? 0x2158 : 0x20d8;
+        for (u32 mask = Rd<u32>(shader_obj, 0x100), index = 0; mask != 0 && index < 8; mask >>= 1, ++index) {
             if ((mask & 1) == 0) {
                 continue;
             }
-            const u64 view = Rd<u64>(ctx, 0x2118 + index * 8);
+            const u64 view = Rd<u64>(ctx, uavs + index * 8);
             if (view == 0 || !IsHeapPointer(view) || Rd<u32>(view, 0x44) != 1 || (Rd<u8>(view, 0x50) & 2) == 0) {
                 continue;
             }
-            if (const u32 init = Rd<u32>(ctx, 0x2158 + index * 4); init != 0xffffffffu && counter_base + index * 4ull + 4 <= (64u << 10)) {
+            if (const u32 init = Rd<u32>(ctx, inits + index * 4); init != 0xffffffffu && counter_base + index * 4ull + 4 <= (64u << 10)) {
                 gds_inits.push_back({counter_base + index * 4ull, init});
                 c_gds_inits.fetch_add(1, std::memory_order_relaxed);
             }
         }
     }
-    static std::unordered_map<u64, bool> logged_shaders;
-    if (const u64 sid = Rd<u64>(shader, 0x10); !logged_shaders[sid]) {
+    // api-contract.md W7 census (debug): device dispatches with a counter UAV
+    if (!v.async && Core::Vkb::ContractCensusOn()) {
+        for (u32 index = 0; index < 8; ++index) {
+            const u64 view = Rd<u64>(ctx, 0x2098 + index * 8);
+            if (view != 0 && IsHeapPointer(view) && Rd<u32>(view, 0x44) == 1 && (Rd<u8>(view, 0x50) & 2) != 0) {
+                Core::Vkb::ContractNote(Rd<u32>(ctx, 0x20d8 + index * 4) != 0xffffffffu ? "W7 device dispatch with a counter UAV and an initial count"
+                                                                                          : "W7 device dispatch with a counter UAV, count kept");
+            }
+        }
+    }
+    static std::unordered_map<u64, bool> logged_shaders; // a developer dump (Vkb::DevLog): what each new shader binds; the shaders are counted at their first variant
+    if (const u64 sid = Rd<u64>(shader, 0x10); DevLog::On() && !logged_shaders[sid]) {
         logged_shaders[sid] = true;
         std::string text;
         for (u32 i = 0; i < v.buffers.size(); ++i) {
@@ -743,7 +1206,7 @@ void Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
             const u64 object = v.samplers[i].cls == Source::Class::Slot ? SlotObject(ctx, v.samplers[i].kind, v.samplers[i].slot, v.async) : 0;
             text += fmt::format(" s{}[s{} {}{}]", i, v.samplers[i].slot, Core::Vkb::DescribeSampler(object), v.info->samplers[i].is_depth ? " cmp" : ""); // note 41
         }
-        LOG_WARNING(Render_Vulkan, "vkb bindings: shader {} hash {:#x} groups {}x{}x{} lds {} B:{}", sid, v.info->pgm_hash, x, y, z, v.program.SharedMemSize(), text);
+        LOG_INFO(Render_Vulkan, "vkb bindings: shader {} hash {:#x} groups {}x{}x{} lds {} B:{}", sid, v.info->pgm_hash, x, y, z, v.program.SharedMemSize(), text);
     }
     // V4g: the commands, on the recording thread (in the order of the engine's calls)
     static const bool no_barrier = [] { const char* e = std::getenv("TLG_VKB_NO_DISPATCH_BARRIER"); return e != nullptr && e[0] == '1'; }(); // kill-experiment
@@ -781,19 +1244,32 @@ void Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
     }
     const bool dump_buffers = !dump_views.empty(); // the TLG_VKB_IMAGE_DUMP_CS dump only (the frame dump takes images alone)
     FrameDumpDispatch(ctx, v, dump_views);
-    Stream::Defer(Stream::Work::Dispatch, [dump_views = std::move(dump_views), dump_buffers, uses = std::move(uses), gds_inits = std::move(gds_inits), buffer_infos = std::move(buffer_infos), image_infos = std::move(image_infos),
+    if (v.info->pgm_hash == Core::Vkb::Aa::CombineCs) [[unlikely]] {
+        Core::Vkb::Aa::FollowMenu(); // live AA switching: the in-game Anti-aliasing choice, read in game order
+    }
+    const bool aa_combine = v.info->pgm_hash == Core::Vkb::Aa::CombineCs && Core::Vkb::Aa::On();
+    const std::array<float, 2> aa_jitter = aa_combine ? Core::Vkb::Aa::OnCombineQueued() : std::array<float, 2>{};
+    const bool aa_cut = aa_combine && Core::Vkb::Aa::TakeFrameCut(); // K4: the frame's camera cut, taken in game order with its jitter
+    Stream::Defer(Stream::Work::Dispatch, [aa_jitter, aa_cut, dump_views = std::move(dump_views), dump_buffers, uses = std::move(uses), gds_inits = std::move(gds_inits), buffer_infos = std::move(buffer_infos), image_infos = std::move(image_infos),
                                            sampler_infos = std::move(sampler_infos), image_types = std::move(image_types), pipeline = v.pipeline, layout = v.pipeline_layout, push,
                                            args_buffer, args_offset, x, y, z, sid = Rd<u64>(shader, 0x10), hash = v.info->pgm_hash,
-                                           stageable = std::move(stageable)](vk::CommandBuffer cmd) mutable {
+                                           stageable = std::move(stageable), lantern, job_async = v.async](vk::CommandBuffer cmd) mutable {
         // the async context's append / consume counters that start at a value: our GDS gets it in front of the dispatch (the engine's DMA packet on the console)
         for (const auto& [offset, init] : gds_inits) {
             Stream::Hazard(cmd, {Stream::BufferUse(Stream::GdsBuffer(), offset, 4, true)}, Stream::Agent::Transfer);
             cmd.fillBuffer(Stream::GdsBuffer(), offset, 4, init);
         }
+        if (hash == Core::Vkb::Aa::CombineCs && (Core::Vkb::Aa::On() || Core::Vkb::Aa::SwitchDue())) [[unlikely]] { // F1: native AA writes the scene colour the combine reads
+            Core::Vkb::Aa::BeforeCombine(cmd, aa_jitter, aa_cut);
+        }
         // V4d: a barrier only when the dispatch touches what earlier work since the last barrier wrote (or writes what it read)
         if (!no_barrier) {
             Stream::SetHazardTag(hash);
+            Stream::SetLanternFootprint(lantern.known || Stream::IsLanternShader(hash) ? &lantern : nullptr);
+            Stream::SetJobAsync(job_async);
             Stream::Hazard(cmd, std::span<const Stream::Use>{uses.data(), uses.size()});
+            Stream::SetJobAsync(false);
+            Stream::SetLanternFootprint(nullptr);
         }
         cmd.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline);
         for (u32 i = 0; i < buffer_infos.size() && i < stageable.size(); ++i) {
@@ -883,12 +1359,17 @@ void Dispatch(u64 ctx, u32 x, u32 y, u32 z, u64 indirect_address) {
         c_found.fetch_add(1, std::memory_order_relaxed);
     } else {
         it->second = std::make_unique<Variant>();
-        ++variants_per_shader[Rd<u64>(shader, 0x10)];
+        if (++variants_per_shader[Rd<u64>(shader, 0x10)] == 1) {
+            DevLog::Count(DevLog::Kind::ComputeShaderBindings); // the shaders the developer dump "vkb bindings" describes
+        }
         Compile(ctx, shader, *it->second);
     }
     if (!it->second->ok) {
         c_skip_not_compiled.fetch_add(1, std::memory_order_relaxed);
         return;
+    }
+    if (Core::FrameWalk::DebuggerMode() && it->second->info) [[unlikely]] { // note 89: the shaders of the scene for the freeze
+        Core::Vkb::ShaderDump::NoteDispatch(it->second->info->pgm_hash, it->second->async);
     }
     static const bool no_record = [] { const char* e = std::getenv("TLG_VKB_NO_RECORD"); return e != nullptr && *e == '1'; }(); // kill experiment: compile only (V3a)
     // note 71 bound only: TLG_VKB_TEST_SKIP_HASHES=hex,... skips the device-context dispatches of those shaders (the async ones: TLG_VKB_TEST_SKIP_ASYNC_HASHES); the picture is wrong
@@ -908,6 +1389,9 @@ void Dispatch(u64 ctx, u32 x, u32 y, u32 z, u64 indirect_address) {
         return out;
     }();
     if (!skip_device.empty() && it->second->info && std::find(skip_device.begin(), skip_device.end(), it->second->info->pgm_hash) != skip_device.end()) {
+        return;
+    }
+    if (Core::TestDelay::SkipDispatch(u64{x} * y * z, indirect_address != 0, it->second->info ? it->second->info->pgm_hash : 0)) { // K3 kill experiment only (off unless set)
         return;
     }
     if (!no_record) {
@@ -937,7 +1421,9 @@ void DispatchAsync(u64 jcc, u32 x, u32 y, u32 z) {
     } else {
         it->second = std::make_unique<Variant>();
         it->second->async = true;
-        ++variants_per_shader[Rd<u64>(shader, 0x10)];
+        if (++variants_per_shader[Rd<u64>(shader, 0x10)] == 1) {
+            DevLog::Count(DevLog::Kind::ComputeShaderBindings); // the shaders the developer dump "vkb bindings" describes
+        }
         Compile(jcc, shader, *it->second);
         if (!it->second->ok && (it->second->layout.unsupported_types >> 31) != 0) {
             c_async_unsupported.fetch_add(1, std::memory_order_relaxed);
@@ -946,6 +1432,9 @@ void DispatchAsync(u64 jcc, u32 x, u32 y, u32 z) {
     if (!it->second->ok) {
         c_skip_not_compiled.fetch_add(1, std::memory_order_relaxed);
         return;
+    }
+    if (Core::FrameWalk::DebuggerMode() && it->second->info) [[unlikely]] { // note 89: the shaders of the scene for the freeze
+        Core::Vkb::ShaderDump::NoteDispatch(it->second->info->pgm_hash, it->second->async);
     }
     // note 39 bound only: TLG_VKB_TEST_SKIP_ASYNC_HASHES=hex,hex,... skips the async dispatches of those shaders (the picture is wrong)
     static const std::vector<u64> skip_hashes = [] {
@@ -964,6 +1453,9 @@ void DispatchAsync(u64 jcc, u32 x, u32 y, u32 z) {
         return out;
     }();
     if (!skip_hashes.empty() && it->second->info && std::find(skip_hashes.begin(), skip_hashes.end(), it->second->info->pgm_hash) != skip_hashes.end()) {
+        return;
+    }
+    if (Core::TestDelay::SkipDispatch(u64{x} * y * z, false, it->second->info ? it->second->info->pgm_hash : 0)) { // K3 kill experiment only (off unless set)
         return;
     }
     Record(jcc, shader, *it->second, x, y, z, 0);
@@ -1062,6 +1554,7 @@ nlohmann::json Report() {
             {"shaders", shaders},
             {"most_variants_of_one_shader", most},
             {"compiled", compiled},
+            {"native_cull", {{"on", NativeCullOn()}, {"modules", c_native_cull_modules.load()}, {"dispatches", c_native_cull_dispatches.load()}, {"failed", c_native_cull_failed.load()}}},
             {"failed", c_failed.load()},
             {"failed_unsupported_input_type", c_failed_unsupported_input.load()},
             {"failed_translation", c_failed_translation.load()},
@@ -1088,4 +1581,10 @@ nlohmann::json Report() {
             {"gpu_time", GpuTimeReport()}};
 }
 
+bool LanternCensusActive() {
+    return LanternCensusOn();
+}
+void LanternDrawRead(u64 address, u64 size, u64 vs_hash, u64 ps_hash, u32 stage, u32 slot) {
+    LanternDrawReadImpl(address, size, vs_hash, ps_hash, stage, slot);
+}
 } // namespace Core::Vkb::Compute

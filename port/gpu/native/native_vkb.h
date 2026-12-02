@@ -28,12 +28,26 @@ enum class EngineCall : u32 { ClearRtv, ClearDsv, CopyTexture, TargetEliminate, 
 void NoteEngineCallSkipped(EngineCall call);
 [[nodiscard]] nlohmann::json EngineCallsSkipped();
 
+/// Developer dumps (issue 36, log cause C): one-time notes and value dumps that print state for the developer at warning or error level (the scene slot groups'
+/// memory, the bindings of each new compute shader, staging read values, copies into staging textures, BeginRecording's device fields, the first AABB read check).
+/// None of them reports a skipped, failed or missing step. Under the new engine they are a test tool, off by default: `TLG_VKB_DEV_LOG=1` writes them again, at info level (to see info lines: `TLG_GPU_LOG=info` for the engine log, `TLG_LOG=CP:info` for the BeginRecording and AABB lines).
+/// With the new engine off they are written, at info level and only when those filters allow it. Read once. What each dump is about is counted always (one counter per kind, `vkb.dev_log` in the stats).
+namespace DevLog {
+[[nodiscard]] bool On();
+enum class Kind : u32 { SceneSlotGroupMemory, ComputeShaderBindings, StagingRead, CopyIntoStagingTexture, BeginRecordingDevice, AabbReadCheckGuardOn, AabbReadCheckGuardOff, Count };
+void Count(Kind kind);
+[[nodiscard]] nlohmann::json Report();
+} // namespace DevLog
+
 /// Queue numbers: 0 the graphics queue, otherwise the Gnm virtual queue id of a compute queue (1..64, the value sceGnmMapComputeQueue returned)
 constexpr u32 GraphicsQueue = 0;
 
 /// The engine wrote a sync packet whose meaning is `fence` / `write` / `dma` into a command buffer of `queue`
-void Fence(const NativeSync::Fence& fence, u32 queue);
-void Write(u64 address, const u32* data, u32 bytes, u32 queue);
+void Fence(const NativeSync::Fence& fence, u32 queue, u64 unit = 0);
+void Write(u64 address, const u32* data, u32 bytes, u32 queue, u64 unit = 0);
+/// api-contract.md K1: JsComputeQueue_Submit (02472ed0) on a shared label (the engine set it to 0x11 just now): this unit becomes the label's newest; the records of an
+/// older unit on it (still on our completion thread) no longer write it. Returns the unit's number for its Fence / Write.
+u64 BeginLabelUnit(u64 address);
 void Dma(const NativeSync::DmaCopy& dma, u32 queue);
 
 /// R6 census (note 36, `TLG_VKB_ASYNC_CENSUS=1`): the async compute queue against graphics, in recording order. Work: 0 a graphics draw, 1 a graphics dispatch, 2 an async
@@ -67,6 +81,8 @@ bool FrameRingInPlace(u64& buffer_handle, u64& begin, u64& end);
 /// R3a (TLG_VKB_RING_VRAM, default on; =0 off): the engine's frame allocator ring (`JsDevice_AllocFrameGarlic`, VolatileGarlic: CPU write only, as Garlic on the console) is moved into
 /// device-local, CPU-visible memory of our own (resizable BAR): the allocator's base (`allocator + 0x18`) points at our mapping, so every frame block is GPU memory the
 /// engine writes directly; nothing is staged or read over the bus. Once, at the first allocation (blocks handed out before stay where they are). False when off or not possible.
+/// The mapping must be below 40 bits (the engine's buffer descriptions): with VK_EXT_map_memory_placed (Linux, TLG_VKB_RING_PLACED, default on) it is placed in the runtime's
+/// low memory; else the driver's own address is used and the ring stays in place when that is above 40 bits.
 bool PlaceFrameRing(u64 allocator);
 /// R3a: once the frame ring is in device memory, its old window in guest memory (host memory the CPU reads at full speed) for our own ring redirects (slot, skin,
 /// light): the game reads what they copy back on the CPU, so it stays there. False before or without the move.
@@ -86,6 +102,10 @@ u64 PS4_SYSV_ABI OcclusionBeginHook(u64 ctx, u64 address, u64 a2, u64 a3, u64 a4
 u64 PS4_SYSV_ABI OcclusionEndHook(u64 ctx, u64 address, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret);
 /// V4g: the GPU has done graphics submit `index` (counted from 1; false while it is not submitted yet)
 [[nodiscard]] bool GraphicsSubmitDone(u64 index);
+/// Note 103 (the free hold's GPU rule): the graphics submits handed to the GPU so far, and how many of them the GPU has finished (every submit up to that number is done).
+/// The work the engine thread recorded since the last submit goes with submit GraphicsSubmits() + 1.
+[[nodiscard]] u64 GraphicsSubmitted();
+[[nodiscard]] u64 GraphicsSubmitsDone();
 
 /// /stats `vkb_sync`
 void Publish();

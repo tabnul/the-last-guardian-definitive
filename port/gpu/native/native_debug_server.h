@@ -77,4 +77,7 @@ void NoteWriteFaultTime(VAddr address, u64 nanoseconds);
 /// line goes to the log, and the counters are saved at once to user/log/rare_<kind>_counters.json (the first time). Any thread, cheap when nothing happens.
 namespace Core::RareEvents {
 void Note(const std::string& kind, const std::string& detail);
+/// Open items (documents/tlg/native plan/engine/open-items.md: paths the backend does not follow, never reached in the tested scenes): noted as the rare event
+/// "open_item_<id>", so a hit lands in user/log/rare_events.txt like every rare event (each line has the time and the mission scene the game was in).
+void OpenItem(const std::string& id, const std::string& detail);
 }

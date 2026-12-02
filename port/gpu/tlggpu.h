@@ -21,13 +21,17 @@ int tlggpu_init(const TlgGpuConfig *config);
 /* Unless TLG_CACHE_FLUSH_ON_EXIT=0: waits at most two seconds for queued shader-cache writes
  * before window close or restart skips destructors (from SpartanPort, @maze1377). */
 void tlggpu_flush_cache(void);
-/* 1 after the player asked to quit (Alt+Q, window close, controller combo; tlg_lua.cpp TlgQuit): the
+/* 1 after the player asked to quit (Ctrl+X, window close, controller combo; tlg_lua.cpp TlgQuit): the
  * game's own exit then ends in sceSystemServiceLoadExec, which closes instead of restarting. */
 int tlggpu_quit_requested(void);
 /* Function for an imported NID ("NID#lib#mod"), or 0 when the GPU library does not provide it. */
 uintptr_t tlggpu_resolve(const char *scoped_nid);
 /* Called first by the loader's SIGSEGV handler: 1 when a GPU page-tracking fault was handled. */
 int tlggpu_handle_fault(void *ucontext, void *address);
+/* Debug switch TLG_VKB_GPU_READ_TRAP (issue 83): asked first by the loader's fault handler. 1 when the fault was an access to
+ * memory the graphics card writes (noted, then single-stepped) or the single step after it. Linux: the ucontext, SIGSEGV or
+ * SIGTRAP and the fault address; Windows: the EXCEPTION_POINTERS (sig and address unused). 0 at once when the switch is off. */
+int tlggpu_read_trap(void *info, int sig, void *address);
 /* TLG_WRITE_LOG=1: prints the logged GPU-side writes to guest memory near the fault. */
 void tlggpu_dump_guest_writes(void *ucontext);
 /* Keyboard text entry through the game window (IME dialog). begin returns 0 when
@@ -60,8 +64,23 @@ void tlggpu_save_dialog_close(void);
 void tlggpu_save_progress(int kind, int active, int percent, const char *text);
 /* "Game saved" in the corner (repeats within a few seconds are dropped). */
 void tlggpu_save_toast(int kind);
+/* Trophies (issue #60): the game's trophy file and npbind.dat (copied), the unlock file to keep,
+ * and the game language (trophy text language). Unlock returns 1 for a new unlock (pop-up shown). */
+void tlggpu_trophy_setup(const void *trp, uint64_t trp_size, const void *npbind, uint64_t npbind_size,
+                         const char *store, int language);
+int tlggpu_trophy_unlock(int id);
+void tlggpu_trophy_flags(uint32_t flags[4]);
+int tlggpu_trophy_next_locked(void);
+int tlggpu_trophy_count(void);
 /* 1 while the in-game settings menu is open: the game's pad input is held neutral. */
 int tlggpu_overlay_captures_input(void);
+/* The buttons the game reads now (PS4 pad bits: controller, keyboard and mouse after the
+ * remaps), after every pad read. Photo mode takes its buttons from here. */
+void tlggpu_pad_kind(int xbox);
+void tlggpu_pad_game_buttons(uint32_t buttons);
+/* Photo mode: the sticks as the game would get them (0..255). 1 = the photo camera takes the
+ * pad (world running, sticks on the camera): the game gets centered sticks and no buttons. */
+int tlggpu_photo_takes_pad(uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry);
 /* A short message at the top of the screen (any thread). */
 void tlggpu_overlay_notice(const char *text, float seconds);
 /* The mouse, gathered by the window thread while the game has it (SDL relative mode: the window
@@ -80,7 +99,7 @@ void tlggpu_mouse_take(TlgGpuMouse *mouse);
 typedef struct {
     int32_t mouse_enabled, invert_y;
     float sensitivity, smoothing, accel, deadzone;
-    char key_map[512];
+    char key_map[1024];
 } TlgGpuInputSettings;
 void tlggpu_input_settings(TlgGpuInputSettings *settings);
 /* Sound output (tlg.ini audio_device, audio_surround), read when an audio port opens. device: the
@@ -96,6 +115,12 @@ void tlggpu_audio_settings(TlgGpuAudioSettings *settings);
 typedef void (*TlgGpuWaitBegin)(const char *kind, const void *object, const char *name, uintptr_t frame);
 typedef void (*TlgGpuWaitEnd)(void);
 void tlggpu_set_wait_hooks(TlgGpuWaitBegin begin, TlgGpuWaitEnd end);
+/* The game's kernel semaphores (src/runtime_sema.c): the GPU library signals one as the game's own signal call does
+ * (VKB: a backend wait that holds a game worker keeps the game's job scheduler awake, issue 78). */
+typedef int32_t (*TlgGpuGameSemaSignal)(uint32_t id, int32_t count);
+void tlggpu_set_game_sema_signal(TlgGpuGameSemaSignal signal);
+/* K4 hand-off test (native_test_delay.cpp, /test_delay?sema_spin=us): the semaphores' meters (TSC cycles) and their spin-before-sleep setting */
+void tlggpu_set_sema_test(void (*meters)(uint64_t *out, int n), volatile uint64_t *spin_cycles);
 /* The game executable's address range, so diagnostics (TLG_FAULT_PROFILE) print guest offsets. */
 void tlggpu_set_guest_image(uintptr_t base, uint64_t size);
 /* VKB: the engine-to-Vulkan backend's guest hooks (TLG_VKB=1; the hooks file of the game), once the eboot is loaded and patched. Nothing without TLG_VKB. */

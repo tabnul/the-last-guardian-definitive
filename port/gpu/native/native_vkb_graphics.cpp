@@ -1,12 +1,22 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "native/native_vkb_aa.h"
+#include "native/native_vkb_shader_dump.h"
+#include "native/native_framewalk.h"
 #include "native/native_debug_server.h"
+#include "native/native_c_path.h"
 #include "native/native_marker.h"
 #include "native/native_vkb_graphics.h"
+#include "native/native_vkb_indexed.h"
+#include "native/native_vkb_compute.h"
+#include "native/native_zpass_gen.h"
+#include "native/native_vkb_shader_recipe.h"
+#include "native/native_vkb_shader_store.h"
 
 #include "native/shadps4/video_core/renderer_vulkan/vk_common.h"
 
+#include <fstream>
 #include <algorithm>
 #include <cstdlib>
 #include <array>
@@ -19,6 +29,7 @@
 #include <mutex>
 #include <map>
 #include <tuple>
+#include <string>
 #include <unordered_map>
 #include <vector>
 #include <vk_mem_alloc.h>
@@ -26,6 +37,7 @@
 #include <nlohmann/json.hpp>
 
 #include "common/logging/log.h"
+#include "tlg_settings.h"
 #include <deque>
 #include <filesystem>
 #include "common/path_util.h"
@@ -38,7 +50,9 @@
 #include "native/native_target_inputs.h"
 #include "native/native_vkb_objects.h"
 #include "native/native_vkb_stream.h"
+#include "native/native_test_delay.h"
 #include "native/native_vkb_util.h"
+#include "native/shadps4/shader_recompiler/ir/passes/ir_passes.h"
 #include "native/shadps4/shader_recompiler/backend/bindings.h"
 #include "native/shadps4/shader_recompiler/backend/spirv/emit_spirv.h"
 #include "native/shadps4/shader_recompiler/frontend/fetch_shader.h"
@@ -46,9 +60,11 @@
 #include "native/shadps4/shader_recompiler/profile.h"
 #include "native/shadps4/shader_recompiler/recompiler.h"
 #include "native/shadps4/shader_recompiler/runtime_info.h"
+#include "native/shadps4/shader_recompiler/specialization.h"
 #include "native/shadps4/video_core/amdgpu/regs_shader.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_fixed_state.h"
 #include "native/native_vkb_pipeline.h"
+#include "native/native_vkb_pipeline_warm.h"
 #include "native/vkb_core/vkb_device.h"
 #include "native/vkb_core/liverpool_to_vk.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_instance.h"
@@ -57,6 +73,33 @@
 #include "native/shadps4/video_core/renderer_vulkan/vk_shader_util.h"
 #include "native/vkb_core/sampler.h"
 
+
+extern "C" int runtime_memory_read_backing(uintptr_t address, void* data, uint64_t size);
+
+// debug (race hunt 2026-12-01, TLG_VKB_DEAD_VIEW_CHECK=1): the last draw binding of each view seen by FastRow, for the view destructor's check
+namespace Core::Vkb {
+namespace {
+struct BoundNote {
+    u64 view, submit;
+    u32 stage_slot, pgm;
+};
+BoundNote g_bound[1u << 16];
+u32 BoundIndex(u64 view) {
+    return static_cast<u32>((view >> 4) * 0x9e3779b97f4a7c15ull >> 48);
+}
+} // namespace
+void NoteBound(u64 view, u32 stage, u32 slot, u32 pgm) {
+    g_bound[BoundIndex(view)] = {view, GraphicsSubmits(), stage << 8 | slot, pgm};
+}
+bool BoundInfo(u64 view, u64& submit, u32& stage_slot, u32& pgm) {
+    const BoundNote n = g_bound[BoundIndex(view)];
+    if (n.view != view) {
+        return false;
+    }
+    submit = n.submit, stage_slot = n.stage_slot, pgm = n.pgm;
+    return true;
+}
+} // namespace Core::Vkb
 
 namespace Core::Vkb::Graphics {
 
@@ -85,11 +128,16 @@ struct Stage {
     Core::NativeDraw::UserLayout live;    ///< the user data of the current draw (the flat user data buffer only)
     std::vector<vk::ImageViewType> image_types;
     std::vector<std::unique_ptr<VideoCore::Vkb::Sampler>> constant_samplers; ///< per sampler: ours from the S# the shader holds as a constant (null: from a slot)
+    std::vector<Core::NativeDesc::SamplerDesc> constant_descs; ///< issue 42: per sampler, the constant S#'s description (for a draw's bias / anisotropy)
+    std::vector<u32> constant_ids;                             ///< issue 42: per sampler, a session-unique number of the constant S# (0: from a slot), for the per-thread memo
     bool has_flat{};
     std::unique_ptr<VkbShader::Info> info;
     VkbShader::RuntimeInfo runtime{};
+    VkbShader::RuntimeInfo runtime_in{};   ///< the runtime info and bindings as handed to the translator (the store's inputs: the pipeline
+    VkbShader::Backend::Bindings start_in{}; ///< warm-up names the list entry of this stage by them)
     vk::ShaderModule module{};
     std::vector<Source> buffers, images, samplers;
+    u32 row_start{}; ///< R2 (record mode): the stage's first entry in the draw's row
 };
 
 struct Variant {
@@ -103,12 +151,28 @@ struct Variant {
     vk::Format depth_format{};                 ///< our depth image's format (the pipeline's depth format)
     std::unique_ptr<VkbVulkan::Vkb::GraphicsPipeline> pipeline;
     bool ok{};
+    bool record{};     ///< R2: compiled in record mode (resources through the global set and the draw's row)
+    u32 row_dwords{};  ///< R2: the entries of a draw's row
 };
 
 std::mutex mutex;
 std::unordered_map<u64, std::unique_ptr<Variant>> variants;
+std::unordered_map<u64, std::unique_ptr<Variant>> record_variants; ///< R2: the record-mode twin of a variant (same key)
 std::unique_ptr<VkbShader::Pools> pools;
 VkbShader::Profile profile{};
+VkbShader::Profile record_profile{}; ///< R2: the profile with the constant offset layout (a read-only guest buffer's offset and size in the row)
+std::atomic<u64> c_rec_compiled{0}, c_rec_refused{0}, c_rec_draws{0}, c_rec_fallback{0}, c_rec_row_fail{0};
+std::array<std::atomic<u64>, 8> c_rec_refused_by{};
+constexpr std::array<const char*, 8> RecRefusedNames{"flat_user_data", "written_buffer", "not_indexed_buffer", "bda_or_fault", "image_without_key", "compile", "pipeline", "other"};
+/// R2 / R3 switch: TLG_VKB_RECORD=1 (the global set is made) and the scope; this step: the shadow cascades (Z pass views 1, 2)
+thread_local bool t_row_failed = false;
+thread_local std::array<u64, 24> t_pipe_words16{}; ///< R7 step D: the key of a cache miss, stored when the slow path found the pipeline
+thread_local u64 t_pipe_hash = 0;
+thread_local bool t_pipe_pending = false; ///< R3: the record-mode draw could not build its row (it is drawn the plain way)
+bool RecordOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_RECORD"); return e == nullptr || e[0] != '0'; }();
+    return on;
+}
 const VkbVulkan::Instance* instance = nullptr;
 
 enum Fail : u32 { FailLayout, FailNoCode, FailTranslation, FailFetch, FailNoDynamicVertexInput, FailPipeline, FailCount };
@@ -132,6 +196,8 @@ std::atomic<u64> c_src[2][3][2]{}; ///< [stage vs/ps][buffers/images/samplers][m
 std::atomic<u64> c_attr_mapped{0}, c_attr_unmapped{0};
 std::atomic<u64> c_recorded{0}, c_record_ns{0}, c_skip_not_compiled{0}, c_skip_buffer{0}, c_skip_image{0}, c_skip_sampler{0}, c_skip_uav{0}, c_skip_special{0}, c_skip_target{0},
     c_skip_depth{0}, c_late_views{0}, c_skip_vertex{0}, c_skip_index{0}, c_skip_indirect{0}, c_skip_no_attachment{0}, c_indirect_recorded{0}, c_new_passes{0}, c_flat_rebuilt{0};
+std::atomic<u64> c_base_vertex_vulkan{0}, c_base_vertex_shader{0}, c_base_vertex_other_register{0}; ///< issue 36: direct draws with a first vertex: added by Vulkan /
+                                                                                                    ///< left to the shader's own code / fetch shader reads another register (Vulkan, as before)
 
 u64 NowNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -146,6 +212,9 @@ bool Ready() {
     }
     instance = &Core::Vkb::Device::Instance();
     profile = Core::Vkb::Device::Profile();
+    record_profile = profile;
+    record_profile.constant_offsets = true;
+    Core::Vkb::ShaderStore::Open(profile); // TLG_VKB_SHADER_PREBUILD (no-op when off)
     pools = std::make_unique<VkbShader::Pools>();
     return true;
 }
@@ -361,6 +430,30 @@ u32 IndirectSgprs(u64 vs) {
     return vertex | instance << 16;
 }
 
+/// Issue 36: the first vertex Vulkan adds to a direct draw (vertexOffset of an indexed draw, firstVertex of the others). The engine hands a draw's first vertex (the
+/// base vertex of an indexed draw) to the vertex shader in the user data register the shader names (low nibble of byte 0x27 of its block, 0 = none), and the
+/// shader adds it itself: in its fetch shader, or in its own code when it reads its vertices from buffers. A fetch shader becomes Vulkan's vertex input, so its add
+/// has to come from Vulkan; a shader that adds it in its own code gets 0 here, or every vertex index is moved twice (the cave walls of s02_05 drew as huge
+/// spikes, 650 ms of GPU time a frame). A shader that names no register cannot add it: Vulkan does. A fetch shader that reads another register than the one named
+/// keeps the old way (Vulkan adds it) and is counted. Where the hardware index offset is 0 this is the normal renderer's rule (GetDrawOffsets), read from the
+/// engine's side. TLG_VKB_BASE_VERTEX=0: the old way, Vulkan always adds it.
+u32 VulkanFirstVertex(u64 ctx, const Variant& v, u32 first) {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_BASE_VERTEX"); return e == nullptr || e[0] != '0'; }();
+    if (!on || first == 0) {
+        return first;
+    }
+    const u64 vs = Rd<u64>(ctx, CtxVertexShader);
+    const u32 location = vs != 0 ? (Rd<u8>(Rd<u64>(vs, 0x120), 0x27) & 0xfu) : 0u;
+    const bool fetch_reads = v.has_fetch && v.fetch.vertex_offset_sgpr != -1;
+    if (location == 0 || fetch_reads) {
+        (fetch_reads && location != 0 && v.fetch.vertex_offset_sgpr != static_cast<s8>(location) ? c_base_vertex_other_register : c_base_vertex_vulkan)
+            .fetch_add(1, std::memory_order_relaxed);
+        return first;
+    }
+    c_base_vertex_shader.fetch_add(1, std::memory_order_relaxed);
+    return 0;
+}
+
 /// A3 (note 47; TLG_VKB_FAST_KEY, default on, =0 the full key): the same key value as VariantKeyFull, made cheaper. Only the set bits of the
 /// shader-resource masks are visited; of a target view's words only the three the key uses are read; a bound object's class is remembered per thread by the object
 /// and its unique id (+0x10, never reused), since a view's format, kind and resource and the resource's description do not change for its life.
@@ -471,20 +564,89 @@ u64 VariantKeyFull(u64 ctx, u64 vs, u64 ps, u64 fetch, const VkbVulkan::FixedSta
     return h;
 }
 
-vk::ImageViewType ViewTypeOf(VkbAmdGpu::ImageType type) {
-    switch (type) {
-    case VkbAmdGpu::ImageType::Color1D: return vk::ImageViewType::e2D; // note 41: the module declares 1D images as 2D
-    case VkbAmdGpu::ImageType::Color1DArray: return vk::ImageViewType::e2DArray;
-    case VkbAmdGpu::ImageType::Color2DArray:
-    case VkbAmdGpu::ImageType::Color2DMsaaArray: return vk::ImageViewType::e2DArray;
-    case VkbAmdGpu::ImageType::Color3D: return vk::ImageViewType::e3D;
-    case VkbAmdGpu::ImageType::Cube: return vk::ImageViewType::eCube;
-    default: return vk::ImageViewType::e2D;
+/// issue 135: the reuse list of translated stages. A stage of the same code (hash, length, address), stage and mode is taken again when the shadPS4 stage
+/// specialization (runtime info, fetch shader, binding start, the kinds of the bound buffers, images and samplers) matches, plus the formats and number
+/// conversions of the buffers and vertex attributes. TLG_VKB_TRANSLATE_REUSE=0 turns it off.
+bool TranslationReuseOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_TRANSLATE_REUSE"); return e == nullptr || e[0] != '0'; }();
+    return on;
+}
+std::vector<u32> TranslationExtra(const VkbShader::Info& info) {
+    std::vector<u32> extra;
+    if (info.sw_stage == VkbShader::SwStage::Vertex) {
+        if (VkbShader::Gcn::FetchShaderData fetch{}; VkbShader::Gcn::ParseFetchShader(info, fetch)) {
+            for (const auto& attribute : fetch.attributes) {
+                const auto sharp = attribute.GetSharp(info);
+                extra.push_back(static_cast<u32>(sharp.GetDataFmt()) << 16 | static_cast<u32>(sharp.GetNumberFmt()) << 8 | static_cast<u32>(sharp.GetNumberConversion()));
+            }
+        }
+    }
+    for (const auto& b : info.buffers) {
+        const auto sharp = b.GetSharp(info);
+        extra.push_back(static_cast<u32>(sharp.GetDataFmt()) << 24 | static_cast<u32>(sharp.GetNumberFmt()) << 16 | sharp.GetStride() << 1 | (sharp ? 1u : 0u));
+    }
+    return extra;
+}
+struct TranslationEntry {
+    VkbShader::Info info;
+    VkbShader::StageSpecialization spec;
+    std::vector<u32> extra;
+    VkbShader::RuntimeInfo runtime_out;
+    VkbShader::Backend::Bindings binding_out;
+    std::vector<u32> spv;
+    explicit TranslationEntry(const VkbShader::RuntimeInfo& runtime) : runtime_out{runtime} {}
+};
+std::mutex translation_mutex;
+std::unordered_map<u64, std::vector<std::unique_ptr<TranslationEntry>>> translations;
+constexpr size_t MaxTranslationsPerKey = 16;
+bool TranslationReuseFind(u64 key, VkbShader::Info& info, VkbShader::RuntimeInfo& runtime, VkbShader::Backend::Bindings& binding, std::vector<u32>& spv) {
+    std::scoped_lock lock{translation_mutex};
+    const auto it = translations.find(key);
+    if (it == translations.end()) {
+        return false;
+    }
+    for (const auto& e : it->second) {
+        VkbShader::Info candidate = e->info; // the translated layout, with this draw's user data
+        candidate.user_data = info.user_data;
+        candidate.pgm_base = info.pgm_base;
+        candidate.indexed = info.indexed;
+        candidate.constant_offsets = info.constant_offsets;
+        candidate.RefreshFlatBuf();
+        if (!e->spec.Matches(candidate, runtime, binding) || TranslationExtra(candidate) != e->extra) {
+            continue;
+        }
+        info = std::move(candidate);
+        runtime = e->runtime_out;
+        binding = e->binding_out;
+        spv = e->spv;
+        return true;
+    }
+    return false;
+}
+void TranslationReuseAdd(u64 key, VkbShader::Info& info, const VkbShader::RuntimeInfo& runtime_in, const VkbShader::RuntimeInfo& runtime_out,
+                         const VkbShader::Backend::Bindings& binding_in, const VkbShader::Backend::Bindings& binding_out, const std::vector<u32>& spv) {
+    if (info.translation_failed || info.sw_stage == VkbShader::SwStage::TessellationControl || info.sw_stage == VkbShader::SwStage::TessellationEval) {
+        return;
+    }
+    info.RefreshFlatBuf();
+    auto e = std::make_unique<TranslationEntry>(runtime_out);
+    e->info = info;
+    e->spec = VkbShader::StageSpecialization(info, runtime_in, profile, binding_in);
+    e->spec.info = &e->info;
+    e->extra = TranslationExtra(info);
+    e->binding_out = binding_out;
+    e->spv = spv;
+    std::scoped_lock lock{translation_mutex};
+    auto& list = translations[key];
+    if (list.size() < MaxTranslationsPerKey) {
+        list.push_back(std::move(e));
     }
 }
 
 /// Compiles one stage (mutex held): its user data, program, translation, module and slot map
-bool CompileStage(u64 ctx, u64 shader, u32 stage, u64 code_address, Stage& out, VkbShader::Backend::Bindings& binding) {
+std::atomic<u32> next_constant_id{1}; ///< issue 42: the session-unique numbers of the shaders' constant S#s (Stage::constant_ids)
+bool CompileStage(u64 ctx, u64 shader, u32 stage, u64 code_address, Stage& out, VkbShader::Backend::Bindings& binding, bool record = false) {
+    const VkbShader::Profile& stage_profile = record ? record_profile : profile; // R2
     const HwStage hw = stage == 0 ? HwStage::Vertex : HwStage::Fragment;
     const SwStage sw = stage == 0 ? SwStage::Vertex : SwStage::Fragment;
     const u32 inputs_offset = stage == 0 ? 0x28 : 0x3c;
@@ -507,9 +669,37 @@ bool CompileStage(u64 ctx, u64 shader, u32 stage, u64 code_address, Stage& out, 
     };
     out.info = std::make_unique<VkbShader::Info>(hw, sw, params);
     out.info->pgm_base = params.Base();
+    out.info->indexed = record;          // R2: resources through the global set and the draw's row
+    out.info->constant_offsets = record; // (the row layout's two entries behind a read-only guest buffer's slot)
+    out.row_start = binding.indexed;
     std::vector<u32> spv;
-    {
-        const auto program = VkbShader::TranslateProgram(params.code, *pools, *out.info, out.runtime, profile);
+    // note 41, test only: TLG_VKB_TEST_PS_PROBE=<pixel shader hash>: render target 3 gets the coordinates of the shader's first 2D texture sample (x, y) and the first
+    // barycentric weight they use (z), so a G-buffer dump shows what the shader receives
+    static const u64 probe = [] { const char* e = std::getenv("TLG_VKB_TEST_PS_PROBE"); return e != nullptr ? std::strtoull(e, nullptr, 16) : 0ull; }();
+    // TLG_VKB_SHADER_MEMO / TLG_VKB_SHADER_PREBUILD (shader store): a stage translated before with the same inputs, in this session (or an earlier one, on disk), is taken from the store;
+    // issue 135: a stage the store lacks may still be in the reuse list (same code, settings and resource kinds, this session). The debug census and the probe work on the
+    // translated program, so with them on every stage is translated
+    namespace Store = Core::Vkb::ShaderStore;
+    const bool debug_tool = Core::Vkb::FlatCensus::On() || probe != 0;
+    const Store::Mode store_mode = debug_tool ? Store::Mode::Off : Store::GetMode();
+    if (debug_tool && Store::GetMode() != Store::Mode::Off) {
+        Store::NoteBypass();
+    }
+    const bool reuse = TranslationReuseOn() && !debug_tool;
+    const u64 reuse_key = Mix(Mix(Mix(binary.shader_hash, binary.length), params.Base()), static_cast<u64>(stage) << 1 | (record ? 1u : 0u));
+    const VkbShader::RuntimeInfo runtime_in = out.runtime;
+    const VkbShader::Backend::Bindings binding_in = binding;
+    const Store::Inputs store_in{.params = params, .runtime = runtime_in, .start = binding, .salt = record ? 1u : 0u}; // R2: a record-mode stage is another translation
+    out.runtime_in = runtime_in;
+    out.start_in = binding;
+    Store::Translation stored;
+    const bool found = store_mode != Store::Mode::Off && Store::Find(store_in, stored);
+    const bool reused = !found && reuse && TranslationReuseFind(reuse_key, *out.info, out.runtime, binding, spv);
+    if (!reused && (!found || store_mode == Store::Mode::Check)) {
+        // TLG_VKB_SHADER_RECIPES: a stage the store lacks also keeps its recipe (the guest memory the translation reads, recorded on this thread)
+        Core::Vkb::ShaderRecipe::Recording recording{!found && store_mode != Store::Mode::Off && Store::OnDisk() && Core::Vkb::ShaderRecipe::On()};
+        const u64 translate_t0 = NowNs();
+        const auto program = VkbShader::TranslateProgram(params.code, *pools, *out.info, out.runtime, stage_profile);
         if (out.info->translation_failed) {
             c_fail[FailTranslation].fetch_add(1, std::memory_order_relaxed);
             return false;
@@ -517,9 +707,6 @@ bool CompileStage(u64 ctx, u64 shader, u32 stage, u64 code_address, Stage& out, 
         if (Core::Vkb::FlatCensus::On()) { // note 77 census (debug)
             Core::Vkb::FlatCensus::Note(program, shader ? Rd<u64>(shader, 0x120) : 0, inputs_offset, stage == 0 ? "vs" : "ps", out.info->pgm_hash);
         }
-        // note 41, test only: TLG_VKB_TEST_PS_PROBE=<pixel shader hash>: render target 3 gets the coordinates of the shader's first 2D texture sample (x, y) and the first
-        // barycentric weight they use (z), so a G-buffer dump shows what the shader receives
-        static const u64 probe = [] { const char* e = std::getenv("TLG_VKB_TEST_PS_PROBE"); return e != nullptr ? std::strtoull(e, nullptr, 16) : 0ull; }();
         if (probe != 0 && sw == VkbShader::SwStage::Fragment && out.info->pgm_hash == probe) {
             VkbShader::IR::Inst* coords = nullptr;
             for (VkbShader::IR::Block* block : program.blocks) {
@@ -549,7 +736,58 @@ bool CompileStage(u64 ctx, u64 shader, u32 stage, u64 code_address, Stage& out, 
             }
             LOG_WARNING(Render_Vulkan, "vkb ps probe {:#x}: coordinates {} found, {} exports patched", probe, coords != nullptr, patched);
         }
-        spv = VkbShader::Backend::SPIRV::EmitSPIRV(profile, out.runtime, program, binding);
+        spv = VkbShader::Backend::SPIRV::EmitSPIRV(stage_profile, out.runtime, program, binding);
+        if (reuse) {
+            TranslationReuseAdd(reuse_key, *out.info, runtime_in, out.runtime, binding_in, binding, spv);
+        }
+        if (!found) {
+            Store::NoteBuild(params.hash, static_cast<u32>(hw));
+            if (store_mode != Store::Mode::Off && Store::Keep(store_in, stage_profile, *out.info, out.runtime, binding, spv, {}, NowNs() - translate_t0)) {
+                recording.Take(store_in, *out.info, 0);
+            }
+        }
+    }
+    if (found && (store_mode != Store::Mode::Check || Store::Same(store_in, stored, *out.info, out.runtime, binding, spv, {}))) {
+        out.info = std::move(stored.info);
+        out.runtime = stored.runtime;
+        binding = stored.end;
+        spv = std::move(stored.spv);
+    }
+    { // debug: TLG_VKB_DUMP_SPV=<hashes, hex, comma separated>: each compiled stage of those shaders -> log/vkb_spv/<vs|ps>_<hash>_<n>.spv, its GCN code (.gcn) and user data (.ud)
+        static const std::vector<u64> dump_spv = [] {
+            std::vector<u64> list;
+            if (const char* e = std::getenv("TLG_VKB_DUMP_SPV")) {
+                for (const char* p = e; *p != 0;) {
+                    char* end = nullptr;
+                    const u64 h = std::strtoull(p, &end, 16);
+                    if (end == p) {
+                        break;
+                    }
+                    list.push_back(h);
+                    p = (*end == ',' || *end == '+') ? end + 1 : end;
+                }
+            }
+            return list;
+        }();
+        if (std::ranges::find(dump_spv, static_cast<u64>(out.info->pgm_hash)) != dump_spv.end()) {
+            static std::atomic<u32> dumped{0};
+            const auto dir = Common::FS::GetUserPath(Common::FS::PathType::LogDir) / "vkb_spv";
+            std::error_code ec;
+            std::filesystem::create_directories(dir, ec);
+            const std::string base = (dir / fmt::format("{}_{:08x}_{}_s{}", stage == 0 ? "vs" : "ps", out.info->pgm_hash, dumped.fetch_add(1), Core::Vkb::GraphicsSubmits())).string();
+            if (FILE* f = std::fopen((base + ".spv").c_str(), "wb")) {
+                std::fwrite(spv.data(), sizeof(u32), spv.size(), f);
+                std::fclose(f);
+            }
+            if (FILE* f = std::fopen((base + ".gcn").c_str(), "wb")) {
+                std::fwrite(params.code.data(), sizeof(u32), params.code.size(), f);
+                std::fclose(f);
+            }
+            if (FILE* f = std::fopen((base + ".ud").c_str(), "wb")) {
+                std::fwrite(out.layout.sgpr.data(), sizeof(u32), out.layout.sgpr.size(), f);
+                std::fclose(f);
+            }
+        }
     }
     // test: TLG_VKB_PS_DIR=<folder>: every pixel shader is written there as <hash>.spv; a file <hash>.new.spv in that folder takes the shader's place
     if (sw == VkbShader::SwStage::Fragment) {
@@ -572,6 +810,7 @@ bool CompileStage(u64 ctx, u64 shader, u32 stage, u64 code_address, Stage& out, 
         }
     }
     out.module = VkbVulkan::CompileSPV(spv, instance->GetDevice());
+    Core::Vkb::ShaderDump::Keep(stage == 0 ? Core::Vkb::ShaderDump::Stage::Vertex : Core::Vkb::ShaderDump::Stage::Pixel, out.info->pgm_hash, spv, params.code); // note 89
     // the slot map: the same layout with a tag per slot, flattened by the shader's own table walker
     Core::NativeDraw::UserLayout tagged;
     Core::NativeDraw::BuildUserLayout(ctx, stage, shader, inputs_offset, true, tagged);
@@ -597,7 +836,7 @@ bool CompileStage(u64 ctx, u64 shader, u32 stage, u64 code_address, Stage& out, 
     for (const auto& image : out.info->images) {
         out.images.push_back(SourceOf(image.sharp_fetch, flat, false, false));
         count(1, out.images.back());
-        out.image_types.push_back(ViewTypeOf(image.GetSharp(*out.info).GetHostViewType(image.is_array)));
+        out.image_types.push_back(Core::Vkb::ModuleViewType(image.GetSharp(*out.info).GetHostViewType(image.is_array)));
     }
     for (const auto& b : out.info->buffers) {
         out.has_flat |= b.buffer_type == VkbShader::BufferType::Flatbuf;
@@ -607,22 +846,58 @@ bool CompileStage(u64 ctx, u64 shader, u32 stage, u64 code_address, Stage& out, 
     for (const auto& sampler : out.info->samplers) {
         Source s = SourceOf(sampler.sharp_fetch, flat, false, false);
         std::unique_ptr<VideoCore::Vkb::Sampler> constant;
+        Core::NativeDesc::SamplerDesc constant_desc{};
+        u32 constant_id = 0;
         using Summary = std::remove_cvref_t<decltype(sampler.sharp_fetch)>::Summary;
         if (s.cls == Source::Class::Unmapped && sampler.sharp_fetch.summary == Summary::MultiLoad && sampler.sharp_fetch.load_mask == 0) {
             // the S# is a constant of the shader's code (no table load): our sampler made from it, once
-            constant = std::make_unique<VideoCore::Vkb::Sampler>(*instance, VideoCore::Vkb::SamplerDescFromSharp(sampler.GetSharp(*out.info)), VkbAmdGpu::BorderColorBuffer{},
-                                                             sampler.is_depth);
+            const auto sharp = sampler.GetSharp(*out.info);
+            constant_desc = VideoCore::Vkb::SamplerDescFromSharp(sharp);
+            constant_id = next_constant_id.fetch_add(1, std::memory_order_relaxed);
+            constant = std::make_unique<VideoCore::Vkb::Sampler>(*instance, constant_desc, VkbAmdGpu::BorderColorBuffer{}, sampler.is_depth);
             s.cls = Source::Class::ProgramConstant;
         }
         out.samplers.push_back(s);
         out.constant_samplers.push_back(std::move(constant));
+        out.constant_descs.push_back(constant_desc);
+        out.constant_ids.push_back(constant_id);
         count(2, out.samplers.back());
     }
     return true;
 }
 
 /// Compiles the variant of the draw (mutex held)
-void Compile(u64 ctx, u64 vs, u64 ps, u64 fetch_object, const VkbVulkan::FixedState& fixed, Variant& v, bool indirect) {
+/// R2: can a record-mode stage's resources all be found through the global set and the row (counted by the reason it cannot)
+bool RecordEligible(const Stage& st) {
+    using BT = VkbShader::BufferType;
+    const auto refuse = [](u32 why) { c_rec_refused_by[why].fetch_add(1, std::memory_order_relaxed); return false; };
+    for (const auto& b : st.info->buffers) {
+        if (b.buffer_type == BT::Flatbuf) {
+            return refuse(0);
+        }
+        if (b.buffer_type == BT::BdaPagetable || b.buffer_type == BT::FaultBuffer) {
+            return refuse(3);
+        }
+        if (!VkbShader::Indexed::IsIndexedBufferType(b.buffer_type)) {
+            return refuse(2);
+        }
+        if (b.buffer_type == BT::Guest && b.is_written) {
+            return refuse(1);
+        }
+        if (b.buffer_type == BT::SharedMemory) {
+            return refuse(7);
+        }
+    }
+    for (const auto& image : st.info->images) {
+        if (!VkbShader::Indexed::IsIndexedImage(image) || image.mip_fallback_mode == VkbShader::MipStorageFallbackMode::DynamicIndex) {
+            return refuse(4);
+        }
+    }
+    return true;
+}
+
+void Compile(u64 ctx, u64 vs, u64 ps, u64 fetch_object, const VkbVulkan::FixedState& fixed, Variant& v, bool indirect, bool record = false) {
+    v.record = record;
     const u64 t0 = NowNs();
     const u64 vs_gnm = Rd<u64>(vs, 0x120);
     const u64 ps_gnm = ps != 0 ? Rd<u64>(ps, 0x120) : 0;
@@ -739,7 +1014,7 @@ void Compile(u64 ctx, u64 vs, u64 ps, u64 fetch_object, const VkbVulkan::FixedSt
         rt.hw.fs.clip_distance_emulation =
             ((env.has_vertex && VkbVulkan::ShaderBoundary::GuestClipDistances(env.vertex)) || fixed.user_clip_plane_mask != 0) && profile.needs_clip_distance_emulation;
         VkbVulkan::ShaderBoundary::ApplyShaderEnv(rt, env, HwStage::Fragment, samples);
-        if (!CompileStage(ctx, ps, 1, env.pixel.program.address, v.ps, binding)) {
+        if (!CompileStage(ctx, ps, 1, env.pixel.program.address, v.ps, binding, record)) {
             c_failed.fetch_add(1, std::memory_order_relaxed);
             return;
         }
@@ -764,7 +1039,7 @@ void Compile(u64 ctx, u64 vs, u64 ps, u64 fetch_object, const VkbVulkan::FixedSt
             rt.sw.vs.instance_sgpr_offset = static_cast<u16>(sgprs >> 16);
             rt.sw.vs.is_indirect = true;
         }
-        if (!CompileStage(ctx, vs, 0, env.vertex.program.address, v.vs, binding)) {
+        if (!CompileStage(ctx, vs, 0, env.vertex.program.address, v.vs, binding, record)) {
             c_failed.fetch_add(1, std::memory_order_relaxed);
             return;
         }
@@ -839,10 +1114,26 @@ void Compile(u64 ctx, u64 vs, u64 ps, u64 fetch_object, const VkbVulkan::FixedSt
         v.color_formats[i] = instance->GetSupportedFormat(VkbVulkan::Vkb::LiverpoolToVK::SurfaceFormat(key.color_buffers[i].data_format, key.color_buffers[i].num_format),
                                                           vk::FormatFeatureFlagBits2::eColorAttachment);
     }
-    v.pipeline = std::make_unique<VkbVulkan::Vkb::GraphicsPipeline>(*instance, Core::Vkb::Device::Scheduler(), Core::Vkb::Device::DescHeap(), profile, key, vk::PipelineCache{},
+    if (record) { // R2: every resource of both stages through the global set, or no record twin
+        if (!v.attributes.empty()) {
+            c_rec_refused_by[7].fetch_add(1, std::memory_order_relaxed);
+        }
+        if (!v.attributes.empty() || !RecordEligible(v.vs) || (v.has_ps && !RecordEligible(v.ps))) {
+            c_rec_refused.fetch_add(1, std::memory_order_relaxed);
+            c_failed.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        v.row_dwords = binding.indexed;
+    }
+    if (!record) { // the warm-up builds the list's pipelines with the plain profile
+        Core::Vkb::PipelineWarm::Check(key, static_cast<u32>(v.depth_format), {&v.vs.runtime_in, &v.vs.start_in},
+                                       v.has_ps ? Core::Vkb::PipelineWarm::StageInputs{&v.ps.runtime_in, &v.ps.start_in} : Core::Vkb::PipelineWarm::StageInputs{}); // is this pipeline among the list's converted keys
+    }
+    v.pipeline = std::make_unique<VkbVulkan::Vkb::GraphicsPipeline>(*instance, Core::Vkb::Device::Scheduler(), Core::Vkb::Device::DescHeap(), record ? record_profile : profile, key, vk::PipelineCache{Core::Vkb::PipelineWarm::Cache()},
                                                              std::span<const VkbShader::Info*, VkbVulkan::Vkb::MaxShaderStages>{infos},
                                                              std::span<const VkbShader::RuntimeInfo, VkbVulkan::Vkb::MaxShaderStages>{runtimes}, v.has_fetch ? &v.fetch : nullptr,
-                                                             std::span<const vk::ShaderModule>{modules}, sdata, false, v.depth_format);
+                                                             std::span<const vk::ShaderModule>{modules}, sdata, false, v.depth_format,
+                                                             record ? Core::Vkb::Indexed::Layout() : vk::DescriptorSetLayout{});
     if (!v.pipeline->Handle()) {
         c_fail[FailPipeline].fetch_add(1, std::memory_order_relaxed);
         c_failed.fetch_add(1, std::memory_order_relaxed);
@@ -850,6 +1141,9 @@ void Compile(u64 ctx, u64 vs, u64 ps, u64 fetch_object, const VkbVulkan::FixedSt
     }
     v.ok = true;
     c_compiled.fetch_add(1, std::memory_order_relaxed);
+    if (record) {
+        c_rec_compiled.fetch_add(1, std::memory_order_relaxed);
+    }
     Core::Vkb::FrameNote(fmt::format("new graphics variant: vs {:#x} ps {:#x} colors {} depth {}", v.vs.info ? v.vs.info->pgm_hash : 0ull,
                                      v.has_ps && v.ps.info ? v.ps.info->pgm_hash : 0ull, key.num_color_attachments, v.depth_format != vk::Format::eUndefined ? 1 : 0)); // note 44
     c_compile_ns.fetch_add(NowNs() - t0, std::memory_order_relaxed);
@@ -929,6 +1223,12 @@ struct DrawJob final : Stream::Job {
     bool dump_buffers{};
     float rt_sun[3]{};
     bool rt_sun_set{};
+    std::string dump_prefix; ///< note 90: debugger mode's slow-pass dump goes to vkb_image_dump/<prefix>
+    u64 debug_id{};          ///< note 91: debugger mode: the draw's id (per-draw GPU time, capture row); 0 otherwise
+    u64 vs_hash{};
+    bool capture{};          ///< note 91: the draw belongs to the frame capture
+    bool jittered{};         ///< F1c: the scene geometry's sub-pixel offset applies (viewport)
+    std::array<float, 2> jitter{};
     boost::container::small_vector<Stream::Use, 64> uses;
     boost::container::small_vector<Stream::Use, 9> attachment_uses;
     Stream::Pass pass{};
@@ -955,11 +1255,13 @@ struct DrawJob final : Stream::Job {
     u64 args_offset{};
     u32 kind{};
     u64 a1{}, a2{}, a3{};
-    u64 guest_key{}; ///< RT: the guest index address + counts (the same object in the sun view and the camera view)
+    u64 guest_key{}; ///< RT
+    u32 first_vertex{}; ///< issue 36: what Vulkan adds to the vertex index (VulkanFirstVertex)
     u32 instances{};
     u64 ps_hash{};
-    bool ps_discard{}; ///< the pixel shader cuts pixels out (leaves, grass): solid in a ray trace, so left out of it
+    bool ps_discard{}; ///< RT: cut-out pixel shader
     u32 color_format0{};
+    bool record{};    ///< R3: a record-mode draw: its resources are in its row (push row base), the global set is bound
     void Run(vk::CommandBuffer cmd) override;
     static void* operator new(size_t) {
         return Stream::JobBlocks<sizeof(DrawJob)>::Get();
@@ -971,6 +1273,10 @@ struct DrawJob final : Stream::Job {
 
 /// Binds one stage (stream recording held, outside a pass: images may be moved to the general layout). False: the draw cannot run (counted).
 /// R5 TLG_VKB_DRAW_DUMP: one line into log/vkb_draw_dump.txt (its own file: the game log drops lines when it is busy)
+std::mutex g_live_dump_mutex;
+std::string g_live_dump_label; ///< debug: the label of the armed live image dump (TLG_VKB_DRAW_CENSUS_TRIGGER "... ps=<hash>")
+std::atomic<u64> g_live_dump_ps{0};
+std::atomic<u64> g_live_dump_vs{0}; ///< debug: "<label> vs=<hash>": the first draw of that vertex shader is dumped (as ps= does)
 void DrawDumpLine(const std::string& line) {
     static std::mutex m;
     std::scoped_lock lock{m};
@@ -981,6 +1287,16 @@ void DrawDumpLine(const std::string& line) {
 }
 
 std::atomic<u64> c_cb_at_draw{0};
+std::atomic<u64> c_dc_flat_n{0}, c_dc_flat_same{0}, c_dc_flat_dwords{0}; ///< X0 census
+thread_local bool t_depth_pass = false;
+bool DepthCensusOn();
+thread_local u64 t_dc_copies = 0; ///< note 109 census: constant buffer copies at the draw on this thread
+/// O1 census (debug, TLG_VKB_CB_CENSUS=1): a constant buffer copied at the draw (R7) whose bytes equal what was copied for the same address earlier in the same
+/// graphics submission (a copy a once-per-Map scheme would save)
+bool CbCensusOn() { static const bool on = [] { const char* e = std::getenv("TLG_VKB_CB_CENSUS"); return e != nullptr && e[0] == '1'; }(); return on; }
+std::atomic<u64> c_cbc_copies{0}, c_cbc_bytes{0}, c_cbc_same{0}, c_cbc_same_bytes{0}, c_cbc_same_address_changed{0};
+thread_local std::unordered_map<u64, u64> t_cbc_seen; ///< address | size << 48 -> hash of the bytes copied last
+thread_local u64 t_cbc_epoch = 0;
 
 /// note 41: descriptor sets for the pipelines whose bindings exceed the push descriptor limit (32 on this GPU; the boy's G-buffer pipeline has 35). Pools are reused once
 /// the stream's timeline passes the last submission that used them. Recording thread only.
@@ -1033,8 +1349,42 @@ thread_local u64 t_stage_hash[3]{}, t_stage_prev[2][3]{};
 inline void StageMix(u32 part, u64 v) {
     t_stage_hash[part] = (t_stage_hash[part] ^ v) * 0x100000001b3ull;
 }
+/// Issue 42: a shader's constant S# with a draw's bias / anisotropy (`look` not plain): made once per description and look, kept for the session as the
+/// slot samplers (Core::Vkb::SamplerFor); the plain one stays the stage's own. `look` is already the sampler's own (Aa::ForSampler: no bias on a depth read).
+/// A per-thread memo keyed by the constant's session-unique number answers the repeat draws; the shared table (one mutex) only a thread's first use.
+std::mutex constant_look_mutex;
+std::unordered_map<std::string, std::unique_ptr<VideoCore::Vkb::Sampler>> constant_look_samplers; ///< key: the description's bytes, bias, anisotropy, depth
+thread_local std::unordered_map<u64, vk::Sampler> t_constant_look; ///< key: constant number, bias, forced level, depth; samplers are never destroyed, numbers never reused
+vk::Sampler ConstantSamplerFor(const Stage& st, u32 i, bool is_depth, Core::Vkb::Aa::SamplerLook look) {
+    const Core::NativeDesc::SamplerDesc& desc = st.constant_descs[i];
+    const u32 aniso = VideoCore::Vkb::ForcedAnisotropy(desc, look.aniso, is_depth); // the one rule (Core::NativeDesc::ForcedAnisotropy)
+    if (look.bias_q == 0 && aniso == 0) {
+        return st.constant_samplers[i]->Handle();
+    }
+    const u64 memo_key = static_cast<u64>(st.constant_ids[i]) << 32 | static_cast<u64>(static_cast<u16>(look.bias_q)) << 16 | static_cast<u64>(aniso & 0x7fffu) << 1 |
+                         (is_depth ? 1u : 0u);
+    if (const auto it = t_constant_look.find(memo_key); it != t_constant_look.end()) {
+        return it->second;
+    }
+    static_assert(sizeof(Core::NativeDesc::SamplerDesc) == 16 * sizeof(u32), "its bytes are the key below: no padding bytes (native_desc.h)");
+    std::string key(reinterpret_cast<const char*>(&desc), sizeof(desc));
+    const std::array<s32, 3> extra{look.bias_q, static_cast<s32>(aniso), is_depth ? 1 : 0};
+    key.append(reinterpret_cast<const char*>(extra.data()), sizeof(extra));
+    vk::Sampler handle;
+    {
+        std::scoped_lock lock{constant_look_mutex};
+        auto& made = constant_look_samplers[key];
+        if (!made) {
+            made = std::make_unique<VideoCore::Vkb::Sampler>(*instance, desc, VkbAmdGpu::BorderColorBuffer{}, is_depth, static_cast<float>(look.bias_q) * 0.25f, aniso);
+        }
+        handle = made->Handle();
+    }
+    t_constant_look.emplace(memo_key, handle);
+    return handle;
+}
+
 bool BindStage(u64 ctx, Stage& st, vk::CommandBuffer cmd, VkbShader::PushData& push, u32& buffer_index, Bound& b, Ranges& ranges,
-               boost::container::small_vector<Stream::Use, 64>& uses, LateList* late_list, LateImages* late_images = nullptr) {
+               boost::container::small_vector<Stream::Use, 64>& uses, LateList* late_list, LateImages* late_images = nullptr, Core::Vkb::Aa::SamplerLook look = {}) {
     if (StageCensusOn()) {
         for (u32 k = 0; k < 3; ++k) {
             t_stage_hash[k] = 0xcbf29ce484222325ull ^ reinterpret_cast<u64>(st.info.get());
@@ -1047,7 +1397,11 @@ bool BindStage(u64 ctx, Stage& st, vk::CommandBuffer cmd, VkbShader::PushData& p
     static const u64 dump_hash = [] { const char* e = std::getenv("TLG_VKB_DRAW_DUMP"); return e != nullptr ? std::strtoull(e, nullptr, 16) : 0ull; }();
     static std::atomic<u32> dump_uses{0};
     const bool dumping = dump_hash != 0 && st.info != nullptr && (st.info->pgm_hash == dump_hash || (st.info->pgm_hash & 0xffffffffull) == dump_hash) &&
-                         [] { const u32 n = dump_uses.fetch_add(1, std::memory_order_relaxed); return n == 100 || n == 400 || n == 1000; }();
+                         [] {
+                             static const u32 every = [] { const char* e = std::getenv("TLG_VKB_DRAW_DUMP_EVERY"); return e != nullptr ? static_cast<u32>(std::strtoul(e, nullptr, 10)) : 0u; }();
+                             const u32 n = dump_uses.fetch_add(1, std::memory_order_relaxed);
+                             return n == 100 || n == 400 || n == 1000 || (every != 0 && n % every == 0);
+                         }();
     std::string dump_text;
     LateList* const late = dumping ? nullptr : late_list; // R2b: a dumped draw resolves here (its text needs the windows)
     LateImages* const late_img = dumping ? nullptr : late_images; // R2b part 2b
@@ -1064,6 +1418,25 @@ bool BindStage(u64 ctx, Stage& st, vk::CommandBuffer cmd, VkbShader::PushData& p
             b.guest.back() = {address, size};
             b.stageable.resize(b.buffers.size());
             b.stageable.back() = 0;
+            ++t_dc_copies;
+            if (CbCensusOn()) {
+                if (const u64 epoch = Core::Vkb::GraphicsSubmits(); epoch != t_cbc_epoch) {
+                    t_cbc_epoch = epoch, t_cbc_seen.clear();
+                }
+                u64 h = 0xcbf29ce484222325ull;
+                for (u64 k = 0; k + 8 <= size; k += 8) {
+                    h = (h ^ Rd<u64>(address, k)) * 0x100000001b3ull;
+                }
+                c_cbc_copies.fetch_add(1, std::memory_order_relaxed), c_cbc_bytes.fetch_add(size, std::memory_order_relaxed);
+                const auto [it, fresh] = t_cbc_seen.try_emplace(address | size << 48, h);
+                if (!fresh) {
+                    if (it->second == h) {
+                        c_cbc_same.fetch_add(1, std::memory_order_relaxed), c_cbc_same_bytes.fetch_add(size, std::memory_order_relaxed);
+                    } else {
+                        c_cbc_same_address_changed.fetch_add(1, std::memory_order_relaxed), it->second = h;
+                    }
+                }
+            }
             if (StageCensusOn()) {
                 StageMix(0, address), StageMix(0, size);
             }
@@ -1137,9 +1510,16 @@ bool BindStage(u64 ctx, Stage& st, vk::CommandBuffer cmd, VkbShader::PushData& p
             if (object != 0 && src.kind == 3) {
                 const u64 address = static_cast<u64>(Rd<u32>(object, 0x60)) | static_cast<u64>(Rd<u32>(object, 0x64) & 0xffu) << 32;
                 const u64 size = Rd<u32>(object, 0x180);
+                if (size > 65536 && Core::Vkb::ContractCensusOn()) { // api-contract.md C17 (debug): a constant buffer above the usual 64 KB uniform range
+                    Core::Vkb::ContractNote("C17 constant buffer above 64 KB");
+                }
                 Core::Vkb::BufferWindow w;
                 if (address != 0 && size != 0) {
                     if (Core::Vkb::ConstantInRing(address, size, w)) {
+                        ok = bind_window(address, size, w);
+                    } else if (Core::Vkb::CbInPlaceOn() && !desc.is_written && Core::Vkb::PoolConstantBuffer(object) &&
+                               (w = Core::Vkb::SourceWindow(address, size)).buffer) { // note 98: a pool constant buffer, read in place (no copy)
+                        Core::Vkb::NotePoolInPlace();
                         ok = bind_window(address, size, w);
                     } else if (!desc.is_written && size <= 65536 && !Core::Vkb::R7NoCopy()) {
                         Core::Vkb::NoteConstantCopied();
@@ -1150,13 +1530,16 @@ bool BindStage(u64 ctx, Stage& st, vk::CommandBuffer cmd, VkbShader::PushData& p
                 }
             } else if (object != 0 && src.kind == 1 && (Rd<u32>(object, 0x44) == 1 || Rd<u32>(object, 0x44) == 0xb)) {
                 const u64 buffer = Rd<u64>(object, 0x30);
-                const u64 size = buffer != 0 ? Rd<u32>(buffer, 0x180) : 0;
+                const u64 bytes = buffer != 0 ? Rd<u32>(buffer, 0x180) : 0;
+                u64 offset = 0, size = bytes; // api-contract.md V4 / review A6: the view's own range of its buffer
+                Core::Vkb::ViewRange(object, true, buffer, bytes, offset, size);
                 Core::Vkb::BufferWindow w;
-                if (late != nullptr && size != 0) { // R2b: the frame ring now (arithmetic), any other buffer by the recording thread
+                if (late != nullptr && bytes != 0) { // R2b: the frame ring now (arithmetic), any other buffer by the recording thread
                     const u64 memory = Rd<u64>(buffer, 0x30);
-                    ok = Core::Vkb::BufferInRing(memory, size, w) ? bind_window(memory, size, w) : defer(buffer, Rd<u64>(buffer, 0x10), memory, size, 0, size);
+                    ok = Core::Vkb::BufferInRing(memory + offset, size, w) ? bind_window(memory + offset, size, w)
+                                                                          : defer(buffer, Rd<u64>(buffer, 0x10), memory, bytes, offset, size);
                 } else {
-                    ok = size != 0 && Core::Vkb::BufferOfObject(buffer, 0, size, w) && bind_window(Rd<u64>(buffer, 0x30), size, w);
+                    ok = bytes != 0 && Core::Vkb::BufferOfObject(buffer, offset, size, w) && bind_window(Rd<u64>(buffer, 0x30) + offset, size, w);
                 }
             }
         } else if (src.cls == Source::Class::Slot) {
@@ -1170,6 +1553,26 @@ bool BindStage(u64 ctx, Stage& st, vk::CommandBuffer cmd, VkbShader::PushData& p
                 Core::NativeDraw::BuildUserLayout(ctx, st.index, st.shader, st.index == 0 ? 0x28 : 0x3c, false, st.live);
                 st.info->user_data = std::span<const u32>{st.live.sgpr.data(), st.live.sgpr.size()};
                 st.info->RefreshFlatBuf();
+                if (t_depth_pass && DepthCensusOn()) { // X0 census: the flat user data of the cascades' stages (size, same as the stage's previous draw)
+                    u64 h = 0xcbf29ce484222325ull;
+                    for (const u32 w : st.info->flattened_ud_buf) {
+                        h = (h ^ w) * 0x100000001b3ull;
+                    }
+                    thread_local u64 prev[2]{};
+                    const u32 si = st.index & 1;
+                    c_dc_flat_n.fetch_add(1, std::memory_order_relaxed);
+                    c_dc_flat_same.fetch_add(prev[si] == h ? 1 : 0, std::memory_order_relaxed);
+                    c_dc_flat_dwords.fetch_add(st.info->flattened_ud_buf.size(), std::memory_order_relaxed);
+                    prev[si] = h;
+                    static std::atomic<u32> shown{0};
+                    if (shown.fetch_add(1, std::memory_order_relaxed) < 6) {
+                        std::string t = fmt::format("X0 flat user data: stage {} shader {:#x} {} dwords:", st.index, st.info->pgm_hash, st.info->flattened_ud_buf.size());
+                        for (const u32 w : st.info->flattened_ud_buf) {
+                            t += fmt::format(" {:08x}", w);
+                        }
+                        LOG_WARNING(Render_Vulkan, "{}", t);
+                    }
+                }
                 const u64 bytes = std::max<u64>(st.info->flattened_ud_buf.size() * sizeof(u32), 16);
                 const Stream::Slice slice = Stream::HostRing(bytes, alignment);
                 std::memset(slice.data, 0, bytes);
@@ -1224,7 +1627,11 @@ bool BindStage(u64 ctx, Stage& st, vk::CommandBuffer cmd, VkbShader::PushData& p
     for (u32 i = 0; i < st.samplers.size(); ++i) {
         const Source& src = st.samplers[i];
         const u64 object = src.cls == Source::Class::Slot && src.kind == 2 ? SlotObject(ctx, st.index, 2, src.slot) : 0;
-        const vk::Sampler sampler = st.constant_samplers[i] ? st.constant_samplers[i]->Handle() : object != 0 ? Core::Vkb::SamplerFor(object, i < info.samplers.size() && info.samplers[i].is_depth) : vk::Sampler{};
+        const bool is_depth = i < info.samplers.size() && info.samplers[i].is_depth;
+        const Core::Vkb::Aa::SamplerLook own = Core::Vkb::Aa::ForSampler(look, is_depth);
+        const vk::Sampler sampler = st.constant_samplers[i] ? ConstantSamplerFor(st, i, is_depth, own)
+                                    : object != 0              ? Core::Vkb::SamplerFor(object, is_depth, own.bias_q, own.aniso)
+                                                               : vk::Sampler{};
         if (!sampler) {
             c_skip_sampler.fetch_add(1, std::memory_order_relaxed);
             return false;
@@ -1258,13 +1665,403 @@ bool BindStage(u64 ctx, Stage& st, vk::CommandBuffer cmd, VkbShader::PushData& p
     return true;
 }
 
+/// R3c: per-thread chunks of the host ring for rows and copied constants (one ring lock per chunk, not two per draw). A chunk is taken in stream order like any slice;
+/// what it holds is used by work enqueued after the chunk was taken.
+Stream::Slice RowSlice(u64 size) {
+    constexpr u64 Chunk = 256 * 1024;
+    thread_local Stream::Slice chunk{};
+    thread_local u64 used = Chunk;
+    thread_local u64 generation = ~0ull;
+    size = (size + 255) & ~u64{255}; // (256: the storage buffer offset alignment of every device)
+    if (size > Chunk) {
+        return Stream::HostRing(size, 256);
+    }
+    if (used + size > Chunk || generation != Stream::HostRingGeneration()) {
+        chunk = Stream::HostRing(Chunk, 256);
+        used = 0;
+        generation = Stream::HostRingGeneration();
+    }
+    Stream::Slice out{chunk.buffer, chunk.offset + used, static_cast<u8*>(chunk.data) + used};
+    used += size;
+    return out;
+}
+
+/// R3: a record-mode stage's entries of the draw's row (slots, a read-only guest buffer's byte offset and size, image and sampler slots), in the order the recompiler's
+/// indexed mode assigned them (buffers, images, samplers); the hazards into `uses`. False: the draw cannot go this way (it then takes the plain path).
+/// R7 step C: the row entries of one batch's resources, made once per batch (its first draw pushed their hazards into the batch); empty when the batch changes
+struct RowMemoEntry {
+    u64 key{}, serial{};
+    u32 a{}, b{}, c{};
+};
+/// R7 step D: the lean path's per-thread state, one plain block (fixed-size open-addressing tables)
+struct PipeSlotLean {
+    u64 hash{};
+    std::array<u64, 24> words{};
+    void* v{};
+    const VkbVulkan::FixedState* fixed{};
+};
+struct LeanBlock {
+    std::array<RowMemoEntry, 4096> memo{};
+    std::array<PipeSlotLean, 4096> pipes{};
+};
+thread_local LeanBlock* t_lean = nullptr;
+inline LeanBlock& Lean() {
+    if (t_lean == nullptr) {
+        t_lean = new LeanBlock;
+    }
+    return *t_lean;
+}
+thread_local u64 t_row_memo_serial = ~0ull;
+inline RowMemoEntry* MemoFind(u64 key, u64 serial) {
+    auto& memo = Lean().memo;
+    const u32 at = static_cast<u32>((key * 0x9e3779b97f4a7c15ull) >> 52) & 4095;
+    for (u32 i = 0; i < 4; ++i) {
+        RowMemoEntry& e = memo[(at + i) & 4095];
+        if (e.key == key && e.serial == serial) {
+            return &e;
+        }
+    }
+    return nullptr;
+}
+inline void MemoPut(u64 key, u64 serial, u32 a, u32 b, u32 c) {
+    auto& memo = Lean().memo;
+    const u32 at = static_cast<u32>((key * 0x9e3779b97f4a7c15ull) >> 52) & 4095;
+    for (u32 i = 0; i < 4; ++i) {
+        RowMemoEntry& e = memo[(at + i) & 4095];
+        if (e.serial != serial || e.key == key) {
+            e = {key, serial, a, b, c};
+            return;
+        }
+    }
+    memo[at] = {key, serial, a, b, c};
+}
+std::atomic<u64> c_row_memo_hits{0}, c_row_memo_misses{0};
+thread_local Core::Vkb::Aa::SamplerLook t_row_look{}; ///< issue 42 (merge): the draw's sampler look, set by the caller of BuildRow / FastRow
+bool BuildRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector<Stream::Use, 64>& uses, u64 memo_serial = 0) {
+    using BT = VkbShader::BufferType;
+    t_row_memo_serial = memo_serial;
+    const auto& info = *st.info;
+    const u64 alignment = instance->StorageMinAlignment();
+    u32 at = st.row_start;
+    for (u32 i = 0; i < st.buffers.size(); ++i) {
+        const Source& src = st.buffers[i];
+        const auto& desc = info.buffers[i];
+        if (desc.buffer_type == BT::GdsBuffer) {
+            row[at++] = Core::Vkb::Indexed::BufferSlot(Stream::GdsBuffer());
+            continue;
+        }
+        if (desc.buffer_type == BT::ClipPlanes) {
+            row[at++] = Core::Vkb::Indexed::BufferSlot(Stream::NullBuffer());
+            continue;
+        }
+        if (desc.buffer_type != BT::Guest) {
+            return false;
+        }
+        Core::Vkb::BufferWindow w;
+        u64 address = 0, size = 0;
+        bool ok = false;
+        u64 memo_key = 0;
+        if (memo_serial != 0) { // the identity of what this entry resolves: the slot object and the words the resolution reads
+            if (src.cls == Source::Class::Slot) {
+                const u64 object = SlotObject(ctx, st.index, src.kind, src.slot);
+                const u64 word = object == 0 ? 0 : src.kind == 3 ? Rd<u64>(object, 0x60) ^ (u64{Rd<u32>(object, 0x180)} << 40)
+                                                                   : (Rd<u64>(object, 0x30) != 0 ? Rd<u64>(Rd<u64>(object, 0x30), 0x30) : 0) ^ (u64{Rd<u32>(object, 0x44)} << 56);
+                memo_key = (object * 0x9e3779b97f4a7c15ull) ^ word ^ (u64{src.kind} << 60) ^ 1;
+            } else {
+                memo_key = (src.address * 0x9e3779b97f4a7c15ull) ^ src.size ^ (u64{7} << 60);
+            }
+            if (const RowMemoEntry* e = MemoFind(memo_key, memo_serial)) {
+                c_row_memo_hits.fetch_add(1, std::memory_order_relaxed);
+                row[at++] = e->a;
+                row[at++] = e->b;
+                row[at++] = e->c;
+                continue;
+            }
+            c_row_memo_misses.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (src.cls == Source::Class::Slot && src.kind == 3) {
+            const u64 object = SlotObject(ctx, st.index, 3, src.slot);
+            if (object != 0) {
+                address = static_cast<u64>(Rd<u32>(object, 0x60)) | static_cast<u64>(Rd<u32>(object, 0x64) & 0xffu) << 32;
+                size = Rd<u32>(object, 0x180);
+                if (address != 0 && size != 0) {
+                    if (Core::Vkb::ConstantInRing(address, size, w)) {
+                        ok = true;
+                    } else if (Core::Vkb::R7NoCopy()) { // bound / bisect (TLG_VKB_R7_NO_CB_COPY=1): in place, not copied
+                        ok = Core::Vkb::FindBuffer(address, size, w);
+                    } else if (size <= 65536) { // R7: copied at the draw (a D3D11 driver's per-draw version)
+                        const Stream::Slice slice = RowSlice(size);
+                        std::memcpy(slice.data, reinterpret_cast<const void*>(address), size);
+                        w.buffer = slice.buffer, w.offset = slice.offset, w.device = false;
+                        ok = true;
+                        Core::Vkb::NoteConstantCopied();
+                    }
+                }
+            }
+        } else if (src.cls == Source::Class::Slot && src.kind == 1) {
+            const u64 object = SlotObject(ctx, st.index, 1, src.slot);
+            if (object != 0 && (Rd<u32>(object, 0x44) == 1 || Rd<u32>(object, 0x44) == 0xb)) {
+                const u64 buffer = Rd<u64>(object, 0x30);
+                const u64 bytes = buffer != 0 ? Rd<u32>(buffer, 0x180) : 0;
+                u64 offset = 0;
+                size = bytes;
+                Core::Vkb::ViewRange(object, true, buffer, bytes, offset, size);
+                const u64 memory = buffer != 0 ? Rd<u64>(buffer, 0x30) : 0;
+                address = memory + offset;
+                ok = bytes != 0 && (Core::Vkb::BufferInRing(address, size, w) || (Core::Vkb::BufferOfObject(buffer, offset, size, w) && w.device));
+            }
+        } else if (src.cls == Source::Class::ProgramConstant && src.size != 0) {
+            address = src.address, size = src.size;
+            ok = Core::Vkb::FindBuffer(address, size, w) && w.device;
+        }
+        if (!ok || !w.buffer || (w.offset & 3) != 0) {
+            return false;
+        }
+        row[at++] = Core::Vkb::Indexed::BufferSlot(w.buffer);
+        row[at++] = static_cast<u32>(w.offset);
+        row[at++] = static_cast<u32>(size);
+        if (memo_key != 0) {
+            MemoPut(memo_key, memo_serial, row[at - 3], row[at - 2], row[at - 1]);
+        }
+        uses.push_back(Stream::BufferUse(w.buffer, w.offset, size, false));
+        Core::Vkb::NoteBind(1, w, size, false);
+    }
+    for (u32 i = 0; i < st.images.size(); ++i) {
+        const Source& src = st.images[i];
+        const u64 object = src.cls == Source::Class::Slot && src.kind == 1 ? SlotObject(ctx, st.index, 1, src.slot) : 0;
+        const u64 image_key = memo_serial != 0 && object != 0 ? (object * 0x9e3779b97f4a7c15ull) ^ (u64{static_cast<u32>(st.image_types[i])} << 48) ^ (u64{info.images[i].array_key} << 56) ^ 2 : 0;
+        if (image_key != 0) {
+            if (const RowMemoEntry* e = MemoFind(image_key, memo_serial)) {
+                c_row_memo_hits.fetch_add(1, std::memory_order_relaxed);
+                row[at++] = e->a;
+                continue;
+            }
+        }
+        vk::ImageView view{};
+        vk::Image image{};
+        if (object == 0 || !Core::Vkb::ViewForCompute(Rd<u64>(object, 0x10), st.image_types[i], vk::CommandBuffer{}, view, &image)) {
+            return false;
+        }
+        row[at++] = Core::Vkb::Indexed::ImageSlot(info.images[i].array_key, view);
+        if (image_key != 0) {
+            MemoPut(image_key, memo_serial, row[at - 1], 0, 0);
+        }
+        uses.push_back(Stream::ImageUse(image, info.images[i].is_written));
+    }
+    for (u32 i = 0; i < st.samplers.size(); ++i) {
+        const Source& src = st.samplers[i];
+        const u64 object = src.cls == Source::Class::Slot && src.kind == 2 ? SlotObject(ctx, st.index, 2, src.slot) : 0;
+        const bool is_depth = i < info.samplers.size() && info.samplers[i].is_depth;
+        const Core::Vkb::Aa::SamplerLook own = Core::Vkb::Aa::ForSampler(t_row_look, is_depth);
+        const vk::Sampler sampler = st.constant_samplers[i] ? ConstantSamplerFor(st, i, is_depth, own) : object != 0 ? Core::Vkb::SamplerFor(object, is_depth, own.bias_q, own.aniso) : vk::Sampler{};
+        if (!sampler) {
+            return false;
+        }
+        row[at++] = Core::Vkb::Indexed::SamplerSlot(sampler);
+    }
+    return true;
+}
+
+/// R7 step C: a cached record-mode draw goes straight into the open batch of its pass (the same depth and colour targets): its row (memo per batch), its index buffer,
+/// its push constants; no draw job. False: the generic path (first draw of a batch, other targets, AA on, a buffer the lean path does not take).
+std::atomic<u64> c_lean{0}, c_lean_refused{0};
+std::atomic<u64> c_lean_ns{0}, c_lean_n{0}, c_lean_words_ns{0}, c_lean_row_ns{0}; ///< TLG_VKB_LEAN_TIMES=1
+bool LeanAppend(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u64 a1, u64 a2, u64 a3);
+
+/// note 109 census (debug, TLG_VKB_DEPTH_CENSUS=1, inside the shadow cascade passes the Z pass hook marks): does each stage read the same engine objects as at the
+/// previous draw (the same shader, the same slot objects, a constant buffer's same rename address and size, a buffer view's same buffer memory, the same image and sampler
+/// objects); does the whole draw (variant, fixed state, both stages, vertex elements, index view, targets, instances); its constant buffer copies; and the time of Draw and of
+/// its two BindStage calls. What a capture that keeps an unchanged stage's bindings would leave out.
+bool DepthCensusOn() { static const bool on = [] { const char* e = std::getenv("TLG_VKB_DEPTH_CENSUS"); return e != nullptr && e[0] == '1'; }(); return on; }
+std::atomic<u64> c_dc_draws{0}, c_dc_stage_n[2]{}, c_dc_stage_same[2]{}, c_dc_draw_same{0}, c_dc_copies{0}, c_dc_draw_ns{0}, c_dc_bind_ns{0}, c_dc_variant_same{0};
+std::atomic<u64> c_dc_same_but_cb[2]{}; ///< stages equal except a constant buffer's rename address
+thread_local u64 t_dc_prev_stage[2]{}, t_dc_prev_stage_nocb[2]{}, t_dc_prev_draw{0};
+thread_local const void* t_dc_prev_variant = nullptr;
+inline u64 DcMix(u64 h, u64 v) { return (h ^ v) * 0x100000001b3ull + 0x9E3779B97F4A7C15ull; }
+std::pair<u64, u64> DcStageKey(u64 ctx, const Stage& st) { // (with the constant buffers' addresses, without)
+    u64 h = DcMix(0xcbf29ce484222325ull, reinterpret_cast<u64>(st.info.get())), n = h;
+    for (const Source& src : st.buffers) {
+        if (src.cls == Source::Class::Slot && src.kind != 4) {
+            const u64 object = SlotObject(ctx, st.index, src.kind, src.slot);
+            h = DcMix(h, object), n = DcMix(n, object);
+            if (object != 0 && src.kind == 3) {
+                h = DcMix(DcMix(h, Rd<u64>(object, 0x60)), Rd<u32>(object, 0x180));
+            } else if (object != 0 && src.kind == 1) {
+                const u64 buffer = Rd<u64>(object, 0x30);
+                const u64 memory = buffer != 0 ? Rd<u64>(buffer, 0x30) : 0;
+                h = DcMix(DcMix(h, buffer), memory), n = DcMix(DcMix(n, buffer), memory);
+            }
+        } else {
+            h = DcMix(DcMix(h, src.address), src.size), n = DcMix(DcMix(n, src.address), src.size);
+        }
+    }
+    for (const Source& src : st.images) {
+        const u64 object = src.cls == Source::Class::Slot && src.kind == 1 ? SlotObject(ctx, st.index, 1, src.slot) : 0;
+        h = DcMix(h, object), n = DcMix(n, object);
+    }
+    for (const Source& src : st.samplers) {
+        const u64 object = src.cls == Source::Class::Slot && src.kind == 2 ? SlotObject(ctx, st.index, 2, src.slot) : 0;
+        h = DcMix(h, object), n = DcMix(n, object);
+    }
+    return {h, n};
+}
+/// X0 shape census (debug, with TLG_VKB_DEPTH_CENSUS): per pipeline variant of the cascades, what its stages read (buffer sources by class / kind, images, samplers,
+/// vertex attributes) and how many draws use it: what a record-mode shader must fetch from a draw record.
+std::mutex dc_shape_mutex;
+std::unordered_map<const void*, std::pair<std::string, u64>> dc_shapes;
+std::string DcShape(const Variant& v, const VkbVulkan::FixedState* fixed, u32 kind) {
+    const auto stage = [](const Stage& st) {
+        std::string t = fmt::format("{:#x} bufs[", st.info ? st.info->pgm_hash : 0ull);
+        for (const Source& src : st.buffers) {
+            t += src.cls == Source::Class::Slot ? fmt::format(" slot k{} s{}", src.kind, src.slot)
+                 : src.cls == Source::Class::ProgramConstant ? fmt::format(" progconst {}B", src.size)
+                                                             : std::string(" special");
+        }
+        t += fmt::format(" ] images {} samplers {}", st.images.size(), st.samplers.size());
+        for (u32 i = 0; i < st.samplers.size(); ++i) {
+            if (st.constant_samplers[i]) {
+                t += " (const sampler)";
+            }
+        }
+        return t;
+    };
+    std::string text = fmt::format("kind {} vs {} | attrs {}", kind, stage(v.vs), v.attributes.size());
+    for (const Source& a : v.attributes) {
+        text += fmt::format(" a{}", a.cls == Source::Class::Slot ? static_cast<int>(a.slot) : -1);
+    }
+    text += v.has_ps ? " | ps " + stage(v.ps) : std::string(" | no ps");
+    text += fmt::format(" | colors {} depth {}", v.key.num_color_attachments, fixed != nullptr && fixed->depth_write ? "write" : "test-only");
+    return text;
+}
+void DcCensus(u64 ctx, const Variant& v, const VkbVulkan::FixedState* fixed, u32 kind) {
+    c_dc_draws.fetch_add(1, std::memory_order_relaxed);
+    {
+        std::scoped_lock lock{dc_shape_mutex};
+        auto [it, fresh] = dc_shapes.try_emplace(&v);
+        if (fresh) {
+            it->second.first = DcShape(v, fixed, kind);
+        }
+        ++it->second.second;
+    }
+    u64 draw = DcMix(DcMix(DcMix(0xcbf29ce484222325ull, reinterpret_cast<u64>(&v)), reinterpret_cast<u64>(fixed)), kind);
+    c_dc_variant_same.fetch_add(t_dc_prev_variant == &v ? 1 : 0, std::memory_order_relaxed);
+    t_dc_prev_variant = &v;
+    for (u32 k = 0; k < 2; ++k) {
+        if (k == 1 && !v.has_ps) {
+            continue;
+        }
+        const Stage& st = k == 0 ? v.vs : v.ps;
+        const auto [key, nocb] = DcStageKey(ctx, st);
+        c_dc_stage_n[k].fetch_add(1, std::memory_order_relaxed);
+        c_dc_stage_same[k].fetch_add(key == t_dc_prev_stage[k] ? 1 : 0, std::memory_order_relaxed);
+        c_dc_same_but_cb[k].fetch_add(key != t_dc_prev_stage[k] && nocb == t_dc_prev_stage_nocb[k] ? 1 : 0, std::memory_order_relaxed);
+        t_dc_prev_stage[k] = key, t_dc_prev_stage_nocb[k] = nocb;
+        draw = DcMix(draw, key);
+    }
+    for (u32 i = 0; i < v.attributes.size(); ++i) {
+        Core::NativeDraw::VertexElement e;
+        if (v.attributes[i].cls == Source::Class::Slot && Core::NativeDraw::VertexElementOf(ctx, v.attributes[i].slot, e)) {
+            draw = DcMix(DcMix(DcMix(DcMix(draw, e.buffer), e.start), e.stride), e.bytes);
+        }
+    }
+    const u64 index_view = Rd<u64>(ctx, 0x58);
+    draw = DcMix(DcMix(DcMix(draw, index_view), index_view != 0 ? Rd<u64>(index_view, 0x30) : 0), Rd<u32>(ctx, 0x64));
+    const auto targets = TargetViews(ctx);
+    for (u32 cb = 0; cb < 8; ++cb) {
+        draw = DcMix(draw, targets[cb]);
+    }
+    draw = DcMix(DcMix(draw, Rd<u64>(ctx, CtxDepthStencilView)), Rd<u32>(ctx, 0x4724));
+    c_dc_draw_same.fetch_add(draw == t_dc_prev_draw ? 1 : 0, std::memory_order_relaxed);
+    t_dc_prev_draw = draw;
+}
+
 /// Binds and records one draw of a compiled variant into the frame stream (mutex held)
 /// note 45 (R2 design): Record's phases on the engine thread (0 views + attachments, 1 stage bindings, 2 vertex + index, 3 the rest + the job hand-over) and the job on the recorder
 std::atomic<u64> c_phase_ns[4]{}, c_job_ns{0}, c_job_n{0}, c_fixed_ns{0}, c_variant_find_ns{0};
-bool TimesOn() { static const bool on = [] { const char* e = std::getenv("TLG_VKB_TIMES"); return e != nullptr && e[0] == '1'; }(); return on; } ///< note 45: these timers only with TLG_VKB_TIMES=1
+/// issue 82 point 2 (TLG_VKB_TARGET_MEMO, default on, =0 off): most draws use the same targets as the draw before them on the same thread. Each thread keeps the
+/// attachments it found for its last draw and reuses them while the draw's target set (view ids, formats, slots in use) is the same and the view epoch has not
+/// moved (a view or an image went, note 46): then neither the first-use view check nor the attachment lookups run again, and the shared objects lock is not taken
+/// for them. Not used with the late images (R2b part 2b, resolved on the recorder) or the contract census (it notes every draw's targets).
+bool TargetMemoOn() { static const bool on = [] { const char* e = std::getenv("TLG_VKB_TARGET_MEMO"); return e == nullptr || e[0] != '0'; }(); return on; }
+std::atomic<u64> c_target_memo_hits{0}, c_target_memo_misses{0};
+struct TargetSet {
+    u64 epoch{~0ull};
+    std::array<u64, 8> ids{};            ///< engine view id per colour slot (0: no view)
+    std::array<vk::Format, 8> formats{}; ///< the pipeline's format per colour slot
+    u64 depth_id{};                      ///< engine view id of the depth target (0: none)
+    u32 color_count{}, mrt_mask{};
+    bool depth{}, stencil{};
+    bool operator==(const TargetSet&) const = default;
+};
+struct TargetMemo {
+    TargetSet key{}; ///< epoch ~0: nothing kept
+    std::array<vk::ImageView, 8> colors{};
+    vk::ImageView depth{};
+    bool depth_has_stencil{};
+    u32 width{}, height{}, layers{};
+    boost::container::small_vector<Stream::Use, 9> uses;
+};
+bool TimesOn() { static const bool on = [] { const char* e = std::getenv("TLG_VKB_TIMES"); return e != nullptr && e[0] == '1'; }(); return on || (t_depth_pass && DepthCensusOn()); } // note 109 census: the cascade draws timed alone ///< note 45: these timers only with TLG_VKB_TIMES=1
+bool BatchOn();
+bool JoinBatch(DrawJob& job);
+thread_local u64 t_join_dsv = 0, t_join_rtv0 = 0; ///< R7 step C: the engine views of the draw joining (set by Record)
+thread_local u64 t_join_rtvs = 0; ///< G2: all colour targets of the draw joining
+/// G2 (TLG_VKB_RECORD_ALL, with TLG_VKB_RECORD): record mode, batches and the lean path for the indexed draws of every pass, not only the shadow cascades.
+/// Default again since 2026-11-27 (off 2026-11-23..27 for tabnul issue 130: the coloured glass of the eye sign in s07 AL_a01_SkyAthletics_01 was lost in a batch;
+/// fixed in PR 14: batched draws use VulkanFirstVertex). TLG_VKB_RECORD_ALL=0 turns it off. TLG_VKB_RECORD (the cascades) stays on.
+bool RecordAll() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_RECORD_ALL"); const char* r = std::getenv("TLG_VKB_RT"); if (r != nullptr && r[0] == '1') return false; return e == nullptr || e[0] != '0'; }();
+    return on;
+}
+inline u64 RtvHash(u64 ctx) {
+    u64 h = 0xcbf29ce484222325ull ^ Rd<u32>(ctx, CtxRenderTargetCount);
+    for (u32 i = 0; i < 8; ++i) {
+        h = (h ^ Rd<u64>(ctx, CtxRenderTargets + i * 8)) * 0x100000001b3ull;
+    }
+    return h;
+}
+/// F1c: the draw's AA sub-pixel offset (the scene geometry is jittered), decided in game order; the job path and the lean batch path (issue 134) both use it
+bool AaDrawJitter(u64 ctx, const Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u64 a1, u64 a2, u64 a3, u32 instances, std::array<float, 2>& jitter) {
+    const u64 dsv = Rd<u64>(ctx, CtxDepthStencilView);
+    // the depth texture's id (+0x30 resource, +0x10 id): the motion pass and the G-buffer bind the same depth through different view objects
+    const u64 dsv_resource = dsv != 0 && IsHeapPointer(dsv) ? Rd<u64>(dsv, 0x30) : 0;
+    const u64 dsv_id = dsv_resource != 0 && IsHeapPointer(dsv_resource) ? Rd<u64>(dsv_resource, 0x10) : 0;
+    const u64 ps = v.has_ps && v.ps.info ? v.ps.info->pgm_hash : 0ull;
+    if (ps == Core::Vkb::Aa::MotionPassPs) {
+        Core::Vkb::Aa::NoteSceneDepth(dsv_id);
+    }
+    const bool geometry = (kind == 2) || a1 > 6 || instances > 1;
+    // issue 54: a mesh is its index data, as the normal renderer's rule (vk_rasterizer.cpp: index address and count): the address of the first index and
+    // the index count (an indirect draw: the index data and its arguments), whatever shader draws it, so a second pass of a surface with another vertex shader
+    // matches its shifted pre-pass. Not indexed: no mesh. TLG_VKB_AA_MESH_KEY=0: the old key (counts and the vertex shader; it never matched, issue 54)
+    u64 mesh = 0;
+    if (!Core::Vkb::Aa::MeshKeySwitch()) {
+        mesh = Mix(Mix(Mix(a1, a2), a3), v.vs.info ? v.vs.info->pgm_hash : 0ull);
+    } else if (const u64 index_view = Rd<u64>(ctx, 0x58); (kind == 0 || kind == 2) && index_view != 0) {
+        const u64 index_address = static_cast<u64>(Rd<u32>(index_view, 0x64) & 0xff) << 32 | (Rd<u32>(index_view, 0x60) & 0xfffffffeu);
+        const u64 index_bytes = Rd<u32>(ctx, 0x64) == 1 ? 4 : 2;
+        mesh = index_address == 0 ? 0 : kind == 0 ? Mix(index_address + a2 * index_bytes, a1) : Mix(Mix(index_address, a1), a2);
+    }
+    // does the pixel shader read a scene depth (decals, lights): its used texture slots' resources against the scene depth ids
+    bool samples_depth = false;
+    const u64 ps_object = Rd<u64>(ctx, CtxPixelShader);
+    if (Core::Vkb::Aa::IsSceneDepth(dsv_id) && ps_object != 0 && IsHeapPointer(ps_object)) {
+        const u64 masks[2] = {Rd<u64>(ps_object, 0x30 + 0xc0), Rd<u64>(ps_object, 0x30 + 0xc8)};
+        for (u32 half = 0; half < 2 && !samples_depth; ++half) {
+            for (u64 bits = masks[half]; bits != 0 && !samples_depth; bits &= bits - 1) {
+                const u32 s = half * 64 + static_cast<u32>(std::countr_zero(bits));
+                const u64 view = Rd<u64>(ctx, SrvTable(1) + s * 8);
+                const u64 resource = view != 0 && IsHeapPointer(view) ? Rd<u64>(view, 0x30) : 0;
+                samples_depth = resource != 0 && IsHeapPointer(resource) && Core::Vkb::Aa::IsSceneDepth(Rd<u64>(resource, 0x10));
+            }
+        }
+    }
+    return Core::Vkb::Aa::DrawJitter(dsv_id, fixed.depth_write, geometry, samples_depth, mesh, jitter);
+}
+
 void Record(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u64 a1, u64 a2, u64 a3) {
-    if (Core::Vkb::FillReadersOn()) {
-        Core::Vkb::CensusTag(v.has_ps && v.ps.info ? v.ps.info->pgm_hash : 0x10000000000ull); // note 49 census: a draw, its pixel shader
+    if (Core::Vkb::FillReadersOn() || Core::Vkb::R3dTraceSize() != 0) {
+        Core::Vkb::CensusTag((v.has_ps && v.ps.info ? v.ps.info->pgm_hash : 0x10000000000ull) | (v.vs.info ? u64{v.vs.info->pgm_hash} << 32 : 0)); // note 49 census: a draw, its pixel shader (debug R3d trace: vertex shader above)
     }
     // note 41, test only: TLG_VKB_TEST_SKIP_DRAW_PS=hex,hex,... skips the draws of those pixel shaders (visual bisect; the picture is wrong)
     static const std::vector<u64> skip_ps = [] {
@@ -1289,6 +2086,27 @@ void Record(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u
     // views the engine made through a path its view-creation hooks do not see are noted at their first use (their description is kept at + 0x40)
     // R2b part 2b: a view id seen with a format is never checked again on this thread (ids are never reused); the check itself stays here (it reads the engine view)
     thread_local std::array<u64, 1024> known_views{};
+    // issue 82 point 2: this draw's target set against the one of the last draw on this thread (the epoch is read before any lookup: a change during them marks it stale)
+    thread_local TargetMemo t_targets;
+    const bool target_memo = TargetMemoOn() && !LateImagesOn() && !Core::Vkb::ContractCensusOn();
+    TargetSet target_key{};
+    bool targets_reused = false, targets_keep = target_memo;
+    if (target_memo) {
+        target_key.epoch = Core::Vkb::ViewEpoch();
+        const auto targets = TargetViews(ctx);
+        target_key.color_count = std::min<u32>(v.key.num_color_attachments, 8);
+        target_key.mrt_mask = v.key.mrt_mask;
+        for (u32 cb = 0; cb < target_key.color_count; ++cb) {
+            target_key.ids[cb] = targets[cb] != 0 ? Rd<u64>(targets[cb], 0x10) : 0;
+            target_key.formats[cb] = v.color_formats[cb];
+        }
+        const u64 dsv = Rd<u64>(ctx, CtxDepthStencilView);
+        target_key.depth_id = dsv != 0 ? Rd<u64>(dsv, 0x10) : 0;
+        target_key.depth = v.key.z_format != Core::NativeTarget::DepthTarget::ZFormat::Invalid;
+        target_key.stencil = v.key.stencil_format != Core::NativeTarget::DepthTarget::StencilFormat::Invalid;
+        targets_reused = target_key == t_targets.key;
+        (targets_reused ? c_target_memo_hits : c_target_memo_misses).fetch_add(1, std::memory_order_relaxed);
+    }
     const auto view_known = [](u64 id) {
         if (!LateImagesOn()) {
             return false;
@@ -1303,17 +2121,19 @@ void Record(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u
         slot = id;
         return true;
     };
-    {
+    if (!targets_reused) { // issue 82: a reused target set had every view known at the last draw, and none has gone since (the epoch)
         const auto targets = TargetViews(ctx);
         for (u32 cb = 0; cb < v.key.num_color_attachments; ++cb) {
             if (targets[cb] != 0 && !view_known(Rd<u64>(targets[cb], 0x10)) && Core::Vkb::ViewFormat(Rd<u64>(targets[cb], 0x10)) == vk::Format::eUndefined) {
                 Core::NativeDevice::NoteView(Core::NativeDevice::Kind::RenderTargetView, targets[cb], targets[cb] + 0x40);
                 c_late_views.fetch_add(1, std::memory_order_relaxed);
+                targets_keep = false; // noted just now: the next draw checks again
             }
         }
         if (const u64 dsv = Rd<u64>(ctx, CtxDepthStencilView); dsv != 0 && !view_known(Rd<u64>(dsv, 0x10)) && Core::Vkb::ViewFormat(Rd<u64>(dsv, 0x10)) == vk::Format::eUndefined) {
             Core::NativeDevice::NoteView(Core::NativeDevice::Kind::DepthStencilView, dsv, dsv + 0x40);
             c_late_views.fetch_add(1, std::memory_order_relaxed);
+            targets_keep = false;
         }
     }
     u64 ph = TimesOn() ? NowNs() : 0;
@@ -1350,7 +2170,32 @@ void Record(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u
         }
         width = height = layers = 0; // set by the resolver
     }
-    for (u32 cb = 0; !late_images && cb < pass.color_count; ++cb) {
+    if (Core::Vkb::ContractCensusOn()) { // api-contract.md C17 (debug): domain / hull / geometry shader slots (ctx + 0x4678 / 0x4680 / 0x4688), topology >= 10 (patches)
+        const u64 ds = Rd<u64>(ctx, 0x4678), hs = Rd<u64>(ctx, 0x4680), gs = Rd<u64>(ctx, 0x4688);
+        const u32 topology = Rd<u32>(ctx, 0x4480);
+        if (ds != 0 || hs != 0 || gs != 0 || topology >= 10) {
+            Core::Vkb::ContractNote(fmt::format("C17 draw with stages ds {} hs {} gs {}, topology {}", ds != 0, hs != 0, gs != 0, topology));
+        }
+    }
+    if (Core::Vkb::ContractCensusOn() && Rd<u64>(ctx, CtxTarget7) != 0) { // api-contract.md C10 (debug): the target-7 mode (the Pro's ID buffer, note 10)
+        const auto describe = [](u64 view) -> std::string {
+            const u64 resource = view != 0 ? Rd<u64>(view, 0x30) : 0;
+            return resource == 0 ? std::string("none") : fmt::format("{}x{} dxgi {}", Rd<u32>(resource, 0x180), Rd<u32>(resource, 0x184), Rd<u32>(resource, 0x190));
+        };
+        const u64 t7 = Rd<u64>(ctx, CtxTarget7);
+        const u64 t7_resource = Rd<u64>(t7, 0x30);
+        Core::Vkb::ContractTarget7(t7_resource != 0 ? Rd<u64>(t7_resource, 0x10) : 0,
+                                   fmt::format("C10 draw in target-7 mode: target 7 {}, target 0 {}, pixel shader writes target 7 {}, uconfig gradient mode {}", describe(t7),
+                                               describe(Rd<u64>(ctx, 0x4488)), (v.key.mrt_mask >> 7) & 1, Rd<u8>(ctx, 0x44c8)));
+    }
+    if (targets_reused) { // issue 82 point 2: the last draw's attachments (same views, formats and slots; nothing gone since)
+        pass.colors = t_targets.colors;
+        pass.depth = t_targets.depth;
+        pass.depth_has_stencil = t_targets.depth_has_stencil;
+        attachment_uses = t_targets.uses;
+        width = t_targets.width, height = t_targets.height, layers = t_targets.layers;
+    }
+    for (u32 cb = 0; !late_images && !targets_reused && cb < pass.color_count; ++cb) {
         if ((v.key.mrt_mask & (1u << cb)) == 0 || v.color_formats[cb] == vk::Format::eUndefined || views[cb] == 0) {
             continue;
         }
@@ -1369,11 +2214,17 @@ void Record(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u
             c_skip_target.fetch_add(1, std::memory_order_relaxed);
             return;
         }
+        if (Core::Vkb::ContractCensusOn()) { // api-contract.md V7 (debug): the RTV's DXGI sRGB-ness (29, 91, 93; 90 / 92 typeless map to sRGB in the engine table) against our attachment format
+            const u32 dxgi = Rd<u32>(views[cb], 0x40);
+            const bool engine_srgb = dxgi == 29 || dxgi == 91 || dxgi == 93 || dxgi == 90 || dxgi == 92;
+            const bool ours_srgb = vk::to_string(v.color_formats[cb]).find("Srgb") != std::string::npos;
+            Core::Vkb::ContractNote(fmt::format("V7 render target dxgi {} -> {} ({})", dxgi, vk::to_string(v.color_formats[cb]), engine_srgb == ours_srgb ? "same sRGB-ness" : "sRGB DIFFERS"));
+        }
         pass.colors[cb] = a.view;
         attachment_uses.push_back(Stream::ImageUse(a.image, true));
         width = std::min(width, a.extent.width), height = std::min(height, a.extent.height), layers = std::min(layers, a.layers);
     }
-    if (!late_images && v.key.z_format != Core::NativeTarget::DepthTarget::ZFormat::Invalid) {
+    if (!late_images && !targets_reused && v.key.z_format != Core::NativeTarget::DepthTarget::ZFormat::Invalid) {
         const u64 dsv = Rd<u64>(ctx, CtxDepthStencilView);
         Core::Vkb::Attachment a;
         if (dsv == 0 || !Core::Vkb::AttachmentFor(Rd<u64>(dsv, 0x10), vk::Format::eUndefined, cmd, a)) {
@@ -1390,8 +2241,20 @@ void Record(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u
         c_skip_no_attachment.fetch_add(1, std::memory_order_relaxed);
         return;
     }
+#if defined(__clang__)
     pass.extent = {width, height};
+#else // GCC: {..} also matches operator=(VkExtent2D const&) and is ambiguous
+    pass.extent = vk::Extent2D{width, height};
+#endif
     pass.layers = layers;
+    if (targets_keep && !targets_reused) { // issue 82: found in full; kept for the next draw on this thread
+        t_targets.key = target_key;
+        t_targets.colors = pass.colors;
+        t_targets.depth = pass.depth;
+        t_targets.depth_has_stencil = pass.depth_has_stencil;
+        t_targets.uses = attachment_uses;
+        t_targets.width = width, t_targets.height = height, t_targets.layers = layers;
+    }
     phase(0);
     // the resources of both stages, pixel first (the pipeline layout's order)
     VkbShader::PushData& push = job->push;
@@ -1402,13 +2265,38 @@ void Record(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u
     Bound& b = job->b;
     Ranges& ranges = job->ranges;
     u32 buffer_index = 0;
-    LateList* const late = ResolveOnRecorder() ? &job->late : nullptr; // R2b (note 64)
+    LateList* const late = ResolveOnRecorder() && !(v.record && BatchOn()) ? &job->late : nullptr; // R2b (note 64); R3b: a batched draw's index buffer is found now
     LateImages* const late_imgs = late_images ? &job->late_images : nullptr; // R2b part 2b
-    if (v.has_ps && !BindStage(ctx, v.ps, cmd, push, buffer_index, b, ranges, uses, late, late_imgs)) {
+    // issue 42: the draw's sampler look (the anisotropy setting; the scene texture bias for a scene material pass while the AA runs)
+    const Core::Vkb::Aa::SamplerLook look = Core::Vkb::Aa::LookFor(v.key.mrt_mask);
+    const bool dc = t_depth_pass && DepthCensusOn();
+    const u64 dc_b0 = dc ? NowNs() : 0;
+    const u64 dc_c0 = t_dc_copies;
+    if (v.record) {
+        t_row_look = look;
+        // R3: the draw's row in the host ring (the row table); the shaders read every resource through it
+        const Stream::Slice slice = RowSlice(std::max<u32>(v.row_dwords, 1) * 4);
+        u32* row = reinterpret_cast<u32*>(slice.data);
+        if ((v.has_ps && !BuildRow(ctx, v.ps, row, uses)) || !BuildRow(ctx, v.vs, row, uses)) {
+            c_rec_row_fail.fetch_add(1, std::memory_order_relaxed);
+            t_row_failed = true; // the caller draws it the plain way
+            return;
+        }
+        push.buf_offsets.fill(0);
+        push.row_base = static_cast<u32>(slice.offset / 4);
+        job->record = true;
+        c_rec_draws.fetch_add(1, std::memory_order_relaxed);
+    } else {
+    if (v.has_ps && !BindStage(ctx, v.ps, cmd, push, buffer_index, b, ranges, uses, late, late_imgs, look)) {
         return;
     }
-    if (!BindStage(ctx, v.vs, cmd, push, buffer_index, b, ranges, uses, late, late_imgs)) {
+    if (!BindStage(ctx, v.vs, cmd, push, buffer_index, b, ranges, uses, late, late_imgs, look)) {
         return;
+    }
+    }
+    if (dc) {
+        c_dc_bind_ns.fetch_add(NowNs() - dc_b0, std::memory_order_relaxed);
+        c_dc_copies.fetch_add(t_dc_copies - dc_c0, std::memory_order_relaxed);
     }
     phase(1);
     // the vertex inputs: each fetch attribute from its element of the input layout
@@ -1556,8 +2444,42 @@ void Record(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u
     // one line each into log/vkb_draw_dump.txt: shaders, counts, pass, and what each pixel shader image slot holds
     {
         static const bool census = [] { const char* e = std::getenv("TLG_VKB_DRAW_CENSUS"); return e != nullptr && e[0] == '1'; }();
-        static const u64 census_at = [] { const char* e = std::getenv("TLG_VKB_IMAGE_DUMP_AT"); return e != nullptr ? std::strtoull(e, nullptr, 10) : 2600ull; }();
-        if (census && Core::Vkb::GraphicsSubmits() >= census_at && Core::Vkb::GraphicsSubmits() < census_at + 8) {
+        static std::atomic<u64> census_at = [] { const char* e = std::getenv("TLG_VKB_IMAGE_DUMP_AT"); return e != nullptr ? std::strtoull(e, nullptr, 10) : 2600ull; }();
+        // TLG_VKB_DRAW_CENSUS_TRIGGER=<file> (debug): when the file appears, the census runs again from the next submission (its first line is the label), and the file is removed
+        if (static const char* trigger = std::getenv("TLG_VKB_DRAW_CENSUS_TRIGGER"); census && trigger != nullptr) {
+            static std::atomic<u64> checked{0};
+            const u64 now = Core::Vkb::GraphicsSubmits();
+            if (checked.exchange(now, std::memory_order_relaxed) != now && std::filesystem::exists(trigger)) {
+                std::string label;
+                {
+                    std::ifstream f(trigger);
+                    std::getline(f, label);
+                }
+                std::error_code ec;
+                std::filesystem::remove(trigger, ec);
+                census_at.store(now + 1, std::memory_order_relaxed);
+                DrawDumpLine(fmt::format("=== census {} from submit {}", label, now + 1));
+                Core::Vkb::R3dDumpTraced(label.substr(0, label.find(' '))); // debug R3d trace (TLG_VKB_R3D_TRACE)
+                Core::Vkb::R3dStaleCheck(label.substr(0, label.find(' '))); // debug (TLG_VKB_R3D_STALE_CHECK)
+                // "<label> ps=<hash>": the first draw of that pixel shader from now on dumps its images into vkb_image_dump/<label>/
+                if (const auto at = label.find("ps="); at != std::string::npos) {
+                    std::scoped_lock lock{g_live_dump_mutex};
+                    g_live_dump_label = label.substr(0, at);
+                    while (!g_live_dump_label.empty() && g_live_dump_label.back() == ' ') {
+                        g_live_dump_label.pop_back();
+                    }
+                    g_live_dump_ps.store(std::strtoull(label.c_str() + at + 3, nullptr, 16), std::memory_order_relaxed);
+                } else if (const auto vat = label.find("vs="); vat != std::string::npos) {
+                    std::scoped_lock lock{g_live_dump_mutex};
+                    g_live_dump_label = label.substr(0, vat);
+                    while (!g_live_dump_label.empty() && g_live_dump_label.back() == ' ') {
+                        g_live_dump_label.pop_back();
+                    }
+                    g_live_dump_vs.store(std::strtoull(label.c_str() + vat + 3, nullptr, 16), std::memory_order_relaxed);
+                }
+            }
+        }
+        if (census && Core::Vkb::GraphicsSubmits() >= census_at.load(std::memory_order_relaxed) && Core::Vkb::GraphicsSubmits() < census_at.load(std::memory_order_relaxed) + 8) {
             std::string text = fmt::format("submit {} vs {:#x} ps {:#x} kind {} a1 {} a2 {} instances {} pass {}x{} colors {} depth {}", Core::Vkb::GraphicsSubmits(),
                                            v.vs.info ? v.vs.info->pgm_hash : 0ull, v.has_ps && v.ps.info ? v.ps.info->pgm_hash : 0ull, kind, a1, a2, instances, pass.extent.width, pass.extent.height, pass.color_count,
                                            pass.depth ? 1 : 0);
@@ -1609,32 +2531,48 @@ void Record(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u
     // images (inputs in0.., the color targets out0.., the depth target depth) right after the draw, once
     auto& dump_views = job->dump_views;
     bool& dump_buffers = job->dump_buffers;
+    job->dump_prefix.clear();
     {
         static const u64 dump_ps = [] { const char* e = std::getenv("TLG_VKB_IMAGE_DUMP_PS"); return e != nullptr ? std::strtoull(e, nullptr, 16) : 0ull; }();
         static const u64 dump_at = [] { const char* e = std::getenv("TLG_VKB_IMAGE_DUMP_AT"); return e != nullptr ? std::strtoull(e, nullptr, 10) : 2600ull; }();
         static const u64 dump_nth = [] { const char* e = std::getenv("TLG_VKB_IMAGE_DUMP_NTH"); return e != nullptr ? std::strtoull(e, nullptr, 10) : 0ull; }();
         static std::atomic<u64> seen{0};
-        if (dump_ps != 0 && v.has_ps && v.ps.info && v.ps.info->pgm_hash == dump_ps && Core::Vkb::GraphicsSubmits() >= dump_at && seen.fetch_add(1) == dump_nth) {
+        // note 90: in debugger mode a slow pass's pixel shader is armed (Stream::TakeSlowPsArm); its next draw is dumped the same way into vkb_image_dump/debugger/,
+        // which the freeze moves into its folder (slow_draws/)
+        const bool debugger_dump = Core::FrameWalk::DebuggerMode() && v.has_ps && v.ps.info && Stream::TakeSlowPsArm(v.ps.info->pgm_hash);
+        std::string live_prefix;
+        if (u64 live = g_live_dump_ps.load(std::memory_order_relaxed); live != 0 && v.has_ps && v.ps.info &&
+            (v.ps.info->pgm_hash == live || (v.ps.info->pgm_hash & 0xffffffffull) == live) && g_live_dump_ps.compare_exchange_strong(live, 0)) {
+            std::scoped_lock lock{g_live_dump_mutex};
+            live_prefix = g_live_dump_label + "/";
+        } else if (u64 live_vs = g_live_dump_vs.load(std::memory_order_relaxed); live_vs != 0 && v.vs.info &&
+                   (v.vs.info->pgm_hash == live_vs || (v.vs.info->pgm_hash & 0xffffffffull) == live_vs) && g_live_dump_vs.compare_exchange_strong(live_vs, 0)) {
+            std::scoped_lock lock{g_live_dump_mutex};
+            live_prefix = g_live_dump_label + "/";
+        }
+        const std::string prefix = debugger_dump ? fmt::format("debugger/ps_{:016x}/", v.ps.info->pgm_hash) : live_prefix;
+        job->dump_prefix = prefix;
+        if (debugger_dump || !live_prefix.empty() || (dump_ps != 0 && v.has_ps && v.ps.info && v.ps.info->pgm_hash == dump_ps && Core::Vkb::GraphicsSubmits() >= dump_at && seen.fetch_add(1) == dump_nth)) {
             for (const Stage* st : {&v.vs, &v.ps}) {
                 for (u32 i = 0; i < st->images.size(); ++i) {
                     const Source& src = st->images[i];
                     const u64 object = src.cls == Source::Class::Slot && src.kind == 1 ? SlotObject(ctx, st->index, 1, src.slot) : 0;
                     if (object != 0) {
-                        dump_views.push_back({Rd<u64>(object, 0x10), fmt::format("{}_in{}_slot{}", st == &v.ps ? "ps" : "vs", i, src.slot)});
+                        dump_views.push_back({Rd<u64>(object, 0x10), fmt::format("{}{}_in{}_slot{}", prefix, st == &v.ps ? "ps" : "vs", i, src.slot)});
                     }
                 }
             }
             const auto targets = TargetViews(ctx);
             for (u32 cb = 0; cb < v.key.num_color_attachments; ++cb) {
                 if (targets[cb] != 0) {
-                    dump_views.push_back({Rd<u64>(targets[cb], 0x10), fmt::format("out{}", cb)});
+                    dump_views.push_back({Rd<u64>(targets[cb], 0x10), fmt::format("{}out{}", prefix, cb)});
                 }
             }
             if (const u64 dsv = Rd<u64>(ctx, CtxDepthStencilView); dsv != 0) {
-                dump_views.push_back({Rd<u64>(dsv, 0x10), "depth"});
+                dump_views.push_back({Rd<u64>(dsv, 0x10), prefix + "depth"});
             }
             // and the buffers: the guest bytes now (at the draw call), the GPU's copy after the draw
-            const auto dir = Common::FS::GetUserPath(Common::FS::PathType::LogDir) / "vkb_image_dump";
+            const auto dir = Common::FS::GetUserPath(Common::FS::PathType::LogDir) / "vkb_image_dump" / prefix;
             std::error_code ec;
             std::filesystem::create_directories(dir, ec);
             b.guest.resize(b.buffers.size());
@@ -1675,6 +2613,11 @@ void Record(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u
     job->fixed_state = &fixed; // interned by FixedStateOf, never freed
     job->masks = v.key.write_masks;
     job->kind = kind, job->a1 = a1, job->a2 = a2, job->a3 = a3;
+    job->first_vertex = kind == 2 ? 0u : VulkanFirstVertex(ctx, v, static_cast<u32>(kind == 0 ? a3 : a2));
+    job->jittered = false;
+    if (Core::Vkb::Aa::On()) [[unlikely]] { // F1c: decided here, in game order (two recording threads must not see different offsets within a frame)
+        job->jittered = AaDrawJitter(ctx, v, fixed, kind, a1, a2, a3, instances, job->jitter);
+    }
     job->ps_hash = v.has_ps && v.ps.info ? v.ps.info->pgm_hash : 0ull;
     job->ps_discard = v.has_ps && v.ps.info && v.ps.info->has_discard;
     job->color_format0 = static_cast<u32>(v.color_formats[0]);
@@ -1708,7 +2651,23 @@ void Record(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u
             LOG_ERROR(Render_Vulkan, "RT sun: the shadow step's buffers were not found ({} buffers)", b.guest.size());
         }
     }
+    job->debug_id = 0, job->capture = false;
+    job->vs_hash = v.vs.info ? v.vs.info->pgm_hash : 0ull;
+    if (Core::FrameWalk::DebuggerMode()) [[unlikely]] { // note 91
+        static std::atomic<u64> ids{0};
+        job->debug_id = ids.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (Stream::FrameCaptureOn()) {
+            job->capture = true;
+            Stream::CaptureDrawQueued();
+        }
+    }
     job->work = Stream::Work::Draw;
+    t_join_dsv = Rd<u64>(ctx, CtxDepthStencilView), t_join_rtv0 = Rd<u64>(ctx, CtxRenderTargets), t_join_rtvs = RtvHash(ctx);
+    if (job->record && BatchOn() && JoinBatch(*job)) { // R3b
+        phase(3);
+        c_recorded.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
     Stream::Enqueue(std::move(job));
     phase(3);
     c_recorded.fetch_add(1, std::memory_order_relaxed);
@@ -1753,7 +2712,11 @@ bool DrawJob::ResolveLate() {
             }
             const u64 aligned = w.offset & ~(alignment - 1);
             push.buf_offsets[l.push_index] = static_cast<u8>(w.offset - aligned);
+#if defined(__clang__)
             b.buffers[l.slot] = {w.buffer, aligned, l.size + (w.offset - aligned)};
+#else // GCC: {..} also matches operator=(VkDescriptorBufferInfo const&) and is ambiguous
+            b.buffers[l.slot] = vk::DescriptorBufferInfo{w.buffer, aligned, l.size + (w.offset - aligned)};
+#endif
             b.stageable[l.slot] = !w.device && !l.written ? 1 : 0;
             uses.push_back(Stream::BufferUse(w.buffer, w.offset, l.size, l.written));
             Core::Vkb::NoteBind(1, w, l.size, l.written);
@@ -1814,7 +2777,11 @@ bool DrawJob::ResolveLate() {
             attachment_uses.push_back(Stream::ImageUse(a.image, true));
             width = std::min(width, a.extent.width), height = std::min(height, a.extent.height), layers = std::min(layers, a.layers);
         }
+#if defined(__clang__)
         pass.extent = {width, height};
+#else // GCC: {..} also matches operator=(VkExtent2D const&) and is ambiguous
+        pass.extent = vk::Extent2D{width, height};
+#endif
         pass.layers = layers;
     }
     c_late_images.fetch_add(late_images.size(), std::memory_order_relaxed);
@@ -1829,6 +2796,774 @@ bool DrawJob::ResolveLate() {
         b.images[li.slot].imageView = view;
         uses.push_back(Stream::ImageUse(image, li.written));
     }
+    return true;
+}
+
+struct DrawStateCache {
+    u64 generation{~0ull};
+    VkCommandBuffer cmd{};
+    VkPipeline pipeline{};
+    bool jittered{};
+    std::array<float, 2> jitter{};
+    const VkbVulkan::FixedState* fixed{};
+    u64 pass_key{~0ull};
+    std::array<vk::ColorComponentFlags, VkbAmdGpu::NUM_COLOR_BUFFERS> masks{};
+    boost::container::small_vector<vk::VertexInputBindingDescription2EXT, 16> bindings;
+    boost::container::small_vector<vk::VertexInputAttributeDescription2EXT, 16> attributes;
+    bool vertex_input{};
+    boost::container::small_vector<vk::Buffer, 16> vertex_buffers;
+    boost::container::small_vector<vk::DeviceSize, 16> vertex_offsets;
+    VkBuffer index_buffer{};
+    u64 index_offset{~0ull};
+    vk::IndexType index_type{};
+};
+thread_local DrawStateCache t_draw_state; ///< R3b: namespace scope (a batch job resets it)
+thread_local VkCommandBuffer t_global_cmd{};
+thread_local u64 t_global_generation{~0ull};
+/// R3b: the dynamic state a draw's pipeline declares (from the interned fixed state, the pass, the write masks); shared by the draw job and the batch job
+void SendDynamicState(vk::CommandBuffer cmd, const VkbVulkan::FixedState& fixed, const Stream::Pass& pass, const std::array<vk::ColorComponentFlags, VkbAmdGpu::NUM_COLOR_BUFFERS>& masks,
+                      bool jittered, const std::array<float, 2>& jitter, u64 ps_hash, u32 color_format0) {
+    // the dynamic state the pipeline declares, all of it, every draw
+    boost::container::small_vector<vk::Viewport, 16> viewports;
+    boost::container::small_vector<vk::Rect2D, 16> scissors;
+    for (u32 i = 0; i < std::max(fixed.viewport_count, 1u); ++i) {
+        vk::Viewport viewport = fixed.viewports[i];
+        if (!instance->IsDepthRangeUnrestrictedSupported()) {
+            viewport.minDepth = std::max(viewport.minDepth, 0.f);
+            viewport.maxDepth = std::min(viewport.maxDepth, 1.f);
+        }
+        if (fixed.clip_disabled && !fixed.viewport_empty) {
+            viewport.x = 0.f;
+            viewport.y = 0.f;
+            viewport.width = float(std::min<u32>(instance->GetMaxViewportWidth(), 16384));
+            viewport.height = float(std::min<u32>(instance->GetMaxViewportHeight(), 16384));
+        } else if (jittered) { // F1c: the frame's sub-pixel offset, in pixels (their viewport jitter)
+            viewport.x += jitter[0];
+            viewport.y += jitter[1];
+        }
+        viewports.push_back(viewport);
+        scissors.push_back(fixed.scissors[i]);
+    }
+    cmd.setViewportWithCount(viewports);
+    cmd.setScissorWithCount(scissors);
+    {
+        const bool dt = fixed.depth_test && fixed.depth_target && pass.depth;
+        const bool st = fixed.stencil_test && fixed.stencil_target && pass.depth_has_stencil;
+        Stream::NotePassDraw((pass.depth ? 1u : 0u) | (pass.depth_has_stencil ? 2u : 0u) | (dt ? 4u : 0u) | (st ? 8u : 0u) |
+                                 (fixed.depth_bounds_test && pass.depth ? 16u : 0u) | (dt && fixed.depth_write && !fixed.depth_clear ? 32u : 0u),
+                             ps_hash, color_format0, viewports[0], scissors[0]);
+    }
+    static const u64 test_nodepth_ps = [] { const char* e = std::getenv("TLG_VKB_TEST_NODEPTH_PS"); return e != nullptr ? std::strtoull(e, nullptr, 16) : 0ull; }(); // note 41, test
+    const bool depth_test = fixed.depth_test && fixed.depth_target && pass.depth && !(test_nodepth_ps != 0 && ps_hash == test_nodepth_ps);
+    cmd.setDepthTestEnable(depth_test);
+    cmd.setDepthWriteEnable(depth_test && fixed.depth_write && !fixed.depth_clear);
+    cmd.setDepthCompareOp(depth_test ? fixed.depth_compare : vk::CompareOp::eAlways);
+    if (instance->IsDepthBoundsSupported()) {
+        cmd.setDepthBoundsTestEnable(fixed.depth_bounds_test && pass.depth);
+        cmd.setDepthBounds(fixed.depth_bounds_min, fixed.depth_bounds_max);
+    }
+    // note 41, test only: TLG_VKB_TEST_SHADOW_BIAS=<constant>,<slope>: that bias on every draw into a pass without color targets
+    static const std::array<float, 2> test_bias = [] {
+        std::array<float, 2> r{0.0f, 0.0f};
+        if (const char* e = std::getenv("TLG_VKB_TEST_SHADOW_BIAS")) {
+            std::sscanf(e, "%f,%f", &r[0], &r[1]);
+        }
+        return r;
+    }();
+    static const float test_eq_bias = [] { const char* e = std::getenv("TLG_VKB_TEST_EQ_BIAS"); return e != nullptr ? static_cast<float>(std::atof(e)) : 0.0f; }();
+    if (test_eq_bias != 0.0f && pass.color_count > 0 && fixed.depth_test && !fixed.depth_write) {
+        cmd.setDepthBiasEnable(true);
+        cmd.setDepthBias(test_eq_bias, 0.0f, 0.0f);
+    } else if ((test_bias[0] != 0.0f || test_bias[1] != 0.0f) && pass.color_count == 0) {
+        cmd.setDepthBiasEnable(true);
+        cmd.setDepthBias(test_bias[0], 0.0f, test_bias[1]);
+    } else {
+        cmd.setDepthBiasEnable(fixed.depth_bias);
+        cmd.setDepthBias(fixed.depth_bias_constant, fixed.depth_bias_clamp, fixed.depth_bias_slope);
+    }
+    const bool stencil_test = fixed.stencil_test && fixed.stencil_target && pass.depth_has_stencil;
+    cmd.setStencilTestEnable(stencil_test);
+    cmd.setStencilOp(vk::StencilFaceFlagBits::eFront, fixed.stencil_front_ops.fail_op, fixed.stencil_front_ops.pass_op, fixed.stencil_front_ops.depth_fail_op,
+                     fixed.stencil_front_ops.compare_op);
+    cmd.setStencilOp(vk::StencilFaceFlagBits::eBack, fixed.stencil_back_ops.fail_op, fixed.stencil_back_ops.pass_op, fixed.stencil_back_ops.depth_fail_op,
+                     fixed.stencil_back_ops.compare_op);
+    cmd.setStencilReference(vk::StencilFaceFlagBits::eFront, fixed.stencil_reference[0]);
+    cmd.setStencilReference(vk::StencilFaceFlagBits::eBack, fixed.stencil_reference[1]);
+    cmd.setStencilWriteMask(vk::StencilFaceFlagBits::eFront, fixed.stencil_clear ? 0u : fixed.stencil_write_mask[0]);
+    cmd.setStencilWriteMask(vk::StencilFaceFlagBits::eBack, fixed.stencil_clear ? 0u : fixed.stencil_write_mask[1]);
+    cmd.setStencilCompareMask(vk::StencilFaceFlagBits::eFront, fixed.stencil_compare_mask[0]);
+    cmd.setStencilCompareMask(vk::StencilFaceFlagBits::eBack, fixed.stencil_compare_mask[1]);
+    cmd.setCullMode(fixed.cull_mode);
+    cmd.setFrontFace(fixed.front_face);
+    const bool restart = fixed.primitive_restart && (instance->IsListRestartSupported() || !fixed.list_topology) &&
+                         (instance->IsPatchListRestartSupported() || !fixed.patch_list_topology);
+    cmd.setPrimitiveRestartEnable(restart);
+    cmd.setRasterizerDiscardEnable(fixed.rasterizer_discard);
+    cmd.setLineWidth(1.0f);
+    cmd.setBlendConstants(fixed.blend_constants.data());
+    if (instance->IsDynamicColorWriteMaskSupported() && pass.color_count != 0) {
+        cmd.setColorWriteMaskEXT(0, std::span<const vk::ColorComponentFlags>{masks.data(), pass.color_count});
+    }
+    }
+
+/// R3b: the record-mode draws of one pass, recorded together: the hazards of all and the pass once, then per draw only what changed (pipeline, dynamic state,
+/// index buffer), the push constants (the row base) and the draw.
+struct BatchDraw {
+    vk::Pipeline pipeline{};
+    vk::PipelineLayout layout{};
+    const VkbVulkan::FixedState* fixed{};
+    std::array<vk::ColorComponentFlags, VkbAmdGpu::NUM_COLOR_BUFFERS> masks{};
+    VkbShader::PushData push{};
+    vk::Buffer index_buffer{};
+    u64 index_offset{};
+    vk::IndexType index_type{};
+    u64 index_size{}; ///< in place (staged by the recorder), 0 on a device copy
+    vk::Buffer args_buffer{}; ///< an indirect draw's arguments (else null)
+    u64 args_offset{};
+    u32 count{}, first{}, instances{1};
+    s32 vertex_offset{};
+    u64 ps_hash{};
+    u32 color_format0{};
+    bool jittered{};
+    std::array<float, 2> jitter{};
+};
+std::atomic<u64> c_batches{0}, c_batch_draws{0};
+std::atomic<u64> c_flush_by[3]{}; ///< R3b: batches cut by another job / submit (0), by a pass change (1), at the pass's end (2)
+thread_local u32 t_flush_reason = 0;
+struct BatchJob final : Stream::Job {
+    Stream::Pass pass{};
+    u64 engine_dsv{}, engine_rtv0{}; ///< R7 step C: the engine views the pass was made from
+    u64 engine_rtvs{}; ///< G2: all its colour targets
+    u64 serial{};
+    boost::container::small_vector<Stream::Use, 9> attachment_uses;
+    std::vector<Stream::Use> uses;
+    std::vector<BatchDraw> draws;
+    void Run(vk::CommandBuffer cmd) override {
+        for (BatchDraw& d : draws) { // V4h: an index buffer read in place gets its copy in front of the submission
+            if (d.index_size != 0) {
+                (void)Stream::StageRead(d.index_buffer, d.index_offset, d.index_size);
+            }
+        }
+        if (!Stream::LegacyBarriersOn()) {
+            (void)Stream::Hazard(cmd, std::span<const Stream::Use>{uses.data(), uses.size()});
+        }
+        if (Stream::UsePass(cmd, pass, std::span<const Stream::Use>{attachment_uses.data(), attachment_uses.size()})) {
+            c_new_passes.fetch_add(1, std::memory_order_relaxed);
+        }
+        t_draw_state = {}; // the plain draws after the batch send their state again
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, draws.front().layout, 0, Core::Vkb::Indexed::Set(), {});
+        t_global_cmd = static_cast<VkCommandBuffer>(cmd), t_global_generation = Stream::RecordingGeneration();
+        cmd.setVertexInputEXT({}, {}); // the cascades' vertex shaders fetch their vertices themselves (no attributes)
+        vk::Pipeline pipeline{};
+        const VkbVulkan::FixedState* fixed{};
+        const std::array<vk::ColorComponentFlags, VkbAmdGpu::NUM_COLOR_BUFFERS>* masks{};
+        bool jittered{};
+        std::array<float, 2> jitter{};
+        vk::Buffer index_buffer{};
+        u64 index_offset{~0ull};
+        vk::IndexType index_type{};
+        for (const BatchDraw& d : draws) {
+            if (d.pipeline != pipeline) {
+                cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, d.pipeline);
+                pipeline = d.pipeline;
+            }
+            if (d.fixed != fixed || masks == nullptr || *masks != d.masks || d.jittered != jittered || d.jitter != jitter) {
+                SendDynamicState(cmd, *d.fixed, pass, d.masks, d.jittered, d.jitter, d.ps_hash, d.color_format0);
+                fixed = d.fixed, masks = &d.masks, jittered = d.jittered, jitter = d.jitter;
+            }
+            cmd.pushConstants(d.layout, VkbVulkan::Vkb::AllGraphicsStageBits, 0, sizeof(d.push), &d.push);
+            if (d.index_buffer != index_buffer || d.index_offset != index_offset || d.index_type != index_type) {
+                cmd.bindIndexBuffer(d.index_buffer, d.index_offset, d.index_type);
+                index_buffer = d.index_buffer, index_offset = d.index_offset, index_type = d.index_type;
+            }
+            if (d.args_buffer) {
+                cmd.drawIndexedIndirect(d.args_buffer, d.args_offset, 1, 20);
+            } else {
+                cmd.drawIndexed(d.count, d.instances, d.first, d.vertex_offset, 0);
+            }
+        }
+        t_draw_state = {};
+        c_batches.fetch_add(1, std::memory_order_relaxed);
+        c_batch_draws.fetch_add(draws.size(), std::memory_order_relaxed);
+    }
+};
+thread_local BatchJob* t_batch = nullptr; ///< R7 step D: a plain pointer (owned; enqueued at the flush)
+bool BatchMatches(u64 ctx) {
+    return t_batch && !t_batch->draws.empty() && t_batch->engine_dsv == Rd<u64>(ctx, CtxDepthStencilView) && t_batch->engine_rtv0 == Rd<u64>(ctx, CtxRenderTargets) &&
+           t_batch->engine_dsv != 0 && (!RecordAll() || t_batch->engine_rtvs == RtvHash(ctx));
+}
+u64 CurrentBatchSerial() {
+    return t_batch ? t_batch->serial : 0;
+}
+
+/// G1 (scene on the GPU, the CPU part of "raw capture"): a cascade row from per-thread tables by engine object id. An engine id (+0x10) is never used again after its
+/// object is deleted, and our answer for an id (its device buffer and window, its view, its sampler, their global-set slots) changes only when that object is deleted;
+/// so an entry checked by (id, object pointer, the memory word it was made from) holds for the object's life, without the global memo epochs (which bump ~1.5 times a
+/// frame). Only device answers are kept (ring windows move every submission: by arithmetic per draw). Hazards once per object per batch; no shared counters per draw.
+/// Switches: TLG_VKB_FAST_ROW (default on since 2026-11-21, =0 off), TLG_VKB_FAST_ROW_VERIFY=1 (both rows made, the old one drawn, differences counted).
+struct FastBuf {
+    u64 id{}, object{}, buffer{}, memory{};
+    u32 gen{};
+    u64 epoch{};
+    vk::Buffer vk_buffer{};
+    u32 slot{}, offset{}, size{};
+    u64 use_offset{}, use_size{};
+    u64 serial{};
+    bool device{};
+};
+struct FastImg {
+    u64 id{}, object{};
+    u32 gen{};
+    u64 epoch{};
+    u32 want{}, key{}, slot{};
+    vk::Image image{};
+    u64 serial{};
+};
+struct FastSmp {
+    u64 id{}, object{};
+    u32 depth{}, slot{};
+};
+struct FastTables {
+    std::vector<FastBuf> bufs = std::vector<FastBuf>(1u << 16);
+    std::vector<FastBuf> idx = std::vector<FastBuf>(1u << 15);
+    std::vector<FastImg> imgs = std::vector<FastImg>(1u << 14);
+    std::vector<FastSmp> smps = std::vector<FastSmp>(1u << 12);
+    u64 hits{}, misses{}, rows{}, ring{};
+};
+thread_local FastTables* t_fast = nullptr;
+thread_local bool t_fast_verifying = false;
+std::atomic<u64> c_fast_hits{0}, c_fast_misses{0}, c_fast_rows{0}, c_fast_ring{0}, c_fast_verify{0}, c_fast_verify_diff{0}, c_fast_refused{0};
+inline FastTables& Fast() {
+    if (t_fast == nullptr) {
+        t_fast = new FastTables();
+    }
+    return *t_fast;
+}
+inline u32 FastHash(u64 id, u64 extra = 0) {
+    return static_cast<u32>(((id ^ (extra * 0x9e3779b97f4a7c15ull)) * 0xff51afd7ed558ccdull) >> 40);
+}
+bool FastRowOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_FAST_ROW"); return e == nullptr || e[0] != '0'; }();
+    return on;
+}
+/// G3 (TLG_VKB_ROW_BY_POINTER=1, off: verified 0 differences in 6.58 M rows, but no fps (106.9 off / 106.2 on, 2026-11-21)): buffer views, images and index buffers found by their pointer in the context, checked by the pointer's
+/// generation (native_vkb_objects.h) and the global set's free epoch, without reading the engine objects (each a likely cache miss)
+bool RowByPointer() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_ROW_BY_POINTER"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
+bool FastRowVerify() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_FAST_ROW_VERIFY"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
+void FastPublish(FastTables& f) {
+    if ((++f.rows & 1023) == 0) {
+        c_fast_rows.fetch_add(1024, std::memory_order_relaxed);
+        c_fast_hits.fetch_add(std::exchange(f.hits, 0), std::memory_order_relaxed);
+        c_fast_misses.fetch_add(std::exchange(f.misses, 0), std::memory_order_relaxed);
+        c_fast_ring.fetch_add(std::exchange(f.ring, 0), std::memory_order_relaxed);
+    }
+}
+bool FastRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector<Stream::Use, 64>& uses, u64 serial) {
+    using BT = VkbShader::BufferType;
+    FastTables& f = Fast();
+    const auto& info = *st.info;
+    u32 at = st.row_start;
+    for (u32 i = 0; i < st.buffers.size(); ++i) {
+        const Source& src = st.buffers[i];
+        const auto& desc = info.buffers[i];
+        if (desc.buffer_type == BT::GdsBuffer) {
+            row[at++] = Core::Vkb::Indexed::BufferSlot(Stream::GdsBuffer());
+            continue;
+        }
+        if (desc.buffer_type == BT::ClipPlanes) {
+            row[at++] = Core::Vkb::Indexed::BufferSlot(Stream::NullBuffer());
+            continue;
+        }
+        if (desc.buffer_type != BT::Guest || src.cls != Source::Class::Slot || (src.kind != 1 && src.kind != 3)) {
+            return false;
+        }
+        const u64 object = SlotObject(ctx, st.index, src.kind, src.slot);
+        if (object == 0) {
+            return false;
+        }
+        if (src.kind == 3) { // a constant buffer: renamed by the engine at every update, so its current data per draw (as the old row)
+            const u64 address = static_cast<u64>(Rd<u32>(object, 0x60)) | static_cast<u64>(Rd<u32>(object, 0x64) & 0xffu) << 32;
+            const u64 size = Rd<u32>(object, 0x180);
+            if (address == 0 || size == 0) {
+                return false;
+            }
+            Core::Vkb::BufferWindow w;
+            if (!Core::Vkb::ConstantInRing(address, size, w)) {
+                if (size > 65536) {
+                    return false;
+                }
+                if (Core::Vkb::R7NoCopy()) { // bound / bisect (TLG_VKB_R7_NO_CB_COPY=1): in place, not copied
+                    if (!Core::Vkb::FindBuffer(address, size, w) || !w.buffer || (w.offset & 3) != 0) {
+                        return false;
+                    }
+                    row[at++] = Core::Vkb::Indexed::BufferSlot(w.buffer);
+                    row[at++] = static_cast<u32>(w.offset);
+                    row[at++] = static_cast<u32>(size);
+                    uses.push_back(Stream::BufferUse(w.buffer, w.offset, size, false));
+                    continue;
+                }
+                if (t_fast_verifying) { // (verify: the old row made its own copy; this entry is not compared)
+                    row[at++] = ~0u, row[at++] = ~0u, row[at++] = ~0u;
+                    continue;
+                }
+                const Stream::Slice slice = RowSlice(size);
+                std::memcpy(slice.data, reinterpret_cast<const void*>(address), size);
+                w.buffer = slice.buffer, w.offset = slice.offset, w.device = false;
+            }
+            if (!w.buffer || (w.offset & 3) != 0) {
+                return false;
+            }
+            row[at++] = Core::Vkb::Indexed::BufferSlot(w.buffer);
+            row[at++] = static_cast<u32>(w.offset);
+            row[at++] = static_cast<u32>(size);
+            uses.push_back(Stream::BufferUse(w.buffer, w.offset, size, false));
+            continue;
+        }
+        // a buffer view
+        static const bool dead_check = [] { const char* v = std::getenv("TLG_VKB_DEAD_VIEW_CHECK"); return v != nullptr && v[0] == '1'; }();
+        // the guard (default on since 2026-12-01, owner: the A15 race stays possible, so a dead view is dropped and logged instead of crashing the
+        // GPU; TLG_VKB_DEAD_VIEW_GUARD=0 off): a bound view that is dead or points at a dead / implausible buffer. The debug mode adds the prints
+        // and the last-good bookkeeping (race hunt 2026-12-01).
+        static const bool dead_guard = [] { const char* v = std::getenv("TLG_VKB_DEAD_VIEW_GUARD"); return v == nullptr || v[0] != '0'; }();
+        if (dead_check || dead_guard) {
+            const u32 refs = Rd<u32>(object, 8);
+            const u64 vb = Rd<u64>(object, 0x30);
+            const bool vb_ok = vb >= 0x10000 && vb < (1ull << 40);
+            const u32 vb_refs = vb_ok ? Rd<u32>(vb, 8) : 0;
+            struct Seen { u64 object, id, buffer, serial, vt; };
+            static Seen last_good[2][128];
+            static std::atomic<u32> dead_logged{0};
+            if (refs == 0xdeadc0deu || !vb_ok || vb_refs == 0xdeadc0deu) {
+                TLG_RARE("dead_view_bound", "stage {} slot {} vs {:08x}: view {:#x} refs {:#x} buffer {:#x} refs {:#x} (draw dropped; the A15 G-buffer race)", st.index,
+                         src.slot, static_cast<u32>(info.pgm_hash), object, refs, vb, vb_refs);
+                if (!dead_check) {
+                    return false;
+                }
+                if (const Seen& g = last_good[st.index & 1][src.slot & 127]; dead_logged.fetch_add(1) < 8) {
+                    std::fprintf(stdout, "Dead view slot %u: vs %08x ps-stage %u; last good view %llx id %llx buffer %llx vt %llx at serial %llu\n", src.slot,
+                                 static_cast<u32>(info.pgm_hash), st.index, static_cast<unsigned long long>(g.object), static_cast<unsigned long long>(g.id),
+                                 static_cast<unsigned long long>(g.buffer), static_cast<unsigned long long>(g.vt), static_cast<unsigned long long>(g.serial));
+                }
+                const u64 base = Core::NativeDraw::ImageBase();
+                const auto guest = [base](u64 v) { return v >= base && v < base + 0x8000000 ? v - base + 0x1000000 : v; };
+                std::fprintf(stdout, "Dead view: serial %llu stage %u slot %u view %llx refs %x vt %llx id %llx kind %u buffer %llx refs %x vt %llx\n",
+                             static_cast<unsigned long long>(serial), st.index, src.slot, static_cast<unsigned long long>(object), refs,
+                             static_cast<unsigned long long>(guest(Rd<u64>(object, 0))), static_cast<unsigned long long>(Rd<u64>(object, 0x10)),
+                             Rd<u32>(object, 0x44), static_cast<unsigned long long>(vb), vb_refs,
+                             static_cast<unsigned long long>(vb_ok ? guest(Rd<u64>(vb, 0)) : 0));
+                std::fflush(stdout);
+                return false;
+            }
+            if (dead_check) {
+                const u64 base = Core::NativeDraw::ImageBase();
+                Seen& g = last_good[st.index & 1][src.slot & 127];
+                Core::Vkb::NoteBound(object, st.index, src.slot, static_cast<u32>(info.pgm_hash));
+                g = {object, Rd<u64>(object, 0x10), vb, serial, Rd<u64>(object, 0) - base + 0x1000000};
+            }
+        }
+        const bool by_pointer = RowByPointer();
+        const u32 gen = by_pointer ? Core::Vkb::ObjectPointerGen(object) : 0;
+        const u64 epoch = by_pointer ? Core::Vkb::Indexed::Epoch() : 0;
+        FastBuf* hit = nullptr;
+        if (by_pointer) {
+            FastBuf& p = f.bufs[FastHash(object) & (f.bufs.size() - 1)];
+            if (p.object == object && p.gen == gen && p.epoch == epoch && p.vk_buffer) {
+                hit = &p;
+            }
+        }
+        const u64 id = hit != nullptr ? hit->id : Rd<u64>(object, 0x10);
+        const u64 buffer = hit != nullptr ? hit->buffer : Rd<u64>(object, 0x30);
+        const u64 memory = hit != nullptr ? hit->memory : (buffer != 0 ? Rd<u64>(buffer, 0x30) : 0);
+        FastBuf& e = hit != nullptr ? *hit : f.bufs[FastHash(by_pointer ? object : id) & (f.bufs.size() - 1)];
+        if (hit != nullptr || (!by_pointer && e.id == id && e.object == object && e.buffer == buffer && e.memory == memory && e.vk_buffer)) {
+            ++f.hits;
+        } else {
+            ++f.misses;
+            if (Rd<u32>(object, 0x44) != 1 && Rd<u32>(object, 0x44) != 0xb) {
+                return false;
+            }
+            const u64 bytes = buffer != 0 ? Rd<u32>(buffer, 0x180) : 0;
+            u64 offset = 0, size = bytes;
+            Core::Vkb::ViewRange(object, true, buffer, bytes, offset, size);
+            Core::Vkb::BufferWindow w;
+            if (bytes == 0) {
+                return false;
+            }
+            if (Core::Vkb::BufferInRing(memory + offset, size, w)) { // ring data moves every submission: by arithmetic, not kept
+                ++f.ring;
+                if (!w.buffer || (w.offset & 3) != 0) {
+                    return false;
+                }
+                row[at++] = Core::Vkb::Indexed::BufferSlot(w.buffer);
+                row[at++] = static_cast<u32>(w.offset);
+                row[at++] = static_cast<u32>(size);
+                uses.push_back(Stream::BufferUse(w.buffer, w.offset, size, false));
+                continue;
+            }
+            if (!Core::Vkb::BufferOfObject(buffer, offset, size, w) || !w.device || !w.buffer || (w.offset & 3) != 0) {
+                return false;
+            }
+            const u32 slot = Core::Vkb::Indexed::BufferSlot(w.buffer);
+            if (slot == 0) {
+                return false;
+            }
+            e = {id, object, buffer, memory, gen, epoch, w.buffer, slot, static_cast<u32>(w.offset), static_cast<u32>(size), w.offset, size, 0, true};
+        }
+        row[at++] = e.slot;
+        row[at++] = e.offset;
+        row[at++] = e.size;
+        if (e.serial != serial) { // its hazard once per batch
+            uses.push_back(Stream::BufferUse(e.vk_buffer, e.use_offset, e.use_size, false));
+            e.serial = serial;
+        }
+    }
+    for (u32 i = 0; i < st.images.size(); ++i) {
+        const Source& src = st.images[i];
+        const u64 object = src.cls == Source::Class::Slot && src.kind == 1 ? SlotObject(ctx, st.index, 1, src.slot) : 0;
+        if (object == 0) {
+            return false;
+        }
+        const u32 want = static_cast<u32>(st.image_types[i]);
+        const u32 key = info.images[i].array_key;
+        const bool written = info.images[i].is_written;
+        const bool by_pointer = RowByPointer();
+        const u32 gen = by_pointer ? Core::Vkb::ObjectPointerGen(object) : 0;
+        const u64 epoch = by_pointer ? Core::Vkb::Indexed::Epoch() : 0;
+        FastImg& e = f.imgs[FastHash(object, want | key << 8) & (f.imgs.size() - 1)];
+        if (e.object == object && e.want == want && e.key == key && e.slot != 0 && (by_pointer ? (e.gen == gen && e.epoch == epoch) : e.id == Rd<u64>(object, 0x10))) {
+            ++f.hits;
+        } else {
+            ++f.misses;
+            const u64 id = Rd<u64>(object, 0x10);
+            vk::ImageView view{};
+            vk::Image image{};
+            if (!Core::Vkb::ViewForCompute(id, st.image_types[i], vk::CommandBuffer{}, view, &image)) {
+                return false;
+            }
+            const u32 slot = Core::Vkb::Indexed::ImageSlot(key, view);
+            if (slot == 0) {
+                return false;
+            }
+            e = {id, object, gen, epoch, want, key, slot, image, 0};
+        }
+        row[at++] = e.slot;
+        if (written || e.serial != serial) {
+            uses.push_back(Stream::ImageUse(e.image, written));
+            e.serial = serial;
+        }
+    }
+    for (u32 i = 0; i < st.samplers.size(); ++i) {
+        const bool is_depth_s = i < info.samplers.size() && info.samplers[i].is_depth;
+        const Core::Vkb::Aa::SamplerLook own = Core::Vkb::Aa::ForSampler(t_row_look, is_depth_s);
+        if (st.constant_samplers[i]) {
+            row[at++] = Core::Vkb::Indexed::SamplerSlot(ConstantSamplerFor(st, i, is_depth_s, own));
+            continue;
+        }
+        const Source& src = st.samplers[i];
+        const u64 object = src.cls == Source::Class::Slot && src.kind == 2 ? SlotObject(ctx, st.index, 2, src.slot) : 0;
+        if (object == 0) {
+            return false;
+        }
+        const u64 id = Rd<u64>(object, 0x10);
+        const u32 depth = i < info.samplers.size() && info.samplers[i].is_depth ? 1 : 0;
+        const u32 look_key = static_cast<u32>(static_cast<u16>(own.bias_q)) << 16 | (own.aniso & 0x7fffu) << 1 | depth;
+        FastSmp& e = f.smps[FastHash(id, look_key + 1) & (f.smps.size() - 1)];
+        if (e.id == id && e.object == object && e.depth == look_key && e.slot != 0) {
+            ++f.hits;
+        } else {
+            ++f.misses;
+            const vk::Sampler sampler = Core::Vkb::SamplerFor(object, depth != 0, own.bias_q, own.aniso);
+            const u32 slot = sampler ? Core::Vkb::Indexed::SamplerSlot(sampler) : 0;
+            if (slot == 0) {
+                return false;
+            }
+            e = {id, object, look_key, slot};
+        }
+        row[at++] = e.slot;
+    }
+    return true;
+}
+/// G1: the index buffer of a cascade draw from the table by the index buffer's id (its device or in-place window from its start; the range of this draw on top)
+bool FastIndex(u64 view, u64 index_range, Core::Vkb::BufferWindow& w, boost::container::small_vector<Stream::Use, 64>& uses, u64 serial) {
+    FastTables& f = Fast();
+    const bool by_pointer = RowByPointer();
+    const u32 gen = by_pointer ? Core::Vkb::ObjectPointerGen(view) : 0;
+    const u64 epoch = by_pointer ? Core::Vkb::Indexed::Epoch() : 0;
+    FastBuf& e = f.idx[FastHash(view, 3) & (f.idx.size() - 1)];
+    if (by_pointer && e.object == view && e.gen == gen && e.epoch == epoch && e.vk_buffer && index_range <= e.use_size) {
+        ++f.hits;
+        w.buffer = e.vk_buffer, w.offset = e.use_offset, w.device = e.device;
+        if (e.serial != serial) {
+            uses.push_back(Stream::BufferUse(e.vk_buffer, e.use_offset, e.use_size, false));
+            e.serial = serial;
+        }
+        return true;
+    }
+    const u64 id = Rd<u64>(view, 0x10);
+    const u64 memory = Rd<u64>(view, 0x30);
+    const u64 bytes = Rd<u32>(view, 0x180);
+    if (!by_pointer && e.id == id && e.object == view && e.memory == memory && e.vk_buffer && index_range <= e.use_size) {
+        ++f.hits;
+    } else {
+        ++f.misses;
+        if (Core::Vkb::BufferInRing(memory, index_range, w)) { // ring data moves every submission: not kept
+            uses.push_back(Stream::BufferUse(w.buffer, w.offset, index_range, false));
+            return true;
+        }
+        Core::Vkb::BufferWindow whole;
+        if (!Core::Vkb::BufferOfObject(view, 0, index_range, whole) || !whole.buffer) {
+            return false;
+        }
+        if (!whole.device) { // in place: its device copy may come at a later bind (R3d): not kept
+            w = whole;
+            uses.push_back(Stream::BufferUse(w.buffer, w.offset, index_range, false));
+            return true;
+        }
+        e = {id, view, view, memory, gen, epoch, whole.buffer, 0, 0, 0, whole.offset, std::max<u64>(bytes, index_range), 0, true};
+    }
+    w.buffer = e.vk_buffer, w.offset = e.use_offset, w.device = e.device;
+    if (e.serial != serial) {
+        uses.push_back(Stream::BufferUse(e.vk_buffer, e.use_offset, e.use_size, false));
+        e.serial = serial;
+    }
+    return true;
+}
+void FlushBatchHere();
+/// G2: a batch is cut after this many draws (TLG_VKB_BATCH_MAX, default 128; 0 = only at the pass's end) so the recording thread starts on a pass while the engine still
+/// draws it: a whole pass in one batch reaches the GPU late, and the engine waits for the GPU after every dispatch (note 33)
+inline void BatchCutIfFull() {
+    static const u32 max = [] { const char* e = std::getenv("TLG_VKB_BATCH_MAX"); return e != nullptr ? static_cast<u32>(std::strtoul(e, nullptr, 10)) : 128u; }();
+    if (max != 0 && t_batch != nullptr && t_batch->draws.size() >= max) {
+        t_flush_reason = 1;
+        FlushBatchHere();
+    }
+}
+bool LeanAppend(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u64 a1, u64 a2, u64 a3) {
+    // issue 134: with AA on, the lean path takes the job path's jitter decision (AaDrawJitter, same game order); before, AA sent every draw down the job path (DLAA
+    // and FSR 3.1 condor 112 fps against 120 with AA off, the GPU half idle). The motion pass and SMAA stay on the job path (their recording-time notes).
+    // TLG_VKB_AA_LEAN=0: the old rule (no lean draws with AA on)
+    static const bool aa_lean = [] { const char* e = std::getenv("TLG_VKB_AA_LEAN"); return e == nullptr || e[0] != '0'; }();
+    const bool aa = Core::Vkb::Aa::On();
+    if (!BatchMatches(ctx) || (v.key.num_color_attachments != 0 && !RecordAll()) || (kind != 0 && kind != 2)) {
+        return false;
+    }
+    if (aa && (!aa_lean || (v.has_ps && v.ps.info && v.ps.info->pgm_hash == Core::Vkb::Aa::MotionPassPs) || (v.vs.info && v.vs.info->pgm_hash == Core::Vkb::Aa::SmaaVs))) {
+        return false;
+    }
+    const u64 serial = t_batch->serial;
+    // step E bound, kill experiment only (TLG_VKB_TEST_LEAN_FREE=1, the picture is wrong): the draw reuses the previous draw's row and index buffer (no row, no lookups)
+    static const bool lean_free = [] { const char* e = std::getenv("TLG_VKB_TEST_LEAN_FREE"); return e != nullptr && e[0] == '1'; }();
+    if (lean_free && !t_batch->draws.empty()) {
+        BatchDraw d = t_batch->draws.back();
+        d.pipeline = v.pipeline->Handle();
+        d.layout = v.pipeline->GetLayout();
+        d.fixed = &fixed;
+        if (kind == 0) {
+            d.count = static_cast<u32>(a1), d.first = static_cast<u32>(a2), d.vertex_offset = static_cast<s32>(static_cast<u32>(a3)), d.args_buffer = vk::Buffer{};
+        }
+        t_batch->draws.push_back(d);
+        return true;
+    }
+    BatchDraw d{};
+    d.pipeline = v.pipeline->Handle();
+    d.layout = v.pipeline->GetLayout();
+    d.fixed = &fixed;
+    d.masks = v.key.write_masks;
+    d.push.xoffset = fixed.transform.x_offset;
+    d.push.xscale = fixed.transform.x_scale;
+    d.push.yoffset = fixed.transform.y_offset;
+    d.push.yscale = fixed.transform.y_scale;
+    d.ps_hash = v.has_ps && v.ps.info ? v.ps.info->pgm_hash : 0ull;
+    d.color_format0 = static_cast<u32>(v.color_formats[0]);
+    d.instances = std::max(Rd<u32>(ctx, 0x4724), 1u);
+    boost::container::small_vector<Stream::Use, 64> uses;
+    const Stream::Slice slice = RowSlice(std::max<u32>(v.row_dwords, 1) * 4);
+    u32* row = reinterpret_cast<u32*>(slice.data);
+    t_row_look = Core::Vkb::Aa::LookFor(v.key.mrt_mask); // issue 42 (merge): as the plain path's samplers
+    static const bool lean_times = [] { const char* e = std::getenv("TLG_VKB_LEAN_TIMES"); return e != nullptr && e[0] == '1'; }();
+    const u64 r0 = lean_times ? NowNs() : 0;
+    if (FastRowOn() && FastRowVerify()) { // G1 verify: both rows; the old one is drawn
+        std::array<u32, 1024> fast_row{};
+        boost::container::small_vector<Stream::Use, 64> fast_uses;
+        t_fast_verifying = true;
+        const bool fast_ok = v.row_dwords <= fast_row.size() && (!v.has_ps || FastRow(ctx, v.ps, fast_row.data(), fast_uses, ~serial)) && FastRow(ctx, v.vs, fast_row.data(), fast_uses, ~serial);
+        t_fast_verifying = false;
+        if ((v.has_ps && !BuildRow(ctx, v.ps, row, uses, serial)) || !BuildRow(ctx, v.vs, row, uses, serial)) {
+            return false;
+        }
+        c_fast_verify.fetch_add(1, std::memory_order_relaxed);
+        bool same = fast_ok;
+        for (u32 i = 0; same && i < v.row_dwords; ++i) {
+            same = fast_row[i] == ~0u || fast_row[i] == row[i];
+        }
+        if (!same) {
+            static std::atomic<u32> shown{0};
+            if (shown.fetch_add(1, std::memory_order_relaxed) < 8) {
+                std::string a, b;
+                for (u32 i = 0; i < std::min<u32>(v.row_dwords, 24); ++i) {
+                    a += fmt::format(" {:x}", fast_row[i]), b += fmt::format(" {:x}", row[i]);
+                }
+                LOG_WARNING(Render_Vulkan, "G1 verify: fast row {} differs ({} dwords): fast{} / old{}", fast_ok ? "made" : "refused", v.row_dwords, a, b);
+            }
+            c_fast_verify_diff.fetch_add(1, std::memory_order_relaxed);
+        }
+    } else if (FastRowOn()) { // G1: rows from the tables by engine id
+        if ((v.has_ps && !FastRow(ctx, v.ps, row, uses, serial)) || !FastRow(ctx, v.vs, row, uses, serial)) {
+            c_fast_refused.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        FastPublish(Fast());
+    } else if ((v.has_ps && !BuildRow(ctx, v.ps, row, uses, serial)) || !BuildRow(ctx, v.vs, row, uses, serial)) {
+        return false;
+    }
+    if (lean_times) {
+        c_lean_row_ns.fetch_add(NowNs() - r0, std::memory_order_relaxed);
+    }
+    d.push.row_base = static_cast<u32>(slice.offset / 4);
+    // the index buffer (the engine's index view, its own memory from its start, R7 / note 56)
+    const u64 view = Rd<u64>(ctx, 0x58);
+    { // research (TLG_VKB_ID_CENSUS=1): are the engine's object ids dense (a flat table by id instead of hash lookups)?
+        static const bool id_census = [] { const char* e = std::getenv("TLG_VKB_ID_CENSUS"); return e != nullptr && e[0] == '1'; }();
+        if (id_census) {
+            static std::atomic<u64> lo{~0ull}, hi{0}, n{0};
+            const u64 vb = SlotObject(ctx, 0, 1, 0);
+            const u64 vbuf = vb != 0 ? Rd<u64>(vb, 0x30) : 0;
+            for (const u64 id : {view != 0 ? Rd<u64>(view, 0x10) : 0, vb != 0 ? Rd<u64>(vb, 0x10) : 0, vbuf != 0 ? Rd<u64>(vbuf, 0x10) : 0}) {
+                if (id == 0) {
+                    continue;
+                }
+                u64 cur = lo.load();
+                while (id < cur && !lo.compare_exchange_weak(cur, id)) {
+                }
+                cur = hi.load();
+                while (id > cur && !hi.compare_exchange_weak(cur, id)) {
+                }
+            }
+            if ((n.fetch_add(1) & 0xfffff) == 0) {
+                LOG_WARNING(Render_Vulkan, "id census: index view id {} (object {:#x}), vertex view id {}, its buffer id {}; ids seen {}..{}", view != 0 ? Rd<u64>(view, 0x10) : 0, view,
+                            vb != 0 ? Rd<u64>(vb, 0x10) : 0, vbuf != 0 ? Rd<u64>(vbuf, 0x10) : 0, lo.load(), hi.load());
+            }
+        }
+    }
+    const u32 type = Rd<u32>(ctx, 0x64);
+    if (view == 0 || Rd<u32>(ctx, 0x60) != 0x39 || type > 1) {
+        return false;
+    }
+    const u64 index_bytes = type == 1 ? 4 : 2;
+    const u64 index_range = kind == 0 ? (a2 + a1) * index_bytes : static_cast<u64>(Rd<u32>(view, 0x68)) * index_bytes;
+    Core::Vkb::BufferWindow w;
+    if (FastRowOn() && !FastRowVerify()) { // G1: the index buffer from its table by id
+        if (index_range == 0 || !FastIndex(view, index_range, w, uses, serial) || (w.offset % index_bytes) != 0) {
+            return false;
+        }
+    } else {
+        if (index_range == 0 || !Core::Vkb::BufferOfObject(view, 0, index_range, w) || (w.offset % index_bytes) != 0) {
+            return false;
+        }
+        if (FastRowOn()) { // G1 verify: the index buffer too
+            Core::Vkb::BufferWindow fw;
+            boost::container::small_vector<Stream::Use, 64> fast_uses;
+            if (!FastIndex(view, index_range, fw, fast_uses, ~serial) || fw.buffer != w.buffer || fw.offset != w.offset || fw.device != w.device) {
+                c_fast_verify_diff.fetch_add(1, std::memory_order_relaxed);
+                static std::atomic<u32> shown{0};
+                if (shown.fetch_add(1, std::memory_order_relaxed) < 8) {
+                    LOG_WARNING(Render_Vulkan, "G1 verify: index buffer differs: fast {:x}+{} dev {} / old {:x}+{} dev {}", reinterpret_cast<u64>(static_cast<VkBuffer>(fw.buffer)), fw.offset, fw.device,
+                                reinterpret_cast<u64>(static_cast<VkBuffer>(w.buffer)), w.offset, w.device);
+                }
+            }
+        }
+        uses.push_back(Stream::BufferUse(w.buffer, w.offset, index_range, false));
+    }
+    d.index_buffer = w.buffer, d.index_offset = w.offset, d.index_size = w.device ? 0 : index_range;
+    d.index_type = type == 1 ? vk::IndexType::eUint32 : vk::IndexType::eUint16;
+    if (kind == 2) {
+        Core::Vkb::BufferWindow aw;
+        if (a1 == 0 || !IsHeapPointer(a1) || !Core::Vkb::BufferOfObject(a1, static_cast<u32>(a2), 20, aw) || (aw.offset & 3) != 0) {
+            return false;
+        }
+        d.args_buffer = aw.buffer, d.args_offset = aw.offset;
+        uses.push_back(Stream::BufferUse(aw.buffer, aw.offset, 20, false));
+    } else {
+        // issue 130: what Vulkan adds to the vertex index, as the plain path (0 when the vertex shader adds the base vertex itself; a3 drew such a mesh at twice
+        // its offset, the eye sign's glass in s07 AL_a01_SkyAthletics_01)
+        d.count = static_cast<u32>(a1), d.first = static_cast<u32>(a2), d.vertex_offset = static_cast<s32>(VulkanFirstVertex(ctx, v, static_cast<u32>(a3)));
+    }
+    if (!t_batch || t_batch->serial != serial) { // a job went into the stream while the row was made (it flushed the batch): the generic path
+        return false;
+    }
+    if (aa) [[unlikely]] { // issue 134: decided last, so a refused draw is decided once (by the job path)
+        d.jittered = AaDrawJitter(ctx, v, fixed, kind, a1, a2, a3, d.instances, d.jitter);
+    }
+    t_batch->uses.insert(t_batch->uses.end(), uses.begin(), uses.end());
+    t_batch->draws.push_back(d);
+    c_lean.fetch_add(1, std::memory_order_relaxed);
+    BatchCutIfFull();
+    return true;
+}
+thread_local bool t_batch_flushing = false;
+std::atomic<u64> c_cut_by_work[16]{};
+void FlushBatchHere();
+void FlushBeforeJob(u32 work) {
+    if (t_batch && !t_batch->draws.empty() && !t_batch_flushing) {
+        c_cut_by_work[std::min<u32>(work, 15)].fetch_add(1, std::memory_order_relaxed);
+    }
+    FlushBatchHere();
+}
+void FlushBatchHere() {
+    if (t_batch_flushing || !t_batch || t_batch->draws.empty()) {
+        return;
+    }
+    t_batch_flushing = true;
+    c_flush_by[std::min<u32>(t_flush_reason, 2)].fetch_add(1, std::memory_order_relaxed);
+    t_flush_reason = 0;
+    t_batch->work = Stream::Work::Draw;
+    t_batch->weight = static_cast<u32>(std::max<size_t>(t_batch->draws.size(), 1)); // G2: a batch counts as its draws in the submission split
+    std::unique_ptr<Stream::Job> job{t_batch};
+    t_batch = nullptr;
+    Stream::EnqueueNoHook(std::move(job));
+    t_batch_flushing = false;
+}
+bool BatchOn() {
+    static const bool on = [] {
+        const char* e = std::getenv("TLG_VKB_RECORD_BATCH");
+        const bool want = e == nullptr || e[0] != '0';
+        if (want) {
+            Stream::SetBeforeEnqueue(&FlushBeforeJob);
+        }
+        return want;
+    }();
+    return on;
+}
+/// The draw job of a record-mode indexed draw joins the open batch (false: it goes alone)
+bool JoinBatch(DrawJob& job) {
+    if ((job.kind != 0 && (job.kind != 2 || !job.args_buffer)) || !job.dump_views.empty() || job.debug_id != 0 || job.vs_hash == Core::Vkb::Aa::SmaaVs || !job.index_buffer) {
+        return false;
+    }
+    if (t_batch && !(t_batch->pass == job.pass)) {
+        t_flush_reason = 1;
+        FlushBatchHere();
+    }
+    if (!t_batch) {
+        static std::atomic<u64> serials{1};
+        t_batch = new BatchJob;
+        t_batch->serial = serials.fetch_add(1, std::memory_order_relaxed);
+        t_batch->engine_dsv = t_join_dsv, t_batch->engine_rtv0 = t_join_rtv0, t_batch->engine_rtvs = t_join_rtvs;
+        t_batch->pass = job.pass;
+        t_batch->attachment_uses = job.attachment_uses;
+        t_batch->draws.reserve(1024);
+        t_batch->uses.reserve(2048);
+    }
+    t_batch->uses.insert(t_batch->uses.end(), job.uses.begin(), job.uses.end());
+    t_batch->draws.push_back({.pipeline = job.pipeline, .layout = job.layout, .fixed = job.fixed_state, .masks = job.masks, .push = job.push,
+                              .index_buffer = job.index_buffer, .index_offset = job.index_offset, .index_type = job.index_type, .index_size = job.index_size, .args_buffer = job.kind == 2 ? job.args_buffer : vk::Buffer{}, .args_offset = job.args_offset, .count = static_cast<u32>(job.a1),
+                              .first = static_cast<u32>(job.a2), .instances = job.instances, .vertex_offset = static_cast<s32>(job.first_vertex), .ps_hash = job.ps_hash,
+                              .color_format0 = job.color_format0, .jittered = job.jittered, .jitter = job.jitter});
     return true;
 }
 
@@ -2781,6 +4516,13 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
         Stream::SetHazardTag(ps_hash);
         (void)Stream::Hazard(cmd, std::span<const Stream::Use>{uses.data(), uses.size()});
     }
+    if (Core::Vkb::Aa::On() && ps_hash == Core::Vkb::Aa::MotionPassPs) [[unlikely]] { // F1: the scene colour, the game's motion and the depth of this frame
+        boost::container::small_vector<vk::Image, 9> images;
+        for (const Stream::Use& u : attachment_uses) {
+            images.push_back(vk::Image{reinterpret_cast<VkImage>(u.handle)});
+        }
+        Core::Vkb::Aa::NoteMotionPass(std::span<const vk::Image>{images.data(), images.size()}, pass.color_count, pass.depth ? true : false);
+    }
     const bool rt_dw = RtCapture::On() && fixed.depth_test && fixed.depth_target && pass.depth && (fixed.depth_write || RtNoWriteToo()) && !fixed.depth_clear && !fixed.rasterizer_discard;
     if (RtCapture::On()) {
         RtCapture::c_all.fetch_add(1, std::memory_order_relaxed);
@@ -2813,23 +4555,7 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
     }
     // note 60: what this recording already holds (a D3D11 driver's redundant-state filter): the pipeline, the dynamic state, the vertex input, the vertex and index
     // buffers are sent only when they differ from the previous draw's in the same command buffer. TLG_VKB_ALL_STATE=1 sends everything every draw, as before.
-    struct DrawStateCache {
-        u64 generation{~0ull};
-        VkCommandBuffer cmd{};
-        VkPipeline pipeline{};
-        const VkbVulkan::FixedState* fixed{};
-        u64 pass_key{~0ull};
-        std::array<vk::ColorComponentFlags, VkbAmdGpu::NUM_COLOR_BUFFERS> masks{};
-        boost::container::small_vector<vk::VertexInputBindingDescription2EXT, 16> bindings;
-        boost::container::small_vector<vk::VertexInputAttributeDescription2EXT, 16> attributes;
-        bool vertex_input{};
-        boost::container::small_vector<vk::Buffer, 16> vertex_buffers;
-        boost::container::small_vector<vk::DeviceSize, 16> vertex_offsets;
-        VkBuffer index_buffer{};
-        u64 index_offset{~0ull};
-        vk::IndexType index_type{};
-    };
-    thread_local DrawStateCache state;
+    DrawStateCache& state = t_draw_state;
     static const bool all_state = [] { const char* e = std::getenv("TLG_VKB_ALL_STATE"); return e != nullptr && e[0] == '1'; }();
     if (all_state || rt_state_dirty || state.generation != Stream::RecordingGeneration() || state.cmd != static_cast<VkCommandBuffer>(cmd)) {
         rt_state_dirty = false;
@@ -2841,6 +4567,13 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
         state.pipeline = static_cast<VkPipeline>(pipeline);
         c_state_pipelines.fetch_add(1, std::memory_order_relaxed);
+    }
+    // R3: a record-mode draw binds the global set (once while the command buffer's set 0 is it) and only pushes its row base
+    if (record) {
+        if (t_global_cmd != static_cast<VkCommandBuffer>(cmd) || t_global_generation != Stream::RecordingGeneration()) {
+            cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 0, Core::Vkb::Indexed::Set(), {});
+            t_global_cmd = static_cast<VkCommandBuffer>(cmd), t_global_generation = Stream::RecordingGeneration();
+        }
     }
     // A2 (note 46): the descriptor writes are made here, on the recording thread, in its own reused list (they were 4 KB of every draw's job)
     thread_local boost::container::small_vector<vk::WriteDescriptorSet, 64> writes;
@@ -2861,6 +4594,7 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
     }
     if (!writes.empty() && push_descriptors) {
         cmd.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, layout, 0, writes);
+        t_global_cmd = {}; // (set 0 is a push set now: the next record-mode draw binds the global set again)
     } else if (!writes.empty()) {
         // note 41: more bindings than push descriptors allow (the layout is a plain one, as the old path's): a descriptor set of ours, written now
         const vk::DescriptorSet set = BigDescriptorSet(set_layout);
@@ -2870,6 +4604,7 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
             }
             instance->GetDevice().updateDescriptorSets(writes, {});
             cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 0, set, {});
+            t_global_cmd = {};
         }
     }
     push.tlg_test = StoneKnob();
@@ -2882,89 +4617,12 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
     // note 60: the dynamic state comes from the interned fixed state, the pass's depth / stencil / colour count and the write masks (the two note 41 test switches
     // aside): when all of them equal the previous draw's in this recording, nothing is sent
     const u64 pass_key = (pass.depth ? 1ull : 0ull) | (pass.depth_has_stencil ? 2ull : 0ull) | static_cast<u64>(pass.color_count) << 2; // (the note 41 test switches need TLG_VKB_ALL_STATE=1)
-    const bool same_state = state.fixed == fixed_state && state.pass_key == pass_key && state.masks == masks;
+    const bool same_state = state.fixed == fixed_state && state.pass_key == pass_key && state.masks == masks && state.jittered == jittered && state.jitter == jitter;
     const bool send_state = state_once ? first_in_cmd : (!same_state || !Stream::StampsLean());
-    state.fixed = fixed_state, state.pass_key = pass_key, state.masks = masks;
+    state.fixed = fixed_state, state.pass_key = pass_key, state.masks = masks, state.jittered = jittered, state.jitter = jitter;
     (same_state ? c_state_skipped : c_state_sent).fetch_add(1, std::memory_order_relaxed);
     if (send_state) {
-    // the dynamic state the pipeline declares, all of it, every draw
-    boost::container::small_vector<vk::Viewport, 16> viewports;
-    boost::container::small_vector<vk::Rect2D, 16> scissors;
-    for (u32 i = 0; i < std::max(fixed.viewport_count, 1u); ++i) {
-        vk::Viewport viewport = fixed.viewports[i];
-        if (!instance->IsDepthRangeUnrestrictedSupported()) {
-            viewport.minDepth = std::max(viewport.minDepth, 0.f);
-            viewport.maxDepth = std::min(viewport.maxDepth, 1.f);
-        }
-        if (fixed.clip_disabled && !fixed.viewport_empty) {
-            viewport.x = 0.f;
-            viewport.y = 0.f;
-            viewport.width = float(std::min<u32>(instance->GetMaxViewportWidth(), 16384));
-            viewport.height = float(std::min<u32>(instance->GetMaxViewportHeight(), 16384));
-        }
-        viewports.push_back(viewport);
-        scissors.push_back(fixed.scissors[i]);
-    }
-    cmd.setViewportWithCount(viewports);
-    cmd.setScissorWithCount(scissors);
-    {
-        const bool dt = fixed.depth_test && fixed.depth_target && pass.depth;
-        const bool st = fixed.stencil_test && fixed.stencil_target && pass.depth_has_stencil;
-        Stream::NotePassDraw((pass.depth ? 1u : 0u) | (pass.depth_has_stencil ? 2u : 0u) | (dt ? 4u : 0u) | (st ? 8u : 0u) |
-                                 (fixed.depth_bounds_test && pass.depth ? 16u : 0u) | (dt && fixed.depth_write && !fixed.depth_clear ? 32u : 0u),
-                             ps_hash, color_format0, viewports[0], scissors[0]);
-    }
-    static const u64 test_nodepth_ps = [] { const char* e = std::getenv("TLG_VKB_TEST_NODEPTH_PS"); return e != nullptr ? std::strtoull(e, nullptr, 16) : 0ull; }(); // note 41, test
-    const bool depth_test = fixed.depth_test && fixed.depth_target && pass.depth && !(test_nodepth_ps != 0 && ps_hash == test_nodepth_ps);
-    cmd.setDepthTestEnable(depth_test);
-    cmd.setDepthWriteEnable(depth_test && fixed.depth_write && !fixed.depth_clear);
-    cmd.setDepthCompareOp(depth_test ? fixed.depth_compare : vk::CompareOp::eAlways);
-    if (instance->IsDepthBoundsSupported()) {
-        cmd.setDepthBoundsTestEnable(fixed.depth_bounds_test && pass.depth);
-        cmd.setDepthBounds(fixed.depth_bounds_min, fixed.depth_bounds_max);
-    }
-    // note 41, test only: TLG_VKB_TEST_SHADOW_BIAS=<constant>,<slope>: that bias on every draw into a pass without color targets
-    static const std::array<float, 2> test_bias = [] {
-        std::array<float, 2> r{0.0f, 0.0f};
-        if (const char* e = std::getenv("TLG_VKB_TEST_SHADOW_BIAS")) {
-            std::sscanf(e, "%f,%f", &r[0], &r[1]);
-        }
-        return r;
-    }();
-    static const float test_eq_bias = [] { const char* e = std::getenv("TLG_VKB_TEST_EQ_BIAS"); return e != nullptr ? static_cast<float>(std::atof(e)) : 0.0f; }();
-    if (test_eq_bias != 0.0f && pass.color_count > 0 && fixed.depth_test && !fixed.depth_write) {
-        cmd.setDepthBiasEnable(true);
-        cmd.setDepthBias(test_eq_bias, 0.0f, 0.0f);
-    } else if ((test_bias[0] != 0.0f || test_bias[1] != 0.0f) && pass.color_count == 0) {
-        cmd.setDepthBiasEnable(true);
-        cmd.setDepthBias(test_bias[0], 0.0f, test_bias[1]);
-    } else {
-        cmd.setDepthBiasEnable(fixed.depth_bias);
-        cmd.setDepthBias(fixed.depth_bias_constant, fixed.depth_bias_clamp, fixed.depth_bias_slope);
-    }
-    const bool stencil_test = fixed.stencil_test && fixed.stencil_target && pass.depth_has_stencil;
-    cmd.setStencilTestEnable(stencil_test);
-    cmd.setStencilOp(vk::StencilFaceFlagBits::eFront, fixed.stencil_front_ops.fail_op, fixed.stencil_front_ops.pass_op, fixed.stencil_front_ops.depth_fail_op,
-                     fixed.stencil_front_ops.compare_op);
-    cmd.setStencilOp(vk::StencilFaceFlagBits::eBack, fixed.stencil_back_ops.fail_op, fixed.stencil_back_ops.pass_op, fixed.stencil_back_ops.depth_fail_op,
-                     fixed.stencil_back_ops.compare_op);
-    cmd.setStencilReference(vk::StencilFaceFlagBits::eFront, fixed.stencil_reference[0]);
-    cmd.setStencilReference(vk::StencilFaceFlagBits::eBack, fixed.stencil_reference[1]);
-    cmd.setStencilWriteMask(vk::StencilFaceFlagBits::eFront, fixed.stencil_clear ? 0u : fixed.stencil_write_mask[0]);
-    cmd.setStencilWriteMask(vk::StencilFaceFlagBits::eBack, fixed.stencil_clear ? 0u : fixed.stencil_write_mask[1]);
-    cmd.setStencilCompareMask(vk::StencilFaceFlagBits::eFront, fixed.stencil_compare_mask[0]);
-    cmd.setStencilCompareMask(vk::StencilFaceFlagBits::eBack, fixed.stencil_compare_mask[1]);
-    cmd.setCullMode(fixed.cull_mode);
-    cmd.setFrontFace(fixed.front_face);
-    const bool restart = fixed.primitive_restart && (instance->IsListRestartSupported() || !fixed.list_topology) &&
-                         (instance->IsPatchListRestartSupported() || !fixed.patch_list_topology);
-    cmd.setPrimitiveRestartEnable(restart);
-    cmd.setRasterizerDiscardEnable(fixed.rasterizer_discard);
-    cmd.setLineWidth(1.0f);
-    cmd.setBlendConstants(fixed.blend_constants.data());
-    if (instance->IsDynamicColorWriteMaskSupported() && pass.color_count != 0) {
-        cmd.setColorWriteMaskEXT(0, std::span<const vk::ColorComponentFlags>{masks.data(), pass.color_count});
-    }
+        SendDynamicState(cmd, fixed, pass, masks, jittered, jitter, ps_hash, color_format0);
     }
     const auto same_span = [](const auto& a, const auto& b) { return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(a[0])) == 0; };
     if (!state.vertex_input || !same_span(state.bindings, input_bindings) || !same_span(state.attributes, input_attributes)) {
@@ -3109,12 +4767,16 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
         }
     }
     if (no_draw) {
+    } else if (vs_hash == Core::Vkb::Aa::SmaaVs && Core::Vkb::Aa::Running()) [[unlikely]] {
+        // F1: the native AA replaces the game's SMAA: its edge weights are cleared instead of drawn (their SkipGameSmaa)
+        const vk::ClearAttachment clear{vk::ImageAspectFlagBits::eColor, 0, vk::ClearColorValue{std::array{0.0f, 0.0f, 0.0f, 0.0f}}};
+        cmd.clearAttachments(clear, vk::ClearRect{vk::Rect2D{{0, 0}, pass.extent}, 0, 1});
     } else if (kind == 0) {
         if (state.index_buffer != static_cast<VkBuffer>(index_buffer) || state.index_offset != index_offset || state.index_type != index_type) {
             cmd.bindIndexBuffer(index_buffer, index_offset, index_type);
             state.index_buffer = static_cast<VkBuffer>(index_buffer), state.index_offset = index_offset, state.index_type = index_type;
         }
-        cmd.drawIndexed(static_cast<u32>(a1), instances, static_cast<u32>(a2), static_cast<s32>(static_cast<u32>(a3)), 0);
+        cmd.drawIndexed(static_cast<u32>(a1), instances, static_cast<u32>(a2), static_cast<s32>(first_vertex), 0);
     } else if (kind == 2) {
         if (state.index_buffer != static_cast<VkBuffer>(index_buffer) || state.index_offset != index_offset || state.index_type != index_type) {
             cmd.bindIndexBuffer(index_buffer, index_offset, index_type);
@@ -3122,7 +4784,26 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
         }
         cmd.drawIndexedIndirect(args_buffer, args_offset, 1, 20);
     } else {
-        cmd.draw(static_cast<u32>(a1), instances, static_cast<u32>(a2), 0);
+        cmd.draw(static_cast<u32>(a1), instances, first_vertex, 0);
+    }
+    if (debug_id != 0) [[unlikely]] { // note 91: the draw's GPU time, and its row in the frame capture
+        Stream::StampDraw(debug_id, vs_hash, ps_hash, kind == 2 ? 0u : static_cast<u32>(a1), instances);
+        if (capture) {
+            nlohmann::json images = nlohmann::json::array();
+            for (const auto& im : b.images) {
+                images.push_back(fmt::format("{:#x}", reinterpret_cast<u64>(static_cast<VkImageView>(im.imageView))));
+            }
+            std::string push_hex;
+            const auto* pb = reinterpret_cast<const u8*>(&push);
+            for (size_t i = 0; i < sizeof(push); ++i) {
+                push_hex += fmt::format("{:02x}", pb[i]);
+            }
+            nlohmann::json row{{"id", debug_id}, {"vs", fmt::format("{:016x}", vs_hash)}, {"ps", fmt::format("{:016x}", ps_hash)},
+                               {"kind", kind == 0 ? "indexed" : kind == 1 ? "auto" : "indirect"}, {"count", a1}, {"first", a2}, {"instances", instances},
+                               {"targets", pass.color_count}, {"size", fmt::format("{}x{}", pass.extent.width, pass.extent.height)}, {"depth", pass.depth ? true : false},
+                               {"images", images}, {"push_data_hex", push_hex}};
+            (void)Stream::NoteCapturedDraw(std::move(row), std::span<const vk::DescriptorBufferInfo>{b.buffers.data(), b.buffers.size()});
+        }
     }
     if (rt_shadow_slot != ~0u) {
         cmd.endTransformFeedbackEXT(0, 0, nullptr, nullptr);
@@ -3135,14 +4816,51 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
         RtTrace::SunShadow(cmd, pass.colors[0], static_cast<vk::Format>(color_format0), pass.extent.width, pass.extent.height, rt_sun);
         rt_state_dirty = true;
     }
-    if (!dump_views.empty()) {
+    if (!dump_views.empty() || dump_buffers) {
         Stream::BreakPass(cmd);
         for (const auto& [id, name] : dump_views) {
             Core::Vkb::DumpView(cmd, id, name);
         }
         for (u32 i = 0; dump_buffers && i < b.buffers.size(); ++i) {
             if (b.buffers[i].range != VK_WHOLE_SIZE) {
-                Core::Vkb::DumpBuffer(cmd, b.buffers[i].buffer, b.buffers[i].offset, b.buffers[i].range, fmt::format("g{}", i));
+                Core::Vkb::DumpBuffer(cmd, b.buffers[i].buffer, b.buffers[i].offset, b.buffers[i].range, fmt::format("{}g{}", dump_prefix, i));
+            }
+        }
+        if (dump_buffers && !dump_prefix.empty() && kind == 0 && index_buffer) { // debug: the index buffer as bound (first index + count indices)
+            const u64 index_bytes = index_type == vk::IndexType::eUint32 ? 4 : 2;
+            Core::Vkb::DumpBuffer(cmd, index_buffer, index_offset, (static_cast<u64>(a2) + a1) * index_bytes, fmt::format("{}index_{}", dump_prefix, index_bytes == 4 ? "u32" : "u16"));
+        }
+        for (u32 i = 0; dump_buffers && !dump_prefix.empty() && i < b.images.size(); ++i) { // debug: the images as bound (by their view handles)
+            if (b.images[i].imageView) {
+                Core::Vkb::DumpBoundView(cmd, b.images[i].imageView, fmt::format("{}bound{}", dump_prefix, i));
+            }
+        }
+        if (dump_buffers && kind == 2 && args_buffer) { // an indirect draw's arguments (index count, instances, first index, base vertex, first instance)
+            Core::Vkb::DumpBuffer(cmd, args_buffer, args_offset, 20, dump_prefix + "args");
+        }
+        if (!dump_prefix.empty()) { // note 90: what the draw was and how it bound its buffers (binding order = the shader's buffer bindings, vertex stage first)
+            nlohmann::json bufs = nlohmann::json::array();
+            for (u32 i = 0; i < b.buffers.size(); ++i) {
+                const auto guest = i < b.guest.size() ? b.guest[i] : std::pair<u64, u64>{};
+                bufs.push_back({{"index", i}, {"offset", b.buffers[i].offset}, {"range", b.buffers[i].range == VK_WHOLE_SIZE ? -1.0 : static_cast<double>(b.buffers[i].range)},
+                                {"guest_address", fmt::format("{:#x}", guest.first)}, {"guest_size", guest.second}});
+            }
+            std::string push_hex;
+            const auto* pb = reinterpret_cast<const u8*>(&push);
+            for (size_t i = 0; i < sizeof(push); ++i) {
+                push_hex += fmt::format("{:02x}", pb[i]);
+            }
+            const nlohmann::json meta{{"ps", fmt::format("{:016x}", ps_hash)}, {"kind", kind}, {"a1", a1}, {"a2", a2}, {"instances", instances}, {"buffers", bufs},
+                                      {"push_data_hex", push_hex},
+                                      {"note", "debugger mode slow-pass draw (note 90): ps_/vs_inN = input images, outN = colour targets, depth; gN_*.gpu = buffer N as the GPU "
+                                               "had it right after the draw, gN_<address>_*.raw = the guest bytes at the draw call; images as raw texels (vkb_dump_png.py)"}};
+            const auto path = Common::FS::GetUserPath(Common::FS::PathType::LogDir) / "vkb_image_dump" / dump_prefix / "draw.json";
+            std::error_code ec;
+            std::filesystem::create_directories(path.parent_path(), ec);
+            if (FILE* f = std::fopen(path.string().c_str(), "wb")) {
+                const std::string text = meta.dump(1);
+                std::fwrite(text.data(), 1, text.size(), f);
+                std::fclose(f);
             }
         }
     }
@@ -3150,7 +4868,349 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
 
 } // namespace
 
+
+/// GPU-driven research census (debug, TLG_VKB_GD_CENSUS=1, every draw): (1) could the draw's shaders take resources from a GPU-written row (the record-mode rules),
+/// by the first reason they cannot; (2) what its resources are (constant buffers in the frame ring / copied at the draw, views, samplers, fixed-function vertex
+/// input); (3) do the engine object fields a GPU translation would read still hold at the next graphics submit (when the GPU starts), and do the bytes of constant
+/// buffers that are copied at the draw.
+bool GdCensusOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_GD_CENSUS"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
+u32 GdWhy(const Stage& st) {
+    using BT = VkbShader::BufferType;
+    for (const auto& b : st.info->buffers) {
+        if (b.buffer_type == BT::Flatbuf) return 0;
+        if (b.buffer_type == BT::BdaPagetable || b.buffer_type == BT::FaultBuffer) return 3;
+        if (!VkbShader::Indexed::IsIndexedBufferType(b.buffer_type)) return 2;
+        if (b.buffer_type == BT::Guest && b.is_written) return 1;
+        if (b.buffer_type == BT::SharedMemory) return 7;
+    }
+    for (const auto& image : st.info->images) {
+        if (!VkbShader::Indexed::IsIndexedImage(image) || image.mip_fallback_mode == VkbShader::MipStorageFallbackMode::DynamicIndex) return 4;
+    }
+    return 8;
+}
+std::atomic<u64> gd_draws{0}, gd_why[9]{}, gd_depth_n{0}, gd_depth_ok{0}, gd_kind_n[3]{}, gd_kind_ok[3]{}, gd_attr{0}, gd_attr_ok{0}, gd_cb_ring{0}, gd_cb_copy{0},
+    gd_cb_other{0}, gd_res{0}, gd_samplers{0}, gd_special{0}, gd_progconst{0}, gd_unmapped{0}, gd_snap_n{0}, gd_snap_changed{0}, gd_cb_hash_n{0}, gd_cb_hash_changed{0},
+    gd_checks{0}, gd_variants{0};
+std::mutex gd_mutex;
+std::unordered_map<const void*, u32> gd_variant_why;
+struct GdSnap {
+    u64 object, word, address;
+    u32 size;
+    u64 hash;
+};
+thread_local std::vector<GdSnap> t_gd_snaps;
+thread_local u64 t_gd_submit = 0;
+u64 GdWord(u32 kind, u64 object) {
+    if (kind == 3) {
+        return Rd<u64>(object, 0x60) ^ (u64{Rd<u32>(object, 0x180)} << 40);
+    }
+    const u64 r = Rd<u64>(object, 0x30);
+    return r ^ (u64{Rd<u32>(object, 0x44)} << 56) ^ (r != 0 && IsHeapPointer(r) ? Rd<u64>(r, 0x30) * 0x9e3779b97f4a7c15ull : 0);
+}
+u64 GdHash(u64 address, u32 size) {
+    std::array<u8, 256> bytes{};
+    const u32 n = std::min<u32>(size, 256);
+    if (!runtime_memory_read_backing(address, bytes.data(), n)) {
+        return 0;
+    }
+    u64 h = 0xcbf29ce484222325ull;
+    for (u32 i = 0; i < n; ++i) {
+        h = (h ^ bytes[i]) * 0x100000001b3ull;
+    }
+    return h;
+}
+void GdSources(u64 ctx, const Stage& st) {
+    for (const auto* list : {&st.buffers, &st.images, &st.samplers}) {
+        for (const Source& src : *list) {
+            if (src.cls == Source::Class::Special) {
+                gd_special.fetch_add(1, std::memory_order_relaxed);
+                continue;
+            }
+            if (src.cls == Source::Class::ProgramConstant) {
+                gd_progconst.fetch_add(1, std::memory_order_relaxed);
+                continue;
+            }
+            if (src.cls == Source::Class::Unmapped) {
+                gd_unmapped.fetch_add(1, std::memory_order_relaxed);
+                continue;
+            }
+            if (src.kind == 2) {
+                gd_samplers.fetch_add(1, std::memory_order_relaxed);
+                continue;
+            }
+            const u64 object = SlotObject(ctx, st.index, src.kind, src.slot);
+            if (object == 0) {
+                continue;
+            }
+            GdSnap s{object, GdWord(src.kind == 3 ? 3 : 1, object), 0, 0, 0};
+            if (src.kind == 3) {
+                const u64 address = static_cast<u64>(Rd<u32>(object, 0x60)) | static_cast<u64>(Rd<u32>(object, 0x64) & 0xffu) << 32;
+                const u32 size = Rd<u32>(object, 0x180);
+                Core::Vkb::BufferWindow w;
+                if (address == 0 || size == 0) {
+                    gd_cb_other.fetch_add(1, std::memory_order_relaxed);
+                } else if (Core::Vkb::ConstantInRing(address, size, w)) {
+                    gd_cb_ring.fetch_add(1, std::memory_order_relaxed);
+                } else {
+                    gd_cb_copy.fetch_add(1, std::memory_order_relaxed);
+                    s.address = address, s.size = size, s.hash = GdHash(address, size);
+                }
+            } else {
+                gd_res.fetch_add(1, std::memory_order_relaxed);
+            }
+            if (t_gd_snaps.size() < 65536) {
+                t_gd_snaps.push_back(s);
+            }
+        }
+    }
+}
+void GdCensus(u64 ctx, const Variant& v, u32 kind) {
+    const u64 submit = Core::Vkb::GraphicsSubmits();
+    if (submit != t_gd_submit) { // the GPU has started the work these draws went with: do the objects still say the same?
+        for (const GdSnap& s : t_gd_snaps) {
+            gd_snap_n.fetch_add(1, std::memory_order_relaxed);
+            if (GdWord(s.address != 0 ? 3 : 1, s.object) != s.word) {
+                gd_snap_changed.fetch_add(1, std::memory_order_relaxed);
+            }
+            if (s.address != 0) {
+                gd_cb_hash_n.fetch_add(1, std::memory_order_relaxed);
+                if (GdHash(s.address, s.size) != s.hash) {
+                    gd_cb_hash_changed.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+        }
+        gd_checks.fetch_add(1, std::memory_order_relaxed);
+        t_gd_snaps.clear();
+        t_gd_submit = submit;
+    }
+    u32 why = 8;
+    {
+        std::scoped_lock lock{gd_mutex};
+        auto [it, fresh] = gd_variant_why.try_emplace(&v, 8u);
+        if (fresh) {
+            gd_variants.fetch_add(1, std::memory_order_relaxed);
+            it->second = GdWhy(v.vs);
+            if (it->second == 8 && v.has_ps) {
+                it->second = GdWhy(v.ps);
+            }
+        }
+        why = it->second;
+    }
+    const bool ok = why == 8;
+    gd_draws.fetch_add(1, std::memory_order_relaxed);
+    gd_why[why].fetch_add(1, std::memory_order_relaxed);
+    gd_kind_n[std::min<u32>(kind, 2)].fetch_add(1, std::memory_order_relaxed);
+    gd_kind_ok[std::min<u32>(kind, 2)].fetch_add(ok ? 1 : 0, std::memory_order_relaxed);
+    if (t_depth_pass) {
+        gd_depth_n.fetch_add(1, std::memory_order_relaxed);
+        gd_depth_ok.fetch_add(ok ? 1 : 0, std::memory_order_relaxed);
+    }
+    if (!v.attributes.empty()) {
+        gd_attr.fetch_add(1, std::memory_order_relaxed);
+        gd_attr_ok.fetch_add(ok ? 1 : 0, std::memory_order_relaxed);
+    }
+    GdSources(ctx, v.vs);
+    if (v.has_ps) {
+        GdSources(ctx, v.ps);
+    }
+}
+nlohmann::json GdReport() {
+    nlohmann::json by = nlohmann::json::object();
+    for (u32 i = 0; i < 8; ++i) {
+        by[RecRefusedNames[i]] = gd_why[i].load();
+    }
+    by["eligible"] = gd_why[8].load();
+    return {{"draws", gd_draws.load()}, {"variants", gd_variants.load()}, {"by_why", by},
+            {"depth_pass_n_ok", {gd_depth_n.load(), gd_depth_ok.load()}},
+            {"kind_n_ok", {gd_kind_n[0].load(), gd_kind_ok[0].load(), gd_kind_n[1].load(), gd_kind_ok[1].load(), gd_kind_n[2].load(), gd_kind_ok[2].load()}},
+            {"vertex_attributes_n_ok", {gd_attr.load(), gd_attr_ok.load()}}, {"cb_ring_copy_other", {gd_cb_ring.load(), gd_cb_copy.load(), gd_cb_other.load()}},
+            {"resources_samplers_special_progconst_unmapped", {gd_res.load(), gd_samplers.load(), gd_special.load(), gd_progconst.load(), gd_unmapped.load()}},
+            {"object_words_checked_changed", {gd_snap_n.load(), gd_snap_changed.load()}},
+            {"copied_cb_bytes_checked_changed", {gd_cb_hash_n.load(), gd_cb_hash_changed.load()}}, {"submit_checks", gd_checks.load()}};
+}
+void DrawImpl(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3);
+/// R7 step B: the generator's hint and the per-thread pipeline cache of record-mode draws. Its key holds every context word the fixed state and the variant key read
+/// in a cascade pass (shaders, input layout, state objects, depth target, viewport, the batch's views, the material and its render object), so a hit is exactly the slow
+/// path's answer; TLG_VKB_R7_VERIFY=1 computes the slow path too and counts disagreements.
+struct StepHint {
+    u64 batch{}, material{};
+    bool valid{};
+};
+thread_local StepHint t_hint;
+std::atomic<u64> c_pipe_hits{0}, c_pipe_misses{0}, c_pipe_verify{0}, c_pipe_verify_diff{0};
+void SetStepHint(u64 batch, u64 material) {
+    t_hint = {batch, material, true};
+}
+void ClearStepHint() {
+    t_hint.valid = false;
+}
+/// R7 step D: the context words the fixed state (Fixed::Build's key) and the variant key (VariantKeyFast) read
+inline u64 IdOf(u64 object) {
+    return object != 0 ? Rd<u64>(object, 0x10) : 0;
+}
+void LeanWords(u64 ctx, u32 kind, u64 vs, u64 ps, std::array<u64, 24>& w) {
+    const u64 blend = Rd<u64>(ctx, 0x46f0), raster = Rd<u64>(ctx, 0x46c8), ds = Rd<u64>(ctx, 0x46e0), dsv = Rd<u64>(ctx, CtxDepthStencilView), il = Rd<u64>(ctx, CtxInputLayout);
+    w[0] = vs, w[1] = IdOf(vs), w[2] = ps, w[3] = ps != 0 ? IdOf(ps) : 0;
+    w[4] = il, w[5] = il != 0 ? Rd<u64>(vs + 0x30, 0xe0) : 0; // the input layout and the fetch object
+    w[6] = blend, w[7] = IdOf(blend), w[8] = raster, w[9] = IdOf(raster), w[10] = ds, w[11] = IdOf(ds);
+    w[12] = dsv, w[13] = IdOf(dsv);
+    w[14] = Rd<u64>(ctx, 0x46e8) | u64{Rd<u32>(ctx, 0x4480)} << 8 | u64{kind} << 40 | u64{Rd<u64>(ctx, 0x130e0) != 0} << 44;
+    w[15] = Rd<u64>(ctx, 0x46f8), w[16] = Rd<u64>(ctx, 0x4700); // blend factor
+    w[17] = Rd<u64>(ctx, 0x44ec), w[18] = Rd<u64>(ctx, 0x44f4), w[19] = Rd<u64>(ctx, 0x44fc); // viewport
+    u64 t = 0;
+    for (u32 cb = 0; cb < 8; ++cb) {
+        t = (t ^ Rd<u64>(ctx, CtxRenderTargets + cb * 8)) * 0x100000001b3ull;
+    }
+    w[20] = t;
+    for (u32 stage = 0; stage < 2; ++stage) { // the objects in the shader slots each stage uses (the variant key's object classes)
+        const u64 shader = stage == 0 ? vs : ps;
+        u64 h = 0x84222325ull + stage;
+        if (shader != 0) {
+            const u64 masks[2] = {Rd<u64>(shader, 0x30 + 0xc0), Rd<u64>(shader, 0x30 + 0xc8)};
+            for (u32 half = 0; half < 2; ++half) {
+                for (u64 bits = masks[half]; bits != 0; bits &= bits - 1) {
+                    const u32 slot = half * 64 + static_cast<u32>(std::countr_zero(bits));
+                    const u64 object = Rd<u64>(ctx, SrvTable(stage) + slot * 8);
+                    h = (h ^ object ^ (u64{slot} << 56)) * 0x100000001b3ull;
+                    h = (h ^ (object == 0 ? 0 : RowByPointer() ? u64{Core::Vkb::ObjectPointerGen(object)} | (1ull << 40) : Rd<u64>(object, 0x10))) * 0x100000001b3ull; // G3: no read of the object
+                }
+            }
+        }
+        w[21 + stage] = h;
+    }
+    w[23] = ps != 0 ? Rd<u64>(ps, 0x120) : 0; // (the pixel shader's Gnm block: the export mask the fixed state reads)
+}
+/// GPU-driven bound, kill experiment only (TLG_VKB_TEST_RAW_ONLY=1, nothing is drawn): every draw does only what stays on the CPU in "raw capture, GPU
+/// translation": the pipeline found by a per-thread cache keyed by the context words (LeanWords: shaders, state objects, targets, viewport, the slot objects' ids),
+/// then a raw record written (per source of both stages: the slot's object, for a constant buffer its current address and size; the draw's arguments and index view),
+/// then the draw is dropped. Against TLG_VKB_TEST_NO_CAPTURE=1 (nothing at all): the cost of the CPU part of the design.
+struct RawPipe {
+    u64 hash{};
+    std::array<u64, 24> words{};
+    const Variant* v{};
+};
+struct RawState {
+    std::vector<RawPipe> pipes = std::vector<RawPipe>(65536);
+    u64 draws = 0;
+    std::vector<u64> ring = std::vector<u64>(1u << 17);
+    u32 at = 0;
+};
+thread_local RawState* t_raw = nullptr;
+std::atomic<u64> c_raw_draws{0}, c_raw_hits{0}, c_raw_misses{0}, c_raw_words{0};
+void RawOnly(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3) {
+    if (t_raw == nullptr) {
+        t_raw = new RawState();
+    }
+    RawState& r = *t_raw;
+    const u64 vs = Rd<u64>(ctx, CtxVertexShader);
+    const u64 ps = Rd<u64>(ctx, CtxPixelShader);
+    if (vs == 0) {
+        return;
+    }
+    std::array<u64, 24> words;
+    LeanWords(ctx, kind, vs, ps, words);
+    u64 h = 0xcbf29ce484222325ull;
+    for (const u64 w : words) {
+        h = (h ^ w) * 0x100000001b3ull;
+    }
+    RawPipe& slot = r.pipes[static_cast<u32>(h >> 48) & 65535];
+    if ((++r.draws & 1023) == 0) {
+        c_raw_draws.fetch_add(1024, std::memory_order_relaxed);
+    }
+    const Variant* v = nullptr;
+    if (slot.hash == h && slot.words == words) {
+        v = slot.v;
+        ++r.at; // (a local counter: no shared atomic on the hot path)
+    } else {
+        c_raw_misses.fetch_add(1, std::memory_order_relaxed);
+        const VkbVulkan::FixedState* fixed = Core::NativeDraw::FixedStateOf(ctx);
+        if (fixed == nullptr) {
+            return;
+        }
+        const u64 fetch = Core::NativeDraw::FetchObjectOf(ctx, vs);
+        const u64 key = VariantKey(ctx, vs, ps, fetch, fixed, kind == 2);
+        std::scoped_lock lock{mutex};
+        if (!Ready()) {
+            return;
+        }
+        auto [it, fresh] = variants.try_emplace(key);
+        if (fresh) {
+            it->second = std::make_unique<Variant>();
+            Compile(ctx, vs, ps, fetch, *fixed, *it->second, kind == 2);
+        }
+        if (!it->second->ok) {
+            return;
+        }
+        v = it->second.get();
+        slot.hash = h, slot.words = words, slot.v = v;
+    }
+    // the raw record
+    u64* out = r.ring.data();
+    u32 at = r.at & ((1u << 17) - 1);
+    if (at + 512 > r.ring.size()) {
+        at = 0;
+    }
+    u32 n = 0;
+    out[at + n++] = reinterpret_cast<u64>(v);
+    out[at + n++] = a1, out[at + n++] = a2, out[at + n++] = a3;
+    out[at + n++] = Rd<u64>(ctx, 0x58), out[at + n++] = Rd<u64>(ctx, 0x60), out[at + n++] = Rd<u32>(ctx, 0x4724);
+    const auto stage = [&](const Stage& st) {
+        for (const auto* list : {&st.buffers, &st.images, &st.samplers}) {
+            for (const Source& src : *list) {
+                if (src.cls != Source::Class::Slot || n > 480) {
+                    continue;
+                }
+                const u64 object = SlotObject(ctx, st.index, src.kind, src.slot);
+                out[at + n++] = object;
+                if (src.kind == 3 && object != 0) {
+                    out[at + n++] = static_cast<u64>(Rd<u32>(object, 0x60)) | static_cast<u64>(Rd<u32>(object, 0x64) & 0xffu) << 32 | u64{Rd<u32>(object, 0x180)} << 40;
+                }
+            }
+        }
+    };
+    stage(v->vs);
+    if (v->has_ps) {
+        stage(v->ps);
+    }
+    for (const Source& src : v->attributes) { // the vertex buffers of a fixed-function vertex input
+        if (src.cls == Source::Class::Slot && n < 500) {
+            out[at + n++] = SlotObject(ctx, 0, src.kind, src.slot);
+        }
+    }
+    r.at = at + n;
+}
+void SetDepthPass(bool on) {
+    t_depth_pass = on;
+}
+void FlushBatch() {
+    t_flush_reason = 2;
+    FlushBatchHere();
+}
 void Draw(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3) {
+    // GPU-driven bound, kill experiment only (TLG_VKB_TEST_NO_CAPTURE=1, nothing is drawn): every draw returns before our capture, so the render thread runs the
+    // engine alone: the fps ceiling of moving all per-draw work off the CPU
+    static const bool no_capture = [] { const char* e = std::getenv("TLG_VKB_TEST_NO_CAPTURE"); return e != nullptr && e[0] == '1'; }();
+    if (no_capture || Core::TestDelay::NoCapture()) { // (K2: also live through /test_delay?no_capture=1)
+        c_draws.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    static const bool raw_only = [] { const char* e = std::getenv("TLG_VKB_TEST_RAW_ONLY"); return e != nullptr && e[0] == '1'; }();
+    if (raw_only) {
+        RawOnly(ctx, kind, a1, a2, a3);
+        return;
+    }
+    if (t_depth_pass && DepthCensusOn()) {
+        const u64 t0 = NowNs();
+        DrawImpl(ctx, kind, a1, a2, a3);
+        c_dc_draw_ns.fetch_add(NowNs() - t0, std::memory_order_relaxed);
+        return;
+    }
+    DrawImpl(ctx, kind, a1, a2, a3);
+}
+void DrawImpl(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3) {
     c_draws.fetch_add(1, std::memory_order_relaxed);
     // sensitivity experiment: TLG_VKB_SPIN_NS=N spends N ns more per draw on the render thread (how much of its time is on the frame's critical path)
     static const u64 spin_ns = [] { const char* e = std::getenv("TLG_VKB_SPIN_NS"); return e != nullptr ? std::strtoull(e, nullptr, 10) : 0ull; }();
@@ -3171,6 +5231,55 @@ void Draw(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3) {
         c_special.fetch_add(1, std::memory_order_relaxed);
         return;
     }
+    // R7 step D: a record-mode draw of a cascade finds its pipeline and fixed state in the per-thread cache, keyed by every context word the fixed state and
+    // the variant key read (state objects and their ids, shaders, input layout, targets, viewport, blend factor, stencil reference, topology, the objects in the
+    // shader slots the stages use); a hit is the slow path's answer by construction (TLG_VKB_R7_VERIFY=1 checks it)
+    t_pipe_pending = false;
+    if ((t_depth_pass || RecordAll()) && RecordOn() && (kind == 0 || kind == 2) && BatchMatches(ctx) && Ready()) {
+        static const bool lean_times = [] { const char* e = std::getenv("TLG_VKB_LEAN_TIMES"); return e != nullptr && e[0] == '1'; }();
+        const u64 lt0 = lean_times ? NowNs() : 0;
+        struct LeanTimer {
+            u64 t0;
+            ~LeanTimer() {
+                if (t0 != 0) {
+                    c_lean_ns.fetch_add(NowNs() - t0, std::memory_order_relaxed);
+                    c_lean_n.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+        } lean_timer{lt0};
+        std::array<u64, 24> words{};
+        LeanWords(ctx, kind, vs, ps, words);
+        if (lean_times) {
+            c_lean_words_ns.fetch_add(NowNs() - lt0, std::memory_order_relaxed);
+        }
+        u64 h = 0xcbf29ce484222325ull;
+        for (const u64 w : words) {
+            h = (h ^ w) * 0x100000001b3ull;
+        }
+        PipeSlotLean& slot = Lean().pipes[static_cast<u32>(h >> 52) & 4095];
+        if (slot.hash == h && slot.words == words && slot.v != nullptr) {
+            c_pipe_hits.fetch_add(1, std::memory_order_relaxed);
+            Variant& cv = *static_cast<Variant*>(slot.v);
+            static const bool verify = [] { const char* e = std::getenv("TLG_VKB_R7_VERIFY"); return e != nullptr && e[0] == '1'; }();
+            if (verify) {
+                const VkbVulkan::FixedState* f = Core::NativeDraw::FixedStateOf(ctx);
+                const u64 k = f != nullptr ? VariantKey(ctx, vs, ps, Core::NativeDraw::FetchObjectOf(ctx, vs), f, kind == 2) : 0;
+                std::scoped_lock lock{mutex};
+                const auto r = record_variants.find(k);
+                c_pipe_verify.fetch_add(1, std::memory_order_relaxed);
+                if (f != slot.fixed || r == record_variants.end() || r->second.get() != &cv) {
+                    c_pipe_verify_diff.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+            if (LeanAppend(ctx, cv, *slot.fixed, kind, a1, a2, a3)) {
+                return;
+            }
+            c_lean_refused.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            c_pipe_misses.fetch_add(1, std::memory_order_relaxed);
+            t_pipe_words16 = words, t_pipe_hash = h, t_pipe_pending = true; // filled below, when the slow path has the answer
+        }
+    }
     const u64 fs0 = TimesOn() ? NowNs() : 0;
     const VkbVulkan::FixedState* fixed = Core::NativeDraw::FixedStateOf(ctx);
     if (TimesOn()) {
@@ -3183,6 +5292,14 @@ void Draw(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3) {
     const u64 fetch = Core::NativeDraw::FetchObjectOf(ctx, vs);
     const u64 k0 = TimesOn() ? NowNs() : 0;
     const u64 key = VariantKey(ctx, vs, ps, fetch, fixed, kind == 2);
+    // O2 bound (debug, TLG_VKB_O2_TWICE=1): the fixed state and the variant key computed a second time and thrown away: the fps drop is their cost (L-KEY's ceiling,
+    // note 96), measured without timers and without a wrong pipeline
+    static const bool o2_twice = [] { const char* e = std::getenv("TLG_VKB_O2_TWICE"); return e != nullptr && e[0] == '1'; }();
+    if (o2_twice) {
+        const VkbVulkan::FixedState* again = Core::NativeDraw::FixedStateOf(ctx);
+        volatile u64 sink = again != nullptr ? VariantKey(ctx, vs, ps, Core::NativeDraw::FetchObjectOf(ctx, vs), again, kind == 2) : 0;
+        (void)sink;
+    }
     if (TimesOn()) {
         c_key_ns.fetch_add(NowNs() - k0, std::memory_order_relaxed);
     }
@@ -3205,9 +5322,64 @@ void Draw(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3) {
         c_skip_not_compiled.fetch_add(1, std::memory_order_relaxed);
         return;
     }
+    if (GdCensusOn()) {
+        GdCensus(ctx, *it->second, kind);
+    }
+    if (Core::Vkb::Compute::LanternCensusActive()) { // lantern census: does this draw read the lantern particle state?
+        const Variant& lv = *it->second;
+        for (const Stage* st : {&lv.vs, &lv.ps}) {
+            if (st == &lv.ps && !lv.has_ps) {
+                continue;
+            }
+            for (const Source& src : st->buffers) {
+                const u64 object = src.cls == Source::Class::Slot && src.kind == 1 ? SlotObject(ctx, st->index, 1, src.slot) : 0;
+                if (object == 0 || (Rd<u32>(object, 0x44) != 1 && Rd<u32>(object, 0x44) != 0xb)) {
+                    continue;
+                }
+                const u64 buffer = Rd<u64>(object, 0x30);
+                const u64 bytes = buffer != 0 ? Rd<u32>(buffer, 0x180) : 0;
+                u64 offset = 0, size = bytes;
+                Core::Vkb::ViewRange(object, true, buffer, bytes, offset, size);
+                if (bytes != 0) {
+                    Core::Vkb::Compute::LanternDrawRead(Rd<u64>(buffer, 0x30) + offset, size, lv.vs.info ? lv.vs.info->pgm_hash : 0, lv.has_ps && lv.ps.info ? lv.ps.info->pgm_hash : 0, st->index, src.slot);
+                }
+            }
+        }
+    }
+    if (t_depth_pass && Core::NativeZPassGen::R7CensusOn()) { // R7 research census: the prediction of this draw, and our pipeline for it
+        static const bool sized = [] { Core::NativeZPassGen::R7SetFixedBytes(sizeof(VkbVulkan::FixedState)); return true; }();
+        (void)sized;
+        Core::NativeZPassGen::R7Check(ctx, kind, a1, a2, it->second.get(), fixed);
+    }
+    if ((t_depth_pass || RecordAll()) && RecordOn() && (kind == 0 || kind == 2) && Core::Vkb::Indexed::On()) { // R2 / R3: the cascades' indexed draws through their record-mode twin when it exists
+        auto [rit, rfresh] = record_variants.try_emplace(key);
+        if (rfresh) {
+            rit->second = std::make_unique<Variant>();
+            Compile(ctx, vs, ps, fetch, *fixed, *rit->second, kind == 2, true);
+        }
+        if (rit->second->ok) {
+            if (t_pipe_pending) { // R7 step D: the cache learns the slow path's answer
+                PipeSlotLean& slot = Lean().pipes[static_cast<u32>(t_pipe_hash >> 52) & 4095];
+                slot.hash = t_pipe_hash, slot.words = t_pipe_words16, slot.v = rit->second.get(), slot.fixed = fixed;
+                t_pipe_pending = false;
+            }
+            t_row_failed = false;
+            Record(ctx, *rit->second, *fixed, kind, a1, a2, a3);
+            if (!t_row_failed) {
+                return;
+            }
+        }
+        c_rec_fallback.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (Core::FrameWalk::DebuggerMode()) [[unlikely]] { // note 89: the shaders of the scene for the freeze
+        Core::Vkb::ShaderDump::NoteDraw(it->second->vs.info ? it->second->vs.info->pgm_hash : 0, it->second->has_ps && it->second->ps.info ? it->second->ps.info->pgm_hash : 0);
+    }
     static const bool no_draw_record = [] { const char* e = std::getenv("TLG_VKB_NO_DRAW_RECORD"); return e != nullptr && *e == '1'; }(); // kill experiment: variant found, nothing recorded
     // note 62 bound: TLG_VKB_NO_DRAW_RECORD_AFTER=N: the same kill experiment from graphics submit N on (after the load, which the plain switch does not survive)
     static const u64 no_record_after = [] { const char* e = std::getenv("TLG_VKB_NO_DRAW_RECORD_AFTER"); return e != nullptr ? std::strtoull(e, nullptr, 10) : 0ull; }();
+    if (t_depth_pass && DepthCensusOn()) {
+        DcCensus(ctx, *it->second, fixed, kind);
+    }
     if (!no_draw_record && !(no_record_after != 0 && Core::Vkb::GraphicsSubmits() >= no_record_after)) {
         Record(ctx, *it->second, *fixed, kind, a1, a2, a3);
     }
@@ -3221,6 +5393,56 @@ nlohmann::json TargetCensusReport() {
     }
     return j;
 }
+/// issue 75: the translator's reads with automatic level choice in per-pixel branches (pixel shaders): moved before the branch, or kept with a reason
+/// (reads = moved + in_uniform_branch_only + outside_any_branch + the kept ones)
+nlohmann::json ReadsOutOfBranchReport() {
+    namespace O = VkbShader::Optimization;
+    const auto& c = O::ReadsOutOfBranchCounters();
+    nlohmann::json kept = nlohmann::json::object();
+    for (u32 i = 0; i < O::ReadsOutOfBranchReasonCount; ++i) {
+        kept[O::ReadsOutOfBranchReasonNames[i]] = c.not_moved[i].load();
+    }
+    nlohmann::json shaders = nlohmann::json::array();
+    for (const auto& s : O::ReadsOutOfBranchShaders()) {
+        nlohmann::json k = nlohmann::json::object();
+        for (u32 i = 0; i < O::ReadsOutOfBranchReasonCount; ++i) {
+            if (s.not_moved[i] != 0) {
+                k[O::ReadsOutOfBranchReasonNames[i]] = s.not_moved[i];
+            }
+        }
+        shaders.push_back({{"ps", fmt::format("{:016x}", s.hash)}, {"applied", s.applied}, {"reads", s.reads}, {"moved", s.moved},
+                           {"ops_moved", s.ops_moved}, {"in_uniform_branch", s.in_uniform_branch}, {"outside_any_branch", s.outside_branches}, {"kept", k}});
+    }
+    return {{"on", profile.reads_out_of_branch},
+            {"pixel_shader_translations", c.pixel_shaders.load()},
+            {"translations_with_reads_in_a_branch", c.shaders_with_reads_in_branch.load()},
+            {"reads", c.reads.load()},
+            {"moved", c.moved.load()},
+            {"ops_moved", c.ops_moved.load()},
+            {"in_uniform_branch_only", c.in_uniform_branch.load()},
+            {"outside_any_branch", c.outside_branches.load()},
+            {"kept_in_per_pixel_branch", kept},
+            {"shaders", shaders}};
+}
+/// look option Realistic tree shade (Extras, TLG_LEAF_AO; off by default): ambient light inside tree crowns; translations of the listed ambient shaders by result (a mismatch
+/// leaves the shader unchanged)
+nlohmann::json LeafAoReport() {
+    namespace O = VkbShader::Optimization;
+    const auto& c = O::LeafAoCounters();
+    nlohmann::json results = nlohmann::json::object();
+    for (u32 i = 0; i < O::LeafAoResultCount; ++i) {
+        results[O::LeafAoResultNames[i]] = c.results[i].load();
+    }
+    nlohmann::json shaders = nlohmann::json::array();
+    for (const auto& s : O::LeafAoShaders()) {
+        shaders.push_back({{"cs", fmt::format("{:016x}", s.hash)}, {"result", O::LeafAoResultNames[static_cast<u32>(s.result)]}});
+    }
+    float strength = 0.0f, radius = 0.0f;
+    TlgSettings::LeafAoLive(strength, radius);
+    return {{"on", strength > 0.0f}, {"strength", strength}, {"radius_m", radius},
+            {"materials_mask", profile.leaf_ao_materials}, {"translations", results}, {"shaders", shaders}};
+}
+
 nlohmann::json Report() {
     const u64 compiled = c_compiled.load(), draws = c_draws.load();
     nlohmann::json fails = nlohmann::json::object();
@@ -3233,7 +5455,36 @@ nlohmann::json Report() {
                               {"samplers", {c_src[stage][2][0].load(), c_src[stage][2][1].load()}}};
     };
     return {{"draws", draws},
+            {"gd_census", GdReport()},
+            {"raw_only_draws_misses", {c_raw_draws.load(), c_raw_misses.load()}},
+            {"fast_row", {{"rows_hits_misses_ring", {c_fast_rows.load(), c_fast_hits.load(), c_fast_misses.load(), c_fast_ring.load()}}, {"refused", c_fast_refused.load()}, {"verify_diff", {c_fast_verify.load(), c_fast_verify_diff.load()}}}},
+            {"record", {{"compiled", c_rec_compiled.load()}, {"refused", c_rec_refused.load()}, {"refused_by", [] {
+                             nlohmann::json j = nlohmann::json::object();
+                             for (u32 i = 0; i < RecRefusedNames.size(); ++i) {
+                                 j[RecRefusedNames[i]] = c_rec_refused_by[i].load();
+                             }
+                             return j;
+                         }()},
+                         {"draws", c_rec_draws.load()}, {"batches_draws", {c_batches.load(), c_batch_draws.load()}}, {"lean_appended_refused", {c_lean.load(), c_lean_refused.load()}}, {"lean_ns_n_words_row", {c_lean_ns.load(), c_lean_n.load(), c_lean_words_ns.load(), c_lean_row_ns.load()}}, {"row_memo_hits_misses", {c_row_memo_hits.load(), c_row_memo_misses.load()}}, {"pipe_cache_hits_misses_verify_diff", {c_pipe_hits.load(), c_pipe_misses.load(), c_pipe_verify.load(), c_pipe_verify_diff.load()}}, {"flush_by_job_pass_end", {c_flush_by[0].load(), c_flush_by[1].load(), c_flush_by[2].load()}}, {"cut_by_work_kind", [] { nlohmann::json j = nlohmann::json::object(); for (u32 i = 0; i < 16; ++i) { if (c_cut_by_work[i].load() != 0) { j[std::to_string(i)] = c_cut_by_work[i].load(); } } return j; }()}, {"fallback_draws", c_rec_fallback.load()}, {"row_failures", c_rec_row_fail.load()}, {"global_set", Core::Vkb::Indexed::Report()}}},
+            {"depth_census", {{"draws", c_dc_draws.load()}, {"variant_same", c_dc_variant_same.load()}, {"vs_n_same_samebutcb", {c_dc_stage_n[0].load(), c_dc_stage_same[0].load(), c_dc_same_but_cb[0].load()}},
+                              {"ps_n_same_samebutcb", {c_dc_stage_n[1].load(), c_dc_stage_same[1].load(), c_dc_same_but_cb[1].load()}}, {"draw_same", c_dc_draw_same.load()},
+                              {"shapes", [] {
+                                   std::scoped_lock lock{dc_shape_mutex};
+                                   std::vector<std::pair<u64, std::string>> rows;
+                                   for (const auto& [k, e] : dc_shapes) {
+                                       rows.push_back({e.second, e.first});
+                                   }
+                                   std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+                                   nlohmann::json j = nlohmann::json::array();
+                                   for (const auto& [n, t] : rows) {
+                                       j.push_back(fmt::format("{} draws: {}", n, t));
+                                   }
+                                   return j;
+                               }()},
+                              {"flat_n_same_dwords", {c_dc_flat_n.load(), c_dc_flat_same.load(), c_dc_flat_dwords.load()}}, {"cb_copies", c_dc_copies.load()}, {"draw_ms", static_cast<double>(c_dc_draw_ns.load()) / 1e6}, {"bind_ms", static_cast<double>(c_dc_bind_ns.load()) / 1e6}}},
             {"by_kind_indexed_auto_indirect", {c_by_kind[0].load(), c_by_kind[1].load(), c_by_kind[2].load()}},
+            {"first_vertex_by_vulkan_by_shader", {c_base_vertex_vulkan.load(), c_base_vertex_shader.load()}},
+            {"first_vertex_fetch_reads_another_register", c_base_vertex_other_register.load()},
             {"no_vertex_shader", c_no_vs.load()},
             {"special_pipeline", c_special.load()},
             {"no_fixed_state", c_no_fixed.load()},
@@ -3245,6 +5496,8 @@ nlohmann::json Report() {
             {"unsupported_layout_type_bits", fmt::format("{:#x}", c_unsupported_layout_bits.load())},
             {"depth_only_variants", c_depth_only.load()},
             {"compile_ms_mean", compiled ? static_cast<double>(c_compile_ns.load()) / 1e6 / static_cast<double>(compiled) : 0.0},
+            {"shader_store", Core::Vkb::ShaderStore::Report()}, // TLG_VKB_SHADER_PREBUILD: graphics and compute stages
+            {"shader_recipes", Core::Vkb::ShaderRecipe::Report()}, // TLG_VKB_SHADER_RECIPES
             {"key_check_draws_differences", {c_key_checks.load(), c_key_differences.load()}},
             {"variant_key_us_mean", draws ? static_cast<double>(c_key_ns.load()) / 1e3 / static_cast<double>(draws) : 0.0},
             {"slot_map_mapped_unmapped", {{"vertex", src(0)}, {"pixel", src(1)}}},
@@ -3261,16 +5514,21 @@ nlohmann::json Report() {
             {"fixed_state_us_mean", draws ? static_cast<double>(c_fixed_ns.load()) / 1e3 / static_cast<double>(draws) : 0.0},
             {"r2b_on_late_buffers_failed", {ResolveOnRecorder(), c_late_buffers.load(), c_late_failed.load()}},
             {"r2b2b_on_late_targets_images", {LateImagesOn(), c_late_targets.load(), c_late_images.load()}},
+            {"target_memo_on_hits_misses", {TargetMemoOn(), c_target_memo_hits.load(), c_target_memo_misses.load()}}, // issue 82 point 2
             {"target_census", TargetCensusReport()},
             {"flat_census", Core::Vkb::FlatCensus::Report()},
             {"d3_targets_engine_unmapped", {c_targets_engine.load(), c_targets_unmapped.load()}},
             {"d3_target_check_compares_differences", {c_target_checks.load(), c_target_check_differences.load()}},
             {"d3_target_check_first", [] { std::scoped_lock lock{target_check_mutex}; return nlohmann::json(target_check_lines); }()},
             {"state_filter_sent_skipped_pipelines_vertex_inputs", {c_state_sent.load(), c_state_skipped.load(), c_state_pipelines.load(), c_state_vertex_inputs.load()}},
+            {"cb_census_copies_bytes_same_samebytes_addresschanged", {c_cbc_copies.load(), c_cbc_bytes.load(), c_cbc_same.load(), c_cbc_same_bytes.load(), c_cbc_same_address_changed.load()}},
             {"stage_census_vs_ps_same_changed_buffers_images_samplers_same", {{c_stage_same[0].load(), c_stage_changed[0].load(), c_stage_buffers_same[0].load(), c_stage_images_same[0].load(), c_stage_samplers_same[0].load()},
                                                                                {c_stage_same[1].load(), c_stage_changed[1].load(), c_stage_buffers_same[1].load(), c_stage_images_same[1].load(), c_stage_samplers_same[1].load()}}},
             {"variant_find_us_mean", draws ? static_cast<double>(c_variant_find_ns.load()) / 1e3 / static_cast<double>(draws) : 0.0},
             {"lookups", Core::Vkb::LookupReport()},
+            {"aa", Core::Vkb::Aa::Report()},
+            {"reads_out_of_branch", ReadsOutOfBranchReport()},
+            {"leaf_ao", LeafAoReport()},
             {"recorder_job_us_mean", c_job_n.load() ? static_cast<double>(c_job_ns.load()) / 1e3 / static_cast<double>(c_job_n.load()) : 0.0},
             {"new_passes", c_new_passes.load()},
             {"indirect_recorded", c_indirect_recorded.load()},

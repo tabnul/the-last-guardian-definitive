@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+﻿// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
@@ -16,6 +16,7 @@
 #include <map>
 #include <tuple>
 #include <memory>
+#include <condition_variable>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -27,8 +28,10 @@
 #include <windows.h>
 #endif
 #ifdef TLG_PORT
+#include "tlg_game_sema.h"
 #include "tlg_toggles.h" // sigjmp_buf, tlg_setjmp, runtime_fault_recover
 #endif
+#include "native/native_linux.h" // Linux side of the Windows calls (empty on Windows)
 #include "native/shadps4/core/guest_heap.h"
 #include "native/native_primitive.h"
 #include "native/native_log.h"
@@ -49,6 +52,27 @@
 #include "native/native_flight.h"
 #include "native/native_invariant.h"
 #include "native/native_job_gen.h"
+#include "native/native_render_frame.h"
+#include "native/native_pass_loops.h"
+#include "native/native_scene_prepare.h"
+#include "native/native_a18_phantom.h"
+#include "native/native_physics.h"
+#include "native/native_physics_delay.h"
+#include "native/native_physics_trico.h"
+#include "native/native_render_scene.h"
+#include "native/native_frame_start.h"
+#include "native/native_begin_recording.h"
+#include "native/native_post_effects.h"
+#include "native/native_readbacks.h"
+#include "native/native_animation.h"
+#include "native/native_scripts.h"
+#include "native/native_ai.h"
+#include "native/native_frame.h"
+#include "native/native_scene_prep.h"
+#include "native/native_memory.h"
+#include "native/native_loading.h"
+#include "native/native_sound.h"
+#include "native/native_world.h"
 #include "native/native_game_time.h"
 #include "native/native_lua_dump.h"
 #include "native/native_site_gen.h"
@@ -56,8 +80,6 @@
 #include "native/native_registry.h"
 #include "native/native_resources.h"
 #include "native/native_target_desc.h"
-#include "native/native_content.h"
-#include "native/native_updates.h"
 #include "native/native_texture_version.h"
 #include "native/native_sync.h"
 #include "native/native_vkb.h"
@@ -66,6 +88,7 @@
 #include "native/native_vkb_work_census.h"
 #include "native/native_vkb_side_census.h"
 #include "native/native_vkb_objects.h"
+#include "native/native_vkb_aa.h"
 #include "native/native_zpass_gen.h"
 #include "native/native_draw.h"
 #include "native/native_draw_tag.h"
@@ -76,10 +99,11 @@
 #include "native/native_draw_tag.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_fixed_state.h"
 #include "native/native_untracked_ring.h"
-#include "native/native_ring_census.h"
-#include "native/native_hook_ring.h"
 #include "core/memory.h"
 #include "core/address_space.h"
+
+/// pointer trace census (debug, 2026-11-19): the call site of this thread's in-place dynamic-buffer Map whose writes are not taken yet (0: none)
+thread_local unsigned long long tlg_ptrtrace_pending_caller = 0;
 
 namespace L6Timers {
 /// Track L step L6 cost check (`TLG_L6_TIMERS=1`, counters only): wall time of the hook's parts on the thread that runs them
@@ -351,9 +375,10 @@ void ObserveContext(u64 ctx, NativeRegistry::DrawResources* draw) {
         // user shader resource tables (PrepareDraw: vertex shader flag +0xd6, size +0xd8, table ctx + 0x13068, capacity ctx + 0x13088 * 2; pixel shader flag +0x106,
         // size +0x108, table ctx + 0x13040, capacity ctx + 0x13060 * 2): a probe of the first draws with such a shader
         static std::atomic<u32> probes{0};
-        if (vs != 0 && ps != 0 && probes.load(std::memory_order_relaxed) < 6 && (Rd<u8>(vs, 0xd6) != 0 || Rd<u8>(ps, 0x106) != 0) && probes.fetch_add(1) < 6) {
-            std::string text = fmt::format("vs {:#x} srt_flag {} srt_dwords {} cap {} | ps {:#x} srt_flag {} srt_dwords {} cap {} | ctx table 0x13040:", vs, Rd<u8>(vs, 0xd6),
-                                           Rd<u32>(vs, 0xd8), Rd<u32>(ctx, 0x13088) * 2, ps, Rd<u8>(ps, 0x106), Rd<u32>(ps, 0x108), Rd<u32>(ctx, 0x13060) * 2);
+        // (both flags sit in the stage block at shader + 0x30: + 0xd6 / + 0xd8, so the pixel shader's + 0x106 / + 0x108; PrepareDraw 02488580 lines 231, 1464)
+        if (vs != 0 && ps != 0 && probes.load(std::memory_order_relaxed) < 6 && (Rd<u8>(vs, 0x106) != 0 || Rd<u8>(ps, 0x106) != 0) && probes.fetch_add(1) < 6) {
+            std::string text = fmt::format("vs {:#x} srt_flag {} srt_dwords {} cap {} | ps {:#x} srt_flag {} srt_dwords {} cap {} | ctx table 0x13040:", vs, Rd<u8>(vs, 0x106),
+                                           Rd<u32>(vs, 0x108), Rd<u32>(ctx, 0x13088) * 2, ps, Rd<u8>(ps, 0x106), Rd<u32>(ps, 0x108), Rd<u32>(ctx, 0x13060) * 2);
             for (u32 i = 0; i < 48; ++i) {
                 text += fmt::format(" {:x}", Rd<u32>(ctx, 0x13040 + i * 4));
             }
@@ -1064,32 +1089,48 @@ u32 SweepSyncPackets(u64 begin, u64 end) {
     return removed;
 }
 
+/// `TLG_VKB_STREAM_SWEEP=1` brings back the stream sweep with the new engine on (the behaviour before 2026-11-19). Off by default: with the new engine the game's command buffers
+/// are not parsed or run (V1b, gnmdriver PerformSubmit) and every sync producer hands its fence, wait or copy to the new engine itself and leaves no typed record, so the sweep
+/// read the game's command list (principle 1) only to find sync packets nothing reads and to report each one as untyped (issue 36, log cause D).
+bool StreamSweepOn() {
+    static const bool on = [] {
+        if (!Core::Vkb::On()) {
+            return true;
+        }
+        const char* e = std::getenv("TLG_VKB_STREAM_SWEEP");
+        return e != nullptr && e[0] == '1';
+    }();
+    return on;
+}
+
 bool WriteDwordsAt(u64 writer, const u32* words, u32 count) {
     // the game's own synchronization between the last tag written to this command buffer and this one
-    struct Sweep {
-        u64 writer{};
-        u64 base{};
-        u64 last{};
-    };
-    static thread_local std::array<Sweep, 6> sweeps;
-    {
-        const u64 cursor = Rd<u64>(writer, 0x10);
-        const u64 base = Rd<u64>(writer, 0x0);
-        Sweep* entry = nullptr;
-        for (auto& s : sweeps) {
-            if (s.writer == writer) {
-                entry = &s;
+    if (StreamSweepOn()) {
+        struct Sweep {
+            u64 writer{};
+            u64 base{};
+            u64 last{};
+        };
+        static thread_local std::array<Sweep, 6> sweeps;
+        {
+            const u64 cursor = Rd<u64>(writer, 0x10);
+            const u64 base = Rd<u64>(writer, 0x0);
+            Sweep* entry = nullptr;
+            for (auto& s : sweeps) {
+                if (s.writer == writer) {
+                    entry = &s;
+                }
             }
+            if (entry == nullptr) {
+                entry = &sweeps[(writer >> 4) % sweeps.size()];
+                *entry = {writer, base, 0};
+            }
+            if (entry->base == base && entry->last != 0 && entry->last < cursor && cursor - entry->last < (1u << 16)) {
+                SweepSyncPackets(entry->last, cursor);
+            }
+            entry->base = base;
+            entry->last = cursor + count * sizeof(u32);
         }
-        if (entry == nullptr) {
-            entry = &sweeps[(writer >> 4) % sweeps.size()];
-            *entry = {writer, base, 0};
-        }
-        if (entry->base == base && entry->last != 0 && entry->last < cursor && cursor - entry->last < (1u << 16)) {
-            SweepSyncPackets(entry->last, cursor);
-        }
-        entry->base = base;
-        entry->last = cursor + count * sizeof(u32);
     }
     u64 cur = Rd<u64>(writer, 0x10);
     const u64 end = Rd<u64>(writer, 0x08);
@@ -2234,6 +2275,22 @@ void BuildUserLayoutImpl(u64 ctx, u32 stage, u64 shader, u32 inputs_offset, bool
         return;
     }
     const u64 shader_block = shader + 0x30;
+    if (Rd<u8>(shader_block, 0xd6) != 0) {
+        // api-contract.md K3 census: a shader with the user SRT flag (block + 0xd6, size in words + 0xd8). PrepareDraw (02488580) then skips its slot tables and hands
+        // the CUE (setUserSrtBuffer 024a0a10) the context's SRT words (pixel ctx + 0x13040, vertex + 0x13068: the 0x90-byte table pointer 01c7f020 writes); this
+        // builder does not place them. Logged once per shader (bounded) to learn whether the game has any.
+        static std::mutex srt_mutex;
+        static std::unordered_set<u64> srt_seen;
+        std::scoped_lock lock{srt_mutex};
+        if (srt_seen.size() < 32 && srt_seen.insert(shader).second) {
+            std::string text = fmt::format("K3 SRT shader: stage {} shader {:#x} id {} srt words {} usage:", stage, shader, Rd<u64>(shader, 0x10), Rd<u32>(shader_block, 0xd8));
+            for (u32 k = 0; k < Rd<u8>(gnm, 3) && k < 40; ++k) {
+                const u64 e = gnm + inputs_offset + k * 4;
+                text += fmt::format(" <{} s{} r{} f{}>", Rd<u8>(e, 0), Rd<u8>(e, 1), Rd<u8>(e, 2), Rd<u8>(e, 3));
+            }
+            TLG_LOG(CP, Warn, "{} ({} SRT shaders so far)", text, srt_seen.size());
+        }
+    }
     std::array<u32, 128> eud{};
     u32 eud_dwords = 0;
     s32 eud_ptr = -1;
@@ -3028,6 +3085,10 @@ const VkbVulkan::FixedState* Build(u64 ctx, const DeviceAddresses& dev) {
     for (u32 i = 0; i < 4; ++i) {
         s.blend_constants[i] = Rd<float>(ctx, Ctx::BlendFactor + i * 4);
     }
+    if (Core::Vkb::ContractCensusOn()) { // api-contract.md S7 / S10 (debug): per fixed state built
+        Core::Vkb::ContractNote(fmt::format("S7 alpha to coverage {}", Rd<u8>(blend, 0x30)));
+        Core::Vkb::ContractNote(fmt::format("S10 depth bias {} clamp {} slope {}", Rd<s32>(raster, 0x3c), Rd<float>(raster, 0x40), Rd<float>(raster, 0x44)));
+    }
     // rasterizer: D3D11_RASTERIZER_DESC (fill, cull, front counter clockwise, bias values, depth clip)
     {
         const u32 fill = Rd<u32>(raster, 0x30);
@@ -3038,8 +3099,12 @@ const VkbVulkan::FixedState* Build(u64 ctx, const DeviceAddresses& dev) {
         s.depth_clip = Rd<u8>(raster, 0x48) != 0;
         // note 41: the depth bias (DepthBias INT, DepthBiasClamp, SlopeScaledDepthBias at +0x3c, +0x40, +0x44): Vulkan's factors have D3D's meaning (a float
         // depth target: the constant in units of 2^(exponent - 23)); without it the shadow maps self-shadow in bands (stripes on the boy and the ground)
-        const s32 bias = Rd<s32>(raster, 0x3c);
-        const float bias_clamp = Rd<float>(raster, 0x40), bias_slope = Rd<float>(raster, 0x44);
+        // api-contract.md S10 (2026-11-18): the engine never enables polygon offset (no POLY_OFFSET_*_ENABLE bit in its PA_SU_SC_MODE_CNTL word, no write of
+        // PA_SU_POLY_OFFSET_* in the binary): the PS4 draws every rasterizer state without bias. The stripes note 41 fixed with it had another cause (the comparison
+        // sampler, S1 / S2, rebuilt from the engine's tables). LEGACY(TLG_LEGACY_DEPTH_BIAS): =1 applies the description's bias fields again.
+        static const bool legacy_bias = [] { const char* e = std::getenv("TLG_LEGACY_DEPTH_BIAS"); return e != nullptr && e[0] == '1'; }();
+        const s32 bias = legacy_bias ? Rd<s32>(raster, 0x3c) : 0;
+        const float bias_clamp = legacy_bias ? Rd<float>(raster, 0x40) : 0.0f, bias_slope = legacy_bias ? Rd<float>(raster, 0x44) : 0.0f;
         s.depth_bias = bias != 0 || bias_slope != 0.0f;
         s.depth_bias_constant = static_cast<float>(bias);
         s.depth_bias_clamp = bias_clamp;
@@ -6671,6 +6736,28 @@ struct PhaseClock {
 /// V1 of the engine-to-Vulkan backend (documents/tlg/native plan/engine-vulkan-backend.md), `TLG_VKB=1`: the engine's draw and dispatch calls
 /// end here. What the engine's own functions leave in its objects (last-use stamps, draw / dispatch counters) is kept; the PS4 backend below them
 /// (PrepareDraw, the resource tracking, the command writer), our record, plan and tag never run. Nothing is drawn yet (V2 to V4 add the Vulkan work).
+/// R3b: this thread's in-place Map of a dynamic buffer, until its writes are taken (its Unmap, or the first GPU work after it)
+struct DynMap {
+    u64 resource{}, memory{}, bytes{};
+    u64 caller{}; ///< pointer trace census (debug): the Map's call site
+};
+thread_local DynMap t_dyn_map{};
+std::atomic<u64> c_dyn_taken_at_work{0};
+/// Pointer trace 2026-11-19: the engine's Unmap is empty (0x2480f80) and its devirtualized callers (RenderFrame 0x1c55885 / 0x1c57852, RenderScene 0x1c5a23c /
+/// 0x1c5a273 / 0x1c5baab / 0x1c5bba8 / ...) never call it: they fill the mapped memory and go on to draw. On PS4 the GPU reads that memory when it runs, so every write
+/// made before the draw is seen. Our dynamic buffer lives in device memory and gets the writes by a copy in the frame stream, so the copy must come before the first
+/// draw, dispatch or copy this thread records after the Map (it came at the thread's next Map: thousands of draws a run read the old contents).
+inline void TakePendingDynamicMap() {
+    if (t_dyn_map.resource == 0) [[likely]] {
+        return;
+    }
+    Core::Vkb::DynamicCheck(t_dyn_map.memory, t_dyn_map.bytes, true); // TLG_VKB_DYN_CHECK=1 (debug): written again before its next Map?
+    Core::Vkb::DynamicUnmapped(t_dyn_map.memory, t_dyn_map.bytes);
+    t_dyn_map = {};
+    ::tlg_ptrtrace_pending_caller = 0;
+    c_dyn_taken_at_work.fetch_add(1, std::memory_order_relaxed);
+}
+
 namespace Vkb {
 std::atomic<u64> fills_kept{0}, fills_of_cleared_targets_dropped{0}, fills_of_cleared_depth_dropped{0};
 std::atomic<u64> fetch_builds{0}; ///< draws the engine's own path ran to make a fetch shader ///< fills with a pattern of more than one value (the engine's path, packets unread)
@@ -6769,10 +6856,24 @@ void Publish() {
                                                               {"take_dispatch_us_mean", take_dispatch_n.load() ? static_cast<double>(take_dispatch_ns.load()) / 1e3 / static_cast<double>(take_dispatch_n.load()) : 0.0},
                                                               {"compute_dispatch_us_mean", take_dispatch_n.load() ? static_cast<double>(compute_dispatch_ns.load()) / 1e3 / static_cast<double>(take_dispatch_n.load()) : 0.0},
                                                               {"take_draw_ms_total", take_draw_ns.load() / 1000000}, {"take_dispatch_ms_total", take_dispatch_ns.load() / 1000000},
-                                                              {"takes_draw_dispatch", {take_draw_n.load(), take_dispatch_n.load()}}}}, {"fills_kept_on_the_engine_path", fills_kept.load()}, {"fills_of_cleared_targets_dropped", fills_of_cleared_targets_dropped.load()}, {"fills_of_cleared_depth_dropped", fills_of_cleared_depth_dropped.load()}, {"engine_draws_for_a_fetch_shader", fetch_builds.load()}, {"compute", Core::Vkb::Compute::Report()}, {"graphics", Core::Vkb::Graphics::Report()},
-                                           {"work_census", Core::Vkb::WorkCensus::Report()}, {"side_census", Core::Vkb::SideCensus::Report()}, {"engine_calls_skipped", Core::Vkb::EngineCallsSkipped()}});
+                                                              {"takes_draw_dispatch", {take_draw_n.load(), take_dispatch_n.load()}}}}, {"fills_kept_on_the_engine_path", fills_kept.load()}, {"dynamic_maps_taken_at_work", c_dyn_taken_at_work.load()}, {"fills_of_cleared_targets_dropped", fills_of_cleared_targets_dropped.load()}, {"fills_of_cleared_depth_dropped", fills_of_cleared_depth_dropped.load()}, {"engine_draws_for_a_fetch_shader", fetch_builds.load()}, {"compute", Core::Vkb::Compute::Report()}, {"graphics", Core::Vkb::Graphics::Report()},
+                                           {"work_census", Core::Vkb::WorkCensus::Report()}, {"side_census", Core::Vkb::SideCensus::Report()}, {"engine_calls_skipped", Core::Vkb::EngineCallsSkipped()},
+                                           {"dev_log", Core::Vkb::DevLog::Report()}});
     }
 }
+/// Note 108 kill experiment (A/B only, never default): TLG_VKB_TEST_ZPASS=skip skips the shadow cascade passes (Z pass view types 1 and 2) whole; =nodraw runs the engine's
+/// loop for them but drops our per-draw work (the draws are not captured: Graphics::Draw is not called). The fps ceilings of removing all / only our side of those passes.
+int ZPassTest() {
+    static const int mode = [] {
+        const char* e = std::getenv("TLG_VKB_TEST_ZPASS");
+        if (e == nullptr) {
+            return 0;
+        }
+        return std::string{e} == "skip" ? 1 : std::string{e} == "nodraw" ? 2 : 0;
+    }();
+    return mode;
+}
+thread_local bool t_drop_draws = false;
 /// A draw (kind 0 indexed, 1 auto, 2 indirect; `inline_draw`: the decal loop's inlined auto draw, where the hook sits on PrepareDraw).
 u64 TakeDrawImpl(u64 ctx, u64 a1, u64 a2, u64 a3, u32 kind, bool inline_draw);
 u64 TakeDraw(u64 ctx, u64 a1, u64 a2, u64 a3, u32 kind, bool inline_draw) {
@@ -6799,6 +6900,7 @@ u64 TakeDrawImpl(u64 ctx, u64 a1, u64 a2, u64 a3, u32 kind, bool inline_draw) {
     }
     if (inline_draw) {
         inline_draws.fetch_add(1, std::memory_order_relaxed);
+        TakePendingDynamicMap(); // pointer trace: as for every draw
         // note 58: the decal loop's inlined auto draw (0x1c727a7) was taken over and never drawn. It is drawn now, like any auto draw (its instance count is the loop's,
         // in ctx + 0x4724). TLG_VKB_TEST_DROP_INLINE=1 drops it again (A/B only).
         static const bool drop_inline = [] { const char* e = std::getenv("TLG_VKB_TEST_DROP_INLINE"); return e != nullptr && e[0] == '1'; }();
@@ -6825,13 +6927,39 @@ u64 TakeDrawImpl(u64 ctx, u64 a1, u64 a2, u64 a3, u32 kind, bool inline_draw) {
         instance_resets.fetch_add(1, std::memory_order_relaxed);
     }
     draws.fetch_add(1, std::memory_order_relaxed);
+    TakePendingDynamicMap(); // pointer trace: this thread's in-place Map's writes before the draw that may read them
     const u64 g0 = TimesOn() ? TakeNs() : 0;
+    if (t_drop_draws) {
+        return 1; // note 108 kill experiment only
+    }
     Core::Vkb::Graphics::Draw(ctx, kind, a1, a2, a3); // V4: our pipeline for the bound shaders and state
     if (TimesOn()) {
         graphics_draw_ns.fetch_add(TakeNs() - g0, std::memory_order_relaxed);
     }
     ExecSideEffects(ctx, kind, a1, a2, a3);
     return 1;
+}
+/// P1 (parallel passes, TLG_VKB_PAR_ZPASS): an indexed draw of a pass made on another thread from a private copy of the device context (`ctx`). What TakeDrawImpl does for an
+/// indexed draw, without what belongs to the engine's thread: the target side effects (the engine's thread made them when it handed the pass over), the per-context state
+/// table, the census. False: not drawn (the vertex shader's fetch shader is not made yet: the engine's own path must run once; the caller keeps such draws on its thread).
+std::atomic<u64> worker_draws{0}, worker_refused{0};
+bool TakeDrawWorker(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3) {
+    if (const u64 vs = Rd<u64>(ctx, Ctx::VertexShader); vs != 0 && Rd<u64>(ctx, Ctx::InputLayout) != 0 && Rd<u64>(vs + 0x30, 0xe0) == 0) {
+        worker_refused.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    if (kind != 2 && Rd<u32>(ctx, 0x4724) != 1) {
+        Wr<u32>(ctx, 0x4724, 1);
+    }
+    draws.fetch_add(1, std::memory_order_relaxed);
+    worker_draws.fetch_add(1, std::memory_order_relaxed);
+    Core::Vkb::Graphics::Draw(ctx, kind, a1, a2, a3);
+    ExecSideEffects(ctx, kind, a1, a2, a3);
+    return true;
+}
+void NoteTargetsHandedOver(u64 ctx) {
+    ApplyTargetSideEffects(ctx);
+    TakePendingDynamicMap(); // P2: this thread's in-place Map is taken before the pass it may feed (as its first draw here would take it)
 }
 /// A dispatch of the device context (direct, fenced: the fence is an in-stream scratch label, see TagDispatchFenced; or indirect).
 u64 TakeDispatchImpl(u64 ctx, u64 x, u64 y, u64 z, bool indirect, u64 args_address);
@@ -6849,6 +6977,7 @@ u64 TakeDispatchImpl(u64 ctx, u64 x, u64 y, u64 z, bool indirect, u64 args_addre
     (indirect ? indirect_dispatches : dispatches).fetch_add(1, std::memory_order_relaxed);
     Publish();
     NoteShader(2, Rd<u64>(ctx, 0x4670), 0x28);
+    TakePendingDynamicMap(); // pointer trace: this thread's in-place Map's writes before the dispatch that may read them
     const u64 c0 = TimesOn() ? TakeNs() : 0;
     Core::Vkb::Compute::Dispatch(ctx, static_cast<u32>(x), static_cast<u32>(y), static_cast<u32>(z), args_address); // V3: our pipeline, bound and recorded
     if (TimesOn()) {
@@ -7241,7 +7370,26 @@ u64 PS4_SYSV_ABI SchedDispatch(u64 node, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5,
     const u32 state = *reinterpret_cast<const volatile u32*>(node + 0x80);
     const u32 pending = *reinterpret_cast<const volatile u32*>(node + 0x78);
     const u32 flags = *reinterpret_cast<const volatile u32*>(node + 0x84);
-    FrameTimeline::Record(FrameTimeline::SchedNode, node, FrameTimeline::Now(), 2 | (u64{state} << 8) | (u64{pending} << 16) | (u64{flags} << 32));
+    const u64 now = FrameTimeline::Now();
+    FrameTimeline::Record(FrameTimeline::SchedNode, node, now, 2 | (u64{state} << 8) | (u64{pending} << 16) | (u64{flags} << 32));
+    // the node is the task object: kind 3 = its vtable (Ghidra address) << 8, then kind 4 = each dependency node with its vtable << 8 (fix A cost trace, 2026-11-27)
+    const u64 base = ImageBase();
+    const auto vtable_of = [base](u64 object) -> u64 {
+        if (!IsHeapPointer(object) || (object & 7) != 0) {
+            return 0;
+        }
+        const u64 vt = *reinterpret_cast<const volatile u64*>(object);
+        return vt >= base && vt < base + 0x4000000 ? vt - base + 0x1000000 : 0;
+    };
+    FrameTimeline::Record(FrameTimeline::SchedNode, node, now, 3 | (vtable_of(node) << 8));
+    const u64 deps = *reinterpret_cast<const volatile u64*>(node + 0x40);
+    const u32 count = *reinterpret_cast<const volatile u32*>(node + 0x48);
+    for (u32 i = 0; IsHeapPointer(deps) && i < count && i < 64; ++i) {
+        const u64 dep = *reinterpret_cast<const volatile u64*>(deps + 8ull * i);
+        if (dep != 0) {
+            FrameTimeline::Record(FrameTimeline::SchedNode, dep, now, 4 | (vtable_of(dep) << 8));
+        }
+    }
     return 0;
 }
 
@@ -7257,17 +7405,11 @@ u64 PS4_SYSV_ABI DynTextureFill(u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, 
         const u64 before = Rd<u64>(a0, 0x20);
         const u64 result = reinterpret_cast<GuestDraw6>(original)(a0, a1, a2, a3, a4, a5);
         if (const u64 texture = Rd<u64>(a0, 0x40); Rd<u64>(a0, 0x20) != before && IsHeapPointer(texture)) {
-            Core::Vkb::TextureCpuWritten(Rd<u64>(texture, 0x10));
+            Core::Vkb::TextureCpuWritten(Rd<u64>(texture, 0x10), 0); // D4-01: both of the engine's write branches map subresource 0 only (01c98930)
         }
         return 0x8000000000000000ull | (result & 0x7fffffffffffffffull);
     }
-    if (original == 0 || !Core::NativeUpdates::enabled.load(std::memory_order_relaxed)) {
-        return 0;
-    }
-    const u64 serial = Core::NativeUpdates::OpenMapSerial();
-    const u64 result = reinterpret_cast<GuestDraw6>(original)(a0, a1, a2, a3, a4, a5);
-    Core::NativeUpdates::FlushOpenMapsSince(serial);
-    return 0x8000000000000000ull | (result & 0x7fffffffffffffffull);
+    return 0;
 }
 
 /// `TLG_LIGHT_RING=1`: the frame allocator (`JsDevice_AllocFrameGarlic`, Ghidra 0x2476350) bumps its offset (`allocator + 4`) with plain reads and writes: the engine only calls it from the render thread.
@@ -7279,26 +7421,15 @@ bool FrameAllocLocked() {
         const char* s = std::getenv("TLG_SLOT_RING");
         const char* k = std::getenv("TLG_SKIN_RING");
         // default on since 2026-11-11 (review notes A3): each ring is on unless its switch is =0
-        return (e == nullptr || e[0] != '0') || (s == nullptr || s[0] != '0') || (k == nullptr || k[0] != '0') || Core::NativeContent::RingLapFenceOn();
+        return (e == nullptr || e[0] != '0') || (s == nullptr || s[0] != '0') || (k == nullptr || k[0] != '0');
     }();
     return on;
 }
 std::mutex g_frame_alloc_mutex;
 thread_local bool t_host_side_alloc = false;   // R3c: this allocation is for the slot ring (the game reads its copies back on the CPU): host memory
-thread_local bool t_engine_frame_alloc = false; // TLG_RING_CENSUS: the allocation below was asked for by the engine (through RingDiscover), not by one of our redirects
-thread_local u32 t_engine_frame_alloc_site = 0;  // TLG_RING_CENSUS: its call site (Ghidra address)
-thread_local u32 t_census_map_type = 0;          // TLG_RING_CENSUS: the map type of the Map running on this thread (its allocation sites get it in the top bits of the site)
-u32 CensusSite(u64 ret) {
-    u32 site = static_cast<u32>(ret - ImageBase() + 0x1000000);
-    if ((site == 0x247fcf0 || site == 0x247ffe9) && t_census_map_type != 0) {
-        site |= (t_census_map_type & 0xf) << 28; // e.g. 0x1247fcf0: texture branch of a READ Map, 0x4247fcf0: of a WRITE_DISCARD Map
-    }
-    return site;
-}
 
 u64 LockedFrameAlloc(u64 original, u64 allocator, u64 size, u64 alignment) {
     u64 block;
-    u32 lap_wait = 0;
     {
         std::scoped_lock lock{g_frame_alloc_mutex};
         u64 host_base = 0, host_size = 0;
@@ -7317,16 +7448,6 @@ u64 LockedFrameAlloc(u64 original, u64 allocator, u64 size, u64 alignment) {
         } else {
             block = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64)>(original)(allocator, size, alignment);
         }
-        Core::RingCensus::NoteAlloc(block, size & 0xffffffffull, !t_engine_frame_alloc, t_engine_frame_alloc ? t_engine_frame_alloc_site : 0); // TLG_RING_CENSUS (counters only)
-        Core::HookRing::NoteAlloc(block, size & 0xffffffffull); // TLG_HOOK_RING (F1 1a shadow)
-        if (Core::NativeContent::RingLapFenceOn() && block != 0) {
-            lap_wait = Core::NativeContent::RingLapNote(Rd<u64>(allocator, 0x18), Rd<u64>(allocator, 0x0) & 0xffffffffull, block, size & 0xffffffffull);
-        }
-    }
-    Core::NativeContent::RingLapWait(lap_wait); // outside the lock: the block is not written yet
-    if (Core::NativeContent::ShadowOn() || Core::NativeContent::RingWindowsOn()) {
-        Core::NativeContent::NoteMark(6, block, size & 0xffffffffull);
-        Core::NativeContent::NoteRingWindow(block, size & 0xffffffffull);
     }
     return block;
 }
@@ -7336,24 +7457,12 @@ u64 PS4_SYSV_ABI RingDiscover(u64 allocator, u64 a1, u64 a2, u64 a3, u64 a4, u64
         (void)Core::Vkb::PlaceFrameRing(allocator); // R3a (TLG_VKB_RING_VRAM=1), once
         Core::Vkb::NoteFrameRing(Rd<u64>(allocator, 0x18), Rd<u64>(allocator, 0x0) & 0xffffffffull);
     }
-    // F2.2 shadow (TLG_F2_STORE=1): every allocation of the frame ring is remembered as a mark (writer 6): whatever the caller writes there, the bytes of an older entry over the same
-    // addresses are not the memory's any more. The function (allocator, size, alignment) runs here and its result is returned.
+    // with a ring redirect on (FrameAllocLocked), the engine's allocation runs here under the allocator lock and its result is returned
     u64 allocated = 0;
     bool ran = false;
-    if ((Core::NativeContent::ShadowOn() || Core::NativeContent::RingWindowsOn() || FrameAllocLocked()) && allocator != 0) {
+    if (FrameAllocLocked() && allocator != 0) {
         if (const u64 original = Core::GuestHooks::OriginalEntry("AllocFrameGarlic"); original != 0) {
-            if (FrameAllocLocked()) {
-                t_engine_frame_alloc = true;
-                t_engine_frame_alloc_site = Core::RingCensus::On() && ImageBase() != 0 ? CensusSite(ret) : 0;
-                allocated = LockedFrameAlloc(original, allocator, a1, a2);
-                t_engine_frame_alloc = false;
-            } else {
-                allocated = reinterpret_cast<GuestDraw6>(original)(allocator, a1, a2, a3, a4, a5);
-                Core::RingCensus::NoteAlloc(allocated, a1 & 0xffffffffull, false, Core::RingCensus::On() && ImageBase() != 0 ? CensusSite(ret) : 0); // TLG_RING_CENSUS (counters only)
-                Core::HookRing::NoteAlloc(allocated, a1 & 0xffffffffull); // TLG_HOOK_RING (F1 1a shadow)
-                Core::NativeContent::NoteMark(6, allocated, a1 & 0xffffffffull);
-                Core::NativeContent::NoteRingWindow(allocated, a1 & 0xffffffffull);
-            }
+            allocated = LockedFrameAlloc(original, allocator, a1, a2);
             ran = true;
         }
     }
@@ -7376,7 +7485,6 @@ u64 PS4_SYSV_ABI RingDiscover(u64 allocator, u64 a1, u64 a2, u64 a3, u64 a4, u64
         return finish();
     }
     VideoCore::UntrackedRing::Get().Set(base, size);
-    Core::NativeContent::SetRing(base, base + size); // F2.2 swap: the store keeps what is announced inside the ring
     // Pages the tracker already protected become writable; nothing protects them again.
     Core::Memory::Instance()->GetAddressSpace().Protect(base, size, Core::MemoryPermission::ReadWrite);
     LOG_INFO(Core, "native draw: upload ring {:#x} + {:#x} is no longer page tracked", base, size);
@@ -7384,6 +7492,11 @@ u64 PS4_SYSV_ABI RingDiscover(u64 allocator, u64 a1, u64 a2, u64 a3, u64 a4, u64
 }
 
 u64 PS4_SYSV_ABI TagIndexed(u64 ctx, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
+    if (NativePassLoops::engine_recording) { // A5b verify: the engine's draw
+        if (NativePassLoops::EngineDraw(ctx, 0, a1 & 0xffffffffu, a2 & 0xffffffffu, a3 & 0xffffffffu)) {
+            return 1ull << 63;
+        }
+    }
     return Tag(ctx, a1, a2, a3, ret, 0, (a4 & 0xff) != 0, false, a4, a5);
 }
 bool ExecEligibleCompute(u64 ctx, u64 seq, u64 caller) {
@@ -7538,6 +7651,7 @@ u64 TagCsCopy(u64 writer, u64 destination, u64 source, u64 bytes, u64 ret) {
         return 0;
     }
     if (Vkb::On()) [[unlikely]] {
+        TakePendingDynamicMap(); // pointer trace: before a buffer copy that may read this thread's mapped buffer
         Core::Vkb::WorkCensus::Note("cs_copy", ret, bytes); // D2 census (debug)
         (void)Core::Vkb::CopyBuffer(destination, source, bytes); // V3c for buffers: our copy in the frame stream (the engine's copy shader and its packets are skipped)
         return 1;
@@ -7591,6 +7705,10 @@ u64 PS4_SYSV_ABI TagAscCsCopy(u64 jcc, u64 destination, u64 source, u64 bytes_ar
     }
     if (Vkb::On()) [[unlikely]] {
         Core::Vkb::WorkCensus::Note("async_cs_copy", ret, bytes); // D2 census (debug)
+        // api-contract.md W5b: the engine's buffer move (GpuHeap_MoveOneResource, the call at 01f7eec3) swaps the holder to the new buffer as soon as this returns
+        if (ret - ImageBase() + 0x1000000 == 0x1f7eec8 && Core::Vkb::MoveBufferNow(destination, source, bytes)) {
+            return 1;
+        }
         (void)Core::Vkb::CopyBuffer(destination, source, bytes); // our copy in the frame stream
         return 1;
     }
@@ -7627,8 +7745,20 @@ u64 PS4_SYSV_ABI TagAscCsCopy(u64 jcc, u64 destination, u64 source, u64 bytes_ar
     return 1;
 }
 
+/// issue 83 P4 (TLG_VKB_COUNTER_VALUE_STREAM, default on; 0: the old processor write at record time): a counter's value as a fill in the frame stream
+inline bool CounterValueInStream() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_COUNTER_VALUE_STREAM"); return e == nullptr || e[0] != '0'; }();
+    return on;
+}
+
 using GuestFunction6 = u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u64);
 bool StripPackets(u64 begin, u64 end);
+
+std::atomic<u64> g_aabb_count_buffer{0};         ///< K1 check: the render device's + 0x27a8 (set at BeginRecording)
+std::atomic<u32> g_aabb_readbacks_since_read{0}; ///< K1 check: CounterReadbacks into it since the last AABB read (a BeginRecording that dispatched)
+std::atomic<u32> g_rec_groups_at_dispatch{0};    ///< K1 check: the recording BeginRecording's group count (set at its start)
+std::atomic<u64> c_aabb_guarded{0};              ///< K2 check: AABB reads whose records name groups not in the table (logged; the pass flags should leave none)
+std::atomic<u32> g_reads_since_dispatch{0}, g_dispatch_groups{0}; ///< K1 check: reads of the records since the last AABB dispatch; that dispatch's frame group count
 
 /// FUN_02471530(async compute context, counter buffer, unordered access view): hands an append / consume counter back to its
 /// buffer. A counter without a GDS slot or with a pending initial value is a CPU write of that value; otherwise the GPU
@@ -7638,6 +7768,11 @@ u64 PS4_SYSV_ABI TagAscCounterReadback(u64 jcc, u64 buffer, u64 view, u64 a3, u6
     const auto valid = [](u64 pointer) { return IsHeapPointer(pointer) && (pointer & 7) == 0; };
     if (jcc == 0 || !valid(buffer) || !valid(view)) {
         return 0;
+    }
+    if (buffer == g_aabb_count_buffer.load(std::memory_order_relaxed)) {
+        g_aabb_readbacks_since_read.fetch_add(1, std::memory_order_relaxed); // K1 check: the AABB count's readback (BeginRecording dispatched)
+        g_reads_since_dispatch.store(0, std::memory_order_relaxed);
+        g_dispatch_groups.store(g_rec_groups_at_dispatch.load(std::memory_order_relaxed), std::memory_order_relaxed);
     }
     const u64 memory = ((static_cast<u64>(Rd<u32>(buffer, 0x64)) & 0xfff) << 32) + Rd<u32>(buffer, 0x60);
     if (memory == 0 || (memory & 3) != 0) {
@@ -7687,15 +7822,94 @@ u64 PS4_SYSV_ABI TagAscCounterReadback(u64 jcc, u64 buffer, u64 view, u64 a3, u6
         }
         tags_written.fetch_add(1, std::memory_order_relaxed);
     } else {
-        // CPU write of the counter's value
+        // the counter's value (no GPU counter, or a start value set on the context): the engine writes it into the buffer's memory
         u32 value = pending;
         if (slot == 0xffffffffu) {
             value = Rd<u32>(view, 0x88) != 0xffffffffu ? Rd<u32>(view, 0x88) : 0;
         }
-        Wr<u32>(memory, 0, value);
+        // issue 83 P4: with Vkb on the GPU owns this buffer (a counter buffer; its other case above is a GPU copy from GDS), so the value is a 4-byte
+        // fill at this point of the frame stream, in the game's order, like the copy from GDS. The engine's own processor write landed at record time, while
+        // earlier work on the buffer could still be in flight, and never reached a device copy of it. TLG_VKB_COUNTER_VALUE_STREAM=0: that old write.
+        if (Vkb::On() && CounterValueInStream()) [[unlikely]] {
+            if (Core::Vkb::FillBuffer(memory, sizeof(u32), value)) {
+                Live().counter_value_stream.fetch_add(1, std::memory_order_relaxed);
+            } else { // not one of our buffers (counted; the engine's write is the only way left)
+                if (Live().counter_value_not_ours.fetch_add(1, std::memory_order_relaxed) == 0) {
+                    LOG_WARNING(Render_Vulkan, "vkb counter value: the counter buffer at {:#x} is not one of our buffers; the value is written by the processor (counted)", memory);
+                }
+                Wr<u32>(memory, 0, value);
+            }
+        } else {
+            Wr<u32>(memory, 0, value);
+        }
     }
     Wr<u32>(buffer, 0x2c, Rd<u32>(jcc, 0x22fc));
     Live().counter_readback.fetch_add(1, std::memory_order_relaxed);
+    return 1;
+}
+
+/// JsDeviceContext::CopyStructureCount (ctx slot 16, FUN_0247e770; line-pass-gaps.md LG2), the device context's twin of the counter read-back above:
+/// (ctx, destination buffer, destination offset, unordered access view). The engine ignores the offset: the count always lands at the buffer's byte 0.
+/// The view's counter slot is `view + 0x84`; a count set on the context this frame (`ctx + 0x20d8 + 4 * slot`, not -1) is the engine's own CPU write of that value
+/// into the buffer (it runs, and our copy of the buffer gets the bytes); otherwise the GPU counter (GDS `ctx + 0x130b8 + 4 * slot`) is copied to the buffer in the
+/// frame stream and the engine's DMA packet is not written.
+/// tier-2 gap pass (debug, contract census): FUN_018b4090 copies a mesh's slot-0 buffer B into a new '_c_gbuf' buffer; its source is B's CPU copy (+ 0x50) or, when
+/// B has none, B's GPU memory (holder + 0x38 -> + 0x20 -> + 0x30) read by the CPU. Under our backend that memory is stale when B lives in our device memory.
+/// Counts the source kind; the game's function then runs as it is.
+u64 PS4_SYSV_ABI NoteCGbufVariant(u64 a0, u64 mesh, u64 instance, u64 a3, u64 a4, u64 a5, u64 ret) {
+    (void)a0, (void)instance, (void)a3, (void)a4, (void)a5, (void)ret;
+    const auto valid = [](u64 pointer) { return IsHeapPointer(pointer) && (pointer & 7) == 0; };
+    if (!Vkb::On() || !Core::Vkb::ContractCensusOn() || !valid(mesh)) {
+        return 0;
+    }
+    Guarded([&]() -> u64 {
+        const u64 set = Rd<u64>(mesh, 0x88) != 0 ? Rd<u64>(mesh, 0x88) : Rd<u64>(mesh, 0x80);
+        if (!valid(set) || Rd<u32>(set, 0x68) == 0 || !valid(Rd<u64>(set, 0x60))) {
+            return 0;
+        }
+        const u64 b = Rd<u64>(Rd<u64>(set, 0x60), 0);
+        if (!valid(b)) {
+            return 0;
+        }
+        if (Rd<u64>(b, 0x50) != 0) {
+            Core::Vkb::ContractNote("T2 c_gbuf source: CPU copy");
+            return 0;
+        }
+        const u64 holder = Rd<u64>(b, 0x38);
+        const u64 js = valid(holder) ? Rd<u64>(holder, 0x20) : 0;
+        if (!valid(js)) {
+            Core::Vkb::ContractNote("T2 c_gbuf source: none");
+            return 0;
+        }
+        Core::Vkb::ContractNote(Core::Vkb::BufferOnDevice(Rd<u64>(js, 0x30), Rd<u32>(js, 0x180)) ? "T2 c_gbuf source: GPU memory, lives in our device memory (stale)"
+                                                                                                : "T2 c_gbuf source: GPU memory, in engine memory");
+        return 0;
+    });
+    return 0;
+}
+
+u64 PS4_SYSV_ABI TagCopyStructureCount(u64 ctx, u64 buffer, u64 offset, u64 view, u64 a4, u64 a5, u64 ret) {
+    (void)ret;
+    const auto valid = [](u64 pointer) { return IsHeapPointer(pointer) && (pointer & 7) == 0; };
+    if (!Vkb::On() || !valid(ctx) || !valid(buffer) || !valid(view)) {
+        return 0;
+    }
+    const u64 memory = ((static_cast<u64>(Rd<u32>(buffer, 0x64)) & 0xfff) << 32) + Rd<u32>(buffer, 0x60);
+    const u32 slot = Rd<u32>(view, 0x84);
+    if (memory == 0 || (memory & 3) != 0 || slot >= 8) {
+        return 0; // the game's function as it is
+    }
+    if (Rd<u32>(ctx, 0x20d8 + slot * 4) == 0xffffffffu) {
+        (void)Core::Vkb::CopyFromGds(Rd<u32>(ctx, 0x130b8) + slot * 4ull, memory, sizeof(u32));
+        Wr<u32>(buffer, 0x2c, Rd<u32>(ctx, 0x47ac)); // the engine's use stamp (frame stamp), as its function does
+        return 1;
+    }
+    static const u64 original = Core::GuestHooks::OriginalEntry("CopyStructureCount");
+    if (original == 0) {
+        return 0;
+    }
+    reinterpret_cast<GuestFunction6>(original)(ctx, buffer, offset, view, a4, a5);
+    Core::Vkb::BufferCpuWritten(memory, sizeof(u32));
     return 1;
 }
 
@@ -7897,6 +8111,180 @@ void NoteRenderFrameFence(u64 ctx, u64 label) {
     typed.interrupt = false;
     Core::NativeSync::Typed::Expect(cursor - 6 * sizeof(u32), typed, Core::NativeSync::Typed::KindEop);
 }
+/// 01c804a0 (probe cubemaps into the cube array): mid hook at 01c80691, just before its CsCopyBufferDwords of one mip / face. [rbp - 0x60] = the cube array's T#
+/// (its texture + 0x70), r15 = the probe view's T# (view + 0x58; the view's texture at + 0x30), r14 = the mip, r12 = the face, r13 + r12 = the cube array's layer.
+u64 PS4_SYSV_ABI ProbeFaceCopy(Core::GuestHooks::MidContext* c) {
+    if (!Core::Vkb::On() || c->r15 < 0x58 || c->rbp < 0x60) {
+        return 0;
+    }
+    const u64 dst_tsharp = Rd<u64>(c->rbp - 0x60, 0);
+    const u64 view = c->r15 - 0x58;
+    if (!IsHeapPointer(dst_tsharp) || !IsHeapPointer(view)) {
+        return 0;
+    }
+    const u64 dst_texture = dst_tsharp - 0x70;
+    const u64 src_texture = Rd<u64>(view, 0x30);
+    if (src_texture == 0) {
+        return 0;
+    }
+    const u32 face = static_cast<u32>(c->r12), mip = static_cast<u32>(c->r14), layer = static_cast<u32>(c->r13 + c->r12);
+    Core::Vkb::TextureLayerCopied(Rd<u64>(dst_texture, 0x10), layer, Rd<u64>(src_texture, 0x10), face, mip);
+    return 0; // the engine's copy runs (its guest memory stays the same as our image)
+}
+/// api-contract.md K1 check: the AABB readback reader (01c4c570, AabbCompute.cpp) at 01c4c5de, right after its wait for the readback label (r14 = the render device,
+/// rdx = the frame data). It reads the record count (device + 0x27a8, written by CounterReadback) and the records (+ 0x27a0, AsyncCopyResource of + 0x2798) the last
+/// BeginRecording's AABB dispatches made; each record's group (dword 0x20 >> 16) indexes the frame data's group table (+ 0x31e60, count + 0x31e68) with no check, and
+/// a group past the table was the crash after the shield cutscene. Counts reads, records and records whose group is not in the table (logged, the first ones in full),
+/// and BeginRecordings with no read between them (the case where an older unit's end could land after a newer submit).
+std::atomic<u64> c_aabb_reads{0}, c_aabb_records{0}, c_aabb_bad{0}, c_aabb_bad_reads{0}, c_aabb_unpaired{0}, c_aabb_reads_no_readback{0};
+std::atomic<u32> g_recordings_since_read{0};
+std::atomic<u64> g_rec_frame{0};               ///< the last recording BeginRecording's frame data
+std::atomic<u32> g_rec_groups{0}, g_rec_active{0}; ///< its group count / active groups (+0x18 != 0 and +0x30 != 0) at its entry
+/// The group table (frame data + 0x31e60, count + 0x31e68) is one of the engine's locked arrays. Adding a group (FUN_01ce5da0, the push FUN_01ce5ea0) raises the count
+/// before it writes the new entry and may move the whole table to new memory, all under the array's spin lock (+ 0x31e74: FUN_01ce58e0 sets it from 0 to 1, the
+/// release stores 0). The engine's own reads of the table (BeginRecording, the reader 01c4c570) hold that lock. Read without it, the table can be an old copy that was
+/// just moved away or end in an entry not written yet: valid records then seem to name a group not in the table (issue 36, log cause E: K1 error, K2 skipped a good read).
+/// Our reads take the same lock the same way. Safe from self deadlock: at each of our hook points the engine takes this lock itself right after, so its thread
+/// cannot hold it there. The lock word is the engine's 32 bit int (FUN_01ce58e0 compares and swaps a dword). The wait has a time limit (100 ms; a push holds the lock for
+/// microseconds): past it the read goes on without the lock, as before this change, counted and logged (it should never happen).
+/// LEGACY(aabb_table_unlocked): TLG_AABB_TABLE_LOCK=0 reads the table without the lock (the old way).
+class GroupTableLock {
+public:
+    explicit GroupTableLock(u64 frame) {
+        static const bool on = [] { const char* e = std::getenv("TLG_AABB_TABLE_LOCK"); return e == nullptr || e[0] != '0'; }();
+        if (!on || !IsHeapPointer(frame)) {
+            return;
+        }
+        auto* const word = reinterpret_cast<std::atomic<u32>*>(frame + 0x31e74);
+        std::chrono::steady_clock::time_point limit{};
+        bool waited = false;
+        for (u32 tries = 0;; ++tries) {
+            u32 expected = 0;
+            if (word->compare_exchange_strong(expected, 1, std::memory_order_acquire, std::memory_order_relaxed)) {
+                word_ = word;
+                break;
+            }
+            waited = true;
+            if (tries < 64) {
+                _mm_pause();
+                continue;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (tries == 64) {
+                limit = now + std::chrono::milliseconds(100);
+            } else if (now > limit) {
+                const u64 n = Live().aabb_table_lock_timeouts.fetch_add(1, std::memory_order_relaxed) + 1;
+                if (n <= 16) {
+                    TLG_LOG(CP, Error, "K1 AABB group table: the engine's lock at {:#x} is still taken after 100 ms (value {:#x}): read without it ({} so far)", frame + 0x31e74,
+                            word->load(std::memory_order_relaxed), n);
+                }
+                break;
+            }
+            std::this_thread::yield();
+        }
+        if (waited) {
+            Live().aabb_table_lock_waits.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    ~GroupTableLock() {
+        if (word_ != nullptr) {
+            word_->store(0, std::memory_order_release);
+        }
+    }
+    GroupTableLock(const GroupTableLock&) = delete;
+    GroupTableLock& operator=(const GroupTableLock&) = delete;
+
+private:
+    std::atomic<u32>* word_ = nullptr;
+};
+/// Call with the frame's GroupTableLock held
+u32 ActiveGroups(u64 frame) {
+    const u32 groups = Rd<u32>(frame, 0x31e68);
+    const u64 table = Rd<u64>(frame, 0x31e60);
+    u32 active = 0;
+    for (u32 i = 0; i < groups && i < 4096 && table != 0; ++i) {
+        const u64 g = Rd<u64>(table, i * 8ull);
+        active += IsHeapPointer(g) && Rd<u32>(g, 0x18) != 0 && Rd<u32>(g, 0x30) != 0 ? 1 : 0;
+    }
+    return active;
+}
+std::atomic<u32> g_last_recordings{0}, g_last_readbacks{0}; ///< at the reader's start: BeginRecordings / AABB CounterReadbacks since its previous start
+/// The reader's start (01c4c5de, after its label wait): what happened since its previous start
+bool K2CheckOn();
+u64 PS4_SYSV_ABI AabbReadStart(Core::GuestHooks::MidContext* c) {
+    (void)c;
+    if (!K2CheckOn()) {
+        return 0;
+    }
+    const u32 recordings = g_recordings_since_read.exchange(0, std::memory_order_relaxed);
+    g_last_recordings.store(recordings, std::memory_order_relaxed);
+    g_last_readbacks.store(g_aabb_readbacks_since_read.exchange(0, std::memory_order_relaxed), std::memory_order_relaxed);
+    if (recordings > 1) {
+        c_aabb_unpaired.fetch_add(1, std::memory_order_relaxed);
+    }
+    return 0;
+}
+/// K1/K2 check (debug, TLG_K2_CENSUS=1): the reader's record block at 01c4cd08, after its AsyncMaps of the count (+ 0x27a8, pointer at [rbp - 0x4a0]) and the records
+/// (+ 0x27a0, [rbp - 0x4b0]) (r12 = the frame data, r14 = the render device). Counts reads whose records name a group not in the table: the crash after the shield
+/// flashback (a 7-group pass read against a 4-group table) came from the soldiers' late queries; K2 fix A (AnimQueryOrder) removed them and the guard that skipped
+/// those reads was deleted 2026-11-19 (0 hits in two owner plays with A). The engine's read runs as it is.
+bool K2CheckOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_K2_CENSUS"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
+u64 PS4_SYSV_ABI AabbReadCheck(Core::GuestHooks::MidContext* c) {
+    if (!K2CheckOn()) {
+        return 0;
+    }
+    const u64 device = c->r14, frame = c->r12;
+    const u32 recordings = g_last_recordings.load(std::memory_order_relaxed), readbacks = g_last_readbacks.load(std::memory_order_relaxed);
+    if (!IsHeapPointer(device) || !IsHeapPointer(frame) || c->rbp < 0x4b0) {
+        return 0;
+    }
+    const u64 count_memory = Rd<u64>(c->rbp - 0x4a0, 0), records = Rd<u64>(c->rbp - 0x4b0, 0);
+    const GroupTableLock lock(frame); // the table as the engine's reader sees it (it takes this lock right after our hook; issue 36 cause E)
+    const u64 table = Rd<u64>(frame, 0x31e60);
+    if (count_memory == 0 || records == 0 || table == 0 || Rd<u32>(count_memory, 0) == 0) {
+        return 0;
+    }
+    const u32 reads_since_dispatch = g_reads_since_dispatch.fetch_add(1, std::memory_order_relaxed);
+    const u32 count = std::min(Rd<u32>(count_memory, 0), 0x2000u), groups = Rd<u32>(frame, 0x31e68);
+    static std::once_flag announced;
+    std::call_once(announced, [&] { TLG_LOG(CP, Warn, "K2 AABB check active (first read: {} records, {} groups)", count, groups); });
+    u32 bad = 0, first_bad = 0, bad_group = 0;
+    for (u32 i = 0; i < count; ++i) {
+        const u32 group = Rd<u32>(records + i * 0x90ull, 0x80) >> 16;
+        if (group >= groups || Rd<u64>(table, group * 8ull) == 0) {
+            if (bad++ == 0) {
+                first_bad = i, bad_group = group;
+            }
+        }
+    }
+    if (readbacks == 0 && count != 0) {
+        c_aabb_reads_no_readback.fetch_add(1, std::memory_order_relaxed); // the records of an earlier dispatch (no CounterReadback since the last read)
+    }
+    if (const u64 reads = c_aabb_reads.fetch_add(1, std::memory_order_relaxed) + 1; reads % 1800 == 0) {
+        TLG_LOG(CP, Warn, "K1 AABB readback: {} reads, {} records, {} with a group not in the table, {} reads after more than one BeginRecording, {} reads with records but no "
+                "readback since the last; K2 reads with a group past the table {}",
+                reads, c_aabb_records.load() + count, c_aabb_bad.load(), c_aabb_unpaired.load(), c_aabb_reads_no_readback.load(), c_aabb_guarded.load());
+    }
+    c_aabb_records.fetch_add(count, std::memory_order_relaxed);
+    if (bad != 0) {
+        c_aabb_bad.fetch_add(bad, std::memory_order_relaxed);
+        const u64 reads_bad = c_aabb_bad_reads.fetch_add(1, std::memory_order_relaxed);
+        if (reads_bad < 16) {
+            const u64 label = Rd<u64>(device, 0x2c0);
+            TLG_LOG(CP, Error,
+                    "K1 AABB readback: {} of {} records name a group not in the table ({} groups, {} active now; first: record {} group {}), label {:#x} = {:#x}, BeginRecordings "
+                    "since the last read {}, CounterReadbacks since {}, records read {} times before since their dispatch (its frame had {} groups), reader frame {:#x}, last "
+                    "BeginRecording frame {:#x} with {} groups / {} active at its start, unpaired so far {}",
+                    bad, count, groups, ActiveGroups(frame), first_bad, bad_group, label, IsHeapPointer(label) ? Rd<u64>(label, 0) : 0, recordings, readbacks,
+                    reads_since_dispatch, g_dispatch_groups.load(), frame, g_rec_frame.load(), g_rec_groups.load(), g_rec_active.load(), c_aabb_unpaired.load());
+        }
+        c_aabb_guarded.fetch_add(1, std::memory_order_relaxed);
+    }
+    return 0;
+}
 u64 PS4_SYSV_ABI RenderFrameFenceA(Core::GuestHooks::MidContext* c) {
     NoteRenderFrameFence(c->rbx, c->r12);
     return 0;
@@ -8066,9 +8454,9 @@ u64 PS4_SYSV_ABI FlipInterrupt(Core::GuestHooks::MidContext* c) {
 /// 0x11 by the CPU, then a release memory stores 1 (64 bit) there (7 dwords), a wait for 1 (7 dwords, poll interval 10) and a CPU style write of 0x10 (64 bit, 6 dwords). The first mid hook
 /// is right after the release packet's address is known (rax = the packet, r14 = the label), the second where the three packets are done (rax = the cursor): when the cursor moved by
 /// exactly the three packets, the wait and the write are typed too.
-thread_local u64 t_csub_packet = 0, t_csub_label = 0;
+thread_local u64 t_csub_packet = 0, t_csub_label = 0, t_csub_unit = 0;
 thread_local u32 t_csub_queue = 0;
-void TypedUnitRelease(u64 ctx, u64 packet, u64 label, u64 value, bool unit) {
+void TypedUnitRelease(u64 ctx, u64 packet, u64 label, u64 value, bool unit, bool shared_label = false) {
     t_csub_packet = 0;
     if (Core::Vkb::On()) {
         if (!IsHeapPointer(ctx) || !IsHeapPointer(ctx + 0x1ce8)) {
@@ -8081,11 +8469,14 @@ void TypedUnitRelease(u64 ctx, u64 packet, u64 label, u64 value, bool unit) {
         fence.value = value;
         fence.source = Core::NativeSync::Source::Immediate64;
         fence.interrupt = true;
-        Core::Vkb::Fence(fence, queue);
+        // api-contract.md K1: JsComputeQueue_Submit's label is shared by its units (one per caller, reused every frame): this unit is now its newest
+        const u64 unit_number = shared_label ? Core::Vkb::BeginLabelUnit(fence.address) : 0;
+        Core::Vkb::Fence(fence, queue, unit_number);
         if (unit) {
             t_csub_packet = 1; // the unit's write follows (ComputeUnitEnd)
             t_csub_label = label;
             t_csub_queue = queue;
+            t_csub_unit = unit_number;
         }
         return;
     }
@@ -8104,7 +8495,7 @@ void TypedUnitRelease(u64 ctx, u64 packet, u64 label, u64 value, bool unit) {
     Core::NativeSync::Typed::Expect(packet, typed, Core::NativeSync::Typed::KindRelease);
 }
 u64 PS4_SYSV_ABI ComputeSubmitRelease(Core::GuestHooks::MidContext* c) {
-    TypedUnitRelease(c->rbx, c->rax, c->r14, 1, true);
+    TypedUnitRelease(c->rbx, c->rax, c->r14, 1, true, true);
     return 0;
 }
 /// FUN_024712d0 (the same unit, label in r12) and FUN_02471f40 (the fence signal: label NOP + the release alone, value 0x10, label in r15; AscWaitFence waits for it)
@@ -8123,7 +8514,7 @@ void ComputeUnitEnd(u64 cursor) {
         if (packet != 0) {
             // the unit's wait for 1 (nothing to wait for) and its CPU style write of 0x10 (64 bit)
             static const u32 data[2] = {0x10, 0};
-            Core::Vkb::Write((label & 0xfffffffcull) | ((label >> 32) & 0xffffull) << 32, data, 8, t_csub_queue);
+            Core::Vkb::Write((label & 0xfffffffcull) | ((label >> 32) & 0xffffull) << 32, data, 8, t_csub_queue, t_csub_unit);
         }
         return;
     }
@@ -8162,6 +8553,9 @@ u64 PS4_SYSV_ABI AscFencedEnd(Core::GuestHooks::MidContext* c) {
 /// JsComputeContext::AsyncMap (FUN_02473600): the engine hands out the CPU address of a resource the async queue computed. The game's
 /// function runs; the range it returns is noted (explicit readbacks, step 1: measurement only).
 u64 PS4_SYSV_ABI NoteAsyncMap(u64 resource, u64 out, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
+    if (Core::Vkb::On() && Core::Vkb::ContractCensusOn()) {
+        Core::Vkb::ContractNote("Y6 AsyncMap hook entered");
+    }
     static std::atomic<u64> original_entry{0};
     u64 original = original_entry.load(std::memory_order_relaxed);
     if (original == 0) {
@@ -8174,7 +8568,40 @@ u64 PS4_SYSV_ABI NoteAsyncMap(u64 resource, u64 out, u64 a2, u64 a3, u64 a4, u64
     reinterpret_cast<GuestFunction6>(original)(resource, out, a2, a3, a4, a5);
     const u64 mapped = Rd<u64>(out, 0);
     const u32 mapped_size = Rd<u32>(out, 8);
+    if (Core::Vkb::On() && mapped != 0 && mapped_size != 0 && Rd<u32>(resource, 0x124) == 1) {
+        Core::Vkb::BufferCpuAddressable(Rd<u64>(resource, 0x10)); // api-contract.md Y6: the buffer lives where this pointer writes (by its engine id)
+    }
+    if (Core::Vkb::On() && Core::Vkb::ContractCensusOn() && mapped != 0) { // api-contract.md Y6 (debug): the CPU reads this memory in place
+        const u32 kind = Rd<u32>(resource, 0x124);
+        Core::Vkb::ContractNote(kind == 1 ? fmt::format("Y6 AsyncMap of a buffer ({} B, caller {:#x}): ours lives in {}", mapped_size, ret - ImageBase() + 0x1000000,
+                                                        Core::Vkb::ContractWhereLives(mapped, std::max<u32>(mapped_size, 4)))
+                                          : fmt::format("Y6 AsyncMap of a texture (kind {}, caller {:#x}): our image never writes the memory back", kind, ret - ImageBase() + 0x1000000));
+    }
     return 1;
+}
+
+/// RenderTexture_CopyToNewMemory (01c97a00, from GpuHeap_MoveOneResource / GpuHeap_DropTopMipsOverBudget): (old render texture, compute queue, mip) -> the new render
+/// texture, whose memory the engine fills by a raw copy of the old one's (mip -1: the whole texture; else from that mip on into a half-size texture). The engine's function
+/// runs; then our new image gets the old image's contents (api-contract.md W5, by the two engine objects: each render texture's Js texture at + 0x40, its id at + 0x10).
+u64 PS4_SYSV_ABI TextureMove(u64 old_texture, u64 queue, u64 mip, u64 a3, u64 a4, u64 a5, u64 ret) {
+    (void)ret;
+    if (!Core::Vkb::On() || old_texture == 0) {
+        return 0; // the original runs
+    }
+    static const u64 original = Core::GuestHooks::OriginalEntry("TextureMove");
+    if (original == 0) {
+        return 0;
+    }
+    const u64 old_js = Rd<u64>(old_texture, 0x40);
+    const u64 moved = reinterpret_cast<GuestFunction6>(original)(old_texture, queue, mip, a3, a4, a5);
+    if (moved != 0 && old_js != 0 && IsHeapPointer(moved)) {
+        const u64 new_js = Rd<u64>(moved, 0x40);
+        const s32 first = static_cast<s32>(mip);
+        if (new_js != 0) {
+            Core::Vkb::TextureMoved(Rd<u64>(new_js, 0x10), Rd<u64>(old_js, 0x10), first < 0 ? 0u : static_cast<u32>(first));
+        }
+    }
+    return moved | (1ull << 63); // the original ran here: its result is the hooked function's value
 }
 
 /// FUN_01c4c570: the worker job that reads the four staging ranges. The window between entering and leaving it is the time the CPU may read
@@ -8290,6 +8717,22 @@ u64 PS4_SYSV_ABI TagAscBegin(u64 jcc, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u6
     return 1;
 }
 
+/// The D3D11 usage of an engine texture (3 = staging). The creators copy the description to +0x180, so the usage word sits where each kind's description has it:
+/// 1D (kind 2) desc +0x10 -> +0x190, 2D (kind 3) +0x1c -> +0x19c, 3D (kind 4) +0x14 -> +0x194 (JsTexture1D / 2D / 3D creators; tier-1-readback-findings.md D4-02).
+/// ~0u for anything else.
+u32 TextureUsage(u64 resource) {
+    switch (Rd<u32>(resource, 0x124)) {
+    case 2:
+        return Rd<u32>(resource, 0x190);
+    case 3:
+        return Rd<u32>(resource, 0x19c);
+    case 4:
+        return Rd<u32>(resource, 0x194);
+    default:
+        return ~0u;
+    }
+}
+
 /// JsDeviceContext::CopyResource(context, destination, destination subresource, source, source subresource) for two
 /// dimensional textures: the tracking of both resources, the switch to compute mode and one dispatch of the copy shader.
 /// While the record of the call site is not yet verified the tag is written in front of the game's own packets (they are
@@ -8301,20 +8744,33 @@ u64 PS4_SYSV_ABI TagCopyResource(u64 ctx, u64 destination, u64 destination_sub, 
         return 0;
     }
     if (Vkb::On()) [[unlikely]] {
+        TakePendingDynamicMap(); // pointer trace: this thread's in-place Map's writes before a copy that may read them
         // V3c for textures: our copy of the subresource in the frame stream; the engine's function then runs for its tracking and state (its copy shader's packets go unread).
         // A buffer's copy is the engine's CsCopyBufferDwords, our copy at its own hook.
         const u32 kind = Rd<u32>(destination, 0x124);
-        if (kind >= 2 && kind <= 4 && Rd<u32>(destination, 0x19c) == 3) { // engine API map, data paths: a copy into a staging texture (a CPU read-back of a texture)
+        if (kind >= 2 && kind <= 4 && TextureUsage(destination) == 3) { // engine API map, data paths: a copy into a staging texture (a CPU read-back of a texture)
+            Core::Vkb::DevLog::Count(Core::Vkb::DevLog::Kind::CopyIntoStagingTexture);
             static std::atomic<u32> logged{0};
-            if (logged.fetch_add(1) < 24) {
-                LOG_WARNING(Core, "api map: CopyResource into a staging texture: caller {:#x} {}x{} format {} mips {} sub {} from texture {}x{} sub {}", ret - ImageBase() + 0x1000000,
+            if (Core::Vkb::DevLog::On() && logged.fetch_add(1) < 24) { // a developer dump (Vkb::DevLog)
+                LOG_INFO(Core, "api map: CopyResource into a staging texture: caller {:#x} {}x{} format {} mips {} sub {} from texture {}x{} sub {}", ret - ImageBase() + 0x1000000,
                             Rd<u32>(destination, 0x180), Rd<u32>(destination, 0x184), Rd<u32>(destination, 0x190), Rd<u32>(destination, 0x188), destination_sub,
                             Rd<u32>(source, 0x180), Rd<u32>(source, 0x184), source_sub);
             }
         }
-        if (kind >= 2 && kind <= 4 && kind == Rd<u32>(source, 0x124)) {
+        // D4-12 (JsDeviceContext_CopyResource 0247eb00): the engine copies nothing when the two textures' formats differ ("Format is not same"): the format word
+        // sits at + 0x18c for a 1D texture, + 0x190 for 2D and 3D
+        const u64 format_field = kind == 2 ? 0x18c : 0x190;
+        const bool same_format = Rd<u32>(destination, format_field) == Rd<u32>(source, format_field);
+        if (kind >= 2 && kind <= 4 && kind == Rd<u32>(source, 0x124) && !same_format) {
+            static std::atomic<u32> logged{0};
+            if (logged.fetch_add(1) < 8) {
+                LOG_WARNING(Core, "api map: CopyResource between formats {} and {} (caller {:#x}): no copy, as the engine", Rd<u32>(source, format_field),
+                            Rd<u32>(destination, format_field), ret - ImageBase() + 0x1000000);
+            }
+        }
+        if (kind >= 2 && kind <= 4 && kind == Rd<u32>(source, 0x124) && same_format) {
             if (Core::Vkb::CopyTexture(Rd<u64>(destination, 0x10), static_cast<u32>(destination_sub), Rd<u64>(source, 0x10), static_cast<u32>(source_sub)) &&
-                Rd<u32>(destination, 0x19c) == 3) {
+                TextureUsage(destination) == 3) {
                 Core::Vkb::StagingCopied(Rd<u64>(destination, 0x10), static_cast<u32>(destination_sub)); // note 42: the CPU reads it back through Map(READ)
             }
             if (Core::Vkb::SkipEnginePs4()) { // note 76: the engine's copy shader packets and its descriptor cache are not written
@@ -8507,7 +8963,6 @@ u64 PS4_SYSV_ABI InstanceLoop(u64 holder, u64 scene, u64 a2, u64 a3, u64 a4, u64
     return 0;
 }
 
-void SkinWritesAnnounce(u64 ring, u64 scene);
 
 // ---- TLG_SKIN_RING=1 (memory-ownership-plan, dev loop table: skin matrices as a copy, not a wait) ---------------------------------------------------------------------
 // The skinning pass (FUN_01c93730, render thread, two passes per frame) picks matrix slot (ring+0x40 + 1) & 3, copies the bone matrices into the slot buffer's memory
@@ -8579,7 +9034,6 @@ SkinRename SkinRingRename(u64 ring, u64 scene) {
 }
 void SkinRingRestore(const SkinRename& r) {
     if (r.buffer != 0 && r.block != 0) {
-        Core::HookRing::Fill(r.block, r.bytes); // TLG_HOOK_RING (F1 1a shadow): the pass that writes the matrices returned
     }
     if (r.buffer != 0) {
         Guarded([&]() -> u64 {
@@ -8595,6 +9049,7 @@ void SkinRingRestore(const SkinRename& r) {
 }
 } // namespace
 
+
 u64 PS4_SYSV_ABI SkinWrites(u64 ring, u64 scene, u64 flag, u64 a3, u64 a4, u64 a5, u64 ret, u64 caller_rsp) {
     (void)a3, (void)a4, (void)a5, (void)ret, (void)caller_rsp;
     if (IsHeapPointer(scene)) {
@@ -8609,9 +9064,6 @@ u64 PS4_SYSV_ABI SkinWrites(u64 ring, u64 scene, u64 flag, u64 a3, u64 a4, u64 a
         static const u64 loop_entry = Core::GuestHooks::OriginalEntry("SkinWrites");
         if (work && loop_entry != 0) {
             const SkinRename renamed = SkinRingRename(ring, scene);
-            if (Core::NativeUpdates::enabled.load(std::memory_order_relaxed)) {
-                SkinWritesAnnounce(ring, scene);
-            }
             if (!(NativeZPassGen::SkinEnabled() && NativeZPassGen::HandleSkin(ring, scene, flag, loop_entry))) {
                 reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64)>(loop_entry)(ring, scene, flag);
             }
@@ -8620,43 +9072,14 @@ u64 PS4_SYSV_ABI SkinWrites(u64 ring, u64 scene, u64 flag, u64 a3, u64 a4, u64 a
         }
     }
     if (NativeZPassGen::SkinEnabled() && IsHeapPointer(ring) && IsHeapPointer(scene)) {
-        // B3: the loop is generated; the announcement of its writes stays (it reads the same objects)
+        // B3: the loop is generated
         static const u64 loop_entry = Core::GuestHooks::OriginalEntry("SkinWrites");
-        if (Core::NativeUpdates::enabled.load(std::memory_order_relaxed)) {
-            SkinWritesAnnounce(ring, scene);
-        }
         if (NativeZPassGen::HandleSkin(ring, scene, flag, loop_entry)) {
             return 1;
         }
         return 0;
     }
-    if (!Core::NativeUpdates::enabled.load(std::memory_order_relaxed) || !IsHeapPointer(ring) || !IsHeapPointer(scene)) {
-        return 0;
-    }
-    SkinWritesAnnounce(ring, scene);
     return 0;
-}
-
-void SkinWritesAnnounce(u64 ring, u64 scene) {
-    Guarded([&]() -> u64 {
-        const u64 first = Rd<u64>(scene, 0x29e00);
-        if (first == 0) {
-            return 0;
-        }
-        const u32 index = (Rd<u32>(ring, 0x40) + 1) & 3;
-        const u64 buffer = Rd<u64>(ring, index * 8);
-        if (!IsHeapPointer(buffer)) {
-            return 0;
-        }
-        const u64 memory = Rd<u64>(buffer, 0x30);
-        u64 matrices = 0;
-        u32 jobs = 0;
-        for (u64 node = first; node != 0 && jobs < 100000; node = Rd<u64>(node, 0), ++jobs) {
-            matrices += Rd<u32>(node, 0x50);
-        }
-        Core::NativeUpdates::NoteWriterRange(1, memory, matrices * 64, "skinning matrices", false, Rd<u64>(buffer, 0x10));
-        return 0;
-    });
 }
 
 /// N5b: `FUN_01eeb610(object, source)` fills a 160 byte light constant structure from the source (colour, position, ...) straight into the memory of a buffer of a ring of
@@ -8664,19 +9087,6 @@ void SkinWritesAnnounce(u64 ring, u64 scene) {
 /// after its increment modulo 3; memory pointer at buffer + 0x30), no Map. Announced before the function runs.
 u64 PS4_SYSV_ABI LightWrites(u64 object, u64 source, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret, u64 caller_rsp) {
     (void)a2, (void)a3, (void)a4, (void)a5, (void)ret, (void)caller_rsp;
-    if (!Core::NativeUpdates::enabled.load(std::memory_order_relaxed) || !IsHeapPointer(object)) {
-        return 0;
-    }
-    Guarded([&]() -> u64 {
-        const u32 index = (Rd<u32>(object, 0x440) + 1) % 3;
-        for (const u64 base : {u64{0xc0}, u64{0x2d0}}) {
-            const u64 buffer = Rd<u64>(object, base + index * 0xb0ull);
-            if (IsHeapPointer(buffer)) {
-                Core::NativeUpdates::NoteWriterRange(2, Rd<u64>(buffer, 0x30), 0xa0, "light constants", false, Rd<u64>(buffer, 0x10));
-            }
-        }
-        return 0;
-    });
     // native-v3-writers (TLG_LIGHT_RING=1): the light constants sit in a ring of three buffers that the game rewrites 4 submissions (about 2 frames) after a draw recorded them, while the raster thread
     // may still read them with the game two frames ahead (late read samples, 2026-11-04: record submit 597, slot rewritten at 601). The game runs here; the 160 bytes it wrote are then copied into a
     // fresh block of the frame ring (64 MB, lapped after about 50 frames) and the buffer's descriptor is pointed at the block, the way the game's UpdateSubresource does it for a dynamic constant buffer.
@@ -8715,7 +9125,6 @@ u64 PS4_SYSV_ABI LightWrites(u64 object, u64 source, u64 a2, u64 a3, u64 a4, u64
                 continue;
             }
             std::memcpy(reinterpret_cast<void*>(block), reinterpret_cast<const void*>(memory), size);
-            Core::HookRing::Fill(block, size); // TLG_HOOK_RING (F1 1a shadow): our copy is the write
             Wr<u32>(buffer, 0x60, static_cast<u32>(block));
             Wr<u32>(buffer, 0x64, static_cast<u32>(block >> 32) & 0xfffu | 0x100000u);
             Wr<u32>(buffer, 0x6c, 0x20077facu);
@@ -8733,48 +9142,1236 @@ u64 PS4_SYSV_ABI LightWrites(u64 object, u64 source, u64 a2, u64 a3, u64 a4, u64
 /// (the buffers are small); the size is the buffer's ByteWidth (description at +0x180).
 void InstallUnmapSlot();
 
-u64 PS4_SYSV_ABI RecordingWrites(u64 device, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret, u64 caller_rsp) {
-    (void)a1, (void)a2, (void)a3, (void)a4, (void)a5, (void)ret, (void)caller_rsp;
-    if (!Core::NativeUpdates::enabled.load(std::memory_order_relaxed) || !IsHeapPointer(device)) {
-        return 0;
+/// K2 root census (debug, TLG_K2_CENSUS=1, api-contract.md "K2 root, step 1"): the engine assumes every readback group of frame N is registered into frame data N after
+/// its reset (SceneDraw) and before BeginRecording(N). Logged: each registration into table B (AABB) or C (third pass) made after that frame data's BeginRecording
+/// (late: the pass already decided), with the producer, the path (current or alternate frame data) and the switch; every change of the alternate frame data or its
+/// switch (DAT_06832568 slot 19: + 0x28, + 0x134 bit 0); per 1,800 registrations a summary by producer and path.
+namespace K2Census {
+bool On() {
+    static const bool on = [] { const char* e = std::getenv("TLG_K2_CENSUS"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
+struct FrameEntry {
+    u64 frame{};
+    u64 resets{}, begins_since_reset{};
+    u64 begins{}, regs{}; ///< totals
+    u64 begin_caller{}, reset_caller{}; ///< the last BeginRecording / reset call sites (ghidra addresses)
+};
+std::mutex mutex;
+std::array<FrameEntry, 8> frames{};
+std::map<std::string, u64> by_path;
+u64 registrations = 0, late = 0, last_alt = ~0ull, begins = 0, begins_alt = 0, begins_current = 0, last_begin_frame = 0, begin_frame_changes = 0;
+std::map<u64, u32> late_logged; ///< per producer, the late registrations logged in full (20 each)
+std::atomic<u32> last_event{0}; ///< the last of: 1 AnimationTick started, 2 query frame data reset, 3 its BeginRecording
+std::map<std::string, u64> trico_after; ///< Trico registrations by the last event before them
+std::atomic<u64> trico_regs{0};
+std::atomic<u32> trace_left{0}; ///< events still to log in the event trace window (opens at the 3000th Trico registration)
+/// Logs one ordered task event while the trace window is open (debug: the order of AnimationTick jobs, Gather's lock, the reset and the recording)
+std::atomic<u64> trico_ext{0}; ///< the extension whose job registers Trico's query (learned from the first registration)
+thread_local u64 t_job_ext = 0;
+void Trace(const char* what, u64 x = 0) {
+    if (trace_left.load(std::memory_order_relaxed) == 0) {
+        return;
     }
-    Core::NativeUpdates::NoteRenderThread();
-    InstallUnmapSlot();
-    Guarded([&]() -> u64 {
-        // W1 diagnostic (2026-11-04): which resources hold the staging buffers and the async copy pairs of BeginRecording (writers doc section 19)
-        static std::atomic<int> logged{0};
-        if (logged.load(std::memory_order_relaxed) < 3 && (logged.fetch_add(1) < 3)) {
-            for (const u64 field : {u64{0x2820}, u64{0x2830}, u64{0x2838}, u64{0x2840}, u64{0x2860}, u64{0x2868}, u64{0x2880}, u64{0x2888}, u64{0x28a0}, u64{0x28a8}, u64{0x26e0}, u64{0x26e8}, u64{0x26f0}}) {
-                const u64 res = Rd<u64>(device, field);
-                if (!IsHeapPointer(res)) {
-                    TLG_LOG(CP, Warn, "BeginRecording diag: dev {:#x} +{:#x} = {:#x} (not a heap pointer)", device, field, res);
-                    continue;
+    static std::mutex tm;
+    static std::FILE* f = nullptr;
+    std::scoped_lock lock{tm};
+    if (trace_left.load(std::memory_order_relaxed) == 0) {
+        return;
+    }
+    if (f == nullptr) {
+        const char* path = std::getenv("TLG_K2_TRACE_FILE");
+        f = std::fopen(path != nullptr ? path : "k2_trace.txt", "w");
+    }
+    if (f != nullptr) {
+        const auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        std::fprintf(f, "%lld t%lu %s %#llx\n", static_cast<long long>(us), GetCurrentThreadId(), what, static_cast<unsigned long long>(x));
+        if (trace_left.fetch_sub(1, std::memory_order_relaxed) == 1) {
+            std::fclose(f);
+            f = nullptr;
+        }
+    }
+}
+thread_local std::string t_chain; ///< the call chain at the entry of Trico's contact producer (017d3f40), set by the mid hook K2_TricoChain
+std::map<std::string, std::pair<u64, u64>> chains; ///< that chain -> (on time, late) registrations of 0x17d57e1
+u32 last_switch = ~0u;
+FrameEntry& Entry(u64 frame) { // (mutex held)
+    for (auto& e : frames) {
+        if (e.frame == frame) {
+            return e;
+        }
+    }
+    for (auto& e : frames) {
+        if (e.frame == 0) {
+            e.frame = frame;
+            return e;
+        }
+    }
+    frames[0] = {frame};
+    return frames[0];
+}
+u64 Global(u64 ghidra) {
+    return ImageBase() + ghidra - 0x1000000;
+}
+void Switch(u64& alt, u32& bit) {
+    const u64 registry = Rd<u64>(Global(0x6832568), 0);
+    const u64 slot = IsHeapPointer(registry) ? Rd<u64>(registry, 0x98) : 0;
+    alt = IsHeapPointer(slot) ? Rd<u64>(slot, 0x28) : 0;
+    bit = IsHeapPointer(slot) ? (Rd<u8>(slot, 0x134) & 1u) : 0xffu;
+}
+u64 Current() {
+    const u64 manager = Rd<u64>(Global(0x69a1b40), 0);
+    return IsHeapPointer(manager) ? Rd<u64>(manager, 0x58 + u64{Rd<u32>(manager, 0x88)} * 8) : 0;
+}
+void NoteSwitch(const char* where) { // (mutex held)
+    u64 alt = 0;
+    u32 bit = 0;
+    Switch(alt, bit);
+    if (alt != last_alt || bit != last_switch) {
+        TLG_LOG(CP, Warn, "K2 census: switch at {}: alternate frame data {:#x} -> {:#x}, bit {} -> {} (current {:#x})", where, last_alt, alt, last_switch, bit, Current());
+        last_alt = alt, last_switch = bit;
+    }
+}
+void Registered(char table, u64 table_base, u64 group, u64 ret) {
+    const u64 frame = table_base - 0x31e30;
+    if (!IsHeapPointer(frame)) {
+        return;
+    }
+    std::scoped_lock lock{mutex};
+    NoteSwitch("registration");
+    u64 alt = 0;
+    u32 bit = 0;
+    Switch(alt, bit);
+    const u64 current = Current();
+    const char* path = frame == current ? "current" : frame == alt ? "alternate" : "other";
+    FrameEntry& e = Entry(frame);
+    const u64 producer = ret - ImageBase() + 0x1000000;
+    ++registrations;
+    ++e.regs;
+    ++by_path[fmt::format("{} {:#x} {}{}", table, producer, path, e.begins_since_reset != 0 ? " LATE" : "")];
+    if (e.begins_since_reset != 0 && late_logged[producer]++ < 20) {
+        TLG_LOG(CP, Warn, "K2 census: LATE registration table {} producer {:#x} into {} frame data {:#x} (state {}, begins since its reset {}, group active {}), switch bit {}",
+                table, producer, path, frame, Rd<u32>(frame, 0x31ef8), e.begins_since_reset,
+                IsHeapPointer(group) && Rd<u32>(group, 0x18) != 0 && Rd<u32>(group, 0x30) != 0 ? 1 : 0, bit);
+    }
+    if (e.begins_since_reset != 0) {
+        ++late;
+    }
+    if (producer == 0x17d57e1) {
+        if (trico_ext.load(std::memory_order_relaxed) == 0 && t_job_ext != 0) {
+            trico_ext.store(t_job_ext, std::memory_order_relaxed);
+        }
+        if (trico_regs.fetch_add(1, std::memory_order_relaxed) == 3000) {
+            trace_left.store(400, std::memory_order_relaxed);
+        }
+        Trace(e.begins_since_reset != 0 ? "Trico registration LATE" : "Trico registration", t_job_ext);
+        {
+            static std::map<u64, std::pair<u64, u64>> by_ext; // job extension -> (on time, late)
+            auto& pe = by_ext[t_job_ext];
+            (e.begins_since_reset != 0 ? pe.second : pe.first)++;
+            if ((pe.first + pe.second) % 3000 == 1) {
+                std::string sum;
+                const u64 slot19 = Rd<u64>(Rd<u64>(ImageBase() + 0x6832568 - 0x1000000, 0), 0x98);
+                for (const auto& [x, v] : by_ext) {
+                    bool locked_list = false;
+                    for (u32 i = 0; IsHeapPointer(slot19) && i < Rd<u32>(slot19, 0x60) && i < 64; ++i) {
+                        locked_list |= Rd<u64>(Rd<u64>(slot19, 0x58), i * 8) == x;
+                    }
+                    sum += fmt::format("[ext {:#x}: on time {}, late {}, in Gather's lock list {}] ", x, v.first, v.second, locked_list);
                 }
-                TLG_LOG(CP, Warn,
-                        "BeginRecording diag: dev {:#x} +{:#x} = {:#x} mem[+0x30] {:#x} kind[+0x124] {} width[+0x180] {} V#[+0x60,+0x64,+0x68,+0x6c] {:#x} {:#x} {:#x} {:#x} stamp[+0x2c] {}",
-                        device, field, res, Rd<u64>(res, 0x30), Rd<u32>(res, 0x124), Rd<u32>(res, 0x180), Rd<u32>(res, 0x60), Rd<u32>(res, 0x64), Rd<u32>(res, 0x68),
-                        Rd<u32>(res, 0x6c), Rd<u32>(res, 0x2c));
+                TLG_LOG(CP, Warn, "K2 census: 0x17d57e1 registrations by job extension: {}", sum);
             }
         }
-        // F1 class 2 (design review section 33): the third buffer BeginRecording fills through AsyncMap, at this + 0x2790 (the loop at 0x1c4a5b0: up to 32 records of 32 bytes,
-        // 1 KB), was never announced; the census found its bytes changing every frame with no announcement (`TLG_ANNOUNCE_RECORDING_2790=1`, default off)
-        static const bool announce_2790 = [] {
-            const char* e = std::getenv("TLG_ANNOUNCE_RECORDING_2790");
-            const char* s = std::getenv("TLG_STATIC_ROWS"); // (static rows default on since 2026-11-10: the announcement with them; TLG_STATIC_ROWS=0 alone leaves it off)
-            return (e != nullptr && e[0] == '1') || s == nullptr || s[0] == 0 || s[0] != '0';
-        }();
-        for (const u64 field : {u64{0x2830}, u64{0x26e0}, u64{0x2790}}) {
-            if (field == 0x2790 && !announce_2790) {
+        static const char* names[] = {"none", "AnimationTick start", "reset", "BeginRecording"};
+        const u32 ev = last_event.load(std::memory_order_relaxed);
+        if (++trico_after[names[ev < 4 ? ev : 0]] % 2000 == 1) {
+            std::string sum;
+            for (const auto& [k, v] : trico_after) {
+                sum += fmt::format("[after {}: {}] ", k, v);
+            }
+            TLG_LOG(CP, Warn, "K2 census: Trico registrations by last event: {}", sum);
+        }
+        auto& c = chains[t_chain.empty() ? std::string("?") : t_chain];
+        (e.begins_since_reset != 0 ? c.second : c.first)++;
+        if ((c.first + c.second) % 2000 == 1) {
+            TLG_LOG(CP, Warn, "K2 census: Trico producer chain {}: on time {}, late {}", t_chain, c.first, c.second);
+        }
+    }
+    if (registrations % 1800 == 0) {
+        std::string summary;
+        for (const auto& [k, v] : by_path) {
+            summary += fmt::format("[{} x{}] ", k, v);
+        }
+        TLG_LOG(CP, Warn, "K2 census: {} registrations, {} late: {}", registrations, late, summary);
+    }
+}
+void Reset(u64 frame, u64 ret) {
+    if (!IsHeapPointer(frame)) {
+        return;
+    }
+    std::scoped_lock lock{mutex};
+    FrameEntry& e = Entry(frame);
+    if (ret - ImageBase() + 0x1000000 == 0x1253293) {
+        last_event.store(2, std::memory_order_relaxed); // the query frame data's reset (DelayPrepareTick)
+        Trace("DelayPrepareTick: reset (then unlock)");
+    }
+    ++e.resets;
+    e.reset_caller = ret - ImageBase() + 0x1000000;
+    e.begins_since_reset = 0;
+}
+void Began(u64 frame, u64 recording, u64 ret) {
+    if (!IsHeapPointer(frame)) {
+        return;
+    }
+    std::scoped_lock lock{mutex};
+    NoteSwitch("BeginRecording");
+    FrameEntry& e = Entry(frame);
+    ++e.begins_since_reset;
+    ++e.begins;
+    if (recording == 1) {
+        last_event.store(3, std::memory_order_relaxed); // the query frame data's BeginRecording (01255570 passes 1)
+        Trace("Frame: BeginRecording");
+    }
+    e.begin_caller = ret - ImageBase() + 0x1000000;
+    u64 alt = 0;
+    u32 bit = 0;
+    Switch(alt, bit);
+    ++begins;
+    begins_alt += frame == alt ? 1 : 0;
+    begins_current += frame == Current() ? 1 : 0;
+    begin_frame_changes += frame != last_begin_frame ? 1 : 0;
+    last_begin_frame = frame;
+    if (begins % 1800 == 0) {
+        std::string per;
+        for (const auto& f : frames) {
+            if (f.frame != 0) {
+                per += fmt::format("[{:#x}: begins {} (by {:#x}), resets {} (by {:#x}), registrations {}, state {}] ", f.frame, f.begins, f.begin_caller, f.resets,
+                                   f.reset_caller, f.regs, Rd<u32>(f.frame, 0x31ef8));
+            }
+        }
+        TLG_LOG(CP, Warn, "K2 census: {} BeginRecordings: frame data = alternate {}, = current {}, frame data changed {} times; {} registrations, {} late; {}", begins,
+                begins_alt, begins_current, begin_frame_changes, registrations, late, per);
+    }
+    if (e.begins_since_reset > 1) {
+        TLG_LOG(CP, Warn, "K2 census: BeginRecording {} on frame data {:#x} without a reset since the last one (arg {})", e.begins_since_reset, frame, recording);
+    }
+}
+/// SR2 (static-race-pass-2026-11-28.md suspect 2): a task that registers into the delayed query table C with no graph edge to DelayPrepareTick started. Counted by
+/// where it falls in the delayed query cycle: after this cycle's reset (its registrations would be on time) or between the last BeginRecording and the reset (the
+/// reset would drop them). It needs no registration: the task runs every cycle.
+std::map<std::string, std::pair<u64, u64>> task_order; ///< task -> (after the reset, before it)
+void TaskStarted(const char* name) {
+    std::scoped_lock lock{mutex};
+    u64 alt = 0;
+    u32 bit = 0;
+    Switch(alt, bit);
+    if (!IsHeapPointer(alt)) {
+        return;
+    }
+    const FrameEntry& e = Entry(alt);
+    if (e.resets == 0) {
+        return; // before the first cycle
+    }
+    auto& c = task_order[name];
+    (e.begins_since_reset != 0 ? c.second : c.first)++;
+    if ((c.first + c.second) % 1800 == 0) {
+        std::string sum;
+        for (const auto& [k, v] : task_order) {
+            sum += fmt::format("[{}: after the reset {}, before it {}] ", k, v.first, v.second);
+        }
+        TLG_LOG(CP, Warn, "K2 census: SR2 task order in the delayed query cycle: {}", sum);
+    }
+}
+} // namespace K2Census
+u64 PS4_SYSV_ABI Sr2PointTracker(u64, u64, u64, u64, u64, u64, u64) {
+    if (K2Census::On()) {
+        Guarded([&]() -> u64 { K2Census::TaskStarted("PointTrackerManagerTick"); return 0; });
+    }
+    return 0;
+}
+u64 PS4_SYSV_ABI Sr2TricoAnimPost(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f, u64 g) {
+    if (K2Census::On()) {
+        Guarded([&]() -> u64 { K2Census::TaskStarted("TricoPhysicsExtTick_AnimationPostPhysicsTick"); return 0; });
+    }
+    // A15 Trico: the task body is ours (native_physics_trico.cpp); this address takes one hook, so the census note above stays here
+    return NativePhysicsTrico::AnimPost(a, b, c, d, e, f, g, 0);
+}
+
+/// Mid hook at the entry of 017d3f40 (Trico's contact producer): the return addresses up the frame-pointer chain (game functions keep rbp), as ghidra addresses
+u64 PS4_SYSV_ABI K2TricoChain(Core::GuestHooks::MidContext* c) {
+    if (!K2Census::On()) {
+        return 0;
+    }
+    Guarded([&]() -> u64 {
+        const u64 base = ImageBase();
+        auto ghidra = [base](u64 a) { return a - base + 0x1000000; };
+        std::string chain = fmt::format("{:#x}", ghidra(Rd<u64>(c->rsp, 0)));
+        u64 rbp = c->rbp;
+        for (u32 i = 0; i < 10 && rbp >= c->rsp && rbp < c->rsp + (4ull << 20) && (rbp & 7) == 0; ++i) { // a frame of this thread's stack
+            const u64 ra = Rd<u64>(rbp, 8);
+            if (ra < base || ra > base + 0x4000000) {
+                break;
+            }
+            chain += fmt::format(" < {:#x}", ghidra(ra));
+            rbp = Rd<u64>(rbp, 0);
+        }
+        K2Census::t_chain = chain;
+        return 0;
+    });
+    return 0;
+}
+
+/// Mid hook at the entry of 015a0160 (the task execute above Trico's producer): its object, to match against the task list (debug, K2 census)
+/// api-contract.md "K2 root, step 4" (fix A, default since 2026-11-19). Each cycle: DelayPrepareTick resets the query frame data (then unlocks),
+/// DelayPostPhysicsComputeGather locks the extensions on its lock list (+ 0x8c; only the boy's), DelayPostPhysicsComputeFrame (01255570, NoSync) records. The
+/// next Task:AnimationTick runs one job per CharacterAnimationExt (slot 9, 015a0160); the soldiers' jobs register readback queries (0x17d57e1) and are not locked.
+/// On PS4 at 30 fps the recording waits on the render long enough that those jobs run first (91 % in time); above that the recording runs first, the next reset
+/// drops the queries and a pass with pending groups is skipped. The recording now waits until every unlocked extension that registered a query in the last
+/// AnimationTick generation has run in the next one; locked ones run after the reset by the engine's own rule and are never waited for. 50 ms bound.
+/// Issue 78: the game's job scheduler, as its own enqueue call names it (hook K2_Enqueue, first argument). A backend wait that holds one of the
+/// game's workers keeps the pool awake through the scheduler's "work available" semaphore (its handle at + 0x1a8), the one the game's enqueue
+/// signals. Switch TLG_VKB_SCHEDULER_WAKE=0: the wait without the wake (the old behaviour).
+namespace SchedulerWake {
+std::atomic<u64> scheduler{0};
+std::atomic<u64> c_posts{0};
+std::atomic<u64> c_no_scheduler{0}, c_no_signal{0}, c_refused{0}; ///< wakes not given: no enqueue seen yet / the loader gave no signal / no handle or the semaphore refused
+bool On() {
+    static const bool on = [] {
+        const char* e = std::getenv("TLG_VKB_SCHEDULER_WAKE");
+        return e == nullptr || std::strcmp(e, "0") != 0;
+    }();
+    return on;
+}
+void Post() {
+    const u64 s = scheduler.load(std::memory_order_relaxed);
+    const auto signal = TlgGameSema::signal.load(std::memory_order_relaxed);
+    if (s == 0) {
+        c_no_scheduler.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    if (signal == nullptr) {
+        c_no_signal.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    const u64 handle = Rd<u64>(s, 0x1a8);
+    // the loader's signal checks the handle: an unknown one is refused (no semaphore is touched) and counted here
+    if (handle == 0 || handle > 0xffffffffull || signal(static_cast<u32>(handle), 1) != 0) {
+        c_refused.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    c_posts.fetch_add(1, std::memory_order_relaxed);
+}
+} // namespace SchedulerWake
+
+/// When the next AnimationTick becomes ready (debug, TLG_VKB_TASK_READY_CENSUS=1, fix A cost): the task manager's enqueue (01e4ac30, K2_Enqueue) of the
+/// AnimationTick task object (vtable 026e9080, execute +0x28 = 01d0ded0) against its start (K2_AnimationTick) and against the start of fix A's wait. Each such
+/// enqueue is also written to a timeline capture as a zero-length guest span (id 900) on the enqueuing thread, and its call chain is counted. The first
+/// 200,000 enqueues are counted by the object's vtable (do tasks pass through this enqueue at all).
+namespace TaskReady {
+bool On() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_TASK_READY_CENSUS"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
+constexpr u64 AnimationTickVtable = 0x26e9080;
+std::atomic<u64> wait_start_ns{0}; ///< FrameTimeline clock: fix A's current wait started (0: none)
+std::atomic<u64> last_enqueue_ns{0};
+std::mutex mutex;
+std::map<u64, u64> by_vtable;            ///< (mutex)
+std::map<std::string, u64> chains;       ///< (mutex)
+u64 enqueues = 0, starts = 0, starts_in_wait = 0, sum_enqueue_to_start = 0, sum_wait_to_enqueue = 0, sum_wait_to_start = 0, enqueued_before_wait = 0; ///< (mutex)
+} // namespace TaskReady
+
+/// K2 proper fix (2026-11-27, default; api-contract.md "K2 root, step 7"). The engine already orders readback-group producers against the query recording with its
+/// own query lock list (slot 19 + 0x58 / + 0x60): DelayPrepareTick (012530a0) clears it after its reset (017287c0) and refills it with the extensions of one object
+/// group (+ 0x30); Gather (01254880) sets ext + 0x4c |= 2 and locks ext + 0x8c for each; AnimationTick (01d0ded0) then gives that extension's job the sync word + 0x8c,
+/// and the worker loop (01e4c420) defers a job whose sync word is set until DelayPrepareTick unlocks it after the next reset. So a listed character always registers
+/// its readback groups between the reset and the recording, and nothing waits. The engine lists only the boy (on the PS4 at 30 fps the soldiers' jobs mostly ran
+/// before the recording anyway). We also list every character animation extension whose job registered a group, right after 017287c0 cleared the list (mid hook
+/// at 012532a0, r12 = slot 19), through the engine's own append (01729ac0). Old paths: TLG_LEGACY_ANIM_QUERY_WAIT=1 = fix A (the recording waits),
+/// TLG_VKB_QUERY_CARRY=1 = fix B (late groups carried a cycle; issue 1).
+/// Each tracked extension holds one reference of ours (so it cannot be freed between its registration and our append); once it has not registered for
+/// ReleaseAfter cycles (despawned, or no longer querying) it is dropped and our reference released the engine's way (01cd54c0, its deferred release).
+namespace LockList {
+bool On() {
+    static const bool on = [] {
+        const char* wait = std::getenv("TLG_LEGACY_ANIM_QUERY_WAIT");
+        const char* carry = std::getenv("TLG_VKB_QUERY_CARRY");
+        return !(wait != nullptr && wait[0] == '1') && !(carry != nullptr && carry[0] == '1');
+    }();
+    return on;
+}
+constexpr u32 NoRefCount = 0xdeadc0de;
+constexpr u64 ReleaseAfter = 240;
+thread_local u64 t_ext = 0; ///< the character animation extension whose AnimationTick job runs on this thread
+struct Tracked {
+    u64 ext;
+    u64 last_cycle; ///< the last lock list cycle in which its job registered a group
+};
+std::mutex mutex;
+std::vector<Tracked> producers; ///< (mutex) each holding one reference of ours
+u64 cycle = 0;                  ///< (mutex) DelayPrepareTick refills seen
+std::atomic<u64> c_appended{0}, c_released{0}, c_skipped_flag{0};
+
+void Registered() {
+    const u64 ext = t_ext;
+    if (ext == 0) {
+        return;
+    }
+    std::scoped_lock lock{mutex};
+    for (auto& t : producers) {
+        if (t.ext == ext) {
+            t.last_cycle = cycle;
+            return;
+        }
+    }
+    if (Rd<u32>(ext, 8) != NoRefCount) {
+        reinterpret_cast<std::atomic<u32>*>(ext + 8)->fetch_add(1); // our reference
+    }
+    producers.push_back({ext, cycle});
+}
+
+void Release(u64 ext) { // (mutex held) the engine's release of one reference from a worker thread (as 017287c0 does without the main-thread flag)
+    if (Rd<u32>(ext, 8) == NoRefCount) {
+        return;
+    }
+    if (reinterpret_cast<std::atomic<u32>*>(ext + 8)->fetch_sub(1) == 1) {
+        using DeferredRelease = void(PS4_SYSV_ABI*)(u64 object);
+        static const auto deferred = reinterpret_cast<DeferredRelease>(ImageBase() + 0x1cd54c0 - 0x1000000);
+        deferred(ext);
+    }
+    c_released.fetch_add(1, std::memory_order_relaxed);
+}
+
+void AfterListCleared(u64 slot19) {
+    std::scoped_lock lock{mutex};
+    ++cycle;
+    for (size_t i = 0; i < producers.size();) {
+        if (cycle - producers[i].last_cycle > ReleaseAfter) {
+            Release(producers[i].ext);
+            producers[i] = producers.back();
+            producers.pop_back();
+        } else {
+            ++i;
+        }
+    }
+    if ((Rd<u32>(slot19, 0x134) & 1) != 0) {
+        c_skipped_flag.fetch_add(1, std::memory_order_relaxed); // the engine builds no list in this state either
+        return;
+    }
+    using Append = void(PS4_SYSV_ABI*)(u64 list, u64 element_ptr);
+    static const auto append = reinterpret_cast<Append>(ImageBase() + 0x1729ac0 - 0x1000000);
+    for (const auto& t : producers) {
+        bool listed = false;
+        for (u32 i = 0; i < Rd<u32>(slot19, 0x60) && !listed; ++i) {
+            listed = Rd<u64>(Rd<u64>(slot19, 0x58), 8ull * i) == t.ext;
+        }
+        if (listed) {
+            continue;
+        }
+        *reinterpret_cast<u32*>(t.ext + 0x4c) |= 0x44; // as DelayPrepareTick marks the extensions it lists (017287c0 clears these bits)
+        u64 element = t.ext;
+        append(slot19 + 0x58, reinterpret_cast<u64>(&element)); // the engine's own append: grows the array, takes the list's reference
+        c_appended.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (cycle % 6000 == 0) {
+        TLG_LOG(CP, Info, "K2 lock list: {} cycles, {} extensions listed by us, {} appends, {} released, {} cycles with the no-list flag", cycle, producers.size(),
+                c_appended.load(), c_released.load(), c_skipped_flag.load());
+    }
+}
+} // namespace LockList
+
+/// Mid hook at 012532a0 in DelayPrepareTick, right after 017287c0 cleared the query lock list (r12 = slot 19): K2 lock list (default)
+u64 PS4_SYSV_ABI LockListRefill(Core::GuestHooks::MidContext* c) {
+    if (LockList::On() && IsHeapPointer(c->r12)) {
+        Guarded([&]() -> u64 { LockList::AfterListCleared(c->r12); return 0; });
+    }
+    return 0;
+}
+
+namespace AnimQueryOrder {
+/// Fix A (2026-11-19): the recording waits for the next AnimationTick's unlocked query producers. Since 2026-11-27 an old path (TLG_LEGACY_ANIM_QUERY_WAIT=1):
+/// the lock list (LockList, above) gives the same order without the wait. Cost of fix A: with soldiers in the scene it waits ~3.4 ms nearly every frame.
+bool On() {
+    static const bool on = [] {
+        const char* wait = std::getenv("TLG_LEGACY_ANIM_QUERY_WAIT");
+        const char* carry = std::getenv("TLG_VKB_QUERY_CARRY");
+        return wait != nullptr && wait[0] == '1' && !(carry != nullptr && carry[0] == '1');
+    }();
+    return on;
+}
+std::mutex mutex;
+std::condition_variable cv;
+u64 generation = 0;       ///< AnimationTick executions (mutex)
+u64 reset_generation = 0; ///< the generation at the last query frame data reset (mutex)
+u64 released_generation = 0; ///< debug: the last generation whose AnimationTick released its job groups (mutex)
+struct Ext {
+    u64 producer_generation{}; ///< the last generation in which this extension's job registered a query
+    u64 done_generation{};     ///< the last generation whose job of this extension finished
+    u64 started_generation{};  ///< debug: the last generation whose job started
+    u32 started_thread{};      ///< debug
+};
+std::unordered_map<u64, Ext> exts; ///< by extension object (mutex)
+thread_local u64 t_ext = 0, t_ext_generation = 0;
+std::atomic<u64> c_waits{0}, c_waited_us{0}, c_timeouts{0}, c_no_wait{0};
+
+/// Fix A's wait in parts (debug, TLG_VKB_ANIM_WAIT_TIMES=1): for each recording that waits, from the wait's start (t0) to
+/// (1) the start of the AnimationTick it waits for (0 when it had already started), (2) the first start of a producer's job in it (queue),
+/// (3) the last producer job's end (run), (4) the wake. Producers: extensions that registered a query in the last generation (the soldiers).
+/// Also each producer job's own run time. Means logged every 600 waits.
+bool TimesOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_ANIM_WAIT_TIMES"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
+using Clock = std::chrono::steady_clock;
+struct WaitWindow {
+    bool active = false, tick_seen = false, start_seen = false, done_seen = false;
+    u64 target = 0;
+    Clock::time_point t0, tick, first_start, last_done;
+};
+WaitWindow window; ///< (mutex)
+struct WaitSums {
+    u64 n = 0, tick_before = 0, to_tick = 0, queue = 0, run = 0, tail = 0, total = 0, jobs = 0, job_us = 0, max_total = 0;
+};
+WaitSums sums;                                     ///< (mutex)
+std::unordered_map<u64, Clock::time_point> job_t0; ///< producer job start by extension (mutex)
+u64 Us(Clock::time_point a, Clock::time_point b) { // b - a, 0 when negative
+    return b > a ? static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(b - a).count()) : 0;
+}
+
+void AnimationTickStarted() {
+    std::scoped_lock lock{mutex};
+    ++generation;
+    if (window.active && !window.tick_seen && generation >= window.target) {
+        window.tick_seen = true;
+        window.tick = Clock::now();
+    }
+}
+void ExtJobStarted(u64 ext) {
+    std::scoped_lock lock{mutex};
+    t_ext = ext, t_ext_generation = generation;
+    exts[ext].started_generation = generation;
+    exts[ext].started_thread = static_cast<u32>(GetCurrentThreadId());
+    if (TimesOn()) {
+        const auto now = Clock::now();
+        job_t0[ext] = now;
+        if (window.active && !window.start_seen && generation == window.target && exts[ext].producer_generation + 1 >= window.target) {
+            window.start_seen = true;
+            window.first_start = now;
+        }
+    }
+}
+void ExtJobDone(u64 ext) {
+    {
+        std::scoped_lock lock{mutex};
+        Ext& e = exts[ext];
+        e.done_generation = std::max(e.done_generation, t_ext == ext ? t_ext_generation : generation);
+        if (TimesOn() && e.producer_generation + 4 >= generation) {
+            const auto now = Clock::now();
+            if (const auto it = job_t0.find(ext); it != job_t0.end()) {
+                ++sums.jobs;
+                sums.job_us += Us(it->second, now);
+            }
+            if (window.active && e.done_generation >= window.target && e.producer_generation + 1 >= window.target) {
+                window.done_seen = true;
+                window.last_done = now;
+            }
+        }
+    }
+    t_ext = 0;
+    cv.notify_all();
+}
+void QueryRegistered() {
+    if (t_ext == 0) {
+        return;
+    }
+    std::scoped_lock lock{mutex};
+    exts[t_ext].producer_generation = t_ext_generation;
+}
+void QueryReset() {
+    std::scoped_lock lock{mutex};
+    reset_generation = generation;
+}
+void BeforeRecording() {
+    std::unique_lock lock{mutex};
+    const u64 target = reset_generation + 1; // the AnimationTick that follows this cycle's reset
+    std::erase_if(exts, [&](const auto& kv) { return kv.second.producer_generation + 4 < target && kv.second.done_generation + 4 < target; }); // gone or idle extensions
+    const auto ready = [&] {
+        bool any = false; // an unlocked extension registered a query in the last generation: only then is there a job to wait for
+        for (const auto& [obj, e] : exts) {
+            any |= e.producer_generation + 1 >= target && Rd<u32>(obj, 0x8c) == 0;
+        }
+        if (!any) {
+            return true;
+        }
+        if (generation < target) {
+            return false;
+        }
+        if (generation > target) {
+            return true; // the next AnimationTick already ran past this cycle: a producer that skipped it (suspended, out of range) is not coming
+        }
+        for (const auto& [obj, e] : exts) {
+            // an extension DelayPostPhysicsComputeGather locked (+ 0x8c, its lock list) runs only after DelayPrepareTick's reset: the engine's own order, never waited for
+            if (e.producer_generation + 1 >= target && e.done_generation < target && Rd<u32>(obj, 0x8c) == 0) {
+                return false; // an unlocked producer of the last generation has not run in this one yet
+            }
+        }
+        return true;
+    };
+    if (ready()) {
+        c_no_wait.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    if (TaskReady::On()) {
+        TaskReady::wait_start_ns.store(Core::FrameTimeline::Now(), std::memory_order_relaxed);
+    }
+    if (TimesOn()) {
+        window = {};
+        window.active = true;
+        window.target = target;
+        window.t0 = t0;
+        if (generation >= target) {
+            window.tick_seen = true;
+            window.tick = t0;
+            ++sums.tick_before;
+        }
+    }
+    bool ok = false;
+    if (SchedulerWake::On()) {
+        // Issue 78: this worker waits for work of the game's next task cycle, but the game's scheduler counts it as busy and expects every busy
+        // worker to come back to its job loop soon and signal. Until one does, the scheduler may sleep on with its cycle already finished, or
+        // leave a queued task unrun, and the next cycle (the AnimationTick waited for) cannot start: only the 50 ms limit ended that. So the
+        // wait keeps the pool awake as the game's own enqueue does: every 0.5 ms one count on the scheduler's "work available" semaphore. An
+        // idle worker wakes, runs what is queued, and going idle again wakes the scheduler. The 50 ms limit stays as a safety net.
+        const auto end = t0 + std::chrono::milliseconds(50);
+        while (true) {
+            ok = cv.wait_until(lock, std::min(end, std::chrono::steady_clock::now() + std::chrono::microseconds(500)), ready);
+            if (ok || std::chrono::steady_clock::now() >= end) {
+                break;
+            }
+            lock.unlock();
+            SchedulerWake::Post();
+            lock.lock();
+        }
+    } else {
+        ok = cv.wait_for(lock, std::chrono::milliseconds(50), ready);
+    }
+    c_waits.fetch_add(1, std::memory_order_relaxed);
+    c_waited_us.fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed);
+    if (TaskReady::On()) {
+        TaskReady::wait_start_ns.store(0, std::memory_order_relaxed);
+    }
+    if (TimesOn() && window.active) {
+        const auto wake = Clock::now();
+        const auto tick = window.tick_seen ? std::max(window.tick, t0) : wake;
+        ++sums.n;
+        sums.to_tick += Us(t0, tick);
+        if (window.start_seen) {
+            sums.queue += Us(tick, window.first_start);
+        }
+        if (window.start_seen && window.done_seen) {
+            sums.run += Us(std::max(window.first_start, tick), window.last_done);
+            sums.tail += Us(window.last_done, wake);
+        }
+        const u64 total = Us(t0, wake);
+        sums.total += total;
+        sums.max_total = std::max(sums.max_total, total);
+        window.active = false;
+        if (sums.n % 600 == 0) {
+            const double n = static_cast<double>(sums.n);
+            TLG_LOG(CP, Warn,
+                    "anim wait times: {} waits (next AnimationTick already started at the wait: {}), mean us: wait {:.0f} (max {}) = until AnimationTick starts {:.0f} + "
+                    "until a soldier job starts {:.0f} + soldier jobs running {:.0f} + after the last job {:.0f}; soldier job run time mean {:.0f} us ({} jobs); "
+                    "recordings without a wait {}",
+                    sums.n, sums.tick_before, sums.total / n, sums.max_total, sums.to_tick / n, sums.queue / n, sums.run / n, sums.tail / n,
+                    sums.jobs != 0 ? static_cast<double>(sums.job_us) / static_cast<double>(sums.jobs) : 0.0, sums.jobs, c_no_wait.load());
+        }
+    }
+    if (!ok) {
+        if (c_timeouts.fetch_add(1, std::memory_order_relaxed) < 12) {
+            std::string pending;
+            for (const auto& [obj, e] : exts) {
+                if (e.producer_generation + 1 >= target && e.done_generation < target && Rd<u32>(obj, 0x8c) == 0) {
+                    pending += fmt::format(" {:#x} (produced {}, done {}, started {} on thread {}; +0x4c {:#x} +0x54 {} +0x8c {:#x} +0x90 {:#x})", obj, e.producer_generation, e.done_generation, e.started_generation, e.started_thread,
+                                           Rd<u32>(obj, 0x4c), Rd<u32>(obj, 0x54), Rd<u32>(obj, 0x8c), Rd<u32>(obj, 0x90));
+                }
+            }
+            TLG_LOG(CP, Warn, "anim query order: timeout on thread {}: generation {} (released {}), target {}, pending producers:{}", GetCurrentThreadId(), generation, released_generation, target, pending);
+        }
+    }
+    if (const u64 n = c_waits.load(std::memory_order_relaxed) + c_no_wait.load(std::memory_order_relaxed); n % 1800 == 0) {
+        TLG_LOG(CP, Warn, "anim query order: {} recordings, {} waited ({} us total), {} timed out; scheduler wakes {} (not given: no scheduler {}, no signal {}, refused {})", n,
+                c_waits.load(), c_waited_us.load(), c_timeouts.load(), SchedulerWake::c_posts.load(), SchedulerWake::c_no_scheduler.load(),
+                SchedulerWake::c_no_signal.load(), SchedulerWake::c_refused.load());
+    }
+}
+} // namespace AnimQueryOrder
+
+/// K2 fix B (2026-11-21, api-contract.md K2 step 6): readback groups registered into the query frame data (registry slot 19 + 0x28) after its recording are kept
+/// for the next recording instead of being dropped by the next reset. The soldiers' animation jobs register after the recording above 30 fps (the K2 race): on the
+/// PS4 at 30 fps 91 % came in time, the rest were dropped; now none is dropped, the late ones are recorded one cycle later, and nothing waits.
+/// Table B (frame data + 0x31e60: array, + 0x31e68 count, + 0x31e6c capacity, + 0x31e74 lock word): each entry holds one reference of its group. The carry moves
+/// entries out before FrameData_Reset (so the reset does not release them) and back after it (the table owns the same references again): no reference changes.
+namespace QueryCarry {
+/// OFF by default since 2026-11-23 (the cause of issue 1: late groups recorded a cycle out of phase); TLG_VKB_QUERY_CARRY=1 turns it on (and the lock list off)
+bool On() {
+    return !AnimQueryOrder::On() && !LockList::On();
+}
+constexpr u32 MaxCarried = 256;
+constexpr u32 DeadRef = 0xdeadc0de; ///< the engine's "no reference counting" mark in a group's + 8
+std::mutex mutex;
+u64 query_frame = 0;      ///< the query frame data seen at the last reset (mutex)
+bool recorded = false;    ///< a recording of query_frame ran since the last reset (mutex)
+u32 recorded_count = 0;   ///< table B's count when that recording started (mutex)
+std::vector<u64> parked;  ///< entries taken out before the reset, put back after it (mutex)
+bool carried_last = false; ///< the last cycle put entries back: the next recording removes duplicates (mutex)
+std::atomic<u64> c_cycles{0}, c_carried{0}, c_cycles_with_carry{0}, c_no_recording{0}, c_duplicates{0}, c_overflow{0}, c_capped{0};
+
+/// BeginRecording of a frame data that records, its table lock held: remove entries that name the same group twice (a carried group its producer
+/// registered again in time), then note the count the recording sees
+void AtRecording(u64 frame) {
+    std::scoped_lock lock{mutex};
+    if (frame != query_frame || query_frame == 0) {
+        return;
+    }
+    const u64 array = Rd<u64>(frame, 0x31e60);
+    u32 count = Rd<u32>(frame, 0x31e68);
+    if (carried_last && IsHeapPointer(array) && count > 1) {
+        std::unordered_set<u64> seen;
+        u32 out = 0;
+        for (u32 i = 0; i < count; ++i) {
+            const u64 group = Rd<u64>(array, i * 8);
+            if (group != 0 && !seen.insert(group).second) {
+                // the other entry keeps its reference, so this release never ends the group
+                auto* const ref = reinterpret_cast<std::atomic<u32>*>(group + 8);
+                if (ref->load(std::memory_order_relaxed) != DeadRef) {
+                    ref->fetch_sub(1, std::memory_order_acq_rel);
+                }
+                c_duplicates.fetch_add(1, std::memory_order_relaxed);
                 continue;
             }
-            const u64 buffer = Rd<u64>(device, field);
-            const u64 width = IsHeapPointer(buffer) ? Rd<u32>(buffer, 0x180) : 0;
-            if (width != 0 && width <= (1u << 24)) {
-                Core::NativeUpdates::NoteWriterRange(4, Rd<u64>(buffer, 0x30), width, "BeginRecording buffers", false, Rd<u64>(buffer, 0x10));
+            *reinterpret_cast<u64*>(array + static_cast<u64>(out) * 8) = group;
+            ++out;
+        }
+        for (u32 i = out; i < count; ++i) {
+            *reinterpret_cast<u64*>(array + static_cast<u64>(i) * 8) = 0;
+        }
+        count = out;
+        *reinterpret_cast<u32*>(frame + 0x31e68) = count;
+    }
+    carried_last = false;
+    recorded = true;
+    recorded_count = count;
+}
+
+/// FrameData_Reset of the query frame data (DelayPrepareTick 012530a0, the call returning to 01253293): take the entries added after the recording out
+void BeforeReset(u64 frame) {
+    if (!IsHeapPointer(frame)) {
+        return;
+    }
+    const GroupTableLock table(frame);
+    std::scoped_lock lock{mutex};
+    if (const u64 n = c_cycles.fetch_add(1, std::memory_order_relaxed) + 1; n % 1800 == 0) {
+        TLG_LOG(CP, Warn, "query carry: {} cycles, {} with late groups, {} groups carried, {} without a recording, {} duplicates removed, {} capped, {} overflow", n,
+                c_cycles_with_carry.load(), c_carried.load(), c_no_recording.load(), c_duplicates.load(), c_capped.load(), c_overflow.load());
+    }
+    parked.clear();
+    const bool same = frame == query_frame;
+    query_frame = frame;
+    if (!same || !recorded) {
+        // no recording of this table since the last reset (start, a new table, a paused step): the engine's own drop
+        c_no_recording.fetch_add(1, std::memory_order_relaxed);
+        recorded = false;
+        return;
+    }
+    recorded = false;
+    const u64 array = Rd<u64>(frame, 0x31e60);
+    const u32 count = Rd<u32>(frame, 0x31e68);
+    if (!IsHeapPointer(array) || count <= recorded_count) {
+        return;
+    }
+    for (u32 i = recorded_count; i < count; ++i) {
+        const u64 group = Rd<u64>(array, static_cast<u64>(i) * 8);
+        if (group == 0) {
+            continue;
+        }
+        if (parked.size() >= MaxCarried) {
+            c_capped.fetch_add(1, std::memory_order_relaxed); // left in the table: the reset releases it (the engine's drop)
+            continue;
+        }
+        parked.push_back(group);
+        *reinterpret_cast<u64*>(array + static_cast<u64>(i) * 8) = 0; // the reset skips empty entries: the reference stays with us
+    }
+}
+
+/// Right after that reset (its next call, 012770b0, returning to 01253298): put the parked entries back
+void AfterReset() {
+    u64 frame = 0;
+    {
+        std::scoped_lock lock{mutex};
+        if (parked.empty() || !IsHeapPointer(query_frame)) {
+            parked.clear();
+            return;
+        }
+        frame = query_frame;
+    }
+    const GroupTableLock table(frame); // the table's lock first, then ours: the order of BeforeReset and AtRecording
+    std::scoped_lock lock{mutex};
+    if (frame != query_frame) {
+        parked.clear();
+        return;
+    }
+    const u64 array = Rd<u64>(query_frame, 0x31e60);
+    u32 count = Rd<u32>(query_frame, 0x31e68);
+    const u32 capacity = Rd<u32>(query_frame, 0x31e6c);
+    u32 put = 0;
+    for (const u64 group : parked) {
+        if (!IsHeapPointer(array) || count >= capacity) {
+            c_overflow.fetch_add(1, std::memory_order_relaxed); // never expected: the table keeps its capacity across the reset; the reference stays (a leak, counted)
+            continue;
+        }
+        *reinterpret_cast<u64*>(array + static_cast<u64>(count) * 8) = group;
+        ++count, ++put;
+    }
+    *reinterpret_cast<u32*>(query_frame + 0x31e68) = count;
+    c_carried.fetch_add(put, std::memory_order_relaxed);
+    c_cycles_with_carry.fetch_add(put != 0 ? 1 : 0, std::memory_order_relaxed);
+    carried_last = put != 0;
+    parked.clear();
+}
+} // namespace QueryCarry
+
+/// Call hook at 012770b0: called right after DelayPrepareTick's reset of the query frame data (return 01253298); the carry puts its groups back
+u64 PS4_SYSV_ABI QueryCarryAfterReset(u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
+    (void)a0, (void)a1, (void)a2, (void)a3, (void)a4, (void)a5;
+    if (QueryCarry::On() && ret - ImageBase() + 0x1000000 == 0x1253298) {
+        Guarded([&]() -> u64 { QueryCarry::AfterReset(); return 0; });
+    }
+    return 0;
+}
+
+/// Mid hook right after the scheduler ran a job's callback (01e4bb59, r12 = the job): the end of an AnimationTick module job (callback 01caa310, its object at job + 0x40)
+u64 PS4_SYSV_ABI AnimJobDone(Core::GuestHooks::MidContext* c) {
+    if (LockList::On()) {
+        LockList::t_ext = 0; // a job ended on this thread
+    }
+    if (!AnimQueryOrder::On() || AnimQueryOrder::t_ext == 0 || !IsHeapPointer(c->r12)) {
+        return 0;
+    }
+    if (Rd<u64>(c->r12, 8) - ImageBase() + 0x1000000 == 0x1caa310) {
+        AnimQueryOrder::ExtJobDone(AnimQueryOrder::t_ext); // the extension whose slot 9 this thread ran in this job
+    } else {
+        AnimQueryOrder::t_ext = 0; // slot 9 ran outside an AnimationTick job on this thread
+    }
+    return 0;
+}
+/// Call hook at the scheduler's group release (01e4bd50): from AnimationTick's end (return 0x1d0efa9) its job groups are released (debug for fix A)
+u64 PS4_SYSV_ABI AnimGroupRelease(u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
+    (void)a0, (void)a1, (void)a2, (void)a3, (void)a4, (void)a5;
+    if (AnimQueryOrder::On() && ret - ImageBase() + 0x1000000 == 0x1d0efa9) {
+        std::scoped_lock lock{AnimQueryOrder::mutex};
+        AnimQueryOrder::released_generation = AnimQueryOrder::generation;
+    }
+    return 0;
+}
+/// Call hook at DelayPostPhysicsComputeGather's execute (01254880): it locks each listed extension (+0x8c = 1) until DelayPrepareTick unlocks it (debug trace)
+u64 PS4_SYSV_ABI K2Gather(u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
+    (void)a0, (void)a1, (void)a2, (void)a3, (void)a4, (void)a5, (void)ret;
+    if (K2Census::On()) {
+        K2Census::Trace("Gather start (locks extensions)");
+        Guarded([&]() -> u64 {
+            static std::atomic<u64> n{0};
+            const u64 k = n.fetch_add(1, std::memory_order_relaxed);
+            if (k % 600 != 300 && k % 600 != 0) {
+                return 0;
             }
+            const u64 slot19 = Rd<u64>(Rd<u64>(ImageBase() + 0x6832568 - 0x1000000, 0), 0x98);
+            if (!IsHeapPointer(slot19)) {
+                return 0;
+            }
+            const u32 count = Rd<u32>(slot19, 0x60), unlock_count = Rd<u32>(slot19, 0x108);
+            const u64 trico = K2Census::trico_ext.load(std::memory_order_relaxed);
+            std::string list;
+            bool has = false;
+            for (u32 i = 0; i < count && i < 64; ++i) {
+                const u64 e = Rd<u64>(Rd<u64>(slot19, 0x58), i * 8);
+                has |= e == trico;
+                list += fmt::format(" {:#x}", e);
+            }
+            bool has_unlock = false;
+            for (u32 i = 0; i < unlock_count && i < 256; ++i) {
+                has_unlock |= Rd<u64>(Rd<u64>(slot19, 0x100), i * 8) == trico;
+            }
+            TLG_LOG(CP, Warn, "K2 census: Gather #{}: flags +0x134 {:#x}, lock list {} (Trico {:#x} in it: {}), unlock list {} (Trico in it: {}):{}", k, Rd<u32>(slot19, 0x134), count, trico,
+                    has, unlock_count, has_unlock, list);
+            return 0;
+        });
+    }
+    return 0;
+}
+/// Mid hook at the entry of DelayPostPhysicsComputeFrame's execute (01255570): wait for the next AnimationTick's query producers (fix A)
+u64 PS4_SYSV_ABI AnimQueryRecording(Core::GuestHooks::MidContext* c) {
+    (void)c;
+    if (K2Census::On()) {
+        K2Census::Trace("Frame start");
+    }
+    if (AnimQueryOrder::On()) {
+        AnimQueryOrder::BeforeRecording();
+    }
+    return 0;
+}
+
+u64 PS4_SYSV_ABI K2TaskObject(Core::GuestHooks::MidContext* c) {
+    if (LockList::On() && IsHeapPointer(c->rdi) && Rd<u64>(c->rdi, 0) - ImageBase() + 0x1000000 == 0x26d54b8) {
+        LockList::t_ext = c->rdi;
+    }
+    if (AnimQueryOrder::On() && IsHeapPointer(c->rdi) && Rd<u64>(c->rdi, 0) - ImageBase() + 0x1000000 == 0x26d54b8) {
+        AnimQueryOrder::ExtJobStarted(c->rdi); // a character animation extension's AnimationTick job (slot 9) starts on this thread
+    }
+    if (K2Census::On() && IsHeapPointer(c->rdi) && Rd<u64>(c->rdi, 0) - ImageBase() + 0x1000000 == 0x26d54b8) {
+        K2Census::t_job_ext = c->rdi;
+        if (c->rdi == K2Census::trico_ext.load(std::memory_order_relaxed)) {
+            K2Census::Trace("Trico's AnimationTick job start (lock word)", Rd<u32>(c->rdi, 0x8c));
+        }
+    }
+    if (!K2Census::On()) {
+        return 0;
+    }
+    static std::atomic<u32> logged{0};
+    static std::atomic<u64> last{0};
+    if (c->rdi != last.exchange(c->rdi) && logged.fetch_add(1) < 8) {
+        std::string words;
+        const u64 scheduler = Rd<u64>(ImageBase() + 0x69f2b40 - 0x1000000, 0);
+        if (IsHeapPointer(scheduler)) {
+            const u64 vt = Rd<u64>(scheduler, 0);
+            words += fmt::format(" scheduler {:#x} vtable {:#x} +0x70 -> {:#x}", scheduler, vt - ImageBase() + 0x1000000, Rd<u64>(vt, 0x70) - ImageBase() + 0x1000000);
+        }
+        for (u32 o = 8; o < 0x60 && IsHeapPointer(c->rdi); o += 8) {
+            words += fmt::format(" +{:#x}={:#x}", o, Rd<u64>(c->rdi, o));
+        }
+        const std::pair<const char*, u64> regs[] = {{"rbx", c->rbx}, {"r12", c->r12}, {"r13", c->r13}, {"r14", c->r14}, {"r15", c->r15}};
+        for (const auto& [rn, rv] : regs) {
+            if (IsHeapPointer(rv) && (rv & 7) == 0) {
+                const u64 fn = Rd<u64>(rv, 8);
+                if (fn >= ImageBase() && fn < ImageBase() + 0x4000000) {
+                    words += fmt::format(" | {} job? parent {:#x} callback {:#x} [6] {:#x}", rn, Rd<u64>(rv, 0), fn - ImageBase() + 0x1000000, Rd<u64>(rv, 0x30));
+                }
+            }
+        }
+        TLG_LOG(CP, Warn, "K2 census: 015a0160 runs on object {:#x} (vtable {:#x}), caller args rsi {:#x} rdx {:#x};{}", c->rdi,
+                IsHeapPointer(c->rdi) ? Rd<u64>(c->rdi, 0) - ImageBase() + 0x1000000 : 0, c->rsi, c->rdx, words);
+    }
+    return 0;
+}
+
+/// Mid hook at the entry of RenderDev::WaitRender (01c4efb0, device vtable 026e6e68 + 0x48: waits once on s_condWaitRender while the render thread's busy flag
+/// DAT_0689eed5 is set, i.e. until ps4render has finished recording the frame it took). Debug census (TLG_VKB_WAITRENDER_CENSUS=1, issue 1 / fix A cost):
+/// the call chain (return address, then the rbp chain) of every call, counted per chain, with how many calls found the render busy (those block).
+u64 PS4_SYSV_ABI WaitRenderChain(Core::GuestHooks::MidContext* c) {
+    // Default since 2026-11-27: worker index 1 of Engine_WorkerThreadMain (01e4c420, its only caller) waits for ps4render before every job, a PS4 core share
+    // (ps4render pinned to core 0, workers 0-3 share cores 0-3); no data is guarded. The wait returns at once (continues at the lone `ret` at 01c4efa0). TLG_LEGACY_WORKER_WAITRENDER=1: the engine's wait.
+    static const bool skip = [] { const char* e = std::getenv("TLG_LEGACY_WORKER_WAITRENDER"); return e == nullptr || e[0] != '1'; }();
+    if (skip) {
+        return ImageBase() + 0x1c4efa0 - 0x1000000;
+    }
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_WAITRENDER_CENSUS"); return e != nullptr && e[0] == '1'; }();
+    if (!on) {
+        return 0;
+    }
+    Guarded([&]() -> u64 {
+        const u64 base = ImageBase();
+        const auto ghidra = [&](u64 a) { return a >= base && a < base + 0x4000000 ? a - base + 0x1000000 : a; };
+        std::string chain = fmt::format("{:#x}", ghidra(Rd<u64>(c->rsp, 0)));
+        u64 rbp = c->rbp;
+        for (u32 i = 0; i < 10 && rbp >= c->rsp && rbp < c->rsp + (4ull << 20) && (rbp & 7) == 0; ++i) {
+            const u64 ra = Rd<u64>(rbp, 8);
+            if (ra < base || ra > base + 0x4000000) {
+                break;
+            }
+            chain += fmt::format(" < {:#x}", ghidra(ra));
+            rbp = Rd<u64>(rbp, 0);
+        }
+        const bool busy = Rd<u8>(base + 0x689eed5 - 0x1000000, 0) != 0;
+        static std::mutex m;
+        static std::map<std::string, std::pair<u64, u64>> seen; // chain -> (calls, calls that found the render busy)
+        static u64 calls = 0;
+        std::scoped_lock lock{m};
+        auto& s = seen[chain + fmt::format(" (thread {})", GetCurrentThreadId())];
+        ++s.first;
+        s.second += busy ? 1 : 0;
+        if (++calls % 50000 == 0) {
+            std::string out;
+            for (const auto& [k, v] : seen) {
+                out += fmt::format("\n   [{} calls, {} busy] {}", v.first, v.second, k);
+            }
+            TLG_LOG(CP, Warn, "wait render census: {} calls{}", calls, out);
         }
         return 0;
     });
+    return 0;
+}
+
+/// Mid hook at the entry of the task manager's enqueue (01e4ac30, vtable 026ebcc0 + 0x70): who enqueues a CharacterAnimationExt job (debug, K2 census)
+u64 PS4_SYSV_ABI K2Enqueue(Core::GuestHooks::MidContext* c) {
+    if (TaskReady::On() && IsHeapPointer(c->rsi)) {
+        Guarded([&]() -> u64 {
+            const u64 base = ImageBase();
+            const auto ghidra = [&](u64 a) { return a >= base && a < base + 0x4000000 ? a - base + 0x1000000 : 0; };
+            // the enqueued object is a job (+ 8 its callback): it runs AnimationTick when one of its words points at the AnimationTick task object
+            const u64 vt = ghidra(Rd<u64>(c->rsi, 8));
+            bool tick = false;
+            for (u64 o = 0x10; o <= 0x80 && !tick; o += 8) {
+                const u64 p = Rd<u64>(c->rsi, o);
+                tick = IsHeapPointer(p) && (p & 7) == 0 && ghidra(Rd<u64>(p, 0)) == TaskReady::AnimationTickVtable;
+            }
+            std::string chain;
+            if (tick) {
+                const u64 now = Core::FrameTimeline::Now();
+                TaskReady::last_enqueue_ns.store(now, std::memory_order_relaxed);
+                Core::FrameTimeline::Record(Core::FrameTimeline::GuestSpan, 900ull << 48, now, now); // "AnimationTick enqueued" on this thread
+                chain = fmt::format("{:#x}", ghidra(Rd<u64>(c->rsp, 0)));
+                u64 rbp = c->rbp;
+                for (u32 i = 0; i < 10 && rbp >= c->rsp && rbp < c->rsp + (4ull << 20) && (rbp & 7) == 0; ++i) {
+                    const u64 ra = Rd<u64>(rbp, 8);
+                    if (ra < base || ra > base + 0x4000000) {
+                        break;
+                    }
+                    chain += fmt::format(" < {:#x}", ghidra(ra));
+                    rbp = Rd<u64>(rbp, 0);
+                }
+            }
+            std::scoped_lock lock{TaskReady::mutex};
+            static u64 total = 0;
+            if (++total <= 200000) {
+                ++TaskReady::by_vtable[vt];
+                if (total == 200000) {
+                    std::vector<std::pair<u64, u64>> v(TaskReady::by_vtable.begin(), TaskReady::by_vtable.end());
+                    std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+                    std::string out;
+                    for (size_t i = 0; i < v.size() && i < 25; ++i) {
+                        out += fmt::format(" [callback {:#x} x{}]", v[i].first, v[i].second);
+                    }
+                    TLG_LOG(CP, Warn, "task ready census: the first 200000 enqueues by job callback ({} kinds):{}", v.size(), out);
+                }
+            }
+            if (tick) {
+                ++TaskReady::enqueues;
+                ++TaskReady::chains[chain + fmt::format(" (thread {})", GetCurrentThreadId())];
+            }
+            return 0;
+        });
+    }
+    if (!K2Census::On() || !IsHeapPointer(c->rsi) || Rd<u64>(c->rsi, 0) - ImageBase() + 0x1000000 != 0x26d54b8) {
+        return 0;
+    }
+    Guarded([&]() -> u64 {
+        const u64 base = ImageBase();
+        std::string chain = fmt::format("{:#x}", Rd<u64>(c->rsp, 0) - base + 0x1000000);
+        u64 rbp = c->rbp;
+        for (u32 i = 0; i < 10 && rbp >= c->rsp && rbp < c->rsp + (4ull << 20) && (rbp & 7) == 0; ++i) {
+            const u64 ra = Rd<u64>(rbp, 8);
+            if (ra < base || ra > base + 0x4000000) {
+                break;
+            }
+            chain += fmt::format(" < {:#x}", ra - base + 0x1000000);
+            rbp = Rd<u64>(rbp, 0);
+        }
+        static std::mutex m;
+        static std::map<std::string, u64> seen;
+        std::scoped_lock lock{m};
+        if (seen[chain]++ % 1000 == 0) {
+            TLG_LOG(CP, Warn, "K2 census: CharacterAnimationExt {:#x} enqueued by {} (x{})", c->rsi, chain, seen[chain]);
+        }
+        return 0;
+    });
+    return 0;
+}
+
+/// Call hook at AnimationTick's execute (01d0ded0): marks its start for the K2 census (debug)
+u64 PS4_SYSV_ABI K2AnimationTick(u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
+    (void)a0, (void)a1, (void)a2, (void)a3, (void)a4, (void)a5, (void)ret;
+    if (TaskReady::On()) {
+        const u64 start = Core::FrameTimeline::Now();
+        const u64 enq = TaskReady::last_enqueue_ns.load(std::memory_order_relaxed);
+        const u64 wait = TaskReady::wait_start_ns.load(std::memory_order_relaxed);
+        std::scoped_lock lock{TaskReady::mutex};
+        ++TaskReady::starts;
+        if (enq != 0 && start >= enq) {
+            TaskReady::sum_enqueue_to_start += start - enq;
+        }
+        if (wait != 0 && start >= wait) {
+            ++TaskReady::starts_in_wait;
+            TaskReady::sum_wait_to_start += start - wait;
+            if (enq >= wait) {
+                TaskReady::sum_wait_to_enqueue += enq - wait;
+            } else {
+                ++TaskReady::enqueued_before_wait;
+            }
+        }
+        if (TaskReady::starts % 600 == 0) {
+            const double n = static_cast<double>(TaskReady::starts), w = std::max<double>(1.0, static_cast<double>(TaskReady::starts_in_wait));
+            std::string top;
+            std::vector<std::pair<std::string, u64>> v(TaskReady::chains.begin(), TaskReady::chains.end());
+            std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+            for (size_t i = 0; i < v.size() && i < 6; ++i) {
+                top += fmt::format("\n   [{}] {}", v[i].second, v[i].first);
+            }
+            TLG_LOG(CP, Warn,
+                    "task ready census: {} AnimationTick starts, {} enqueues; mean enqueue -> start {:.0f} us; during fix A's wait ({} starts): wait start -> start {:.0f} us = "
+                    "wait start -> enqueue {:.0f} us (enqueued before the wait began: {}) + the rest; enqueue chains:{}",
+                    TaskReady::starts, TaskReady::enqueues, TaskReady::sum_enqueue_to_start / n / 1000.0, TaskReady::starts_in_wait,
+                    TaskReady::sum_wait_to_start / w / 1000.0, TaskReady::sum_wait_to_enqueue / w / 1000.0, TaskReady::enqueued_before_wait, top);
+        }
+    }
+    if (AnimQueryOrder::On()) {
+        AnimQueryOrder::AnimationTickStarted();
+    }
+    if (K2Census::On()) {
+        K2Census::last_event.store(1, std::memory_order_relaxed);
+        K2Census::Trace("AnimationTick start");
+    }
+    return 0;
+}
+
+u64 PS4_SYSV_ABI K2RegisterB(u64 table_base, u64 group, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
+    (void)a2, (void)a3, (void)a4, (void)a5;
+    if (LockList::On()) {
+        Guarded([&]() -> u64 { LockList::Registered(); return 0; });
+    }
+    if (AnimQueryOrder::On()) {
+        AnimQueryOrder::QueryRegistered();
+    }
+    if (K2Census::On()) {
+        Guarded([&]() -> u64 { K2Census::Registered('B', table_base, group, ret); return 0; });
+    }
+    return 0;
+}
+/// Open item Q1 (LG1 sentinels, open-items.md): SetPredication 0247e4a0 / BeginPredication 02481610 / EndPredication 024816b0 are not followed: a predicated draw
+/// or dispatch always runs. Any call is logged with its caller and the scene (user/log/open_items_hits.txt).
+u64 PS4_SYSV_ABI OpenItemPredication(u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
+    (void)a2, (void)a3, (void)a4, (void)a5;
+    Guarded([&]() -> u64 {
+        Core::RareEvents::OpenItem("Q1", fmt::format("predication call from {:#x} (args {:#x} {:#x}): predicated draws are always drawn", ret - ImageBase() + 0x1000000, a0, a1));
+        return 0;
+    });
+    return 0;
+}
+/// Open item N94b: at Fur_MapReadGpuResults (01e64c90, rdi = the fur object): the fur code writes its results with plain stores into two buffers' memory, the
+/// object's + 0x470 / + 0x480 (Fur_ApplyGpuResults 015b0f70) and [+ 0x38] + 0x2c0 / + 0x2c8 (this function's memcpy). If we draw one of them from our own device
+/// copy, those writes never reach the GPU (stale fur). Logged per buffer once it is seen with a device copy.
+u64 PS4_SYSV_ABI OpenItemFurResults(u64 fur, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
+    (void)a1, (void)a2, (void)a3, (void)a4, (void)a5, (void)ret;
+    if (!IsHeapPointer(fur)) {
+        return 0;
+    }
+    Guarded([&]() -> u64 {
+        const auto memory_of = [](u64 b) -> u64 {
+            const bool own = Rd<u64>(b, 0x38) == 0 || Rd<u32>(b, 0x40) - 1u < 2u;
+            const u64 cell = own ? b + 0x50 : Rd<u64>(Rd<u64>(b, 0x38), 0x20) + 0x30;
+            return IsHeapPointer(cell) ? Rd<u64>(cell, 0) : 0;
+        };
+        const u64 owner = Rd<u64>(fur, 0x38);
+        const std::array<std::pair<const char*, u64>, 4> buffers{{{"+0x470 (Fur_ApplyGpuResults)", Rd<u64>(fur, 0x470)},
+                                                                  {"+0x480 (Fur_ApplyGpuResults)", Rd<u64>(fur, 0x480)},
+                                                                  {"[+0x38]+0x2c0 (Fur_MapReadGpuResults)", IsHeapPointer(owner) ? Rd<u64>(owner, 0x2c0) : 0},
+                                                                  {"[+0x38]+0x2c8 (Fur_MapReadGpuResults)", IsHeapPointer(owner) ? Rd<u64>(owner, 0x2c8) : 0}}};
+        static std::mutex m;
+        static std::set<u64> logged;
+        for (const auto& [what, b] : buffers) {
+            if (!IsHeapPointer(b)) {
+                continue;
+            }
+            const u64 memory = memory_of(b);
+            const u64 size = std::max<u64>(Rd<u32>(b, 0x58), 16);
+            if (memory == 0 || !Core::Vkb::BufferHasDeviceCopy(memory, size)) {
+                continue;
+            }
+            {
+                std::scoped_lock lock{m};
+                if (!logged.insert(b).second) {
+                    continue;
+                }
+            }
+            Core::RareEvents::OpenItem("N94b", fmt::format("fur object {:#x}: buffer {} {:#x} (memory {:#x}, {} bytes) is drawn from our device copy; the fur code's plain writes "
+                                                           "into its memory do not reach the GPU",
+                                                           fur, what, b, memory, size));
+        }
+        return 0;
+    });
+    return 0;
+}
+/// Table A (FrameData_AddReadbackGroupA 01ce5a10, base = frame data + 0x31e30 like B and C): census only (debug, TLG_K2_CENSUS=1), no lock-list learning
+/// (static race pass 2026-11-28, suspect 1: table A was never counted)
+u64 PS4_SYSV_ABI K2RegisterA(u64 table_base, u64 group, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
+    (void)a2, (void)a3, (void)a4, (void)a5;
+    if (K2Census::On()) {
+        Guarded([&]() -> u64 { K2Census::Registered('A', table_base, group, ret); return 0; });
+    }
+    return 0;
+}
+u64 PS4_SYSV_ABI K2RegisterC(u64 table_base, u64 group, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
+    (void)a2, (void)a3, (void)a4, (void)a5;
+    if (LockList::On()) {
+        Guarded([&]() -> u64 { LockList::Registered(); return 0; });
+    }
+    if (AnimQueryOrder::On()) {
+        AnimQueryOrder::QueryRegistered();
+    }
+    if (K2Census::On()) {
+        // table C is at + 0x31e48: its base passed here is frame data + 0x31e30 like B's (FrameData_AddReadbackGroupC takes the same block); checked by the path
+        Guarded([&]() -> u64 { K2Census::Registered('C', table_base, group, ret); return 0; });
+    }
+    return 0;
+}
+u64 PS4_SYSV_ABI K2FrameReset(u64 frame, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
+    (void)a1, (void)a2, (void)a3, (void)a4, (void)a5;
+    if (AnimQueryOrder::On() && ret - ImageBase() + 0x1000000 == 0x1253293) {
+        AnimQueryOrder::QueryReset(); // the world step (DelayPostPhysicsComputeGather) resets the query frame data
+    }
+    if (QueryCarry::On() && ret - ImageBase() + 0x1000000 == 0x1253293) {
+        Guarded([&]() -> u64 { QueryCarry::BeforeReset(frame); return 0; });
+    }
+    if (K2Census::On()) {
+        Guarded([&]() -> u64 { K2Census::Reset(frame, ret); return 0; });
+    }
+    return 0;
+}
+
+u64 PS4_SYSV_ABI RecordingWrites(u64 device, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret, u64 caller_rsp) {
+    (void)a1, (void)a2, (void)a3, (void)a4, (void)a5, (void)ret, (void)caller_rsp;
+    if (K2Census::On()) {
+        Guarded([&]() -> u64 { K2Census::Began(a1, a2 & 0xff, ret); return 0; });
+    }
+    if (Core::Vkb::On() && Core::Vkb::Aa::On() && IsHeapPointer(a1)) {
+        // api-contract.md K4: the engine's camera cut for the frame this BeginRecording starts. FrameData + 0x31ea8 is 1 when Scene_CullViews saw a cut request
+        // (render manager + 0xf80) **or a zero game step** (+ 0x31eac, the step, is 0.0 then), 2 when RenderFrame re-made the targets. RenderScene clears its history
+        // on any of them; above 30 fps zero-step frames come in normal play (about 1 in 10, run k4_spears2), where the image does not move: our AA resets only on a cut
+        // request (flag with a non-zero step) or new targets (2)
+        const u32 cut_flag = Rd<u32>(a1, 0x31ea8);
+        Core::Vkb::Aa::NoteFrameCut(cut_flag == 2 || (cut_flag == 1 && Rd<float>(a1, 0x31eac) != 0.0f));
+    }
+    if ((a2 & 0xff) != 0) {
+        g_recordings_since_read.fetch_add(1, std::memory_order_relaxed); // K1 check: a BeginRecording that records (AabbReadCheck)
+        if (IsHeapPointer(device) && IsHeapPointer(a1)) {
+            g_aabb_count_buffer.store(Rd<u64>(device, 0x27a8), std::memory_order_relaxed);
+            g_rec_frame.store(a1, std::memory_order_relaxed);
+            const GroupTableLock lock(a1); // BeginRecording takes this lock itself after its entry (our hook point)
+            if (QueryCarry::On()) {
+                QueryCarry::AtRecording(a1);
+            }
+            g_rec_groups.store(Rd<u32>(a1, 0x31e68), std::memory_order_relaxed);
+            g_rec_groups_at_dispatch.store(Rd<u32>(a1, 0x31e68), std::memory_order_relaxed);
+            g_rec_active.store(ActiveGroups(a1), std::memory_order_relaxed);
+        }
+    }
+    if (Core::Vkb::On() && Core::Vkb::ContractCensusOn()) { // api-contract.md Y6 (debug): BeginRecording returns at once when its third argument is 0
+        Core::Vkb::ContractNote(fmt::format("Y6 BeginRecording called, record flag {}, frameData+0x31e50 {}", a2 & 0xff, IsHeapPointer(a1) ? Rd<u32>(a1, 0x31e50) : 0xffffffffu));
+    }
+    if (!IsHeapPointer(device)) {
+        return 0;
+    }
+    NativeDevice::DrainDeferredFrees(); // the frees the engine asked for some frames ago (was reached through the writer announcements' frame start until 2026-11-20)
+    InstallUnmapSlot();
     // TLG_RECORDING_RING=1 (memory-ownership-plan writer table): the two buffers BeginRecording fills by plain stores (+0x2830 through AsyncMap, which returns the V# address,
     // and +0x26e0) are one buffer each; the async dispatches of the frame read them through their views. Rename for the call: the memory pointer, the buffer's V# and the
     // V# of every view of it point at a fresh frame-ring block, the original runs, then the memory pointer is put back (the V#s keep the block until the next frame).
@@ -8867,7 +10464,6 @@ u64 PS4_SYSV_ABI RecordingWrites(u64 device, u64 a1, u64 a2, u64 a3, u64 a4, u64
     Guarded([&]() -> u64 {
         for (const Renamed& r : renamed) {
             if (r.buffer != 0) {
-                Core::HookRing::Fill(Rd<u64>(r.buffer, 0x30), Rd<u32>(r.buffer, 0x180)); // TLG_HOOK_RING (F1 1a shadow): the engine's call that writes the block returned
                 Wr<u64>(r.buffer, 0x30, r.memory);
             }
         }
@@ -8884,11 +10480,6 @@ u64 PS4_SYSV_ABI RecordingWrites(u64 device, u64 a1, u64 a2, u64 a3, u64 a4, u64
 /// N5c: `JsDeviceContext::Unmap(context, resource, subresource)` is an empty function in the engine (one `ret`, `0x2480f80`) that cannot be displaced by a hook. Its slot
 /// in the device context's table (`0x26fe200`) is replaced by this function (installed once, when the first Map is seen, after the image is relocated): it tells the
 /// update audit that the writes into the memory the thread's Map of this resource handed out are finished.
-/// R3b: this thread's in-place Map of a dynamic buffer, until its Unmap
-struct DynMap {
-    u64 resource{}, memory{}, bytes{};
-};
-thread_local DynMap t_dyn_map{};
 
 u64 PS4_SYSV_ABI UnmapSlot(u64 ctx, u64 resource, u64 subresource) {
     (void)ctx, (void)subresource;
@@ -8896,14 +10487,7 @@ u64 PS4_SYSV_ABI UnmapSlot(u64 ctx, u64 resource, u64 subresource) {
         Core::Vkb::DynamicCheck(t_dyn_map.memory, t_dyn_map.bytes, true);
         Core::Vkb::DynamicUnmapped(t_dyn_map.memory, t_dyn_map.bytes); // R3b: the in-place Map's writes into our device buffer
         t_dyn_map = {};
-    }
-    if (Core::NativeUpdates::enabled.load(std::memory_order_relaxed) && IsHeapPointer(resource) && (resource & 7) == 0) {
-        Guarded([&]() -> u64 {
-            if (const u32 kind = Rd<u32>(resource, 0x124); kind == 1 || kind == 3) { // F2.2: textures too (dynamic texture maps, see TagMap)
-                Core::NativeUpdates::NoteUnmap(Rd<u64>(resource, 0x10));
-            }
-            return 0;
-        });
+        ::tlg_ptrtrace_pending_caller = 0;
     }
     return 0;
 }
@@ -8932,18 +10516,47 @@ void InstallUnmapSlot() {
     *slot = reinterpret_cast<u64>(&UnmapSlot);
     VirtualProtect(slot, sizeof(u64), old_protect, &old_protect);
 #else
-    *slot = reinterpret_cast<u64>(&UnmapSlot);
+    if (!WriteProtectedSlot(slot, reinterpret_cast<u64>(&UnmapSlot))) { // the table is read only after relocation
+        TLG_LOG(CP, Error, "native updates: cannot make the Unmap slot writable");
+        return;
+    }
 #endif
     LOG_INFO(Core, "native updates: the Unmap slot of the device context is replaced");
 }
 
 u64 PS4_SYSV_ABI TagMap(u64 ctx, u64 resource, u64 subresource, u64 type, u64 a4, u64 size, u64 ret, u64 caller_rsp) {
     static const bool map_census = [] { const char* e = std::getenv("TLG_VKB_MAP_CENSUS"); return e != nullptr && e[0] == '1'; }();
+    if (type == 1 && Core::Vkb::On() && Core::Vkb::R3dTraceSize() != 0 && ctx != 0 && IsHeapPointer(resource) && (resource & 7) == 0 && Rd<u32>(resource, 0x124) == 1) {
+        Core::Vkb::R3dTraceMapRead(Rd<u64>(resource, 0x30), Rd<u32>(resource, 0x180), ret - ImageBase() + 0x1000000); // debug R3d trace
+    }
+    if (Core::Vkb::On() && Core::Vkb::ContractCensusOn() && ctx != 0 && IsHeapPointer(resource) && (resource & 7) == 0) {
+        // pointer trace (debug, 2026-11-19): every Map call site by kind, usage and type, so each caller's use of the pointer can be read (does it escape the Unmap?)
+        const u32 kind = Rd<u32>(resource, 0x124);
+        Core::Vkb::ContractNote(fmt::format("P Map caller {:#x} kind {} usage {} type {}", ret - ImageBase() + 0x1000000, kind,
+                                            Core::NativeResources::ResourceUsage(resource), type));
+    }
+    if (Core::Vkb::On() && Core::Vkb::ContractCensusOn() && type == 1 && ctx != 0 && IsHeapPointer(resource) && (resource & 7) == 0) {
+        // tier-2 gap pass (debug): a Map(READ) whose data the GPU wrote only into our Vulkan object (not into the engine memory the CPU reads): a texture that is not
+        // a staging one (Map READ of a texture hands out its memory, line pass 0247f990), or a buffer that lives in our device memory (UAV / dynamic)
+        const u32 kind = Rd<u32>(resource, 0x124);
+        const u64 caller = ret - ImageBase() + 0x1000000;
+        if (kind >= 2 && kind <= 4 && TextureUsage(resource) != 3) {
+            Core::Vkb::ContractNote(fmt::format("T2 Map READ of a non-staging texture (kind {}, usage {}, caller {:#x})", kind, TextureUsage(resource), caller));
+        } else if (kind == 1 && Core::Vkb::BufferOnDevice(Rd<u64>(resource, 0x30), Rd<u32>(resource, 0x180))) {
+            Core::Vkb::ContractNote(fmt::format("T2 Map READ of a buffer in our device memory (caller {:#x})", caller));
+        } else if (kind == 1) {
+            Core::Vkb::ContractNote(fmt::format("T2 Map READ of a buffer in engine memory (caller {:#x})", caller));
+        }
+    }
     if ((map_census || Core::Vkb::DynamicDeviceOn()) && Core::Vkb::On() && ctx != 0 && IsHeapPointer(resource) && (resource & 7) == 0 && Rd<u32>(resource, 0x124) == 1) {
         InstallUnmapSlot(); // R3b: the Unmap is where an in-place Map's writes are finished
         if (t_dyn_map.resource != 0) {
+            if (Core::Vkb::ContractCensusOn()) { // pointer trace (debug): an in-place Map that never reached an Unmap (a devirtualized caller: the engine's Unmap is empty)
+                Core::Vkb::ContractNote(fmt::format("P in-place Map taken at the next Map, no Unmap (caller {:#x})", t_dyn_map.caller));
+            }
             Core::Vkb::DynamicUnmapped(t_dyn_map.memory, t_dyn_map.bytes); // the Map before had no Unmap on this thread: its writes are taken now
             t_dyn_map = {};
+            ::tlg_ptrtrace_pending_caller = 0;
         }
         // R3b census: the engine's Map runs here; the pointer it hands out is the buffer's own memory (in place) or another block (the frame ring)
         const u64 original_map = Core::GuestHooks::OriginalEntry("Map");
@@ -8957,15 +10570,17 @@ u64 PS4_SYSV_ABI TagMap(u64 ctx, u64 resource, u64 subresource, u64 type, u64 a4
             const bool in_place = pointer >= memory && pointer < memory + std::max<u64>(bytes, 1);
             Core::Vkb::NoteBufferMap(Rd<u32>(resource, 0x184), static_cast<u32>(type), in_place, bytes);
             if (in_place && type != 1 && Core::Vkb::DynamicDeviceOn() && Rd<u32>(resource, 0x184) == 2) {
-                t_dyn_map = {resource, memory, bytes};
+                t_dyn_map = {resource, memory, bytes, ret - ImageBase() + 0x1000000};
+                if (Core::Vkb::ContractCensusOn()) {
+                    Core::Vkb::ContractNote(fmt::format("P in-place Map (caller {:#x})", ret - ImageBase() + 0x1000000));
+                    ::tlg_ptrtrace_pending_caller = ret - ImageBase() + 0x1000000;
+                }
             }
             return 0x8000000000000000ull | (result & 0x7fffffffffffffffull);
         }
     }
     // F2.2 (TLG_F2_STORE=1): which Maps are announced: by resource kind, map type and the path taken (0 buffer, announced at Unmap; 1 texture, native upload record; 2 texture, record refused;
     // 3 not handled here: the guest function runs and nothing is announced)
-    const u32 map_kind = Core::NativeContent::ShadowOn() && IsHeapPointer(resource) && (resource & 7) == 0 ? Guarded([&]() -> u64 { return Rd<u32>(resource, 0x124); }) : 0xffu;
-    const u32 census_kind = Core::RingCensus::On() && IsHeapPointer(resource) && (resource & 7) == 0 ? Guarded([&]() -> u64 { return Rd<u32>(resource, 0x124); }) : 0xffu;
     // note 42, debug only (TLG_STAGING_LOG=1, old renderer): the values the CPU reads from the 16x16 R32F staging texture, as a reference for the backend's readback
     static const bool staging_log = [] { const char* e = std::getenv("TLG_STAGING_LOG"); return e != nullptr && e[0] == '1'; }();
     if (staging_log && !Core::Vkb::On() && ctx != 0 && IsHeapPointer(resource) && (resource & 7) == 0 && Rd<u32>(resource, 0x124) >= 2 && Rd<u32>(resource, 0x124) <= 4 && type == 1 &&
@@ -8999,7 +10614,7 @@ u64 PS4_SYSV_ABI TagMap(u64 ctx, u64 resource, u64 subresource, u64 type, u64 a4
         }
     }
     if (Core::Vkb::On() && ctx != 0 && IsHeapPointer(resource) && (resource & 7) == 0 && Rd<u32>(resource, 0x124) >= 2 && Rd<u32>(resource, 0x124) <= 4 && (type == 1 || type == 3) &&
-        Rd<u32>(resource, 0x19c) == 3) {
+        TextureUsage(resource) == 3) {
         // note 42: a staging texture mapped for reading (the CPU's auto-exposure reads a 16x16 R32F luminance texture this way every frame). The engine's Map runs and hands
         // out the texture's memory and row pitch; the result of our copy into it is written there before the caller reads it
         const u64 original_map = Core::GuestHooks::OriginalEntry("Map");
@@ -9007,22 +10622,15 @@ u64 PS4_SYSV_ABI TagMap(u64 ctx, u64 resource, u64 subresource, u64 type, u64 a4
         if (original_map != 0 && out_map != 0 && (out_map & 7) == 0) {
             const u64 result = reinterpret_cast<GuestMap7>(original_map)(ctx, resource, subresource, type, a4, size, out_map);
             const u64 pointer = Rd<u64>(out_map, 0);
-            const u32 row_pitch = Rd<u32>(out_map, 8);
+            const u32 row_pitch = Rd<u32>(out_map, 8), depth_pitch = Rd<u32>(out_map, 0xc); // the engine's mapped subresource: pointer, row pitch, depth pitch
             if (pointer != 0) {
-                (void)Core::Vkb::StagingRead(Rd<u64>(resource, 0x10), static_cast<u32>(subresource), reinterpret_cast<u8*>(pointer), row_pitch);
+                (void)Core::Vkb::StagingRead(Rd<u64>(resource, 0x10), static_cast<u32>(subresource), reinterpret_cast<u8*>(pointer), row_pitch, depth_pitch);
             }
             return 0x8000000000000000ull | (result & 0x7fffffffffffffffull);
         }
     }
-    if (Core::RingCensus::On()) {
-        t_census_map_type = static_cast<u32>(type); // stays set while the engine's Map runs after this hook (path 3) or inside it
-    }
-    const auto count_map = [&](u32 path) {
-        Core::NativeContent::CountMap(map_kind, static_cast<u32>(type), path);
-        Core::RingCensus::NoteMapPath(census_kind, subresource, static_cast<u32>(type), path); // TLG_RING_CENSUS (counters only)
-    };
-    if (Core::NativeUpdates::enabled.load(std::memory_order_relaxed) && ctx != 0 && IsHeapPointer(resource) && (resource & 7) == 0 && Rd<u32>(resource, 0x124) == 1) {
-        // N5a: a Map of a buffer is announced to the update audit; the game's function runs here and its result is returned
+    if (ctx != 0 && IsHeapPointer(resource) && (resource & 7) == 0 && Rd<u32>(resource, 0x124) == 1) {
+        // a Map of a buffer: the game's function runs here and its result is returned
         const u64 original_map = Core::GuestHooks::OriginalEntry("Map");
         const u64 out_map = Rd<u64>(caller_rsp, 0);
         if (original_map != 0 && out_map != 0 && (out_map & 7) == 0) {
@@ -9041,10 +10649,7 @@ u64 PS4_SYSV_ABI TagMap(u64 ctx, u64 resource, u64 subresource, u64 type, u64 a4
             if (versions) {
                 Core::HookDiff::BumpVersion(Rd<u64>(resource, 0x10));
             }
-            Core::NativeUpdates::NoteMap(Rd<u64>(resource, 0x10), Core::NativeResources::ResourceUsage(resource), static_cast<u32>(type), Rd<u64>(out_map, 0),
-                                         Rd<u32>(out_map, 8), Rd<u64>(resource, 0x30), ret, size, Rd<u32>(ctx, 0x47ac), Rd<u32>(resource, 0x2c), Rd<u32>(resource, 0x188));
             Core::NativeDevice::NoteMapped(Rd<u64>(resource, 0x10), Rd<u64>(out_map, 0), Rd<u32>(out_map, 8), static_cast<u32>(type));
-            count_map(0);
             return 0x8000000000000000ull | (result & 0x7fffffffffffffffull);
         }
     }
@@ -9052,13 +10657,11 @@ u64 PS4_SYSV_ABI TagMap(u64 ctx, u64 resource, u64 subresource, u64 type, u64 a4
     const auto valid = [](u64 pointer) { return IsHeapPointer(pointer) && (pointer & 7) == 0; };
     if (mode == 0 || ctx == 0 || !valid(resource) || subresource != 0 || (type != 2 && type != 3 && type != 4) ||
         Rd<u32>(resource, 0x124) != 3) {
-        count_map(3);
         return 0;
     }
     const u64 original = Core::GuestHooks::OriginalEntry("Map");
     const u64 out = Rd<u64>(caller_rsp, 0);
     if (original == 0 || out == 0 || (out & 7) != 0) {
-        count_map(3);
         return 0;
     }
     auto& live = Live();
@@ -9092,38 +10695,19 @@ u64 PS4_SYSV_ABI TagMap(u64 ctx, u64 resource, u64 subresource, u64 type, u64 a4
     const u64 base_before = Rd<u64>(writer, 0x0);
     const u64 value = 0x8000000000000000ull | (reinterpret_cast<GuestMap7>(original)(ctx, resource, subresource, type, a4, size, out) & 0x7fffffffffffffffull);
     live.map_tried.fetch_add(1, std::memory_order_relaxed);
-    if (Core::NativeUpdates::enabled.load(std::memory_order_relaxed) && type != 1) {
-        // F2.2: a texture mapped for writing (dynamic textures: Map discard hands out a new version in the frame ring and the T# follows) is written by the caller after this
-        // returns; the Unmap announces the window like a buffer's (the 2026-11-02 shadow found 6.7k such uploads per 100 s of the default scene whose bytes nothing announced)
-        Guarded([&]() -> u64 {
-            const u64 pointer = Rd<u64>(out, 0);
-            const u64 bytes = Rd<u64>(resource, 0x38);
-            if (pointer != 0 && bytes != 0 && bytes <= (1ull << 28)) {
-                Core::NativeContent::NoteTextureMap(Rd<u64>(resource, 0x10), pointer, bytes, Rd<u32>(out, 8), Rd<u32>(out, 0xc), static_cast<u32>(type));
-                const u64 announce = Core::NativeContent::MapAnnounceBytes(pointer, bytes);
-                Core::NativeUpdates::MarkNextMapTexture();
-                Core::NativeUpdates::NoteMap(Rd<u64>(resource, 0x10), Core::NativeResources::ResourceUsage(resource), static_cast<u32>(type), pointer, static_cast<u32>(announce),
-                                             Rd<u64>(resource, 0x30), ret, 0);
-            }
-            return 0;
-        });
-    }
     const u64 span_begin = tag_address + TagDwords * sizeof(u32);
     const u64 span_end = Rd<u64>(writer, 0x10);
     const u64 scratch = Rd<u64>(out, 0);
     if (Rd<u64>(writer, 0x0) != base_before || span_end < span_begin + 2 * sizeof(u32) || span_end > Rd<u64>(writer, 0x8) ||
         scratch == 0 || scratch != Rd<u64>(resource, 0x170)) {
         live.map_refused.fetch_add(1, std::memory_order_relaxed);
-        count_map(2);
         return value;
     }
     const u64 seq = Guarded([&] { return MakeMapUploadRecord(ctx, resource, scratch, ret); });
     if (seq == 0 || Slot(seq).flags != 0) {
         live.map_refused.fetch_add(1, std::memory_order_relaxed);
-        count_map(2);
         return value;
     }
-    count_map(1);
     const bool exec = mode >= 2 && ExecEligibleCompute(ctx, seq, ret);
     std::memcpy(&words[9], &seq, sizeof(u64));
     if (exec) {
@@ -10032,6 +11616,11 @@ u64 PS4_SYSV_ABI CueFlushHook(u64 cue, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u
 }
 
 u64 PS4_SYSV_ABI TagAuto(u64 ctx, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
+    if (NativePassLoops::engine_recording) { // A5b verify: the engine's draw
+        if (NativePassLoops::EngineDraw(ctx, 1, a1 & 0xffffffffu, a2 & 0xffffffffu, 0)) {
+            return 1ull << 63;
+        }
+    }
     return Tag(ctx, a1, a2, a3, ret, 1, true, false, a4, a5);
 }
 
@@ -10217,7 +11806,15 @@ u64 PS4_SYSV_ABI ResourceBufferCreated(u64 device, u64 description, u64 initial,
     if (original == 0) {
         return 0;
     }
+    // A18 step 3 level 5: an immutable buffer (description + 4 usage 1) without initial data, CPU access (+ 0xc), UAV bind (+ 8 bit 0x80) or external memory
+    // (misc + 0x10 bit 0x80000) gets an address of our range: the file reads that fill it go to host memory and into its device buffer
+    if (Core::A18::NoGuestLevel() >= 5 && description != 0 && initial == 0 && Rd<u32>(description, 4) == 1 && Rd<u32>(description, 0xc) == 0 &&
+        (Rd<u32>(description, 8) & 0x80) == 0 && (Rd<u32>(description, 0x10) & 0x80000) == 0) {
+        Core::A18::SetPhantomBufferNext(true);
+        Core::A18::CountReason(10);
+    }
     reinterpret_cast<GuestFunction6>(original)(device, description, initial, out, a4, a5);
+    Core::A18::SetPhantomBufferNext(false);
     NoteLife(0, ret);
     if (out != 0) {
         const u64 created = Guarded([&] { return Rd<u64>(out, 0); });
@@ -10231,19 +11828,22 @@ u64 PS4_SYSV_ABI ResourceBufferCreated(u64 device, u64 description, u64 initial,
             }
         }
         NativeResources::NoteBufferObject(created);
-        Guarded([&]() -> u64 { NativeDevice::NoteResource(created); return 0; }); // B1
-        NativeRegistry::NoteBufferCreated(created);
-        if (NativeUpdates::enabled.load(std::memory_order_relaxed)) {
-            // N5b: a buffer created with initial data: the engine copied the data into the new memory before returning (announced after the write).
-            // C4: also without initial data (the argument is 0 at the creation sites seen in the update audit): the creation still writes into the new memory (a host memset / copy inside the call)
+        if (created != 0 && description != 0) { // A18 step 3 census (TLG_A18_CENSUS=1): the buffer's memory filed by its description
             Guarded([&]() -> u64 {
-                const u64 width = Rd<u32>(created, 0x180);
-                if (width != 0 && width <= (1ull << 30)) {
-                    NativeUpdates::NoteWriterRange(5, Rd<u64>(created, 0x30), width, "CreateBuffer");
-                    NativeContent::SilentProbeNew(0, Rd<u64>(created, 0x30), width); // note 126 probe (off by default)
-                }
+                const u64 key = 0xb000000000ull | u64{Rd<u32>(description, 4) & 0xf} << 32 | u64{Rd<u32>(description, 0xc) != 0} << 28 | u64{initial != 0} << 24 |
+                                u64{Rd<u32>(description, 8) & 0xfff} << 12 | (Rd<u32>(description, 0x10) & 0xfff);
+                Core::A18::CensusRetag(Rd<u64>(created, 0x30), key);
                 return 0;
             });
+        }
+        Guarded([&]() -> u64 { NativeDevice::NoteResource(created); return 0; }); // B1
+        NativeRegistry::NoteBufferCreated(created);
+        if (Core::Vkb::CbInPlaceOn()) { // note 98: the per-object constant buffer pool's creation sites (FrameData_BuildBatches, FrameData_AddRenderable, Engine_RegisterModules)
+            const VAddr base = image_base.load(std::memory_order_relaxed);
+            const u64 site = base != 0 ? ret - base + 0x1000000 : 0;
+            if (site == 0x1e066ec || site == 0x1e0769a || site == 0x1cfafdf) {
+                Core::Vkb::NotePoolConstantBuffer(created);
+            }
         }
     }
     return 1;
@@ -10270,9 +11870,6 @@ template <u32 Kind>
 u64 PS4_SYSV_ABI ResourceTextureInitAnnounced(u64 object, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
     NativeResources::NoteTextureObject(object);
     NativeRegistry::NoteTextureInitializing(object);
-    if (!NativeUpdates::enabled.load(std::memory_order_relaxed)) {
-        return 0;
-    }
     static constexpr const char* Names[3] = {"ResourceTexture1D", "ResourceTexture2D", "ResourceTexture3D"};
     const u64 original = Core::GuestHooks::OriginalEntry(Names[Kind]);
     if (original == 0) {
@@ -10280,28 +11877,70 @@ u64 PS4_SYSV_ABI ResourceTextureInitAnnounced(u64 object, u64 a1, u64 a2, u64 a3
     }
     if constexpr (Kind != 1) {
         // the 1D and 3D hooks sit on the creation functions (device, description, initial data, out), not on the object's initialization: the texture is `*out` after the call
+        if (Core::A18::NoGuestOn() && Core::A18::FileTexture()) {
+            Core::A18::CountReason(6);
+            // level 3 (piece 3): a 3D file texture (JsTexture3D_Initialize 0x02476850: description a1 = width, height, depth, mips, format, usage, bind
+            // + 0x18, cpu, misc + 0x20; memory from one JsDevice_AllocGpuMemory, never zero-filled) without initial data, UAV bind (0x80 / 0x20) or external
+            // memory (misc 0x80000 / 0x20000) gets an address of our range; the loader's payload read then fills our volume image as for the 2D ones
+            if (Kind == 2 && Core::A18::NoGuestLevel() >= 3 && a2 == 0 && a1 != 0 && (Rd<u32>(a1, 0x18) & 0xa0) == 0 && (Rd<u32>(a1, 0x20) & 0xa0000) == 0) {
+                Core::A18::SetPhantomNext(true);
+                Core::A18::CountReason(8);
+            }
+        }
         t_last_garlic_address = 0;
         const u64 created_result = reinterpret_cast<GuestFunction6>(original)(object, a1, a2, a3, a4, a5);
+        Core::A18::SetPhantomNext(false);
         Guarded([&]() -> u64 {
             const u64 texture = a3 != 0 ? Rd<u64>(a3, 0) : 0;
             NativeDevice::NoteTextureCreated(texture); // note 114 (before its initial data is announced)
             const u64 memory = texture != 0 ? Rd<u64>(texture, 0x30) : 0;
             if (memory != 0 && memory == t_last_garlic_address && t_last_garlic_size != 0) {
-                NativeUpdates::NoteWriterRange(6, memory, t_last_garlic_size, "texture 1D/3D creation");
                 Core::TextureVersion::Bump(Rd<u64>(texture, 0x10)); // note 100
             }
             return 0;
         });
         return 0x8000000000000000ull | (created_result & 0x7fffffffffffffffull);
     }
+    // A18 step 2: a file texture without the UAV flag that is a plain 2D texture (description a1: one layer + 0xc, one sample + 0x14, no UAV bind + 0x20 bit 0x80,
+    // not a cube / external memory + 0x28 bits 0x4 / 0x80000; no initial data a2) gets an address that owns no memory (native_a18_phantom.cpp)
+    // level 2 (piece 2): 2D arrays and cubes too (the payload holds every layer in the guest layout, which the payload upload copies as it would from memory)
+    if (Core::A18::NoGuestOn() && Core::A18::FileTexture()) {
+        Core::A18::CountStage(2);
+        if (a1 != 0) {
+            const u32 layers = Rd<u32>(a1, 0xc), misc = Rd<u32>(a1, 0x28);
+            const bool array = layers != 1, cube = (misc & 0x4) != 0, samples = Rd<u32>(a1, 0x14) != 1, uav = (Rd<u32>(a1, 0x20) & 0x80) != 0,
+                       external = (misc & 0x80000) != 0, initial = a2 != 0;
+            const bool level2 = Core::A18::NoGuestLevel() >= 2;
+            for (const auto& [why, reason] : std::initializer_list<std::pair<bool, int>>{{array, 0}, {cube, 1}, {samples, 2}, {uav, 3}, {external, 4}, {initial, 5}}) {
+                if (why) {
+                    Core::A18::CountReason(reason);
+                }
+            }
+            if (!samples && !uav && !external && !initial && (level2 || (!array && !cube))) {
+                Core::A18::SetPhantomNext(true);
+                Core::A18::CountStage(3);
+                if (array || cube) {
+                    Core::A18::CountReason(7);
+                }
+            }
+        }
+    }
+    // level 4 (step 3 piece 1): a render or depth target (bind + 0x20 bits 0x20 / 0x40) the CPU never touches (usage + 0x1c default, CPU access + 0x24 none,
+    // no initial data, not external memory): its main surface gets an address of our range (our image is the only copy; the GPU makes its contents)
+    if (Core::A18::NoGuestLevel() >= 4 && !Core::A18::FileTexture() && a2 == 0 && a1 != 0 &&
+        (Rd<u32>(a1, 0x20) & (Core::A18::NoGuestLevel() >= 6 ? (0x20 | 0x40 | 0x80) : (0x20 | 0x40))) != 0 && // level 6: GPU-written (UAV) textures too
+        Rd<u32>(a1, 0x1c) == 0 && Rd<u32>(a1, 0x24) == 0 && (Rd<u32>(a1, 0x28) & 0x80000) == 0) {
+        Core::A18::SetPhantomTargetNext(true);
+        Core::A18::CountReason(9);
+    }
     const u64 result = reinterpret_cast<GuestFunction6>(original)(object, a1, a2, a3, a4, a5);
+    Core::A18::SetPhantomNext(false);
+    Core::A18::SetPhantomTargetNext(false);
     Guarded([&]() -> u64 {
         NativeDevice::NoteTextureCreated(object); // note 114 (before its initial data is announced)
         const u64 memory = Rd<u64>(object, 0x30);
         const u64 size = Rd<u64>(object, 0x38);
         if (memory != 0 && size != 0 && size <= (1ull << 32)) {
-            NativeUpdates::NoteWriterRange(6, memory, size, "texture 2D initialization");
-            NativeContent::SilentProbeNew(1, memory, size); // note 126 probe (off by default)
             Core::TextureVersion::Bump(Rd<u64>(object, 0x10)); // note 100
         }
         return 0;
@@ -10381,115 +12020,136 @@ u64 PS4_SYSV_ABI PrimitiveBind(u64 render_device, u64 a1, u64 a2, u64 a3, u64 a4
     return 0;
 }
 
+/// Note 106 bound (debug, TLG_VKB_PASS_TIMES=1): each engine pass function (Z, G-buffer, forward, decal) runs inside its hook, timed from entry to exit on the calling thread,
+/// with the draws and dispatches taken while it ran. What a rewrite of a pass's submission could remove at most. /stats key pass_times (cumulative).
+bool PassTimesOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_PASS_TIMES"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
+struct PassStat {
+    std::atomic<u64> calls{0}, ns{0}, draws{0}, dispatches{0};
+};
+PassStat g_pass_stats[4];
+constexpr const char* PassNames[4] = {"zpass", "gbuffer", "forward", "decal"};
+template <typename Run>
+u64 MeasurePass(u32 pass, Run&& run) {
+    const u64 d0 = Vkb::draws.load(std::memory_order_relaxed) + Vkb::inline_draws.load(std::memory_order_relaxed);
+    const u64 x0 = Vkb::dispatches.load(std::memory_order_relaxed) + Vkb::indirect_dispatches.load(std::memory_order_relaxed);
+    const auto t0 = std::chrono::steady_clock::now();
+    const u64 result = run();
+    const u64 ns = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+    PassStat& s = g_pass_stats[pass];
+    const u64 n = s.calls.fetch_add(1, std::memory_order_relaxed) + 1;
+    s.ns.fetch_add(ns, std::memory_order_relaxed);
+    s.draws.fetch_add(Vkb::draws.load(std::memory_order_relaxed) + Vkb::inline_draws.load(std::memory_order_relaxed) - d0, std::memory_order_relaxed);
+    s.dispatches.fetch_add(Vkb::dispatches.load(std::memory_order_relaxed) + Vkb::indirect_dispatches.load(std::memory_order_relaxed) - x0, std::memory_order_relaxed);
+    if ((n & 63) == 1) {
+        nlohmann::json out = nlohmann::json::object();
+        for (u32 i = 0; i < 4; ++i) {
+            out[PassNames[i]] = {{"calls", g_pass_stats[i].calls.load()}, {"ms", static_cast<double>(g_pass_stats[i].ns.load()) / 1e6},
+                                 {"draws", g_pass_stats[i].draws.load()}, {"dispatches", g_pass_stats[i].dispatches.load()}};
+        }
+        Core::DebugServer::Publish("pass_times", std::move(out));
+    }
+    return result;
+}
+template <typename Run>
+u64 TimedPass(u32 pass, Run&& run) {
+    return 0x8000000000000000ull | (MeasurePass(pass, run) & 0x7fffffffffffffffull);
+}
+using GuestFn7 = u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u64, u64);
+using GuestFn9 = u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u64, u64, u64, u64);
+
 /// RenderDev_DrawZPass(render device, pass description): the cascade generator takes the pass over when it can; otherwise the engine's loop runs.
-u64 PS4_SYSV_ABI ZPassEnter(u64 render_device, u64 desc, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
+u64 RunZPassHook(u64 render_device, u64 desc, u64 a2, u64 a3, u64 a4, u64 a5) {
     if (NativeZPassGen::Enabled()) {
         static const u64 loop_entry = Core::GuestHooks::OriginalEntry("DrawZPass");
-        if (NativeZPassGen::HandlePass(render_device, desc, loop_entry)) {
+        // R7 step A: the generator's cascade passes in record mode too (its draws reach our handler directly), batched per pass
+        static const bool record_mode_gen = [] { const char* e = std::getenv("TLG_VKB_RECORD"); return e == nullptr || e[0] != '0'; }();
+        const u32 gen_view = static_cast<u32>(Rd<u64>(desc, 8));
+        const bool mark = record_mode_gen && (gen_view == 1 || gen_view == 2);
+        if (mark) {
+            Core::Vkb::Graphics::SetDepthPass(true);
+        }
+        const bool handled = NativeZPassGen::HandlePass(render_device, desc, loop_entry);
+        if (mark) {
+            Core::Vkb::Graphics::SetDepthPass(false);
+            Core::Vkb::Graphics::FlushBatch();
+        }
+        if (handled) {
             return 1;
+        }
+    }
+    if (const int test = Vkb::ZPassTest(); test != 0) {
+        const u32 view = static_cast<u32>(Rd<u64>(desc, 8));
+        if (view == 1 || view == 2) {
+            if (test == 1) {
+                return 0x8000000000000000ull;
+            }
+            static const u64 original = Core::GuestHooks::OriginalEntry("DrawZPass");
+            Vkb::t_drop_draws = true;
+            reinterpret_cast<GuestDraw6>(original)(render_device, desc, a2, a3, a4, a5);
+            Vkb::t_drop_draws = false;
+            return 0x8000000000000000ull;
+        }
+    }
+    static const bool record_mode = [] { const char* e = std::getenv("TLG_VKB_RECORD"); return e == nullptr || e[0] != '0'; }(); // scene on the GPU R3: the cascades
+    if (static const bool depth_census = [] { const char* e = std::getenv("TLG_VKB_DEPTH_CENSUS"); return e != nullptr && e[0] == '1'; }(); depth_census || record_mode || NativeZPassGen::R7CensusOn()) {
+        const u32 view = static_cast<u32>(Rd<u64>(desc, 8));
+        if (static const u64 original = Core::GuestHooks::OriginalEntry("DrawZPass"); (view == 1 || view == 2) && original != 0) { // note 109 census
+            if (NativeZPassGen::R7CensusOn()) {
+                NativeZPassGen::R7Predict(render_device, desc);
+            }
+            Core::Vkb::Graphics::SetDepthPass(true);
+            reinterpret_cast<GuestDraw6>(original)(render_device, desc, a2, a3, a4, a5);
+            Core::Vkb::Graphics::SetDepthPass(false);
+            if (NativeZPassGen::R7CensusOn()) {
+                NativeZPassGen::R7Finish();
+            }
+            Core::Vkb::Graphics::FlushBatch(); // R3b: the pass's batch
+            return 0x8000000000000000ull;
+        }
+    }
+    if (NativeZPassGen::ZPassCensusOn()) { // note 107 census: the pass scanned read only, then the engine's loop runs and is counted
+        if (static const u64 original = Core::GuestHooks::OriginalEntry("DrawZPass"); original != 0) {
+            NativeZPassGen::ZPassCensus(render_device, desc, [&] {
+                const u64 d0 = Vkb::draws.load(std::memory_order_relaxed) + Vkb::inline_draws.load(std::memory_order_relaxed);
+                const auto t0 = std::chrono::steady_clock::now();
+                reinterpret_cast<GuestDraw6>(original)(render_device, desc, a2, a3, a4, a5);
+                return std::pair<u64, u64>{Vkb::draws.load(std::memory_order_relaxed) + Vkb::inline_draws.load(std::memory_order_relaxed) - d0,
+                                           static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count())};
+            });
+            return 0x8000000000000000ull;
         }
     }
     return 0;
 }
 
+u64 PS4_SYSV_ABI ZPassEnter(u64 render_device, u64 desc, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
+    if (!PassTimesOn()) {
+        return RunZPassHook(render_device, desc, a2, a3, a4, a5);
+    }
+    // Include generated and recorded cascades, including the end-of-pass batch flush.
+    return MeasurePass(0, [&]() -> u64 {
+        const u64 handled = RunZPassHook(render_device, desc, a2, a3, a4, a5);
+        if (handled != 0) {
+            return handled;
+        }
+        static const u64 original = Core::GuestHooks::OriginalEntry("DrawZPass");
+        if (original == 0) {
+            return 0;
+        }
+        const u64 result = reinterpret_cast<GuestDraw6>(original)(render_device, desc, a2, a3, a4, a5);
+        return result | 0x8000000000000000ull;
+    });
+}
+
 /// C4: the scene's per object constant slots. `FUN_01e05330(float, frameData, ...)` takes the next slot of a ring (`DAT_069b1630`, three groups of 8192 slot objects, the group
 /// in `DAT_069b1678`; the consumed count is `frameData + 0x31ea4`) and writes the object's constants straight into the slot's buffer memory (`slot + 0x130` is the D3D buffer,
 /// its `+0x30` the memory, 0x130 bytes, the stamp at `+0xd0` is the write the update audit saw first), with no Map in between. The buffers' memory is one block, 0x140 bytes apart
-/// and descending. The function takes a float in xmm0, so it is not wrapped: this entry only sees the count the earlier calls consumed (their writes are complete) and
-/// announces those slots as one range (writer 4, direct stores); `FlushSceneSlotAnnouncements` (frame start) announces the tail of the last call.
+/// and descending. (Its announcement to the old update audit was deleted on 2026-11-20, backend note 102; the slot ring below uses the same globals.)
 namespace {
-std::atomic<u64> scene_slot_frame{0};
-std::atomic<u32> scene_slot_announced{0};
-std::atomic<u32> scene_slot_group{0};
-std::atomic<u32> scene_slot_group_seen{~0u};
 constexpr u64 SceneSlotRingGhidra = 0x69b1630, SceneSlotGroupGhidra = 0x69b1678;
-constexpr u64 SceneSlotStride = 0x140, SceneSlotBytes = 0x130;
-
-void AnnounceSceneSlotRange(u64 frame, u32 upto, bool remember_group) {
-    if (!Core::NativeUpdates::enabled.load(std::memory_order_relaxed)) {
-        return;
-    }
-    const VAddr base = image_base.load(std::memory_order_relaxed);
-    if (base == 0) {
-        return;
-    }
-    // the group variable is written at two places of the frame (FUN_01d169b0, FUN_01cf7a40): the remembered group of the last call was tried and left more faults uncovered than the current one
-    u32 group = 3;
-    Guarded([&]() -> u64 {
-        group = Rd<u32>(base + SceneSlotGroupGhidra - 0x1000000, 0);
-        return 0;
-    });
-    if (group >= 3) {
-        return;
-    }
-    u32 first = scene_slot_announced.load(std::memory_order_relaxed);
-    if (group != scene_slot_group_seen.load(std::memory_order_relaxed)) {
-        // a new ring group: the slots announced so far were the other group's (the announcement runs one slot ahead, so at the first call of a frame it can see the old group)
-        first = 0;
-        scene_slot_group_seen.store(group, std::memory_order_relaxed);
-        scene_slot_announced.store(0, std::memory_order_relaxed);
-    } else if (upto < first) {
-        first = 0; // the ring was reset: a new frame
-        scene_slot_announced.store(0, std::memory_order_relaxed);
-    }
-    if (upto <= first || upto > 8192) {
-        return;
-    }
-    Guarded([&]() -> u64 {
-        const u64 ring_globals = base + SceneSlotRingGhidra - 0x1000000;
-        if (remember_group) {
-            scene_slot_group.store(group, std::memory_order_relaxed);
-        }
-        const u64 ring = Rd<u64>(ring_globals, static_cast<u64>(group) * 0x18);
-        if (!IsHeapPointer(ring)) {
-            return 0;
-        }
-        const auto memory_of = [&](u32 i) -> u64 {
-            const u64 slot = Rd<u64>(ring, static_cast<u64>(i) * 8);
-            if (!IsHeapPointer(slot)) {
-                return 0;
-            }
-            const u64 buffer = Rd<u64>(slot, 0x130);
-            return IsHeapPointer(buffer) ? Rd<u64>(buffer, 0x30) : 0;
-        };
-        const u64 first_memory = memory_of(first);
-        const u64 last_memory = memory_of(upto - 1);
-        if (first_memory == 0 || last_memory == 0) {
-            return 0;
-        }
-        {
-            // diagnostic: where the three groups' slot memory sits (are they three separate blocks?)
-            static std::atomic<u32> noted_mask{0};
-            const u32 bit = 1u << group;
-            if ((noted_mask.fetch_or(bit) & bit) == 0) {
-                Core::RareEvents::Note(fmt::format("scene_slot_group_{}_memory", group), fmt::format("group {}: slot {} memory {:#x}, slot {} memory {:#x}, slot 0 memory {:#x}, slot 8191 memory {:#x}", group, first, first_memory, upto - 1, last_memory, memory_of(0), memory_of(8191)));
-            }
-        }
-        if (Core::NativeUpdates::IdMarksMode() != 0) {
-            // F1 class 2 marks by id (TLG_ID_MARKS): each slot names its engine buffer (id at buffer + 0x10), so the raster thread applies it by id, not as a block by address
-            for (u32 i = first; i < upto; ++i) {
-                const u64 slot = Rd<u64>(ring, static_cast<u64>(i) * 8);
-                const u64 buffer = IsHeapPointer(slot) ? Rd<u64>(slot, 0x130) : 0;
-                if (!IsHeapPointer(buffer)) {
-                    continue;
-                }
-                if (const u64 memory = Rd<u64>(buffer, 0x30)) {
-                    Core::NativeUpdates::NoteWriterRange(4, memory, SceneSlotBytes, nullptr, false, Rd<u64>(buffer, 0x10));
-                }
-            }
-        } else if (first_memory - last_memory == static_cast<u64>(upto - 1 - first) * SceneSlotStride) {
-            Core::NativeUpdates::NoteWriterRange(4, last_memory, first_memory - last_memory + SceneSlotBytes, nullptr, false, Core::NativeUpdates::kBuffersOnly); // one block
-        } else {
-            for (u32 i = first; i < upto; ++i) {
-                if (const u64 memory = memory_of(i)) {
-                    Core::NativeUpdates::NoteWriterRange(4, memory, SceneSlotBytes, nullptr, false, Core::NativeUpdates::kBuffersOnly);
-                }
-            }
-        }
-        scene_slot_announced.store(upto, std::memory_order_relaxed);
-        return 0;
-    });
-}
 } // namespace
 
 // ---- TLG_SLOT_RING=1 (memory-ownership-plan 0b, slot groups at the root) ------------------------------------------------------------------------------------------------
@@ -10575,7 +12235,6 @@ void SlotRingCopy(u32 group, u32 first, u32 upto) {
                 continue;
             }
             std::memcpy(reinterpret_cast<void*>(block), reinterpret_cast<const void*>(memory), size);
-            Core::HookRing::Fill(block, size); // TLG_HOOK_RING (F1 1a shadow): our copy is the write
             Wr<u32>(buffer, 0x60, static_cast<u32>(block));
             Wr<u32>(buffer, 0x64, static_cast<u32>(block >> 32) & 0xfffu | 0x100000u);
             Wr<u32>(buffer, 0x6c, 0x20077facu);
@@ -10635,16 +12294,28 @@ u64 PS4_SYSV_ABI SceneGroupAdvanceHook(Core::GuestHooks::MidContext* ctx) {
     return 0;
 }
 
+/// A1 level 2: our BuildBatches (native_scene_draw.cpp) run inside the same slot ring copy as the engine's 0x01e05330 under its hook.
+void SlotRingAround(u64 frame, void (*body)(void*), void* ctx) {
+    const VAddr base = image_base.load(std::memory_order_relaxed);
+    if (!SlotRingOn() || !IsHeapPointer(frame) || base == 0) {
+        body(ctx);
+        return;
+    }
+    SlotRingCheck("next call");
+    const u32 group = Rd<u32>(base + SceneSlotGroupGhidra - 0x1000000, 0);
+    const u32 before = Rd<u32>(frame, 0x31ea4);
+    body(ctx);
+    const u32 after = Rd<u32>(frame, 0x31ea4);
+    const u32 group_after = Rd<u32>(base + SceneSlotGroupGhidra - 0x1000000, 0);
+    if (group_after != group || after < before) {
+        c_sr_group_reset.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    SlotRingCopy(group, before, after);
+}
+
 u64 PS4_SYSV_ABI SceneSlotWrites(u64 frame, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
     (void)a1, (void)a2, (void)a3, (void)a4, (void)a5, (void)ret;
-    if (Core::NativeUpdates::enabled.load(std::memory_order_relaxed) && IsHeapPointer(frame)) {
-        scene_slot_frame.store(frame, std::memory_order_relaxed);
-        Guarded([&]() -> u64 {
-            // the slots the earlier calls consumed, and the one this call is about to take and write (announced before its first store)
-            AnnounceSceneSlotRange(frame, std::min<u32>(Rd<u32>(frame, 0x31ea4) + 1, 8192), true);
-            return 0;
-        });
-    }
     if (SlotRingRun("SceneSlotWrites", frame, a1, a2, a3, a4, a5)) {
         return 0x8000000000000000ull;
     }
@@ -10654,7 +12325,18 @@ u64 PS4_SYSV_ABI SceneSlotWrites(u64 frame, u64 a1, u64 a2, u64 a3, u64 a4, u64 
 /// L3: `FUN_01e07330(frame data, kind, flag, a4, object, matrix source, a7)` is the second writer of the scene slot ring: for `kind != 0x14` it takes the next slot (count at `[frame data + 0x31ea4]`)
 /// and stores 0x8c bytes of matrix products straight into the slot's buffer memory, with no Map. Announced here, before the function runs, with the same one slot lookahead as the hook of
 /// `FUN_01e05330` (before this hook it was only announced one frame late, by the next call of that function or by the frame start flush).
+namespace {
+thread_local std::vector<std::array<u64, 6>>* t_matrix_call_log = nullptr;
+} // namespace
+/// A1 level 2 check: the calls of 0x01e07330 on this thread are logged into `log` while it is set (nullptr ends it).
+void SetMatrixCallLog(std::vector<std::array<u64, 6>>* log) {
+    t_matrix_call_log = log;
+}
+
 u64 PS4_SYSV_ABI SceneSlotWritesMatrices(u64 frame, u64 kind, u64 a1, u64 a2, u64 a3, u64 a4, u64 ret) {
+    if (t_matrix_call_log != nullptr) {
+        t_matrix_call_log->push_back({frame, kind, a1, a2, a3, a4});
+    }
     (void)a1, (void)a2, (void)a3, (void)a4, (void)ret;
     static std::atomic<u64> calls{0}, slot_calls{0};
     const u64 n = calls.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -10663,13 +12345,6 @@ u64 PS4_SYSV_ABI SceneSlotWritesMatrices(u64 frame, u64 kind, u64 a1, u64 a2, u6
     }
     if ((n & 255) == 1) {
         Core::DebugServer::Publish("scene_slot_matrix_writer", {{"calls", n}, {"calls_that_take_a_slot", slot_calls.load()}, {"note", "FUN_01e07330, announced before it runs (L3)"}});
-    }
-    if ((kind & 0xffffffffull) != 0x14 && Core::NativeUpdates::enabled.load(std::memory_order_relaxed) && IsHeapPointer(frame)) {
-        scene_slot_frame.store(frame, std::memory_order_relaxed);
-        Guarded([&]() -> u64 {
-            AnnounceSceneSlotRange(frame, std::min<u32>(Rd<u32>(frame, 0x31ea4) + 1, 8192), true);
-            return 0;
-        });
     }
     if ((kind & 0xffffffffull) != 0x14 && SlotRingRun("SceneSlotWritesMatrices", frame, kind, a1, a2, a3, a4)) {
         return 0x8000000000000000ull;
@@ -10693,29 +12368,125 @@ std::mutex mutex;
 std::vector<Pending> pending;
 std::atomic<u64> c_sync{0}, c_async{0}, c_done{0}, c_done_single{0}, c_done_scanned{0}, c_done_unmatched{0}, c_done_error{0}, c_textures{0}, c_dropped{0};
 std::atomic<s32> scan_offset{-1}; ///< where the op keeps its buffer, relative to its attributes (found at run time, logged once)
-void Loaded(u64 buf, u64 len) {
-    c_textures.fetch_add(Core::Vkb::MemoryLoaded(buf, len), std::memory_order_relaxed);
+std::atomic<u64> c_gnf_payload_reads{0};
+/// A18 step 3: an async read into address-less memory goes to a host buffer (keyed by its pointer, the buffer the read was given); its completion hands the
+/// bytes to the backend for the address-less range (under `mutex`)
+struct Redirect {
+    u64 phantom;
+    std::unique_ptr<std::vector<u8>> host;
+};
+std::unordered_map<u64, Redirect> redirects;
+void Loaded(u64 buf, u64 len, bool gnf_payload = false) {
+    c_textures.fetch_add(Core::Vkb::MemoryLoaded(buf, len, gnf_payload), std::memory_order_relaxed);
     static std::atomic<u32> n{0};
     if (n.fetch_add(1, std::memory_order_relaxed) % 32 == 0) { // /stats key file_loads
         Core::DebugServer::Publish("file_loads", nlohmann::json{{"sync_reads", c_sync.load()}, {"async_reads", c_async.load()}, {"async_done", c_done.load()},
                                                                 {"done_single", c_done_single.load()}, {"done_scanned", c_done_scanned.load()},
                                                                 {"done_unmatched", c_done_unmatched.load()}, {"done_with_error", c_done_error.load()},
                                                                 {"pending_dropped", c_dropped.load()}, {"texture_uploads", c_textures.load()},
-                                                                {"buffer_at_attr_offset", scan_offset.load()}});
+                                                                {"buffer_at_attr_offset", scan_offset.load()},
+                                                                {"gnf_payload_reads", c_gnf_payload_reads.load()}});
     }
 }
 } // namespace FileLoads
 
+/// A18 step 2: call hook at JsTex_CreateResourceFromGnmTexture 0x02495f20 (device, GNF header, ..., out, flags r8): from the file loader's call (return 0x01c984c3) with
+/// flags without the UAV bit (0x80), the creation runs marked as a file texture (the 2D initialization then decides).
+u64 PS4_SYSV_ABI A18FileTexture(u64 a0, u64 a1, u64 a2, u64 a3, u64 flags, u64 a5, u64 ret) {
+    if (Core::A18::NoGuestOn()) {
+        Core::A18::CountStage(0);
+    }
+    if (!Core::A18::NoGuestOn() || ret != ImageBase() + (0x01c984c3 - 0x1000000) || (flags & 0x80) != 0) {
+        return 0;
+    }
+    static const u64 original = Core::GuestHooks::OriginalEntry("A18FileTexture");
+    if (original == 0) {
+        return 0;
+    }
+    Core::A18::CountStage(1);
+    Core::A18::SetFileTexture(true);
+    const u64 result = reinterpret_cast<GuestFunction6>(original)(a0, a1, a2, a3, flags, a5);
+    Core::A18::SetFileTexture(false);
+    return (1ull << 63) | (result & 0x7fffffffffffffffull);
+}
+/// A18 step 2: mid hook at 0x0249877b in JsTexture2D_Initialize (rax = the texture, its memory + 0x30): the zero fill (memset at 0x02498784) of an address-less
+/// texture is skipped (rbx = 0 as the code before the call sets it).
+u64 PS4_SYSV_ABI A18SkipZeroFill(Core::GuestHooks::MidContext* c) {
+    if (!Core::A18::IsPhantom(Rd<u64>(c->rax, 0x30))) {
+        return 0;
+    }
+    c->rbx = 0;
+    Core::A18::CountMemsetSkipped();
+    return ImageBase() + (0x02498789 - 0x1000000);
+}
+/// A18 step 2: mid hook at 0x01c98527, the argument setup of the loader's payload read (0x01c98536, file vtable + 0x18: file r12, rbx, the texture's memory rdx,
+/// bytes ecx; the size is kept at [rbp - 0x298] for the check after): for an address-less texture the file is read into a host buffer, our image gets its
+/// contents from it, and the registers and the size slot are as after the call (rax the read's result), continuing at 0x01c98539.
+u64 PS4_SYSV_ABI A18PayloadRead(Core::GuestHooks::MidContext* c) {
+    if (!Core::A18::IsPhantom(c->rdx)) {
+        return 0;
+    }
+    const u64 bytes = c->rcx & 0xffffffffull;
+    c->rdi = c->r12;
+    c->rsi = c->rbx;
+    c->rcx = bytes;
+    *reinterpret_cast<u64*>(c->rbp - 0x298) = bytes;
+    std::vector<u8> host(static_cast<size_t>(bytes));
+    const u64 read = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Rd<u64>(Rd<u64>(c->rdi, 0), 0x18))(c->rdi, c->rsi, reinterpret_cast<u64>(host.data()), bytes);
+    c->rax = read;
+    const bool whole = read == bytes;
+    Core::A18::CountPayload(read, whole);
+    if (whole) {
+        Core::Vkb::MemoryLoaded(c->rdx, bytes, true, host.data());
+    }
+    return ImageBase() + (0x01c98539 - 0x1000000);
+}
+
+/// A18 step 3: mid hook at 0x01e2026d in Asset_LoadCdatBuffer 0x01e20000: after the file read into a new index buffer whose size was rounded up to 4 bytes, the
+/// engine writes a zero word at its end ([r14 + 0x30] + 2 * (([rbp - 0x1050] >> 1) - 1), 0x01e2027b). For an address-less buffer the zero goes into its device
+/// buffer; the code continues at 0x01e20281 (rax / rcx as the engine leaves them; nothing after reads them).
+u64 PS4_SYSV_ABI A18PadWord(Core::GuestHooks::MidContext* c) {
+    const u64 memory = Rd<u64>(c->r14, 0x30);
+    if (!Core::A18::IsPhantom(memory)) {
+        return 0;
+    }
+    const u32 index = (Rd<u32>(c->rbp - 0x1050, 0) >> 1) - 1;
+    const u16 zero = 0;
+    Core::Vkb::MemoryLoaded(memory + 2ull * index, 2, false, reinterpret_cast<const u8*>(&zero));
+    c->rax = memory;
+    c->rcx = index;
+    return ImageBase() + (0x01e20281 - 0x1000000);
+}
+
 u64 PS4_SYSV_ABI FileReadSync(u64 fs, u64 fh, u64 buf, u64 len, u64 a4, u64 a5, u64 ret) {
-    (void)ret;
     const u64 original = Core::GuestHooks::OriginalEntry("FileReadSync");
     if (!Core::Vkb::On() || original == 0) {
         return 0;
     }
+    if (Core::A18::IsPhantom(buf) && len != 0) { // A18 step 3: a read into address-less memory goes to a host buffer, its bytes to the backend
+        std::vector<u8> host(static_cast<size_t>(len));
+        const u64 got = reinterpret_cast<GuestFunction6>(original)(fs, fh, reinterpret_cast<u64>(host.data()), len, a4, a5);
+        FileLoads::c_sync.fetch_add(1, std::memory_order_relaxed);
+        Core::A18::CountRedirectedRead(false, got);
+        if (got != 0 && got <= len) {
+            Core::Vkb::MemoryLoaded(buf, got, false, host.data());
+        }
+        return 0x8000000000000000ull | (got & 0x7fffffffffffffffull);
+    }
     const u64 result = reinterpret_cast<GuestFunction6>(original)(fs, fh, buf, len, a4, a5);
     FileLoads::c_sync.fetch_add(1, std::memory_order_relaxed);
     if (buf != 0 && result != 0) {
-        FileLoads::Loaded(buf, std::min(result, len));
+        // This return site is after the GNF texel read, rather than the header read.
+        constexpr u64 GnfPayloadReturn = 0x01c98539 - 0x1000000;
+        const bool gnf = result == len && ret == ImageBase() + GnfPayloadReturn;
+        if (gnf) {
+            FileLoads::c_gnf_payload_reads.fetch_add(1, std::memory_order_relaxed);
+        }
+        static const bool stage_gnf = [] {
+            const char* mode = std::getenv("TLG_VKB_A18_GNF_STAGING");
+            return mode != nullptr && mode[0] == '1';
+        }();
+        FileLoads::Loaded(buf, std::min(result, len), gnf && stage_gnf);
     }
     return 0x8000000000000000ull | (result & 0x7fffffffffffffffull);
 }
@@ -10724,6 +12495,22 @@ u64 PS4_SYSV_ABI FileReadAsync(u64 fs, u64 fh, u64 offset, u64 buf, u64 len, u64
     (void)fs, (void)offset, (void)a5, (void)ret;
     if (!Core::Vkb::On() || buf == 0 || len == 0) {
         return 0; // the original runs
+    }
+    if (Core::A18::IsPhantom(buf)) { // A18 step 3: the read goes to a host buffer, handed to the backend at its completion
+        static const u64 original = Core::GuestHooks::OriginalEntry("FileReadAsync");
+        if (original != 0) {
+            auto host = std::make_unique<std::vector<u8>>(static_cast<size_t>(len));
+            const u64 host_ptr = reinterpret_cast<u64>(host->data());
+            {
+                std::scoped_lock lock{FileLoads::mutex};
+                FileLoads::redirects[host_ptr] = {buf, std::move(host)};
+                FileLoads::pending.push_back({static_cast<u32>(fh), host_ptr, len, Core::FrameTimeline::Now()});
+            }
+            FileLoads::c_async.fetch_add(1, std::memory_order_relaxed);
+            Core::A18::CountRedirectedRead(true, len);
+            const u64 result = reinterpret_cast<GuestFunction6>(original)(fs, fh, offset, host_ptr, len, a5);
+            return 0x8000000000000000ull | (result & 0x7fffffffffffffffull);
+        }
     }
     FileLoads::c_async.fetch_add(1, std::memory_order_relaxed);
     const u64 now = Core::FrameTimeline::Now();
@@ -10805,7 +12592,33 @@ u64 PS4_SYSV_ABI FileReadDone(u64 fs, u64 op, u64 event, u64 error, u64 a4, u64 
             }
         }
     }
-    for (const auto& [buf, len] : ranges) {
+    // A18 step 3: a range that is a redirected read's host buffer: its bytes go to the address-less range it was meant for (the host buffer is freed when the
+    // read itself is the one that finished, i.e. its pending entry is gone)
+    std::vector<std::pair<u64, std::unique_ptr<std::vector<u8>>>> done_hosts;
+    std::vector<std::pair<u64, u64>> plain;
+    {
+        std::scoped_lock lock{FileLoads::mutex};
+        for (const auto& [buf, len] : ranges) {
+            const auto it = FileLoads::redirects.find(buf);
+            if (it == FileLoads::redirects.end()) {
+                plain.push_back({buf, len});
+                continue;
+            }
+            const bool still_pending = std::any_of(FileLoads::pending.begin(), FileLoads::pending.end(), [&](const FileLoads::Pending& e) { return e.buf == buf; });
+            if (still_pending) {
+                continue; // (an unmatched completion of another read on the file: this one's bytes are not known to be there yet)
+            }
+            done_hosts.push_back({it->second.phantom, std::move(it->second.host)});
+            FileLoads::redirects.erase(it);
+        }
+    }
+    if (static_cast<s32>(error) != 0) {
+        return 0; // review B2: a failed read brought no data (the engine marks its file state failed, 01f461f0): nothing is uploaded; the pending entry is gone
+    }
+    for (const auto& [phantom, host] : done_hosts) {
+        Core::Vkb::MemoryLoaded(phantom, host->size(), false, host->data());
+    }
+    for (const auto& [buf, len] : plain) {
         FileLoads::Loaded(buf, len);
     }
     return 0; // the original runs (it deletes the op)
@@ -10829,7 +12642,9 @@ u64 PS4_SYSV_ABI TextureUpdateSubresource(u64 context, u64 resource, u64 subreso
                 left = Rd<u32>(box, 0), right = std::min<u64>(Rd<u32>(box, 12), width);
             }
             if (memory != 0 && right > left) {
+                Core::Vkb::SetCpuWriteKind(1);
                 Core::Vkb::BufferCpuWritten(memory + left, right - left);
+                Core::Vkb::SetCpuWriteKind(2);
             }
             return 1ull << 63;
         }
@@ -10837,80 +12652,12 @@ u64 PS4_SYSV_ABI TextureUpdateSubresource(u64 context, u64 resource, u64 subreso
             Core::Vkb::WorkCensus::Note("update_texture", ret, static_cast<u64>(Rd<u32>(resource, 0x180)) * Rd<u32>(resource, 0x184)); // D2 census (debug): bytes = texels of the top level
             Core::Vkb::WorkCensus::Scope scope{"UpdateSubresource"};
             reinterpret_cast<GuestFunction6>(original)(context, resource, subresource, box, data, 0);
-            Core::Vkb::TextureCpuWritten(Rd<u64>(resource, 0x10)); // V2e: the engine wrote the texture's memory (tiled): our image gets the contents again
+            Core::Vkb::TextureCpuWritten(Rd<u64>(resource, 0x10), static_cast<u32>(subresource)); // V2e / review A3: that subresource of our image gets the contents again
             return 1ull << 63;
         }
         return 0;
     }
-    // F2.2: the function copies `data` into the texture memory after this hook point; the announcement has to come after the copy (the announced content store takes the bytes
-    // when it is announced), so with the announcements on the original runs here (5 arguments, no result) and the guest function is skipped
-    u64 ran = 0;
-    if (Core::NativeUpdates::enabled.load(std::memory_order_relaxed) && IsHeapPointer(resource)) {
-        if (const u64 original = Core::GuestHooks::OriginalEntry("TextureUpdateSubresource"); original != 0) {
-            reinterpret_cast<GuestFunction6>(original)(context, resource, subresource, box, data, 0);
-            ran = 1ull << 63;
-        }
-    }
-    static std::atomic<u64> calls{0}, bytes{0}, announced{0};
-    static std::mutex mutex;
-    static std::map<u64, u64> sites;       // return address (ghidra) -> calls
-    static std::map<u32, u64> by_size_log; // log2 of the texture memory size -> calls
-    if (!IsHeapPointer(resource)) {
-        return 0;
-    }
-    Guarded([&]() -> u64 {
-        if (Rd<u32>(resource, 0x124) == 1) {
-            // a buffer: a constant buffer gets a new version in the frame ring; other default buffers (shader resource / unordered access) are written in their
-            // own memory (B2 audit, 2026-10-29): that memory is announced (writer 5, like the initial data of a buffer)
-            const u64 memory = Rd<u64>(resource, 0x30);
-            const u32 width = Rd<u32>(resource, 0x180);
-            const u32 bind = Rd<u32>(resource, 0x188);
-            if ((bind & 0x4) != 0 && ran != 0 && width != 0 && width < (1u << 20)) {
-                // F2.2: the new version of a constant buffer is copied into the frame ring (V# base at +0x60 and +0x64); nothing announces it, the shadow remembers the range as a mark
-                const u64 version = static_cast<u64>(Rd<u32>(resource, 0x60)) | (static_cast<u64>(Rd<u32>(resource, 0x64) & 0xfffu) << 32);
-                Core::NativeContent::NoteMark(3, version, width);
-                // N2: found by the ring mirror shadow (the writer probe saw this memcpy): the copy is finished here, so it is announced as every other ring write
-                static const bool cbuf_announce = [] { const char* e = std::getenv("TLG_CBUF_ANNOUNCE"); return e == nullptr || *e != '0'; }();
-                if (cbuf_announce && Core::NativeUpdates::enabled.load(std::memory_order_relaxed)) {
-                    Core::NativeUpdates::NoteWriterRange(3, version, width, "UpdateSubresource constant buffer", true);
-                }
-            }
-            if ((bind & 0x4) == 0 && Core::NativeUpdates::enabled.load(std::memory_order_relaxed) && memory != 0 && width != 0 && width < (1u << 30)) {
-                Core::NativeUpdates::NoteWriterRange(5, memory, width, "UpdateSubresource non-constant buffer");
-            }
-            return 0;
-        }
-        const u64 memory = Rd<u64>(resource, 0x30);
-        const u64 size = Rd<u64>(resource, 0x38);
-        const u64 n = calls.fetch_add(1, std::memory_order_relaxed) + 1;
-        bytes.fetch_add(size, std::memory_order_relaxed);
-        if (Core::NativeUpdates::enabled.load(std::memory_order_relaxed) && memory != 0 && size != 0 && size < (1ull << 32)) {
-            Core::NativeUpdates::NoteWriterRange(6, memory, size, "UpdateSubresource texture");
-            Core::TextureVersion::Bump(Rd<u64>(resource, 0x10)); // note 100 (the original ran above)
-            announced.fetch_add(1, std::memory_order_relaxed);
-        }
-        {
-            std::scoped_lock lock{mutex};
-            ++sites[ret >= ImageBase() ? ret - ImageBase() + 0x1000000 : ret];
-            ++by_size_log[static_cast<u32>(std::bit_width(size))];
-        }
-        if ((n & 63) == 1) {
-            nlohmann::json out;
-            out["calls"] = n;
-            out["texture_bytes_covered"] = bytes.load();
-            out["announced"] = announced.load();
-            std::scoped_lock lock{mutex};
-            for (const auto& [site, count] : sites) {
-                out["by_call_site_ghidra"][fmt::format("{:#x}", site)] = count;
-            }
-            for (const auto& [log, count] : by_size_log) {
-                out["by_size_below"][fmt::format("{}", 1ull << log)] = count;
-            }
-            Core::DebugServer::Publish("texture_updates", std::move(out));
-        }
-        return 0;
-    });
-    return ran;
+    return 0; // a constant buffer: the engine's function runs (its new version is a frame-ring block the draws find through the buffer, R7)
 }
 
 /// N2: `FUN_024721a0(context, resource, subresource, box, data)` is JsComputeContext::UpdateSubresource, the compute context's twin of the function above: a constant buffer gets a new version
@@ -10931,7 +12678,9 @@ u64 PS4_SYSV_ABI ComputeUpdateSubresource(u64 context, u64 resource, u64 subreso
                 left = Rd<u32>(box, 0), right = std::min<u64>(Rd<u32>(box, 12), width);
             }
             if (memory != 0 && right > left) {
+                Core::Vkb::SetCpuWriteKind(1);
                 Core::Vkb::BufferCpuWritten(memory + left, right - left);
+                Core::Vkb::SetCpuWriteKind(2);
             }
             return 1ull << 63;
         }
@@ -10939,37 +12688,12 @@ u64 PS4_SYSV_ABI ComputeUpdateSubresource(u64 context, u64 resource, u64 subreso
             Core::Vkb::WorkCensus::Note("update_texture", ret, static_cast<u64>(Rd<u32>(resource, 0x180)) * Rd<u32>(resource, 0x184)); // D2 census (debug): bytes = texels of the top level
             Core::Vkb::WorkCensus::Scope scope{"UpdateSubresource"};
             reinterpret_cast<GuestFunction6>(original)(context, resource, subresource, box, data, 0);
-            Core::Vkb::TextureCpuWritten(Rd<u64>(resource, 0x10)); // V2e: the engine wrote the texture's memory (tiled): our image gets the contents again
+            Core::Vkb::TextureCpuWritten(Rd<u64>(resource, 0x10), static_cast<u32>(subresource)); // V2e / review A3: that subresource of our image gets the contents again
             return 1ull << 63;
         }
         return 0;
     }
-    u64 ran = 0;
-    if (Core::NativeUpdates::enabled.load(std::memory_order_relaxed) && IsHeapPointer(resource)) {
-        if (const u64 original = Core::GuestHooks::OriginalEntry("ComputeUpdateSubresource"); original != 0) {
-            reinterpret_cast<GuestFunction6>(original)(context, resource, subresource, box, data, 0);
-            ran = 1ull << 63;
-        }
-    }
-    if (ran != 0) {
-        Guarded([&]() -> u64 {
-            if (Rd<u32>(resource, 0x124) == 1) {
-                const u32 width = Rd<u32>(resource, 0x180);
-                const u32 bind = Rd<u32>(resource, 0x188);
-                static const bool cbuf_announce = [] { const char* e = std::getenv("TLG_CBUF_ANNOUNCE"); return e == nullptr || *e != '0'; }();
-                if (cbuf_announce && (bind & 0x4) != 0 && width != 0 && width < (1u << 20)) {
-                    const u64 version = static_cast<u64>(Rd<u32>(resource, 0x60)) | (static_cast<u64>(Rd<u32>(resource, 0x64) & 0xfffu) << 32);
-                    if (Core::NativeContent::ComputeConstRingMode() != 0 && IsHeapPointer(context) && Rd<u8>(context, 0x2310) == 0 && !Core::NativeContent::InRing(version, width)) {
-                        // note 138: the copy went into the context's own command buffer (the NOP packet payload), not into a frame ring block: register its allocation
-                        Core::NativeContent::CmdConstNote(version, width);
-                    }
-                    Core::NativeUpdates::NoteWriterRange(3, version, width, "UpdateSubresource constant buffer (compute)", true);
-                }
-            }
-            return 0;
-        });
-    }
-    return ran;
+    return 0; // a constant buffer: the engine's function runs
 }
 
 /// C4: the engine's GPU memory allocators (`FUN_02475f90` AllocateGarlicMemory(device, size, alignment, type), `FUN_02476730` AllocateOnionMemory(device, size, alignment), JsDevice.cpp):
@@ -10982,15 +12706,42 @@ u64 PS4_SYSV_ABI GpuAlloc(u64 device, u64 size, u64 alignment, u64 type, u64 a4,
     if (original == 0) {
         return 0;
     }
-    const u64 result = reinterpret_cast<GuestDraw6>(original)(device, size, alignment, type, a4, a5);
-    if (result != 0 && Core::NativeUpdates::enabled.load(std::memory_order_relaxed)) {
-        if (const u64 bytes = size & 0xffffffffull; bytes != 0) {
-            Core::NativeUpdates::NoteWriterRange(5, result, bytes, Which == 0 ? "AllocGarlicMemory" : "AllocOnionMemory");
+    if constexpr (Which == 0) {
+        // A18 step 2: the texture's memory is an address of our range, nothing allocated (the engine's live allocation count + 0x10098 still counts it)
+        // level 5: an immutable buffer without initial data: memory of our own arena (host memory we own, imported into Vulkan), not the PS4 block
+        if (Core::A18::NoGuestOn() && Core::A18::TakePhantomBuffer(ret - ImageBase() + 0x1000000)) {
+            if (const u64 own = Core::A18::ArenaAlloc(size & 0xffffffffull, alignment & 0xffffffffull); own != 0) {
+                std::atomic_ref<u64>(*reinterpret_cast<u64*>(device + 0x10098)).fetch_add(1);
+                t_last_garlic_address = own;
+                t_last_garlic_size = size & 0xffffffffull;
+                return (1ull << 63) | own;
+            }
+        }
+        if (Core::A18::NoGuestOn() && (Core::A18::TakePhantomNext() || Core::A18::TakePhantomTarget(ret - ImageBase() + 0x1000000))) {
+            Core::A18::CountStage(4);
+            if (const u64 phantom = Core::A18::PhantomAlloc(size & 0xffffffffull, alignment & 0xffffffffull); phantom != 0) {
+                std::atomic_ref<u64>(*reinterpret_cast<u64*>(device + 0x10098)).fetch_add(1);
+                t_last_garlic_address = phantom;
+                t_last_garlic_size = size & 0xffffffffull;
+                return (1ull << 63) | phantom;
+            }
         }
     }
-    if (result != 0) {
-        Core::NativeContent::NoteGpuAllocation(result, size & 0xffffffffull);
+    // level 6: every other texture / buffer allocation (garlic or onion) takes memory of our arena: out of the PS4 block, CPU and GPU see it as before
+    // level 7: every engine GPU allocation (the device ring, context heaps, queries, shader code too): the PS4 GPU heaps are no longer used
+    if ((Core::A18::NoGuestLevel() >= 6 && Core::A18::ArenaSite(ret - ImageBase() + 0x1000000)) || (Core::A18::NoGuestLevel() >= 7 && Core::A18::Level7Site(ret - ImageBase() + 0x1000000))) {
+        if (const u64 own = Core::A18::ArenaAlloc(size & 0xffffffffull, alignment & 0xffffffffull); own != 0) {
+            Core::A18::CountArenaSite(Which);
+            std::atomic_ref<u64>(*reinterpret_cast<u64*>(device + (Which == 0 ? 0x10098 : 0x100a8))).fetch_add(1);
+            if constexpr (Which == 0) {
+                t_last_garlic_address = own;
+                t_last_garlic_size = size & 0xffffffffull;
+            }
+            return (1ull << 63) | own;
+        }
     }
+    const u64 result = reinterpret_cast<GuestDraw6>(original)(device, size, alignment, type, a4, a5);
+    Core::A18::CensusAlloc(Which, ret - ImageBase() + 0x1000000, result, size & 0xffffffffull, type); // A18 step 3 census (TLG_A18_CENSUS=1)
     if constexpr (Which == 0) {
         t_last_garlic_address = result;
         t_last_garlic_size = size & 0xffffffffull;
@@ -11063,17 +12814,6 @@ u64 PS4_SYSV_ABI MidProbeB7(Core::GuestHooks::MidContext* ctx) {
         samples.push_back(std::move(sample));
     }
     return 0;
-}
-
-void FlushSceneSlotAnnouncements() {
-    NativeDevice::DrainDeferredFrees();
-    const u64 frame = scene_slot_frame.load(std::memory_order_relaxed);
-    if (frame != 0 && Core::NativeUpdates::enabled.load(std::memory_order_relaxed)) {
-        Guarded([&]() -> u64 {
-            AnnounceSceneSlotRange(frame, Rd<u32>(frame, 0x31ea4), false);
-            return 0;
-        });
-    }
 }
 
 /// B1: names of the engine's shader programs. The shader loader (`FUN_01c872e0`) builds, per shader class, a description (index at +8, file name at +0x10, entry point at +0x18, the
@@ -11245,7 +12985,7 @@ bool IsShaderEntry(u64 program, const char* file, const char* entry) {
 /// function runs (writer 7 of the update list). The uploader is `*(group + 0xf0)`, null for a group without per frame data.
 u64 PS4_SYSV_ABI InstanceGroupBind(u64 inner, u64 group, u64 view, u64 a3, u64 a4, u64 a5, u64 ret) {
     (void)inner, (void)view, (void)a3, (void)a4, (void)a5, (void)ret;
-    if (!Core::NativeUpdates::enabled.load(std::memory_order_relaxed) || !IsHeapPointer(group)) {
+    if (!IsHeapPointer(group)) {
         return 0;
     }
     Guarded([&]() -> u64 {
@@ -11258,8 +12998,6 @@ u64 PS4_SYSV_ABI InstanceGroupBind(u64 inner, u64 group, u64 view, u64 a3, u64 a
         if ((index & ~1) != 0 || bytes <= 0) {
             return 0;
         }
-        Core::NativeContent::ScratchNote(Rd<u64>(uploader, 0x18), Rd<u64>(uploader, 0x20), static_cast<u64>(bytes)); // note 133 (off by default)
-        Core::NativeUpdates::NoteWriterRange(7, Rd<u64>(uploader, 0x18 + static_cast<u64>(index) * 8), static_cast<u32>(bytes), "instance group staging");
         return 0;
     });
     return 0;
@@ -11278,6 +13016,12 @@ u64 PS4_SYSV_ABI GBufferEnter(u64 render_device, u64 mode, u64 list, u64 a3, u64
             return 1;
         }
     }
+    if (PassTimesOn()) {
+        if (static const u64 original = Core::GuestHooks::OriginalEntry("DrawGBufferPrimitives"); original != 0) {
+            const u64 stack0 = Rd<u64>(caller_rsp, 0);
+            return TimedPass(1, [&] { return reinterpret_cast<GuestFn7>(original)(render_device, mode, list, a3, flags, query_mode, stack0); });
+        }
+    }
     return 0;
 }
 
@@ -11288,6 +13032,11 @@ u64 PS4_SYSV_ABI ForwardEnter(u64 render_device, u64 a1, u64 a2, u64 list, u64 m
         static const u64 loop_entry = Core::GuestHooks::OriginalEntry("DrawForwardPass");
         if (NativeZPassGen::HandleForward(render_device, a1, a2, list, mode, loop_entry)) {
             return 1;
+        }
+    }
+    if (PassTimesOn()) {
+        if (static const u64 original = Core::GuestHooks::OriginalEntry("DrawForwardPass"); original != 0) {
+            return TimedPass(2, [&] { return reinterpret_cast<GuestDraw6>(original)(render_device, a1, a2, list, mode, a5); });
         }
     }
     return 0;
@@ -11302,7 +13051,21 @@ u64 PS4_SYSV_ABI DecalEnter(u64 render_device, u64 view, u64 a3, u64 a4, u64 des
             return 1;
         }
     }
+    if (PassTimesOn()) {
+        if (static const u64 original = Core::GuestHooks::OriginalEntry("DrawDecalPass"); original != 0) {
+            const u64 s0 = Rd<u64>(caller_rsp, 0), s1 = Rd<u64>(caller_rsp, 8), s2 = Rd<u64>(caller_rsp, 0x10);
+            return TimedPass(3, [&] { return reinterpret_cast<GuestFn9>(original)(render_device, view, a3, a4, desc, flags, s0, s1, s2); });
+        }
+    }
     return 0;
+}
+
+/// Issue 78: the hook at the game's enqueue first notes the job scheduler (its first argument) for SchedulerWake, then runs its census handler.
+u64 PS4_SYSV_ABI SchedulerEnqueue(Core::GuestHooks::MidContext* c) {
+    if (SchedulerWake::scheduler.load(std::memory_order_relaxed) != c->rdi && IsHeapPointer(c->rdi)) {
+        SchedulerWake::scheduler.store(c->rdi, std::memory_order_relaxed);
+    }
+    return K2Enqueue(c);
 }
 
 u64 FindHandler(const std::string& name) {
@@ -11317,6 +13080,213 @@ u64 FindHandler(const std::string& name) {
     }
     if (const u64 site_handler = NativeSiteGen::FindHandler(std::string(name).c_str()); site_handler != 0) {
         return site_handler;
+    }
+    if (name == "render_frame_lights") { // A4a (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderFrame::LightRecords);
+    }
+    if (name == "render_frame_queries") { // A4k
+        return reinterpret_cast<u64>(&NativeRenderFrame::QueryResults);
+    }
+    if (name == "render_frame_env") { // A4j
+        return reinterpret_cast<u64>(&NativeRenderFrame::EnvPingPong);
+    }
+    if (name == "render_frame_compute_list") { // A4i
+        return reinterpret_cast<u64>(&NativeRenderFrame::ComputeList);
+    }
+    if (name == "render_frame_atlas") { // A4h
+        return reinterpret_cast<u64>(&NativeRenderFrame::ShadowAtlas);
+    }
+    if (name == "render_frame_exposure") { // A4g
+        return reinterpret_cast<u64>(&NativeRenderFrame::AutoExposure);
+    }
+    if (name == "render_frame_jobs") { // A4f
+        return reinterpret_cast<u64>(&NativeRenderFrame::RenderJobs);
+    }
+    if (name == "render_frame_views") { // A4e
+        return reinterpret_cast<u64>(&NativeRenderFrame::ViewScan);
+    }
+    if (name == "render_frame_dynamic") { // A4d
+        return reinterpret_cast<u64>(&NativeRenderFrame::DynamicResources);
+    }
+    if (name == "render_frame_secondary") { // A4c
+        return reinterpret_cast<u64>(&NativeRenderFrame::SecondaryViews);
+    }
+    if (name == "render_frame_motion") { // A4b
+        return reinterpret_cast<u64>(&NativeRenderFrame::MotionHistory);
+    }
+    if (const u64 h = NativePhysics::FindHandler(name.c_str()); h != 0) { // A15
+        return h;
+    }
+    if (const u64 h = NativePhysicsDelay::FindHandler(name.c_str()); h != 0) { // A15 delayed tasks
+        return h;
+    }
+    if (const u64 h = NativePhysicsTrico::FindHandler(name.c_str()); h != 0) { // A15 Trico
+        return h;
+    }
+    if (const u64 h = NativeScenePrepare::FindHandler(name.c_str()); h != 0) { // A1b / A1c
+        return h;
+    }
+    if (const u64 h = NativePassLoops::FindHandler(name.c_str()); h != 0) { // A5b
+        return h;
+    }
+    if (name == "render_frame_dyntex") { // A4 rest
+        return reinterpret_cast<u64>(&NativeRenderFrame::DynamicTextures);
+    }
+    if (name == "render_frame_label_a") { // A4 rest
+        return reinterpret_cast<u64>(&NativeRenderFrame::LabelBeforeJobs);
+    }
+    if (name == "render_frame_label_b") { // A4 rest
+        return reinterpret_cast<u64>(&NativeRenderFrame::LabelInstancesWait);
+    }
+    if (name == "render_scene_ids") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::ObjectIdBuffers);
+    }
+    if (name == "render_scene_s1") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::CascadeShadows);
+    }
+    if (name == "render_scene_s2") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::SceneSetup);
+    }
+    if (name == "render_scene_s3") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::LightRecords);
+    }
+    if (name == "render_scene_s4") { // A6b (engine ownership plan): S4 also ends S3's verify (same address)
+        return reinterpret_cast<u64>(&NativeRenderScene::SceneRecords);
+    }
+    if (name == "render_scene_s4_probe_mapped") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::SceneRecordsProbeMapped);
+    }
+    if (name == "render_scene_s4_items_mapped") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::SceneRecordsItemsMapped);
+    }
+    if (name == "render_scene_s5") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::GBufferFirst);
+    }
+    if (name == "render_scene_s6") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::GBufferSecond);
+    }
+    if (name == "render_scene_s7") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::DeferredDecals);
+    }
+    if (name == "render_scene_s8_start") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::CascadeConstantsStart);
+    }
+    if (name == "render_scene_s8_end") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::AsyncLabel);
+    }
+    if (name == "render_scene_s10a") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::ParticleSetup);
+    }
+    if (name == "render_scene_s11") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::ShadowMasks);
+    }
+    if (name == "render_scene_s12") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::Sky);
+    }
+    if (name == "render_scene_s12_end") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::LightCull);
+    }
+    if (name == "render_scene_s14") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::DeferredLighting);
+    }
+    if (name == "render_scene_s15") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::AmbientOcclusion);
+    }
+    if (name == "render_scene_s16") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::ForwardPasses);
+    }
+    if (name == "render_scene_s17a") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::FogConstants);
+    }
+    if (name == "render_scene_s18a") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::FogApply);
+    }
+    if (name == "render_scene_s18b") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::LateDecals);
+    }
+    if (name == "render_scene_s19") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::Transparents);
+    }
+    if (name == "render_scene_s20") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::TemporalResolve);
+    }
+    if (name == "render_scene_s21") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::LateCallbacks);
+    }
+    if (name == "render_scene_s22") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::BentNormals);
+    }
+    if (name == "render_scene_s23") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::PostFilters);
+    }
+    if (name == "render_scene_s24") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::FinalAa);
+    }
+    if (name == "render_scene_s25") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::FinalCopy);
+    }
+    if (name == "render_scene_s26") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::OverlayItems);
+    }
+    if (name == "render_scene_s27") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::OverlayLists);
+    }
+    if (name == "render_scene_s28") { // A6b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeRenderScene::UiSprites);
+    }
+    if (name == "frame_rotate") { // A8 (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeFrameStart::FrameRotate);
+    }
+    if (name == "begin_recording_b1") { // A8b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeBeginRecording::FrameStart);
+    }
+    if (name == "begin_recording_b2") { // A8b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeBeginRecording::RayGroup);
+    }
+    if (name == "begin_recording_b3") { // A8b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeBeginRecording::BoxGroup);
+    }
+    if (name == "begin_recording_b3_probe") { // A8b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeBeginRecording::BoxProbe);
+    }
+    if (name == "begin_recording_b3_end") { // A8b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeBeginRecording::ItemGroup);
+    }
+    if (name == "begin_recording_b5") { // A8b (engine ownership plan)
+        return reinterpret_cast<u64>(&NativeBeginRecording::Finish);
+    }
+    if (const u64 post_handler = NativePostEffects::FindHandler(std::string(name).c_str()); post_handler != 0) { // A10 (engine ownership plan)
+        return post_handler;
+    }
+    if (const u64 readback_handler = NativeReadbacks::FindHandler(std::string(name).c_str()); readback_handler != 0) { // A11 (engine ownership plan)
+        return readback_handler;
+    }
+    if (const u64 animation_handler = NativeAnimation::FindHandler(std::string(name).c_str()); animation_handler != 0) { // A12 (engine ownership plan)
+        return animation_handler;
+    }
+    if (const u64 scripts_handler = NativeScripts::FindHandler(std::string(name).c_str()); scripts_handler != 0) { // A13 (engine ownership plan)
+        return scripts_handler;
+    }
+    if (const u64 ai_handler = NativeAi::FindHandler(std::string(name).c_str()); ai_handler != 0) { // A14 (engine ownership plan)
+        return ai_handler;
+    }
+    if (const u64 frame_handler = NativeFrame::FindHandler(std::string(name).c_str()); frame_handler != 0) { // A16 (engine ownership plan)
+        return frame_handler;
+    }
+    if (const u64 scene_prep_handler = NativeScenePrep::FindHandler(std::string(name).c_str()); scene_prep_handler != 0) { // A9 / A2 / A3 (engine ownership plan)
+        return scene_prep_handler;
+    }
+    if (const u64 memory_handler = NativeMemory::FindHandler(std::string(name).c_str()); memory_handler != 0) { // A17a (engine ownership plan)
+        return memory_handler;
+    }
+    if (const u64 loading_handler = NativeLoading::FindHandler(std::string(name).c_str()); loading_handler != 0) { // A17b (engine ownership plan)
+        return loading_handler;
+    }
+    if (const u64 sound_handler = NativeSound::FindHandler(std::string(name).c_str()); sound_handler != 0) { // A17c (engine ownership plan)
+        return sound_handler;
+    }
+    if (const u64 world_handler = NativeWorld::FindHandler(std::string(name).c_str()); world_handler != 0) { // A17d (engine ownership plan)
+        return world_handler;
     }
     if (name == "job_loop_top") {
         return reinterpret_cast<u64>(&NativeJobGen::JobLoopTop);
@@ -11401,6 +13371,18 @@ u64 FindHandler(const std::string& name) {
     }
     if (name == "resource_texture_init_2d") {
         return reinterpret_cast<u64>(&ResourceTextureInitAnnounced<1>);
+    }
+    if (name == "a18_file_texture") { // A18 step 2 (native_a18_phantom.cpp)
+        return reinterpret_cast<u64>(&A18FileTexture);
+    }
+    if (name == "a18_skip_zero_fill") {
+        return reinterpret_cast<u64>(&A18SkipZeroFill);
+    }
+    if (name == "a18_payload_read") {
+        return reinterpret_cast<u64>(&A18PayloadRead);
+    }
+    if (name == "a18_pad_word") {
+        return reinterpret_cast<u64>(&A18PadWord);
     }
     if (name == "resource_texture_init_3d") {
         return reinterpret_cast<u64>(&ResourceTextureInitAnnounced<2>);
@@ -11494,6 +13476,69 @@ u64 FindHandler(const std::string& name) {
     }
     if (name == "tag_asc_counter_readback") {
         return reinterpret_cast<u64>(&TagAscCounterReadback);
+    }
+    if (name == "note_c_gbuf_variant") {
+        return reinterpret_cast<u64>(&NoteCGbufVariant);
+    }
+    if (name == "sr2_point_tracker") {
+        return reinterpret_cast<u64>(&Sr2PointTracker);
+    }
+    if (name == "sr2_trico_anim_post") {
+        return reinterpret_cast<u64>(&Sr2TricoAnimPost);
+    }
+    if (name == "open_item_predication") {
+        return reinterpret_cast<u64>(&OpenItemPredication);
+    }
+    if (name == "open_item_fur_results") {
+        return reinterpret_cast<u64>(&OpenItemFurResults);
+    }
+    if (name == "k2_register_a") {
+        return reinterpret_cast<u64>(&K2RegisterA);
+    }
+    if (name == "k2_register_b") {
+        return reinterpret_cast<u64>(&K2RegisterB);
+    }
+    if (name == "k2_register_c") {
+        return reinterpret_cast<u64>(&K2RegisterC);
+    }
+    if (name == "anim_job_done") {
+        return reinterpret_cast<u64>(&AnimJobDone);
+    }
+    if (name == "k2_gather") {
+        return reinterpret_cast<u64>(&K2Gather);
+    }
+    if (name == "anim_group_release") {
+        return reinterpret_cast<u64>(&AnimGroupRelease);
+    }
+    if (name == "anim_query_recording") {
+        return reinterpret_cast<u64>(&AnimQueryRecording);
+    }
+    if (name == "wait_render_chain") {
+        return reinterpret_cast<u64>(&WaitRenderChain);
+    }
+    if (name == "lock_list_refill") {
+        return reinterpret_cast<u64>(&LockListRefill);
+    }
+    if (name == "k2_animation_tick") {
+        return reinterpret_cast<u64>(&K2AnimationTick);
+    }
+    if (name == "k2_enqueue") {
+        return reinterpret_cast<u64>(&SchedulerEnqueue); // K2Enqueue after the scheduler is noted (issue 78)
+    }
+    if (name == "k2_task_object") {
+        return reinterpret_cast<u64>(&K2TaskObject);
+    }
+    if (name == "k2_trico_chain") {
+        return reinterpret_cast<u64>(&K2TricoChain);
+    }
+    if (name == "k2_frame_reset") {
+        return reinterpret_cast<u64>(&K2FrameReset);
+    }
+    if (name == "query_carry_after_reset") {
+        return reinterpret_cast<u64>(&QueryCarryAfterReset);
+    }
+    if (name == "tag_copy_structure_count") {
+        return reinterpret_cast<u64>(&TagCopyStructureCount);
     }
     if (name == "tag_device_begin") {
         return reinterpret_cast<u64>(&TagDeviceBegin);
@@ -11608,6 +13653,18 @@ u64 FindHandler(const std::string& name) {
     }
     if (name == "asyncmap_note") {
         return reinterpret_cast<u64>(&NoteAsyncMap);
+    }
+    if (name == "probe_face_copy") {
+        return reinterpret_cast<u64>(&ProbeFaceCopy);
+    }
+    if (name == "aabb_read_check") {
+        return reinterpret_cast<u64>(&AabbReadCheck);
+    }
+    if (name == "aabb_read_start") {
+        return reinterpret_cast<u64>(&AabbReadStart);
+    }
+    if (name == "texture_move") {
+        return reinterpret_cast<u64>(&TextureMove);
     }
     if (name == "tag_fence") {
         return reinterpret_cast<u64>(&TagFenceSignal);
@@ -11938,15 +13995,12 @@ void DrawSiteCensusRead(nlohmann::json& out) {
     out["sites"] = std::move(list);
 }
 
-void L6WriterTimes(u64& ns, u64& n); // native_updates.cpp
 void NativeListRead(nlohmann::json& out) {
     if (L6Timers::On()) {
-        u64 wns = 0, wn = 0;
-        L6WriterTimes(wns, wn);
         out["l6_timers_ms_total"] = {{"issue_indexed_draw", g_l6_draw_ns.load() / 1e6}, {"issue_indexed_draw_calls", g_l6_draw_n.load()},
                                      {"issue_dispatch", g_l6_dispatch_ns.load() / 1e6}, {"issue_dispatch_calls", g_l6_dispatch_n.load()},
                                      {"tag", g_l6_tag_ns.load() / 1e6}, {"tag_calls", g_l6_tag_n.load()}, {"make_record", g_l6_make_ns.load() / 1e6},
-                                     {"make_record_calls", g_l6_make_n.load()}, {"writer_notes", wns / 1e6}, {"writer_note_calls", wn}};
+                                     {"make_record_calls", g_l6_make_n.load()}};
     }
     out["enabled"] = NativeListOn();
     out["records_with_a_state"] = nl_records.load();
@@ -12743,6 +14797,15 @@ void IssueIndirectDraw(u64 ctx, u64 buffer, u64 offset, u64 site_ghidra) {
     }
 }
 
+bool IssueWorkerDraw(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3) {
+    return Vkb::TakeDrawWorker(ctx, kind, a1, a2, a3);
+}
+void HandOverTargets(u64 ctx) {
+    Vkb::NoteTargetsHandedOver(ctx);
+}
+nlohmann::json WorkerDrawStats() {
+    return {{"worker_draws", Vkb::worker_draws.load()}, {"worker_refused", Vkb::worker_refused.load()}};
+}
 void IssueIndexedDraw(u64 ctx, u64 count, u64 first, u64 site_ghidra, u64 a4, u64 a3) {
     L6Timers::Scope l6_scope{g_l6_draw_ns, g_l6_draw_n};
     // the draw a pass loop makes at its call site (return address `site_ghidra`; a4 is its fifth argument: the depth loop passes 1, the G-buffer loop 0), so the draw hook sees the same call site
@@ -12950,4 +15013,14 @@ u64 NextSeq() {
     return next_seq.load(std::memory_order_acquire);
 }
 
+} // namespace Core::NativeDraw
+
+namespace Core::NativeDraw {
+bool GraphicsLabelFence(u64 address) {
+    if (!Core::Vkb::On()) {
+        return false;
+    }
+    VkbGraphicsFence(address, 0x10, false);
+    return true;
+}
 } // namespace Core::NativeDraw

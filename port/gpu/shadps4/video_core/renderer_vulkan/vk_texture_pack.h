@@ -31,6 +31,9 @@ class StagingBufferPool;
 /// full mip chain. Sampled-only bindings of a matching image read the pack image instead; guest
 /// memory and the game files stay untouched. Settings texture_pack picks the pack (0 = off); a
 /// switch drops the loaded images, which load again on demand on a worker thread.
+/// Button icons: Xbox (issue #61) uses the same swap for two built-in pictures: the pad of the
+/// game's button hints and the Controls screen (gpu/assets/pad_xbox*.dds, in the binary), with
+/// or without a pack.
 class TexturePack {
 public:
     TexturePack(const Instance&, Scheduler&, StagingBufferPool&);
@@ -62,12 +65,22 @@ private:
         vk::Format format = vk::Format::eBc7UnormBlock; ///< BC5 for normal maps
         u64 bytes = 0;
         u32 last_used = 0; ///< `now` of the last binding; unused images are freed after a while
+        u32 retry_at = 0;  ///< `now` from which an Unloaded entry may load again (no room before)
         std::vector<std::pair<std::pair<bool, vk::ComponentMapping>, vk::UniqueImageView>> views;
     };
     void Switch(int pack);
-    void Upload(Entry& entry);
+    void Upload(Entry& entry, bool limited = true);
     void Worker(std::stop_token stop);
     void Evict();
+    /// Frees one pack image once the GPU is done with it.
+    void Free(Entry& entry);
+    /// Once a second with a pack on: how much more the pack may load (`room`), from the video
+    /// memory the driver reports free; frees the least recently used pack images when the game
+    /// needs the memory back.
+    void UpdateRoom();
+    void XboxPad();
+    vk::ImageView View(Entry& entry, const VideoCore::Image& image,
+                       const VideoCore::ImageViewInfo& info);
 
     const Instance& instance;
     Scheduler& scheduler;
@@ -76,9 +89,15 @@ private:
     u64 generation = 1;
     u64 resident_bytes = 0;
     u64 hits = 0, misses = 0, refused = 0, last_report = 0;
+    u64 room = 0;               ///< bytes the pack may still load (UpdateRoom)
+    u64 no_room = 0, shed = 0;  ///< loads put off for lack of room, images freed for the game
     const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
     u32 now = 0; ///< seconds since start, updated by Tick
     std::unordered_map<u64, std::shared_ptr<Entry>> entries;
+    /// Built-in Xbox pictures by the key of the game picture they replace; kept over pack
+    /// switches, never evicted.
+    std::unordered_map<u64, std::unique_ptr<Entry>> xbox_pads;
+    bool xbox_icons = false;
     /// Pack images only: freed ones empty whole blocks, which VMA returns to the driver (in the
     /// default pools they left holes in blocks the game still uses). Large images get their own
     /// memory, released at once.

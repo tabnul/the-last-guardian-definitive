@@ -17,12 +17,13 @@
 #include "native/native_job_gen.h"
 
 namespace Core::NativeJobGen {
-/// note 57: under the engine-to-Vulkan backend (TLG_VKB=1) the generators are off by default: the engine's own pass loops call the API, and our backend takes the
-/// calls. Each switch's own =1 / =0 still wins.
+/// note 57 turned the generators off under the engine-to-Vulkan backend (TLG_VKB=1). Engine ownership plan A6 (2026-11-28, engine-ownership-plan.md): on again by default,
+/// they replace the engine's RenderScene loops (its async jobs, the scene passes, the begin-recording, vertex cluster and emitter loops); TLG_LEGACY_ENGINE_SCENE_LOOPS=1 gives
+/// them back to the engine. Each switch's own =1 / =0 still wins.
 inline bool GeneratorsDefaultOn() {
     static const bool on = [] {
-        const char* vkb = std::getenv("TLG_VKB");
-        return !(vkb != nullptr && vkb[0] == '1');
+        const char* e = std::getenv("TLG_LEGACY_ENGINE_SCENE_LOOPS");
+        return !(e != nullptr && e[0] == '1');
     }();
     return on;
 }
@@ -53,7 +54,7 @@ const Config& Cfg() {
     static const Config config = [] {
         Config c;
         const char* e = std::getenv("TLG_JOB_GEN");
-        c.on = e != nullptr ? *e != '0' : GeneratorsDefaultOn(); // off under TLG_VKB (note 57); before: default on since 2026-10-27 (all native switches); TLG_JOB_GEN=0 turns it off
+        c.on = e != nullptr ? *e != '0' : GeneratorsDefaultOn(); // A6: on (was off under TLG_VKB since note 57); before: default on since 2026-10-27 (all native switches); TLG_JOB_GEN=0 turns it off
         return c;
     }();
     return config;

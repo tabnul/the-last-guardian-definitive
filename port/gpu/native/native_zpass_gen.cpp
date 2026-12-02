@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <set>
@@ -34,6 +35,7 @@
 #endif
 #include <windows.h>
 #endif
+#include "native/native_linux.h" // Linux side of the Windows calls (empty on Windows)
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
 #include "common/logging/log.h"
@@ -41,8 +43,35 @@
 #include "native/native_log.h"
 #include "native/native_zpass_gen.h"
 #include "native/native_job_gen.h"
+#include "native/native_render_frame.h"
+#include "native/native_pass_loops.h"
+#include "native/native_scene_prepare.h"
+#include "native/native_physics.h"
+#include "native/native_physics_delay.h"
+#include "native/native_physics_trico.h"
+#include "native/native_render_scene.h"
+#include "native/native_frame_start.h"
+#include "native/native_begin_recording.h"
+#include "native/native_post_effects.h"
+#include "native/native_readbacks.h"
+#include "native/native_animation.h"
+#include "native/native_scripts.h"
+#include "native/native_ai.h"
+#include "native/native_frame.h"
+#include "native/native_scene_prep.h"
+#include "native/native_memory.h"
+#include "native/native_loading.h"
+#include "native/native_sound.h"
+#include "native/native_world.h"
 #include "native/native_site_gen.h"
 #include "native/native_debug_server.h"
+#include "native/native_vkb_graphics.h"
+#include "native/native_vkb_stream.h"
+#include "native/shadps4/core/guest_heap.h"
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <memory>
 
 namespace Core::NativeZPassGen {
 /// note 57: under the engine-to-Vulkan backend (TLG_VKB=1) the generators are off by default: the engine's own pass loops call the API, and our backend takes the
@@ -159,13 +188,39 @@ struct Config {
     bool on{false};
     std::array<bool, 16> views{};
 };
+/// Parallel scene passes (2026-11-21, default under TLG_VKB): the shadow cascades (views 1 and 2) and the G-buffer passes are walked and drawn on worker threads
+/// (parallel-passes-research.md). The generators run only for the passes the workers take: alone (on the engine's thread) they are slower than the engine's loop
+/// (102.7 vs 110.5 fps). TLG_VKB_PAR_ZPASS=0 / TLG_VKB_PAR_GBUFFER=0 give a pass back to the engine's loop; the TLG_*_GEN switches still win when set.
+/// Engine ownership plan A5 (2026-11-28, engine-ownership-plan.md): under TLG_VKB our pass loops (forward, decals, skinning, wet, instancing, Z views 0 / 5 / 6 / 7) replace the
+/// engine's loops by default; each TLG_*_GEN=0 gives its loop back, TLG_LEGACY_ENGINE_PASS_LOOPS=1 gives all of them back.
+bool OwnPassLoopsOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_LEGACY_ENGINE_PASS_LOOPS"); return !(e != nullptr && e[0] == '1'); }();
+    return on;
+}
+bool VkbBackendOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
+bool ParZpassSwitch() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_PAR_ZPASS"); return e != nullptr ? e[0] == '1' : VkbBackendOn(); }();
+    return on;
+}
+/// The G-buffer passes on the workers: default again under TLG_VKB since 2026-11-27 (off 2026-11-23..27 for tabnul issue 130, black floors and rooms: pieces the
+/// engine's loop creates at first use were left out (PR 14: such a pass stays on the engine's thread, the learn request kept per pass list), and the heap mover's
+/// copies landed behind the worker pass (98552398: into the oldest open placeholder)). TLG_VKB_PAR_GBUFFER=0 turns it off.
+bool ParGbufferSwitch() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_PAR_GBUFFER"); return e != nullptr ? e[0] == '1' : VkbBackendOn(); }();
+    return on;
+}
 const Config& Cfg() {
     static const Config config = [] {
         Config c;
         const char* e = std::getenv("TLG_ZPASS_GEN");
-        c.on = e != nullptr ? *e != '0' : GeneratorsDefaultOn(); // off under TLG_VKB (note 57); before: default on since 2026-10-27 (the owner's play test); TLG_ZPASS_GEN=0 turns it off
+        // under TLG_VKB: on for the cascade workers (views 1 and 2); without TLG_VKB: default on since 2026-10-27 (the owner's play test); TLG_ZPASS_GEN=0 turns it off
+        c.on = e != nullptr ? *e != '0' : (GeneratorsDefaultOn() || ParZpassSwitch() || OwnPassLoopsOn());
         const char* v = std::getenv("TLG_ZPASS_GEN_VIEWS");
-        std::string list = v != nullptr && *v != 0 ? v : "0,1,2,5,6,7";
+        std::string list = v != nullptr && *v != 0 ? v : (VkbBackendOn() && !OwnPassLoopsOn() ? "1,2" : "0,1,2,5,6,7"); // A5: all Z views ours
+        std::replace(list.begin(), list.end(), '+', ','); // (R7: '+' also separates, for env lists that split at commas)
         size_t at = 0;
         while (at < list.size()) {
             const size_t comma = list.find(',', at);
@@ -208,6 +263,7 @@ struct BatchLevel {
     bool g340_set{false};
     u32 table_dwords{0};
     std::array<u64, 64> gtable{};
+    bool main_any{false}, worker_any{false}; // P1: the batch has steps the engine's thread makes / the worker makes
 };
 
 struct Step {
@@ -217,6 +273,7 @@ struct Step {
     u64 key{};
     u64 variant{};  // the variant object learned for the key
     u32 flag{};     // material + 0xd4 & 1
+    u8 lane{0};     // P1: 0 the engine's thread draws it, 1 the worker, 2 the worker draws it and the engine's thread sets its state (the pass's last primitive: the context's end state)
 };
 
 struct Plan {
@@ -230,6 +287,7 @@ struct Plan {
     std::vector<BatchLevel> batches;
     std::vector<Step> steps;
     u32 group_batches{0}, group_batches_skipped{0};
+    std::vector<u8> culled; // P1: per step, the visibility cache's answer read on the engine's thread when the pass was handed over
     bool Ok() const { return scanned && reasons.empty(); }
     void Decline(const char* reason) {
         for (const char* r : reasons) {
@@ -309,6 +367,18 @@ struct Mark {
 /// Where the generator writes: the live device context, or a private copy of it that logs every write (the verify run).
 struct Target {
     bool live{true};
+    bool worker{false}; // P1: the worker's run (a private copy of the context; lanes 1 and 2; no engine-visible side effects but its draws)
+    bool split{false};  // P1: the engine's thread's run of a handed-over pass (lanes 0 and 2's state)
+    u32 refused{0};     // P1: worker draws not drawn (fetch shader missing, a binding it cannot make)
+    bool step_failed{false}; // P1b: the worker could not make this primitive's binding (the draw is left out)
+    u8* ring{nullptr};       // P1b: the worker's block of the frame ring (taken by the engine's thread at the hand-over), for the matrices and instance data
+    u64 arena_size{0}, arena_used{0}, arena_need{0};
+    u8* rs_clone{nullptr};    // P1b: the worker's own copy of the resource set's constant buffer object (renamed per primitive, as the engine renames its own)
+    u8* group_clone{nullptr}; // P1b: the same for the instance group's buffer
+    u8* rs_stage{nullptr};    // P1b: the worker's copy of the block at renderDev + 0x3790 (the matrices go in, the whole block goes to the ring)
+    u32 rs_fail{0}, group_fail{0}, unlearned{0};
+    const std::unordered_map<u64, std::pair<u64, u64>>* moved_check{nullptr}; // P2 census: per batch, the constants' address and the vertex view's memory at the hand-over
+    u32 moved_cb{0}, moved_vb{0}, moved_checked{0};
     u8* base{nullptr};
     std::vector<u8> arena; // shadow: entries [u32 offset][u32 size][bytes]
     std::vector<Mark> marks;
@@ -402,7 +472,7 @@ void SetShader(Target& t, u32 offset, u64 object, u8 dirty_bit) {
     if (current == object) {
         return;
     }
-    if (t.live) {
+    if (t.live && !t.worker) { // (the worker's private context holds no references)
         if (current != 0) {
             auto* count = reinterpret_cast<std::atomic<s64>*>(current + 8);
             if (count->fetch_sub(1) == 1) {
@@ -610,6 +680,7 @@ struct ScanArgs {
     Plan* plan;
     u64 render_device, desc;
     const std::unordered_map<u64, TableEntry>* table;
+    bool worker{false}; // P1b: the worker's scan (the live context is the engine thread's: its shader references are not ours to release)
 };
 
 void ScanImpl(ScanArgs& args) {
@@ -639,6 +710,9 @@ void ScanImpl(ScanArgs& args) {
         plan.Decline("the engine's per draw register packet is on (renderDev + 0x8930)");
     }
     for (const u32 offset : {0x4698u, 0x4690u}) {
+        if (args.worker) {
+            break;
+        }
         if (const u64 shader = R<u64>(plan.ctx + offset); shader != 0 && R<s64>(shader + 8) <= 1) {
             plan.Decline("the context holds a shader with a single reference (releasing it destroys it)");
         }
@@ -766,6 +840,9 @@ void ScanImpl(ScanArgs& args) {
                 const u64 holder = R<u64>(views_array + u64{i} * 8);
                 level.gtable[3 + i] = holder != 0 ? R<u64>(holder + 0x28) : 0;
             }
+            if (NativePhysicsTrico::DbgViewCheckOn()) {
+                NativePhysicsTrico::DbgNoteGroup(group_inner, group_object);
+            }
             level.table_dwords = 3 + views_count;
             group_bits = (1ull << 40) | (u64(plan.indirect_mode != 0) << 32) | R<u32>(group_inner + 0x40);
         }
@@ -875,6 +952,12 @@ void CountReuse(const Target& t) {
 }
 
 void IssueDraw(Target& t, u32 kind, u64 count, u64 first, u64 a3 = 0) {
+    if (t.worker) {
+        if (!NativeDraw::IssueWorkerDraw(reinterpret_cast<u64>(t.base), kind == 0 ? 0u : 2u, count, first, a3)) {
+            ++t.refused;
+        }
+        return;
+    }
     if (t.live && CensusOn()) {
         CountReuse(t);
     }
@@ -907,8 +990,11 @@ void IssueDraw(Target& t, u32 kind, u64 count, u64 first, u64 a3 = 0) {
 }
 
 u64 HandleLookup(u64 render_device, u64 object);
+extern thread_local bool t_par_worker, t_par_lookup_failed;
 void ResourceSetStep(Target& t, u64 rd, u64 material, u64 special, bool shadow_ok);
+bool ParRealBuffers();
 bool GroupBindNative(Target& t, const BatchLevel& level);
+bool GroupBindWorker(Target& t, const BatchLevel& level);
 
 void Generate(Target& t, const Plan& plan) {
     const u64 rd = plan.render_device;
@@ -921,13 +1007,26 @@ void Generate(Target& t, const Plan& plan) {
     t.Set<u64>(0x68, 0);
     bool raster_flag = false; // bVar15: which of the two raster state objects the last primitive asked for
     for (const BatchLevel& level : plan.batches) {
+        if (t.worker && level.special != 0) {
+            ++t.refused; // P1b: the vertex modifier entry binds through the engine's own function (it reads the global device): not on the worker (none in the cascades)
+            continue;
+        }
+        if (t.split && !level.main_any) {
+            continue; // P1: the worker makes all of it
+        }
         t.batch_owner = level.batch;
         t.Set<u64>(0x580, level.value_580);
         t.batch_owner = 0;
         if (level.only_580) {
             continue;
         }
-        if (level.group) {
+        if (level.group && t.worker) {
+            if (!GroupBindWorker(t, level)) {
+                ++t.group_fail;
+                t.refused += level.step_count;
+                continue;
+            }
+        } else if (level.group) {
             if (Timed(CallId::GroupBind, [&] { return GroupBindNative(t, level); })) {
                 // done natively (the context words below the engine's function would have written, and the uploader)
             } else if (t.live) {
@@ -957,6 +1056,14 @@ void Generate(Target& t, const Plan& plan) {
         }
         for (u32 s = level.first_step; s < level.first_step + level.step_count; ++s) {
             const Step& step = plan.steps[s];
+            if (t.split && step.lane == 1) {
+                continue; // P1: the other thread's primitive
+            }
+            if (t.worker && (step.variant == 0 || R<u64>(step.variant + 8) == 0 || R<u64>(step.variant + 0x18) == 0)) {
+                ++t.unlearned; // P1b: the scan has no variant for it (first use: the engine's loop runs the next frame of this view and learns it)
+                continue;
+            }
+            t.step_failed = false;
             t.slot_material = step.material;
             if (step.flag != 0) {
                 CopyEarlyBlock(t, step.material);
@@ -992,17 +1099,37 @@ void Generate(Target& t, const Plan& plan) {
                 }
             }
             if (level.visibility) {
-                if (const u64 node = VisibilityNode(plan.visibility_owner, step.record); node != 0 && R<s32>(node + 8) == 2) {
+                if (t.split) {
+                    if (plan.culled[s] != 0) {
+                        continue; // P1: the answer read when the pass was handed over
+                    }
+                } else if (const u64 node = VisibilityNode(plan.visibility_owner, step.record); node != 0 && R<s32>(node + 8) == 2) {
                     continue; // culled by the cache: the loop leaves the primitive after its state is set, before the draw and the counters
                 }
             }
+            if (t.split && step.lane == 2) {
+                continue; // P1: the state only; the worker draws it (and the counters were added when the pass was handed over)
+            }
+            if (t.worker && t.step_failed) {
+                ++t.refused;
+                continue;
+            }
             const s32 triangles = R<s32>(step.record + 0x14);
+            if (t.live) {
+                Core::Vkb::Graphics::SetStepHint(level.batch, step.material); // R7 step B
+            }
             if (level.group) {
                 IssueDraw(t, 1, level.indirect_buffer, (u64{step.index} * 9 + plan.view_type) * 0x18);
             } else {
                 IssueDraw(t, 0, static_cast<u32>(triangles * 3), R<u32>(step.record + 0x10));
             }
             if (t.live) {
+                Core::Vkb::Graphics::ClearStepHint();
+            }
+            if (t.worker) {
+                ++t.draws; // P1b: added to the device's counters by the engine's thread at its next hand-over
+                t.triangles += triangles;
+            } else if (t.live) {
                 W<s32>(rd + 0x10, R<s32>(rd + 0x10) + 1);
                 W<s32>(rd + 0x14, R<s32>(rd + 0x14) + triangles);
             } else {
@@ -1105,7 +1232,21 @@ LeafStats& Leaf() {
     static LeafStats stats;
     return stats;
 }
+/// P2: on a pass worker the lookup takes only a texture the engine has made (RenderDev_GetGpuTexture makes a missing one: engine state of the engine's thread); else it
+/// answers 0 and notes it (the caller leaves the primitive out; the engine's thread makes the texture at its own next use)
+thread_local bool t_par_worker = false, t_par_lookup_failed = false;
 u64 HandleLookup(u64 render_device, u64 object) {
+    if (t_par_worker) {
+        if (object == 0) {
+            return 0;
+        }
+        const u64 texture = R<u64>(object + 0x38);
+        if (R<s32>(object + 0x20) != 0 || texture == 0) {
+            t_par_lookup_failed = true;
+            return 0;
+        }
+        return texture;
+    }
     return reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64)>(Global(FunctionHandleLookup))(render_device, object);
 }
 constexpr u64 GlobalObjectTable = 0x0689eed8;    // DAT_0689eed8
@@ -1152,6 +1293,7 @@ struct GPlan {
 struct GScanArgs {
     GPlan* plan;
     u64 render_device, list, args;
+    bool worker{false}; // P2: the live context's shaders are the engine thread's
 };
 
 void ScanGBuffer(GScanArgs& a) {
@@ -1171,6 +1313,9 @@ void ScanGBuffer(GScanArgs& a) {
         plan.Decline("query mode 1, 2, 5 (queries or a target switch)");
     }
     for (const u32 offset : {0x4698u, 0x4690u}) {
+        if (a.worker) {
+            break;
+        }
         if (const u64 shader = R<u64>(plan.ctx + offset); shader != 0 && R<s64>(shader + 8) <= 1) {
             plan.Decline("the context holds a shader with a single reference (releasing it destroys it)");
         }
@@ -1299,6 +1444,9 @@ void ScanGBuffer(GScanArgs& a) {
                 const u64 holder = R<u64>(views_array + u64{i} * 8);
                 gb.level.gtable[3 + i] = holder != 0 ? R<u64>(holder + 0x28) : 0;
             }
+            if (NativePhysicsTrico::DbgViewCheckOn()) {
+                NativePhysicsTrico::DbgNoteGroup(R<u64>(group + 8), group_object);
+            }
             gb.level.table_dwords = 3 + views_count;
             gb.v68_group = plan.indirect_mode == 0 ? R<u64>(rd + 0x3da8) : R<u64>(rd + 0x3d90);
         }
@@ -1391,7 +1539,13 @@ void GenerateGBuffer(Target& t, const GPlan& plan, u32 pass_flags) {
             if (level.only_580) {
                 continue;
             }
-            if (Timed(CallId::GroupBind, [&] { return GroupBindNative(t, level); })) {
+            if (t.worker && !ParRealBuffers()) {
+                if (!GroupBindWorker(t, level)) {
+                    ++t.group_fail;
+                    t.refused += level.step_count;
+                    continue;
+                }
+            } else if (Timed(CallId::GroupBind, [&] { return GroupBindNative(t, level); })) {
                 // done natively
             } else if (t.live) {
                 Timed(CallId::GroupBind, [&] { reinterpret_cast<GuestGroupBind>(Global(FunctionGroupBind))(level.inner, level.group_object, 0); });
@@ -1412,6 +1566,17 @@ void GenerateGBuffer(Target& t, const GPlan& plan, u32 pass_flags) {
             t.batch_owner = 0;
             t.Set<u64>(0x60, 0x39);
         }
+        if (t.moved_check != nullptr) { // P2 census: did the engine's thread move this batch's data after the hand-over?
+            if (const auto it = t.moved_check->find(level.batch); it != t.moved_check->end()) {
+                ++t.moved_checked;
+                const u64 obj = level.pass_object_288;
+                const u64 cb = obj != 0 ? (u64{R<u32>(obj + 0x60)} | u64{R<u32>(obj + 0x64) & 0xffu} << 32) : 0;
+                const u64 view = level.value_580;
+                const u64 vb = view != 0 && R<u64>(view + 0x30) != 0 ? R<u64>(R<u64>(view + 0x30) + 0x30) : 0;
+                t.moved_cb += cb != it->second.first;
+                t.moved_vb += vb != it->second.second;
+            }
+        }
         // FUN_01c932d0
         t.batch_owner = level.batch;
         t.Set<u64>(0x288, level.pass_object_288);
@@ -1424,6 +1589,7 @@ void GenerateGBuffer(Target& t, const GPlan& plan, u32 pass_flags) {
         }
         for (u32 s = level.first_step; s < level.first_step + level.step_count; ++s) {
             const GStep& step = plan.steps[s];
+            t.step_failed = false;
             Timed(CallId::ResourceSet, [&] { ResourceSetStep(t, rd, step.material, 0, true); });
             const bool raster = (R<u32>(step.material + 0xd4) & 0x26) != 0;
             if (raster != raster_flag) {
@@ -1440,12 +1606,19 @@ void GenerateGBuffer(Target& t, const GPlan& plan, u32 pass_flags) {
             BindMaterial(t, step.material);
             t.slot_material = 0;
             const s32 triangles = R<s32>(step.record + 0x14);
+            if (t.worker && t.step_failed) {
+                ++t.refused;
+                continue;
+            }
             if (level.group) {
                 IssueDraw(t, 1, level.indirect_buffer, u64{step.index} * 0xd8);
             } else {
                 IssueDraw(t, 0, static_cast<u32>(triangles * 3), R<u32>(step.record + 0x10));
             }
-            if (t.live) {
+            if (t.worker) {
+                ++t.draws;
+                t.triangles += triangles;
+            } else if (t.live) {
                 W<s32>(rd + 0x10, R<s32>(rd + 0x10) + 1);
                 W<s32>(rd + 0x14, R<s32>(rd + 0x14) + triangles);
             } else {
@@ -1485,7 +1658,8 @@ const GConfig& GCfg() {
     static const GConfig config = [] {
         GConfig c;
         const char* e = std::getenv("TLG_GBUFFER_GEN");
-        c.on = e != nullptr ? *e != '0' : GeneratorsDefaultOn(); // off under TLG_VKB (note 57); before: default on since 2026-10-27 (the owner's play test); TLG_GBUFFER_GEN=0 turns it off
+        // under TLG_VKB: on for the G-buffer workers; without TLG_VKB: default on since 2026-10-27 (the owner's play test); TLG_GBUFFER_GEN=0 turns it off
+        c.on = e != nullptr ? *e != '0' : (GeneratorsDefaultOn() || ParGbufferSwitch());
         return c;
     }();
     return config;
@@ -1549,13 +1723,46 @@ bool NativeResourceSetOn() {
     }();
     return on;
 }
+/// debug (TLG_VKB_PAR_REAL_BUFFERS=1, only with TLG_VKB_PAR_INLINE=1): the worker's matrices / instance data go into the engine's real buffer objects, as the serial path
+bool ParRealBuffers() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_PAR_REAL_BUFFERS"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
+/// P1b: the worker's pieces of its ring block (256 byte aligned; null when the block is used up: the caller leaves the draw out)
+constexpr u32 ParStageBytes = 4096;
+constexpr u32 ParCloneBytes = 0x200;
+u8* WorkerAlloc(Target& t, u64 size) {
+    const u64 at = (t.arena_used + 255) & ~u64{255};
+    t.arena_need = std::max(t.arena_need, at + size);
+    if (t.ring == nullptr || at + size > t.arena_size) {
+        t.arena_used = at + size;
+        return nullptr;
+    }
+    t.arena_used = at + size;
+    return t.ring + at;
+}
+/// What the context's UpdateSubresource of a dynamic buffer writes into the buffer object (the descriptor's address and size, the stamp, a new version)
+void WriteRename(u64 object, u64 address, u32 size, u32 stamp) {
+    const u64 holder = R<u64>(Global(GlobalDeviceHolder));
+    W<u32>(object + 0x2c, stamp);
+    W<u32>(object + 0x60, static_cast<u32>(address));
+    W<u32>(object + 0x64, static_cast<u32>(address >> 32) & 0xfffu | 0x100000u);
+    W<u32>(object + 0x6c, 0x20077facu);
+    W<u32>(object + 0x68, (size + 0xfu) >> 4);
+    W<s64>(object + 0x160, reinterpret_cast<std::atomic<s64>*>(holder + 0x302a0)->fetch_add(1));
+}
 void ResourceSetStep(Target& t, u64 rd, u64 material, u64 special, bool shadow_ok) {
     const u64 rd2910 = rd + 0x2910;
     const auto engine = [&] { reinterpret_cast<GuestBind>(Global(FunctionBindResources))(rd2910, reinterpret_cast<u64>(t.base), material, special); };
-    const bool native = NativeResourceSetOn() && special == 0;
+    const bool native = (NativeResourceSetOn() || t.worker) && special == 0;
     if (!native) {
         if (special != 0 && NativeResourceSetOn()) {
             RsStats().engine_special.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (t.worker) {
+            t.step_failed = true;
+            ++t.rs_fail;
+            return;
         }
         if (t.live) {
             engine();
@@ -1572,6 +1779,11 @@ void ResourceSetStep(Target& t, u64 rd, u64 material, u64 special, bool shadow_o
     const u64 buffer = R<u64>(rd2910 + 0xef0);
     if (buffer == 0 || R<s32>(buffer + 0x124) != 1 || (R<u8>(buffer + 0x188) & 4) == 0 || R<u32>(buffer + 0x180) < 112) {
         RsStats().engine_shape.fetch_add(1, std::memory_order_relaxed);
+        if (t.worker) {
+            t.step_failed = true;
+            ++t.rs_fail;
+            return;
+        }
         if (t.live) {
             engine();
         }
@@ -1609,6 +1821,12 @@ void ResourceSetStep(Target& t, u64 rd, u64 material, u64 special, bool shadow_o
         s32 expected = 1;
         lock->compare_exchange_strong(expected, 0);
     }
+    if (t.worker && t_par_lookup_failed) {
+        t_par_lookup_failed = false;
+        t.step_failed = true;
+        ++t.rs_fail;
+        return;
+    }
     const u32 mask = R<u32>(material + 0x170);
     if ((mask & 1) != 0) {
         for (u32 i = 0; i < 8; ++i) {
@@ -1621,6 +1839,26 @@ void ResourceSetStep(Target& t, u64 rd, u64 material, u64 special, bool shadow_o
         }
     }
     const u32 size = R<u32>(buffer + 0x180);
+    static const bool real_rs = [] { const char* e = std::getenv("TLG_VKB_PAR_REAL_RS"); return e != nullptr && e[0] == '1'; }(); // debug, inline only
+    if (t.worker && !ParRealBuffers() && !real_rs) {
+        // P1b: the same into the worker's own copies: its staging block, a piece of its ring block, its copy of the buffer object (the engine's thread keeps renaming the real one)
+        u8* block = size <= ParStageBytes && t.rs_clone != nullptr ? WorkerAlloc(t, size) : nullptr;
+        if (block == nullptr) {
+            t.step_failed = true;
+            ++t.rs_fail;
+            return;
+        }
+        if (n != 0) {
+            std::memcpy(t.rs_stage, matrices.data(), n * 16);
+        }
+        std::memcpy(block, t.rs_stage, size);
+        const u64 clone = reinterpret_cast<u64>(t.rs_clone);
+        WriteRename(clone, reinterpret_cast<u64>(block), size, t.Get<u32>(0x47ac));
+        t.Set<u64>(0x2e0, clone);
+        t.Set<u64>(0x360, clone);
+        RsStats().native.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
     if (t.live) {
         // UpdateSubresource on the dynamic buffer: the whole block at renderDev + 0x3790 goes to a block of the frame ring, the buffer's descriptor points at it
         if (n != 0) {
@@ -1715,6 +1953,49 @@ bool GroupBindNative(Target& t, const BatchLevel& level) {
     }
     t.Put(0x800, level.gtable.data(), level.table_dwords * 8);
     GbStats().native.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+/// P1b: FUN_01ee4e50 on the worker: the context words and the table as GroupBindNative writes them; the staged instance data goes straight into a piece of the worker's ring
+/// block and the worker's copy of the node's buffer object points at it. The uploader's double buffer and node are the engine thread's (left as they are: they only stage CPU data).
+bool GroupBindWorker(Target& t, const BatchLevel& level) {
+    const u64 uploader = R<u64>(level.group_object + 0xf0);
+    u64 buffer = 0, staged = 0, value = 0;
+    s32 staged_bytes = 0;
+    if (uploader != 0) {
+        const u64 node = R<u64>(uploader);
+        buffer = R<u64>(node + 0x10);
+        const s32 index = R<s32>(uploader + 0x28);
+        value = R<u64>(uploader + 0x18 + static_cast<u64>(index & 1) * 8);
+        staged = R<u64>(uploader + 8);
+        staged_bytes = R<s32>(uploader + 0x10);
+        if ((index != 0 && index != 1) || buffer == 0 || R<s32>(buffer + 0x124) != 1 || (R<u8>(buffer + 0x188) & 4) == 0 || R<u32>(buffer + 0x180) == 0 || staged_bytes < 0 ||
+            level.g340 != buffer || t.group_clone == nullptr) {
+            return false;
+        }
+    }
+    t.Set<u64>(0x70, level.g70);
+    t.Set<u64>(0x78, level.g78);
+    t.Set<u32>(0x170, level.g170);
+    t.Set<u32>(0x174, level.g174);
+    t.Set<u64>(0x1f0, 0);
+    if (uploader != 0) {
+        const u32 size = R<u32>(buffer + 0x180);
+        u8* block = WorkerAlloc(t, size);
+        if (block == nullptr) {
+            return false;
+        }
+        const u32 from_staged = std::min<u32>(static_cast<u32>(staged_bytes), size);
+        std::memcpy(block, reinterpret_cast<const void*>(staged), from_staged);
+        if (from_staged < size && value != 0) {
+            std::memcpy(block + from_staged, reinterpret_cast<const void*>(value + from_staged), size - from_staged); // (the rest of the engine's half, as its copy takes it)
+        }
+        std::memcpy(t.group_clone, reinterpret_cast<const void*>(buffer), ParCloneBytes);
+        const u64 clone = reinterpret_cast<u64>(t.group_clone);
+        WriteRename(clone, reinterpret_cast<u64>(block), size, t.Get<u32>(0x47ac));
+        t.Set<u64>(0x340, clone);
+    }
+    t.Put(0x800, level.gtable.data(), level.table_dwords * 8);
     return true;
 }
 
@@ -2123,7 +2404,7 @@ const FConfig& FCfg() {
     static const FConfig config = [] {
         FConfig c;
         const char* e = std::getenv("TLG_FORWARD_GEN");
-        c.on = e != nullptr ? *e != '0' : GeneratorsDefaultOn(); // off under TLG_VKB (note 57); before: default on since 2026-10-27 (the owner's play test); TLG_FORWARD_GEN=0 turns it off
+        c.on = e != nullptr ? *e != '0' : (GeneratorsDefaultOn() || OwnPassLoopsOn()); // A5: on under TLG_VKB again (was off since note 57); TLG_FORWARD_GEN=0 turns it off
         return c;
     }();
     return config;
@@ -2602,7 +2883,7 @@ const DConfig& DCfg() {
     static const DConfig config = [] {
         DConfig c;
         const char* e = std::getenv("TLG_DECAL_GEN");
-        c.on = e != nullptr ? *e != '0' : GeneratorsDefaultOn(); // off under TLG_VKB (note 57); before: default on since 2026-10-27 (the owner's play test); TLG_DECAL_GEN=0 turns it off
+        c.on = e != nullptr ? *e != '0' : (GeneratorsDefaultOn() || OwnPassLoopsOn()); // A5: on under TLG_VKB again (was off since note 57); TLG_DECAL_GEN=0 turns it off
         return c;
     }();
     return config;
@@ -3226,7 +3507,7 @@ const SConfig& SCfg() {
     static const SConfig config = [] {
         SConfig c;
         const char* e = std::getenv("TLG_SKIN_GEN");
-        c.on = e != nullptr ? *e != '0' : GeneratorsDefaultOn(); // off under TLG_VKB (note 57); before: default on since 2026-10-27 (the owner's play test); TLG_SKIN_GEN=0 turns it off
+        c.on = e != nullptr ? *e != '0' : (GeneratorsDefaultOn() || OwnPassLoopsOn()); // A5: on under TLG_VKB again (was off since note 57); TLG_SKIN_GEN=0 turns it off
         return c;
     }();
     return config;
@@ -3836,10 +4117,10 @@ void GenerateWet(Target& t, const WetPlan& p) {
                     }
                     wet_dispatches[3].fetch_add(1, std::memory_order_relaxed);
                     vcall(0x88, R<u64>(rd_s + 0x20), R<u64>(rd_c + 0x20), 0, 0, 0);
-                    u64 mapped = 0;
-                    const u64 status = reinterpret_cast<Virtual>(R<u64>(R<u64>(ctx) + 0x90))(ctx, R<u64>(rd_s + 0x20), 0, 1, 0, reinterpret_cast<u64>(&mapped), 0);
+                    u64 mapped[2] = {}; // the engine's mapped-subresource record is 16 bytes (pointer, row pitch, depth pitch)
+                    const u64 status = reinterpret_cast<Virtual>(R<u64>(R<u64>(ctx) + 0x90))(ctx, R<u64>(rd_s + 0x20), 0, 1, 0, reinterpret_cast<u64>(mapped), 0);
                     if (static_cast<s32>(status) >= 0) {
-                        std::memcpy(reinterpret_cast<void*>(destination), reinterpret_cast<const void*>(mapped), u64{dwords} << 2);
+                        std::memcpy(reinterpret_cast<void*>(destination), reinterpret_cast<const void*>(mapped[0]), u64{dwords} << 2);
                         vcall(0xc8, R<u64>(rd_s + 0x20), 0, 0, 0, 0);
                     }
                 }
@@ -3872,7 +4153,7 @@ const WConfig& WCfg() {
     static const WConfig config = [] {
         WConfig c;
         const char* e = std::getenv("TLG_WET_GEN");
-        c.on = e != nullptr ? *e != '0' : GeneratorsDefaultOn(); // off under TLG_VKB (note 57); before: default on since 2026-10-27 (the owner's play test); TLG_WET_GEN=0 turns it off
+        c.on = e != nullptr ? *e != '0' : (GeneratorsDefaultOn() || OwnPassLoopsOn()); // A5: on under TLG_VKB again (was off since note 57); TLG_WET_GEN=0 turns it off
         return c;
     }();
     return config;
@@ -3956,6 +4237,13 @@ void ScanInst(InstScanArgs& a) {
         }
         const u32 flags = R<u32>(sys + 0x40);
         const u64 rd = R<u64>(sys + 0x38);
+        if (NativePhysicsTrico::DbgViewCheckOn()) {
+            NativePhysicsTrico::DbgInstNote(sys, (flags & 0x40000000u) != 0 ? "B4 scan sees the mark (declines: the engine loop refreshes)" : "B4 scan visits");
+        }
+        if (NativePhysicsTrico::InstPendingClaimed(sys)) {
+            p.Decline("a system with a source change published after the refresh claimed its mark (TLG_INST_CLAIM)");
+            return;
+        }
         if (static_cast<s32>(flags) < 0 || rd == 0 || (flags & 0x40000000u) != 0) {
             p.Decline("a system's render object is not ready (the loop creates or rebuilds it)");
             return;
@@ -4319,7 +4607,7 @@ const IConfig& ICfg() {
     static const IConfig config = [] {
         IConfig c;
         const char* e = std::getenv("TLG_INST_GEN");
-        c.on = e != nullptr ? *e != '0' : GeneratorsDefaultOn(); // off under TLG_VKB (note 57); before: default on since 2026-10-27 (the owner's play test); TLG_INST_GEN=0 turns it off
+        c.on = e != nullptr ? *e != '0' : (GeneratorsDefaultOn() || OwnPassLoopsOn()); // A5: on under TLG_VKB again (was off since note 57); TLG_INST_GEN=0 turns it off
         return c;
     }();
     return config;
@@ -4346,12 +4634,1115 @@ bool Enabled() {
 
 
 
+// note 107 census (debug, TLG_VKB_ZPASS_CENSUS=1, from the Z pass hook): the generator's scan, read only and guarded, on the pass about to run (nothing is generated; the engine's loop
+// draws). Counts, per view type and pass kind, the primitives of each batch shape (plain, instance group, vertex modifier entry, visibility cache), the pass-level reasons the
+// generator gives up for, and the draws and time of the engine's loop that follows (the caller passes them). What a direct path for one ordinary batch shape could take.
+namespace {
+struct ZCensusRow {
+    u64 passes{}, ns{}, draws{}, steps_plain{}, steps_group{}, steps_modifier{}, steps_visibility{}, batches{}, group_batches{}, only_580{};
+    std::map<std::string, u64> reasons;
+};
+std::mutex zc_mutex;
+std::map<u64, ZCensusRow> zc_rows; // (view type << 32) | pass kind
+std::atomic<u64> zc_calls{0};
+const std::unordered_map<u64, TableEntry> zc_empty_table;
+} // namespace
+
+bool ZPassCensusOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_ZPASS_CENSUS"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
+
+void ZPassCensus(u64 render_device, u64 desc, const std::function<std::pair<u64, u64>()>& run) {
+    Plan plan;
+    ScanArgs args{&plan, render_device, desc, &zc_empty_table};
+    const bool scanned = NativeDraw::GuardedCall([](void* p) { ScanImpl(*static_cast<ScanArgs*>(p)); }, &args); // before the loop: what it is about to draw
+    const auto [draws, ns] = run();
+    std::scoped_lock lock{zc_mutex};
+    ZCensusRow& row = zc_rows[(u64{plan.view_type} << 32) | plan.kind];
+    ++row.passes;
+    row.ns += ns;
+    row.draws += draws;
+    if (!scanned) {
+        ++row.reasons["scan faulted"];
+    }
+    for (const char* r : plan.reasons) {
+        const std::string reason{r};
+        if (reason.find("variant") == std::string::npos) { // (the census has no learned variants: every step says so)
+            ++row.reasons[reason];
+        }
+    }
+    row.batches += plan.batches.size();
+    for (const BatchLevel& level : plan.batches) {
+        row.group_batches += level.group ? 1 : 0;
+        row.only_580 += level.only_580 ? 1 : 0;
+        u64& bucket = level.group ? row.steps_group : level.special != 0 ? row.steps_modifier : level.visibility ? row.steps_visibility : row.steps_plain;
+        bucket += level.step_count;
+    }
+    if ((zc_calls.fetch_add(1, std::memory_order_relaxed) & 63) == 0) {
+        nlohmann::json out = nlohmann::json::object();
+        for (const auto& [key, r] : zc_rows) {
+            nlohmann::json j = {{"passes", r.passes}, {"ms", static_cast<double>(r.ns) / 1e6}, {"engine_draws", r.draws}, {"batches", r.batches}, {"group_batches", r.group_batches},
+                                {"only_580_batches", r.only_580}, {"steps_plain", r.steps_plain}, {"steps_instance_group", r.steps_group}, {"steps_vertex_modifier", r.steps_modifier},
+                                {"steps_visibility", r.steps_visibility}, {"pass_reasons", r.reasons}};
+            out[fmt::format("view{}_kind{}", key >> 32, key & 0xffffffffull)] = std::move(j);
+        }
+        DebugServer::Publish("zpass_census", std::move(out));
+    }
+}
+
+
+// ------------------------------------------------------------------------------------------------------------------------------- R7 research census
+// Scene on the GPU R7 census (debug, TLG_VKB_R7_CENSUS=1, shadow cascades = Z pass views 1, 2): before the engine's loop runs, the generator's scan predicts each draw
+// (in order: the batch's vertex view = ctx + 0x580, its table = ctx + 0x6c0 + 8 j, the per-object constant buffer = ctx + 0x288, the index view = ctx + 0x58, the material's
+// constant slot = ctx + 0x290, count / first index); each draw the engine then makes is compared field by field. And: does one (engine variant, raster flag, view) always come
+// to the same pipeline variant and fixed state of ours? What a submitter that writes rows from the scan's data, without the engine's context, relies on.
+namespace {
+struct Prediction {
+    u64 record{}, material{}, srv0{}, cb1{}, index_view{}, cb2{};
+    u32 count{}, first{}, view{}, ntable{};
+    bool group{};
+    std::array<std::pair<u32, u64>, 16> table{};
+};
+thread_local std::vector<Prediction> t_pred;
+thread_local size_t t_pred_at = 0;
+thread_local bool t_pred_on = false;
+struct R7Stats {
+    std::atomic<u64> passes{0}, scan_faults{0}, predicted{0}, drawn{0}, extra{0}, missing{0}, kind_diff{0}, srv0_diff{0}, table_diff{0}, cb1_diff{0}, index_diff{0}, cb2_diff{0},
+        args_diff{0}, all_equal{0}, map_keys{0}, map_ambiguous{0}, map_checked{0}, map_variant_diff{0}, map_fixed_diff{0}, cb2_same_at_draw{0}, record_key_ambiguous{0}, record_keys{0};
+};
+R7Stats r7;
+std::mutex r7_map_mutex;
+std::unordered_map<u64, std::pair<const void*, const void*>> r7_map; // (engine variant, raster flag, view) -> (our variant, our fixed state)
+u64 MaterialSlot(u64 material) {
+    const u64 object = R<u64>(material + 0x38);
+    const u64 index = (R<u64>(object + 0x440) & 0xffffffffull) * 0xb0;
+    return R<u64>(object + 0xc0 + index);
+}
+} // namespace
+
+u32 R7FixedBytes = 0; // the size of our fixed state (set by the backend)
+void R7SetFixedBytes(u32 bytes) {
+    R7FixedBytes = bytes;
+}
+bool R7CensusOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_R7_CENSUS"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
+
+void R7Predict(u64 render_device, u64 desc) {
+    t_pred.clear();
+    t_pred_at = 0;
+    t_pred_on = false;
+    Plan plan;
+    ScanArgs args{&plan, render_device, desc, &zc_empty_table};
+    r7.passes.fetch_add(1, std::memory_order_relaxed);
+    if (!NativeDraw::GuardedCall([](void* p) { ScanImpl(*static_cast<ScanArgs*>(p)); }, &args)) {
+        r7.scan_faults.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    struct BuildArgs {
+        Plan* plan;
+    } build{&plan};
+    const bool ok = NativeDraw::GuardedCall([](void* p) {
+        Plan& pl = *static_cast<BuildArgs*>(p)->plan;
+        for (const BatchLevel& level : pl.batches) {
+            if (level.only_580) {
+                continue;
+            }
+            for (u32 s = level.first_step; s < level.first_step + level.step_count; ++s) {
+                const Step& step = pl.steps[s];
+                if (level.visibility) {
+                    if (const u64 node = VisibilityNode(pl.visibility_owner, step.record); node != 0 && R<s32>(node + 8) == 2) {
+                        continue; // culled: the loop sets the state and draws nothing
+                    }
+                }
+                Prediction pr;
+                pr.record = step.record;
+                pr.material = step.material;
+                pr.srv0 = level.value_580;
+                pr.cb1 = level.pass_object_288;
+                pr.index_view = level.view_58;
+                pr.cb2 = MaterialSlot(step.material);
+                pr.count = static_cast<u32>(R<s32>(step.record + 0x14) * 3);
+                pr.first = R<u32>(step.record + 0x10);
+                pr.view = pl.view_type;
+                pr.group = level.group;
+                pr.ntable = level.table_count;
+                for (u32 i = 0; i < level.table_count; ++i) {
+                    pr.table[i] = level.table[i];
+                }
+                t_pred.push_back(pr);
+            }
+        }
+    }, &build);
+    if (!ok) {
+        r7.scan_faults.fetch_add(1, std::memory_order_relaxed);
+        t_pred.clear();
+        return;
+    }
+    r7.predicted.fetch_add(t_pred.size(), std::memory_order_relaxed);
+    t_pred_on = true;
+}
+
+void R7Check(u64 ctx, u32 kind, u64 a1, u64 a2, const void* our_variant, const void* our_fixed) {
+    if (!t_pred_on) {
+        return;
+    }
+    r7.drawn.fetch_add(1, std::memory_order_relaxed);
+    if (t_pred_at >= t_pred.size()) {
+        r7.extra.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    const Prediction& p = t_pred[t_pred_at++];
+    bool all = true;
+    const auto diff = [&](bool d, std::atomic<u64>& counter) {
+        if (d) {
+            counter.fetch_add(1, std::memory_order_relaxed);
+            all = false;
+        }
+    };
+    diff(kind != (p.group ? 1u : 0u) && kind != (p.group ? 2u : 0u), r7.kind_diff);
+    diff(R<u64>(ctx + 0x580) != p.srv0, r7.srv0_diff);
+    bool table_same = true;
+    for (u32 i = 0; i < p.ntable; ++i) {
+        table_same = table_same && R<u64>(ctx + 0x6c0 + p.table[i].first * 8) == p.table[i].second;
+    }
+    diff(!table_same, r7.table_diff);
+    diff(R<u64>(ctx + 0x288) != p.cb1, r7.cb1_diff);
+    diff(R<u64>(ctx + 0x58) != p.index_view, r7.index_diff);
+    diff(R<u64>(ctx + 0x290) != p.cb2, r7.cb2_diff);
+    if (R<u64>(ctx + 0x290) != p.cb2 && R<u64>(ctx + 0x290) == MaterialSlot(p.material)) {
+        r7.cb2_same_at_draw.fetch_add(1, std::memory_order_relaxed); // the material's slot word changed between the scan and the draw (read at draw time it is the same)
+    }
+    if (R<u64>(ctx + 0x290) != p.cb2 && R<u64>(ctx + 0x290) != MaterialSlot(p.material)) {
+        static std::atomic<u32> shown{0};
+        if (shown.fetch_add(1, std::memory_order_relaxed) < 8) {
+            const u64 object = R<u64>(p.material + 0x38);
+            LOG_WARNING(Render_Vulkan, "R7 census cb2: material {:#x} kind {:#x} flags d4 {:#x} d5 {:#x} object {:#x} index word {:#x}: predicted {:#x}, ctx 0x290 {:#x} 0x298 {:#x} 0x310 {:#x}",
+                        p.material, R<u64>(p.material + 0x18), R<u32>(p.material + 0xd4), R<u8>(p.material + 0xd5), object, R<u64>(object + 0x440), p.cb2,
+                        R<u64>(ctx + 0x290), R<u64>(ctx + 0x298), R<u64>(ctx + 0x310));
+        }
+    }
+    if (!p.group) {
+        diff(static_cast<u32>(a1) != p.count || static_cast<u32>(a2) != p.first, r7.args_diff);
+    }
+    if (all) {
+        r7.all_equal.fetch_add(1, std::memory_order_relaxed);
+    }
+    // the pipeline map
+    const u64 data = R<u64>(p.record + 0x28);
+    const u64 engine_variant = data != 0 ? R<u64>(data + 0x48) : 0;
+    const bool raster = (R<u32>(p.material + 0xd4) & 0x2e) != 0;
+    const u64 key = engine_variant ^ (u64{raster} << 60) ^ (u64{p.view} << 61) ^ (u64{p.group} << 63);
+    std::scoped_lock lock{r7_map_mutex};
+    {
+        static std::unordered_map<u64, std::pair<const void*, const void*>> by_record;
+        const u64 rkey = p.record ^ (u64{p.view} << 61) ^ (u64{p.group} << 63) ^ (u64{raster} << 60);
+        auto [rit, rfresh] = by_record.try_emplace(rkey, our_variant, our_fixed);
+        if (rfresh) {
+            r7.record_keys.fetch_add(1, std::memory_order_relaxed);
+        } else if (rit->second.first != our_variant || rit->second.second != our_fixed) {
+            r7.record_key_ambiguous.fetch_add(1, std::memory_order_relaxed);
+            rit->second = {our_variant, our_fixed};
+        }
+    }
+    r7.map_checked.fetch_add(1, std::memory_order_relaxed);
+    auto [it, fresh] = r7_map.try_emplace(key, our_variant, our_fixed);
+    if (fresh) {
+        r7.map_keys.fetch_add(1, std::memory_order_relaxed);
+    } else if (it->second.first != our_variant || it->second.second != our_fixed) {
+        r7.map_ambiguous.fetch_add(1, std::memory_order_relaxed);
+        if (it->second.first != our_variant) {
+            r7.map_variant_diff.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (it->second.second != our_fixed) {
+            r7.map_fixed_diff.fetch_add(1, std::memory_order_relaxed);
+            static std::atomic<u32> shown{0};
+            if (shown.fetch_add(1, std::memory_order_relaxed) < 6) {
+                // which bytes of the interned fixed state differ (offset ranges)
+                const u8* x = static_cast<const u8*>(it->second.second);
+                const u8* y = static_cast<const u8*>(our_fixed);
+                std::string where;
+                u32 shown_ranges = 0;
+                for (u32 i = 0; i < R7FixedBytes && shown_ranges < 12; ++i) {
+                    if (x[i] != y[i]) {
+                        u32 j = i;
+                        while (j + 1 < R7FixedBytes && x[j + 1] != y[j + 1]) {
+                            ++j;
+                        }
+                        where += fmt::format(" +{:#x}..{:#x}", i, j);
+                        i = j;
+                        ++shown_ranges;
+                    }
+                }
+                LOG_WARNING(Render_Vulkan, "R7 census fixed differs: view {} raster {} group {} engine variant {:#x}: bytes{}", p.view, raster ? 1 : 0, p.group ? 1 : 0, engine_variant, where);
+            }
+        }
+        it->second = {our_variant, our_fixed};
+    }
+}
+
+void R7Finish() {
+    if (t_pred_on && t_pred_at < t_pred.size()) {
+        r7.missing.fetch_add(t_pred.size() - t_pred_at, std::memory_order_relaxed);
+    }
+    t_pred_on = false;
+    static std::atomic<u32> n{0};
+    if ((n.fetch_add(1, std::memory_order_relaxed) & 15) == 0) {
+        DebugServer::Publish("r7_census", {{"passes", r7.passes.load()}, {"scan_faults", r7.scan_faults.load()}, {"predicted", r7.predicted.load()}, {"drawn", r7.drawn.load()},
+                                           {"extra_draws", r7.extra.load()}, {"missing_draws", r7.missing.load()}, {"all_fields_equal", r7.all_equal.load()},
+                                           {"diff_kind", r7.kind_diff.load()}, {"diff_srv0", r7.srv0_diff.load()}, {"diff_table", r7.table_diff.load()},
+                                           {"diff_cb1", r7.cb1_diff.load()}, {"diff_index_view", r7.index_diff.load()}, {"diff_cb2", r7.cb2_diff.load()},
+                                           {"diff_args", r7.args_diff.load()}, {"map_keys", r7.map_keys.load()}, {"map_ambiguous", r7.map_ambiguous.load()},
+                                           {"map_checked", r7.map_checked.load()}, {"map_variant_diff", r7.map_variant_diff.load()}, {"map_fixed_diff", r7.map_fixed_diff.load()}, {"cb2_same_at_draw", r7.cb2_same_at_draw.load()}, {"record_keys", r7.record_keys.load()}, {"record_key_ambiguous", r7.record_key_ambiguous.load()}});
+    }
+}
+
+// ------------------------------------------------------------------------------------------------------------------------------- P1: parallel passes
+// TLG_VKB_PAR_ZPASS=1 (experiment, branch experimental-native-passes; with TLG_ZPASS_GEN=1 TLG_ZPASS_GEN_VIEWS=1+2): a shadow cascade pass (Z pass, view types 1 and 2) runs on a
+// worker thread. The engine's thread only copies the device context (the pass's start state), makes the context's end state (the loop's prologue and epilogue words: what the next
+// pass relies on), adds the counters of the worker's earlier passes, takes a block of the frame ring for the worker, puts a placeholder into our stream (Stream::OpenSplice) and
+// returns. The worker scans the pass, writes it into its private context copy and draws from it: its jobs fill the placeholder; the resolver waits there, so the GPU order is the
+// API order. The per-primitive matrices (FUN_01c92f30) and the instance data (FUN_01ee4e50) go into the worker's own copies of the engine's buffer objects and its ring block
+// (the engine's thread keeps renaming the real ones for its own passes). What the scan cannot take yet (a variant not learned, mesh render data or a visibility cache entry not
+// made: the engine's loop makes them at first use) is left out of this frame's pass and the next pass of that view runs on the engine's thread (the loop, and the generator learns).
+// Another reason the scan declines switches the view back to the engine's thread for good.
+namespace {
+bool ParOn() { // default on under TLG_VKB since 2026-11-21 (owner play: heaviest and spears saves); TLG_VKB_PAR_ZPASS=0: the engine's loop
+    return ParZpassSwitch();
+}
+std::atomic<u64> c_par_group_publish{0}; // P2: instance group binds made on the engine's thread at hand-overs
+constexpr size_t ParCtxBytes = 0x13100; // the device context's words our draw path reads (the highest: + 0x130e8)
+constexpr u32 ParSlots = 4;
+// the render device's words the worker reads (the highest: the visibility lists at + 0x10988, 0x18 each, list index at + 0x10978): copied at the hand-over like the context.
+// The worker used to read the live render device after the engine's thread had moved on to its next pass (a cascade drawn with the next pass's setup: the sun's shadow
+// map wrong for a frame or two, owner play 2026-11-21)
+constexpr size_t ParRdBytes = 0x11000;
+constexpr u32 ParRdMaxList = static_cast<u32>((ParRdBytes - 0x10988) / 0x18) - 1;
+constexpr u64 ParArenaMin = 64 << 10, ParArenaMax = 2 << 20;
+struct ParTask {
+    u64 rd{}, desc{};
+    u32 kind{0}; // 0 a shadow cascade (Z pass), 1 a G-buffer pass
+    u64 mode{}, list{}, args{}, flags{}, query_mode{};
+    u32 view{}, slot{};
+    std::shared_ptr<std::unordered_map<u64, std::pair<u64, u64>>> moved; // P2 census (TLG_VKB_PAR_MOVED=1)
+    u64 v_b60{0}; // P2: the G-buffer pass's texture at ctx + 0xb60, looked up on the engine's thread (RenderDev_GetGpuTexture refreshes this texture at each lookup)
+    Core::Vkb::Stream::Splice* splice{};
+    u8* arena{};
+    u64 arena_size{};
+};
+struct ParState {
+    std::mutex m;
+    std::condition_variable cv;
+    std::deque<ParTask> tasks;
+    std::array<std::vector<u8>, ParSlots> snapshots;
+    std::array<std::vector<u8>, ParSlots> rd_snapshots; ///< the render device at the hand-over (ParRdBytes)
+    std::array<std::array<u8, 0x200>, ParSlots> rs_objects{}; ///< the resource set's buffer object at the hand-over
+    std::array<u32, ParSlots> rs_stage_bytes{};
+    // the pass's draw list as the hand-over left it: the engine may rebuild or reuse the list once its loop has returned (a cascade scanned late missed 34 or 58 casters:
+    // the sun's shadow map wrong for two frames, owner play 2026-11-21). desc (0x40 bytes) -> list header (0x20) -> the batch pointer array, copied; the batches are the
+    // engine's objects (read in place)
+    struct ListCopy {
+        std::array<u8, 0x40> desc{};
+        std::array<u8, 0x20> list{};
+        std::vector<u64> batches;
+        u64 live_list{}; ///< the engine's list (census: changed by the time the worker reads it?)
+    };
+    std::array<ListCopy, ParSlots> lists;
+    // the constant buffers bound in the context at the hand-over, frozen: the draw path reads a constant buffer's data address from its engine object (+ 0x60) at the draw,
+    // and the engine's thread renames the same object for its next pass (both sun cascades drawn with one cascade's view constants, owner play 2026-11-21, spears).
+    // Per slot: up to ParCbClones copies of engine buffer objects in the game heap (the backend tells engine objects by address)
+    static constexpr u32 ParCbClones = 80;
+    std::array<u8*, ParSlots> cb_clones{};
+    std::atomic<u64> cbs_frozen{0};
+    std::atomic<u64> list_changed{0}, list_checked{0};
+    std::array<std::atomic<bool>, ParSlots> busy{};
+    std::array<std::atomic<bool>, 16> serial_next{}, view_off{};
+    // issue 130 (floors): a G-buffer frame has several passes, all on view 15, so one per-view "run the engine's loop next" flag was taken by whichever pass came next
+    // and the pass that needed the loop (to create its variants / render data) never got it: its pieces stayed out for good (s17_SentinelTower roof floors). The request
+    // is kept per pass (the engine's list header) instead; g_held counts passes the engine's thread kept (pieces to learn found before the hand-over)
+    std::mutex g_serial_mutex;
+    std::vector<u64> g_serial;
+    std::atomic<u64> g_held{0}, g_learn_asked{0};
+    std::array<std::atomic<u64>, 16> need{};
+    std::atomic<s64> pend_draws{0}, pend_triangles{0};
+    std::atomic<u64> calls{0}, passes{0}, no_slot{0}, copy_faults{0}, scan_faults{0}, worker_faults{0}, learn_frames{0}, views_off{0};
+    std::atomic<u64> steps{0}, drawn{0}, refused{0}, unlearned{0}, rs_fail{0}, group_fail{0}, arena_short{0}, worker_ns{0};
+    std::atomic<u64> moved_checked{0}, moved_cb{0}, moved_vb{0};
+    std::mutex reasons_mutex;
+    std::map<std::string, u64> reasons;
+    struct WorkerMem {
+        std::vector<u8> rs_clone = std::vector<u8>(0x200), group_clone = std::vector<u8>(0x200), rs_stage = std::vector<u8>(4096);
+        // the copies of engine buffer objects live in the game's heap: our backend tells engine objects from anything else by address (IsHeapPointer; ObjectClass of
+        // anything else is "not an engine object", which picks another pipeline and leaves the slot unbound)
+        u8* rs_object{nullptr};
+        u8* group_object{nullptr};
+    };
+    std::array<WorkerMem, 4> mem; // per worker thread
+    bool started{false};
+};
+ParState& PS() {
+    static ParState state;
+    return state;
+}
+bool ParGOn() { // P2: the G-buffer passes on the workers too; default under TLG_VKB again since 2026-11-27, TLG_VKB_PAR_GBUFFER=0: off
+    return ParGbufferSwitch();
+}
+constexpr u32 ParGView = 15; // the G-buffer's entry in the per-view switches
+bool Learnable(const char* reason) {
+    for (const char* prefix : {"mesh render data not created yet", "variant key not learned yet", "visibility cache entry missing", "second render data not created yet",
+                               "primitive without a cached variant"}) {
+        if (std::strncmp(reason, prefix, std::strlen(prefix)) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+u32 ParWorkers() { // TLG_VKB_PAR_WORKERS (1 to 4, default 2 since 2026-11-21: shadows alone gained nothing from 2, 121.0 vs 124.3; with the G-buffer passes 2 is the played set)
+    static const u32 n = [] { const char* e = std::getenv("TLG_VKB_PAR_WORKERS"); return e != nullptr ? std::clamp<u32>(static_cast<u32>(std::atoi(e)), 1, 4) : 2u; }();
+    return n;
+}
+void ParTarget(Target& t, const ParTask& task, u32 index) {
+    ParState& ps = PS();
+    t.live = true;
+    t.worker = true;
+    t.base = ps.snapshots[task.slot].data();
+    t.ring = task.arena;
+    t.arena_size = task.arena_size;
+    t.rs_clone = ps.mem[index].rs_object != nullptr ? ps.mem[index].rs_object : ps.mem[index].rs_clone.data();
+    t.group_clone = ps.mem[index].group_object != nullptr ? ps.mem[index].group_object : ps.mem[index].group_clone.data();
+    t.rs_stage = ps.mem[index].rs_stage.data();
+}
+void ParAskLoopFor(u64 list) { // the G-buffer pass with this list runs the engine's loop at its next hand-over
+    ParState& ps = PS();
+    std::scoped_lock lock{ps.g_serial_mutex};
+    if (std::find(ps.g_serial.begin(), ps.g_serial.end(), list) == ps.g_serial.end() && ps.g_serial.size() < 64) {
+        ps.g_serial.push_back(list);
+    }
+    ps.g_learn_asked.fetch_add(1, std::memory_order_relaxed);
+}
+bool ParTakeLoopFor(u64 list) {
+    ParState& ps = PS();
+    std::scoped_lock lock{ps.g_serial_mutex};
+    if (const auto it = std::find(ps.g_serial.begin(), ps.g_serial.end(), list); it != ps.g_serial.end()) {
+        ps.g_serial.erase(it);
+        return true;
+    }
+    return false;
+}
+void ParReasons(const std::vector<const char*>& reasons, u32 view, u64 g_list = 0) {
+    ParState& ps = PS();
+    bool learn = false, off = false;
+    for (const char* r : reasons) {
+        (Learnable(r) ? learn : off) = true;
+        std::scoped_lock lock{ps.reasons_mutex};
+        ++ps.reasons[r];
+    }
+    if (off) {
+        ps.view_off[view].store(true, std::memory_order_relaxed);
+        ps.views_off.fetch_add(1, std::memory_order_relaxed);
+    } else if (learn) {
+        if (g_list != 0) {
+            ParAskLoopFor(g_list);
+        } else {
+            ps.serial_next[view].store(true, std::memory_order_relaxed);
+        }
+        ps.learn_frames.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+void ParDone(const Target& t, const ParTask& task, u64 steps) {
+    ParState& ps = PS();
+    ps.pend_draws.fetch_add(t.draws, std::memory_order_relaxed);
+    ps.pend_triangles.fetch_add(t.triangles, std::memory_order_relaxed);
+    ps.need[task.view].store(t.arena_need, std::memory_order_relaxed);
+    if (t.arena_need > t.arena_size) {
+        ps.arena_short.fetch_add(1, std::memory_order_relaxed);
+    }
+    ps.steps.fetch_add(steps, std::memory_order_relaxed);
+    ps.drawn.fetch_add(static_cast<u64>(t.draws), std::memory_order_relaxed);
+    ps.refused.fetch_add(t.refused, std::memory_order_relaxed);
+    ps.unlearned.fetch_add(t.unlearned, std::memory_order_relaxed);
+    ps.rs_fail.fetch_add(t.rs_fail, std::memory_order_relaxed);
+    ps.group_fail.fetch_add(t.group_fail, std::memory_order_relaxed);
+}
+u64 ParListFor(u32 slot, bool desc);
+void ParWorkG(ParTask& task, u32 index) {
+    ParState& ps = PS();
+    GPlan plan;
+    plan.mode = static_cast<u32>(task.mode);
+    plan.flags = static_cast<u32>(task.flags);
+    plan.query_mode = static_cast<u32>(task.query_mode);
+    const u64 rd = reinterpret_cast<u64>(ps.rd_snapshots[task.slot].data()); // the render device as the hand-over left it
+    GScanArgs scan_args{&plan, rd, ParListFor(task.slot, false), task.args, true};
+    if (!NativeDraw::GuardedCall([](void* p) { ScanGBuffer(*static_cast<GScanArgs*>(p)); }, &scan_args)) {
+        plan.scanned = false;
+    }
+    t_par_lookup_failed = false;
+    plan.v_b60 = task.v_b60;
+    if (!plan.scanned) {
+        ps.scan_faults.fetch_add(1, std::memory_order_relaxed);
+        ParAskLoopFor(task.list);
+        return;
+    }
+    ParReasons(plan.reasons, ParGView, task.list);
+    struct Args {
+        Target t;
+        const GPlan* plan;
+        u64 rd;
+        const u8* rs_object;
+    } args{};
+    ParTarget(args.t, task, index);
+    args.t.moved_check = task.moved.get();
+    args.plan = &plan;
+    args.rd = rd;
+    args.rs_object = ps.rs_objects[task.slot].data();
+    if (!NativeDraw::GuardedCall(
+            [](void* p) {
+                auto* a = static_cast<Args*>(p);
+                const u64 rs_buffer = R<u64>(a->rd + 0x2910 + 0xef0);
+                if (rs_buffer != 0) {
+                    std::memcpy(a->t.rs_clone, a->rs_object, 0x200); // (the object as the hand-over left it)
+                    const u32 size = std::min<u32>(R<u32>(reinterpret_cast<u64>(a->rs_object) + 0x180), 4096);
+                    std::memcpy(a->t.rs_stage, reinterpret_cast<const void*>(a->rd + 0x2910 + 0xe80), size);
+                } else {
+                    a->t.rs_clone = nullptr;
+                }
+                GenerateGBuffer(a->t, *a->plan, a->plan->flags);
+            },
+            &args)) {
+        ps.worker_faults.fetch_add(1, std::memory_order_relaxed);
+    }
+    ps.moved_checked.fetch_add(args.t.moved_checked, std::memory_order_relaxed);
+    ps.moved_cb.fetch_add(args.t.moved_cb, std::memory_order_relaxed);
+    ps.moved_vb.fetch_add(args.t.moved_vb, std::memory_order_relaxed);
+    ParDone(args.t, task, plan.steps.size());
+}
+void ParWork(ParTask& task, u32 index) {
+    if (task.kind == 1) {
+        ParWorkG(task, index);
+        return;
+    }
+    ParState& ps = PS();
+    State& s = S();
+    Plan plan;
+    const u64 rd = reinterpret_cast<u64>(ps.rd_snapshots[task.slot].data()); // the render device as the hand-over left it
+    ScanArgs scan_args{&plan, rd, ParListFor(task.slot, true), &s.table, true};
+    {
+        std::scoped_lock lock{s.mutex};
+        CacheArgs cache_args{&s, rd};
+        (void)NativeDraw::GuardedCall([](void* p) { CheckCacheImpl(*static_cast<CacheArgs*>(p)); }, &cache_args);
+        if (!NativeDraw::GuardedCall([](void* p) { ScanImpl(*static_cast<ScanArgs*>(p)); }, &scan_args)) {
+            plan.scanned = false;
+        }
+    }
+    if (!plan.scanned) {
+        ps.scan_faults.fetch_add(1, std::memory_order_relaxed);
+        ps.serial_next[task.view].store(true, std::memory_order_relaxed);
+        return;
+    }
+    t_par_lookup_failed = false;
+    ParReasons(plan.reasons, task.view);
+    struct Args {
+        Target t;
+        const Plan* plan;
+        u64 rd;
+        const u8* rs_object;
+    } args{};
+    Target& t = args.t;
+    ParTarget(t, task, index);
+    args.plan = &plan;
+    args.rd = rd;
+    args.rs_object = ps.rs_objects[task.slot].data();
+    if (!NativeDraw::GuardedCall(
+            [](void* p) {
+                auto* a = static_cast<Args*>(p);
+                // the worker's copies of the resource set's buffer object and of its staging block (renamed / filled per primitive below)
+                const u64 rs_buffer = R<u64>(a->rd + 0x2910 + 0xef0);
+                if (rs_buffer != 0) {
+                    std::memcpy(a->t.rs_clone, a->rs_object, 0x200); // (the object as the hand-over left it)
+                    const u32 size = std::min<u32>(R<u32>(reinterpret_cast<u64>(a->rs_object) + 0x180), 4096);
+                    std::memcpy(a->t.rs_stage, reinterpret_cast<const void*>(a->rd + 0x2910 + 0xe80), size);
+                } else {
+                    a->t.rs_clone = nullptr;
+                }
+                Generate(a->t, *a->plan);
+            },
+            &args)) {
+        ps.worker_faults.fetch_add(1, std::memory_order_relaxed);
+    }
+    ParDone(t, task, plan.steps.size());
+}
+void ParWorkerMain(u32 index) {
+#ifdef _WIN32
+    SetThreadDescription(GetCurrentThread(), index == 0 ? L"vkb:Pass1" : index == 1 ? L"vkb:Pass2" : index == 2 ? L"vkb:Pass3" : L"vkb:Pass4");
+#endif
+    ParState& ps = PS();
+    t_par_worker = true;
+    for (;;) {
+        ParTask task;
+        {
+            std::unique_lock lock{ps.m};
+            ps.cv.wait(lock, [&] { return !ps.tasks.empty(); });
+            task = ps.tasks.front();
+            ps.tasks.pop_front();
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        Core::Vkb::Graphics::SetDepthPass(task.kind == 0);
+        Core::Vkb::Stream::SinkTo(task.splice);
+        ParWork(task, index);
+        Core::Vkb::Graphics::FlushBatch();
+        Core::Vkb::Graphics::SetDepthPass(false);
+        Core::Vkb::Stream::SinkTo(nullptr);
+        Core::Vkb::Stream::CloseSplice(task.splice);
+        ps.busy[task.slot].store(false, std::memory_order_release);
+        ps.worker_ns.fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed);
+    }
+}
+void ParPublish() {
+    ParState& ps = PS();
+    nlohmann::json reasons = nlohmann::json::object();
+    {
+        std::scoped_lock lock{ps.reasons_mutex};
+        for (const auto& [r, n] : ps.reasons) {
+            reasons[r] = n;
+        }
+    }
+    nlohmann::json out = {{"calls", ps.calls.load()}, {"passes", ps.passes.load()}, {"no_slot", ps.no_slot.load()}, {"copy_faults", ps.copy_faults.load()},
+                          {"scan_faults", ps.scan_faults.load()}, {"worker_faults", ps.worker_faults.load()}, {"learn_frames", ps.learn_frames.load()}, {"g_held", ps.g_held.load()}, {"g_learn_asked", ps.g_learn_asked.load()},{"list_checked", ps.list_checked.load()}, {"cbs_frozen", ps.cbs_frozen.load()}, {"list_changed", ps.list_changed.load()},
+                          {"views_off", ps.views_off.load()}, {"steps", ps.steps.load()}, {"drawn", ps.drawn.load()}, {"refused", ps.refused.load()},
+                          {"unlearned", ps.unlearned.load()}, {"rs_fail", ps.rs_fail.load()}, {"group_fail", ps.group_fail.load()}, {"arena_short", ps.arena_short.load()},
+                          {"worker_ms", static_cast<double>(ps.worker_ns.load()) / 1e6}, {"reasons", reasons},
+                          {"groups_published", c_par_group_publish.load()}, {"moved_checked", ps.moved_checked.load()}, {"moved_cb", ps.moved_cb.load()}, {"moved_vb", ps.moved_vb.load()}, {"draw", NativeDraw::WorkerDrawStats()}};
+    DebugServer::Publish("par_zpass", std::move(out));
+}
+/// P2: the engine-visible part of the pass's instance group binds (FUN_01ee4e50's uploader: the staged data into a new ring block, the node's buffer renamed, the
+/// double buffer toggled), made on the engine's thread at the hand-over, in the pass's batch order: later passes read a group's buffer as the pass left it. The worker draws
+/// from its own copies of the same staged data.
+void ParPublishGroups(u64 list, u32 stamp) {
+    struct Args {
+        u64 list;
+        u32 stamp;
+    } args{list, stamp};
+    (void)NativeDraw::GuardedCall(
+        [](void* p) {
+            auto* a = static_cast<Args*>(p);
+            const u64 array = R<u64>(a->list);
+            const u32 count = R<u32>(a->list + 8);
+            const u64 holder = R<u64>(Global(GlobalDeviceHolder));
+            for (u32 b = 0; b < count && b < 100000; ++b) {
+                const u64 batch = R<u64>(array + u64{b} * 8);
+                const u64 group = batch != 0 && R<u64>(batch + 0x20) != 0 ? R<u64>(batch + 0x38) : 0;
+                const u64 group_inner = group != 0 ? R<u64>(group + 8) : 0;
+                const u64 group_object = group_inner != 0 ? R<u64>(group_inner + 0x38) : 0;
+                if (group_object == 0 || R<u32>(R<u64>(group_object + 0x28) + 0x48) == 0) {
+                    continue;
+                }
+                const u64 uploader = R<u64>(group_object + 0xf0);
+                if (uploader == 0) {
+                    continue;
+                }
+                const u64 node = R<u64>(uploader);
+                const u64 buffer = R<u64>(node + 0x10);
+                const s32 index = R<s32>(uploader + 0x28);
+                const u64 value = R<u64>(uploader + 0x18 + static_cast<u64>(index & 1) * 8);
+                const u64 staged = R<u64>(uploader + 8);
+                const s32 staged_bytes = R<s32>(uploader + 0x10);
+                if ((index != 0 && index != 1) || buffer == 0 || R<s32>(buffer + 0x124) != 1 || (R<u8>(buffer + 0x188) & 4) == 0 || R<u32>(buffer + 0x180) == 0 ||
+                    staged_bytes < 0 || value == 0) {
+                    continue;
+                }
+                std::memcpy(reinterpret_cast<void*>(value), reinterpret_cast<const void*>(staged), static_cast<size_t>(staged_bytes));
+                W<u64>(node, value);
+                const u32 size = R<u32>(buffer + 0x180);
+                void* block = reinterpret_cast<void*>(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(FunctionAllocFrameGarlic))(R<u64>(holder + 0x10238), size, 0x10));
+                std::memcpy(block, reinterpret_cast<const void*>(value), size);
+                WriteRename(buffer, reinterpret_cast<u64>(block), size, a->stamp);
+                W<u8>(uploader + 0x28, R<u8>(uploader + 0x28) ^ 1);
+                c_par_group_publish.fetch_add(1, std::memory_order_relaxed);
+            }
+        },
+        &args);
+}
+/// A free context copy slot with the context copied into it (ParSlots: none)
+u32 ParSnapshot(u64 ctx, u64 rd) {
+    ParState& ps = PS();
+    u32 slot = ParSlots;
+    for (u32 i = 0; i < ParSlots; ++i) {
+        bool expected = false;
+        if (ps.busy[i].compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == ParSlots) {
+        ps.no_slot.fetch_add(1, std::memory_order_relaxed);
+        return ParSlots;
+    }
+    std::vector<u8>& snap = ps.snapshots[slot];
+    if (snap.size() != ParCtxBytes) {
+        snap.assign(ParCtxBytes, 0);
+    }
+    std::vector<u8>& rd_snap = ps.rd_snapshots[slot];
+    if (rd_snap.size() != ParRdBytes) {
+        rd_snap.assign(ParRdBytes, 0);
+    }
+    struct CopyArgs {
+        u8* dst;
+        u64 src;
+        u8* rd_dst;
+        u64 rd;
+        u8* rs_dst;
+        bool ok;
+    } copy{snap.data(), ctx, rd_snap.data(), rd, ps.rs_objects[slot].data(), false};
+    if (!NativeDraw::GuardedCall(
+            [](void* p) {
+                auto* c = static_cast<CopyArgs*>(p);
+                std::memcpy(c->dst, reinterpret_cast<const void*>(c->src), ParCtxBytes);
+                std::memcpy(c->rd_dst, reinterpret_cast<const void*>(c->rd), ParRdBytes);
+                if (const u64 rs_buffer = R<u64>(c->rd + 0x2910 + 0xef0); rs_buffer != 0) {
+                    std::memcpy(c->rs_dst, reinterpret_cast<const void*>(rs_buffer), 0x200);
+                }
+                c->ok = R<u32>(c->rd + 0x10978) <= ParRdMaxList;
+            },
+            &copy) ||
+        !copy.ok) {
+        ps.busy[slot].store(false, std::memory_order_release);
+        ps.copy_faults.fetch_add(1, std::memory_order_relaxed);
+        return ParSlots;
+    }
+    {
+        std::scoped_lock lock{ps.m};
+        if (!ps.started) {
+            ps.started = true;
+            using GuestMalloc = u64(PS4_SYSV_ABI*)(u64);
+            for (auto& mem : ps.mem) { // the game's malloc (libc thunk 0x024bdc18), on the engine's thread
+                const u64 a = reinterpret_cast<GuestMalloc>(Global(0x024bdc18))(0x200);
+                const u64 b = reinterpret_cast<GuestMalloc>(Global(0x024bdc18))(0x200);
+                mem.rs_object = IsHeapPointer(a) ? reinterpret_cast<u8*>(a) : nullptr;
+                mem.group_object = IsHeapPointer(b) ? reinterpret_cast<u8*>(b) : nullptr;
+                LOG_INFO(Core, "P2: worker buffer object copies in the game heap: {:#x} {:#x}", a, b);
+            }
+            for (auto& pool : ps.cb_clones) {
+                const u64 a = reinterpret_cast<GuestMalloc>(Global(0x024bdc18))(u64{ParState::ParCbClones} * 0x200);
+                pool = IsHeapPointer(a) ? reinterpret_cast<u8*>(a) : nullptr;
+            }
+            for (u32 i = 0; i < ParWorkers(); ++i) {
+                std::thread{ParWorkerMain, i}.detach();
+            }
+        }
+    }
+    if (u8* pool = ps.cb_clones[slot]; pool != nullptr) {
+        struct FreezeArgs {
+            u8* snap;
+            u8* pool;
+            u32 used;
+            std::array<u64, ParState::ParCbClones> originals;
+        } f{snap.data(), pool, 0, {}};
+        (void)NativeDraw::GuardedCall(
+            [](void* p) {
+                auto* f = static_cast<FreezeArgs*>(p);
+                for (u32 stage = 0; stage < 5; ++stage) {
+                    for (u32 i = 0; i < 16; ++i) {
+                        const u64 at = 0x280 + stage * 0x80 + i * 8;
+                        u64 object = 0;
+                        std::memcpy(&object, f->snap + at, 8);
+                        if (object == 0 || !IsHeapPointer(object) || (object & 7) != 0) {
+                            continue;
+                        }
+                        u64 clone = 0;
+                        for (u32 k = 0; k < f->used; ++k) { // (the same object in two slots: one clone)
+                            if (f->originals[k] == object) {
+                                clone = reinterpret_cast<u64>(f->pool + k * 0x200);
+                                break;
+                            }
+                        }
+                        if (clone == 0) {
+                            if (f->used == ParState::ParCbClones) {
+                                continue;
+                            }
+                            u8* c = f->pool + f->used * 0x200;
+                            std::memcpy(c, reinterpret_cast<const void*>(object), 0x200);
+                            f->originals[f->used++] = object;
+                            clone = reinterpret_cast<u64>(c);
+                        }
+                        std::memcpy(f->snap + at, &clone, 8);
+                    }
+                }
+            },
+            &f);
+        ps.cbs_frozen.fetch_add(f.used, std::memory_order_relaxed);
+    }
+    return slot;
+}
+/// Copies the pass's draw list into the slot (the engine's thread, at the hand-over). `desc` 0: a G-buffer pass (only the list). False: unreadable (no hand-over).
+bool ParCopyList(u32 slot, u64 desc, u64 list) {
+    ParState::ListCopy& c = PS().lists[slot];
+    struct Args {
+        ParState::ListCopy* c;
+        u64 desc, list;
+        bool ok;
+    } a{&c, desc, list, false};
+    (void)NativeDraw::GuardedCall(
+        [](void* p) {
+            auto* a = static_cast<Args*>(p);
+            ParState::ListCopy& c = *a->c;
+            if (a->desc != 0) {
+                std::memcpy(c.desc.data(), reinterpret_cast<const void*>(a->desc), c.desc.size());
+                a->list = R<u64>(a->desc);
+            }
+            c.live_list = a->list;
+            if (a->list == 0) {
+                a->ok = true; // (the scan declines it)
+                return;
+            }
+            std::memcpy(c.list.data(), reinterpret_cast<const void*>(a->list), c.list.size());
+            const u64 array = R<u64>(a->list);
+            const u32 count = R<u32>(a->list + 8);
+            if (array == 0 || count > 100000) {
+                a->ok = true; // (the scan declines it)
+                return;
+            }
+            c.batches.resize(count);
+            std::memcpy(c.batches.data(), reinterpret_cast<const void*>(array), u64{count} * 8);
+            const u64 copied = reinterpret_cast<u64>(c.batches.data());
+            std::memcpy(c.list.data(), &copied, 8);
+            a->ok = true;
+        },
+        &a);
+    if (!a.ok) {
+        return false;
+    }
+    if (desc != 0) {
+        const u64 list_copy = c.live_list != 0 ? reinterpret_cast<u64>(c.list.data()) : 0;
+        std::memcpy(c.desc.data(), &list_copy, 8);
+    }
+    return true;
+}
+/// The worker: the copied desc / list for the scan; counts whether the engine's list changed since the hand-over
+u64 ParListFor(u32 slot, bool desc) {
+    ParState& ps = PS();
+    ParState::ListCopy& c = ps.lists[slot];
+    struct Args {
+        ParState::ListCopy* c;
+        bool changed;
+    } a{&c, false};
+    if (c.live_list != 0 && NativeDraw::GuardedCall(
+                                [](void* p) {
+                                    auto* a = static_cast<Args*>(p);
+                                    const ParState::ListCopy& c = *a->c;
+                                    const u64 array = R<u64>(c.live_list);
+                                    const u32 count = R<u32>(c.live_list + 8);
+                                    a->changed = count != c.batches.size() ||
+                                                 (array != 0 && count <= 100000 && std::memcmp(reinterpret_cast<const void*>(array), c.batches.data(), u64{count} * 8) != 0);
+                                },
+                                &a)) {
+        ps.list_checked.fetch_add(1, std::memory_order_relaxed);
+        if (a.changed) {
+            ps.list_changed.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    if (desc) {
+        return reinterpret_cast<u64>(c.desc.data());
+    }
+    return c.live_list != 0 ? reinterpret_cast<u64>(c.list.data()) : 0;
+}
+/// The shared tail of a hand-over: the counters of the worker's earlier passes, its ring block, the placeholder, the task
+void ParSend(ParTask task) {
+    ParState& ps = PS();
+    const u64 rd = task.rd;
+    if (const s64 d = ps.pend_draws.exchange(0, std::memory_order_relaxed); d != 0) {
+        W<s32>(rd + 0x10, R<s32>(rd + 0x10) + static_cast<s32>(d));
+    }
+    if (const s64 tr = ps.pend_triangles.exchange(0, std::memory_order_relaxed); tr != 0) {
+        W<s32>(rd + 0x14, R<s32>(rd + 0x14) + static_cast<s32>(tr));
+    }
+    const u64 bytes = std::clamp<u64>(ps.need[task.view].load(std::memory_order_relaxed) * 2, ParArenaMin, ParArenaMax);
+    const u64 holder = R<u64>(Global(GlobalDeviceHolder));
+    task.arena = reinterpret_cast<u8*>(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(FunctionAllocFrameGarlic))(R<u64>(holder + 0x10238), bytes, 0x100));
+    task.arena_size = task.arena != nullptr ? bytes : 0;
+    // debug (TLG_VKB_PAR_INLINE=1): the worker's code runs here, on the engine's thread, without a placeholder (the worker's inputs without another thread)
+    static const bool inline_run = [] { const char* e = std::getenv("TLG_VKB_PAR_INLINE"); return e != nullptr && e[0] == '1'; }();
+    if (inline_run) {
+        const bool was = t_par_worker;
+        t_par_worker = true;
+        Core::Vkb::Graphics::SetDepthPass(task.kind == 0);
+        ParWork(task, 3);
+        static const bool copy_back = [] { const char* e = std::getenv("TLG_VKB_PAR_COPYBACK"); return e != nullptr && e[0] == '1'; }();
+        if (copy_back) { // debug: the context words the pass loop writes (0 .. 0xd80) as the worker's copy left them (is the end state the difference?)
+            std::memcpy(reinterpret_cast<void*>(R<u64>(task.rd + 0x2d8)), ps.snapshots[task.slot].data(), 0xd80);
+        }
+        Core::Vkb::Graphics::FlushBatch();
+        Core::Vkb::Graphics::SetDepthPass(false);
+        t_par_worker = was;
+        ps.busy[task.slot].store(false, std::memory_order_release);
+        ps.passes.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    task.splice = Core::Vkb::Stream::OpenSplice();
+    {
+        std::scoped_lock lock{ps.m};
+        ps.tasks.push_back(task);
+    }
+    ps.cv.notify_one();
+    ps.passes.fetch_add(1, std::memory_order_relaxed);
+    // debug (TLG_VKB_PAR_SYNC=1, no gain by design): the engine's thread waits until the worker is done (rules a timing race in or out)
+    static const bool sync = [] { const char* e = std::getenv("TLG_VKB_PAR_SYNC"); return e != nullptr && e[0] == '1'; }();
+    if (sync) {
+        while (ps.busy[task.slot].load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+    }
+}
+/// P2: a G-buffer pass (RenderDev_DrawGBufferPrimitives) handed to the worker. The context's end state as the loop leaves it: the stage mode word, ctx + 0x68 (the last
+/// batch with a mesh: its group's word or 0), the epilogue (ctx + 0x580 and + 0x980, 0x400 bytes each, cleared; the default raster state; the flags state object and the last
+/// batch's flags value when the pass has flags)
+bool ParKickG(u64 rd, u64 mode, u64 list, u64 args, u64 flags, u64 query_mode) {
+    ParState& ps = PS();
+    if ((ps.calls.fetch_add(1, std::memory_order_relaxed) & 255) == 0) {
+        ParPublish();
+    }
+    if (mode == 1 || query_mode == 1 || query_mode == 2 || query_mode == 5 || list == 0) {
+        return false;
+    }
+    if (ps.view_off[ParGView].load(std::memory_order_relaxed) || ParTakeLoopFor(list)) {
+        return false;
+    }
+    struct Head {
+        u64 rd, list, flags, ctx, v68;
+        u32 last_flags;
+        bool ok, learn;
+    } head{rd, list, flags, 0, 0, 0, false, false};
+    if (!NativeDraw::GuardedCall(
+            [](void* p) {
+                auto* h = static_cast<Head*>(p);
+                h->ctx = R<u64>(h->rd + 0x2d8);
+                const u64 array = R<u64>(h->list);
+                const u32 count = R<u32>(h->list + 8);
+                if (h->ctx == 0 || (count != 0 && (array == 0 || count > 100000))) {
+                    return;
+                }
+                const s32 indirect_mode = R<s32>(h->rd + 0x38e0);
+                h->v68 = R<u64>(h->rd + 0x3d90);
+                h->last_flags = static_cast<u32>(h->flags);
+                for (u32 b = count; b-- > 0;) {
+                    const u64 batch = R<u64>(array + u64{b} * 8);
+                    if (batch == 0) {
+                        continue;
+                    }
+                    if (b == count - 1) {
+                        h->last_flags = (static_cast<u32>(R<u16>(batch + 0x66) & 4) << 4) | static_cast<u32>(h->flags);
+                    }
+                    if (R<u64>(batch + 0x20) != 0) {
+                        h->v68 = R<u64>(batch + 0x38) != 0 ? (indirect_mode == 0 ? R<u64>(h->rd + 0x3da8) : R<u64>(h->rd + 0x3d90)) : 0;
+                        break;
+                    }
+                }
+                // issue 130 (floors): what ScanGBuffer leaves out because the engine's loop creates it at first use (render data, the primitive's cached variant). A worker
+                // would draw the pass without those pieces and the loop would never run to create them, so such a pass stays on this thread this time (the loop then makes
+                // them and the worker takes the pass from the next frame on). Same tests as the scan, any pass, read on the live list before the hand-over
+                for (u32 b = 0; b < count && !h->learn; ++b) {
+                    const u64 batch = R<u64>(array + u64{b} * 8);
+                    if (batch == 0 || R<u64>(batch + 0x48) != 0) {
+                        continue;
+                    }
+                    if (const u64 second = R<u64>(batch + 0x28); second != 0) {
+                        const u64 second_data = R<u64>(second + 0x38);
+                        if (second_data == 0 || R<u64>(second_data + 0x20) == 0) {
+                            h->learn = true;
+                            break;
+                        }
+                    }
+                    const u64 mesh = R<u64>(batch + 0x20);
+                    if (mesh == 0) {
+                        continue;
+                    }
+                    const u64 render_data = R<u64>(mesh + 0x38);
+                    if (render_data == 0 || R<u64>(render_data + 0x20) == 0) {
+                        h->learn = true;
+                        break;
+                    }
+                    if (const u64 group = R<u64>(batch + 0x38); group != 0) {
+                        const u64 group_inner = R<u64>(group + 8);
+                        const u64 group_object = group_inner != 0 ? R<u64>(group_inner + 0x38) : 0;
+                        if (group_object == 0 || R<u32>(R<u64>(group_object + 0x28) + 0x48) == 0) {
+                            continue; // the scan reads no primitives of this batch
+                        }
+                    }
+                    const u16 prim_count = R<u16>(batch + 100);
+                    const u64 prim_array = R<u64>(batch + 0x58);
+                    for (u32 p = 0; p < prim_count; ++p) {
+                        const u64 record = prim_array + u64{p} * 0x38;
+                        const u64 data = R<u64>(record + 0x28);
+                        if (data == 0 || R<s32>(record + 0x24) >= 0) {
+                            continue;
+                        }
+                        if (R<u64>(data + 0x40) == 0 || R<u32>(record + 0x30) != 0) {
+                            h->learn = true;
+                            break;
+                        }
+                    }
+                }
+                h->ok = true;
+            },
+            &head) ||
+        !head.ok) {
+        return false;
+    }
+    if (head.learn) {
+        ps.g_held.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    const u64 ctx = head.ctx;
+    const u32 slot = ParSnapshot(ctx, rd);
+    if (slot == ParSlots) {
+        return false;
+    }
+    if (!ParCopyList(slot, 0, list)) {
+        PS().busy[slot].store(false, std::memory_order_release);
+        return false;
+    }
+    NativeDraw::HandOverTargets(ctx);
+    ParPublishGroups(list, R<u32>(ctx + 0x47ac));
+    if (R<u32>(ctx + 0x4480) != 4) {
+        W<u32>(ctx + 0x4480, 4);
+        W<u8>(ctx + 0x447c, R<u8>(ctx + 0x447c) | 1);
+    }
+    W<u64>(ctx + 0x68, head.v68);
+    std::memset(reinterpret_cast<void*>(ctx + 0x580), 0, 0x400);
+    std::memset(reinterpret_cast<void*>(ctx + 0x980), 0, 0x400);
+    if (const u64 raster = R<u64>(rd + 0x3bf0); R<u64>(ctx + 0x46c8) != raster) {
+        W<u64>(ctx + 0x46c8, raster);
+        W<u8>(ctx + 0x46d8, 1);
+    }
+    W<u64>(ctx + 0x46e0, R<u64>(rd + 0x3c28));
+    W<u32>(ctx + 0x46e8, flags != 0 ? head.last_flags : 0);
+    W<u8>(ctx + 0x46ec, 1);
+    ParTask task;
+    static const bool moved_census = [] { const char* e = std::getenv("TLG_VKB_PAR_MOVED"); return e != nullptr && e[0] == '1'; }();
+    if (moved_census) {
+        struct Walk {
+            u64 list;
+            std::unordered_map<u64, std::pair<u64, u64>>* out;
+        } walk{list, nullptr};
+        task.moved = std::make_shared<std::unordered_map<u64, std::pair<u64, u64>>>();
+        walk.out = task.moved.get();
+        (void)NativeDraw::GuardedCall(
+            [](void* p) {
+                auto* w = static_cast<Walk*>(p);
+                const u64 array = R<u64>(w->list);
+                const u32 count = R<u32>(w->list + 8);
+                for (u32 b = 0; b < count && b < 100000; ++b) {
+                    const u64 batch = R<u64>(array + u64{b} * 8);
+                    const u64 mesh = batch != 0 ? R<u64>(batch + 0x20) : 0;
+                    const u64 render_data = mesh != 0 ? R<u64>(mesh + 0x38) : 0;
+                    const u64 inner = render_data != 0 ? R<u64>(render_data + 0x20) : 0;
+                    if (inner == 0) {
+                        continue;
+                    }
+                    const u64 obj = R<u64>(R<u64>(batch + 0x68) + 0x130);
+                    const u64 cb = obj != 0 ? (u64{R<u32>(obj + 0x60)} | u64{R<u32>(obj + 0x64) & 0xffu} << 32) : 0;
+                    const u64 view = R<u64>(R<u64>(R<u64>(inner + 0x48) + 0x38) + 0x28);
+                    const u64 vb = view != 0 && R<u64>(view + 0x30) != 0 ? R<u64>(R<u64>(view + 0x30) + 0x30) : 0;
+                    (*w->out)[batch] = {cb, vb};
+                }
+            },
+            &walk);
+    }
+    {
+        struct B60 {
+            u64 args, value;
+        } b60{args, 0};
+        (void)NativeDraw::GuardedCall(
+            [](void* p) {
+                auto* b = static_cast<B60*>(p);
+                const u64 object = HandleLookup(R<u64>(Global(GlobalObjectTable)), R<u64>(R<u64>(b->args + 0x2d0) + 0x30));
+                b->value = object != 0 ? R<u64>(object + 0x48) : 0;
+            },
+            &b60);
+        task.v_b60 = b60.value;
+    }
+    task.rd = rd;
+    task.kind = 1;
+    task.mode = mode, task.list = list, task.args = args, task.flags = flags, task.query_mode = query_mode;
+    task.view = ParGView;
+    task.slot = slot;
+    ParSend(task);
+    return true;
+}
+/// The engine's thread: hand the pass to the worker. False: nothing done (the caller runs the pass as before).
+bool ParKick(u64 rd, u64 desc, u32 view) {
+    ParState& ps = PS();
+    if ((ps.calls.fetch_add(1, std::memory_order_relaxed) & 255) == 0) {
+        ParPublish();
+    }
+    if (ps.view_off[view].load(std::memory_order_relaxed) || ps.serial_next[view].exchange(false, std::memory_order_relaxed)) {
+        return false;
+    }
+    struct Head {
+        u64 rd, desc, ctx;
+        bool ok;
+    } head{rd, desc, 0, false};
+    // what the scan would refuse for the whole pass, read here (the worker has no way back once the pass is handed over)
+    if (!NativeDraw::GuardedCall(
+            [](void* p) {
+                auto* h = static_cast<Head*>(p);
+                h->ctx = R<u64>(h->rd + 0x2d8);
+                h->ok = h->ctx != 0 && R<u64>(h->desc) != 0 && R<u32>(h->desc + 0x10) == 3 && R<u64>(h->rd + 0x8930) == 0;
+            },
+            &head) ||
+        !head.ok) {
+        return false;
+    }
+    const u32 slot = ParSnapshot(head.ctx, rd);
+    if (slot == ParSlots) {
+        return false;
+    }
+    if (!ParCopyList(slot, desc, 0)) {
+        PS().busy[slot].store(false, std::memory_order_release);
+        return false;
+    }
+    NativeDraw::HandOverTargets(head.ctx);
+    const u64 ctx = head.ctx;
+    ParPublishGroups(R<u64>(desc), R<u32>(ctx + 0x47ac));
+    // the context as the loop leaves it: its prologue (the stage mode word and its dirty bit, no input layout) and its epilogue (no material block, the default raster state)
+    if (R<u32>(ctx + 0x4480) != 4) {
+        W<u32>(ctx + 0x4480, 4);
+        W<u8>(ctx + 0x447c, R<u8>(ctx + 0x447c) | 1);
+    }
+    W<u64>(ctx + 0x68, 0);
+    W<u64>(ctx + 0x980, 0);
+    if (const u64 raster = R<u64>(rd + 0x3bf0); R<u64>(ctx + 0x46c8) != raster) {
+        W<u64>(ctx + 0x46c8, raster);
+        W<u8>(ctx + 0x46d8, 1);
+    }
+    ParTask task;
+    task.rd = rd;
+    task.desc = desc;
+    task.kind = 0;
+    task.view = view;
+    task.slot = slot;
+    ParSend(task);
+    return true;
+}
+} // namespace
+
 bool HandlePass(u64 render_device, u64 desc, u64 original_loop) {
     const Config& cfg = Cfg();
     if (!cfg.on || original_loop == 0) {
         return false;
     }
     using Loop = void(PS4_SYSV_ABI*)(u64, u64);
+    if (ParOn() && Core::Vkb::Stream::RecorderOn()) { // P1: the cascades on the worker
+        struct ViewArgs {
+            u64 desc;
+            u32 view;
+        } va{desc, 0xffffffffu};
+        if (NativeDraw::GuardedCall([](void* p) { auto* v = static_cast<ViewArgs*>(p); v->view = static_cast<u32>(R<u64>(v->desc + 8)); }, &va) && (va.view == 1 || va.view == 2) &&
+            cfg.views[va.view] && ParKick(render_device, desc, va.view)) {
+            return true;
+        }
+    }
     State& s = S();
     Plan plan;
     ScanArgs scan_args{&plan, render_device, desc, &s.table};
@@ -4453,6 +5844,9 @@ bool HandleGBuffer(u64 render_device, u64 mode, u64 list, u64 args, u64 flags, u
     }
     (void)param7;
     using Loop = void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u64, u64);
+    if (ParOn() && ParGOn() && Core::Vkb::Stream::RecorderOn() && ParKickG(render_device, mode, list, args, flags, query_mode)) {
+        return true; // P2: the pass is the worker's
+    }
     State& s = S();
     GStats& gs = GS();
     GPlan plan;
@@ -4821,6 +6215,9 @@ bool InstEnabled() {
 }
 
 bool HandleInst(u64 holder, u64 scene, u64 original_loop) {
+    if (NativePhysicsTrico::DbgViewCheckOn()) {
+        NativePhysicsTrico::DbgInstNote(1, "HandleInst called");
+    }
     const IConfig& cfg = ICfg();
     if (!cfg.on || original_loop == 0) {
         return false;
@@ -4885,6 +6282,26 @@ nlohmann::json Report() {
     nlohmann::json out = nlohmann::json::object();
     out["enabled"] = cfg.on;
     out["job_loop"] = NativeJobGen::Report(); // B7 (core/native_job_gen.cpp)
+    out["render_frame"] = NativeRenderFrame::Report(); // A4 (native_render_frame.cpp)
+    out["pass_loops"] = NativePassLoops::Report(); // A5b (native_pass_loops.cpp)
+    out["scene_prepare"] = NativeScenePrepare::Report(); // A1b / A1c (native_scene_prepare.cpp)
+    out["physics"] = NativePhysics::Report(); // A15 (native_physics.cpp)
+    out["physics_delay"] = NativePhysicsDelay::Report(); // A15 delayed tasks (native_physics_delay.cpp)
+    out["physics_trico"] = NativePhysicsTrico::Report(); // A15 Trico (native_physics_trico.cpp)
+    out["render_scene"] = NativeRenderScene::Report(); // A6b (native_render_scene.cpp)
+    out["frame_start"] = NativeFrameStart::Report(); // A8 (native_frame_start.cpp)
+    out["begin_recording"] = NativeBeginRecording::Report(); // A8b (native_begin_recording.cpp)
+    out["post_effects"] = NativePostEffects::Report(); // A10 (native_post_effects.cpp)
+    out["readbacks"] = NativeReadbacks::Report(); // A11 (native_readbacks.cpp)
+    out["animation"] = NativeAnimation::Report(); // A12 (native_animation.cpp)
+    out["scripts"] = NativeScripts::Report(); // A13 (native_scripts.cpp)
+    out["ai"] = NativeAi::Report(); // A14 (native_ai.cpp)
+    out["frame"] = NativeFrame::Report(); // A16 (native_frame.cpp)
+    out["scene_prep"] = NativeScenePrep::Report(); // A9 / A2 / A3 (native_scene_prep.cpp)
+    out["memory"] = NativeMemory::Report(); // A17a (native_memory.cpp)
+    out["loading"] = NativeLoading::Report(); // A17b (native_loading.cpp)
+    out["sound"] = NativeSound::Report(); // A17c (native_sound.cpp)
+    out["world"] = NativeWorld::Report(); // A17d (native_world.cpp)
     out["site_generators"] = NativeSiteGen::Report(); // B7 (core/native_site_gen.cpp)
     nlohmann::json views_on = nlohmann::json::array();
     for (u32 i = 0; i < cfg.views.size(); ++i) {

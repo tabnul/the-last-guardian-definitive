@@ -54,7 +54,17 @@ static void isa_report_hook(void) { isa_rewrite_report(isa_table, stdout); }
 int vulkan_smoke(void);
 /* tlg: shader recipes, gpu/shadps4/video_core/renderer_vulkan/shader_recipe.cpp */
 int tlg_import_shaders(const char *cache_dir, const char *recipe_dir);
+int tlg_import_shaders_list(const char *cache_dir, const char *recipe_dir, const char *list, const char *game_dir, unsigned part, unsigned parts);
+/* New engine (TLG_VKB_SHADER_RECIPES): fills the store folder STORE (cache/<serial>-vkb-shaders/<id>) from the recipes of RECIPES. */
+int tlg_vkb_build_store(const char *store_folder, const char *recipe_dir);
+int tlg_vkb_build_list(const char *store_folder, const char *list, const char *game_dir, unsigned part, unsigned parts);
+/* Test tool: compares the stages of two store folders member by member (issue 160 step 2b). */
+int tlg_vkb_compare_stores(const char *dir_a, const char *dir_b);
 int tlg_compare_meta(const char *dir_a, const char *dir_b);
+int tlg_same_permutation(const char *dir_a, const char *dir_b);
+int tlg_portable_recipes(const char *recipe_dir, const char *out);
+int tlg_keys_from_portable(const char *dir);
+int tlg_prebuild(const char *cache_dir, const char *recipe_dir, const char *list, const char *game_dir, unsigned jobs);
 
 static void fail(const char *message) { fprintf(stderr, "ERROR: %s\n", message); exit(1); }
 static uint64_t read64(FILE *f) {
@@ -213,6 +223,9 @@ static void isa_context_regs(CONTEXT *c, IsaRegs *regs, int to_context) {
 static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
     const EXCEPTION_RECORD *record=info->ExceptionRecord;
     DWORD code=record->ExceptionCode;
+    /* Debug read trap (TLG_VKB_GPU_READ_TRAP): an access to memory the graphics card writes, or the single step after it. */
+    if (gpu_enabled && (code==EXCEPTION_ACCESS_VIOLATION || code==EXCEPTION_SINGLE_STEP) && tlggpu_read_trap(info,0,NULL))
+        return EXCEPTION_CONTINUE_EXECUTION;
     if (code==EXCEPTION_BREAKPOINT && isa_table) {
         /* An int3 ISA site: emulated here; any other breakpoint goes on to the report below. */
         IsaRegs regs;
@@ -314,6 +327,8 @@ static void clobber_below(ucontext_t *uc) {
     if (n > 0) { ssize_t written_ = write(2, line, (size_t)n); (void)written_; }
 }
 static void fault(int sig, siginfo_t *info, void *context) {
+    /* Debug read trap (TLG_VKB_GPU_READ_TRAP): an access to memory the graphics card writes, or the single step after it. */
+    if (gpu_enabled && (sig == SIGSEGV || sig == SIGTRAP) && tlggpu_read_trap(context, sig, info->si_addr)) return;
     if (sig == SIGTRAP && isa_table) {
         /* An int3 ISA site (RIP is past the CC byte); any other trap ends in the report below. */
         greg_t *g = ((ucontext_t *)context)->uc_mcontext.gregs;
@@ -967,6 +982,310 @@ mismatch:
     printf("Bind guard: unavailable (code signature mismatch)\n");
 }
 
+/* Async result guard (#86; upstream HayatoG/tlg_pc #95 #103 #121 #131; TLG_ASYNC_GUARD: 1 fix,
+ * the default; 0 off). The game's async-compute result reader (0xc4c570) walks result records
+ * and takes each record's object from a pool table by an index stored in the record (bits 16+).
+ * It checks the entry inside the pool (bounds, null, 0xdeadc0de) but not the pool itself: when
+ * the results name a pool that is gone by the time they arrive (seen 10-15 s after a cutscene
+ * ended), the table holds null and the spinlock take at 0x271980 / 0x2819c0 writes to
+ * null + 0x24 / 0x44 (faults at 0x2719aa and 0x2819ea). The two lookups seen crashing get the
+ * missing null test: such a record is skipped, as the game does for a stale entry.
+ * TLG_ASYNC_GUARD=2 (test only) skips every record, to exercise the skip path.
+ * #93: a scan of every pool-table lookup that feeds these two spinlocks found three more without
+ * the null test: 0xc4d8a9 (same reader, fault at 0x2819ea from 0xc4d8c0) and 0xc4a3b5 / 0xc4afc5
+ * in the twin reader 0xc49540. They are guarded the same way (see install_async_guard_more).
+ * Root cause (results arriving long after their pool is freed) is tracked in #94. */
+static const char *const async_guard_sites[5] = {"0xc4cdc4", "0xc4d62f", "0xc4d8a9", "0xc4a3b5", "0xc4afc5"};
+static int64_t async_guard_skips[5];
+/* async guard detail (log only, no behaviour change): what a skip note shows, to tell a pool freed a few frames
+ * before (area unload, reload, mission change) from compute results that arrive late. Every stub
+ * pushes the game's registers in this order before it calls the note; rsp is the game's rsp at
+ * the site. Where each site keeps its record (read from the game code at the five sites):
+ *   0 0xc4cdc4: table rcx, index rax, pool list [rbp-0x520], record r12+r14 (0x90 bytes, index at +0x80)
+ *   1 0xc4d62f: table rax, index rcx, pool list rdx, record rbx + 40 * ([rbp-0x550])[r13] (index at +0x24)
+ *   2 0xc4d8a9: table rdx, index rax, pool list [rbp-0x4f8], record r12 (0x30 bytes, index at +0x28)
+ *   3 0xc4a3b5: table rdx, index [rsp+0xa0], pool list [rsp+0xc0]; a walk over every pool, no record
+ *   4 0xc4afc5: table rcx, index rax, pool list [rsp+0x98]; a walk over every pool, no record
+ * A pool list is {table, 32-bit count}. Every read goes through async_guard_peek, which cannot fault:
+ * a wrong guess here costs a line that says "unreadable", never the game. */
+struct async_guard_regs { uint64_t rax, rcx, rdx, rbx, rbp, r12, r13, r14; };
+static int async_guard_detail = 1;   /* TLG_ASYNC_GUARD_DETAIL=0: only the "skipped" line, as before */
+void tlg_compute_state(char *out, size_t size);   /* liverpool.cpp: slowest compute times, open work */
+static size_t async_guard_peek(void *to, uint64_t from, size_t size) {
+#ifdef _WIN32
+    SIZE_T got = 0;
+    return ReadProcessMemory(GetCurrentProcess(), (const void *)(uintptr_t)from, to, size, &got) ? (size_t)got : 0;
+#else
+    struct iovec lo = {to, size}, ro = {(void *)(uintptr_t)from, size};
+    const ssize_t got = process_vm_readv(getpid(), &lo, 1, &ro, 1, 0);
+    return got > 0 ? (size_t)got : 0;
+#endif
+}
+static uint64_t async_guard_u64(uint64_t from, int *ok) {
+    uint64_t v = 0;
+    if (async_guard_peek(&v, from, 8) != 8) *ok = 0;
+    return v;
+}
+static void async_guard_context(uint64_t site, const struct async_guard_regs *r, uint64_t rsp) {
+    static char text[3072];
+    static int busy;
+    if (__atomic_exchange_n(&busy, 1, __ATOMIC_ACQUIRE)) return;   /* rare; a second one at once is left out */
+    int ok = 1;
+    uint64_t table = 0, index = 0, list = 0, record = 0, size = 0, field = 0;
+    switch (site) {
+    case 0: table = r->rcx; index = r->rax; list = async_guard_u64(r->rbp - 0x520, &ok);
+            record = r->r12 + r->r14; size = 0x90; field = 0x80; break;
+    case 1: {
+            table = r->rax; index = r->rcx; list = r->rdx;
+            uint32_t slot = 0;
+            const uint64_t order = async_guard_u64(r->rbp - 0x550, &ok);
+            if (ok && async_guard_peek(&slot, order + 4 * (uint64_t)(int64_t)(int32_t)r->r13, 4) == 4) {
+                record = r->rbx + 40 * (uint64_t)slot; size = 0x28; field = 0x24;
+            }
+            break;
+        }
+    case 2: table = r->rdx; index = r->rax; list = async_guard_u64(r->rbp - 0x4f8, &ok);
+            record = r->r12; size = 0x30; field = 0x28; break;
+    case 3: { uint32_t i = 0; table = r->rdx; ok = async_guard_peek(&i, rsp + 0xa0, 4) == 4; index = i;
+              list = async_guard_u64(rsp + 0xc0, &ok); break; }
+    default: table = r->rcx; index = r->rax; list = async_guard_u64(rsp + 0x98, &ok); break;
+    }
+    int n = snprintf(text, sizeof(text), "Async guard: skip detail: site %s, pool index %" PRIu64 ", table 0x%" PRIx64,
+                     async_guard_sites[site], index, table);
+    /* the pool list: its table must be the one the game indexed, else the count is not this table's */
+    uint32_t count = 0;
+    const int have_list = ok && list && async_guard_u64(list, &ok) == table && ok &&
+                          async_guard_peek(&count, list + 8, 4) == 4;
+    if (have_list) {
+        n += snprintf(text + n, sizeof(text) - n, ", %u pools in the list", count);
+        static uint64_t entries[512];   /* under busy; kept off the game thread's stack */
+        const uint32_t seen = count < 512 ? count : 512;
+        if (seen && async_guard_peek(entries, table, 8 * (size_t)seen) == 8 * (size_t)seen) {
+            unsigned empty = 0;
+            for (uint32_t i = 0; i < seen; ++i) empty += !entries[i];
+            n += snprintf(text + n, sizeof(text) - n, ", %u empty%s; neighbours", empty, seen < count ? " (first 512)" : "");
+            for (int64_t i = (int64_t)index - 3; i <= (int64_t)index + 3; ++i)
+                if (i >= 0 && i < (int64_t)seen && n > 0 && (size_t)n < sizeof(text))
+                    n += snprintf(text + n, sizeof(text) - n, " %" PRId64 ":%s", i, entries[i] ? "set" : "empty");
+        } else if (n > 0 && (size_t)n < sizeof(text)) {
+            n += snprintf(text + n, sizeof(text) - n, ", table unreadable");
+        }
+        if (index >= count && n > 0 && (size_t)n < sizeof(text))
+            n += snprintf(text + n, sizeof(text) - n, "; index past the end of the list");
+    } else if (n > 0 && (size_t)n < sizeof(text)) {
+        n += snprintf(text + n, sizeof(text) - n, ", pool list unreadable or not this table (0x%" PRIx64 ")", list);
+    }
+    if (n > 0 && (size_t)n < sizeof(text)) {
+        if (!size) {
+            n += snprintf(text + n, sizeof(text) - n, "; %s\n", site >= 3 ? "a walk over every pool, no record" : "record unreadable");
+        } else {
+            unsigned char bytes[0x90];
+            const size_t got = async_guard_peek(bytes, record, size);
+            uint32_t named = 0;
+            if (got >= field + 4) memcpy(&named, bytes + field, 4);
+            n += snprintf(text + n, sizeof(text) - n, "; record 0x%" PRIx64 " (%zu bytes, names pool %u slot %u):",
+                          record, (size_t)size, named >> 16, named & 0xffff);
+            for (size_t i = 0; i < got && n > 0 && (size_t)n + 4 < sizeof(text); ++i)
+                n += snprintf(text + n, sizeof(text) - n, "%s%02x", i % 4 ? "" : " ", bytes[i]);
+            if (got < size && n > 0 && (size_t)n < sizeof(text)) n += snprintf(text + n, sizeof(text) - n, " (unreadable after %zu)", got);
+            if (n > 0 && (size_t)n < sizeof(text)) n += snprintf(text + n, sizeof(text) - n, "\n");
+        }
+    }
+    fputs(text, stdout);
+    tlg_compute_state(text, sizeof(text));
+    printf("Async guard: compute at the skip: %s\n", text);
+    __atomic_store_n(&busy, 0, __ATOMIC_RELEASE);
+}
+static ABI void async_guard_note(uint64_t site, const struct async_guard_regs *regs, uint64_t rsp) {
+    if (site >= 5) return;
+    const int64_t n = __atomic_add_fetch(&async_guard_skips[site], 1, __ATOMIC_RELAXED);
+    if (n <= 5 || !(n & (n - 1))) {
+        /* t = same steady clock as the GPU "Compute timing" lines (QPC on Windows). */
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        printf("Async guard: skipped a result for a missing pool (site %s, %" PRId64
+               " so far, t=%.3f s)\n",
+               async_guard_sites[site], n, ts.tv_sec + ts.tv_nsec / 1e9);
+        if (async_guard_detail) async_guard_context(site, regs, rsp);
+    }
+}
+static unsigned char *async_guard_abs(unsigned char *p, unsigned char reg_op, uint64_t value, unsigned char modrm) {
+    *p++ = 0x48; *p++ = reg_op; memcpy(p, &value, 8); p += 8;   /* movabs rax|rdi, value */
+    if (modrm) { *p++ = 0xff; *p++ = modrm; }                    /* call rax (d0) | jmp rax (e0) */
+    return p;
+}
+static void install_async_guard(Segment *segments, uint64_t count) {
+    const char *mode = getenv("TLG_ASYNC_GUARD");
+    const unsigned long guard_mode = mode ? strtoul(mode, NULL, 0) : 1;
+    if (!guard_mode) return;
+    const char *detail = getenv("TLG_ASYNC_GUARD_DETAIL");
+    async_guard_detail = !detail || strtoul(detail, NULL, 0) != 0;
+    /* site 0: mov r13,[rcx+8*rax]; lea rdi,[r13+0x10]; call 0x271980 -> back at 0xc4cdd1, skip to 0xc4d30a
+     * site 1: mov r12,[rax+8*rcx]; lea r14,[r12+0x30]; mov rdi,r14; call 0x2819c0 -> back at 0xc4d640,
+     *         skip: xor ecx,ecx; inc r13d; to 0xc4d6ff */
+    static const unsigned char expect0[13] = {0x4c,0x8b,0x2c,0xc1, 0x49,0x8d,0x7d,0x10, 0xe8,0xaf,0x4b,0x62,0xff};
+    static const unsigned char expect1[17] = {0x4c,0x8b,0x24,0xc8, 0x4d,0x8d,0x74,0x24,0x30, 0x4c,0x89,0xf7, 0xe8,0x80,0x43,0x63,0xff};
+    static const unsigned char head0[] = {0x4c,0x8b,0x2c,0xc1, 0x4d,0x85,0xed, 0x74,0x1c, 0x49,0x8d,0x7d,0x10};
+    static const unsigned char head1[] = {0x4c,0x8b,0x24,0xc8, 0x4d,0x85,0xe4, 0x74,0x20, 0x4d,0x8d,0x74,0x24,0x30, 0x4c,0x89,0xf7};
+    static const unsigned char skip1[] = {0x31,0xc9, 0x41,0xff,0xc5};
+    /* async guard detail: push r14,r13,r12,rbp,rbx,rdx,rcx,rax (struct async_guard_regs, 64 bytes: rsp stays 16-aligned
+     * as at the game's own call there); mov rsi,rsp; lea rdx,[rsp+0x40] (the game's rsp). After: add rsp,0x40 */
+    static const unsigned char regs01[] = {0x41,0x56, 0x41,0x55, 0x41,0x54, 0x55, 0x53, 0x52, 0x51, 0x50,
+                                           0x48,0x89,0xe6, 0x48,0x8d,0x54,0x24,0x40};
+    static const unsigned char regs_drop[] = {0x48,0x83,0xc4,0x40};
+    const uint64_t at[2] = {0xc4cdc4, 0xc4d62f}, back[2] = {0xc4cdd1, 0xc4d640}, skip[2] = {0xc4d30a, 0xc4d6ff};
+    const uint64_t lock[2] = {0x271980, 0x2819c0};
+    if (!mapped(segments, count, at[0], sizeof(expect0)) || memcmp(image + at[0], expect0, sizeof(expect0)) ||
+        !mapped(segments, count, at[1], sizeof(expect1)) || memcmp(image + at[1], expect1, sizeof(expect1))) {
+        printf("Async guard: unavailable (code signature mismatch)\n");
+        return;
+    }
+    unsigned char *stub = allocate(page_size), *p = stub, *entry[2];
+    for (unsigned i = 0; i < 2; ++i) {
+        entry[i] = p;
+        if (i == 0) { memcpy(p, head0, sizeof(head0)); p += sizeof(head0); }
+        else { memcpy(p, head1, sizeof(head1)); p += sizeof(head1); }
+        if (guard_mode == 2) entry[i][7] = 0xeb;   /* jz -> jmp: skip all */
+        unsigned char *taken = p;
+        p = async_guard_abs(p, 0xb8, (uintptr_t)image + lock[i], 0xd0);
+        p = async_guard_abs(p, 0xb8, (uintptr_t)image + back[i], 0xe0);
+        if ((size_t)(p - taken) != (i == 0 ? 0x1c - 4u : 0x20 - 8u)) fail("async guard: stub layout");
+        memcpy(p, regs01, sizeof(regs01)); p += sizeof(regs01);          /* async guard detail: registers, rsi, rdx */
+        p = async_guard_abs(p, 0xbf, i, 0);                                /* rdi = site */
+        p = async_guard_abs(p, 0xb8, (uintptr_t)async_guard_note, 0xd0);
+        memcpy(p, regs_drop, sizeof(regs_drop)); p += sizeof(regs_drop);
+        if (i == 1) { memcpy(p, skip1, sizeof(skip1)); p += sizeof(skip1); }
+        p = async_guard_abs(p, 0xb8, (uintptr_t)image + skip[i], 0xe0);
+    }
+    int32_t relative[2];
+    for (unsigned i = 0; i < 2; ++i) {
+        const int64_t delta = (int64_t)(uintptr_t)entry[i] - (int64_t)(uintptr_t)(image + at[i] + 5);
+        if (delta < INT32_MIN || delta > INT32_MAX) {
+            printf("Async guard: unavailable (outside relative-jump range)\n");
+            return;
+        }
+        relative[i] = (int32_t)delta;
+    }
+    protect(stub, page_size, 5);
+    for (unsigned i = 0; i < 2; ++i) {
+        const size_t length = i == 0 ? sizeof(expect0) : sizeof(expect1);
+        image[at[i]] = 0xe9;
+        memcpy(image + at[i] + 1, &relative[i], 4);
+        memset(image + at[i] + 5, 0x90, length - 5);
+    }
+    printf("Async guard: ready (2 pool lookups%s)\n", guard_mode == 2 ? ", TEST: skipping every record" : "");
+}
+
+/* #93: three more pool lookups, each copied into a stub as: the original load, test reg,reg,
+ * jz skip, the rest of the displaced bytes, jmp back. The skip path lands where the game itself
+ * skips the record (a stale or empty entry), so nothing is locked or half-done. Unlike the first
+ * two sites, a register the game still needs can be live there (eax = loop count at 0xc4aa50),
+ * so the skip path keeps every register: integer ones pushed, vector state via xsave, flags dead. */
+static unsigned char *async_guard_emit(unsigned char *p, const void *bytes, size_t n) {
+    memcpy(p, bytes, n);
+    return p + n;
+}
+static unsigned char *async_guard_jmp_abs(unsigned char *p, uint64_t target) {   /* jmp [rip+0]; .quad */
+    static const unsigned char op[] = {0xff, 0x25, 0, 0, 0, 0};
+    p = async_guard_emit(p, op, sizeof(op));
+    memcpy(p, &target, 8);
+    return p + 8;
+}
+static void install_async_guard_more(Segment *segments, uint64_t count) {
+    const char *mode = getenv("TLG_ASYNC_GUARD");
+    const unsigned long guard_mode = mode ? strtoul(mode, NULL, 0) : 1;
+    if (!guard_mode) return;
+    unsigned regs[4];
+    if (!__get_cpuid(1, &regs[0], &regs[1], &regs[2], &regs[3]) || !(regs[2] & (1u << 27))) {
+        printf("Async guard: extra lookups unavailable (no OS xsave)\n");
+        return;
+    }
+    __cpuid_count(0xd, 0, regs[0], regs[1], regs[2], regs[3]);
+    if (regs[1] == 0 || regs[1] > 0xc00) {   /* ebx: xsave size for the enabled state */
+        printf("Async guard: extra lookups unavailable (xsave area %u bytes)\n", regs[1]);
+        return;
+    }
+    static const struct {
+        uint64_t at, back, skip;
+        unsigned char reg_test[3];   /* test reg,reg on the loaded register */
+        unsigned char length;        /* displaced bytes: the load first (4 bytes), then the rest */
+        unsigned char expect[11];
+    } site[3] = {
+        /* mov r13,[rdx+rax*8]; mov [rbp-0x500],rcx -> skip to 0xc4d9e5 (reload r13, next record) */
+        {0xc4d8a9, 0xc4d8b4, 0xc4d9e5, {0x4d,0x85,0xed}, 11, {0x4c,0x8b,0x2c,0xc2, 0x48,0x89,0x8d,0x00,0xfb,0xff,0xff}},
+        /* mov rcx,[rdx+rcx*8]; cmp dword [rcx+0x18],0 -> skip to 0xc4aa50 (the game's own skip) */
+        {0xc4a3b5, 0xc4a3bd, 0xc4aa50, {0x48,0x85,0xc9}, 8, {0x48,0x8b,0x0c,0xca, 0x83,0x79,0x18,0x00}},
+        /* mov r12,[rcx+rax*8]; lea r14,[r12+0x30] -> skip to 0xc4b0e0 (the game's own skip) */
+        {0xc4afc5, 0xc4afce, 0xc4b0e0, {0x4d,0x85,0xe4}, 9, {0x4c,0x8b,0x24,0xc1, 0x4d,0x8d,0x74,0x24,0x30}},
+    };
+    for (unsigned i = 0; i < 3; ++i)
+        if (!mapped(segments, count, site[i].at, site[i].length) ||
+            memcmp(image + site[i].at, site[i].expect, site[i].length) ||
+            !mapped(segments, count, site[i].skip, 1)) {
+            printf("Async guard: extra lookups unavailable (code signature mismatch at 0x%" PRIx64 ")\n", site[i].at);
+            return;
+        }
+    /* skip path: push rbp; mov rbp,rsp; push rax,rcx,rdx,rsi,rdi,r8-r11; and rsp,-64; sub rsp,0xc00;
+     * zero the xsave header; eax=edx=-1; xsave64 [rsp]; rdi=site; rax=note; call rax; eax=edx=-1; xrstor64 [rsp];
+     * lea rsp,[rbp-72]; pop r11-r8,rdi,rsi,rdx,rcx,rax; pop rbp; jmp skip */
+    static const unsigned char save[] = {
+        0x55, 0x48,0x89,0xe5, 0x50, 0x51, 0x52, 0x56, 0x57, 0x41,0x50, 0x41,0x51, 0x41,0x52, 0x41,0x53,
+        0x48,0x83,0xe4,0xc0, 0x48,0x81,0xec,0x00,0x0c,0x00,0x00,
+        /* xor eax,eax; mov [rsp+0x200+8k],rax (k 0..7): the xsave header must start zeroed */
+        0x31,0xc0,
+        0x48,0x89,0x84,0x24,0x00,0x02,0,0, 0x48,0x89,0x84,0x24,0x08,0x02,0,0,
+        0x48,0x89,0x84,0x24,0x10,0x02,0,0, 0x48,0x89,0x84,0x24,0x18,0x02,0,0,
+        0x48,0x89,0x84,0x24,0x20,0x02,0,0, 0x48,0x89,0x84,0x24,0x28,0x02,0,0,
+        0x48,0x89,0x84,0x24,0x30,0x02,0,0, 0x48,0x89,0x84,0x24,0x38,0x02,0,0,
+        0xb8,0xff,0xff,0xff,0xff, 0xba,0xff,0xff,0xff,0xff, 0x48,0x0f,0xae,0x24,0x24};
+    static const unsigned char restore[] = {
+        0xb8,0xff,0xff,0xff,0xff, 0xba,0xff,0xff,0xff,0xff, 0x48,0x0f,0xae,0x2c,0x24,
+        0x48,0x8d,0x65,0xb8, 0x41,0x5b, 0x41,0x5a, 0x41,0x59, 0x41,0x58, 0x5f, 0x5e, 0x5a, 0x59, 0x58, 0x5d};
+    /* async guard detail: the same register block as at the first two sites, from the saved copies where the save
+     * path changed them: push r14,r13,r12, [rbp] (the game's rbp), rbx, [rbp-24] (rdx), [rbp-16] (rcx),
+     * [rbp-8] (rax); mov rsi,rsp; lea rdx,[rbp+8] (the game's rsp). 64 bytes below the 64-aligned xsave
+     * area, so the call is 16-aligned; add rsp,0x40 after it, before the xrstor reads [rsp]. */
+    static const unsigned char regs24[] = {0x41,0x56, 0x41,0x55, 0x41,0x54, 0xff,0x75,0x00, 0x53,
+                                           0xff,0x75,0xe8, 0xff,0x75,0xf0, 0xff,0x75,0xf8,
+                                           0x48,0x89,0xe6, 0x48,0x8d,0x55,0x08};
+    static const unsigned char regs_drop[] = {0x48,0x83,0xc4,0x40};
+    unsigned char *stub = allocate(page_size), *p = stub, *entry[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        entry[i] = p;
+        p = async_guard_emit(p, site[i].expect, 4);                      /* the load */
+        p = async_guard_emit(p, site[i].reg_test, 3);
+        *p++ = guard_mode == 2 ? 0xeb : 0x74;                            /* jz skip (2: jmp, test only) */
+        unsigned char *jz = p++;
+        p = async_guard_emit(p, site[i].expect + 4, site[i].length - 4u);
+        p = async_guard_jmp_abs(p, (uintptr_t)image + site[i].back);
+        *jz = (unsigned char)(p - (jz + 1));
+        p = async_guard_emit(p, save, sizeof(save));
+        p = async_guard_emit(p, regs24, sizeof(regs24));                 /* async guard detail: registers, rsi, rdx */
+        p = async_guard_abs(p, 0xbf, 2 + i, 0);                          /* rdi = site */
+        p = async_guard_abs(p, 0xb8, (uintptr_t)async_guard_note, 0xd0);
+        p = async_guard_emit(p, regs_drop, sizeof(regs_drop));
+        p = async_guard_emit(p, restore, sizeof(restore));
+        p = async_guard_jmp_abs(p, (uintptr_t)image + site[i].skip);
+    }
+    if ((size_t)(p - stub) > page_size) fail("async guard: stub too large");
+    int32_t relative[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        const int64_t delta = (int64_t)(uintptr_t)entry[i] - (int64_t)(uintptr_t)(image + site[i].at + 5);
+        if (delta < INT32_MIN || delta > INT32_MAX) {
+            printf("Async guard: extra lookups unavailable (outside relative-jump range)\n");
+            return;
+        }
+        relative[i] = (int32_t)delta;
+    }
+    protect(stub, page_size, 5);
+    for (unsigned i = 0; i < 3; ++i) {
+        image[site[i].at] = 0xe9;
+        memcpy(image + site[i].at + 1, &relative[i], 4);
+        memset(image + site[i].at + 5, 0x90, site[i].length - 5u);
+    }
+    printf("Async guard: ready (3 more pool lookups, #93%s)\n", guard_mode == 2 ? ", TEST: skipping every record" : "");
+}
+
 /* Re-init lock (load crash #19, divide by zero at 0x149a1a0; TLG_REINIT_LOCK: 1 fix, the default;
  * 0 off). The main thread's job update re-inits a buffer wrapper (0xe44a80 from 0xe60c0f or
  * 0xe60dd2): its reset (0xe43620) drops the wrapper's node (+0x38) and clears its SRV/UAV bits
@@ -1087,6 +1406,61 @@ static void install_reinit_lock(Segment *segments, uint64_t count) {
     return;
 mismatch:
     printf("Re-init lock: unavailable (code signature mismatch)\n");
+}
+
+/* Trico copy guard (boot crash: read of 0x478 at 0xe19214, issue #37; TLG_TRICO_GUARD: 1 fix, the
+ * default; 0 off). The per-frame copy of scene data (0xe15db0, run as a job by the flip task) finds
+ * the object named "Condor" by name and asks it for its model part (0xd73040), with no check for
+ * "none". A Lua Clone (0xd8a050) running as another job adds Trico's parts while that copy runs:
+ * crashes found Trico with 4 of its 20 parts (all 20 100 ms later), already marked ready
+ * (+0x16 & 2), so the ready bit does not tell. Every later read in the copy is checked by the game
+ * (bone count, bone lookup, missing bone); the model part is the one that is not. The call to
+ * 0xd73040 now goes through a stub: a part, the copy goes on; none, it leaves for the copy's own
+ * "no Trico" path (0xe19320, the code a missing Trico takes; it only uses r12, r15 and rax), so
+ * that frame has no Trico bones and the next frame has them. */
+static int64_t trico_guard_skips;
+
+static ABI void trico_guard_skip(void) {
+    const int64_t n = __atomic_add_fetch(&trico_guard_skips, 1, __ATOMIC_RELAXED);
+    if (n <= 10 || !(n % 1000))
+        printf("Trico guard: skipped a Trico without its model part yet (%" PRId64 " so far)\n", n);
+}
+static void install_trico_guard(Segment *segments, uint64_t count) {
+    const char *mode = getenv("TLG_TRICO_GUARD");
+    if (mode && !strtoul(mode, NULL, 0)) return;
+    static const uint64_t site = 0xe1920f, target = 0xd73040, no_trico = 0xe19320;
+    /* mov rdi, rbx; call 0xd73040; cmp dword [rax+0x478], 0 */
+    static const unsigned char before[3] = {0x48,0x89,0xdf}, after[7] = {0x83,0xb8,0x78,0x04,0x00,0x00,0x00};
+    int32_t relative;
+    if (!mapped(segments, count, site - 3, 15) || memcmp(image + site - 3, before, 3) || image[site] != 0xe8 ||
+        memcmp(image + site + 5, after, 7))
+        goto mismatch;
+    memcpy(&relative, image + site + 1, 4);
+    if (site + 5 + (int64_t)relative != target) goto mismatch;
+    /* sub rsp, 8; movabs rax, target; call rax; add rsp, 8; test rax, rax; jz skip; ret;
+     * skip: add rsp, 8 (the site's return); movabs rax, trico_guard_skip; call rax; movabs rax, no_trico; jmp rax */
+    static const unsigned char body[54] = {0x48,0x83,0xec,0x08, 0x48,0xb8, 0,0,0,0,0,0,0,0, 0xff,0xd0,
+        0x48,0x83,0xc4,0x08, 0x48,0x85,0xc0, 0x74,0x01, 0xc3,
+        0x48,0x83,0xc4,0x08, 0x48,0xb8, 0,0,0,0,0,0,0,0, 0xff,0xd0, 0x48,0xb8, 0,0,0,0,0,0,0,0, 0xff,0xe0};
+    unsigned char *stub = allocate(page_size);
+    const uintptr_t to_target = (uintptr_t)image + target, to_skip = (uintptr_t)trico_guard_skip,
+                    to_no_trico = (uintptr_t)image + no_trico;
+    memcpy(stub, body, sizeof(body));
+    memcpy(stub + 6, &to_target, 8);
+    memcpy(stub + 32, &to_skip, 8);
+    memcpy(stub + 44, &to_no_trico, 8);
+    const int64_t delta = (int64_t)(uintptr_t)stub - (int64_t)(uintptr_t)(image + site + 5);
+    if (delta < INT32_MIN || delta > INT32_MAX) {
+        printf("Trico guard: unavailable (outside relative-call range)\n");
+        return;
+    }
+    protect(stub, page_size, 5);
+    relative = (int32_t)delta;
+    memcpy(image + site + 1, &relative, 4);
+    printf("Trico guard: ready\n");
+    return;
+mismatch:
+    printf("Trico guard: unavailable (code signature mismatch)\n");
 }
 
 /* TLGPATCH (tlg_patches.py): the patches' image base, then byte writes at image offsets, applied
@@ -1249,7 +1623,19 @@ int main(int argc, char **argv) {
     if (argc == 5 && !strcmp(argv[1], "--zar-extract")) return zar_extract(argv[2], argv[3], argv[4]);
     if (argc == 4 && !strcmp(argv[1], "--zar-pack")) return zarchive_pack(argv[2], argv[3]);
     if (argc == 4 && !strcmp(argv[1], "--import-shaders")) return tlg_import_shaders(argv[2], argv[3]);
+    if (argc == 6 && !strcmp(argv[1], "--import-shaders")) return tlg_import_shaders_list(argv[2], argv[3], argv[4], argv[5], 0, 1);
+    if (argc == 8 && !strcmp(argv[1], "--import-shaders"))
+        return tlg_import_shaders_list(argv[2], argv[3], argv[4], argv[5], (unsigned)strtoul(argv[6], NULL, 10), (unsigned)strtoul(argv[7], NULL, 10));
+    if (argc == 4 && !strcmp(argv[1], "--vkb-build-store")) return tlg_vkb_build_store(argv[2], argv[3]);
+    if (argc == 6 && !strcmp(argv[1], "--vkb-build-store") && !strcmp(argv[3], "--list")) return tlg_vkb_build_list(argv[2], argv[4], argv[5], 0, 1);
+    if (argc == 8 && !strcmp(argv[1], "--vkb-build-store") && !strcmp(argv[3], "--list"))
+        return tlg_vkb_build_list(argv[2], argv[4], argv[5], (unsigned)strtoul(argv[6], NULL, 10), (unsigned)strtoul(argv[7], NULL, 10));
+    if (argc == 4 && !strcmp(argv[1], "--vkb-compare-stores")) return tlg_vkb_compare_stores(argv[2], argv[3]);
     if (argc == 4 && !strcmp(argv[1], "--compare-meta")) return tlg_compare_meta(argv[2], argv[3]);
+    if (argc == 4 && !strcmp(argv[1], "--same-permutation")) return tlg_same_permutation(argv[2], argv[3]);
+    if (argc == 4 && !strcmp(argv[1], "--portable-recipes")) return tlg_portable_recipes(argv[2], argv[3]);
+    if (argc == 3 && !strcmp(argv[1], "--keys-from-portable")) return tlg_keys_from_portable(argv[2]);
+    if (argc == 7 && !strcmp(argv[1], "--prebuild")) return tlg_prebuild(argv[2], argv[3], argv[4], argv[5], (unsigned)strtoul(argv[6], NULL, 10));
     char missing[128];
     if (argc == 2 && !strcmp(argv[1], "--cpu-features")) {
         if (!cpu_supported(missing, sizeof missing)) return 20;
@@ -1576,7 +1962,12 @@ int main(int argc, char **argv) {
     if (gpu_enabled) install_lua_hook(segments, ns);
     if (gpu_enabled) install_input_timing(segments, ns);
     if (gpu_enabled) install_bind_guard(segments, ns);
+    install_async_guard(segments, ns);
+    install_async_guard_more(segments, ns);
     if (gpu_enabled) install_reinit_lock(segments, ns);
+    if (gpu_enabled) install_trico_guard(segments, ns);
+    if (gpu_enabled) tlggpu_set_game_sema_signal(runtime_sema_signal); /* VKB: a backend wait keeps the game's job scheduler awake (issue 78) */
+    if (gpu_enabled) { void (*m)(uint64_t *,int)=NULL; volatile uint64_t *spin=NULL; runtime_sema_test_hooks(&m,&spin); tlggpu_set_sema_test(m,spin); } /* K4 test only */
     if (gpu_enabled) tlggpu_install_hooks((uintptr_t)image, size); /* VKB: the engine-to-Vulkan backend's hooks (TLG_VKB=1 only) */
     runtime_pad_set_image((uintptr_t)image, size); /* VKB: TLG_AUTO_START */
 #ifdef _WIN32

@@ -23,6 +23,7 @@
 #include "native/native_display.h"
 #include "native/native_frame_events.h"
 #include "native/native_frame_gate.h"
+#include "native/native_test_delay.h"
 #include "native/native_framewalk.h"
 #include "native/native_timeline.h"
 #include "native/native_vkb_compute.h"
@@ -45,7 +46,30 @@ struct Entry {
     std::array<u32, 4> data{};
     u32 bytes{};
     NativeSync::DmaCopy dma{};
+    u64 unit{}; ///< K1: the submit unit (JsComputeQueue_Submit) this record ends, on a shared label (0: none)
 };
+
+/// api-contract.md K1: the engine's compute submit unit (JsComputeQueue_Submit 02472ed0) on a shared label (e.g. the AABB readback's, RenderDev +0x2c0): the CPU sets
+/// the label to 0x11, the unit's end sets 1 then 0x10, and the reader (JsComputeContext_StallUntilSignaled) takes 0x10 as "the unit last submitted on it is done". On the
+/// console an older unit's end comes before the newer submit (the queue is idle within the frame); ours runs on the completion thread after the GPU, so it could land after
+/// the newer unit's 0x11 and say 0x10 while the newer unit's copies are still to run (the reader then read half-copied records: the crash after the shield cutscene,
+/// 01c4c570). The newest unit owns the label; an older unit's end records are dropped. LEGACY(label_units): TLG_LEGACY_LABEL_UNITS=1 writes them all.
+std::mutex label_mutex;
+std::unordered_map<u64, u64> label_units; ///< label -> its newest unit
+u64 label_unit_count = 0;
+std::atomic<u64> c_label_units{0}, c_label_stale_dropped{0};
+bool LabelUnitsOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_LEGACY_LABEL_UNITS"); return e == nullptr || e[0] != '1'; }();
+    return on;
+}
+/// True when `entry` ends a unit that is no longer its label's newest (call under label_mutex)
+bool StaleUnitLocked(const Entry& entry, u64 address) {
+    if (entry.unit == 0) {
+        return false;
+    }
+    const auto it = label_units.find(address);
+    return it != label_units.end() && it->second != entry.unit;
+}
 
 constexpr u32 NumQueues = 65; ///< graphics + the 64 Gnm virtual compute queues
 std::mutex mutex;
@@ -81,6 +105,15 @@ void WriteGuest(void* address, u64 data, u32 bytes) {
 void Run(const Entry& entry, bool graphics, u32 pipe_id) {
     switch (entry.kind) {
     case Entry::Kind::Fence: {
+        std::unique_lock unit_lock{label_mutex, std::defer_lock};
+        bool stale = false;
+        if (entry.unit != 0) {
+            unit_lock.lock(); // K1: held over the write (BeginLabelUnit restores the engine's 0x11 under it)
+            stale = StaleUnitLocked(entry, entry.fence.address);
+            if (stale) {
+                c_label_stale_dropped.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
         const auto irq = [&] {
             c_interrupts[graphics ? 0 : 1].fetch_add(1, std::memory_order_relaxed);
             if (graphics) {
@@ -91,14 +124,27 @@ void Run(const Entry& entry, bool graphics, u32 pipe_id) {
                 NativeFrameEvents::ComputeRelease(pipe_id);
             }
         };
-        entry.fence.Signal(WriteGuest, irq);
+        if (stale) {
+            entry.fence.Signal([](void*, u64, u32) {}, irq); // K1: an older unit's end: its interrupt, not its label value
+        } else {
+            entry.fence.Signal(WriteGuest, irq);
+        }
         c_fences[graphics ? 0 : 1].fetch_add(1, std::memory_order_relaxed);
         break;
     }
-    case Entry::Kind::Write:
+    case Entry::Kind::Write: {
+        std::unique_lock unit_lock{label_mutex, std::defer_lock};
+        if (entry.unit != 0) {
+            unit_lock.lock();
+            if (StaleUnitLocked(entry, entry.address)) {
+                c_label_stale_dropped.fetch_add(1, std::memory_order_relaxed);
+                break;
+            }
+        }
         std::memcpy(reinterpret_cast<void*>(entry.address), entry.data.data(), entry.bytes);
         c_writes.fetch_add(1, std::memory_order_relaxed);
         break;
+    }
     case Entry::Kind::Dma: {
         const auto& dma = entry.dma;
         using K = NativeSync::DmaCopy::Kind;
@@ -162,6 +208,33 @@ bool On() {
     return on;
 }
 
+namespace DevLog {
+namespace {
+std::array<std::atomic<u64>, static_cast<size_t>(Kind::Count)> counts{};
+} // namespace
+bool On() {
+    static const bool on = [] {
+        const char* e = std::getenv("TLG_VKB_DEV_LOG");
+        return (e != nullptr && e[0] == '1') || !Core::Vkb::On();
+    }();
+    return on;
+}
+void Count(Kind kind) {
+    counts[static_cast<size_t>(kind)].fetch_add(1, std::memory_order_relaxed);
+}
+nlohmann::json Report() {
+    static constexpr const char* names[] = {"scene_slot_groups_seen", "compute_shaders", "staging_reads", "copies_into_staging_textures",
+                                            "begin_recordings", "aabb_read_checks_guard_on", "aabb_read_checks_guard_off"};
+    static_assert(std::size(names) == static_cast<size_t>(Kind::Count));
+    nlohmann::json j = nlohmann::json::object();
+    j["on"] = On();
+    j["switch"] = "TLG_VKB_DEV_LOG=1 writes the developer dumps";
+    for (size_t i = 0; i < counts.size(); ++i) {
+        j[names[i]] = counts[i].load(std::memory_order_relaxed);
+    }
+    return j;
+}
+} // namespace DevLog
 
 namespace Census {
 namespace {
@@ -339,7 +412,7 @@ nlohmann::json Report() {
 }
 } // namespace Census
 
-void Fence(const NativeSync::Fence& fence, u32 queue) {
+void Fence(const NativeSync::Fence& fence, u32 queue, u64 unit) {
     if (!fence.valid) {
         return;
     }
@@ -349,10 +422,11 @@ void Fence(const NativeSync::Fence& fence, u32 queue) {
     Entry entry;
     entry.kind = Entry::Kind::Fence;
     entry.fence = fence;
+    entry.unit = unit;
     Push(queue, std::move(entry));
 }
 
-void Write(u64 address, const u32* data, u32 bytes, u32 queue) {
+void Write(u64 address, const u32* data, u32 bytes, u32 queue, u64 unit) {
     if (address == 0 || data == nullptr || bytes == 0 || bytes > 16) {
         return;
     }
@@ -360,8 +434,23 @@ void Write(u64 address, const u32* data, u32 bytes, u32 queue) {
     entry.kind = Entry::Kind::Write;
     entry.address = address;
     entry.bytes = bytes;
+    entry.unit = unit;
     std::memcpy(entry.data.data(), data, bytes);
     Push(queue, std::move(entry));
+}
+
+u64 BeginLabelUnit(u64 address) {
+    if (address == 0 || !LabelUnitsOn()) {
+        return 0;
+    }
+    std::scoped_lock lock{label_mutex};
+    const u64 unit = ++label_unit_count;
+    label_units[address] = unit;
+    // the engine set the label to 0x11 at the start of its submit; an older unit's end record may have run since (before this unit was known): its 0x11 stands
+    const u64 pending = 0x11;
+    std::memcpy(reinterpret_cast<void*>(address), &pending, sizeof(pending));
+    c_label_units.fetch_add(1, std::memory_order_relaxed);
+    return unit;
 }
 
 void Dma(const NativeSync::DmaCopy& dma, u32 queue) {
@@ -483,6 +572,12 @@ void SubmitGraphics() {
             c_lap_wait_us.fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed);
         }
     }
+    if (CbInPlaceOn() && OverlapOn() && Stream::Ready()) { // note 98: the engine rewrites a pool slot of constants 3 frames later; the GPU must not lag that far
+        const u64 now = c_submits[0].load(std::memory_order_relaxed);
+        if (now > 2) {
+            PoolSubmitCheck(GraphicsSubmitDone(now - 2));
+        }
+    }
     if (Census::On()) {
         Census::Frame();
     }
@@ -499,12 +594,13 @@ void SubmitGraphics() {
     // V3b: the frame's recorded work goes to the GPU; its fences, label writes and copies run on this thread once the GPU has finished it (what a fence starts, the display
     // refresh of a flip among it, must stay off other threads: it uses the scheduler the raster thread uses)
     if (OverlapOn()) {
+        Core::TestDelay::AtGraphicsSubmit(); // sensitivity test only (TLG_TEST_DELAY_RESOLVER / RECORD / GPU, off unless set)
         // V4g: the submit is a job of the recording thread (after every job the frame made); the uploads, the submit and the frame's records go from there
         const u64 index = c_submits[0].load(std::memory_order_relaxed);
         Stream::DeferUnlocked([entries = Take(GraphicsQueue), index, made = std::chrono::steady_clock::now()](vk::CommandBuffer) mutable {
             NoteQueued(0, made);
             Stream::PollQueries(); // V5b: the answers of the queries the GPU has finished
-            const u64 value = Stream::Submit();
+            const u64 value = Stream::Submit(1);
             Stream::NewFrame();
             submit_values[index % SubmitValueRing].store(value, std::memory_order_release);
             submitted_index.store(index, std::memory_order_release);
@@ -541,7 +637,7 @@ void SubmitCompute(u32 queue, u32 pipe_id) {
     if (Stream::Ready() && OverlapOn()) {
         Stream::DeferUnlocked([entries = Take(queue), pipe_id, made = std::chrono::steady_clock::now()](vk::CommandBuffer) mutable {
             NoteQueued(1, made);
-            const u64 value = Stream::Submit();
+            const u64 value = Stream::Submit(2);
             Compute::FrameDone();
             static const bool early = [] { const char* e = std::getenv("TLG_VKB_EARLY_COMPUTE_FENCE"); return e != nullptr && e[0] == '1'; }(); // kill-experiment only
             if (early) {
@@ -572,6 +668,7 @@ void FlipNow(const NativeFlip::Request& request);
 }
 
 void Flip(const NativeFlip::Request& request) {
+    Core::TestDelay::AtFlip(); // sensitivity test only (TLG_TEST_DELAY_*, off unless set)
     Stream::Drain(); // V4g: the frame is submitted (by the recording thread) before the presenter takes its picture
     FlipNow(request);
 }
@@ -612,8 +709,12 @@ u64 PS4_SYSV_ABI OcclusionBeginHook(u64 ctx, u64 address, u64, u64, u64, u64, u6
         return 0;
     }
     static const u32 pairs = Libraries::Kernel::sceKernelIsNeoMode() ? 16 : 8;
+    if (!OverlapOn()) {
+        // open item D4-09: the answers are polled only on the overlap path (native_vkb.cpp, Submit); with TLG_VKB_OVERLAP=0 a block keeps "visible"
+        Core::RareEvents::OpenItem("D4-09", fmt::format("an occlusion query (block {:#x}) with TLG_VKB_OVERLAP=0: no measured answer", address));
+    }
     Stream::FirstAnswer(address, pairs);
-    Stream::DeferQuery(1, [address](vk::CommandBuffer cmd) { Stream::QueryBegin(cmd, address); });
+    Stream::DeferQuery(1, address, [address](vk::CommandBuffer cmd) { Stream::QueryBegin(cmd, address); });
     (void)ctx;
     return 0; // the engine's function runs (its packets go unread)
 }
@@ -622,7 +723,7 @@ u64 PS4_SYSV_ABI OcclusionEndHook(u64 ctx, u64 address, u64, u64, u64, u64, u64)
     if (!On() || !Stream::Ready() || address == 0) {
         return 0;
     }
-    Stream::DeferQuery(-1, [address](vk::CommandBuffer cmd) { Stream::QueryEnd(cmd, address); });
+    Stream::DeferQuery(-1, address, [address](vk::CommandBuffer cmd) { Stream::QueryEnd(cmd, address); });
     (void)ctx;
     return 0;
 }
@@ -642,6 +743,28 @@ bool GraphicsSubmitDone(u64 index) {
         return true; // long done (two frames on the GPU at most)
     }
     return Stream::CompletedValue() >= submit_values[index % SubmitValueRing].load(std::memory_order_acquire);
+}
+
+u64 GraphicsSubmitted() {
+    if (!OverlapOn() || !Stream::Ready()) {
+        const u64 n = c_submits[0].load(std::memory_order_acquire);
+        return n != 0 ? n - 1 : 0; // the newest may still be waiting for its work on the engine thread
+    }
+    return submitted_index.load(std::memory_order_acquire);
+}
+
+u64 GraphicsSubmitsDone() {
+    if (!OverlapOn() || !Stream::Ready()) {
+        return GraphicsSubmitted(); // every submit before the newest waited for its work
+    }
+    const u64 last = submitted_index.load(std::memory_order_acquire);
+    const u64 completed = Stream::CompletedValue();
+    for (u64 i = last; i != 0 && last - i < SubmitValueRing; --i) {
+        if (completed >= submit_values[i % SubmitValueRing].load(std::memory_order_acquire)) {
+            return i; // the queue finishes in order: everything up to i is done
+        }
+    }
+    return last >= SubmitValueRing ? last - SubmitValueRing + 1 : 0;
 }
 
 // note 44, debugger mode (Shift+F5 recording): every graphics submit snapshots all of the backend's counters (graphics, compute with the stream, upload, objects);
@@ -715,6 +838,7 @@ void Publish() {
                                       {"graphics_interrupts", c_interrupts[0].load()},
                                       {"compute_interrupts", c_interrupts[1].load()},
                                       {"label_writes", c_writes.load()},
+                                      {"label_units", {{"submitted", c_label_units.load()}, {"older_unit_records_dropped", c_label_stale_dropped.load()}}},
                                       {"dma_copies", c_dma.load()},
                                       {"dma_bytes", c_dma_bytes.load()},
                                       {"dma_ignored_gds", c_dma_ignored.load()},

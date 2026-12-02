@@ -33,7 +33,9 @@
 #include "native/shadps4/video_core/host_shaders/vkb_tiling_micro_8_comp.h"
 #include "native/shadps4/video_core/host_shaders/vkb_tiling_micro_96_comp.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_host_import.h"
+#include "native/native_vkb.h"
 #include "native/native_vkb_objects.h"
+#include "native/native_vkb_stream.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_instance.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_scheduler.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_shader_util.h"
@@ -79,7 +81,16 @@ vk::PipelineLayout pipeline_layout{};
 std::unordered_map<u64, vk::Pipeline> pipelines; ///< by (tile mode, bits, samples)
 
 std::atomic<u64> c_uploads{0}, c_tiled{0}, c_linear{0}, c_bytes{0}, c_no_desc{0}, c_not_in_place{0}, c_texel_mismatch{0}, c_samples{0}, c_unsupported_bits{0}, c_batches{0},
-    c_record_ns{0}, c_pipelines{0}, c_alloc_failed{0};
+    c_record_ns{0}, c_pipelines{0}, c_alloc_failed{0}, c_stream_uploads{0}, c_stream_tiled{0}, c_stream_bytes{0};
+std::atomic<u64> c_payload_uploads{0}, c_payload_bytes{0}, c_payload_short{0}, c_payload_failed{0};
+
+/// TextureContentsInStream's temporary buffers: freed once the graphics submit `after` is done (under `mutex`)
+struct Retired {
+    u64 after{};
+    OwnedBuffer buffer{};
+};
+std::deque<Retired> retired;
+std::vector<Retired> retired_payloads; ///< keyed by the exact stream timeline value
 
 u64 NowNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -106,6 +117,29 @@ bool MakeBuffer(u64 size, vk::BufferUsageFlags usage, bool host, OwnedBuffer& ou
         *mapped = info.pMappedData;
     }
     return true;
+}
+
+bool StagePayload(std::span<const u8> payload, u64 bytes, bool tiled, OwnedBuffer& out, BufferWindow& window) {
+    if (bytes == 0 || bytes > payload.size()) {
+        c_payload_short.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    void* mapped = nullptr;
+    const auto usage = tiled ? vk::BufferUsageFlagBits::eStorageBuffer : vk::BufferUsageFlagBits::eTransferSrc;
+    if (!MakeBuffer(bytes, usage, true, out, &mapped)) {
+        return false;
+    }
+    if (mapped != nullptr) {
+        std::memcpy(mapped, payload.data(), bytes);
+        if (vmaFlushAllocation(instance->GetAllocator(), out.allocation, 0, bytes) == VK_SUCCESS) {
+            window.buffer = vk::Buffer{out.buffer};
+            window.offset = 0;
+            return true;
+        }
+    }
+    vmaDestroyBuffer(instance->GetAllocator(), out.buffer, out.allocation);
+    out = {};
+    return false;
 }
 
 /// The detiling pipeline of a layout (what VideoCore::TileManager::GetTilingPipeline builds, with our own layout); null when the bit width has no shader
@@ -170,6 +204,20 @@ vk::CommandBuffer Cmd() {
 }
 
 void CollectLocked() {
+    if (!retired_payloads.empty()) {
+        const u64 completed = Stream::CompletedValue();
+        std::erase_if(retired_payloads, [&](const Retired& entry) {
+            if (entry.after > completed) {
+                return false;
+            }
+            vmaDestroyBuffer(instance->GetAllocator(), entry.buffer.buffer, entry.buffer.allocation);
+            return true;
+        });
+    }
+    while (!retired.empty() && Core::Vkb::GraphicsSubmitDone(retired.front().after)) {
+        vmaDestroyBuffer(instance->GetAllocator(), retired.front().buffer.buffer, retired.front().buffer.allocation);
+        retired.pop_front();
+    }
     if (in_flight.empty()) {
         return;
     }
@@ -206,6 +254,16 @@ void Init(const VkbVulkan::Instance& instance_, VkbVulkan::HostImport& host_impo
     pipeline_layout = device.createPipelineLayout({.setLayoutCount = 1, .pSetLayouts = &set_layout}).value;
 }
 
+bool LiveExtent(u64 texture_id, u32& width, u32& height, u32& mips) {
+    NativeDesc::ImageDesc desc;
+    if (!NativeImageDesc::DeriveDesc(texture_id, 0, desc)) {
+        return false;
+    }
+    const VideoCore::Vkb::ImageInfo info{desc, false};
+    width = info.size.width, height = info.size.height, mips = info.resources.levels;
+    return true;
+}
+
 u64 GuestSize(u64 texture_id) {
     NativeDesc::ImageDesc desc;
     if (!NativeImageDesc::DeriveDesc(texture_id, 0, desc)) {
@@ -215,7 +273,7 @@ u64 GuestSize(u64 texture_id) {
     return info.guest_size;
 }
 
-bool TextureContents(u64 texture_id, vk::Image image, vk::Format format, u32 mips, u32 layers, vk::ImageLayout final_layout) {
+bool TextureContents(u64 texture_id, vk::Image image, vk::Format format, u32 mips, u32 layers, vk::ImageLayout final_layout, u32 subresource) {
     const u64 t0 = NowNs();
     NativeDesc::ImageDesc desc;
     if (instance == nullptr || !NativeImageDesc::DeriveDesc(texture_id, 0, desc)) {
@@ -238,16 +296,26 @@ bool TextureContents(u64 texture_id, vk::Image image, vk::Format format, u32 mip
     }
     const u32 levels = std::min<u32>(mips, info.resources.levels);
     std::vector<vk::BufferImageCopy> copies;
-    for (u32 m = 0; m < levels; ++m) {
+    // api-contract.md L5 / review A3: UpdateSubresource names one subresource (mip + layer x mips): only it gets the new contents, so the other mips and layers keep what
+    // the GPU wrote into them (a whole re-upload would replace them with the guest memory's older bytes)
+    const u32 all_layers = std::min<u32>(layers, info.resources.layers);
+    const bool one = subresource != ~0u && levels != 0;
+    const u32 only_mip = one ? subresource % std::max(mips, 1u) : 0, only_layer = one ? subresource / std::max(mips, 1u) : 0;
+    if (one && (only_mip >= levels || (!info.props.is_volume && only_layer >= all_layers))) {
+        return false;
+    }
+    const u32 block = info.props.is_block ? 4u : 1u;
+    for (u32 m = one ? only_mip : 0; m < (one ? only_mip + 1 : levels); ++m) {
         const u32 width = std::max(info.size.width >> m, 1u);
         const u32 height = std::max(info.size.height >> m, 1u);
         const u32 depth = info.props.is_volume ? std::max(info.size.depth >> m, 1u) : 1u;
         const auto& mip = info.mips_layout[m];
+        const u64 slice = info.props.is_volume ? 0 : u64{(mip.pitch + block - 1) / block} * ((mip.height + block - 1) / block) * vk::blockSize(format);
         copies.push_back({
-            .bufferOffset = mip.offset,
+            .bufferOffset = mip.offset + (one ? only_layer * slice : 0),
             .bufferRowLength = mip.pitch,
             .bufferImageHeight = mip.height,
-            .imageSubresource = {vk::ImageAspectFlagBits::eColor, m, 0, std::min<u32>(layers, info.resources.layers)},
+            .imageSubresource = {vk::ImageAspectFlagBits::eColor, m, one && !info.props.is_volume ? only_layer : 0u, one && !info.props.is_volume ? 1u : all_layers},
             .imageOffset = {0, 0, 0},
             .imageExtent = {mip.pitch ? std::min<u32>(mip.pitch, width) : width, mip.height ? std::min<u32>(mip.height, height) : height, depth},
         });
@@ -327,6 +395,193 @@ bool TextureContents(u64 texture_id, vk::Image image, vk::Format format, u32 mip
     return true;
 }
 
+bool TextureContentsInStream(u64 texture_id, vk::Image image, vk::Format format, u32 mips, u32 layers, u32 subresource,
+                             std::span<const u8> payload) {
+    NativeDesc::ImageDesc desc;
+    if (instance == nullptr || !NativeImageDesc::DeriveDesc(texture_id, 0, desc)) {
+        c_no_desc.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    const VideoCore::Vkb::ImageInfo info{desc, false};
+    if (info.num_samples > 1) {
+        c_samples.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    if (u32(vk::blockSize(format)) * 8 != info.num_bits) {
+        c_texel_mismatch.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    const bool from_payload = !payload.empty();
+    BufferWindow window = from_payload ? BufferWindow{} : SourceWindow(info.guest_address, info.guest_size);
+    if ((!from_payload && !window.buffer) || info.guest_size == 0) {
+        c_not_in_place.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    const u64 guest_size = info.guest_size;
+    const u32 levels = std::min<u32>(mips, info.resources.levels);
+    std::vector<vk::BufferImageCopy> copies;
+    // api-contract.md L5 / review A3: UpdateSubresource names one subresource (mip + layer x mips): only it gets the new contents, so the other mips and layers keep what
+    // the GPU wrote into them (a whole re-upload would replace them with the guest memory's older bytes)
+    const u32 all_layers = std::min<u32>(layers, info.resources.layers);
+    const bool one = subresource != ~0u && levels != 0;
+    const u32 only_mip = one ? subresource % std::max(mips, 1u) : 0, only_layer = one ? subresource / std::max(mips, 1u) : 0;
+    if (one && (only_mip >= levels || (!info.props.is_volume && only_layer >= all_layers))) {
+        return false;
+    }
+    const u32 block = info.props.is_block ? 4u : 1u;
+    for (u32 m = one ? only_mip : 0; m < (one ? only_mip + 1 : levels); ++m) {
+        const u32 width = std::max(info.size.width >> m, 1u);
+        const u32 height = std::max(info.size.height >> m, 1u);
+        const u32 depth = info.props.is_volume ? std::max(info.size.depth >> m, 1u) : 1u;
+        const auto& mip = info.mips_layout[m];
+        const u64 slice = info.props.is_volume ? 0 : u64{(mip.pitch + block - 1) / block} * ((mip.height + block - 1) / block) * vk::blockSize(format);
+        copies.push_back({
+            .bufferOffset = mip.offset + (one ? only_layer * slice : 0),
+            .bufferRowLength = mip.pitch,
+            .bufferImageHeight = mip.height,
+            .imageSubresource = {vk::ImageAspectFlagBits::eColor, m, one && !info.props.is_volume ? only_layer : 0u, one && !info.props.is_volume ? 1u : all_layers},
+            .imageOffset = {0, 0, 0},
+            .imageExtent = {mip.pitch ? std::min<u32>(mip.pitch, width) : width, mip.height ? std::min<u32>(mip.height, height) : height, depth},
+        });
+    }
+    vk::Pipeline detile{};
+    OwnedBuffer linear{}, params{}, staging{};
+    u32 groups = 0;
+    if (copies.empty()) {
+        return false;
+    }
+    if (from_payload || info.props.is_tiled) {
+        std::scoped_lock lock{mutex};
+        if (info.props.is_tiled) {
+            detile = DetilePipeline(info);
+        }
+        if (info.props.is_tiled && !detile) {
+            c_unsupported_bits.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        if (from_payload && !StagePayload(payload, guest_size, info.props.is_tiled, staging, window)) {
+            c_payload_failed.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        if (detile) {
+            const auto discard = [&] {
+                for (const OwnedBuffer& buffer : {staging, linear, params}) {
+                    if (buffer.buffer) {
+                        vmaDestroyBuffer(instance->GetAllocator(), buffer.buffer, buffer.allocation);
+                    }
+                }
+                if (from_payload) {
+                    c_payload_failed.fetch_add(1, std::memory_order_relaxed);
+                }
+            };
+            void* mapped = nullptr;
+            if (!MakeBuffer(guest_size, vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferSrc, false, linear) ||
+                !MakeBuffer(sizeof(TilingInfo), vk::BufferUsageFlagBits::eUniformBuffer, true, params, &mapped) || mapped == nullptr) {
+                discard();
+                return false;
+            }
+            TilingInfo p{};
+            p.bank_swizzle = info.bank_swizzle;
+            p.micro_tiled_mips = info.micro_tiled_mips;
+            p.num_mips = info.resources.levels;
+            for (u32 m = 0; m < p.num_mips && m < VideoCore::Vkb::MAX_MIPS; ++m) {
+                p.mips[m] = info.mips_layout[m];
+                if (info.props.is_block) {
+                    p.mips[m].pitch = std::max<u16>((p.mips[m].pitch + 3) / 4, 1U);
+                    p.mips[m].height = std::max<u16>((p.mips[m].height + 3) / 4, 1U);
+                }
+            }
+            std::memcpy(mapped, &p, sizeof(p));
+            if (from_payload && vmaFlushAllocation(instance->GetAllocator(), params.allocation, 0, sizeof(p)) != VK_SUCCESS) {
+                discard();
+                return false;
+            }
+            groups = static_cast<u32>((guest_size / (info.num_bits / 8)) / 64);
+            // the job runs in the next graphics submit at the latest; three submits later nothing uses them
+            if (!from_payload) {
+                const u64 after = Core::Vkb::GraphicsSubmits() + 3;
+                retired.push_back({after, linear});
+                retired.push_back({after, params});
+            }
+            c_stream_tiled.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    const vk::PipelineLayout layout = pipeline_layout;
+    Stream::NoteBytes(Stream::Work::UploadCpuWritten, guest_size);
+    Stream::Defer(Stream::Work::UploadCpuWritten, [window, guest_size, image, detile, layout, groups, linear = linear.buffer, params = params.buffer,
+                                                   staging, payload_linear = from_payload ? linear : OwnedBuffer{},
+                                                   payload_params = from_payload ? params : OwnedBuffer{},
+                                                   copies = std::move(copies)](vk::CommandBuffer cmd) mutable {
+        vk::Buffer source = window.buffer;
+        u64 source_offset = window.offset;
+        if (detile) {
+            Stream::Hazard(cmd, {Stream::BufferUse(window.buffer, window.offset, guest_size, false), Stream::BufferUse(vk::Buffer{linear}, 0, guest_size, true)},
+                           Stream::Agent::Compute);
+            const vk::DescriptorBufferInfo tiled_info{.buffer = window.buffer, .offset = window.offset, .range = guest_size};
+            const vk::DescriptorBufferInfo linear_info{.buffer = vk::Buffer{linear}, .offset = 0, .range = guest_size};
+            const vk::DescriptorBufferInfo params_info{.buffer = vk::Buffer{params}, .offset = 0, .range = sizeof(TilingInfo)};
+            const std::array<vk::WriteDescriptorSet, 3> writes{{
+                {.dstBinding = 0, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eStorageBuffer, .pBufferInfo = &tiled_info},
+                {.dstBinding = 1, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eStorageBuffer, .pBufferInfo = &linear_info},
+                {.dstBinding = 2, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eUniformBuffer, .pBufferInfo = &params_info},
+            }};
+            cmd.bindPipeline(vk::PipelineBindPoint::eCompute, detile);
+            cmd.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, layout, 0, writes);
+            cmd.dispatch(groups, 1, 1);
+            source = vk::Buffer{linear};
+            source_offset = 0;
+        }
+        for (auto& copy : copies) {
+            copy.bufferOffset += source_offset;
+        }
+        Stream::Hazard(cmd, {Stream::BufferUse(source, source_offset, guest_size, false), Stream::ImageUse(image, true)}, Stream::Agent::Transfer);
+        cmd.copyBufferToImage(source, image, vk::ImageLayout::eGeneral, copies);
+        if (staging.buffer) {
+            // A queued job cannot retire until the submission that actually records it completes.
+            std::scoped_lock lock{mutex};
+            const u64 after = Stream::RecordingValue();
+            retired_payloads.push_back({after, staging});
+            if (payload_linear.buffer) {
+                retired_payloads.push_back({after, payload_linear});
+                retired_payloads.push_back({after, payload_params});
+            }
+        }
+    });
+    if (staging.buffer) {
+        c_payload_uploads.fetch_add(1, std::memory_order_relaxed);
+        c_payload_bytes.fetch_add(guest_size, std::memory_order_relaxed);
+    }
+    c_stream_uploads.fetch_add(1, std::memory_order_relaxed);
+    c_stream_bytes.fetch_add(guest_size, std::memory_order_relaxed);
+    return true;
+}
+
+bool BufferBytesInStream(vk::Buffer destination, u64 destination_offset, std::span<const u8> data) {
+    if (instance == nullptr || data.empty()) {
+        return false;
+    }
+    OwnedBuffer staging{};
+    BufferWindow window{};
+    {
+        std::scoped_lock lock{mutex};
+        if (!StagePayload(data, data.size(), false, staging, window)) {
+            return false;
+        }
+    }
+    const u64 bytes = data.size();
+    Stream::NoteBytes(Stream::Work::UploadCpuWritten, bytes);
+    Stream::Defer(Stream::Work::UploadCpuWritten, [staging, destination, destination_offset, bytes](vk::CommandBuffer cmd) {
+        const vk::Buffer source{staging.buffer};
+        Stream::Hazard(cmd, {Stream::BufferUse(source, 0, bytes, false), Stream::BufferUse(destination, destination_offset, bytes, true)});
+        cmd.copyBuffer(source, destination, vk::BufferCopy{0, destination_offset, bytes});
+        std::scoped_lock lock{mutex};
+        retired_payloads.push_back({Stream::RecordingValue(), staging});
+    });
+    c_payload_uploads.fetch_add(1, std::memory_order_relaxed);
+    c_payload_bytes.fetch_add(bytes, std::memory_order_relaxed);
+    return true;
+}
+
 void CopyBuffer(vk::Buffer source, u64 source_offset, vk::Buffer destination, u64 destination_offset, u64 bytes) {
     std::scoped_lock lock{mutex};
     if (instance == nullptr) {
@@ -391,7 +646,10 @@ nlohmann::json Report() {
             {"skipped_texel_size_differs", c_texel_mismatch.load()},
             {"skipped_multisampled", c_samples.load()},
             {"skipped_bit_width_without_shader", c_unsupported_bits.load()},
-            {"staging_allocations_failed", c_alloc_failed.load()}};
+            {"staging_allocations_failed", c_alloc_failed.load()},
+            {"file_payload", {{"uploads", c_payload_uploads.load()}, {"bytes", c_payload_bytes.load()},
+                              {"short", c_payload_short.load()}, {"failed", c_payload_failed.load()}}},
+            {"in_stream", {{"uploads", c_stream_uploads.load()}, {"tiled", c_stream_tiled.load()}, {"mb", c_stream_bytes.load() >> 20}}}};
 }
 
 } // namespace Core::Vkb::Upload

@@ -19,7 +19,6 @@
 #include "native/native_draw.h"
 #include "native/native_frame_gate.h"
 #include "native/native_frame_events.h"
-#include "native/native_content.h"
 #include "native/native_invariant.h"
 #include "native/native_flight.h"
 #include "native/native_prof.h"
@@ -58,7 +57,10 @@ struct Config {
 
 Config LoadConfig() {
     Config config;
-    int depth = 0; // default 0 since 2026-10-31 (the owner played it at 120 fps)
+    // default 0 since 2026-10-31 (the owner played it at 120 fps); with the engine-to-Vulkan backend (TLG_VKB=1) 1 since 2026-11-21: every backend
+    // measurement and owner play ran with it (the CPU prepares the next frame while the GPU draws this one; owner: "make 1 the default")
+    const int default_depth = [] { const char* e = std::getenv("TLG_VKB"); return e != nullptr && e[0] == '1' ? 1 : 0; }();
+    int depth = default_depth;
     int game_waits = -1;
     int presenter_waits = -1;
     const char* source = "default";
@@ -68,7 +70,7 @@ Config LoadConfig() {
             nlohmann::json config;
             std::ifstream in(path);
             in >> config;
-            depth = config.value("frames_in_flight", 0);
+            depth = config.value("frames_in_flight", default_depth);
             game_waits = config.value("game_waits_own_frame", -1);
             presenter_waits = config.value("presenter_waits_own_frame", -1);
             source = "json";
@@ -92,6 +94,7 @@ Config LoadConfig() {
     config.presenter_waits = presenter_waits >= 0 ? presenter_waits != 0 : clamped == 0;
     LOG_INFO(Core, "frame gate: frames in flight {} ({}{}), game wait mode {}, presenter waits for its own frame {}", clamped, source,
              clamped != depth ? ", clamped" : "", config.game_wait, config.presenter_waits);
+    std::printf("Frames in flight: %d (%s)\n", clamped, source); // (the log's header: LOG_INFO is filtered in player logs)
     return config;
 }
 
@@ -249,6 +252,13 @@ void EarlyGpuDone(u64 ordinal) {
 
 namespace {
 
+/// `TLG_PROGRESS_WAITS` (default on, =0 off): the frame gate's wait has no time limit while the frame counters move; it gives up only after 10 s without progress
+/// (moved here from the content store, note 105)
+bool ProgressWaitsOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_PROGRESS_WAITS"); return e == nullptr || e[0] != '0'; }();
+    return on;
+}
+
 /// Waits until `done()` holds (called under the mutex); false on timeout
 template <typename Done>
 bool WaitFor(Done&& done, std::atomic<u64>& count, std::atomic<u64>& total_ns, const char* what) {
@@ -260,7 +270,7 @@ bool WaitFor(Done&& done, std::atomic<u64>& count, std::atomic<u64>& total_ns, c
     Flight::Add(Flight::GateWaitBegin, 0, Flight::GateFrame, submitted - ended); // L1
     FLIGHT_SCOPE("waiting: the frame gate (frames in flight)");
     bool ok;
-    if (Core::NativeContent::ProgressWaitsOn()) {
+    if (ProgressWaitsOn()) {
         // TLG_PROGRESS_WAITS=1: no time limit while the frame counters move; the game goes on only after 10 s without progress
         u64 last = ended + raster_reached;
         auto changed_at = std::chrono::steady_clock::now();

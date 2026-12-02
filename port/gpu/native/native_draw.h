@@ -59,6 +59,8 @@ struct LiveCounters {
     std::atomic<u64> gfx_tags{}, gfx_exec{};
     std::atomic<u64> compute_tags{}, compute_exec{};
     std::atomic<u64> asc_exec{}, asc_packet{}, asc_no_record{}, fill_exec{}, mode_switch_exec{}, asc_barrier_exec{}, clear_exec{}, asc_begin_stripped{}, counter_readback{}, async_copy_exec{}, device_begin_stripped{};
+    /// issue 83 P4: counter values written as a fill in the frame stream; counter buffers that were not ours (the value written by the processor instead)
+    std::atomic<u64> counter_value_stream{}, counter_value_not_ours{};
     /// synchronization packets taken out of the stream: scratch barrier units (label, end of shader event, wait on the label,
     /// cache acquire), stand-alone cache acquires and no-op events
     /// draws of a shader without a fetch object yet (`native_sdk_strip` bit 2147483648): the game's draw function ran, the record was built again afterwards
@@ -102,6 +104,8 @@ struct LiveCounters {
     std::atomic<u64> map_tried{}, map_patched{}, map_refused{}, map_exec{};
     std::atomic<u64> fetch_rebuild_tried{}, fetch_rebuilt{}, fetch_rebuild_refused{}, fetch_rebuild_exec{};
     std::atomic<u64> sync_units_stripped{}, sync_acquires_stripped{}, sync_events_stripped{}, barrier_calls_skipped{};
+    /// AABB checks (issue 36, cause E): reads of the game's group table that waited for its lock, and waits past the time limit (read without the lock; should stay 0)
+    std::atomic<u64> aabb_table_lock_waits{}, aabb_table_lock_timeouts{};
     /// sync records (`native_sdk_strip` bit 2097152): packets turned into tags, by kind (1 graphics end-of-pipe, 2 release memory, 3 wait, 4 write data)
     /// and by place (the hook of FUN_02480d60, the sweep when the next tag is written, the submit of a command buffer); packets the
     /// hook left as written; tags the command processor executed, by kind
@@ -133,14 +137,17 @@ void LifeDeleted(u64 object, s64 age);
 void LifeBound(u64 object, u64 id, bool by_plan_handle);
 /// Census: a record's plan handle named `dead_object`, which the game deleted before the raster thread used it (stale bind). `address_found_other`: the lookup by address now finds another live engine buffer there (the memory was reused: the draw would read the new buffer's content).
 void LifeStaleBind(u64 dead_object, bool address_found_other);
-/// C4 (update audit): announces the scene's per object constant slots the engine wrote since the last call (see `SceneSlotWrites`); called at the start of a frame.
-void FlushSceneSlotAnnouncements();
 /// True on a thread that is running a guarded record build: a fault there is handled by the builder, not fatal.
 bool IsGuarded();
 /// N6.3i: runs `fn(argument)` with the same fault guard as the record builder; false when it faulted.
 bool GuardedCall(void (*fn)(void*), void* argument);
 /// N6.3i (cascade generator): issues `DrawIndexedCommon(ctx, count, first, 0, 1)` as the depth pass loop does at its call site, through the draw hook (the tag, then the engine's function).
 void IssueIndexedDraw(u64 ctx, u64 count, u64 first, u64 site_ghidra, u64 a4, u64 a3 = 0);
+/// P1 (parallel passes): an indexed draw from a private copy of the device context, on a thread other than the engine's (false: not drawn, see native_draw.cpp)
+bool IssueWorkerDraw(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3); ///< kind 0 indexed (count, first, a3), 2 indirect (argument buffer, offset)
+/// P1: the engine-visible side effects of the bound targets and the thread's pending in-place Map, made on the engine's thread when a pass is handed to another thread
+void HandOverTargets(u64 ctx);
+nlohmann::json WorkerDrawStats();
 
 /// Native at the source S2b (`TLG_NDD=1`, shadow): what the native draw description of a generator's draw holds for the raster thread, by the record number of the draw.
 /// `key`: the draw's identity from the description alone (shaders, fixed state, input layout, targets, every binding with a frame ring constant by its size only, the
@@ -471,5 +478,8 @@ const StateTemplate* HardwareStateTemplate(const u32* prefix, u32 prefix_dwords,
 /// default state once and submits it every frame). Cached by the content; null for anything else.
 const StateTemplate* IndirectStateTemplate(const u32* packets, u32 dwords);
 
+/// RenderScene rewrite (engine ownership A6b): the engine's inline graphics end-of-pipe label (the store of 0x10 at `address` when the graphics work so far is done),
+/// without its PS4 packet: under the backend the same fence the InlineFence hooks record. False when the backend is off (the caller keeps the engine's code).
+bool GraphicsLabelFence(u64 address);
 
 } // namespace Core::NativeDraw

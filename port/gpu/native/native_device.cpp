@@ -23,24 +23,25 @@
 
 #include "common/logging/log.h"
 #include "common/path_util.h"
-#include "native/native_hook_owned.h"
+#include "native/native_a18_phantom.h"
 #include "native/native_texture_version.h"
 #include "common/thread.h"
 #include "native/shadps4/core/guest_heap.h"
 #include "native/native_hooks.h"
+#include "native/native_memory.h"
 #include "native/native_draw.h"
 #include "native/native_log.h"
 #include "native/native_invariant.h"
 #include "native/native_image_desc.h"
 #include "native/native_device.h"
+#include "native/native_vkb_stream.h"
+#include "native/native_debug_server.h"
 #include "native/native_vkb.h"
 #include "native/native_vkb_objects.h"
 #include "native/native_vkb_side_census.h"
 #include "native/native_resources.h"
-#include "native/native_updates.h"
 #include "native/native_target_desc.h"
 #include "native/native_image_caller.h"
-#include "native/native_content.h"
 #include "native/native_sync.h"
 #include "native/native_frame_gate.h"
 #include "native/native_tsharp_watch.h"
@@ -152,11 +153,6 @@ bool ReadResourceObject(u64 object, Object& out) {
 
 void Insert(const Object& object) {
     std::unique_lock lock{table_mutex};
-    if (!by_id.contains(object.id) && object.kind >= Kind::Texture1D && object.kind <= Kind::Texture3D && object.address != 0 && object.bytes != 0) {
-        Core::NativeUpdates::NoteEngineCreate(object.id, object.address, object.bytes); // B8.4: the memory's older images are unlisted, in order with the GPU work
-    } else if (!by_id.contains(object.id) && object.kind == Kind::Buffer && object.address != 0) {
-        Core::NativeUpdates::NoteEngineBufferCreate(object.id, object.address, std::max<u64>(object.bytes, 1), object.usage, object.cpu_access); // B9.4
-    }
     if (const auto it = by_id.find(object.id); it != by_id.end()) {
         if (it->second.alive) {
             live_by_kind[static_cast<u32>(it->second.kind)].fetch_sub(1, std::memory_order_relaxed);
@@ -169,7 +165,6 @@ void Insert(const Object& object) {
         }
     }
     by_id[object.id] = object;
-    by_id[object.id].created_submit = Core::NativeContent::SubmitCount();
     id_by_object[object.object] = object.id;
     if (object.kind >= Kind::Buffer && object.kind <= Kind::Texture3D && object.address != 0) {
         const u64 bytes = object.kind == Kind::Buffer ? std::max<u64>(object.bytes, 1) : object.bytes;
@@ -198,21 +193,6 @@ void Insert(const Object& object) {
             }
         }
         resource_by_address[object.address] = AddrEntry{object.id, object.address + bytes, object.kind, object.usage, object.cpu_access};
-        if (object.kind != Kind::Buffer && bytes != 0 && Core::HookOwned::Mode() != 0) {
-            // note 90: a texture in a buffer's memory excludes the buffer from the hook-owned class for good (here, in game order, before any later write of it)
-            const VAddr end = object.address + bytes;
-            auto it = resource_by_address.lower_bound(end);
-            u32 below = 0;
-            while (it != resource_by_address.begin() && below < 16) {
-                --it;
-                if (it->first < object.address) {
-                    ++below;
-                }
-                if (it->second.kind == Kind::Buffer && it->second.end > object.address) {
-                    Core::HookOwned::ExcludeBuffer(it->second.id);
-                }
-            }
-        }
     }
     live_by_kind[static_cast<u32>(object.kind)].fetch_add(1, std::memory_order_relaxed);
 }
@@ -255,6 +235,7 @@ bool Enabled() noexcept {
 }
 
 void NoteResource(u64 object) {
+    Core::Vkb::ObjectPointerChanged(object); // G3: rows by pointer
     if (!Enabled()) {
         return;
     }
@@ -271,6 +252,7 @@ void NoteResource(u64 object) {
 }
 
 void NoteView(Kind kind, u64 view_object, u64 desc) {
+    Core::Vkb::ObjectPointerChanged(view_object); // G3: rows by pointer
     if (!Enabled() || view_object == 0) {
         return;
     }
@@ -341,6 +323,7 @@ u32 TextureAtCreationMode() noexcept {
 }
 
 void NoteTextureCreated(u64 object) {
+    Core::Vkb::ObjectPointerChanged(object); // G3: rows by pointer
     const u32 mode = TextureAtCreationMode();
     if (mode == 0 || object == 0) {
         return;
@@ -383,9 +366,6 @@ void NoteTextureCreated(u64 object) {
             }
             if (overlap) {
                 tac[TacBufferOverlap].fetch_add(1, std::memory_order_relaxed);
-                if (Core::HookOwned::Mode() != 0 && Core::HookOwned::MemberIn(entry.address, entry.bytes)) {
-                    tac[TacHookMember].fetch_add(1, std::memory_order_relaxed);
-                }
             }
         }
     }
@@ -406,6 +386,7 @@ void NoteTextureCreated(u64 object) {
 }
 
 void NoteDelete(u64 object) {
+    Core::Vkb::ObjectPointerChanged(object); // G3: rows by pointer
     if (!Enabled() || object == 0) {
         return;
     }
@@ -427,76 +408,15 @@ void NoteDelete(u64 object) {
     Core::Vkb::ObjectDeleted(it->second); // V2: our object goes three submits later
     if (const auto entry = by_id.find(it->second); entry != by_id.end() && entry->second.alive) {
         entry->second.alive = false;
-        entry->second.deleted_submit = std::max<u32>(1u, Core::NativeContent::SubmitCount());
         live_by_kind[static_cast<u32>(entry->second.kind)].fetch_sub(1, std::memory_order_relaxed);
         const Object& gone = entry->second;
         if (const auto at = resource_by_address.find(gone.address); at != resource_by_address.end() && at->second.id == gone.id) {
             resource_by_address.erase(at); // a deleted resource leaves the map by memory (the walks below would count it)
         }
-        const bool texture = gone.kind >= Kind::Texture1D && gone.kind <= Kind::Texture3D;
-        if (texture && gone.address != 0) { // (a texture whose size read 0 at creation still owns images: its lists go too)
-            // B8.2: another live texture at the same memory (an alias) keeps the images (they are not freed; the deleted texture's lists still go)
-            const auto at = resource_by_address.find(gone.address);
-            const bool alias = at != resource_by_address.end() && at->second.id != gone.id && at->second.kind >= Kind::Texture1D && at->second.kind <= Kind::Texture3D;
-            if (alias) {
-                Core::NativeUpdates::NoteB8(Core::NativeUpdates::B8TextureAliasKept);
-            }
-            Core::NativeUpdates::NoteEngineDelete(gone.id, gone.address, gone.bytes, alias ? 3u : 1u);
-        } else if (gone.kind == Kind::ShaderResourceView || gone.kind == Kind::UnorderedAccessView) {
-            Core::NativeUpdates::NoteEngineDelete(gone.id, gone.address, gone.bytes, 0u);
-        } else if (gone.kind == Kind::Buffer && gone.address != 0) {
-            Core::HookOwned::BufferGone(gone.id); // note 90
-            Core::NativeUpdates::NoteEngineDelete(gone.id, gone.address, gone.bytes, 4u); // B9.2
-        }
     }
     id_by_object.erase(it);
 }
 
-u64 OwnerEndAt(VAddr address, u32 submit) {
-    u64 end = 0;
-    u32 newest = 0;
-    std::shared_lock lock{table_mutex};
-    for (const auto& [id, o] : by_id) {
-        if (o.kind != Kind::Buffer || o.address == 0 || o.created_submit > submit || (o.deleted_submit != 0 && o.deleted_submit <= submit)) {
-            continue;
-        }
-        const u64 bytes = std::max<u64>(o.bytes, 1);
-        if (address >= o.address && address < o.address + bytes && o.created_submit >= newest) {
-            newest = o.created_submit;
-            end = o.address + bytes;
-        }
-    }
-    return end;
-}
-
-std::string OwnersAt(VAddr address, u64 size, u32 submit) {
-    struct Hit {
-        u64 id;
-        u32 created;
-        std::string text;
-    };
-    std::vector<Hit> hits;
-    {
-        std::shared_lock lock{table_mutex};
-        for (const auto& [id, o] : by_id) {
-            if (o.kind < Kind::Buffer || o.kind > Kind::Texture3D || o.address == 0 || o.created_submit > submit || (o.deleted_submit != 0 && o.deleted_submit <= submit)) {
-                continue;
-            }
-            const u64 bytes = o.kind == Kind::Buffer ? std::max<u64>(o.bytes, 1) : o.bytes;
-            if (address >= o.address + bytes || o.address >= address + size) {
-                continue;
-            }
-            hits.push_back({id, o.created_submit, fmt::format("[id {} kind {} {:#x}+{:#x} usage {} bind {:#x} created {} {}]", id, static_cast<u32>(o.kind), static_cast<u64>(o.address), bytes, o.usage, o.bind,
-                                                              o.created_submit, o.deleted_submit != 0 ? fmt::format("deleted {}", o.deleted_submit) : std::string("alive"))});
-        }
-    }
-    std::sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) { return a.created > b.created; });
-    std::string out;
-    for (size_t i = 0; i < hits.size() && i < 3; ++i) {
-        out += hits[i].text;
-    }
-    return out.empty() ? std::string("none") : out;
-}
 
 bool ResourceAt(VAddr address, Object& out) {
     std::shared_lock lock{table_mutex};
@@ -1050,7 +970,6 @@ nlohmann::json Report() {
     out["live"] = std::move(live);
     out["e2_derive"] = Core::NativeImageDesc::Report();
     out["e2_targets"] = Core::NativeTargetDesc::Report();
-    out["f2_store"] = Core::NativeContent::Report();
     out["sync_typed"] = Core::NativeSync::Typed::Report();
     out["note"] = "B1 native device table (cumulative); bindings: the texture cache's / buffer cache's answer against the engine object the record names";
     return out;
@@ -1177,6 +1096,9 @@ std::atomic<u64> hold_bucket_count[6], hold_bucket_bytes[6];
 std::atomic<u64> early_fence_counts[6]; // fences, then label writes: landed at the parse, kept (compute work with a readable result not covered), kept (switch off or no free hold)
 std::deque<HeldFree> held_frees; // under deferred_mutex, in free order (need never decreases)
 u64 held_bytes = 0;              // under deferred_mutex (known sizes only)
+std::atomic<u64> held_now{0};    // note 104: blocks in held_frees (read without the lock: a call that sees 0 has nothing to release)
+std::atomic<u64> hold_done_seen{0}; // note 104: the highest finished count HoldDone() returned (it never goes down): a need at or below it asks nothing
+std::atomic<u64> hold_calls{0}, hold_empty_calls{0}, hold_done_queries{0};
 std::atomic<u64> hold_freed_bytes_total{0}, hold_released_bytes_total{0}, hold_armed_early{0};
 /// TLG_HOLD_ARM_ALL: see ReleaseHeld. On by default since 2026-11-07 (=0 turns it off): one block per call left 200 to 450 MB waiting and the game's Garlic heap ran dry after scene changes.
 bool HoldArmAllOn() {
@@ -1198,14 +1120,17 @@ bool FreeHoldMidOn() {
     return on;
 }
 
-/// The raster rule of the free hold (a block waits until the raster thread has finished the submission that could read it). Not with the engine-to-Vulkan backend (TLG_VKB=1): no
-/// raster thread runs and no submission is counted; our frame's GPU work is finished inside the engine's submit (`Vkb::SubmitGraphics` waits for it), so the frame rule alone
-/// (3 engine frames) covers what was recorded before the free.
-bool RasterRule() {
-    return !Core::Vkb::On();
-}
+/// The GPU rule of the free hold: a block waits until the GPU has finished the submission that could read it. The engine frees memory as a D3D11 application releases an object (at
+/// once, or by its own frame count), and a D3D11 driver keeps the memory until the GPU is done with it: that is our part of the contract. With the engine-to-Vulkan backend
+/// (TLG_VKB=1, note 103) the clock is our graphics submits: what the engine thread recorded before the free goes with submit `GraphicsSubmits() + 1`, and the block goes back
+/// to the heap when the GPU has finished that submit (before note 103 the frame rule alone stood for it: safe only while the GPU lagged less than 3 frames). Our hooks run only
+/// with the backend, so there is no other path (the raster thread's submissions were deleted with the content store, note 105).
 u64 RasterNeed() {
-    return RasterRule() ? u64{Core::NativeContent::SubmitCount()} + 1 : 0;
+    return Core::Vkb::GraphicsSubmits() + 1;
+}
+/// The submissions the GPU has finished
+u64 HoldDone() {
+    return Core::Vkb::GraphicsSubmitsDone();
 }
 
 bool FreeHoldOn() {
@@ -1215,11 +1140,30 @@ bool FreeHoldOn() {
 
 /// Frees the held blocks the raster thread is done with (all of them when `all`). Any guest thread.
 void ReleaseHeld(bool all, bool ignore_frames = false) {
-    static const u64 original = Core::GuestHooks::OriginalEntry("GomallocFree");
+    static const u64 original = Core::NativeMemory::Entry("GomallocFree");
     if (original == 0) {
         return;
     }
-    const u64 done = Core::NativeContent::RasterDoneSubmissions();
+    hold_calls.fetch_add(1, std::memory_order_relaxed);
+    if (held_now.load(std::memory_order_relaxed) == 0) {
+        hold_empty_calls.fetch_add(1, std::memory_order_relaxed);
+        return; // note 104: nothing held (every Gomalloc allocation calls this)
+    }
+    // note 104: the GPU is asked how far it got (a Vulkan semaphore read) only when a block needs more than the last answer said
+    u64 done = hold_done_seen.load(std::memory_order_relaxed);
+    bool asked = false;
+    const auto passed = [&](u64 need) {
+        if (need <= done || asked) {
+            return need <= done;
+        }
+        asked = true;
+        hold_done_queries.fetch_add(1, std::memory_order_relaxed);
+        done = std::max(done, HoldDone());
+        u64 seen = hold_done_seen.load(std::memory_order_relaxed);
+        while (seen < done && !hold_done_seen.compare_exchange_weak(seen, done, std::memory_order_relaxed)) {
+        }
+        return need <= done;
+    };
     std::vector<HeldFree> due;
     u64 early_blocks = 0, early_bytes = 0; // blocks handed back before the game's own frame rule said so (the heap was dry)
     s64 early_max_frames = 0;
@@ -1252,14 +1196,14 @@ void ReleaseHeld(bool all, bool ignore_frames = false) {
                 front.need = std::max<u64>(front.need, RasterNeed());
                 front.armed = true;
             }
-            if (!all && front.need > done) {
+            if (!all && !passed(front.need)) {
                 break;
             }
-            if (front.need > done) {
+            if (!passed(front.need)) {
                 hold_unsafe_blocks.fetch_add(1, std::memory_order_relaxed);
                 hold_unsafe_bytes.fetch_add(front.size, std::memory_order_relaxed);
             }
-            if (held_frees.front().need > done || (front.due_frame != 0 && !front.armed && !ignore_frames)) {
+            if (!passed(held_frees.front().need) || (front.due_frame != 0 && !front.armed && !ignore_frames)) {
                 hold_forced.fetch_add(1, std::memory_order_relaxed);
             } else if (ignore_frames && front.due_frame != 0 && !front.armed) {
                 hold_mid_released.fetch_add(1, std::memory_order_relaxed);
@@ -1271,12 +1215,13 @@ void ReleaseHeld(bool all, bool ignore_frames = false) {
             held_bytes -= held_frees.front().size;
             due.push_back(held_frees.front());
             held_frees.pop_front();
+            held_now.fetch_sub(1, std::memory_order_relaxed);
         }
     }
     if (early_blocks != 0) {
         // 2026-11-06 slab / white blob hunt: the heap ran dry and the game's frame rule was dropped. Compare the time of this line with the time of a glitch (auto freeze line).
         TLG_LOG(GPU, Warn, "free hold: heap dry, {} blocks / {} MB handed back before their frame rule (up to {} frames early, engine frame {}), raster done {}, submits {}", early_blocks,
-                early_bytes >> 20, early_max_frames, early_frame, done, Core::NativeContent::SubmitCount());
+                early_bytes >> 20, early_max_frames, early_frame, done, Core::Vkb::GraphicsSubmits());
     }
     for (const auto& entry : due) {
         reinterpret_cast<GuestFunction6>(original)(entry.heap, entry.address, 0, 0, 0, 0);
@@ -1312,10 +1257,19 @@ PoolStatsSlot* PoolStatsSlotFor(u64 pool) {
 
 } // namespace
 
+/// A17a (engine ownership plan): where these three hooks used to let the engine's own Gomalloc function run (return 0), ours runs instead and its result
+/// is returned (TLG_LEGACY_ENGINE_MEMORY=1: the engine's again).
+u64 RunOwned(u64 entry, u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5) {
+    if (!Core::NativeMemory::Owned() || entry == 0) {
+        return 0;
+    }
+    return 0x8000000000000000ull | (reinterpret_cast<GuestFunction6>(entry)(a0, a1, a2, a3, a4, a5) & 0x7fffffffffffffffull);
+}
+
 u64 PS4_SYSV_ABI GomallocStats(u64 pool, u64 out, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
-    static const u64 original = Core::GuestHooks::OriginalEntry("GomallocStats");
+    static const u64 original = Core::NativeMemory::Entry("GomallocStats");
     if (original == 0 || pool == 0 || out == 0) {
-        return 0; // the original runs
+        return RunOwned(original, pool, out, a2, a3, a4, a5); // the original runs (A17a: ours)
     }
     reinterpret_cast<GuestFunction6>(original)(pool, out, a2, a3, a4, a5);
     PoolStatsSlot* slot = PoolStatsSlotFor(pool);
@@ -1381,12 +1335,49 @@ bool EarlyFenceAllowed(bool covered, bool label_write) {
 /// and how often it did work (returned 1). Told apart: the pressure path (needs the pool figure) and the move path (needs a block in the real free list).
 std::atomic<u64> material_probe[6]; // pressure calls, pressure with arg 0, pressure did work, move calls, move did work, moves in frames where pressure did nothing
 
+/// A2 step 1 check: the game's GPU heap (Gomalloc, device + 0x100b8: free list + 0x70 of {address, size, next}, mutex + 0xa0) sampled every 64 mover
+/// calls: total free bytes and the largest free block, their lowest values in the run.
+std::atomic<u64> heap_samples{0}, heap_free_last{0}, heap_free_min{~0ull}, heap_largest_last{0}, heap_largest_min{~0ull}, heap_blocks_last{0}, heap_blocks_max{0};
+void SampleGuestHeap() {
+    const u64 image = Core::NativeDraw::ImageBase();
+    const u64 device = Rd<u64>(Rd<u64>(image + 0x0689eed8 - 0x1000000, 0), 0x2c8);
+    const u64 heap = device != 0 ? Rd<u64>(device, 0x100b8) : 0;
+    if (heap == 0) {
+        return;
+    }
+    using Fn = s32(PS4_SYSV_ABI*)(u64);
+    reinterpret_cast<Fn>(image + 0x024bdbf8 - 0x1000000)(heap + 0xa0);
+    u64 total = 0, largest = 0, blocks = 0;
+    for (u64 node = Rd<u64>(heap, 0x70); node != 0 && blocks < 1000000; node = Rd<u64>(node, 0x10)) {
+        const u64 size = Rd<u64>(node, 8);
+        total += size;
+        largest = std::max(largest, size);
+        ++blocks;
+    }
+    reinterpret_cast<Fn>(image + 0x024bdbb8 - 0x1000000)(heap + 0xa0);
+    heap_samples.fetch_add(1, std::memory_order_relaxed);
+    heap_free_last.store(total);
+    heap_largest_last.store(largest);
+    heap_blocks_last.store(blocks);
+    if (total < heap_free_min.load()) {
+        heap_free_min.store(total);
+    }
+    if (largest < heap_largest_min.load()) {
+        heap_largest_min.store(largest);
+    }
+    if (blocks > heap_blocks_max.load()) {
+        heap_blocks_max.store(blocks);
+    }
+}
+
 u64 PS4_SYSV_ABI MaterialPressureProbe(u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
     static const u64 original = Core::GuestHooks::OriginalEntry("MaterialPressure");
     if (original == 0) {
         return 0;
     }
+    const bool sink = Core::Vkb::Stream::MoverSinkBegin(); // issue 130: its copies ahead of every draw made after its swap
     const u32 result = static_cast<u32>(reinterpret_cast<GuestFunction6>(original)(a0, a1, a2, a3, a4, a5));
+    Core::Vkb::Stream::MoverSinkEnd(sink);
     material_probe[0].fetch_add(1, std::memory_order_relaxed);
     material_probe[1].fetch_add(static_cast<u32>(a0) == 0 ? 1 : 0, std::memory_order_relaxed);
     material_probe[2].fetch_add(result != 0 ? 1 : 0, std::memory_order_relaxed);
@@ -1398,7 +1389,19 @@ u64 PS4_SYSV_ABI MaterialMoveProbe(u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a
     if (original == 0) {
         return 0;
     }
+    // A2 step 1 (engine ownership plan, 2026-11-29): TLG_VKB_NO_HEAP_MOVER=1 = the PS4 heap mover never moves (the guest heap is the game's copy; the
+    // textures live in Vulkan memory), so PrepareMaterial never builds its label packet nor waits on it
+    static const bool no_mover = [] { const char* e = std::getenv("TLG_VKB_NO_HEAP_MOVER"); return e != nullptr && e[0] == '1'; }();
+    if (static std::atomic<u64> calls{0}; calls.fetch_add(1, std::memory_order_relaxed) % 64 == 0) {
+        SampleGuestHeap();
+    }
+    if (no_mover) {
+        material_probe[5].fetch_add(1, std::memory_order_relaxed);
+        return 0x8000000000000000ull;
+    }
+    const bool sink = Core::Vkb::Stream::MoverSinkBegin(); // issue 130: its copies ahead of every draw made after its swap
     const u32 result = static_cast<u32>(reinterpret_cast<GuestFunction6>(original)(a0, a1, a2, a3, a4, a5));
+    Core::Vkb::Stream::MoverSinkEnd(sink);
     material_probe[3].fetch_add(1, std::memory_order_relaxed);
     material_probe[4].fetch_add(result != 0 ? 1 : 0, std::memory_order_relaxed);
     return 0x8000000000000000ull | result;
@@ -1442,7 +1445,11 @@ nlohmann::json FreeHoldReport() {
                                     {"ge_64MB", {hold_bucket_count[4].load(), hold_bucket_bytes[4].load()}}, {"unknown_size", {hold_bucket_count[5].load(), hold_bucket_bytes[5].load()}},
                                     {"note", "[count, bytes] of every free the hold kept since the start"}}},
             {"material_probe", {{"pressure_helper_calls", material_probe[0].load()}, {"pressure_helper_calls_with_arg_0", material_probe[1].load()}, {"pressure_helper_did_work", material_probe[2].load()},
-                                {"move_helper_calls", material_probe[3].load()}, {"move_helper_did_work", material_probe[4].load()}}},
+                                {"move_helper_calls", material_probe[3].load()}, {"move_helper_did_work", material_probe[4].load()},
+                                {"moves_skipped_no_mover", material_probe[5].load()}}},
+            {"guest_heap", {{"samples", heap_samples.load()}, {"free_mb_last", heap_free_last.load() >> 20}, {"free_mb_min", heap_free_min.load() >> 20},
+                            {"largest_mb_last", heap_largest_last.load() >> 20}, {"largest_mb_min", heap_largest_min.load() >> 20},
+                            {"free_blocks_last", heap_blocks_last.load()}, {"free_blocks_max", heap_blocks_max.load()}}},
             {"frees_held", hold_count.load()},
             {"frees_done_at_once_raster_already_past", hold_at_once.load()},
             {"held_frees_released", hold_released.load()},
@@ -1457,11 +1464,12 @@ nlohmann::json FreeHoldReport() {
             {"open_window_same_thread_no_wait", hold_open_same_thread.load()},
             {"open_window_gave_up", hold_open_gave_up.load()},
             {"pending_now", pending},
+            {"release_calls_total_empty_gpu_queries", {hold_calls.load(), hold_empty_calls.load(), hold_done_queries.load()}}, // note 104
             {"pending_bytes_now", bytes},
             {"max_pending", hold_max_pending.load()},
             {"max_pending_bytes", hold_max_bytes.load()},
             {"oldest_pending_needs_submission", oldest_need},
-            {"raster_done_floor", Core::NativeContent::RasterDoneSubmissions()},
+            {"raster_done_floor", HoldDone()},
             {"allocation_failed_with_frees_held", hold_alloc_failed.load()},
             {"allocation_failed_again_after_release", hold_alloc_failed_twice.load()},
             {"mid_step_on", FreeHoldMidOn()},
@@ -1496,7 +1504,7 @@ void HoldTraceSample() {
     static const u64 start_ns = now_ns;
     last_ns = now_ns;
     const s64 frame = EngineFrame();
-    const u64 done = Core::NativeContent::RasterDoneSubmissions();
+    const u64 done = HoldDone();
     u64 blocks = 0, bytes = 0, w_frame = 0, w_arm = 0, w_raster = 0, ready = 0, largest = 0;
     s64 oldest = 0;
     {
@@ -1530,7 +1538,7 @@ void HoldTraceSample() {
     constexpr double MB = 1.0 / (1024.0 * 1024.0);
     std::fprintf(file, "%.2f,%lld,%llu,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%lld,%.1f,%.1f,%llu,%u,%.1f\n", (now_ns - start_ns) / 1.0e9, static_cast<long long>(frame), static_cast<unsigned long long>(blocks),
                  bytes * MB, w_frame * MB, w_arm * MB, w_raster * MB, ready * MB, largest * MB, static_cast<long long>(oldest), hold_freed_bytes_total.load() * MB, hold_released_bytes_total.load() * MB,
-                 static_cast<unsigned long long>(done), Core::NativeContent::SubmitCount(), pool_free * MB);
+                 static_cast<unsigned long long>(done), static_cast<u32>(Core::Vkb::GraphicsSubmits()), pool_free * MB);
     std::fflush(file);
 }
 
@@ -1544,113 +1552,48 @@ u64 PS4_SYSV_ABI BeginFrameTick(u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, 
     if (FreeHoldOn()) {
         ReleaseHeld(false);
         HoldTraceSample();
+        static std::atomic<u32> frames{0};
+        if ((frames.fetch_add(1, std::memory_order_relaxed) & 255) == 0) {
+            Core::DebugServer::Publish("free_hold", FreeHoldReport()); // /stats key free_hold (note 103)
+        }
     }
     return 0x8000000000000000ull | (result & 0x7fffffffffffffffull);
 }
 
 u64 PS4_SYSV_ABI GomallocAlloc(u64 heap, u64 size, u64 alignment, u64 type, u64 a4, u64 a5, u64 ret) {
-    static const u64 original = Core::GuestHooks::OriginalEntry("GomallocAlloc");
+    static const u64 original = Core::NativeMemory::Entry("GomallocAlloc");
     const bool hold = FreeHoldOn();
     if (!hold || original == 0) {
-        return 0; // the original runs
+        return RunOwned(original, heap, size, alignment, type, a4, a5); // the original runs (A17a: ours)
     }
     if (hold) {
         ReleaseHeld(false);
     }
     u64 result = reinterpret_cast<GuestFunction6>(original)(heap, size, alignment, type, a4, a5);
-    if (result == 0 && hold && !RasterRule()) {
-        // TLG_VKB=1: nothing to wait for (every submitted frame is finished on the GPU); the heap is dry, so the frame rule is dropped for what is held
+    if (result == 0 && hold) {
+        // TLG_VKB=1: the heap is dry. First the frame rule is dropped for what is held (the GPU rule stays); then this thread waits (2 s at most) for the GPU to finish the newest
+        // submit a held block needs, of those already handed to the GPU (never one not submitted yet: this thread may be the one that submits it); last, everything goes (counted unsafe)
         hold_alloc_failed.fetch_add(1, std::memory_order_relaxed);
         ReleaseHeld(false, true);
         result = reinterpret_cast<GuestFunction6>(original)(heap, size, alignment, type, a4, a5);
         if (result == 0) {
-            hold_alloc_failed_twice.fetch_add(1, std::memory_order_relaxed);
-        }
-    } else if (result == 0 && hold) {
-        // the heap ran dry while blocks are held: wait for the raster thread to pass the newest held free (2 s limit), release, retry; then release everything and retry once more
-        u64 newest = 0;
-        {
-            std::scoped_lock lock{deferred_mutex};
-            newest = held_frees.empty() ? 0 : held_frees.back().need;
-        }
-        newest = std::min<u64>(newest, Core::NativeContent::SubmitCount()); // never wait for a submission not announced yet (this thread may be the one that announces it)
-        if (newest != 0) {
-            hold_alloc_failed.fetch_add(1, std::memory_order_relaxed);
-            if (Core::NativeContent::ProgressWaitsOn()) {
-                // TLG_PROGRESS_WAITS=1: wait while the raster thread makes progress (no 2 s limit)
-                if (!Core::NativeContent::WaitRasterSubmissionsProgress(static_cast<u32>(newest), true)) {
-                    Core::Invariant::Hit(Core::Invariant::WaitGaveUp, newest, Core::NativeContent::RasterDoneSubmissions(), 1);
-                }
-            } else {
-                Core::NativeContent::WaitRasterSubmissions(static_cast<u32>(newest));
+            u64 newest = 0;
+            {
+                std::scoped_lock lock{deferred_mutex};
+                newest = held_frees.empty() ? 0 : held_frees.back().need;
             }
-            ReleaseHeld(false);
+            newest = std::min<u64>(newest, Core::Vkb::GraphicsSubmitted());
+            const auto t0 = std::chrono::steady_clock::now();
+            while (newest != 0 && !Core::Vkb::GraphicsSubmitDone(newest) && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(2)) {
+                std::this_thread::sleep_for(std::chrono::microseconds(100));
+            }
+            ReleaseHeld(false, true);
             result = reinterpret_cast<GuestFunction6>(original)(heap, size, alignment, type, a4, a5);
-            if (result == 0 && (FreeHoldMidOn() || Core::NativeContent::ProgressWaitsOn())) { // (the game thread is here: the engine frame cannot advance, so the frame rule is dropped, the raster rule stays)
-                ReleaseHeld(false, true);
-                result = reinterpret_cast<GuestFunction6>(original)(heap, size, alignment, type, a4, a5);
-            }
-            bool same_thread_blocked = false;
-            const bool wait_open = HoldWaitOpenOn() && Core::NativeContent::ProgressWaitsOn();
-            // other threads keep freeing while this one waits: repeat until the held blocks are gone or nothing more can be waited for
-            for (int round = 0; wait_open && result == 0 && round < 6; ++round) {
-                u64 open_need = 0;
-                {
-                    std::scoped_lock lock{deferred_mutex};
-                    open_need = held_frees.empty() ? 0 : held_frees.back().need;
-                }
-                if (open_need > Core::NativeContent::RasterDoneSubmissions()) { // (announced since the wait above, or still open)
-                    if (open_need > Core::NativeContent::SubmitCount() && Core::NativeContent::IsSubmitThread()) {
-                        hold_open_same_thread.fetch_add(1, std::memory_order_relaxed); // this thread announces the submission: nothing to wait for
-                        same_thread_blocked = true;
-                        break;
-                    } else {
-                        const auto start = std::chrono::steady_clock::now();
-                        u32 last = Core::NativeContent::SubmitCount();
-                        auto changed_at = start;
-                        bool announced = false;
-                        for (;;) {
-                            if (Core::NativeContent::SubmitCount() >= open_need) {
-                                announced = true;
-                                break;
-                            }
-                            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                            const auto now = std::chrono::steady_clock::now();
-                            if (const u32 count = Core::NativeContent::SubmitCount(); count != last) {
-                                last = count;
-                                changed_at = now;
-                            } else if (now - changed_at > std::chrono::seconds(10)) {
-                                break;
-                            }
-                        }
-                        if (announced && Core::NativeContent::WaitRasterSubmissionsProgress(static_cast<u32>(open_need), true)) {
-                            ReleaseHeld(false, true);
-                            result = reinterpret_cast<GuestFunction6>(original)(heap, size, alignment, type, a4, a5);
-                        } else {
-                            hold_open_gave_up.fetch_add(1, std::memory_order_relaxed);
-                            Core::Invariant::Hit(Core::Invariant::WaitGaveUp, open_need, Core::NativeContent::RasterDoneSubmissions(), 2);
-                            same_thread_blocked = true; // nothing more can be waited for: the old last resort applies
-                            break;
-                        }
-                        hold_open_waits.fetch_add(1, std::memory_order_relaxed);
-                        hold_open_wait_ns.fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count()), std::memory_order_relaxed);
-                    }
-                } else {
-                    ReleaseHeld(false, true); // whatever became safe meanwhile
-                    result = reinterpret_cast<GuestFunction6>(original)(heap, size, alignment, type, a4, a5);
-                    break;
-                }
-            }
-            if (result == 0) {
-                hold_alloc_failed_twice.fetch_add(1, std::memory_order_relaxed);
-                if (wait_open && !same_thread_blocked) {
-                    ReleaseHeld(false, true); // everything that can go safely has gone: the heap is simply full (blocks freed meanwhile by other threads are not released unsafely)
-                } else {
-                    Core::Invariant::Hit(Core::Invariant::HoldReleasedAll, newest, Core::NativeContent::RasterDoneSubmissions(), 0);
-                    ReleaseHeld(true);
-                }
-                result = reinterpret_cast<GuestFunction6>(original)(heap, size, alignment, type, a4, a5);
-            }
+        }
+        if (result == 0) {
+            hold_alloc_failed_twice.fetch_add(1, std::memory_order_relaxed);
+            ReleaseHeld(true);
+            result = reinterpret_cast<GuestFunction6>(original)(heap, size, alignment, type, a4, a5);
         }
     }
     if (hold && result != 0) {
@@ -1662,11 +1605,12 @@ u64 PS4_SYSV_ABI GomallocAlloc(u64 heap, u64 size, u64 alignment, u64 type, u64 
 }
 
 u64 PS4_SYSV_ABI GomallocFree(u64 heap, u64 address, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
-    static const u64 original = Core::GuestHooks::OriginalEntry("GomallocFree");
-    const u32 frames = DeferFrames();
-    if (address != 0) {
-        Core::NativeContent::NoteHeapFree(address);
+    static const u64 original = Core::NativeMemory::Entry("GomallocFree");
+    Core::A18::CensusFree(address); // A18 step 3 census (TLG_A18_CENSUS=1)
+    if (Core::A18::PhantomFree(address) || Core::A18::ArenaFree(address)) { // A18: an address-less texture's address / an arena block goes back to our range
+        return 0x8000000000000000ull;
     }
+    const u32 frames = DeferFrames();
     if (FreeHoldOn() && original != 0 && heap != 0 && address != 0) {
         u64 size = 0;
         {
@@ -1678,12 +1622,13 @@ u64 PS4_SYSV_ABI GomallocFree(u64 heap, u64 address, u64 a2, u64 a3, u64 a4, u64
             }
         }
         const u64 need = RasterNeed();
-        if (FreeHoldFrames() == 0 && Core::NativeContent::RasterDoneSubmissions() >= need) {
+        if (FreeHoldFrames() == 0 && HoldDone() >= need) {
             hold_at_once.fetch_add(1, std::memory_order_relaxed);
-            return 0; // the original runs
+            return RunOwned(original, heap, address, a2, a3, a4, a5); // the original runs (A17a: ours)
         }
         std::scoped_lock lock{deferred_mutex};
         held_frees.push_back({heap, address, size, need, FreeHoldFrames() != 0 ? EngineFrame() + FreeHoldFrames() : 0, false});
+        held_now.fetch_add(1, std::memory_order_relaxed);
         held_bytes += size;
         hold_freed_bytes_total.fetch_add(size, std::memory_order_relaxed);
         {
@@ -1698,7 +1643,7 @@ u64 PS4_SYSV_ABI GomallocFree(u64 heap, u64 address, u64 a2, u64 a3, u64 a4, u64
         return 0x8000000000000000ull; // the free runs later (ReleaseHeld)
     }
     if (frames == 0 || original == 0 || heap == 0 || address == 0) {
-        return 0; // the original runs
+        return RunOwned(original, heap, address, a2, a3, a4, a5); // the original runs (A17a: ours)
     }
     {
         // TLG_DEFER_HEAP=garlic|onion|other: only the frees of that heap are held (default all); the device keeps the garlic heap at +0x100b8 and the onion heap at +0x100e8
@@ -1707,7 +1652,7 @@ u64 PS4_SYSV_ABI GomallocFree(u64 heap, u64 address, u64 a2, u64 a3, u64 a4, u64
             const u64 holder = Rd<u64>(Core::NativeDraw::ImageBase() + 0x6b03558 - 0x1000000, 0);
             const char* kind = holder == 0 ? "other" : heap == Rd<u64>(holder, 0x100b8) ? "garlic" : heap == Rd<u64>(holder, 0x100e8) ? "onion" : "other";
             if (only != kind) {
-                return 0;
+                return RunOwned(original, heap, address, a2, a3, a4, a5); // A17a: ours
             }
         }
     }
@@ -1730,7 +1675,7 @@ u64 PS4_SYSV_ABI GomallocFree(u64 heap, u64 address, u64 a2, u64 a3, u64 a4, u64
 }
 
 void DrainDeferredFrees() {
-    static const u64 original = Core::GuestHooks::OriginalEntry("GomallocFree");
+    static const u64 original = Core::NativeMemory::Entry("GomallocFree");
     if (FreeHoldOn()) {
         ReleaseHeld(false);
     }

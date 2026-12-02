@@ -12,6 +12,38 @@
 /// TLG_LEGACY_GENERATORS (57), TLG_LEGACY_BIND_BY_ADDRESS (56), TLG_LEGACY_RESOLVE_AT_CAPTURE (64), TLG_LEGACY_ONE_RECORDER (65; TLG_VKB_RECORDERS=1 is the single
 /// recorder), TLG_LEGACY_ENGINE_PS4_CALLS (76), TLG_LEGACY_TARGET_WORDS (77), TLG_LEGACY_LAYOUT_AT_BIND (66). Each passed its picture check; the old code is in git
 /// (bisect by commit). The whole PS4 backend path (TLG_VKB unset) stays until the owner's long play.
+///
+/// Engine ownership plan (2026-11-28, branches own-a<N>-*): TLG_LEGACY_ENGINE_PASS_LOOPS=1 (A5) gives the forward / decal / skinning / wet / instancing loops and Z views
+/// 0 / 5 / 6 / 7 back to the engine.
+/// Engine ownership plan (2026-11-28, branches own-a<N>-*): TLG_LEGACY_ENGINE_SCENE_LOOPS=1 (A6) gives RenderScene's async job loop and the site loops (scene passes,
+/// begin recording, vertex clusters, emitters) back to the engine.
+/// Open backend switch (2026-11-17, api-contract.md W5 / L5 / L6 / L8, until its picture check): TLG_LEGACY_UPLOAD_BATCH=1 uploads a texture's new contents in the batch that
+/// runs before the frame (no order with the frame's work) instead of a job of the frame stream at the engine's call, and moved textures are not followed.
+/// Open backend switch (2026-11-17, api-contract.md Y6, until its picture check): TLG_LEGACY_ASYNCMAP_DEVICE=1 keeps our device copy of a buffer the engine hands the CPU
+/// through AsyncMap (the records BeginRecording writes into renderDev + 0x2790 then never reach the GPU).
+/// Open backend switch (2026-11-17, api-contract.md W5b): TLG_LEGACY_MOVE_IN_STREAM=1 copies a buffer the engine's heap mover moves only in the frame stream (a frame or
+/// more after the engine already reads the new memory; the crash after the shield cutscene, FUN_01d7a890).
+/// Open backend switch (2026-11-18, api-contract.md K1): TLG_LEGACY_LABEL_UNITS=1 lets an older compute submit unit's end records write a shared label after a newer submit.
+/// Deleted 2026-11-19 (api-contract.md K2): the AABB reader guard (TLG_LEGACY_AABB_GUARD) and the pass flags (TLG_READBACK_PASS_FLAGS): fix A (AnimQueryOrder, default)
+/// removed the soldiers' late readback queries behind the crash after the shield flashback.
+/// 2026-11-23: three speed changes of 2026-11-21 were turned OFF (each the lead for an open picture bug). Two are default again since 2026-11-27 (issue 130 fixed:
+/// PR 14 + 98552398); off with:
+///   TLG_VKB_PAR_GBUFFER=0  the G-buffer passes on the workers (issue 130: black floors / rooms)
+///   TLG_VKB_RECORD_ALL=0   record mode and batches for every pass (issue 130: the coloured glass lost in a batch)
+/// Still off: TLG_VKB_QUERY_CARRY=1  K2 fix B, late query groups carried to the next recording (issue 1: the light patch on headless guards)
+/// Old path (2026-11-27, api-contract.md K2 step 7): TLG_LEGACY_ANIM_QUERY_WAIT=1 = K2 fix A (the query recording waits for the soldiers' jobs); the default puts
+/// every readback-group producer on the engine's own query lock list (LockList, native_draw.cpp), same order, no wait.
+/// The state before is kept in branch 4090.
+/// Old path (2026-11-27, research section 15 / K2 step 7): TLG_LEGACY_WORKER_WAITRENDER=1 lets engine worker 1 wait for the render thread before every job (a PS4 core
+/// share); the default returns at once (mid hook WaitRenderChain).
+/// Open backend switch (2026-11-27, issue 130, api-contract.md W5): TLG_LEGACY_MOVER_IN_STREAM=1 puts the heap mover's copies into the stream where it runs (behind an
+/// open worker pass whose later draws already read the moved resource); default: into the oldest open worker pass.
+/// Old path (2026-11-28, open item D4-10): TLG_LEGACY_QUERY_CUT=1 ends an occlusion query at an engine submit inside it (the query counts only that submission's
+/// draws, and the engine's end finds no query); default: the next submission carries it on in a chained query (native_vkb_stream.cpp, QueryCarryOn).
+/// Open backend switch (2026-11-18, api-contract.md S10): TLG_LEGACY_DEPTH_BIAS=1 applies the rasterizer description's depth bias (the engine never enables polygon offset).
+/// Open backend switch (2026-11-18, api-contract.md R8): TLG_LEGACY_VIEW_IDENTITY=1 creates every view with the identity channel mapping instead of the T#'s selects.
+/// Open engine switch (2026-11-19, issue 36 log cause E): TLG_AABB_TABLE_LOCK=0 lets the AABB checks read the engine's group table without the engine's own lock (a group
+/// being added could make valid records look foreign in the K2 census (the guard itself was deleted 2026-11-19, see above)).
 /// (`TLG_LEGACY_GEOMETRY_ROWS`, note 122) were deleted for good in note 141: they had rotted once the writers left the batch (note 140).
 ///
 /// Steps whose old path is the switch's `=0` (each default on; listed so the whole set is in one place):
