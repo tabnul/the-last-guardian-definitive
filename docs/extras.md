@@ -19,6 +19,7 @@ Open the in-game menu with **Insert** (or **R3 + L2** on a controller) and go to
 - [Trust meter](#trust-meter), only in this port
 - [Trico's drool](#tricos-drool), a feature cut just before release
 - [Outfits](#outfits)
+- [The Fine Featherpainter](#the-fine-featherpainter), paint Trico in any colour
 - [Trico's size](#tricos-size)
 - [Trico's coat](#tricos-coat), only in this port
 - [Trico's helmet](#tricos-helmet)
@@ -143,6 +144,14 @@ Trico gets one too: the **Badge of Honour**, around his neck. He may not have ea
 sure can wear it in our port.
 
 <p align="center"><img src="screenshots/extras/badge-of-honor.jpg" width="70%" alt="Trico wearing the Badge of Honour"></p>
+
+## The Fine Featherpainter
+
+One of the treasures, and it works in this port too: the boy sprays Trico in the colour you pick.
+**All treasures** unlocks it right away. The colour builds up slowly. After a short spray you
+only see a hint of it, so keep spraying and Trico's feathers fill with colour.
+
+<p align="center"><img src="screenshots/extras/featherpainter.jpg" width="80%" alt="Trico's head and feathers painted blue with the Fine Featherpainter"></p>
 
 ## Trico's size
 

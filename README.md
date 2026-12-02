@@ -102,7 +102,9 @@ No game files are included. You need your own copy, dumped from your own PS4.
 - **Trico's toilet:** he goes right away, in front of you.
 - **All treasures:** unlocks every treasure (the boy's outfits, Trico's feathers) and the
   Treasures entry in the options menu, with the developers' own unlock. Off by default. It is
-  stored in your save, so your saves are backed up before the first unlock.
+  stored in your save, so your saves are backed up before the first unlock. The
+  [Fine Featherpainter](docs/extras.md#the-fine-featherpainter) treasure works too: keep spraying,
+  the colour builds up slowly.
 - **Cut narrator hints:** the 23 narrator hints the developers cut in September 2016. When you
   seem stuck, the narrator helps again, where they first placed his lines. Off by default: they
   give puzzle solutions away.
