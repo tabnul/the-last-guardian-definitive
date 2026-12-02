@@ -297,6 +297,14 @@ int VideoOutDriver::ChangeBufferAttribute(VideoOutPort* port, s32 attributeIndex
 }
 
 void VideoOutDriver::Flip(const Request& req) {
+    if (req.extra) { // decoupling prototype: shown only; the game's flip status, flip events and display buffers are untouched
+        RunPresenter([frame = req.frame, hdr = req.port->is_hdr] {
+            g_presenter->SetHDR(hdr);
+            g_presenter->Present(frame);
+            TlgFreeze::presents.fetch_add(1, std::memory_order_relaxed);
+        });
+        return;
+    }
     // Update HDR status before presenting, then present the frame (tlg: on the swap thread).
     TlgFreeze::flips_shown.fetch_add(1, std::memory_order_relaxed);
     RunPresenter([this, frame = req.frame, hdr = req.port->is_hdr] {
@@ -438,6 +446,20 @@ bool VideoOutDriver::SubmitFlip(VideoOutPort* port, s32 index, s64 flip_arg,
     return true;
 }
 
+bool VideoOutDriver::SubmitExtraPresent(s32 index) {
+    VideoOutPort* port = &main_port;
+    if (!port->is_open || index < 0 || index >= static_cast<s32>(port->buffer_slots.size())) {
+        return false;
+    }
+    const auto& buffer = port->buffer_slots[index];
+    if (buffer.group_index < 0) {
+        return false;
+    }
+    VkbVulkan::Frame* frame = g_presenter->PrepareFrame(port->groups[buffer.group_index], buffer.address_left);
+    Core::NativePresenter::Push({.frame = frame, .port = port, .flip_arg = 0, .index = index, .eop = false, .extra = true});
+    return true;
+}
+
 void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_arg, bool is_eop) {
     TLG_PROF_LEVEL("present.submit_flip", 1);
     VkbVulkan::Frame* frame;
@@ -496,7 +518,8 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
                     .port = static_cast<VideoOutPort*>(taken.port),
                     .flip_arg = taken.flip_arg,
                     .index = taken.index,
-                    .eop = taken.eop};
+                    .eop = taken.eop,
+                    .extra = taken.extra};
         }
         return {};
     };

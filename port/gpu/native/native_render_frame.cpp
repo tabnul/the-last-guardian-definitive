@@ -107,6 +107,8 @@
 #include "native/native_render_frame.h"
 #include "native/native_render_scene.h"
 #include "native/native_test_delay.h"
+#include "native/shadps4/core/libraries/videoout/video_out.h"
+#include "native/native_presenter.h"
 #include "native/native_vkb_stream.h"
 #include "native/native_vkb.h"
 
@@ -288,6 +290,12 @@ bool PartOff(const char* part) {
 std::atomic<u64> dyntex_frames{0}, dyntex_filled{0}, dyntex_dropped{0};
 std::atomic<u64> target_frames{0}, target_rebuilds{0}, target_display_mode{0}, target_display_failed{0}, env_missing{0};
 std::atomic<u64> label_a{0}, label_b{0}, instance_runs{0}, tail_frames{0};
+// decoupling prototype (ExtraFrames): the last tick's RenderScene arguments, kept by RenderFrame's tail for the render thread's gap
+u64 x_rd = 0, x_fd = 0, x_main = 0;
+u32 x_flag = 0;
+bool x_release_pending = false;
+std::atomic<u64> x_presents{0}, x_present_failed{0}, x_gaps_used{0}, x_gaps_empty{0}, x_presenter_waits{0};
+std::atomic<s32> x_last_index{-1};
 constexpr u64 DynTextures = 0x069f2dc0, DynTexturesLock = 0x069f2dd4, DynTextureFill = 0x01c98930, WaitForCompute = 0x0247e510,
               DynTexturesEnd = 0x01c55b8c;
 constexpr u64 FirstFrameFlag = 0x0691f09c, DisplaySize = 0x069b1820, DoubleWidth = 0x069b1828, EnvResize = 0x01eee4a0, EnvCheckEnd = 0x01c56cdd;
@@ -1038,7 +1046,12 @@ u64 PS4_SYSV_ABI ShadowAtlas(GuestHooks::MidContext* c) {
     W<u32>(rd + 0x4404, mask);
     const u32 rebuild_flag = (R<u8>(c->rsp + 0x3c) ^ 1u) & 0xff;
     const bool twin = Core::TestDelay::Twin();
-    NativeRenderScene::SetDeferConsume(twin); // decoupling stage 1: the tick's consumed lists are released by its last image only
+    const bool extras = !twin && Core::TestDelay::ExtraFrames() != 0;
+    NativeRenderScene::SetDeferConsume(twin || extras); // decoupling stage 1: the tick's consumed lists are released by its last image only
+    NativeRenderScene::SetCollectConsume(extras);      // prototype: kept, released after the tick's extra frames (ExtraFrames)
+    if (extras) {
+        x_rd = rd, x_fd = frame_data, x_main = main, x_flag = rebuild_flag, x_release_pending = true;
+    }
     Core::TestDelay::TwinImage(twin ? 0u : ~0u);
     Core::TestDelay::XtickBegin(frame_data); // stage 2 cross-tick probe
     Core::Vkb::Stream::TestTickCopy();         // stage 2 bound: a copy per tick of the tick outputs images read (test only, off)
@@ -1046,6 +1059,7 @@ u64 PS4_SYSV_ABI ShadowAtlas(GuestHooks::MidContext* c) {
     reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Global(0x01c593d0))(rd, frame_data, main, rebuild_flag);
     Core::TestDelay::NoteImage();
     NativeRenderScene::SetDeferConsume(false);
+    NativeRenderScene::SetCollectConsume(false);
     // redesign twin bound (test only, /test_delay?twin=1): the scene of this same simulation state rendered a second time (RenderScene only: RenderFrame's
     // per-frame updates A4a-k, BeginRecording's queries and the flip stay once). Measures whether the render path (render thread, recorders, GPU) can
     // produce images faster than the coupled cadence: images a second = 2 x presents. Visual history (temporal resolve, fog, GPU particles) runs twice.
@@ -1062,6 +1076,55 @@ u64 PS4_SYSV_ABI ShadowAtlas(GuestHooks::MidContext* c) {
     Core::TestDelay::XtickEnd();
     tail_frames.fetch_add(1, std::memory_order_relaxed);
     return Global(RenderFrameEnd);
+}
+
+u64 PS4_SYSV_ABI ExtraFrames(GuestHooks::MidContext* c) {
+    const auto finish = [] {
+        if (x_release_pending) {
+            NativeRenderScene::ReleaseCollected();
+            x_release_pending = false;
+        }
+        x_fd = 0;
+    };
+    const u32 max = Core::TestDelay::ExtraFrames();
+    if (max == 0 || x_fd == 0 || c->r14 != x_fd || c->r15 == 0) {
+        finish();
+        return 0;
+    }
+    constexpr u64 RequestSlot = 0x0689ef00;
+    const u64 device = c->r15;
+    u32 done = 0;
+    while (done < max && R<u64>(Global(RequestSlot)) == 0) {
+        if (Core::NativePresenter::Pending() > 1) { // the presenter is behind: no frame piles up
+            x_presenter_waits.fetch_add(1, std::memory_order_relaxed);
+            std::this_thread::yield();
+            continue;
+        }
+        const u64 chain = R<u64>(device + 0x2d0);
+        const u64 context = chain != 0 ? R<u64>(chain + 0x40 + 8ull * R<u32>(chain + 0x38)) : 0;
+        if (context == 0) {
+            break;
+        }
+        const s32 index = static_cast<s32>(R<u32>(context + 0x4438)); // the back buffer the next frame (and this extra one) draws into
+        NativeRenderScene::SetExtraImage(true);
+        NativeRenderScene::SetDeferConsume(true);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Global(0x01c593d0))(x_rd, x_fd, x_main, x_flag);
+        NativeRenderScene::SetDeferConsume(false);
+        NativeRenderScene::SetExtraImage(false);
+        Core::TestDelay::NoteImage();
+        Core::Vkb::SubmitGraphics();
+        Core::Vkb::Stream::Drain();
+        if (Libraries::VkbVideoOut::TlgExtraPresent(index)) {
+            x_presents.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            x_present_failed.fetch_add(1, std::memory_order_relaxed);
+        }
+        x_last_index.store(index, std::memory_order_relaxed);
+        ++done;
+    }
+    (done == 0 ? x_gaps_empty : x_gaps_used).fetch_add(1, std::memory_order_relaxed);
+    finish();
+    return 0;
 }
 
 u64 PS4_SYSV_ABI AutoExposure(GuestHooks::MidContext* c) {
@@ -1264,7 +1327,8 @@ nlohmann::json Report() {
             {"rest_targets", {{"frames", target_frames.load()}, {"rebuilds", target_rebuilds.load()}, {"display_mode", target_display_mode.load()},
                               {"display_failed", target_display_failed.load()}, {"env_missing", env_missing.load()}}},
             {"rest_labels", {{"before_jobs", label_a.load()}, {"after_exposure", label_b.load()}, {"instance_runs", instance_runs.load()}}},
-            {"rest_tail_render_scene", tail_frames.load()}};
+            {"rest_tail_render_scene", tail_frames.load()},
+            {"extra_frames", {{"presents", x_presents.load()}, {"present_failed", x_present_failed.load()}, {"gaps_used", x_gaps_used.load()}, {"gaps_empty", x_gaps_empty.load()}, {"presenter_waits", x_presenter_waits.load()}, {"last_index", x_last_index.load()}}}};
 }
 
 } // namespace Core::NativeRenderFrame

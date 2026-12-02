@@ -13156,6 +13156,9 @@ u64 FindHandler(const std::string& name) {
     if (name == "render_frame_compute_list") { // A4i
         return reinterpret_cast<u64>(&NativeRenderFrame::ComputeList);
     }
+    if (name == "extra_frames") { // decoupling prototype: the render thread's gap after SubmitAndFlip
+        return reinterpret_cast<u64>(&NativeRenderFrame::ExtraFrames);
+    }
     if (name == "render_frame_atlas") { // A4h
         return reinterpret_cast<u64>(&NativeRenderFrame::ShadowAtlas);
     }

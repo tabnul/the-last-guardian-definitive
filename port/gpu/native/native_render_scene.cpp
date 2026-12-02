@@ -295,6 +295,18 @@ std::atomic<u64> c_deferred_releases{0};
 void SetDeferConsume(bool defer) {
     t_defer_consume = defer;
 }
+thread_local bool t_collect_consume = false;
+std::vector<u64> g_collected; ///< the render thread's only
+std::atomic<u64> c_collected{0}, c_collected_released{0};
+void SetCollectConsume(bool collect) {
+    t_collect_consume = collect;
+}
+void Collect(u64 object) {
+    if (t_collect_consume && object != 0) {
+        g_collected.push_back(object);
+        c_collected.fetch_add(1, std::memory_order_relaxed);
+    }
+}
 /// Decoupling stage 1: an image that is not the tick's first. Tick-owned work in RenderScene (S10: the GPU particle simulation, its emitter
 /// uploads and group dispatches) runs for the tick's first image only; later images draw the simulated particles.
 thread_local bool t_extra_image = false;
@@ -4462,6 +4474,8 @@ u64 PS4_SYSV_ABI OverlayItems(GuestHooks::MidContext* c) {
                 ReleaseRef32(R<u64>(item + 0x28));
             } else {
                 c_deferred_releases.fetch_add(2, std::memory_order_relaxed);
+                Collect(R<u64>(item + 0x20));
+                Collect(R<u64>(item + 0x28));
             }
             const u64 g = R<u64>(rd + 0x2d8);
             if (R<u32>(item + 0x38) == 0) {
@@ -4657,6 +4671,7 @@ u64 PS4_SYSV_ABI UiSprites(GuestHooks::MidContext* c) {
                     s28_released.fetch_add(1, std::memory_order_relaxed);
                 } else {
                     c_deferred_releases.fetch_add(1, std::memory_order_relaxed);
+                    Collect(texture);
                 }
                 continue;
             }
@@ -4678,6 +4693,7 @@ u64 PS4_SYSV_ABI UiSprites(GuestHooks::MidContext* c) {
                 ReleaseRef32(R<u64>(batch));
             } else {
                 c_deferred_releases.fetch_add(1, std::memory_order_relaxed);
+                    Collect(R<u64>(batch));
             }
             const u8 kind = R<u8>(batch + 0x1c);
             Topology(rd, R<u32>(Global(0x025384d0) + 4ull * kind));
@@ -4834,6 +4850,14 @@ void SampleObjectListAtSceneDraw() {
     }
 }
 
+void ReleaseCollected() {
+    for (const u64 object : g_collected) {
+        ReleaseRef32(object);
+    }
+    c_collected_released.fetch_add(g_collected.size(), std::memory_order_relaxed);
+    g_collected.clear();
+}
+
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* c) {
     if (const u64 system = ObjectSystem(); system != 0) { // stage 2 census
         SpinLock lock{system + 0x50};
@@ -4899,7 +4923,7 @@ nlohmann::json Report() {
             {"s3_light_records", {{"frames", s3_frames.load()}, {"lights", s3_lights.load()}, {"second_buffer", s3_second.load()}, {"projectors", s3_projectors.load()},
                                   {"verify_frames", s3_verify_frames.load()}, {"verify_records", s3_verify_records.load()}, {"verify_exact", s3_verify_exact.load()},
                                   {"verify_close", s3_verify_close.load()}, {"verify_differ", s3_verify_differ.load()}, {"first_differ_offset", s3_first_differ_offset.load()}}},
-            {"deferred_releases", c_deferred_releases.load()},
+            {"deferred_releases", c_deferred_releases.load()}, {"collected", c_collected.load()}, {"collected_released", c_collected_released.load()},
             {"s10_extra_image_skipped", c_s10_extra_skipped.load()},
             {"s28_ui", {{"frames", s28_frames.load()}, {"list", s28_list.load()}, {"sprites", s28_sprites.load()}, {"released", s28_released.load()},
                         {"cleared", s28_cleared.load()}}},

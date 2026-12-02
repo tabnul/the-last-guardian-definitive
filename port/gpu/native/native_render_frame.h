@@ -28,6 +28,9 @@ u64 PS4_SYSV_ABI AutoExposure(GuestHooks::MidContext* context);
 
 /// The spot shadow atlas (A4h): mid hook at 0x01c584e6, continues at 0x01c58df1 (the RenderScene call).
 u64 PS4_SYSV_ABI ShadowAtlas(GuestHooks::MidContext* context);
+/// Decoupling prototype (/test_delay?extra_frames=N, TLG_EXTRA_FRAMES): mid hook at the top of ps4render_ThreadMain's loop (0x01c54551, after SubmitAndFlip): while
+/// no new frame request is posted, up to N extra frames of the tick just flipped (RenderScene again, into the next back buffer) are submitted and presented.
+u64 PS4_SYSV_ABI ExtraFrames(GuestHooks::MidContext* context);
 
 /// The main view's compute list (A4i): mid hook at 0x01c56d1c, continues at 0x01c5728c.
 u64 PS4_SYSV_ABI ComputeList(GuestHooks::MidContext* context);

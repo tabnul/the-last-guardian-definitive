@@ -94,6 +94,7 @@ constexpr u32 TwinSites = 12;
 std::atomic<bool> xtick_on{false};
 std::atomic<bool> own_on{false};
 std::atomic<bool> job_times_on{false};
+std::atomic<u32> extra_frames{[] { const char* e = std::getenv("TLG_EXTRA_FRAMES"); return e != nullptr ? static_cast<u32>(std::atoi(e)) : 0u; }()};
 std::mutex own_mutex;
 struct OwnHandle {
     u64 write_gen = 0, writer_program = 0, gen_written = 0, last_read_gen = 0, versioned_for = 0;
@@ -437,6 +438,7 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
         xtick_on.store(false, std::memory_order_relaxed);
         own_on.store(false, std::memory_order_relaxed);
         job_times_on.store(false, std::memory_order_relaxed);
+        extra_frames.store(0, std::memory_order_relaxed);
         k7_on.store(false, std::memory_order_relaxed);
         k7_offset_us.store(0, std::memory_order_relaxed);
         SetSemaSpin(0);
@@ -478,6 +480,9 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     }
     if (const auto it = p.find("twin"); it != p.end()) {
         twin_on.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("extra_frames"); it != p.end()) {
+        extra_frames.store(static_cast<u32>(std::atoi(it->second.c_str())), std::memory_order_relaxed);
     }
     if (const auto it = p.find("job_times"); it != p.end()) {
         job_times_on.store(it->second == "1", std::memory_order_relaxed);
@@ -1058,6 +1063,10 @@ u64 XtickGenNow() {
 
 void XtickScene(bool in_scene) {
     x_in_scene.store(in_scene, std::memory_order_relaxed);
+}
+
+u32 ExtraFrames() {
+    return extra_frames.load(std::memory_order_relaxed);
 }
 
 bool JobTimesOn() {
