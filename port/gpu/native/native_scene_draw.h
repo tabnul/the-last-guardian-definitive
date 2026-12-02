@@ -21,4 +21,8 @@ u64 PS4_SYSV_ABI SceneDrawTask(u64, u64, u64, u64, u64, u64, u64, u64);
 u64 FindHandler(const char* name);
 nlohmann::json Report();
 
+/// Decoupling prototype (extra frames): the view record `rec` of frame data `fd` rebuilt as AddView does, with the camera matrix (v + 0x10, 16 floats)
+/// and v + 0x100 (4 floats) replaced; the shader block too when `with_block`. False when the record has no camera.
+bool RefillView(u64 fd, u64 rec, const float* matrix16, const float* p4, bool with_block);
+
 } // namespace Core::NativeSceneDraw
