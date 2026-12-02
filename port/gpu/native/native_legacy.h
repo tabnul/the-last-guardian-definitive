@@ -34,6 +34,8 @@
 /// Old path (2026-11-27, api-contract.md K2 step 7): TLG_LEGACY_ANIM_QUERY_WAIT=1 = K2 fix A (the query recording waits for the soldiers' jobs); the default puts
 /// every readback-group producer on the engine's own query lock list (LockList, native_draw.cpp), same order, no wait.
 /// The state before is kept in branch 4090.
+/// Old path (2026-12-02, cpu-census-2026-12-02.md): TLG_LEGACY_GC_BUDGET=1 gives the Lua GC the engine's per-frame budget (sized for 30 fps: ~2.1 ms every frame in
+/// Unlocked); the default scales it by the real frame time (the same per second as at 30; equal to gc_budget_120 at 120).
 /// Old path (2026-11-27, research section 15 / K2 step 7): TLG_LEGACY_WORKER_WAITRENDER=1 lets engine worker 1 wait for the render thread before every job (a PS4 core
 /// share); the default returns at once (mid hook WaitRenderChain).
 /// Open backend switch (2026-11-27, issue 130, api-contract.md W5): TLG_LEGACY_MOVER_IN_STREAM=1 puts the heap mover's copies into the stream where it runs (behind an

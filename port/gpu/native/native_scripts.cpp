@@ -4,6 +4,8 @@
 #include <intrin.h>
 #include <xmmintrin.h>
 
+#include <algorithm>
+#include <bit>
 #include <atomic>
 #include <chrono>
 #include <thread>
@@ -50,6 +52,8 @@ constexpr u32 LuaNumber = 3;
 
 std::atomic<u64> tick_runs{0}, tick_called{0}, tick_missing{0}, tick_errors{0};
 std::atomic<u64> gc_runs{0}, gc_steps{0}, gc_cycles{0}, gc_timeouts{0};
+std::atomic<u64> gc_scale_milli{0}, gc_budget_ns{0}; ///< sums: the frame-time budget scale (x1000) and the budget given (ns)
+std::atomic<s64> gc_last_run_ns{0};
 
 u64 Call0(u64 ghidra) {
     return reinterpret_cast<u64(PS4_SYSV_ABI*)()>(Global(ghidra))();
@@ -174,6 +178,21 @@ u64 PS4_SYSV_ABI ScriptGc(u64, u64, u64, u64, u64, u64, u64, u64) {
     Gc(lock.State(), GcRestart, 1);
     const u64 start = Call0(ReadTsc);
     float seconds = (static_cast<float>(heap_kb) * R<float>(Global(GcBudgetPerKb))) / R<float>(Global(TscRate));
+    // The budget by frame time (default since 2026-12-02; LEGACY(TLG_LEGACY_GC_BUDGET) = the engine's per-frame budget): the engine sizes the budget for 30 frames a
+    // second (50 ns per heap KB); at N frames a second it collects N/30 times as long each second (Unlocked: ~2.1 ms every frame). Scaled by the real time since the
+    // last run, from the unpatched constant, so the collection costs per second what it does at 30 (the 120 mode's gc_budget_120 patch gives the same at 120 and is
+    // not applied twice). A long frame never gets more than the engine's own budget.
+    static const bool legacy_budget = [] { const char* e = std::getenv("TLG_LEGACY_GC_BUDGET"); return e != nullptr && e[0] == '1'; }();
+    if (!legacy_budget) {
+        const s64 now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        const s64 prev = gc_last_run_ns.exchange(now, std::memory_order_relaxed);
+        const float frame_s = prev != 0 ? static_cast<float>(now - prev) * 1e-9f : 1.0f / 30.0f;
+        const float scale = std::clamp(frame_s * 30.0f, 0.05f, 1.0f);
+        constexpr float BudgetPerKbAt30 = std::bit_cast<float>(0x3356bf95u); // the game's constant at 0x024f17e0 unpatched (5e-8 s per KB)
+        seconds = (static_cast<float>(heap_kb) * BudgetPerKbAt30 * scale) / R<float>(Global(TscRate));
+        gc_scale_milli.fetch_add(static_cast<u64>(scale * 1000.0f), std::memory_order_relaxed);
+        gc_budget_ns.fetch_add(static_cast<u64>(static_cast<float>(heap_kb) * BudgetPerKbAt30 * scale * 1e9f), std::memory_order_relaxed);
+    }
     // bound test only (TLG_TEST_GC_SCALE=<factor>, 2026-12-01): the per-frame budget scaled; heap size reported (gc.heap_kb) to see it stays flat
     static const float scale = [] { const char* e = std::getenv("TLG_TEST_GC_SCALE"); return e != nullptr ? static_cast<float>(std::atof(e)) : 1.0f; }();
     seconds *= scale;
@@ -635,7 +654,7 @@ nlohmann::json Report() {
                          {"messages", mgr_messages.load()}, {"lua_errors", mgr_errors.load()}, {"debug_records", mgr_debug.load()}}},
             {"behind_physics", {{"runs", behind_runs.load()}, {"messages", behind_messages.load()}, {"handled", behind_handled.load()}}},
             {"lua_tick", {{"runs", tick_runs.load()}, {"called", tick_called.load()}, {"missing", tick_missing.load()}, {"errors", tick_errors.load()}}},
-            {"gc", {{"runs", gc_runs.load()}, {"steps", gc_steps.load()}, {"cycles_finished", gc_cycles.load()}, {"budget_spent", gc_timeouts.load()},
+            {"gc", {{"runs", gc_runs.load()}, {"steps", gc_steps.load()}, {"cycles_finished", gc_cycles.load()}, {"budget_spent", gc_timeouts.load()}, {"scale_milli_sum", gc_scale_milli.load()}, {"budget_ns_sum", gc_budget_ns.load()},
                     {"heap_kb", gc_heap_kb.load()}, {"heap_max_kb", gc_heap_max_kb.load()}}}};
 }
 
