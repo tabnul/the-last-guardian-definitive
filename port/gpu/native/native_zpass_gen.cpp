@@ -4993,8 +4993,10 @@ bool ParGOn() { // P2: the G-buffer passes on the workers too; default under TLG
 }
 constexpr u32 ParGView = 15; // the G-buffer's entry in the per-view switches
 bool Learnable(const char* reason) {
+    // 2026-12-02: "material without a render object" too (a material still loading: seen once in a heavy-scene session, it turned the G-buffer workers off for
+    // the rest of the session, look-up view 119 -> 86-96 fps); the pass goes to the engine's loop once and back to the workers after
     for (const char* prefix : {"mesh render data not created yet", "variant key not learned yet", "visibility cache entry missing", "second render data not created yet",
-                               "primitive without a cached variant"}) {
+                               "primitive without a cached variant", "material without a render object"}) {
         if (std::strncmp(reason, prefix, std::strlen(prefix)) == 0) {
             return true;
         }
