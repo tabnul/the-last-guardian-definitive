@@ -102,6 +102,7 @@ std::unordered_map<u64, std::array<u64, 2>> xcensus_counts;
 std::array<std::atomic<u64>, 2> xcensus_images{};
 std::atomic<bool> job_times_on{false};
 std::atomic<u32> xshots_extra{0}, xshots_real{0}, xshots_total{0};
+std::atomic<bool> gbuf_half{false};
 std::atomic<u32> extra_still{[] { const char* e = std::getenv("TLG_EXTRA_FRAMES_STILL"); return e != nullptr ? static_cast<u32>(std::atoi(e)) : 0u; }()};
 std::atomic<u32> extra_s10{[] { const char* e = std::getenv("TLG_EXTRA_FRAMES_S10"); return e != nullptr ? static_cast<u32>(std::atoi(e)) : 0u; }()};
 std::atomic<u32> extra_frames{[] { const char* e = std::getenv("TLG_EXTRA_FRAMES"); return e != nullptr ? static_cast<u32>(std::atoi(e)) : 0u; }()};
@@ -524,6 +525,9 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
         const u32 k = static_cast<u32>(std::atoi(it->second.c_str() + 1));
         xshots_total.store(k + 1);
         (extra ? xshots_extra : xshots_real).store(1);
+    }
+    if (const auto it = p.find("gbuf_half"); it != p.end()) {
+        gbuf_half.store(it->second == "1", std::memory_order_relaxed);
     }
     if (const auto it = p.find("extra_still"); it != p.end()) {
         extra_still.store(static_cast<u32>(std::atoi(it->second.c_str())), std::memory_order_relaxed);
@@ -1128,6 +1132,10 @@ std::string XShotPath(bool extra) {
     }
     const u32 k = xshots_total.load() - n;
     return (Common::FS::GetUserPath(Common::FS::PathType::ScreenshotsDir) / (std::string(extra ? "xshot_extra_" : "xshot_real_") + std::to_string(k) + ".png")).string();
+}
+
+bool GbufHalf() {
+    return gbuf_half.load(std::memory_order_relaxed);
 }
 
 u32 ExtraStill() {

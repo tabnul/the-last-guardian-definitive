@@ -5205,6 +5205,7 @@ void ParWorkerMain(u32 index) {
         ps.worker_ns.fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed);
     }
 }
+std::array<std::array<std::atomic<u64>, 2>, 12> g_refuse{}; ///< ParKickG census: [reason][passes, batches]
 void ParPublish() {
     ParState& ps = PS();
     nlohmann::json reasons = nlohmann::json::object();
@@ -5220,6 +5221,15 @@ void ParPublish() {
                           {"unlearned", ps.unlearned.load()}, {"rs_fail", ps.rs_fail.load()}, {"group_fail", ps.group_fail.load()}, {"arena_short", ps.arena_short.load()},
                           {"worker_ms", static_cast<double>(ps.worker_ns.load()) / 1e6}, {"reasons", reasons},
                           {"groups_published", c_par_group_publish.load()}, {"moved_checked", ps.moved_checked.load()}, {"moved_cb", ps.moved_cb.load()}, {"moved_vb", ps.moved_vb.load()}, {"draw", NativeDraw::WorkerDrawStats()}};
+    {
+        static const char* why[12] = {"no list", "mode 1", "query mode 1", "query mode 2", "query mode 5", "view off", "loop asked (learn)", "list unreadable",
+                                      "first-use pieces missing (learn)", "no worker slot", "list copy failed", "TAKEN by a worker"};
+        nlohmann::json g = nlohmann::json::object();
+        for (u32 i = 0; i < 12; ++i) {
+            g[why[i]] = {g_refuse[i][0].load(), g_refuse[i][1].load()};
+        }
+        out["gbuffer_kick_passes_batches"] = g;
+    }
     DebugServer::Publish("par_zpass", std::move(out));
 }
 /// P2: the engine-visible part of the pass's instance group binds (FUN_01ee4e50's uploader: the staged data into a new ring block, the node's buffer renamed, the
@@ -5507,14 +5517,29 @@ void ParSend(ParTask task) {
 /// batch's flags value when the pass has flags)
 bool ParKickG(u64 rd, u64 mode, u64 list, u64 args, u64 flags, u64 query_mode) {
     ParState& ps = PS();
+    const u64 batches = list != 0 ? R<u32>(list + 8) : 0;
+    const auto refuse = [&](u32 why) { // census: the G-buffer passes left on the engine's thread, by reason, with their batches
+        g_refuse[why][0].fetch_add(1, std::memory_order_relaxed);
+        g_refuse[why][1].fetch_add(batches, std::memory_order_relaxed);
+        return false;
+    };
     if ((ps.calls.fetch_add(1, std::memory_order_relaxed) & 255) == 0) {
         ParPublish();
     }
-    if (mode == 1 || query_mode == 1 || query_mode == 2 || query_mode == 5 || list == 0) {
-        return false;
+    if (list == 0) {
+        return refuse(0);
     }
-    if (ps.view_off[ParGView].load(std::memory_order_relaxed) || ParTakeLoopFor(list)) {
-        return false;
+    if (mode == 1) {
+        return refuse(1);
+    }
+    if (query_mode == 1 || query_mode == 2 || query_mode == 5) {
+        return refuse(2 + (query_mode == 2 ? 1 : query_mode == 5 ? 2 : 0));
+    }
+    if (ps.view_off[ParGView].load(std::memory_order_relaxed)) {
+        return refuse(5);
+    }
+    if (ParTakeLoopFor(list)) {
+        return refuse(6);
     }
     struct Head {
         u64 rd, list, flags, ctx, v68;
@@ -5595,21 +5620,30 @@ bool ParKickG(u64 rd, u64 mode, u64 list, u64 args, u64 flags, u64 query_mode) {
             },
             &head) ||
         !head.ok) {
-        return false;
+        return refuse(7);
     }
     if (head.learn) {
         ps.g_held.fetch_add(1, std::memory_order_relaxed);
-        return false;
+        return refuse(8);
     }
     const u64 ctx = head.ctx;
     const u32 slot = ParSnapshot(ctx, rd);
     if (slot == ParSlots) {
-        return false;
+        return refuse(9);
     }
     if (!ParCopyList(slot, 0, list)) {
         PS().busy[slot].store(false, std::memory_order_release);
-        return false;
+        return refuse(10);
     }
+    if (Core::TestDelay::GbufHalf()) [[unlikely]] { // bound test: half the batches
+        ParState::ListCopy& lc = PS().lists[slot];
+        u32 n;
+        std::memcpy(&n, lc.list.data() + 8, 4);
+        n /= 2;
+        std::memcpy(lc.list.data() + 8, &n, 4);
+    }
+    g_refuse[11][0].fetch_add(1, std::memory_order_relaxed); // taken
+    g_refuse[11][1].fetch_add(batches, std::memory_order_relaxed);
     NativeDraw::HandOverTargets(ctx);
     ParPublishGroups(list, R<u32>(ctx + 0x47ac));
     if (R<u32>(ctx + 0x4480) != 4) {

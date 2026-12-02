@@ -104,6 +104,8 @@ void XtickTag(u64 tag);
 [[nodiscard]] u32 ExtraS10();
 /// Extra frames test (/test_delay?extra_still=1, or TLG_EXTRA_FRAMES_STILL=1): the tick's camera (no extrapolation); =2 restore the view right after capture (old order)
 [[nodiscard]] u32 ExtraStill();
+/// Bound test (/test_delay?gbuf_half=1): the G-buffer pass a worker takes gets only the first half of its batches (wrong picture: measures the walk's cost on the chain)
+[[nodiscard]] bool GbufHalf();
 /// Extra frames test (/test_delay?xshots=N): the next N extra presents and N game presents each saved as a screenshot (user/screenshots/xshot_extra_K.png,
 /// xshot_real_K.png); called on the present thread right before a present, returns the path when this present is one of them
 [[nodiscard]] std::string XShotPath(bool extra);
