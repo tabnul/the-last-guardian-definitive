@@ -5206,6 +5206,8 @@ void ParWorkerMain(u32 index) {
     }
 }
 std::array<std::array<std::atomic<u64>, 2>, 12> g_refuse{}; ///< ParKickG census: [reason][passes, batches]
+std::atomic<u64> c_gsplit{0}; ///< G-buffer passes split over two workers
+constexpr u32 GSplitMinBatches = 64;
 void ParPublish() {
     ParState& ps = PS();
     nlohmann::json reasons = nlohmann::json::object();
@@ -5229,6 +5231,7 @@ void ParPublish() {
             g[why[i]] = {g_refuse[i][0].load(), g_refuse[i][1].load()};
         }
         out["gbuffer_kick_passes_batches"] = g;
+        out["gbuffer_split_passes"] = c_gsplit.load();
     }
     DebugServer::Publish("par_zpass", std::move(out));
 }
@@ -5635,6 +5638,53 @@ bool ParKickG(u64 rd, u64 mode, u64 list, u64 args, u64 flags, u64 query_mode) {
         PS().busy[slot].store(false, std::memory_order_release);
         return refuse(10);
     }
+    // 2026-12-02 (look-up view of the heaviest save: one worker walking ~3,500 draws was the frame's chain, the recorder waiting at its splice 6 ms a frame):
+    // a large pass is split in two chunks of about equal primitives, each with its own copy slot taken here, before the hand-over below changes the context
+    // (both chunks start from the pass's state), and its own splice placeholder, opened in order. The engine-visible end state stays the whole list's.
+    u32 slot2 = ParSlots;
+    if (Core::TestDelay::GSplit() && batches >= GSplitMinBatches && ParWorkers() >= 2) {
+        slot2 = ParSnapshot(ctx, rd);
+        if (slot2 != ParSlots && !ParCopyList(slot2, 0, list)) {
+            PS().busy[slot2].store(false, std::memory_order_release);
+            slot2 = ParSlots;
+        }
+        if (slot2 != ParSlots) {
+            ParState::ListCopy& first = PS().lists[slot];
+            ParState::ListCopy& second = PS().lists[slot2];
+            const u32 count = static_cast<u32>(first.batches.size());
+            u64 total = 0;
+            std::vector<u32> weight(count, 1);
+            std::pair<std::vector<u32>*, const std::vector<u64>*> weigh{&weight, &first.batches}; // each batch weighs its primitive count
+            (void)NativeDraw::GuardedCall(
+                [](void* p) {
+                    auto* w = static_cast<std::pair<std::vector<u32>*, const std::vector<u64>*>*>(p);
+                    for (size_t i = 0; i < w->second->size(); ++i) {
+                        const u64 batch = (*w->second)[i];
+                        (*w->first)[i] = batch != 0 ? std::max<u32>(1, R<u16>(batch + 100)) : 1;
+                    }
+                },
+                &weigh);
+            for (const u32 w : weight) {
+                total += w;
+            }
+            u32 split_at = 0;
+            for (u64 acc = 0; split_at < count && acc * 2 < total; ++split_at) {
+                acc += weight[split_at];
+            }
+            if (split_at == 0 || split_at >= count) {
+                PS().busy[slot2].store(false, std::memory_order_release);
+                slot2 = ParSlots;
+            } else {
+                second.batches.erase(second.batches.begin(), second.batches.begin() + split_at);
+                const u64 second_array = reinterpret_cast<u64>(second.batches.data());
+                const u32 second_count = count - split_at;
+                std::memcpy(second.list.data(), &second_array, 8);
+                std::memcpy(second.list.data() + 8, &second_count, 4);
+                std::memcpy(first.list.data() + 8, &split_at, 4);
+                c_gsplit.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    }
     if (Core::TestDelay::GbufHalf()) [[unlikely]] { // bound test: half the batches
         ParState::ListCopy& lc = PS().lists[slot];
         u32 n;
@@ -5709,6 +5759,13 @@ bool ParKickG(u64 rd, u64 mode, u64 list, u64 args, u64 flags, u64 query_mode) {
     task.mode = mode, task.list = list, task.args = args, task.flags = flags, task.query_mode = query_mode;
     task.view = ParGView;
     task.slot = slot;
+    if (slot2 != ParSlots) {
+        ParTask task2 = task;
+        ParSend(task);
+        task2.slot = slot2;
+        ParSend(task2);
+        return true;
+    }
     ParSend(task);
     return true;
 }

@@ -106,6 +106,8 @@ void XtickTag(u64 tag);
 [[nodiscard]] u32 ExtraStill();
 /// Bound test (/test_delay?gbuf_half=1): the G-buffer pass a worker takes gets only the first half of its batches (wrong picture: measures the walk's cost on the chain)
 [[nodiscard]] bool GbufHalf();
+/// The G-buffer worker pass split in two chunks for both pass workers (TLG_VKB_PAR_GSPLIT, default 1; /test_delay?gsplit=0|1 for the A/B)
+[[nodiscard]] bool GSplit();
 /// Extra frames test (/test_delay?xshots=N): the next N extra presents and N game presents each saved as a screenshot (user/screenshots/xshot_extra_K.png,
 /// xshot_real_K.png); called on the present thread right before a present, returns the path when this present is one of them
 [[nodiscard]] std::string XShotPath(bool extra);
