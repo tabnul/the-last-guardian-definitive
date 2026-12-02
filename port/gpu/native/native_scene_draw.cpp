@@ -1656,7 +1656,11 @@ bool RefillView(u64 fd, u64 rec, const float* matrix16, const float* p4, bool wi
     if (tb == 0) {
         return false;
     }
+    // the block's two cells SceneDraw sets after AddView (the probe count: the fog's sample count + 0x9c, + 0xa8) stay the tick's
+    const u32 c9c = R<u32>(tb + 0x9c), ca8 = R<u32>(tb + 0xa8);
     FillViewCells(rec, tb, cam, reinterpret_cast<u64>(vcopy), flags, JX, JY, vbuf);
+    W<u32>(tb + 0x9c, c9c);
+    W<u32>(tb + 0xa8, ca8);
     return true;
 }
 

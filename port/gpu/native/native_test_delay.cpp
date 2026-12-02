@@ -24,6 +24,8 @@
 #include "native/native_debug_server.h"
 #include "native/native_vkb_stream.h"
 #include "native/native_hooks.h"
+#include "native/native_capture.h"
+#include "common/path_util.h"
 #include "native/shadps4/video_core/host_shaders/vkb_spin_comp.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_instance.h"
 #include "native/shadps4/video_core/thread_usage.h"
@@ -93,7 +95,15 @@ constexpr u32 TwinSites = 12;
 // cross-tick probe
 std::atomic<bool> xtick_on{false};
 std::atomic<bool> own_on{false};
+std::atomic<bool> xcensus_on{false};
+std::atomic<int> xcensus_kind{-1};
+std::mutex xcensus_mutex;
+std::unordered_map<u64, std::array<u64, 2>> xcensus_counts;
+std::array<std::atomic<u64>, 2> xcensus_images{};
 std::atomic<bool> job_times_on{false};
+std::atomic<u32> xshots_extra{0}, xshots_real{0}, xshots_total{0};
+std::atomic<u32> extra_still{[] { const char* e = std::getenv("TLG_EXTRA_FRAMES_STILL"); return e != nullptr ? static_cast<u32>(std::atoi(e)) : 0u; }()};
+std::atomic<u32> extra_s10{[] { const char* e = std::getenv("TLG_EXTRA_FRAMES_S10"); return e != nullptr ? static_cast<u32>(std::atoi(e)) : 0u; }()};
 std::atomic<u32> extra_frames{[] { const char* e = std::getenv("TLG_EXTRA_FRAMES"); return e != nullptr ? static_cast<u32>(std::atoi(e)) : 0u; }()};
 std::mutex own_mutex;
 struct OwnHandle {
@@ -366,6 +376,24 @@ nlohmann::json ReportJson() {
             j["xtick"]["tags"] = tj;
         }
         {
+            std::scoped_lock lock{xcensus_mutex};
+            const double i0 = static_cast<double>(std::max<u64>(1, xcensus_images[0].load())), i1 = static_cast<double>(std::max<u64>(1, xcensus_images[1].load()));
+            std::vector<std::pair<u64, std::array<u64, 2>>> rows(xcensus_counts.begin(), xcensus_counts.end());
+            const auto diff = [&](const std::array<u64, 2>& c) { return std::abs(c[0] / i0 - c[1] / i1); };
+            std::sort(rows.begin(), rows.end(), [&](const auto& a, const auto& b) { return diff(a.second) > diff(b.second); });
+            nlohmann::json list = nlohmann::json::array();
+            for (size_t i = 0; i < rows.size() && i < 40; ++i) {
+                if (diff(rows[i].second) < 0.01) {
+                    break;
+                }
+                char tag[24];
+                std::snprintf(tag, sizeof(tag), "%016llx", static_cast<unsigned long long>(rows[i].first));
+                list.push_back({{"program", tag}, {"per_real_image", rows[i].second[0] / i0}, {"per_extra_image", rows[i].second[1] / i1}});
+            }
+            j["xcensus"] = {{"on", xcensus_on.load()}, {"real_images", xcensus_images[0].load()}, {"extra_images", xcensus_images[1].load()},
+                            {"programs", rows.size()}, {"differ", list}};
+        }
+        {
             std::scoped_lock lock{own_mutex};
             std::vector<std::pair<u64, const OwnHandle*>> hs;
             u64 tick_handles = 0, whole_read = 0;
@@ -480,6 +508,31 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     }
     if (const auto it = p.find("twin"); it != p.end()) {
         twin_on.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("xcensus"); it != p.end()) {
+        const bool on = it->second == "1";
+        if (on) {
+            std::scoped_lock lock{xcensus_mutex};
+            xcensus_counts.clear();
+            xcensus_images[0].store(0), xcensus_images[1].store(0);
+        }
+        xcensus_on.store(on, std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("xshots"); it != p.end()) {
+        // e<K> the extra present, r<K> the game's present: one shot, numbered K (one kind at a time: the screenshot slot takes one)
+        const bool extra = !it->second.empty() && it->second[0] == 'e';
+        const u32 k = static_cast<u32>(std::atoi(it->second.c_str() + 1));
+        xshots_total.store(k + 1);
+        (extra ? xshots_extra : xshots_real).store(1);
+    }
+    if (const auto it = p.find("extra_still"); it != p.end()) {
+        extra_still.store(static_cast<u32>(std::atoi(it->second.c_str())), std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("extra_s10"); it != p.end()) {
+        extra_s10.store(static_cast<u32>(std::atoi(it->second.c_str())), std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("video"); it != p.end()) { // every presented frame recorded for N seconds (user/screenshots, the Shift+F12 recorder)
+        TlgCapture::RequestVideo(std::atof(it->second.c_str()));
     }
     if (const auto it = p.find("extra_frames"); it != p.end()) {
         extra_frames.store(static_cast<u32>(std::atoi(it->second.c_str())), std::memory_order_relaxed);
@@ -1065,6 +1118,26 @@ void XtickScene(bool in_scene) {
     x_in_scene.store(in_scene, std::memory_order_relaxed);
 }
 
+std::string XShotPath(bool extra) {
+    std::atomic<u32>& left = extra ? xshots_extra : xshots_real;
+    u32 n = left.load(std::memory_order_relaxed);
+    while (n != 0 && !left.compare_exchange_weak(n, n - 1)) {
+    }
+    if (n == 0) {
+        return {};
+    }
+    const u32 k = xshots_total.load() - n;
+    return (Common::FS::GetUserPath(Common::FS::PathType::ScreenshotsDir) / (std::string(extra ? "xshot_extra_" : "xshot_real_") + std::to_string(k) + ".png")).string();
+}
+
+u32 ExtraStill() {
+    return extra_still.load(std::memory_order_relaxed);
+}
+
+u32 ExtraS10() {
+    return extra_s10.load(std::memory_order_relaxed);
+}
+
 u32 ExtraFrames() {
     return extra_frames.load(std::memory_order_relaxed);
 }
@@ -1160,8 +1233,30 @@ void OwnUse(u64 handle, u64 begin, u64 end, bool write, u64 tag, u64 program) {
     }
 }
 
+void XCensusKind(int kind) {
+    xcensus_kind.store(kind, std::memory_order_relaxed);
+    if (kind >= 0 && xcensus_on.load(std::memory_order_relaxed)) {
+        xcensus_images[kind].fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+void XCensusNote(u64 key) {
+    if (xcensus_on.load(std::memory_order_relaxed)) [[unlikely]] {
+        if (const int kind = xcensus_kind.load(std::memory_order_relaxed); kind >= 0) {
+            std::scoped_lock lock{xcensus_mutex};
+            xcensus_counts[key][kind]++;
+        }
+    }
+}
+
 void XtickTag(u64 tag) {
     t_x_tag = tag;
+    if (xcensus_on.load(std::memory_order_relaxed)) [[unlikely]] {
+        if (const int kind = xcensus_kind.load(std::memory_order_relaxed); kind >= 0) {
+            std::scoped_lock lock{xcensus_mutex};
+            xcensus_counts[tag][kind]++;
+        }
+    }
 }
 
 void XtickThread(bool on, u64 gen) {

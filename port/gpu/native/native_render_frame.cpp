@@ -312,12 +312,8 @@ std::atomic<u64> x_cam_refills{0}, x_cam_cuts{0}, x_cam_no_view{0}, x_cam_frac_m
 u64 XNowNs() {
     return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
-bool XCamOn() { // TLG_EXTRA_FRAMES_STILL=1: the extra frames repeat the tick's camera (the first prototype)
-    static const bool off = [] {
-        const char* e = std::getenv("TLG_EXTRA_FRAMES_STILL");
-        return e != nullptr && e[0] == '1';
-    }();
-    return !off;
+bool XCamOn() { // TLG_EXTRA_FRAMES_STILL=1 (/test_delay?extra_still=1): the extra frames repeat the tick's camera (the first prototype)
+    return Core::TestDelay::ExtraStill() != 1;
 }
 constexpr u64 DynTextures = 0x069f2dc0, DynTexturesLock = 0x069f2dd4, DynTextureFill = 0x01c98930, WaitForCompute = 0x0247e510,
               DynTexturesEnd = 0x01c55b8c;
@@ -1091,7 +1087,9 @@ u64 PS4_SYSV_ABI ShadowAtlas(GuestHooks::MidContext* c) {
     Core::TestDelay::XtickBegin(frame_data); // stage 2 cross-tick probe
     Core::Vkb::Stream::TestTickCopy();         // stage 2 bound: a copy per tick of the tick outputs images read (test only, off)
     Core::TestDelay::XtickScene(true);
+    Core::TestDelay::XCensusKind(extras ? 0 : -1);
     reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Global(0x01c593d0))(rd, frame_data, main, rebuild_flag);
+    Core::TestDelay::XCensusKind(-1);
     Core::TestDelay::NoteImage();
     NativeRenderScene::SetDeferConsume(false);
     NativeRenderScene::SetCollectConsume(false);
@@ -1140,7 +1138,17 @@ u64 PS4_SYSV_ABI ExtraFrames(GuestHooks::MidContext* c) {
         if (context == 0) {
             break;
         }
-        const s32 index = static_cast<s32>(R<u32>(context + 0x4438)); // the back buffer the next frame (and this extra one) draws into
+        // SubmitAndFlip's JsSwapChain_BeginFrame already rotated the swap chain to the next context (chain + 0x38, ring of 3); RenderScene picks per-context
+        // objects through it (the async context of the first post stage, swap chain + 0x78 [+ 0x38], ...), so the extra frame runs with the tick's context index
+        // again (2026-12-02: without it every extra frame lost the haze, +18 % brighter) and draws into the tick's back buffer, the one shown here
+        const u32 chain_idx_now = R<u32>(chain + 0x38);
+        const u32 tick_idx = (chain_idx_now + 2) % 3;
+        const u64 tick_context = R<u64>(chain + 0x40 + 8ull * tick_idx);
+        if (tick_context == 0) {
+            break;
+        }
+        W<u32>(chain + 0x38, tick_idx);
+        const s32 index = static_cast<s32>(R<u32>(tick_context + 0x4438));
         // the camera moved on: the main view rebuilt from the camera extrapolated to now (last two ticks), restored after the frame
         alignas(16) static u8 saved_rec[0xa60];
         alignas(16) static u8 saved_block[0x1140];
@@ -1204,18 +1212,28 @@ u64 PS4_SYSV_ABI ExtraFrames(GuestHooks::MidContext* c) {
         }
         NativeRenderScene::SetExtraImage(true);
         NativeRenderScene::SetDeferConsume(true);
+        Core::TestDelay::XCensusKind(1);
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Global(0x01c593d0))(x_rd, x_fd, x_main, x_flag);
+        Core::TestDelay::XCensusKind(-1);
+        W<u32>(chain + 0x38, chain_idx_now); // the next frame's context again
         NativeRenderScene::SetDeferConsume(false);
         NativeRenderScene::SetExtraImage(false);
-        if (refilled) { // the tick's own view back (the frame data stays the tick's)
-            std::memcpy(reinterpret_cast<void*>(x_main), saved_rec, sizeof(saved_rec));
-            if (x_main_current) {
-                std::memcpy(reinterpret_cast<void*>(R<u64>(x_fd + 0x31ef0)), saved_block, sizeof(saved_block));
+        const auto restore = [&] { // the tick's own view back (the frame data stays the tick's)
+            if (refilled) {
+                std::memcpy(reinterpret_cast<void*>(x_main), saved_rec, sizeof(saved_rec));
+                if (x_main_current) {
+                    std::memcpy(reinterpret_cast<void*>(R<u64>(x_fd + 0x31ef0)), saved_block, sizeof(saved_block));
+                }
+                refilled = false;
             }
+        };
+        if (Core::TestDelay::ExtraStill() == 2) {
+            restore();
         }
         Core::TestDelay::NoteImage();
         Core::Vkb::SubmitGraphics();
         Core::Vkb::Stream::Drain();
+        restore(); // after the recorders: they read the view's guest memory when they record
         if (Libraries::VkbVideoOut::TlgExtraPresent(index)) {
             x_presents.fetch_add(1, std::memory_order_relaxed);
         } else {

@@ -100,6 +100,17 @@ void XtickTag(u64 tag);
 [[nodiscard]] bool JobTimesOn();
 /// Decoupling prototype (/test_delay?extra_frames=N): up to N extra frames of the last tick rendered and presented in the render thread's gap
 [[nodiscard]] u32 ExtraFrames();
+/// Extra frames test (/test_delay?extra_s10=1 or TLG_EXTRA_FRAMES_S10=1): the extra frames run RenderScene's S10 particle step too (normally skipped)
+[[nodiscard]] u32 ExtraS10();
+/// Extra frames test (/test_delay?extra_still=1, or TLG_EXTRA_FRAMES_STILL=1): the tick's camera (no extrapolation); =2 restore the view right after capture (old order)
+[[nodiscard]] u32 ExtraStill();
+/// Extra frames test (/test_delay?xshots=N): the next N extra presents and N game presents each saved as a screenshot (user/screenshots/xshot_extra_K.png,
+/// xshot_real_K.png); called on the present thread right before a present, returns the path when this present is one of them
+[[nodiscard]] std::string XShotPath(bool extra);
+/// Extra frames census (/test_delay?xcensus=1): draws and dispatches per program (XtickTag) counted per image kind, the tick's real image (0) vs
+/// the extra frames (1); kind -1 outside RenderScene
+void XCensusKind(int kind);
+void XCensusNote(u64 key); ///< a marker counted like a program (key in the program column) ///< 0 skip S10 in extra frames, 1 run it whole, 2 run it without the simulation dispatches
 [[nodiscard]] u64 OwnJobTag();              ///< at Enqueue (capture thread): generation | scene << 63
 [[nodiscard]] u64 OwnJobProgram();          ///< at Enqueue: the program of the call (XtickTag)
 void OwnUse(u64 handle, u64 begin, u64 end, bool write, u64 tag, u64 program); ///< recording thread, per use              ///< the program the next reads on this thread belong to (compute: its pgm hash), 0 = none    ///< a pass worker runs a pass of generation `gen` ///< the pass of the draws captured next on this thread (its depth / first colour target): the census per pass

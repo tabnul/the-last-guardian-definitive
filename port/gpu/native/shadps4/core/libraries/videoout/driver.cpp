@@ -18,6 +18,8 @@
 #include "native/native_display.h"
 #include "native/native_flight.h"
 #include "native/native_presenter.h"
+#include "native/native_test_delay.h"
+#include "native/native_capture.h"
 #include "native/vkb_core/vkb_presenter.h"
 #include "common/assert.h"
 #include "tlg_toggles.h"
@@ -300,6 +302,9 @@ void VideoOutDriver::Flip(const Request& req) {
     if (req.extra) { // decoupling prototype: shown only; the game's flip status, flip events and display buffers are untouched
         RunPresenter([frame = req.frame, hdr = req.port->is_hdr] {
             g_presenter->SetHDR(hdr);
+            if (const std::string shot = Core::TestDelay::XShotPath(true); !shot.empty()) {
+                TlgCapture::RequestScreenshotTo(shot);
+            }
             g_presenter->Present(frame);
             TlgFreeze::presents.fetch_add(1, std::memory_order_relaxed);
         });
@@ -309,6 +314,9 @@ void VideoOutDriver::Flip(const Request& req) {
     TlgFreeze::flips_shown.fetch_add(1, std::memory_order_relaxed);
     RunPresenter([this, frame = req.frame, hdr = req.port->is_hdr] {
         g_presenter->SetHDR(hdr);
+        if (const std::string shot = Core::TestDelay::XShotPath(false); !shot.empty()) {
+            TlgCapture::RequestScreenshotTo(shot);
+        }
         g_presenter->Present(frame);
         TlgFreeze::presents.fetch_add(1, std::memory_order_relaxed);
     });

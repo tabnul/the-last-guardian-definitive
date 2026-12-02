@@ -2138,7 +2138,8 @@ u64 PS4_SYSV_ABI ParticleSetup(GuestHooks::MidContext* c) {
         s10a_frames.fetch_add(1, std::memory_order_relaxed);
         return Global(0x01c60c79);
     };
-    if (t_extra_image) { // decoupling stage 1: the particles are simulated once a tick (by its first image)
+    const bool no_sim = t_extra_image && Core::TestDelay::ExtraS10() == 2; // extra frames: the uploads and bindings, no simulation step
+    if (t_extra_image && Core::TestDelay::ExtraS10() == 0) { // decoupling stage 1: the particles are simulated once a tick (by its first image)
         c_s10_extra_skipped.fetch_add(1, std::memory_order_relaxed);
         return skip();
     }
@@ -2210,7 +2211,9 @@ u64 PS4_SYSV_ABI ParticleSetup(GuestHooks::MidContext* c) {
             W<u32>(rd + 0x3b3c, 0);
             UpdateBuffer(async_ctx, R<u64>(rd + 0x3b80), rd + 0x3990);
             reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Virtual(async_ctx, 0x38))(async_ctx, R<u64>(R<u64>(Global(0x0689eed8)) + 0x1838), 0, 0);
-            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, u32)>(Virtual(async_ctx, 0x58))(async_ctx, (count + 0x3f) >> 6, 1, 1);
+            if (!no_sim) {
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, u32)>(Virtual(async_ctx, 0x58))(async_ctx, (count + 0x3f) >> 6, 1, 1);
+            }
             s10a_simulations.fetch_add(1, std::memory_order_relaxed);
         }
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Virtual(async_ctx, 0x78))(async_ctx);
@@ -2342,7 +2345,9 @@ u64 PS4_SYSV_ABI ParticleSetup(GuestHooks::MidContext* c) {
             }
         }
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Virtual(async_ctx, 0x38))(async_ctx, shader, 0, 0);
-        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, u32)>(Virtual(async_ctx, 0x58))(async_ctx, static_cast<u32>(count + 0x3f) >> 6, 1, 1);
+        if (!no_sim) {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, u32)>(Virtual(async_ctx, 0x58))(async_ctx, static_cast<u32>(count + 0x3f) >> 6, 1, 1);
+        }
         std::memset(reinterpret_cast<void*>(sp + 0x820), 0, 0x20);
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u32, u64)>(Virtual(async_ctx, 0x28))(async_ctx, 1, 4, sp + 0x820);
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Virtual(async_ctx, 0x38))(async_ctx, 0, 0, 0);
