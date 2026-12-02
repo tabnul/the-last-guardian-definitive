@@ -921,7 +921,12 @@
     },
     "menu:trust_meter": {
       "name": "Шкала довіри",
-      "what": "Показує внизу ліворуч на екрані, наскільки Трико довіряє хлопчикові. Гра сама зберігає це значення і підвищує його з розділу в розділ (від 1 до 16): що більше він довіряє хлопчикові, то ближче хлопчик може підійти, коли Трико схвильований."
+      "what": "Показує внизу ліворуч, наскільки Трико довіряє хлопчикові: завжди або лише тоді, коли відкрите меню паузи гри. Гра сама зберігає це значення і підвищує його з розділу в розділ (від 1 до 16): що більше він довіряє хлопчикові, то ближче хлопчик може підійти, коли Трико схвильований.",
+      "choices": {
+        "0": "Вимк.",
+        "1": "Завжди",
+        "2": "Лише в меню паузи"
+      }
     }
   },
   "menu": {
@@ -1351,10 +1356,12 @@
     "Restored trophy": "Відновлений трофей",
     "A trophy the developers cut before release, with their own rule: put three things on Trico while he sleeps or lies down, and let them stay there. It shows in its own section of the Trophies tab and does not count toward the 24.": "Трофей, який розробники вирізали перед виходом гри, з їхнім власним правилом: поклади три речі на Трико, поки він спить або лежить, і залиш їх там. Він показується в окремому розділі вкладки «Трофеї» і не зараховується до 24.",
     "Trust meter": "Шкала довіри",
-    "Shows how much Trico trusts the boy, bottom left on the screen. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset.": "Показує внизу ліворуч на екрані, наскільки Трико довіряє хлопчикові. Гра сама зберігає це значення і підвищує його з розділу в розділ (від 1 до 16): що більше він довіряє хлопчикові, то ближче хлопчик може підійти, коли Трико схвильований.",
     "Mischief": "Пустощі",
     "Put three things on Trico while he sleeps, and let them stay there.": "Поклади три речі на Трико, поки він спить, і залиш їх там.",
     "Restored (cut from the game)": "Відновлені (вирізані з гри)",
-    "Trust": "Довіра"
+    "Trust": "Довіра",
+    "Shows how much Trico trusts the boy, bottom left: always, or only while the game's pause menu is open. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset.": "Показує внизу ліворуч, наскільки Трико довіряє хлопчикові: завжди або лише тоді, коли відкрите меню паузи гри. Гра сама зберігає це значення і підвищує його з розділу в розділ (від 1 до 16): що більше він довіряє хлопчикові, то ближче хлопчик може підійти, коли Трико схвильований.",
+    "Always": "Завжди",
+    "Only in the pause menu": "Лише в меню паузи"
   }
 }

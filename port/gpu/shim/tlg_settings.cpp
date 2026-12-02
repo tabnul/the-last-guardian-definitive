@@ -286,7 +286,7 @@ void Set(Values& v, const std::string& key, const std::string& value) {
     } else if (key == "mod_mischief") {
         v.mod_mischief = i != 0;
     } else if (key == "trust_meter") {
-        v.trust_meter = i != 0;
+        v.trust_meter = i < 0 ? 0 : i > 2 ? 2 : i;
     } else if (key == "mod_plays") {
         v.mod_plays = i != 0;
     } else if (key == "mod_throw_up") {
@@ -986,7 +986,7 @@ void Save() {
     std::fprintf(file, "mod_plays=%d\nmod_throw_up=%d\nmod_hints=%d\n", int(v.mod_plays.load()),
                  v.mod_throw_up.load(), int(v.mod_hints.load()));
     std::fprintf(file, "mod_mischief=%d\ntrust_meter=%d\n", int(v.mod_mischief.load()),
-                 int(v.trust_meter.load()));
+                 v.trust_meter.load());
     std::fprintf(file, "leaf_ao=%d\n", v.leaf_ao.load());
     for (const auto& [name, member] : EffectKeys)
         std::fprintf(file, "%s=%d\n", name, (v.*member).load());

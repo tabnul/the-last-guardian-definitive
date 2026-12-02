@@ -59,7 +59,8 @@ No game files are included. You need your own copy, dumped from your own PS4.
   before release, with their own rule: put three things on Trico while he sleeps. It sits in its
   own section and does not count toward the 24. Optional, off by default.
 - **[Trust meter](docs/extras.md#trust-meter):** shows how much Trico trusts the boy, the game's
-  own value that grows chapter by chapter. Bottom left on the screen. Optional, off by default.
+  own value that grows chapter by chapter. Bottom left, always or only in the pause menu. Optional,
+  off by default.
 - **[Trico Tricks](docs/extras.md#trico-tricks-make-trico-move):** 49 of Trico's own moves on a bar (**F12**) in coloured
   groups, with your own favourites, the poses of the game's press shots and E3 demos, and the
   throw-up animation the developers sealed.

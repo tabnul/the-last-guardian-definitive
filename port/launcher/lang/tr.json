@@ -921,7 +921,12 @@
     },
     "menu:trust_meter": {
       "name": "Güven göstergesi",
-      "what": "Trico'nun çocuğa ne kadar güvendiğini ekranın sol altında gösterir. Bu değeri oyunun kendisi tutar ve bölüm bölüm artırır (1 ile 16 arası): çocuğa ne kadar güvenirse, Trico huzursuzken çocuk o kadar yaklaşabilir."
+      "what": "Trico'nun çocuğa ne kadar güvendiğini sol altta gösterir: her zaman ya da yalnızca oyunun duraklatma menüsü açıkken. Bu değeri oyunun kendisi tutar ve bölüm bölüm artırır (1 ile 16 arası): çocuğa ne kadar güvenirse, Trico huzursuzken çocuk o kadar yaklaşabilir.",
+      "choices": {
+        "0": "Kapalı",
+        "1": "Her zaman",
+        "2": "Yalnızca duraklatma menüsünde"
+      }
     }
   },
   "menu": {
@@ -1351,10 +1356,12 @@
     "Restored trophy": "Geri getirilen kupa",
     "A trophy the developers cut before release, with their own rule: put three things on Trico while he sleeps or lies down, and let them stay there. It shows in its own section of the Trophies tab and does not count toward the 24.": "Geliştiricilerin çıkıştan önce kestiği bir kupa, kendi kurallarıyla: Trico uyurken ya da yatarken üstüne üç şey koy ve orada kalsınlar. Kupalar sekmesinde ayrı bir bölümde görünür ve 24'e sayılmaz.",
     "Trust meter": "Güven göstergesi",
-    "Shows how much Trico trusts the boy, bottom left on the screen. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset.": "Trico'nun çocuğa ne kadar güvendiğini ekranın sol altında gösterir. Bu değeri oyunun kendisi tutar ve bölüm bölüm artırır (1 ile 16 arası): çocuğa ne kadar güvenirse, Trico huzursuzken çocuk o kadar yaklaşabilir.",
     "Mischief": "Yaramazlık",
     "Put three things on Trico while he sleeps, and let them stay there.": "Trico uyurken üstüne üç şey koy ve orada kalsınlar.",
     "Restored (cut from the game)": "Geri getirilenler (oyundan kesilmiş)",
-    "Trust": "Güven"
+    "Trust": "Güven",
+    "Shows how much Trico trusts the boy, bottom left: always, or only while the game's pause menu is open. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset.": "Trico'nun çocuğa ne kadar güvendiğini sol altta gösterir: her zaman ya da yalnızca oyunun duraklatma menüsü açıkken. Bu değeri oyunun kendisi tutar ve bölüm bölüm artırır (1 ile 16 arası): çocuğa ne kadar güvenirse, Trico huzursuzken çocuk o kadar yaklaşabilir.",
+    "Always": "Her zaman",
+    "Only in the pause menu": "Yalnızca duraklatma menüsünde"
   }
 }

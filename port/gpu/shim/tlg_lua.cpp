@@ -921,7 +921,7 @@ std::string SetChunk() {
     code += ColumnCapLua;
     code += MischiefLua;
     code += std::string("_TLGMISCHIEF=") + (s.mod_mischief.load() ? "true" : "false") +
-            " _TLGTRUSTON=" + (s.trust_meter.load() ? "true" : "false") + "\n";
+            " _TLGTRUSTON=" + (s.trust_meter.load() != 0 ? "true" : "false") + "\n";
     code += PerRun;
     // Proof that the game's exit list ran (config and perpetual data are saved there, gameflag.lua).
     code += "if not _TLGEXITCB and type(ExitCallback)=='table' then _TLGEXITCB=true "

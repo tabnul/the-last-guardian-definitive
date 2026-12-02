@@ -1759,9 +1759,11 @@ void FunTab() {
                  TR("A trophy the developers cut before release, with their own rule: put three things on Trico while he sleeps or lies down, and let them stay there. "
                     "It shows in its own section of the Trophies tab and does not count toward the 24."),
                  false);
-        CheckRow(TR("Trust meter"), TlgSettings::Get().trust_meter,
-                 TR("Shows how much Trico trusts the boy, bottom left on the screen. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset."),
-                 false);
+        static const char* const trust_labels[] = {TR("Off"), TR("Always"), TR("Only in the pause menu")};
+        static const int trust_values[] = {0, 1, 2};
+        ChoiceRow(TR("Trust meter"), TlgSettings::Get().trust_meter, trust_labels, trust_values, 3,
+                  TR("Shows how much Trico trusts the boy, bottom left: always, or only while the game's pause menu is open. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset."),
+                  0);
         ImGui::EndTable();
     }
 }
@@ -2630,10 +2632,11 @@ void FpsCounter() {
     ImGui::End();
 }
 
-// tlg: Extras > Trust meter (tlg.ini trust_meter). Bottom left: the paw-and-heart icon, "Trust" and
-// 16 steps, the game's own trust level (TlgFun::TrustLevel, from GetTrustLevel in the game's Lua).
+// tlg: Extras > Trust meter (tlg.ini trust_meter: 0 off, 1 always, 2 only in the pause menu). Bottom
+// left: the barrel-and-paw icon, "Trust" and 16 steps, the game's own trust level (TlgFun::TrustLevel,
+// from GetTrustLevel in the game's Lua).
 bool TrustMeterOn() {
-    return TlgSettings::Get().trust_meter && TlgFun::TrustLevel() > 0;
+    return TlgSettings::Get().trust_meter.load() != 0 && TlgFun::TrustLevel() > 0;
 }
 
 void TrustMeter() {
@@ -3718,7 +3721,8 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
     if (TrophyToastOn() && !loading && !TlgFun::PhotoModeOn()) {
         TrophyToastBox();
     }
-    if (TrustMeterOn() && !menu_open && !loading && !pause_menu_open && !TlgFun::PhotoModeOn()) {
+    if (TrustMeterOn() && !menu_open && !loading && !TlgFun::PhotoModeOn() &&
+        (pause_menu_open || TlgSettings::Get().trust_meter.load() == 1)) {
         TrustMeter();
     }
     PhotoPadSync();

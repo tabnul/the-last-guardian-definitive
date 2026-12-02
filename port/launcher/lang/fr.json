@@ -914,7 +914,12 @@
     },
     "menu:trust_meter": {
       "name": "Jauge de confiance",
-      "what": "Affiche en bas à gauche de l'écran à quel point Trico fait confiance au garçon. Le jeu tient lui-même cette valeur et l'augmente chapitre après chapitre (de 1 à 16) : plus il fait confiance au garçon, plus le garçon peut s'approcher quand Trico est agité."
+      "what": "Affiche en bas à gauche à quel point Trico fait confiance au garçon : toujours, ou seulement quand le menu pause du jeu est ouvert. Le jeu tient lui-même cette valeur et l'augmente chapitre après chapitre (de 1 à 16) : plus il fait confiance au garçon, plus le garçon peut s'approcher quand Trico est agité.",
+      "choices": {
+        "0": "Désactivé",
+        "1": "Toujours",
+        "2": "Seulement dans le menu pause"
+      }
     }
   },
   "menu": {
@@ -1338,10 +1343,12 @@
     "Restored trophy": "Trophée restauré",
     "A trophy the developers cut before release, with their own rule: put three things on Trico while he sleeps or lies down, and let them stay there. It shows in its own section of the Trophies tab and does not count toward the 24.": "Un trophée que les développeurs ont retiré avant la sortie, avec leur propre règle : posez trois objets sur Trico pendant qu'il dort ou est couché, et laissez-les en place. Il apparaît dans sa propre section de l'onglet Trophées et ne compte pas dans les 24.",
     "Trust meter": "Jauge de confiance",
-    "Shows how much Trico trusts the boy, bottom left on the screen. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset.": "Affiche en bas à gauche de l'écran à quel point Trico fait confiance au garçon. Le jeu tient lui-même cette valeur et l'augmente chapitre après chapitre (de 1 à 16) : plus il fait confiance au garçon, plus le garçon peut s'approcher quand Trico est agité.",
     "Mischief": "Espièglerie",
     "Put three things on Trico while he sleeps, and let them stay there.": "Posez trois objets sur Trico pendant qu'il dort, et laissez-les en place.",
     "Restored (cut from the game)": "Restaurés (retirés du jeu)",
-    "Trust": "Confiance"
+    "Trust": "Confiance",
+    "Shows how much Trico trusts the boy, bottom left: always, or only while the game's pause menu is open. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset.": "Affiche en bas à gauche à quel point Trico fait confiance au garçon : toujours, ou seulement quand le menu pause du jeu est ouvert. Le jeu tient lui-même cette valeur et l'augmente chapitre après chapitre (de 1 à 16) : plus il fait confiance au garçon, plus le garçon peut s'approcher quand Trico est agité.",
+    "Always": "Toujours",
+    "Only in the pause menu": "Seulement dans le menu pause"
   }
 }
