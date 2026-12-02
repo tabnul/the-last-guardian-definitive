@@ -22,8 +22,8 @@ see [Cut and hidden content](#cut-and-hidden-content) and the [full guide](docs/
 > **Work in progress:** we are bringing back much more that the developers cut, or that the game
 > keeps locked behind its trophies. New finds arrive with each release.
 
-> **Playable from start to end:** since v0.16.0 you can play the whole game through at any frame
-> rate, up to 120 FPS and beyond.
+> **Playable from start to end:** you can play the whole game through at any frame rate, up to
+> 120 FPS and beyond.
 
 No game files are included. You need your own copy, dumped from your own PS4.
 
