@@ -421,6 +421,15 @@ bool Instance::CreateDevice() {
             feature_chain.get<vk::PhysicalDeviceComputeShaderDerivativesFeaturesKHR>();
     }
     shader_clock = add_extension(VK_KHR_SHADER_CLOCK_EXTENSION_NAME);
+    // tlg: lamp path tracing test (TLG_RT=1): draws are captured into a ray scene.
+    if (const char* rt_env = std::getenv("TLG_RT"); rt_env && rt_env[0] == '1') {
+        const bool xfb = add_extension(VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME);
+        const bool dho = add_extension(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+        const bool as = dho && add_extension(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+        const bool rq = as && add_extension(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+        rt_lamps = xfb && as && rq;
+        LOG_INFO(Render_Vulkan, "tlg rt: lamp tracing {}", rt_lamps ? "on" : "unsupported");
+    }
     // tlg #38 crash hunt: fault tracking may cost the driver something, so it is off unless asked.
     if (const char* fault_env = std::getenv("TLG_VK_FAULT"); fault_env && fault_env[0] == '1') {
         device_fault = add_extension(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
@@ -683,6 +692,16 @@ bool Instance::CreateDevice() {
         vk::PhysicalDeviceFaultFeaturesEXT{
             .deviceFault = true,
         },
+        vk::PhysicalDeviceTransformFeedbackFeaturesEXT{
+            .transformFeedback = true,
+            .geometryStreams = false,
+        },
+        vk::PhysicalDeviceAccelerationStructureFeaturesKHR{
+            .accelerationStructure = true,
+        },
+        vk::PhysicalDeviceRayQueryFeaturesKHR{
+            .rayQuery = true,
+        },
     };
 
     if (!custom_border_color) {
@@ -739,6 +758,11 @@ bool Instance::CreateDevice() {
     }
     if (!shader_clock) {
         device_chain.unlink<vk::PhysicalDeviceShaderClockFeaturesKHR>();
+    }
+    if (!rt_lamps) {
+        device_chain.unlink<vk::PhysicalDeviceTransformFeedbackFeaturesEXT>();
+        device_chain.unlink<vk::PhysicalDeviceAccelerationStructureFeaturesKHR>();
+        device_chain.unlink<vk::PhysicalDeviceRayQueryFeaturesKHR>();
     }
     if (!compute_shader_derivatives) {
         device_chain.unlink<vk::PhysicalDeviceComputeShaderDerivativesFeaturesKHR>();

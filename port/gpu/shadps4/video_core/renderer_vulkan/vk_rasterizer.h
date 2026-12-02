@@ -9,6 +9,7 @@
 #include "video_core/page_manager.h"
 #include "video_core/renderer_vulkan/vk_bind_helper.h"
 #include "video_core/renderer_vulkan/vk_camera_motion.h"
+#include "video_core/renderer_vulkan/vk_rt_lamps.h"
 #include "video_core/renderer_vulkan/vk_constant_ring.h"
 #include "video_core/renderer_vulkan/vk_scene_resolution.h"
 #include "video_core/renderer_vulkan/vk_object_motion.h"
@@ -353,6 +354,11 @@ private:
     bool motion_draw = false;
     u64 motion_geometry{};    ///< vertex-stream identity of the current direct draw
     bool gbuffer_draw = false;
+    std::unique_ptr<RtLamps> rt_lamps; // tlg (TLG_RT_PT): lamp light with ray traced shadows
+    bool lamp_draw = false;
+    u32 rt_colors = 0;
+    VideoCore::ImageId rt_scene{}; ///< the scene colour the game's post pass reads (sky pass target)
+    VideoCore::ImageId rt_depth{}; ///< the scene depth of that pass
     std::unique_ptr<TemporalUpscaler> upscaler; // tlg: DLSS and FSR (docs/upscaling.md)
     std::array<float, 2> draw_jitter{};         ///< viewport offset of the current draw, pixels
     std::array<float, 2> target_scale{1.0f, 1.0f}; ///< pass drawn into the upscaler's output-size images

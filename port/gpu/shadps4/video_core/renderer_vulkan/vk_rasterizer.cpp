@@ -169,6 +169,7 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
     // Object motion first: it fixes the buffer addresses the motion shader variants embed.
     object_motion = std::make_unique<ObjectMotion>(instance, scheduler);
     camera_motion = std::make_unique<CameraMotion>(instance, scheduler, texture_cache, runtime);
+    rt_lamps = std::make_unique<RtLamps>(instance, scheduler, texture_cache, runtime);
     camera_motion->SetObjectMotion(object_motion.get());
     upscaler = std::make_unique<TemporalUpscaler>(instance, scheduler, texture_cache, runtime,
                                                   *camera_motion, *scene_targets);
@@ -601,6 +602,27 @@ void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
     gbuffer_draw = camera_motion->Enabled() && std::popcount(key.mrt_mask) >= 5 && db_desc.first;
     if (gbuffer_draw) {
         camera_motion->OnGBufferPass(db_desc.first);
+    }
+    rt_colors = u32(std::popcount(key.mrt_mask));
+    if (gbuffer_draw && rt_lamps->Enabled() && rt_colors >= 3) {
+        VideoCore::ImageId targets[8]{};
+        const u32 n = std::min<u32>(rt_colors, 8);
+        for (u32 i = 0; i < n; ++i) {
+            targets[i] = cb_descs[i].first;
+        }
+        static bool said = false;
+        if (!said) {
+            said = true;
+            std::string line;
+            for (u32 i = 0; i < n; ++i) {
+                line += fmt::format(" {}:{}", i,
+                                    targets[i] ? vk::to_string(texture_cache.GetImage(targets[i])
+                                                                   .info.pixel_format)
+                                               : std::string("none"));
+            }
+            std::printf("RT lamps: G-buffer targets%s\n", line.c_str());
+        }
+        rt_lamps->OnGBuffer(targets, n);
     }
     if (upscaler->Enabled() && cb_descs[0].first) {
         upscaler->OnColorTarget(cb_descs[0].first);
@@ -1351,6 +1373,15 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             hdr_ui_phase = true;
         }
     }
+    if (rt_lamps->Enabled() && pipeline->FragmentHash() == upscaler->SkyMotionPs()) {
+        rt_scene = cb_descs[0].first;
+        rt_depth = db_desc.first;
+        static bool said = false;
+        if (!said) {
+            said = true;
+            std::printf("RT lamps: scene colour found at the sky pass\n");
+        }
+    }
     if (upscaler->Enabled() &&
         pipeline->FragmentHash() == upscaler->SkyMotionPs()) {
         upscaler->OnGameMotionPass(cb_descs[0].first, cb_descs[2].first, db_desc.first);
@@ -1368,7 +1399,12 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     // tlg: vertex and index buffers are resolved while the helper binds textures (their
     // commands are recorded after BeginRendering, as before).
     draw_inputs = {pipeline, draw_prepared, index_offset, is_indexed, true, false};
+    lamp_draw = rt_lamps->Enabled() && u32(pipeline->FragmentHash()) == 0x88a0a0cbu;
     const bool bound = BindResources(pipeline);
+    if (lamp_draw) {
+        rt_lamps->EndLampDraw();
+        lamp_draw = false;
+    }
     bind_prepared = nullptr; // indirect draws and dispatches bind without prepared sharps
     const bool inputs_resolved = draw_inputs.resolved;
     draw_inputs.pending = false;
@@ -1573,6 +1609,18 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     const u32 num_instances = regs.num_instances.NumInstances();
     const u32 first_vertex = vertex_offset;
     const u32 first_instance = instance_offset;
+    // tlg (TLG_RT_PT): the scene pass's clip positions go to the ray scene.
+    RtLamps::Xfb xfb{};
+    if (rt_lamps->Enabled() && !skipped) {
+        const auto& stages = pipeline->GetStages();
+        const auto* ps = stages[u32(Shader::SwStage::Fragment)];
+        const bool plain_vs = !stages[u32(Shader::SwStage::Geometry)] &&
+                              !stages[u32(Shader::SwStage::TessellationControl)] &&
+                              !stages[u32(Shader::SwStage::TessellationEval)];
+        xfb = rt_lamps->OnDraw(rt_colors, gbuffer_draw,
+                               regs.primitive_type == AmdGpu::PrimitiveType::TriangleList,
+                               plain_vs, ps && ps->has_discard, num_indices, num_instances);
+    }
     scheduler.Record([=](vk::CommandBuffer cmdbuf) {
         const auto draw = [&] {
             if (is_indexed) {
@@ -1592,7 +1640,14 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             return;
         }
         cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, handle);
-        draw();
+        if (xfb.on) {
+            cmdbuf.bindTransformFeedbackBuffersEXT(0, xfb.buffer, xfb.offset, xfb.size);
+            cmdbuf.beginTransformFeedbackEXT(0, {}, {});
+            draw();
+            cmdbuf.endTransformFeedbackEXT(0, {}, {});
+        } else {
+            draw();
+        }
         if (square) [[unlikely]] {
             cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, square);
             draw();
@@ -1663,6 +1718,15 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     motion_draw = false;
     motion_geometry = 0;
     PrepareRenderState(pipeline);
+    if (rt_lamps->Enabled() && pipeline->FragmentHash() == upscaler->SkyMotionPs()) {
+        rt_scene = cb_descs[0].first;
+        rt_depth = db_desc.first;
+        static bool said = false;
+        if (!said) {
+            said = true;
+            std::printf("RT lamps: scene colour found at the sky pass\n");
+        }
+    }
     if (upscaler->Enabled() &&
         pipeline->FragmentHash() == upscaler->SkyMotionPs()) {
         upscaler->OnGameMotionPass(cb_descs[0].first, cb_descs[2].first, db_desc.first);
@@ -1676,7 +1740,13 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
                          pipeline->FragmentHash(), cb_descs[0].first, db_desc.first,
                          UiComposition::NativeViewport(viewport.xscale * 2, viewport.yscale * 2));
     }
-    if (!BindResources(pipeline)) {
+    lamp_draw = rt_lamps->Enabled() && u32(pipeline->FragmentHash()) == 0x88a0a0cbu;
+    const bool bound = BindResources(pipeline);
+    if (lamp_draw) {
+        rt_lamps->EndLampDraw();
+        lamp_draw = false;
+    }
+    if (!bound) {
         return;
     }
     const auto state = BeginRendering(pipeline);
@@ -1793,6 +1863,20 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
             });
         }
     };
+    // tlg: RT lamps light the scene colour right before the game's post pass reads it (under the
+    // game's own anti-aliasing / upscaling and tone mapping).
+    if (rt_lamps->Enabled() && u32(cs.pgm_hash) == 0x252f2091u) {
+        static u32 said = 0;
+        if (rt_scene && said++ < 3) {
+            std::printf("RT lamps: post pass with the scene colour (depth %s)\n",
+                        rt_depth ? "yes" : "no");
+        }
+        if (rt_scene && rt_depth) {
+            rt_lamps->Shade(rt_scene, rt_depth, camera_motion->TaaDepthParameters()[0]);
+        }
+        rt_scene = {};
+        rt_depth = {};
+    }
     if (upscaler->Enabled()) {
         upscaler->OnDispatch(cs.pgm_hash);
     }
@@ -2581,6 +2665,10 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                 FrameCapture::Buffer(stage.pgm_hash, buffer_index, ring->address,
                                      reinterpret_cast<const void*>(ring->address), ring->size);
             }
+            if (lamp_draw && memory->IsValidGpuMapping(ring->address, 0)) {
+                rt_lamps->OnLampBuffer(ring->address, ring->size,
+                                       buffer_cache.IsRegionGpuModified(ring->address, ring->size));
+            }
             if (!desc.IsSpecial()) {
                 // Same rule as the direct path below: never look in a GPU-written buffer. This
                 // runs on the recording thread, where every earlier write is already recorded,
@@ -2651,6 +2739,13 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
         } else {
             const auto vsharp =
                 prepared ? prepared->buffer_sharps[buffer_index] : desc.GetSharp(stage);
+            if (lamp_draw && vsharp.base_address != 0 && vsharp.GetSize() != 0 &&
+                memory->IsValidGpuMapping(vsharp.base_address, 0)) {
+                rt_lamps->OnLampBuffer(
+                    vsharp.base_address,
+                    memory->ClampRangeSize(vsharp.base_address, vsharp.GetSize()),
+                    buffer_cache.IsRegionGpuModified(vsharp.base_address, vsharp.GetSize()));
+            }
             // Look for the camera only until this frame's camera is found, and never in a
             // GPU-written buffer: reading one forces a download plus a full GPU wait on the
             // recording thread, and the camera is never found there.
@@ -2696,6 +2791,10 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                 push_data.AddOffset(binding.buffer, adjust);
                 buffer_infos.emplace_back(buffer->Handle(), offset_aligned, size + adjust);
                 bound_buffers.emplace_back(buffer, offset, size, desc.is_written);
+                if (lamp_draw) {
+                    // tlg (TLG_RT_PT): the lamp list is GPU-written here: copied on the GPU.
+                    rt_lamps->OnLampGpuBuffer(buffer->Handle(), offset, size);
+                }
                 if (desc.is_written) {
                     // Raw storage-buffer writes can also make an aliased cached image stale.
                     texture_cache.InvalidateMemoryFromGPU(vsharp.base_address, size);

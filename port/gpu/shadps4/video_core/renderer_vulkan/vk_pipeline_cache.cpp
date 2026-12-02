@@ -399,6 +399,7 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         .needs_buffer_offsets = instance.StorageMinAlignment() > 4,
         .needs_unorm_fixup = instance.GetDriverID() == vk::DriverId::eMesaKosmickrisp,
         .needs_clip_distance_emulation = instance.GetDriverID() == vk::DriverId::eNvidiaProprietary,
+        .xfb_capture_position = instance.IsRtLamps(),
         .supports_shader_stencil_export = instance_.IsShaderStencilExportSupported(),
     };
 

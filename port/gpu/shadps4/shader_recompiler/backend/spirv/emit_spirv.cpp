@@ -400,6 +400,10 @@ void DefineEntryPoint(const Info& info, EmitContext& ctx, Id main) {
     }
     case SwStage::Vertex:
         execution_model = spv::ExecutionModel::Vertex;
+        if (ctx.profile.xfb_capture_position && ctx.hw_stage == HwStage::Vertex) {
+            ctx.AddCapability(spv::Capability::TransformFeedback);
+            ctx.AddExecutionMode(main, spv::ExecutionMode::Xfb);
+        }
         break;
     case SwStage::TessellationControl:
         execution_model = spv::ExecutionModel::TessellationControl;
