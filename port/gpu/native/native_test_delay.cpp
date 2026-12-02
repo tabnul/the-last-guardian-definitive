@@ -107,6 +107,7 @@ std::atomic<bool> gskip{false};
 std::atomic<bool> splice_ahead{[] { const char* e = std::getenv("TLG_VKB_SPLICE_AHEAD"); return e == nullptr || e[0] != '0'; }()}; // DEFAULT since 2026-12-02 (owner)
 std::atomic<u32> gchunks{[] { const char* e = std::getenv("TLG_VKB_PAR_GCHUNKS"); return e != nullptr ? static_cast<u32>(std::atoi(e)) : 2u; }()};
 std::atomic<bool> gsplit{[] { const char* e = std::getenv("TLG_VKB_PAR_GSPLIT"); return e == nullptr || e[0] != '0'; }()};
+std::atomic<u32> extra_objects{[] { const char* e = std::getenv("TLG_EXTRA_FRAMES_OBJECTS"); return e != nullptr ? static_cast<u32>(std::atoi(e)) : 0u; }()};
 std::atomic<u32> extra_still{[] { const char* e = std::getenv("TLG_EXTRA_FRAMES_STILL"); return e != nullptr ? static_cast<u32>(std::atoi(e)) : 0u; }()};
 std::atomic<u32> extra_s10{[] { const char* e = std::getenv("TLG_EXTRA_FRAMES_S10"); return e != nullptr ? static_cast<u32>(std::atoi(e)) : 0u; }()};
 std::atomic<u32> extra_frames{[] { const char* e = std::getenv("TLG_EXTRA_FRAMES"); return e != nullptr ? static_cast<u32>(std::atoi(e)) : 0u; }()};
@@ -544,6 +545,9 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     }
     if (const auto it = p.find("gbuf_half"); it != p.end()) {
         gbuf_half.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("xobj"); it != p.end()) {
+        extra_objects.store(static_cast<u32>(std::atoi(it->second.c_str())), std::memory_order_relaxed);
     }
     if (const auto it = p.find("extra_still"); it != p.end()) {
         extra_still.store(static_cast<u32>(std::atoi(it->second.c_str())), std::memory_order_relaxed);
@@ -1168,6 +1172,10 @@ bool GSkip() {
 
 bool GbufHalf() {
     return gbuf_half.load(std::memory_order_relaxed);
+}
+
+u32 ExtraObjects() {
+    return extra_objects.load(std::memory_order_relaxed);
 }
 
 u32 ExtraStill() {

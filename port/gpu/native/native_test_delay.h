@@ -104,6 +104,9 @@ void XtickTag(u64 tag);
 [[nodiscard]] u32 ExtraS10();
 /// Extra frames test (/test_delay?extra_still=1, or TLG_EXTRA_FRAMES_STILL=1): the tick's camera (no extrapolation); =2 restore the view right after capture (old order)
 [[nodiscard]] u32 ExtraStill();
+/// Extra frames: the objects' constant blocks (TLG_EXTRA_FRAMES_OBJECTS, /test_delay?xobj=N; default 0): 1 made again from the extra frame's camera (the tick's
+/// blocks hold the tick's camera), 2 also with each object's model matrix moved on (tick + f x (tick - previous tick))
+[[nodiscard]] u32 ExtraObjects();
 /// Bound test (/test_delay?gbuf_half=1): the G-buffer pass a worker takes gets only the first half of its batches (wrong picture: measures the walk's cost on the chain)
 [[nodiscard]] bool GbufHalf();
 /// Bound test (/test_delay?gskip=1): the G-buffer worker passes make no jobs (the walk skipped; placeholders still opened and closed; wrong picture)

@@ -309,6 +309,7 @@ struct CamSample {
 CamSample x_cam_prev, x_cam_cur;
 bool x_main_ok = false, x_main_current = false;
 std::atomic<u64> x_cam_refills{0}, x_cam_cuts{0}, x_cam_no_view{0}, x_cam_frac_milli{0};
+std::atomic<u64> x_obj_runs{0}, x_obj_blocks{0}, x_obj_none{0}; ///< TLG_EXTRA_FRAMES_OBJECTS: extra frames with object blocks made again, the blocks, frames with none
 u64 XNowNs() {
     return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
@@ -1210,6 +1211,18 @@ u64 PS4_SYSV_ABI ExtraFrames(GuestHooks::MidContext* c) {
         } else if (XCamOn()) {
             x_cam_no_view.fetch_add(1, std::memory_order_relaxed);
         }
+        // the objects: their constant blocks hold the tick's camera (model x view, x projection): made again from the main view as it is now (refilled above), and
+        // with TLG_EXTRA_FRAMES_OBJECTS=2 each model matrix moved on by the same fraction of a tick; put back with the view after the recorders
+        static std::vector<NativeSceneDraw::SavedBlock> saved_objects;
+        if (Core::TestDelay::ExtraObjects() != 0 && x_main_ok) {
+            float of = 0.0f;
+            if (x_cam_cur.ns != 0 && x_cam_prev.ns != 0 && x_cam_cur.ns > x_cam_prev.ns) {
+                of = std::clamp(static_cast<float>(XNowNs() - x_cam_cur.ns) / static_cast<float>(x_cam_cur.ns - x_cam_prev.ns), 0.0f, 1.0f);
+            }
+            const u32 made = NativeSceneDraw::RefillObjects(x_fd, x_main, of, Core::TestDelay::ExtraObjects() >= 2, saved_objects);
+            (made != 0 ? x_obj_runs : x_obj_none).fetch_add(1, std::memory_order_relaxed);
+            x_obj_blocks.fetch_add(made, std::memory_order_relaxed);
+        }
         NativeRenderScene::SetExtraImage(true);
         NativeRenderScene::SetDeferConsume(true);
         Core::TestDelay::XCensusKind(1);
@@ -1219,6 +1232,7 @@ u64 PS4_SYSV_ABI ExtraFrames(GuestHooks::MidContext* c) {
         NativeRenderScene::SetDeferConsume(false);
         NativeRenderScene::SetExtraImage(false);
         const auto restore = [&] { // the tick's own view back (the frame data stays the tick's)
+            NativeSceneDraw::RestoreObjects(saved_objects);
             if (refilled) {
                 std::memcpy(reinterpret_cast<void*>(x_main), saved_rec, sizeof(saved_rec));
                 if (x_main_current) {
@@ -1448,7 +1462,7 @@ nlohmann::json Report() {
                               {"display_failed", target_display_failed.load()}, {"env_missing", env_missing.load()}}},
             {"rest_labels", {{"before_jobs", label_a.load()}, {"after_exposure", label_b.load()}, {"instance_runs", instance_runs.load()}}},
             {"rest_tail_render_scene", tail_frames.load()},
-            {"extra_frames", {{"presents", x_presents.load()}, {"present_failed", x_present_failed.load()}, {"gaps_used", x_gaps_used.load()}, {"gaps_empty", x_gaps_empty.load()}, {"presenter_waits", x_presenter_waits.load()}, {"last_index", x_last_index.load()}, {"camera_refills", x_cam_refills.load()}, {"camera_cuts", x_cam_cuts.load()}, {"camera_no_view", x_cam_no_view.load()}, {"camera_frac_milli_sum", x_cam_frac_milli.load()}}}};
+            {"extra_frames", {{"presents", x_presents.load()}, {"present_failed", x_present_failed.load()}, {"gaps_used", x_gaps_used.load()}, {"gaps_empty", x_gaps_empty.load()}, {"presenter_waits", x_presenter_waits.load()}, {"last_index", x_last_index.load()}, {"camera_refills", x_cam_refills.load()}, {"camera_cuts", x_cam_cuts.load()}, {"camera_no_view", x_cam_no_view.load()}, {"camera_frac_milli_sum", x_cam_frac_milli.load()}, {"object_refill_frames", x_obj_runs.load()}, {"object_blocks", x_obj_blocks.load()}, {"object_none", x_obj_none.load()}}}};
 }
 
 } // namespace Core::NativeRenderFrame

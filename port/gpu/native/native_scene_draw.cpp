@@ -15,6 +15,8 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+#include <unordered_map>
+#include <mutex>
 #include <nlohmann/json.hpp>
 
 #include "common/logging/log.h"
@@ -1664,6 +1666,7 @@ bool RefillView(u64 fd, u64 rec, const float* matrix16, const float* p4, bool wi
     return true;
 }
 
+
 namespace {
 /// AddView, checked against the engine's when TLG_SCENE_DRAW_VERIFY=views: the engine's runs on a scratch frame (count 0, its own block
 /// arena) and every cell AddView writes is compared.
@@ -1795,14 +1798,9 @@ float maxss(float a, float b) {
 /// scales' reciprocals (generated from our asm trace). Flags 0x101000: the default matrix and the model scaled by two screen constants;
 /// flags 0x10: the view's own matrices. The billboard paths (flags 0x80 / 8 / 4 / 2; none seen in the cave or the heaviest save) still run
 /// in the engine's function (counted).
-void BatchConstants(u64 fd, u64 obj, u64 v, u64 head, bool near) {
-    const u64 m = R<u64>(obj + 0x28);
-    if (m == 0) {
-        return;
-    }
-    const u32 flags = R<u32>(obj + 0x38);
-    const u64 s = R<u64>(R<u64>(R<u64>(head + 0x68) + 0x130) + 0x30);
-    if ((flags & 0x10109e) == 0) {
+/// The usual object's block (flags & 0x10109e == 0): `s` from model / previous model `m` (+ 0x190 .. + 0x20c) and view record `v`
+void ObjectConstants(u64 s, u64 m, u64 v, bool near) {
+    {
         const u64 pv = v + (near ? 0x80 : 0x1d0);
         const float t53 = ((R<float>(v + 0x10) * R<float>(m + 0x194)) + (R<float>(v) * R<float>(m + 0x190))) + ((R<float>(v + 0x20) * R<float>(m + 0x198)) + (R<float>(Global(0x69b1730)) * R<float>(m + 0x19c)));
         const float t54 = ((R<float>(v + 0x14) * R<float>(m + 0x194)) + (R<float>(v + 0x4) * R<float>(m + 0x190))) + ((R<float>(v + 0x24) * R<float>(m + 0x198)) + (R<float>(Global(0x69b1734)) * R<float>(m + 0x19c)));
@@ -1897,6 +1895,45 @@ void BatchConstants(u64 fd, u64 obj, u64 v, u64 head, bool near) {
         W<float>(s + 0x44, (((R<float>(pv + 0x14) * t115) + (R<float>(pv + 0x4) * t114)) + ((R<float>(pv + 0x24) * t116) + (R<float>(pv + 0x34) * t117))));
         W<float>(s + 0x48, (((R<float>(pv + 0x18) * t115) + (R<float>(pv + 0x8) * t114)) + ((R<float>(pv + 0x28) * t116) + (R<float>(pv + 0x38) * t117))));
         W<float>(s + 0x4c, (((R<float>(pv + 0x1c) * t115) + (R<float>(pv + 0xc) * t114)) + ((R<float>(pv + 0x2c) * t116) + (R<float>(pv + 0x3c) * t117))));
+    }
+}
+
+/// Extra frames: the usual-object blocks of a tick (by frame data), for RefillObjects
+struct ObjectLog {
+    u64 s, v;
+    bool near;
+    std::array<u8, 0x80> m; ///< the model and the previous model (m + 0x190 .. + 0x20c) as SceneDraw read them
+};
+std::mutex object_log_mutex;
+std::unordered_map<u64, std::vector<ObjectLog>> object_log;
+std::atomic<u64> c_obj_logged{0}, c_obj_refilled{0}, c_obj_refill_runs{0};
+bool ObjectLogOn() {
+    return Core::TestDelay::ExtraFrames() != 0 && Core::TestDelay::ExtraObjects() != 0;
+}
+void ObjectLogBegin(u64 fd) {
+    if (!ObjectLogOn()) {
+        return;
+    }
+    std::scoped_lock lock{object_log_mutex};
+    object_log[fd].clear();
+}
+
+void BatchConstants(u64 fd, u64 obj, u64 v, u64 head, bool near) {
+    const u64 m = R<u64>(obj + 0x28);
+    if (m == 0) {
+        return;
+    }
+    const u32 flags = R<u32>(obj + 0x38);
+    const u64 s = R<u64>(R<u64>(R<u64>(head + 0x68) + 0x130) + 0x30);
+    if ((flags & 0x10109e) == 0) {
+        ObjectConstants(s, m, v, near);
+        if (ObjectLogOn()) [[unlikely]] {
+            ObjectLog e{s, v, near, {}};
+            std::memcpy(e.m.data(), reinterpret_cast<const void*>(m + 0x190), 0x80);
+            std::scoped_lock lock{object_log_mutex};
+            object_log[fd].push_back(e);
+            c_obj_logged.fetch_add(1, std::memory_order_relaxed);
+        }
     } else if ((flags & 0x10) != 0) {
         std::memcpy(reinterpret_cast<void*>(s + 0xe0), reinterpret_cast<const void*>(m + 0x1d0), 0x40);
         std::memcpy(reinterpret_cast<void*>(s + 0x90), reinterpret_cast<const void*>(v), 0x40);
@@ -3434,6 +3471,48 @@ u64 PS4_SYSV_ABI SceneDrawBody(u64 scene, u64 fd, u64, u64, u64, u64, u64, u64) 
     return 1ull << 63;
 }
 
+u32 RefillObjects(u64 fd, u64 view, float f, bool move, std::vector<SavedBlock>& saved) {
+    std::scoped_lock lock{object_log_mutex};
+    const auto it = object_log.find(fd);
+    if (it == object_log.end()) {
+        return 0;
+    }
+    alignas(16) std::array<u8, 0x210> mbuf{};
+    const u64 m = reinterpret_cast<u64>(mbuf.data()); // read at m + 0x190 .. + 0x20c
+    u32 made = 0;
+    for (const ObjectLog& e : it->second) {
+        if (e.v != view || e.s == 0) {
+            continue;
+        }
+        SavedBlock b{e.s, {}};
+        std::memcpy(b.bytes.data(), reinterpret_cast<const void*>(e.s), 0x130);
+        saved.push_back(b);
+        std::memcpy(mbuf.data() + 0x190, e.m.data(), 0x80);
+        if (move) { // model = tick + f (tick - previous); its previous = the tick model (what the last frame shown drew)
+            float cur[16], prev[16], out[16];
+            std::memcpy(cur, e.m.data(), 64);
+            std::memcpy(prev, e.m.data() + 64, 64);
+            for (int k = 0; k < 16; ++k) {
+                out[k] = cur[k] + f * (cur[k] - prev[k]);
+            }
+            std::memcpy(mbuf.data() + 0x190, out, 64);
+            std::memcpy(mbuf.data() + 0x1d0, cur, 64);
+        }
+        ObjectConstants(e.s, m, e.v, e.near);
+        ++made;
+    }
+    c_obj_refilled.fetch_add(made, std::memory_order_relaxed);
+    c_obj_refill_runs.fetch_add(1, std::memory_order_relaxed);
+    return made;
+}
+
+void RestoreObjects(std::vector<SavedBlock>& saved) {
+    for (auto it = saved.rbegin(); it != saved.rend(); ++it) { // (newest first: a block saved twice gets its oldest bytes back)
+        std::memcpy(reinterpret_cast<void*>(it->s), it->bytes.data(), 0x130);
+    }
+    saved.clear();
+}
+
 u64 PS4_SYSV_ABI SceneDrawTask(u64, u64, u64, u64, u64, u64, u64, u64) {
     if (Off("task")) {
         return 0;
@@ -3450,6 +3529,7 @@ u64 PS4_SYSV_ABI SceneDrawTask(u64, u64, u64, u64, u64, u64, u64, u64) {
         }
     }
     state.store(1, std::memory_order_release);
+    ObjectLogBegin(fd); // extra frames: this frame data's object blocks are logged again
     Core::NativeRenderScene::SampleObjectListAtSceneDraw(); // decoupling stage 2 census
     Core::NativeRenderScene::PublishObjectIds(side, fd); // decoupling stage 2: this frame's object ids, before the game rebuilds the list
     CallA(0x01dfdea0, fd);
