@@ -1526,6 +1526,12 @@ struct Worker {
 };
 std::array<Worker, 4> workers;
 std::atomic<u64> closed_value{0}; ///< the last submission the resolver closed (Drain waits until it is on the queue)
+// run-ahead placeholders (2026-12-02, TLG_VKB_SPLICE_AHEAD): runners that prepare and record a worker pass's submission while the resolver goes on
+std::atomic<u32> g_ahead_open{0};   ///< runners still preparing (the resolver's in-order jobs wait until 0)
+std::atomic<u64> g_ahead_seq{0};    ///< the newest runner's number
+thread_local u64 t_ahead_seq = 0;   ///< a runner: its number
+std::atomic<u64> c_ahead_splices{0}, c_ahead_no_runner{0}, c_ahead_query_open{0}, c_ahead_held_jobs{0}, c_ahead_held_us{0}, c_ahead_runner_wait_us{0},
+    c_ahead_jobs{0}, c_ahead_unlocked{0};
 Worker* open_worker = nullptr;    ///< the resolver's open submission (none: null)
 u64 open_value = 0;
 u32 open_jobs = 0;
@@ -1553,6 +1559,24 @@ void FlushBatch() {
         w.cv.notify_one();
     }
     c_r4a_batches.fetch_add(1, std::memory_order_relaxed);
+}
+void RaiseClosed(u64 value) {
+    for (u64 c = closed_value.load(std::memory_order_acquire); c < value && !closed_value.compare_exchange_weak(c, value, std::memory_order_acq_rel);) {
+    }
+}
+/// The resolver, before a job that must stay in stream order with every Prepare (unlocked jobs: deletes, the objects tick, the engine's submits; layout changes):
+/// what runners still prepare goes first
+void HoldForRunners() {
+    if (g_ahead_open.load(std::memory_order_acquire) == 0) {
+        return;
+    }
+    FlushBatch();
+    const u64 t0 = RecNs();
+    for (u32 n = g_ahead_open.load(std::memory_order_acquire); n != 0; n = g_ahead_open.load(std::memory_order_acquire)) {
+        g_ahead_open.wait(n, std::memory_order_acquire);
+    }
+    c_ahead_held_jobs.fetch_add(1, std::memory_order_relaxed);
+    c_ahead_held_us.fetch_add((RecNs() - t0) / 1000, std::memory_order_relaxed);
 }
 u64 CloseSubmission() {
     if (open_worker == nullptr) {
@@ -1623,6 +1647,9 @@ void AddToSubmission(std::unique_ptr<Job> job) {
     }
 }
 void Resolve(std::unique_ptr<Job> job) {
+    if (!job->locked || !job->transitions.empty()) {
+        HoldForRunners();
+    }
     if (!job->locked && job->transitions.empty()) {
         FlushBatch(); // (an unlocked job may wait for the GPU: what is resolved goes to its recording thread first)
         job->Run(vk::CommandBuffer{});
@@ -1673,12 +1700,124 @@ void WorkerThread(u32 index) {
     }
 }
 
+/// Run-ahead placeholders: a runner takes a worker pass's placeholder the resolver met before the pass was made, with a submission value of its own. It
+/// prepares and records each job as the worker makes it (in the pass's order, into its own command buffer, which begins with a full barrier like every
+/// submission), then submits in value order. The resolver goes on with what follows in later submissions; its in-order jobs wait for the runners' Prepare.
+struct Runner {
+    std::mutex m;
+    std::condition_variable cv;
+    Splice* sp = nullptr; ///< (under m) the placeholder handed over; null: free
+    u64 value = 0, seq = 0;
+    std::atomic<bool> busy{false};
+    Rec rec;
+};
+std::array<Runner, 4> runners;
+void RunnerThread(u32 index) {
+    Common::SetCurrentThreadName(index == 0 ? "vkb:Ahead1" : index == 1 ? "vkb:Ahead2" : index == 2 ? "vkb:Ahead3" : "vkb:Ahead4");
+    on_recorder = true;
+    Runner& r = runners[index];
+    t_rec = &r.rec;
+    for (;;) {
+        Splice* sp = nullptr;
+        {
+            std::unique_lock lock{r.m};
+            r.cv.wait(lock, [&] { return r.sp != nullptr; });
+            sp = r.sp;
+            t_rec->value = r.value;
+            t_ahead_seq = r.seq;
+        }
+        size_t next = 0;
+        for (;;) {
+            const u32 state = sp->pushed.load(std::memory_order_acquire);
+            const u32 count = state & 0x7fffffffu;
+            if (next < count) {
+                std::vector<std::unique_ptr<Job>> take;
+                {
+                    std::scoped_lock lock{sp->m};
+                    for (; next < sp->jobs.size(); ++next) {
+                        take.push_back(std::move(sp->jobs[next]));
+                    }
+                }
+                c_splice_jobs.fetch_add(take.size(), std::memory_order_relaxed);
+                c_ahead_jobs.fetch_add(take.size(), std::memory_order_relaxed);
+                for (auto& inner : take) {
+                    if (!inner->locked) { // (in the pass's order; its layout changes recorded first)
+                        if (!inner->transitions.empty()) {
+                            TransitionJob t;
+                            t.transitions.swap(inner->transitions);
+                            RunJob(t);
+                        }
+                        inner->Run(vk::CommandBuffer{});
+                        c_ahead_unlocked.fetch_add(1, std::memory_order_relaxed);
+                        continue;
+                    }
+                    t_preparing = inner.get();
+                    inner->Prepare();
+                    t_preparing = nullptr;
+                    RunJob(*inner);
+                }
+                continue;
+            }
+            if ((state & 0x80000000u) != 0) {
+                break;
+            }
+            const u64 w0 = RecNs();
+            sp->pushed.wait(state, std::memory_order_acquire);
+            c_ahead_runner_wait_us.fetch_add((RecNs() - w0) / 1000, std::memory_order_relaxed);
+        }
+        if (sp->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) { // (the resolver's reference, handed over)
+            delete sp;
+        }
+        t_ahead_seq = 0;
+        g_ahead_open.fetch_sub(1, std::memory_order_acq_rel); // its Prepare is done: the resolver's in-order jobs may go
+        g_ahead_open.notify_all();
+        (void)SubmitLocked(); // in value order (an empty one only signals its value)
+        t_rec->value = 0;
+        {
+            std::scoped_lock lock{r.m};
+            r.sp = nullptr;
+        }
+        r.busy.store(false, std::memory_order_release);
+    }
+}
+/// The resolver: hands `sp` (not closed yet) to a free runner with a submission of its own; false: none free (the resolver waits at it as before)
+bool HandToRunner(Splice* sp) {
+    for (u32 i = 0; i < runners.size(); ++i) {
+        Runner& r = runners[i];
+        bool expected = false;
+        if (!r.busy.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+            continue;
+        }
+        (void)CloseSubmission(); // what came before goes first
+        const u64 value = next_value.fetch_add(1, std::memory_order_relaxed) + 1;
+        RaiseClosed(value); // (Drain waits until it is on the queue)
+        const u64 seq = g_ahead_seq.fetch_add(1, std::memory_order_acq_rel) + 1;
+        g_ahead_open.fetch_add(1, std::memory_order_acq_rel);
+        {
+            std::scoped_lock lock{r.m};
+            r.value = value;
+            r.seq = seq;
+            r.sp = sp;
+        }
+        r.cv.notify_one();
+        c_ahead_splices.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+    c_ahead_no_runner.fetch_add(1, std::memory_order_relaxed);
+    return false;
+}
+
 void RecorderThread() {
     Common::SetCurrentThreadName("vkb:Recorder");
     on_recorder = true;
     if (Recorders() > 1) {
         for (u32 i = 0; i < Recorders(); ++i) {
             std::thread{WorkerThread, i}.detach();
+        }
+    }
+    if (Recorders() > 1) {
+        for (u32 i = 0; i < runners.size(); ++i) {
+            std::thread{RunnerThread, i}.detach();
         }
     }
     for (;;) {
@@ -1743,6 +1882,14 @@ void RecorderThread() {
                     RunJob(*t);
                 }
             }
+            if (Recorders() > 1 && Core::TestDelay::SpliceAhead() && (sp->pushed.load(std::memory_order_acquire) & 0x80000000u) == 0) {
+                if (open_query) {
+                    c_ahead_query_open.fetch_add(1, std::memory_order_relaxed); // (a query open across it: in order as before)
+                } else if (HandToRunner(sp)) {
+                    job.release(); // the runner holds the resolver's reference now
+                    continue;
+                }
+            }
             size_t next = 0;
             for (;;) {
                 const u32 state = sp->pushed.load(std::memory_order_acquire);
@@ -1800,6 +1947,12 @@ void RecorderThread() {
 }
 } // namespace
 
+u64 AheadSeqNow() {
+    return g_ahead_open.load(std::memory_order_acquire) != 0 ? g_ahead_seq.load(std::memory_order_acquire) : 0;
+}
+u64 RunnerSeq() {
+    return t_ahead_seq;
+}
 u64 RecordingGeneration() {
     return t_rec->generation; // R4a: this thread's command buffer (each one begun takes a new number)
 }
@@ -2854,7 +3007,7 @@ nlohmann::json Report() {
                                t["enqueue_on_producers"] = c_enqueue_ns.load() / 1000000;
                                return t;
                            }()}, {"most_queued", c_jobs_most.load()}, {"producer_waits_queue_full", c_job_waits_full.load()},
-                          {"overlap_census", OverlapCensus::On() ? OverlapCensus::Report() : nlohmann::json{}}, {"hoisted_uploads", {{"on", HoistOn()}, {"hoisted", c_hoisted.load()}, {"mb", c_hoisted_bytes.load() >> 20}, {"in_place", c_hoist_in_place.load()}}}, {"drains", c_drains.load()}, {"splices", c_splices.load()}, {"splice_jobs", c_splice_jobs.load()}, {"splice_waits", c_splice_waits.load()}, {"splice_wait_us", c_splice_wait_us.load()}, {"splice_wait_us_by_label", [] { nlohmann::json j = nlohmann::json::array(); for (u32 i = 0; i < 16; ++i) { j.push_back({c_splice_by[i].load(), c_splice_wait_us_by[i].load()}); } return j; }()}, {"split_submits", c_splits.load()},
+                          {"overlap_census", OverlapCensus::On() ? OverlapCensus::Report() : nlohmann::json{}}, {"hoisted_uploads", {{"on", HoistOn()}, {"hoisted", c_hoisted.load()}, {"mb", c_hoisted_bytes.load() >> 20}, {"in_place", c_hoist_in_place.load()}}}, {"drains", c_drains.load()}, {"splices", c_splices.load()}, {"splice_jobs", c_splice_jobs.load()}, {"splice_waits", c_splice_waits.load()}, {"splice_wait_us", c_splice_wait_us.load()}, {"ahead", {{"on", Core::TestDelay::SpliceAhead()}, {"splices", c_ahead_splices.load()}, {"no_runner", c_ahead_no_runner.load()}, {"query_open", c_ahead_query_open.load()}, {"held_jobs", c_ahead_held_jobs.load()}, {"held_us", c_ahead_held_us.load()}, {"runner_wait_us", c_ahead_runner_wait_us.load()}, {"jobs", c_ahead_jobs.load()}, {"unlocked", c_ahead_unlocked.load()}}}, {"splice_wait_us_by_label", [] { nlohmann::json j = nlohmann::json::array(); for (u32 i = 0; i < 16; ++i) { j.push_back({c_splice_by[i].load(), c_splice_wait_us_by[i].load()}); } return j; }()}, {"split_submits", c_splits.load()},
                           {"r4a_recorders_submissions_jobs_transition_jobs_worker_waits_batches", {Recorders(), c_r4a_submissions.load(), c_r4a_jobs.load(), c_r4a_transition_jobs.load(), c_r4a_worker_waits.load(), c_r4a_batches.load()}},
                           {"stage_own_overlap", c_stage_own_overlap.load()},
                           {"drain_wait_ms_mean", c_drains.load() ? static_cast<double>(c_drain_us.load()) / 1e3 / static_cast<double>(c_drains.load()) : 0.0}}},
