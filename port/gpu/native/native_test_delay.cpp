@@ -14,6 +14,8 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <cstdio>
+#include <deque>
 #include <unordered_set>
 #include <x86intrin.h>
 #include <nlohmann/json.hpp>
@@ -87,7 +89,31 @@ u32 ImageHere() {
     return t_twin_override ? t_twin_image : twin_image.load(std::memory_order_acquire);
 }
 std::unordered_set<u64> twin_hashes; ///< (site, hash) seen in the first image: a key missing in image 1 whose bytes image 0 had elsewhere = moved
-constexpr u32 TwinSites = 8;
+constexpr u32 TwinSites = 12;
+// cross-tick probe
+std::atomic<bool> xtick_on{false};
+std::mutex x_mutex;
+struct XManifest {
+    u64 gen = 0;
+    bool sealed = false, probed = false;
+    std::unordered_map<u64, std::array<u64, 5>> reads; ///< key -> {site, address, size, hash, tag}
+    u64 late = 0, intra = 0;
+};
+std::deque<XManifest> x_manifests;
+u64 x_fd[2]{}, x_fd_gen[2]{};
+u64 x_gen_counter = 0, x_published = 0;
+std::atomic<u64> x_cur_gen{0};
+thread_local bool t_x_override = false;
+thread_local u64 t_x_gen = 0;
+thread_local u64 t_x_tag = 0;
+std::atomic<bool> x_in_scene{false};
+thread_local int t_x_scene = -1; ///< a pass worker: the scene flag of the hand-over (-1: use the render thread's)
+struct XTagStats {
+    u64 ranges = 0, changed = 0, bytes = 0, sites = 0;
+};
+std::unordered_map<u64, XTagStats> x_tags; ///< under x_mutex
+std::array<std::atomic<u64>, TwinSites> c_x_probed{}, c_x_same{}, c_x_changed{}, c_x_bytes_changed{};
+std::atomic<u64> c_x_probe_after_two{0}, c_x_ticks_probed{0}, c_x_outside{0}, c_x_late{0}, c_x_intra{0}, c_x_no_gen{0}, c_x_dropped{0}, c_x_probe_ns{0};
 std::array<std::atomic<u64>, TwinSites> c_tw_first{}, c_tw_same{}, c_tw_differ{}, c_tw_missing{}, c_tw_moved{}, c_tw_bytes_differ{};
 std::atomic<u64> c_ticks{0}, c_images{0}, c_query_gens{0}, c_flips{0};
 std::atomic<u64> c_twins{0};
@@ -305,6 +331,27 @@ nlohmann::json ReportJson() {
                              {"bytes_differ", c_tw_bytes_differ[k].load()}});
         }
         j["twin_census"] = sites;
+        nlohmann::json xs = nlohmann::json::array();
+        for (u32 k = 0; k < TwinSites; ++k) {
+            xs.push_back({{"probed", c_x_probed[k].load()}, {"same", c_x_same[k].load()}, {"changed", c_x_changed[k].load()}, {"bytes_changed", c_x_bytes_changed[k].load()}});
+        }
+        j["xtick"] = {{"on", xtick_on.load()}, {"sites", xs}, {"ticks_probed", c_x_ticks_probed.load()}, {"outside", c_x_outside.load()}, {"late", c_x_late.load()},
+                      {"intra", c_x_intra.load()}, {"no_gen", c_x_no_gen.load()}, {"dropped", c_x_dropped.load()}, {"probes_after_two_published", c_x_probe_after_two.load()}, {"probe_ms", static_cast<double>(c_x_probe_ns.load()) / 1e6}};
+        {
+            std::scoped_lock lock{x_mutex};
+            std::vector<std::pair<u64, XTagStats>> tags(x_tags.begin(), x_tags.end());
+            std::sort(tags.begin(), tags.end(), [](const auto& a, const auto& b) { return a.second.bytes > b.second.bytes; });
+            nlohmann::json tj = nlohmann::json::array();
+            for (size_t i = 0; i < tags.size() && i < 20; ++i) {
+                if (tags[i].second.changed == 0) {
+                    break;
+                }
+                char tag[24];
+                std::snprintf(tag, sizeof(tag), "%016llx", static_cast<unsigned long long>(tags[i].first));
+                tj.push_back({{"tag", tag}, {"ranges", tags[i].second.ranges}, {"changed", tags[i].second.changed}, {"bytes", tags[i].second.bytes}, {"sites", tags[i].second.sites}});
+            }
+            j["xtick"]["tags"] = tj;
+        }
         std::vector<const TwinPassStats*> list;
         {
             std::scoped_lock lock{twin_mutex};
@@ -349,6 +396,7 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
         twin_on.store(false, std::memory_order_relaxed);
         twin_census.store(false, std::memory_order_relaxed);
         publish_ids.store(false, std::memory_order_relaxed);
+        xtick_on.store(false, std::memory_order_relaxed);
         k7_on.store(false, std::memory_order_relaxed);
         k7_offset_us.store(0, std::memory_order_relaxed);
         SetSemaSpin(0);
@@ -390,6 +438,13 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     }
     if (const auto it = p.find("twin"); it != p.end()) {
         twin_on.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("xtick"); it != p.end()) {
+        xtick_on.store(it->second == "1", std::memory_order_relaxed);
+        if (it->second == "1") {
+            std::scoped_lock lock{x_mutex};
+            x_tags.clear();
+        }
     }
     if (const auto it = p.find("publish_ids"); it != p.end()) {
         publish_ids.store(it->second == "1", std::memory_order_relaxed);
@@ -807,7 +862,165 @@ void TwinPass(u64 dsv, u64 rtv0) {
     ps.draws[image]++;
 }
 
+namespace {
+u64 HashRange(u64 address, u64 size) {
+    u64 h = 0xcbf29ce484222325ull;
+    const u8* p = reinterpret_cast<const u8*>(address);
+    if (size > 8192) { // sampled: 64 blocks of 64 bytes spread over the range (a census, not a proof for large buffers)
+        const u64 step = (size - 64) / 63;
+        for (u64 b = 0; b < 64; ++b) {
+            for (u64 k = 0; k < 64; k += 8) {
+                u64 w;
+                std::memcpy(&w, p + b * step + k, 8);
+                h = (h ^ w) * 0x100000001b3ull;
+            }
+        }
+        return h;
+    }
+    const u64 n = size;
+    u64 k = 0;
+    for (; k + 8 <= n; k += 8) {
+        u64 w;
+        std::memcpy(&w, p + k, 8);
+        h = (h ^ w) * 0x100000001b3ull;
+    }
+    for (; k < n; ++k) {
+        h = (h ^ p[k]) * 0x100000001b3ull;
+    }
+    return h;
+}
+
+XManifest* XFind(u64 gen) {
+    for (XManifest& m : x_manifests) {
+        if (m.gen == gen) {
+            return &m;
+        }
+    }
+    return nullptr;
+}
+
+/// Under x_mutex: hash N's ranges again (N+1 is published and N's capture sealed).
+void XProbe(XManifest& m) {
+    if (m.probed) {
+        return;
+    }
+    m.probed = true;
+    const auto t0 = std::chrono::steady_clock::now();
+    for (const auto& [key, r] : m.reads) {
+        const u32 site = static_cast<u32>(r[0]);
+        c_x_probed[site].fetch_add(1, std::memory_order_relaxed);
+        XTagStats& ts = x_tags[r[4]];
+        ++ts.ranges, ts.sites |= 1ull << site;
+        if (HashRange(r[1], r[2]) == r[3]) {
+            c_x_same[site].fetch_add(1, std::memory_order_relaxed);
+        } else {
+            ++ts.changed, ts.bytes += r[2];
+            c_x_changed[site].fetch_add(1, std::memory_order_relaxed);
+            c_x_bytes_changed[site].fetch_add(r[2], std::memory_order_relaxed);
+        }
+    }
+    c_x_ticks_probed.fetch_add(1, std::memory_order_relaxed);
+    c_x_late.fetch_add(m.late, std::memory_order_relaxed);
+    c_x_intra.fetch_add(m.intra, std::memory_order_relaxed);
+    m.reads.clear();
+    c_x_probe_ns.fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),
+                           std::memory_order_relaxed);
+}
+
+void XRecord(u32 site, u64 address, u64 size) {
+    const u64 gen = XtickGenNow();
+    if (gen == 0) {
+        c_x_outside.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    const u64 h = HashRange(address, size);
+    const u64 key = (address * 0x9e3779b97f4a7c15ull) ^ (size << 40) ^ (u64{site} << 60);
+    std::scoped_lock lock{x_mutex};
+    XManifest* m = XFind(gen);
+    if (m == nullptr || m->probed) {
+        c_x_dropped.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    if (m->sealed) {
+        ++m->late;
+        return;
+    }
+    const bool scene = t_x_scene >= 0 ? t_x_scene == 1 : x_in_scene.load(std::memory_order_relaxed);
+    auto [it, fresh] = m->reads.try_emplace(key, std::array<u64, 5>{site, address, size, h, t_x_tag | (scene ? 1ull << 63 : 0)});
+    if (!fresh && it->second[3] != h) {
+        ++m->intra; // the same range read twice within N's capture with different bytes
+    }
+}
+} // namespace
+
+void XtickPublished(u64 fd) {
+    if (!xtick_on.load(std::memory_order_relaxed)) {
+        return;
+    }
+    std::scoped_lock lock{x_mutex};
+    const u64 gen = ++x_gen_counter;
+    const u32 side = x_fd[0] == fd ? 0 : x_fd[1] == fd ? 1 : (x_fd_gen[0] <= x_fd_gen[1] ? 0 : 1);
+    x_fd[side] = fd, x_fd_gen[side] = gen;
+    x_published = gen;
+}
+
+void XtickBegin(u64 fd) {
+    if (!xtick_on.load(std::memory_order_relaxed)) {
+        x_cur_gen.store(0, std::memory_order_relaxed);
+        return;
+    }
+    std::scoped_lock lock{x_mutex};
+    const u64 gen = x_fd[0] == fd && fd != 0 ? x_fd_gen[0] : x_fd[1] == fd && fd != 0 ? x_fd_gen[1] : 0;
+    if (gen == 0) {
+        c_x_no_gen.fetch_add(1, std::memory_order_relaxed);
+        x_cur_gen.store(0, std::memory_order_release);
+        return;
+    }
+    // a decoupled image of an older generation would render now, while this one is captured: probe every older, unprobed one
+    for (XManifest& m : x_manifests) {
+        if (m.gen + 1 < gen && !m.probed) { // N is probed when N+2 starts: N's pass workers (which outlive N's frame) are done by then
+            m.sealed = true;
+            if (x_published > m.gen + 1) {
+                c_x_probe_after_two.fetch_add(1, std::memory_order_relaxed);
+            }
+            XProbe(m);
+        }
+    }
+    if (XFind(gen) == nullptr) {
+        while (x_manifests.size() >= 6) {
+            x_manifests.pop_front();
+        }
+        x_manifests.emplace_back();
+        x_manifests.back().gen = gen;
+    }
+    x_cur_gen.store(gen, std::memory_order_release);
+}
+
+void XtickEnd() {
+    // the generation stays current on the render thread until the next frame's XtickBegin (the frame's work after RenderScene is its own)
+}
+
+u64 XtickGenNow() {
+    return t_x_override ? t_x_gen : x_cur_gen.load(std::memory_order_acquire);
+}
+
+void XtickScene(bool in_scene) {
+    x_in_scene.store(in_scene, std::memory_order_relaxed);
+}
+
+void XtickTag(u64 tag) {
+    t_x_tag = tag;
+}
+
+void XtickThread(bool on, u64 gen) {
+    t_x_override = on, t_x_gen = gen;
+    t_x_scene = on ? 1 : -1; // pass workers run RenderScene's passes
+}
+
 void TwinRead(u32 site, u64 address, u64 size) {
+    if (site < TwinSites && address != 0 && size != 0 && xtick_on.load(std::memory_order_relaxed)) {
+        XRecord(site, address, size);
+    }
     if (!twin_census.load(std::memory_order_relaxed) || address == 0 || size == 0 || site >= TwinSites) {
         return;
     }

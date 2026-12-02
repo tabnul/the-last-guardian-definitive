@@ -81,7 +81,17 @@ void NoteQueryGen();
 /// (a live read stage 2 must publish). Image index set at the RenderScene calls (capture on the render thread and the pass workers inside it).
 void TwinImage(u32 image); ///< 0 = the tick's first image, 1 = the second, ~0u = outside
 void TwinRead(u32 site, u64 address, u64 size);
-void TwinPass(u64 dsv, u64 rtv0); ///< the pass of the draws captured next on this thread (its depth / first colour target): the census per pass
+void TwinPass(u64 dsv, u64 rtv0);
+/// Decoupling stage 2, cross-tick probe (/test_delay?xtick=1): every read TwinRead sees while frame data of generation N is rendered is kept
+/// (site, address, size, hash); once SceneDraw has published N+1 and N's capture is sealed, the same ranges are hashed again: changed = what an
+/// image of N rendered after N+1's publication would read differently. Generations are SceneDraw publications.
+void XtickPublished(u64 fd);           ///< SceneDraw (game worker), after the snapshot of `fd`
+void XtickBegin(u64 fd);               ///< RenderFrame tail, before the RenderScene call(s) of `fd`
+void XtickEnd();                       ///< RenderFrame tail, after them
+[[nodiscard]] u64 XtickGenNow();       ///< the generation captured on this thread (a pass worker: the one that handed the pass over)
+void XtickThread(bool on, u64 gen);
+void XtickScene(bool in_scene);       ///< RenderFrame tail: inside the RenderScene call(s) (per-image work) or not (per-tick work)
+void XtickTag(u64 tag);              ///< the program the next reads on this thread belong to (compute: its pgm hash), 0 = none    ///< a pass worker runs a pass of generation `gen` ///< the pass of the draws captured next on this thread (its depth / first colour target): the census per pass
 [[nodiscard]] bool TwinCensusOn();
 [[nodiscard]] u32 TwinImageNow(); ///< 0 / 1 inside the twin's images, ~0u outside (this thread's override first)
 void TwinImageThread(bool on, u32 image); ///< a pass worker runs a pass handed over by `image` (it may outlive that image)

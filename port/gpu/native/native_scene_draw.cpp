@@ -23,6 +23,7 @@
 #include "native/native_hooks.h"
 #include "native/native_scene_draw.h"
 #include "native/native_render_scene.h"
+#include "native/native_test_delay.h"
 
 namespace Core::NativeDraw {
 void SlotRingAround(u64 frame, void (*body)(void*), void* ctx);
@@ -3414,6 +3415,7 @@ u64 PS4_SYSV_ABI SceneDrawTask(u64, u64, u64, u64, u64, u64, u64, u64) {
     } else {
         SceneSnapshot(scene, fd);
     }
+    Core::TestDelay::XtickPublished(fd); // decoupling stage 2 cross-tick probe: generation fd published
     return 1ull << 63;
 }
 

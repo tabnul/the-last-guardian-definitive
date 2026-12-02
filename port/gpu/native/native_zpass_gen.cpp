@@ -4931,6 +4931,7 @@ struct ParTask {
     Core::Vkb::Stream::Splice* splice{};
     u8* arena{};
     u64 arena_size{};
+    u64 xtick_gen{0};
     u32 twin_image{~0u}; ///< decoupling stage 2 census: the image that handed this pass over (the worker may still run when the next image starts)
 };
 struct ParState {
@@ -5192,8 +5193,10 @@ void ParWorkerMain(u32 index) {
         Core::Vkb::Graphics::SetDepthPass(task.kind == 0);
         Core::Vkb::Stream::SinkTo(task.splice);
         Core::TestDelay::TwinImageThread(true, task.twin_image);
+        Core::TestDelay::XtickThread(true, task.xtick_gen);
         ParWork(task, index);
         Core::TestDelay::TwinImageThread(false, ~0u);
+        Core::TestDelay::XtickThread(false, 0);
         Core::Vkb::Graphics::FlushBatch();
         Core::Vkb::Graphics::SetDepthPass(false);
         Core::Vkb::Stream::SinkTo(nullptr);
@@ -5484,6 +5487,7 @@ void ParSend(ParTask task) {
     }
     task.splice = Core::Vkb::Stream::OpenSplice();
     task.twin_image = Core::TestDelay::TwinImageNow();
+    task.xtick_gen = Core::TestDelay::XtickGenNow();
     {
         std::scoped_lock lock{ps.m};
         ps.tasks.push_back(task);

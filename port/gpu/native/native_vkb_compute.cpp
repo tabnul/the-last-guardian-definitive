@@ -886,6 +886,7 @@ void LanternDrawReadImpl(u64 address, u64 size, u64 vs_hash, u64 ps_hash, u32 st
     }
 }
 void Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_address) {
+    Core::TestDelay::XtickTag(v.info != nullptr ? v.info->pgm_hash : shader); // stage 2 cross-tick probe: reads below belong to this program
     if (v.grid_x != 0 && indirect_address == 0 && x == 1 && y == 1 && z == 1) {
         x = v.grid_x;
         c_native_cull_dispatches.fetch_add(1, std::memory_order_relaxed);
@@ -992,12 +993,14 @@ void Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
                 return false;
             }
             if (Core::Vkb::ConstantInRing(address, size, w)) {
+                Core::TestDelay::TwinRead(7, address, size); // stage 2 census: compute frame-ring constants
                 return bind_window(index, address, size, w);
             }
             if (!v.info->buffers[index].is_written && size <= 65536 && !Core::Vkb::R7NoCopy()) {
                 Core::Vkb::NoteConstantCopied();
                 return copy_at_dispatch(index, address, size);
             }
+            Core::TestDelay::TwinRead(8, address, size); // stage 2 census: compute constants bound in place
             return bind_range(index, address, size);
         }
         const bool view = (src.kind == 1 && (Rd<u32>(object, 0x44) == 1 || Rd<u32>(object, 0x44) == 0xb)) || (src.kind == 4 && Rd<u32>(object, 0x44) == 1);
@@ -1005,6 +1008,9 @@ void Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
         const u64 bytes = buffer != 0 ? Rd<u32>(buffer, 0x180) : 0;
         u64 offset = 0, size = bytes; // api-contract.md V4 / review A6: the view's own range of its buffer (SRV kind 1, UAV kind 4)
         Core::Vkb::ViewRange(object, src.kind == 1, buffer, bytes, offset, size);
+        if (bytes != 0 && src.kind == 1 && !v.info->buffers[index].is_written) {
+            Core::TestDelay::TwinRead(9, Rd<u64>(buffer, 0x30) + offset, size); // stage 2 census: compute read-only buffer view
+        }
         return bytes != 0 && Core::Vkb::BufferOfObject(buffer, offset, size, w) && bind_window(index, Rd<u64>(buffer, 0x30) + offset, size, w);
     };
     for (u32 i = 0; i < v.buffers.size(); ++i) {

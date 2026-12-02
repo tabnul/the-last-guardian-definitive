@@ -1039,6 +1039,8 @@ u64 PS4_SYSV_ABI ShadowAtlas(GuestHooks::MidContext* c) {
     const bool twin = Core::TestDelay::Twin();
     NativeRenderScene::SetDeferConsume(twin); // decoupling stage 1: the tick's consumed lists are released by its last image only
     Core::TestDelay::TwinImage(twin ? 0u : ~0u);
+    Core::TestDelay::XtickBegin(frame_data); // stage 2 cross-tick probe
+    Core::TestDelay::XtickScene(true);
     reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Global(0x01c593d0))(rd, frame_data, main, rebuild_flag);
     Core::TestDelay::NoteImage();
     NativeRenderScene::SetDeferConsume(false);
@@ -1054,6 +1056,8 @@ u64 PS4_SYSV_ABI ShadowAtlas(GuestHooks::MidContext* c) {
         Core::TestDelay::NoteTwin();
         Core::TestDelay::NoteImage();
     }
+    Core::TestDelay::XtickScene(false);
+    Core::TestDelay::XtickEnd();
     tail_frames.fetch_add(1, std::memory_order_relaxed);
     return Global(RenderFrameEnd);
 }
