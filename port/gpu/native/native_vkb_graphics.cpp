@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "native/native_vkb_aa.h"
+#include "native/native_vkb_postfx.h"
 #include "native/native_vkb_shader_dump.h"
 #include "native/native_framewalk.h"
 #include "native/native_debug_server.h"
@@ -4392,6 +4393,7 @@ nlohmann::json Report() {
             {"variant_find_us_mean", draws ? static_cast<double>(c_variant_find_ns.load()) / 1e3 / static_cast<double>(draws) : 0.0},
             {"lookups", Core::Vkb::LookupReport()},
             {"aa", Core::Vkb::Aa::Report()},
+            {"postfx", Core::Vkb::PostFx::Report()},
             {"reads_out_of_branch", ReadsOutOfBranchReport()},
             {"leaf_ao", LeafAoReport()},
             {"recorder_job_us_mean", c_job_n.load() ? static_cast<double>(c_job_ns.load()) / 1e3 / static_cast<double>(c_job_n.load()) : 0.0},
