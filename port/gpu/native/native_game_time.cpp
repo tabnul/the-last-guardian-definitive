@@ -273,7 +273,7 @@ void Report() {
                                        {"unreadable_or_implausible_frame_time", fallbacks.load()},
                                        {"continuous_step", {{"on", ContinuousStepOn()}, {"auto", Mode() == StepMode::Auto}, {"frames", c_continuous.load()},
                                                             {"auto_raw_frames", c_auto_raw_frames.load()}, {"auto_switches", c_auto_switches.load()},
-                                                            {"slowmo_game_step_frames", c_slowmo_game_step.load()}}},
+                                                            {"slowmo_game_step_frames", c_slowmo_game_step.load()}, {"slowmo_keeps_game_step", SlowmoKeepsGameStep()}}},
                                        {"note", "factor = raw frame time * 30; 1 at 30 fps, 0.25 at 120 fps"}});
 }
 

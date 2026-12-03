@@ -501,14 +501,21 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
     // falls back to the preset's limit (the display refresh, at most 120).
     const bool fixed_limit = std::getenv("TLG_FPS_LIMIT") != nullptr;
     const bool fast_vblank = EmulatorSettings.GetVblankFrequency() == 480;
-    // TLG_VKB_GAME_FIX_CAPS=0: a fixed limit beats the game-fix lock, as before (native_game_time.cpp has the other half)
+    // TLG_VKB_GAME_FIX_CAPS=0: a fixed limit beats the game-fix lock, as before (native_game_time.cpp has the other half of the switch)
     static const bool caps_first = [] { const char* e = std::getenv("TLG_VKB_GAME_FIX_CAPS"); return e == nullptr || e[0] != '0'; }();
+    bool lock_over_fixed = false; // (this thread only) for the log line when the lock takes over from a fixed limit
     const auto current_limit = [&] {
         const auto& s = TlgSettings::Get();
         if (fixed_limit && !caps_first) return EmulatorSettings.GetFrameLimit();
         // merge plan M6: the fork's Lua fixes set this lock (shim/tlg_lua.cpp): 30 while the game's slow motion runs (s06 tail catch, s10 falling
-        // bridge; above 30 FPS the catch can be missed and the game waits forever) and the credits' rate. Their VideoOut obeys it first; so does ours.
-        if (const u32 credits = s.credits_fps_lock) return credits;
+        // bridge; above 30 FPS the catch can be missed and the game waits forever), the s14 column slide and the credits' rate. Their VideoOut obeys
+        // it first, before a fixed limit (TLG_FPS_LIMIT) too; so does ours.
+        const u32 credits = s.credits_fps_lock;
+        if (fixed_limit && (credits != 0) != lock_over_fixed) {
+            lock_over_fixed = credits != 0;
+            std::printf("VideoOut: game-fix frame lock %s the fixed limit (TLG_FPS_LIMIT)\n", lock_over_fixed ? "overrides" : "no longer overrides");
+        }
+        if (credits) return credits;
         if (fixed_limit) return EmulatorSettings.GetFrameLimit();
         const u32 limit = u32(TlgGraphics::PresentLimit(s.fps_limit, s.applied_engine_fps));
         if (limit) return limit;
