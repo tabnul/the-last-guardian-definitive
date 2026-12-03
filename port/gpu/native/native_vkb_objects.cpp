@@ -69,6 +69,7 @@ void* runtime_low_map(size_t size, int prot);
 namespace Core::Vkb {
 void BumpBufferEpoch(); ///< note 46: an A1 memo answer may have changed (definitions below)
 void BumpViewEpoch();
+void BumpSwapEpoch(); ///< button icons (below)
 
 /// API contract census (documents/tlg/native plan/engine/api-contract.md, step C8; debug, TLG_VKB_CONTRACT_CENSUS=1): counts of the engine values the contract rows
 /// depend on (sampler descriptions, texture and view formats, clear formats, alpha to coverage, depth bias, a texture copied into and then rewritten by the CPU)
@@ -1204,7 +1205,7 @@ void NoteContents(u64 id, std::span<const u8> payload) {
         }
         it->second.pad_key = key;
         keyed = key != 0;
-        BumpViewEpoch(); // note 46: a bind memo answer of this texture may change
+        BumpSwapEpoch(); // a lookup answer of this texture may change
     }
     if (keyed) {
         XboxPad::NoteKeyed(key);
@@ -2690,7 +2691,7 @@ void ObjectsTick() {
         }
     }
     if (XboxPad::Tick(*instance)) {
-        BumpViewEpoch(); // button icons switched: the bind memo answers of keyed textures change
+        BumpSwapEpoch(); // button icons switched: the lookup answers of keyed textures change
     }
     Upload::Submit();
     PublishObjects();
@@ -2744,6 +2745,15 @@ void BumpViewEpoch() {
 }
 u64 ViewEpoch() {
     return g_view_epoch.load(std::memory_order_acquire);
+}
+std::atomic<u64> g_swap_epoch{0};
+/// button icons: a lookup answer by view id changes (the bind memo and the draw rows' caches look again)
+void BumpSwapEpoch() {
+    g_swap_epoch.fetch_add(1, std::memory_order_release);
+    BumpViewEpoch();
+}
+u64 SwapEpoch() {
+    return g_swap_epoch.load(std::memory_order_acquire);
 }
 /// note 45: time in our object lookups (views, buffers, samplers, attachments), by lookup kind, on any thread
 std::atomic<u64> g_lookup_ns[4]{}, g_lookup_n[4]{};
@@ -3011,7 +3021,7 @@ bool CopyTexture(u64 destination_id, u32 destination_sub, u64 source_id, u32 sou
         const u64 key = from_mip == 0 && from_layer == 0 ? from.pad_key : 0;
         if (to.pad_key != key) {
             to.pad_key = key;
-            BumpViewEpoch();
+            BumpSwapEpoch();
         }
     }
     lock.unlock(); // (no job is made under this module's lock: the recording thread's tick takes it)
@@ -4680,7 +4690,7 @@ void TextureMoved(u64 new_id, u64 old_id, u32 first_mip) {
     ++d->second.contents_serial;
     if (const u64 key = first_mip == 0 && !regions.empty() ? from.pad_key : 0; d->second.pad_key != key) { // button icons: a whole move carries the key
         d->second.pad_key = key;
-        BumpViewEpoch();
+        BumpSwapEpoch();
     }
     lock.unlock(); // (no job is made under this module's lock: the recording thread's tick takes it)
     if (regions.empty()) {
