@@ -40,7 +40,8 @@ namespace Core::Vkb::ShaderRecipe {
 [[nodiscard]] std::filesystem::path Folder();
 
 /// The import's files in the store folder (they go with it: a new store folder starts without them). Record: recipe file -> the store file
-/// that holds its stage, or "-". Progress: the recipe a build process works on ("<index> <reached> <recipe file>"). Result: its counts.
+/// that holds its stage, or "-". Progress: the recipe a build process works on ("<index> <reached> <recipe file>"). Result: one line per recipe as it ends ("built 1", "already 1",
+/// "skipped 1 <reason>"), so a stopped process leaves what it did counted.
 /// Left out: one line per recipe a build process stopped on (its file name, how it stopped); never tried again in this folder.
 inline std::filesystem::path RecipeRecordFile(const std::filesystem::path& store, u32 part) {
     return store / ("recipes-built-" + std::to_string(part) + ".txt");

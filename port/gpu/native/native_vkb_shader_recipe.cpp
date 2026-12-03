@@ -15,6 +15,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -618,9 +619,13 @@ std::unordered_map<std::string, std::vector<std::string>> ReadRecord(const std::
             continue;
         }
         std::ifstream f{it->path()};
-        std::string recipe, held;
-        while (f >> recipe >> held) {
-            record[recipe].push_back(held);
+        std::string line;
+        while (std::getline(f, line)) { // line by line: a line cut by a stopped process spoils only itself
+            std::istringstream words{line};
+            std::string recipe, held, more;
+            if (words >> recipe >> held && !(words >> more) && recipe.ends_with(".vkr") && (held == "-" || held.ends_with(".vst"))) {
+                record[recipe].push_back(held);
+            }
         }
     }
     return record;
@@ -712,6 +717,19 @@ int BuildStore(const std::filesystem::path& store_folder, const std::filesystem:
     // what each recipe was built into (or "-": it cannot be built by this build), so the next start builds only new recipes and those whose
     // stage file is gone; written line by line, so a process that stops keeps what it did
     std::ofstream record{RecipeRecordFile(store, part), std::ios::binary | std::ios::app};
+    // the counts, one line per recipe as it ends, so a process that is stopped (and started again) leaves every recipe it handled counted;
+    // each run of a part adds its lines, the parent sums them
+    std::ofstream result{RecipeResultFile(store, part), std::ios::binary | std::ios::app};
+    // test only (the proof that a build process that stops never stops the game): TLG_VKB_SHADER_PREBUILD_TEST_STOP=<recipe file>:crash|hang
+    std::string test_stop_at;
+    bool test_hang = false;
+    if (const char* env = std::getenv("TLG_VKB_SHADER_PREBUILD_TEST_STOP"); env != nullptr && std::strstr(env, ".vkr") != nullptr) {
+        test_stop_at = env;
+        if (const auto colon = test_stop_at.rfind(':'); colon != std::string::npos) {
+            test_hang = test_stop_at.substr(colon) == ":hang";
+            test_stop_at.resize(colon);
+        }
+    }
     std::FILE* progress = nullptr;
 #ifdef _WIN32
     _wfopen_s(&progress, RecipeProgressFile(store, part).c_str(), L"wb");
@@ -727,6 +745,7 @@ int BuildStore(const std::filesystem::path& store_folder, const std::filesystem:
         if (reasons[reason]++ < 3) { // every one is counted; the first three of a reason are named
             std::printf("vkb-build-store: %s skipped: %s\n", file.filename().string().c_str(), reason.c_str());
         }
+        result << "skipped 1 " << reason << "\n" << std::flush;
         if (!again) {
             record << file.filename().string() << " -\n" << std::flush;
         }
@@ -738,6 +757,16 @@ int BuildStore(const std::filesystem::path& store_folder, const std::filesystem:
             std::fseek(progress, 0, SEEK_SET);
             std::fprintf(progress, "%20zu %10u %s\n", index, reached, file.filename().string().c_str());
             std::fflush(progress);
+        }
+        if (!test_stop_at.empty() && file.filename().string() == test_stop_at) [[unlikely]] {
+            std::printf("vkb-build-store: test stop at %s (%s)\n", test_stop_at.c_str(), test_hang ? "hang" : "crash");
+            std::fflush(stdout);
+            if (test_hang) {
+                for (;;) {
+                    std::this_thread::sleep_for(std::chrono::seconds{1});
+                }
+            }
+            std::abort();
         }
         std::ifstream f{file, std::ios::binary};
         const std::vector<u8> bytes{std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
@@ -755,9 +784,11 @@ int BuildStore(const std::filesystem::path& store_folder, const std::filesystem:
         switch (BuildOne(*rc, pools, profile, failed_reason, &held)) {
         case Built::Yes:
             ++built;
+            result << "built 1\n" << std::flush;
             break;
         case Built::Already:
             ++already;
+            result << "already 1\n" << std::flush;
             break;
         case Built::No:
             skip(file, failed_reason);
@@ -774,14 +805,7 @@ int BuildStore(const std::filesystem::path& store_folder, const std::filesystem:
     ShaderStore::Flush();
     const auto report = ShaderStore::Report();
     const u64 write_failed = report.value("files_write_failed", u64{0});
-    {
-        std::ofstream f{RecipeResultFile(store, part), std::ios::app}; // each run of a part adds its lines (the parent sums them)
-        f << "recipes " << pending.recipes << "\npending " << pending.files.size() << "\nrepaired " << pending.repaired << "\nheld " << pending.held << "\ncannot "
-          << pending.cannot << "\nleft_out " << pending.left_out << "\nbuilt " << built << "\nalready " << already << "\nwrite_failed " << write_failed << "\n";
-        for (const auto& [reason, n] : reasons) {
-            f << "skipped " << n << " " << reason << "\n";
-        }
-    }
+    result << "write_failed " << write_failed << "\n" << std::flush;
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
     for (const auto& [reason, n] : reasons) {
         std::printf("vkb-build-store: part %u: %u recipes skipped: %s\n", part, n, reason.c_str());
@@ -839,7 +863,7 @@ int BuildList(const std::filesystem::path& store_folder, const std::filesystem::
     // test only (the proof that a build process that stops never stops the game): TLG_VKB_SHADER_PREBUILD_TEST_STOP=<entry>:crash|hang
     long long test_stop_at = -1;
     bool test_hang = false;
-    if (const char* env = std::getenv("TLG_VKB_SHADER_PREBUILD_TEST_STOP"); env != nullptr && *env != '\0') {
+    if (const char* env = std::getenv("TLG_VKB_SHADER_PREBUILD_TEST_STOP"); env != nullptr && *env != '\0' && std::strstr(env, ".vkr") == nullptr) { // a recipe file: BuildStore's
         char* end = nullptr;
         test_stop_at = std::strtoll(env, &end, 10);
         test_hang = end != nullptr && std::strcmp(end, ":hang") == 0;

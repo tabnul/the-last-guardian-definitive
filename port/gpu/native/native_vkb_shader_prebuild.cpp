@@ -405,8 +405,8 @@ void RunRecipes(const std::filesystem::path& store, const std::filesystem::path&
             }
         }
     }
-    // the counts above are those of the runs that ended (each run of a part adds its own lines); which recipes are still not held is read
-    // from the record itself: every pending recipe ends counted
+    // the counts above: one line per recipe a build process handled (also those of a run that was stopped); which recipes are still not
+    // held is read from the record itself, so every pending recipe ends counted
     const auto after = ShaderRecipe::FindPending(store, recipe_dir, 0, 0);
     std::unordered_set<std::string> still;
     for (const auto& file : after.files) {
