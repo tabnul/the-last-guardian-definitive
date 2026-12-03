@@ -1182,13 +1182,13 @@ bool RunUpscale(vk::CommandBuffer cmd, vk::Image input, vk::Image target) {
         std::scoped_lock lock{mutex};
         p = std::exchange(up_pending, Pending{});
     }
-    if (!p.valid) {
-        c_up_no_frame.fetch_add(1, std::memory_order_relaxed); // no scene frame before it (menus, loading, movies): the game's own pass, as theirs
+    if (!On() || instance == nullptr || failed || !UpscaleNow()) {
+        // the AA does not upscale (Built-in = AA off, TAA, a failed AA, or switched so since the combine): the game's own pass enlarges, as theirs
+        c_up_not_now.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
-    if (!On() || instance == nullptr || failed || !UpscaleNow()) {
-        // the AA was switched off or to TAA (or failed) between the combine and this pass: the game's own pass enlarges this frame
-        c_up_not_now.fetch_add(1, std::memory_order_relaxed);
+    if (!p.valid) {
+        c_up_no_frame.fetch_add(1, std::memory_order_relaxed); // no scene frame before it (menus, loading, movies): the game's own pass, as theirs
         return false;
     }
     Input c, t;
@@ -1655,7 +1655,7 @@ nlohmann::json Report() {
             {"upscale", {{"switch", UpscaleSwitch()}, {"session", Sizes().session}, {"render", fmt::format("{}x{}", Sizes().rw, Sizes().rh)},
                          {"output", fmt::format("{}x{}", Sizes().ow, Sizes().oh)}, {"now", UpscaleNow()}, {"context_output", fmt::format("{}x{}", ctx_ow, ctx_oh)},
                          {"runs", c_up_runs.load()}, {"draws_replaced", c_up_replaced.load()}, {"unusable", c_up_unusable.load()},
-                         {"enlarge_without_scene_frame", c_up_no_frame.load()}, {"aa_changed_before_enlarge", c_up_not_now.load()}}},
+                         {"enlarge_without_scene_frame", c_up_no_frame.load()}, {"enlarge_aa_not_upscaling", c_up_not_now.load()}}},
             {"motion_passes", c_motion_passes.load()},
             {"runs", c_runs.load()},
             {"combines_without_inputs", c_no_inputs.load()},
