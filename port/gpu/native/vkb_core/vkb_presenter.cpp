@@ -10,7 +10,6 @@
 #include <thread>
 #include <cmath>
 #include <cstdio>
-#include <string>
 #include <algorithm>
 #include <limits>
 #include "common/assert.h"
@@ -311,7 +310,7 @@ Frame* Presenter::PrepareFrame(const Libraries::VkbVideoOut::BufferAttributeGrou
     {
         namespace P = Core::Vkb::PostFx;
         const auto& graphics = TlgSettings::Get();
-        const bool aa_sharpened = TlgSettings::AaSharpenedRecently();
+        const bool aa_sharpened = graphics.sharpen && TlgSettings::AaSharpenedRecently();
         const bool wanted = graphics.sharpen && !aa_sharpened;
         const bool ran = wanted && P::CasSwitch();
         const int pct = int(std::lround(graphics.sharpness.load() * 100.0f));
@@ -319,25 +318,26 @@ Frame* Presenter::PrepareFrame(const Libraries::VkbVideoOut::BufferAttributeGrou
             pp_input = cas_pass.Render(cmdbuf, frame_scheduler, pp_input, image_size, TlgGraphics::CasFromSharpness(graphics.sharpness));
         }
         TlgSettings::Get().rcas_applied = ran;
-        P::CountSharpening(ran              ? P::Sharpening::Cas
-                           : wanted         ? P::Sharpening::CasSwitchedOff
-                           : graphics.sharpen ? P::Sharpening::InAaStep
-                                              : P::Sharpening::Off,
-                           std::min(pct, 100), image_size.width, image_size.height);
+        const P::Sharpening how = ran ? P::Sharpening::Cas : wanted ? P::Sharpening::CasSwitchedOff : aa_sharpened ? P::Sharpening::InAaStep : P::Sharpening::Off;
+        P::CountSharpening(how, std::min(pct, 100), image_size.width, image_size.height);
         // one line whenever the sharpener or its strength changes, the normal renderer's line (a state note, not a fault)
-        static std::string last_sharpening;
-        char text[128];
-        if (!graphics.sharpen) {
-            std::snprintf(text, sizeof(text), "off");
-        } else if (aa_sharpened) {
-            std::snprintf(text, sizeof(text), "%s in the AA step, %d%%, no CAS", TlgSettings::AaSharpenerName(), pct);
-        } else if (!ran) {
-            std::snprintf(text, sizeof(text), "none (CAS off by TLG_VKB_CAS=0), %d%%", pct);
-        } else {
-            std::snprintf(text, sizeof(text), "CAS on the final picture, %d%% (CAS %d%%)", pct, std::min(pct, 100));
-        }
-        if (last_sharpening != text) {
-            last_sharpening = text;
+        static int last_state = -1;
+        static const char* last_name = nullptr; // the AA step's sharpener (a string literal), so a live AA change prints too
+        const int state = int(how) * 1000 + (how == P::Sharpening::Off ? 0 : pct);
+        const char* name = how == P::Sharpening::InAaStep ? TlgSettings::AaSharpenerName() : nullptr;
+        if (state != last_state || name != last_name) {
+            last_state = state;
+            last_name = name;
+            char text[128];
+            if (how == P::Sharpening::Off) {
+                std::snprintf(text, sizeof(text), "off");
+            } else if (how == P::Sharpening::InAaStep) {
+                std::snprintf(text, sizeof(text), "%s in the AA step, %d%%, no CAS", name, pct);
+            } else if (how == P::Sharpening::CasSwitchedOff) {
+                std::snprintf(text, sizeof(text), "none (CAS off by TLG_VKB_CAS=0), %d%%", pct);
+            } else {
+                std::snprintf(text, sizeof(text), "CAS on the final picture, %d%% (CAS %d%%)", pct, std::min(pct, 100));
+            }
             std::printf("Sharpening: %s\n", text);
             std::fflush(stdout);
         }
