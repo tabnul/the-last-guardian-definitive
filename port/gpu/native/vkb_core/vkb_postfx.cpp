@@ -193,9 +193,12 @@ vk::UniquePipeline MakeGraphicsPipeline(vk::Device device, vk::PipelineLayout la
 
 } // namespace
 
-void SmaaPass::Create(vk::Device device_, VmaAllocator allocator_) {
+void SmaaPass::Bind(vk::Device device_, VmaAllocator allocator_) {
     device = device_;
     allocator = allocator_;
+}
+
+void SmaaPass::Create() {
     linear_sampler = MakeSampler(device, vk::Filter::eLinear);
     point_sampler = MakeSampler(device, vk::Filter::eNearest);
 
@@ -230,7 +233,7 @@ void SmaaPass::Create(vk::Device device_, VmaAllocator allocator_) {
 }
 
 SmaaPass::~SmaaPass() {
-    // the presenter finished its schedulers before its members go
+    // the presenter finished its schedulers before its members go (nothing to free if SMAA never ran)
     for (Retired& r : retired) {
         DestroyTarget(r.target);
         if (r.buffer) {
@@ -381,6 +384,9 @@ vk::ImageView SmaaPass::Render(vk::CommandBuffer cmdbuf, Scheduler& scheduler, v
         cmdbuf.beginDebugUtilsLabelEXT(vk::DebugUtilsLabelEXT{.pLabelName = "VKB/SMAA"});
     }
     FreeRetired(scheduler);
+    if (!pipeline_layout) {
+        Create();
+    }
     if (!lookup_ready) {
         UploadLookupTextures(cmdbuf, scheduler);
     }
