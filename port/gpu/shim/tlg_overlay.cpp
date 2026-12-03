@@ -21,7 +21,7 @@
 #include <SDL3/SDL.h>
 #include "tlg_settings.h"
 #include "native/native_vkb.h" // VKB: Core::Vkb::On (their settings greyed under the backend)
-#include "native/native_vkb_postfx.h" // VKB: the backend's SMAA 1x switch (that row stays usable)
+#include "native/native_vkb_postfx.h" // VKB: the backend's SMAA 1x and CAS switches (those rows stay usable)
 #include "tlg_lab.h"
 #include "tlg_fun.h"
 #include "tlg_lang.h"
@@ -648,6 +648,10 @@ void ImageTab() {
     // the scene color (vk_temporal_upscaler), so they are not offered here.
     ImGui::SeparatorText(TR("Sharpening"));
     BeginTheirs(); // VKB: sharpening, upscaling and anti-aliasing
+    // VKB: the backend sharpens as the normal renderer (the AA step's RCAS, else CAS in its presenter, vkb_postfx.h), so these rows stay usable under it
+    // (TLG_VKB_CAS=0: greyed as before)
+    static const bool backend_cas = BackendRuns() && Core::Vkb::PostFx::CasSwitch();
+    if (backend_cas) EndTheirs();
     if (BeginRows("##scaling")) {
         // tlg: one Sharpening setting (2026-11-07): with DLSS / FSR / TAA it is their own RCAS in
         // the AA step (scene only, the UI stays crisp), with Built-in AMD CAS on the final picture.
@@ -673,6 +677,7 @@ void ImageTab() {
         ImGui::EndDisabled();
         ImGui::EndTable();
     }
+    if (backend_cas) BeginTheirs();
     ImGui::SeparatorText(TR("Upscaling and anti-aliasing"));
     if (BeginRows("##antialiasing")) {
         namespace S = TlgSettings;
@@ -929,7 +934,7 @@ void ImageTab() {
         InfoRow(TR("Game image"), text);
         std::snprintf(text, sizeof(text), "%d x %d", ww, wh);
         InfoRow(TR("Windowed"), text);
-        InfoRow(TR("Sharpening"), !s.sharpen || BackendRuns() ? TR("off") : s.rcas_applied ? TR("applied (CAS)") : TlgSettings::AaSharpenedRecently() ? TR("applied (RCAS, in the AA step)") : TR("not applied"));
+        InfoRow(TR("Sharpening"), !s.sharpen || (BackendRuns() && !Core::Vkb::PostFx::CasSwitch()) ? TR("off") : s.rcas_applied ? TR("applied (CAS)") : TlgSettings::AaSharpenedRecently() ? TR("applied (RCAS, in the AA step)") : TR("not applied"));
         ImGui::EndTable();
     }
 }
