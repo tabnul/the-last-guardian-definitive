@@ -5,7 +5,7 @@
 
 #pragma once
 
-#include <intrin.h>
+#include "native/native_intrin.h"
 
 #include <atomic>
 #include <cstring>

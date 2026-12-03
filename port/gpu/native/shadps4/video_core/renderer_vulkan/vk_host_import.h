@@ -36,6 +36,12 @@ u32 MemoryType() noexcept;
 const char* Reason() noexcept;
 /// Guest requests for execute permission on the pool's memory that were dropped (the driver refuses executable mappings of it)
 u64 ExecDropped() noexcept;
+/// The A18 arena (Core::A18) where the guest pool is our memory: `bytes` of the pool's kind of exported memory, mapped at the free address `at`, so the
+/// arena's windows are bound into its own memory as the pool's are into the pool. Null where the pool is not ours (Windows, drivers that import shared
+/// memory in place) or this failed: the arena then commits host memory and its windows import its pages.
+void* CommitArena(u64 at, u64 bytes);
+/// The arena's memory when CommitArena made it, else null
+vk::DeviceMemory ArenaMemory() noexcept;
 } // namespace GpuPool
 
 class HostImport {
@@ -78,16 +84,18 @@ private:
         u64 bytes{0};
         bool tried{false};
     };
-    bool ImportChunk(u32 index, Chunk& chunk, u8* backing_base, u64 section_bytes);
-    bool BindPoolChunk(u32 index, Chunk& chunk, u64 begin);
+    /// `exported`: the section's memory when it is our exported memory (the GPU pool, the A18 arena): the window is bound into it; null: the pages are imported
+    bool ImportChunk(u32 index, Chunk& chunk, u8* backing_base, u64 section_bytes, vk::DeviceMemory exported);
+    bool BindPoolChunk(u32 index, Chunk& chunk, u64 begin, vk::DeviceMemory memory);
 
     const Instance& instance;
     bool available{false};
     bool gpu_pool{false}; ///< the guest pool is our memory (GpuPool): chunks are bound into it, not imported
+    bool host_pointer{false}; ///< the driver imports host pointers (VK_EXT_external_memory_host) with an alignment that divides ChunkBytes
     u32 memory_type_bits{0};
     u64 alignment{4096};
     std::array<Chunk, MaxChunks> chunks{};
-    std::array<Chunk, 8> own_chunks{}; ///< A18 step 3: our own committed arena (Core::A18::ArenaRange), imported the same way
+    std::array<Chunk, 8> own_chunks{}; ///< A18 step 3: our own committed arena (Core::A18::ArenaRange): bound into its own memory (GpuPool::ArenaMemory) or imported
     std::mutex mutex;
     std::atomic<u64> imported_bytes{0};
     std::atomic<u32> imported_chunks{0}, failed_chunks{0};

@@ -3,7 +3,7 @@
 // decompile read side by side; no decompiler output copied). Off with TLG_LEGACY_ENGINE_WORLD=1, per part with TLG_WORLD_OFF=gom,region,
 // step,events.
 
-#include <intrin.h>
+#include "native/native_intrin.h"
 
 #include <algorithm>
 #include <atomic>

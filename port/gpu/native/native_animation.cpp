@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Engine ownership plan A12: see native_animation.h. Written from the engine's code read in Ghidra (no decompiler output copied).
 
-#include <intrin.h>
+#include "native/native_intrin.h"
 
 #include <array>
 #include <atomic>
