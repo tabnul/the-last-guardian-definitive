@@ -64,7 +64,9 @@ std::vector<Ours> ours; ///< made at the first need, never freed (3 MB)
 bool setting = false;   ///< XboxIcons() as last read
 std::atomic<bool> active{false};
 std::unordered_set<u64> logged; ///< texture ids whose swap was named in the log
-std::atomic<u64> c_keyed{0}, c_hashed{0}, c_swaps{0}, c_refused{0}, c_load_failed{0}, c_switches{0};
+std::atomic<u64> c_keyed{0}, c_hashed{0}, c_unreadable{0}, c_swaps{0}, c_load_failed{0}, c_switches{0};
+/// refused lookups by reason: no picture for the key (it failed to load), a view of a part of the texture, a format other than BC7, the view could not be made
+std::atomic<u64> c_refused_no_picture{0}, c_refused_part{0}, c_refused_format{0}, c_refused_view_failed{0};
 
 Ours* Find(u64 key) {
     for (const Picture& p : Pictures) {
@@ -156,6 +158,10 @@ bool Candidate(vk::Format format, bool is_2d, u32 layers) {
 }
 
 u64 Key(std::span<const u8> top) {
+    if (top.empty()) {
+        c_unreadable.fetch_add(1, std::memory_order_relaxed); // the texture's layout could not be derived, or the file read was shorter than its top
+        return 0;
+    }
     // the size of the hashed range is part of the key: a top of another length is none of the game pictures (the texture's described size is not used:
     // the Controls picture is a 1920x1080 texture over 1088 rows of memory)
     if (std::none_of(std::begin(Pictures), std::end(Pictures), [&](const Picture& p) { return p.top_bytes == top.size(); })) {
@@ -221,15 +227,18 @@ vk::ImageView View(u64 key, u64 texture_id, vk::ImageViewType type, vk::Format f
     std::scoped_lock lock{mutex};
     Ours* o = Find(key);
     if (o == nullptr || instance == nullptr) {
-        c_refused.fetch_add(1, std::memory_order_relaxed);
+        c_refused_no_picture.fetch_add(1, std::memory_order_relaxed);
         return {};
     }
     // whole-texture 2D views only, as the normal renderer (TexturePack::View): a part of the levels or a later layer has no counterpart in our picture
     const u32 levels = range.levelCount == VK_REMAINING_MIP_LEVELS ? image_mips : range.levelCount;
     const bool layer_ok = range.baseArrayLayer == 0 && (range.layerCount == 1 || range.layerCount == VK_REMAINING_ARRAY_LAYERS);
-    if ((type != vk::ImageViewType::e2D && type != vk::ImageViewType::e2DArray) || range.baseMipLevel != 0 || levels < image_mips || !layer_ok ||
-        (format != vk::Format::eBc7UnormBlock && format != vk::Format::eBc7SrgbBlock)) {
-        c_refused.fetch_add(1, std::memory_order_relaxed);
+    if ((type != vk::ImageViewType::e2D && type != vk::ImageViewType::e2DArray) || range.baseMipLevel != 0 || levels < image_mips || !layer_ok) {
+        c_refused_part.fetch_add(1, std::memory_order_relaxed);
+        return {};
+    }
+    if (format != vk::Format::eBc7UnormBlock && format != vk::Format::eBc7SrgbBlock) {
+        c_refused_format.fetch_add(1, std::memory_order_relaxed);
         return {};
     }
     c_swaps.fetch_add(1, std::memory_order_relaxed);
@@ -248,7 +257,7 @@ vk::ImageView View(u64 key, u64 texture_id, vk::ImageViewType type, vk::Format f
         {.image = o->image, .viewType = type, .format = format, .components = components, .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, o->mips, 0, 1}});
     if (result != vk::Result::eSuccess) {
         c_swaps.fetch_sub(1, std::memory_order_relaxed);
-        c_refused.fetch_add(1, std::memory_order_relaxed);
+        c_refused_view_failed.fetch_add(1, std::memory_order_relaxed);
         return {};
     }
     o->views.emplace_back(type, format, components, view);
@@ -256,8 +265,16 @@ vk::ImageView View(u64 key, u64 texture_id, vk::ImageViewType type, vk::Format f
 }
 
 nlohmann::json Report() {
-    return {{"on", On()},         {"xbox_icons", Active()},         {"textures_keyed", c_keyed.load()}, {"tops_hashed", c_hashed.load()},
-            {"swapped_lookups", c_swaps.load()}, {"refused_lookups", c_refused.load()}, {"load_failed", c_load_failed.load()}, {"switches", c_switches.load()}};
+    return {{"on", On()},
+            {"xbox_icons", Active()},
+            {"textures_keyed", c_keyed.load()},
+            {"tops_hashed", c_hashed.load()},
+            {"tops_unreadable", c_unreadable.load()},
+            {"swapped_lookups", c_swaps.load()},
+            {"refused_lookups", {{"no_picture", c_refused_no_picture.load()}, {"part_of_texture", c_refused_part.load()}, {"not_bc7", c_refused_format.load()},
+                                 {"view_failed", c_refused_view_failed.load()}}},
+            {"load_failed", c_load_failed.load()},
+            {"switches", c_switches.load()}};
 }
 
 } // namespace Core::Vkb::XboxPad
