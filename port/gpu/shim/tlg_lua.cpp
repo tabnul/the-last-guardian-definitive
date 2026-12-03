@@ -903,6 +903,18 @@ int SubtitleShift() {
     return (ui_width - 1920) / 2;
 }
 
+// Taller than 16:9 with the engine-to-Vulkan backend the resolution patch makes the UI canvas 1920
+// x 1920*H/W (tlg_patches.py --tall-ui; the launcher passes the applied canvas in TLG_UI_CANVAS).
+// The subtitle layout still sits on 1080 lines from the top, so move it down by half the extra
+// height: where the normal renderer's centred 16:9 interface box puts it.
+int SubtitleDrop() {
+    const char* canvas = std::getenv("TLG_UI_CANVAS");
+    int width = 0, height = 0;
+    if (!canvas || std::sscanf(canvas, "%dx%d", &width, &height) != 2 || height <= 1080)
+        return 0;
+    return (height - 1080) / 2;
+}
+
 // Screen shape over 16:9, 1 up to 16:9: how much wider the game draws the button-hint glow.
 double WideFactor() {
     const char* resolution = std::getenv("TLG_RESOLUTION_PATCH");
@@ -954,6 +966,7 @@ void BackupBeforeTreasures() {
 
 std::string SetChunk() {
     static const int subtitle_shift = SubtitleShift();
+    static const int subtitle_drop = SubtitleDrop();
     const auto& s = TlgSettings::Get();
     if (s.mod_treasures.load()) BackupBeforeTreasures(); // before the Lua below unlocks anything
     std::string code(Prelude);
@@ -1000,12 +1013,13 @@ std::string SetChunk() {
             (s.mod_horns.load() ? "true" : "false") + ") Foxtail(" +
             (s.mod_foxtail.load() ? "true" : "false") + ") ButtonIcons(" +
             (s.XboxIcons() ? "true" : "false") + "," + std::to_string(WideFactor()) + ")\n";
-    if (subtitle_shift) {
-        // Re-applied every tick: SubtitleSystem:Initialize resets it to (0, -OFFSET_Y).
+    if (subtitle_shift || subtitle_drop) {
+        // Re-applied every tick: SubtitleSystem:Initialize resets it to (0, -OFFSET_Y). The second
+        // value is the offset upwards, so the drop is added to the game's -OFFSET_Y.
         std::snprintf(line, sizeof(line),
                       "if Subtitle_SetParam then Subtitle_SetParam(%d,-(SubtitleSystem and "
-                      "SubtitleSystem.OFFSET_Y or 64)) end\n",
-                      subtitle_shift);
+                      "SubtitleSystem.OFFSET_Y or 64)+%d) end\n",
+                      subtitle_shift, subtitle_drop);
         code += line;
     }
     code += "LabApply()\nend\n";

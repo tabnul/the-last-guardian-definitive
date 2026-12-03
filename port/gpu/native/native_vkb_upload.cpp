@@ -273,6 +273,25 @@ u64 GuestSize(u64 texture_id) {
     return info.guest_size;
 }
 
+std::span<const u8> TopLevel(u64 texture_id, std::span<const u8> payload, bool guest_memory) {
+    NativeDesc::ImageDesc desc;
+    if (!NativeImageDesc::DeriveDesc(texture_id, 0, desc)) {
+        return {};
+    }
+    const VideoCore::Vkb::ImageInfo info{desc, false};
+    const u64 size = info.mips_layout[0].size; // from the start of the memory, as the normal renderer's key (TexturePack::Key)
+    if (size == 0 || size > info.guest_size) {
+        return {};
+    }
+    if (!payload.empty()) {
+        return size <= payload.size() ? payload.first(size) : std::span<const u8>{};
+    }
+    if (!guest_memory || info.guest_address == 0) {
+        return {};
+    }
+    return {reinterpret_cast<const u8*>(info.guest_address), static_cast<size_t>(size)};
+}
+
 bool TextureContents(u64 texture_id, vk::Image image, vk::Format format, u32 mips, u32 layers, vk::ImageLayout final_layout, u32 subresource) {
     const u64 t0 = NowNs();
     NativeDesc::ImageDesc desc;
@@ -588,6 +607,33 @@ void CopyBuffer(vk::Buffer source, u64 source_offset, vk::Buffer destination, u6
         return;
     }
     Cmd().copyBuffer(source, destination, vk::BufferCopy{source_offset, destination_offset, bytes});
+}
+
+bool PictureContents(vk::Image image, std::span<const u8> data, std::span<const vk::BufferImageCopy> copies) {
+    std::scoped_lock lock{mutex};
+    if (instance == nullptr || data.empty() || copies.empty()) {
+        return false;
+    }
+    OwnedBuffer staging{};
+    BufferWindow window{};
+    if (!StagePayload(data, data.size(), false, staging, window)) {
+        return false;
+    }
+    const vk::CommandBuffer cmd = Cmd();
+    const vk::ImageSubresourceRange all{vk::ImageAspectFlagBits::eColor, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+    const vk::ImageMemoryBarrier2 to_dst{.srcStageMask = vk::PipelineStageFlagBits2::eNone, .dstStageMask = vk::PipelineStageFlagBits2::eCopy,
+                                         .dstAccessMask = vk::AccessFlagBits2::eTransferWrite, .oldLayout = vk::ImageLayout::eUndefined,
+                                         .newLayout = vk::ImageLayout::eTransferDstOptimal, .image = image, .subresourceRange = all};
+    cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_dst});
+    cmd.copyBufferToImage(window.buffer, image, vk::ImageLayout::eTransferDstOptimal, copies);
+    const vk::ImageMemoryBarrier2 to_general{.srcStageMask = vk::PipelineStageFlagBits2::eCopy, .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                                             .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands, .dstAccessMask = vk::AccessFlagBits2::eShaderRead,
+                                             .oldLayout = vk::ImageLayout::eTransferDstOptimal, .newLayout = vk::ImageLayout::eGeneral, .image = image,
+                                             .subresourceRange = all};
+    cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_general});
+    current.buffers.push_back(staging);
+    ++current.uploads;
+    return true;
 }
 
 void InitLayout(vk::Image image) {

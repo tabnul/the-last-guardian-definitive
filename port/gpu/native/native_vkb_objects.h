@@ -62,6 +62,9 @@ struct Attachment {
 bool AttachmentFor(u64 view_id, vk::Format format, vk::CommandBuffer cmd, Attachment& out);
 /// note 46 / issue 82: moves whenever a view or an image goes or an image's layout is set back; while it stays, an AttachmentFor answer for the same view id and format stays
 [[nodiscard]] u64 ViewEpoch();
+/// Button icons (native_vkb_xbox_pad.h): moves when the view a lookup gives for the same view id changes although the view stays (the Xbox swap switched on
+/// or off, a texture's pad key changed). A cache of lookup answers by view id compares it.
+[[nodiscard]] u64 SwapEpoch();
 /// The format of our view of engine view `view_id` (eUndefined: none)
 [[nodiscard]] vk::Format ViewFormat(u64 view_id);
 /// Debug: the size of the first subresource of our view of engine view `view_id` (false: none)
