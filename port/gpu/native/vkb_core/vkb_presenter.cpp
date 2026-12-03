@@ -94,7 +94,7 @@ Presenter::Presenter(Frontend::WindowSDL& window_)
         free_queue.push(&frame);
     }
     pp_pass.Create(device, swapchain.GetSurfaceFormat().format);
-    smaa_pass.Create(device, instance.GetAllocator());
+    smaa_pass.Bind(device, instance.GetAllocator()); // made on first use
     // the overlay's own font atlas uploads go to the graphics queue under our queue lock (not their renderer's)
     TlgOverlay::SetQueueMutex(&Scheduler::submit_mutex);
     TlgOverlay::Init(TlgOverlay::Device{.api_version = instance.ApiVersion(),

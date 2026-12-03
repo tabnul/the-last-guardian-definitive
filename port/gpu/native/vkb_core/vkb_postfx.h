@@ -2,7 +2,7 @@
 // The backend presenter's filters on the game's finished picture (the game's interface is part of it), before the post process pass: SMAA 1x.
 // From the normal renderer's presenter (shadps4/video_core/renderer_vulkan/host_passes/postfx_pass.cpp, read only): the same three passes with the same
 // compiled shaders (its smaa_*_vert / smaa_*_frag headers, one SMAA source for both renderers) and lookup textures, on the backend's own device and
-// frame scheduler. Its images are made on first use, so SMAA off costs nothing.
+// frame scheduler. Its pipelines and images are made on first use, so SMAA off (or TLG_VKB_SMAA=0) makes nothing.
 #pragma once
 
 #include <array>
@@ -23,7 +23,8 @@ namespace VkbVulkan::HostPasses {
 /// linear output. Used on one scheduler only (the presenter's frame scheduler, under its frame lock).
 class SmaaPass {
 public:
-    void Create(vk::Device device, VmaAllocator allocator);
+    /// Keeps the device and allocator; makes nothing (the shaders, pipelines and images are made on the first Render)
+    void Bind(vk::Device device, VmaAllocator allocator);
     ~SmaaPass();
 
     /// `input` is in ShaderReadOnlyOptimal; returns a view of an RGBA16F image of the same size, in that layout. `input_linear`: the input view gives linear
@@ -31,6 +32,8 @@ public:
     vk::ImageView Render(vk::CommandBuffer cmdbuf, Scheduler& scheduler, vk::ImageView input, vk::Extent2D size, bool input_linear);
 
 private:
+    /// Samplers, descriptor layout and the three pipelines (first Render)
+    void Create();
     struct Target {
         vk::Image image{};
         VmaAllocation allocation{};
