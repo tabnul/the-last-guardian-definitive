@@ -347,11 +347,13 @@ def parse_render_resolution(value):
     return width, height
 
 
-def resolution_writes(eboot, size, render=None):
+def resolution_writes(eboot, size, render=None, tall_ui=False):
     """[(image offset, new bytes, description)] of the default mode entry, and of Hor+ and the UI
     canvas for frames wider than 16:9, after checking them. `render` (w, h) makes the engine
     render the scene at that size and enlarge it to `size` with its own PS_Upscale pass (the
-    PS4 Pro "1920x1080(scale)" path); None renders at the output size."""
+    PS4 Pro "1920x1080(scale)" path); None renders at the output size. `tall_ui`: frames taller
+    than 16:9 get a UI canvas of the frame's shape too (1920 wide); without it the interface
+    stays 1920x1080 and the renderer has to place it."""
     width, height = size
     render_width, render_height = render or size
     offset = checked_offset(eboot, RESOLUTION_ENTRY, RESOLUTION_EXPECTED)
@@ -380,7 +382,8 @@ def resolution_writes(eboot, size, render=None):
         # Taller than 16:9 (16:10): Vert+, the same routine with its last multiply swapped from
         # m00 = m11 / frame aspect (Hor+) to m11 = m00 * frame aspect (vmulss xmm8,xmm10,[rip+15h]),
         # so 16:9 cameras keep their width and show more at the top and bottom. The interface stays
-        # 1920x1080 and the GPU maps it into a centred 16:9 area (vk_rasterizer.cpp).
+        # 1920x1080 and the normal renderer maps it into a centred 16:9 area (vk_rasterizer.cpp);
+        # with `tall_ui` (the engine-to-Vulkan backend) the game lays it out itself, below.
         call = checked_offset(eboot, HOR_PLUS_CALL, HOR_PLUS_CALL_EXPECTED)
         block = checked_offset(eboot, HOR_PLUS_BLOCK, HOR_PLUS_BLOCK_EXPECTED)
         aspect = width / height
@@ -390,6 +393,21 @@ def resolution_writes(eboot, size, render=None):
         new += bytes([0xcc]) * (len(HOR_PLUS_BLOCK_EXPECTED) - len(new))
         writes += [(block, new, f'Vert+: {HOR_PLUS_BLOCK:#x} 16:9 cameras -> {width}:{height}'),
                    (call, HOR_PLUS_CALL_NEW, f'Vert+: {HOR_PLUS_CALL:#x} calls it')]
+        if tall_ui:
+            # The same canvas the wider frames get, the other way: 1920 x (1920 / frame aspect), so the
+            # UI keeps its proportions and edge-anchored elements move out to the top and bottom
+            # edges. The hint box and subtitle scales follow the canvas height as they follow its
+            # width above. Only the projection taller (layout left 1080) leaves the screen grey.
+            ui_height = round(1920 * height / width)
+            ui = checked_offset(eboot, UI_SIZE, UI_SIZE_EXPECTED)
+            writes.append((ui, struct.pack('<4i', 1920, ui_height, 1920, ui_height),
+                           f'UI: {UI_SIZE:#x} canvas 1920x1080 -> 1920x{ui_height}'))
+            guide = checked_offset(eboot, GUIDE_SCALE, GUIDE_SCALE_EXPECTED)
+            writes.append((guide, struct.pack('<4f', 1 / 1920, 1 / ui_height, -32, 16 / 1920),
+                           f'UI: {GUIDE_SCALE:#x} hint box scale 1080 -> {ui_height}'))
+            subtitle = checked_offset(eboot, SUBTITLE_SCALE, SUBTITLE_SCALE_EXPECTED)
+            writes.append((subtitle, struct.pack('<2f', 1 / 1920, 1 / ui_height),
+                           f'UI: {SUBTITLE_SCALE:#x} subtitle scale 1080 -> {ui_height}'))
     return writes
 
 
@@ -478,7 +496,7 @@ def compile_mods(game_dir, eboot, mods_dir, mods_config, lines):
 
 
 def prepare(game_dir, out_dir, mode, mods_dir=None, mods_config=None, resolution=None,
-            skip_logos=False, menu_confirm='cross', render_resolution=None):
+            skip_logos=False, menu_confirm='cross', render_resolution=None, tall_ui=False):
     """Writes out/patches.bin for the mode plus any enabled mod; returns (applied mode, lines).
     Any problem with the frame rate patches (other eboot build, unexpected bytes) falls back to
     30 FPS without them; a mod problem only drops that mod, never the frame rate patches."""
@@ -560,7 +578,7 @@ def prepare(game_dir, out_dir, mode, mods_dir=None, mods_config=None, resolution
         lines.append(f'Resolution: render {render[0]}x{render[1]} larger than output (supersampling)')
     if size:
         try:
-            res_writes = resolution_writes(read_eboot_elf(game_dir), size, render)
+            res_writes = resolution_writes(read_eboot_elf(game_dir), size, render, tall_ui)
         except ValueError as error:
             lines.append(f'Resolution: {error}: not applied, 1920x1080')
             render, supersampling = None, False
@@ -619,9 +637,11 @@ def main():
     p.add_argument('--skip-logos', action='store_true', help='skip the boot logos')
     p.add_argument('--menu-confirm', choices=('cross', 'circle'), default='cross',
                    help='menu confirm button; Circle game-menu patch requires verified EU 01.03')
+    p.add_argument('--tall-ui', action='store_true',
+                   help='frames taller than 16:9: a UI canvas of the frame shape (the engine-to-Vulkan backend)')
     a = p.parse_args()
     _, lines = prepare(a.game_dir, a.out, a.mode, a.mods_dir, a.mods_config, a.resolution,
-                       a.skip_logos, a.menu_confirm, a.render_resolution)
+                       a.skip_logos, a.menu_confirm, a.render_resolution, a.tall_ui)
     print('\n'.join(lines))
 
 
