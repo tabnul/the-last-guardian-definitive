@@ -995,7 +995,7 @@ def texture_packs(folder):
 
 
 # tlg.ini upscaler names, as TlgSettings::UpscalerName (gpu/shim/tlg_settings.cpp)
-INI_UPSCALERS = ('off', 'fsr3', 'fsr4', 'fsr411', 'taa', 'dlss')
+INI_UPSCALERS = ('off', 'fsr3', 'fsr4', 'fsr411', 'taa', 'dlss', 'xess')
 
 
 def ini_int(ini, key, default):
@@ -1029,13 +1029,14 @@ def fsr4_installed(env=None):
 
 def loaded_upscaler(ini):
     """The upscaler the game itself loads from tlg.ini (TlgSettings::Load, before the card checks): a name it does not
-    know keeps its default (fsr3); a file from before the AA row (no aa_row), and every upscaler but off, fsr3, fsr4 and
-    taa (dlss, fsr411), load as dlss; anti-aliasing off (dlaa=0) loads as off. Not mirrored: the environment overrides
+    know keeps its default (fsr3); a file from before the AA row (no aa_row), and every upscaler but off, fsr3, fsr4,
+    taa and xess (dlss, fsr411), load as dlss; anti-aliasing off (dlaa=0) loads as off. XeSS's card check (a fall back to
+    FSR 3.1 where it cannot run) comes later, in the renderer, and is not part of this rule. Not mirrored: the environment overrides
     TLG_UPSCALER / TLG_DLAA (test runs), and spaces before a key (read_ini strips them, the game does not)."""
     upscaler = ini.get('upscaler', 'fsr3')
     if upscaler not in INI_UPSCALERS:
         upscaler = 'fsr3'
-    if ini_int(ini, 'aa_row', 0) == 0 or upscaler not in ('off', 'fsr3', 'fsr4', 'taa'):
+    if ini_int(ini, 'aa_row', 0) == 0 or upscaler not in ('off', 'fsr3', 'fsr4', 'taa', 'xess'):
         upscaler = 'dlss'
     if ini_int(ini, 'dlaa', 1) == 0 and upscaler != 'off':
         upscaler = 'off'
@@ -1047,7 +1048,8 @@ def backend_aa_env(settings, ini):
     (TLG_VKB_AA / TLG_VKB_FG, gpu/native/native_vkb_aa.cpp). The backend draws at the output size
     (no upscaler), so the row's choice is its anti-aliasing. The choice is what the game itself loads
     from tlg.ini (loaded_upscaler), so every value the file can hold reaches the backend: dlss as DLAA,
-    fsr3, fsr4, taa and off as they are (the backend says it when it has no AA for one, and runs
+    fsr3, fsr4, taa, xess and off as they are (xess: XeSS native AA on Windows; where XeSS cannot run, Linux included,
+    the backend hands it to FSR 3.1 with a notice) (the backend says it when it has no AA for one, and runs
     FSR 3.1: owner, pull request 51, "The game is never left without AA"). With nothing chosen yet (no
     aa_row in tlg.ini: a fresh launch) the backend decides (TLG_VKB_AA=auto: DLAA if DLSS is
     installed, else FSR 4 on an RDNA 4 card, else FSR 3.1; owner, pull request 51). Frame generation:

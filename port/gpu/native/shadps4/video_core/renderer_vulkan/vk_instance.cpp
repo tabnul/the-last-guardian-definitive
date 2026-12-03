@@ -11,6 +11,7 @@
 #include "sdl_window.h"
 #include "native/native_vkb_aa.h"
 #include "native/native_vkb_dlss_glue.h"
+#include "native/native_vkb_xess_glue.h"
 #include "native/vkb_core/liverpool_to_vk.h"
 #include "native/vkb_core/vkb_reflex.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_instance.h"
@@ -438,6 +439,21 @@ bool Instance::CreateDevice() {
             }
         }
     }
+    { // XeSS native AA (Windows, libxess.dll): the device extensions XeSS needs, all or none (a missing one would fail inside XeSS later)
+        std::vector<const char*> xess_extensions;
+        Core::Vkb::XessGlue::AppendDeviceExtensions(*instance, physical_device, xess_extensions);
+        std::vector<const char*> missing;
+        for (const char* name : xess_extensions) {
+            if (std::none_of(enabled_extensions.begin(), enabled_extensions.end(), [&](const char* e) { return std::string_view{e} == name; })) {
+                missing.push_back(name);
+            }
+        }
+        if (enabled_extensions.size() + missing.size() <= enabled_extensions.capacity()) {
+            enabled_extensions.insert(enabled_extensions.end(), missing.begin(), missing.end());
+        } else {
+            Core::Vkb::XessGlue::DeviceExtensionsRefused(fmt::format("{} more Vulkan device extensions do not fit the engine's list", missing.size()));
+        }
+    }
     vk::StructureChain device_chain = {
         vk::DeviceCreateInfo{
             .queueCreateInfoCount = 1u,
@@ -673,6 +689,10 @@ bool Instance::CreateDevice() {
         device_chain.unlink<vk::PhysicalDeviceMapMemoryPlacedFeaturesEXT>();
     }
 
+    { // XeSS native AA: XeSS sets the features it needs in the chain and appends the ones it misses (their memory), as in the normal renderer
+        auto& device_info = device_chain.get<vk::DeviceCreateInfo>();
+        device_info.pNext = Core::Vkb::XessGlue::AppendDeviceFeatures(*instance, physical_device, &device_chain.get<vk::PhysicalDeviceFeatures2>());
+    }
     auto [device_result, dev] = physical_device.createDeviceUnique(device_chain.get());
     if (device_result != vk::Result::eSuccess) {
         LOG_CRITICAL(Render_Vulkan, "Failed to create device: {}", vk::to_string(device_result));
@@ -683,6 +703,7 @@ bool Instance::CreateDevice() {
     VULKAN_HPP_DEFAULT_DISPATCHER.init(*device);
     Core::Vkb::DlssGlue::Initialize(*instance, physical_device, *device); // F1d
     Reflex::Init(*device, low_latency);                                   // F2b G4b
+    Core::Vkb::XessGlue::Initialize(*instance, physical_device, *device);
 
     graphics_queue = device->getQueue(queue_family_index, 0);
     present_queue = device->getQueue(queue_family_index, 0);
