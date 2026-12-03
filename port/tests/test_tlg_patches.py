@@ -287,6 +287,35 @@ class GuideListTests(unittest.TestCase):
                 self.assertNotIn(guide, [o for o, _, _ in t.resolution_writes(elf, size, tall_ui=tall,
                                                                                wide_hint=True)])
 
+    def test_other_bytes_drop_only_the_hint_part(self):
+        # another game build: the resolution stays, one line says the hint part is not applied
+        elf = resolution_elf(guide=b'\xcc' * t.GUIDE_LIST_SIZE)
+        notes = []
+        writes = t.resolution_writes(elf, (2560, 1080), wide_hint=True, notes=notes)
+        self.assertEqual(writes, t.resolution_writes(elf, (2560, 1080)))
+        self.assertEqual(len(notes), 1)
+        self.assertIn('not applied', notes[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, 'eboot.bin').write_bytes(elf)
+            _, lines = t.prepare(tmp, tmp, '30', resolution='2560x1080', wide_hint=True)
+        self.assertTrue(any('canvas 1920x1080 -> 2560x1080' in line for line in lines))
+        self.assertTrue(any('hint boxes at the right edge' in line and 'not applied' in line for line in lines))
+
+    def test_launcher_asks_for_it_only_with_the_new_engine(self):
+        import os
+        import sys
+        from unittest import mock
+        if str(ROOT / 'launcher') not in sys.path:
+            sys.path.insert(0, str(ROOT / 'launcher'))
+        import tlg_run
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('TLG_VKB_UI_HINT_EDGE', None)
+            self.assertTrue(tlg_run.hint_edge({'renderer': 'vulkan'}))
+            self.assertFalse(tlg_run.hint_edge({'renderer': 'default'}))
+            self.assertFalse(tlg_run.hint_edge({}))
+            os.environ['TLG_VKB_UI_HINT_EDGE'] = '0'
+            self.assertFalse(tlg_run.hint_edge({'renderer': 'vulkan'}))
+
     def test_other_bytes_are_refused(self):
         with self.assertRaises(ValueError):
             t.guide_list_writes(self.elf(b'\xcc' * t.GUIDE_LIST_SIZE), 2560)
