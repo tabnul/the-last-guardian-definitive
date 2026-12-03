@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Engine ownership plan A16: see native_frame.h. Written from the engine's code read in Ghidra (no decompiler output copied).
 
-#include <intrin.h>
+#include "native/native_intrin.h"
 
 #include <atomic>
 #include <cstdlib>

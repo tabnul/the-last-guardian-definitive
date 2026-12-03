@@ -207,6 +207,8 @@
     "launcher.aa_no_xess": "此处无法使用 XeSS（仅限 Windows，需要 libxess.dll）：将以 FSR 3.1 运行",
     "launcher.sharpening": "锐化",
     "launcher.sharpening_hint": "锐化画面。使用 DLSS、FSR 或 TAA 时为它们自带的锐化（仅场景）；使用内置时为作用于最终画面的 AMD CAS。100% 以内为超分辨率自带的锐化；超过 100% 后每多 100% 增加一次锐化（CAS 止于 100%）。默认 175%。",
+    "launcher.sharpening_enable": "开启锐化",
+    "launcher.sharpening_disable": "关闭锐化",
     "launcher.color_adjust": "色彩调整",
     "launcher.color_brightness": "亮度（0 = 不变）",
     "launcher.color_contrast": "对比度（1 = 不变）",
@@ -388,6 +390,7 @@
     "launcher.audio_native": "音频：原生（已找到主机模块）。",
     "launcher.audio_builtin": "音频：内置混音器。可能出现声音问题（回声、声音缺失）。解决方法：将 libSceNgs2.sprx 放入主机系统模块文件夹（设置）。",
     "launcher.missing": "缺失",
+    "launcher.game_file_wrong": "某个游戏文件的版本与游戏所需的不同（{detail}）。请从你自己的基础游戏转储中将 sce_module/libc.prx 复制回游戏文件夹，然后重新启动。",
     "launcher.not_built": "移植版尚未构建（请运行 build.sh）",
     "launcher.preparing": "正在准备游戏…",
     "launcher.running": "游戏中 — 日志：",
@@ -904,6 +907,19 @@
     "menu:shader_prebuild": {
       "name": "预先构建着色器",
       "what": "启动时在后台构建移植版自带的着色器列表中的着色器，让第一次看到的地方更少卡顿。更新后或清除着色器缓存后的首次启动会更久：关卡加载会等待构建完成。列表只包含构建配方，不含游戏代码。下次启动时生效。默认开启。"
+    },
+    "menu:mod_mischief": {
+      "name": "复原奖杯",
+      "what": "开发者在发售前删掉的一个奖杯，规则也是他们定的：在 Trico 睡觉或躺下时，把三样东西放到它身上，并让它们留在那里。它显示在奖杯页的单独区域，不计入 24 个奖杯。"
+    },
+    "menu:trust_meter": {
+      "name": "信任度表",
+      "what": "在左下角显示 Trico 对少年的信任程度：一直显示，或只在游戏的暂停菜单打开时显示。这个数值由游戏自己保存，并随章节逐步提高（1 到 16）：它越信任少年，Trico 不安时少年就能靠得越近。",
+      "choices": {
+        "0": "关闭",
+        "1": "一直显示",
+        "2": "仅在暂停菜单中"
+      }
     }
   },
   "menu": {
@@ -1323,6 +1339,16 @@
     "Realistic tree shade": "真实树荫",
     "Build shaders ahead": "预先构建着色器",
     "At start, builds the shaders of the shader list that comes with the port in the background, so places you see for the first time stutter less. The first start after an update or after clearing the shader cache takes longer: loading a stage waits until the build is done. The list holds only build recipes, no game code. Applies at the next start. On by default.": "启动时在后台构建移植版自带的着色器列表中的着色器，让第一次看到的地方更少卡顿。更新后或清除着色器缓存后的首次启动会更久：关卡加载会等待构建完成。列表只包含构建配方，不含游戏代码。下次启动时生效。默认开启。",
-    "Building shaders %u%%": "正在构建着色器 %u%%"
+    "Building shaders %u%%": "正在构建着色器 %u%%",
+    "Restored trophy": "复原奖杯",
+    "A trophy the developers cut before release, with their own rule: put three things on Trico while he sleeps or lies down, and let them stay there. It shows in its own section of the Trophies tab and does not count toward the 24.": "开发者在发售前删掉的一个奖杯，规则也是他们定的：在 Trico 睡觉或躺下时，把三样东西放到它身上，并让它们留在那里。它显示在奖杯页的单独区域，不计入 24 个奖杯。",
+    "Trust meter": "信任度表",
+    "Mischief": "恶作剧",
+    "Put three things on Trico while he sleeps, and let them stay there.": "在 Trico 睡觉时把三样东西放到它身上，并让它们留在那里。",
+    "Restored (cut from the game)": "复原（从游戏中删掉的内容）",
+    "Trust": "信任",
+    "Shows how much Trico trusts the boy, bottom left: always, or only while the game's pause menu is open. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset.": "在左下角显示 Trico 对少年的信任程度：一直显示，或只在游戏的暂停菜单打开时显示。这个数值由游戏自己保存，并随章节逐步提高（1 到 16）：它越信任少年，Trico 不安时少年就能靠得越近。",
+    "Always": "一直显示",
+    "Only in the pause menu": "仅在暂停菜单中"
   }
 }

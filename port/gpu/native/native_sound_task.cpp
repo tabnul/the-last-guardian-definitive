@@ -2,7 +2,7 @@
 // Engine ownership plan A17c: the per-frame sound task "soundtask" (ghidra 0x01ad77e0) done by our code. Written from the engine's code read in
 // Ghidra (asm and decompile read side by side; no decompiler output copied). Off with TLG_LEGACY_ENGINE_SOUND=1 (or TLG_SOUND_OFF=task).
 
-#include <intrin.h>
+#include "native/native_intrin.h"
 
 #include <xmmintrin.h>
 

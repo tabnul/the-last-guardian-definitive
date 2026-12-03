@@ -379,7 +379,11 @@ INI_KEYS = ('mouse_enabled', 'mouse_sensitivity', 'mouse_invert_y', 'key_map', '
 
 
 def key_map_spec(mapping):
-    """The tlg.ini key_map value: only the buttons that differ from the defaults."""
+    """The tlg.ini key_map value: only the buttons that differ from the defaults. A ',' key
+    (typed in, or saved by an older launcher) goes out as "Comma": ',' splits the entries."""
+    def comma(value):
+        return '|'.join('Comma' if part.strip() == ',' else part.strip() for part in value.split('|'))
+    mapping = {button: comma(value) for button, value in mapping.items()}
     return ','.join(f'{button}={value.strip()}' for button, value in mapping.items()
                     if button in DEFAULT_KEYS and value.strip() and value.strip() != DEFAULT_KEYS[button])
 
@@ -763,6 +767,10 @@ def set_mod_enabled(key, enabled):
     path.write_text(json.dumps({'enabled': sorted(on), 'disabled': sorted(off)}, indent=2))
 
 
+class GameFileError(RuntimeError):
+    """A game file is another version than the game needs (link_modules.py 'GAME FILE:' line)."""
+
+
 def prepare(settings, log=print):
     """Builds out/boot-linked.bin, out/content.bin and out/patches.bin (frame rate patches and
     any enabled mod); returns the module list that was linked."""
@@ -806,8 +814,12 @@ def prepare(settings, log=print):
         result = subprocess.run(step, cwd=str(scripts), capture_output=True, text=True,
                                 creationflags=NO_WINDOW, env=step_env)
         if result.returncode:
+            text = result.stderr.strip() or result.stdout.strip()
+            gap = next((line for line in text.splitlines() if line.startswith('GAME FILE: ')), None)
+            if gap:
+                raise GameFileError(gap[len('GAME FILE: '):])
             name = next(Path(arg).name for arg in step if arg.endswith('.py'))
-            raise RuntimeError(f'{name}: {result.stderr.strip() or result.stdout.strip()}')
+            raise RuntimeError(f'{name}: {text}')
         for line in result.stdout.splitlines():
             log(line)
             if line.startswith('Frame rate: ') and line.endswith(' patch writes'):

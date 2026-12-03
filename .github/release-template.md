@@ -11,10 +11,21 @@ press **Play**.
 
 ## What you need
 
-- Your own dump of The Last Guardian, CUSA03627 (US) or CUSA03745 (EU), with update 01.03, plus
-  `libSceNgs2.sprx` from your PS4 for audio. The full list:
-  [game files](https://github.com/{{REPO}}/blob/{{TAG}}/docs/game-files.md).
-- A Vulkan 1.3 graphics card with 8 GB of video memory or more. DLSS (DLAA and upscaling) needs an NVIDIA RTX card; FSR 4 a recent card; FSR 3.1 runs on any card.
+- Your own dump of The Last Guardian with update 01.03, base game and update merged into one
+  folder (about 25 GB). Supported discs:
+
+  | Disc | Region |
+  |---|---|
+  | CUSA03627 | US |
+  | CUSA03745 | EU |
+  | CUSA04936 | Korea |
+  | CUSA04943 | China |
+  | CUSA04937 | Asia (accepted but untested: reports welcome) |
+
+  The full file list: [game files](https://github.com/{{REPO}}/blob/{{TAG}}/docs/game-files.md).
+- `libSceNgs2.sprx` from your own PS4 firmware, for audio.
+- A Vulkan 1.3 graphics card with 8 GB of video memory or more. DLSS (DLAA and upscaling) needs an
+  NVIDIA RTX card, FSR 4 a recent AMD card; FSR 3.1 runs on any card.
 
 No game files are included.
 
