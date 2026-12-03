@@ -15,8 +15,11 @@ Open the in-game menu with **Insert** (or **R3 + L2** on a controller) and go to
 
 - [Made for ICO fans: ICO horns](#made-for-ico-fans-ico-horns), only in this port
 - [The foxtail toy](#the-foxtail-toy), cut by the developers, remade for this port
+- [Restored trophy: Mischief](#restored-trophy-mischief), cut by the developers
+- [Trust meter](#trust-meter), only in this port
 - [Trico's drool](#tricos-drool), a feature cut just before release
 - [Outfits](#outfits)
+- [The Fine Featherpainter](#the-fine-featherpainter), paint Trico in any colour
 - [Trico's size](#tricos-size)
 - [Trico's coat](#tricos-coat), only in this port
 - [Trico's helmet](#tricos-helmet)
@@ -74,6 +77,32 @@ in the Trico Tricks bar, gold and at the end of the **Sealed and unique features
 
 More about the cut foxtail on the [Team ICO wiki](https://teamico.fandom.com/wiki/Unused_Content_%28The_Last_Guardian%29#Green_Foxtail_plant_%28nekojarashi%29).
 
+## Restored trophy: Mischief
+
+The developers wrote a trophy that never made it into the game: `TROPHY_Set_on_Sleeping_Trico` in
+Trico's trophy script (`condorcommontrophy.lua`), commented out before release. Its rule is still
+there, and so is the area around Trico it checks (`JudgeVol_Outer_Trophy24`). We switched it back
+on, with their own rule: while Trico sleeps or lies down, put three things on him (barrels, pots,
+helmets, shields), and let them stay there for a few seconds. What the boy holds does not count.
+
+Tick **Restored trophy** on the launcher's Extras page or in the in-game menu. The trophy shows in
+its own **Restored (cut from the game)** section of the **Trophies** tab, with our Trico Tricks
+sleep icon. It does not count toward the 24 trophies or the platinum, and the game
+itself never sees it.
+
+## Trust meter
+
+Only in this port. The game keeps a number for how much Trico trusts the boy: one step per chapter,
+from 1 at the start to 16 at the end. It never shows it. Trico uses it when he is upset: the more he
+trusts the boy, the closer the boy can come. While Trico wears the other Trico's mask (Trico's
+helmet), it drops to 1.
+
+Pick **Trust meter** on the launcher's Extras page or in the in-game menu: **Always**, or **Only in the
+pause menu** (it shows while the game's pause menu is open). A small meter with a food barrel and
+Trico's paw shows bottom left, with 16 steps. It hides in our menu, while loading and in photo mode.
+
+![The trust meter bottom left: Trust 2 / 16](screenshots/extras/trust-meter.jpg)
+
 ## Trico's drool
 
 The developers gave Trico drool, then switched it off just before release. The drool model, its
@@ -115,6 +144,14 @@ Trico gets one too: the **Badge of Honour**, around his neck. He may not have ea
 sure can wear it in our port.
 
 <p align="center"><img src="screenshots/extras/badge-of-honor.jpg" width="70%" alt="Trico wearing the Badge of Honour"></p>
+
+## The Fine Featherpainter
+
+One of the treasures, and it works in this port too: the boy sprays Trico in the colour you pick.
+**All treasures** unlocks it right away. The colour builds up slowly. After a short spray you
+only see a hint of it, so keep spraying and Trico's feathers fill with colour.
+
+<p align="center"><img src="screenshots/extras/featherpainter.jpg" width="80%" alt="Trico's head and feathers painted blue with the Fine Featherpainter"></p>
 
 ## Trico's size
 

@@ -92,6 +92,9 @@ static void set_gs(void *base) {
 }
 #define tls_block_alloc(size) _aligned_malloc(size,64)
 #else
+/* Linux: the GS base is the guest TCB itself and its first word holds its own address (attach: tcb_self),
+ * so the TCB is gs:[0], as the game reads it. Asked by the GPU library (GuestTcb). */
+uint32_t runtime_thread_tcb_offset(void) { return 0; }
 static void set_gs(void *base) {
     if (syscall(SYS_arch_prctl,ARCH_SET_GS,(unsigned long)base)) { perror("STOP: arch_prctl(ARCH_SET_GS)"); exit(21); }
 }

@@ -128,6 +128,18 @@ int main() {
     assert(list[1].name == "Secret" && list[1].detail == "A <hidden> one" && list[1].grade == 'B' && list[1].hidden);
     assert(list[1].unlocked_at > 0);
 
+    // The restored trophy: its own list, an icon, a pop-up, kept over a restart, never in the game's count.
+    std::vector<TlgTrophy::Entry> extra = TlgTrophy::ListExtra();
+    assert(extra.size() == 1 && extra[0].id == TlgTrophy::Mischief && extra[0].grade == 'R' && !extra[0].unlocked_at);
+    assert(!TlgTrophy::IconPng(TlgTrophy::Mischief).empty());
+    assert(TlgTrophy::Unlock(TlgTrophy::Mischief) && !TlgTrophy::Unlock(TlgTrophy::Mischief));
+    assert(TlgTrophy::TakeUnlockToast(toast) && toast.id == TlgTrophy::Mischief);
+    TlgTrophy::UnlockFlags(flags);
+    assert(flags[0] == 2u && flags[1] == 0 && flags[2] == 0 && flags[3] == 0 && TlgTrophy::Count() == 2);
+    TlgTrophy::Setup(trp, npbind, store, 1);
+    extra = TlgTrophy::ListExtra();
+    assert(extra[0].unlocked_at > 0 && TlgTrophy::List()[1].unlocked_at > 0);
+
     // A wrong key: numbered again, flagged as wrong.
     TlgSettings::Get().trophy_key = "ffffffffffffffffffffffffffffffff";
     TlgTrophy::Reload();

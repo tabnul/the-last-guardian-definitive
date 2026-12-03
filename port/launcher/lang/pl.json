@@ -230,6 +230,8 @@
     "launcher.aa_no_xess": "XeSS nie jest tu dostępny (tylko Windows, wymaga libxess.dll): działa jako FSR 3.1",
     "launcher.sharpening": "Wyostrzanie",
     "launcher.sharpening_hint": "Wyostrza obraz. Z DLSS, FSR lub TAA to ich własne wyostrzanie (tylko scena); z Wbudowanym to AMD CAS na końcowym obrazie. Do 100% własne wyostrzanie upscalera; każde kolejne 100% dodaje jeszcze jedno przejście (CAS kończy na 100%). Domyślnie 175%.",
+    "launcher.sharpening_enable": "Włącz wyostrzanie",
+    "launcher.sharpening_disable": "Wyłącz wyostrzanie",
     "launcher.color_adjust": "Korekta kolorów",
     "launcher.color_brightness": "Jasność (0 = bez zmian)",
     "launcher.color_contrast": "Kontrast (1 = bez zmian)",
@@ -413,6 +415,7 @@
     "launcher.audio_native": "Dźwięk: natywny (znaleziono moduł konsoli).",
     "launcher.audio_builtin": "Dźwięk: wbudowany mikser. Mogą wystąpić problemy z dźwiękiem (echo, brakujące dźwięki). Rozwiązanie: umieść libSceNgs2.sprx w folderze modułów systemowych konsoli (Ustawienia).",
     "launcher.missing": "Brak",
+    "launcher.game_file_wrong": "Plik gry ma inną wersję, niż wymaga gra ({detail}). Skopiuj sce_module/libc.prx z własnego zrzutu gry podstawowej z powrotem do folderu gry i uruchom ponownie.",
     "launcher.not_built": "Port niezbudowany (uruchom build.sh)",
     "launcher.preparing": "Przygotowywanie gry…",
     "launcher.running": "Gra trwa — log:",
@@ -911,6 +914,19 @@
     "menu:shader_prebuild": {
       "name": "Buduj shadery z wyprzedzeniem",
       "what": "Przy starcie buduje w tle shadery z listy shaderów dołączonej do portu, dzięki czemu miejsca oglądane po raz pierwszy mniej się zacinają. Pierwszy start po aktualizacji lub po wyczyszczeniu pamięci shaderów trwa dłużej: wczytywanie etapu czeka, aż budowanie się skończy. Lista zawiera tylko przepisy budowania, bez kodu gry. Działa od następnego startu. Domyślnie włączone."
+    },
+    "menu:mod_mischief": {
+      "name": "Przywrócone trofeum",
+      "what": "Trofeum, które twórcy wycięli przed premierą, z ich własną zasadą: połóż trzy rzeczy na Trico, gdy śpi lub leży, i zostaw je tam. Pojawia się w osobnej sekcji zakładki Trofea i nie liczy się do 24."
+    },
+    "menu:trust_meter": {
+      "name": "Wskaźnik zaufania",
+      "what": "Pokazuje w lewym dolnym rogu, jak bardzo Trico ufa chłopcu: zawsze albo tylko wtedy, gdy menu pauzy gry jest otwarte. Gra sama przechowuje tę wartość i podnosi ją z rozdziału na rozdział (od 1 do 16): im bardziej ufa chłopcu, tym bliżej chłopiec może podejść, gdy Trico jest wzburzony.",
+      "choices": {
+        "0": "Wył.",
+        "1": "Zawsze",
+        "2": "Tylko w menu pauzy"
+      }
     }
   },
   "menu": {
@@ -1336,6 +1352,16 @@
     "Realistic tree shade": "Realistyczny cień drzew",
     "Build shaders ahead": "Buduj shadery z wyprzedzeniem",
     "At start, builds the shaders of the shader list that comes with the port in the background, so places you see for the first time stutter less. The first start after an update or after clearing the shader cache takes longer: loading a stage waits until the build is done. The list holds only build recipes, no game code. Applies at the next start. On by default.": "Przy starcie buduje w tle shadery z listy shaderów dołączonej do portu, dzięki czemu miejsca oglądane po raz pierwszy mniej się zacinają. Pierwszy start po aktualizacji lub po wyczyszczeniu pamięci shaderów trwa dłużej: wczytywanie etapu czeka, aż budowanie się skończy. Lista zawiera tylko przepisy budowania, bez kodu gry. Działa od następnego startu. Domyślnie włączone.",
-    "Building shaders %u%%": "Budowanie shaderów %u%%"
+    "Building shaders %u%%": "Budowanie shaderów %u%%",
+    "Restored trophy": "Przywrócone trofeum",
+    "A trophy the developers cut before release, with their own rule: put three things on Trico while he sleeps or lies down, and let them stay there. It shows in its own section of the Trophies tab and does not count toward the 24.": "Trofeum, które twórcy wycięli przed premierą, z ich własną zasadą: połóż trzy rzeczy na Trico, gdy śpi lub leży, i zostaw je tam. Pojawia się w osobnej sekcji zakładki Trofea i nie liczy się do 24.",
+    "Trust meter": "Wskaźnik zaufania",
+    "Mischief": "Psota",
+    "Put three things on Trico while he sleeps, and let them stay there.": "Połóż trzy rzeczy na Trico, gdy śpi, i zostaw je tam.",
+    "Restored (cut from the game)": "Przywrócone (wycięte z gry)",
+    "Trust": "Zaufanie",
+    "Shows how much Trico trusts the boy, bottom left: always, or only while the game's pause menu is open. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset.": "Pokazuje w lewym dolnym rogu, jak bardzo Trico ufa chłopcu: zawsze albo tylko wtedy, gdy menu pauzy gry jest otwarte. Gra sama przechowuje tę wartość i podnosi ją z rozdziału na rozdział (od 1 do 16): im bardziej ufa chłopcu, tym bliżej chłopiec może podejść, gdy Trico jest wzburzony.",
+    "Always": "Zawsze",
+    "Only in the pause menu": "Tylko w menu pauzy"
   }
 }

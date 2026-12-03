@@ -107,13 +107,22 @@ static int trigger_threshold(void) {
     if (t<0) { float f=env_fraction("TLG_TRIGGER_THRESHOLD",30.f/255.f,0.9f); t=(int)lroundf((f<0.02f ? 0.02f : f)*255.f); }
     return t;
 }
-static uint8_t axis(int16_t v, int right) {
-    float f=(float)v/32767.f, zone=stick_deadzone(right);
-    if (f>1) f=1;
-    if (f<-1) f=-1;
-    f=fabsf(f)<=zone ? 0.f : (f>0 ? f-zone : f+zone)/(1.f-zone);
+static uint8_t to_byte(float f) {
+    if (f>1.f) f=1.f;
+    if (f<-1.f) f=-1.f;
     int x=(int)lroundf(f*127.5f+127.5f);
     return (uint8_t)(x<0 ? 0 : x>255 ? 255 : x);
+}
+static void stick_pair(int16_t vx, int16_t vy, int right, uint8_t *ox, uint8_t *oy) {
+    float fx=(float)vx/32767.f, fy=(float)vy/32767.f, zone=stick_deadzone(right);
+    float mag=hypotf(fx,fy);
+    if (mag<=zone) {
+        *ox=*oy=128;
+        return;
+    }
+    float scale=((mag>1.f ? 1.f : mag)-zone)/((1.f-zone)*mag);
+    *ox=to_byte(fx*scale);
+    *oy=to_byte(fy*scale);
 }
 static uint8_t trigger(int16_t v) { int x=v>>7; return (uint8_t)(x<0 ? 0 : x>255 ? 255 : x); }
 static uint16_t touch_axis(float v, int max) {
@@ -215,7 +224,8 @@ static SDL_Gamepad *current_gamepad(void) {
  * changed per PS4 button with TLG_PAD_MAP (gamepad) and TLG_KEY_MAP (keyboard), e.g.
  * TLG_KEY_MAP="cross=Q,square=Left Shift" or TLG_PAD_MAP="cross=b,circle=a": comma-separated
  * <ps4 button>=<SDL key or gamepad button name>. A mapped PS4 button loses its default sources;
- * '|' gives it several ("triangle=Q|Mouse Left") and "none" leaves it without any. The keyboard
+ * '|' gives it several ("triangle=Q|Mouse Left") and "none" leaves it without any. The comma
+ * key is "Comma" (a bare ',' would split the entry). The keyboard
  * map also takes the mouse: Mouse Left/Middle/Right/X1/X2, Wheel Up/Down/Left/Right.
  * touchpad_left (alias touchpad) and touchpad_right are the two sides of the touchpad click:
  * photo mode and the pause menu. Back/View (Share on a DualSense) is the right click, and with
@@ -294,6 +304,8 @@ static int source_from_name(const char *name, bool keyboard) {
         return b>SDL_GAMEPAD_BUTTON_INVALID ? (int)b : -1;
     }
     for (size_t i=0;i<sizeof(mouse_names)/sizeof(*mouse_names);++i) if (!SDL_strcasecmp(name,mouse_names[i].name)) return mouse_names[i].source;
+    /* SDL calls the comma key ",", which is the entry separator here (issue #115). */
+    if (!SDL_strcasecmp(name,"Comma")) return SDL_SCANCODE_COMMA;
     const SDL_Scancode k=SDL_GetScancodeFromName(name);
     return k>SDL_SCANCODE_UNKNOWN ? (int)k : -1;
 }
@@ -579,8 +591,8 @@ static void sample_host(PadData *d) {
         for (size_t i=0;i<pad_map.count;++i)
             if (SDL_GetGamepadButton(g,(SDL_GamepadButton)pad_map.entries[i].source)) d->buttons|=pad_map.entries[i].ps;
         const uint32_t mapped=d->buttons;
-        d->left_x=axis(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFTX),0); d->left_y=axis(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFTY),0);
-        d->right_x=axis(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHTX),1); d->right_y=axis(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHTY),1);
+        stick_pair(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFTX),SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFTY),0,&d->left_x,&d->left_y);
+        stick_pair(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHTX),SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHTY),1,&d->right_x,&d->right_y);
         d->l2=trigger(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFT_TRIGGER)); d->r2=trigger(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
         if (d->l2>trigger_threshold()) d->buttons|=BTN_L2;
         if (d->r2>trigger_threshold()) d->buttons|=BTN_R2;

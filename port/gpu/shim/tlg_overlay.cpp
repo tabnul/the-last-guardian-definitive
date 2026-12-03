@@ -24,6 +24,7 @@
 #include "tlg_lab.h"
 #include "tlg_fun.h"
 #include "tlg_lang.h"
+#include "tlg_extra_icons.h"
 #include "tlg_fun_icons.h"
 #include "tlg_fun_points.h"
 #include "tlg_graphics.h"
@@ -998,7 +999,7 @@ void PerformanceTab() {
     // shortcuts: they crash TLG (it needs precise readbacks).
     ImGui::SeparatorText(TR("Live"));
     if (BeginRows("##live")) {
-        static const char* const fps_labels[] = {"30", "60", "120", "240", TR("Unlimited")};
+        static const char* const fps_labels[] = {"30", "60", "90", "120", "240", TR("Unlimited")};
         // tlg: the engine ceiling is the launch's frame rate mode (launcher, TLG_FPS): a limit above it
         // has no effect.
         const char* fps_tip = s.applied_engine_fps <= 30
@@ -1860,6 +1861,15 @@ void FunTab() {
         static const int leaf_values[] = {0, 1, 2, 3, 4};
         ChoiceRow(TR("Realistic tree shade"), TlgSettings::Get().leaf_ao, leaf_labels, leaf_values, 5,
                   TR("Tree crowns look flat and too bright: the light inside them has no shadow between the layers of leaves. This darkens the light inside the crowns."), 0, 0);
+        CheckRow(TR("Restored trophy"), TlgSettings::Get().mod_mischief,
+                 TR("A trophy the developers cut before release, with their own rule: put three things on Trico while he sleeps or lies down, and let them stay there. "
+                    "It shows in its own section of the Trophies tab and does not count toward the 24."),
+                 false);
+        static const char* const trust_labels[] = {TR("Off"), TR("Always"), TR("Only in the pause menu")};
+        static const int trust_values[] = {0, 1, 2};
+        ChoiceRow(TR("Trust meter"), TlgSettings::Get().trust_meter, trust_labels, trust_values, 3,
+                  TR("Shows how much Trico trusts the boy, bottom left: always, or only while the game's pause menu is open. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset."),
+                  0);
         ImGui::EndTable();
     }
 }
@@ -1897,6 +1907,9 @@ ImTextureData* TrophyIcon(int id) {
 }
 
 std::string TrophyName(const TlgTrophy::Entry& e) {
+    if (e.id == TlgTrophy::Mischief) {
+        return TR("Mischief");
+    }
     if (!e.name.empty()) {
         return e.name;
     }
@@ -1912,6 +1925,7 @@ ImVec4 TrophyGradeColor(char grade) {
     case 'G': return ImVec4(0.95f, 0.78f, 0.32f, 1.0f);
     case 'S': return ImVec4(0.80f, 0.80f, 0.82f, 1.0f);
     case 'B': return ImVec4(0.80f, 0.55f, 0.35f, 1.0f);
+    case 'R': return ImVec4(0.70f, 0.58f, 0.92f, 1.0f); // restored (cut from the game)
     default: return ImVec4(0.85f, 0.72f, 0.45f, 1.0f);
     }
 }
@@ -2008,18 +2022,10 @@ void TrophyKeyRows(int key_state) {
     }
 }
 
-void TrophiesTab() {
-    int key_state = 0;
-    std::string title;
-    const auto list = TlgTrophy::List(&key_state, &title);
-    if (!list.empty()) {
-        int done = 0;
-        for (const auto& e : list) done += e.unlocked_at != 0;
-        ImGui::Text(TR("%d of %d trophies unlocked"), done, int(list.size()));
-        ImGui::ProgressBar(float(done) / float(list.size()), ImVec2(-1, 0), "");
-    }
+// One table of trophies (icon | dot, name, detail, unlock time).
+void TrophyTable(const char* id, const std::vector<TlgTrophy::Entry>& list) {
     const float icon = 48.0f * base_scale;
-    if (!list.empty() && ImGui::BeginTable("##trophies", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
+    if (!list.empty() && ImGui::BeginTable(id, 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
         ImGui::TableSetupColumn("##icon", ImGuiTableColumnFlags_WidthFixed, icon);
         ImGui::TableSetupColumn("##text", ImGuiTableColumnFlags_WidthStretch);
         for (const auto& e : list) {
@@ -2049,9 +2055,12 @@ void TrophiesTab() {
             } else {
                 ImGui::TextUnformatted(name.c_str());
             }
-            if (!e.detail.empty() && !secret) {
+            const std::string detail = e.id == TlgTrophy::Mischief
+                                           ? std::string(TR("Put three things on Trico while he sleeps, and let them stay there."))
+                                           : e.detail;
+            if (!detail.empty() && !secret) {
                 ImGui::PushTextWrapPos(0.0f);
-                ImGui::TextDisabled("%s", e.detail.c_str());
+                ImGui::TextDisabled("%s", detail.c_str());
                 ImGui::PopTextWrapPos();
             }
             if (!locked) {
@@ -2062,6 +2071,28 @@ void TrophiesTab() {
             }
         }
         ImGui::EndTable();
+    }
+}
+
+void TrophiesTab() {
+    int key_state = 0;
+    std::string title;
+    const auto list = TlgTrophy::List(&key_state, &title);
+    if (!list.empty()) {
+        int done = 0;
+        for (const auto& e : list) done += e.unlocked_at != 0;
+        ImGui::Text(TR("%d of %d trophies unlocked"), done, int(list.size()));
+        ImGui::ProgressBar(float(done) / float(list.size()), ImVec2(-1, 0), "");
+    }
+    TrophyTable("##trophies", list);
+    // The restored trophies: shown while their switch is on, or once unlocked. Not in the count above.
+    auto extras = TlgTrophy::ListExtra();
+    std::erase_if(extras, [](const TlgTrophy::Entry& e) {
+        return e.id == TlgTrophy::Mischief && !TlgSettings::Get().mod_mischief && !e.unlocked_at;
+    });
+    if (!extras.empty()) {
+        ImGui::SeparatorText(TR("Restored (cut from the game)"));
+        TrophyTable("##trophies_restored", extras);
     }
     if (BeginRows("##trophy_rows")) {
         CheckRow(TR("Pop-up and sound on unlock"), TlgSettings::Get().trophy_popup,
@@ -2714,6 +2745,69 @@ void FpsCounter() {
     ImGui::SetWindowFontScale(s.overlay_scale / 100.0f);
     ImGui::TextUnformatted(text.c_str());
     ImGui::End();
+}
+
+// tlg: Extras > Trust meter (tlg.ini trust_meter: 0 off, 1 always, 2 only in the pause menu). Bottom
+// left: the barrel-and-paw icon, "Trust" and 16 steps, the game's own trust level (TlgFun::TrustLevel,
+// from GetTrustLevel in the game's Lua).
+bool TrustMeterOn() {
+    return TlgSettings::Get().trust_meter.load() != 0 && TlgFun::TrustLevel() > 0;
+}
+
+void TrustMeter() {
+    static ImTextureData* icon_tex = nullptr;
+    static bool icon_tried = false;
+    if (!icon_tried) {
+        icon_tried = true;
+        TlgPng::Image image;
+        if (TlgPng::DecodeRgba(TlgExtraIcons::TrustPng, sizeof(TlgExtraIcons::TrustPng), image) && !image.rgba.empty()) {
+            icon_tex = IM_NEW(ImTextureData)();
+            icon_tex->Create(ImTextureFormat_RGBA32, image.width, image.height);
+            std::memcpy(icon_tex->GetPixels(), image.rgba.data(), image.rgba.size());
+            ImGui::RegisterUserTexture(icon_tex);
+        }
+    }
+    constexpr int steps = 16;
+    const int level = std::clamp(TlgFun::TrustLevel(), 0, steps);
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    const float k = viewport->WorkSize.y / 720.0f;
+    ImDrawList* draw = ImGui::GetForegroundDrawList();
+    ImFont* font = ImGui::GetFont();
+    const float icon = 34 * k, pad = 8 * k, small = 13 * k, pip_w = 7 * k, pip_h = 9 * k, gap = 2.5f * k;
+    const float bar_w = steps * pip_w + (steps - 1) * gap;
+    const float box_w = pad * 3 + icon + bar_w;
+    const float box_h = pad * 2 + icon;
+    float bottom = viewport->WorkPos.y + viewport->WorkSize.y - 24 * k;
+    // Above the FPS counter when it sits in this corner.
+    if (const ImGuiWindow* w = ImGui::FindWindowByName("##fps");
+        w && (w->Active || w->WasActive) && w->Pos.x < viewport->WorkPos.x + box_w + 24 * k &&
+        w->Pos.y > viewport->WorkPos.y + viewport->WorkSize.y * 0.5f) {
+        bottom = std::min(bottom, w->Pos.y - 8 * k);
+    }
+    const ImVec2 a(viewport->WorkPos.x + 24 * k, bottom - box_h);
+    const ImVec2 b(a.x + box_w, bottom);
+    const ImU32 gold = ImGui::GetColorU32(ImVec4(0.95f, 0.78f, 0.42f, 1.0f));
+    draw->AddRectFilled(a, b, ImGui::GetColorU32(ImVec4(0.07f, 0.07f, 0.08f, 0.72f)), 10 * k);
+    const ImVec2 ia(a.x + pad, a.y + pad);
+    if (icon_tex) {
+        draw->AddImage(icon_tex->GetTexRef(), ia, ImVec2(ia.x + icon, ia.y + icon));
+    }
+    const float tx = ia.x + icon + pad;
+    char number[16];
+    std::snprintf(number, sizeof(number), "%d / %d", level, steps);
+    draw->AddText(font, small, ImVec2(tx, ia.y + 1 * k), ImGui::GetColorU32(ImVec4(0.94f, 0.92f, 0.87f, 1)), TR("Trust"));
+    const float num_w = font->CalcTextSizeA(small, FLT_MAX, 0, number).x;
+    draw->AddText(font, small, ImVec2(tx + bar_w - num_w, ia.y + 1 * k), gold, number);
+    const float py = ia.y + icon - pip_h - 1 * k;
+    for (int i = 0; i < steps; ++i) {
+        const ImVec2 p(tx + i * (pip_w + gap), py);
+        if (i < level) {
+            draw->AddRectFilled(p, ImVec2(p.x + pip_w, p.y + pip_h), gold, 2 * k);
+        } else {
+            draw->AddRect(p, ImVec2(p.x + pip_w, p.y + pip_h), ImGui::GetColorU32(ImVec4(0.6f, 0.58f, 0.55f, 0.6f)),
+                          2 * k, 0, 1.0f * k);
+        }
+    }
 }
 
 std::string notice_text;
@@ -3601,7 +3695,7 @@ bool Visible() {
                            message_active || progress_on || now < progress_until || now < toast_until || AaLabelOn() ||
                            NoticeActive() || quit_hold_start != 0 || pause_menu_open ||
                            choice_retiring || s.show_fps || move_bar_open ||
-                           TlgFun::PhotoModeOn() || TrophyToastOn());
+                           TlgFun::PhotoModeOn() || TrophyToastOn() || TrustMeterOn());
 }
 
 void SetGameButtons(u32 buttons) {
@@ -3790,6 +3884,10 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
     }
     if (TrophyToastOn() && !loading && !TlgFun::PhotoModeOn()) {
         TrophyToastBox();
+    }
+    if (TrustMeterOn() && !menu_open && !loading && !TlgFun::PhotoModeOn() &&
+        (pause_menu_open || TlgSettings::Get().trust_meter.load() == 1)) {
+        TrustMeter();
     }
     PhotoPadSync();
     if (TlgFun::PhotoModeOn() && !menu_open && !loading && !photo_help_hidden) {

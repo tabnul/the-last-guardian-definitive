@@ -22,6 +22,9 @@ see [Cut and hidden content](#cut-and-hidden-content) and the [full guide](docs/
 > **Work in progress:** we are bringing back much more that the developers cut, or that the game
 > keeps locked behind its trophies. New finds arrive with each release.
 
+> **Playable from start to end:** you can play the whole game through at any frame rate, up to
+> 120 FPS and beyond.
+
 No game files are included. You need your own copy, dumped from your own PS4.
 
 **Contents:** [Features](#features) · [Get started](#get-started) · [Graphics](#graphics) · [Photo mode](#photo-mode) ·
@@ -52,6 +55,12 @@ No game files are included. You need your own copy, dumped from your own PS4.
   game files. A pop-up with our own chime is optional (off by default). Trophy names need your
   PS4 trophy key (32 hex digits) in the launcher or the menu; the port does not include it, so
   without the key the trophies are numbered.
+- **[Restored trophy](docs/extras.md#restored-trophy-mischief):** a 25th trophy the developers cut
+  before release, with their own rule: put three things on Trico while he sleeps. It sits in its
+  own section and does not count toward the 24. Optional, off by default.
+- **[Trust meter](docs/extras.md#trust-meter):** shows how much Trico trusts the boy, the game's
+  own value that grows chapter by chapter. Bottom left, always or only in the pause menu. Optional,
+  off by default.
 - **[Trico Tricks](docs/extras.md#trico-tricks-make-trico-move):** 49 of Trico's own moves on a bar (**F12**) in coloured
   groups, with your own favourites, the poses of the game's press shots and E3 demos, and the
   throw-up animation the developers sealed.
@@ -93,7 +102,9 @@ No game files are included. You need your own copy, dumped from your own PS4.
 - **Trico's toilet:** he goes right away, in front of you.
 - **All treasures:** unlocks every treasure (the boy's outfits, Trico's feathers) and the
   Treasures entry in the options menu, with the developers' own unlock. Off by default. It is
-  stored in your save, so your saves are backed up before the first unlock.
+  stored in your save, so your saves are backed up before the first unlock. The
+  [Fine Featherpainter](docs/extras.md#the-fine-featherpainter) treasure works too: keep spraying,
+  the colour builds up slowly.
 - **Cut narrator hints:** the 23 narrator hints the developers cut in September 2016. When you
   seem stuck, the narrator helps again, where they first placed his lines. Off by default: they
   give puzzle solutions away.
@@ -180,6 +191,10 @@ Each setting shows what the game originally used and what we recommend.
   between each pair of real ones, and works with any upscaler setting, the game's own (Built-in)
   included. It needs a game frame rate above 30, so it is off at 30 FPS. Off by default.
 - **Frame rate:** 30 (as on PS4), 60 or unlocked. On an RTX 5090, unlocked runs at about 90-120 FPS.
+  The frame rate limit in the port's menu caps it at 30, 60, 90, 120 or 240 (or Unlimited); 90 and
+  up only matter in the unlocked mode. A few scenes always drop to 30 FPS for a moment to fix a game
+  bug (the falling and collapsing bridges, Trico's jump down from the last pillar in the Condor Clash
+  stage); no limit setting overrules that.
 - **Steam Deck (experimental):** a graphics preset in the launcher, next to Stock and
   Recommended, sets the game up for a Steam Deck: 1280x800, 30 FPS, no upscaling, frame
   generation off, and every graphics setting at Stock (as on PS4). It is new and still being tuned: tell us how it runs.

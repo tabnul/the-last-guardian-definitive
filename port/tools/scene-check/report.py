@@ -71,7 +71,7 @@ def spark(series):
         pts = [(pad + i * step, h - pad - (s[0] - lo) / max(hi - lo, 1) * (h - 2 * pad)) for i, s in enumerate(ss)]
         out.append(f'<polyline class="s{n}" points="' + " ".join(f"{x:.1f},{y:.1f}" for x, y in pts) + '"/>')
         out += [f'<circle cx="{x:.1f}" cy="{y:.1f}" r="5" class="hit"><title>{E(run)}, second {i + 1}: {s[0]:.0f} FPS, '
-                f'worst frame {s[1]:.0f} ms, {s[2]} compiles</title></circle>' for i, ((x, y), s) in enumerate(zip(pts, ss))]
+                f'worst frame {s[1]:.0f} ms, {"-" if s[2] is None else s[2]} compiles</title></circle>' for i, ((x, y), s) in enumerate(zip(pts, ss))]
     return (f'<svg class="spark" viewBox="0 0 {w} {h}" width="{w}" height="{h}" role="img" aria-label="FPS per second">'
             f'<line class="base" x1="0" y1="{h - pad}" x2="{w}" y2="{h - pad}"/>{"".join(out)}</svg>')
 

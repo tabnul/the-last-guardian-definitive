@@ -50,6 +50,7 @@
 #include "native/native_vkb.h"
 #include "native/native_vkb_stream.h"
 #include "native/native_vkb_upload.h"
+#include "native/native_vkb_xbox_pad.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_host_import.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_instance.h"
 
@@ -67,6 +68,7 @@ void* runtime_low_map(size_t size, int prot);
 namespace Core::Vkb {
 void BumpBufferEpoch(); ///< note 46: an A1 memo answer may have changed (definitions below)
 void BumpViewEpoch();
+void BumpSwapEpoch(); ///< button icons (below)
 
 /// API contract census (documents/tlg/native plan/engine/api-contract.md, step C8; debug, TLG_VKB_CONTRACT_CENSUS=1): counts of the engine values the contract rows
 /// depend on (sampler descriptions, texture and view formats, clear formats, alpha to coverage, depth bias, a texture copied into and then rewritten by the CPU)
@@ -225,6 +227,8 @@ struct Image {
     bool size_tried{};  ///< guest_bytes derived from the description once (note 84)
     bool gpu_written{}; ///< a render target or UAV: its contents live in our image only (the engine's memory under it is stale), never uploaded from a file read
     vk::ImageLayout layout{vk::ImageLayout::eUndefined}; ///< after its upload (V2b); render targets stay undefined until V4 writes them
+    u64 pad_key{}; ///< button icons (native_vkb_xbox_pad.h): the key of its top level when it holds one of the game's pad pictures, else 0
+    u32 contents_serial{}; ///< button icons: moves at every new top level, so a key hashed from older contents is not stored over a newer one
     bool mutable_format{true}; ///< R5 test TLG_VKB_TARGETS_FIXED=1: false for color render targets made without MUTABLE_FORMAT (views in its own format only)
 };
 /// R5 bound test (TLG_VKB_TARGETS_FIXED=1, wrong picture where a target is read in another format): color render targets (not UAVs) are made without MUTABLE_FORMAT /
@@ -1135,6 +1139,43 @@ in_place:
 constexpr u32 UsageDynamic = 2, UsageStaging = 3;
 std::atomic<u64> c_upload_wanted{0}, c_upload_done{0};
 void FillReadersCheck(u64 address, u64 size, int what); // note 49/51 census, below
+/// Button icons (native_vkb_xbox_pad.h): texture `id` got new contents in its top level (from the engine's memory, or `payload` of a file read); its pad key follows
+/// them. Only textures that can be a game pad picture are looked at (outside the lock).
+void NoteContents(u64 id, std::span<const u8> payload) {
+    bool candidate = false, guest_memory = false;
+    u32 serial = 0;
+    {
+        std::scoped_lock lock{mutex};
+        const auto it = images.find(id);
+        if (it == images.end()) {
+            return;
+        }
+        Image& img = it->second;
+        serial = ++img.contents_serial;
+        candidate = XboxPad::Candidate(img.format, img.type == vk::ImageType::e2D, img.layers);
+        guest_memory = img.address != 0 && !A18::IsPhantom(img.address);
+        if (!candidate && img.pad_key == 0) {
+            return;
+        }
+    }
+    const u64 key = candidate ? XboxPad::Key(Upload::TopLevel(id, payload, guest_memory)) : 0;
+    bool keyed = false;
+    {
+        std::scoped_lock lock{mutex};
+        const auto it = images.find(id);
+        // two threads can bring contents of one texture at once (the upload at its creation, a file read): only the newest contents set the key
+        if (it == images.end() || it->second.contents_serial != serial || it->second.pad_key == key) {
+            return;
+        }
+        it->second.pad_key = key;
+        keyed = key != 0;
+        BumpSwapEpoch(); // a lookup answer of this texture may change
+    }
+    if (keyed) {
+        XboxPad::NoteKeyed(key);
+    }
+}
+
 bool UploadContents(u64 id, bool fresh) {
     vk::Image image{};
     vk::Format format{};
@@ -1156,6 +1197,7 @@ bool UploadContents(u64 id, bool fresh) {
     c_upload_wanted.fetch_add(1, std::memory_order_relaxed);
     if (Upload::TextureContents(id, image, format, mips, layers, layout)) {
         c_upload_done.fetch_add(1, std::memory_order_relaxed);
+        NoteContents(id, {});
         return true;
     }
     return false;
@@ -2595,6 +2637,9 @@ void ObjectsTick() {
             watch_cursor = it == watched.end() ? 0 : it->first;
         }
     }
+    if (XboxPad::Tick(*instance)) {
+        BumpSwapEpoch(); // button icons switched: the lookup answers of keyed textures change
+    }
     Upload::Submit();
     PublishObjects();
 }
@@ -2647,6 +2692,15 @@ void BumpViewEpoch() {
 }
 u64 ViewEpoch() {
     return g_view_epoch.load(std::memory_order_acquire);
+}
+std::atomic<u64> g_swap_epoch{0};
+/// button icons: a lookup answer by view id changes (the bind memo and the draw rows' caches look again)
+void BumpSwapEpoch() {
+    g_swap_epoch.fetch_add(1, std::memory_order_release);
+    BumpViewEpoch();
+}
+u64 SwapEpoch() {
+    return g_swap_epoch.load(std::memory_order_acquire);
 }
 /// note 45: time in our object lookups (views, buffers, samplers, attachments), by lookup kind, on any thread
 std::atomic<u64> g_lookup_ns[4]{}, g_lookup_n[4]{};
@@ -2795,6 +2849,13 @@ bool ViewForComputeLookup(u64 view_id, vk::ImageViewType want, vk::CommandBuffer
     if (i == images.end()) {
         return false;
     }
+    if (i->second.pad_key != 0 && XboxPad::Active()) { // button icons: our picture in place of the game's pad picture (native_vkb_xbox_pad.h)
+        if (const vk::ImageView ours = XboxPad::View(i->second.pad_key, v->second.texture_id, want, v->second.format, v->second.components, v->second.range,
+                                                     i->second.mips, image)) {
+            out = ours;
+            return true;
+        }
+    }
     if (image != nullptr) {
         *image = i->second.image;
     }
@@ -2902,6 +2963,14 @@ bool CopyTexture(u64 destination_id, u32 destination_sub, u64 source_id, u32 sou
     const vk::ImageCopy region{.srcSubresource = {aspect, from_mip, volume ? 0u : from_layer, 1},
                                .dstSubresource = {aspect, to_mip, volume ? 0u : to_layer, 1},
                                .extent = a};
+    if (to_mip == 0 && to_layer == 0) { // button icons: the top level now holds the source's whole subresource (a == b; its key only when that is the source's top too)
+        ++to.contents_serial;
+        const u64 key = from_mip == 0 && from_layer == 0 ? from.pad_key : 0;
+        if (to.pad_key != key) {
+            to.pad_key = key;
+            BumpSwapEpoch();
+        }
+    }
     lock.unlock(); // (no job is made under this module's lock: the recording thread's tick takes it)
     if (ContractCensusOn()) {
         std::scoped_lock census_lock{contract_mutex};
@@ -4114,6 +4183,9 @@ static void UploadCpuWritten(u64 texture_id, u32 subresource, std::span<const u8
             (!payload.empty() && !phantom && Upload::TextureContentsInStream(texture_id, image, format, mips, layers, subresource))) {
             c_reupload_done.fetch_add(1, std::memory_order_relaxed);
             c_reupload_in_stream.fetch_add(1, std::memory_order_relaxed);
+            if (subresource == ~0u || subresource == 0) {
+                NoteContents(texture_id, payload);
+            }
             return;
         }
     }
@@ -4123,6 +4195,9 @@ static void UploadCpuWritten(u64 texture_id, u32 subresource, std::span<const u8
     }
     if (Upload::TextureContents(texture_id, image, format, mips, layers, layout, subresource)) {
         c_reupload_done.fetch_add(1, std::memory_order_relaxed);
+        if (subresource == ~0u || subresource == 0) {
+            NoteContents(texture_id, {});
+        }
     }
 }
 
@@ -4435,6 +4510,11 @@ void TextureMoved(u64 new_id, u64 old_id, u32 first_mip) {
         bytes += static_cast<u64>(e.width) * e.height * e.depth * layers * TexelBytes(to.format);
     }
     const vk::Image src = from.image, dst = to.image;
+    ++d->second.contents_serial;
+    if (const u64 key = first_mip == 0 && !regions.empty() ? from.pad_key : 0; d->second.pad_key != key) { // button icons: a whole move carries the key
+        d->second.pad_key = key;
+        BumpSwapEpoch();
+    }
     lock.unlock(); // (no job is made under this module's lock: the recording thread's tick takes it)
     if (regions.empty()) {
         c_moved_mismatch.fetch_add(1, std::memory_order_relaxed);
@@ -4959,7 +5039,7 @@ nlohmann::json ObjectsReport() {
                           {"in_place_imported_mb", host_import ? host_import->ImportedBytes() >> 20 : 0},
                           {"in_place_failed_chunks", host_import ? host_import->FailedChunks() : 0},
                           {"gpu_pool", {{"on", host_import ? host_import->OnGpuPool() : false}, {"mb", VkbVulkan::GpuPool::Bytes() >> 20}, {"reason", VkbVulkan::GpuPool::Reason()},
-                                        {"exec_dropped", VkbVulkan::GpuPool::ExecDropped()}}},
+                                        {"exec_dropped", VkbVulkan::GpuPool::ExecDropped()}, {"a18_arena_is_ours", static_cast<bool>(VkbVulkan::GpuPool::ArenaMemory())}}},
                           {"objects_before_the_device", c_too_early.load()},
                           {"deletes_of_objects_with_no_vulkan_object", c_deleted_unknown.load()},
                           {"contents_wanted", c_upload_wanted.load()},
@@ -4973,6 +5053,7 @@ nlohmann::json ObjectsReport() {
                                               {"cpu_write_kb", c_cpu_write_bytes.load() >> 10}}},
                           {"other_view_types", {{"made", c_other_views.load()}, {"refused", c_other_view_refused.load()}, {"refused_pairs", refused}}},
                           {"cube_bindings_as_array", c_cube_as_array.load()},
+                          {"xbox_pad", XboxPad::Report()},
                           {"display", {{"presented_from_our_image", c_display_found.load()}, {"no_image_at_the_display_buffer", c_display_missed.load()},
                                        {"never_drawn_into", c_display_not_general.load()}}},
                           {"attachments", {{"format_views_made", c_attach_views.load()}, {"refused", c_attach_refused.load()}}},

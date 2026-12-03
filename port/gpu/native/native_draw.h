@@ -127,7 +127,8 @@ u64 EngineDevice();
 u64 NextSeq();
 
 void SetImageBase(VAddr base);
-/// Load address of the game's main module (0 until known).
+/// Load address of the game's main module (0 until known). It becomes known only when the new engine installs its hooks (TLG_VKB=1);
+/// under the normal renderer it stays 0, so code that reads the game's globals (reports of the debug server) must check it first.
 VAddr ImageBase();
 /// Phase 0b: is the compute program (code address >> 8, the figure the dispatch census lists) the game shader `file` / `entry` (the table of /stats `shader_names`)?
 [[nodiscard]] bool IsShaderEntry(u64 program, const char* file, const char* entry);

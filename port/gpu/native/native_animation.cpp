@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Engine ownership plan A12: see native_animation.h. Written from the engine's code read in Ghidra (no decompiler output copied).
 
-#include <intrin.h>
+#include "native/native_intrin.h"
 
 #include <array>
 #include <atomic>
@@ -46,6 +46,12 @@ u64 Virtual(u64 object, u64 offset) {
 }
 bool LegacyOn() {
     static const bool on = [] { const char* e = std::getenv("TLG_LEGACY_ENGINE_ANIMATION"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
+
+/// TLG_LEGACY_ENGINE_CALL_ARGS=1: the two key blends called with the first key only (the state before 2026-12-03, issue 188).
+bool OldCallArgs() {
+    static const bool on = [] { const char* e = std::getenv("TLG_LEGACY_ENGINE_CALL_ARGS"); return e != nullptr && e[0] == '1'; }();
     return on;
 }
 
@@ -1956,8 +1962,13 @@ void ReadQuat(u64 clip, float t, u64 out) {
         return;
     }
     const auto [a, b] = FindKeys(clip, t);
-    (void)b;
-    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, float)>(Global(0x01cc0fc0))(out, clip, a.at, t);
+    // The blend reads both keys (the second for a linear or cubic key), as the engine's own call site passes them.
+    // LEGACY(TLG_LEGACY_ENGINE_CALL_ARGS): =1 passes only the first (the callee then reads whatever the fourth register holds).
+    if (OldCallArgs()) {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, float)>(Global(0x01cc0fc0))(out, clip, a.at, t);
+    } else {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, float)>(Global(0x01cc0fc0))(out, clip, a.at, b.at, t);
+    }
 }
 u64 ReadColor(u64 clip, float t) {
     const u32 count = R<u32>(clip + 0x58);
@@ -1968,8 +1979,11 @@ u64 ReadColor(u64 clip, float t) {
         return R<u64>(R<u64>(clip + 0x50) + 8 * *i);
     }
     const auto [a, b] = FindKeys(clip, t);
-    (void)b;
-    return reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, float)>(Global(0x01cc1db0))(clip, a.at, t);
+    // The colour blend reads both keys, as the engine's own call site passes them. LEGACY(TLG_LEGACY_ENGINE_CALL_ARGS): =1 passes only the first.
+    if (OldCallArgs()) {
+        return reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, float)>(Global(0x01cc1db0))(clip, a.at, t);
+    }
+    return reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, float)>(Global(0x01cc1db0))(clip, a.at, b.at, t);
 }
 void ClipReadBegin(u64 clip) {
     CallA(ReaderLock, clip + 0x4c);
