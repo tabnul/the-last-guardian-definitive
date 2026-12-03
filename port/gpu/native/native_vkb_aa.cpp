@@ -262,6 +262,12 @@ const char* KindName(Kind k) {
     return k == Kind::Fsr3 ? "FSR 3.1" : k == Kind::Dlaa ? "DLAA" : k == Kind::Fsr4 ? "FSR 4" : k == Kind::Taa ? "TAA" : "off";
 }
 
+/// TLG_VKB_AA_OTHER_OFF=1: a menu choice the engine has no AA for runs without AA (the behaviour before the hand-over)
+bool OtherChoiceOff() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_AA_OTHER_OFF"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
+
 /// A menu choice to the engine's AA, the rules of Resolve
 Kind MenuKind(int code, const VkbVulkan::Instance& inst) {
     switch (code) {
@@ -277,8 +283,16 @@ Kind MenuKind(int code, const VkbVulkan::Instance& inst) {
         return TaaSwitch() ? Kind::Taa : HandOver(From::Choice, inst, "TAA was chosen, but the new engine has no TAA yet (TLG_VKB_TAA=0)", true);
     case TlgSettings::UpscalerFsr3:
         return Kind::Fsr3;
-    default:
+    case TlgSettings::UpscalerOff:
         return Kind::Off;
+    default:
+        // a choice the new engine has no AA for (XeSS, or a code added later) is handed over like TAA: "the game is never left without AA"
+        // (pull request 51). TLG_VKB_AA_OTHER_OFF=1: such a choice runs without AA, as before.
+        if (OtherChoiceOff()) {
+            return Kind::Off;
+        }
+        const std::string name = code == TlgSettings::UpscalerXess ? std::string("XeSS") : fmt::format("anti-aliasing choice {}", code);
+        return HandOver(From::Choice, inst, fmt::format("{} was chosen, but the new engine has no {} yet", name, name), true);
     }
 }
 
