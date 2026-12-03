@@ -214,6 +214,14 @@ def link(game, out, module_names=DEFAULT_MODULES):
             bindings.append((index, found[0], found[1]))
         else:
             unresolved.append(names[index])
+    # tlg: a correct libc.prx exports every libc function the eboot imports (0 left on the tested
+    # 1.03 dumps). A gap means the player's libc.prx is another version (#125: a patch folder copied
+    # over the base game) and the game stops at the first call. Compared with the player's own files only.
+    # Only '#libc': one libSceLibcInternal import is left to the host runtime on a good dump too.
+    libc_gaps = sorted(n for n in unresolved if n.endswith('#libc'))
+    if libc_gaps and 'libc.prx' in module_names:
+        raise SystemExit(f'GAME FILE: sce_module/libc.prx lacks {len(libc_gaps)} function(s) the game needs: '
+                         + ', '.join(libc_gaps[:5]))
 
     main_tls = next((p for p in main['ph'] if p['type'] == 7), None)
     main_tls_values = (main_tls['vaddr'], main_tls['filesz'], main_tls['memsz'], main_tls['align']) if main_tls else (0, 0, 0, 0)
