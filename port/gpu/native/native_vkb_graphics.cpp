@@ -3316,6 +3316,9 @@ bool LeanAppend(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kin
     if (aa && (!aa_lean || (v.has_ps && v.ps.info && v.ps.info->pgm_hash == Core::Vkb::Aa::MotionPassPs) || (v.vs.info && v.vs.info->pgm_hash == Core::Vkb::Aa::SmaaVs))) {
         return false;
     }
+    if (v.has_ps && v.ps.info && v.ps.info->pgm_hash == Core::Vkb::Aa::UpscalePs && Core::Vkb::Aa::UpscaleSession()) [[unlikely]] {
+        return false; // issue 188: the game's enlarge pass goes through DrawJob::Run, where the AA may upscale in its place
+    }
     const u64 serial = t_batch->serial;
     // step E bound, kill experiment only (TLG_VKB_TEST_LEAN_FREE=1, the picture is wrong): the draw reuses the previous draw's row and index buffer (no row, no lookups)
     static const bool lean_free = [] { const char* e = std::getenv("TLG_VKB_TEST_LEAN_FREE"); return e != nullptr && e[0] == '1'; }();
@@ -3502,7 +3505,8 @@ bool BatchOn() {
 }
 /// The draw job of a record-mode indexed draw joins the open batch (false: it goes alone)
 bool JoinBatch(DrawJob& job) {
-    if ((job.kind != 0 && (job.kind != 2 || !job.args_buffer)) || !job.dump_views.empty() || job.debug_id != 0 || job.vs_hash == Core::Vkb::Aa::SmaaVs || !job.index_buffer) {
+    if ((job.kind != 0 && (job.kind != 2 || !job.args_buffer)) || !job.dump_views.empty() || job.debug_id != 0 || job.vs_hash == Core::Vkb::Aa::SmaaVs || !job.index_buffer ||
+        (job.ps_hash == Core::Vkb::Aa::UpscalePs && Core::Vkb::Aa::UpscaleSession())) {
         return false;
     }
     if (t_batch && !(t_batch->pass == job.pass)) {
@@ -3573,6 +3577,28 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
             images.push_back(vk::Image{reinterpret_cast<VkImage>(u.handle)});
         }
         Core::Vkb::Aa::NoteMotionPass(std::span<const vk::Image>{images.data(), images.size()}, pass.color_count, pass.depth ? true : false);
+    }
+    if (ps_hash == Core::Vkb::Aa::UpscalePs && pass.color_count == 1 && !attachment_uses.empty() && Core::Vkb::Aa::UpscaleSession()) [[unlikely]] {
+        // issue 188: the game's enlarge pass (render size -> output); its input is the one image it reads. The chosen AA may upscale into its target instead
+        // (their OnEngineDraw / RunEngineUpscale: the draw is then not made)
+        // the images the draw reads (its target aside): the plain enlargement reads exactly one; with more, no input is handed over and RunUpscale counts
+        // the draw as unusable (the game's pass draws)
+        u64 input = 0;
+        u32 inputs = 0;
+        for (const Stream::Use& u : uses) {
+            vk::Format f{};
+            u32 iw = 0, ih = 0;
+            bool is_depth = false;
+            if (!u.write && u.handle != attachment_uses[0].handle && u.handle != input &&
+                Core::Vkb::ImageFacts(vk::Image{reinterpret_cast<VkImage>(u.handle)}, f, iw, ih, is_depth)) {
+                input = u.handle;
+                ++inputs;
+            }
+        }
+        const vk::Image read{reinterpret_cast<VkImage>(inputs == 1 ? input : 0)};
+        if (Core::Vkb::Aa::RunUpscale(cmd, read, vk::Image{reinterpret_cast<VkImage>(attachment_uses[0].handle)})) {
+            return;
+        }
     }
     if (Stream::UsePass(cmd, pass, std::span<const Stream::Use>{attachment_uses.data(), attachment_uses.size()})) {
         c_new_passes.fetch_add(1, std::memory_order_relaxed);

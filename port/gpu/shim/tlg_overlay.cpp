@@ -699,6 +699,13 @@ void ImageTab() {
                 if (method_upscalers[i] == upscaler) method = i;
             }
         }
+        // VKB (issue 188): the backend upscales too (native_vkb_aa.h UpscalePs), so the method and quality rows are usable under it; TLG_VKB_UPSCALE=0
+        // (the old way: the launcher draws at the output size) keeps them greyed
+        static const bool backend_upscale = BackendRuns() && [] {
+            const char* e = std::getenv("TLG_VKB_UPSCALE");
+            return e == nullptr || e[0] != '0';
+        }();
+        if (backend_upscale) EndTheirs();
         Row(TR("Upscale method"));
         if (ImGui::BeginCombo("##value", method_labels[method])) {
             for (int i = 0; i < MethodCount; ++i) {
@@ -761,6 +768,7 @@ void ImageTab() {
         ImGui::EndDisabled();
         Help(quality_help.c_str());
         ImGui::PopID();
+        if (backend_upscale) BeginTheirs();
         // Off: no anti-aliasing at all (the game's SMAA cleared too, user 2026-11-22); Game's own:
         // the game's SMAA only. Both are upscaler Off, told apart by game_smaa.
         static const char* const aa_labels[] = {TR("Off"), TR("Game's own (SMAA)"), "DLAA (NVIDIA)", "FSR 3.1",
@@ -770,8 +778,8 @@ void ImageTab() {
         constexpr int aa_count = int(std::size(aa_values));
         constexpr int aa_game = 1;
         // An upscaler as the method: the row shows Off, greyed out (user, 2026-11-10).
-        // VKB: the backend has no upscaling (always native size) but switches its AA live (native_vkb_aa.cpp FollowMenu), so this row stays usable
-        // under it while the rest of the block is greyed (TLG_VKB_AA_LIVE=0: greyed as before)
+        // VKB: the backend switches its AA live (native_vkb_aa.cpp FollowMenu), so this row stays usable under it while the rest of the block is greyed
+        // (TLG_VKB_AA_LIVE=0: greyed as before); with an upscale method it switches the upscaler live (issue 188)
         static const bool backend_aa_live = BackendRuns() && [] {
             const char* e = std::getenv("TLG_VKB_AA_LIVE"); // the rule of DlssGlue::LiveAaSwitch
             return e == nullptr || e[0] != '0';

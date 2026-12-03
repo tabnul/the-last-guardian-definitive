@@ -70,6 +70,19 @@ void UseFrameState(const FrameState* state);
 [[nodiscard]] std::array<float, 2> OnCombineQueued();
 [[nodiscard]] nlohmann::json Report();
 
+/// Issue 188 (render resolution): the launcher's Quality row makes the game draw its scene and post-processing at a smaller size (TLG_RENDER_RESOLUTION, below
+/// TLG_RESOLUTION_PATCH on both sides) and enlarge the finished frame with its own pass (this pixel shader, the normal renderer's "PS_Upscale"). With DLSS, FSR 3.1 or
+/// FSR 4 chosen, the AA then does not run at the combine; it takes the place of that pass, as the normal renderer's engine upscale: the finished frame, the game's
+/// motion vectors and depth are upscaled into the pass's target. With the AA off (Upscale method "Built-in") or TAA (native size only, as theirs), the game's own
+/// pass enlarges. Supersampling (a render size above the output) needs nothing here: the game's pass shrinks the larger frame. Switch TLG_VKB_UPSCALE=0: the
+/// old way (the launcher draws at the output size under the new engine; the engine never upscales)
+constexpr u64 UpscalePs = 0xf5fe28e2;
+/// Render size below the output size (both sides) and the switch on: the game's enlarge pass goes through DrawJob::Run (no batch), which asks RunUpscale
+[[nodiscard]] bool UpscaleSession();
+/// Recording thread, recording lock held, in the game's enlarge draw before its pass begins: `input` is the image the draw samples, `target` its colour target.
+/// True: the chosen AA upscaled this frame into `target` and the draw is not made (counted: upscale.draws_replaced); false: the game's own pass draws
+bool RunUpscale(vk::CommandBuffer cmd, vk::Image input, vk::Image target);
+
 /// F2: what frame generation reads of the newest frame the AA ran on: the scene depth and the motion in render pixels (previous - current). False: nothing new.
 struct FgInputs {
     vk::Image depth{}, motion{};
