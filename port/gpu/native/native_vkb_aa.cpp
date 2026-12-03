@@ -1364,9 +1364,10 @@ copy_back:
     cmd.blitImage(vk::Image{result}, vk::ImageLayout::eGeneral, s.image, vk::ImageLayout::eGeneral, region, vk::Filter::eNearest);
     Barrier(cmd);
     c_runs.fetch_add(1, std::memory_order_relaxed);
-    // one sharpener per frame, as the normal renderer's AA step: this frame was sharpened here, so the presenter runs no CAS on it (vkb_postfx.h).
-    // TLG_VKB_CAS=0: not marked (the presenter has no CAS then; the old behaviour)
-    if (Core::Vkb::PostFx::CasSwitch()) {
+    // one sharpener per frame, as the normal renderer's AA step: a frame sharpened here gets no CAS in the presenter (vkb_postfx.h). Sharpened here: the
+    // player's setting drives the passes above, or (TLG_VKB_PICTURE_SETTINGS without s, or no RCAS pipeline) FSR 3.1 / FSR 4 / DLAA use their own at the
+    // fixed strength; TAA has none of its own, so then the presenter's CAS sharpens. TLG_VKB_CAS=0: not marked (no CAS then; the old behaviour)
+    if (Core::Vkb::PostFx::CasSwitch() && (setting_sharpen || (Chosen() != Kind::Taa && own > 0.0f))) {
         TlgSettings::MarkAaSharpened(AaName());
     }
 }
