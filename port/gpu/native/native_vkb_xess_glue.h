@@ -28,9 +28,10 @@ void DeviceExtensionsRefused(const std::string& why);
 void* AppendDeviceFeatures(vk::Instance instance, vk::PhysicalDevice physical, void* features2);
 void Initialize(vk::Instance instance, vk::PhysicalDevice physical, vk::Device device);
 /// XeSS at the render size (native AA): a context made on first use or a size change (`device` idles first), then run into `output`. The inputs are in
-/// GENERAL and are left in GENERAL (XeSS reads them in SHADER_READ_ONLY_OPTIMAL: moved there and back here); the output is in GENERAL. False: failed.
+/// GENERAL and are left in GENERAL (XeSS reads them in SHADER_READ_ONLY_OPTIMAL: moved there and back here); the output is in GENERAL. False: failed,
+/// `why` says which step.
 bool Run(vk::Device device, vk::CommandBuffer cmd, const Image& color, const Image& depth, const Image& motion, const Image& output, float jitter_x, float jitter_y,
-         bool reset);
+         bool reset, std::string& why);
 /// Forgets the XeSS setup after XeSS handed over or the menu switched away (their ReleaseFeature: no GPU object is freed; the next Run makes a fresh
 /// context after a device-wide wait)
 void Release();

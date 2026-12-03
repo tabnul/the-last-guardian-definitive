@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdlib>
 #include <mutex>
+#include <fmt/format.h>
 
 #include "native/shadps4/video_core/renderer_vulkan/vk_scheduler.h"
 #include "common/logging/log.h"
@@ -114,9 +115,10 @@ void Initialize(vk::Instance instance, vk::PhysicalDevice physical, vk::Device d
 }
 
 bool Run(vk::Device device, vk::CommandBuffer cmd, const Image& color, const Image& depth, const Image& motion, const Image& output, float jitter_x, float jitter_y,
-         bool reset) {
+         bool reset, std::string& why) {
     Vulkan::Xess* xess = Vulkan::Xess::Get();
     if (xess == nullptr || !refused.empty()) {
+        why = "XeSS is not set up";
         return false;
     }
     // native AA: render size = output size; the HDR scene colour; auto exposure unless the normal renderer's toggle turns it off (their RecordXess)
@@ -126,7 +128,7 @@ bool Run(vk::Device device, vk::CommandBuffer cmd, const Image& color, const Ima
         IdleDevice(device); // the previous context may still be in use by submitted work
         xess->ReleaseFeature();
         if (!xess->CreateFeature(desc)) {
-            LOG_ERROR(Render_Vulkan, "vkb aa: XeSS context creation failed ({}x{})", color.width, color.height);
+            why = fmt::format("its context for {}x{} could not be made", color.width, color.height);
             return false;
         }
         LOG_INFO(Render_Vulkan, "vkb aa: XeSS native AA {}x{} on the game's motion vectors (in render pixels)", color.width, color.height);
@@ -168,6 +170,9 @@ bool Run(vk::Device device, vk::CommandBuffer cmd, const Image& color, const Ima
                                      .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
                                      .dstAccessMask = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite};
     cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &written});
+    if (!ok) {
+        why = "its run on a frame failed (the XeSS line before this one has its error code)";
+    }
     return ok;
 }
 
