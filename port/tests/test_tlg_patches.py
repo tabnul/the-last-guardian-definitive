@@ -187,6 +187,42 @@ class ResolutionPatchTests(unittest.TestCase):
         self.assertEqual(len(block), len(t.HOR_PLUS_BLOCK_EXPECTED))
         self.assertIn(struct.pack('<f', 1600 / 3840), block)
 
+    def test_taller_gets_a_taller_ui_only_when_asked(self):
+        # 16:10: Vert+ only; with tall_ui (the engine-to-Vulkan backend) a 1920 x 1200 UI canvas too.
+        self.assertEqual(len(t.resolution_writes(resolution_elf(), (1920, 1200))), 3)
+        writes = t.resolution_writes(resolution_elf(), (1920, 1200), tall_ui=True)
+        offsets = {offset: data for offset, data, _ in writes}
+        self.assertEqual(len(writes), 6)
+        self.assertEqual(offsets[t.UI_SIZE - t.GHIDRA_BASE], struct.pack('<4i', 1920, 1200, 1920, 1200))
+        self.assertEqual(offsets[t.GUIDE_SCALE - t.GHIDRA_BASE],
+                         struct.pack('<4f', 1 / 1920, 1 / 1200, -32, 16 / 1920))
+        self.assertEqual(offsets[t.SUBTITLE_SCALE - t.GHIDRA_BASE], struct.pack('<2f', 1 / 1920, 1 / 1200))
+        # the launcher reads the applied canvas from the end of this line (TLG_UI_CANVAS)
+        what = next(w for o, _, w in writes if o == t.UI_SIZE - t.GHIDRA_BASE)
+        self.assertTrue(what.startswith('UI: ') and ' canvas 1920x1080 -> ' in what)
+        self.assertEqual(what.split()[-1], '1920x1200')
+        # 16:9 gets nothing from it
+        self.assertEqual(len(t.resolution_writes(resolution_elf(), (2560, 1440), tall_ui=True)), 1)
+        # wider frames are not changed by it
+        self.assertEqual(t.resolution_writes(resolution_elf(), (3840, 1600), tall_ui=True),
+                         t.resolution_writes(resolution_elf(), (3840, 1600)))
+
+    def test_prepare_tall_ui_line_for_the_launcher(self):
+        # The real log line of prepare(); the launcher takes the canvas from it (TLG_UI_CANVAS) only
+        # for the taller canvas, never for the wider one or without the flag.
+        import sys
+        if str(ROOT / 'launcher') not in sys.path:
+            sys.path.insert(0, str(ROOT / 'launcher'))
+        import tlg_run
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, 'eboot.bin').write_bytes(resolution_elf())
+            _, lines = t.prepare(tmp, tmp, '30', resolution='2560x1600', tall_ui=True)
+            self.assertEqual([tlg_run.tall_ui_canvas(line) for line in lines if tlg_run.tall_ui_canvas(line)],
+                             ['1920x1200'])
+            for resolution, tall in (('2560x1600', False), ('2560x1080', True), ('2560x1440', True)):
+                _, lines = t.prepare(tmp, tmp, '30', resolution=resolution, tall_ui=tall)
+                self.assertFalse(any(tlg_run.tall_ui_canvas(line) for line in lines), resolution)
+
     def test_other_bytes_are_refused(self):
         with self.assertRaises(ValueError):
             t.resolution_writes(resolution_elf(expected=False), (3440, 1440))
