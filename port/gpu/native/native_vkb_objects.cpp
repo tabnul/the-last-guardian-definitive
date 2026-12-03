@@ -229,6 +229,7 @@ struct Image {
     bool deleted{}; ///< the engine deleted it (at its call, before it frees the memory); set until our entry goes later in stream order (R2a). A file read into that memory is no longer its own
     vk::ImageLayout layout{vk::ImageLayout::eUndefined}; ///< after its upload (V2b); render targets stay undefined until V4 writes them
     u64 pad_key{}; ///< button icons (native_vkb_xbox_pad.h): the key of its top level when it holds one of the game's pad pictures, else 0
+    u32 contents_serial{}; ///< button icons: moves at every new top level, so a key hashed from older contents is not stored over a newer one
     bool mutable_format{true}; ///< R5 test TLG_VKB_TARGETS_FIXED=1: false for color render targets made without MUTABLE_FORMAT (views in its own format only)
 };
 /// R5 bound test (TLG_VKB_TARGETS_FIXED=1, wrong picture where a target is read in another format): color render targets (not UAVs) are made without MUTABLE_FORMAT /
@@ -1177,13 +1178,15 @@ void FillReadersCheck(u64 address, u64 size, int what); // note 49/51 census, be
 /// them. Only textures that can be a game pad picture are looked at (outside the lock).
 void NoteContents(u64 id, std::span<const u8> payload) {
     bool candidate = false, guest_memory = false;
+    u32 serial = 0;
     {
         std::scoped_lock lock{mutex};
         const auto it = images.find(id);
         if (it == images.end()) {
             return;
         }
-        const Image& img = it->second;
+        Image& img = it->second;
+        serial = ++img.contents_serial;
         candidate = XboxPad::Candidate(img.format, img.type == vk::ImageType::e2D, img.layers);
         guest_memory = img.address != 0 && !A18::IsPhantom(img.address);
         if (!candidate && img.pad_key == 0) {
@@ -1191,13 +1194,20 @@ void NoteContents(u64 id, std::span<const u8> payload) {
         }
     }
     const u64 key = candidate ? XboxPad::Key(Upload::TopLevel(id, payload, guest_memory)) : 0;
-    std::scoped_lock lock{mutex};
-    if (const auto it = images.find(id); it != images.end() && it->second.pad_key != key) {
-        it->second.pad_key = key;
-        if (key != 0) {
-            XboxPad::NoteKeyed(key);
+    bool keyed = false;
+    {
+        std::scoped_lock lock{mutex};
+        const auto it = images.find(id);
+        // two threads can bring contents of one texture at once (the upload at its creation, a file read): only the newest contents set the key
+        if (it == images.end() || it->second.contents_serial != serial || it->second.pad_key == key) {
+            return;
         }
+        it->second.pad_key = key;
+        keyed = key != 0;
         BumpViewEpoch(); // note 46: a bind memo answer of this texture may change
+    }
+    if (keyed) {
+        XboxPad::NoteKeyed(key);
     }
 }
 
@@ -2996,7 +3006,8 @@ bool CopyTexture(u64 destination_id, u32 destination_sub, u64 source_id, u32 sou
     const vk::ImageCopy region{.srcSubresource = {aspect, from_mip, volume ? 0u : from_layer, 1},
                                .dstSubresource = {aspect, to_mip, volume ? 0u : to_layer, 1},
                                .extent = a};
-    if (to_mip == 0 && to_layer == 0) { // button icons: the top level now holds the source's subresource (its key only when that is the source's top level too)
+    if (to_mip == 0 && to_layer == 0) { // button icons: the top level now holds the source's whole subresource (a == b; its key only when that is the source's top too)
+        ++to.contents_serial;
         const u64 key = from_mip == 0 && from_layer == 0 ? from.pad_key : 0;
         if (to.pad_key != key) {
             to.pad_key = key;
@@ -4666,6 +4677,7 @@ void TextureMoved(u64 new_id, u64 old_id, u32 first_mip) {
         bytes += static_cast<u64>(e.width) * e.height * e.depth * layers * TexelBytes(to.format);
     }
     const vk::Image src = from.image, dst = to.image;
+    ++d->second.contents_serial;
     if (const u64 key = first_mip == 0 && !regions.empty() ? from.pad_key : 0; d->second.pad_key != key) { // button icons: a whole move carries the key
         d->second.pad_key = key;
         BumpViewEpoch();
