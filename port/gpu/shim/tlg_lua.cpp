@@ -19,6 +19,7 @@
 #include "tlg_overlay.h"
 #include "tlg_settings.h"
 #include "tlg_toggles.h"
+#include "tlg_trophy.h"
 #include "video_core/renderer_vulkan/shader_list.h"
 #include "video_core/renderer_vulkan/shader_recipe.h"
 #include "native/native_vkb_shader_prebuild.h"
@@ -414,10 +415,51 @@ local function Helmet(m)
   end
 end
 -- Field of view: every camera mode has its own GameCameraParam (Base_FovDeg 70 as shipped).
+-- gamecamera_param_ref is the live camera the game blends toward the current mode each frame:
+-- widening it too fed our own result back into the blend and the view grew on and on (#119).
+-- The game also copies widened params (the cutscene param at the title screen): a value we wrote
+-- keeps the game's value it came from (W), so a copy is not widened a second time.
+-- fresh: the game has just written its own value (OverwriteParam), it is the new base.
+local function FovOne(o,n,pct,fresh)
+  local W=B.fovw or {} B.fovw=W
+  local key='fov|'..n
+  local s,e=tostring(o.Base_FovDeg),B[key]
+  if fresh then B[key]={b=o.Base_FovDeg,w=s}
+  elseif W[s] and (not e or s~=e.w) then B[key]={b=W[s],w=s} end
+  Scale(o,key,'Base_FovDeg',pct)
+  if B[key] then W[tostring(o.Base_FovDeg)]=B[key].b end
+end
+-- The game makes camera params on the spot (a lever, Trico's jump: a clone filled from its tables
+-- by GameCamera.OverwriteParam); they are not in the list made at the area load, so the wrap
+-- widens each one right after the game fills it.
+local function FovWrap()
+  local G=GameCamera
+  if type(G)~='table' or type(G.OverwriteParam)~='function' or G.OverwriteParam==B.fovwf then return end
+  local orig=G.OverwriteParam
+  B.fovwf=function(modified,obj,...)
+    if type(obj)=='string' then obj=FindObject(obj) end
+    local before=obj and obj.Base_FovDeg
+    local r=orig(modified,obj,...)
+    local pct=B.fovpct
+    if obj and pct and pct~=100 and type(obj.Base_FovDeg)=='number' then
+      local ok,n=pcall(function() return obj:GetName() end)
+      if ok and type(n)=='string' and n~='gamecamera_param_ref' then
+        FovOne(obj,n,pct,obj.Base_FovDeg~=before)
+        B.fovc=(B.fovc or 0)+1
+      end
+    end
+    return r
+  end
+  G.OverwriteParam=B.fovwf
+end
 local function Fov(deg)
   if deg==70 and not B.fovd then return end
+  local pct=deg*100/70
+  B.fovpct=pct
+  FovWrap()
   for _,n in ipairs(Each('fovl','GameCameraParam','gamecamera_param')) do
-    Scale(FindObject(n),'fov|'..n,'Base_FovDeg',deg*100/70)
+    local o=FindObject(n)
+    if o and n~='gamecamera_param_ref' then FovOne(o,n,pct) end
   end
   B.fovd=deg~=70
 end
@@ -476,6 +518,9 @@ end
 // The start of the function the tick runs: objects are looked up again every run.
 constexpr std::string_view PerRun = R"(
 return function()
+if _TLG_COLARM then pcall(_TLG_COLARM) end
+if _TLGMISCHIEF and _TLG_TROPHYARM then pcall(_TLG_TROPHYARM) end
+if _TLG_TRUST then pcall(_TLG_TRUST) end
 B.run=(B.run or 0)+1
 local pp=FindObject('_default_env_pp')
 local cam=FindObject('_trico_camera')
@@ -513,6 +558,7 @@ std::string DevChunk() {
 std::mutex fun_mutex;
 std::string fun_queue;
 std::atomic<int> fun_tricos{-1};
+std::atomic<int> trust_level{0}; // Trico's trust (MischiefLua _TLG_TRUST), 0 = none or meter off
 std::atomic<bool> disco{false}; // Trico's disco eyes (TlgFun::Disco)
 std::atomic<bool> eye_custom{false}; // Trico's own eye colour (TlgFun::EyeColour)
 std::string size_pending; // the latest Trico size, under fun_mutex: a slider drag sends only the last
@@ -550,6 +596,100 @@ void FunQueue(const std::string& code) {
     std::lock_guard lock(fun_mutex);
     fun_queue += "\ndo local ok,e=pcall(function()\n" + code + "\nend) if not ok then L('fun error: '..tostring(e)) end end\n";
 }
+
+// Column jump fix (workaround, issue #120): s14_CondorClash _000_Start, Trico's small slide turn
+// on a column (c_column_turn_15_*) pushes his AI point away and back at ~146 m/s above 30 FPS, so
+// the game warps him (proxy error rescue) or he freezes before the jump down. While he is on the
+// last column (his chosen jump is Jump_column_to_stand, the jump down) and plays a slide turn (and
+// 60 frames after) the frame rate is capped at 30, the same
+// switch as the slow-motion fixes (no effect at 30 FPS). The Trico stage script does not load
+// through tlg_lua_load and exists only in s14 (some time after the scene starts), so every settings
+// tick (PerRun) looks for it and wraps its Exec once per script load ("column jump fix on").
+constexpr std::string_view ColumnCapLua = R"(
+_TLG_COLARM=function()
+local T=Ai2 and Ai2.Condor and Ai2.Condor.StageScripts and Ai2.Condor.StageScripts.CondorClash
+if T and not T._tlg_exec then
+  T._tlg_exec=T.Exec
+  local hold,on=0,false
+  T.Exec=function(self,props)
+    pcall(function()
+      local i=props.currentInfo
+      local s=i and i.selectSpAction
+      local last=type(s)=='table' and s.name=='Jump_column_to_stand'
+      if last and props.isColumnMovementMode and i.isPlayingSlideAnim then hold=60 elseif hold>0 then hold=hold-1 end
+      local c=hold>0
+      if c~=on then on=c L('column cap '..(c and 'on' or 'off')) end
+    end)
+    return T._tlg_exec(self,props)
+  end
+  L('column jump fix on')
+end end
+)";
+
+
+// Mods > Restored trophy (tlg.ini mod_mischief): the developers' cut trophy TROPHY_Set_on_Sleeping_Trico
+// (ai2/condor/condorcommontrophy.lua, commented out with its two calls). Their own rule, run from the
+// game's own trophy tick (Ai2.TrophyScript.Tick, condorscripttick.lua): while Trico sleeps or lies
+// down, count the barrels, pots, helmets, shields and bolts inside his volume JudgeVol_Outer_Trophy24
+// (still in his data, ai2volumeentitycondor.bod), less the one in the boy's hands; at least
+// TrophySetupTbl.Set_on_Sleeping_Trico (3) for 3 s unlocks it. Their timer never started (nil), so
+// it is ours here. The settings tick (PerRun) wraps the tick once per script load while it is on.
+// "trophy mischief" goes to the C++ side, which unlocks the restored trophy (TlgTrophy::Mischief).
+constexpr std::string_view MischiefLua = R"(
+local MISCHIEF_SUB={'Barrel','Pot_Mini','TC_Barrel','TC_Barrel_pullOut','CA_Barrel','FF_Barrel','FB_Pot_Mini',
+  'TreasurePot_Gold','TreasurePot_Silver','TreasurePot_Bronze','Pot_Bronz','Helmet','Mirror_Shield','Bolt'}
+local function MischiefJudge(st)
+  local U=Ai2.Utils
+  local pp=U.GetAIProps('Player')
+  local props=U.GetAIProps('Condor')
+  if not pp or not props then return end
+  local info=props.currentInfo
+  local mode=info.controlMode
+  local asleep=mode=='SLEEP' or mode=='LIEDOWN'
+  local n=0
+  if asleep then
+    local ok,list=U.IsInVolumeSubTypeByAssetName(props,'JudgeVol_Outer_Trophy24',MISCHIEF_SUB)
+    if ok and type(list)=='table' then
+      for _ in pairs(list) do n=n+1 end
+      local ext=pp.currentInfo and pp.currentInfo.ai2Ext
+      local held=ext and ext.attachingInterestName
+      if held and held~='' and U.IsInVolumeByAssetName(props,'JudgeVol_Outer_Trophy24',held) then n=n-1 end
+    end
+  end
+  if asleep~=st.asleep or n~=st.n then
+    st.asleep,st.n=asleep,n L('mischief '..tostring(mode)..' things '..n)
+  end
+  local need=(TrophySetupTbl and tonumber(TrophySetupTbl.Set_on_Sleeping_Trico)) or 3
+  if n>=need then
+    st.t=st.t+(tonumber(info.dt) or 0)
+    if st.t>=3 and not st.done then st.done=true L('trophy mischief') end
+  else st.t=0 end
+end
+_TLG_TROPHYARM=function()
+  local T=Ai2 and Ai2.TrophyScript
+  if not T or type(T.Tick)~='function' or T._tlg_tick then return end
+  T._tlg_tick=T.Tick
+  local st={t=0,n=-1}
+  T.Tick=function(this,...)
+    if _TLGMISCHIEF then
+      local ok,err=pcall(MischiefJudge,st)
+      if not ok and not st.err then st.err=true L('mischief error '..tostring(err)) end
+    end
+    return T._tlg_tick(this,...)
+  end
+  L('mischief judge on')
+end
+-- Mods > Trust meter (tlg.ini trust_meter): the game's own trust level (GetTrustLevel: one step per
+-- stage, 1 to 16; 1 while Trico wears the other Trico's mask), sent when it changes; 0 = no Trico.
+_TLG_TRUST=function()
+  local lv=0
+  if _TLGTRUSTON and Ai2 and Ai2.Utils and Ai2.Utils.GetAIProps('Condor') then
+    local ok,v=pcall(Ai2.CommonScript.Condor.GetTrustLevel)
+    lv=ok and tonumber(v) or 0
+  end
+  if lv~=_TLGTRUSTLV then _TLGTRUSTLV=lv L('trust '..lv) end
+end
+)";
 
 // Grip log (TLG_GRIP_LOG=1, AMD fall-off test 2026-11-09): per tick the boy's physics state, what he
 // rides or holds, his and Trico's position and the game's frame time. Quiet while nothing changes;
@@ -820,6 +960,10 @@ std::string SetChunk() {
     code += TlgLab::Lua(s.wind_skip.load());
     code += DevChunk();
     code += FunChunk();
+    code += ColumnCapLua;
+    code += MischiefLua;
+    code += std::string("_TLGMISCHIEF=") + (s.mod_mischief.load() ? "true" : "false") +
+            " _TLGTRUSTON=" + (s.trust_meter.load() != 0 ? "true" : "false") + "\n";
     code += PerRun;
     // Proof that the game's exit list ran (config and perpetual data are saved there, gameflag.lua).
     code += "if not _TLGEXITCB and type(ExitCallback)=='table' then _TLGEXITCB=true "
@@ -1019,6 +1163,19 @@ bool GameEdits(std::string& patched, std::string_view name) {
         for (size_t at = patched.find(LoadEnd); at != std::string::npos;
              at = patched.find(LoadEnd, at + LoadEnd.size() + Loaded.size())) {
             patched.insert(at + LoadEnd.size(), Loaded);
+            changed = true;
+        }
+        // Issue #121 (mirror missing from the boy's hand): StartStage wipes the hide list
+        // (Reset_Game -> Reset_Sub_A) without showing what is on it, so an object hidden at that
+        // moment stays hidden for good (the mirror in s04-s14). Show the hidden models first. Only the
+        // models: the game's PopHidingObject_RecAll also turns physics back on, which mid stage
+        // switch made the boy fall through the floors.
+        static constexpr std::string_view ResetGame = "self:Reset_Game()";
+        if (const size_t at = patched.find(ResetGame); at != std::string::npos) {
+            patched.insert(at,
+                           "pcall(function() for _, r in pairs(MissionScript_State.stack_Visible_Active) do"
+                           " for _, n in ipairs(r.hidden or {}) do local o = FindObject(n)"
+                           " if o then o.renderableFlags = '~Hidden' end end end end) ");
             changed = true;
         }
         // A stage started from the QA menu or the Extras tab is loaded on top of the current one (StartStage
@@ -1234,6 +1391,9 @@ bool GameEdits(std::string& patched, std::string_view name) {
 } // namespace
 
 extern "C" void tlg_pad_timeline(const char* event); // src/runtime_pad.c: the pad timeline (TLG_PAD_RECORD / TLG_PAD_TIMELINE)
+// Set while the slow-motion 30 FPS cap runs: the unlocked mode's raw game step (#97, probe.c
+// install_slowmo_step) gives way to the game's own rounded step, as in the 30 FPS game.
+extern "C" volatile unsigned char tlg_slowmo_game_step = 0;
 
 extern "C" void tlg_lua_status(uintptr_t loadbuffer) {
     original = reinterpret_cast<LoadFn>(loadbuffer);
@@ -1283,11 +1443,19 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
         if (text == "slowmo on" || text == "slowmo off") {
             slowmo = text == "slowmo on";
             TlgSettings::Get().credits_fps_lock = slowmo ? 30u : 0u;
+            tlg_slowmo_game_step = slowmo;
+        }
+        // Column jump fix (s14, see PatchChunk): 30 FPS while Trico's column slide turn runs.
+        static bool column = false;
+        if (text == "column cap on" || text == "column cap off") {
+            column = text == "column cap on";
+            TlgSettings::Get().credits_fps_lock = (slowmo || column) ? 30u : 0u;
         }
         // Bridge fix (s10): the cap ends with the slow-motion cutscene, not the speed reset.
         if (slowmo && text.starts_with("demo game/stages/s10_Pit/demo/pi_160_p04_A ") &&
             text.find("finish") != std::string_view::npos) {
             slowmo = false;
+            tlg_slowmo_game_step = 0;
             TlgSettings::Get().credits_fps_lock = 0u;
             std::printf("Lua: bridge fix: 30 FPS cap ends with pi_160_p04_A\n");
         }
@@ -1295,6 +1463,14 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
             text.starts_with("demo game/stages/s01_OpeningA/demo/opA_010 titleScreen")) {
             start_due = std::chrono::steady_clock::now() + std::chrono::seconds(1);
             start_due_set = true;
+        }
+        // Restored trophy (MischiefLua): only while the switch is on.
+        if (text == "trophy mischief" && TlgSettings::Get().mod_mischief.load()) {
+            const bool fresh = TlgTrophy::Unlock(TlgTrophy::Mischief);
+            std::printf("Trophies: restored trophy Mischief %s\n", fresh ? "unlocked" : "was already unlocked");
+        }
+        if (text.starts_with("trust ")) {
+            trust_level = std::atoi(std::string(text.substr(6)).c_str());
         }
         if (text.starts_with("fun tricos ")) {
             fun_tricos = std::atoi(std::string(text.substr(11)).c_str());
@@ -1355,8 +1531,12 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
                 // The slow motion spans mission scenes; only leaving the stage ends it.
                 if (!scene.starts_with("s06_FallingBridge ") && !scene.starts_with("s10_Pit ")) {
                     slowmo = false;
+                    tlg_slowmo_game_step = 0;
                 }
-                TlgSettings::Get().credits_fps_lock = credits ? credits_fps : slowmo ? 30u : 0u;
+                if (!scene.starts_with("s14_CondorClash ")) {
+                    column = false;
+                }
+                TlgSettings::Get().credits_fps_lock = credits ? credits_fps : (slowmo || column) ? 30u : 0u;
             }
         }
         return original(L, options, Empty.data(), Empty.size(), name);
@@ -1645,6 +1825,10 @@ void CountTricos() {
 
 int Tricos() {
     return fun_tricos;
+}
+
+int TrustLevel() {
+    return trust_level;
 }
 
 // EyeColorRandomSet('START') saves the eye colours in work.eyeDemoRandom_Backup (which must exist)
