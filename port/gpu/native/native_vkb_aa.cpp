@@ -1791,10 +1791,11 @@ bool Record(vk::CommandBuffer cmd, const Input& frame, const Input& m, const Inp
         const Image mimg{vk::Image{motion_px}, motion_px_view, vk::Format::eR16G16Sfloat, vk::ImageAspectFlagBits::eColor, w, h};
         const Image oimg{vk::Image{output}, output_view, vk::Format::eR16G16B16A16Sfloat, vk::ImageAspectFlagBits::eColor, w, h};
         ++frame_id;
-        if (!Core::Vkb::XessGlue::Run(instance->GetDevice(), cmd, color, dimg, mimg, oimg, jitter[0], jitter[1], reset)) {
+        std::string why;
+        if (!Core::Vkb::XessGlue::Run(instance->GetDevice(), cmd, color, dimg, mimg, oimg, jitter[0], jitter[1], reset, why)) {
             // as DLAA (issue 99) and the normal renderer's XeSS ("XeSS failed; falling back to FSR 3.1"): this frame keeps the scene colour as drawn,
-            // FSR 3.1 runs from the next one
-            HandOver(From::Xess, *instance, "XeSS did not run on a frame", true);
+            // FSR 3.1 runs from the next one (the hand-over line says which step failed)
+            HandOver(From::Xess, *instance, why, true);
             Core::Vkb::XessGlue::Release();
             Barrier(cmd);
             return;
