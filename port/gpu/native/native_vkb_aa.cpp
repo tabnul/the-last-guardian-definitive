@@ -327,9 +327,9 @@ std::atomic<u64> c_fsr4_runs{0};
 std::atomic<u64> c_motion_passes{0}, c_runs{0}, c_no_inputs{0}, c_unusable{0}, c_failed{0}, c_resets{0}, c_cut_resets{0};
 std::atomic<u64> c_rcas_passes{0}, c_scene_bias_draws{0};
 
-// Issue 188: the upscale result in 8-bit sRGB (MakeUpscaleSrgb)
-VkImage up_srgb = VK_NULL_HANDLE;
-VmaAllocation up_srgb_alloc = nullptr;
+// Issue 188: the upscale result in 8-bit sRGB, and the game's finished frame copied into an sRGB image of ours (MakeUpscaleSrgb)
+VkImage up_srgb = VK_NULL_HANDLE, up_in = VK_NULL_HANDLE;
+VmaAllocation up_srgb_alloc = nullptr, up_in_alloc = nullptr;
 
 // Issue 42 (part s): RCAS passes after the AA, as the normal renderer's ExtraSharpen / DlssSharpen; the result ping-pongs between `output` and this image
 VkImage sharpen_img = VK_NULL_HANDLE;
@@ -634,11 +634,33 @@ void DestroyContext() {
         vmaDestroyImage(instance->GetAllocator(), up_srgb, up_srgb_alloc);
         up_srgb = VK_NULL_HANDLE, up_srgb_alloc = nullptr;
     }
+    if (up_in != VK_NULL_HANDLE) {
+        vmaDestroyImage(instance->GetAllocator(), up_in, up_in_alloc);
+        up_in = VK_NULL_HANDLE, up_in_alloc = nullptr;
+    }
 }
 
-/// Issue 188: the upscale's result in the game's 8-bit encoding: the AA's linear output is blitted into this sRGB image (the encoding, once, as their blit into
-/// the sRGB target), then copied bit for bit into the enlarge pass's target (any 8-bit RGBA format of the same size)
-bool MakeUpscaleSrgb(u32 ow, u32 oh) {
+/// Issue 188: the upscale's images in the game's 8-bit encoding. Input (`w` x `h`): the game's finished frame copied bit for bit into an sRGB image, so the AA
+/// reads it in linear light (their RunGameUpscale reads it through an sRGB view; a copy needs no other-format view of the game's image, which a target made
+/// without MUTABLE_FORMAT, TLG_VKB_TARGETS_FIXED=1, does not allow). Result (`ow` x `oh`): the AA's linear output blitted in (the encoding, once, as their
+/// blit into the sRGB target), then copied bit for bit into the enlarge pass's target (any 8-bit RGBA format of the same size)
+bool MakeUpscaleSrgb(u32 w, u32 h, u32 ow, u32 oh) {
+    const VmaAllocationCreateInfo in_alloc{.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    const VkImageCreateInfo in_ci{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                                  .imageType = VK_IMAGE_TYPE_2D,
+                                  .format = VK_FORMAT_R8G8B8A8_SRGB,
+                                  .extent = {w, h, 1},
+                                  .mipLevels = 1,
+                                  .arrayLayers = 1,
+                                  .samples = VK_SAMPLE_COUNT_1_BIT,
+                                  .tiling = VK_IMAGE_TILING_OPTIMAL,
+                                  .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                                  .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                                  .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+    if (vmaCreateImage(instance->GetAllocator(), &in_ci, &in_alloc, &up_in, &up_in_alloc, nullptr) != VK_SUCCESS) {
+        up_in = VK_NULL_HANDLE, up_in_alloc = nullptr;
+        return false;
+    }
     const VkImageCreateInfo ci{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
                                .imageType = VK_IMAGE_TYPE_2D,
                                .format = VK_FORMAT_R8G8B8A8_SRGB,
@@ -837,7 +859,7 @@ make_output:
                                                               .format = vk::Format::eR16G16B16A16Sfloat,
                                                               .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}}).value;
     }
-    if (ldr && !MakeUpscaleSrgb(ow, oh)) {
+    if (ldr && !MakeUpscaleSrgb(w, h, ow, oh)) {
         LOG_ERROR(Render_Vulkan, "vkb aa: upscale result image failed");
         DestroyContext();
         return false;
@@ -1217,17 +1239,30 @@ namespace {
 /// The AA of one frame: `s` the colour (the HDR scene colour at the combine; issue 188: the game's finished 8-bit frame at its enlarge pass, `ldr`), `m` and `d`
 /// the motion pass's motion and depth at the render size `s.width` x `s.height`; the result (`ow` x `oh`) goes into `dest` (the scene colour itself at the combine,
 /// the enlarge pass's target). False: nothing was written into `dest`
-bool Record(vk::CommandBuffer cmd, const Input& s, const Input& m, const Input& d, u32 ow, u32 oh, bool ldr, vk::Image dest, std::array<float, 2> jitter,
+bool Record(vk::CommandBuffer cmd, const Input& frame, const Input& m, const Input& d, u32 ow, u32 oh, bool ldr, vk::Image dest, std::array<float, 2> jitter,
             bool camera_cut) {
-    const u32 w = s.width, h = s.height;
-    // the 8-bit frame is gamma encoded: read through an sRGB view the AA works in linear light, and the result is encoded once on the way back (their
-    // RunGameUpscale: "read it through an sRGB view so the upscaler works in linear light")
-    const vk::Format cfmt = ldr ? vk::Format::eR8G8B8A8Srgb : s.format;
+    const u32 w = frame.width, h = frame.height;
+    // the 8-bit frame is gamma encoded: read as sRGB the AA works in linear light, and the result is encoded once on the way back (their RunGameUpscale:
+    // "read it through an sRGB view so the upscaler works in linear light"); here through our sRGB copy of it (MakeUpscaleSrgb)
+    const vk::Format cfmt = ldr ? vk::Format::eR8G8B8A8Srgb : frame.format;
+    Input s = frame;
     if (depth_copies[0] != VK_NULL_HANDLE && depth_copy_format != d.format) {
         IdleDevice(instance->GetDevice()); // the presenter may read the old copies
         DestroyDepthCopies();
     }
     const bool context_ok = EnsureContext(w, h, ow, oh, ldr); // may turn a chosen FSR 4 into FSR 3.1 (missing model files, a fault)
+    if (context_ok && ldr) {
+        const vk::ImageMemoryBarrier2 to_in{.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands, .srcAccessMask = vk::AccessFlagBits2::eNone,
+                                            .dstStageMask = vk::PipelineStageFlagBits2::eTransfer, .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                                            .oldLayout = vk::ImageLayout::eUndefined, .newLayout = vk::ImageLayout::eGeneral, .image = vk::Image{up_in},
+                                            .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
+        cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_in});
+        const vk::ImageCopy in_copy{.srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1}, .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                                    .extent = {w, h, 1}};
+        cmd.copyImage(frame.image, vk::ImageLayout::eGeneral, vk::Image{up_in}, vk::ImageLayout::eGeneral, in_copy);
+        Barrier(cmd);
+        s = {.image = vk::Image{up_in}, .format = vk::Format::eR8G8B8A8Srgb, .width = w, .height = h, .depth = false};
+    }
     // the motion in render pixels, previous - current: what DLSS, FSR 4 and TAA read (the normal renderer gives FSR 4 and TAA the same: their
     // RecordGameMotion, mode 2 without a camera), and frame generation
     const bool want_px = Chosen() == Kind::Dlaa || Chosen() == Kind::Fsr4 || Chosen() == Kind::Taa || Core::Vkb::DlssGlue::AnyFgWanted();
@@ -1439,7 +1474,10 @@ bool Record(vk::CommandBuffer cmd, const Input& s, const Input& m, const Input& 
     FfxVkPortableUpscaleDispatchInfo info{};
     info.structSize = sizeof(info);
     info.commandBuffer = cmd;
-    info.color = Describe(s.image, static_cast<VkFormat>(cfmt), w, h, static_cast<VkImageUsageFlags>(UsageOf(s)), VK_IMAGE_ASPECT_COLOR_BIT,
+    // (the upscale's input is our sRGB copy: transfer and sampled use only, MakeUpscaleSrgb)
+    const VkImageUsageFlags color_usage = ldr ? VkImageUsageFlags{VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT}
+                                              : static_cast<VkImageUsageFlags>(UsageOf(s));
+    info.color = Describe(s.image, static_cast<VkFormat>(cfmt), w, h, color_usage, VK_IMAGE_ASPECT_COLOR_BIT,
                           FFX_VK_PORTABLE_RESOURCE_STATE_GENERIC_READ);
     info.depth = Describe(d.image, static_cast<VkFormat>(d.format), w, h, static_cast<VkImageUsageFlags>(UsageOf(d)), VK_IMAGE_ASPECT_DEPTH_BIT,
                           FFX_VK_PORTABLE_RESOURCE_STATE_GENERIC_READ);
