@@ -287,6 +287,14 @@ def tall_ui(settings):
     return backend_on(settings) and os.environ.get('TLG_VKB_UI_CANVAS', '1') != '0'
 
 
+def hint_edge(settings):
+    """Frames wider than 16:9 (21:9): the game anchors its hint boxes to the right edge of the wider UI canvas
+    (tlg_patches.py --hint-edge). Only for the engine-to-Vulkan backend; the normal renderer moves right-hand
+    interface pieces to the edge at the draw itself (it would move them twice).
+    Switch TLG_VKB_UI_HINT_EDGE=0: the old behaviour (hint boxes where a 1920-wide layout puts them)."""
+    return backend_on(settings) and os.environ.get('TLG_VKB_UI_HINT_EDGE', '1') != '0'
+
+
 def tall_ui_canvas(line):
     """'1920xH' from the resolution patch's line of a taller UI canvas (--tall-ui), else None
     ('Resolution patch UI: ... canvas 1920x1080 -> 1920xH (bytes)'; the wider canvas does not count)."""
@@ -796,6 +804,7 @@ def prepare(settings, log=print):
          *(['--render-resolution', render] if render else []),
          *(['--skip-logos'] if settings.get('skip_logos') else []),
          *(['--tall-ui'] if tall_ui(settings) else []),
+         *(['--hint-edge'] if hint_edge(settings) else []),
          '--menu-confirm', menu_confirm(settings)],
     ]
     # Debug > Flags eboot patches (tail climb fix) are applied here, before the game starts.

@@ -112,11 +112,13 @@ if __name__ == '__main__':
     unittest.main()
 
 
-def resolution_elf(expected=True):
+def resolution_elf(expected=True, guide=None):
     """An ELF whose one PT_LOAD maps image offset 0 up to the mode table, with the bytes the
-    resolution patches expect (or other bytes) in place."""
+    resolution patches expect (or other bytes) in place; `guide`: bytes at GUIDE_LIST."""
     size = t.RESOLUTION_ENTRY - t.GHIDRA_BASE + 0x100
     image = bytearray(size)
+    if guide:
+        image[t.GUIDE_LIST - t.GHIDRA_BASE:t.GUIDE_LIST - t.GHIDRA_BASE + len(guide)] = guide
     for address, original in ((t.RESOLUTION_ENTRY, t.RESOLUTION_EXPECTED),
                                (t.HOR_PLUS_CALL, t.HOR_PLUS_CALL_EXPECTED),
                                (t.HOR_PLUS_BLOCK, t.HOR_PLUS_BLOCK_EXPECTED),
@@ -226,3 +228,65 @@ class ResolutionPatchTests(unittest.TestCase):
     def test_other_bytes_are_refused(self):
         with self.assertRaises(ValueError):
             t.resolution_writes(resolution_elf(expected=False), (3440, 1440))
+
+
+class GuideListTests(unittest.TestCase):
+    """The hint boxes anchored to the right edge of a wider UI canvas (--hint-edge, the engine-to-Vulkan backend)."""
+
+    # stands in for the game's function: the test checks only the hash, never game code
+    FAKE = bytes(range(256)) + bytes(range(192))
+
+    def elf(self, original=None):
+        image = bytearray(t.GUIDE_LIST - t.GHIDRA_BASE + t.GUIDE_LIST_SIZE + 0x10)
+        offset = t.GUIDE_LIST - t.GHIDRA_BASE
+        image[offset:offset + t.GUIDE_LIST_SIZE] = original or self.FAKE
+        return plain_elf(image)
+
+    def setUp(self):
+        import hashlib
+        from unittest import mock
+        patcher = mock.patch.object(t, 'GUIDE_LIST_SHA256', hashlib.sha256(self.FAKE).hexdigest())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_assembly_source_is_the_patch(self):
+        import shutil
+        import subprocess
+        if not (shutil.which('as') and shutil.which('ld')):
+            self.skipTest('no GNU as / ld')
+        source = ROOT / 'scripts' / 'asm' / 'guide_list_hint_edge.S'
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(['as', '--64', '-o', f'{tmp}/g.o', str(source)], check=True)
+            subprocess.run(['ld', '-Ttext=0x1bbbcf0', '-e', '_start', '--oformat', 'binary', '-o', f'{tmp}/g.bin',
+                            f'{tmp}/g.o'], check=True)
+            code = Path(tmp, 'g.bin').read_bytes()
+        self.assertLessEqual(len(code), t.GUIDE_LIST_SIZE)
+        self.assertEqual(code + b'\xcc' * (t.GUIDE_LIST_SIZE - len(code)), t.GUIDE_LIST_NEW)
+
+    def test_shift_is_the_extra_canvas_width(self):
+        for size, ui_width in (((2560, 1080), 2560), ((3440, 1440), 2580), ((3840, 1600), 2592)):
+            writes = t.guide_list_writes(self.elf(), ui_width)
+            self.assertEqual(len(writes), 1)
+            offset, data, _ = writes[0]
+            self.assertEqual(offset, t.GUIDE_LIST - t.GHIDRA_BASE)
+            self.assertEqual(len(data), t.GUIDE_LIST_SIZE)
+            at = t.GUIDE_LIST_SHIFT_AT
+            self.assertEqual(struct.unpack('<f', data[at:at + 4])[0], ui_width - 1920)
+            self.assertEqual(data[:at], t.GUIDE_LIST_NEW[:at])
+
+    def test_only_wider_frames_with_the_flag(self):
+        elf = resolution_elf(guide=self.FAKE)
+        guide = t.GUIDE_LIST - t.GHIDRA_BASE
+        writes = t.resolution_writes(elf, (2560, 1080), wide_hint=True)
+        self.assertEqual(writes[:-1], t.resolution_writes(elf, (2560, 1080)))
+        self.assertEqual(writes[-1][0], guide)
+        at = t.GUIDE_LIST_SHIFT_AT
+        self.assertEqual(struct.unpack('<f', writes[-1][1][at:at + 4])[0], 640)
+        for size in ((2560, 1440), (1920, 1200)):
+            for tall in (False, True):
+                self.assertNotIn(guide, [o for o, _, _ in t.resolution_writes(elf, size, tall_ui=tall,
+                                                                               wide_hint=True)])
+
+    def test_other_bytes_are_refused(self):
+        with self.assertRaises(ValueError):
+            t.guide_list_writes(self.elf(b'\xcc' * t.GUIDE_LIST_SIZE), 2560)
