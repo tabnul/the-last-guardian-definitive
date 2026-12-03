@@ -287,6 +287,14 @@ def tall_ui(settings):
     return backend_on(settings) and os.environ.get('TLG_VKB_UI_CANVAS', '1') != '0'
 
 
+def tall_ui_canvas(line):
+    """'1920xH' from the resolution patch's line of a taller UI canvas (--tall-ui), else None
+    ('Resolution patch UI: ... canvas 1920x1080 -> 1920xH (bytes)'; the wider canvas does not count)."""
+    if not line.startswith('Resolution patch UI: ') or ' canvas 1920x1080 -> 1920x' not in line:
+        return None
+    return line.split()[-2]
+
+
 # Picking the engine-to-Vulkan backend in the launcher sets these (the owner's settings for it, 2026-11-16; unlocked since
 # 2026-11-21: the real-time game step makes it smooth): 4K, unlocked FPS and the boot logos skipped.
 # Each can be changed afterwards; picking the backend again sets them again.
@@ -811,8 +819,7 @@ def prepare(settings, log=print):
                 applied_resolution = line.split()[-2]  # '... 1920x1080 -> WxH (bytes)'
             if line.startswith('Resolution patch render size: '):
                 applied_render_resolution = line.split()[-1]
-            if line.startswith('Resolution patch UI: ') and ' canvas 1920x1080 -> ' in line:
-                applied_ui_canvas = line.split()[-2]  # '... canvas 1920x1080 -> WxH (bytes)'
+            applied_ui_canvas = tall_ui_canvas(line) or applied_ui_canvas
             if line.startswith('Patch garlic: '):
                 words = line.split()  # '... GPU heap 2816 -> N MB (bytes)'
                 applied_garlic_extra = int(words[-3]) - int(words[-5])
