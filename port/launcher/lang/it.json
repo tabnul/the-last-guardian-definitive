@@ -230,6 +230,8 @@
     "launcher.aa_no_xess": "XeSS non è disponibile qui (solo Windows, richiede libxess.dll): gira come FSR 3.1",
     "launcher.sharpening": "Nitidezza",
     "launcher.sharpening_hint": "Rende l'immagine più nitida. Con DLSS, FSR o TAA è la loro nitidezza (solo la scena); con Integrato è AMD CAS sull'immagine finale. Fino a 100% la nitidezza dell'upscaler stesso; ogni 100% in più aggiunge un passaggio (CAS si ferma a 100%). Predefinito 175%.",
+    "launcher.sharpening_enable": "Attiva nitidezza",
+    "launcher.sharpening_disable": "Disattiva nitidezza",
     "launcher.color_adjust": "Regolazioni colore",
     "launcher.color_brightness": "Luminosità (0 = invariata)",
     "launcher.color_contrast": "Contrasto (1 = invariato)",
@@ -413,6 +415,7 @@
     "launcher.audio_native": "Audio: nativo (modulo della console trovato).",
     "launcher.audio_builtin": "Audio: mixer integrato. Possibili problemi audio (eco, suoni mancanti). Soluzione: metti libSceNgs2.sprx nella cartella dei moduli di sistema della console (Impostazioni).",
     "launcher.missing": "Mancante",
+    "launcher.game_file_wrong": "Un file del gioco è di una versione diversa da quella richiesta ({detail}). Copia sce_module/libc.prx dal tuo dump del gioco base nella cartella del gioco, poi riavvia.",
     "launcher.not_built": "Port non compilato (esegui build.sh)",
     "launcher.preparing": "Preparazione del gioco…",
     "launcher.running": "In gioco — log:",
@@ -911,6 +914,19 @@
     "menu:shader_prebuild": {
       "name": "Compila gli shader in anticipo",
       "what": "All'avvio compila in background gli shader della lista di shader fornita con il port, così i luoghi che vedi per la prima volta scattano meno. Il primo avvio dopo un aggiornamento o dopo aver svuotato la cache shader dura di più: il caricamento di uno stage attende la fine della compilazione. La lista contiene solo ricette di compilazione, nessun codice del gioco. Vale dal prossimo avvio. Attivo per impostazione predefinita."
+    },
+    "menu:mod_mischief": {
+      "name": "Trofeo ripristinato",
+      "what": "Un trofeo che gli sviluppatori hanno tagliato prima dell'uscita, con la loro regola: metti tre oggetti su Trico mentre dorme o è sdraiato e lasciali lì. Compare in una sezione a parte della scheda Trofei e non conta per i 24."
+    },
+    "menu:trust_meter": {
+      "name": "Indicatore di fiducia",
+      "what": "Mostra in basso a sinistra quanto Trico si fida del ragazzo: sempre, oppure solo mentre il menu di pausa del gioco è aperto. Il gioco tiene questo valore e lo alza capitolo dopo capitolo (da 1 a 16): più si fida del ragazzo, più il ragazzo può avvicinarsi quando Trico è agitato.",
+      "choices": {
+        "0": "No",
+        "1": "Sempre",
+        "2": "Solo nel menu di pausa"
+      }
     }
   },
   "menu": {
@@ -1336,6 +1352,16 @@
     "Realistic tree shade": "Ombra realistica degli alberi",
     "Build shaders ahead": "Compila gli shader in anticipo",
     "At start, builds the shaders of the shader list that comes with the port in the background, so places you see for the first time stutter less. The first start after an update or after clearing the shader cache takes longer: loading a stage waits until the build is done. The list holds only build recipes, no game code. Applies at the next start. On by default.": "All'avvio compila in background gli shader della lista di shader fornita con il port, così i luoghi che vedi per la prima volta scattano meno. Il primo avvio dopo un aggiornamento o dopo aver svuotato la cache shader dura di più: il caricamento di uno stage attende la fine della compilazione. La lista contiene solo ricette di compilazione, nessun codice del gioco. Vale dal prossimo avvio. Attivo per impostazione predefinita.",
-    "Building shaders %u%%": "Compilazione shader %u%%"
+    "Building shaders %u%%": "Compilazione shader %u%%",
+    "Restored trophy": "Trofeo ripristinato",
+    "A trophy the developers cut before release, with their own rule: put three things on Trico while he sleeps or lies down, and let them stay there. It shows in its own section of the Trophies tab and does not count toward the 24.": "Un trofeo che gli sviluppatori hanno tagliato prima dell'uscita, con la loro regola: metti tre oggetti su Trico mentre dorme o è sdraiato e lasciali lì. Compare in una sezione a parte della scheda Trofei e non conta per i 24.",
+    "Trust meter": "Indicatore di fiducia",
+    "Mischief": "Birichinata",
+    "Put three things on Trico while he sleeps, and let them stay there.": "Metti tre oggetti su Trico mentre dorme e lasciali lì.",
+    "Restored (cut from the game)": "Ripristinati (tagliati dal gioco)",
+    "Trust": "Fiducia",
+    "Shows how much Trico trusts the boy, bottom left: always, or only while the game's pause menu is open. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset.": "Mostra in basso a sinistra quanto Trico si fida del ragazzo: sempre, oppure solo mentre il menu di pausa del gioco è aperto. Il gioco tiene questo valore e lo alza capitolo dopo capitolo (da 1 a 16): più si fida del ragazzo, più il ragazzo può avvicinarsi quando Trico è agitato.",
+    "Always": "Sempre",
+    "Only in the pause menu": "Solo nel menu di pausa"
   }
 }
