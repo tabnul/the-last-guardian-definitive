@@ -788,8 +788,10 @@ def prepare(settings, log=print):
     # The Quality row (tlg.ini): the render size below (DLSS / FSR upscale) or above (supersampling,
     # experimental, with the GPU heap above 4 GiB) the output size.
     render = render_resolution(resolution(settings), quality_preset(read_ini(user_dir() / 'tlg.ini')))
-    if backend_on(settings):
-        render = None   # the backend has no upscaler yet: the game renders at the output size (M3 (7))
+    if backend_on(settings) and os.environ.get('TLG_VKB_UPSCALE') == '0':
+        # Issue 188: the backend upscales too (native_vkb_aa.h UpscalePs: DLSS / FSR in place of the game's enlarge pass, else the game's own
+        # pass). Switch TLG_VKB_UPSCALE=0: the old way, the game renders at the output size under the backend.
+        render = None
     scripts = PORT_DIR / 'scripts'
     modules = ['libc.prx', 'libSceFios2.prx']
     ngs2 = ngs2_module(settings)
@@ -1202,7 +1204,8 @@ def build_env(settings, extra=None):
         # "more fps when you launch it"). TLG_FRAMES_IN_FLIGHT set outside wins.
         env.setdefault('TLG_FRAMES_IN_FLIGHT', '1')
         for key in THEIR_RENDERER_ENV:
-            if key not in os.environ:
+            # Issue 188: the render size of the Quality row is the backend's too (native_vkb_aa.h UpscalePs); TLG_VKB_UPSCALE=0 holds it back as before
+            if key not in os.environ and not (key == 'TLG_RENDER_RESOLUTION' and os.environ.get('TLG_VKB_UPSCALE') != '0'):
                 env.pop(key, None)
         # the Video page's anti-aliasing / frame generation (TLG_VKB_AA / TLG_VKB_FG set outside win)
         for key, value in backend_aa_env(settings, read_ini(user_dir() / 'tlg.ini')).items():

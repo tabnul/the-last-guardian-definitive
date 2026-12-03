@@ -9,6 +9,8 @@
 #include <cctype>
 #include <atomic>
 #include <chrono>
+#include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -312,6 +314,8 @@ u64 inputs_serial = 0, used_serial = 0;
 FfxVkPortableUpscaleContext* context = nullptr;
 std::atomic<bool> sharpness_env_noted{}; ///< issue 42: TLG_VKB_AA_SHARPNESS was set while the Sharpening setting applies (noted once)
 u32 ctx_w = 0, ctx_h = 0;
+u32 ctx_ow = 0, ctx_oh = 0; ///< issue 188: the output size (the render size ctx_w x ctx_h when the AA runs at the combine)
+bool ctx_ldr = false;       ///< issue 188: made for the game's finished (tonemapped, 8-bit) frame at its enlarge pass, not the HDR scene colour
 VkImage output = VK_NULL_HANDLE;
 VmaAllocation output_alloc = nullptr;
 u64 frame_id = 0;
@@ -322,6 +326,10 @@ std::atomic<u64> c_fsr4_runs{0};
 
 std::atomic<u64> c_motion_passes{0}, c_runs{0}, c_no_inputs{0}, c_unusable{0}, c_failed{0}, c_resets{0}, c_cut_resets{0};
 std::atomic<u64> c_rcas_passes{0}, c_scene_bias_draws{0};
+
+// Issue 188: the upscale result in 8-bit sRGB (MakeUpscaleSrgb)
+VkImage up_srgb = VK_NULL_HANDLE;
+VmaAllocation up_srgb_alloc = nullptr;
 
 // Issue 42 (part s): RCAS passes after the AA, as the normal renderer's ExtraSharpen / DlssSharpen; the result ping-pongs between `output` and this image
 VkImage sharpen_img = VK_NULL_HANDLE;
@@ -622,6 +630,32 @@ void DestroyContext() {
         vmaDestroyImage(instance->GetAllocator(), sharpen_img, sharpen_alloc);
         sharpen_img = VK_NULL_HANDLE, sharpen_alloc = nullptr;
     }
+    if (up_srgb != VK_NULL_HANDLE) {
+        vmaDestroyImage(instance->GetAllocator(), up_srgb, up_srgb_alloc);
+        up_srgb = VK_NULL_HANDLE, up_srgb_alloc = nullptr;
+    }
+}
+
+/// Issue 188: the upscale's result in the game's 8-bit encoding: the AA's linear output is blitted into this sRGB image (the encoding, once, as their blit into
+/// the sRGB target), then copied bit for bit into the enlarge pass's target (any 8-bit RGBA format of the same size)
+bool MakeUpscaleSrgb(u32 ow, u32 oh) {
+    const VkImageCreateInfo ci{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                               .imageType = VK_IMAGE_TYPE_2D,
+                               .format = VK_FORMAT_R8G8B8A8_SRGB,
+                               .extent = {ow, oh, 1},
+                               .mipLevels = 1,
+                               .arrayLayers = 1,
+                               .samples = VK_SAMPLE_COUNT_1_BIT,
+                               .tiling = VK_IMAGE_TILING_OPTIMAL,
+                               .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                               .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                               .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+    const VmaAllocationCreateInfo alloc{.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    if (vmaCreateImage(instance->GetAllocator(), &ci, &alloc, &up_srgb, &up_srgb_alloc, nullptr) != VK_SUCCESS) {
+        up_srgb = VK_NULL_HANDLE, up_srgb_alloc = nullptr;
+        return false;
+    }
+    return true;
 }
 
 /// A chosen FSR 4 or TAA that cannot run: a fault, said in the log and on screen (owner, pull request 51: no quiet switch); FSR 3.1 native AA takes over
@@ -709,15 +743,18 @@ const char* AaName() {
     return Chosen() == Kind::Fsr4 ? "FSR 4" : Chosen() == Kind::Taa ? "TAA" : Chosen() == Kind::Dlaa ? "DLAA" : "FSR 3.1";
 }
 
-bool EnsureContext(u32 w, u32 h) {
+/// `w` x `h`: the render size; `ow` x `oh`: the output size (the same at the combine); `ldr`: the input is the game's finished 8-bit frame (issue 188 upscale)
+bool EnsureContext(u32 w, u32 h, u32 ow, u32 oh, bool ldr) {
     if ((context != nullptr || (Chosen() == Kind::Dlaa && output != VK_NULL_HANDLE) || (Chosen() == Kind::Fsr4 && fsr4_made) ||
-         (Chosen() == Kind::Taa && taa_hist[0] != VK_NULL_HANDLE)) && ctx_w == w && ctx_h == h) {
+         (Chosen() == Kind::Taa && taa_hist[0] != VK_NULL_HANDLE)) && ctx_w == w && ctx_h == h && ctx_ow == ow && ctx_oh == oh && ctx_ldr == ldr) {
         HandOverLine(AaName()); // a hand-over to an AA that already exists (none today) still gets its line
         return true;
     }
     DestroyContext();
     if (Chosen() == Kind::Fsr4) {
-        const auto start = Core::Vkb::Fsr4::Create(*instance, w, h);
+        // their Fsr4Upscaler::CreateBackend for the engine upscale: the model of the applied preset (native under the resolution patch, their RenderPreset) for
+        // the output size, render and upscale sizes up to the output size
+        const auto start = Core::Vkb::Fsr4::Create(*instance, ow, oh);
         if (start == Core::Vkb::Fsr4::Start::Ok) {
             fsr4_made = true;
         } else if (start == Core::Vkb::Fsr4::Start::NoModel) {
@@ -752,9 +789,10 @@ bool EnsureContext(u32 w, u32 h) {
     device_info.shaderStorageImageWriteWithoutFormatEnabled = VK_TRUE;
     FfxVkPortableUpscaleCreateInfo create_info{};
     create_info.structSize = sizeof(create_info);
-    create_info.flags = FFX_VK_PORTABLE_CONTEXT_HDR_COLOR_INPUT | FFX_VK_PORTABLE_CONTEXT_AUTO_EXPOSURE; // native AA runs on the HDR scene colour
+    // native AA runs on the HDR scene colour; the upscale on the game's tonemapped frame (their EnsureResources: no flags then)
+    create_info.flags = ldr ? 0u : (FFX_VK_PORTABLE_CONTEXT_HDR_COLOR_INPUT | FFX_VK_PORTABLE_CONTEXT_AUTO_EXPOSURE);
     create_info.maxRenderSize = {w, h};
-    create_info.maxOutputSize = {w, h};
+    create_info.maxOutputSize = {ow, oh};
     if (const u64 issues = ffxVkPortableValidateUpscaleCreateInfo(&create_info); issues != 0) {
         LOG_ERROR(Render_Vulkan, "vkb aa: FSR 3.1 create info rejected ({:#x})", issues);
         return false;
@@ -769,7 +807,7 @@ make_output:
     const VkImageCreateInfo ci{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
                                .imageType = VK_IMAGE_TYPE_2D,
                                .format = VK_FORMAT_R16G16B16A16_SFLOAT,
-                               .extent = {w, h, 1},
+                               .extent = {ow, oh, 1},
                                .mipLevels = 1,
                                .arrayLayers = 1,
                                .samples = VK_SAMPLE_COUNT_1_BIT,
@@ -799,9 +837,16 @@ make_output:
                                                               .format = vk::Format::eR16G16B16A16Sfloat,
                                                               .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}}).value;
     }
-    ctx_w = w, ctx_h = h;
+    if (ldr && !MakeUpscaleSrgb(ow, oh)) {
+        LOG_ERROR(Render_Vulkan, "vkb aa: upscale result image failed");
+        DestroyContext();
+        return false;
+    }
+    ctx_w = w, ctx_h = h, ctx_ow = ow, ctx_oh = oh, ctx_ldr = ldr;
     frame_id = 0;
-    if (Chosen() == Kind::Fsr3) {
+    if (ldr) {
+        LOG_INFO(Render_Vulkan, "vkb aa: {} upscale {}x{} -> {}x{} on the game's motion vectors, in place of the game's enlarge pass", AaName(), w, h, ow, oh);
+    } else if (Chosen() == Kind::Fsr3) {
         LOG_INFO(Render_Vulkan, "vkb aa: FSR 3.1 native AA {}x{} on the game's motion vectors", w, h);
     } else if (Chosen() == Kind::Fsr4) {
         LOG_INFO(Render_Vulkan, "vkb aa: FSR 4 native AA {}x{} on the game's motion vectors (in render pixels)", w, h);
@@ -918,6 +963,55 @@ bool MeshKeySwitch() {
     return on;
 }
 
+namespace {
+/// Issue 188: the launcher's render size patch (tlg_run.py: TLG_RENDER_RESOLUTION, the game's draw size; TLG_RESOLUTION_PATCH, its output size), read once as the
+/// normal renderer reads them (their TemporalUpscaler constructor: an upscale session only for a render size not above the output on either side)
+struct UpscaleSizes {
+    u32 rw = 0, rh = 0, ow = 1920, oh = 1080;
+    bool session = false;
+};
+bool UpscaleSwitch() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_UPSCALE"); return e == nullptr || e[0] != '0'; }();
+    return on;
+}
+const UpscaleSizes& Sizes() {
+    static const UpscaleSizes sizes = [] {
+        // the one rule the menu uses too (TlgSettings::OutputSize / StartupRenderSize: the output is 1920x1080 without the patch, the game's own
+        // default mode; the render size is the output size without TLG_RENDER_RESOLUTION, so no session then)
+        int ow = 0, oh = 0, rw = 0, rh = 0;
+        TlgSettings::OutputSize(ow, oh);
+        TlgSettings::StartupRenderSize(rw, rh);
+        UpscaleSizes z{.rw = static_cast<u32>(rw), .rh = static_cast<u32>(rh), .ow = static_cast<u32>(ow), .oh = static_cast<u32>(oh)};
+        z.session = UpscaleSwitch() && z.rw != 0 && z.rh != 0 && z.rw <= z.ow && z.rh <= z.oh && (z.rw < z.ow || z.rh < z.oh);
+        if (z.session) {
+            LOG_INFO(Render_Vulkan, "vkb aa: render size {}x{}, output {}x{}: DLSS, FSR 3.1 and FSR 4 upscale in place of the game's enlarge pass", z.rw, z.rh, z.ow,
+                     z.oh);
+        }
+        return z;
+    }();
+    return sizes;
+}
+/// This frame is upscaled at the enlarge pass: an upscale session and an AA that upscales (TAA runs at the render size and the game's pass enlarges, as their
+/// EngineUpscale: DLSS or FSR only)
+bool UpscaleNow() {
+    const Kind k = Chosen();
+    return Sizes().session && (k == Kind::Dlaa || k == Kind::Fsr3 || k == Kind::Fsr4);
+}
+/// What the combine of an upscaled frame leaves for its enlarge pass (under `mutex`)
+struct Pending {
+    Input motion, depth;
+    std::array<float, 2> jitter{};
+    bool cut{}, valid{};
+};
+Pending up_pending;
+std::atomic<u64> c_up_runs{0}, c_up_replaced{0}, c_up_unusable{0}, c_up_no_frame{0}, c_up_not_now{0};
+bool Record(vk::CommandBuffer cmd, const Input& s, const Input& m, const Input& d, u32 ow, u32 oh, bool ldr, vk::Image dest, std::array<float, 2> jitter,
+            bool camera_cut);
+bool Rgba8(vk::Format f) {
+    return f == vk::Format::eR8G8B8A8Unorm || f == vk::Format::eR8G8B8A8Srgb;
+}
+} // namespace
+
 // F1c state: the game's render thread only
 u64 scene_depth_view = 0;
 std::array<float, 2> frame_jitter{};
@@ -1002,7 +1096,13 @@ std::array<float, 2> OnCombineQueued() {
     }
     jittered_meshes.clear();
     if (JitterWanted() && Running()) {
-        jitter_index = jitter_index % 8 + 1; // native size: 8 phases (their JitterPhases at a ratio of 1)
+        // their JitterPhases: 8 at native size; issue 188: upscaling, 8 x (output / render)^2 (render width 1280 of 1920: 18)
+        u32 phases = 8;
+        if (UpscaleNow()) {
+            const double ratio = static_cast<double>(Sizes().ow) / Sizes().rw;
+            phases = static_cast<u32>(std::clamp(std::ceil(8.0 * ratio * ratio), 8.0, 256.0));
+        }
+        jitter_index = jitter_index % phases + 1;
         frame_jitter = {Halton(jitter_index, 2) - 0.5f, Halton(jitter_index, 3) - 0.5f};
     } else {
         frame_jitter = {};
@@ -1026,6 +1126,44 @@ void NoteMotionPass(std::span<const vk::Image> attachments, u32 color_count, boo
     std::scoped_lock lock{mutex};
     scene = s, motion = m, depth = d;
     ++inputs_serial;
+}
+
+bool UpscaleSession() {
+    return Sizes().session;
+}
+
+bool RunUpscale(vk::CommandBuffer cmd, vk::Image input, vk::Image target) {
+    Pending p;
+    {
+        std::scoped_lock lock{mutex};
+        p = std::exchange(up_pending, Pending{});
+    }
+    if (!p.valid) {
+        c_up_no_frame.fetch_add(1, std::memory_order_relaxed); // no scene frame before it (menus, loading, movies): the game's own pass, as theirs
+        return false;
+    }
+    if (!On() || instance == nullptr || failed || !UpscaleNow()) {
+        // the AA was switched off or to TAA (or failed) between the combine and this pass: the game's own pass enlarges this frame
+        c_up_not_now.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    Input c, t;
+    if (!Facts(input, c) || !Facts(target, t) || c.depth || t.depth || !Rgba8(c.format) || !Rgba8(t.format) || c.width != p.motion.width ||
+        c.height != p.motion.height || p.depth.width != c.width || p.depth.height != c.height || t.width < c.width || t.height < c.height) {
+        if (c_up_unusable.fetch_add(1, std::memory_order_relaxed) == 0) {
+            LOG_WARNING(Render_Vulkan, "vkb aa: upscale inputs unusable (frame {} {}x{}, target {} {}x{}, motion {}x{}, depth {}x{}); the game's own enlarge pass draws",
+                        vk::to_string(c.format), c.width, c.height, vk::to_string(t.format), t.width, t.height, p.motion.width, p.motion.height, p.depth.width,
+                        p.depth.height);
+        }
+        return false;
+    }
+    Core::Vkb::Stream::BreakPass(cmd);
+    Barrier(cmd);
+    if (!Record(cmd, c, p.motion, p.depth, t.width, t.height, true, target, p.jitter, p.cut)) {
+        return false;
+    }
+    c_up_replaced.fetch_add(1, std::memory_order_relaxed);
+    return true;
 }
 
 void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool camera_cut) {
@@ -1066,11 +1204,30 @@ void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool came
         }
         return;
     }
+    if (UpscaleNow()) {
+        // issue 188: this frame is upscaled at the game's enlarge pass (RunUpscale), from its finished frame; the motion and depth of now go with it
+        std::scoped_lock lock{mutex};
+        up_pending = {.motion = m, .depth = d, .jitter = jitter, .cut = camera_cut, .valid = true};
+        return;
+    }
+    (void)Record(cmd, s, m, d, w, h, false, s.image, jitter, camera_cut);
+}
+
+namespace {
+/// The AA of one frame: `s` the colour (the HDR scene colour at the combine; issue 188: the game's finished 8-bit frame at its enlarge pass, `ldr`), `m` and `d`
+/// the motion pass's motion and depth at the render size `s.width` x `s.height`; the result (`ow` x `oh`) goes into `dest` (the scene colour itself at the combine,
+/// the enlarge pass's target). False: nothing was written into `dest`
+bool Record(vk::CommandBuffer cmd, const Input& s, const Input& m, const Input& d, u32 ow, u32 oh, bool ldr, vk::Image dest, std::array<float, 2> jitter,
+            bool camera_cut) {
+    const u32 w = s.width, h = s.height;
+    // the 8-bit frame is gamma encoded: read through an sRGB view the AA works in linear light, and the result is encoded once on the way back (their
+    // RunGameUpscale: "read it through an sRGB view so the upscaler works in linear light")
+    const vk::Format cfmt = ldr ? vk::Format::eR8G8B8A8Srgb : s.format;
     if (depth_copies[0] != VK_NULL_HANDLE && depth_copy_format != d.format) {
         IdleDevice(instance->GetDevice()); // the presenter may read the old copies
         DestroyDepthCopies();
     }
-    const bool context_ok = EnsureContext(w, h); // may turn a chosen FSR 4 into FSR 3.1 (missing model files, a fault)
+    const bool context_ok = EnsureContext(w, h, ow, oh, ldr); // may turn a chosen FSR 4 into FSR 3.1 (missing model files, a fault)
     // the motion in render pixels, previous - current: what DLSS, FSR 4 and TAA read (the normal renderer gives FSR 4 and TAA the same: their
     // RecordGameMotion, mode 2 without a camera), and frame generation
     const bool want_px = Chosen() == Kind::Dlaa || Chosen() == Kind::Fsr4 || Chosen() == Kind::Taa || Core::Vkb::DlssGlue::AnyFgWanted();
@@ -1078,7 +1235,7 @@ void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool came
         HandOverLine(nullptr); // a hand-over waiting for an AA that could not be made
         failed = true;
         c_failed.fetch_add(1, std::memory_order_relaxed);
-        return;
+        return false;
     }
     const auto now = std::chrono::steady_clock::now();
     float frame_ms = std::chrono::duration<float, std::milli>(now - last_run).count();
@@ -1161,10 +1318,10 @@ void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool came
     }
     if (Chosen() == Kind::Fsr4) {
         namespace F4 = Core::Vkb::Fsr4;
-        if (!EnsureFsr4Inputs(w, h, s.format, d.format)) {
+        if (!EnsureFsr4Inputs(w, h, cfmt, d.format)) {
             Fsr4Fault("its input images could not be made");
             Barrier(cmd);
-            return;
+            return false;
         }
         // this frame's scene colour and depth into our copies (the depth aspect only), both left in GENERAL
         const std::array<vk::ImageMemoryBarrier2, 2> to_dst{{
@@ -1189,7 +1346,7 @@ void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool came
                     .color = {vk::Image{f4_color}, f4_color_view, w, h},
                     .depth = {vk::Image{f4_depth}, f4_depth_view, w, h},
                     .motion = {vk::Image{motion_px}, motion_px_view, w, h},
-                    .output = {vk::Image{output}, output_view, w, h}};
+                    .output = {vk::Image{output}, output_view, ow, oh}};
         // the normal renderer's jitter sign rule for FSR 4 (their RecordFsr4: the same convention as FSR 3, flipped by the menu's invert setting)
         const float sign = settings.fsr4_invert_jitter.load() ? -1.0f : 1.0f;
         f.jitter = {sign * jitter[0], sign * jitter[1]};
@@ -1202,7 +1359,7 @@ void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool came
         if (!F4::Record(f)) {
             Fsr4Fault(F4::Problem()); // this frame keeps the scene colour as drawn; FSR 3.1 from the next one
             Barrier(cmd);
-            return;
+            return false;
         }
         c_fsr4_runs.fetch_add(1, std::memory_order_relaxed);
         goto copy_back;
@@ -1253,12 +1410,12 @@ void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool came
     }
     if (Chosen() == Kind::Dlaa) {
         using Core::Vkb::DlssGlue::Image;
-        const Image color{s.image, ViewOf(s.image, s.format, vk::ImageAspectFlagBits::eColor), s.format, vk::ImageAspectFlagBits::eColor, w, h};
+        const Image color{s.image, ViewOf(s.image, cfmt, vk::ImageAspectFlagBits::eColor), cfmt, vk::ImageAspectFlagBits::eColor, w, h};
         const Image dimg{d.image, ViewOf(d.image, d.format, vk::ImageAspectFlagBits::eDepth), d.format, vk::ImageAspectFlagBits::eDepth, w, h};
         const Image mimg{vk::Image{motion_px}, motion_px_view, vk::Format::eR16G16Sfloat, vk::ImageAspectFlagBits::eColor, w, h};
-        const Image oimg{vk::Image{output}, output_view, vk::Format::eR16G16B16A16Sfloat, vk::ImageAspectFlagBits::eColor, w, h};
+        const Image oimg{vk::Image{output}, output_view, vk::Format::eR16G16B16A16Sfloat, vk::ImageAspectFlagBits::eColor, ow, oh};
         ++frame_id; // the history counter both paths share (a reset only after a gap)
-        if (!Core::Vkb::DlssGlue::Run(instance->GetDevice(), cmd, color, dimg, mimg, oimg, jitter[0], jitter[1], reset, frame_ms, setting_sharpen ? 0.0f : own)) {
+        if (!Core::Vkb::DlssGlue::Run(instance->GetDevice(), cmd, color, dimg, mimg, oimg, jitter[0], jitter[1], reset, frame_ms, setting_sharpen ? 0.0f : own, !ldr)) {
             if (DlaaFallbackSwitch()) {
                 // issue 99: this frame keeps the scene colour as drawn; the AA that takes over runs from the next one (EnsureContext makes it)
                 std::string why;
@@ -1268,13 +1425,13 @@ void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool came
                 HandOver(From::Dlaa, *instance, why, true);
                 Core::Vkb::DlssGlue::Release(instance->GetDevice()); // DLAA is not used again this session
                 Barrier(cmd);
-                return;
+                return false;
             }
             LOG_ERROR(Render_Vulkan, "vkb aa: DLAA failed; AA off"); // TLG_VKB_DLAA_FALLBACK=0: the old way
             failed = true;
             c_failed.fetch_add(1, std::memory_order_relaxed);
             Barrier(cmd);
-            return;
+            return false;
         }
         goto copy_back;
     }
@@ -1282,14 +1439,14 @@ void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool came
     FfxVkPortableUpscaleDispatchInfo info{};
     info.structSize = sizeof(info);
     info.commandBuffer = cmd;
-    info.color = Describe(s.image, static_cast<VkFormat>(s.format), w, h, static_cast<VkImageUsageFlags>(UsageOf(s)), VK_IMAGE_ASPECT_COLOR_BIT,
+    info.color = Describe(s.image, static_cast<VkFormat>(cfmt), w, h, static_cast<VkImageUsageFlags>(UsageOf(s)), VK_IMAGE_ASPECT_COLOR_BIT,
                           FFX_VK_PORTABLE_RESOURCE_STATE_GENERIC_READ);
     info.depth = Describe(d.image, static_cast<VkFormat>(d.format), w, h, static_cast<VkImageUsageFlags>(UsageOf(d)), VK_IMAGE_ASPECT_DEPTH_BIT,
                           FFX_VK_PORTABLE_RESOURCE_STATE_GENERIC_READ);
     // the game's motion target: UV units, current - previous, unjittered (their camera_motion.comp mode 2); FSR wants pixels toward the previous frame
     info.motionVectors = Describe(m.image, static_cast<VkFormat>(m.format), w, h, static_cast<VkImageUsageFlags>(UsageOf(m)), VK_IMAGE_ASPECT_COLOR_BIT,
                                   FFX_VK_PORTABLE_RESOURCE_STATE_GENERIC_READ);
-    info.output = Describe(output, VK_FORMAT_R16G16B16A16_SFLOAT, w, h, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+    info.output = Describe(output, VK_FORMAT_R16G16B16A16_SFLOAT, ow, oh, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                            VK_IMAGE_ASPECT_COLOR_BIT, FFX_VK_PORTABLE_RESOURCE_STATE_UNORDERED_ACCESS);
     info.exposure.structSize = sizeof(info.exposure);
     info.reactiveMask.structSize = sizeof(info.reactiveMask);
@@ -1297,7 +1454,7 @@ void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool came
     info.jitterOffset = {jitter[0], jitter[1]}; // F1c: the offset this frame's geometry had (pixels; their sign convention)
     info.motionVectorScale = {-static_cast<float>(w), -static_cast<float>(h)};
     info.renderSize = {w, h};
-    info.outputSize = {w, h};
+    info.outputSize = {ow, oh};
     info.frameTimeMilliseconds = frame_ms;
     info.preExposure = 1.0f;
     info.cameraNear = 0.1f; // their fallback: the game's camera is not read yet
@@ -1310,20 +1467,20 @@ void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool came
     info.frameId = frame_id++;
     FfxVkPortableUpscaleCreateInfo create_info{};
     create_info.structSize = sizeof(create_info);
-    create_info.flags = FFX_VK_PORTABLE_CONTEXT_HDR_COLOR_INPUT | FFX_VK_PORTABLE_CONTEXT_AUTO_EXPOSURE;
+    create_info.flags = ldr ? 0u : (FFX_VK_PORTABLE_CONTEXT_HDR_COLOR_INPUT | FFX_VK_PORTABLE_CONTEXT_AUTO_EXPOSURE);
     create_info.maxRenderSize = {w, h};
-    create_info.maxOutputSize = {w, h};
+    create_info.maxOutputSize = {ow, oh};
     if (const u64 issues = ffxVkPortableValidateUpscaleDispatchInfo(&create_info, &info); issues != 0) {
         LOG_ERROR(Render_Vulkan, "vkb aa: FSR 3.1 dispatch rejected ({:#x}); AA off", issues);
         failed = true;
         c_failed.fetch_add(1, std::memory_order_relaxed);
-        return;
+        return false;
     }
     if (ffxVkPortableUpscaleContextRecordDispatch(context, &info) != FFX_VK_PORTABLE_OK) {
         LOG_ERROR(Render_Vulkan, "vkb aa: FSR 3.1 dispatch failed; AA off");
         failed = true;
         c_failed.fetch_add(1, std::memory_order_relaxed);
-        return;
+        return false;
     }
     }
 copy_back:
@@ -1350,20 +1507,38 @@ copy_back:
         }
         vk::ImageView from = output_view, to = sharpen_view;
         for (u32 i = 0; i < count; ++i) {
-            RcasPass(cmd, from, to, w, h, passes[i]);
+            RcasPass(cmd, from, to, ow, oh, passes[i]);
             std::swap(from, to);
             result = result == output ? sharpen_img : output;
         }
     }
     // the result replaces the scene colour (B10G11R11: no alpha to keep); both images stay in GENERAL (note 66)
     const vk::ImageBlit region{.srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
-                               .srcOffsets = std::array{vk::Offset3D{0, 0, 0}, vk::Offset3D{static_cast<s32>(w), static_cast<s32>(h), 1}},
+                               .srcOffsets = std::array{vk::Offset3D{0, 0, 0}, vk::Offset3D{static_cast<s32>(ow), static_cast<s32>(oh), 1}},
                                .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
-                               .dstOffsets = std::array{vk::Offset3D{0, 0, 0}, vk::Offset3D{static_cast<s32>(w), static_cast<s32>(h), 1}}};
-    cmd.blitImage(vk::Image{result}, vk::ImageLayout::eGeneral, s.image, vk::ImageLayout::eGeneral, region, vk::Filter::eNearest);
+                               .dstOffsets = std::array{vk::Offset3D{0, 0, 0}, vk::Offset3D{static_cast<s32>(ow), static_cast<s32>(oh), 1}}};
+    if (!ldr) {
+        cmd.blitImage(vk::Image{result}, vk::ImageLayout::eGeneral, dest, vk::ImageLayout::eGeneral, region, vk::Filter::eNearest);
+    } else {
+        // issue 188: encoded into our sRGB image, then copied bit for bit into the enlarge pass's target (it stands in for that pass's output; the
+        // interface draws over it next). The sRGB image starts each frame anew (the blit writes all of it)
+        const vk::ImageMemoryBarrier2 to_dst{.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands, .srcAccessMask = vk::AccessFlagBits2::eNone,
+                                             .dstStageMask = vk::PipelineStageFlagBits2::eTransfer, .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                                             .oldLayout = vk::ImageLayout::eUndefined, .newLayout = vk::ImageLayout::eGeneral, .image = vk::Image{up_srgb},
+                                             .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
+        cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_dst});
+        cmd.blitImage(vk::Image{result}, vk::ImageLayout::eGeneral, vk::Image{up_srgb}, vk::ImageLayout::eGeneral, region, vk::Filter::eNearest);
+        Barrier(cmd);
+        const vk::ImageCopy copy{.srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1}, .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                                 .extent = {ow, oh, 1}};
+        cmd.copyImage(vk::Image{up_srgb}, vk::ImageLayout::eGeneral, dest, vk::ImageLayout::eGeneral, copy);
+        c_up_runs.fetch_add(1, std::memory_order_relaxed);
+    }
     Barrier(cmd);
     c_runs.fetch_add(1, std::memory_order_relaxed);
+    return true;
 }
+} // namespace
 
 std::atomic<u64> c_fg_made{0}, c_fg_presented{0}, c_fg_failed{0};
 void NoteFg(bool made, bool presented, bool failed) {
@@ -1395,12 +1570,15 @@ SamplerLook LookFor(u32 mrt_mask) {
         look.aniso = static_cast<u32>(std::max(0, settings.aniso.load())); // 0, 2, 4, 8 or 16 (tlg_settings.cpp)
     }
     // their Rasterizer::BindResources + TemporalUpscaler::SceneMipBias: a graphics pipeline with 5 or more colour outputs (the scene's material pass)
-    // samples with the Lab tab's bias in quarter steps while DLAA or FSR native AA runs. Their bias also has a log2(render / output) term, which is 0
-    // here by construction: the new engine's AA is native AA only (its context is made at one size for input and output, EnsureContext), it has no
-    // upscaling mode (their TLG_RENDER_RESOLUTION engine upscale and scaled sessions are not part of the new engine)
+    // samples with the Lab tab's bias in quarter steps while DLAA or FSR native AA runs. Their bias also has a log2(render / output) term: 0 at native
+    // size; issue 188: while the AA upscales (UpscaleNow), that term in quarter steps, rounded (Quality 1280 of 1920: -0.585 -> -0.5)
     // their SceneMipBias is 0 under TAA: no bias then
-    if (PicturePart('b') && std::popcount(mrt_mask & 0xffu) >= 5 && Running() && Chosen() != Kind::Taa) {
-        look.bias_q = settings.lod_bias.load();
+    const bool scene_pass = std::popcount(mrt_mask & 0xffu) >= 5 && Running() && Chosen() != Kind::Taa;
+    if (scene_pass && UpscaleNow()) {
+        look.bias_q = static_cast<s32>(std::lround(4.0 * std::log2(static_cast<double>(Sizes().rw) / Sizes().ow)));
+    }
+    if (PicturePart('b') && scene_pass) {
+        look.bias_q += settings.lod_bias.load();
         if (look.bias_q != 0) {
             c_scene_bias_draws.fetch_add(1, std::memory_order_relaxed);
         }
@@ -1430,6 +1608,10 @@ nlohmann::json Report() {
                      {"fault", Why(handover_fault, From::Taa)},
                      {"camera", false}}}, // no camera for its depth test (the normal renderer finds none in this game either)
             {"size", fmt::format("{}x{}", ctx_w, ctx_h)},
+            {"upscale", {{"switch", UpscaleSwitch()}, {"session", Sizes().session}, {"render", fmt::format("{}x{}", Sizes().rw, Sizes().rh)},
+                         {"output", fmt::format("{}x{}", Sizes().ow, Sizes().oh)}, {"now", UpscaleNow()}, {"context_output", fmt::format("{}x{}", ctx_ow, ctx_oh)},
+                         {"runs", c_up_runs.load()}, {"draws_replaced", c_up_replaced.load()}, {"unusable", c_up_unusable.load()},
+                         {"enlarge_without_scene_frame", c_up_no_frame.load()}, {"aa_changed_before_enlarge", c_up_not_now.load()}}},
             {"motion_passes", c_motion_passes.load()},
             {"runs", c_runs.load()},
             {"combines_without_inputs", c_no_inputs.load()},
