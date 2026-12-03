@@ -4,7 +4,7 @@
 
 #pragma clang fp contract(off)
 
-#include <intrin.h>
+#include "native/native_intrin.h"
 
 #include <atomic>
 #include <bit>

@@ -6,7 +6,7 @@
 // records the frame's async compute work: pending direct dispatches, skinning, three readback groups the game reads back on the CPU (ray casts, AABB tests,
 // group C), then submits the async queue.
 
-#include <intrin.h>
+#include "native/native_intrin.h"
 #include <xmmintrin.h>
 
 #include <atomic>
