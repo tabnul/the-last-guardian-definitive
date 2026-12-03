@@ -310,6 +310,7 @@ class GuideListTests(unittest.TestCase):
         import tlg_run
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop('TLG_VKB_UI_HINT_EDGE', None)
+            os.environ.pop('TLG_VKB', None)  # backend_on() reads it first
             self.assertTrue(tlg_run.hint_edge({'renderer': 'vulkan'}))
             self.assertFalse(tlg_run.hint_edge({'renderer': 'default'}))
             self.assertFalse(tlg_run.hint_edge({}))
