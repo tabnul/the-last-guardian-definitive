@@ -339,12 +339,31 @@ struct Replay {
     Replay& operator=(const Replay&) = delete;
 };
 
+/// R2 (native_vkb_graphics.cpp, CompileStage): the game keeps a record-mode graphics stage under salt 1
+bool RecordMode(const Recipe& rc) {
+    return rc.kind == 0 && rc.salt == 1;
+}
+
+/// The profile the game translates the stage with: a record-mode stage takes the record profile (the folder's profile with the constant
+/// offset layout, as the game's record_profile)
+VkbShader::Profile StageProfile(const Recipe& rc, const VkbShader::Profile& profile) {
+    VkbShader::Profile p = profile;
+    if (RecordMode(rc)) {
+        p.constant_offsets = true;
+    }
+    return p;
+}
+
 /// One translation of a recipe (its memory mapped, its replay hooks set): the result in `out`, or the reason it gave none
 std::string Translate(const Recipe& rc, const VkbShader::ShaderParams& params, VkbShader::Pools& pools, const VkbShader::Profile& profile,
                       ShaderStore::Translation& out) {
     out.info = std::make_unique<VkbShader::Info>(rc.hw_stage, rc.sw_stage, params);
     VkbShader::Info& info = *out.info;
     info.pgm_base = params.Base();
+    // R2: a record-mode graphics stage (salt 1) is translated as the game's CompileStage does (native_vkb_graphics.cpp): resources through
+    // the global set and the draw's row, with the constant offset layout (`profile` is then the record profile: StageProfile)
+    info.indexed = RecordMode(rc);
+    info.constant_offsets = RecordMode(rc);
     out.runtime = rc.runtime;
     out.end = rc.start;
     out.spv.clear();
@@ -566,9 +585,10 @@ Built BuildOne(const Recipe& rc, VkbShader::Pools& pools, const VkbShader::Profi
     }
     const auto t0 = std::chrono::steady_clock::now();
     ShaderStore::Translation t;
-    why = Translate(rc, params, pools, profile, t);
+    const VkbShader::Profile stage_profile = StageProfile(rc, profile);
+    why = Translate(rc, params, pools, stage_profile, t);
     const u64 ns = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
-    if (why.empty() && !ShaderStore::Keep(in, profile, *t.info, t.runtime, t.end, t.spv, t.windows, ns)) {
+    if (why.empty() && !ShaderStore::Keep(in, stage_profile, *t.info, t.runtime, t.end, t.spv, t.windows, ns)) {
         why = "the store does not keep this stage (a geometry stage)";
     }
     pools.ReleaseContents();
