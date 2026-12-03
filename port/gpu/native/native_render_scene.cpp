@@ -3022,9 +3022,10 @@ u64 PS4_SYSV_ABI ForwardPasses(GuestHooks::MidContext* c) {
     if (LegacyOn("ForwardPasses") || !Core::Vkb::On()) {
         return 0; // the PS4 path needs the engine's EOP packet
     }
-    const u64 rd = c->r13, view = c->r8, sp = c->rsp;
+    // The stage starts right after the engine's shadow-view compute call: the engine makes that call itself, with its own five
+    // arguments (a hand-written copy here dropped the fifth, the view). The engine keeps the view in rbx across the call.
+    const u64 rd = c->r13, view = c->rbx, sp = c->rsp;
     const u64 env_texture = R<u64>(sp + 0xd0);
-    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Global(0x01c44560))(rd + 0x4620, R<u64>(rd + 0x2d8), R<u64>(sp + 0xc8), env_texture);
     const auto lod_bias = [&] {
         if (R<u64>(rd + 0x8930) != 0) {
             const float bias = R<u32>(Global(ProFrameParity)) != 0 ? R<float>(Global(0x024f1530)) : R<float>(Global(0x024f152c));
