@@ -8,6 +8,9 @@
 #include "native/vkb_core/vkb_presenter.h"
 
 #include <thread>
+#include <cmath>
+#include <cstdio>
+#include <string>
 #include <algorithm>
 #include <limits>
 #include "common/assert.h"
@@ -29,6 +32,7 @@
 #include "native/vkb_core/vkb_reflex.h"
 #include "sdl_window.h"
 #include "tlg_overlay.h"
+#include "tlg_graphics.h" // CasFromSharpness: the Sharpening slider to CAS strength, one rule for both renderers
 #include "tlg_settings.h"
 #ifdef MemoryBarrier
 #undef MemoryBarrier // winnt.h macro (through fmt), clashes with vk::MemoryBarrier
@@ -95,6 +99,7 @@ Presenter::Presenter(Frontend::WindowSDL& window_)
     }
     pp_pass.Create(device, swapchain.GetSurfaceFormat().format);
     smaa_pass.Bind(device, instance.GetAllocator()); // made on first use
+    cas_pass.Bind(device, instance.GetAllocator());  // made on first use
     // the overlay's own font atlas uploads go to the graphics queue under our queue lock (not their renderer's)
     TlgOverlay::SetQueueMutex(&Scheduler::submit_mutex);
     TlgOverlay::Init(TlgOverlay::Device{.api_version = instance.ApiVersion(),
@@ -300,6 +305,42 @@ Frame* Presenter::PrepareFrame(const Libraries::VkbVideoOut::BufferAttributeGrou
             pp_input = smaa_pass.Render(cmdbuf, frame_scheduler, image_view, image_size, !pp_settings.srgb_input);
         }
         Core::Vkb::PostFx::CountSmaa(ran, image_size.width, image_size.height);
+    }
+    // the menu's Sharpening, as the normal renderer's presenter (one sharpener per frame): the AA step's RCAS when the AA ran on this frame (it marks
+    // TlgSettings::MarkAaSharpened), else CAS here on the final picture after SMAA, strength = the setting up to 100%. TLG_VKB_CAS=0: no CAS (counted, one line)
+    {
+        namespace P = Core::Vkb::PostFx;
+        const auto& graphics = TlgSettings::Get();
+        const bool aa_sharpened = TlgSettings::AaSharpenedRecently();
+        const bool wanted = graphics.sharpen && !aa_sharpened;
+        const bool ran = wanted && P::CasSwitch();
+        const int pct = int(std::lround(graphics.sharpness.load() * 100.0f));
+        if (ran) {
+            pp_input = cas_pass.Render(cmdbuf, frame_scheduler, pp_input, image_size, TlgGraphics::CasFromSharpness(graphics.sharpness));
+        }
+        TlgSettings::Get().rcas_applied = ran;
+        P::CountSharpening(ran              ? P::Sharpening::Cas
+                           : wanted         ? P::Sharpening::CasSwitchedOff
+                           : graphics.sharpen ? P::Sharpening::InAaStep
+                                              : P::Sharpening::Off,
+                           std::min(pct, 100), image_size.width, image_size.height);
+        // one line whenever the sharpener or its strength changes, the normal renderer's line (a state note, not a fault)
+        static std::string last_sharpening;
+        char text[128];
+        if (!graphics.sharpen) {
+            std::snprintf(text, sizeof(text), "off");
+        } else if (aa_sharpened) {
+            std::snprintf(text, sizeof(text), "%s in the AA step, %d%%, no CAS", TlgSettings::AaSharpenerName(), pct);
+        } else if (!ran) {
+            std::snprintf(text, sizeof(text), "none (CAS off by TLG_VKB_CAS=0), %d%%", pct);
+        } else {
+            std::snprintf(text, sizeof(text), "CAS on the final picture, %d%% (CAS %d%%)", pct, std::min(pct, 100));
+        }
+        if (last_sharpening != text) {
+            last_sharpening = text;
+            std::printf("Sharpening: %s\n", text);
+            std::fflush(stdout);
+        }
     }
     pp_pass.Render(cmdbuf, pp_input, image_size, *frame, pp_settings);
 

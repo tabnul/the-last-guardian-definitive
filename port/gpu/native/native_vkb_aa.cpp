@@ -36,6 +36,7 @@
 #include "native/shadps4/video_core/host_shaders/vkb_rcas_comp.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_instance.h"
 #include "tlg_overlay.h"
+#include "native/native_vkb_postfx.h" // CasSwitch: the presenter's CAS skips frames the AA step sharpened
 #include "tlg_settings.h"
 #include "tlg_toggles.h"
 // issue 57: the normal renderer's own TAA shader (compiled from their taa.comp in this build; only read, never changed)
@@ -1814,6 +1815,11 @@ copy_back:
     }
     Barrier(cmd);
     c_runs.fetch_add(1, std::memory_order_relaxed);
+    // one sharpener per frame, as the normal renderer's AA step: this frame was sharpened here, so the presenter runs no CAS on it (vkb_postfx.h).
+    // TLG_VKB_CAS=0: not marked (the presenter has no CAS then; the old behaviour)
+    if (Core::Vkb::PostFx::CasSwitch()) {
+        TlgSettings::MarkAaSharpened(AaName());
+    }
     return true;
 }
 } // namespace

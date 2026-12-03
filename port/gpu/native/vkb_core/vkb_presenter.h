@@ -52,7 +52,7 @@ struct Frame {
 
 /// The engine-to-Vulkan backend's presenter (merge note 5), written for the backend: its own instance, device, swapchain and schedulers. It shows the backend's
 /// image of the engine's swap chain texture (Core::Vkb::DisplayImageAt) through the post process pass, letterboxed into the swapchain, with the shim's overlay
-/// (menu, save dialogs, frame counter) over it, and the menu's SMAA 1x before the post process pass (vkb_postfx.h). Their renderer's other presenter features
+/// (menu, save dialogs, frame counter) over it, and the menu's SMAA 1x and CAS before the post process pass (vkb_postfx.h). Their renderer's other presenter features
 /// (FSR 1, CAS, HDR, screenshots) are not here: M7.
 /// Threads: PrepareFrame / PrepareBlankFrame(false) on the game's flipping threads (under frame_mutex, on frame_scheduler); Present, PrepareLastFrame and
 /// PrepareBlankFrame(true) on the VideoOut present thread (present_scheduler).
@@ -104,6 +104,7 @@ private:
     HostPasses::PostProcessingPass pp_pass;
     HostPasses::PostProcessingPass::Settings pp_settings{};
     HostPasses::SmaaPass smaa_pass; ///< the menu's SMAA 1x (frame_scheduler only, under frame_mutex)
+    HostPasses::CasPass cas_pass;   ///< the menu's Sharpening on a frame the AA step did not sharpen (frame_scheduler only, under frame_mutex)
     std::mutex frame_mutex;
     std::vector<Frame> present_frames;
     std::queue<Frame*> free_queue;
