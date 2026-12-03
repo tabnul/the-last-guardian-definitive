@@ -21,6 +21,7 @@
 #include <SDL3/SDL.h>
 #include "tlg_settings.h"
 #include "native/native_vkb.h" // VKB: Core::Vkb::On (their settings greyed under the backend)
+#include "native/native_vkb_postfx.h" // VKB: the backend's SMAA 1x switch (that row stays usable)
 #include "tlg_lab.h"
 #include "tlg_fun.h"
 #include "tlg_lang.h"
@@ -828,8 +829,12 @@ void ImageTab() {
         Help(TR("Smooths jagged edges. Yours to choose with Upscale method Off; an upscaler does its own. DLAA (NVIDIA RTX cards) and FSR 4 (any recent card) are the sharpest, XeSS Native AA (any recent card, Windows only) is close, FSR 3.1 runs on any card, TAA is lighter and softer. Game's own keeps only the game's SMAA, Off smooths nothing."),
              {s.dlss_supported ? "DLAA (NVIDIA)" : aa_labels[s.fsr4_supported ? 4 : 3], ""});
         ImGui::PopID();
+        // VKB: the backend's presenter runs SMAA 1x too (vkb_postfx.h), so the row stays usable under it (TLG_VKB_SMAA=0: greyed as before)
+        static const bool backend_smaa = BackendRuns() && Core::Vkb::PostFx::SmaaSwitch();
+        if (backend_smaa) EndTheirs();
         CheckRow("SMAA 1x", s.smaa,
                  TR("Smooths jagged edges (feathers, grass, railings) on the final image. The game draws its HUD and subtitles into the same image, so text edges are smoothed too. About 0.2 to 0.4 ms per frame at 1080p (RTX 2060)."), d.smaa, false);
+        if (backend_smaa) BeginTheirs();
         ImGui::EndTable();
     }
     EndTheirs();
