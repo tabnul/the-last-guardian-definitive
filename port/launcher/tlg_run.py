@@ -279,6 +279,14 @@ def backend_on(settings):
     return settings.get('renderer', 'default') == 'vulkan'
 
 
+def tall_ui(settings):
+    """Frames taller than 16:9 (16:10): the game lays its interface out on a canvas of the frame's shape
+    (tlg_patches.py). Only for the engine-to-Vulkan backend, which draws the interface where the game puts it;
+    the normal renderer boxes the 1920x1080 interface into the middle itself (it would box it twice).
+    Switch TLG_VKB_UI_CANVAS=0: the old behaviour (the 1920x1080 interface stretched over the frame)."""
+    return backend_on(settings) and os.environ.get('TLG_VKB_UI_CANVAS', '1') != '0'
+
+
 # Picking the engine-to-Vulkan backend in the launcher sets these (the owner's settings for it, 2026-11-16; unlocked since
 # 2026-11-21: the real-time game step makes it smooth): 4K, unlocked FPS and the boot logos skipped.
 # Each can be changed afterwards; picking the backend again sets them again.
@@ -343,6 +351,8 @@ applied_frame_rate = '30'
 applied_resolution = None
 # The render size the Quality row applied (None: the output size).
 applied_render_resolution = None
+# The UI canvas the resolution patch applied ('WxH'; None: the game's own 1920x1080).
+applied_ui_canvas = None
 # MiB the Garlic heap patch added to the game's GPU heap (0: none); the direct memory grows with it.
 applied_garlic_extra = 0
 
@@ -749,8 +759,10 @@ def prepare(settings, log=print):
     """Builds out/boot-linked.bin, out/content.bin and out/patches.bin (frame rate patches and
     any enabled mod); returns the module list that was linked."""
     global applied_frame_rate, applied_resolution, applied_render_resolution, applied_garlic_extra
+    global applied_ui_canvas
     applied_resolution = None
     applied_render_resolution = None
+    applied_ui_canvas = None
     applied_garlic_extra = 0
     # Values derived on the previous start ("Apply and restart" inherits the environment) are
     # derived again from the new options; an explicit TLG_RENDER_RESOLUTION still wins.
@@ -775,6 +787,7 @@ def prepare(settings, log=print):
          '--mods-dir', str(mods_dir()), '--mods-config', str(mods_config()), '--resolution', resolution(settings),
          *(['--render-resolution', render] if render else []),
          *(['--skip-logos'] if settings.get('skip_logos') else []),
+         *(['--tall-ui'] if tall_ui(settings) else []),
          '--menu-confirm', menu_confirm(settings)],
     ]
     # Debug > Flags eboot patches (tail climb fix) are applied here, before the game starts.
@@ -795,6 +808,8 @@ def prepare(settings, log=print):
                 applied_resolution = line.split()[-2]  # '... 1920x1080 -> WxH (bytes)'
             if line.startswith('Resolution patch render size: '):
                 applied_render_resolution = line.split()[-1]
+            if line.startswith('Resolution patch UI: ') and ' canvas 1920x1080 -> ' in line:
+                applied_ui_canvas = line.split()[-2]  # '... canvas 1920x1080 -> WxH (bytes)'
             if line.startswith('Patch garlic: '):
                 words = line.split()  # '... GPU heap 2816 -> N MB (bytes)'
                 applied_garlic_extra = int(words[-3]) - int(words[-5])
@@ -1098,6 +1113,11 @@ def build_env(settings, extra=None):
     # The game renders natively at the patched size: the upscaler stays off (vk_temporal_upscaler).
     if applied_resolution:
         env['TLG_RESOLUTION_PATCH'] = applied_resolution
+    # The UI canvas (tlg_lua.cpp: where the subtitles go on it).
+    if applied_ui_canvas:
+        env['TLG_UI_CANVAS'] = applied_ui_canvas
+    else:
+        env.pop('TLG_UI_CANVAS', None)
     # The Quality row: the game renders at this size and DLSS / FSR (or the game's own pass)
     # scales it to the output (vk_temporal_upscaler, TlgSettings::EngineUpscaleMode).
     env.pop('TLG_DERIVED', None)

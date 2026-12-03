@@ -187,6 +187,24 @@ class ResolutionPatchTests(unittest.TestCase):
         self.assertEqual(len(block), len(t.HOR_PLUS_BLOCK_EXPECTED))
         self.assertIn(struct.pack('<f', 1600 / 3840), block)
 
+    def test_taller_gets_a_taller_ui_only_when_asked(self):
+        # 16:10: Vert+ only; with tall_ui (the engine-to-Vulkan backend) a 1920 x 1200 UI canvas too.
+        self.assertEqual(len(t.resolution_writes(resolution_elf(), (1920, 1200))), 3)
+        writes = t.resolution_writes(resolution_elf(), (1920, 1200), tall_ui=True)
+        offsets = {offset: data for offset, data, _ in writes}
+        self.assertEqual(len(writes), 6)
+        self.assertEqual(offsets[t.UI_SIZE - t.GHIDRA_BASE], struct.pack('<4i', 1920, 1200, 1920, 1200))
+        self.assertEqual(offsets[t.GUIDE_SCALE - t.GHIDRA_BASE],
+                         struct.pack('<4f', 1 / 1920, 1 / 1200, -32, 16 / 1920))
+        self.assertEqual(offsets[t.SUBTITLE_SCALE - t.GHIDRA_BASE], struct.pack('<2f', 1 / 1920, 1 / 1200))
+        # the launcher reads the applied canvas from the end of this line (TLG_UI_CANVAS)
+        what = next(w for o, _, w in writes if o == t.UI_SIZE - t.GHIDRA_BASE)
+        self.assertTrue(what.startswith('UI: ') and ' canvas 1920x1080 -> ' in what)
+        self.assertEqual(what.split()[-1], '1920x1200')
+        # wider frames are not changed by it
+        self.assertEqual(t.resolution_writes(resolution_elf(), (3840, 1600), tall_ui=True),
+                         t.resolution_writes(resolution_elf(), (3840, 1600)))
+
     def test_other_bytes_are_refused(self):
         with self.assertRaises(ValueError):
             t.resolution_writes(resolution_elf(expected=False), (3440, 1440))
