@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 #include <inttypes.h>
 #include <cpuid.h>
@@ -1463,6 +1464,119 @@ mismatch:
     printf("Trico guard: unavailable (code signature mismatch)\n");
 }
 
+/* #122: the large actors' (boy, Trico) height pull in 0x177f1e0 moves the body k * (target_y - y)
+ * per FRAME (k = obj+0x560, 0.4; or 1.0 from 0x24eed30 inside the 1 cm dead band). The pull becomes
+ * the physics proxy's velocity (pull / dt, 0x177c8dd), so above 30 FPS it pushes harder: 4x at
+ * 120, which pins the boy under the slanted rock in s13 _055_Tunnel_Switch and he can't crouch
+ * through. A stub after both k branches (0x1781f82) scales k to the frame time, so the pull per
+ * second matches 30 FPS: s = dt * 30; k < 1: 1 - (1 - k)^s, k >= 1: s * k. At 30 FPS and below
+ * nothing changes. TLG_HEIGHT_PULL=0 turns it off. */
+static int64_t height_pull_scaled;
+
+static ABI float height_pull_gain(float k) {
+    const char *game = *(char **)(image + 0x59a1b40);
+    const char *mgr = game ? *(char **)(game + 0xb0) : NULL;
+    const float dt = mgr ? *(const float *)(mgr + 0x39c) : 0.0f;
+    if (!(dt > 0.0f && dt < 1.0f / 30.0f) || !(k > 0.0f)) return k;
+    const int64_t n = __atomic_add_fetch(&height_pull_scaled, 1, __ATOMIC_RELAXED);
+    if (n == 1 || !(n % 1000000))
+        printf("Height pull: scaled to the frame time (%" PRId64 " so far, dt %.4f)\n", n, dt);
+    const float s = dt * 30.0f;
+    return k >= 1.0f ? s * k : 1.0f - powf(1.0f - k, s);
+}
+static void install_height_pull_fix(Segment *segments, uint64_t count) {
+    const char *mode = getenv("TLG_HEIGHT_PULL");
+    if (mode && !strtoul(mode, NULL, 0)) return;
+    static const uint64_t site = 0x781f82, back = 0x781f8b;
+    /* vmovss xmm2, [rsp+0xb0]: replayed at the stub start, before rsp moves */
+    static const unsigned char expect[9] = {0xc5,0xfa,0x10,0x94,0x24,0xb0,0x00,0x00,0x00};
+    if (!mapped(segments, count, site, 9) || memcmp(image + site, expect, 9)) {
+        printf("Height pull: unavailable (code signature mismatch)\n");
+        return;
+    }
+    unsigned char *stub = allocate(page_size), *s = stub;
+    memcpy(s, expect, 9); s += 9;
+    /* lea rsp, [rsp-128] (red zone); push rax rcx rdx rsi rdi r8-r11; sub rsp, 0x108 */
+    static const unsigned char pre[] = {0x48,0x8d,0x64,0x24,0x80,
+        0x50,0x51,0x52,0x56,0x57,0x41,0x50,0x41,0x51,0x41,0x52,0x41,0x53, 0x48,0x81,0xec,0x08,0x01,0x00,0x00};
+    memcpy(s, pre, sizeof pre); s += sizeof pre;
+    for (int r = 0, slot = 0; r < 16; r++) {                  /* movups [rsp+slot*16], xmmR (not xmm1 = k) */
+        if (r == 1) continue;
+        *s++ = 0x0f; if (r >= 8) { s[-1] = 0x44; *s++ = 0x0f; }
+        *s++ = 0x11; *s++ = (unsigned char)(0x84 | ((r & 7) << 3)); *s++ = 0x24;
+        const int32_t off = slot++ * 16; memcpy(s, &off, 4); s += 4;
+    }
+    *s++ = 0x0f; *s++ = 0x28; *s++ = 0xc1;                    /* movaps xmm0, xmm1 */
+    *s++ = 0x48; *s++ = 0xb8; const uintptr_t fn = (uintptr_t)height_pull_gain; memcpy(s, &fn, 8); s += 8;
+    *s++ = 0xff; *s++ = 0xd0;                                 /* call rax */
+    *s++ = 0x0f; *s++ = 0x28; *s++ = 0xc8;                    /* movaps xmm1, xmm0 */
+    for (int r = 0, slot = 0; r < 16; r++) {                  /* movups xmmR, [rsp+slot*16] */
+        if (r == 1) continue;
+        *s++ = 0x0f; if (r >= 8) { s[-1] = 0x44; *s++ = 0x0f; }
+        *s++ = 0x10; *s++ = (unsigned char)(0x84 | ((r & 7) << 3)); *s++ = 0x24;
+        const int32_t off = slot++ * 16; memcpy(s, &off, 4); s += 4;
+    }
+    /* add rsp, 0x108; pop r11-r8 rdi rsi rdx rcx rax; lea rsp, [rsp+128]; jmp [rip] */
+    static const unsigned char post[] = {0x48,0x81,0xc4,0x08,0x01,0x00,0x00,
+        0x41,0x5b,0x41,0x5a,0x41,0x59,0x41,0x58,0x5f,0x5e,0x5a,0x59,0x58,
+        0x48,0x8d,0xa4,0x24,0x80,0x00,0x00,0x00, 0xff,0x25,0x00,0x00,0x00,0x00};
+    memcpy(s, post, sizeof post); s += sizeof post;
+    const uintptr_t to_back = (uintptr_t)image + back; memcpy(s, &to_back, 8);
+    const int64_t delta = (int64_t)(uintptr_t)stub - (int64_t)(uintptr_t)(image + site + 5);
+    if (delta < INT32_MIN || delta > INT32_MAX) {
+        printf("Height pull: unavailable (outside relative-jump range)\n");
+        return;
+    }
+    protect(stub, page_size, 5);
+    const int32_t relative = (int32_t)delta;
+    image[site] = 0xe9; memcpy(image + site + 1, &relative, 4);
+    memset(image + site + 5, 0x90, 4);
+    printf("Height pull: ready\n");
+}
+
+/* s06 tail catch / s10 bridge: the slow motion runs capped at 30 FPS, but the unlocked mode's raw
+ * game step (#97 game_step_raw, tlg_patches.py) still replaces SmoothDeltaTime's rounded 1/360 s
+ * step there, and the boy then falls short of Trico's tail (the pure 30 FPS mode and unlocked
+ * without game_step_raw both catch it). While the cap runs (tlg_slowmo_game_step, tlg_lua.cpp)
+ * a stub at the patched site runs the game's own rounding again; otherwise the raw step stays.
+ * Installed only when the game_step_raw bytes are there (unlocked mode). */
+extern volatile unsigned char tlg_slowmo_game_step;
+
+static void install_slowmo_step(Segment *segments, uint64_t count) {
+    static const uint64_t site = 0xd1665a, back = 0xd16668, scale = 0x14f1818; /* 1/360 */
+    /* game_step_raw: vmovss xmm0, [rdi+0x19c]; 6-byte nop */
+    static const unsigned char raw[14] = {0xc5,0xfa,0x10,0x87,0x9c,0x01,0x00,0x00, 0x66,0x0f,0x1f,0x44,0x00,0x00};
+    if (!mapped(segments, count, site, 14) || memcmp(image + site, raw, 14)) return;
+    unsigned char *stub = allocate(page_size), *s = stub;
+    const uintptr_t flag = (uintptr_t)&tlg_slowmo_game_step, to_back = (uintptr_t)image + back,
+                    to_scale = (uintptr_t)image + scale;
+    /* lea rsp,[rsp-128]; push rax; mov rax, &flag; cmp byte [rax], 0; pop rax; lea rsp,[rsp+128] */
+    static const unsigned char a[] = {0x48,0x8d,0x64,0x24,0x80, 0x50, 0x48,0xb8};
+    memcpy(s, a, sizeof a); s += sizeof a; memcpy(s, &flag, 8); s += 8;
+    static const unsigned char b[] = {0x80,0x38,0x00, 0x58, 0x48,0x8d,0xa4,0x24,0x80,0x00,0x00,0x00};
+    memcpy(s, b, sizeof b); s += sizeof b;
+    *s++ = 0x75; *s++ = 8 + 14;                                     /* jne rounded */
+    memcpy(s, raw, 8); s += 8;                                      /* vmovss xmm0, [rdi+0x19c] */
+    *s++ = 0xff; *s++ = 0x25; memset(s, 0, 4); s += 4; memcpy(s, &to_back, 8); s += 8;
+    /* rounded: vroundss xmm0,xmm0,xmm0,9; lea rsp,[rsp-128]; push rax; mov rax, &scale;
+     * vmulss xmm0,xmm0,[rax]; pop rax; lea rsp,[rsp+128]; jmp back */
+    static const unsigned char c[] = {0xc4,0xe3,0x79,0x0a,0xc0,0x09, 0x48,0x8d,0x64,0x24,0x80, 0x50, 0x48,0xb8};
+    memcpy(s, c, sizeof c); s += sizeof c; memcpy(s, &to_scale, 8); s += 8;
+    static const unsigned char d[] = {0xc5,0xfa,0x59,0x00, 0x58, 0x48,0x8d,0xa4,0x24,0x80,0x00,0x00,0x00};
+    memcpy(s, d, sizeof d); s += sizeof d;
+    *s++ = 0xff; *s++ = 0x25; memset(s, 0, 4); s += 4; memcpy(s, &to_back, 8);
+    const int64_t delta = (int64_t)(uintptr_t)stub - (int64_t)(uintptr_t)(image + site + 5);
+    if (delta < INT32_MIN || delta > INT32_MAX) {
+        printf("Slow-motion step: unavailable (outside relative-jump range)\n");
+        return;
+    }
+    protect(stub, page_size, 5);
+    const int32_t relative = (int32_t)delta;
+    image[site] = 0xe9; memcpy(image + site + 1, &relative, 4);
+    memset(image + site + 5, 0x90, 9);
+    printf("Slow-motion step: ready (game's own step while the slow-motion cap runs)\n");
+}
+
 /* TLGPATCH (tlg_patches.py): the patches' image base, then byte writes at image offsets, applied
  * after relocation. A write may replace a whole base-relative pointer slot (60/90 FPS++ swap
  * function pointers): the patch holds the address at the patches' base, rebased here. */
@@ -1598,7 +1712,7 @@ static void log_system_specs(void) {
                 char *v = line + 12;
                 if (*v == '"') ++v;
                 v[strcspn(v, "\"\n")] = 0;
-                snprintf(os, sizeof os, "%s", v);
+                snprintf(os, sizeof os, "%.95s", v); /* os[96]: gcc -Werror=format-truncation */
                 break;
             }
         }
@@ -1970,6 +2084,8 @@ int main(int argc, char **argv) {
     if (gpu_enabled) { void (*m)(uint64_t *,int)=NULL; volatile uint64_t *spin=NULL; runtime_sema_test_hooks(&m,&spin); tlggpu_set_sema_test(m,spin); } /* K4 test only */
     if (gpu_enabled) tlggpu_install_hooks((uintptr_t)image, size); /* VKB: the engine-to-Vulkan backend's hooks (TLG_VKB=1 only) */
     runtime_pad_set_image((uintptr_t)image, size); /* VKB: TLG_AUTO_START */
+    install_height_pull_fix(segments, ns);
+    if (gpu_enabled) install_slowmo_step(segments, ns);
 #ifdef _WIN32
     printf("Guest TCB loads redirected to the TEB TLS slot: %" PRIu64 "\n", patch_tcb_loads(segments, ns));
 #endif

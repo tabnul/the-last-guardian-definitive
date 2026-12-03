@@ -133,7 +133,7 @@ MENU = [
           'Default 1, the game\'s own; 0.75 tames the over-lit SDR image outdoors.', lo=0.5, hi=2.0),
     _menu('Performance', 'fps_limit', 'choice', '0', 'Frame rate limit',
           'Caps the presented frames (never above the game frame rate chosen above).',
-          choices=(('30', '30'), ('60', '60'), ('120', '120'), ('240', '240'),
+          choices=(('30', '30'), ('60', '60'), ('90', '90'), ('120', '120'), ('240', '240'),
                    ('0', 'Unlimited'))),
     _menu('Performance', 'credits_fps', 'choice', '30', 'End credits frame rate',
           ('The end credits run at this rate whatever the limit above says. 30 is advised: the PS4 runs them '
@@ -195,6 +195,15 @@ MENU = [
           'Tree crowns look flat and too bright: the light inside them has no shadow between the layers of '
           'leaves. This darkens the light inside the crowns.',
           choices=(('0', 'Off'), ('1', 'Low'), ('2', 'Medium'), ('3', 'High'), ('4', 'Extreme'))),
+    _menu('Fun', 'mod_mischief', 'bool', '0', 'Restored trophy',
+          'A trophy the developers cut before release, with their own rule: put three things on Trico while he '
+          'sleeps or lies down, and let them stay there. It shows in its own section of the Trophies tab and '
+          'does not count toward the 24.'),
+    _menu('Fun', 'trust_meter', 'choice', '0', 'Trust meter',
+          "Shows how much Trico trusts the boy, bottom left: always, or only while the game's pause menu is "
+          'open. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the '
+          'boy, the closer the boy can come when Trico is upset.',
+          choices=(('0', 'Off'), ('1', 'Always'), ('2', 'Only in the pause menu'))),
     _menu('Performance', 'frames_queued', 'choice', '1', 'Frames queued',
           'More frames queued: steadier FPS, slower response to input.',
           choices=(('1', '1 (lowest latency)'), ('2', '2'),

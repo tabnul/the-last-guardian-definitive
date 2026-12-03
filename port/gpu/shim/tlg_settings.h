@@ -204,6 +204,13 @@ struct Values {
     /// Mods > Foxtail toy (tlg.ini mod_foxtail, env TLG_MOD_FOXTAIL wins): the Trico Tricks buttons
     /// Foxtail and Foxtail play give the boy the cut foxtail toy (own model, tlg_lua.cpp FoxtailLua).
     std::atomic<bool> mod_foxtail{false};
+    /// Mods > Restored trophy (tlg.ini mod_mischief, env TLG_MOD_MISCHIEF wins): the cut trophy
+    /// TROPHY_Set_on_Sleeping_Trico ("Mischief") can be won again (tlg_lua.cpp MischiefLua).
+    std::atomic<bool> mod_mischief{false};
+    /// Mods > Trust meter (tlg.ini trust_meter, env TLG_TRUST_METER wins): Trico's trust in the boy
+    /// (the game's own level per stage, 1-16), bottom left (tlg_overlay.cpp TrustMeter).
+    /// 0 = off, 1 = always, 2 = only while the game's pause menu is open.
+    std::atomic<int> trust_meter{0};
     /// Mods > Trico plays (tlg.ini mod_plays, env TLG_MOD_PLAYS wins): the developers' sealed act
     /// where he sniffs the boy and paws at him (tlg_lua.cpp Plays). On by default (user 2026-11-14).
     std::atomic<bool> mod_plays{true};
