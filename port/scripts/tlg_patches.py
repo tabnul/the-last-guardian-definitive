@@ -394,14 +394,15 @@ def parse_render_resolution(value):
     return width, height
 
 
-def resolution_writes(eboot, size, render=None, tall_ui=False, wide_hint=False):
+def resolution_writes(eboot, size, render=None, tall_ui=False, wide_hint=False, notes=None):
     """[(image offset, new bytes, description)] of the default mode entry, and of Hor+ and the UI
     canvas for frames wider than 16:9, after checking them. `render` (w, h) makes the engine
     render the scene at that size and enlarge it to `size` with its own PS_Upscale pass (the
     PS4 Pro "1920x1080(scale)" path); None renders at the output size. `tall_ui`: frames taller
     than 16:9 get a UI canvas of the frame's shape too (1920 wide); without it the interface
     stays 1920x1080 and the renderer has to place it. `wide_hint`: on frames wider than 16:9 the
-    game anchors the hint boxes to the right edge of the wider canvas (else the renderer moves them)."""
+    game anchors the hint boxes to the right edge of the wider canvas (else the renderer moves them);
+    with a `notes` list, other bytes there only drop that part (a line in `notes`), not the resolution."""
     width, height = size
     render_width, render_height = render or size
     offset = checked_offset(eboot, RESOLUTION_ENTRY, RESOLUTION_EXPECTED)
@@ -427,7 +428,12 @@ def resolution_writes(eboot, size, render=None, tall_ui=False, wide_hint=False):
         writes.append((subtitle, struct.pack('<2f', 1 / ui_width, 1 / 1080),
                        f'UI: {SUBTITLE_SCALE:#x} subtitle scale 1920 -> {ui_width}'))
         if wide_hint:
-            writes += guide_list_writes(eboot, ui_width)
+            try:
+                writes += guide_list_writes(eboot, ui_width)
+            except ValueError as error:
+                if notes is None:
+                    raise
+                notes.append(f'Resolution: hint boxes at the right edge: {error}: not applied')
     elif width * 9 < height * 16:
         # Taller than 16:9 (16:10): Vert+, the same routine with its last multiply swapped from
         # m00 = m11 / frame aspect (Hor+) to m11 = m00 * frame aspect (vmulss xmm8,xmm10,[rip+15h]),
@@ -629,7 +635,7 @@ def prepare(game_dir, out_dir, mode, mods_dir=None, mods_config=None, resolution
         lines.append(f'Resolution: render {render[0]}x{render[1]} larger than output (supersampling)')
     if size:
         try:
-            res_writes = resolution_writes(read_eboot_elf(game_dir), size, render, tall_ui, wide_hint)
+            res_writes = resolution_writes(read_eboot_elf(game_dir), size, render, tall_ui, wide_hint, lines)
         except ValueError as error:
             lines.append(f'Resolution: {error}: not applied, 1920x1080')
             render, supersampling = None, False
