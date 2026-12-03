@@ -3023,7 +3023,8 @@ u64 PS4_SYSV_ABI ForwardPasses(GuestHooks::MidContext* c) {
         return 0; // the PS4 path needs the engine's EOP packet
     }
     // The stage starts right after the engine's shadow-view compute call: the engine makes that call itself, with its own five
-    // arguments (a hand-written copy here dropped the fifth, the view). The engine keeps the view in rbx across the call.
+    // arguments (a hand-written copy here dropped the fifth, the view). The engine copies the view from r8 into rbx before the call
+    // and keeps it there: r8 is set by the previous stage on our path (its c->r8) or by the engine's own code on its path.
     const u64 rd = c->r13, view = c->rbx, sp = c->rsp;
     const u64 env_texture = R<u64>(sp + 0xd0);
     const auto lod_bias = [&] {
