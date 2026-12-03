@@ -38,6 +38,7 @@ u32 g_type = ~0u;
 std::atomic<VkDeviceMemory> g_memory{VK_NULL_HANDLE};
 u64 g_bytes = 0;
 const char* g_reason = "not decided";
+std::atomic<VkDeviceMemory> g_arena_memory{VK_NULL_HANDLE};
 
 #ifndef _WIN32
 const Instance* g_instance = nullptr;
@@ -206,6 +207,41 @@ void Setup(const Instance& instance) {
 vk::DeviceMemory Memory() noexcept {
     return vk::DeviceMemory{g_memory.load(std::memory_order_acquire)};
 }
+
+void* CommitArena(u64 at, u64 bytes) {
+#ifdef _WIN32
+    (void)at;
+    (void)bytes;
+    return nullptr;
+#else
+    if (!g_memory.load(std::memory_order_acquire)) {
+        return nullptr; // the guest pool is not our memory: the arena's own pages are imported like the guest memory
+    }
+    int fd = -1;
+    const vk::DeviceMemory memory = Allocate(bytes, fd);
+    if (!memory) {
+        LOG_WARNING(Render_Vulkan, "GPU pool: the A18 arena could not be made our memory: its own pages are imported instead (slower)");
+        return nullptr;
+    }
+    void* view = mmap(reinterpret_cast<void*>(at), bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED_NOREPLACE, fd, 0);
+    close(fd);
+    if (view == MAP_FAILED || view != reinterpret_cast<void*>(at)) {
+        if (view != MAP_FAILED) {
+            munmap(view, bytes);
+        }
+        g_instance->GetDevice().freeMemory(memory);
+        LOG_WARNING(Render_Vulkan, "GPU pool: the A18 arena could not be mapped at {:#x} ({}): its own pages are imported instead (slower)", at,
+                    view == MAP_FAILED ? std::strerror(errno) : "other address");
+        return nullptr;
+    }
+    g_arena_memory.store(static_cast<VkDeviceMemory>(memory), std::memory_order_release);
+    LOG_INFO(Render_Vulkan, "GPU pool: the A18 arena is our memory too ({} MiB, memory type {}) at {:#x}", bytes >> 20, g_type, at);
+    return view;
+#endif
+}
+vk::DeviceMemory ArenaMemory() noexcept {
+    return vk::DeviceMemory{g_arena_memory.load(std::memory_order_acquire)};
+}
 u64 Bytes() noexcept {
     return g_bytes;
 }
@@ -227,6 +263,14 @@ u64 ExecDropped() noexcept {
 } // namespace GpuPool
 
 HostImport::HostImport(const Instance& instance_) : instance{instance_} {
+    if (instance.IsExternalMemoryHostSupported()) {
+        auto properties = instance.GetPhysicalDevice().getProperties2<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceExternalMemoryHostPropertiesEXT>();
+        const u64 import_alignment = properties.get<vk::PhysicalDeviceExternalMemoryHostPropertiesEXT>().minImportedHostPointerAlignment;
+        host_pointer = import_alignment != 0 && ChunkBytes % import_alignment == 0;
+        if (host_pointer) {
+            alignment = import_alignment;
+        }
+    }
     if (GpuPool::Memory()) {
         gpu_pool = true;
         available = true;
@@ -237,9 +281,7 @@ HostImport::HostImport(const Instance& instance_) : instance{instance_} {
         LOG_INFO(Render_Vulkan, "in place buffers: VK_EXT_external_memory_host is not available");
         return;
     }
-    auto properties = instance.GetPhysicalDevice().getProperties2<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceExternalMemoryHostPropertiesEXT>();
-    alignment = properties.get<vk::PhysicalDeviceExternalMemoryHostPropertiesEXT>().minImportedHostPointerAlignment;
-    available = alignment != 0 && ChunkBytes % alignment == 0;
+    available = host_pointer;
     LOG_INFO(Render_Vulkan, "in place buffers: host pointer import available, alignment {}", alignment);
 }
 
@@ -263,7 +305,7 @@ HostImport::~HostImport() {
     }
 }
 
-bool HostImport::BindPoolChunk(u32 index, Chunk& chunk, u64 begin) {
+bool HostImport::BindPoolChunk(u32 index, Chunk& chunk, u64 begin, vk::DeviceMemory memory) {
     const auto device = instance.GetDevice();
     const vk::ExternalMemoryBufferCreateInfo external_info{.handleTypes = vk::ExternalMemoryHandleTypeFlagBits::eDmaBufEXT};
     auto buffer = device.createBuffer(vk::BufferCreateInfo{
@@ -283,27 +325,31 @@ bool HostImport::BindPoolChunk(u32 index, Chunk& chunk, u64 begin) {
         device.destroyBuffer(buffer.value);
         return false;
     }
-    if (device.bindBufferMemory(buffer.value, GpuPool::Memory(), begin) != vk::Result::eSuccess) {
+    if (device.bindBufferMemory(buffer.value, memory, begin) != vk::Result::eSuccess) {
         LOG_ERROR(Render_Vulkan, "in place buffers: pool chunk {}: bind failed", index);
         device.destroyBuffer(buffer.value);
         return false;
     }
-    chunk.buffer = buffer.value; // chunk.memory stays null: the pool's memory is the runtime's for the whole run
+    chunk.buffer = buffer.value; // chunk.memory stays null: the pool's (and the arena's) memory lives for the whole run
     imported_bytes.fetch_add(chunk.bytes, std::memory_order_relaxed);
     imported_chunks.fetch_add(1, std::memory_order_relaxed);
-    LOG_INFO(Render_Vulkan, "in place buffers: pool chunk {} (backing {:#x}, {} MiB) bound", index, begin, chunk.bytes >> 20);
+    LOG_INFO(Render_Vulkan, "in place buffers: {} chunk {} (backing {:#x}, {} MiB) bound", memory == GpuPool::Memory() ? "pool" : "arena", index, begin, chunk.bytes >> 20);
     return true;
 }
 
-bool HostImport::ImportChunk(u32 index, Chunk& chunk, u8* backing_base, u64 section_bytes) {
+bool HostImport::ImportChunk(u32 index, Chunk& chunk, u8* backing_base, u64 section_bytes, vk::DeviceMemory exported) {
     const u64 begin = u64{index} * ChunkBytes;
     chunk.bytes = std::min(ChunkBytes + OverlapBytes, section_bytes - begin); // the overlap: a range that starts in this chunk and crosses its end is still in one window
     chunk.bytes &= ~(alignment - 1);
     if (chunk.bytes == 0) {
         return false;
     }
-    if (gpu_pool) {
-        return BindPoolChunk(index, chunk, begin);
+    if (exported) {
+        return BindPoolChunk(index, chunk, begin, exported); // the section is our exported memory: a window into it at the chunk's offset
+    }
+    if (!host_pointer) {
+        LOG_ERROR(Render_Vulkan, "in place buffers: chunk {} (backing {:#x}): not our memory and the driver cannot import host pointers", index, begin);
+        return false;
     }
     u8* pointer = backing_base + begin;
     const auto device = instance.GetDevice();
@@ -373,7 +419,8 @@ HostImport::Window HostImport::Find(VAddr address, u64 size) {
     if (!available || size == 0) {
         return {};
     }
-    // A18 step 3: our own buffer arena (host memory we own, outside the guest block): its chunks are imported from its own pages
+    // A18 step 3: our own buffer arena (memory we own, outside the guest block): its chunks are bound into the arena's own memory when the GPU pool made it
+    // ours (never into the guest pool: that is other memory), else imported from its own pages
     if (u64 own_base = 0, own_bytes = 0; Core::A18::ArenaRange(own_base, own_bytes) && address >= own_base && address + size <= own_base + own_bytes) {
         const u64 offset = address - own_base;
         const u32 index = static_cast<u32>(offset / ChunkBytes);
@@ -384,7 +431,7 @@ HostImport::Window HostImport::Find(VAddr address, u64 size) {
         Chunk& chunk = own_chunks[index];
         if (!chunk.tried) {
             chunk.tried = true;
-            if (!ImportChunk(index, chunk, reinterpret_cast<u8*>(own_base), own_bytes)) {
+            if (!ImportChunk(index, chunk, reinterpret_cast<u8*>(own_base), own_bytes, GpuPool::ArenaMemory())) {
                 failed_chunks.fetch_add(1, std::memory_order_relaxed);
             }
         }
@@ -407,7 +454,7 @@ HostImport::Window HostImport::Find(VAddr address, u64 size) {
     Chunk& chunk = chunks[index];
     if (!chunk.tried) {
         chunk.tried = true;
-        if (!ImportChunk(index, chunk, static_cast<u8*>(base), section_bytes)) {
+        if (!ImportChunk(index, chunk, static_cast<u8*>(base), section_bytes, gpu_pool ? GpuPool::Memory() : vk::DeviceMemory{})) {
             failed_chunks.fetch_add(1, std::memory_order_relaxed);
         }
     }

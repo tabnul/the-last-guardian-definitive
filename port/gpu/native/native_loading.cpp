@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Engine ownership plan A17b: see native_loading.h. Written from the engine's code read in Ghidra (no decompiler output copied).
 
-#include <intrin.h>
+#include "native/native_intrin.h"
+#ifndef _WIN32
+#include <strings.h>
+#define _stricmp strcasecmp // the same ASCII case-blind compare
+#endif
 
 #include <algorithm>
 #include <atomic>

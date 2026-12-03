@@ -264,7 +264,7 @@
 // count * 16 or * 4), taken again while the ids are written, then the buffer is closed (virtual + 0xc8). At the hook r13 = the render device, rbx = the view;
 // after: r13 = the render device, rcx = rbx = the view.
 
-#include <intrin.h>
+#include "native/native_intrin.h"
 // the engine computes in plain float multiplies and adds (no fused multiply-add): keep ours the same, bit for bit
 #pragma clang fp contract(off)
 #include <algorithm>
@@ -3644,7 +3644,8 @@ u64 PS4_SYSV_ABI Transparents(GuestHooks::MidContext* c) {
         for (u32 i = 0; i < R<u32>(view + 0x438); ++i) {
             const u64 item = R<u64>(R<u64>(view + 0x430) + 8ull * static_cast<s32>(i));
             if ((R<u8>(item + 0x238) & 4) != 0) {
-                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u64)>(Virtual(item, 0x58))(item, 4, env_texture);
+                // The engine's loop passes the view as the fourth argument; effect items read it.
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u64, u64)>(Virtual(item, 0x58))(item, 4, env_texture, view);
                 s19_callbacks.fetch_add(1, std::memory_order_relaxed);
             }
         }
@@ -3798,7 +3799,8 @@ u64 PS4_SYSV_ABI LateCallbacks(GuestHooks::MidContext* c) {
         for (u32 i = 0; i < R<u32>(view + 0x438); ++i) {
             const u64 item = R<u64>(R<u64>(view + 0x430) + 8ull * static_cast<s32>(i));
             if ((R<u8>(item + 0x238) & bit) != 0) {
-                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u64)>(Virtual(item, 0x58))(item, kind, e);
+                // The view is the fourth argument, as in the engine's loop (see Transparents).
+                reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u32, u64, u64)>(Virtual(item, 0x58))(item, kind, e, view);
                 (kind == 8 ? s21_bit3 : s21_bit4).fetch_add(1, std::memory_order_relaxed);
             }
         }
