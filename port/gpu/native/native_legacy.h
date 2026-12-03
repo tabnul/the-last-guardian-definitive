@@ -114,6 +114,8 @@
 ///   TLG_ASC_LANE=0             queue 1 operations run in push order behind the graphics ones instead of in the compute lane (note 188)
 ///   TLG_COMPACT_TAKE=0         a hook-planned draw is taken with its whole record (binding list copy, register grouping, inputs hash) instead of its header and user data (note 186)
 ///   TLG_LEGACY_FILL_DOUBLING=1 our pattern fill copies the pattern once and doubles it (about 20 barriers, 2 ms a frame) instead of one dispatch of fill_pattern.comp (note 30)
+/// Old path (2026-12-03, issue 188): TLG_LEGACY_ENGINE_CALL_ARGS=1 calls three game functions from the native particle and animation code without arguments they
+/// read (the particle node hook's matrix without the scale, the rotation and colour key blends without the second key), as the author's code did.
 namespace Core::Legacy {
 
 

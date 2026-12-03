@@ -6221,28 +6221,34 @@ nlohmann::json Report() {
     const Config& cfg = Cfg();
     nlohmann::json out = nlohmann::json::object();
     out["enabled"] = cfg.on;
-    out["job_loop"] = NativeJobGen::Report(); // B7 (core/native_job_gen.cpp)
-    out["render_frame"] = NativeRenderFrame::Report(); // A4 (native_render_frame.cpp)
-    out["pass_loops"] = NativePassLoops::Report(); // A5b (native_pass_loops.cpp)
-    out["scene_prepare"] = NativeScenePrepare::Report(); // A1b / A1c (native_scene_prepare.cpp)
-    out["physics"] = NativePhysics::Report(); // A15 (native_physics.cpp)
-    out["physics_delay"] = NativePhysicsDelay::Report(); // A15 delayed tasks (native_physics_delay.cpp)
-    out["physics_trico"] = NativePhysicsTrico::Report(); // A15 Trico (native_physics_trico.cpp)
-    out["render_scene"] = NativeRenderScene::Report(); // A6b (native_render_scene.cpp)
-    out["frame_start"] = NativeFrameStart::Report(); // A8 (native_frame_start.cpp)
-    out["begin_recording"] = NativeBeginRecording::Report(); // A8b (native_begin_recording.cpp)
-    out["post_effects"] = NativePostEffects::Report(); // A10 (native_post_effects.cpp)
-    out["readbacks"] = NativeReadbacks::Report(); // A11 (native_readbacks.cpp)
-    out["animation"] = NativeAnimation::Report(); // A12 (native_animation.cpp)
-    out["scripts"] = NativeScripts::Report(); // A13 (native_scripts.cpp)
-    out["ai"] = NativeAi::Report(); // A14 (native_ai.cpp)
-    out["frame"] = NativeFrame::Report(); // A16 (native_frame.cpp)
-    out["scene_prep"] = NativeScenePrep::Report(); // A9 / A2 / A3 (native_scene_prep.cpp)
-    out["memory"] = NativeMemory::Report(); // A17a (native_memory.cpp)
-    out["loading"] = NativeLoading::Report(); // A17b (native_loading.cpp)
-    out["sound"] = NativeSound::Report(); // A17c (native_sound.cpp)
-    out["world"] = NativeWorld::Report(); // A17d (native_world.cpp)
-    out["site_generators"] = NativeSiteGen::Report(); // B7 (core/native_site_gen.cpp)
+    // The engine reports below read the game's globals through the image base, which is known only when the new engine has installed its
+    // hooks (TLG_VKB=1). Under the normal renderer the debug server comes here too (its 20 s snapshot and /stats): no engine runs, so no engine report.
+    if (NativeDraw::ImageBase() == 0) {
+        out["engine_reports"] = "not read: the game image is not known (the new engine is not running)";
+    } else {
+        out["job_loop"] = NativeJobGen::Report(); // B7 (core/native_job_gen.cpp)
+        out["render_frame"] = NativeRenderFrame::Report(); // A4 (native_render_frame.cpp)
+        out["pass_loops"] = NativePassLoops::Report(); // A5b (native_pass_loops.cpp)
+        out["scene_prepare"] = NativeScenePrepare::Report(); // A1b / A1c (native_scene_prepare.cpp)
+        out["physics"] = NativePhysics::Report(); // A15 (native_physics.cpp)
+        out["physics_delay"] = NativePhysicsDelay::Report(); // A15 delayed tasks (native_physics_delay.cpp)
+        out["physics_trico"] = NativePhysicsTrico::Report(); // A15 Trico (native_physics_trico.cpp)
+        out["render_scene"] = NativeRenderScene::Report(); // A6b (native_render_scene.cpp)
+        out["frame_start"] = NativeFrameStart::Report(); // A8 (native_frame_start.cpp)
+        out["begin_recording"] = NativeBeginRecording::Report(); // A8b (native_begin_recording.cpp)
+        out["post_effects"] = NativePostEffects::Report(); // A10 (native_post_effects.cpp)
+        out["readbacks"] = NativeReadbacks::Report(); // A11 (native_readbacks.cpp)
+        out["animation"] = NativeAnimation::Report(); // A12 (native_animation.cpp)
+        out["scripts"] = NativeScripts::Report(); // A13 (native_scripts.cpp)
+        out["ai"] = NativeAi::Report(); // A14 (native_ai.cpp)
+        out["frame"] = NativeFrame::Report(); // A16 (native_frame.cpp)
+        out["scene_prep"] = NativeScenePrep::Report(); // A9 / A2 / A3 (native_scene_prep.cpp)
+        out["memory"] = NativeMemory::Report(); // A17a (native_memory.cpp)
+        out["loading"] = NativeLoading::Report(); // A17b (native_loading.cpp)
+        out["sound"] = NativeSound::Report(); // A17c (native_sound.cpp)
+        out["world"] = NativeWorld::Report(); // A17d (native_world.cpp)
+        out["site_generators"] = NativeSiteGen::Report(); // B7 (core/native_site_gen.cpp)
+    }
     nlohmann::json views_on = nlohmann::json::array();
     for (u32 i = 0; i < cfg.views.size(); ++i) {
         if (cfg.views[i]) {

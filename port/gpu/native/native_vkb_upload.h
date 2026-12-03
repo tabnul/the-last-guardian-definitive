@@ -27,6 +27,9 @@ void Init(const VkbVulkan::Instance& instance, VkbVulkan::HostImport& host_impor
 u64 GuestSize(u64 texture_id);
 /// api-contract.md R9 census: the size and mip count the engine's live T# gives the texture now
 bool LiveExtent(u64 texture_id, u32& width, u32& height, u32& mips);
+/// Button icons (native_vkb_xbox_pad.h): the top level of engine texture `texture_id` as the game holds it (the layout's first level), from the file payload when there
+/// is one, else from the engine's memory (`guest_memory`: the texture has memory of its own). Empty when it cannot be derived.
+std::span<const u8> TopLevel(u64 texture_id, std::span<const u8> payload, bool guest_memory);
 bool TextureContents(u64 texture_id, vk::Image image, vk::Format format, u32 mips, u32 layers, vk::ImageLayout final_layout, u32 subresource = ~0u);
 /// api-contract.md W5 / L5 / L6 / L8: the same upload as a job of the frame stream, made where the engine changed the texture's memory (a file read, a fill, UpdateSubresource,
 /// a GPU copy into it): the stream's hazard barriers order it after earlier work on the image (and on the memory) and before later reads. The image must already be GENERAL.
@@ -42,6 +45,10 @@ bool BufferBytesInStream(vk::Buffer destination, u64 destination_offset, std::sp
 
 /// A buffer copy in the batch (kill-experiment TLG_VKB_HOST_CACHE)
 void CopyBuffer(vk::Buffer source, u64 source_offset, vk::Buffer destination, u64 destination_offset, u64 bytes);
+
+/// A built-in picture (native_vkb_xbox_pad.cpp) into `image`, all of it, through the batch: from undefined to GENERAL, staged now (`data` may go away on return).
+/// False when staging fails.
+bool PictureContents(vk::Image image, std::span<const u8> data, std::span<const vk::BufferImageCopy> copies);
 
 /// Submits the recorded batch (graphics submit) and frees what finished batches used
 void Submit();

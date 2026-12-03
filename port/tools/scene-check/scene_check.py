@@ -58,7 +58,7 @@ SETTINGS = os.path.join(os.environ.get("APPDATA", ""), "tlg-launcher", "settings
 FIRST_SAVE = os.path.join(HERE, "start.save")
 SCENES = os.path.join(HERE, "scenes.json")
 MEASURE_S, LOAD_S = A.seconds, 120
-FPS = re.compile(r"Frame stats: ([\d.]+) FPS, worst frame ([\d.]+) ms .*?; (\d+) shader/pipeline compiles")
+FPS = re.compile(r"Frame stats: ([\d.]+) FPS, worst frame ([\d.]+) ms .*?; (?:(\d+) shader/pipeline compiles|new engine)")
 # TLG_WRITE_ATTRIB=1 only (never in a benchmark): the shaders whose writable bindings mark the most
 # guest memory GPU-modified, and how much of a readback the GPU really changed. A report is a header
 # line plus up to eight indented site lines.
@@ -297,7 +297,7 @@ def visit(game, k, stage, area, scene, env):
             if t > stop:
                 continue
             if m := FPS.match(l):
-                secs.append([float(m[1]), float(m[2]), int(m[3])])
+                secs.append([float(m[1]), float(m[2]), None if m[3] is None else int(m[3])])
             elif m := ATTRIB_HEAD.match(l):
                 report = dict(scene=m[1], part=int(m[2]), seconds=float(m[3]), frames=int(m[4]),
                               bindings=int(m[5]), mb=float(m[6]), mb_s=float(m[7]), sites=[])
@@ -344,7 +344,7 @@ def visit(game, k, stage, area, scene, env):
     if secs:
         row.update(fps=round(sum(s[0] for s in secs) / len(secs), 1), fps_min=min(s[0] for s in secs),
                    fps_max=max(s[0] for s in secs), worst_ms=max(s[1] for s in secs),
-                   compiles=sum(s[2] for s in secs))
+                   compiles=sum(s[2] or 0 for s in secs) if any(s[2] is not None for s in secs) else "")
     # The CSV keeps the headline of the attribution: the memory marked per frame and the worst site.
     # The full reports are in attrib.json.
     reports = [r for r in attrib if "sites" in r]

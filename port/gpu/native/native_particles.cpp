@@ -28,6 +28,12 @@ bool Off(const char* part) {
     return (legacy != nullptr && legacy[0] == '1') || (parts != nullptr && std::strstr(parts, part) != nullptr);
 }
 
+/// TLG_LEGACY_ENGINE_CALL_ARGS=1: the node hook's matrix call without its scale arguments (the state before 2026-12-03, issue 188).
+bool OldCallArgs() {
+    static const bool on = [] { const char* e = std::getenv("TLG_LEGACY_ENGINE_CALL_ARGS"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
+
 float FrameTime() {
     return R<float>(R<u64>(Global(App)) + 0x19c);
 }
@@ -619,7 +625,7 @@ float EnAbsDiff(float a, float b) {
     return 0.f < d ? d : b - a;
 }
 /// The node hook ([n + 0x98]): its world matrix W = the attachment's matrix (0x012703c0 from the transform e + 0x310: rotation + 0x40,
-/// position + 0x30) times the emitter rows (e + 0x70..0xac) at + 0, the inverse at + 0x40 (identity rows 0x02500900 / 0x025008e0 when
+/// position + 0x30, scale + 0x50..0x58) times the emitter rows (e + 0x70..0xac) at + 0, the inverse at + 0x40 (identity rows 0x02500900 / 0x025008e0 when
 /// singular); the linked node ([[hook + 0x80] + 0x68]) takes the half extent (+ 0x50..0x58) with + 0x5c, the position and the rotation
 /// when any part moved by 1e-4 or more (+ 0x20 bit 0 marks it).
 void EnHook(u64 n, u64 e) {
@@ -634,7 +640,13 @@ void EnHook(u64 n, u64 e) {
     alignas(16) float pos[4], rot[4], m[16];
     std::memcpy(pos, reinterpret_cast<const void*>(o + 0x30), 16);
     std::memcpy(rot, reinterpret_cast<const void*>(o + 0x40), 16);
-    CallA(0x012703c0, reinterpret_cast<u64>(m), reinterpret_cast<u64>(rot), reinterpret_cast<u64>(pos));
+    // The matrix call takes the transform's scale (+ 0x50..0x58) in the three float registers, as the engine's own call site does.
+    // LEGACY(TLG_LEGACY_ENGINE_CALL_ARGS): =1 calls it without them (the callee then reads whatever the float registers hold).
+    if (OldCallArgs()) {
+        CallA(0x012703c0, reinterpret_cast<u64>(m), reinterpret_cast<u64>(rot), reinterpret_cast<u64>(pos));
+    } else {
+        CallA(0x012703c0, reinterpret_cast<u64>(m), reinterpret_cast<u64>(rot), reinterpret_cast<u64>(pos), sx, sy, sz);
+    }
     alignas(16) float w[16];
     for (u32 i = 0; i < 4; ++i) {
         for (u32 c = 0; c < 4; ++c) {
