@@ -34,8 +34,9 @@ std::unique_ptr<VkbVulkan::DescriptorHeap> g_desc_heap;
 VkbShader::Profile g_profile{};
 
 /// The normal renderer's memory and readback switches (in-game Performance rows, launcher Advanced settings) tune its texture cache,
-/// buffer cache and readback copies, which this backend does not have: a texture or buffer of ours lives exactly as long as the engine's
-/// object, and the GPU writes the game's memory in place (GPU pool or host import). Principle 5: the ones changed from their default
+/// buffer cache and copying back of GPU writes, which this backend does not have: a texture or buffer of ours lives exactly as long as the
+/// engine's object, the GPU uses the game's memory in place (GPU pool or host import), and the engine's own read-backs (native_readbacks)
+/// wait for the GPU through our calls, with no switch of these. Principle 5: the ones changed from their default
 /// are named once at start instead of being ignored silently. Info level: an expected state, not a fault.
 void NoteUnusedRendererSwitches() {
     std::string list;
@@ -62,8 +63,9 @@ void NoteUnusedRendererSwitches() {
     if (!s.gc_live_budget) add("gc_live_budget=0");
     if (s.readback_batch != 0) add("readback_batch=" + std::to_string(s.readback_batch.load()));
     if (!list.empty()) {
-        LOG_INFO(Render_Vulkan, "vkb: not used by the Vulkan backend (no texture cache, buffer cache or readback copies here; textures and buffers live "
-                                "as long as the game's own objects, the GPU writes the game's memory in place): {}", list);
+        LOG_INFO(Render_Vulkan, "vkb: not used by the Vulkan backend (it has no texture cache, buffer cache or copying back of GPU writes: textures "
+                                "and buffers live as long as the game's own objects, the GPU uses the game's memory in place, and the game's "
+                                "own read-backs wait through the backend's calls): {}", list);
     }
 }
 

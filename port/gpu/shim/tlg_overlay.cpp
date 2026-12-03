@@ -1066,7 +1066,8 @@ void PerformanceTab() {
         // VKB: why the rows above stay greyed with the Vulkan backend (vkb_device.cpp NoteUnusedRendererSwitches logs the changed ones)
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextDisabled("%s", TR("Greyed with the Vulkan backend because it has nothing for them to do. GPU readback batch: the graphics card "
-                                     "writes straight into the game's memory, so nothing is copied back. Texture cleanup after loads, Keep "
+                                     "uses the game's memory in place, so the normal renderer's copying back is not needed; the "
+                                     "game's own read-backs wait for the card through the backend's own calls. Texture cleanup after loads, Keep "
                                      "GPU-only textures, Debug: texture cleanup follows the driver: it keeps no texture cache; every texture "
                                      "is freed together with the game's own texture, never earlier. Debug: give back freed buffer memory: "
                                      "it keeps no graphics card copy of the game's memory."));
