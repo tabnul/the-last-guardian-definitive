@@ -66,6 +66,9 @@ int selected_upscaler = -1;
 bool fsr4_default_done = false;
 // fsr4_supported in tlg.ini: the game's last FSR 4 check, for the launcher (-1: none).
 int fsr4_supported_file = -1;
+// renderer in tlg.ini (issue 188): the engine choice the start module reads (launcher/tlg_run.py backend_on: "vulkan" = the new engine);
+// the game itself only keeps the line, so Save does not drop it (empty: none in the file)
+std::string renderer_file;
 
 void DlssFallback(Values& v) {
     if (v.upscaler == UpscalerDlss && dlss_checked && !v.dlss_supported) FallBackToFsr3();
@@ -120,6 +123,12 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         return;
     } else if (key == "fsr4_default") {
         fsr4_default_done = i != 0;
+        return;
+    } else if (key == "renderer") {
+        renderer_file = value;
+        if (value != "default" && value != "vulkan" && !value.empty()) {
+            std::printf("Settings: renderer=%s is not known (default or vulkan); kept in tlg.ini, not read as the new engine\n", value.c_str());
+        }
         return;
     }
     if (key == "key_map") {
@@ -1003,6 +1012,7 @@ void Save() {
         std::fprintf(file, "dlss_fg_supported=%d\n", fg);
     if (fsr4_supported_file >= 0) std::fprintf(file, "fsr4_supported=%d\n", fsr4_supported_file);
     if (fsr4_default_done) std::fprintf(file, "fsr4_default=1\n");
+    if (!renderer_file.empty()) std::fprintf(file, "renderer=%s\n", renderer_file.c_str());
     // Read by the launcher at start.
     std::fprintf(file, "live_resolution=%s\n", v.live_resolution < 0 ? "auto"
                                                   : v.live_resolution ? "1" : "0");
