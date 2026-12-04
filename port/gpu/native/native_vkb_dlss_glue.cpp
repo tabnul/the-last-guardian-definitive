@@ -105,9 +105,9 @@ bool FgCreate(vk::Device device, vk::CommandBuffer cmd, u32 width, u32 height, v
     return dlss->FgCreate(cmd, width, height, format);
 }
 
-bool FgEvaluate(vk::CommandBuffer cmd, const Image& backbuffer, const Image& depth, const Image& motion, const Image& output, bool reset) {
+bool FgEvaluate(vk::CommandBuffer cmd, const Image& backbuffer, const Image& depth, const Image& motion, const Image& output, bool reset, bool hdr) {
     Vulkan::Dlss* dlss = Vulkan::Dlss::Get();
-    return dlss != nullptr && dlss->FgEvaluate(cmd, {.backbuffer = Res(backbuffer), .depth = Res(depth), .motion = Res(motion), .output = Res(output), .reset = reset, .hdr = false});
+    return dlss != nullptr && dlss->FgEvaluate(cmd, {.backbuffer = Res(backbuffer), .depth = Res(depth), .motion = Res(motion), .output = Res(output), .reset = reset, .hdr = hdr});
 }
 
 void AppendInstanceExtensions(std::vector<const char*>& enabled) {

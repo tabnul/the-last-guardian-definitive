@@ -319,6 +319,9 @@ std::optional<CbFormat> CbFormatOf(u32 dxgi) {
     case 64: return CbFormat{1, Sint};
     case 87: case 88: case 90: return CbFormat{10, Unorm, Swap::Alternate}; // B8G8R8A8 / B8G8R8X8 / _TYPELESS (seen)
     case 91: return CbFormat{10, Srgb, Swap::Alternate};
+    // the engine's HDR display buffer (its swap chain textures with HDR on): the view's own register words give format 9 (10:10:10:2), unorm, alternate swap
+    // (2026-12-04, garden with TLG_VKB_HDR_TEST=1): the console's A2R10G10B10 display layout (video out 0x88740000)
+    case 101: return CbFormat{9, Unorm, Swap::Alternate};
     default: return std::nullopt;
     }
 }

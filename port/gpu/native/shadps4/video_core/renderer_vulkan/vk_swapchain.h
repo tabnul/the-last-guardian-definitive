@@ -50,6 +50,9 @@ public:
         return surface_format;
     }
 
+    /// tlg: the format of the swapchain's images now: the HDR10 format while HDR is on, else the SDR surface format
+    vk::Format ImageFormat() const;
+
     vk::SwapchainKHR GetHandle() const {
         return swapchain;
     }

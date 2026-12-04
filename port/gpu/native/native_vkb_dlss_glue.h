@@ -47,6 +47,6 @@ void Release(vk::Device device);
 /// motion (render pixels, previous - current). FgCreate on the first use and a size or format change (`device` idles first).
 [[nodiscard]] bool FgAvailable();
 bool FgCreate(vk::Device device, vk::CommandBuffer cmd, u32 width, u32 height, vk::Format format);
-bool FgEvaluate(vk::CommandBuffer cmd, const Image& backbuffer, const Image& depth, const Image& motion, const Image& output, bool reset);
+bool FgEvaluate(vk::CommandBuffer cmd, const Image& backbuffer, const Image& depth, const Image& motion, const Image& output, bool reset, bool hdr);
 
 } // namespace Core::Vkb::DlssGlue
