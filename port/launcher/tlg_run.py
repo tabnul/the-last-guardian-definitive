@@ -68,9 +68,9 @@ LANGUAGES_BY_TITLE = {'CUSA03627': LANGUAGES_US, 'CUSA03745': LANGUAGES_EU,
                       'CUSA04943': LANGUAGES_ASIA}
 DEFAULT_LANGUAGE_BY_TITLE = {'CUSA03627': 'es_LA', 'CUSA03745': 'es_ES',
                              'CUSA04936': 'ko', 'CUSA04937': 'zh_TW', 'CUSA04943': 'zh_CN'}
-# Discs added on a player's request but never run here: the language table and default are a
-# guess (Asia disc, Traditional Chinese assumed). check_game shows a warning until a log confirms.
-UNTESTED_TITLES = {'CUSA04937'}
+# Discs added on a player's request but never run here: check_game shows a warning until a log
+# confirms. Empty since 2026-12-04 (the Asia disc CUSA04937 counts as supported, user decision).
+UNTESTED_TITLES = set()
 
 
 def game_languages(game_dir=''):
@@ -271,12 +271,19 @@ THEIR_RENDERER_ENV = frozenset((
 ))
 
 
+def ini_renderer():
+    """The renderer line of tlg.ini (the game's settings file, kept by the game's own Save): 'vulkan', 'default', or '' when the
+    file has none (issue 188, owner 12-03: the engine choice is also readable from tlg.ini, so any launcher can pick it there)."""
+    return read_ini(user_dir() / 'tlg.ini').get('renderer', '')
+
+
 def backend_on(settings):
-    """The engine-to-Vulkan backend is the renderer: picked in the launcher, or TLG_VKB=1 set outside it."""
+    """The engine-to-Vulkan backend is the renderer: TLG_VKB set outside the launcher (wins, both ways), else picked in the launcher, or
+    renderer=vulkan in tlg.ini. Either of the two picks it; a file without the line changes nothing (the behaviour before)."""
     explicit = os.environ.get('TLG_VKB')
     if explicit is not None and explicit != '':
         return explicit != '0'
-    return settings.get('renderer', 'default') == 'vulkan'
+    return settings.get('renderer', 'default') == 'vulkan' or ini_renderer() == 'vulkan'
 
 
 def tall_ui(settings):
@@ -295,10 +302,10 @@ def tall_ui_canvas(line):
     return line.split()[-2]
 
 
-# Picking the engine-to-Vulkan backend in the launcher sets these (the owner's settings for it, 2026-11-16; unlocked since
-# 2026-11-21: the real-time game step makes it smooth): 4K, unlocked FPS and the boot logos skipped.
-# Each can be changed afterwards; picking the backend again sets them again.
-BACKEND_DEFAULTS = {'resolution': '3840x2160', 'frame_rate': 'unlocked', 'skip_logos': True}
+# Picking the engine-to-Vulkan backend in the launcher sets these: the boot logos skipped (the owner's test settings of 2026-11-16).
+# It no longer sets 4K and unlocked FPS (owner 2026-12-03, issue 188): the player's resolution and frame rate stay as they were.
+# It can be changed afterwards; picking the backend again sets it again.
+BACKEND_DEFAULTS = {'skip_logos': True}
 
 
 def their_renderer_flag(name):
@@ -345,6 +352,9 @@ DEFAULT_SETTINGS = {
     'pad_map': {},                 # PS4 button -> SDL gamepad button name(s); TLG_PAD_MAP
     'close_on_play': True,         # Qt launcher: close about 2 s after the game starts
     'reopen_launcher': True,       # ... and open again when the game exits
+    # RecompLauncher's settings page (packaging/recomplauncher.json): 'game' starts the game at once,
+    # 'launcher' opens this launcher's window first (all its pages). Read only under RECOMPLAUNCHER=1.
+    'recomp_start': 'launcher',
 }
 FRAME_RATES = ['30', '60', '120', 'unlocked']
 # 16:9, then ultrawide 21:9 and super ultrawide 32:9 (Hor+ and a widened UI). 32:9 is
@@ -410,6 +420,11 @@ def read_ini(path):
 
 
 def config_path():
+    # RecompLauncher (RECOMPLAUNCHER=1): beside tlg.ini in the user folder inside the install, the
+    # only place that launcher lets a game write; its settings page edits this file
+    # (packaging/recomplauncher.json). Every other start keeps the per-user file.
+    if userdata.external_launcher():
+        return user_dir() / 'settings.json'
     base = Path(os.environ.get('APPDATA') or os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
     return base / 'tlg-launcher' / 'settings.json'
 
@@ -882,6 +897,14 @@ def gpu_list():
         if len(parts) == 3 and parts[0].isdigit():
             cards.append((parts[1], parts[2]))
     return cards
+
+
+def recomp_window(settings=None, env=None):
+    """True when RecompLauncher started --play and its page asks for the full launcher window."""
+    if not userdata.external_launcher(env):
+        return False
+    settings = load_settings() if settings is None else settings
+    return settings.get('recomp_start') == 'launcher'
 
 
 def play_command():

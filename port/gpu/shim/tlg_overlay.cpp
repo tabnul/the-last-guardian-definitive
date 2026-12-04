@@ -64,6 +64,10 @@ asm(".section .rodata\n"
 extern "C" const unsigned char tlg_font_ttf[];
 extern "C" const unsigned char tlg_font_ttf_end[];
 
+namespace Core::Vkb::Aa {
+bool PicturePart(char part); // VKB: native_vkb_aa.h (not included here: it brings the backend's own Vulkan headers)
+}
+
 namespace TlgOverlay {
 
 // Notice() for code that already holds imgui_mutex (HandleEvent, PadEvent): Notice() itself
@@ -163,6 +167,9 @@ float frame_ms_avg = 0.0f;
 std::atomic<bool> presenting_generated{false};
 std::chrono::steady_clock::time_point last_shown{}, last_generated{};
 float shown_ms_avg = 0.0f;
+// VKB: the backend's AA of the newest game frame it ran on (NoteBackendAa), and when
+std::atomic<const char*> backend_aa_name{nullptr};
+std::atomic<std::chrono::steady_clock::rep> backend_aa_at{0};
 
 void SetOpen(bool value) {
     if (menu_open.exchange(value) == value) {
@@ -510,7 +517,14 @@ std::string OverlayText() {
         sample.fg_fps = 1000.0f / shown_ms_avg;
     }
     sample.frame_ms = frame_ms_avg;
-    sample.upscaler = BackendRuns() ? std::string{} : UpscalerLabel(s.upscaler); // VKB: ours has no upscaler (yet)
+    if (BackendRuns()) { // VKB: the AA the backend ran (not the stored choice: it may hand over to another one, or run none)
+        const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+        const char* name = backend_aa_name.load(std::memory_order_acquire);
+        const auto age = std::chrono::steady_clock::duration(now - backend_aa_at.load(std::memory_order_relaxed));
+        sample.upscaler = name != nullptr && age < std::chrono::milliseconds(500) ? name : "";
+    } else {
+        sample.upscaler = UpscalerLabel(s.upscaler);
+    }
     return P::Format(sample, items, s.overlay_layout == 0);
 }
 
@@ -875,6 +889,11 @@ void ImageTab() {
     ImGui::SeparatorText(TR("Textures"));
     BeginTheirs(); // VKB: LOD bias, anisotropy, texture packs
     if (BeginRows("##textures")) {
+        // VKB (issue 188): the backend applies both rows as the normal renderer (native_vkb_aa.cpp LookFor: the bias while its DLAA or FSR native AA
+        // runs, the anisotropy rule on every sampler), so they stay usable under it; TLG_VKB_PICTURE_SETTINGS without b / a: greyed as before
+        static const bool backend_bias = BackendRuns() && Core::Vkb::Aa::PicturePart('b');
+        static const bool backend_aniso = BackendRuns() && Core::Vkb::Aa::PicturePart('a');
+        if (backend_bias) EndTheirs();
         Row(TR("Texture LOD bias (DLAA)"));
         int bias = s.lod_bias;
         char bias_text[32];
@@ -888,10 +907,13 @@ void ImageTab() {
         Help(TR("Sharper (below 0) or softer (above 0) scene textures under DLAA; no effect without DLAA. -1.00 is NVIDIA's advice for native resolution. Lower brings out fine detail, mostly on grass (-3.00 has 31% more fine detail than +1.00), but can shimmer in motion."), bias_marks);
         ResetButtons(s.lod_bias, d.lod_bias.load(), std::optional<int>(0), bias_marks);
         ImGui::PopID();
+        if (backend_bias) BeginTheirs();
         static const char* const aniso_labels[] = {TR("Game"), "2x", "4x", "8x", "16x"};
         static const int aniso_values[] = {0, 2, 4, 8, 16};
+        if (backend_aniso) EndTheirs();
         ChoiceRow(TR("Anisotropic filtering"), s.aniso, aniso_labels, aniso_values, 5,
                   TR("Keeps ground and wall textures sharp at shallow angles. The game uses trilinear and 4x. In our tests (a stone path, a pillar hall) 16x looked the same as Game; it stays on because the cost is very small."), d.aniso, 0);
+        if (backend_aniso) BeginTheirs();
         static const auto pack_names = [] {
             std::vector<std::string> names{TR("Off (default)")};
             for (const auto& name : TlgSettings::TexturePackNames()) names.push_back(name);
@@ -1069,6 +1091,17 @@ void PerformanceTab() {
                  d.gc_live_budget);
         EndTheirs();
         ImGui::EndTable();
+    }
+    if (BackendRuns()) {
+        // VKB: why the rows above stay greyed with the Vulkan backend (vkb_device.cpp NoteUnusedRendererSwitches logs the changed ones)
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("%s", TR("Greyed with the Vulkan backend because it has nothing for them to do. GPU readback batch: the graphics card "
+                                     "uses the game's memory in place, so the normal renderer's copying back is not needed; the "
+                                     "game's own read-backs wait for the card through the backend's own calls. Texture cleanup after loads, Keep "
+                                     "GPU-only textures, Debug: texture cleanup follows the driver: it keeps no texture cache; every texture "
+                                     "is freed together with the game's own texture, never earlier. Debug: give back freed buffer memory: "
+                                     "it keeps no graphics card copy of the game's memory."));
+        ImGui::PopTextWrapPos();
     }
 }
 
@@ -3826,6 +3859,11 @@ void SetTextEntry(bool active, const std::string& prompt, const std::string& tex
 
 void SetPresentingGenerated(bool generated) {
     presenting_generated.store(generated, std::memory_order_relaxed);
+}
+
+void NoteBackendAa(const char* name) {
+    backend_aa_at.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+    backend_aa_name.store(name, std::memory_order_release);
 }
 
 void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {

@@ -1,0 +1,107 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "The Last Guardian Definitive",
+  "repo": "tabnul/the-last-guardian-definitive",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "The Last Guardian PS4 game folder",
+      "help": "Your own dump: base game and update 1.03 merged in one folder. Discs: US CUSA03627, EU CUSA03745, Korea CUSA04936, Asia CUSA04937, China CUSA04943. Sound works without PS4 files, but for the best sound (the game's own, with reverb and filters) put libSceNgs2.sprx from your PS4 firmware in the system_lib folder of this install. Recommended, not required.",
+      "role": "game",
+      "formats": [{ "type": "folder" }],
+      "check": { "file": "eboot.bin", "ids": ["CUSA03627", "CUSA03745", "CUSA04936", "CUSA04937", "CUSA04943"] }
+    }
+  ],
+  "start": {
+    "program": ["The Last Guardian.exe", "The Last Guardian"],
+    "args": ["--play"],
+    "env": { "TLG_GAME_DIR": "{input:game}" }
+  },
+  "saves": ["{install}/user/savedata"],
+  "folders": {
+    "logs": [{ "path": "{install}/out/logs" }]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "json",
+      "file": [{ "path": "{install}/user/settings.json" }]
+    }
+  ],
+  "settings": [
+    {
+      "id": "recomp_start",
+      "label": "Start with",
+      "help": "The Definitive port is far more than the original game. Full launcher opens its own launcher, packed with mods, extras and options you won't find anywhere else. Pick Play there. During play, Insert (or R3 + L2 on a controller) opens the port's menu with many more.",
+      "choices": [
+        { "label": "The game", "set": { "recomp_start": "\"game\"" } },
+        { "label": "Full launcher", "set": { "recomp_start": "\"launcher\"" } }
+      ],
+      "defaults": { "recomp_start": "\"launcher\"" }
+    },
+    {
+      "id": "resolution",
+      "label": "Resolution",
+      "help": "1080p is the console's own. Ultrawide 21:9 and 32:9 get a wider view and a widened UI; 32:9 is experimental (some overlays sit to the left, menu parts are stretched).",
+      "choices": [
+        { "label": "720p (16:9)", "set": { "resolution": "\"1280x720\"" } },
+        { "label": "1080p (16:9, original)", "set": { "resolution": "\"1920x1080\"" } },
+        { "label": "1440p (16:9)", "set": { "resolution": "\"2560x1440\"" } },
+        { "label": "4K (16:9)", "set": { "resolution": "\"3840x2160\"" } },
+        { "label": "2560x1080 (21:9)", "set": { "resolution": "\"2560x1080\"" } },
+        { "label": "3440x1440 (21:9)", "set": { "resolution": "\"3440x1440\"" } },
+        { "label": "3840x1600 (21:9)", "set": { "resolution": "\"3840x1600\"" } },
+        { "label": "5120x2160 (21:9)", "set": { "resolution": "\"5120x2160\"" } },
+        { "label": "3840x1080 (32:9, experimental)", "set": { "resolution": "\"3840x1080\"" } },
+        { "label": "5120x1440 (32:9, experimental)", "set": { "resolution": "\"5120x1440\"" } },
+        { "label": "7680x2160 (32:9, experimental)", "set": { "resolution": "\"7680x2160\"" } },
+        { "label": "1280x800 (16:10, Steam Deck)", "set": { "resolution": "\"1280x800\"" } },
+        { "label": "1920x1200 (16:10)", "set": { "resolution": "\"1920x1200\"" } },
+        { "label": "2560x1600 (16:10)", "set": { "resolution": "\"2560x1600\"" } }
+      ],
+      "defaults": { "resolution": "\"1920x1080\"" }
+    },
+    {
+      "id": "frame_rate",
+      "label": "Frame rate",
+      "help": "30 is the console's own. Anti-aliasing is picked for your card (DLAA, FSR 4 or FSR 3.1); change it and much more in the port's menu (Insert, or R3 + L2).",
+      "choices": [
+        { "label": "30 FPS (original)", "set": { "frame_rate": "\"30\"" } },
+        { "label": "60 FPS", "set": { "frame_rate": "\"60\"" } },
+        { "label": "120 FPS", "set": { "frame_rate": "\"120\"" } },
+        { "label": "Unlocked", "set": { "frame_rate": "\"unlocked\"" } }
+      ],
+      "defaults": { "frame_rate": "\"30\"" }
+    },
+    {
+      "id": "display_mode",
+      "label": "Display mode",
+      "choices": [
+        { "label": "Window", "set": { "display_mode": "\"Windowed\"" } },
+        { "label": "Borderless", "set": { "display_mode": "\"Borderless\"" } },
+        { "label": "Full screen", "set": { "display_mode": "\"Fullscreen\"" } }
+      ],
+      "defaults": { "display_mode": "\"Windowed\"" }
+    },
+    {
+      "id": "vsync",
+      "label": "V-Sync",
+      "help": "Stops screen tearing.",
+      "choices": [
+        { "label": "Off", "set": { "vsync": "false" } },
+        { "label": "On", "set": { "vsync": "true" } }
+      ],
+      "defaults": { "vsync": "true" }
+    },
+    {
+      "id": "show_fps",
+      "label": "FPS counter",
+      "choices": [
+        { "label": "Off", "set": { "show_fps": "false" } },
+        { "label": "On", "set": { "show_fps": "true" } }
+      ],
+      "defaults": { "show_fps": "false" }
+    }
+  ]
+}

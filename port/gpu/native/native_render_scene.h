@@ -129,5 +129,18 @@ u64 PS4_SYSV_ABI UiSprites(GuestHooks::MidContext* context);
 u64 PS4_SYSV_ABI ObjectIdBuffers(GuestHooks::MidContext* context);
 
 [[nodiscard]] nlohmann::json Report();
+/// Decoupling stage 1: true while an image that is not the tick's last renders (S26 / S28 keep the frame's references for the last one).
+void SetDeferConsume(bool defer);
+/// Decoupling stage 1: true while an image that is not the tick's first renders (tick-owned work such as S10's particle simulation is skipped).
+void SetExtraImage(bool extra);
+/// Decoupling prototype: the releases RenderScene's S26 / S28 make (each drawn item drops the frame's reference) are kept instead of made (`collect`, the tick's real
+/// image) while SetDeferConsume is on, and made by ReleaseCollected after the tick's last frame
+void SetCollectConsume(bool collect);
+void ReleaseCollected();
+/// Decoupling stage 2 census: the engine object system's item list count at the tick's start (game thread, LoopBody top).
+void SampleObjectListAtTick(bool twin);
+void SampleObjectListAtSceneDraw(); ///< the same, at the SceneDraw snapshot (game worker)
+/// Decoupling stage 2: the object ids of the engine object list computed for frame data `fd` (side 0 / 1) at its SceneDraw (game worker).
+void PublishObjectIds(u32 side, u64 fd);
 
 } // namespace Core::NativeRenderScene

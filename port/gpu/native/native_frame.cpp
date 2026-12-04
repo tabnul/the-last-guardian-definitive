@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Engine ownership plan A16: see native_frame.h. Written from the engine's code read in Ghidra (no decompiler output copied).
 
+#include <chrono>
+#include <unordered_map>
 #include "native/native_intrin.h"
 
 #include <atomic>
@@ -16,6 +18,9 @@
 #include "native/native_c_path.h"
 #include "native/native_draw.h"
 #include "native/native_frame.h"
+#include "native/native_ai.h"
+#include "native/native_test_delay.h"
+#include "native/native_render_scene.h"
 #include "native/native_hooks.h"
 
 namespace Core::NativeFrame {
@@ -65,6 +70,41 @@ constexpr u64 CreateEqueue = 0x024bf158, DeleteEqueue = 0x024bf178, AddHrTimer =
 
 std::atomic<u64> main_frames{0};
 std::atomic<u64> worker_threads{0}, worker_jobs{0}, worker_blocked{0}, worker_idles{0}, worker_exits{0};
+/// CPU census (/test_delay?job_times=1): per job callback (job + 8) and the first word of its record (job + 0x30): runs, ns; the loop's own time
+struct JobTime {
+    u64 runs = 0, ns = 0, max_ns = 0, blocked = 0;
+};
+std::mutex job_time_lock;
+std::unordered_map<u64, JobTime> job_times; ///< key: callback << 0 ^ record word hash (both kept in job_time_keys)
+std::unordered_map<u64, std::pair<u64, u64>> job_time_keys;
+std::unordered_map<u64, std::string> job_task_names; ///< task run function -> name
+/// Blocked-job watcher (TEST, off: TLG_JOB_BLOCKED_SLEEP=1; measured 2026-12-02: worker CPU -10 %, fps 126 -> 101 heaviest, 125 -> 109 spears: the
+/// sleepers' wake-up is too slow for the animation jobs' release on the chain; the engine's re-picking stays the default): when only parked jobs are left,
+/// one worker watches them (re-picks as before) and the others sleep on the job semaphore as idle workers do; the watcher wakes sleepers when it leaves
+/// to run a job while parked jobs remain, so a released job never waits for a running one.
+std::atomic<bool> g_blocked_watch{false};
+std::atomic<s32> g_blocked_sleepers{0};
+std::atomic<u64> c_watch_takes{0}, c_blocked_sleeps{0}, c_watch_wakes{0};
+bool JobSpinLegacy() { // true = the engine's re-picking (the default)
+    static const bool on = [] { const char* e = std::getenv("TLG_JOB_BLOCKED_SLEEP"); return e == nullptr || e[0] != '1'; }();
+    return on;
+}
+std::atomic<u64> jt_loop_ns{0}, jt_sleep_ns{0}, jt_job_ns{0}, jt_nap_ns{0}, jt_naps{0};
+thread_local bool t_jt_worker = false;
+u64 JtNow() {
+    return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+void JtNote(u64 callback, u64 word, u64 ns, bool was_blocked) {
+    const u64 key = callback * 0x9e3779b97f4a7c15ull ^ word;
+    std::scoped_lock lock{job_time_lock};
+    JobTime& t = job_times[key];
+    job_time_keys[key] = {callback, word};
+    if (was_blocked) {
+        ++t.blocked;
+        return;
+    }
+    ++t.runs, t.ns += ns, t.max_ns = std::max(t.max_ns, ns);
+}
 
 template <class... A>
 u64 CallG(u64 ghidra, A... a) {
@@ -72,6 +112,18 @@ u64 CallG(u64 ghidra, A... a) {
 }
 /// The engine's short sleep: a one-shot timer on the thread's own sleep queue (TCB - 0x28), waited with a `usec` timeout; usleep when no timer.
 void Nap(u64 tcb, s64 nsec, u32 usec) {
+    const bool jt = t_jt_worker && Core::TestDelay::JobTimesOn();
+    const u64 n0 = jt ? JtNow() : 0;
+    struct NapTime {
+        bool on;
+        u64 t0;
+        ~NapTime() {
+            if (on) {
+                jt_nap_ns.fetch_add(JtNow() - t0, std::memory_order_relaxed);
+                jt_naps.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    } nap_time{jt, n0};
     struct {
         s64 sec, nsec;
     } when{0, nsec};
@@ -202,7 +254,35 @@ u64 PS4_SYSV_ABI WorkerMain(u64 start, u64, u64, u64, u64, u64, u64, u64) {
     worker_threads.fetch_add(1, std::memory_order_relaxed);
     const Ring main_ring{system + 0x160}, second{system + 0x148}, third{system + 0x178}, blocked{system + 0x190};
     bool take_blocked = true;
+    bool watching = false; // this worker is the blocked-job watcher
+    const auto blocked_left = [&] { return static_cast<s32>(R<u32>(blocked.base + 0x10) - R<u32>(blocked.base + 0xc)); }; // a racy read: a hint only
+    const auto leave_watch = [&] {
+        if (!watching) {
+            return;
+        }
+        watching = false;
+        g_blocked_watch.store(false, std::memory_order_seq_cst);
+        if (const s32 left = blocked_left(); left > 0) { // parked jobs remain: wake sleepers (one of them takes the watch)
+            const s32 wake = std::min(left, g_blocked_sleepers.load(std::memory_order_seq_cst));
+            if (wake > 0) {
+                CallG(SignalSema, R<u64>(system + 0x1a8), static_cast<u64>(wake));
+                c_watch_wakes.fetch_add(static_cast<u64>(wake), std::memory_order_relaxed);
+            }
+        }
+    };
+    t_jt_worker = true;
+    u64 jt_mark = 0;
     for (;;) {
+        const bool jt = Core::TestDelay::JobTimesOn();
+        if (jt) {
+            const u64 now = JtNow();
+            if (jt_mark != 0) {
+                jt_loop_ns.fetch_add(now - jt_mark, std::memory_order_relaxed);
+            }
+            jt_mark = now;
+        } else {
+            jt_mark = 0;
+        }
         if (kind == 7) { // a sync point with the holder of the app's recursive lock (app + 0x100: mutex + 0x170, owner + 0x178, depth + 0x180)
             const u64 lock = R<u64>(R<u64>(Global(App)) + 0x100);
             const u64 self = CallG(PthreadSelf);
@@ -240,25 +320,77 @@ u64 PS4_SYSV_ABI WorkerMain(u64 start, u64, u64, u64, u64, u64, u64, u64) {
                 blocked.ReleaseLock();
                 take_blocked = false;
                 worker_blocked.fetch_add(1, std::memory_order_relaxed);
+                if (jt) {
+                    JtNote(R<u64>(job + 8), R<u64>(job + 0x30), 0, true);
+                }
                 continue;
             }
+            leave_watch();
             W<u64>(tcb - 0x40, 0);
+            const u64 jt_cb = jt ? R<u64>(job + 8) : 0, jt_word = jt ? R<u64>(job + 0x30) : 0;
+            const u64 j0 = jt ? JtNow() : 0;
             if (static_cast<s32>(CallG(RunJob, system, job)) != 0) {
                 CallG(SignalSema, R<u64>(system + 0x1b0), u64{1});
             }
+            if (jt) {
+                const u64 dt = JtNow() - j0;
+                jt_job_ns.fetch_add(dt, std::memory_order_relaxed);
+                std::string task_name;
+                if (const u64 run = NativeAi::TakeTaskRun(&task_name); run != 0) { // a task run by the scheduler's run step: keyed by the task's run function
+                    {
+                        std::scoped_lock lock{job_time_lock};
+                        if (!task_name.empty()) {
+                            job_task_names.try_emplace(run, task_name);
+                        }
+                    }
+                    JtNote(jt_cb, run | (1ull << 62), dt, false);
+                } else {
+                    JtNote(jt_cb, jt_word, dt, false);
+                }
+            }
             worker_jobs.fetch_add(1, std::memory_order_relaxed);
         } else if (take_blocked) { // nothing to do: asleep until work is posted
+            leave_watch();
             awake.fetch_sub(1);
             CallG(SignalSema, R<u64>(system + 0x1b0), u64{1});
+            const u64 s0 = jt ? JtNow() : 0;
             CallG(WaitSema, R<u64>(system + 0x1a8), u64{1}, u64{0});
+            if (jt) {
+                jt_sleep_ns.fetch_add(JtNow() - s0, std::memory_order_relaxed);
+            }
             awake.fetch_add(1);
             worker_idles.fetch_add(1, std::memory_order_relaxed);
+        } else if (!JobSpinLegacy()) { // this pass parked a job and found nothing else: only parked jobs are left
+            bool free = false;
+            if (watching || g_blocked_watch.compare_exchange_strong(free, true, std::memory_order_acq_rel)) {
+                if (!watching) {
+                    watching = true;
+                    c_watch_takes.fetch_add(1, std::memory_order_relaxed);
+                }
+                for (int i = 0; i < 32; ++i) {
+                    _mm_pause();
+                }
+            } else if (g_blocked_sleepers.fetch_add(1, std::memory_order_seq_cst), !g_blocked_watch.load(std::memory_order_seq_cst)) {
+                g_blocked_sleepers.fetch_sub(1, std::memory_order_seq_cst); // the watcher left meanwhile: try again (never asleep with nobody watching)
+            } else { // another worker watches: asleep as an idle worker until work is posted or the watcher wakes us (registered above, before the check)
+                awake.fetch_sub(1);
+                CallG(SignalSema, R<u64>(system + 0x1b0), u64{1});
+                const u64 s0 = jt ? JtNow() : 0;
+                CallG(WaitSema, R<u64>(system + 0x1a8), u64{1}, u64{0});
+                if (jt) {
+                    jt_sleep_ns.fetch_add(JtNow() - s0, std::memory_order_relaxed);
+                }
+                awake.fetch_add(1);
+                g_blocked_sleepers.fetch_sub(1, std::memory_order_seq_cst);
+                c_blocked_sleeps.fetch_add(1, std::memory_order_relaxed);
+            }
         }
         take_blocked = true;
         if (R<u32>(system + 0x118) != 0) {
             break;
         }
     }
+    leave_watch();
     awake.fetch_sub(1);
     if (const u64 on_exit = R<u64>(system + 0xf8); on_exit != 0) {
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(on_exit)(CallG(PthreadSelf));
@@ -303,6 +435,8 @@ void LoopBody(u64 app, u64 tcb) {
     };
     // runs while the app is not quitting (+ 0x1f8) or a restart is pending (+ 0x1c8)
     while (R<u32>(app + 0x1f8) == 0 || R<u32>(app + 0x1c8) != 0) {
+        Core::TestDelay::NoteTick(); // decoupling stage 1: one simulation tick
+        NativeRenderScene::SampleObjectListAtTick(Core::TestDelay::Twin()); // stage 2 census
         // objects: gathered, each marked for this frame (+ 0x16 bit 1), updated; the manager's "changed" flag cleared
         const u64 manager = R<u64>(Global(ObjectManager));
         W<u64>(tcb - 0x40, 0);
@@ -1268,7 +1402,22 @@ nlohmann::json Report() {
                       {"pool_waits", job_pool_waits.load()}, {"verify", VerifyOn("jobs")}, {"verify_same", jv_same.load()}, {"verify_differ", jv_differ.load()},
                       {"verify_first", [] { std::scoped_lock lock(jv_lock); return jv_first; }()}}},
             {"workers", {{"threads", worker_threads.load()}, {"jobs", worker_jobs.load()}, {"blocked", worker_blocked.load()}, {"idles", worker_idles.load()},
-                         {"exits", worker_exits.load()}}}};
+                         {"exits", worker_exits.load()}, {"watch_takes", c_watch_takes.load()}, {"blocked_sleeps", c_blocked_sleeps.load()},
+                         {"watch_wakes", c_watch_wakes.load()}, {"legacy_spin", JobSpinLegacy()}}},
+            {"job_times", [] {
+                 std::scoped_lock lock{job_time_lock};
+                 nlohmann::json list = nlohmann::json::array();
+                 std::vector<std::pair<u64, JobTime>> v(job_times.begin(), job_times.end());
+                 std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second.ns > b.second.ns; });
+                 for (size_t i = 0; i < v.size() && i < 80; ++i) {
+                     const auto [cb, word] = job_time_keys[v[i].first];
+                     const auto nm = job_task_names.find(word & ~(1ull << 62));
+                     list.push_back({{"callback", fmt::format("{:#x}", cb)}, {"word", fmt::format("{:#x}", word)}, {"task", (word >> 62) == 1 && nm != job_task_names.end() ? nm->second : std::string{}}, {"runs", v[i].second.runs},
+                                     {"ns", v[i].second.ns}, {"max_ns", v[i].second.max_ns}, {"blocked", v[i].second.blocked}});
+                 }
+                 return nlohmann::json{{"loop_ns", jt_loop_ns.load()}, {"job_ns", jt_job_ns.load()}, {"sleep_ns", jt_sleep_ns.load()}, {"nap_ns", jt_nap_ns.load()},
+                                       {"naps", jt_naps.load()}, {"top", list}};
+             }()}};
 }
 
 } // namespace Core::NativeFrame

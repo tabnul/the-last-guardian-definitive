@@ -21,6 +21,10 @@ namespace Libraries::VkbVideoOut {
 
 static std::unique_ptr<VideoOutDriver> driver;
 
+bool TlgExtraPresent(s32 index) {
+    return driver != nullptr && driver->SubmitExtraPresent(index);
+}
+
 void PS4_SYSV_ABI sceVideoOutSetBufferAttribute(BufferAttribute* attribute, PixelFormat pixelFormat,
                                                 u32 tilingMode, u32 aspectRatio, u32 width,
                                                 u32 height, u32 pitchInPixel) {
