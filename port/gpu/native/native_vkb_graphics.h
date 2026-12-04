@@ -18,6 +18,8 @@ void Draw(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3);
 void SetDepthPass(bool on);
 /// R3b: the open batch of record-mode draws goes into the stream (the end of a pass)
 void FlushBatch();
+/// Shadow resolution (native_vkb_shadow_proxy.h): whether a pass can be drawn into a bigger proxy (not with TLG_VKB_LATE_IMAGES=1: the pass is found after the capture)
+bool ShadowProxyAllowed();
 /// R7 step B: the generator says which batch / material it issues the next draw for (a pipeline cache by these objects skips the fixed state and the variant key)
 void SetStepHint(u64 batch, u64 material);
 void ClearStepHint();
