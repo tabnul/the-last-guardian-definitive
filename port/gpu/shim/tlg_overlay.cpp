@@ -72,7 +72,6 @@ namespace {
 
 std::mutex imgui_mutex; // the ImGui context: window thread (input) and present thread
 bool initialized = false;
-bool cjk_font_merged = false; // a system font with Japanese characters is in the menu font
 std::atomic<bool> menu_open{false};
 // tlg: the Fun move bar (F12): Trico's working moves as icons; the mouse goes to it while it is up.
 std::atomic<bool> move_bar_open{false};
@@ -451,8 +450,6 @@ std::string OverlayText() {
     sample.upscaler = UpscalerLabel(s.upscaler);
     return P::Format(sample, items, s.overlay_layout == 0);
 }
-
-constexpr const char* Unsupported = "Unavailable: game version or code signature mismatch.";
 
 
 // tlg: graphics presets (TlgSettings::GraphicsPresetNames): every look setting at once, the
@@ -834,7 +831,6 @@ void ImageTab() {
 // or the game closes. Settings that prove worth keeping move to the Image tab.
 [[maybe_unused]] void LabTab() {
     auto& s = TlgSettings::Get();
-    const auto& d = Defaults();
     const std::vector<TlgLab::Row> rows = TlgLab::Rows();
     ImGui::SeparatorText(TR("Game values (lab.txt, not saved)"));
     if (rows.empty()) {
@@ -984,7 +980,7 @@ void OverlayTab() {
             }
         }
         ImGui::TableNextColumn();
-        ImGui::TextDisabled(TR("Preview"));
+        ImGui::TextDisabled("%s", TR("Preview"));
         ImGui::BeginChild("##preview", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
         ImGui::SetWindowFontScale(s.overlay_scale / 100.0f);
         const std::string text = OverlayText();
@@ -1015,7 +1011,7 @@ void OverlayTab() {
         if (total) {
             std::snprintf(text, sizeof(text), TR("loading %u%%"), u32(u64(background_done) * 100 / total));
         } else {
-            std::snprintf(text, sizeof(text), TR("ready"));
+            std::snprintf(text, sizeof(text), "%s", TR("ready"));
         }
         InfoRow(TR("Shader cache"), text);
         ImGui::EndTable();
@@ -2990,7 +2986,6 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
                 break;
             }
         }
-        cjk_font_merged = merged;
         if (!merged && TlgLang::NeedsExtraFont()) {
             std::fprintf(stderr, "[tlg] language pack font: none found, set TLG_LANG_FONT=<font file>\n");
         }

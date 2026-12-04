@@ -229,6 +229,16 @@ set_source_files_properties(shadps4/video_core/renderer_vulkan/vk_texture_pack.c
 target_include_directories(tlggpu PRIVATE shim shadps4 ${SHADER_INCLUDE} third_party/gcn/include third_party/half/include)
 target_compile_definitions(tlggpu PRIVATE BOOST_ASIO_STANDALONE NDEBUG)
 target_compile_options(tlggpu PRIVATE -Wno-deprecated-declarations -Wno-missing-field-initializers)
+# Our own code (shim/) gets the full warning set; the vendored shadPS4 and third-party code does not.
+# Source options come after the target's, so the two exceptions above are repeated. The vendored
+# headers are system headers for these files (their warnings are upstream's, not ours); the
+# include order does not change, shim/ is still searched before shadps4/. Errors on Windows (checked
+# clean there); Linux-only code paths only warn until a Linux build has been checked clean too.
+set_property(SOURCE ${SHIM_SOURCES} APPEND PROPERTY COMPILE_OPTIONS
+    -Wall -Wextra $<$<PLATFORM_ID:Windows>:-Werror>
+    -Wno-deprecated-declarations -Wno-missing-field-initializers
+    -isystem ${CMAKE_CURRENT_SOURCE_DIR}/shadps4
+    -isystem ${CMAKE_CURRENT_SOURCE_DIR}/third_party/zarchive/include)
 # Runtime symbols (runtime_memory_*, runtime_process_*) resolve against tlg-probe.
 if (NOT WIN32)
     target_link_options(tlggpu PRIVATE -Wl,--allow-shlib-undefined)

@@ -63,7 +63,7 @@ public:
         }
         DWORD size = 0, count = 0;
         if (PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100, &size, &count,
-                                         nullptr) != PDH_MORE_DATA) {
+                                         nullptr) != PDH_STATUS(PDH_MORE_DATA)) {
             return -1.0f;
         }
         buffer.resize(size);
