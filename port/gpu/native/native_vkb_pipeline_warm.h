@@ -89,6 +89,9 @@ void Check(const VkbVulkan::Vkb::GraphicsPipelineKey& key, u32 depth_format, con
 /// Step 2, the warm-up: once the shader pre-build is done (or found its build from before), a background thread makes each converted
 /// pipeline once from the stored stages, through the shared pipeline cache below, and drops it again: the driver keeps the compiled
 /// pipeline, so the game's own make of the same pipeline is a cache hit. "Building shaders NN%" shows its progress. TLG_VKB_PIPELINE_WARM=0: off.
+/// After all plain pipelines it makes their record-mode twins (the pipelines the engine draws a pass's indexed draws with) from the list's
+/// record-mode stages, with the record profile and the global set, and skips the twins the game refuses (Graphics::RecordEligibleStage).
+/// TLG_VKB_PIPELINE_WARM_RECORD=0: plain pipelines only.
 void Start();
 
 /// The pipeline cache the warm-up and the game's pipelines share (made on first use; the device must be ready)
