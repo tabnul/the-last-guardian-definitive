@@ -122,6 +122,11 @@ bool QueueWrite(std::filesystem::path path, std::vector<u8> bytes);
 void NoteBuild(u64 pgm_hash, u32 hw_stage);
 /// One frame was shown (the new engine's flip).
 void NoteFrame();
+/// TLG_SHADER_BUILD_STATS=1: a pipeline the game made while playing (Compile, native_vkb_graphics.cpp), `record` a record-mode twin; `driver_us`
+/// the time of the driver's make. Each frame line and the session line count them, so a slow frame shows whether pipeline makes were in it.
+void NotePipeline(bool record, u32 driver_us);
+/// TLG_SHADER_BUILD_STATS=1 (the caller times the driver's make only then)
+[[nodiscard]] bool BuildStatsOn();
 
 [[nodiscard]] nlohmann::json Report();
 
