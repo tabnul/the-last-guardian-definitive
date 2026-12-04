@@ -322,6 +322,7 @@ std::atomic<u64> c_fsr4_runs{0};
 
 std::atomic<u64> c_motion_passes{0}, c_runs{0}, c_no_inputs{0}, c_unusable{0}, c_failed{0}, c_resets{0}, c_cut_resets{0};
 std::atomic<u64> c_rcas_passes{0}, c_scene_bias_draws{0};
+std::atomic<u64> c_smaa_drawn{0}, c_smaa_cleared_aa{0}, c_smaa_cleared_row_off{0}; ///< ClearGameSmaa's decisions
 
 // Issue 42 (part s): RCAS passes after the AA, as the normal renderer's ExtraSharpen / DlssSharpen; the result ping-pongs between `output` and this image
 VkImage sharpen_img = VK_NULL_HANDLE;
@@ -1014,6 +1015,28 @@ bool Running() {
     return On() && !failed && c_runs.load(std::memory_order_relaxed) != 0;
 }
 
+bool SmaaRowOffSwitch() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_SMAA_ROW_OFF"); return e == nullptr || e[0] != '0'; }();
+    return on;
+}
+
+bool ClearGameSmaa() {
+    if (Running()) {
+        c_smaa_cleared_aa.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+    // their SkipGameSmaa's no_aa: the anti-aliasing row's Off (tlg_overlay.cpp: upscaler Off told apart from "Game's own (SMAA)" by game_smaa)
+    const auto& settings = TlgSettings::Get();
+    const bool row_off = settings.upscaler == TlgSettings::UpscalerOff && !settings.game_smaa && TlgSettings::RenderPreset() == TlgSettings::NativeAA &&
+                         !TlgSettings::AaOn();
+    if (row_off && SmaaRowOffSwitch()) {
+        c_smaa_cleared_row_off.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+    c_smaa_drawn.fetch_add(1, std::memory_order_relaxed);
+    return false;
+}
+
 void NoteMotionPass(std::span<const vk::Image> attachments, u32 color_count, bool has_depth) {
     c_motion_passes.fetch_add(1, std::memory_order_relaxed);
     if (color_count < 3 || !has_depth || attachments.size() < color_count + 1) {
@@ -1444,6 +1467,8 @@ nlohmann::json Report() {
             {"picture_settings", {{"fallback_fsr3", PicturePart('f')}, {"sharpening", PicturePart('s')}, {"scene_bias", PicturePart('b')}, {"aniso", PicturePart('a')},
                                   {"rcas_passes", c_rcas_passes.load()}, {"rcas_broken", rcas_broken}, {"sharpness_env_ignored", sharpness_env_noted.load()},
                                   {"scene_bias_draws", c_scene_bias_draws.load()}}},
+            {"game_smaa", {{"row_off_switch", SmaaRowOffSwitch()}, {"drawn", c_smaa_drawn.load()}, {"cleared_for_our_aa", c_smaa_cleared_aa.load()},
+                           {"cleared_row_off", c_smaa_cleared_row_off.load()}}},
             {"frame_generation", {{"made", c_fg_made.load()}, {"presented", c_fg_presented.load()}, {"failed", c_fg_failed.load()}}}};
 }
 
