@@ -34,7 +34,8 @@ int main() {
     s.ram_total_gb = 31.9;
     s.vram_used_gb = 5.4;
     s.vram_total_gb = 12.0;
-    assert(P::Format(s, P::DefaultItems, true) == "238 FPS   4.2 ms   FSR 3.1");
+    assert(P::Format(s, P::DefaultItems, true) == "238 FPS   4.2 ms   RTX 4070 87%   VRAM 5.4 / 12.0 GB");
+    assert(P::Format(s, P::Fps | P::FrameTime | P::Upscaler, true) == "238 FPS   4.2 ms   FSR 3.1");
     assert(P::Format(s, P::AllItems, false) ==
            "238 FPS\n4.2 ms\nFSR 3.1\nRTX 4070 87%\nCPU 34%\nRAM 6.1 / 31.9 GB\nVRAM 5.4 / 12.0 GB");
     assert(P::Format(s, P::Cpu | P::Vram, true) == "CPU 34%   VRAM 5.4 / 12.0 GB");

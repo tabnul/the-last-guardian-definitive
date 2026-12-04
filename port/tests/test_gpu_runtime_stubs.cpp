@@ -4,10 +4,12 @@
 #include <cstdint>
 #include <cstddef>
 #include <setjmp.h>
+#include "tlg_toggles.h"  // the declarations these stubs must match (sigjmp_buf on Windows too)
 // Renderer tests have no guest process. Clock/host-thread services work; guest accesses abort.
 extern "C" {
-thread_local sigjmp_buf* runtime_fault_recover = nullptr;
-uint32_t runtime_disabled_optimizations = 0;
+__thread sigjmp_buf* runtime_fault_recover = nullptr;
+std::uint64_t runtime_disabled_optimizations = 0;
+std::uint64_t runtime_disabled_optimizations2 = 0;
 void runtime_report(void) {}
 uint64_t runtime_tsc_frequency() { return 1000000000; }
 int runtime_file_translate(const char*, char*, size_t) { std::abort(); }

@@ -103,13 +103,15 @@ int main() {
     const std::string saved = Read(path);
     for (const char* line : {"display_mode=borderless\n", "vsync=0\n", "fps_limit=60\n",
                              "render_resolution=1440p\n", "engine_fps=240\n", "deferred_readback=0\n",
-                             "stale_readback=1\n", "fsr1=1\n", "rcas=0\n", "rcas_strength=40\n",
-                             "frames_queued=2\n", "smaa=1\n", "cas=1\n", "cas_strength=30\n",
-                             "color_adjust=1\n", "color_brightness=0.10\n", "color_contrast=1.20\n",
+                             "stale_readback=1\n", "frames_queued=2\n", "smaa=1\n",
+                             // FSR 1 was removed (2026-11-10): always saved off. rcas / cas are still
+                             // read but no longer written (one Sharpening setting, 2026-11-07).
+                             "fsr1=0\n", "color_adjust=1\n", "color_brightness=0.10\n", "color_contrast=1.20\n",
                              "color_saturation=0.80\n", "color_gamma=2.00\n"}) {
         assert(saved.find(line) != std::string::npos);
     }
     assert(saved.find("async_shaders") == std::string::npos);
+    assert(saved.find("\nrcas=") == std::string::npos && saved.find("\ncas=") == std::string::npos);
 
     {
         std::ofstream out(path);
