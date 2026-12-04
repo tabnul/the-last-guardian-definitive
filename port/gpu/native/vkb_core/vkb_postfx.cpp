@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The backend presenter's SMAA 1x (vkb_postfx.h). Same passes, shaders and lookup textures as the normal renderer's postfx_pass.cpp (read only).
+// The backend presenter's SMAA 1x and CAS (vkb_postfx.h). Same passes, shaders and lookup textures as the normal renderer's postfx_pass.cpp (read only).
 
 #include "native/vkb_core/vkb_postfx.h"
 
@@ -29,12 +29,23 @@
 #include "video_core/host_shaders/smaa_weights_vert.h"
 #include "video_core/host_shaders/smaa/AreaTex.h"
 #include "video_core/host_shaders/smaa/SearchTex.h"
+// The normal renderer's compiled CAS pass (shadps4/video_core/host_shaders/fs_tri.vert / cas.frag) and AMD's CAS setup for its constants (MIT)
+#include "video_core/host_shaders/cas_frag.h"
+#include "video_core/host_shaders/fs_tri_vert.h"
+// ffx_cas.h defines CasSupportScaling without `inline`; the normal renderer's postfx_pass.cpp includes it too, so this file's copy gets its own name
+#define A_CPU
+#define CasSupportScaling VkbCasSupportScaling
+#include "video_core/host_shaders/fsr/ffx_a.h"
+#include "video_core/host_shaders/cas/ffx_cas.h"
+#undef CasSupportScaling
 
 namespace Core::Vkb::PostFx {
 
 namespace {
 std::atomic<u64> c_smaa_frames{0}, c_smaa_switched_off{0};
 std::atomic<u32> smaa_width{0}, smaa_height{0};
+std::atomic<u64> c_cas_frames{0}, c_cas_switched_off{0}, c_aa_sharpened_frames{0};
+std::atomic<u32> cas_width{0}, cas_height{0}, cas_percent{0};
 } // namespace
 
 bool SmaaSwitch() {
@@ -57,11 +68,48 @@ void CountSmaa(bool ran, unsigned width, unsigned height) {
     }
 }
 
+bool CasSwitch() {
+    static const bool on = [] {
+        const char* e = std::getenv("TLG_VKB_CAS");
+        return e == nullptr || e[0] != '0';
+    }();
+    return on;
+}
+
+void CountSharpening(Sharpening how, int percent, unsigned width, unsigned height) {
+    switch (how) {
+    case Sharpening::Cas:
+        c_cas_frames.fetch_add(1, std::memory_order_relaxed);
+        cas_width.store(width, std::memory_order_relaxed);
+        cas_height.store(height, std::memory_order_relaxed);
+        cas_percent.store(u32(percent), std::memory_order_relaxed);
+        break;
+    case Sharpening::InAaStep:
+        c_aa_sharpened_frames.fetch_add(1, std::memory_order_relaxed);
+        break;
+    case Sharpening::CasSwitchedOff:
+        if (c_cas_switched_off.fetch_add(1, std::memory_order_relaxed) == 0) {
+            // principle 5: not dropped silently (printed, not a log line: it reports the switch, not a fault)
+            std::printf("Vulkan backend: Sharpening is on in the menu but CAS is off by TLG_VKB_CAS=0: frames without the AA step are not sharpened\n");
+            std::fflush(stdout);
+        }
+        break;
+    case Sharpening::Off:
+        break;
+    }
+}
+
 nlohmann::json Report() {
     return {{"switch", SmaaSwitch()},
             {"smaa_frames", c_smaa_frames.load()},
             {"smaa_asked_switched_off_frames", c_smaa_switched_off.load()},
-            {"smaa_size", std::to_string(smaa_width.load()) + "x" + std::to_string(smaa_height.load())}};
+            {"smaa_size", std::to_string(smaa_width.load()) + "x" + std::to_string(smaa_height.load())},
+            {"cas_switch", CasSwitch()},
+            {"cas_frames", c_cas_frames.load()},
+            {"cas_asked_switched_off_frames", c_cas_switched_off.load()},
+            {"sharpened_in_aa_step_frames", c_aa_sharpened_frames.load()},
+            {"cas_size", std::to_string(cas_width.load()) + "x" + std::to_string(cas_height.load())},
+            {"cas_percent", cas_percent.load()}};
 }
 
 } // namespace Core::Vkb::PostFx
@@ -116,7 +164,7 @@ vk::ImageMemoryBarrier2 AttachmentToRead(vk::Image image, vk::PipelineStageFlags
 }
 
 vk::UniqueSampler MakeSampler(vk::Device device, vk::Filter filter) {
-    return Check<"create vkb smaa sampler">(device.createSamplerUnique(vk::SamplerCreateInfo{
+    return Check<"create vkb postfx sampler">(device.createSamplerUnique(vk::SamplerCreateInfo{
         .magFilter = filter,
         .minFilter = filter,
         .mipmapMode = vk::SamplerMipmapMode::eNearest,
@@ -133,7 +181,7 @@ vk::UniquePipeline MakeGraphicsPipeline(vk::Device device, vk::PipelineLayout la
                                         vk::Format format, const char* name) {
     const auto vs_module = CompileSPV(vs_code, device);
     const auto fs_module = CompileSPV(fs_code, device);
-    ASSERT_MSG(vs_module && fs_module, "vkb presenter: SMAA shader module failed ({})", name);
+    ASSERT_MSG(vs_module && fs_module, "vkb presenter: postfx shader module failed ({})", name);
     const std::array stages{
         vk::PipelineShaderStageCreateInfo{.stage = vk::ShaderStageFlagBits::eVertex, .module = vs_module, .pName = "main"},
         vk::PipelineShaderStageCreateInfo{.stage = vk::ShaderStageFlagBits::eFragment, .module = fs_module, .pName = "main"},
@@ -172,7 +220,7 @@ vk::UniquePipeline MakeGraphicsPipeline(vk::Device device, vk::PipelineLayout la
         .dynamicStateCount = dynamic_states.size(),
         .pDynamicStates = dynamic_states.data(),
     };
-    auto pipeline = Check<"create vkb smaa pipeline">(device.createGraphicsPipelineUnique({}, vk::GraphicsPipelineCreateInfo{
+    auto pipeline = Check<"create vkb postfx pipeline">(device.createGraphicsPipelineUnique({}, vk::GraphicsPipelineCreateInfo{
                                                                                                   .pNext = &rendering_ci,
                                                                                                   .stageCount = stages.size(),
                                                                                                   .pStages = stages.data(),
@@ -189,6 +237,42 @@ vk::UniquePipeline MakeGraphicsPipeline(vk::Device device, vk::PipelineLayout la
     device.destroyShaderModule(vs_module);
     device.destroyShaderModule(fs_module);
     return pipeline;
+}
+
+void CreateTarget(vk::Device device, VmaAllocator allocator, PassTarget& target, vk::Format format, vk::Extent2D size, bool lookup, const char* name) {
+    const vk::ImageCreateInfo image_info{
+        .imageType = vk::ImageType::e2D,
+        .format = format,
+        .extent = {size.width, size.height, 1},
+        .mipLevels = 1,
+        .arrayLayers = 1,
+        .samples = vk::SampleCountFlagBits::e1,
+        .usage = vk::ImageUsageFlagBits::eSampled | (lookup ? vk::ImageUsageFlagBits::eTransferDst : vk::ImageUsageFlagBits::eColorAttachment),
+        .initialLayout = vk::ImageLayout::eUndefined,
+    };
+    const VmaAllocationCreateInfo alloc_info{.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    VkImage image{};
+    const VkImageCreateInfo unsafe_info = static_cast<VkImageCreateInfo>(image_info);
+    const VkResult result = vmaCreateImage(allocator, &unsafe_info, &alloc_info, &image, &target.allocation, nullptr);
+    ASSERT_MSG(result == VK_SUCCESS, "vkb presenter: {} image allocation failed: {}", name, vk::to_string(vk::Result{result}));
+    target.image = vk::Image{image};
+    SetObjectName(device, target.image, name);
+    target.view = Check<"create vkb postfx image view">(device.createImageView({
+        .image = target.image,
+        .viewType = vk::ImageViewType::e2D,
+        .format = format,
+        .subresourceRange = ColorRange,
+    }));
+}
+
+void DestroyTarget(vk::Device device, VmaAllocator allocator, PassTarget& target) {
+    if (target.view) {
+        device.destroyImageView(target.view);
+    }
+    if (target.image) {
+        vmaDestroyImage(allocator, target.image, target.allocation);
+    }
+    target = {};
 }
 
 } // namespace
@@ -235,50 +319,14 @@ void SmaaPass::Create() {
 SmaaPass::~SmaaPass() {
     // the presenter finished its schedulers before its members go (nothing to free if SMAA never ran)
     for (Retired& r : retired) {
-        DestroyTarget(r.target);
+        DestroyTarget(device, allocator, r.target);
         if (r.buffer) {
             vmaDestroyBuffer(allocator, r.buffer, r.buffer_allocation);
         }
     }
     for (Target* t : {&area, &search, &edges, &weights, &output}) {
-        DestroyTarget(*t);
+        DestroyTarget(device, allocator, *t);
     }
-}
-
-void SmaaPass::CreateTarget(Target& target, vk::Format format, vk::Extent2D size, bool lookup, const char* name) {
-    const vk::ImageCreateInfo image_info{
-        .imageType = vk::ImageType::e2D,
-        .format = format,
-        .extent = {size.width, size.height, 1},
-        .mipLevels = 1,
-        .arrayLayers = 1,
-        .samples = vk::SampleCountFlagBits::e1,
-        .usage = vk::ImageUsageFlagBits::eSampled | (lookup ? vk::ImageUsageFlagBits::eTransferDst : vk::ImageUsageFlagBits::eColorAttachment),
-        .initialLayout = vk::ImageLayout::eUndefined,
-    };
-    const VmaAllocationCreateInfo alloc_info{.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-    VkImage image{};
-    const VkImageCreateInfo unsafe_info = static_cast<VkImageCreateInfo>(image_info);
-    const VkResult result = vmaCreateImage(allocator, &unsafe_info, &alloc_info, &image, &target.allocation, nullptr);
-    ASSERT_MSG(result == VK_SUCCESS, "vkb presenter: {} image allocation failed: {}", name, vk::to_string(vk::Result{result}));
-    target.image = vk::Image{image};
-    SetObjectName(device, target.image, name);
-    target.view = Check<"create vkb smaa image view">(device.createImageView({
-        .image = target.image,
-        .viewType = vk::ImageViewType::e2D,
-        .format = format,
-        .subresourceRange = ColorRange,
-    }));
-}
-
-void SmaaPass::DestroyTarget(Target& target) {
-    if (target.view) {
-        device.destroyImageView(target.view);
-    }
-    if (target.image) {
-        vmaDestroyImage(allocator, target.image, target.allocation);
-    }
-    target = {};
 }
 
 void SmaaPass::FreeRetired(Scheduler& scheduler) {
@@ -286,7 +334,7 @@ void SmaaPass::FreeRetired(Scheduler& scheduler) {
         if (!scheduler.IsFree(r.tick)) {
             return false;
         }
-        DestroyTarget(r.target);
+        DestroyTarget(device, allocator, r.target);
         if (r.buffer) {
             vmaDestroyBuffer(allocator, r.buffer, r.buffer_allocation);
         }
@@ -295,8 +343,8 @@ void SmaaPass::FreeRetired(Scheduler& scheduler) {
 }
 
 void SmaaPass::UploadLookupTextures(vk::CommandBuffer cmdbuf, Scheduler& scheduler) {
-    CreateTarget(area, vk::Format::eR8G8Unorm, {AREATEX_WIDTH, AREATEX_HEIGHT}, true, "VKB SMAA area");
-    CreateTarget(search, vk::Format::eR8Unorm, {SEARCHTEX_WIDTH, SEARCHTEX_HEIGHT}, true, "VKB SMAA search");
+    CreateTarget(device, allocator, area, vk::Format::eR8G8Unorm, {AREATEX_WIDTH, AREATEX_HEIGHT}, true, "VKB SMAA area");
+    CreateTarget(device, allocator, search, vk::Format::eR8Unorm, {SEARCHTEX_WIDTH, SEARCHTEX_HEIGHT}, true, "VKB SMAA search");
     const VkBufferCreateInfo buffer_ci{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = AREATEX_SIZE + SEARCHTEX_SIZE, .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
     const VmaAllocationCreateInfo alloc_ci{
         .flags = VMA_ALLOCATION_CREATE_MAPPED_BIT | VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT,
@@ -398,9 +446,9 @@ vk::ImageView SmaaPass::Render(vk::CommandBuffer cmdbuf, Scheduler& scheduler, v
                 *t = {};
             }
         }
-        CreateTarget(edges, vk::Format::eR8G8Unorm, size, false, "VKB SMAA edges");
-        CreateTarget(weights, vk::Format::eR8G8B8A8Unorm, size, false, "VKB SMAA weights");
-        CreateTarget(output, ColorFormat, size, false, "VKB SMAA output");
+        CreateTarget(device, allocator, edges, vk::Format::eR8G8Unorm, size, false, "VKB SMAA edges");
+        CreateTarget(device, allocator, weights, vk::Format::eR8G8B8A8Unorm, size, false, "VKB SMAA weights");
+        CreateTarget(device, allocator, output, ColorFormat, size, false, "VKB SMAA output");
         cur_size = size;
     }
     const auto sampled = [](vk::Sampler sampler, vk::ImageView view) {
@@ -413,6 +461,118 @@ vk::ImageView SmaaPass::Render(vk::CommandBuffer cmdbuf, Scheduler& scheduler, v
          input_linear);
     PipelineBarrier(cmdbuf, {AttachmentToRead(weights.image, vk::PipelineStageFlagBits2::eFragmentShader), ToAttachment(output.image)});
     Draw(cmdbuf, 2, output, size, {sampled(*linear_sampler, input), sampled(*linear_sampler, weights.view)}, input_linear);
+    PipelineBarrier(cmdbuf, {AttachmentToRead(output.image, vk::PipelineStageFlagBits2::eAllCommands)});
+    if (EmulatorSettings.IsVkHostMarkersEnabled()) {
+        cmdbuf.endDebugUtilsLabelEXT();
+    }
+    return output.view;
+}
+
+// ---------------------------------------------------------------------------------------------
+// CAS
+
+void CasPass::Bind(vk::Device device_, VmaAllocator allocator_) {
+    device = device_;
+    allocator = allocator_;
+}
+
+CasPass::~CasPass() {
+    // the presenter finished its schedulers before its members go (nothing to free if CAS never ran)
+    for (auto& [tick, target] : retired) {
+        DestroyTarget(device, allocator, target);
+    }
+    DestroyTarget(device, allocator, output);
+}
+
+void CasPass::Create() {
+    sampler = MakeSampler(device, vk::Filter::eNearest);
+    const vk::DescriptorSetLayoutBinding binding{
+        .binding = 0,
+        .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+        .descriptorCount = 1,
+        .stageFlags = vk::ShaderStageFlagBits::eFragment,
+    };
+    desc_set_layout = Check<"create vkb cas descriptor set layout">(device.createDescriptorSetLayoutUnique({
+        .flags = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR,
+        .bindingCount = 1,
+        .pBindings = &binding,
+    }));
+    const vk::PushConstantRange push_constants{
+        .stageFlags = vk::ShaderStageFlagBits::eFragment,
+        .offset = 0,
+        .size = 2 * 4 * sizeof(u32),
+    };
+    pipeline_layout = Check<"create vkb cas pipeline layout">(device.createPipelineLayoutUnique({
+        .setLayoutCount = 1,
+        .pSetLayouts = &*desc_set_layout,
+        .pushConstantRangeCount = 1,
+        .pPushConstantRanges = &push_constants,
+    }));
+    pipeline = MakeGraphicsPipeline(device, *pipeline_layout, FS_TRI_VERT, CAS_FRAG, ColorFormat, "VKB cas");
+}
+
+void CasPass::FreeRetired(Scheduler& scheduler) {
+    std::erase_if(retired, [&](auto& r) {
+        if (!scheduler.IsFree(r.first)) {
+            return false;
+        }
+        DestroyTarget(device, allocator, r.second);
+        return true;
+    });
+}
+
+vk::ImageView CasPass::Render(vk::CommandBuffer cmdbuf, Scheduler& scheduler, vk::ImageView input, vk::Extent2D size, float sharpness) {
+    if (EmulatorSettings.IsVkHostMarkersEnabled()) {
+        cmdbuf.beginDebugUtilsLabelEXT(vk::DebugUtilsLabelEXT{.pLabelName = "VKB/CAS"});
+    }
+    FreeRetired(scheduler);
+    if (!pipeline_layout) {
+        Create();
+    }
+    if (size != cur_size) {
+        // a frame in flight may still read the old one: freed once the GPU is past this tick (the work recorded so far)
+        if (output.image) {
+            retired.emplace_back(scheduler.CurrentTick(), output);
+            output = {};
+        }
+        CreateTarget(device, allocator, output, ColorFormat, size, false, "VKB CAS output");
+        cur_size = size;
+    }
+    // the constants as the normal renderer's CasPass sets them (no scaling: input and output have one size)
+    varAU4(const0);
+    varAU4(const1);
+    CasSetup(const0, const1, sharpness, AF1(size.width), AF1(size.height), AF1(size.width), AF1(size.height));
+    u32 constants[8];
+    std::memcpy(constants, const0, sizeof(const0));
+    std::memcpy(constants + 4, const1, sizeof(const1));
+
+    PipelineBarrier(cmdbuf, {ToAttachment(output.image)});
+    const vk::DescriptorImageInfo input_info{.sampler = *sampler, .imageView = input, .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal};
+    const vk::WriteDescriptorSet write{
+        .dstBinding = 0,
+        .descriptorCount = 1,
+        .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+        .pImageInfo = &input_info,
+    };
+    const vk::RenderingAttachmentInfo attachment{
+        .imageView = output.view,
+        .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
+        .loadOp = vk::AttachmentLoadOp::eDontCare,
+        .storeOp = vk::AttachmentStoreOp::eStore,
+    };
+    cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline);
+    cmdbuf.setViewport(0, vk::Viewport{.width = float(size.width), .height = float(size.height), .minDepth = 0.0f, .maxDepth = 1.0f});
+    cmdbuf.setScissor(0, vk::Rect2D{.extent = size});
+    cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, *pipeline_layout, 0, write);
+    cmdbuf.pushConstants(*pipeline_layout, vk::ShaderStageFlagBits::eFragment, 0, sizeof(constants), constants);
+    cmdbuf.beginRendering(vk::RenderingInfo{
+        .renderArea = {.extent = size},
+        .layerCount = 1,
+        .colorAttachmentCount = 1,
+        .pColorAttachments = &attachment,
+    });
+    cmdbuf.draw(3, 1, 0, 0);
+    cmdbuf.endRendering();
     PipelineBarrier(cmdbuf, {AttachmentToRead(output.image, vk::PipelineStageFlagBits2::eAllCommands)});
     if (EmulatorSettings.IsVkHostMarkersEnabled()) {
         cmdbuf.endDebugUtilsLabelEXT();

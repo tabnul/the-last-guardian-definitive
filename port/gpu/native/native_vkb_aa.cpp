@@ -34,6 +34,7 @@
 #include "native/shadps4/video_core/host_shaders/vkb_rcas_comp.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_instance.h"
 #include "tlg_overlay.h"
+#include "native/native_vkb_postfx.h" // CasSwitch: the presenter's CAS skips frames the AA step sharpened
 #include "tlg_settings.h"
 #include "tlg_toggles.h"
 // issue 57: the normal renderer's own TAA shader (compiled from their taa.comp in this build; only read, never changed)
@@ -1653,6 +1654,12 @@ copy_back:
     // the overlay's upscaler line names what ran, as the normal renderer's line names its upscaler (there DLAA is "DLSS" too)
     TlgOverlay::NoteBackendAa(Chosen() == Kind::Dlaa ? "DLSS" : KindName(Chosen()));
     c_runs.fetch_add(1, std::memory_order_relaxed);
+    // one sharpener per frame, as the normal renderer's AA step: a frame sharpened here gets no CAS in the presenter (vkb_postfx.h). Sharpened here: the
+    // player's setting drives the passes above, or (TLG_VKB_PICTURE_SETTINGS without s, or no RCAS pipeline) FSR 3.1 / FSR 4 / DLAA use their own at the
+    // fixed strength; TAA has none of its own, so then the presenter's CAS sharpens. TLG_VKB_CAS=0: not marked (no CAS then; the old behaviour)
+    if (Core::Vkb::PostFx::CasSwitch() && (setting_sharpen || (Chosen() != Kind::Taa && own > 0.0f))) {
+        TlgSettings::MarkAaSharpened(AaName());
+    }
     return true;
 }
 } // namespace
