@@ -2209,7 +2209,7 @@ live_resolution=auto
 == upscaler=fsr411
 # tlg settings (in-game menu: Insert / R3+L2)
 aa_row=1
-upscaler=dlss
+upscaler=fsr411
 preset=2
 sharpen=1
 sharpness=0.35
@@ -2336,7 +2336,7 @@ fsr4_supported=1
 fsr4_default=1
 live_resolution=auto
 -- not saved: rcas=0 rcas_strength=40 cas=0 cas_strength=30 async_shaders=0
--- startup: preset=2 upscaler=5 object_motion=0 output_res=2 live_resolution=-1 render_resolution=3 engine_fps=60 applied_engine_fps=60 deferred_readback=0 stale_readback=0 hdr=1 shader_prebuild=0
+-- startup: preset=2 upscaler=3 object_motion=0 output_res=2 live_resolution=-1 render_resolution=3 engine_fps=60 applied_engine_fps=60 deferred_readback=0 stale_readback=0 hdr=1 shader_prebuild=0
 == upscaler=xess
 # tlg settings (in-game menu: Insert / R3+L2)
 aa_row=1

@@ -511,11 +511,11 @@ void Load() {
     }
     // tlg: the upscaler row: Built-in (off), DLSS, FSR 3.1 or FSR 4; at Native AA quality the
     // choice is the anti-aliasing (DLAA, FSR native AA). Files from before the AA row, and
-    // other upscalers, load as DLSS. The quality (preset) is the render size the launcher
-    // patches in (startup); the menu keeps it for the next launch.
-    if (!aa_row_file || (v.upscaler != UpscalerTaa && v.upscaler != UpscalerFsr3 &&
-                         v.upscaler != UpscalerFsr4 && v.upscaler != UpscalerXess &&
-                         v.upscaler != UpscalerOff)) {
+    // unknown upscalers, load as DLSS. FSR 4.1.1 (experimental, tlg.ini only) stays; a GPU
+    // without it falls back in ConfigureUpscalerSupport. The quality (preset) is the render size
+    // the launcher patches in (startup); the menu keeps it for the next launch.
+    if (!aa_row_file || (v.upscaler != UpscalerTaa && v.upscaler != UpscalerFsr3 && !IsFsr4(v.upscaler) &&
+                         v.upscaler != UpscalerXess && v.upscaler != UpscalerOff)) {
         v.upscaler = UpscalerDlss;
     }
     // tlg: the AA row is gone (2026-11-07); a file with AA off keeps its picture as Built-in.
@@ -1184,7 +1184,7 @@ int AaModeOf() {
     if (!AaOn() || v.upscaler == UpscalerTaa || v.upscaler == UpscalerOff) return AaOff;
     if (v.upscaler == UpscalerFsr3) return AaFsr3Native;
     if (v.upscaler == UpscalerXess) return AaXessNative;
-    return v.upscaler == UpscalerFsr4 ? AaFsr4Native : AaDlaa;
+    return IsFsr4(v.upscaler) ? AaFsr4Native : AaDlaa;
 }
 
 void SetAaMode(int mode) {
