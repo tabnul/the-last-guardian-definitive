@@ -52,6 +52,7 @@
 #include "native/native_vkb.h"
 #include "native/native_vkb_stream.h"
 #include "native/native_vkb_upload.h"
+#include "native/native_vkb_texture_pack.h"
 #include "native/native_vkb_xbox_pad.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_host_import.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_instance.h"
@@ -233,7 +234,8 @@ struct Image {
     bool gpu_written{}; ///< a render target or UAV: its contents live in our image only (the engine's memory under it is stale), never uploaded from a file read
     vk::ImageLayout layout{vk::ImageLayout::eUndefined}; ///< after its upload (V2b); render targets stay undefined until V4 writes them
     u64 pad_key{}; ///< button icons (native_vkb_xbox_pad.h): the key of its top level when it holds one of the game's pad pictures, else 0
-    u32 contents_serial{}; ///< button icons: moves at every new top level, so a key hashed from older contents is not stored over a newer one
+    u64 pack_key{}; ///< texture packs (native_vkb_texture_pack.h): the key of its top level while a pack is installed, else 0
+    u32 contents_serial{}; ///< button icons, texture packs: moves at every new top level, so a key hashed from older contents is not stored over a newer one
     bool mutable_format{true}; ///< R5 test TLG_VKB_TARGETS_FIXED=1: false for color render targets made without MUTABLE_FORMAT (views in its own format only)
     bool shadow_eligible{}; ///< Shadow resolution (native_vkb_shadow_proxy.h): a map the normal renderer's rule lets have a bigger proxy
     std::shared_ptr<ShadowProxy::Proxy> proxy; ///< its proxy at the setting's scale (none at 2048)
@@ -1228,8 +1230,19 @@ std::atomic<u64> c_upload_wanted{0}, c_upload_done{0};
 void FillReadersCheck(u64 address, u64 size, int what); // note 49/51 census, below
 /// Button icons (native_vkb_xbox_pad.h): texture `id` got new contents in its top level (from the engine's memory, or `payload` of a file read); its pad key follows
 /// them. Only textures that can be a game pad picture are looked at (outside the lock).
+/// Texture packs (native_vkb_texture_pack.h): the same place gives the pack key of textures a pack can replace.
+void SetPackKey(Image& img, u64 key) { // (mutex held)
+    if (key != 0 && !TexturePack::Candidate(img.format, img.type == vk::ImageType::e2D, img.layers)) {
+        key = 0; // a copy or move into a texture packs do not replace (more layers, another format): no pack image would fit it
+    }
+    if (img.pack_key != key) {
+        TexturePack::Hold(img.pack_key, key);
+        img.pack_key = key;
+        BumpSwapEpoch(); // a lookup answer of this texture may change
+    }
+}
 void NoteContents(u64 id, std::span<const u8> payload) {
-    bool candidate = false, guest_memory = false;
+    bool candidate = false, pack_candidate = false, guest_memory = false;
     u32 serial = 0;
     {
         std::scoped_lock lock{mutex};
@@ -1240,18 +1253,25 @@ void NoteContents(u64 id, std::span<const u8> payload) {
         Image& img = it->second;
         serial = ++img.contents_serial;
         candidate = XboxPad::Candidate(img.format, img.type == vk::ImageType::e2D, img.layers);
+        pack_candidate = TexturePack::Candidate(img.format, img.type == vk::ImageType::e2D, img.layers);
         guest_memory = img.address != 0 && !A18::IsPhantom(img.address);
-        if (!candidate && img.pad_key == 0) {
+        if (!candidate && !pack_candidate && img.pad_key == 0 && img.pack_key == 0) {
             return;
         }
     }
-    const u64 key = candidate ? XboxPad::Key(Upload::TopLevel(id, payload, guest_memory)) : 0;
+    const std::span<const u8> top = candidate || pack_candidate ? Upload::TopLevel(id, payload, guest_memory) : std::span<const u8>{};
+    const u64 key = candidate ? XboxPad::Key(top) : 0;
+    const u64 pack_key = pack_candidate ? TexturePack::Key(top) : 0;
     bool keyed = false;
     {
         std::scoped_lock lock{mutex};
         const auto it = images.find(id);
         // two threads can bring contents of one texture at once (the upload at its creation, a file read): only the newest contents set the key
-        if (it == images.end() || it->second.contents_serial != serial || it->second.pad_key == key) {
+        if (it == images.end() || it->second.contents_serial != serial) {
+            return;
+        }
+        SetPackKey(it->second, pack_key);
+        if (it->second.pad_key == key) {
             return;
         }
         it->second.pad_key = key;
@@ -1909,6 +1929,14 @@ void RetireView(vk::ImageView view) {
     doomed.push_back({static_cast<u32>(GraphicsSubmits()) + DestroyDelay(), {}, {}, view});
 }
 
+void RetireImage(vk::Image image, VmaAllocation allocation) {
+    if (!image) {
+        return;
+    }
+    std::scoped_lock lock{mutex};
+    doomed.push_back({static_cast<u32>(GraphicsSubmits()) + DestroyDelay(), image, allocation, {}});
+}
+
 namespace {
 void ObjectDeletedNow(u64 id);
 std::atomic<u64> c_deletes_in_order{0};
@@ -2005,6 +2033,7 @@ void ObjectDeletedNow(u64 id) {
             std::scoped_lock census_lock{contract_mutex};
             contract_copy_destinations.erase(id);
         }
+        TexturePack::Hold(i->second.pack_key, 0); // a pack image goes with the last texture holding its key
         images.erase(i);
         BumpViewEpoch(); // note 46: A1 memo answers may change
         return;
@@ -2731,6 +2760,9 @@ void ObjectsTick() {
     if (XboxPad::Tick(*instance)) {
         BumpSwapEpoch(); // button icons switched: the lookup answers of keyed textures change
     }
+    if (TexturePack::Tick(*instance)) {
+        BumpSwapEpoch(); // a pack switched, a pack image ready or freed: the lookup answers of keyed textures change
+    }
     Upload::Submit();
     PublishObjects();
 }
@@ -2978,6 +3010,13 @@ bool ViewForComputeLookupLocked(u64 view_id, vk::ImageViewType want, vk::Command
             return true;
         }
     }
+    if (i->second.pack_key != 0 && TexturePack::Active()) { // texture packs: the pack image in place of the game's texture (native_vkb_texture_pack.h)
+        if (const vk::ImageView pack = TexturePack::View(i->second.pack_key, v->second.texture_id, want, v->second.format, v->second.components, v->second.range,
+                                                         i->second.mips, image)) {
+            out = pack;
+            return true;
+        }
+    }
     if (image != nullptr) {
         *image = i->second.image;
     }
@@ -3102,6 +3141,7 @@ bool CopyTexture(u64 destination_id, u32 destination_sub, u64 source_id, u32 sou
             to.pad_key = key;
             BumpSwapEpoch();
         }
+        SetPackKey(to, from_mip == 0 && from_layer == 0 ? from.pack_key : 0); // texture packs: the same rule
     }
     // Shadow resolution: the copy works on the 2048 images; a source with a proxy is resolved first, a destination with one is resolved first (its other layers) and
     // copied up after (the normal renderer's coherence: a write of the 2048 image is filled into the proxy)
@@ -4706,6 +4746,11 @@ void TextureMoved(u64 new_id, u64 old_id, u32 first_mip) {
         d->second.pad_key = key;
         BumpSwapEpoch();
     }
+    // texture packs: only a move of the whole top at the same size carries the key (a padded new texture maps the game's coordinates onto a larger top: the pack image
+    // would be stretched over it; the normal renderer's key of such a top differs as well)
+    const bool same_top = first_mip == 0 && !regions.empty() && extent(to, 0) == extent(from, 0);
+    SetPackKey(d->second, same_top ? from.pack_key : 0);
+
     lock.unlock(); // (no job is made under this module's lock: the recording thread's tick takes it)
     if (regions.empty()) {
         c_moved_mismatch.fetch_add(1, std::memory_order_relaxed);
@@ -5246,6 +5291,7 @@ nlohmann::json ObjectsReport() {
                           {"other_view_types", {{"made", c_other_views.load()}, {"refused", c_other_view_refused.load()}, {"refused_pairs", refused}}},
                           {"cube_bindings_as_array", c_cube_as_array.load()},
                           {"xbox_pad", XboxPad::Report()},
+                          {"texture_pack", TexturePack::Report()},
                           {"display", {{"presented_from_our_image", c_display_found.load()}, {"no_image_at_the_display_buffer", c_display_missed.load()},
                                        {"never_drawn_into", c_display_not_general.load()}}},
                           {"attachments", {{"format_views_made", c_attach_views.load()}, {"refused", c_attach_refused.load()}}},
