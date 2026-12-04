@@ -155,13 +155,13 @@ bool FgCreate(vk::Device device, vk::CommandBuffer cmd, u32 width, u32 height, v
     return dlss->FgCreate(cmd, width, height, format, render_width, render_height);
 }
 
-bool FgEvaluate(vk::CommandBuffer cmd, const Image& backbuffer, const Image& depth, const Image& motion, const Image& output, bool reset, const Image* hudless,
+bool FgEvaluate(vk::CommandBuffer cmd, const Image& backbuffer, const Image& depth, const Image& motion, const Image& output, bool reset, bool hdr, const Image* hudless,
                 const FgCamera::Frame* camera) {
     Vulkan::Dlss* dlss = Vulkan::Dlss::Get();
     if (dlss == nullptr) {
         return false;
     }
-    Vulkan::Dlss::FgFrame frame{.backbuffer = Res(backbuffer), .depth = Res(depth), .motion = Res(motion), .output = Res(output), .reset = reset, .hdr = false};
+    Vulkan::Dlss::FgFrame frame{.backbuffer = Res(backbuffer), .depth = Res(depth), .motion = Res(motion), .output = Res(output), .reset = reset, .hdr = hdr};
     if (hudless != nullptr) {
         frame.hudless = Res(*hudless);
     }

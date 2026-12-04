@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include <atomic>
 #include <chrono>
 
 #include <condition_variable>
@@ -37,6 +38,9 @@ struct Frame {
     vk::Semaphore ready_semaphore{};
     u64 ready_tick{};
     u8 id{};
+    /// the frame's pixel format and whether it holds the HDR10 signal (BT.2020, PQ): 10-bit while HDR is on, else the swapchain's SDR format
+    vk::Format format{};
+    bool is_hdr{};
     // F2 frame generation: the image made between the previous frame and this one (presented first), ready when made from fresh inputs
     vk::Image fg_image{};
     VmaAllocation fg_allocation{};
@@ -51,7 +55,8 @@ struct Frame {
 
 /// The engine-to-Vulkan backend's presenter (merge note 5), written for the backend: its own instance, device, swapchain and schedulers. It shows the backend's
 /// image of the engine's swap chain texture (Core::Vkb::DisplayImageAt) through the post process pass, letterboxed into the swapchain, with the shim's overlay
-/// (menu, save dialogs, frame counter) over it. Their renderer's presenter features (FSR, SMAA, CAS, HDR, screenshots, the upscalers) are not here: M7.
+/// (menu, save dialogs, frame counter) over it. Their renderer's presenter features (FSR, SMAA, CAS, the upscalers) are not here: M7. HDR10 output and the
+/// HDR photo are (issue 188): see SetHDR.
 /// Threads: PrepareFrame / PrepareBlankFrame(false) on the game's flipping threads (under frame_mutex, on frame_scheduler); Present, PrepareLastFrame and
 /// PrepareBlankFrame(true) on the VideoOut present thread (present_scheduler).
 class Presenter {
@@ -64,11 +69,12 @@ public:
     HostPasses::PostProcessingPass::Settings& GetPPSettingsRef() {
         return pp_settings;
     }
-    /// HDR output is their renderer's (greyed out under ours, merge plan M3 (7))
-    [[nodiscard]] bool IsHDRSupported() const {
-        return false;
-    }
-    void SetHDR(bool) {}
+    /// The game is offered HDR10 output (sceVideoOutGetDeviceCapabilityInfo) when the screen takes the HDR10 format and tlg.ini hdr was on at the start
+    /// (Swapchain::HasHDR), or under the box test TLG_VKB_HDR_TEST=1 (see HdrTest)
+    [[nodiscard]] bool IsHDRSupported() const;
+    /// Present thread, before each flip (VideoOutDriver::Flip): the game's output mode (HDR10 or not). On a change the swapchain is made again in the HDR10
+    /// format and the overlay's pipeline with it; the frames that follow are 10-bit and the post process pass hands the PQ signal on unchanged.
+    void SetHDR(bool enable);
     /// The backend reads no guest display memory: its display image is the engine's swap chain texture
     void RegisterVideoOutSurface(const Libraries::VkbVideoOut::BufferAttributeGroup&, VAddr) {}
 
@@ -82,7 +88,10 @@ public:
 
 private:
     Frame* GetRenderFrame();
-    void RecreateFrame(Frame* frame, u32 width, u32 height);
+    void RecreateFrame(Frame* frame, u32 width, u32 height, bool hdr);
+    /// The frame format: 10-bit while HDR is on (the PQ signal keeps its precision; the swapchain's 8-bit SDR format bands dark gradients), else the
+    /// swapchain's SDR format as before
+    [[nodiscard]] vk::Format FrameFormat(bool hdr) const;
     void SetExpectedGameSize(s32 width, s32 height);
     Frame* ClearFrame(Scheduler& scheduler);
     /// F2 (TLG_VKB_FG=dlss): DLSS frame generation into frame->fg_image from the finished frame and the AA's depth and motion (native_vkb_aa.h).
@@ -100,6 +109,10 @@ private:
     Scheduler present_scheduler; ///< the present thread
     Swapchain swapchain;
     HostPasses::PostProcessingPass pp_pass;
+    HostPasses::PostProcessingPass pp_pass_hdr; ///< into the 10-bit HDR frames
+    bool hdr_formats_ok{}; ///< the driver samples the engine's HDR display buffer format (asked once at the start)
+    std::atomic<bool> hdr_output{}; ///< SetHDR's state (present thread), read where frames are made (flipping threads)
+    bool display_hdr_seen{}; ///< the first HDR frame's formats are logged once (frame_mutex)
     HostPasses::PostProcessingPass::Settings pp_settings{};
     std::mutex frame_mutex;
     std::vector<Frame> present_frames;

@@ -192,6 +192,9 @@ vk::Format ColorFormat(u32 dxgi) {
     case 96: return F::eBc6HSfloatBlock;
     case 97: case 98: return F::eBc7UnormBlock;
     case 99: return F::eBc7SrgbBlock;
+    // the engine's HDR display buffer (its swap chain textures with HDR on; its register words: 10:10:10:2 unorm, alternate swap): the console's A2R10G10B10
+    // layout, as 87 / 88 are B8G8R8A8 (drawn through an A2B10G10R10 view with the swap in the shader's outputs; the presenter reads it in this format)
+    case 101: return F::eA2R10G10B10UnormPack32;
     default: return F::eUndefined;
     }
 }
