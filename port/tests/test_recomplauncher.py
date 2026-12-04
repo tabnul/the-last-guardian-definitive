@@ -297,7 +297,9 @@ class StartWith(unittest.TestCase):
         self.assertTrue(tlg_run.recomp_window(window, RL))
         self.assertFalse(tlg_run.recomp_window({'recomp_start': 'game'}, RL))
         self.assertFalse(tlg_run.recomp_window(window, {}))   # Steam shortcuts and others: always --play
-        self.assertFalse(tlg_run.recomp_window(dict(tlg_run.DEFAULT_SETTINGS), RL))
+        # Default: the full launcher, so new players see everything the port offers.
+        self.assertTrue(tlg_run.recomp_window(dict(tlg_run.DEFAULT_SETTINGS), RL))
+        self.assertFalse(tlg_run.recomp_window(dict(tlg_run.DEFAULT_SETTINGS), {}))
 
     def test_launcher_main_uses_it(self):
         source = (ROOT / 'launcher' / 'tlg_launcher.py').read_text(encoding='utf-8')

@@ -294,7 +294,7 @@ DEFAULT_SETTINGS = {
     'reopen_launcher': True,       # ... and open again when the game exits
     # RecompLauncher's settings page (packaging/recomplauncher.json): 'game' starts the game at once,
     # 'launcher' opens this launcher's window first (all its pages). Read only under RECOMPLAUNCHER=1.
-    'recomp_start': 'game',
+    'recomp_start': 'launcher',
 }
 FRAME_RATES = ['30', '60', '120', 'unlocked']
 # 16:9, then ultrawide 21:9 and super ultrawide 32:9 (Hor+ and a widened UI). 32:9 is

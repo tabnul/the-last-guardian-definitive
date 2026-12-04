@@ -33,12 +33,12 @@
     {
       "id": "recomp_start",
       "label": "Start with",
-      "help": "Full launcher: opens the port's own launcher, packed with mods, extras and options far beyond the original game. Pick Play there. During play, Insert (or R3 + L2 on a controller) opens the port's menu with many more.",
+      "help": "The Definitive port is far more than the original game. Full launcher opens its own launcher, packed with mods, extras and options you won't find anywhere else. Pick Play there. During play, Insert (or R3 + L2 on a controller) opens the port's menu with many more.",
       "choices": [
         { "label": "The game", "set": { "recomp_start": "\"game\"" } },
         { "label": "Full launcher", "set": { "recomp_start": "\"launcher\"" } }
       ],
-      "defaults": { "recomp_start": "\"game\"" }
+      "defaults": { "recomp_start": "\"launcher\"" }
     },
     {
       "id": "resolution",
