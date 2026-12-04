@@ -955,7 +955,17 @@ float Halton(u32 index, u32 base) {
     return r;
 }
 
+std::atomic<u64> c_depth_notes_on_workers{0};
 void NoteSceneDepth(u64 depth_view_id) {
+    if (t_frame != nullptr) [[unlikely]] {
+        // the motion pass drawn by a pass worker: the frame state is the render thread's alone (a worker writing it would race its reads). Never seen (counters
+        // 2026-12-04, 2 and 4 workers): counted, reported (aa.scene_depth_notes_on_workers) and left out; a hit means the motion pass moved to the workers and the
+        // hand-over has to carry it back to the render thread
+        if (c_depth_notes_on_workers.fetch_add(1, std::memory_order_relaxed) == 0) {
+            LOG_ERROR(Render_Vulkan, "vkb aa: the motion pass was drawn by a pass worker; its scene depth is not taken (aa.scene_depth_notes_on_workers)");
+        }
+        return;
+    }
     if (depth_view_id != scene_depth_view) {
         scene_depth_other = scene_depth_view;
         scene_depth_view = depth_view_id;
@@ -1484,6 +1494,7 @@ nlohmann::json Report() {
             {"jitter", JitterWanted()},
             {"jittered_draws", c_jittered.load()},
             {"jittered_mesh_redraws", c_jittered_meshes.load()},
+            {"scene_depth_notes_on_workers", c_depth_notes_on_workers.load()},
             {"mesh_key_index_data", MeshKeySwitch()}, // issue 54
             {"picture_settings", {{"fallback_fsr3", PicturePart('f')}, {"sharpening", PicturePart('s')}, {"scene_bias", PicturePart('b')}, {"aniso", PicturePart('a')},
                                   {"rcas_passes", c_rcas_passes.load()}, {"rcas_broken", rcas_broken}, {"sharpness_env_ignored", sharpness_env_noted.load()},
