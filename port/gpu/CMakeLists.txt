@@ -526,7 +526,7 @@ set(TLG_TEST_ARGS_videodec-test ${TLG_TEST_DATA}/tiny.h264)
 set(TLG_TEST_ARGS_isa-stub-test ${TLG_TEST_DATA}/isa_fixture.bin)
 set(TLG_TEST_ARGS_settings-snapshot-test ${TLG_TEST_DATA}/settings_snapshot.txt)
 set(TLG_GPU_TESTS scene-resolution-test taa-shader-test postfx-test camera-motion-test
-    pipeline-binary-initialization-test)
+    pipeline-binary-initialization-test async-pipeline-cache-test)
 add_custom_target(tlg-tests DEPENDS ${TLG_TARGETS})
 foreach(test ${TLG_TARGETS})
     if (WIN32)
