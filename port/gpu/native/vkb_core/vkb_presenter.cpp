@@ -22,6 +22,7 @@
 #include "native/native_test_delay.h"
 #include "native/native_timeline.h"
 #include "native/native_vkb_objects.h"
+#include "native/native_vkb_postfx.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_platform.h"
 #include "native/vkb_core/vkb_device.h"
 #include "sdl_window.h"
@@ -91,6 +92,7 @@ Presenter::Presenter(Frontend::WindowSDL& window_)
         free_queue.push(&frame);
     }
     pp_pass.Create(device, swapchain.GetSurfaceFormat().format);
+    smaa_pass.Bind(device, instance.GetAllocator()); // made on first use
     // the overlay's own font atlas uploads go to the graphics queue under our queue lock (not their renderer's)
     TlgOverlay::SetQueueMutex(&Scheduler::submit_mutex);
     TlgOverlay::Init(TlgOverlay::Device{.api_version = instance.ApiVersion(),
@@ -281,7 +283,17 @@ Frame* Presenter::PrepareFrame(const Libraries::VkbVideoOut::BufferAttributeGrou
         pp_settings.saturation = graphics.saturation;
         pp_settings.user_gamma = graphics.color_gamma;
     }
-    pp_pass.Render(cmdbuf, image_view, image_size, *frame, pp_settings);
+    // the menu's SMAA 1x on the game's picture (its interface included: the game draws it into the same image), at the game's size, before the post process
+    // pass scales it into the frame: where the normal renderer's presenter runs it, with its shaders. TLG_VKB_SMAA=0: off (counted, one line)
+    vk::ImageView pp_input = image_view;
+    if (TlgSettings::Get().smaa) {
+        const bool ran = Core::Vkb::PostFx::SmaaSwitch();
+        if (ran) {
+            pp_input = smaa_pass.Render(cmdbuf, frame_scheduler, image_view, image_size, !pp_settings.srgb_input);
+        }
+        Core::Vkb::PostFx::CountSmaa(ran, image_size.width, image_size.height);
+    }
+    pp_pass.Render(cmdbuf, pp_input, image_size, *frame, pp_settings);
 
     // our image goes back to the general layout (the backend keeps every image there)
     const vk::ImageMemoryBarrier2 back{
