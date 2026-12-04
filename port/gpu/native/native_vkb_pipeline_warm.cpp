@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <set>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -394,6 +395,45 @@ void LogOwn(State& s, const Key& key, vk::Format depth_format, const StageInputs
 }
 
 } // namespace
+
+std::vector<std::pair<s64, s64>> ListPairs(const Vulkan::ShaderList::List& list, std::map<std::string, u64>& left) {
+    std::set<std::pair<s64, s64>> pairs;
+    std::map<std::string, u64> keys_left;
+    const auto add = [&](s64 vs, s64 ps) {
+        if (vs < 0 || static_cast<size_t>(vs) >= list.entries.size() || ps < -1 || (ps >= 0 && static_cast<size_t>(ps) >= list.entries.size())) {
+            ++left["a key names an entry the list does not have"];
+            return;
+        }
+        pairs.emplace(vs, ps);
+    };
+    for (const auto& k : ReadListKeys(list, keys_left)) {
+        add(k.vs_entry, k.ps_entry);
+    }
+    for (const auto& [reason, n] : keys_left) { // keys the warm-up leaves out too (NoteList counts them the same way)
+        left["a key left out: " + reason] += n;
+    }
+    std::map<std::pair<u64, u64>, s64> entry_of_id;
+    for (size_t i = 0; i < list.entries.size(); ++i) {
+        entry_of_id.emplace(std::pair{list.entries[i].pgm_hash, static_cast<u64>(list.entries[i].perm_idx)}, static_cast<s64>(i));
+    }
+    for (const auto& bytes : list.other_keys) { // the list's own keys (as NoteList reads them)
+        Key key;
+        vk::Format depth_format{};
+        ListStage vs, ps;
+        if (!DecodeOwn(bytes, key, depth_format, vs, ps)) {
+            ++left["an own key left out: damaged or of another version"];
+            continue;
+        }
+        const auto vs_it = entry_of_id.find({vs.pgm, vs.perm});
+        const auto ps_it = ps.pgm == 0 ? entry_of_id.end() : entry_of_id.find({ps.pgm, ps.perm});
+        if (vs_it == entry_of_id.end() || (ps.pgm != 0 && ps_it == entry_of_id.end())) {
+            ++left["an own key left out: a stage the list's entries do not have"];
+            continue;
+        }
+        add(vs_it->second, ps.pgm == 0 ? -1 : ps_it->second);
+    }
+    return {pairs.begin(), pairs.end()};
+}
 
 void NoteList(const Vulkan::ShaderList::List& list) {
     std::map<std::string, u64> left;

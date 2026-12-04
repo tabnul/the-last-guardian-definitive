@@ -39,6 +39,7 @@
 #include "common/memory_patcher.h"
 #include "common/path_util.h"
 #include "native/native_vkb_shader_fields.h"
+#include "native/native_vkb_pipeline_warm.h"
 #include "native/native_vkb_shader_list.h"
 #include "native/native_vkb_write_window.h"
 #include "video_core/renderer_vulkan/shader_list.h" // the normal renderer's list reader and game-file reader (read only)
@@ -578,7 +579,9 @@ enum class Built { Yes, Already, No };
 
 /// Builds one recipe into the opened store, by the store's own rule: its memory mapped at its own addresses, Find first (same inputs and
 /// resources of the same kinds: Already), else a translation kept through Keep. No: the reason in `why`.
-Built BuildOne(const Recipe& rc, VkbShader::Pools& pools, const VkbShader::Profile& profile, std::string& why, std::string* file = nullptr) {
+/// `end` (optional): where the stage's bindings end (stored or new), the start of the pipeline's next stage
+Built BuildOne(const Recipe& rc, VkbShader::Pools& pools, const VkbShader::Profile& profile, std::string& why, std::string* file = nullptr,
+               VkbShader::Backend::Bindings* end = nullptr) {
     GuestMapping mapping{rc.regions};
     if (!mapping.ok) {
         why = fmt::format("its guest memory cannot be mapped at its own address (taken in this process near {:#x})", mapping.failed_at);
@@ -589,6 +592,9 @@ Built BuildOne(const Recipe& rc, VkbShader::Pools& pools, const VkbShader::Profi
     const ShaderStore::Inputs in{.params = params, .runtime = rc.runtime, .start = rc.start, .salt = rc.salt};
     ShaderStore::Translation stored;
     if (ShaderStore::Find(in, stored, file)) {
+        if (end != nullptr) {
+            *end = stored.end;
+        }
         return Built::Already;
     }
     const auto t0 = std::chrono::steady_clock::now();
@@ -600,6 +606,9 @@ Built BuildOne(const Recipe& rc, VkbShader::Pools& pools, const VkbShader::Profi
         why = "the store does not keep this stage (a geometry stage)";
     }
     pools.ReleaseContents();
+    if (end != nullptr) {
+        *end = t.end;
+    }
     return why.empty() ? Built::Yes : Built::No;
 }
 
@@ -934,6 +943,137 @@ int BuildList(const std::filesystem::path& store_folder, const std::filesystem::
             break;
         }
     }
+    // TLG_VKB_SHADER_LIST_RECORD: the record-mode stages of each stage pair of the list's keys, as the game's Compile makes a record-mode twin
+    // (native_vkb_graphics.cpp): salt 1, the record profile, one binding counter from zero, the pixel stage first and the vertex stage from
+    // where the pixel stage's bindings end. The runtime info and user data are the entries' (the game sets them alike for both twins). A pair is
+    // built in the part of its pixel stage's program (its vertex stage's without one), so a pixel stage is translated once per part; its number
+    // in the progress and left-out files is the list's entry count plus its place among the pairs, and while its pixel stage is built that
+    // stage's own number (the entry count, plus the pair count, plus the pixel entry's number): a pixel stage a process stopped on is left out
+    // for every pair that shares it.
+    u32 record_pairs = 0, record_done = 0, record_built = 0, record_already = 0;
+    std::map<std::string, u32> record_reasons;
+    if (ShaderList::RecordStages()) {
+        std::map<std::string, u64> keys_left; // the parent counts them (it reads the same list)
+        const auto pairs = PipelineWarm::ListPairs(*list, keys_left);
+        // one record-mode stage of `entry` from `start`: Built, and where its bindings end
+        const auto record_stage = [&](s64 entry, const VkbShader::Backend::Bindings& start, VkbShader::Backend::Bindings& end, std::string& failed) {
+            const auto& item = list->entries[static_cast<size_t>(entry)];
+            auto program = programs.Program(item);
+            if (!program) {
+                failed = "its program is not in the game files (another version of the game, or a packed game folder)";
+                return Built::No;
+            }
+            std::string convert_why;
+            auto stage = ShaderList::Convert(item, convert_why);
+            if (!stage) {
+                failed = fmt::format("the entry {}", convert_why);
+                return Built::No;
+            }
+            if (stage->kind != 0) {
+                failed = "the entry is not a graphics stage";
+                return Built::No;
+            }
+            const char* stage_why = "";
+            auto rc = FromStage(std::move(*stage), std::move(*program), stage_why);
+            if (!rc) {
+                failed = fmt::format("the entry {}", stage_why);
+                return Built::No;
+            }
+            rc->salt = 1; // RecordMode: the record profile, info.indexed and constant_offsets (Translate, StageProfile)
+            rc->start = start;
+            return BuildOne(*rc, pools, profile, failed, nullptr, &end);
+        };
+        struct PixelEnd {
+            bool ok = false;
+            VkbShader::Backend::Bindings end{};
+            std::string why;
+        };
+        std::map<s64, PixelEnd> pixel_ends; // per pixel entry of this part: its record-mode stage's end (or why it has none)
+        const auto count = [&](Built b) {
+            record_built += b == Built::Yes;
+            record_already += b == Built::Already;
+        };
+        const auto record_skip = [&](size_t p, const std::string& reason) {
+            if (record_reasons[reason]++ < 3) {
+                std::printf("vkb-build-list: record-mode pair %zu (entries %lld, %lld) skipped: %s\n", p, static_cast<long long>(pairs[p].first),
+                            static_cast<long long>(pairs[p].second), reason.c_str());
+            }
+        };
+        const auto note_progress = [&](size_t number) {
+            if (progress != nullptr) { // the second number: entries and pairs of this part reached (the corner note)
+                std::fseek(progress, 0, SEEK_SET);
+                std::fprintf(progress, "%20zu %10u\n", number, mine + record_pairs);
+                std::fflush(progress);
+            }
+        };
+        const auto stopped_before = [&](size_t number) {
+            const auto it = left.find(number);
+            return it == left.end() ? std::string{}
+                                    : fmt::format("a build process stopped on it before ({})", it->second.empty() ? "?" : it->second.substr(1));
+        };
+        for (size_t p = 0; p < pairs.size(); ++p) {
+            const auto [vs, ps] = pairs[p]; // ListPairs: entries of this list
+            if (list->entries[static_cast<size_t>(ps >= 0 ? ps : vs)].pgm_hash % parts != part) {
+                continue;
+            }
+            ++record_pairs;
+            const size_t index = list->entries.size() + p;
+            if (auto before = stopped_before(index); !before.empty()) {
+                record_skip(p, before);
+                continue;
+            }
+            note_progress(index);
+            if (static_cast<long long>(index) == test_stop_at) [[unlikely]] {
+                std::printf("vkb-build-list: test stop at record-mode pair %zu, number %zu (%s)\n", p, index, test_hang ? "hang" : "crash");
+                if (test_hang) {
+                    for (;;) {
+                        std::this_thread::sleep_for(std::chrono::seconds{1});
+                    }
+                }
+                std::abort();
+            }
+            VkbShader::Backend::Bindings start{}; // Compile: one counter from zero
+            if (ps >= 0) {
+                auto [it, fresh] = pixel_ends.try_emplace(ps);
+                if (fresh) {
+                    const size_t pixel_number = list->entries.size() + pairs.size() + static_cast<size_t>(ps);
+                    if (auto before = stopped_before(pixel_number); !before.empty()) {
+                        it->second.why = before;
+                    } else {
+                        note_progress(pixel_number);
+                        if (static_cast<long long>(pixel_number) == test_stop_at) [[unlikely]] {
+                            std::printf("vkb-build-list: test stop at the record-mode pixel stage of entry %lld, number %zu (%s)\n", static_cast<long long>(ps),
+                                        pixel_number, test_hang ? "hang" : "crash");
+                            if (test_hang) {
+                                for (;;) {
+                                    std::this_thread::sleep_for(std::chrono::seconds{1});
+                                }
+                            }
+                            std::abort();
+                        }
+                        const Built b = record_stage(ps, VkbShader::Backend::Bindings{}, it->second.end, it->second.why);
+                        count(b);
+                        it->second.ok = b != Built::No;
+                        note_progress(index);
+                    }
+                }
+                if (!it->second.ok) {
+                    record_skip(p, "its pixel stage: " + it->second.why); // the game's Compile stops there too (no vertex stage)
+                    continue;
+                }
+                start = it->second.end;
+            }
+            VkbShader::Backend::Bindings end{};
+            std::string failed;
+            const Built b = record_stage(vs, start, end, failed);
+            count(b);
+            if (b == Built::No) {
+                record_skip(p, "its vertex stage: " + failed);
+                continue;
+            }
+            ++record_done;
+        }
+    }
     if (progress != nullptr) {
         std::fclose(progress);
     }
@@ -949,10 +1089,21 @@ int BuildList(const std::filesystem::path& store_folder, const std::filesystem::
         for (const auto& [reason, n] : reasons) {
             f << "skipped " << n << " " << reason << "\n";
         }
+        f << "record_pairs " << record_pairs << "\nrecord_done " << record_done << "\nrecord_built " << record_built << "\nrecord_already " << record_already << "\n";
+        for (const auto& [reason, n] : record_reasons) {
+            f << "record_skipped " << n << " " << reason << "\n";
+        }
     }
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
     for (const auto& [reason, n] : reasons) {
         std::printf("vkb-build-list: part %u: %u entries skipped: %s\n", part, n, reason.c_str());
+    }
+    for (const auto& [reason, n] : record_reasons) {
+        std::printf("vkb-build-list: part %u: %u record-mode pairs skipped: %s\n", part, n, reason.c_str());
+    }
+    if (ShaderList::RecordStages()) {
+        std::printf("vkb-build-list: part %u of %u: %u record-mode pairs, %u complete, %u record-mode stages built, %u already in the store\n", part, parts,
+                    record_pairs, record_done, record_built, record_already);
     }
     std::printf("vkb-build-list: part %u of %u: %u entries of %zu, %u stages built, %u already in the store, %u skipped; fixed values set: dx10_clamp %u, "
                 "depth_before_shader %u; %llu files written, %llu writes failed; %lld ms\n",
