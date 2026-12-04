@@ -131,7 +131,7 @@ Id EmitGetAttribute(EmitContext& ctx, IR::Attribute attr, u32 comp, u32 index) {
                                             ctx.ConstU32(0U), ctx.ConstU32(comp)));
     case IR::Attribute::FragCoord: {
         const Id value = ctx.OpLoad(ctx.F32[1], ctx.OpAccessChain(ctx.input_f32, ctx.frag_coord, ctx.ConstU32(comp)));
-        if (comp >= 2) {
+        if (comp >= 2 || !PushData::FragScaleEmitted()) {
             return value;
         }
         // VKB Shadow resolution: a pass into a bigger shadow map proxy gives the game's pixel coordinates back (PushData::frag_scale, 0: unscaled)

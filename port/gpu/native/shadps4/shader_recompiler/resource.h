@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <cstdlib>
+
 #include "common/types.h"
 #include "native/shadps4/shader_recompiler/ir/type.h"
 #include "native/shadps4/video_core/amdgpu/resource.h"
@@ -415,6 +417,12 @@ struct PushData {
     /// scene_size conversion of FragCoord in its scaled shadow passes)
     u32 frag_scale;
     static constexpr u32 FragScaleIndex = 8;
+    /// Whether the translator emits frag_scale (and its FragCoord division): with the switch TLG_VKB_SHADOW_SCALE=0 the modules are the old ones word for
+    /// word (part of the shader store's folder id: native_vkb_shader_store.cpp TranslatorEnv)
+    static bool FragScaleEmitted() {
+        static const bool on = [] { const char* e = std::getenv("TLG_VKB_SHADOW_SCALE"); return e == nullptr || e[0] != '0'; }();
+        return on;
+    }
 
     void AddOffset(u32 binding, u32 offset) {
         ASSERT(offset < 256 && binding < buf_offsets.size());

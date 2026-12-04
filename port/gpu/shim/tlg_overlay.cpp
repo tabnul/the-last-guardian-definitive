@@ -1893,7 +1893,9 @@ int RestartChanges() {
     const auto& s = TlgSettings::Get();
     return (s.render_resolution != s.startup_render_resolution) + (s.engine_fps != s.startup_engine_fps) +
            (s.deferred_readback != s.startup_deferred_readback) + (s.stale_readback != s.startup_stale_readback) +
-           (s.hdr != s.startup_hdr) + (s.preset != s.startup_preset);
+           (s.hdr != s.startup_hdr) + (s.preset != s.startup_preset) +
+           // VKB: the backend draws its shadow maps at the session's Shadow resolution (native_vkb_shadow_proxy.h: made with the game's maps at start)
+           (BackendRuns() && Core::Vkb::ShadowProxy::NeedsRestart());
 }
 
 // tlg: Trophies tab and unlock pop-up (issue #60). Icons from the player's trophy file, made into
