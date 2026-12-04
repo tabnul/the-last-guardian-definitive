@@ -2638,8 +2638,8 @@ class Launcher:
     @staticmethod
     def open_release_page(url):
         try:
-            import webbrowser
-            webbrowser.open(url)
+            # The packaged Linux launcher must not hand its own libraries to the browser.
+            tlg_run.open_external(url)
         except Exception:  # noqa: BLE001 - no browser: nothing happens
             pass
 
