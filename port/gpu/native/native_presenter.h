@@ -24,7 +24,7 @@ struct Request {
     s64 flip_arg{};
     s32 index{-1};
     bool eop{};
-
+    bool extra{}; ///< decoupling prototype: an extra present between the game's flips (no flip status, events or display-buffer bookkeeping)
     explicit operator bool() const noexcept {
         return frame != nullptr;
     }

@@ -3,6 +3,8 @@
 // engine; TLG_SCENE_DRAW_OFF=task,body per part.
 
 #pragma once
+#include <array>
+#include <vector>
 
 #include <nlohmann/json_fwd.hpp>
 #include "common/types.h"
@@ -20,5 +22,19 @@ u64 PS4_SYSV_ABI SceneDrawTask(u64, u64, u64, u64, u64, u64, u64, u64);
 
 u64 FindHandler(const char* name);
 nlohmann::json Report();
+
+/// Decoupling prototype (extra frames): the view record `rec` of frame data `fd` rebuilt as AddView does, with the camera matrix (v + 0x10, 16 floats)
+/// and v + 0x100 (4 floats) replaced; the shader block too when `with_block`. False when the record has no camera.
+bool RefillView(u64 fd, u64 rec, const float* matrix16, const float* p4, bool with_block);
+
+/// Extra frames (TLG_EXTRA_FRAMES_OBJECTS): the objects' constant blocks SceneDraw made from view record `view` of frame data `fd` (logged then), made again from
+/// the record as it is now (RefillView'd) and, with `move`, each model matrix moved on by `f` of its change since the tick before. The blocks' bytes before go
+/// into `saved` (RestoreObjects puts them back). Returns the blocks made.
+struct SavedBlock {
+    u64 s;
+    std::array<u8, 0x130> bytes;
+};
+u32 RefillObjects(u64 fd, u64 view, float f, bool move, std::vector<SavedBlock>& saved);
+void RestoreObjects(std::vector<SavedBlock>& saved);
 
 } // namespace Core::NativeSceneDraw

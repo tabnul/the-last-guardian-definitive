@@ -16,6 +16,7 @@
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
+#include "native/native_test_delay.h"
 #include "native/native_c_path.h"
 #include "native/native_ai.h"
 #include "native/native_camera.h"
@@ -57,10 +58,28 @@ struct TaskSeen {
 };
 std::map<u64, TaskSeen> census; // run function (ghidra) -> name, vtable, runs
 std::atomic<u64> census_calls{0}, census_no_task{0};
+thread_local u64 t_task_run = 0, t_task = 0;
 } // namespace
+
+u64 TakeTaskRun(std::string* name) {
+    const u64 run = t_task_run, task = t_task;
+    t_task_run = 0, t_task = 0;
+    if (run != 0 && name != nullptr) {
+        if (const u32 id = R<u32>(task + 0x10); id != 0 && id < 0x100000) {
+            if (const u64 text = R<u64>(Global(NameTable) + 0x20ull * id); text != 0) {
+                *name = std::string(reinterpret_cast<const char*>(text), strnlen(reinterpret_cast<const char*>(text), 96));
+            }
+        }
+    }
+    return run;
+}
 
 u64 PS4_SYSV_ABI TaskRunCensus(GuestHooks::MidContext* c) {
     census_calls.fetch_add(1, std::memory_order_relaxed);
+    if (Core::TestDelay::JobTimesOn() && c->rdi != 0) { // job CPU census: which task this run step runs
+        t_task = c->rdi;
+        t_task_run = ToGhidra(R<u64>(R<u64>(c->rdi) + 0x28));
+    }
     if (!CensusOn()) {
         return 0;
     }

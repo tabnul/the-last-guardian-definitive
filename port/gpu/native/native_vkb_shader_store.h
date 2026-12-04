@@ -67,8 +67,9 @@ struct Inputs {
     u64 salt{};
 };
 
-/// A stored translation for these inputs: true and `out` filled (the info is a copy, set to `in`'s user data and program base).
-bool Find(const Inputs& in, Translation& out);
+/// A stored translation for these inputs: true and `out` filled (the info is a copy, set to `in`'s user data and program base). `file`
+/// (optional): the name of its file in the store's folder (empty: kept in memory only), for the recipe import's record.
+bool Find(const Inputs& in, Translation& out, std::string* file = nullptr);
 /// The store's folder is listed (Open's background part is done): ForWarm finds what is on disk
 [[nodiscard]] bool Ready();
 /// The pipeline warm-up (native_vkb_pipeline_warm.h): the first stored translation of `pgm_hash` with these settings, start and salt,
@@ -76,9 +77,9 @@ bool Find(const Inputs& in, Translation& out);
 /// the pipeline from its binding lists. False: none stored.
 bool ForWarm(u64 pgm_hash, const VkbShader::RuntimeInfo& runtime, const VkbShader::Backend::Bindings& start, u64 salt, Translation& out);
 /// Keeps a fresh translation (`info` still holds `in`'s user data) in memory and, once the folder is open, on disk. False when the stage is
-/// never kept (a geometry stage: counted).
+/// never kept (a geometry stage: counted). `file` (optional): the name of its file in the store's folder (empty: in memory only).
 bool Keep(const Inputs& in, const VkbShader::Profile& profile, const VkbShader::Info& info, const VkbShader::RuntimeInfo& runtime, const VkbShader::Backend::Bindings& end,
-          const std::vector<u32>& spv, const std::vector<WriteWindow::Window>& windows, u64 translate_ns);
+          const std::vector<u32>& spv, const std::vector<WriteWindow::Window>& windows, u64 translate_ns, std::string* file = nullptr);
 /// Check mode: compares a stored translation with a fresh one; false (counted, one error line per program) when they differ.
 bool Same(const Inputs& in, const Translation& stored, const VkbShader::Info& info, const VkbShader::RuntimeInfo& runtime, const VkbShader::Backend::Bindings& end,
           const std::vector<u32>& spv, const std::vector<WriteWindow::Window>& windows);
@@ -121,6 +122,11 @@ bool QueueWrite(std::filesystem::path path, std::vector<u8> bytes);
 void NoteBuild(u64 pgm_hash, u32 hw_stage);
 /// One frame was shown (the new engine's flip).
 void NoteFrame();
+/// TLG_SHADER_BUILD_STATS=1: a pipeline the game made while playing (Compile, native_vkb_graphics.cpp), `record` a record-mode twin; `driver_us`
+/// the time of the driver's make. Each frame line and the session line count them, so a slow frame shows whether pipeline makes were in it.
+void NotePipeline(bool record, u32 driver_us);
+/// TLG_SHADER_BUILD_STATS=1 (the caller times the driver's make only then)
+[[nodiscard]] bool BuildStatsOn();
 
 [[nodiscard]] nlohmann::json Report();
 

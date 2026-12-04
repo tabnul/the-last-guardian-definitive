@@ -324,6 +324,7 @@ struct Entry {
     u64 translate_ns{};
     bool used = false;                   ///< build stats: its first use was logged
     bool from_disk = false;
+    std::string file;                    ///< its file in the store's folder (empty: in memory only); the recipe import names it (native_vkb_shader_recipe.h)
 };
 
 u64 KeyOf(u64 pgm_hash, const VkbShader::RuntimeInfo& runtime) {
@@ -561,7 +562,7 @@ u64 HashMembers(const T& v, u64 seed) {
 /// Every setting the translator reads besides its profile; each value is part of the folder id, so a start with another value never takes
 /// a stage translated with the old one. port/tests/test_vkb_store_settings.py reads these three lists and fails when the translator reads a
 /// setting none of them names.
-constexpr const char* TranslatorEnv[] = {"TLG_CONST_OFFSET_FLOATRULE", "TLG_BLOCK1D"};          ///< environment, by value
+constexpr const char* TranslatorEnv[] = {"TLG_CONST_OFFSET_FLOATRULE", "TLG_BLOCK1D", "TLG_VKB_SHADOW_SCALE"};          ///< environment, by value
 constexpr const char* TranslatorEmulatorSettings[] = {"IsDirectMemoryAccessEnabled"};            ///< EmulatorSettings, in TranslatorSettings()
 /// read, but only to write debug files (IsDumpShaders), or only to choose how fast the same result is made (TLG_VKB_TRANSLATE_FAST: the same
 /// module word for word, proven with tlg-probe --vkb-compare-stores)
@@ -702,6 +703,7 @@ void LoadKey(u64 key) {
             continue;
         }
         c_files_read.fetch_add(1, std::memory_order_relaxed);
+        e->file = path.filename().string();
         loaded.push_back(std::move(e));
     }
     std::scoped_lock lock{st.mutex};
@@ -720,8 +722,12 @@ bool StatsOn() {
 struct Stats {
     std::mutex mutex;
     std::unordered_map<u64, u32> per_program;
+    u32 frame_pipes = 0, frame_rec = 0, frame_driver_us = 0; ///< pipelines made in this frame (record-mode twins), the driver's time
+    u32 pipes = 0, pipes_rec = 0, pipes_slow_make = 0, pipes_in_slow = 0; ///< the session's: made, of them twins, driver over 5 ms, inside slow frames
+    u64 pipes_driver_us = 0, pipes_rec_driver_us = 0, slow_driver_us = 0;
     u32 builds = 0, frame_builds = 0, before_frame = 0, slow = 0, in_slow = 0, listed = 0, while_build = 0;
     std::vector<std::pair<u32, u32>> frames; ///< microseconds, builds
+    std::vector<std::pair<u32, u32>> frame_pipes_us; ///< per frame: pipelines made, the driver's microseconds
     size_t judged = 0;
     std::chrono::steady_clock::time_point last_frame{}, last_report{};
 };
@@ -742,6 +748,8 @@ void ReportLocked(Stats& s) { // the rule and the text of the normal renderer's 
         if (s.frames[i].first > 2 * median && s.frames[i].first > median + 16'667) {
             ++s.slow;
             s.in_slow += s.frames[i].second;
+            s.pipes_in_slow += s.frame_pipes_us[i].first;
+            s.slow_driver_us += s.frame_pipes_us[i].second;
         }
     }
     u32 pending = 0;
@@ -752,6 +760,9 @@ void ReportLocked(Stats& s) { // the rule and the text of the normal renderer's 
                 "list); %zu frames, %u slow (over twice the median of the 61 frames around them), %u builds in the last frames not judged yet; %u waits for the build "
                 "gave up; new engine\n",
                 s.builds, s.in_slow, s.before_frame, s.while_build, s.listed, s.frames.size(), s.slow, pending, Prebuild::WaitsGivenUp());
+    std::printf("Pipelines made while playing: %u (%u record-mode twins); driver time %.0f ms (twins %.0f ms), %u makes over 5 ms; %u inside slow frames, %.0f ms of "
+                "driver time there; new engine\n",
+                s.pipes, s.pipes_rec, s.pipes_driver_us / 1000.0, s.pipes_rec_driver_us / 1000.0, s.pipes_slow_make, s.pipes_in_slow, s.slow_driver_us / 1000.0);
 }
 
 void NoteUse(u64 pgm_hash, u32 hw_stage, Entry& e) {
@@ -822,7 +833,7 @@ void Open(const VkbShader::Profile& profile) {
     });
 }
 
-bool Find(const Inputs& in, Translation& out) {
+bool Find(const Inputs& in, Translation& out, std::string* file) {
     c_lookups.fetch_add(1, std::memory_order_relaxed);
     const u64 key = KeyOf(in.params.hash, in.runtime);
     const CodeId code = CodeOf(in.params.code);
@@ -853,6 +864,9 @@ bool Find(const Inputs& in, Translation& out) {
             out.end = e->result.end;
             out.spv = e->result.spv;
             out.windows = e->result.windows;
+            if (file != nullptr) {
+                *file = e->file;
+            }
         }
         info.user_data = {};
         if (match) {
@@ -900,7 +914,7 @@ bool ForWarm(u64 pgm_hash, const VkbShader::RuntimeInfo& runtime, const VkbShade
 }
 
 bool Keep(const Inputs& in, const VkbShader::Profile& profile, const VkbShader::Info& info, const VkbShader::RuntimeInfo& runtime, const VkbShader::Backend::Bindings& end,
-          const std::vector<u32>& spv, const std::vector<WriteWindow::Window>& windows, u64 translate_ns) {
+          const std::vector<u32>& spv, const std::vector<WriteWindow::Window>& windows, u64 translate_ns, std::string* file) {
     if (!info.gs_copy_data.attr_map.empty() || in.runtime.hw_stage == VkbShader::HwStage::Geometry) { // the new engine has no geometry stages; never kept, counted
         c_not_kept_geometry.fetch_add(1, std::memory_order_relaxed);
         return false;
@@ -944,6 +958,10 @@ bool Keep(const Inputs& in, const VkbShader::Profile& profile, const VkbShader::
     if (to_disk) {
         bytes = Encode(*e);
         name = FileName(in.params.hash, in.runtime, bytes);
+        e->file = name;
+    }
+    if (file != nullptr) {
+        *file = name;
     }
     State& st = S();
     {
@@ -1124,6 +1142,26 @@ void NoteBuild(u64 pgm_hash, u32 hw_stage) {
                 !listed ? (running ? ", background build still running" : "") : running ? ", in the list, background build still running" : ", in the list");
 }
 
+bool BuildStatsOn() {
+    return StatsOn();
+}
+
+void NotePipeline(bool record, u32 driver_us) {
+    if (!StatsOn()) {
+        return;
+    }
+    auto& s = GetStats();
+    std::scoped_lock lock{s.mutex};
+    ++s.pipes;
+    s.pipes_rec += record;
+    s.pipes_slow_make += driver_us > 5'000;
+    s.pipes_driver_us += driver_us;
+    s.pipes_rec_driver_us += record ? driver_us : 0;
+    ++s.frame_pipes;
+    s.frame_rec += record;
+    s.frame_driver_us += driver_us;
+}
+
 void NoteFrame() {
     if (!StatsOn()) {
         return;
@@ -1133,11 +1171,14 @@ void NoteFrame() {
     std::scoped_lock lock{s.mutex};
     if (s.last_frame != std::chrono::steady_clock::time_point{}) {
         const u32 us = static_cast<u32>(std::chrono::duration_cast<std::chrono::microseconds>(now - s.last_frame).count());
-        std::printf("Frame time: %.1f ms, %u shader builds\n", us / 1000.0, s.frame_builds);
+        std::printf("Frame time: %.1f ms, %u shader builds, %u pipelines made (%u record-mode twins), %.1f ms in the driver\n", us / 1000.0, s.frame_builds, s.frame_pipes,
+                    s.frame_rec, s.frame_driver_us / 1000.0);
         s.frames.emplace_back(us, std::exchange(s.frame_builds, 0));
+        s.frame_pipes_us.emplace_back(s.frame_pipes, s.frame_driver_us);
     } else {
         s.frame_builds = 0;
     }
+    s.frame_pipes = s.frame_rec = s.frame_driver_us = 0;
     s.last_frame = now;
     if (now - s.last_report >= std::chrono::seconds{5}) {
         s.last_report = now;

@@ -50,7 +50,7 @@ int main() {
                "render_resolution=1440p\nengine_fps=240\ndeferred_readback=0\nstale_readback=1\n"
                "fsr1=1\nrcas=0\nrcas_strength=40\nframes_queued=2\n"
                "smaa=1\ncas=1\ncas_strength=30\ncolor_adjust=1\ncolor_brightness=0.10\n"
-               "color_contrast=1.20\ncolor_saturation=0.80\ncolor_gamma=9\n";
+               "color_contrast=1.20\ncolor_saturation=0.80\ncolor_gamma=9\nrenderer=vulkan\n";
     }
     _putenv_s("TLG_CONFIG", path);
     _putenv_s("TLG_ASYNC_SHADERS", "");
@@ -106,7 +106,8 @@ int main() {
                              "stale_readback=1\n", "fsr1=1\n", "rcas=0\n", "rcas_strength=40\n",
                              "frames_queued=2\n", "smaa=1\n", "cas=1\n", "cas_strength=30\n",
                              "color_adjust=1\n", "color_brightness=0.10\n", "color_contrast=1.20\n",
-                             "color_saturation=0.80\n", "color_gamma=2.00\n"}) {
+                             "color_saturation=0.80\n", "color_gamma=2.00\n",
+                             "renderer=vulkan\n"}) {  // issue 188: the engine choice survives the menu's Save
         assert(saved.find(line) != std::string::npos);
     }
     assert(saved.find("async_shaders") == std::string::npos);

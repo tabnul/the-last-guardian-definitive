@@ -21,6 +21,8 @@
 #include <SDL3/SDL.h>
 #include "tlg_settings.h"
 #include "native/native_vkb.h" // VKB: Core::Vkb::On (their settings greyed under the backend)
+#include "native/native_vkb_shadow_proxy.h" // VKB: the backend's Shadow resolution switch (that row stays usable)
+#include "native/native_vkb_postfx.h" // VKB: the backend's SMAA 1x and CAS switches (those rows stay usable)
 #include "tlg_lab.h"
 #include "tlg_fun.h"
 #include "tlg_lang.h"
@@ -38,6 +40,9 @@ extern "C" void runtime_restart(void); // src/probe.c: starts the launch again, 
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_frame_capture.h"
+namespace Core::Vkb::DlssGlue {
+bool FgFollowsMenu(); // VKB: native_vkb_dlss_glue.h (not included here: it brings the backend's own Vulkan headers)
+}
 
 // DejaVu Sans (Cyrillic), embedded (third_party/fonts, Bitstream Vera license).
 #ifdef _WIN32
@@ -64,6 +69,10 @@ asm(".section .rodata\n"
 extern "C" const unsigned char tlg_font_ttf[];
 extern "C" const unsigned char tlg_font_ttf_end[];
 
+namespace Core::Vkb::Aa {
+bool PicturePart(char part); // VKB: native_vkb_aa.h (not included here: it brings the backend's own Vulkan headers)
+}
+
 namespace TlgOverlay {
 
 // Notice() for code that already holds imgui_mutex (HandleEvent, PadEvent): Notice() itself
@@ -74,6 +83,7 @@ namespace {
 
 std::mutex imgui_mutex; // the ImGui context: window thread (input) and present thread
 bool initialized = false;
+VkFormat overlay_color_format = VK_FORMAT_UNDEFINED; // the colour format the overlay's pipeline draws into (imgui_mutex)
 bool cjk_font_merged = false; // a system font with Japanese characters is in the menu font
 std::atomic<bool> menu_open{false};
 // tlg: the Fun move bar (F12): Trico's working moves as icons; the mouse goes to it while it is up.
@@ -163,6 +173,9 @@ float frame_ms_avg = 0.0f;
 std::atomic<bool> presenting_generated{false};
 std::chrono::steady_clock::time_point last_shown{}, last_generated{};
 float shown_ms_avg = 0.0f;
+// VKB: the backend's AA of the newest game frame it ran on (NoteBackendAa), and when
+std::atomic<const char*> backend_aa_name{nullptr};
+std::atomic<std::chrono::steady_clock::rep> backend_aa_at{0};
 
 void SetOpen(bool value) {
     if (menu_open.exchange(value) == value) {
@@ -510,7 +523,14 @@ std::string OverlayText() {
         sample.fg_fps = 1000.0f / shown_ms_avg;
     }
     sample.frame_ms = frame_ms_avg;
-    sample.upscaler = BackendRuns() ? std::string{} : UpscalerLabel(s.upscaler); // VKB: ours has no upscaler (yet)
+    if (BackendRuns()) { // VKB: the AA the backend ran (not the stored choice: it may hand over to another one, or run none)
+        const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+        const char* name = backend_aa_name.load(std::memory_order_acquire);
+        const auto age = std::chrono::steady_clock::duration(now - backend_aa_at.load(std::memory_order_relaxed));
+        sample.upscaler = name != nullptr && age < std::chrono::milliseconds(500) ? name : "";
+    } else {
+        sample.upscaler = UpscalerLabel(s.upscaler);
+    }
     return P::Format(sample, items, s.overlay_layout == 0);
 }
 
@@ -604,9 +624,9 @@ void ImageTab() {
         ChoiceRow(TR("Display mode"), s.display_mode, G::DisplayModeCount == 3 ? modes : G::DisplayModeNames.data(),
                   nullptr, G::DisplayModeCount, TR("Windowed, borderless window or exclusive fullscreen."), d.display_mode);
         CheckRow("VSync", s.vsync, TR("Waits for the monitor: no tearing, a little more input delay."), d.vsync);
-        BeginTheirs(); // VKB: HDR and frame generation through the end of the display rows
         CheckRow("HDR", s.hdr,
                  TR("The game's own HDR10 output, used when HDR is on in Windows display settings. Applies after a restart."), d.hdr);
+        BeginTheirs(); // VKB: frame generation through the end of the display rows
         static const char* const fg_labels[] = {TR("Off"), "DLSS", "FSR 3.1"};
         static const int fg_values[] = {0, 1, 2};
         // tlg: greyed out and shown as Off while the game runs at 30 FPS (launch mode or Frame
@@ -623,6 +643,10 @@ void ImageTab() {
             fg_help += ' ';
             fg_help += blocked ? TR("Off now: the game runs at 30 FPS (frame rate mode or Frame rate limit), too low for frame generation. Your choice comes back at a higher frame rate.")
                                : TR("With VSync on, the screen's refresh rate must be at least twice the game's frame rate.");
+            // VKB (issue 188): the backend follows this row live as the normal renderer (DlssGlue::FgMode), so it stays usable under it
+            // (TLG_VKB_FG_LIVE=0, or TLG_VKB_FG set outside, which fixes the choice for the session: greyed as before)
+            static const bool backend_fg = BackendRuns() && Core::Vkb::DlssGlue::FgFollowsMenu();
+            if (backend_fg) EndTheirs();
             Row(TR("Frame generation"));
             ImGui::BeginDisabled(blocked);
             if (ImGui::BeginCombo("##value", fg_labels[shown])) {
@@ -638,6 +662,7 @@ void ImageTab() {
             ImGui::EndDisabled();
             Help(fg_help.c_str(), {ChoiceLabel(fg_labels, fg_values, 3, d.frame_generation), ""});
             ImGui::PopID();
+            if (backend_fg) BeginTheirs();
         }
         EndTheirs();
         ImGui::EndTable();
@@ -647,6 +672,10 @@ void ImageTab() {
     // the scene color (vk_temporal_upscaler), so they are not offered here.
     ImGui::SeparatorText(TR("Sharpening"));
     BeginTheirs(); // VKB: sharpening, upscaling and anti-aliasing
+    // VKB: the backend sharpens as the normal renderer (the AA step's RCAS, else CAS in its presenter, vkb_postfx.h), so these rows stay usable under it
+    // (TLG_VKB_CAS=0: greyed as before)
+    static const bool backend_cas = BackendRuns() && Core::Vkb::PostFx::CasSwitch();
+    if (backend_cas) EndTheirs();
     if (BeginRows("##scaling")) {
         // tlg: one Sharpening setting (2026-11-07): with DLSS / FSR / TAA it is their own RCAS in
         // the AA step (scene only, the UI stays crisp), with Built-in AMD CAS on the final picture.
@@ -672,6 +701,7 @@ void ImageTab() {
         ImGui::EndDisabled();
         ImGui::EndTable();
     }
+    if (backend_cas) BeginTheirs();
     ImGui::SeparatorText(TR("Upscaling and anti-aliasing"));
     if (BeginRows("##antialiasing")) {
         namespace S = TlgSettings;
@@ -814,8 +844,12 @@ void ImageTab() {
         Help(TR("Smooths jagged edges. Yours to choose with Upscale method Off; an upscaler does its own. DLAA (NVIDIA RTX cards) and FSR 4 (any recent card) are the sharpest, XeSS Native AA (any recent card, Windows only) is close, FSR 3.1 runs on any card, TAA is lighter and softer. Game's own keeps only the game's SMAA, Off smooths nothing."),
              {s.dlss_supported ? "DLAA (NVIDIA)" : aa_labels[s.fsr4_supported ? 4 : 3], ""});
         ImGui::PopID();
+        // VKB: the backend's presenter runs SMAA 1x too (vkb_postfx.h), so the row stays usable under it (TLG_VKB_SMAA=0: greyed as before)
+        static const bool backend_smaa = BackendRuns() && Core::Vkb::PostFx::SmaaSwitch();
+        if (backend_smaa) EndTheirs();
         CheckRow("SMAA 1x", s.smaa,
                  TR("Smooths jagged edges (feathers, grass, railings) on the final image. The game draws its HUD and subtitles into the same image, so text edges are smoothed too. About 0.2 to 0.4 ms per frame at 1080p (RTX 2060)."), d.smaa, false);
+        if (backend_smaa) BeginTheirs();
         ImGui::EndTable();
     }
     EndTheirs();
@@ -823,10 +857,13 @@ void ImageTab() {
     if (BeginRows("##enhancements")) {
         static const char* const shadow_labels[] = {TR("Game (2048)"), "4096", "8192"};
         static const int shadow_values[] = {1, 2, 4};
-        BeginTheirs(); // VKB
+        // VKB: the backend draws the shadow maps bigger the normal renderer's way (native_vkb_shadow_proxy.h), so the row stays usable under it
+        // (TLG_VKB_SHADOW_SCALE=0: greyed as before)
+        static const bool backend_shadow = BackendRuns() && Core::Vkb::ShadowProxy::SwitchOn();
+        if (!backend_shadow) BeginTheirs(); // VKB
         ChoiceRow(TR("Shadow resolution"), s.shadow_scale, shadow_labels, shadow_values, 3,
                   TR("Draws the shadow maps at 2x or 4x the game's 2048x2048 (default: Game). The main gain is much less shimmer of tree and leaf shadows, with any anti-aliasing. 8192 costs about 8 FPS and up to about 2 GB of video memory (4096 about a quarter of that). With 8 GB of video memory or less keep Game: running out causes stutter and crashes."), d.shadow_scale, 1);
-        EndTheirs();
+        if (!backend_shadow) EndTheirs();
         SliderRow(TR("Field of view"), s.fov, 50, 110, "%d°",
                   TR("Camera field of view. Default 70° is as shipped; higher shows more around the boy. Applies while the game runs (not in the paused menu)."), d.fov, 70);
         ImGui::EndTable();
@@ -873,8 +910,13 @@ void ImageTab() {
         ImGui::EndTable();
     }
     ImGui::SeparatorText(TR("Textures"));
-    BeginTheirs(); // VKB: LOD bias, anisotropy, texture packs
+    BeginTheirs(); // VKB: LOD bias, anisotropy (texture packs: below)
     if (BeginRows("##textures")) {
+        // VKB (issue 188): the backend applies both rows as the normal renderer (native_vkb_aa.cpp LookFor: the bias while its DLAA or FSR native AA
+        // runs, the anisotropy rule on every sampler), so they stay usable under it; TLG_VKB_PICTURE_SETTINGS without b / a: greyed as before
+        static const bool backend_bias = BackendRuns() && Core::Vkb::Aa::PicturePart('b');
+        static const bool backend_aniso = BackendRuns() && Core::Vkb::Aa::PicturePart('a');
+        if (backend_bias) EndTheirs();
         Row(TR("Texture LOD bias (DLAA)"));
         int bias = s.lod_bias;
         char bias_text[32];
@@ -888,10 +930,13 @@ void ImageTab() {
         Help(TR("Sharper (below 0) or softer (above 0) scene textures under DLAA; no effect without DLAA. -1.00 is NVIDIA's advice for native resolution. Lower brings out fine detail, mostly on grass (-3.00 has 31% more fine detail than +1.00), but can shimmer in motion."), bias_marks);
         ResetButtons(s.lod_bias, d.lod_bias.load(), std::optional<int>(0), bias_marks);
         ImGui::PopID();
+        if (backend_bias) BeginTheirs();
         static const char* const aniso_labels[] = {TR("Game"), "2x", "4x", "8x", "16x"};
         static const int aniso_values[] = {0, 2, 4, 8, 16};
+        if (backend_aniso) EndTheirs();
         ChoiceRow(TR("Anisotropic filtering"), s.aniso, aniso_labels, aniso_values, 5,
                   TR("Keeps ground and wall textures sharp at shallow angles. The game uses trilinear and 4x. In our tests (a stone path, a pillar hall) 16x looked the same as Game; it stays on because the cost is very small."), d.aniso, 0);
+        if (backend_aniso) BeginTheirs();
         static const auto pack_names = [] {
             std::vector<std::string> names{TR("Off (default)")};
             for (const auto& name : TlgSettings::TexturePackNames()) names.push_back(name);
@@ -907,9 +952,16 @@ void ImageTab() {
             for (int i = 0; i < int(pack_names.size()); ++i) values.push_back(i);
             return values;
         }();
+        // VKB: the backend loads packs too (native_vkb_texture_pack.cpp), so this row stays usable under it (TLG_VKB_TEXTURE_PACK=0: greyed as before)
+        static const bool backend_pack = BackendRuns() && [] {
+            const char* e = std::getenv("TLG_VKB_TEXTURE_PACK"); // the rule of Core::Vkb::TexturePack::On
+            return e == nullptr || e[0] != '0';
+        }();
+        if (backend_pack) EndTheirs();
         ChoiceRow(TR("Texture pack"), s.texture_pack, pack_labels.data(), pack_values.data(),
                   int(pack_labels.size()),
                   TR("AI-upscaled versions of the game's textures, made from your own copy of the game (ps4-texturepack-generator, docs/texture-pack.md); the game files are not changed. Switches live; textures appear as they load (a second or two)."), d.texture_pack, 0);
+        if (backend_pack) BeginTheirs();
         ImGui::EndTable();
     }
     EndTheirs();
@@ -932,7 +984,7 @@ void ImageTab() {
         InfoRow(TR("Game image"), text);
         std::snprintf(text, sizeof(text), "%d x %d", ww, wh);
         InfoRow(TR("Windowed"), text);
-        InfoRow(TR("Sharpening"), !s.sharpen || BackendRuns() ? TR("off") : s.rcas_applied ? TR("applied (CAS)") : TlgSettings::AaSharpenedRecently() ? TR("applied (RCAS, in the AA step)") : TR("not applied"));
+        InfoRow(TR("Sharpening"), !s.sharpen || (BackendRuns() && !Core::Vkb::PostFx::CasSwitch()) ? TR("off") : s.rcas_applied ? TR("applied (CAS)") : TlgSettings::AaSharpenedRecently() ? TR("applied (RCAS, in the AA step)") : TR("not applied"));
         ImGui::EndTable();
     }
 }
@@ -1050,12 +1102,16 @@ void PerformanceTab() {
         CheckRow(TR("Keep GPU-only textures"), s.keep_gpu_textures,
                  TR("Keeps a texture the GPU drew into while its only correct copy is on the GPU (a game write right next to it blocks the copy back), until video memory is almost full. Without it, cleanup can throw that picture away and the game gets old data back. From SpartanPort (@maze1377). On by default; turn it off if video memory runs full more often."),
                  d.keep_gpu_textures);
+        EndTheirs();
+        // works with both renderers: with the Vulkan backend it turns on its shader store on disk, its pre-build from the shader list and
+        // its import of recorded shader recipes (gpu/native/native_vkb_shader_prebuild.h)
         CheckRow(TR("Build shaders ahead"), s.shader_prebuild,
                  TR("At start, builds the shaders of the shader list that comes with the port in the background, so "
                     "places you see for the first time stutter less. The first start after an update or after "
                     "clearing the shader cache takes longer: loading a stage waits until the build is done. The list "
                     "holds only build recipes, no game code. Applies at the next start. On by default."),
                  d.shader_prebuild);
+        BeginTheirs(); // VKB: their buffer memory test switches
         // Test switches for the buffer memory return of v0.5.2 (SotC port), issue #38.
         CheckRow(TR("Debug: give back freed buffer memory"), s.arena_release,
                  TR("Since v0.5.2: when the game frees memory, its graphics card copy goes too. Test switch (issue #38): "
@@ -1069,6 +1125,17 @@ void PerformanceTab() {
                  d.gc_live_budget);
         EndTheirs();
         ImGui::EndTable();
+    }
+    if (BackendRuns()) {
+        // VKB: why the rows above stay greyed with the Vulkan backend (vkb_device.cpp NoteUnusedRendererSwitches logs the changed ones)
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("%s", TR("Greyed with the Vulkan backend because it has nothing for them to do. GPU readback batch: the graphics card "
+                                     "uses the game's memory in place, so the normal renderer's copying back is not needed; the "
+                                     "game's own read-backs wait for the card through the backend's own calls. Texture cleanup after loads, Keep "
+                                     "GPU-only textures, Debug: texture cleanup follows the driver: it keeps no texture cache; every texture "
+                                     "is freed together with the game's own texture, never earlier. Debug: give back freed buffer memory: "
+                                     "it keeps no graphics card copy of the game's memory."));
+        ImGui::PopTextWrapPos();
     }
 }
 
@@ -1721,10 +1788,8 @@ void FunTab() {
     Help(TR("How the world is frozen. Pause the game: the game's own pause, everything stops. Stop time: the game's own slow motion, turned down until nothing moves; try it if the camera does not move with the first one."));
     ImGui::EndDisabled();
     bool photo_hdr = TlgSettings::Get().photo_hdr;
-    BeginTheirs(); // VKB: the HDR photo comes from their presenter's HDR output
     Store(TlgSettings::Get().photo_hdr, photo_hdr,
           ImGui::Checkbox(TR("Also save an HDR picture##photohdr"), &photo_hdr));
-    EndTheirs();
     Help(TR("With HDR on, every photo is saved twice: a normal picture that looks right everywhere, and an HDR picture (name ending in -hdr.png) for HDR screens; Chrome and Edge show it in HDR. Off: only the normal picture. With HDR off there is only the normal picture."));
 
     ImGui::SeparatorText("Tricopilot");
@@ -1886,7 +1951,9 @@ int RestartChanges() {
     const auto& s = TlgSettings::Get();
     return (s.render_resolution != s.startup_render_resolution) + (s.engine_fps != s.startup_engine_fps) +
            (s.deferred_readback != s.startup_deferred_readback) + (s.stale_readback != s.startup_stale_readback) +
-           (s.hdr != s.startup_hdr) + (s.preset != s.startup_preset);
+           (s.hdr != s.startup_hdr) + (s.preset != s.startup_preset) +
+           // VKB: the backend draws its shadow maps at the session's Shadow resolution (native_vkb_shadow_proxy.h: made with the game's maps at start)
+           (BackendRuns() && Core::Vkb::ShadowProxy::NeedsRestart());
 }
 
 // tlg: Trophies tab and unlock pop-up (issue #60). Icons from the player's trophy file, made into
@@ -3085,6 +3152,22 @@ void Init(const Device& device, vk::Format format, u32 image_count) { // VKB
     InitImGui(device, format, image_count);
 }
 
+void SetColorFormat(vk::Format format) { // VKB: the presenter's swapchain changed its format (HDR on or off)
+    std::scoped_lock lock{imgui_mutex};
+    if (!initialized || overlay_color_format == static_cast<VkFormat>(format)) {
+        return;
+    }
+    overlay_color_format = static_cast<VkFormat>(format);
+    ImGui_ImplVulkan_PipelineInfo info{};
+    info.PipelineRenderingCreateInfo = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR,
+        .colorAttachmentCount = 1,
+        .pColorAttachmentFormats = &overlay_color_format,
+    };
+    ImGui_ImplVulkan_CreateMainPipeline(&info);
+    std::printf("Overlay: drawn for the %s screen format\n", vk::to_string(format).c_str());
+}
+
 void SetQueueMutex(std::mutex* mutex) { // VKB
     queue_mutex.store(mutex, std::memory_order_release);
 }
@@ -3154,7 +3237,7 @@ static bool InitImGui(const Device& device, vk::Format format, u32 image_count) 
         },
         const_cast<vk::Instance*>(&vk_instance));
 
-    const VkFormat color_format = static_cast<VkFormat>(format);
+    overlay_color_format = static_cast<VkFormat>(format);
     ImGui_ImplVulkan_InitInfo info{};
     info.ApiVersion = device.api_version;
     info.Instance = vk_instance;
@@ -3170,7 +3253,7 @@ static bool InitImGui(const Device& device, vk::Format format, u32 image_count) 
     info.PipelineInfoMain.PipelineRenderingCreateInfo = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR,
         .colorAttachmentCount = 1,
-        .pColorAttachmentFormats = &color_format,
+        .pColorAttachmentFormats = &overlay_color_format,
     };
     if (!ImGui_ImplVulkan_Init(&info)) {
         std::printf("Overlay: ImGui Vulkan backend init failed\n");
@@ -3826,6 +3909,11 @@ void SetTextEntry(bool active, const std::string& prompt, const std::string& tex
 
 void SetPresentingGenerated(bool generated) {
     presenting_generated.store(generated, std::memory_order_relaxed);
+}
+
+void NoteBackendAa(const char* name) {
+    backend_aa_at.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+    backend_aa_name.store(name, std::memory_order_release);
 }
 
 void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {

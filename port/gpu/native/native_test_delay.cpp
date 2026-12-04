@@ -14,6 +14,9 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <cstdio>
+#include <deque>
+#include <unordered_set>
 #include <x86intrin.h>
 #include <nlohmann/json.hpp>
 
@@ -21,6 +24,8 @@
 #include "native/native_debug_server.h"
 #include "native/native_vkb_stream.h"
 #include "native/native_hooks.h"
+#include "native/native_capture.h"
+#include "common/path_util.h"
 #include "native/shadps4/video_core/host_shaders/vkb_spin_comp.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_instance.h"
 #include "native/shadps4/video_core/thread_usage.h"
@@ -64,6 +69,87 @@ std::atomic<u64> c_render{0}, c_resolver{0}, c_record{0}, c_gpu{0}, c_present{0}
 std::atomic<bool> armed{false};
 std::atomic<bool> no_capture{false};
 std::atomic<bool> no_cs_waw{false};
+std::atomic<bool> sched_all{false};
+std::atomic<u64> c_sched_polls{0}, c_sched_moved{0}, c_sched_multi{0}, c_sched_idle{0};
+std::atomic<bool> twin_on{false};
+std::atomic<bool> twin_census{false};
+std::atomic<bool> publish_ids{[] { const char* e = std::getenv("TLG_PUBLISH_OBJECT_IDS"); return e != nullptr && e[0] == '1'; }()};
+std::atomic<u32> twin_image{~0u};
+std::mutex twin_mutex;
+std::unordered_map<u64, u64> twin_first; ///< key -> hash seen in the tick's first image
+struct TwinPassStats {
+    u64 dsv = 0, rtv0 = 0;
+    u64 reads[2]{}, draws[2]{}, ticks[2]{}, last_tick[2]{~0ull, ~0ull};
+    u64 same = 0, missing = 0, moved = 0;
+};
+std::unordered_map<u64, TwinPassStats> twin_passes; ///< pass key -> counts over the run
+u64 twin_tick = 0;
+thread_local u64 t_twin_dsv = 0, t_twin_rtv0 = 0;
+thread_local bool t_twin_override = false;
+thread_local u32 t_twin_image = ~0u;
+u32 ImageHere() {
+    return t_twin_override ? t_twin_image : twin_image.load(std::memory_order_acquire);
+}
+std::unordered_set<u64> twin_hashes; ///< (site, hash) seen in the first image: a key missing in image 1 whose bytes image 0 had elsewhere = moved
+constexpr u32 TwinSites = 12;
+// cross-tick probe
+std::atomic<bool> xtick_on{false};
+std::atomic<bool> own_on{false};
+std::atomic<bool> xcensus_on{false};
+std::atomic<int> xcensus_kind{-1};
+std::mutex xcensus_mutex;
+std::unordered_map<u64, std::array<u64, 2>> xcensus_counts;
+std::array<std::atomic<u64>, 2> xcensus_images{};
+std::atomic<bool> job_times_on{false};
+std::atomic<u32> xshots_extra{0}, xshots_real{0}, xshots_total{0};
+std::atomic<bool> gbuf_half{false};
+std::atomic<bool> gskip{false};
+std::atomic<bool> splice_ahead{[] { const char* e = std::getenv("TLG_VKB_SPLICE_AHEAD"); return e == nullptr || e[0] != '0'; }()}; // DEFAULT since 2026-12-02 (owner)
+std::atomic<u32> gchunks{[] { const char* e = std::getenv("TLG_VKB_PAR_GCHUNKS"); return e != nullptr ? static_cast<u32>(std::atoi(e)) : 2u; }()};
+std::atomic<bool> gsplit{[] { const char* e = std::getenv("TLG_VKB_PAR_GSPLIT"); return e == nullptr || e[0] != '0'; }()};
+std::atomic<u32> extra_objects{[] { const char* e = std::getenv("TLG_EXTRA_FRAMES_OBJECTS"); return e != nullptr ? static_cast<u32>(std::atoi(e)) : 0u; }()};
+std::atomic<u32> extra_still{[] { const char* e = std::getenv("TLG_EXTRA_FRAMES_STILL"); return e != nullptr ? static_cast<u32>(std::atoi(e)) : 0u; }()};
+std::atomic<u32> extra_s10{[] { const char* e = std::getenv("TLG_EXTRA_FRAMES_S10"); return e != nullptr ? static_cast<u32>(std::atoi(e)) : 0u; }()};
+std::atomic<u32> extra_frames{[] { const char* e = std::getenv("TLG_EXTRA_FRAMES"); return e != nullptr ? static_cast<u32>(std::atoi(e)) : 0u; }()};
+std::mutex own_mutex;
+struct OwnHandle {
+    u64 write_gen = 0, writer_program = 0, gen_written = 0, last_read_gen = 0, versioned_for = 0;
+    std::vector<std::pair<u64, u64>> ranges; ///< written by tick work in write_gen
+    u64 scene_reads = 0, overlap_reads = 0, overlap_bytes = 0, same_gen = 0, older_gen = 0, versioned_bytes = 0, scene_writes = 0, reader_program = 0;
+    bool whole = false;
+};
+std::unordered_map<u64, OwnHandle> own_handles;
+std::atomic<u64> c_own_whole_versions{0}, c_own_uses{0}, c_own_untagged{0}, c_own_tick_written{0}, c_own_versioned{0};
+std::atomic<u64> own_first_gen{0}, own_last_gen{0};
+std::mutex x_mutex;
+struct XManifest {
+    u64 gen = 0;
+    bool sealed = false, probed = false;
+    std::unordered_map<u64, std::array<u64, 5>> reads; ///< key -> {site, address, size, hash, tag}
+    u64 late = 0, intra = 0;
+};
+std::deque<XManifest> x_manifests;
+u64 x_fd[2]{}, x_fd_gen[2]{};
+u64 x_gen_counter = 0, x_published = 0;
+std::atomic<u64> x_cur_gen{0};
+thread_local bool t_x_override = false;
+thread_local u64 t_x_gen = 0;
+thread_local u64 t_x_tag = 0;
+std::atomic<bool> x_in_scene{false};
+thread_local int t_x_scene = -1; ///< a pass worker: the scene flag of the hand-over (-1: use the render thread's)
+struct XTagStats {
+    u64 ranges = 0, changed = 0, bytes = 0, sites = 0;
+};
+std::unordered_map<u64, XTagStats> x_tags; ///< under x_mutex
+std::array<std::atomic<u64>, TwinSites> c_x_probed{}, c_x_same{}, c_x_changed{}, c_x_bytes_changed{};
+std::atomic<u64> c_x_probe_after_two{0}, c_x_ticks_probed{0}, c_x_outside{0}, c_x_late{0}, c_x_intra{0}, c_x_no_gen{0}, c_x_dropped{0}, c_x_probe_ns{0};
+std::array<std::atomic<u64>, TwinSites> c_tw_first{}, c_tw_same{}, c_tw_differ{}, c_tw_missing{}, c_tw_moved{}, c_tw_bytes_differ{};
+std::atomic<u64> c_ticks{0}, c_images{0}, c_query_gens{0}, c_flips{0};
+std::atomic<u64> c_twins{0};
+constexpr u32 MaxDropDeps = 8;
+std::array<std::atomic<u64>, MaxDropDeps * 2> drop_deps{}; ///< pairs (task vtable, input vtable); 0 = empty
+std::atomic<u32> drop_count{0};
+std::array<std::atomic<u64>, MaxDropDeps> c_drop_used{};
 
 // K7: the render side starts after the physics step
 std::atomic<bool> k7_on{false};
@@ -259,6 +345,104 @@ nlohmann::json ReportJson() {
     j["spans_registered"] = spans;
     j["no_capture"] = no_capture.load();
     j["no_cs_waw"] = no_cs_waw.load();
+    j["sched_all"] = {{"on", sched_all.load()}, {"polls", c_sched_polls.load()}, {"moved", c_sched_moved.load()}, {"polls_moving_several", c_sched_multi.load()},
+                      {"polls_idle", c_sched_idle.load()}};
+    nlohmann::json drops = nlohmann::json::array();
+    for (u32 i = 0; i < drop_count.load(); ++i) {
+        drops.push_back({{"task", fmt::format("{:#x}", drop_deps[2 * i].load())}, {"input", fmt::format("{:#x}", drop_deps[2 * i + 1].load())}, {"used", c_drop_used[i].load()}});
+    }
+    j["drop_dep"] = drops;
+    j["twin"] = {{"on", twin_on.load()}, {"twins", c_twins.load()}, {"census", twin_census.load()}, {"publish_ids", publish_ids.load()}};
+    {
+        nlohmann::json sites = nlohmann::json::array();
+        for (u32 k = 0; k < TwinSites; ++k) {
+            sites.push_back({{"first", c_tw_first[k].load()}, {"same", c_tw_same[k].load()}, {"differ", c_tw_differ[k].load()}, {"missing", c_tw_missing[k].load()}, {"moved", c_tw_moved[k].load()},
+                             {"bytes_differ", c_tw_bytes_differ[k].load()}});
+        }
+        j["twin_census"] = sites;
+        nlohmann::json xs = nlohmann::json::array();
+        for (u32 k = 0; k < TwinSites; ++k) {
+            xs.push_back({{"probed", c_x_probed[k].load()}, {"same", c_x_same[k].load()}, {"changed", c_x_changed[k].load()}, {"bytes_changed", c_x_bytes_changed[k].load()}});
+        }
+        j["xtick"] = {{"on", xtick_on.load()}, {"sites", xs}, {"ticks_probed", c_x_ticks_probed.load()}, {"outside", c_x_outside.load()}, {"late", c_x_late.load()},
+                      {"intra", c_x_intra.load()}, {"no_gen", c_x_no_gen.load()}, {"dropped", c_x_dropped.load()}, {"probes_after_two_published", c_x_probe_after_two.load()}, {"probe_ms", static_cast<double>(c_x_probe_ns.load()) / 1e6}};
+        {
+            std::scoped_lock lock{x_mutex};
+            std::vector<std::pair<u64, XTagStats>> tags(x_tags.begin(), x_tags.end());
+            std::sort(tags.begin(), tags.end(), [](const auto& a, const auto& b) { return a.second.bytes > b.second.bytes; });
+            nlohmann::json tj = nlohmann::json::array();
+            for (size_t i = 0; i < tags.size() && i < 20; ++i) {
+                if (tags[i].second.changed == 0) {
+                    break;
+                }
+                char tag[24];
+                std::snprintf(tag, sizeof(tag), "%016llx", static_cast<unsigned long long>(tags[i].first));
+                tj.push_back({{"tag", tag}, {"ranges", tags[i].second.ranges}, {"changed", tags[i].second.changed}, {"bytes", tags[i].second.bytes}, {"sites", tags[i].second.sites}});
+            }
+            j["xtick"]["tags"] = tj;
+        }
+        {
+            std::scoped_lock lock{xcensus_mutex};
+            const double i0 = static_cast<double>(std::max<u64>(1, xcensus_images[0].load())), i1 = static_cast<double>(std::max<u64>(1, xcensus_images[1].load()));
+            std::vector<std::pair<u64, std::array<u64, 2>>> rows(xcensus_counts.begin(), xcensus_counts.end());
+            const auto diff = [&](const std::array<u64, 2>& c) { return std::abs(c[0] / i0 - c[1] / i1); };
+            std::sort(rows.begin(), rows.end(), [&](const auto& a, const auto& b) { return diff(a.second) > diff(b.second); });
+            nlohmann::json list = nlohmann::json::array();
+            for (size_t i = 0; i < rows.size() && i < 40; ++i) {
+                if (diff(rows[i].second) < 0.01) {
+                    break;
+                }
+                char tag[24];
+                std::snprintf(tag, sizeof(tag), "%016llx", static_cast<unsigned long long>(rows[i].first));
+                list.push_back({{"program", tag}, {"per_real_image", rows[i].second[0] / i0}, {"per_extra_image", rows[i].second[1] / i1}});
+            }
+            j["xcensus"] = {{"on", xcensus_on.load()}, {"real_images", xcensus_images[0].load()}, {"extra_images", xcensus_images[1].load()},
+                            {"programs", rows.size()}, {"differ", list}};
+        }
+        {
+            std::scoped_lock lock{own_mutex};
+            std::vector<std::pair<u64, const OwnHandle*>> hs;
+            u64 tick_handles = 0, whole_read = 0;
+            for (const auto& [h, o] : own_handles) {
+                tick_handles += o.write_gen != 0 ? 1 : 0;
+                whole_read += o.whole && o.overlap_reads != 0 ? 1 : 0;
+                if (o.overlap_reads != 0) {
+                    hs.push_back({h, &o});
+                }
+            }
+            std::sort(hs.begin(), hs.end(), [](const auto& a, const auto& b) { return a.second->versioned_bytes > b.second->versioned_bytes; });
+            nlohmann::json list = nlohmann::json::array();
+            for (size_t i = 0; i < hs.size() && i < 40; ++i) {
+                const OwnHandle& o = *hs[i].second;
+                char wp[24], rp[24];
+                std::snprintf(wp, sizeof(wp), "%016llx", static_cast<unsigned long long>(o.writer_program));
+                std::snprintf(rp, sizeof(rp), "%016llx", static_cast<unsigned long long>(o.reader_program));
+                list.push_back({{"whole", o.whole}, {"writer", wp}, {"reader", rp}, {"scene_reads", o.scene_reads}, {"overlap_reads", o.overlap_reads},
+                                {"overlap_bytes", o.overlap_bytes}, {"versioned_bytes", o.versioned_bytes}, {"same_gen", o.same_gen}, {"older_gen", o.older_gen},
+                                {"scene_writes", o.scene_writes}});
+            }
+            j["own"] = {{"on", own_on.load()}, {"uses", c_own_uses.load()}, {"untagged", c_own_untagged.load()}, {"tick_written_bytes", c_own_tick_written.load()},
+                        {"versioned_bytes", c_own_versioned.load()}, {"handles_tick_written", tick_handles}, {"handles_read_by_scene", hs.size()}, {"whole_handles_read_by_scene", whole_read}, {"whole_versions", c_own_whole_versions.load()},
+                        {"gens", own_last_gen.load() - own_first_gen.load()}, {"top", list}};
+        }
+        std::vector<const TwinPassStats*> list;
+        {
+            std::scoped_lock lock{twin_mutex};
+            for (const auto& [k, ps] : twin_passes) {
+                list.push_back(&ps);
+            }
+            std::sort(list.begin(), list.end(), [](const TwinPassStats* a, const TwinPassStats* b) { return a->reads[0] + a->reads[1] > b->reads[0] + b->reads[1]; });
+            nlohmann::json passes = nlohmann::json::array();
+            for (size_t i = 0; i < list.size() && i < 32; ++i) {
+                const TwinPassStats& ps = *list[i];
+                passes.push_back({{"dsv", ps.dsv}, {"rtv0", ps.rtv0}, {"reads0", ps.reads[0]}, {"reads1", ps.reads[1]}, {"draws0", ps.draws[0]}, {"draws1", ps.draws[1]}, {"ticks0", ps.ticks[0]}, {"ticks1", ps.ticks[1]},
+                                  {"same", ps.same}, {"missing", ps.missing}, {"moved", ps.moved}});
+            }
+            j["twin_passes"] = passes;
+            j["twin_ticks"] = twin_tick;
+        }
+    }
+    j["ids"] = {{"ticks", c_ticks.load()}, {"images", c_images.load()}, {"query_gens", c_query_gens.load()}, {"flips", c_flips.load()}};
     j["k7"] = {{"on", k7_on.load()}, {"cap_us", k7_cap_us.load()}, {"gates", c_k7_gates.load()}, {"waits", c_k7_waits.load()}, {"wait_us", c_k7_wait_us.load()},
                {"capped", c_k7_capped.load()}, {"offset_us", k7_offset_us.load()}, {"offsets", c_k7_offsets.load()}, {"ids_known", id_phys_update.load() != ~0u && id_phys_end.load() != ~0u && id_begin_rec.load() != ~0u}};
     j["sema"] = SemaJson();
@@ -280,6 +464,15 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
         }
         no_capture.store(false, std::memory_order_relaxed);
         no_cs_waw.store(false, std::memory_order_relaxed);
+        sched_all.store(false, std::memory_order_relaxed);
+        drop_count.store(0, std::memory_order_release);
+        twin_on.store(false, std::memory_order_relaxed);
+        twin_census.store(false, std::memory_order_relaxed);
+        publish_ids.store(false, std::memory_order_relaxed);
+        xtick_on.store(false, std::memory_order_relaxed);
+        own_on.store(false, std::memory_order_relaxed);
+        job_times_on.store(false, std::memory_order_relaxed);
+        extra_frames.store(0, std::memory_order_relaxed);
         k7_on.store(false, std::memory_order_relaxed);
         k7_offset_us.store(0, std::memory_order_relaxed);
         SetSemaSpin(0);
@@ -315,6 +508,114 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
         if (sema_spin_cycles != nullptr) {
             *sema_spin_cycles = us != 0 ? (static_cast<u64>(static_cast<double>(us) * TscPerUs()) | (u64{1} << 63)) : 0;
         }
+    }
+    if (const auto it = p.find("sched_all"); it != p.end()) {
+        sched_all.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("twin"); it != p.end()) {
+        twin_on.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("xcensus"); it != p.end()) {
+        const bool on = it->second == "1";
+        if (on) {
+            std::scoped_lock lock{xcensus_mutex};
+            xcensus_counts.clear();
+            xcensus_images[0].store(0), xcensus_images[1].store(0);
+        }
+        xcensus_on.store(on, std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("xshots"); it != p.end()) {
+        // e<K> the extra present, r<K> the game's present: one shot, numbered K (one kind at a time: the screenshot slot takes one)
+        const bool extra = !it->second.empty() && it->second[0] == 'e';
+        const u32 k = static_cast<u32>(std::atoi(it->second.c_str() + 1));
+        xshots_total.store(k + 1);
+        (extra ? xshots_extra : xshots_real).store(1);
+    }
+    if (const auto it = p.find("gchunks"); it != p.end()) {
+        gchunks.store(static_cast<u32>(std::atoi(it->second.c_str())), std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("gsplit"); it != p.end()) {
+        gsplit.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("ahead"); it != p.end()) {
+        splice_ahead.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("gskip"); it != p.end()) {
+        gskip.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("gbuf_half"); it != p.end()) {
+        gbuf_half.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("xobj"); it != p.end()) {
+        extra_objects.store(static_cast<u32>(std::atoi(it->second.c_str())), std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("extra_still"); it != p.end()) {
+        extra_still.store(static_cast<u32>(std::atoi(it->second.c_str())), std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("extra_s10"); it != p.end()) {
+        extra_s10.store(static_cast<u32>(std::atoi(it->second.c_str())), std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("video"); it != p.end()) { // every presented frame recorded for N seconds (user/screenshots, the Shift+F12 recorder)
+        TlgCapture::RequestVideo(std::atof(it->second.c_str()));
+    }
+    if (const auto it = p.find("extra_frames"); it != p.end()) {
+        extra_frames.store(static_cast<u32>(std::atoi(it->second.c_str())), std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("job_times"); it != p.end()) {
+        job_times_on.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("own"); it != p.end()) {
+        const bool on = it->second == "1";
+        if (on) {
+            std::scoped_lock lock{own_mutex};
+            own_handles.clear();
+            own_first_gen.store(0), own_last_gen.store(0);
+        }
+        own_on.store(on, std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("xtick"); it != p.end()) {
+        xtick_on.store(it->second == "1", std::memory_order_relaxed);
+        if (it->second == "1") {
+            std::scoped_lock lock{x_mutex};
+            x_tags.clear();
+        }
+    }
+    if (const auto it = p.find("publish_ids"); it != p.end()) {
+        publish_ids.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("twin_census"); it != p.end()) {
+        const bool on = it->second == "1";
+        twin_census.store(on, std::memory_order_relaxed);
+        if (on) {
+            {
+                std::scoped_lock lock{twin_mutex};
+                twin_passes.clear();
+                twin_tick = 0;
+            }
+            twin_on.store(true, std::memory_order_relaxed);
+        }
+    }
+    if (const auto it = p.find("drop_dep"); it != p.end()) { // task:input+task:input (hex Ghidra vtables)
+        drop_count.store(0, std::memory_order_release);
+        u32 n = 0;
+        for (const char* q = it->second.c_str(); *q != 0 && n < MaxDropDeps;) {
+            char* end = nullptr;
+            const u64 task = std::strtoull(q, &end, 16);
+            if (end == q || *end != ':') {
+                break;
+            }
+            const char* q2 = end + 1;
+            const u64 input = std::strtoull(q2, &end, 16);
+            if (end == q2) {
+                break;
+            }
+            drop_deps[2 * n].store(task, std::memory_order_relaxed);
+            drop_deps[2 * n + 1].store(input, std::memory_order_relaxed);
+            c_drop_used[n].store(0, std::memory_order_relaxed);
+            ++n;
+            q = (*end == '+' || *end == ' ' || *end == ',') ? end + 1 : end;
+        }
+        drop_count.store(n, std::memory_order_release);
     }
     if (const auto it = p.find("no_cs_waw"); it != p.end()) {
         no_cs_waw.store(it->second == "1", std::memory_order_relaxed);
@@ -566,6 +867,7 @@ void BusyWaitUs(u64 us) {
 
 void AtFlip() {
     RegisterEndpoint();
+    c_flips.fetch_add(1, std::memory_order_relaxed);
     if (const u64 us = d_render.load(std::memory_order_relaxed); us != 0) {
         BusyWaitUs(us);
         c_render.fetch_add(1, std::memory_order_relaxed);
@@ -644,6 +946,462 @@ bool SkipDispatch(u64 groups, bool indirect, u64 hash) {
     }
     c_skipped_dispatches.fetch_add(1, std::memory_order_relaxed);
     return true;
+}
+
+bool SchedAll() {
+    return sched_all.load(std::memory_order_relaxed);
+}
+
+void NoteTick() {
+    c_ticks.fetch_add(1, std::memory_order_relaxed);
+}
+void NoteImage() {
+    c_images.fetch_add(1, std::memory_order_relaxed);
+}
+void NoteQueryGen() {
+    c_query_gens.fetch_add(1, std::memory_order_relaxed);
+}
+
+u32 TwinImageNow() {
+    return ImageHere();
+}
+
+void TwinImageThread(bool on, u32 image) {
+    t_twin_override = on, t_twin_image = image;
+}
+
+bool TwinCensusOn() {
+    return twin_census.load(std::memory_order_relaxed);
+}
+
+void TwinImage(u32 image) {
+    if (image == 0 && twin_census.load(std::memory_order_relaxed)) {
+        std::scoped_lock lock{twin_mutex};
+        twin_first.clear();
+        twin_hashes.clear();
+        ++twin_tick;
+    }
+    twin_image.store(image, std::memory_order_release);
+}
+
+void TwinPass(u64 dsv, u64 rtv0) {
+    t_twin_dsv = dsv, t_twin_rtv0 = rtv0;
+    const u32 image = ImageHere();
+    if (image > 1) {
+        return;
+    }
+    std::scoped_lock lock{twin_mutex};
+    TwinPassStats& ps = twin_passes[(dsv * 0x9e3779b97f4a7c15ull) ^ rtv0];
+    ps.dsv = dsv, ps.rtv0 = rtv0;
+    ps.draws[image]++;
+}
+
+namespace {
+u64 HashRange(u64 address, u64 size) {
+    u64 h = 0xcbf29ce484222325ull;
+    const u8* p = reinterpret_cast<const u8*>(address);
+    if (size > 8192) { // sampled: 64 blocks of 64 bytes spread over the range (a census, not a proof for large buffers)
+        const u64 step = (size - 64) / 63;
+        for (u64 b = 0; b < 64; ++b) {
+            for (u64 k = 0; k < 64; k += 8) {
+                u64 w;
+                std::memcpy(&w, p + b * step + k, 8);
+                h = (h ^ w) * 0x100000001b3ull;
+            }
+        }
+        return h;
+    }
+    const u64 n = size;
+    u64 k = 0;
+    for (; k + 8 <= n; k += 8) {
+        u64 w;
+        std::memcpy(&w, p + k, 8);
+        h = (h ^ w) * 0x100000001b3ull;
+    }
+    for (; k < n; ++k) {
+        h = (h ^ p[k]) * 0x100000001b3ull;
+    }
+    return h;
+}
+
+XManifest* XFind(u64 gen) {
+    for (XManifest& m : x_manifests) {
+        if (m.gen == gen) {
+            return &m;
+        }
+    }
+    return nullptr;
+}
+
+/// Under x_mutex: hash N's ranges again (N+1 is published and N's capture sealed).
+void XProbe(XManifest& m) {
+    if (m.probed) {
+        return;
+    }
+    m.probed = true;
+    const auto t0 = std::chrono::steady_clock::now();
+    for (const auto& [key, r] : m.reads) {
+        const u32 site = static_cast<u32>(r[0]);
+        c_x_probed[site].fetch_add(1, std::memory_order_relaxed);
+        XTagStats& ts = x_tags[r[4]];
+        ++ts.ranges, ts.sites |= 1ull << site;
+        if (HashRange(r[1], r[2]) == r[3]) {
+            c_x_same[site].fetch_add(1, std::memory_order_relaxed);
+        } else {
+            ++ts.changed, ts.bytes += r[2];
+            c_x_changed[site].fetch_add(1, std::memory_order_relaxed);
+            c_x_bytes_changed[site].fetch_add(r[2], std::memory_order_relaxed);
+        }
+    }
+    c_x_ticks_probed.fetch_add(1, std::memory_order_relaxed);
+    c_x_late.fetch_add(m.late, std::memory_order_relaxed);
+    c_x_intra.fetch_add(m.intra, std::memory_order_relaxed);
+    m.reads.clear();
+    c_x_probe_ns.fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),
+                           std::memory_order_relaxed);
+}
+
+void XRecord(u32 site, u64 address, u64 size) {
+    const u64 gen = XtickGenNow();
+    if (gen == 0) {
+        c_x_outside.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    const u64 h = HashRange(address, size);
+    const u64 key = (address * 0x9e3779b97f4a7c15ull) ^ (size << 40) ^ (u64{site} << 60);
+    std::scoped_lock lock{x_mutex};
+    XManifest* m = XFind(gen);
+    if (m == nullptr || m->probed) {
+        c_x_dropped.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    if (m->sealed) {
+        ++m->late;
+        return;
+    }
+    const bool scene = t_x_scene >= 0 ? t_x_scene == 1 : x_in_scene.load(std::memory_order_relaxed);
+    auto [it, fresh] = m->reads.try_emplace(key, std::array<u64, 5>{site, address, size, h, t_x_tag | (scene ? 1ull << 63 : 0)});
+    if (!fresh && it->second[3] != h) {
+        ++m->intra; // the same range read twice within N's capture with different bytes
+    }
+}
+} // namespace
+
+void XtickPublished(u64 fd) {
+    if (!xtick_on.load(std::memory_order_relaxed) && !own_on.load(std::memory_order_relaxed)) {
+        return;
+    }
+    std::scoped_lock lock{x_mutex};
+    const u64 gen = ++x_gen_counter;
+    const u32 side = x_fd[0] == fd ? 0 : x_fd[1] == fd ? 1 : (x_fd_gen[0] <= x_fd_gen[1] ? 0 : 1);
+    x_fd[side] = fd, x_fd_gen[side] = gen;
+    x_published = gen;
+}
+
+void XtickBegin(u64 fd) {
+    if (!xtick_on.load(std::memory_order_relaxed) && !own_on.load(std::memory_order_relaxed)) {
+        x_cur_gen.store(0, std::memory_order_relaxed);
+        return;
+    }
+    std::scoped_lock lock{x_mutex};
+    const u64 gen = x_fd[0] == fd && fd != 0 ? x_fd_gen[0] : x_fd[1] == fd && fd != 0 ? x_fd_gen[1] : 0;
+    if (gen == 0) {
+        c_x_no_gen.fetch_add(1, std::memory_order_relaxed);
+        x_cur_gen.store(0, std::memory_order_release);
+        return;
+    }
+    // a decoupled image of an older generation would render now, while this one is captured: probe every older, unprobed one
+    for (XManifest& m : x_manifests) {
+        if (m.gen + 1 < gen && !m.probed) { // N is probed when N+2 starts: N's pass workers (which outlive N's frame) are done by then
+            m.sealed = true;
+            if (x_published > m.gen + 1) {
+                c_x_probe_after_two.fetch_add(1, std::memory_order_relaxed);
+            }
+            XProbe(m);
+        }
+    }
+    if (XFind(gen) == nullptr) {
+        while (x_manifests.size() >= 6) {
+            x_manifests.pop_front();
+        }
+        x_manifests.emplace_back();
+        x_manifests.back().gen = gen;
+    }
+    x_cur_gen.store(gen, std::memory_order_release);
+}
+
+void XtickEnd() {
+    // the generation stays current on the render thread until the next frame's XtickBegin (the frame's work after RenderScene is its own)
+}
+
+u64 XtickGenNow() {
+    return t_x_override ? t_x_gen : x_cur_gen.load(std::memory_order_acquire);
+}
+
+void XtickScene(bool in_scene) {
+    x_in_scene.store(in_scene, std::memory_order_relaxed);
+}
+
+std::string XShotPath(bool extra) {
+    std::atomic<u32>& left = extra ? xshots_extra : xshots_real;
+    u32 n = left.load(std::memory_order_relaxed);
+    while (n != 0 && !left.compare_exchange_weak(n, n - 1)) {
+    }
+    if (n == 0) {
+        return {};
+    }
+    const u32 k = xshots_total.load() - n;
+    return (Common::FS::GetUserPath(Common::FS::PathType::ScreenshotsDir) / (std::string(extra ? "xshot_extra_" : "xshot_real_") + std::to_string(k) + ".png")).string();
+}
+
+u32 GChunks() {
+    return gchunks.load(std::memory_order_relaxed);
+}
+
+bool GSplit() {
+    return gsplit.load(std::memory_order_relaxed);
+}
+
+bool SpliceAhead() {
+    return splice_ahead.load(std::memory_order_relaxed);
+}
+
+bool GSkip() {
+    return gskip.load(std::memory_order_relaxed);
+}
+
+bool GbufHalf() {
+    return gbuf_half.load(std::memory_order_relaxed);
+}
+
+u32 ExtraObjects() {
+    return extra_objects.load(std::memory_order_relaxed);
+}
+
+u32 ExtraStill() {
+    return extra_still.load(std::memory_order_relaxed);
+}
+
+u32 ExtraS10() {
+    return extra_s10.load(std::memory_order_relaxed);
+}
+
+u32 ExtraFrames() {
+    return extra_frames.load(std::memory_order_relaxed);
+}
+
+bool JobTimesOn() {
+    return job_times_on.load(std::memory_order_relaxed);
+}
+
+bool OwnCensusOn() {
+    return own_on.load(std::memory_order_relaxed);
+}
+
+u64 OwnJobTag() {
+    const bool scene = t_x_scene >= 0 ? t_x_scene == 1 : x_in_scene.load(std::memory_order_relaxed);
+    return XtickGenNow() | (scene ? 1ull << 63 : 0);
+}
+
+u64 OwnJobProgram() {
+    return t_x_tag;
+}
+
+void OwnUse(u64 handle, u64 begin, u64 end, bool write, u64 tag, u64 program) {
+    if (handle == 0) {
+        return;
+    }
+    c_own_uses.fetch_add(1, std::memory_order_relaxed);
+    const u64 gen = tag & ~(1ull << 63);
+    const bool scene = (tag >> 63) != 0;
+    if (gen == 0) {
+        c_own_untagged.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    const bool whole = begin == 0 && end == ~0ull;
+    std::scoped_lock lock{own_mutex};
+    u64 first = own_first_gen.load(std::memory_order_relaxed);
+    if (first == 0 || gen < first) {
+        own_first_gen.store(gen, std::memory_order_relaxed);
+    }
+    if (gen > own_last_gen.load(std::memory_order_relaxed)) {
+        own_last_gen.store(gen, std::memory_order_relaxed);
+    }
+    OwnHandle& o = own_handles[handle];
+    o.whole |= whole;
+    if (!scene) {
+        if (!write) {
+            return;
+        }
+        if (o.write_gen != gen) {
+            o.write_gen = gen, o.ranges.clear(), o.gen_written = 0;
+        }
+        o.writer_program = program;
+        const u64 bytes = whole ? 0 : end - begin;
+        o.gen_written += bytes;
+        c_own_tick_written.fetch_add(bytes, std::memory_order_relaxed);
+        if (o.ranges.size() < 256) {
+            o.ranges.push_back({begin, end});
+        } else {
+            o.ranges[0] = {std::min(o.ranges[0].first, begin), std::max(o.ranges[0].second, end)};
+        }
+        return;
+    }
+    if (write) {
+        ++o.scene_writes;
+        return;
+    }
+    ++o.scene_reads;
+    if (o.write_gen == 0) {
+        return;
+    }
+    u64 overlap = 0;
+    bool hit = false;
+    for (const auto& [b, e] : o.ranges) {
+        const u64 lo = std::max(b, begin), hi = std::min(e, end);
+        if (lo < hi || (whole && (b != e))) {
+            hit = true;
+            overlap += whole ? 0 : hi - lo;
+        }
+    }
+    if (!hit) {
+        return;
+    }
+    ++o.overlap_reads;
+    o.overlap_bytes += overlap;
+    o.reader_program = program;
+    (gen == o.write_gen ? o.same_gen : o.older_gen)++;
+    if (o.versioned_for != o.write_gen) { // what a copy per tick would move: each tick-write of this resource that an image reads, once
+        o.versioned_for = o.write_gen;
+        o.versioned_bytes += o.gen_written;
+        c_own_versioned.fetch_add(o.gen_written, std::memory_order_relaxed);
+        if (o.whole) {
+            c_own_whole_versions.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+}
+
+void XCensusKind(int kind) {
+    xcensus_kind.store(kind, std::memory_order_relaxed);
+    if (kind >= 0 && xcensus_on.load(std::memory_order_relaxed)) {
+        xcensus_images[kind].fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+void XCensusNote(u64 key) {
+    if (xcensus_on.load(std::memory_order_relaxed)) [[unlikely]] {
+        if (const int kind = xcensus_kind.load(std::memory_order_relaxed); kind >= 0) {
+            std::scoped_lock lock{xcensus_mutex};
+            xcensus_counts[key][kind]++;
+        }
+    }
+}
+
+void XtickTag(u64 tag) {
+    t_x_tag = tag;
+    if (xcensus_on.load(std::memory_order_relaxed)) [[unlikely]] {
+        if (const int kind = xcensus_kind.load(std::memory_order_relaxed); kind >= 0) {
+            std::scoped_lock lock{xcensus_mutex};
+            xcensus_counts[tag][kind]++;
+        }
+    }
+}
+
+void XtickThread(bool on, u64 gen) {
+    t_x_override = on, t_x_gen = gen;
+    t_x_scene = on ? 1 : -1; // pass workers run RenderScene's passes
+}
+
+void TwinRead(u32 site, u64 address, u64 size) {
+    if (site < TwinSites && address != 0 && size != 0 && xtick_on.load(std::memory_order_relaxed)) {
+        XRecord(site, address, size);
+    }
+    if (!twin_census.load(std::memory_order_relaxed) || address == 0 || size == 0 || site >= TwinSites) {
+        return;
+    }
+    const u32 image = ImageHere();
+    if (image > 1) {
+        return;
+    }
+    u64 h = 0xcbf29ce484222325ull;
+    const u8* p = reinterpret_cast<const u8*>(address);
+    const u64 n = std::min<u64>(size, 65536);
+    u64 k = 0;
+    for (; k + 8 <= n; k += 8) {
+        u64 w;
+        std::memcpy(&w, p + k, 8);
+        h = (h ^ w) * 0x100000001b3ull;
+    }
+    for (; k < n; ++k) {
+        h = (h ^ p[k]) * 0x100000001b3ull;
+    }
+    const u64 key = (address * 0x9e3779b97f4a7c15ull) ^ (size << 40) ^ (u64{site} << 60);
+    std::scoped_lock lock{twin_mutex};
+    TwinPassStats& ps = twin_passes[(t_twin_dsv * 0x9e3779b97f4a7c15ull) ^ t_twin_rtv0];
+    ps.dsv = t_twin_dsv, ps.rtv0 = t_twin_rtv0;
+    ps.reads[image]++;
+    if (ps.last_tick[image] != twin_tick) {
+        ps.last_tick[image] = twin_tick, ps.ticks[image]++;
+    }
+    if (image == 0) {
+        twin_first[key] = h;
+        twin_hashes.insert(h ^ (u64{site} << 60));
+        c_tw_first[site].fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    const auto it = twin_first.find(key);
+    if (it == twin_first.end()) {
+        c_tw_missing[site].fetch_add(1, std::memory_order_relaxed);
+        ps.missing++;
+        if (twin_hashes.contains(h ^ (u64{site} << 60))) {
+            ps.moved++;
+            c_tw_moved[site].fetch_add(1, std::memory_order_relaxed); // same bytes at another address (ring slot per image)
+        }
+    } else if (it->second == h) {
+        c_tw_same[site].fetch_add(1, std::memory_order_relaxed);
+        ps.same++;
+    } else {
+        c_tw_differ[site].fetch_add(1, std::memory_order_relaxed);
+        c_tw_bytes_differ[site].fetch_add(n, std::memory_order_relaxed);
+    }
+}
+
+bool PublishIds() {
+    return publish_ids.load(std::memory_order_relaxed);
+}
+
+bool Twin() {
+    return twin_on.load(std::memory_order_relaxed);
+}
+
+void NoteTwin() {
+    c_twins.fetch_add(1, std::memory_order_relaxed);
+}
+
+bool DropDepsOn() {
+    return drop_count.load(std::memory_order_acquire) != 0;
+}
+
+bool DropDep(u64 task_vtable, u64 input_vtable) {
+    const u32 n = drop_count.load(std::memory_order_acquire);
+    for (u32 i = 0; i < n; ++i) {
+        if (drop_deps[2 * i].load(std::memory_order_relaxed) == task_vtable && drop_deps[2 * i + 1].load(std::memory_order_relaxed) == input_vtable) {
+            c_drop_used[i].fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+    }
+    return false;
+}
+
+void NoteSchedPoll(u32 moved) {
+    c_sched_polls.fetch_add(1, std::memory_order_relaxed);
+    c_sched_moved.fetch_add(moved, std::memory_order_relaxed);
+    if (moved > 1) {
+        c_sched_multi.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (moved == 0) {
+        c_sched_idle.fetch_add(1, std::memory_order_relaxed);
+    }
 }
 
 bool NoCsWaw() {

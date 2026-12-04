@@ -37,6 +37,9 @@ struct Device {
     vk::Queue queue{};
 };
 void Init(const Device& device, vk::Format format, u32 image_count);
+/// VKB: the swapchain's image format changed (HDR on or off): the overlay's pipeline is made again for it. Present thread, with no overlay draw in flight
+/// (the caller waited for the device).
+void SetColorFormat(vk::Format format);
 /// VKB: the GPU name and video memory figures of the performance overlay under such a presenter
 void SetStatsDevice(TlgPerfStats::Device device);
 /// VKB: the lock every submission to the graphics queue holds, for the overlay's own font atlas uploads (ImGui submits and waits on the queue
@@ -62,6 +65,9 @@ bool Visible();
 void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent);
 /// Frame generation: the presenter marks the generated images it presents, so the counter shows real frames and frames on screen apart
 void SetPresentingGenerated(bool generated);
+/// VKB: the engine-to-Vulkan backend's AA (or upscaler) ran on a game frame, under `name` as the overlay's upscaler line names it (any thread; a string
+/// literal). The line shows it while such frames came in the last half second, else "Native"
+void NoteBackendAa(const char* name);
 
 /// A short message at the top of the screen for `seconds` (any thread), e.g. an input mode change.
 void Notice(const std::string& text, float seconds);

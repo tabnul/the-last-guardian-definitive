@@ -22,6 +22,7 @@
 #include <array>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 #include <nlohmann/json_fwd.hpp>
 
@@ -63,6 +64,11 @@ struct ListKey {
 /// The list's graphics keys; `left` counts the keys left out, by reason
 std::vector<ListKey> ReadListKeys(const Vulkan::ShaderList::List& list, std::map<std::string, u64>& left);
 
+/// The stage pairs of the list's graphics keys (the converted normal keys and the list's own keys, as NoteList reads them): each pair of list
+/// entries (vertex, pixel; -1: no pixel stage) once, sorted, each naming entries of `list`. The shader list build makes their record-mode stages
+/// (native_vkb_shader_recipe.cpp). `left`: the keys that give no pair, by reason.
+std::vector<std::pair<s64, s64>> ListPairs(const Vulkan::ShaderList::List& list, std::map<std::string, u64>& left);
+
 /// Converts the list's keys (the shader pre-build calls it once it has read the list)
 void NoteList(const Vulkan::ShaderList::List& list);
 
@@ -83,6 +89,9 @@ void Check(const VkbVulkan::Vkb::GraphicsPipelineKey& key, u32 depth_format, con
 /// Step 2, the warm-up: once the shader pre-build is done (or found its build from before), a background thread makes each converted
 /// pipeline once from the stored stages, through the shared pipeline cache below, and drops it again: the driver keeps the compiled
 /// pipeline, so the game's own make of the same pipeline is a cache hit. "Building shaders NN%" shows its progress. TLG_VKB_PIPELINE_WARM=0: off.
+/// After all plain pipelines it makes their record-mode twins (the pipelines the engine draws a pass's indexed draws with) from the list's
+/// record-mode stages, with the record profile and the global set, and skips the twins the game refuses (Graphics::RecordEligibleStage).
+/// TLG_VKB_PIPELINE_WARM_RECORD=0: plain pipelines only.
 void Start();
 
 /// The pipeline cache the warm-up and the game's pipelines share (made on first use; the device must be ready)
