@@ -3,6 +3,10 @@
 
 #include "native/native_vkb_dlss_glue.h"
 
+#include <algorithm>
+
+#include "tlg_settings.h"
+
 #include <mutex>
 #include <cstdlib>
 #include <cstring>
@@ -129,12 +133,15 @@ void Initialize(vk::Instance instance, vk::PhysicalDevice physical, vk::Device d
 }
 
 bool Run(vk::Device device, vk::CommandBuffer cmd, const Image& color, const Image& depth, const Image& motion, const Image& output, float jitter_x, float jitter_y,
-         bool reset, float frame_ms, float sharpness) {
+         bool reset, float frame_ms, float sharpness, bool hdr) {
     Vulkan::Dlss* dlss = Vulkan::Dlss::Get();
     if (dlss == nullptr) {
         return false;
     }
-    const Vulkan::Dlss::FeatureDesc desc{color.width, color.height, color.width, color.height, Vulkan::Dlss::QualityForScale(1.0f), true, 0, true};
+    // their RecordMl: the quality for the size ratio, the player's preset (0: the driver's default), auto exposure on
+    const Vulkan::Dlss::FeatureDesc desc{color.width, color.height, output.width, output.height,
+                                         Vulkan::Dlss::QualityForScale(static_cast<float>(output.width) / static_cast<float>(color.width)), hdr,
+                                         static_cast<u32>(std::clamp(TlgSettings::Get().dlss_preset.load(), 0, 15)), true};
     if (!dlss->HasFeature(desc)) {
         IdleDevice(device); // the previous feature may still be in use by submitted work
         dlss->ReleaseFeature();
@@ -142,7 +149,8 @@ bool Run(vk::Device device, vk::CommandBuffer cmd, const Image& color, const Ima
             LOG_ERROR(Render_Vulkan, "vkb aa: DLSS feature creation failed");
             return false;
         }
-        LOG_INFO(Render_Vulkan, "vkb aa: DLAA {}x{} on the game's motion vectors", color.width, color.height);
+        LOG_INFO(Render_Vulkan, "vkb aa: {} {}x{} -> {}x{} on the game's motion vectors (preset {})", output.width == color.width ? "DLAA" : "DLSS upscale",
+                 color.width, color.height, output.width, output.height, desc.preset);
         reset = true;
     }
     return dlss->Evaluate(cmd, {.color = Res(color), .depth = Res(depth), .motion = Res(motion), .output = Res(output), .jitter_x = jitter_x, .jitter_y = jitter_y,
