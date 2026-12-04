@@ -1798,7 +1798,7 @@ bool Record(vk::CommandBuffer cmd, const Input& frame, const Input& m, const Inp
             HandOver(From::Xess, *instance, why, true);
             Core::Vkb::XessGlue::Release();
             Barrier(cmd);
-            return;
+            return false;
         }
         c_xess_runs.fetch_add(1, std::memory_order_relaxed);
         goto copy_back;
