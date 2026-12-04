@@ -632,27 +632,32 @@ struct Prepared {
     vk::ShaderModule module{};
 };
 
+enum class Got { Ok, NotStored, NeedsDraw, NoModule };
+
 /// A stored translation made ready for a pipeline: the warm-up has no draw, so the user data is a zeroed stand-in (one binding per image, as
-/// for every image without a dynamic mip index). False: not stored, an image needs the draw's descriptor (`needs_draw`), or no module.
-bool Prepare(vk::Device device, u64 pgm, const VkbShader::RuntimeInfo& runtime, const VkbShader::Backend::Bindings& start, u64 salt, Prepared& p, bool& needs_draw) {
-    needs_draw = false;
+/// for every image without a dynamic mip index). NeedsDraw: an image's binding count comes from the draw's image descriptor (left to the game).
+Got Load(u64 pgm, const VkbShader::RuntimeInfo& runtime, const VkbShader::Backend::Bindings& start, u64 salt, Prepared& p) {
     if (!ShaderStore::ForWarm(pgm, runtime, start, salt, p.t) || p.t.spv.empty()) {
-        return false;
+        return Got::NotStored;
     }
     p.t.info->flattened_ud_buf.assign(std::max<size_t>(p.t.info->srt_info.flattened_bufsize_dw, 4096), 0u);
     for (const auto& image : p.t.info->images) {
-        needs_draw |= image.mip_fallback_mode == VkbShader::MipStorageFallbackMode::DynamicIndex;
+        if (image.mip_fallback_mode == VkbShader::MipStorageFallbackMode::DynamicIndex) {
+            return Got::NeedsDraw;
+        }
     }
-    if (needs_draw) {
-        return false;
-    }
+    return Got::Ok;
+}
+
+/// Its shader module (destroyed when the warm-up ends)
+Got Module(vk::Device device, Prepared& p) {
     p.module = VkbVulkan::CompileSPV(p.t.spv, device);
-    return static_cast<bool>(p.module);
+    return p.module ? Got::Ok : Got::NoModule;
 }
 
 /// The record-mode stages of one stage pair (the game's Compile: salt 1, the pixel stage from a zero binding counter, the vertex stage from
 /// where the pixel stage's bindings end; the entries' runtime info as for the plain stages). `ok` false: a stage is not stored, or the game
-/// refuses this twin (vertex attributes, or a resource outside the global set: Graphics::RecordEligibleStage).
+/// refuses this twin (vertex attributes, or a resource outside the global set: Graphics::RecordEligibleStage), or a module failed.
 struct RecordPair {
     bool ok = false;
     Prepared vs, ps;
@@ -686,14 +691,10 @@ void Work() {
         // the pipeline reads each image's descriptor from the draw's user data (NumBindings); an image with a dynamic mip index takes its
         // binding count from the draw's image descriptor, which the warm-up does not have: left to the game
         Prepared p;
-        bool needs_draw = false;
-        if (Prepare(device, st.pgm, st.runtime, st.start, st.salt, p, needs_draw)) {
+        const Got got = Load(st.pgm, st.runtime, st.start, st.salt, p);
+        needs_draw_stages += got == Got::NeedsDraw;
+        if (got == Got::Ok && Module(device, p) == Got::Ok) {
             prepared.emplace(idx, std::move(p));
-        } else {
-            needs_draw_stages += needs_draw;
-            if (p.module) {
-                device.destroyShaderModule(p.module);
-            }
         }
     }
     // the record-mode twins: each stage pair once (made ready by the worker that reaches it first)
@@ -726,19 +727,22 @@ void Work() {
                 return;
             }
             VkbShader::Backend::Bindings start{}; // one counter from zero, the pixel stage first
-            bool needs_draw = false;
+            const auto count = [](Got got) { // a dynamic mip index (NeedsDraw): the game refuses that twin too (RecordEligibleStage)
+                (got == Got::NeedsDraw ? w_rec_refused : got == Got::NoModule ? w_rec_failed : w_rec_no_stage).fetch_add(1, std::memory_order_relaxed);
+            };
             if (ps_entry >= 0) {
-                if (!Prepare(device, ps_st->second.pgm, ps_st->second.runtime, start, 1, rp->ps, needs_draw)) {
-                    (needs_draw ? w_rec_refused : w_rec_no_stage).fetch_add(1, std::memory_order_relaxed); // a dynamic mip index: refused by the game too
+                if (const Got got = Load(ps_st->second.pgm, ps_st->second.runtime, start, 1, rp->ps); got != Got::Ok) {
+                    count(got);
                     return;
                 }
                 start = rp->ps.t.end;
             }
-            if (!Prepare(device, vs_st->second.pgm, vs_st->second.runtime, start, 1, rp->vs, needs_draw)) {
-                (needs_draw ? w_rec_refused : w_rec_no_stage).fetch_add(1, std::memory_order_relaxed);
+            if (const Got got = Load(vs_st->second.pgm, vs_st->second.runtime, start, 1, rp->vs); got != Got::Ok) {
+                count(got);
                 return;
             }
-            // the game refuses a twin whose vertex stage reads vertex attributes (a fetch shader), or with a resource outside the global set
+            // the game refuses a twin whose vertex stage reads vertex attributes, or with a resource outside the global set (checked before
+            // the modules are made). The attributes come from the fetch shader, which needs the draw: a vertex stage with a fetch shader is left out
             if (rp->vs.t.info->has_fetch_shader) {
                 w_rec_attributes.fetch_add(1, std::memory_order_relaxed);
                 return;
@@ -746,6 +750,15 @@ void Work() {
             if (!Core::Vkb::Graphics::RecordEligibleStage(*rp->vs.t.info) || (ps_entry >= 0 && !Core::Vkb::Graphics::RecordEligibleStage(*rp->ps.t.info))) {
                 w_rec_refused.fetch_add(1, std::memory_order_relaxed);
                 return;
+            }
+            for (Prepared* stage : {&rp->ps, &rp->vs}) {
+                if (stage == &rp->ps && ps_entry < 0) {
+                    continue;
+                }
+                if (Module(device, *stage) != Got::Ok) {
+                    w_rec_failed.fetch_add(1, std::memory_order_relaxed);
+                    return;
+                }
             }
             rp->ok = true;
         });
@@ -832,8 +845,10 @@ void Work() {
     for (auto& [idx, p] : prepared) {
         device.destroyShaderModule(p.module);
     }
+    u64 record_spv_bytes = 0; // what the twins' stages held until here (their program words; the info's lists are small beside them)
     for (auto& [pair, rp] : pairs) {
         for (Prepared* p : {&rp->vs, &rp->ps}) {
+            record_spv_bytes += p->t.spv.size() * sizeof(u32);
             if (p->module) {
                 device.destroyShaderModule(p->module);
             }
@@ -845,9 +860,9 @@ void Work() {
     Say(fmt::format("vkb pipeline warm-up: done in {} ms on {} threads: {} made, {} without a stored stage, {} failed", ms, threads, w_built.load(),
                     w_no_stage.load(), w_failed.load()));
     if (record) {
-        Say(fmt::format("vkb pipeline warm-up: record-mode twins: {} made from {} stage pairs; pairs without a twin: {} a record-mode stage not stored, {} vertex attributes, {} "
-                        "a resource outside the global set; {} failed",
-                        w_rec_built.load(), pairs.size(), w_rec_no_stage.load(), w_rec_attributes.load(), w_rec_refused.load(), w_rec_failed.load()));
+        Say(fmt::format("vkb pipeline warm-up: record-mode twins: {} made from {} stage pairs; pairs without a twin: {} a record-mode stage not stored, {} a fetch shader "
+                        "(vertex attributes), {} a resource outside the global set; {} failed (shader module or pipeline); {:.1f} MB of their stages held until the end",
+                        w_rec_built.load(), pairs.size(), w_rec_no_stage.load(), w_rec_attributes.load(), w_rec_refused.load(), w_rec_failed.load(), record_spv_bytes / 1048576.0));
     } else {
         Say(WarmRecordOn() ? "vkb pipeline warm-up: record-mode twins not made (the global set is off on this device)"
                            : "vkb pipeline warm-up: record-mode twins not made (TLG_VKB_PIPELINE_WARM_RECORD=0, TLG_VKB_SHADER_LIST_RECORD=0 or TLG_VKB_RECORD=0)");
