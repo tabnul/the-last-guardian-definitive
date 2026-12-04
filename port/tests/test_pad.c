@@ -12,6 +12,8 @@ void tlggpu_pad_kind(int xbox) { (void)xbox; }
 int tlggpu_overlay_captures_input(void) { return capture; }
 /* The GPU library (not linked here): on-screen notices. */
 void tlggpu_overlay_notice(const char *text, float seconds) { (void)text; (void)seconds; }
+/* Photo mode (GPU library) never takes the sticks here. */
+int tlggpu_photo_takes_pad(uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry) { (void)lx; (void)ly; (void)rx; (void)ry; return 0; }
 /* The window's mouse (gpu/shim/window.cpp), driven by the test. */
 static TlgGpuMouse test_mouse;
 void tlggpu_mouse_take(TlgGpuMouse *m) {
