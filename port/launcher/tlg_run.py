@@ -295,10 +295,10 @@ def tall_ui_canvas(line):
     return line.split()[-2]
 
 
-# Picking the engine-to-Vulkan backend in the launcher sets these (the owner's settings for it, 2026-11-16; unlocked since
-# 2026-11-21: the real-time game step makes it smooth): 4K, unlocked FPS and the boot logos skipped.
-# Each can be changed afterwards; picking the backend again sets them again.
-BACKEND_DEFAULTS = {'resolution': '3840x2160', 'frame_rate': 'unlocked', 'skip_logos': True}
+# Picking the engine-to-Vulkan backend in the launcher sets these: the boot logos skipped (the owner's test settings of 2026-11-16).
+# It no longer sets 4K and unlocked FPS (owner 2026-12-03, issue 188): the player's resolution and frame rate stay as they were.
+# It can be changed afterwards; picking the backend again sets it again.
+BACKEND_DEFAULTS = {'skip_logos': True}
 
 
 def their_renderer_flag(name):
