@@ -79,6 +79,7 @@ namespace {
 
 std::mutex imgui_mutex; // the ImGui context: window thread (input) and present thread
 bool initialized = false;
+VkFormat overlay_color_format = VK_FORMAT_UNDEFINED; // the colour format the overlay's pipeline draws into (imgui_mutex)
 bool cjk_font_merged = false; // a system font with Japanese characters is in the menu font
 std::atomic<bool> menu_open{false};
 // tlg: the Fun move bar (F12): Trico's working moves as icons; the mouse goes to it while it is up.
@@ -619,9 +620,9 @@ void ImageTab() {
         ChoiceRow(TR("Display mode"), s.display_mode, G::DisplayModeCount == 3 ? modes : G::DisplayModeNames.data(),
                   nullptr, G::DisplayModeCount, TR("Windowed, borderless window or exclusive fullscreen."), d.display_mode);
         CheckRow("VSync", s.vsync, TR("Waits for the monitor: no tearing, a little more input delay."), d.vsync);
-        BeginTheirs(); // VKB: HDR and frame generation through the end of the display rows
         CheckRow("HDR", s.hdr,
                  TR("The game's own HDR10 output, used when HDR is on in Windows display settings. Applies after a restart."), d.hdr);
+        BeginTheirs(); // VKB: frame generation through the end of the display rows
         static const char* const fg_labels[] = {TR("Off"), "DLSS", "FSR 3.1"};
         static const int fg_values[] = {0, 1, 2};
         // tlg: greyed out and shown as Off while the game runs at 30 FPS (launch mode or Frame
@@ -1764,10 +1765,8 @@ void FunTab() {
     Help(TR("How the world is frozen. Pause the game: the game's own pause, everything stops. Stop time: the game's own slow motion, turned down until nothing moves; try it if the camera does not move with the first one."));
     ImGui::EndDisabled();
     bool photo_hdr = TlgSettings::Get().photo_hdr;
-    BeginTheirs(); // VKB: the HDR photo comes from their presenter's HDR output
     Store(TlgSettings::Get().photo_hdr, photo_hdr,
           ImGui::Checkbox(TR("Also save an HDR picture##photohdr"), &photo_hdr));
-    EndTheirs();
     Help(TR("With HDR on, every photo is saved twice: a normal picture that looks right everywhere, and an HDR picture (name ending in -hdr.png) for HDR screens; Chrome and Edge show it in HDR. Off: only the normal picture. With HDR off there is only the normal picture."));
 
     ImGui::SeparatorText("Tricopilot");
@@ -3128,6 +3127,22 @@ void Init(const Device& device, vk::Format format, u32 image_count) { // VKB
     InitImGui(device, format, image_count);
 }
 
+void SetColorFormat(vk::Format format) { // VKB: the presenter's swapchain changed its format (HDR on or off)
+    std::scoped_lock lock{imgui_mutex};
+    if (!initialized || overlay_color_format == static_cast<VkFormat>(format)) {
+        return;
+    }
+    overlay_color_format = static_cast<VkFormat>(format);
+    ImGui_ImplVulkan_PipelineInfo info{};
+    info.PipelineRenderingCreateInfo = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR,
+        .colorAttachmentCount = 1,
+        .pColorAttachmentFormats = &overlay_color_format,
+    };
+    ImGui_ImplVulkan_CreateMainPipeline(&info);
+    std::printf("Overlay: drawn for the %s screen format\n", vk::to_string(format).c_str());
+}
+
 void SetQueueMutex(std::mutex* mutex) { // VKB
     queue_mutex.store(mutex, std::memory_order_release);
 }
@@ -3197,7 +3212,7 @@ static bool InitImGui(const Device& device, vk::Format format, u32 image_count) 
         },
         const_cast<vk::Instance*>(&vk_instance));
 
-    const VkFormat color_format = static_cast<VkFormat>(format);
+    overlay_color_format = static_cast<VkFormat>(format);
     ImGui_ImplVulkan_InitInfo info{};
     info.ApiVersion = device.api_version;
     info.Instance = vk_instance;
@@ -3213,7 +3228,7 @@ static bool InitImGui(const Device& device, vk::Format format, u32 image_count) 
     info.PipelineInfoMain.PipelineRenderingCreateInfo = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR,
         .colorAttachmentCount = 1,
-        .pColorAttachmentFormats = &color_format,
+        .pColorAttachmentFormats = &overlay_color_format,
     };
     if (!ImGui_ImplVulkan_Init(&info)) {
         std::printf("Overlay: ImGui Vulkan backend init failed\n");

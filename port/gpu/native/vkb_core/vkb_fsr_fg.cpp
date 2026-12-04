@@ -116,7 +116,7 @@ void FsrFg::Destroy() {
     display_width = 0;
 }
 
-bool FsrFg::Record(vk::CommandBuffer cmdbuf, vk::Image frame, vk::Image output, u32 width, u32 height, const Core::Vkb::Aa::FgInputs& inputs, float frame_ms) {
+bool FsrFg::Record(vk::CommandBuffer cmdbuf, vk::Image frame, vk::Image output, u32 width, u32 height, const Core::Vkb::Aa::FgInputs& inputs, bool hdr, float frame_ms) {
     if (inputs.depth_format != vk::Format::eD32Sfloat && inputs.depth_format != vk::Format::eD32SfloatS8Uint) {
         LOG_ERROR(Render_Vulkan, "vkb frame generation (FSR): needs 32-bit depth, the game has {}", vk::to_string(inputs.depth_format));
         return false;
@@ -161,8 +161,9 @@ bool FsrFg::Record(vk::CommandBuffer cmdbuf, vk::Image frame, vk::Image output, 
     cmdbuf.copyBufferToImage(depth_buffer, depth.image, vk::ImageLayout::eGeneral, depth_to);
     FullBarrier(cmdbuf);
 
-    // the backend has no HDR output (Presenter::IsHDRSupported): sRGB
-    const auto transfer = FFX_VK_FSR3_3_1_6_FRAMEGEN_TRANSFER_SRGB;
+    // the frame's signal: HDR10 (PQ, up to 1000 nits as their presenter) or sRGB
+    const auto transfer = hdr ? FFX_VK_FSR3_3_1_6_FRAMEGEN_TRANSFER_PQ : FFX_VK_FSR3_3_1_6_FRAMEGEN_TRANSFER_SRGB;
+    const float max_luminance = hdr ? 1000.0f : 1.0f;
     const auto color_info = Describe(color.image, ColorFormat, width, height, ColorUsage);
     const u64 id = ++frame_id;
 
@@ -180,7 +181,7 @@ bool FsrFg::Record(vk::CommandBuffer cmdbuf, vk::Image frame, vk::Image output, 
     prepare.motionVectorScaleY = 1.0f;
     prepare.frameTimeMilliseconds = frame_ms;
     prepare.minLuminance = 0.0f;
-    prepare.maxLuminance = 1.0f;
+    prepare.maxLuminance = max_luminance;
     prepare.transferFunction = transfer;
     prepare.cameraNear = CameraNear;
     prepare.cameraFar = CameraFar;
@@ -208,7 +209,7 @@ bool FsrFg::Record(vk::CommandBuffer cmdbuf, vk::Image frame, vk::Image output, 
     dispatch.viewSpaceToMeters = 1.0f;
     dispatch.cameraVerticalFovRadians = CameraFov;
     dispatch.minLuminance = 0.0f;
-    dispatch.maxLuminance = 1.0f;
+    dispatch.maxLuminance = max_luminance;
     dispatch.transferFunction = transfer;
     dispatch.frameId = id;
     dispatch.reset = reset ? VK_TRUE : VK_FALSE;

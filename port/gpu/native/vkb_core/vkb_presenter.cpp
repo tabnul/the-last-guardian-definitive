@@ -7,9 +7,9 @@
 #include "native/native_vkb_aa.h"
 #include "native/vkb_core/vkb_presenter.h"
 
+#include <cstdio>
 #include <thread>
 #include <cmath>
-#include <cstdio>
 #include <algorithm>
 #include <limits>
 #include "common/assert.h"
@@ -80,7 +80,44 @@ void WaitFence(vk::Device device, vk::Fence fence) {
     }
 }
 
+/// Box test TLG_VKB_HDR_TEST=1 (default off; read once): HDR10 is offered to the game although the screen has no HDR10 format, so a machine without an HDR
+/// screen runs the game's HDR output, the 10-bit frames, the post process pass's HDR mode and the HDR photo. The swapchain stays SDR: the screen shows the
+/// PQ signal pale; the captures translate it as with a real HDR screen. tlg.ini hdr=0 (TLG_HDR=0) keeps it off as well.
+bool HdrTest() {
+    static const bool on = EmulatorSettingsImpl::Flag("TLG_VKB_HDR_TEST", false) && EmulatorSettings.IsHdrAllowed();
+    return on;
+}
+
+constexpr vk::Format HdrFrameFormat = vk::Format::eA2B10G10R10UnormPack32;
+
 } // namespace
+
+bool Presenter::IsHDRSupported() const {
+    return hdr_formats_ok && (swapchain.HasHDR() || HdrTest());
+}
+
+void Presenter::SetHDR(bool enable) {
+    if (!IsHDRSupported() || enable == hdr_output.load(std::memory_order_relaxed)) {
+        return;
+    }
+    const bool screen = swapchain.HasHDR();
+    if (screen) {
+        // the swapchain change waits for the device to go idle (as a recreate in Present): every queue is left alone meanwhile. No overlay draw is in flight
+        // after the wait, so its pipeline is made again for the new format here.
+        std::scoped_lock queue_lock{Scheduler::submit_mutex};
+        swapchain.SetHDR(enable);
+        TlgOverlay::SetColorFormat(swapchain.ImageFormat());
+    }
+    hdr_output.store(enable, std::memory_order_relaxed);
+    // printed (not an info line): the owner's log shows it without TLG_GPU_LOG=info, as their presenter's "Swapchain:" lines
+    std::printf("vkb presenter: HDR10 output %s, frames %s%s\n", enable ? "on" : "off", vk::to_string(FrameFormat(enable)).c_str(),
+                screen ? "" : " (box test TLG_VKB_HDR_TEST=1: the screen stays SDR)");
+    std::fflush(stdout);
+}
+
+vk::Format Presenter::FrameFormat(bool hdr) const {
+    return hdr ? HdrFrameFormat : swapchain.GetSurfaceFormat().format;
+}
 
 Presenter::Presenter(Frontend::WindowSDL& window_)
     : window{window_}, instance{window, EmulatorSettings.GetGpuId(), EmulatorSettings.IsVkValidationEnabled(), EmulatorSettings.IsVkCrashDiagnosticEnabled()},
@@ -95,6 +132,23 @@ Presenter::Presenter(Frontend::WindowSDL& window_)
         free_queue.push(&frame);
     }
     pp_pass.Create(device, swapchain.GetSurfaceFormat().format);
+    pp_pass_hdr.Create(device, HdrFrameFormat); // always: the screen's HDR support is asked again at every swapchain rebuild (another monitor)
+    // the engine's HDR display buffer is an A2R10G10B10 image (native_vkb_objects.cpp ColorFormat 101: sampled by the post process pass, copied like every image),
+    // drawn through an A2B10G10R10 view (blended: the interface); the HDR frames are A2B10G10R10 too (drawn, sampled, copied to the swapchain). Asked once; without
+    // it HDR10 is not offered to the game (it stays SDR) and the log says why
+    using Feature = vk::FormatFeatureFlagBits2;
+    const bool display_ok = instance.IsFormatSupported(vk::Format::eA2R10G10B10UnormPack32, Feature::eSampledImage | Feature::eTransferSrc | Feature::eTransferDst);
+    const bool drawn_ok = instance.IsFormatSupported(HdrFrameFormat, Feature::eColorAttachment | Feature::eColorAttachmentBlend | Feature::eSampledImage |
+                                                                         Feature::eTransferSrc | Feature::eTransferDst | Feature::eBlitSrc);
+    hdr_formats_ok = display_ok && drawn_ok;
+    if (!hdr_formats_ok && (swapchain.HasHDR() || HdrTest())) {
+        LOG_ERROR(Render_Vulkan, "Engine-to-Vulkan backend: HDR10 output not offered: the driver lacks {}{}", display_ok ? "" : "sampling / copies of A2R10G10B10 (the game's HDR display buffer) ",
+                  drawn_ok ? "" : "drawing / blending / sampling / copies of A2B10G10R10 (its drawing view and the HDR frames)");
+    }
+    if (IsHDRSupported()) {
+        LOG_INFO(Render_Vulkan, "Engine-to-Vulkan backend: HDR10 output can be offered to the game{}",
+                 swapchain.HasHDR() ? "" : " (box test TLG_VKB_HDR_TEST=1, the screen has no HDR10 format)");
+    }
     smaa_pass.Bind(device, instance.GetAllocator()); // made on first use
     cas_pass.Bind(device, instance.GetAllocator());  // made on first use
     // the overlay's own font atlas uploads go to the graphics queue under our queue lock (not their renderer's)
@@ -137,7 +191,7 @@ bool Presenter::MustKeepDrawing() {
     return TlgOverlay::CapturesInput();
 }
 
-void Presenter::RecreateFrame(Frame* frame, u32 width, u32 height) {
+void Presenter::RecreateFrame(Frame* frame, u32 width, u32 height, bool hdr) {
     const vk::Device device = instance.GetDevice();
     if (frame->fg_image) { // F2: made again at the new size on its next use
         device.destroyImageView(frame->fg_view);
@@ -151,7 +205,7 @@ void Presenter::RecreateFrame(Frame* frame, u32 width, u32 height) {
     if (frame->image) {
         vmaDestroyImage(instance.GetAllocator(), frame->image, frame->allocation);
     }
-    const vk::Format format = swapchain.GetSurfaceFormat().format;
+    const vk::Format format = FrameFormat(hdr);
     const vk::ImageCreateInfo image_info = {
         .flags = vk::ImageCreateFlagBits::eMutableFormat,
         .imageType = vk::ImageType::e2D,
@@ -181,6 +235,8 @@ void Presenter::RecreateFrame(Frame* frame, u32 width, u32 height) {
     }));
     frame->width = width;
     frame->height = height;
+    frame->format = format;
+    frame->is_hdr = hdr;
 }
 
 Frame* Presenter::GetRenderFrame() {
@@ -196,10 +252,11 @@ Frame* Presenter::GetRenderFrame() {
         TLG_PROF("present.wait_present_done");
         WaitFence(instance.GetDevice(), frame->present_done);
     }
-    if (frame->width != u32(expected_frame_width) || frame->height != u32(expected_frame_height)) {
+    const bool hdr = hdr_output.load(std::memory_order_relaxed);
+    if (frame->width != u32(expected_frame_width) || frame->height != u32(expected_frame_height) || frame->is_hdr != hdr || frame->format != FrameFormat(hdr)) {
         TLG_PROF("present.recreate_frame");
         // the frame's last use (a present, or a reading of it as the last frame) is done: its fence was waited above, the last frame reads only on the present thread
-        RecreateFrame(frame, expected_frame_width, expected_frame_height);
+        RecreateFrame(frame, expected_frame_width, expected_frame_height, hdr);
     }
     return frame;
 }
@@ -277,11 +334,20 @@ Frame* Presenter::PrepareFrame(const Libraries::VkbVideoOut::BufferAttributeGrou
 
     // Vulkan has no sRGB variant of the 10-bit format, so an A2R10G10B10Srgb buffer is decoded in the pass
     pp_settings.srgb_input = pixel_format == Libraries::VkbVideoOut::PixelFormat::A2R10G10B10Srgb;
-    // the menu's colour adjustments (SDR), in the post process pass
+    // HDR: the pass hands the game's PQ signal on unchanged (no gamma, no colour adjustments), into the 10-bit frame
+    pp_settings.hdr = frame->is_hdr ? 1u : 0u;
+    if (frame->is_hdr && !display_hdr_seen) {
+        display_hdr_seen = true;
+        std::printf("vkb presenter: first HDR frame: display buffer %s in a %s image, frame %s\n",
+                    std::string(Libraries::VkbVideoOut::GetPixelFormatString(pixel_format)).c_str(), vk::to_string(display.format).c_str(),
+                    vk::to_string(frame->format).c_str());
+        std::fflush(stdout);
+    }
+    // the menu's colour adjustments (SDR only, as their presenter), in the post process pass
     {
         TlgSettings::ReloadIfRequested(); // the in-game menu and the launcher change tlg.ini live
         const auto& graphics = TlgSettings::Get();
-        pp_settings.color_adjust = graphics.color_adjust ? 1u : 0u;
+        pp_settings.color_adjust = graphics.color_adjust && !frame->is_hdr ? 1u : 0u;
         pp_settings.brightness = graphics.brightness;
         pp_settings.contrast = graphics.contrast;
         pp_settings.saturation = graphics.saturation;
@@ -334,7 +400,7 @@ Frame* Presenter::PrepareFrame(const Libraries::VkbVideoOut::BufferAttributeGrou
             std::fflush(stdout);
         }
     }
-    pp_pass.Render(cmdbuf, pp_input, image_size, *frame, pp_settings);
+    (frame->is_hdr ? pp_pass_hdr : pp_pass).Render(cmdbuf, pp_input, image_size, *frame, pp_settings);
 
     // our image goes back to the general layout (the backend keeps every image there)
     const vk::ImageMemoryBarrier2 back{
@@ -579,7 +645,7 @@ bool Presenter::PresentImage(Frame* frame, vk::Image source, bool real, bool is_
         if (TlgOverlay::TakeScreenshotRequest()) {
             TlgCapture::RequestScreenshot();
         }
-        TlgCapture::Record(instance, cmdbuf, frame->image, frame->width, frame->height, swapchain.GetSurfaceFormat().format, present_scheduler.CurrentTick());
+        TlgCapture::Record(instance, cmdbuf, frame->image, frame->width, frame->height, frame->format, frame->is_hdr, present_scheduler.CurrentTick());
     }
     // the overlay (menu, save dialogs, frame counter) over the frame, at the window's resolution
     const bool overlay = TlgOverlay::Visible();
@@ -662,7 +728,7 @@ void Presenter::RecordFrameGeneration(Frame* frame, vk::CommandBuffer cmdbuf) {
         return; // no new game frame since the last one (menus, loading), or no AA running (TLG_VKB_AA)
     }
     const vk::Device device = instance.GetDevice();
-    const vk::Format format = swapchain.GetSurfaceFormat().format;
+    const vk::Format format = frame->format;
     if (!frame->fg_image) {
         const VkImageCreateInfo ci{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
                                    .flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
@@ -714,11 +780,11 @@ void Presenter::RecordFrameGeneration(Frame* frame, vk::CommandBuffer cmdbuf) {
     if (fsr && !fsr_fg) {
         fsr_fg = std::make_unique<FsrFg>(instance, frame_scheduler);
     }
-    const bool ok = fsr ? fsr_fg->Record(cmdbuf, frame->image, frame->fg_image, frame->width, frame->height, inputs, fg_interval_ms)
+    const bool ok = fsr ? fsr_fg->Record(cmdbuf, frame->image, frame->fg_image, frame->width, frame->height, inputs, frame->is_hdr, fg_interval_ms)
                         : Core::Vkb::DlssGlue::FgEvaluate(cmdbuf, Image{frame->image, frame->image_view, format, color, frame->width, frame->height},
                                                     Image{inputs.depth, inputs.depth_view, inputs.depth_format, vk::ImageAspectFlagBits::eDepth, inputs.width, inputs.height},
                                                     Image{inputs.motion, inputs.motion_view, vk::Format::eR16G16Sfloat, color, inputs.width, inputs.height},
-                                                    Image{frame->fg_image, frame->fg_view, format, color, frame->width, frame->height}, inputs.reset);
+                                                    Image{frame->fg_image, frame->fg_view, format, color, frame->width, frame->height}, inputs.reset, frame->is_hdr);
     if (!ok) {
         LOG_ERROR(Render_Vulkan, "vkb frame generation: off, evaluation failed");
         fg_failed = true;

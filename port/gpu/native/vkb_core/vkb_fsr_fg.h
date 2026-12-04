@@ -24,7 +24,8 @@ public:
     ~FsrFg(); ///< the GPU must be done with its work (device idle)
 
     /// Records the image between the last frame and this one into `output` on `cmdbuf` (the scheduler's, its tick retires the frame). Both stay in General.
-    bool Record(vk::CommandBuffer cmdbuf, vk::Image frame, vk::Image output, u32 width, u32 height, const Core::Vkb::Aa::FgInputs& inputs, float frame_ms);
+    /// `hdr`: the frames hold the HDR10 signal (PQ), else sRGB.
+    bool Record(vk::CommandBuffer cmdbuf, vk::Image frame, vk::Image output, u32 width, u32 height, const Core::Vkb::Aa::FgInputs& inputs, bool hdr, float frame_ms);
 
 private:
     struct Image {
