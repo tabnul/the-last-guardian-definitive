@@ -1824,6 +1824,8 @@ copy_back:
         c_up_runs.fetch_add(1, std::memory_order_relaxed);
     }
     Barrier(cmd);
+    // the overlay's upscaler line names what ran, as the normal renderer's line names its upscaler (there DLAA is "DLSS" too)
+    TlgOverlay::NoteBackendAa(Chosen() == Kind::Dlaa ? "DLSS" : KindName(Chosen()));
     c_runs.fetch_add(1, std::memory_order_relaxed);
     // one sharpener per frame, as the normal renderer's AA step: a frame sharpened here gets no CAS in the presenter (vkb_postfx.h). Sharpened here: the
     // player's setting drives the passes above, or (TLG_VKB_PICTURE_SETTINGS without s, or no RCAS pipeline) FSR 3.1 / FSR 4 / DLAA use their own at the

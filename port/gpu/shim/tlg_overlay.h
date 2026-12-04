@@ -64,6 +64,9 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent);
 void SetPresentingGenerated(bool generated);
 /// Frame generation: which one runs, with its version, for the "Frame gen" line ("DLSS", "FSR 3.1.4"; a string literal: it is kept, not copied)
 void SetFrameGenerationName(const char* name);
+/// VKB: the engine-to-Vulkan backend's AA (or upscaler) ran on a game frame, under `name` as the overlay's upscaler line names it (any thread; a string
+/// literal). The line shows it while such frames came in the last half second, else "Native"
+void NoteBackendAa(const char* name);
 
 /// A short message at the top of the screen for `seconds` (any thread), e.g. an input mode change.
 void Notice(const std::string& text, float seconds);
