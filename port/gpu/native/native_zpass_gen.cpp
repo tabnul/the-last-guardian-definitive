@@ -65,6 +65,7 @@
 #include "native/native_world.h"
 #include "native/native_site_gen.h"
 #include "native/native_debug_server.h"
+#include "native/native_vkb_aa.h"
 #include "native/native_vkb_graphics.h"
 #include "native/native_vkb_stream.h"
 #include "native/shadps4/core/guest_heap.h"
@@ -4933,6 +4934,7 @@ struct ParTask {
     u64 arena_size{};
     u64 xtick_gen{0};
     u32 twin_image{~0u}; ///< decoupling stage 2 census: the image that handed this pass over (the worker may still run when the next image starts)
+    Core::Vkb::Aa::FrameState aa{}; ///< the frame's AA jitter state at the hand-over: the render thread moves on to the next frame's while the worker draws
 };
 struct ParState {
     std::mutex m;
@@ -5200,10 +5202,12 @@ void ParWorkerMain(u32 index) {
         Core::Vkb::Stream::SinkTo(task.splice);
         Core::TestDelay::TwinImageThread(true, task.twin_image);
         Core::TestDelay::XtickThread(true, task.xtick_gen);
+        Core::Vkb::Aa::UseFrameState(&task.aa);
         ParWork(task, index);
         Core::TestDelay::TwinImageThread(false, ~0u);
         Core::TestDelay::XtickThread(false, 0);
         Core::Vkb::Graphics::FlushBatch();
+        Core::Vkb::Aa::UseFrameState(nullptr);
         Core::Vkb::Graphics::SetDepthPass(false);
         Core::Vkb::Stream::SinkTo(nullptr);
         Core::Vkb::Stream::CloseSplice(task.splice);
@@ -5484,6 +5488,7 @@ u64 ParListFor(u32 slot, bool desc) {
 /// The shared tail of a hand-over: the counters of the worker's earlier passes, its ring block, the placeholder, the task
 void ParSend(ParTask task) {
     ParState& ps = PS();
+    task.aa = Core::Vkb::Aa::TakeFrameState();
     const u64 rd = task.rd;
     if (const s64 d = ps.pend_draws.exchange(0, std::memory_order_relaxed); d != 0) {
         W<s32>(rd + 0x10, R<s32>(rd + 0x10) + static_cast<s32>(d));
