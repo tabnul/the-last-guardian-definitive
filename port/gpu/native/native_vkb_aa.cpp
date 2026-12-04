@@ -1362,6 +1362,8 @@ copy_back:
                                .dstOffsets = std::array{vk::Offset3D{0, 0, 0}, vk::Offset3D{static_cast<s32>(w), static_cast<s32>(h), 1}}};
     cmd.blitImage(vk::Image{result}, vk::ImageLayout::eGeneral, s.image, vk::ImageLayout::eGeneral, region, vk::Filter::eNearest);
     Barrier(cmd);
+    // the overlay's upscaler line names what ran, as the normal renderer's line names its upscaler (there DLAA is "DLSS" too)
+    TlgOverlay::NoteBackendAa(Chosen() == Kind::Dlaa ? "DLSS" : KindName(Chosen()));
     c_runs.fetch_add(1, std::memory_order_relaxed);
 }
 
