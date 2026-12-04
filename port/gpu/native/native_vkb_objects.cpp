@@ -4730,7 +4730,10 @@ void TextureMoved(u64 new_id, u64 old_id, u32 first_mip) {
         d->second.pad_key = key;
         BumpSwapEpoch();
     }
-    SetPackKey(d->second, first_mip == 0 && !regions.empty() ? from.pack_key : 0); // texture packs: the same rule
+    // texture packs: only a move of the whole top at the same size carries the key (a padded new texture maps the game's coordinates onto a larger top: the pack image
+    // would be stretched over it; the normal renderer's key of such a top differs as well)
+    const bool same_top = first_mip == 0 && !regions.empty() && extent(to, 0) == extent(from, 0);
+    SetPackKey(d->second, same_top ? from.pack_key : 0);
 
     lock.unlock(); // (no job is made under this module's lock: the recording thread's tick takes it)
     if (regions.empty()) {

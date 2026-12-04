@@ -21,7 +21,8 @@ class Instance;
 ///  - Swap: the one bind lookup of sampled views (Core::Vkb::ViewForCompute) gives the pack image's view for a keyed texture with a pack entry, for whole-texture
 ///    views only (a part of the levels or layers, or a format the pack image cannot stand in for, keeps the game's texture), as the normal renderer refuses them.
 ///  - Loading: on the first lookup of an entry, the file is read on a worker thread; once a frame (the objects tick) read files are uploaded (at most 256 MB a
-///    frame). Until then the game's texture is shown.
+///    frame), outside this module's lock so lookups go on meanwhile. Until then the game's texture is shown. A load put off for room is tried again by the tick
+///    (binds are memoized, so a still scene would not look the texture up again). A broken file keeps the game's texture for good (one warning line).
 ///  - Memory: as the normal renderer, the pack only takes video memory the game leaves free: it loads while the process uses less than 65% of the driver's
 ///    budget and frees its least recently looked-up images above 70% (TLG_TEXPACK_BUDGET_MB=N: act as if the budget were N MB). A pack image is freed when the
 ///    last game texture holding its key goes (the game's own lifetime, instead of the normal renderer's 30 s timer: a still scene does not re-bind, so a timer

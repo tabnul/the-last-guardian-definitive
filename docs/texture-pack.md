@@ -103,5 +103,6 @@ The new engine (`TLG_VKB=1`) reads the same packs with the same keys, files, mem
 debug variables (`gpu/native/native_vkb_texture_pack.cpp`). Two differences: the key is taken when
 a texture's contents arrive (so only while a pack folder is installed), and a pack texture is
 freed when the game frees the texture it replaces, instead of after 30 seconds without drawing.
-Its counters are in the engine report (`texture_pack`). `TLG_VKB_TEXTURE_PACK=0` turns packs off
+Its counters are in the engine report (`texture_pack`). As in the normal renderer, the list of
+packs is read at start: a pack folder added while the game runs shows after a restart. `TLG_VKB_TEXTURE_PACK=0` turns packs off
 in the new engine (the old behaviour: the menu row is greyed).
