@@ -123,15 +123,15 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         return;
     }
     if (key == "key_map") {
-        v.key_map = value;
+        v.key_map.Set(value);
         return;
     }
     if (key == "audio_device") {
-        v.audio_device = value;
+        v.audio_device.Set(value);
         return;
     }
     if (key == "trophy_key") {
-        v.trophy_key = value;
+        v.trophy_key.Set(value);
         return;
     }
     if (key == "pad_combo_quit" || key == "pad_combo_menu" || key == "pad_combo_qa" ||
@@ -943,8 +943,8 @@ void Save() {
                  v.engine_fps.load(), int(v.hdr.load()), int(v.deferred_readback.load()), int(v.stale_readback.load()),
                  int(v.restart_unconfirmed.load()));
     std::fprintf(file, "frame_generation=%d\n", v.frame_generation.load());
-    std::fprintf(file, "audio_device=%s\naudio_surround=%d\n", v.audio_device.c_str(), int(v.audio_surround.load()));
-    std::fprintf(file, "trophy_key=%s\ntrophy_popup=%d\n", v.trophy_key.c_str(), int(v.trophy_popup.load()));
+    std::fprintf(file, "audio_device=%s\naudio_surround=%d\n", v.audio_device.Get().c_str(), int(v.audio_surround.load()));
+    std::fprintf(file, "trophy_key=%s\ntrophy_popup=%d\n", v.trophy_key.Get().c_str(), int(v.trophy_popup.load()));
     std::fprintf(file, "keep_gpu_textures=%d\n", int(v.keep_gpu_textures.load()));
     std::fprintf(file, "shader_prebuild=%d\n", int(v.shader_prebuild.load()));
     std::fprintf(file, "arena_release=%d\ngc_live_budget=%d\n", int(v.arena_release.load()),
@@ -953,7 +953,7 @@ void Save() {
                  "mouse_enabled=%d\nmouse_sensitivity=%.2f\nmouse_invert_y=%d\nmouse_smoothing=%.2f\n"
                  "mouse_accel=%.2f\nmouse_deadzone=%.2f\nkey_map=%s\n",
                  int(v.mouse_enabled.load()), v.mouse_sensitivity.load(), int(v.mouse_invert_y.load()),
-                 v.mouse_smoothing.load(), v.mouse_accel.load(), v.mouse_deadzone.load(), v.key_map.c_str());
+                 v.mouse_smoothing.load(), v.mouse_accel.load(), v.mouse_deadzone.load(), v.key_map.Get().c_str());
     std::fprintf(file,
                  "dlaa=%d\nshadow_scale=%d\nsmaa=%d\ncolor_adjust=%d\n"
                  "color_brightness=%.2f\ncolor_contrast=%.2f\ncolor_saturation=%.2f\ncolor_gamma=%.2f\n",

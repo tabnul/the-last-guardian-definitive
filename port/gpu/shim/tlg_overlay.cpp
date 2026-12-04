@@ -1031,18 +1031,19 @@ void SoundRows() {
         return;
     }
     Row(TR("Output device"));
-    const std::string current = s.audio_device.empty() ? std::string(TR("System default")) : s.audio_device;
+    const std::string device = s.audio_device.Get();
+    const std::string current = device.empty() ? std::string(TR("System default")) : device;
     if (ImGui::BeginCombo("##value", current.c_str())) {
-        if (ImGui::Selectable(TR("System default"), s.audio_device.empty()) && !s.audio_device.empty()) {
-            s.audio_device.clear();
+        if (ImGui::Selectable(TR("System default"), device.empty()) && !device.empty()) {
+            s.audio_device.Set({});
             dirty = true;
         }
         int count = 0;
         SDL_AudioDeviceID* ids = SDL_GetAudioPlaybackDevices(&count);
         for (int i = 0; ids && i < count; ++i) {
             const char* name = SDL_GetAudioDeviceName(ids[i]);
-            if (name && ImGui::Selectable(name, s.audio_device == name) && s.audio_device != name) {
-                s.audio_device = name;
+            if (name && ImGui::Selectable(name, device == name) && device != name) {
+                s.audio_device.Set(name);
                 dirty = true;
             }
         }
@@ -1214,7 +1215,7 @@ void ControlsTab() {
         InfoRow(TR("Touchpad (photo / pause)"), "Tab / Backspace");
         InfoRow(TR("Release the mouse"), "Esc");
         const char* env = std::getenv("TLG_KEY_MAP");
-        const std::string remap = env && env[0] ? std::string(env) : s.key_map;
+        const std::string remap = env && env[0] ? std::string(env) : s.key_map.Get();
         if (!remap.empty()) {
             InfoRow(TR("Remapped (launcher)"), remap.c_str());
         }
@@ -1894,7 +1895,7 @@ void TrophyKeyRows(int key_state) {
     static char key_text[80] = {};
     static bool loaded = false;
     if (!loaded) {
-        std::snprintf(key_text, sizeof(key_text), "%s", s.trophy_key.c_str());
+        std::snprintf(key_text, sizeof(key_text), "%s", s.trophy_key.Get().c_str());
         loaded = true;
     }
     ImGui::SeparatorText(TR("Trophy key"));
@@ -1910,7 +1911,7 @@ void TrophyKeyRows(int key_state) {
         for (const char* c = key_text; *c; ++c) {
             if (!std::isspace((unsigned char)*c)) text += *c;
         }
-        s.trophy_key = text;
+        s.trophy_key.Set(text);
         TlgSettings::Save();
         TlgTrophy::Reload();
     }

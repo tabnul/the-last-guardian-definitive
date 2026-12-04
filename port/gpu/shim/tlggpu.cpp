@@ -456,7 +456,7 @@ extern "C" int tlggpu_overlay_captures_input(void) {
 extern "C" void tlggpu_audio_settings(TlgGpuAudioSettings* out) {
     const auto& s = TlgSettings::Get();
     out->surround = s.audio_surround ? 1 : 0;
-    std::snprintf(out->device, sizeof(out->device), "%s", s.audio_device.c_str());
+    std::snprintf(out->device, sizeof(out->device), "%s", s.audio_device.Get().c_str());
 }
 
 extern "C" void tlggpu_input_settings(TlgGpuInputSettings* out) {
@@ -467,7 +467,7 @@ extern "C" void tlggpu_input_settings(TlgGpuInputSettings* out) {
     out->smoothing = s.mouse_smoothing;
     out->accel = s.mouse_accel;
     out->deadzone = s.mouse_deadzone;
-    std::snprintf(out->key_map, sizeof(out->key_map), "%s", s.key_map.c_str());
+    std::snprintf(out->key_map, sizeof(out->key_map), "%s", s.key_map.Get().c_str());
 }
 
 extern "C" int tlggpu_text_input_begin(const char* initial, const char* prompt) {
