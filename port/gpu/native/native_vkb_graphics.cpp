@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "native/native_vkb_aa.h"
+#include "native/native_vkb_postfx.h"
 #include "native/native_vkb_shader_dump.h"
 #include "native/native_framewalk.h"
 #include "native/native_debug_server.h"
@@ -1386,6 +1387,7 @@ bool BindStage(u64 ctx, Stage& st, vk::CommandBuffer cmd, VkbShader::PushData& p
         const auto& desc = info.buffers[i];
         // R7 (note 56): a constant buffer the engine renamed outside the frame ring gets its bytes copied now, at the draw (a D3D11 driver's per-draw version)
         const auto copy_at_draw = [&](u64 address, u64 size) {
+            Core::TestDelay::TwinRead(0, address, size); // stage 2 census: R7 copy at the draw
             const Stream::Slice slice = Stream::HostRing(size, alignment);
             std::memcpy(slice.data, reinterpret_cast<const void*>(address), size);
             push.buf_offsets[buffer_index] = 0;
@@ -1762,10 +1764,12 @@ bool BuildRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector
                 size = Rd<u32>(object, 0x180);
                 if (address != 0 && size != 0) {
                     if (Core::Vkb::ConstantInRing(address, size, w)) {
+                        Core::TestDelay::TwinRead(3, address, size); // stage 2 census: frame-ring constants (read by the GPU in place)
                         ok = true;
                     } else if (Core::Vkb::R7NoCopy()) { // bound / bisect (TLG_VKB_R7_NO_CB_COPY=1): in place, not copied
                         ok = Core::Vkb::FindBuffer(address, size, w);
                     } else if (size <= 65536) { // R7: copied at the draw (a D3D11 driver's per-draw version)
+                        Core::TestDelay::TwinRead(1, address, size); // stage 2 census: BuildRow copy
                         const Stream::Slice slice = RowSlice(size);
                         std::memcpy(slice.data, reinterpret_cast<const void*>(address), size);
                         w.buffer = slice.buffer, w.offset = slice.offset, w.device = false;
@@ -1785,6 +1789,9 @@ bool BuildRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector
                 const u64 memory = buffer != 0 ? Rd<u64>(buffer, 0x30) : 0;
                 address = memory + offset;
                 ok = bytes != 0 && (Core::Vkb::BufferInRing(address, size, w) || (Core::Vkb::BufferOfObject(buffer, offset, size, w) && w.device));
+                if (ok) {
+                    Core::TestDelay::TwinRead(w.device ? 6 : 5, address, size); // stage 2 census: buffer view (ring / device copy of guest memory)
+                }
             }
         } else if (src.cls == Source::Class::ProgramConstant && src.size != 0) {
             address = src.address, size = src.size;
@@ -2036,6 +2043,10 @@ bool AaDrawJitter(u64 ctx, const Variant& v, const VkbVulkan::FixedState& fixed,
 }
 
 void Record(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u64 a1, u64 a2, u64 a3) {
+    Core::TestDelay::XtickTag(v.ps.info != nullptr ? v.ps.info->pgm_hash : 0); // stage 2 cross-tick probe
+    if (Core::TestDelay::TwinCensusOn()) [[unlikely]] { // stage 2 census per pass
+        Core::TestDelay::TwinPass(Rd<u64>(ctx, CtxDepthStencilView), Rd<u64>(ctx, CtxRenderTargets));
+    }
     if (Core::Vkb::FillReadersOn() || Core::Vkb::R3dTraceSize() != 0) {
         Core::Vkb::CensusTag((v.has_ps && v.ps.info ? v.ps.info->pgm_hash : 0x10000000000ull) | (v.vs.info ? u64{v.vs.info->pgm_hash} << 32 : 0)); // note 49 census: a draw, its pixel shader (debug R3d trace: vertex shader above)
     }
@@ -3037,7 +3048,11 @@ bool FastRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector<
                 return false;
             }
             Core::Vkb::BufferWindow w;
-            if (!Core::Vkb::ConstantInRing(address, size, w)) {
+            const bool in_ring = Core::Vkb::ConstantInRing(address, size, w);
+            if (in_ring) {
+                Core::TestDelay::TwinRead(3, address, size); // stage 2 census: frame-ring constants (FastRow)
+            }
+            if (!in_ring) {
                 if (size > 65536) {
                     return false;
                 }
@@ -3055,6 +3070,7 @@ bool FastRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector<
                     row[at++] = ~0u, row[at++] = ~0u, row[at++] = ~0u;
                     continue;
                 }
+                Core::TestDelay::TwinRead(2, address, size); // stage 2 census: FastRow copy
                 const Stream::Slice slice = RowSlice(size);
                 std::memcpy(slice.data, reinterpret_cast<const void*>(address), size);
                 w.buffer = slice.buffer, w.offset = slice.offset, w.device = false;
@@ -3140,6 +3156,7 @@ bool FastRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector<
             }
             if (Core::Vkb::BufferInRing(memory + offset, size, w)) { // ring data moves every submission: by arithmetic, not kept
                 ++f.ring;
+                Core::TestDelay::TwinRead(5, memory + offset, size); // stage 2 census: buffer view in the ring (FastRow)
                 if (!w.buffer || (w.offset & 3) != 0) {
                     return false;
                 }
@@ -3157,6 +3174,7 @@ bool FastRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector<
                 return false;
             }
             e = {id, object, buffer, memory, gen, epoch, w.buffer, slot, static_cast<u32>(w.offset), static_cast<u32>(size), w.offset, size, 0, true};
+            Core::TestDelay::TwinRead(6, memory + offset, size); // stage 2 census: buffer view, device copy (FastRow miss; hits are not re-read)
         }
         row[at++] = e.slot;
         row[at++] = e.offset;
@@ -3290,6 +3308,10 @@ inline void BatchCutIfFull() {
     }
 }
 bool LeanAppend(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u64 a1, u64 a2, u64 a3) {
+    Core::TestDelay::XtickTag(v.ps.info != nullptr ? v.ps.info->pgm_hash : 0); // stage 2 cross-tick probe
+    if (Core::TestDelay::TwinCensusOn()) [[unlikely]] { // stage 2 census per pass
+        Core::TestDelay::TwinPass(Rd<u64>(ctx, CtxDepthStencilView), Rd<u64>(ctx, CtxRenderTargets));
+    }
     // issue 134: with AA on, the lean path takes the job path's jitter decision (AaDrawJitter, same game order); before, AA sent every draw down the job path (DLAA
     // and FSR 3.1 condor 112 fps against 120 with AA off, the GPU half idle). The motion pass and SMAA stay on the job path (their recording-time notes).
     // TLG_VKB_AA_LEAN=0: the old rule (no lean draws with AA on)
@@ -3299,6 +3321,14 @@ bool LeanAppend(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kin
         return false;
     }
     if (aa && (!aa_lean || (v.has_ps && v.ps.info && v.ps.info->pgm_hash == Core::Vkb::Aa::MotionPassPs) || (v.vs.info && v.vs.info->pgm_hash == Core::Vkb::Aa::SmaaVs))) {
+        return false;
+    }
+    if (v.has_ps && v.ps.info && v.ps.info->pgm_hash == Core::Vkb::Aa::UpscalePs && Core::Vkb::Aa::UpscaleSession()) [[unlikely]] {
+        return false; // issue 188: the game's enlarge pass goes through DrawJob::Run, where the AA may upscale in its place
+    }
+    // issue 188: the game's SMAA edge weights always take the job path, where ClearGameSmaa decides (with the anti-aliasing row's Off the weights are
+    // cleared while our AA is off too); TLG_VKB_SMAA_ROW_OFF=0: the old rule (only with AA on)
+    if (v.vs.info && v.vs.info->pgm_hash == Core::Vkb::Aa::SmaaVs && Core::Vkb::Aa::SmaaRowOffSwitch()) {
         return false;
     }
     const u64 serial = t_batch->serial;
@@ -3487,7 +3517,8 @@ bool BatchOn() {
 }
 /// The draw job of a record-mode indexed draw joins the open batch (false: it goes alone)
 bool JoinBatch(DrawJob& job) {
-    if ((job.kind != 0 && (job.kind != 2 || !job.args_buffer)) || !job.dump_views.empty() || job.debug_id != 0 || job.vs_hash == Core::Vkb::Aa::SmaaVs || !job.index_buffer) {
+    if ((job.kind != 0 && (job.kind != 2 || !job.args_buffer)) || !job.dump_views.empty() || job.debug_id != 0 || job.vs_hash == Core::Vkb::Aa::SmaaVs || !job.index_buffer ||
+        (job.ps_hash == Core::Vkb::Aa::UpscalePs && Core::Vkb::Aa::UpscaleSession())) {
         return false;
     }
     if (t_batch && !(t_batch->pass == job.pass)) {
@@ -3558,6 +3589,28 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
             images.push_back(vk::Image{reinterpret_cast<VkImage>(u.handle)});
         }
         Core::Vkb::Aa::NoteMotionPass(std::span<const vk::Image>{images.data(), images.size()}, pass.color_count, pass.depth ? true : false);
+    }
+    if (ps_hash == Core::Vkb::Aa::UpscalePs && pass.color_count == 1 && !attachment_uses.empty() && Core::Vkb::Aa::UpscaleSession()) [[unlikely]] {
+        // issue 188: the game's enlarge pass (render size -> output); its input is the one image it reads. The chosen AA may upscale into its target instead
+        // (their OnEngineDraw / RunEngineUpscale: the draw is then not made)
+        // the images the draw reads (its target aside): the plain enlargement reads exactly one; with more, no input is handed over and RunUpscale counts
+        // the draw as unusable (the game's pass draws)
+        u64 input = 0;
+        u32 inputs = 0;
+        for (const Stream::Use& u : uses) {
+            vk::Format f{};
+            u32 iw = 0, ih = 0;
+            bool is_depth = false;
+            if (!u.write && u.handle != attachment_uses[0].handle && u.handle != input &&
+                Core::Vkb::ImageFacts(vk::Image{reinterpret_cast<VkImage>(u.handle)}, f, iw, ih, is_depth)) {
+                input = u.handle;
+                ++inputs;
+            }
+        }
+        const vk::Image read{reinterpret_cast<VkImage>(inputs == 1 ? input : 0)};
+        if (Core::Vkb::Aa::RunUpscale(cmd, read, vk::Image{reinterpret_cast<VkImage>(attachment_uses[0].handle)})) {
+            return;
+        }
     }
     if (Stream::UsePass(cmd, pass, std::span<const Stream::Use>{attachment_uses.data(), attachment_uses.size()})) {
         c_new_passes.fetch_add(1, std::memory_order_relaxed);
@@ -3646,8 +3699,8 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
     }
     static const bool no_draw = [] { const char* e = std::getenv("TLG_VKB_NO_DRAW"); return e != nullptr && *e == '1'; }(); // kill experiment: everything but the draw
     if (no_draw) {
-    } else if (vs_hash == Core::Vkb::Aa::SmaaVs && Core::Vkb::Aa::Running()) [[unlikely]] {
-        // F1: the native AA replaces the game's SMAA: its edge weights are cleared instead of drawn (their SkipGameSmaa)
+    } else if (vs_hash == Core::Vkb::Aa::SmaaVs && Core::Vkb::Aa::ClearGameSmaa()) [[unlikely]] {
+        // F1: the native AA replaces the game's SMAA, and the anti-aliasing row's Off has none: its edge weights are cleared instead of drawn (their SkipGameSmaa)
         const vk::ClearAttachment clear{vk::ImageAspectFlagBits::eColor, 0, vk::ClearColorValue{std::array{0.0f, 0.0f, 0.0f, 0.0f}}};
         cmd.clearAttachments(clear, vk::ClearRect{vk::Rect2D{{0, 0}, pass.extent}, 0, 1});
     } else if (kind == 0) {
@@ -4395,6 +4448,7 @@ nlohmann::json Report() {
             {"variant_find_us_mean", draws ? static_cast<double>(c_variant_find_ns.load()) / 1e3 / static_cast<double>(draws) : 0.0},
             {"lookups", Core::Vkb::LookupReport()},
             {"aa", Core::Vkb::Aa::Report()},
+            {"postfx", Core::Vkb::PostFx::Report()},
             {"reads_out_of_branch", ReadsOutOfBranchReport()},
             {"leaf_ao", LeafAoReport()},
             {"recorder_job_us_mean", c_job_n.load() ? static_cast<double>(c_job_ns.load()) / 1e3 / static_cast<double>(c_job_n.load()) : 0.0},

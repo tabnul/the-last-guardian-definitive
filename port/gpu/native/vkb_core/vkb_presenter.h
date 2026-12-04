@@ -20,6 +20,7 @@
 #include "native/shadps4/video_core/renderer_vulkan/vk_scheduler.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_swapchain.h"
 #include "native/vkb_core/vkb_fsr_fg.h"
+#include "native/vkb_core/vkb_postfx.h"
 
 namespace Frontend {
 class WindowSDL;
@@ -50,8 +51,8 @@ struct Frame {
 
 /// The engine-to-Vulkan backend's presenter (merge note 5), written for the backend: its own instance, device, swapchain and schedulers. It shows the backend's
 /// image of the engine's swap chain texture (Core::Vkb::DisplayImageAt) through the post process pass, letterboxed into the swapchain, with the shim's overlay
-/// (menu, save dialogs, frame counter) over it. Their renderer's presenter features (FSR, SMAA, CAS, the upscalers) are not here: M7. HDR10 output and the
-/// HDR photo are (issue 188): see SetHDR.
+/// (menu, save dialogs, frame counter) over it, and the menu's SMAA 1x and CAS before the post process pass (vkb_postfx.h). Their renderer's other presenter
+/// features (FSR 1, screenshots) are not here: M7. HDR10 output and the HDR photo are (issue 188): see SetHDR.
 /// Threads: PrepareFrame / PrepareBlankFrame(false) on the game's flipping threads (under frame_mutex, on frame_scheduler); Present, PrepareLastFrame and
 /// PrepareBlankFrame(true) on the VideoOut present thread (present_scheduler).
 class Presenter {
@@ -105,6 +106,8 @@ private:
     std::atomic<bool> hdr_output{}; ///< SetHDR's state (present thread), read where frames are made (flipping threads)
     bool display_hdr_seen{}; ///< the first HDR frame's formats are logged once (frame_mutex)
     HostPasses::PostProcessingPass::Settings pp_settings{};
+    HostPasses::SmaaPass smaa_pass; ///< the menu's SMAA 1x (frame_scheduler only, under frame_mutex)
+    HostPasses::CasPass cas_pass;   ///< the menu's Sharpening on a frame the AA step did not sharpen (frame_scheduler only, under frame_mutex)
     std::mutex frame_mutex;
     std::vector<Frame> present_frames;
     std::queue<Frame*> free_queue;

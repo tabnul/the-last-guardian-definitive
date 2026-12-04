@@ -9,6 +9,7 @@
 
 #include <cstdio>
 #include <thread>
+#include <cmath>
 #include <algorithm>
 #include <limits>
 #include "common/assert.h"
@@ -23,10 +24,12 @@
 #include "native/native_test_delay.h"
 #include "native/native_timeline.h"
 #include "native/native_vkb_objects.h"
+#include "native/native_vkb_postfx.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_platform.h"
 #include "native/vkb_core/vkb_device.h"
 #include "sdl_window.h"
 #include "tlg_overlay.h"
+#include "tlg_graphics.h" // CasFromSharpness: the Sharpening slider to CAS strength, one rule for both renderers
 #include "tlg_settings.h"
 #ifdef MemoryBarrier
 #undef MemoryBarrier // winnt.h macro (through fmt), clashes with vk::MemoryBarrier
@@ -146,6 +149,8 @@ Presenter::Presenter(Frontend::WindowSDL& window_)
         LOG_INFO(Render_Vulkan, "Engine-to-Vulkan backend: HDR10 output can be offered to the game{}",
                  swapchain.HasHDR() ? "" : " (box test TLG_VKB_HDR_TEST=1, the screen has no HDR10 format)");
     }
+    smaa_pass.Bind(device, instance.GetAllocator()); // made on first use
+    cas_pass.Bind(device, instance.GetAllocator());  // made on first use
     // the overlay's own font atlas uploads go to the graphics queue under our queue lock (not their renderer's)
     TlgOverlay::SetQueueMutex(&Scheduler::submit_mutex);
     TlgOverlay::Init(TlgOverlay::Device{.api_version = instance.ApiVersion(),
@@ -348,7 +353,54 @@ Frame* Presenter::PrepareFrame(const Libraries::VkbVideoOut::BufferAttributeGrou
         pp_settings.saturation = graphics.saturation;
         pp_settings.user_gamma = graphics.color_gamma;
     }
-    (frame->is_hdr ? pp_pass_hdr : pp_pass).Render(cmdbuf, image_view, image_size, *frame, pp_settings);
+    // the menu's SMAA 1x on the game's picture (its interface included: the game draws it into the same image), at the game's size, before the post process
+    // pass scales it into the frame: where the normal renderer's presenter runs it, with its shaders. TLG_VKB_SMAA=0: off (counted, one line)
+    vk::ImageView pp_input = image_view;
+    if (TlgSettings::Get().smaa) {
+        const bool ran = Core::Vkb::PostFx::SmaaSwitch();
+        if (ran) {
+            pp_input = smaa_pass.Render(cmdbuf, frame_scheduler, image_view, image_size, !pp_settings.srgb_input);
+        }
+        Core::Vkb::PostFx::CountSmaa(ran, image_size.width, image_size.height);
+    }
+    // the menu's Sharpening, as the normal renderer's presenter (one sharpener per frame): the AA step's RCAS when the AA ran on this frame (it marks
+    // TlgSettings::MarkAaSharpened), else CAS here on the final picture after SMAA, strength = the setting up to 100%. TLG_VKB_CAS=0: no CAS (counted, one line)
+    {
+        namespace P = Core::Vkb::PostFx;
+        const auto& graphics = TlgSettings::Get();
+        const bool aa_sharpened = graphics.sharpen && TlgSettings::AaSharpenedRecently();
+        const bool wanted = graphics.sharpen && !aa_sharpened;
+        const bool ran = wanted && P::CasSwitch();
+        const int pct = int(std::lround(graphics.sharpness.load() * 100.0f));
+        if (ran) {
+            pp_input = cas_pass.Render(cmdbuf, frame_scheduler, pp_input, image_size, TlgGraphics::CasFromSharpness(graphics.sharpness));
+        }
+        TlgSettings::Get().rcas_applied = ran;
+        const P::Sharpening how = ran ? P::Sharpening::Cas : wanted ? P::Sharpening::CasSwitchedOff : aa_sharpened ? P::Sharpening::InAaStep : P::Sharpening::Off;
+        P::CountSharpening(how, std::min(pct, 100), image_size.width, image_size.height);
+        // one line whenever the sharpener or its strength changes, the normal renderer's line (a state note, not a fault)
+        static int last_state = -1;
+        static const char* last_name = nullptr; // the AA step's sharpener (a string literal), so a live AA change prints too
+        const int state = int(how) * 1000 + (how == P::Sharpening::Off ? 0 : pct);
+        const char* name = how == P::Sharpening::InAaStep ? TlgSettings::AaSharpenerName() : nullptr;
+        if (state != last_state || name != last_name) {
+            last_state = state;
+            last_name = name;
+            char text[128];
+            if (how == P::Sharpening::Off) {
+                std::snprintf(text, sizeof(text), "off");
+            } else if (how == P::Sharpening::InAaStep) {
+                std::snprintf(text, sizeof(text), "%s in the AA step, %d%%, no CAS", name, pct);
+            } else if (how == P::Sharpening::CasSwitchedOff) {
+                std::snprintf(text, sizeof(text), "none (CAS off by TLG_VKB_CAS=0), %d%%", pct);
+            } else {
+                std::snprintf(text, sizeof(text), "CAS on the final picture, %d%% (CAS %d%%)", pct, std::min(pct, 100));
+            }
+            std::printf("Sharpening: %s\n", text);
+            std::fflush(stdout);
+        }
+    }
+    (frame->is_hdr ? pp_pass_hdr : pp_pass).Render(cmdbuf, pp_input, image_size, *frame, pp_settings);
 
     // our image goes back to the general layout (the backend keeps every image there)
     const vk::ImageMemoryBarrier2 back{

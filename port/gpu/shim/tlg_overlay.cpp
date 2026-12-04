@@ -21,6 +21,7 @@
 #include <SDL3/SDL.h>
 #include "tlg_settings.h"
 #include "native/native_vkb.h" // VKB: Core::Vkb::On (their settings greyed under the backend)
+#include "native/native_vkb_postfx.h" // VKB: the backend's SMAA 1x and CAS switches (those rows stay usable)
 #include "tlg_lab.h"
 #include "tlg_fun.h"
 #include "tlg_lang.h"
@@ -63,6 +64,10 @@ asm(".section .rodata\n"
 #endif
 extern "C" const unsigned char tlg_font_ttf[];
 extern "C" const unsigned char tlg_font_ttf_end[];
+
+namespace Core::Vkb::Aa {
+bool PicturePart(char part); // VKB: native_vkb_aa.h (not included here: it brings the backend's own Vulkan headers)
+}
 
 namespace TlgOverlay {
 
@@ -164,6 +169,9 @@ float frame_ms_avg = 0.0f;
 std::atomic<bool> presenting_generated{false};
 std::chrono::steady_clock::time_point last_shown{}, last_generated{};
 float shown_ms_avg = 0.0f;
+// VKB: the backend's AA of the newest game frame it ran on (NoteBackendAa), and when
+std::atomic<const char*> backend_aa_name{nullptr};
+std::atomic<std::chrono::steady_clock::rep> backend_aa_at{0};
 
 void SetOpen(bool value) {
     if (menu_open.exchange(value) == value) {
@@ -511,7 +519,14 @@ std::string OverlayText() {
         sample.fg_fps = 1000.0f / shown_ms_avg;
     }
     sample.frame_ms = frame_ms_avg;
-    sample.upscaler = BackendRuns() ? std::string{} : UpscalerLabel(s.upscaler); // VKB: ours has no upscaler (yet)
+    if (BackendRuns()) { // VKB: the AA the backend ran (not the stored choice: it may hand over to another one, or run none)
+        const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+        const char* name = backend_aa_name.load(std::memory_order_acquire);
+        const auto age = std::chrono::steady_clock::duration(now - backend_aa_at.load(std::memory_order_relaxed));
+        sample.upscaler = name != nullptr && age < std::chrono::milliseconds(500) ? name : "";
+    } else {
+        sample.upscaler = UpscalerLabel(s.upscaler);
+    }
     return P::Format(sample, items, s.overlay_layout == 0);
 }
 
@@ -648,6 +663,10 @@ void ImageTab() {
     // the scene color (vk_temporal_upscaler), so they are not offered here.
     ImGui::SeparatorText(TR("Sharpening"));
     BeginTheirs(); // VKB: sharpening, upscaling and anti-aliasing
+    // VKB: the backend sharpens as the normal renderer (the AA step's RCAS, else CAS in its presenter, vkb_postfx.h), so these rows stay usable under it
+    // (TLG_VKB_CAS=0: greyed as before)
+    static const bool backend_cas = BackendRuns() && Core::Vkb::PostFx::CasSwitch();
+    if (backend_cas) EndTheirs();
     if (BeginRows("##scaling")) {
         // tlg: one Sharpening setting (2026-11-07): with DLSS / FSR / TAA it is their own RCAS in
         // the AA step (scene only, the UI stays crisp), with Built-in AMD CAS on the final picture.
@@ -673,6 +692,7 @@ void ImageTab() {
         ImGui::EndDisabled();
         ImGui::EndTable();
     }
+    if (backend_cas) BeginTheirs();
     ImGui::SeparatorText(TR("Upscaling and anti-aliasing"));
     if (BeginRows("##antialiasing")) {
         namespace S = TlgSettings;
@@ -701,6 +721,13 @@ void ImageTab() {
                 if (method_upscalers[i] == upscaler) method = i;
             }
         }
+        // VKB (issue 188): the backend upscales too (native_vkb_aa.h UpscalePs), so the method and quality rows are usable under it; TLG_VKB_UPSCALE=0
+        // (the old way: the launcher draws at the output size) keeps them greyed
+        static const bool backend_upscale = BackendRuns() && [] {
+            const char* e = std::getenv("TLG_VKB_UPSCALE");
+            return e == nullptr || e[0] != '0';
+        }();
+        if (backend_upscale) EndTheirs();
         Row(TR("Upscale method"));
         if (ImGui::BeginCombo("##value", method_labels[method])) {
             for (int i = 0; i < MethodCount; ++i) {
@@ -763,6 +790,7 @@ void ImageTab() {
         ImGui::EndDisabled();
         Help(quality_help.c_str());
         ImGui::PopID();
+        if (backend_upscale) BeginTheirs();
         // Off: no anti-aliasing at all (the game's SMAA cleared too, user 2026-11-22); Game's own:
         // the game's SMAA only. Both are upscaler Off, told apart by game_smaa.
         static const char* const aa_labels[] = {TR("Off"), TR("Game's own (SMAA)"), "DLAA (NVIDIA)", "FSR 3.1",
@@ -772,8 +800,8 @@ void ImageTab() {
         constexpr int aa_count = int(std::size(aa_values));
         constexpr int aa_game = 1;
         // An upscaler as the method: the row shows Off, greyed out (user, 2026-11-10).
-        // VKB: the backend has no upscaling (always native size) but switches its AA live (native_vkb_aa.cpp FollowMenu), so this row stays usable
-        // under it while the rest of the block is greyed (TLG_VKB_AA_LIVE=0: greyed as before)
+        // VKB: the backend switches its AA live (native_vkb_aa.cpp FollowMenu), so this row stays usable under it while the rest of the block is greyed
+        // (TLG_VKB_AA_LIVE=0: greyed as before); with an upscale method it switches the upscaler live (issue 188)
         static const bool backend_aa_live = BackendRuns() && [] {
             const char* e = std::getenv("TLG_VKB_AA_LIVE"); // the rule of DlssGlue::LiveAaSwitch
             return e == nullptr || e[0] != '0';
@@ -807,8 +835,12 @@ void ImageTab() {
         Help(TR("Smooths jagged edges. Yours to choose with Upscale method Off; an upscaler does its own. DLAA (NVIDIA RTX cards) and FSR 4 (any recent card) are the sharpest, XeSS Native AA (any recent card, Windows only) is close, FSR 3.1 runs on any card, TAA is lighter and softer. Game's own keeps only the game's SMAA, Off smooths nothing."),
              {s.dlss_supported ? "DLAA (NVIDIA)" : aa_labels[s.fsr4_supported ? 4 : 3], ""});
         ImGui::PopID();
+        // VKB: the backend's presenter runs SMAA 1x too (vkb_postfx.h), so the row stays usable under it (TLG_VKB_SMAA=0: greyed as before)
+        static const bool backend_smaa = BackendRuns() && Core::Vkb::PostFx::SmaaSwitch();
+        if (backend_smaa) EndTheirs();
         CheckRow("SMAA 1x", s.smaa,
                  TR("Smooths jagged edges (feathers, grass, railings) on the final image. The game draws its HUD and subtitles into the same image, so text edges are smoothed too. About 0.2 to 0.4 ms per frame at 1080p (RTX 2060)."), d.smaa, false);
+        if (backend_smaa) BeginTheirs();
         ImGui::EndTable();
     }
     EndTheirs();
@@ -868,6 +900,11 @@ void ImageTab() {
     ImGui::SeparatorText(TR("Textures"));
     BeginTheirs(); // VKB: LOD bias, anisotropy, texture packs
     if (BeginRows("##textures")) {
+        // VKB (issue 188): the backend applies both rows as the normal renderer (native_vkb_aa.cpp LookFor: the bias while its DLAA or FSR native AA
+        // runs, the anisotropy rule on every sampler), so they stay usable under it; TLG_VKB_PICTURE_SETTINGS without b / a: greyed as before
+        static const bool backend_bias = BackendRuns() && Core::Vkb::Aa::PicturePart('b');
+        static const bool backend_aniso = BackendRuns() && Core::Vkb::Aa::PicturePart('a');
+        if (backend_bias) EndTheirs();
         Row(TR("Texture LOD bias (DLAA)"));
         int bias = s.lod_bias;
         char bias_text[32];
@@ -881,10 +918,13 @@ void ImageTab() {
         Help(TR("Sharper (below 0) or softer (above 0) scene textures under DLAA; no effect without DLAA. -1.00 is NVIDIA's advice for native resolution. Lower brings out fine detail, mostly on grass (-3.00 has 31% more fine detail than +1.00), but can shimmer in motion."), bias_marks);
         ResetButtons(s.lod_bias, d.lod_bias.load(), std::optional<int>(0), bias_marks);
         ImGui::PopID();
+        if (backend_bias) BeginTheirs();
         static const char* const aniso_labels[] = {TR("Game"), "2x", "4x", "8x", "16x"};
         static const int aniso_values[] = {0, 2, 4, 8, 16};
+        if (backend_aniso) EndTheirs();
         ChoiceRow(TR("Anisotropic filtering"), s.aniso, aniso_labels, aniso_values, 5,
                   TR("Keeps ground and wall textures sharp at shallow angles. The game uses trilinear and 4x. In our tests (a stone path, a pillar hall) 16x looked the same as Game; it stays on because the cost is very small."), d.aniso, 0);
+        if (backend_aniso) BeginTheirs();
         static const auto pack_names = [] {
             std::vector<std::string> names{TR("Off (default)")};
             for (const auto& name : TlgSettings::TexturePackNames()) names.push_back(name);
@@ -925,7 +965,7 @@ void ImageTab() {
         InfoRow(TR("Game image"), text);
         std::snprintf(text, sizeof(text), "%d x %d", ww, wh);
         InfoRow(TR("Windowed"), text);
-        InfoRow(TR("Sharpening"), !s.sharpen || BackendRuns() ? TR("off") : s.rcas_applied ? TR("applied (CAS)") : TlgSettings::AaSharpenedRecently() ? TR("applied (RCAS, in the AA step)") : TR("not applied"));
+        InfoRow(TR("Sharpening"), !s.sharpen || (BackendRuns() && !Core::Vkb::PostFx::CasSwitch()) ? TR("off") : s.rcas_applied ? TR("applied (CAS)") : TlgSettings::AaSharpenedRecently() ? TR("applied (RCAS, in the AA step)") : TR("not applied"));
         ImGui::EndTable();
     }
 }
@@ -1062,6 +1102,17 @@ void PerformanceTab() {
                  d.gc_live_budget);
         EndTheirs();
         ImGui::EndTable();
+    }
+    if (BackendRuns()) {
+        // VKB: why the rows above stay greyed with the Vulkan backend (vkb_device.cpp NoteUnusedRendererSwitches logs the changed ones)
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("%s", TR("Greyed with the Vulkan backend because it has nothing for them to do. GPU readback batch: the graphics card "
+                                     "uses the game's memory in place, so the normal renderer's copying back is not needed; the "
+                                     "game's own read-backs wait for the card through the backend's own calls. Texture cleanup after loads, Keep "
+                                     "GPU-only textures, Debug: texture cleanup follows the driver: it keeps no texture cache; every texture "
+                                     "is freed together with the game's own texture, never earlier. Debug: give back freed buffer memory: "
+                                     "it keeps no graphics card copy of the game's memory."));
+        ImGui::PopTextWrapPos();
     }
 }
 
@@ -3833,6 +3884,11 @@ void SetTextEntry(bool active, const std::string& prompt, const std::string& tex
 
 void SetPresentingGenerated(bool generated) {
     presenting_generated.store(generated, std::memory_order_relaxed);
+}
+
+void NoteBackendAa(const char* name) {
+    backend_aa_at.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+    backend_aa_name.store(name, std::memory_order_release);
 }
 
 void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
