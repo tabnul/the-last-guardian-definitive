@@ -1041,7 +1041,7 @@ def backend_aa_env(settings, ini):
     (TLG_VKB_AA / TLG_VKB_FG, gpu/native/native_vkb_aa.cpp). The backend draws at the output size
     (no upscaler), so the row's choice is its anti-aliasing. The choice is what the game itself loads
     from tlg.ini (loaded_upscaler), so every value the file can hold reaches the backend: dlss as DLAA,
-    fsr3, fsr4, taa, xess and off as they are (xess: XeSS native AA on Windows; where XeSS cannot run, Linux included,
+    fsr3, fsr4, taa, xess and off as they are (xess: XeSS on Windows, native AA or the upscale of the Quality row; where XeSS cannot run, Linux included,
     the backend hands it to FSR 3.1 with a notice) (the backend says it when it has no AA for one, and runs
     FSR 3.1: owner, pull request 51, "The game is never left without AA"). With nothing chosen yet (no
     aa_row in tlg.ini: a fresh launch) the backend decides (TLG_VKB_AA=auto: DLAA if DLSS is
