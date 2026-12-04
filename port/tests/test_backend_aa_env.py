@@ -24,6 +24,8 @@ CASES = [
     ({'aa_row': '1', 'upscaler': 'fsr4'}, 'fsr4', 'fsr4'),
     ({'aa_row': '1', 'upscaler': 'fsr411'}, 'dlss', 'dlaa'),         # FSR 4.1.1: only TLG_UPSCALER sets it; the file loads as DLSS
     ({'aa_row': '1', 'upscaler': 'taa'}, 'taa', 'taa'),
+    ({'aa_row': '1', 'upscaler': 'xess'}, 'xess', 'xess'),          # XeSS: native AA on Windows, FSR 3.1 with a notice where it cannot run
+    ({'upscaler': 'xess'}, 'dlss', 'auto'),                          # from before the AA row
     ({'aa_row': '1', 'upscaler': 'off'}, 'off', 'off'),
     ({'aa_row': '1', 'upscaler': 'xyz'}, 'fsr3', 'fsr3'),            # an unknown name keeps the default
     ({'aa_row': '1'}, 'fsr3', 'fsr3'),
