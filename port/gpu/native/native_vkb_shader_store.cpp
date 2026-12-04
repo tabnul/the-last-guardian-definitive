@@ -562,7 +562,7 @@ u64 HashMembers(const T& v, u64 seed) {
 /// Every setting the translator reads besides its profile; each value is part of the folder id, so a start with another value never takes
 /// a stage translated with the old one. port/tests/test_vkb_store_settings.py reads these three lists and fails when the translator reads a
 /// setting none of them names.
-constexpr const char* TranslatorEnv[] = {"TLG_CONST_OFFSET_FLOATRULE", "TLG_BLOCK1D", "TLG_VKB_SHADOW_SCALE"};          ///< environment, by value
+constexpr const char* TranslatorEnv[] = {"TLG_CONST_OFFSET_FLOATRULE", "TLG_BLOCK1D", "TLG_VKB_SHADOW_SCALE", "TLG_VKB_CONTRACT"}; ///< environment, by value
 constexpr const char* TranslatorEmulatorSettings[] = {"IsDirectMemoryAccessEnabled"};            ///< EmulatorSettings, in TranslatorSettings()
 /// read, but only to write debug files (IsDumpShaders), or only to choose how fast the same result is made (TLG_VKB_TRANSLATE_FAST: the same
 /// module word for word, proven with tlg-probe --vkb-compare-stores)
