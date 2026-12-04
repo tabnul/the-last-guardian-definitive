@@ -85,6 +85,10 @@ void Swapchain::Recreate(u32 width_, u32 height_) {
     Create(width_, height_);
 }
 
+vk::Format Swapchain::ImageFormat() const {
+    return needs_hdr ? SURFACE_FORMAT_HDR.format : surface_format.format;
+}
+
 void Swapchain::SetHDR(bool hdr) {
     if (needs_hdr == hdr) {
         return;

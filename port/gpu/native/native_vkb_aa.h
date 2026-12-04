@@ -31,6 +31,13 @@ void FollowMenu();
 [[nodiscard]] bool SwitchDue();
 /// On, not failed, and run at least once (the game's SMAA is cleared only then)
 [[nodiscard]] bool Running();
+/// Recording thread, at a draw of the game's SMAA edge weights (vertex shader SmaaVs): true = clear the weights instead of drawing them (the SMAA
+/// blend then passes the picture through), as the normal renderer's TemporalUpscaler::SkipGameSmaa: while our AA runs, and with the anti-aliasing
+/// row's Off (no anti-aliasing at all: upscaler off, the game's SMAA off, native size, no DLAA), read live. Counted per decision (Report "game_smaa").
+/// TLG_VKB_SMAA_ROW_OFF=0: the old rule (cleared only while our AA runs; with the row's Off the game's SMAA was still drawn)
+[[nodiscard]] bool ClearGameSmaa();
+/// TLG_VKB_SMAA_ROW_OFF (default on): with it off, the old rule above and the lean draw path may take the SMAA draw while our AA is off
+[[nodiscard]] bool SmaaRowOffSwitch();
 /// Recording thread, recording lock held: a draw of the motion pass with its pass's attachments (colours, then depth)
 void NoteMotionPass(std::span<const vk::Image> attachments, u32 color_count, bool has_depth);
 /// Recording thread, recording lock held, outside a pass: right before the combine dispatch. Records the AA when this frame's inputs are known.
@@ -46,6 +53,20 @@ void NoteFrameCut(bool cut);
 void NoteSceneDepth(u64 depth_view_id);
 /// Is `depth_view_id` one of the (two alternating) scene depths
 [[nodiscard]] bool IsSceneDepth(u64 depth_view_id);
+/// F1c: the per-frame jitter state: the frame's number (combines queued so far), its jitter and the two scene depth ids. Written by the game's render thread
+/// only (NoteSceneDepth, OnCombineQueued). A pass handed to a worker (native_zpass_gen P1/P2) belongs to the frame it was handed over in, but the render thread
+/// does not wait for the worker: it may queue the frame's combine (the next frame's jitter, the end of the frame's mesh memory) while the worker still draws.
+/// So the render thread takes the state at the hand-over (TakeFrameState) and the worker's draws use that copy (UseFrameState). TLG_VKB_AA_PASS_FRAME=0: the
+/// old way (workers read the live state, one mesh set shared by all drawing threads and cleared at the combine)
+struct FrameState {
+    u64 frame{};
+    std::array<float, 2> jitter{};
+    u64 scene_depth{}, scene_depth_other{};
+};
+/// The game's render thread, at a pass hand-over
+[[nodiscard]] FrameState TakeFrameState();
+/// A pass worker, around the pass: its draws take `state` (the hand-over's) until UseFrameState(nullptr)
+void UseFrameState(const FrameState* state);
 /// Upstream's rule (their vk_rasterizer.cpp): geometry drawn with the scene depth is jittered, writing it or only testing against it (the boy's skin, hair and eye
 /// passes test without writing: unjittered they flickered against the jittered depth, owner play 2026-11-16), except volumes that sample a scene depth (decals,
 /// lights rebuild positions from it); a redraw of a mesh drawn jittered with depth writes takes the shift too.
@@ -55,6 +76,19 @@ void NoteSceneDepth(u64 depth_view_id);
 [[nodiscard]] bool MeshKeySwitch();
 [[nodiscard]] std::array<float, 2> OnCombineQueued();
 [[nodiscard]] nlohmann::json Report();
+
+/// Issue 188 (render resolution): the launcher's Quality row makes the game draw its scene and post-processing at a smaller size (TLG_RENDER_RESOLUTION, below
+/// TLG_RESOLUTION_PATCH on both sides) and enlarge the finished frame with its own pass (this pixel shader, the normal renderer's "PS_Upscale"). With DLSS, FSR 3.1 or
+/// FSR 4 chosen, the AA then does not run at the combine; it takes the place of that pass, as the normal renderer's engine upscale: the finished frame, the game's
+/// motion vectors and depth are upscaled into the pass's target. With the AA off (Upscale method "Built-in") or TAA (native size only, as theirs), the game's own
+/// pass enlarges. Supersampling (a render size above the output) needs nothing here: the game's pass shrinks the larger frame. Switch TLG_VKB_UPSCALE=0: the
+/// old way (the launcher draws at the output size under the new engine; the engine never upscales)
+constexpr u64 UpscalePs = 0xf5fe28e2;
+/// Render size below the output size (both sides) and the switch on: the game's enlarge pass goes through DrawJob::Run (no batch), which asks RunUpscale
+[[nodiscard]] bool UpscaleSession();
+/// Recording thread, recording lock held, in the game's enlarge draw before its pass begins: `input` is the image the draw samples, `target` its colour target.
+/// True: the chosen AA upscaled this frame into `target` and the draw is not made (counted: upscale.draws_replaced); false: the game's own pass draws
+bool RunUpscale(vk::CommandBuffer cmd, vk::Image input, vk::Image target);
 
 /// F2: what frame generation reads of the newest frame the AA ran on: the scene depth and the motion in render pixels (previous - current). False: nothing new.
 struct FgInputs {
@@ -68,6 +102,9 @@ struct FgInputs {
 bool TakeFgInputs(FgInputs& out);
 /// F2: the presenter's counts (stats aa.frame_generation): generated frames made, presented, failures
 void NoteFg(bool made, bool presented, bool failed);
+/// Issue 188: frame generation is on but no anti-aliasing runs, so it has no depth and motion to work from: one count per finished frame
+/// (stats aa.frame_generation.no_aa_frames)
+void NoteFgWithoutAa();
 
 /// Issue 42: the player's picture settings (tlg.ini) that the normal renderer applies around its AA, applied here the same way. Switch
 /// TLG_VKB_PICTURE_SETTINGS: unset or 1 = all parts, 0 = the old behaviour (none), or a list of letters = only those parts (measurement):

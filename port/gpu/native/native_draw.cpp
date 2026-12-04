@@ -44,6 +44,7 @@
 #include "native/native_hooks.h"
 #include "core/libraries/kernel/process.h"
 #include "native/native_timeline.h"
+#include "native/native_test_delay.h"
 #include "native/native_device.h"
 #include "native/native_image_desc.h"
 #include "native/native_view_table.h"
@@ -7324,9 +7325,77 @@ u64 PS4_SYSV_ABI JobSpanEnter(u64 pool, u64 job, u64 a2, u64 a3, u64 a4, u64 a5,
 // node + 0x90) and a ready list (manager + 0x68); its poll function FUN_01e4b060(manager) moves one node whose dependencies are all finished to the ready list, or sleeps; its
 // dispatch FUN_01e4a6f0(node) starts a node. A node's dependencies are at node + 0x40 (array) and node + 0x48 (count); a dependency is finished when
 // (state at +0x80 == 3) ? pending at +0x78 == 1 : pending == 0 (the test the poll function itself uses). Both hooks only read and record while a capture runs.
+/// Prototype (/test_delay?sched_all=1): the engine's poll, moving EVERY node whose dependencies are finished (same test, same waiting-list order) to
+/// the tail of the ready list in one pass. Moved any: the engine's poll (and its yield) is skipped. None: 0, the engine's poll runs as it is (it finds
+/// none again and waits on its semaphore or yields). Runs on the task manager's own thread, the only one that touches these lists.
+u64 SchedPollAll(u64 m) {
+    const auto rd32 = [](u64 address) { return *reinterpret_cast<const volatile u32*>(address); };
+    const auto rd64 = [](u64 address) { return *reinterpret_cast<const volatile u64*>(address); };
+    const auto wr64 = [](u64 address, u64 value) { *reinterpret_cast<volatile u64*>(address) = value; };
+    const bool drops = Core::TestDelay::DropDepsOn();
+    const u64 base = ImageBase();
+    const auto vtable_of = [&](u64 object) -> u64 {
+        const u64 vt = rd64(object);
+        return vt >= base && vt < base + 0x4000000 ? vt - base + 0x1000000 : 0;
+    };
+    u32 moved = 0;
+    u64 prev = 0;
+    u64 node = rd64(m + 0x58);
+    for (u32 guard = 0; node != 0 && guard < 4096; ++guard) {
+        const u64 next = rd64(node + 0x90);
+        const u64 deps = rd64(node + 0x40);
+        const u32 count = rd32(node + 0x48);
+        const auto finished = [&](u64 dep) {
+            const u32 pending = rd32(dep + 0x78);
+            return rd32(dep + 0x80) == 3 ? pending == 1 : pending == 0;
+        };
+        bool ok = true;
+        for (u32 i = 0; ok && i < count; ++i) {
+            const u64 dep = rd64(deps + 8ull * i);
+            if (drops && Core::TestDelay::DropDep(vtable_of(node), vtable_of(dep))) {
+                // side by side: wait only for the input's own inputs
+                const u64 deps2 = rd64(dep + 0x40);
+                const u32 count2 = rd32(dep + 0x48);
+                for (u32 k = 0; ok && k < count2 && k < 512; ++k) {
+                    ok = finished(rd64(deps2 + 8ull * k));
+                }
+                continue;
+            }
+            ok = finished(dep);
+        }
+        if (!ok) {
+            prev = node;
+            node = next;
+            continue;
+        }
+        // unlink (the engine's code: head or predecessor's next; the waiting tail at +0x60 follows)
+        if (prev == 0) {
+            wr64(m + 0x58, next);
+        } else {
+            wr64(prev + 0x90, next);
+        }
+        if (rd64(m + 0x60) == node) {
+            wr64(m + 0x60, prev);
+        }
+        // append to the ready list (head +0x68, tail +0x70)
+        wr64(node + 0x90, 0);
+        if (rd64(m + 0x70) == 0) {
+            wr64(m + 0x68, node);
+        } else {
+            wr64(rd64(m + 0x70) + 0x90, node);
+        }
+        wr64(m + 0x70, node);
+        ++moved;
+        node = next;
+    }
+    Core::TestDelay::NoteSchedPoll(moved);
+    return moved != 0 ? 1ull << 63 : 0;
+}
+
 u64 PS4_SYSV_ABI SchedPoll(u64 manager, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret, u64 caller_rsp) {
+    const bool all = manager != 0 && (Core::TestDelay::SchedAll() || Core::TestDelay::DropDepsOn());
     if (!FrameTimeline::capture_active.load(std::memory_order_relaxed) || manager == 0) {
-        return 0;
+        return all ? SchedPollAll(manager) : 0;
     }
     const auto rd32 = [](u64 address) { return *reinterpret_cast<const volatile u32*>(address); };
     const auto rd64 = [](u64 address) { return *reinterpret_cast<const volatile u64*>(address); };
@@ -7360,7 +7429,7 @@ u64 PS4_SYSV_ABI SchedPoll(u64 manager, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, 
     }
     const u64 ready = rd64(manager + 0x68);
     FrameTimeline::Record(FrameTimeline::SchedPoll, u64{waiting} | (u64{finished} << 16) | (u64{ready != 0} << 32), FrameTimeline::Now(), first);
-    return 0;
+    return all ? SchedPollAll(manager) : 0;
 }
 
 u64 PS4_SYSV_ABI SchedDispatch(u64 node, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret, u64 caller_rsp) {
@@ -13086,6 +13155,9 @@ u64 FindHandler(const std::string& name) {
     }
     if (name == "render_frame_compute_list") { // A4i
         return reinterpret_cast<u64>(&NativeRenderFrame::ComputeList);
+    }
+    if (name == "extra_frames") { // decoupling prototype: the render thread's gap after SubmitAndFlip
+        return reinterpret_cast<u64>(&NativeRenderFrame::ExtraFrames);
     }
     if (name == "render_frame_atlas") { // A4h
         return reinterpret_cast<u64>(&NativeRenderFrame::ShadowAtlas);

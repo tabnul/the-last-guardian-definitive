@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "native/native_vkb_aa.h"
+#include "native/native_vkb_postfx.h"
 #include "native/native_vkb_shader_dump.h"
 #include "native/native_framewalk.h"
 #include "native/native_debug_server.h"
@@ -26,6 +27,7 @@
 #include <chrono>
 #include <cstring>
 #include <memory>
+#include <cmath>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -319,6 +321,9 @@ std::optional<CbFormat> CbFormatOf(u32 dxgi) {
     case 64: return CbFormat{1, Sint};
     case 87: case 88: case 90: return CbFormat{10, Unorm, Swap::Alternate}; // B8G8R8A8 / B8G8R8X8 / _TYPELESS (seen)
     case 91: return CbFormat{10, Srgb, Swap::Alternate};
+    // the engine's HDR display buffer (its swap chain textures with HDR on): the view's own register words give format 9 (10:10:10:2), unorm, alternate swap
+    // (2026-12-04, garden with TLG_VKB_HDR_TEST=1): the console's A2R10G10B10 display layout (video out 0x88740000)
+    case 101: return CbFormat{9, Unorm, Swap::Alternate};
     default: return std::nullopt;
     }
 }
@@ -846,29 +851,10 @@ bool CompileStage(u64 ctx, u64 shader, u32 stage, u64 code_address, Stage& out, 
 /// Compiles the variant of the draw (mutex held)
 /// R2: can a record-mode stage's resources all be found through the global set and the row (counted by the reason it cannot)
 bool RecordEligible(const Stage& st) {
-    using BT = VkbShader::BufferType;
-    const auto refuse = [](u32 why) { c_rec_refused_by[why].fetch_add(1, std::memory_order_relaxed); return false; };
-    for (const auto& b : st.info->buffers) {
-        if (b.buffer_type == BT::Flatbuf) {
-            return refuse(0);
-        }
-        if (b.buffer_type == BT::BdaPagetable || b.buffer_type == BT::FaultBuffer) {
-            return refuse(3);
-        }
-        if (!VkbShader::Indexed::IsIndexedBufferType(b.buffer_type)) {
-            return refuse(2);
-        }
-        if (b.buffer_type == BT::Guest && b.is_written) {
-            return refuse(1);
-        }
-        if (b.buffer_type == BT::SharedMemory) {
-            return refuse(7);
-        }
-    }
-    for (const auto& image : st.info->images) {
-        if (!VkbShader::Indexed::IsIndexedImage(image) || image.mip_fallback_mode == VkbShader::MipStorageFallbackMode::DynamicIndex) {
-            return refuse(4);
-        }
+    u32 why = 0;
+    if (!RecordEligibleStage(*st.info, &why)) {
+        c_rec_refused_by[why].fetch_add(1, std::memory_order_relaxed);
+        return false;
     }
     return true;
 }
@@ -1102,15 +1088,19 @@ void Compile(u64 ctx, u64 vs, u64 ps, u64 fetch_object, const VkbVulkan::FixedSt
         }
         v.row_dwords = binding.indexed;
     }
-    if (!record) { // the warm-up builds the list's pipelines with the plain profile
+    if (!record) { // (a record-mode twin has the same key: the check counts each key once)
         Core::Vkb::PipelineWarm::Check(key, static_cast<u32>(v.depth_format), {&v.vs.runtime_in, &v.vs.start_in},
                                        v.has_ps ? Core::Vkb::PipelineWarm::StageInputs{&v.ps.runtime_in, &v.ps.start_in} : Core::Vkb::PipelineWarm::StageInputs{}); // is this pipeline among the list's converted keys
     }
+    const u64 make_t0 = Core::Vkb::ShaderStore::BuildStatsOn() ? NowNs() : 0; // TLG_SHADER_BUILD_STATS: the driver's make
     v.pipeline = std::make_unique<VkbVulkan::Vkb::GraphicsPipeline>(*instance, Core::Vkb::Device::Scheduler(), Core::Vkb::Device::DescHeap(), record ? record_profile : profile, key, vk::PipelineCache{Core::Vkb::PipelineWarm::Cache()},
                                                              std::span<const VkbShader::Info*, VkbVulkan::Vkb::MaxShaderStages>{infos},
                                                              std::span<const VkbShader::RuntimeInfo, VkbVulkan::Vkb::MaxShaderStages>{runtimes}, v.has_fetch ? &v.fetch : nullptr,
                                                              std::span<const vk::ShaderModule>{modules}, sdata, false, v.depth_format,
                                                              record ? Core::Vkb::Indexed::Layout() : vk::DescriptorSetLayout{});
+    if (make_t0 != 0) {
+        Core::Vkb::ShaderStore::NotePipeline(record, static_cast<u32>((NowNs() - make_t0) / 1000));
+    }
     if (!v.pipeline->Handle()) {
         c_fail[FailPipeline].fetch_add(1, std::memory_order_relaxed);
         c_failed.fetch_add(1, std::memory_order_relaxed);
@@ -1172,7 +1162,22 @@ struct LateImage {
     vk::ImageViewType type{};
     u16 slot{}; ///< index into Bound::images
     bool written{};
+    bool native{}; ///< Shadow resolution: the binding reads texels or asks the size
 };
+/// Shadow resolution (native_vkb_shadow_proxy.h): a binding that must see the 2048 image of a map with a bigger proxy (texel reads, size queries: the
+/// recompiler's `needs_native`, as the normal renderer's proxy_candidate); written images never have a proxy
+inline bool NeedsNative(const VkbShader::ImageResource& image) {
+    return image.needs_native && !image.is_written;
+}
+/// Shadow resolution: the screen-space transform and the pixel position of a pass into a proxy `scale` times bigger (the normal renderer's target_scale and
+/// scene_size)
+inline void ScalePush(VkbShader::PushData& push, u32 scale) {
+    if (scale > 1) {
+        const float k = static_cast<float>(scale);
+        push.xoffset *= k, push.xscale *= k, push.yoffset *= k, push.yscale *= k;
+        push.frag_scale = scale; // the pixel shader's FragCoord back in the game's pixels (as the normal renderer's scene_size in its shadow passes)
+    }
+}
 struct LateTarget {
     u64 view_id{};
     vk::Format format{};
@@ -1383,6 +1388,7 @@ bool BindStage(u64 ctx, Stage& st, vk::CommandBuffer cmd, VkbShader::PushData& p
         const auto& desc = info.buffers[i];
         // R7 (note 56): a constant buffer the engine renamed outside the frame ring gets its bytes copied now, at the draw (a D3D11 driver's per-draw version)
         const auto copy_at_draw = [&](u64 address, u64 size) {
+            Core::TestDelay::TwinRead(0, address, size); // stage 2 census: R7 copy at the draw
             const Stream::Slice slice = Stream::HostRing(size, alignment);
             std::memcpy(slice.data, reinterpret_cast<const void*>(address), size);
             push.buf_offsets[buffer_index] = 0;
@@ -1576,13 +1582,14 @@ bool BindStage(u64 ctx, Stage& st, vk::CommandBuffer cmd, VkbShader::PushData& p
                 c_skip_image.fetch_add(1, std::memory_order_relaxed);
                 return false;
             }
-            late_img->push_back({.view_id = Rd<u64>(object, 0x10), .type = st.image_types[i], .slot = static_cast<u16>(b.images.size()), .written = info.images[i].is_written});
+            late_img->push_back({.view_id = Rd<u64>(object, 0x10), .type = st.image_types[i], .slot = static_cast<u16>(b.images.size()), .written = info.images[i].is_written,
+                                 .native = NeedsNative(info.images[i])});
             b.images.push_back({{}, {}, vk::ImageLayout::eGeneral});
             continue;
         }
         vk::ImageView view{};
         vk::Image image{};
-        if (object == 0 || !Core::Vkb::ViewForCompute(Rd<u64>(object, 0x10), st.image_types[i], cmd, view, &image)) {
+        if (object == 0 || !Core::Vkb::ViewForCompute(Rd<u64>(object, 0x10), st.image_types[i], cmd, view, &image, NeedsNative(info.images[i]))) {
             c_skip_image.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
@@ -1759,10 +1766,12 @@ bool BuildRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector
                 size = Rd<u32>(object, 0x180);
                 if (address != 0 && size != 0) {
                     if (Core::Vkb::ConstantInRing(address, size, w)) {
+                        Core::TestDelay::TwinRead(3, address, size); // stage 2 census: frame-ring constants (read by the GPU in place)
                         ok = true;
                     } else if (Core::Vkb::R7NoCopy()) { // bound / bisect (TLG_VKB_R7_NO_CB_COPY=1): in place, not copied
                         ok = Core::Vkb::FindBuffer(address, size, w);
                     } else if (size <= 65536) { // R7: copied at the draw (a D3D11 driver's per-draw version)
+                        Core::TestDelay::TwinRead(1, address, size); // stage 2 census: BuildRow copy
                         const Stream::Slice slice = RowSlice(size);
                         std::memcpy(slice.data, reinterpret_cast<const void*>(address), size);
                         w.buffer = slice.buffer, w.offset = slice.offset, w.device = false;
@@ -1782,6 +1791,9 @@ bool BuildRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector
                 const u64 memory = buffer != 0 ? Rd<u64>(buffer, 0x30) : 0;
                 address = memory + offset;
                 ok = bytes != 0 && (Core::Vkb::BufferInRing(address, size, w) || (Core::Vkb::BufferOfObject(buffer, offset, size, w) && w.device));
+                if (ok) {
+                    Core::TestDelay::TwinRead(w.device ? 6 : 5, address, size); // stage 2 census: buffer view (ring / device copy of guest memory)
+                }
             }
         } else if (src.cls == Source::Class::ProgramConstant && src.size != 0) {
             address = src.address, size = src.size;
@@ -1802,7 +1814,10 @@ bool BuildRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector
     for (u32 i = 0; i < st.images.size(); ++i) {
         const Source& src = st.images[i];
         const u64 object = src.cls == Source::Class::Slot && src.kind == 1 ? SlotObject(ctx, st.index, 1, src.slot) : 0;
-        const u64 image_key = memo_serial != 0 && object != 0 ? (object * 0x9e3779b97f4a7c15ull) ^ (u64{static_cast<u32>(st.image_types[i])} << 48) ^ (u64{info.images[i].array_key} << 56) ^ 2 : 0;
+        const bool native = NeedsNative(info.images[i]);
+        const u64 image_key = memo_serial != 0 && object != 0 ? (object * 0x9e3779b97f4a7c15ull) ^ (u64{static_cast<u32>(st.image_types[i])} << 48) ^ (u64{info.images[i].array_key} << 56) ^
+                                                                    (native ? 6 : 2)
+                                                              : 0;
         if (image_key != 0) {
             if (const RowMemoEntry* e = MemoFind(image_key, memo_serial)) {
                 c_row_memo_hits.fetch_add(1, std::memory_order_relaxed);
@@ -1812,7 +1827,7 @@ bool BuildRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector
         }
         vk::ImageView view{};
         vk::Image image{};
-        if (object == 0 || !Core::Vkb::ViewForCompute(Rd<u64>(object, 0x10), st.image_types[i], vk::CommandBuffer{}, view, &image)) {
+        if (object == 0 || !Core::Vkb::ViewForCompute(Rd<u64>(object, 0x10), st.image_types[i], vk::CommandBuffer{}, view, &image, native)) {
             return false;
         }
         row[at++] = Core::Vkb::Indexed::ImageSlot(info.images[i].array_key, view);
@@ -1973,6 +1988,8 @@ struct TargetMemo {
     bool depth_has_stencil{};
     u32 width{}, height{}, layers{};
     boost::container::small_vector<Stream::Use, 9> uses;
+    Core::Vkb::ShadowProxy::Proxy* proxy{}; ///< Shadow resolution (Stream::Pass)
+    u32 scale{1};
 };
 bool TimesOn() { static const bool on = [] { const char* e = std::getenv("TLG_VKB_TIMES"); return e != nullptr && e[0] == '1'; }(); return on || (t_depth_pass && DepthCensusOn()); } // note 109 census: the cascade draws timed alone ///< note 45: these timers only with TLG_VKB_TIMES=1
 bool BatchOn();
@@ -2033,6 +2050,10 @@ bool AaDrawJitter(u64 ctx, const Variant& v, const VkbVulkan::FixedState& fixed,
 }
 
 void Record(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u64 a1, u64 a2, u64 a3) {
+    Core::TestDelay::XtickTag(v.ps.info != nullptr ? v.ps.info->pgm_hash : 0); // stage 2 cross-tick probe
+    if (Core::TestDelay::TwinCensusOn()) [[unlikely]] { // stage 2 census per pass
+        Core::TestDelay::TwinPass(Rd<u64>(ctx, CtxDepthStencilView), Rd<u64>(ctx, CtxRenderTargets));
+    }
     if (Core::Vkb::FillReadersOn() || Core::Vkb::R3dTraceSize() != 0) {
         Core::Vkb::CensusTag((v.has_ps && v.ps.info ? v.ps.info->pgm_hash : 0x10000000000ull) | (v.vs.info ? u64{v.vs.info->pgm_hash} << 32 : 0)); // note 49 census: a draw, its pixel shader (debug R3d trace: vertex shader above)
     }
@@ -2167,7 +2188,9 @@ void Record(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u
         pass.depth_has_stencil = t_targets.depth_has_stencil;
         attachment_uses = t_targets.uses;
         width = t_targets.width, height = t_targets.height, layers = t_targets.layers;
+        pass.proxy = t_targets.proxy, pass.scale = t_targets.scale;
     }
+    bool any_color = false; // Shadow resolution: a depth-only pass may draw into a map's bigger proxy
     for (u32 cb = 0; !late_images && !targets_reused && cb < pass.color_count; ++cb) {
         if ((v.key.mrt_mask & (1u << cb)) == 0 || v.color_formats[cb] == vk::Format::eUndefined || views[cb] == 0) {
             continue;
@@ -2196,15 +2219,17 @@ void Record(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u
         pass.colors[cb] = a.view;
         attachment_uses.push_back(Stream::ImageUse(a.image, true));
         width = std::min(width, a.extent.width), height = std::min(height, a.extent.height), layers = std::min(layers, a.layers);
+        any_color = true;
     }
     if (!late_images && !targets_reused && v.key.z_format != Core::NativeTarget::DepthTarget::ZFormat::Invalid) {
         const u64 dsv = Rd<u64>(ctx, CtxDepthStencilView);
         Core::Vkb::Attachment a;
-        if (dsv == 0 || !Core::Vkb::AttachmentFor(Rd<u64>(dsv, 0x10), vk::Format::eUndefined, cmd, a)) {
+        if (dsv == 0 || !Core::Vkb::AttachmentFor(Rd<u64>(dsv, 0x10), vk::Format::eUndefined, cmd, a, !any_color)) {
             c_skip_depth.fetch_add(1, std::memory_order_relaxed);
             return;
         }
         pass.depth = a.view;
+        pass.proxy = a.proxy, pass.scale = a.scale;
         attachment_uses.push_back(Stream::ImageUse(a.image, true));
         pass.depth_has_stencil = a.has_stencil && v.key.stencil_format != Core::NativeTarget::DepthTarget::StencilFormat::Invalid;
         width = std::min(width, a.extent.width), height = std::min(height, a.extent.height), layers = std::min(layers, a.layers);
@@ -2226,6 +2251,7 @@ void Record(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u
         t_targets.depth_has_stencil = pass.depth_has_stencil;
         t_targets.uses = attachment_uses;
         t_targets.width = width, t_targets.height = height, t_targets.layers = layers;
+        t_targets.proxy = pass.proxy, t_targets.scale = pass.scale;
     }
     phase(0);
     // the resources of both stages, pixel first (the pipeline layout's order)
@@ -2234,6 +2260,7 @@ void Record(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u
     push.xscale = fixed.transform.x_scale;
     push.yoffset = fixed.transform.y_offset;
     push.yscale = fixed.transform.y_scale;
+    ScalePush(push, pass.scale); // Shadow resolution: screen-space positions of a pass into a bigger proxy (the normal renderer's target_scale)
     Bound& b = job->b;
     Ranges& ranges = job->ranges;
     u32 buffer_index = 0;
@@ -2727,7 +2754,7 @@ bool DrawJob::ResolveLate() {
     for (const LateImage& li : late_images) {
         vk::ImageView view{};
         vk::Image image{};
-        if (!Core::Vkb::ViewForCompute(li.view_id, li.type, vk::CommandBuffer{}, view, &image)) {
+        if (!Core::Vkb::ViewForCompute(li.view_id, li.type, vk::CommandBuffer{}, view, &image, li.native)) {
             c_skip_image.fetch_add(1, std::memory_order_relaxed);
             c_late_failed.fetch_add(1, std::memory_order_relaxed);
             return false;
@@ -2776,12 +2803,25 @@ void SendDynamicState(vk::CommandBuffer cmd, const VkbVulkan::FixedState& fixed,
             viewport.y = 0.f;
             viewport.width = float(std::min<u32>(instance->GetMaxViewportWidth(), 16384));
             viewport.height = float(std::min<u32>(instance->GetMaxViewportHeight(), 16384));
-        } else if (jittered) { // F1c: the frame's sub-pixel offset, in pixels (their viewport jitter)
-            viewport.x += jitter[0];
-            viewport.y += jitter[1];
+        } else {
+            if (pass.scale > 1) { // Shadow resolution: a pass into a bigger proxy (the normal renderer's target_scale, before the jitter)
+                const float k = static_cast<float>(pass.scale);
+                viewport.x *= k, viewport.y *= k, viewport.width *= k, viewport.height *= k;
+            }
+            if (jittered) { // F1c: the frame's sub-pixel offset, in pixels (their viewport jitter)
+                viewport.x += jitter[0];
+                viewport.y += jitter[1];
+            }
         }
         viewports.push_back(viewport);
-        scissors.push_back(fixed.scissors[i]);
+        vk::Rect2D scissor = fixed.scissors[i];
+        if (pass.scale > 1) { // (rounded as the normal renderer rounds its scaled scissor)
+            const auto scaled = [k = static_cast<float>(pass.scale)](s32 x) { return static_cast<s32>(std::lround(static_cast<float>(x) * k)); };
+            const s32 x0 = scaled(scissor.offset.x), y0 = scaled(scissor.offset.y);
+            const s32 x1 = scaled(scissor.offset.x + static_cast<s32>(scissor.extent.width)), y1 = scaled(scissor.offset.y + static_cast<s32>(scissor.extent.height));
+            scissor = vk::Rect2D{{x0, y0}, {static_cast<u32>(std::max(x1 - x0, 0)), static_cast<u32>(std::max(y1 - y0, 0))}};
+        }
+        scissors.push_back(scissor);
     }
     cmd.setViewportWithCount(viewports);
     cmd.setScissorWithCount(scissors);
@@ -3034,7 +3074,11 @@ bool FastRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector<
                 return false;
             }
             Core::Vkb::BufferWindow w;
-            if (!Core::Vkb::ConstantInRing(address, size, w)) {
+            const bool in_ring = Core::Vkb::ConstantInRing(address, size, w);
+            if (in_ring) {
+                Core::TestDelay::TwinRead(3, address, size); // stage 2 census: frame-ring constants (FastRow)
+            }
+            if (!in_ring) {
                 if (size > 65536) {
                     return false;
                 }
@@ -3052,6 +3096,7 @@ bool FastRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector<
                     row[at++] = ~0u, row[at++] = ~0u, row[at++] = ~0u;
                     continue;
                 }
+                Core::TestDelay::TwinRead(2, address, size); // stage 2 census: FastRow copy
                 const Stream::Slice slice = RowSlice(size);
                 std::memcpy(slice.data, reinterpret_cast<const void*>(address), size);
                 w.buffer = slice.buffer, w.offset = slice.offset, w.device = false;
@@ -3137,6 +3182,7 @@ bool FastRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector<
             }
             if (Core::Vkb::BufferInRing(memory + offset, size, w)) { // ring data moves every submission: by arithmetic, not kept
                 ++f.ring;
+                Core::TestDelay::TwinRead(5, memory + offset, size); // stage 2 census: buffer view in the ring (FastRow)
                 if (!w.buffer || (w.offset & 3) != 0) {
                     return false;
                 }
@@ -3154,6 +3200,7 @@ bool FastRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector<
                 return false;
             }
             e = {id, object, buffer, memory, gen, epoch, w.buffer, slot, static_cast<u32>(w.offset), static_cast<u32>(size), w.offset, size, 0, true};
+            Core::TestDelay::TwinRead(6, memory + offset, size); // stage 2 census: buffer view, device copy (FastRow miss; hits are not re-read)
         }
         row[at++] = e.slot;
         row[at++] = e.offset;
@@ -3169,7 +3216,7 @@ bool FastRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector<
         if (object == 0) {
             return false;
         }
-        const u32 want = static_cast<u32>(st.image_types[i]);
+        const u32 want = static_cast<u32>(st.image_types[i]) | (NeedsNative(info.images[i]) ? 0x80u : 0u); // (Shadow resolution: a texel read is another answer)
         const u32 key = info.images[i].array_key;
         const bool written = info.images[i].is_written;
         const bool by_pointer = RowByPointer();
@@ -3185,7 +3232,7 @@ bool FastRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector<
             const u64 id = Rd<u64>(object, 0x10);
             vk::ImageView view{};
             vk::Image image{};
-            if (!Core::Vkb::ViewForCompute(id, st.image_types[i], vk::CommandBuffer{}, view, &image)) {
+            if (!Core::Vkb::ViewForCompute(id, st.image_types[i], vk::CommandBuffer{}, view, &image, NeedsNative(info.images[i]))) {
                 return false;
             }
             const u32 slot = Core::Vkb::Indexed::ImageSlot(key, view);
@@ -3287,6 +3334,10 @@ inline void BatchCutIfFull() {
     }
 }
 bool LeanAppend(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u64 a1, u64 a2, u64 a3) {
+    Core::TestDelay::XtickTag(v.ps.info != nullptr ? v.ps.info->pgm_hash : 0); // stage 2 cross-tick probe
+    if (Core::TestDelay::TwinCensusOn()) [[unlikely]] { // stage 2 census per pass
+        Core::TestDelay::TwinPass(Rd<u64>(ctx, CtxDepthStencilView), Rd<u64>(ctx, CtxRenderTargets));
+    }
     // issue 134: with AA on, the lean path takes the job path's jitter decision (AaDrawJitter, same game order); before, AA sent every draw down the job path (DLAA
     // and FSR 3.1 condor 112 fps against 120 with AA off, the GPU half idle). The motion pass and SMAA stay on the job path (their recording-time notes).
     // TLG_VKB_AA_LEAN=0: the old rule (no lean draws with AA on)
@@ -3296,6 +3347,14 @@ bool LeanAppend(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kin
         return false;
     }
     if (aa && (!aa_lean || (v.has_ps && v.ps.info && v.ps.info->pgm_hash == Core::Vkb::Aa::MotionPassPs) || (v.vs.info && v.vs.info->pgm_hash == Core::Vkb::Aa::SmaaVs))) {
+        return false;
+    }
+    if (v.has_ps && v.ps.info && v.ps.info->pgm_hash == Core::Vkb::Aa::UpscalePs && Core::Vkb::Aa::UpscaleSession()) [[unlikely]] {
+        return false; // issue 188: the game's enlarge pass goes through DrawJob::Run, where the AA may upscale in its place
+    }
+    // issue 188: the game's SMAA edge weights always take the job path, where ClearGameSmaa decides (with the anti-aliasing row's Off the weights are
+    // cleared while our AA is off too); TLG_VKB_SMAA_ROW_OFF=0: the old rule (only with AA on)
+    if (v.vs.info && v.vs.info->pgm_hash == Core::Vkb::Aa::SmaaVs && Core::Vkb::Aa::SmaaRowOffSwitch()) {
         return false;
     }
     const u64 serial = t_batch->serial;
@@ -3321,6 +3380,7 @@ bool LeanAppend(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kin
     d.push.xscale = fixed.transform.x_scale;
     d.push.yoffset = fixed.transform.y_offset;
     d.push.yscale = fixed.transform.y_scale;
+    ScalePush(d.push, t_batch->pass.scale); // Shadow resolution (the batch's pass)
     d.ps_hash = v.has_ps && v.ps.info ? v.ps.info->pgm_hash : 0ull;
     d.color_format0 = static_cast<u32>(v.color_formats[0]);
     d.instances = std::max(Rd<u32>(ctx, 0x4724), 1u);
@@ -3484,7 +3544,8 @@ bool BatchOn() {
 }
 /// The draw job of a record-mode indexed draw joins the open batch (false: it goes alone)
 bool JoinBatch(DrawJob& job) {
-    if ((job.kind != 0 && (job.kind != 2 || !job.args_buffer)) || !job.dump_views.empty() || job.debug_id != 0 || job.vs_hash == Core::Vkb::Aa::SmaaVs || !job.index_buffer) {
+    if ((job.kind != 0 && (job.kind != 2 || !job.args_buffer)) || !job.dump_views.empty() || job.debug_id != 0 || job.vs_hash == Core::Vkb::Aa::SmaaVs || !job.index_buffer ||
+        (job.ps_hash == Core::Vkb::Aa::UpscalePs && Core::Vkb::Aa::UpscaleSession())) {
         return false;
     }
     if (t_batch && !(t_batch->pass == job.pass)) {
@@ -3556,6 +3617,28 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
         }
         Core::Vkb::Aa::NoteMotionPass(std::span<const vk::Image>{images.data(), images.size()}, pass.color_count, pass.depth ? true : false);
     }
+    if (ps_hash == Core::Vkb::Aa::UpscalePs && pass.color_count == 1 && !attachment_uses.empty() && Core::Vkb::Aa::UpscaleSession()) [[unlikely]] {
+        // issue 188: the game's enlarge pass (render size -> output); its input is the one image it reads. The chosen AA may upscale into its target instead
+        // (their OnEngineDraw / RunEngineUpscale: the draw is then not made)
+        // the images the draw reads (its target aside): the plain enlargement reads exactly one; with more, no input is handed over and RunUpscale counts
+        // the draw as unusable (the game's pass draws)
+        u64 input = 0;
+        u32 inputs = 0;
+        for (const Stream::Use& u : uses) {
+            vk::Format f{};
+            u32 iw = 0, ih = 0;
+            bool is_depth = false;
+            if (!u.write && u.handle != attachment_uses[0].handle && u.handle != input &&
+                Core::Vkb::ImageFacts(vk::Image{reinterpret_cast<VkImage>(u.handle)}, f, iw, ih, is_depth)) {
+                input = u.handle;
+                ++inputs;
+            }
+        }
+        const vk::Image read{reinterpret_cast<VkImage>(inputs == 1 ? input : 0)};
+        if (Core::Vkb::Aa::RunUpscale(cmd, read, vk::Image{reinterpret_cast<VkImage>(attachment_uses[0].handle)})) {
+            return;
+        }
+    }
     if (Stream::UsePass(cmd, pass, std::span<const Stream::Use>{attachment_uses.data(), attachment_uses.size()})) {
         c_new_passes.fetch_add(1, std::memory_order_relaxed);
     }
@@ -3620,7 +3703,7 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
     t_state_cmd = static_cast<VkCommandBuffer>(cmd);
     // note 60: the dynamic state comes from the interned fixed state, the pass's depth / stencil / colour count and the write masks (the two note 41 test switches
     // aside): when all of them equal the previous draw's in this recording, nothing is sent
-    const u64 pass_key = (pass.depth ? 1ull : 0ull) | (pass.depth_has_stencil ? 2ull : 0ull) | static_cast<u64>(pass.color_count) << 2; // (the note 41 test switches need TLG_VKB_ALL_STATE=1)
+    const u64 pass_key = (pass.depth ? 1ull : 0ull) | (pass.depth_has_stencil ? 2ull : 0ull) | static_cast<u64>(pass.color_count) << 2 | static_cast<u64>(pass.scale) << 8; // (the note 41 test switches need TLG_VKB_ALL_STATE=1)
     const bool same_state = state.fixed == fixed_state && state.pass_key == pass_key && state.masks == masks && state.jittered == jittered && state.jitter == jitter;
     const bool send_state = state_once ? first_in_cmd : (!same_state || !Stream::StampsLean());
     state.fixed = fixed_state, state.pass_key = pass_key, state.masks = masks, state.jittered = jittered, state.jitter = jitter;
@@ -3643,8 +3726,8 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
     }
     static const bool no_draw = [] { const char* e = std::getenv("TLG_VKB_NO_DRAW"); return e != nullptr && *e == '1'; }(); // kill experiment: everything but the draw
     if (no_draw) {
-    } else if (vs_hash == Core::Vkb::Aa::SmaaVs && Core::Vkb::Aa::Running()) [[unlikely]] {
-        // F1: the native AA replaces the game's SMAA: its edge weights are cleared instead of drawn (their SkipGameSmaa)
+    } else if (vs_hash == Core::Vkb::Aa::SmaaVs && Core::Vkb::Aa::ClearGameSmaa()) [[unlikely]] {
+        // F1: the native AA replaces the game's SMAA, and the anti-aliasing row's Off has none: its edge weights are cleared instead of drawn (their SkipGameSmaa)
         const vk::ClearAttachment clear{vk::ImageAspectFlagBits::eColor, 0, vk::ClearColorValue{std::array{0.0f, 0.0f, 0.0f, 0.0f}}};
         cmd.clearAttachments(clear, vk::ClearRect{vk::Rect2D{{0, 0}, pass.extent}, 0, 1});
     } else if (kind == 0) {
@@ -3733,6 +3816,9 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
 
 } // namespace
 
+bool ShadowProxyAllowed() {
+    return !LateImagesOn();
+}
 
 /// GPU-driven research census (debug, TLG_VKB_GD_CENSUS=1, every draw): (1) could the draw's shaders take resources from a GPU-written row (the record-mode rules),
 /// by the first reason they cannot; (2) what its resources are (constant buffers in the frame ring / copied at the draw, views, samplers, fixed-function vertex
@@ -4392,6 +4478,7 @@ nlohmann::json Report() {
             {"variant_find_us_mean", draws ? static_cast<double>(c_variant_find_ns.load()) / 1e3 / static_cast<double>(draws) : 0.0},
             {"lookups", Core::Vkb::LookupReport()},
             {"aa", Core::Vkb::Aa::Report()},
+            {"postfx", Core::Vkb::PostFx::Report()},
             {"reads_out_of_branch", ReadsOutOfBranchReport()},
             {"leaf_ao", LeafAoReport()},
             {"recorder_job_us_mean", c_job_n.load() ? static_cast<double>(c_job_ns.load()) / 1e3 / static_cast<double>(c_job_n.load()) : 0.0},
@@ -4405,4 +4492,45 @@ nlohmann::json Report() {
                          {"index_buffer", c_skip_index.load()}, {"indirect", c_skip_indirect.load()}}}};
 }
 
+bool RecordEligibleStage(const VkbShader::Info& info, u32* why) {
+    using BT = VkbShader::BufferType;
+    const auto refuse = [why](u32 reason) {
+        if (why != nullptr) {
+            *why = reason;
+        }
+        return false;
+    };
+    for (const auto& b : info.buffers) {
+        if (b.buffer_type == BT::Flatbuf) {
+            return refuse(0);
+        }
+        if (b.buffer_type == BT::BdaPagetable || b.buffer_type == BT::FaultBuffer) {
+            return refuse(3);
+        }
+        if (!VkbShader::Indexed::IsIndexedBufferType(b.buffer_type)) {
+            return refuse(2);
+        }
+        if (b.buffer_type == BT::Guest && b.is_written) {
+            return refuse(1);
+        }
+        if (b.buffer_type == BT::SharedMemory) {
+            return refuse(7);
+        }
+    }
+    for (const auto& image : info.images) {
+        if (!VkbShader::Indexed::IsIndexedImage(image) || image.mip_fallback_mode == VkbShader::MipStorageFallbackMode::DynamicIndex) {
+            return refuse(4);
+        }
+    }
+    return true;
+}
+
 } // namespace Core::Vkb::Graphics
+
+namespace Core::Vkb::ShadowProxy {
+/// A copy by the shader path bound its own pipeline and set: the recording thread's draw state cache sends everything again
+void ForgetDrawState() {
+    Graphics::t_draw_state = {};
+    Graphics::t_global_cmd = {};
+}
+} // namespace Core::Vkb::ShadowProxy

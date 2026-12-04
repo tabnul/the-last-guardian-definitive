@@ -11,6 +11,7 @@ broke their home screen when the Latest release was a newer plain vX.Y.Z; they i
 suffix, so releases carry '-release' from now on. Keep that suffix while those builds are around.
 """
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -99,7 +100,12 @@ def release_tag_ok(tag):
 
 
 def check(port_dir, timeout=5):
-    """(tag, url) when a newer release exists for this release build; else None. Never raises."""
+    """(tag, url) when a newer release exists for this release build; else None. Never raises.
+    Under RecompLauncher (RECOMPLAUNCHER=1) there is no check: that launcher does the updates and
+    asks every game to stay quiet about them. (Not imported from userdata: CI runs this file with
+    python -I, which leaves its folder off the import path.)"""
+    if os.environ.get('RECOMPLAUNCHER') == '1':
+        return None
     try:
         current = own_version(port_dir)
         if not parse(current):

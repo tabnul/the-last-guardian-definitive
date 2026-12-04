@@ -34,6 +34,8 @@
 /// Old path (2026-11-27, api-contract.md K2 step 7): TLG_LEGACY_ANIM_QUERY_WAIT=1 = K2 fix A (the query recording waits for the soldiers' jobs); the default puts
 /// every readback-group producer on the engine's own query lock list (LockList, native_draw.cpp), same order, no wait.
 /// The state before is kept in branch 4090.
+/// Old path (2026-12-02, cpu-census-2026-12-02.md): TLG_LEGACY_GC_BUDGET=1 gives the Lua GC the engine's per-frame budget (sized for 30 fps: ~2.1 ms every frame in
+/// Unlocked); the default scales it by the real frame time (the same per second as at 30; equal to gc_budget_120 at 120).
 /// Old path (2026-11-27, research section 15 / K2 step 7): TLG_LEGACY_WORKER_WAITRENDER=1 lets engine worker 1 wait for the render thread before every job (a PS4 core
 /// share); the default returns at once (mid hook WaitRenderChain).
 /// Open backend switch (2026-11-27, issue 130, api-contract.md W5): TLG_LEGACY_MOVER_IN_STREAM=1 puts the heap mover's copies into the stream where it runs (behind an
@@ -51,6 +53,7 @@
 ///   TLG_BARRIER_GUARD=0        the barrier query on every read binding (67-69)
 ///   TLG_DROP_DIRTY_APPLIES=0   the light and slot writes' dirty-set work (81-82)
 ///   TLG_HOOK_OWNED=0           the light and slot writes announced and applied on the raster thread, one batch entry per write (90-94)
+///   TLG_VKB_AA_PASS_FRAME=0    AA jitter: a pass worker reads the render thread's live jitter state and one shared mesh set (crash in Aa::OnCombineQueued)
 ///   TLG_HOOK_OWNED_RECORDING=0 the three BeginRecording buffers announced whole and applied on the raster thread every frame (129-131)
 ///   TLG_INSTANCE_SCRATCH=0     the instance uploader's double buffer (CPU scratch, no GPU reader) applied on the raster thread at every group bind (132-135)
 ///   TLG_VIEW_TABLE=0           every image binding found by its T# words (set memo key, lookup cache, B3, FindImage) instead of by the engine view id (95-99)
@@ -113,6 +116,8 @@
 ///   TLG_CROSS_WAIT=0           the asynchronous stream waits for every graphics submission before its entry instead of the graphics ticks its accesses need (note 189)
 ///   TLG_ASC_LANE=0             queue 1 operations run in push order behind the graphics ones instead of in the compute lane (note 188)
 ///   TLG_COMPACT_TAKE=0         a hook-planned draw is taken with its whole record (binding list copy, register grouping, inputs hash) instead of its header and user data (note 186)
+///   TLG_VKB_SPLICE_AHEAD=0     the resolver waits at a worker pass's placeholder until the pass is made, instead of a runner thread taking it (2026-12-02, parallel-passes-research.md)
+///   TLG_VKB_PAR_GSPLIT=0       a G-buffer worker pass stays whole on one worker instead of two chunks (2026-12-02)
 ///   TLG_LEGACY_FILL_DOUBLING=1 our pattern fill copies the pattern once and doubles it (about 20 barriers, 2 ms a frame) instead of one dispatch of fill_pattern.comp (note 30)
 /// Old path (2026-12-03, issue 188): TLG_LEGACY_ENGINE_CALL_ARGS=1 calls three game functions from the native particle and animation code without arguments they
 /// read (the particle node hook's matrix without the scale, the rotation and colour key blends without the second key), as the author's code did.

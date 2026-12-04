@@ -54,6 +54,8 @@ class BackendAaEnvTests(unittest.TestCase):
                 self.assertEqual(tlg_run.backend_aa_env({}, ini).get('TLG_VKB_AA'), aa)
 
     def test_frame_generation_needs_an_aa(self):
+        os.environ['TLG_VKB_FG_LIVE'] = '0'   # the old rule: the row reaches the engine as TLG_VKB_FG
+        self.addCleanup(os.environ.pop, 'TLG_VKB_FG_LIVE', None)
         env = tlg_run.backend_aa_env({}, {'aa_row': '1', 'upscaler': 'off', 'frame_generation': '1'})
         self.assertEqual(env, {'TLG_VKB_AA': 'dlaa', 'TLG_VKB_FG': 'dlss'})
         # TAA with frame generation: the engine has no TAA, it says so and runs FSR 3.1 (frame generation makes its own inputs)
@@ -61,13 +63,24 @@ class BackendAaEnvTests(unittest.TestCase):
         self.assertEqual(env, {'TLG_VKB_AA': 'taa', 'TLG_VKB_FG': 'dlss'})
 
     def test_fsr_frame_generation(self):
-        # the row's 2 = FSR frame generation, on top of the chosen AA
+        # the row's 2 = FSR frame generation, on top of the chosen AA (TLG_VKB_FG_LIVE=0: the old rule)
+        os.environ['TLG_VKB_FG_LIVE'] = '0'
+        self.addCleanup(os.environ.pop, 'TLG_VKB_FG_LIVE', None)
         env = tlg_run.backend_aa_env({}, {'aa_row': '1', 'upscaler': 'fsr4', 'frame_generation': '2'})
         self.assertEqual(env, {'TLG_VKB_AA': 'fsr4', 'TLG_VKB_FG': 'fsr'})
         env = tlg_run.backend_aa_env({'frame_rate': '30'}, {'aa_row': '1', 'upscaler': 'fsr4', 'frame_generation': '2'})
         self.assertEqual(env, {'TLG_VKB_AA': 'fsr4'})
         env = tlg_run.backend_aa_env({'frame_rate': '30'}, {'aa_row': '1', 'upscaler': 'off', 'frame_generation': '1'})
         self.assertEqual(env, {'TLG_VKB_AA': 'off'})
+
+    def test_frame_generation_live(self):
+        # issue 188: the engine follows the in-game row itself (live, as the normal renderer); TLG_VKB_FG is not passed, it would fix the choice.
+        # Frame generation still needs an AA's inputs, so an AA Off start with frame generation on runs DLAA (FSR 3.1 without DLSS) as before
+        os.environ.pop('TLG_VKB_FG_LIVE', None)
+        env = tlg_run.backend_aa_env({}, {'aa_row': '1', 'upscaler': 'fsr4', 'frame_generation': '2'})
+        self.assertEqual(env, {'TLG_VKB_AA': 'fsr4'})
+        env = tlg_run.backend_aa_env({}, {'aa_row': '1', 'upscaler': 'off', 'frame_generation': '2'})
+        self.assertEqual(env, {'TLG_VKB_AA': 'dlaa'})
 
     def test_switch_keeps_the_old_table(self):
         os.environ['TLG_VKB_AA_CHOICE'] = '0'

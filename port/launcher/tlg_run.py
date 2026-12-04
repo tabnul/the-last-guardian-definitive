@@ -68,9 +68,9 @@ LANGUAGES_BY_TITLE = {'CUSA03627': LANGUAGES_US, 'CUSA03745': LANGUAGES_EU,
                       'CUSA04943': LANGUAGES_ASIA}
 DEFAULT_LANGUAGE_BY_TITLE = {'CUSA03627': 'es_LA', 'CUSA03745': 'es_ES',
                              'CUSA04936': 'ko', 'CUSA04937': 'zh_TW', 'CUSA04943': 'zh_CN'}
-# Discs added on a player's request but never run here: the language table and default are a
-# guess (Asia disc, Traditional Chinese assumed). check_game shows a warning until a log confirms.
-UNTESTED_TITLES = {'CUSA04937'}
+# Discs added on a player's request but never run here: check_game shows a warning until a log
+# confirms. Empty since 2026-12-04 (the Asia disc CUSA04937 counts as supported, user decision).
+UNTESTED_TITLES = set()
 
 
 def game_languages(game_dir=''):
@@ -271,12 +271,19 @@ THEIR_RENDERER_ENV = frozenset((
 ))
 
 
+def ini_renderer():
+    """The renderer line of tlg.ini (the game's settings file, kept by the game's own Save): 'vulkan', 'default', or '' when the
+    file has none (issue 188, owner 12-03: the engine choice is also readable from tlg.ini, so any launcher can pick it there)."""
+    return read_ini(user_dir() / 'tlg.ini').get('renderer', '')
+
+
 def backend_on(settings):
-    """The engine-to-Vulkan backend is the renderer: picked in the launcher, or TLG_VKB=1 set outside it."""
+    """The engine-to-Vulkan backend is the renderer: TLG_VKB set outside the launcher (wins, both ways), else picked in the launcher, or
+    renderer=vulkan in tlg.ini. Either of the two picks it; a file without the line changes nothing (the behaviour before)."""
     explicit = os.environ.get('TLG_VKB')
     if explicit is not None and explicit != '':
         return explicit != '0'
-    return settings.get('renderer', 'default') == 'vulkan'
+    return settings.get('renderer', 'default') == 'vulkan' or ini_renderer() == 'vulkan'
 
 
 def tall_ui(settings):
@@ -287,6 +294,14 @@ def tall_ui(settings):
     return backend_on(settings) and os.environ.get('TLG_VKB_UI_CANVAS', '1') != '0'
 
 
+def hint_edge(settings):
+    """Frames wider than 16:9 (21:9): the game anchors its hint boxes to the right edge of the wider UI canvas
+    (tlg_patches.py --hint-edge). Only for the engine-to-Vulkan backend; the normal renderer moves right-hand
+    interface pieces to the edge at the draw itself (it would move them twice).
+    Switch TLG_VKB_UI_HINT_EDGE=0: the old behaviour (hint boxes where a 1920-wide layout puts them)."""
+    return backend_on(settings) and os.environ.get('TLG_VKB_UI_HINT_EDGE', '1') != '0'
+
+
 def tall_ui_canvas(line):
     """'1920xH' from the resolution patch's line of a taller UI canvas (--tall-ui), else None
     ('Resolution patch UI: ... canvas 1920x1080 -> 1920xH (bytes)'; the wider canvas does not count)."""
@@ -295,10 +310,10 @@ def tall_ui_canvas(line):
     return line.split()[-2]
 
 
-# Picking the engine-to-Vulkan backend in the launcher sets these (the owner's settings for it, 2026-11-16; unlocked since
-# 2026-11-21: the real-time game step makes it smooth): 4K, unlocked FPS and the boot logos skipped.
-# Each can be changed afterwards; picking the backend again sets them again.
-BACKEND_DEFAULTS = {'resolution': '3840x2160', 'frame_rate': 'unlocked', 'skip_logos': True}
+# Picking the engine-to-Vulkan backend in the launcher sets these: the boot logos skipped (the owner's test settings of 2026-11-16).
+# It no longer sets 4K and unlocked FPS (owner 2026-12-03, issue 188): the player's resolution and frame rate stay as they were.
+# It can be changed afterwards; picking the backend again sets it again.
+BACKEND_DEFAULTS = {'skip_logos': True}
 
 
 def their_renderer_flag(name):
@@ -345,6 +360,9 @@ DEFAULT_SETTINGS = {
     'pad_map': {},                 # PS4 button -> SDL gamepad button name(s); TLG_PAD_MAP
     'close_on_play': True,         # Qt launcher: close about 2 s after the game starts
     'reopen_launcher': True,       # ... and open again when the game exits
+    # RecompLauncher's settings page (packaging/recomplauncher.json): 'game' starts the game at once,
+    # 'launcher' opens this launcher's window first (all its pages). Read only under RECOMPLAUNCHER=1.
+    'recomp_start': 'launcher',
 }
 FRAME_RATES = ['30', '60', '120', 'unlocked']
 # 16:9, then ultrawide 21:9 and super ultrawide 32:9 (Hor+ and a widened UI). 32:9 is
@@ -410,6 +428,11 @@ def read_ini(path):
 
 
 def config_path():
+    # RecompLauncher (RECOMPLAUNCHER=1): beside tlg.ini in the user folder inside the install, the
+    # only place that launcher lets a game write; its settings page edits this file
+    # (packaging/recomplauncher.json). Every other start keeps the per-user file.
+    if userdata.external_launcher():
+        return user_dir() / 'settings.json'
     base = Path(os.environ.get('APPDATA') or os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
     return base / 'tlg-launcher' / 'settings.json'
 
@@ -788,8 +811,10 @@ def prepare(settings, log=print):
     # The Quality row (tlg.ini): the render size below (DLSS / FSR upscale) or above (supersampling,
     # experimental, with the GPU heap above 4 GiB) the output size.
     render = render_resolution(resolution(settings), quality_preset(read_ini(user_dir() / 'tlg.ini')))
-    if backend_on(settings):
-        render = None   # the backend has no upscaler yet: the game renders at the output size (M3 (7))
+    if backend_on(settings) and os.environ.get('TLG_VKB_UPSCALE') == '0':
+        # Issue 188: the backend upscales too (native_vkb_aa.h UpscalePs: DLSS / FSR in place of the game's enlarge pass, else the game's own
+        # pass). Switch TLG_VKB_UPSCALE=0: the old way, the game renders at the output size under the backend.
+        render = None
     scripts = PORT_DIR / 'scripts'
     modules = ['libc.prx', 'libSceFios2.prx']
     ngs2 = ngs2_module(settings)
@@ -804,6 +829,7 @@ def prepare(settings, log=print):
          *(['--render-resolution', render] if render else []),
          *(['--skip-logos'] if settings.get('skip_logos') else []),
          *(['--tall-ui'] if tall_ui(settings) else []),
+         *(['--hint-edge'] if hint_edge(settings) else []),
          '--menu-confirm', menu_confirm(settings)],
     ]
     # Debug > Flags eboot patches (tail climb fix) are applied here, before the game starts.
@@ -880,6 +906,14 @@ def gpu_list():
         if len(parts) == 3 and parts[0].isdigit():
             cards.append((parts[1], parts[2]))
     return cards
+
+
+def recomp_window(settings=None, env=None):
+    """True when RecompLauncher started --play and its page asks for the full launcher window."""
+    if not userdata.external_launcher(env):
+        return False
+    settings = load_settings() if settings is None else settings
+    return settings.get('recomp_start') == 'launcher'
 
 
 def play_command():
@@ -1044,8 +1078,9 @@ def backend_aa_env(settings, ini):
     FSR 3.1: owner, pull request 51, "The game is never left without AA"). With nothing chosen yet (no
     aa_row in tlg.ini: a fresh launch) the backend decides (TLG_VKB_AA=auto: DLAA if DLSS is
     installed, else FSR 4 on an RDNA 4 card, else FSR 3.1; owner, pull request 51). Frame generation:
-    the row's 1 = DLSS, 2 = FSR (as TLG_FG for the normal renderer), on top of an anti-aliasing (it takes
-    the AA's depth and motion), off at a 30 FPS game rate. TLG_VKB_AA_CHOICE=0: the old table (only dlss, fsr3, fsr4 reached the backend)."""
+    the engine follows the in-game row itself, live (issue 188); with TLG_VKB_FG_LIVE=0 the row's 1 = DLSS,
+    2 = FSR reaches it as TLG_VKB_FG (fixed for the session), off at a 30 FPS game rate. Either way it works on top of an
+    anti-aliasing (it takes the AA's depth and motion), so a start with frame generation and AA off runs DLAA. TLG_VKB_AA_CHOICE=0: the old table (only dlss, fsr3, fsr4 reached the backend)."""
     env = {}
     # tlg.ini dlss_supported / dlss_fg_supported are the default renderer's own DLSS checks: they never run with the
     # backend (which loads DLSS through its own glue, tlg_dlss.dll), so they say nothing here
@@ -1069,7 +1104,9 @@ def backend_aa_env(settings, ini):
         aa = 'dlaa'                         # frame generation needs an anti-aliasing's inputs
     if aa:
         env['TLG_VKB_AA'] = aa
-    if fg:
+    # issue 188: the engine follows the in-game Frame generation row itself, live (native_vkb_dlss_glue.cpp FgMode); TLG_VKB_FG would fix it for the
+    # session, so it is passed only with TLG_VKB_FG_LIVE=0 (the old rule)
+    if fg and os.environ.get('TLG_VKB_FG_LIVE', '1') == '0':
         env['TLG_VKB_FG'] = fg
     return env
 
@@ -1204,7 +1241,8 @@ def build_env(settings, extra=None):
         # "more fps when you launch it"). TLG_FRAMES_IN_FLIGHT set outside wins.
         env.setdefault('TLG_FRAMES_IN_FLIGHT', '1')
         for key in THEIR_RENDERER_ENV:
-            if key not in os.environ:
+            # Issue 188: the render size of the Quality row is the backend's too (native_vkb_aa.h UpscalePs); TLG_VKB_UPSCALE=0 holds it back as before
+            if key not in os.environ and not (key == 'TLG_RENDER_RESOLUTION' and os.environ.get('TLG_VKB_UPSCALE') != '0'):
                 env.pop(key, None)
         # the Video page's anti-aliasing / frame generation (TLG_VKB_AA / TLG_VKB_FG set outside win)
         for key, value in backend_aa_env(settings, read_ini(user_dir() / 'tlg.ini')).items():

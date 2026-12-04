@@ -51,4 +51,84 @@ void AtTaskStart(u32 id);
 /// the GPU does the same work with more overlap; results in that window may be wrong. Kill experiment only.
 [[nodiscard]] bool NoCsWaw();
 
+/// Task manager prototype (design review 2026-12-01 section 21, /test_delay?sched_all=1): the engine's poll (on its task manager thread)
+/// moves every ready node to the ready list in one pass and skips its yield when it moved any (the engine's moves one node per call and yields after
+/// each). Same thread, same order. Off unless set.
+[[nodiscard]] bool SchedAll();
+void NoteSchedPoll(u32 moved);
+
+/// Bound for running two engine tasks side by side (design review section 24, /test_delay?drop_dep=<task vtable>:<input vtable>+...; Ghidra
+/// addresses, hex): the poll treats the input task as finished as soon as the input's own inputs are finished (the two run side by side, not
+/// free). Implies sched_all. The game's data may not allow it: results in that window may be wrong. Kill experiment only.
+[[nodiscard]] bool DropDepsOn();
+[[nodiscard]] bool DropDep(u64 task_vtable, u64 input_vtable);
+
+/// Redesign twin bound: /test_delay?twin=1 renders each frame's scene twice (RenderScene a second time, same state). Test only.
+[[nodiscard]] bool Twin();
+/// Decoupling stage 2 (/test_delay?publish_ids=1, or TLG_PUBLISH_OBJECT_IDS=1): the object id buffers (A6b-a) filled from ids computed at
+/// SceneDraw for that frame data, not from the engine object list the game is already rebuilding for the next tick.
+[[nodiscard]] bool PublishIds();
+void NoteTwin();
+
+/// Decoupling stage 1 ids (always on, one relaxed add each): simulation ticks (the frame loop's passes), images (RenderScene calls), query
+/// generations (BeginRecording B5 label submits), flips. In "/test_delay" -> "ids"; normal play must read 1 : 1 : 1 : 1.
+void NoteTick();
+void NoteImage();
+void NoteQueryGen();
+
+/// Decoupling stage 2 census (/test_delay?twin_census=1, implies twin): bytes the scene copies at the draw (capture-time sites) hashed per image
+/// and compared between the tick's two images by (site, address, size): a key whose bytes differ = data the game rewrote while the tick rendered
+/// (a live read stage 2 must publish). Image index set at the RenderScene calls (capture on the render thread and the pass workers inside it).
+void TwinImage(u32 image); ///< 0 = the tick's first image, 1 = the second, ~0u = outside
+void TwinRead(u32 site, u64 address, u64 size);
+void TwinPass(u64 dsv, u64 rtv0);
+/// Decoupling stage 2, cross-tick probe (/test_delay?xtick=1): every read TwinRead sees while frame data of generation N is rendered is kept
+/// (site, address, size, hash); once SceneDraw has published N+1 and N's capture is sealed, the same ranges are hashed again: changed = what an
+/// image of N rendered after N+1's publication would read differently. Generations are SceneDraw publications.
+void XtickPublished(u64 fd);           ///< SceneDraw (game worker), after the snapshot of `fd`
+void XtickBegin(u64 fd);               ///< RenderFrame tail, before the RenderScene call(s) of `fd`
+void XtickEnd();                       ///< RenderFrame tail, after them
+[[nodiscard]] u64 XtickGenNow();       ///< the generation captured on this thread (a pass worker: the one that handed the pass over)
+void XtickThread(bool on, u64 gen);
+void XtickScene(bool in_scene);       ///< RenderFrame tail: inside the RenderScene call(s) (per-image work) or not (per-tick work)
+void XtickTag(u64 tag);
+/// Decoupling stage 2, owner 2 census (/test_delay?own=1): every GPU use the stream's hazard check sees, tagged with the generation and
+/// scene / tick of the call that made the job: which resources per-tick work (outside RenderScene) writes and per-image work (inside) reads,
+/// and how many bytes a tick would need a copy per tick for an image rendered after the next tick.
+[[nodiscard]] bool OwnCensusOn();
+/// CPU census of the engine's job workers (/test_delay?job_times=1): wall time per job callback, time in the worker loop outside jobs and semaphore sleeps
+[[nodiscard]] bool JobTimesOn();
+/// Decoupling prototype (/test_delay?extra_frames=N): up to N extra frames of the last tick rendered and presented in the render thread's gap
+[[nodiscard]] u32 ExtraFrames();
+/// Extra frames test (/test_delay?extra_s10=1 or TLG_EXTRA_FRAMES_S10=1): the extra frames run RenderScene's S10 particle step too (normally skipped)
+[[nodiscard]] u32 ExtraS10();
+/// Extra frames test (/test_delay?extra_still=1, or TLG_EXTRA_FRAMES_STILL=1): the tick's camera (no extrapolation); =2 restore the view right after capture (old order)
+[[nodiscard]] u32 ExtraStill();
+/// Extra frames: the objects' constant blocks (TLG_EXTRA_FRAMES_OBJECTS, /test_delay?xobj=N; default 0): 1 made again from the extra frame's camera (the tick's
+/// blocks hold the tick's camera), 2 also with each object's model matrix moved on (tick + f x (tick - previous tick))
+[[nodiscard]] u32 ExtraObjects();
+/// Bound test (/test_delay?gbuf_half=1): the G-buffer pass a worker takes gets only the first half of its batches (wrong picture: measures the walk's cost on the chain)
+[[nodiscard]] bool GbufHalf();
+/// Bound test (/test_delay?gskip=1): the G-buffer worker passes make no jobs (the walk skipped; placeholders still opened and closed; wrong picture)
+[[nodiscard]] bool GSkip();
+/// Run-ahead placeholders (TLG_VKB_SPLICE_AHEAD, default 1 since 2026-12-02, =0 the resolver waits at each placeholder as before; /test_delay?ahead=0|1): the resolver does not wait at a worker pass still being made
+[[nodiscard]] bool SpliceAhead();
+/// The G-buffer worker pass split in two chunks for both pass workers (TLG_VKB_PAR_GSPLIT, default 1; /test_delay?gsplit=0|1 for the A/B)
+[[nodiscard]] bool GSplit();
+/// How many chunks a split G-buffer pass gets (TLG_VKB_PAR_GCHUNKS, default 2; /test_delay?gchunks=N; capped by the pass workers)
+[[nodiscard]] u32 GChunks();
+/// Extra frames test (/test_delay?xshots=N): the next N extra presents and N game presents each saved as a screenshot (user/screenshots/xshot_extra_K.png,
+/// xshot_real_K.png); called on the present thread right before a present, returns the path when this present is one of them
+[[nodiscard]] std::string XShotPath(bool extra);
+/// Extra frames census (/test_delay?xcensus=1): draws and dispatches per program (XtickTag) counted per image kind, the tick's real image (0) vs
+/// the extra frames (1); kind -1 outside RenderScene
+void XCensusKind(int kind);
+void XCensusNote(u64 key); ///< a marker counted like a program (key in the program column) ///< 0 skip S10 in extra frames, 1 run it whole, 2 run it without the simulation dispatches
+[[nodiscard]] u64 OwnJobTag();              ///< at Enqueue (capture thread): generation | scene << 63
+[[nodiscard]] u64 OwnJobProgram();          ///< at Enqueue: the program of the call (XtickTag)
+void OwnUse(u64 handle, u64 begin, u64 end, bool write, u64 tag, u64 program); ///< recording thread, per use              ///< the program the next reads on this thread belong to (compute: its pgm hash), 0 = none    ///< a pass worker runs a pass of generation `gen` ///< the pass of the draws captured next on this thread (its depth / first colour target): the census per pass
+[[nodiscard]] bool TwinCensusOn();
+[[nodiscard]] u32 TwinImageNow(); ///< 0 / 1 inside the twin's images, ~0u outside (this thread's override first)
+void TwinImageThread(bool on, u32 image); ///< a pass worker runs a pass handed over by `image` (it may outlive that image)
+
 } // namespace Core::TestDelay
