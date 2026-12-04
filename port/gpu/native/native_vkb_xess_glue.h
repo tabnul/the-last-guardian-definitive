@@ -29,9 +29,8 @@ void* AppendDeviceFeatures(vk::Instance instance, vk::PhysicalDevice physical, v
 void Initialize(vk::Instance instance, vk::PhysicalDevice physical, vk::Device device);
 /// XeSS from the render size (`color`) to the output size (`output`; equal = native AA, else the upscale at the game's enlarge pass, issue 188); `hdr`: the
 /// colour is the HDR scene colour (false: the game's 8-bit frame read as sRGB). A context made on first use or a change of sizes or `hdr` (`device` idles
-/// first), then run into `output`. The inputs are in
-/// GENERAL and are left in GENERAL (XeSS reads them in SHADER_READ_ONLY_OPTIMAL: moved there and back here); the output is in GENERAL. False: failed,
-/// `why` says which step.
+/// first), then run into `output`. The inputs are in GENERAL and are left in GENERAL (XeSS reads them in SHADER_READ_ONLY_OPTIMAL: moved there and back
+/// here); the output is in GENERAL. False: failed, `why` says which step.
 bool Run(vk::Device device, vk::CommandBuffer cmd, const Image& color, const Image& depth, const Image& motion, const Image& output, float jitter_x, float jitter_y,
          bool reset, bool hdr, std::string& why);
 /// Forgets the XeSS setup after XeSS handed over or the menu switched away (their ReleaseFeature: no GPU object is freed; the next Run makes a fresh
