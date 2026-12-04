@@ -153,8 +153,9 @@ Kind HandOver(From from, const VkbVulkan::Instance& inst, const std::string& why
     return next;
 }
 
-/// The one line of a hand-over, once the AA that took over is made (`made`: its name) or nothing could be made (null: AA off)
-void HandOverLine(const char* made) {
+/// The one line of a hand-over, once the AA that took over is made (`made`: its name; `upscale`: it upscales at the game's enlarge pass, issue 188) or
+/// nothing could be made (null: AA off)
+void HandOverLine(const char* made, bool upscale = false) {
     if (!handover_due.exchange(false, std::memory_order_acq_rel)) {
         return;
     }
@@ -163,7 +164,7 @@ void HandOverLine(const char* made) {
         return; // a second hand-over's flag, its steps already in the line written before
     }
     took_over = made != nullptr ? made : "off";
-    const std::string text = handover_line + ". " + (made != nullptr ? fmt::format("{} native AA took over", made) : std::string("Nothing could take over: AA off"));
+    const std::string text = handover_line + ". " + (made != nullptr ? fmt::format("{} {} took over", made, upscale ? "upscaling" : "native AA") : std::string("Nothing could take over: AA off"));
     if (handover_line_fault || made == nullptr) {
         LOG_ERROR(Render_Vulkan, "vkb aa: {}", text);
         std::string notice = text;
@@ -873,7 +874,7 @@ bool LibraryAa() {
 bool EnsureContext(u32 w, u32 h, u32 ow, u32 oh, bool ldr) {
     if ((context != nullptr || (LibraryAa() && output != VK_NULL_HANDLE) || (Chosen() == Kind::Fsr4 && fsr4_made) ||
          (Chosen() == Kind::Taa && taa_hist[0] != VK_NULL_HANDLE)) && ctx_w == w && ctx_h == h && ctx_ow == ow && ctx_oh == oh && ctx_ldr == ldr) {
-        HandOverLine(AaName()); // a hand-over to an AA that already exists (none today) still gets its line
+        HandOverLine(AaName(), ldr); // a hand-over to an AA that already exists (none today) still gets its line
         return true;
     }
     DestroyContext();
@@ -979,7 +980,7 @@ make_output:
     } else if (Chosen() == Kind::Taa) {
         LOG_INFO(Render_Vulkan, "vkb aa: TAA {}x{} on the game's motion vectors (in render pixels)", w, h);
     }
-    HandOverLine(AaName());
+    HandOverLine(AaName(), ldr);
     return true;
 }
 
