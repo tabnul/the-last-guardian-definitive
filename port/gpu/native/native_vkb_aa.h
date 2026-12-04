@@ -46,6 +46,20 @@ void NoteFrameCut(bool cut);
 void NoteSceneDepth(u64 depth_view_id);
 /// Is `depth_view_id` one of the (two alternating) scene depths
 [[nodiscard]] bool IsSceneDepth(u64 depth_view_id);
+/// F1c: the per-frame jitter state: the frame's number (combines queued so far), its jitter and the two scene depth ids. Written by the game's render thread
+/// only (NoteSceneDepth, OnCombineQueued). A pass handed to a worker (native_zpass_gen P1/P2) belongs to the frame it was handed over in, but the render thread
+/// does not wait for the worker: it may queue the frame's combine (the next frame's jitter, the end of the frame's mesh memory) while the worker still draws.
+/// So the render thread takes the state at the hand-over (TakeFrameState) and the worker's draws use that copy (UseFrameState). TLG_VKB_AA_PASS_FRAME=0: the
+/// old way (workers read the live state, one mesh set shared by all drawing threads and cleared at the combine)
+struct FrameState {
+    u64 frame{};
+    std::array<float, 2> jitter{};
+    u64 scene_depth{}, scene_depth_other{};
+};
+/// The game's render thread, at a pass hand-over
+[[nodiscard]] FrameState TakeFrameState();
+/// A pass worker, around the pass: its draws take `state` (the hand-over's) until UseFrameState(nullptr)
+void UseFrameState(const FrameState* state);
 /// Upstream's rule (their vk_rasterizer.cpp): geometry drawn with the scene depth is jittered, writing it or only testing against it (the boy's skin, hair and eye
 /// passes test without writing: unjittered they flickered against the jittered depth, owner play 2026-11-16), except volumes that sample a scene depth (decals,
 /// lights rebuild positions from it); a redraw of a mesh drawn jittered with depth writes takes the shift too.

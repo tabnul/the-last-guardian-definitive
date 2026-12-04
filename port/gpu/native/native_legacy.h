@@ -51,6 +51,7 @@
 ///   TLG_BARRIER_GUARD=0        the barrier query on every read binding (67-69)
 ///   TLG_DROP_DIRTY_APPLIES=0   the light and slot writes' dirty-set work (81-82)
 ///   TLG_HOOK_OWNED=0           the light and slot writes announced and applied on the raster thread, one batch entry per write (90-94)
+///   TLG_VKB_AA_PASS_FRAME=0    AA jitter: a pass worker reads the render thread's live jitter state and one shared mesh set (crash in Aa::OnCombineQueued)
 ///   TLG_HOOK_OWNED_RECORDING=0 the three BeginRecording buffers announced whole and applied on the raster thread every frame (129-131)
 ///   TLG_INSTANCE_SCRATCH=0     the instance uploader's double buffer (CPU scratch, no GPU reader) applied on the raster thread at every group bind (132-135)
 ///   TLG_VIEW_TABLE=0           every image binding found by its T# words (set memo key, lookup cache, B3, FindImage) instead of by the engine view id (95-99)
