@@ -19,6 +19,7 @@
 #include <thread>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <nlohmann/json.hpp>
 #include <vk_mem_alloc.h>
@@ -543,7 +544,6 @@ bool Active() {
 
 vk::ImageView View(u64 key, u64 texture_id, vk::ImageViewType type, vk::Format format, const vk::ComponentMapping& components, const vk::ImageSubresourceRange& range,
                    u32 image_mips, vk::Image* image) {
-    (void)texture_id;
     std::scoped_lock lock{mutex};
     if (active.load(std::memory_order_relaxed) == 0 || instance == nullptr) {
         return {};
@@ -586,12 +586,23 @@ vk::ImageView View(u64 key, u64 texture_id, vk::ImageViewType type, vk::Format f
     }
     static const bool tint = std::getenv("TLG_TEXPACK_TINT") != nullptr; // test: pack colour images show with red and blue swapped (as the normal renderer's)
     if (tint && !IsDataBc(entry.format)) {
+        // the new engine's views can say "identity" per channel: name the channels first, or the swap changes nothing
+        const auto named = [](vk::ComponentSwizzle c, vk::ComponentSwizzle self) { return c == vk::ComponentSwizzle::eIdentity ? self : c; };
+        mapping.r = named(mapping.r, vk::ComponentSwizzle::eR);
+        mapping.b = named(mapping.b, vk::ComponentSwizzle::eB);
         std::swap(mapping.r, mapping.b);
     }
     const vk::Format view_format = IsDataBc(entry.format) ? entry.format : IsSrgb(format) ? vk::Format::eBc7SrgbBlock : vk::Format::eBc7UnormBlock;
     c_swaps.fetch_add(1, std::memory_order_relaxed);
     if (image != nullptr) {
         *image = entry.image;
+    }
+    static const bool log = std::getenv("TLG_TEXPACK_LOG") != nullptr; // debug: each texture the pack stands in for, once
+    if (log) {
+        static std::unordered_set<u64> logged;
+        if (logged.insert(texture_id ^ (u64{static_cast<u32>(type)} << 56)).second) {
+            LOG_INFO(Render_Vulkan, "vkb: texture pack image {} shown for texture id {} ({}, view {})", entry.path, texture_id, vk::to_string(format), vk::to_string(type));
+        }
     }
     for (const auto& [t, f, c, view] : entry.views) {
         if (t == type && f == view_format && c == mapping) {
