@@ -6,11 +6,11 @@
   "inputs": [
     {
       "id": "game",
-      "label": "The Last Guardian PS4 game folder (US CUSA03627 or EU CUSA03745)",
-      "help": "Your own dump: base game and update 1.03 merged in one folder. For the game's own sound, put libSceNgs2.sprx from your PS4 in the system_lib folder.",
+      "label": "The Last Guardian PS4 game folder",
+      "help": "Your own dump: base game and update 1.03 merged in one folder. Discs: US CUSA03627, EU CUSA03745, Korea CUSA04936, Asia CUSA04937, China CUSA04943. Sound works without PS4 files, but for the best sound (the game's own, with reverb and filters) put libSceNgs2.sprx from your PS4 firmware in the system_lib folder of this install. Recommended, not required.",
       "role": "game",
       "formats": [{ "type": "folder" }],
-      "check": { "file": "eboot.bin", "ids": ["CUSA03627", "CUSA03745"] }
+      "check": { "file": "eboot.bin", "ids": ["CUSA03627", "CUSA03745", "CUSA04936", "CUSA04937", "CUSA04943"] }
     }
   ],
   "start": {
@@ -31,25 +31,46 @@
   ],
   "settings": [
     {
+      "id": "recomp_start",
+      "label": "Start with",
+      "help": "Full launcher: opens the port's own launcher, packed with mods, extras and options far beyond the original game. Pick Play there. During play, Insert (or R3 + L2 on a controller) opens the port's menu with many more.",
+      "choices": [
+        { "label": "The game", "set": { "recomp_start": "\"game\"" } },
+        { "label": "Full launcher", "set": { "recomp_start": "\"launcher\"" } }
+      ],
+      "defaults": { "recomp_start": "\"game\"" }
+    },
+    {
       "id": "resolution",
       "label": "Resolution",
-      "help": "1080p is the console's own. More sizes (ultrawide too) in the game's launcher.",
+      "help": "1080p is the console's own. Ultrawide 21:9 and 32:9 get a wider view and a widened UI; 32:9 is experimental (some overlays sit to the left, menu parts are stretched).",
       "choices": [
-        { "label": "720p", "set": { "resolution": "\"1280x720\"" } },
-        { "label": "1080p (original)", "set": { "resolution": "\"1920x1080\"" } },
-        { "label": "1440p", "set": { "resolution": "\"2560x1440\"" } },
-        { "label": "4K", "set": { "resolution": "\"3840x2160\"" } }
+        { "label": "720p (16:9)", "set": { "resolution": "\"1280x720\"" } },
+        { "label": "1080p (16:9, original)", "set": { "resolution": "\"1920x1080\"" } },
+        { "label": "1440p (16:9)", "set": { "resolution": "\"2560x1440\"" } },
+        { "label": "4K (16:9)", "set": { "resolution": "\"3840x2160\"" } },
+        { "label": "2560x1080 (21:9)", "set": { "resolution": "\"2560x1080\"" } },
+        { "label": "3440x1440 (21:9)", "set": { "resolution": "\"3440x1440\"" } },
+        { "label": "3840x1600 (21:9)", "set": { "resolution": "\"3840x1600\"" } },
+        { "label": "5120x2160 (21:9)", "set": { "resolution": "\"5120x2160\"" } },
+        { "label": "3840x1080 (32:9, experimental)", "set": { "resolution": "\"3840x1080\"" } },
+        { "label": "5120x1440 (32:9, experimental)", "set": { "resolution": "\"5120x1440\"" } },
+        { "label": "7680x2160 (32:9, experimental)", "set": { "resolution": "\"7680x2160\"" } },
+        { "label": "1280x800 (16:10, Steam Deck)", "set": { "resolution": "\"1280x800\"" } },
+        { "label": "1920x1200 (16:10)", "set": { "resolution": "\"1920x1200\"" } },
+        { "label": "2560x1600 (16:10)", "set": { "resolution": "\"2560x1600\"" } }
       ],
       "defaults": { "resolution": "\"1920x1080\"" }
     },
     {
       "id": "frame_rate",
       "label": "Frame rate",
-      "help": "30 is the console's own.",
+      "help": "30 is the console's own. Anti-aliasing is picked for your card (DLAA, FSR 4 or FSR 3.1); change it and much more in the port's menu (Insert, or R3 + L2).",
       "choices": [
         { "label": "30 FPS (original)", "set": { "frame_rate": "\"30\"" } },
         { "label": "60 FPS", "set": { "frame_rate": "\"60\"" } },
-        { "label": "120 FPS", "set": { "frame_rate": "\"120\"" } }
+        { "label": "120 FPS", "set": { "frame_rate": "\"120\"" } },
+        { "label": "Unlocked", "set": { "frame_rate": "\"unlocked\"" } }
       ],
       "defaults": { "frame_rate": "\"30\"" }
     },

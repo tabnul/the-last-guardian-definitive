@@ -20,7 +20,7 @@ press **Play**.
   | CUSA03745 | EU |
   | CUSA04936 | Korea |
   | CUSA04943 | China |
-  | CUSA04937 | Asia (accepted but untested: reports welcome) |
+  | CUSA04937 | Asia |
 
   The full file list: [game files](https://github.com/{{REPO}}/blob/{{TAG}}/docs/game-files.md).
 - `libSceNgs2.sprx` from your own PS4 firmware, for audio.

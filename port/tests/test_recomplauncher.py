@@ -120,9 +120,11 @@ class GameInput(unittest.TestCase):
         (game,) = manifest()['inputs']
         self.assertEqual('game', game['id'])
         self.assertEqual([{'type': 'folder'}], game['formats'])
-        self.assertTrue(game['check']['ids'])
-        for title in game['check']['ids']:
-            self.assertIn(title, userdata.SERIALS)
+        # Every disc the port runs (userdata.SERIALS), no more, no less; the help text names each.
+        self.assertEqual(sorted(userdata.SERIALS), sorted(game['check']['ids']))
+        self.assertEqual(set(userdata.SERIALS), set(tlg_run.LANGUAGES_BY_TITLE))
+        for title in userdata.SERIALS:
+            self.assertIn(title, game['help'])
 
     def test_checked_file_is_one_the_port_needs(self):
         name = manifest()['inputs'][0]['check']['file']
@@ -232,6 +234,7 @@ class SettingsPage(unittest.TestCase):
             'display_mode': {m.capitalize() for m in self.GAME_DISPLAY_MODES},
             'vsync': {True, False},
             'show_fps': {True, False},
+            'recomp_start': {'game', 'launcher'},
         }
         keys = set()
         for row in self.settings():
@@ -245,6 +248,21 @@ class SettingsPage(unittest.TestCase):
             self.assertIn(json.loads(next(iter(row['defaults'].values()))),
                           [json.loads(v) for c in row['choices'] for v in c['set'].values()], row['id'])
         self.assertEqual(set(allowed), keys, 'a page key without a check here (add it to allowed)')
+
+    def test_every_resolution_is_offered(self):
+        (row,) = [r for r in self.settings() if r['id'] == 'resolution']
+        offered = [json.loads(c['set']['resolution']) for c in row['choices']]
+        self.assertEqual(tlg_run.RESOLUTIONS, offered)
+
+    def test_every_frame_rate_is_offered(self):
+        (row,) = [r for r in self.settings() if r['id'] == 'frame_rate']
+        offered = [json.loads(c['set']['frame_rate']) for c in row['choices']]
+        self.assertEqual(tlg_run.FRAME_RATES, offered)
+
+    def test_every_display_mode_is_offered(self):
+        (row,) = [r for r in self.settings() if r['id'] == 'display_mode']
+        offered = [json.loads(c['set']['display_mode']).lower() for c in row['choices']]
+        self.assertEqual(list(self.GAME_DISPLAY_MODES), offered)
 
     def test_display_modes_are_the_games(self):
         source = (ROOT / 'gpu' / 'shim' / 'tlg_graphics.h').read_text(encoding='utf-8')
@@ -270,6 +288,28 @@ class SettingsPage(unittest.TestCase):
                     'show_fps': int(bool(settings['show_fps']))})
                 ini = tlg_run.read_ini(install / 'user' / 'tlg.ini')
             self.assertEqual({'display_mode': 'borderless', 'vsync': '0', 'show_fps': '1'}, ini)
+
+
+class StartWith(unittest.TestCase):
+    """The page's "Start with" choice: the game at once, or our launcher window first."""
+    def test_only_under_recomplauncher(self):
+        window = {'recomp_start': 'launcher'}
+        self.assertTrue(tlg_run.recomp_window(window, RL))
+        self.assertFalse(tlg_run.recomp_window({'recomp_start': 'game'}, RL))
+        self.assertFalse(tlg_run.recomp_window(window, {}))   # Steam shortcuts and others: always --play
+        self.assertFalse(tlg_run.recomp_window(dict(tlg_run.DEFAULT_SETTINGS), RL))
+
+    def test_launcher_main_uses_it(self):
+        source = (ROOT / 'launcher' / 'tlg_launcher.py').read_text(encoding='utf-8')
+        self.assertIn("args[:1] == ['--play'] and not tlg_run.recomp_window()", source)
+        self.assertIn("self.settings['game_dir'] = os.environ['TLG_GAME_DIR']", source)
+
+    def test_menu_keys_in_the_help_are_the_ports(self):
+        # The help texts name the keys that open the port's menu; README-player.md has the real ones.
+        readme = (ROOT / 'packaging' / 'README-player.md').read_text(encoding='utf-8')
+        self.assertIn('**Insert** (or R3 + L2 on a controller): opens the port', readme)
+        text = MANIFEST.read_text(encoding='utf-8')
+        self.assertIn('Insert (or R3 + L2', text)
 
 
 class Packaging(unittest.TestCase):
