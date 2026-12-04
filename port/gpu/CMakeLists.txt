@@ -227,6 +227,9 @@ target_compile_definitions(tlggpu PRIVATE TLG_PAD_XBOX_PATH="${CMAKE_CURRENT_SOU
 set_source_files_properties(shadps4/video_core/renderer_vulkan/vk_texture_pack.cpp PROPERTIES
     OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/pad_xbox.dds;${CMAKE_CURRENT_SOURCE_DIR}/assets/pad_xbox_controls.dds")
 target_include_directories(tlggpu PRIVATE shim shadps4 ${SHADER_INCLUDE} third_party/gcn/include third_party/half/include)
+# NDEBUG in every build type, debug builds too (as the shadPS4 base did): it removes plain assert()
+# and the per-draw LOG_TRACE lines of the vendored renderer. Tests that include renderer headers
+# define NDEBUG first so they see the same code, then #undef it for their own asserts.
 target_compile_definitions(tlggpu PRIVATE BOOST_ASIO_STANDALONE NDEBUG)
 target_compile_options(tlggpu PRIVATE -Wno-deprecated-declarations -Wno-missing-field-initializers)
 # Our own code (shim/) gets the full warning set; the vendored shadPS4 and third-party code does not.
