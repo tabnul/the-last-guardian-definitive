@@ -71,7 +71,8 @@ Several packs can sit side by side (for example a 2x and a 4x one); you pick one
 ### Video memory
 
 Pack textures load when the game first draws them and are released again:
-- textures not drawn for **30 seconds** are freed (they reload when needed),
+- textures not drawn for **30 seconds** are freed (they reload when needed); with the new engine
+  (Vulkan backend) a pack texture is freed when the game frees the texture it replaces,
 - switching packs or setting *Off* frees all of them,
 - the pack only uses video memory that is **free**. It loads new textures while the card is under
   65 % full and frees pack textures again above 70 %, checking every 5 seconds. Beyond that,
@@ -96,4 +97,11 @@ from. The full format is in the generator's README.
 
 The loader is `Vulkan::TexturePack` (`gpu/shadps4/video_core/renderer_vulkan/vk_texture_pack.cpp`).
 Debug variables: `TLG_TEXPACK_LOG=1` (every load), `TLG_TEXPACK_TINT=1` (tints pack textures),
-`TLG_TEXPACK_VMA=1` (video memory every 10 s).
+`TLG_TEXPACK_VMA=1` (video memory every 10 s, normal renderer only).
+
+The new engine (`TLG_VKB=1`) reads the same packs with the same keys, files, memory limits and
+debug variables (`gpu/native/native_vkb_texture_pack.cpp`). Two differences: the key is taken when
+a texture's contents arrive (so only while a pack folder is installed), and a pack texture is
+freed when the game frees the texture it replaces, instead of after 30 seconds without drawing.
+Its counters are in the engine report (`texture_pack`). `TLG_VKB_TEXTURE_PACK=0` turns packs off
+in the new engine (the old behaviour: the menu row is greyed).
