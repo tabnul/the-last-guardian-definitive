@@ -128,8 +128,7 @@ No game files are included. You need your own copy, dumped from your own PS4.
 
 1. Download the latest build from [Releases](https://github.com/tabnul/the-last-guardian-definitive/releases).
 2. Put the game files in one folder, with update 01.03, about 25 GB. Supported discs: CUSA03627
-   (US), CUSA03745 (EU), CUSA04936 (Korea) and CUSA04943 (China). CUSA04937 (Asia) is accepted
-   but untested: the launcher shows a warning, and a report on how it runs is welcome.
+   (US), CUSA03745 (EU), CUSA04936 (Korea), CUSA04937 (Asia) and CUSA04943 (China).
    The full list is in [docs/game-files.md](docs/game-files.md). How to dump your own copy:
    [Dumping your own copy](port/packaging/README-player.md#dumping-your-own-copy).
 3. For audio, copy `libSceNgs2.sprx` from your PS4 firmware into `system_lib/` next to the executable.

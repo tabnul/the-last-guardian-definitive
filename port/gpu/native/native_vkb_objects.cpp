@@ -195,6 +195,9 @@ vk::Format ColorFormat(u32 dxgi) {
     case 96: return F::eBc6HSfloatBlock;
     case 97: case 98: return F::eBc7UnormBlock;
     case 99: return F::eBc7SrgbBlock;
+    // the engine's HDR display buffer (its swap chain textures with HDR on; its register words: 10:10:10:2 unorm, alternate swap): the console's A2R10G10B10
+    // layout, as 87 / 88 are B8G8R8A8 (drawn through an A2B10G10R10 view with the swap in the shader's outputs; the presenter reads it in this format)
+    case 101: return F::eA2R10G10B10UnormPack32;
     default: return F::eUndefined;
     }
 }
@@ -778,6 +781,8 @@ u32 DeviceBuffersMode() {
     static const u32 mode = [] { const char* e = std::getenv("TLG_VKB_DEVICE_BUFFERS"); return e != nullptr && e[0] != 0 ? static_cast<u32>(std::atoi(e)) : 2u; }();
     return mode;
 }
+std::atomic<u64> c_ahead_in_place{0}; ///< run-ahead: binds read in place because the device copy is in a later submission
+
 struct Watched {
     u64 end, id;
     u32 cls, usage, bind, cpu_access;
@@ -787,6 +792,7 @@ struct Watched {
     u32 changes_after_bind{};
     u32 settle_changes{}; ///< V4j: changes seen while settling (more than SettleGiveUp: in place for good)
     bool copy_pending{}; ///< issue 111: its first-bind copy is a job made on the engine's thread that our recording side has not run yet
+    u64 ahead_copy_seq{}; ///< run-ahead: the device copy was made by the resolver while runner N (this value) prepared an earlier submission
     // V4e (mode 2): its own device copy once its memory has been unchanged for SettleSubmits graphics submits after its first bind
     enum class State : u8 { InPlace, Device, Unstable } state{State::InPlace};
     u64 last_change_submit{}; ///< the submit its memory last changed (or its first bind)
@@ -1064,6 +1070,7 @@ bool FindLocked(u64 address, u64 size, BufferWindow& out) {
                             wb.ready_submit = !on_recorder && (R3dFirstInPlace() || via_batch) ? now + 2 : 0; // (the test modes: the engine's thread only)
                             initial = {it->first, bytes, wb.device, on_recorder};
                             wb.copy_pending = fbr && !on_recorder && !via_batch; // issue 111: until its copy job runs on the recording side (test mode via the batch: none)
+                            wb.ahead_copy_seq = Stream::RunnerSeq() == 0 ? Stream::AheadSeqNow() : 0;
                             out = {vk::Buffer{wb.device}, address - it->first, true};
                             c_static_at_bind.fetch_add(1, std::memory_order_relaxed);
                             c_static_at_bind_mb.fetch_add(bytes, std::memory_order_relaxed);
@@ -1073,6 +1080,8 @@ bool FindLocked(u64 address, u64 size, BufferWindow& out) {
                         wb.first_bind_submit = now + 1;
                         wb.last_change_submit = now;
                         settling.push_back(it->first);
+                    } else if (wb.state == Watched::State::Device && wb.ahead_copy_seq != 0 && Stream::RunnerSeq() != 0 && wb.ahead_copy_seq >= Stream::RunnerSeq()) {
+                        c_ahead_in_place.fetch_add(1, std::memory_order_relaxed); // run-ahead: its copy is in a later submission than this runner's: in place (below)
                     } else if (wb.state == Watched::State::Device && wb.copy_pending && on_recorder) {
                         c_fbr_pending_in_place.fetch_add(1, std::memory_order_relaxed); // issue 111: a draw before its copy job in the stream: in place (below)
                     } else if (wb.state == Watched::State::Device && now >= wb.ready_submit) {

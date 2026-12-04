@@ -68,6 +68,7 @@ struct Job {
     };
     std::vector<Copy> copies_first;
     std::atomic<Job*> queue_next{nullptr}; ///< note 60: the lock-free hand-over queue's link
+    u64 census_tag{0}, census_program{0}; ///< decoupling stage 2 owner-2 census (/test_delay?own=1): generation | scene, program
 };
 /// A2 (note 46; TLG_VKB_JOB_POOL, default on, =0 off): the memory of jobs of one size is reused (a job is made on the engine's thread and freed on the recording thread,
 /// thousands a frame; each was a heap block of several KB)
@@ -138,6 +139,7 @@ struct Splice final : Job {
     std::atomic<u32> closed{0};
     std::atomic<u32> refs{2}; ///< the resolver and the filling thread: the last one done deletes it
     u64 open_serial{};        ///< OrderSerial() when the engine's thread put it into the stream (move census)
+    u32 label{0};             ///< census: what the placeholder holds (parallel passes: the view, 15 = a G-buffer chunk), for the wait by label
 };
 /// Issue 130 (api-contract.md W5, 2026-11-27): the engine's heap mover (GpuHeap_MoveOneResource / GpuHeap_DropTopMipsOverBudget, on a game worker) copies a resource
 /// to new memory and swaps the engine's pointers only once the copy has run on the GPU (on the PS4 the async copy runs ahead of the frame's graphics work). A pass drawn
@@ -152,6 +154,11 @@ bool MoverIntoSplice(); ///< (move census) this thread runs the mover and a plac
 u64 OrderSerial();
 u64 SinkOpenSerial();
 u32 OpenSplices();
+/// Run-ahead placeholders (2026-12-02): a worker pass still being made gets a submission of its own, prepared and recorded by a runner thread, while the
+/// resolver goes on with what follows. AheadSeqNow: on the resolver while a runner prepares, the newest runner's number (0: none); RunnerSeq: on a runner, its
+/// number (0: not a runner). A device copy the resolver makes while runner N prepares is in a later submission than runner N's: runner N reads in place.
+u64 AheadSeqNow();
+u64 RunnerSeq();
 /// The engine's thread: a new placeholder, enqueued now (the caller's open batch goes first). The pointer stays valid until Close.
 Splice* OpenSplice();
 /// The filling thread: its jobs go into `splice` (nullptr: into the stream again)
@@ -343,6 +350,9 @@ u64 HostRingGeneration();
 /// Kill-experiment TLG_VKB_HOST_SCRATCH=1 (wrong picture, fps bound only): a 256 MiB zeroed device-local buffer that stands in for every engine buffer read in place
 /// (guest memory over the bus); null when the switch is off
 [[nodiscard]] vk::Buffer HostScratch();
+/// Decoupling stage 2 bound (test only, TLG_VKB_TEST_TICK_COPY_MB=N): once a tick, before the scene, N MB copied between two halves of a device buffer, as a copy
+/// per tick of the tick outputs images read would cost (nothing reads the copy)
+void TestTickCopy();
 constexpr u64 HostScratchBytes = 256ull << 20;
 /// Kill-experiment TLG_VKB_HOST_CACHE=1 (fps bound; the data is a snapshot of the first use, stale after): a 2 GiB device-local arena that holds a copy of every engine buffer
 /// range read in place; null when the switch is off

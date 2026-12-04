@@ -30,8 +30,9 @@ void SetThumbs(bool on);
 /// Writes the kept thumbnails to `path` (thumbs.bin: "TLTH0001", u32 count, width, height, then per frame u64 id, u64 FrameTimeline ns, BGRA pixels); returns the count.
 unsigned DumpThumbs(const std::string& path);
 
-/// Present thread: `image` (layout TransferSrcOptimal, `format`) is the game frame of the command buffer `cmdbuf`, submitted as `tick`.
-void Record(const VkbVulkan::Instance& instance, vk::CommandBuffer cmdbuf, vk::Image image, u32 width, u32 height, vk::Format format, u64 tick);
+/// Present thread: `image` (layout TransferSrcOptimal, `format`) is the game frame of the command buffer `cmdbuf`, submitted as `tick`. `hdr`: it holds the
+/// HDR10 signal (10-bit, BT.2020, PQ); the files get a normal picture translated from it, and a screenshot also <name>-hdr.png with tlg.ini photo_hdr.
+void Record(const VkbVulkan::Instance& instance, vk::CommandBuffer cmdbuf, vk::Image image, u32 width, u32 height, vk::Format format, bool hdr, u64 tick);
 /// Present thread, every frame: copies the GPU finished are handed to the writer.
 void Poll(VkbVulkan::Scheduler& scheduler);
 
