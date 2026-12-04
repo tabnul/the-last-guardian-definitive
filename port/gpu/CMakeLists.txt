@@ -481,6 +481,10 @@ add_executable(graphics-settings-test EXCLUDE_FROM_ALL ../tests/test_graphics_se
     shim/tlg_settings.cpp)
 target_include_directories(graphics-settings-test PRIVATE shim)
 target_compile_options(graphics-settings-test PRIVATE -UNDEBUG)
+add_executable(settings-snapshot-test EXCLUDE_FROM_ALL ../tests/test_settings_snapshot.cpp
+    shim/tlg_settings.cpp)
+target_include_directories(settings-snapshot-test PRIVATE shim)
+target_compile_options(settings-snapshot-test PRIVATE -UNDEBUG)
 add_executable(trophy-test EXCLUDE_FROM_ALL ../tests/test_trophy.cpp shim/tlg_trophy.cpp shim/tlg_settings.cpp)
 target_include_directories(trophy-test PRIVATE shim)
 target_compile_options(trophy-test PRIVATE -UNDEBUG)
@@ -520,6 +524,7 @@ set(TLG_TEST_DATA ${CMAKE_CURRENT_SOURCE_DIR}/../tests/data)
 set(TLG_TEST_ARGS_mp3-test ${TLG_TEST_DATA}/sine.mp3)
 set(TLG_TEST_ARGS_videodec-test ${TLG_TEST_DATA}/tiny.h264)
 set(TLG_TEST_ARGS_isa-stub-test ${TLG_TEST_DATA}/isa_fixture.bin)
+set(TLG_TEST_ARGS_settings-snapshot-test ${TLG_TEST_DATA}/settings_snapshot.txt)
 set(TLG_GPU_TESTS scene-resolution-test taa-shader-test postfx-test camera-motion-test
     pipeline-binary-initialization-test)
 add_custom_target(tlg-tests DEPENDS ${TLG_TARGETS})
