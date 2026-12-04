@@ -142,5 +142,7 @@ s32 PS4_SYSV_ABI sceVideoOutAdjustColor(s32 handle, const SceVideoOutColorSettin
 s32 sceVideoOutSubmitEopFlip(s32 handle, u32 buf_id, u32 mode, s64 flip_arg, void** unk);
 
 void RegisterLib(Core::Loader::SymbolsResolver* sym);
+/// Decoupling prototype: display buffer `index` presented once more (no game flip); false when the port is not open
+bool TlgExtraPresent(s32 index);
 
 } // namespace Libraries::VkbVideoOut

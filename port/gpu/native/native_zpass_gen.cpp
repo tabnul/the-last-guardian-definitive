@@ -34,6 +34,7 @@
 #endif
 #include <windows.h>
 #endif
+#include "native/native_test_delay.h"
 #include "native/native_linux.h" // Linux side of the Windows calls (empty on Windows)
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
@@ -4913,7 +4914,7 @@ bool ParOn() { // default on under TLG_VKB since 2026-11-21 (owner play: heavies
 }
 std::atomic<u64> c_par_group_publish{0}; // P2: instance group binds made on the engine's thread at hand-overs
 constexpr size_t ParCtxBytes = 0x13100; // the device context's words our draw path reads (the highest: + 0x130e8)
-constexpr u32 ParSlots = 4;
+constexpr u32 ParSlots = 8; // (2026-12-02: 4 -> 8, room for the G-buffer chunks next to the cascade passes)
 // the render device's words the worker reads (the highest: the visibility lists at + 0x10988, 0x18 each, list index at + 0x10978): copied at the hand-over like the context.
 // The worker used to read the live render device after the engine's thread had moved on to its next pass (a cascade drawn with the next pass's setup: the sun's shadow
 // map wrong for a frame or two, owner play 2026-11-21)
@@ -4930,6 +4931,8 @@ struct ParTask {
     Core::Vkb::Stream::Splice* splice{};
     u8* arena{};
     u64 arena_size{};
+    u64 xtick_gen{0};
+    u32 twin_image{~0u}; ///< decoupling stage 2 census: the image that handed this pass over (the worker may still run when the next image starts)
 };
 struct ParState {
     std::mutex m;
@@ -4990,8 +4993,10 @@ bool ParGOn() { // P2: the G-buffer passes on the workers too; default under TLG
 }
 constexpr u32 ParGView = 15; // the G-buffer's entry in the per-view switches
 bool Learnable(const char* reason) {
+    // 2026-12-02: "material without a render object" too (a material still loading: seen once in a heavy-scene session, it turned the G-buffer workers off for
+    // the rest of the session, look-up view 119 -> 86-96 fps); the pass goes to the engine's loop once and back to the workers after
     for (const char* prefix : {"mesh render data not created yet", "variant key not learned yet", "visibility cache entry missing", "second render data not created yet",
-                               "primitive without a cached variant"}) {
+                               "primitive without a cached variant", "material without a render object"}) {
         if (std::strncmp(reason, prefix, std::strlen(prefix)) == 0) {
             return true;
         }
@@ -5068,6 +5073,9 @@ void ParDone(const Target& t, const ParTask& task, u64 steps) {
 u64 ParListFor(u32 slot, bool desc);
 void ParWorkG(ParTask& task, u32 index) {
     ParState& ps = PS();
+    if (Core::TestDelay::GSkip()) [[unlikely]] { // bound test: no walk, no jobs (the caller still closes the placeholder and frees the slot)
+        return;
+    }
     GPlan plan;
     plan.mode = static_cast<u32>(task.mode);
     plan.flags = static_cast<u32>(task.flags);
@@ -5172,6 +5180,7 @@ void ParWork(ParTask& task, u32 index) {
     }
     ParDone(t, task, plan.steps.size());
 }
+std::array<std::atomic<u64>, 16> g_worker_ns_by{}, g_worker_tasks_by{}; ///< census: worker walk time and tasks by pass (view, 15 = G-buffer chunk)
 void ParWorkerMain(u32 index) {
 #ifdef _WIN32
     SetThreadDescription(GetCurrentThread(), index == 0 ? L"vkb:Pass1" : index == 1 ? L"vkb:Pass2" : index == 2 ? L"vkb:Pass3" : L"vkb:Pass4");
@@ -5189,15 +5198,25 @@ void ParWorkerMain(u32 index) {
         const auto t0 = std::chrono::steady_clock::now();
         Core::Vkb::Graphics::SetDepthPass(task.kind == 0);
         Core::Vkb::Stream::SinkTo(task.splice);
+        Core::TestDelay::TwinImageThread(true, task.twin_image);
+        Core::TestDelay::XtickThread(true, task.xtick_gen);
         ParWork(task, index);
+        Core::TestDelay::TwinImageThread(false, ~0u);
+        Core::TestDelay::XtickThread(false, 0);
         Core::Vkb::Graphics::FlushBatch();
         Core::Vkb::Graphics::SetDepthPass(false);
         Core::Vkb::Stream::SinkTo(nullptr);
         Core::Vkb::Stream::CloseSplice(task.splice);
         ps.busy[task.slot].store(false, std::memory_order_release);
-        ps.worker_ns.fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed);
+        const u64 worked = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+        ps.worker_ns.fetch_add(worked, std::memory_order_relaxed);
+        g_worker_ns_by[task.kind == 1 ? 15u : (task.view & 15u)].fetch_add(worked, std::memory_order_relaxed);
+        g_worker_tasks_by[task.kind == 1 ? 15u : (task.view & 15u)].fetch_add(1, std::memory_order_relaxed);
     }
 }
+std::array<std::array<std::atomic<u64>, 2>, 12> g_refuse{}; ///< ParKickG census: [reason][passes, batches]
+std::atomic<u64> c_gsplit{0}, c_gchunks{0}; ///< G-buffer passes split over the workers, their chunks
+constexpr u32 GSplitMinBatches = 64;
 void ParPublish() {
     ParState& ps = PS();
     nlohmann::json reasons = nlohmann::json::object();
@@ -5213,6 +5232,22 @@ void ParPublish() {
                           {"unlearned", ps.unlearned.load()}, {"rs_fail", ps.rs_fail.load()}, {"group_fail", ps.group_fail.load()}, {"arena_short", ps.arena_short.load()},
                           {"worker_ms", static_cast<double>(ps.worker_ns.load()) / 1e6}, {"reasons", reasons},
                           {"groups_published", c_par_group_publish.load()}, {"moved_checked", ps.moved_checked.load()}, {"moved_cb", ps.moved_cb.load()}, {"moved_vb", ps.moved_vb.load()}, {"draw", NativeDraw::WorkerDrawStats()}};
+    {
+        static const char* why[12] = {"no list", "mode 1", "query mode 1", "query mode 2", "query mode 5", "view off", "loop asked (learn)", "list unreadable",
+                                      "first-use pieces missing (learn)", "no worker slot", "list copy failed", "TAKEN by a worker"};
+        nlohmann::json g = nlohmann::json::object();
+        for (u32 i = 0; i < 12; ++i) {
+            g[why[i]] = {g_refuse[i][0].load(), g_refuse[i][1].load()};
+        }
+        out["gbuffer_kick_passes_batches"] = g;
+        out["gbuffer_split_passes"] = c_gsplit.load();
+        out["gbuffer_split_chunks"] = c_gchunks.load();
+        nlohmann::json wb = nlohmann::json::array();
+        for (u32 i = 0; i < 16; ++i) {
+            wb.push_back({g_worker_tasks_by[i].load(), g_worker_ns_by[i].load() / 1000});
+        }
+        out["worker_tasks_us_by_pass"] = wb;
+    }
     DebugServer::Publish("par_zpass", std::move(out));
 }
 /// P2: the engine-visible part of the pass's instance group binds (FUN_01ee4e50's uploader: the staged data into a new ring block, the node's buffer renamed, the
@@ -5479,6 +5514,9 @@ void ParSend(ParTask task) {
         return;
     }
     task.splice = Core::Vkb::Stream::OpenSplice();
+    task.splice->label = task.kind == 1 ? 15u : (task.view & 15u); // census: the wait by pass
+    task.twin_image = Core::TestDelay::TwinImageNow();
+    task.xtick_gen = Core::TestDelay::XtickGenNow();
     {
         std::scoped_lock lock{ps.m};
         ps.tasks.push_back(task);
@@ -5498,14 +5536,29 @@ void ParSend(ParTask task) {
 /// batch's flags value when the pass has flags)
 bool ParKickG(u64 rd, u64 mode, u64 list, u64 args, u64 flags, u64 query_mode) {
     ParState& ps = PS();
+    const u64 batches = list != 0 ? R<u32>(list + 8) : 0;
+    const auto refuse = [&](u32 why) { // census: the G-buffer passes left on the engine's thread, by reason, with their batches
+        g_refuse[why][0].fetch_add(1, std::memory_order_relaxed);
+        g_refuse[why][1].fetch_add(batches, std::memory_order_relaxed);
+        return false;
+    };
     if ((ps.calls.fetch_add(1, std::memory_order_relaxed) & 255) == 0) {
         ParPublish();
     }
-    if (mode == 1 || query_mode == 1 || query_mode == 2 || query_mode == 5 || list == 0) {
-        return false;
+    if (list == 0) {
+        return refuse(0);
     }
-    if (ps.view_off[ParGView].load(std::memory_order_relaxed) || ParTakeLoopFor(list)) {
-        return false;
+    if (mode == 1) {
+        return refuse(1);
+    }
+    if (query_mode == 1 || query_mode == 2 || query_mode == 5) {
+        return refuse(2 + (query_mode == 2 ? 1 : query_mode == 5 ? 2 : 0));
+    }
+    if (ps.view_off[ParGView].load(std::memory_order_relaxed)) {
+        return refuse(5);
+    }
+    if (ParTakeLoopFor(list)) {
+        return refuse(6);
     }
     struct Head {
         u64 rd, list, flags, ctx, v68;
@@ -5586,21 +5639,106 @@ bool ParKickG(u64 rd, u64 mode, u64 list, u64 args, u64 flags, u64 query_mode) {
             },
             &head) ||
         !head.ok) {
-        return false;
+        return refuse(7);
     }
     if (head.learn) {
         ps.g_held.fetch_add(1, std::memory_order_relaxed);
-        return false;
+        return refuse(8);
     }
     const u64 ctx = head.ctx;
     const u32 slot = ParSnapshot(ctx, rd);
     if (slot == ParSlots) {
-        return false;
+        return refuse(9);
     }
     if (!ParCopyList(slot, 0, list)) {
         PS().busy[slot].store(false, std::memory_order_release);
-        return false;
+        return refuse(10);
     }
+    // 2026-12-02 (look-up view of the heaviest save: one worker walking ~3,500 draws was the frame's chain, the recorder waiting at its splice 6 ms a frame):
+    // a large pass is split in two chunks of about equal primitives, each with its own copy slot taken here, before the hand-over below changes the context
+    // (both chunks start from the pass's state), and its own splice placeholder, opened in order. The engine-visible end state stays the whole list's.
+    if (Core::TestDelay::GbufHalf()) [[unlikely]] { // bound test: half the batches
+        ParState::ListCopy& lc = PS().lists[slot];
+        u32 n;
+        std::memcpy(&n, lc.list.data() + 8, 4);
+        n /= 2;
+        std::memcpy(lc.list.data() + 8, &n, 4);
+    }
+    // N chunks (TLG_VKB_PAR_GCHUNKS / /test_delay?gchunks=N, at most the pass workers), cut at equal shares of the primitives
+    std::array<u32, 4> slots{slot, ParSlots, ParSlots, ParSlots};
+    u32 chunks = 1;
+    const u32 want = Core::TestDelay::GSplit() && batches >= GSplitMinBatches ? std::min<u32>({Core::TestDelay::GChunks(), ParWorkers(), 4u}) : 1u;
+    for (; chunks < want; ++chunks) {
+        const u32 extra = ParSnapshot(ctx, rd);
+        if (extra == ParSlots) {
+            break;
+        }
+        if (!ParCopyList(extra, 0, list)) {
+            PS().busy[extra].store(false, std::memory_order_release);
+            break;
+        }
+        slots[chunks] = extra;
+    }
+    if (chunks > 1) {
+        std::vector<u64> all = PS().lists[slot].batches;
+        {
+            u32 listed; // (the half bound test shortens the copy's count, not its vector)
+            std::memcpy(&listed, PS().lists[slot].list.data() + 8, 4);
+            if (listed < all.size()) {
+                all.resize(listed);
+            }
+        }
+        const u32 count = static_cast<u32>(all.size());
+        std::vector<u32> weight(count, 1);
+        std::pair<std::vector<u32>*, const std::vector<u64>*> weigh{&weight, &all}; // each batch weighs its primitive count
+        (void)NativeDraw::GuardedCall(
+            [](void* p) {
+                auto* w = static_cast<std::pair<std::vector<u32>*, const std::vector<u64>*>*>(p);
+                for (size_t i = 0; i < w->second->size(); ++i) {
+                    const u64 batch = (*w->second)[i];
+                    (*w->first)[i] = batch != 0 ? std::max<u32>(1, R<u16>(batch + 100)) : 1;
+                }
+            },
+            &weigh);
+        u64 total = 0;
+        for (const u32 w : weight) {
+            total += w;
+        }
+        std::array<u32, 5> cut{};
+        cut[chunks] = count;
+        u64 acc = 0;
+        u32 i = 0;
+        for (u32 c = 1; c < chunks; ++c) {
+            for (; i < count && acc * chunks < total * c; ++i) {
+                acc += weight[i];
+            }
+            cut[c] = i;
+        }
+        bool ok = true;
+        for (u32 c = 0; c < chunks; ++c) {
+            ok &= cut[c + 1] > cut[c];
+        }
+        if (!ok) {
+            for (u32 c = 1; c < chunks; ++c) {
+                PS().busy[slots[c]].store(false, std::memory_order_release);
+                slots[c] = ParSlots;
+            }
+            chunks = 1;
+        } else {
+            for (u32 c = 0; c < chunks; ++c) {
+                ParState::ListCopy& lc = PS().lists[slots[c]];
+                lc.batches.assign(all.begin() + cut[c], all.begin() + cut[c + 1]);
+                const u64 array = reinterpret_cast<u64>(lc.batches.data());
+                const u32 n = cut[c + 1] - cut[c];
+                std::memcpy(lc.list.data(), &array, 8);
+                std::memcpy(lc.list.data() + 8, &n, 4);
+            }
+            c_gsplit.fetch_add(1, std::memory_order_relaxed);
+            c_gchunks.fetch_add(chunks, std::memory_order_relaxed);
+        }
+    }
+    g_refuse[11][0].fetch_add(1, std::memory_order_relaxed); // taken
+    g_refuse[11][1].fetch_add(batches, std::memory_order_relaxed);
     NativeDraw::HandOverTargets(ctx);
     ParPublishGroups(list, R<u32>(ctx + 0x47ac));
     if (R<u32>(ctx + 0x4480) != 4) {
@@ -5666,7 +5804,11 @@ bool ParKickG(u64 rd, u64 mode, u64 list, u64 args, u64 flags, u64 query_mode) {
     task.mode = mode, task.list = list, task.args = args, task.flags = flags, task.query_mode = query_mode;
     task.view = ParGView;
     task.slot = slot;
-    ParSend(task);
+    for (u32 c = 0; c < chunks; ++c) { // in order: each chunk's splice placeholder opens after the one before
+        ParTask t = task;
+        t.slot = slots[c];
+        ParSend(t);
+    }
     return true;
 }
 /// The engine's thread: hand the pass to the worker. False: nothing done (the caller runs the pass as before).
