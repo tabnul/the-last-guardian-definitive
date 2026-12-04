@@ -114,6 +114,7 @@ void IREmitter::DeviceMemoryBarrier() {
     Inst(Opcode::DeviceMemoryBarrier);
 }
 
+// tlg: Realistic tree shade
 F32 IREmitter::TlgPushF32(u32 index) {
     return Inst<F32>(Opcode::TlgPushF32, Imm32(index));
 }
