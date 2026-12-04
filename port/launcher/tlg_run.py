@@ -355,6 +355,11 @@ def read_ini(path):
 
 
 def config_path():
+    # RecompLauncher (RECOMPLAUNCHER=1): beside tlg.ini in the user folder inside the install, the
+    # only place that launcher lets a game write; its settings page edits this file
+    # (packaging/recomplauncher.json). Every other start keeps the per-user file.
+    if userdata.external_launcher():
+        return user_dir() / 'settings.json'
     base = Path(os.environ.get('APPDATA') or os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
     return base / 'tlg-launcher' / 'settings.json'
 

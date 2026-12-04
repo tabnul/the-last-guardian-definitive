@@ -1,0 +1,86 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "The Last Guardian Definitive",
+  "repo": "tabnul/the-last-guardian-definitive",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "The Last Guardian PS4 game folder (US CUSA03627 or EU CUSA03745)",
+      "help": "Your own dump: base game and update 1.03 merged in one folder. For the game's own sound, put libSceNgs2.sprx from your PS4 in the system_lib folder.",
+      "role": "game",
+      "formats": [{ "type": "folder" }],
+      "check": { "file": "eboot.bin", "ids": ["CUSA03627", "CUSA03745"] }
+    }
+  ],
+  "start": {
+    "program": ["The Last Guardian.exe", "The Last Guardian"],
+    "args": ["--play"],
+    "env": { "TLG_GAME_DIR": "{input:game}" }
+  },
+  "saves": ["{install}/user/savedata"],
+  "folders": {
+    "logs": [{ "path": "{install}/out/logs" }]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "json",
+      "file": [{ "path": "{install}/user/settings.json" }]
+    }
+  ],
+  "settings": [
+    {
+      "id": "resolution",
+      "label": "Resolution",
+      "help": "1080p is the console's own. More sizes (ultrawide too) in the game's launcher.",
+      "choices": [
+        { "label": "720p", "set": { "resolution": "\"1280x720\"" } },
+        { "label": "1080p (original)", "set": { "resolution": "\"1920x1080\"" } },
+        { "label": "1440p", "set": { "resolution": "\"2560x1440\"" } },
+        { "label": "4K", "set": { "resolution": "\"3840x2160\"" } }
+      ],
+      "defaults": { "resolution": "\"1920x1080\"" }
+    },
+    {
+      "id": "frame_rate",
+      "label": "Frame rate",
+      "help": "30 is the console's own.",
+      "choices": [
+        { "label": "30 FPS (original)", "set": { "frame_rate": "\"30\"" } },
+        { "label": "60 FPS", "set": { "frame_rate": "\"60\"" } },
+        { "label": "120 FPS", "set": { "frame_rate": "\"120\"" } }
+      ],
+      "defaults": { "frame_rate": "\"30\"" }
+    },
+    {
+      "id": "display_mode",
+      "label": "Display mode",
+      "choices": [
+        { "label": "Window", "set": { "display_mode": "\"Windowed\"" } },
+        { "label": "Borderless", "set": { "display_mode": "\"Borderless\"" } },
+        { "label": "Full screen", "set": { "display_mode": "\"Fullscreen\"" } }
+      ],
+      "defaults": { "display_mode": "\"Windowed\"" }
+    },
+    {
+      "id": "vsync",
+      "label": "V-Sync",
+      "help": "Stops screen tearing.",
+      "choices": [
+        { "label": "Off", "set": { "vsync": "false" } },
+        { "label": "On", "set": { "vsync": "true" } }
+      ],
+      "defaults": { "vsync": "true" }
+    },
+    {
+      "id": "show_fps",
+      "label": "FPS counter",
+      "choices": [
+        { "label": "Off", "set": { "show_fps": "false" } },
+        { "label": "On", "set": { "show_fps": "true" } }
+      ],
+      "defaults": { "show_fps": "false" }
+    }
+  ]
+}
