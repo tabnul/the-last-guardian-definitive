@@ -15,8 +15,11 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
@@ -339,12 +342,31 @@ struct Replay {
     Replay& operator=(const Replay&) = delete;
 };
 
+/// R2 (native_vkb_graphics.cpp, CompileStage): the game keeps a record-mode graphics stage under salt 1
+bool RecordMode(const Recipe& rc) {
+    return rc.kind == 0 && rc.salt == 1;
+}
+
+/// The profile the game translates the stage with: a record-mode stage takes the record profile (the folder's profile with the constant
+/// offset layout, as the game's record_profile)
+VkbShader::Profile StageProfile(const Recipe& rc, const VkbShader::Profile& profile) {
+    VkbShader::Profile p = profile;
+    if (RecordMode(rc)) {
+        p.constant_offsets = true;
+    }
+    return p;
+}
+
 /// One translation of a recipe (its memory mapped, its replay hooks set): the result in `out`, or the reason it gave none
 std::string Translate(const Recipe& rc, const VkbShader::ShaderParams& params, VkbShader::Pools& pools, const VkbShader::Profile& profile,
                       ShaderStore::Translation& out) {
     out.info = std::make_unique<VkbShader::Info>(rc.hw_stage, rc.sw_stage, params);
     VkbShader::Info& info = *out.info;
     info.pgm_base = params.Base();
+    // R2: a record-mode graphics stage (salt 1) is translated as the game's CompileStage does (native_vkb_graphics.cpp): resources through
+    // the global set and the draw's row, with the constant offset layout (`profile` is then the record profile: StageProfile)
+    info.indexed = RecordMode(rc);
+    info.constant_offsets = RecordMode(rc);
     out.runtime = rc.runtime;
     out.end = rc.start;
     out.spv.clear();
@@ -465,8 +487,13 @@ void FixedLayout() {
 } // namespace
 
 bool On() {
-    static const bool on = [] { const char* e = std::getenv("TLG_VKB_SHADER_RECIPES"); return e != nullptr && e[0] == '1'; }();
+    // default on, as the normal renderer's recipes (TLG_SHADER_RECIPES); =0: none recorded and none imported (the old behaviour)
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_SHADER_RECIPES"); return e == nullptr || e[0] != '0'; }();
     return on;
+}
+
+std::filesystem::path Folder() {
+    return RecipeFolder();
 }
 
 Recording::Recording(bool active) : active_{active} {
@@ -551,7 +578,7 @@ enum class Built { Yes, Already, No };
 
 /// Builds one recipe into the opened store, by the store's own rule: its memory mapped at its own addresses, Find first (same inputs and
 /// resources of the same kinds: Already), else a translation kept through Keep. No: the reason in `why`.
-Built BuildOne(const Recipe& rc, VkbShader::Pools& pools, const VkbShader::Profile& profile, std::string& why) {
+Built BuildOne(const Recipe& rc, VkbShader::Pools& pools, const VkbShader::Profile& profile, std::string& why, std::string* file = nullptr) {
     GuestMapping mapping{rc.regions};
     if (!mapping.ok) {
         why = fmt::format("its guest memory cannot be mapped at its own address (taken in this process near {:#x})", mapping.failed_at);
@@ -561,14 +588,15 @@ Built BuildOne(const Recipe& rc, VkbShader::Pools& pools, const VkbShader::Profi
     const Replay replay{rc}; // also for Find: its resource-kind check refreshes the flattened user data, from the recipe here
     const ShaderStore::Inputs in{.params = params, .runtime = rc.runtime, .start = rc.start, .salt = rc.salt};
     ShaderStore::Translation stored;
-    if (ShaderStore::Find(in, stored)) {
+    if (ShaderStore::Find(in, stored, file)) {
         return Built::Already;
     }
     const auto t0 = std::chrono::steady_clock::now();
     ShaderStore::Translation t;
-    why = Translate(rc, params, pools, profile, t);
+    const VkbShader::Profile stage_profile = StageProfile(rc, profile);
+    why = Translate(rc, params, pools, stage_profile, t);
     const u64 ns = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
-    if (why.empty() && !ShaderStore::Keep(in, profile, *t.info, t.runtime, t.end, t.spv, t.windows, ns)) {
+    if (why.empty() && !ShaderStore::Keep(in, stage_profile, *t.info, t.runtime, t.end, t.spv, t.windows, ns, file)) {
         why = "the store does not keep this stage (a geometry stage)";
     }
     pools.ReleaseContents();
@@ -577,68 +605,219 @@ Built BuildOne(const Recipe& rc, VkbShader::Pools& pools, const VkbShader::Profi
 
 } // namespace
 
-int BuildStore(const std::filesystem::path& store_folder, const std::filesystem::path& recipe_dir) {
+namespace {
+
+/// The recipe import's record of `store` (every recipes-built-<part>.txt): recipe file name -> every store file that held its stage, or "-"
+/// (this build cannot make it: its reason was counted when it was tried). A recipe has a line per start that handled it, in the part file
+/// of that start's part count, so the lines are facts without an order: the recipe is held while any of its files exists.
+std::unordered_map<std::string, std::vector<std::string>> ReadRecord(const std::filesystem::path& store) {
+    std::unordered_map<std::string, std::vector<std::string>> record;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it{store, ec}, end; !ec && it != end; it.increment(ec)) {
+        const auto name = it->path().filename().string();
+        if (!name.starts_with("recipes-built-") || !name.ends_with(".txt")) {
+            continue;
+        }
+        std::ifstream f{it->path()};
+        std::string line;
+        while (std::getline(f, line)) { // line by line: a line cut by a stopped process spoils only itself
+            std::istringstream words{line};
+            std::string recipe, held, more;
+            if (words >> recipe >> held && !(words >> more) && recipe.ends_with(".vkr") && (held == "-" || held.ends_with(".vst"))) {
+                record[recipe].push_back(held);
+            }
+        }
+    }
+    return record;
+}
+
+/// Recipes a build process stopped on before (crash, hang), by file name: the game's parent wrote them (native_vkb_shader_prebuild.cpp)
+std::unordered_map<std::string, std::string> ReadLeftOut(const std::filesystem::path& store) {
+    std::unordered_map<std::string, std::string> left;
+    std::ifstream f{RecipeLeftOutFile(store)};
+    std::string name, how;
+    while (f >> name && std::getline(f, how)) {
+        left.emplace(name, how.empty() ? "?" : how.substr(1));
+    }
+    return left;
+}
+
+} // namespace
+
+Pending FindPending(const std::filesystem::path& store, const std::filesystem::path& recipe_dir, u32 part, u32 parts) {
+    Pending p;
+    const auto record = ReadRecord(store);
+    const auto left = ReadLeftOut(store);
+    std::unordered_set<std::string> stored; // the store's files (a recorded file that is gone, removed as damaged or by hand, is built again)
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it{store, ec}, end; !ec && it != end; it.increment(ec)) {
+        if (it->path().extension() == ".vst") {
+            stored.insert(it->path().filename().string());
+        }
+    }
+    for (std::filesystem::directory_iterator it{recipe_dir, ec}, end; !ec && it != end; it.increment(ec)) {
+        if (it->path().extension() != ".vkr") {
+            continue;
+        }
+        const auto name = it->path().filename().string();
+        const u64 pgm = std::strtoull(name.c_str(), nullptr, 16); // <program>_<hw>_<sw>_<digest>.vkr: a program's recipes stay in one part
+        if (parts != 0 && pgm % parts != part) {
+            continue;
+        }
+        ++p.recipes;
+        if (left.contains(name)) {
+            ++p.left_out;
+            continue;
+        }
+        if (const auto r = record.find(name); r != record.end()) {
+            if (std::ranges::any_of(r->second, [&](const std::string& held) { return stored.contains(held); })) {
+                ++p.held;
+                continue;
+            }
+            if (std::ranges::find(r->second, "-") != r->second.end()) {
+                ++p.cannot;
+                continue;
+            }
+            ++p.repaired; // its stage's file is gone: built again
+        }
+        p.files.push_back(it->path());
+    }
+    p.folder_unreadable = static_cast<bool>(ec);
+    std::sort(p.files.begin(), p.files.end());
+    return p;
+}
+
+int BuildStore(const std::filesystem::path& store_folder, const std::filesystem::path& recipe_dir, u32 part, u32 parts) {
+#ifndef _WIN32
+    prctl(PR_SET_PDEATHSIG, SIGKILL); // started by the game: it ends with the game (Windows: the game's job object, native_vkb_shader_prebuild.cpp)
+#endif
     FixedLayout();
     const auto t0 = std::chrono::steady_clock::now();
     VkbShader::Profile profile{};
     std::string why;
+    if (parts == 0 || part >= parts) {
+        std::printf("vkb-build-store: part %u of %u: no such part\n", part, parts);
+        return 2;
+    }
     if (!ShaderStore::OpenForBuild(store_folder, profile, why)) {
         std::printf("vkb-build-store: refused: %s\n", why.c_str());
         return 2;
     }
-    std::vector<std::filesystem::path> files;
+    const auto store = ShaderStore::Folder();
     std::error_code ec;
-    for (std::filesystem::directory_iterator it{recipe_dir, ec}, end; !ec && it != end; it.increment(ec)) {
-        if (it->path().extension() == ".vkr") {
-            files.push_back(it->path());
-        }
-    }
-    if (ec) {
-        std::printf("vkb-build-store: refused: the recipe folder %s cannot be read: %s\n", recipe_dir.string().c_str(), ec.message().c_str());
+    if (!std::filesystem::is_directory(recipe_dir, ec)) {
+        std::printf("vkb-build-store: refused: the recipe folder %s cannot be read\n", recipe_dir.string().c_str());
         return 3;
     }
-    std::sort(files.begin(), files.end());
+    const Pending pending = FindPending(store, recipe_dir, part, parts);
+    if (pending.folder_unreadable) {
+        std::printf("vkb-build-store: refused: the recipe folder %s cannot be read\n", recipe_dir.string().c_str());
+        return 3;
+    }
+    // what each recipe was built into (or "-": it cannot be built by this build), so the next start builds only new recipes and those whose
+    // stage file is gone; written line by line, so a process that stops keeps what it did
+    std::ofstream record{RecipeRecordFile(store, part), std::ios::binary | std::ios::app};
+    // the counts, one line per recipe as it ends, so a process that is stopped (and started again) leaves every recipe it handled counted;
+    // each run of a part adds its lines, the parent sums them
+    std::ofstream result{RecipeResultFile(store, part), std::ios::binary | std::ios::app};
+    // test only (the proof that a build process that stops never stops the game): TLG_VKB_SHADER_PREBUILD_TEST_STOP=<recipe file>:crash|hang
+    std::string test_stop_at;
+    bool test_hang = false;
+    if (const char* env = std::getenv("TLG_VKB_SHADER_PREBUILD_TEST_STOP"); env != nullptr && std::strstr(env, ".vkr") != nullptr) {
+        test_stop_at = env;
+        if (const auto colon = test_stop_at.rfind(':'); colon != std::string::npos) {
+            test_hang = test_stop_at.substr(colon) == ":hang";
+            test_stop_at.resize(colon);
+        }
+    }
+    std::FILE* progress = nullptr;
+#ifdef _WIN32
+    _wfopen_s(&progress, RecipeProgressFile(store, part).c_str(), L"wb");
+#else
+    progress = std::fopen(RecipeProgressFile(store, part).c_str(), "wb");
+#endif
     VkbShader::Pools pools;
-    u32 built = 0, already = 0, skipped = 0;
+    u32 built = 0, already = 0, skipped = 0, reached = 0;
     std::map<std::string, u32> reasons; // skipped recipes, by reason
-    const auto skip = [&](const std::filesystem::path& file, const std::string& reason) {
+    // `again`: not recorded, so the next start tries it again (it could not be read now); else recorded as one this build cannot make
+    const auto skip = [&](const std::filesystem::path& file, const std::string& reason, bool again = false) {
         ++skipped;
         if (reasons[reason]++ < 3) { // every one is counted; the first three of a reason are named
             std::printf("vkb-build-store: %s skipped: %s\n", file.filename().string().c_str(), reason.c_str());
         }
+        result << "skipped 1 " << reason << "\n" << std::flush;
+        if (!again) {
+            record << file.filename().string() << " -\n" << std::flush;
+        }
     };
-    for (const auto& file : files) {
+    for (size_t index = 0; index < pending.files.size(); ++index) {
+        const auto& file = pending.files[index];
+        ++reached;
+        if (progress != nullptr) { // the parent reads which recipe a process that stopped was building (its name: the folder may grow meanwhile)
+            std::fseek(progress, 0, SEEK_SET);
+            std::fprintf(progress, "%20zu %10u %s\n", index, reached, file.filename().string().c_str());
+            std::fflush(progress);
+        }
+        if (!test_stop_at.empty() && file.filename().string() == test_stop_at) [[unlikely]] {
+            std::printf("vkb-build-store: test stop at %s (%s)\n", test_stop_at.c_str(), test_hang ? "hang" : "crash");
+            std::fflush(stdout);
+            if (test_hang) {
+                for (;;) {
+                    std::this_thread::sleep_for(std::chrono::seconds{1});
+                }
+            }
+            std::abort();
+        }
         std::ifstream f{file, std::ios::binary};
         const std::vector<u8> bytes{std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
+        if (!f.good() && !f.eof()) {
+            skip(file, "the recipe file could not be read (tried again at the next start)", true);
+            continue;
+        }
         const char* parse_why = "";
         auto rc = Parse(bytes, parse_why);
         if (!rc) {
             skip(file, fmt::format("the recipe {}", parse_why));
             continue;
         }
-        std::string failed_reason;
-        switch (BuildOne(*rc, pools, profile, failed_reason)) {
+        std::string failed_reason, held;
+        switch (BuildOne(*rc, pools, profile, failed_reason, &held)) {
         case Built::Yes:
             ++built;
+            result << "built 1\n" << std::flush;
             break;
         case Built::Already:
             ++already;
+            result << "already 1\n" << std::flush;
             break;
         case Built::No:
             skip(file, failed_reason);
-            break;
+            continue;
+        }
+        if (!held.empty()) { // in memory only (no file): not recorded, tried again next time
+            record << file.filename().string() << " " << held << "\n" << std::flush;
         }
     }
+    if (progress != nullptr) {
+        std::fclose(progress);
+    }
+    std::filesystem::remove(RecipeProgressFile(store, part), ec);
     ShaderStore::Flush();
     const auto report = ShaderStore::Report();
+    const u64 write_failed = report.value("files_write_failed", u64{0});
+    result << "write_failed " << write_failed << "\n" << std::flush;
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
     for (const auto& [reason, n] : reasons) {
-        std::printf("vkb-build-store: %u recipes skipped: %s\n", n, reason.c_str());
+        std::printf("vkb-build-store: part %u: %u recipes skipped: %s\n", part, n, reason.c_str());
     }
-    std::printf("vkb-build-store: %zu recipes, %u stages built, %u already in the store, %u skipped; %llu files written, %llu writes failed; %s, %lld ms\n",
-                files.size(), built, already, skipped, static_cast<unsigned long long>(report.value("files_written", u64{0})),
-                static_cast<unsigned long long>(report.value("files_write_failed", u64{0})), store_folder.string().c_str(), static_cast<long long>(ms));
-    return report.value("files_write_failed", u64{0}) != 0 ? 4 : 0;
+    std::printf("vkb-build-store: part %u of %u: %llu recipes (%llu already held by the store, %llu that this build cannot make, %llu left out after a stop); "
+                "%zu to build (%llu of them because their stage file was gone): %u stages built, %u already in the store, %u skipped; %llu files written, "
+                "%llu writes failed; %s, %lld ms\n",
+                part, parts, static_cast<unsigned long long>(pending.recipes), static_cast<unsigned long long>(pending.held),
+                static_cast<unsigned long long>(pending.cannot), static_cast<unsigned long long>(pending.left_out), pending.files.size(),
+                static_cast<unsigned long long>(pending.repaired), built, already, skipped, static_cast<unsigned long long>(report.value("files_written", u64{0})),
+                static_cast<unsigned long long>(write_failed), store.string().c_str(), static_cast<long long>(ms));
+    return write_failed != 0 ? 4 : 0;
 }
 
 int BuildList(const std::filesystem::path& store_folder, const std::filesystem::path& list_path, const std::filesystem::path& game_dir, u32 part, u32 parts) {
@@ -684,7 +863,7 @@ int BuildList(const std::filesystem::path& store_folder, const std::filesystem::
     // test only (the proof that a build process that stops never stops the game): TLG_VKB_SHADER_PREBUILD_TEST_STOP=<entry>:crash|hang
     long long test_stop_at = -1;
     bool test_hang = false;
-    if (const char* env = std::getenv("TLG_VKB_SHADER_PREBUILD_TEST_STOP"); env != nullptr && *env != '\0') {
+    if (const char* env = std::getenv("TLG_VKB_SHADER_PREBUILD_TEST_STOP"); env != nullptr && *env != '\0' && std::strstr(env, ".vkr") == nullptr) { // a recipe file: BuildStore's
         char* end = nullptr;
         test_stop_at = std::strtoll(env, &end, 10);
         test_hang = end != nullptr && std::strcmp(end, ":hang") == 0;
@@ -793,8 +972,8 @@ nlohmann::json Report() {
 
 } // namespace Core::Vkb::ShaderRecipe
 
-extern "C" int tlg_vkb_build_store(const char* store_folder, const char* recipe_dir) {
-    return Core::Vkb::ShaderRecipe::BuildStore(std::filesystem::u8path(store_folder), std::filesystem::u8path(recipe_dir));
+extern "C" int tlg_vkb_build_store(const char* store_folder, const char* recipe_dir, unsigned part, unsigned parts) {
+    return Core::Vkb::ShaderRecipe::BuildStore(std::filesystem::u8path(store_folder), std::filesystem::u8path(recipe_dir), part, parts);
 }
 
 extern "C" int tlg_vkb_build_list(const char* store_folder, const char* list, const char* game_dir, unsigned part, unsigned parts) {

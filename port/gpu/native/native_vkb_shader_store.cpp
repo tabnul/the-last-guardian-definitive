@@ -324,6 +324,7 @@ struct Entry {
     u64 translate_ns{};
     bool used = false;                   ///< build stats: its first use was logged
     bool from_disk = false;
+    std::string file;                    ///< its file in the store's folder (empty: in memory only); the recipe import names it (native_vkb_shader_recipe.h)
 };
 
 u64 KeyOf(u64 pgm_hash, const VkbShader::RuntimeInfo& runtime) {
@@ -702,6 +703,7 @@ void LoadKey(u64 key) {
             continue;
         }
         c_files_read.fetch_add(1, std::memory_order_relaxed);
+        e->file = path.filename().string();
         loaded.push_back(std::move(e));
     }
     std::scoped_lock lock{st.mutex};
@@ -822,7 +824,7 @@ void Open(const VkbShader::Profile& profile) {
     });
 }
 
-bool Find(const Inputs& in, Translation& out) {
+bool Find(const Inputs& in, Translation& out, std::string* file) {
     c_lookups.fetch_add(1, std::memory_order_relaxed);
     const u64 key = KeyOf(in.params.hash, in.runtime);
     const CodeId code = CodeOf(in.params.code);
@@ -853,6 +855,9 @@ bool Find(const Inputs& in, Translation& out) {
             out.end = e->result.end;
             out.spv = e->result.spv;
             out.windows = e->result.windows;
+            if (file != nullptr) {
+                *file = e->file;
+            }
         }
         info.user_data = {};
         if (match) {
@@ -900,7 +905,7 @@ bool ForWarm(u64 pgm_hash, const VkbShader::RuntimeInfo& runtime, const VkbShade
 }
 
 bool Keep(const Inputs& in, const VkbShader::Profile& profile, const VkbShader::Info& info, const VkbShader::RuntimeInfo& runtime, const VkbShader::Backend::Bindings& end,
-          const std::vector<u32>& spv, const std::vector<WriteWindow::Window>& windows, u64 translate_ns) {
+          const std::vector<u32>& spv, const std::vector<WriteWindow::Window>& windows, u64 translate_ns, std::string* file) {
     if (!info.gs_copy_data.attr_map.empty() || in.runtime.hw_stage == VkbShader::HwStage::Geometry) { // the new engine has no geometry stages; never kept, counted
         c_not_kept_geometry.fetch_add(1, std::memory_order_relaxed);
         return false;
@@ -944,6 +949,10 @@ bool Keep(const Inputs& in, const VkbShader::Profile& profile, const VkbShader::
     if (to_disk) {
         bytes = Encode(*e);
         name = FileName(in.params.hash, in.runtime, bytes);
+        e->file = name;
+    }
+    if (file != nullptr) {
+        *file = name;
     }
     State& st = S();
     {
