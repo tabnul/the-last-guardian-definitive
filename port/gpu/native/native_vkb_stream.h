@@ -20,6 +20,10 @@ class Instance;
 /// V3b of the engine-to-Vulkan backend: the frame's command stream. The engine's work calls record into one command buffer (in the order the game makes them); a graphics submit
 /// submits it to the graphics queue with the next value of our timeline. What must wait for the GPU (the queue's fences and interrupts, the flip) runs on the submitting thread
 /// once the timeline has passed the frame's value.
+namespace Core::Vkb::ShadowProxy {
+struct Proxy;
+}
+
 namespace Core::Vkb::Stream {
 
 void Init(const VkbVulkan::Instance& instance);
@@ -305,6 +309,10 @@ struct Pass {
     bool depth_has_stencil{};
     vk::Extent2D extent{};
     u32 layers{1};
+    /// Shadow resolution (native_vkb_shadow_proxy.h): the depth attachment's map has a bigger proxy; `scale` > 1: the pass draws into it (viewports and scissors
+    /// scaled; a resolve at its end when the map has a texel reader), 1: into the 2048 image (copied up at its end)
+    Core::Vkb::ShadowProxy::Proxy* proxy{};
+    u32 scale{1};
     bool operator==(const Pass&) const = default;
 };
 /// Makes `pass` the open pass of the recording (lock held): the same pass stays open; another ends the open one and begins, after a barrier when its attachments (`attachments`,

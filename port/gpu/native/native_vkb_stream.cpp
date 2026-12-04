@@ -11,6 +11,7 @@
 #include "native/vkb_core/vkb_reflex.h"
 #include "native/native_test_delay.h"
 #include "native/native_vkb.h"
+#include "native/native_vkb_shadow_proxy.h"
 
 #include <tuple>
 #include <map>
@@ -623,7 +624,8 @@ constexpr u32 Break = 0, Barrier = 1, OtherDepth = 2, OtherSize = 3, OtherColors
 std::atomic<u64> c_pass_ends[EndWhy::Count][2]{};
 void EndPassLocked(u32 why = EndWhy::Break) {
     if (t_rec->pass_open && t_rec->current) {
-        const bool shadow = t_rec->open_pass.color_count == 0 && t_rec->open_pass.depth && t_rec->open_pass.extent.width == 2048 && t_rec->open_pass.extent.height == 2048;
+        const bool shadow = t_rec->open_pass.color_count == 0 && t_rec->open_pass.depth && t_rec->open_pass.extent.width == 2048 * t_rec->open_pass.scale &&
+                            t_rec->open_pass.extent.height == 2048 * t_rec->open_pass.scale;
         c_pass_ends[std::min<u32>(why, EndWhy::Count - 1)][0].fetch_add(1, std::memory_order_relaxed);
         if (shadow) {
             c_pass_ends[std::min<u32>(why, EndWhy::Count - 1)][1].fetch_add(1, std::memory_order_relaxed);
@@ -648,6 +650,9 @@ void EndPassLocked(u32 why = EndWhy::Break) {
             }
             t_rec->capture_buffers.clear();
             t_rec->capture_pass = ~0u;
+        }
+        if (t_rec->open_pass.proxy != nullptr) { // Shadow resolution: the map's other image follows (outside the pass)
+            ShadowProxy::PassEnded(t_rec->current, t_rec->open_pass.proxy, t_rec->open_pass.scale > 1);
         }
     }
     t_rec->pass_open = false;
@@ -1244,6 +1249,13 @@ bool UsePass(vk::CommandBuffer cmd, const Pass& pass, std::span<const Use> attac
                 Core::Vkb::Aa::NoteMotionWritten();
                 break;
             }
+        }
+    }
+    if (pass.proxy != nullptr) {
+        if (pass.scale > 1) {
+            ShadowProxy::CountProxyPass();
+        } else {
+            ShadowProxy::CountNativePass();
         }
     }
     t_rec->pass_open = true;

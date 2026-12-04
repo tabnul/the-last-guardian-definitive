@@ -410,6 +410,11 @@ struct PushData {
     u32 scene_size; ///< reduced width | height << 16; zero means native pixel coordinates
     u32 row_base;   ///< tlg C9: first entry of this draw's row in the indexed data table
     static constexpr u32 RowBaseIndex = 7;
+    /// VKB Shadow resolution (native_vkb_shadow_proxy.h): a pass drawn into a shadow map's proxy `frag_scale` times the game's size (0: the game's size). The
+    /// pixel shader's FragCoord x / y are divided by it, so the game's shaders keep addressing their textures in the game's pixels (the normal renderer's
+    /// scene_size conversion of FragCoord in its scaled shadow passes)
+    u32 frag_scale;
+    static constexpr u32 FragScaleIndex = 8;
 
     void AddOffset(u32 binding, u32 offset) {
         ASSERT(offset < 256 && binding < buf_offsets.size());
