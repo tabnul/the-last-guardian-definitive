@@ -722,8 +722,12 @@ bool StatsOn() {
 struct Stats {
     std::mutex mutex;
     std::unordered_map<u64, u32> per_program;
+    u32 frame_pipes = 0, frame_rec = 0, frame_driver_us = 0; ///< pipelines made in this frame (record-mode twins), the driver's time
+    u32 pipes = 0, pipes_rec = 0, pipes_slow_make = 0, pipes_in_slow = 0; ///< the session's: made, of them twins, driver over 5 ms, inside slow frames
+    u64 pipes_driver_us = 0, pipes_rec_driver_us = 0, slow_driver_us = 0;
     u32 builds = 0, frame_builds = 0, before_frame = 0, slow = 0, in_slow = 0, listed = 0, while_build = 0;
     std::vector<std::pair<u32, u32>> frames; ///< microseconds, builds
+    std::vector<std::pair<u32, u32>> frame_pipes_us; ///< per frame: pipelines made, the driver's microseconds
     size_t judged = 0;
     std::chrono::steady_clock::time_point last_frame{}, last_report{};
 };
@@ -744,6 +748,8 @@ void ReportLocked(Stats& s) { // the rule and the text of the normal renderer's 
         if (s.frames[i].first > 2 * median && s.frames[i].first > median + 16'667) {
             ++s.slow;
             s.in_slow += s.frames[i].second;
+            s.pipes_in_slow += s.frame_pipes_us[i].first;
+            s.slow_driver_us += s.frame_pipes_us[i].second;
         }
     }
     u32 pending = 0;
@@ -754,6 +760,9 @@ void ReportLocked(Stats& s) { // the rule and the text of the normal renderer's 
                 "list); %zu frames, %u slow (over twice the median of the 61 frames around them), %u builds in the last frames not judged yet; %u waits for the build "
                 "gave up; new engine\n",
                 s.builds, s.in_slow, s.before_frame, s.while_build, s.listed, s.frames.size(), s.slow, pending, Prebuild::WaitsGivenUp());
+    std::printf("Pipelines made while playing: %u (%u record-mode twins); driver time %.0f ms (twins %.0f ms), %u makes over 5 ms; %u inside slow frames, %.0f ms of "
+                "driver time there; new engine\n",
+                s.pipes, s.pipes_rec, s.pipes_driver_us / 1000.0, s.pipes_rec_driver_us / 1000.0, s.pipes_slow_make, s.pipes_in_slow, s.slow_driver_us / 1000.0);
 }
 
 void NoteUse(u64 pgm_hash, u32 hw_stage, Entry& e) {
@@ -1133,6 +1142,26 @@ void NoteBuild(u64 pgm_hash, u32 hw_stage) {
                 !listed ? (running ? ", background build still running" : "") : running ? ", in the list, background build still running" : ", in the list");
 }
 
+bool BuildStatsOn() {
+    return StatsOn();
+}
+
+void NotePipeline(bool record, u32 driver_us) {
+    if (!StatsOn()) {
+        return;
+    }
+    auto& s = GetStats();
+    std::scoped_lock lock{s.mutex};
+    ++s.pipes;
+    s.pipes_rec += record;
+    s.pipes_slow_make += driver_us > 5'000;
+    s.pipes_driver_us += driver_us;
+    s.pipes_rec_driver_us += record ? driver_us : 0;
+    ++s.frame_pipes;
+    s.frame_rec += record;
+    s.frame_driver_us += driver_us;
+}
+
 void NoteFrame() {
     if (!StatsOn()) {
         return;
@@ -1142,11 +1171,14 @@ void NoteFrame() {
     std::scoped_lock lock{s.mutex};
     if (s.last_frame != std::chrono::steady_clock::time_point{}) {
         const u32 us = static_cast<u32>(std::chrono::duration_cast<std::chrono::microseconds>(now - s.last_frame).count());
-        std::printf("Frame time: %.1f ms, %u shader builds\n", us / 1000.0, s.frame_builds);
+        std::printf("Frame time: %.1f ms, %u shader builds, %u pipelines made (%u record-mode twins), %.1f ms in the driver\n", us / 1000.0, s.frame_builds, s.frame_pipes,
+                    s.frame_rec, s.frame_driver_us / 1000.0);
         s.frames.emplace_back(us, std::exchange(s.frame_builds, 0));
+        s.frame_pipes_us.emplace_back(s.frame_pipes, s.frame_driver_us);
     } else {
         s.frame_builds = 0;
     }
+    s.frame_pipes = s.frame_rec = s.frame_driver_us = 0;
     s.last_frame = now;
     if (now - s.last_report >= std::chrono::seconds{5}) {
         s.last_report = now;

@@ -851,29 +851,10 @@ bool CompileStage(u64 ctx, u64 shader, u32 stage, u64 code_address, Stage& out, 
 /// Compiles the variant of the draw (mutex held)
 /// R2: can a record-mode stage's resources all be found through the global set and the row (counted by the reason it cannot)
 bool RecordEligible(const Stage& st) {
-    using BT = VkbShader::BufferType;
-    const auto refuse = [](u32 why) { c_rec_refused_by[why].fetch_add(1, std::memory_order_relaxed); return false; };
-    for (const auto& b : st.info->buffers) {
-        if (b.buffer_type == BT::Flatbuf) {
-            return refuse(0);
-        }
-        if (b.buffer_type == BT::BdaPagetable || b.buffer_type == BT::FaultBuffer) {
-            return refuse(3);
-        }
-        if (!VkbShader::Indexed::IsIndexedBufferType(b.buffer_type)) {
-            return refuse(2);
-        }
-        if (b.buffer_type == BT::Guest && b.is_written) {
-            return refuse(1);
-        }
-        if (b.buffer_type == BT::SharedMemory) {
-            return refuse(7);
-        }
-    }
-    for (const auto& image : st.info->images) {
-        if (!VkbShader::Indexed::IsIndexedImage(image) || image.mip_fallback_mode == VkbShader::MipStorageFallbackMode::DynamicIndex) {
-            return refuse(4);
-        }
+    u32 why = 0;
+    if (!RecordEligibleStage(*st.info, &why)) {
+        c_rec_refused_by[why].fetch_add(1, std::memory_order_relaxed);
+        return false;
     }
     return true;
 }
@@ -1107,15 +1088,19 @@ void Compile(u64 ctx, u64 vs, u64 ps, u64 fetch_object, const VkbVulkan::FixedSt
         }
         v.row_dwords = binding.indexed;
     }
-    if (!record) { // the warm-up builds the list's pipelines with the plain profile
+    if (!record) { // (a record-mode twin has the same key: the check counts each key once)
         Core::Vkb::PipelineWarm::Check(key, static_cast<u32>(v.depth_format), {&v.vs.runtime_in, &v.vs.start_in},
                                        v.has_ps ? Core::Vkb::PipelineWarm::StageInputs{&v.ps.runtime_in, &v.ps.start_in} : Core::Vkb::PipelineWarm::StageInputs{}); // is this pipeline among the list's converted keys
     }
+    const u64 make_t0 = Core::Vkb::ShaderStore::BuildStatsOn() ? NowNs() : 0; // TLG_SHADER_BUILD_STATS: the driver's make
     v.pipeline = std::make_unique<VkbVulkan::Vkb::GraphicsPipeline>(*instance, Core::Vkb::Device::Scheduler(), Core::Vkb::Device::DescHeap(), record ? record_profile : profile, key, vk::PipelineCache{Core::Vkb::PipelineWarm::Cache()},
                                                              std::span<const VkbShader::Info*, VkbVulkan::Vkb::MaxShaderStages>{infos},
                                                              std::span<const VkbShader::RuntimeInfo, VkbVulkan::Vkb::MaxShaderStages>{runtimes}, v.has_fetch ? &v.fetch : nullptr,
                                                              std::span<const vk::ShaderModule>{modules}, sdata, false, v.depth_format,
                                                              record ? Core::Vkb::Indexed::Layout() : vk::DescriptorSetLayout{});
+    if (make_t0 != 0) {
+        Core::Vkb::ShaderStore::NotePipeline(record, static_cast<u32>((NowNs() - make_t0) / 1000));
+    }
     if (!v.pipeline->Handle()) {
         c_fail[FailPipeline].fetch_add(1, std::memory_order_relaxed);
         c_failed.fetch_add(1, std::memory_order_relaxed);
@@ -4505,6 +4490,39 @@ nlohmann::json Report() {
                          {"unordered_access", c_skip_uav.load()}, {"special_buffer", c_skip_special.load()}, {"color_target", c_skip_target.load()},
                          {"depth_target", c_skip_depth.load()}, {"no_attachment", c_skip_no_attachment.load()}, {"vertex_input", c_skip_vertex.load()},
                          {"index_buffer", c_skip_index.load()}, {"indirect", c_skip_indirect.load()}}}};
+}
+
+bool RecordEligibleStage(const VkbShader::Info& info, u32* why) {
+    using BT = VkbShader::BufferType;
+    const auto refuse = [why](u32 reason) {
+        if (why != nullptr) {
+            *why = reason;
+        }
+        return false;
+    };
+    for (const auto& b : info.buffers) {
+        if (b.buffer_type == BT::Flatbuf) {
+            return refuse(0);
+        }
+        if (b.buffer_type == BT::BdaPagetable || b.buffer_type == BT::FaultBuffer) {
+            return refuse(3);
+        }
+        if (!VkbShader::Indexed::IsIndexedBufferType(b.buffer_type)) {
+            return refuse(2);
+        }
+        if (b.buffer_type == BT::Guest && b.is_written) {
+            return refuse(1);
+        }
+        if (b.buffer_type == BT::SharedMemory) {
+            return refuse(7);
+        }
+    }
+    for (const auto& image : info.images) {
+        if (!VkbShader::Indexed::IsIndexedImage(image) || image.mip_fallback_mode == VkbShader::MipStorageFallbackMode::DynamicIndex) {
+            return refuse(4);
+        }
+    }
+    return true;
 }
 
 } // namespace Core::Vkb::Graphics
