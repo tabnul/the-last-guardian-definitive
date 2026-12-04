@@ -1042,8 +1042,9 @@ def backend_aa_env(settings, ini):
     FSR 3.1: owner, pull request 51, "The game is never left without AA"). With nothing chosen yet (no
     aa_row in tlg.ini: a fresh launch) the backend decides (TLG_VKB_AA=auto: DLAA if DLSS is
     installed, else FSR 4 on an RDNA 4 card, else FSR 3.1; owner, pull request 51). Frame generation:
-    the row's 1 = DLSS, 2 = FSR (as TLG_FG for the normal renderer), on top of an anti-aliasing (it takes
-    the AA's depth and motion), off at a 30 FPS game rate. TLG_VKB_AA_CHOICE=0: the old table (only dlss, fsr3, fsr4 reached the backend)."""
+    the engine follows the in-game row itself, live (issue 188); with TLG_VKB_FG_LIVE=0 the row's 1 = DLSS,
+    2 = FSR reaches it as TLG_VKB_FG (fixed for the session), off at a 30 FPS game rate. Either way it works on top of an
+    anti-aliasing (it takes the AA's depth and motion), so a start with frame generation and AA off runs DLAA. TLG_VKB_AA_CHOICE=0: the old table (only dlss, fsr3, fsr4 reached the backend)."""
     env = {}
     # tlg.ini dlss_supported / dlss_fg_supported are the default renderer's own DLSS checks: they never run with the
     # backend (which loads DLSS through its own glue, tlg_dlss.dll), so they say nothing here
@@ -1067,7 +1068,9 @@ def backend_aa_env(settings, ini):
         aa = 'dlaa'                         # frame generation needs an anti-aliasing's inputs
     if aa:
         env['TLG_VKB_AA'] = aa
-    if fg:
+    # issue 188: the engine follows the in-game Frame generation row itself, live (native_vkb_dlss_glue.cpp FgMode); TLG_VKB_FG would fix it for the
+    # session, so it is passed only with TLG_VKB_FG_LIVE=0 (the old rule)
+    if fg and os.environ.get('TLG_VKB_FG_LIVE', '1') == '0':
         env['TLG_VKB_FG'] = fg
     return env
 

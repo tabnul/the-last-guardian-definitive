@@ -10,6 +10,7 @@
 #include "native/shadps4/video_core/renderer_vulkan/vk_scheduler.h"
 #include "common/logging/log.h"
 #include "../shadps4/video_core/renderer_vulkan/vk_dlss.h"
+#include "tlg_settings.h"
 
 namespace {
 /// a device-wide wait: every queue must be left alone meanwhile (Vulkan), so the backend's recording and upload threads wait at the queue lock, as the
@@ -29,20 +30,34 @@ Vulkan::Dlss::Resource Res(const Image& i) {
 
 } // namespace
 
-bool FgWanted() {
-    static const bool wanted = [] {
-        const char* e = std::getenv("TLG_VKB_FG");
-        return e != nullptr && std::strcmp(e, "dlss") == 0 && Vulkan::Dlss::Get() != nullptr;
+bool FgLiveSwitch() {
+    static const bool on = [] {
+        const char* e = std::getenv("TLG_VKB_FG_LIVE");
+        return e == nullptr || e[0] != '0';
     }();
-    return wanted;
+    return on;
+}
+
+int FgMode() {
+    // TLG_VKB_FG set outside: fixed for the session (-1: not set; with the live switch off an unset value is off, the old rule)
+    static const int fixed = [] {
+        const char* e = std::getenv("TLG_VKB_FG");
+        if (e == nullptr || e[0] == '\0') {
+            return FgLiveSwitch() ? -1 : 0;
+        }
+        return std::strcmp(e, "dlss") == 0 ? 1 : std::strcmp(e, "fsr") == 0 ? 2 : 0;
+    }();
+    // issue 188: the in-game row, as the game may run it now (off at a 30 FPS game rate, end credits and slow motion included), read each frame as the
+    // normal renderer does (their vk_presenter.cpp RecordFrameGeneration)
+    return fixed >= 0 ? fixed : TlgSettings::EffectiveFrameGeneration();
+}
+
+bool FgWanted() {
+    return FgMode() == 1 && Vulkan::Dlss::Get() != nullptr;
 }
 
 bool FsrFgWanted() {
-    static const bool wanted = [] {
-        const char* e = std::getenv("TLG_VKB_FG");
-        return e != nullptr && std::strcmp(e, "fsr") == 0;
-    }();
-    return wanted;
+    return FgMode() == 2;
 }
 
 bool AnyFgWanted() {
@@ -92,7 +107,14 @@ void Release(vk::Device device) {
 
 bool FgAvailable() {
     Vulkan::Dlss* dlss = Vulkan::Dlss::Get();
-    return FgWanted() && dlss != nullptr && dlss->FgAvailable();
+    return Wanted() && dlss != nullptr && dlss->FgAvailable(); // asked once at the first frame, whatever the mode (the menu greys DLSS from it)
+}
+
+void FgRelease(vk::Device device) {
+    if (Vulkan::Dlss* dlss = Vulkan::Dlss::Get()) {
+        IdleDevice(device);
+        dlss->FgRelease();
+    }
 }
 
 bool FgCreate(vk::Device device, vk::CommandBuffer cmd, u32 width, u32 height, vk::Format format) {

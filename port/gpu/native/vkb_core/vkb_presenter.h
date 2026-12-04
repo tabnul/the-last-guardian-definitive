@@ -105,6 +105,8 @@ private:
     // F2
     int fg_state{-1}; ///< -1 not asked yet, 0 not available, 1 available
     bool fg_failed{};
+    int fg_mode{}; ///< issue 188: the frame generation set up now: 0 off, 1 DLSS, 2 FSR (DlssGlue::FgMode, live)
+    bool fg_restart{}; ///< issue 188: the next generated frame starts a new history (the mode just changed)
     u32 fg_width{}, fg_height{};
     vk::Format fg_format{};
     float fg_interval_ms{16.6f};
@@ -114,7 +116,7 @@ private:
     /// acquired with again. With frame generation two presents per frame turn the rotation over twice as fast, and the generated present has no fence of its own
     /// (VUID-vkAcquireNextImageKHR-semaphore-01779, then device lost: owner play 2026-11-16)
     std::vector<u64> acquire_slot_ticks;
-    std::unique_ptr<FsrFg> fsr_fg; ///< F2 TLG_VKB_FG=fsr; last member: destroyed first, after ~Presenter finished the schedulers
+    std::unique_ptr<FsrFg> fsr_fg; ///< F2 FSR frame generation (made on first use, freed when the row switches away); last member: destroyed first, after ~Presenter finished the schedulers
 };
 
 extern std::unique_ptr<Presenter> g_presenter;

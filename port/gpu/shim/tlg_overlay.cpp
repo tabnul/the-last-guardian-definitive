@@ -38,6 +38,9 @@ extern "C" void runtime_restart(void); // src/probe.c: starts the launch again, 
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_frame_capture.h"
+namespace Core::Vkb::DlssGlue {
+bool FgLiveSwitch(); // VKB: native_vkb_dlss_glue.h (not included here: it brings the backend's own Vulkan headers)
+}
 
 // DejaVu Sans (Cyrillic), embedded (third_party/fonts, Bitstream Vera license).
 #ifdef _WIN32
@@ -623,6 +626,10 @@ void ImageTab() {
             fg_help += ' ';
             fg_help += blocked ? TR("Off now: the game runs at 30 FPS (frame rate mode or Frame rate limit), too low for frame generation. Your choice comes back at a higher frame rate.")
                                : TR("With VSync on, the screen's refresh rate must be at least twice the game's frame rate.");
+            // VKB (issue 188): the backend follows this row live as the normal renderer (DlssGlue::FgMode), so it stays usable under it
+            // (TLG_VKB_FG_LIVE=0: greyed as before)
+            static const bool backend_fg = BackendRuns() && Core::Vkb::DlssGlue::FgLiveSwitch();
+            if (backend_fg) EndTheirs();
             Row(TR("Frame generation"));
             ImGui::BeginDisabled(blocked);
             if (ImGui::BeginCombo("##value", fg_labels[shown])) {
@@ -638,6 +645,7 @@ void ImageTab() {
             ImGui::EndDisabled();
             Help(fg_help.c_str(), {ChoiceLabel(fg_labels, fg_values, 3, d.frame_generation), ""});
             ImGui::PopID();
+            if (backend_fg) BeginTheirs();
         }
         EndTheirs();
         ImGui::EndTable();
