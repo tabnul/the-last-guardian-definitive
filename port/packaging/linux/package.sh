@@ -80,6 +80,8 @@ cp shader-list/*.tlgsl "$dest/shader-list/"
 cp -r scripts "$dest/"
 find "$dest" -name __pycache__ -prune -exec rm -r {} +
 cp LICENSE packaging/README-player.md "$dest/"
+# RecompLauncher reads this from the top of the package (recomplauncher.com/sdk); tests/test_recomplauncher.py
+cp packaging/recomplauncher.json "$dest/"
 cp packaging/linux/install_desktop.sh "$dest/"
 # The release name (vYYYY.MM.DD-<commit> or the pushed v* tag, as the CI publishes it): the launcher
 # shows it and compares it with the latest release.
