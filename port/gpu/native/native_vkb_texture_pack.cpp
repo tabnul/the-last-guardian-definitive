@@ -63,7 +63,9 @@ struct Entry {
     std::string path;
     int pack = 0;
     u32 width = 0, height = 0;
-    enum class State { Unloaded, Loading, Ready, Failed } state = State::Unloaded;
+    /// Unloaded -> Loading (queued, read by the worker, waiting in `done`) -> Uploading (Tick, outside the lock) -> Ready; Failed for good (a broken file)
+    enum class State { Unloaded, Loading, Uploading, Ready, Failed } state = State::Unloaded;
+    bool wanted = false; ///< a lookup asked for it: Tick loads it again after a put-off (a still scene does not look it up again: binds are memoized)
     std::vector<u8> file;
     vk::Image image{};
     VmaAllocation allocation{};
@@ -82,7 +84,24 @@ struct Retired {
     std::vector<vk::ImageView> views;
 };
 
-std::mutex mutex;
+/// What the worker thread shares: made once and never destroyed, so the worker (detached) never meets a destroyed object at exit
+struct Shared {
+    std::mutex mutex;
+    std::condition_variable_any wake;
+    std::deque<std::shared_ptr<Entry>> queue, done;
+    std::unordered_map<u64, std::shared_ptr<Entry>> entries;
+    std::unordered_map<u64, u32> held; ///< keys of the live game textures, by how many hold each
+    std::vector<Retired> retired;      ///< freed under the lock, handed on by Tick
+};
+Shared& g = *new Shared;
+std::mutex& mutex = g.mutex;
+auto& entries = g.entries;
+auto& held = g.held;
+auto& queue = g.queue;
+auto& done = g.done;
+auto& retired = g.retired;
+bool worker_started = false;
+
 const VkbVulkan::Instance* instance = nullptr;
 VmaPool pool = VK_NULL_HANDLE; ///< pack images only: freed ones empty whole blocks, which VMA gives back to the driver
 bool pool_tried = false;
@@ -91,27 +110,24 @@ int setting = 0;            ///< texture_pack as last followed
 u64 resident_bytes = 0, room = 0;
 const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
 u32 now = 0, last_report = 0;
-std::unordered_map<u64, std::shared_ptr<Entry>> entries;
-std::unordered_map<u64, u32> held; ///< keys of the live game textures, by how many hold each
-std::vector<Retired> retired;      ///< freed under the lock, handed on by Tick
-std::condition_variable_any wake;
-std::deque<std::shared_ptr<Entry>> queue, done;
-std::atomic<u64> c_hashed{0}, c_unreadable{0}, c_swaps{0}, c_no_entry{0}, c_not_ready{0}, c_loaded{0}, c_load_failed{0}, c_no_room{0}, c_shed{0},
-    c_freed_unheld{0}, c_switches{0}, c_mb_uploaded{0};
+std::atomic<u64> c_hashed{0}, c_unreadable{0}, c_swaps{0}, c_no_entry{0}, c_not_ready{0}, c_failed_lookups{0}, c_loaded{0}, c_load_failed{0}, c_no_room{0},
+    c_shed{0}, c_freed_unheld{0}, c_switches{0}, c_bytes_uploaded{0}, c_retried{0};
 /// refused lookups by reason: a view of a part of the texture, a format the pack image cannot stand in for, the view could not be made
 std::atomic<u64> c_refused_part{0}, c_refused_format{0}, c_refused_view_failed{0};
-std::jthread worker; ///< reads pack files (started at the first switch to a pack; last, so it stops first)
+/// cost (principle 11): time hashing tops (any thread), time uploading pack images in the objects tick (total and the largest one frame)
+std::atomic<u64> c_hash_ns{0}, c_upload_ns{0}, c_upload_ns_max{0};
 
-/// Reads queued pack files off the recording thread (the normal renderer's TexturePack::Worker)
-void Work(std::stop_token stop) {
-    while (!stop.stop_requested()) {
+u64 Ns() {
+    return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+/// Reads queued pack files off the recording thread (the normal renderer's TexturePack::Worker); detached, runs until the process ends
+void Work() {
+    for (;;) {
         std::shared_ptr<Entry> entry;
         {
             std::unique_lock lock{mutex};
-            wake.wait(lock, stop, [] { return !queue.empty(); });
-            if (queue.empty()) {
-                continue;
-            }
+            g.wake.wait(lock, [] { return !queue.empty(); });
             entry = std::move(queue.front());
             queue.pop_front();
         }
@@ -152,7 +168,7 @@ void Switch(int pack) {
             Free(*entry);
         }
     }
-    entries.clear();
+    entries.clear(); // an entry still being read or uploaded is no longer in `entries`: Tick drops it (Current)
     queue.clear();
     done.clear();
     resident_bytes = 0;
@@ -188,11 +204,21 @@ void Switch(int pack) {
         LOG_WARNING(Render_Vulkan, "vkb: texture pack {}: no entries (index.txt missing or empty); the game's textures stay", dir);
         return;
     }
-    if (!worker.joinable()) {
-        worker = std::jthread{Work};
+    if (!worker_started) {
+        worker_started = true;
+        std::thread{Work}.detach();
     }
     UpdateRoom();
     LOG_INFO(Render_Vulkan, "vkb: texture pack {}: {} entries, room {} MB", dir, entries.size(), room >> 20);
+}
+
+/// Whether `entry` is still the entry of its key in the pack that is on (a pack switch replaces every entry; lock held)
+bool Current(const std::shared_ptr<Entry>& entry) {
+    if (entry->pack != active.load(std::memory_order_relaxed)) {
+        return false;
+    }
+    const auto it = entries.find(entry->key);
+    return it != entries.end() && it->second == entry;
 }
 
 /// Once a second with a pack on: how much more the pack may load, from the video memory the driver reports; frees the least recently looked-up pack images
@@ -208,7 +234,7 @@ bool UpdateRoom() {
         return e != nullptr && *e != 0 ? std::strtoull(e, nullptr, 10) << 20 : 0;
     }();
     const u64 budget = forced != 0 ? forced : instance->GetDeviceMemoryBudgetNow();
-    const u64 usage = instance->GetDeviceMemoryUsage(); // pack images included
+    const u64 usage = instance->GetDeviceMemoryUsage(); // pack images included (freed ones until the GPU is done with them, as in the normal renderer)
     const u64 load_limit = budget / 100 * LoadShare, shed_limit = budget / 100 * ShedShare;
     room = std::min(load_limit > usage ? load_limit - usage : 0, Budget > resident_bytes ? Budget - resident_bytes : 0);
     if (usage <= shed_limit) {
@@ -234,64 +260,70 @@ bool UpdateRoom() {
     return freed != 0;
 }
 
-/// One read pack file into a pack image, uploaded through the batch (left GENERAL); true when it is ready
-bool Upload(Entry& entry, u64& budget_left) {
-    const std::vector<u8> file = std::move(entry.file);
-    entry.file = {};
-    entry.state = Entry::State::Failed;
+/// Starts the load of an entry (lock held)
+void Queue(const std::shared_ptr<Entry>& entry) {
+    entry->state = Entry::State::Loading;
+    queue.push_back(entry);
+    g.wake.notify_one();
+}
+
+/// A read pack file, checked and given room, waiting for its upload outside the lock
+struct Pending {
+    std::shared_ptr<Entry> entry;
+    std::vector<u8> file;
+    u32 levels{};
+    u64 total{};
+    std::array<vk::BufferImageCopy, MaxLevels> copies{};
+};
+
+/// Checks a read file and reserves its room (lock held); false: dropped (counted), put off or failed
+bool Prepare(const std::shared_ptr<Entry>& entry, Pending& out) {
+    std::vector<u8> file = std::move(entry->file);
+    entry->file = {};
     u32 levels = 1, dxgi = 0;
     if (file.size() > DdsHeader && std::memcmp(file.data(), "DDS ", 4) == 0) {
         std::memcpy(&levels, file.data() + 28, 4);
         std::memcpy(&dxgi, file.data() + 128, 4);
     }
-    entry.format = dxgi == DxgiBc5Snorm ? vk::Format::eBc5SnormBlock
-                   : dxgi == DxgiBc5Unorm ? vk::Format::eBc5UnormBlock
-                   : dxgi == DxgiBc4Unorm ? vk::Format::eBc4UnormBlock
-                                          : vk::Format::eBc7UnormBlock;
-    const u32 block_bytes = entry.format == vk::Format::eBc4UnormBlock ? 8 : 16;
+    entry->format = dxgi == DxgiBc5Snorm ? vk::Format::eBc5SnormBlock
+                    : dxgi == DxgiBc5Unorm ? vk::Format::eBc5UnormBlock
+                    : dxgi == DxgiBc4Unorm ? vk::Format::eBc4UnormBlock
+                                           : vk::Format::eBc7UnormBlock;
+    const u32 block_bytes = entry->format == vk::Format::eBc4UnormBlock ? 8 : 16;
     levels = std::clamp(levels, 1u, MaxLevels);
-    std::array<vk::BufferImageCopy, MaxLevels> copies{};
     u64 total = 0;
     for (u32 m = 0; m < levels; ++m) {
-        const u32 w = std::max(entry.width >> m, 1u), h = std::max(entry.height >> m, 1u);
-        copies[m] = {.bufferOffset = total, .imageSubresource = {vk::ImageAspectFlagBits::eColor, m, 0, 1}, .imageExtent = {w, h, 1}};
+        const u32 w = std::max(entry->width >> m, 1u), h = std::max(entry->height >> m, 1u);
+        out.copies[m] = {.bufferOffset = total, .imageSubresource = {vk::ImageAspectFlagBits::eColor, m, 0, 1}, .imageExtent = {w, h, 1}};
         total += u64{(w + 3) / 4} * ((h + 3) / 4) * block_bytes;
     }
     if (file.size() < DdsHeader + total) {
+        entry->state = Entry::State::Failed;
         c_load_failed.fetch_add(1, std::memory_order_relaxed);
-        LOG_WARNING(Render_Vulkan, "vkb: texture pack file {} could not be read or is shorter than its index line says: the game's texture stays", entry.path);
+        LOG_WARNING(Render_Vulkan, "vkb: texture pack file {} could not be read or is shorter than its index line says: the game's texture stays", entry->path);
         return false;
     }
-    if (total > room) { // no room now: the game's texture stays; tries again later (counted)
-        entry.state = Entry::State::Unloaded;
-        entry.retry_at = now + RetrySeconds;
+    if (total > room) { // no room now: the game's texture stays; Tick tries again later (counted)
+        entry->state = Entry::State::Unloaded;
+        entry->retry_at = now + RetrySeconds;
         c_no_room.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
-    if (pool == VK_NULL_HANDLE && !pool_tried) {
-        pool_tried = true;
-        const VkImageCreateInfo sample{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-                                       .flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
-                                       .imageType = VK_IMAGE_TYPE_2D,
-                                       .format = VK_FORMAT_BC7_UNORM_BLOCK,
-                                       .extent = {256, 256, 1},
-                                       .mipLevels = 1,
-                                       .arrayLayers = 1,
-                                       .samples = VK_SAMPLE_COUNT_1_BIT,
-                                       .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
-        const VmaAllocationCreateInfo alloc{.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-        VmaPoolCreateInfo pool_ci{};
-        if (vmaFindMemoryTypeIndexForImageInfo(instance->GetAllocator(), &sample, &alloc, &pool_ci.memoryTypeIndex) != VK_SUCCESS ||
-            vmaCreatePool(instance->GetAllocator(), &pool_ci, &pool) != VK_SUCCESS) {
-            pool = VK_NULL_HANDLE; // the default pools still work, only without giving memory back
-        }
-    }
+    room -= total;
+    entry->state = Entry::State::Uploading;
+    out = Pending{entry, std::move(file), levels, total, out.copies};
+    return true;
+}
+
+/// One checked file into a pack image, uploaded through the batch (left GENERAL); outside the lock (the lookups go on meanwhile)
+bool UploadImage(Pending& p) {
+    Entry& entry = *p.entry;
     const vk::ImageCreateInfo ci{
         .flags = vk::ImageCreateFlagBits::eMutableFormat, // read as BC7 sRGB or UNORM, as the game's view asks
         .imageType = vk::ImageType::e2D,
         .format = entry.format,
         .extent = {entry.width, entry.height, 1},
-        .mipLevels = levels,
+        .mipLevels = p.levels,
         .arrayLayers = 1,
         .samples = vk::SampleCountFlagBits::e1,
         .tiling = vk::ImageTiling::eOptimal,
@@ -305,34 +337,34 @@ bool Upload(Entry& entry, u64& budget_left) {
     VkImage raw{};
     VmaAllocation allocation{};
     if (vmaCreateImage(instance->GetAllocator(), &ci_raw, &alloc_ci, &raw, &allocation, nullptr) != VK_SUCCESS) {
-        entry.state = Entry::State::Unloaded; // out of video memory now: as no room
-        entry.retry_at = now + RetrySeconds;
-        c_no_room.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
-    if (!Upload::PictureContents(vk::Image{raw}, std::span<const u8>{file.data() + DdsHeader, static_cast<size_t>(total)}, std::span{copies.data(), levels})) {
+    if (!Upload::PictureContents(vk::Image{raw}, std::span<const u8>{p.file.data() + DdsHeader, static_cast<size_t>(p.total)}, std::span{p.copies.data(), p.levels})) {
         vmaDestroyImage(instance->GetAllocator(), raw, allocation);
-        entry.state = Entry::State::Unloaded; // the staging buffer could not be made: tries again later
-        entry.retry_at = now + RetrySeconds;
-        c_no_room.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
     entry.image = vk::Image{raw};
     entry.allocation = allocation;
-    entry.levels = levels;
-    entry.bytes = total;
-    entry.last_used = now;
-    entry.state = Entry::State::Ready;
-    resident_bytes += total;
-    room -= std::min(room, total);
-    budget_left -= std::min(budget_left, file.size());
-    c_loaded.fetch_add(1, std::memory_order_relaxed);
-    c_mb_uploaded.fetch_add(total, std::memory_order_relaxed);
-    static const bool log = std::getenv("TLG_TEXPACK_LOG") != nullptr;
-    if (log) {
-        LOG_INFO(Render_Vulkan, "vkb: texture pack loaded {}", entry.path);
-    }
     return true;
+}
+
+void MakePool() { // (lock held, once)
+    pool_tried = true;
+    const VkImageCreateInfo sample{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                                   .flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
+                                   .imageType = VK_IMAGE_TYPE_2D,
+                                   .format = VK_FORMAT_BC7_UNORM_BLOCK,
+                                   .extent = {256, 256, 1},
+                                   .mipLevels = 1,
+                                   .arrayLayers = 1,
+                                   .samples = VK_SAMPLE_COUNT_1_BIT,
+                                   .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
+    const VmaAllocationCreateInfo alloc{.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    VmaPoolCreateInfo pool_ci{};
+    if (vmaFindMemoryTypeIndexForImageInfo(instance->GetAllocator(), &sample, &alloc, &pool_ci.memoryTypeIndex) != VK_SUCCESS ||
+        vmaCreatePool(instance->GetAllocator(), &pool_ci, &pool) != VK_SUCCESS) {
+        pool = VK_NULL_HANDLE; // the default pools still work, only without giving memory back
+    }
 }
 
 } // namespace
@@ -353,8 +385,11 @@ u64 Key(std::span<const u8> top) {
         c_unreadable.fetch_add(1, std::memory_order_relaxed); // the texture's layout could not be derived, or the file read was shorter than its top
         return 0;
     }
+    const u64 t0 = Ns();
+    const u64 key = XXH3_64bits(top.data(), top.size());
+    c_hash_ns.fetch_add(Ns() - t0, std::memory_order_relaxed);
     c_hashed.fetch_add(1, std::memory_order_relaxed);
-    return XXH3_64bits(top.data(), top.size());
+    return key;
 }
 
 void Hold(u64 before, u64 after) {
@@ -377,7 +412,7 @@ bool Tick(const VkbVulkan::Instance& instance_) {
         return false;
     }
     bool changed = false;
-    std::vector<Retired> to_free;
+    std::vector<Pending> pending;
     {
         std::scoped_lock lock{mutex};
         instance = &instance_;
@@ -390,17 +425,23 @@ bool Tick(const VkbVulkan::Instance& instance_) {
         const u32 seconds = static_cast<u32>(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - start).count());
         if (seconds != now) {
             now = seconds;
-            // a pack image whose key no live game texture holds any more goes with them
             bool freed = false;
+            if (active.load(std::memory_order_relaxed) != 0) {
+                freed = UpdateRoom();
+            }
             for (auto& [key, entry] : entries) {
-                if (entry->state == Entry::State::Ready && !held.contains(key)) {
+                const bool is_held = held.contains(key);
+                if (entry->state == Entry::State::Ready && !is_held) { // a pack image whose key no live game texture holds any more goes with them
                     Free(*entry);
+                    entry->wanted = false;
                     c_freed_unheld.fetch_add(1, std::memory_order_relaxed);
                     freed = true;
+                } else if (entry->state == Entry::State::Unloaded && entry->wanted && is_held && room > 0 && now >= entry->retry_at) {
+                    Queue(entry); // put off for room (or freed for the game) and still held: loads again without waiting for a new lookup
+                    c_retried.fetch_add(1, std::memory_order_relaxed);
+                } else if (!is_held) {
+                    entry->wanted = false;
                 }
-            }
-            if (active.load(std::memory_order_relaxed) != 0) {
-                freed = UpdateRoom() || freed;
             }
             changed = changed || freed;
         }
@@ -408,14 +449,67 @@ bool Tick(const VkbVulkan::Instance& instance_) {
         while (!done.empty() && budget_left > 0) {
             std::shared_ptr<Entry> entry = std::move(done.front());
             done.pop_front();
-            if (entry->pack != active.load(std::memory_order_relaxed) || entry->state != Entry::State::Loading) {
-                continue; // a load of a pack switched away
+            if (!Current(entry) || entry->state != Entry::State::Loading) {
+                continue; // a load of a pack switched away (also away and back while it was read)
             }
             if (!held.contains(entry->key)) {
                 entry->state = Entry::State::Unloaded; // its textures went while it was read
+                entry->wanted = false;
+                entry->file = {};
                 continue;
             }
-            changed = Upload(*entry, budget_left) || changed;
+            if (pool == VK_NULL_HANDLE && !pool_tried) {
+                MakePool();
+            }
+            budget_left -= std::min(budget_left, static_cast<u64>(entry->file.size()));
+            Pending p;
+            if (Prepare(entry, p)) {
+                pending.push_back(std::move(p));
+            }
+        }
+    }
+    // the uploads outside the lock: lookups on the drawing threads go on meanwhile
+    std::vector<std::pair<Pending*, bool>> made;
+    const u64 t0 = pending.empty() ? 0 : Ns();
+    for (Pending& p : pending) {
+        made.emplace_back(&p, UploadImage(p));
+    }
+    if (!pending.empty()) {
+        const u64 ns = Ns() - t0;
+        c_upload_ns.fetch_add(ns, std::memory_order_relaxed);
+        u64 max = c_upload_ns_max.load(std::memory_order_relaxed);
+        while (ns > max && !c_upload_ns_max.compare_exchange_weak(max, ns, std::memory_order_relaxed)) {
+        }
+    }
+    std::vector<Retired> to_free;
+    {
+        std::scoped_lock lock{mutex};
+        for (auto& [p, ok] : made) {
+            Entry& entry = *p->entry;
+            if (!ok) { // no video memory or staging now: as no room
+                entry.state = Entry::State::Unloaded;
+                entry.retry_at = now + RetrySeconds;
+                c_no_room.fetch_add(1, std::memory_order_relaxed);
+                continue;
+            }
+            if (!Current(p->entry) || entry.state != Entry::State::Uploading) {
+                retired.push_back({entry.image, entry.allocation, {}}); // switched away during the upload
+                entry.image = vk::Image{};
+                entry.allocation = {};
+                continue;
+            }
+            entry.levels = p->levels;
+            entry.bytes = p->total;
+            entry.last_used = now;
+            entry.state = Entry::State::Ready;
+            resident_bytes += p->total;
+            c_loaded.fetch_add(1, std::memory_order_relaxed);
+            c_bytes_uploaded.fetch_add(p->total, std::memory_order_relaxed);
+            changed = true;
+            static const bool log = std::getenv("TLG_TEXPACK_LOG") != nullptr;
+            if (log) {
+                LOG_INFO(Render_Vulkan, "vkb: texture pack loaded {}", entry.path);
+            }
         }
         if (active.load(std::memory_order_relaxed) != 0 && now >= last_report + ReportSeconds) {
             last_report = now;
@@ -454,11 +548,14 @@ vk::ImageView View(u64 key, u64 texture_id, vk::ImageViewType type, vk::Format f
     }
     Entry& entry = *it->second;
     entry.last_used = now;
-    // without room the file is not even read: the game's texture stays until room frees up
+    entry.wanted = true;
+    // without room the file is not even read: the game's texture stays until room frees up (Tick tries again)
     if (entry.state == Entry::State::Unloaded && room > 0 && now >= entry.retry_at) {
-        entry.state = Entry::State::Loading;
-        queue.push_back(it->second);
-        wake.notify_one();
+        Queue(it->second);
+    }
+    if (entry.state == Entry::State::Failed) {
+        c_failed_lookups.fetch_add(1, std::memory_order_relaxed); // a broken pack file: the game's texture for good (named once in the log)
+        return {};
     }
     if (entry.state != Entry::State::Ready) {
         c_not_ready.fetch_add(1, std::memory_order_relaxed);
@@ -526,9 +623,14 @@ nlohmann::json Report() {
             {"swapped_lookups", c_swaps.load()},
             {"lookups_without_entry", c_no_entry.load()},
             {"lookups_not_loaded_yet", c_not_ready.load()},
+            {"lookups_of_failed_files", c_failed_lookups.load()},
+            {"loads_retried", c_retried.load()},
+            {"hash_ms", c_hash_ns.load() / 1000000.0},
+            {"upload_ms", c_upload_ns.load() / 1000000.0},
+            {"upload_ms_max_frame", c_upload_ns_max.load() / 1000000.0},
             {"refused_lookups", {{"part_of_texture", c_refused_part.load()}, {"format", c_refused_format.load()}, {"view_failed", c_refused_view_failed.load()}}},
             {"loaded", c_loaded.load()},
-            {"mb_uploaded", c_mb_uploaded.load() >> 20},
+            {"mb_uploaded", c_bytes_uploaded.load() >> 20},
             {"load_failed", c_load_failed.load()},
             {"put_off_for_room", c_no_room.load()},
             {"freed_for_the_game", c_shed.load()},
