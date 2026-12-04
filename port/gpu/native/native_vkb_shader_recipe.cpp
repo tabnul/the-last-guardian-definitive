@@ -947,11 +947,14 @@ int BuildList(const std::filesystem::path& store_folder, const std::filesystem::
     // (native_vkb_graphics.cpp): salt 1, the record profile, one binding counter from zero, the pixel stage first and the vertex stage from
     // where the pixel stage's bindings end. The runtime info and user data are the entries' (the game sets them alike for both twins). A pair is
     // built in the part of its pixel stage's program (its vertex stage's without one), so a pixel stage is translated once per part; its number
-    // in the progress and left-out files is the list's entry count plus its place among the pairs.
+    // in the progress and left-out files is the list's entry count plus its place among the pairs, and while its pixel stage is built that
+    // stage's own number (the entry count, plus the pair count, plus the pixel entry's number): a pixel stage a process stopped on is left out
+    // for every pair that shares it.
     u32 record_pairs = 0, record_done = 0, record_built = 0, record_already = 0;
     std::map<std::string, u32> record_reasons;
     if (ShaderList::RecordStages()) {
-        const auto pairs = PipelineWarm::ListPairs(*list);
+        std::map<std::string, u64> keys_left; // the parent counts them (it reads the same list)
+        const auto pairs = PipelineWarm::ListPairs(*list, keys_left);
         // one record-mode stage of `entry` from `start`: Built, and where its bindings end
         const auto record_stage = [&](s64 entry, const VkbShader::Backend::Bindings& start, VkbShader::Backend::Bindings& end, std::string& failed) {
             const auto& item = list->entries[static_cast<size_t>(entry)];
@@ -996,26 +999,30 @@ int BuildList(const std::filesystem::path& store_folder, const std::filesystem::
                             static_cast<long long>(pairs[p].second), reason.c_str());
             }
         };
-        for (size_t p = 0; p < pairs.size(); ++p) {
-            const auto [vs, ps] = pairs[p];
-            if (vs < 0 || static_cast<size_t>(vs) >= list->entries.size() || static_cast<size_t>(ps + 1) > list->entries.size()) {
-                continue; // not a pair of this list (ReadListKeys gives entries of it only)
+        const auto note_progress = [&](size_t number) {
+            if (progress != nullptr) { // the second number: entries and pairs of this part reached (the corner note)
+                std::fseek(progress, 0, SEEK_SET);
+                std::fprintf(progress, "%20zu %10u\n", number, mine + record_pairs);
+                std::fflush(progress);
             }
+        };
+        const auto stopped_before = [&](size_t number) {
+            const auto it = left.find(number);
+            return it == left.end() ? std::string{}
+                                    : fmt::format("a build process stopped on it before ({})", it->second.empty() ? "?" : it->second.substr(1));
+        };
+        for (size_t p = 0; p < pairs.size(); ++p) {
+            const auto [vs, ps] = pairs[p]; // ListPairs: entries of this list
             if (list->entries[static_cast<size_t>(ps >= 0 ? ps : vs)].pgm_hash % parts != part) {
                 continue;
             }
-            ++mine;
             ++record_pairs;
             const size_t index = list->entries.size() + p;
-            if (const auto it = left.find(index); it != left.end()) {
-                record_skip(p, fmt::format("a build process stopped on it before ({})", it->second.empty() ? "?" : it->second.substr(1)));
+            if (auto before = stopped_before(index); !before.empty()) {
+                record_skip(p, before);
                 continue;
             }
-            if (progress != nullptr) {
-                std::fseek(progress, 0, SEEK_SET);
-                std::fprintf(progress, "%20zu %10u\n", index, mine);
-                std::fflush(progress);
-            }
+            note_progress(index);
             if (static_cast<long long>(index) == test_stop_at) [[unlikely]] {
                 std::printf("vkb-build-list: test stop at record-mode pair %zu, number %zu (%s)\n", p, index, test_hang ? "hang" : "crash");
                 if (test_hang) {
@@ -1029,9 +1036,26 @@ int BuildList(const std::filesystem::path& store_folder, const std::filesystem::
             if (ps >= 0) {
                 auto [it, fresh] = pixel_ends.try_emplace(ps);
                 if (fresh) {
-                    const Built b = record_stage(ps, VkbShader::Backend::Bindings{}, it->second.end, it->second.why);
-                    count(b);
-                    it->second.ok = b != Built::No;
+                    const size_t pixel_number = list->entries.size() + pairs.size() + static_cast<size_t>(ps);
+                    if (auto before = stopped_before(pixel_number); !before.empty()) {
+                        it->second.why = before;
+                    } else {
+                        note_progress(pixel_number);
+                        if (static_cast<long long>(pixel_number) == test_stop_at) [[unlikely]] {
+                            std::printf("vkb-build-list: test stop at the record-mode pixel stage of entry %lld, number %zu (%s)\n", static_cast<long long>(ps),
+                                        pixel_number, test_hang ? "hang" : "crash");
+                            if (test_hang) {
+                                for (;;) {
+                                    std::this_thread::sleep_for(std::chrono::seconds{1});
+                                }
+                            }
+                            std::abort();
+                        }
+                        const Built b = record_stage(ps, VkbShader::Backend::Bindings{}, it->second.end, it->second.why);
+                        count(b);
+                        it->second.ok = b != Built::No;
+                        note_progress(index);
+                    }
                 }
                 if (!it->second.ok) {
                     record_skip(p, "its pixel stage: " + it->second.why); // the game's Compile stops there too (no vertex stage)
