@@ -16,6 +16,9 @@ namespace Core::NativeAi {
 /// Debug census (TLG_VKB_TASK_RUN_CENSUS=1): the task scheduler's run step (ghidra 0x01e4a840: the current task, TCB - 0x18, its slot + 0x28) noted by task
 /// name and run function, to find the task runs this plan takes over. Mid hook "task_run_census" at 0x01e4a857 (the engine always runs).
 u64 PS4_SYSV_ABI TaskRunCensus(GuestHooks::MidContext* context);
+/// Job CPU census (/test_delay?job_times=1): the task the scheduler's run step ran last on this thread (its run function, ghidra; 0: none), cleared by the call;
+/// `name` gets the task's name from the engine's name table when it has one
+u64 TakeTaskRun(std::string* name);
 
 /// A14a, an Ai2 task's step (ghidra 0x01295ff0) on the AI manager: the entities' updates, the Condor's Lua prepare tick, the enemy Condor Lua tick.
 u64 PS4_SYSV_ABI CondorTick(u64 manager, u64, u64, u64, u64, u64, u64, u64);

@@ -62,6 +62,9 @@ bool Visible();
 void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent);
 /// Frame generation: the presenter marks the generated images it presents, so the counter shows real frames and frames on screen apart
 void SetPresentingGenerated(bool generated);
+/// VKB: the engine-to-Vulkan backend's AA (or upscaler) ran on a game frame, under `name` as the overlay's upscaler line names it (any thread; a string
+/// literal). The line shows it while such frames came in the last half second, else "Native"
+void NoteBackendAa(const char* name);
 
 /// A short message at the top of the screen for `seconds` (any thread), e.g. an input mode change.
 void Notice(const std::string& text, float seconds);

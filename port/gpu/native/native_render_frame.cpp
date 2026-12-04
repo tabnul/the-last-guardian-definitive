@@ -94,6 +94,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <thread>
@@ -105,6 +107,12 @@
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
 #include "native/native_render_frame.h"
+#include "native/native_render_scene.h"
+#include "native/native_scene_draw.h"
+#include "native/native_test_delay.h"
+#include "native/shadps4/core/libraries/videoout/video_out.h"
+#include "native/native_presenter.h"
+#include "native/native_vkb_stream.h"
 #include "native/native_vkb.h"
 
 namespace Core::NativeRenderFrame {
@@ -285,6 +293,29 @@ bool PartOff(const char* part) {
 std::atomic<u64> dyntex_frames{0}, dyntex_filled{0}, dyntex_dropped{0};
 std::atomic<u64> target_frames{0}, target_rebuilds{0}, target_display_mode{0}, target_display_failed{0}, env_missing{0};
 std::atomic<u64> label_a{0}, label_b{0}, instance_runs{0}, tail_frames{0};
+// decoupling prototype (ExtraFrames): the last tick's RenderScene arguments, kept by RenderFrame's tail for the render thread's gap
+u64 x_rd = 0, x_fd = 0, x_main = 0;
+u32 x_flag = 0;
+bool x_release_pending = false;
+std::atomic<u64> x_presents{0}, x_present_failed{0}, x_gaps_used{0}, x_gaps_empty{0}, x_presenter_waits{0};
+std::atomic<s32> x_last_index{-1};
+// camera extrapolation for the extra frames: the main view's camera matrix (record + 0x210, 16 floats) and + 0x200 (4) of the last two ticks
+struct CamSample {
+    float m[16]{};
+    float p[4]{};
+    u64 ns = 0;
+    bool valid = false;
+};
+CamSample x_cam_prev, x_cam_cur;
+bool x_main_ok = false, x_main_current = false;
+std::atomic<u64> x_cam_refills{0}, x_cam_cuts{0}, x_cam_no_view{0}, x_cam_frac_milli{0};
+std::atomic<u64> x_obj_runs{0}, x_obj_blocks{0}, x_obj_none{0}; ///< TLG_EXTRA_FRAMES_OBJECTS: extra frames with object blocks made again, the blocks, frames with none
+u64 XNowNs() {
+    return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+bool XCamOn() { // TLG_EXTRA_FRAMES_STILL=1 (/test_delay?extra_still=1): the extra frames repeat the tick's camera (the first prototype)
+    return Core::TestDelay::ExtraStill() != 1;
+}
 constexpr u64 DynTextures = 0x069f2dc0, DynTexturesLock = 0x069f2dd4, DynTextureFill = 0x01c98930, WaitForCompute = 0x0247e510,
               DynTexturesEnd = 0x01c55b8c;
 constexpr u64 FirstFrameFlag = 0x0691f09c, DisplaySize = 0x069b1820, DoubleWidth = 0x069b1828, EnvResize = 0x01eee4a0, EnvCheckEnd = 0x01c56cdd;
@@ -1033,9 +1064,201 @@ u64 PS4_SYSV_ABI ShadowAtlas(GuestHooks::MidContext* c) {
     // RenderFrame's tail (0x01c58df1 -> 0x01c58e0d): the shadow mask stored, then RenderScene (0x01c593d0, A6b) with the render device,
     // FrameData, the main view and "not the first-frame rebuild" (rsp + 0x3c low byte, inverted).
     W<u32>(rd + 0x4404, mask);
-    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Global(0x01c593d0))(rd, frame_data, main, (R<u8>(c->rsp + 0x3c) ^ 1u) & 0xff);
+    const u32 rebuild_flag = (R<u8>(c->rsp + 0x3c) ^ 1u) & 0xff;
+    const bool twin = Core::TestDelay::Twin();
+    const bool extras = !twin && Core::TestDelay::ExtraFrames() != 0;
+    NativeRenderScene::SetDeferConsume(twin || extras); // decoupling stage 1: the tick's consumed lists are released by its last image only
+    NativeRenderScene::SetCollectConsume(extras);      // prototype: kept, released after the tick's extra frames (ExtraFrames)
+    if (extras) {
+        x_rd = rd, x_fd = frame_data, x_main = main, x_flag = rebuild_flag, x_release_pending = true;
+        // the main view's record in the frame data (view slots at + 0x5d0, 0xa60 each): its camera this tick, for the extra frames' extrapolation
+        x_main_ok = main >= frame_data + 0x5d0 && (main - frame_data - 0x5d0) % 0xa60 == 0 && R<u64>(main + 0x290) != 0 && R<u64>(main + 0x298) != 0;
+        x_main_current = x_main_ok && R<u64>(frame_data + 0x31e20) == main;
+        if (x_main_ok) {
+            x_cam_prev = x_cam_cur;
+            std::memcpy(x_cam_cur.m, reinterpret_cast<const void*>(main + 0x210), 64);
+            std::memcpy(x_cam_cur.p, reinterpret_cast<const void*>(main + 0x200), 16);
+            x_cam_cur.ns = XNowNs();
+            x_cam_cur.valid = std::fabs(x_cam_cur.m[15] - 1.0f) < 1e-3f; // an affine camera matrix only
+        } else {
+            x_cam_cur.valid = false;
+        }
+    }
+    Core::TestDelay::TwinImage(twin ? 0u : ~0u);
+    Core::TestDelay::XtickBegin(frame_data); // stage 2 cross-tick probe
+    Core::Vkb::Stream::TestTickCopy();         // stage 2 bound: a copy per tick of the tick outputs images read (test only, off)
+    Core::TestDelay::XtickScene(true);
+    Core::TestDelay::XCensusKind(extras ? 0 : -1);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Global(0x01c593d0))(rd, frame_data, main, rebuild_flag);
+    Core::TestDelay::XCensusKind(-1);
+    Core::TestDelay::NoteImage();
+    NativeRenderScene::SetDeferConsume(false);
+    NativeRenderScene::SetCollectConsume(false);
+    // redesign twin bound (test only, /test_delay?twin=1): the scene of this same simulation state rendered a second time (RenderScene only: RenderFrame's
+    // per-frame updates A4a-k, BeginRecording's queries and the flip stay once). Measures whether the render path (render thread, recorders, GPU) can
+    // produce images faster than the coupled cadence: images a second = 2 x presents. Visual history (temporal resolve, fog, GPU particles) runs twice.
+    if (twin) [[unlikely]] {
+        NativeRenderScene::SetExtraImage(true);
+        Core::TestDelay::TwinImage(1);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Global(0x01c593d0))(rd, frame_data, main, rebuild_flag);
+        NativeRenderScene::SetExtraImage(false);
+        Core::TestDelay::TwinImage(~0u);
+        Core::TestDelay::NoteTwin();
+        Core::TestDelay::NoteImage();
+    }
+    Core::TestDelay::XtickScene(false);
+    Core::TestDelay::XtickEnd();
     tail_frames.fetch_add(1, std::memory_order_relaxed);
     return Global(RenderFrameEnd);
+}
+
+u64 PS4_SYSV_ABI ExtraFrames(GuestHooks::MidContext* c) {
+    const auto finish = [] {
+        if (x_release_pending) {
+            NativeRenderScene::ReleaseCollected();
+            x_release_pending = false;
+        }
+        x_fd = 0;
+    };
+    const u32 max = Core::TestDelay::ExtraFrames();
+    if (max == 0 || x_fd == 0 || c->r14 != x_fd || c->r15 == 0) {
+        finish();
+        return 0;
+    }
+    constexpr u64 RequestSlot = 0x0689ef00;
+    const u64 device = c->r15;
+    u32 done = 0;
+    while (done < max && R<u64>(Global(RequestSlot)) == 0) {
+        if (Core::NativePresenter::Pending() > 1) { // the presenter is behind: no frame piles up
+            x_presenter_waits.fetch_add(1, std::memory_order_relaxed);
+            std::this_thread::yield();
+            continue;
+        }
+        const u64 chain = R<u64>(device + 0x2d0);
+        const u64 context = chain != 0 ? R<u64>(chain + 0x40 + 8ull * R<u32>(chain + 0x38)) : 0;
+        if (context == 0) {
+            break;
+        }
+        // SubmitAndFlip's JsSwapChain_BeginFrame already rotated the swap chain to the next context (chain + 0x38, ring of 3); RenderScene picks per-context
+        // objects through it (the async context of the first post stage, swap chain + 0x78 [+ 0x38], ...), so the extra frame runs with the tick's context index
+        // again (2026-12-02: without it every extra frame lost the haze, +18 % brighter) and draws into the tick's back buffer, the one shown here
+        const u32 chain_idx_now = R<u32>(chain + 0x38);
+        const u32 tick_idx = (chain_idx_now + 2) % 3;
+        const u64 tick_context = R<u64>(chain + 0x40 + 8ull * tick_idx);
+        if (tick_context == 0) {
+            break;
+        }
+        W<u32>(chain + 0x38, tick_idx);
+        const s32 index = static_cast<s32>(R<u32>(tick_context + 0x4438));
+        // the camera moved on: the main view rebuilt from the camera extrapolated to now (last two ticks), restored after the frame
+        alignas(16) static u8 saved_rec[0xa60];
+        alignas(16) static u8 saved_block[0x1140];
+        bool refilled = false;
+        if (XCamOn() && x_main_ok && x_cam_cur.valid && x_cam_prev.valid && x_cam_cur.ns > x_cam_prev.ns) {
+            const float tick = static_cast<float>(x_cam_cur.ns - x_cam_prev.ns);
+            const float f = std::clamp(static_cast<float>(XNowNs() - x_cam_cur.ns) / tick, 0.0f, 1.0f);
+            float m[16], p[4];
+            bool cut = false;
+            for (int k = 0; k < 16; ++k) {
+                const float d = x_cam_cur.m[k] - x_cam_prev.m[k];
+                if (k < 12 && k % 4 != 3) {
+                    cut |= std::fabs(d) > 0.35f; // a rotation jump (camera cut): no extrapolation
+                }
+                m[k] = x_cam_cur.m[k] + f * d;
+            }
+            const auto len3 = [](const float* a) { return std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]); };
+            const float dr[3] = {x_cam_cur.m[12] - x_cam_prev.m[12], x_cam_cur.m[13] - x_cam_prev.m[13], x_cam_cur.m[14] - x_cam_prev.m[14]};
+            const float dc[3] = {x_cam_cur.m[3] - x_cam_prev.m[3], x_cam_cur.m[7] - x_cam_prev.m[7], x_cam_cur.m[11] - x_cam_prev.m[11]};
+            cut |= len3(dr) > 3.0f || len3(dc) > 3.0f; // a position jump
+            for (int k = 0; k < 4; ++k) {
+                p[k] = x_cam_cur.p[k] + f * (x_cam_cur.p[k] - x_cam_prev.p[k]);
+            }
+            if (cut) {
+                x_cam_cuts.fetch_add(1, std::memory_order_relaxed);
+            } else {
+                // the rotation part back to orthonormal rows (Gram-Schmidt), each row at its length this tick
+                float* r0 = m;
+                float* r1 = m + 4;
+                float* r2 = m + 8;
+                const float l0 = len3(x_cam_cur.m), l1 = len3(x_cam_cur.m + 4), l2 = len3(x_cam_cur.m + 8);
+                const float n0 = len3(r0);
+                if (n0 > 1e-6f && l0 > 1e-6f && l1 > 1e-6f && l2 > 1e-6f) {
+                    const float u0[3] = {r0[0] / n0, r0[1] / n0, r0[2] / n0};
+                    const float d01 = u0[0] * r1[0] + u0[1] * r1[1] + u0[2] * r1[2];
+                    float u1[3] = {r1[0] - d01 * u0[0], r1[1] - d01 * u0[1], r1[2] - d01 * u0[2]};
+                    const float n1 = len3(u1);
+                    if (n1 > 1e-6f) {
+                        u1[0] /= n1, u1[1] /= n1, u1[2] /= n1;
+                        float u2[3] = {u0[1] * u1[2] - u0[2] * u1[1], u0[2] * u1[0] - u0[0] * u1[2], u0[0] * u1[1] - u0[1] * u1[0]};
+                        if (u2[0] * x_cam_cur.m[8] + u2[1] * x_cam_cur.m[9] + u2[2] * x_cam_cur.m[10] < 0.f) { // the tick's handedness
+                            u2[0] = -u2[0], u2[1] = -u2[1], u2[2] = -u2[2];
+                        }
+                        for (int k = 0; k < 3; ++k) {
+                            r0[k] = u0[k] * l0, r1[k] = u1[k] * l1, r2[k] = u2[k] * l2;
+                        }
+                    }
+                }
+                std::memcpy(saved_rec, reinterpret_cast<const void*>(x_main), sizeof(saved_rec));
+                if (x_main_current) {
+                    std::memcpy(saved_block, reinterpret_cast<const void*>(R<u64>(x_fd + 0x31ef0)), sizeof(saved_block));
+                }
+                refilled = NativeSceneDraw::RefillView(x_fd, x_main, m, p, x_main_current);
+                if (refilled) {
+                    x_cam_refills.fetch_add(1, std::memory_order_relaxed);
+                    x_cam_frac_milli.fetch_add(static_cast<u64>(f * 1000.0f), std::memory_order_relaxed);
+                }
+            }
+        } else if (XCamOn()) {
+            x_cam_no_view.fetch_add(1, std::memory_order_relaxed);
+        }
+        // the objects: their constant blocks hold the tick's camera (model x view, x projection): made again from the main view as it is now (refilled above), and
+        // with TLG_EXTRA_FRAMES_OBJECTS=2 each model matrix moved on by the same fraction of a tick; put back with the view after the recorders
+        static std::vector<NativeSceneDraw::SavedBlock> saved_objects;
+        if (Core::TestDelay::ExtraObjects() != 0 && x_main_ok) {
+            float of = 0.0f;
+            if (x_cam_cur.ns != 0 && x_cam_prev.ns != 0 && x_cam_cur.ns > x_cam_prev.ns) {
+                of = std::clamp(static_cast<float>(XNowNs() - x_cam_cur.ns) / static_cast<float>(x_cam_cur.ns - x_cam_prev.ns), 0.0f, 1.0f);
+            }
+            const u32 made = NativeSceneDraw::RefillObjects(x_fd, x_main, of, Core::TestDelay::ExtraObjects() >= 2, saved_objects);
+            (made != 0 ? x_obj_runs : x_obj_none).fetch_add(1, std::memory_order_relaxed);
+            x_obj_blocks.fetch_add(made, std::memory_order_relaxed);
+        }
+        NativeRenderScene::SetExtraImage(true);
+        NativeRenderScene::SetDeferConsume(true);
+        Core::TestDelay::XCensusKind(1);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u32)>(Global(0x01c593d0))(x_rd, x_fd, x_main, x_flag);
+        Core::TestDelay::XCensusKind(-1);
+        W<u32>(chain + 0x38, chain_idx_now); // the next frame's context again
+        NativeRenderScene::SetDeferConsume(false);
+        NativeRenderScene::SetExtraImage(false);
+        const auto restore = [&] { // the tick's own view back (the frame data stays the tick's)
+            NativeSceneDraw::RestoreObjects(saved_objects);
+            if (refilled) {
+                std::memcpy(reinterpret_cast<void*>(x_main), saved_rec, sizeof(saved_rec));
+                if (x_main_current) {
+                    std::memcpy(reinterpret_cast<void*>(R<u64>(x_fd + 0x31ef0)), saved_block, sizeof(saved_block));
+                }
+                refilled = false;
+            }
+        };
+        if (Core::TestDelay::ExtraStill() == 2) {
+            restore();
+        }
+        Core::TestDelay::NoteImage();
+        Core::Vkb::SubmitGraphics();
+        Core::Vkb::Stream::Drain();
+        restore(); // after the recorders: they read the view's guest memory when they record
+        if (Libraries::VkbVideoOut::TlgExtraPresent(index)) {
+            x_presents.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            x_present_failed.fetch_add(1, std::memory_order_relaxed);
+        }
+        x_last_index.store(index, std::memory_order_relaxed);
+        ++done;
+    }
+    (done == 0 ? x_gaps_empty : x_gaps_used).fetch_add(1, std::memory_order_relaxed);
+    finish();
+    return 0;
 }
 
 u64 PS4_SYSV_ABI AutoExposure(GuestHooks::MidContext* c) {
@@ -1238,7 +1461,8 @@ nlohmann::json Report() {
             {"rest_targets", {{"frames", target_frames.load()}, {"rebuilds", target_rebuilds.load()}, {"display_mode", target_display_mode.load()},
                               {"display_failed", target_display_failed.load()}, {"env_missing", env_missing.load()}}},
             {"rest_labels", {{"before_jobs", label_a.load()}, {"after_exposure", label_b.load()}, {"instance_runs", instance_runs.load()}}},
-            {"rest_tail_render_scene", tail_frames.load()}};
+            {"rest_tail_render_scene", tail_frames.load()},
+            {"extra_frames", {{"presents", x_presents.load()}, {"present_failed", x_present_failed.load()}, {"gaps_used", x_gaps_used.load()}, {"gaps_empty", x_gaps_empty.load()}, {"presenter_waits", x_presenter_waits.load()}, {"last_index", x_last_index.load()}, {"camera_refills", x_cam_refills.load()}, {"camera_cuts", x_cam_cuts.load()}, {"camera_no_view", x_cam_no_view.load()}, {"camera_frac_milli_sum", x_cam_frac_milli.load()}, {"object_refill_frames", x_obj_runs.load()}, {"object_blocks", x_obj_blocks.load()}, {"object_none", x_obj_none.load()}}}};
 }
 
 } // namespace Core::NativeRenderFrame
