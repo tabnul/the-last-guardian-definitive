@@ -95,8 +95,8 @@ void UseFrameState(const FrameState* state);
 [[nodiscard]] nlohmann::json Report();
 
 /// Issue 188 (render resolution): the launcher's Quality row makes the game draw its scene and post-processing at a smaller size (TLG_RENDER_RESOLUTION, below
-/// TLG_RESOLUTION_PATCH on both sides) and enlarge the finished frame with its own pass (this pixel shader, the normal renderer's "PS_Upscale"). With DLSS, FSR 3.1 or
-/// FSR 4 chosen, the AA then does not run at the combine; it takes the place of that pass, as the normal renderer's engine upscale: the finished frame, the game's
+/// TLG_RESOLUTION_PATCH on both sides) and enlarge the finished frame with its own pass (this pixel shader, the normal renderer's "PS_Upscale"). With DLSS, XeSS, FSR 3.1
+/// or FSR 4 chosen, the AA then does not run at the combine; it takes the place of that pass, as the normal renderer's engine upscale: the finished frame, the game's
 /// motion vectors and depth are upscaled into the pass's target. With the AA off (Upscale method "Built-in") or TAA (native size only, as theirs), the game's own
 /// pass enlarges. Supersampling (a render size above the output) needs nothing here: the game's pass shrinks the larger frame. Switch TLG_VKB_UPSCALE=0: the
 /// old way (the launcher draws at the output size under the new engine; the engine never upscales)

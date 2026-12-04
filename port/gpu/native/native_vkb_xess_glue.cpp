@@ -115,23 +115,35 @@ void Initialize(vk::Instance instance, vk::PhysicalDevice physical, vk::Device d
 }
 
 bool Run(vk::Device device, vk::CommandBuffer cmd, const Image& color, const Image& depth, const Image& motion, const Image& output, float jitter_x, float jitter_y,
-         bool reset, std::string& why) {
+         bool reset, bool hdr, std::string& why) {
     Vulkan::Xess* xess = Vulkan::Xess::Get();
     if (xess == nullptr || !refused.empty()) {
         why = "XeSS is not set up";
         return false;
     }
-    // native AA: render size = output size; the HDR scene colour; auto exposure unless the normal renderer's toggle turns it off (their RecordXess)
-    const Vulkan::Xess::FeatureDesc desc{color.width, color.height, color.width, color.height, Vulkan::Xess::QualityForScale(1.0f), true,
+    // their RecordXess: render size, output size, the quality for their ratio (native AA when equal), HDR or not (the scene colour at the combine: HDR;
+    // issue 188 upscale at the game's enlarge pass: its finished 8-bit frame, read as sRGB, as their RunGameUpscale), auto exposure unless the normal
+    // renderer's toggle turns it off
+    const Vulkan::Xess::FeatureDesc desc{color.width,
+                                         color.height,
+                                         output.width,
+                                         output.height,
+                                         Vulkan::Xess::QualityForScale(static_cast<float>(output.width) / static_cast<float>(color.width)),
+                                         hdr,
                                          !TlgToggle::Disabled(TlgToggle::DlssAutoExposure)};
     if (!xess->HasFeature(desc)) {
         IdleDevice(device); // the previous context may still be in use by submitted work
         xess->ReleaseFeature();
         if (!xess->CreateFeature(desc)) {
-            why = fmt::format("its context for {}x{} could not be made", color.width, color.height);
+            why = fmt::format("its context for {}x{} -> {}x{} could not be made", color.width, color.height, output.width, output.height);
             return false;
         }
-        LOG_INFO(Render_Vulkan, "vkb aa: XeSS native AA {}x{} on the game's motion vectors (in render pixels)", color.width, color.height);
+        if (output.width == color.width && output.height == color.height) {
+            LOG_INFO(Render_Vulkan, "vkb aa: XeSS native AA {}x{} on the game's motion vectors (in render pixels)", color.width, color.height);
+        } else {
+            LOG_INFO(Render_Vulkan, "vkb aa: XeSS upscale {}x{} -> {}x{} (quality {}) on the game's motion vectors (in render pixels)", color.width, color.height,
+                     output.width, output.height, desc.quality);
+        }
         reset = true;
     }
     // XeSS reads its inputs in SHADER_READ_ONLY_OPTIMAL and records no barriers itself (their RecordXess); our images stay in GENERAL around it
