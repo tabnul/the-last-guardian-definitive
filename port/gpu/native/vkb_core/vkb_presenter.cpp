@@ -715,17 +715,49 @@ bool Presenter::PresentImage(Frame* frame, vk::Image source, bool real, bool is_
 
 void Presenter::RecordFrameGeneration(Frame* frame, vk::CommandBuffer cmdbuf) {
     frame->fg_ready = false;
-    if (!Core::Vkb::DlssGlue::AnyFgWanted() || fg_failed) {
+    if (fg_state < 0) {
+        // DLSS frame generation asked once, at the first frame, as the normal renderer does (their RecordFrameGeneration; the menu greys DLSS from it). FSR:
+        // the library is linked in, its context is made on first use
+        fg_state = Core::Vkb::DlssGlue::FgAvailable() ? 1 : 0;
+        LOG_INFO(Render_Vulkan, "vkb frame generation (DLSS): {}", fg_state ? "available" : "not available");
+        if (Core::Vkb::DlssGlue::FgLiveSwitch()) {
+            TlgSettings::ConfigureDlssFgSupport(fg_state != 0);
+        }
+    }
+    // issue 188: the in-game row, live (DlssGlue::FgMode). A change frees the old one's data (after the GPU is done with it, as FgCreate does); a mode that
+    // failed stays off until the row changes, as the normal renderer
+    const int wanted = Core::Vkb::DlssGlue::FsrFgWanted() ? 2 : Core::Vkb::DlssGlue::FgWanted() ? 1 : 0;
+    if (wanted != fg_mode) {
+        static constexpr const char* names[] = {"off", "DLSS", "FSR"};
+        LOG_INFO(Render_Vulkan, "vkb frame generation: {} -> {}{}", names[fg_mode], names[wanted],
+                 wanted != 0 && !Core::Vkb::Aa::On() ? " (makes frames once an anti-aliasing runs: it takes the AA's depth and motion; the AA row is Off)" : "");
+        if (fg_width != 0) {
+            Core::Vkb::DlssGlue::FgRelease(instance.GetDevice());
+            fg_width = 0, fg_height = 0, fg_format = vk::Format{};
+        }
+        if (fsr_fg) {
+            std::scoped_lock queue_lock{Scheduler::submit_mutex};
+            (void)instance.GetDevice().waitIdle();
+            fsr_fg.reset();
+        }
+        fg_mode = wanted;
+        fg_failed = false;
+        fg_restart = true;
+    }
+    if (fg_mode == 0 || fg_failed) {
         return;
     }
-    const bool fsr = Core::Vkb::DlssGlue::FsrFgWanted(); // TLG_VKB_FG has one value: fsr or dlss
-    if (fg_state < 0) {
-        fg_state = fsr || Core::Vkb::DlssGlue::FgAvailable() ? 1 : 0; // FSR: the library is linked in, its context is made on first use
-        LOG_INFO(Render_Vulkan, "vkb frame generation ({}): {}", fsr ? "FSR" : "DLSS", fg_state ? "available" : "not available");
+    const bool fsr = fg_mode == 2;
+    if (!Core::Vkb::Aa::On()) {
+        Core::Vkb::Aa::NoteFgWithoutAa(); // the row is on, the AA row is Off: nothing to make frames from (counted, named at the switch)
     }
     Core::Vkb::Aa::FgInputs inputs{};
-    if (!fg_state || !Core::Vkb::Aa::TakeFgInputs(inputs)) {
+    if ((!fsr && !fg_state) || !Core::Vkb::Aa::TakeFgInputs(inputs)) {
         return; // no new game frame since the last one (menus, loading), or no AA running (TLG_VKB_AA)
+    }
+    if (fg_restart) { // the first frame after a switch: its inputs may be older than this frame; it starts the history and is not shown
+        inputs.reset = true;
+        fg_restart = false;
     }
     const vk::Device device = instance.GetDevice();
     const vk::Format format = frame->format;

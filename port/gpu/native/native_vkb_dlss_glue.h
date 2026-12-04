@@ -24,9 +24,17 @@ struct Image {
 [[nodiscard]] bool Wanted();
 /// live AA switching (the in-game Anti-aliasing row): on unless TLG_VKB_AA_LIVE=0
 [[nodiscard]] bool LiveAaSwitch();
-/// F2: TLG_VKB_FG=dlss and the DLLs present
+/// F2 / issue 188: the frame generation asked for now: 0 off, 1 DLSS, 2 FSR (the in-game row's codes). Live: the in-game Frame generation row as the game
+/// may run it (TlgSettings::EffectiveFrameGeneration: off at a 30 FPS game rate, end credits and slow motion included), read each frame as the normal
+/// renderer does. TLG_VKB_FG set outside (dlss, fsr; anything else = off) fixes it for the session. Switch TLG_VKB_FG_LIVE=0: the old rule (only
+/// TLG_VKB_FG, read once; the menu row greyed)
+[[nodiscard]] int FgMode();
+[[nodiscard]] bool FgLiveSwitch();
+/// The in-game row decides (FgLiveSwitch and no TLG_VKB_FG set outside): the menu offers the row only then
+[[nodiscard]] bool FgFollowsMenu();
+/// F2: FgMode DLSS and the DLLs present
 [[nodiscard]] bool FgWanted();
-/// F2: TLG_VKB_FG=fsr (AMD FSR 3 frame generation, vkb_fsr_fg.h; needs no DLSS)
+/// F2: FgMode FSR (AMD FSR 3 frame generation, vkb_fsr_fg.h; needs no DLSS)
 [[nodiscard]] bool FsrFgWanted();
 /// F2: either kind of frame generation: the AA keeps the depth and motion for it
 [[nodiscard]] bool AnyFgWanted();
@@ -44,6 +52,8 @@ bool Run(vk::Device device, vk::CommandBuffer cmd, const Image& color, const Ima
 
 /// Issue 99: frees the DLAA feature after DLAA handed over to another AA (`device` idles first: submitted work may still use it)
 void Release(vk::Device device);
+/// Issue 188: frees the DLSS frame generation feature when the in-game row switches away from it (`device` idles first)
+void FgRelease(vk::Device device);
 
 /// F2: DLSS frame generation: one image between the previous finished frame and `backbuffer` (the finished frame with the interface), from the render depth and the
 /// motion (render pixels, previous - current). FgCreate on the first use and a size or format change (`device` idles first).
