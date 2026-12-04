@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -15,6 +16,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -25,22 +27,6 @@ namespace {
 const char* Path() {
     const char* env = std::getenv("TLG_CONFIG");
     return env && env[0] ? env : "tlg.ini";
-}
-
-using Effect = std::atomic<int> Values::*;
-constexpr std::pair<const char*, Effect> EffectKeys[] = {
-    {"bloom", &Values::bloom}, {"dof", &Values::dof}, {"motion_blur", &Values::motion_blur},
-    {"vignette_add", &Values::vignette}, {"ssao", &Values::ssao},
-    {"ssr", &Values::ssr},
-    {"game_sharpen", &Values::game_sharpen}, {"shadow_distance", &Values::shadow_distance},
-    {"trico_feathers", &Values::trico_feathers}, {"boy_wind", &Values::boy_wind}, {"tree_wind", &Values::tree_wind},
-    {"fog_distance", &Values::fog_distance}, {"haze_fringe", &Values::haze_fringe},
-    {"grass_smooth", &Values::grass_smooth}, {"shadow_lite", &Values::shadow_lite}};
-
-std::atomic<int>* EffectSetting(Values& v, const std::string& key) {
-    for (const auto& [name, member] : EffectKeys)
-        if (key == name) return &(v.*member);
-    return nullptr;
 }
 
 float Clamp(float v, float lo, float hi) {
@@ -72,276 +58,358 @@ void DlssFallback(Values& v) {
     if (v.upscaler == UpscalerXess && xess_checked && !v.xess_supported) FallBackToFsr3();
 }
 
+// tlg.ini keys: one row per key with how it reads (from tlg.ini, a preset or its TLG_* override)
+// and how it is written back. Save writes the rows in this order. A new setting: add a row here,
+// then the menu, the launcher and the language packs (see tests/test_settings_snapshot.cpp for
+// how a key's loading and saving is pinned).
+using Text = const std::string&;
+struct Key {
+    const char* name;
+    const char* env;                                        // environment override, or nullptr
+    void (*set)(const Key&, Values&, Text);                 // a value from tlg.ini, a preset or env
+    void (*save)(const Key&, const Values&, std::string&);  // nullptr: read, never written
+    double lo = 0, hi = 0, other = 0;                       // range; value outside it / when empty
+};
+
+int ToInt(Text s) {
+    return std::atoi(s.c_str());
+}
+
+void Put(std::string& out, const Key& k, std::string_view value) {
+    out.append(k.name).append("=").append(value).append("\n");
+}
+
+template <auto M>
+void Write(const Key& k, const Values& v, std::string& out) {
+    const auto value = (v.*M).load();
+    if constexpr (std::is_floating_point_v<decltype(value)>) {
+        char text[32];
+        std::snprintf(text, sizeof(text), "%.2f", value);
+        Put(out, k, text);
+    } else {
+        Put(out, k, std::to_string(int(value)));
+    }
+}
+
+// 0 = off, any other number = on.
+template <auto M>
+constexpr Key Bool(const char* name, const char* env = nullptr) {
+    return {name, env, [](const Key&, Values& v, Text s) { v.*M = ToInt(s) != 0; }, Write<M>};
+}
+// As Bool, and an empty value is on.
+template <auto M>
+constexpr Key BoolOn(const char* name, const char* env = nullptr) {
+    return {name, env, [](const Key&, Values& v, Text s) { v.*M = s.empty() || ToInt(s) != 0; }, Write<M>};
+}
+// A whole number, clamped to lo..hi.
+template <auto M>
+constexpr Key Int(const char* name, int lo, int hi, const char* env = nullptr) {
+    return {name, env, [](const Key& k, Values& v, Text s) { v.*M = std::clamp(ToInt(s), int(k.lo), int(k.hi)); },
+            Write<M>, double(lo), double(hi)};
+}
+// A whole number in lo..hi, anything else loads as `other`.
+template <auto M>
+constexpr Key IntOr(const char* name, int lo, int hi, int other, const char* env = nullptr) {
+    return {name, env,
+            [](const Key& k, Values& v, Text s) {
+                const int i = ToInt(s);
+                v.*M = i >= int(k.lo) && i <= int(k.hi) ? i : int(k.other);
+            },
+            Write<M>, double(lo), double(hi), double(other)};
+}
+// A number, clamped to lo..hi; an empty value is `empty`. Written with two decimals.
+template <auto M>
+constexpr Key Float(const char* name, float lo, float hi, const char* env = nullptr, float empty = 0.0f) {
+    return {name, env,
+            [](const Key& k, Values& v, Text s) {
+                v.*M = Clamp(s.empty() ? float(k.other) : float(std::atof(s.c_str())), float(k.lo), float(k.hi));
+            },
+            Write<M>, double(lo), double(hi), double(empty)};
+}
+// A colour adjustment (TlgGraphics::ClampColor); an empty value is `empty`.
+template <auto M, const TlgGraphics::ColorRange& R>
+constexpr Key Color(const char* name, float empty) {
+    return {name, nullptr,
+            [](const Key& k, Values& v, Text s) {
+                v.*M = TlgGraphics::ClampColor(R, s.empty() ? float(k.other) : float(std::atof(s.c_str())));
+            },
+            Write<M>, 0, 0, double(empty)};
+}
+// Pad buttons, as "l2+r3"; a value without a known button keeps the old one.
+template <auto M>
+constexpr Key Combo(const char* name) {
+    return {name, nullptr, [](const Key&, Values& v, Text s) { (v.*M).store(ParseCombo(s, (v.*M).load())); },
+            [](const Key& k, const Values& v, std::string& out) { Put(out, k, ComboText(v.*M)); }};
+}
+// Free text (LockedText).
+template <auto M>
+constexpr Key Words(const char* name) {
+    return {name, nullptr, [](const Key&, Values& v, Text s) { (v.*M).Set(s); },
+            [](const Key& k, const Values& v, std::string& out) { Put(out, k, (v.*M).Get()); }};
+}
+// One item of the performance overlay (bit N of overlay_items).
+template <unsigned N>
+constexpr Key OverlayItem(const char* name) {
+    return {name, nullptr,
+            [](const Key&, Values& v, Text s) {
+                v.overlay_items = ToInt(s) ? (v.overlay_items | 1u << N) : (v.overlay_items & ~(1u << N));
+            },
+            [](const Key& k, const Values& v, std::string& out) { Put(out, k, std::to_string(v.overlay_items >> N & 1)); }};
+}
+// The game's last check of a feature, kept for the launcher (*file: -1 = none yet); `checked`: the
+// game checked it this run, so the live value counts.
+template <int* File, bool* Checked, auto M>
+constexpr Key Support(const char* name) {
+    return {name, nullptr, [](const Key&, Values&, Text s) { *File = ToInt(s) != 0; },
+            [](const Key& k, const Values& v, std::string& out) {
+                if (*Checked || *File >= 0) Put(out, k, std::to_string(*Checked ? int((v.*M).load()) : *File));
+            }};
+}
+constexpr Key Unsaved(Key k) {
+    k.save = nullptr;
+    return k;
+}
+
+constexpr Key Keys[] = {
+    {"aa_row", nullptr, [](const Key&, Values&, Text s) { aa_row_file = ToInt(s) != 0; },
+     [](const Key& k, const Values&, std::string& out) { Put(out, k, "1"); }},
+    {"upscaler", nullptr,
+     [](const Key&, Values& v, Text s) {
+         for (int u = 0; u < UpscalerCount; ++u)
+             if (s == UpscalerName(u)) v.upscaler = u;
+     },
+     [](const Key& k, const Values& v, std::string& out) {
+         // A fallback still running FSR 3.1 keeps the selection in the file.
+         Put(out, k, UpscalerName(selected_upscaler >= 0 && v.upscaler == UpscalerFsr3 ? selected_upscaler
+                                                                                        : v.upscaler.load()));
+     }},
+    {"preset", "TLG_UPSCALE_PRESET",
+     [](const Key&, Values& v, Text s) {
+         // Supersampling removed from the menus (user 2026-11-10): old files load it as Off.
+         const int i = ToInt(s);
+         v.preset = IsSupersampling(i) ? int(NativeAA) : std::clamp(i, 0, PresetCount - 1);
+     },
+     Write<&Values::preset>},
+    Bool<&Values::sharpen>("sharpen"),
+    Float<&Values::sharpness>("sharpness", 0.0f, 4.0f, "TLG_FSR_SHARPNESS"),
+    Bool<&Values::jitter>("jitter", "TLG_JITTER"),
+    Bool<&Values::reactive>("reactive", "TLG_REACTIVE"),
+    Bool<&Values::object_motion>("object_motion"),
+    Float<&Values::reactive_scale>("reactive_scale", 0.0f, 16.0f, "TLG_REACTIVE_SCALE"),
+    Float<&Values::reactive_threshold>("reactive_threshold", 0.0f, 1.0f, "TLG_REACTIVE_THRESHOLD"),
+    Float<&Values::reactive_max>("reactive_max", 0.0f, 1.0f, "TLG_REACTIVE_MAX"),
+    Int<&Values::debug_view>("debug_view", 0, DebugViewCount - 1),
+    Bool<&Values::show_fps>("show_fps", "TLG_SHOW_FPS"),
+    Bool<&Values::fsr4_auto_exposure>("fsr4_auto_exposure"),
+    Bool<&Values::fsr4_invert_jitter>("fsr4_invert_jitter"),
+    Float<&Values::fsr_velocity>("fsr_velocity", 0.0f, 1.0f, "TLG_FSR_VELOCITY"),
+    Int<&Values::dlss_preset>("dlss_preset", 0, 15, "TLG_DLSS_PRESET"),
+    {"output_res", nullptr,
+     [](const Key&, Values& v, Text s) {
+         for (int r = 0; r < OutputCount; ++r)
+             if (s == std::to_string(OutputWidths[r]) + "x" + std::to_string(OutputHeights[r])) v.output_res = r;
+     },
+     [](const Key& k, const Values& v, std::string& out) {
+         Put(out, k, std::to_string(OutputWidths[v.output_res]) + "x" + std::to_string(OutputHeights[v.output_res]));
+     }},
+    OverlayItem<0>("overlay_fps"),
+    OverlayItem<1>("overlay_frametime"),
+    OverlayItem<2>("overlay_upscaler"),
+    OverlayItem<3>("overlay_gpu"),
+    OverlayItem<4>("overlay_cpu"),
+    OverlayItem<5>("overlay_ram"),
+    OverlayItem<6>("overlay_vram"),
+    Int<&Values::overlay_scale>("overlay_scale", 50, 300),
+    IntOr<&Values::overlay_corner>("overlay_corner", 0, 3, 1),
+    Int<&Values::overlay_opacity>("overlay_opacity", 0, 100),
+    IntOr<&Values::overlay_layout>("overlay_layout", 0, 1, 0),
+    IntOr<&Values::menu_tab>("menu_tab", 0, 6, 0),
+    {"display_mode", nullptr, [](const Key&, Values& v, Text s) { v.display_mode = TlgGraphics::ParseDisplayMode(s); },
+     [](const Key& k, const Values& v, std::string& out) {
+         Put(out, k, TlgGraphics::DisplayModeKeys[std::clamp(v.display_mode.load(), 0, 2)]);
+     }},
+    Bool<&Values::vsync>("vsync"),
+    {"fps_limit", nullptr, [](const Key&, Values& v, Text s) { v.fps_limit = TlgGraphics::ParseFpsLimit(ToInt(s)); },
+     Write<&Values::fps_limit>},
+    // FSR 1 removed (user 2026-11-10): old files and presets load it off.
+    {"fsr1", "TLG_FSR1", [](const Key&, Values& v, Text) { v.fsr1 = false; }, Write<&Values::fsr1>},
+    {"frames_queued", "TLG_FRAMES_AHEAD",
+     [](const Key&, Values& v, Text s) { v.frames_queued = TlgGraphics::ParseFramesQueued(s.empty() ? -1 : ToInt(s)); },
+     Write<&Values::frames_queued>},
+    {"readback_batch", nullptr,
+     [](const Key&, Values& v, Text s) { v.readback_batch = TlgGraphics::ParseReadbackBatch(s.empty() ? 0 : ToInt(s)); },
+     Write<&Values::readback_batch>},
+    BoolOn<&Values::texture_cleanup>("texture_cleanup"),
+    {"render_resolution", nullptr,
+     [](const Key&, Values& v, Text s) { v.render_resolution = TlgGraphics::ParseResolution(s); },
+     [](const Key& k, const Values& v, std::string& out) {
+         Put(out, k, TlgGraphics::Resolutions[std::clamp(v.render_resolution.load(), 0, 5)]);
+     }},
+    {"engine_fps", nullptr, [](const Key&, Values& v, Text s) { v.engine_fps = TlgGraphics::ParseEngineFps(ToInt(s)); },
+     Write<&Values::engine_fps>},
+    Bool<&Values::hdr>("hdr", "TLG_HDR"),
+    Bool<&Values::deferred_readback>("deferred_readback", "TLG_DEFERRED_READBACK"),
+    Bool<&Values::stale_readback>("stale_readback", "TLG_STALE_READBACK"),
+    Bool<&Values::restart_unconfirmed>("restart_unconfirmed"),
+    IntOr<&Values::frame_generation>("frame_generation", 0, 2, 0, "TLG_FG"),
+    Words<&Values::audio_device>("audio_device"),
+    Bool<&Values::audio_surround>("audio_surround"),
+    Words<&Values::trophy_key>("trophy_key"),
+    Bool<&Values::trophy_popup>("trophy_popup"),
+    BoolOn<&Values::keep_gpu_textures>("keep_gpu_textures"),
+    BoolOn<&Values::shader_prebuild>("shader_prebuild", "TLG_SHADER_PREBUILD"),
+    BoolOn<&Values::arena_release>("arena_release", "TLG_ARENA_RELEASE"),
+    BoolOn<&Values::gc_live_budget>("gc_live_budget", "TLG_GC_LIVE_BUDGET"),
+    Bool<&Values::mouse_enabled>("mouse_enabled", "TLG_MOUSE"),
+    Float<&Values::mouse_sensitivity>("mouse_sensitivity", 0.05f, 10.0f, "TLG_MOUSE_SENS", 1.0f),
+    Bool<&Values::mouse_invert_y>("mouse_invert_y", "TLG_MOUSE_INVERT_Y"),
+    Float<&Values::mouse_smoothing>("mouse_smoothing", 0.0f, 0.95f, "TLG_MOUSE_SMOOTHING"),
+    Float<&Values::mouse_accel>("mouse_accel", 0.0f, 2.0f, "TLG_MOUSE_ACCEL"),
+    Float<&Values::mouse_deadzone>("mouse_deadzone", 0.0f, 0.5f, "TLG_MOUSE_DEADZONE"),
+    Words<&Values::key_map>("key_map"),
+    Bool<&Values::dlaa>("dlaa", "TLG_DLAA"),
+    {"shadow_scale", nullptr,
+     [](const Key&, Values& v, Text s) {
+         const int i = ToInt(s);
+         v.shadow_scale = i >= 4 ? 4 : i >= 2 ? 2 : 1;
+     },
+     Write<&Values::shadow_scale>},
+    Bool<&Values::smaa>("smaa", "TLG_SMAA"),
+    Bool<&Values::color_adjust>("color_adjust", "TLG_COLOR_ADJUST"),
+    Color<&Values::brightness, TlgGraphics::Brightness>("color_brightness", 0.0f),
+    Color<&Values::contrast, TlgGraphics::Contrast>("color_contrast", 1.0f),
+    Color<&Values::saturation, TlgGraphics::Saturation>("color_saturation", 1.0f),
+    Color<&Values::color_gamma, TlgGraphics::Gamma>("color_gamma", 1.0f),
+    Bool<&Values::game_smaa>("game_smaa"),
+    Bool<&Values::level_select>("level_select", "TLG_LEVEL_SELECT"),
+    Bool<&Values::photo_hdr>("photo_hdr"),
+    Combo<&Values::combo_quit>("pad_combo_quit"),
+    Combo<&Values::combo_menu>("pad_combo_menu"),
+    Combo<&Values::combo_qa>("pad_combo_qa"),
+    Combo<&Values::combo_photo>("pad_combo_photo"),
+    {"quit_key", nullptr,
+     [](const Key&, Values& v, Text s) {
+         uint32_t mods = 0, code = 0;
+         if (ParseQuitKey(s, mods, code)) {
+             v.quit_key_mods = mods;
+             v.quit_key = code;
+         }
+     },
+     [](const Key& k, const Values& v, std::string& out) { Put(out, k, QuitKeyText(v.quit_key_mods, v.quit_key)); }},
+    Combo<&Values::photo_shot>("pad_photo_shot"),
+    Combo<&Values::photo_up>("pad_photo_up"),
+    Combo<&Values::photo_down>("pad_photo_down"),
+    Combo<&Values::photo_fast>("pad_photo_fast"),
+    Combo<&Values::photo_slow>("pad_photo_slow"),
+    Combo<&Values::photo_help>("pad_photo_help"),
+    Combo<&Values::photo_world>("pad_photo_world"),
+    Combo<&Values::photo_sticks>("pad_photo_sticks"),
+    Bool<&Values::photo_invert_y>("photo_invert_y"),
+    IntOr<&Values::trico_drool>("trico_drool", 0, 2, 0, "TLG_TRICO_DROOL"),
+    IntOr<&Values::trico_helmet>("trico_helmet", 0, 4, 0, "TLG_TRICO_HELMET"),
+    Int<&Values::trico_fur>("trico_fur", 0, 500),
+    {"button_icons", "TLG_BUTTON_ICONS",
+     [](const Key&, Values& v, Text s) {
+         const int i = ToInt(s);
+         v.button_icons = s == "playstation" ? 1 : s == "xbox" ? 2 : i == 1 || i == 2 ? i : 0;
+     },
+     Write<&Values::button_icons>},
+    Bool<&Values::hide_hints>("hide_hints", "TLG_HIDE_HINTS"),
+    {"trico_favourites", nullptr, [](const Key&, Values& v, Text s) { v.trico_favourites = s; },
+     [](const Key& k, const Values& v, std::string& out) { Put(out, k, v.trico_favourites); }},
+    Int<&Values::trico_bar_group>("trico_bar_group", 0, INT_MAX),
+    Bool<&Values::mod_treasures>("mod_treasures", "TLG_MOD_TREASURES"),
+    Bool<&Values::mod_horns>("mod_horns", "TLG_MOD_HORNS"),
+    Bool<&Values::mod_foxtail>("mod_foxtail", "TLG_MOD_FOXTAIL"),
+    Bool<&Values::mod_plays>("mod_plays", "TLG_MOD_PLAYS"),
+    IntOr<&Values::mod_throw_up>("mod_throw_up", 0, 1, 0, "TLG_MOD_THROW_UP"),
+    Bool<&Values::mod_hints>("mod_hints", "TLG_MOD_HINTS"),
+    Bool<&Values::mod_mischief>("mod_mischief", "TLG_MOD_MISCHIEF"),
+    Int<&Values::trust_meter>("trust_meter", 0, 2, "TLG_TRUST_METER"),
+    Int<&Values::leaf_ao>("leaf_ao", 0, 4),
+    // The game's own effects, in percent (100 = as shipped).
+    Int<&Values::bloom>("bloom", 0, 400),
+    Int<&Values::dof>("dof", 0, 400),
+    Int<&Values::motion_blur>("motion_blur", 0, 400),
+    Int<&Values::vignette>("vignette_add", 0, 400),
+    Int<&Values::ssao>("ssao", 0, 400),
+    Int<&Values::ssr>("ssr", 0, 400),
+    Int<&Values::game_sharpen>("game_sharpen", 0, 400),
+    Int<&Values::shadow_distance>("shadow_distance", 0, 400, "TLG_SHADOW_DISTANCE"),
+    Int<&Values::trico_feathers>("trico_feathers", 0, 400),
+    Int<&Values::boy_wind>("boy_wind", 0, 400),
+    Int<&Values::tree_wind>("tree_wind", 0, 400),
+    Int<&Values::fog_distance>("fog_distance", 0, 400),
+    Int<&Values::haze_fringe>("haze_fringe", 0, 400),
+    Int<&Values::grass_smooth>("grass_smooth", 0, 400),
+    Int<&Values::shadow_lite>("shadow_lite", 0, 400, "TLG_SHADOW_LITE"),
+    Int<&Values::fov>("fov", 50, 110),
+    IntOr<&Values::slow_motion>("slow_motion", 0, 1, 0),
+    {"credits_fps", nullptr,
+     [](const Key&, Values& v, Text s) {
+         const int i = ToInt(s);
+         v.credits_fps = i == 0 ? 0 : i == 60 ? 60 : 30;
+     },
+     Write<&Values::credits_fps>},
+    Int<&Values::lod_bias>("lod_bias", -12, 4),
+    {"aniso", nullptr,
+     [](const Key&, Values& v, Text s) {
+         const int i = ToInt(s);
+         v.aniso = i >= 16 ? 16 : i >= 8 ? 8 : i >= 4 ? 4 : i >= 2 ? 2 : 0;
+     },
+     Write<&Values::aniso>},
+    {"texture_pack", nullptr,
+     [](const Key&, Values& v, Text s) {
+         // A pack folder name (presets) or an index (older tlg.ini files).
+         const auto& names = TexturePackNames();
+         const auto found = std::find(names.begin(), names.end(), s);
+         v.texture_pack = found != names.end() ? int(found - names.begin()) + 1 : std::clamp(ToInt(s), 0, int(names.size()));
+     },
+     [](const Key& k, const Values& v, std::string& out) {
+         const int pack = v.texture_pack;
+         Put(out, k, pack > 0 ? TexturePackNames()[pack - 1] : std::string("off"));
+     }},
+    Support<&dlss_supported_file, &dlss_checked, &Values::dlss_supported>("dlss_supported"),
+    Support<&xess_supported_file, &xess_checked, &Values::xess_supported>("xess_supported"),
+    {"dlss_fg_supported", nullptr, [](const Key&, Values&, Text s) { dlss_fg_supported_file = ToInt(s) != 0; },
+     [](const Key& k, const Values& v, std::string& out) {
+         // dlss_fg_supported >= 0: the game checked it this run.
+         if (const int fg = v.dlss_fg_supported >= 0 ? v.dlss_fg_supported.load() : dlss_fg_supported_file; fg >= 0)
+             Put(out, k, std::to_string(fg));
+     }},
+    {"fsr4_supported", nullptr, [](const Key&, Values&, Text s) { fsr4_supported_file = ToInt(s) != 0; },
+     [](const Key& k, const Values&, std::string& out) {
+         if (fsr4_supported_file >= 0) Put(out, k, std::to_string(fsr4_supported_file));
+     }},
+    {"fsr4_default", nullptr, [](const Key&, Values&, Text s) { fsr4_default_done = ToInt(s) != 0; },
+     [](const Key& k, const Values&, std::string& out) {
+         if (fsr4_default_done) Put(out, k, "1");
+     }},
+    // Read by the launcher at start.
+    {"live_resolution", nullptr,
+     [](const Key&, Values& v, Text s) { v.live_resolution = s == "auto" ? -1 : std::clamp(ToInt(s), 0, 1); },
+     [](const Key& k, const Values& v, std::string& out) {
+         Put(out, k, v.live_resolution < 0 ? "auto" : v.live_resolution ? "1" : "0");
+     }},
+    // One Sharpening setting (2026-11-07): rcas / cas are still read but no longer used or written.
+    Unsaved(Bool<&Values::rcas>("rcas", "TLG_RCAS")),
+    {"rcas_strength", nullptr,
+     [](const Key&, Values& v, Text s) { v.rcas_strength = TlgGraphics::ParseRcasStrength(s.empty() ? -1 : ToInt(s)); },
+     nullptr},
+    Unsaved(Bool<&Values::cas>("cas", "TLG_CAS")),
+    {"cas_strength", nullptr,
+     [](const Key&, Values& v, Text s) { v.cas_strength = TlgGraphics::ParseRcasStrength(s.empty() ? -1 : ToInt(s), 100); },
+     nullptr},
+};
+
+const Key* Find(std::string_view name) {
+    for (const Key& k : Keys)
+        if (name == k.name) return &k;
+    return nullptr;
+}
+
 void Set(Values& v, const std::string& key, const std::string& value) {
-    const float f = float(std::atof(value.c_str()));
-    const int i = std::atoi(value.c_str());
-    static const char* const overlay_keys[] = {"overlay_fps", "overlay_frametime", "overlay_upscaler",
-                                               "overlay_gpu", "overlay_cpu", "overlay_ram", "overlay_vram"};
-    for (unsigned item = 0; item < 7; ++item) {
-        if (key == overlay_keys[item]) {
-            const unsigned bit = 1u << item;
-            v.overlay_items = i ? (v.overlay_items | bit) : (v.overlay_items & ~bit);
-            return;
-        }
-    }
-    if (key == "overlay_scale") {
-        v.overlay_scale = std::clamp(i, 50, 300);
-        return;
-    }
-    if (key == "overlay_corner") {
-        v.overlay_corner = i >= 0 && i <= 3 ? i : 1;
-        return;
-    }
-    if (key == "overlay_opacity") {
-        v.overlay_opacity = std::clamp(i, 0, 100);
-        return;
-    }
-    if (key == "overlay_layout") {
-        v.overlay_layout = i == 1 ? 1 : 0;
-        return;
-    }
-    if (key == "menu_tab") {
-        v.menu_tab = i >= 0 && i <= 6 ? i : 0;
-        return;
-    }
-    if (key == "aa_row") {
-        aa_row_file = i != 0;
-    } else if (key == "dlss_supported") {
-        dlss_supported_file = i != 0;
-        return;
-    } else if (key == "xess_supported") {
-        xess_supported_file = i != 0;
-        return;
-    } else if (key == "dlss_fg_supported") {
-        dlss_fg_supported_file = i != 0;
-        return;
-    } else if (key == "fsr4_supported") {
-        fsr4_supported_file = i != 0;
-        return;
-    } else if (key == "fsr4_default") {
-        fsr4_default_done = i != 0;
-        return;
-    }
-    if (key == "key_map") {
-        v.key_map.Set(value);
-        return;
-    }
-    if (key == "audio_device") {
-        v.audio_device.Set(value);
-        return;
-    }
-    if (key == "trophy_key") {
-        v.trophy_key.Set(value);
-        return;
-    }
-    if (key == "pad_combo_quit" || key == "pad_combo_menu" || key == "pad_combo_qa" ||
-        key == "pad_combo_photo") {
-        auto& target = key == "pad_combo_quit" ? v.combo_quit : key == "pad_combo_menu" ? v.combo_menu
-                      : key == "pad_combo_qa"   ? v.combo_qa
-                                                : v.combo_photo;
-        target = ParseCombo(value, target.load());
-        return;
-    }
-    if (key == "quit_key") {
-        uint32_t mods = 0, code = 0;
-        if (ParseQuitKey(value, mods, code)) {
-            v.quit_key_mods = mods;
-            v.quit_key = code;
-        }
-        return;
-    }
-    if (key.rfind("pad_photo_", 0) == 0) {
-        auto* target = key == "pad_photo_shot" ? &v.photo_shot : key == "pad_photo_up" ? &v.photo_up
-                     : key == "pad_photo_down" ? &v.photo_down : key == "pad_photo_fast" ? &v.photo_fast
-                     : key == "pad_photo_slow" ? &v.photo_slow : key == "pad_photo_help" ? &v.photo_help
-                     : key == "pad_photo_world" ? &v.photo_world : key == "pad_photo_sticks" ? &v.photo_sticks
-                                               : nullptr;
-        if (target) target->store(ParseCombo(value, target->load()));
-        return;
-    }
-    if (key == "photo_invert_y") {
-        v.photo_invert_y = std::atoi(value.c_str()) != 0;
-        return;
-    }
-    if (key == "audio_surround") {
-        v.audio_surround = std::atoi(value.c_str()) != 0;
-        return;
-    }
-    if (key == "upscaler") {
-        for (int u = 0; u < UpscalerCount; ++u) {
-            if (value == UpscalerName(u)) {
-                v.upscaler = u;
-            }
-        }
-    } else if (key == "preset") {
-        // Supersampling removed from the menus (user 2026-11-10): old files load it as Off.
-        v.preset = IsSupersampling(i) ? int(NativeAA) : std::clamp(i, 0, PresetCount - 1);
-    } else if (key == "sharpen") {
-        v.sharpen = i != 0;
-    } else if (key == "sharpness") {
-        v.sharpness = Clamp(f, 0.0f, 4.0f);
-    } else if (key == "jitter") {
-        v.jitter = i != 0;
-    } else if (key == "reactive") {
-        v.reactive = i != 0;
-    } else if (key == "object_motion") {
-        v.object_motion = i != 0;
-    } else if (key == "reactive_scale") {
-        v.reactive_scale = Clamp(f, 0.0f, 16.0f);
-    } else if (key == "reactive_threshold") {
-        v.reactive_threshold = Clamp(f, 0.0f, 1.0f);
-    } else if (key == "reactive_max") {
-        v.reactive_max = Clamp(f, 0.0f, 1.0f);
-    } else if (key == "fsr_velocity") {
-        v.fsr_velocity = Clamp(f, 0.0f, 1.0f);
-    } else if (key == "dlss_preset") {
-        v.dlss_preset = std::clamp(i, 0, 15);
-    } else if (key == "debug_view") {
-        v.debug_view = std::clamp(i, 0, DebugViewCount - 1);
-    } else if (key == "show_fps") {
-        v.show_fps = i != 0;
-    } else if (key == "display_mode") {
-        v.display_mode = TlgGraphics::ParseDisplayMode(value);
-    } else if (key == "vsync") {
-        v.vsync = i != 0;
-    } else if (key == "fps_limit") {
-        v.fps_limit = TlgGraphics::ParseFpsLimit(i);
-    } else if (key == "fsr1") {
-        v.fsr1 = false;  // FSR 1 removed (user 2026-11-10): old files and presets load it off
-    } else if (key == "rcas") {
-        v.rcas = i != 0;
-    } else if (key == "rcas_strength") {
-        v.rcas_strength = TlgGraphics::ParseRcasStrength(value.empty() ? -1 : i);
-    } else if (key == "game_smaa") {
-        v.game_smaa = i != 0;
-    } else if (key == "dlaa") {
-        v.dlaa = i != 0;
-    } else if (key == "level_select") {
-        v.level_select = i != 0;
-    } else if (key == "shadow_scale") {
-        v.shadow_scale = i >= 4 ? 4 : i >= 2 ? 2 : 1;
-    } else if (std::atomic<int>* effect = EffectSetting(v, key)) {
-        *effect = std::clamp(i, 0, 400);
-    } else if (key == "fov") {
-        v.fov = std::clamp(i, 50, 110);
-    } else if (key == "lod_bias") {
-        v.lod_bias = std::clamp(i, -12, 4);
-    } else if (key == "texture_pack") {
-        // A pack folder name (presets) or an index (older tlg.ini files).
-        const auto& names = TexturePackNames();
-        const auto found = std::find(names.begin(), names.end(), value);
-        v.texture_pack = found != names.end() ? int(found - names.begin()) + 1 : std::clamp(i, 0, int(names.size()));
-    } else if (key == "aniso") {
-        v.aniso = i >= 16 ? 16 : i >= 8 ? 8 : i >= 4 ? 4 : i >= 2 ? 2 : 0;
-    } else if (key == "smaa") {
-        v.smaa = i != 0;
-    } else if (key == "cas") {
-        v.cas = i != 0;
-    } else if (key == "cas_strength") {
-        v.cas_strength = TlgGraphics::ParseRcasStrength(value.empty() ? -1 : i, 100);
-    } else if (key == "color_adjust") {
-        v.color_adjust = i != 0;
-    } else if (key == "color_brightness") {
-        v.brightness = TlgGraphics::ClampColor(TlgGraphics::Brightness, f);
-    } else if (key == "color_contrast") {
-        v.contrast = TlgGraphics::ClampColor(TlgGraphics::Contrast, value.empty() ? 1.0f : f);
-    } else if (key == "color_saturation") {
-        v.saturation = TlgGraphics::ClampColor(TlgGraphics::Saturation, value.empty() ? 1.0f : f);
-    } else if (key == "color_gamma") {
-        v.color_gamma = TlgGraphics::ClampColor(TlgGraphics::Gamma, value.empty() ? 1.0f : f);
-    } else if (key == "frames_queued") {
-        v.frames_queued = TlgGraphics::ParseFramesQueued(value.empty() ? -1 : i);
-    } else if (key == "frame_generation") {
-        v.frame_generation = i >= 0 && i <= 2 ? i : 0;
-    } else if (key == "readback_batch") {
-        v.readback_batch = TlgGraphics::ParseReadbackBatch(value.empty() ? 0 : i);
-    } else if (key == "texture_cleanup") {
-        v.texture_cleanup = value.empty() || i != 0;
-    } else if (key == "credits_fps") {
-        v.credits_fps = i == 0 ? 0 : i == 60 ? 60 : 30;
-    } else if (key == "slow_motion") {
-        v.slow_motion = i == 1 ? 1 : 0;
-    } else if (key == "trico_fur") {
-        v.trico_fur = std::clamp(i, 0, 500);
-    } else if (key == "trico_drool") {
-        v.trico_drool = i == 1 || i == 2 ? i : 0;
-    } else if (key == "trico_helmet") {
-        v.trico_helmet = i >= 1 && i <= 4 ? i : 0;
-    } else if (key == "button_icons") {
-        v.button_icons = value == "playstation" ? 1 : value == "xbox" ? 2 : i == 1 || i == 2 ? i : 0;
-    } else if (key == "hide_hints") {
-        v.hide_hints = i != 0;
-    } else if (key == "trophy_popup") {
-        v.trophy_popup = i != 0;
-    } else if (key == "trico_favourites") {
-        v.trico_favourites = value;
-    } else if (key == "trico_bar_group") {
-        v.trico_bar_group = std::max(i, 0);
-    } else if (key == "mod_treasures") {
-        v.mod_treasures = i != 0;
-    } else if (key == "mod_horns") {
-        v.mod_horns = i != 0;
-    } else if (key == "mod_foxtail") {
-        v.mod_foxtail = i != 0;
-    } else if (key == "mod_mischief") {
-        v.mod_mischief = i != 0;
-    } else if (key == "trust_meter") {
-        v.trust_meter = i < 0 ? 0 : i > 2 ? 2 : i;
-    } else if (key == "mod_plays") {
-        v.mod_plays = i != 0;
-    } else if (key == "mod_throw_up") {
-        v.mod_throw_up = i == 1 ? 1 : 0;
-    } else if (key == "mod_hints") {
-        v.mod_hints = i != 0;
-    } else if (key == "leaf_ao") {
-        v.leaf_ao = i < 0 ? 0 : i > 4 ? 4 : i;
-    } else if (key == "keep_gpu_textures") {
-        v.keep_gpu_textures = value.empty() || i != 0;
-    } else if (key == "shader_prebuild") {
-        v.shader_prebuild = value.empty() || i != 0;
-    } else if (key == "arena_release") {
-        v.arena_release = value.empty() || i != 0;
-    } else if (key == "gc_live_budget") {
-        v.gc_live_budget = value.empty() || i != 0;
-    } else if (key == "render_resolution") {
-        v.render_resolution = TlgGraphics::ParseResolution(value);
-    } else if (key == "engine_fps") {
-        v.engine_fps = TlgGraphics::ParseEngineFps(i);
-    } else if (key == "hdr") {
-        v.hdr = i != 0;
-    } else if (key == "photo_hdr") {
-        v.photo_hdr = i != 0;
-    } else if (key == "deferred_readback") {
-        v.deferred_readback = i != 0;
-    } else if (key == "stale_readback") {
-        v.stale_readback = i != 0;
-    } else if (key == "restart_unconfirmed") {
-        v.restart_unconfirmed = i != 0;
-    } else if (key == "fsr4_auto_exposure") {
-        v.fsr4_auto_exposure = i != 0;
-    } else if (key == "fsr4_invert_jitter") {
-        v.fsr4_invert_jitter = i != 0;
-    } else if (key == "live_resolution") {
-        v.live_resolution = value == "auto" ? -1 : std::clamp(i, 0, 1);
-    } else if (key == "mouse_enabled") {
-        v.mouse_enabled = i != 0;
-    } else if (key == "mouse_invert_y") {
-        v.mouse_invert_y = i != 0;
-    } else if (key == "mouse_sensitivity") {
-        v.mouse_sensitivity = Clamp(value.empty() ? 1.0f : f, 0.05f, 10.0f);
-    } else if (key == "mouse_smoothing") {
-        v.mouse_smoothing = Clamp(f, 0.0f, 0.95f);
-    } else if (key == "mouse_accel") {
-        v.mouse_accel = Clamp(f, 0.0f, 2.0f);
-    } else if (key == "mouse_deadzone") {
-        v.mouse_deadzone = Clamp(f, 0.0f, 0.5f);
-    } else if (key == "output_res") {
-        for (int r = 0; r < OutputCount; ++r) {
-            if (value == std::to_string(OutputWidths[r]) + "x" + std::to_string(OutputHeights[r])) {
-                v.output_res = r;
-            }
-        }
-    }
+    if (const Key* k = Find(key)) k->set(*k, v, value);
 }
 
 } // namespace
@@ -532,37 +600,9 @@ void Load() {
             if (std::strcmp(env, UpscalerName(u)) == 0) v.upscaler = u;
         }
     }
-    const std::pair<const char*, const char*> env_keys[] = {
-        {"TLG_FSR_SHARPNESS", "sharpness"},        {"TLG_JITTER", "jitter"},
-        {"TLG_REACTIVE", "reactive"},              {"TLG_REACTIVE_SCALE", "reactive_scale"},
-        {"TLG_REACTIVE_THRESHOLD", "reactive_threshold"}, {"TLG_REACTIVE_MAX", "reactive_max"},
-        {"TLG_UPSCALE_PRESET", "preset"},
-        {"TLG_DEFERRED_READBACK", "deferred_readback"},
-        {"TLG_STALE_READBACK", "stale_readback"},     {"TLG_FSR1", "fsr1"},
-        {"TLG_RCAS", "rcas"},                        {"TLG_FRAMES_AHEAD", "frames_queued"},
-        {"TLG_SHOW_FPS", "show_fps"},                {"TLG_FSR_VELOCITY", "fsr_velocity"},
-        {"TLG_DLSS_PRESET", "dlss_preset"},
-        {"TLG_MOUSE", "mouse_enabled"},              {"TLG_MOUSE_SENS", "mouse_sensitivity"},
-        {"TLG_MOUSE_INVERT_Y", "mouse_invert_y"},    {"TLG_MOUSE_SMOOTHING", "mouse_smoothing"},
-        {"TLG_MOUSE_ACCEL", "mouse_accel"},          {"TLG_MOUSE_DEADZONE", "mouse_deadzone"},
-        {"TLG_SMAA", "smaa"},                        {"TLG_DLAA", "dlaa"},
-        {"TLG_LEVEL_SELECT", "level_select"},       {"TLG_TRICO_DROOL", "trico_drool"},
-        {"TLG_TRICO_HELMET", "trico_helmet"},
-        {"TLG_BUTTON_ICONS", "button_icons"},
-        {"TLG_HIDE_HINTS", "hide_hints"},
-        {"TLG_MOD_TREASURES", "mod_treasures"},     {"TLG_MOD_HORNS", "mod_horns"},
-        {"TLG_MOD_PLAYS", "mod_plays"},             {"TLG_MOD_THROW_UP", "mod_throw_up"},
-        {"TLG_MOD_HINTS", "mod_hints"},             {"TLG_MOD_FOXTAIL", "mod_foxtail"},
-        {"TLG_MOD_MISCHIEF", "mod_mischief"},       {"TLG_TRUST_METER", "trust_meter"},
-        {"TLG_CAS", "cas"},                          {"TLG_COLOR_ADJUST", "color_adjust"},
-        {"TLG_HDR", "hdr"},                          {"TLG_FG", "frame_generation"},
-        {"TLG_ARENA_RELEASE", "arena_release"},      {"TLG_GC_LIVE_BUDGET", "gc_live_budget"},
-        {"TLG_SHADOW_DISTANCE", "shadow_distance"}, {"TLG_SHADOW_LITE", "shadow_lite"},
-        {"TLG_SHADER_PREBUILD", "shader_prebuild"},
-    };
-    for (const auto& [env, key] : env_keys) {
-        if (const char* value = std::getenv(env); value && value[0]) {
-            Set(v, key, value);
+    for (const Key& k : Keys) {
+        if (const char* value = k.env ? std::getenv(k.env) : nullptr; value && value[0]) {
+            k.set(k, v, value);
         }
     }
     // Async shader compilation: environment only (tests), a stored async_shaders=1 is ignored.
@@ -901,111 +941,15 @@ bool ResolutionNeedsRestart() {
 
 void Save() {
     const auto& v = Get();
-    // A fallback still running FSR 3.1 keeps the selection in the file.
-    const int upscaler = selected_upscaler >= 0 && v.upscaler == UpscalerFsr3 ? selected_upscaler
-                                                                              : v.upscaler.load();
+    std::string text = "# tlg settings (in-game menu: Insert / R3+L2)\n";
+    for (const Key& k : Keys)
+        if (k.save) k.save(k, v, text);
     FILE* file = std::fopen(Path(), "w");
     if (!file) {
         std::printf("Settings: cannot write %s\n", Path());
         return;
     }
-    std::fprintf(file,
-                 "# tlg settings (in-game menu: Insert / R3+L2)\n"
-                 "aa_row=1\nupscaler=%s\npreset=%d\nsharpen=%d\nsharpness=%.2f\njitter=%d\n"
-                 "reactive=%d\nobject_motion=%d\nreactive_scale=%.2f\nreactive_threshold=%.2f\nreactive_max=%.2f\n"
-                 "debug_view=%d\nshow_fps=%d\nfsr4_auto_exposure=%d\nfsr4_invert_jitter=%d\n",
-                 UpscalerName(upscaler), v.preset.load(), int(v.sharpen.load()),
-                 v.sharpness.load(), int(v.jitter.load()), int(v.reactive.load()),
-                 int(v.object_motion.load()),
-                 v.reactive_scale.load(), v.reactive_threshold.load(), v.reactive_max.load(),
-                 v.debug_view.load(), int(v.show_fps.load()),
-                 int(v.fsr4_auto_exposure.load()), int(v.fsr4_invert_jitter.load()));
-    std::fprintf(file, "fsr_velocity=%.2f\n", v.fsr_velocity.load());
-    std::fprintf(file, "dlss_preset=%d\n", v.dlss_preset.load());
-    std::fprintf(file, "output_res=%dx%d\n", OutputWidths[v.output_res], OutputHeights[v.output_res]);
-    std::fprintf(file,
-                 "overlay_fps=%d\noverlay_frametime=%d\noverlay_upscaler=%d\noverlay_gpu=%d\n"
-                 "overlay_cpu=%d\noverlay_ram=%d\noverlay_vram=%d\noverlay_scale=%d\noverlay_corner=%d\n"
-                 "overlay_opacity=%d\noverlay_layout=%d\nmenu_tab=%d\n",
-                 int(v.overlay_items >> 0 & 1), int(v.overlay_items >> 1 & 1), int(v.overlay_items >> 2 & 1),
-                 int(v.overlay_items >> 3 & 1), int(v.overlay_items >> 4 & 1), int(v.overlay_items >> 5 & 1),
-                 int(v.overlay_items >> 6 & 1), v.overlay_scale.load(), v.overlay_corner.load(),
-                 v.overlay_opacity.load(), v.overlay_layout.load(), v.menu_tab.load());
-    std::fprintf(file,
-                 "display_mode=%s\nvsync=%d\nfps_limit=%d\n"
-                 "fsr1=%d\nframes_queued=%d\n"
-                 "readback_batch=%d\ntexture_cleanup=%d\nrender_resolution=%s\nengine_fps=%d\nhdr=%d\n"
-                 "deferred_readback=%d\nstale_readback=%d\nrestart_unconfirmed=%d\n",
-                 TlgGraphics::DisplayModeKeys[std::clamp(v.display_mode.load(), 0, 2)].data(),
-                 int(v.vsync.load()), v.fps_limit.load(),
-                 int(v.fsr1.load()), v.frames_queued.load(),
-                 v.readback_batch.load(), int(v.texture_cleanup.load()), TlgGraphics::Resolutions[std::clamp(v.render_resolution.load(), 0, 5)].data(),
-                 v.engine_fps.load(), int(v.hdr.load()), int(v.deferred_readback.load()), int(v.stale_readback.load()),
-                 int(v.restart_unconfirmed.load()));
-    std::fprintf(file, "frame_generation=%d\n", v.frame_generation.load());
-    std::fprintf(file, "audio_device=%s\naudio_surround=%d\n", v.audio_device.Get().c_str(), int(v.audio_surround.load()));
-    std::fprintf(file, "trophy_key=%s\ntrophy_popup=%d\n", v.trophy_key.Get().c_str(), int(v.trophy_popup.load()));
-    std::fprintf(file, "keep_gpu_textures=%d\n", int(v.keep_gpu_textures.load()));
-    std::fprintf(file, "shader_prebuild=%d\n", int(v.shader_prebuild.load()));
-    std::fprintf(file, "arena_release=%d\ngc_live_budget=%d\n", int(v.arena_release.load()),
-                 int(v.gc_live_budget.load()));
-    std::fprintf(file,
-                 "mouse_enabled=%d\nmouse_sensitivity=%.2f\nmouse_invert_y=%d\nmouse_smoothing=%.2f\n"
-                 "mouse_accel=%.2f\nmouse_deadzone=%.2f\nkey_map=%s\n",
-                 int(v.mouse_enabled.load()), v.mouse_sensitivity.load(), int(v.mouse_invert_y.load()),
-                 v.mouse_smoothing.load(), v.mouse_accel.load(), v.mouse_deadzone.load(), v.key_map.Get().c_str());
-    std::fprintf(file,
-                 "dlaa=%d\nshadow_scale=%d\nsmaa=%d\ncolor_adjust=%d\n"
-                 "color_brightness=%.2f\ncolor_contrast=%.2f\ncolor_saturation=%.2f\ncolor_gamma=%.2f\n",
-                 int(v.dlaa.load()),v.shadow_scale.load(), int(v.smaa.load()),
-                 int(v.color_adjust.load()), v.brightness.load(), v.contrast.load(),
-                 v.saturation.load(), v.color_gamma.load());
-    std::fprintf(file, "game_smaa=%d\n", int(v.game_smaa.load()));
-    std::fprintf(file, "level_select=%d\n", int(v.level_select.load()));
-    std::fprintf(file, "photo_hdr=%d\n", int(v.photo_hdr.load()));
-    std::fprintf(file, "pad_combo_quit=%s\npad_combo_menu=%s\npad_combo_qa=%s\npad_combo_photo=%s\n",
-                 ComboText(v.combo_quit).c_str(), ComboText(v.combo_menu).c_str(), ComboText(v.combo_qa).c_str(),
-                 ComboText(v.combo_photo).c_str());
-    std::fprintf(file, "quit_key=%s\n", QuitKeyText(v.quit_key_mods, v.quit_key).c_str());
-    std::fprintf(file,
-                 "pad_photo_shot=%s\npad_photo_up=%s\npad_photo_down=%s\npad_photo_fast=%s\npad_photo_slow=%s\n"
-                 "pad_photo_help=%s\npad_photo_world=%s\npad_photo_sticks=%s\nphoto_invert_y=%d\n",
-                 ComboText(v.photo_shot).c_str(), ComboText(v.photo_up).c_str(), ComboText(v.photo_down).c_str(),
-                 ComboText(v.photo_fast).c_str(), ComboText(v.photo_slow).c_str(), ComboText(v.photo_help).c_str(),
-                 ComboText(v.photo_world).c_str(), ComboText(v.photo_sticks).c_str(),
-                 int(v.photo_invert_y.load()));
-    std::fprintf(file, "trico_drool=%d\n", v.trico_drool.load());
-    std::fprintf(file, "trico_helmet=%d\n", v.trico_helmet.load());
-    std::fprintf(file, "trico_fur=%d\n", v.trico_fur.load());
-    std::fprintf(file, "button_icons=%d\nhide_hints=%d\n", v.button_icons.load(),
-                 int(v.hide_hints.load()));
-    std::fprintf(file, "trico_favourites=%s\ntrico_bar_group=%d\n", v.trico_favourites.c_str(),
-                 v.trico_bar_group.load());
-    std::fprintf(file, "mod_treasures=%d\nmod_horns=%d\nmod_foxtail=%d\n", int(v.mod_treasures.load()),
-                 int(v.mod_horns.load()), int(v.mod_foxtail.load()));
-    std::fprintf(file, "mod_plays=%d\nmod_throw_up=%d\nmod_hints=%d\n", int(v.mod_plays.load()),
-                 v.mod_throw_up.load(), int(v.mod_hints.load()));
-    std::fprintf(file, "mod_mischief=%d\ntrust_meter=%d\n", int(v.mod_mischief.load()),
-                 v.trust_meter.load());
-    std::fprintf(file, "leaf_ao=%d\n", v.leaf_ao.load());
-    for (const auto& [name, member] : EffectKeys)
-        std::fprintf(file, "%s=%d\n", name, (v.*member).load());
-    std::fprintf(file, "fov=%d\n", v.fov.load());
-    std::fprintf(file, "slow_motion=%d\ncredits_fps=%d\n", v.slow_motion.load(), v.credits_fps.load());
-    const int pack = v.texture_pack;
-    std::fprintf(file, "lod_bias=%d\naniso=%d\ntexture_pack=%s\n", v.lod_bias.load(), v.aniso.load(),
-                 pack > 0 ? TexturePackNames()[pack - 1].c_str() : "off");
-    if (dlss_checked || dlss_supported_file >= 0)
-        std::fprintf(file, "dlss_supported=%d\n", dlss_checked ? int(v.dlss_supported.load()) : dlss_supported_file);
-    if (xess_checked || xess_supported_file >= 0)
-        std::fprintf(file, "xess_supported=%d\n", xess_checked ? int(v.xess_supported.load()) : xess_supported_file);
-    if (const int fg = v.dlss_fg_supported >= 0 ? v.dlss_fg_supported.load() : dlss_fg_supported_file; fg >= 0)
-        std::fprintf(file, "dlss_fg_supported=%d\n", fg);
-    if (fsr4_supported_file >= 0) std::fprintf(file, "fsr4_supported=%d\n", fsr4_supported_file);
-    if (fsr4_default_done) std::fprintf(file, "fsr4_default=1\n");
-    // Read by the launcher at start.
-    std::fprintf(file, "live_resolution=%s\n", v.live_resolution < 0 ? "auto"
-                                                  : v.live_resolution ? "1" : "0");
+    std::fputs(text.c_str(), file);
     std::fclose(file);
 }
 
@@ -1026,36 +970,22 @@ void ApplyLines(Values& v, const std::string& lines) {
     }
 }
 
+// The keys a graphics preset sets, in a fixed order (presets are matched on this text).
+// One Sharpening setting (2026-11-07): rcas / cas keys are still read but no longer used.
+constexpr const char* GraphicsKeys[] = {
+    "dlaa", "smaa", "fsr1", "sharpen", "sharpness", "shadow_scale", "fov",
+    "bloom", "dof", "motion_blur", "vignette_add", "ssao", "ssr", "game_sharpen", "shadow_distance",
+    "trico_feathers", "boy_wind", "tree_wind", "fog_distance", "haze_fringe", "grass_smooth", "shadow_lite",
+    "color_adjust", "color_brightness", "color_contrast", "color_saturation", "color_gamma",
+    "lod_bias", "aniso", "texture_pack",
+};
+
 std::string GraphicsText(const Values& v) {
     std::string text;
-    char line[96];
-    const auto add = [&](const char* key, int value) {
-        std::snprintf(line, sizeof(line), "%s=%d\n", key, value);
-        text += line;
-    };
-    const auto add_float = [&](const char* key, float value) {
-        std::snprintf(line, sizeof(line), "%s=%.2f\n", key, value);
-        text += line;
-    };
-    add("dlaa", v.dlaa);
-    add("smaa", v.smaa);
-    add("fsr1", v.fsr1);
-    // One Sharpening setting (2026-11-07): rcas / cas keys are still read but no longer used.
-    add("sharpen", v.sharpen);
-    add_float("sharpness", v.sharpness);
-    add("shadow_scale", v.shadow_scale);
-    add("fov", v.fov);
-    for (const auto& [name, member] : EffectKeys)
-        add(name, (v.*member).load());
-    add("color_adjust", v.color_adjust);
-    add_float("color_brightness", v.brightness);
-    add_float("color_contrast", v.contrast);
-    add_float("color_saturation", v.saturation);
-    add_float("color_gamma", v.color_gamma);
-    add("lod_bias", v.lod_bias);
-    add("aniso", v.aniso);
-    const int pack = v.texture_pack;
-    text += "texture_pack=" + (pack > 0 ? TexturePackNames()[pack - 1] : std::string("off")) + "\n";
+    for (const char* name : GraphicsKeys) {
+        const Key* k = Find(name);
+        k->save(*k, v, text);
+    }
     return text;
 }
 

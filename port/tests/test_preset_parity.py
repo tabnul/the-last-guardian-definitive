@@ -17,20 +17,24 @@ CPP = (ROOT / 'gpu/shim/tlg_settings.cpp').read_text(encoding='utf-8')
 HEADER = (ROOT / 'gpu/shim/tlg_settings.h').read_text(encoding='utf-8')
 
 
-def graphics_text_body():
-    start = CPP.index('std::string GraphicsText(const Values& v) {')
-    return CPP[start:CPP.index('\n}\n', start)]
+def graphics_keys():
+    start = CPP.index('constexpr const char* GraphicsKeys[] = {')
+    return re.findall(r'"(\w+)"', CPP[start:CPP.index('};', start)])
+
+
+def key_member(name):
+    """The Values member of a row in the Keys table: Int<&Values::fov>("fov", ...) or
+    {"aniso", ..., Write<&Values::aniso>}."""
+    found = re.search(r'<&Values::(\w+)[^\n]*>\("' + name + '"', CPP)
+    if found:
+        return found.group(1)
+    start = CPP.index('{"' + name + '",')
+    return re.search(r'&Values::(\w+)', CPP[start:]).group(1)
 
 
 def preset_members():
     """{tlg.ini key: Values member} for every key GraphicsText writes (texture_pack: None)."""
-    members = dict(re.findall(r'add(?:_float)?\("(\w+)", v\.(\w+)\)', graphics_text_body()))
-    effects = CPP[CPP.index('EffectKeys[] = {'):]
-    effects = effects[:effects.index('};')]
-    members.update(re.findall(r'\{"(\w+)", &Values::(\w+)\}', effects))
-    if 'texture_pack=' in graphics_text_body():
-        members['texture_pack'] = None
-    return members
+    return {name: None if name == 'texture_pack' else key_member(name) for name in graphics_keys()}
 
 
 def stock_lines():
