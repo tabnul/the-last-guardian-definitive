@@ -111,7 +111,7 @@ u64 resident_bytes = 0, room = 0;
 const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
 u32 now = 0, last_report = 0;
 std::atomic<u64> c_hashed{0}, c_unreadable{0}, c_swaps{0}, c_no_entry{0}, c_not_ready{0}, c_failed_lookups{0}, c_loaded{0}, c_load_failed{0}, c_no_room{0},
-    c_shed{0}, c_freed_unheld{0}, c_switches{0}, c_bytes_uploaded{0}, c_retried{0};
+    c_shed{0}, c_freed_unheld{0}, c_switches{0}, c_bytes_uploaded{0}, c_retried{0}, c_make_failed{0};
 /// refused lookups by reason: a view of a part of the texture, a format the pack image cannot stand in for, the view could not be made
 std::atomic<u64> c_refused_part{0}, c_refused_format{0}, c_refused_view_failed{0};
 /// cost (principle 11): time hashing tops (any thread), time uploading pack images in the objects tick (total and the largest one frame)
@@ -258,6 +258,11 @@ bool UpdateRoom() {
         c_shed.fetch_add(1, std::memory_order_relaxed);
     }
     return freed != 0;
+}
+
+/// About the bytes of an entry's pack image (BC7 or BC5: a byte a pixel, BC4 half; its levels a third more), before its file is read
+u64 Estimate(const Entry& entry) {
+    return u64{entry.width} * entry.height / 3 * 4 / (entry.format == vk::Format::eBc4UnormBlock ? 2 : 1);
 }
 
 /// Starts the load of an entry (lock held)
@@ -436,7 +441,7 @@ bool Tick(const VkbVulkan::Instance& instance_) {
                     entry->wanted = false;
                     c_freed_unheld.fetch_add(1, std::memory_order_relaxed);
                     freed = true;
-                } else if (entry->state == Entry::State::Unloaded && entry->wanted && is_held && room > 0 && now >= entry->retry_at) {
+                } else if (entry->state == Entry::State::Unloaded && entry->wanted && is_held && room >= Estimate(*entry) && now >= entry->retry_at) {
                     Queue(entry); // put off for room (or freed for the game) and still held: loads again without waiting for a new lookup
                     c_retried.fetch_add(1, std::memory_order_relaxed);
                 } else if (!is_held) {
@@ -486,10 +491,11 @@ bool Tick(const VkbVulkan::Instance& instance_) {
         std::scoped_lock lock{mutex};
         for (auto& [p, ok] : made) {
             Entry& entry = *p->entry;
-            if (!ok) { // no video memory or staging now: as no room
+            if (!ok) { // the image or its staging buffer could not be made now (out of memory): tries again later, counted apart from "no room"
                 entry.state = Entry::State::Unloaded;
                 entry.retry_at = now + RetrySeconds;
-                c_no_room.fetch_add(1, std::memory_order_relaxed);
+                room += p->total; // the reserved room was not used
+                c_make_failed.fetch_add(1, std::memory_order_relaxed);
                 continue;
             }
             if (!Current(p->entry) || entry.state != Entry::State::Uploading) {
@@ -514,9 +520,10 @@ bool Tick(const VkbVulkan::Instance& instance_) {
         if (active.load(std::memory_order_relaxed) != 0 && now >= last_report + ReportSeconds) {
             last_report = now;
             LOG_INFO(Render_Vulkan, "vkb: texture pack: {} lookups swapped, {} without entry, {} not loaded yet, {} refused, {} loaded, {} MB resident, {} MB room, "
-                                    "{} put off for room, {} freed for the game, {} freed with their textures",
+                                    "{} put off for room, {} image or staging not made, {} freed for the game, {} freed with their textures, {} files failed",
                      c_swaps.load(), c_no_entry.load(), c_not_ready.load(), c_refused_part.load() + c_refused_format.load() + c_refused_view_failed.load(),
-                     c_loaded.load(), resident_bytes >> 20, room >> 20, c_no_room.load(), c_shed.load(), c_freed_unheld.load());
+                     c_loaded.load(), resident_bytes >> 20, room >> 20, c_no_room.load(), c_make_failed.load(), c_shed.load(), c_freed_unheld.load(),
+                     c_load_failed.load());
         }
         to_free = std::move(retired);
         retired.clear();
@@ -633,6 +640,7 @@ nlohmann::json Report() {
             {"mb_uploaded", c_bytes_uploaded.load() >> 20},
             {"load_failed", c_load_failed.load()},
             {"put_off_for_room", c_no_room.load()},
+            {"image_or_staging_not_made", c_make_failed.load()},
             {"freed_for_the_game", c_shed.load()},
             {"freed_with_their_textures", c_freed_unheld.load()},
             {"switches", c_switches.load()}};

@@ -1181,6 +1181,9 @@ void FillReadersCheck(u64 address, u64 size, int what); // note 49/51 census, be
 /// them. Only textures that can be a game pad picture are looked at (outside the lock).
 /// Texture packs (native_vkb_texture_pack.h): the same place gives the pack key of textures a pack can replace.
 void SetPackKey(Image& img, u64 key) { // (mutex held)
+    if (key != 0 && !TexturePack::Candidate(img.format, img.type == vk::ImageType::e2D, img.layers)) {
+        key = 0; // a copy or move into a texture packs do not replace (more layers, another format): no pack image would fit it
+    }
     if (img.pack_key != key) {
         TexturePack::Hold(img.pack_key, key);
         img.pack_key = key;
@@ -3060,7 +3063,6 @@ bool CopyTexture(u64 destination_id, u32 destination_sub, u64 source_id, u32 sou
             BumpSwapEpoch();
         }
         SetPackKey(to, from_mip == 0 && from_layer == 0 ? from.pack_key : 0); // texture packs: the same rule
-
     }
     lock.unlock(); // (no job is made under this module's lock: the recording thread's tick takes it)
     if (ContractCensusOn()) {
