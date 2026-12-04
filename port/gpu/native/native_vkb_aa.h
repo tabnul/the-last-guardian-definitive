@@ -43,6 +43,13 @@ void FollowMenu();
 [[nodiscard]] bool SwitchDue();
 /// On, not failed, and run at least once (the game's SMAA is cleared only then)
 [[nodiscard]] bool Running();
+/// Recording thread, at a draw of the game's SMAA edge weights (vertex shader SmaaVs): true = clear the weights instead of drawing them (the SMAA
+/// blend then passes the picture through), as the normal renderer's TemporalUpscaler::SkipGameSmaa: while our AA runs, and with the anti-aliasing
+/// row's Off (no anti-aliasing at all: upscaler off, the game's SMAA off, native size, no DLAA), read live. Counted per decision (Report "game_smaa").
+/// TLG_VKB_SMAA_ROW_OFF=0: the old rule (cleared only while our AA runs; with the row's Off the game's SMAA was still drawn)
+[[nodiscard]] bool ClearGameSmaa();
+/// TLG_VKB_SMAA_ROW_OFF (default on): with it off, the old rule above and the lean draw path may take the SMAA draw while our AA is off
+[[nodiscard]] bool SmaaRowOffSwitch();
 /// Recording thread, recording lock held: a draw of the motion pass with its pass's attachments (colours, then depth)
 void NoteMotionPass(std::span<const vk::Image> attachments, u32 color_count, bool has_depth);
 /// F2b: the motion pass is found by its one draw, the sky (MotionPassPs); a frame without a sky in view has no such draw, but its G-buffer passes still write
