@@ -93,6 +93,8 @@ public:
                               const BufferAttribute* attribute);
 
     bool SubmitFlip(VideoOutPort* port, s32 index, s64 flip_arg, bool is_eop = false);
+    /// Decoupling prototype: display buffer `index` of the main port presented once more, outside the game's flips
+    bool SubmitExtraPresent(s32 index);
 
 private:
     struct Request {
@@ -101,6 +103,7 @@ private:
         s64 flip_arg;
         s32 index;
         bool eop;
+        bool extra{false}; ///< decoupling prototype: presented only (no flip status, events or display-buffer bookkeeping)
 
         operator bool() const noexcept {
             return frame != nullptr;

@@ -15,6 +15,8 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+#include <unordered_map>
+#include <mutex>
 #include <nlohmann/json.hpp>
 
 #include "common/logging/log.h"
@@ -22,6 +24,8 @@
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
 #include "native/native_scene_draw.h"
+#include "native/native_render_scene.h"
+#include "native/native_test_delay.h"
 
 namespace Core::NativeDraw {
 void SlotRingAround(u64 frame, void (*body)(void*), void* ctx);
@@ -996,30 +1000,8 @@ bool ViewVerify() {
 /// The record cells and block cells AddView writes (record offsets from the record start; block offsets from the block start).
 constexpr u32 kViewRecordCells[] = {0x0, 0x4, 0x8, 0xc, 0x10, 0x14, 0x18, 0x1c, 0x20, 0x24, 0x28, 0x2c, 0x30, 0x34, 0x38, 0x3c, 0x40, 0x44, 0x48, 0x4c, 0x50, 0x54, 0x58, 0x5c, 0x60, 0x64, 0x68, 0x6c, 0x70, 0x74, 0x78, 0x7c, 0x80, 0x84, 0x88, 0x8c, 0x90, 0x94, 0x98, 0x9c, 0xa0, 0xa4, 0xa8, 0xac, 0xb0, 0xb4, 0xb8, 0xbc, 0xc0, 0xc4, 0xc8, 0xcc, 0xd0, 0xd4, 0xd8, 0xdc, 0xe0, 0xe4, 0xe8, 0xec, 0xf0, 0xf4, 0xf8, 0xfc, 0x100, 0x104, 0x108, 0x10c, 0x110, 0x114, 0x118, 0x11c, 0x120, 0x124, 0x128, 0x12c, 0x130, 0x134, 0x138, 0x13c, 0x140, 0x144, 0x148, 0x14c, 0x150, 0x154, 0x158, 0x15c, 0x160, 0x164, 0x168, 0x16c, 0x170, 0x174, 0x178, 0x17c, 0x180, 0x184, 0x188, 0x18c, 0x190, 0x194, 0x198, 0x19c, 0x1a0, 0x1a4, 0x1a8, 0x1ac, 0x1b0, 0x1b4, 0x1b8, 0x1bc, 0x1c0, 0x1c4, 0x1c8, 0x1cc, 0x1d0, 0x1d4, 0x1d8, 0x1dc, 0x1e0, 0x1e4, 0x1e8, 0x1ec, 0x1f0, 0x1f4, 0x1f8, 0x1fc, 0x200, 0x204, 0x208, 0x20c, 0x210, 0x214, 0x218, 0x21c, 0x220, 0x224, 0x228, 0x22c, 0x230, 0x234, 0x238, 0x23c, 0x240, 0x244, 0x248, 0x24c, 0x250, 0x254, 0x258, 0x25c, 0x260, 0x264, 0x268, 0x26c, 0x270, 0x274, 0x278, 0x27c, 0x280, 0x284, 0x288, 0x28c, 0x290, 0x294, 0x2a0, 0x2a4, 0x2a8, 0x2ac, 0x410, 0x414, 0x448, 0x44c, 0x450, 0x454, 0xa40};
 constexpr u32 kViewBlockCells[] = {0x0, 0x4, 0x8, 0xc, 0x10, 0x14, 0x18, 0x1c, 0x20, 0x24, 0x28, 0x2c, 0x30, 0x34, 0x38, 0x3c, 0x40, 0x44, 0x48, 0x4c, 0x50, 0x54, 0x58, 0x5c, 0x60, 0x64, 0x68, 0x6c, 0x70, 0x74, 0x78, 0x7c, 0x9c, 0xa8, 0x100, 0x104, 0x108, 0x10c, 0x110, 0x114, 0x118, 0x11c, 0x120, 0x124, 0x128, 0x12c, 0x130, 0x134, 0x138, 0x13c};
-/// 0x01dff9a0: the view record for camera `cam` and projection object `v` (found if this frame already has it, else made): the camera and
-/// two scene pointers, the TAA jitter offset (half a pixel, sign by frame parity, unless flags & 0x71c), the view and projection matrices,
-/// their inverses and products (generated from our asm trace: every inverse check keeps both arms, the engine's default matrix when
-/// singular), with flags & 0x1000 the main camera's extra matrix (App + 0x48, vtable + 0x68), the viewport scale, and a fresh 0x1140-byte
-/// block (fd + 0x31ef0) with the matrices the shaders read. The record becomes current (fd + 0x31e20).
-void AddView(u64 fd, u64 cam, u64 v, u32 flags) {
-    view_runs.fetch_add(1, std::memory_order_relaxed);
-    const u32 n = R<u32>(fd + 0x29dd0);
-    for (u32 i = 0; i < n; ++i) {
-        const u64 r = fd + 0x5d0 + 0xa60ull * i;
-        if (R<u64>(r + 0x290) == cam && R<u64>(r + 0x298) == v) {
-            view_found.fetch_add(1, std::memory_order_relaxed);
-            W<u64>(fd + 0x31e20, r);
-            return;
-        }
-    }
-    W<u32>(fd + 0x29dd0, n + 1);
-    const u64 rec = fd + 0x5d0 + 0xa60ull * n;
-    W<u64>(rec + 0x290, cam);
-    const u64 app = R<u64>(Global(App));
-    W<u64>(rec + 0x448, R<u64>(R<u64>(app + 0x108) + 0x2f0));
-    W<u64>(rec + 0x450, R<u64>(R<u64>(app + 0x108) + 0x2f8));
-    // the jitter: the default matrix's row-3 x / y, plus +-0.5 / width and height on the TAA frames
-    float JX, JY;
+/// The view's TAA jitter (AddView's): the default matrix's row-3 x / y, plus +-0.5 / width and height on the TAA frames
+void ViewJitter(u64 rec, u64 cam, u32 flags, float& JX, float& JY) {
     {
         const float d30 = R<float>(Global(0x069b1730)), d31 = R<float>(Global(0x069b1734));
         if ((flags & 0x71c) != 0) {
@@ -1041,25 +1023,9 @@ void AddView(u64 fd, u64 cam, u64 v, u32 flags) {
             JY = jy + d31;
         }
     }
-    alignas(16) u8 vbuf_store[0x300] = {};
-    const u64 vbuf = reinterpret_cast<u64>(vbuf_store);
-    if ((flags & 0x1000) != 0) {
-        const u64 o = R<u64>(app + 0x48);
-        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(o, 0x68))(vbuf + 0x250, o);
-    }
-    SwapRef(rec + 0x298, v);
-    W<u64>(rec + 0x410, R<u64>(R<u64>(R<u64>(app + 0x108) + 0x2e0) + 0x238));
-    W<u32>(rec + 0xa40, flags);
-    W<u32>(rec + 0x178, 0xbf800000u);
-    W<u32>(rec + 0x17c, 0);
-    W<u32>(rec + 0x188, 0x80000000u);
-    W<u32>(rec + 0x18c, 0x3f800000u);
-    W<u64>(fd + 0x31e20, rec);
-    W<u64>(fd + 0x31e28, 0);
-    const u64 tb = AlignUp16(R<u64>(fd + 0x5b8));
-    W<u64>(fd + 0x5b8, tb + 0x1140);
-    W<u64>(fd + 0x31ef0, tb);
-    std::memset(reinterpret_cast<void*>(tb), 0, 0x1140);
+}
+/// AddView's generated matrices (the record's 164 cells and the shader block's 48) from camera `cam` and camera object `v`
+void FillViewCells(u64 rec, u64 tb, u64 cam, u64 v, u32 flags, float JX, float JY, u64 vbuf) {
     {
     const float t3 = (R<float>(v + 0x2c) * R<float>(v + 0x18)) - (R<float>(v + 0x28) * R<float>(v + 0x1c));
     const float t6 = (R<float>(v + 0x3c) * R<float>(v + 0x18)) - (R<float>(v + 0x38) * R<float>(v + 0x1c));
@@ -1619,6 +1585,89 @@ void AddView(u64 fd, u64 cam, u64 v, u32 flags) {
     W<u32>(tb + 0xa8, 0);
     W<u32>(tb + 0x9c, 0);
 }
+/// Game function: the view record for camera `cam` and projection object `v` (found if this frame already has it, else made): the camera and
+/// two scene pointers, the TAA jitter offset (half a pixel, sign by frame parity, unless flags & 0x71c), the view and projection matrices,
+/// their inverses and products (generated from our asm trace: every inverse check keeps both arms, the engine's default matrix when
+/// singular), with flags & 0x1000 the main camera's extra matrix (App + 0x48, vtable + 0x68), the viewport scale, and a fresh 0x1140-byte
+/// block (fd + 0x31ef0) with the matrices the shaders read. The record becomes current (fd + 0x31e20).
+void AddView(u64 fd, u64 cam, u64 v, u32 flags) {
+    view_runs.fetch_add(1, std::memory_order_relaxed);
+    const u32 n = R<u32>(fd + 0x29dd0);
+    for (u32 i = 0; i < n; ++i) {
+        const u64 r = fd + 0x5d0 + 0xa60ull * i;
+        if (R<u64>(r + 0x290) == cam && R<u64>(r + 0x298) == v) {
+            view_found.fetch_add(1, std::memory_order_relaxed);
+            W<u64>(fd + 0x31e20, r);
+            return;
+        }
+    }
+    W<u32>(fd + 0x29dd0, n + 1);
+    const u64 rec = fd + 0x5d0 + 0xa60ull * n;
+    W<u64>(rec + 0x290, cam);
+    const u64 app = R<u64>(Global(App));
+    W<u64>(rec + 0x448, R<u64>(R<u64>(app + 0x108) + 0x2f0));
+    W<u64>(rec + 0x450, R<u64>(R<u64>(app + 0x108) + 0x2f8));
+    // the jitter: the default matrix's row-3 x / y, plus +-0.5 / width and height on the TAA frames
+    float JX, JY;
+    ViewJitter(rec, cam, flags, JX, JY);
+    alignas(16) u8 vbuf_store[0x300] = {};
+    const u64 vbuf = reinterpret_cast<u64>(vbuf_store);
+    if ((flags & 0x1000) != 0) {
+        const u64 o = R<u64>(app + 0x48);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(o, 0x68))(vbuf + 0x250, o);
+    }
+    SwapRef(rec + 0x298, v);
+    W<u64>(rec + 0x410, R<u64>(R<u64>(R<u64>(app + 0x108) + 0x2e0) + 0x238));
+    W<u32>(rec + 0xa40, flags);
+    W<u32>(rec + 0x178, 0xbf800000u);
+    W<u32>(rec + 0x17c, 0);
+    W<u32>(rec + 0x188, 0x80000000u);
+    W<u32>(rec + 0x18c, 0x3f800000u);
+    W<u64>(fd + 0x31e20, rec);
+    W<u64>(fd + 0x31e28, 0);
+    const u64 tb = AlignUp16(R<u64>(fd + 0x5b8));
+    W<u64>(fd + 0x5b8, tb + 0x1140);
+    W<u64>(fd + 0x31ef0, tb);
+    std::memset(reinterpret_cast<void*>(tb), 0, 0x1140);
+    FillViewCells(rec, tb, cam, v, flags, JX, JY, vbuf);
+}
+} // namespace
+
+/// Decoupling prototype (extra frames): the view record `rec` of frame data `fd` rebuilt as AddView builds it, with the camera matrix
+/// (v + 0x10, 16 floats) and v + 0x100 (4 floats) replaced; the shader block too when `with_block` (fd + 0x31ef0 is this view's)
+bool RefillView(u64 fd, u64 rec, const float* matrix16, const float* p4, bool with_block) {
+    const u64 cam = R<u64>(rec + 0x290), v = R<u64>(rec + 0x298);
+    if (cam == 0 || v == 0) {
+        return false;
+    }
+    const u32 flags = R<u32>(rec + 0xa40);
+    alignas(16) u8 vcopy[0x200];
+    std::memcpy(vcopy, reinterpret_cast<const void*>(v), sizeof(vcopy));
+    std::memcpy(vcopy + 0x10, matrix16, 64);
+    std::memcpy(vcopy + 0x100, p4, 16);
+    float JX, JY;
+    ViewJitter(rec, cam, flags, JX, JY);
+    alignas(16) u8 vbuf_store[0x300] = {};
+    const u64 vbuf = reinterpret_cast<u64>(vbuf_store);
+    if ((flags & 0x1000) != 0) {
+        const u64 o = R<u64>(R<u64>(Global(App)) + 0x48);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(o, 0x68))(vbuf + 0x250, o);
+    }
+    alignas(16) static thread_local u8 scratch[0x1140];
+    const u64 tb = with_block ? R<u64>(fd + 0x31ef0) : reinterpret_cast<u64>(scratch);
+    if (tb == 0) {
+        return false;
+    }
+    // the block's two cells SceneDraw sets after AddView (the probe count: the fog's sample count + 0x9c, + 0xa8) stay the tick's
+    const u32 c9c = R<u32>(tb + 0x9c), ca8 = R<u32>(tb + 0xa8);
+    FillViewCells(rec, tb, cam, reinterpret_cast<u64>(vcopy), flags, JX, JY, vbuf);
+    W<u32>(tb + 0x9c, c9c);
+    W<u32>(tb + 0xa8, ca8);
+    return true;
+}
+
+
+namespace {
 /// AddView, checked against the engine's when TLG_SCENE_DRAW_VERIFY=views: the engine's runs on a scratch frame (count 0, its own block
 /// arena) and every cell AddView writes is compared.
 void AddViewChecked(u64 fd, u64 cam, u64 v, u32 flags) {
@@ -1749,14 +1798,9 @@ float maxss(float a, float b) {
 /// scales' reciprocals (generated from our asm trace). Flags 0x101000: the default matrix and the model scaled by two screen constants;
 /// flags 0x10: the view's own matrices. The billboard paths (flags 0x80 / 8 / 4 / 2; none seen in the cave or the heaviest save) still run
 /// in the engine's function (counted).
-void BatchConstants(u64 fd, u64 obj, u64 v, u64 head, bool near) {
-    const u64 m = R<u64>(obj + 0x28);
-    if (m == 0) {
-        return;
-    }
-    const u32 flags = R<u32>(obj + 0x38);
-    const u64 s = R<u64>(R<u64>(R<u64>(head + 0x68) + 0x130) + 0x30);
-    if ((flags & 0x10109e) == 0) {
+/// The usual object's block (flags & 0x10109e == 0): `s` from model / previous model `m` (+ 0x190 .. + 0x20c) and view record `v`
+void ObjectConstants(u64 s, u64 m, u64 v, bool near) {
+    {
         const u64 pv = v + (near ? 0x80 : 0x1d0);
         const float t53 = ((R<float>(v + 0x10) * R<float>(m + 0x194)) + (R<float>(v) * R<float>(m + 0x190))) + ((R<float>(v + 0x20) * R<float>(m + 0x198)) + (R<float>(Global(0x69b1730)) * R<float>(m + 0x19c)));
         const float t54 = ((R<float>(v + 0x14) * R<float>(m + 0x194)) + (R<float>(v + 0x4) * R<float>(m + 0x190))) + ((R<float>(v + 0x24) * R<float>(m + 0x198)) + (R<float>(Global(0x69b1734)) * R<float>(m + 0x19c)));
@@ -1851,6 +1895,45 @@ void BatchConstants(u64 fd, u64 obj, u64 v, u64 head, bool near) {
         W<float>(s + 0x44, (((R<float>(pv + 0x14) * t115) + (R<float>(pv + 0x4) * t114)) + ((R<float>(pv + 0x24) * t116) + (R<float>(pv + 0x34) * t117))));
         W<float>(s + 0x48, (((R<float>(pv + 0x18) * t115) + (R<float>(pv + 0x8) * t114)) + ((R<float>(pv + 0x28) * t116) + (R<float>(pv + 0x38) * t117))));
         W<float>(s + 0x4c, (((R<float>(pv + 0x1c) * t115) + (R<float>(pv + 0xc) * t114)) + ((R<float>(pv + 0x2c) * t116) + (R<float>(pv + 0x3c) * t117))));
+    }
+}
+
+/// Extra frames: the usual-object blocks of a tick (by frame data), for RefillObjects
+struct ObjectLog {
+    u64 s, v;
+    bool near;
+    std::array<u8, 0x80> m; ///< the model and the previous model (m + 0x190 .. + 0x20c) as SceneDraw read them
+};
+std::mutex object_log_mutex;
+std::unordered_map<u64, std::vector<ObjectLog>> object_log;
+std::atomic<u64> c_obj_logged{0}, c_obj_refilled{0}, c_obj_refill_runs{0};
+bool ObjectLogOn() {
+    return Core::TestDelay::ExtraFrames() != 0 && Core::TestDelay::ExtraObjects() != 0;
+}
+void ObjectLogBegin(u64 fd) {
+    if (!ObjectLogOn()) {
+        return;
+    }
+    std::scoped_lock lock{object_log_mutex};
+    object_log[fd].clear();
+}
+
+void BatchConstants(u64 fd, u64 obj, u64 v, u64 head, bool near) {
+    const u64 m = R<u64>(obj + 0x28);
+    if (m == 0) {
+        return;
+    }
+    const u32 flags = R<u32>(obj + 0x38);
+    const u64 s = R<u64>(R<u64>(R<u64>(head + 0x68) + 0x130) + 0x30);
+    if ((flags & 0x10109e) == 0) {
+        ObjectConstants(s, m, v, near);
+        if (ObjectLogOn()) [[unlikely]] {
+            ObjectLog e{s, v, near, {}};
+            std::memcpy(e.m.data(), reinterpret_cast<const void*>(m + 0x190), 0x80);
+            std::scoped_lock lock{object_log_mutex};
+            object_log[fd].push_back(e);
+            c_obj_logged.fetch_add(1, std::memory_order_relaxed);
+        }
     } else if ((flags & 0x10) != 0) {
         std::memcpy(reinterpret_cast<void*>(s + 0xe0), reinterpret_cast<const void*>(m + 0x1d0), 0x40);
         std::memcpy(reinterpret_cast<void*>(s + 0x90), reinterpret_cast<const void*>(v), 0x40);
@@ -3388,6 +3471,48 @@ u64 PS4_SYSV_ABI SceneDrawBody(u64 scene, u64 fd, u64, u64, u64, u64, u64, u64) 
     return 1ull << 63;
 }
 
+u32 RefillObjects(u64 fd, u64 view, float f, bool move, std::vector<SavedBlock>& saved) {
+    std::scoped_lock lock{object_log_mutex};
+    const auto it = object_log.find(fd);
+    if (it == object_log.end()) {
+        return 0;
+    }
+    alignas(16) std::array<u8, 0x210> mbuf{};
+    const u64 m = reinterpret_cast<u64>(mbuf.data()); // read at m + 0x190 .. + 0x20c
+    u32 made = 0;
+    for (const ObjectLog& e : it->second) {
+        if (e.v != view || e.s == 0) {
+            continue;
+        }
+        SavedBlock b{e.s, {}};
+        std::memcpy(b.bytes.data(), reinterpret_cast<const void*>(e.s), 0x130);
+        saved.push_back(b);
+        std::memcpy(mbuf.data() + 0x190, e.m.data(), 0x80);
+        if (move) { // model = tick + f (tick - previous); its previous = the tick model (what the last frame shown drew)
+            float cur[16], prev[16], out[16];
+            std::memcpy(cur, e.m.data(), 64);
+            std::memcpy(prev, e.m.data() + 64, 64);
+            for (int k = 0; k < 16; ++k) {
+                out[k] = cur[k] + f * (cur[k] - prev[k]);
+            }
+            std::memcpy(mbuf.data() + 0x190, out, 64);
+            std::memcpy(mbuf.data() + 0x1d0, cur, 64);
+        }
+        ObjectConstants(e.s, m, e.v, e.near);
+        ++made;
+    }
+    c_obj_refilled.fetch_add(made, std::memory_order_relaxed);
+    c_obj_refill_runs.fetch_add(1, std::memory_order_relaxed);
+    return made;
+}
+
+void RestoreObjects(std::vector<SavedBlock>& saved) {
+    for (auto it = saved.rbegin(); it != saved.rend(); ++it) { // (newest first: a block saved twice gets its oldest bytes back)
+        std::memcpy(reinterpret_cast<void*>(it->s), it->bytes.data(), 0x130);
+    }
+    saved.clear();
+}
+
 u64 PS4_SYSV_ABI SceneDrawTask(u64, u64, u64, u64, u64, u64, u64, u64) {
     if (Off("task")) {
         return 0;
@@ -3404,6 +3529,9 @@ u64 PS4_SYSV_ABI SceneDrawTask(u64, u64, u64, u64, u64, u64, u64, u64) {
         }
     }
     state.store(1, std::memory_order_release);
+    ObjectLogBegin(fd); // extra frames: this frame data's object blocks are logged again
+    Core::NativeRenderScene::SampleObjectListAtSceneDraw(); // decoupling stage 2 census
+    Core::NativeRenderScene::PublishObjectIds(side, fd); // decoupling stage 2: this frame's object ids, before the game rebuilds the list
     CallA(0x01dfdea0, fd);
     const u64 scene = R<u64>(R<u64>(Global(App)) + 0xa8);
     if (Off("body")) {
@@ -3411,6 +3539,7 @@ u64 PS4_SYSV_ABI SceneDrawTask(u64, u64, u64, u64, u64, u64, u64, u64) {
     } else {
         SceneSnapshot(scene, fd);
     }
+    Core::TestDelay::XtickPublished(fd); // decoupling stage 2 cross-tick probe: generation fd published
     return 1ull << 63;
 }
 

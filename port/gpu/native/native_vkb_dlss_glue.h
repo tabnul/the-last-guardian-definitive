@@ -44,9 +44,11 @@ struct Image {
 void AppendInstanceExtensions(std::vector<const char*>& enabled);
 void AppendDeviceExtensions(vk::Instance instance, vk::PhysicalDevice physical, std::vector<const char*>& enabled);
 void Initialize(vk::Instance instance, vk::PhysicalDevice physical, vk::Device device);
-/// DLAA (DLSS at the render size): a feature made on first use or a size change (`device` idles first), then evaluated into `output`. False: failed.
+/// DLAA (DLSS at the render size) or, issue 188, DLSS upscaling (`output` larger than `color`): a feature made on first use or a change of the sizes, the HDR
+/// input or the player's DLSS preset (tlg.ini dlss_preset, as the normal renderer's RecordMl; `device` idles first), then evaluated into `output`. `hdr`: the
+/// input is the HDR scene colour (native AA at the combine); false: the game's finished 8-bit frame (the upscale). False: failed.
 bool Run(vk::Device device, vk::CommandBuffer cmd, const Image& color, const Image& depth, const Image& motion, const Image& output, float jitter_x, float jitter_y,
-         bool reset, float frame_ms, float sharpness);
+         bool reset, float frame_ms, float sharpness, bool hdr);
 
 /// Issue 99: frees the DLAA feature after DLAA handed over to another AA (`device` idles first: submitted work may still use it)
 void Release(vk::Device device);
@@ -57,6 +59,6 @@ void FgRelease(vk::Device device);
 /// motion (render pixels, previous - current). FgCreate on the first use and a size or format change (`device` idles first).
 [[nodiscard]] bool FgAvailable();
 bool FgCreate(vk::Device device, vk::CommandBuffer cmd, u32 width, u32 height, vk::Format format);
-bool FgEvaluate(vk::CommandBuffer cmd, const Image& backbuffer, const Image& depth, const Image& motion, const Image& output, bool reset);
+bool FgEvaluate(vk::CommandBuffer cmd, const Image& backbuffer, const Image& depth, const Image& motion, const Image& output, bool reset, bool hdr);
 
 } // namespace Core::Vkb::DlssGlue

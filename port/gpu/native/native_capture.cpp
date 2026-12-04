@@ -38,6 +38,7 @@ extern "C" {
 #include "common/logging/log.h"
 #include "common/path_util.h"
 #include "tlg_overlay.h"
+#include "tlg_settings.h"
 
 namespace TlgCapture {
 
@@ -61,6 +62,8 @@ struct Slot {
     Kind kind{};
     u32 width{}, height{};
     vk::Format format{};
+    bool hdr{};       ///< the pixels are the HDR10 signal (BT.2020, PQ): translated to a normal picture where they are written
+    bool hdr_copy{};  ///< screenshot: also <name>-hdr.png with the HDR10 signal as it is (tlg.ini photo_hdr)
     s64 pts_ms{};     ///< video: ms since the start; debugger mode thumbnail: its id
     u64 stamp_ns{};   ///< debugger mode thumbnail: FrameTimeline::Now() when the copy was queued
     std::string path; ///< screenshot: where the PNG goes (empty: user/screenshots)
@@ -71,6 +74,8 @@ struct Job {
     Kind kind{};
     u32 width{}, height{};
     vk::Format format{};
+    bool hdr{};
+    bool hdr_copy{};
     s64 pts_ms{};
     std::string path;
     std::vector<u8> pixels;
@@ -215,7 +220,51 @@ std::filesystem::path OutputPath(const char* extension) {
     return path;
 }
 
-/// The pixels as 8 bit B, G, R, A (the frame is B8G8R8A8, R8G8B8A8 or A2R10G10B10)
+/// HDR10 (BT.2020 primaries, PQ) to a normal picture (sRGB, 8 bit): the same translation as their presenter's photo (vk_presenter.cpp SaveScreenshot), so a
+/// photo taken with HDR on looks right in any viewer. TLG_PHOTO_WHITE_NITS (default 203, the HDR standard's "paper white") is the brightness that becomes
+/// almost white.
+struct PqTables {
+    std::array<float, 1024> linear{}; ///< 10-bit PQ code -> brightness as a multiple of the white level (SMPTE ST 2084)
+    std::array<u8, 4097> srgb{};      ///< linear 0..1 in 4096 steps -> sRGB 8 bit
+};
+const PqTables& PqTable() {
+    static const PqTables tables = [] {
+        PqTables t{};
+        double white_nits = 203.0;
+        if (const char* env = std::getenv("TLG_PHOTO_WHITE_NITS"); env && std::atof(env) >= 50.0) {
+            white_nits = std::atof(env);
+        }
+        for (size_t i = 0; i < t.linear.size(); ++i) {
+            const double e = std::pow(double(i) / 1023.0, 1.0 / 78.84375);
+            const double y = std::pow(std::max(e - 0.8359375, 0.0) / (18.8515625 - 18.6875 * e), 1.0 / 0.1593017578125);
+            t.linear[i] = float(y * 10000.0 / white_nits);
+        }
+        for (size_t i = 0; i < t.srgb.size(); ++i) {
+            const double v = double(i) / 4096.0;
+            const double c = v <= 0.0031308 ? 12.92 * v : 1.055 * std::pow(v, 1.0 / 2.4) - 0.055;
+            t.srgb[i] = u8(std::lround(std::clamp(c, 0.0, 1.0) * 255.0));
+        }
+        return t;
+    }();
+    return tables;
+}
+/// One 10-bit PQ pixel (r, g, b codes) to 8-bit B, G, R
+void PqToBgr(u32 r, u32 g, u32 b, u8* bgr) {
+    const PqTables& t = PqTable();
+    const float lr = t.linear[r], lg = t.linear[g], lb = t.linear[b];
+    // BT.2020 -> BT.709 (sRGB) primaries; colours outside sRGB are clipped
+    const float c[3] = {std::max(1.6605f * lr - 0.5876f * lg - 0.0728f * lb, 0.0f), std::max(-0.1246f * lr + 1.1329f * lg - 0.0083f * lb, 0.0f),
+                        std::max(-0.0182f * lr - 0.1006f * lg + 1.1187f * lb, 0.0f)};
+    // highlights: as is up to 0.75, above that rolled off towards 1 by the brightest channel, so the colour keeps its hue and nothing clips to flat white
+    const float peak = std::max({c[0], c[1], c[2]});
+    const float scale = peak > 0.75f ? (0.75f + 0.25f * (1.0f - std::exp(-(peak - 0.75f) / 0.25f))) / peak : 1.0f;
+    for (int k = 0; k < 3; ++k) {
+        const float v = std::min(c[k] * scale, 1.0f);
+        bgr[2 - k] = t.srgb[size_t(v * 4096.0f + 0.5f)];
+    }
+}
+
+/// The pixels as 8 bit B, G, R, A (the frame is B8G8R8A8, R8G8B8A8 or A2R10G10B10; a 10-bit HDR10 frame is translated to a normal picture)
 void ToBgra(const Job& job, std::vector<u8>& out) {
     const size_t count = size_t{job.width} * job.height;
     out.resize(count * 4);
@@ -233,6 +282,16 @@ void ToBgra(const Job& job, std::vector<u8>& out) {
     case vk::Format::eA2R10G10B10UnormPack32:
     case vk::Format::eA2B10G10R10UnormPack32: {
         const bool rgb_high = job.format == vk::Format::eA2R10G10B10UnormPack32; // R in bits 20..29
+        if (job.hdr) {
+            for (size_t i = 0; i < count; ++i) {
+                u32 v;
+                std::memcpy(&v, in + i * 4, 4);
+                const u32 low = v & 0x3ff, mid = (v >> 10) & 0x3ff, high = (v >> 20) & 0x3ff;
+                PqToBgr(rgb_high ? high : low, mid, rgb_high ? low : high, &out[i * 4]);
+                out[i * 4 + 3] = 255;
+            }
+            break;
+        }
         for (size_t i = 0; i < count; ++i) {
             u32 v;
             std::memcpy(&v, in + i * 4, 4);
@@ -251,6 +310,63 @@ void ToBgra(const Job& job, std::vector<u8>& out) {
         }
         break;
     }
+}
+
+/// A 16-bit RGB PNG that carries the HDR10 signal as it is (BT.2020, PQ), marked with a cICP chunk so HDR-aware viewers (Chrome, Edge) show it in HDR; their
+/// presenter's file (vk_presenter.cpp WriteHdrPng). miniz only writes 8-bit PNGs. The frame is A2B10G10R10 or A2R10G10B10.
+bool WriteHdrPng(const Job& job, const std::filesystem::path& file) {
+    const u32 w = job.width, h = job.height;
+    const bool rgb_high = job.format == vk::Format::eA2R10G10B10UnormPack32;
+    const size_t stride = size_t(w) * 6;
+    std::vector<u8> raw((stride + 1) * h);
+    for (u32 y = 0; y < h; ++y) {
+        u8* row = raw.data() + (stride + 1) * y;
+        row[0] = 1; // filter: Sub (each byte minus the same byte of the pixel to the left)
+        for (u32 x = 0; x < w; ++x) {
+            u32 v;
+            std::memcpy(&v, job.pixels.data() + (size_t(y) * w + x) * 4, 4);
+            const u32 low = v & 0x3ff, mid = (v >> 10) & 0x3ff, high = (v >> 20) & 0x3ff;
+            const u32 rgb[3] = {rgb_high ? high : low, mid, rgb_high ? low : high};
+            for (int k = 0; k < 3; ++k) {
+                const u16 deep = u16(rgb[k] * 65535u / 1023u);
+                row[1 + x * 6 + k * 2] = u8(deep >> 8); // big endian
+                row[2 + x * 6 + k * 2] = u8(deep);
+            }
+        }
+        for (size_t i = stride; i > 6; --i) {
+            row[i] = u8(row[i] - row[i - 6]);
+        }
+    }
+    mz_ulong packed_size = mz_compressBound(mz_ulong(raw.size()));
+    std::vector<u8> packed(packed_size);
+    if (mz_compress2(packed.data(), &packed_size, raw.data(), mz_ulong(raw.size()), 4) != MZ_OK) {
+        return false;
+    }
+    std::FILE* out = std::fopen(file.string().c_str(), "wb");
+    if (out == nullptr) {
+        return false;
+    }
+    bool ok = true;
+    const auto chunk = [&](const char* type, const u8* data, size_t size) {
+        const u8 length[4] = {u8(size >> 24), u8(size >> 16), u8(size >> 8), u8(size)};
+        ok = ok && std::fwrite(length, 1, 4, out) == 4 && std::fwrite(type, 1, 4, out) == 4;
+        mz_ulong crc = mz_crc32(MZ_CRC32_INIT, reinterpret_cast<const u8*>(type), 4);
+        if (size) {
+            ok = ok && std::fwrite(data, 1, size, out) == size;
+            crc = mz_crc32(crc, data, size);
+        }
+        const u8 sum[4] = {u8(crc >> 24), u8(crc >> 16), u8(crc >> 8), u8(crc)};
+        ok = ok && std::fwrite(sum, 1, 4, out) == 4;
+    };
+    ok = std::fwrite("\x89PNG\r\n\x1a\n", 1, 8, out) == 8;
+    const u8 header[13] = {u8(w >> 24), u8(w >> 16), u8(w >> 8), u8(w), u8(h >> 24), u8(h >> 16), u8(h >> 8), u8(h), 16, 2, 0, 0, 0}; // 16 bits per channel, RGB
+    chunk("IHDR", header, sizeof(header));
+    const u8 colour[4] = {9, 16, 0, 1}; // BT.2020 primaries, PQ transfer, RGB, full range
+    chunk("cICP", colour, sizeof(colour));
+    chunk("IDAT", packed.data(), packed_size);
+    chunk("IEND", nullptr, 0);
+    ok = std::fclose(out) == 0 && ok;
+    return ok;
 }
 
 void WriteScreenshot(const Job& job) {
@@ -287,7 +403,16 @@ void WriteScreenshot(const Job& job) {
             mz_free(png);
             return;
         }
-        LOG_INFO(Render, "screenshot saved: {} ({}x{})", path.string(), job.width, job.height);
+        LOG_INFO(Render, "screenshot saved: {} ({}x{}){}", path.string(), job.width, job.height, job.hdr ? " (from HDR)" : "");
+        if (job.hdr_copy) {
+            auto hdr_path = path;
+            hdr_path.replace_filename(path.stem().string() + "-hdr.png");
+            if (WriteHdrPng(job, hdr_path)) {
+                LOG_INFO(Render, "screenshot HDR copy saved: {}", hdr_path.string());
+            } else {
+                LOG_ERROR(Render, "screenshot: cannot write the HDR copy {}", hdr_path.string());
+            }
+        }
         if (job.path.empty()) {
             TlgOverlay::SaveToast(4);
         }
@@ -576,7 +701,7 @@ void ShrinkToSlot(vk::CommandBuffer cmdbuf, vk::Image image, u32 width, u32 heig
 
 /// Mean of R, G and B (0 to 255) of a read back monitor frame
 double MeanBrightness(const Slot& slot) {
-    Job job{.width = slot.width, .height = slot.height, .format = slot.format};
+    Job job{.width = slot.width, .height = slot.height, .format = slot.format, .hdr = slot.hdr};
     const u8* data = static_cast<const u8*>(slot.mapped);
     job.pixels.assign(data, data + u64{slot.width} * slot.height * 4);
     std::vector<u8> bgra;
@@ -660,7 +785,7 @@ void RequestVideo(double seconds) {
     video_wanted.store(seconds, std::memory_order_release);
 }
 
-void Record(const VkbVulkan::Instance& instance, vk::CommandBuffer cmdbuf, vk::Image image, u32 width, u32 height, vk::Format format, u64 tick) {
+void Record(const VkbVulkan::Instance& instance, vk::CommandBuffer cmdbuf, vk::Image image, u32 width, u32 height, vk::Format format, bool hdr, u64 tick) {
     vk_instance = &instance;
     bool copied = false;
     if (screenshot_wanted.exchange(false, std::memory_order_acq_rel)) {
@@ -677,6 +802,8 @@ void Record(const VkbVulkan::Instance& instance, vk::CommandBuffer cmdbuf, vk::I
             screenshot_slot.width = width;
             screenshot_slot.height = height;
             screenshot_slot.format = format;
+            screenshot_slot.hdr = hdr;
+            screenshot_slot.hdr_copy = hdr && TlgSettings::Get().photo_hdr;
             copied = true;
         }
     }
@@ -744,6 +871,7 @@ void Record(const VkbVulkan::Instance& instance, vk::CommandBuffer cmdbuf, vk::I
             slot->width = w;
             slot->height = h;
             slot->format = format;
+            slot->hdr = hdr;
             slot->pts_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - video_start).count();
             ++video_frames;
             copied = true;
@@ -789,6 +917,7 @@ void Record(const VkbVulkan::Instance& instance, vk::CommandBuffer cmdbuf, vk::I
             slot->width = MonitorWidth;
             slot->height = MonitorHeight;
             slot->format = format;
+            slot->hdr = hdr;
             slot->pts_ms = static_cast<s64>(thumb_next_id++);
             slot->stamp_ns = Core::FrameTimeline::Now();
             if (thumbs_enabled.load(std::memory_order_relaxed)) {
@@ -801,6 +930,7 @@ void Record(const VkbVulkan::Instance& instance, vk::CommandBuffer cmdbuf, vk::I
                         full.slot.width = width;
                         full.slot.height = height;
                         full.slot.format = format;
+                        full.slot.hdr = hdr;
                         full.id = static_cast<u64>(slot->pts_ms);
                     } else {
                         full.id = ~u64{0};
@@ -872,7 +1002,8 @@ void Poll(VkbVulkan::Scheduler& scheduler) {
             return;
         }
         vmaInvalidateAllocation(vk_instance->GetAllocator(), slot.allocation, 0, VK_WHOLE_SIZE);
-        Job job{.kind = slot.kind, .width = slot.width, .height = slot.height, .format = slot.format, .pts_ms = slot.pts_ms, .path = std::move(slot.path)};
+        Job job{.kind = slot.kind, .width = slot.width, .height = slot.height, .format = slot.format, .hdr = slot.hdr, .hdr_copy = slot.hdr_copy, .pts_ms = slot.pts_ms,
+                .path = std::move(slot.path)};
         slot.path.clear();
         const u8* data = static_cast<const u8*>(slot.mapped);
         job.pixels.assign(data, data + u64{slot.width} * slot.height * 4);
@@ -907,7 +1038,7 @@ void Poll(VkbVulkan::Scheduler& scheduler) {
             }
             vmaInvalidateAllocation(vk_instance->GetAllocator(), slot->allocation, 0, VK_WHOLE_SIZE);
             if (thumbs_enabled.load(std::memory_order_relaxed)) {
-                Job job{.width = slot->width, .height = slot->height, .format = slot->format};
+                Job job{.width = slot->width, .height = slot->height, .format = slot->format, .hdr = slot->hdr};
                 const u8* data = static_cast<const u8*>(slot->mapped);
                 job.pixels.assign(data, data + u64{slot->width} * slot->height * 4);
                 Thumb t{static_cast<u64>(slot->pts_ms), slot->stamp_ns, {}};
@@ -939,7 +1070,7 @@ void Poll(VkbVulkan::Scheduler& scheduler) {
                                         continue;
                                     }
                                     vmaInvalidateAllocation(vk_instance->GetAllocator(), f.slot.allocation, 0, VK_WHOLE_SIZE);
-                                    Job full_job{.kind = Kind::Screenshot, .width = f.slot.width, .height = f.slot.height, .format = f.slot.format};
+                                    Job full_job{.kind = Kind::Screenshot, .width = f.slot.width, .height = f.slot.height, .format = f.slot.format, .hdr = f.slot.hdr};
                                     const u8* d = static_cast<const u8*>(f.slot.mapped);
                                     full_job.pixels.assign(d, d + u64{f.slot.width} * f.slot.height * 4);
                                     full_job.path = (dir / fmt::format("glitch{:02}_thumb{}_{}.png", glitch_auto_saved, m.id, role)).string();

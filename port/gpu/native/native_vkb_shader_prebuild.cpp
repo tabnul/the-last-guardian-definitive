@@ -18,6 +18,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
@@ -56,6 +57,15 @@ struct State {
     u64 entries = 0, built = 0, already = 0, skipped = 0, write_failed = 0, restarts = 0, parts = 0, parts_failed = 0, accounted = 0, ms = 0, rescanned = 0;
     u64 fixed_dx10_clamp = 0, fixed_depth_before_shader = 0; ///< way A: values the conversion fixed (native_vkb_shader_list.h)
     std::map<std::string, u64> reasons;
+    // TLG_VKB_SHADER_LIST_RECORD: the record-mode stages of the list's stage pairs (native_vkb_shader_list.h RecordStages)
+    bool record = false;
+    u64 record_pairs = 0, record_done = 0, record_built = 0, record_already = 0, record_skipped = 0;
+    std::map<std::string, u64> record_reasons, record_keys_left;
+    // the recipe import (native_vkb_shader_recipe.h), before the list
+    std::string recipe_outcome = "not started";
+    u64 recipes = 0, recipes_held = 0, recipes_cannot = 0, recipes_left_out = 0, recipes_pending = 0, recipes_repaired = 0, recipes_built = 0, recipes_already = 0,
+        recipes_skipped = 0, recipes_write_failed = 0, recipes_restarts = 0, recipes_parts = 0, recipes_parts_failed = 0, recipes_ms = 0;
+    std::map<std::string, u64> recipe_reasons;
 };
 State& S() {
     static State* const state = new State;
@@ -240,13 +250,17 @@ struct PartEnd {
     std::string how; ///< empty: ended well
 };
 
+/// What a part builds: the shader list's entries (named by their number) or recorded recipes (named by their file)
+enum class Kind { List, Recipes };
+
 /// One part of the build until it ends well: a process that stops on an entry is started again without it (written to the left-out file),
 /// at most 32 times; the stages it built before are in the folder and are not built again.
-PartEnd RunPart(const std::filesystem::path& store, const std::filesystem::path& list, const std::filesystem::path& game, u32 part, u32 parts) {
+PartEnd RunPart(Kind kind, const std::vector<std::string>& args, const std::filesystem::path& store, u32 part) {
     const long entry_s = EnvSeconds("TLG_VKB_SHADER_PREBUILD_ENTRY_S", 30, 1, 3600);
     const long part_s = EnvSeconds("TLG_VKB_SHADER_PREBUILD_PART_S", 600, 1, 86400);
-    const auto progress = ShaderList::ProgressFile(store, part);
-    const std::vector<std::string> args{store.string(), "--list", list.string(), game.string(), std::to_string(part), std::to_string(parts)};
+    const bool list = kind == Kind::List;
+    const auto progress = list ? ShaderList::ProgressFile(store, part) : ShaderRecipe::RecipeProgressFile(store, part);
+    const char* what = list ? "list entry" : "recipe";
     PartEnd result;
     std::error_code ec;
     for (u32 runs = 1;; ++runs) {
@@ -278,25 +292,32 @@ PartEnd RunPart(const std::filesystem::path& store, const std::filesystem::path&
                      : end.signal ? fmt::format("signal {}", end.signal)
                                   : fmt::format("exit {}", end.code);
         // the progress names an entry only while the process builds one: a process that stops before its first entry or after its last is
-        // not started again
-        unsigned long long index = 0;
-        const bool named = std::sscanf(at.c_str(), "%llu", &index) == 1;
-        if (!named || runs > 32) {
+        // not started again. List: "<number> <reached>"; recipes: "<index> <reached> <recipe file>" (the file: the folder may grow meanwhile)
+        std::string named;
+        {
+            std::istringstream words{at};
+            unsigned long long index = 0;
+            unsigned reached = 0;
+            std::string file;
+            if (words >> index) {
+                named = list ? std::to_string(index) : (words >> reached >> file ? file : std::string{});
+            }
+        }
+        if (named.empty() || runs > 32) {
             std::printf("Shader prebuild (new engine): build process %u stopped (%s)%s; its part of the build ends here\n", part, result.how.c_str(),
-                        named ? ", after 32 restarts" : "");
+                        !named.empty() ? ", after 32 restarts" : "");
             LOG_WARNING(Render_Vulkan, "vkb shader pre-build: build process {} stopped ({}); its part ends here", part, result.how);
             return result;
         }
         {
             std::scoped_lock lock{left_out_mutex};
-            std::ofstream out{ShaderList::LeftOutFile(store), std::ios::binary | std::ios::app};
-            out << index << " " << result.how << "\n";
+            std::ofstream out{list ? ShaderList::LeftOutFile(store) : ShaderRecipe::RecipeLeftOutFile(store), std::ios::binary | std::ios::app};
+            out << named << " " << result.how << "\n";
         }
         ++result.restarts;
-        std::printf("Shader prebuild (new engine): build process %u stopped (%s) on list entry %llu; that entry is left out (list-build-left-out.txt) and the "
-                    "build goes on\n",
-                    part, result.how.c_str(), index);
-        LOG_WARNING(Render_Vulkan, "vkb shader pre-build: build process {} stopped ({}) on list entry {}; left out, started again", part, result.how, index);
+        std::printf("Shader prebuild (new engine): build process %u stopped (%s) on %s %s; it is left out (%s) and the build goes on\n", part,
+                    result.how.c_str(), what, named.c_str(), list ? "list-build-left-out.txt" : "recipes-build-left-out.txt");
+        LOG_WARNING(Render_Vulkan, "vkb shader pre-build: build process {} stopped ({}) on {} {}; left out, started again", part, result.how, what, named);
     }
 }
 
@@ -309,7 +330,131 @@ void Finish() {
     st.done.notify_all();
 }
 
-void Run(const std::filesystem::path& store, const std::filesystem::path& list_path, const std::filesystem::path& game) {
+/// The stage files in the store folder (a file goes only when it is found damaged, or by hand: the store never removes one otherwise)
+u64 StageFiles(const std::filesystem::path& store) {
+    u64 n = 0;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it{store, ec}, end; !ec && it != end; it.increment(ec)) {
+        n += it->path().extension() == ".vst" ? 1 : 0;
+    }
+    return n;
+}
+
+/// Build processes in parallel: half the CPU threads (the game runs meanwhile), at most 8; TLG_VKB_SHADER_PREBUILD_JOBS sets the count
+u32 Jobs() {
+    u32 jobs = std::clamp(std::max(1u, std::thread::hardware_concurrency()) / 2, 1u, 8u);
+    if (const char* env = std::getenv("TLG_VKB_SHADER_PREBUILD_JOBS"); env != nullptr && std::atoi(env) > 0) {
+        jobs = static_cast<u32>(std::min(std::atoi(env), 32));
+    }
+    return jobs;
+}
+
+/// The recipe import (native_vkb_shader_recipe.h): the recorded recipes whose stage the store does not hold, `pending` of them, built by
+/// build processes (tlg-probe --vkb-build-store STORE --recipes RECIPES PART PARTS), each part supervised as the list's
+void RunRecipes(const std::filesystem::path& store, const std::filesystem::path& recipe_dir, const ShaderRecipe::Pending& pending) {
+    State& st = S();
+    const auto t0 = std::chrono::steady_clock::now();
+    // one process per 64 recipes, at most the list's count: a few new recipes do not start eight processes
+    const u32 jobs = std::clamp(static_cast<u32>((pending.files.size() + 63) / 64), 1u, Jobs());
+    std::error_code ec;
+    for (u32 part = 0; part < 32; ++part) {
+        std::filesystem::remove(ShaderRecipe::RecipeResultFile(store, part), ec);
+    }
+    std::printf("Shader recipes (new engine): building %zu recorded recipes the store does not hold in the background (%llu of them because their stage "
+                "file was gone), %u build processes\n",
+                pending.files.size(), static_cast<unsigned long long>(pending.repaired), jobs);
+    for (auto& n : part_reached) {
+        n.store(0, std::memory_order_relaxed);
+    }
+    build_entries.store(static_cast<u32>(pending.files.size()), std::memory_order_relaxed);
+    ShowProgress();
+    std::vector<PartEnd> ends(jobs);
+    {
+        std::vector<std::thread> threads;
+        for (u32 part = 0; part < jobs; ++part) {
+            threads.emplace_back([&, part] {
+                ends[part] = RunPart(Kind::Recipes, {store.string(), "--recipes", recipe_dir.string(), std::to_string(part), std::to_string(jobs)}, store, part);
+            });
+        }
+        for (auto& t : threads) {
+            t.join();
+        }
+    }
+    TlgOverlay::SetShaderBuild(0, 0);
+    for (auto& n : part_reached) {
+        n.store(0, std::memory_order_relaxed);
+    }
+    // every pending recipe ends counted: the parts' results, and the parts that left none
+    u64 built = 0, already = 0, skipped = 0, write_failed = 0, restarts = 0, failed = 0;
+    std::map<std::string, u64> reasons;
+    for (u32 part = 0; part < jobs; ++part) {
+        restarts += ends[part].restarts;
+        failed += !ends[part].how.empty();
+        std::ifstream f{ShaderRecipe::RecipeResultFile(store, part)};
+        std::string word;
+        while (f >> word) {
+            u64 n = 0;
+            f >> n;
+            if (word == "built") {
+                built += n;
+            } else if (word == "already") {
+                already += n;
+            } else if (word == "write_failed") {
+                write_failed += n;
+            } else if (word == "skipped") {
+                std::string reason;
+                std::getline(f, reason);
+                reasons[reason.empty() ? "?" : reason.substr(1)] += n;
+                skipped += n;
+            }
+        }
+    }
+    // the counts above: one line per recipe a build process handled (also those of a run that was stopped); which recipes are still not
+    // held is read from the record itself, so every pending recipe ends counted
+    const auto after = ShaderRecipe::FindPending(store, recipe_dir, 0, 0);
+    std::unordered_set<std::string> still;
+    for (const auto& file : after.files) {
+        still.insert(file.filename().string());
+    }
+    u64 lost = 0;
+    for (const auto& file : pending.files) {
+        lost += still.contains(file.filename().string()) ? 1 : 0;
+    }
+    const u64 left_now = after.left_out > pending.left_out ? after.left_out - pending.left_out : 0;
+    if (lost != 0) {
+        reasons[fmt::format("not built in this session ({} build process(es) stopped early; the next start goes on)", failed)] += lost;
+    }
+    if (left_now != 0) {
+        reasons["a build process stopped on it (recipes-build-left-out.txt: not tried again in this store folder)"] += left_now;
+    }
+    const u64 rescanned = ShaderStore::Rescan();
+    const auto ms = static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
+    for (const auto& [reason, n] : reasons) {
+        std::printf("Shader recipes (new engine): %llu recipes not built: %s\n", static_cast<unsigned long long>(n), reason.c_str());
+    }
+    std::printf("Shader recipes (new engine): import done in %llu ms: %zu recipes to build, %llu built, %llu already in the store, %llu not built; %u build "
+                "processes, %llu restarts, %llu stopped early, %llu writes failed; %llu new stage files read\n",
+                static_cast<unsigned long long>(ms), pending.files.size(), static_cast<unsigned long long>(built), static_cast<unsigned long long>(already),
+                static_cast<unsigned long long>(skipped + lost + left_now), jobs, static_cast<unsigned long long>(restarts), static_cast<unsigned long long>(failed),
+                static_cast<unsigned long long>(write_failed), static_cast<unsigned long long>(rescanned));
+    if (failed != 0 || write_failed != 0) {
+        LOG_WARNING(Render_Vulkan, "vkb shader recipes: {} build processes stopped early, {} writes failed (see the lines above)", failed, write_failed);
+    }
+    std::scoped_lock lock{st.mutex};
+    st.recipe_outcome = failed != 0 ? "done, with build processes that stopped early" : "done";
+    st.recipes_built = built;
+    st.recipes_already = already;
+    st.recipes_skipped = skipped + lost + left_now;
+    st.recipes_write_failed = write_failed;
+    st.recipes_restarts = restarts;
+    st.recipes_parts = jobs;
+    st.recipes_parts_failed = failed;
+    st.recipes_ms = ms;
+    st.recipe_reasons = std::move(reasons);
+}
+
+/// The list build; true when the pipeline warm-up may start (the list was read: built now or before)
+bool RunList(const std::filesystem::path& store, const std::filesystem::path& list_path, const std::filesystem::path& game) {
     State& st = S();
     const auto t0 = std::chrono::steady_clock::now();
     std::string error;
@@ -321,8 +466,7 @@ void Run(const std::filesystem::path& store, const std::filesystem::path& list_p
             std::scoped_lock lock{st.mutex};
             st.outcome = "list not read: " + error;
         }
-        Finish();
-        return;
+        return false;
     }
     PipelineWarm::NoteList(*list); // the list's pipeline keys for the warm-up check (native_vkb_pipeline_warm.h)
     {
@@ -345,10 +489,40 @@ void Run(const std::filesystem::path& store, const std::filesystem::path& list_p
         const auto time = std::filesystem::last_write_time(game / name, time_ec);
         game_files += fmt::format(" {}:{}:{}", name, size_ec ? 0 : size, time_ec ? 0 : static_cast<long long>(time.time_since_epoch().count()));
     }
-    const auto marker_line = fmt::format("{} game{}", list_line, game_files);
+    // TLG_VKB_SHADER_LIST_RECORD: a build with the record-mode stages has another marker (a store built without them builds them at the next start)
+    const bool record = ShaderList::RecordStages();
+    u64 record_total = 0;
+    std::map<std::string, u64> keys_left; // the list's keys that give no stage pair (counted, as the warm-up counts them)
+    if (record) {
+        record_total = PipelineWarm::ListPairs(*list, keys_left).size();
+    }
+    const auto marker_line = fmt::format("{} game{}{}", list_line, game_files, record ? " record" : "");
+    // repair: the marker keeps how many stage files the folder held when the build ended; fewer now means files are gone (found damaged and
+    // removed, or removed by hand), so the list is built again (the entries still held count as already there)
+    u64 marker_files = 0, files_now = 0;
+    bool gone = false;
     if (FirstLine(ShaderList::BuiltMarker(store)) == marker_line) {
+        std::ifstream f{ShaderList::BuiltMarker(store)};
+        std::string word;
+        std::getline(f, word);
+        while (f >> word) {
+            u64 n = 0;
+            if (word == "store_files" && f >> n) {
+                marker_files = n;
+            }
+        }
+        files_now = StageFiles(store);
+        gone = files_now < marker_files && ShaderRecipe::On(); // TLG_VKB_SHADER_RECIPES=0: no repair (the old behaviour)
+        if (gone) {
+            std::printf("Shader prebuild (new engine): %llu stage files are gone since the list was built (%llu then, %llu now): building the list again\n",
+                        static_cast<unsigned long long>(marker_files - files_now), static_cast<unsigned long long>(marker_files),
+                        static_cast<unsigned long long>(files_now));
+        }
+    }
+    if (!gone && FirstLine(ShaderList::BuiltMarker(store)) == marker_line) {
         // the fixed values of that build stay in the report (the marker keeps them)
         u64 fixed_dx10_clamp = 0, fixed_depth_before_shader = 0;
+        std::map<std::string, u64> record_then, record_left_then, keys_left_then;
         {
             std::ifstream f{ShaderList::BuiltMarker(store)};
             std::string word;
@@ -359,6 +533,12 @@ void Run(const std::filesystem::path& store, const std::filesystem::path& list_p
                     fixed_dx10_clamp = n;
                 } else if (word == "fixed_depth_before_shader" && f >> n) {
                     fixed_depth_before_shader = n;
+                } else if ((word == "record_left" || word == "record_key_left") && f >> n) {
+                    std::string reason;
+                    std::getline(f, reason);
+                    (word == "record_left" ? record_left_then : keys_left_then)[reason.empty() ? "?" : reason.substr(1)] += n;
+                } else if (word.starts_with("record_") && f >> n) {
+                    record_then[word] = n;
                 }
             }
         }
@@ -370,10 +550,16 @@ void Run(const std::filesystem::path& store, const std::filesystem::path& list_p
             st.outcome = "built before";
             st.fixed_dx10_clamp = fixed_dx10_clamp;
             st.fixed_depth_before_shader = fixed_depth_before_shader;
+            st.record = record;
+            st.record_pairs = record_then["record_pairs"];
+            st.record_done = record_then["record_done"];
+            st.record_built = record_then["record_built"];
+            st.record_already = record_then["record_already"];
+            st.record_skipped = st.record_pairs - std::min(st.record_done, st.record_pairs);
+            st.record_reasons = std::move(record_left_then);
+            st.record_keys_left = std::move(keys_left_then);
         }
-        Finish();
-        PipelineWarm::Start(); // the pipelines from the stored stages (native_vkb_pipeline_warm.h)
-        return;
+        return true;
     }
     std::error_code ec;
     std::filesystem::remove(ShaderList::BuiltMarker(store), ec);
@@ -381,10 +567,7 @@ void Run(const std::filesystem::path& store, const std::filesystem::path& list_p
         std::ofstream f{ShaderList::LeftOutFile(store), std::ios::trunc};
         f << list_line << "\n";
     }
-    u32 jobs = std::clamp(std::max(1u, std::thread::hardware_concurrency()) / 2, 1u, 8u);
-    if (const char* env = std::getenv("TLG_VKB_SHADER_PREBUILD_JOBS"); env != nullptr && std::atoi(env) > 0) {
-        jobs = static_cast<u32>(std::min(std::atoi(env), 32));
-    }
+    const u32 jobs = Jobs();
     for (u32 part = 0; part < 32; ++part) {
         std::filesystem::remove(ShaderList::ResultFile(store, part), ec);
     }
@@ -395,12 +578,15 @@ void Run(const std::filesystem::path& store, const std::filesystem::path& list_p
         std::this_thread::sleep_for(std::chrono::milliseconds{std::atoi(env)});
     }
     std::vector<PartEnd> ends(jobs);
-    build_entries.store(static_cast<u32>(list->entries.size()), std::memory_order_relaxed);
+    build_entries.store(static_cast<u32>(list->entries.size() + record_total), std::memory_order_relaxed);
     ShowProgress(); // the corner note shows from the start of the build to its end
     {
         std::vector<std::thread> threads;
         for (u32 part = 0; part < jobs; ++part) {
-            threads.emplace_back([&, part] { ends[part] = RunPart(store, list_path, game, part, jobs); });
+            threads.emplace_back([&, part] {
+                ends[part] = RunPart(Kind::List, {store.string(), "--list", list_path.string(), game.string(), std::to_string(part), std::to_string(jobs)},
+                                     store, part);
+            });
         }
         for (auto& t : threads) {
             t.join();
@@ -409,7 +595,8 @@ void Run(const std::filesystem::path& store, const std::filesystem::path& list_p
     TlgOverlay::SetShaderBuild(0, 0);
     // every entry ends counted: the parts' results, and the parts that left none
     u64 entries = 0, built = 0, already = 0, skipped = 0, write_failed = 0, restarts = 0, failed = 0, fixed_dx10_clamp = 0, fixed_depth_before_shader = 0;
-    std::map<std::string, u64> reasons;
+    u64 record_done = 0, record_built = 0, record_already = 0, record_skipped = 0; // (record_pairs of a part: the parent counts the pairs itself)
+    std::map<std::string, u64> reasons, record_reasons;
     for (u32 part = 0; part < jobs; ++part) {
         restarts += ends[part].restarts;
         failed += !ends[part].how.empty();
@@ -438,6 +625,17 @@ void Run(const std::filesystem::path& store, const std::filesystem::path& list_p
                 std::getline(f, reason);
                 reasons[reason.empty() ? "?" : reason.substr(1)] += n;
                 skipped += n;
+            } else if (word == "record_done") {
+                record_done += n;
+            } else if (word == "record_built") {
+                record_built += n;
+            } else if (word == "record_already") {
+                record_already += n;
+            } else if (word == "record_skipped") {
+                std::string reason;
+                std::getline(f, reason);
+                record_reasons[reason.empty() ? "?" : reason.substr(1)] += n;
+                record_skipped += n;
             }
         }
     }
@@ -446,19 +644,33 @@ void Run(const std::filesystem::path& store, const std::filesystem::path& list_p
     if (lost != 0) {
         reasons[fmt::format("{} build process(es) ended without a result", failed)] += lost;
     }
+    const u64 record_accounted = record_done + record_skipped;
+    const u64 record_lost = record_total > record_accounted ? record_total - record_accounted : 0;
+    if (record_lost != 0) {
+        record_reasons[fmt::format("{} build process(es) ended without a result", failed)] += record_lost;
+    }
     const u64 rescanned = ShaderStore::Rescan();
     const auto ms = static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
     // the marker only for a complete build: a part that stopped early or a write that failed (a full disk) is built again at the next
     // start (the stages built are in the folder and are not translated again); entries a process stopped on stay left out (that file)
-    const bool complete = failed == 0 && write_failed == 0 && lost == 0;
+    const bool complete = failed == 0 && write_failed == 0 && lost == 0 && record_lost == 0;
     if (complete) {
         std::ofstream f{ShaderList::BuiltMarker(store), std::ios::trunc};
         f << marker_line << "\n"
           << "entries " << list->entries.size() << "\nbuilt " << built << "\nalready " << already << "\nskipped " << skipped << "\nnot accounted " << lost
           << "\nwrite_failed " << write_failed << "\nfixed_dx10_clamp " << fixed_dx10_clamp << "\nfixed_depth_before_shader " << fixed_depth_before_shader
-          << "\nrestarts " << restarts << "\nparts " << jobs << "\nparts_failed " << failed << "\nms " << ms << "\n";
+          << "\nrestarts " << restarts << "\nparts " << jobs << "\nparts_failed " << failed << "\nms " << ms << "\nstore_files " << StageFiles(store) << "\n";
         for (const auto& [reason, n] : reasons) {
             f << "left " << n << " " << reason << "\n";
+        }
+        if (record) {
+            f << "record_pairs " << record_total << "\nrecord_done " << record_done << "\nrecord_built " << record_built << "\nrecord_already " << record_already << "\n";
+            for (const auto& [reason, n] : record_reasons) {
+                f << "record_left " << n << " " << reason << "\n";
+            }
+            for (const auto& [reason, n] : keys_left) {
+                f << "record_key_left " << n << " " << reason << "\n";
+            }
         }
     }
     if (!complete) {
@@ -475,14 +687,26 @@ void Run(const std::filesystem::path& store, const std::filesystem::path& list_p
                 static_cast<unsigned long long>(fixed_dx10_clamp), static_cast<unsigned long long>(fixed_depth_before_shader), jobs,
                 static_cast<unsigned long long>(restarts), static_cast<unsigned long long>(failed), static_cast<unsigned long long>(write_failed),
                 static_cast<unsigned long long>(rescanned));
-    if (failed != 0 || write_failed != 0 || lost != 0) {
-        LOG_WARNING(Render_Vulkan, "vkb shader pre-build: {} build processes stopped early, {} writes failed, {} entries not accounted for (see the lines above)",
-                    failed, write_failed, lost);
+    if (record) {
+        for (const auto& [reason, n] : record_reasons) {
+            std::printf("Shader prebuild (new engine): %llu record-mode pairs not complete: %s\n", static_cast<unsigned long long>(n), reason.c_str());
+        }
+        for (const auto& [reason, n] : keys_left) {
+            std::printf("Shader prebuild (new engine): %llu list keys give no record-mode pair: %s\n", static_cast<unsigned long long>(n), reason.c_str());
+        }
+        std::printf("Shader prebuild (new engine): record-mode stages (TLG_VKB_SHADER_LIST_RECORD): %llu pairs, %llu complete, %llu stages built, %llu already in "
+                    "the store, %llu pairs not complete\n",
+                    static_cast<unsigned long long>(record_total), static_cast<unsigned long long>(record_done), static_cast<unsigned long long>(record_built),
+                    static_cast<unsigned long long>(record_already), static_cast<unsigned long long>(record_total - record_done));
+    }
+    if (failed != 0 || write_failed != 0 || lost != 0 || record_lost != 0) {
+        LOG_WARNING(Render_Vulkan, "vkb shader pre-build: {} build processes stopped early, {} writes failed, {} entries and {} record-mode pairs not accounted for (see the lines above)",
+                    failed, write_failed, lost, record_lost);
     }
     {
         std::scoped_lock lock{st.mutex};
         st.list = list_path.string();
-        st.outcome = failed != 0 || lost != 0 ? "done, with build processes that stopped early" : "done";
+        st.outcome = failed != 0 || lost != 0 ? "done, with build processes that stopped early" : gone ? "done (built again: stage files were gone)" : "done";
         st.built = built;
         st.fixed_dx10_clamp = fixed_dx10_clamp;
         st.fixed_depth_before_shader = fixed_depth_before_shader;
@@ -496,9 +720,29 @@ void Run(const std::filesystem::path& store, const std::filesystem::path& list_p
         st.ms = ms;
         st.rescanned = rescanned;
         st.reasons = std::move(reasons);
+        st.record = record;
+        st.record_pairs = record_total;
+        st.record_done = record_done;
+        st.record_built = record_built;
+        st.record_already = record_already;
+        st.record_skipped = record_total - record_done;
+        st.record_reasons = std::move(record_reasons);
+        st.record_keys_left = std::move(keys_left);
     }
+    return true;
+}
+
+/// The background build: the recorded recipes first (the player's own stages), then the list. Stage loads wait for both (StageLoad).
+void Run(const std::filesystem::path& store, const std::filesystem::path& list_path, const std::filesystem::path& game, const std::filesystem::path& recipe_dir,
+         const ShaderRecipe::Pending& pending) {
+    if (!pending.files.empty()) {
+        RunRecipes(store, recipe_dir, pending);
+    }
+    const bool warm = !list_path.empty() && RunList(store, list_path, game);
     Finish();
-    PipelineWarm::Start(); // the pipelines from the stored stages (native_vkb_pipeline_warm.h)
+    if (warm) {
+        PipelineWarm::Start(); // the pipelines from the stored stages (native_vkb_pipeline_warm.h)
+    }
 }
 
 } // namespace
@@ -517,27 +761,53 @@ void Start(const std::filesystem::path& store_folder) {
         return;
     }
     std::call_once(once, [&] {
-        const auto list = ShaderList::Path();
+        auto list = ShaderList::Path();
+        std::filesystem::path game;
         if (list.empty()) {
             std::printf("Shader prebuild (new engine): no shader list for this game (shader-list/shaders.tlgsl, the normal renderer's; TLG_VKB_SHADER_LIST)\n");
             std::scoped_lock lock{S().mutex};
             S().outcome = "no list";
-            return;
-        }
-        const auto game = ShaderList::HostGameDir();
-        if (game.empty()) {
+        } else if (game = ShaderList::HostGameDir(); game.empty()) {
             std::printf("Shader prebuild (new engine): the game folder is packed (.zar); the shader list is not read for it yet\n");
+            list.clear();
             std::scoped_lock lock{S().mutex};
             S().outcome = "packed game folder";
+        }
+        // the recipe import (native_vkb_shader_recipe.h): the recorded recipes whose stage this folder does not hold
+        ShaderRecipe::Pending pending;
+        const auto recipe_dir = ShaderRecipe::On() ? ShaderRecipe::Folder() : std::filesystem::path{};
+        if (recipe_dir.empty()) {
+            std::scoped_lock lock{S().mutex};
+            S().recipe_outcome = ShaderRecipe::On() ? "no recipe folder" : "off (TLG_VKB_SHADER_RECIPES=0)";
+        } else {
+            pending = ShaderRecipe::FindPending(store_folder, recipe_dir, 0, 0);
+            std::printf("Shader recipes (new engine): %llu recorded recipes, %llu held by the store, %zu to build (%llu of them because their stage file was "
+                        "gone), %llu that this build cannot make, %llu left out after a build process stopped on them\n",
+                        static_cast<unsigned long long>(pending.recipes), static_cast<unsigned long long>(pending.held), pending.files.size(),
+                        static_cast<unsigned long long>(pending.repaired), static_cast<unsigned long long>(pending.cannot),
+                        static_cast<unsigned long long>(pending.left_out));
+            std::scoped_lock lock{S().mutex};
+            State& st = S();
+            st.recipe_outcome = pending.folder_unreadable ? "recipe folder not read" : pending.files.empty() ? "nothing to build" : "running";
+            st.recipes = pending.recipes;
+            st.recipes_held = pending.held;
+            st.recipes_cannot = pending.cannot;
+            st.recipes_left_out = pending.left_out;
+            st.recipes_pending = pending.files.size();
+            st.recipes_repaired = pending.repaired;
+        }
+        if (list.empty() && pending.files.empty()) {
             return;
         }
         {
             std::scoped_lock lock{S().mutex};
             S().running = true;
             S().started = std::chrono::steady_clock::now();
-            S().outcome = "running";
+            if (!list.empty()) {
+                S().outcome = "running";
+            }
         }
-        std::thread{[store_folder, list, game] { Run(store_folder, list, game); }}.detach();
+        std::thread{[store_folder, list, game, recipe_dir, pending = std::move(pending)] { Run(store_folder, list, game, recipe_dir, pending); }}.detach();
     });
 }
 
@@ -590,11 +860,30 @@ nlohmann::json Report() {
     for (const auto& [reason, n] : st.reasons) {
         left[reason] = n;
     }
+    nlohmann::json record_left = nlohmann::json::object();
+    for (const auto& [reason, n] : st.record_reasons) {
+        record_left[reason] = n;
+    }
+    nlohmann::json keys_left = nlohmann::json::object();
+    for (const auto& [reason, n] : st.record_keys_left) {
+        keys_left[reason] = n;
+    }
+    nlohmann::json recipe_left = nlohmann::json::object();
+    for (const auto& [reason, n] : st.recipe_reasons) {
+        recipe_left[reason] = n;
+    }
     return {{"on", HookWanted()},       {"outcome", st.outcome}, {"list", st.list},        {"entries", st.entries},       {"built", st.built},
             {"already", st.already}, {"fixed_dx10_clamp", st.fixed_dx10_clamp}, {"fixed_depth_before_shader", st.fixed_depth_before_shader},    {"not_built", st.skipped}, {"not_built_by_reason", left}, {"write_failed", st.write_failed},
             {"restarts", st.restarts},  {"parts", st.parts},     {"parts_stopped_early", st.parts_failed}, {"ms", st.ms},
             {"files_read_after", st.rescanned}, {"running", st.running}, {"waits_given_up", st.waits_given_up},
-            {"processes_without_job_object", unguarded.load()}};
+            {"processes_without_job_object", unguarded.load()},
+            {"record_mode", {{"on", st.record}, {"pairs", st.record_pairs}, {"complete", st.record_done}, {"built", st.record_built}, {"already", st.record_already},
+                             {"not_complete", st.record_skipped}, {"not_complete_by_reason", record_left}, {"keys_without_pair", keys_left}}},
+            {"recipes", {{"outcome", st.recipe_outcome}, {"recorded", st.recipes}, {"held", st.recipes_held}, {"cannot_build", st.recipes_cannot},
+                         {"left_out", st.recipes_left_out}, {"to_build", st.recipes_pending}, {"stage_file_gone", st.recipes_repaired},
+                         {"built", st.recipes_built}, {"already", st.recipes_already}, {"not_built", st.recipes_skipped},
+                         {"not_built_by_reason", recipe_left}, {"write_failed", st.recipes_write_failed}, {"restarts", st.recipes_restarts},
+                         {"parts", st.recipes_parts}, {"parts_stopped_early", st.recipes_parts_failed}, {"ms", st.recipes_ms}}}};
 }
 
 } // namespace Core::Vkb::Prebuild

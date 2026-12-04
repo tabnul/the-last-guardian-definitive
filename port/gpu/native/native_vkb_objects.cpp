@@ -9,6 +9,8 @@
 #include "native/native_desc.h"
 #include "native/native_tsharp_watch.h"
 #include "native/native_vkb_util.h"
+#include "native/native_vkb_shadow_proxy.h"
+#include "native/native_vkb_graphics.h"
 
 #include "native/shadps4/video_core/renderer_vulkan/vk_common.h"
 #include "native/shadps4/video_core/host_shaders/fill_pattern_comp.h"
@@ -50,6 +52,7 @@
 #include "native/native_vkb.h"
 #include "native/native_vkb_stream.h"
 #include "native/native_vkb_upload.h"
+#include "native/native_vkb_texture_pack.h"
 #include "native/native_vkb_xbox_pad.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_host_import.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_instance.h"
@@ -193,6 +196,9 @@ vk::Format ColorFormat(u32 dxgi) {
     case 96: return F::eBc6HSfloatBlock;
     case 97: case 98: return F::eBc7UnormBlock;
     case 99: return F::eBc7SrgbBlock;
+    // the engine's HDR display buffer (its swap chain textures with HDR on; its register words: 10:10:10:2 unorm, alternate swap): the console's A2R10G10B10
+    // layout, as 87 / 88 are B8G8R8A8 (drawn through an A2B10G10R10 view with the swap in the shader's outputs; the presenter reads it in this format)
+    case 101: return F::eA2R10G10B10UnormPack32;
     default: return F::eUndefined;
     }
 }
@@ -228,8 +234,11 @@ struct Image {
     bool gpu_written{}; ///< a render target or UAV: its contents live in our image only (the engine's memory under it is stale), never uploaded from a file read
     vk::ImageLayout layout{vk::ImageLayout::eUndefined}; ///< after its upload (V2b); render targets stay undefined until V4 writes them
     u64 pad_key{}; ///< button icons (native_vkb_xbox_pad.h): the key of its top level when it holds one of the game's pad pictures, else 0
-    u32 contents_serial{}; ///< button icons: moves at every new top level, so a key hashed from older contents is not stored over a newer one
+    u64 pack_key{}; ///< texture packs (native_vkb_texture_pack.h): the key of its top level while a pack is installed, else 0
+    u32 contents_serial{}; ///< button icons, texture packs: moves at every new top level, so a key hashed from older contents is not stored over a newer one
     bool mutable_format{true}; ///< R5 test TLG_VKB_TARGETS_FIXED=1: false for color render targets made without MUTABLE_FORMAT (views in its own format only)
+    bool shadow_eligible{}; ///< Shadow resolution (native_vkb_shadow_proxy.h): a map the normal renderer's rule lets have a bigger proxy
+    std::shared_ptr<ShadowProxy::Proxy> proxy; ///< its proxy at the setting's scale (none at 2048)
 };
 /// R5 bound test (TLG_VKB_TARGETS_FIXED=1, wrong picture where a target is read in another format): color render targets (not UAVs) are made without MUTABLE_FORMAT /
 /// EXTENDED_USAGE, which can keep the driver from compressing them
@@ -255,6 +264,7 @@ struct Doomed {
     vk::ImageView view;
     VkBuffer buffer{};
     VmaAllocation buffer_allocation{};
+    std::shared_ptr<ShadowProxy::Proxy> proxy{}; ///< Shadow resolution: a retired proxy (its image and views go with it)
 };
 /// V2f: our device buffer for an engine buffer the GPU writes, by the start of the engine buffer's memory
 struct DeviceBuffer {
@@ -309,6 +319,7 @@ bool Ready() {
     host_import = std::make_unique<VkbVulkan::HostImport>(*instance);
     Upload::Init(*instance, *host_import);
     Stream::Init(*instance);
+    ShadowProxy::Init(*instance);
     device_ready = true;
     LOG_INFO(Render_Vulkan, "vkb: objects on the device, in place buffers {}", host_import->Available() ? "available" : "NOT available");
     return true;
@@ -332,8 +343,71 @@ struct NewImage {
 };
 thread_local std::vector<NewImage> t_new_images; ///< made under this module's lock; their layout job is queued after it (no job is made under the lock)
 std::atomic<u64> c_layout_jobs{0}, c_layout_images{0}, c_layout_by_upload{0}, c_layout_in_batch{0};
-/// Queues the layout job of the images this thread made (this module's lock not held)
+
+u32 DestroyDelay(); // (below)
+/// Shadow resolution (native_vkb_shadow_proxy.h): the stream jobs of proxies decided under this module's lock, queued after it (FlushProxyJobs).
+/// A proxy is made only with its map (MakeImage), at the scale of this session (ShadowProxy::Wanted); a new setting applies at the next start (the menu's
+/// "Apply and restart"), so a proxy is never replaced while draws on other threads may use it.
+struct ProxyJob {
+    std::shared_ptr<ShadowProxy::Proxy> proxy;
+    enum Kind : u8 { Made, FirstNativeUse } kind;
+};
+thread_local std::vector<ProxyJob> t_proxy_jobs;
+/// The proxy of `img` (mutex held). Null: the map is drawn at its own size, or its proxy's first job is not in the stream yet (counted; that use takes the
+/// 2048 image, which is current then).
+ShadowProxy::Proxy* EnsureProxy(Image& img) {
+    if (!img.proxy) {
+        return nullptr;
+    }
+    if (!ShadowProxy::Ready(*img.proxy)) {
+        ShadowProxy::CountNotReady();
+        return nullptr;
+    }
+    return img.proxy.get();
+}
+/// The proxy jobs this thread decided, into the stream in order (this module's lock not held). Each proxy is ready (lookups answer with it) only once its
+/// first job is in the stream, so a draw that uses it comes after that job; the first resolve is queued by every thread that sees a texel reader before
+/// one is queued (a second resolve is harmless).
+void FlushProxyJobs() {
+    if (t_proxy_jobs.empty()) {
+        return;
+    }
+    std::vector<ProxyJob> list;
+    list.swap(t_proxy_jobs);
+    for (ProxyJob& j : list) {
+        switch (j.kind) {
+        case ProxyJob::Made:
+            Stream::Defer(Stream::Work::Other, [p = j.proxy](vk::CommandBuffer cmd) { ShadowProxy::RecordInit(cmd, *p); });
+            ShadowProxy::MarkReady(*j.proxy);
+            BumpSwapEpoch(); // lookups by view id answer with the proxy from now on (the bind memo and the row caches look again)
+            break;
+        case ProxyJob::FirstNativeUse:
+            Stream::Defer(Stream::Work::Other, [p = j.proxy](vk::CommandBuffer cmd) { ShadowProxy::RecordResolve(cmd, *p); });
+            ShadowProxy::MarkResolveQueued(*j.proxy);
+            break;
+        }
+    }
+}
+/// A use of the 2048 image of a map with a proxy (a shader's texel read or size query, a pass with colour targets): from the first one on the 2048 image is kept
+/// equal to the proxy (a resolve job in front of this use, then one at the end of each proxy pass). Mutex held.
+void NoteNativeUse(Image& img) {
+    if (img.proxy && ShadowProxy::NoteNativeRead(*img.proxy)) {
+        t_proxy_jobs.push_back({img.proxy, ProxyJob::FirstNativeUse});
+    }
+}
+/// After the lock: the proxy jobs, then the layout jobs of new images
+struct FlushAfterLock {
+    ~FlushAfterLock() {
+        FlushProxyJobs();
+    }
+};
+void InitNewImagesLayout();
+/// Queues the layout job of the images this thread made, then the jobs of their proxies (a new proxy is filled from its 2048 image) (this module's lock not held)
 void InitNewImages() {
+    InitNewImagesLayout();
+    FlushProxyJobs();
+}
+void InitNewImagesLayout() {
     if (t_new_images.empty()) {
         return;
     }
@@ -500,6 +574,15 @@ Image* MakeImage(const Object& texture) {
                                       : HasStencil(img.format) ? (vk::ImageAspectFlagBits::eDepth | vk::ImageAspectFlagBits::eStencil)
                                                                : vk::ImageAspectFlags{vk::ImageAspectFlagBits::eDepth},
                             !img.is_depth && (texture.bind & BindRenderTarget) == 0});
+    // Shadow resolution: the normal renderer's rule picks the maps that get a bigger proxy (made here at the setting's scale; its job queued after the lock)
+    img.shadow_eligible = ShadowProxy::Eligible(img.is_depth, img.type == vk::ImageType::e2D, img.width, img.height, img.mips, img.layers, samples);
+    if (img.shadow_eligible && ShadowProxy::Wanted() > 1) {
+        if (!Graphics::ShadowProxyAllowed()) {
+            ShadowProxy::CountRefused(0); // TLG_VKB_LATE_IMAGES=1: the pass size is found after the capture, too late for the scaled draw state
+        } else if ((img.proxy = ShadowProxy::Make(img.image, img.format, HasStencil(img.format), img.width, img.height, img.layers, ShadowProxy::Wanted()))) {
+            t_proxy_jobs.push_back({img.proxy, ProxyJob::Made}); // (queued after the lock, behind this image's own layout job: InitNewImages)
+        }
+    }
     return &images.emplace(texture.id, img).first->second;
 }
 
@@ -700,6 +783,8 @@ u32 DeviceBuffersMode() {
     static const u32 mode = [] { const char* e = std::getenv("TLG_VKB_DEVICE_BUFFERS"); return e != nullptr && e[0] != 0 ? static_cast<u32>(std::atoi(e)) : 2u; }();
     return mode;
 }
+std::atomic<u64> c_ahead_in_place{0}; ///< run-ahead: binds read in place because the device copy is in a later submission
+
 struct Watched {
     u64 end, id;
     u32 cls, usage, bind, cpu_access;
@@ -709,6 +794,7 @@ struct Watched {
     u32 changes_after_bind{};
     u32 settle_changes{}; ///< V4j: changes seen while settling (more than SettleGiveUp: in place for good)
     bool copy_pending{}; ///< issue 111: its first-bind copy is a job made on the engine's thread that our recording side has not run yet
+    u64 ahead_copy_seq{}; ///< run-ahead: the device copy was made by the resolver while runner N (this value) prepared an earlier submission
     // V4e (mode 2): its own device copy once its memory has been unchanged for SettleSubmits graphics submits after its first bind
     enum class State : u8 { InPlace, Device, Unstable } state{State::InPlace};
     u64 last_change_submit{}; ///< the submit its memory last changed (or its first bind)
@@ -986,6 +1072,7 @@ bool FindLocked(u64 address, u64 size, BufferWindow& out) {
                             wb.ready_submit = !on_recorder && (R3dFirstInPlace() || via_batch) ? now + 2 : 0; // (the test modes: the engine's thread only)
                             initial = {it->first, bytes, wb.device, on_recorder};
                             wb.copy_pending = fbr && !on_recorder && !via_batch; // issue 111: until its copy job runs on the recording side (test mode via the batch: none)
+                            wb.ahead_copy_seq = Stream::RunnerSeq() == 0 ? Stream::AheadSeqNow() : 0;
                             out = {vk::Buffer{wb.device}, address - it->first, true};
                             c_static_at_bind.fetch_add(1, std::memory_order_relaxed);
                             c_static_at_bind_mb.fetch_add(bytes, std::memory_order_relaxed);
@@ -995,6 +1082,8 @@ bool FindLocked(u64 address, u64 size, BufferWindow& out) {
                         wb.first_bind_submit = now + 1;
                         wb.last_change_submit = now;
                         settling.push_back(it->first);
+                    } else if (wb.state == Watched::State::Device && wb.ahead_copy_seq != 0 && Stream::RunnerSeq() != 0 && wb.ahead_copy_seq >= Stream::RunnerSeq()) {
+                        c_ahead_in_place.fetch_add(1, std::memory_order_relaxed); // run-ahead: its copy is in a later submission than this runner's: in place (below)
                     } else if (wb.state == Watched::State::Device && wb.copy_pending && on_recorder) {
                         c_fbr_pending_in_place.fetch_add(1, std::memory_order_relaxed); // issue 111: a draw before its copy job in the stream: in place (below)
                     } else if (wb.state == Watched::State::Device && now >= wb.ready_submit) {
@@ -1141,8 +1230,19 @@ std::atomic<u64> c_upload_wanted{0}, c_upload_done{0};
 void FillReadersCheck(u64 address, u64 size, int what); // note 49/51 census, below
 /// Button icons (native_vkb_xbox_pad.h): texture `id` got new contents in its top level (from the engine's memory, or `payload` of a file read); its pad key follows
 /// them. Only textures that can be a game pad picture are looked at (outside the lock).
+/// Texture packs (native_vkb_texture_pack.h): the same place gives the pack key of textures a pack can replace.
+void SetPackKey(Image& img, u64 key) { // (mutex held)
+    if (key != 0 && !TexturePack::Candidate(img.format, img.type == vk::ImageType::e2D, img.layers)) {
+        key = 0; // a copy or move into a texture packs do not replace (more layers, another format): no pack image would fit it
+    }
+    if (img.pack_key != key) {
+        TexturePack::Hold(img.pack_key, key);
+        img.pack_key = key;
+        BumpSwapEpoch(); // a lookup answer of this texture may change
+    }
+}
 void NoteContents(u64 id, std::span<const u8> payload) {
-    bool candidate = false, guest_memory = false;
+    bool candidate = false, pack_candidate = false, guest_memory = false;
     u32 serial = 0;
     {
         std::scoped_lock lock{mutex};
@@ -1153,18 +1253,25 @@ void NoteContents(u64 id, std::span<const u8> payload) {
         Image& img = it->second;
         serial = ++img.contents_serial;
         candidate = XboxPad::Candidate(img.format, img.type == vk::ImageType::e2D, img.layers);
+        pack_candidate = TexturePack::Candidate(img.format, img.type == vk::ImageType::e2D, img.layers);
         guest_memory = img.address != 0 && !A18::IsPhantom(img.address);
-        if (!candidate && img.pad_key == 0) {
+        if (!candidate && !pack_candidate && img.pad_key == 0 && img.pack_key == 0) {
             return;
         }
     }
-    const u64 key = candidate ? XboxPad::Key(Upload::TopLevel(id, payload, guest_memory)) : 0;
+    const std::span<const u8> top = candidate || pack_candidate ? Upload::TopLevel(id, payload, guest_memory) : std::span<const u8>{};
+    const u64 key = candidate ? XboxPad::Key(top) : 0;
+    const u64 pack_key = pack_candidate ? TexturePack::Key(top) : 0;
     bool keyed = false;
     {
         std::scoped_lock lock{mutex};
         const auto it = images.find(id);
         // two threads can bring contents of one texture at once (the upload at its creation, a file read): only the newest contents set the key
-        if (it == images.end() || it->second.contents_serial != serial || it->second.pad_key == key) {
+        if (it == images.end() || it->second.contents_serial != serial) {
+            return;
+        }
+        SetPackKey(it->second, pack_key);
+        if (it->second.pad_key == key) {
             return;
         }
         it->second.pad_key = key;
@@ -1822,6 +1929,14 @@ void RetireView(vk::ImageView view) {
     doomed.push_back({static_cast<u32>(GraphicsSubmits()) + DestroyDelay(), {}, {}, view});
 }
 
+void RetireImage(vk::Image image, VmaAllocation allocation) {
+    if (!image) {
+        return;
+    }
+    std::scoped_lock lock{mutex};
+    doomed.push_back({static_cast<u32>(GraphicsSubmits()) + DestroyDelay(), image, allocation, {}});
+}
+
 namespace {
 void ObjectDeletedNow(u64 id);
 std::atomic<u64> c_deletes_in_order{0};
@@ -1908,12 +2023,17 @@ void ObjectDeletedNow(u64 id) {
             }
         }
         doomed.push_back({due, i->second.image, i->second.allocation, {}});
+        if (i->second.proxy) { // Shadow resolution: its proxy goes with it
+            doomed.push_back({due, {}, {}, {}, {}, {}, std::move(i->second.proxy)});
+            ShadowProxy::CountRetired();
+        }
         RetireStaging(id, due); // D4-05: its read-back buffers end with the texture (the engine's next staging texture has a new id)
         c_image_bytes.fetch_sub(i->second.bytes, std::memory_order_relaxed);
         if (ContractCensusOn()) { // review A2: copy-destination history ends with the texture
             std::scoped_lock census_lock{contract_mutex};
             contract_copy_destinations.erase(id);
         }
+        TexturePack::Hold(i->second.pack_key, 0); // a pack image goes with the last texture holding its key
         images.erase(i);
         BumpViewEpoch(); // note 46: A1 memo answers may change
         return;
@@ -2640,6 +2760,9 @@ void ObjectsTick() {
     if (XboxPad::Tick(*instance)) {
         BumpSwapEpoch(); // button icons switched: the lookup answers of keyed textures change
     }
+    if (TexturePack::Tick(*instance)) {
+        BumpSwapEpoch(); // a pack switched, a pack image ready or freed: the lookup answers of keyed textures change
+    }
     Upload::Submit();
     PublishObjects();
 }
@@ -2768,19 +2891,20 @@ void MoveCensusBind(vk::Image image, u64 view_id) {
         }
     }
 }
-bool ViewForComputeChecked(u64 view_id, vk::ImageViewType want, vk::CommandBuffer cmd, vk::ImageView& out, vk::Image* image);
-bool ViewForCompute(u64 view_id, vk::ImageViewType want, vk::CommandBuffer cmd, vk::ImageView& out, vk::Image* image) {
+bool ViewForComputeLookup(u64 view_id, vk::ImageViewType want, vk::CommandBuffer cmd, vk::ImageView& out, vk::Image* image, bool native);
+bool ViewForComputeChecked(u64 view_id, vk::ImageViewType want, vk::CommandBuffer cmd, vk::ImageView& out, vk::Image* image, bool native);
+bool ViewForCompute(u64 view_id, vk::ImageViewType want, vk::CommandBuffer cmd, vk::ImageView& out, vk::Image* image, bool native) {
     if (!MoveCensusOn()) {
-        return ViewForComputeChecked(view_id, want, cmd, out, image);
+        return ViewForComputeChecked(view_id, want, cmd, out, image, native);
     }
     vk::Image local{};
-    const bool ok = ViewForComputeChecked(view_id, want, cmd, out, image != nullptr ? image : &local);
+    const bool ok = ViewForComputeChecked(view_id, want, cmd, out, image != nullptr ? image : &local, native);
     if (ok) {
         MoveCensusBind(image != nullptr ? *image : local, view_id);
     }
     return ok;
 }
-bool ViewForComputeChecked(u64 view_id, vk::ImageViewType want, vk::CommandBuffer cmd, vk::ImageView& out, vk::Image* image) {
+bool ViewForComputeChecked(u64 view_id, vk::ImageViewType want, vk::CommandBuffer cmd, vk::ImageView& out, vk::Image* image, bool native) {
     const LookupTimer lookup_timer{0};
     if (ContractCensusOn()) { // api-contract.md C10 (debug): a shader reads a texture the target-7 mode drew into
         u64 texture = 0;
@@ -2793,14 +2917,15 @@ bool ViewForComputeChecked(u64 view_id, vk::ImageViewType want, vk::CommandBuffe
         ContractSampled(texture);
     }
     if (!MemoOn()) {
-        return ViewForComputeLookup(view_id, want, cmd, out, image);
+        return ViewForComputeLookup(view_id, want, cmd, out, image, native);
     }
     if (!t_view_memo) {
         t_view_memo = std::make_unique<std::array<ViewMemo, MemoSize>>();
     }
-    ViewMemo& m = (*t_view_memo)[MemoSlot(view_id, static_cast<u64>(want) + 1)];
+    const u32 want_key = static_cast<u32>(want) | (native ? 0x100u : 0u); // Shadow resolution: a texel read of a scaled map gets another view than a sampled read
+    ViewMemo& m = (*t_view_memo)[MemoSlot(view_id, static_cast<u64>(want_key) + 1)];
     const u64 epoch = g_view_epoch.load(std::memory_order_acquire);
-    if (m.epoch == epoch && m.id == view_id && m.want == static_cast<u32>(want)) {
+    if (m.epoch == epoch && m.id == view_id && m.want == want_key) {
         out = m.view;
         if (image != nullptr) {
             *image = m.image;
@@ -2810,13 +2935,13 @@ bool ViewForComputeChecked(u64 view_id, vk::ImageViewType want, vk::CommandBuffe
     }
     c_memo_misses[1].fetch_add(1, std::memory_order_relaxed);
     vk::Image found{};
-    if (!ViewForComputeLookup(view_id, want, cmd, out, &found)) {
+    if (!ViewForComputeLookup(view_id, want, cmd, out, &found, native)) {
         return false;
     }
     if (image != nullptr) {
         *image = found;
     }
-    m = {view_id, epoch, static_cast<u32>(want), out, found}; // the epoch read before the lookup: a change during it leaves the entry stale-marked
+    m = {view_id, epoch, want_key, out, found}; // the epoch read before the lookup: a change during it leaves the entry stale-marked
     return true;
 }
 std::atomic<u64> c_cube_as_array{0};
@@ -2839,7 +2964,36 @@ vk::ImageViewType ModuleViewType(VkbAmdGpu::ImageType type) {
     }
 }
 
-bool ViewForComputeLookup(u64 view_id, vk::ImageViewType want, vk::CommandBuffer cmd, vk::ImageView& out, vk::Image* image) {
+/// Shadow resolution: a shader read of a view of a map with a proxy (mutex held). A plain normalized sample (`native` false) reads the proxy, in the view's type
+/// and range; a texel read or size query reads the 2048 image (kept equal to the proxy from now on). False: the 2048 image's view stands.
+bool ProxyRead(Image& img, u64 view_id, const View& view, vk::ImageViewType want, vk::ImageSubresourceRange range, bool native, vk::ImageView& out, vk::Image* image) {
+    ShadowProxy::Proxy* p = EnsureProxy(img);
+    if (p == nullptr) {
+        return false;
+    }
+    if (native) {
+        NoteNativeUse(img);
+        ShadowProxy::CountSample(true);
+        return false;
+    }
+    const vk::ImageView pv = ShadowProxy::View(*p, view_id, want, view.format, view.components, range);
+    if (!pv) {
+        ShadowProxy::CountRefused(3); // the 2048 image's view stands (its contents are current only for maps with a texel reader: counted)
+        return false;
+    }
+    out = pv;
+    if (image != nullptr) {
+        *image = ShadowProxy::ImageOf(*p);
+    }
+    ShadowProxy::CountSample(false);
+    return true;
+}
+bool ViewForComputeLookupLocked(u64 view_id, vk::ImageViewType want, vk::CommandBuffer cmd, vk::ImageView& out, vk::Image* image, bool native);
+bool ViewForComputeLookup(u64 view_id, vk::ImageViewType want, vk::CommandBuffer cmd, vk::ImageView& out, vk::Image* image, bool native) {
+    const FlushAfterLock flush; // (declared before the lock: runs after it is released)
+    return ViewForComputeLookupLocked(view_id, want, cmd, out, image, native);
+}
+bool ViewForComputeLookupLocked(u64 view_id, vk::ImageViewType want, vk::CommandBuffer cmd, vk::ImageView& out, vk::Image* image, bool native) {
     std::scoped_lock lock{mutex};
     const auto v = views.find(view_id);
     if (v == views.end()) {
@@ -2853,6 +3007,13 @@ bool ViewForComputeLookup(u64 view_id, vk::ImageViewType want, vk::CommandBuffer
         if (const vk::ImageView ours = XboxPad::View(i->second.pad_key, v->second.texture_id, want, v->second.format, v->second.components, v->second.range,
                                                      i->second.mips, image)) {
             out = ours;
+            return true;
+        }
+    }
+    if (i->second.pack_key != 0 && TexturePack::Active()) { // texture packs: the pack image in place of the game's texture (native_vkb_texture_pack.h)
+        if (const vk::ImageView pack = TexturePack::View(i->second.pack_key, v->second.texture_id, want, v->second.format, v->second.components, v->second.range,
+                                                         i->second.mips, image)) {
+            out = pack;
             return true;
         }
     }
@@ -2890,9 +3051,19 @@ bool ViewForComputeLookup(u64 view_id, vk::ImageViewType want, vk::CommandBuffer
             c_other_views.fetch_add(1, std::memory_order_relaxed);
         }
         out = view.other[slot];
+        if (i->second.shadow_eligible) {
+            vk::ImageSubresourceRange range = view.range;
+            if (want == T::e2D || want == T::e1D) {
+                range.layerCount = 1;
+            }
+            (void)ProxyRead(i->second, view_id, view, want, range, native, out, image);
+        }
         return true;
     }
     out = view.view;
+    if (i->second.shadow_eligible) {
+        (void)ProxyRead(i->second, view_id, view, want, view.range, native, out, image);
+    }
     return true;
 }
 
@@ -2970,14 +3141,40 @@ bool CopyTexture(u64 destination_id, u32 destination_sub, u64 source_id, u32 sou
             to.pad_key = key;
             BumpSwapEpoch();
         }
+        SetPackKey(to, from_mip == 0 && from_layer == 0 ? from.pack_key : 0); // texture packs: the same rule
     }
+    // Shadow resolution: the copy works on the 2048 images; a source with a proxy is resolved first, a destination with one is resolved first (its other layers) and
+    // copied up after (the normal renderer's coherence: a write of the 2048 image is filled into the proxy)
+    std::shared_ptr<ShadowProxy::Proxy> from_proxy = EnsureProxy(from) != nullptr ? from.proxy : nullptr;
+    std::shared_ptr<ShadowProxy::Proxy> to_proxy = EnsureProxy(to) != nullptr ? to.proxy : nullptr;
     lock.unlock(); // (no job is made under this module's lock: the recording thread's tick takes it)
+    FlushProxyJobs();
+    if (from_proxy || to_proxy) {
+        ShadowProxy::CountCopy();
+    }
     if (ContractCensusOn()) {
         std::scoped_lock census_lock{contract_mutex};
         contract_copy_destinations.insert(destination_id);
         ++contract_counts[fmt::format("W texture copy {} -> {}", vk::to_string(from.format), vk::to_string(to.format))];
     }
     Stream::NoteBytes(Stream::Work::Copy, static_cast<u64>(region.extent.width) * region.extent.height * region.extent.depth * TexelBytes(to.format));
+    if (from_proxy || to_proxy) {
+        Stream::Defer(Stream::Work::Copy, [src = from.image, dst = to.image, region, from_proxy, to_proxy](vk::CommandBuffer cmd) {
+            if (from_proxy) {
+                ShadowProxy::RecordResolve(cmd, *from_proxy);
+            }
+            if (to_proxy && to_proxy != from_proxy) {
+                ShadowProxy::RecordResolve(cmd, *to_proxy);
+            }
+            Stream::Hazard(cmd, {Stream::ImageUse(src, false), Stream::ImageUse(dst, true)});
+            cmd.copyImage(src, vk::ImageLayout::eGeneral, dst, vk::ImageLayout::eGeneral, region);
+            if (to_proxy) {
+                ShadowProxy::RecordFill(cmd, *to_proxy);
+            }
+        });
+        c_tex_copies.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
     Stream::Defer(Stream::Work::Copy, [src = from.image, dst = to.image, region](vk::CommandBuffer cmd) {
         Stream::Hazard(cmd, {Stream::ImageUse(src, false), Stream::ImageUse(dst, true)});
         cmd.copyImage(src, vk::ImageLayout::eGeneral, dst, vk::ImageLayout::eGeneral, region);
@@ -4011,8 +4208,9 @@ bool ViewExtent(u64 view_id, u32& width, u32& height, u32* depth, u64* texture_i
     return true;
 }
 
-bool AttachmentFor(u64 view_id, vk::Format format, vk::CommandBuffer cmd, Attachment& out) {
+bool AttachmentFor(u64 view_id, vk::Format format, vk::CommandBuffer cmd, Attachment& out, bool depth_only) {
     const LookupTimer lookup_timer{3};
+    const FlushAfterLock flush; // (declared before the lock: runs after it is released)
     std::scoped_lock lock{mutex};
     const auto v = views.find(view_id);
     if (v == views.end()) {
@@ -4055,6 +4253,26 @@ bool AttachmentFor(u64 view_id, vk::Format format, vk::CommandBuffer cmd, Attach
     const u32 mip = view.range.baseMipLevel;
     out = {handle, {std::max(img.width >> mip, 1u), std::max(img.height >> mip, 1u)}, view.range.layerCount == VK_REMAINING_ARRAY_LAYERS ? img.layers : view.range.layerCount,
            img.is_depth && HasStencil(img.format), img.image};
+    // Shadow resolution (the normal renderer's rule): a depth-only pass into a map with a proxy draws into the proxy; a pass with colour targets into the 2048
+    // image, which is then kept equal to the proxy (resolved before, copied up at the pass's end)
+    if (img.shadow_eligible && img.is_depth) {
+        if (ShadowProxy::Proxy* p = EnsureProxy(img)) {
+            out.proxy = p;
+            const vk::ImageView pv = depth_only ? ShadowProxy::View(*p, view_id, view.type, view.format, {}, view.range) : vk::ImageView{};
+            if (depth_only && !pv) {
+                ShadowProxy::CountRefused(3); // drawn into the 2048 image instead (copied up at the pass's end)
+            }
+            if (pv) {
+                const u32 scale = ShadowProxy::ScaleOf(*p);
+                out.view = pv;
+                out.extent = vk::Extent2D{img.width * scale, img.height * scale};
+                out.image = ShadowProxy::ImageOf(*p);
+                out.scale = scale;
+            } else {
+                NoteNativeUse(img);
+            }
+        }
+    }
     return true;
 }
 
@@ -4118,10 +4336,23 @@ bool ClearDepthStencil(u64 view_id, u32 flags, float depth, u32 stencil) {
         return false;
     }
     const vk::Image clear_image = i->second.image;
+    // Shadow resolution: a map with a proxy has both cleared (the same layers)
+    const ShadowProxy::Proxy* proxy = EnsureProxy(i->second);
+    const vk::Image clear_proxy = proxy != nullptr ? ShadowProxy::ImageOf(*proxy) : vk::Image{};
+    vk::ImageSubresourceRange proxy_range = range;
+    proxy_range.baseMipLevel = 0, proxy_range.levelCount = 1;
     lock.unlock();
-    Stream::Defer(Stream::Work::Clear, [image = clear_image, depth, stencil, range](vk::CommandBuffer cmd) {
+    FlushProxyJobs();
+    if (clear_proxy) {
+        ShadowProxy::CountClear();
+    }
+    Stream::Defer(Stream::Work::Clear, [image = clear_image, proxy = clear_proxy, depth, stencil, range, proxy_range](vk::CommandBuffer cmd) {
         Stream::Hazard(cmd, {Stream::ImageUse(image, true)});
         cmd.clearDepthStencilImage(image, vk::ImageLayout::eGeneral, vk::ClearDepthStencilValue{depth, stencil}, range);
+        if (proxy) {
+            Stream::Hazard(cmd, {Stream::ImageUse(proxy, true)});
+            cmd.clearDepthStencilImage(proxy, vk::ImageLayout::eGeneral, vk::ClearDepthStencilValue{depth, stencil}, proxy_range);
+        }
     });
     c_clears_depth.fetch_add(1, std::memory_order_relaxed);
     return true;
@@ -4515,6 +4746,11 @@ void TextureMoved(u64 new_id, u64 old_id, u32 first_mip) {
         d->second.pad_key = key;
         BumpSwapEpoch();
     }
+    // texture packs: only a move of the whole top at the same size carries the key (a padded new texture maps the game's coordinates onto a larger top: the pack image
+    // would be stretched over it; the normal renderer's key of such a top differs as well)
+    const bool same_top = first_mip == 0 && !regions.empty() && extent(to, 0) == extent(from, 0);
+    SetPackKey(d->second, same_top ? from.pack_key : 0);
+
     lock.unlock(); // (no job is made under this module's lock: the recording thread's tick takes it)
     if (regions.empty()) {
         c_moved_mismatch.fetch_add(1, std::memory_order_relaxed);
@@ -4980,6 +5216,7 @@ nlohmann::json ObjectsReport() {
                           {"changed_pages", Changed::Report()},
                           {"contract_census", ContractReport()},
                           {"gpu_read_trap", GpuReadTrap::Report()},
+                          {"shadow_scale", ShadowProxy::Report()},
                           {"display_texture", g_display_texture.load(std::memory_order_relaxed)},
                           {"images_live", live_images},
                           {"images_created", made},
@@ -5054,6 +5291,7 @@ nlohmann::json ObjectsReport() {
                           {"other_view_types", {{"made", c_other_views.load()}, {"refused", c_other_view_refused.load()}, {"refused_pairs", refused}}},
                           {"cube_bindings_as_array", c_cube_as_array.load()},
                           {"xbox_pad", XboxPad::Report()},
+                          {"texture_pack", TexturePack::Report()},
                           {"display", {{"presented_from_our_image", c_display_found.load()}, {"no_image_at_the_display_buffer", c_display_missed.load()},
                                        {"never_drawn_into", c_display_not_general.load()}}},
                           {"attachments", {{"format_views_made", c_attach_views.load()}, {"refused", c_attach_refused.load()}}},

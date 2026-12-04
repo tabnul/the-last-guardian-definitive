@@ -443,7 +443,7 @@ nlohmann::json Profile(const Params& params) {
     }
     const double seconds = static_cast<double>(ParseNumber(params, "seconds", 5));
     const u32 hz = static_cast<u32>(ParseNumber(params, "hz", 500));
-    const u32 top = static_cast<u32>(std::min<u64>(ParseNumber(params, "top", 25), 200));
+    const u32 top = static_cast<u32>(std::min<u64>(ParseNumber(params, "top", 25), 999));
     static std::mutex profile_mutex; // one profile at a time
     std::scoped_lock lk{profile_mutex};
     return VideoCore::ProfileThread(thread, seconds, hz, top + (ParseNumber(params, "leaf", 0) == 2 ? 1000 : ParseNumber(params, "leaf", 0) == 3 ? 2000 : 0), ParseNumber(params, "leaf", 0) != 0); // note 54: ?leaf=1 never unwinds

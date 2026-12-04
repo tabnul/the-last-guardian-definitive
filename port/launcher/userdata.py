@@ -10,6 +10,11 @@ The folder is resolved in one place, user_dir(), in this order:
      key "user_dir" (the same file keeps "backup_extra_dir" and "backup_keep");
   3. <port folder>/user, the portable mode (what the port always did).
 
+Started by RecompLauncher (RECOMPLAUNCHER=1 in the environment, see external_launcher()): the
+pointer file is not read or written, so the data folder is <port folder>/user (or TLG_USER_DIR).
+That launcher backs up saves only inside its own install folder and lets a game write nowhere else.
+Every other start (our launcher, any other front end) is unchanged.
+
 Nothing here deletes or moves a save: copies go to a temporary name and are renamed into place.
 """
 import json
@@ -26,6 +31,14 @@ ENV_NAMES = ('TLG_USER_DIR',)
 # What a data folder holds that is worth carrying over. The shader cache (cache/) is left out: it is
 # large and the game rebuilds it.
 MIGRATE = ('savedata', 'savedata_backups', 'tlg.ini')
+# RecompLauncher sets RECOMPLAUNCHER=1 for every program it starts (recomplauncher.com/sdk).
+EXTERNAL_LAUNCHER_ENV = 'RECOMPLAUNCHER'
+
+
+def external_launcher(env=None):
+    """True when RecompLauncher started us: data stays inside the install folder."""
+    env = os.environ if env is None else env
+    return env.get(EXTERNAL_LAUNCHER_ENV) == '1'
 
 
 # ------------------------------------------------------------------------------- pointer file
@@ -39,6 +52,8 @@ def pointer_path(env=None, nt=None):
 
 
 def read_pointer(path=None):
+    if path is None and external_launcher():
+        return {}
     try:
         data = json.loads(Path(path or pointer_path()).read_text(encoding='utf-8'))
         return data if isinstance(data, dict) else {}
@@ -47,7 +62,10 @@ def read_pointer(path=None):
 
 
 def write_pointer(updates, path=None):
-    """Sets keys in the pointer file (None removes one); written to a temp file, then renamed."""
+    """Sets keys in the pointer file (None removes one); written to a temp file, then renamed.
+    Under RecompLauncher nothing is written: that launcher allows no files outside its folder."""
+    if path is None and external_launcher():
+        return
     path = Path(path or pointer_path())
     data = read_pointer(path)
     for key, value in updates.items():
@@ -74,6 +92,8 @@ def user_dir_source(env=None, pointer=None):
     env = os.environ if env is None else env
     if _env_dir(env):
         return 'env'
+    if external_launcher(env):
+        return 'default'
     pointer = read_pointer() if pointer is None else pointer
     return 'pointer' if str(pointer.get('user_dir') or '').strip() else 'default'
 
@@ -87,7 +107,7 @@ def user_dir(port_dir, env=None, pointer=None):
     file, for tests; by default it is read from disk."""
     env = os.environ if env is None else env
     value = _env_dir(env)
-    if not value:
+    if not value and not external_launcher(env):
         pointer = read_pointer() if pointer is None else pointer
         value = str(pointer.get('user_dir') or '').strip()
     if value:

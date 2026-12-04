@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <set>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -20,6 +21,8 @@
 #include <xxhash.h>
 
 #include "common/logging/log.h"
+#include "native/native_vkb_graphics.h"
+#include "native/native_vkb_indexed.h"
 #include "native/native_vkb_pipeline.h"
 #include "native/native_vkb_shader_list.h"
 #include "native/native_vkb_shader_store.h"
@@ -395,6 +398,45 @@ void LogOwn(State& s, const Key& key, vk::Format depth_format, const StageInputs
 
 } // namespace
 
+std::vector<std::pair<s64, s64>> ListPairs(const Vulkan::ShaderList::List& list, std::map<std::string, u64>& left) {
+    std::set<std::pair<s64, s64>> pairs;
+    std::map<std::string, u64> keys_left;
+    const auto add = [&](s64 vs, s64 ps) {
+        if (vs < 0 || static_cast<size_t>(vs) >= list.entries.size() || ps < -1 || (ps >= 0 && static_cast<size_t>(ps) >= list.entries.size())) {
+            ++left["a key names an entry the list does not have"];
+            return;
+        }
+        pairs.emplace(vs, ps);
+    };
+    for (const auto& k : ReadListKeys(list, keys_left)) {
+        add(k.vs_entry, k.ps_entry);
+    }
+    for (const auto& [reason, n] : keys_left) { // keys the warm-up leaves out too (NoteList counts them the same way)
+        left["a key left out: " + reason] += n;
+    }
+    std::map<std::pair<u64, u64>, s64> entry_of_id;
+    for (size_t i = 0; i < list.entries.size(); ++i) {
+        entry_of_id.emplace(std::pair{list.entries[i].pgm_hash, static_cast<u64>(list.entries[i].perm_idx)}, static_cast<s64>(i));
+    }
+    for (const auto& bytes : list.other_keys) { // the list's own keys (as NoteList reads them)
+        Key key;
+        vk::Format depth_format{};
+        ListStage vs, ps;
+        if (!DecodeOwn(bytes, key, depth_format, vs, ps)) {
+            ++left["an own key left out: damaged or of another version"];
+            continue;
+        }
+        const auto vs_it = entry_of_id.find({vs.pgm, vs.perm});
+        const auto ps_it = ps.pgm == 0 ? entry_of_id.end() : entry_of_id.find({ps.pgm, ps.perm});
+        if (vs_it == entry_of_id.end() || (ps.pgm != 0 && ps_it == entry_of_id.end())) {
+            ++left["an own key left out: a stage the list's entries do not have"];
+            continue;
+        }
+        add(vs_it->second, ps.pgm == 0 ? -1 : ps_it->second);
+    }
+    return {pairs.begin(), pairs.end()};
+}
+
 void NoteList(const Vulkan::ShaderList::List& list) {
     std::map<std::string, u64> left;
     const auto keys = ReadListKeys(list, left);
@@ -569,15 +611,56 @@ namespace {
 
 std::atomic<bool> warm_started{false};
 std::atomic<u64> w_total{0}, w_done{0}, w_built{0}, w_no_stage{0}, w_failed{0}, w_ms{0};
+std::atomic<u64> w_rec_built{0}, w_rec_no_stage{0}, w_rec_attributes{0}, w_rec_refused{0}, w_rec_failed{0};
+std::atomic<bool> w_rec_on{false};
 
 bool WarmOn() {
     const char* e = std::getenv("TLG_VKB_PIPELINE_WARM");
     return e == nullptr || e[0] != '0';
 }
 
+/// TLG_VKB_PIPELINE_WARM_RECORD (default on; 0: the warm-up makes the plain pipelines only, as before): the warm-up also makes each pipeline's
+/// record-mode twin, the pipeline the engine draws the indexed draws of a pass with (native_vkb_graphics.cpp, Compile with record). It needs the
+/// list's record-mode stages (TLG_VKB_SHADER_LIST_RECORD, off also with TLG_VKB_RECORD=0) and the global set (Indexed::On).
+bool WarmRecordOn() {
+    const char* e = std::getenv("TLG_VKB_PIPELINE_WARM_RECORD");
+    return (e == nullptr || e[0] != '0') && ShaderList::RecordStages();
+}
+
 struct Prepared {
     ShaderStore::Translation t;
     vk::ShaderModule module{};
+};
+
+enum class Got { Ok, NotStored, NeedsDraw, NoModule };
+
+/// A stored translation made ready for a pipeline: the warm-up has no draw, so the user data is a zeroed stand-in (one binding per image, as
+/// for every image without a dynamic mip index). NeedsDraw: an image's binding count comes from the draw's image descriptor (left to the game).
+Got Load(u64 pgm, const VkbShader::RuntimeInfo& runtime, const VkbShader::Backend::Bindings& start, u64 salt, Prepared& p) {
+    if (!ShaderStore::ForWarm(pgm, runtime, start, salt, p.t) || p.t.spv.empty()) {
+        return Got::NotStored;
+    }
+    p.t.info->flattened_ud_buf.assign(std::max<size_t>(p.t.info->srt_info.flattened_bufsize_dw, 4096), 0u);
+    for (const auto& image : p.t.info->images) {
+        if (image.mip_fallback_mode == VkbShader::MipStorageFallbackMode::DynamicIndex) {
+            return Got::NeedsDraw;
+        }
+    }
+    return Got::Ok;
+}
+
+/// Its shader module (destroyed when the warm-up ends)
+Got Module(vk::Device device, Prepared& p) {
+    p.module = VkbVulkan::CompileSPV(p.t.spv, device);
+    return p.module ? Got::Ok : Got::NoModule;
+}
+
+/// The record-mode stages of one stage pair (the game's Compile: salt 1, the pixel stage from a zero binding counter, the vertex stage from
+/// where the pixel stage's bindings end; the entries' runtime info as for the plain stages). `ok` false: a stage is not stored, or the game
+/// refuses this twin (vertex attributes, or a resource outside the global set: Graphics::RecordEligibleStage), or a module failed.
+struct RecordPair {
+    bool ok = false;
+    Prepared vs, ps;
 };
 
 void Work() {
@@ -605,42 +688,101 @@ void Work() {
     std::unordered_map<s64, Prepared> prepared;
     u64 needs_draw_stages = 0;
     for (const auto& [idx, st] : stages) {
+        // the pipeline reads each image's descriptor from the draw's user data (NumBindings); an image with a dynamic mip index takes its
+        // binding count from the draw's image descriptor, which the warm-up does not have: left to the game
         Prepared p;
-        if (!ShaderStore::ForWarm(st.pgm, st.runtime, st.start, st.salt, p.t) || p.t.spv.empty()) {
-            continue;
+        const Got got = Load(st.pgm, st.runtime, st.start, st.salt, p);
+        needs_draw_stages += got == Got::NeedsDraw;
+        if (got == Got::Ok && Module(device, p) == Got::Ok) {
+            prepared.emplace(idx, std::move(p));
         }
-        // the pipeline reads each image's descriptor from the draw's user data (NumBindings): the warm-up has no draw, so a zeroed
-        // stand-in (one binding per image, as for every image without a dynamic mip index, which is left to the game below)
-        p.t.info->flattened_ud_buf.assign(std::max<size_t>(p.t.info->srt_info.flattened_bufsize_dw, 4096), 0u);
-        // an image with a dynamic mip index: its binding count comes from the draw's image descriptor, which the warm-up does not have
-        bool needs_draw = false;
-        for (const auto& image : p.t.info->images) {
-            needs_draw |= image.mip_fallback_mode == VkbShader::MipStorageFallbackMode::DynamicIndex;
-        }
-        if (needs_draw) {
-            ++needs_draw_stages;
-            continue;
-        }
-        p.module = VkbVulkan::CompileSPV(p.t.spv, device);
-        if (!p.module) {
-            continue;
-        }
-        prepared.emplace(idx, std::move(p));
     }
+    // the record-mode twins: each stage pair once (made ready by the worker that reaches it first)
+    const bool record = WarmRecordOn() && Core::Vkb::Indexed::On();
+    w_rec_on.store(record, std::memory_order_relaxed);
+    VkbShader::Profile record_profile = Core::Vkb::Device::Profile(); // Compile's record profile
+    record_profile.constant_offsets = true;
+    const vk::DescriptorSetLayout global_layout = record ? Core::Vkb::Indexed::Layout() : vk::DescriptorSetLayout{};
+    std::mutex pairs_mutex;
+    std::map<std::pair<s64, s64>, std::shared_ptr<RecordPair>> pairs;
+    std::map<std::pair<s64, s64>, std::shared_ptr<std::once_flag>> pair_once;
+    const auto record_pair = [&](s64 vs_entry, s64 ps_entry) -> const RecordPair& {
+        std::shared_ptr<RecordPair> rp;
+        std::shared_ptr<std::once_flag> once;
+        {
+            std::scoped_lock lock{pairs_mutex};
+            auto& slot = pairs[{vs_entry, ps_entry}];
+            if (!slot) {
+                slot = std::make_shared<RecordPair>();
+                pair_once[{vs_entry, ps_entry}] = std::make_shared<std::once_flag>();
+            }
+            rp = slot;
+            once = pair_once[{vs_entry, ps_entry}];
+        }
+        std::call_once(*once, [&] {
+            const auto vs_st = stages.find(vs_entry);
+            const auto ps_st = ps_entry < 0 ? stages.end() : stages.find(ps_entry);
+            if (vs_st == stages.end() || (ps_entry >= 0 && ps_st == stages.end())) {
+                w_rec_no_stage.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+            VkbShader::Backend::Bindings start{}; // one counter from zero, the pixel stage first
+            const auto count = [](Got got) { // a dynamic mip index (NeedsDraw): the game refuses that twin too (RecordEligibleStage)
+                (got == Got::NeedsDraw ? w_rec_refused : got == Got::NoModule ? w_rec_failed : w_rec_no_stage).fetch_add(1, std::memory_order_relaxed);
+            };
+            if (ps_entry >= 0) {
+                if (const Got got = Load(ps_st->second.pgm, ps_st->second.runtime, start, 1, rp->ps); got != Got::Ok) {
+                    count(got);
+                    return;
+                }
+                start = rp->ps.t.end;
+            }
+            if (const Got got = Load(vs_st->second.pgm, vs_st->second.runtime, start, 1, rp->vs); got != Got::Ok) {
+                count(got);
+                return;
+            }
+            // the game refuses a twin whose vertex stage reads vertex attributes, or with a resource outside the global set (checked before
+            // the modules are made). The attributes come from the fetch shader, which needs the draw: a vertex stage with a fetch shader is left out
+            if (rp->vs.t.info->has_fetch_shader) {
+                w_rec_attributes.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+            if (!Core::Vkb::Graphics::RecordEligibleStage(*rp->vs.t.info) || (ps_entry >= 0 && !Core::Vkb::Graphics::RecordEligibleStage(*rp->ps.t.info))) {
+                w_rec_refused.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+            for (Prepared* stage : {&rp->ps, &rp->vs}) {
+                if (stage == &rp->ps && ps_entry < 0) {
+                    continue;
+                }
+                if (Module(device, *stage) != Got::Ok) {
+                    w_rec_failed.fetch_add(1, std::memory_order_relaxed);
+                    return;
+                }
+            }
+            rp->ok = true;
+        });
+        return *rp;
+    };
     w_total.store(all.size(), std::memory_order_relaxed);
     Say(fmt::format("vkb pipeline warm-up: {} pipelines to make, {} of {} stages ready ({} need a draw's image)", all.size(), prepared.size(), stages.size(),
                     needs_draw_stages));
-    TlgOverlay::SetShaderBuild(0, static_cast<u32>(std::max<size_t>(all.size(), 1)));
+    // every plain pipeline first, then the twins: the first frames after loading make the plain pipeline of each draw before its twin
+    // (Compile: the twin is made at the draw's first record-mode use), so the plain ones are wanted first
+    const size_t steps = all.size() * (record ? 2 : 1);
+    TlgOverlay::SetShaderBuild(0, static_cast<u32>(std::max<size_t>(steps, 1)));
     const vk::PipelineCache cache{Cache()};
-    std::atomic<size_t> next{0};
+    std::atomic<size_t> next{0}, steps_done{0};
     const auto worker = [&] {
-        for (size_t i = next.fetch_add(1); i < all.size(); i = next.fetch_add(1)) {
-            const Converted& c = all[i];
+        for (size_t step = next.fetch_add(1); step < steps; step = next.fetch_add(1)) {
+            const bool twin_step = step >= all.size();
+            const Converted& c = all[twin_step ? step - all.size() : step];
             const auto vs = prepared.find(c.vs_entry);
             const auto ps = c.ps_entry < 0 ? prepared.end() : prepared.find(c.ps_entry);
-            if (vs == prepared.end() || (c.ps_entry >= 0 && ps == prepared.end())) {
+            const bool stages_ready = vs != prepared.end() && (c.ps_entry < 0 || ps != prepared.end());
+            if (!twin_step && !stages_ready) {
                 w_no_stage.fetch_add(1, std::memory_order_relaxed);
-            } else {
+            } else if (!twin_step) {
                 std::array<const VkbShader::Info*, VkbVulkan::Vkb::MaxShaderStages> infos{};
                 std::array<VkbShader::RuntimeInfo, VkbVulkan::Vkb::MaxShaderStages> runtimes{};
                 std::array<vk::ShaderModule, VkbVulkan::Vkb::MaxShaderStages> modules{};
@@ -661,8 +803,34 @@ void Work() {
                                                                std::span<const vk::ShaderModule>{modules}, sdata, false, c.depth_format};
                 (pipeline.Handle() ? w_built : w_failed).fetch_add(1, std::memory_order_relaxed);
             }
-            const u64 done = w_done.fetch_add(1, std::memory_order_relaxed) + 1;
-            TlgOverlay::SetShaderBuild(static_cast<u32>(done), static_cast<u32>(all.size()));
+            if (twin_step && stages_ready) { // its record-mode twin (same key; a pipeline without a stored stage is counted in its plain step)
+                const RecordPair& rp = record_pair(c.vs_entry, c.ps_entry);
+                if (rp.ok) {
+                    std::array<const VkbShader::Info*, VkbVulkan::Vkb::MaxShaderStages> infos{};
+                    std::array<VkbShader::RuntimeInfo, VkbVulkan::Vkb::MaxShaderStages> runtimes{};
+                    std::array<vk::ShaderModule, VkbVulkan::Vkb::MaxShaderStages> modules{};
+                    const u32 v = static_cast<u32>(VkbShader::SwStage::Vertex);
+                    const u32 f = static_cast<u32>(VkbShader::SwStage::Fragment);
+                    infos[v] = rp.vs.t.info.get();
+                    runtimes[v] = rp.vs.t.runtime;
+                    modules[v] = rp.vs.module;
+                    if (c.ps_entry >= 0) {
+                        infos[f] = rp.ps.t.info.get();
+                        runtimes[f] = rp.ps.t.runtime;
+                        modules[f] = rp.ps.module;
+                    }
+                    VkbVulkan::Vkb::GraphicsPipeline::SerializationSupport sdata{};
+                    const VkbVulkan::Vkb::GraphicsPipeline twin{instance, Core::Vkb::Device::Scheduler(), Core::Vkb::Device::DescHeap(), record_profile, c.key, cache,
+                                                                std::span<const VkbShader::Info*, VkbVulkan::Vkb::MaxShaderStages>{infos},
+                                                                std::span<const VkbShader::RuntimeInfo, VkbVulkan::Vkb::MaxShaderStages>{runtimes}, nullptr,
+                                                                std::span<const vk::ShaderModule>{modules}, sdata, false, c.depth_format, global_layout};
+                    (twin.Handle() ? w_rec_built : w_rec_failed).fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+            if (!twin_step) {
+                w_done.fetch_add(1, std::memory_order_relaxed);
+            }
+            TlgOverlay::SetShaderBuild(static_cast<u32>(steps_done.fetch_add(1, std::memory_order_relaxed) + 1), static_cast<u32>(steps));
         }
     };
     // a few threads: the game runs next to it (the normal renderer's warm-up also leaves cores free)
@@ -677,11 +845,28 @@ void Work() {
     for (auto& [idx, p] : prepared) {
         device.destroyShaderModule(p.module);
     }
+    u64 record_spv_bytes = 0; // what the twins' stages held until here (their program words; the info's lists are small beside them)
+    for (auto& [pair, rp] : pairs) {
+        for (Prepared* p : {&rp->vs, &rp->ps}) {
+            record_spv_bytes += p->t.spv.size() * sizeof(u32);
+            if (p->module) {
+                device.destroyShaderModule(p->module);
+            }
+        }
+    }
     TlgOverlay::SetShaderBuild(0, 0);
     const auto ms = static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
     w_ms.store(ms, std::memory_order_relaxed);
     Say(fmt::format("vkb pipeline warm-up: done in {} ms on {} threads: {} made, {} without a stored stage, {} failed", ms, threads, w_built.load(),
                     w_no_stage.load(), w_failed.load()));
+    if (record) {
+        Say(fmt::format("vkb pipeline warm-up: record-mode twins: {} made from {} stage pairs; pairs without a twin: {} a record-mode stage not stored, {} a fetch shader "
+                        "(vertex attributes), {} a resource outside the global set; {} failed (shader module or pipeline); {:.1f} MB of their stages held until the end",
+                        w_rec_built.load(), pairs.size(), w_rec_no_stage.load(), w_rec_attributes.load(), w_rec_refused.load(), w_rec_failed.load(), record_spv_bytes / 1048576.0));
+    } else {
+        Say(WarmRecordOn() ? "vkb pipeline warm-up: record-mode twins not made (the global set is off on this device)"
+                           : "vkb pipeline warm-up: record-mode twins not made (TLG_VKB_PIPELINE_WARM_RECORD=0, TLG_VKB_SHADER_LIST_RECORD=0 or TLG_VKB_RECORD=0)");
+    }
 }
 
 } // namespace
@@ -724,7 +909,9 @@ nlohmann::json Report() {
                           {"misses_no_stage_pair", s.misses_no_pair}, {"miss_fields", s.miss_fields},
                           {"own_keys", {{"in_list", s.own_list}, {"logged", s.own_logged}, {"left_out", s.own_left}}},
                           {"warm", {{"pipelines", w_total.load()}, {"done", w_done.load()}, {"made", w_built.load()}, {"no_stage", w_no_stage.load()},
-                                    {"failed", w_failed.load()}, {"ms", w_ms.load()}, {"stages_not_converted", s.stages_not_converted}}}};
+                                    {"failed", w_failed.load()}, {"ms", w_ms.load()}, {"stages_not_converted", s.stages_not_converted},
+                                    {"record", {{"on", w_rec_on.load()}, {"made", w_rec_built.load()}, {"no_stage", w_rec_no_stage.load()},
+                                                {"vertex_attributes", w_rec_attributes.load()}, {"refused", w_rec_refused.load()}, {"failed", w_rec_failed.load()}}}}}};
 }
 
 } // namespace Core::Vkb::PipelineWarm

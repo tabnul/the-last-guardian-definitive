@@ -16,6 +16,7 @@
 namespace VkbVulkan {
 class HostImport;
 }
+struct VmaAllocation_T;
 
 /// V2 of the engine-to-Vulkan backend (documents/tlg/native plan/engine-vulkan-backend.md), `TLG_VKB=1`: our Vulkan objects for the engine's objects, made when the engine makes
 /// its own and keyed by the engine's id (+0x10, never reused).
@@ -26,6 +27,9 @@ class HostImport;
 ///    its UpdateSubresource writes are copied in; the CPU never reads it but through the engine's copies into staging buffers (V0c), which are our copies (below)
 /// An object the engine deletes is destroyed three graphics submits later (the frames that may still use it).
 namespace Core::Vkb {
+namespace ShadowProxy {
+struct Proxy;
+}
 
 void TextureCreated(const NativeDevice::Object& texture);
 void ViewCreated(const NativeDevice::Object& view, const NativeDevice::Object& resource);
@@ -40,7 +44,9 @@ void ObjectsTick();
 /// Our view of engine view `view_id` for a compute dispatch, of the type the module declares (`want`: the view itself, or a second view of the same range in that type, made
 /// once, when Vulkan allows it: a cube as a 2D array, a 2D view as a one-layer array, and back); its image is moved to the general layout (the barrier recorded into `cmd`) when
 /// it is not there yet. False: no such view, or the type cannot be had (counted).
-bool ViewForCompute(u64 view_id, vk::ImageViewType want, vk::CommandBuffer cmd, vk::ImageView& out, vk::Image* image = nullptr);
+/// Shadow resolution (native_vkb_shadow_proxy.h): `native` the binding reads texels or asks the size (the recompiler's `needs_native`): a map with a bigger proxy
+/// answers with its 2048 image; else with the proxy.
+bool ViewForCompute(u64 view_id, vk::ImageViewType want, vk::CommandBuffer cmd, vk::ImageView& out, vk::Image* image, bool native);
 /// The view type an image binding of a recompiled module declares, for its T#'s host view type (`GetHostViewType`): the type `ViewForCompute` is asked for. Draws and
 /// dispatches both use it. A 1D image is declared as 2D (note 41); a cube as a 2D array of all its faces (spirv_emit_context.cpp ImageType: the module computes the layer,
 /// slice x 6 + face, itself). `TLG_VKB_CUBE_AS_ARRAY=0` (issue 34; the old way) asks for a cube view instead, which `ViewForCompute` cuts to the first cube of the range.
@@ -58,8 +64,11 @@ struct Attachment {
     u32 layers{};
     bool has_stencil{};
     vk::Image image{}; ///< V4d: for the barriers
+    ShadowProxy::Proxy* proxy{}; ///< Shadow resolution: the map has a bigger proxy (scale > 1: this attachment is the proxy; 1: the 2048 image, copied up after the pass)
+    u32 scale{1};
 };
-bool AttachmentFor(u64 view_id, vk::Format format, vk::CommandBuffer cmd, Attachment& out);
+/// `depth_only`: the depth attachment of a pass without colour targets (Shadow resolution: such a pass into a map with a proxy draws into the proxy)
+bool AttachmentFor(u64 view_id, vk::Format format, vk::CommandBuffer cmd, Attachment& out, bool depth_only = false);
 /// note 46 / issue 82: moves whenever a view or an image goes or an image's layout is set back; while it stays, an AttachmentFor answer for the same view id and format stays
 [[nodiscard]] u64 ViewEpoch();
 /// Button icons (native_vkb_xbox_pad.h): moves when the view a lookup gives for the same view id changes although the view stays (the Xbox swap switched on
@@ -80,6 +89,8 @@ void DumpImageHandle(vk::CommandBuffer cmd, vk::Image image, const std::string& 
 bool ImageFacts(vk::Image image, vk::Format& format, u32& width, u32& height, bool& depth);
 /// A view recorded into the graphics stream, destroyed once the GPU has done the submit that may use it (as views of deleted engine objects)
 void RetireView(vk::ImageView view);
+/// An image of ours outside the engine's objects (a texture pack image), destroyed with its memory as RetireView
+void RetireImage(vk::Image image, VmaAllocation_T* allocation);
 /// note 91: dump files queued and not yet written; waits (up to `timeout_ms`) until none is left
 [[nodiscard]] u64 DumpsPending();
 bool WaitDumps(u64 timeout_ms);

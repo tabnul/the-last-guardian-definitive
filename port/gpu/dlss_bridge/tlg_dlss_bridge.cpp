@@ -381,8 +381,12 @@ int32_t FgEvaluate(VkCommandBuffer command, const TlgDlssFgEvaluate* evaluate) {
     inv[2][3] = 1.0f;
     inv[3][2] = -1.0f / (near_plane * z);
     inv[3][3] = 1.0f / near_plane;
-    options.mvecScale[0] = 1.0f / float(evaluate->motion.width);
-    options.mvecScale[1] = 1.0f / float(evaluate->motion.height);
+    // #130: mvecScale converts the motion vectors to pixels of the motion image (FG guide: 1 for
+    // pixel values, width/height for normalized ones). Ours are already pixels, so 1. The old
+    // 1/size made the motion ~3840x too small: DLSS-FG then ignored it and fell back to its own
+    // optical flow, which showed as blocks that do not line up during fast pans.
+    options.mvecScale[0] = 1.0f;
+    options.mvecScale[1] = 1.0f;
     options.cameraUp[1] = 1.0f;
     options.cameraRight[0] = 1.0f;
     options.cameraFwd[2] = 1.0f;
