@@ -1383,6 +1383,7 @@ bool BindStage(u64 ctx, Stage& st, vk::CommandBuffer cmd, VkbShader::PushData& p
         const auto& desc = info.buffers[i];
         // R7 (note 56): a constant buffer the engine renamed outside the frame ring gets its bytes copied now, at the draw (a D3D11 driver's per-draw version)
         const auto copy_at_draw = [&](u64 address, u64 size) {
+            Core::TestDelay::TwinRead(0, address, size); // stage 2 census: R7 copy at the draw
             const Stream::Slice slice = Stream::HostRing(size, alignment);
             std::memcpy(slice.data, reinterpret_cast<const void*>(address), size);
             push.buf_offsets[buffer_index] = 0;
@@ -1759,10 +1760,12 @@ bool BuildRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector
                 size = Rd<u32>(object, 0x180);
                 if (address != 0 && size != 0) {
                     if (Core::Vkb::ConstantInRing(address, size, w)) {
+                        Core::TestDelay::TwinRead(3, address, size); // stage 2 census: frame-ring constants (read by the GPU in place)
                         ok = true;
                     } else if (Core::Vkb::R7NoCopy()) { // bound / bisect (TLG_VKB_R7_NO_CB_COPY=1): in place, not copied
                         ok = Core::Vkb::FindBuffer(address, size, w);
                     } else if (size <= 65536) { // R7: copied at the draw (a D3D11 driver's per-draw version)
+                        Core::TestDelay::TwinRead(1, address, size); // stage 2 census: BuildRow copy
                         const Stream::Slice slice = RowSlice(size);
                         std::memcpy(slice.data, reinterpret_cast<const void*>(address), size);
                         w.buffer = slice.buffer, w.offset = slice.offset, w.device = false;
@@ -1782,6 +1785,9 @@ bool BuildRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector
                 const u64 memory = buffer != 0 ? Rd<u64>(buffer, 0x30) : 0;
                 address = memory + offset;
                 ok = bytes != 0 && (Core::Vkb::BufferInRing(address, size, w) || (Core::Vkb::BufferOfObject(buffer, offset, size, w) && w.device));
+                if (ok) {
+                    Core::TestDelay::TwinRead(w.device ? 6 : 5, address, size); // stage 2 census: buffer view (ring / device copy of guest memory)
+                }
             }
         } else if (src.cls == Source::Class::ProgramConstant && src.size != 0) {
             address = src.address, size = src.size;
@@ -2033,6 +2039,10 @@ bool AaDrawJitter(u64 ctx, const Variant& v, const VkbVulkan::FixedState& fixed,
 }
 
 void Record(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u64 a1, u64 a2, u64 a3) {
+    Core::TestDelay::XtickTag(v.ps.info != nullptr ? v.ps.info->pgm_hash : 0); // stage 2 cross-tick probe
+    if (Core::TestDelay::TwinCensusOn()) [[unlikely]] { // stage 2 census per pass
+        Core::TestDelay::TwinPass(Rd<u64>(ctx, CtxDepthStencilView), Rd<u64>(ctx, CtxRenderTargets));
+    }
     if (Core::Vkb::FillReadersOn() || Core::Vkb::R3dTraceSize() != 0) {
         Core::Vkb::CensusTag((v.has_ps && v.ps.info ? v.ps.info->pgm_hash : 0x10000000000ull) | (v.vs.info ? u64{v.vs.info->pgm_hash} << 32 : 0)); // note 49 census: a draw, its pixel shader (debug R3d trace: vertex shader above)
     }
@@ -3034,7 +3044,11 @@ bool FastRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector<
                 return false;
             }
             Core::Vkb::BufferWindow w;
-            if (!Core::Vkb::ConstantInRing(address, size, w)) {
+            const bool in_ring = Core::Vkb::ConstantInRing(address, size, w);
+            if (in_ring) {
+                Core::TestDelay::TwinRead(3, address, size); // stage 2 census: frame-ring constants (FastRow)
+            }
+            if (!in_ring) {
                 if (size > 65536) {
                     return false;
                 }
@@ -3052,6 +3066,7 @@ bool FastRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector<
                     row[at++] = ~0u, row[at++] = ~0u, row[at++] = ~0u;
                     continue;
                 }
+                Core::TestDelay::TwinRead(2, address, size); // stage 2 census: FastRow copy
                 const Stream::Slice slice = RowSlice(size);
                 std::memcpy(slice.data, reinterpret_cast<const void*>(address), size);
                 w.buffer = slice.buffer, w.offset = slice.offset, w.device = false;
@@ -3137,6 +3152,7 @@ bool FastRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector<
             }
             if (Core::Vkb::BufferInRing(memory + offset, size, w)) { // ring data moves every submission: by arithmetic, not kept
                 ++f.ring;
+                Core::TestDelay::TwinRead(5, memory + offset, size); // stage 2 census: buffer view in the ring (FastRow)
                 if (!w.buffer || (w.offset & 3) != 0) {
                     return false;
                 }
@@ -3154,6 +3170,7 @@ bool FastRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector<
                 return false;
             }
             e = {id, object, buffer, memory, gen, epoch, w.buffer, slot, static_cast<u32>(w.offset), static_cast<u32>(size), w.offset, size, 0, true};
+            Core::TestDelay::TwinRead(6, memory + offset, size); // stage 2 census: buffer view, device copy (FastRow miss; hits are not re-read)
         }
         row[at++] = e.slot;
         row[at++] = e.offset;
@@ -3287,6 +3304,10 @@ inline void BatchCutIfFull() {
     }
 }
 bool LeanAppend(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u64 a1, u64 a2, u64 a3) {
+    Core::TestDelay::XtickTag(v.ps.info != nullptr ? v.ps.info->pgm_hash : 0); // stage 2 cross-tick probe
+    if (Core::TestDelay::TwinCensusOn()) [[unlikely]] { // stage 2 census per pass
+        Core::TestDelay::TwinPass(Rd<u64>(ctx, CtxDepthStencilView), Rd<u64>(ctx, CtxRenderTargets));
+    }
     // issue 134: with AA on, the lean path takes the job path's jitter decision (AaDrawJitter, same game order); before, AA sent every draw down the job path (DLAA
     // and FSR 3.1 condor 112 fps against 120 with AA off, the GPU half idle). The motion pass and SMAA stay on the job path (their recording-time notes).
     // TLG_VKB_AA_LEAN=0: the old rule (no lean draws with AA on)

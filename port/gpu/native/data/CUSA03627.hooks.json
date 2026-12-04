@@ -3595,6 +3595,13 @@
       "mode": "mid",
       "handler": "a18_pad_word",
       "expect": "8b8db0efffff498b"
+    },
+    {
+      "name": "ExtraFrames",
+      "ghidra": "0x1c54551",
+      "mode": "mid",
+      "handler": "extra_frames",
+      "expect": "803d20abcc040075"
     }
   ]
 }

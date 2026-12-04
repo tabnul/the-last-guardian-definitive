@@ -67,6 +67,7 @@ jobs:
           TLG_REQUIRE_TK: '1'
         run: |
           xvfb-run -a python3 -m unittest discover -s tests -p test_update_check.py -v
+          xvfb-run -a python3 -m unittest discover -s tests -p test_recomplauncher.py -v
           xvfb-run -a python3 -m unittest discover -s tests -p test_tk_launcher_builds.py -v
       - name: Clang 23 (reads the PGO profile recorded with Windows Clang 23)
         timeout-minutes: 15
@@ -146,6 +147,8 @@ jobs:
           TLG_REQUIRE_TK: '1'
         run: |
           & "${{ steps.python.outputs.python-path }}" -m unittest discover -s tests -p test_update_check.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "${{ steps.python.outputs.python-path }}" -m unittest discover -s tests -p test_recomplauncher.py -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & "${{ steps.python.outputs.python-path }}" -m unittest discover -s tests -p test_tk_launcher_builds.py -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

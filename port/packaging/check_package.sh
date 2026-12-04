@@ -13,4 +13,9 @@ if [[ -n $forbidden ]]; then
     echo "$forbidden" >&2
     exit 1
 fi
+# RecompLauncher's easy setup needs its manifest at the top of the package.
+if [[ ! -f "$dest/recomplauncher.json" ]]; then
+    echo "Package lacks recomplauncher.json at its top" >&2
+    exit 1
+fi
 echo "Package check: no game, firmware or player files."
