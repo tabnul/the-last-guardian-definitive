@@ -629,6 +629,9 @@ void Presenter::RecordFrameGeneration(Frame* frame, vk::CommandBuffer cmdbuf) {
         return;
     }
     const bool fsr = fg_mode == 2;
+    if (!Core::Vkb::Aa::On()) {
+        Core::Vkb::Aa::NoteFgWithoutAa(); // the row is on, the AA row is Off: nothing to make frames from (counted, named at the switch)
+    }
     Core::Vkb::Aa::FgInputs inputs{};
     if ((!fsr && !fg_state) || !Core::Vkb::Aa::TakeFgInputs(inputs)) {
         return; // no new game frame since the last one (menus, loading), or no AA running (TLG_VKB_AA)

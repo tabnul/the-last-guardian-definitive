@@ -30,6 +30,8 @@ struct Image {
 /// TLG_VKB_FG, read once; the menu row greyed)
 [[nodiscard]] int FgMode();
 [[nodiscard]] bool FgLiveSwitch();
+/// The in-game row decides (FgLiveSwitch and no TLG_VKB_FG set outside): the menu offers the row only then
+[[nodiscard]] bool FgFollowsMenu();
 /// F2: FgMode DLSS and the DLLs present
 [[nodiscard]] bool FgWanted();
 /// F2: FgMode FSR (AMD FSR 3 frame generation, vkb_fsr_fg.h; needs no DLSS)

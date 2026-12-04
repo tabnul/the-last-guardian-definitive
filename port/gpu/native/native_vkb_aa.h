@@ -68,6 +68,9 @@ struct FgInputs {
 bool TakeFgInputs(FgInputs& out);
 /// F2: the presenter's counts (stats aa.frame_generation): generated frames made, presented, failures
 void NoteFg(bool made, bool presented, bool failed);
+/// Issue 188: frame generation is on but no anti-aliasing runs, so it has no depth and motion to work from: one count per finished frame
+/// (stats aa.frame_generation.no_aa_frames)
+void NoteFgWithoutAa();
 
 /// Issue 42: the player's picture settings (tlg.ini) that the normal renderer applies around its AA, applied here the same way. Switch
 /// TLG_VKB_PICTURE_SETTINGS: unset or 1 = all parts, 0 = the old behaviour (none), or a list of letters = only those parts (measurement):

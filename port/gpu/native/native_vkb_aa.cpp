@@ -1371,6 +1371,11 @@ void NoteFg(bool made, bool presented, bool failed) {
     (void)failed;
 }
 
+std::atomic<u64> c_fg_no_aa{0};
+void NoteFgWithoutAa() {
+    c_fg_no_aa.fetch_add(1, std::memory_order_relaxed);
+}
+
 bool TakeFgInputs(FgInputs& out) {
     const u64 done = Core::Vkb::Stream::CompletedValue();
     std::scoped_lock lock{fg_mutex};
@@ -1444,7 +1449,7 @@ nlohmann::json Report() {
             {"picture_settings", {{"fallback_fsr3", PicturePart('f')}, {"sharpening", PicturePart('s')}, {"scene_bias", PicturePart('b')}, {"aniso", PicturePart('a')},
                                   {"rcas_passes", c_rcas_passes.load()}, {"rcas_broken", rcas_broken}, {"sharpness_env_ignored", sharpness_env_noted.load()},
                                   {"scene_bias_draws", c_scene_bias_draws.load()}}},
-            {"frame_generation", {{"made", c_fg_made.load()}, {"presented", c_fg_presented.load()}, {"failed", c_fg_failed.load()}}}};
+            {"frame_generation", {{"made", c_fg_made.load()}, {"presented", c_fg_presented.load()}, {"failed", c_fg_failed.load()}, {"no_aa_frames", c_fg_no_aa.load()}}}};
 }
 
 } // namespace Core::Vkb::Aa

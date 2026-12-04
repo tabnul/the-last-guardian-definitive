@@ -38,17 +38,33 @@ bool FgLiveSwitch() {
     return on;
 }
 
-int FgMode() {
-    // TLG_VKB_FG set outside: fixed for the session (-1: not set; with the live switch off an unset value is off, the old rule)
+namespace {
+/// TLG_VKB_FG set outside: the mode fixed for the session (-1: not set; with the live switch off an unset value is off, the old rule)
+int FixedFg() {
     static const int fixed = [] {
         const char* e = std::getenv("TLG_VKB_FG");
         if (e == nullptr || e[0] == '\0') {
             return FgLiveSwitch() ? -1 : 0;
         }
-        return std::strcmp(e, "dlss") == 0 ? 1 : std::strcmp(e, "fsr") == 0 ? 2 : 0;
+        const int mode = std::strcmp(e, "dlss") == 0 ? 1 : std::strcmp(e, "fsr") == 0 ? 2 : 0;
+        if (FgLiveSwitch()) {
+            LOG_INFO(Render_Vulkan, "vkb frame generation: TLG_VKB_FG={} fixes it for the session ({}); the in-game row is greyed", e,
+                     mode == 1 ? "DLSS" : mode == 2 ? "FSR" : "off");
+        }
+        return mode;
     }();
+    return fixed;
+}
+} // namespace
+
+bool FgFollowsMenu() {
+    return FgLiveSwitch() && FixedFg() < 0;
+}
+
+int FgMode() {
     // issue 188: the in-game row, as the game may run it now (off at a 30 FPS game rate, end credits and slow motion included), read each frame as the
     // normal renderer does (their vk_presenter.cpp RecordFrameGeneration)
+    const int fixed = FixedFg();
     return fixed >= 0 ? fixed : TlgSettings::EffectiveFrameGeneration();
 }
 
