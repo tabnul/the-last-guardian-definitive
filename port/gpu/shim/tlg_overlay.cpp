@@ -891,7 +891,7 @@ void ImageTab() {
         ImGui::EndTable();
     }
     ImGui::SeparatorText(TR("Textures"));
-    BeginTheirs(); // VKB: LOD bias, anisotropy, texture packs
+    BeginTheirs(); // VKB: LOD bias, anisotropy (texture packs: below)
     if (BeginRows("##textures")) {
         // VKB (issue 188): the backend applies both rows as the normal renderer (native_vkb_aa.cpp LookFor: the bias while its DLAA or FSR native AA
         // runs, the anisotropy rule on every sampler), so they stay usable under it; TLG_VKB_PICTURE_SETTINGS without b / a: greyed as before
@@ -933,9 +933,16 @@ void ImageTab() {
             for (int i = 0; i < int(pack_names.size()); ++i) values.push_back(i);
             return values;
         }();
+        // VKB: the backend loads packs too (native_vkb_texture_pack.cpp), so this row stays usable under it (TLG_VKB_TEXTURE_PACK=0: greyed as before)
+        static const bool backend_pack = BackendRuns() && [] {
+            const char* e = std::getenv("TLG_VKB_TEXTURE_PACK"); // the rule of Core::Vkb::TexturePack::On
+            return e == nullptr || e[0] != '0';
+        }();
+        if (backend_pack) EndTheirs();
         ChoiceRow(TR("Texture pack"), s.texture_pack, pack_labels.data(), pack_values.data(),
                   int(pack_labels.size()),
                   TR("AI-upscaled versions of the game's textures, made from your own copy of the game (ps4-texturepack-generator, docs/texture-pack.md); the game files are not changed. Switches live; textures appear as they load (a second or two)."), d.texture_pack, 0);
+        if (backend_pack) BeginTheirs();
         ImGui::EndTable();
     }
     EndTheirs();
