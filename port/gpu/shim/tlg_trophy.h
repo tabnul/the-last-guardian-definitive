@@ -36,8 +36,12 @@ void Setup(std::vector<unsigned char> trp, std::vector<unsigned char> npbind, st
 // Restored trophies (cut from the game, not in the trophy file): ids from 1000 up. They are kept in
 // the same store, but Count, UnlockFlags and NextLocked (the game's view) leave them out.
 inline constexpr int Mischief = 1000; // TROPHY_Set_on_Sleeping_Trico: 3 things on Trico asleep, 3 s
+// Our own extra trophy (not cut from the game): Trico Tricks > Foxtail play, played to the end.
+inline constexpr int Nekojarashi = 1001;
 // Returns true for a new unlock (false: already unlocked or an unknown id). Restored ids too.
 bool Unlock(int id);
+// Called after each new unlock, on the unlocking thread, outside the lock (tlg_rl_ach.cpp).
+void SetUnlockHook(void (*hook)(int id));
 void UnlockFlags(uint32_t flags[4]);
 int Count();
 int NextLocked(); // -1 = all unlocked

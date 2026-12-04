@@ -27,6 +27,7 @@
 #include "tlg_fun_points.h"
 #include "tlg_graphics.h"
 #include "tlg_perf_stats.h"
+#include "tlg_rl_ach.h"
 #include "tlg_trophy.h"
 extern "C" void runtime_restart(void); // src/probe.c: starts the launch again, ends this process
 #include "common/elf_info.h"
@@ -1801,6 +1802,9 @@ std::string TrophyName(const TlgTrophy::Entry& e) {
     if (e.id == TlgTrophy::Mischief) {
         return TR("Mischief");
     }
+    if (e.id == TlgTrophy::Nekojarashi) {
+        return TR("Nekojarashi");
+    }
     if (!e.name.empty()) {
         return e.name;
     }
@@ -1822,9 +1826,10 @@ ImVec4 TrophyGradeColor(char grade) {
 }
 
 bool TrophyToastOn() {
-    if (!TlgSettings::Get().trophy_popup) {
-        // Switched off: no pop-up or chime; drop the waiting ones so they don't all show when it
-        // is switched on again. The unlocks themselves are already saved.
+    if (!TlgSettings::Get().trophy_popup || TlgRlAch::Quiet()) {
+        // Switched off, or RecompLauncher shows its own (tlg_rl_ach.cpp): no pop-up or chime; drop the
+        // waiting ones so they don't all show when it is switched on again. The unlocks themselves
+        // are already saved.
         TlgTrophy::Entry skipped;
         while (TlgTrophy::TakeUnlockToast(skipped)) {
         }
@@ -1946,9 +1951,12 @@ void TrophyTable(const char* id, const std::vector<TlgTrophy::Entry>& list) {
             } else {
                 ImGui::TextUnformatted(name.c_str());
             }
-            const std::string detail = e.id == TlgTrophy::Mischief
-                                           ? std::string(TR("Put three things on Trico while he sleeps, and let them stay there."))
-                                           : e.detail;
+            const std::string detail =
+                e.id == TlgTrophy::Mischief
+                    ? std::string(TR("Put three things on Trico while he sleeps, and let them stay there."))
+                : e.id == TlgTrophy::Nekojarashi
+                    ? std::string(TR("Play with Trico using the foxtail toy (Trico Tricks > Foxtail play)."))
+                    : e.detail;
             if (!detail.empty() && !secret) {
                 ImGui::PushTextWrapPos(0.0f);
                 ImGui::TextDisabled("%s", detail.c_str());

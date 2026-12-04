@@ -1,0 +1,162 @@
+{
+  "format": 1,
+  "game": "the-last-guardian-definitive",
+  "source": "native",
+  "console": "ps4",
+  "versions": ">=0.18.0",
+  "achievements": [
+    {
+      "id": 1,
+      "title": "Though We Are Far Apart",
+      "description": "Play the game all the way to the end.",
+      "points": 10,
+      "type": "win"
+    },
+    {
+      "id": 2,
+      "title": "Lightning Emissary",
+      "description": "Reach the end of the game in 5 hours or less.",
+      "points": 50
+    },
+    {
+      "id": 3,
+      "title": "Fleet Emissary",
+      "description": "Reach the end of the game in 15 hours or less.",
+      "points": 25
+    },
+    {
+      "id": 4,
+      "title": "Spry Emissary",
+      "description": "Reach the end of the game in 30 hours or less.",
+      "points": 10
+    },
+    {
+      "id": 5,
+      "title": "Untouchable Emissary",
+      "description": "Reach the end of the game without a game over.",
+      "points": 50
+    },
+    {
+      "id": 6,
+      "title": "Lock, Stock, and Barrel",
+      "description": "Give Trico every single barrel.",
+      "points": 50
+    },
+    {
+      "id": 7,
+      "title": "All Talked Out",
+      "description": "Hear every hint.",
+      "points": 25
+    },
+    {
+      "id": 8,
+      "title": "Dressed for the Fest",
+      "description": "Collect all of the boy's costumes and equip them.",
+      "points": 25
+    },
+    {
+      "id": 9,
+      "title": "That Hits the Spot",
+      "description": "Hit suits of armor with 20 or more barrels or pots.",
+      "points": 10
+    },
+    {
+      "id": 10,
+      "title": "Losing Their Minds",
+      "description": "Defeat 10 or more suits of armor by removing their heads.",
+      "points": 50
+    },
+    {
+      "id": 11,
+      "title": "Get Off My Back!",
+      "description": "Cling onto a suit of armor's back for 30 seconds or longer.",
+      "points": 25
+    },
+    {
+      "id": 12,
+      "title": "Thundering Wonder",
+      "description": "Defeat 20 or more suits of armor with Trico's lightning.",
+      "points": 10
+    },
+    {
+      "id": 13,
+      "title": "Last-Minute Reprieve",
+      "description": "Have Trico defeat 20 or more suits of armor while they are carrying the boy.",
+      "points": 10
+    },
+    {
+      "id": 14,
+      "title": "Beast Friends Forever",
+      "description": "Paint Trico's entire body.",
+      "points": 25
+    },
+    {
+      "id": 15,
+      "title": "Practice Makes Perfect",
+      "description": "Have Trico catch a thrown barrel in mid-air 20 times or more.",
+      "points": 10
+    },
+    {
+      "id": 16,
+      "title": "The Call of Nature",
+      "description": "Catch Trico...in the act.",
+      "points": 50
+    },
+    {
+      "id": 17,
+      "title": "Balancing Barrels",
+      "description": "Move 10 meters or more while carrying 2 or more stacked barrels.",
+      "points": 25
+    },
+    {
+      "id": 18,
+      "title": "Keep On Running",
+      "description": "Avoid Trico for 3 minutes or longer when he goes wild in an antenna room.",
+      "points": 50
+    },
+    {
+      "id": 19,
+      "title": "Broad-Backed",
+      "description": "Land on Trico's back after being propelled upwards from a cart.",
+      "points": 10
+    },
+    {
+      "id": 20,
+      "title": "Cryptozoologist",
+      "description": "Touch all enemy beasts.",
+      "points": 10
+    },
+    {
+      "id": 21,
+      "title": "Intensive Care",
+      "description": "Remove all spears from Trico as quickly as possible.",
+      "points": 50
+    },
+    {
+      "id": 22,
+      "title": "Collar",
+      "description": "Make Trico put his head in every hole.",
+      "points": 10
+    },
+    {
+      "id": 23,
+      "title": "Lifeline",
+      "description": "Saved from falling by Trico's tail 10 or more times.",
+      "points": 25
+    },
+    {
+      "id": 1000,
+      "title": "Mischief",
+      "description": "Put three things on Trico while he sleeps, and let them stay there.",
+      "points": 10,
+      "bonus": true
+    },
+    {
+      "id": 1001,
+      "title": "Nekojarashi",
+      "description": "Play with Trico using the foxtail toy (Trico Tricks > Foxtail play).",
+      "points": 5,
+      "bonus": true
+    }
+  ]
+}

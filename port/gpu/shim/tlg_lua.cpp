@@ -1466,6 +1466,11 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
             const bool fresh = TlgTrophy::Unlock(TlgTrophy::Mischief);
             std::printf("Trophies: restored trophy Mischief %s\n", fresh ? "unlocked" : "was already unlocked");
         }
+        // Extra trophy: Trico Tricks > Foxtail play played to the end (CatLua's "ok" line).
+        if (text.starts_with("fun act tlg_foxtail_play ok")) {
+            const bool fresh = TlgTrophy::Unlock(TlgTrophy::Nekojarashi);
+            std::printf("Trophies: extra trophy Nekojarashi %s\n", fresh ? "unlocked" : "was already unlocked");
+        }
         if (text.starts_with("trust ")) {
             trust_level = std::atoi(std::string(text.substr(6)).c_str());
         }

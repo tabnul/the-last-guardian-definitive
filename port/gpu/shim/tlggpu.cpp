@@ -32,6 +32,7 @@
 #include "core/memory.h"
 #include "core/signals.h"
 #include "sdl_window.h"
+#include "tlg_rl_ach.h"
 #include "tlg_trophy.h"
 #include "video_core/renderer_vulkan/shader_recipe.h"
 #include "video_core/cache_storage.h"
@@ -545,6 +546,7 @@ extern "C" void tlggpu_trophy_setup(const void* trp, uint64_t trp_size, const vo
     TlgTrophy::Setup(t ? std::vector<unsigned char>(t, t + trp_size) : std::vector<unsigned char>{},
                      n ? std::vector<unsigned char>(n, n + npbind_size) : std::vector<unsigned char>{},
                      store ? store : "trophies.txt", language);
+    TlgRlAch::Start();
 }
 
 extern "C" int tlggpu_trophy_unlock(int id) {

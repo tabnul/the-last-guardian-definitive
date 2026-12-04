@@ -3,6 +3,7 @@
 #include "tlg_trophy.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdlib>
 #include <cstdio>
@@ -173,7 +174,12 @@ std::vector<Entry> MakeExtras() {
     e.grade = 'R';
     e.name = "Mischief";
     e.detail = "Put three things on Trico while he sleeps, and let them stay there.";
-    return {e};
+    Entry n;
+    n.id = Nekojarashi;
+    n.grade = 'R';
+    n.name = "Nekojarashi";
+    n.detail = "Play with Trico using the foxtail toy (Trico Tricks > Foxtail play).";
+    return {e, n};
 }
 std::vector<Entry> extras = MakeExtras();
 
@@ -326,16 +332,25 @@ void Setup(std::vector<unsigned char> trp, std::vector<unsigned char> npbind, st
                 store_path.c_str(), np_id.empty() ? "missing" : np_id.c_str());
 }
 
+std::atomic<void (*)(int)> unlock_hook{nullptr};
+
 bool Unlock(int id) {
-    std::scoped_lock lock{mutex};
-    Entry* e = Find(id);
-    if (!e || e->unlocked_at) return false;
-    e->unlocked_at = (int64_t)std::time(nullptr);
-    if (!store_path.empty()) SaveStore();
-    Entry toast = *e;
-    toast.icon_png.clear();
-    toasts.push_back(std::move(toast));
+    {
+        std::scoped_lock lock{mutex};
+        Entry* e = Find(id);
+        if (!e || e->unlocked_at) return false;
+        e->unlocked_at = (int64_t)std::time(nullptr);
+        if (!store_path.empty()) SaveStore();
+        Entry toast = *e;
+        toast.icon_png.clear();
+        toasts.push_back(std::move(toast));
+    }
+    if (auto hook = unlock_hook.load()) hook(id);
     return true;
+}
+
+void SetUnlockHook(void (*hook)(int id)) {
+    unlock_hook = hook;
 }
 
 void UnlockFlags(uint32_t flags[4]) {
@@ -374,6 +389,8 @@ std::vector<Entry> ListExtra() {
 std::vector<unsigned char> IconPng(int id) {
     if (id == Mischief)
         return {std::begin(TlgExtraIcons::MischiefPng), std::end(TlgExtraIcons::MischiefPng)};
+    if (id == Nekojarashi)
+        return {std::begin(TlgExtraIcons::NekojarashiPng), std::end(TlgExtraIcons::NekojarashiPng)};
     std::scoped_lock lock{mutex};
     for (const auto& e : entries)
         if (e.id == id) return e.icon_png;

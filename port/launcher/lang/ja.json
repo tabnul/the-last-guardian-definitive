@@ -1344,6 +1344,8 @@
     "Trust meter": "信頼度メーター",
     "Mischief": "いたずら",
     "Put three things on Trico while he sleeps, and let them stay there.": "トリコが眠っている間に3つの物を乗せて、そのままにしておく。",
+    "Nekojarashi": "猫じゃらし",
+    "Play with Trico using the foxtail toy (Trico Tricks > Foxtail play).": "猫じゃらしでトリコと遊ぶ（Trico Tricks > Foxtail play）。",
     "Restored (cut from the game)": "復元（ゲームからカット）",
     "Trust": "信頼",
     "Shows how much Trico trusts the boy, bottom left: always, or only while the game's pause menu is open. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset.": "トリコが少年をどれだけ信頼しているかを左下に表示します。常に表示するか、ゲームのポーズメニューを開いている間だけ表示するかを選べます。この値はゲーム自身が持ち、章ごとに上がります（1〜16）。信頼が高いほど、トリコが興奮しているときでも少年はより近くまで行けます。",
