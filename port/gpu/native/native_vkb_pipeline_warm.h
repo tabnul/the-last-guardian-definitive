@@ -65,8 +65,9 @@ struct ListKey {
 std::vector<ListKey> ReadListKeys(const Vulkan::ShaderList::List& list, std::map<std::string, u64>& left);
 
 /// The stage pairs of the list's graphics keys (the converted normal keys and the list's own keys, as NoteList reads them): each pair of list
-/// entries (vertex, pixel; -1: no pixel stage) once, sorted. The shader list build makes their record-mode stages (native_vkb_shader_recipe.cpp).
-std::vector<std::pair<s64, s64>> ListPairs(const Vulkan::ShaderList::List& list);
+/// entries (vertex, pixel; -1: no pixel stage) once, sorted, each naming entries of `list`. The shader list build makes their record-mode stages
+/// (native_vkb_shader_recipe.cpp). `left`: the keys that give no pair, by reason.
+std::vector<std::pair<s64, s64>> ListPairs(const Vulkan::ShaderList::List& list, std::map<std::string, u64>& left);
 
 /// Converts the list's keys (the shader pre-build calls it once it has read the list)
 void NoteList(const Vulkan::ShaderList::List& list);

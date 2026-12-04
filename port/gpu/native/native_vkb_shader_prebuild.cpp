@@ -60,7 +60,7 @@ struct State {
     // TLG_VKB_SHADER_LIST_RECORD: the record-mode stages of the list's stage pairs (native_vkb_shader_list.h RecordStages)
     bool record = false;
     u64 record_pairs = 0, record_done = 0, record_built = 0, record_already = 0, record_skipped = 0;
-    std::map<std::string, u64> record_reasons;
+    std::map<std::string, u64> record_reasons, record_keys_left;
     // the recipe import (native_vkb_shader_recipe.h), before the list
     std::string recipe_outcome = "not started";
     u64 recipes = 0, recipes_held = 0, recipes_cannot = 0, recipes_left_out = 0, recipes_pending = 0, recipes_repaired = 0, recipes_built = 0, recipes_already = 0,
@@ -492,10 +492,9 @@ bool RunList(const std::filesystem::path& store, const std::filesystem::path& li
     // TLG_VKB_SHADER_LIST_RECORD: a build with the record-mode stages has another marker (a store built without them builds them at the next start)
     const bool record = ShaderList::RecordStages();
     u64 record_total = 0;
+    std::map<std::string, u64> keys_left; // the list's keys that give no stage pair (counted, as the warm-up counts them)
     if (record) {
-        for (const auto& [vs, ps] : PipelineWarm::ListPairs(*list)) {
-            record_total += vs >= 0 && static_cast<size_t>(vs) < list->entries.size() && static_cast<size_t>(ps + 1) <= list->entries.size();
-        }
+        record_total = PipelineWarm::ListPairs(*list, keys_left).size();
     }
     const auto marker_line = fmt::format("{} game{}{}", list_line, game_files, record ? " record" : "");
     // repair: the marker keeps how many stage files the folder held when the build ended; fewer now means files are gone (found damaged and
@@ -523,7 +522,7 @@ bool RunList(const std::filesystem::path& store, const std::filesystem::path& li
     if (!gone && FirstLine(ShaderList::BuiltMarker(store)) == marker_line) {
         // the fixed values of that build stay in the report (the marker keeps them)
         u64 fixed_dx10_clamp = 0, fixed_depth_before_shader = 0;
-        std::map<std::string, u64> record_then;
+        std::map<std::string, u64> record_then, record_left_then, keys_left_then;
         {
             std::ifstream f{ShaderList::BuiltMarker(store)};
             std::string word;
@@ -534,7 +533,11 @@ bool RunList(const std::filesystem::path& store, const std::filesystem::path& li
                     fixed_dx10_clamp = n;
                 } else if (word == "fixed_depth_before_shader" && f >> n) {
                     fixed_depth_before_shader = n;
-                } else if (word.starts_with("record_") && word != "record_left" && f >> n) {
+                } else if ((word == "record_left" || word == "record_key_left") && f >> n) {
+                    std::string reason;
+                    std::getline(f, reason);
+                    (word == "record_left" ? record_left_then : keys_left_then)[reason.empty() ? "?" : reason.substr(1)] += n;
+                } else if (word.starts_with("record_") && f >> n) {
                     record_then[word] = n;
                 }
             }
@@ -553,6 +556,8 @@ bool RunList(const std::filesystem::path& store, const std::filesystem::path& li
             st.record_built = record_then["record_built"];
             st.record_already = record_then["record_already"];
             st.record_skipped = st.record_pairs - std::min(st.record_done, st.record_pairs);
+            st.record_reasons = std::move(record_left_then);
+            st.record_keys_left = std::move(keys_left_then);
         }
         return true;
     }
@@ -663,6 +668,9 @@ bool RunList(const std::filesystem::path& store, const std::filesystem::path& li
             for (const auto& [reason, n] : record_reasons) {
                 f << "record_left " << n << " " << reason << "\n";
             }
+            for (const auto& [reason, n] : keys_left) {
+                f << "record_key_left " << n << " " << reason << "\n";
+            }
         }
     }
     if (!complete) {
@@ -682,6 +690,9 @@ bool RunList(const std::filesystem::path& store, const std::filesystem::path& li
     if (record) {
         for (const auto& [reason, n] : record_reasons) {
             std::printf("Shader prebuild (new engine): %llu record-mode pairs not complete: %s\n", static_cast<unsigned long long>(n), reason.c_str());
+        }
+        for (const auto& [reason, n] : keys_left) {
+            std::printf("Shader prebuild (new engine): %llu list keys give no record-mode pair: %s\n", static_cast<unsigned long long>(n), reason.c_str());
         }
         std::printf("Shader prebuild (new engine): record-mode stages (TLG_VKB_SHADER_LIST_RECORD): %llu pairs, %llu complete, %llu stages built, %llu already in "
                     "the store, %llu pairs not complete\n",
@@ -716,6 +727,7 @@ bool RunList(const std::filesystem::path& store, const std::filesystem::path& li
         st.record_already = record_already;
         st.record_skipped = record_total - record_done;
         st.record_reasons = std::move(record_reasons);
+        st.record_keys_left = std::move(keys_left);
     }
     return true;
 }
@@ -852,6 +864,10 @@ nlohmann::json Report() {
     for (const auto& [reason, n] : st.record_reasons) {
         record_left[reason] = n;
     }
+    nlohmann::json keys_left = nlohmann::json::object();
+    for (const auto& [reason, n] : st.record_keys_left) {
+        keys_left[reason] = n;
+    }
     nlohmann::json recipe_left = nlohmann::json::object();
     for (const auto& [reason, n] : st.recipe_reasons) {
         recipe_left[reason] = n;
@@ -862,7 +878,7 @@ nlohmann::json Report() {
             {"files_read_after", st.rescanned}, {"running", st.running}, {"waits_given_up", st.waits_given_up},
             {"processes_without_job_object", unguarded.load()},
             {"record_mode", {{"on", st.record}, {"pairs", st.record_pairs}, {"complete", st.record_done}, {"built", st.record_built}, {"already", st.record_already},
-                             {"not_complete", st.record_skipped}, {"not_complete_by_reason", record_left}}},
+                             {"not_complete", st.record_skipped}, {"not_complete_by_reason", record_left}, {"keys_without_pair", keys_left}}},
             {"recipes", {{"outcome", st.recipe_outcome}, {"recorded", st.recipes}, {"held", st.recipes_held}, {"cannot_build", st.recipes_cannot},
                          {"left_out", st.recipes_left_out}, {"to_build", st.recipes_pending}, {"stage_file_gone", st.recipes_repaired},
                          {"built", st.recipes_built}, {"already", st.recipes_already}, {"not_built", st.recipes_skipped},
