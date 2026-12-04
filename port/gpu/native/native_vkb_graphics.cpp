@@ -27,6 +27,7 @@
 #include <chrono>
 #include <cstring>
 #include <memory>
+#include <cmath>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -1176,7 +1177,22 @@ struct LateImage {
     vk::ImageViewType type{};
     u16 slot{}; ///< index into Bound::images
     bool written{};
+    bool native{}; ///< Shadow resolution: the binding reads texels or asks the size
 };
+/// Shadow resolution (native_vkb_shadow_proxy.h): a binding that must see the 2048 image of a map with a bigger proxy (texel reads, size queries: the
+/// recompiler's `needs_native`, as the normal renderer's proxy_candidate); written images never have a proxy
+inline bool NeedsNative(const VkbShader::ImageResource& image) {
+    return image.needs_native && !image.is_written;
+}
+/// Shadow resolution: the screen-space transform and the pixel position of a pass into a proxy `scale` times bigger (the normal renderer's target_scale and
+/// scene_size)
+inline void ScalePush(VkbShader::PushData& push, u32 scale) {
+    if (scale > 1) {
+        const float k = static_cast<float>(scale);
+        push.xoffset *= k, push.xscale *= k, push.yoffset *= k, push.yscale *= k;
+        push.frag_scale = scale; // the pixel shader's FragCoord back in the game's pixels (as the normal renderer's scene_size in its shadow passes)
+    }
+}
 struct LateTarget {
     u64 view_id{};
     vk::Format format{};
@@ -1581,13 +1597,14 @@ bool BindStage(u64 ctx, Stage& st, vk::CommandBuffer cmd, VkbShader::PushData& p
                 c_skip_image.fetch_add(1, std::memory_order_relaxed);
                 return false;
             }
-            late_img->push_back({.view_id = Rd<u64>(object, 0x10), .type = st.image_types[i], .slot = static_cast<u16>(b.images.size()), .written = info.images[i].is_written});
+            late_img->push_back({.view_id = Rd<u64>(object, 0x10), .type = st.image_types[i], .slot = static_cast<u16>(b.images.size()), .written = info.images[i].is_written,
+                                 .native = NeedsNative(info.images[i])});
             b.images.push_back({{}, {}, vk::ImageLayout::eGeneral});
             continue;
         }
         vk::ImageView view{};
         vk::Image image{};
-        if (object == 0 || !Core::Vkb::ViewForCompute(Rd<u64>(object, 0x10), st.image_types[i], cmd, view, &image)) {
+        if (object == 0 || !Core::Vkb::ViewForCompute(Rd<u64>(object, 0x10), st.image_types[i], cmd, view, &image, NeedsNative(info.images[i]))) {
             c_skip_image.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
@@ -1812,7 +1829,10 @@ bool BuildRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector
     for (u32 i = 0; i < st.images.size(); ++i) {
         const Source& src = st.images[i];
         const u64 object = src.cls == Source::Class::Slot && src.kind == 1 ? SlotObject(ctx, st.index, 1, src.slot) : 0;
-        const u64 image_key = memo_serial != 0 && object != 0 ? (object * 0x9e3779b97f4a7c15ull) ^ (u64{static_cast<u32>(st.image_types[i])} << 48) ^ (u64{info.images[i].array_key} << 56) ^ 2 : 0;
+        const bool native = NeedsNative(info.images[i]);
+        const u64 image_key = memo_serial != 0 && object != 0 ? (object * 0x9e3779b97f4a7c15ull) ^ (u64{static_cast<u32>(st.image_types[i])} << 48) ^ (u64{info.images[i].array_key} << 56) ^
+                                                                    (native ? 6 : 2)
+                                                              : 0;
         if (image_key != 0) {
             if (const RowMemoEntry* e = MemoFind(image_key, memo_serial)) {
                 c_row_memo_hits.fetch_add(1, std::memory_order_relaxed);
@@ -1822,7 +1842,7 @@ bool BuildRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector
         }
         vk::ImageView view{};
         vk::Image image{};
-        if (object == 0 || !Core::Vkb::ViewForCompute(Rd<u64>(object, 0x10), st.image_types[i], vk::CommandBuffer{}, view, &image)) {
+        if (object == 0 || !Core::Vkb::ViewForCompute(Rd<u64>(object, 0x10), st.image_types[i], vk::CommandBuffer{}, view, &image, native)) {
             return false;
         }
         row[at++] = Core::Vkb::Indexed::ImageSlot(info.images[i].array_key, view);
@@ -1983,6 +2003,8 @@ struct TargetMemo {
     bool depth_has_stencil{};
     u32 width{}, height{}, layers{};
     boost::container::small_vector<Stream::Use, 9> uses;
+    Core::Vkb::ShadowProxy::Proxy* proxy{}; ///< Shadow resolution (Stream::Pass)
+    u32 scale{1};
 };
 bool TimesOn() { static const bool on = [] { const char* e = std::getenv("TLG_VKB_TIMES"); return e != nullptr && e[0] == '1'; }(); return on || (t_depth_pass && DepthCensusOn()); } // note 109 census: the cascade draws timed alone ///< note 45: these timers only with TLG_VKB_TIMES=1
 bool BatchOn();
@@ -2181,7 +2203,9 @@ void Record(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u
         pass.depth_has_stencil = t_targets.depth_has_stencil;
         attachment_uses = t_targets.uses;
         width = t_targets.width, height = t_targets.height, layers = t_targets.layers;
+        pass.proxy = t_targets.proxy, pass.scale = t_targets.scale;
     }
+    bool any_color = false; // Shadow resolution: a depth-only pass may draw into a map's bigger proxy
     for (u32 cb = 0; !late_images && !targets_reused && cb < pass.color_count; ++cb) {
         if ((v.key.mrt_mask & (1u << cb)) == 0 || v.color_formats[cb] == vk::Format::eUndefined || views[cb] == 0) {
             continue;
@@ -2210,15 +2234,17 @@ void Record(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u
         pass.colors[cb] = a.view;
         attachment_uses.push_back(Stream::ImageUse(a.image, true));
         width = std::min(width, a.extent.width), height = std::min(height, a.extent.height), layers = std::min(layers, a.layers);
+        any_color = true;
     }
     if (!late_images && !targets_reused && v.key.z_format != Core::NativeTarget::DepthTarget::ZFormat::Invalid) {
         const u64 dsv = Rd<u64>(ctx, CtxDepthStencilView);
         Core::Vkb::Attachment a;
-        if (dsv == 0 || !Core::Vkb::AttachmentFor(Rd<u64>(dsv, 0x10), vk::Format::eUndefined, cmd, a)) {
+        if (dsv == 0 || !Core::Vkb::AttachmentFor(Rd<u64>(dsv, 0x10), vk::Format::eUndefined, cmd, a, !any_color)) {
             c_skip_depth.fetch_add(1, std::memory_order_relaxed);
             return;
         }
         pass.depth = a.view;
+        pass.proxy = a.proxy, pass.scale = a.scale;
         attachment_uses.push_back(Stream::ImageUse(a.image, true));
         pass.depth_has_stencil = a.has_stencil && v.key.stencil_format != Core::NativeTarget::DepthTarget::StencilFormat::Invalid;
         width = std::min(width, a.extent.width), height = std::min(height, a.extent.height), layers = std::min(layers, a.layers);
@@ -2240,6 +2266,7 @@ void Record(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u
         t_targets.depth_has_stencil = pass.depth_has_stencil;
         t_targets.uses = attachment_uses;
         t_targets.width = width, t_targets.height = height, t_targets.layers = layers;
+        t_targets.proxy = pass.proxy, t_targets.scale = pass.scale;
     }
     phase(0);
     // the resources of both stages, pixel first (the pipeline layout's order)
@@ -2248,6 +2275,7 @@ void Record(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u
     push.xscale = fixed.transform.x_scale;
     push.yoffset = fixed.transform.y_offset;
     push.yscale = fixed.transform.y_scale;
+    ScalePush(push, pass.scale); // Shadow resolution: screen-space positions of a pass into a bigger proxy (the normal renderer's target_scale)
     Bound& b = job->b;
     Ranges& ranges = job->ranges;
     u32 buffer_index = 0;
@@ -2741,7 +2769,7 @@ bool DrawJob::ResolveLate() {
     for (const LateImage& li : late_images) {
         vk::ImageView view{};
         vk::Image image{};
-        if (!Core::Vkb::ViewForCompute(li.view_id, li.type, vk::CommandBuffer{}, view, &image)) {
+        if (!Core::Vkb::ViewForCompute(li.view_id, li.type, vk::CommandBuffer{}, view, &image, li.native)) {
             c_skip_image.fetch_add(1, std::memory_order_relaxed);
             c_late_failed.fetch_add(1, std::memory_order_relaxed);
             return false;
@@ -2790,12 +2818,25 @@ void SendDynamicState(vk::CommandBuffer cmd, const VkbVulkan::FixedState& fixed,
             viewport.y = 0.f;
             viewport.width = float(std::min<u32>(instance->GetMaxViewportWidth(), 16384));
             viewport.height = float(std::min<u32>(instance->GetMaxViewportHeight(), 16384));
-        } else if (jittered) { // F1c: the frame's sub-pixel offset, in pixels (their viewport jitter)
-            viewport.x += jitter[0];
-            viewport.y += jitter[1];
+        } else {
+            if (pass.scale > 1) { // Shadow resolution: a pass into a bigger proxy (the normal renderer's target_scale, before the jitter)
+                const float k = static_cast<float>(pass.scale);
+                viewport.x *= k, viewport.y *= k, viewport.width *= k, viewport.height *= k;
+            }
+            if (jittered) { // F1c: the frame's sub-pixel offset, in pixels (their viewport jitter)
+                viewport.x += jitter[0];
+                viewport.y += jitter[1];
+            }
         }
         viewports.push_back(viewport);
-        scissors.push_back(fixed.scissors[i]);
+        vk::Rect2D scissor = fixed.scissors[i];
+        if (pass.scale > 1) { // (rounded as the normal renderer rounds its scaled scissor)
+            const auto scaled = [k = static_cast<float>(pass.scale)](s32 x) { return static_cast<s32>(std::lround(static_cast<float>(x) * k)); };
+            const s32 x0 = scaled(scissor.offset.x), y0 = scaled(scissor.offset.y);
+            const s32 x1 = scaled(scissor.offset.x + static_cast<s32>(scissor.extent.width)), y1 = scaled(scissor.offset.y + static_cast<s32>(scissor.extent.height));
+            scissor = vk::Rect2D{{x0, y0}, {static_cast<u32>(std::max(x1 - x0, 0)), static_cast<u32>(std::max(y1 - y0, 0))}};
+        }
+        scissors.push_back(scissor);
     }
     cmd.setViewportWithCount(viewports);
     cmd.setScissorWithCount(scissors);
@@ -3190,7 +3231,7 @@ bool FastRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector<
         if (object == 0) {
             return false;
         }
-        const u32 want = static_cast<u32>(st.image_types[i]);
+        const u32 want = static_cast<u32>(st.image_types[i]) | (NeedsNative(info.images[i]) ? 0x80u : 0u); // (Shadow resolution: a texel read is another answer)
         const u32 key = info.images[i].array_key;
         const bool written = info.images[i].is_written;
         const bool by_pointer = RowByPointer();
@@ -3206,7 +3247,7 @@ bool FastRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector<
             const u64 id = Rd<u64>(object, 0x10);
             vk::ImageView view{};
             vk::Image image{};
-            if (!Core::Vkb::ViewForCompute(id, st.image_types[i], vk::CommandBuffer{}, view, &image)) {
+            if (!Core::Vkb::ViewForCompute(id, st.image_types[i], vk::CommandBuffer{}, view, &image, NeedsNative(info.images[i]))) {
                 return false;
             }
             const u32 slot = Core::Vkb::Indexed::ImageSlot(key, view);
@@ -3354,6 +3395,7 @@ bool LeanAppend(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kin
     d.push.xscale = fixed.transform.x_scale;
     d.push.yoffset = fixed.transform.y_offset;
     d.push.yscale = fixed.transform.y_scale;
+    ScalePush(d.push, t_batch->pass.scale); // Shadow resolution (the batch's pass)
     d.ps_hash = v.has_ps && v.ps.info ? v.ps.info->pgm_hash : 0ull;
     d.color_format0 = static_cast<u32>(v.color_formats[0]);
     d.instances = std::max(Rd<u32>(ctx, 0x4724), 1u);
@@ -3676,7 +3718,7 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
     t_state_cmd = static_cast<VkCommandBuffer>(cmd);
     // note 60: the dynamic state comes from the interned fixed state, the pass's depth / stencil / colour count and the write masks (the two note 41 test switches
     // aside): when all of them equal the previous draw's in this recording, nothing is sent
-    const u64 pass_key = (pass.depth ? 1ull : 0ull) | (pass.depth_has_stencil ? 2ull : 0ull) | static_cast<u64>(pass.color_count) << 2; // (the note 41 test switches need TLG_VKB_ALL_STATE=1)
+    const u64 pass_key = (pass.depth ? 1ull : 0ull) | (pass.depth_has_stencil ? 2ull : 0ull) | static_cast<u64>(pass.color_count) << 2 | static_cast<u64>(pass.scale) << 8; // (the note 41 test switches need TLG_VKB_ALL_STATE=1)
     const bool same_state = state.fixed == fixed_state && state.pass_key == pass_key && state.masks == masks && state.jittered == jittered && state.jitter == jitter;
     const bool send_state = state_once ? first_in_cmd : (!same_state || !Stream::StampsLean());
     state.fixed = fixed_state, state.pass_key = pass_key, state.masks = masks, state.jittered = jittered, state.jitter = jitter;
@@ -3789,6 +3831,9 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
 
 } // namespace
 
+bool ShadowProxyAllowed() {
+    return !LateImagesOn();
+}
 
 /// GPU-driven research census (debug, TLG_VKB_GD_CENSUS=1, every draw): (1) could the draw's shaders take resources from a GPU-written row (the record-mode rules),
 /// by the first reason they cannot; (2) what its resources are (constant buffers in the frame ring / copied at the draw, views, samplers, fixed-function vertex
@@ -4463,3 +4508,11 @@ nlohmann::json Report() {
 }
 
 } // namespace Core::Vkb::Graphics
+
+namespace Core::Vkb::ShadowProxy {
+/// A copy by the shader path bound its own pipeline and set: the recording thread's draw state cache sends everything again
+void ForgetDrawState() {
+    Graphics::t_draw_state = {};
+    Graphics::t_global_cmd = {};
+}
+} // namespace Core::Vkb::ShadowProxy

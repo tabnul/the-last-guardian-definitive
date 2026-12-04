@@ -1127,7 +1127,9 @@ void Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
         const u64 object = src.cls == Source::Class::Slot ? SlotObject(ctx, src.kind, src.slot, v.async) : 0;
         vk::ImageView view{};
         vk::Image image{};
-        if (object == 0 || !Core::Vkb::ViewForCompute(Rd<u64>(object, 0x10), v.image_types[i], cmd, view, &image)) {
+        // (Shadow resolution: a texel read or size query sees a map's 2048 image, a sampled read its bigger proxy)
+        const bool native = v.info->images[i].needs_native && !v.info->images[i].is_written;
+        if (object == 0 || !Core::Vkb::ViewForCompute(Rd<u64>(object, 0x10), v.image_types[i], cmd, view, &image, native)) {
             c_skip_image.fetch_add(1, std::memory_order_relaxed);
             return;
         }

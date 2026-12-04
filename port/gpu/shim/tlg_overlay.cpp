@@ -21,6 +21,7 @@
 #include <SDL3/SDL.h>
 #include "tlg_settings.h"
 #include "native/native_vkb.h" // VKB: Core::Vkb::On (their settings greyed under the backend)
+#include "native/native_vkb_shadow_proxy.h" // VKB: the backend's Shadow resolution switch (that row stays usable)
 #include "native/native_vkb_postfx.h" // VKB: the backend's SMAA 1x and CAS switches (those rows stay usable)
 #include "tlg_lab.h"
 #include "tlg_fun.h"
@@ -848,10 +849,13 @@ void ImageTab() {
     if (BeginRows("##enhancements")) {
         static const char* const shadow_labels[] = {TR("Game (2048)"), "4096", "8192"};
         static const int shadow_values[] = {1, 2, 4};
-        BeginTheirs(); // VKB
+        // VKB: the backend draws the shadow maps bigger the normal renderer's way (native_vkb_shadow_proxy.h), so the row stays usable under it
+        // (TLG_VKB_SHADOW_SCALE=0: greyed as before)
+        static const bool backend_shadow = BackendRuns() && Core::Vkb::ShadowProxy::SwitchOn();
+        if (!backend_shadow) BeginTheirs(); // VKB
         ChoiceRow(TR("Shadow resolution"), s.shadow_scale, shadow_labels, shadow_values, 3,
                   TR("Draws the shadow maps at 2x or 4x the game's 2048x2048 (default: Game). The main gain is much less shimmer of tree and leaf shadows, with any anti-aliasing. 8192 costs about 8 FPS and up to about 2 GB of video memory (4096 about a quarter of that). With 8 GB of video memory or less keep Game: running out causes stutter and crashes."), d.shadow_scale, 1);
-        EndTheirs();
+        if (!backend_shadow) EndTheirs();
         SliderRow(TR("Field of view"), s.fov, 50, 110, "%d°",
                   TR("Camera field of view. Default 70° is as shipped; higher shows more around the boy. Applies while the game runs (not in the paused menu)."), d.fov, 70);
         ImGui::EndTable();
@@ -1928,7 +1932,9 @@ int RestartChanges() {
     const auto& s = TlgSettings::Get();
     return (s.render_resolution != s.startup_render_resolution) + (s.engine_fps != s.startup_engine_fps) +
            (s.deferred_readback != s.startup_deferred_readback) + (s.stale_readback != s.startup_stale_readback) +
-           (s.hdr != s.startup_hdr) + (s.preset != s.startup_preset);
+           (s.hdr != s.startup_hdr) + (s.preset != s.startup_preset) +
+           // VKB: the backend draws its shadow maps at the session's Shadow resolution (native_vkb_shadow_proxy.h: made with the game's maps at start)
+           (BackendRuns() && Core::Vkb::ShadowProxy::NeedsRestart());
 }
 
 // tlg: Trophies tab and unlock pop-up (issue #60). Icons from the player's trophy file, made into
