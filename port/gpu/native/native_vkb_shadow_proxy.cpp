@@ -27,9 +27,10 @@ namespace {
 const VkbVulkan::Instance* instance = nullptr;
 
 std::atomic<u64> c_made{0}, c_made_bytes{0}, c_retired{0}, c_proxy_passes{0}, c_native_passes{0}, c_samples_proxy{0}, c_samples_native{0}, c_first_native_reads{0};
-std::atomic<u64> c_resolves{0}, c_fills{0}, c_resample_draws{0}, c_clears{0}, c_copies{0};
+std::atomic<u64> c_resolves{0}, c_fills{0}, c_resample_draws{0}, c_clears{0}, c_copies{0}, c_not_ready{0};
 std::array<std::atomic<u64>, 4> c_refused{};
 std::atomic<u32> last_scale{1};
+std::atomic<bool> scale_decided{false}; ///< Wanted() has fixed the scale of this session
 
 bool SwitchFromEnv() {
     static const bool on = [] { const char* e = std::getenv("TLG_VKB_SHADOW_SCALE"); return e == nullptr || e[0] != '0'; }();
@@ -135,10 +136,12 @@ struct Proxy {
     vk::ImageAspectFlags aspect{};
     u32 width{}, height{}, layers{}, scale{};
     bool resample{}; ///< the shader path (no blit for the format, or the test switch)
-    std::atomic<bool> native_read{false};
+    std::atomic<bool> ready{false};          ///< its first job (init) is in the stream: lookups may answer with it
+    std::atomic<bool> native_read{false};    ///< a texel reader was seen: every proxy pass ends with a resolve
+    std::atomic<bool> resolve_queued{false}; ///< the first resolve is in the stream
     std::vector<std::tuple<u64, vk::ImageViewType, vk::Format, vk::ImageView>> views; ///< (the objects module's lock held)
-    // the shader path's per-layer views and sets, made at the first copy (recording thread; one copy at a time: copies_mutex)
-    std::mutex copies_mutex;
+    // the shader path's pipeline, per-layer views and sets, made with the proxy (any failure: no proxy)
+    vk::Pipeline pipeline{};
     std::vector<vk::ImageView> proxy_layers, native_layers;
     std::vector<vk::DescriptorSet> sets_down, sets_up; ///< read the proxy / read the 2048 image
     ~Proxy() {
@@ -188,19 +191,76 @@ bool SwitchOn() {
     return SwitchFromEnv();
 }
 
-u32 Wanted() {
-    if (!SwitchFromEnv()) {
-        return 1;
-    }
+u32 SettingScale() {
     const int s = TlgSettings::Get().shadow_scale.load(std::memory_order_relaxed);
-    const u32 scale = s >= 4 ? 4u : s >= 2 ? 2u : 1u;
-    last_scale.store(scale, std::memory_order_relaxed);
+    return s >= 4 ? 4u : s >= 2 ? 2u : 1u;
+}
+
+u32 Wanted() {
+    // the setting as it is at the first shadow map: the scale of this session (a new value applies at the next start)
+    static const u32 scale = [] {
+        const u32 s = SwitchFromEnv() ? SettingScale() : 1u;
+        last_scale.store(s, std::memory_order_relaxed);
+        scale_decided.store(true, std::memory_order_release);
+        return s;
+    }();
     return scale;
+}
+
+bool NeedsRestart() {
+    return SwitchFromEnv() && scale_decided.load(std::memory_order_acquire) && SettingScale() != last_scale.load(std::memory_order_relaxed);
 }
 
 bool Eligible(bool is_depth, bool is_2d, u32 width, u32 height, u32 mips, u32 layers, u32 samples) {
     return is_depth && is_2d && width == 2048 && height == 2048 && layers <= 8 && mips == 1 && samples == 1;
 }
+
+namespace {
+/// The shader path's pipeline, per-layer views and descriptor sets of `p` (made with the proxy, not while recording); false: any step failed (logged by the caller)
+bool PrepareResample(Proxy& p) {
+    std::scoped_lock lock{pipe_mutex};
+    if (!PipeBase() || !(p.pipeline = PipelineFor(p.format))) {
+        return false;
+    }
+    const vk::Device device = instance->GetDevice();
+    for (u32 l = 0; l < p.layers; ++l) {
+        const vk::ImageSubresourceRange r{vk::ImageAspectFlagBits::eDepth, 0, 1, l, 1};
+        const auto [ra, a] = device.createImageView({.image = p.image, .viewType = vk::ImageViewType::e2D, .format = p.format, .subresourceRange = r});
+        const auto [rb, b] = device.createImageView({.image = p.native, .viewType = vk::ImageViewType::e2D, .format = p.format, .subresourceRange = r});
+        if (ra == vk::Result::eSuccess) {
+            p.proxy_layers.push_back(a);
+        }
+        if (rb == vk::Result::eSuccess) {
+            p.native_layers.push_back(b);
+        }
+        if (ra != vk::Result::eSuccess || rb != vk::Result::eSuccess) {
+            return false;
+        }
+    }
+    std::vector<vk::DescriptorSetLayout> layouts(p.layers, set_layout);
+    const vk::DescriptorSetAllocateInfo alloc{.descriptorPool = pool, .descriptorSetCount = p.layers, .pSetLayouts = layouts.data()};
+    auto down = device.allocateDescriptorSets(alloc);
+    if (down.result != vk::Result::eSuccess) {
+        return false;
+    }
+    p.sets_down = std::move(down.value);
+    auto up = device.allocateDescriptorSets(alloc);
+    if (up.result != vk::Result::eSuccess) {
+        return false;
+    }
+    p.sets_up = std::move(up.value);
+    for (u32 l = 0; l < p.layers; ++l) {
+        const vk::DescriptorImageInfo from_proxy{.imageView = p.proxy_layers[l], .imageLayout = vk::ImageLayout::eGeneral};
+        const vk::DescriptorImageInfo from_native{.imageView = p.native_layers[l], .imageLayout = vk::ImageLayout::eGeneral};
+        const std::array writes{vk::WriteDescriptorSet{.dstSet = p.sets_down[l], .dstBinding = 0, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eSampledImage,
+                                                       .pImageInfo = &from_proxy},
+                                vk::WriteDescriptorSet{.dstSet = p.sets_up[l], .dstBinding = 0, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eSampledImage,
+                                                       .pImageInfo = &from_native}};
+        device.updateDescriptorSets(writes, {});
+    }
+    return true;
+}
+} // namespace
 
 std::shared_ptr<Proxy> Make(vk::Image native, vk::Format format, bool has_stencil, u32 width, u32 height, u32 layers, u32 scale) {
     if (instance == nullptr || scale < 2) {
@@ -249,6 +309,14 @@ std::shared_ptr<Proxy> Make(vk::Image native, vk::Format format, bool has_stenci
         return nullptr;
     }
     p->image = vk::Image{raw};
+    if (p->resample && !PrepareResample(*p)) {
+        static std::atomic<u32> logged_rs{0};
+        if (logged_rs.fetch_add(1) < 4) {
+            LOG_WARNING(Render_Vulkan, "vkb shadow resolution: the shader copy for {} could not be set up: that shadow map stays at {}x{}", vk::to_string(format), width, height);
+        }
+        CountRefused(2);
+        return nullptr; // (~Proxy frees what was made)
+    }
     c_made.fetch_add(1, std::memory_order_relaxed);
     c_made_bytes.fetch_add(info.size, std::memory_order_relaxed);
     static std::atomic<u32> logged{0};
@@ -286,15 +354,22 @@ vk::ImageView View(Proxy& p, u64 key, vk::ImageViewType type, vk::Format format,
 }
 
 bool NoteNativeRead(Proxy& p) {
-    if (p.native_read.load(std::memory_order_acquire)) {
-        return false;
-    }
-    bool expected = false;
-    if (p.native_read.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+    if (!p.native_read.exchange(true, std::memory_order_acq_rel)) {
         c_first_native_reads.fetch_add(1, std::memory_order_relaxed);
-        return true;
     }
-    return false;
+    return !p.resolve_queued.load(std::memory_order_acquire); // until one resolve is in the stream, each thread that gets here queues one
+}
+void MarkResolveQueued(Proxy& p) {
+    p.resolve_queued.store(true, std::memory_order_release);
+}
+bool Ready(const Proxy& p) {
+    return p.ready.load(std::memory_order_acquire);
+}
+void MarkReady(Proxy& p) {
+    p.ready.store(true, std::memory_order_release);
+}
+void CountNotReady() {
+    c_not_ready.fetch_add(1, std::memory_order_relaxed);
 }
 bool NativeRead(const Proxy& p) {
     return p.native_read.load(std::memory_order_acquire);
@@ -317,39 +392,7 @@ void Copy(vk::CommandBuffer cmd, Proxy& p, bool down) {
         return;
     }
     // the shader path: per layer, a full-screen triangle writes each target texel's depth from the nearest source texel
-    vk::Pipeline pipeline{};
-    {
-        std::scoped_lock lock{pipe_mutex};
-        if (PipeBase()) {
-            pipeline = PipelineFor(p.format);
-        }
-    }
-    if (!pipeline) {
-        CountRefused(2);
-        return;
-    }
-    const vk::Device device = instance->GetDevice();
-    std::scoped_lock lock{p.copies_mutex};
-    if (p.proxy_layers.empty()) {
-        for (u32 l = 0; l < p.layers; ++l) {
-            const vk::ImageSubresourceRange r{vk::ImageAspectFlagBits::eDepth, 0, 1, l, 1};
-            p.proxy_layers.push_back(device.createImageView({.image = p.image, .viewType = vk::ImageViewType::e2D, .format = p.format, .subresourceRange = r}).value);
-            p.native_layers.push_back(device.createImageView({.image = p.native, .viewType = vk::ImageViewType::e2D, .format = p.format, .subresourceRange = r}).value);
-        }
-        std::scoped_lock pl{pipe_mutex};
-        std::vector<vk::DescriptorSetLayout> layouts(p.layers, set_layout);
-        p.sets_down = device.allocateDescriptorSets({.descriptorPool = pool, .descriptorSetCount = p.layers, .pSetLayouts = layouts.data()}).value;
-        p.sets_up = device.allocateDescriptorSets({.descriptorPool = pool, .descriptorSetCount = p.layers, .pSetLayouts = layouts.data()}).value;
-        for (u32 l = 0; l < p.layers; ++l) {
-            const vk::DescriptorImageInfo from_proxy{.imageView = p.proxy_layers[l], .imageLayout = vk::ImageLayout::eGeneral};
-            const vk::DescriptorImageInfo from_native{.imageView = p.native_layers[l], .imageLayout = vk::ImageLayout::eGeneral};
-            const std::array writes{vk::WriteDescriptorSet{.dstSet = p.sets_down[l], .dstBinding = 0, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eSampledImage,
-                                                           .pImageInfo = &from_proxy},
-                                    vk::WriteDescriptorSet{.dstSet = p.sets_up[l], .dstBinding = 0, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eSampledImage,
-                                                           .pImageInfo = &from_native}};
-            device.updateDescriptorSets(writes, {});
-        }
-    }
+    const vk::Pipeline pipeline = p.pipeline;
     const u32 w = down ? p.width : p.width * p.scale, h = down ? p.height : p.height * p.scale;
     for (u32 l = 0; l < p.layers; ++l) {
         const vk::RenderingAttachmentInfo depth{.imageView = down ? p.native_layers[l] : p.proxy_layers[l],
@@ -440,7 +483,7 @@ nlohmann::json Report() {
             {"formats", formats},
             {"proxies_made", c_made.load()},
             {"proxy_bytes", c_made_bytes.load()},
-            {"proxies_retired", c_retired.load()},
+            {"proxies_destroyed_with_their_map", c_retired.load()},
             {"proxy_passes", c_proxy_passes.load()},
             {"native_passes_of_scaled_maps", c_native_passes.load()},
             {"samples_proxy", c_samples_proxy.load()},
@@ -451,10 +494,12 @@ nlohmann::json Report() {
             {"resample_draws", c_resample_draws.load()},
             {"clears_both", c_clears.load()},
             {"copies", c_copies.load()},
+            {"uses_before_ready", c_not_ready.load()},
+            {"needs_restart", NeedsRestart()},
             {"refused_late_images_mode", c_refused[0].load()},
             {"refused_image_failed", c_refused[1].load()},
             {"refused_no_copy_path", c_refused[2].load()},
-            {"refused_copy_scale_mismatch", c_refused[3].load()}};
+            {"refused_view_failed", c_refused[3].load()}};
 }
 
 } // namespace Core::Vkb::ShadowProxy

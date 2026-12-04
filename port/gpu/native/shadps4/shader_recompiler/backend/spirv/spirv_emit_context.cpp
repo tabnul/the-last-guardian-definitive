@@ -799,8 +799,9 @@ void EmitContext::DefineOutputs() {
 
 void EmitContext::DefinePushDataBlock() {
     // Create push constants block for instance steps rates
-    const Id struct_type{
-        Name(TypeStruct(F32[1], F32[1], F32[1], F32[1], U32[4], U32[4], U32[2], U32[1], U32[1]), "AuxData")};
+    const Id struct_type{Name(PushData::FragScaleEmitted() ? TypeStruct(F32[1], F32[1], F32[1], F32[1], U32[4], U32[4], U32[2], U32[1], U32[1])
+                                                           : TypeStruct(F32[1], F32[1], F32[1], F32[1], U32[4], U32[4], U32[2], U32[1]),
+                              "AuxData")};
     Decorate(struct_type, spv::Decoration::Block);
     MemberName(struct_type, PushData::XOffsetIndex, "xoffset");
     MemberName(struct_type, PushData::YOffsetIndex, "yoffset");
@@ -818,8 +819,10 @@ void EmitContext::DefinePushDataBlock() {
     MemberDecorate(struct_type, PushData::BufOffsetIndex + 2, spv::Decoration::Offset, 48U);
     MemberName(struct_type, PushData::RowBaseIndex, "row_base");
     MemberDecorate(struct_type, PushData::RowBaseIndex, spv::Decoration::Offset, 80U);
-    MemberName(struct_type, PushData::FragScaleIndex, "frag_scale");
-    MemberDecorate(struct_type, PushData::FragScaleIndex, spv::Decoration::Offset, static_cast<u32>(offsetof(PushData, frag_scale)));
+    if (PushData::FragScaleEmitted()) {
+        MemberName(struct_type, PushData::FragScaleIndex, "frag_scale");
+        MemberDecorate(struct_type, PushData::FragScaleIndex, spv::Decoration::Offset, static_cast<u32>(offsetof(PushData, frag_scale)));
+    }
     push_data_block = DefineVar(struct_type, spv::StorageClass::PushConstant);
     Name(push_data_block, "push_data");
     interfaces.push_back(push_data_block);

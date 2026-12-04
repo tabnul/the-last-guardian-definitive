@@ -27,8 +27,11 @@ namespace Core::Vkb::ShadowProxy {
 struct Proxy;
 
 void Init(const VkbVulkan::Instance& instance);
-/// The scale the setting asks for now (1, 2 or 4); 1 with the switch off
+/// The scale of this session (1, 2 or 4): the setting as it is when the game makes its first shadow map; 1 with the switch off. Proxies are made only
+/// with their maps, so a new setting applies at the next start (the menu counts it among the changes for "Apply and restart": NeedsRestart)
 [[nodiscard]] u32 Wanted();
+/// The setting differs from the scale of this session
+[[nodiscard]] bool NeedsRestart();
 /// Whether the switch lets the setting through (the menu row is usable)
 [[nodiscard]] bool SwitchOn();
 /// The normal renderer's rule (SceneTargets::Upscale): a map that may get a proxy (any scale)
@@ -39,10 +42,15 @@ void Init(const VkbVulkan::Instance& instance);
 [[nodiscard]] u32 ScaleOf(const Proxy& p);
 /// A view of the proxy with the range and type of one of the game's views (`key` names it: the engine view id and the kind of use), made once
 [[nodiscard]] vk::ImageView View(Proxy& p, u64 key, vk::ImageViewType type, vk::Format format, const vk::ComponentMapping& components, const vk::ImageSubresourceRange& range);
-/// A shader reads the 2048 image of a map with a proxy: true the first time (the caller puts one resolve job into the stream in front of that draw; from then on
-/// every proxy pass of the map ends with a resolve)
+/// A shader (or a pass with colour targets) uses the 2048 image of a map with a proxy. True while no resolve is in the stream yet: the caller queues one in
+/// front of that use (and calls MarkResolveQueued after); from then on every proxy pass of the map ends with a resolve
 bool NoteNativeRead(Proxy& p);
+void MarkResolveQueued(Proxy& p);
 [[nodiscard]] bool NativeRead(const Proxy& p);
+/// The proxy's first job (init) is in the stream (MarkReady, by the thread that queued it); before that, lookups answer with the 2048 image (counted)
+[[nodiscard]] bool Ready(const Proxy& p);
+void MarkReady(Proxy& p);
+void CountNotReady();
 
 /// Recording (outside a render pass). Each orders itself against all earlier and later work (full barriers: these run a few times a frame).
 void RecordInit(vk::CommandBuffer cmd, Proxy& p);    ///< a new proxy: to the general layout, then filled from the 2048 image
@@ -56,10 +64,10 @@ void PassEnded(vk::CommandBuffer cmd, Proxy* p, bool proxy_pass);
 void CountProxyPass();
 void CountNativePass();
 void CountSample(bool native);
-void CountRefused(u32 reason); ///< 0 late-images mode, 1 image failed, 2 no blit and no shader path, 3 copy between scaled and unscaled
+void CountRefused(u32 reason); ///< 0 late-images mode, 1 image failed, 2 no blit and no shader path, 3 a view of the proxy failed (the 2048 image used)
 void CountClear();
 void CountCopy();
-void CountRetired();
+void CountRetired(); ///< a proxy destroyed with its map
 nlohmann::json Report();
 
 } // namespace Core::Vkb::ShadowProxy
