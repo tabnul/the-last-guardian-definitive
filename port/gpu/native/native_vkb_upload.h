@@ -52,8 +52,9 @@ bool PictureContents(vk::Image image, std::span<const u8> data, std::span<const 
 
 /// Submits the recorded batch (graphics submit) and frees what finished batches used
 void Submit();
-/// note 66: an image whose contents can come through this batch (a colour texture that is not a render target) gets its one layout, GENERAL, here: in order with its uploads
-void InitLayout(vk::Image image);
+/// note 66: an image whose contents can come through this batch (a colour texture that is not a render target) gets its one layout, GENERAL, here: in order with its uploads;
+/// `zero`: then it is cleared to zeros (issue 227: an image made without contents starts as zeros; used before the frame stream is ready)
+void InitLayout(vk::Image image, bool zero);
 
 [[nodiscard]] nlohmann::json Report();
 
