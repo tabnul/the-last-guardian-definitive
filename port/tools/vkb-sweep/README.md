@@ -231,7 +231,7 @@ back in the picture check. Switch: remove `moving` from an entry's CAUSES (2-pho
 
 ## Total memory (issue 45, Steam Deck check)
 
-The Steam Deck has one memory pool for the CPU and the GPU, so a take's memory is counted as one total: the highest GTT +
+The Steam Deck has one memory pool for the CPU and the GPU, so a take's memory is counted as one total: the highest one-second sum of GTT +
 VRAM + RAM behind the game's memory file + anonymous RAM over the take (method: issue 45 entry of `docs/vkb-decisions.md` on the `vkb` branch).
 `memsample.sh OUT [PID]` samples it once a second while the game runs (start it next to `shot.py`, with the shot.py PID);
 `python3 -I memtable.py ROOT [--answer-key DIR]` makes the per-scene table from arm folders `normal`, `before`, `after`

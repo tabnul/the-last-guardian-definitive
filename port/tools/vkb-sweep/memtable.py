@@ -3,8 +3,8 @@
   python3 -I memtable.py ROOT [--answer-key DIR]
 ROOT holds scenes.txt (lines "STAGE SCENE") and arm folders (normal, before, after, normal-after; missing ones are left
 out), each with STAGE__SCENE/mem-vkbV.txt (memsample.sh) and the shot.py take vkbV_take1.log/.png/.stats.json (V is 0 for
-the normal renderer, 1 for the new engine). Total = the highest GTT + VRAM + RAM behind the game's memory file +
-anonymous RAM over the take (GiB). Prints a markdown table per scene: total per arm, the gap (new engine after minus normal
+the normal renderer, 1 for the new engine). Total = the highest one-second sum of GTT + VRAM + RAM behind the game's
+memory file + anonymous RAM over the take (GiB); a scene is judged only when both takes gave a picture without a fault. Prints a markdown table per scene: total per arm, the gap (new engine after minus normal
 renderer), and with --answer-key the picture share >16 against the answer key and its own take-to-take share; also
 counters and FPS. Writes ROOT/table.json."""
 import json, os, re, subprocess, sys
@@ -29,6 +29,7 @@ for l in (open(os.path.join(AK, "noise.tsv")) if AK and os.path.exists(os.path.j
 
 def mem(path):
     peak = {"gtt": 0, "vram": 0, "memfd": 0, "anon": 0}
+    best = 0  # the highest total of one sample (not the sum of the parts' separate peaks)
     n = 0
     try:
         for l in open(path):
@@ -40,12 +41,13 @@ def mem(path):
             peak["gtt"] = max(peak["gtt"], int(w[5]))
             peak["vram"] = max(peak["vram"], int(w[6]))
             peak["memfd"] = max(peak["memfd"], int(w[7]))
+            best = max(best, int(w[3]) + int(w[5]) + int(w[6]) + int(w[7]))
     except OSError:
         return None
     if n < 10:
         return None
     peak = {k: v / 1024 for k, v in peak.items()}
-    peak["total"] = sum(peak.values())
+    peak["total"] = best / 1024
     peak["samples"] = n
     return peak
 
@@ -65,7 +67,7 @@ def counters(path):
     except (OSError, ValueError):
         return None
     o = d.get("vkb_objects", {})
-    g = o.get("gpu_pool", {})
+    g = o.get("gpu_pool") or {}
     sk = lambda t: sum(v for v in t.values() if isinstance(v, (int, float)) and not isinstance(v, bool)) if isinstance(t, dict) else 0
     return {"pool_mb": g.get("mb"), "refused": g.get("gpu_access_refused"), "outside": g.get("lookups_outside_the_parts"),
             "skipped": sk(d.get("vkb", {}).get("graphics", {}).get("skipped", {})) + sk(d.get("vkb", {}).get("compute", {}).get("skipped", {})),
@@ -86,7 +88,9 @@ def fps(path):
 
 rows = []
 for line in open(os.path.join(ROOT, "scenes.txt")):
-    st, sc = line.split()
+    if not line.split():
+        continue
+    st, sc = line.split()[:2]
     key = f"{st}__{sc}"
     row = {"scene": sc, "key": key, "log_only": key in logonly, "noise_gt16": noise.get(key)}
     for arm, v in ARMS:
@@ -116,6 +120,10 @@ for r in rows:
     tot = {a: (r.get(a) or {}).get("mem") for a, _ in ARMS}
     t = {a: (m or {}).get("total") for a, m in tot.items()}
     gap = None if t["after"] is None or t["normal"] is None else t["after"] - t["normal"]
+    # a take without a picture or with a fault is not judged: a game that ended early can look small
+    took = all((r.get(a) or {}).get("picture") and not (r.get(a) or {}).get("faults") for a in ("normal", "after"))
+    if not took:
+        gap = None
     ok = gap is not None and gap <= 0
     fit += ok
     missing += gap is None
@@ -125,4 +133,4 @@ for r in rows:
     name = r["scene"] + (" (log only)" if r["log_only"] else "")
     print(f"| {name} | {f(t['normal'])} | {f(t['before'])} | {f(t['after'])} | {'-' if gap is None else f'{gap:+.2f}'} | {'missing' if gap is None else 'yes' if ok else 'no'} | "
           f"{f(pa)}% ({f(pb)}%) | {r['noise_gt16'] or '-'}% | {f(fb[0]) if fb else '-'} / {f(fa[0]) if fa else '-'} | {eb} / {ea} |")
-print(f"\nfits: {fit} of {len(rows)}" + (f" ({missing} without a measurement on one side: not judged)" if missing else ""))
+print(f"\nfits: {fit} of {len(rows)}" + (f" ({missing} without a measurement or a good take on one side: not judged)" if missing else ""))
