@@ -3,6 +3,7 @@
 #include "tlg_overlay.h"
 #include "tlg_png.h"
 #include "tlg_settings.h"
+#include "tlg_keycaps.h"
 #include "tlg_copy.h"
 #ifndef _WIN32
 #include <sys/resource.h>
@@ -439,6 +440,17 @@ extern "C" void tlggpu_overlay_notice(const char* text, float seconds) {
 extern "C" void tlggpu_pad_kind(int xbox) {
     TlgSettings::Get().pad_is_xbox = xbox != 0;
     std::printf("Button icons: controller in use is %s\n", xbox ? "Xbox" : "PlayStation");
+}
+
+// Keyboard/mouse or controller used last (runtime_pad.c), for Button icons: Automatic (issue #136).
+extern "C" void tlggpu_input_device(int kbm) {
+    TlgSettings::Get().input_kbm = kbm != 0;
+    std::printf("Button icons: input in use is %s\n", kbm ? "keyboard and mouse" : "the controller");
+}
+
+// The remaps as the hint pictures need them (runtime_pad.c report_button_maps).
+extern "C" void tlggpu_button_maps(const char* keys, const char* pad) {
+    TlgKeycaps::SetMaps(keys ? keys : "", pad ? pad : "");
 }
 
 extern "C" void tlggpu_pad_game_buttons(uint32_t buttons) {

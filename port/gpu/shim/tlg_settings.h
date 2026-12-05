@@ -193,8 +193,8 @@ struct Values {
     /// length, 0..500, written into his FurTypes through Lua (tlg_lua.cpp Fur). 100 = as shipped.
     std::atomic<int> trico_fur{100};
     /// Button icons in the game's hints (issue #61; tlg.ini button_icons, env TLG_BUTTON_ICONS wins):
-    /// 0 = automatic (follows the controller used last), 1 = PlayStation (the game's own), 2 = Xbox.
-    /// See XboxIcons().
+    /// 0 = automatic (follows the controller, keyboard or mouse used last), 1 = PlayStation (the
+    /// game's own), 2 = Xbox, 3 = keyboard and mouse (issue #136). See IconMode().
     std::atomic<int> button_icons{0};
     /// Hide the game's button hints (issue #84; tlg.ini hide_hints, env TLG_HIDE_HINTS wins): the
     /// hint boxes are never shown, the game's tutorial logic runs on (tlg_lua.cpp HideHints). Live.
@@ -204,11 +204,20 @@ struct Values {
     std::atomic<bool> trophy_popup{false};
     /// Not a setting: the controller used last is an Xbox-style one (runtime_pad.c, tlggpu_pad_kind).
     std::atomic<bool> pad_is_xbox{false};
-    /// The hints show an Xbox pad: picture swapped in vk_texture_pack.cpp, glow moved in tlg_lua.cpp.
-    bool XboxIcons() const {
+    /// Not a setting: the keyboard or mouse was used last, not a controller (runtime_pad.c,
+    /// tlggpu_input_device).
+    std::atomic<bool> input_kbm{false};
+    /// What the hints show: 0 = PlayStation pad, 1 = Xbox pad, 2 = keyboard and mouse.
+    int IconMode() const {
         const int icons = button_icons.load();
-        return icons == 2 || (icons == 0 && pad_is_xbox.load());
+        if (icons == 1 || icons == 2) return icons - 1;
+        if (icons == 3) return 2;
+        return input_kbm.load() ? 2 : pad_is_xbox.load() ? 1 : 0;
     }
+    /// The hints show an Xbox pad: picture swapped in vk_texture_pack.cpp, glow moved in tlg_lua.cpp.
+    bool XboxIcons() const { return IconMode() == 1; }
+    /// The hints show keys and the mouse (issue #136): tlg_keycaps.cpp draws the pictures.
+    bool KeyboardIcons() const { return IconMode() == 2; }
     /// Trico's moves bar (Trico Tricks tab and the F12 bar, in game only): the favourite moves
     /// (tlg.ini trico_favourites, control command names, comma separated, at most 16; the menu
     /// thread only) and the last group shown (trico_bar_group: 0 = favourites, then the groups).

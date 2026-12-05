@@ -268,7 +268,7 @@ void Set(Values& v, const std::string& key, const std::string& value) {
     } else if (key == "trico_helmet") {
         v.trico_helmet = i >= 1 && i <= 4 ? i : 0;
     } else if (key == "button_icons") {
-        v.button_icons = value == "playstation" ? 1 : value == "xbox" ? 2 : i == 1 || i == 2 ? i : 0;
+        v.button_icons = value == "playstation" ? 1 : value == "xbox" ? 2 : value == "keyboard" ? 3 : i >= 1 && i <= 3 ? i : 0;
     } else if (key == "hide_hints") {
         v.hide_hints = i != 0;
     } else if (key == "trophy_popup") {

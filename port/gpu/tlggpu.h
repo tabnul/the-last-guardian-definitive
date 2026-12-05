@@ -73,6 +73,12 @@ int tlggpu_overlay_captures_input(void);
 /* The buttons the game reads now (PS4 pad bits: controller, keyboard and mouse after the
  * remaps), after every pad read. Photo mode takes its buttons from here. */
 void tlggpu_pad_kind(int xbox);
+/* Button icons (issue #136): 1 = the keyboard or mouse was used last, 0 = a controller. */
+void tlggpu_input_device(int kbm);
+/* The key and pad remaps for the hint pictures: keys "Hint	source	..
+", pad "Hint	Place
+". */
+void tlggpu_button_maps(const char *keys, const char *pad);
 void tlggpu_pad_game_buttons(uint32_t buttons);
 /* Photo mode: the sticks as the game would get them (0..255). 1 = the photo camera takes the
  * pad (world running, sticks on the camera): the game gets centered sticks and no buttons. */

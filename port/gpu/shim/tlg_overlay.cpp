@@ -1081,10 +1081,10 @@ void ControlsTab() {
     }
     ImGui::SeparatorText(TR("Controller"));
     if (BeginRows("##padicons")) {
-        static const char* const icon_labels[] = {TR("Automatic"), "PlayStation", "Xbox"};
-        static const int icon_values[] = {0, 1, 2};
-        ChoiceRow(TR("Button icons"), s.button_icons, icon_labels, icon_values, 3,
-                  TR("The controller drawn in the game's button hints. Automatic follows the controller used last."),
+        static const char* const icon_labels[] = {TR("Automatic"), "PlayStation", "Xbox", TR("Keyboard and mouse")};
+        static const int icon_values[] = {0, 1, 2, 3};
+        ChoiceRow(TR("Button icons"), s.button_icons, icon_labels, icon_values, 4,
+                  TR("The buttons drawn in the game's hints. Automatic follows what was used last: a controller, or the keyboard and mouse."),
                   0);
         CheckRow(TR("Hide button hints"), s.hide_hints,
                  TR("The game's button hint boxes are never shown. The tutorial still runs in the background, so nothing is skipped."),
