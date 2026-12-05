@@ -12,7 +12,7 @@
 !port/tests/data/red_zone_image.bin
 !port/tests/data/red_zone_table.bin
 
-# Ferramentas de terceiros (Ghidra, JDK, GhidraOrbis): instaladas localmente
+# Third-party tools (Ghidra, JDK, GhidraOrbis): installed locally
 /tools/
 
 # Raw decompiler output (code derived from the game) and REA/Ghidra caches
@@ -22,7 +22,7 @@ analysis/*.c
 *.gpr
 *.rep/
 
-# Outros
+# Other
 __pycache__/
 *.pyc
 .DS_Store

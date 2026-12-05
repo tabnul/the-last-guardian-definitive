@@ -213,7 +213,7 @@ void ReadNames() {
     key_state = 0;
     for (auto& e : entries) { e.name.clear(); e.detail.clear(); e.grade = 0; e.hidden = false; }
     unsigned char key[16];
-    const std::string& hex = TlgSettings::Get().trophy_key;
+    const std::string hex = TlgSettings::Get().trophy_key.Get();
     if (hex.empty()) return;
     if (!ParseKey(hex, key) || np_id.empty()) { key_state = -1; return; }
     const auto files = TrpEntries(trp_file);

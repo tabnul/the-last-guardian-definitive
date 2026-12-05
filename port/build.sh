@@ -7,6 +7,17 @@ mkdir -p out
 # TLG_PGO (Clang): generate = instrumented build in out/gpu-pgogen, copied to
 # out/tlg-probe-pgogen.exe (play it, then TLG_PGO=merge); merge = pgo/*.profraw into
 # pgo/tlggpu.profdata; use, off. Default: use when pgo/tlggpu.profdata exists.
+# --test also builds and runs the CMake tests (out/gpu, ctest). TLG_TEST_NO_GPU=1 skips the ones
+# that need a GPU and a Vulkan driver (CI machines have neither).
+run_cmake_tests() {
+    if ! ninja -C out/gpu tlg-tests > out/tests-build.log 2>&1; then
+        grep -v '^\[' out/tests-build.log | tail -40 >&2
+        echo 'Test build failed (full log: out/tests-build.log)' >&2; exit 1
+    fi
+    local args=(--test-dir out/gpu --output-on-failure -j "$(nproc)")
+    if [[ -n ${TLG_TEST_NO_GPU:-} ]]; then args+=(-LE gpu); fi
+    ctest "${args[@]}"
+}
 case $(uname -s) in
 MINGW*|MSYS*)
     # shellcheck source=msys2-env.sh
@@ -56,6 +67,7 @@ MINGW*|MSYS*)
     fi
     cp out/gpu/tlg-probe.exe out/gpu/tlg-gpu-capabilities.exe out/gpu/tlg-play.exe out/gpu/tlg-pad-tool.exe out/gpu/tlg-music-tool.exe out/
     echo "Built $PWD/out/tlg-probe.exe"
+    if [[ ${1:-} == --test ]]; then run_cmake_tests; fi
     exit 0
     ;;
 esac
@@ -187,4 +199,5 @@ if [[ ${1:-} == --test ]]; then
     out/cpu-check-test
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -I. -Isrc tests/test_input_timing.c -o out/input-timing-test
     out/input-timing-test
+    run_cmake_tests
 fi

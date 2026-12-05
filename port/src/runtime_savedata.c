@@ -93,7 +93,9 @@ static int valid_name(const char *name, size_t max) {
 static void write_param(const char *meta, const Param *p) {
     char path[700]; snprintf(path,sizeof(path),"%s/param.bin",meta);
     FILE *f=fopen(path,"wb");
-    if (f) { Param copy=*p; copy.mtime=time(NULL); fwrite(&copy,sizeof(copy),1,f); fclose(f); }
+    int ok=0;
+    if (f) { Param copy=*p; copy.mtime=time(NULL); ok=fwrite(&copy,sizeof(copy),1,f)==1; ok=!fclose(f) && ok; }
+    if (!ok) fprintf(stderr,"Runtime: writing %s failed: %s\n",path,strerror(errno));
 }
 static int read_param(const char *meta, Param *p) {
     char path[700]; snprintf(path,sizeof(path),"%s/param.bin",meta);
@@ -349,12 +351,16 @@ static int32_t memory_io(void *buffer, uint64_t size, int64_t offset, int write)
     if (!buffer || offset<0) return ERR_PARAMETER;
     pthread_mutex_lock(&lock);
     if (!memory_size) { pthread_mutex_unlock(&lock); return ERR_MEMORY_NOT_READY; }
-    if ((uint64_t)offset+size>memory_size) { pthread_mutex_unlock(&lock); return ERR_PARAMETER; }
+    /* Written so a huge size or offset cannot wrap around and pass. */
+    if (size>memory_size || (uint64_t)offset>memory_size-size) { pthread_mutex_unlock(&lock); return ERR_PARAMETER; }
     FILE *f=fopen(memory_path,"r+b");
     int32_t r=ERR_INTERNAL;
     if (f && !fseek(f,offset,SEEK_SET) &&
         (write ? fwrite(buffer,1,size,f) : fread(buffer,1,size,f))==size) r=0;
-    if (f) fclose(f);
+    /* fclose flushes the write: a full disk only shows up here, and the game must hear about it. */
+    if (f && fclose(f) && write) r=ERR_INTERNAL;
+    if (r && write) fprintf(stderr,"Runtime: save data write failed (%llu bytes at %lld): %s\n",
+                            (unsigned long long)size,(long long)offset,strerror(errno));
     if (!r && write) ++memory_writes;
     pthread_mutex_unlock(&lock);
     return r;

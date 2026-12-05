@@ -46,6 +46,7 @@ static std::pair<Id, bool> OutputAttrComponentType(EmitContext& ctx, IR::Attribu
     }
 }
 
+// tlg: a float from the push constants (Realistic tree shade).
 Id EmitTlgPushF32(EmitContext& ctx, u32 index) {
     return ctx.OpLoad(ctx.F32[1], ctx.OpAccessChain(ctx.TypePointer(spv::StorageClass::PushConstant, ctx.F32[1]),
                                                      ctx.push_data_block, ctx.ConstU32(index)));
@@ -127,7 +128,7 @@ Id EmitGetAttribute(EmitContext& ctx, IR::Attribute attr, u32 comp, u32 index) {
         const Id value = ctx.OpLoad(ctx.F32[1],
             ctx.OpAccessChain(ctx.input_f32, ctx.frag_coord, ctx.ConstU32(comp)));
         if (comp >= 2) return value;
-        // Guest shaders still address native-sized textures and constants. Convert the
+        // spartanport: guest shaders still address native-sized textures and constants. Convert the
         // reduced framebuffer's pixel coordinates back to that logical coordinate space.
         const Id packed = ctx.OpLoad(ctx.U32[1], ctx.OpAccessChain(
             ctx.TypePointer(spv::StorageClass::PushConstant, ctx.U32[1]),
@@ -308,6 +309,8 @@ void EmitSetAttribute(EmitContext& ctx, IR::Attribute attr, Id value, u32 elemen
     if (IR::IsMrt(attr)) {
         const u32 index{u32(attr) - u32(IR::Attribute::RenderTarget0)};
         const auto& info{ctx.frag_outputs.at(index)};
+        // spartanport: upstream's scaled min/max blend emulation (#4768) is not used here
+        // (blend_self_scale stays in runtime_info.h only for the shader cache keys).
         if (info.num_components == 1) {
             return op_store(info.id);
         } else {
