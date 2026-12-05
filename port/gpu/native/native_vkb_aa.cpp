@@ -151,8 +151,9 @@ Kind HandOver(From from, const VkbVulkan::Instance& inst, const std::string& why
     return next;
 }
 
-/// The one line of a hand-over, once the AA that took over is made (`made`: its name) or nothing could be made (null: AA off)
-void HandOverLine(const char* made) {
+/// The one line of a hand-over, once the AA that took over is made (`made`: its name; `upscale`: it upscales at the game's enlarge pass, issue 188) or
+/// nothing could be made (null: AA off)
+void HandOverLine(const char* made, bool upscale = false) {
     if (!handover_due.exchange(false, std::memory_order_acq_rel)) {
         return;
     }
@@ -161,7 +162,7 @@ void HandOverLine(const char* made) {
         return; // a second hand-over's flag, its steps already in the line written before
     }
     took_over = made != nullptr ? made : "off";
-    const std::string text = handover_line + ". " + (made != nullptr ? fmt::format("{} native AA took over", made) : std::string("Nothing could take over: AA off"));
+    const std::string text = handover_line + ". " + (made != nullptr ? fmt::format("{} {} took over", made, upscale ? "upscaling" : "native AA") : std::string("Nothing could take over: AA off"));
     if (handover_line_fault || made == nullptr) {
         LOG_ERROR(Render_Vulkan, "vkb aa: {}", text);
         std::string notice = text;
@@ -796,7 +797,7 @@ bool LibraryAa() {
 bool EnsureContext(u32 w, u32 h, u32 ow, u32 oh, bool ldr) {
     if ((context != nullptr || (LibraryAa() && output != VK_NULL_HANDLE) || (Chosen() == Kind::Fsr4 && fsr4_made) ||
          (Chosen() == Kind::Taa && taa_hist[0] != VK_NULL_HANDLE)) && ctx_w == w && ctx_h == h && ctx_ow == ow && ctx_oh == oh && ctx_ldr == ldr) {
-        HandOverLine(AaName()); // a hand-over to an AA that already exists (none today) still gets its line
+        HandOverLine(AaName(), ldr); // a hand-over to an AA that already exists (none today) still gets its line
         return true;
     }
     DestroyContext();
@@ -902,7 +903,7 @@ make_output:
     } else if (Chosen() == Kind::Taa) {
         LOG_INFO(Render_Vulkan, "vkb aa: TAA {}x{} on the game's motion vectors (in render pixels)", w, h);
     }
-    HandOverLine(AaName());
+    HandOverLine(AaName(), ldr);
     return true;
 }
 
@@ -1044,7 +1045,7 @@ const UpscaleSizes& Sizes() {
         UpscaleSizes z{.rw = static_cast<u32>(rw), .rh = static_cast<u32>(rh), .ow = static_cast<u32>(ow), .oh = static_cast<u32>(oh)};
         z.session = UpscaleSwitch() && z.rw != 0 && z.rh != 0 && z.rw <= z.ow && z.rh <= z.oh && (z.rw < z.ow || z.rh < z.oh);
         if (z.session) {
-            LOG_INFO(Render_Vulkan, "vkb aa: render size {}x{}, output {}x{}: DLSS, FSR 3.1 and FSR 4 upscale in place of the game's enlarge pass", z.rw, z.rh, z.ow,
+            LOG_INFO(Render_Vulkan, "vkb aa: render size {}x{}, output {}x{}: DLSS, XeSS, FSR 3.1 and FSR 4 upscale in place of the game's enlarge pass", z.rw, z.rh, z.ow,
                      z.oh);
         }
         return z;
@@ -1052,10 +1053,10 @@ const UpscaleSizes& Sizes() {
     return sizes;
 }
 /// This frame is upscaled at the enlarge pass: an upscale session and an AA that upscales (TAA runs at the render size and the game's pass enlarges, as their
-/// EngineUpscale: DLSS or FSR only)
+/// EngineUpscale: DLSS, XeSS or FSR only)
 bool UpscaleNow() {
     const Kind k = Chosen();
-    return Sizes().session && (k == Kind::Dlaa || k == Kind::Fsr3 || k == Kind::Fsr4);
+    return Sizes().session && (k == Kind::Dlaa || k == Kind::Xess || k == Kind::Fsr3 || k == Kind::Fsr4);
 }
 /// What the combine of an upscaled frame leaves for its enlarge pass (under `mutex`)
 struct Pending {
@@ -1590,13 +1591,14 @@ bool Record(vk::CommandBuffer cmd, const Input& frame, const Input& m, const Inp
         // the inputs DLAA gets (the normal renderer's RecordXess gives XeSS what it gives DLSS): the scene colour and depth, the motion in render pixels,
         // the jitter this frame's geometry had; XeSS has no sharpening of its own (the RCAS passes after it, as DLAA)
         using Core::Vkb::XessGlue::Image;
-        const Image color{s.image, ViewOf(s.image, s.format, vk::ImageAspectFlagBits::eColor), s.format, vk::ImageAspectFlagBits::eColor, w, h};
+        // issue 188: at the game's enlarge pass (`ldr`) the game's 8-bit frame read as sRGB goes in, the output has the output size (their RunGameUpscale)
+        const Image color{s.image, ViewOf(s.image, cfmt, vk::ImageAspectFlagBits::eColor), cfmt, vk::ImageAspectFlagBits::eColor, w, h};
         const Image dimg{d.image, ViewOf(d.image, d.format, vk::ImageAspectFlagBits::eDepth), d.format, vk::ImageAspectFlagBits::eDepth, w, h};
         const Image mimg{vk::Image{motion_px}, motion_px_view, vk::Format::eR16G16Sfloat, vk::ImageAspectFlagBits::eColor, w, h};
-        const Image oimg{vk::Image{output}, output_view, vk::Format::eR16G16B16A16Sfloat, vk::ImageAspectFlagBits::eColor, w, h};
+        const Image oimg{vk::Image{output}, output_view, vk::Format::eR16G16B16A16Sfloat, vk::ImageAspectFlagBits::eColor, ow, oh};
         ++frame_id;
         std::string why;
-        if (!Core::Vkb::XessGlue::Run(instance->GetDevice(), cmd, color, dimg, mimg, oimg, jitter[0], jitter[1], reset, why)) {
+        if (!Core::Vkb::XessGlue::Run(instance->GetDevice(), cmd, color, dimg, mimg, oimg, jitter[0], jitter[1], reset, !ldr, why)) {
             // as DLAA (issue 99) and the normal renderer's XeSS ("XeSS failed; falling back to FSR 3.1"): this frame keeps the scene colour as drawn,
             // FSR 3.1 runs from the next one (the hand-over line says which step failed)
             HandOver(From::Xess, *instance, why, true);
