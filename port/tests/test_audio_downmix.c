@@ -17,7 +17,8 @@ static int near(float a, float b) { return fabsf(a-b)<1e-3f; }
 static void fold_one(const float in[8], float out[2]) {
     unsigned char buf[8*4];
     memcpy(buf,in,sizeof(buf));
-    assert(downmix_stereo(buf,1,1)==2*4);
+    Port port={0}; port.limiter_gain=1.0f;
+    assert(downmix_stereo(&port,buf,1,1)==2*4);
     memcpy(out,buf,2*4);
 }
 
@@ -35,9 +36,22 @@ int main(void) {
 
     /* s16 frames, several in one buffer folded in place. */
     int16_t s[2*8]={16384,0,0,0,0,0,0,0, 32767,32767,32767,0,32767,32767,32767,32767};
-    assert(downmix_stereo((unsigned char *)s,2,0)==2*2*2);
+    Port port={0}; port.limiter_gain=1.0f;
+    assert(downmix_stereo(&port,(unsigned char *)s,2,0)==2*2*2);
     assert(s[0]==16383 && s[1]==0);
     assert(s[2]==32767 && s[3]==32767);
+
+    /* Limiter (SotC 0b34719): a long loud mix settles at the 0.8 level instead of sitting clamped at
+     * full scale, then comes back up once the sound is quiet again. */
+    Port loud={0}; loud.limiter_gain=1.0f;
+    static float frames[4800*8];
+    for (int f=0;f<4800;++f) { const float in[8]={1,-1,1,0,1,-1,1,-1}; memcpy(&frames[f*8],in,sizeof(in)); }
+    downmix_stereo(&loud,(unsigned char *)frames,4800,1);
+    assert(fabsf(frames[4799*2])<0.81f && fabsf(frames[4799*2])>0.79f);
+    static float quiet[48000*8];
+    for (int f=0;f<48000;++f) quiet[f*8]=0.1f;
+    downmix_stereo(&loud,(unsigned char *)quiet,48000,1);
+    assert(loud.limiter_gain>0.95f); /* back up over ~1 s */
     puts("audio downmix ok");
     return 0;
 }

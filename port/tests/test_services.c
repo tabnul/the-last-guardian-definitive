@@ -27,7 +27,7 @@ const char *runtime_file_user_dir(void) { return "."; }
 void tlggpu_trophy_setup(const void *trp, uint64_t trp_size, const void *npbind, uint64_t npbind_size, const char *store, int language) {
     (void)trp; (void)trp_size; (void)npbind; (void)npbind_size; (void)store; (void)language;
 }
-int tlggpu_trophy_unlock(int id) { (void)id; return 0; }
+int tlggpu_trophy_unlock(int id, int *platinum) { (void)id; if (platinum) *platinum=-1; return 0; }
 void tlggpu_trophy_flags(uint32_t flags[4]) { memset(flags,0,4*sizeof flags[0]); }
 int tlggpu_trophy_next_locked(void) { return -1; }
 int tlggpu_trophy_count(void) { return 0; }

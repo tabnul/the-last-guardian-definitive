@@ -330,7 +330,7 @@ static int32_t save_open_list(void) {
     dialogs[2].status=DIALOG_RUNNING;
     return 0;
 }
-/* A message the player answers; 0 when it could not be shown (the dialog then answers OK/YES). */
+/* A message the player answers; 0 when it could not be shown (questions then answer NO/Cancel). */
 static int save_ask(int code, uint64_t value, const char *text, int buttons) {
     TlgSaveEntry entry; const TlgSaveEntry *about=NULL;
     if (save_dialog.dir_count && save_dialog.dirs[0][0]) { save_entry(&entry,32,save_dialog.dirs[0]); about=&entry; }
@@ -339,6 +339,16 @@ static int save_ask(int code, uint64_t value, const char *text, int buttons) {
     save_dialog.asking=1; save_dialog.buttons=buttons;
     dialogs[2].status=DIALOG_RUNNING; dialogs[2].button=0;
     return 1;
+}
+/* A question that could not be shown is answered NO (YES/NO) or Cancel (OK/Cancel), never YES:
+ * a system question such as "this save is broken, delete it?" must not delete the save unseen.
+ * From the SotC port (8aa85a6, @Oussama268). */
+static int32_t save_refuse(int yes_no) {
+    printf("Runtime: SaveDataDialog message could not be shown: answered %s\n",yes_no ? "NO" : "Cancel");
+    dialogs[2].status=DIALOG_FINISHED;
+    if (yes_no) dialogs[2].button=SAVE_BUTTON_NO;
+    else { save_dialog.result=SAVE_RESULT_CANCELED; dialogs[2].button=0; }
+    return 0;
 }
 static ABI int32_t save_init(void) { return dialog_init(2); }
 static ABI int32_t save_open(const unsigned char *p) {
@@ -366,6 +376,8 @@ static ABI int32_t save_open(const unsigned char *p) {
         uint32_t buttons; const char *text; memcpy(&buttons,sub,4); memcpy(&text,sub+8,8);
         if (buttons==SAVE_BUTTONS_NONE) { tlggpu_save_progress(save_dialog.kind,2,-1,text ? text : ""); break; }
         if (save_ask(100,0,text,buttons>SAVE_BUTTONS_OK_CANCEL ? 0 : (int)buttons)) return 0;
+        if (buttons==SAVE_BUTTONS_OK_CANCEL) return save_refuse(0);
+        if (buttons==1) return save_refuse(1); /* YES/NO */
         break;
     }
     case SAVE_MODE_SYSTEM_MSG: {
@@ -376,7 +388,7 @@ static ABI int32_t save_open(const unsigned char *p) {
         if (kind==SAVE_SYSMSG_PROGRESS) { tlggpu_save_progress(save_dialog.kind,2,-1,""); break; }
         if (kind==SAVE_SYSMSG_FINISHED) { tlggpu_save_toast(save_dialog.kind); break; }
         if (save_ask((int)kind,value,NULL,-1)) return 0;
-        break;
+        return save_refuse(1);
     }
     case SAVE_MODE_ERROR_CODE: {
         memcpy(&sub,p+96,8);
@@ -557,9 +569,11 @@ static void *read_guest_file(const char *path,uint64_t *size) {
     *size=data ? used : 0;
     return data;
 }
-static int trophy_report(int id,const char *how) {
-    int fresh=tlggpu_trophy_unlock(id);
+static int trophy_report(int id,const char *how,int32_t *platinum) {
+    int plat=-1;
+    int fresh=tlggpu_trophy_unlock(id,&plat);
     printf("Runtime: trophy %d unlocked%s%s\n",id,how,fresh ? "" : " (already unlocked)");
+    if (platinum) *platinum=plat; /* as a console: the platinum id when this unlock earned it, else -1 */
     return fresh;
 }
 static void *trophy_test_thread(void *arg) {
@@ -568,7 +582,7 @@ static void *trophy_test_thread(void *arg) {
     nanosleep(&wait,NULL);
     if (id<0) id=tlggpu_trophy_next_locked();
     if (id<0) printf("Trophies: test unlock: every trophy is unlocked already\n");
-    else trophy_report(id," (test)");
+    else trophy_report(id," (test)",NULL);
     return NULL;
 }
 static void trophy_setup(void) {
@@ -599,8 +613,7 @@ static ABI int32_t trophy_register(int32_t ctx,int32_t handle,uint64_t options) 
 static ABI int32_t trophy_unlock(int32_t ctx,int32_t handle,int32_t id,int32_t *platinum) {
     (void)ctx; (void)handle;
     pthread_once(&trophy_once,trophy_setup);
-    trophy_report(id,"");
-    if (platinum) *platinum=-1;
+    trophy_report(id,"",platinum);
     return 0;
 }
 static ABI int32_t trophy_game_info(int32_t ctx,int32_t handle,void *details,void *data) {
