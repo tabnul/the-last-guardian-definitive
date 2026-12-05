@@ -590,19 +590,32 @@ void CopyBuffer(vk::Buffer source, u64 source_offset, vk::Buffer destination, u6
     Cmd().copyBuffer(source, destination, vk::BufferCopy{source_offset, destination_offset, bytes});
 }
 
-void InitLayout(vk::Image image) {
+void InitLayout(vk::Image image, bool zero) {
     std::scoped_lock lock{mutex};
     if (instance == nullptr) {
         return;
     }
+    const vk::ImageSubresourceRange all{vk::ImageAspectFlagBits::eColor, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
     const vk::ImageMemoryBarrier2 barrier{.srcStageMask = vk::PipelineStageFlagBits2::eNone,
                                           .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
                                           .dstAccessMask = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite,
                                           .oldLayout = vk::ImageLayout::eUndefined,
                                           .newLayout = vk::ImageLayout::eGeneral,
                                           .image = image,
-                                          .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS}};
+                                          .subresourceRange = all};
     Cmd().pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &barrier});
+    if (zero) { // issue 227: zeros, as fresh memory (an upload of this batch to the same image comes after it, behind the barrier)
+        Cmd().clearColorImage(image, vk::ImageLayout::eGeneral, vk::ClearColorValue{std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f}}, all);
+        const vk::ImageMemoryBarrier2 cleared{.srcStageMask = vk::PipelineStageFlagBits2::eClear,
+                                              .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                                              .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                                              .dstAccessMask = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite,
+                                              .oldLayout = vk::ImageLayout::eGeneral,
+                                              .newLayout = vk::ImageLayout::eGeneral,
+                                              .image = image,
+                                              .subresourceRange = all};
+        Cmd().pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &cleared});
+    }
 }
 
 void Submit() {
