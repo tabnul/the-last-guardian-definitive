@@ -280,6 +280,7 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 | `TLG_HDR_POST_VS` | hex shader hash (default `0811cca2`); launcher sets `0` when its flag is unticked | player | Vertex shader after which HDR UI is drawn into the HDR frame (21:9 HDR hint boxes rule); 0 matches no shader, turning the rule off. |
 | `TLG_INTERP_INT_FIX` | `1` = on, other set value = off; unset = auto (NVIDIA without barycentrics, e.g. Pascal) | test | Forces the shader recompiler's integer interpolation workaround on or off. |
 | `TLG_JITTER_CONTROL` | path to a control file (default unset = off) | debug | File re-read every 0.5 s with draw-index ranges and skip/only/not/halfonly/halfnot shader hashes, map, follow, nomesh, nodecal: live per-draw jitter bisection. |
+| `TLG_JITTER_VIEWPORT` | exactly `1` = on (default off) | test | Puts the AA jitter back into the viewport offset (old way) instead of the vertex shader; for A/B of the AMD right/bottom edge band. |
 | `TLG_LDS_BARRIERS` | `1` = on, other set value = off; unset = auto (NVIDIA, AMD proprietary, KosmicKrisp) | test | Forces the shader recompiler's shared-memory (LDS) barriers on or off; without them AMD Windows lighting came out in 16x16 blocks. |
 | `TLG_MEMORY_PRIORITY` | `1` = on; unset/other = off | player | Enables VK_EXT_memory_priority hints for VMA (RDNA2 idea, PR #172); launcher Debug > Flags sets 1. |
 | `TLG_MESH_SET` | `0` = off; unset/other = on (default on) | test | Keeps the per-frame list of jittered meshes in a hash set; 0 uses the slower linear list. |
@@ -302,6 +303,7 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 | `TLG_PRESENT_THREAD` | `0` = off; unset/other = on (default on) | test | Runs presenting on a separate swap thread; 0 presents on the video-out present thread itself. |
 | `TLG_PRESET_FILE` | path to a file holding `preset [output [provider]]` (default unset = off) | test | File read about every 64 frames that switches preset, output resolution and upscaler like the menu does, for scripted live-change tests. |
 | `TLG_READBACK_QUEUE` | `auto` (default) / `graphics` / `other` / `none` | test | Picks the second queue for buffer readbacks: second graphics queue, another queue family (AMD path), or none. |
+| `TLG_READS_OUT_OF_BRANCH` | exactly `0` = off (default on) | test | Pixel-shader texture reads with automatic level choice move out of per-pixel branches (sky stripes with forced AF on AMD); clear the shader cache when switching. |
 | `TLG_RECORDER_TRACE` | `1` = on; unset/other = off | debug | Counts callers that record directly into the command buffer and logs the top 8 (with module) every 2000 calls. |
 | `TLG_SCENE_DEBUG` | path to a trigger file (default unset = off) | debug | When the file exists it is deleted and that frame's scene-size proxy resolves and fills are logged. |
 | `TLG_SCENE_STENCIL_BITS` | `1` = on; unset/other = off | test | Forces the eight-draw stencil resampler for scene-size depth/stencil proxies even when the driver could blit or lacks stencil export. |

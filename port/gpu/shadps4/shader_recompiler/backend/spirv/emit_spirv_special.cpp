@@ -66,6 +66,27 @@ void ConvertPositionToClipSpace(EmitContext& ctx) {
     ctx.OpStore(ctx.output_position, vector);
 }
 
+// tlg: the temporal AA jitter, in clip space (the viewport words of the push data hold it in
+// NDC units for clip-enabled draws, zero when not jittered). Shifting the viewport instead left
+// the last column/row unwritten on AMD Windows for left/up shifts (light right/bottom edge with
+// FSR native AA). Runs after the object motion store, so motion stays unjittered.
+static void AddClipJitter(EmitContext& ctx) {
+    const Id type{ctx.F32[1]};
+    const auto load = [&](u32 index) {
+        return ctx.OpLoad(type, ctx.OpAccessChain(
+                                    ctx.TypePointer(spv::StorageClass::PushConstant, type),
+                                    ctx.push_data_block, ctx.ConstU32(index)));
+    };
+    const Id jx{load(PushData::XOffsetIndex)};
+    const Id jy{load(PushData::YOffsetIndex)};
+    const Id position{ctx.OpLoad(ctx.F32[4], ctx.output_position)};
+    const Id w{ctx.OpCompositeExtract(type, position, 3u)};
+    const Id x{ctx.OpFAdd(type, ctx.OpCompositeExtract(type, position, 0u), ctx.OpFMul(type, jx, w))};
+    const Id y{ctx.OpFAdd(type, ctx.OpCompositeExtract(type, position, 1u), ctx.OpFMul(type, jy, w))};
+    const Id with_x{ctx.OpCompositeInsert(ctx.F32[4], x, position, 0u)};
+    ctx.OpStore(ctx.output_position, ctx.OpCompositeInsert(ctx.F32[4], y, with_x, 1u));
+}
+
 // tlg: object motion vectors (runtime_info.h, MotionVectors). The vertex shader stores its
 // clip position for this frame and loads the one of the previous frame (same draw, same
 // vertex), both by buffer device address. Disabled accesses are branched around: a shared
@@ -199,6 +220,8 @@ void EmitEpilogue(EmitContext& ctx) {
     }
     if (ctx.hw_stage == HwStage::Vertex && ctx.runtime_info.hw.vs.clip_disable) {
         ConvertPositionToClipSpace(ctx);
+    } else if (ctx.hw_stage == HwStage::Vertex) {
+        AddClipJitter(ctx);
     }
 }
 
