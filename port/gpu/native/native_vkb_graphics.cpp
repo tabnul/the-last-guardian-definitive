@@ -4025,6 +4025,7 @@ void RawOnly(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3) {
             Compile(ctx, vs, ps, fetch, *fixed, *it->second, kind == 2);
         }
         if (!it->second->ok) {
+            c_skip_not_compiled.fetch_add(1, std::memory_order_relaxed); // (counted like the recorded path's skip)
             return;
         }
         v = it->second.get();
