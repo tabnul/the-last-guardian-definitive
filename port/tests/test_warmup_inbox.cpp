@@ -10,6 +10,15 @@
 
 using namespace Vulkan;
 
+namespace {
+struct FakePipeline {
+    explicit FakePipeline(int id_, bool valid_ = true) : id{id_}, valid{valid_} {}
+    bool IsValid() const { return valid; }
+    int id;
+    bool valid;
+};
+} // namespace
+
 int main() {
 #ifdef _WIN32
     _set_error_mode(_OUT_TO_STDERR);
@@ -53,14 +62,18 @@ int main() {
     assert((inbox.Take(1) == std::vector<int>{1}) && (inbox.Take(8) == std::vector<int>{2}));
     assert(inbox.Take(8).empty());
 
-    // Conflict: the first pipeline for a key wins, the later one is left to the caller.
-    std::map<int, std::unique_ptr<int>> pipelines;
-    auto runtime = std::make_unique<int>(1);
-    auto warm = std::make_unique<int>(2);
+    // Conflict: the first usable pipeline for a key wins, the later one is left to the caller.
+    std::map<int, std::unique_ptr<FakePipeline>> pipelines;
+    auto runtime = std::make_unique<FakePipeline>(1);
+    auto warm = std::make_unique<FakePipeline>(2);
     assert(PublishFirst(pipelines, 7, std::move(runtime)));
     assert(!PublishFirst(pipelines, 7, std::move(warm)));
-    assert(*pipelines[7] == 1 && warm && *warm == 2);
-    assert(PublishFirst(pipelines, 8, std::make_unique<int>(3)) && *pipelines[8] == 3);
+    assert(pipelines[7]->id == 1 && warm && warm->id == 2);
+    assert(PublishFirst(pipelines, 8, std::make_unique<FakePipeline>(3)) && pipelines[8]->id == 3);
+    // A pipeline the driver refused (or none) never wins; the key stays free.
+    assert(!PublishFirst(pipelines, 9, std::make_unique<FakePipeline>(4, false)));
+    assert(!PublishFirst(pipelines, 9, std::unique_ptr<FakePipeline>{}));
+    assert(!pipelines.contains(9));
 
     std::puts("PASS: warm-up inbox");
 }

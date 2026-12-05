@@ -272,8 +272,21 @@ target_compile_definitions(tlggpu PRIVATE TLG_PAD_XBOX_PATH="${CMAKE_CURRENT_SOU
     TLG_PAD_XBOX_CONTROLS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/assets/pad_xbox_controls.dds")
 set_source_files_properties(shadps4/video_core/renderer_vulkan/vk_texture_pack.cpp PROPERTIES
     OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/pad_xbox.dds;${CMAKE_CURRENT_SOURCE_DIR}/assets/pad_xbox_controls.dds")
+# NDEBUG in every build type, debug builds too (as the shadPS4 base did): it removes plain assert()
+# and the per-draw LOG_TRACE lines of the vendored renderer. Tests that include renderer headers
+# define NDEBUG first so they see the same code, then #undef it for their own asserts.
 target_compile_definitions(tlggpu PRIVATE BOOST_ASIO_STANDALONE NDEBUG)
 target_compile_options(tlggpu PRIVATE -Wno-deprecated-declarations -Wno-missing-field-initializers -fms-extensions)
+# Our own code (shim/) gets the full warning set; the vendored shadPS4 and third-party code does not.
+# Source options come after the target's, so the two exceptions above are repeated. The vendored
+# headers are system headers for these files (their warnings are upstream's, not ours); the
+# include order does not change, shim/ is still searched before shadps4/. Errors on Windows (checked
+# clean there); Linux-only code paths only warn until a Linux build has been checked clean too.
+set_property(SOURCE ${SHIM_SOURCES} APPEND PROPERTY COMPILE_OPTIONS
+    -Wall -Wextra $<$<PLATFORM_ID:Windows>:-Werror>
+    -Wno-deprecated-declarations -Wno-missing-field-initializers
+    -isystem ${CMAKE_CURRENT_SOURCE_DIR}/shadps4
+    -isystem ${CMAKE_CURRENT_SOURCE_DIR}/third_party/zarchive/include)
 # Runtime symbols (runtime_memory_*, runtime_process_*) resolve against tlg-probe.
 if (NOT WIN32)
     target_link_options(tlggpu PRIVATE -Wl,--allow-shlib-undefined)
@@ -402,38 +415,18 @@ target_compile_definitions(pipeline-binary-cache-test PRIVATE NOMINMAX WIN32_LEA
 target_include_directories(pipeline-binary-cache-test PRIVATE shim shadps4 third_party/gcn/include)
 target_link_libraries(pipeline-binary-cache-test PRIVATE tlggpu)
 target_compile_options(pipeline-binary-cache-test PRIVATE -fPIC)
-if (WIN32)
-    target_sources(pipeline-binary-cache-test PRIVATE ../src/compat_win.c)
-    target_compile_definitions(pipeline-binary-cache-test PRIVATE sigjmp_buf=tlg_jmp_buf)
-    target_compile_options(pipeline-binary-cache-test PRIVATE
-        -include ${CMAKE_CURRENT_SOURCE_DIR}/../src/compat_win.h)
-    target_link_libraries(pipeline-binary-cache-test PRIVATE onecore)
-endif()
 add_executable(pipeline-binary-initialization-test EXCLUDE_FROM_ALL
     ../tests/test_pipeline_binary_initialization.cpp ../tests/test_gpu_runtime_stubs.cpp)
 target_compile_definitions(pipeline-binary-initialization-test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_include_directories(pipeline-binary-initialization-test PRIVATE shim shadps4 third_party/gcn/include)
 target_link_libraries(pipeline-binary-initialization-test PRIVATE tlggpu)
 target_compile_options(pipeline-binary-initialization-test PRIVATE -fPIC)
-if (WIN32)
-    target_sources(pipeline-binary-initialization-test PRIVATE ../src/compat_win.c)
-    target_compile_definitions(pipeline-binary-initialization-test PRIVATE sigjmp_buf=tlg_jmp_buf)
-    target_compile_options(pipeline-binary-initialization-test PRIVATE
-        -include ${CMAKE_CURRENT_SOURCE_DIR}/../src/compat_win.h)
-    target_link_libraries(pipeline-binary-initialization-test PRIVATE onecore)
-endif()
 set_source_files_properties(../tests/test_pipeline_binary_cache.cpp PROPERTIES
     COMPILE_OPTIONS "-fvisibility=hidden;-fvisibility-inlines-hidden")
-# The test takes the runtime stubs itself (after the renderer headers, which give Windows its
-# sigjmp_buf), so it needs none of the forced Windows header the C++ tests above use.
+# The test takes the runtime stubs itself (after the renderer headers).
 add_executable(recipe-import-test EXCLUDE_FROM_ALL ../tests/test_recipe_import.cpp)
 target_include_directories(recipe-import-test PRIVATE shim shadps4 third_party/gcn/include)
 target_link_libraries(recipe-import-test PRIVATE tlggpu)
-if (WIN32)
-    target_compile_definitions(recipe-import-test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-    target_sources(recipe-import-test PRIVATE ../src/compat_win.c)
-    target_link_libraries(recipe-import-test PRIVATE onecore)
-endif()
 add_executable(motion-history-test EXCLUDE_FROM_ALL ../tests/test_motion_history.cpp)
 target_compile_options(motion-history-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 target_include_directories(motion-history-test PRIVATE ..)
@@ -486,13 +479,13 @@ add_executable(scene-resolution-test EXCLUDE_FROM_ALL ../tests/test_scene_resolu
 target_include_directories(scene-resolution-test PRIVATE shim shadps4 third_party/gcn/include)
 # The test's Vulkan-Hpp inline methods have a different set of platform extensions
 # from vk_platform.cpp. Keep them local and use an explicit dispatcher in the test.
-target_compile_options(scene-resolution-test PRIVATE -UNDEBUG -fPIC)
+target_compile_options(scene-resolution-test PRIVATE -fPIC)
 set_source_files_properties(../tests/test_scene_resolution.cpp PROPERTIES
     COMPILE_OPTIONS "-fvisibility=hidden;-fvisibility-inlines-hidden")
 target_link_libraries(scene-resolution-test PRIVATE tlggpu)
 add_executable(taa-shader-test EXCLUDE_FROM_ALL ../tests/test_taa_shader.cpp ../tests/test_gpu_runtime_stubs.cpp)
 target_include_directories(taa-shader-test PRIVATE shim shadps4 ${SHADER_INCLUDE} third_party/gcn/include)
-target_compile_options(taa-shader-test PRIVATE -UNDEBUG -fPIC)
+target_compile_options(taa-shader-test PRIVATE -fPIC)
 set_source_files_properties(../tests/test_taa_shader.cpp PROPERTIES
     COMPILE_OPTIONS "-fvisibility=hidden;-fvisibility-inlines-hidden")
 target_link_libraries(taa-shader-test PRIVATE tlggpu)
@@ -501,7 +494,7 @@ add_dependencies(taa-shader-test host_shaders)
 # tlg: SMAA / CAS passes on a synthetic image: ninja -C out/gpu postfx-test && out/gpu/postfx-test
 add_executable(postfx-test EXCLUDE_FROM_ALL ../tests/test_postfx_passes.cpp ../tests/test_gpu_runtime_stubs.cpp)
 target_include_directories(postfx-test PRIVATE shim shadps4 ${SHADER_INCLUDE} third_party/gcn/include)
-target_compile_options(postfx-test PRIVATE -UNDEBUG -fPIC)
+target_compile_options(postfx-test PRIVATE -fPIC)
 set_source_files_properties(../tests/test_postfx_passes.cpp PROPERTIES
     COMPILE_OPTIONS "-fvisibility=hidden;-fvisibility-inlines-hidden")
 target_link_libraries(postfx-test PRIVATE tlggpu)
@@ -509,7 +502,7 @@ add_dependencies(postfx-test host_shaders)
 
 add_executable(camera-motion-test EXCLUDE_FROM_ALL ../tests/test_camera_motion.cpp ../tests/test_gpu_runtime_stubs.cpp)
 target_include_directories(camera-motion-test PRIVATE shim shadps4 ${SHADER_INCLUDE} third_party/gcn/include)
-target_compile_options(camera-motion-test PRIVATE -UNDEBUG -fPIC)
+target_compile_options(camera-motion-test PRIVATE -fPIC)
 target_link_libraries(camera-motion-test PRIVATE tlggpu)
 add_dependencies(camera-motion-test host_shaders)
 
@@ -528,7 +521,7 @@ target_include_directories(perf-overlay-test PRIVATE shim)
 target_compile_options(perf-overlay-test PRIVATE -UNDEBUG)
 add_executable(wave64-ballot-test EXCLUDE_FROM_ALL ../tests/test_wave64_ballot.cpp ../tests/test_gpu_runtime_stubs.cpp)
 target_include_directories(wave64-ballot-test PRIVATE shim shadps4 third_party/gcn/include)
-target_compile_options(wave64-ballot-test PRIVATE -UNDEBUG -fPIC)
+target_compile_options(wave64-ballot-test PRIVATE -fPIC)
 target_link_libraries(wave64-ballot-test PRIVATE tlggpu)
 add_executable(readback-queue-test EXCLUDE_FROM_ALL ../tests/test_readback_queue.cpp)
 target_include_directories(readback-queue-test PRIVATE shadps4)
@@ -540,6 +533,10 @@ add_executable(graphics-settings-test EXCLUDE_FROM_ALL ../tests/test_graphics_se
     shim/tlg_settings.cpp)
 target_include_directories(graphics-settings-test PRIVATE shim)
 target_compile_options(graphics-settings-test PRIVATE -UNDEBUG)
+add_executable(settings-snapshot-test EXCLUDE_FROM_ALL ../tests/test_settings_snapshot.cpp
+    shim/tlg_settings.cpp)
+target_include_directories(settings-snapshot-test PRIVATE shim)
+target_compile_options(settings-snapshot-test PRIVATE -UNDEBUG)
 add_executable(trophy-test EXCLUDE_FROM_ALL ../tests/test_trophy.cpp shim/tlg_trophy.cpp shim/tlg_settings.cpp)
 target_include_directories(trophy-test PRIVATE shim)
 target_compile_options(trophy-test PRIVATE -UNDEBUG)
@@ -553,9 +550,47 @@ target_compile_options(page-state-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 add_executable(image-extent-test EXCLUDE_FROM_ALL ../tests/test_image_extent.cpp
     ../tests/test_gpu_runtime_stubs.cpp)
 target_include_directories(image-extent-test PRIVATE shim shadps4)
-target_compile_options(image-extent-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+target_compile_options(image-extent-test PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(image-extent-test PRIVATE tlggpu)
 add_dependencies(image-extent-test host_shaders)
+
+if (WIN32)
+    # Tests that link the static GPU library: the same forced Windows header as tlggpu, and the
+    # loader's Windows helpers (tlg_setjmp, placeholder mappings) the library calls.
+    foreach(test pipeline-binary-cache-test pipeline-binary-initialization-test recipe-import-test
+            motion-shader-test scene-resolution-test taa-shader-test postfx-test camera-motion-test
+            wave64-ballot-test image-extent-test)
+        target_sources(${test} PRIVATE ../src/compat_win.c)
+        target_compile_options(${test} PRIVATE
+            $<$<COMPILE_LANGUAGE:CXX>:-include ${CMAKE_CURRENT_SOURCE_DIR}/shim/tlg_win_compat.h>)
+        target_link_libraries(${test} PRIVATE onecore)
+    endforeach()
+endif()
+
+# Every *-test target above runs under ctest; `ninja tlg-tests` builds them all (build.sh --test
+# builds and runs them). Label gpu = needs a Vulkan driver and a GPU (CI skips: ctest -LE gpu).
+enable_testing()
+get_property(TLG_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+list(FILTER TLG_TARGETS INCLUDE REGEX "-test$")
+set(TLG_TEST_DATA ${CMAKE_CURRENT_SOURCE_DIR}/../tests/data)
+set(TLG_TEST_ARGS_mp3-test ${TLG_TEST_DATA}/sine.mp3)
+set(TLG_TEST_ARGS_videodec-test ${TLG_TEST_DATA}/tiny.h264)
+set(TLG_TEST_ARGS_isa-stub-test ${TLG_TEST_DATA}/isa_fixture.bin)
+set(TLG_TEST_ARGS_settings-snapshot-test ${TLG_TEST_DATA}/settings_snapshot.txt)
+set(TLG_GPU_TESTS scene-resolution-test taa-shader-test postfx-test camera-motion-test
+    pipeline-binary-initialization-test)
+add_custom_target(tlg-tests DEPENDS ${TLG_TARGETS})
+foreach(test ${TLG_TARGETS})
+    if (WIN32)
+        target_sources(${test} PRIVATE ../tests/test_no_dialogs.c)
+    endif()
+    add_test(NAME ${test} COMMAND ${test} ${TLG_TEST_ARGS_${test}}
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(${test} PROPERTIES TIMEOUT 300)
+    if (test IN_LIST TLG_GPU_TESTS)
+        set_tests_properties(${test} PROPERTIES LABELS gpu)
+    endif()
+endforeach()
 
 add_executable(fsr4-bench EXCLUDE_FROM_ALL tools/fsr4_bench.cpp
     shadps4/video_core/renderer_vulkan/fsr411/fsr411.cpp)

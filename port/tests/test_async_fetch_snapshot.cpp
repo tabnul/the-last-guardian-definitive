@@ -6,7 +6,10 @@
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "common/logging/log.h"
 
-extern "C" { uint32_t runtime_disabled_optimizations = 0; }
+extern "C" {  // tlg_toggles.h, regs_shader.h
+std::uint64_t runtime_disabled_optimizations = 0, runtime_disabled_optimizations2 = 0;
+int runtime_memory_read_backing(uintptr_t, void*, uint64_t) { return 0; }  // no guest memory: read directly
+}
 void assert_fail_impl() { std::abort(); }
 [[noreturn]] void unreachable_impl() { std::abort(); }
 namespace Common::Log {

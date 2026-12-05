@@ -780,6 +780,7 @@ static auto surface_format_table = []() constexpr {
     return result;
 }();
 
+// spartanport: SurfaceFormat without the unsupported-format abort.
 vk::Format TrySurfaceFormat(AmdGpu::DataFormat data_format, AmdGpu::NumberFormat num_format) {
     return surface_format_table[GetSurfaceFormatTableIndex(data_format, num_format)];
 }

@@ -13,7 +13,7 @@ python=${PYTHON:-python3}
 if [[ ! -x out/pyenv/bin/python ]]; then
     "$python" -m venv out/pyenv
 fi
-out/pyenv/bin/python -m pip install -q --disable-pip-version-check pyinstaller iced-x86==1.21.0
+out/pyenv/bin/python -m pip install -q --disable-pip-version-check pyinstaller==6.22.3 iced-x86==1.21.0
 # The scripts run inside the executable (--script): the standard modules they import come along,
 # and iced-x86 for scripts/isa_rewrite.py (CPUs without MOVBE/BMI1/LZCNT/SSE4A).
 hidden=()

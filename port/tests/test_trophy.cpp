@@ -100,7 +100,7 @@ int main() {
     std::remove(store.c_str());
 
     // No key: numbered trophies, icons there.
-    TlgSettings::Get().trophy_key.clear();
+    TlgSettings::Get().trophy_key.Set({});
     TlgTrophy::Setup(trp, npbind, store, 1);
     int state = 9;
     std::vector<TlgTrophy::Entry> list = TlgTrophy::List(&state);
@@ -119,7 +119,7 @@ int main() {
     assert(flags[0] == 2u && flags[1] == 0 && TlgTrophy::NextLocked() == 0);
 
     // Restart with the key: the unlock is kept, names and grades read.
-    TlgSettings::Get().trophy_key = "000102030405060708090A0B0C0D0E0F";
+    TlgSettings::Get().trophy_key.Set("000102030405060708090A0B0C0D0E0F");
     TlgTrophy::Setup(trp, npbind, store, 1);
     std::string title;
     list = TlgTrophy::List(&state, &title);
@@ -141,11 +141,11 @@ int main() {
     assert(extra[0].unlocked_at > 0 && TlgTrophy::List()[1].unlocked_at > 0);
 
     // A wrong key: numbered again, flagged as wrong.
-    TlgSettings::Get().trophy_key = "ffffffffffffffffffffffffffffffff";
+    TlgSettings::Get().trophy_key.Set("ffffffffffffffffffffffffffffffff");
     TlgTrophy::Reload();
     list = TlgTrophy::List(&state);
     assert(state == -1 && list[0].name.empty() && list[1].unlocked_at > 0);
-    TlgSettings::Get().trophy_key = "not a key";
+    TlgSettings::Get().trophy_key.Set("not a key");
     TlgTrophy::Reload();
     TlgTrophy::List(&state);
     assert(state == -1);

@@ -53,6 +53,7 @@ public:
                                               const ImageInfo& info);
 
 private:
+    // spartanport: shared by the tiling and detiling dispatches.
     void RecordTilingDispatch(vk::Pipeline pipeline, const vk::DescriptorBufferInfo& tiled,
                               const vk::DescriptorBufferInfo& linear,
                               const vk::DescriptorBufferInfo& params, u32 dim_x);
