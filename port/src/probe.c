@@ -67,7 +67,13 @@ int tlg_portable_recipes(const char *recipe_dir, const char *out);
 int tlg_keys_from_portable(const char *dir);
 int tlg_prebuild(const char *cache_dir, const char *recipe_dir, const char *list, const char *game_dir, unsigned jobs);
 
-static void fail(const char *message) { fprintf(stderr, "ERROR: %s\n", message); exit(1); }
+/* Stops at a fatal error, also after the GPU threads started: _exit skips the exit handlers and
+ * destructors that could hang or crash on those threads and hide this message. */
+static void fail(const char *message) {
+    fprintf(stderr, "ERROR: %s\n", message);
+    fflush(NULL);
+    _exit(1);
+}
 static uint64_t read64(FILE *f) {
     unsigned char b[8];
     if (fread(b, 1, 8, f) != 8) fail("truncated boot file");

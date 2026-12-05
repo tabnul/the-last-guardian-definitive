@@ -1,12 +1,14 @@
 # (Releases ship Linux and Windows; Linux reports: tabnul/the-last-guardian-definitive#1.)
-# Pull requests to master (from integration) build the Windows package, kept as a run artifact for 3
-# days. Only a pushed tag vX.Y.Z-release (e.g. v0.15.0-release; issue #110) publishes a release, named after that tag and marked latest.
+# Pushes to integration and pull requests to master build and test both packages (Linux and
+# Windows), kept as run artifacts for 3 days. Only a pushed tag vX.Y.Z-release (e.g. v0.15.0-release; issue #110) publishes a release, named after that tag and marked latest.
 # Every release is kept as version history. No game or console file is ever built in or uploaded.
 name: Build
 
 on:
   push:
     tags: ['v*']
+    # Every merge into integration (the test branch) is built and tested too.
+    branches: [integration]
   # Pull requests to master build the package (artifact only): the Release is left untouched.
   pull_request:
     branches: [master]
@@ -16,8 +18,9 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
+# Read-only by default; only the release job below can write (publish, delete old runs).
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # Linux: released next to Windows (reports: tabnul/the-last-guardian-definitive#1).
@@ -101,6 +104,14 @@ jobs:
           set -o pipefail
           TLG_LTO=OFF bash build.sh 2>&1 | tee /tmp/build-out.txt
           grep -q "PGO off" /tmp/build-out.txt && { echo "::error::PGO did not turn on"; exit 1; } || true
+      # All C/C++ tests (build.sh --test: the C runtime tests and every CMake test target) and the
+      # whole Python suite. No GPU on the runner: the tests that need one are skipped.
+      - name: Tests - C/C++
+        env:
+          TLG_TEST_NO_GPU: '1'
+        run: TLG_LTO=OFF bash build.sh --test
+      - name: Tests - Python
+        run: xvfb-run -a python3 -m unittest discover -s tests
       # DLAA: the same pinned DLSS SDK as Windows; gpu/dlss_bridge built with GCC (libtlg_dlss.so).
       - name: DLSS SDK
         uses: actions/checkout@v4
@@ -180,8 +191,19 @@ jobs:
           progress_pid=$!
           trap 'kill "$progress_pid" 2>/dev/null || true' EXIT
           TLG_LTO=OFF bash build.sh
-      - name: Regression - speculative fault recovery
-        run: python -m unittest discover -s tests -p test_windows_fault_recovery.py -v
+      # Every CMake test target (no GPU on the runner: the tests that need one are skipped) and the
+      # whole Python suite, including the speculative fault recovery regression.
+      - name: Tests - C/C++
+        env:
+          TLG_TEST_NO_GPU: '1'
+        run: TLG_LTO=OFF bash build.sh --test
+      - name: Tests - Python
+        env:
+          MSYS2_ROOT: ${{ runner.temp }}/msys64
+        run: |
+          # The Python the package ships (with Tk), not the MSYS2 one; MSYS2_ROOT finds the clang
+          # the fault recovery regression compiles with (kept as a Windows path for Windows Python).
+          "$(cygpath -u '${{ steps.python.outputs.python-path }}')" -m unittest discover -s tests
       # DLAA: NVIDIA's DLSS SDK (pinned release) and the MSVC bridge (gpu/dlss_bridge). The SDK
       # license allows shipping nvngx_dlss.dll with the application; NVIDIA's license text ships too.
       - name: DLSS SDK
@@ -212,7 +234,7 @@ jobs:
 
   release:
     needs: [linux, windows]
-    # Only a pushed v* tag publishes; master pushes and pull requests stop at the artifacts.
+    # Only a pushed v* tag publishes; integration pushes and pull requests stop at the artifacts.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:

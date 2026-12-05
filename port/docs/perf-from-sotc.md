@@ -5,8 +5,9 @@ What we learned while chasing a steady 60 FPS in the Shadow of the Colossus port
 GPU code, the probe runtime and the launcher. Work through the items below **one at a time and
 in this order**. Measure first; change code only after the user's OK.
 
-The tools and patches are in `tools/sotc-perf/` (copied from SotC, still with SotC paths and
-`SOTC_`/`BB_` names; adapt them before use).
+The tools and patches (`tools/sotc-perf/` below) were copied from SotC, still with SotC paths and
+`SOTC_`/`BB_` names; adapt them before use. They are no longer in this repository: get them from
+commit 04048f733 (`git show 04048f733:port/tools/sotc-perf/<file>`).
 
 ## How we measured (use the same method)
 

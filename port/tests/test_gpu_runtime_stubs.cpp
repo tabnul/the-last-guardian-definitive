@@ -4,10 +4,12 @@
 #include <cstdint>
 #include <cstddef>
 #include <setjmp.h>
+#include "tlg_toggles.h"  // the declarations these stubs must match (sigjmp_buf on Windows too)
 // Renderer tests have no guest process. Clock/host-thread services work; guest accesses abort.
 extern "C" {
-thread_local sigjmp_buf* runtime_fault_recover = nullptr;
-uint32_t runtime_disabled_optimizations = 0;
+__thread sigjmp_buf* runtime_fault_recover = nullptr;
+std::uint64_t runtime_disabled_optimizations = 0;
+std::uint64_t runtime_disabled_optimizations2 = 0;
 void runtime_report(void) {}
 uint64_t runtime_tsc_frequency() { return 1000000000; }
 int runtime_file_translate(const char*, char*, size_t) { std::abort(); }
@@ -22,6 +24,9 @@ void runtime_memory_describe(uintptr_t, char*, size_t) { std::abort(); }
 void runtime_restart() { std::abort(); }
 void runtime_set_timeline_hooks(const void*) {} // the frame timeline's guest waits (src/runtime.h): no guest threads here
 size_t runtime_thread_names(uint64_t*, char (*)[32], size_t) { return 0; } // the frame timeline's thread names: no guest threads here
+uint32_t runtime_thread_tcb_offset(void) { std::abort(); } // new engine: guest thread block (no guest threads here)
+int runtime_memory_backing_window(uintptr_t, uint64_t, void**, uint64_t*, uint64_t*) { return 0; } // new engine host import: no guest memory
+void tlg_pad_timeline(const char*) {} // src/runtime_pad.c: the pad timeline
 uint64_t runtime_process_time_counter() { return runtime_process_time_us() * 1000; }
 int32_t* runtime_errno() { std::abort(); }
 int runtime_memory_write_backing(uintptr_t, const void*, uint64_t) { std::abort(); }

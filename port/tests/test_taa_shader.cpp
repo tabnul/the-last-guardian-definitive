@@ -16,6 +16,10 @@
 #include "video_core/host_shaders/taa_sharpen_comp.h"
 #include <vk_mem_alloc.h>
 
+// Match the library's Vulkan-Hpp dispatcher layout (built with NDEBUG), then enable test assertions.
+#undef NDEBUG
+#include <cassert>
+
 int main(int argc, char** argv) {
     using namespace Vulkan;
     Instance instance(0, false);
@@ -213,7 +217,7 @@ int main(int argc, char** argv) {
     auto sharpen_desc=device.createDescriptorSetLayoutUnique({
         .flags=vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR,
         .bindingCount=2,.pBindings=sharpen_bindings.data()},nullptr,d).value;
-    const vk::PushConstantRange sharpen_push{vk::ShaderStageFlagBits::eCompute,0,4};
+    const vk::PushConstantRange sharpen_push{vk::ShaderStageFlagBits::eCompute,0,8}; // strength, blend
     auto sharpen_layout=device.createPipelineLayoutUnique({.setLayoutCount=1,.pSetLayouts=&*sharpen_desc,
         .pushConstantRangeCount=1,.pPushConstantRanges=&sharpen_push},nullptr,d).value;
     auto sharpen_module=device.createShaderModuleUnique({.codeSize=sizeof(TAA_SHARPEN_COMP),
@@ -245,7 +249,9 @@ int main(int argc, char** argv) {
             .descriptorType=vk::DescriptorType::eStorageImage,.pImageInfo=&si[i]};
         cmd.bindPipeline(vk::PipelineBindPoint::eCompute,*sharpen_pipeline,d);
         cmd.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute,*sharpen_layout,0,sw,d);
-        cmd.pushConstants(*sharpen_layout,vk::ShaderStageFlagBits::eCompute,0,4,&strength,d);
+        // The game blends the whole change (1); above 100% the shader extrapolates by blend.
+        const std::array<float,2> params{strength,std::max(strength,1.f)};
+        cmd.pushConstants(*sharpen_layout,vk::ShaderStageFlagBits::eCompute,0,8,params.data(),d);
         cmd.dispatch((W+7)/8,(H+7)/8,1,d);
         barrier(cmd,vk::PipelineStageFlagBits2::eComputeShader,
                 vk::AccessFlagBits2::eShaderStorageRead|vk::AccessFlagBits2::eShaderStorageWrite,
