@@ -17,6 +17,7 @@
 #include "common/assert.h"
 #include "common/debug.h"
 #include "common/polyfill_thread.h"
+#include "common/scope_exit.h"
 #include "common/thread.h"
 #include "core/debug_state.h"
 #include "core/emulator_settings.h"
@@ -514,6 +515,9 @@ Liverpool::Task Liverpool::ProcessCeUpdate(std::span<const u32> ccb) {
             const auto* indirect_buffer = reinterpret_cast<const PM4CmdIndirectBuffer*>(header);
             auto task =
                 ProcessCeUpdate({indirect_buffer->Address<const u32>(), indirect_buffer->ib_size});
+            // The nested task waits at its end once done: free its frame (it leaked every call).
+            // Fix from shadPS4 #5258/#5446 (@Lucas-blip-png, @w1naenator), also SotC f9de0c8 (@Oussama268).
+            SCOPE_EXIT { task.handle.destroy(); };
             RESUME_CE(task);
 
             while (!task.handle.done()) {
@@ -1328,6 +1332,7 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                 const auto* indirect_buffer = reinterpret_cast<const PM4CmdIndirectBuffer*>(header);
                 auto task = ProcessGraphics(
                     {indirect_buffer->Address<const u32>(), indirect_buffer->ib_size}, {});
+                SCOPE_EXIT { task.handle.destroy(); }; // free the nested task's frame (see the CE case)
                 // Tasks start suspended: the nested body (and its scan) runs on this resume.
                 g_dcb_depth = dcb_depth + 1;
                 RESUME_GFX(task);
@@ -1592,6 +1597,7 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid, s6
             const auto* indirect_buffer = reinterpret_cast<const PM4CmdIndirectBuffer*>(header);
             auto task = ProcessCompute<true>(
                 {indirect_buffer->Address<const u32>(), indirect_buffer->ib_size}, vqid, submit_us);
+            SCOPE_EXIT { task.handle.destroy(); }; // free the nested task's frame (see the CE case)
             RESUME_ASC(task, vqid);
 
             while (!task.handle.done()) {

@@ -559,8 +559,8 @@ extern "C" void tlggpu_trophy_setup(const void* trp, uint64_t trp_size, const vo
                      store ? store : "trophies.txt", language);
 }
 
-extern "C" int tlggpu_trophy_unlock(int id) {
-    return TlgTrophy::Unlock(id) ? 1 : 0;
+extern "C" int tlggpu_trophy_unlock(int id, int* platinum) {
+    return TlgTrophy::Unlock(id, platinum) ? 1 : 0;
 }
 
 extern "C" void tlggpu_trophy_flags(uint32_t flags[4]) {

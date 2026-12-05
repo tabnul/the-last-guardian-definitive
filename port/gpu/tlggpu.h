@@ -61,10 +61,11 @@ void tlggpu_save_progress(int kind, int active, int percent, const char *text);
 /* "Game saved" in the corner (repeats within a few seconds are dropped). */
 void tlggpu_save_toast(int kind);
 /* Trophies (issue #60): the game's trophy file and npbind.dat (copied), the unlock file to keep,
- * and the game language (trophy text language). Unlock returns 1 for a new unlock (pop-up shown). */
+ * and the game language (trophy text language). Unlock returns 1 for a new unlock (pop-up shown);
+ * platinum (may be NULL) gets the platinum id when this unlock completed the set, else -1. */
 void tlggpu_trophy_setup(const void *trp, uint64_t trp_size, const void *npbind, uint64_t npbind_size,
                          const char *store, int language);
-int tlggpu_trophy_unlock(int id);
+int tlggpu_trophy_unlock(int id, int *platinum);
 void tlggpu_trophy_flags(uint32_t flags[4]);
 int tlggpu_trophy_next_locked(void);
 int tlggpu_trophy_count(void);

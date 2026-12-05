@@ -46,6 +46,8 @@ typedef struct {
     int stats;
     uint64_t stat_start_ns, stat_last_ns, stat_max_gap_ns; /* TLG_AUDIO_STATS */
     unsigned stat_starved, stat_buffers; int stat_min_queued;
+    float stat_peak[8];             /* TLG_AUDIO_STATS: loudest sample per channel as the game wrote it */
+    float limiter_gain;             /* stereo fold limiter: the gain it applies now (1 = none) */
 } Port;
 typedef struct { uint16_t output; uint8_t channel, reserved; int16_t volume; uint16_t reroute; uint64_t flag, reserved64[2]; } PortState;
 _Static_assert(sizeof(PortState)==32,"AudioOut port state layout");
@@ -106,10 +108,20 @@ static int port_range(int type, int *first, int *last) {
 }
 /* SDL's 7.1-to-stereo matrix keeps only ~0.21 of the front channels (-13.5 dB), so the game
    was far too quiet on stereo outputs. Folds SDL-ordered FL FR C LFE BL BR SL SR frames to
-   stereo in place: fronts at full level, center and surrounds at -3 dB, LFE dropped, clamped.
-   Returns the stereo byte count. */
-static size_t downmix_stereo(unsigned char *buf, size_t frames, int is_float) {
-    const float k=0.70710678f;
+   stereo in place: fronts at full level, center and surrounds at -3 dB, LFE dropped.
+   The sums can pass full scale (up to ~3x in a loud 7.1 moment): a limiter turns both sides
+   down together in ~1 ms when a frame would pass 0.8 and brings them back over ~250 ms; the clamp
+   only catches what the attack lets through. Limiter from the SotC port (0b34719, @AjncSystem).
+   TLG_AUDIO_LIMITER=0: the clamp alone, as before. Returns the stereo byte count. */
+static int audio_limiter(void) {
+    static int value=-1;
+    if (value<0) { const char *e=getenv("TLG_AUDIO_LIMITER"); value=!(e && e[0]=='0'); }
+    return value;
+}
+static size_t downmix_stereo(Port *p, unsigned char *buf, size_t frames, int is_float) {
+    const float k=0.70710678f, threshold=0.8f;
+    const float attack=0.0206f, release=0.0000833f; /* 1 - exp(-1/(48 kHz * 1 ms)), same for 250 ms */
+    const int use_limiter=audio_limiter();
     for (size_t f=0;f<frames;++f) {
         float s[8], lr[2];
         for (int c=0;c<8;++c) {
@@ -117,6 +129,13 @@ static size_t downmix_stereo(unsigned char *buf, size_t frames, int is_float) {
             else { int16_t v; memcpy(&v,buf+(f*8+(size_t)c)*2,2); s[c]=(float)v/32768.0f; }
         }
         lr[0]=s[0]+k*(s[2]+s[4]+s[6]); lr[1]=s[1]+k*(s[2]+s[5]+s[7]);
+        if (use_limiter) {
+            float a0=lr[0]<0 ? -lr[0] : lr[0], a1=lr[1]<0 ? -lr[1] : lr[1], peak=a0>a1 ? a0 : a1;
+            float target=peak>threshold ? threshold/peak : 1.0f, g=p->limiter_gain;
+            g+=(target-g)*(target<g ? attack : release);
+            p->limiter_gain=g;
+            lr[0]*=g; lr[1]*=g;
+        }
         for (int c=0;c<2;++c) {
             float v=lr[c]<-1.0f ? -1.0f : lr[c]>1.0f ? 1.0f : lr[c];
             if (is_float) memcpy(buf+(f*2+(size_t)c)*4,&v,4);
@@ -178,6 +197,7 @@ static ABI int32_t audio_open(int32_t user, int32_t type, int32_t index, uint32_
     p->used=1; p->type=type; p->channels=channels[format]; p->is_float=format>=3 && format!=6;
     p->sample_bytes=p->is_float ? 4 : 2; p->frames=(int)length; p->std_layout=format>=6;
     for (int c=0;c<8;++c) p->volume[c]=VOLUME_0DB;
+    p->limiter_gain=1.0f;
     if (sdl_audio()) {
         TlgGpuAudioSettings out;
         memset(&out,0,sizeof(out));
@@ -248,8 +268,16 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
             else { int16_t v; memcpy(&v,(const char *)data+from*2,2); v=(int16_t)((float)v*gain); memcpy(converted+to*2,&v,2); }
         }
         if (p->dump) fwrite(converted,1,bytes,p->dump); /* before the fold: shows the game's own channels */
-        if (p->downmix) bytes=downmix_stereo(converted,(size_t)p->frames,p->is_float);
+        if (p->downmix) bytes=downmix_stereo(p,converted,(size_t)p->frames,p->is_float);
         if (p->stats) {
+            for (size_t f=0;f<(size_t)p->frames;++f) for (int c=0;c<p->channels && c<8;++c) {
+                size_t from=f*(size_t)p->channels+(size_t)c;
+                float v;
+                if (p->is_float) memcpy(&v,(const char *)data+from*4,4);
+                else { int16_t s16; memcpy(&s16,(const char *)data+from*2,2); v=(float)s16/32768.0f; }
+                if (v<0) v=-v;
+                if (v>p->stat_peak[c]) p->stat_peak[c]=v;
+            }
             uint64_t now=now_ns();
             if (!p->stat_start_ns) { p->stat_start_ns=now; p->stat_min_queued=1<<30; }
             else if (now-p->stat_last_ns>p->stat_max_gap_ns) p->stat_max_gap_ns=now-p->stat_last_ns;
@@ -263,6 +291,13 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
                 printf("Audio stats port %d: %u buffers/5s (expected %u), max gap %.2f ms, min queued %d bytes, starved %u\n",
                        (int)(p-ports),p->stat_buffers,(unsigned)(5u*48000u/(unsigned)p->frames),p->stat_max_gap_ns/1e6,
                        p->stat_min_queued,p->stat_starved);
+                char levels[160]=""; size_t at=0; /* peaks per channel (SotC 0b34719, @AjncSystem) */
+                for (int c=0;c<p->channels && c<8 && at<sizeof(levels);++c) {
+                    at+=(size_t)snprintf(levels+at,sizeof(levels)-at," %.3f",p->stat_peak[c]);
+                    p->stat_peak[c]=0.0f;
+                }
+                printf("Audio stats port %d: peaks%s%s\n",(int)(p-ports),levels,
+                       p->downmix ? (audio_limiter() ? " (stereo fold, limiter on)" : " (stereo fold, limiter off)") : "");
                 p->stat_start_ns=now; p->stat_max_gap_ns=0; p->stat_starved=0; p->stat_buffers=0; p->stat_min_queued=1<<30;
             }
         }
