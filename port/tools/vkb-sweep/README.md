@@ -228,3 +228,13 @@ back in the picture check. Switch: remove `moving` from an entry's CAUSES (2-pho
 
 `sweep.py` reads the last `Frame stats: <x> FPS, worst frame <y> ms` line of every take's game log into the result line (`fps`, `worst_frame_ms` per take; `null` when the line is missing).
 `python3 -I speed.py BEFORE AFTER` (two `results-vkb*.jsonl` or their folders; old results work, it reads the take logs) prints a speed column per scene: average FPS before and after, the change, the worst frame. A scene is flagged `slower` only when FPS drops 15% or more on both takes. The box runs at ~15 FPS, so smaller changes are noise. Speed alone never makes a change unsafe; box numbers are relative only, real speed numbers come from the owner's Nvidia PC.
+
+## Total memory (issue 45, Steam Deck check)
+
+The Steam Deck has one memory pool for the CPU and the GPU, so a take's memory is counted as one total: the highest GTT +
+VRAM + RAM behind the game's memory file + anonymous RAM over the take (method: issue 45 entry of `docs/vkb-decisions.md` on the `vkb` branch).
+`memsample.sh OUT [PID]` samples it once a second while the game runs (start it next to `shot.py`, with the shot.py PID);
+`python3 -I memtable.py ROOT [--answer-key DIR]` makes the per-scene table from arm folders `normal`, `before`, `after`
+(and `normal-after`) under ROOT, each with `STAGE__SCENE/mem-vkbV.txt` and the take. Both read only `/proc`, `/sys` and the
+game's own outputs; the card is found by its GTT counters (`TLG_CARD=card1` picks another). Same build and settings for both
+renderers; a scene fits when the new engine's total is not above the normal renderer's.
