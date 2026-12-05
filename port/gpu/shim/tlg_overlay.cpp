@@ -72,7 +72,6 @@ namespace {
 
 std::mutex imgui_mutex; // the ImGui context: window thread (input) and present thread
 bool initialized = false;
-bool cjk_font_merged = false; // a system font with Japanese characters is in the menu font
 std::atomic<bool> menu_open{false};
 // tlg: the Fun move bar (F12): Trico's working moves as icons; the mouse goes to it while it is up.
 std::atomic<bool> move_bar_open{false};
@@ -451,8 +450,6 @@ std::string OverlayText() {
     sample.upscaler = UpscalerLabel(s.upscaler);
     return P::Format(sample, items, s.overlay_layout == 0);
 }
-
-constexpr const char* Unsupported = "Unavailable: game version or code signature mismatch.";
 
 
 // tlg: graphics presets (TlgSettings::GraphicsPresetNames): every look setting at once, the
@@ -834,7 +831,6 @@ void ImageTab() {
 // or the game closes. Settings that prove worth keeping move to the Image tab.
 [[maybe_unused]] void LabTab() {
     auto& s = TlgSettings::Get();
-    const auto& d = Defaults();
     const std::vector<TlgLab::Row> rows = TlgLab::Rows();
     ImGui::SeparatorText(TR("Game values (lab.txt, not saved)"));
     if (rows.empty()) {
@@ -984,7 +980,7 @@ void OverlayTab() {
             }
         }
         ImGui::TableNextColumn();
-        ImGui::TextDisabled(TR("Preview"));
+        ImGui::TextDisabled("%s", TR("Preview"));
         ImGui::BeginChild("##preview", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
         ImGui::SetWindowFontScale(s.overlay_scale / 100.0f);
         const std::string text = OverlayText();
@@ -1015,7 +1011,7 @@ void OverlayTab() {
         if (total) {
             std::snprintf(text, sizeof(text), TR("loading %u%%"), u32(u64(background_done) * 100 / total));
         } else {
-            std::snprintf(text, sizeof(text), TR("ready"));
+            std::snprintf(text, sizeof(text), "%s", TR("ready"));
         }
         InfoRow(TR("Shader cache"), text);
         ImGui::EndTable();
@@ -1031,18 +1027,19 @@ void SoundRows() {
         return;
     }
     Row(TR("Output device"));
-    const std::string current = s.audio_device.empty() ? std::string(TR("System default")) : s.audio_device;
+    const std::string device = s.audio_device.Get();
+    const std::string current = device.empty() ? std::string(TR("System default")) : device;
     if (ImGui::BeginCombo("##value", current.c_str())) {
-        if (ImGui::Selectable(TR("System default"), s.audio_device.empty()) && !s.audio_device.empty()) {
-            s.audio_device.clear();
+        if (ImGui::Selectable(TR("System default"), device.empty()) && !device.empty()) {
+            s.audio_device.Set({});
             dirty = true;
         }
         int count = 0;
         SDL_AudioDeviceID* ids = SDL_GetAudioPlaybackDevices(&count);
         for (int i = 0; ids && i < count; ++i) {
             const char* name = SDL_GetAudioDeviceName(ids[i]);
-            if (name && ImGui::Selectable(name, s.audio_device == name) && s.audio_device != name) {
-                s.audio_device = name;
+            if (name && ImGui::Selectable(name, device == name) && device != name) {
+                s.audio_device.Set(name);
                 dirty = true;
             }
         }
@@ -1084,10 +1081,10 @@ void ControlsTab() {
     }
     ImGui::SeparatorText(TR("Controller"));
     if (BeginRows("##padicons")) {
-        static const char* const icon_labels[] = {TR("Automatic"), "PlayStation", "Xbox"};
-        static const int icon_values[] = {0, 1, 2};
-        ChoiceRow(TR("Button icons"), s.button_icons, icon_labels, icon_values, 3,
-                  TR("The controller drawn in the game's button hints. Automatic follows the controller used last."),
+        static const char* const icon_labels[] = {TR("Automatic"), "PlayStation", "Xbox", TR("Keyboard and mouse")};
+        static const int icon_values[] = {0, 1, 2, 3};
+        ChoiceRow(TR("Button icons"), s.button_icons, icon_labels, icon_values, 4,
+                  TR("The buttons drawn in the game's hints. Automatic follows what was used last: a controller, or the keyboard and mouse."),
                   0);
         CheckRow(TR("Hide button hints"), s.hide_hints,
                  TR("The game's button hint boxes are never shown. The tutorial still runs in the background, so nothing is skipped."),
@@ -1214,7 +1211,7 @@ void ControlsTab() {
         InfoRow(TR("Touchpad (photo / pause)"), "Tab / Backspace");
         InfoRow(TR("Release the mouse"), "Esc");
         const char* env = std::getenv("TLG_KEY_MAP");
-        const std::string remap = env && env[0] ? std::string(env) : s.key_map;
+        const std::string remap = env && env[0] ? std::string(env) : s.key_map.Get();
         if (!remap.empty()) {
             InfoRow(TR("Remapped (launcher)"), remap.c_str());
         }
@@ -1894,7 +1891,7 @@ void TrophyKeyRows(int key_state) {
     static char key_text[80] = {};
     static bool loaded = false;
     if (!loaded) {
-        std::snprintf(key_text, sizeof(key_text), "%s", s.trophy_key.c_str());
+        std::snprintf(key_text, sizeof(key_text), "%s", s.trophy_key.Get().c_str());
         loaded = true;
     }
     ImGui::SeparatorText(TR("Trophy key"));
@@ -1910,7 +1907,7 @@ void TrophyKeyRows(int key_state) {
         for (const char* c = key_text; *c; ++c) {
             if (!std::isspace((unsigned char)*c)) text += *c;
         }
-        s.trophy_key = text;
+        s.trophy_key.Set(text);
         TlgSettings::Save();
         TlgTrophy::Reload();
     }
@@ -2989,7 +2986,6 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
                 break;
             }
         }
-        cjk_font_merged = merged;
         if (!merged && TlgLang::NeedsExtraFont()) {
             std::fprintf(stderr, "[tlg] language pack font: none found, set TLG_LANG_FONT=<font file>\n");
         }

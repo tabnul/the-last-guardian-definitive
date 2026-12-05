@@ -1065,9 +1065,10 @@ def build_env(settings, extra=None):
 
 
 # What the models archive holds; written next to it (trico_other.txt), so an older archive is built
-# again. 1 = ICO horns only (no stamp file), 2 = horns and the foxtail toy. The in-game menu reads it
-# too (tlg_overlay.cpp models_version).
-MODELS_VERSION = 2
+# again. 1 = ICO horns only (no stamp file), 2 = horns and the foxtail toy, 3 = also the empty hint
+# pictures for keyboard button icons (guide_slots.py, issue #136). The in-game menu reads it too
+# (tlg_overlay.cpp models_version).
+MODELS_VERSION = 3
 MOD_MODEL_KEYS = ('mod_horns', 'mod_foxtail')   # the mods that need the models
 
 
@@ -1085,8 +1086,10 @@ def build_mod_models(data, force=False):
         return None
     try:
         import foxtail
+        import guide_slots
+        import ico_horns
         models.parent.mkdir(parents=True, exist_ok=True)
-        foxtail.write(str(models))
+        ico_horns.write_psarc(str(models), {**foxtail.build(), **guide_slots.build()})
         stamp.write_text(f'{MODELS_VERSION}\n')
         return None
     except Exception as error:  # never blocks the game: only the ICO horns and the foxtail stay away
@@ -1225,8 +1228,7 @@ def launch(settings, seconds=0, extra_env=None, detached=False, header=()):
         'key_map': key_map_spec(key_map) if isinstance(key_map, dict) else str(key_map),
     })
     ini = read_ini(data / 'tlg.ini')
-    if any(ini.get(key, '0') not in ('0', '') for key in MOD_MODEL_KEYS):
-        build_mod_models(data)   # only for players who turned the horns or the foxtail on; built once
+    build_mod_models(data)   # built once per MODELS_VERSION: the hint pictures (issue #136) need it too
     log = new_log()
     try:   # saves copied aside before every start; never blocks the game
         import savemanager

@@ -8,6 +8,7 @@
 #include <unordered_set>
 #include <fstream>
 #include <xxhash.h>
+#include "tlg_keycaps.h"
 #include "tlg_settings.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
@@ -43,6 +44,9 @@
 #endif
 TLG_EMBED(tlg_pad_xbox_dds, TLG_PAD_XBOX_PATH)
 TLG_EMBED(tlg_pad_xbox_controls_dds, TLG_PAD_XBOX_CONTROLS_PATH)
+// Keyboard and mouse (issue #136): the Controls screen with the default keys
+// (scripts/make_kbm_controls.py).
+TLG_EMBED(tlg_pad_kbm_controls_dds, TLG_PAD_KBM_CONTROLS_PATH)
 
 namespace Vulkan {
 
@@ -68,6 +72,7 @@ const XboxPicture XboxPictures[] = {
      "Controls screen"},
 };
 
+constexpr u64 KeycapsKey = 0x544c474b00000000ull; ///< Key() of keyboard picture slot n: this | n
 constexpr u64 Budget = 16ull << 30; ///< most video memory pack images ever take
 // The pack only uses video memory the game leaves free (HayatoG#104: a fixed 16 GB on an 8 GB
 // card pushed the game's own textures out). The game's texture collector starts at 70% of the
@@ -149,6 +154,8 @@ TexturePack::~TexturePack() {
         scheduler.PopPendingOperations(); // runs the deferred frees of evicted ones
         entries.clear();
         xbox_pads.clear();
+        keycaps.clear();
+        kbm_controls.reset();
         std::scoped_lock lock{mutex};
         queue.clear();
         done.clear();
@@ -162,6 +169,14 @@ u64 TexturePack::Key(const VideoCore::Image& image) {
         info.num_samples > 1 || !info.guest_address ||
         !(IsColorBc(info.pixel_format) || IsDataBc(info.pixel_format))) {
         return 0;
+    }
+    // Keyboard picture slots (tlg_guide_NN, scripts/tlg_run.py): an empty picture whose first
+    // block carries "TLGK" and the slot number.
+    if (info.size.width == 256 && info.size.height == 128 && info.mips_layout[0].size >= 16) {
+        const u8* block = reinterpret_cast<const u8*>(info.guest_address);
+        if (std::memcmp(block + 10, "TLGK", 4) == 0 && block[14] < TlgKeycaps::Slots) {
+            return KeycapsKey | block[14];
+        }
     }
     const u32 size = info.mips_layout[0].size;
     if (size == 0 || size > info.guest_size) {
@@ -312,6 +327,12 @@ void TexturePack::Tick() {
     if (TlgSettings::Get().XboxIcons() != xbox_icons) {
         XboxPad();
     }
+    if (TlgSettings::Get().KeyboardIcons() != keyboard_icons ||
+        (keyboard_icons && TlgKeycaps::Version() != keycaps_version)) {
+        keyboard_icons = TlgSettings::Get().KeyboardIcons();
+        keycaps_version = TlgKeycaps::Version();
+        ++generation; // bindings of the slot pictures look again (and draw anew after a remap)
+    }
     const u32 seconds = u32(std::chrono::duration_cast<std::chrono::seconds>(
                                 std::chrono::steady_clock::now() - start)
                                 .count());
@@ -391,11 +412,13 @@ void TexturePack::Upload(Entry& entry, bool limited) {
     const auto& file = entry.file;
     u32 levels = 1;
     u32 dxgi = 0;
-    if (file.size() > DdsHeader) {
+    const size_t header = entry.rgba ? 0 : DdsHeader;
+    if (!entry.rgba && file.size() > DdsHeader) {
         std::memcpy(&levels, file.data() + 28, 4);
         std::memcpy(&dxgi, file.data() + 128, 4);
     }
-    entry.format = dxgi == DxgiBc5Snorm   ? vk::Format::eBc5SnormBlock
+    entry.format = entry.rgba             ? vk::Format::eR8G8B8A8Unorm
+                   : dxgi == DxgiBc5Snorm ? vk::Format::eBc5SnormBlock
                    : dxgi == DxgiBc5Unorm ? vk::Format::eBc5UnormBlock
                    : dxgi == DxgiBc4Unorm ? vk::Format::eBc4UnormBlock
                                           : vk::Format::eBc7UnormBlock;
@@ -408,9 +431,9 @@ void TexturePack::Upload(Entry& entry, bool limited) {
         copies[m] = {.bufferOffset = total,
                      .imageSubresource = {vk::ImageAspectFlagBits::eColor, m, 0, 1},
                      .imageExtent = {w, h, 1}};
-        total += u64((w + 3) / 4) * ((h + 3) / 4) * block_bytes;
+        total += entry.rgba ? u64(w) * h * 4 : u64((w + 3) / 4) * ((h + 3) / 4) * block_bytes;
     }
-    if (file.size() < DdsHeader + total) {
+    if (file.size() < header + total) {
         std::printf("Texture pack: cannot load %s\n", entry.path.c_str());
         entry.file = {};
         return;
@@ -434,7 +457,7 @@ void TexturePack::Upload(Entry& entry, bool limited) {
         .usage = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst,
     }, pool);
     const auto buffer = staging.Request(total, VideoCore::MemoryType::HostUncached);
-    std::memcpy(buffer.mapped, file.data() + DdsHeader, total);
+    std::memcpy(buffer.mapped, file.data() + header, total);
     buffer.Flush();
     for (u32 m = 0; m < levels; ++m) {
         copies[m].bufferOffset += buffer.offset;
@@ -480,7 +503,7 @@ void TexturePack::Upload(Entry& entry, bool limited) {
 
 vk::ImageView TexturePack::Sample(VideoCore::Image& image, const VideoCore::ImageViewInfo& info) {
     const bool xbox = xbox_icons && !xbox_pads.empty();
-    if (!active && !xbox) {
+    if (!active && !xbox && !keyboard_icons) {
         return {};
     }
     if (image.pack_key == ~0ull) {
@@ -488,6 +511,14 @@ vk::ImageView TexturePack::Sample(VideoCore::Image& image, const VideoCore::Imag
     }
     if (!image.pack_key) {
         return {};
+    }
+    if ((image.pack_key & ~0xffull) == KeycapsKey) {
+        return keyboard_icons ? Keycaps(int(image.pack_key & 0xff), image, info) : vk::ImageView{};
+    }
+    if (keyboard_icons && (image.pack_key == XboxPictures[1].key || image.pack_key == XboxPictures[2].key)) {
+        if (const vk::ImageView view = KbmControls(image, info)) {
+            return view;
+        }
     }
     if (xbox) {
         const auto pad = xbox_pads.find(image.pack_key);
@@ -553,6 +584,8 @@ vk::ImageView TexturePack::View(Entry& entry, const VideoCore::Image& image,
         .image = entry.image,
         .viewType = vk::ImageViewType::e2D,
         .format = IsDataBc(entry.format) ? entry.format
+                  : entry.rgba               ? (key.first ? vk::Format::eR8G8B8A8Srgb
+                                                          : vk::Format::eR8G8B8A8Unorm)
                   : key.first                ? vk::Format::eBc7SrgbBlock
                                              : vk::Format::eBc7UnormBlock,
         .components = mapping,
@@ -561,6 +594,56 @@ vk::ImageView TexturePack::View(Entry& entry, const VideoCore::Image& image,
     const vk::ImageView result = *view;
     entry.views.emplace_back(key, std::move(view));
     return result;
+}
+
+vk::ImageView TexturePack::Keycaps(int slot, const VideoCore::Image& image,
+                                   const VideoCore::ImageViewInfo& info) {
+    if (keycaps.size() < size_t(TlgKeycaps::Slots)) {
+        keycaps.resize(TlgKeycaps::Slots);
+    }
+    auto& entry = keycaps[slot];
+    if (!entry || entry->made_for != keycaps_version) {
+        if (entry && entry->state == Entry::State::Ready) {
+            // The old drawing goes once the GPU is done with it.
+            scheduler.DeferOperation(
+                [old = std::make_shared<std::pair<VideoCore::UniqueImage, decltype(entry->views)>>(
+                     std::move(entry->image), std::move(entry->views))] {});
+        }
+        entry = std::make_unique<Entry>();
+        entry->path = "keyboard picture " + std::to_string(slot);
+        entry->rgba = true;
+        entry->made_for = keycaps_version;
+        entry->width = TlgKeycaps::Width;
+        entry->height = TlgKeycaps::Height;
+        if (!TlgKeycaps::Picture(slot, entry->file)) {
+            return {};
+        }
+        Upload(*entry, false);
+        if (entry->state == Entry::State::Ready) {
+            resident_bytes -= entry->bytes; // not the pack's
+            std::printf("Button icons: keyboard picture %d drawn\n", slot);
+        }
+    }
+    return View(*entry, image, info);
+}
+
+vk::ImageView TexturePack::KbmControls(const VideoCore::Image& image,
+                                       const VideoCore::ImageViewInfo& info) {
+    if (!kbm_controls) {
+        kbm_controls = std::make_unique<Entry>();
+        kbm_controls->path = "the built-in keyboard Controls screen";
+        kbm_controls->width = 1920;
+        kbm_controls->height = 1088;
+        kbm_controls->file.assign(tlg_pad_kbm_controls_dds, tlg_pad_kbm_controls_dds_end);
+        Upload(*kbm_controls, false);
+        if (kbm_controls->state == Entry::State::Ready) {
+            resident_bytes -= kbm_controls->bytes; // not the pack's
+            std::printf("Button icons: keyboard Controls screen loaded\n");
+        } else {
+            std::printf("Button icons: keyboard Controls screen failed to load\n");
+        }
+    }
+    return View(*kbm_controls, image, info);
 }
 
 void TexturePack::Touch(const VideoCore::Image& image) {

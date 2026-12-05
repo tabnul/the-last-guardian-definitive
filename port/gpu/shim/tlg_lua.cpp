@@ -1,7 +1,11 @@
 #include <thread>
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 #endif
 // SPDX-License-Identifier: GPL-2.0-or-later
@@ -15,6 +19,7 @@
 // again only when its text changes, so a tick compiles nothing and creates few strings.
 #include "tlg_fun.h"
 #include "tlg_fun_points.h"
+#include "tlg_keycaps.h"
 #include "tlg_lab.h"
 #include "tlg_overlay.h"
 #include "tlg_settings.h"
@@ -267,28 +272,87 @@ local XBOXPAD={R1={158.0,7.7},R2={159.4,-1.1},L1={66.0,7.7},L2={64.6,-1.1},Left=
 -- wide: screen shape / 16:9 (1 up to 16:9). The game draws the glow that much wider, from its left
 -- edge (the glow sheet has 32 pixels a button), so its place moves left by half the extra width.
 -- The PlayStation places get the same move under names of their own ('Ps'..name), wider than 16:9.
-local function ButtonIcons(xbox,wide)
+-- mode: 0 PlayStation, 1 Xbox, 2 keyboard and mouse (issue #136). ver changes with every key or
+-- pad remap (tlg_keycaps.cpp); remap: the button each hint button glows on with a remapped pad
+-- ({Cross='Circle'}: the controller's cross is bound to circle, so the glow goes on circle).
+-- Keyboard: every hint gets a picture of its own with just its keys (a slot texture tlg_guide_NN,
+-- drawn on the PC side) instead of the pad, and its glow goes on those keys ('K'..slot..name).
+local function ButtonIcons(mode,wide,ver,remap)
   local G=GuideSystem local B=G and G._Const and G._Const.BUTTON
   if not B or not B.Cross or Loading() then return end
-  if not Guide_SetButtonData or not Guide_SetButtonParam then return end
-  -- The engine keeps the first place it was given for a button name, so the Xbox places go in
-  -- under names of their own ('Xb'..name) and the hints ask for those while Xbox icons are on.
+  if not Guide_SetButtonData or not Guide_SetButtonParam or not Guide_CreateGuide then return end
+  -- The engine keeps the first place it was given for a button name, so the other places go in
+  -- under names of their own ('Xb'..name and so on, tagged per remap and screen shape) and the
+  -- hints ask for those.
   local shift=16*((wide or 1)-1)
-  _TLGPADPS=shift>0.05
-  local function Names()
-    for k,v in pairs(XBOXPAD) do local d=B[k]
-      if d then Guide_SetButtonData('Xb'..k,d.uv[1],d.uv[2],d.uv[3],d.uv[4],v[1]-shift,v[2]) end
+  remap=remap or {}
+  local tag=tostring(ver or 0)..string.format('_%d_',math.floor(shift*10+0.5))
+  _TLGPADTAG=tag _TLGPADXB=mode==1 _TLGPADKB=mode==2
+  _TLGPADPS=shift>0.05 or next(remap)~=nil
+  local function Keys()
+    _TLGKB={}
+    if not _TLGPADKB or not G.data_list then return end
+    _TLGKBTEX=_TLGKBTEX or {}
+    local ls=loadstring or load
+    for i,data in ipairs(G.data_list) do
+      local p=data.sysParam local e=data.effect and data.effect.Param
+      if p and p.DbgName and e then
+        local seen,list={},{}
+        for j,ef in pairs(e) do local id=ef.uvID
+          if type(id)=='string' and not seen[id] then seen[id]=true list[#list+1]=id end
+        end
+        table.sort(list)
+        local f=#list>0 and ls('--TLGKBM '..table.concat(list,'+'))
+        local slot,glow if f then slot,glow=f() end
+        if slot then
+          local tex=_TLGKBTEX[slot]
+          if tex==nil then
+            local ok,t=pcall(Load,string.format('game/textures/ui/alert/tlg_guide_%02d',slot))
+            tex=ok and t or false _TLGKBTEX[slot]=tex
+          end
+          local ok,name=false,nil
+          if tex then ok,name=pcall(tex.GetName,tex) end
+          if ok and name then
+            local ids={}
+            for id,g in pairs(glow) do local d=B[g[3] and 'StickBaseL' or 'Square']
+              Guide_SetButtonData('K'..tag..slot..id,d.uv[1],d.uv[2],d.uv[3],d.uv[4],g[1]-shift,g[2]) ids[id]=true
+            end
+            _TLGKB[p.DbgName]={slot=slot,tex=name,ids=ids}
+          end
+        end
+      end
     end
-    if _TLGPADPS then for k,d in pairs(B) do
-      if d.uv and d.offsetX then Guide_SetButtonData('Ps'..k,d.uv[1],d.uv[2],d.uv[3],d.uv[4],d.offsetX-shift,d.offsetY) end
-    end end
+  end
+  local function Names()
+    for k,d in pairs(B) do
+      if d.uv and d.offsetX then
+        local q=B[remap[k] or k] and (remap[k] or k) or k local o=B[q]
+        local x=XBOXPAD[q]
+        if x then Guide_SetButtonData('Xb'..tag..k,o.uv[1],o.uv[2],o.uv[3],o.uv[4],x[1]-shift,x[2]) end
+        if _TLGPADPS then Guide_SetButtonData('Ps'..tag..k,o.uv[1],o.uv[2],o.uv[3],o.uv[4],o.offsetX-shift,o.offsetY) end
+      end
+    end
+    Keys()
   end
   if not _TLGPADSET then
     _TLGPADSET=Guide_SetButtonParam
     Guide_SetButtonParam=function(n,id,...)
-      if _TLGPADXB and XBOXPAD[id] then id='Xb'..id
-      elseif not _TLGPADXB and _TLGPADPS and type(id)=='string' and B[id] then id='Ps'..id end
+      if type(id)=='string' then
+        local k=_TLGPADKB and _TLGKB and _TLGKB[n]
+        if k then if k.ids[id] then id='K'.._TLGPADTAG..k.slot..id end
+        elseif _TLGPADXB and XBOXPAD[id] then id='Xb'.._TLGPADTAG..id
+        elseif _TLGPADPS and B[id] then id='Ps'.._TLGPADTAG..id end
+      end
       return _TLGPADSET(n,id,...)
+    end
+  end
+  if not _TLGGUIDESET then
+    -- The 10th value is the pad picture: a hint with keys gets its slot picture instead.
+    _TLGGUIDESET=Guide_CreateGuide
+    Guide_CreateGuide=function(n,a2,a3,a4,a5,a6,a7,a8,a9,a10,...)
+      local k=_TLGPADKB and _TLGKB and _TLGKB[n]
+      if k then a10=k.tex end
+      return _TLGGUIDESET(n,a2,a3,a4,a5,a6,a7,a8,a9,a10,...)
     end
   end
   if not G._tlgCreate then
@@ -296,8 +360,11 @@ local function ButtonIcons(xbox,wide)
     G.CreateObject=function(self,...) pcall(Names) return G._tlgCreate(self,...) end
   end
   -- The first run regenerates too when the PlayStation places move (hints made before the hook).
-  if (_TLGPADXB or false)==xbox and (_TLGPADXB~=nil or not _TLGPADPS) then return end
-  _TLGPADXB=xbox
+  local state=mode..'|'..tag
+  if _TLGPADSTATE==state then return end
+  local first=_TLGPADSTATE==nil
+  _TLGPADSTATE=state
+  if first and mode==0 and not _TLGPADPS then return end
   if G.isCreateObj then pcall(G.RegenerationGuide,G) end
 end
 
@@ -998,7 +1065,8 @@ std::string SetChunk() {
     code += std::string("Treasures(") + (s.mod_treasures.load() ? "true" : "false") + ") Horns(" +
             (s.mod_horns.load() ? "true" : "false") + ") Foxtail(" +
             (s.mod_foxtail.load() ? "true" : "false") + ") ButtonIcons(" +
-            (s.XboxIcons() ? "true" : "false") + "," + std::to_string(WideFactor()) + ")\n";
+            std::to_string(s.IconMode()) + "," + std::to_string(WideFactor()) + "," +
+            std::to_string(TlgKeycaps::Version()) + "," + TlgKeycaps::PadRemapLua() + ")\n";
     if (subtitle_shift) {
         // Re-applied every tick: SubtitleSystem:Initialize resets it to (0, -OFFSET_Y).
         std::snprintf(line, sizeof(line),
@@ -1514,6 +1582,11 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
             }
         }
         return original(L, options, Empty.data(), Empty.size(), name);
+    }
+    if (StartsWith(buffer, size, "--TLGKBM ")) { // a hint's keyboard picture slot (issue #136)
+        static std::string chunk; // game thread only
+        chunk = TlgKeycaps::SlotLua(std::string_view(buffer + 9, size - 9));
+        return original(L, options, chunk.data(), chunk.size(), name);
     }
     if (StartsWith(buffer, size, "--TLGVAL ")) {
         TlgLab::Report(std::string_view(buffer + 9, size - 9));

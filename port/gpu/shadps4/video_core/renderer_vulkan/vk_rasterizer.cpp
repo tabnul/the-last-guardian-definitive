@@ -248,6 +248,41 @@ static Shader::PushData MakeUserData(const AmdGpu::Regs& regs) {
     return push_data;
 }
 
+// tlg debug (TLG_JITTER_VIEWPORT=1): the old AA jitter as a viewport shift. On AMD Windows a
+// left/up shift left the last column/row of the scene unwritten (light right/bottom edge).
+static bool ViewportJitter() {
+    static const bool on = [] {
+        const char* value = std::getenv("TLG_JITTER_VIEWPORT");
+        return value && value[0] == '1';
+    }();
+    return on;
+}
+
+void Rasterizer::SetClipJitter(Shader::PushData& push_data) const {
+    // Clip-disabled vertex shaders use these words for their own screen-to-clip transform.
+    const auto& regs = Regs();
+    if (regs.IsClipDisabled()) {
+        return;
+    }
+    push_data.xoffset = 0.0f;
+    push_data.yoffset = 0.0f;
+    if (ViewportJitter()) {
+        return;
+    }
+    // The same shift in pixels as the viewport offset: NDC = 2 * pixels / viewport size
+    // (signed, so a flipped viewport keeps the direction).
+    const auto& vp_ctl = regs.viewport_control;
+    const auto& vp = regs.viewports[0];
+    const float width = (vp_ctl.xscale_enable ? vp.xscale : 1.0f) * 2.0f * target_scale[0];
+    const float height = (vp_ctl.yscale_enable ? vp.yscale : 1.0f) * 2.0f * target_scale[1];
+    if (width != 0.0f) {
+        push_data.xoffset = 2.0f * draw_jitter[0] / width;
+    }
+    if (height != 0.0f) {
+        push_data.yoffset = 2.0f * draw_jitter[1] / height;
+    }
+}
+
 Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime& runtime_,
                        AmdGpu::Liverpool* liverpool_)
     : instance{instance_}, scheduler{scheduler_}, runtime{runtime_}, page_manager{this},
@@ -1584,7 +1619,6 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             });
         }
     }
-    pipeline->BindResources(set_writes, push_data);
     // tlg: jitter geometry drawn with the scene depth, not full-screen passes (a shifted
     // full-screen quad leaves an edge column unwritten).
     draw_jitter = {};
@@ -1635,6 +1669,8 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
                        regs.num_indices, regs.num_instances.NumInstances(),
                        draw_jitter[0] != 0.0f || draw_jitter[1] != 0.0f, samples_depth);
     }
+    SetClipJitter(push_data);
+    pipeline->BindResources(set_writes, push_data);
     if (jitter_control.map && db_desc.first && JitterDepth(db_desc.first)) {
         // The map also describes the draw: indices, depth state, blend, jitter, bound images.
         std::string images;
@@ -1804,7 +1840,6 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     push_data.xoffset *= target_scale[0];
     push_data.yscale *= target_scale[1];
     push_data.yoffset *= target_scale[1];
-    pipeline->BindResources(set_writes, push_data);
     draw_jitter = {};
     const bool scene_depth = upscaler->Enabled() && db_desc.first && JitterDepth(db_desc.first);
     const bool samples_depth = scene_depth && SamplesSceneDepth();
@@ -1816,6 +1851,8 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
         NoteJitterDraw(pipeline->FragmentHash(), db_desc.first.index, Regs().depth_control, ~0u,
                        1, draw_jitter[0] != 0.0f || draw_jitter[1] != 0.0f, samples_depth);
     }
+    SetClipJitter(push_data);
+    pipeline->BindResources(set_writes, push_data);
     UpdateDynamicState(pipeline, is_indexed);
     MarkPass(pipeline, state);
     scheduler.BeginRendering(state);
@@ -2109,7 +2146,7 @@ bool Rasterizer::HelperEligible(const Pipeline* pipeline) const {
 bool Rasterizer::TexturesBindableOnHelper(const Shader::Info& stage,
                                           const PreparedStage* prepared) {
     // tlg: the texture pack (and the Xbox pad picture, same swap) is applied on the render thread only.
-    if (TlgSettings::Get().texture_pack.load() != 0 || TlgSettings::Get().XboxIcons()) {
+    if (TlgSettings::Get().texture_pack.load() != 0 || TlgSettings::Get().IconMode() != 0) {
         return false;
     }
     const u64 generation = texture_cache.RegistryGeneration();
@@ -4251,8 +4288,9 @@ void Rasterizer::UpdateViewportScissorState() const {
 
             // tlg: sub-pixel jitter of scene geometry for the temporal upscaler; the same
             // shift as jittering the projection.
-            viewport.x = (xoffset - xscale) * target_scale[0] + draw_jitter[0];
-            viewport.y = (yoffset - yscale) * target_scale[1] + draw_jitter[1];
+            const auto vp_jitter = ViewportJitter() ? draw_jitter : std::array<float, 2>{};
+            viewport.x = (xoffset - xscale) * target_scale[0] + vp_jitter[0];
+            viewport.y = (yoffset - yscale) * target_scale[1] + vp_jitter[1];
             viewport.width = xscale * 2.0f * target_scale[0];
             viewport.height = yscale * 2.0f * target_scale[1];
         }

@@ -20,6 +20,7 @@
 #include <windows.h>
 #include <signal.h>
 #include "fault_dispatch_win.h"
+#include <dbghelp.h>
 #else
 #include <sys/mman.h>
 #include <malloc.h>
@@ -62,7 +63,13 @@ int tlg_portable_recipes(const char *recipe_dir, const char *out);
 int tlg_keys_from_portable(const char *dir);
 int tlg_prebuild(const char *cache_dir, const char *recipe_dir, const char *list, const char *game_dir, unsigned jobs);
 
-static void fail(const char *message) { fprintf(stderr, "ERROR: %s\n", message); exit(1); }
+/* Stops at a fatal error, also after the GPU threads started: _exit skips the exit handlers and
+ * destructors that could hang or crash on those threads and hide this message. */
+static void fail(const char *message) {
+    fprintf(stderr, "ERROR: %s\n", message);
+    fflush(NULL);
+    _exit(1);
+}
 static uint64_t read64(FILE *f) {
     unsigned char b[8];
     if (fread(b, 1, 8, f) != 8) fail("truncated boot file");
@@ -178,9 +185,73 @@ static void describe_address(char *out, size_t size, uintptr_t address) {
     }
     snprintf(out,size,"%p",(void *)address);
 }
+/* Crash dump files (Windows): user/crashes/crash-<date>-<time>.dmp, written after the text report,
+ * small kind (threads, stacks, modules; no game memory). The newest 5 are kept. TLG_MINIDUMP=0: off.
+ * dbghelp is loaded at start, not in the crash. Idea from the SotC port (#18, @Oussama268). */
+typedef BOOL (WINAPI *MiniDumpWriteDumpFn)(HANDLE, DWORD, HANDLE, MINIDUMP_TYPE, PMINIDUMP_EXCEPTION_INFORMATION,
+                                           PMINIDUMP_USER_STREAM_INFORMATION, PMINIDUMP_CALLBACK_INFORMATION);
+static MiniDumpWriteDumpFn minidump_write;
+static char minidump_dir[600];
+enum { MINIDUMP_KEEP = 5 };
+static void minidump_setup(void) {
+    const char *off=getenv("TLG_MINIDUMP");
+    if (off && off[0]=='0') return;
+    HMODULE dbghelp=LoadLibraryA("dbghelp.dll");
+    if (dbghelp) minidump_write=(MiniDumpWriteDumpFn)(void *)GetProcAddress(dbghelp,"MiniDumpWriteDump");
+    if (!minidump_write) { fprintf(stderr,"Runtime: no crash dump files (dbghelp.dll not loaded)\n"); return; }
+    snprintf(minidump_dir,sizeof(minidump_dir),"%s/crashes",runtime_file_user_dir());
+    /* Keep the newest MINIDUMP_KEEP - 1, so the next crash makes MINIDUMP_KEEP. Names sort by time. */
+    char pattern[640], names[64][MAX_PATH];
+    int count=0;
+    snprintf(pattern,sizeof(pattern),"%s/crash-*.dmp",minidump_dir);
+    WIN32_FIND_DATAA found;
+    HANDLE find=FindFirstFileA(pattern,&found);
+    if (find!=INVALID_HANDLE_VALUE) {
+        do if (count<64) snprintf(names[count++],MAX_PATH,"%s",found.cFileName); while (FindNextFileA(find,&found));
+        FindClose(find);
+    }
+    for (int i=1;i<count;++i) for (int j=i;j>0 && strcmp(names[j-1],names[j])>0;--j) {
+        char t[MAX_PATH]; memcpy(t,names[j],MAX_PATH); memcpy(names[j],names[j-1],MAX_PATH); memcpy(names[j-1],t,MAX_PATH);
+    }
+    for (int i=0;i+(MINIDUMP_KEEP-1)<count;++i) {
+        char path[900]; snprintf(path,sizeof(path),"%s/%s",minidump_dir,names[i]);
+        DeleteFileA(path);
+    }
+}
+static void minidump_save(EXCEPTION_POINTERS *info) {
+    if (!minidump_write) return;
+    CreateDirectoryA(runtime_file_user_dir(),NULL);
+    CreateDirectoryA(minidump_dir,NULL);
+    SYSTEMTIME t; GetLocalTime(&t);
+    char path[700];
+    snprintf(path,sizeof(path),"%s/crash-%04u%02u%02u-%02u%02u%02u.dmp",minidump_dir,
+             t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute,t.wSecond);
+    HANDLE file=CreateFileA(path,GENERIC_WRITE,0,NULL,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,NULL);
+    if (file==INVALID_HANDLE_VALUE) { fprintf(stderr,"Fault: crash dump file not written (%lu)\n",GetLastError()); return; }
+    MINIDUMP_EXCEPTION_INFORMATION exception={GetCurrentThreadId(),info,FALSE};
+    BOOL ok=minidump_write(GetCurrentProcess(),GetCurrentProcessId(),file,
+                           (MINIDUMP_TYPE)(MiniDumpNormal|MiniDumpWithThreadInfo|MiniDumpWithUnloadedModules),
+                           &exception,NULL,NULL);
+    CloseHandle(file);
+    if (ok) fprintf(stderr,"Fault: crash dump file %s\n",path);
+    else { fprintf(stderr,"Fault: crash dump file failed (%lu)\n",GetLastError()); DeleteFileA(path); }
+}
 static int fatal_reported;
+static DWORD fatal_thread;
 static LONG fatal_exception(EXCEPTION_POINTERS *info) {
-    if (__atomic_exchange_n(&fatal_reported,1,__ATOMIC_ACQ_REL)) { Sleep(INFINITE); }
+    if (__atomic_exchange_n(&fatal_reported,1,__ATOMIC_ACQ_REL)) {
+        /* Another thread is writing the report: wait, it ends the process. The same thread here
+         * means the report itself faulted: end now with what was written, instead of hanging
+         * forever. Guard from the SotC port (#141, @Oussama268). */
+        if (__atomic_load_n(&fatal_thread,__ATOMIC_ACQUIRE)==GetCurrentThreadId()) {
+            fprintf(stderr,"Fault: the crash report faulted itself (exception 0x%08lx); report ends here\n",
+                    info->ExceptionRecord->ExceptionCode);
+            fflush(NULL);
+            TerminateProcess(GetCurrentProcess(),3);
+        }
+        Sleep(INFINITE);
+    }
+    __atomic_store_n(&fatal_thread,GetCurrentThreadId(),__ATOMIC_RELEASE);
     const EXCEPTION_RECORD *record=info->ExceptionRecord;
     const CONTEXT *c=info->ContextRecord;
     char where[MAX_PATH+64];
@@ -206,6 +277,8 @@ static LONG fatal_exception(EXCEPTION_POINTERS *info) {
     }
     if (isa_table) isa_rewrite_report(isa_table,stderr);
     fflush(NULL);
+    minidump_save(info); /* after the text report: a fault in here still leaves the report */
+    fflush(NULL);
     TerminateProcess(GetCurrentProcess(),3);
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -216,7 +289,39 @@ static void isa_context_regs(CONTEXT *c, IsaRegs *regs, int to_context) {
     for (int i=0;i<16;++i) { if (to_context) *g[i]=regs->gpr[i]; else regs->gpr[i]=*g[i]; }
     if (to_context) c->EFlags=(DWORD)regs->rflags; else regs->rflags=c->EFlags;
 }
+/* TLG_TEST_CRASH=<seconds>: test only, crashes the game on purpose after that many seconds, to check
+ * the crash report and the dump file. */
+static DWORD WINAPI test_crash_thread(LPVOID arg) {
+    Sleep((DWORD)(uintptr_t)arg*1000u);
+    fprintf(stderr,"Fault: TLG_TEST_CRASH: crashing on purpose now\n");
+    fflush(NULL);
+    *(volatile int *)(uintptr_t)8=1;
+    return 0;
+}
+static void test_crash_setup(void) {
+    const char *v=getenv("TLG_TEST_CRASH");
+    int seconds=v ? atoi(v) : 0;
+    if (seconds<=0) return;
+    printf("Runtime: TLG_TEST_CRASH: the game will crash on purpose in %d s\n",seconds);
+    HANDLE t=CreateThread(NULL,0,test_crash_thread,(LPVOID)(uintptr_t)seconds,0,NULL);
+    if (t) CloseHandle(t);
+}
+static LONG vectored_fault_body(EXCEPTION_POINTERS *info);
+/* Faults inside this handler (a GPU page handler that faults, and so on) nest on the same thread's
+ * stack: logged at 12 deep, reported as a crash at 24, before the stack runs out with no report at
+ * all. Idea from the SotC port (#141, @Oussama268). */
+static _Thread_local int fault_depth;
 static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
+    int depth=++fault_depth;
+    if (depth==12)
+        fprintf(stderr,"Fault: 12 faults nested in the fault handler (exception 0x%08lx, thread %lu)\n",
+                info->ExceptionRecord->ExceptionCode,GetCurrentThreadId());
+    if (depth>=24) return fatal_exception(info);
+    LONG r=vectored_fault_body(info);
+    --fault_depth;
+    return r;
+}
+static LONG vectored_fault_body(EXCEPTION_POINTERS *info) {
     const EXCEPTION_RECORD *record=info->ExceptionRecord;
     DWORD code=record->ExceptionCode;
     if (code==EXCEPTION_BREAKPOINT && isa_table) {
@@ -1818,9 +1923,11 @@ int main(int argc, char **argv) {
     tlggpu_register_kernel();
 #ifdef _WIN32
     SYSTEM_INFO system_info; GetSystemInfo(&system_info); page_size = system_info.dwPageSize;
+    minidump_setup();
     AddVectoredExceptionHandler(1, vectored_fault);
     SetUnhandledExceptionFilter(unhandled_fault);
     signal(SIGABRT, fatal_abort);
+    test_crash_setup();
     if (getenv("TLG_STRICT_HANDLES")) {
         PROCESS_MITIGATION_STRICT_HANDLE_CHECK_POLICY strict={0};
         strict.RaiseExceptionOnInvalidHandleReference=1;

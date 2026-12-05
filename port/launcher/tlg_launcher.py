@@ -2638,8 +2638,8 @@ class Launcher:
     @staticmethod
     def open_release_page(url):
         try:
-            import webbrowser
-            webbrowser.open(url)
+            # The packaged Linux launcher must not hand its own libraries to the browser.
+            tlg_run.open_external(url)
         except Exception:  # noqa: BLE001 - no browser: nothing happens
             pass
 
@@ -3476,7 +3476,9 @@ class Launcher:
             try:
                 game_image.pack(folder, path, lambda line: show(self.t('pack_zar_running', line=line)))
             except Exception as error:
-                self.root.after(0, lambda: messagebox.showerror(TITLE, self.t('pack_zar_failed', error=error)))
+                # Python deletes `error` when this block ends, so the delayed callback gets the text.
+                message = str(error)
+                self.root.after(0, lambda: messagebox.showerror(TITLE, self.t('pack_zar_failed', error=message)))
                 return
             self.root.after(0, lambda: (self.vars['game_dir'].set(path),
                                         messagebox.showinfo(TITLE, self.t('pack_zar_done', path=path))))

@@ -36,7 +36,7 @@
 
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
-static constexpr u32 ShaderBinaryVersion = 7u; // tlg: interpolated integer fix (Pascal)
+static constexpr u32 ShaderBinaryVersion = 9u; // tlg: AA jitter in the vertex shader
 static constexpr u32 ShaderMetaVersion = 7u; // tlg: ImageResource::needs_native
 static constexpr u32 PipelineKeyVersion = 5u; // tlg: Info layout (ImageResource::needs_native)
 } // namespace Serialization

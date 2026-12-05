@@ -7,6 +7,8 @@ void tlggpu_pad_game_buttons(uint32_t buttons) { (void)buttons; }
 void tlggpu_pad_kind(int xbox) { (void)xbox; }
 int tlggpu_overlay_captures_input(void) { return 0; }
 int tlggpu_photo_takes_pad(uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry) { (void)lx; (void)ly; (void)rx; (void)ry; return 0; }
+void tlggpu_input_device(int kbm) { (void)kbm; }
+void tlggpu_button_maps(const char *keys, const char *pad) { (void)keys; (void)pad; }
 void tlggpu_overlay_notice(const char *text, float seconds) { (void)text; (void)seconds; }
 void tlggpu_mouse_take(TlgGpuMouse *m) { memset(m,0,sizeof(*m)); }
 void tlggpu_input_settings(TlgGpuInputSettings *s) { memset(s,0,sizeof(*s)); }

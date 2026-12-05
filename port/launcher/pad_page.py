@@ -74,9 +74,10 @@ TEXT = {
     'photo_note': 'One button each, used only in photo mode. Left stick flies, right stick looks around. '
                   'Keyboard: the keys of the same buttons; Print Screen also takes a screenshot.',
     'icons': 'Button icons in the game',
-    'icons_auto': 'Automatic (follows the controller used last)',
+    'icons_auto': 'Automatic (follows what was used last: a controller, or keyboard and mouse)',
     'icons_ps': 'PlayStation',
     'icons_xbox': 'Xbox',
+    'icons_kbm': 'Keyboard and mouse',
     'hide_hints': 'Hide button hints (the tutorial still runs, nothing is skipped)',
     'credit': 'Drawing: RPCS3 DualShock 3 by HerrHulaHoop (GPL-2.0), made a DualShock 4 for this port.',
 }
@@ -271,9 +272,10 @@ class ControllerPage:
         icons.pack(anchor='w', pady=(8, 0))
         ttk.Label(icons, text=self.t('icons') + ':').pack(side='left')
         self.icons = ttk.Combobox(icons, state='readonly', width=44,
-                                  values=[self.t('icons_auto'), self.t('icons_ps'), self.t('icons_xbox')])
+                                  values=[self.t('icons_auto'), self.t('icons_ps'), self.t('icons_xbox'),
+                                          self.t('icons_kbm')])
         chosen = tlg_run.read_ini(tlg_run.user_dir() / 'tlg.ini').get('button_icons', '0')
-        self.icons.current(int(chosen) if chosen in ('1', '2') else 0)
+        self.icons.current(int(chosen) if chosen in ('1', '2', '3') else 0)
         self.icons.pack(side='left', padx=6)
         self.icons.bind('<<ComboboxSelected>>', lambda _: tlg_run.update_ini(
             tlg_run.user_dir() / 'tlg.ini', {'button_icons': self.icons.current()}))

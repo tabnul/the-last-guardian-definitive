@@ -18,6 +18,8 @@
 #include <unistd.h>
 #ifndef _WIN32
 #include <ftw.h>
+#else
+#include <windows.h>
 #endif
 
 #define ERR_PARAMETER ((int32_t)0x809F0000)
@@ -90,10 +92,28 @@ static int valid_name(const char *name, size_t max) {
     for (size_t i=0;i<n;++i) if (name[i]=='/' || name[i]=='\\' || (name[i]=='.' && (i==0 || name[i-1]=='.'))) return 0;
     return 1;
 }
+/* Crash-safe file writes (idea from the SotC port, 8aa85a6, @Oussama268): write "<path>.tmp" in full,
+ * then swap it in, so a crash or power cut leaves the old file or the new one, never half of one. */
+static int replace_file(const char *from, const char *to) {
+#ifdef _WIN32
+    return MoveFileExA(from,to,MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH) ? 0 : -1;
+#else
+    return rename(from,to);
+#endif
+}
+static int write_whole(const char *path, const void *data, size_t size) {
+    char tmp[760]; snprintf(tmp,sizeof(tmp),"%s.tmp",path);
+    FILE *f=fopen(tmp,"wb");
+    int ok=f && fwrite(data,1,size,f)==size;
+    if (f) ok=!fclose(f) && ok;
+    if (ok) ok=!replace_file(tmp,path);
+    if (!ok) { fprintf(stderr,"Runtime: writing %s failed: %s\n",path,strerror(errno)); remove(tmp); }
+    return ok;
+}
 static void write_param(const char *meta, const Param *p) {
     char path[700]; snprintf(path,sizeof(path),"%s/param.bin",meta);
-    FILE *f=fopen(path,"wb");
-    if (f) { Param copy=*p; copy.mtime=time(NULL); fwrite(&copy,sizeof(copy),1,f); fclose(f); }
+    Param copy=*p; copy.mtime=time(NULL);
+    write_whole(path,&copy,sizeof(copy));
 }
 static int read_param(const char *meta, Param *p) {
     char path[700]; snprintf(path,sizeof(path),"%s/param.bin",meta);
@@ -252,9 +272,7 @@ static ABI int32_t save_icon(const MountPoint *point, const Icon *icon) {
     int32_t r=ERR_NOT_MOUNTED;
     if (slot>=0) {
         char path[700]; snprintf(path,sizeof(path),"%s/icon0.png",slots[slot].meta);
-        FILE *f=fopen(path,"wb");
-        r=f && fwrite(icon->buffer,1,icon->data_size,f)==icon->data_size ? 0 : ERR_INTERNAL;
-        if (f) fclose(f);
+        r=write_whole(path,icon->buffer,(size_t)icon->data_size) ? 0 : ERR_INTERNAL;
     }
     pthread_mutex_unlock(&lock);
     return r;
@@ -344,17 +362,42 @@ static ABI int32_t memory_setup(int32_t user, uint64_t size, const Param *param)
     if (!r) printf("Runtime: save data memory ready (%llu bytes)\n",(unsigned long long)size);
     return r;
 }
+/* memory.dat holds every TLG save and is written in place, piece by piece. Before the first write of
+ * a new save, keep the last good file as memory.dat.prev (written whole, then swapped in), so a crash
+ * halfway through a save still leaves the previous save to fall back to. Writes less than 3 s
+ * apart belong to the same save and are not copied again. Caller holds the lock.
+ * Idea from the SotC port's save backups (8aa85a6, @Oussama268). */
+static void memory_keep_previous(void) {
+    static time_t last_write;
+    time_t now=time(NULL);
+    int same_save=last_write && now-last_write<3;
+    last_write=now;
+    if (same_save) return;
+    FILE *f=fopen(memory_path,"rb");
+    if (!f) return;
+    void *data=malloc((size_t)memory_size);
+    size_t got=data ? fread(data,1,(size_t)memory_size,f) : 0;
+    fclose(f);
+    char prev[740]; snprintf(prev,sizeof(prev),"%s.prev",memory_path);
+    if (got==memory_size) write_whole(prev,data,got);
+    free(data);
+}
 static int32_t memory_io(void *buffer, uint64_t size, int64_t offset, int write) {
     if (!initialized) return ERR_NOT_INITIALIZED;
     if (!buffer || offset<0) return ERR_PARAMETER;
     pthread_mutex_lock(&lock);
     if (!memory_size) { pthread_mutex_unlock(&lock); return ERR_MEMORY_NOT_READY; }
-    if ((uint64_t)offset+size>memory_size) { pthread_mutex_unlock(&lock); return ERR_PARAMETER; }
+    /* Written so a huge size or offset cannot wrap around and pass. */
+    if (size>memory_size || (uint64_t)offset>memory_size-size) { pthread_mutex_unlock(&lock); return ERR_PARAMETER; }
+    if (write) memory_keep_previous();
     FILE *f=fopen(memory_path,"r+b");
     int32_t r=ERR_INTERNAL;
     if (f && !fseek(f,offset,SEEK_SET) &&
         (write ? fwrite(buffer,1,size,f) : fread(buffer,1,size,f))==size) r=0;
-    if (f) fclose(f);
+    /* fclose flushes the write: a full disk only shows up here, and the game must hear about it. */
+    if (f && fclose(f) && write) r=ERR_INTERNAL;
+    if (r && write) fprintf(stderr,"Runtime: save data write failed (%llu bytes at %lld): %s\n",
+                            (unsigned long long)size,(long long)offset,strerror(errno));
     if (!r && write) ++memory_writes;
     pthread_mutex_unlock(&lock);
     return r;

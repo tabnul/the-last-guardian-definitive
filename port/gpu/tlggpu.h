@@ -61,10 +61,11 @@ void tlggpu_save_progress(int kind, int active, int percent, const char *text);
 /* "Game saved" in the corner (repeats within a few seconds are dropped). */
 void tlggpu_save_toast(int kind);
 /* Trophies (issue #60): the game's trophy file and npbind.dat (copied), the unlock file to keep,
- * and the game language (trophy text language). Unlock returns 1 for a new unlock (pop-up shown). */
+ * and the game language (trophy text language). Unlock returns 1 for a new unlock (pop-up shown);
+ * platinum (may be NULL) gets the platinum id when this unlock completed the set, else -1. */
 void tlggpu_trophy_setup(const void *trp, uint64_t trp_size, const void *npbind, uint64_t npbind_size,
                          const char *store, int language);
-int tlggpu_trophy_unlock(int id);
+int tlggpu_trophy_unlock(int id, int *platinum);
 void tlggpu_trophy_flags(uint32_t flags[4]);
 int tlggpu_trophy_next_locked(void);
 int tlggpu_trophy_count(void);
@@ -73,6 +74,12 @@ int tlggpu_overlay_captures_input(void);
 /* The buttons the game reads now (PS4 pad bits: controller, keyboard and mouse after the
  * remaps), after every pad read. Photo mode takes its buttons from here. */
 void tlggpu_pad_kind(int xbox);
+/* Button icons (issue #136): 1 = the keyboard or mouse was used last, 0 = a controller. */
+void tlggpu_input_device(int kbm);
+/* The key and pad remaps for the hint pictures: keys "Hint	source	..
+", pad "Hint	Place
+". */
+void tlggpu_button_maps(const char *keys, const char *pad);
 void tlggpu_pad_game_buttons(uint32_t buttons);
 /* Photo mode: the sticks as the game would get them (0..255). 1 = the photo camera takes the
  * pad (world running, sticks on the camera): the game gets centered sticks and no buttons. */

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <cstdio>
+#include <cstdio> // tlg: HDR/colour mode log lines below
 #include "common/assert.h"
 #include "common/elf_info.h"
 #include "common/logging/log.h"
@@ -13,7 +13,7 @@
 #include "core/libraries/videoout/videoout_error.h"
 #include "core/platform.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
-#include "tlg_freeze.h"
+#include "tlg_freeze.h" // tlg: freeze report
 
 extern std::unique_ptr<Vulkan::Presenter> presenter;
 
@@ -370,6 +370,7 @@ s32 PS4_SYSV_ABI sceVideoOutGetDeviceCapabilityInfo(
             pDeviceCapabilityInfo->capability |= ORBIS_VIDEO_OUT_DEVICE_CAPABILITY_BT2020_PQ;
         }
     }
+    // tlg: log what HDR support the display and the game report.
     std::printf("VideoOut: HDR capability %llu (display %d, game param.sfo %d)\n",
                 (unsigned long long)pDeviceCapabilityInfo->capability, int(presenter->IsHDRSupported()),
                 int(Common::ElfInfo::Instance().GetPSFAttributes().support_hdr));
@@ -382,6 +383,7 @@ s32 PS4_SYSV_ABI sceVideoOutWaitVblank(s32 handle) {
         return ORBIS_VIDEO_OUT_ERROR_INVALID_HANDLE;
     }
 
+    // tlg: the freeze report shows a thread stuck here as waiting for vblank.
     TlgFreeze::WaitScope wait{"vblank", nullptr, nullptr,
                               reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0))};
     std::unique_lock lock{port->vo_mutex};
@@ -440,6 +442,7 @@ s32 PS4_SYSV_ABI sceVideoOutConfigureOutputMode_(s32 handle, u32 reserved, const
         return ORBIS_VIDEO_OUT_ERROR_INVALID_VALUE;
     }
 
+    // tlg: log the colour mode the game picks.
     std::printf("VideoOut: output mode colorimetry %d\n", int(mode->colorimetry));
     switch (mode->colorimetry) {
     case OrbisVideoOutColorimetry::Any:

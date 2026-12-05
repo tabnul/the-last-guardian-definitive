@@ -11,6 +11,10 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include <vk_mem_alloc.h>
 
+// Match the library's Vulkan-Hpp dispatcher layout (built with NDEBUG), then enable test assertions.
+#undef NDEBUG
+#include <cassert>
+
 namespace {
 float Half(u16 v) {
     const int exponent = (v >> 10) & 31;

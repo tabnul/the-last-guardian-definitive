@@ -54,8 +54,11 @@ class LoaderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'boot.bin'
             path.write_bytes(data)
+            # The test images use no PS4-only instructions, so the CPU check is off: without it an
+            # Intel CI machine (no SSE4A) stops every image before the loader runs.
+            env = dict(os.environ, TLG_CPU_CHECK='0')
             return subprocess.run([str(EXE.resolve()), str(path), '--cpu-only', *options],
-                                  capture_output=True, text=True, timeout=5)
+                                  capture_output=True, text=True, timeout=5, env=env)
 
     def test_original_instruction_reaches_named_import(self):
         # jmp [rip+2]; two padding bytes; relocated function pointer at +8

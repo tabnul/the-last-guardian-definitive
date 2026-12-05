@@ -696,6 +696,7 @@ struct PM4CmdWaitRegMem {
         return reg.Value();
     }
 
+    // spartanport: TestValue split out so a value can be tested on its own.
     bool Test(std::span<const u32> regs) const {
         return TestValue(mem_space.Value() == MemSpace::Memory ? *Address() : regs[Reg()]);
     }
