@@ -120,7 +120,8 @@ No game files are included. You need your own copy, dumped from your own PS4.
 - An in-game settings menu (**Insert**) with presets, shadows, field of view, effects, colour and HDR10
 - Shader recipes against stutter and calmer wind
 - 7.1 surround, output device choice and headphone surround
-- [Xbox button icons](#controllers-and-languages) in the game's button hints and Controls screen
+- [Xbox and keyboard/mouse button icons](#controllers-and-languages) in the game's button hints and
+  Controls screen; keyboard hints show your own keys and switch with the device you used last
 - Language packs for 14 languages
 - [Packed game files](#get-started): play straight from one ZArchive `.zar` file
   and save about half the disk space (about 26 GB becomes about 12.5 GB)
@@ -431,8 +432,13 @@ trigger points, check for stick drift, and remap keyboard and mouse. See
 - **Xbox button icons:** with an Xbox controller the game's button hints and its Controls screen
   (Options > Controls) show an Xbox pad, with the glow on the right button, and the launcher's
   Controller page draws one too. **Button icons**
-  (Controller page, or Controls in the port's menu) picks Automatic, PlayStation or Xbox;
-  Automatic follows the controller you used last.
+  (Controller page, or Controls in the port's menu) picks Automatic, PlayStation, Xbox or
+  Keyboard and mouse; Automatic follows what you used last (keyboard and mouse when no controller
+  is connected).
+- **Keyboard and mouse icons:** when you play with keyboard and mouse, the button hints show the
+  keys and mouse buttons you set yourself on the launcher's Controls page (WASD for moving, for
+  example). With a controller the hints switch back on the next button press. Options > Controls
+  then shows the default keys next to the pad; controller players keep the normal picture.
 - **Hide button hints:** turns the game's button hint boxes off (issue #84). The tutorial still
   runs in the background, so nothing is skipped, and you can switch it while you play. Off by
   default; on the launcher's Controller page, or under Controls in the port's menu.
@@ -448,6 +454,8 @@ trigger points, check for stick drift, and remap keyboard and mouse. See
   under Controls in the port's menu. The quit combo is always held for 2 seconds.
 
 <p align="center"><img src="docs/screenshots/extras/xbox-icons.jpg" width="100%" alt="The game's Controls screen and two button hints with an Xbox pad"></p>
+
+<p align="center"><img src="docs/screenshots/extras/kbm-icons.jpg" width="60%" alt="Keyboard and mouse icons from two hints: E or the mouse wheel button, and WASD for moving"></p>
 
 <p align="center"><img src="docs/screenshots/extras/controller.png" width="49%" alt="The launcher's Controls page with a PlayStation controller"> <img src="docs/screenshots/extras/controller-xbox.png" width="49%" alt="The launcher's Controls page with an Xbox controller"></p>
 

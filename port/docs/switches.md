@@ -86,7 +86,7 @@ Most of these override a tlg.ini key for one launch; the in-game menu and the la
 | `TLG_APP_NAME` | any text (`The Last Guardian`; empty = default) | player | Name the desktop shows for the game window; also used by the overlay. Launcher sets it per game. |
 | `TLG_ARENA_RELEASE` | 0/1 (1) | debug | Overrides tlg.ini `arena_release`: give buffer memory back when the game unmaps it (menu "Debug: give back freed buffer memory"). |
 | `TLG_ASYNC_SHADERS` | number, non-zero = on (off) | test | Builds shaders in the background instead of waiting; draws are skipped meanwhile (can cause overexposed frames). Env only, not stored; tests only. |
-| `TLG_BUTTON_ICONS` | `playstation`/1, `xbox`/2, else 0 (0 = follow last used controller) | player | Overrides tlg.ini `button_icons`: which controller button icons the game shows. |
+| `TLG_BUTTON_ICONS` | `playstation`/1, `xbox`/2, `keyboard`/3, else 0 (0 = follow the device used last) | player | Overrides tlg.ini `button_icons`: which button icons the game shows. |
 | `TLG_CACHE_FLUSH_ON_EXIT` | `0` = off, anything else = on (on) | debug | At exit, waits at most 2 s for queued shader-cache writes to finish. |
 | `TLG_CAS` | 0/1 (1) | debug | Overrides tlg.ini `cas`, but that key is no longer used (one Sharpening setting since 2026-11-07): no effect. |
 | `TLG_COLOR_ADJUST` | 0/1 (1) | player | Overrides tlg.ini `color_adjust`: apply brightness/contrast/saturation/gamma to the final SDR picture (not HDR). |
