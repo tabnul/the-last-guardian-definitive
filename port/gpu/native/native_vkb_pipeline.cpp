@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <cstdlib>
+#include <string>
 #include <utility>
+#include <vector>
 #include <boost/container/small_vector.hpp>
 
 #include "common/assert.h"
@@ -18,6 +21,65 @@
 namespace VkbVulkan::Vkb {
 
 using VkbShader::Backend::SPIRV::AuxShaderType;
+
+namespace {
+
+/// TLG_VKB_REFUSE_PIPELINE=<hash>[,<hash>...] (test switch): a graphics pipeline with a stage whose program hash is listed
+/// is treated as refused by the driver, so the refusal path (one log line, the pipeline left empty, its draws skipped) can be run
+/// on any machine. Read once; off (empty list) when unset.
+const std::vector<u64>& RefusedHashes() {
+    static const std::vector<u64> hashes = [] {
+        std::vector<u64> out;
+        const char* e = std::getenv("TLG_VKB_REFUSE_PIPELINE");
+        while (e != nullptr && *e != '\0') {
+            char* end = nullptr;
+            const u64 h = std::strtoull(e, &end, 16);
+            if (end == e) {
+                break;
+            }
+            out.push_back(h);
+            e = *end == ',' ? end + 1 : end;
+        }
+        return out;
+    }();
+    return hashes;
+}
+
+/// The build steps of a graphics pipeline the driver can refuse
+enum class Step : int { SetLayout, Layout, Pipeline };
+
+/// TLG_VKB_REFUSE_PIPELINE_AT=set_layout|layout|pipeline (default pipeline): the step at which TLG_VKB_REFUSE_PIPELINE forces the refusal
+bool Forced(Step step, std::span<const VkbShader::Info* const> stages) {
+    const auto& refused = RefusedHashes();
+    if (refused.empty()) [[likely]] {
+        return false;
+    }
+    static const Step at = [] {
+        const char* e = std::getenv("TLG_VKB_REFUSE_PIPELINE_AT");
+        const std::string v = e != nullptr ? e : "";
+        return v == "set_layout" ? Step::SetLayout : v == "layout" ? Step::Layout : Step::Pipeline;
+    }();
+    bool hit = false;
+    for (const auto* stage : stages) {
+        hit |= stage != nullptr && std::ranges::find(refused, stage->pgm_hash) != refused.end();
+    }
+    return hit && step == at;
+}
+
+/// One refused build step of a graphics pipeline: one error line (per pipeline, never per draw). The pipeline stays empty and the
+/// caller skips its draws. A lost device or no memory is not a refusal of this pipeline: those still stop the game (exit codes 25, 24).
+/// TLG_VKB_PIPELINE_REFUSAL_STOP=1 brings back the old stop for every refusal (exit code 23).
+void Refused(const char* what, const std::string& stages, vk::Result result, bool forced) {
+    ASSERT_CODE_MSG(result != vk::Result::eErrorDeviceLost, 25, "Failed to create graphics {} ({}): {}", what, stages, vk::to_string(result));
+    ASSERT_CODE_MSG(result != vk::Result::eErrorOutOfDeviceMemory && result != vk::Result::eErrorOutOfHostMemory, 24,
+                    "Failed to create graphics {} ({}): {}", what, stages, vk::to_string(result));
+    static const bool stop = [] { const char* e = std::getenv("TLG_VKB_PIPELINE_REFUSAL_STOP"); return e != nullptr && e[0] == '1'; }();
+    ASSERT_MSG(!stop, "Failed to create graphics {} ({}): {}", what, stages, vk::to_string(result));
+    LOG_ERROR(Render_Vulkan, "vkb: the driver refused graphics {} ({}{}): {}; its draws are skipped", what, stages,
+              forced ? ", forced by TLG_VKB_REFUSE_PIPELINE" : "", vk::to_string(result));
+}
+
+} // namespace
 
 static constexpr std::array LogicalStageToStageBit = {
     vk::ShaderStageFlagBits::eFragment,
@@ -42,8 +104,8 @@ GraphicsPipeline::GraphicsPipeline(
 
     const vk::Device device = instance.GetDevice();
     std::ranges::copy(infos, stages.begin());
-    BuildDescSetLayout(preloading);
     const auto debug_str = GetDebugString();
+    BuildDescSetLayout(preloading);
 
     const vk::PushConstantRange push_constants = {
         .stageFlags = AllGraphicsStageBits,
@@ -52,6 +114,9 @@ GraphicsPipeline::GraphicsPipeline(
     };
 
     // R2: a record-mode pipeline reads every resource through the global set (its shaders were checked to have nothing in the legacy set)
+    if (!desc_layout) { // refused descriptor set layout (logged where it was made): no pipeline, also for a record-mode twin
+        return;
+    }
     const vk::DescriptorSetLayout set_layout = global_layout ? global_layout : *desc_layout;
     if (global_layout) {
         uses_push_descriptors = false;
@@ -62,9 +127,14 @@ GraphicsPipeline::GraphicsPipeline(
         .pushConstantRangeCount = 1,
         .pPushConstantRanges = &push_constants,
     };
-    auto [layout_result, layout] = instance.GetDevice().createPipelineLayoutUnique(layout_info);
-    ASSERT_MSG(layout_result == vk::Result::eSuccess,
-               "Failed to create graphics pipeline layout: {}", vk::to_string(layout_result));
+    const bool layout_forced = Forced(Step::Layout, stages);
+    auto [layout_result, layout] = layout_forced ? vk::ResultValue<vk::UniquePipelineLayout>{vk::Result::eErrorInitializationFailed, {}}
+                                                 : instance.GetDevice().createPipelineLayoutUnique(layout_info);
+    // a refused layout or pipeline leaves the pipeline empty (Handle() is null): the caller counts it and skips its draws
+    if (layout_result != vk::Result::eSuccess) {
+        Refused("pipeline layout", debug_str, layout_result, layout_forced);
+        return;
+    }
     pipeline_layout = std::move(layout);
     SetObjectName(device, *pipeline_layout, "Graphics PipelineLayout {}", debug_str);
 
@@ -414,10 +484,13 @@ GraphicsPipeline::GraphicsPipeline(
         .layout = *pipeline_layout,
     };
 
-    auto [pipeline_result, pipe] =
-        device.createGraphicsPipelineUnique(pipeline_cache, pipeline_info);
-    ASSERT_MSG(pipeline_result == vk::Result::eSuccess, "Failed to create graphics pipeline: {}",
-               vk::to_string(pipeline_result));
+    const bool forced = Forced(Step::Pipeline, stages);
+    auto [pipeline_result, pipe] = forced ? vk::ResultValue<vk::UniquePipeline>{vk::Result::eErrorInitializationFailed, {}}
+                                          : device.createGraphicsPipelineUnique(pipeline_cache, pipeline_info);
+    if (pipeline_result != vk::Result::eSuccess) {
+        Refused("pipeline", debug_str, pipeline_result, forced);
+        return;
+    }
     pipeline = std::move(pipe);
     SetObjectName(device, *pipeline, "Graphics Pipeline {}", debug_str);
 }
@@ -525,10 +598,13 @@ void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
         .bindingCount = static_cast<u32>(bindings.size()),
         .pBindings = bindings.data(),
     };
-    auto [layout_result, layout] =
-        instance.GetDevice().createDescriptorSetLayoutUnique(desc_layout_ci);
-    ASSERT_MSG(layout_result == vk::Result::eSuccess,
-               "Failed to create graphics descriptor set layout: {}", vk::to_string(layout_result));
+    const bool forced = Forced(Step::SetLayout, stages);
+    auto [layout_result, layout] = forced ? vk::ResultValue<vk::UniqueDescriptorSetLayout>{vk::Result::eErrorInitializationFailed, {}}
+                                          : instance.GetDevice().createDescriptorSetLayoutUnique(desc_layout_ci);
+    if (layout_result != vk::Result::eSuccess) { // desc_layout stays empty: the constructor makes no pipeline
+        Refused("descriptor set layout", GetDebugString(), layout_result, forced);
+        return;
+    }
     desc_layout = std::move(layout);
 }
 
