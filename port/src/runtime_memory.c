@@ -62,7 +62,7 @@ static uint64_t pool_size_bytes(void) {
 #define MAP_FIXED_FLAG 0x10
 #define MAP_NO_OVERWRITE 0x80
 enum { KIND_RESERVED=1, KIND_DIRECT, KIND_FLEXIBLE };
-typedef struct { uint64_t start, size; int type, used; } Block;
+typedef struct { uint64_t start, size; int type, used, backing; } Block; /* backing (VKB GPU parts): 0 not mapped yet, 1 memfd, 2 GPU part */
 typedef struct { uintptr_t start, end; int kind, prot, type; uint64_t phys; } Vma;
 typedef struct {
     uintptr_t start, end; uint64_t offset; int32_t protection, memory_type;
@@ -342,6 +342,8 @@ static int host_protect(uintptr_t address, uint64_t size, int prot) {
 }
 /* Released pages read as zero when reused, like the memfd's punched holes. */
 static void host_discard(uint64_t phys, uint64_t size) { memset(backing_base+phys,0,size); }
+static void gpu_parts_for_direct_map(uint64_t phys, uint64_t size, int prot) { (void)phys; (void)size; (void)prot; }
+static void gpu_parts_for_flexible_map(uint64_t phys, uint64_t size, int prot) { (void)phys; (void)size; (void)prot; }
 /* Direct memory occupies [0,POOL_SIZE) of the section, flexible memory [POOL_SIZE,+FLEX_SPAN). */
 static int pool(void) {
     if (backing_base) return 0;
@@ -354,21 +356,33 @@ static int pool(void) {
 }
 #else
 /* VKB GPU pool (TLG_VKB_GPU_POOL, Linux): where the GPU cannot import shared memory in place, the new engine
- * provides the pool as GPU memory exported as a dma-buf file; it is mapped exactly like the memfd (the same
- * aliases, backing view and protections), so the GPU reads the game's memory where it is. Set before the pool exists. */
+ * provides guest memory as GPU memory exported as dma-buf files ("GPU parts"); each is mapped where the memfd holds that
+ * physical range otherwise (the same aliases, backing view and protections), so the GPU reads the game's memory where it is.
+ * The provider is set before the pool exists. Whole mode: one part for all of the pool, made with it (the way before).
+ * Parts mode: one part per direct allocation, made at its first mapping when that mapping gives the GPU access. The driver
+ * counts a part in full from the start, so memory the game maps for the CPU only (and flexible memory) stays in the memfd,
+ * where only touched pages take memory. */
 static RuntimePoolProvider pool_provider;
+static int pool_whole;
 static int pool_is_gpu;
-static uint64_t pool_exec_dropped;
-int runtime_memory_set_pool_provider(RuntimePoolProvider provider) {
+static uint64_t pool_exec_dropped, gpu_refused, gpu_part_bytes;
+typedef struct { uint64_t phys, size; int fd; } GpuPart;
+static GpuPart gpu_parts[16]; /* as many as the engine's provider gives (its MaxParts) */
+static int gpu_part_count;
+int runtime_memory_set_pool_provider(RuntimePoolProvider provider, int whole) {
     write_lock();
     int ok=pool_fd<0;
-    if (ok) pool_provider=provider;
+    if (ok) { pool_provider=provider; pool_whole=whole; }
     write_unlock();
     return ok ? 0 : -1;
 }
 int runtime_memory_pool_is_gpu(uint64_t *exec_dropped) {
     if (exec_dropped) *exec_dropped=__atomic_load_n(&pool_exec_dropped,__ATOMIC_RELAXED);
     return pool_is_gpu;
+}
+uint64_t runtime_memory_gpu_refused(uint64_t *gpu_bytes) {
+    if (gpu_bytes) *gpu_bytes=__atomic_load_n(&gpu_part_bytes,__ATOMIC_RELAXED);
+    return __atomic_load_n(&gpu_refused,__ATOMIC_RELAXED);
 }
 /* The GPU pool's mappings cannot be executable (the driver refuses it; the game's code is not in the pool):
  * execute is dropped and counted. */
@@ -378,38 +392,116 @@ static int pool_prot(int prot) {
         fprintf(stderr,"Runtime: GPU pool: execute permission asked for guest memory, dropped (counted)\n");
     return prot & ~PROT_EXEC;
 }
+/* The part that holds physical address phys, or -1; *run: bytes from phys to the end of the part, or to the next part's start. */
+static int gpu_part_at(uint64_t phys, uint64_t *run) {
+    uint64_t next=UINT64_MAX;
+    for (int i=0;i<gpu_part_count;++i) {
+        const GpuPart *g=&gpu_parts[i];
+        if (phys>=g->phys && phys-g->phys<g->size) { *run=g->phys+g->size-phys; return i; }
+        if (g->phys>phys && g->phys<next) next=g->phys;
+    }
+    *run=next-phys;
+    return -1;
+}
+static int gpu_part_add(uint64_t phys, uint64_t size) {
+    if (gpu_part_count==(int)(sizeof(gpu_parts)/sizeof(*gpu_parts))) {
+        fprintf(stderr,"Runtime: GPU pool: more than %d GPU parts: %" PRIu64 " MiB stay ordinary shared memory, which this GPU cannot read in place\n",gpu_part_count,size>>20);
+        return -1;
+    }
+    int fd=pool_provider(size,phys);
+    if (fd<0) {
+        fprintf(stderr,"Runtime: GPU pool: the GPU could not provide %" PRIu64 " MiB of guest memory; ordinary shared memory instead, which this GPU cannot read in place\n",size>>20);
+        return -1;
+    }
+    /* The backing view reaches the part where it reached the memfd; the memfd's pages there are dropped. The provider has
+     * taken the part as GPU memory already, so a part the runtime could not use would be read by the GPU in place of the
+     * game's memory: a stop, not a fallback. */
+    if (backing_base && mmap(backing_base+phys,size,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_FIXED,fd,0)==MAP_FAILED) {
+        fprintf(stderr,"STOP: GPU pool: the backing view cannot map the GPU part at 0x%" PRIx64 " (%s)\n",phys,strerror(errno));
+        exit(21);
+    }
+    if (backing_base) fallocate(pool_fd,FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE,(off_t)phys,(off_t)size);
+    gpu_parts[gpu_part_count++]=(GpuPart){phys,size,fd};
+    __atomic_add_fetch(&gpu_part_bytes,size,__ATOMIC_RELAXED);
+    printf("Runtime: GPU pool: guest memory 0x%" PRIx64 " +%" PRIu64 " KiB is GPU memory (dma-buf), %" PRIu64 " MiB in all\n",phys,size>>10,gpu_part_bytes>>20);
+    return 0;
+}
+static void gpu_refuse(const char *what, uint64_t phys, uint64_t size) {
+    if (__atomic_fetch_add(&gpu_refused,1,__ATOMIC_RELAXED)<8)
+        fprintf(stderr,"Runtime: GPU pool: GPU access asked for %s at 0x%" PRIx64 " (%" PRIu64 " bytes): it is not GPU memory, the GPU cannot read it in place (counted)\n",what,phys,size);
+}
+/* Parts mode, before a direct mapping is placed: each allocation block the mapping touches decides its backing at its first mapping. */
+static void gpu_parts_for_direct_map(uint64_t phys, uint64_t size, int prot) {
+    if (!pool_provider || pool_whole) return;
+    const int gpu=(prot & 0x30)!=0;
+    for (int i=0;i<LIMIT;++i) {
+        Block *b=&blocks[i];
+        if (!b->used || b->start>=phys+size || phys>=b->start+b->size) continue;
+        if (!b->backing) {
+            uint64_t run; int part=gpu_part_at(b->start,&run);
+            if (part>=0 && run>=b->size) b->backing=2; /* reuse of a released part's range */
+            else if (gpu && part<0 && run>=b->size) b->backing=gpu_part_add(b->start,b->size) ? 1 : 2;
+            else b->backing=1;
+        }
+        if (gpu && b->backing!=2) gpu_refuse("direct memory in the memory file (first mapped for the CPU only, or its GPU memory failed)",b->start,b->size);
+    }
+}
+static void gpu_parts_for_flexible_map(uint64_t phys, uint64_t size, int prot) {
+    if (pool_provider && !pool_whole && (prot & 0x30)) gpu_refuse("flexible memory",phys,size);
+}
 /* Direct memory occupies [0,POOL_SIZE) of the memfd, flexible memory [POOL_SIZE,+FLEX_SPAN). */
 static int pool(void) {
     if (pool_fd>=0) return 0;
-    if (pool_provider) {
-        int fd=pool_provider(POOL_SIZE+FLEX_SPAN);
-        if (fd>=0) { pool_fd=fd; pool_is_gpu=1; }
-        else fprintf(stderr,"Runtime: GPU pool: the GPU could not provide %" PRIu64 " MiB of guest memory; ordinary shared memory instead, which this GPU cannot read in place\n",(POOL_SIZE+FLEX_SPAN)>>20);
+    int whole_fd=-1;
+    if (pool_provider && pool_whole) {
+        whole_fd=pool_provider(POOL_SIZE+FLEX_SPAN,0);
+        if (whole_fd<0) fprintf(stderr,"Runtime: GPU pool: the GPU could not provide %" PRIu64 " MiB of guest memory; ordinary shared memory instead, which this GPU cannot read in place\n",(POOL_SIZE+FLEX_SPAN)>>20);
     }
-    if (pool_fd<0) {
+    if (whole_fd>=0) {
+        pool_fd=whole_fd; pool_is_gpu=1;
+        gpu_parts[gpu_part_count++]=(GpuPart){0,POOL_SIZE+FLEX_SPAN,whole_fd};
+        gpu_part_bytes=POOL_SIZE+FLEX_SPAN;
+    } else {
         pool_fd=memfd_create("tlg-guest-memory", MFD_CLOEXEC);
         if (pool_fd<0 || ftruncate(pool_fd,(off_t)(POOL_SIZE+FLEX_SPAN))) return -1;
+        /* Parts mode: execute is dropped on every guest mapping from the start, as with one whole block, so it does not
+         * depend on whether a GPU part exists yet when the game asks for it. */
+        if (pool_provider) pool_is_gpu=1;
     }
     void *view=mmap(NULL,POOL_SIZE+FLEX_SPAN,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_NORESERVE,pool_fd,0);
     if (view==MAP_FAILED) return -1;
     backing_base=view;
-    if (pool_is_gpu) printf("Runtime: GPU pool: guest memory is GPU memory (%" PRIu64 " MiB, dma-buf)\n",(POOL_SIZE+FLEX_SPAN)>>20);
+    if (whole_fd>=0) printf("Runtime: GPU pool: guest memory is GPU memory (%" PRIu64 " MiB, dma-buf)\n",(POOL_SIZE+FLEX_SPAN)>>20);
+    else if (pool_provider) printf("Runtime: GPU pool: GPU memory only for allocations the game maps for the GPU, made at their first mapping\n");
     return 0;
 }
 void runtime_memory_reserve(void) {}
 static int system_window_reserved(void) { return 1; }
 static int host_map(uintptr_t address, uint64_t size, int prot, int reserved, uint64_t phys) {
-    void *mapped = !reserved
-        ? mmap((void *)address,size,pool_prot(prot),MAP_SHARED|MAP_FIXED,pool_fd,(off_t)phys)
-        : mmap((void *)address,size,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE|MAP_FIXED,-1,0);
-    return mapped==MAP_FAILED ? -1 : 0;
+    if (reserved)
+        return mmap((void *)address,size,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE|MAP_FIXED,-1,0)==MAP_FAILED ? -1 : 0;
+    /* In pieces: each GPU part from its own file, the rest from the memfd. */
+    for (uint64_t at=0; at<size;) {
+        uint64_t run; int part=gpu_part_at(phys+at,&run);
+        uint64_t n=size-at<run ? size-at : run;
+        int fd=part<0 ? pool_fd : gpu_parts[part].fd;
+        off_t offset=(off_t)(part<0 ? phys+at : phys+at-gpu_parts[part].phys);
+        if (mmap((void *)(address+at),n,pool_prot(prot),MAP_SHARED|MAP_FIXED,fd,offset)==MAP_FAILED) return -1;
+        at+=n;
+    }
+    return 0;
 }
 static int host_unmap(uintptr_t address, uint64_t size) { return munmap((void *)address,size); }
 static int host_protect(uintptr_t address, uint64_t size, int prot) { return mprotect((void *)address,size,pool_prot(prot)); }
-/* Released pages read as zero when reused: holes punched in the memfd; the GPU pool has no holes, so it is cleared. */
+/* Released pages read as zero when reused: holes punched in the memfd; GPU memory has no holes, so it is cleared. */
 static void host_discard(uint64_t phys, uint64_t size) {
-    if (pool_is_gpu) memset(backing_base+phys,0,size);
-    else fallocate(pool_fd,FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE,(off_t)phys,(off_t)size);
+    for (uint64_t at=0; at<size;) {
+        uint64_t run; int part=gpu_part_at(phys+at,&run);
+        uint64_t n=size-at<run ? size-at : run;
+        if (part>=0) memset(backing_base+phys+at,0,n);
+        else fallocate(pool_fd,FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE,(off_t)(phys+at),(off_t)n);
+        at+=n;
+    }
 }
 #endif
 static void queue_hook(int kind, uintptr_t address, uint64_t size) {
@@ -582,7 +674,7 @@ static ABI int32_t direct_allocate(int64_t low, int64_t high, uint64_t size,
         }
         if (!overlap) break;
     }
-    blocks[slot] = (Block){start, size, type, 1}; *out = (int64_t)start;
+    blocks[slot] = (Block){start, size, type, 1, 0}; *out = (int64_t)start;
     ++allocations; live_bytes += size;
     write_unlock();
     printf("Runtime: direct allocation offset=0x%" PRIx64 ", size=%" PRIu64 " bytes, type=%d\n", start, size, type);
@@ -593,6 +685,7 @@ static int32_t map_direct_locked(void **out, uint64_t size, int prot, int flags,
     if (!out || physical < 0 || (uint64_t)physical % PAGE || !size || size % PAGE || !valid_alignment(alignment) ||
         (prot & ~0x37)) return INVALID;
     if (!direct_range_allocated((uint64_t)physical,size)) return INVALID;
+    gpu_parts_for_direct_map((uint64_t)physical,size,prot);
     int32_t result=place(out,size,prot,flags,alignment,KIND_DIRECT,block_type((uint64_t)physical),(uint64_t)physical);
     if (!result) ++maps;
     return result;
@@ -672,6 +765,7 @@ static int32_t map_flexible_locked(void **inout, uint64_t size, int prot, int fl
     if (flexible_bytes+size>FLEXIBLE_SIZE || pool()) return NO_MEMORY;
     uint64_t phys=flex_alloc(size);
     if (phys==UINT64_MAX) return NO_MEMORY;
+    gpu_parts_for_flexible_map(phys,size,prot);
     int32_t result=place(inout,size,prot,flags,PAGE,KIND_FLEXIBLE,0,phys);
     if (result) flex_free(phys,size); else ++flexible_maps;
     return result;
