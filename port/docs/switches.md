@@ -147,8 +147,8 @@ Most of these override a tlg.ini key for one launch; the in-game menu and the la
 | `TLG_MOUSE_ACCEL` | number 0..2 (0) | player | Overrides tlg.ini mouse acceleration. |
 | `TLG_MOUSE_DEADZONE` | number 0..0.5 (0.1) | player | Overrides tlg.ini mouse "Anti-dead zone". |
 | `TLG_MOUSE_INVERT_Y` | 0/1 (0) | player | Overrides tlg.ini mouse invert Y. |
-| `TLG_MOUSE_SENS` | number 0.05..10 (1.0) | player | Overrides tlg.ini `mouse_sensitivity` (menu allows 0.1..5). |
-| `TLG_MOUSE_SMOOTHING` | number 0..0.95 (0.5) | player | Overrides tlg.ini mouse smoothing (menu allows 0..0.9). |
+| `TLG_MOUSE_SENS` | number 0.05..10 (3.0) | player | Overrides tlg.ini `mouse_sensitivity` (menu allows 0.1..5). |
+| `TLG_MOUSE_SMOOTHING` | number 0..0.95 (0) | player | Overrides tlg.ini mouse smoothing (menu allows 0..0.9). |
 | `TLG_NO_TRICO_CAM` | any value = on (off) | test | Grip test: every 0.5 s switches off Trico's attention camera zones so the camera stays put. |
 | `TLG_NULL_GPU` | `1`/`y`/`t` = on, else off (off) | debug | Emulator setting: skip GPU work (null GPU). |
 | `TLG_OBJECT_MOTION` | number, non-zero = on (off) | test | Object motion vectors for the upscaler; env only, stored value ignored. Launcher Debug Flags tab; costs ~10% FPS. |

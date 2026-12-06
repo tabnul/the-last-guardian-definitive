@@ -278,7 +278,7 @@ DEFAULT_SETTINGS = {
     'native_audio': True,
     # Mouse and keyboard (tlg.ini; the in-game menu's Controls tab changes the mouse ones too).
     'mouse_enabled': True,
-    'mouse_sensitivity': 1.0,
+    'mouse_sensitivity': 3.0,
     'mouse_invert_y': False,
     'key_map': {},                 # PS4 button -> 'Key|Mouse Left' (empty: the default)
     'menu_confirm': 'cross',       # cross | circle; menu-only, applied on next launch
@@ -1222,7 +1222,7 @@ def launch(settings, seconds=0, extra_env=None, detached=False, header=()):
         'show_fps': int(bool(settings['show_fps'])),
         'level_select': int(bool(settings.get('level_select', False))),
         'mouse_enabled': int(bool(settings.get('mouse_enabled', True))),
-        'mouse_sensitivity': f"{float(settings.get('mouse_sensitivity', 1.0)):.2f}",
+        'mouse_sensitivity': f"{float(settings.get('mouse_sensitivity', 3.0)):.2f}",
         'mouse_invert_y': int(bool(settings.get('mouse_invert_y', False))),
         'menu_confirm': settings.get('menu_confirm', 'cross'),
         'key_map': key_map_spec(key_map) if isinstance(key_map, dict) else str(key_map),

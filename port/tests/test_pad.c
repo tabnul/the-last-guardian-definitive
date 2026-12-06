@@ -12,6 +12,7 @@ void tlggpu_pad_kind(int xbox) { (void)xbox; }
 int tlggpu_overlay_captures_input(void) { return capture; }
 /* Button icons (issue #136): the device used last and the key/pad maps for the hints. */
 void tlggpu_input_device(int kbm) { (void)kbm; }
+void tlggpu_mouse_camera(int on) { (void)on; }
 void tlggpu_button_maps(const char *keys, const char *pad) { (void)keys; (void)pad; }
 /* The GPU library (not linked here): on-screen notices. */
 void tlggpu_overlay_notice(const char *text, float seconds) { (void)text; (void)seconds; }

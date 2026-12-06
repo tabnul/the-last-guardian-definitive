@@ -2454,7 +2454,7 @@ class Launcher:
         self.check(mouse, 0, 'mouse_enabled')
         self.check(mouse, 1, 'mouse_invert_y')
         ttk.Label(mouse, text=self.t('mouse_sensitivity')).grid(row=2, column=0, sticky='w', pady=(4, 0))
-        sens = tk.DoubleVar(value=float(self.settings.get('mouse_sensitivity', 1.0)))
+        sens = tk.DoubleVar(value=float(self.settings.get('mouse_sensitivity', 3.0)))
         self.vars['mouse_sensitivity'] = sens
         sens_spin = ttk.Spinbox(mouse, from_=0.1, to=5.0, increment=0.1, format='%.2f', textvariable=sens,
                                 width=6, command=self.changed)
