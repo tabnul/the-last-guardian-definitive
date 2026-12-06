@@ -20,9 +20,10 @@ extern "C" {
 int runtime_memory_backing_window(uintptr_t address, uint64_t size, void** base, uint64_t* offset, uint64_t* section_bytes);
 #ifndef _WIN32
 // runtime_memory.c: the GPU pool provider (accepted only before the pool exists) and whether the pool is GPU memory
-typedef int (*RuntimePoolProvider)(uint64_t bytes);
-int runtime_memory_set_pool_provider(RuntimePoolProvider provider);
+typedef int (*RuntimePoolProvider)(uint64_t bytes, uint64_t phys);
+int runtime_memory_set_pool_provider(RuntimePoolProvider provider, int whole);
 int runtime_memory_pool_is_gpu(uint64_t* exec_dropped);
+uint64_t runtime_memory_gpu_refused(uint64_t* gpu_bytes);
 #endif
 }
 
@@ -35,8 +36,11 @@ namespace VkbVulkan {
 namespace GpuPool {
 namespace {
 u32 g_type = ~0u;
-std::atomic<VkDeviceMemory> g_memory{VK_NULL_HANDLE};
-u64 g_bytes = 0;
+bool g_on = false;
+bool g_whole = false;
+/// The GPU parts, appended by the provider (under the runtime's map lock) and published by the count
+std::array<Part, MaxParts> g_parts{};
+std::atomic<u32> g_part_count{0};
 const char* g_reason = "not decided";
 std::atomic<VkDeviceMemory> g_arena_memory{VK_NULL_HANDLE};
 
@@ -155,17 +159,22 @@ bool PoolTrial() {
     return ok;
 }
 
-/// The runtime's provider: called once, on the game thread that makes the pool
-int Provide(uint64_t bytes) {
+/// The runtime's provider: called on the game thread that makes the pool (whole mode) or maps an allocation for the GPU for the first time (parts mode)
+int Provide(uint64_t bytes, uint64_t phys) {
+    const u32 count = g_part_count.load(std::memory_order_relaxed);
+    if (count == MaxParts) {
+        LOG_ERROR(Render_Vulkan, "GPU pool: more than {} GPU parts asked for", MaxParts);
+        return -1;
+    }
     int fd = -1;
     const vk::DeviceMemory memory = Allocate(bytes, fd);
     if (!memory) {
-        g_reason = "the driver refused the pool's allocation or export (see the log)";
+        g_reason = "the driver refused a GPU part's allocation or export (see the log)";
         return -1;
     }
-    g_bytes = bytes;
-    g_memory.store(static_cast<VkDeviceMemory>(memory), std::memory_order_release);
-    LOG_INFO(Render_Vulkan, "GPU pool: the guest pool is our memory ({} MiB, memory type {}), handed to the runtime as a dma-buf", bytes >> 20, g_type);
+    g_parts[count] = Part{.phys = phys, .bytes = bytes, .memory = memory};
+    g_part_count.store(count + 1, std::memory_order_release);
+    LOG_INFO(Render_Vulkan, "GPU pool: guest memory {:#x} +{} MiB is our memory (memory type {}), handed to the runtime as a dma-buf", phys, bytes >> 20, g_type);
     return fd;
 }
 #endif
@@ -179,6 +188,10 @@ void Setup(const Instance& instance) {
     g_instance = &instance;
     const char* sw = std::getenv("TLG_VKB_GPU_POOL");
     const bool force = sw != nullptr && sw[0] == '1';
+    // TLG_VKB_GPU_POOL_WHOLE=1: one GPU block for all of the guest memory, made with it (the way before 2026-11-20, issue 45). Default: GPU memory only for the
+    // allocations the game maps for the GPU, made at their first mapping; memory the game maps for the CPU only stays ordinary shared memory.
+    const char* whole_sw = std::getenv("TLG_VKB_GPU_POOL_WHOLE");
+    const bool whole = whole_sw != nullptr && whole_sw[0] == '1';
     if (sw != nullptr && sw[0] == '0') {
         g_reason = "off (TLG_VKB_GPU_POOL=0)";
     } else if (!instance.IsExternalMemoryDmaBufSupported()) {
@@ -189,11 +202,13 @@ void Setup(const Instance& instance) {
         g_reason = "no host visible memory type for exportable buffers";
     } else if (!PoolTrial()) {
         g_reason = "the trial of the pool failed (see the log)";
-    } else if (runtime_memory_set_pool_provider(Provide) != 0) {
+    } else if (runtime_memory_set_pool_provider(Provide, whole ? 1 : 0) != 0) {
         g_reason = "too late: the guest pool existed before the device";
     } else {
+        g_on = true;
+        g_whole = whole;
         g_reason = force ? "on (TLG_VKB_GPU_POOL=1)" : "on: this driver cannot import shared guest memory in place";
-        LOG_INFO(Render_Vulkan, "GPU pool: {}", g_reason);
+        LOG_INFO(Render_Vulkan, "GPU pool: {}; {}", g_reason, whole ? "one block for all guest memory (TLG_VKB_GPU_POOL_WHOLE=1)" : "GPU memory only for allocations the game maps for the GPU");
         return;
     }
     if (force || (sw == nullptr && instance.IsExternalMemoryDmaBufSupported() && g_type != ~0u)) {
@@ -204,8 +219,25 @@ void Setup(const Instance& instance) {
 #endif
 }
 
-vk::DeviceMemory Memory() noexcept {
-    return vk::DeviceMemory{g_memory.load(std::memory_order_acquire)};
+bool On() noexcept {
+    return g_on;
+}
+bool Whole() noexcept {
+    return g_whole;
+}
+int PartAt(u64 phys, u64 size, Part& out) noexcept {
+    const u32 count = g_part_count.load(std::memory_order_acquire);
+    for (u32 i = 0; i < count; ++i) {
+        const Part& p = g_parts[i];
+        if (phys >= p.phys && phys - p.phys < p.bytes) {
+            if (size > p.phys + p.bytes - phys) {
+                return -1; // the range leaves the part
+            }
+            out = p;
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
 }
 
 void* CommitArena(u64 at, u64 bytes) {
@@ -214,7 +246,7 @@ void* CommitArena(u64 at, u64 bytes) {
     (void)bytes;
     return nullptr;
 #else
-    if (!g_memory.load(std::memory_order_acquire)) {
+    if (!g_on) {
         return nullptr; // the guest pool is not our memory: the arena's own pages are imported like the guest memory
     }
     int fd = -1;
@@ -243,7 +275,22 @@ vk::DeviceMemory ArenaMemory() noexcept {
     return vk::DeviceMemory{g_arena_memory.load(std::memory_order_acquire)};
 }
 u64 Bytes() noexcept {
-    return g_bytes;
+    u64 bytes = 0;
+    const u32 count = g_part_count.load(std::memory_order_acquire);
+    for (u32 i = 0; i < count; ++i) {
+        bytes += g_parts[i].bytes;
+    }
+    return bytes;
+}
+u32 Parts() noexcept {
+    return g_part_count.load(std::memory_order_acquire);
+}
+u64 Refused() noexcept {
+#ifdef _WIN32
+    return 0;
+#else
+    return runtime_memory_gpu_refused(nullptr);
+#endif
 }
 u32 MemoryType() noexcept {
     return g_type;
@@ -271,10 +318,10 @@ HostImport::HostImport(const Instance& instance_) : instance{instance_} {
             alignment = import_alignment;
         }
     }
-    if (GpuPool::Memory()) {
+    if (GpuPool::On()) {
         gpu_pool = true;
         available = true;
-        LOG_INFO(Render_Vulkan, "in place buffers: the guest pool is GPU memory ({} MiB): chunks are bound into it", GpuPool::Bytes() >> 20);
+        LOG_INFO(Render_Vulkan, "in place buffers: guest memory the game maps for the GPU is GPU memory: chunks are bound into its parts");
         return;
     }
     if (!instance.IsExternalMemoryHostSupported()) {
@@ -333,7 +380,7 @@ bool HostImport::BindPoolChunk(u32 index, Chunk& chunk, u64 begin, vk::DeviceMem
     chunk.buffer = buffer.value; // chunk.memory stays null: the pool's (and the arena's) memory lives for the whole run
     imported_bytes.fetch_add(chunk.bytes, std::memory_order_relaxed);
     imported_chunks.fetch_add(1, std::memory_order_relaxed);
-    LOG_INFO(Render_Vulkan, "in place buffers: {} chunk {} (backing {:#x}, {} MiB) bound", memory == GpuPool::Memory() ? "pool" : "arena", index, begin, chunk.bytes >> 20);
+    LOG_INFO(Render_Vulkan, "in place buffers: {} chunk {} (backing {:#x}, {} MiB) bound", memory == GpuPool::ArenaMemory() ? "arena" : "pool", index, begin, chunk.bytes >> 20);
     return true;
 }
 
@@ -446,6 +493,37 @@ HostImport::Window HostImport::Find(VAddr address, u64 size) {
     if (runtime_memory_backing_window(address, size, &base, &offset, &section_bytes) == 0) {
         return {};
     }
+    if (gpu_pool) {
+        // the chunks of each GPU part start at the part's start; memory outside the parts (mapped for the CPU only) has no window
+        GpuPool::Part part;
+        const int p = GpuPool::PartAt(offset, size, part);
+        if (p < 0) {
+            not_gpu_memory.fetch_add(1, std::memory_order_relaxed);
+            return {};
+        }
+        offset -= part.phys;
+        const u32 local = static_cast<u32>(offset / ChunkBytes);
+        if (local >= MaxChunks) {
+            not_gpu_memory.fetch_add(1, std::memory_order_relaxed); // (a part is at most 16 GiB, MaxChunks of 256 MiB: not reached)
+            return {};
+        }
+        const u32 index = static_cast<u32>(p) * MaxChunks + local;
+        std::scoped_lock lock{mutex};
+        Chunk& chunk = chunks[index];
+        if (!chunk.tried) {
+            chunk.tried = true;
+            const u64 begin = u64{local} * ChunkBytes;
+            chunk.bytes = std::min(ChunkBytes + OverlapBytes, part.bytes - begin) & ~(alignment - 1);
+            if (chunk.bytes == 0 || !BindPoolChunk(index, chunk, begin, part.memory)) {
+                failed_chunks.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        const u64 in_chunk = offset - u64{local} * ChunkBytes;
+        if (!chunk.buffer || in_chunk + size > chunk.bytes) {
+            return {};
+        }
+        return {chunk.buffer, in_chunk, chunk.bytes - in_chunk};
+    }
     const u32 index = static_cast<u32>(offset / ChunkBytes);
     if (index >= MaxChunks) {
         return {};
@@ -454,7 +532,7 @@ HostImport::Window HostImport::Find(VAddr address, u64 size) {
     Chunk& chunk = chunks[index];
     if (!chunk.tried) {
         chunk.tried = true;
-        if (!ImportChunk(index, chunk, static_cast<u8*>(base), section_bytes, gpu_pool ? GpuPool::Memory() : vk::DeviceMemory{})) {
+        if (!ImportChunk(index, chunk, static_cast<u8*>(base), section_bytes, vk::DeviceMemory{})) {
             failed_chunks.fetch_add(1, std::memory_order_relaxed);
         }
     }
