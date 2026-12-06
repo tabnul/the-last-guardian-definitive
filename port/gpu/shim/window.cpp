@@ -66,8 +66,9 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, const char* title) : width{width_}
         const double fit = std::min({1.0, usable.w * 0.95 / width_, (usable.h - 40) * 0.95 / height_});
         if (fit < 1.0) {
             const s32 w = std::max<s32>(640, s32(width_ * fit)), h = std::max<s32>(360, s32(height_ * fit));
-            LOG_INFO(Frontend, "Window {}x{} does not fit the screen ({}x{} usable): opening at {}x{}", width_,
-                     height_, usable.w, usable.h, w, h);
+            // issue 235: borderless and fullscreen still fill the screen; this is the size of the windowed mode
+            LOG_INFO(Frontend, "Window {}x{} does not fit the screen ({}x{} usable): windowed size {}x{} (borderless and fullscreen fill the screen)",
+                     width_, height_, usable.w, usable.h, w, h);
             width_ = w;
             height_ = h;
         }

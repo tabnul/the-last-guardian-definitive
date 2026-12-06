@@ -262,7 +262,7 @@ RENDERERS = ('default', 'vulkan')
 # Start-up variables of the default renderer only (read by gpu/shadps4/video_core and its settings, never by the backend):
 # not passed while the backend is picked. An explicit TLG_* in the environment still wins.
 THEIR_RENDERER_ENV = frozenset((
-    'TLG_PIPELINE_BINARIES', 'TLG_GC_BUDGET_MB', 'TLG_JITTER', 'TLG_READBACK_LINEAR', 'TLG_FSR4_DIR',
+    'TLG_PIPELINE_BINARIES', 'TLG_GC_BUDGET_MB', 'TLG_JITTER', 'TLG_READBACK_LINEAR',
     'TLG_TEXPACK_DIR', 'TLG_BUFFER_READBACK_STATS', 'TLG_RENDER_RESOLUTION', 'TLG_BACKGROUND_WARMUP',
     'TLG_ARENA_FREE', 'TLG_FAULT_NODRAIN', 'TLG_HDR_POST_VS', 'TLG_MEMORY_PRIORITY', 'TLG_PAGE_HISTORY',
     'TLG_RESIDENCY_GRANULE_MB', 'TLG_SEM_SPIN', 'TLG_SUBMIT_DRAWS', 'TLG_VK_FAULT', 'TLG_WAVE64_STAGES',
