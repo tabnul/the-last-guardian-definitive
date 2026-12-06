@@ -170,7 +170,7 @@ brings back his normal size.
 
 Makes Trico's fur and feathers thicker or thinner: **Trico fur and feather density** in the
 port's menu (**Insert**), Extras tab, or on the launcher's Extras page. 100% is as the game shipped
-(default and recommended), up to 250% gives a very fluffy Trico, down to 50% a thin one. It
+(default and recommended), up to 500% gives a very fluffy Trico, lower values a thinner one. It
 changes while you play and is kept for the next start. Just for fun.
 
 ![A very fluffy Trico on a cliff edge, with the subtitle: Oh. You can't fly? Are your wings broken?](screenshots/extras/fluffy.jpg)
