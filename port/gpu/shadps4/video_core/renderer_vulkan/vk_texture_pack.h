@@ -63,6 +63,8 @@ private:
         VideoCore::UniqueImage image;
         u32 levels = 0;
         vk::Format format = vk::Format::eBc7UnormBlock; ///< BC5 for normal maps
+        bool rgba = false; ///< `file` is plain RGBA (keyboard pictures), no DDS
+        u32 made_for = 0;  ///< keyboard pictures: TlgKeycaps::Version() drawn
         u64 bytes = 0;
         u32 last_used = 0; ///< `now` of the last binding; unused images are freed after a while
         u32 retry_at = 0;  ///< `now` from which an Unloaded entry may load again (no room before)
@@ -98,6 +100,16 @@ private:
     /// switches, never evicted.
     std::unordered_map<u64, std::unique_ptr<Entry>> xbox_pads;
     bool xbox_icons = false;
+    /// Keyboard pictures (issue #136) by slot: drawn by tlg_keycaps.cpp on first use and after
+    /// every remap; never evicted.
+    std::vector<std::unique_ptr<Entry>> keycaps;
+    bool keyboard_icons = false;
+    u32 keycaps_version = 0;
+    vk::ImageView Keycaps(int slot, const VideoCore::Image& image, const VideoCore::ImageViewInfo& info);
+    /// The Controls screen with the default keys (gpu/assets/pad_kbm_controls.dds), loaded on
+    /// first use; never evicted.
+    std::unique_ptr<Entry> kbm_controls;
+    vk::ImageView KbmControls(const VideoCore::Image& image, const VideoCore::ImageViewInfo& info);
     /// Pack images only: freed ones empty whole blocks, which VMA returns to the driver (in the
     /// default pools they left holes in blocks the game still uses). Large images get their own
     /// memory, released at once.

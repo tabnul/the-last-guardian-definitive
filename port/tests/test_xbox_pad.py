@@ -11,7 +11,12 @@ import unittest
 from paths import ROOT
 sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.insert(0, str(ROOT / 'launcher'))
-import make_xbox_pad  # noqa: E402
+try:
+    import make_xbox_pad  # noqa: E402  (needs Pillow; CI has none: the package must not ship it)
+except ModuleNotFoundError as error:
+    if error.name != 'PIL':
+        raise
+    raise unittest.SkipTest('Pillow not installed (scripts/make_xbox_pad.py needs it)')
 import pad_drawing  # noqa: E402
 
 LUA = (ROOT / 'gpu/shim/tlg_lua.cpp').read_text(encoding='utf-8')

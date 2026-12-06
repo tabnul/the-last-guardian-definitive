@@ -3,6 +3,7 @@
 #include "tlg_overlay.h"
 #include "tlg_png.h"
 #include "tlg_settings.h"
+#include "tlg_keycaps.h"
 #include "tlg_copy.h"
 #ifndef _WIN32
 #include <utility>
@@ -540,6 +541,23 @@ extern "C" void tlggpu_pad_kind(int xbox) {
     std::printf("Button icons: controller in use is %s\n", xbox ? "Xbox" : "PlayStation");
 }
 
+// Keyboard/mouse or controller used last (runtime_pad.c), for Button icons: Automatic (issue #136).
+extern "C" void tlggpu_input_device(int kbm) {
+    TlgSettings::Get().input_kbm = kbm != 0;
+    std::printf("Button icons: input in use is %s\n", kbm ? "keyboard and mouse" : "the controller");
+}
+
+// Direct mouse camera (issue #136): the Lua tick turns the game's stick ease-in and drift off.
+extern "C" void tlggpu_mouse_camera(int on) {
+    TlgSettings::Get().mouse_camera = on != 0;
+    std::printf("Mouse camera: %s\n", on ? "direct (the mouse turns it)" : "game stick feel");
+}
+
+// The remaps as the hint pictures need them (runtime_pad.c report_button_maps).
+extern "C" void tlggpu_button_maps(const char* keys, const char* pad) {
+    TlgKeycaps::SetMaps(keys ? keys : "", pad ? pad : "");
+}
+
 extern "C" void tlggpu_pad_game_buttons(uint32_t buttons) {
     TlgOverlay::SetGameButtons(buttons);
 }
@@ -646,8 +664,8 @@ extern "C" void tlggpu_trophy_setup(const void* trp, uint64_t trp_size, const vo
                      store ? store : "trophies.txt", language);
 }
 
-extern "C" int tlggpu_trophy_unlock(int id) {
-    return TlgTrophy::Unlock(id) ? 1 : 0;
+extern "C" int tlggpu_trophy_unlock(int id, int* platinum) {
+    return TlgTrophy::Unlock(id, platinum) ? 1 : 0;
 }
 
 extern "C" void tlggpu_trophy_flags(uint32_t flags[4]) {

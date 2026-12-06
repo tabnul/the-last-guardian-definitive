@@ -429,9 +429,10 @@
     "pad.rumble": "Vibration",
     "pad.gyro": "Bewegung",
     "pad.icons": "Tastensymbole im Spiel",
-    "pad.icons_auto": "Automatisch (folgt dem zuletzt genutzten Controller)",
+    "pad.icons_auto": "Automatisch (folgt dem zuletzt Benutzten: Controller oder Tastatur und Maus)",
     "pad.icons_ps": "PlayStation",
     "pad.icons_xbox": "Xbox",
+    "pad.icons_kbm": "Tastatur und Maus",
     "pad.credit": "Zeichnung: RPCS3 DualShock 3 von HerrHulaHoop (GPL-2.0), für diesen Port zu einem DualShock 4 gemacht.",
     "preset.ps_export": "Konfiguration exportieren…",
     "preset.ps_import": "Konfiguration importieren…",
@@ -1220,7 +1221,8 @@
     "Controller": "Controller",
     "Automatic": "Automatisch",
     "Button icons": "Tastensymbole",
-    "The controller drawn in the game's button hints. Automatic follows the controller used last.": "Der Controller, der in den Tastenhinweisen des Spiels gezeichnet wird. Automatisch folgt dem zuletzt genutzten Controller.",
+    "The buttons drawn in the game's hints. Automatic follows what was used last: a controller, or the keyboard and mouse.": "Die Tasten, die in den Hinweisen des Spiels gezeichnet werden. Automatisch folgt dem zuletzt Benutzten: einem Controller oder Tastatur und Maus.",
+    "Keyboard and mouse": "Tastatur und Maus",
     "Quit game (hold 2 seconds)": "Spiel beenden (2 Sekunden halten)",
     "In-game menu": "Spielmenü",
     "QA menu": "QA-Menü",
@@ -1349,6 +1351,12 @@
     "Trust": "Vertrauen",
     "Shows how much Trico trusts the boy, bottom left: always, or only while the game's pause menu is open. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset.": "Zeigt unten links, wie sehr Trico dem Jungen vertraut: immer oder nur, solange das Pausenmenü des Spiels offen ist. Das Spiel führt diesen Wert selbst und erhöht ihn Kapitel für Kapitel (1 bis 16): Je mehr er dem Jungen vertraut, desto näher darf der Junge kommen, wenn Trico aufgebracht ist.",
     "Always": "Immer",
-    "Only in the pause menu": "Nur im Pausenmenü"
+    "Only in the pause menu": "Nur im Pausenmenü",
+    "PC Settings": "PC-Einstellungen",
+    "Choose": "Wählen",
+    "Change": "Ändern",
+    "Tab": "Reiter",
+    "Move bar in the game (F12)": "Bewegungsleiste im Spiel (F12)",
+    "Shows Trico's moves as a bar at the bottom of the screen while you play, after this menu is closed. Click a move to ask Trico for it.": "Zeigt Tricos Bewegungen als Leiste am unteren Bildschirmrand, während du spielst, sobald dieses Menü geschlossen ist. Klicke auf eine Bewegung, um Trico darum zu bitten."
   }
 }

@@ -22,6 +22,7 @@ The game loader: files, audio, input, system calls, game fixes and crash reports
 | `TLG_ASYNC_GUARD_DETAIL` | 0 = off (default on) | debug | When the async guard skips a record, also logs which pool and what compute work was still open; 0 logs only the "skipped" line. |
 | `TLG_AUDIO` | `none` = no sound device (default: SDL audio) | test | `none` runs without an audio device; sound goes to a silent timer, for headless runs. |
 | `TLG_AUDIO_DUMP` | file path prefix (default unset = off) | debug | Writes the raw converted sound of each audio port to `<prefix>.port<N>.<ch>ch.<f32\|s16>`. |
+| `TLG_AUDIO_LIMITER` | `0` = off (default on) | debug | Stereo fold-down: `0` goes back to the plain clip instead of the limiter that turns loud peaks down. |
 | `TLG_AUDIO_STATS` | set to any value = on, even `0` (default off) | debug | Logs audio port timing and how long each audio decode batch takes (a slow batch stalls the game). |
 | `TLG_AUDIO_TRACE` | value starting with `1` = on (default off) | debug | Logs sound file opens, failed sound reads, decoder setups and failed decode jobs (first 400), to find missing game sounds. |
 | `TLG_AUTO_START` | `0` = off, any other value = on (default off; on with `TLG_HEADLESS`) | test | Presses Cross on the title and menu screens until Continue is chosen. The launcher's auto_continue setting sets it to `1`. |
@@ -54,6 +55,7 @@ The game loader: files, audio, input, system calls, game fixes and crash reports
 | `TLG_LOG` | comma list `<category>:<level>`, categories CP, RASTER, UPLOAD, IMAGE, BUFFER, GEN, HOOK, GATE, PRESENT, GPU, RUNTIME, SAVE or ALL; levels error, warn, info, trace (default: every category warn) | debug | Log level per category of the renderer's own log (e.g. `GEN:trace,ALL:info`). |
 | `TLG_MEMSET_DISCARD` | value starting with `0` = off (default on) | debug | Memory pages the game fully overwrites (4 KB or more) skip reading back what the GPU left there. |
 | `TLG_MENU_CONFIRM` | `circle` = Circle confirms; anything else = Cross (default) | player | Which button confirms in system dialogs; set by the launcher from its menu_confirm setting. |
+| `TLG_MINIDUMP` | `0` = off (default on; Windows only) | debug | On a crash, writes a small dump file to user/crashes (newest 5 kept) and names it in the log. |
 | `TLG_MODS_DIR` | folder path (default: user folder/mods) | player | Mods folder the launcher scans for cheat/patch XML files; the game reads it only for TLG_MOD_TRACE. |
 | `TLG_MOD_TRACE` | value starting with `1` = on, needs TLG_MODS_DIR set (default off) | debug | Logs the first 32 game file opens that land inside the mods folder. |
 | `TLG_MOTION` | `off` = real sensors off (default on) | player | `off` ignores the controller's real gyro and accelerometer; the simulated tilt still works. |
@@ -80,6 +82,7 @@ The game loader: files, audio, input, system calls, game fixes and crash reports
 | `TLG_STICK_DEADZONE_RIGHT` | fraction 0..0.5 (default: same as TLG_STICK_DEADZONE) | player | Separate dead zone for the right stick; set by the launcher. |
 | `TLG_STOP_REPORT_MS` | milliseconds, 0/unset = off | debug | Logs every thread's state when no frame comes for that long, and again at 2, 4 and 8 times it; launcher Advanced logging sets 250. |
 | `TLG_STRICT_HANDLES` | set to any value = on, even `0` (default off; Windows only) | debug | Makes Windows report any use of a closed or invalid handle as a crash. |
+| `TLG_TEST_CRASH` | seconds (default unset; Windows only) | test | Crashes the game on purpose after that many seconds, to test the crash report and dump file. |
 | `TLG_THREAD_PRIO` | value starting with `1` = on (default off) | test | Lowers the host priority of game threads whose PS4 priority is below normal; never raises it. |
 | `TLG_TOGGLE_FILE` | file path holding one or two numbers (bit masks) (default unset) | debug | Optimizations whose bits are set in the file are switched off while the game runs; re-read every 250 ms. |
 | `TLG_TRACE_SEMA` | set to any value = on (default off) | debug | Logs every blocking semaphore wait, for deadlock hunting (capped at 2000 lines with TLG_VERBOSE_LOG). |
@@ -106,7 +109,7 @@ Most of these override a tlg.ini key for one launch; the in-game menu and the la
 | `TLG_APP_NAME` | any text (`The Last Guardian`; empty = default) | player | Name the desktop shows for the game window; also used by the overlay. Launcher sets it per game. |
 | `TLG_ARENA_RELEASE` | 0/1 (1) | debug | Overrides tlg.ini `arena_release`: give buffer memory back when the game unmaps it (menu "Debug: give back freed buffer memory"). |
 | `TLG_ASYNC_SHADERS` | number, non-zero = on (off) | test | Builds shaders in the background instead of waiting; draws are skipped meanwhile (can cause overexposed frames). Env only, not stored; tests only. |
-| `TLG_BUTTON_ICONS` | `playstation`/1, `xbox`/2, else 0 (0 = follow last used controller) | player | Overrides tlg.ini `button_icons`: which controller button icons the game shows. |
+| `TLG_BUTTON_ICONS` | `playstation`/1, `xbox`/2, `keyboard`/3, else 0 (0 = follow the device used last) | player | Overrides tlg.ini `button_icons`: which button icons the game shows. |
 | `TLG_CACHE_FLUSH_ON_EXIT` | `0` = off, anything else = on (on) | debug | At exit, waits at most 2 s for queued shader-cache writes to finish. |
 | `TLG_CAS` | 0/1 (1) | debug | Overrides tlg.ini `cas`, but that key is no longer used (one Sharpening setting since 2026-11-07): no effect. |
 | `TLG_COLOR_ADJUST` | 0/1 (1) | player | Overrides tlg.ini `color_adjust`: apply brightness/contrast/saturation/gamma to the final SDR picture (not HDR). |
@@ -169,11 +172,12 @@ Most of these override a tlg.ini key for one launch; the in-game menu and the la
 | `TLG_MOUSE_ACCEL` | number 0..2 (0) | player | Overrides tlg.ini mouse acceleration. |
 | `TLG_MOUSE_DEADZONE` | number 0..0.5 (0.1) | player | Overrides tlg.ini mouse "Anti-dead zone". |
 | `TLG_MOUSE_INVERT_Y` | 0/1 (0) | player | Overrides tlg.ini mouse invert Y. |
-| `TLG_MOUSE_SENS` | number 0.05..10 (1.0) | player | Overrides tlg.ini `mouse_sensitivity` (menu allows 0.1..5). |
-| `TLG_MOUSE_SMOOTHING` | number 0..0.95 (0.5) | player | Overrides tlg.ini mouse smoothing (menu allows 0..0.9). |
+| `TLG_MOUSE_SENS` | number 0.05..10 (3.0) | player | Overrides tlg.ini `mouse_sensitivity` (menu allows 0.1..5). |
+| `TLG_MOUSE_SMOOTHING` | number 0..0.95 (0) | player | Overrides tlg.ini mouse smoothing (menu allows 0..0.9). |
 | `TLG_NO_TRICO_CAM` | any value = on (off) | test | Grip test: every 0.5 s switches off Trico's attention camera zones so the camera stays put. |
 | `TLG_NULL_GPU` | `1`/`y`/`t` = on, else off (off) | debug | Emulator setting: skip GPU work (null GPU). |
 | `TLG_OBJECT_MOTION` | number, non-zero = on (off) | test | Object motion vectors for the upscaler; env only, stored value ignored. Launcher Debug Flags tab; costs ~10% FPS. |
+| `TLG_PC_DOOR` | `0` = off (default on) | debug | The "PC Settings" row in the game's own Options list (title screen and pause menu) that opens the settings menu; 0 leaves the game's menu code untouched. |
 | `TLG_PERF_DIAG` | `1` = on (off) | debug | Reports where GPU waits and drains go. Launcher Advanced logging. |
 | `TLG_PHYS_CORES` | `1` = on (off) | test | Sizes helper threads and spin budgets by physical cores instead of SMT threads. |
 | `TLG_PIPELINE_CACHE` | `1`/`y`/`t` = on, other value = off (on) | debug | Emulator setting: Vulkan pipeline cache. |
@@ -490,6 +494,7 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 | `TLG_INST_GEN` | `0` = off (default on under the new engine) | debug | Our code runs the GPU instancing loop instead of the engine's. |
 | `TLG_INTERP_INT_FIX` | `1` = on, other set value = off; unset = auto (NVIDIA without barycentrics, e.g. Pascal) | test | Forces the shader recompiler's integer interpolation workaround on or off. |
 | `TLG_JITTER_CONTROL` | path to a control file (default unset = off) | debug | File re-read every 0.5 s with draw-index ranges and skip/only/not/halfonly/halfnot shader hashes, map, follow, nomesh, nodecal: live per-draw jitter bisection. |
+| `TLG_JITTER_VIEWPORT` | exactly `1` = on (default off) | test | Puts the AA jitter back into the viewport offset (old way) instead of the vertex shader; for A/B of the AMD right/bottom edge band. |
 | `TLG_JOB_GEN` | `0` = off (default on) | debug | The scene's small async jobs are issued by our code. |
 | `TLG_JOB_MIN_US` | µs (default 8) | debug | Frame-profiler jobs shorter than this are not written. |
 | `TLG_L6_TIMERS` | `1` = on (default off) | debug | Measures the wall time of the hook's parts. |
@@ -577,6 +582,7 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 | `TLG_PURE_PLAN` | any (default unset) | debug | Only echoed in the `legacy` switch report; no code reads it in this build. |
 | `TLG_RARE_EVENT_TEST` | set to any value = on, even `0`; a positive number = seconds, else 3 (default off) | debug | Makes up one rare event and open item after that many seconds, to check the rare_events.txt file and the snapshot. |
 | `TLG_READBACK_QUEUE` | `auto` (default) / `graphics` / `other` / `none` | test | Picks the second queue for buffer readbacks: second graphics queue, another queue family (AMD path), or none. |
+| `TLG_READS_OUT_OF_BRANCH` | exactly `0` = off (default on) | test | Pixel-shader texture reads with automatic level choice move out of per-pixel branches (sky stripes with forced AF on AMD); clear the shader cache when switching. |
 | `TLG_RECORDER_TRACE` | `1` = on; unset/other = off | debug | Counts callers that record directly into the command buffer and logs the top 8 (with module) every 2000 calls. |
 | `TLG_REGISTRY` | value starting with `1` = on (default off) | debug | Shadow resource registry: every engine object a draw binds is entered by its id, for the backend's audit; nothing in rendering depends on it. |
 | `TLG_RENDERDOC` | value starting with `1` = on (default off) | debug | Loads RenderDoc from TLG_RENDERDOC_DIR before Vulkan starts and enables its layer for this process only, for frame captures (/renderdoc?capture=1). |

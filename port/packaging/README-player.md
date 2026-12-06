@@ -75,7 +75,7 @@ On Linux, `./install_desktop.sh` adds the game to the applications menu.
 
 ## Keyboard and mouse
 
-While the game window has focus, it takes the mouse and the mouse turns the camera. **Esc** releases the mouse; a click in the window takes it back. Opening the port's menu (Insert) also releases it.
+While the game window has focus, it takes the mouse and the mouse turns the camera. **Esc** releases the mouse; a click in the window takes it back. Opening the port's menu (Insert) also releases it. The mouse turns the camera directly, without the stick's slow start and drift; the arrow keys and a controller keep the game's own camera feel.
 
 | In game | PS4 button | Keyboard and mouse |
 |---|---|---|

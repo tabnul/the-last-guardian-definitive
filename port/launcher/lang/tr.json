@@ -454,9 +454,10 @@
     "pad.rumble": "Titreşim",
     "pad.gyro": "Hareket",
     "pad.icons": "Oyundaki düğme simgeleri",
-    "pad.icons_auto": "Otomatik (son kullanılan kumandayı izler)",
+    "pad.icons_auto": "Otomatik (en son kullanılanı izler: kumanda ya da klavye ve fare)",
     "pad.icons_ps": "PlayStation",
     "pad.icons_xbox": "Xbox",
+    "pad.icons_kbm": "Klavye ve fare",
     "pad.credit": "Çizim: HerrHulaHoop'un RPCS3 DualShock 3 çizimi (GPL-2.0), bu port için DualShock 4'e dönüştürüldü.",
     "preset.ps_export": "Yapılandırmayı dışa aktar…",
     "preset.ps_import": "Yapılandırmayı içe aktar…",
@@ -1233,7 +1234,8 @@
     "Controller": "Kumanda",
     "Automatic": "Otomatik",
     "Button icons": "Düğme simgeleri",
-    "The controller drawn in the game's button hints. Automatic follows the controller used last.": "Oyunun düğme ipuçlarında çizilen kumanda. Otomatik, son kullanılan kumandayı izler.",
+    "The buttons drawn in the game's hints. Automatic follows what was used last: a controller, or the keyboard and mouse.": "Oyunun ipuçlarında çizilen düğmeler. Otomatik, en son kullanılanı izler: bir kumanda ya da klavye ve fare.",
+    "Keyboard and mouse": "Klavye ve fare",
     "Quit game (hold 2 seconds)": "Oyundan çık (2 saniye basılı tut)",
     "In-game menu": "Oyun içi menü",
     "QA menu": "QA menüsü",
@@ -1362,6 +1364,12 @@
     "Trust": "Güven",
     "Shows how much Trico trusts the boy, bottom left: always, or only while the game's pause menu is open. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset.": "Trico'nun çocuğa ne kadar güvendiğini sol altta gösterir: her zaman ya da yalnızca oyunun duraklatma menüsü açıkken. Bu değeri oyunun kendisi tutar ve bölüm bölüm artırır (1 ile 16 arası): çocuğa ne kadar güvenirse, Trico huzursuzken çocuk o kadar yaklaşabilir.",
     "Always": "Her zaman",
-    "Only in the pause menu": "Yalnızca duraklatma menüsünde"
+    "Only in the pause menu": "Yalnızca duraklatma menüsünde",
+    "PC Settings": "PC Ayarları",
+    "Choose": "Seç",
+    "Change": "Değiştir",
+    "Tab": "Sekme",
+    "Move bar in the game (F12)": "Oyun içi hareket çubuğu (F12)",
+    "Shows Trico's moves as a bar at the bottom of the screen while you play, after this menu is closed. Click a move to ask Trico for it.": "Bu menü kapandıktan sonra oynarken Trico'nun hareketlerini ekranın altında bir çubuk olarak gösterir. Trico'dan istemek için bir harekete tıkla."
   }
 }

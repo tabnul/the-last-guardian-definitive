@@ -364,7 +364,9 @@ private:
     u64 motion_geometry{};    ///< vertex-stream identity of the current direct draw
     bool gbuffer_draw = false;
     std::unique_ptr<TemporalUpscaler> upscaler; // tlg: DLSS and FSR (docs/upscaling.md)
-    std::array<float, 2> draw_jitter{};         ///< viewport offset of the current draw, pixels
+    std::array<float, 2> draw_jitter{};         ///< sub-pixel shift of the current draw, pixels
+    /// tlg: puts draw_jitter into the push data's viewport words (NDC) for the vertex shader.
+    void SetClipJitter(Shader::PushData& push_data) const;
     std::array<float, 2> target_scale{1.0f, 1.0f}; ///< pass drawn into the upscaler's output-size images
     /// HDR engine UI: guest w/h and output w/h; a scissor over the whole guest frame opens up
     /// to the output frame (the guest draws in output-size coordinates).

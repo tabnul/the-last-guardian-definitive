@@ -196,7 +196,10 @@ jobs:
       - name: Tests - C/C++
         env:
           TLG_TEST_NO_GPU: '1'
-        run: TLG_LTO=OFF bash build.sh --test
+          MSYS2_ROOT: ${{ runner.temp }}/msys64
+        run: |
+          export MSYS2_ROOT=$(cygpath -u "$MSYS2_ROOT")
+          TLG_LTO=OFF bash build.sh --test
       - name: Tests - Python
         env:
           MSYS2_ROOT: ${{ runner.temp }}/msys64
