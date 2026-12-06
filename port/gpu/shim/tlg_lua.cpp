@@ -495,9 +495,26 @@ local function FovOne(o,n,pct,fresh)
   Scale(o,key,'Base_FovDeg',pct)
   if B[key] then W[tostring(o.Base_FovDeg)]=B[key].b end
 end
+-- Direct mouse camera (issue #136): while the mouse turns the camera, the stick turn has no
+-- ease-in or drift (common param keyRotateInterp/keyRotateInertiaInterp 0.1 -> 1) and a top
+-- speed of MCVEL deg/s (Key_AngleVelocityDeg, 120 as shipped). A mode the game gives 0 (no
+-- turning) or more keeps its own speed. Off: the game's values come back, unless it has written
+-- its own since (then ours is gone already).
+local MCVEL=900
+local function MouseCamOne(o,n,on)
+  local key='mc|'..n
+  local v=o and o.Key_AngleVelocityDeg
+  if type(v)~='number' then return end
+  if on then
+    if v>0 and v<MCVEL then B[key]=v o.Key_AngleVelocityDeg=MCVEL end
+  elseif B[key] then
+    if v==MCVEL then o.Key_AngleVelocityDeg=B[key] end
+    B[key]=nil
+  end
+end
 -- The game makes camera params on the spot (a lever, Trico's jump: a clone filled from its tables
 -- by GameCamera.OverwriteParam); they are not in the list made at the area load, so the wrap
--- widens each one right after the game fills it.
+-- widens each one right after the game fills it (and gives it the mouse camera speed).
 local function FovWrap()
   local G=GameCamera
   if type(G)~='table' or type(G.OverwriteParam)~='function' or G.OverwriteParam==B.fovwf then return end
@@ -507,6 +524,10 @@ local function FovWrap()
     local before=obj and obj.Base_FovDeg
     local r=orig(modified,obj,...)
     local pct=B.fovpct
+    if obj and B.mcon then
+      local ok,n=pcall(function() return obj:GetName() end)
+      if ok and type(n)=='string' then MouseCamOne(obj,n,true) end
+    end
     if obj and pct and pct~=100 and type(obj.Base_FovDeg)=='number' then
       local ok,n=pcall(function() return obj:GetName() end)
       if ok and type(n)=='string' and n~='gamecamera_param_ref' then
@@ -528,6 +549,26 @@ local function Fov(deg)
     if o and n~='gamecamera_param_ref' then FovOne(o,n,pct) end
   end
   B.fovd=deg~=70
+end
+local MCF={'keyRotateInterp','keyRotateInertiaInterp'}
+local function MouseCam(on)
+  if not on and not B.mcd then return end
+  B.mcon=on
+  FovWrap()
+  local c=FindObject('gamecamera_common_param')
+  for _,k in ipairs(MCF) do
+    local key='mcc|'..k
+    if c and type(c[k])=='number' then
+      if on then
+        if c[k]~=1 then B[key]=c[k] c[k]=1 end
+      elseif B[key] then
+        if c[k]==1 then c[k]=B[key] end
+        B[key]=nil
+      end
+    end
+  end
+  for _,n in ipairs(Each('fovl','GameCameraParam','gamecamera_param')) do MouseCamOne(FindObject(n),n,on) end
+  B.mcd=on
 end
 -- Grass: the instanced grass ships with skipFrame/slowFrame 4 (animates every 4th frame); on
 -- sets 1 on every GrassType, off restores the game's values.
@@ -1046,7 +1087,7 @@ std::string SetChunk() {
                   "Scale(pp,'fogd','fogParam',%d,XY)\n"
                   "Scale(pp,'lvca','lightVolumeChromaticAberration',%d,X)\n"
                   "Scale(cs,'shd','splitDistances',%d,ALL,nil,%s)\n"
-                  "Feathers(%d) Fur(%d) Fov(%d) Grass(%s) BoyWind(%d) TreeWind(%d)\n",
+                  "Feathers(%d) Fur(%d) Fov(%d) Grass(%s) BoyWind(%d) TreeWind(%d) MouseCam(%s)\n",
                   s.bloom.load(), s.bloom.load(), s.ssao.load(), s.ssao.load(), s.ssr.load(),
                   s.ssr.load(), s.motion_blur.load(), s.motion_blur.load(),
                   s.vignette.load() * 0.01, std::min(s.game_sharpen.load(), 100),
@@ -1054,7 +1095,8 @@ std::string SetChunk() {
                   std::clamp(s.shadow_distance.load(), 10, 100),
                   s.shadow_lite.load() ? "{-1}" : "nil", s.trico_feathers.load(),
                   std::clamp(s.trico_fur.load(), 0, 500), s.fov.load(),
-                  s.grass_smooth.load() ? "true" : "false", s.boy_wind.load(), s.tree_wind.load());
+                  s.grass_smooth.load() ? "true" : "false", s.boy_wind.load(), s.tree_wind.load(),
+                  s.mouse_camera.load() ? "true" : "false");
     code += line;
     code += "Drool(" + std::to_string(std::clamp(s.trico_drool.load(), 0, 2)) + ") Helmet(" +
             std::to_string(std::clamp(s.trico_helmet.load(), 0, 4)) + ") Dome()\n";
@@ -1217,6 +1259,30 @@ bool GameEdits(std::string& patched, std::string_view name) {
         for (size_t at = patched.find(Close); at != std::string::npos; at = patched.find(Close, at + 1)) {
             patched.insert(at + Close.size(), " do local f=(loadstring or load)('--TLGPAUSE0') if f then f() end end");
         }
+        // The PC Settings row ends the pause (its own end request) at the menu's next tick.
+        static constexpr std::string_view Update = "Update = function(self)";
+        if (const size_t at = patched.find(Update); at != std::string::npos) {
+            patched.insert(at + Update.size(), " do local f=(loadstring or load)('--TLGDOOR') if f then f() end end");
+        }
+        return true;
+    }
+    static constexpr std::string_view SettingFile = "/common/gamemenusetting.lua";
+    if (name.size() >= SettingFile.size() &&
+        std::equal(SettingFile.begin(), SettingFile.end(), name.end() - SettingFile.size(),
+                   [](char a, char b) { return a == std::tolower(static_cast<unsigned char>(b)); })) {
+        // The PC Settings row of the Options lists (src/probe.c): one part per list, the unused Exit
+        // Game model (its text is the overlay's). Title: half way between Copyright and Back;
+        // pause: the free row above Back, or Treasure's row when the list has no Treasure.
+        static constexpr std::string_view Back = "\"OptionMenu_ITEM_RETURN2\"";
+        const size_t back = patched.find(Back);
+        const size_t entry = back == std::string::npos ? back : patched.rfind('{', back);
+        if (entry == std::string::npos) {
+            return false;
+        }
+        patched.insert(entry,
+            "{\"option\", \"\", \"OptionMenu_ITEM_PC2\", \"game/objects/ui/gamemenu/model/SYS_EXITGAME\", 960.0, 660.0, \"Center\", 0.0, 0.0, 0.15 }, "
+            "{\"option\", \"UseSc2Layout\", \"OptionMenu_ITEM_PC\", \"game/objects/ui/gamemenu/model/SYS_EXITGAME\", \"game/objects/ui/gamemenu/model/SYS_OPTION_ITEM_COPYRIGHT_model_pos\" }, "
+            "{\"option\", \"UseSc2Layout\", \"OptionMenu_ITEM_PC3\", \"game/objects/ui/gamemenu/model/SYS_EXITGAME\", \"game/objects/ui/gamemenu/model/SYS_OPTION_ITEM_TREASURE_model_pos\" }, ");
         return true;
     }
     if (name == "data_trico/game/scripts/common/GameSetupTbl.lua") {
@@ -1459,6 +1525,12 @@ bool GameEdits(std::string& patched, std::string_view name) {
 // install_slowmo_step) gives way to the game's own rounded step, as in the 30 FPS game.
 extern "C" volatile unsigned char tlg_slowmo_game_step = 0;
 
+// PC Settings row in the pause menu's Options list (src/probe.c, tlg_overlay.cpp): the overlay asks
+// for the pause to end; once the game menu is gone, probe.c lets the list draw again next time.
+extern "C" volatile int tlg_door_end_pause = 0;
+extern "C" void tlg_door_menu_gone(void);
+static bool door_pause_ending = false; // game thread only
+
 extern "C" void tlg_lua_status(uintptr_t loadbuffer) {
     original = reinterpret_cast<LoadFn>(loadbuffer);
 }
@@ -1598,7 +1670,21 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
         return original(L, options, pad.data(), pad.size(), name);
     }
     if (StartsWith(buffer, size, "--TLGPAUSE")) {
-        TlgOverlay::SetPauseMenu(size > 10 && buffer[10] == '1');
+        const bool open = size > 10 && buffer[10] == '1';
+        TlgOverlay::SetPauseMenu(open);
+        if (!open && door_pause_ending) {
+            door_pause_ending = false;
+            tlg_door_menu_gone();
+        }
+        return original(L, options, Empty.data(), Empty.size(), name);
+    }
+    if (StartsWith(buffer, size, "--TLGDOOR")) { // PauseMenuUI.Update, every frame
+        if (tlg_door_end_pause) {
+            tlg_door_end_pause = 0;
+            door_pause_ending = true;
+            static constexpr std::string_view End = "PauseMenuUI.isEndPauseRequest = true";
+            return original(L, options, End.data(), End.size(), name);
+        }
         return original(L, options, Empty.data(), Empty.size(), name);
     }
     if (StartsWith(buffer, size, "--TLGLOADING")) {

@@ -580,6 +580,7 @@ static uint64_t mouse_last_us;
 static struct { int pending; uint64_t until, next; } wheel[4];
 static size_t mouse_samples;
 static bool mouse_moved; /* this sample: the mouse moved clearly (Button icons: Automatic) */
+static bool mouse_live;  /* this sample: the mouse is on and the window has it */
 static uint32_t sample_mouse(PadData *d) {
     TlgGpuMouse m;
     tlggpu_mouse_take(&m);
@@ -590,7 +591,8 @@ static uint32_t sample_mouse(PadData *d) {
     mouse_last_us=now;
     static bool was_captured;
     mouse_moved=false;
-    if (!in.mouse_enabled || !m.captured) {
+    mouse_live=in.mouse_enabled && m.captured;
+    if (!mouse_live) {
         memset(&mouse_stick,0,sizeof(mouse_stick));
         memset(wheel,0,sizeof(wheel));
         was_captured=false;
@@ -682,6 +684,12 @@ static void sample_host(PadData *d) {
     const uint32_t mouse=sample_mouse(d); /* adds to the right stick */
     const uint32_t keys=key_map_pressed(k,mouse);
     if (keys || mouse_moved) set_device(1);
+    /* Direct mouse camera (issue #136): on once the mouse turns the camera; camera keys, the
+     * controller or a released mouse give the game's own stick feel back. */
+    static int mouse_camera=-1;
+    const int cam=mouse_moved ? 1 : !mouse_live || input_device==0 ||
+        (held & (KEY_CAM_UP|KEY_CAM_DOWN|KEY_CAM_LEFT|KEY_CAM_RIGHT)) ? 0 : mouse_camera<0 ? 0 : mouse_camera;
+    if (cam!=mouse_camera) { mouse_camera=cam; tlggpu_mouse_camera(cam); }
     key_axis(&d->left_x,keys & KEY_MOVE_LEFT,keys & KEY_MOVE_RIGHT);
     key_axis(&d->left_y,keys & KEY_MOVE_UP,keys & KEY_MOVE_DOWN);
     d->buttons|=keys & ~(uint32_t)KEY_ACTIONS;

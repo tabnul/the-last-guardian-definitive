@@ -165,7 +165,7 @@ launcher's Controller page.
 
 | Key | In game |
 |---|---|
-| Insert (R3 + L2) | The port's menu |
+| Insert (R3 + L2) | The port's menu (also: PC Settings in the game's Options) |
 | Ctrl+X (hold Share + Options 2 s) | Quit the game (settings and progress saved) |
 | F9 (L3 + R3) | Photo mode |
 | F8 | Switch between DLSS/FSR and the game's own anti-aliasing |
@@ -175,7 +175,10 @@ launcher's Controller page.
 
 ## Graphics
 
-Press **Insert** in game to change settings while you play; the launcher has the same settings.
+Press **Insert** in game to change settings while you play, or pick **PC Settings** in the game's
+own Options list (title screen and pause menu); the launcher has the same settings.
+
+<p align="center"><img src="docs/screenshots/pc-settings-row.jpg" width="50%" alt="The game's Options list with the new PC Settings row"></p>
 Each setting shows what the game originally used and what we recommend.
 
 - **Resolution:** the game renders at your window size, 21:9 and 32:9 included. At 21:9 the menus
@@ -393,7 +396,7 @@ The rest:
   </tr>
   <tr>
     <td><a href="docs/extras.md#extra-tricos"><img src="docs/screenshots/extras/armored-trico.jpg" alt="An armoured Trico"></a></td>
-    <td><a href="docs/extras.md#tricos-eyes"><img src="docs/screenshots/extras/eye-colour.jpg" alt="Coloured eyes"></a></td>
+    <td><a href="docs/extras.md#tricos-size"><img src="docs/screenshots/extras/baby-trico.jpg" alt="A small Trico next to the big one"></a></td>
     <td><a href="docs/extras.md#tricos-size"><img src="docs/screenshots/extras/small2.jpg" alt="Riding a small Trico"></a></td>
   </tr>
 </table>

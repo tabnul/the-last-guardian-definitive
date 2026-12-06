@@ -1363,6 +1363,12 @@
     "Trust": "Fiducia",
     "Shows how much Trico trusts the boy, bottom left: always, or only while the game's pause menu is open. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset.": "Mostra in basso a sinistra quanto Trico si fida del ragazzo: sempre, oppure solo mentre il menu di pausa del gioco è aperto. Il gioco tiene questo valore e lo alza capitolo dopo capitolo (da 1 a 16): più si fida del ragazzo, più il ragazzo può avvicinarsi quando Trico è agitato.",
     "Always": "Sempre",
-    "Only in the pause menu": "Solo nel menu di pausa"
+    "Only in the pause menu": "Solo nel menu di pausa",
+    "PC Settings": "Impostazioni PC",
+    "Choose": "Scegli",
+    "Change": "Modifica",
+    "Tab": "Scheda",
+    "Move bar in the game (F12)": "Barra delle mosse in gioco (F12)",
+    "Shows Trico's moves as a bar at the bottom of the screen while you play, after this menu is closed. Click a move to ask Trico for it.": "Mostra le mosse di Trico come barra in basso sullo schermo mentre giochi, dopo aver chiuso questo menu. Fai clic su una mossa per chiederla a Trico."
   }
 }

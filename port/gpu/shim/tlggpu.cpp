@@ -448,6 +448,12 @@ extern "C" void tlggpu_input_device(int kbm) {
     std::printf("Button icons: input in use is %s\n", kbm ? "keyboard and mouse" : "the controller");
 }
 
+// Direct mouse camera (issue #136): the Lua tick turns the game's stick ease-in and drift off.
+extern "C" void tlggpu_mouse_camera(int on) {
+    TlgSettings::Get().mouse_camera = on != 0;
+    std::printf("Mouse camera: %s\n", on ? "direct (the mouse turns it)" : "game stick feel");
+}
+
 // The remaps as the hint pictures need them (runtime_pad.c report_button_maps).
 extern "C" void tlggpu_button_maps(const char* keys, const char* pad) {
     TlgKeycaps::SetMaps(keys ? keys : "", pad ? pad : "");

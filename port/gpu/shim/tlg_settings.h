@@ -207,6 +207,9 @@ struct Values {
     /// Not a setting: the keyboard or mouse was used last, not a controller (runtime_pad.c,
     /// tlggpu_input_device).
     std::atomic<bool> input_kbm{false};
+    /// Not a setting: the mouse turns the camera now (runtime_pad.c, tlggpu_mouse_camera); the
+    /// camera then turns without the game's stick ease-in and drift (tlg_lua.cpp MouseCam).
+    std::atomic<bool> mouse_camera{false};
     /// What the hints show: 0 = PlayStation pad, 1 = Xbox pad, 2 = keyboard and mouse.
     int IconMode() const {
         const int icons = button_icons.load();
@@ -296,7 +299,7 @@ struct Values {
     // Mouse and keyboard (src/runtime_pad.c through tlggpu_input_settings, src/mouse_stick.h):
     // the mouse turns the camera (right stick). Live from the menu.
     std::atomic<bool> mouse_enabled{true}, mouse_invert_y{false};
-    std::atomic<float> mouse_sensitivity{1.0f}, mouse_smoothing{0.5f}, mouse_accel{0.0f}, mouse_deadzone{0.1f};
+    std::atomic<float> mouse_sensitivity{3.0f}, mouse_smoothing{0.0f}, mouse_accel{0.0f}, mouse_deadzone{0.1f};
     /// Keyboard and mouse button remap (TLG_KEY_MAP syntax); written by Load only, read once.
     LockedText key_map;
     /// Sound output (src/runtime_audio.c through tlggpu_audio_settings), applied at the next start:
