@@ -6,8 +6,8 @@ a free camera, test menus. We found them in the game's own scripts and brought t
 together with a Trico you can boss around. All of it is optional and off until you use it. Nothing
 here changes the story or your save on its own.
 
-Open the in-game menu with **Insert** (or **R3 + L2** on a controller) and go to the **Extras** or
-**Trico Tricks** tab.
+Open the in-game menu with **Insert** (or **R3 + L2** on a controller, or **PC Settings** in the
+game's Options list) and go to the **Extras** or **Trico Tricks** tab.
 
 ![The Extras tab](screenshots/extras/fun-tab.png)
 
@@ -208,8 +208,6 @@ fun only: they do not follow the story and can block the way. A jump or another 
 - **Eye colour:** pick any colour yourself. **Normal colours** brings the normal eyes back.
 
 A jump turns the effect off.
-
-![Trico with coloured eyes](screenshots/extras/eye-colour.jpg)
 
 ## Photo mode
 
