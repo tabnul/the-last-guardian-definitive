@@ -4,6 +4,10 @@
 
 /* The settings menu of the GPU library restarts through probe.c, which tests do not link. */
 void runtime_restart(void) { abort(); }
+/* The menu's door label (tlg_overlay.cpp, tlg_lua.cpp) also lives in probe.c. */
+void tlg_door_closed(void) {}
+void tlg_door_menu_gone(void) {}
+int tlg_door_label(float *x, float *y, int *title) { (void)x; (void)y; (void)title; return 0; }
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
