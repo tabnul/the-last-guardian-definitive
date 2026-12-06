@@ -3063,7 +3063,11 @@ class Launcher:
         # The click that set a mouse button often lands on a Set button: its release would
         # start a new capture right away, so a release that soon after a capture is ignored.
         captured = {'at': 0.0}
-        capture_events = ('<KeyPress>', '<ButtonPress>', '<MouseWheel>', '<Shift-MouseWheel>')
+        # win is a page (a frame) of the main window: keys reach it through its focus, but a click
+        # goes to the widget under the pointer, whose bindings name the main window and not the
+        # page. So the mouse is listened to on the main window (before the wheel's bind_all).
+        top = win.winfo_toplevel()
+        mouse_events = ('<ButtonPress>', '<MouseWheel>', '<Shift-MouseWheel>')
 
         def capture(button, entry, set_button):
             if time.monotonic() - captured['at'] < 0.5:
@@ -3072,8 +3076,9 @@ class Launcher:
             win.focus_set()
 
             def done(name):
-                for sequence in capture_events:
-                    win.unbind(sequence)
+                win.unbind('<KeyPress>')
+                for sequence in mouse_events:
+                    top.unbind(sequence)
                 captured['at'] = time.monotonic()
                 set_button.configure(text=self.t('set'))
                 if name:
@@ -3102,9 +3107,9 @@ class Launcher:
 
             def listen():
                 win.bind('<KeyPress>', key)
-                win.bind('<ButtonPress>', mouse)
-                win.bind('<MouseWheel>', wheel)
-                win.bind('<Shift-MouseWheel>', lambda event: wheel(event, True))
+                top.bind('<ButtonPress>', mouse)
+                top.bind('<MouseWheel>', wheel)
+                top.bind('<Shift-MouseWheel>', lambda event: wheel(event, True))
             win.after(150, listen)
 
         for index, (button, name, action) in enumerate(PS4_BUTTONS):
