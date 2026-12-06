@@ -289,8 +289,7 @@ constexpr ImVec4 MenuText{0.94f, 0.93f, 0.90f, 1.0f};
 constexpr ImVec4 MenuDim{0.66f, 0.65f, 0.61f, 1.0f};
 constexpr ImVec4 MenuWarn{0.90f, 0.78f, 0.52f, 1.0f};
 
-int PushMenuStyle(float k) {
-    static constexpr std::pair<ImGuiCol, ImVec4> colors[] = {
+constexpr std::pair<ImGuiCol, ImVec4> MenuColors[] = {
         {ImGuiCol_Text, MenuText},
         {ImGuiCol_TextDisabled, MenuDim},
         {ImGuiCol_WindowBg, {0, 0, 0, 0}},
@@ -333,7 +332,27 @@ int PushMenuStyle(float k) {
         {ImGuiCol_ResizeGrip, {0, 0, 0, 0}},
         {ImGuiCol_ResizeGripHovered, {0, 0, 0, 0}},
         {ImGuiCol_ResizeGripActive, {0, 0, 0, 0}},
-    };
+};
+
+// The small windows over the game (FPS, notices, move bar, hints, ...) in the menu's look: its
+// colours, square corners, no border, the menu panel's dark tone behind them (user 2026-12-06).
+void ApplyOverlayStyle(ImGuiStyle& style) {
+    for (const auto& [col, value] : MenuColors) style.Colors[col] = value;
+    style.Colors[ImGuiCol_WindowBg] = {0.016f, 0.020f, 0.027f, 0.85f};
+    style.Colors[ImGuiCol_ChildBg] = {0, 0, 0, 0};
+    style.WindowRounding = 0.0f;
+    style.ChildRounding = 0.0f;
+    style.PopupRounding = 0.0f;
+    style.WindowBorderSize = 0.0f;
+    style.PopupBorderSize = 0.0f;
+    style.FrameRounding = 2.0f;
+    style.GrabRounding = 2.0f;
+    style.TabRounding = 0.0f;
+    style.ScrollbarRounding = 0.0f;
+}
+
+int PushMenuStyle(float k) {
+    const auto& colors = MenuColors;
     for (const auto& [col, value] : colors) ImGui::PushStyleColor(col, value);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(44.0f * k, 34.0f * k));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
@@ -3430,10 +3449,7 @@ static bool InitImGui(const Device& device, vk::Format format, u32 image_count) 
 
     ImGui::StyleColorsDark();
     ImGuiStyle& style = ImGui::GetStyle();
-    style.WindowRounding = 6.0f;
-    style.FrameRounding = 4.0f;
-    style.GrabRounding = 4.0f;
-    style.Colors[ImGuiCol_WindowBg].w = 0.92f;
+    ApplyOverlayStyle(style);
 
     ImFontConfig font_config;
     font_config.FontDataOwnedByAtlas = false;
