@@ -647,6 +647,26 @@ WIN_NUMPAD = {**{0x60 + n: f'Keypad {n}' for n in range(10)}, 0x6A: 'Keypad *', 
 TK_MOUSE = {1: 'Mouse Left', 2: 'Mouse Middle', 3: 'Mouse Right', 8: 'Mouse X1', 9: 'Mouse X2'}
 
 
+def sdl_mouse_name(num, windowing, tk_version):
+    """The SDL name of a Tk mouse button, or None. Tk numbers the extra buttons per system: Tk 8.6
+    on Windows gives the side buttons as 4/5, X11 before Tk 9 gives the wheel as 4-7 (up, down,
+    left, right) and the side buttons as 8/9; Tk 9 sends the wheel as <MouseWheel> everywhere."""
+    if tk_version < 8.7 and windowing == 'win32' and num in (4, 5):
+        return 'Mouse X1' if num == 4 else 'Mouse X2'
+    if tk_version < 9.0 and windowing == 'x11' and num in (4, 5, 6, 7):
+        return ('Wheel Up', 'Wheel Down', 'Wheel Left', 'Wheel Right')[num - 4]
+    return TK_MOUSE.get(num)
+
+
+def sdl_wheel_name(delta, horizontal):
+    """The SDL name of a Tk <MouseWheel> turn (Shift: the sideways wheel; positive = up / left)."""
+    if not delta:
+        return None
+    if horizontal:
+        return 'Wheel Left' if delta > 0 else 'Wheel Right'
+    return 'Wheel Up' if delta > 0 else 'Wheel Down'
+
+
 def sdl_key_name(keysym, keycode=None):
     """The SDL name of a Tk key, or None (Esc releases the mouse in game; F-keys are the port's)."""
     if sys.platform == 'win32' and keycode in WIN_NUMPAD:
@@ -3039,13 +3059,22 @@ class Launcher:
             self.settings['key_map'] = {b: e.get().strip() for b, e in entries.items() if e.get().strip()}
             tlg_run.save_settings(self.settings)
 
+        windowing = win.tk.call('tk', 'windowingsystem')
+        # The click that set a mouse button often lands on a Set button: its release would
+        # start a new capture right away, so a release that soon after a capture is ignored.
+        captured = {'at': 0.0}
+        capture_events = ('<KeyPress>', '<ButtonPress>', '<MouseWheel>', '<Shift-MouseWheel>')
+
         def capture(button, entry, set_button):
+            if time.monotonic() - captured['at'] < 0.5:
+                return
             set_button.configure(text=self.t('press'))
             win.focus_set()
 
             def done(name):
-                for sequence in ('<KeyPress>', '<ButtonPress>'):
+                for sequence in capture_events:
                     win.unbind(sequence)
+                captured['at'] = time.monotonic()
                 set_button.configure(text=self.t('set'))
                 if name:
                     entry.delete(0, 'end')
@@ -3060,9 +3089,23 @@ class Launcher:
                 return 'break'
 
             def mouse(event):
-                done(TK_MOUSE.get(event.num))
+                name = sdl_mouse_name(event.num, windowing, tk.TkVersion)
+                if name:  # an unknown button keeps waiting
+                    done(name)
                 return 'break'
-            win.after(150, lambda: (win.bind('<KeyPress>', key), win.bind('<ButtonPress>', mouse)))
+
+            def wheel(event, horizontal=False):
+                name = sdl_wheel_name(event.delta, horizontal)
+                if name:
+                    done(name)
+                return 'break'
+
+            def listen():
+                win.bind('<KeyPress>', key)
+                win.bind('<ButtonPress>', mouse)
+                win.bind('<MouseWheel>', wheel)
+                win.bind('<Shift-MouseWheel>', lambda event: wheel(event, True))
+            win.after(150, listen)
 
         for index, (button, name, action) in enumerate(PS4_BUTTONS):
             row, column = index % half + 1, 0 if index < half else 4
