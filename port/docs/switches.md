@@ -24,6 +24,9 @@ The game loader: files, audio, input, system calls, game fixes and crash reports
 | `TLG_AUDIO_DUMP` | file path prefix (default unset = off) | debug | Writes the raw converted sound of each audio port to `<prefix>.port<N>.<ch>ch.<f32\|s16>`. |
 | `TLG_AUDIO_STATS` | set to any value = on, even `0` (default off) | debug | Logs audio port timing and how long each audio decode batch takes (a slow batch stalls the game). |
 | `TLG_AUDIO_TRACE` | value starting with `1` = on (default off) | debug | Logs sound file opens, failed sound reads, decoder setups and failed decode jobs (first 400), to find missing game sounds. |
+| `TLG_AUTO_START` | `0` = off, any other value = on (default off; on with `TLG_HEADLESS`) | test | Presses Cross on the title and menu screens until Continue is chosen. The launcher's auto_continue setting sets it to `1`. |
+| `TLG_AUTO_START_GAP` | ms > 0 (default 2500) | test | Time between the auto-start Cross presses. |
+| `TLG_AUTO_START_LIMIT` | seconds > 0 (default 300) | test | Auto start gives up after this long. |
 | `TLG_BIND_GUARD` | 0 = off, 1 = fix, other numbers = log only (default 1) | debug | Load-crash guard: asks the render thread to refresh a job's bindings again so it never binds freed memory; launcher Debug > Flags can turn it off. |
 | `TLG_CLOBBER_RED_ZONE` | bytes; 1 = 128, 2..65536 as given, else off (default off; Linux only) | test | After each handled fault, zeroes that many bytes below the game's stack pointer, to reproduce the Windows red-zone corruption on Linux. |
 | `TLG_CPU_CHECK` | `0` = skip (default on) | debug | `0` skips the start-up check that the CPU has the instruction sets the game code needs. |
@@ -31,15 +34,24 @@ The game loader: files, audio, input, system calls, game fixes and crash reports
 | `TLG_FILE_DIRECT` | value starting with `1` = on (default off) | test | Game file reads go straight into the game's buffer, falling back to the bounce buffer on a fault or short read. |
 | `TLG_FREEZE_REPORT_SECONDS` | seconds, 0 = off (default 10; only with the GPU on) | debug | After that many seconds without a new frame, writes every thread's wait, position and call stack to the log. |
 | `TLG_GAME_NOTES` | value starting with `0` = off (default on) | debug | Turns known-harmless game console errors (unshipped shader cache variants) into one info note per name; 0 writes the game's text unchanged. |
+| `TLG_GAME_STEP` | `raw` \| `auto`; anything else = the game's own step (default; the launcher sets `raw` for Unlocked and `auto` for 120) | player | `raw` moves the world by the real frame time; `auto` uses the game's step while it holds the frame rate and the real time below it. |
+| `TLG_GAME_STEP_AVG` | N, 1..8 (default 3) | test | The shared game step is the average of the last N raw steps; `1` = the raw step. |
 | `TLG_GPU_ID` | graphics card index; unset or negative = automatic (default -1) | player | Which graphics card the game uses (index in Vulkan's list); set by the launcher when a card is chosen. |
+| `TLG_HEADLESS` | any value except empty or `0` = on (default off) | test | Hidden window that never takes focus; implies auto start. The launcher clears the restart command. |
 | `TLG_HEIGHT_PULL` | 0 (or any non-number) = off (default on) | debug | #122 fix: scales the boy's and Trico's height pull to the frame time above 30 FPS, so the boy can crouch under the slanted rock. |
+| `TLG_HOOK_RIP_RELATIVE` | `0` = off (default on) | debug | Code hooks may move RIP-relative instructions, with the displacement fixed. |
+| `TLG_HRTIMER_CENSUS` | `1` = on (default off) | debug | Census of short high-resolution timer waits per thread, logged every 4096 waits. |
 | `TLG_IME_TEXT` | text (default unset) | test | Every text-entry dialog completes at once with this text instead of opening on screen. |
 | `TLG_IMPORT_TRACE` | number n; non-number or <= 0 = 50; empty/unset = off | debug | Logs the first n calls of each system import (name, first four arguments, caller), to see what precedes a crash. |
 | `TLG_INPUT_TIMING` | `0` = off (default on) | player | Keeps button and stick hold counts at 30 FPS timing at any frame rate; a toggle on the Qt launcher's Fixes screen. |
 | `TLG_ISA_REWRITE` | `0` = never, `1` = every set, or a list (`movbe,bmi1,lzcnt,sse4a`) (default: only the sets the CPU lacks) | test | Which CPU instruction sets get rewritten in the game code; the launcher also reads it to decide whether to build the rewrite table. |
 | `TLG_JAPANESE_FALLBACK` | exactly `1` = on (default off) | player | Hides the French root text archives so the EU game shows Japanese text; set by the launcher when Japanese is chosen. |
+| `TLG_JOB_BLOCKED_SLEEP` | `1` = on (default off) | test | When only parked jobs are left, one worker watches and the others sleep. Measured slower. |
 | `TLG_KEY_MAP` | comma list `<ps4 button>=<key or mouse name>`, `\|` for several, `none` (default: tlg.ini key_map) | player | Keyboard and mouse button remap; overrides tlg.ini's key_map and is shown on the in-game controls page. |
 | `TLG_LANGUAGE` | PS4 language number (default 1 = English US) | player | System language the game sees; set by the launcher from the chosen language. |
+| `TLG_LEGACY_ENGINE_LOADING` | value starting with `1` = on (default off) | debug | Gives the game's resource loading and streaming threads back to the engine. |
+| `TLG_LEGACY_ENGINE_SOUND` | value starting with `1` = on (default off) | debug | Gives the game's sound engine and per-frame sound task back to the engine. |
+| `TLG_LOG` | comma list `<category>:<level>`, categories CP, RASTER, UPLOAD, IMAGE, BUFFER, GEN, HOOK, GATE, PRESENT, GPU, RUNTIME, SAVE or ALL; levels error, warn, info, trace (default: every category warn) | debug | Log level per category of the renderer's own log (e.g. `GEN:trace,ALL:info`). |
 | `TLG_MEMSET_DISCARD` | value starting with `0` = off (default on) | debug | Memory pages the game fully overwrites (4 KB or more) skip reading back what the GPU left there. |
 | `TLG_MENU_CONFIRM` | `circle` = Circle confirms; anything else = Cross (default) | player | Which button confirms in system dialogs; set by the launcher from its menu_confirm setting. |
 | `TLG_MODS_DIR` | folder path (default: user folder/mods) | player | Mods folder the launcher scans for cheat/patch XML files; the game reads it only for TLG_MOD_TRACE. |
@@ -55,6 +67,9 @@ The game loader: files, audio, input, system calls, game fixes and crash reports
 | `TLG_PAD_MAP` | comma list `<ps4 button>=<SDL gamepad button>`, `\|` for several, `none` (default: built-in layout) | player | Gamepad button remap; set by the launcher from its pad_map setting. |
 | `TLG_PAD_RECORD` | file path (default unset = off) | test | F9 starts and stops recording the pad state with timestamps into this file. |
 | `TLG_PAD_REPLAY` | file path (default unset) | test | Plays back a TLG_PAD_RECORD recording once the token `replay` appears in TLG_PAD_FILE. |
+| `TLG_PAD_REPLAY_AFTER` | `<event text>@<ms>` (default unset) | test | The pad replay starts that many ms after the first timeline event containing the text, instead of waiting for `replay` in TLG_PAD_FILE. |
+| `TLG_PAD_REPLAY_SYNC` | timeline file of the recording (default unset = off) | test | Keeps the replay clock in step with the recorded run: at each recorded cutscene or scene event the replay time is set to the recorded time. |
+| `TLG_PAD_TIMELINE` | file path (default: `<TLG_PAD_RECORD>.timeline.txt` when recording, else off) | test | Writes the game's scene, cutscene and fade events plus F9 presses and replay start, one per line with times, for pad record and replay. |
 | `TLG_RED_ZONE_REWRITE` | `0` = off, `1` = on (default on Windows, off on Linux) | test | Protects data the game keeps just below its stack pointer from Windows' fault handling (#29, #41); the launcher reads it to build the table. |
 | `TLG_REINIT_LOCK` | 0 (or any non-number) = off (default on) | debug | #19 load-crash fix: one lock around a buffer re-init and the render thread's rebuild of it; launcher Debug > Flags can turn it off. |
 | `TLG_RESTART_COMMAND` | command line (default unset = no restart) | player | Command the game runs to restart itself (settings needing a restart, end credits); set by the launcher, empty in benchmarks so the game exits instead. |
@@ -68,7 +83,12 @@ The game loader: files, audio, input, system calls, game fixes and crash reports
 | `TLG_THREAD_PRIO` | value starting with `1` = on (default off) | test | Lowers the host priority of game threads whose PS4 priority is below normal; never raises it. |
 | `TLG_TOGGLE_FILE` | file path holding one or two numbers (bit masks) (default unset) | debug | Optimizations whose bits are set in the file are switched off while the game runs; re-read every 250 ms. |
 | `TLG_TRACE_SEMA` | set to any value = on (default off) | debug | Logs every blocking semaphore wait, for deadlock hunting (capped at 2000 lines with TLG_VERBOSE_LOG). |
+| `TLG_TRICO_BEFORE` | `0` = off (default on) | debug | Runs our version of Trico's "just-before" physics task. `0` runs the engine's own version. |
+| `TLG_TRICO_BEFORE_DELAY_US` | microseconds (default none) | debug | When the engine's own just-before task runs, it busy-waits this long first, to test a timing race. |
+| `TLG_TRICO_BEFORE_SKIP` | comma list of parts `a,b,c,d,f,g,h,j` (default none) | debug | Leaves out those parts of our just-before task. |
 | `TLG_TRICO_GUARD` | 0 (or any non-number) = off (default on) | debug | #37 boot-crash fix: the per-frame scene copy skips Trico for one frame while his model part is not ready yet. |
+| `TLG_TRICO_PHYSICS_OFF` | comma list of `after`, `anim`, `gather`, `before` (default none) | debug | Hands those Trico physics tasks back to the engine. `TLG_LEGACY_PHYSICS=1` or `TLG_LEGACY_TRICO_PHYSICS=1` hands back all of them. |
+| `TLG_TRICO_PHYSICS_VERIFY` | comma list of `after`, `anim`, `gather`, `before`, or `all` (default off) | debug | The engine's own task runs, and hooks compare our result with it on the same state. |
 | `TLG_TRIGGER_THRESHOLD` | fraction 0.02..0.9 (default about 0.12) | player | How far L2/R2 go down before they count as pressed; set by the launcher from its trigger_threshold percent. |
 | `TLG_TROPHY_TEST` | `next` or a trophy number (1 = first); other text = next (default unset) | test | Unlocks one trophy 20 s after start into a separate trophies_test.txt; launcher Debug > Flags can set `next`. |
 | `TLG_TSC` | `process` = process clock (default: host rdtsc) | debug | `process` gives the game a 1 GHz process clock instead of the CPU timestamp counter, for hosts whose counter differs per core. |
@@ -129,9 +149,14 @@ Most of these override a tlg.ini key for one launch; the in-game menu and the la
 | `TLG_LANG_FONT` | font file path (unset = built-in) | player | Font file used for a language pack (face 0). |
 | `TLG_LANG_PACK` | path of a language JSON (unset = English) | player | Language pack to load. Launcher sets it. |
 | `TLG_LEAF_AO` | `off` or `strength 0..1[,radius m 0.1..10[,material 0..31...]]` (tlg.ini `leaf_ao`; material 14) | test | Overrides tree-crown shade darkening; `off` leaves the shader pass out. Parsed once. |
+| `TLG_LEGACY_ENGINE_SCRIPTS` | value starting with `1` = on (default off) | debug | Gives the game's script tasks back to the engine. |
+| `TLG_LEGACY_GC_BUDGET` | value starting with `1` = on (default off) | debug | The Lua garbage collector gets the engine's fixed 30 fps per-frame budget; by default the budget is scaled by the real frame time. |
 | `TLG_LEVEL_SELECT` | 0/1 (0) | player | Overrides tlg.ini `level_select`: unlock the game's level select and QA menu. |
 | `TLG_LUA_DUMP` | folder path (unset = off) | debug | Writes every Lua chunk the game loads into this folder. |
 | `TLG_LUA_EXEC` | file path (unset = off) | test | Runs the Lua file once each time it changes (live console). Used by scene check. |
+| `TLG_LUA_INJECT` | Lua file path (default unset = off) | test | Runs that Lua file once when the first matching scene is entered, so a headless run can drive a scripted event. |
+| `TLG_LUA_INJECT_SCENE` | text in a scene name (default unset = any scene) | test | With TLG_LUA_INJECT: the file runs at the first scene whose name contains this text. |
+| `TLG_LUA_TIME` | value starting with `0` = off (default on) | debug | Applies the text rules of `<serial>.lua_patches.json` to the game's Lua scripts as they load (frame-counted timers fixed for high FPS); counters in /stats `lua_time`. |
 | `TLG_MEMORY_LINE_S` | seconds (unset = off) | debug | Prints buffer arena pieces every N seconds (issue #79). |
 | `TLG_MOD_FOXTAIL` | 0/1 (0) | player | Overrides tlg.ini mod key: brings back the cut foxtail toy (Trico Tricks buttons). |
 | `TLG_MOD_HINTS` | 0/1 (0) | player | Overrides tlg.ini mod key: plays 23 cut narrator hints. |
@@ -175,15 +200,18 @@ Most of these override a tlg.ini key for one launch; the in-game menu and the la
 | `TLG_SMAA` | 0/1 (0) | player | Overrides tlg.ini `smaa`: SMAA 1x on the final picture, HUD included. |
 | `TLG_STALE_READBACK` | exactly `1` = on (off; tlg.ini default 1) | debug | Overrides tlg.ini `stale_readback`; texture cache reads it directly: CPU sees last frame's GPU copy instead of waiting (needs deferred readback). Risky. |
 | `TLG_START_POINT` | `<stage>:<area>` (unset = normal start) | test | Warps to this point a second after the title screen. Launcher "Start at..." and benchmark set it. |
+| `TLG_TEST_GC_SCALE` | factor, decimal (default 1.0) | test | Scales the Lua garbage collector's per-frame time budget, to test its effect; heap size is reported to check it stays flat. |
 | `TLG_TEXPACK_DIR` | folder path (`texpack`) | player | Root folder of the texture pack. Launcher sets it. |
 | `TLG_TRICOPILOT` | `1` = on (off) | test | Self-driving Trico for the whole run (benchmark). |
 | `TLG_TRICOPILOT_CAM` | `near` \| `middle` \| `far` \| `game` (middle) | test | Camera that watches Trico while Tricopilot drives (benchmark tab). Picture only, not the numbers. |
 | `TLG_TRICO_DROOL` | 0 off, 1 always, 2 as planned; other = 0 (0) | player | Overrides tlg.ini `trico_drool`: Trico drools (2 = when he wants the smell pot/bottle). |
 | `TLG_TRICO_HELMET` | 0..4; other = 0 (0) | player | Overrides tlg.ini `trico_helmet`: 0 story, 1 armour helmet, 2 broken, 3 other Trico's mask, 4 none. |
 | `TLG_TRUST_METER` | 0..2 (0) | player | Overrides tlg.ini trust meter: Trico's trust level 1-16 bottom left (1 always, 2 only in pause menu). |
+| `TLG_UI_CANVAS` | `WxH` (default unset; the launcher sets it) | player | The UI canvas size the launcher applied. When the canvas is taller than 1080, subtitles move down by (H-1080)/2. |
 | `TLG_UPSCALER` | `off` \| `fsr3` \| `fsr4` \| `fsr411` \| `taa` \| `dlss` \| `xess`; other = off (tlg.ini `upscaler`) | player | Which AA/upscaler to use; `fsr411` (experimental) is not in the menu or launcher: env or tlg.ini only. Temporal upscaler/camera motion treat `none` as "no upscaler". |
 | `TLG_UPSCALE_PRESET` | 0..6; 5/6 load as 0 (tlg.ini `preset`) | player | Overrides tlg.ini `preset`: 0 Native AA, 1 Quality, 2 Balanced, 3 Performance, 4 Ultra Performance. Launcher also reads it for render size. |
 | `TLG_VBLANK_HZ` | number; <=0 = 480 Hz and display-refresh limit (60) | debug | Emulator setting: simulated vblank rate. Launcher sets 240 (1000 when unlocked). |
+| `TLG_VKB_XBOX_PAD` | `0` = off (default on) | debug | The new engine swaps the game's pad button pictures for Xbox ones when Xbox icons are on; `0` = no swap. |
 | `TLG_VK_MARKERS` | `1`/`y`/`t` = on, else off (off) | debug | Adds game and host debug markers to Vulkan commands. |
 | `TLG_VK_VALIDATION` | `1`/`y`/`t` = on, else off (off) | debug | Vulkan validation layer (needs Vulkan SDK). Launcher Debug Flags tab. |
 | `TLG_VK_VALIDATION_SYNC` | `1`/`y`/`t` = on, else off (off) | debug | Vulkan validation of synchronization. |
@@ -197,17 +225,33 @@ Buffer cache, texture cache, page manager and GPU memory budget.
 
 | Switch | Values (default) | Kind | What it does |
 |---|---|---|---|
+| `TLG_A18_CENSUS` | value starting with `1` = on (default off) | debug | Counts every engine GPU allocation (garlic and onion) by the code that asked for it, keeping live bytes until the free. |
+| `TLG_A18_GARLIC_FULL` | value starting with `1` = on (default off) | debug | Keeps the full garlic pool even under `TLG_VKB=1` with A18 level 7 or higher; a bisect switch. |
+| `TLG_A18_L7_SKIP` | comma list of hex caller addresses (default none) | debug | At A18 level 7, allocations from these callers stay in the PS4 heaps instead of arena memory, for bisecting. |
 | `TLG_ASYNC_FENCES` | `1` = on (default off; also needs the AsyncFences toggle) | player | Signals guest fences once queued guest-memory copies finish instead of waiting for them; measured slower (79 vs 83 FPS). Launcher Advanced readback dialog. |
+| `TLG_AUDIT_WIDEN` | `0` = off (default on) | debug | The byte audit widens its hot range to the whole block it lies in (4 MB for dynamic arenas, 64 KB for stream copies). |
+| `TLG_B6_NATIVE` | `0` = off (default on) | debug | GPU results are written back into PS4 memory only where the CPU reads them. |
 | `TLG_BLOCK1D` | `1` = on (default off) | player | Creates block-compressed 1D textures as 2D images of height 1, for drivers that refuse BC 1D images. Launcher Advanced dialog. |
 | `TLG_BUFFER_READBACK_BATCH_MB` | MiB, clamped 1-256; 0/invalid = batching off (default: graphics setting readback_batch, off) | test | Lets GPU-dirty buffer islands share one readback completion; when set, overrides the readback_batch setting. |
 | `TLG_BUFFER_READBACK_STATS` | `1` = on, anything else off (default off; forced on by TLG_WRITE_ATTRIB=1) | debug | Prints readback batching statistics; the launcher sets it to 1 by default at 60/120/unlocked FPS. |
 | `TLG_BUFFER_READBACK_WINDOW_KB` | KiB, power of two 64-4096; invalid = default (512) | test | Window size for deferred buffer readbacks; logs the size when set. |
 | `TLG_BUFFER_STATS` | `1` = on (default off) | debug | Every 5 s prints buffer bindings per guest region, reuse distance and GPU frame lag (read in buffer cache and rasterizer). |
 | `TLG_DCB_STATS` | starts with 1/y/t = on (default off) | debug | Every 5 s prints graphics command buffer structure: draws per buffer and state set before the first draw. |
+| `TLG_DEFER_FREE` | frames K (default 0 = off) | debug | Holds the engine's garlic and onion heap frees for K game frames. |
+| `TLG_DEFER_HEAP` | `garlic` \| `onion` \| `other` (default all) | debug | With `TLG_DEFER_FREE`, holds only the frees of this heap. |
+| `TLG_DELETE_DELAY` | frames N (default 0) | debug | Adds N frames to the game's own delay before a deleted object is freed. |
+| `TLG_DROP_DIRTY_APPLIES` | `0` off, `1` shadow, `2` real (default 2) | debug | A light-constant or scene-slot write to a buffer that is still marked dirty gets no batch entry. |
+| `TLG_DYNAMIC_TEXTURES` | `0` off, `1` shadow, `2` real (default 2) | debug | Dynamic textures are bound from their own image by id; `0` finds them by T# address in the texture cache. |
+| `TLG_F1_DIAG` | `1` = on (default off) | debug | Counts why a shader buffer binding is not bound from our own memory and logs the first examples. |
 | `TLG_FAULT_LOOP_HEAL` | `0` = report only (default on) | debug | When one page keeps faulting, re-applies protection (~100k faults) then opens the page (~400k) so the game unfreezes. |
 | `TLG_FAULT_NODRAIN` | `1` = on (default off since v0.7.3) | debug | Read-fault downloads skip the draw-pipe drain when safe; parked after device lost in s04 _110_WatersideGarden.._160_FAEnd. Launcher Debug > Flags. |
 | `TLG_FAULT_PROFILE` | `1` = on (default off; Linux/Win64) | debug | Every 5 s prints the guest instructions whose faults on GPU-tracked pages cost the most time. |
 | `TLG_FAULT_WINDOW` | KiB, clamped 4-1024, rounded up to power of two (default 256; 4 = off; also needs FaultWindow toggle) | test | A write fault unprotects this aligned window around the faulting page, not just the page. |
+| `TLG_FINDIMM_NESTED` | `0` = off (default on) | debug | A buffer lookup walks back over overlapping registrations to find a bigger buffer that holds the whole request; `0` uses only the nearest entry (old rule, for A/B). |
+| `TLG_FREE_HOLD` | `0` = off (default on) | debug | Holds each engine heap free until the raster thread is done with the submission that could still read the block. |
+| `TLG_FREE_HOLD_FRAMES` | N frames, `0` = no frame rule (default 3) | debug | Also keeps freed blocks for N engine frames. |
+| `TLG_FREE_HOLD_MID` | `1` = on (default off) | debug | When the heap runs dry, first releases held blocks the raster thread is done with, even before their frame rule has passed. |
+| `TLG_GARLIC_LOG` | any value not starting with `0` or a space = on (default off) | debug | At every present, writes one row of `user/log/garlic_ring.csv` with the frame allocator's state next to the frame gate. |
 | `TLG_GC_BATCH_DOWNLOAD` | `1` = on (default off) | player | Texture collector waits for the GPU once for all evicted GPU-written images instead of once per image. Launcher Advanced dialog. |
 | `TLG_GC_BUDGET_MB` | MB; unset/0 = no forced budget (launcher sets 7000 via vram_budget_mb; outside env wins) | player | Fixed texture-cache budget; collection starts at 70/85/95% of it; on iGPUs the lower driver budget is used. |
 | `TLG_GC_CRITICAL_AGE_MS` | ms (default 1000; 0 = old rule) | test | Above the critical mark, images used within this time are not evicted. |
@@ -217,11 +261,57 @@ Buffer cache, texture cache, page manager and GPU memory budget.
 | `TLG_GC_PRESSURE_PERCENT` | N, clamped 10-75 (default off) | test | Under an 8 GiB budget raises the pressure mark to N% of VRAM, capped at the critical mark (SpartanPort rule). |
 | `TLG_GC_SMALL_AGE_MS` | ms (default 2000; 0 = sweep off) | test | Every 250 ms frees tiny images unused this long, except GPU-written ones. |
 | `TLG_GC_SMALL_BYTES` | bytes (default 4096) | test | Size limit for what counts as a tiny image in the small-image sweep. |
+| `TLG_HOLD_ARM_ALL` | `0` = off (default on) | debug | Releases every held block whose frame rule has passed at once, instead of one per call. |
+| `TLG_HOLD_TRACE` | `1` = on (default off) | debug | Writes a line to `user/log/free_hold.csv` every 250 ms. |
+| `TLG_HOLD_WAIT_OPEN` | `0` = off (default on; needs `TLG_PROGRESS_WAITS=1`) | debug | A dry heap waits for the open submission instead of releasing its blocks unsafely. |
 | `TLG_HOT_PAGES` | `1` = on (default off; also needs HotPages toggle) | test | Pages written over and over stay writable and are uploaded on every use; measured slower (33 FPS). |
+| `TLG_ID_MARKS` | any (default unset) | debug | Only shown in the debug server's legacy report; has no effect in this build. |
+| `TLG_IMAGE_BY_ID` | any (default unset) | debug | Only shown in the debug server's legacy report; has no effect in this build. |
+| `TLG_IMAGE_DESC` | `0` = off (default on) | debug | Sampler settings come from the engine's sampler object. |
 | `TLG_IMAGE_FLAGS_FIX` | `0` = off (default on) | debug | Updates image flags atomically, avoiding lost CpuDirty and Picked freezes; 0 restores plain updates. |
+| `TLG_IMAGE_FROM_DESC` | `0` = off (default on) | debug | Image info is built from the engine's plain description instead of the T#. |
+| `TLG_INSTANCE_SCRATCH` | any (default unset) | debug | Only shown in the debug server's legacy report; has no effect in this build. |
+| `TLG_K2_CENSUS` | `1` = on (default off) | debug | Census and check of the K2 readback groups (late registrations, foreign groups). |
+| `TLG_K2_TRACE_FILE` | path (default `k2_trace.txt`) | debug | Output file of the K2 census trace. |
+| `TLG_LEGACY_ASYNCMAP_DEVICE` | `1` = on (default off) | debug | Keeps our device copy of a buffer the engine hands to the CPU through AsyncMap. |
+| `TLG_LEGACY_ENGINE_COMPUTE_READBACKS` | value starting with `1` = on (default off) | debug | Gives the compute readbacks back to the engine. |
+| `TLG_LEGACY_ENGINE_MEMORY` | value starting with `1` = on (default off) | debug | Gives the engine's GPU memory heap (Gomalloc) back to the engine. |
+| `TLG_LEGACY_ENGINE_READBACKS` | value starting with `1` = on (default off) | debug | Gives the engine's GPU readbacks back to the engine. |
+| `TLG_LEGACY_FILL_DOUBLING` | value starting with `1` = on (default off) | debug | Uses the old buffer fill (pattern copied once, then doubled with about 20 barriers, about 2 ms a frame). |
+| `TLG_LEGACY_MOVER_IN_STREAM` | value starting with `1` = on (default off) | debug | Heap mover copies always go into the frame stream instead of the oldest open worker placeholder (the old order). |
+| `TLG_LEGACY_MOVE_IN_STREAM` | value starting with `1` = on (default off) | debug | A buffer the heap mover moves is always copied in the frame stream, never right away on the CPU. |
+| `TLG_LEGACY_UNDEFINED_IMAGES` | value starting with `1` = on (default off) | debug | Old path: images made without contents stay undefined instead of zeroed (issue 227: the water scenes then read leftover NaN values). |
+| `TLG_LEGACY_UPLOAD_BATCH` | value starting with `1` = on (default off) | debug | Old path: new texture contents are uploaded in the batch before the frame instead of in the frame stream, and moved textures are not followed. |
+| `TLG_LIFE_CENSUS` | value starting with `1` = on (default off) | debug | Counts who creates and destroys the engine's buffers and textures (thread, kind, caller); published as `life_census` in /stats. |
+| `TLG_LIGHT_RING` | value starting with `0` = off (default on) | debug | Copies the light constants into a fresh frame-ring block after each write, so the raster thread never reads them while the game rewrites them; 0 = old in-place path. |
 | `TLG_LRU_LOCK` | `0` = old unlocked way (default on) | debug | Locks the texture LRU cache for Touch/Free/Insert across GPU threads. |
+| `TLG_MAP_RING` | value starting with `0` = off (default on) | debug | Marks dynamic buffers as used at each Map so the game writes them into frame-ring memory, not in place while the raster thread may read them; 0 = old path. |
+| `TLG_MAP_UPLOAD_COPY` | any (default unset) | debug | Only echoed in the `legacy` switch report; no code reads it in this build (was: 0 = Map uploads through the PS4 copy program). |
 | `TLG_MAX_BUFFER_MB` | MB; 0/unset = driver limit | debug | Lowers the buffer-size limit the arenas see, to reproduce AMD Windows (2048) or RADV (4095) limits. |
+| `TLG_N0_CENSUS` | value starting with `1` = on (default off) | debug | Counters only: memory sync and page-copy calls per caller and write announcement sizes on the raster thread; published as `n0_census`. |
+| `TLG_NATIVE_DATA` | value starting with `1` = on (default off) | debug | Master switch of the native data path: turns on TLG_AGAIN_SKIP, TLG_BUFFER_ID, TLG_RING_MIRROR, TLG_SYNC_BY_ID, TLG_APPLY_COALESCE and TLG_RING_FILL unless each is set by name. |
+| `TLG_OBTAIN_CACHES` | any (default unset) | debug | Only echoed in the `legacy` switch report; no code reads it in this build (was: 2 = the bind and obtain memos in front of ObtainBuffer). |
+| `TLG_OPEN_MAP_GUARD` | any (default unset) | debug | Only echoed in the `legacy` switch report; no code reads it in this build. |
+| `TLG_ORDERED_VIEW` | any (default unset) | debug | Only echoed in the `legacy` switch report; no code reads it in this build. |
+| `TLG_OWN_CLOSE` | 0 = off, 1 = shadow, 2 = on; other values = 0 (default 2) | debug | Lets a buffer find its own placed memory block lazily; 0 = old path without it. |
+| `TLG_OWN_EXACT_END` | 0 = off, 1 = shadow, 2 = on; other values = 0 (default 2) | debug | Finds a buffer's own memory block by its exact end too, so buffers whose size is not a multiple of 4 bytes still match; 0 = rounded end only. |
+| `TLG_OWN_GEOMETRY` | 0 = off, 1 = shadow, 2 = on; other values = 0 (default 2) | debug | Index and vertex reads come from the buffer's own memory by id; 0 = old path through the geometry rows and ObtainBuffer. |
+| `TLG_OWN_GEOMETRY_RANGE` | 0 = off, 1 = shadow, 2 = on; other values = 0 (default 2) | debug | Index reads that run past their buffer's end are served from own memory; 0 = through ObtainBuffer. |
+| `TLG_OWN_IMMUTABLE` | 0 = off, 1 = shadow, 2 = on; other values = 0 (default 2) | debug | Immutable engine buffers are bound from their own placed Vulkan buffer by id; 0 = old path through rows and ObtainBuffer. |
+| `TLG_OWN_INDEX_BY_ADDRESS` | 0 = off, 1 = shadow, 2 = on; other values = 0 (default 2) | debug | Index lists of draws that name no geometry id are found by address in own memory; 0 = copied into the stream ring at every draw. |
+| `TLG_OWN_LARGE` | 0 = off, 1 = shadow, 2 = on; other values = 0 (default 2) | debug | Default and dynamic engine buffers above the resident cap get their own record and are bound from their placed block; 0 = through ObtainBuffer. |
+| `TLG_OWN_MEMORY_CENSUS` | value starting with `1` = on (default off) | debug | Counters only: classifies every shader buffer binding and counts writes and CPU write faults per engine buffer, to see what owning device memory needs. |
+| `TLG_OWN_MUTABLE` | 0 = off, 1 = shadow, 2 = on; other values = 0 (default 2) | debug | Default and dynamic engine buffers are bound from their own placed block while no CPU bytes wait; 0 = old path through rows and ObtainBuffer. |
+| `TLG_OWN_PLACE` | 0 = off, 1 = shadow, 2 = on; other values = 0 (default 2) | debug | Small reads of buffers with no own block get one placed; 0 = copied into the stream ring at every bind. |
+| `TLG_OWN_RANGE` | 0 = off, 1 = shadow, 2 = on; other values = 0 (default 2) | debug | Bindings their record does not hold (caller memory, moved dynamic buffers) are served from own memory; 0 = through ObtainBuffer. |
+| `TLG_OWN_SYNC` | 0 = off, 1 = shadow, 2 = on; other values = 0 (default 2) | debug | A dispatch read of an engine buffer with CPU bytes waiting syncs and binds its own block; 0 = old copy of the whole object in the stream ring. |
+| `TLG_OWN_VERTEX_RANGE` | 0 = off, 1 = shadow, 2 = on; other values = 0 (default 2) | debug | Merged vertex ranges that run past their buffer's end are served from own memory; 0 = through ObtainBuffer. |
+| `TLG_OWN_VERTEX_SLACK` | 0 = off, 1 = shadow, 2 = on; other values = 0 (default 2) | debug | Merged vertex ranges ending up to 64 bytes past their buffer (fetch rounding) are served from own memory; 0 = through ObtainBuffer. |
+| `TLG_OWN_VERTEX_SPLIT` | 0 = off, 1 = shadow, 2 = on; other values = 0 (default 2) | debug | Merged vertex ranges are split and read from each member buffer's own memory; 0 = through ObtainBuffer. |
 | `TLG_PAGE_HISTORY` | `1` = on (default off) | debug | Keeps recent page-tracking changes to print in the FAULT LOOP report. Launcher Advanced logging and Debug > Flags. |
+| `TLG_POOL_FIGURE_FIX` | value starting with `0` = off (default on) | debug | Adds the bytes our free hold keeps back to the pool's free figure the game reads, so it does not enter its low-memory path (mip cuts) needlessly. |
+| `TLG_PROGRAM_CONSTS` | any (default unset) | debug | Only echoed in the `legacy` switch report; no code reads it in this build (was: 0 = shader-memory constants copied into the stream ring at every bind). |
+| `TLG_RAYCAST_SHADOW` | value starting with `1` = on (default off) | debug | Runs a CPU port of the ray-against-triangle shader next to the GPU one and compares the results (readback elimination step 1); counters on /raycast. |
 | `TLG_RB_ASYNC` | `1` = on (default off; -20% on condor) | test | Prefetches the arena's other dirty islands on the side queue. |
 | `TLG_RB_EXACTWRITE` | `0` = off (default on) | test | A write fault downloads only the islands on the written page, not the whole read window. |
 | `TLG_RB_FALSESHARE` | `1` = on (default off) | test | Skips write-fault round trips when the pages hold no undownloaded GPU bytes; no gain measured. |
@@ -235,12 +325,80 @@ Buffer cache, texture cache, page manager and GPU memory budget.
 | `TLG_READBACK_QUEUE_ENTRIES` | count; unset/0/invalid = default (64) | test | Maximum pending deferred image readback copies. |
 | `TLG_READBACK_QUEUE_MB` | MiB; unset/0/invalid = default (64) | test | Maximum pending bytes for deferred image readbacks. |
 | `TLG_READBACK_STATS` | `1` = on (default off) | debug | Every 5 s prints readback stats: downloads, queue/flush/finish ms, deferred/eager counts, guest waits. |
+| `TLG_RECORDING_RING` | value starting with `0` = off (default on) | debug | The three BeginRecording buffers are renamed onto fresh frame-ring blocks instead of written in place; 0 = old path. |
 | `TLG_RESIDENCY_GRANULE_MB` | MiB (default 16; 0 = per block) | debug | Makes buffer memory resident in granules of this size (#79, AMD Windows submit OOM). Launcher Debug > Flags unticked sets 0. |
+| `TLG_RESIDENT_BUFFERS` | value starting with `0` = off (default on) | debug | Keeps the engine's default and dynamic buffers up to TLG_RESIDENT_CAP bytes resident in the arena, found by id and served while unchanged. |
+| `TLG_RESIDENT_CAP` | bytes, minimum 16 (default 262144) | debug | Size limit of buffers kept resident by TLG_RESIDENT_BUFFERS; larger ones go the TLG_OWN_LARGE way. |
+| `TLG_RESOLVED_ANSWERS` | 0 = off, 1 = shadow, 2 = on; other values = 0 (default 0) | debug | 2 brings back the old answers where the front resolves an engine object per read binding and the binder takes its stream copy or resident arena; 1 only counts. |
+| `TLG_RING_OUT_UNSAMPLED` | any (default unset) | debug | Only echoed in the `legacy` switch report; no code reads it in this build. |
+| `TLG_ROW_VERSION` | any (default unset) | debug | Only echoed in the `legacy` switch report; no code reads it in this build. |
+| `TLG_SKIN_RING` | value starting with `0` = off (default on) | debug | Skinning matrices are written into a fresh frame-ring block instead of the slot's own memory, so the raster thread never reads them mid-rewrite; 0 = old path. |
+| `TLG_SKIN_RING_OUT` | any (default unset) | debug | Only echoed in the `legacy` switch report; no code reads it in this build. |
+| `TLG_SLOT_RING` | value starting with `0` = off (default on) | debug | Copies each written scene slot into a fresh frame-ring block and points its descriptor there, instead of the raster thread reading the slot's own memory; 0 = old path. |
+| `TLG_STAGING_LOG` | value starting with `1` = on (default off; old renderer only) | debug | Logs the values the CPU reads from the 16x16 R32F staging texture, as a reference for the new renderer's readback. |
+| `TLG_STATIC_ROWS` | any (default unset) | debug | Only echoed in the `legacy` switch report; no code reads it in this build. |
 | `TLG_STENCIL_LOCK` | `0` = off (default on) | debug | Holds the texture cache mutex while linking a depth target's stencil image. |
 | `TLG_STREAM_MEMORY` | `device` \| `host` \| `cached` (default `cached`; other = cached) | test | Chooses where the per-draw stream buffer lives; device = VRAM through the BAR (slow on NVIDIA laptops). |
 | `TLG_TEST_BIND_REFUSE` | n; 0/unset = off | test | Refuses every n-th sparse bind batch as out of device memory, to test the full-card retry path. |
+| `TLG_TEXSET_BY_ID` | any (default unset) | debug | Only echoed in the `legacy` switch report; no code reads it in this build. |
+| `TLG_TEXTURE_AT_CREATION` | `1` = shadow, `2` = on, other = off (default 2) | debug | With 2, a texture enters the engine object table when it is created. With 0, it enters only at its first view (the old path). Only used with the native GPU layer. |
+| `TLG_TEXTURE_VERSION` | value starting with `1` = shadow (default off) | debug | Tracks an engine texture's CPU content by its id, as a shadow check only. The "real" mode is not built. |
+| `TLG_TSHARP_WATCH` | value starting with `1` = on (default off) | debug | Sets a hardware write watch on the texture descriptor that a 1920x1088 texture view keeps, to find the code that changes it. |
+| `TLG_TWICE_TAIL` | any value (default unset) | debug | Only shown in the legacy switch report. It has no effect in this build. |
+| `TLG_TYPED_BUFFERS` | `0` = off, `1` = shadow, `2` = on (default 2) | debug | Takes a bound buffer's address and size from the engine's objects instead of decoding its descriptor. With 0, every descriptor is decoded. |
 | `TLG_UFFD` | `1` = on (default off; Linux only) | test | Tracks writes with userfaultfd write-protection instead of mprotect; falls back to signals when unsupported. |
+| `TLG_UNREGISTER_ON_DELETE` | `0` = off (default on) | debug | When the engine deletes a buffer, removes it from our resource tables and registry. Counts show in /stats as unregister_at_delete. |
+| `TLG_VERSION_CENSUS` | value starting with `1` = on (default off) | debug | Logs engine memory change events for a version census, the same as `TLG_REUSE_CENSUS`. Nothing else uses them. |
+| `TLG_VKB_A18_GNF_STAGING` | value starting with `1` = on (default off) | test | Passes a texture file the engine loads (GNF) on whole, so a texture can take its data from that file. |
+| `TLG_VKB_A18_NO_GUEST` | level `0`-`9` (default 7) | test | Moves the engine's GPU allocations into the new engine's own memory: 1 = 2D file textures, 2 = also arrays and cubes, 3 = 3D, 4 = render and depth targets, 5 = empty fixed buffers, 6 = everything else, 7 = every allocation. At 7 or more, the game's memory pool shrinks by 3808 MB (minimum 2560 MB). |
+| `TLG_VKB_CB_IN_PLACE` | value starting with `1` = on (default off) | test | The GPU reads the engine's per-object constant buffer pool in place instead of copying it at each draw. |
+| `TLG_VKB_CHANGED_MIN` | bytes (default 1048576 = 1 MiB) | test | Smallest buffer size that gets changed-page copies. |
+| `TLG_VKB_CHANGED_PAGES` | `0` = whole copies (default on) | test | A big buffer mapped every frame is copied only where its bytes changed. |
+| `TLG_VKB_DEVICE_BUFFERS` | `0` = off, `1` = check only, `2` = on (default 2) | test | Engine buffers the CPU cannot write get GPU copies. With 1 they are only hashed and watched. With 0 every buffer is read in place. |
+| `TLG_VKB_DIRTY_PAGES` | value starting with `1` = on (default off; Windows only) | test | Copies a mapped buffer page by page, tracking which pages the CPU wrote. |
+| `TLG_VKB_DYNAMIC_DEVICE` | `0` = in place (default on) | test | The engine's dynamic buffers become our own GPU buffers, copied when the engine unmaps them. |
+| `TLG_VKB_DYN_CHECK` | value starting with `1` = on (default off) | debug | Hashes an in-place buffer when it is unmapped and at the next map, to find CPU writes without a map. |
+| `TLG_VKB_FIRST_BIND_RECORDER` | `0` = old way (default on) | debug | A first bind found on the recording thread makes its GPU copy in the command stream. |
+| `TLG_VKB_GPU_POOL` | `1` = force, `0` = off (default auto) | test | Linux only. Makes the game's memory pool GPU memory that the CPU maps. Auto turns it on only when the driver cannot use shared memory in place. |
+| `TLG_VKB_GPU_POOL_WHOLE` | value starting with `1` = on (default off) | test | Makes all game memory one GPU block (the old way). By default only memory the game maps for the GPU becomes GPU memory. |
+| `TLG_VKB_GPU_READ_TRAP` | `1` = buffers, `2` = also textures (default off) | debug | Catches every CPU access to memory the GPU writes. Slow. |
+| `TLG_VKB_GPU_READ_TRAP_FILE` | file path (default vkb_gpu_read_trap.json in the log folder) | debug | Where the read trap report is written, every 5 seconds. |
+| `TLG_VKB_HOST_CACHE` | value starting with `1` = on (default off) | test | Kill experiment: a 2 GiB GPU area caches in-place buffers at first use, so data goes stale. |
+| `TLG_VKB_HOST_SCRATCH` | value starting with `1` = on (default off) | test | Kill experiment: a 256 MiB zeroed buffer stands in for in-place buffers. The picture is wrong. |
+| `TLG_VKB_MAP_CENSUS` | value starting with `1` = on (default off) | debug | Logs each buffer map the engine makes: its use, map type, whether the pointer is the buffer's own memory, and the bytes. |
+| `TLG_VKB_MEMO_BY_MEMORY` | `0` = old way (default on) | debug | A remembered buffer lookup only counts for the memory it was made for, so a buffer whose memory moved is looked up again. |
+| `TLG_VKB_MOVE_CENSUS` | value starting with `1` = on (default off) | debug | Counts texture and buffer moves by the engine's heap mover that happen while a worker pass is open, and draws that may read a moved image too early. |
+| `TLG_VKB_NO_HEAP_MOVER` | value starting with `1` = on (default off) | test | The PS4 heap mover never moves textures, so material setup never waits on it. |
+| `TLG_VKB_NO_WATCH` | value starting with `1` = no watch, other values = watch (default no watch when copies are made at first bind and the check mode is off) | test | Stops watching buffers that have a GPU copy for changes. A watched buffer that changes goes back to in place for good. |
+| `TLG_VKB_R3D_BARRIER_AFTER` | value starting with `1` = on (default off) | test | Adds a full memory barrier after each first-bind buffer copy. |
+| `TLG_VKB_R3D_CHECK` | value starting with `1` = on (default off) | debug | Hashes each buffer copied at its first bind and watches it; an engine CPU write after the copy is logged and the buffer goes back to being read in place. |
+| `TLG_VKB_R3D_DUMP` | value starting with `1` = on (default off; with `TLG_VKB_R3D_TRACE`) | debug | Dumps the host bytes and the GPU copy of buffers of the traced size, around the first-bind copy and at a few compute binds. |
+| `TLG_VKB_R3D_FIRST_IN_PLACE` | value starting with `1` = on (default off) | test | The bind that makes a first-bind copy still reads the engine's memory in place; the copy is used from two submits later. |
+| `TLG_VKB_R3D_LOG` | file path (default unset = off) | debug | Writes one line per first-bind buffer copy (submit, address, bytes, usage, bind, CPU access) to that file. |
+| `TLG_VKB_R3D_SKIP` | comma list of buffer sizes in bytes (default empty) | debug | Buffers of those sizes never get a first-bind copy; they settle by hash instead. |
+| `TLG_VKB_R3D_STALE_CHECK` | graphics submit number, 0 = off (default 0) | debug | At the census trigger, reads back every static buffer copied at or after that submit and logs any that differ from the engine's memory. |
+| `TLG_VKB_R3D_TRACE` | buffer size in bytes, 0 = off (default 0) | debug | Logs every write that reaches a watched buffer of that size (our GPU copy, an UpdateSubresource) with its state and submit. |
+| `TLG_VKB_R3D_VIA_BATCH` | `1` = copy in the upload batch, read in place until ready; `2` = copy in the upload batch, bound at once (default off) | test | Puts the first-bind buffer copy into the upload batch instead of the frame stream. |
+| `TLG_VKB_R7_NO_CB_COPY` | value starting with `1` = on (default off) | debug | Constant buffers outside the frame ring are bound in place again instead of copied at the draw (note 56 bisect). |
+| `TLG_VKB_RB_VERIFY` | list of codes: `sr` (staging readback reader), `fur` (fur results) (default empty = off) | debug | For each named readback, our code runs after the engine's into a dry sink and the results are compared. |
+| `TLG_VKB_RING_PLACED` | `0` = off (default on; Linux only, needs VK_EXT_map_memory_placed) | debug | Maps the frame ring's GPU memory at an address below 40 bits that we choose; `0` = the driver's own address. |
+| `TLG_VKB_RING_VRAM` | `0` = off (default on) | debug | Moves the engine's frame allocator ring into device-local, CPU-visible memory so the GPU reads it directly; `0` = read in place over the bus. |
+| `TLG_VKB_SOURCE_CENSUS` | value starting with `1` = on (default off) | debug | Census of where buffers bound in place live (static, dynamic, staging, frame ring, other), with binds and bytes per kind. |
+| `TLG_VKB_STAGE` | `0` = off (default on) | debug | Engine buffer data the GPU reads is staged (copied) per submission; `0` = read in place over the bus. |
+| `TLG_VKB_STAGE_MERGE` | `0` = off (default on) | debug | A staged read reuses this submission's copy of the memory around it (issue 111); `0` = reuse only an exact same-range copy. |
+| `TLG_VKB_STATIC_AT_BIND` | `0` = off (default on) | debug | A static engine buffer gets its GPU copy at its first bind; `0` = settle by hash and watch (the old way). |
+| `TLG_VKB_TEST_SKIP_CPU_UPLOADS` | value starting with `1` = on (default off) | test | Kill experiment (wrong picture): drops the GPU copies of CPU-written buffer data. |
+| `TLG_VKB_TEST_SKIP_HOST_FILLS` | value starting with `1` = on (default off) | test | Kill experiment: drops pattern fills into host memory (picture may be wrong). |
+| `TLG_VKB_TEST_TICK_COPY_MB` | MB, 0 = off (default 0) | test | Copies that many MB inside a device buffer once a tick, to measure what a per-tick copy would cost (nothing reads it). |
+| `TLG_VKB_TEXTURE_PACK` | `0` = off (default on) | debug | The new engine swaps in texture pack pictures; `0` = no swap and the menu row is greyed. |
+| `TLG_VKB_UPLOAD_CENSUS` | value starting with `1` = on (default off) | debug | Counts CPU-written bytes by engine buffer and by caller (Unmap, UpdateSubresource, other); shown in `/stats`. |
+| `TLG_VKB_WATCH_VOLUMES` | value starting with `1` = on (default off) | debug | Arms a hardware write watch on the first probe volume textures to find the engine code that fills them; hits go to the log. |
+| `TLG_VKB_WRITE_WINDOWS` | value starting with `1` = on (default off) | test | A written buffer binding with a proven write window is tracked by that range only, not the whole binding. |
+| `TLG_WIDE_PAST_END` | any value (default unset) | debug | Only listed in the old-path switch report in `/stats`; no code acts on it in this build. |
+| `TLG_WIDE_ROWS` | any value (default unset) | debug | Only listed in the old-path switch report in `/stats`; no code acts on it in this build. |
 | `TLG_WORK_RETIRED` | `0` = off (default on) | debug | sceGnmSubmitDone reports idle only once the draw-recording thread and its deferred fences are done too. |
+| `TLG_WRITTEN_NO_IMAGE` | `0` = off (old path), `1` = shadow, `2` = on (default 2) | debug | A written buffer binding with no live image in it skips the texture cache walk (one in 64 still walked as a check); `0` walks every time. |
+| `TLG_WRITTEN_ROWS` | any value (default unset) | debug | Only listed in the old-path switch report in `/stats`; no code acts on it in this build. |
 
 ## Renderer
 
@@ -248,49 +406,160 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 
 | Switch | Values (default) | Kind | What it does |
 |---|---|---|---|
+| `TLG_AABB_TABLE_LOCK` | `0` = off (default on) | debug | The bounding-box checks read the engine's group table under the engine's own lock (100 ms limit); `0` reads it without the lock, the old way. |
+| `TLG_ASC_EARLY_FENCE` | `0` = off (default on) | debug | Lets the fence of copy-only async compute work signal at parse time. Needs `TLG_FREE_HOLD` on. |
+| `TLG_ASC_QUEUE` | `0` = off (default on) | debug | Runs async compute queue 1 on a second queue of the graphics family; a family with only one queue falls back to one queue. |
+| `TLG_AUDITS` | `0` = off (default on) | debug | The "1 in 64 takes the old path and is compared" audits of every real mode. Turn off for measuring runs and releases. |
 | `TLG_BACKGROUND_WARMUP` | `0` = off; unset/other = on (default on) | player | Loads cached pipelines in the background while the game runs (corner progress note); 0 blocks on a loading screen until all are built. Launcher Advanced toggle. |
+| `TLG_BARRIER_GUARD` | any (default unset) | debug | Only shown in the debug server's legacy report; has no effect in this build. |
 | `TLG_BARRIER_GUEST_SYNC` | first char `1`/`y`/`t` = on, any other set value = off (default on) | test | Drops barriers between compute dispatches that only exist because of earlier compute writes, until a guest sync packet; 0 = a barrier at every overlap. |
+| `TLG_CAMERA_OFF` | comma list: `manager`, `after`, `physics`, `bridge`, `sensors` (default none) | debug | Gives these camera and AI parts back to the engine. |
 | `TLG_CAPTURE_DIR` | folder path (default `<TLG_GPU_USER_DIR or user>/captures`) | debug | Folder where the frame analyzer writes its frame captures. |
+| `TLG_CAPTURE_TEST` | seconds N (default 0 = off) | test | Self test: takes a screenshot and a video N seconds after the first frame. |
+| `TLG_CAPTURE_TEST_SECONDS` | seconds (default 5) | test | Length of the capture self-test video. |
 | `TLG_CAPTURE_TRIGGER` | path to a trigger file (default unset = off) | debug | When the file exists at a flip it is deleted and the next frame is recorded: every pass, dispatch, target, shader, texture and the presented buffer. |
+| `TLG_COMPACT_TAKE` | `0` off, `1` shadow, `2` real (default 2) | debug | A draw the hook planned is taken as a compact command (header, user data and ids) instead of a full record copy. |
+| `TLG_COMPUTE_CONST_RING` | any (default unset) | debug | Only shown in the debug server's legacy report; has no effect in this build. |
+| `TLG_CONST_OFFSET_FLOATRULE` | `0` = off (default on) | debug | Under the constant-offset layout every load element size gets its own offset; `0` keeps the old rule. Part of the shader cache's translator key. |
 | `TLG_COPY_MERGE_KB` | number of KiB (default 64) | test | Largest gap between small buffer copies of the copy-shader HLE that are still merged into one batch. |
+| `TLG_COUNTER_RING` | any value except empty or `0` = on (default off) | debug | Samples counters at every present into `user/log/counter_ring.csv` (marks in `counter_ring_marks.txt`). |
+| `TLG_COUNTER_SNAPSHOT` | `0` = off (default on) | debug | Every 20 s the debug server writes its reports to `user/log/last_counters.json`. |
+| `TLG_COVERAGE_CENSUS` | exactly `1` = on (default off) | debug | Counts, per operation, whether every binding has a native path. |
+| `TLG_CROSS_WAIT` | any (default unset) | debug | Only shown in the debug server's legacy report; has no effect in this build. |
+| `TLG_DARK_FRAMES` | `1` = on (default off) | debug | Dark-frame monitor: shrinks each frame to 256x144 and logs any frame clearly darker than both neighbours. |
 | `TLG_DEBUG_MOTION` | `1` = on; unset/other = off | debug | Draws the camera motion vectors as an overlay over the displayed frame. |
+| `TLG_DEBUG_SERVER_PORT` | port, `0` = off (default off; the launcher sets 7777 when the new engine is on, the sweep 8790) | debug | Port of the local debug server on 127.0.0.1 (`/status`, `/stats` and more). |
+| `TLG_DECAL_GEN` | `0` = off (default on under the new engine) | debug | Our code runs the decal pass loop instead of the engine's. |
+| `TLG_DISPATCH_EXECUTOR` | `0` off, `1` shadow, `2` real (default 2) | debug | Dispatch buffer bindings come from the executor's native sources; `0` sends every binding through the old path. |
+| `TLG_DISPATCH_SPLIT` | exactly `1` = on (default off) | debug | Timing census of dispatches (counters only). |
+| `TLG_DISPATCH_SPLIT_EVERY` | N ≥ 1 (default 8) | debug | One dispatch or draw in N is timed by the split censuses. |
 | `TLG_DLSS` | `0` = off; unset/other = on (needs the DLSS DLLs) | debug | 0 never loads the DLSS bridge, so DLSS/DLAA/DLSS FG are reported unavailable. |
+| `TLG_DRAIN_AUDIT` | on/off (default off) | debug | Records queued-write ranges and the planner's guest reads; report at `/drain`. |
+| `TLG_DRAIN_LAZY` | `0` = off (default on) | debug | Waits only at reads that touch a pending queued write; `0` brings back the full wait before every planning. |
 | `TLG_DRAIN_SLEEP` | `0` = off; unset/other = on (default on) | test | Waiting for the draw pipe to drain sleeps after its spin instead of a yield loop; 0 restores the yield loop for comparisons. |
+| `TLG_DRAW_EXECUTOR` | `0` off, `1` shadow, `2` real (default 2) | debug | Like `TLG_DISPATCH_EXECUTOR`, for draws. |
 | `TLG_DRAW_PIPE` | first char `1` = on, other non-empty = off; unset/empty = on with 8+ hardware threads | test | Splits draw recording into two threads (decode stage and recording stage) connected by a packet pipe. |
+| `TLG_DRAW_SPLIT` | `1` = on (default off) | debug | Timing census of draws by draw class, plus the index bind steps. |
 | `TLG_DUMP_DIR` | folder path (default `out/dump`) | debug | Output folder for the raw image dumps of TLG_DUMP_TRIGGER, TLG_PRESENT_DUMP_TRIGGER and TLG_FRAME_DUMP_TRIGGER. |
 | `TLG_DUMP_FRAMES` | number, min 1 (default 8) | debug | How many consecutive frames one TLG_DUMP_TRIGGER dumps. |
 | `TLG_DUMP_TRIGGER` | path to a trigger file (default unset = off) | debug | When the file appears (polled every 30 upscaler frames) it is deleted and the upscaler's input, depth, motion and output images are dumped as raw files. |
+| `TLG_E5_TAGS` | `0` = off (default on) | debug | `0` leaves occlusion-query and CP DMA packets raw, as before E5. |
+| `TLG_EFFECTS_OFF` | comma list of parts such as `wind`, `area`, `color` (default none) | debug | Gives these effect and environment tasks back to the engine. |
 | `TLG_ENGINE_UPSCALE_DEBUG` | `1` = on; unset/other = off | debug | In engine-upscale mode (SDR only) replaces DLSS/FSR with a plain linear blit of the low-res input, to check the path without the upscaler. |
+| `TLG_EPOCH_PLANNER` | any (default unset) | debug | Only shown in the debug server's legacy report; has no effect in this build. |
+| `TLG_EXTRA_FRAMES` | N (default 0) | test | Decoupling prototype: renders and presents up to N extra frames of the last game tick while no new frame is posted. Also set via `/test_delay`. |
+| `TLG_EXTRA_FRAMES_OBJECTS` | `0`, `1`, `2` (default 0) | test | `1` rebuilds the objects' constant blocks from the extra frame's camera; `2` also moves each model matrix forward. |
+| `TLG_EXTRA_FRAMES_S10` | `1` = on (default off) | test | The extra frames also run the S10 particle step. |
+| `TLG_EXTRA_FRAMES_STILL` | `0`, `1`, `2` (default 0) | test | `1` makes the extra frames repeat the tick's camera (no extrapolation); `2` restores the view right after capture (the old order). |
 | `TLG_FAST_READ_FAULT` | `0` = off; unset/other = on (default on) | player | A CPU read fault on memory the GPU did not modify just lifts the protection instead of waiting for the GPU thread. Launcher Advanced (readback) toggle. |
 | `TLG_FENCE_FLUSH_MIN_US` | microseconds, 0 = no limit (default 4000) | test | Rate limit for early submits at guest fences other than end-of-pipe: at most one per this many microseconds per thread. |
+| `TLG_FIF_GAME_WAIT` | `0` off, `1` until the frame's end-of-pipe interrupt, `2` until the raster thread ran the frame (default: on at frames-in-flight 0, else off) | test | The game thread waits for its own frame. |
+| `TLG_FIF_PRESENTER_WAIT` | `0` \| `1` (default: on at frames-in-flight 0, else off) | test | The presenter waits for the frame it just made. |
+| `TLG_FLIGHT` | `0` = off (default on) | debug | Per-thread flight recorder, read by `/flight`, the crash report and the glitch marker. |
+| `TLG_FORWARD_GEN` | `0` = off (default on under the new engine) | debug | Our code runs the forward pass loop instead of the engine's. |
+| `TLG_FRAMES_IN_FLIGHT` | `0` = the game waits for its own frame, `1` = one frame in flight (default 0 or the frames.json value; the launcher sets 1) | player | Overrides `user/custom_configs/<serial>.frames.json`. |
+| `TLG_FRAMEWALK` | `0` = off (default on) | debug | F5 freezes the frame and enables the recording keys (Shift+F5 = debugger mode). |
+| `TLG_FRAMEWALK_CAPTURE` | `0` = off (default on) | debug | In debugger mode, F5 captures one whole frame before freezing; `0` freezes at once. |
 | `TLG_FRAME_10BIT` | `0` = off; unset/other = on (default on) | test | The post-process frame is 10-bit (A2B10G10R10) so HDR10 output does not band; 0 uses the swapchain's 8-bit format. |
 | `TLG_FRAME_DUMP_TRIGGER` | path to a trigger file (default unset = off) | debug | When the file exists it is deleted and that frame's guest display buffer and presented image are dumped raw to TLG_DUMP_DIR (menus and movies too). |
+| `TLG_FRAME_OFF` | `jobs` (default none) | debug | Gives the frame's four job calls back to the engine. |
 | `TLG_FRAME_STATS_MS` | milliseconds, >0 (default 5000) | test | Window of the TLG_FRAME_STATS FPS/frame-time log line; bench and scene-check set 1000 for per-second FPS. |
+| `TLG_FRONT_DECIDE` | `0` off, `1` shadow, `2` real (default 0) | debug | The front end decides each buffer binding's ring copy and engine record for the executor. |
 | `TLG_FSR411_DIR` | folder path (default `fsr4_411`, relative to the working folder) | test | Folder with the FSR 4.1.1 shader assets, for the game and tools/fsr4_bench. |
 | `TLG_FSR4_DIR` | folder path (default `fsr4_shaders`, relative to the working folder) | player | Folder with the FSR 4 model shaders and weights; the launcher sets it to its own `fsr4_shaders` folder when present. |
 | `TLG_FSR4_OPT` | `0` = off; unset/other = on (default on) | test | Loads FSR 4 passes from the `opt/` subfolder (made by tools/fsr4_optimize.sh) when present; 0 always uses the original passes. |
 | `TLG_FSR4_PROFILE` | `1` = on; unset/other = off | debug | Creates a timestamp query pool and logs GPU time per FSR 4 pass (v0.7 provider and 4.1.1); fsr4_bench turns it on. |
 | `TLG_FSR4_STATS` | `1` = on; unset/other = off | debug | Logs the driver's pipeline statistics for each FSR 4 (v0.7) compute pass when it is created; fsr4_bench sets it with its stats option. |
 | `TLG_GAME_MOTION` | first char `0` = off; any other value = on (default on) | test | DLAA / FSR native AA runs on the game's own motion-vector target; 0 disables that path. |
+| `TLG_GAME_TIME` | `0` = off (default on) | debug | Environment animation uses the engine clock's raw frame time, so it keeps moving while the game is paused, as on console. |
 | `TLG_GAME_TRIGGER_CS` | hex shader hash (default `252f2091`) | test | Compute shader at whose dispatch the game-motion AA (or engine-upscale / frame-gen inputs) runs. |
+| `TLG_GBUFFER_GEN` | `0` = off (default on under the new engine) | debug | Our code runs the G-buffer pass loop instead of the engine's. |
+| `TLG_GEN_CENSUS` | any value except empty or `0` = on (default off) | debug | Census of generator draws (tag phases, merge census, input table audit); also turns on the site census. |
+| `TLG_GEN_NATIVE_LEAF` | level number (default 0) | debug | ≥2 native forward prologue, ≥4 native per-primitive resource set, 5 also instance-group bind and special token. |
+| `TLG_GLITCH_AUTO` | `1` = on (default off) | debug | Automatic glitch detector: saves an odd frame and its neighbours as PNG in `user/log/glitch_auto`. |
+| `TLG_GLITCH_AUTO_THRESHOLD` | score (default 15) | debug | Score above which the glitch detector saves frames. |
 | `TLG_GPU_PROFILE` | `1` = timestamps, `2` = counts only; unset/other = off | debug | 1 logs GPU ms per frame by render pass, dispatch and upscaler every 5 s; 2 logs only draws per pass. |
 | `TLG_HDR_POST_VS` | hex shader hash (default `0811cca2`); launcher sets `0` when its flag is unticked | player | Vertex shader after which HDR UI is drawn into the HDR frame (21:9 HDR hint boxes rule); 0 matches no shader, turning the rule off. |
+| `TLG_HOOK_DIFF` | `0` off, `1` shadow, `2` real (default 2) | debug | A draw whose fixed-state key matches the previous draw reuses that state without a lock; `0` looks up every state under the lock. |
+| `TLG_HOOK_OWNED` | any (default unset) | debug | Only shown in the debug server's legacy report; has no effect in this build. |
+| `TLG_HOOK_OWNED_RECORDING` | any (default unset) | debug | Only shown in the debug server's legacy report; has no effect in this build. |
+| `TLG_HOOK_PLAN` | `0` off, `1` shadow, `2` real (default 0) | debug | The hook makes the draw plan at record time. |
+| `TLG_HOOK_PROF` | any value except empty or `0` = on (default off) | debug | Every hook handler runs inside a profiler probe named `hook.<name>`. |
+| `TLG_HOOK_RING` | any (default unset) | debug | Only shown in the debug server's legacy report; has no effect in this build. |
+| `TLG_INST_CLAIM` | `0` = off (default on) | debug | The render side claims the instance-refresh mark atomically before the rebuild, so late changes are not lost. |
+| `TLG_INST_GEN` | `0` = off (default on under the new engine) | debug | Our code runs the GPU instancing loop instead of the engine's. |
 | `TLG_INTERP_INT_FIX` | `1` = on, other set value = off; unset = auto (NVIDIA without barycentrics, e.g. Pascal) | test | Forces the shader recompiler's integer interpolation workaround on or off. |
 | `TLG_JITTER_CONTROL` | path to a control file (default unset = off) | debug | File re-read every 0.5 s with draw-index ranges and skip/only/not/halfonly/halfnot shader hashes, map, follow, nomesh, nodecal: live per-draw jitter bisection. |
+| `TLG_JOB_GEN` | `0` = off (default on) | debug | The scene's small async jobs are issued by our code. |
+| `TLG_JOB_MIN_US` | µs (default 8) | debug | Frame-profiler jobs shorter than this are not written. |
+| `TLG_L6_TIMERS` | `1` = on (default off) | debug | Measures the wall time of the hook's parts. |
 | `TLG_LDS_BARRIERS` | `1` = on, other set value = off; unset = auto (NVIDIA, AMD proprietary, KosmicKrisp) | test | Forces the shader recompiler's shared-memory (LDS) barriers on or off; without them AMD Windows lighting came out in 16x16 blocks. |
+| `TLG_LEGACY_AI_CONTROLLER` | `1` = on (default off) | debug | Gives the AI controller tasks back to the engine. |
+| `TLG_LEGACY_AI_PREPARE` | `1` = on (default off) | debug | Gives the Ai2 prepare step back to the engine. |
+| `TLG_LEGACY_ANIM_QUERY_WAIT` | `1` = on (default off) | debug | K2 fix A: the query recording waits for the soldiers' animation jobs instead of the lock list. Ignored when `TLG_VKB_QUERY_CARRY=1`. |
+| `TLG_LEGACY_DEPTH_BIAS` | `1` = on (default off) | debug | Applies the depth bias fields of the rasterizer description. |
+| `TLG_LEGACY_ENGINE_AI` | value starting with `1` = on (default off) | debug | Gives all AI, input and camera tasks (A14) back to the engine. |
+| `TLG_LEGACY_ENGINE_ANIMATION` | value starting with `1` = on (default off) | debug | Gives the game's animation tick back to the engine. |
+| `TLG_LEGACY_ENGINE_BEGIN_RECORDING` | value starting with `1` = on (default off) | debug | Gives the render device's BeginRecording back to the engine. |
+| `TLG_LEGACY_ENGINE_CALL_ARGS` | value starting with `1` = on (default off) | debug | Calls the animation key blends and a particle matrix function without all their arguments, as before 2026-12-03 (issue 188). |
+| `TLG_LEGACY_ENGINE_CAMERA` | value starting with `1` = on (default off) | debug | Gives the camera and AI parts (manager, after step, physics, bridge, sensors) back to the engine. |
+| `TLG_LEGACY_ENGINE_EFFECTS` | value starting with `1` = on (default off) | debug | Gives the effects and environment tasks back to the engine. |
+| `TLG_LEGACY_ENGINE_FRAME` | value starting with `1` = on (default off) | debug | Gives the game's frame structure (main loop, task graph, job system) back to the engine. |
+| `TLG_LEGACY_ENGINE_FRAME_START` | value starting with `1` = on (default off) | debug | Gives the render device's start-of-frame resource rotation back to the engine. |
+| `TLG_LEGACY_ENGINE_PARTICLES` | value starting with `1` = on (default off) | debug | Gives the particle tasks back to the engine. |
+| `TLG_LEGACY_ENGINE_PASS_LOOPS` | value starting with `1` = on (default off) | debug | Gives the forward, decal, skinning, wet and instancing loops and the Z views back to the engine; each `TLG_*_GEN` still wins when set. |
+| `TLG_LEGACY_ENGINE_POST_EFFECTS` | value starting with `1` = on (default off) | debug | Gives the post effects back to the engine. |
+| `TLG_LEGACY_ENGINE_POST_SETUP` | exactly `1` = all; comma list such as `smaa,tile` = those parts (default none) | debug | Gives the post-effect setups back to the engine. |
+| `TLG_LEGACY_ENGINE_RENDER_FRAME` | value starting with `1` = on (default off) | debug | Gives every section of the render device's RenderFrame back to the engine. |
+| `TLG_LEGACY_ENGINE_RENDER_SCENE` | value starting with `1` = on (default off) | debug | Gives every section of the render device's RenderScene back to the engine. |
+| `TLG_LEGACY_ENGINE_SCENE_LOOPS` | value starting with `1` = on (default off) | debug | Gives the RenderScene loops (async jobs, scene passes, begin-recording, vertex cluster and emitter loops) back to the engine; each generator's own switch still wins. |
+| `TLG_LEGACY_ENGINE_SCENE_PREP` | value starting with `1` = on (default off) | debug | Gives the scene's per-frame preparation tasks back to the engine. |
+| `TLG_LEGACY_ENGINE_SPATIAL` | value starting with `1` = on (default off) | debug | Gives the spatial queries and navigation back to the engine. |
+| `TLG_LEGACY_ENGINE_SYSTEMS` | value starting with `1` = on (default off) | debug | Gives the game systems and UI tasks back to the engine. |
+| `TLG_LEGACY_ENGINE_WORLD` | value starting with `1` = on (default off) | debug | Gives the game world's per-frame tasks back to the engine. |
+| `TLG_LEGACY_LABEL_UNITS` | value starting with `1` = on (default off) | debug | Lets an older compute submit unit's end records write a shared label after a newer unit; by default only the newest unit writes it. |
+| `TLG_LEGACY_PASS_LOOPS` | value starting with `1` = on (default off) | debug | Gives all of the engine's draw-pass loops that our code took over (forward, decal, skinning and more) back to the engine's own code. |
+| `TLG_LEGACY_PHYSICS` | value starting with `1` = on (default off) | debug | Gives all of the game's physics steps that our code took over (rigid-body watch, update, ragdolls, delayed post-physics tasks, Trico's physics) back to the engine. |
+| `TLG_LEGACY_QUERY_CUT` | value starting with `1` = on (default off) | debug | Old path: an occlusion query is ended at an engine submit inside it, instead of carried on into the next submission. |
+| `TLG_LEGACY_RENDER_SCENE_STAGES` | list of RenderScene stage names, `,` or `;` between (default unset) | debug | Gives the named RenderScene stage handlers (e.g. `CascadeShadows,LightRecords`) back to the engine, to bisect one stage. |
+| `TLG_LEGACY_SCENE_CULL` | value starting with `1` = on (default off) | debug | Gives the frame's scene culling (SceneCull task) back to the engine's own code. |
+| `TLG_LEGACY_SCENE_DRAW` | value starting with `1` = on (default off) | debug | Gives the scene-to-frame snapshot (SceneDraw task) back to the engine's own code. |
+| `TLG_LEGACY_SCENE_PREPARE` | value starting with `1` = on (default off) | debug | Gives PrepareScene and GatherSceneOnly (frame upkeep, 2D overlay geometry, scene object lists) back to the engine's own code. |
+| `TLG_LEGACY_TRICO_PHYSICS` | value starting with `1` = on (default off) | debug | Gives Trico's physics tasks back to the engine's own code (TLG_LEGACY_PHYSICS=1 does this too). |
+| `TLG_LEGACY_VIEW_IDENTITY` | value starting with `1` = on (default off) | debug | Old path: every image view uses the identity channel mapping instead of the channel selects the texture asks for. |
+| `TLG_LEGACY_VKB_BARRIERS` | value starting with `1` = on (default off) | debug | Old barrier rule in the new renderer: a full barrier before every command except draws and at every pass change, instead of only where memory overlaps. |
+| `TLG_LEGACY_WORKER_WAITRENDER` | value starting with `1` = on (default off) | debug | Old path: engine worker 1 waits for the render thread before every job (a PS4 core share); by default the wait returns at once. |
+| `TLG_MARKER` | value starting with `0` = off (default on) | debug | The glitch marker: F6 (full) or F7 (light) writes a `user/log/glitch_<n>_<time>/` folder with recent draws, counters and the frame; 0 turns the keys and the draw table off. |
 | `TLG_MEMORY_PRIORITY` | `1` = on; unset/other = off | player | Enables VK_EXT_memory_priority hints for VMA (RDNA2 idea, PR #172); launcher Debug > Flags sets 1. |
 | `TLG_MESH_SET` | `0` = off; unset/other = on (default on) | test | Keeps the per-frame list of jittered meshes in a hash set; 0 uses the slower linear list. |
 | `TLG_MOTION_SELECT_LOG` | `1` = on; unset/other = off | debug | Logs each G-buffer vertex shader once with its buffer sizes and whether object motion was selected, to find animated models the size rule misses. |
+| `TLG_NATIVE_DEVICE` | value starting with `0` = off (default on) | debug | The table of every engine device object (buffers, textures, views) by its engine id, filled from the creation hooks; 0 turns the table off. |
+| `TLG_NATIVE_HANDLES` | 0 = off, 1 = by id, 2 = by id and compared with the address lookup (default 2) | debug | Finds a draw's immutable engine buffers by the engine's id instead of by address; 2 also checks each against the address lookup (the lookup wins). |
+| `TLG_NATIVE_LIST` | value starting with `0` = off (default on) | debug | Reuses a stored package of a draw record's state half (targets, fixed state, programs) per engine state key instead of building it again. |
+| `TLG_NDD` | 0 = off, 1 = shadow (build and compare), 2 = native draw for published keys (default 0) | debug | Native draw description: builds a draw's description from the engine's objects before the old hook runs; 2 draws known keys natively. |
 | `TLG_OBJECT_MOTION_ALL` | `1` = on; unset/other = off | test | Gives every G-buffer draw object motion vectors, without the skeleton / bone-palette gate (old broad path for visual A/B). |
 | `TLG_OUTPUT_RES` | `WxH` (default 1920x1080) | test | Start output size of scaled presets; replaced by the menu's output setting at the first frame unless TLG_RENDER_RES is set. |
+| `TLG_OWNERSHIP_EARLY_IRQ` | unset, empty or starting with `0` = off; any other value = on (default off) | debug | With the ownership gate: a frame's end-of-pipe interrupt fires when the raster thread reaches the frame end, not when the GPU is done; refused without TLG_OWNERSHIP_GATE. |
+| `TLG_OWNERSHIP_GATE` | unset, empty or starting with `0` = off; any other value = on (default off) | debug | The game's frame slot wait counts frames the raster thread has not reached instead of frames the GPU has not finished; needs frame depth 2. |
 | `TLG_PARALLEL_WARMUP` | unset/empty/`0` = off; any other value = on | test | Builds pipeline objects of the blocking cache warm-up on worker threads (cores-2, 1 to 6). |
+| `TLG_PARTICLES_OFF` | list of part names: effectnode, genproc, steprange, tricogen, tricoprepare, tricoproc, tricostep (default none) | debug | Gives the named particle tasks back to the engine's own code, one part at a time (name match inside the text). |
+| `TLG_PASS_CENSUS` | value starting with `1` = on (default off) | debug | Counters only: per depth-only draw and compute dispatch, the distinct state groups and kernel runs; published as `pass_census`. |
+| `TLG_PASS_LOOPS_OFF` | comma list of pass loop names, e.g. `skybox,spare_target` (default none) | debug | Gives the named draw-pass loops back to the engine's own code, one at a time. |
+| `TLG_PASS_LOOPS_VERIFY` | comma list of pass loop names (default none) | debug | Runs the engine's version of each named pass loop, then ours dry from the same state, and compares the draws and calls. |
 | `TLG_PHOTO_WHITE_NITS` | number >= 50 (default 203) | player | HDR brightness in nits that maps to near-white in the normal (SDR) photo-mode PNG. |
+| `TLG_PHYSICS_OFF` | comma list: snoop, update, end, phases, character, ragdoll, solver_pre, solver_post, snoop_tick, character_pre, begin, delay, delay_gather, delay_frame, delay_collect, delay_anim, delay_proxy (default none) | debug | Gives the named physics parts back to the engine's own code, one at a time. |
+| `TLG_PHYSICS_VERIFY` | comma list, e.g. `snoop`, `delay_gather` (default none) | debug | Runs the engine's version of the named physics part and checks ours against it. |
 | `TLG_PIPELINE_BINARIES` | code: unset = on, `0` = off; launcher default `0` | player | Uses VK_KHR_pipeline_binary for the pipeline cache and on-demand pipelines; off in this port because it crashes on the NVIDIA 595 driver. |
 | `TLG_PIPELINE_BINARY_ISOLATED` | first char `1`/`y`/`t` = on, else off (default off) | test | Together with TLG_PIPELINE_CAPTURE_ONLY: skips the on-demand pipeline-binary start-up and runs the normal pipeline warm-up instead. |
 | `TLG_PIPELINE_CAPTURE_ONLY` | first char `1`/`y`/`t` = on, else off (default off) | test | Together with TLG_PIPELINE_BINARY_ISOLATED: skips the on-demand pipeline-binary start-up and runs the normal pipeline warm-up instead. |
 | `TLG_PIPE_SPIN_US` | microseconds, >= 0 (default 200 with 12+ threads, else 50) | test | How long the draw pipe's recording stage spins waiting for the next packet before it sleeps. |
 | `TLG_PIPE_VERIFY` | number N, 0 = off (default 0) | debug | Every Nth draw-pipe packet carries a register snapshot so the recording stage checks the resource tables did not change after decode. |
+| `TLG_PLANNER_CENSUS` | value starting with `1` = on (default off) | debug | Counters only: times the barrier planner's steps and flushes on one access in 8; published inside `dispatch_split` as `planner`. |
+| `TLG_PLANNER_SPIN_US` | microseconds (default 50) | debug | How long the planner thread spins waiting for the next plan request before it sleeps (only with TLG_PLANNER_THREAD=1). |
+| `TLG_PLANNER_THREAD` | value starting with `1` = on (default off) | debug | A separate planner thread makes the hook's draw plans instead of the game's thread (correct but measured slower). |
+| `TLG_PLAN_POINTERS` | 0 = off, 1 = shadow, 2 = on; other values = 0 (default 2) | debug | A draw plan points at the cached fixed state instead of copying it (about 1 KB); 1 copies and checks a pointer would have matched. |
 | `TLG_POSTFX_PROFILE` | `1` = on; unset/other = off | debug | GPU timestamps around the port's post-process passes, logged periodically. |
+| `TLG_POST_SETUP_TRACE` | value starting with `1` = on (default off) | debug | Logs every render API call inside the SMAA and tile post-effect setups ("setup-trace" lines), to compare the engine's run with ours. |
 | `TLG_PREP_WORKERS` | number 0-16, 0 = no workers (default half the cores, 1 to 8) | test | Count of idle-priority threads that prepare draws (pipeline and resource selection) ahead of the GPU thread. |
 | `TLG_PRESENT_ACQUIRE_FENCE` | first char `1`/`y`/`t` = on, any other set value = off (default on) | test | The swap thread waits on a fence for the swapchain image so the present submit does not block the shared graphics queue. |
 | `TLG_PRESENT_DUMP_COUNT` | number, min 1 (default 1) | debug | How many consecutive frames one TLG_PRESENT_DUMP_TRIGGER dumps. |
@@ -298,9 +567,31 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 | `TLG_PRESENT_SKIP_CLEAR` | `0` = off; unset/other = on (default on) | test | Clears the swapchain image only where the blit leaves letterbox bars; 0 clears the whole image and filters the blit linearly, as before. |
 | `TLG_PRESENT_THREAD` | `0` = off; unset/other = on (default on) | test | Runs presenting on a separate swap thread; 0 presents on the video-out present thread itself. |
 | `TLG_PRESET_FILE` | path to a file holding `preset [output [provider]]` (default unset = off) | test | File read about every 64 frames that switches preset, output resolution and upscaler like the menu does, for scripted live-change tests. |
+| `TLG_PROF_GROUPS` | comma list of probe group names (default: every group) | debug | Which probe groups the Shift+F9 profiler capture records. |
+| `TLG_PROF_LEVEL` | 1..9 (default 2) | debug | Probe detail level of the Shift+F9 profiler capture; higher records finer probes. |
+| `TLG_PROF_SECONDS` | seconds, 1..60 (default 10) | debug | Length of the Shift+F9 profiler capture. |
+| `TLG_PROF_THREADS` | comma list of thread name parts, or `all` (default: the raster thread; with the new renderer its render, present and vkb threads) | debug | Which threads the Shift+F9 profiler capture records. |
+| `TLG_PROGRESS_WAITS` | value starting with `0` = off (default on) | debug | The frame gate's wait has no time limit while frame counters still move; it gives up only after 10 s without progress. |
+| `TLG_PUBLISHED_PLAN` | any (default unset) | debug | Only echoed in the `legacy` switch report; no code reads it in this build. |
+| `TLG_PUBLISH_OBJECT_IDS` | value starting with `1` = on (default off; also /test_delay?publish_ids=1) | test | Fills the object id buffers from ids computed at SceneDraw for that frame, not from the engine object list already rebuilt for the next tick. |
+| `TLG_PURE_PLAN` | any (default unset) | debug | Only echoed in the `legacy` switch report; no code reads it in this build. |
+| `TLG_RARE_EVENT_TEST` | set to any value = on, even `0`; a positive number = seconds, else 3 (default off) | debug | Makes up one rare event and open item after that many seconds, to check the rare_events.txt file and the snapshot. |
 | `TLG_READBACK_QUEUE` | `auto` (default) / `graphics` / `other` / `none` | test | Picks the second queue for buffer readbacks: second graphics queue, another queue family (AMD path), or none. |
 | `TLG_RECORDER_TRACE` | `1` = on; unset/other = off | debug | Counts callers that record directly into the command buffer and logs the top 8 (with module) every 2000 calls. |
+| `TLG_REGISTRY` | value starting with `1` = on (default off) | debug | Shadow resource registry: every engine object a draw binds is entered by its id, for the backend's audit; nothing in rendering depends on it. |
+| `TLG_RENDERDOC` | value starting with `1` = on (default off) | debug | Loads RenderDoc from TLG_RENDERDOC_DIR before Vulkan starts and enables its layer for this process only, for frame captures (/renderdoc?capture=1). |
+| `TLG_RENDERDOC_AT` | present number, or a comma list (default unset) | debug | With TLG_RENDERDOC=1: captures the frame after each listed present. |
+| `TLG_RENDERDOC_DIR` | folder path of a portable RenderDoc (default unset) | debug | Where TLG_RENDERDOC=1 loads RenderDoc from; without it RenderDoc is not loaded. |
+| `TLG_RENDERDOC_TAG` | name (default `tlg`) | debug | File name prefix of RenderDoc captures: `user/log/rdc/<name>_frameX.rdc`. |
+| `TLG_RENDER_FRAME_OFF` | list of part names: dyntex, targets, labels (default none) | debug | Gives the named RenderFrame sections (dynamic textures, first-frame targets, graphics-to-async labels) back to the engine's own code. |
+| `TLG_REUSE_CENSUS` | value starting with `1` = on (default off) | debug | Records the renderer's identity events (buffers created, placed, images registered) with their memory ranges, as TLG_VERSION_CENSUS does; nothing else reads them in this build. |
+| `TLG_SCENE_CULL_OFF` | list of part names: task, body, init, planes, spawn, inline, sort, volume, settings, skin, cascades (default none) | debug | Gives the named scene culling parts back to the engine's own code (name match inside the text). |
+| `TLG_SCENE_CULL_VERIFY` | list of part names: init, planes, spawn, volume, skin, cascades (default none) | debug | Runs the engine's version of each named culling helper on a copy and compares it with ours. |
 | `TLG_SCENE_DEBUG` | path to a trigger file (default unset = off) | debug | When the file exists it is deleted and that frame's scene-size proxy resolves and fills are logged. |
+| `TLG_SCENE_DRAW_OFF` | list of part names: task, body, views, batches, lights, prims (default none) | debug | Gives the named SceneDraw parts back to the engine's own code (name match inside the text). |
+| `TLG_SCENE_DRAW_VERIFY` | list of part names: lights, views (default none) | debug | Runs the engine's version of the named SceneDraw records into a scratch copy and compares them byte by byte with ours. |
+| `TLG_SCENE_PREPARE_OFF` | comma list: prepare, gather (default none) | debug | Gives PrepareScene (`prepare`) or GatherSceneOnly (`gather`) back to the engine's own code. |
+| `TLG_SCENE_PREPARE_VERIFY` | comma list: geometry, gather (default none) | debug | Checks our overlay geometry or scene gather against the engine's. |
 | `TLG_SCENE_STENCIL_BITS` | `1` = on; unset/other = off | test | Forces the eight-draw stencil resampler for scene-size depth/stencil proxies even when the driver could blit or lacks stencil export. |
 | `TLG_SEM_SPIN` | `1` = on; unset/other = off | player | Timeline semaphore waits poll 8 times with short pauses before the kernel wait (WDDM wake-up latency, PR #174); launcher Debug > Flags sets 1. |
 | `TLG_SHADER_BUILD_STATS` | `1` = on; unset/other = off (stats also on with shader_prebuild) | test | Logs a line per shader the game had to translate itself and per cache lookup, to grow and check the shader list. |
@@ -315,27 +606,247 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 | `TLG_SHADER_RECIPES` | first char `0` = off; else on (default on) | test | Uses the `<serial>-recipes` cache folder of recorded shader recipes; 0 turns recipes off (also off with archived cache or direct memory access). |
 | `TLG_SHADER_STORE_FILL` | first char `1` = on, other non-empty = off; unset/empty = same as TLG_SHADER_STORE_LOOKUP | test | Before building a new permutation of a known program, adds that program's other permutations from the shader cache. |
 | `TLG_SHADER_STORE_LOOKUP` | first char `1` = on, other non-empty = off; unset/empty = on when shader_prebuild is on | test | A program the game meets that no pipeline key loaded is looked up in the shader cache before translating it. |
+| `TLG_SITE_CENSUS` | `1` = on (default off; TLG_GEN_CENSUS=1 also turns it on) | debug | Counts the draws by the call site that made them (engine code or a generator, native or not); published in the draw site census. |
+| `TLG_SITE_GEN` | value starting with `0` = off; any other value = on (default on, off with TLG_LEGACY_ENGINE_SCENE_LOOPS=1) | debug | The dispatch site generators: our code does the engine's steady-state loop tails and dispatches instead of the engine's code. |
+| `TLG_SKIN_GEN` | value starting with `0` = off; any other value = on (default on, unless the engine scene loops are given back) | debug | Our generator runs the skinning loop instead of the engine's code. |
+| `TLG_SKIP_USER_DATA` | 0 = off, 1 = shadow, 2 = on; other values = 0 (default 2) | debug | The hook skips a stage's descriptor user data when the record's binding list already covers that shader; 0 writes every stage's user data as before. |
 | `TLG_SKY_PS` | hex shader hash (default `5fce13a4`) | test | Pixel shader of the sky / game motion pass where the game's motion target is taken and the jitter control file is read. |
+| `TLG_SOUND_OFF` | list of part names: out, stream, loader, task (default none) | debug | Gives the named sound parts back to the engine's own code (name match inside the text). |
+| `TLG_SPATIAL_OFF` | list of part names: after, before, navmesh, nearest, paths, points, tracking, update, volumes (default none) | debug | Gives the named spatial query and navigation parts back to the engine's own code. |
+| `TLG_SPLIT_BIND` | number; `1` = on (default 0) | debug | Old renderer: the record-side work a draw's resolve half decides (uploads, copies) is queued and run by the record half, in order. |
+| `TLG_SPLIT_CENSUS` | value starting with `1` = on (default off) | debug | Counters only: which shared caches each raster thread operation touches and for how long, to plan the thread split. |
+| `TLG_SPLIT_QUEUE` | number of draws (default 64 with TLG_SPLIT_THREAD, else 0; needs TLG_SPLIT_BIND=1) | debug | How many draws may wait between the resolve half and the record half before they are recorded. |
+| `TLG_SPLIT_THREAD` | value starting with `1` = on (default off; needs TLG_SPLIT_BIND=1) | debug | The record half runs on its own thread (`shadPS4:GpuRecord`) with a shared, bounded queue. |
 | `TLG_SQUARE_PASS` | `0` = off; unset/other = on (default on) | test | Second draw that squares self-scaled MIN/MAX blends (GNM blend emulation); 0 skips it. |
 | `TLG_STAGING_KEEP_MB` | number of MB (default 512) | test | Staging ring blocks kept and never trimmed when idle. |
+| `TLG_STORAGE_TABLE` | 0 = off, 1 = shadow, 2 = on; other values = 0 (default 2; 0 when TLG_VIEW_TABLE is off) | debug | Storage (written) images are found through the view table by id; 0 = found by their T# words at every bind. |
 | `TLG_SUBMIT_DRAWS` | number of draws, 0 = off (default 0) | player | Submits piled-up work early when this many draws were recorded before a new render pass begins (PR #174); launcher Debug > Flags sets 1024. |
+| `TLG_SYSTEMS_OFF` | list of part names, e.g. animal, demo, fur, menu, overlay, subtitle, timer (default none) | debug | Gives the named game system and UI tasks back to the engine's own code (name match inside the text). |
 | `TLG_TAA_DIAGNOSTICS` | number clamped 1-3 when set; unset = off | debug | Port TAA debug output: 1 diagnostics image, 2 shows the current frame, 3 the reprojected history; also adds TAA history to TLG_DUMP_TRIGGER dumps. |
+| `TLG_TARGET_DESC` | value starting with `1` = on (default off) | debug | Shadow check: compares render and depth targets' console words with what the engine's objects say; counters in /stats. |
+| `TLG_TARGET_DESC_USE` | value starting with `0` = off (default on) | debug | Render and depth target descriptions built from the engine's objects feed the draw instead of the register decode. |
+| `TLG_TARGET_DESC_USE_VERIFY` | value starting with `1` = on (default off) | debug | Builds the target descriptions and checks them against the register decode, keeping the registers' result. |
+| `TLG_TARGET_REGFREE` | value starting with `0` = off (default on) | debug | Register-only target fields (tile mode, compression, depth read-only bits, clear values) come from fixed values and the clear call, not the registers, unless a guard trips. |
+| `TLG_TARGET_REGFREE_VERIFY` | value starting with `1` = on (default off) | debug | Computes the register-free target fields and compares them with the registers, keeping the registers' values. |
+| `TLG_TARGET_REGONLY` | value starting with `1` = on (default off) | debug | Counters only: candidate values for register-only target fields are compared with the register decode, plus value histograms per field. |
+| `TLG_TARGET_TABLE` | 0 = off, 1 = shadow, 2 = on; other values = 0 (default 2) | debug | Render and depth targets are found by the engine view id in the view table; 0 = found by their register words. |
+| `TLG_TARGET_TAIL` | any (default unset) | debug | Only echoed in the `legacy` switch report; no code reads it in this build. |
+| `TLG_TEST_DELAY_GPU_MHZ` | MHz (default 2250) | test | GPU clock used to turn TLG_TEST_DELAY_GPU_US into spin cycles. |
+| `TLG_TEST_DELAY_GPU_US` | microseconds (default 0 = off) | test | Sensitivity test: adds a serial GPU spin of that length once a frame, to see if the GPU is on the critical path; changeable live via /test_delay. |
+| `TLG_TEST_DELAY_PRESENT_US` | microseconds (default 0 = off) | test | Sensitivity test: busy-waits that long on the presenter thread before each present; changeable live via /test_delay. |
+| `TLG_TEST_DELAY_RECORD_US` | microseconds (default 0 = off) | test | Sensitivity test: busy-waits that long once a frame on the recording thread of the frame's first graphics submit. |
+| `TLG_TEST_DELAY_RENDER_US` | microseconds (default 0 = off) | test | Sensitivity test: busy-waits that long once a frame on the engine's render thread (at the flip). |
+| `TLG_TEST_DELAY_RESOLVER_US` | microseconds (default 0 = off) | test | Sensitivity test: busy-waits that long once a frame on the resolver thread (vkb:Recorder). |
+| `TLG_TEST_DELAY_TASK` | `<name>@<us>[+<name>@<us>...]` (default unset) | test | Sensitivity test: busy-waits that long at the end of each run of the named engine task (needs a spans file). |
 | `TLG_TEXPACK_BUDGET_MB` | number of MB, 0/unset = driver budget | test | The texture pack acts as if the GPU memory budget were this size, to see what a smaller card would do. |
 | `TLG_TEXPACK_LOG` | any value = on (even `0`); unset = off | debug | Logs every texture-pack texture loaded and each missed texture (256 px wide or more) once. |
 | `TLG_TEXPACK_TINT` | any value = on (even `0`); unset = off | debug | Swaps red and blue of pack colour textures so replaced textures are visible on screen. |
 | `TLG_TEXPACK_VMA` | any value = on (even `0`); unset = off | debug | Every 10 s logs VMA allocated vs block memory and the pack's resident size, to see if freed pack images return memory. |
 | `TLG_TEXTURE_HELPER` | first char `1` = on, other non-empty = off; unset = off | test | Spinning helper thread that binds textures for draws; measured neutral, so opt-in. |
 | `TLG_UI_LOG` | any value = on (even `0`); unset = off | debug | Counters for the UI position sniff and the 21:9 HUD edge rule, logged. |
+| `TLG_UI_TRACE` | value starting with `1` = on from the start (default off) | debug | Traces what the chosen UI pixel shaders read from game memory. It can also be started in-game with /uitrace. It writes uitrace.json. |
+| `TLG_UI_TRACE_PS` | comma list of hex pixel shader hashes (default `bb4d66bf`) | debug | Picks which pixel shaders the UI trace follows. |
 | `TLG_UI_TRIGGER_VS` | hex shader hash (default `34e8a281`) | test | Vertex shader that marks the start of UI/movie drawing for the upscaler (scene work done for the frame). |
 | `TLG_UPSCALE_BEFORE_CS` | hex shader hash (default `9a9cf8a9`) | test | Compute shader before which the generic FSR 3.1 path runs on scene colour. |
 | `TLG_UPSCALE_PS` | hex shader hash (default: found at run time) | test | Engine-upscale mode (TLG_RENDER_RESOLUTION): the game's PS_Upscale pixel shader that DLSS/FSR/XeSS replaces. |
+| `TLG_VIEW_TABLE` | `0` = off, `1` = shadow, `2` = on (default 2) | debug | Finds read-only image bindings by the engine's view id. With 0, each binding is found by its texture descriptor (the old path). |
+| `TLG_VKB` | `1` = on, `0` = off (default off; the launcher sets it when the renderer is vulkan) | player | Turns on the new Vulkan engine. A value set outside the launcher wins. With it on, frames in flight default to 1. |
+| `TLG_VKB_AA` | `fsr3` (or `1`), `fsr4`, `dlaa`, `taa`, `xess`, `auto`, `off` (or `0`) (default off; the launcher sets it) | player | Anti-aliasing at start. `auto` = DLAA if DLSS is installed, else FSR 4 on RDNA 4, else FSR 3.1. A choice that cannot run hands over to another one. |
+| `TLG_VKB_AA_CENSUS` | value starting with `1` = on (default off) | debug | Counts draws per depth target (writes and tests) for the anti-aliasing work. |
+| `TLG_VKB_AA_CHOICE` | `0` = old way (default on) | test | Read by the launcher and the engine. With 0, `taa` or unknown values mean AA off without a log line, and the launcher only passes dlss, fsr3 and fsr4. |
+| `TLG_VKB_AA_JITTER` | `0` = off (default on) | debug | The camera jitter that anti-aliasing needs. |
+| `TLG_VKB_AA_LEAN` | `0` = old rule (default on) | test | Lets batched (lean) draws run while anti-aliasing is on. The motion pass and SMAA stay on the normal path. |
+| `TLG_VKB_AA_LIVE` | `0` = off (default on) | test | Lets the in-game Anti-aliasing row switch AA live. With 0, the row is greyed and DLSS only starts for `TLG_VKB_AA=dlaa`. |
+| `TLG_VKB_AA_MESH_KEY` | `0` = old key (default on) | debug | Matches a jittered draw with its pre-pass by the mesh. The old key never matched. |
+| `TLG_VKB_AA_OTHER_OFF` | value starting with `1` = on (default off) | test | A menu choice the engine has no AA for runs without AA instead of handing over to FSR 3.1. |
+| `TLG_VKB_AA_PASS_FRAME` | `0` = old way (default on) | debug | Pass workers use a copy of the frame's jitter state. With 0 they share live state, which caused a crash. |
+| `TLG_VKB_AA_SHARPNESS` | number `0`-`1` (default 0.5) | test | AA sharpness. Only used when the player's Sharpening setting does not apply; otherwise it is ignored with a log note. |
+| `TLG_VKB_AI_CONTROLLER_VERIFY` | value starting with `1` = on (default off) | debug | Works out the AI controller step on a copy, runs the engine's version, and compares the two. |
+| `TLG_VKB_AI_PREPARE_VERIFY` | value starting with `1` = on (default off) | debug | The engine runs the AI prepare step, and hooks compare our decisions on the same state. |
+| `TLG_VKB_ALL_STATE` | value starting with `1` = on (default off) | debug | Sends all draw state on every draw instead of only what changed. |
+| `TLG_VKB_ANIM_VERIFY` | text holding part names such as `prop`, `sort` (default none) | debug | Checks our animation player against the engine's in the same run. |
+| `TLG_VKB_ANIM_WAIT_TIMES` | value starting with `1` = on (default off) | debug | Logs the animation wait in parts plus job run times, as averages every 600 waits. |
+| `TLG_VKB_ASYNC_CENSUS` | value starting with `1` = on (default off) | debug | Logs async compute work next to graphics work, in recording order. |
+| `TLG_VKB_ASYNC_CENSUS_FROM` | frame number (default 1600) | debug | The frame from which the async census logs 3 frames to log/vkb_async_census.txt. |
+| `TLG_VKB_BARRIER_BY_SHADER` | value starting with `1` = on (default off) | debug | Per compute shader: commands checked, barriers made, and the first cause. |
+| `TLG_VKB_BASE_VERTEX` | `0` = old way (default on) | debug | Handles vertex offsets the way the engine's shader expects. With 0, Vulkan always adds them. |
+| `TLG_VKB_BATCH_MAX` | number of draws (default 128; `0` = cut only at the pass end) | test | Ends a draw batch after this many draws, so recording starts sooner. |
+| `TLG_VKB_BIND_CENSUS` | value starting with `1` = on (default off) | debug | Counts buffer binds by kind: device copy or in place. |
+| `TLG_VKB_BR_VERIFY` | text containing `b3` = on (default off) | debug | Checks our begin-recording bounding box dispatch list against the engine's. |
+| `TLG_VKB_CAMERA_VERIFY` | comma list of `manager`, `after`, `physics`, `bridge`, `sensors`, or `all` (default off) | debug | Compares our camera tasks with the engine's. |
+| `TLG_VKB_CAS` | `0` = off (default on) | test | CAS sharpening on the finished picture, from the menu's Sharpening rows. With 0 there is no CAS and the rows are greyed. |
+| `TLG_VKB_CB_AT_DRAW` | value starting with `1` = on (default off) | test | Copies in-place constant buffers at the engine's draw call. Also turns off resolving on the recording thread. |
+| `TLG_VKB_CB_CENSUS` | value starting with `1` = on (default off) | debug | Counts constant buffer copies whose bytes repeat within one submission. |
+| `TLG_VKB_COMPUTE_DELAY_US` | microseconds (default 0) | test | Busy-waits before a compute submit's records run, to test whether they hold up the frame. |
+| `TLG_VKB_CONTRACT` | value starting with `1` = on (default off) | test | Lets the driver fuse multiply-add in pixel and compute shaders. Changes the shader store's translator settings. |
+| `TLG_VKB_CONTRACT_CENSUS` | value starting with `1` = on (default off) | debug | Counts how the engine uses the graphics API and checks GPU-written buffers by hash. Shown in the objects report as contract_census. |
+| `TLG_VKB_COUNTER_VALUE_STREAM` | `0` = old way (default on) | debug | Writes a counter's value in the frame's command stream instead of from the CPU at record time. |
+| `TLG_VKB_CUBE_AS_ARRAY` | `0` = old cube view (default on) | debug | Shaders see cube images as 2D arrays. |
+| `TLG_VKB_DEAD_VIEW_CHECK` | value starting with `1` = on (default off) | debug | Race hunt: logs views destroyed soon after they were bound, with instance group traces. |
+| `TLG_VKB_DEAD_VIEW_GUARD` | `0` = off (default on) | debug | A bound view that is dead, or points at a dead or odd buffer, is dropped and logged instead of crashing the GPU. |
+| `TLG_VKB_DELETE_NOW` | value starting with `1` = on (default off) | debug | Deletes engine objects at the call instead of in stream order on the recording thread. |
+| `TLG_VKB_DEPTH_CENSUS` | value starting with `1` = on (default off) | debug | In the shadow cascade passes: counts repeated objects, draws, copies and timing. |
+| `TLG_VKB_DESTROY_DELAY` | graphics submits `3`-`600` (default 3) | debug | How long our objects stay alive after the engine deletes them. |
+| `TLG_VKB_DEV_LOG` | value starting with `1` = on (default off) | debug | Writes the developer dumps at info level. |
+| `TLG_VKB_DLAA_FALLBACK` | `0` = old way (default on) | test | DLAA that cannot run hands over to FSR 4 or FSR 3.1. With 0, it is FSR 3.1 without DLSS and no AA if DLSS fails. |
+| `TLG_VKB_DRAW_CENSUS` | value starting with `1` = on (default off) | debug | From submit `TLG_VKB_IMAGE_DUMP_AT`, for about 8 submissions, writes one line per draw to log/vkb_draw_dump.txt. |
+| `TLG_VKB_DRAW_CENSUS_TRIGGER` | file path (default unset) | debug | When this file appears, the draw census runs again (its first line is the label) and the file is deleted. |
+| `TLG_VKB_DRAW_DUMP` | hex shader hash (default off) | debug | The 100th, 400th and 1000th draw of that shader write what it samples to log/vkb_draw_dump.txt. |
+| `TLG_VKB_DRAW_DUMP_EVERY` | number (default 0 = off) | debug | Also dumps every n-th use of the `TLG_VKB_DRAW_DUMP` shader. |
+| `TLG_VKB_DUMP_MIPS` | value starting with `1` = on (default off) | debug | Image dumps also write the view's smaller mip levels. |
+| `TLG_VKB_DUMP_SPV` | comma list of hex shader hashes (default none) | debug | Writes those shaders' compiled files to log/vkb_spv/. |
+| `TLG_VKB_EARLY_COMPUTE_FENCE` | value starting with `1` = on (default off) | test | Kill experiment: runs a compute submit's records at once without waiting for the GPU. |
+| `TLG_VKB_EVENT_VERIFY` | value starting with `1` = on (default off) | debug | Checks our three event tasks against the engine's. |
+| `TLG_VKB_FAST_KEY` | `0` = full key (default on) | test | Uses a cheaper key to pick the pipeline variant. |
+| `TLG_VKB_FAST_ROW` | `0` = off (default on) | test | Builds draw data rows from per-thread tables by engine object id. |
+| `TLG_VKB_FAST_ROW_VERIFY` | value starting with `1` = on (default off) | debug | Builds both rows, draws the old one, and counts differences. |
+| `TLG_VKB_FG` | `dlss`, `fsr`, anything else = off (default unset = follows the in-game row) | test | Fixes frame generation for the session and greys the in-game row. The benchmark sets it to 0. |
+| `TLG_VKB_FG_LIVE` | `0` = old rule (default on) | test | Read by the launcher and the engine. The in-game Frame generation row switches live. With 0, the launcher passes `TLG_VKB_FG` instead. |
+| `TLG_VKB_FILL_READERS` | value starting with `1` = on (default off) | debug | Writes log/vkb_fill_readers.txt: in-place fill targets and who reads them. |
+| `TLG_VKB_FLAT_CENSUS` | value starting with `1` = on (default off) | debug | Logs what compiled shaders read from flat user data. |
+| `TLG_VKB_FRAME_VERIFY` | text containing `jobs` = on (default off) | debug | Runs the engine's frame job calls and compares their results with ours. |
+| `TLG_VKB_FSR4` | `0` = off (default on) | test | FSR 4 anti-aliasing. With 0, fsr4 runs as FSR 3.1, auto picks DLAA, and the FSR 4 device features are not asked for. |
+| `TLG_VKB_FULL_BARRIERS` | value starting with `1` = on (default off) | debug | Every barrier waits for all earlier GPU work. |
+| `TLG_VKB_FULL_COMPUTE_KEY` | value starting with `1` = on (default off) | debug | Kill experiment: the compute shader key includes every descriptor word read. |
+| `TLG_VKB_GAME_FIX_CAPS` | `0` = old way (default on) | test | The game-fix 30 FPS caps (slow motion and others) beat a fixed frame limit, and the slow-motion cap keeps the game step. With 0, the fixed limit wins. |
+| `TLG_VKB_GD_CENSUS` | value starting with `1` = on (default off) | debug | Per-draw research census for GPU-driven drawing. |
+| `TLG_VKB_HAZARD_LOG` | value starting with `1` = on (default off) | debug | Logs why barriers 150,000 to 150,400 were made, to log/vkb_hazards.txt. |
+| `TLG_VKB_HDR_TEST` | `1`/`true` = on (default off) | test | Offers HDR10 to the game when the screen has no HDR10 mode; the screen stays SDR. Also needs HDR to be allowed. |
+| `TLG_VKB_HOIST_UPLOADS` | value starting with `1` = on (default off) | test | Moves CPU data copies earlier when the command buffer has not touched the target yet. |
+| `TLG_VKB_ID_CENSUS` | value starting with `1` = on (default off) | debug | Checks whether engine object ids are dense. |
+| `TLG_VKB_IMAGE_DUMP_AT` | graphics submit number (default 2600) | debug | Start point for the image dumps and the draw census. |
+| `TLG_VKB_IMAGE_DUMP_CS` | hex compute shader hash (default off) | debug | Dumps the images of the n-th dispatch of that shader, counted from `TLG_VKB_IMAGE_DUMP_AT`. |
+| `TLG_VKB_IMAGE_DUMP_NTH` | number (default 0) | debug | Which match the image dump takes. |
+| `TLG_VKB_IMAGE_DUMP_PS` | hex pixel shader hash (default off) | debug | Dumps the images of the n-th draw with that shader. |
+| `TLG_VKB_JOB_POOL` | `0` = off (default on) | test | Reuses job memory by size. |
+| `TLG_VKB_KEY_CHECK` | value starting with `1` = on (default off) | debug | Builds both the fast and the full variant key and counts differences (should be 0). |
+| `TLG_VKB_LAG` | value starting with `1` = on (default off) | test | Kill experiment: a submit waits only for the previous graphics frame, and fences run a frame early. |
+| `TLG_VKB_LANTERN_CENSUS` | value starting with `1` = on (default off) | debug | Counts the binds of the four lantern particle shaders. |
+| `TLG_VKB_LANTERN_WAITS` | `0` = off (default on) | test | Skips write-after-write waits between the four lantern particle shaders. |
+| `TLG_VKB_LAP_FENCE` | number of submits (default 0 = off) | test | The engine thread waits until the GPU has finished the graphics submit that many submits back, so a frame cannot draw with the next frame's constants. |
+| `TLG_VKB_LATE_IMAGES` | value starting with `1` = on (default off) | test | A draw keeps only the engine view ids of its images; our views are found later on the recording thread. Ignored when draw dumps or the draw census are on. |
+| `TLG_VKB_LEAF_AO` | any value (default unset) | player | Read but has no effect in this build: logs a warning to use `TLG_LEAF_AO` or the Extras setting Realistic tree shade. |
+| `TLG_VKB_LEAN_TIMES` | value starting with `1` = on (default off) | debug | Times the batched (lean) draw path. |
+| `TLG_VKB_MATERIAL_VERIFY` | value starting with `1` = on (default off) | debug | Runs our material scroll math on a copy, runs the engine's version for real, and compares the fields. |
+| `TLG_VKB_MEMO` | `0` = off (default on) | test | Each thread remembers its last lookups (buffer windows, views, samplers) so repeated draws skip them. |
+| `TLG_VKB_NO_ASYNC_DISPATCH` | value starting with `1` = on (default off) | test | Kill experiment: skips all async compute dispatches. The picture is wrong. |
+| `TLG_VKB_NO_DISPATCH` | value starting with `1` = on (default off) | test | Kill experiment: does everything for a compute dispatch except the dispatch itself. |
+| `TLG_VKB_NO_DISPATCH_BARRIER` | value starting with `1` = on (default off) | test | Kill experiment: no barriers before compute dispatches. |
+| `TLG_VKB_NO_DRAW` | value starting with `1` = on (default off) | test | Kill experiment: does everything for a draw except the draw itself. |
+| `TLG_VKB_NO_DRAW_BARRIER` | value starting with `1` = on (default off) | test | Kill experiment: no barriers before draws. |
+| `TLG_VKB_NO_DRAW_RECORD` | value starting with `1` = on (default off) | test | Kill experiment: the draw's pipeline is found but nothing is recorded. |
+| `TLG_VKB_NO_DRAW_RECORD_AFTER` | graphics submit number (default 0 = off) | test | The same as `TLG_VKB_NO_DRAW_RECORD`, but only from that submit on, so the game can load first. |
+| `TLG_VKB_NO_PASS_BARRIER` | value starting with `1` = on (default off) | test | Kill experiment: no full barrier when a render pass changes. |
+| `TLG_VKB_NO_RECORD` | value starting with `1` = on (default off) | test | Kill experiment: compute shaders are only compiled, never recorded. |
+| `TLG_VKB_NO_STAMPS` | value starting with `1` = on (default off) | test | Kill experiment: no GPU timestamps. |
+| `TLG_VKB_O2_TWICE` | value starting with `1` = on (default off) | debug | Computes the fixed state and the variant key a second time and throws them away, to measure what they cost. |
+| `TLG_VKB_OVERLAP` | `0` = off (default on) | test | A submit does not wait for its GPU work; a completion thread runs its records in order. With 0, every submit waits and the recording thread is off too. |
+| `TLG_VKB_OVERLAP_CENSUS` | value starting with `1` = on (default off) | debug | Measures how much GPU work overlaps per batch. Run it with `TLG_VKB_RECORDERS=1`. |
+| `TLG_VKB_PAR_COPYBACK` | value starting with `1` = on (default off) | debug | With `TLG_VKB_PAR_INLINE=1`: copies the worker's saved context words back over the engine's context after the inline pass, to test whether the end state is the difference. |
+| `TLG_VKB_PAR_GBUFFER` | value starting with `1` = on, anything else = off (default: on when `TLG_VKB=1`) | debug | Draws the G-buffer passes on the parallel pass workers; `0` gives them back to the engine's own loop (issue 130 bisect). |
+| `TLG_VKB_PAR_GCHUNKS` | number of chunks (default 2; capped by the pass workers) | test | How many chunks a split G-buffer worker pass is cut into (equal shares of the primitives); also live via `/test_delay?gchunks=N`. |
+| `TLG_VKB_PAR_GSPLIT` | `0` = off (default on) | debug | Splits each G-buffer worker pass into chunks over both pass workers; `0` keeps the pass whole on one worker. Also live via `/test_delay?gsplit=0\|1`. |
+| `TLG_VKB_PAR_INLINE` | value starting with `1` = on (default off) | debug | Runs the parallel pass worker's code on the engine's own thread, without a placeholder, to test the worker's inputs without another thread. |
+| `TLG_VKB_PAR_MOVED` | value starting with `1` = on (default off) | debug | Census: before a worker pass, notes each batch's constant buffer and vertex buffer, to find what moves while the worker runs. |
+| `TLG_VKB_PAR_REAL_BUFFERS` | value starting with `1` = on (default off; only with `TLG_VKB_PAR_INLINE=1`) | debug | The worker's matrices and instance data go into the engine's real buffer objects, as on the serial path, instead of the worker's own copies. |
+| `TLG_VKB_PAR_REAL_RS` | value starting with `1` = on (default off; inline mode only) | debug | The worker writes its per-draw render-state buffers into the engine's real buffers instead of its own staging copies. |
+| `TLG_VKB_PAR_SYNC` | value starting with `1` = on (default off) | debug | The engine's thread waits until each worker pass is done (no speed gain by design), to rule a timing race in or out. |
+| `TLG_VKB_PAR_WORKERS` | 1..4 (default 2) | test | Number of worker threads that draw the parallel scene passes (shadow cascades and G-buffer). |
+| `TLG_VKB_PAR_ZPASS` | value starting with `1` = on, anything else = off (default: on when `TLG_VKB=1`) | debug | Draws the shadow cascade passes (Z views 1 and 2) on the parallel pass workers; `0` gives them back to the engine's own loop. |
+| `TLG_VKB_PASS_DUMP` | value starting with `1` = on (default off) | debug | Writes the GPU pass timings of about one frame (after 9,000 timed submissions) to a dump file; turns the detailed GPU timestamps on. |
+| `TLG_VKB_PASS_STATS` | value starting with `1` = on (default off) | debug | Collects GPU pipeline statistics per pass (query pools); turns the detailed GPU timestamps on. |
+| `TLG_VKB_PASS_TIMES` | value starting with `1` = on (default off) | debug | Times each engine pass function (Z, G-buffer, forward, decal) from entry to exit, with its draws and dispatches; shown under `pass_times` in `/stats`. |
+| `TLG_VKB_PE_VERIFY` | list of pass codes: `sv`, `vl`, `tc`, `pf`, `lv` (default empty = off) | debug | For each named post-effect compute pass, the engine's own code runs too and our result is compared with it. |
+| `TLG_VKB_PICTURE_SETTINGS` | letters of `f` (FSR 3.1 fallback), `s` (sharpening), `b` (scene bias), `a` (anisotropic filtering); `0` = none; empty or `1` = all (default `fsba`) | debug | Which picture settings the new engine applies; leave letters out to bisect a picture difference. |
 | `TLG_VKB_PIPELINE_REFUSAL_STOP` | `1` = on; unset/other = off | debug | New engine: a graphics pipeline the driver refuses stops the game again (the old behaviour, exit code 23) instead of skipping its draws. Read once, at the first refusal. A lost device or no memory always stops (exit codes 25, 24). |
+| `TLG_VKB_PIPELINE_WARM` | `0` = off (default on) | debug | After the shader pre-build, a background thread builds each listed pipeline once so the driver has it cached when the game needs it ("Building shaders NN%"). |
+| `TLG_VKB_PIPELINE_WARM_RECORD` | `0` = off (default on; needs the shader list's record-mode stages) | debug | The pipeline warm-up also builds the record-mode twins (the pipelines a pass's indexed draws use); `0` = plain pipelines only. |
+| `TLG_VKB_PROBE_VERIFY` | value starting with `1` = on (default off) | debug | Our probe/cell layout is worked out without writing, the engine runs the tick, and the next tick compares the cells' segments. |
+| `TLG_VKB_QUERY_CARRY` | value starting with `1` = on (default off) | debug | Old fix B for late readback query groups: carries them over a cycle, instead of the default lock-list fix (issue 1). |
+| `TLG_VKB_R7_CENSUS` | value starting with `1` = on (default off) | debug | Census of buffer bindings as resolved against the engine object they came from, plus a prediction check of cascade draws (note 56). |
+| `TLG_VKB_R7_CHECK` | value starting with `1` = on (default off) | debug | Checks each cached buffer window against a fresh lookup of the same range and counts differences. |
+| `TLG_VKB_R7_VERIFY` | value starting with `1` = on (default off) | debug | On each hit of the record-mode pipeline cache, also runs the slow path and counts disagreements. |
+| `TLG_VKB_READS_OUT_OF_BRANCH` | `0` = off (default on) | debug | Shader translation moves texture reads with automatic level choice out of per-pixel branches (issue 75); `0` = the old translation. |
+| `TLG_VKB_RECORD` | `0` = off (default on) | debug | Record mode for the shadow cascade passes: their draws are recorded and batched per pass; `0` also turns off the shader list's record-mode stages. |
+| `TLG_VKB_RECORDER` | `0` = off (default on; `TLG_VKB_OVERLAP=0` also turns it off) | debug | Records the Vulkan commands on our own recording thread; `0` runs every job at once on the calling thread. |
+| `TLG_VKB_RECORDERS` | 1..4 (default 2) | test | Number of recording threads; the recorder thread becomes the resolver and hands whole submissions to them in turn. `1` = single recorder. |
+| `TLG_VKB_RECORDER_SPIN_NS` | nanoseconds, 0 = off (default 0) | test | Adds that much busy time per draw job on the recording thread, to see if it is on the frame's critical path. |
+| `TLG_VKB_RECORD_ALL` | `0` = off (default on) | debug | Record mode and draw batches for every pass, not only the shadow cascades (issue 130 bisect). |
+| `TLG_VKB_RECORD_BATCH` | `0` = off (default on) | debug | Joins the record-mode indexed draws of a pass into one batched draw job; `0` sends each draw alone. |
 | `TLG_VKB_REFUSE_PIPELINE` | comma list of hex shader program hashes (default unset = off) | test | New engine: a graphics pipeline with a vertex or pixel shader on the list is treated as refused by the driver, to prove the refusal path: one error line per pipeline, the pipeline is not retried, its draws are skipped and counted (`/stats` new engine `skipped.not_compiled`). Read once at start. |
 | `TLG_VKB_REFUSE_PIPELINE_AT` | `set_layout`, `layout` or `pipeline` (default `pipeline`) | test | The build step at which `TLG_VKB_REFUSE_PIPELINE` forces the refusal: descriptor set layout, pipeline layout or the pipeline itself. Read once. |
+| `TLG_VKB_RESOLVER_SPIN` | pause iterations, 0 = off (default 2000) | test | How long the resolver spins on its queue before sleeping, saving the render thread a wake-up call. |
+| `TLG_VKB_ROW_BY_POINTER` | value starting with `1` = on (default off) | test | Finds buffer views, images and index buffers by their pointer and generation instead of reading the engine objects (no FPS gain measured). |
+| `TLG_VKB_RS_DUMP` | text containing `s8` = on (default off) | debug | Dumps the cascade shadow constants' inputs and the engine's block for a few frames to `user/log/s8_dump.bin`. |
+| `TLG_VKB_RS_VERIFY` | list of step codes: `s3`, `s4`, `s8`, `s12`, `s17` (default empty = off) | debug | For each named render-scene step, the engine's code runs too and our result is compared with it. |
+| `TLG_VKB_SCHEDULER_WAKE` | `0` = off (default on) | debug | A backend wait that holds a game worker also signals the game's job scheduler so the worker pool stays awake (issue 78); `0` = the old wait. |
+| `TLG_VKB_SHADER_CENSUS` | value starting with `1` = on (default off) | debug | Census of the input types each shader uses (costs a lock and a map lookup twice per draw). |
+| `TLG_VKB_SHADER_LIST` | file path; `0` = no list (default `shader-list/shaders.tlgsl` next to the executable or one folder up) | test | Which shader list the new engine's shader pre-build and pipeline warm-up use. |
+| `TLG_VKB_SHADER_LIST_RECORD` | `0` = off (default on; also off with `TLG_VKB_RECORD=0`) | debug | Uses the shader list's record-mode stages (needed for the record-mode pipeline warm-up). |
+| `TLG_VKB_SHADER_MEMO` | `0`/`off`, `1`/`on`, `check` (default on; other values = off with a warning) | debug | Keeps every translated shader stage in memory for the session; `check` translates anyway and counts stored stages that differ. |
+| `TLG_VKB_SHADER_PREBUILD` | `0`/`off`, `1`/`on`, `check` (default: follows the "Build shaders ahead" setting, on) | test | Keeps translated shader stages on disk and fills them with the background shader pre-build; `check` compares stored stages with fresh translations. |
+| `TLG_VKB_SHADER_PREBUILD_DELAY_MS` | milliseconds (default unset = no delay) | test | Holds the background shader pre-build back that long, to test the stage-load waits. |
+| `TLG_VKB_SHADER_PREBUILD_ENTRY_S` | seconds, 1..3600 (default 30) | test | A pre-build process stuck that long on one entry is restarted without it. |
+| `TLG_VKB_SHADER_PREBUILD_JOBS` | number of processes, 1..32 (default half the CPU threads, at most 8) | test | How many shader pre-build processes run in parallel. |
+| `TLG_VKB_SHADER_PREBUILD_PART_S` | seconds, 1..86400 (default 600) | test | A pre-build process running longer than this is stopped; its part goes on at the next start. |
+| `TLG_VKB_SHADER_PREBUILD_TEST_STOP` | `<recipe file>.vkr:crash\|hang` or `<entry>:crash\|hang` (default unset) | test | Makes a pre-build process crash or hang at that recipe or entry, to prove a failing build never stops the game. |
+| `TLG_VKB_SHADER_PREBUILD_WAIT_S` | seconds, 0..3600 (default 120) | test | Longest time a stage load (not the first of the session) waits for the background shader pre-build. |
+| `TLG_VKB_SHADER_RECIPES` | `0` = off (default on) | debug | Records shader recipes into `<serial>-vkb-recipes` and imports them for the pre-build; `0` = none recorded or imported. |
+| `TLG_VKB_SHADOW_RESAMPLE` | value starting with `1` = on (default off) | test | Uses the shader path for the shadow proxy shrink and copy-up even where the depth format can be blitted. |
+| `TLG_VKB_SHADOW_SCALE` | `0` = off (default on) | debug | Lets the shadow scale setting draw shadow maps into larger proxy maps; `0` = no proxies, the setting is ignored. |
+| `TLG_VKB_SIDE_CENSUS` | value starting with `1` = on (default off) | debug | Counts which context and argument words the engine's still-running PS4 functions (clears, copies, transitions) change (note 76). |
+| `TLG_VKB_SMAA` | `0` = off (default on) | debug | The new engine draws the menu's SMAA 1x filter; `0` = no SMAA and the menu row is greyed. |
+| `TLG_VKB_SMAA_ROW_OFF` | `0` = off (default on) | debug | With the anti-aliasing row on Off, the game's own SMAA is cleared too; `0` = the old rule (cleared only while our AA runs). |
+| `TLG_VKB_SPIN_NS` | nanoseconds, 0 = off (default 0) | test | Adds that much busy time per draw on the render thread, to measure how much of it is on the frame's critical path. |
+| `TLG_VKB_SPLICE_AHEAD` | `0` = off (default on) | debug | The resolver does not wait at a worker pass that is still being made; `0` = it waits at each placeholder. Also live via `/test_delay?ahead=0\|1`. |
+| `TLG_VKB_SPLIT` | jobs per submission, 0 = off (default 512; only with the recorder on) | test | The recording thread submits after that many jobs so the GPU starts on the frame early. |
+| `TLG_VKB_STAGE_CENSUS` | value starting with `1` = on (default off) | debug | Counts how often a shader stage resolves to exactly the same bindings as at the previous draw (note 52). |
+| `TLG_VKB_STALE_INSTANCES` | value starting with `1` = on (default off) | test | Brings back the old bug where a draw kept the instance count the decal loop left (A/B only). |
+| `TLG_VKB_STAMPS` | value starting with `1` = on (default off) | debug | Turns on the detailed GPU timestamps (per kind, pass and dispatch) for the whole run; costs about 0.9 ms of GPU time a frame. |
+| `TLG_VKB_STREAM_SWEEP` | value starting with `1` = on (default off with the new engine) | debug | Brings back the sweep of the game's command list for sync packets under the new engine (the behaviour before 2026-11-19). |
+| `TLG_VKB_TAA` | `0` = off (default on) | debug | The new engine's TAA (the normal renderer's TAA shader at native size); `0` = TAA falls back to FSR 3.1 with a fault line. |
+| `TLG_VKB_TARGETS_FIXED` | value starting with `1` = on (default off) | test | Colour render targets are made without the mutable-format flags so the driver can compress them (wrong picture where a target is read in another format). |
+| `TLG_VKB_TARGET_CENSUS` | value starting with `1` = on (default off) | debug | At each pipeline variant compile, compares each bound target's engine description with the PS4 register block (note 77). |
+| `TLG_VKB_TARGET_CHECK` | value starting with `1` = on (default off) | debug | Builds both target descriptions at every variant compile, counts differences and lists the first ones. |
+| `TLG_VKB_TARGET_MEMO` | `0` = off (default on) | debug | Each thread reuses the render target attachments of its last draw while the target set is unchanged (issue 82). |
+| `TLG_VKB_TASK_READY_CENSUS` | value starting with `1` = on (default off) | debug | Times when the AnimationTick task is enqueued against its start and against the readback wait, with call chains. |
+| `TLG_VKB_TASK_RUN_CENSUS` | value starting with `1` = on (default off) | debug | Notes each task the game's scheduler runs, by name and run function. |
+| `TLG_VKB_TEST_DOUBLE_LOOKUP` | value starting with `1` = on (default off) | test | Runs every buffer lookup twice, to measure what the address lookups cost (picture stays right). |
+| `TLG_VKB_TEST_DROP_INLINE` | value starting with `1` = on (default off) | test | Drops the decal loop's inlined draw again (A/B only). |
+| `TLG_VKB_TEST_EQ_BIAS` | float, 0 = off (default 0) | test | Applies that depth bias to draws with colour targets that depth-test without writing depth. |
+| `TLG_VKB_TEST_LEAN_FREE` | value starting with `1` = on (default off) | test | Kill experiment (wrong picture): each draw reuses the previous draw's row and index buffer, no lookups. |
+| `TLG_VKB_TEST_NARROW_DST` | value starting with `1` = on (default off) | test | Barriers wait only in the stages of the conflicting command; not correct, for measuring only. |
+| `TLG_VKB_TEST_NODEPTH_PS` | pixel shader hash in hex, 0 = off (default 0) | test | Turns the depth test off for draws of that pixel shader. |
+| `TLG_VKB_TEST_NO_CAPTURE` | value starting with `1` = on (default off) | test | Kill experiment (nothing is drawn): every draw returns before our capture, giving the FPS ceiling of the engine alone. Also live via `/test_delay?no_capture=1`. |
+| `TLG_VKB_TEST_NO_DRAW_COMMANDS` | value starting with `1` = on (default off) | test | Kill experiment (nothing is drawn): draw jobs resolve but record no commands. |
+| `TLG_VKB_TEST_PS_PROBE` | pixel shader hash in hex, 0 = off (default 0) | test | For that pixel shader, render target 3 gets the first texture sample's coordinates and a barycentric weight, for a G-buffer dump. |
+| `TLG_VKB_TEST_RAW_ONLY` | value starting with `1` = on (default off) | test | Kill experiment (nothing is drawn): each draw does only the CPU part of a raw capture, then is dropped. |
+| `TLG_VKB_TEST_SHADOW_BIAS` | `<constant>,<slope>` floats (default off) | test | Applies that depth bias to every draw into a pass without colour targets. |
+| `TLG_VKB_TEST_SKIP_ASYNC_HASHES` | comma list of shader hashes in hex (default empty) | test | Skips the async compute dispatches of those shaders (wrong picture). |
+| `TLG_VKB_TEST_SKIP_CS_WAW` | value starting with `1` = on (default off) | test | Skips the barrier between compute buffer write-after-write pairs, for measuring only. Also live via `/test_delay?no_cs_waw=1`. |
+| `TLG_VKB_TEST_SKIP_DRAW_PS` | comma list of pixel shader hashes in hex (default empty) | test | Skips draws of those pixel shaders (visual bisect; wrong picture). |
+| `TLG_VKB_TEST_SKIP_HASHES` | comma list of shader hashes in hex (default empty) | test | Skips the device-context compute dispatches of those shaders (wrong picture). |
+| `TLG_VKB_TEST_STATE_ONCE` | value starting with `1` = on (default off) | test | Kill experiment (wrong picture): dynamic state is sent once per command buffer instead of every draw. |
+| `TLG_VKB_TEST_ZPASS` | `skip` or `nodraw` (default off) | test | `skip` drops the shadow cascade passes whole; `nodraw` runs the engine's loop but drops our per-draw work (A/B only). |
+| `TLG_VKB_TIMES` | value starting with `1` = on (default off) | debug | Turns on the per-draw and per-dispatch capture timers (they cost about 0.2 us per draw). |
+| `TLG_VKB_TRANSLATE_FAST` | `0` = off (default on) | debug | Faster shader translation that gives the same output word for word; `0` = the slower path. |
+| `TLG_VKB_TRANSLATE_REUSE` | `0` = off (default on) | debug | Reuses a shader translation from this session when the code and its settings match. |
+| `TLG_VKB_UPSCALE` | `0` = off (default on) | debug | The new engine renders at the Quality row's size and upscales (DLSS / FSR); `0` = renders at output size and the menu rows are greyed. Read by the game and the launcher. |
+| `TLG_VKB_WAITRENDER_CENSUS` | value starting with `1` = on (default off) | debug | Counts the call chains of every RenderDev::WaitRender call and how many found the render busy. |
+| `TLG_VKB_WIDE_CULL` | `0` = off (default on) | debug | Runs the game's 1x1x1 cull compute loop as a wide grid of groups; `0` = the game's loop as it is. |
+| `TLG_VKB_WORK_CENSUS` | value starting with `1` = on (default off) | debug | Counts every engine work call the hooks see (fills, copies, clears, draws, dispatches) by kind, call site and bytes. |
+| `TLG_VKB_XESS` | `0` = off (default on; Windows) | debug | The new engine runs XeSS native AA when chosen; `0` = FSR 3.1 with a notice. |
+| `TLG_VKB_ZPASS_CENSUS` | value starting with `1` = on (default off) | debug | Read-only scan of each Z pass before it runs: batch shapes, reasons the generator would give up, the engine loop's draws and time (note 107). |
 | `TLG_VK_FAULT` | first char `1` = on; else off | debug | Enables VK_EXT_device_fault to report which GPU draw faulted on a device lost; launcher Advanced logging / Debug > Flags sets 1. |
 | `TLG_WARN_META_TEXTURE` | any value = on (even `0`); unset = off | debug | Logs a warning when a shader samples a texture address that is GPU metadata (costs a hash lookup per texture per draw). |
 | `TLG_WAVE64_STAGES` | `1` = on; unset/other = off | player | Requests 64-wide subgroups only for stages the driver lists as supporting it (fixes a validation error on RDNA2/3, PR #173); launcher Debug > Flags sets 1. |
+| `TLG_WET_GEN` | `0` = off, other values = on (default on with the new engine or our pass loops) | debug | Our own loop for the wet pass replaces the engine's; `0` gives it back. |
+| `TLG_WORLD_OFF` | comma list of parts, e.g. `manager`, `after`, `physics`, `bridge`, `sensors` (default empty) | debug | Gives the named game-world per-frame tasks back to the engine instead of our code. |
 | `TLG_XESS` | `0` = off; unset/other = on (needs libxess.dll, Windows) | debug | 0 never loads XeSS, so it is reported unavailable. |
+| `TLG_X_CTX_CENSUS` | value starting with `1` = on (default off) | debug | Experiment: arms write watches on the engine's draw context fields in rounds and writes the writing instructions to `user/log/ctx_writers.json`. |
+| `TLG_X_NO_RECORD` | value starting with `1` = on (default off) | test | Experiment: every draw is taken over and dropped (no record, no PS4 packet), to measure the translation cost. |
+| `TLG_ZPASS_GEN` | `0` = off, other values = on (default on) | debug | Our generator draws the Z passes instead of the engine's depth loop; a pass it declines runs the engine's loop. |
+| `TLG_ZPASS_GEN_VIEWS` | list of view types, `,` or `+` separated (default `0,1,2,5,6,7`; `1,2` under the new engine with the engine's pass loops) | debug | Which Z pass view types the Z pass generator handles. |
 
 ## Launcher, build and packaging
 
@@ -344,6 +855,7 @@ Read by the launcher, build.sh and the packaging and test scripts, not by the ga
 | Switch | Values (default) | Kind | What it does |
 |---|---|---|---|
 | `TLG_BUNDLED_VK_DRIVER_FILES` | colon-separated ICD json paths (default unset) | build | Becomes VK_DRIVER_FILES (after a found host NVIDIA ICD) unless VK_DRIVER_FILES/VK_ICD_FILENAMES are set; set by the packaged Linux launch. |
+| `TLG_CARD` | DRM card name such as `card1` (default: the first card with amdgpu GTT counters) | test | Which card the memory sampler `tools/vkb-sweep/memsample.sh` reads. |
 | `TLG_DATA_DIR` | path (default $XDG_DATA_HOME/tlg or ~/.local/share/tlg) | player | AppImage data folder; tlg_vulkan.py keeps its NVIDIA ICD symlink cache there. |
 | `TLG_DERIVED` | comma-separated variable names (written by the launcher, currently TLG_RENDER_RESOLUTION) | player | Internal: on "Apply and restart" these variables are removed so the launcher derives them again. |
 | `TLG_FPS` | 30 \| 60 \| unlocked (launcher's frame_rate, default 30) | test | Launcher: frame-rate mode of the launch; wins over the launcher setting. Picks the engine frame-rate patches. |
@@ -360,6 +872,7 @@ Read by the launcher, build.sh and the packaging and test scripts, not by the ga
 | `TLG_NVIDIA_LIB_DIR` | path (default unset) | player | Extra folder searched first for the host NVIDIA Vulkan driver library by the Linux package. |
 | `TLG_PACKAGE_NAME` | name (default $PORT_SLUG-linux-x86_64 / $PORT_SLUG-windows-x86_64) | build | Name of the package folder and archive made by packaging/*/package.sh. |
 | `TLG_PGO` | generate \| merge \| use \| off (default: use when pgo/tlggpu.profdata exists) | build | build.sh: profile-guided build of the GPU library (instrumented build, merge profiles, or use them). |
+| `TLG_PROC` | process name (default `tlg-probe`) | test | Name of the game process `tools/vkb-sweep/memsample.sh` samples for its once-a-second memory log. |
 | `TLG_REQUIRE_DLSS` | any non-empty value (default unset) | build | Packaging fails if the DLSS bridge/runtime is missing from out/ (used by CI). |
 | `TLG_RESOLUTION` | WxH (launcher's resolution, default 1920x1080) | test | Launcher: render and output size of the launch; wins over the launcher setting. Picks the resolution patch. |
 | `TLG_SKIP_LOGOS` | exactly `1` = on (default off) | test | Patches the eboot to skip the start logos, like --skip-logos/skip_logos; set by benchmark, scene_check and grip-replay. |
@@ -368,8 +881,11 @@ Read by the launcher, build.sh and the packaging and test scripts, not by the ga
 | `TLG_SPEC_NAME` | name (required) | build | Name of the frozen launcher executable. |
 | `TLG_SPEC_ROOT` | path to port/ (required) | build | Root folder PyInstaller freezes the launcher from. |
 | `TLG_SPEC_TK` | file name (required) | build | Launcher script under launcher/ that PyInstaller freezes. |
+| `TLG_SYMBOLIZER` | path to llvm-symbolizer (default: the MSYS2 llvm-symbolizer.exe) | debug | Symbolizer the dev MCP tool `tools/dev/shadps4_mcp.py` uses to turn port addresses into function names. |
 | `TLG_TAIL_CLIMB_FIX` | 1/true/yes/on, any case (default off in code; launcher sets 1) | player | Applies the tail_climb_fix eboot patches (DeformableBridge SolveMove, PR #171) against stutter and sliding on Trico's tail. Debug > Flags, ticked. |
 | `TLG_TEST_NO_GPU` | any non-empty value (default unset) | build | `build.sh --test` skips CMake tests that need a GPU (ctest -LE gpu), for CI. |
 | `TLG_TEXPACK_KIT_URL` | URL or local folder (default github.com/tabnul/ps4-texturepack-generator/releases/download/kit-v1) | test | Where the texture-pack builder downloads its kit from. |
 | `TLG_USER_DIR` | path (default: pointer file, else <port>/user) | player | Data folder for saves, tlg.ini, mods and caches; wins over the pointer file; tests set it. |
+| `TLG_VKB_UI_CANVAS` | `0` = off (default on; new engine only) | debug | The launcher lays the interface out on a canvas of the frame's shape for frames taller than 16:9; `0` = the 1920x1080 interface stretched. |
+| `TLG_VKB_UI_HINT_EDGE` | `0` = off (default on; new engine only) | debug | The launcher anchors hint boxes to the right edge on frames wider than 16:9; `0` = where a 1920-wide layout puts them. |
 | `TLG_VULKANINFO` | program (default `vulkaninfo`) | debug | vulkaninfo program used for VRAM heaps, the report page and --vulkan-info. |
