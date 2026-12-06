@@ -1671,6 +1671,334 @@ static void install_physics_carry(Segment *segments, uint64_t count) {
     install_physics_exact(segments, count);
 }
 
+/* PC Settings door: a "PC Settings" row in the game's own Options list (title screen and pause
+ * menu) that opens the settings overlay. The row is a part of the game's menu manager
+ * (OptionMenu_ITEM_PC2 title, _PC pause, _PC3 pause without Treasure: entries added to
+ * gamemenusetting.lua by tlg_lua.cpp, the unused Exit Game model); its text is drawn by the overlay.
+ * Five hooks in the game's menu code (update 1.03 offsets, each checked; the fifth, "cursor", below):
+ * - list: after the Options update picked its item list ([rbp-8C0h], count [rbp-8C4h]), it gets a
+ *   copy with the PC row before Back, once the manager has made the row's part;
+ * - helper: the list helper's start (its items in rsi): whether a list with the row is on screen;
+ * - choice: the helper's chosen item (eax) before the item's callback: the PC row hides the list
+ *   (as the game's pages do) and opens the overlay instead;
+ * - request: the part request function (manager rdi, part rsi, request r12d): drops the cursor's
+ *   show while the overlay is open over the list, shows the list again after it closes, and drops
+ *   "reqCancel" for the PC row (its part never reports the cancel done: leaving the list would wait
+ *   forever); from that cancel on the list is the game's own until its title shows again.
+ * TLG_PC_DOOR=0 turns it off. */
+extern void tlg_door_open(int title);                  /* tlg_overlay.cpp */
+
+enum { DOOR_LIST, DOOR_HELPER, DOOR_CHOICE, DOOR_REQUEST, DOOR_CURSOR };
+enum { DS_PC_TITLE, DS_PC_PAUSE, DS_PC_PAUSE3, DS_TITLE, DS_TITLE2, DS_CURSOR, DS_CANCEL, DS_COUNT };
+static const uint64_t door_list_site = 0x92756c, door_helper_site = 0x93e621, door_choice_site = 0x93e8ef,
+                      door_choice_done = 0x93e94b, door_send_request = 0x93dc50, door_req_site = 0x93dc61,
+                      door_req_epilogue = 0x93ddbb, door_sym_hash = 0xe45080, door_sym_intern = 0xe45240,
+                      door_req_show = 0x588742c, door_req_hide = 0x588743c, door_req_select = 0x5887440,
+                      door_title_list = 0x5887460, door_pause_list = 0x5887480, door_pause_list_t = 0x58874a0;
+typedef ABI uint64_t (*DoorHash)(const char *);
+typedef ABI uint32_t (*DoorIntern)(const char *, uint64_t, uint64_t, uint64_t);
+typedef ABI void (*DoorSend)(uint64_t, uint64_t, uint64_t);
+
+static uintptr_t door_tail[5];                /* each stub's replay of the moved instruction */
+static uint32_t door_syms[DS_COUNT];
+static int door_syms_ready;
+static uint32_t door_copy[3][16];              /* the lists with the row: title, pause+Treasure, pause */
+static uint32_t door_items[16], door_count;    /* the list shown last */
+static uint32_t door_title_count;               /* entries in door_copy[0] */
+static uint64_t door_title_mgr;                 /* the manager of the title screen's Options list */
+static int door_title, door_extending, door_leaving;
+static uint32_t door_hide_pc;
+static float door_row;                          /* the row's place in 1080p pixels (y of its middle) */
+static uint64_t door_last_pick, door_cursor_seen, door_list_seen;
+static int door_from_list, door_show_pending;   /* atomics: the overlay thread closes */
+static _Thread_local int door_own;              /* our own requests pass unfiltered */
+
+static uint32_t door_global(uint64_t offset) { return *(volatile uint32_t *)(image + offset); }
+static uint32_t door_intern(const char *name) {
+    const uint64_t hash = ((DoorHash)(image + door_sym_hash))(name);
+    return ((DoorIntern)(image + door_sym_intern))(name, hash & 0xffffffffu, strlen(name), 0);
+}
+static void door_symbols(void) {
+    if (door_syms_ready) return;
+    static const char *const names[DS_COUNT] = {"OptionMenu_ITEM_PC2", "OptionMenu_ITEM_PC", "OptionMenu_ITEM_PC3",
+        "OptionMenu_TITLE", "OptionMenu_TITLE2", "OptionMenu_ITEM_CURSOR", "reqCancel"};
+    for (int i = 0; i < DS_COUNT; i++) door_syms[i] = door_intern(names[i]);
+    door_syms_ready = 1;
+}
+static int door_is_pc(uint32_t sym) {
+    return sym && (sym == door_syms[DS_PC_TITLE] || sym == door_syms[DS_PC_PAUSE] || sym == door_syms[DS_PC_PAUSE3]);
+}
+static void door_send(uint64_t mgr, uint32_t part, uint32_t request) {
+    if (!mgr || !part || !request) return;
+    door_own = 1;
+    ((DoorSend)(image + door_send_request))(mgr, part, request);
+    door_own = 0;
+}
+/* The manager's part table: [mgr+148h], [mgr+150h] entries of 48 bytes, the part at +8, its key at +28h. */
+static int door_has_part(uint64_t mgr, uint32_t key) {
+    if (!mgr || !key) return 0;
+    const uint64_t parts = *(uint64_t *)(uintptr_t)(mgr + 0x148);
+    const uint32_t n = *(uint32_t *)(uintptr_t)(mgr + 0x150);
+    for (uint32_t i = 0; i < n && n < 4096; i++) {
+        const uint64_t part = *(uint64_t *)(uintptr_t)(parts + i * 48ull + 8);
+        if (part && *(uint32_t *)(uintptr_t)(part + 0x28) == key) return 1;
+    }
+    return 0;
+}
+
+static ABI uintptr_t door_list(uint64_t list_var, uint64_t count_var, uint64_t mgr) {
+    const uint64_t list = *(uint64_t *)(uintptr_t)list_var;
+    const uint32_t count = *(uint32_t *)(uintptr_t)count_var;
+    const uint64_t base = (uint64_t)(uintptr_t)image;
+    const int which = list == base + door_title_list ? 0 : list == base + door_pause_list_t ? 1
+                    : list == base + door_pause_list ? 2 : -1;
+    if (which < 0 || count < 2 || count > 15) return door_tail[DOOR_LIST];
+    door_symbols();
+    const uint64_t now = host_ticks_ms();
+    if (now - door_last_pick > 500) door_leaving = 0;   /* the Options update started again */
+    door_last_pick = now;
+    if (door_leaving) {
+        const uint32_t hide = door_hide_pc;
+        door_hide_pc = 0;
+        if (hide) door_send(mgr, hide, door_global(door_req_hide));
+        return door_tail[DOOR_LIST];
+    }
+    /* Pause rows: Treasure's 638 (no Treasure) or the free one at 685 above Back; title: half way
+     * between Copyright (613) and Back (707). */
+    static const int pc_sym[3] = {DS_PC_TITLE, DS_PC_PAUSE, DS_PC_PAUSE3};
+    static const float row[3] = {660.0f, 685.0f, 638.0f};
+    const uint32_t pc = door_syms[pc_sym[which]];
+    if (!door_has_part(mgr, pc)) {          /* the manager makes the Options parts a frame later */
+        door_extending = 0;
+        return door_tail[DOOR_LIST];
+    }
+    const uint32_t *items = (const uint32_t *)(uintptr_t)list;
+    uint32_t *copy = door_copy[which];
+    memcpy(copy, items, (count - 1) * 4ull);
+    copy[count - 1] = pc;
+    copy[count] = items[count - 1];
+    memcpy(door_items, copy, (count + 1) * 4ull);
+    door_count = count + 1;
+    door_title = which == 0;
+    if (door_title) { door_title_count = count + 1; door_title_mgr = mgr; }
+    door_row = row[which];
+    *(uint64_t *)(uintptr_t)list_var = (uint64_t)(uintptr_t)copy;
+    *(uint32_t *)(uintptr_t)count_var = count + 1;
+    if (!door_extending) {
+        door_extending = 1;
+        door_send(mgr, pc, door_global(door_req_show));
+        door_send(mgr, pc, door_global(door_req_select));
+    }
+    return door_tail[DOOR_LIST];
+}
+
+static ABI uintptr_t door_helper(uint64_t ctx, uint64_t items, uint32_t count, uint64_t cursor) {
+    (void)ctx; (void)count; (void)cursor;
+    for (int i = 0; i < 3; i++)
+        if (items == (uint64_t)(uintptr_t)door_copy[i]) door_list_seen = host_ticks_ms();
+    return door_tail[DOOR_HELPER];
+}
+
+static ABI uintptr_t door_choice(uint64_t ctx, uint32_t sym, uint64_t rbp, uint64_t cursor) {
+    if (!door_syms_ready || !door_is_pc(sym)) return door_tail[DOOR_CHOICE];
+    *(uint64_t *)(uintptr_t)(rbp - 0x58) = cursor;     /* what the skipped code stores for the rest */
+    const uint64_t mgr = *(uint64_t *)(uintptr_t)*(uint64_t *)(uintptr_t)(ctx + 0x18);
+    const uint32_t hide = door_global(door_req_hide);
+    door_send(mgr, door_syms[door_title ? DS_TITLE2 : DS_TITLE], hide);
+    for (uint32_t i = 0; i < door_count; i++) door_send(mgr, door_items[i], hide);
+    door_send(mgr, door_syms[DS_CURSOR], hide);
+    __atomic_store_n(&door_show_pending, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&door_from_list, 1, __ATOMIC_RELEASE);
+    printf("PC Settings: chosen in the %s Options list\n", door_title ? "title screen's" : "pause menu's");
+    tlg_door_open(door_title);
+    return (uintptr_t)image + door_choice_done;
+}
+
+static ABI uintptr_t door_request(uint64_t mgr, uint32_t part, uint32_t request) {
+    if (door_own || !door_syms_ready) return door_tail[DOOR_REQUEST];
+    const uint32_t show = door_global(door_req_show);
+    const int cancel = request == door_syms[DS_CANCEL];
+    if (cancel && door_extending && !door_leaving)
+        for (uint32_t i = 0; i < door_count; i++)
+            if (door_items[i] == part) {           /* the list is being left: the game's own again */
+                door_leaving = 1;
+                door_extending = 0;
+                for (uint32_t k = 0; k < door_count; k++)
+                    if (door_is_pc(door_items[k])) door_hide_pc = door_items[k];
+                break;
+            }
+    if (request == show && (part == door_syms[DS_TITLE] || part == door_syms[DS_TITLE2])) door_leaving = 0;
+    if (cancel && door_is_pc(part)) return (uintptr_t)image + door_req_epilogue;
+    if (__atomic_exchange_n(&door_show_pending, 0, __ATOMIC_ACQ_REL)) {
+        door_send(mgr, door_syms[door_title ? DS_TITLE2 : DS_TITLE], show);
+        const uint32_t select = door_global(door_req_select);
+        for (uint32_t i = 0; i < door_count; i++) door_send(mgr, door_items[i], select);
+        return door_tail[DOOR_REQUEST];
+    }
+    if (part == door_syms[DS_CURSOR] && request == show) {
+        if (__atomic_load_n(&door_from_list, __ATOMIC_ACQUIRE)) return (uintptr_t)image + door_req_epilogue;
+        door_cursor_seen = host_ticks_ms();
+    }
+    return door_tail[DOOR_REQUEST];
+}
+
+/* cursor: the end of the game's place function for a list row's cursor (0x922f40: out rdi, the row's
+ * part-table entry rsi; the list helper then moves the cursor left by the row picture's width). The
+ * title row is a centred picture, so its cursor would sit mid-screen: it gets the left edge of the
+ * row above (Copyright) and the height half way between that row and the one below (Back). */
+static const uint64_t door_place = 0x922f40, door_place_end = 0x9230f9, door_box = 0xd1d340,
+                      door_box_arg = 0x59ae2d8, door_width_k = 0x14efb48, door_width_c = 0x14efb44;
+typedef ABI void (*DoorPlace)(float *, uint64_t);
+typedef ABI uint64_t (*DoorBox)(uint64_t, uint64_t, uint64_t);
+static uint64_t door_entry(uint64_t mgr, uint32_t key) {
+    const uint64_t parts = *(uint64_t *)(uintptr_t)(mgr + 0x148);
+    const uint32_t n = *(uint32_t *)(uintptr_t)(mgr + 0x150);
+    for (uint32_t i = 0; i < n && n < 4096; i++) {
+        const uint64_t part = *(uint64_t *)(uintptr_t)(parts + i * 48ull + 8);
+        if (part && *(uint32_t *)(uintptr_t)(part + 0x28) == key) return parts + i * 48ull;
+    }
+    return 0;
+}
+/* What the list helper takes off a row's x for the cursor (its picture's width, scaled). */
+static float door_cursor_shift(uint64_t entry) {
+    const float c = *(const float *)(image + door_width_c);
+    const uint64_t model = *(uint64_t *)(uintptr_t)(entry + 0x20);
+    if (!model) return c;
+    const uint64_t box = ((DoorBox)(image + door_box))(model, *(uint64_t *)(image + door_box_arg), 0);
+    if (!box) return c;
+    return (*(float *)(uintptr_t)(box + 0x160) - *(float *)(uintptr_t)(box + 0x150)) *
+           *(const float *)(image + door_width_k) + c;
+}
+static ABI uintptr_t door_cursor(float *out, uint64_t entry) {
+    if (!door_syms_ready || !entry || !door_title_mgr) return door_tail[DOOR_CURSOR];
+    const uint64_t part = *(uint64_t *)(uintptr_t)(entry + 8);
+    if (!part || *(uint32_t *)(uintptr_t)(part + 0x28) != door_syms[DS_PC_TITLE]) return door_tail[DOOR_CURSOR];
+    uint32_t i = 1;
+    while (i + 1 < door_title_count && door_copy[0][i] != door_syms[DS_PC_TITLE]) i++;
+    if (i + 1 >= door_title_count) return door_tail[DOOR_CURSOR];
+    const uint64_t above = door_entry(door_title_mgr, door_copy[0][i - 1]);
+    const uint64_t below = door_entry(door_title_mgr, door_copy[0][i + 1]);
+    if (!above || !below) return door_tail[DOOR_CURSOR];
+    float a[2] = {0, 0}, b[2] = {0, 0};
+    ((DoorPlace)(image + door_place))(a, above);      /* other rows: this hook passes them through */
+    ((DoorPlace)(image + door_place))(b, below);
+    out[0] = a[0] - door_cursor_shift(above) + door_cursor_shift(entry);
+    out[1] = (a[1] + b[1]) * 0.5f;
+    return door_tail[DOOR_CURSOR];
+}
+
+/* The overlay opened from the row closed: the list comes back at the next request. */
+void tlg_door_closed(void) {
+    if (__atomic_exchange_n(&door_from_list, 0, __ATOMIC_ACQ_REL)) __atomic_store_n(&door_show_pending, 1, __ATOMIC_RELEASE);
+}
+/* The pause menu ended (the door un-pauses the game): its list is gone, nothing to show again. */
+void tlg_door_menu_gone(void) {
+    __atomic_store_n(&door_from_list, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&door_show_pending, 0, __ATOMIC_RELEASE);
+    door_extending = 0;
+}
+/* The row's text place while its list is on screen: 1080p pixels (left edge, middle). */
+int tlg_door_label(float *x, float *y, int *title) {
+    const uint64_t now = host_ticks_ms();
+    if (!door_extending || __atomic_load_n(&door_from_list, __ATOMIC_ACQUIRE) || now - door_cursor_seen > 150 ||
+        now - door_list_seen > 150)
+        return 0;
+    *x = 199.0f; *y = door_row; /* the other rows' text starts at 199 (measured at 3840x1600) */ *title = door_title;
+    return 1;
+}
+
+/* A stub at `site` (`length` bytes, moved to the stub's tail as `replay`): saves the caller-saved
+ * registers, flags and xmm0-15, runs `setup` then calls fn (System V); fn returns where to go on,
+ * door_tail[slot] for the moved instruction and the code after the site. */
+static int door_stub(uint64_t site, unsigned length, const unsigned char *setup, size_t nsetup, void *fn,
+                     const unsigned char *replay, size_t nreplay, int slot) {
+    unsigned char *stub = allocate(page_size), *s = stub;
+    static const unsigned char pre[] = {0x48,0x8d,0x64,0x24,0x80, 0x50,0x51,0x52,0x56,0x57,0x41,0x50,0x41,0x51,
+        0x41,0x52,0x41,0x53, 0x9c, 0x48,0x81,0xec,0x00,0x01,0x00,0x00};
+    memcpy(s, pre, sizeof pre); s += sizeof pre;
+    for (int r = 0; r < 16; r++) {                            /* movups [rsp+r*16], xmmR */
+        *s++ = 0x0f; if (r >= 8) { s[-1] = 0x44; *s++ = 0x0f; }
+        *s++ = 0x11; *s++ = (unsigned char)(0x84 | ((r & 7) << 3)); *s++ = 0x24;
+        const int32_t off = r * 16; memcpy(s, &off, 4); s += 4;
+    }
+    memcpy(s, setup, nsetup); s += nsetup;
+    *s++ = 0x48; *s++ = 0xb8; const uintptr_t to = (uintptr_t)fn; memcpy(s, &to, 8); s += 8;
+    *s++ = 0xff; *s++ = 0xd0;                                 /* call rax */
+    static const unsigned char keep[] = {0x48,0x89,0x84,0x24,0x50,0x01,0x00,0x00}; /* mov [rsp+150h], rax */
+    memcpy(s, keep, sizeof keep); s += sizeof keep;
+    for (int r = 0; r < 16; r++) {                            /* movups xmmR, [rsp+r*16] */
+        *s++ = 0x0f; if (r >= 8) { s[-1] = 0x44; *s++ = 0x0f; }
+        *s++ = 0x10; *s++ = (unsigned char)(0x84 | ((r & 7) << 3)); *s++ = 0x24;
+        const int32_t off = r * 16; memcpy(s, &off, 4); s += 4;
+    }
+    /* add rsp, 100h; popfq; pop r11-r8 rdi rsi rdx rcx rax; lea rsp, [rsp+128]; jmp [rsp-128] */
+    static const unsigned char post[] = {0x48,0x81,0xc4,0x00,0x01,0x00,0x00, 0x9d,
+        0x41,0x5b,0x41,0x5a,0x41,0x59,0x41,0x58,0x5f,0x5e,0x5a,0x59,0x58,
+        0x48,0x8d,0xa4,0x24,0x80,0x00,0x00,0x00, 0xff,0x64,0x24,0x80};
+    memcpy(s, post, sizeof post); s += sizeof post;
+    door_tail[slot] = (uintptr_t)s;
+    memcpy(s, replay, nreplay); s += nreplay;
+    *s++ = 0xff; *s++ = 0x25; memset(s, 0, 4); s += 4;
+    const uintptr_t back = (uintptr_t)image + site + length; memcpy(s, &back, 8);
+    const int64_t delta = (int64_t)(uintptr_t)stub - (int64_t)(uintptr_t)(image + site + 5);
+    if (delta < INT32_MIN || delta > INT32_MAX) return 0;
+    protect(stub, page_size, 5);
+    const int32_t relative = (int32_t)delta;
+    image[site] = 0xe9; memcpy(image + site + 1, &relative, 4);
+    memset(image + site + 5, 0x90, length - 5);
+    return 1;
+}
+
+static void install_pc_door(Segment *segments, uint64_t count) {
+    const char *mode = getenv("TLG_PC_DOOR");
+    if (mode && !strtoul(mode, NULL, 0)) return;
+    static const unsigned char list_b[7] = {0x4c,0x89,0xb5,0xa0,0xef,0xff,0xff},    /* mov [rbp-1060h], r14 */
+        helper_b[7] = {0x4c,0x8b,0x3d,0x70,0x20,0xdc,0x00},                         /* mov r15, [rip+..] */
+        choice_b[7] = {0x48,0x8d,0x1d,0x3a,0x79,0xdd,0x00},                         /* lea rbx, [rip+..] */
+        req_b[6] = {0x8b,0x97,0x50,0x01,0x00,0x00},                                 /* mov edx, [rdi+150h] */
+        epilogue_b[15] = {0x48,0x83,0xc4,0x08,0x5b,0x41,0x5c,0x41,0x5d,0x41,0x5e,0x41,0x5f,0x5d,0xc3},
+        hash_b[8] = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x49}, intern_b[8] = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56},
+        place_b[11] = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x10},
+        place_end_b[7] = {0x48,0x83,0xc4,0x10,0x5b,0x41,0x5e},                       /* add rsp, 10h; pop rbx; pop r14 */
+        box_b[1] = {0x55};
+    const struct { uint64_t at; const unsigned char *bytes; unsigned n; } checks[] = {
+        {door_list_site, list_b, 7}, {door_helper_site, helper_b, 7}, {door_choice_site, choice_b, 7},
+        {door_req_site, req_b, 6}, {door_req_epilogue, epilogue_b, 15}, {door_sym_hash, hash_b, 8},
+        {door_sym_intern, intern_b, 8}, {door_req_hide, NULL, 16}, {door_pause_list_t, NULL, 24},
+        {door_place, place_b, 11}, {door_place_end, place_end_b, 7}, {door_box, box_b, 1},
+        {door_box_arg, NULL, 8}, {door_width_c, NULL, 8}};
+    for (size_t i = 0; i < sizeof checks / sizeof *checks; i++)
+        if (!mapped(segments, count, checks[i].at, checks[i].n) ||
+            (checks[i].bytes && memcmp(image + checks[i].at, checks[i].bytes, checks[i].n))) {
+            printf("PC Settings: no row in the Options menu (code signature mismatch at 0x%" PRIx64 ")\n", checks[i].at);
+            return;
+        }
+    /* The moved rip-relative instructions become absolute: mov r15, imm64; mov r15, [r15] and mov rbx, imm64. */
+    int32_t disp;
+    memcpy(&disp, image + door_helper_site + 3, 4);
+    const uintptr_t guard = (uintptr_t)image + door_helper_site + 7 + disp;
+    unsigned char helper_r[13] = {0x49,0xbf}; memcpy(helper_r + 2, &guard, 8);
+    helper_r[10] = 0x4d; helper_r[11] = 0x8b; helper_r[12] = 0x3f;
+    memcpy(&disp, image + door_choice_site + 3, 4);
+    const uintptr_t table = (uintptr_t)image + door_choice_site + 7 + disp;
+    unsigned char choice_r[10] = {0x48,0xbb}; memcpy(choice_r + 2, &table, 8);
+    static const unsigned char list_setup[] = {0x48,0x8d,0xbd,0x40,0xf7,0xff,0xff,   /* lea rdi, [rbp-8C0h] */
+        0x48,0x8d,0xb5,0x3c,0xf7,0xff,0xff, 0x4c,0x89,0xe2};                        /* lea rsi, [rbp-8C4h]; mov rdx, r12 */
+    static const unsigned char choice_setup[] = {0x4c,0x89,0xe7, 0x89,0xc6, 0x48,0x89,0xea}; /* rdi r12, esi eax, rdx rbp */
+    static const unsigned char req_setup[] = {0x44,0x89,0xe2};                       /* mov edx, r12d */
+    static const unsigned char place_setup[] = {0x4c,0x89,0xf7, 0x48,0x89,0xde};     /* mov rdi, r14; mov rsi, rbx */
+    if (!door_stub(door_list_site, 7, list_setup, sizeof list_setup, (void *)door_list, list_b, 7, DOOR_LIST) ||
+        !door_stub(door_helper_site, 7, NULL, 0, (void *)door_helper, helper_r, sizeof helper_r, DOOR_HELPER) ||
+        !door_stub(door_choice_site, 7, choice_setup, sizeof choice_setup, (void *)door_choice, choice_r,
+                   sizeof choice_r, DOOR_CHOICE) ||
+        !door_stub(door_req_site, 6, req_setup, sizeof req_setup, (void *)door_request, req_b, 6, DOOR_REQUEST) ||
+        !door_stub(door_place_end, 7, place_setup, sizeof place_setup, (void *)door_cursor, place_end_b, 7, DOOR_CURSOR)) {
+        printf("PC Settings: no row in the Options menu (outside relative-jump range)\n");
+        return;
+    }
+    printf("PC Settings: row in the game's Options menu ready\n");
+}
+
 /* TLGPATCH (tlg_patches.py): the patches' image base, then byte writes at image offsets, applied
  * after relocation. A write may replace a whole base-relative pointer slot (60/90 FPS++ swap
  * function pointers): the patch holds the address at the patches' base, rebased here. */
@@ -2182,6 +2510,7 @@ int main(int argc, char **argv) {
     if (gpu_enabled) { void (*m)(uint64_t *,int)=NULL; volatile uint64_t *spin=NULL; runtime_sema_test_hooks(&m,&spin); tlggpu_set_sema_test(m,spin); } /* K4 test only */
     if (gpu_enabled) tlggpu_install_hooks((uintptr_t)image, size); /* VKB: the engine-to-Vulkan backend's hooks (TLG_VKB=1 only) */
     runtime_pad_set_image((uintptr_t)image, size); /* VKB: TLG_AUTO_START */
+    if (gpu_enabled) install_pc_door(segments, ns);
 #ifdef _WIN32
     printf("Guest TCB loads redirected to the TEB TLS slot: %" PRIu64 "\n", patch_tcb_loads(segments, ns));
 #endif

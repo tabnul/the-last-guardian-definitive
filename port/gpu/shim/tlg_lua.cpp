@@ -1055,6 +1055,30 @@ bool GameEdits(std::string& patched, std::string_view name) {
         for (size_t at = patched.find(Close); at != std::string::npos; at = patched.find(Close, at + 1)) {
             patched.insert(at + Close.size(), " do local f=(loadstring or load)('--TLGPAUSE0') if f then f() end end");
         }
+        // The PC Settings row ends the pause (its own end request) at the menu's next tick.
+        static constexpr std::string_view Update = "Update = function(self)";
+        if (const size_t at = patched.find(Update); at != std::string::npos) {
+            patched.insert(at + Update.size(), " do local f=(loadstring or load)('--TLGDOOR') if f then f() end end");
+        }
+        return true;
+    }
+    static constexpr std::string_view SettingFile = "/common/gamemenusetting.lua";
+    if (name.size() >= SettingFile.size() &&
+        std::equal(SettingFile.begin(), SettingFile.end(), name.end() - SettingFile.size(),
+                   [](char a, char b) { return a == std::tolower(static_cast<unsigned char>(b)); })) {
+        // The PC Settings row of the Options lists (src/probe.c): one part per list, the unused Exit
+        // Game model (its text is the overlay's). Title: half way between Copyright and Back;
+        // pause: the free row above Back, or Treasure's row when the list has no Treasure.
+        static constexpr std::string_view Back = "\"OptionMenu_ITEM_RETURN2\"";
+        const size_t back = patched.find(Back);
+        const size_t entry = back == std::string::npos ? back : patched.rfind('{', back);
+        if (entry == std::string::npos) {
+            return false;
+        }
+        patched.insert(entry,
+            "{\"option\", \"\", \"OptionMenu_ITEM_PC2\", \"game/objects/ui/gamemenu/model/SYS_EXITGAME\", 960.0, 660.0, \"Center\", 0.0, 0.0, 0.15 }, "
+            "{\"option\", \"UseSc2Layout\", \"OptionMenu_ITEM_PC\", \"game/objects/ui/gamemenu/model/SYS_EXITGAME\", \"game/objects/ui/gamemenu/model/SYS_OPTION_ITEM_COPYRIGHT_model_pos\" }, "
+            "{\"option\", \"UseSc2Layout\", \"OptionMenu_ITEM_PC3\", \"game/objects/ui/gamemenu/model/SYS_EXITGAME\", \"game/objects/ui/gamemenu/model/SYS_OPTION_ITEM_TREASURE_model_pos\" }, ");
         return true;
     }
     if (name == "data_trico/game/scripts/common/GameSetupTbl.lua") {
@@ -1360,6 +1384,12 @@ extern "C" void tlg_pad_timeline(const char* event); // src/runtime_pad.c: the p
 // step in whole 1/360 s units as in the 30 FPS game (tabnul 2d019e33 / 241cf1c3, public issue 131).
 extern "C" volatile unsigned char tlg_slowmo_game_step = 0;
 
+// PC Settings row in the pause menu's Options list (src/probe.c, tlg_overlay.cpp): the overlay asks
+// for the pause to end; once the game menu is gone, probe.c lets the list draw again next time.
+extern "C" volatile int tlg_door_end_pause = 0;
+extern "C" void tlg_door_menu_gone(void);
+static bool door_pause_ending = false; // game thread only
+
 extern "C" void tlg_lua_status(uintptr_t loadbuffer) {
     original = reinterpret_cast<LoadFn>(loadbuffer);
 }
@@ -1517,7 +1547,21 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
         return original(L, options, pad.data(), pad.size(), name);
     }
     if (StartsWith(buffer, size, "--TLGPAUSE")) {
-        TlgOverlay::SetPauseMenu(size > 10 && buffer[10] == '1');
+        const bool open = size > 10 && buffer[10] == '1';
+        TlgOverlay::SetPauseMenu(open);
+        if (!open && door_pause_ending) {
+            door_pause_ending = false;
+            tlg_door_menu_gone();
+        }
+        return original(L, options, Empty.data(), Empty.size(), name);
+    }
+    if (StartsWith(buffer, size, "--TLGDOOR")) { // PauseMenuUI.Update, every frame
+        if (tlg_door_end_pause) {
+            tlg_door_end_pause = 0;
+            door_pause_ending = true;
+            static constexpr std::string_view End = "PauseMenuUI.isEndPauseRequest = true";
+            return original(L, options, End.data(), End.size(), name);
+        }
         return original(L, options, Empty.data(), Empty.size(), name);
     }
     if (StartsWith(buffer, size, "--TLGLOADING")) {

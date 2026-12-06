@@ -1333,6 +1333,12 @@
     "Realistic tree shade": "Realistische boomschaduw",
     "Build shaders ahead": "Shaders vooraf bouwen",
     "At start, builds the shaders of the shader list that comes with the port in the background, so places you see for the first time stutter less. The first start after an update or after clearing the shader cache takes longer: loading a stage waits until the build is done. The list holds only build recipes, no game code. Applies at the next start. On by default.": "Bouwt bij de start op de achtergrond de shaders uit de shaderlijst die bij de port hoort, zodat plekken die je voor het eerst ziet minder haperen. De eerste start na een update of na het wissen van de shadercache duurt langer: het laden van een stage wacht tot het bouwen klaar is. De lijst bevat alleen bouwrecepten, geen spelcode. Geldt vanaf de volgende start. Standaard aan.",
-    "Building shaders %u%%": "Shaders bouwen %u%%"
+    "Building shaders %u%%": "Shaders bouwen %u%%",
+    "PC Settings": "Pc-instellingen",
+    "Choose": "Kiezen",
+    "Change": "Wijzigen",
+    "Tab": "Tab",
+    "Move bar in the game (F12)": "Bewegingsbalk in het spel (F12)",
+    "Shows Trico's moves as a bar at the bottom of the screen while you play, after this menu is closed. Click a move to ask Trico for it.": "Toont Trico's bewegingen als balk onderaan het scherm terwijl je speelt, zodra dit menu dicht is. Klik op een beweging om Trico erom te vragen."
   }
 }

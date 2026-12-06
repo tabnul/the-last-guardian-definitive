@@ -1333,6 +1333,12 @@
     "Realistic tree shade": "사실적인 나무 그늘",
     "Build shaders ahead": "셰이더 미리 빌드",
     "At start, builds the shaders of the shader list that comes with the port in the background, so places you see for the first time stutter less. The first start after an update or after clearing the shader cache takes longer: loading a stage waits until the build is done. The list holds only build recipes, no game code. Applies at the next start. On by default.": "시작할 때 포트에 포함된 셰이더 목록의 셰이더를 백그라운드에서 빌드하여, 처음 보는 장소에서 끊김이 줄어듭니다. 업데이트 후나 셰이더 캐시를 지운 후 첫 시작은 더 오래 걸립니다: 스테이지 로딩이 빌드가 끝날 때까지 기다립니다. 목록에는 빌드 레시피만 있고 게임 코드는 없습니다. 다음 시작부터 적용됩니다. 기본값은 켜짐입니다.",
-    "Building shaders %u%%": "셰이더 빌드 중 %u%%"
+    "Building shaders %u%%": "셰이더 빌드 중 %u%%",
+    "PC Settings": "PC 설정",
+    "Choose": "선택",
+    "Change": "변경",
+    "Tab": "탭",
+    "Move bar in the game (F12)": "게임 내 동작 바 (F12)",
+    "Shows Trico's moves as a bar at the bottom of the screen while you play, after this menu is closed. Click a move to ask Trico for it.": "이 메뉴를 닫으면 플레이 중 화면 아래쪽에 트리코의 동작을 바로 표시합니다. 동작을 클릭하면 트리코에게 요청합니다."
   }
 }
