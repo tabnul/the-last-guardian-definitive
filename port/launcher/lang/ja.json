@@ -429,9 +429,10 @@
     "pad.rumble": "振動",
     "pad.gyro": "モーション",
     "pad.icons": "ゲーム内のボタンアイコン",
-    "pad.icons_auto": "自動（最後に使ったコントローラーに合わせる）",
+    "pad.icons_auto": "自動（最後に使ったものに合わせる：コントローラー、またはキーボードとマウス）",
     "pad.icons_ps": "PlayStation",
     "pad.icons_xbox": "Xbox",
+    "pad.icons_kbm": "キーボードとマウス",
     "pad.credit": "イラスト：HerrHulaHoop による RPCS3 の DualShock 3（GPL-2.0）を、このポート用に DualShock 4 にしたものです。",
     "preset.ps_export": "設定をエクスポート…",
     "preset.ps_import": "設定をインポート…",
@@ -1220,7 +1221,8 @@
     "Controller": "コントローラー",
     "Automatic": "自動",
     "Button icons": "ボタンアイコン",
-    "The controller drawn in the game's button hints. Automatic follows the controller used last.": "ゲームのボタンヒントに描かれるコントローラーです。自動は最後に使ったコントローラーに合わせます。",
+    "The buttons drawn in the game's hints. Automatic follows what was used last: a controller, or the keyboard and mouse.": "ゲームのヒントに描かれるボタンです。自動は最後に使ったもの（コントローラー、またはキーボードとマウス）に合わせます。",
+    "Keyboard and mouse": "キーボードとマウス",
     "Quit game (hold 2 seconds)": "ゲームを終了（2秒長押し）",
     "In-game menu": "ゲーム内メニュー",
     "QA menu": "QAメニュー",
@@ -1349,6 +1351,12 @@
     "Trust": "信頼",
     "Shows how much Trico trusts the boy, bottom left: always, or only while the game's pause menu is open. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset.": "トリコが少年をどれだけ信頼しているかを左下に表示します。常に表示するか、ゲームのポーズメニューを開いている間だけ表示するかを選べます。この値はゲーム自身が持ち、章ごとに上がります（1〜16）。信頼が高いほど、トリコが興奮しているときでも少年はより近くまで行けます。",
     "Always": "常に表示",
-    "Only in the pause menu": "ポーズメニューのみ"
+    "Only in the pause menu": "ポーズメニューのみ",
+    "PC Settings": "PC設定",
+    "Choose": "選択",
+    "Change": "変更",
+    "Tab": "タブ",
+    "Move bar in the game (F12)": "ゲーム内のアクションバー (F12)",
+    "Shows Trico's moves as a bar at the bottom of the screen while you play, after this menu is closed. Click a move to ask Trico for it.": "このメニューを閉じると、プレイ中に画面下部にトリコのアクションをバーとして表示します。アクションをクリックするとトリコに頼みます。"
   }
 }

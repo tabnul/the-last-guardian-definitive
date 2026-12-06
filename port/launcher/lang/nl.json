@@ -454,9 +454,10 @@
     "pad.rumble": "Trillen",
     "pad.gyro": "Beweging",
     "pad.icons": "Knopiconen in het spel",
-    "pad.icons_auto": "Automatisch (volgt de laatst gebruikte controller)",
+    "pad.icons_auto": "Automatisch (volgt wat het laatst is gebruikt: een controller, of toetsenbord en muis)",
     "pad.icons_ps": "PlayStation",
     "pad.icons_xbox": "Xbox",
+    "pad.icons_kbm": "Toetsenbord en muis",
     "pad.credit": "Tekening: RPCS3 DualShock 3 door HerrHulaHoop (GPL-2.0), voor deze port omgebouwd tot DualShock 4.",
     "preset.ps_export": "Configuratie exporteren…",
     "preset.ps_import": "Configuratie importeren…",
@@ -1233,7 +1234,8 @@
     "Controller": "Controller",
     "Automatic": "Automatisch",
     "Button icons": "Knopiconen",
-    "The controller drawn in the game's button hints. Automatic follows the controller used last.": "De controller die in de knophints van het spel wordt getekend. Automatisch volgt de laatst gebruikte controller.",
+    "The buttons drawn in the game's hints. Automatic follows what was used last: a controller, or the keyboard and mouse.": "De knoppen die in de hints van het spel worden getekend. Automatisch volgt wat het laatst is gebruikt: een controller, of toetsenbord en muis.",
+    "Keyboard and mouse": "Toetsenbord en muis",
     "Quit game (hold 2 seconds)": "Spel afsluiten (2 seconden vasthouden)",
     "In-game menu": "Menu in het spel",
     "QA menu": "QA-menu",
@@ -1362,6 +1364,12 @@
     "Trust": "Vertrouwen",
     "Shows how much Trico trusts the boy, bottom left: always, or only while the game's pause menu is open. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset.": "Toont linksonder hoeveel Trico de jongen vertrouwt: altijd, of alleen zolang het pauzemenu van de game open is. De game houdt deze waarde zelf bij en verhoogt hem per hoofdstuk (1 tot 16): hoe meer hij de jongen vertrouwt, hoe dichterbij de jongen mag komen als Trico van streek is.",
     "Always": "Altijd",
-    "Only in the pause menu": "Alleen in het pauzemenu"
+    "Only in the pause menu": "Alleen in het pauzemenu",
+    "PC Settings": "Pc-instellingen",
+    "Choose": "Kiezen",
+    "Change": "Wijzigen",
+    "Tab": "Tab",
+    "Move bar in the game (F12)": "Bewegingsbalk in het spel (F12)",
+    "Shows Trico's moves as a bar at the bottom of the screen while you play, after this menu is closed. Click a move to ask Trico for it.": "Toont Trico's bewegingen als balk onderaan het scherm terwijl je speelt, zodra dit menu dicht is. Klik op een beweging om Trico erom te vragen."
   }
 }

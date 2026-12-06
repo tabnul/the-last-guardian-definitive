@@ -76,11 +76,14 @@ const char* const Keys[] = {
 
 const char* const ConfigPath = "settings-snapshot-test.ini";
 
+// Line ends dropped to \n: Save() writes the platform's own (\r\n on Windows).
 std::string ReadAll(const char* path) {
     std::ifstream in(path, std::ios::binary);
     std::stringstream s;
     s << in.rdbuf();
-    return s.str();
+    std::string text = s.str();
+    std::erase(text, '\r');
+    return text;
 }
 
 void WriteAll(const char* path, const std::string& text) {

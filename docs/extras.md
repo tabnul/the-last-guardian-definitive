@@ -6,8 +6,8 @@ a free camera, test menus. We found them in the game's own scripts and brought t
 together with a Trico you can boss around. All of it is optional and off until you use it. Nothing
 here changes the story or your save on its own.
 
-Open the in-game menu with **Insert** (or **R3 + L2** on a controller) and go to the **Extras** or
-**Trico Tricks** tab.
+Open the in-game menu with **Insert** (or **R3 + L2** on a controller, or **PC Settings** in the
+game's Options list) and go to the **Extras** or **Trico Tricks** tab.
 
 ![The Extras tab](screenshots/extras/fun-tab.png)
 
@@ -170,7 +170,7 @@ brings back his normal size.
 
 Makes Trico's fur and feathers thicker or thinner: **Trico fur and feather density** in the
 port's menu (**Insert**), Extras tab, or on the launcher's Extras page. 100% is as the game shipped
-(default and recommended), up to 250% gives a very fluffy Trico, down to 50% a thin one. It
+(default and recommended), up to 500% gives a very fluffy Trico, lower values a thinner one. It
 changes while you play and is kept for the next start. Just for fun.
 
 ![A very fluffy Trico on a cliff edge, with the subtitle: Oh. You can't fly? Are your wings broken?](screenshots/extras/fluffy.jpg)
@@ -208,8 +208,6 @@ fun only: they do not follow the story and can block the way. A jump or another 
 - **Eye colour:** pick any colour yourself. **Normal colours** brings the normal eyes back.
 
 A jump turns the effect off.
-
-![Trico with coloured eyes](screenshots/extras/eye-colour.jpg)
 
 ## Photo mode
 
