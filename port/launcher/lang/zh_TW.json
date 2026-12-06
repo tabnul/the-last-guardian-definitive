@@ -454,9 +454,10 @@
     "pad.rumble": "震動",
     "pad.gyro": "體感",
     "pad.icons": "遊戲內按鍵圖示",
-    "pad.icons_auto": "自動（跟隨最後使用的控制器）",
+    "pad.icons_auto": "自動（跟隨最後使用的裝置：控制器，或鍵盤和滑鼠）",
     "pad.icons_ps": "PlayStation",
     "pad.icons_xbox": "Xbox",
+    "pad.icons_kbm": "鍵盤和滑鼠",
     "pad.credit": "圖示：RPCS3 DualShock 3，作者 HerrHulaHoop（GPL-2.0），為本移植版改為 DualShock 4。",
     "preset.ps_export": "匯出配置…",
     "preset.ps_import": "匯入配置…",
@@ -1233,7 +1234,8 @@
     "Controller": "控制器",
     "Automatic": "自動",
     "Button icons": "按鍵圖示",
-    "The controller drawn in the game's button hints. Automatic follows the controller used last.": "遊戲按鍵提示中繪製的控制器。自動會跟隨最後使用的控制器。",
+    "The buttons drawn in the game's hints. Automatic follows what was used last: a controller, or the keyboard and mouse.": "遊戲提示中繪製的按鍵。自動會跟隨最後使用的裝置：控制器，或鍵盤和滑鼠。",
+    "Keyboard and mouse": "鍵盤和滑鼠",
     "Quit game (hold 2 seconds)": "退出遊戲（按住 2 秒）",
     "In-game menu": "遊戲內選單",
     "QA menu": "QA 選單",
@@ -1362,6 +1364,12 @@
     "Trust": "信任",
     "Shows how much Trico trusts the boy, bottom left: always, or only while the game's pause menu is open. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset.": "在畫面左下角顯示 Trico 對少年的信任程度：一直顯示，或只在遊戲的暫停選單開啟時顯示。這個數值由遊戲自己保存，並隨章節逐步提高（1 到 16）：牠越信任少年，Trico 不安時少年就能靠得越近。",
     "Always": "一直顯示",
-    "Only in the pause menu": "僅在暫停選單中"
+    "Only in the pause menu": "僅在暫停選單中",
+    "PC Settings": "PC 設定",
+    "Choose": "選擇",
+    "Change": "變更",
+    "Tab": "分頁",
+    "Move bar in the game (F12)": "遊戲內動作列 (F12)",
+    "Shows Trico's moves as a bar at the bottom of the screen while you play, after this menu is closed. Click a move to ask Trico for it.": "關閉此選單後，在遊玩時於畫面底部以動作列顯示 Trico 的動作。點擊一個動作即可請 Trico 去做。"
   }
 }

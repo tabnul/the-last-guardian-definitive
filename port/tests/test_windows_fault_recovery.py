@@ -131,7 +131,8 @@ class WindowsFaultRecoveryTest(unittest.TestCase):
         if not compiler:
             self.skipTest('MSYS2 CLANG64 compiler unavailable; set TLG_TEST_CLANG')
         source = (ROOT / 'src/probe.c').read_text(encoding='utf-8')
-        start = source.index('static LONG CALLBACK vectored_fault(')
+        # From the body's forward declaration: the depth guard wrapper sits before the body.
+        start = source.index('static LONG vectored_fault_body(EXCEPTION_POINTERS *info);')
         end = source.index('static LONG WINAPI unhandled_fault(', start)
         harness = HARNESS.replace('__HANDLER__', source[start:end])
         output = ROOT / 'out'

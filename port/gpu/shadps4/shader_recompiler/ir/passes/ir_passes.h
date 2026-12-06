@@ -63,6 +63,8 @@ struct LeafAoShader {
     LeafAoResult result{};
 };
 void LeafAmbientOcclusionPass(IR::Program& program, const Profile& profile);
+/// tlg: pixel shaders read textures with automatic level choice before a per-pixel branch.
+void ReadsOutOfBranchPass(IR::Program& program);
 LeafAoStats& LeafAoCounters();
 std::vector<LeafAoShader> LeafAoShaders();
 

@@ -294,6 +294,37 @@ bool DecryptEsfm(const unsigned char key[16], const std::string& np_comm_id, con
     return xml.find("<trophy") != std::string::npos;
 }
 
+namespace {
+// The platinum's id, -1 = none. With the key: the trophy with grade 'P'. Without it: id 0, as a
+// console's trophy set always puts the platinum (if any) at 0. Called with the mutex held.
+int PlatinumId() {
+    for (const auto& e : entries) if (e.grade == 'P') return e.id;
+    if (key_state == 1 || entries.size() < 2) return -1;
+    for (const auto& e : entries) if (e.id == 0) return 0;
+    return -1;
+}
+
+void QueueToast(const Entry& e) {
+    Entry toast = e;
+    toast.icon_png.clear();
+    toasts.push_back(std::move(toast));
+}
+
+// On a console the system, not the game, gives the platinum once every other trophy of the set is
+// unlocked; the game never unlocks it itself. Same here (idea from SotC PR #520, @Alexatre). The
+// restored trophies do not count. Returns the platinum id when it was given now, else -1. Mutex held.
+int GivePlatinumIfDone() {
+    const int pid = PlatinumId();
+    Entry* p = pid < 0 ? nullptr : Find(pid);
+    if (!p || p->unlocked_at) return -1;
+    for (const auto& e : entries)
+        if (e.id != pid && !e.unlocked_at) return -1;
+    p->unlocked_at = (int64_t)std::time(nullptr);
+    std::printf("Trophies: every trophy unlocked: platinum %d given\n", pid);
+    return pid;
+}
+} // namespace
+
 void Setup(std::vector<unsigned char> trp, std::vector<unsigned char> npbind, std::string store, int language) {
     std::scoped_lock lock{mutex};
     trp_file = std::move(trp);
@@ -320,21 +351,30 @@ void Setup(std::vector<unsigned char> trp, std::vector<unsigned char> npbind, st
     std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.id < b.id; });
     ReadNames();
     LoadStore();
+    // A store from before the platinum was given (or edited by hand): give it now, with its pop-up.
+    if (const int pid = GivePlatinumIfDone(); pid >= 0) {
+        if (!store_path.empty()) SaveStore();
+        QueueToast(*Find(pid));
+    }
     int done = 0;
     for (const auto& e : entries) done += e.unlocked_at != 0;
     std::printf("Trophies: %zu in the trophy file, %d unlocked (%s), NP id %s\n", entries.size(), done,
                 store_path.c_str(), np_id.empty() ? "missing" : np_id.c_str());
 }
 
-bool Unlock(int id) {
+bool Unlock(int id, int* platinum) {
+    if (platinum) *platinum = -1;
     std::scoped_lock lock{mutex};
     Entry* e = Find(id);
     if (!e || e->unlocked_at) return false;
     e->unlocked_at = (int64_t)std::time(nullptr);
+    const int pid = GivePlatinumIfDone();
     if (!store_path.empty()) SaveStore();
-    Entry toast = *e;
-    toast.icon_png.clear();
-    toasts.push_back(std::move(toast));
+    QueueToast(*e);
+    if (pid >= 0) {
+        QueueToast(*Find(pid)); // after the last trophy's pop-up
+        if (platinum) *platinum = pid;
+    }
     return true;
 }
 
@@ -352,8 +392,9 @@ int Count() {
 
 int NextLocked() {
     std::scoped_lock lock{mutex};
+    const int pid = PlatinumId(); // the platinum comes by itself, after all the others
     for (const auto& e : entries)
-        if (!e.unlocked_at) return e.id;
+        if (!e.unlocked_at && e.id != pid) return e.id;
     return -1;
 }
 

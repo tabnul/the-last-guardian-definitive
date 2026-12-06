@@ -55,7 +55,11 @@ int main() {
                "overlay_cpu=1\noverlay_ram=0\noverlay_vram=1\noverlay_scale=400\noverlay_corner=2\n"
                "overlay_opacity=-5\noverlay_layout=1\nmenu_tab=3\noverlay_low1=0\n";
     }
+#ifdef _WIN32
     _putenv_s("TLG_CONFIG", path);
+#else
+    setenv("TLG_CONFIG", path, 1);
+#endif
     auto& v = TlgSettings::Get();
     assert(v.overlay_items == P::DefaultItems && v.overlay_scale == 100 && v.overlay_corner == 1);
     TlgSettings::Load();

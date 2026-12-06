@@ -115,7 +115,7 @@ BC1, BC4, BC5 = 35, 38, 39
 
 def gnf(w, h, fmt, snorm, channels, blocks):
     """channels: 4 picks (x, y, z, w) of 0 = zero, 1 = one, 4 = R, 5 = G, 6 = B, 7 = A."""
-    assert len(blocks) == (w // 4) * (h // 4) * (16 if fmt == BC5 else 8)
+    assert len(blocks) == (w // 4) * (h // 4) * (16 if fmt in (BC5, 41) else 8)   # 41 = BC7 (guide_slots.py)
     r1 = 8 | fmt << 20 | (1 if snorm else 0) << 26
     r2 = (w - 1) | (h - 1) << 14 | 7 << 28
     r3 = channels[0] | channels[1] << 3 | channels[2] << 6 | channels[3] << 9 | 8 << 20 | 1 << 25 | 1 << 26 | 9 << 28

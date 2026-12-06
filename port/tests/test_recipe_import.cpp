@@ -49,6 +49,10 @@ size_t runtime_thread_names(uint64_t*, char (*)[32], size_t) { return 0; }
 uint32_t runtime_thread_tcb_offset(void) { std::abort(); }
 int runtime_memory_backing_window(uintptr_t, uint64_t, void**, uint64_t*, uint64_t*) { return 0; }
 void tlg_pad_timeline(const char*) {}
+// The PC Settings row in the game's Options menu (src/probe.c): no game menu here.
+void tlg_door_closed(void) {}
+void tlg_door_menu_gone(void) {}
+int tlg_door_label(float*, float*, int*) { return 0; }
 }
 
 namespace {

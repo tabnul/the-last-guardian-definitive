@@ -37,7 +37,8 @@ void Setup(std::vector<unsigned char> trp, std::vector<unsigned char> npbind, st
 // the same store, but Count, UnlockFlags and NextLocked (the game's view) leave them out.
 inline constexpr int Mischief = 1000; // TROPHY_Set_on_Sleeping_Trico: 3 things on Trico asleep, 3 s
 // Returns true for a new unlock (false: already unlocked or an unknown id). Restored ids too.
-bool Unlock(int id);
+// platinum: set to the platinum id when this unlock completed the set (platinum given too), else -1.
+bool Unlock(int id, int* platinum = nullptr);
 void UnlockFlags(uint32_t flags[4]);
 int Count();
 int NextLocked(); // -1 = all unlocked

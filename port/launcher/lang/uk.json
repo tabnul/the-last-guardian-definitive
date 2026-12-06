@@ -454,9 +454,10 @@
     "pad.rumble": "Вібрація",
     "pad.gyro": "Рух",
     "pad.icons": "Значки кнопок у грі",
-    "pad.icons_auto": "Автоматично (за останнім використаним контролером)",
+    "pad.icons_auto": "Автоматично (за останнім використаним: контролер або клавіатура й миша)",
     "pad.icons_ps": "PlayStation",
     "pad.icons_xbox": "Xbox",
+    "pad.icons_kbm": "Клавіатура й миша",
     "pad.credit": "Малюнок: RPCS3 DualShock 3 від HerrHulaHoop (GPL-2.0), перероблений на DualShock 4 для цього порту.",
     "preset.ps_export": "Експортувати конфігурацію…",
     "preset.ps_import": "Імпортувати конфігурацію…",
@@ -1233,7 +1234,8 @@
     "Controller": "Контролер",
     "Automatic": "Автоматично",
     "Button icons": "Значки кнопок",
-    "The controller drawn in the game's button hints. Automatic follows the controller used last.": "Контролер, намальований у підказках кнопок гри. Автоматично: за останнім використаним контролером.",
+    "The buttons drawn in the game's hints. Automatic follows what was used last: a controller, or the keyboard and mouse.": "Кнопки, намальовані в підказках гри. Автоматично — за тим, що використовувалося останнім: контролер або клавіатура й миша.",
+    "Keyboard and mouse": "Клавіатура й миша",
     "Quit game (hold 2 seconds)": "Вийти з гри (утримувати 2 секунди)",
     "In-game menu": "Меню в грі",
     "QA menu": "Меню QA",
@@ -1362,6 +1364,12 @@
     "Trust": "Довіра",
     "Shows how much Trico trusts the boy, bottom left: always, or only while the game's pause menu is open. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset.": "Показує внизу ліворуч, наскільки Трико довіряє хлопчикові: завжди або лише тоді, коли відкрите меню паузи гри. Гра сама зберігає це значення і підвищує його з розділу в розділ (від 1 до 16): що більше він довіряє хлопчикові, то ближче хлопчик може підійти, коли Трико схвильований.",
     "Always": "Завжди",
-    "Only in the pause menu": "Лише в меню паузи"
+    "Only in the pause menu": "Лише в меню паузи",
+    "PC Settings": "Налаштування ПК",
+    "Choose": "Вибрати",
+    "Change": "Змінити",
+    "Tab": "Вкладка",
+    "Move bar in the game (F12)": "Панель рухів у грі (F12)",
+    "Shows Trico's moves as a bar at the bottom of the screen while you play, after this menu is closed. Click a move to ask Trico for it.": "Після закриття цього меню показує рухи Trico панеллю внизу екрана під час гри. Клацніть рух, щоб попросити Trico його виконати."
   }
 }

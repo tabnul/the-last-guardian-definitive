@@ -277,7 +277,7 @@ void Set(Values& v, const std::string& key, const std::string& value) {
     } else if (key == "trico_helmet") {
         v.trico_helmet = i >= 1 && i <= 4 ? i : 0;
     } else if (key == "button_icons") {
-        v.button_icons = value == "playstation" ? 1 : value == "xbox" ? 2 : i == 1 || i == 2 ? i : 0;
+        v.button_icons = value == "playstation" ? 1 : value == "xbox" ? 2 : value == "keyboard" ? 3 : i >= 1 && i <= 3 ? i : 0;
     } else if (key == "hide_hints") {
         v.hide_hints = i != 0;
     } else if (key == "trophy_popup") {
@@ -337,7 +337,7 @@ void Set(Values& v, const std::string& key, const std::string& value) {
     } else if (key == "mouse_invert_y") {
         v.mouse_invert_y = i != 0;
     } else if (key == "mouse_sensitivity") {
-        v.mouse_sensitivity = Clamp(value.empty() ? 1.0f : f, 0.05f, 10.0f);
+        v.mouse_sensitivity = Clamp(value.empty() ? 3.0f : f, 0.05f, 10.0f);
     } else if (key == "mouse_smoothing") {
         v.mouse_smoothing = Clamp(f, 0.0f, 0.95f);
     } else if (key == "mouse_accel") {
