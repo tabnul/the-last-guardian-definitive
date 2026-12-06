@@ -121,6 +121,8 @@
 ///   TLG_LEGACY_FILL_DOUBLING=1 our pattern fill copies the pattern once and doubles it (about 20 barriers, 2 ms a frame) instead of one dispatch of fill_pattern.comp (note 30)
 /// Old path (2026-12-03, issue 188): TLG_LEGACY_ENGINE_CALL_ARGS=1 calls three game functions from the native particle and animation code without arguments they
 /// read (the particle node hook's matrix without the scale, the rotation and colour key blends without the second key), as the author's code did.
+/// Old path (2026-12-05, issue 227): TLG_LEGACY_UNDEFINED_IMAGES=1 leaves an image made without contents undefined instead of zeros (the water simulation then read
+/// leftover NaN values; the camera and the boy went wrong in the water scenes).
 namespace Core::Legacy {
 
 

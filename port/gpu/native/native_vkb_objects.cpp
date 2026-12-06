@@ -340,9 +340,18 @@ struct NewImage {
     vk::Image image;
     vk::ImageAspectFlags aspect;
     bool batch; ///< a colour texture that is not a render target: its contents can come through the upload batch (Map / Unmap), so its layout is set there, in order with them
+    bool zero;  ///< its format can be cleared (not block-compressed): it starts as zeros (issue 227)
 };
 thread_local std::vector<NewImage> t_new_images; ///< made under this module's lock; their layout job is queued after it (no job is made under the lock)
 std::atomic<u64> c_layout_jobs{0}, c_layout_images{0}, c_layout_by_upload{0}, c_layout_in_batch{0};
+std::atomic<u64> c_zeroed_images{0}, c_zero_compressed{0};
+/// Issue 227: an image made without contents starts as zeros, as fresh memory reads on the console and in the normal renderer (a Vulkan image starts undefined:
+/// on this box it held other images' old bytes, and the water simulation, which reads its state before it writes all of it, kept those NaN and huge values for
+/// good; the water height the game reads back then pushed the camera to 1e26 and hid the boy). LEGACY(TLG_LEGACY_UNDEFINED_IMAGES): =1 leaves them undefined.
+bool ZeroNewImages() {
+    static const bool on = [] { const char* e = std::getenv("TLG_LEGACY_UNDEFINED_IMAGES"); return e == nullptr || e[0] != '1'; }();
+    return on;
+}
 
 u32 DestroyDelay(); // (below)
 /// Shadow resolution (native_vkb_shadow_proxy.h): the stream jobs of proxies decided under this module's lock, queued after it (FlushProxyJobs).
@@ -412,9 +421,17 @@ void InitNewImagesLayout() {
         return;
     }
     std::vector<NewImage> list;
+    const bool zero = ZeroNewImages();
+    // issue 227: with zeros every image takes the stream job (layout and clear): the stream is where its later contents and its first uses go (CPU rewrites are
+    // stream jobs, api-contract L5), while the upload batch is submitted once a frame and can run after the stream work that already wrote the image (a clear
+    // there wiped such images: black pictures). Before the stream is ready the batch keeps them, with its uploads.
+    const bool in_stream = zero && Stream::Ready();
     for (const NewImage& n : t_new_images) {
-        if (n.batch) {
-            Upload::InitLayout(n.image);
+        if (zero) {
+            (n.zero ? c_zeroed_images : c_zero_compressed).fetch_add(1, std::memory_order_relaxed); // a compressed format cannot be cleared: counted, left undefined
+        }
+        if (n.batch && !in_stream) {
+            Upload::InitLayout(n.image, zero && n.zero);
             c_layout_in_batch.fetch_add(1, std::memory_order_relaxed);
         } else {
             list.push_back(n);
@@ -426,7 +443,7 @@ void InitNewImagesLayout() {
     }
     c_layout_jobs.fetch_add(1, std::memory_order_relaxed);
     c_layout_images.fetch_add(list.size(), std::memory_order_relaxed);
-    Stream::Defer(Stream::Work::Other, [list = std::move(list)](vk::CommandBuffer cmd) {
+    Stream::Defer(Stream::Work::Other, [list = std::move(list), zero](vk::CommandBuffer cmd) {
         boost::container::small_vector<vk::ImageMemoryBarrier2, 8> barriers;
         for (const NewImage& n : list) {
             barriers.push_back({.srcStageMask = vk::PipelineStageFlagBits2::eNone,
@@ -438,11 +455,12 @@ void InitNewImagesLayout() {
                                 .subresourceRange = {n.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS}});
         }
         cmd.pipelineBarrier2({.imageMemoryBarrierCount = static_cast<u32>(barriers.size()), .pImageMemoryBarriers = barriers.data()});
-        // Tint hunt kill experiment (2026-11-16, TLG_VKB_CLEAR_NEW_IMAGES=1): an image with no contents starts as zeros (on the console its memory holds what
-        // the engine left there; a Vulkan image starts undefined), in case something reads it before the first write.
-        static const bool clear_new = [] { const char* e = std::getenv("TLG_VKB_CLEAR_NEW_IMAGES"); return e != nullptr && e[0] == '1'; }();
-        if (clear_new) {
+        // issue 227: the image starts as zeros (ZeroNewImages; this replaces the tint hunt's experiment switch TLG_VKB_CLEAR_NEW_IMAGES of 2026-11-16)
+        if (zero) {
             for (const NewImage& n : list) {
+                if (!n.zero) {
+                    continue;
+                }
                 const vk::ImageSubresourceRange range{n.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
                 if (n.aspect & vk::ImageAspectFlagBits::eColor) {
                     cmd.clearColorImage(n.image, vk::ImageLayout::eGeneral, vk::ClearColorValue{std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f}}, range);
@@ -573,7 +591,7 @@ Image* MakeImage(const Object& texture) {
     t_new_images.push_back({img.image, !img.is_depth ? vk::ImageAspectFlags{vk::ImageAspectFlagBits::eColor}
                                       : HasStencil(img.format) ? (vk::ImageAspectFlagBits::eDepth | vk::ImageAspectFlagBits::eStencil)
                                                                : vk::ImageAspectFlags{vk::ImageAspectFlagBits::eDepth},
-                            !img.is_depth && (texture.bind & BindRenderTarget) == 0});
+                            !img.is_depth && (texture.bind & BindRenderTarget) == 0, !vk::componentsAreCompressed(img.format)});
     // Shadow resolution: the normal renderer's rule picks the maps that get a bigger proxy (made here at the setting's scale; its job queued after the lock)
     img.shadow_eligible = ShadowProxy::Eligible(img.is_depth, img.type == vk::ImageType::e2D, img.width, img.height, img.mips, img.layers, samples);
     if (img.shadow_eligible && ShadowProxy::Wanted() > 1) {
@@ -5336,6 +5354,7 @@ nlohmann::json ObjectsReport() {
                                return out;
                            }()},
                           {"layout_at_creation_jobs_images_by_upload_in_batch", {true, c_layout_jobs.load(), c_layout_images.load(), c_layout_by_upload.load(), c_layout_in_batch.load()}},
+                          {"new_images_zeroed_compressed_left", {ZeroNewImages(), c_zeroed_images.load(), c_zero_compressed.load()}},
                           {"frame_ring_in_device_memory", {{"on", vram_ring_base.load() != 0}, {"route", ring_decided.load(std::memory_order_acquire) ? ring_route : RingVramOn() ? "not placed yet" : "off (TLG_VKB_RING_VRAM=0)"},
                                                            {"placed_failure", ring_decided.load(std::memory_order_acquire) ? ring_placed_failure : std::string{}}, {"base", vram_ring_base.load()}, {"binds", c_ring_vram_binds.load()},
                                                            {"ranges_leaving_it", c_ring_vram_straddle.load()}}},
