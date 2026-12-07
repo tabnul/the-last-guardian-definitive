@@ -223,6 +223,10 @@ void Run(Device device) {
 
 } // namespace
 
+#ifndef _WIN32
+extern "C" int64_t runtime_memory_pool_ram(uint64_t* file_bytes);
+#endif
+
 RamNow ReadRam() {
     RamNow ram;
 #ifdef _WIN32
@@ -260,11 +264,19 @@ RamNow ReadRam() {
         }
         std::fclose(f);
     };
-    static const char* const process_names[] = {"VmRSS", "VmHWM"};
-    long long process[2] = {-1, -1};
-    read_kb("/proc/self/status", process_names, process, 2);
+    static const char* const process_names[] = {"VmRSS", "VmHWM", "RssAnon", "RssFile"};
+    long long process[4] = {-1, -1, -1, -1};
+    read_kb("/proc/self/status", process_names, process, 4);
     ram.process = process[0];
     ram.process_peak = process[1];
+    if (process[2] >= 0 && process[3] >= 0) {
+        ram.own = process[2] + process[3];
+    }
+    uint64_t reserved = 0;
+    if (const int64_t game = runtime_memory_pool_ram(&reserved); game >= 0) {
+        ram.game_memory = game >> 20;
+        ram.game_reserved = static_cast<long long>(reserved >> 20);
+    }
     static const char* const system_names[] = {"MemAvailable", "MemTotal", "SwapFree",
                                                "SwapTotal"};
     long long system[4] = {-1, -1, -1, -1};
@@ -278,11 +290,17 @@ RamNow ReadRam() {
 }
 
 std::string FormatRam(const RamNow& ram) {
-    char text[256];
+    char text[320];
     int n = std::snprintf(text, sizeof(text), "process %lld MiB (peak %lld)", ram.process,
                           ram.process_peak);
     if (ram.process_private >= 0 && n > 0 && n < int(sizeof(text))) {
         n += std::snprintf(text + n, sizeof(text) - n, ", private %lld MiB", ram.process_private);
+    }
+    // Linux: game memory is mapped twice, so the process figure counts its pages up to twice.
+    if (ram.own >= 0 && ram.game_memory >= 0 && n > 0 && n < int(sizeof(text))) {
+        n += std::snprintf(text + n, sizeof(text) - n,
+                           ", in RAM %lld MiB (program %lld, game memory %lld of %lld)",
+                           ram.own + ram.game_memory, ram.own, ram.game_memory, ram.game_reserved);
     }
     if (n > 0 && n < int(sizeof(text))) {
 #ifdef _WIN32
