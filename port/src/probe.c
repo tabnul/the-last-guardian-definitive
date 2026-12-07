@@ -1672,6 +1672,168 @@ static void install_slowmo_step(Segment *segments, uint64_t count) {
     printf("Slow-motion step: ready (game's own step while the slow-motion cap runs)\n");
 }
 
+/* Direct mouse camera (issue #136; TLG_MOUSE_DIRECT=0 turns it off, the mouse then moves the right
+ * stick). Through the stick the mouse got the game's stick feel: an ease-in, a speed cap and a spin
+ * that carries on after the stick is let go (the turn speed is kept in cam+0x2530/0x2534 and halved
+ * every frame on the idle path). Here mouse counts become a turn angle that goes straight into the
+ * game's own turn step, so the pitch limits still apply:
+ *   gate    0x6a58b1  input stage: with mouse motion waiting, also run the camera lock checks
+ *                     (0x6a58cf) when the stick is idle;
+ *   idle    0x6a5980  no input or a locked camera: closed, and waiting motion is dropped;
+ *   open    0x6a5fae  the lock checks passed: open;
+ *   route   0x70617e  turn step: take the waiting motion (mouse_cam_take); with some, run the turn
+ *                     code (0x7061fb) also when the stick is idle;
+ *   pitch   0x70625f  add this pass's pitch to the frame's pitch step (xmm3);
+ *   yaw     0x706272  add this pass's yaw to the frame's yaw step (xmm5); the flags of the compare
+ *                     before it are still in use, so the stub leaves them alone;
+ *   spin    0x706943  after the turn speed is stored: zero it when the mouse turned this pass.
+ * Gate and idle both count camera passes; runtime_pad.c drops mouse motion while they stop
+ * (menus, other camera modes), so no turn piles up for later. */
+extern volatile unsigned char tlg_mouse_cam_ready, tlg_mouse_cam_open;
+extern volatile uint64_t tlg_mouse_cam_passes, tlg_mouse_cam_pending;
+static float mouse_cam_step[2]; /* this pass: pitch, yaw (radians) */
+static unsigned char mouse_cam_turned;
+
+static ABI int mouse_cam_take(void) {
+    float f[2] = {0.0f, 0.0f};
+    if (tlg_mouse_cam_open) {
+        const uint64_t v = __atomic_exchange_n(&tlg_mouse_cam_pending, 0, __ATOMIC_ACQ_REL);
+        memcpy(f, &v, sizeof f);
+        for (int i = 0; i < 2; ++i) f[i] = f[i] > 1.0f ? 1.0f : f[i] < -1.0f ? -1.0f : f[i];
+    }
+    mouse_cam_step[0] = f[0]; mouse_cam_step[1] = f[1];
+    mouse_cam_turned = f[0] != 0.0f || f[1] != 0.0f;
+    return mouse_cam_turned;
+}
+
+static unsigned char *put(unsigned char *s, const void *bytes, size_t n) { memcpy(s, bytes, n); return s + n; }
+static unsigned char *put_rax(unsigned char *s, uintptr_t value) { /* movabs rax, value */
+    *s++ = 0x48; *s++ = 0xb8; memcpy(s, &value, 8); return s + 8;
+}
+static unsigned char *put_jump(unsigned char *s, uintptr_t to) { /* jmp [rip]; dq to */
+    *s++ = 0xff; *s++ = 0x25; memset(s, 0, 4); s += 4; memcpy(s, &to, 8); return s + 8;
+}
+
+static void install_mouse_camera(Segment *segments, uint64_t count) {
+    const char *mode = getenv("TLG_MOUSE_DIRECT");
+    if (mode && !strtoul(mode, NULL, 0)) { printf("Mouse camera: right stick (TLG_MOUSE_DIRECT=0)\n"); return; }
+    enum { GATE, IDLE, OPEN, ROUTE, PITCH, YAW, SPIN, SITES };
+    static const struct { uint64_t at; unsigned char n, code[11]; } site[SITES] = {
+        {0x6a58b1, 8, {0xc5,0xfa,0x10,0x80,0x74,0x01,0x00,0x00}},                     /* vmovss xmm0,[rax+0x174] */
+        {0x6a5980, 11, {0x49,0xc7,0x87,0x90,0x24,0x00,0x00,0x00,0x00,0x00,0x00}},    /* mov qword [r15+0x2490],0 */
+        {0x6a5fae, 9, {0xc4,0xc1,0x7a,0x11,0x8f,0x94,0x24,0x00,0x00}},              /* vmovss [r15+0x2494],xmm1 */
+        {0x70617e, 9, {0xc4,0xc1,0x7a,0x10,0x87,0x90,0x24,0x00,0x00}},              /* vmovss xmm0,[r15+0x2490] */
+        {0x70625f, 5, {0xc5,0xfa,0x59,0x5a,0x0c}},                                  /* vmulss xmm3,xmm0,[rdx+0xc] */
+        {0x706272, 9, {0xc4,0xc1,0x72,0x59,0xaf,0x94,0x24,0x00,0x00}},              /* vmulss xmm5,xmm1,[r15+0x2494] */
+        {0x706943, 9, {0xc4,0xc1,0x7a,0x11,0x97,0x34,0x25,0x00,0x00}}};             /* vmovss [r15+0x2534],xmm2 */
+    static const uint64_t lock_checks = 0x6a58cf, turn = 0x7061fb;
+    static const unsigned char turn_code[2] = {0xa8, 0x02}; /* test al, 2 */
+    for (int i = 0; i < SITES; ++i)
+        if (!mapped(segments, count, site[i].at, site[i].n) || memcmp(image + site[i].at, site[i].code, site[i].n)) goto mismatch;
+    if (!mapped(segments, count, turn, 2) || memcmp(image + turn, turn_code, 2) || !mapped(segments, count, lock_checks, 1))
+        goto mismatch;
+
+    static const unsigned char red_in[] = {0x48,0x8d,0x64,0x24,0x80}, red_out[] = {0x48,0x8d,0xa4,0x24,0x80,0x00,0x00,0x00};
+    static const unsigned char count_pass[] = {0x51, 0x48,0x8b,0x08, 0x48,0x8d,0x49,0x01, 0x48,0x89,0x08, 0x59}; /* push rcx; ++[rax] without flags; pop rcx */
+    const uintptr_t pending = (uintptr_t)&tlg_mouse_cam_pending, open = (uintptr_t)&tlg_mouse_cam_open,
+                    passes = (uintptr_t)&tlg_mouse_cam_passes;
+    unsigned char *stub = allocate(page_size), *s = stub, *entry[SITES];
+#define BACK(i) ((uintptr_t)image + site[i].at + site[i].n)
+
+    /* gate: replay; pending != 0 -> lock checks, else back */
+    entry[GATE] = s; s = put(s, site[GATE].code, site[GATE].n);
+    s = put(s, red_in, sizeof red_in); *s++ = 0x50; s = put_rax(s, pending);
+    { static const unsigned char b[] = {0x48,0x83,0x38,0x00, 0x58}; s = put(s, b, sizeof b); } /* cmp qword [rax],0; pop rax */
+    s = put(s, red_out, sizeof red_out);
+    *s++ = 0x75; *s++ = 14;                                                       /* jne lock checks */
+    s = put_jump(s, BACK(GATE)); s = put_jump(s, (uintptr_t)image + lock_checks);
+
+    /* idle: replay; open = 0; pending = 0; ++passes */
+    entry[IDLE] = s; s = put(s, site[IDLE].code, site[IDLE].n);
+    s = put(s, red_in, sizeof red_in); *s++ = 0x50;
+    s = put_rax(s, open); *s++ = 0xc6; *s++ = 0x00; *s++ = 0x00;                  /* mov byte [rax],0 */
+    s = put_rax(s, pending);
+    { static const unsigned char b[] = {0x48,0xc7,0x00,0x00,0x00,0x00,0x00}; s = put(s, b, sizeof b); } /* mov qword [rax],0 */
+    s = put_rax(s, passes); s = put(s, count_pass, sizeof count_pass);
+    *s++ = 0x58; s = put(s, red_out, sizeof red_out); s = put_jump(s, BACK(IDLE));
+
+    /* open: replay; open = 1; ++passes */
+    entry[OPEN] = s; s = put(s, site[OPEN].code, site[OPEN].n);
+    s = put(s, red_in, sizeof red_in); *s++ = 0x50;
+    s = put_rax(s, open); *s++ = 0xc6; *s++ = 0x00; *s++ = 0x01;                  /* mov byte [rax],1 */
+    s = put_rax(s, passes); s = put(s, count_pass, sizeof count_pass);
+    *s++ = 0x58; s = put(s, red_out, sizeof red_out); s = put_jump(s, BACK(OPEN));
+
+    /* route: replay; eax = mouse_cam_take() with everything else kept (rax is not live here: both
+     * ways on set eax from [r15+0x2444] first); turned -> eax = [r15+0x2444], turn code */
+    entry[ROUTE] = s; s = put(s, site[ROUTE].code, site[ROUTE].n);
+    s = put(s, red_in, sizeof red_in);
+    { static const unsigned char b[] = {0x55, 0x48,0x89,0xe5, 0x48,0x83,0xe4,0xf0,       /* push rbp; mov rbp,rsp; and rsp,-16 */
+          0x51,0x52,0x56,0x57,0x41,0x50,0x41,0x51,0x41,0x52,0x41,0x53,                  /* push rcx rdx rsi rdi r8-r11 */
+          0x48,0x8d,0xa4,0x24,0x00,0xff,0xff,0xff};                                    /* lea rsp,[rsp-0x100] */
+      s = put(s, b, sizeof b); }
+    for (int r = 0; r < 16; r++) {                                                /* movups [rsp+r*16], xmmR */
+        if (r >= 8) *s++ = 0x44;
+        *s++ = 0x0f; *s++ = 0x11; *s++ = (unsigned char)(0x84 | ((r & 7) << 3)); *s++ = 0x24;
+        const int32_t off = r * 16; memcpy(s, &off, 4); s += 4;
+    }
+    s = put_rax(s, (uintptr_t)mouse_cam_take); *s++ = 0xff; *s++ = 0xd0;          /* call rax */
+    for (int r = 0; r < 16; r++) {                                                /* movups xmmR, [rsp+r*16] */
+        if (r >= 8) *s++ = 0x44;
+        *s++ = 0x0f; *s++ = 0x10; *s++ = (unsigned char)(0x84 | ((r & 7) << 3)); *s++ = 0x24;
+        const int32_t off = r * 16; memcpy(s, &off, 4); s += 4;
+    }
+    { static const unsigned char b[] = {0x48,0x8d,0xa4,0x24,0x00,0x01,0x00,0x00,        /* lea rsp,[rsp+0x100] */
+          0x41,0x5b,0x41,0x5a,0x41,0x59,0x41,0x58,0x5f,0x5e,0x5a,0x59,                  /* pop r11-r8 rdi rsi rdx rcx */
+          0x48,0x89,0xec, 0x5d};                                                       /* mov rsp,rbp; pop rbp */
+      s = put(s, b, sizeof b); }
+    s = put(s, red_out, sizeof red_out);
+    { static const unsigned char b[] = {0x85,0xc0, 0x74,7 + 14,                         /* test eax,eax; jz back */
+          0x41,0x8b,0x87,0x44,0x24,0x00,0x00};                                         /* mov eax,[r15+0x2444] */
+      s = put(s, b, sizeof b); }
+    s = put_jump(s, (uintptr_t)image + turn); s = put_jump(s, BACK(ROUTE));
+
+    /* pitch / yaw: replay; add this pass's step (vaddss leaves the flags alone) */
+    for (int k = 0; k < 2; ++k) {
+        const int i = k ? YAW : PITCH;
+        entry[i] = s; s = put(s, site[i].code, site[i].n);
+        s = put(s, red_in, sizeof red_in); *s++ = 0x50; s = put_rax(s, (uintptr_t)&mouse_cam_step[k]);
+        *s++ = 0xc5; *s++ = k ? 0xd2 : 0xe2; *s++ = 0x58; *s++ = k ? 0x28 : 0x18;    /* vaddss xmm5/xmm3, same, [rax] */
+        *s++ = 0x58; s = put(s, red_out, sizeof red_out); s = put_jump(s, BACK(i));
+    }
+
+    /* spin: replay; turned -> zero the stored turn speed (pitch, yaw) */
+    entry[SPIN] = s; s = put(s, site[SPIN].code, site[SPIN].n);
+    s = put(s, red_in, sizeof red_in); *s++ = 0x50; s = put_rax(s, (uintptr_t)&mouse_cam_turned);
+    { static const unsigned char b[] = {0x80,0x38,0x00, 0x74,22,                        /* cmp byte [rax],0; je done */
+          0x41,0xc7,0x87,0x30,0x25,0x00,0x00,0x00,0x00,0x00,0x00,                      /* mov dword [r15+0x2530],0 */
+          0x41,0xc7,0x87,0x34,0x25,0x00,0x00,0x00,0x00,0x00,0x00,                      /* mov dword [r15+0x2534],0 */
+          0x58};                                                                       /* done: pop rax */
+      s = put(s, b, sizeof b); }
+    s = put(s, red_out, sizeof red_out); s = put_jump(s, BACK(SPIN));
+#undef BACK
+
+    int32_t relative[SITES];
+    for (int i = 0; i < SITES; ++i) {
+        const int64_t delta = (int64_t)(uintptr_t)entry[i] - (int64_t)(uintptr_t)(image + site[i].at + 5);
+        if (delta < INT32_MIN || delta > INT32_MAX) {
+            printf("Mouse camera: unavailable (outside relative-jump range), right stick\n");
+            return;
+        }
+        relative[i] = (int32_t)delta;
+    }
+    protect(stub, page_size, 5);
+    for (int i = 0; i < SITES; ++i) {
+        image[site[i].at] = 0xe9; memcpy(image + site[i].at + 1, &relative[i], 4);
+        memset(image + site[i].at + 5, 0x90, site[i].n - 5u);
+    }
+    tlg_mouse_cam_ready = 1;
+    printf("Mouse camera: ready (mouse counts turn the camera directly)\n");
+    return;
+mismatch:
+    printf("Mouse camera: unavailable (code signature mismatch), right stick\n");
+}
+
 /* PC Settings door: a "PC Settings" row in the game's own Options list (title screen and pause
  * menu) that opens the settings overlay. The row is a part of the game's menu manager
  * (OptionMenu_ITEM_PC2 title, _PC pause, _PC3 pause without Treasure: entries added to
@@ -2502,6 +2664,7 @@ int main(int argc, char **argv) {
     install_height_pull_fix(segments, ns);
     if (gpu_enabled) install_pc_door(segments, ns);
     if (gpu_enabled) install_slowmo_step(segments, ns);
+    if (gpu_enabled) install_mouse_camera(segments, ns);
 #ifdef _WIN32
     printf("Guest TCB loads redirected to the TEB TLS slot: %" PRIu64 "\n", patch_tcb_loads(segments, ns));
 #endif
