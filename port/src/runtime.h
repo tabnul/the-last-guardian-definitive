@@ -59,6 +59,8 @@ typedef int (*RuntimePoolProvider)(uint64_t bytes);
 int runtime_memory_set_pool_provider(RuntimePoolProvider provider);
 /* 1 when the pool is the GPU's memory; *exec_dropped: guest requests for execute permission on it that were dropped */
 int runtime_memory_pool_is_gpu(uint64_t *exec_dropped);
+/* Linux: RAM held by the game memory file (pages counted once) and its size (*file_bytes), in bytes; -1 when not known. */
+int64_t runtime_memory_pool_ram(uint64_t *file_bytes);
 const char *runtime_import_name(const char *name);
 uintptr_t runtime_rwlock_resolve(const char *name);
 void runtime_rwlock_report(void);
