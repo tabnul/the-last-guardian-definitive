@@ -40,8 +40,7 @@ const char* const EnvSwitches[] = {
     "TLG_UPSCALER", "TLG_FSR_SHARPNESS", "TLG_JITTER", "TLG_REACTIVE", "TLG_REACTIVE_SCALE",
     "TLG_REACTIVE_THRESHOLD", "TLG_REACTIVE_MAX", "TLG_UPSCALE_PRESET", "TLG_DEFERRED_READBACK",
     "TLG_STALE_READBACK", "TLG_FSR1", "TLG_RCAS", "TLG_FRAMES_AHEAD", "TLG_SHOW_FPS", "TLG_FSR_VELOCITY",
-    "TLG_DLSS_PRESET", "TLG_MOUSE", "TLG_MOUSE_SENS", "TLG_MOUSE_INVERT_Y", "TLG_MOUSE_SMOOTHING",
-    "TLG_MOUSE_ACCEL", "TLG_MOUSE_DEADZONE", "TLG_SMAA", "TLG_DLAA", "TLG_LEVEL_SELECT", "TLG_TRICO_DROOL",
+    "TLG_DLSS_PRESET", "TLG_MOUSE", "TLG_MOUSE_SENS", "TLG_MOUSE_INVERT_Y", "TLG_SMAA", "TLG_DLAA", "TLG_LEVEL_SELECT", "TLG_TRICO_DROOL",
     "TLG_TRICO_HELMET", "TLG_BUTTON_ICONS", "TLG_HIDE_HINTS", "TLG_MOD_TREASURES", "TLG_MOD_HORNS",
     "TLG_MOD_PLAYS", "TLG_MOD_THROW_UP", "TLG_MOD_HINTS", "TLG_MOD_FOXTAIL", "TLG_MOD_MISCHIEF",
     "TLG_TRUST_METER", "TLG_CAS", "TLG_COLOR_ADJUST", "TLG_HDR", "TLG_FG", "TLG_ARENA_RELEASE",
@@ -71,8 +70,8 @@ const char* const Keys[] = {
     "leaf_ao", "keep_gpu_textures", "shader_prebuild", "arena_release", "gc_live_budget",
     "render_resolution", "engine_fps", "hdr", "photo_hdr", "deferred_readback", "stale_readback",
     "restart_unconfirmed", "fsr4_auto_exposure", "fsr4_invert_jitter", "live_resolution",
-    "mouse_enabled", "mouse_invert_y", "mouse_sensitivity", "mouse_smoothing", "mouse_accel",
-    "mouse_deadzone", "output_res", "not_a_key"};
+    "mouse_enabled", "mouse_invert_y", "mouse_sensitivity", "output_res", "not_a_key",
+    "mouse_smoothing" /* removed (issue #136): old files keep it, Load ignores it */};
 
 const char* const ConfigPath = "settings-snapshot-test.ini";
 

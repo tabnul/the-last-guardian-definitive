@@ -1334,12 +1334,6 @@ void ControlsTab() {
                  TR("How far the camera turns for the same mouse movement."), d.mouse_sensitivity);
         CheckRow(TR("Invert Y axis"), s.mouse_invert_y,
                  TR("Moving the mouse forward looks down."), d.mouse_invert_y);
-        FloatRow(TR("Smoothing"), s.mouse_smoothing, 0.0f, 0.9f, "%.2f",
-                 TR("Evens out the camera motion; higher values feel softer and a little slower."), d.mouse_smoothing);
-        FloatRow(TR("Acceleration"), s.mouse_accel, 0.0f, 2.0f, "%.2f",
-                 TR("Fast movements turn more than slow ones. 0 is linear."), d.mouse_accel);
-        FloatRow(TR("Anti-dead zone"), s.mouse_deadzone, 0.0f, 0.5f, "%.2f",
-                 TR("Small mouse movements skip the game's stick dead zone. Raise it if slow movements do nothing."), d.mouse_deadzone);
         ImGui::EndDisabled();
         ImGui::EndTable();
     }

@@ -495,26 +495,9 @@ local function FovOne(o,n,pct,fresh)
   Scale(o,key,'Base_FovDeg',pct)
   if B[key] then W[tostring(o.Base_FovDeg)]=B[key].b end
 end
--- Direct mouse camera (issue #136): while the mouse turns the camera, the stick turn has no
--- ease-in or drift (common param keyRotateInterp/keyRotateInertiaInterp 0.1 -> 1) and a top
--- speed of MCVEL deg/s (Key_AngleVelocityDeg, 120 as shipped). A mode the game gives 0 (no
--- turning) or more keeps its own speed. Off: the game's values come back, unless it has written
--- its own since (then ours is gone already).
-local MCVEL=900
-local function MouseCamOne(o,n,on)
-  local key='mc|'..n
-  local v=o and o.Key_AngleVelocityDeg
-  if type(v)~='number' then return end
-  if on then
-    if v>0 and v<MCVEL then B[key]=v o.Key_AngleVelocityDeg=MCVEL end
-  elseif B[key] then
-    if v==MCVEL then o.Key_AngleVelocityDeg=B[key] end
-    B[key]=nil
-  end
-end
 -- The game makes camera params on the spot (a lever, Trico's jump: a clone filled from its tables
 -- by GameCamera.OverwriteParam); they are not in the list made at the area load, so the wrap
--- widens each one right after the game fills it (and gives it the mouse camera speed).
+-- widens each one right after the game fills it.
 local function FovWrap()
   local G=GameCamera
   if type(G)~='table' or type(G.OverwriteParam)~='function' or G.OverwriteParam==B.fovwf then return end
@@ -524,10 +507,6 @@ local function FovWrap()
     local before=obj and obj.Base_FovDeg
     local r=orig(modified,obj,...)
     local pct=B.fovpct
-    if obj and B.mcon then
-      local ok,n=pcall(function() return obj:GetName() end)
-      if ok and type(n)=='string' then MouseCamOne(obj,n,true) end
-    end
     if obj and pct and pct~=100 and type(obj.Base_FovDeg)=='number' then
       local ok,n=pcall(function() return obj:GetName() end)
       if ok and type(n)=='string' and n~='gamecamera_param_ref' then
@@ -549,26 +528,6 @@ local function Fov(deg)
     if o and n~='gamecamera_param_ref' then FovOne(o,n,pct) end
   end
   B.fovd=deg~=70
-end
-local MCF={'keyRotateInterp','keyRotateInertiaInterp'}
-local function MouseCam(on)
-  if not on and not B.mcd then return end
-  B.mcon=on
-  FovWrap()
-  local c=FindObject('gamecamera_common_param')
-  for _,k in ipairs(MCF) do
-    local key='mcc|'..k
-    if c and type(c[k])=='number' then
-      if on then
-        if c[k]~=1 then B[key]=c[k] c[k]=1 end
-      elseif B[key] then
-        if c[k]==1 then c[k]=B[key] end
-        B[key]=nil
-      end
-    end
-  end
-  for _,n in ipairs(Each('fovl','GameCameraParam','gamecamera_param')) do MouseCamOne(FindObject(n),n,on) end
-  B.mcd=on
 end
 -- Grass: the instanced grass ships with skipFrame/slowFrame 4 (animates every 4th frame); on
 -- sets 1 on every GrassType, off restores the game's values.
@@ -1087,7 +1046,7 @@ std::string SetChunk() {
                   "Scale(pp,'fogd','fogParam',%d,XY)\n"
                   "Scale(pp,'lvca','lightVolumeChromaticAberration',%d,X)\n"
                   "Scale(cs,'shd','splitDistances',%d,ALL,nil,%s)\n"
-                  "Feathers(%d) Fur(%d) Fov(%d) Grass(%s) BoyWind(%d) TreeWind(%d) MouseCam(%s)\n",
+                  "Feathers(%d) Fur(%d) Fov(%d) Grass(%s) BoyWind(%d) TreeWind(%d)\n",
                   s.bloom.load(), s.bloom.load(), s.ssao.load(), s.ssao.load(), s.ssr.load(),
                   s.ssr.load(), s.motion_blur.load(), s.motion_blur.load(),
                   s.vignette.load() * 0.01, std::min(s.game_sharpen.load(), 100),
@@ -1095,8 +1054,7 @@ std::string SetChunk() {
                   std::clamp(s.shadow_distance.load(), 10, 100),
                   s.shadow_lite.load() ? "{-1}" : "nil", s.trico_feathers.load(),
                   std::clamp(s.trico_fur.load(), 0, 500), s.fov.load(),
-                  s.grass_smooth.load() ? "true" : "false", s.boy_wind.load(), s.tree_wind.load(),
-                  s.mouse_camera.load() ? "true" : "false");
+                  s.grass_smooth.load() ? "true" : "false", s.boy_wind.load(), s.tree_wind.load());
     code += line;
     code += "Drool(" + std::to_string(std::clamp(s.trico_drool.load(), 0, 2)) + ") Helmet(" +
             std::to_string(std::clamp(s.trico_helmet.load(), 0, 4)) + ") Dome()\n";
