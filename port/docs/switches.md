@@ -880,7 +880,7 @@ Read by the launcher, build.sh and the packaging and test scripts, not by the ga
 | `TLG_PACKAGE_NAME` | name (default $PORT_SLUG-linux-x86_64 / $PORT_SLUG-windows-x86_64) | build | Name of the package folder and archive made by packaging/*/package.sh. |
 | `TLG_PGO` | generate \| merge \| use \| off (default: use when pgo/tlggpu.profdata exists) | build | build.sh: profile-guided build of the GPU library (instrumented build, merge profiles, or use them). |
 | `TLG_PROC` | process name (default `tlg-probe`) | test | Name of the game process `tools/vkb-sweep/memsample.sh` samples for its once-a-second memory log. |
-| `TLG_REQUIRE_DLSS` | any non-empty value (default unset) | build | Packaging fails if the DLSS bridge/runtime is missing from out/ (used by CI). |
+| `TLG_REQUIRE_DLSS` | 1 (default) / 0 | build | Packaging fails if the DLSS bridge/runtime is missing from out/; 0 packages without DLAA. |
 | `TLG_RESOLUTION` | WxH (launcher's resolution, default 1920x1080) | test | Launcher: render and output size of the launch; wins over the launcher setting. Picks the resolution patch. |
 | `TLG_SKIP_LOGOS` | exactly `1` = on (default off) | test | Patches the eboot to skip the start logos, like --skip-logos/skip_logos; set by benchmark, scene_check and grip-replay. |
 | `TLG_SPEC_HIDDEN` | space-separated module names (required) | build | Hidden imports for the PyInstaller-frozen launcher (packaging/launcher.spec). |
