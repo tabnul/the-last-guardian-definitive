@@ -26,6 +26,11 @@ void runtime_set_timeline_hooks(const void*) {} // the frame timeline's guest wa
 size_t runtime_thread_names(uint64_t*, char (*)[32], size_t) { return 0; } // the frame timeline's thread names: no guest threads here
 uint32_t runtime_thread_tcb_offset(void) { std::abort(); } // new engine: guest thread block (no guest threads here)
 int runtime_memory_backing_window(uintptr_t, uint64_t, void**, uint64_t*, uint64_t*) { return 0; } // new engine host import: no guest memory
+// new engine GPU pool (Linux, src/runtime.h): no guest memory, so no pool
+int runtime_memory_set_pool_provider(int (*)(uint64_t, uint64_t), int) { return -1; }
+int runtime_memory_pool_is_gpu(uint64_t* exec_dropped) { if (exec_dropped) *exec_dropped = 0; return 0; }
+uint64_t runtime_memory_gpu_refused(uint64_t* gpu_bytes) { if (gpu_bytes) *gpu_bytes = 0; return 0; }
+void* runtime_low_map(size_t, int) { std::abort(); }
 void tlg_pad_timeline(const char*) {} // src/runtime_pad.c: the pad timeline
 uint64_t runtime_process_time_counter() { return runtime_process_time_us() * 1000; }
 int32_t* runtime_errno() { std::abort(); }
