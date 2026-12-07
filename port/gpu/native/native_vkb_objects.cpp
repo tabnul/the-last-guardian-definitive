@@ -233,6 +233,7 @@ struct Image {
     u64 guest_bytes{}; ///< the engine texture's memory size (+0x38): a file read into it gives the image new contents (MemoryLoaded)
     bool size_tried{};  ///< guest_bytes derived from the description once (note 84)
     bool gpu_written{}; ///< a render target or UAV: its contents live in our image only (the engine's memory under it is stale), never uploaded from a file read
+    bool deleted{}; ///< the engine deleted it (at its call, before it frees the memory); set until our entry goes later in stream order (R2a). A file read into that memory is no longer its own
     vk::ImageLayout layout{vk::ImageLayout::eUndefined}; ///< after its upload (V2b); render targets stay undefined until V4 writes them
     u64 pad_key{}; ///< button icons (native_vkb_xbox_pad.h): the key of its top level when it holds one of the game's pad pictures, else 0
     u64 pack_key{}; ///< texture packs (native_vkb_texture_pack.h): the key of its top level while a pack is installed, else 0
@@ -483,6 +484,9 @@ void InitNewImagesLayout() {
 /// Creates the image of `texture` (mutex held)
 Image* MakeImage(const Object& texture) {
     if (auto it = images.find(texture.id); it != images.end()) {
+        if (it->second.deleted) { // issue 261: engine ids are not reused (checked in runs); a new texture under a deleted one's id would miss its file reads
+            Core::RareEvents::Note("vkb_deleted_id_reused", fmt::format("texture id {} made again before its deleted entry was erased", texture.id));
+        }
         return &it->second;
     }
     const u64 t0 = NowNs();
@@ -1970,6 +1974,12 @@ std::atomic<u64> c_deletes_in_order{0};
 } // namespace
 /// tier-1-readback-findings.md D4-05: a deleted texture's staging rings go with it (called with `mutex` held; takes `staging_mutex`)
 void RetireStaging(u64 texture_id, u32 due);
+namespace {
+bool ReadsAtDeleted() {
+    static const bool on = [] { const char* e = std::getenv("TLG_LEGACY_READS_AT_DELETED"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
+} // namespace
 /// R2a (note 63): an engine object's deletion reaches our tables in stream order: an unlocked job (it ends no pass) erases our entry after every draw and dispatch
 /// captured before the delete, on the recording thread. Today the lookups still run at the draw, so nothing reads a deleted id later; R2b moves them to the
 /// recording thread, which needs exactly this order. TLG_VKB_DELETE_NOW=1: erased at the call, as before.
@@ -1982,6 +1992,15 @@ void ObjectDeleted(u64 id) {
     if (now || !Stream::RecorderOn()) {
         ObjectDeletedNow(id);
         return;
+    }
+    // issue 261: the engine deletes a texture before it frees its memory, and that memory can hold the next texture's file read before our entry goes. The
+    // texture stops owning its memory here, at the call; draws captured before the delete still find it until the stream-order erase.
+    // LEGACY(reads_at_deleted): TLG_LEGACY_READS_AT_DELETED=1 lets a deleted texture take file reads until its entry is erased, as before
+    if (!ReadsAtDeleted()) {
+        std::scoped_lock lock{mutex};
+        if (const auto i = images.find(id); i != images.end()) {
+            i->second.deleted = true;
+        }
     }
     c_deletes_in_order.fetch_add(1, std::memory_order_relaxed);
     Stream::DeferUnlocked([id](vk::CommandBuffer) { ObjectDeletedNow(id); });
@@ -4465,7 +4484,7 @@ void TextureCpuWritten(u64 texture_id, u32 subresource) {
     UploadCpuWritten(texture_id, subresource, {});
 }
 
-std::atomic<u64> c_loaded_reads{0}, c_loaded_textures{0}, c_loaded_buffers{0}, c_gnf_matches{0};
+std::atomic<u64> c_loaded_reads{0}, c_loaded_textures{0}, c_loaded_buffers{0}, c_gnf_matches{0}, c_loaded_skipped_deleted{0};
 u32 MemoryLoaded(u64 address, u64 bytes, bool gnf_payload, const u8* data) {
     // the engine read a file straight into this memory (Fios, on its I/O thread): a texture there was copied before its data arrived (the probe volumes of the
     // lighting pass 0x775d0654 are streamed in after they are first bound: magenta / green / red ambient light, note 81); its image gets the contents again
@@ -4478,7 +4497,7 @@ u32 MemoryLoaded(u64 address, u64 bytes, bool gnf_payload, const u8* data) {
     {
         std::scoped_lock lock{mutex};
         for (const auto& [id, img] : images) {
-            if (img.guest_bytes == 0 && !img.gpu_written && !img.is_depth && img.address != 0 && !img.size_tried) {
+            if (img.guest_bytes == 0 && !img.gpu_written && !img.is_depth && img.address != 0 && !img.size_tried && !img.deleted) {
                 unsized.push_back(id);
             }
         }
@@ -4501,6 +4520,11 @@ u32 MemoryLoaded(u64 address, u64 bytes, bool gnf_payload, const u8* data) {
         for (const auto& [id, img] : images) {
             // note 84: only textures the engine fills (a render target's or UAV's contents are ours alone: the stale memory under it overwrote them, the false
             // colour of 2026-11-16), and only over the engine's own memory size (our image can be larger)
+            // (not a texture the engine deleted: the memory under it is free or already the next texture's, issue 261; counted as skipped_deleted)
+            if (img.deleted && img.address != 0 && !img.is_depth && !img.gpu_written && img.guest_bytes != 0 && img.address < address + bytes && address < img.address + img.guest_bytes) {
+                c_loaded_skipped_deleted.fetch_add(1, std::memory_order_relaxed);
+                continue;
+            }
             if (img.address != 0 && !img.is_depth && !img.gpu_written && img.guest_bytes != 0 && img.address < address + bytes && address < img.address + img.guest_bytes) {
                 // A18 step 2 level 2: 2D arrays and cubes of an address-less texture take the whole payload too (every layer in the guest layout)
                 // level 3: a 3D one too (the volume upload reads the payload as it would the memory)
@@ -5382,7 +5406,8 @@ nlohmann::json ObjectsReport() {
                           {"probe_layer_copies", {{"copied", c_layer_copies.load()}, {"refused", c_layer_copy_refused.load()}}},
                           {"buffer_views", {{"whole", c_view_whole.load()}, {"range", c_view_part.load()}, {"outside", c_view_outside.load()}}},
                           {"asyncmap_buffers", {{"placed_in_place", c_placed_by_asyncmap.load()}, {"gpu_written_kept_device_copy", c_asyncmap_gpu_written.load()}}},
-                          {"file_reads_into_textures", {{"reads", c_loaded_reads.load()}, {"textures", c_loaded_textures.load()}, {"buffers", c_loaded_buffers.load()}}},
+                          {"file_reads_into_textures", {{"reads", c_loaded_reads.load()}, {"textures", c_loaded_textures.load()}, {"buffers", c_loaded_buffers.load()},
+                                                        {"skipped_deleted", c_loaded_skipped_deleted.load()}}},
                           {"texture_copies", {{"copies", c_tex_copies.load()}, {"no_image", c_tex_copy_no_image.load()}, {"mismatch", c_tex_copy_mismatch.load()}}},
                           {"buffer_lookups", {{"range_leaves_a_device_buffer", c_find_straddle.load()}, {"not_in_place", c_find_none.load()}}},
                           {"r7_census", R7CensusReport()},

@@ -42,6 +42,8 @@
 /// open worker pass whose later draws already read the moved resource); default: into the oldest open worker pass.
 /// Old path (2026-11-28, open item D4-10): TLG_LEGACY_QUERY_CUT=1 ends an occlusion query at an engine submit inside it (the query counts only that submission's
 /// draws, and the engine's end finds no query); default: the next submission carries it on in a chained query (native_vkb_stream.cpp, QueryCarryOn).
+/// Old path (2026-12-07, issue 261): TLG_LEGACY_READS_AT_DELETED=1 lets a texture the engine deleted still take file reads into its old memory until its entry is
+/// erased in stream order (the next texture's data read at that address was refused for it: rare event a18_upload_unmatched); default: not from the delete call on.
 /// Open backend switch (2026-11-18, api-contract.md S10): TLG_LEGACY_DEPTH_BIAS=1 applies the rasterizer description's depth bias (the engine never enables polygon offset).
 /// Open backend switch (2026-11-18, api-contract.md R8): TLG_LEGACY_VIEW_IDENTITY=1 creates every view with the identity channel mapping instead of the T#'s selects.
 /// Open engine switch (2026-11-19, issue 36 log cause E): TLG_AABB_TABLE_LOCK=0 lets the AABB checks read the engine's group table without the engine's own lock (a group
