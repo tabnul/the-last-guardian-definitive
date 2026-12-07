@@ -19,6 +19,11 @@ One result line per scene goes to OUT/results-vkbV.jsonl as soon as the scene is
 is not run again, so the same command resumes after a stop. Takes of a scene that already ended (they have a
 result in OUT/STAGE__SCENE/vkbV_shot.txt) count; a take cut off by a stop is left and a new one is made.
 
+Photo retry (issue 20): when a take crashed during the photo steps ("crash during photo") and the scene has fewer
+good pictures than TAKES, one more take is made, up to SWEEP_PHOTO_RETRIES (default 2) per scene; such takes are
+marked "retry" in the result line. No FPS in the results: the photo steps nearly freeze the game, so the frame rate of
+a take says nothing (FPS per scene: scene-check; routes: bench).
+
 The sweep stops (and can be resumed) when shot.py cannot run at all (the game is still running, a save backup
 is left, the display is in use), and when the GPU memory guard fired. Ctrl+C or SIGTERM stops it cleanly."""
 import ast, glob, json, os, re, signal, subprocess, sys, time
@@ -33,6 +38,8 @@ CHECK = os.path.join(HERE, "..", "scene-check")
 TAKE_LINE = re.compile(r"^vkb(\d)_take(\d+): (.*?)  \((\d+) s\)$")
 PEAK_LINE = re.compile(r"GPU memory peak during the take: GTT ([\d.]+) GB")
 ENDED_LINE = "game ended by itself before the take was done"
+RETRY_MARK = "(photo retry)"
+PHOTO_RETRIES = int(os.environ.get("SWEEP_PHOTO_RETRIES", "2"))
 # skip and fail counters of the new engine (/stats); a name that is not in the file is left out, never set to 0
 COUNTERS = {
     "gfx_skipped": ("vkb", "graphics", "skipped"), "gfx_failed": ("vkb", "graphics", "failed"),
@@ -83,22 +90,6 @@ def counters(path):
 LATE_RESULT = "anim query order: timeout on thread"
 
 
-FRAME_STATS = re.compile(r"Frame stats: ([\d.]+) FPS, worst frame ([\d.]+) ms")
-
-
-def frame_stats(path):
-    """(fps, worst_frame_ms) of the LAST 'Frame stats' line of a take's game log; (None, None) when there is none."""
-    last = None
-    try:
-        for line in open(path, errors="replace"):
-            m = FRAME_STATS.search(line)
-            if m:
-                last = (float(m[1]), float(m[2]))
-    except OSError:
-        pass
-    return last or (None, None)
-
-
 def log_counts(path):
     if not os.path.exists(path):
         return None
@@ -111,13 +102,16 @@ def log_counts(path):
 
 
 def ended_takes(folder, vkb):
-    """{take number: (status, seconds, peak GTT GB, crash)} of the takes of this renderer that ended, from
-    vkbV_shot.txt. A take stopped by the GPU memory guard does not count: the scene is not done."""
-    done, last, ended = {}, None, False
+    """{take number: (status, seconds, peak GTT GB, crash, retry)} of the takes of this renderer that ended, from
+    vkbV_shot.txt. A take stopped by the GPU memory guard does not count: the scene is not done.
+    retry: the take was a photo retry (its shot.py run's header line says RETRY_MARK)."""
+    done, last, ended, retry = {}, None, False, False
     path = os.path.join(folder, f"vkb{vkb}_shot.txt")
     if os.path.exists(path):
         for line in open(path, errors="replace"):
             line = line.rstrip("\n")
+            if line.startswith("== "):
+                retry = RETRY_MARK in line
             m = PEAK_LINE.search(line)
             if m:
                 last = float(m[1])
@@ -125,7 +119,7 @@ def ended_takes(folder, vkb):
             m = TAKE_LINE.match(line)
             if m and m[1] == vkb:
                 if not m[3].startswith("GPU memory guard"):
-                    done[int(m[2])] = (m[3], int(m[4]), last, ended)
+                    done[int(m[2])] = (m[3], int(m[4]), last, ended, retry)
                 last, ended = None, False
     return done
 
@@ -133,13 +127,12 @@ def ended_takes(folder, vkb):
 def result(folder, stage, scene, vkb, takes):
     ended = ended_takes(folder, vkb)
     row = {"stage": stage, "scene": scene, "vkb": int(vkb), "takes": []}
-    for n in sorted(ended)[:takes]:
-        status, seconds, peak, crash = ended[n]
+    for n in sorted(ended):  # the planned takes and their photo retries
+        status, seconds, peak, crash, retry = ended[n]
         stem = os.path.join(folder, f"vkb{vkb}_take{n}")
         pic = next((stem + e for e in (".png", ".blank.png") if os.path.exists(stem + e)), None)
-        fps, worst = frame_stats(stem + ".log")
         row["takes"].append({
-            "fps": fps, "worst_frame_ms": worst,
+            "retry": retry, "crash_phase": "photo" if status.startswith("crash during photo") else None,
             "take": n, "ok": status.startswith("ok "), "status": status, "seconds": seconds,
             "picture": pic, "blank": bool(pic and pic.endswith(".blank.png")),
             # the game ended by itself before the take was done (a crash or an exit), as shot.py saw it
@@ -190,7 +183,11 @@ def summary(row):
     n = row["noise"]
     noise = "-" if not n else (n.get("error") or f">16 {n['gt16']:.3f}% >32 {n['gt32']:.3f}%")
     errs = "/".join(str(x["log"]["errors"]) if x["log"] else "-" for x in t)
-    return (f"{row['stage']} {row['scene']}: ok {sum(x['ok'] for x in t)}/{len(t)}, crash {sum(x['crash'] for x in t)}, "
+    photo = sum(x["crash_phase"] == "photo" for x in t)
+    retries = sum(x["retry"] for x in t)
+    return (f"{row['stage']} {row['scene']}: ok {sum(x['ok'] for x in t)}/{len(t)}"
+            + (f" ({retries} photo retries)" if retries else "")
+            + f", crash {sum(x['crash'] for x in t)}" + (f" (during photo {photo})" if photo else "") + ", "
             f"log errors {errs}, noise {noise}, group {row['group']}, log {row['log_verdict']['verdict']}" + "".join(f"\n    take{x['take']}: {x['status']}" for x in t if not x["ok"]))
 
 
@@ -228,6 +225,13 @@ def main():
         extra.append("TLG_DEBUG_SERVER_PORT=8790")
     scenes = ([tuple(l.split()[:2]) for l in open(scenes_file) if l.strip() and not l.startswith("#")]
               if scenes_file else default_scenes())
+    # the game takes an unknown scene name without an error and drops the boy into the void (he falls), so a wrong
+    # name (an area name such as _090_GardenTerrace_001 instead of the scene FA_c01_GardenTerrace_001) is refused here
+    known = {(p["stage"], p["scene"]) for p in json.load(open(os.path.join(CHECK, "scenes.json")))}
+    unknown = [s for s in scenes if s not in known]
+    if unknown:
+        sys.exit("not in ../scene-check/scenes.json (use the STAGE and the SCENE column, not the area):\n  "
+                 + "\n  ".join(" ".join(s) for s in unknown))
     os.makedirs(root, exist_ok=True)
     lock = os.path.join(root, f"sweep-vkb{vkb}.pid")
     if os.path.exists(lock):
@@ -264,18 +268,28 @@ def main():
                 break
             folder = os.path.join(root, f"{stage}__{scene}")
             os.makedirs(folder, exist_ok=True)
-            need = takes - len(ended_takes(folder, vkb))
-            t0 = time.monotonic()
-            if need > 0:
+            def shot(n, mark=""):
                 with open(os.path.join(folder, f"vkb{vkb}_shot.txt"), "a") as out:
-                    out.write(f"== {time.strftime('%F %T')} shot.py {stage} {scene} {vkb} {need} {' '.join(extra)}\n")
+                    out.write(f"== {time.strftime('%F %T')} shot.py {stage} {scene} {vkb} {n} {' '.join(extra)}{mark}\n")
                     out.flush()
                     p = subprocess.Popen([sys.executable, os.path.join(HERE, "shot.py"), root, stage, scene, vkb,
-                                          str(need)] + extra, stdout=out, stderr=subprocess.STDOUT,
+                                          str(n)] + extra, stdout=out, stderr=subprocess.STDOUT,
                                          start_new_session=True)
                     child[:] = [p]
                     p.wait()
                     child.clear()
+            need = takes - sum(not e[4] for e in ended_takes(folder, vkb).values())
+            t0 = time.monotonic()
+            if need > 0:
+                shot(need)
+            # photo retry (issue 20: some scenes fault during the photo steps): one more take at a time while a
+            # take crashed there and the scene has fewer good pictures than takes, at most PHOTO_RETRIES per scene
+            while not STOP:
+                e = list(ended_takes(folder, vkb).values())
+                if (not any(x[0].startswith("crash during photo") for x in e) or sum(x[0].startswith("ok ") for x in e) >= takes
+                        or sum(x[4] for x in e) >= PHOTO_RETRIES):
+                    break
+                shot(1, " " + RETRY_MARK)
             if STOP:
                 break
             text = open(os.path.join(folder, f"vkb{vkb}_shot.txt"), errors="replace").read()
