@@ -29,8 +29,8 @@ void MemoryStopReport();
 /// and on Windows the private commit. System: RAM available to programs, swap or page file free.
 struct RamNow {
     long long process = -1, process_peak = -1, process_private = -1;
-    // Linux: the process's own memory (RssAnon + RssFile) and the RAM the game memory file holds,
-    // each page counted once; process (VmRSS) counts game memory pages once per mapping, up to twice.
+    // Linux: the process's own memory (RssAnon + RssFile) and what the game memory file holds (pages
+    // swapped out included), each page counted once; other shared memory is in neither; process (VmRSS) counts game memory pages once per mapping, up to twice.
     long long own = -1, game_memory = -1, game_reserved = -1;
     long long system_available = -1, system_total = -1, swap_free = -1, swap_total = -1;
 };
