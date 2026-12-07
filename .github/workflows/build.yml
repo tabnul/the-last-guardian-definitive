@@ -178,6 +178,7 @@ jobs:
             mingw-w64-clang-x86_64-zydis mingw-w64-clang-x86_64-spirv-tools
             mingw-w64-clang-x86_64-spirv-headers mingw-w64-clang-x86_64-spirv-cross
             mingw-w64-clang-x86_64-zstd
+            mingw-w64-clang-x86_64-abseil-cpp mingw-w64-clang-x86_64-nlohmann-json
       - name: Build
         env:
           MSYS2_ROOT: ${{ runner.temp }}/msys64
