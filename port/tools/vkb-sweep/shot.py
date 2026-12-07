@@ -14,6 +14,8 @@ no longer darken walls and floor near the camera (issue 260); the log says where
 SHOT_LEAVEOUT=camera,pose,speed,tick leaves out those photo steps (active camera, camera pose once, game speed, camera tick).
 SHOT_PLAY_S=N lets the game play N seconds after the load, before the photo steps (measurement runs; default 0).
 SHOT_PAD_PATTERN=FILE plays a timed pad pattern (pads/*.txt) during that time; the play time is at least the pattern's.
+A take that ends during the photo steps says "crash during photo (before the picture)" (issue 20); sweep.py retries those.
+No FPS here: photo mode nearly freezes the game, so its frame rate says nothing (FPS: scene-check or bench).
 
 Usage: shot.py OUT STAGE SCENE VKB TAKES [--cam "X Y Z PITCH YAW"] [NAME=VALUE ...]
   OUT   folder for the pictures and logs (outside the repo). Pictures: OUT/STAGE__SCENE/vkbV_takeN.png
@@ -524,7 +526,7 @@ def steps(game, send, out, tag, stage, scene, env, cam_file, cam_arg):
     if PLAY_S > 0 and not PATTERN:
         print(f"  playing {PLAY_S:.0f} s before the photo (SHOT_PLAY_S)", flush=True)
         game.wait(PLAY_S)
-        if game.proc.poll() is not None:
+        if game.ended() is not None:  # (Windows: game.proc is the launcher, which may end early)
             return "ended while playing"
     cam = cam_arg or (open(cam_file).read().split() if os.path.exists(cam_file) else None)
     if not cam:
@@ -551,6 +553,8 @@ def steps(game, send, out, tag, stage, scene, env, cam_file, cam_arg):
     game.wait(5, lambda ls: any("Lua: shot photo" in l for l in ls[mark:]))
     for text in ("Lua: shot trico hide", "Lua: shot photo"):
         print("  " + (game.find(text, mark)[5:] or f"no '{text}' line"), flush=True)
+    if game.ended() is not None:
+        return "crash during photo (before the picture)"
     if "photo on" not in game.find("Lua: shot photo", mark):
         return "photo setup failed"
     if settle:
@@ -565,6 +569,8 @@ def steps(game, send, out, tag, stage, scene, env, cam_file, cam_arg):
         if not line.startswith("Lua: shot freeze true"):
             return "photo setup failed (freeze)"
     game.wait(SETTLE_S)
+    if game.ended() is not None:  # issue 20: the fault after the photo setup, within the settle wait
+        return "crash during photo (before the picture)"
     png = os.path.join(out, tag + ".png")
     size = picture(png)
     counters(env, out, tag)
