@@ -805,11 +805,34 @@ def prepare(settings, log=print):
 ISA_TABLE = OUT_DIR / 'isa-rewrite.bin'
 
 
+def dev_toolchain():
+    """A dev run on Windows loads the game's DLLs (SDL3, FFmpeg, libc++) from MSYS2's clang64\\bin: MSYS2_ROOT, else
+    msys2_root in tools/dev/paths.local.json (the build's own machine paths), else C:\\msys64. None when frozen, not
+    Windows, or the folder is missing (without it the probe stops with "SDL3.dll not found" popups)."""
+    if os.name != 'nt' or FROZEN:
+        return None
+    root = os.environ.get('MSYS2_ROOT')
+    if not root:
+        try:
+            root = json.loads((PORT_DIR / 'tools' / 'dev' / 'paths.local.json').read_text(encoding='utf-8')).get('msys2_root')
+        except (OSError, ValueError):
+            root = None
+    toolchain = Path(root or r'C:\msys64') / 'clang64' / 'bin'
+    return toolchain if toolchain.is_dir() else None
+
+
+def with_dev_toolchain(env):
+    toolchain = dev_toolchain()
+    if toolchain:
+        env['PATH'] = str(toolchain) + os.pathsep + env.get('PATH', '')
+    return env
+
+
 def probe_env():
     """The environment tlg-probe needs to start: on Linux the libraries packaged with the port
     (SDL3, FFmpeg, ...) live in out/lib, and the frozen launcher's own LD_LIBRARY_PATH (PyInstaller's
-    _internal) is replaced by the one it had at start."""
-    env = os.environ.copy()
+    _internal) is replaced by the one it had at start; a Windows dev run gets MSYS2's DLL folder (dev_toolchain)."""
+    env = with_dev_toolchain(os.environ.copy())
     if os.name != 'nt':
         original = env.pop('LD_LIBRARY_PATH_ORIG', None) if FROZEN else env.get('LD_LIBRARY_PATH')
         bundled = OUT_DIR / 'lib'
@@ -876,11 +899,7 @@ def menu_music_file(settings):
 
 
 def pad_tool_env():
-    env = probe_env()
-    toolchain = Path(os.environ.get('MSYS2_ROOT', r'C:\msys64')) / 'clang64' / 'bin'
-    if os.name == 'nt' and not FROZEN and toolchain.is_dir():
-        env['PATH'] = str(toolchain) + os.pathsep + env.get('PATH', '')
-    return env
+    return probe_env()
 
 
 def cpu_missing_sets(log=print):
@@ -1070,9 +1089,7 @@ def build_env(settings, extra=None):
         env['TLG_FSR4_DIR'] = str(fsr4)
     # A dev run on Windows loads the game's DLLs (SDL3, FFmpeg, libc++) from the MSYS2 toolchain;
     # without it on PATH the game exits before its first log line.
-    toolchain = Path(os.environ.get('MSYS2_ROOT', r'C:\msys64')) / 'clang64' / 'bin'
-    if os.name == 'nt' and not FROZEN and toolchain.is_dir():
-        env['PATH'] = str(toolchain) + os.pathsep + env.get('PATH', '')
+    with_dev_toolchain(env)
     # Window name and app id (matches tlg-pc.desktop for Alt+Tab and the dock) and icon.
     env.setdefault('TLG_APP_NAME', 'The Last Guardian')
     env.setdefault('TLG_APP_ID', 'tlg-pc')
