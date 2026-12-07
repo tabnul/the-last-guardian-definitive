@@ -76,9 +76,6 @@ int tlggpu_overlay_captures_input(void);
 void tlggpu_pad_kind(int xbox);
 /* Button icons (issue #136): 1 = the keyboard or mouse was used last, 0 = a controller. */
 void tlggpu_input_device(int kbm);
-/* Direct mouse camera (issue #136): 1 while the mouse turns the camera, 0 after camera keys,
- * a controller or a released mouse. Told once per change. */
-void tlggpu_mouse_camera(int on);
 /* The key and pad remaps for the hint pictures: keys "Hint	source	..
 ", pad "Hint	Place
 ". */
@@ -104,7 +101,7 @@ void tlggpu_mouse_take(TlgGpuMouse *mouse);
  * tlg.ini key_map value, the TLG_KEY_MAP syntax (runtime_pad.c), read once at start. */
 typedef struct {
     int32_t mouse_enabled, invert_y;
-    float sensitivity, smoothing, accel, deadzone;
+    float sensitivity;
     char key_map[1024];
 } TlgGpuInputSettings;
 void tlggpu_input_settings(TlgGpuInputSettings *settings);

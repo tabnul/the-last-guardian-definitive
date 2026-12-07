@@ -184,6 +184,9 @@ float frame_ms_avg = 0.0f;
 std::atomic<bool> door_request{false};
 bool door_opened = false; // the open menu came from the row (imgui_mutex)
 
+// The game picture's place in the window (SetPicture, present thread); 0 size = the whole window.
+float picture_x = 0.0f, picture_y = 0.0f, picture_w = 0.0f, picture_h = 0.0f;
+
 void SetOpen(bool value) {
     if (menu_open.exchange(value) == value) {
         return;
@@ -1334,12 +1337,6 @@ void ControlsTab() {
                  TR("How far the camera turns for the same mouse movement."), d.mouse_sensitivity);
         CheckRow(TR("Invert Y axis"), s.mouse_invert_y,
                  TR("Moving the mouse forward looks down."), d.mouse_invert_y);
-        FloatRow(TR("Smoothing"), s.mouse_smoothing, 0.0f, 0.9f, "%.2f",
-                 TR("Evens out the camera motion; higher values feel softer and a little slower."), d.mouse_smoothing);
-        FloatRow(TR("Acceleration"), s.mouse_accel, 0.0f, 2.0f, "%.2f",
-                 TR("Fast movements turn more than slow ones. 0 is linear."), d.mouse_accel);
-        FloatRow(TR("Anti-dead zone"), s.mouse_deadzone, 0.0f, 0.5f, "%.2f",
-                 TR("Small mouse movements skip the game's stick dead zone. Raise it if slow movements do nothing."), d.mouse_deadzone);
         ImGui::EndDisabled();
         ImGui::EndTable();
     }
@@ -3213,13 +3210,18 @@ void DoorLabel() {
         return;
     }
     // The game's menus are scaled to the picture height and stay at the left edge on wide screens
-    // (seen at 3840x1600, user 2026-12-06), so no centring.
+    // (seen at 3840x1600, user 2026-12-06), so no centring. The picture, not the window: with
+    // letterbox bars (a window of another shape than the render resolution, issue #151) the
+    // menus sit inside the picture.
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const float k = viewport->Size.y / 1080.0f, left = viewport->Pos.x;
+    const bool picture = picture_w > 0.0f && picture_h > 0.0f;
+    const float top = viewport->Pos.y + (picture ? picture_y : 0.0f);
+    const float left = viewport->Pos.x + (picture ? picture_x : 0.0f);
+    const float k = (picture ? picture_h : viewport->Size.y) / 1080.0f;
     const float size = 30.0f * k;
     const char* text = TR("PC Settings");
     ImDrawList* draw = ImGui::GetForegroundDrawList();
-    const ImVec2 at(left + x * k, viewport->Pos.y + y * k - size * 0.5f);
+    const ImVec2 at(left + x * k, top + y * k - size * 0.5f);
     // Like the game's rows: bold white letters with a dark rim and one soft drop shadow.
     ImFont* font = door_font ? door_font : ImGui::GetFont();
     draw->AddText(font, size, ImVec2(at.x + 1.5f * k, at.y + 2.0f * k), IM_COL32(0, 0, 0, 140), text);
@@ -3944,7 +3946,9 @@ bool AaLabelOn() {
 bool Visible() {
     const auto& s = TlgSettings::Get();
     const auto now = std::chrono::steady_clock::now();
-    return initialized && (loading || background_total || build_total || menu_open || text_entry_active || choice_active ||
+    // door_request: the PC Settings row was chosen; Render opens the menu, so it must run even
+    // when nothing else is on screen (the game list is hidden already, #151).
+    return initialized && (door_request || loading || background_total || build_total || menu_open || text_entry_active || choice_active ||
                            message_active || progress_on || now < progress_until || now < toast_until || AaLabelOn() ||
                            NoticeActive() || quit_hold_start != 0 || pause_menu_open || DoorLabelOn() ||
                            choice_retiring || s.show_fps || move_bar_open ||
@@ -4060,6 +4064,13 @@ void SetTextEntry(bool active, const std::string& prompt, const std::string& tex
     text_entry_active = active;
     text_entry_prompt = prompt;
     text_entry_text = text;
+}
+
+void SetPicture(s32 x, s32 y, u32 width, u32 height) {
+    picture_x = float(x);
+    picture_y = float(y);
+    picture_w = float(width);
+    picture_h = float(height);
 }
 
 void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
