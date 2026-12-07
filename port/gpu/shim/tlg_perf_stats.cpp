@@ -299,7 +299,7 @@ std::string FormatRam(const RamNow& ram) {
     // Linux: game memory is mapped twice, so the process figure counts its pages up to twice.
     if (ram.own >= 0 && ram.game_memory >= 0 && n > 0 && n < int(sizeof(text))) {
         n += std::snprintf(text + n, sizeof(text) - n,
-                           ", in RAM %lld MiB (program %lld, game memory %lld of %lld)",
+                           ", counted once %lld MiB (program %lld, game memory %lld of %lld)",
                            ram.own + ram.game_memory, ram.own, ram.game_memory, ram.game_reserved);
     }
     if (n > 0 && n < int(sizeof(text))) {

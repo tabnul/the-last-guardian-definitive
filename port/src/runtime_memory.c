@@ -371,8 +371,8 @@ int runtime_memory_pool_is_gpu(uint64_t *exec_dropped) {
     if (exec_dropped) *exec_dropped=__atomic_load_n(&pool_exec_dropped,__ATOMIC_RELAXED);
     return pool_is_gpu;
 }
-/* RAM the game memory file holds (its allocated pages, each counted once) and the file's size, in
- * bytes; -1 when there is none (before the first map, on Windows, or when the whole pool is GPU
+/* Memory the game memory file holds (its allocated pages, each counted once; pages swapped out
+ * included) and the file's size, in bytes; -1 when there is none (before the first map, on Windows, or when the whole pool is GPU
  * memory). The process RSS counts a page once per mapping, and game memory is mapped twice (at the
  * game's address and in the host view), so RSS shows up to twice this (issue: long Linux play). */
 int64_t runtime_memory_pool_ram(uint64_t *file_bytes) {
