@@ -1214,6 +1214,7 @@ bool Presenter::PresentImage(Frame* frame, vk::Image source, bool last) {
         // overwrites, so it and its barrier are skipped. A blit that lands texel for texel is
         // exact with nearest filtering (and cheaper) instead of linear.
         const vk::Rect2D fit = FitImage(frame->width, frame->height, extent.width, extent.height);
+        TlgOverlay::SetPicture(fit.offset.x, fit.offset.y, fit.extent.width, fit.extent.height);
         const bool full = fit.offset.x == 0 && fit.offset.y == 0 &&
                           fit.extent.width == extent.width && fit.extent.height == extent.height;
         const bool one_to_one = fit.extent.width == u32(frame->width) &&
