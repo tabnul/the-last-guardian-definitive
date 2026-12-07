@@ -24,6 +24,17 @@ void SetMemoryReportInstance(const Vulkan::Instance* instance);
 /// Vulkan heap, and the sparse buffer arenas. Any thread; never throws.
 void MemoryStopReport();
 
+/// tlg (issue #149): system RAM as the player's own monitor shows it. Values in MiB, -1 when the
+/// system does not tell. Process: resident set (Linux VmRSS) or working set (Windows), its peak,
+/// and on Windows the private commit. System: RAM available to programs, swap or page file free.
+struct RamNow {
+    long long process = -1, process_peak = -1, process_private = -1;
+    long long system_available = -1, system_total = -1, swap_free = -1, swap_total = -1;
+};
+RamNow ReadRam();
+/// One line of text (no newline) for RamNow: "process 9214 MiB (peak 9300), ...".
+std::string FormatRam(const RamNow& ram);
+
 /// Overlay items (TlgSettings::Values::overlay_items).
 enum Item : unsigned {
     Fps = 1u << 0,

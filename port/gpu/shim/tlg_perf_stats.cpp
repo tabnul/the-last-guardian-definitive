@@ -223,6 +223,81 @@ void Run(Device device) {
 
 } // namespace
 
+RamNow ReadRam() {
+    RamNow ram;
+#ifdef _WIN32
+    constexpr unsigned long long MiB = 1024 * 1024;
+    PROCESS_MEMORY_COUNTERS_EX process{};
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(),
+                                reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&process),
+                                sizeof(process))) {
+        ram.process = static_cast<long long>(process.WorkingSetSize / MiB);
+        ram.process_peak = static_cast<long long>(process.PeakWorkingSetSize / MiB);
+        ram.process_private = static_cast<long long>(process.PrivateUsage / MiB);
+    }
+    MEMORYSTATUSEX system{.dwLength = sizeof(MEMORYSTATUSEX)};
+    if (GlobalMemoryStatusEx(&system)) {
+        ram.system_available = static_cast<long long>(system.ullAvailPhys / MiB);
+        ram.system_total = static_cast<long long>(system.ullTotalPhys / MiB);
+        ram.swap_free = static_cast<long long>(system.ullAvailPageFile / MiB);
+        ram.swap_total = static_cast<long long>(system.ullTotalPageFile / MiB);
+    }
+#else
+    // /proc lines read "Name:   12345 kB".
+    const auto read_kb = [](const char* path, const char* const* names, long long* out, int n) {
+        std::FILE* f = std::fopen(path, "r");
+        if (!f) {
+            return;
+        }
+        char line[256];
+        while (std::fgets(line, sizeof(line), f)) {
+            for (int i = 0; i < n; ++i) {
+                const size_t len = std::strlen(names[i]);
+                if (!std::strncmp(line, names[i], len) && line[len] == ':') {
+                    out[i] = std::strtoll(line + len + 1, nullptr, 10) / 1024;
+                }
+            }
+        }
+        std::fclose(f);
+    };
+    static const char* const process_names[] = {"VmRSS", "VmHWM"};
+    long long process[2] = {-1, -1};
+    read_kb("/proc/self/status", process_names, process, 2);
+    ram.process = process[0];
+    ram.process_peak = process[1];
+    static const char* const system_names[] = {"MemAvailable", "MemTotal", "SwapFree",
+                                               "SwapTotal"};
+    long long system[4] = {-1, -1, -1, -1};
+    read_kb("/proc/meminfo", system_names, system, 4);
+    ram.system_available = system[0];
+    ram.system_total = system[1];
+    ram.swap_free = system[2];
+    ram.swap_total = system[3];
+#endif
+    return ram;
+}
+
+std::string FormatRam(const RamNow& ram) {
+    char text[256];
+    int n = std::snprintf(text, sizeof(text), "process %lld MiB (peak %lld)", ram.process,
+                          ram.process_peak);
+    if (ram.process_private >= 0 && n > 0 && n < int(sizeof(text))) {
+        n += std::snprintf(text + n, sizeof(text) - n, ", private %lld MiB", ram.process_private);
+    }
+    if (n > 0 && n < int(sizeof(text))) {
+#ifdef _WIN32
+        const char* swap = "commit";
+#else
+        const char* swap = "swap";
+#endif
+        std::snprintf(text + n, sizeof(text) - n,
+                      "; system available %lld of %lld MiB, %s free %lld of %lld MiB",
+                      ram.system_available, ram.system_total, swap, ram.swap_free,
+                      ram.swap_total);
+    }
+    return text;
+}
+
 void Start(const Vulkan::Instance& instance) {
     // ponytail: never joined; a thread that ended while the game ran crashed in ntdll
     // (vk_pipeline_serialization.cpp, StopWarmUp). It sleeps between samples.
@@ -245,6 +320,38 @@ std::atomic<const Vulkan::Instance*> report_instance{nullptr};
 
 void SetMemoryReportInstance(const Vulkan::Instance* instance) {
     report_instance.store(instance, std::memory_order_release);
+    // tlg (issue #149): RAM filled up within seconds and the game crashed between two 5 s stats
+    // reports. Check twice a second and print at once when the process grew by 512 MiB since the
+    // last line, or when the system is under 1 GiB available and lost another 256 MiB. Never
+    // joined (see Start); two small file reads per check.
+    static std::once_flag ram_watch_started;
+    std::call_once(ram_watch_started, [] {
+        std::thread([] {
+            const auto start = std::chrono::steady_clock::now();
+            RamNow last = ReadRam();
+            while (true) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                const RamNow now = ReadRam();
+                // After a drop, measure the next rise from the lower point.
+                last.process = (std::min)(last.process, now.process);
+                const bool jump = now.process >= 0 && now.process - last.process >= 512;
+                const bool low = now.system_available >= 0 && now.system_available < 1024 &&
+                                 last.system_available - now.system_available >= 256;
+                if (jump || low) {
+                    const double seconds =
+                        std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
+                            .count();
+                    std::printf("RAM %s at %.1f s: process +%lld MiB since the last RAM line; %s\n",
+                                jump ? "jump" : "low", seconds, now.process - last.process,
+                                FormatRam(now).c_str());
+                    std::fflush(stdout);
+                    last = now;
+                } else {
+                    last.system_available = (std::max)(last.system_available, now.system_available);
+                }
+            }
+        }).detach();
+    });
     // tlg (issue #79, diagnostics): TLG_MEMORY_LINE_S=N prints the buffer arena pieces every N s.
     const char* env = std::getenv("TLG_MEMORY_LINE_S");
     const long seconds = env ? std::strtol(env, nullptr, 10) : 0;
