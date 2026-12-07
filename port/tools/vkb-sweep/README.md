@@ -224,10 +224,11 @@ limit. No code in the sweep judges a picture against a limit yet, so `own-limit`
 No scene needs log only because of noise any more: the 15 scenes that the solid-blob rule had moved to `log-only.txt` are
 back in the picture check. Switch: remove `moving` from an entry's CAUSES (2-photo mask) or the whole line.
 
-## Speed in results and reports (owner 2026-11-20)
+## No speed in the picture sweep (owner 2026-12-07)
 
-`sweep.py` reads the last `Frame stats: <x> FPS, worst frame <y> ms` line of every take's game log into the result line (`fps`, `worst_frame_ms` per take; `null` when the line is missing).
-`python3 -I speed.py BEFORE AFTER` (two `results-vkb*.jsonl` or their folders; old results work, it reads the take logs) prints a speed column per scene: average FPS before and after, the change, the worst frame. A scene is flagged `slower` only when FPS drops 15% or more on both takes. The box runs at ~15 FPS, so smaller changes are noise. Speed alone never makes a change unsafe; box numbers are relative only, real speed numbers come from the owner's Nvidia PC.
+The photo steps nearly freeze the game, so the frame rate of a take runs at the frame cap and says nothing (the old
+`fps` field of the result line was that number). The sweep has no FPS field and no speed column any more (speed.py was
+removed). FPS per scene: `port/tools/scene-check`; routes: the bench.
 
 ## Total memory (issue 45, Steam Deck check)
 
@@ -238,3 +239,14 @@ VRAM + RAM behind the game's memory file + anonymous RAM over the take (method: 
 (and `normal-after`) under ROOT, each with `STAGE__SCENE/mem-vkbV.txt` and the take. Both read only `/proc`, `/sys` and the
 game's own outputs; the card is found by its GTT counters (`TLG_CARD=card1` picks another). Same build and settings for both
 renderers; a scene fits when the new engine's total is not above the normal renderer's.
+
+## Photo retry (issue 20)
+
+Some scenes fault during the photo steps (after "shot photo on", within the settle wait). shot.py says
+`crash during photo (before the picture)` for such a take; sweep.py then makes one more take, up to
+`SWEEP_PHOTO_RETRIES` (default 2) per scene, while the scene has fewer good pictures than TAKES. Retry takes are marked
+`retry` in the result line, and each take has `crash_phase` (`photo` or null).
+
+## Windows
+
+On Windows without ImageMagick (`magick`), compare.py reads pictures with Pillow (the same 8-bit RGB pixels).
