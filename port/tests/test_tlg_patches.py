@@ -254,6 +254,9 @@ class GuideListTests(unittest.TestCase):
         import subprocess
         if not (shutil.which('as') and shutil.which('ld')):
             self.skipTest('no GNU as / ld')
+        version = subprocess.run(['as', '--version'], capture_output=True, text=True).stdout
+        if 'GNU assembler' not in version:
+            self.skipTest('as is not GNU as (MSYS2 CLANG64 has the LLVM one)')
         source = ROOT / 'scripts' / 'asm' / 'guide_list_hint_edge.S'
         with tempfile.TemporaryDirectory() as tmp:
             subprocess.run(['as', '--64', '-o', f'{tmp}/g.o', str(source)], check=True)
