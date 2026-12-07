@@ -1,22 +1,33 @@
 # main.py : the new launcher (python main.py). Settings, Play and the developer tools work through the port's own launcher code (backend.py).
 #   --shots DIR : saves pictures of the three views (main, developer tools on, advanced settings) and quits
-#   packaged (PyInstaller, launcher.spec): "The Last Guardian.exe" in dist\, running the port folder above it
+#   packaged, two ways:
+#     release: packaging/launcher.spec builds it as the beta launcher next to the Tk one, at the root of the release package
+#              (out/ and scripts/ beside the exe, the port's Python frozen in): tlg_run treats it as the packaged launcher.
+#     test:    launcher-qml/launcher.spec (build.cmd), dist\The Last Guardian\: runs the port folder of this checkout.
 import sys
 from pathlib import Path
 
-# Test build: the exe runs the port folder of this checkout (port/), not a release package. The port's modules read sys.frozen once
-# at import and would then look for out/ and scripts/ next to the exe, so the flag goes before any of them loads.
-PACKAGED = bool(getattr(sys, "frozen", False))
-if PACKAGED:
-    sys.frozen = False
-HERE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+import backend_paths  # noqa: E402  (finds the port; RELEASE: the exe sits in a release package)
 
-# The port runs its preparation scripts as "<python> script.py args" (tlg_run.python_command), and its in-game restart the
-# same way with tlg_run.py: in the packaged launcher, sys.executable is this exe, so it runs them itself, without a window.
-if PACKAGED and len(sys.argv) > 1 and sys.argv[1].endswith(".py"):
-    import backend_paths  # noqa: E402  (puts the port's launcher/ and scripts/ on sys.path)
+PACKAGED = bool(getattr(sys, "frozen", False))
+HERE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+if PACKAGED and not backend_paths.RELEASE:
+    # Test build: the port's modules read sys.frozen once at import and would then look for out/ and scripts/ next to the exe,
+    # so the flag goes before any of them loads.
+    sys.frozen = False
+
+# Executable roles, as the Tk launcher's (tlg_launcher.main): the port runs its preparation scripts through the packaged launcher,
+# and the in-game restart and the "Play" shortcut start the game through it. A release build is called "<exe> --script file",
+# "<exe> --play"; the test build "<exe> file.py" (tlg_run then thinks it runs from source).
+args = sys.argv[1:]
+if PACKAGED and backend_paths.RELEASE and args[:1] in (["--script"], ["--play"], ["--clear-shader-cache"]):
     import tlg_run  # noqa: E402
-    sys.exit(tlg_run.run_script(sys.argv[1:]))
+    if args[0] == "--script":
+        sys.exit(tlg_run.run_script(args[1:]) if len(args) > 1 else 2)
+    sys.exit(tlg_run.main(args[1:] if args[0] == "--play" else args))
+if PACKAGED and not backend_paths.RELEASE and args and args[0].endswith(".py"):
+    import tlg_run  # noqa: E402
+    sys.exit(tlg_run.run_script(args))
 
 from PySide6.QtGui import QGuiApplication, QIcon  # noqa: E402
 from PySide6.QtQml import QQmlApplicationEngine  # noqa: E402

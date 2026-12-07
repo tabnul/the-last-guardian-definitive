@@ -54,6 +54,7 @@ jobs:
             libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols \
             libdecor-0-dev libegl-dev libgl-dev libdrm-dev libgbm-dev libpulse-dev libasound2-dev \
             libpipewire-0.3-dev libudev-dev libdbus-1-dev libusb-1.0-0-dev libzstd-dev \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxkbcommon-x11-0 \
             libabsl-dev nlohmann-json3-dev make build-essential
       - name: Clang 23 (reads the PGO profile recorded with Windows Clang 23)
         timeout-minutes: 15

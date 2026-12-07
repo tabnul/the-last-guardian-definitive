@@ -62,6 +62,8 @@ Pitfalls:
 
 On Linux, `./install_desktop.sh` adds the game to the applications menu.
 
+**Beta launcher:** **The Last Guardian (beta launcher)** (`The Last Guardian (beta launcher).exe` on Windows) is a new, simpler launcher with the game settings only (display, resolution, frame rate, anti-aliasing, language, Advanced settings, and developer tools behind a switch). It shares its settings with the main launcher, so you can switch between them. Once you choose the game folder it reads the title and the loading-screen engravings from your own game files (a few seconds, once) and plays them as the game's loading screen does; no game art ships with it. It is a beta: Benchmark, Report, the Controller page and the mods are only in the main launcher for now.
+
 ## While playing
 
 - **F10**: toggles the FPS counter

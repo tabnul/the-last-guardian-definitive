@@ -14,9 +14,17 @@ run.cmd          # from source
 build.cmd        # dist\The Last Guardian\The Last Guardian.exe (PyInstaller, launcher.spec)
 ```
 
-The built exe is a **test build**: it loads the port's Python (`launcher/`, `scripts/`) from the port folder above it at run
-time and runs the preparation scripts itself (`<exe> script.py`), so it only works inside this checkout. A release build has to
-freeze that Python in and take over the Tk launcher's `--play` / `--script` roles in `packaging/*/package.sh`.
+The exe from `build.cmd` is a **test build**: it loads the port's Python (`launcher/`, `scripts/`) from the port folder above it
+at run time and runs the preparation scripts itself (`<exe> script.py`), so it only works inside this checkout.
+
+## In the release package (beta)
+
+`packaging/*/package.sh` builds it as **"The Last Guardian (beta launcher)"** next to the Tk launcher: `packaging/launcher.spec`
+(`TLG_SPEC_QML`) adds a second exe to the same PyInstaller folder, sharing `_internal`, with the port's Python frozen in. At the
+package root (`out/` and `scripts/` beside it, `backend_paths.RELEASE`) tlg_run sees it as the packaged launcher, and it takes the
+same roles as the Tk one: `--script <file>` (the preparation scripts), `--play` (the in-game restart and the Play shortcut) and
+`--clear-shader-cache`. The Tk launcher stays the main one until the beta has Benchmark, Report, the Controller page and the mods.
+On Linux the CI installs Qt's xcb libraries (`libxcb-cursor0` and others) so PyInstaller can bundle them.
 
 ## No game art ships
 
