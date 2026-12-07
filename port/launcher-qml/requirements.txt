@@ -1,0 +1,3 @@
+PySide6-Essentials==6.12.1
+Pillow
+pyinstaller==6.22.3

@@ -1,0 +1,6 @@
+.venv/
+build/
+dist/
+__pycache__/
+# render_icon.py's output folder (every size and a preview sheet; port/.gitignore skips out/ anyway); the launcher uses
+# icon/mirror_feather_c.ico and icon/mirror_feather_c_256.png, copied from it
