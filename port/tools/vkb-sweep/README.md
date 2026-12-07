@@ -70,6 +70,11 @@ power-cycled (issue 11). Killing the game before the memory is full avoids that.
   `hide` (the default) keeps the recipe as it is. `show` leaves out the "hide Trico" step only: no
   `MS.CondorStopAll`, no `MS.InvisibleEntity`. The own camera, the game speed 0.001 and every wait stay.
   The take's log then says `shot trico hide off (SHOT_TRICO=show)`.
+- `away` (issue 260): hides him as `hide` does, then sends him 1000 units up with
+  `MS.CondorSetPosition(Vector(185.5, 1000, -141.2))`. Without it his occluder spheres stay where he stood at the
+  photo moment (it differs between takes) and darken nearby walls and floor by up to 60%, in both renderers.
+  The log has `shot trico pos before/after X Y Z` and `shot trico away true ...`. On Windows set it the same way
+  (`set SHOT_TRICO=away`) for both engines. An answer key made with `hide` does not match `away` pictures.
 - Pictures with `show` hold a Trico that keeps moving, so they are not the same picture as a `hide` take:
   keep them in their own OUT folder, never mixed with an answer key made with `hide`.
 
