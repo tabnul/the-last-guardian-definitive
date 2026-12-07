@@ -526,6 +526,7 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 | `TLG_LEGACY_PASS_LOOPS` | value starting with `1` = on (default off) | debug | Gives all of the engine's draw-pass loops that our code took over (forward, decal, skinning and more) back to the engine's own code. |
 | `TLG_LEGACY_PHYSICS` | value starting with `1` = on (default off) | debug | Gives all of the game's physics steps that our code took over (rigid-body watch, update, ragdolls, delayed post-physics tasks, Trico's physics) back to the engine. |
 | `TLG_LEGACY_QUERY_CUT` | value starting with `1` = on (default off) | debug | Old path: an occlusion query is ended at an engine submit inside it, instead of carried on into the next submission. |
+| `TLG_LEGACY_READS_AT_DELETED` | value starting with `1` = on (default off) | debug | Old path: a texture the game deleted still takes file reads into its old memory until its entry is removed in drawing order (gave the rare error line `a18_upload_unmatched`, issue 261). |
 | `TLG_LEGACY_RENDER_SCENE_STAGES` | list of RenderScene stage names, `,` or `;` between (default unset) | debug | Gives the named RenderScene stage handlers (e.g. `CascadeShadows,LightRecords`) back to the engine, to bisect one stage. |
 | `TLG_LEGACY_SCENE_CULL` | value starting with `1` = on (default off) | debug | Gives the frame's scene culling (SceneCull task) back to the engine's own code. |
 | `TLG_LEGACY_SCENE_DRAW` | value starting with `1` = on (default off) | debug | Gives the scene-to-frame snapshot (SceneDraw task) back to the engine's own code. |
