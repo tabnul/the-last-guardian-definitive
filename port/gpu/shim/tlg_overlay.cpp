@@ -3946,7 +3946,9 @@ bool AaLabelOn() {
 bool Visible() {
     const auto& s = TlgSettings::Get();
     const auto now = std::chrono::steady_clock::now();
-    return initialized && (loading || background_total || build_total || menu_open || text_entry_active || choice_active ||
+    // door_request: the PC Settings row was chosen; Render opens the menu, so it must run even
+    // when nothing else is on screen (the game list is hidden already, #151).
+    return initialized && (door_request || loading || background_total || build_total || menu_open || text_entry_active || choice_active ||
                            message_active || progress_on || now < progress_until || now < toast_until || AaLabelOn() ||
                            NoticeActive() || quit_hold_start != 0 || pause_menu_open || DoorLabelOn() ||
                            choice_retiring || s.show_fps || move_bar_open ||
