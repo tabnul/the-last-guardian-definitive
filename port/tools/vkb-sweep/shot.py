@@ -5,6 +5,8 @@ Recipe per take: fresh start (clean save from scene-check/start.save) -> title -
 STAGE/SCENE -> wait until the load overlay ended -> 8 s -> hide Trico -> own camera at a fixed position,
 set every tick -> game speed 0.001 -> 4 s -> picture of the game window on the virtual screen.
 SHOT_TRICO=show (environment) leaves out the "hide Trico" step only; the default is SHOT_TRICO=hide.
+SHOT_TRICO=away hides him as now and then sends him 1000 units up (MS.CondorSetPosition), so his occluder spheres
+no longer darken walls and floor near the camera (issue 260); the log says where he was before and after.
 SHOT_LEAVEOUT=camera,pose,speed,tick leaves out those photo steps (active camera, camera pose once, game speed, camera tick).
 SHOT_PLAY_S=N lets the game play N seconds after the load, before the photo steps (measurement runs; default 0).
 SHOT_PAD_PATTERN=FILE plays a timed pad pattern (pads/*.txt) during that time; the play time is at least the pattern's.
@@ -117,6 +119,16 @@ HIDE = """  local t = FindObject('Condor')
     L('shot trico hide ' .. tostring(ok) .. ' ' .. tostring(e))
   else
     L('shot trico hide none')
+  end"""
+AWAY = """
+  local function P(tag) pcall(function() local q = Vector(t.worldPosition) L(string.format('shot trico pos %s %.2f %.2f %.2f', tag, q.X, q.Y, q.Z)) end) end
+  if t then
+    P('before')
+    local ok2, e2 = pcall(MS.CondorSetPosition, Vector(185.5, 1000, -141.2))
+    L('shot trico away ' .. tostring(ok2) .. ' ' .. tostring(e2))
+    P('after')
+    local n = 0
+    RegisterTick(function() n = n + 1 if n == 30 or n == 300 then P('tick' .. n) end end)
   end"""
 SHOW = "  L('shot trico hide off (SHOT_TRICO=show): Trico stays visible and keeps moving')"
 # SHOT_TRICO=show leaves out the "hide Trico" step (no CondorStopAll, no InvisibleEntity); every other step stays
@@ -509,7 +521,7 @@ def steps(game, send, out, tag, stage, scene, env, cam_file, cam_arg):
         with open(cam_file, "w") as f:
             f.write(" ".join(cam) + "\n")
         print(f"  camera taken from the game in this take: {' '.join(cam)}", flush=True)
-    lua = PHOTO.replace("@TRICO@", SHOW if TRICO == "show" else HIDE)
+    lua = PHOTO.replace("@TRICO@", SHOW if TRICO == "show" else HIDE + (AWAY if TRICO == "away" else ""))
     for k, v in STEPS.items():
         lua = lua.replace("@" + k.upper() + "@", f"  L('shot step {k} left out (SHOT_LEAVEOUT)')" if k in LEAVEOUT else v)
     for k, v in zip(("PX", "PY", "PZ", "PITCH", "YAW"), cam):
@@ -596,8 +608,8 @@ def main():
     root, stage, scene, vkb, takes = args[0], args[1], args[2], args[3], int(args[4])
     if any(x not in STEPS for x in LEAVEOUT):
         sys.exit(f"SHOT_LEAVEOUT={LEAVEOUT}: use a list of {', '.join(STEPS)}")
-    if TRICO not in ("hide", "show"):
-        sys.exit(f"SHOT_TRICO={TRICO}: use hide (the default) or show")
+    if TRICO not in ("hide", "show", "away"):
+        sys.exit(f"SHOT_TRICO={TRICO}: use hide (the default), show or away")
     env = dict(e.split("=", 1) for e in args[5:])
     env["TLG_VKB"] = vkb
     if PATTERN:
