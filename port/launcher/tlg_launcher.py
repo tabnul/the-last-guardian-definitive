@@ -3096,7 +3096,8 @@ class Launcher:
         if refused:
             self.aa_note.configure(text=self.t('aa_no_xess'))
             self.aa_note.grid()
-        self.update_strength(current_ini)
+        # The file is only written further down: show the click, not the old file value (issue #150).
+        self.update_strength({**current_ini, 'sharpen': str(values['sharpen'])})
         # tlg.ini dlaa: anti-aliasing or upscaling by something else than the game's own.
         values.update(upscaler='off' if upscaler == 'none' else upscaler, aa_row=1, preset=preset,
                       dlaa=int(upscaler not in ('off', 'none')), game_smaa=int(upscaler != 'none'))

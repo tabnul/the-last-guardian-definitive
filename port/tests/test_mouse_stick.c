@@ -1,9 +1,10 @@
-/* Mouse motion to right stick (src/mouse_stick.h): speed, smoothing, decay, anti-dead zone. */
+/* Mouse motion (src/mouse_stick.h): the direct camera turn, and the right stick fallback. */
 #include <assert.h>
 #include <stdio.h>
 #include "../src/mouse_stick.h"
 
 static const float frame=1.0f/60.0f;
+static const float lift=MOUSE_STICK_LIFT;
 
 /* Moves the mouse at `speed` counts/s on x for `seconds`, sampled every `step`. */
 static void move(MouseStick *s, const MouseStickParams *p, float speed, float seconds, float step) {
@@ -11,24 +12,45 @@ static void move(MouseStick *s, const MouseStickParams *p, float speed, float se
 }
 
 int main(void) {
-    MouseStickParams p={1.0f,0.0f,0.0f,0.0f,0};
-    MouseStick s={0};
+    MouseStickParams p={1.0f,0};
 
-    /* Linear: half the full speed is half a deflection; full speed and more clamp to 1. */
+    /* Direct: 1:1, the turn is the counts times the scale; right turns right (yaw down),
+     * forward (dy < 0) looks up; invert flips only pitch; sensitivity scales both. */
+    const float k=MOUSE_CAMERA_DEG_PER_COUNT*3.14159265f/180.0f;
+    float pitch, yaw;
+    mouse_camera_turn(&p,100,-40,&pitch,&yaw);
+    assert(fabsf(yaw+100*k)<1e-6f && fabsf(pitch-40*k)<1e-6f);
+    p.invert_y=1;
+    mouse_camera_turn(&p,100,-40,&pitch,&yaw);
+    assert(fabsf(yaw+100*k)<1e-6f && fabsf(pitch+40*k)<1e-6f);
+    p.invert_y=0;
+    p.sensitivity=3.0f;
+    mouse_camera_turn(&p,-10,0,&pitch,&yaw);
+    assert(fabsf(yaw-30*k)<1e-6f && pitch==0.0f);
+    /* Two small moves turn as far as one big one: nothing is lost or added. */
+    float a, b, c;
+    mouse_camera_turn(&p,7,0,&pitch,&a);
+    mouse_camera_turn(&p,13,0,&pitch,&b);
+    mouse_camera_turn(&p,20,0,&pitch,&c);
+    assert(fabsf(a+b-c)<1e-6f);
+    p.sensitivity=1.0f;
+
+    /* Stick: half the full speed is half a deflection (plus the lift); full speed and more clamp. */
+    MouseStick s={0};
     move(&s,&p,MOUSE_STICK_FULL_SPEED*0.5f,0.1f,frame);
-    assert(fabsf(mouse_stick_axis(&s,&p,0)-0.5f)<0.01f);
+    assert(fabsf(mouse_stick_axis(&s,0)-(lift+(1-lift)*0.5f))<0.01f);
     move(&s,&p,MOUSE_STICK_FULL_SPEED*3.0f,0.1f,frame);
-    assert(mouse_stick_axis(&s,&p,0)==1.0f);
+    assert(mouse_stick_axis(&s,0)==1.0f);
     move(&s,&p,-MOUSE_STICK_FULL_SPEED*3.0f,0.1f,frame);
-    assert(mouse_stick_axis(&s,&p,0)==-1.0f);
+    assert(mouse_stick_axis(&s,0)==-1.0f);
     /* Stopped: exactly 0 on the next window, no drift. */
     move(&s,&p,0,0.05f,frame);
-    assert(mouse_stick_axis(&s,&p,0)==0.0f && s.out[0]==0.0f);
+    assert(mouse_stick_axis(&s,0)==0.0f && s.out[0]==0.0f);
 
     /* Sensitivity scales the speed. */
     p.sensitivity=2.0f;
     move(&s,&p,MOUSE_STICK_FULL_SPEED*0.25f,0.1f,frame);
-    assert(fabsf(mouse_stick_axis(&s,&p,0)-0.5f)<0.01f);
+    assert(fabsf(s.out[0]-0.5f)<0.01f);
     p.sensitivity=1.0f;
 
     /* Pad sampled faster than the mouse reports (1 ms samples, a report every 8 ms): the 16 ms
@@ -38,56 +60,23 @@ int main(void) {
     for (int ms=0; ms<200; ++ms) {
         const float dx=ms%8==0 ? MOUSE_STICK_FULL_SPEED*0.5f*0.008f : 0.0f;
         mouse_stick_update(&s,&p,dx,0,0.001f);
-        if (ms>=40) {
-            const float v=mouse_stick_axis(&s,&p,0);
-            lo=v<lo ? v : lo; hi=v>hi ? v : hi;
-        }
+        if (ms>=40) { lo=s.out[0]<lo ? s.out[0] : lo; hi=s.out[0]>hi ? s.out[0] : hi; }
     }
     assert(lo>0.4f && hi<0.6f);
 
-    /* Smoothing: approaches the target gradually, the same per second at 30, 60 or 240 Hz,
-     * and decays to exactly 0 within a few tenths of a second after the mouse stops. */
-    p.smoothing=0.5f;
-    float after[3];
-    const float steps[3]={1.0f/30.0f,1.0f/60.0f,1.0f/240.0f};
-    for (int i=0;i<3;++i) {
-        s=(MouseStick){0};
-        move(&s,&p,MOUSE_STICK_FULL_SPEED,0.1f,steps[i]);
-        after[i]=s.out[0];
-        assert(after[i]>0.7f && after[i]<1.0f);
-    }
-    assert(fabsf(after[0]-after[2])<0.12f && fabsf(after[1]-after[2])<0.08f);
-    move(&s,&p,0,0.03f,frame);
-    assert(s.out[0]>0.0f);
-    move(&s,&p,0,0.3f,frame);
-    assert(s.out[0]==0.0f && mouse_stick_axis(&s,&p,0)==0.0f);
-    p.smoothing=0.0f;
-
-    /* Acceleration: slow moves stay fine, fast ones go further. */
-    p.accel=1.0f;
-    s=(MouseStick){0};
-    move(&s,&p,MOUSE_STICK_FULL_SPEED*0.1f,0.1f,frame);
-    assert(fabsf(mouse_stick_axis(&s,&p,0)-0.11f)<0.01f);
-    move(&s,&p,MOUSE_STICK_FULL_SPEED*0.5f,0.1f,frame);
-    assert(fabsf(mouse_stick_axis(&s,&p,0)-0.75f)<0.01f);
-    p.accel=0.0f;
-
-    /* Anti-dead zone: the smallest motion is lifted past the game's dead zone; rest stays 0. */
-    p.deadzone=0.2f;
+    /* The smallest motion is lifted past the game's dead zone. */
     s=(MouseStick){0};
     move(&s,&p,MOUSE_STICK_FULL_SPEED*0.05f,0.1f,frame);
-    assert(fabsf(mouse_stick_axis(&s,&p,0)-(0.2f+0.8f*0.05f))<0.01f);
-    move(&s,&p,0,0.05f,frame);
-    assert(mouse_stick_axis(&s,&p,0)==0.0f);
+    assert(fabsf(mouse_stick_axis(&s,0)-(lift+(1-lift)*0.05f))<0.01f);
 
     /* Y: mouse down is stick down (bytes grow downwards); inverted flips it. */
     s=(MouseStick){0};
-    p.deadzone=0.0f;
     for (int i=0;i<6;++i) mouse_stick_update(&s,&p,0,MOUSE_STICK_FULL_SPEED*frame,frame);
-    assert(mouse_stick_axis(&s,&p,1)==1.0f);
+    assert(mouse_stick_axis(&s,1)==1.0f);
     p.invert_y=1;
     for (int i=0;i<6;++i) mouse_stick_update(&s,&p,0,MOUSE_STICK_FULL_SPEED*frame,frame);
-    assert(mouse_stick_axis(&s,&p,1)==-1.0f);
+    assert(mouse_stick_axis(&s,1)==-1.0f);
+    p.invert_y=0;
 
     /* Bytes: centre 128, full left/up 0, full right/down 255, added to a base and clamped. */
     assert(mouse_stick_add(128,0.0f)==128 && mouse_stick_add(128,-1.0f)==0 && mouse_stick_add(128,1.0f)==255);
@@ -101,7 +90,7 @@ int main(void) {
     /* A one-second gap keeps the speed: half speed is still half a deflection. */
     s=(MouseStick){0};
     mouse_stick_update(&s,&p,MOUSE_STICK_FULL_SPEED*0.5f,0,1.0f);
-    assert(fabsf(mouse_stick_axis(&s,&p,0)-0.5f)<0.01f);
+    assert(fabsf(s.out[0]-0.5f)<0.01f);
     puts("PASS: mouse stick");
     return 0;
 }

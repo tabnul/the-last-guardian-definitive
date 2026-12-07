@@ -11,7 +11,8 @@
  *   and shake in the key map); the left touchpad key + the camera keys swipes the touchpad
  *   (apply_swipe).
  * Mouse (while the window has it, see tlggpu_mouse_take; Esc releases it, a click takes it back):
- *   motion turns the camera (right stick, src/mouse_stick.h), left button Triangle (grab and
+ *   motion turns the camera (directly, probe.c install_mouse_camera; the right stick when those
+ *   hooks are not in, src/mouse_stick.h), left button Triangle (grab and
  *   hold on), right button R1 (call Trico), middle button Square. X1/X2 and the wheel are free
  *   for TLG_KEY_MAP ("Mouse X1", "Wheel Up", ...). */
 #define _GNU_SOURCE
@@ -577,8 +578,24 @@ static void apply_swipe(PadData *d, SDL_Gamepad *g, uint32_t keys) {
         ++d->touch_count;
     }
 }
-/* The mouse: motion on the right stick, buttons and wheel pulses as source bits (1 << (source -
- * MOUSE_SOURCE)). A wheel notch holds its button WHEEL_PULSE_US, then WHEEL_GAP_US up, so each
+/* Direct mouse camera (issue #136): probe.c's camera hooks take the turn from here. ready: the hooks
+ * are in. open, passes: set by the hooks (the game's camera takes input now; camera input passes).
+ * pending: the turn waiting for the camera, two floats (pitch, yaw; radians) in one word so both
+ * sides swap it whole. */
+volatile unsigned char tlg_mouse_cam_ready, tlg_mouse_cam_open;
+volatile uint64_t tlg_mouse_cam_passes, tlg_mouse_cam_pending;
+static void mouse_camera_add(float pitch, float yaw) {
+    uint64_t old=__atomic_load_n(&tlg_mouse_cam_pending,__ATOMIC_RELAXED), next;
+    do {
+        float f[2];
+        memcpy(f,&old,sizeof f);
+        f[0]+=pitch; f[1]+=yaw;
+        memcpy(&next,f,sizeof next);
+    } while (!__atomic_compare_exchange_n(&tlg_mouse_cam_pending,&old,next,true,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED));
+}
+
+/* The mouse: motion turns the camera (or moves the right stick), buttons and wheel pulses as
+ * source bits (1 << (source - MOUSE_SOURCE)). A wheel notch holds its button WHEEL_PULSE_US, then WHEEL_GAP_US up, so each
  * notch is one press (menus scroll one item per notch). TLG_MOUSE_LOG=1 (or TLG_MOUSE_TEST)
  * logs what the game gets. Called under lock. */
 enum { WHEEL_PULSE_US=80000, WHEEL_GAP_US=40000 };
@@ -587,7 +604,6 @@ static uint64_t mouse_last_us;
 static struct { int pending; uint64_t until, next; } wheel[4];
 static size_t mouse_samples;
 static bool mouse_moved; /* this sample: the mouse moved clearly (Button icons: Automatic) */
-static bool mouse_live;  /* this sample: the mouse is on and the window has it */
 static uint32_t sample_mouse(PadData *d) {
     TlgGpuMouse m;
     tlggpu_mouse_take(&m);
@@ -598,8 +614,7 @@ static uint32_t sample_mouse(PadData *d) {
     mouse_last_us=now;
     static bool was_captured;
     mouse_moved=false;
-    mouse_live=in.mouse_enabled && m.captured;
-    if (!mouse_live) {
+    if (!in.mouse_enabled || !m.captured) {
         memset(&mouse_stick,0,sizeof(mouse_stick));
         memset(wheel,0,sizeof(wheel));
         was_captured=false;
@@ -607,12 +622,25 @@ static uint32_t sample_mouse(PadData *d) {
     }
     if (!was_captured) { m.dx=m.dy=0; was_captured=true; } /* motion from before the game read the pad */
     ++mouse_samples;
-    const MouseStickParams p={in.sensitivity,in.smoothing,in.accel,in.deadzone,in.invert_y};
-    mouse_stick_update(&mouse_stick,&p,m.dx,m.dy,dt);
+    const MouseStickParams p={in.sensitivity,in.invert_y};
     mouse_moved=fabsf(m.dx)+fabsf(m.dy)>8.f; /* a nudge of the desk is no switch */
     const uint8_t base_x=d->right_x, base_y=d->right_y;
-    d->right_x=mouse_stick_add(d->right_x,mouse_stick_axis(&mouse_stick,&p,0));
-    d->right_y=mouse_stick_add(d->right_y,mouse_stick_axis(&mouse_stick,&p,1));
+    float turn[2]={0,0};
+    if (tlg_mouse_cam_ready) {
+        /* Motion while the camera takes no input passes (menus, other camera modes) is dropped,
+         * so it does not turn the camera all at once later. */
+        static uint64_t seen_passes, seen_at;
+        const uint64_t passes=tlg_mouse_cam_passes;
+        if (passes!=seen_passes) { seen_passes=passes; seen_at=now; }
+        if (now-seen_at<300000 && (m.dx!=0 || m.dy!=0)) {
+            mouse_camera_turn(&p,m.dx,m.dy,&turn[0],&turn[1]);
+            mouse_camera_add(turn[0],turn[1]);
+        }
+    } else {
+        mouse_stick_update(&mouse_stick,&p,m.dx,m.dy,dt);
+        d->right_x=mouse_stick_add(d->right_x,mouse_stick_axis(&mouse_stick,0));
+        d->right_y=mouse_stick_add(d->right_y,mouse_stick_axis(&mouse_stick,1));
+    }
     uint32_t bits=m.held|m.pressed;
     const int32_t notches[4]={m.wheel_up,m.wheel_down,m.wheel_left,m.wheel_right};
     for (int i=0;i<4;++i) {
@@ -629,10 +657,10 @@ static uint32_t sample_mouse(PadData *d) {
     if (log_state<0) { const char *a=getenv("TLG_MOUSE_LOG"), *b=getenv("TLG_MOUSE_TEST"); log_state=(a && *a=='1') || (b && *b=='1'); }
     if (log_state) {
         static bool was_active;
-        const bool active=bits || d->right_x!=base_x || d->right_y!=base_y;
+        const bool active=bits || d->right_x!=base_x || d->right_y!=base_y || turn[0]!=0 || turn[1]!=0;
         if ((active && now-last_log>=250000) || (was_active && !active)) {
-            printf("Runtime: mouse dx=%.1f dy=%.1f -> right stick %u,%u, mouse buttons 0x%x\n",m.dx,m.dy,
-                   d->right_x,d->right_y,bits);
+            printf("Runtime: mouse dx=%.1f dy=%.1f -> turn pitch %.4f yaw %.4f rad, right stick %u,%u, mouse buttons 0x%x\n",
+                   m.dx,m.dy,turn[0],turn[1],d->right_x,d->right_y,bits);
             last_log=now;
         }
         was_active=active;
@@ -688,15 +716,9 @@ static void sample_host(PadData *d) {
     const uint32_t held=key_map_pressed(k,0);
     key_axis(&d->right_x,held & KEY_CAM_LEFT,held & KEY_CAM_RIGHT);
     key_axis(&d->right_y,held & KEY_CAM_UP,held & KEY_CAM_DOWN);
-    const uint32_t mouse=sample_mouse(d); /* adds to the right stick */
+    const uint32_t mouse=sample_mouse(d); /* turns the camera (or adds to the right stick) */
     const uint32_t keys=key_map_pressed(k,mouse);
     if (keys || mouse_moved) set_device(1);
-    /* Direct mouse camera (issue #136): on once the mouse turns the camera; camera keys, the
-     * controller or a released mouse give the game's own stick feel back. */
-    static int mouse_camera=-1;
-    const int cam=mouse_moved ? 1 : !mouse_live || input_device==0 ||
-        (held & (KEY_CAM_UP|KEY_CAM_DOWN|KEY_CAM_LEFT|KEY_CAM_RIGHT)) ? 0 : mouse_camera<0 ? 0 : mouse_camera;
-    if (cam!=mouse_camera) { mouse_camera=cam; tlggpu_mouse_camera(cam); }
     key_axis(&d->left_x,keys & KEY_MOVE_LEFT,keys & KEY_MOVE_RIGHT);
     key_axis(&d->left_y,keys & KEY_MOVE_UP,keys & KEY_MOVE_DOWN);
     d->buttons|=keys & ~(uint32_t)KEY_ACTIONS;

@@ -203,6 +203,9 @@ std::atomic<std::chrono::steady_clock::rep> backend_aa_at{0};
 std::atomic<bool> door_request{false};
 bool door_opened = false; // the open menu came from the row (imgui_mutex)
 
+// The game picture's place in the window (SetPicture, present thread); 0 size = the whole window.
+float picture_x = 0.0f, picture_y = 0.0f, picture_w = 0.0f, picture_h = 0.0f;
+
 void SetOpen(bool value) {
     if (menu_open.exchange(value) == value) {
         return;
@@ -1513,12 +1516,6 @@ void ControlsTab() {
                  TR("How far the camera turns for the same mouse movement."), d.mouse_sensitivity);
         CheckRow(TR("Invert Y axis"), s.mouse_invert_y,
                  TR("Moving the mouse forward looks down."), d.mouse_invert_y);
-        FloatRow(TR("Smoothing"), s.mouse_smoothing, 0.0f, 0.9f, "%.2f",
-                 TR("Evens out the camera motion; higher values feel softer and a little slower."), d.mouse_smoothing);
-        FloatRow(TR("Acceleration"), s.mouse_accel, 0.0f, 2.0f, "%.2f",
-                 TR("Fast movements turn more than slow ones. 0 is linear."), d.mouse_accel);
-        FloatRow(TR("Anti-dead zone"), s.mouse_deadzone, 0.0f, 0.5f, "%.2f",
-                 TR("Small mouse movements skip the game's stick dead zone. Raise it if slow movements do nothing."), d.mouse_deadzone);
         ImGui::EndDisabled();
         ImGui::EndTable();
     }
@@ -3403,13 +3400,18 @@ void DoorLabel() {
         return;
     }
     // The game's menus are scaled to the picture height and stay at the left edge on wide screens
-    // (seen at 3840x1600, user 2026-12-06), so no centring.
+    // (seen at 3840x1600, user 2026-12-06), so no centring. The picture, not the window: with
+    // letterbox bars (a window of another shape than the render resolution, issue #151) the
+    // menus sit inside the picture.
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const float k = viewport->Size.y / 1080.0f, left = viewport->Pos.x;
+    const bool picture = picture_w > 0.0f && picture_h > 0.0f;
+    const float top = viewport->Pos.y + (picture ? picture_y : 0.0f);
+    const float left = viewport->Pos.x + (picture ? picture_x : 0.0f);
+    const float k = (picture ? picture_h : viewport->Size.y) / 1080.0f;
     const float size = 30.0f * k;
     const char* text = TR("PC Settings");
     ImDrawList* draw = ImGui::GetForegroundDrawList();
-    const ImVec2 at(left + x * k, viewport->Pos.y + y * k - size * 0.5f);
+    const ImVec2 at(left + x * k, top + y * k - size * 0.5f);
     // Like the game's rows: bold white letters with a dark rim and one soft drop shadow.
     ImFont* font = door_font ? door_font : ImGui::GetFont();
     draw->AddText(font, size, ImVec2(at.x + 1.5f * k, at.y + 2.0f * k), IM_COL32(0, 0, 0, 140), text);
@@ -4309,6 +4311,13 @@ void SetPresentingGenerated(bool generated) {
 void NoteBackendAa(const char* name) {
     backend_aa_at.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
     backend_aa_name.store(name, std::memory_order_release);
+}
+
+void SetPicture(s32 x, s32 y, u32 width, u32 height) {
+    picture_x = float(x);
+    picture_y = float(y);
+    picture_w = float(width);
+    picture_h = float(height);
 }
 
 void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
