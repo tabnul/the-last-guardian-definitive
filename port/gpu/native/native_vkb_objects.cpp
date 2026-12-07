@@ -4,6 +4,7 @@
 #include "native/vkb_core/vkb_device.h"
 #include "native/native_a18_phantom.h"
 #include "native/native_vkb_objects.h"
+#include "native/native_content.h"
 #include "native/native_vkb_indexed.h"
 #include "native/native_gpu_read_trap.h"
 #include "native/native_desc.h"
@@ -263,6 +264,8 @@ struct DeviceBuffer {
 };
 
 std::mutex mutex;
+/// GPU-flagged 3D textures still waiting for their one copy of the engine's memory (VolumeFirstCopy; mutex held)
+std::vector<u64> volumes_first_copy;
 std::unordered_map<u64, Image> images;
 std::unordered_map<u64, View> views;
 std::unordered_map<u64, u64> image_at_address; ///< V4c: the newest render target image at an engine texture's memory, by address
@@ -518,6 +521,11 @@ Image* MakeImage(const Object& texture) {
                                       : HasStencil(img.format) ? (vk::ImageAspectFlagBits::eDepth | vk::ImageAspectFlagBits::eStencil)
                                                                : vk::ImageAspectFlags{vk::ImageAspectFlagBits::eDepth},
                             !img.is_depth && (texture.bind & BindRenderTarget) == 0, !vk::componentsAreCompressed(img.format)});
+    // teal light (s10_Pit, AMD): the light grids are bound as UAV, so they count as GPU-written and no CPU-fill path (MemoryLoaded) gives them the engine's
+    // contents, but the engine fills them on the CPU; each such volume gets one copy of the engine's memory (VolumeFirstCopy, next frame)
+    if (img.type == vk::ImageType::e3D && !img.is_depth && img.gpu_written && img.address != 0) {
+        volumes_first_copy.push_back(texture.id);
+    }
     return &images.emplace(texture.id, img).first->second;
 }
 
@@ -2449,12 +2457,14 @@ void DeviceBufferWriteCheck() {
 }
 } // namespace
 
+void VolumeFirstCopy();
 void ObjectsTick() {
     if (!On() || !device_ready) {
         return;
     }
     DestroyDue(static_cast<u32>(GraphicsSubmits()), false);
     CensusFrame();
+    VolumeFirstCopy();
     DeviceBufferWriteCheck();
     GpuReadTrap::Tick();
     if (DeviceBuffersMode() != 0) {
@@ -4323,6 +4333,52 @@ u32 MemoryLoaded(u64 address, u64 bytes, bool gnf_payload, const u8* data) {
         }
     }
     return static_cast<u32>(ids.size() + copies.size() + phantom_buffers);
+}
+
+/// teal light (s10_Pit s10_04_Hungry_end_001, RX 9060 XT): a GPU-flagged 3D texture (the light grids, bound as UAV) gets the engine's memory once, when that
+/// memory can be read; MemoryLoaded leaves GPU-written textures alone and the grids are filled by a CPU copy no hook sees. TLG_VKB_VOLUME_FIRST_COPY=0: off
+void VolumeFirstCopy() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_VOLUME_FIRST_COPY"); return e == nullptr || std::atoi(e) != 0; }();
+    static u64 copied = 0;
+    std::vector<u64> pending;
+    {
+        std::scoped_lock lock{mutex};
+        if (volumes_first_copy.empty()) {
+            return;
+        }
+        pending.swap(volumes_first_copy);
+    }
+    if (!on) {
+        return;
+    }
+    std::vector<u64> later;
+    for (const u64 id : pending) {
+        u64 address = 0, bytes = 0;
+        {
+            std::scoped_lock lock{mutex};
+            const auto it = images.find(id);
+            if (it == images.end()) {
+                continue; // gone already
+            }
+            address = it->second.address, bytes = it->second.guest_bytes;
+        }
+        if (bytes == 0) {
+            bytes = Upload::GuestSize(id);
+        }
+        u64 first = 0, last = 0;
+        if (bytes == 0 || !Core::NativeContent::HashGuarded64(address, 1, first) || !Core::NativeContent::HashGuarded64(address + bytes - 1, 1, last)) {
+            later.push_back(id); // memory not there yet: next frame
+            continue;
+        }
+        TextureCpuWritten(id);
+        if (++copied <= 32) {
+            LOG_INFO(Render_Vulkan, "vkb volume first copy: texture {} at {:#x} ({} B)", id, address, bytes);
+        }
+    }
+    if (!later.empty()) {
+        std::scoped_lock lock{mutex};
+        volumes_first_copy.insert(volumes_first_copy.end(), later.begin(), later.end());
+    }
 }
 
 u32 ReuploadVolumes() {
