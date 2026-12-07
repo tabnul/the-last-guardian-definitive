@@ -419,11 +419,20 @@ void Fence(const NativeSync::Fence& fence, u32 queue, u64 unit) {
     if (Census::On() && fence.address != 0) {
         Census::Signal(fence.address, queue != GraphicsQueue);
     }
+    if (fence.address != 0 && Stream::Ready()) {
+        Stream::NoteSignal(queue, fence.address); // issue 74: the queue's work before this point writes the label (a wait for it holds the waiting queue's work)
+    }
     Entry entry;
     entry.kind = Entry::Kind::Fence;
     entry.fence = fence;
     entry.unit = unit;
     Push(queue, std::move(entry));
+}
+
+void QueueWait(u32 queue, u64 label) {
+    if (Stream::Ready()) {
+        Stream::NoteWait(queue, label);
+    }
 }
 
 void Write(u64 address, const u32* data, u32 bytes, u32 queue, u64 unit) {
@@ -600,65 +609,77 @@ void SubmitGraphics() {
         Stream::DeferUnlocked([entries = Take(GraphicsQueue), index, made = std::chrono::steady_clock::now()](vk::CommandBuffer) mutable {
             NoteQueued(0, made);
             Stream::PollQueries(); // V5b: the answers of the queries the GPU has finished
-            const u64 value = Stream::Submit(1);
-            Stream::NewFrame();
-            submit_values[index % SubmitValueRing].store(value, std::memory_order_release);
-            submitted_index.store(index, std::memory_order_release);
-            Compute::FrameDone();
-            Complete(value, std::move(entries), true, 0, made);
-            // two graphics frames on the GPU at most
-            const u64 two_back = frame_values[0];
-            frame_values[0] = frame_values[1];
-            frame_values[1] = value;
-            if (two_back != 0) {
-                const auto t0 = std::chrono::steady_clock::now();
-                Stream::Wait(two_back);
-                c_overlap_waits.fetch_add(1, std::memory_order_relaxed);
-                c_overlap_wait_us.fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count()),
-                                            std::memory_order_relaxed);
-            }
-            Publish();
+            // issue 74: the device context's held work goes now; the records run once all of it is on the GPU (part of it may wait behind a compute queue's signal)
+            Stream::SubmitQueue(GraphicsQueue, [entries = std::move(entries), index, made](u64 value) mutable {
+                Stream::NewFrame();
+                submit_values[index % SubmitValueRing].store(value, std::memory_order_release);
+                submitted_index.store(index, std::memory_order_release);
+                Compute::FrameDone();
+                Complete(value, std::move(entries), true, 0, made);
+                // two graphics frames on the GPU at most
+                const u64 two_back = frame_values[0];
+                frame_values[0] = frame_values[1];
+                frame_values[1] = value;
+                if (two_back != 0) {
+                    const auto t0 = std::chrono::steady_clock::now();
+                    Stream::Wait(two_back);
+                    c_overlap_waits.fetch_add(1, std::memory_order_relaxed);
+                    c_overlap_wait_us.fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count()),
+                                                std::memory_order_relaxed);
+                }
+                Publish();
+            });
         });
         return;
     }
-    if (LagOn()) {
-        const u64 value = Stream::Submit();
-        Stream::Wait(lag_previous.exchange(value));
-    } else {
-        Stream::Wait(Stream::Submit());
-    }
-    Compute::FrameDone();
-    RunList(GraphicsQueue, 0);
-    Publish();
+    Stream::SubmitQueue(GraphicsQueue, [entries = Take(GraphicsQueue)](u64 value) { // issue 74: the records once all of the submit's work is on the GPU
+        if (LagOn()) {
+            Stream::Wait(lag_previous.exchange(value));
+        } else {
+            Stream::Wait(value);
+        }
+        Compute::FrameDone();
+        for (const Entry& entry : entries) {
+            Run(entry, true, 0);
+        }
+        Publish();
+    });
 }
 
 void SubmitCompute(u32 queue, u32 pipe_id) {
     c_submits[1].fetch_add(1, std::memory_order_relaxed);
     if (Stream::Ready() && OverlapOn()) {
-        Stream::DeferUnlocked([entries = Take(queue), pipe_id, made = std::chrono::steady_clock::now()](vk::CommandBuffer) mutable {
+        Stream::DeferUnlocked([entries = Take(queue), queue, pipe_id, made = std::chrono::steady_clock::now()](vk::CommandBuffer) mutable {
             NoteQueued(1, made);
-            const u64 value = Stream::Submit(2);
-            Compute::FrameDone();
-            static const bool early = [] { const char* e = std::getenv("TLG_VKB_EARLY_COMPUTE_FENCE"); return e != nullptr && e[0] == '1'; }(); // kill-experiment only
-            if (early) {
-                for (const Entry& entry : entries) {
-                    Run(entry, false, pipe_id);
+            // issue 74: this compute queue's held work goes now (the device context's stays held); the records once all of it is on the GPU
+            Stream::SubmitQueue(queue, [entries = std::move(entries), pipe_id, made](u64 value) mutable {
+                Compute::FrameDone();
+                static const bool early = [] { const char* e = std::getenv("TLG_VKB_EARLY_COMPUTE_FENCE"); return e != nullptr && e[0] == '1'; }(); // kill-experiment only
+                if (early) {
+                    for (const Entry& entry : entries) {
+                        Run(entry, false, pipe_id);
+                    }
+                    return;
                 }
-                return;
-            }
-            Complete(value, std::move(entries), false, pipe_id, made);
+                Complete(value, std::move(entries), false, pipe_id, made);
+            });
         });
         return;
     }
     if (Stream::Ready()) {
         // V3a part 2: the async queue's work is in the frame stream (in call order with the device context's); its fences run once the GPU has done it
-        if (LagOn()) {
-            (void)Stream::Submit();
-            Stream::Wait(lag_previous.load());
-        } else {
-            Stream::Wait(Stream::Submit());
-        }
-        Compute::FrameDone();
+        Stream::SubmitQueue(queue, [entries = Take(queue), pipe_id](u64 value) { // issue 74: the records once all of the submit's work is on the GPU
+            if (LagOn()) {
+                Stream::Wait(lag_previous.load());
+            } else {
+                Stream::Wait(value);
+            }
+            Compute::FrameDone();
+            for (const Entry& entry : entries) {
+                Run(entry, false, pipe_id);
+            }
+        });
+        return;
     }
     RunList(queue, pipe_id);
 }
@@ -714,6 +735,7 @@ u64 PS4_SYSV_ABI OcclusionBeginHook(u64 ctx, u64 address, u64, u64, u64, u64, u6
         Core::RareEvents::OpenItem("D4-09", fmt::format("an occlusion query (block {:#x}) with TLG_VKB_OVERLAP=0: no measured answer", address));
     }
     Stream::FirstAnswer(address, pairs);
+    const QueueScope scope{GraphicsQueue}; // issue 74: the device context's
     Stream::DeferQuery(1, address, [address](vk::CommandBuffer cmd) { Stream::QueryBegin(cmd, address); });
     (void)ctx;
     return 0; // the engine's function runs (its packets go unread)
@@ -723,6 +745,7 @@ u64 PS4_SYSV_ABI OcclusionEndHook(u64 ctx, u64 address, u64, u64, u64, u64, u64)
     if (!On() || !Stream::Ready() || address == 0) {
         return 0;
     }
+    const QueueScope scope{GraphicsQueue}; // issue 74: the device context's
     Stream::DeferQuery(-1, address, [address](vk::CommandBuffer cmd) { Stream::QueryEnd(cmd, address); });
     (void)ctx;
     return 0;

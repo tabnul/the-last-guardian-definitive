@@ -443,6 +443,7 @@ void InitNewImagesLayout() {
     }
     c_layout_jobs.fetch_add(1, std::memory_order_relaxed);
     c_layout_images.fetch_add(list.size(), std::memory_order_relaxed);
+    const QueueScope no_queue{NoQueue}; // issue 74: a new image's layout belongs to no game queue (work of any queue may use the image next)
     Stream::Defer(Stream::Work::Other, [list = std::move(list), zero](vk::CommandBuffer cmd) {
         boost::container::small_vector<vk::ImageMemoryBarrier2, 8> barriers;
         for (const NewImage& n : list) {

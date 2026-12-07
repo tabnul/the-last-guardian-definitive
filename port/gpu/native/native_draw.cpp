@@ -6907,6 +6907,7 @@ u64 TakeDrawImpl(u64 ctx, u64 a1, u64 a2, u64 a3, u32 kind, bool inline_draw) {
         static const bool drop_inline = [] { const char* e = std::getenv("TLG_VKB_TEST_DROP_INLINE"); return e != nullptr && e[0] == '1'; }();
         if (!drop_inline) {
             draws.fetch_add(1, std::memory_order_relaxed);
+            const Core::Vkb::QueueScope queue_scope{Core::Vkb::GraphicsQueue}; // issue 74: the device context's work
             Core::Vkb::Graphics::Draw(ctx, kind, a1, a2, a3);
         }
         PrepareDrawSideEffects(ctx);
@@ -6933,6 +6934,7 @@ u64 TakeDrawImpl(u64 ctx, u64 a1, u64 a2, u64 a3, u32 kind, bool inline_draw) {
     if (t_drop_draws) {
         return 1; // note 108 kill experiment only
     }
+    const Core::Vkb::QueueScope queue_scope{Core::Vkb::GraphicsQueue}; // issue 74: the device context's work
     Core::Vkb::Graphics::Draw(ctx, kind, a1, a2, a3); // V4: our pipeline for the bound shaders and state
     if (TimesOn()) {
         graphics_draw_ns.fetch_add(TakeNs() - g0, std::memory_order_relaxed);
@@ -6954,6 +6956,7 @@ bool TakeDrawWorker(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3) {
     }
     draws.fetch_add(1, std::memory_order_relaxed);
     worker_draws.fetch_add(1, std::memory_order_relaxed);
+    const Core::Vkb::QueueScope queue_scope{Core::Vkb::GraphicsQueue}; // issue 74: a pass of the device context, made on another thread
     Core::Vkb::Graphics::Draw(ctx, kind, a1, a2, a3);
     ExecSideEffects(ctx, kind, a1, a2, a3);
     return true;
@@ -6980,6 +6983,7 @@ u64 TakeDispatchImpl(u64 ctx, u64 x, u64 y, u64 z, bool indirect, u64 args_addre
     NoteShader(2, Rd<u64>(ctx, 0x4670), 0x28);
     TakePendingDynamicMap(); // pointer trace: this thread's in-place Map's writes before the dispatch that may read them
     const u64 c0 = TimesOn() ? TakeNs() : 0;
+    const Core::Vkb::QueueScope queue_scope{Core::Vkb::GraphicsQueue}; // issue 74: the device context's work
     Core::Vkb::Compute::Dispatch(ctx, static_cast<u32>(x), static_cast<u32>(y), static_cast<u32>(z), args_address); // V3: our pipeline, bound and recorded
     if (TimesOn()) {
         compute_dispatch_ns.fetch_add(TakeNs() - c0, std::memory_order_relaxed);
@@ -7711,6 +7715,18 @@ u64 PS4_SYSV_ABI TagDispatchIndirect(u64 ctx, u64 buffer, u64 offset, u64 a3, u6
     return 1;
 }
 
+/// Issue 74: the game queue of an async compute context: the Gnm virtual queue id at + 0x1c88 (see TypedUnitRelease); UnknownQueue when it cannot be read
+u32 AsyncQueueOf(u64 jcc) {
+    if (!Core::Vkb::ReleaseAtSubmit()) {
+        return Core::Vkb::NoQueue; // switch off: not read
+    }
+    if (!IsHeapPointer(jcc) || !IsHeapPointer(jcc + 0x1c88)) {
+        return Core::Vkb::UnknownQueue;
+    }
+    const u32 queue = Rd<u32>(jcc, 0x1c88);
+    return queue >= 1 && queue <= 64 ? queue : Core::Vkb::UnknownQueue;
+}
+
 /// CsCopyBufferDwords(writer, destination, source, bytes): the game's own code builds the descriptors and binds the copy
 /// shader; with execution the record replaces that and the dispatch packet.
 u64 TagCsCopy(u64 writer, u64 destination, u64 source, u64 bytes, u64 ret) {
@@ -7722,6 +7738,7 @@ u64 TagCsCopy(u64 writer, u64 destination, u64 source, u64 bytes, u64 ret) {
     if (Vkb::On()) [[unlikely]] {
         TakePendingDynamicMap(); // pointer trace: before a buffer copy that may read this thread's mapped buffer
         Core::Vkb::WorkCensus::Note("cs_copy", ret, bytes); // D2 census (debug)
+        const Core::Vkb::QueueScope queue_scope{Core::Vkb::GraphicsQueue}; // issue 74: the device context's work
         (void)Core::Vkb::CopyBuffer(destination, source, bytes); // V3c for buffers: our copy in the frame stream (the engine's copy shader and its packets are skipped)
         return 1;
     }
@@ -7774,6 +7791,7 @@ u64 PS4_SYSV_ABI TagAscCsCopy(u64 jcc, u64 destination, u64 source, u64 bytes_ar
     }
     if (Vkb::On()) [[unlikely]] {
         Core::Vkb::WorkCensus::Note("async_cs_copy", ret, bytes); // D2 census (debug)
+        const Core::Vkb::QueueScope queue_scope{AsyncQueueOf(jcc)}; // issue 74: the async compute context's work
         // api-contract.md W5b: the engine's buffer move (GpuHeap_MoveOneResource, the call at 01f7eec3) swaps the holder to the new buffer as soon as this returns
         if (ret - ImageBase() + 0x1000000 == 0x1f7eec8 && Core::Vkb::MoveBufferNow(destination, source, bytes)) {
             return 1;
@@ -7856,6 +7874,7 @@ u64 PS4_SYSV_ABI TagAscCounterReadback(u64 jcc, u64 buffer, u64 view, u64 a3, u6
         pending = Rd<u32>(jcc, 0x2158 + slot * 4);
     }
     if (Vkb::On() && slot != 0xffffffffu && pending == 0xffffffffu) [[unlikely]] {
+        const Core::Vkb::QueueScope queue_scope{AsyncQueueOf(jcc)}; // issue 74: the async compute context's work
         (void)Core::Vkb::CopyFromGds(Rd<u32>(jcc, 0x22f8) + slot * 4ull, memory, sizeof(u32)); // the GPU counter, GDS to memory in the frame stream
         Wr<u32>(buffer, 0x2c, Rd<u32>(jcc, 0x22fc));
         return 1;
@@ -8055,6 +8074,7 @@ u64 PS4_SYSV_ABI TagAscCopyResource(u64 jcc, u64 destination, u64 source, u64 a3
     }
     if (Vkb::On()) [[unlikely]] {
         // our copy: a buffer's bytes, or a texture's first subresource (what the engine's memory copy of width x height bytes covers)
+        const Core::Vkb::QueueScope queue_scope{AsyncQueueOf(jcc)}; // issue 74: the async compute context's work
         if (Rd<u32>(source, 0x124) == 1 && Rd<u32>(destination, 0x124) == 1) {
             (void)Core::Vkb::CopyBuffer(to, from, bytes);
         } else {
@@ -8132,6 +8152,7 @@ u64 PS4_SYSV_ABI TagAscWaitFence(u64 ctx, u64 label, u64 a2, u64 a3, u64 a4, u64
     reinterpret_cast<GuestFunction6>(original)(ctx, label, a2, a3, a4, a5);
     if (Core::Vkb::On()) {
         Core::Vkb::Census::AsyncWait((label & 0xfffffffcull) | ((label >> 32) & 0xffffull) << 32); // R6 census (note 36)
+        Core::Vkb::QueueWait(AsyncQueueOf(ctx), (label & 0xfffffffcull) | ((label >> 32) & 0xffffull) << 32); // issue 74: the async queue stops here until the label is signalled
     }
     const u64 after = Rd<u64>(ctx, 0x70);
     if (after == before + 7 * sizeof(u32) && (before & 3) == 0 && label > 0xffff) {
@@ -8197,6 +8218,7 @@ u64 PS4_SYSV_ABI ProbeFaceCopy(Core::GuestHooks::MidContext* c) {
         return 0;
     }
     const u32 face = static_cast<u32>(c->r12), mip = static_cast<u32>(c->r14), layer = static_cast<u32>(c->r13 + c->r12);
+    const Core::Vkb::QueueScope queue_scope{Core::Vkb::GraphicsQueue}; // issue 74: the copy that follows is the device context's (CsCopyBufferDwords)
     Core::Vkb::TextureLayerCopied(Rd<u64>(dst_texture, 0x10), layer, Rd<u64>(src_texture, 0x10), face, mip);
     return 0; // the engine's copy runs (its guest memory stays the same as our image)
 }
@@ -8430,6 +8452,7 @@ u64 PS4_SYSV_ABI InlineWait(Core::GuestHooks::MidContext* c) {
     }
     if (Core::Vkb::On()) {
         Core::Vkb::Census::GraphicsWait(((c->*Lo) & 0xffffffffull) | ((c->*Hi) & 0xffffull) << 32); // R6 census (note 36)
+        Core::Vkb::QueueWait(Core::Vkb::GraphicsQueue, ((c->*Lo) & 0xffffffffull) | ((c->*Hi) & 0xffffull) << 32); // issue 74: the device context stops here until the label is signalled
         return 0;
     }
     const u64 packet = Rd<u64>(ctx, 0x47d0);
@@ -8472,6 +8495,7 @@ u64 PS4_SYSV_ABI TagDmaCopy(u64 dcb, u64 destination, u64 source, u64 bytes, u64
     const u32 size = static_cast<u32>(bytes);
     if (Core::Vkb::On()) {
         Core::Vkb::WorkCensus::Note("dma_copy", ret, size); // D2 census (debug)
+        const Core::Vkb::QueueScope queue_scope{Core::Vkb::GraphicsQueue}; // issue 74: the device context's work
         if (size != 0 && !Core::Vkb::CopyBuffer(destination, source, size)) {
             Core::NativeSync::DmaCopy typed;
             typed.kind = Core::NativeSync::DmaCopy::Kind::MemoryToMemory;
@@ -8662,6 +8686,7 @@ u64 PS4_SYSV_ABI TextureMove(u64 old_texture, u64 queue, u64 mip, u64 a3, u64 a4
         return 0;
     }
     const u64 old_js = Rd<u64>(old_texture, 0x40);
+    const Core::Vkb::QueueScope queue_scope{AsyncQueueOf(queue)}; // issue 74: the move runs on that compute context (its own copy calls are hooked too)
     const u64 moved = reinterpret_cast<GuestFunction6>(original)(old_texture, queue, mip, a3, a4, a5);
     if (moved != 0 && old_js != 0 && IsHeapPointer(moved)) {
         const u64 new_js = Rd<u64>(moved, 0x40);
@@ -8838,6 +8863,7 @@ u64 PS4_SYSV_ABI TagCopyResource(u64 ctx, u64 destination, u64 destination_sub, 
             }
         }
         if (kind >= 2 && kind <= 4 && kind == Rd<u32>(source, 0x124) && same_format) {
+            const Core::Vkb::QueueScope queue_scope{Core::Vkb::GraphicsQueue}; // issue 74: the device context's work
             if (Core::Vkb::CopyTexture(Rd<u64>(destination, 0x10), static_cast<u32>(destination_sub), Rd<u64>(source, 0x10), static_cast<u32>(source_sub)) &&
                 TextureUsage(destination) == 3) {
                 Core::Vkb::StagingCopied(Rd<u64>(destination, 0x10), static_cast<u32>(destination_sub)); // note 42: the CPU reads it back through Map(READ)
@@ -10812,6 +10838,7 @@ u64 PS4_SYSV_ABI TagExCsDepthCopy(u64 ctx, u64 destination, u64 source, u64 a3, 
     if (Vkb::On()) [[unlikely]] {
         // V3c: our depth image copied (the console's raw copy of the depth and HTILE memory is not needed: our depth targets are images); the fields the function leaves
         Core::Vkb::WorkCensus::Note("depth_copy", ret); // D2 census (debug)
+        const Core::Vkb::QueueScope queue_scope{Core::Vkb::GraphicsQueue}; // issue 74: the device context's work
         Core::Vkb::CopyTextureAll(Rd<u64>(destination, 0x10), Rd<u64>(source, 0x10));
         Wr<u64>(ctx, 0x20f8, 0);
         Wr<u64>(ctx, 0x2478, 0);
@@ -10938,6 +10965,7 @@ u64 TagAsc(u64 jcc, u64 x, u64 y, u64 z, u64 ret, bool allow_exec = true) {
         Vkb::Publish();
         Vkb::NoteShader(3, Rd<u64>(jcc, 0x1d10), 0x28);
         if (Rd<u8>(jcc, 0x1c7c) != 0) {
+            const Core::Vkb::QueueScope queue_scope{AsyncQueueOf(jcc)}; // issue 74: the async compute context's work
             Core::Vkb::Compute::DispatchAsync(jcc, static_cast<u32>(x), static_cast<u32>(y), static_cast<u32>(z)); // V3a part 2: before the side effects (they clear the counter inits)
         }
         AscSideEffects(jcc, x, y, z);
@@ -11063,6 +11091,7 @@ bool SourceDwordsEqual(u64 source, u32 size) {
 u64 PS4_SYSV_ABI TagFill(u64 ctx, u64 destination, u64 count_arg, u64 source, u64 size_arg, u64 a5, u64 ret) {
     const u32 count = static_cast<u32>(count_arg);
     const u32 size = static_cast<u32>(size_arg);
+    const Core::Vkb::QueueScope queue_scope{Core::Vkb::GraphicsQueue}; // issue 74: the device context's work (its fills)
     if (Vkb::On() && ctx != 0) [[unlikely]] {
         // note 50: ClearRenderTargetView's own fills (the target's memory when it has no CMASK, or its CMASK) come after our Vulkan clear of the same view at the
         // function's entry: the PS4 implementation of a clear we already did. Nothing of ours reads that memory (note 49 census), so they are dropped.

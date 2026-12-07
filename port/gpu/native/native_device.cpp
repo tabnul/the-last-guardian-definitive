@@ -743,6 +743,7 @@ u64 PS4_SYSV_ABI ClearRtvEnter(Core::GuestHooks::MidContext* c) {
         if (Core::Vkb::ViewFormat(Rd<u64>(c->rsi, 0x10)) == vk::Format::eUndefined) {
             NoteView(Kind::RenderTargetView, c->rsi, c->rsi + 0x40); // a view the creation hooks did not see (its description at + 0x40)
         }
+        const Core::Vkb::QueueScope queue_scope{Core::Vkb::GraphicsQueue}; // issue 74: the device context's clear
         ours = Core::Vkb::ClearColor(Rd<u64>(c->rsi, 0x10), reinterpret_cast<const float*>(c->rdx)); // V4: our clear in the frame stream
     }
     if (ours && Core::Vkb::SkipEnginePs4()) { // note 76: the engine's clear (packets, its shaders' descriptor cache, the compression state) is not run
@@ -800,6 +801,7 @@ u64 PS4_SYSV_ABI ClearDsvEnter(Core::GuestHooks::MidContext* c) {
         }
         float clear_depth_value;
         std::memcpy(&clear_depth_value, c->ymm[0], sizeof(clear_depth_value));
+        const Core::Vkb::QueueScope queue_scope{Core::Vkb::GraphicsQueue}; // issue 74: the device context's clear
         ours = Core::Vkb::ClearDepthStencil(Rd<u64>(c->rsi, 0x10), static_cast<u32>(c->rdx), clear_depth_value, static_cast<u32>(c->rcx & 0xff)); // V4: our clear
     }
     if (ours && Core::Vkb::SkipEnginePs4()) { // note 76: the engine's clear (its clear quad, HTILE clear, packets) is not run
