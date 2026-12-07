@@ -394,6 +394,7 @@ Buffer cache, texture cache, page manager and GPU memory budget.
 | `TLG_VKB_TEST_TICK_COPY_MB` | MB, 0 = off (default 0) | test | Copies that many MB inside a device buffer once a tick, to measure what a per-tick copy would cost (nothing reads it). |
 | `TLG_VKB_TEXTURE_PACK` | `0` = off (default on) | debug | The new engine swaps in texture pack pictures; `0` = no swap and the menu row is greyed. |
 | `TLG_VKB_UPLOAD_CENSUS` | value starting with `1` = on (default off) | debug | Counts CPU-written bytes by engine buffer and by caller (Unmap, UpdateSubresource, other); shown in `/stats`. |
+| `TLG_VKB_VOLUME_FIRST_COPY` | `0` = off (default on) | debug | Each 3D texture the GPU writes (light grids, fog volumes) gets one copy of the engine's memory as soon as it is readable, so the light grids are not left empty (teal light in s10_Pit). |
 | `TLG_VKB_WATCH_VOLUMES` | value starting with `1` = on (default off) | debug | Arms a hardware write watch on the first probe volume textures to find the engine code that fills them; hits go to the log. |
 | `TLG_VKB_WRITE_WINDOWS` | value starting with `1` = on (default off) | test | A written buffer binding with a proven write window is tracked by that range only, not the whole binding. |
 | `TLG_WIDE_PAST_END` | any value (default unset) | debug | Only listed in the old-path switch report in `/stats`; no code acts on it in this build. |
