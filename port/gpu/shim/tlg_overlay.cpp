@@ -160,6 +160,7 @@ std::chrono::steady_clock::time_point last_present{};
 float frame_ms_avg = 0.0f;
 // Frame generation: every image on screen (real and generated) for the "Frame gen" line; shown while generated images came in the last half second
 std::atomic<bool> presenting_generated{false};
+std::atomic<const char*> fg_name{""}; ///< the running frame generation and its version ("DLSS", "FSR 3.1.4"), for the "Frame gen" line
 std::chrono::steady_clock::time_point last_shown{}, last_generated{};
 float shown_ms_avg = 0.0f;
 
@@ -507,6 +508,7 @@ std::string OverlayText() {
     sample.low1_fps = Low1Fps();
     if (shown_ms_avg > 0.0f && std::chrono::steady_clock::now() - last_generated < std::chrono::milliseconds(500)) {
         sample.fg_fps = 1000.0f / shown_ms_avg;
+        sample.fg_name = fg_name.load(std::memory_order_relaxed);
     }
     sample.frame_ms = frame_ms_avg;
     sample.upscaler = BackendRuns() ? std::string{} : UpscalerLabel(s.upscaler); // VKB: ours has no upscaler (yet)
@@ -606,7 +608,8 @@ void ImageTab() {
         BeginTheirs(); // VKB: HDR and frame generation through the end of the display rows
         CheckRow("HDR", s.hdr,
                  TR("The game's own HDR10 output, used when HDR is on in Windows display settings. Applies after a restart."), d.hdr);
-        static const char* const fg_labels[] = {TR("Off"), "DLSS", "FSR 3.1"};
+        // the FSR version that runs: the Vulkan backend's portable FSR 3.1.4 (vkb_fsr_fg.cpp), the normal renderer's FSR 3.1.6 bridge (vk_fsr_frame_gen.cpp)
+        static const char* const fg_labels[] = {TR("Off"), "DLSS", BackendRuns() ? "FSR 3.1.4" : "FSR 3.1.6"};
         static const int fg_values[] = {0, 1, 2};
         // tlg: greyed out and shown as Off while the game runs at 30 FPS (launch mode or Frame
         // rate limit): the game treats it as off then (TlgSettings::EffectiveFrameGeneration) and
@@ -3742,6 +3745,10 @@ void SetTextEntry(bool active, const std::string& prompt, const std::string& tex
 
 void SetPresentingGenerated(bool generated) {
     presenting_generated.store(generated, std::memory_order_relaxed);
+}
+
+void SetFrameGenerationName(const char* name) {
+    fg_name.store(name != nullptr ? name : "", std::memory_order_relaxed);
 }
 
 void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {

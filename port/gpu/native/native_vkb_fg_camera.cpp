@@ -12,6 +12,7 @@
 #include <utility>
 #include <nlohmann/json.hpp>
 
+#include "native/native_vkb_aa.h"
 #include "native/native_vkb_dlss_glue.h"
 
 namespace Core::Vkb::FgCamera {
@@ -125,10 +126,14 @@ std::atomic<u64> c_noted{0}, c_other_views{0}, c_taken{0}, c_none{0}, c_check_fa
 std::atomic<float> last_near{0.f}, last_far{0.f}, last_fov_deg{0.f}, last_aspect{0.f}, last_vp_error{0.f}, worst_vp_error{0.f}, last_vp_error_rows012{0.f};
 std::atomic<bool> last_inverted{false};
 
+/// The camera is read for DLSS or FSR frame generation and for the AAs (FSR 3.1 / FSR 4 take its near, far and field of view)
+bool Wanted() {
+    return Core::Vkb::DlssGlue::AnyFgWanted() || Core::Vkb::Aa::On();
+}
 } // namespace
 
 void NoteView(u64 view) {
-    if (!Core::Vkb::DlssGlue::FgWanted() || view == 0) {
+    if (!Wanted() || view == 0) {
         return;
     }
     const u64 object = *reinterpret_cast<const u64*>(view + 0x290);
@@ -258,7 +263,7 @@ bool Fill(bool cut, Camera& out, bool& depth_inverted) {
 } // namespace
 
 std::shared_ptr<const Frame> Take(bool cut) {
-    if (!Core::Vkb::DlssGlue::FgWanted()) {
+    if (!Wanted()) {
         return nullptr;
     }
     auto frame = std::make_shared<Frame>();

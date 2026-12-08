@@ -1,29 +1,30 @@
 // SPDX-FileCopyrightText: Copyright 2026 tlg_pc
 // SPDX-License-Identifier: GPL-2.0-or-later
-// F2 FSR frame generation for the backend: a port of the normal renderer's vk_fsr_frame_gen.cpp onto the backend's instance and scheduler.
+// F2 FSR frame generation for the backend, on the portable FSR 3 frame generation API (see vkb_fsr_fg.h).
 
 #include "native/vkb_core/vkb_fsr_fg.h"
 
+#include <algorithm>
 #include <array>
 #include <mutex>
+#include <string>
 #include <vk_mem_alloc.h>
 #include "common/logging/log.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_instance.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_scheduler.h"
 
-#include "ffx_vk_fsr3_3_1_5_bridge.h"
+#include "ffx_vk_portable.h"
 
 namespace VkbVulkan {
 
 namespace {
 
-constexpr auto ColorFormat = vk::Format::eR16G16B16A16Sfloat;
-constexpr auto DepthFormat = vk::Format::eR32Sfloat;
-constexpr vk::ImageUsageFlags ColorUsage = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst;
+constexpr auto ColorFormat = vk::Format::eR16G16B16A16Sfloat; ///< the interpolation sources and the result (FSR reads 16-bit colour)
+constexpr vk::ImageUsageFlags SourceUsage =
+    vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst; ///< sampled + copied (the API's rule)
 constexpr vk::ImageUsageFlags ResultUsage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc;
-constexpr float CameraNear = 0.1f; ///< the normal renderer's fallback (CameraValue(camera_motion.Near(), 0.1f))
-constexpr float CameraFov = 1.0f;  ///< same (CameraValue(camera_motion.VerticalFov(), 1.0f, 3.0f))
-constexpr float CameraFar = 3000.0f;
+// without a camera from the game (FgCamera found none this frame): the normal renderer's old stand-ins
+constexpr float StandInNear = 0.1f, StandInFar = 3000.0f, StandInFov = 1.0f;
 
 void FullBarrier(vk::CommandBuffer cmdbuf) {
     const auto all = vk::PipelineStageFlagBits2::eAllCommands;
@@ -39,20 +40,56 @@ void Blit(vk::CommandBuffer cmdbuf, vk::Image src, vk::Image dst, u32 width, u32
     cmdbuf.blitImage(src, vk::ImageLayout::eGeneral, dst, vk::ImageLayout::eGeneral, region, vk::Filter::eNearest);
 }
 
-FfxVkFsr3_3_1_6FrameGenerationImage Describe(vk::Image image, vk::Format format, u32 width, u32 height, vk::ImageUsageFlags usage) {
-    FfxVkFsr3_3_1_6FrameGenerationImage info{};
+/// `src` (`sw` x `sh`) scaled into `dst` (`dw` x `dh`), nearest sample (depth and motion stay values of real pixels)
+void Shrink(vk::CommandBuffer cmdbuf, vk::Image src, u32 sw, u32 sh, vk::Image dst, u32 dw, u32 dh, vk::ImageAspectFlags aspect) {
+    const vk::ImageSubresourceLayers layers{aspect, 0, 0, 1};
+    const vk::ImageBlit region{.srcSubresource = layers,
+                               .srcOffsets = std::array<vk::Offset3D, 2>{vk::Offset3D{0, 0, 0}, vk::Offset3D{s32(sw), s32(sh), 1}},
+                               .dstSubresource = layers,
+                               .dstOffsets = std::array<vk::Offset3D, 2>{vk::Offset3D{0, 0, 0}, vk::Offset3D{s32(dw), s32(dh), 1}}};
+    cmdbuf.blitImage(src, vk::ImageLayout::eGeneral, dst, vk::ImageLayout::eGeneral, region, vk::Filter::eNearest);
+}
+
+vk::ImageAspectFlags DepthAspects(vk::Format format) {
+    return format == vk::Format::eD32SfloatS8Uint ? vk::ImageAspectFlagBits::eDepth | vk::ImageAspectFlagBits::eStencil : vk::ImageAspectFlagBits::eDepth;
+}
+
+constexpr vk::ImageUsageFlags DepthUsage =
+    vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst; ///< the AA's copies (EnsureDepthCopies)
+constexpr vk::ImageUsageFlags SmallMotionUsage =
+    vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst;
+
+FfxVkPortableImage Describe(vk::Image image, vk::Format format, u32 width, u32 height, vk::ImageUsageFlags usage, VkImageAspectFlags aspect,
+                            FfxVkPortableResourceState state) {
+    FfxVkPortableImage info{};
+    info.structSize = sizeof(info);
     info.image = image;
     info.format = static_cast<VkFormat>(format);
-    info.width = width;
-    info.height = height;
-    info.layout = VK_IMAGE_LAYOUT_GENERAL;
+    info.extent = {width, height};
+    info.mipCount = 1;
+    info.arrayLayers = 1;
     info.usage = static_cast<VkImageUsageFlags>(usage);
+    info.aspect = aspect;
+    info.state = state;
     return info;
+}
+
+void IssueLine(const char* what, u64 issues) {
+    std::string names;
+    for (u32 bit = 0; bit < 64; ++bit) {
+        if ((issues >> bit) & 1) {
+            names += names.empty() ? "" : ", ";
+            names += ffxVkPortableValidationIssueName(u64{1} << bit);
+        }
+    }
+    LOG_ERROR(Render_Vulkan, "vkb frame generation (FSR): {} rejected: {}", what, names);
 }
 
 } // namespace
 
-FsrFg::FsrFg(const Instance& instance_, Scheduler& scheduler_) : instance{instance_}, scheduler{scheduler_} {}
+FsrFg::FsrFg(const Instance& instance_, Scheduler& scheduler) : instance{instance_} {
+    (void)scheduler; // the presenter's frames are retired by the device idle before Destroy (the API keeps no per-frame imports)
+}
 
 FsrFg::~FsrFg() {
     Destroy();
@@ -71,76 +108,97 @@ bool FsrFg::MakeImage(Image& image, vk::Format format, u32 width, u32 height, vk
     return true;
 }
 
-bool FsrFg::Create(u32 width, u32 height, u32 new_render_width, u32 new_render_height) {
+bool FsrFg::Create(u32 width, u32 height, u32 new_render_width, u32 new_render_height, bool depth_inverted, vk::Format depth_format) {
     display_width = width, display_height = height;
     render_width = new_render_width, render_height = new_render_height;
-    if (!MakeImage(color, ColorFormat, width, height, ColorUsage) || !MakeImage(result, ColorFormat, width, height, ResultUsage) ||
-        !MakeImage(depth, DepthFormat, render_width, render_height, ColorUsage)) {
+    inverted = depth_inverted;
+    small_depth_format = depth_format;
+    if (!MakeImage(color, ColorFormat, width, height, SourceUsage) || !MakeImage(hudless_color, ColorFormat, width, height, SourceUsage) ||
+        !MakeImage(result, ColorFormat, width, height, ResultUsage)) {
         return false;
     }
-    const VkBufferCreateInfo buffer_info = static_cast<VkBufferCreateInfo>(vk::BufferCreateInfo{
-        .size = vk::DeviceSize{render_width} * render_height * 4, .usage = vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eTransferDst});
-    const VmaAllocationCreateInfo alloc_info{.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-    VkBuffer buffer{};
-    if (vmaCreateBuffer(instance.GetAllocator(), &buffer_info, &alloc_info, &buffer, &depth_buffer_allocation, nullptr) != VK_SUCCESS) {
+    // AMD: the render size may not exceed the display size. A window smaller than the render size (a 4K render in a 1080p window) gets depth and motion
+    // scaled to its size each frame (Shrink), the motion's pixel lengths through motionVectorScale
+    shrink = render_width > width || render_height > height;
+    if (shrink && (!MakeImage(small_depth, depth_format, std::min(render_width, width), std::min(render_height, height), DepthUsage) ||
+                   !MakeImage(small_motion, vk::Format::eR16G16Sfloat, std::min(render_width, width), std::min(render_height, height), SmallMotionUsage))) {
         return false;
     }
-    depth_buffer = vk::Buffer{buffer};
-    FfxVkFsr3_3_1_6FrameGenerationCreateInfo info{};
-    info.physicalDevice = instance.GetPhysicalDevice();
-    info.device = instance.GetDevice();
-    info.maxRenderWidth = render_width;
-    info.maxRenderHeight = render_height;
-    info.displayWidth = width;
-    info.displayHeight = height;
-    info.colorFormat = static_cast<VkFormat>(ColorFormat);
-    return ffxVkFsr3_3_1_6FrameGenerationContextCreate(&info, &context) == FFX_VK_FSR3_3_1_6_FRAMEGEN_OK;
+    FfxVkPortableDeviceInfo device_info{};
+    device_info.structSize = sizeof(device_info);
+    device_info.instance = instance.GetInstance();
+    device_info.physicalDevice = instance.GetPhysicalDevice();
+    device_info.device = instance.GetDevice();
+    device_info.getDeviceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr;
+    device_info.queue = instance.GetGraphicsQueue();
+    device_info.queueFamilyIndex = instance.GetGraphicsQueueFamilyIndex();
+    device_info.shaderFloat16Enabled = instance.IsShaderFloat16Supported() ? VK_TRUE : VK_FALSE;
+    device_info.subgroupSizeControlEnabled = VK_TRUE;
+    device_info.synchronization2Enabled = VK_TRUE;
+    device_info.shaderStorageImageWriteWithoutFormatEnabled = VK_TRUE; // as the AA's FSR 3.1 context (native_vkb_aa.cpp EnsureContext)
+    FfxVkPortableFrameGenerationCreateInfo info{};
+    info.structSize = sizeof(info);
+    info.flags = depth_inverted ? FFX_VK_PORTABLE_CONTEXT_DEPTH_INVERTED : 0u; // the game's depth: 0 near, finite far (FgCamera)
+    info.maxRenderSize = {std::min(render_width, width), std::min(render_height, height)};
+    info.displaySize = {width, height};
+    info.interpolationSourceFormat = static_cast<VkFormat>(ColorFormat);
+    info.outputFormat = static_cast<VkFormat>(ColorFormat);
+    if (const u64 issues = ffxVkPortableValidateFrameGenerationCreateInfo(&info); issues != 0) {
+        IssueLine("create info", issues);
+        return false;
+    }
+    if (const auto code = ffxVkPortableFrameGenerationContextCreate(&device_info, &info, &context); code != FFX_VK_PORTABLE_OK) {
+        LOG_ERROR(Render_Vulkan, "vkb frame generation (FSR): context creation failed ({})", int(code));
+        context = nullptr;
+        return false;
+    }
+    return true;
 }
 
 void FsrFg::Destroy() {
     if (context) {
-        ffxVkFsr3_3_1_6FrameGenerationContextDestroy(context);
+        ffxVkPortableFrameGenerationContextDestroy(context);
         context = nullptr;
     }
-    submitted.clear();
-    for (Image* image : {&color, &depth, &result}) {
+    for (Image* image : {&color, &hudless_color, &result, &small_depth, &small_motion}) {
         if (image->image) {
             vmaDestroyImage(instance.GetAllocator(), image->image, image->allocation);
             *image = {};
         }
     }
-    if (depth_buffer) {
-        vmaDestroyBuffer(instance.GetAllocator(), depth_buffer, depth_buffer_allocation);
-        depth_buffer = nullptr;
-    }
     display_width = 0;
 }
 
-bool FsrFg::Record(vk::CommandBuffer cmdbuf, vk::Image frame, vk::Image output, u32 width, u32 height, const Core::Vkb::Aa::FgInputs& inputs, float frame_ms) {
+bool FsrFg::Record(vk::CommandBuffer cmdbuf, vk::Image frame, vk::Image hudless, vk::Image output, u32 width, u32 height, const Core::Vkb::Aa::FgInputs& inputs,
+                   float frame_ms) {
     if (inputs.depth_format != vk::Format::eD32Sfloat && inputs.depth_format != vk::Format::eD32SfloatS8Uint) {
         LOG_ERROR(Render_Vulkan, "vkb frame generation (FSR): needs 32-bit depth, the game has {}", vk::to_string(inputs.depth_format));
         return false;
     }
+    const Core::Vkb::FgCamera::Frame* cam = inputs.camera.get();
+    const bool depth_inverted = cam != nullptr && cam->depth_inverted;
     bool reset = inputs.reset;
-    if (display_width != width || display_height != height || render_width != inputs.width || render_height != inputs.height) {
+    if (display_width != width || display_height != height || render_width != inputs.width || render_height != inputs.height ||
+        (cam != nullptr && depth_inverted != inverted) || small_depth_format != inputs.depth_format) {
         {
             // the old images may still be in use by submitted work: every queue waits at the queue lock (as DlssGlue's IdleDevice)
             std::scoped_lock queue_lock{Scheduler::submit_mutex};
             (void)instance.GetDevice().waitIdle();
         }
         Destroy();
-        if (!Create(width, height, inputs.width, inputs.height)) {
+        if (!Create(width, height, inputs.width, inputs.height, depth_inverted, inputs.depth_format)) {
             LOG_ERROR(Render_Vulkan, "vkb frame generation (FSR): could not be created ({}x{}, from {}x{})", width, height, inputs.width, inputs.height);
             Destroy();
             return false;
         }
-        LOG_INFO(Render_Vulkan, "vkb frame generation (FSR): {}x{}, from {}x{} depth and motion", width, height, inputs.width, inputs.height);
+        LOG_INFO(Render_Vulkan, "vkb frame generation (FSR, portable API): {}x{}, from {}x{} depth and motion{}, {} depth", width, height, inputs.width,
+                 inputs.height, shrink ? " (scaled to the window: the render size is larger)" : "", depth_inverted ? "inverted" : "standard");
         reset = true;
     }
-    // imported images stay alive until the GPU is past the frame that used them
-    while (!submitted.empty() && scheduler.IsFree(submitted.front().tick)) {
-        ffxVkFsr3_3_1_6FrameGenerationContextRetireFrame(context, submitted.front().frame_id);
-        submitted.pop_front();
+    const bool with_hudless = static_cast<bool>(hudless);
+    if (with_hudless != had_hudless) {
+        reset = true; // optical flow compares this frame's interpolation source with the last one: never across a change of source
+        had_hudless = with_hudless;
     }
 
     const auto all = vk::PipelineStageFlagBits2::eAllCommands;
@@ -150,73 +208,120 @@ bool FsrFg::Record(vk::CommandBuffer cmdbuf, vk::Image frame, vk::Image output, 
                                        .oldLayout = vk::ImageLayout::eUndefined, .newLayout = vk::ImageLayout::eGeneral, .image = image,
                                        .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
     };
-    const std::array barriers{to_general(color.image), to_general(depth.image), to_general(result.image)};
+    const std::array barriers{to_general(color.image), to_general(hudless_color.image), to_general(result.image)};
     cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = u32(barriers.size()), .pImageMemoryBarriers = barriers.data()});
     Blit(cmdbuf, frame, color.image, width, height);
-    // a depth image can't be copied to a color image directly; a buffer between them can
-    const vk::BufferImageCopy depth_from{.imageSubresource = {vk::ImageAspectFlagBits::eDepth, 0, 0, 1}, .imageExtent = {inputs.width, inputs.height, 1}};
-    cmdbuf.copyImageToBuffer(inputs.depth, vk::ImageLayout::eGeneral, depth_buffer, depth_from);
-    FullBarrier(cmdbuf);
-    const vk::BufferImageCopy depth_to{.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1}, .imageExtent = {inputs.width, inputs.height, 1}};
-    cmdbuf.copyBufferToImage(depth_buffer, depth.image, vk::ImageLayout::eGeneral, depth_to);
+    if (with_hudless) {
+        Blit(cmdbuf, hudless, hudless_color.image, width, height);
+    }
+    // the depth and motion FSR reads: the AA's own at the render size, or (a window smaller than it) scaled to the window
+    const u32 fsr_w = shrink ? std::min(inputs.width, width) : inputs.width, fsr_h = shrink ? std::min(inputs.height, height) : inputs.height;
+    vk::Image fsr_depth = inputs.depth, fsr_motion = inputs.motion;
+    vk::ImageUsageFlags motion_usage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled;
+    if (shrink) {
+        const auto aspects = DepthAspects(inputs.depth_format);
+        const std::array small{
+            vk::ImageMemoryBarrier2{.srcStageMask = all, .srcAccessMask = vk::AccessFlagBits2::eMemoryRead, .dstStageMask = all,
+                                    .dstAccessMask = vk::AccessFlagBits2::eTransferWrite, .oldLayout = vk::ImageLayout::eUndefined,
+                                    .newLayout = vk::ImageLayout::eGeneral, .image = small_depth.image, .subresourceRange = {aspects, 0, 1, 0, 1}},
+            to_general(small_motion.image)};
+        cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = u32(small.size()), .pImageMemoryBarriers = small.data()});
+        Shrink(cmdbuf, inputs.depth, inputs.width, inputs.height, small_depth.image, fsr_w, fsr_h, vk::ImageAspectFlagBits::eDepth);
+        Shrink(cmdbuf, inputs.motion, inputs.width, inputs.height, small_motion.image, fsr_w, fsr_h, vk::ImageAspectFlagBits::eColor);
+        fsr_depth = small_depth.image, fsr_motion = small_motion.image;
+        motion_usage = SmallMotionUsage;
+    }
+    const float scale_x = static_cast<float>(fsr_w) / static_cast<float>(inputs.width), scale_y = static_cast<float>(fsr_h) / static_cast<float>(inputs.height);
     FullBarrier(cmdbuf);
 
     // the backend has no HDR output (Presenter::IsHDRSupported): sRGB
-    const auto transfer = FFX_VK_FSR3_3_1_6_FRAMEGEN_TRANSFER_SRGB;
-    const auto color_info = Describe(color.image, ColorFormat, width, height, ColorUsage);
+    const auto transfer = FFX_VK_PORTABLE_TRANSFER_FUNCTION_SRGB;
+    const auto read = FFX_VK_PORTABLE_RESOURCE_STATE_GENERIC_READ; // General (the FidelityFX Vulkan backend's layout for it)
+    const auto color_info = Describe(color.image, ColorFormat, width, height, SourceUsage, VK_IMAGE_ASPECT_COLOR_BIT, read);
+    const auto hudless_info = Describe(hudless_color.image, ColorFormat, width, height, SourceUsage, VK_IMAGE_ASPECT_COLOR_BIT, read);
+    const float cam_near = cam ? cam->camera.near_plane : StandInNear, cam_far = cam ? cam->camera.far_plane : StandInFar,
+                cam_fov = cam ? cam->camera.fov : StandInFov;
     const u64 id = ++frame_id;
 
-    FfxVkFsr3_3_1_6FrameGenerationPrepareInfo prepare{};
+    FfxVkPortableFrameGenerationPrepareInfo prepare{};
+    prepare.structSize = sizeof(prepare);
     prepare.commandBuffer = cmdbuf;
-    prepare.color = color_info;
-    prepare.depth = Describe(depth.image, DepthFormat, inputs.width, inputs.height, ColorUsage);
-    prepare.motionVectors = Describe(inputs.motion, vk::Format::eR16G16Sfloat, inputs.width, inputs.height,
-                                     vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled);
-    prepare.renderWidth = inputs.width;
-    prepare.renderHeight = inputs.height;
-    prepare.jitterOffsetX = inputs.jitter_x;
-    prepare.jitterOffsetY = inputs.jitter_y;
-    prepare.motionVectorScaleX = 1.0f;
-    prepare.motionVectorScaleY = 1.0f;
+    // the AA's copies of the game's depth (its own format, read directly) and of its motion in render pixels, previous - current (FSR's convention)
+    prepare.depth = Describe(fsr_depth, inputs.depth_format, fsr_w, fsr_h, DepthUsage, VK_IMAGE_ASPECT_DEPTH_BIT, read);
+    prepare.motionVectors = Describe(fsr_motion, vk::Format::eR16G16Sfloat, fsr_w, fsr_h, motion_usage, VK_IMAGE_ASPECT_COLOR_BIT, read);
+    prepare.renderSize = {fsr_w, fsr_h};
+    prepare.jitterOffset = {inputs.jitter_x * scale_x, inputs.jitter_y * scale_y}; // render pixels -> the pixels FSR reads
+    prepare.motionVectorScale = {scale_x, scale_y};                                // the same for the motion's lengths
     prepare.frameTimeMilliseconds = frame_ms;
+    prepare.cameraNear = cam_near;
+    prepare.cameraFar = cam_far;
+    prepare.cameraVerticalFovRadians = cam_fov;
+    prepare.viewSpaceToMeters = 1.0f;
     prepare.minLuminance = 0.0f;
     prepare.maxLuminance = 1.0f;
     prepare.transferFunction = transfer;
-    prepare.cameraNear = CameraNear;
-    prepare.cameraFar = CameraFar;
-    prepare.viewSpaceToMeters = 1.0f;
-    prepare.cameraVerticalFovRadians = CameraFov;
-    prepare.cameraUp[1] = 1.0f;
-    prepare.cameraRight[0] = 1.0f;
-    prepare.cameraForward[2] = -1.0f;
-    prepare.frameId = id;
+    if (cam != nullptr) {
+        // world position and unit axes of the game's camera (row-vector world matrix: right, up, back rows; forward = -back)
+        const auto& c = cam->camera;
+        prepare.cameraPosition = {c.position[0], c.position[1], c.position[2]};
+        prepare.cameraUp = {c.up[0], c.up[1], c.up[2]};
+        prepare.cameraRight = {c.right[0], c.right[1], c.right[2]};
+        prepare.cameraForward = {c.forward[0], c.forward[1], c.forward[2]};
+    } else {
+        prepare.cameraUp = {0.0f, 1.0f, 0.0f};
+        prepare.cameraRight = {1.0f, 0.0f, 0.0f};
+        prepare.cameraForward = {0.0f, 0.0f, -1.0f};
+    }
     prepare.reset = reset ? VK_TRUE : VK_FALSE;
-    if (const auto code = ffxVkFsr3_3_1_6FrameGenerationContextRecordPrepare(context, &prepare); code != FFX_VK_FSR3_3_1_6_FRAMEGEN_OK) {
+    prepare.frameId = id;
+    FfxVkPortableFrameGenerationCreateInfo create{};
+    create.structSize = sizeof(create);
+    create.flags = inverted ? FFX_VK_PORTABLE_CONTEXT_DEPTH_INVERTED : 0u;
+    create.maxRenderSize = {std::min(render_width, display_width), std::min(render_height, display_height)};
+    create.displaySize = {display_width, display_height};
+    create.interpolationSourceFormat = static_cast<VkFormat>(ColorFormat);
+    create.outputFormat = static_cast<VkFormat>(ColorFormat);
+    if (const u64 issues = ffxVkPortableValidateFrameGenerationPrepareInfo(&create, &prepare); issues != 0) {
+        IssueLine("prepare", issues);
+        return false;
+    }
+    // optical flow watches the image that is interpolated: the frame before its interface when there is one (the API's rule)
+    const FfxVkPortableImage* source = with_hudless ? &hudless_info : &color_info;
+    if (const auto code = ffxVkPortableFrameGenerationContextPrepare(context, &prepare, source); code != FFX_VK_PORTABLE_OK) {
         LOG_ERROR(Render_Vulkan, "vkb frame generation (FSR): prepare failed ({})", int(code));
         return false;
     }
 
-    FfxVkFsr3_3_1_6FrameGenerationDispatchInfo dispatch{};
+    FfxVkPortableFrameGenerationDispatchInfo dispatch{};
+    dispatch.structSize = sizeof(dispatch);
     dispatch.commandBuffer = cmdbuf;
-    dispatch.color = color_info;
-    dispatch.output = Describe(result.image, ColorFormat, width, height, ResultUsage);
-    dispatch.displayWidth = width;
-    dispatch.displayHeight = height;
+    dispatch.currentColor = color_info;
+    dispatch.hudlessColor.structSize = sizeof(dispatch.hudlessColor); // optional images: a null image with its size set (the API's validation)
+    dispatch.distortionField.structSize = sizeof(dispatch.distortionField);
+    if (with_hudless) {
+        dispatch.hudlessColor = hudless_info; // the interface is taken from currentColor and not interpolated
+    }
+    dispatch.output = Describe(result.image, ColorFormat, width, height, ResultUsage, VK_IMAGE_ASPECT_COLOR_BIT, FFX_VK_PORTABLE_RESOURCE_STATE_UNORDERED_ACCESS);
+    dispatch.displaySize = {width, height};
+    dispatch.interpolationRect = {0, 0, width, height}; // the whole frame (the portable API takes no empty rectangle)
     dispatch.frameTimeMilliseconds = frame_ms;
-    dispatch.cameraNear = CameraNear;
-    dispatch.cameraFar = CameraFar;
+    dispatch.cameraNear = cam_near;
+    dispatch.cameraFar = cam_far;
+    dispatch.cameraVerticalFovRadians = cam_fov;
     dispatch.viewSpaceToMeters = 1.0f;
-    dispatch.cameraVerticalFovRadians = CameraFov;
     dispatch.minLuminance = 0.0f;
     dispatch.maxLuminance = 1.0f;
     dispatch.transferFunction = transfer;
-    dispatch.frameId = id;
     dispatch.reset = reset ? VK_TRUE : VK_FALSE;
-    if (const auto code = ffxVkFsr3_3_1_6FrameGenerationContextRecordDispatch(context, &dispatch); code != FFX_VK_FSR3_3_1_6_FRAMEGEN_OK) {
+    dispatch.frameId = id;
+    if (const u64 issues = ffxVkPortableValidateFrameGenerationDispatchInfo(&create, &dispatch); issues != 0) {
+        IssueLine("dispatch", issues);
+        return false;
+    }
+    if (const auto code = ffxVkPortableFrameGenerationContextRecordDispatch(context, &dispatch); code != FFX_VK_PORTABLE_OK) {
         LOG_ERROR(Render_Vulkan, "vkb frame generation (FSR): dispatch failed ({})", int(code));
         return false;
     }
-    submitted.push_back({id, scheduler.CurrentTick()});
     FullBarrier(cmdbuf);
     Blit(cmdbuf, result.image, output, width, height);
     return true;

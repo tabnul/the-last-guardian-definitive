@@ -2,12 +2,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
-#include <deque>
 #include "common/types.h"
 #include "native/native_vkb_aa.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_common.h"
 
-struct FfxVkFsr3_3_1_6FrameGenerationContext;
+struct FfxVkPortableFrameGenerationContext;
 struct VmaAllocation_T;
 
 namespace VkbVulkan {
@@ -15,39 +14,41 @@ namespace VkbVulkan {
 class Instance;
 class Scheduler;
 
-/// F2 (TLG_VKB_FG=fsr): AMD FSR 3 frame generation for the engine-to-Vulkan backend, through UniversalScalers-Vulkan by @FireBurn. The same steps
-/// as the normal renderer's FsrFrameGen (vk_fsr_frame_gen.cpp): FSR takes only 16-bit color and float depth, so the frame and the depth pass
-/// through copies owned here. Camera values: the normal renderer's own fallbacks (near 0.1, vertical field of view 1.0), as the backend reads no camera.
+/// F2 (TLG_VKB_FG=fsr, or the menu's FSR frame generation): AMD FSR 3 frame generation (analytical frame interpolation + optical flow) through the
+/// portable Vulkan API of UniversalScalers-Vulkan by @FireBurn (ffx_vk_portable.h), the way AMD's FidelityFX docs ask for it (FSR-FG step, 2026-12-08):
+/// the game's camera (near, far, vertical field of view, world position and axes: "required" for PrepareV2), the frame before its interface
+/// (hudlessColor, so the interface is not interpolated), render-size depth and motion as the game drew them (depth read directly, no copies), and a
+/// reset on camera cuts. The presenter owns presentation and pacing (AMD's "own presentation" path: no proxy swap chain).
 class FsrFg {
 public:
     FsrFg(const Instance& instance, Scheduler& scheduler);
     ~FsrFg(); ///< the GPU must be done with its work (device idle)
 
-    /// Records the image between the last frame and this one into `output` on `cmdbuf` (the scheduler's, its tick retires the frame). Both stay in General.
-    bool Record(vk::CommandBuffer cmdbuf, vk::Image frame, vk::Image output, u32 width, u32 height, const Core::Vkb::Aa::FgInputs& inputs, float frame_ms);
+    /// Records the image between the last frame and this one into `output` on `cmdbuf`. `frame`: the shown frame (with its interface), `hudless`: the same
+    /// frame before its interface at the display size (null: none this frame). All stay in General.
+    bool Record(vk::CommandBuffer cmdbuf, vk::Image frame, vk::Image hudless, vk::Image output, u32 width, u32 height, const Core::Vkb::Aa::FgInputs& inputs,
+                float frame_ms);
 
 private:
     struct Image {
         vk::Image image{};
         VmaAllocation_T* allocation{};
     };
-    bool Create(u32 width, u32 height, u32 render_width, u32 render_height);
+    bool Create(u32 width, u32 height, u32 render_width, u32 render_height, bool depth_inverted, vk::Format depth_format);
     void Destroy();
     bool MakeImage(Image& image, vk::Format format, u32 width, u32 height, vk::ImageUsageFlags usage);
 
     const Instance& instance;
-    Scheduler& scheduler;
-    FfxVkFsr3_3_1_6FrameGenerationContext* context{};
-    Image color{}, depth{}, result{};
-    vk::Buffer depth_buffer{};
-    VmaAllocation_T* depth_buffer_allocation{};
+    FfxVkPortableFrameGenerationContext* context{};
+    Image color{}, hudless_color{}, result{};
+    /// A window smaller than the render size (AMD's rule: render size <= display size): depth and motion go to FSR at the window size
+    Image small_depth{}, small_motion{};
+    vk::Format small_depth_format{};
+    bool shrink{};
     u32 display_width{}, display_height{}, render_width{}, render_height{};
+    bool inverted{};
+    bool had_hudless{};
     u64 frame_id{};
-    struct Submitted {
-        u64 frame_id;
-        u64 tick;
-    };
-    std::deque<Submitted> submitted;
 };
 
 } // namespace VkbVulkan
