@@ -260,6 +260,57 @@ ApplicationWindow {
         title: "The game folder (CUSA03627, with eboot.bin)"
         onAccepted: { launcher.setGameFolder(selectedFolder); gameDirText.text = launcher.value("game_dir") }
     }
+    FolderDialog {
+        id: updateDialog
+        title: "The update 01.03 folder (with trico_bootp.psarc)"
+        onAccepted: launcher.chooseUpdateFolder(selectedFolder)
+    }
+    Connections {   // after a merge from the update folder, the game folder is the base folder: show its path
+        target: launcher
+        function onValuesChanged() { gameDirText.text = launcher.value("game_dir") }
+    }
+
+    // asked before anything moves: the merge changes the player's folders
+    Popup {
+        id: mergeConfirm
+        readonly property var offer: launcher.mergeOffer
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: 520
+        padding: 24
+        background: Rectangle { radius: 12; color: theme.panel; border.color: theme.line }
+        Overlay.modal: Rectangle { color: "#99000000" }
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 14
+            Text { text: "Merge update 01.03 into the game?"; color: theme.text; font.pixelSize: 17; font.weight: Font.Medium }
+            Text {
+                Layout.fillWidth: true; wrapMode: Text.Wrap; color: theme.dim; font.pixelSize: 12; lineHeight: 1.2
+                text: !mergeConfirm.offer.found ? "" :
+                      "The update's " + mergeConfirm.offer.files + " files (" + mergeConfirm.offer.size + ") "
+                      + (mergeConfirm.offer.sameDrive ? "move" : "are copied") + " from\n" + mergeConfirm.offer.update
+                      + "\ninto\n" + mergeConfirm.offer.base + "\n\n"
+                      + "The game files they replace (the old eboot.bin and system files) are kept in\n" + mergeConfirm.offer.backup
+                      + "\n\nThe emptied update folder is removed. The game folder is then a merged dump, as the port needs."
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 6
+                spacing: 10
+                Item { Layout.fillWidth: true }
+                Ghost { text: "Cancel"; onClicked: mergeConfirm.close() }
+                Button {
+                    id: mergeGo
+                    text: "Merge"
+                    implicitHeight: 32; implicitWidth: 96
+                    contentItem: Text { text: mergeGo.text; color: theme.bg; font.pixelSize: 12; font.weight: Font.Medium
+                                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                    background: Rectangle { radius: 8; color: mergeGo.hovered ? Qt.lighter(theme.accent, 1.07) : theme.accent }
+                    onClicked: { mergeConfirm.close(); launcher.mergeUpdate() }
+                }
+            }
+        }
+    }
 
     // ---------- the window ----------
 
@@ -629,6 +680,39 @@ ApplicationWindow {
                             visible: launcher.problems.length > 3
                             text: "+ " + (launcher.problems.length - 3) + " more"
                             color: theme.faint; font.pixelSize: 11
+                        }
+                        // the update in its own folder: merge it into the game (game_merge.py), or point at the missing half
+                        ColumnLayout {
+                            readonly property var offer: launcher.mergeOffer
+                            visible: offer.found !== undefined
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text {
+                                visible: parent.offer.found === true
+                                Layout.fillWidth: true; wrapMode: Text.Wrap
+                                color: theme.dim; font.pixelSize: 11
+                                text: !parent.offer.found ? "" :
+                                      "Update found: " + parent.offer.update + " (" + parent.offer.files + " files, " + parent.offer.size + "). "
+                                      + (!parent.offer.enough ? "There is not enough free space on the game drive to copy it."
+                                         : parent.offer.sameDrive ? "Merging moves it into the game folder: it takes a moment."
+                                         : "It is on another drive: merging copies it into the game folder.")
+                            }
+                            Ghost {
+                                visible: parent.offer.found === true && parent.offer.enough === true
+                                text: "Merge the update"
+                                enabled: !launcher.busy
+                                onClicked: mergeConfirm.open()
+                            }
+                            Ghost {
+                                visible: parent.offer.found === false && parent.offer.need === "update"
+                                text: "Choose the update folder…"
+                                onClicked: updateDialog.open()
+                            }
+                            Ghost {
+                                visible: parent.offer.found === false && parent.offer.need === "base"
+                                text: "Choose the game folder…"
+                                onClicked: folderDialog.open()
+                            }
                         }
                     }
                 }

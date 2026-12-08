@@ -36,7 +36,7 @@ You need:
 
 Steps:
 1. Start GoldHEN, then Itemzflow.
-2. Dump the game (CUSA03627 or CUSA03745): the base game and the update into one folder, the update on top. A "merged" dump does this for you.
+2. Dump the game (CUSA03627 or CUSA03745): the base game and the update into one folder, the update on top. A "merged" dump does this for you. If you have them as two folders (for example `CUSA03627` and `CUSA03627-patch`), the beta launcher can merge them: choose either folder and click **Merge the update**.
 3. Copy the folder to the PC, from the USB drive or over FTP (for example FileZilla).
 4. Check the folder against the table under *Required game files*.
 5. Start the launcher and pick that folder.

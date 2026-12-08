@@ -15,6 +15,7 @@ from backend_paths import PORT  # noqa: E402,F401  (puts the port's launcher/ an
 import tlg_run  # noqa: E402
 import game_image  # noqa: E402
 import game_check  # noqa: E402
+import game_merge  # noqa: E402
 import gameart  # noqa: E402
 import logtail  # noqa: E402
 import savemanager  # noqa: E402
@@ -56,6 +57,7 @@ class Launcher(QObject):
         self._gpus = None
         self._art = {}            # art.json of the pictures read from the player's game (gameart.py)
         self._problems = []       # game_check.Problem list of the current game folder
+        self._merge_offer = {}    # base + update found in two folders: what merging them would do (game_merge.py)
         self._art_lock = threading.Lock()
         self.refresh_status()
         self.load_art()
@@ -171,11 +173,74 @@ class Launcher(QObject):
         if game_dir != self.settings.get("game_dir", ""):
             return                      # the folder changed meanwhile: its own check reports
         self._problems = [p for p in found if p.key != "no_folder"]     # no folder: the status line says it
+        self._merge_offer = self._find_merge(game_dir, {p.key for p in found})
         self.problemsChanged.emit()
         if not tlg_run.PROBE.is_file() or not game_dir or self._busy:
             return                      # those keep their own status line ("not built", "choose…", "Playing")
         errors = [p for p in found if p.level == "error"]
         self._set_status("The game folder needs a fix" if errors else "Ready")
+
+    # ---------------------------------------------------------------- update in its own folder: merging it (game_merge.py)
+    @staticmethod
+    def _offer(p):
+        return {"found": True, "base": str(p.base), "update": str(p.update), "files": p.files,
+                "size": f"{p.size / 2**30:.1f} GB" if p.size >= 2**30 else f"{p.size / 2**20:.0f} MB",
+                "sameDrive": p.same_drive, "enough": p.enough, "backup": str(p.backup)}
+
+    def _find_merge(self, game_dir, keys):
+        """The merge the window offers for this folder: base + update found next to each other, or what to pick by hand."""
+        if not keys & {"no_update", "update_only"}:
+            return {}
+        try:
+            pair = game_merge.find_pair(game_dir)
+            if pair:
+                return self._offer(game_merge.plan(*pair))
+        except OSError:
+            pass
+        return {"found": False, "need": "base" if "update_only" in keys else "update"}
+
+    def _get_merge_offer(self):
+        return dict(self._merge_offer)
+
+    mergeOffer = Property("QVariantMap", _get_merge_offer, notify=problemsChanged)
+
+    @Slot(QUrl)
+    def chooseUpdateFolder(self, url):
+        """The player points at the update folder by hand (it was not next to the game)."""
+        base, update = self.settings.get("game_dir", ""), url.toLocalFile()
+        reason = game_merge.check_update_folder(base, update)
+        if reason:
+            self._set_status(reason); return
+        try:
+            self._merge_offer = self._offer(game_merge.plan(base, update))
+        except OSError as error:
+            self._set_status(f"Cannot read the update folder: {error}"); return
+        self.problemsChanged.emit()
+
+    @Slot()
+    def mergeUpdate(self):
+        offer = self._merge_offer
+        if self._busy or not offer.get("found"):
+            return
+        self._set_busy(True)
+        threading.Thread(target=self._merge, args=(offer["base"], offer["update"]), daemon=True).start()
+
+    def _merge(self, base, update):
+        try:
+            game_merge.merge(base, update, lambda done, total, name: self._set_status(f"Merging the update… {done} of {total}"))
+            self._set_busy(False)
+            self._merge_offer = {}
+            if self.settings.get("game_dir") != base:
+                self.setValue("game_dir", base)        # the update folder was chosen: the merged game is the base folder now
+            else:
+                self.refresh_status()
+            self.valuesChanged.emit()
+        except OSError as error:
+            self._set_busy(False)
+            self._set_status(f"Merge stopped: {error}. Run it again to carry on.")
+        except RuntimeError as error:
+            if "deleted" not in str(error):
+                raise
 
     def _get_problems(self):
         return [{"level": p.level, "title": p.title, "fix": p.fix} for p in self._problems]
