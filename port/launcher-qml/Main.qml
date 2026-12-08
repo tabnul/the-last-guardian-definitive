@@ -544,6 +544,12 @@ ApplicationWindow {
                                 label: "Frame generation"
                                 Seg { width: parent.width; key: "frame_generation"; enabled: launcher.revision >= 0 && String(launcher.value("frame_rate")) !== "30" }
                             }
+                            // NVIDIA Reflex: the game waits so it does not run ahead of the GPU (less input delay); Auto = on with DLSS frame generation.
+                            // The Vulkan renderer only
+                            SettingRow {
+                                label: "NVIDIA Reflex"
+                                Seg { width: parent.width; key: "reflex"; enabled: launcher.revision >= 0 && String(launcher.value("renderer")) === "vulkan" }
+                            }
                             SettingRow { label: "Language"; Pick { width: parent.width; key: "game_language" } }
 
                             Item {

@@ -40,6 +40,8 @@ RENDERERS = [("default", "Classic"), ("vulkan", "Vulkan")]
 # Frame generation (tlg.ini frame_generation: 0 off, 1 DLSS, 2 FSR, as the in-game menu): one made-up image between two game frames. DLSS first (owner
 # 2026-12-08: NVIDIA first, AMD FSR in a later step); FSR is listed only when the in-game menu already chose it
 FRAME_GENERATION = [("0", "Off"), ("1", "DLSS")]
+# NVIDIA Reflex (settings.json reflex -> TLG_REFLEX, Vulkan renderer only): Auto = on while DLSS frame generation runs
+REFLEX = [("auto", "Auto"), ("on", "On"), ("boost", "Boost"), ("off", "Off")]
 # keys kept in tlg.ini (the game's own file, also changed by the in-game menu); everything else is in settings.json
 INI_KEYS = ("aa", "upscaler", "preset", "frame_generation")
 
@@ -361,8 +363,8 @@ class Launcher(QObject):
             self.refresh_status(); self.valuesChanged.emit(); self.load_art()
         if key == "game_language":
             self.artChanged.emit()          # Japanese shows the Japanese title
-        if key in ("resolution", "frame_rate"):
-            self._bump()                    # the upscaling row's render sizes follow the output size; frame generation is off at 30 FPS
+        if key in ("resolution", "frame_rate", "renderer"):
+            self._bump()                    # the upscaling row's render sizes follow the output size; frame generation is off at 30 FPS; Reflex is Vulkan only
 
     @Slot(str, result="QVariantList")
     def options(self, key):
@@ -372,6 +374,7 @@ class Launcher(QObject):
         if key == "aa":
             return [list(x) for x in AA_PLAIN]
         if key == "upscaler": return [list(x) for x in UPSCALERS]
+        if key == "reflex": return [list(x) for x in REFLEX]
         if key == "frame_generation":
             rows = [list(x) for x in FRAME_GENERATION]
             if self.value("frame_generation") == "2":

@@ -292,6 +292,7 @@ def their_renderer_flag(name):
 
 DEFAULT_SETTINGS = {
     'renderer': 'default',         # RENDERERS: the default renderer or the engine-to-Vulkan backend (experimental)
+    'reflex': 'auto',              # NVIDIA Reflex under the backend (TLG_REFLEX): auto (on with DLSS frame generation) | on | boost | off
     # Source tree: the merged game view and the console modules of ~/decomp. Package: the player
     # picks the game folder; libSceNgs2.sprx goes in system_lib/ next to the executable.
     'game_dir': '' if FROZEN else str(REPO_DIR / 'game' / 'CUSA03627'),
@@ -1059,6 +1060,13 @@ def backend_aa_env(settings, ini):
     return env
 
 
+def reflex_env(settings):
+    """The launcher's Reflex row for the engine-to-Vulkan backend (gpu/native/vkb_core/vkb_reflex.h, TLG_REFLEX): auto sets nothing (the
+    backend runs Reflex while DLSS frame generation runs), on = 1, boost, off = 0 (not even asked for at device creation)."""
+    value = {'on': '1', 'boost': 'boost', 'off': '0'}.get(str(settings.get('reflex', 'auto')))
+    return {'TLG_REFLEX': value} if value else {}
+
+
 def build_env(settings, extra=None):
     env = dict(os.environ)
     for key, value in DEFAULT_ENV.items():
@@ -1187,6 +1195,8 @@ def build_env(settings, extra=None):
                 env.pop(key, None)
         # the Video page's anti-aliasing / frame generation (TLG_VKB_AA / TLG_VKB_FG set outside win)
         for key, value in backend_aa_env(settings, read_ini(user_dir() / 'tlg.ini')).items():
+            env.setdefault(key, value)
+        for key, value in reflex_env(settings).items():   # the Reflex row (TLG_REFLEX set outside wins)
             env.setdefault(key, value)
     if extra:
         env.update(extra)
