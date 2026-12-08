@@ -404,6 +404,15 @@ std::array<VmaAllocation, FgSlots> depth_copy_allocs{};
 std::array<vk::ImageView, FgSlots> depth_copy_views{};
 vk::Format depth_copy_format{};
 u32 depth_copy_w = 0, depth_copy_h = 0;
+// F2b G3: the finished frame before its interface: the game's final quad target (RenderScene S25, PS f5fe28e2) copied right after the quad, before the
+// interface draws over it (S26-S28); one copy per slot. Recording thread only (hudless_due: the newest slot waits for its quad).
+std::array<VkImage, FgSlots> hudless_copies{};
+std::array<VmaAllocation, FgSlots> hudless_allocs{};
+std::array<vk::ImageView, FgSlots> hudless_views{};
+vk::Format hudless_format{};
+u32 hudless_w = 0, hudless_h = 0;
+bool hudless_due = false;
+std::atomic<u64> c_hudless_copies{0}, c_hudless_failed{0}, c_hudless_used{0}, c_hudless_other_buffer{0}, c_hudless_not_made{0};
 vk::DescriptorSetLayout motion_set_layout{};
 vk::PipelineLayout motion_layout{};
 vk::Pipeline motion_pipeline{};
@@ -500,7 +509,63 @@ void DestroyDepthCopies() {
             vmaDestroyImage(instance->GetAllocator(), depth_copies[i], depth_copy_allocs[i]);
             depth_copies[i] = VK_NULL_HANDLE;
         }
+        if (hudless_copies[i] != VK_NULL_HANDLE) {
+            instance->GetDevice().destroyImageView(hudless_views[i]);
+            vmaDestroyImage(instance->GetAllocator(), hudless_copies[i], hudless_allocs[i]);
+            hudless_copies[i] = VK_NULL_HANDLE;
+        }
     }
+    hudless_w = hudless_h = 0;
+    hudless_due = false;
+}
+
+/// F2b G3: our copies of the final quad's target (its size and format; mutable so the presenter can read an 8-bit one through its sRGB twin)
+bool EnsureHudless(u32 w, u32 h, vk::Format format) {
+    if (hudless_copies[0] != VK_NULL_HANDLE && hudless_format == format && hudless_w == w && hudless_h == h) {
+        return true;
+    }
+    if (hudless_copies[0] != VK_NULL_HANDLE) {
+        IdleDevice(instance->GetDevice()); // the presenter may still read the old copies
+        {
+            std::scoped_lock fg_lock{fg_mutex};
+            for (FgSlot& slot : fg_slots) {
+                slot.inputs.hudless = vk::Image{}, slot.inputs.hudless_view = vk::ImageView{};
+            }
+        }
+        for (u32 i = 0; i < FgSlots; ++i) {
+            instance->GetDevice().destroyImageView(hudless_views[i]);
+            vmaDestroyImage(instance->GetAllocator(), hudless_copies[i], hudless_allocs[i]);
+            hudless_copies[i] = VK_NULL_HANDLE;
+        }
+    }
+    const VkImageCreateInfo ci{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                               .flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
+                               .imageType = VK_IMAGE_TYPE_2D,
+                               .format = static_cast<VkFormat>(format),
+                               .extent = {w, h, 1},
+                               .mipLevels = 1,
+                               .arrayLayers = 1,
+                               .samples = VK_SAMPLE_COUNT_1_BIT,
+                               .tiling = VK_IMAGE_TILING_OPTIMAL,
+                               .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                               .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                               .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+    const VmaAllocationCreateInfo alloc{.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    for (u32 i = 0; i < FgSlots; ++i) {
+        if (vmaCreateImage(instance->GetAllocator(), &ci, &alloc, &hudless_copies[i], &hudless_allocs[i], nullptr) != VK_SUCCESS) {
+            hudless_copies[i] = VK_NULL_HANDLE;
+            for (u32 k = 0; k < i; ++k) {
+                instance->GetDevice().destroyImageView(hudless_views[k]);
+                vmaDestroyImage(instance->GetAllocator(), hudless_copies[k], hudless_allocs[k]);
+                hudless_copies[k] = VK_NULL_HANDLE;
+            }
+            return false;
+        }
+        hudless_views[i] = instance->GetDevice().createImageView({.image = vk::Image{hudless_copies[i]}, .viewType = vk::ImageViewType::e2D, .format = format,
+                                                                  .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}}).value;
+    }
+    hudless_format = format, hudless_w = w, hudless_h = h;
+    return true;
 }
 
 /// F2: our depth images at the render size and the game's depth format (destroyed only after a device-wide wait)
@@ -1428,6 +1493,7 @@ bool Record(vk::CommandBuffer cmd, const Input& frame, const Input& m, const Inp
                                              .camera = std::move(fg_camera)},
                                   .value = Core::Vkb::Stream::RecordingValue(),
                                   .serial = ++fg_serial};
+            hudless_due = Core::Vkb::DlssGlue::FgWanted(); // F2b G3: the frame's final quad adds its image before the interface (NoteFinalQuad)
         }
     }
     if (Chosen() == Kind::Fsr4) {
@@ -1663,6 +1729,46 @@ void NoteFg(bool made, bool presented, bool failed) {
     (void)failed;
 }
 
+void NoteFgHudless(bool used, bool other_buffer) {
+    (used ? c_hudless_used : other_buffer ? c_hudless_other_buffer : c_hudless_not_made).fetch_add(1, std::memory_order_relaxed);
+}
+
+void NoteFinalQuad(vk::CommandBuffer cmd, vk::Image target) {
+    if (!hudless_due || instance == nullptr) {
+        return;
+    }
+    hudless_due = false; // the first final quad after the frame's AA: S25 (a later use of the same shader is not the frame's)
+    Input t;
+    if (!Facts(target, t) || t.depth || !EnsureHudless(t.width, t.height, t.format)) {
+        c_hudless_failed.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    Core::Vkb::Stream::BreakPass(cmd);
+    Barrier(cmd);
+    const u32 index = px_index;
+    const vk::Image copy{hudless_copies[index]};
+    const vk::ImageMemoryBarrier2 to_dst{.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands, .srcAccessMask = vk::AccessFlagBits2::eNone,
+                                         .dstStageMask = vk::PipelineStageFlagBits2::eTransfer, .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                                         .oldLayout = vk::ImageLayout::eUndefined, .newLayout = vk::ImageLayout::eGeneral, .image = copy,
+                                         .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
+    cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_dst});
+    const vk::ImageCopy region{.srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1}, .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                               .extent = {t.width, t.height, 1}};
+    cmd.copyImage(t.image, vk::ImageLayout::eGeneral, copy, vk::ImageLayout::eGeneral, region);
+    Barrier(cmd);
+    std::scoped_lock fg_lock{fg_mutex};
+    FgSlot& slot = fg_slots[index];
+    if (slot.serial != fg_serial || slot.serial <= fg_taken) {
+        c_hudless_failed.fetch_add(1, std::memory_order_relaxed); // the presenter took the frame before its quad was recorded
+        return;
+    }
+    slot.inputs.hudless = copy, slot.inputs.hudless_view = hudless_views[index], slot.inputs.hudless_format = t.format;
+    slot.inputs.hudless_width = t.width, slot.inputs.hudless_height = t.height;
+    slot.inputs.hudless_source = reinterpret_cast<u64>(static_cast<VkImage>(t.image));
+    slot.value = std::max(slot.value, Core::Vkb::Stream::RecordingValue()); // taken only once the copy is done too
+    c_hudless_copies.fetch_add(1, std::memory_order_relaxed);
+}
+
 bool TakeFgInputs(FgInputs& out) {
     const u64 done = Core::Vkb::Stream::CompletedValue();
     std::scoped_lock lock{fg_mutex};
@@ -1743,7 +1849,9 @@ nlohmann::json Report() {
             {"picture_settings", {{"fallback_fsr3", PicturePart('f')}, {"sharpening", PicturePart('s')}, {"scene_bias", PicturePart('b')}, {"aniso", PicturePart('a')},
                                   {"rcas_passes", c_rcas_passes.load()}, {"rcas_broken", rcas_broken}, {"sharpness_env_ignored", sharpness_env_noted.load()},
                                   {"scene_bias_draws", c_scene_bias_draws.load()}}},
-            {"frame_generation", {{"made", c_fg_made.load()}, {"presented", c_fg_presented.load()}, {"failed", c_fg_failed.load()}, {"camera", FgCamera::Report()}}}};
+            {"frame_generation", {{"made", c_fg_made.load()}, {"presented", c_fg_presented.load()}, {"failed", c_fg_failed.load()}, {"camera", FgCamera::Report()},
+                                  {"hudless", {{"copies", c_hudless_copies.load()}, {"failed", c_hudless_failed.load()}, {"used", c_hudless_used.load()},
+                                               {"other_buffer", c_hudless_other_buffer.load()}, {"not_made", c_hudless_not_made.load()}}}}}};
 }
 
 } // namespace Core::Vkb::Aa

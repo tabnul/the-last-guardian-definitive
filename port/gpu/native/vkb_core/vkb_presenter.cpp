@@ -138,6 +138,11 @@ void Presenter::RecreateFrame(Frame* frame, u32 width, u32 height) {
         vmaDestroyImage(instance.GetAllocator(), frame->fg_image, frame->fg_allocation);
         frame->fg_image = vk::Image{}, frame->fg_view = vk::ImageView{}, frame->fg_allocation = nullptr;
     }
+    if (frame->fg_hudless) { // F2b: likewise
+        device.destroyImageView(frame->fg_hudless_view);
+        vmaDestroyImage(instance.GetAllocator(), frame->fg_hudless, frame->fg_hudless_allocation);
+        frame->fg_hudless = vk::Image{}, frame->fg_hudless_view = vk::ImageView{}, frame->fg_hudless_allocation = nullptr;
+    }
     frame->fg_ready = false;
     if (frame->image_view) {
         device.destroyImageView(frame->image_view);
@@ -295,7 +300,8 @@ Frame* Presenter::PrepareFrame(const Libraries::VkbVideoOut::BufferAttributeGrou
         .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
     };
     cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &back});
-    RecordFrameGeneration(frame, cmdbuf); // F2
+    vk::ImageView hudless_view{};
+    RecordFrameGeneration(frame, cmdbuf, display.image, srgb_out && display.mutable_format, hudless_view); // F2
 
     frame->ready_semaphore = frame_scheduler.GetMasterSemaphore()->Handle();
     frame->ready_tick = frame_scheduler.CurrentTick();
@@ -307,6 +313,9 @@ Frame* Presenter::PrepareFrame(const Libraries::VkbVideoOut::BufferAttributeGrou
     {
         static std::deque<std::pair<u64, vk::ImageView>> retired;
         retired.emplace_back(frame->ready_tick, image_view);
+        if (hudless_view) {
+            retired.emplace_back(frame->ready_tick, hudless_view);
+        }
         while (!retired.empty() && frame_scheduler.IsFree(retired.front().first)) {
             device.destroyImageView(retired.front().second);
             retired.pop_front();
@@ -594,7 +603,64 @@ bool Presenter::PresentImage(Frame* frame, vk::Image source, bool real, bool is_
     return true;
 }
 
-void Presenter::RecordFrameGeneration(Frame* frame, vk::CommandBuffer cmdbuf) {
+bool Presenter::RecordHudless(Frame* frame, vk::CommandBuffer cmdbuf, const Core::Vkb::Aa::FgInputs& inputs, bool srgb_view, vk::ImageView& input_view) {
+    const vk::Device device = instance.GetDevice();
+    const vk::Format format = swapchain.GetSurfaceFormat().format;
+    if (!frame->fg_hudless) {
+        const VkImageCreateInfo ci{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                                   .imageType = VK_IMAGE_TYPE_2D,
+                                   .format = static_cast<VkFormat>(format),
+                                   .extent = {frame->width, frame->height, 1},
+                                   .mipLevels = 1,
+                                   .arrayLayers = 1,
+                                   .samples = VK_SAMPLE_COUNT_1_BIT,
+                                   .tiling = VK_IMAGE_TILING_OPTIMAL,
+                                   .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                                   .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                                   .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+        const VmaAllocationCreateInfo alloc{.flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT, .usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        VkImage image{};
+        if (vmaCreateImage(instance.GetAllocator(), &ci, &alloc, &image, &frame->fg_hudless_allocation, nullptr) != VK_SUCCESS) {
+            return false;
+        }
+        frame->fg_hudless = vk::Image{image};
+        frame->fg_hudless_view = Check(device.createImageView({.image = frame->fg_hudless, .viewType = vk::ImageViewType::e2D, .format = format,
+                                                               .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}}));
+    }
+    // read as PrepareFrame reads the display buffer: an 8-bit sRGB video out through the sRGB twin, alpha one
+    vk::Format view_format = inputs.hudless_format;
+    if (srgb_view && view_format == vk::Format::eR8G8B8A8Unorm) {
+        view_format = vk::Format::eR8G8B8A8Srgb;
+    } else if (srgb_view && view_format == vk::Format::eB8G8R8A8Unorm) {
+        view_format = vk::Format::eB8G8R8A8Srgb;
+    }
+    input_view = Check(device.createImageView({.image = inputs.hudless, .viewType = vk::ImageViewType::e2D, .format = view_format,
+                                               .components = {vk::ComponentSwizzle::eIdentity, vk::ComponentSwizzle::eIdentity, vk::ComponentSwizzle::eIdentity,
+                                                              vk::ComponentSwizzle::eOne},
+                                               .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}}));
+    const auto all = vk::PipelineStageFlagBits2::eAllCommands;
+    const std::array before{
+        vk::ImageMemoryBarrier2{.srcStageMask = all, .srcAccessMask = vk::AccessFlagBits2::eMemoryWrite, .dstStageMask = all, .dstAccessMask = vk::AccessFlagBits2::eShaderRead,
+                                .oldLayout = vk::ImageLayout::eGeneral, .newLayout = vk::ImageLayout::eShaderReadOnlyOptimal, .image = inputs.hudless,
+                                .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}},
+        vk::ImageMemoryBarrier2{.srcStageMask = all, .srcAccessMask = vk::AccessFlagBits2::eMemoryRead, .dstStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                                .dstAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite, .oldLayout = vk::ImageLayout::eUndefined,
+                                .newLayout = vk::ImageLayout::eColorAttachmentOptimal, .image = frame->fg_hudless, .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}},
+    };
+    cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = static_cast<u32>(before.size()), .pImageMemoryBarriers = before.data()});
+    Frame target{};
+    target.width = frame->width, target.height = frame->height;
+    target.image = frame->fg_hudless, target.image_view = frame->fg_hudless_view;
+    pp_pass.Render(cmdbuf, input_view, vk::Extent2D{inputs.hudless_width, inputs.hudless_height}, target, pp_settings); // leaves it in the general layout
+    const vk::ImageMemoryBarrier2 after{.srcStageMask = all, .srcAccessMask = vk::AccessFlagBits2::eShaderRead, .dstStageMask = all,
+                                        .dstAccessMask = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite,
+                                        .oldLayout = vk::ImageLayout::eShaderReadOnlyOptimal, .newLayout = vk::ImageLayout::eGeneral, .image = inputs.hudless,
+                                        .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
+    cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &after});
+    return true;
+}
+
+void Presenter::RecordFrameGeneration(Frame* frame, vk::CommandBuffer cmdbuf, vk::Image display_image, bool srgb_view, vk::ImageView& hudless_view) {
     frame->fg_ready = false;
     if (!Core::Vkb::DlssGlue::AnyFgWanted() || fg_failed) {
         return;
@@ -663,12 +729,23 @@ void Presenter::RecordFrameGeneration(Frame* frame, vk::CommandBuffer cmdbuf) {
     if (fsr && !fsr_fg) {
         fsr_fg = std::make_unique<FsrFg>(instance, frame_scheduler);
     }
+    // F2b G3: the HUD-less frame, when the AA's copy is of the display buffer shown now (a menu or a movie shows another one)
+    Image hudless{};
+    bool has_hudless = false;
+    if (!fsr && inputs.hudless) {
+        const bool same = inputs.hudless_source == reinterpret_cast<u64>(static_cast<VkImage>(display_image));
+        has_hudless = same && RecordHudless(frame, cmdbuf, inputs, srgb_view, hudless_view);
+        if (has_hudless) {
+            hudless = Image{frame->fg_hudless, frame->fg_hudless_view, format, color, frame->width, frame->height};
+        }
+        Core::Vkb::Aa::NoteFgHudless(has_hudless, !same);
+    }
     const bool ok = fsr ? fsr_fg->Record(cmdbuf, frame->image, frame->fg_image, frame->width, frame->height, inputs, fg_interval_ms)
                         : Core::Vkb::DlssGlue::FgEvaluate(cmdbuf, Image{frame->image, frame->image_view, format, color, frame->width, frame->height},
                                                     Image{inputs.depth, inputs.depth_view, inputs.depth_format, vk::ImageAspectFlagBits::eDepth, inputs.width, inputs.height},
                                                     Image{inputs.motion, inputs.motion_view, vk::Format::eR16G16Sfloat, color, inputs.width, inputs.height},
-                                                    Image{frame->fg_image, frame->fg_view, format, color, frame->width, frame->height}, inputs.reset, nullptr,
-                                                    inputs.camera.get());
+                                                    Image{frame->fg_image, frame->fg_view, format, color, frame->width, frame->height}, inputs.reset,
+                                                    has_hudless ? &hudless : nullptr, inputs.camera.get());
     if (!ok) {
         LOG_ERROR(Render_Vulkan, "vkb frame generation: off, evaluation failed");
         fg_failed = true;

@@ -96,8 +96,20 @@ struct FgInputs {
     float jitter_x{}, jitter_y{}; ///< the offset this frame's geometry had (render pixels, FSR's sign convention)
     bool reset{};
     std::shared_ptr<const FgCamera::Frame> camera; ///< F2b G2: the frame's camera (null: the bridge's stand-in)
+    /// F2b G3: the finished frame before its interface (our copy of the final quad's target; null: none), and that target (the presenter checks it is the
+    /// display buffer it shows)
+    vk::Image hudless{};
+    vk::ImageView hudless_view{};
+    vk::Format hudless_format{};
+    u32 hudless_width{}, hudless_height{};
+    u64 hudless_source{};
 };
 bool TakeFgInputs(FgInputs& out);
+/// F2b G3, recording thread, recording lock held: the game's final quad (RenderScene S25, PS UpscalePs: the finished frame into the display target, the
+/// interface comes after) was just drawn into `target`, or the AA upscaled into it in its place. The first one after the frame's AA copies `target` for DLSS FG.
+void NoteFinalQuad(vk::CommandBuffer cmd, vk::Image target);
+/// F2b G3: the presenter's count: a HUD-less frame given to DLSS FG, or not (`other_buffer`: the copy was of another display buffer than the one shown)
+void NoteFgHudless(bool used, bool other_buffer);
 /// F2: the presenter's counts (stats aa.frame_generation): generated frames made, presented, failures
 void NoteFg(bool made, bool presented, bool failed);
 

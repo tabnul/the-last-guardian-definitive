@@ -42,6 +42,10 @@ struct Frame {
     VmaAllocation fg_allocation{};
     vk::ImageView fg_view{};
     bool fg_ready{};
+    // F2b G3: the frame before its interface after the same post process pass (DLSS FG's HUD-less input)
+    vk::Image fg_hudless{};
+    VmaAllocation fg_hudless_allocation{};
+    vk::ImageView fg_hudless_view{};
 };
 
 /// The engine-to-Vulkan backend's presenter (merge note 5), written for the backend: its own instance, device, swapchain and schedulers. It shows the backend's
@@ -80,8 +84,12 @@ private:
     void RecreateFrame(Frame* frame, u32 width, u32 height);
     void SetExpectedGameSize(s32 width, s32 height);
     Frame* ClearFrame(Scheduler& scheduler);
-    /// F2 (TLG_VKB_FG=dlss): DLSS frame generation into frame->fg_image from the finished frame and the AA's depth and motion (native_vkb_aa.h)
-    void RecordFrameGeneration(Frame* frame, vk::CommandBuffer cmdbuf);
+    /// F2 (TLG_VKB_FG=dlss): DLSS frame generation into frame->fg_image from the finished frame and the AA's depth and motion (native_vkb_aa.h).
+    /// F2b: `display_image` the engine's display buffer this frame shows, `srgb_view` read it through its sRGB twin (as PrepareFrame does); `hudless_view`
+    /// out: a view this frame made (retired with the frame's own)
+    void RecordFrameGeneration(Frame* frame, vk::CommandBuffer cmdbuf, vk::Image display_image, bool srgb_view, vk::ImageView& hudless_view);
+    /// F2b G3: the AA's HUD-less copy through the post process pass into frame->fg_hudless (false: none made)
+    bool RecordHudless(Frame* frame, vk::CommandBuffer cmdbuf, const Core::Vkb::Aa::FgInputs& inputs, bool srgb_view, vk::ImageView& input_view);
     /// One image (the frame's or its generated one) into the swapchain, with the overlay; `real`: the frame's own (its fence, the captures)
     bool PresentImage(Frame* frame, vk::Image source, bool real, bool is_reusing_frame);
 
