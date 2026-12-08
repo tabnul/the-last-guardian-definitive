@@ -696,9 +696,9 @@
     },
     "menu:slow_motion": {
       "name": "Fix voor bevriezen bij slow motion (60 FPS / onbegrensd)",
-      "what": "Lost een bekende bug van de game op bij 60 FPS en onbegrensd: twee slowmotionmomenten worden schokkerig en kunnen de game laten bevriezen (de jongen mist de vangst en er gebeurt niets). Het is dezelfde bug waardoor de 60 FPS-patches voor de PS4 hier bevroren. De momenten: de sprong naar Trico's staart (s06_FallingBridge, missie FB_e02_Demo_003, cutscene fb_110; issues #39, #40) en de instortende brug (s10_Pit, missie s10_06_Destroyed_Bridge_Gate_001, cutscene pi_160_p04_A). Aangeraden: alleen tijdens de slow motion naar 30 FPS, daarna terug. Of sla de slow motion over. Bij 30 FPS verandert er niets.",
+      "what": "Twee momenten in het spel spelen in slow motion: de sprong naar Trico's staart (s06_FallingBridge) en de instortende brug (s10_Pit). Ze draaien op jouw beeldsnelheid, zonder terug te vallen naar 30 FPS. Of sla de slow motion over.",
       "choices": {
-        "0": "30 FPS tijdens slow motion (aangeraden)",
+        "0": "Slow motion behouden (aangeraden)",
         "1": "Slow motion overslaan"
       }
     },
@@ -1052,10 +1052,10 @@
     "64 MB (not recommended)": "64 MB (niet aanbevolen)",
     "GPU readback batch": "GPU-readback-batch",
     "When the game reads GPU-written memory, also copy back the other GPU-written data around it. Off is fastest (2-5 FPS more in tests); 64 MB is not recommended.": "Als de game door de GPU geschreven geheugen leest, ook de andere door de GPU geschreven data eromheen terugkopiëren. Uit is het snelst (2-5 FPS meer in tests); 64 MB is niet aanbevolen.",
-    "30 FPS during slow motion (advised)": "30 FPS tijdens slow motion (aangeraden)",
+    "Keep the slow motion (advised)": "Slow motion behouden (aangeraden)",
     "Skip the slow motion": "Slow motion overslaan",
     "Slow-motion freeze fix (60 FPS / unlocked)": "Fix voor bevriezen bij slow motion (60 FPS / onbegrensd)",
-    "Fixes a known bug of the game at 60 FPS and unlocked: two slow-motion moments turn choppy and can freeze the game. The same bug made the PS4 60 FPS patches freeze here. The moments: the jump to Trico's tail (s06_FallingBridge, cutscene fb_110) and the collapsing bridge (s10_Pit). Issues #39 and #40. At 30 FPS nothing changes. Applies when the scene starts.": "Lost een bekende bug van de game op bij 60 FPS en onbegrensd: twee slowmotionmomenten worden schokkerig en kunnen de game laten bevriezen. Door dezelfde bug bevroren de 60 FPS-patches voor de PS4 hier. De momenten: de sprong naar Trico's staart (s06_FallingBridge, cutscene fb_110) en de instortende brug (s10_Pit). Issues #39 en #40. Bij 30 FPS verandert er niets. Werkt zodra de scène begint.",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Twee momenten spelen in slow motion: de sprong naar Trico's staart (s06_FallingBridge) en de instortende brug (s10_Pit). Geldt zodra de scène begint.",
     "Texture cleanup after loads": "Textures opruimen na laden",
     "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "Geeft na elke stage- of checkpointlaadbeurt de textures van eerdere stages vrij die de nieuwe niet gebruikt. Zonder dit blijven ze in het videogeheugen tot dat krap wordt. In één test hield het 69 FPS waar de game na 28 laadbeurten naar 57 was gezakt, maar in een langere test werd de game na veel laadbeurten toch trager (issue #20), dus het staat voorlopig standaard uit. Uit is het oorspronkelijke gedrag van de emulator.",
     "Keep GPU-only textures": "GPU-only textures bewaren",

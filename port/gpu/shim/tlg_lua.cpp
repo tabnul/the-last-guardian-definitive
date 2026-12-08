@@ -1178,14 +1178,13 @@ bool GameEdits(std::string& patched, std::string_view name) {
     // Above 30 FPS, tlg.ini slow_motion (env TLG_SLOW_MOTION wins): 0 = cap at 30 (default),
     // 1 = skip the slow motion (the v0.5.0 behaviour), 2 = the game's slow motion at the full
     // frame rate, no cap (env only).
-    // The tail catch needs no cap when the slowed game takes the real frame time as its step (the
-    // step hook, every frame rate mode) and the physics moves by exactly that (played 2026-12-08 on
-    // Unlocked), so 0 means full rate.
-    // TLG_SLOW_MOTION=0 forces the cap. The s10 bridge is not played yet and keeps it.
+    // Neither moment needs the cap when the slowed game takes the real frame time as its step (the
+    // step hook, every frame rate mode) and the physics moves by exactly that (both played
+    // 2026-12-08 on Unlocked), so 0 means full rate. TLG_SLOW_MOTION=0 forces the cap.
     static const char* slow_env = std::getenv("TLG_SLOW_MOTION");
     const bool skip_slow = slow_env ? std::atoi(slow_env) == 1 : s.slow_motion.load() == 1;
     const bool full_rate = slow_env && std::atoi(slow_env) == 2;
-    const bool tail_full_rate = full_rate || (!slow_env && !skip_slow && tlg_physics_exact != 0 &&
+    const bool slow_full_rate = full_rate || (!slow_env && !skip_slow && tlg_physics_exact != 0 &&
                                               tlg_step_hook_live != 0);
     if (name == "data_trico/game/scripts/stages/s10_Pit/missionScript.lua") {
         const size_t at = patched.find(SlowMotion);
@@ -1196,8 +1195,8 @@ bool GameEdits(std::string& patched, std::string_view name) {
             std::printf("Lua: bridge fix off at 30 FPS (game's own slow motion)\n");
             return false;
         }
-        if (full_rate) {
-            std::printf("Lua: bridge fix off (test: slow motion at the full frame rate)\n");
+        if (slow_full_rate) {
+            std::printf("Lua: bridge: slow motion at the full frame rate\n");
             return false;
         }
         if (skip_slow) {
@@ -1220,10 +1219,10 @@ bool GameEdits(std::string& patched, std::string_view name) {
     // missed and the game waits forever. Above 30 FPS every SetGameSpeed in this script goes
     // through _TLGSGS, which caps the frame rate at 30 while the speed is below 1 (the same
     // switch as the credits lock; the next mission scene also ends it).
-    if (tail_full_rate && name == "data_trico/game/scripts/stages/s06_FallingBridge/missionScript.lua") {
+    if (slow_full_rate && name == "data_trico/game/scripts/stages/s06_FallingBridge/missionScript.lua") {
         std::printf("Lua: tail catch: slow motion at the full frame rate\n");
     }
-    if (!tail_full_rate && s.applied_engine_fps.load() > 30 &&
+    if (!slow_full_rate && s.applied_engine_fps.load() > 30 &&
         name == "data_trico/game/scripts/stages/s06_FallingBridge/missionScript.lua") {
         if (skip_slow) {
             static constexpr std::string_view TailJump =

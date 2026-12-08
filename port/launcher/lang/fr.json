@@ -689,9 +689,9 @@
     },
     "menu:slow_motion": {
       "name": "Correctif du blocage au ralenti (60 FPS / illimité)",
-      "what": "Corrige un bug connu du jeu à 60 FPS et en illimité : deux moments au ralenti deviennent saccadés et peuvent bloquer le jeu (le garçon rate la réception et plus rien ne se passe). C'est le même bug qui faisait bloquer les patchs 60 FPS PS4 à ces endroits. Les moments : le saut vers la queue de Trico (s06_FallingBridge, mission FB_e02_Demo_003, cinématique fb_110 ; issues #39, #40) et le pont qui s'effondre (s10_Pit, mission s10_06_Destroyed_Bridge_Gate_001, cinématique pi_160_p04_A). Conseillé : passer à 30 FPS uniquement pendant le ralenti, puis revenir. Ou passer le ralenti. À 30 FPS, rien ne change.",
+      "what": "Deux moments du jeu passent au ralenti : le saut vers la queue de Trico (s06_FallingBridge) et le pont qui s'effondre (s10_Pit). Ils tournent à votre fréquence d'images, sans descendre à 30 FPS. Ou passez le ralenti.",
       "choices": {
-        "0": "30 FPS pendant le ralenti (conseillé)",
+        "0": "Garder le ralenti (conseillé)",
         "1": "Passer le ralenti"
       }
     },
@@ -1041,10 +1041,10 @@
     "64 MB (not recommended)": "64 Mo (déconseillé)",
     "GPU readback batch": "Lot de relecture GPU",
     "When the game reads GPU-written memory, also copy back the other GPU-written data around it. Off is fastest (2-5 FPS more in tests); 64 MB is not recommended.": "Quand le jeu lit de la mémoire écrite par le GPU, recopier aussi les autres données écrites par le GPU autour. Désactivé est le plus rapide (2-5 FPS de plus dans les tests) ; 64 Mo est déconseillé.",
-    "30 FPS during slow motion (advised)": "30 FPS pendant le ralenti (conseillé)",
+    "Keep the slow motion (advised)": "Garder le ralenti (conseillé)",
     "Skip the slow motion": "Passer le ralenti",
     "Slow-motion freeze fix (60 FPS / unlocked)": "Correctif du blocage au ralenti (60 FPS / illimité)",
-    "Fixes a known bug of the game at 60 FPS and unlocked: two slow-motion moments turn choppy and can freeze the game. The same bug made the PS4 60 FPS patches freeze here. The moments: the jump to Trico's tail (s06_FallingBridge, cutscene fb_110) and the collapsing bridge (s10_Pit). Issues #39 and #40. At 30 FPS nothing changes. Applies when the scene starts.": "Corrige un bug connu du jeu à 60 FPS et en illimité : deux moments au ralenti deviennent saccadés et peuvent bloquer le jeu. Le même bug faisait bloquer les patchs 60 FPS PS4 à ces endroits. Les moments : le saut vers la queue de Trico (s06_FallingBridge, cinématique fb_110) et le pont qui s'effondre (s10_Pit). Issues #39 et #40. À 30 FPS, rien ne change. S'applique au début de la scène.",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Deux moments passent au ralenti : le saut vers la queue de Trico (s06_FallingBridge) et le pont qui s'effondre (s10_Pit). S'applique au début de la scène.",
     "Texture cleanup after loads": "Nettoyage des textures après les chargements",
     "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "Après chaque chargement de niveau ou de point de contrôle, libère les textures des niveaux précédents que le nouveau n'utilise pas. Sans cela, elles restent en mémoire vidéo jusqu'à ce qu'elle vienne à manquer. Dans un test, cela a maintenu 69 FPS là où le jeu était tombé à 57 après 28 chargements, mais dans un test plus long le jeu ralentissait encore au fil de nombreux chargements (issue #20) : c'est donc désactivé par défaut pour l'instant. Désactivé est le comportement d'origine de l'émulateur.",
     "Keep GPU-only textures": "Conserver les textures GPU uniquement",

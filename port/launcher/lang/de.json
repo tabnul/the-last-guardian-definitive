@@ -689,9 +689,9 @@
     },
     "menu:slow_motion": {
       "name": "Zeitlupen-Freeze-Fix (60 FPS / unbegrenzt)",
-      "what": "Behebt einen bekannten Fehler des Spiels bei 60 FPS und unbegrenzt: Zwei Zeitlupenmomente werden ruckelig und können das Spiel einfrieren (der Junge verpasst das Auffangen und nichts passiert). Es ist derselbe Fehler, der die PS4-60-FPS-Patches hier einfrieren ließ. Die Momente: der Sprung zu Tricos Schwanz (s06_FallingBridge, Mission FB_e02_Demo_003, Zwischensequenz fb_110; Issues #39, #40) und die einstürzende Brücke (s10_Pit, Mission s10_06_Destroyed_Bridge_Gate_001, Zwischensequenz pi_160_p04_A). Empfohlen: nur während der Zeitlupe auf 30 FPS gehen, dann zurück. Oder die Zeitlupe überspringen. Bei 30 FPS ändert sich nichts.",
+      "what": "Zwei Momente des Spiels laufen in Zeitlupe: der Sprung zu Tricos Schwanz (s06_FallingBridge) und die einstürzende Brücke (s10_Pit). Sie laufen mit deiner Bildrate, ohne Abfall auf 30 FPS. Oder die Zeitlupe überspringen.",
       "choices": {
-        "0": "30 FPS während der Zeitlupe (empfohlen)",
+        "0": "Zeitlupe behalten (empfohlen)",
         "1": "Zeitlupe überspringen"
       }
     },
@@ -1041,10 +1041,10 @@
     "64 MB (not recommended)": "64 MB (nicht empfohlen)",
     "GPU readback batch": "GPU-Readback-Batch",
     "When the game reads GPU-written memory, also copy back the other GPU-written data around it. Off is fastest (2-5 FPS more in tests); 64 MB is not recommended.": "Wenn das Spiel von der GPU geschriebenen Speicher liest, auch die anderen GPU-Daten drumherum zurückkopieren. Aus ist am schnellsten (2-5 FPS mehr in Tests); 64 MB wird nicht empfohlen.",
-    "30 FPS during slow motion (advised)": "30 FPS während der Zeitlupe (empfohlen)",
+    "Keep the slow motion (advised)": "Zeitlupe behalten (empfohlen)",
     "Skip the slow motion": "Zeitlupe überspringen",
     "Slow-motion freeze fix (60 FPS / unlocked)": "Zeitlupen-Freeze-Fix (60 FPS / unbegrenzt)",
-    "Fixes a known bug of the game at 60 FPS and unlocked: two slow-motion moments turn choppy and can freeze the game. The same bug made the PS4 60 FPS patches freeze here. The moments: the jump to Trico's tail (s06_FallingBridge, cutscene fb_110) and the collapsing bridge (s10_Pit). Issues #39 and #40. At 30 FPS nothing changes. Applies when the scene starts.": "Behebt einen bekannten Fehler des Spiels bei 60 FPS und unbegrenzt: Zwei Zeitlupenmomente werden ruckelig und können das Spiel einfrieren. Derselbe Fehler ließ die PS4-60-FPS-Patches hier einfrieren. Die Momente: der Sprung zu Tricos Schwanz (s06_FallingBridge, Zwischensequenz fb_110) und die einstürzende Brücke (s10_Pit). Issues #39 und #40. Bei 30 FPS ändert sich nichts. Wirkt, wenn die Szene beginnt.",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Zwei Momente laufen in Zeitlupe: der Sprung zu Tricos Schwanz (s06_FallingBridge) und die einstürzende Brücke (s10_Pit). Gilt, sobald die Szene beginnt.",
     "Texture cleanup after loads": "Texturbereinigung nach dem Laden",
     "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "Gibt nach jedem Laden eines Abschnitts oder Checkpoints die Texturen früherer Abschnitte frei, die der neue nicht nutzt. Ohne das bleiben sie im Videospeicher, bis er knapp wird. In einem Test hielt es 69 FPS, wo das Spiel nach 28 Ladevorgängen auf 57 gefallen war, aber in einem längeren Test wurde das Spiel über viele Ladevorgänge trotzdem langsamer (Issue #20), darum ist es vorerst standardmäßig aus. Aus ist das ursprüngliche Verhalten des Emulators.",
     "Keep GPU-only textures": "Reine GPU-Texturen behalten",

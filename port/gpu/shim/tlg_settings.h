@@ -160,7 +160,7 @@ struct Values {
     /// End credits frame rate (tlg.ini credits_fps, env TLG_CREDITS_FPS=30|60|unlocked wins): 30, 60, 0 = unlimited.
     std::atomic<int> credits_fps{30};
     /// Slow motion above 30 FPS (s06 tail catch, s10 collapsing bridge; tlg.ini slow_motion, env
-    /// TLG_SLOW_MOTION wins): 0 = run it capped at 30 FPS (default), 1 = skip it.
+    /// TLG_SLOW_MOTION wins): 0 = keep it, at the full frame rate (default), 1 = skip it.
     std::atomic<int> slow_motion{0};
     /// Trico's drool, a feature the developers switched off before release (condorcommonslaver.lua;
     /// tlg.ini trico_drool, env TLG_TRICO_DROOL wins): 0 = off as shipped, 1 = always,

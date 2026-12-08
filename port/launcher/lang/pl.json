@@ -696,9 +696,9 @@
     },
     "menu:slow_motion": {
       "name": "Poprawka zawieszenia w zwolnionym tempie (60 FPS / odblokowane)",
-      "what": "Naprawia znany błąd gry przy 60 FPS i odblokowanych klatkach: dwa momenty w zwolnionym tempie stają się skokowe i mogą zawiesić grę (chłopiec nie zostaje złapany i nic się nie dzieje). To ten sam błąd, przez który łatki 60 FPS na PS4 się tu zawieszały. Te momenty: skok na ogon Trico (s06_FallingBridge, misja FB_e02_Demo_003, przerywnik fb_110; zgłoszenia #39, #40) oraz zawalający się most (s10_Pit, misja s10_06_Destroyed_Bridge_Gate_001, przerywnik pi_160_p04_A). Zalecane: zejść do 30 FPS tylko na czas zwolnionego tempa, potem z powrotem. Albo pominąć zwolnione tempo. Przy 30 FPS nic się nie zmienia.",
+      "what": "Dwa momenty w grze są w zwolnionym tempie: skok na ogon Trico (s06_FallingBridge) i walący się most (s10_Pit). Działają w twojej liczbie klatek, bez spadku do 30 FPS. Możesz też pominąć zwolnione tempo.",
       "choices": {
-        "0": "30 FPS w zwolnionym tempie (zalecane)",
+        "0": "Zachowaj zwolnione tempo (zalecane)",
         "1": "Pomiń zwolnione tempo"
       }
     },
@@ -1052,10 +1052,10 @@
     "64 MB (not recommended)": "64 MB (niezalecane)",
     "GPU readback batch": "Pakiet odczytów z GPU",
     "When the game reads GPU-written memory, also copy back the other GPU-written data around it. Off is fastest (2-5 FPS more in tests); 64 MB is not recommended.": "Gdy gra czyta pamięć zapisaną przez GPU, kopiuj też inne dane zapisane przez GPU wokół niej. Wył. jest najszybsze (2-5 FPS więcej w testach); 64 MB niezalecane.",
-    "30 FPS during slow motion (advised)": "30 FPS w zwolnionym tempie (zalecane)",
+    "Keep the slow motion (advised)": "Zachowaj zwolnione tempo (zalecane)",
     "Skip the slow motion": "Pomiń zwolnione tempo",
     "Slow-motion freeze fix (60 FPS / unlocked)": "Poprawka zawieszenia w zwolnionym tempie (60 FPS / odblokowane)",
-    "Fixes a known bug of the game at 60 FPS and unlocked: two slow-motion moments turn choppy and can freeze the game. The same bug made the PS4 60 FPS patches freeze here. The moments: the jump to Trico's tail (s06_FallingBridge, cutscene fb_110) and the collapsing bridge (s10_Pit). Issues #39 and #40. At 30 FPS nothing changes. Applies when the scene starts.": "Naprawia znany błąd gry przy 60 FPS i odblokowanych klatkach: dwa momenty w zwolnionym tempie stają się skokowe i mogą zawiesić grę. Ten sam błąd sprawiał, że łatki 60 FPS na PS4 się tu zawieszały. Te momenty: skok na ogon Trico (s06_FallingBridge, przerywnik fb_110) oraz zawalający się most (s10_Pit). Zgłoszenia #39 i #40. Przy 30 FPS nic się nie zmienia. Działa od startu sceny.",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Dwa momenty są w zwolnionym tempie: skok na ogon Trico (s06_FallingBridge) i walący się most (s10_Pit). Działa od początku sceny.",
     "Texture cleanup after loads": "Czyszczenie tekstur po wczytaniu",
     "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "Po każdym wczytaniu etapu lub punktu kontrolnego zwalnia tekstury wcześniejszych etapów, których nowy nie używa. Bez tego zostają w pamięci wideo, aż zabraknie miejsca. W jednym teście utrzymało 69 FPS tam, gdzie gra spadła do 57 po 28 wczytaniach, ale w dłuższym teście gra i tak zwalniała po wielu wczytaniach (zgłoszenie #20), więc na razie jest domyślnie wyłączone. Wył. to oryginalne zachowanie emulatora.",
     "Keep GPU-only textures": "Zachowuj tekstury tylko z GPU",

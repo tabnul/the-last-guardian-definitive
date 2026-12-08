@@ -696,9 +696,9 @@
     },
     "menu:slow_motion": {
       "name": "Виправлення зависання сповільнення (60 FPS / без обмеження)",
-      "what": "Виправляє відому помилку гри при 60 FPS і без обмеження: два моменти сповільнення стають ривковими й можуть заморозити гру (хлопчик не встигає вхопитися, і нічого не відбувається). Це та сама помилка, через яку тут зависали патчі 60 FPS для PS4. Моменти: стрибок на хвіст Trico (s06_FallingBridge, місія FB_e02_Demo_003, кат-сцена fb_110; issues #39, #40) і міст, що обвалюється (s10_Pit, місія s10_06_Destroyed_Bridge_Gate_001, кат-сцена pi_160_p04_A). Радимо: знижувати до 30 FPS лише на час сповільнення, потім назад. Або пропускати сповільнення. При 30 FPS нічого не змінюється.",
+      "what": "Два моменти гри йдуть у сповільненні: стрибок на хвіст Тріко (s06_FallingBridge) і міст, що руйнується (s10_Pit). Вони йдуть із вашою частотою кадрів, без падіння до 30 FPS. Або пропустіть сповільнення.",
       "choices": {
-        "0": "30 FPS під час сповільнення (радимо)",
+        "0": "Залишити сповільнення (радимо)",
         "1": "Пропускати сповільнення"
       }
     },
@@ -1052,10 +1052,10 @@
     "64 MB (not recommended)": "64 МБ (не рекомендовано)",
     "GPU readback batch": "Пакет зворотного читання GPU",
     "When the game reads GPU-written memory, also copy back the other GPU-written data around it. Off is fastest (2-5 FPS more in tests); 64 MB is not recommended.": "Коли гра читає пам'ять, записану GPU, також копіювати назад інші записані GPU дані навколо неї. Вимк. — найшвидше (у тестах на 2-5 FPS більше); 64 МБ не рекомендовано.",
-    "30 FPS during slow motion (advised)": "30 FPS під час сповільнення (радимо)",
+    "Keep the slow motion (advised)": "Залишити сповільнення (радимо)",
     "Skip the slow motion": "Пропускати сповільнення",
     "Slow-motion freeze fix (60 FPS / unlocked)": "Виправлення зависання сповільнення (60 FPS / без обмеження)",
-    "Fixes a known bug of the game at 60 FPS and unlocked: two slow-motion moments turn choppy and can freeze the game. The same bug made the PS4 60 FPS patches freeze here. The moments: the jump to Trico's tail (s06_FallingBridge, cutscene fb_110) and the collapsing bridge (s10_Pit). Issues #39 and #40. At 30 FPS nothing changes. Applies when the scene starts.": "Виправляє відому помилку гри при 60 FPS і без обмеження: два моменти сповільнення стають ривковими й можуть заморозити гру. Через ту саму помилку тут зависали патчі 60 FPS для PS4. Моменти: стрибок на хвіст Trico (s06_FallingBridge, кат-сцена fb_110) і міст, що обвалюється (s10_Pit). Issues #39 і #40. При 30 FPS нічого не змінюється. Діє з початку сцени.",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Два моменти йдуть у сповільненні: стрибок на хвіст Тріко (s06_FallingBridge) і міст, що руйнується (s10_Pit). Діє з початку сцени.",
     "Texture cleanup after loads": "Очищення текстур після завантажень",
     "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "Після кожного завантаження етапу або контрольної точки звільняє текстури попередніх етапів, які новий не використовує. Без цього вони залишаються у відеопам'яті, доки її не забракне. В одному тесті це тримало 69 FPS там, де гра впала до 57 після 28 завантажень, але в довшому тесті гра все одно сповільнювалася після багатьох завантажень (issue #20), тож поки що типово вимкнено. Вимк. — оригінальна поведінка емулятора.",
     "Keep GPU-only textures": "Зберігати текстури лише на GPU",

@@ -689,9 +689,9 @@
     },
     "menu:slow_motion": {
       "name": "スローモーションのフリーズ修正（60 FPS / 上限なし）",
-      "what": "60 FPSと上限なしで起きるゲームの既知のバグを修正します。2つのスローモーション場面がカクつき、ゲームがフリーズすることがあります（少年がつかみ損ね、何も起きなくなる）。PS4の60 FPSパッチがここでフリーズしたのと同じバグです。該当場面：トリコの尻尾へのジャンプ（s06_FallingBridge、ミッション FB_e02_Demo_003、カットシーン fb_110。issue #39、#40）と崩れる橋（s10_Pit、ミッション s10_06_Destroyed_Bridge_Gate_001、カットシーン pi_160_p04_A）。推奨：スローモーションの間だけ30 FPSに下げ、その後元に戻します。またはスローモーションをスキップします。30 FPSでは何も変わりません。",
+      "what": "ゲーム中の2つの場面はスローモーションになります：トリコの尻尾へのジャンプ（s06_FallingBridge）と崩れる橋（s10_Pit）。30 FPSに落とさず、お使いのフレームレートのまま動きます。スローモーションをスキップすることもできます。",
       "choices": {
-        "0": "スローモーション中は30 FPS（推奨）",
+        "0": "スローモーションを残す（推奨）",
         "1": "スローモーションをスキップ"
       }
     },
@@ -1041,10 +1041,10 @@
     "64 MB (not recommended)": "64 MB（非推奨）",
     "GPU readback batch": "GPUリードバックバッチ",
     "When the game reads GPU-written memory, also copy back the other GPU-written data around it. Off is fastest (2-5 FPS more in tests); 64 MB is not recommended.": "GPUが書き込んだメモリをゲームが読むとき、その周辺の他のGPU書き込みデータもコピーで戻します。オフが最速です（テストで2-5 FPS向上）。64 MBは非推奨です。",
-    "30 FPS during slow motion (advised)": "スローモーション中は30 FPS（推奨）",
+    "Keep the slow motion (advised)": "スローモーションを残す（推奨）",
     "Skip the slow motion": "スローモーションをスキップ",
     "Slow-motion freeze fix (60 FPS / unlocked)": "スローモーションのフリーズ修正（60 FPS / 上限なし）",
-    "Fixes a known bug of the game at 60 FPS and unlocked: two slow-motion moments turn choppy and can freeze the game. The same bug made the PS4 60 FPS patches freeze here. The moments: the jump to Trico's tail (s06_FallingBridge, cutscene fb_110) and the collapsing bridge (s10_Pit). Issues #39 and #40. At 30 FPS nothing changes. Applies when the scene starts.": "60 FPSと上限なしで起きるゲームの既知のバグを修正します。2つのスローモーション場面がカクつき、ゲームがフリーズすることがあります。PS4の60 FPSパッチがここでフリーズしたのと同じバグです。該当場面：トリコの尻尾へのジャンプ（s06_FallingBridge、カットシーン fb_110）と崩れる橋（s10_Pit）。issue #39、#40。30 FPSでは何も変わりません。シーン開始時に反映されます。",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "2つの場面はスローモーションになります：トリコの尻尾へのジャンプ（s06_FallingBridge）と崩れる橋（s10_Pit）。場面の開始時に適用されます。",
     "Texture cleanup after loads": "ロード後のテクスチャ整理",
     "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "ステージやチェックポイントをロードするたびに、新しいステージで使わない以前のステージのテクスチャを解放します。これがないと、テクスチャはビデオメモリが不足するまで残ります。あるテストでは、28回のロード後にゲームが57 FPSに落ちた場面で69 FPSを保ちましたが、より長いテストではロードを重ねるとやはりゲームが遅くなったため（issue #20）、現在はデフォルトでオフです。オフはエミュレーター本来の動作です。",
     "Keep GPU-only textures": "GPU専用テクスチャを保持",

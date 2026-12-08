@@ -696,9 +696,9 @@
     },
     "menu:slow_motion": {
       "name": "슬로 모션 멈춤 수정(60 FPS / 제한 없음)",
-      "what": "60 FPS와 제한 없음에서 알려진 게임 버그를 수정합니다: 슬로 모션 장면 두 곳이 끊기고 게임이 멈출 수 있습니다(소년이 잡기에 실패하고 아무 일도 일어나지 않음). PS4 60 FPS 패치가 여기서 멈추던 것과 같은 버그입니다. 해당 장면: 트리코의 꼬리로 뛰어오르는 장면(s06_FallingBridge, 미션 FB_e02_Demo_003, 컷신 fb_110, 이슈 #39, #40)과 무너지는 다리(s10_Pit, 미션 s10_06_Destroyed_Bridge_Gate_001, 컷신 pi_160_p04_A). 권장: 슬로 모션 동안만 30 FPS로 낮췄다가 되돌립니다. 또는 슬로 모션을 건너뜁니다. 30 FPS에서는 변화가 없습니다.",
+      "what": "게임의 두 장면은 슬로 모션으로 진행됩니다: 트리코의 꼬리로 점프하는 장면(s06_FallingBridge)과 무너지는 다리(s10_Pit). 30 FPS로 낮추지 않고 사용 중인 프레임 속도로 실행됩니다. 슬로 모션을 건너뛸 수도 있습니다.",
       "choices": {
-        "0": "슬로 모션 중 30 FPS(권장)",
+        "0": "슬로 모션 유지(권장)",
         "1": "슬로 모션 건너뛰기"
       }
     },
@@ -1052,10 +1052,10 @@
     "64 MB (not recommended)": "64MB(비권장)",
     "GPU readback batch": "GPU 리드백 일괄 처리",
     "When the game reads GPU-written memory, also copy back the other GPU-written data around it. Off is fastest (2-5 FPS more in tests); 64 MB is not recommended.": "게임이 GPU가 쓴 메모리를 읽을 때 그 주변의 다른 GPU 데이터도 함께 복사해 옵니다. 끔이 가장 빠르며(테스트에서 2-5 FPS 향상), 64MB는 권장하지 않습니다.",
-    "30 FPS during slow motion (advised)": "슬로 모션 중 30 FPS(권장)",
+    "Keep the slow motion (advised)": "슬로 모션 유지(권장)",
     "Skip the slow motion": "슬로 모션 건너뛰기",
     "Slow-motion freeze fix (60 FPS / unlocked)": "슬로 모션 멈춤 수정(60 FPS / 제한 없음)",
-    "Fixes a known bug of the game at 60 FPS and unlocked: two slow-motion moments turn choppy and can freeze the game. The same bug made the PS4 60 FPS patches freeze here. The moments: the jump to Trico's tail (s06_FallingBridge, cutscene fb_110) and the collapsing bridge (s10_Pit). Issues #39 and #40. At 30 FPS nothing changes. Applies when the scene starts.": "60 FPS와 제한 없음에서 알려진 게임 버그를 수정합니다: 슬로 모션 장면 두 곳이 끊기고 게임이 멈출 수 있습니다. PS4 60 FPS 패치가 여기서 멈추던 것과 같은 버그입니다. 해당 장면: 트리코의 꼬리로 뛰어오르는 장면(s06_FallingBridge, 컷신 fb_110)과 무너지는 다리(s10_Pit). 이슈 #39, #40. 30 FPS에서는 변화가 없습니다. 장면이 시작될 때 적용됩니다.",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "두 장면은 슬로 모션으로 진행됩니다: 트리코의 꼬리로 점프하는 장면(s06_FallingBridge)과 무너지는 다리(s10_Pit). 장면이 시작될 때 적용됩니다.",
     "Texture cleanup after loads": "로딩 후 텍스처 정리",
     "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "각 스테이지나 체크포인트를 불러온 뒤 새 스테이지에서 쓰지 않는 이전 스테이지의 텍스처를 해제합니다. 이것이 없으면 비디오 메모리가 부족해질 때까지 남아 있습니다. 한 테스트에서는 28번 로딩 후 게임이 57로 떨어진 곳에서 69 FPS를 유지했지만, 더 긴 테스트에서는 여러 번 로딩하면 여전히 느려졌기 때문에(이슈 #20) 현재 기본값은 꺼짐입니다. 끔은 에뮬레이터의 원래 동작입니다.",
     "Keep GPU-only textures": "GPU 전용 텍스처 유지",

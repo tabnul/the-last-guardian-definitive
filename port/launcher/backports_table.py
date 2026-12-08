@@ -141,13 +141,9 @@ MENU = [
           choices=(('30', '30 (advised)'), ('60', '60'),
                    ('0', 'Unlimited'))),
     _menu('Performance', 'slow_motion', 'choice', '0', 'Slow-motion freeze fix (60 FPS / unlocked)',
-          ('Fixes a known bug of the game at 60 FPS and unlocked: two slow-motion moments turn choppy and '
-           'can freeze the game (the boy misses the catch and nothing happens). It is the same bug that made '
-           'the PS4 60 FPS patches freeze here. The moments: the jump to Trico\'s tail (s06_FallingBridge, '
-           'mission FB_e02_Demo_003, cutscene fb_110; issues #39, #40) and the collapsing bridge (s10_Pit, '
-           'mission s10_06_Destroyed_Bridge_Gate_001, cutscene pi_160_p04_A). Advised: drop to 30 FPS '
-           'only while the slow motion plays, then back. Or skip the slow motion. At 30 FPS nothing changes.'),
-          choices=(('0', '30 FPS during slow motion (advised)'),
+          ('Two moments of the game play in slow motion: the jump to Trico\'s tail (s06_FallingBridge) and the '
+           'collapsing bridge (s10_Pit). They run at your frame rate, with no drop to 30 FPS. Or skip the slow motion.'),
+          choices=(('0', 'Keep the slow motion (advised)'),
                    ('1', 'Skip the slow motion'))),
     # Hack and fun (English only): the same text as the in-game Extras tab (tlg_fun.h DroolHelp).
     _menu('Fun', 'trico_drool', 'choice', '0', "Trico's drool",

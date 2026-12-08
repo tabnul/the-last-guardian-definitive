@@ -696,9 +696,9 @@
     },
     "menu:slow_motion": {
       "name": "Ağır çekim donma düzeltmesi (60 FPS / sınırsız)",
-      "what": "Oyunun 60 FPS ve sınırsızda bilinen bir hatasını düzeltir: iki ağır çekim anı kesikleşir ve oyunu dondurabilir (çocuk yakalamayı kaçırır ve hiçbir şey olmaz). PS4 60 FPS yamalarının burada donmasına yol açan hatanın aynısıdır. Anlar: Trico'nun kuyruğuna atlayış (s06_FallingBridge, görev FB_e02_Demo_003, ara sahne fb_110; sorun #39, #40) ve çöken köprü (s10_Pit, görev s10_06_Destroyed_Bridge_Gate_001, ara sahne pi_160_p04_A). Önerilen: yalnızca ağır çekim oynarken 30 FPS'ye düş, sonra geri dön. Ya da ağır çekimi atla. 30 FPS'de hiçbir şey değişmez.",
+      "what": "Oyunun iki anı ağır çekimde oynar: Trico'nun kuyruğuna atlayış (s06_FallingBridge) ve çöken köprü (s10_Pit). 30 FPS'ye düşmeden kendi kare hızınızda çalışırlar. İsterseniz ağır çekimi atlayın.",
       "choices": {
-        "0": "Ağır çekimde 30 FPS (önerilen)",
+        "0": "Ağır çekimi koru (önerilir)",
         "1": "Ağır çekimi atla"
       }
     },
@@ -1052,10 +1052,10 @@
     "64 MB (not recommended)": "64 MB (önerilmez)",
     "GPU readback batch": "GPU geri okuma toplu işi",
     "When the game reads GPU-written memory, also copy back the other GPU-written data around it. Off is fastest (2-5 FPS more in tests); 64 MB is not recommended.": "Oyun GPU tarafından yazılan belleği okuduğunda, çevresindeki diğer GPU verilerini de geri kopyalar. Kapalı en hızlısıdır (testlerde 2-5 FPS daha fazla); 64 MB önerilmez.",
-    "30 FPS during slow motion (advised)": "Ağır çekimde 30 FPS (önerilen)",
+    "Keep the slow motion (advised)": "Ağır çekimi koru (önerilir)",
     "Skip the slow motion": "Ağır çekimi atla",
     "Slow-motion freeze fix (60 FPS / unlocked)": "Ağır çekim donma düzeltmesi (60 FPS / sınırsız)",
-    "Fixes a known bug of the game at 60 FPS and unlocked: two slow-motion moments turn choppy and can freeze the game. The same bug made the PS4 60 FPS patches freeze here. The moments: the jump to Trico's tail (s06_FallingBridge, cutscene fb_110) and the collapsing bridge (s10_Pit). Issues #39 and #40. At 30 FPS nothing changes. Applies when the scene starts.": "Oyunun 60 FPS ve sınırsızda bilinen bir hatasını düzeltir: iki ağır çekim anı kesikleşir ve oyunu dondurabilir. PS4 60 FPS yamalarının burada donmasına aynı hata yol açtı. Anlar: Trico'nun kuyruğuna atlayış (s06_FallingBridge, ara sahne fb_110) ve çöken köprü (s10_Pit). Sorun #39 ve #40. 30 FPS'de hiçbir şey değişmez. Sahne başladığında uygulanır.",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "İki an ağır çekimde oynar: Trico'nun kuyruğuna atlayış (s06_FallingBridge) ve çöken köprü (s10_Pit). Sahne başladığında uygulanır.",
     "Texture cleanup after loads": "Yüklemelerden sonra doku temizliği",
     "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "Her bölüm veya kontrol noktası yüklemesinden sonra, önceki bölümlerin yenisinde kullanılmayan dokularını serbest bırakır. Bu olmadan, video belleği azalana kadar orada kalırlar. Bir testte, oyunun 28 yüklemeden sonra 57'ye düştüğü yerde 69 FPS'yi korudu, ama daha uzun bir testte oyun birçok yüklemeden sonra yine yavaşladı (sorun #20), bu yüzden şimdilik varsayılan olarak kapalı. Kapalı, emülatörün orijinal davranışıdır.",
     "Keep GPU-only textures": "Yalnızca GPU'daki dokuları koru",

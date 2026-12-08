@@ -1040,15 +1040,13 @@ void PerformanceTab() {
                      "Off is fastest (2-5 FPS more in tests); 64 MB is not recommended."),
                   d.readback_batch);
         EndTheirs();
-        static const char* const slow_labels[] = {TR("30 FPS during slow motion (advised)"),
+        static const char* const slow_labels[] = {TR("Keep the slow motion (advised)"),
                                                   TR("Skip the slow motion")};
         static const int slow_values[] = {0, 1};
         ChoiceRow(TR("Slow-motion freeze fix (60 FPS / unlocked)"),
                   s.slow_motion, slow_labels, slow_values, 2,
-                  TR("Fixes a known bug of the game at 60 FPS and unlocked: two slow-motion moments turn choppy and can "
-                     "freeze the game. The same bug made the PS4 60 FPS patches freeze here. The moments: the jump to "
-                     "Trico's tail (s06_FallingBridge, cutscene fb_110) and the collapsing bridge (s10_Pit). "
-                     "Issues #39 and #40. At 30 FPS nothing changes. Applies when the scene starts."),
+                  TR("Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the "
+                     "collapsing bridge (s10_Pit). Applies when the scene starts."),
                   d.slow_motion);
         BeginTheirs(); // VKB: their texture cache and buffer memory
         CheckRow(TR("Texture cleanup after loads"), s.texture_cleanup,

@@ -689,9 +689,9 @@
     },
     "menu:slow_motion": {
       "name": "Arreglo del bloqueo en cámara lenta (60 FPS / desbloqueado)",
-      "what": "Corrige un fallo conocido del juego a 60 FPS y desbloqueado: dos momentos en cámara lenta van a saltos y pueden congelar el juego (el niño no logra agarrarse y no pasa nada). Es el mismo fallo que hacía que los parches de 60 FPS de PS4 se congelaran aquí. Los momentos: el salto a la cola de Trico (s06_FallingBridge, misión FB_e02_Demo_003, cinemática fb_110; issues #39, #40) y el puente que se derrumba (s10_Pit, misión s10_06_Destroyed_Bridge_Gate_001, cinemática pi_160_p04_A). Aconsejado: bajar a 30 FPS solo mientras dura la cámara lenta y luego volver. O saltarse la cámara lenta. A 30 FPS no cambia nada.",
+      "what": "Dos momentos del juego se ven a cámara lenta: el salto a la cola de Trico (s06_FallingBridge) y el puente que se derrumba (s10_Pit). Van a tu frecuencia de imagen, sin bajar a 30 FPS. O salta la cámara lenta.",
       "choices": {
-        "0": "30 FPS en cámara lenta (aconsejado)",
+        "0": "Mantener la cámara lenta (aconsejado)",
         "1": "Saltar la cámara lenta"
       }
     },
@@ -1041,10 +1041,10 @@
     "64 MB (not recommended)": "64 MB (no recomendado)",
     "GPU readback batch": "Lote de lectura de GPU",
     "When the game reads GPU-written memory, also copy back the other GPU-written data around it. Off is fastest (2-5 FPS more in tests); 64 MB is not recommended.": "Cuando el juego lee memoria escrita por la GPU, copia también los demás datos escritos por la GPU que hay alrededor. Desactivado es lo más rápido (2-5 FPS más en pruebas); 64 MB no se recomienda.",
-    "30 FPS during slow motion (advised)": "30 FPS en cámara lenta (aconsejado)",
+    "Keep the slow motion (advised)": "Mantener la cámara lenta (aconsejado)",
     "Skip the slow motion": "Saltar la cámara lenta",
     "Slow-motion freeze fix (60 FPS / unlocked)": "Arreglo del bloqueo en cámara lenta (60 FPS / desbloqueado)",
-    "Fixes a known bug of the game at 60 FPS and unlocked: two slow-motion moments turn choppy and can freeze the game. The same bug made the PS4 60 FPS patches freeze here. The moments: the jump to Trico's tail (s06_FallingBridge, cutscene fb_110) and the collapsing bridge (s10_Pit). Issues #39 and #40. At 30 FPS nothing changes. Applies when the scene starts.": "Corrige un fallo conocido del juego a 60 FPS y desbloqueado: dos momentos en cámara lenta van a saltos y pueden congelar el juego. El mismo fallo hacía que los parches de 60 FPS de PS4 se congelaran aquí. Los momentos: el salto a la cola de Trico (s06_FallingBridge, cinemática fb_110) y el puente que se derrumba (s10_Pit). Issues #39 y #40. A 30 FPS no cambia nada. Se aplica cuando empieza la escena.",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Dos momentos se ven a cámara lenta: el salto a la cola de Trico (s06_FallingBridge) y el puente que se derrumba (s10_Pit). Se aplica al empezar la escena.",
     "Texture cleanup after loads": "Limpieza de texturas tras cargas",
     "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "Tras cada carga de fase o de punto de control, libera las texturas de fases anteriores que la nueva no usa. Sin esto se quedan en la memoria de vídeo hasta que falta espacio. En una prueba mantuvo 69 FPS donde el juego había bajado a 57 tras 28 cargas, pero en una prueba más larga el juego aún se volvió más lento tras muchas cargas (issue #20), así que por ahora está desactivado por defecto. Desactivado es el comportamiento original del emulador.",
     "Keep GPU-only textures": "Conservar texturas solo de GPU",

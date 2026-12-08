@@ -696,9 +696,9 @@
     },
     "menu:slow_motion": {
       "name": "慢動作卡死修復（60 FPS / 不鎖幀）",
-      "what": "修復遊戲在 60 FPS 和不鎖幀下的一個已知錯誤：兩段慢動作會變得卡頓，並可能使遊戲卡死（少年沒接住，然後什麼也不發生）。這也是 PS4 60 FPS 補丁在這裡卡死的同一個錯誤。這兩段是：跳向特里科尾巴（s06_FallingBridge，任務 FB_e02_Demo_003，過場 fb_110；issue #39、#40）和倒塌的橋（s10_Pit，任務 s10_06_Destroyed_Bridge_Gate_001，過場 pi_160_p04_A）。建議：僅在慢動作播放時降到 30 FPS，之後恢復。或者跳過慢動作。30 FPS 下沒有任何變化。",
+      "what": "遊戲中有兩個場面是慢動作：跳向大鷲尾巴（s06_FallingBridge）和崩塌的橋（s10_Pit）。它們以你的影格率運行，不會降到 30 FPS。也可以略過慢動作。",
       "choices": {
-        "0": "慢動作期間 30 FPS（建議）",
+        "0": "保留慢動作（建議）",
         "1": "跳過慢動作"
       }
     },
@@ -1052,10 +1052,10 @@
     "64 MB (not recommended)": "64 MB（不推薦）",
     "GPU readback batch": "GPU 回讀批處理",
     "When the game reads GPU-written memory, also copy back the other GPU-written data around it. Off is fastest (2-5 FPS more in tests); 64 MB is not recommended.": "遊戲讀取 GPU 寫入的記憶體時，同時把其周圍其他 GPU 寫入的資料也複製回來。關閉最快（測試中多 2-5 FPS）；不推薦 64 MB。",
-    "30 FPS during slow motion (advised)": "慢動作期間 30 FPS（建議）",
+    "Keep the slow motion (advised)": "保留慢動作（建議）",
     "Skip the slow motion": "跳過慢動作",
     "Slow-motion freeze fix (60 FPS / unlocked)": "慢動作卡死修復（60 FPS / 不鎖幀）",
-    "Fixes a known bug of the game at 60 FPS and unlocked: two slow-motion moments turn choppy and can freeze the game. The same bug made the PS4 60 FPS patches freeze here. The moments: the jump to Trico's tail (s06_FallingBridge, cutscene fb_110) and the collapsing bridge (s10_Pit). Issues #39 and #40. At 30 FPS nothing changes. Applies when the scene starts.": "修復遊戲在 60 FPS 和不鎖幀下的一個已知錯誤：兩段慢動作會變得卡頓，並可能使遊戲卡死。PS4 60 FPS 補丁在這裡卡死也是同一個錯誤。這兩段是：跳向特里科尾巴（s06_FallingBridge，過場 fb_110）和倒塌的橋（s10_Pit）。見 issue #39 和 #40。30 FPS 下沒有任何變化。在場景開始時生效。",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "有兩個場面是慢動作：跳向大鷲尾巴（s06_FallingBridge）和崩塌的橋（s10_Pit）。在場景開始時生效。",
     "Texture cleanup after loads": "載入後清理紋理",
     "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "每次載入關卡或檢查點後，釋放新關卡用不到的之前關卡的紋理。不開啟的話，它們會一直留在視訊記憶體中，直到視訊記憶體不足。在一次測試中，遊戲在 28 次載入後降到 57 FPS 時，它仍保持 69 FPS，但在更長的測試中，多次載入後遊戲仍會變慢（issue #20），因此目前預設關閉。關閉即模擬器的原始行為。",
     "Keep GPU-only textures": "保留僅存於 GPU 的紋理",
