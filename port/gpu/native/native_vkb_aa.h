@@ -27,6 +27,8 @@ constexpr u64 MotionPassPs = 0x5fce13a4, CombineCs = 0x252f2091, SmaaVs = 0x0a44
 void Init(const VkbVulkan::Instance& instance);
 /// The chosen AA (none: false); one relaxed load
 [[nodiscard]] bool On();
+/// F2b: the motion pass's attachments, the frame's cut and the combine are needed: an AA runs, or frame generation is on (with or without an AA)
+[[nodiscard]] bool FgInputsWanted();
 /// Live switching: the game's render thread, at the combine's capture: reads the in-game Anti-aliasing choice; a change makes SwitchDue true until
 /// BeforeCombine (recording thread) switches the AA
 void FollowMenu();
@@ -35,6 +37,10 @@ void FollowMenu();
 [[nodiscard]] bool Running();
 /// Recording thread, recording lock held: a draw of the motion pass with its pass's attachments (colours, then depth)
 void NoteMotionPass(std::span<const vk::Image> attachments, u32 color_count, bool has_depth);
+/// F2b: the motion pass is found by its one draw, the sky (MotionPassPs); a frame without a sky in view has no such draw, but its G-buffer passes still write
+/// the motion image. The learned motion image (0: none yet), and a pass (any recording thread) that writes it: the combine then runs on the learned images.
+[[nodiscard]] u64 MotionImageHandle();
+void NoteMotionWritten();
 /// Recording thread, recording lock held, outside a pass: right before the combine dispatch. Records the AA when this frame's inputs are known.
 /// `jitter`: the sub-pixel offset this frame's scene geometry was drawn with (OnCombineQueued); `fg_camera`: its camera for DLSS frame generation
 /// (FgCamera::Take, null: none), carried to the frame's FgInputs
@@ -104,7 +110,8 @@ struct FgInputs {
     u32 hudless_width{}, hudless_height{};
     u64 hudless_source{};
 };
-bool TakeFgInputs(FgInputs& out);
+/// F2b, presenter: the inputs of the frame whose display buffer is `display` (submitted; the presenter's global barrier orders it), else the newest finished ones
+bool TakeFgInputs(FgInputs& out, vk::Image display);
 /// F2b G3, recording thread, recording lock held: the game's final quad (RenderScene S25, PS UpscalePs: the finished frame into the display target, the
 /// interface comes after) was just drawn into `target`, or the AA upscaled into it in its place. The first one after the frame's AA copies `target` for DLSS FG.
 void NoteFinalQuad(vk::CommandBuffer cmd, vk::Image target);

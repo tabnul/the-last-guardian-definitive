@@ -690,7 +690,7 @@ void Presenter::RecordFrameGeneration(Frame* frame, vk::CommandBuffer cmdbuf, vk
         LOG_INFO(Render_Vulkan, "vkb frame generation ({}): {}", fsr ? "FSR" : "DLSS", fg_state ? "available" : "not available");
     }
     Core::Vkb::Aa::FgInputs inputs{};
-    if (!fg_state || !Core::Vkb::Aa::TakeFgInputs(inputs)) {
+    if (!fg_state || !Core::Vkb::Aa::TakeFgInputs(inputs, display_image)) {
         return; // no new game frame since the last one (menus, loading), or no AA running (TLG_VKB_AA)
     }
     const vk::Device device = instance.GetDevice();
@@ -742,7 +742,10 @@ void Presenter::RecordFrameGeneration(Frame* frame, vk::CommandBuffer cmdbuf, vk
                                 .oldLayout = vk::ImageLayout::eUndefined, .newLayout = vk::ImageLayout::eGeneral, .image = frame->fg_image,
                                 .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}},
     };
-    cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = static_cast<u32>(barriers.size()), .pImageMemoryBarriers = barriers.data()});
+    // the inputs may come from a frame still running on the GPU (submitted earlier on this queue): a global barrier makes its writes visible here
+    const vk::MemoryBarrier2 earlier{.srcStageMask = all, .srcAccessMask = vk::AccessFlagBits2::eMemoryWrite, .dstStageMask = all,
+                                     .dstAccessMask = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite};
+    cmdbuf.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &earlier, .imageMemoryBarrierCount = static_cast<u32>(barriers.size()), .pImageMemoryBarriers = barriers.data()});
     using Core::Vkb::DlssGlue::Image;
     const auto color = vk::ImageAspectFlagBits::eColor;
     if (fsr && !fsr_fg) {

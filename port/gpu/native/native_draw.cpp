@@ -10408,7 +10408,7 @@ u64 PS4_SYSV_ABI RecordingWrites(u64 device, u64 a1, u64 a2, u64 a3, u64 a4, u64
     if (K2Census::On()) {
         Guarded([&]() -> u64 { K2Census::Began(a1, a2 & 0xff, ret); return 0; });
     }
-    if (Core::Vkb::On() && Core::Vkb::Aa::On() && IsHeapPointer(a1)) {
+    if (Core::Vkb::On() && Core::Vkb::Aa::FgInputsWanted() && IsHeapPointer(a1)) { // F2b: frame generation takes the cut without an AA too
         // api-contract.md K4: the engine's camera cut for the frame this BeginRecording starts. FrameData + 0x31ea8 is 1 when Scene_CullViews saw a cut request
         // (render manager + 0xf80) **or a zero game step** (+ 0x31eac, the step, is 0.0 then), 2 when RenderFrame re-made the targets. RenderScene clears its history
         // on any of them; above 30 fps zero-step frames come in normal play (about 1 in 10, run k4_spears2), where the image does not move: our AA resets only on a cut

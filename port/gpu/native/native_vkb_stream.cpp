@@ -7,6 +7,7 @@
 #include "native/native_timeline.h"
 #include "native/native_framewalk.h"
 #include "native/native_vkb_stream.h"
+#include "native/native_vkb_aa.h"
 #include "native/vkb_core/vkb_reflex.h"
 #include "native/native_test_delay.h"
 #include "native/native_vkb.h"
@@ -1236,6 +1237,15 @@ bool UsePass(vk::CommandBuffer cmd, const Pass& pass, std::span<const Use> attac
         }
     }
     cmd.beginRendering(info);
+    // F2b: a pass that writes the AA's motion image (the G-buffer passes): the frame has motion even without a sky draw (Aa::MotionImageHandle)
+    if (const u64 motion = Core::Vkb::Aa::MotionImageHandle(); motion != 0) {
+        for (const Use& u : attachments) {
+            if (u.handle == motion) {
+                Core::Vkb::Aa::NoteMotionWritten();
+                break;
+            }
+        }
+    }
     t_rec->pass_open = true;
     t_rec->open_pass = pass;
     t_rec->pass_images.clear();

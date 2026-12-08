@@ -108,7 +108,7 @@ bool have_prev = false;
 std::atomic<u64> c_noted{0}, c_other_views{0}, c_taken{0}, c_none{0}, c_check_failed{0}, c_singular{0}, c_projection_unknown{0}, c_cuts{0},
     c_far_infinite{0}, c_forward_flipped{0};
 // the last frame's values (relaxed: read by the report)
-std::atomic<float> last_near{0.f}, last_far{0.f}, last_fov_deg{0.f}, last_aspect{0.f}, last_vp_error{0.f}, worst_vp_error{0.f};
+std::atomic<float> last_near{0.f}, last_far{0.f}, last_fov_deg{0.f}, last_aspect{0.f}, last_vp_error{0.f}, worst_vp_error{0.f}, last_vp_error_rows012{0.f};
 std::atomic<bool> last_inverted{false};
 
 } // namespace
@@ -137,24 +137,28 @@ bool Fill(bool cut, Camera& out, bool& depth_inverted) {
         return false;
     }
     noted.valid = false;
-    const Noted n = noted;
-    // the reading's own check: the view-projection is the view times the projection (row vectors)
+    Noted n = noted;
+    // The view-projection is the view times the unjittered projection (row vectors), made here: the record's + 0x1d0 is not that product in play (owner
+    // play 2026-12-08: relative difference ~17, 93 % of frames; the projection itself read right: fov 43, near 0.1, far 2002, 16:9), so it is only reported
     const M4 product = Mul(n.view, n.proj);
-    float scale = 1.f, error = 0.f;
+    float scale = 1.f, error = 0.f, error_rows012 = 0.f;
     for (int i = 0; i < 16; ++i) {
         scale = std::max(scale, std::fabs(n.view_proj[i]));
         error = std::max(error, std::fabs(product[i] - n.view_proj[i]));
+        if (i < 12) {
+            error_rows012 = std::max(error_rows012, std::fabs(product[i] - n.view_proj[i]));
+        }
     }
     error /= scale;
     last_vp_error.store(error, std::memory_order_relaxed);
+    last_vp_error_rows012.store(error_rows012 / scale, std::memory_order_relaxed); // ~0 with a large error: + 0x1d0 differs only in translation (camera-relative)
     if (error > worst_vp_error.load(std::memory_order_relaxed)) {
         worst_vp_error.store(error, std::memory_order_relaxed);
     }
     if (!(error < 1e-3f)) {
-        c_check_failed.fetch_add(1, std::memory_order_relaxed);
-        have_prev = false;
-        return false;
+        c_check_failed.fetch_add(1, std::memory_order_relaxed); // the record's VP differs (a count, no longer a refusal)
     }
+    n.view_proj = product;
     // a perspective projection for row vectors: w = s * z (s = +-1, column 3 = 0, 0, s, 0); ndc depth = A + B / d at view distance d = s * z
     const M4& p = n.proj;
     const float s = p[11];
@@ -253,6 +257,7 @@ nlohmann::json Report() {
             {"forward_flipped", c_forward_flipped.load()},
             {"vp_error", last_vp_error.load()},
             {"vp_error_worst", worst_vp_error.load()},
+            {"vp_error_rows012", last_vp_error_rows012.load()},
             {"near", last_near.load()},
             {"far", last_far.load()},
             {"fov_deg", last_fov_deg.load()},

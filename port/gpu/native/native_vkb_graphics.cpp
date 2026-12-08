@@ -3572,7 +3572,7 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
         Stream::SetHazardTag(ps_hash);
         (void)Stream::Hazard(cmd, std::span<const Stream::Use>{uses.data(), uses.size()});
     }
-    if (Core::Vkb::Aa::On() && ps_hash == Core::Vkb::Aa::MotionPassPs) [[unlikely]] { // F1: the scene colour, the game's motion and the depth of this frame
+    if (ps_hash == Core::Vkb::Aa::MotionPassPs && Core::Vkb::Aa::FgInputsWanted()) [[unlikely]] { // F2b: frame generation needs it without an AA too // F1: the scene colour, the game's motion and the depth of this frame
         boost::container::small_vector<vk::Image, 9> images;
         for (const Stream::Use& u : attachment_uses) {
             images.push_back(vk::Image{reinterpret_cast<VkImage>(u.handle)});
