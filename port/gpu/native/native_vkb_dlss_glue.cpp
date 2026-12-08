@@ -42,20 +42,57 @@ Vulkan::Dlss::Resource Res(const Image& i) {
 
 } // namespace
 
-bool FgWanted() {
-    static const bool wanted = [] {
-        const char* e = std::getenv("TLG_VKB_FG");
-        return e != nullptr && std::strcmp(e, "dlss") == 0 && Vulkan::Dlss::Get() != nullptr;
+bool LiveFgSwitch() {
+    static const bool on = [] {
+        const char* e = std::getenv("TLG_VKB_FG_LIVE");
+        return e == nullptr || e[0] != '0';
     }();
-    return wanted;
+    return on;
+}
+
+namespace {
+/// F2b G5: the menu's Frame generation as the game runs it now (tlg.ini frame_generation, live): 0 at a 30 FPS game rate or while the end credits lock it
+/// (TlgSettings::EffectiveFrameGeneration's rule; its DLSS check is the normal renderer's, so DLSS is left to Dlss::FgAvailable here)
+int MenuFg() {
+    const auto& v = TlgSettings::Get();
+    const int mode = v.frame_generation.load(std::memory_order_relaxed);
+    const u32 lock = v.credits_fps_lock;
+    if (mode == 0 || TlgSettings::FrameGenerationBlocked() || (lock != 0 && lock <= 30)) {
+        return 0;
+    }
+    return mode;
+}
+/// TLG_VKB_FG (the launcher's start choice): dlss / fsr, the only source with TLG_VKB_FG_LIVE=0
+int EnvFg() {
+    static const int fg = [] {
+        const char* e = std::getenv("TLG_VKB_FG");
+        return e == nullptr ? 0 : std::strcmp(e, "dlss") == 0 ? 1 : std::strcmp(e, "fsr") == 0 ? 2 : 0;
+    }();
+    return fg;
+}
+} // namespace
+
+bool FgWanted() {
+    if (Vulkan::Dlss::Get() == nullptr) {
+        return false;
+    }
+    return (LiveFgSwitch() ? MenuFg() : EnvFg()) == 1;
 }
 
 bool FsrFgWanted() {
-    static const bool wanted = [] {
-        const char* e = std::getenv("TLG_VKB_FG");
-        return e != nullptr && std::strcmp(e, "fsr") == 0;
-    }();
-    return wanted;
+    return (LiveFgSwitch() ? MenuFg() : EnvFg()) == 2;
+}
+
+bool FgSupported() {
+    Vulkan::Dlss* dlss = Vulkan::Dlss::Get();
+    return dlss != nullptr && dlss->Available() && dlss->FgAvailable();
+}
+
+void FgRelease(vk::Device device) {
+    if (Vulkan::Dlss* dlss = Vulkan::Dlss::Get()) {
+        IdleDevice(device);
+        dlss->FgRelease();
+    }
 }
 
 bool AnyFgWanted() {
@@ -78,7 +115,7 @@ bool Wanted() {
             return false;
         }
         const char* e = std::getenv("TLG_VKB_AA");
-        return LiveAaSwitch() || (e != nullptr && std::strcmp(e, "dlaa") == 0) || FgWanted();
+        return LiveAaSwitch() || LiveFgSwitch() || (e != nullptr && std::strcmp(e, "dlaa") == 0) || EnvFg() == 1;
     }();
     return wanted;
 }

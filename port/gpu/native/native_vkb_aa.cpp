@@ -1007,6 +1007,9 @@ void Init(const VkbVulkan::Instance& instance_) {
         std::string why;
         const bool dlss = Core::Vkb::DlssGlue::Usable(why);
         TlgSettings::ConfigureDlssSupport(dlss, dlss ? nullptr : why.c_str());
+        if (Core::Vkb::DlssGlue::LiveFgSwitch()) {
+            TlgSettings::ConfigureDlssFgSupport(dlss && Core::Vkb::DlssGlue::FgSupported()); // F2b G5: the menu's DLSS frame generation, as theirs sets it
+        }
         menu_code = MenuCode(); // the start value is not a switch
         if (asked[0] == '\0') {
             // TLG_VKB_AA not set (started without the launcher): the menu shows the tlg.ini choice, so run that choice, else the menu says

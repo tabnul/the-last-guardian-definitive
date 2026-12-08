@@ -112,6 +112,7 @@ private:
     s32 expected_frame_height{1080};
     // F2
     int fg_state{-1}; ///< -1 not asked yet, 0 not available, 1 available
+    int fg_kind{};    ///< F2b G5: the frame generation of the last frame (0 off, 1 DLSS, 2 FSR): a change asks again
     bool fg_failed{};
     u32 fg_width{}, fg_height{};
     u32 fg_render_width{}, fg_render_height{}; ///< F2b: the depth / motion size the feature was made for

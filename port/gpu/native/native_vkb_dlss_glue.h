@@ -25,10 +25,17 @@ struct Image {
 [[nodiscard]] bool Wanted();
 /// live AA switching (the in-game Anti-aliasing row): on unless TLG_VKB_AA_LIVE=0
 [[nodiscard]] bool LiveAaSwitch();
-/// F2: TLG_VKB_FG=dlss and the DLLs present
+/// F2b G5: frame generation follows the in-game menu live (tlg.ini frame_generation, read each call; off at a 30 FPS game rate); TLG_VKB_FG_LIVE=0: the
+/// old way, the start's TLG_VKB_FG only. DLSS-G is asked for at device creation whenever the DLLs are there (vk_dlss.cpp), so it can come on later.
+[[nodiscard]] bool LiveFgSwitch();
+/// F2: DLSS frame generation chosen (menu 1, or TLG_VKB_FG=dlss) and the DLLs present
 [[nodiscard]] bool FgWanted();
-/// F2: TLG_VKB_FG=fsr (AMD FSR 3 frame generation, vkb_fsr_fg.h; needs no DLSS)
+/// F2: FSR frame generation chosen (menu 2, or TLG_VKB_FG=fsr; AMD FSR 3, vkb_fsr_fg.h; needs no DLSS)
 [[nodiscard]] bool FsrFgWanted();
+/// F2b G5: the card and driver can run DLSS frame generation (the menu greys DLSS out otherwise)
+[[nodiscard]] bool FgSupported();
+/// F2b G5: frees the DLSS-G feature after frame generation went off (`device` idles first)
+void FgRelease(vk::Device device);
 /// F2: either kind of frame generation: the AA keeps the depth and motion for it
 [[nodiscard]] bool AnyFgWanted();
 /// Issue 99: Wanted, and the bridge and NGX came up with our device (their Dlss::Available, known once Initialize ran). False: `why` says what is wrong.

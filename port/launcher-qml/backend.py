@@ -37,8 +37,11 @@ AA_PLAIN = [("off", "Off"), ("smaa", "SMAA"), ("taa", "TAA")]
 UPSCALERS = [("off", "Off"), ("dlss", "DLSS"), ("fsr", "FSR")]
 PRESETS = [("0", "DLAA"),("1", "Quality"), ("2", "Balanced"), ("3", "Performance"), ("4", "Ultra performance")]
 RENDERERS = [("default", "Classic"), ("vulkan", "Vulkan")]
+# Frame generation (tlg.ini frame_generation: 0 off, 1 DLSS, 2 FSR, as the in-game menu): one made-up image between two game frames. DLSS first (owner
+# 2026-12-08: NVIDIA first, AMD FSR in a later step); FSR is listed only when the in-game menu already chose it
+FRAME_GENERATION = [("0", "Off"), ("1", "DLSS")]
 # keys kept in tlg.ini (the game's own file, also changed by the in-game menu); everything else is in settings.json
-INI_KEYS = ("aa", "upscaler", "preset")
+INI_KEYS = ("aa", "upscaler", "preset", "frame_generation")
 
 
 def pretty_point(stage, area):
@@ -305,6 +308,9 @@ class Launcher(QObject):
             return self._upscaler()
         if key == "preset":
             return str(tlg_run.quality_preset(self._ini()))
+        if key == "frame_generation":
+            v = str(self._ini().get("frame_generation", "0"))
+            return v if v in ("0", "1", "2") else "0"
         if key == "gpu_id":
             return str(s.get("gpu_id", -1))
         if key == "start_point":
@@ -324,6 +330,8 @@ class Launcher(QObject):
             path = tlg_run.user_dir() / "tlg.ini"; path.parent.mkdir(parents=True, exist_ok=True)
             if key == "preset":
                 tlg_run.update_ini(path, {"preset": int(val)})
+            elif key == "frame_generation":
+                tlg_run.update_ini(path, {"frame_generation": int(val)})
             elif key == "aa":
                 # the plain anti-aliasing: remembered apart (an upscaler takes tlg.ini's upscaler slot), written while no upscaler runs
                 self.settings["aa_plain"] = str(val); tlg_run.save_settings(self.settings)
@@ -353,8 +361,8 @@ class Launcher(QObject):
             self.refresh_status(); self.valuesChanged.emit(); self.load_art()
         if key == "game_language":
             self.artChanged.emit()          # Japanese shows the Japanese title
-        if key == "resolution":
-            self._bump()                    # the upscaling row's render sizes follow the output size
+        if key in ("resolution", "frame_rate"):
+            self._bump()                    # the upscaling row's render sizes follow the output size; frame generation is off at 30 FPS
 
     @Slot(str, result="QVariantList")
     def options(self, key):
@@ -364,6 +372,11 @@ class Launcher(QObject):
         if key == "aa":
             return [list(x) for x in AA_PLAIN]
         if key == "upscaler": return [list(x) for x in UPSCALERS]
+        if key == "frame_generation":
+            rows = [list(x) for x in FRAME_GENERATION]
+            if self.value("frame_generation") == "2":
+                rows.append(["2", "FSR"])
+            return rows
         if key == "preset":
             # the render size each level gives at the chosen output size (tlg_run.render_resolution: what the launcher patches the game to)
             size = tlg_run.resolution(self.settings)

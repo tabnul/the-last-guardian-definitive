@@ -539,6 +539,11 @@ ApplicationWindow {
                                 label: upSeg.kind === "dlss" ? "DLSS quality" : "FSR quality"
                                 Pick { width: parent.width; key: "preset" }
                             }
+                            // one made-up image between two game frames (DLSS: NVIDIA RTX 40 or newer); the game turns it off at 30 FPS
+                            SettingRow {
+                                label: "Frame generation"
+                                Seg { width: parent.width; key: "frame_generation"; enabled: launcher.revision >= 0 && String(launcher.value("frame_rate")) !== "30" }
+                            }
                             SettingRow { label: "Language"; Pick { width: parent.width; key: "game_language" } }
 
                             Item {

@@ -613,6 +613,13 @@ void ImageTab() {
         // the stored choice comes back with a higher rate. DLSS alone is greyed on a card without
         // DLSS frame generation.
         {
+            // VKB: the backend follows this row live (F2b G5, native_vkb_dlss_glue.cpp LiveFgSwitch), so it stays usable under it while HDR is greyed
+            // (TLG_VKB_FG_LIVE=0: greyed as before)
+            static const bool backend_fg_live = BackendRuns() && [] {
+                const char* e = std::getenv("TLG_VKB_FG_LIVE");
+                return e == nullptr || e[0] != '0';
+            }();
+            if (backend_fg_live) EndTheirs();
             const bool blocked = TlgSettings::FrameGenerationBlocked();
             const bool dlss_fg = s.dlss_fg_supported != 0;
             const int stored = s.frame_generation;
@@ -622,6 +629,10 @@ void ImageTab() {
             fg_help += ' ';
             fg_help += blocked ? TR("Off now: the game runs at 30 FPS (frame rate mode or Frame rate limit), too low for frame generation. Your choice comes back at a higher frame rate.")
                                : TR("With VSync on, the screen's refresh rate must be at least twice the game's frame rate.");
+            if (backend_fg_live) {
+                fg_help += ' ';
+                fg_help += TR("With the Vulkan backend it works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.");
+            }
             Row(TR("Frame generation"));
             ImGui::BeginDisabled(blocked);
             if (ImGui::BeginCombo("##value", fg_labels[shown])) {
@@ -637,6 +648,7 @@ void ImageTab() {
             ImGui::EndDisabled();
             Help(fg_help.c_str(), {ChoiceLabel(fg_labels, fg_values, 3, d.frame_generation), ""});
             ImGui::PopID();
+            if (backend_fg_live) BeginTheirs();
         }
         EndTheirs();
         ImGui::EndTable();

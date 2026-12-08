@@ -24,6 +24,7 @@
 #include "native/native_vkb_objects.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_platform.h"
 #include "native/vkb_core/vkb_device.h"
+#include "native/vkb_core/vkb_precise_wait.h"
 #include "sdl_window.h"
 #include "tlg_overlay.h"
 #include "tlg_settings.h"
@@ -434,7 +435,9 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
             swapchain.Recreate(window.GetWidth(), window.GetHeight());
         }
     }
-    // F2: the generated image now, the real frame half a frame later (their presenter's pacing)
+    // F2: the generated image now, the real frame half a game frame later. F2b G4 (NVIDIA's DLSS-FG guide: the generated frame right after its evaluation,
+    // the real one at equal spacing, off the render thread: this is the VideoOut present thread): the half frame counts from the flip, not from the end of
+    // the generated present (a present that waited for its swapchain image pushed the real frame late), and the wait sleeps on a timer instead of holding a core
     const auto flip_time = std::chrono::steady_clock::now();
     if (frame->fg_ready && !is_reusing_frame) {
         const float gap_ms = std::chrono::duration<float, std::milli>(flip_time - fg_last_flip).count();
@@ -446,11 +449,8 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         TlgOverlay::SetPresentingGenerated(false);
         if (shown) {
             Core::Vkb::Aa::NoteFg(false, true, false);
-            const auto target = std::chrono::steady_clock::now() +
-                                std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<float, std::milli>(fg_interval_ms * 0.5f));
-            while (std::chrono::steady_clock::now() < target) {
-                std::this_thread::yield();
-            }
+            const auto target = flip_time + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<float, std::milli>(fg_interval_ms * 0.5f));
+            WaitUntil(target);
             if (++fg_presented % 600 == 0) {
                 LOG_INFO(Render_Vulkan, "vkb frame generation: {} generated, {:.1f} ms a game frame", fg_presented, fg_interval_ms);
             }
@@ -662,10 +662,23 @@ bool Presenter::RecordHudless(Frame* frame, vk::CommandBuffer cmdbuf, const Core
 
 void Presenter::RecordFrameGeneration(Frame* frame, vk::CommandBuffer cmdbuf, vk::Image display_image, bool srgb_view, vk::ImageView& hudless_view) {
     frame->fg_ready = false;
-    if (!Core::Vkb::DlssGlue::AnyFgWanted() || fg_failed) {
+    // F2b G5: the menu switches frame generation live. Off (or FSR now): the DLSS-G feature is freed; a new choice gets a new try after a failure
+    if (!Core::Vkb::DlssGlue::FgWanted() && fg_width != 0) {
+        Core::Vkb::DlssGlue::FgRelease(instance.GetDevice());
+        fg_width = fg_height = fg_render_width = fg_render_height = 0;
+        fg_format = vk::Format{};
+        LOG_INFO(Render_Vulkan, "vkb frame generation (DLSS): off, its feature freed");
+    }
+    const bool fsr = Core::Vkb::DlssGlue::FsrFgWanted();
+    const int kind = fsr ? 2 : Core::Vkb::DlssGlue::FgWanted() ? 1 : 0;
+    if (kind != fg_kind) {
+        fg_kind = kind;
+        fg_failed = false;
+        fg_state = -1;
+    }
+    if (kind == 0 || fg_failed) {
         return;
     }
-    const bool fsr = Core::Vkb::DlssGlue::FsrFgWanted(); // TLG_VKB_FG has one value: fsr or dlss
     if (fg_state < 0) {
         fg_state = fsr || Core::Vkb::DlssGlue::FgAvailable() ? 1 : 0; // FSR: the library is linked in, its context is made on first use
         LOG_INFO(Render_Vulkan, "vkb frame generation ({}): {}", fsr ? "FSR" : "DLSS", fg_state ? "available" : "not available");
