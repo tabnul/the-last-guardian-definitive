@@ -4111,12 +4111,16 @@ bool ClearDepthStencil(u64 view_id, u32 flags, float depth, u32 stencil) {
     return true;
 }
 
-std::atomic<u64> c_tex_map_copies{0}, c_tex_map_bytes{0}, c_tex_map_no_image{0}, c_tex_map_bad_layout{0}, c_tex_map_bad_pitch{0};
+std::atomic<u64> c_tex_map_copies{0}, c_tex_map_bytes{0}, c_tex_map_no_image{0}, c_tex_map_bad_layout{0}, c_tex_map_bad_pitch{0}, c_tex_map_size_mismatch{0}, c_tex_map_into_gpu_written{0},
+    c_tex_map_no_pointer{0};
+void NoteTextureMapNoPointer() {
+    c_tex_map_no_pointer.fetch_add(1, std::memory_order_relaxed);
+}
 bool TextureMapsOn() {
     static const bool on = [] { const char* e = std::getenv("TLG_LEGACY_TEXTURE_MAPS"); return e == nullptr || e[0] != '1'; }();
     return on;
 }
-bool TextureMapWritten(u64 texture_id, u32 subresource, const u8* data, u32 row_pitch, u32 depth_pitch) {
+bool TextureMapWritten(u64 texture_id, u32 subresource, const u8* data, u32 row_pitch, u32 depth_pitch, u32 engine_width, u32 engine_height) {
     if (!On() || !device_ready || data == nullptr) {
         return false;
     }
@@ -4142,6 +4146,14 @@ bool TextureMapWritten(u64 texture_id, u32 subresource, const u8* data, u32 row_
         }
         image = img.image, format = img.format;
         extent = vk::Extent3D{std::max(img.width >> mip, 1u), std::max(img.height >> mip, 1u), volume ? std::max(img.depth >> mip, 1u) : 1u};
+        // the engine sized the block for its own texture: our image must be that size, so the rows read below stay inside the block
+        if (extent.width != std::max(engine_width >> mip, 1u) || extent.height != std::max(engine_height >> mip, 1u)) {
+            c_tex_map_size_mismatch.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        if (img.gpu_written) { // principle 3 census: the engine's own copy writes a texture the GPU also writes (counted, as the engine does it)
+            c_tex_map_into_gpu_written.fetch_add(1, std::memory_order_relaxed);
+        }
     }
     // the block's layout: rows of `row_pitch` bytes (whole texel blocks), `depth_pitch` bytes per slice of a volume
     const auto block = vk::blockExtent(format);
@@ -5155,7 +5167,9 @@ nlohmann::json ObjectsReport() {
                                                         {"skipped_deleted", c_loaded_skipped_deleted.load()}}},
                           {"texture_copies", {{"copies", c_tex_copies.load()}, {"no_image", c_tex_copy_no_image.load()}, {"mismatch", c_tex_copy_mismatch.load()}}},
                           {"texture_maps_written", {{"on", TextureMapsOn()}, {"copies", c_tex_map_copies.load()}, {"bytes", c_tex_map_bytes.load()}, {"no_image", c_tex_map_no_image.load()},
-                                                    {"not_ready", c_tex_map_bad_layout.load()}, {"bad_pitch", c_tex_map_bad_pitch.load()}}},
+                                                    {"not_ready", c_tex_map_bad_layout.load()}, {"bad_pitch", c_tex_map_bad_pitch.load()},
+                                                    {"size_mismatch", c_tex_map_size_mismatch.load()}, {"no_pointer", c_tex_map_no_pointer.load()},
+                                                    {"into_gpu_written", c_tex_map_into_gpu_written.load()}}},
                           {"buffer_lookups", {{"range_leaves_a_device_buffer", c_find_straddle.load()}, {"not_in_place", c_find_none.load()}}},
                           {"r7_census", R7CensusReport()},
                           {"bind_by_object", BindByObjectReport()},

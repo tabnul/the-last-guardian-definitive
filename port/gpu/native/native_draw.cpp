@@ -6753,7 +6753,7 @@ std::atomic<u64> c_dyn_taken_at_work{0};
 /// go on (the engine's Unmap is empty), as for the dynamic buffers above.
 struct TexMap {
     u64 resource{}, texture_id{}, pointer{};
-    u32 subresource{}, row_pitch{}, depth_pitch{};
+    u32 subresource{}, row_pitch{}, depth_pitch{}, width{}, height{}; ///< width, height: the engine's texture size (mip 0)
 };
 thread_local TexMap t_tex_map{};
 inline void TakePendingTextureMap() {
@@ -6762,7 +6762,7 @@ inline void TakePendingTextureMap() {
     }
     const TexMap m = t_tex_map;
     t_tex_map = {};
-    (void)Core::Vkb::TextureMapWritten(m.texture_id, m.subresource, reinterpret_cast<const u8*>(m.pointer), m.row_pitch, m.depth_pitch);
+    (void)Core::Vkb::TextureMapWritten(m.texture_id, m.subresource, reinterpret_cast<const u8*>(m.pointer), m.row_pitch, m.depth_pitch, m.width, m.height); // refusals are counted there
 }
 inline void TakePendingDynamicMap() {
     TakePendingTextureMap(); // issue 259: a texture Map's block too
@@ -7492,7 +7492,7 @@ u64 PS4_SYSV_ABI DynTextureFill(u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, 
         const u64 result = reinterpret_cast<GuestDraw6>(original)(a0, a1, a2, a3, a4, a5);
         // issue 259: the rows go into the Map's linear block, not into the texture's memory, so re-reading that memory brought back old contents. The block is
         // complete here: it goes into our image now (TextureMapWritten), in the stream before any later work reads the texture (taken only at the thread's next
-        // draw, the copy came after work that already read the texture: rocks stayed wet in 6 of 8 takes, 0 of 4 when taken here). LEGACY(texture_maps):
+        // draw, the copy came after work that already read the texture: rocks stayed wet in 6 of 8 takes, 0 of 7 when taken here). LEGACY(texture_maps):
         // TLG_LEGACY_TEXTURE_MAPS=1 re-reads the texture's memory here, as before
         TakePendingTextureMap();
         if (const u64 texture = Rd<u64>(a0, 0x40); !Core::Vkb::TextureMapsOn() && Rd<u64>(a0, 0x20) != before && IsHeapPointer(texture)) {
@@ -10733,7 +10733,10 @@ u64 PS4_SYSV_ABI TagMap(u64 ctx, u64 resource, u64 subresource, u64 type, u64 a4
             const u64 result = reinterpret_cast<GuestMap7>(original_map)(ctx, resource, subresource, type, a4, size, out_map);
             const u64 pointer = Rd<u64>(out_map, 0);
             if (static_cast<u32>(result) == 0 && pointer != 0) {
-                t_tex_map = {resource, Rd<u64>(resource, 0x10), pointer, static_cast<u32>(subresource), Rd<u32>(out_map, 8), Rd<u32>(out_map, 0xc)};
+                t_tex_map = {resource, Rd<u64>(resource, 0x10), pointer, static_cast<u32>(subresource), Rd<u32>(out_map, 8), Rd<u32>(out_map, 0xc), Rd<u32>(resource, 0x180),
+                             Rd<u32>(resource, 0x124) == 2 ? 1u : Rd<u32>(resource, 0x184)}; // (a 1D texture has no height)
+            } else {
+                Core::Vkb::NoteTextureMapNoPointer();
             }
             return 0x8000000000000000ull | (result & 0x7fffffffffffffffull);
         }
