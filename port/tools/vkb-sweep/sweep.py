@@ -12,7 +12,8 @@ Usage: sweep.py OUT VKB TAKES [--scenes FILE] [--reference DIR] [NAME=VALUE ...]
   NAME=VALUE      go into the game's environment of every take (passed on to shot.py).
 
 Environment switches of shot.py pass through, for example SHOT_TRICO=hide|show|away (away: Trico sent far up,
-issue 260; default hide).
+issue 260; default hide) and SHOT_EXPOSURE_S (seconds at normal speed at the photo camera before the freeze,
+issue 254; default 0 = off, set 4 when both engines are taken fresh in one run).
 
 Every take is one run of shot.py: a fresh game start, the GPU memory guard (SHOT_GTT_LIMIT_GB), the fixed
 picture recipe. The debug server is switched on for every take (TLG_DEBUG_SERVER_PORT, default 8790 here) so
