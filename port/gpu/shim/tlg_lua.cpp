@@ -42,6 +42,8 @@
 
 // Set by src/probe.c once the physics world moves by the frame's exact time.
 extern "C" volatile unsigned char tlg_physics_exact = 0;
+// Set by native/native_game_time.cpp when its game step hook runs.
+extern "C" volatile unsigned char tlg_step_hook_live = 0;
 
 namespace {
 using LoadFn = int(__attribute__((sysv_abi))*)(void*, void*, const char*, uint64_t,
@@ -1176,16 +1178,15 @@ bool GameEdits(std::string& patched, std::string_view name) {
     // Above 30 FPS, tlg.ini slow_motion (env TLG_SLOW_MOTION wins): 0 = cap at 30 (default),
     // 1 = skip the slow motion (the v0.5.0 behaviour), 2 = the game's slow motion at the full
     // frame rate, no cap (env only).
-    // The tail catch needs no cap when the step is the real frame time (Unlocked, TLG_GAME_STEP=raw)
-    // and the physics moves by exactly that (played 2026-12-08), so 0 means full rate there.
+    // The tail catch needs no cap when the slowed game takes the real frame time as its step (the
+    // step hook, every frame rate mode) and the physics moves by exactly that (played 2026-12-08 on
+    // Unlocked), so 0 means full rate.
     // TLG_SLOW_MOTION=0 forces the cap. The s10 bridge is not played yet and keeps it.
     static const char* slow_env = std::getenv("TLG_SLOW_MOTION");
     const bool skip_slow = slow_env ? std::atoi(slow_env) == 1 : s.slow_motion.load() == 1;
     const bool full_rate = slow_env && std::atoi(slow_env) == 2;
-    static const char* step_env = std::getenv("TLG_GAME_STEP");
-    const bool tail_full_rate =
-        full_rate || (!slow_env && !skip_slow && tlg_physics_exact != 0 && step_env &&
-                      std::strcmp(step_env, "raw") == 0);
+    const bool tail_full_rate = full_rate || (!slow_env && !skip_slow && tlg_physics_exact != 0 &&
+                                              tlg_step_hook_live != 0);
     if (name == "data_trico/game/scripts/stages/s10_Pit/missionScript.lua") {
         const size_t at = patched.find(SlowMotion);
         if (at == std::string::npos) {

@@ -28,6 +28,9 @@
 
 // shim/tlg_lua.cpp: set while a game fix's slow-motion 30 FPS cap runs; the continuous step below then gives way to the game's own step.
 extern "C" volatile unsigned char tlg_slowmo_game_step;
+// shim/tlg_lua.cpp: the physics world moves by the exact frame time (set by src/probe.c); the step hook below has run (the slow-motion fix then needs no cap).
+extern "C" volatile unsigned char tlg_physics_exact;
+extern "C" volatile unsigned char tlg_step_hook_live;
 
 namespace Core::NativeGameTime {
 
@@ -113,7 +116,7 @@ float TargetFrameTime() {
     }();
     return t;
 }
-std::atomic<u64> c_continuous{0}, c_auto_raw_frames{0}, c_auto_switches{0}, c_slowmo_game_step{0};
+std::atomic<u64> c_continuous{0}, c_auto_raw_frames{0}, c_auto_switches{0}, c_slowmo_game_step{0}, c_slowed{0};
 /// TLG_VKB_GAME_FIX_CAPS=0: the continuous step runs through the slow-motion cap as before (the boy can fall short of Trico's tail), and a
 /// fixed frame limit wins over the game-fix lock again (videoout/driver.cpp)
 bool SlowmoKeepsGameStep() {
@@ -121,17 +124,38 @@ bool SlowmoKeepsGameStep() {
     return on;
 }
 bool auto_raw = false; // (the game's main thread only)
+/// The game's own step is cut to whole 1/360 s: in slow motion above 30 FPS that is under a unit a frame and the boy cannot jump (60) or move (120). While the game is
+/// slowed (the clock's two time scales, + 0x1b0 and + 0x1b8, which FUN_01d16480 multiplies into the step; 0.10 and 0.15 are the game's own slow motions, far below is the
+/// photo mode's frozen world; a long frame does not count) every mode takes the real frame time. Needs the physics world to move by exactly that (src/probe.c).
+float GameSpeed(const GuestHooks::MidContext* context) {
+    float a = 1.0f, b = 1.0f;
+    std::memcpy(&a, reinterpret_cast<const void*>(context->rdi + 0x1b0), sizeof(a));
+    std::memcpy(&b, reinterpret_cast<const void*>(context->rdi + 0x1b8), sizeof(b));
+    return a * b;
+}
+bool Slowed(const GuestHooks::MidContext* context) {
+    float step = 0.0f; // 0 while paused
+    std::memcpy(&step, reinterpret_cast<const void*>(context->rdi + 0x19c), sizeof(step));
+    const float speed = GameSpeed(context);
+    return tlg_physics_exact != 0 && TargetFrameTime() < 1.0f / 45.0f && step > 0.0f && speed > 0.05f && speed < 0.9f;
+}
 u64 PS4_SYSV_ABI ContinuousStep(GuestHooks::MidContext* context) {
-    if (!ContinuousStepOn()) {
-        return 0;
-    }
+    tlg_step_hook_live = 1;
     if (tlg_slowmo_game_step != 0 && SlowmoKeepsGameStep()) {
         if (c_slowmo_game_step.fetch_add(1, std::memory_order_relaxed) == 0) {
             std::printf("Game step: the game's own step during the slow-motion cap\n");
         }
         return 0; // the game's own step while the slow-motion cap runs: the same whole 1/360 s units for every reader
     }
-    if (Mode() == StepMode::Auto) {
+    const bool slowed = Slowed(context);
+    if (slowed && Mode() != StepMode::Raw) {
+        if (c_slowed.fetch_add(1, std::memory_order_relaxed) == 0) {
+            std::printf("Game step: the real frame time while the game is slowed (speed %.3f)\n", GameSpeed(context));
+        }
+    } else if (!ContinuousStepOn()) {
+        return 0;
+    }
+    if (Mode() == StepMode::Auto && !slowed) {
         const float target = TargetFrameTime();
         float smooth = 0.0f;
         if (context->rax != 0) {
