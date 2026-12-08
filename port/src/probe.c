@@ -1534,6 +1534,79 @@ static void install_height_pull_fix(Segment *segments, uint64_t count) {
     printf("Height pull: ready\n");
 }
 
+/* The physics world step (0x1f84b70) moves Havok by whole units of 1/360 s: N = floor(step * 360
+ * + 0.1), two world steps of about N / 2 units, one solver sub-step per unit. The rest of the frame
+ * time is dropped. The game's own step is already whole units, but Unlocked (TLG_GAME_STEP=raw) feeds
+ * the real frame time, so physics ran slow: 69 % at 125 FPS, 80 % at 144; slow motion froze it. A stub
+ * over the rounding (0x1f84c5f) carries the rest into the next frame, so physics keeps real time and
+ * stays on whole units. TLG_PHYSICS_CARRY=0 turns it off. */
+static ABI int32_t physics_units(float scaled, const void *world) {   /* scaled = step * 360 + 0.1 */
+    static struct { const void *world; float carry; } slot[4];
+    static uint32_t next;
+    static int64_t steps, given, cut;
+    static double due;
+    const float x = scaled - 0.1f;
+    const int32_t without = (int32_t)floorf(scaled);
+    if (!(x > 0.0f && x < 3600.0f)) return without;       /* paused: the game's own result */
+    int i = 0;
+    while (i < 4 && slot[i].world != world) i++;
+    if (i == 4) { i = (int)(next++ & 3); slot[i].world = world; slot[i].carry = 0.0f; }
+    const float total = x + slot[i].carry;
+    const int32_t n = (int32_t)floorf(total + 0.1f);
+    slot[i].carry = total - (float)n;
+    due += x; given += n; cut += without;
+    if (++steps % 1200 == 0)
+        printf("Physics step: %.0f units of 1/360 s due, %" PRId64 " given, %" PRId64
+               " without the carry (%" PRId64 " steps)\n", due, given, cut, steps);
+    return n;
+}
+static void install_physics_carry(Segment *segments, uint64_t count) {
+    const char *mode = getenv("TLG_PHYSICS_CARRY");
+    if (mode && !strtoul(mode, NULL, 0)) return;
+    static const uint64_t site = 0xf84c5f, back = 0xf84c69;
+    /* vroundss xmm0, xmm0, xmm0, 9; vcvttss2si r15d, xmm0: replaced by the stub (r15d = N) */
+    static const unsigned char expect[10] = {0xc4,0xe3,0x79,0x0a,0xc0,0x09,0xc5,0x7a,0x2c,0xf8};
+    if (!mapped(segments, count, site, 10) || memcmp(image + site, expect, 10)) {
+        printf("Physics step carry: unavailable (code signature mismatch)\n");
+        return;
+    }
+    unsigned char *stub = allocate(page_size), *s = stub;
+    /* lea rsp, [rsp-128] (red zone); push rax rcx rdx rsi rdi r8-r11; sub rsp, 0x108 */
+    static const unsigned char pre[] = {0x48,0x8d,0x64,0x24,0x80,
+        0x50,0x51,0x52,0x56,0x57,0x41,0x50,0x41,0x51,0x41,0x52,0x41,0x53, 0x48,0x81,0xec,0x08,0x01,0x00,0x00};
+    memcpy(s, pre, sizeof pre); s += sizeof pre;
+    for (int r = 0; r < 16; r++) {                            /* movups [rsp+r*16], xmmR */
+        *s++ = 0x0f; if (r >= 8) { s[-1] = 0x44; *s++ = 0x0f; }
+        *s++ = 0x11; *s++ = (unsigned char)(0x84 | ((r & 7) << 3)); *s++ = 0x24;
+        const int32_t off = r * 16; memcpy(s, &off, 4); s += 4;
+    }
+    *s++ = 0x4c; *s++ = 0x89; *s++ = 0xf7;                    /* mov rdi, r14 (the physics object) */
+    *s++ = 0x48; *s++ = 0xb8; const uintptr_t fn = (uintptr_t)physics_units; memcpy(s, &fn, 8); s += 8;
+    *s++ = 0xff; *s++ = 0xd0;                                 /* call rax */
+    *s++ = 0x41; *s++ = 0x89; *s++ = 0xc7;                    /* mov r15d, eax */
+    for (int r = 0; r < 16; r++) {                            /* movups xmmR, [rsp+r*16] */
+        *s++ = 0x0f; if (r >= 8) { s[-1] = 0x44; *s++ = 0x0f; }
+        *s++ = 0x10; *s++ = (unsigned char)(0x84 | ((r & 7) << 3)); *s++ = 0x24;
+        const int32_t off = r * 16; memcpy(s, &off, 4); s += 4;
+    }
+    /* add rsp, 0x108; pop r11-r8 rdi rsi rdx rcx rax; lea rsp, [rsp+128]; jmp [rip] */
+    static const unsigned char post[] = {0x48,0x81,0xc4,0x08,0x01,0x00,0x00,
+        0x41,0x5b,0x41,0x5a,0x41,0x59,0x41,0x58,0x5f,0x5e,0x5a,0x59,0x58,
+        0x48,0x8d,0xa4,0x24,0x80,0x00,0x00,0x00, 0xff,0x25,0x00,0x00,0x00,0x00};
+    memcpy(s, post, sizeof post); s += sizeof post;
+    const uintptr_t to_back = (uintptr_t)image + back; memcpy(s, &to_back, 8);
+    const int64_t delta = (int64_t)(uintptr_t)stub - (int64_t)(uintptr_t)(image + site + 5);
+    if (delta < INT32_MIN || delta > INT32_MAX) {
+        printf("Physics step carry: unavailable (outside relative-jump range)\n");
+        return;
+    }
+    protect(stub, page_size, 5);
+    const int32_t relative = (int32_t)delta;
+    image[site] = 0xe9; memcpy(image + site + 1, &relative, 4);
+    memset(image + site + 5, 0x90, 5);
+    printf("Physics step carry: ready\n");
+}
+
 /* TLGPATCH (tlg_patches.py): the patches' image base, then byte writes at image offsets, applied
  * after relocation. A write may replace a whole base-relative pointer slot (60/90 FPS++ swap
  * function pointers): the patch holds the address at the patches' base, rebased here. */
@@ -2038,6 +2111,7 @@ int main(int argc, char **argv) {
     if (gpu_enabled) install_reinit_lock(segments, ns);
     if (gpu_enabled) install_trico_guard(segments, ns);
     install_height_pull_fix(segments, ns);
+    install_physics_carry(segments, ns);
     if (gpu_enabled) tlggpu_set_game_sema_signal(runtime_sema_signal); /* VKB: a backend wait keeps the game's job scheduler awake (issue 78) */
     if (gpu_enabled) { void (*m)(uint64_t *,int)=NULL; volatile uint64_t *spin=NULL; runtime_sema_test_hooks(&m,&spin); tlggpu_set_sema_test(m,spin); } /* K4 test only */
     if (gpu_enabled) tlggpu_install_hooks((uintptr_t)image, size); /* VKB: the engine-to-Vulkan backend's hooks (TLG_VKB=1 only) */
