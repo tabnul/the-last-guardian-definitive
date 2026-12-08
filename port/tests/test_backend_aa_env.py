@@ -51,9 +51,10 @@ class BackendAaEnvTests(unittest.TestCase):
                 self.assertEqual(tlg_run.loaded_upscaler(ini), loaded)
                 self.assertEqual(tlg_run.backend_aa_env({}, ini).get('TLG_VKB_AA'), aa)
 
-    def test_frame_generation_needs_an_aa(self):
+    def test_frame_generation_without_an_aa(self):
+        # F2b note 115: the backend makes frame generation's inputs itself, the AA stays off
         env = tlg_run.backend_aa_env({}, {'aa_row': '1', 'upscaler': 'off', 'frame_generation': '1'})
-        self.assertEqual(env, {'TLG_VKB_AA': 'dlaa', 'TLG_VKB_FG': 'dlss'})
+        self.assertEqual(env, {'TLG_VKB_AA': 'off', 'TLG_VKB_FG': 'dlss'})
         # TAA with frame generation: the engine has no TAA, it says so and runs FSR 3.1 (frame generation makes its own inputs)
         env = tlg_run.backend_aa_env({}, {'aa_row': '1', 'upscaler': 'taa', 'frame_generation': '1'})
         self.assertEqual(env, {'TLG_VKB_AA': 'taa', 'TLG_VKB_FG': 'dlss'})
