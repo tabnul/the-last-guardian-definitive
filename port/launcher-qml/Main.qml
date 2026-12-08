@@ -89,7 +89,7 @@ ApplicationWindow {
     component Pick: ComboBox {
         id: cb
         property string key
-        property var opts: launcher.options(key)
+        property var opts: { launcher.revision; return launcher.options(key) }   // re-read when a setting it depends on changes
         model: opts.map(o => o[1])
         currentIndex: Math.max(0, opts.findIndex(o => o[0] === String(launcher.value(key))))
         onActivated: (i) => launcher.setValue(key, opts[i][0])
@@ -517,7 +517,15 @@ ApplicationWindow {
                             SettingRow { label: "Display"; Seg { width: parent.width; key: "display_mode" } }
                             SettingRow { label: "Resolution"; Pick { width: parent.width; key: "resolution" } }
                             SettingRow { label: "Frame rate"; Seg { width: parent.width; key: "frame_rate" } }
-                            SettingRow { label: "Anti-aliasing"; Seg { width: parent.width; key: "aa" } }
+                            SettingRow { label: "Anti-aliasing"; Seg { id: aaSeg; width: parent.width; key: "aa" } }
+                            // DLSS / FSR upscaling: the game draws at a lower size and the AA upscales it (both renderers; the new engine since vkb-upscale).
+                            // Only with an AA that upscales: with Off the game would just enlarge a smaller frame itself
+                            SettingRow {
+                                readonly property string aaKind: aaSeg.opts.length ? aaSeg.opts[aaSeg.current][0] : "off"
+                                visible: aaKind !== "off"
+                                label: aaKind === "dlss" ? "DLSS upscaling" : "FSR upscaling"
+                                Pick { width: parent.width; key: "preset" }
+                            }
                             SettingRow { label: "Language"; Pick { width: parent.width; key: "game_language" } }
 
                             Item {
@@ -620,7 +628,6 @@ ApplicationWindow {
                                 Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.line }
                             }
                             SettingRow { label: "Graphics card"; Pick { width: parent.width; key: "gpu_id" } }
-                            SettingRow { label: "Render quality"; Pick { width: parent.width; key: "preset" } }
                             SettingRow { label: "VSync"; Toggle { width: parent.width; key: "vsync" } }
                             SettingRow { label: "Show FPS"; Toggle { width: parent.width; key: "show_fps" } }
                             SettingRow { label: "Skip intro logos"; Toggle { width: parent.width; key: "skip_logos" } }

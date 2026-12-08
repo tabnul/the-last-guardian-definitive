@@ -47,6 +47,7 @@ class Launcher(QObject):
     busyChanged = Signal()
     valuesChanged = Signal()
     artChanged = Signal()
+    problemsChanged = Signal()     # the game folder check (and the update merge offer) changed; declared before the properties that use it
 
     def __init__(self):
         super().__init__()
@@ -58,6 +59,7 @@ class Launcher(QObject):
         self._art = {}            # art.json of the pictures read from the player's game (gameart.py)
         self._problems = []       # game_check.Problem list of the current game folder
         self._merge_offer = {}    # base + update found in two folders: what merging them would do (game_merge.py)
+        self._revision = 0        # bumped when the resolution or the anti-aliasing changes (the upscaling row reads both)
         self._art_lock = threading.Lock()
         self.refresh_status()
         self.load_art()
@@ -143,6 +145,17 @@ class Launcher(QObject):
     def _get_busy(self): return self._busy
     status = Property(str, _get_status, notify=statusChanged)
     busy = Property(bool, _get_busy, notify=busyChanged)
+
+    revisionChanged = Signal()
+
+    def _get_revision(self):
+        return self._revision
+
+    revision = Property(int, _get_revision, notify=revisionChanged)    # rows whose options depend on other settings re-read on a change
+
+    def _bump(self):
+        self._revision += 1
+        self.revisionChanged.emit()
 
     def _set_status(self, text):
         self._status = text; self.statusChanged.emit()
@@ -248,7 +261,6 @@ class Launcher(QObject):
     def _get_has_errors(self):
         return any(p.level == "error" for p in self._problems) or not self.settings.get("game_dir")
 
-    problemsChanged = Signal()
     problems = Property("QVariantList", _get_problems, notify=problemsChanged)
     hasErrors = Property(bool, _get_has_errors, notify=problemsChanged)
 
@@ -284,11 +296,13 @@ class Launcher(QObject):
             if key == "preset":
                 tlg_run.update_ini(path, {"preset": int(val)})
             elif val == "off":
-                tlg_run.update_ini(path, {"aa_row": 1, "dlaa": 0})
+                # no upscaler without DLSS / FSR: a render size below the output would only get the game's own bilinear enlarge, so native again
+                tlg_run.update_ini(path, {"aa_row": 1, "dlaa": 0, "preset": 0})
             else:
                 current = self._ini().get("upscaler", "")
                 up = "dlss" if val == "dlss" else (current if current in ("fsr3", "fsr4") else "fsr3")
                 tlg_run.update_ini(path, {"aa_row": 1, "dlaa": 1, "upscaler": up})
+            self._bump()
             return
         if key == "gpu_id":
             val = int(val)
@@ -304,6 +318,8 @@ class Launcher(QObject):
             self.refresh_status(); self.valuesChanged.emit(); self.load_art()
         if key == "game_language":
             self.artChanged.emit()          # Japanese shows the Japanese title
+        if key == "resolution":
+            self._bump()                    # the upscaling row's render sizes follow the output size
 
     @Slot(str, result="QVariantList")
     def options(self, key):
@@ -311,7 +327,14 @@ class Launcher(QObject):
         if key == "display_mode": return [list(x) for x in DISPLAY]
         if key == "frame_rate": return [list(x) for x in FRAME_RATES]
         if key == "aa": return [list(x) for x in AA]
-        if key == "preset": return [list(x) for x in PRESETS]
+        if key == "preset":
+            # the render size each level gives at the chosen output size (tlg_run.render_resolution: what the launcher patches the game to)
+            size = tlg_run.resolution(self.settings)
+            rows = []
+            for value, name in PRESETS:
+                render = tlg_run.render_resolution(size, int(value))
+                rows.append([value, f"{name}  ·  {render.replace('x', ' × ')}" if render else f"{name}  ·  {size.replace('x', ' × ')}"])
+            return rows
         if key == "renderer": return [list(x) for x in RENDERERS]
         if key == "resolution": return [[r, tlg_run.resolution_label(r).replace(" (16:9)", "")] for r in tlg_run.RESOLUTIONS]
         if key == "game_language":
