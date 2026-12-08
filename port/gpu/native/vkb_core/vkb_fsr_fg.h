@@ -34,13 +34,17 @@ private:
         vk::Image image{};
         VmaAllocation_T* allocation{};
     };
-    bool Create(u32 width, u32 height, u32 render_width, u32 render_height, bool depth_inverted);
+    bool Create(u32 width, u32 height, u32 render_width, u32 render_height, bool depth_inverted, vk::Format depth_format);
     void Destroy();
     bool MakeImage(Image& image, vk::Format format, u32 width, u32 height, vk::ImageUsageFlags usage);
 
     const Instance& instance;
     FfxVkPortableFrameGenerationContext* context{};
     Image color{}, hudless_color{}, result{};
+    /// A window smaller than the render size (AMD's rule: render size <= display size): depth and motion go to FSR at the window size
+    Image small_depth{}, small_motion{};
+    vk::Format small_depth_format{};
+    bool shrink{};
     u32 display_width{}, display_height{}, render_width{}, render_height{};
     bool inverted{};
     bool had_hudless{};
