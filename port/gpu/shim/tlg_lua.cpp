@@ -1171,9 +1171,11 @@ bool GameEdits(std::string& patched, std::string_view name) {
     // slow motion stays (it works at 30, as on PS4).
     static constexpr std::string_view SlowMotion = "MS.SetGameSpeed(0.10, 0.2)";
     // Above 30 FPS, tlg.ini slow_motion (env TLG_SLOW_MOTION wins): 0 = cap at 30 (default),
-    // 1 = skip the slow motion (the v0.5.0 behaviour).
+    // 1 = skip the slow motion (the v0.5.0 behaviour), 2 = test: the game's slow motion at the full
+    // frame rate, no cap (env only).
     static const char* slow_env = std::getenv("TLG_SLOW_MOTION");
     const bool skip_slow = slow_env ? std::atoi(slow_env) == 1 : s.slow_motion.load() == 1;
+    const bool full_rate = slow_env && std::atoi(slow_env) == 2;
     if (name == "data_trico/game/scripts/stages/s10_Pit/missionScript.lua") {
         const size_t at = patched.find(SlowMotion);
         if (at == std::string::npos) {
@@ -1181,6 +1183,10 @@ bool GameEdits(std::string& patched, std::string_view name) {
         }
         if (s.applied_engine_fps.load() <= 30) {
             std::printf("Lua: bridge fix off at 30 FPS (game's own slow motion)\n");
+            return false;
+        }
+        if (full_rate) {
+            std::printf("Lua: bridge fix off (test: slow motion at the full frame rate)\n");
             return false;
         }
         if (skip_slow) {
@@ -1203,7 +1209,10 @@ bool GameEdits(std::string& patched, std::string_view name) {
     // missed and the game waits forever. Above 30 FPS every SetGameSpeed in this script goes
     // through _TLGSGS, which caps the frame rate at 30 while the speed is below 1 (the same
     // switch as the credits lock; the next mission scene also ends it).
-    if (s.applied_engine_fps.load() > 30 &&
+    if (full_rate && name == "data_trico/game/scripts/stages/s06_FallingBridge/missionScript.lua") {
+        std::printf("Lua: tail catch fix off (test: slow motion at the full frame rate)\n");
+    }
+    if (!full_rate && s.applied_engine_fps.load() > 30 &&
         name == "data_trico/game/scripts/stages/s06_FallingBridge/missionScript.lua") {
         if (skip_slow) {
             static constexpr std::string_view TailJump =
