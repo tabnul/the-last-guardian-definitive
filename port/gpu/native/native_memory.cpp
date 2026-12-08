@@ -862,6 +862,9 @@ nlohmann::json CheckHeap(u64 heap) {
 } // namespace
 
 nlohmann::json Report() {
+    if (NativeDraw::ImageBase() == 0) {
+        return nlohmann::json::object(); // the old renderer (TLG_VKB=0) never sets it: reading the game's heap would fault
+    }
     const u64 holder = R<u64>(Global(0x06b03558));
     // the allocator table: index -> class (vtable) and name
     nlohmann::json table = nlohmann::json::object();
