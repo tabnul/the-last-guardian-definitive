@@ -26,6 +26,7 @@
 #include "native/shadps4/video_core/renderer_vulkan/vk_scheduler.h"
 #include "common/logging/log.h"
 #include "ffx_vk_portable.h"
+#include "native/native_hooks.h"
 #include "native/native_vkb_dlss_glue.h"
 #include "native/vkb_core/vkb_reflex.h"
 #include "native/native_vkb_fsr4.h"
@@ -1811,9 +1812,46 @@ copy_back:
 } // namespace
 
 std::atomic<u64> c_fg_made{0}, c_fg_presented{0}, c_fg_failed{0};
+std::atomic<s64> last_fg_made_ns{0}; ///< steady clock of the last generated frame
 void NoteFg(bool made, bool presented, bool failed) {
     (made ? c_fg_made : presented ? c_fg_presented : c_fg_failed).fetch_add(1, std::memory_order_relaxed);
+    if (made) {
+        last_fg_made_ns.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+    }
     (void)failed;
+}
+
+namespace {
+// F2b G6: the game's motion blur halved while frame generation shows a made-up frame between every two game frames (NVIDIA's DLSS-G guide: the blur
+// should cover the shown frame's time, half the game frame's). The engine's RenderDev_UpdateEnvironmentConstants (0x01c92420) computes the blur length
+// (bias + strength) * max(cameraBlurScale + 0x268, cameraBlurScale2 + 0x278, dizz2BlurScale + 0x260 * t) from PostProcessSettings into its constant
+// block + 0xb00 (vmovss xmm1, 0xb00(r13) at 0x01c92a8b) and uploads the block at its end; the mid hook at 0x01c92a94 halves the stored value. The game
+// thread's settings object is left alone. TLG_FG_BLUR_HALF=0: the full blur.
+bool BlurHalfSwitch() {
+    static const bool on = [] {
+        const char* e = std::getenv("TLG_FG_BLUR_HALF");
+        return e == nullptr || e[0] != '0';
+    }();
+    return on;
+}
+std::atomic<u64> c_blur_seen{0}, c_blur_halved{0};
+std::atomic<float> last_blur{0.f};
+} // namespace
+
+bool FgGenerating() {
+    const s64 last = last_fg_made_ns.load(std::memory_order_relaxed);
+    return last != 0 && std::chrono::steady_clock::now().time_since_epoch().count() - last < 500'000'000; // a frame made in the last 0.5 s
+}
+
+u64 PS4_SYSV_ABI FgMotionBlur(Core::GuestHooks::MidContext* c) {
+    c_blur_seen.fetch_add(1, std::memory_order_relaxed);
+    float* blur = reinterpret_cast<float*>(c->r13 + 0xb00);
+    last_blur.store(*blur, std::memory_order_relaxed);
+    if (BlurHalfSwitch() && FgGenerating()) {
+        *blur *= 0.5f;
+        c_blur_halved.fetch_add(1, std::memory_order_relaxed);
+    }
+    return 0;
 }
 
 void NoteFgHudless(bool used, bool other_buffer) {
@@ -1964,7 +2002,9 @@ nlohmann::json Report() {
                                   {"scene_bias_draws", c_scene_bias_draws.load()}}},
             {"frame_generation", {{"made", c_fg_made.load()}, {"presented", c_fg_presented.load()}, {"failed", c_fg_failed.load()}, {"without_aa", c_fg_only_runs.load()}, {"runs_without_sky", c_runs_without_sky.load()},
                                   {"motion_writes", c_motion_writes.load()}, {"learned_images_gone", c_learned_gone.load()},
-                                  {"taken_matched", c_fg_take_matched.load()}, {"taken_finished", c_fg_take_finished.load()}, {"camera", FgCamera::Report()}, {"reflex", VkbVulkan::Reflex::Report()},
+                                  {"taken_matched", c_fg_take_matched.load()}, {"taken_finished", c_fg_take_finished.load()},
+                                  {"motion_blur", {{"switch", BlurHalfSwitch()}, {"seen", c_blur_seen.load()}, {"halved", c_blur_halved.load()}, {"last", last_blur.load()}}},
+                                  {"camera", FgCamera::Report()}, {"reflex", VkbVulkan::Reflex::Report()},
                                   {"hudless", {{"copies", c_hudless_copies.load()}, {"failed", c_hudless_failed.load()}, {"used", c_hudless_used.load()},
                                                {"other_buffer", c_hudless_other_buffer.load()}, {"not_made", c_hudless_not_made.load()}}}}}};
 }

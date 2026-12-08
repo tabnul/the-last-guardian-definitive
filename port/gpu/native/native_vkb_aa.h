@@ -14,6 +14,9 @@
 namespace VkbVulkan {
 class Instance;
 }
+namespace Core::GuestHooks {
+struct MidContext;
+}
 
 /// F1 (engine-vulkan-backend.md, note 92/93): native anti-aliasing on the game's own targets and motion vectors, as their renderer's "game motion" path.
 /// The motion pass (pixel shader 5fce13a4) gives the scene colour (target 0), the game's motion vectors (target 2) and the scene depth; right before the
@@ -25,6 +28,11 @@ namespace Core::Vkb::Aa {
 constexpr u64 MotionPassPs = 0x5fce13a4, CombineCs = 0x252f2091, SmaaVs = 0x0a449aef;
 
 void Init(const VkbVulkan::Instance& instance);
+/// F2b G6: frame generation made a frame in the last 0.5 s
+[[nodiscard]] bool FgGenerating();
+/// F2b G6, mid hook "fg_motion_blur" at 0x01c92a94 (RenderDev_UpdateEnvironmentConstants, right after the blur length went into its constant block
+/// + 0xb00, r13 = the block): halves it while frame generation runs (TLG_FG_BLUR_HALF=0: not)
+u64 PS4_SYSV_ABI FgMotionBlur(Core::GuestHooks::MidContext* context);
 /// The chosen AA (none: false); one relaxed load
 [[nodiscard]] bool On();
 /// F2b: the motion pass's attachments, the frame's cut and the combine are needed: an AA runs, or frame generation is on (with or without an AA)
