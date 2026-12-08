@@ -46,6 +46,7 @@ struct Frame {
     vk::Image fg_hudless{};
     VmaAllocation fg_hudless_allocation{};
     vk::ImageView fg_hudless_view{};
+    u64 present_id{}; ///< F2b G4b: the game frame's Reflex id for its present (0: none)
 };
 
 /// The engine-to-Vulkan backend's presenter (merge note 5), written for the backend: its own instance, device, swapchain and schedulers. It shows the backend's

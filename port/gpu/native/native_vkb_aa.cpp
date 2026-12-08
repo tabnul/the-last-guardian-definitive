@@ -27,6 +27,7 @@
 #include "common/logging/log.h"
 #include "ffx_vk_portable.h"
 #include "native/native_vkb_dlss_glue.h"
+#include "native/vkb_core/vkb_reflex.h"
 #include "native/native_vkb_fsr4.h"
 #include "native/native_vkb_stream.h"
 #include "native/native_vkb_objects.h"
@@ -1852,7 +1853,7 @@ nlohmann::json Report() {
             {"picture_settings", {{"fallback_fsr3", PicturePart('f')}, {"sharpening", PicturePart('s')}, {"scene_bias", PicturePart('b')}, {"aniso", PicturePart('a')},
                                   {"rcas_passes", c_rcas_passes.load()}, {"rcas_broken", rcas_broken}, {"sharpness_env_ignored", sharpness_env_noted.load()},
                                   {"scene_bias_draws", c_scene_bias_draws.load()}}},
-            {"frame_generation", {{"made", c_fg_made.load()}, {"presented", c_fg_presented.load()}, {"failed", c_fg_failed.load()}, {"camera", FgCamera::Report()},
+            {"frame_generation", {{"made", c_fg_made.load()}, {"presented", c_fg_presented.load()}, {"failed", c_fg_failed.load()}, {"camera", FgCamera::Report()}, {"reflex", VkbVulkan::Reflex::Report()},
                                   {"hudless", {{"copies", c_hudless_copies.load()}, {"failed", c_hudless_failed.load()}, {"used", c_hudless_used.load()},
                                                {"other_buffer", c_hudless_other_buffer.load()}, {"not_made", c_hudless_not_made.load()}}}}}};
 }

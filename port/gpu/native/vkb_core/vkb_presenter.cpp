@@ -25,6 +25,7 @@
 #include "native/shadps4/video_core/renderer_vulkan/vk_platform.h"
 #include "native/vkb_core/vkb_device.h"
 #include "native/vkb_core/vkb_precise_wait.h"
+#include "native/vkb_core/vkb_reflex.h"
 #include "sdl_window.h"
 #include "tlg_overlay.h"
 #include "tlg_settings.h"
@@ -228,6 +229,7 @@ Frame* Presenter::PrepareFrame(const Libraries::VkbVideoOut::BufferAttributeGrou
         return ClearFrame(frame_scheduler);
     }
     Frame* frame = GetRenderFrame();
+    frame->present_id = Reflex::Flip(); // F2b G4b: the flip ends the frame's render submission; the id its present carries (0: none)
     const vk::CommandBuffer cmdbuf = frame_scheduler.CommandBuffer();
     const vk::ImageMemoryBarrier2 pre_barrier{
         .srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
@@ -593,13 +595,17 @@ bool Presenter::PresentImage(Frame* frame, vk::Image source, bool real, bool is_
         info.fence = frame->present_done;
     }
     Core::TestDelay::AtPresent(); // sensitivity test only (TLG_TEST_DELAY_PRESENT_US, off unless set)
+    // F2b G4b: the game frame's Reflex id on its own present only (a generated or repeated image has none); an id goes out once
+    const u64 present_id = real && !is_reusing_frame ? std::exchange(frame->present_id, 0) : 0;
+    Reflex::PresentStart(present_id);
     present_scheduler.Flush(info);
     {
         std::scoped_lock submit_lock{Scheduler::submit_mutex};
-        if (!swapchain.Present() && window.GetWidth() != 0 && window.GetHeight() != 0) {
+        if (!swapchain.Present(present_id) && window.GetWidth() != 0 && window.GetHeight() != 0) {
             swapchain.Recreate(window.GetWidth(), window.GetHeight());
         }
     }
+    Reflex::PresentEnd(present_id);
     return true;
 }
 

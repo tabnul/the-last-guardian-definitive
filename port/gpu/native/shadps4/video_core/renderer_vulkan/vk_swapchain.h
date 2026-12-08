@@ -31,8 +31,8 @@ public:
     /// Acquires the next image in the swapchain.
     bool AcquireNextImage();
 
-    /// Presents the current image and move to the next one
-    bool Present();
+    /// Presents the current image and move to the next one; `present_id`: the game frame's Reflex id (0: none)
+    bool Present(u64 present_id = 0);
 
     vk::SurfaceKHR GetSurface() const {
         return surface;

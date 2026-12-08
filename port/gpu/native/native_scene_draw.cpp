@@ -24,6 +24,7 @@
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
 #include "native/native_scene_draw.h"
+#include "native/vkb_core/vkb_reflex.h"
 #include "native/native_render_scene.h"
 #include "native/native_test_delay.h"
 
@@ -3540,6 +3541,7 @@ u64 PS4_SYSV_ABI SceneDrawTask(u64, u64, u64, u64, u64, u64, u64, u64) {
         SceneSnapshot(scene, fd);
     }
     Core::TestDelay::XtickPublished(fd); // decoupling stage 2 cross-tick probe: generation fd published
+    VkbVulkan::Reflex::NoteFrameData(fd); // F2b G4b: this FrameData holds this tick's frame (its Reflex id follows it to the render thread)
     return 1ull << 63;
 }
 

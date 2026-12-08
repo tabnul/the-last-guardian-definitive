@@ -7,6 +7,7 @@
 #include "native/native_timeline.h"
 #include "native/native_framewalk.h"
 #include "native/native_vkb_stream.h"
+#include "native/vkb_core/vkb_reflex.h"
 #include "native/native_test_delay.h"
 #include "native/native_vkb.h"
 
@@ -1348,7 +1349,10 @@ u64 SubmitLocked() {
 #endif
     }
     const vk::SemaphoreSubmitInfo signal{.semaphore = timeline, .value = value, .stageMask = vk::PipelineStageFlagBits2::eAllCommands};
-    const vk::SubmitInfo2 submit{.commandBufferInfoCount = cmd_count, .pCommandBufferInfos = cmd_infos.data(), .signalSemaphoreInfoCount = 1, .pSignalSemaphoreInfos = &signal};
+    // F2b G4b: the work goes with the Reflex id of the frame the render thread is on (none unless Reflex runs)
+    const VkLatencySubmissionPresentIdNV latency{.sType = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV, .pNext = nullptr, .presentID = VkbVulkan::Reflex::SubmitId()};
+    const vk::SubmitInfo2 submit{.pNext = latency.presentID != 0 ? &latency : nullptr, .commandBufferInfoCount = cmd_count, .pCommandBufferInfos = cmd_infos.data(),
+                                 .signalSemaphoreInfoCount = 1, .pSignalSemaphoreInfos = &signal};
     {
         std::scoped_lock queue_lock{VkbVulkan::Scheduler::submit_mutex};
         Core::Flight::Add(Core::Flight::Kind::QueueSubmit, 0, value, 0); // flight recorder: the frame stream's submission (timeline value)

@@ -107,6 +107,7 @@
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
 #include "native/native_render_frame.h"
+#include "native/vkb_core/vkb_reflex.h"
 #include "native/native_render_scene.h"
 #include "native/native_scene_draw.h"
 #include "native/native_test_delay.h"
@@ -266,6 +267,7 @@ u64 PS4_SYSV_ABI DynamicResources(GuestHooks::MidContext* c) {
         return 0;
     }
     const u64 rd = c->r8, frame_data = c->rsi;
+    VkbVulkan::Reflex::RenderBegin(frame_data); // F2b G4b: RENDERSUBMIT_START of the tick that filled this FrameData
     const u32 count = R<u32>(frame_data + 0x31ee0);
     const u64 list = R<u64>(frame_data + 0x31ed8);
     u64 updated = 0;
