@@ -22,6 +22,7 @@
 #include "native/native_test_delay.h"
 #include "native/native_render_scene.h"
 #include "native/native_hooks.h"
+#include "native/vkb_core/vkb_reflex.h"
 
 namespace Core::NativeFrame {
 namespace {
@@ -435,6 +436,7 @@ void LoopBody(u64 app, u64 tcb) {
     };
     // runs while the app is not quitting (+ 0x1f8) or a restart is pending (+ 0x1c8)
     while (R<u32>(app + 0x1f8) == 0 || R<u32>(app + 0x1c8) != 0) {
+        VkbVulkan::Reflex::SimStart(); // F2b G4b: Reflex's latency sleep, then the tick's id and SIMULATION_START (nothing unless Reflex runs)
         Core::TestDelay::NoteTick(); // decoupling stage 1: one simulation tick
         NativeRenderScene::SampleObjectListAtTick(Core::TestDelay::Twin()); // stage 2 census
         // objects: gathered, each marked for this frame (+ 0x16 bit 1), updated; the manager's "changed" flag cleared
@@ -485,6 +487,7 @@ void LoopBody(u64 app, u64 tcb) {
             CallG(Log, u64{0}, Global(DebugFrameFormat));
         }
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Virtual(app, 0xc0))(app); // the frame's update
+        VkbVulkan::Reflex::SimEnd();                                           // F2b G4b: SIMULATION_END
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Virtual(app, 0xb8))(app); // and its render submission
         // flip the app's two frame records (+ 0x68 / + 0x70 by + 0x8c), the new one current
         const u64 a = R<u64>(Global(App));

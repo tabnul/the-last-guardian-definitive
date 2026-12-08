@@ -286,6 +286,7 @@
 #include "native/native_render_scene.h"
 #include "native/native_test_delay.h"
 #include "native/native_vkb.h"
+#include "native/native_vkb_fg_camera.h"
 #include "tlg_settings.h"
 
 namespace Core::NativeRenderScene {
@@ -727,6 +728,7 @@ u64 PS4_SYSV_ABI SceneSetup(GuestHooks::MidContext* c) {
     }
     const u64 rd = c->r13, view = c->r14, sp = c->rsp;
     const u64 scene = R<u64>(view + 0x448), env = R<u64>(scene + 0x2b0);
+    Core::Vkb::FgCamera::NoteView(view); // F2b G2: the main view's camera for DLSS frame generation (only with it on)
     W<u64>(sp + 0x3c0, view);
     W<u64>(sp + 0x68, R<u64>(view + 0x290));
     W<u64>(sp + 0x88, scene);

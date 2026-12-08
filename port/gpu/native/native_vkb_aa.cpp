@@ -27,6 +27,7 @@
 #include "common/logging/log.h"
 #include "ffx_vk_portable.h"
 #include "native/native_vkb_dlss_glue.h"
+#include "native/vkb_core/vkb_reflex.h"
 #include "native/native_vkb_fsr4.h"
 #include "native/native_vkb_stream.h"
 #include "native/native_vkb_objects.h"
@@ -310,6 +311,10 @@ struct Input {
 std::mutex mutex;
 Input scene, motion, depth;
 u64 inputs_serial = 0, used_serial = 0;
+// F2b: the frame without a sky draw (see MotionImageHandle): the learned motion image and when a pass last wrote it
+std::atomic<u64> motion_handle{0};
+std::atomic<s64> last_motion_write_ns{0};
+std::atomic<u64> c_motion_writes{0}, c_runs_without_sky{0}, c_learned_gone{0};
 
 FfxVkPortableUpscaleContext* context = nullptr;
 std::atomic<bool> sharpness_env_noted{}; ///< issue 42: TLG_VKB_AA_SHARPNESS was set while the Sharpening setting applies (noted once)
@@ -404,6 +409,19 @@ std::array<VmaAllocation, FgSlots> depth_copy_allocs{};
 std::array<vk::ImageView, FgSlots> depth_copy_views{};
 vk::Format depth_copy_format{};
 u32 depth_copy_w = 0, depth_copy_h = 0;
+// F2b G3: the finished frame before its interface: the game's final quad target (RenderScene S25, PS f5fe28e2) copied right after the quad, before the
+// interface draws over it (S26-S28); one copy per slot. Recording thread only (hudless_due: the newest slot waits for its quad).
+std::array<VkImage, FgSlots> hudless_copies{};
+std::array<VmaAllocation, FgSlots> hudless_allocs{};
+std::array<vk::ImageView, FgSlots> hudless_views{};
+vk::Format hudless_format{};
+u32 hudless_w = 0, hudless_h = 0;
+bool hudless_due = false;
+bool fg_only_failed = false;              ///< F2b: frame generation without an AA could not make its images (recording thread)
+std::atomic<u64> c_fg_only_runs{0};       ///< F2b: frames whose FG inputs were made without an AA
+std::atomic<u64> c_fg_take_matched{0};    ///< F2b: FG inputs taken from the frame whose display buffer is shown
+std::atomic<u64> c_fg_take_finished{0};   ///< F2b: FG inputs taken as the newest finished frame (no frame matched the shown buffer)
+std::atomic<u64> c_hudless_copies{0}, c_hudless_failed{0}, c_hudless_used{0}, c_hudless_other_buffer{0}, c_hudless_not_made{0};
 vk::DescriptorSetLayout motion_set_layout{};
 vk::PipelineLayout motion_layout{};
 vk::Pipeline motion_pipeline{};
@@ -500,7 +518,63 @@ void DestroyDepthCopies() {
             vmaDestroyImage(instance->GetAllocator(), depth_copies[i], depth_copy_allocs[i]);
             depth_copies[i] = VK_NULL_HANDLE;
         }
+        if (hudless_copies[i] != VK_NULL_HANDLE) {
+            instance->GetDevice().destroyImageView(hudless_views[i]);
+            vmaDestroyImage(instance->GetAllocator(), hudless_copies[i], hudless_allocs[i]);
+            hudless_copies[i] = VK_NULL_HANDLE;
+        }
     }
+    hudless_w = hudless_h = 0;
+    hudless_due = false;
+}
+
+/// F2b G3: our copies of the final quad's target (its size and format; mutable so the presenter can read an 8-bit one through its sRGB twin)
+bool EnsureHudless(u32 w, u32 h, vk::Format format) {
+    if (hudless_copies[0] != VK_NULL_HANDLE && hudless_format == format && hudless_w == w && hudless_h == h) {
+        return true;
+    }
+    if (hudless_copies[0] != VK_NULL_HANDLE) {
+        IdleDevice(instance->GetDevice()); // the presenter may still read the old copies
+        {
+            std::scoped_lock fg_lock{fg_mutex};
+            for (FgSlot& slot : fg_slots) {
+                slot.inputs.hudless = vk::Image{}, slot.inputs.hudless_view = vk::ImageView{};
+            }
+        }
+        for (u32 i = 0; i < FgSlots; ++i) {
+            instance->GetDevice().destroyImageView(hudless_views[i]);
+            vmaDestroyImage(instance->GetAllocator(), hudless_copies[i], hudless_allocs[i]);
+            hudless_copies[i] = VK_NULL_HANDLE;
+        }
+    }
+    const VkImageCreateInfo ci{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                               .flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
+                               .imageType = VK_IMAGE_TYPE_2D,
+                               .format = static_cast<VkFormat>(format),
+                               .extent = {w, h, 1},
+                               .mipLevels = 1,
+                               .arrayLayers = 1,
+                               .samples = VK_SAMPLE_COUNT_1_BIT,
+                               .tiling = VK_IMAGE_TILING_OPTIMAL,
+                               .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                               .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                               .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+    const VmaAllocationCreateInfo alloc{.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    for (u32 i = 0; i < FgSlots; ++i) {
+        if (vmaCreateImage(instance->GetAllocator(), &ci, &alloc, &hudless_copies[i], &hudless_allocs[i], nullptr) != VK_SUCCESS) {
+            hudless_copies[i] = VK_NULL_HANDLE;
+            for (u32 k = 0; k < i; ++k) {
+                instance->GetDevice().destroyImageView(hudless_views[k]);
+                vmaDestroyImage(instance->GetAllocator(), hudless_copies[k], hudless_allocs[k]);
+                hudless_copies[k] = VK_NULL_HANDLE;
+            }
+            return false;
+        }
+        hudless_views[i] = instance->GetDevice().createImageView({.image = vk::Image{hudless_copies[i]}, .viewType = vk::ImageViewType::e2D, .format = format,
+                                                                  .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}}).value;
+    }
+    hudless_format = format, hudless_w = w, hudless_h = h;
+    return true;
 }
 
 /// F2: our depth images at the render size and the game's depth format (destroyed only after a device-wide wait)
@@ -942,6 +1016,9 @@ void Init(const VkbVulkan::Instance& instance_) {
         std::string why;
         const bool dlss = Core::Vkb::DlssGlue::Usable(why);
         TlgSettings::ConfigureDlssSupport(dlss, dlss ? nullptr : why.c_str());
+        if (Core::Vkb::DlssGlue::LiveFgSwitch()) {
+            TlgSettings::ConfigureDlssFgSupport(dlss && Core::Vkb::DlssGlue::FgSupported()); // F2b G5: the menu's DLSS frame generation, as theirs sets it
+        }
         menu_code = MenuCode(); // the start value is not a switch
         if (asked[0] == '\0') {
             // TLG_VKB_AA not set (started without the launcher): the menu shows the tlg.ini choice, so run that choice, else the menu says
@@ -1030,11 +1107,18 @@ struct Pending {
     Input motion, depth;
     std::array<float, 2> jitter{};
     bool cut{}, valid{};
+    std::shared_ptr<const FgCamera::Frame> camera; ///< F2b G2
 };
 Pending up_pending;
 std::atomic<u64> c_up_runs{0}, c_up_replaced{0}, c_up_unusable{0}, c_up_no_frame{0}, c_up_not_now{0};
 bool Record(vk::CommandBuffer cmd, const Input& s, const Input& m, const Input& d, u32 ow, u32 oh, bool ldr, vk::Image dest, std::array<float, 2> jitter,
-            bool camera_cut);
+            bool camera_cut, std::shared_ptr<const FgCamera::Frame> fg_camera);
+/// The game's motion `m` (w x h) into motion_px as DLSS and frame generation read it: render pixels, previous - current (vkb_aa_motion.comp)
+void ConvertMotion(vk::CommandBuffer cmd, const Input& m, u32 w, u32 h);
+/// F2: this frame's depth (our copy) and motion_px into the FG slot of this run (px_index) for the presenter's frame generation
+void FillFgSlot(vk::CommandBuffer cmd, const Input& d, u32 w, u32 h, std::array<float, 2> jitter, bool reset, std::shared_ptr<const FgCamera::Frame> fg_camera);
+/// F2b: frame generation without an AA (the AA off or failed): only the FG inputs are made, at the combine
+void RecordFgOnly(vk::CommandBuffer cmd, const Input& m, const Input& d, bool camera_cut, std::shared_ptr<const FgCamera::Frame> fg_camera);
 bool Rgba8(vk::Format f) {
     return f == vk::Format::eR8G8B8A8Unorm || f == vk::Format::eR8G8B8A8Srgb;
 }
@@ -1186,6 +1270,10 @@ bool Running() {
     return On() && !failed && c_runs.load(std::memory_order_relaxed) != 0;
 }
 
+bool FgInputsWanted() {
+    return On() || Core::Vkb::DlssGlue::AnyFgWanted();
+}
+
 void NoteMotionPass(std::span<const vk::Image> attachments, u32 color_count, bool has_depth) {
     c_motion_passes.fetch_add(1, std::memory_order_relaxed);
     if (color_count < 3 || !has_depth || attachments.size() < color_count + 1) {
@@ -1198,6 +1286,16 @@ void NoteMotionPass(std::span<const vk::Image> attachments, u32 color_count, boo
     std::scoped_lock lock{mutex};
     scene = s, motion = m, depth = d;
     ++inputs_serial;
+    motion_handle.store(reinterpret_cast<u64>(static_cast<VkImage>(m.image)), std::memory_order_relaxed);
+}
+
+u64 MotionImageHandle() {
+    return motion_handle.load(std::memory_order_relaxed);
+}
+
+void NoteMotionWritten() {
+    last_motion_write_ns.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+    c_motion_writes.fetch_add(1, std::memory_order_relaxed);
 }
 
 bool UpscaleSession() {
@@ -1257,7 +1355,7 @@ bool RunUpscale(vk::CommandBuffer cmd, std::span<const vk::Image> reads, vk::Ima
     }
     Core::Vkb::Stream::BreakPass(cmd);
     Barrier(cmd);
-    if (!Record(cmd, c, p.motion, p.depth, ow, oh, true, target, p.jitter, p.cut)) {
+    if (!Record(cmd, c, p.motion, p.depth, ow, oh, true, target, p.jitter, p.cut, std::move(p.camera))) {
         return false; // the AA could not be made: `failed` (Record), the AA is off as for a failed native AA
     }
     up_misses.store(0, std::memory_order_relaxed);
@@ -1265,7 +1363,7 @@ bool RunUpscale(vk::CommandBuffer cmd, std::span<const vk::Image> reads, vk::Ima
     return true;
 }
 
-void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool camera_cut) {
+void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool camera_cut, std::shared_ptr<const FgCamera::Frame> fg_camera) {
     if (instance != nullptr && switch_due.exchange(false, std::memory_order_acq_rel)) [[unlikely]] {
         const Kind before = Chosen();
         DestroyContext(); // idles the device first: frames already sent may still use the old AA's images
@@ -1281,15 +1379,32 @@ void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool came
         LOG_INFO(Render_Vulkan, "vkb aa: the menu's anti-aliasing changed ({}): {} -> {}", TlgSettings::UpscalerName(requested_code.load(std::memory_order_relaxed)),
                  KindName(before), KindName(next));
     }
-    if (!On() || instance == nullptr || failed) {
+    // F2b: frame generation without an AA (off, or failed): only its inputs are made here
+    const bool fg_only = (!On() || failed) && Core::Vkb::DlssGlue::AnyFgWanted();
+    if (instance == nullptr || ((!On() || failed) && !fg_only)) {
         return;
     }
     Input s, m, d;
     {
         std::scoped_lock lock{mutex};
         if (inputs_serial == used_serial) {
-            c_no_inputs.fetch_add(1, std::memory_order_relaxed);
-            return; // no motion pass since the last run: a menu, a loading screen
+            // F2b: no sky draw this frame (indoors, a cave, a camera that does not see the sky): the G-buffer passes still wrote the learned motion image.
+            // Within 250 ms of such a write the learned images are used (a menu or a load draws no 3D: the AA stops as before). The GPU runs this combine
+            // after the frame's G-buffer passes (stream order), so the images hold this frame.
+            const s64 since = std::chrono::steady_clock::now().time_since_epoch().count() - last_motion_write_ns.load(std::memory_order_relaxed);
+            const bool written = motion.image && since >= 0 && since < std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::milliseconds(250)).count();
+            Input cs, cm, cd;
+            const bool still = written && Facts(scene.image, cs) && Facts(motion.image, cm) && Facts(depth.image, cd) && cs.format == scene.format &&
+                               cs.width == scene.width && cm.format == motion.format && cm.width == motion.width && cd.format == depth.format && cd.width == depth.width;
+            if (!still) {
+                if (written) {
+                    c_learned_gone.fetch_add(1, std::memory_order_relaxed); // the learned images were made again (a resolution change): wait for a sky draw
+                    motion_handle.store(0, std::memory_order_relaxed);
+                }
+                c_no_inputs.fetch_add(1, std::memory_order_relaxed);
+                return; // no motion pass since the last run: a menu, a loading screen
+            }
+            c_runs_without_sky.fetch_add(1, std::memory_order_relaxed);
         }
         used_serial = inputs_serial;
         s = scene, m = motion, d = depth;
@@ -1303,21 +1418,92 @@ void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool came
         }
         return;
     }
+    if (fg_only) {
+        RecordFgOnly(cmd, m, d, camera_cut, std::move(fg_camera));
+        return;
+    }
     if (UpscaleNow()) {
         // issue 188: this frame is upscaled at the game's enlarge pass (RunUpscale), from its finished frame; the motion and depth of now go with it
         std::scoped_lock lock{mutex};
-        up_pending = {.motion = m, .depth = d, .jitter = jitter, .cut = camera_cut, .valid = true};
+        up_pending = {.motion = m, .depth = d, .jitter = jitter, .cut = camera_cut, .valid = true, .camera = std::move(fg_camera)};
         return;
     }
-    (void)Record(cmd, s, m, d, w, h, false, s.image, jitter, camera_cut);
+    (void)Record(cmd, s, m, d, w, h, false, s.image, jitter, camera_cut, std::move(fg_camera));
 }
 
 namespace {
+void ConvertMotion(vk::CommandBuffer cmd, const Input& m, u32 w, u32 h) {
+    const vk::DescriptorImageInfo game_info{.imageView = ViewOf(m.image, m.format, vk::ImageAspectFlagBits::eColor), .imageLayout = vk::ImageLayout::eGeneral};
+    const vk::DescriptorImageInfo px_info{.imageView = motion_px_view, .imageLayout = vk::ImageLayout::eGeneral};
+    const std::array<vk::WriteDescriptorSet, 2> writes{{
+        {.dstBinding = 0, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eSampledImage, .pImageInfo = &game_info},
+        {.dstBinding = 1, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eStorageImage, .pImageInfo = &px_info},
+    }};
+    const vk::ImageMemoryBarrier2 px_barrier{.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands, .srcAccessMask = vk::AccessFlagBits2::eNone,
+                                             .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader, .dstAccessMask = vk::AccessFlagBits2::eShaderWrite,
+                                             .oldLayout = vk::ImageLayout::eUndefined, .newLayout = vk::ImageLayout::eGeneral, .image = vk::Image{motion_px},
+                                             .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
+    cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &px_barrier});
+    cmd.bindPipeline(vk::PipelineBindPoint::eCompute, motion_pipeline);
+    cmd.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, motion_layout, 0, writes);
+    const std::array<float, 2> size{static_cast<float>(w), static_cast<float>(h)};
+    cmd.pushConstants(motion_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(size), size.data());
+    cmd.dispatch((w + 7) / 8, (h + 7) / 8, 1);
+    Barrier(cmd);
+}
+
+void FillFgSlot(vk::CommandBuffer cmd, const Input& d, u32 w, u32 h, std::array<float, 2> jitter, bool reset, std::shared_ptr<const FgCamera::Frame> fg_camera) {
+    const vk::Image copy{depth_copies[px_index]};
+    const vk::ImageMemoryBarrier2 to_dst{.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands, .srcAccessMask = vk::AccessFlagBits2::eNone,
+                                         .dstStageMask = vk::PipelineStageFlagBits2::eTransfer, .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                                         .oldLayout = vk::ImageLayout::eUndefined, .newLayout = vk::ImageLayout::eGeneral, .image = copy,
+                                         .subresourceRange = {vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1}};
+    cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_dst});
+    const vk::ImageCopy region{.srcSubresource = {vk::ImageAspectFlagBits::eDepth, 0, 0, 1}, .dstSubresource = {vk::ImageAspectFlagBits::eDepth, 0, 0, 1},
+                               .extent = {w, h, 1}};
+    cmd.copyImage(d.image, vk::ImageLayout::eGeneral, copy, vk::ImageLayout::eGeneral, region);
+    Barrier(cmd);
+    std::scoped_lock fg_lock{fg_mutex};
+    fg_slots[px_index] = {.inputs = {.depth = copy, .motion = vk::Image{motion_px}, .depth_view = depth_copy_views[px_index], .motion_view = motion_px_view,
+                                     .depth_format = d.format, .width = w, .height = h, .jitter_x = jitter[0], .jitter_y = jitter[1], .reset = reset,
+                                     .camera = std::move(fg_camera)},
+                          .value = Core::Vkb::Stream::RecordingValue(),
+                          .serial = ++fg_serial};
+    // F2b: the frame's final quad notes the display buffer it draws (the presenter takes this frame's inputs for that buffer) and, for DLSS, adds its image
+    // before the interface (NoteFinalQuad)
+    hudless_due = true;
+}
+
+void RecordFgOnly(vk::CommandBuffer cmd, const Input& m, const Input& d, bool camera_cut, std::shared_ptr<const FgCamera::Frame> fg_camera) {
+    const u32 w = d.width, h = d.height;
+    if (fg_only_failed) {
+        return;
+    }
+    if (depth_copies[0] != VK_NULL_HANDLE && depth_copy_format != d.format) {
+        IdleDevice(instance->GetDevice()); // the presenter may read the old copies
+        DestroyDepthCopies();
+    }
+    if (!EnsureDlaa(w, h) || !EnsureDepthCopies(w, h, d.format)) { // EnsureDlaa: the motion pipeline and images (and this run's slot), shared with the AAs
+        LOG_ERROR(Render_Vulkan, "vkb frame generation: its inputs could not be made without an AA; off for this run");
+        fg_only_failed = true;
+        return;
+    }
+    static auto last = std::chrono::steady_clock::time_point{};
+    const auto now = std::chrono::steady_clock::now();
+    const bool reset = camera_cut || last == std::chrono::steady_clock::time_point{} || now - last > std::chrono::milliseconds(100);
+    last = now;
+    Core::Vkb::Stream::BreakPass(cmd);
+    Barrier(cmd);
+    ConvertMotion(cmd, m, w, h);
+    FillFgSlot(cmd, d, w, h, {0.0f, 0.0f}, reset, std::move(fg_camera)); // no AA: the scene is drawn without our jitter
+    c_fg_only_runs.fetch_add(1, std::memory_order_relaxed);
+}
+
 /// The AA of one frame: `s` the colour (the HDR scene colour at the combine; issue 188: the game's finished 8-bit frame at its enlarge pass, `ldr`), `m` and `d`
 /// the motion pass's motion and depth at the render size `s.width` x `s.height`; the result (`ow` x `oh`) goes into `dest` (the scene colour itself at the combine,
 /// the enlarge pass's target). False: nothing was written into `dest`
 bool Record(vk::CommandBuffer cmd, const Input& frame, const Input& m, const Input& d, u32 ow, u32 oh, bool ldr, vk::Image dest, std::array<float, 2> jitter,
-            bool camera_cut) {
+            bool camera_cut, std::shared_ptr<const FgCamera::Frame> fg_camera) {
     const u32 w = frame.width, h = frame.height;
     // the 8-bit frame is gamma encoded: read as sRGB the AA works in linear light, and the result is encoded once on the way back (their RunGameUpscale:
     // "read it through an sRGB view so the upscaler works in linear light"); here through our sRGB copy of it (MakeUpscaleSrgb)
@@ -1392,40 +1578,9 @@ bool Record(vk::CommandBuffer cmd, const Input& frame, const Input& m, const Inp
         LOG_INFO(Render_Vulkan, "vkb aa: TLG_VKB_AA_SHARPNESS is not used: the player's Sharpening setting applies (TLG_VKB_PICTURE_SETTINGS part s)");
     }
     if (want_px) {
-        // the game's motion as DLSS reads it: render pixels, previous - current (vkb_aa_motion.comp)
-        const vk::DescriptorImageInfo game_info{.imageView = ViewOf(m.image, m.format, vk::ImageAspectFlagBits::eColor), .imageLayout = vk::ImageLayout::eGeneral};
-        const vk::DescriptorImageInfo px_info{.imageView = motion_px_view, .imageLayout = vk::ImageLayout::eGeneral};
-        const std::array<vk::WriteDescriptorSet, 2> writes{{
-            {.dstBinding = 0, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eSampledImage, .pImageInfo = &game_info},
-            {.dstBinding = 1, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eStorageImage, .pImageInfo = &px_info},
-        }};
-        const vk::ImageMemoryBarrier2 px_barrier{.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands, .srcAccessMask = vk::AccessFlagBits2::eNone,
-                                                 .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader, .dstAccessMask = vk::AccessFlagBits2::eShaderWrite,
-                                                 .oldLayout = vk::ImageLayout::eUndefined, .newLayout = vk::ImageLayout::eGeneral, .image = vk::Image{motion_px},
-                                                 .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
-        cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &px_barrier});
-        cmd.bindPipeline(vk::PipelineBindPoint::eCompute, motion_pipeline);
-        cmd.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, motion_layout, 0, writes);
-        const std::array<float, 2> size{static_cast<float>(w), static_cast<float>(h)};
-        cmd.pushConstants(motion_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(size), size.data());
-        cmd.dispatch((w + 7) / 8, (h + 7) / 8, 1);
-        Barrier(cmd);
+        ConvertMotion(cmd, m, w, h);
         if (Core::Vkb::DlssGlue::AnyFgWanted()) { // F2: this frame's depth (our copy) and motion for the presenter's frame generation
-            const vk::Image copy{depth_copies[px_index]};
-            const vk::ImageMemoryBarrier2 to_dst{.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands, .srcAccessMask = vk::AccessFlagBits2::eNone,
-                                                 .dstStageMask = vk::PipelineStageFlagBits2::eTransfer, .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
-                                                 .oldLayout = vk::ImageLayout::eUndefined, .newLayout = vk::ImageLayout::eGeneral, .image = copy,
-                                                 .subresourceRange = {vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1}};
-            cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_dst});
-            const vk::ImageCopy region{.srcSubresource = {vk::ImageAspectFlagBits::eDepth, 0, 0, 1}, .dstSubresource = {vk::ImageAspectFlagBits::eDepth, 0, 0, 1},
-                                       .extent = {w, h, 1}};
-            cmd.copyImage(d.image, vk::ImageLayout::eGeneral, copy, vk::ImageLayout::eGeneral, region);
-            Barrier(cmd);
-            std::scoped_lock fg_lock{fg_mutex};
-            fg_slots[px_index] = {.inputs = {.depth = copy, .motion = vk::Image{motion_px}, .depth_view = depth_copy_views[px_index], .motion_view = motion_px_view,
-                                             .depth_format = d.format, .width = w, .height = h, .jitter_x = jitter[0], .jitter_y = jitter[1], .reset = reset},
-                                  .value = Core::Vkb::Stream::RecordingValue(),
-                                  .serial = ++fg_serial};
+            FillFgSlot(cmd, d, w, h, jitter, reset, std::move(fg_camera));
         }
     }
     if (Chosen() == Kind::Fsr4) {
@@ -1661,20 +1816,86 @@ void NoteFg(bool made, bool presented, bool failed) {
     (void)failed;
 }
 
-bool TakeFgInputs(FgInputs& out) {
+void NoteFgHudless(bool used, bool other_buffer) {
+    (used ? c_hudless_used : other_buffer ? c_hudless_other_buffer : c_hudless_not_made).fetch_add(1, std::memory_order_relaxed);
+}
+
+void NoteFinalQuad(vk::CommandBuffer cmd, vk::Image target) {
+    if (!hudless_due || instance == nullptr) {
+        return;
+    }
+    hudless_due = false; // the first final quad after the frame's AA: S25 (a later use of the same shader is not the frame's)
+    Input t;
+    if (!Facts(target, t) || t.depth) {
+        c_hudless_failed.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    if (!Core::Vkb::DlssGlue::FgWanted()) {
+        // FSR frame generation: no HUD-less input, only the display buffer this frame goes to (the presenter takes the inputs of the frame it shows)
+        std::scoped_lock fg_lock{fg_mutex};
+        if (FgSlot& slot = fg_slots[px_index]; slot.serial == fg_serial && slot.serial > fg_taken) {
+            slot.inputs.hudless_source = reinterpret_cast<u64>(static_cast<VkImage>(t.image));
+            slot.value = std::max(slot.value, Core::Vkb::Stream::RecordingValue());
+        }
+        return;
+    }
+    if (!EnsureHudless(t.width, t.height, t.format)) {
+        c_hudless_failed.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    Core::Vkb::Stream::BreakPass(cmd);
+    Barrier(cmd);
+    const u32 index = px_index;
+    const vk::Image copy{hudless_copies[index]};
+    const vk::ImageMemoryBarrier2 to_dst{.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands, .srcAccessMask = vk::AccessFlagBits2::eNone,
+                                         .dstStageMask = vk::PipelineStageFlagBits2::eTransfer, .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                                         .oldLayout = vk::ImageLayout::eUndefined, .newLayout = vk::ImageLayout::eGeneral, .image = copy,
+                                         .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
+    cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_dst});
+    const vk::ImageCopy region{.srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1}, .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                               .extent = {t.width, t.height, 1}};
+    cmd.copyImage(t.image, vk::ImageLayout::eGeneral, copy, vk::ImageLayout::eGeneral, region);
+    Barrier(cmd);
+    std::scoped_lock fg_lock{fg_mutex};
+    FgSlot& slot = fg_slots[index];
+    if (slot.serial != fg_serial || slot.serial <= fg_taken) {
+        c_hudless_failed.fetch_add(1, std::memory_order_relaxed); // the presenter took the frame before its quad was recorded
+        return;
+    }
+    slot.inputs.hudless = copy, slot.inputs.hudless_view = hudless_views[index], slot.inputs.hudless_format = t.format;
+    slot.inputs.hudless_width = t.width, slot.inputs.hudless_height = t.height;
+    slot.inputs.hudless_source = reinterpret_cast<u64>(static_cast<VkImage>(t.image));
+    slot.value = std::max(slot.value, Core::Vkb::Stream::RecordingValue()); // taken only once the copy is done too
+    c_hudless_copies.fetch_add(1, std::memory_order_relaxed);
+}
+
+bool TakeFgInputs(FgInputs& out, vk::Image display) {
+    // the inputs of the frame whose final quad wrote the display buffer shown now: that work is submitted (the presenter reads its picture), and the
+    // presenter's global barrier orders it on the one queue. Else the newest finished slot (a menu or movie shows another buffer)
+    const u64 submitted = Core::Vkb::Stream::LastValue();
     const u64 done = Core::Vkb::Stream::CompletedValue();
+    const u64 shown = reinterpret_cast<u64>(static_cast<VkImage>(display));
     std::scoped_lock lock{fg_mutex};
+    const FgSlot* matched = nullptr;
     const FgSlot* best = nullptr;
     for (const FgSlot& slot : fg_slots) {
-        if (slot.serial > fg_taken && slot.value != 0 && slot.value <= done && (best == nullptr || slot.serial > best->serial)) {
+        if (slot.serial <= fg_taken || slot.value == 0) {
+            continue;
+        }
+        if (shown != 0 && slot.inputs.hudless_source == shown && slot.value <= submitted && (matched == nullptr || slot.serial > matched->serial)) {
+            matched = &slot;
+        }
+        if (slot.value <= done && (best == nullptr || slot.serial > best->serial)) {
             best = &slot;
         }
     }
-    if (best == nullptr) {
+    const FgSlot* take = matched != nullptr ? matched : best;
+    if (take == nullptr) {
         return false;
     }
-    fg_taken = best->serial;
-    out = best->inputs;
+    (matched != nullptr ? c_fg_take_matched : c_fg_take_finished).fetch_add(1, std::memory_order_relaxed);
+    fg_taken = take->serial;
+    out = take->inputs;
     return true;
 }
 
@@ -1741,7 +1962,11 @@ nlohmann::json Report() {
             {"picture_settings", {{"fallback_fsr3", PicturePart('f')}, {"sharpening", PicturePart('s')}, {"scene_bias", PicturePart('b')}, {"aniso", PicturePart('a')},
                                   {"rcas_passes", c_rcas_passes.load()}, {"rcas_broken", rcas_broken}, {"sharpness_env_ignored", sharpness_env_noted.load()},
                                   {"scene_bias_draws", c_scene_bias_draws.load()}}},
-            {"frame_generation", {{"made", c_fg_made.load()}, {"presented", c_fg_presented.load()}, {"failed", c_fg_failed.load()}}}};
+            {"frame_generation", {{"made", c_fg_made.load()}, {"presented", c_fg_presented.load()}, {"failed", c_fg_failed.load()}, {"without_aa", c_fg_only_runs.load()}, {"runs_without_sky", c_runs_without_sky.load()},
+                                  {"motion_writes", c_motion_writes.load()}, {"learned_images_gone", c_learned_gone.load()},
+                                  {"taken_matched", c_fg_take_matched.load()}, {"taken_finished", c_fg_take_finished.load()}, {"camera", FgCamera::Report()}, {"reflex", VkbVulkan::Reflex::Report()},
+                                  {"hudless", {{"copies", c_hudless_copies.load()}, {"failed", c_hudless_failed.load()}, {"used", c_hudless_used.load()},
+                                               {"other_buffer", c_hudless_other_buffer.load()}, {"not_made", c_hudless_not_made.load()}}}}}};
 }
 
 } // namespace Core::Vkb::Aa

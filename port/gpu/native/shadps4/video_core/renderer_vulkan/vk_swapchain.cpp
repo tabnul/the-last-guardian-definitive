@@ -11,6 +11,7 @@
 #include "sdl_window.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_instance.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_swapchain.h"
+#include "native/vkb_core/vkb_reflex.h"
 
 namespace VkbVulkan {
 
@@ -69,11 +70,14 @@ void Swapchain::Create(u32 width_, u32 height_) {
         .clipped = true,
         .oldSwapchain = nullptr,
     };
+    vk::SwapchainCreateInfoKHR info = swapchain_info;
+    info.pNext = Reflex::SwapchainCreateNext(); // F2b G4b: the latency mode can be set on it (null without Reflex)
 
-    auto [swapchain_result, chain] = instance.GetDevice().createSwapchainKHR(swapchain_info);
+    auto [swapchain_result, chain] = instance.GetDevice().createSwapchainKHR(info);
     ASSERT_MSG(swapchain_result == vk::Result::eSuccess, "Failed to create swapchain: {}",
                vk::to_string(swapchain_result));
     swapchain = chain;
+    Reflex::SwapchainMade(swapchain);
 
     SetupImages();
     RefreshSemaphores();
@@ -125,8 +129,11 @@ bool Swapchain::AcquireNextImage() {
     return !needs_recreation;
 }
 
-bool Swapchain::Present() {
+bool Swapchain::Present(u64 present_id) {
+    // F2b G4b: the game frame's Reflex id (VkPresentIdKHR; 0: none)
+    const VkPresentIdKHR id_info{.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR, .pNext = nullptr, .swapchainCount = 1, .pPresentIds = &present_id};
     const vk::PresentInfoKHR present_info = {
+        .pNext = present_id != 0 && Reflex::Supported() ? &id_info : nullptr,
         .waitSemaphoreCount = 1,
         .pWaitSemaphores = &present_ready[image_index],
         .swapchainCount = 1,
@@ -253,6 +260,7 @@ void Swapchain::SetSurfaceProperties() {
 }
 
 void Swapchain::Destroy() {
+    Reflex::SwapchainGone(); // F2b G4b: no Reflex call names it from here on, a sleeping tick is let go
     vk::Device device = instance.GetDevice();
     const auto wait_result = device.waitIdle();
     if (wait_result != vk::Result::eSuccess) {

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "native/native_vkb_aa.h"
+#include "native/native_vkb_dlss_glue.h"
 #include "native/native_vkb_shader_dump.h"
 #include "native/native_framewalk.h"
 #include "native/native_debug_server.h"
@@ -3506,8 +3507,8 @@ bool BatchOn() {
 /// The draw job of a record-mode indexed draw joins the open batch (false: it goes alone)
 bool JoinBatch(DrawJob& job) {
     if ((job.kind != 0 && (job.kind != 2 || !job.args_buffer)) || !job.dump_views.empty() || job.debug_id != 0 || job.vs_hash == Core::Vkb::Aa::SmaaVs || !job.index_buffer ||
-        (job.ps_hash == Core::Vkb::Aa::UpscalePs && Core::Vkb::Aa::UpscaleSession())) {
-        return false;
+        (job.ps_hash == Core::Vkb::Aa::UpscalePs && (Core::Vkb::Aa::UpscaleSession() || Core::Vkb::DlssGlue::FgWanted()))) {
+        return false; // the final quad goes alone: the AA upscale replaces it, DLSS FG copies its target after it (Aa::NoteFinalQuad)
     }
     if (t_batch && !(t_batch->pass == job.pass)) {
         t_flush_reason = 1;
@@ -3571,7 +3572,7 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
         Stream::SetHazardTag(ps_hash);
         (void)Stream::Hazard(cmd, std::span<const Stream::Use>{uses.data(), uses.size()});
     }
-    if (Core::Vkb::Aa::On() && ps_hash == Core::Vkb::Aa::MotionPassPs) [[unlikely]] { // F1: the scene colour, the game's motion and the depth of this frame
+    if (ps_hash == Core::Vkb::Aa::MotionPassPs && Core::Vkb::Aa::FgInputsWanted()) [[unlikely]] { // F2b: frame generation needs it without an AA too // F1: the scene colour, the game's motion and the depth of this frame
         boost::container::small_vector<vk::Image, 9> images;
         for (const Stream::Use& u : attachment_uses) {
             images.push_back(vk::Image{reinterpret_cast<VkImage>(u.handle)});
@@ -3597,6 +3598,7 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
         }
         if (Core::Vkb::Aa::RunUpscale(cmd, std::span<const vk::Image>{reads.data(), reads.size()},
                                       vk::Image{reinterpret_cast<VkImage>(attachment_uses[0].handle)})) {
+            Core::Vkb::Aa::NoteFinalQuad(cmd, vk::Image{reinterpret_cast<VkImage>(attachment_uses[0].handle)}); // F2b G3: the frame before its interface
             return;
         }
     }
@@ -3705,6 +3707,10 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
         cmd.drawIndexedIndirect(args_buffer, args_offset, 1, 20);
     } else {
         cmd.draw(static_cast<u32>(a1), instances, first_vertex, 0);
+    }
+    if (ps_hash == Core::Vkb::Aa::UpscalePs && pass.color_count == 1 && !attachment_uses.empty()) [[unlikely]] {
+        // F2b G3: the game's final quad (S25) drew the finished frame into the display target; the interface draws over it next
+        Core::Vkb::Aa::NoteFinalQuad(cmd, vk::Image{reinterpret_cast<VkImage>(attachment_uses[0].handle)});
     }
     if (debug_id != 0) [[unlikely]] { // note 91: the draw's GPU time, and its row in the frame capture
         Stream::StampDraw(debug_id, vs_hash, ps_hash, kind == 2 ? 0u : static_cast<u32>(a1), instances);

@@ -42,6 +42,11 @@ struct Frame {
     VmaAllocation fg_allocation{};
     vk::ImageView fg_view{};
     bool fg_ready{};
+    // F2b G3: the frame before its interface after the same post process pass (DLSS FG's HUD-less input)
+    vk::Image fg_hudless{};
+    VmaAllocation fg_hudless_allocation{};
+    vk::ImageView fg_hudless_view{};
+    u64 present_id{}; ///< F2b G4b: the game frame's Reflex id for its present (0: none)
 };
 
 /// The engine-to-Vulkan backend's presenter (merge note 5), written for the backend: its own instance, device, swapchain and schedulers. It shows the backend's
@@ -80,8 +85,12 @@ private:
     void RecreateFrame(Frame* frame, u32 width, u32 height);
     void SetExpectedGameSize(s32 width, s32 height);
     Frame* ClearFrame(Scheduler& scheduler);
-    /// F2 (TLG_VKB_FG=dlss): DLSS frame generation into frame->fg_image from the finished frame and the AA's depth and motion (native_vkb_aa.h)
-    void RecordFrameGeneration(Frame* frame, vk::CommandBuffer cmdbuf);
+    /// F2 (TLG_VKB_FG=dlss): DLSS frame generation into frame->fg_image from the finished frame and the AA's depth and motion (native_vkb_aa.h).
+    /// F2b: `display_image` the engine's display buffer this frame shows, `srgb_view` read it through its sRGB twin (as PrepareFrame does); `hudless_view`
+    /// out: a view this frame made (retired with the frame's own)
+    void RecordFrameGeneration(Frame* frame, vk::CommandBuffer cmdbuf, vk::Image display_image, bool srgb_view, vk::ImageView& hudless_view);
+    /// F2b G3: the AA's HUD-less copy through the post process pass into frame->fg_hudless (false: none made)
+    bool RecordHudless(Frame* frame, vk::CommandBuffer cmdbuf, const Core::Vkb::Aa::FgInputs& inputs, bool srgb_view, vk::ImageView& input_view);
     /// One image (the frame's or its generated one) into the swapchain, with the overlay; `real`: the frame's own (its fence, the captures)
     bool PresentImage(Frame* frame, vk::Image source, bool real, bool is_reusing_frame);
 
@@ -104,8 +113,10 @@ private:
     s32 expected_frame_height{1080};
     // F2
     int fg_state{-1}; ///< -1 not asked yet, 0 not available, 1 available
+    int fg_kind{};    ///< F2b G5: the frame generation of the last frame (0 off, 1 DLSS, 2 FSR): a change asks again
     bool fg_failed{};
     u32 fg_width{}, fg_height{};
+    u32 fg_render_width{}, fg_render_height{}; ///< F2b: the depth / motion size the feature was made for
     vk::Format fg_format{};
     float fg_interval_ms{16.6f};
     std::chrono::steady_clock::time_point fg_last_flip{};

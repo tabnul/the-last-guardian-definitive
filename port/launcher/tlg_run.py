@@ -292,6 +292,7 @@ def their_renderer_flag(name):
 
 DEFAULT_SETTINGS = {
     'renderer': 'default',         # RENDERERS: the default renderer or the engine-to-Vulkan backend (experimental)
+    'reflex': 'auto',              # NVIDIA Reflex under the backend (TLG_REFLEX): auto (on with DLSS frame generation) | on | boost | off
     # Source tree: the merged game view and the console modules of ~/decomp. Package: the player
     # picks the game folder; libSceNgs2.sprx goes in system_lib/ next to the executable.
     'game_dir': '' if FROZEN else str(REPO_DIR / 'game' / 'CUSA03627'),
@@ -1029,8 +1030,9 @@ def backend_aa_env(settings, ini):
     FSR 3.1: owner, pull request 51, "The game is never left without AA"). With nothing chosen yet (no
     aa_row in tlg.ini: a fresh launch) the backend decides (TLG_VKB_AA=auto: DLAA if DLSS is
     installed, else FSR 4 on an RDNA 4 card, else FSR 3.1; owner, pull request 51). Frame generation:
-    the row's 1 = DLSS, 2 = FSR (as TLG_FG for the normal renderer), on top of an anti-aliasing (it takes
-    the AA's depth and motion), off at a 30 FPS game rate. TLG_VKB_AA_CHOICE=0: the old table (only dlss, fsr3, fsr4 reached the backend)."""
+    the row's 1 = DLSS, 2 = FSR (as TLG_FG for the normal renderer), with or without an anti-aliasing (the
+    backend makes its depth and motion inputs itself when the AA is off, F2b note 115), off at a 30 FPS game
+    rate. TLG_VKB_AA_CHOICE=0: the old table (only dlss, fsr3, fsr4 reached the backend)."""
     env = {}
     # tlg.ini dlss_supported / dlss_fg_supported are the default renderer's own DLSS checks: they never run with the
     # backend (which loads DLSS through its own glue, tlg_dlss.dll), so they say nothing here
@@ -1050,13 +1052,18 @@ def backend_aa_env(settings, ini):
             aa = 'dlaa' if loaded == 'dlss' else loaded
     blocked = settings.get('frame_rate') == '30' or ini.get('fps_limit') == '30'
     fg = {'1': 'dlss', '2': 'fsr'}.get(ini.get('frame_generation', '0')) if not blocked else None
-    if fg and aa in (None, 'off'):
-        aa = 'dlaa'                         # frame generation needs an anti-aliasing's inputs
     if aa:
         env['TLG_VKB_AA'] = aa
     if fg:
         env['TLG_VKB_FG'] = fg
     return env
+
+
+def reflex_env(settings):
+    """The launcher's Reflex row for the engine-to-Vulkan backend (gpu/native/vkb_core/vkb_reflex.h, TLG_REFLEX): auto sets nothing (the
+    backend runs Reflex while DLSS frame generation runs), on = 1, boost, off = 0 (not even asked for at device creation)."""
+    value = {'on': '1', 'boost': 'boost', 'off': '0'}.get(str(settings.get('reflex', 'auto')))
+    return {'TLG_REFLEX': value} if value else {}
 
 
 def build_env(settings, extra=None):
@@ -1187,6 +1194,8 @@ def build_env(settings, extra=None):
                 env.pop(key, None)
         # the Video page's anti-aliasing / frame generation (TLG_VKB_AA / TLG_VKB_FG set outside win)
         for key, value in backend_aa_env(settings, read_ini(user_dir() / 'tlg.ini')).items():
+            env.setdefault(key, value)
+        for key, value in reflex_env(settings).items():   # the Reflex row (TLG_REFLEX set outside wins)
             env.setdefault(key, value)
     if extra:
         env.update(extra)

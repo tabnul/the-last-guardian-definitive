@@ -12,6 +12,7 @@
 #include "native/native_vkb_aa.h"
 #include "native/native_vkb_dlss_glue.h"
 #include "native/vkb_core/liverpool_to_vk.h"
+#include "native/vkb_core/vkb_reflex.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_instance.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_platform.h"
 
@@ -212,7 +213,7 @@ bool Instance::CreateDevice() {
         vk::PhysicalDeviceWorkgroupMemoryExplicitLayoutFeaturesKHR,
         vk::PhysicalDeviceImage2DViewOf3DFeaturesEXT, vk::PhysicalDeviceShaderClockFeaturesKHR,
         vk::PhysicalDeviceComputeShaderDerivativesFeaturesKHR,
-        vk::PhysicalDeviceMapMemoryPlacedFeaturesEXT>();
+        vk::PhysicalDeviceMapMemoryPlacedFeaturesEXT, vk::PhysicalDevicePresentIdFeaturesKHR>();
     features = feature_chain.get().features;
 
     const vk::StructureChain properties_chain = physical_device.getProperties2<
@@ -380,6 +381,12 @@ bool Instance::CreateDevice() {
 #endif
     const bool calibrated_timestamps = add_extension(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
     calibrated_timestamps_supported = calibrated_timestamps;
+    // F2b G4b: NVIDIA Reflex (vkb_core/vkb_reflex.h): VK_NV_low_latency2 with present ids; TLG_REFLEX=0: not asked for (the device as before)
+    bool low_latency = false;
+    if (Reflex::Requested() && feature_chain.get<vk::PhysicalDevicePresentIdFeaturesKHR>().presentId &&
+        std::find(available_extensions.begin(), available_extensions.end(), VK_NV_LOW_LATENCY_2_EXTENSION_NAME) != available_extensions.end()) {
+        low_latency = add_extension(VK_KHR_PRESENT_ID_EXTENSION_NAME) && add_extension(VK_NV_LOW_LATENCY_2_EXTENSION_NAME);
+    }
 
     const auto family_properties = physical_device.getQueueFamilyProperties();
     if (family_properties.empty()) {
@@ -599,7 +606,13 @@ bool Instance::CreateDevice() {
         vk::PhysicalDeviceMapMemoryPlacedFeaturesEXT{
             .memoryMapPlaced = true,
         },
+        vk::PhysicalDevicePresentIdFeaturesKHR{
+            .presentId = true,
+        },
     };
+    if (!low_latency) {
+        device_chain.unlink<vk::PhysicalDevicePresentIdFeaturesKHR>();
+    }
 
     if (!custom_border_color) {
         device_chain.unlink<vk::PhysicalDeviceCustomBorderColorFeaturesEXT>();
@@ -669,6 +682,7 @@ bool Instance::CreateDevice() {
 
     VULKAN_HPP_DEFAULT_DISPATCHER.init(*device);
     Core::Vkb::DlssGlue::Initialize(*instance, physical_device, *device); // F1d
+    Reflex::Init(*device, low_latency);                                   // F2b G4b
 
     graphics_queue = device->getQueue(queue_family_index, 0);
     present_queue = device->getQueue(queue_family_index, 0);

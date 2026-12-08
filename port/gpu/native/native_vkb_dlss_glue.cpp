@@ -8,12 +8,21 @@
 #include "tlg_settings.h"
 
 #include <mutex>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 
 #include "native/shadps4/video_core/renderer_vulkan/vk_scheduler.h"
 #include "common/logging/log.h"
 #include "../shadps4/video_core/renderer_vulkan/vk_dlss.h"
+#include "../dlss_bridge/tlg_dlss_bridge.h"
+
+// F2b G2: our camera goes to the bridge as it is
+static_assert(sizeof(Core::Vkb::FgCamera::Camera) == sizeof(TlgDlssFgCamera));
+static_assert(offsetof(Core::Vkb::FgCamera::Camera, clip_to_prev_clip) == offsetof(TlgDlssFgCamera, clip_to_prev_clip));
+static_assert(offsetof(Core::Vkb::FgCamera::Camera, position) == offsetof(TlgDlssFgCamera, position));
+static_assert(offsetof(Core::Vkb::FgCamera::Camera, forward) == offsetof(TlgDlssFgCamera, forward));
+static_assert(offsetof(Core::Vkb::FgCamera::Camera, aspect) == offsetof(TlgDlssFgCamera, aspect));
 
 namespace {
 /// a device-wide wait: every queue must be left alone meanwhile (Vulkan), so the backend's recording and upload threads wait at the queue lock, as the
@@ -33,20 +42,57 @@ Vulkan::Dlss::Resource Res(const Image& i) {
 
 } // namespace
 
-bool FgWanted() {
-    static const bool wanted = [] {
-        const char* e = std::getenv("TLG_VKB_FG");
-        return e != nullptr && std::strcmp(e, "dlss") == 0 && Vulkan::Dlss::Get() != nullptr;
+bool LiveFgSwitch() {
+    static const bool on = [] {
+        const char* e = std::getenv("TLG_VKB_FG_LIVE");
+        return e == nullptr || e[0] != '0';
     }();
-    return wanted;
+    return on;
+}
+
+namespace {
+/// F2b G5: the menu's Frame generation as the game runs it now (tlg.ini frame_generation, live): 0 at a 30 FPS game rate or while the end credits lock it
+/// (TlgSettings::EffectiveFrameGeneration's rule; its DLSS check is the normal renderer's, so DLSS is left to Dlss::FgAvailable here)
+int MenuFg() {
+    const auto& v = TlgSettings::Get();
+    const int mode = v.frame_generation.load(std::memory_order_relaxed);
+    const u32 lock = v.credits_fps_lock;
+    if (mode == 0 || TlgSettings::FrameGenerationBlocked() || (lock != 0 && lock <= 30)) {
+        return 0;
+    }
+    return mode;
+}
+/// TLG_VKB_FG (the launcher's start choice): dlss / fsr, the only source with TLG_VKB_FG_LIVE=0
+int EnvFg() {
+    static const int fg = [] {
+        const char* e = std::getenv("TLG_VKB_FG");
+        return e == nullptr ? 0 : std::strcmp(e, "dlss") == 0 ? 1 : std::strcmp(e, "fsr") == 0 ? 2 : 0;
+    }();
+    return fg;
+}
+} // namespace
+
+bool FgWanted() {
+    if (Vulkan::Dlss::Get() == nullptr) {
+        return false;
+    }
+    return (LiveFgSwitch() ? MenuFg() : EnvFg()) == 1;
 }
 
 bool FsrFgWanted() {
-    static const bool wanted = [] {
-        const char* e = std::getenv("TLG_VKB_FG");
-        return e != nullptr && std::strcmp(e, "fsr") == 0;
-    }();
-    return wanted;
+    return (LiveFgSwitch() ? MenuFg() : EnvFg()) == 2;
+}
+
+bool FgSupported() {
+    Vulkan::Dlss* dlss = Vulkan::Dlss::Get();
+    return dlss != nullptr && dlss->Available() && dlss->FgAvailable();
+}
+
+void FgRelease(vk::Device device) {
+    if (Vulkan::Dlss* dlss = Vulkan::Dlss::Get()) {
+        IdleDevice(device);
+        dlss->FgRelease();
+    }
 }
 
 bool AnyFgWanted() {
@@ -69,7 +115,7 @@ bool Wanted() {
             return false;
         }
         const char* e = std::getenv("TLG_VKB_AA");
-        return LiveAaSwitch() || (e != nullptr && std::strcmp(e, "dlaa") == 0) || FgWanted();
+        return LiveAaSwitch() || LiveFgSwitch() || (e != nullptr && std::strcmp(e, "dlaa") == 0) || EnvFg() == 1;
     }();
     return wanted;
 }
@@ -99,19 +145,31 @@ bool FgAvailable() {
     return FgWanted() && dlss != nullptr && dlss->FgAvailable();
 }
 
-bool FgCreate(vk::Device device, vk::CommandBuffer cmd, u32 width, u32 height, vk::Format format) {
+bool FgCreate(vk::Device device, vk::CommandBuffer cmd, u32 width, u32 height, vk::Format format, u32 render_width, u32 render_height) {
     Vulkan::Dlss* dlss = Vulkan::Dlss::Get();
     if (dlss == nullptr) {
         return false;
     }
     IdleDevice(device);
     dlss->FgRelease();
-    return dlss->FgCreate(cmd, width, height, format);
+    return dlss->FgCreate(cmd, width, height, format, render_width, render_height);
 }
 
-bool FgEvaluate(vk::CommandBuffer cmd, const Image& backbuffer, const Image& depth, const Image& motion, const Image& output, bool reset) {
+bool FgEvaluate(vk::CommandBuffer cmd, const Image& backbuffer, const Image& depth, const Image& motion, const Image& output, bool reset, const Image* hudless,
+                const FgCamera::Frame* camera) {
     Vulkan::Dlss* dlss = Vulkan::Dlss::Get();
-    return dlss != nullptr && dlss->FgEvaluate(cmd, {.backbuffer = Res(backbuffer), .depth = Res(depth), .motion = Res(motion), .output = Res(output), .reset = reset, .hdr = false});
+    if (dlss == nullptr) {
+        return false;
+    }
+    Vulkan::Dlss::FgFrame frame{.backbuffer = Res(backbuffer), .depth = Res(depth), .motion = Res(motion), .output = Res(output), .reset = reset, .hdr = false};
+    if (hudless != nullptr) {
+        frame.hudless = Res(*hudless);
+    }
+    if (camera != nullptr) {
+        frame.camera = reinterpret_cast<const TlgDlssFgCamera*>(&camera->camera); // same layout (checked above)
+        frame.depth_inverted = camera->depth_inverted;
+    }
+    return dlss->FgEvaluate(cmd, frame);
 }
 
 void AppendInstanceExtensions(std::vector<const char*>& enabled) {
