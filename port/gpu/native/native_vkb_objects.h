@@ -139,6 +139,12 @@ bool UploadCensusOn();
 /// V2e: the CPU wrote a texture's memory after its creation (UpdateSubresource, the dynamic texture fill): our image gets the contents again (the upload batch, which the
 /// queue runs before the frame stream: a dispatch earlier in the same frame sees the new contents too)
 void TextureCpuWritten(u64 texture_id, u32 subresource = ~0u); ///< subresource: the one UpdateSubresource named (~0u: the whole texture)
+/// Issue 259 (side path "texture Map for writing"): the engine's Map of a texture with a writing type (2, 3, 4) hands the CPU a linear block and
+/// records a GPU copy of it into the texture in the game's command buffer, which the new engine never runs. `data` is that block as the CPU filled it, with the
+/// Map's row and depth pitch (bytes): its rows are copied into `subresource` of our image, a job of the frame stream (before the GPU work recorded after it).
+/// false: not copied (the reason is counted). LEGACY(texture_maps): TLG_LEGACY_TEXTURE_MAPS=1 leaves our image as it was (the old way: the copy is lost).
+bool TextureMapWritten(u64 texture_id, u32 subresource, const u8* data, u32 row_pitch, u32 depth_pitch);
+bool TextureMapsOn();
 /// api-contract.md Y6: the engine handed the CPU a plain pointer to this buffer range (AsyncMap): its bytes live where the pointer writes (our device copy is retired)
 void BufferCpuAddressable(u64 buffer_id);
 /// api-contract.md W5: the engine moved texture `old_id` to new memory as texture `new_id` (from mip `first_mip` on): our new image gets the old image's contents

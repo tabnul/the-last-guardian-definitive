@@ -6748,7 +6748,24 @@ std::atomic<u64> c_dyn_taken_at_work{0};
 /// 0x1c5a273 / 0x1c5baab / 0x1c5bba8 / ...) never call it: they fill the mapped memory and go on to draw. On PS4 the GPU reads that memory when it runs, so every write
 /// made before the draw is seen. Our dynamic buffer lives in device memory and gets the writes by a copy in the frame stream, so the copy must come before the first
 /// draw, dispatch or copy this thread records after the Map (it came at the thread's next Map: thousands of draws a run read the old contents).
+/// Issue 259: this thread's Map of a texture for writing (types 2, 3, 4), until its block is taken (its Unmap, the thread's next Map, or the first GPU work after it).
+/// The engine hands the CPU a linear block and records a GPU copy of it into the texture in the command buffer the new engine never runs; the callers fill the block and
+/// go on (the engine's Unmap is empty), as for the dynamic buffers above.
+struct TexMap {
+    u64 resource{}, texture_id{}, pointer{};
+    u32 subresource{}, row_pitch{}, depth_pitch{};
+};
+thread_local TexMap t_tex_map{};
+inline void TakePendingTextureMap() {
+    if (t_tex_map.pointer == 0) [[likely]] {
+        return;
+    }
+    const TexMap m = t_tex_map;
+    t_tex_map = {};
+    (void)Core::Vkb::TextureMapWritten(m.texture_id, m.subresource, reinterpret_cast<const u8*>(m.pointer), m.row_pitch, m.depth_pitch);
+}
 inline void TakePendingDynamicMap() {
+    TakePendingTextureMap(); // issue 259: a texture Map's block too
     if (t_dyn_map.resource == 0) [[likely]] {
         return;
     }
@@ -7473,7 +7490,12 @@ u64 PS4_SYSV_ABI DynTextureFill(u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, 
         // V2e: the engine maps the dynamic texture (holder + 0x40) write-discard and copies its rows in, once a frame (holder + 0x20 is the frame it did); our image gets the new contents
         const u64 before = Rd<u64>(a0, 0x20);
         const u64 result = reinterpret_cast<GuestDraw6>(original)(a0, a1, a2, a3, a4, a5);
-        if (const u64 texture = Rd<u64>(a0, 0x40); Rd<u64>(a0, 0x20) != before && IsHeapPointer(texture)) {
+        // issue 259: the rows go into the Map's linear block, not into the texture's memory, so re-reading that memory brought back old contents. The block is
+        // complete here: it goes into our image now (TextureMapWritten), in the stream before any later work reads the texture (taken only at the thread's next
+        // draw, the copy came after work that already read the texture: rocks stayed wet in 6 of 8 takes, 0 of 4 when taken here). LEGACY(texture_maps):
+        // TLG_LEGACY_TEXTURE_MAPS=1 re-reads the texture's memory here, as before
+        TakePendingTextureMap();
+        if (const u64 texture = Rd<u64>(a0, 0x40); !Core::Vkb::TextureMapsOn() && Rd<u64>(a0, 0x20) != before && IsHeapPointer(texture)) {
             Core::Vkb::TextureCpuWritten(Rd<u64>(texture, 0x10), 0); // D4-01: both of the engine's write branches map subresource 0 only (01c98930)
         }
         return 0x8000000000000000ull | (result & 0x7fffffffffffffffull);
@@ -10549,6 +10571,9 @@ u64 PS4_SYSV_ABI RecordingWrites(u64 device, u64 a1, u64 a2, u64 a3, u64 a4, u64
 
 u64 PS4_SYSV_ABI UnmapSlot(u64 ctx, u64 resource, u64 subresource) {
     (void)ctx, (void)subresource;
+    if (t_tex_map.pointer != 0 && t_tex_map.resource == resource) {
+        TakePendingTextureMap(); // issue 259: the CPU is done with the texture Map's block
+    }
     if (t_dyn_map.resource != 0 && t_dyn_map.resource == resource) {
         Core::Vkb::DynamicCheck(t_dyn_map.memory, t_dyn_map.bytes, true);
         Core::Vkb::DynamicUnmapped(t_dyn_map.memory, t_dyn_map.bytes); // R3b: the in-place Map's writes into our device buffer
@@ -10691,6 +10716,24 @@ u64 PS4_SYSV_ABI TagMap(u64 ctx, u64 resource, u64 subresource, u64 type, u64 a4
             const u32 row_pitch = Rd<u32>(out_map, 8), depth_pitch = Rd<u32>(out_map, 0xc); // the engine's mapped subresource: pointer, row pitch, depth pitch
             if (pointer != 0) {
                 (void)Core::Vkb::StagingRead(Rd<u64>(resource, 0x10), static_cast<u32>(subresource), reinterpret_cast<u8*>(pointer), row_pitch, depth_pitch);
+            }
+            return 0x8000000000000000ull | (result & 0x7fffffffffffffffull);
+        }
+    }
+    if (Core::Vkb::On() && Core::Vkb::TextureMapsOn() && ctx != 0 && IsHeapPointer(resource) && (resource & 7) == 0 && Rd<u32>(resource, 0x124) >= 2 &&
+        Rd<u32>(resource, 0x124) <= 4 && (type == 2 || type == 3 || type == 4)) {
+        // issue 259: a Map of a texture for writing hands out a linear block (row and depth pitch from
+        // the surface info) and records a GPU copy of that block into the texture in the game's command buffer (the old engine runs it; the new engine never does). The
+        // game fills small dynamic textures this way every frame (the water height maps the wetness pass reads: without them every vertex under the water's rest
+        // height turned wet). The engine's function runs; the block is copied into our image when the CPU is done with it (TakePendingTextureMap).
+        const u64 original_map = Core::GuestHooks::OriginalEntry("Map");
+        const u64 out_map = Rd<u64>(caller_rsp, 0);
+        if (original_map != 0 && out_map != 0 && (out_map & 7) == 0) {
+            TakePendingTextureMap(); // an earlier texture Map of this thread is complete
+            const u64 result = reinterpret_cast<GuestMap7>(original_map)(ctx, resource, subresource, type, a4, size, out_map);
+            const u64 pointer = Rd<u64>(out_map, 0);
+            if (static_cast<u32>(result) == 0 && pointer != 0) {
+                t_tex_map = {resource, Rd<u64>(resource, 0x10), pointer, static_cast<u32>(subresource), Rd<u32>(out_map, 8), Rd<u32>(out_map, 0xc)};
             }
             return 0x8000000000000000ull | (result & 0x7fffffffffffffffull);
         }

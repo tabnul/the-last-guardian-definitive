@@ -4111,6 +4111,67 @@ bool ClearDepthStencil(u64 view_id, u32 flags, float depth, u32 stencil) {
     return true;
 }
 
+std::atomic<u64> c_tex_map_copies{0}, c_tex_map_bytes{0}, c_tex_map_no_image{0}, c_tex_map_bad_layout{0}, c_tex_map_bad_pitch{0};
+bool TextureMapsOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_LEGACY_TEXTURE_MAPS"); return e == nullptr || e[0] != '1'; }();
+    return on;
+}
+bool TextureMapWritten(u64 texture_id, u32 subresource, const u8* data, u32 row_pitch, u32 depth_pitch) {
+    if (!On() || !device_ready || data == nullptr) {
+        return false;
+    }
+    vk::Image image{};
+    vk::Format format{};
+    vk::Extent3D extent{};
+    u32 mip = 0, layer = 0;
+    bool volume = false;
+    {
+        std::scoped_lock lock{mutex};
+        const auto it = images.find(texture_id);
+        if (it == images.end() || it->second.is_depth) {
+            c_tex_map_no_image.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        const Image& img = it->second;
+        const u32 mips = std::max(img.mips, 1u);
+        mip = subresource % mips, layer = subresource / mips;
+        volume = img.type == vk::ImageType::e3D;
+        if (img.layout != vk::ImageLayout::eGeneral || mip >= img.mips || (!volume && layer >= img.layers) || !Stream::Ready()) {
+            c_tex_map_bad_layout.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        image = img.image, format = img.format;
+        extent = vk::Extent3D{std::max(img.width >> mip, 1u), std::max(img.height >> mip, 1u), volume ? std::max(img.depth >> mip, 1u) : 1u};
+    }
+    // the block's layout: rows of `row_pitch` bytes (whole texel blocks), `depth_pitch` bytes per slice of a volume
+    const auto block = vk::blockExtent(format);
+    const u32 block_bytes = static_cast<u32>(vk::blockSize(format));
+    const u32 rows = (extent.height + block[1] - 1) / block[1];
+    const u64 slice = volume ? u64{depth_pitch} : u64{row_pitch} * rows;
+    const u64 bytes = slice * extent.depth;
+    if (block_bytes == 0 || row_pitch == 0 || row_pitch % block_bytes != 0 || row_pitch / block_bytes * block[0] < extent.width || (volume && depth_pitch < u64{row_pitch} * rows) ||
+        bytes > (64ull << 20)) {
+        c_tex_map_bad_pitch.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    const Stream::Slice ring = Stream::HostRing(bytes, 256);
+    std::memcpy(ring.data, data, bytes);
+    const vk::BufferImageCopy region{.bufferOffset = ring.offset,
+                                     .bufferRowLength = row_pitch / block_bytes * block[0],
+                                     .bufferImageHeight = static_cast<u32>(slice / row_pitch) * block[1],
+                                     .imageSubresource = {vk::ImageAspectFlagBits::eColor, mip, volume ? 0u : layer, 1},
+                                     .imageOffset = {0, 0, 0},
+                                     .imageExtent = extent};
+    Stream::NoteBytes(Stream::Work::Copy, bytes);
+    Stream::Defer(Stream::Work::Copy, [buffer = ring.buffer, image, region](vk::CommandBuffer cmd) {
+        Stream::Hazard(cmd, {Stream::ImageUse(image, true)});
+        cmd.copyBufferToImage(buffer, image, vk::ImageLayout::eGeneral, region);
+    });
+    c_tex_map_copies.fetch_add(1, std::memory_order_relaxed);
+    c_tex_map_bytes.fetch_add(bytes, std::memory_order_relaxed);
+    return true;
+}
+
 static void UploadCpuWritten(u64 texture_id, u32 subresource, std::span<const u8> payload) {
     if (!On() || !device_ready) {
         return;
@@ -5093,6 +5154,8 @@ nlohmann::json ObjectsReport() {
                           {"file_reads_into_textures", {{"reads", c_loaded_reads.load()}, {"textures", c_loaded_textures.load()}, {"buffers", c_loaded_buffers.load()},
                                                         {"skipped_deleted", c_loaded_skipped_deleted.load()}}},
                           {"texture_copies", {{"copies", c_tex_copies.load()}, {"no_image", c_tex_copy_no_image.load()}, {"mismatch", c_tex_copy_mismatch.load()}}},
+                          {"texture_maps_written", {{"on", TextureMapsOn()}, {"copies", c_tex_map_copies.load()}, {"bytes", c_tex_map_bytes.load()}, {"no_image", c_tex_map_no_image.load()},
+                                                    {"not_ready", c_tex_map_bad_layout.load()}, {"bad_pitch", c_tex_map_bad_pitch.load()}}},
                           {"buffer_lookups", {{"range_leaves_a_device_buffer", c_find_straddle.load()}, {"not_in_place", c_find_none.load()}}},
                           {"r7_census", R7CensusReport()},
                           {"bind_by_object", BindByObjectReport()},
