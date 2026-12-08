@@ -47,6 +47,7 @@ class Launcher(QObject):
     busyChanged = Signal()
     valuesChanged = Signal()
     artChanged = Signal()
+    problemsChanged = Signal()     # the game folder check (and the update merge offer) changed; declared before the properties that use it
 
     def __init__(self):
         super().__init__()
@@ -248,7 +249,6 @@ class Launcher(QObject):
     def _get_has_errors(self):
         return any(p.level == "error" for p in self._problems) or not self.settings.get("game_dir")
 
-    problemsChanged = Signal()
     problems = Property("QVariantList", _get_problems, notify=problemsChanged)
     hasErrors = Property(bool, _get_has_errors, notify=problemsChanged)
 
