@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
@@ -24,6 +25,9 @@
 #include "native/native_game_time.h"
 #include "native/native_hooks.h"
 #include "native/native_timeline.h"
+
+// shim/tlg_lua.cpp: set while a game fix's slow-motion 30 FPS cap runs; the continuous step below then gives way to the game's own step.
+extern "C" volatile unsigned char tlg_slowmo_game_step;
 
 namespace Core::NativeGameTime {
 
@@ -109,11 +113,23 @@ float TargetFrameTime() {
     }();
     return t;
 }
-std::atomic<u64> c_continuous{0}, c_auto_raw_frames{0}, c_auto_switches{0};
+std::atomic<u64> c_continuous{0}, c_auto_raw_frames{0}, c_auto_switches{0}, c_slowmo_game_step{0};
+/// TLG_VKB_GAME_FIX_CAPS=0: the continuous step runs through the slow-motion cap as before (the boy can fall short of Trico's tail), and a
+/// fixed frame limit wins over the game-fix lock again (videoout/driver.cpp)
+bool SlowmoKeepsGameStep() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_GAME_FIX_CAPS"); return e == nullptr || e[0] != '0'; }();
+    return on;
+}
 bool auto_raw = false; // (the game's main thread only)
 u64 PS4_SYSV_ABI ContinuousStep(GuestHooks::MidContext* context) {
     if (!ContinuousStepOn()) {
         return 0;
+    }
+    if (tlg_slowmo_game_step != 0 && SlowmoKeepsGameStep()) {
+        if (c_slowmo_game_step.fetch_add(1, std::memory_order_relaxed) == 0) {
+            std::printf("Game step: the game's own step during the slow-motion cap\n");
+        }
+        return 0; // the game's own step while the slow-motion cap runs: the same whole 1/360 s units for every reader
     }
     if (Mode() == StepMode::Auto) {
         const float target = TargetFrameTime();
@@ -232,7 +248,8 @@ void Report() {
                                        {"factor_max", f(max_factor_bits.load())},
                                        {"unreadable_or_implausible_frame_time", fallbacks.load()},
                                        {"continuous_step", {{"on", ContinuousStepOn()}, {"auto", Mode() == StepMode::Auto}, {"frames", c_continuous.load()},
-                                                            {"auto_raw_frames", c_auto_raw_frames.load()}, {"auto_switches", c_auto_switches.load()}}},
+                                                            {"auto_raw_frames", c_auto_raw_frames.load()}, {"auto_switches", c_auto_switches.load()},
+                                                            {"slowmo_game_step_frames", c_slowmo_game_step.load()}}},
                                        {"note", "factor = raw frame time * 30; 1 at 30 fps, 0.25 at 120 fps"}});
 }
 

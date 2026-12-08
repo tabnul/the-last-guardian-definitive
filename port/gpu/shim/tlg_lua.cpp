@@ -1235,6 +1235,11 @@ bool GameEdits(std::string& patched, std::string_view name) {
 
 extern "C" void tlg_pad_timeline(const char* event); // src/runtime_pad.c: the pad timeline (TLG_PAD_RECORD / TLG_PAD_TIMELINE)
 
+// Set while the slow-motion 30 FPS cap runs (s06 tail catch, s10 bridge): the replaced game step
+// (native_game_time.cpp) and the physics carry (probe.c) then stand aside, so the game runs its own
+// step in whole 1/360 s units as in the 30 FPS game (tabnul 2d019e33 / 241cf1c3, public issue 131).
+extern "C" volatile unsigned char tlg_slowmo_game_step = 0;
+
 extern "C" void tlg_lua_status(uintptr_t loadbuffer) {
     original = reinterpret_cast<LoadFn>(loadbuffer);
 }
@@ -1283,11 +1288,13 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
         if (text == "slowmo on" || text == "slowmo off") {
             slowmo = text == "slowmo on";
             TlgSettings::Get().credits_fps_lock = slowmo ? 30u : 0u;
+            tlg_slowmo_game_step = slowmo;
         }
         // Bridge fix (s10): the cap ends with the slow-motion cutscene, not the speed reset.
         if (slowmo && text.starts_with("demo game/stages/s10_Pit/demo/pi_160_p04_A ") &&
             text.find("finish") != std::string_view::npos) {
             slowmo = false;
+            tlg_slowmo_game_step = 0;
             TlgSettings::Get().credits_fps_lock = 0u;
             std::printf("Lua: bridge fix: 30 FPS cap ends with pi_160_p04_A\n");
         }
@@ -1355,6 +1362,7 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
                 // The slow motion spans mission scenes; only leaving the stage ends it.
                 if (!scene.starts_with("s06_FallingBridge ") && !scene.starts_with("s10_Pit ")) {
                     slowmo = false;
+                    tlg_slowmo_game_step = 0;
                 }
                 TlgSettings::Get().credits_fps_lock = credits ? credits_fps : slowmo ? 30u : 0u;
             }

@@ -1540,6 +1540,8 @@ static void install_height_pull_fix(Segment *segments, uint64_t count) {
  * the real frame time, so physics ran slow: 69 % at 125 FPS, 80 % at 144; slow motion froze it. A stub
  * over the rounding (0x1f84c5f) carries the rest into the next frame, so physics keeps real time and
  * stays on whole units. TLG_PHYSICS_CARRY=0 turns it off. */
+/* Set while the slow-motion 30 FPS cap runs (tlg_lua.cpp): the game's own step, no carry. */
+extern volatile unsigned char tlg_slowmo_game_step;
 static ABI int32_t physics_units(float scaled, const void *world) {   /* scaled = step * 360 + 0.1 */
     static struct { const void *world; float carry; } slot[4];
     static uint32_t next;
@@ -1551,6 +1553,12 @@ static ABI int32_t physics_units(float scaled, const void *world) {   /* scaled 
     int i = 0;
     while (i < 4 && slot[i].world != world) i++;
     if (i == 4) { i = (int)(next++ & 3); slot[i].world = world; slot[i].carry = 0.0f; }
+    if (tlg_slowmo_game_step) {
+        static int said;
+        if (!said++) printf("Physics step: no carry during the slow-motion cap (%d units this frame)\n", without);
+        slot[i].carry = 0.0f;
+        return without;
+    }
     const float total = x + slot[i].carry;
     const int32_t n = (int32_t)floorf(total + 0.1f);
     slot[i].carry = total - (float)n;
