@@ -1634,6 +1634,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "FgMotionBlurHalf",
+      "ghidra": "0x1c92a94",
+      "mode": "mid",
+      "handler": "fg_motion_blur",
+      "expect": "488b75c8488b7dd0"
+    },
+    {
       "name": "GameTimeEnvPhase",
       "ghidra": "0x1e0f071",
       "mode": "mid",

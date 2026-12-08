@@ -13357,6 +13357,9 @@ u64 FindHandler(const std::string& name) {
     if (name == "job_loop_top") {
         return reinterpret_cast<u64>(&NativeJobGen::JobLoopTop);
     }
+    if (name == "fg_motion_blur") { // F2b G6: the game's motion blur halved while frame generation runs
+        return reinterpret_cast<u64>(&::Core::Vkb::Aa::FgMotionBlur);
+    }
     if (const u64 time_handler = NativeGameTime::FindHandler(name.c_str()); time_handler != 0) {
         return time_handler;
     }
