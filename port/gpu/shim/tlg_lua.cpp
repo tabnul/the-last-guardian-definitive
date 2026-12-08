@@ -1163,6 +1163,53 @@ bool GameEdits(std::string& patched, std::string_view name) {
                        " if f then f() end");
         return true;
     }
+    // Collapsing bridge catch (s10, owner saw Trico grab and drop the boy once, 2026-12-08): log
+    // how far the boy's neck is from the jaw when the game decides, and every hold / release.
+    // TLG_BRIDGE_CATCH_REACH=<metres> widens the game's 1.1 m (test switch, unset = the game's).
+    static constexpr std::string_view MarkerFile = "/condorcommonmarkerevent.lua";
+    if (name.size() > MarkerFile.size() &&
+        std::equal(MarkerFile.begin(), MarkerFile.end(), name.end() - MarkerFile.size(),
+                   [](char a, char b) { return a == std::tolower(static_cast<unsigned char>(b)); })) {
+        const auto log = [](const std::string& text) {
+            return " do local f=(loadstring or load)('--TLGLOG grip " + text +
+                   ") if f then f() end end ";
+        };
+        const auto after = [&](std::string_view head, const std::string& code) {
+            const size_t at = patched.find(head);
+            if (at != std::string::npos) {
+                patched.insert(at + head.size(), code);
+            }
+            return at != std::string::npos;
+        };
+        bool changed = false;
+        const size_t catch_at = patched.find("function Ai2.MarkerEventHandler.Trico."
+                                             "IsPlayerInAttachMouthVolume_PI_BoyCatch(");
+        static constexpr std::string_view Reach = "if len < 1.1 then";
+        const size_t at = catch_at == std::string::npos ? catch_at : patched.find(Reach, catch_at);
+        if (at != std::string::npos) {
+            const char* env = std::getenv("TLG_BRIDGE_CATCH_REACH");
+            const float reach = env ? std::strtof(env, nullptr) : 0.0f;
+            if (reach > 1.1f && reach < 10.0f) {
+                patched.replace(at, Reach.size(),
+                                "if len < " + std::to_string(reach) + " then");
+                std::printf("Lua: bridge catch reach %.2f m (game 1.1)\n", reach);
+            }
+            patched.insert(
+                at, " local _tv=Ai2.Utils.IsInVolumeByAssetName(props,"
+                    "'EventHoldMouthPlayerVolume','Player') and true or false"
+                    " local _tk=math.floor(len*4)+(_tv and 1000 or 0)"
+                    " if _tk~=_TLG_catch_key then _TLG_catch_key=_tk" +
+                        log("catch: kid to mouth '..string.format('%.2f',len)..' m, in mouth "
+                            "volume '..tostring(_tv)") +
+                        "end ");
+            changed = true;
+        }
+        changed |= after("AttachPlayer = function( _entity, _child, _nextParent, _prevParent, "
+                         "_markerEventType, _userData )",
+                         log("boy held'"));
+        changed |= after("ReleasePlayer = function( _entity, _child )", log("boy released'"));
+        return changed;
+    }
     // Slow motion at 30 FPS (s06 tail catch, s10 collapsing bridge): _TLGSGS logs "slowmo on"
     // (speed below 1) or "slowmo off" and then sets the speed; tlg_lua_load turns that into a
     // 30 FPS cap (the credits lock switch) until the speed is back or the stage is left.
@@ -1187,17 +1234,27 @@ bool GameEdits(std::string& patched, std::string_view name) {
     const bool slow_full_rate = full_rate || (!slow_env && !skip_slow && tlg_physics_exact != 0 &&
                                               tlg_step_hook_live != 0);
     if (name == "data_trico/game/scripts/stages/s10_Pit/missionScript.lua") {
+        // Log what ended the catch's slow motion: the boy in the mouth, or the game's 1.25 s timer.
+        static constexpr std::string_view CatchEnd = "state.f_pi_160_trico = 2";
+        const size_t end = patched.find(CatchEnd);
+        const bool logged = end != std::string::npos;
+        if (logged) {
+            patched.insert(end,
+                           "do local f=(loadstring or load)('--TLGLOG grip catch: slow motion ends,"
+                           " kid in mouth '..tostring(PI_IsPlayerInAttachMouthVolume()))"
+                           " if f then f() end end ");
+        }
         const size_t at = patched.find(SlowMotion);
         if (at == std::string::npos) {
-            return false;
+            return logged;
         }
         if (s.applied_engine_fps.load() <= 30) {
             std::printf("Lua: bridge fix off at 30 FPS (game's own slow motion)\n");
-            return false;
+            return logged;
         }
         if (slow_full_rate) {
             std::printf("Lua: bridge: slow motion at the full frame rate\n");
-            return false;
+            return logged;
         }
         if (skip_slow) {
             patched.insert(at, "--");
