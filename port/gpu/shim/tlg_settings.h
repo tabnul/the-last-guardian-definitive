@@ -386,6 +386,9 @@ void OutputSize(int& width, int& height);
 void StartupRenderSize(int& width, int& height);
 /// DLAA / FSR native AA runs: the AA row, or forced by the engine upscale mode.
 bool AaOn();
+/// The AA row's Off: no anti-aliasing at all (not the game's SMAA, no DLAA / FSR / TAA) at the native render size.
+/// Classic renderer: the game's SMAA weights are cleared (SkipGameSmaa); new engine: RenderScene's final AA takes the engine's own mode 0.
+bool NoAaChosen();
 /// The AA step (DLSS / FSR / TAA) ran and sharpened with its own RCAS: the menu's one
 /// Sharpening slider then belongs to it, and the presenter leaves CAS off (2026-11-07).
 void MarkAaSharpened(const char* sharpener);

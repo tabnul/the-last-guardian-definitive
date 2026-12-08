@@ -30,11 +30,15 @@ LANGUAGE_NAMES = {
 }
 DISPLAY = [("Fullscreen", "Fullscreen"), ("Borderless", "Borderless"), ("Windowed", "Window")]
 FRAME_RATES = [("30", "30"), ("60", "60"), ("120", "120"), ("unlocked", "Max")]
-AA = [("off", "Off"), ("dlss", "DLSS"), ("fsr", "FSR")]
-PRESETS = [("0", "Native"), ("1", "Quality"), ("2", "Balanced"), ("3", "Performance"), ("4", "Ultra performance")]
+# Anti-aliasing: the plain (non-AI) ones. tlg.ini holds them as dlaa=0 + game_smaa (the game's own SMAA, or none) and dlaa=1 + upscaler=taa
+# (the port's TAA). Off = no AA at all on both renderers (Classic clears the game's SMAA; the new engine runs the engine's own "no AA" mode 0).
+AA_PLAIN = [("off", "Off"), ("smaa", "SMAA"), ("taa", "TAA")]
+# Upscaler: the AI / temporal upscalers (dlaa=1 + upscaler=dlss / fsr3 / fsr4). While one runs the plain anti-aliasing is off: the upscaler is the AA
+UPSCALERS = [("off", "Off"), ("dlss", "DLSS"), ("fsr", "FSR")]
+PRESETS = [("0", "DLAA"),("1", "Quality"), ("2", "Balanced"), ("3", "Performance"), ("4", "Ultra performance")]
 RENDERERS = [("default", "Classic"), ("vulkan", "Vulkan")]
 # keys kept in tlg.ini (the game's own file, also changed by the in-game menu); everything else is in settings.json
-INI_KEYS = ("aa", "preset")
+INI_KEYS = ("aa", "upscaler", "preset")
 
 
 def pretty_point(stage, area):
@@ -59,6 +63,7 @@ class Launcher(QObject):
         self._art = {}            # art.json of the pictures read from the player's game (gameart.py)
         self._problems = []       # game_check.Problem list of the current game folder
         self._merge_offer = {}    # base + update found in two folders: what merging them would do (game_merge.py)
+        self._revision = 0        # bumped when the resolution or the anti-aliasing changes (the upscaling row reads both)
         self._art_lock = threading.Lock()
         self.refresh_status()
         self.load_art()
@@ -144,6 +149,17 @@ class Launcher(QObject):
     def _get_busy(self): return self._busy
     status = Property(str, _get_status, notify=statusChanged)
     busy = Property(bool, _get_busy, notify=busyChanged)
+
+    revisionChanged = Signal()
+
+    def _get_revision(self):
+        return self._revision
+
+    revision = Property(int, _get_revision, notify=revisionChanged)    # rows whose options depend on other settings re-read on a change
+
+    def _bump(self):
+        self._revision += 1
+        self.revisionChanged.emit()
 
     def _set_status(self, text):
         self._status = text; self.statusChanged.emit()
@@ -256,12 +272,37 @@ class Launcher(QObject):
     def _ini(self):
         return tlg_run.read_ini(tlg_run.user_dir() / "tlg.ini")
 
+    # ---------------------------------------------------------------- anti-aliasing and upscaler (one tlg.ini model: dlaa, upscaler, game_smaa)
+    def _upscaler(self):
+        """The upscaler that runs: DLSS or FSR (dlaa=1 with dlss / fsr3 / fsr4, as the game loads it), else off."""
+        up = tlg_run.loaded_upscaler(self._ini())
+        return "dlss" if up == "dlss" else "fsr" if up in ("fsr3", "fsr4", "fsr411") else "off"
+
+    def _plain_choice(self):
+        """The plain anti-aliasing: what tlg.ini runs when no upscaler does, else the one remembered for when the upscaler goes off."""
+        ini = self._ini()
+        if self._upscaler() == "off":
+            if tlg_run.loaded_upscaler(ini) == "taa":
+                choice = "taa"
+            else:
+                choice = "smaa" if tlg_run.ini_int(ini, "game_smaa", 1) != 0 else "off"
+        else:
+            choice = self.settings.get("aa_plain", "smaa")
+        return choice if choice in ("off", "smaa", "taa") else "smaa"
+
+    @staticmethod
+    def _plain_ini(choice):
+        if choice == "taa":
+            return {"aa_row": 1, "dlaa": 1, "upscaler": "taa", "game_smaa": 1}
+        return {"aa_row": 1, "dlaa": 0, "game_smaa": 0 if choice == "off" else 1}
+
     @Slot(str, result="QVariant")
     def value(self, key):
         s = self.settings
         if key == "aa":
-            up = tlg_run.loaded_upscaler(self._ini())
-            return "off" if up in ("off", "taa") else "dlss" if up == "dlss" else "fsr"
+            return self._plain_choice()
+        if key == "upscaler":
+            return self._upscaler()
         if key == "preset":
             return str(tlg_run.quality_preset(self._ini()))
         if key == "gpu_id":
@@ -283,12 +324,20 @@ class Launcher(QObject):
             path = tlg_run.user_dir() / "tlg.ini"; path.parent.mkdir(parents=True, exist_ok=True)
             if key == "preset":
                 tlg_run.update_ini(path, {"preset": int(val)})
+            elif key == "aa":
+                # the plain anti-aliasing: remembered apart (an upscaler takes tlg.ini's upscaler slot), written while no upscaler runs
+                self.settings["aa_plain"] = str(val); tlg_run.save_settings(self.settings)
+                if self._upscaler() == "off":
+                    tlg_run.update_ini(path, self._plain_ini(str(val)))
             elif val == "off":
-                tlg_run.update_ini(path, {"aa_row": 1, "dlaa": 0})
+                # upscaler off: the plain anti-aliasing comes back, at the native size (no upscaler: a smaller frame would only get the game's
+                # own bilinear enlarge)
+                tlg_run.update_ini(path, {**self._plain_ini(self._plain_choice()), "preset": 0})
             else:
                 current = self._ini().get("upscaler", "")
                 up = "dlss" if val == "dlss" else (current if current in ("fsr3", "fsr4") else "fsr3")
                 tlg_run.update_ini(path, {"aa_row": 1, "dlaa": 1, "upscaler": up})
+            self._bump()
             return
         if key == "gpu_id":
             val = int(val)
@@ -304,14 +353,28 @@ class Launcher(QObject):
             self.refresh_status(); self.valuesChanged.emit(); self.load_art()
         if key == "game_language":
             self.artChanged.emit()          # Japanese shows the Japanese title
+        if key == "resolution":
+            self._bump()                    # the upscaling row's render sizes follow the output size
 
     @Slot(str, result="QVariantList")
     def options(self, key):
         """[[value, label], ...] for a choice"""
         if key == "display_mode": return [list(x) for x in DISPLAY]
         if key == "frame_rate": return [list(x) for x in FRAME_RATES]
-        if key == "aa": return [list(x) for x in AA]
-        if key == "preset": return [list(x) for x in PRESETS]
+        if key == "aa":
+            return [list(x) for x in AA_PLAIN]
+        if key == "upscaler": return [list(x) for x in UPSCALERS]
+        if key == "preset":
+            # the render size each level gives at the chosen output size (tlg_run.render_resolution: what the launcher patches the game to)
+            size = tlg_run.resolution(self.settings)
+            rows = []
+            for value, name in PRESETS:
+                if value == "0":
+                    # the upscaler as anti-aliasing only, at the output size: DLAA for DLSS (owner: not "Native")
+                    name = "DLAA" if self._upscaler() == "dlss" else "FSR AA"
+                render = tlg_run.render_resolution(size, int(value))
+                rows.append([value, f"{name}  ·  {render.replace('x', ' × ')}" if render else f"{name}  ·  {size.replace('x', ' × ')}"])
+            return rows
         if key == "renderer": return [list(x) for x in RENDERERS]
         if key == "resolution": return [[r, tlg_run.resolution_label(r).replace(" (16:9)", "")] for r in tlg_run.RESOLUTIONS]
         if key == "game_language":

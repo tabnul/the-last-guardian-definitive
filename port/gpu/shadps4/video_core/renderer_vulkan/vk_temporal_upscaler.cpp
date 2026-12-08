@@ -3047,9 +3047,7 @@ bool TemporalUpscaler::RecordFsr4(vk::CommandBuffer cmdbuf, Fsr4Upscaler::Image 
 
 bool TemporalUpscaler::SkipGameSmaa(u64 vs_hash) const {
     // Also cleared with the anti-aliasing row's Off (no AA at all, not the game's own SMAA).
-    const auto& settings = TlgSettings::Get();
-    const bool no_aa = settings.upscaler == TlgSettings::UpscalerOff && !settings.game_smaa &&
-                       TlgSettings::RenderPreset() == TlgSettings::NativeAA && !TlgSettings::AaOn();
+    const bool no_aa = TlgSettings::NoAaChosen();
     return vs_hash == 0x0a449aef && (GameMotion() || no_aa) &&
            !TlgToggle::Disabled(TlgToggle::DlaaSkipGameSmaa);
 }
