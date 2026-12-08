@@ -44,7 +44,12 @@ ApplicationWindow {
         color: theme.bg
         border.color: activeFocus ? theme.accent : theme.line
         activeFocusOnTab: true
-        function pick(i) { if (i < 0 || i >= opts.length) return; current = i; launcher.setValue(key, opts[i][0]) }
+        function pick(i) { if (i < 0 || i >= opts.length || !enabled) return; current = i; launcher.setValue(key, opts[i][0]) }
+        // re-read when a setting it depends on changes (the anti-aliasing choices follow the renderer and the upscaler)
+        function refresh() { opts = launcher.options(key); current = Math.max(0, opts.findIndex(o => o[0] === String(launcher.value(key)))) }
+        Connections { target: launcher; function onRevisionChanged() { seg.refresh() } }
+        opacity: enabled ? 1 : 0.4
+        Behavior on opacity { NumberAnimation { duration: 150 } }
         Keys.onLeftPressed: pick(current - 1)
         Keys.onRightPressed: pick(current + 1)
         Rectangle {
@@ -91,7 +96,7 @@ ApplicationWindow {
         property string key
         property var opts: { launcher.revision; return launcher.options(key) }   // re-read when a setting it depends on changes
         model: opts.map(o => o[1])
-        currentIndex: Math.max(0, opts.findIndex(o => o[0] === String(launcher.value(key))))
+        currentIndex: { launcher.revision; return Math.max(0, opts.findIndex(o => o[0] === String(launcher.value(key)))) }
         onActivated: (i) => launcher.setValue(key, opts[i][0])
         implicitHeight: 34
         font.pixelSize: 13
@@ -517,13 +522,21 @@ ApplicationWindow {
                             SettingRow { label: "Display"; Seg { width: parent.width; key: "display_mode" } }
                             SettingRow { label: "Resolution"; Pick { width: parent.width; key: "resolution" } }
                             SettingRow { label: "Frame rate"; Seg { width: parent.width; key: "frame_rate" } }
-                            SettingRow { label: "Anti-aliasing"; Seg { id: aaSeg; width: parent.width; key: "aa" } }
-                            // DLSS / FSR upscaling: the game draws at a lower size and the AA upscales it (both renderers; the new engine since vkb-upscale).
-                            // Only with an AA that upscales: with Off the game would just enlarge a smaller frame itself
+                            // the plain anti-aliasing (SMAA / TAA): off and greyed while an upscaler runs, the upscaler is the AA then
+                            SettingRow { label: "Anti-aliasing"; Seg { width: parent.width; key: "aa"; enabled: upSeg.kind === "off" } }
+                            // DLSS / FSR: the game draws at the quality's size and the upscaler brings it to the output (Native: same size, AA only)
                             SettingRow {
-                                readonly property string aaKind: aaSeg.opts.length ? aaSeg.opts[aaSeg.current][0] : "off"
-                                visible: aaKind !== "off"
-                                label: aaKind === "dlss" ? "DLSS upscaling" : "FSR upscaling"
+                                label: "Upscaler"
+                                Seg {
+                                    id: upSeg
+                                    width: parent.width
+                                    key: "upscaler"
+                                    readonly property string kind: opts.length ? opts[current][0] : "off"
+                                }
+                            }
+                            SettingRow {
+                                visible: upSeg.kind !== "off"
+                                label: upSeg.kind === "dlss" ? "DLSS quality" : "FSR quality"
                                 Pick { width: parent.width; key: "preset" }
                             }
                             SettingRow { label: "Language"; Pick { width: parent.width; key: "game_language" } }
