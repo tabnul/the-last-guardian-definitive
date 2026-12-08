@@ -421,6 +421,8 @@ bool hudless_due = false;
 bool fg_only_failed = false;              ///< F2b: frame generation without an AA could not make its images (recording thread)
 std::atomic<u64> c_fg_only_runs{0};       ///< F2b: frames whose FG inputs were made without an AA
 std::atomic<u64> c_fg_take_matched{0};    ///< F2b: FG inputs taken from the frame whose display buffer is shown
+std::atomic<u64> c_fsr_camera_real{0};    ///< FSR 3.1 / FSR 4 frames given the game's camera
+std::atomic<u64> c_fsr_camera_standin{0}; ///< FSR 3.1 / FSR 4 frames given the stand-in camera (none read)
 std::atomic<u64> c_fg_take_finished{0};   ///< F2b: FG inputs taken as the newest finished frame (no frame matched the shown buffer)
 std::atomic<u64> c_hudless_copies{0}, c_hudless_failed{0}, c_hudless_used{0}, c_hudless_other_buffer{0}, c_hudless_not_made{0};
 vk::DescriptorSetLayout motion_set_layout{};
@@ -1506,6 +1508,11 @@ void RecordFgOnly(vk::CommandBuffer cmd, const Input& m, const Input& d, bool ca
 bool Record(vk::CommandBuffer cmd, const Input& frame, const Input& m, const Input& d, u32 ow, u32 oh, bool ldr, vk::Image dest, std::array<float, 2> jitter,
             bool camera_cut, std::shared_ptr<const FgCamera::Frame> fg_camera) {
     const u32 w = frame.width, h = frame.height;
+    // FSR's camera (its depth reconstruction and disocclusion): the game's own (FgCamera, the main view record); the old stand-ins when none was read
+    const bool real_camera = fg_camera != nullptr;
+    const float cam_near = real_camera ? fg_camera->camera.near_plane : 0.1f, cam_far = real_camera ? fg_camera->camera.far_plane : 3000.0f,
+                cam_fov = real_camera ? fg_camera->camera.fov : 1.0f;
+    (real_camera ? c_fsr_camera_real : c_fsr_camera_standin).fetch_add(Chosen() == Kind::Fsr3 || Chosen() == Kind::Fsr4 ? 1 : 0, std::memory_order_relaxed);
     // the 8-bit frame is gamma encoded: read as sRGB the AA works in linear light, and the result is encoded once on the way back (their RunGameUpscale:
     // "read it through an sRGB view so the upscaler works in linear light"); here through our sRGB copy of it (MakeUpscaleSrgb)
     const vk::Format cfmt = ldr ? vk::Format::eR8G8B8A8Srgb : frame.format;
@@ -1619,7 +1626,7 @@ bool Record(vk::CommandBuffer cmd, const Input& frame, const Input& m, const Inp
         const float sign = settings.fsr4_invert_jitter.load() ? -1.0f : 1.0f;
         f.jitter = {sign * jitter[0], sign * jitter[1]};
         f.frame_ms = frame_ms;
-        f.near_plane = 0.1f, f.far_plane = 3000.0f, f.vertical_fov = 1.0f; // as the FSR 3.1 path below: the game's camera is not read yet
+        f.near_plane = cam_near, f.far_plane = cam_far, f.vertical_fov = cam_fov; // the game's camera (stand-ins when none was read)
         f.sharpness = own;
         f.reset = reset;
         f.auto_exposure = settings.fsr4_auto_exposure.load();
@@ -1728,9 +1735,9 @@ bool Record(vk::CommandBuffer cmd, const Input& frame, const Input& m, const Inp
     info.outputSize = {ow, oh};
     info.frameTimeMilliseconds = frame_ms;
     info.preExposure = 1.0f;
-    info.cameraNear = 0.1f; // their fallback: the game's camera is not read yet
-    info.cameraFar = 3000.0f;
-    info.cameraVerticalFovRadians = 1.0f;
+    info.cameraNear = cam_near; // the game's camera (stand-ins when none was read)
+    info.cameraFar = cam_far;
+    info.cameraVerticalFovRadians = cam_fov;
     info.viewSpaceToMeters = 1.0f;
     info.sharpness = own;
     info.enableSharpening = own > 0.0f ? VK_TRUE : VK_FALSE;
@@ -1868,8 +1875,13 @@ void NoteFinalQuad(vk::CommandBuffer cmd, vk::Image target) {
         c_hudless_failed.fetch_add(1, std::memory_order_relaxed);
         return;
     }
-    if (!Core::Vkb::DlssGlue::FgWanted()) {
-        // FSR frame generation: no HUD-less input, only the display buffer this frame goes to (the presenter takes the inputs of the frame it shows)
+    static const bool fsr_hudless = [] {
+        const char* e = std::getenv("TLG_FSR_FG_HUDLESS");
+        return e == nullptr || e[0] != '0';
+    }();
+    if (!Core::Vkb::DlssGlue::FgWanted() && !fsr_hudless) {
+        // TLG_FSR_FG_HUDLESS=0, FSR frame generation: no HUD-less input, only the display buffer this frame goes to (the presenter takes the inputs of the
+        // frame it shows)
         std::scoped_lock fg_lock{fg_mutex};
         if (FgSlot& slot = fg_slots[px_index]; slot.serial == fg_serial && slot.serial > fg_taken) {
             slot.inputs.hudless_source = reinterpret_cast<u64>(static_cast<VkImage>(t.image));
@@ -1982,6 +1994,7 @@ nlohmann::json Report() {
                      {"fault", Why(handover_fault, From::Taa)},
                      {"camera", false}}}, // no camera for its depth test (the normal renderer finds none in this game either)
             {"size", fmt::format("{}x{}", ctx_w, ctx_h)},
+            {"fsr_camera", {{"real", c_fsr_camera_real.load()}, {"standin", c_fsr_camera_standin.load()}}},
             {"upscale", {{"switch", UpscaleSwitch()}, {"session", Sizes().session}, {"render", fmt::format("{}x{}", Sizes().rw, Sizes().rh)},
                          {"output", fmt::format("{}x{}", Sizes().ow, Sizes().oh)}, {"now", UpscaleNow()}, {"context_output", fmt::format("{}x{}", ctx_ow, ctx_oh)},
                          {"runs", c_up_runs.load()}, {"draws_replaced", c_up_replaced.load()}, {"unusable", c_up_unusable.load()},

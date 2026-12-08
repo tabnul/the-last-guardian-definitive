@@ -621,7 +621,7 @@ bool Presenter::RecordHudless(Frame* frame, vk::CommandBuffer cmdbuf, const Core
                                    .arrayLayers = 1,
                                    .samples = VK_SAMPLE_COUNT_1_BIT,
                                    .tiling = VK_IMAGE_TILING_OPTIMAL,
-                                   .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                                   .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, // FSR: copied
                                    .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
                                    .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
         const VmaAllocationCreateInfo alloc{.flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT, .usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
@@ -754,7 +754,7 @@ void Presenter::RecordFrameGeneration(Frame* frame, vk::CommandBuffer cmdbuf, vk
     // F2b G3: the HUD-less frame, when the AA's copy is of the display buffer shown now (a menu or a movie shows another one)
     Image hudless{};
     bool has_hudless = false;
-    if (!fsr && inputs.hudless) {
+    if (inputs.hudless) { // DLSS and FSR (FSR-FG step: AMD's hudlessColor)
         const bool same = inputs.hudless_source == reinterpret_cast<u64>(static_cast<VkImage>(display_image));
         has_hudless = same && RecordHudless(frame, cmdbuf, inputs, srgb_view, hudless_view);
         if (has_hudless) {
@@ -762,7 +762,8 @@ void Presenter::RecordFrameGeneration(Frame* frame, vk::CommandBuffer cmdbuf, vk
         }
         Core::Vkb::Aa::NoteFgHudless(has_hudless, !same);
     }
-    const bool ok = fsr ? fsr_fg->Record(cmdbuf, frame->image, frame->fg_image, frame->width, frame->height, inputs, fg_interval_ms)
+    const bool ok = fsr ? fsr_fg->Record(cmdbuf, frame->image, has_hudless ? frame->fg_hudless : vk::Image{}, frame->fg_image, frame->width, frame->height,
+                                         inputs, fg_interval_ms)
                         : Core::Vkb::DlssGlue::FgEvaluate(cmdbuf, Image{frame->image, frame->image_view, format, color, frame->width, frame->height},
                                                     Image{inputs.depth, inputs.depth_view, inputs.depth_format, vk::ImageAspectFlagBits::eDepth, inputs.width, inputs.height},
                                                     Image{inputs.motion, inputs.motion_view, vk::Format::eR16G16Sfloat, color, inputs.width, inputs.height},
