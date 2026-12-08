@@ -39,6 +39,8 @@ void runtime_mutex_report(void);
 uintptr_t runtime_memory_resolve(const char *name);
 void runtime_memory_report(void);
 int runtime_memory_is_mapped(uintptr_t address, uint64_t size);
+/* Linux: RAM held by the game memory file (pages counted once) and its size (*file_bytes), in bytes; -1 when not known. */
+int64_t runtime_memory_pool_ram(uint64_t *file_bytes);
 const char *runtime_import_name(const char *name);
 uintptr_t runtime_rwlock_resolve(const char *name);
 void runtime_rwlock_report(void);
