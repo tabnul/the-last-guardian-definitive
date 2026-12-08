@@ -35,7 +35,7 @@ FRAME_RATES = [("30", "30"), ("60", "60"), ("120", "120"), ("unlocked", "Max")]
 AA_PLAIN = [("off", "Off"), ("smaa", "SMAA"), ("taa", "TAA")]
 # Upscaler: the AI / temporal upscalers (dlaa=1 + upscaler=dlss / fsr3 / fsr4). While one runs the plain anti-aliasing is off: the upscaler is the AA
 UPSCALERS = [("off", "Off"), ("dlss", "DLSS"), ("fsr", "FSR")]
-PRESETS = [("0", "Native"), ("1", "Quality"), ("2", "Balanced"), ("3", "Performance"), ("4", "Ultra performance")]
+PRESETS = [("0", "DLAA"),("1", "Quality"), ("2", "Balanced"), ("3", "Performance"), ("4", "Ultra performance")]
 RENDERERS = [("default", "Classic"), ("vulkan", "Vulkan")]
 # keys kept in tlg.ini (the game's own file, also changed by the in-game menu); everything else is in settings.json
 INI_KEYS = ("aa", "upscaler", "preset")
@@ -374,6 +374,9 @@ class Launcher(QObject):
             size = tlg_run.resolution(self.settings)
             rows = []
             for value, name in PRESETS:
+                if value == "0":
+                    # the upscaler as anti-aliasing only, at the output size: DLAA for DLSS (owner: not "Native")
+                    name = "DLAA" if self._upscaler() == "dlss" else "FSR AA"
                 render = tlg_run.render_resolution(size, int(value))
                 rows.append([value, f"{name}  ·  {render.replace('x', ' × ')}" if render else f"{name}  ·  {size.replace('x', ' × ')}"])
             return rows

@@ -524,7 +524,7 @@ ApplicationWindow {
                             SettingRow { label: "Frame rate"; Seg { width: parent.width; key: "frame_rate" } }
                             // the plain anti-aliasing (SMAA / TAA): off and greyed while an upscaler runs, the upscaler is the AA then
                             SettingRow { label: "Anti-aliasing"; Seg { width: parent.width; key: "aa"; enabled: upSeg.kind === "off" } }
-                            // DLSS / FSR: the game draws at the quality's size and the upscaler brings it to the output (Native: same size, AA only)
+                            // DLSS / FSR: the game draws at the quality's size and the upscaler brings it to the output (DLAA / FSR AA: same size, AA only)
                             SettingRow {
                                 label: "Upscaler"
                                 Seg {
