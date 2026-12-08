@@ -286,6 +286,7 @@
 #include "native/native_render_scene.h"
 #include "native/native_test_delay.h"
 #include "native/native_vkb.h"
+#include "tlg_settings.h"
 
 namespace Core::NativeRenderScene {
 /// Decoupling stage 1: the frame's draw lists that RenderScene CONSUMES (S26 overlay items, S28 UI sprites: each drawn item drops the frame's
@@ -737,8 +738,11 @@ u64 PS4_SYSV_ABI SceneSetup(GuestHooks::MidContext* c) {
     reinterpret_cast<ClearDepthFn>(Global(ClearDepthStencil))(R<u64>(rd + 0x2d8), R<u64>(R<u64>(rd + 0x3a8) + 0x30), 3, 0x80, R<float>(Global(ShadowClearDepth)));
     const u32 bits = R<u32>(env + 0x2e4);
     W<u64>(sp + 0xa8, bits);
-    const u32 sun_value = (bits & 4) != 0 ? R<u32>(env + 0x230) : 0;
-    const u32 forced = R<u32>(rd + 0x128) == 0 ? sun_value : 0;
+    // the final AA mode (01c59dba): PostProcessSettings.aaType (+0x230) when its features (+0x2e4) have AA (bit 2), 0 when renderDev + 0x128 is set,
+    // 4 (PostDisabled) with flags (+0x2e8) bit 0. The game's data always says SMAA_1X (every .bod, engine.db 01c593d0 note 2026-12-08).
+    // The AA row's Off: the engine's own mode 0 (a plain copy, the three SMAA passes not run), read every frame so the menu switches it live.
+    const u32 aa_type = (bits & 4) != 0 ? R<u32>(env + 0x230) : 0;
+    const u32 forced = R<u32>(rd + 0x128) == 0 && !TlgSettings::NoAaChosen() ? aa_type : 0;
     W<u64>(sp + 0xc0, env);
     W<u32>(sp + 0xb4, env_flag);
     W<u32>(sp + 0x7c, 0);

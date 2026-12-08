@@ -31,7 +31,7 @@ LANGUAGE_NAMES = {
 DISPLAY = [("Fullscreen", "Fullscreen"), ("Borderless", "Borderless"), ("Windowed", "Window")]
 FRAME_RATES = [("30", "30"), ("60", "60"), ("120", "120"), ("unlocked", "Max")]
 # Anti-aliasing: the plain (non-AI) ones. tlg.ini holds them as dlaa=0 + game_smaa (the game's own SMAA, or none) and dlaa=1 + upscaler=taa
-# (the port's TAA). Off (no SMAA) only with the Classic renderer: the new engine keeps the game's SMAA on this branch (the AA rows are a later step).
+# (the port's TAA). Off = no AA at all on both renderers (Classic clears the game's SMAA; the new engine runs the engine's own "no AA" mode 0).
 AA_PLAIN = [("off", "Off"), ("smaa", "SMAA"), ("taa", "TAA")]
 # Upscaler: the AI / temporal upscalers (dlaa=1 + upscaler=dlss / fsr3 / fsr4). While one runs the plain anti-aliasing is off: the upscaler is the AA
 UPSCALERS = [("off", "Off"), ("dlss", "DLSS"), ("fsr", "FSR")]
@@ -288,8 +288,6 @@ class Launcher(QObject):
                 choice = "smaa" if tlg_run.ini_int(ini, "game_smaa", 1) != 0 else "off"
         else:
             choice = self.settings.get("aa_plain", "smaa")
-        if choice == "off" and tlg_run.backend_on(self.settings):
-            choice = "smaa"                 # the new engine keeps the game's SMAA (see AA_PLAIN)
         return choice if choice in ("off", "smaa", "taa") else "smaa"
 
     @staticmethod
@@ -357,8 +355,6 @@ class Launcher(QObject):
             self.artChanged.emit()          # Japanese shows the Japanese title
         if key == "resolution":
             self._bump()                    # the upscaling row's render sizes follow the output size
-        if key == "renderer":
-            self._bump()                    # the anti-aliasing choices differ per renderer (no Off under the new engine)
 
     @Slot(str, result="QVariantList")
     def options(self, key):
@@ -366,8 +362,7 @@ class Launcher(QObject):
         if key == "display_mode": return [list(x) for x in DISPLAY]
         if key == "frame_rate": return [list(x) for x in FRAME_RATES]
         if key == "aa":
-            # no Off under the new engine: it keeps the game's SMAA on this branch, so "Off" would not be off
-            return [list(x) for x in AA_PLAIN if not (x[0] == "off" and tlg_run.backend_on(self.settings))]
+            return [list(x) for x in AA_PLAIN]
         if key == "upscaler": return [list(x) for x in UPSCALERS]
         if key == "preset":
             # the render size each level gives at the chosen output size (tlg_run.render_resolution: what the launcher patches the game to)

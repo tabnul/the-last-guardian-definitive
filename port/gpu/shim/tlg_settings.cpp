@@ -705,6 +705,11 @@ bool AaOn() {
     return Get().dlaa || EngineUpscaleMode();
 }
 
+bool NoAaChosen() {
+    const auto& v = Get();
+    return v.upscaler == UpscalerOff && !v.game_smaa && RenderPreset() == NativeAA && !AaOn();
+}
+
 namespace {
 std::atomic<long long> aa_sharpened_ms{-1000000};
 std::atomic<const char*> aa_sharpener{"AA step"};
