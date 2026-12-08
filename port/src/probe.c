@@ -1549,6 +1549,7 @@ static void install_height_pull_fix(Segment *segments, uint64_t count) {
  * launched the boy). */
 /* Set while the slow-motion 30 FPS cap runs (tlg_lua.cpp): the game's own step, no carry. */
 extern volatile unsigned char tlg_slowmo_game_step;
+extern volatile unsigned char tlg_physics_exact;   /* tlg_lua.cpp: the tail catch runs uncapped with it */
 static float *physics_unit_cells;      /* [0] seconds per unit, [1] units per second; NULL = no exact step */
 static void physics_unit_length(float units) {
     if (!physics_unit_cells) return;
@@ -1619,6 +1620,7 @@ static void install_physics_exact(Segment *segments, uint64_t count) {
     physics_unit_cells = cells;
     physics_unit_length(1.0f);
     for (int k = 0; k < 4; k++) memcpy(image + use[k].site + 4, &disp[k], 4);
+    tlg_physics_exact = 1;
     printf("Physics step exact: ready\n");
 }
 static void install_physics_carry(Segment *segments, uint64_t count) {
