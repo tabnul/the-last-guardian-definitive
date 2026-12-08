@@ -3579,24 +3579,24 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
         Core::Vkb::Aa::NoteMotionPass(std::span<const vk::Image>{images.data(), images.size()}, pass.color_count, pass.depth ? true : false);
     }
     if (ps_hash == Core::Vkb::Aa::UpscalePs && pass.color_count == 1 && !attachment_uses.empty() && Core::Vkb::Aa::UpscaleSession()) [[unlikely]] {
-        // issue 188: the game's enlarge pass (render size -> output); its input is the one image it reads. The chosen AA may upscale into its target instead
-        // (their OnEngineDraw / RunEngineUpscale: the draw is then not made)
-        // the images the draw reads (its target aside): the plain enlargement reads exactly one; with more, no input is handed over and RunUpscale counts
-        // the draw as unusable (the game's pass draws)
-        u64 input = 0;
-        u32 inputs = 0;
+        // issue 188: the game's enlarge pass (render size -> output, RenderDev_DebugTargetQuad 01c6ffa0 at RenderScene S25: the SMAA result into the display
+        // target; the UI draws over that target after it). The chosen AA may upscale into its target instead (their OnEngineDraw / RunEngineUpscale: the draw
+        // is then not made). The colour images the draw reads, its target aside, go to RunUpscale, which picks the finished frame among them (the render-size
+        // 8-bit RGBA one, as their OnEngineDraw prefers the render-size RGBA8 image the draw samples): a lookup table or noise texture on the draw is no reason
+        // to give up
+        boost::container::small_vector<vk::Image, 4> reads;
         for (const Stream::Use& u : uses) {
             vk::Format f{};
             u32 iw = 0, ih = 0;
             bool is_depth = false;
-            if (!u.write && u.handle != attachment_uses[0].handle && u.handle != input &&
-                Core::Vkb::ImageFacts(vk::Image{reinterpret_cast<VkImage>(u.handle)}, f, iw, ih, is_depth)) {
-                input = u.handle;
-                ++inputs;
+            const vk::Image image{reinterpret_cast<VkImage>(u.handle)};
+            if (!u.write && u.handle != attachment_uses[0].handle && std::find(reads.begin(), reads.end(), image) == reads.end() &&
+                Core::Vkb::ImageFacts(image, f, iw, ih, is_depth) && !is_depth) {
+                reads.push_back(image);
             }
         }
-        const vk::Image read{reinterpret_cast<VkImage>(inputs == 1 ? input : 0)};
-        if (Core::Vkb::Aa::RunUpscale(cmd, read, vk::Image{reinterpret_cast<VkImage>(attachment_uses[0].handle)})) {
+        if (Core::Vkb::Aa::RunUpscale(cmd, std::span<const vk::Image>{reads.data(), reads.size()},
+                                      vk::Image{reinterpret_cast<VkImage>(attachment_uses[0].handle)})) {
             return;
         }
     }

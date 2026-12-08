@@ -996,6 +996,12 @@ bool UpscaleSwitch() {
     static const bool on = [] { const char* e = std::getenv("TLG_VKB_UPSCALE"); return e == nullptr || e[0] != '0'; }();
     return on;
 }
+/// The upscale gave up for this run (RunUpscale: kUpMissLimit game frames in a row it could not use): from then on the AA runs at the render size and the game's
+/// own pass enlarges, as their engine_failed falls back to the native AA (OnDispatch). Without it a frame whose upscale fails keeps the jitter and the cleared
+/// SMAA with nothing resolving them: a shimmering picture
+std::atomic<bool> up_off{false};
+std::atomic<u32> up_misses{0};
+constexpr u32 kUpMissLimit = 30;
 const UpscaleSizes& Sizes() {
     static const UpscaleSizes sizes = [] {
         // the one rule the menu uses too (TlgSettings::OutputSize / StartupRenderSize: the output is 1920x1080 without the patch, the game's own
@@ -1017,7 +1023,7 @@ const UpscaleSizes& Sizes() {
 /// EngineUpscale: DLSS or FSR only)
 bool UpscaleNow() {
     const Kind k = Chosen();
-    return Sizes().session && (k == Kind::Dlaa || k == Kind::Fsr3 || k == Kind::Fsr4);
+    return Sizes().session && !up_off.load(std::memory_order_relaxed) && (k == Kind::Dlaa || k == Kind::Fsr3 || k == Kind::Fsr4);
 }
 /// What the combine of an upscaled frame leaves for its enlarge pass (under `mutex`)
 struct Pending {
@@ -1198,7 +1204,7 @@ bool UpscaleSession() {
     return Sizes().session;
 }
 
-bool RunUpscale(vk::CommandBuffer cmd, vk::Image input, vk::Image target) {
+bool RunUpscale(vk::CommandBuffer cmd, std::span<const vk::Image> reads, vk::Image target) {
     Pending p;
     {
         std::scoped_lock lock{mutex};
@@ -1213,21 +1219,48 @@ bool RunUpscale(vk::CommandBuffer cmd, vk::Image input, vk::Image target) {
         c_up_no_frame.fetch_add(1, std::memory_order_relaxed); // no scene frame before it (menus, loading, movies): the game's own pass, as theirs
         return false;
     }
+    // the game's finished frame among the images the draw reads: 8-bit RGBA, the size of this frame's motion target (both are render-size targets)
     Input c, t;
-    if (!Facts(input, c) || !Facts(target, t) || c.depth || t.depth || !Rgba8(c.format) || !Rgba8(t.format) || c.width != p.motion.width ||
-        c.height != p.motion.height || p.depth.width != c.width || p.depth.height != c.height || t.width < c.width || t.height < c.height) {
+    for (const vk::Image image : reads) {
+        Input r;
+        if (Facts(image, r) && !r.depth && Rgba8(r.format) && r.width == p.motion.width && r.height == p.motion.height) {
+            c = r;
+            break;
+        }
+    }
+    const auto miss = [&](const char* why) {
         if (c_up_unusable.fetch_add(1, std::memory_order_relaxed) == 0) {
-            LOG_WARNING(Render_Vulkan, "vkb aa: upscale inputs unusable (frame {} {}x{}, target {} {}x{}, motion {}x{}, depth {}x{}); the game's own enlarge pass draws",
-                        vk::to_string(c.format), c.width, c.height, vk::to_string(t.format), t.width, t.height, p.motion.width, p.motion.height, p.depth.width,
-                        p.depth.height);
+            LOG_WARNING(Render_Vulkan, "vkb aa: upscale inputs unusable ({}: {} image(s) read, target {} {}x{}, motion {}x{}, depth {}x{}); the game's own enlarge pass "
+                        "draws", why, reads.size(), vk::to_string(t.format), t.width, t.height, p.motion.width, p.motion.height, p.depth.width, p.depth.height);
+        }
+        if (up_misses.fetch_add(1, std::memory_order_relaxed) + 1 >= kUpMissLimit && !up_off.exchange(true, std::memory_order_relaxed)) {
+            LOG_WARNING(Render_Vulkan, "vkb aa: upscaling off for this run after {} unusable frames in a row: the AA runs at the render size, the game's pass "
+                        "enlarges", kUpMissLimit);
         }
         return false;
+    };
+    if (!c.image) {
+        (void)Facts(target, t);
+        return miss("no 8-bit frame at the render size");
+    }
+    if (!Facts(target, t) || t.depth || !Rgba8(t.format) || p.depth.width != c.width || p.depth.height != c.height) {
+        return miss("target or depth");
+    }
+    // The real sizes, not the image extents: the game's targets are allocated aligned (their RenderTarget: a 1916x1078 scene in a 1916x1080 target, and the
+    // launcher's render sizes are only rounded to even), so the extents can hold rows that are not picture. The scene covers the top-left render size; the
+    // enlarge pass fills the output size of its target.
+    const UpscaleSizes& z = Sizes();
+    c.width = std::min(c.width, z.rw), c.height = std::min(c.height, z.rh);
+    const u32 ow = std::min(t.width, z.ow), oh = std::min(t.height, z.oh);
+    if (ow < c.width || oh < c.height) {
+        return miss("output smaller than the frame");
     }
     Core::Vkb::Stream::BreakPass(cmd);
     Barrier(cmd);
-    if (!Record(cmd, c, p.motion, p.depth, t.width, t.height, true, target, p.jitter, p.cut)) {
-        return false;
+    if (!Record(cmd, c, p.motion, p.depth, ow, oh, true, target, p.jitter, p.cut)) {
+        return false; // the AA could not be made: `failed` (Record), the AA is off as for a failed native AA
     }
+    up_misses.store(0, std::memory_order_relaxed);
     c_up_replaced.fetch_add(1, std::memory_order_relaxed);
     return true;
 }

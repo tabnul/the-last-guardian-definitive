@@ -79,9 +79,10 @@ void UseFrameState(const FrameState* state);
 constexpr u64 UpscalePs = 0xf5fe28e2;
 /// Render size below the output size (both sides) and the switch on: the game's enlarge pass goes through DrawJob::Run (no batch), which asks RunUpscale
 [[nodiscard]] bool UpscaleSession();
-/// Recording thread, recording lock held, in the game's enlarge draw before its pass begins: `input` is the image the draw samples, `target` its colour target.
+/// Recording thread, recording lock held, in the game's enlarge draw before its pass begins: `reads` are the colour images the draw samples (its target aside;
+/// the game's finished frame is the 8-bit RGBA one at the render size, picked here), `target` its colour target.
 /// True: the chosen AA upscaled this frame into `target` and the draw is not made (counted: upscale.draws_replaced); false: the game's own pass draws
-bool RunUpscale(vk::CommandBuffer cmd, vk::Image input, vk::Image target);
+bool RunUpscale(vk::CommandBuffer cmd, std::span<const vk::Image> reads, vk::Image target);
 
 /// F2: what frame generation reads of the newest frame the AA ran on: the scene depth and the motion in render pixels (previous - current). False: nothing new.
 struct FgInputs {

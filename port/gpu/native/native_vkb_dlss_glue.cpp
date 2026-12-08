@@ -138,10 +138,12 @@ bool Run(vk::Device device, vk::CommandBuffer cmd, const Image& color, const Ima
     if (dlss == nullptr) {
         return false;
     }
-    // their RecordMl: the quality for the size ratio, the player's preset (0: the driver's default), auto exposure on
+    // their RecordMl: the quality for the size ratio, auto exposure on. The player's preset (0: the driver's default) only when upscaling: DLAA keeps the
+    // driver's default it always had here (the AA rows are a later step; a preset change there is its own decision)
+    const bool upscale = output.width != color.width || output.height != color.height;
     const Vulkan::Dlss::FeatureDesc desc{color.width, color.height, output.width, output.height,
                                          Vulkan::Dlss::QualityForScale(static_cast<float>(output.width) / static_cast<float>(color.width)), hdr,
-                                         static_cast<u32>(std::clamp(TlgSettings::Get().dlss_preset.load(), 0, 15)), true};
+                                         upscale ? static_cast<u32>(std::clamp(TlgSettings::Get().dlss_preset.load(), 0, 15)) : 0u, true};
     if (!dlss->HasFeature(desc)) {
         IdleDevice(device); // the previous feature may still be in use by submitted work
         dlss->ReleaseFeature();
