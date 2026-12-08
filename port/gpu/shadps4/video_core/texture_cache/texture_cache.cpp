@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <atomic>
+#include <csignal>
 #include <cstdlib>
 #include <string>
 #include <xxhash.h>
@@ -31,6 +33,10 @@
 
 // runtime_memory.c
 extern "C" int runtime_memory_read_backing(uintptr_t address, void* data, uint64_t size);
+namespace {
+// Image hash reads in MarkAsMaybeDirty that faulted and were recovered (written in the fault handler).
+std::atomic<u64> hash_reads_recovered{0};
+} // namespace
 
 namespace VideoCore {
 
@@ -567,16 +573,33 @@ void TextureCache::MarkAsMaybeDirty(ImageId image_id, Image& image) {
         // draw pipe and the draw pipe for this lock (route pulse, 2026-10-27). The read gives up on
         // such a fault instead (runtime_fault_recover); the hash stays 0, so the next refresh
         // uploads the image.
+        // tlg (issue #149, crash after long Linux play): on Linux this runs inside the SIGSEGV
+        // handler, where SIGSEGV is blocked; a fault of the hash was then not delivered to the
+        // handler (so the recovery below never ran) but killed the process (-11, after 45-60 min
+        // of play in one game process). The fault signals are unblocked for the read and the
+        // caller's mask is put back after it, recovered or not. Windows delivers nested
+        // exceptions to its handler as they are.
         const u8* addr = std::bit_cast<u8*>(image.info.guest_address);
         sigjmp_buf* outer_recover = runtime_fault_recover;
         sigjmp_buf recover;
+#ifndef _WIN32
+        sigset_t fault_signals, caller_mask;
+        sigemptyset(&fault_signals);
+        sigaddset(&fault_signals, SIGSEGV);
+        sigaddset(&fault_signals, SIGBUS);
+        pthread_sigmask(SIG_UNBLOCK, &fault_signals, &caller_mask);
+#endif
         if (sigsetjmp(recover, 0)) {
             runtime_fault_recover = outer_recover;
+            hash_reads_recovered.fetch_add(1, std::memory_order_relaxed);
         } else {
             runtime_fault_recover = &recover;
             image.hash = XXH3_64bits(addr, image.info.guest_size);
             runtime_fault_recover = outer_recover;
         }
+#ifndef _WIN32
+        pthread_sigmask(SIG_SETMASK, &caller_mask, nullptr);
+#endif
     }
     image.SetFlags(ImageFlagBits::MaybeCpuDirty);
     UntrackImage(image_id);
@@ -2091,6 +2114,12 @@ void TextureCache::ReportMemory() {
                 num(passes), num(walked), num(skip_tiled), num(skip_unpressured), num(kept_gpu), num(freed),
                 num(lookups), num(candidates),
                 lookups ? static_cast<double>(candidates) / static_cast<double>(lookups) : 0.0);
+    if (const u64 recovered = hash_reads_recovered.exchange(0, std::memory_order_relaxed)) {
+        // Each one ended the game before the fix (issue #149).
+        std::printf("Texture cache: %llu image hash reads hit a protected page in the write-fault "
+                    "handler and gave up (recovered; the image is uploaded again)\n",
+                    num(recovered));
+    }
     std::printf("Small image sweep (5 s): %llu freed, %llu walked\n",
                 num(std::exchange(small_swept, 0)), num(std::exchange(small_sweep_walked, 0)));
     std::printf("Subresource GPU writes (5 s): %llu\n",
