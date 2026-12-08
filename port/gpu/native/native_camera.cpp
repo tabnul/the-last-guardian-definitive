@@ -18,6 +18,9 @@
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
+#include <chrono>
+
+#include "common/logging/log.h"
 #include "native/native_c_path.h"
 #include "native/native_camera.h"
 #include "native/native_guest.h"
@@ -315,6 +318,7 @@ void PushRecord(u64 pointer, u64 constants) {
 std::atomic<u64> cam_runs{0}, cam_inits{0}, cam_events{0}, cam_ctrl_blends{0}, cam_ctrl_removed{0}, cam_paused{0}, cam_mode_switches{0}, cam_springs{0},
     cam_probes{0}, cam_probes_removed{0}, cam_records{0};
 std::atomic<u64> after_ctrl{0}, after_next{0}, after_reset{0}, after_clip_done{0}, bridge_copies{0};
+std::atomic<u64> after_lock_waits{0}, after_lock_long_waits{0}, after_lock_wait_us_max{0};
 std::atomic<u64> after_runs{0}, physics_runs{0}, physics_calls{0}, bridge_runs{0}, bridge_objects{0}, sensor_runs[4]{}, sensor_calls[4]{};
 std::mutex vlock;
 struct VerifyCount {
@@ -1544,6 +1548,38 @@ struct AfterRun {
     void NameSlot(u64 slot, u32 id) {
         m.NameSet(slot, id);
     }
+    /// The camera lock hand-over: this body locks the camera animation (+ 0x2c0 -> + 0x90) at its end, and CameraManager (0x01679e70, CamRun::Tail)
+    /// unlocks it and clears + 0x2c0 in the next tick. That only holds when CameraManager runs BEFORE this task in every tick. The engine's task graph
+    /// does not say so: no path between CameraManager and CameraManagerAfterAnimeTick in either direction (live graphs 2026-11-19, engine.db
+    /// history big2/live_edges*.json; this task waits only for CharacterAnimationUpdateBonesTask, CameraManager for DelayAnimWorldUpdateTick and
+    /// others). It relies on timing (CameraManager ~9.9 ms on the physics chain, this task ~11.4 ms on the animation chain). A tick where this task
+    /// runs first or alongside (owner 2026-12-08: Enter during the spear cutscene) re-locks the animation that CameraManager is releasing, CameraManager
+    /// then clears + 0x2c0, nobody unlocks it again, and the next tick's lock spins forever (seen live: + 0x2c0 == + 0x2b8, its + 0x90 == 1, the
+    /// worker in this lock). So the order the engine assumes is restored here: while last tick's lock is still handed over (+ 0x2c0 set), wait until
+    /// CameraManager has released it. CameraManager never waits for this task (no path), so the wait always ends; in the assumed order + 0x2c0 is
+    /// already 0 here and nothing waits.
+    void WaitForCameraRelease() {
+        std::atomic_ref<u64> slot(*reinterpret_cast<u64*>(c + 0x2c0));
+        if (slot.load(std::memory_order_acquire) == 0) {
+            return;
+        }
+        after_lock_waits.fetch_add(1, std::memory_order_relaxed);
+        const auto start = std::chrono::steady_clock::now();
+        bool told = false;
+        u32 tries = 0;
+        while (slot.load(std::memory_order_acquire) != 0) {
+            G::Backoff(tries);
+            if (!told && tries % 1024 == 0 && std::chrono::steady_clock::now() - start > std::chrono::milliseconds(100)) {
+                told = true;
+                after_lock_long_waits.fetch_add(1, std::memory_order_relaxed);
+                LOG_WARNING(Render, "camera: CameraManagerAfterAnimeTick waits over 100 ms for CameraManager to release the camera lock (+ 0x2c0 = {:#x})",
+                            slot.load(std::memory_order_relaxed));
+            }
+        }
+        const u64 us = static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
+        for (u64 prev = after_lock_wait_us_max.load(std::memory_order_relaxed); us > prev && !after_lock_wait_us_max.compare_exchange_weak(prev, us);) {
+        }
+    }
     void Run() {
         if ((m.R<u8>(c + 0x194) & 2) == 0) {
             const u64 node = m.R<u64>(c + 0x98);
@@ -1679,6 +1715,9 @@ struct AfterRun {
         if (const u32 id = m.R<u32>(c + 0x714); id != 0) {
             m.NameUnref(id);
             m.W<u32>(c + 0x714, 0);
+        }
+        if (!m.dry) {
+            WaitForCameraRelease();
         }
         m.SwapRef(c + 0x2c0, m.R<u64>(c + 0x2b8));
         if (const u64 lockobj = m.R<u64>(c + 0x2c0); lockobj != 0 && !m.dry) {
@@ -2358,7 +2397,8 @@ nlohmann::json Report() {
                          {"mode_switches", cam_mode_switches.load()}, {"springs", cam_springs.load()}, {"probes", cam_probes.load()},
                          {"probes_removed", cam_probes_removed.load()}, {"records", cam_records.load()}}},
             {"after", {{"enabled", !Off("after")}, {"runs", after_runs.load()}, {"controller_updates", after_ctrl.load()}, {"clip_done", after_clip_done.load()},
-                       {"cam_anim_next", after_next.load()}, {"anim_reset", after_reset.load()}}},
+                       {"cam_anim_next", after_next.load()}, {"anim_reset", after_reset.load()},
+                       {"lock_waits", after_lock_waits.load()}, {"lock_long_waits", after_lock_long_waits.load()}, {"lock_wait_us_max", after_lock_wait_us_max.load()}}},
             {"physics", {{"enabled", !Off("physics")}, {"runs", physics_runs.load()}, {"calls", physics_calls.load()}}},
             {"bridge", {{"enabled", !Off("bridge")}, {"runs", bridge_runs.load()}, {"objects", bridge_objects.load()}, {"copies", bridge_copies.load()}, {"checked", bridge_checked.load()},
                         {"bad", bridge_bad.load()}}},
