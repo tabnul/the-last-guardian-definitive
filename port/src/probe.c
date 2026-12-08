@@ -1538,10 +1538,23 @@ static void install_height_pull_fix(Segment *segments, uint64_t count) {
  * + 0.1), two world steps of about N / 2 units, one solver sub-step per unit. The rest of the frame
  * time is dropped. The game's own step is already whole units, but Unlocked (TLG_GAME_STEP=raw) feeds
  * the real frame time, so physics ran slow: 69 % at 125 FPS, 80 % at 144; slow motion froze it. A stub
- * over the rounding (0x1f84c5f) carries the rest into the next frame, so physics keeps real time and
- * stays on whole units. TLG_PHYSICS_CARRY=0 turns it off. */
+ * over the rounding (0x1f84c5f) fixes that. TLG_PHYSICS_CARRY=0 turns it off.
+ * Exact step (default): the characters get the frame time unrounded and turn their movement into a
+ * velocity over it (0x177c8dd), so the world has to move by that same time in the same frame. A
+ * fractional time of u units is given as N = round(u) sub-steps (at least 1, the game's own count)
+ * of u / N units each: the "unit" the function multiplies by (1/360 s, and 360 for the inverse) is
+ * read from our own two cells instead. Whole-unit times (the game's own step) stay as the game does.
+ * TLG_PHYSICS_EXACT=0: whole units, the dropped rest carried into the next frame (the world then
+ * moves 0 or 1 unit on frames shorter than a unit: slow motion at a high frame rate stalled and
+ * launched the boy). */
 /* Set while the slow-motion 30 FPS cap runs (tlg_lua.cpp): the game's own step, no carry. */
 extern volatile unsigned char tlg_slowmo_game_step;
+static float *physics_unit_cells;      /* [0] seconds per unit, [1] units per second; NULL = no exact step */
+static void physics_unit_length(float units) {
+    if (!physics_unit_cells) return;
+    physics_unit_cells[0] = units == 1.0f ? 0.0027777778450399637f : units / 360.0f;
+    physics_unit_cells[1] = 360.0f / units;
+}
 static ABI int32_t physics_units(float scaled, const void *world) {   /* scaled = step * 360 + 0.1 */
     static struct { const void *world; float carry; } slot[4];
     static uint32_t next;
@@ -1549,6 +1562,7 @@ static ABI int32_t physics_units(float scaled, const void *world) {   /* scaled 
     static double due;
     const float x = scaled - 0.1f;
     const int32_t without = (int32_t)floorf(scaled);
+    physics_unit_length(1.0f);
     if (!(x > 0.0f && x < 3600.0f)) return without;       /* paused: the game's own result */
     int i = 0;
     while (i < 4 && slot[i].world != world) i++;
@@ -1559,6 +1573,15 @@ static ABI int32_t physics_units(float scaled, const void *world) {   /* scaled 
         slot[i].carry = 0.0f;
         return without;
     }
+    if (physics_unit_cells) {
+        if (fabsf(x - floorf(x + 0.5f)) < 0.01f) return without;  /* the game's own whole units */
+        const int32_t subs = x < 1.5f ? 1 : (int32_t)floorf(x + 0.5f);   /* as many sub-steps as whole units */
+        physics_unit_length(x / (float)subs);
+        static int64_t exact;
+        if (++exact == 1 || !(exact % 20000))
+            printf("Physics step: exact frame time (%.3f units of 1/360 s this frame, %" PRId64 " so far)\n", x, exact);
+        return subs;
+    }
     const float total = x + slot[i].carry;
     const int32_t n = (int32_t)floorf(total + 0.1f);
     slot[i].carry = total - (float)n;
@@ -1567,6 +1590,36 @@ static ABI int32_t physics_units(float scaled, const void *world) {   /* scaled 
         printf("Physics step: %.0f units of 1/360 s due, %" PRId64 " given, %" PRId64
                " without the carry (%" PRId64 " steps)\n", due, given, cut, steps);
     return n;
+}
+/* Point the step function's four reads of 1/360 and 360 at our cells (8-byte vmulss / vmovss with a
+ * rip-relative operand: only the displacement changes). */
+static void install_physics_exact(Segment *segments, uint64_t count) {
+    const char *mode = getenv("TLG_PHYSICS_EXACT");
+    if (mode && !strtoul(mode, NULL, 0)) return;
+    static const struct { uint64_t site; unsigned char expect[8]; int cell; } use[4] = {
+        {0xf84ca0, {0xc5,0xfa,0x59,0x0d,0x90,0xd2,0x56,0x00}, 0},   /* vmulss xmm1, xmm0, [1/360] */
+        {0xf84da5, {0xc5,0xfa,0x59,0x0d,0x8b,0xd1,0x56,0x00}, 0},
+        {0xf84d77, {0xc5,0xfa,0x10,0x05,0xad,0xd1,0x56,0x00}, 1},   /* vmovss xmm0, [360] */
+        {0xf84e7a, {0xc5,0xfa,0x10,0x05,0xaa,0xd0,0x56,0x00}, 1}};
+    for (int k = 0; k < 4; k++)
+        if (!mapped(segments, count, use[k].site, 8) || memcmp(image + use[k].site, use[k].expect, 8)) {
+            printf("Physics step exact: unavailable (code signature mismatch)\n");
+            return;
+        }
+    float *cells = (float *)allocate(page_size);
+    int32_t disp[4];
+    for (int k = 0; k < 4; k++) {
+        const int64_t delta = (int64_t)(uintptr_t)(cells + use[k].cell) - (int64_t)(uintptr_t)(image + use[k].site + 8);
+        if (delta < INT32_MIN || delta > INT32_MAX) {
+            printf("Physics step exact: unavailable (outside relative range)\n");
+            return;
+        }
+        disp[k] = (int32_t)delta;
+    }
+    physics_unit_cells = cells;
+    physics_unit_length(1.0f);
+    for (int k = 0; k < 4; k++) memcpy(image + use[k].site + 4, &disp[k], 4);
+    printf("Physics step exact: ready\n");
 }
 static void install_physics_carry(Segment *segments, uint64_t count) {
     const char *mode = getenv("TLG_PHYSICS_CARRY");
@@ -1613,6 +1666,7 @@ static void install_physics_carry(Segment *segments, uint64_t count) {
     image[site] = 0xe9; memcpy(image + site + 1, &relative, 4);
     memset(image + site + 5, 0x90, 5);
     printf("Physics step carry: ready\n");
+    install_physics_exact(segments, count);
 }
 
 /* TLGPATCH (tlg_patches.py): the patches' image base, then byte writes at image offsets, applied
