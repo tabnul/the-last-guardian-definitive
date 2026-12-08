@@ -8,12 +8,21 @@
 #include "tlg_settings.h"
 
 #include <mutex>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 
 #include "native/shadps4/video_core/renderer_vulkan/vk_scheduler.h"
 #include "common/logging/log.h"
 #include "../shadps4/video_core/renderer_vulkan/vk_dlss.h"
+#include "../dlss_bridge/tlg_dlss_bridge.h"
+
+// F2b G2: our camera goes to the bridge as it is
+static_assert(sizeof(Core::Vkb::FgCamera::Camera) == sizeof(TlgDlssFgCamera));
+static_assert(offsetof(Core::Vkb::FgCamera::Camera, clip_to_prev_clip) == offsetof(TlgDlssFgCamera, clip_to_prev_clip));
+static_assert(offsetof(Core::Vkb::FgCamera::Camera, position) == offsetof(TlgDlssFgCamera, position));
+static_assert(offsetof(Core::Vkb::FgCamera::Camera, forward) == offsetof(TlgDlssFgCamera, forward));
+static_assert(offsetof(Core::Vkb::FgCamera::Camera, aspect) == offsetof(TlgDlssFgCamera, aspect));
 
 namespace {
 /// a device-wide wait: every queue must be left alone meanwhile (Vulkan), so the backend's recording and upload threads wait at the queue lock, as the
@@ -99,19 +108,31 @@ bool FgAvailable() {
     return FgWanted() && dlss != nullptr && dlss->FgAvailable();
 }
 
-bool FgCreate(vk::Device device, vk::CommandBuffer cmd, u32 width, u32 height, vk::Format format) {
+bool FgCreate(vk::Device device, vk::CommandBuffer cmd, u32 width, u32 height, vk::Format format, u32 render_width, u32 render_height) {
     Vulkan::Dlss* dlss = Vulkan::Dlss::Get();
     if (dlss == nullptr) {
         return false;
     }
     IdleDevice(device);
     dlss->FgRelease();
-    return dlss->FgCreate(cmd, width, height, format);
+    return dlss->FgCreate(cmd, width, height, format, render_width, render_height);
 }
 
-bool FgEvaluate(vk::CommandBuffer cmd, const Image& backbuffer, const Image& depth, const Image& motion, const Image& output, bool reset) {
+bool FgEvaluate(vk::CommandBuffer cmd, const Image& backbuffer, const Image& depth, const Image& motion, const Image& output, bool reset, const Image* hudless,
+                const FgCamera::Frame* camera) {
     Vulkan::Dlss* dlss = Vulkan::Dlss::Get();
-    return dlss != nullptr && dlss->FgEvaluate(cmd, {.backbuffer = Res(backbuffer), .depth = Res(depth), .motion = Res(motion), .output = Res(output), .reset = reset, .hdr = false});
+    if (dlss == nullptr) {
+        return false;
+    }
+    Vulkan::Dlss::FgFrame frame{.backbuffer = Res(backbuffer), .depth = Res(depth), .motion = Res(motion), .output = Res(output), .reset = reset, .hdr = false};
+    if (hudless != nullptr) {
+        frame.hudless = Res(*hudless);
+    }
+    if (camera != nullptr) {
+        frame.camera = reinterpret_cast<const TlgDlssFgCamera*>(&camera->camera); // same layout (checked above)
+        frame.depth_inverted = camera->depth_inverted;
+    }
+    return dlss->FgEvaluate(cmd, frame);
 }
 
 void AppendInstanceExtensions(std::vector<const char*>& enabled) {

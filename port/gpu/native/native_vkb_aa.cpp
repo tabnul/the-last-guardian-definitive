@@ -1030,11 +1030,12 @@ struct Pending {
     Input motion, depth;
     std::array<float, 2> jitter{};
     bool cut{}, valid{};
+    std::shared_ptr<const FgCamera::Frame> camera; ///< F2b G2
 };
 Pending up_pending;
 std::atomic<u64> c_up_runs{0}, c_up_replaced{0}, c_up_unusable{0}, c_up_no_frame{0}, c_up_not_now{0};
 bool Record(vk::CommandBuffer cmd, const Input& s, const Input& m, const Input& d, u32 ow, u32 oh, bool ldr, vk::Image dest, std::array<float, 2> jitter,
-            bool camera_cut);
+            bool camera_cut, std::shared_ptr<const FgCamera::Frame> fg_camera);
 bool Rgba8(vk::Format f) {
     return f == vk::Format::eR8G8B8A8Unorm || f == vk::Format::eR8G8B8A8Srgb;
 }
@@ -1257,7 +1258,7 @@ bool RunUpscale(vk::CommandBuffer cmd, std::span<const vk::Image> reads, vk::Ima
     }
     Core::Vkb::Stream::BreakPass(cmd);
     Barrier(cmd);
-    if (!Record(cmd, c, p.motion, p.depth, ow, oh, true, target, p.jitter, p.cut)) {
+    if (!Record(cmd, c, p.motion, p.depth, ow, oh, true, target, p.jitter, p.cut, std::move(p.camera))) {
         return false; // the AA could not be made: `failed` (Record), the AA is off as for a failed native AA
     }
     up_misses.store(0, std::memory_order_relaxed);
@@ -1265,7 +1266,7 @@ bool RunUpscale(vk::CommandBuffer cmd, std::span<const vk::Image> reads, vk::Ima
     return true;
 }
 
-void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool camera_cut) {
+void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool camera_cut, std::shared_ptr<const FgCamera::Frame> fg_camera) {
     if (instance != nullptr && switch_due.exchange(false, std::memory_order_acq_rel)) [[unlikely]] {
         const Kind before = Chosen();
         DestroyContext(); // idles the device first: frames already sent may still use the old AA's images
@@ -1306,10 +1307,10 @@ void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool came
     if (UpscaleNow()) {
         // issue 188: this frame is upscaled at the game's enlarge pass (RunUpscale), from its finished frame; the motion and depth of now go with it
         std::scoped_lock lock{mutex};
-        up_pending = {.motion = m, .depth = d, .jitter = jitter, .cut = camera_cut, .valid = true};
+        up_pending = {.motion = m, .depth = d, .jitter = jitter, .cut = camera_cut, .valid = true, .camera = std::move(fg_camera)};
         return;
     }
-    (void)Record(cmd, s, m, d, w, h, false, s.image, jitter, camera_cut);
+    (void)Record(cmd, s, m, d, w, h, false, s.image, jitter, camera_cut, std::move(fg_camera));
 }
 
 namespace {
@@ -1317,7 +1318,7 @@ namespace {
 /// the motion pass's motion and depth at the render size `s.width` x `s.height`; the result (`ow` x `oh`) goes into `dest` (the scene colour itself at the combine,
 /// the enlarge pass's target). False: nothing was written into `dest`
 bool Record(vk::CommandBuffer cmd, const Input& frame, const Input& m, const Input& d, u32 ow, u32 oh, bool ldr, vk::Image dest, std::array<float, 2> jitter,
-            bool camera_cut) {
+            bool camera_cut, std::shared_ptr<const FgCamera::Frame> fg_camera) {
     const u32 w = frame.width, h = frame.height;
     // the 8-bit frame is gamma encoded: read as sRGB the AA works in linear light, and the result is encoded once on the way back (their RunGameUpscale:
     // "read it through an sRGB view so the upscaler works in linear light"); here through our sRGB copy of it (MakeUpscaleSrgb)
@@ -1423,7 +1424,8 @@ bool Record(vk::CommandBuffer cmd, const Input& frame, const Input& m, const Inp
             Barrier(cmd);
             std::scoped_lock fg_lock{fg_mutex};
             fg_slots[px_index] = {.inputs = {.depth = copy, .motion = vk::Image{motion_px}, .depth_view = depth_copy_views[px_index], .motion_view = motion_px_view,
-                                             .depth_format = d.format, .width = w, .height = h, .jitter_x = jitter[0], .jitter_y = jitter[1], .reset = reset},
+                                             .depth_format = d.format, .width = w, .height = h, .jitter_x = jitter[0], .jitter_y = jitter[1], .reset = reset,
+                                             .camera = std::move(fg_camera)},
                                   .value = Core::Vkb::Stream::RecordingValue(),
                                   .serial = ++fg_serial};
         }
@@ -1741,7 +1743,7 @@ nlohmann::json Report() {
             {"picture_settings", {{"fallback_fsr3", PicturePart('f')}, {"sharpening", PicturePart('s')}, {"scene_bias", PicturePart('b')}, {"aniso", PicturePart('a')},
                                   {"rcas_passes", c_rcas_passes.load()}, {"rcas_broken", rcas_broken}, {"sharpness_env_ignored", sharpness_env_noted.load()},
                                   {"scene_bias_draws", c_scene_bias_draws.load()}}},
-            {"frame_generation", {{"made", c_fg_made.load()}, {"presented", c_fg_presented.load()}, {"failed", c_fg_failed.load()}}}};
+            {"frame_generation", {{"made", c_fg_made.load()}, {"presented", c_fg_presented.load()}, {"failed", c_fg_failed.load()}, {"camera", FgCamera::Report()}}}};
 }
 
 } // namespace Core::Vkb::Aa

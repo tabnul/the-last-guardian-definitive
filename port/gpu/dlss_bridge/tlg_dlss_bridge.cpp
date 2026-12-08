@@ -10,6 +10,7 @@
 #include <array>
 #include <cstdio>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -80,7 +81,12 @@ int32_t Configure(const wchar_t* dll_directory, const wchar_t* data_directory, T
     state.data_directory = data_directory ? data_directory : L".";
     state.dll_path = state.dll_directory.c_str();
     state.common.PathListInfo = {&state.dll_path, 1};
-    state.common.LoggingInfo = {NgxLog, NVSDK_NGX_LOGGING_LEVEL_OFF, false};
+    // TLG_DLSS_NGX_LOG=1 / 2: NVIDIA's own log (on / verbose) into the port's log, for checking an integration
+    const char* ngx_log = std::getenv("TLG_DLSS_NGX_LOG");
+    const NVSDK_NGX_Logging_Level level = ngx_log && ngx_log[0] == '2'   ? NVSDK_NGX_LOGGING_LEVEL_VERBOSE
+                                          : ngx_log && ngx_log[0] == '1' ? NVSDK_NGX_LOGGING_LEVEL_ON
+                                                                         : NVSDK_NGX_LOGGING_LEVEL_OFF;
+    state.common.LoggingInfo = {NgxLog, level, false};
     state.discovery.SDKVersion = NVSDK_NGX_Version_API;
     state.discovery.FeatureID = NVSDK_NGX_Feature_SuperSampling;
     state.discovery.Identifier.IdentifierType = NVSDK_NGX_Application_Identifier_Type_Project_Id;
@@ -318,7 +324,8 @@ void FgRelease() {
     }
 }
 
-int32_t FgCreate(VkCommandBuffer command, uint32_t width, uint32_t height, VkFormat format) {
+int32_t FgCreate(VkCommandBuffer command, uint32_t width, uint32_t height, VkFormat format,
+                 uint32_t render_width, uint32_t render_height) {
     if (!state.initialized)
         return 0;
     FgRelease();
@@ -329,6 +336,8 @@ int32_t FgCreate(VkCommandBuffer command, uint32_t width, uint32_t height, VkFor
     settings.Width = width;
     settings.Height = height;
     settings.NativeBackbufferFormat = static_cast<unsigned>(format);
+    settings.RenderWidth = render_width ? render_width : width;
+    settings.RenderHeight = render_height ? render_height : height;
     if (!Check("Frame generation feature creation",
                NGX_VK_CREATE_DLSSG(command, 1, 1, &state.fg_feature, state.fg_parameters,
                                    &settings)) ||
@@ -336,34 +345,28 @@ int32_t FgCreate(VkCommandBuffer command, uint32_t width, uint32_t height, VkFor
         state.fg_feature = nullptr;
         return 0;
     }
-    Log(0, "DLSS frame generation %ux%u, format %d", width, height, static_cast<int>(format));
+    Log(0, "DLSS frame generation %ux%u, format %d, render size %ux%u", width, height,
+        static_cast<int>(format), settings.RenderWidth, settings.RenderHeight);
     return 1;
 }
 
-int32_t FgEvaluate(VkCommandBuffer command, const TlgDlssFgEvaluate* evaluate) {
-    if (!state.fg_feature || !evaluate)
-        return 0;
-    auto backbuffer = Wrap(evaluate->backbuffer, false);
-    auto depth = Wrap(evaluate->depth, false);
-    auto motion = Wrap(evaluate->motion, false);
-    auto output = Wrap(evaluate->output, true);
-    NVSDK_NGX_VK_DLSSG_Eval_Params resources{};
-    resources.pBackbuffer = &backbuffer;
-    resources.pDepth = &depth;
-    resources.pMVecs = &motion;
-    resources.pOutputInterpFrame = &output;
+void Copy4x4(float (&to)[4][4], const float (&from)[4][4]) {
+    std::memcpy(to, from, sizeof(to));
+}
 
-    // The port has no real camera data yet: a consistent stand-in camera. All camera movement is
-    // in the motion vectors, so the clip-to-previous-clip matrices stay identity.
-    NVSDK_NGX_DLSSG_Opt_Eval_Params options{};
+void Copy3(float (&to)[3], const float (&from)[3]) {
+    std::memcpy(to, from, sizeof(to));
+}
+
+// The stand-in camera of ABI 2 (no camera data): a consistent pinhole with all camera movement in
+// the motion vectors, so the clip-to-previous-clip matrices stay identity.
+void StandInCamera(NVSDK_NGX_DLSSG_Opt_Eval_Params& options, float aspect) {
     const auto identity = [](float (&m)[4][4]) {
         std::memset(m, 0, sizeof(m));
         m[0][0] = m[1][1] = m[2][2] = m[3][3] = 1.0f;
     };
-    identity(options.clipToLensClip);
     identity(options.clipToPrevClip);
     identity(options.prevClipToClip);
-    const float aspect = float(evaluate->backbuffer.width) / float(evaluate->backbuffer.height);
     const float fov = 1.0f, near_plane = 0.1f, far_plane = 10000.0f;
     const float cot = 1.0f / std::tan(fov * 0.5f);
     const float z = far_plane / (far_plane - near_plane);
@@ -381,8 +384,6 @@ int32_t FgEvaluate(VkCommandBuffer command, const TlgDlssFgEvaluate* evaluate) {
     inv[2][3] = 1.0f;
     inv[3][2] = -1.0f / (near_plane * z);
     inv[3][3] = 1.0f / near_plane;
-    options.mvecScale[0] = 1.0f / float(evaluate->motion.width);
-    options.mvecScale[1] = 1.0f / float(evaluate->motion.height);
     options.cameraUp[1] = 1.0f;
     options.cameraRight[0] = 1.0f;
     options.cameraFwd[2] = 1.0f;
@@ -390,13 +391,60 @@ int32_t FgEvaluate(VkCommandBuffer command, const TlgDlssFgEvaluate* evaluate) {
     options.cameraFar = far_plane;
     options.cameraFOV = fov;
     options.cameraAspectRatio = aspect;
+}
+
+int32_t FgEvaluate(VkCommandBuffer command, const TlgDlssFgEvaluate* evaluate) {
+    if (!state.fg_feature || !evaluate)
+        return 0;
+    auto backbuffer = Wrap(evaluate->backbuffer, false);
+    auto depth = Wrap(evaluate->depth, false);
+    auto motion = Wrap(evaluate->motion, false);
+    auto output = Wrap(evaluate->output, true);
+    auto hudless = Wrap(evaluate->hudless, false);
+    const bool has_hudless = evaluate->hudless.image != VK_NULL_HANDLE;
+    NVSDK_NGX_VK_DLSSG_Eval_Params resources{};
+    resources.pBackbuffer = &backbuffer;
+    resources.pDepth = &depth;
+    resources.pMVecs = &motion;
+    resources.pOutputInterpFrame = &output;
+    // the scene without the interface: the guide's "strongly recommended" input (the interface then
+    // stays where it is in the generated frame instead of moving with the scene)
+    resources.pHudless = has_hudless ? &hudless : nullptr;
+
+    NVSDK_NGX_DLSSG_Opt_Eval_Params options{};
+    std::memset(options.clipToLensClip, 0, sizeof(options.clipToLensClip));
+    options.clipToLensClip[0][0] = options.clipToLensClip[1][1] = options.clipToLensClip[2][2] =
+        options.clipToLensClip[3][3] = 1.0f; // no lens distortion
+    const float aspect = float(evaluate->backbuffer.width) / float(evaluate->backbuffer.height);
+    if (const TlgDlssFgCamera* camera = evaluate->camera) {
+        Copy4x4(options.cameraViewToClip, camera->view_to_clip);
+        Copy4x4(options.clipToCameraView, camera->clip_to_view);
+        Copy4x4(options.clipToPrevClip, camera->clip_to_prev_clip);
+        Copy4x4(options.prevClipToClip, camera->prev_clip_to_clip);
+        Copy3(options.cameraPos, camera->position);
+        Copy3(options.cameraUp, camera->up);
+        Copy3(options.cameraRight, camera->right);
+        Copy3(options.cameraFwd, camera->forward);
+        options.cameraNear = camera->near_plane;
+        options.cameraFar = camera->far_plane;
+        options.cameraFOV = camera->fov;
+        options.cameraAspectRatio = camera->aspect;
+    } else {
+        StandInCamera(options, aspect);
+    }
+    // the motion in pixels of its own resource, current -> previous: normalized to [-1, 1]
+    options.mvecScale[0] = 1.0f / float(evaluate->motion.width);
+    options.mvecScale[1] = 1.0f / float(evaluate->motion.height);
     options.colorBuffersHDR = evaluate->hdr != 0;
+    options.depthInverted = evaluate->depth_inverted != 0;
     options.cameraMotionIncluded = true;
     options.reset = evaluate->reset != 0;
     options.mvecsSubrectSize = {evaluate->motion.width, evaluate->motion.height};
     options.depthSubrectSize = {evaluate->depth.width, evaluate->depth.height};
     options.backbufferSubrectSize = {evaluate->backbuffer.width, evaluate->backbuffer.height};
     options.outputInterpSubrectSize = {evaluate->output.width, evaluate->output.height};
+    if (has_hudless)
+        options.hudLessSubrectSize = {evaluate->hudless.width, evaluate->hudless.height};
     return Check("Frame generation evaluation",
                  NGX_VK_EVALUATE_DLSSG(command, state.fg_feature, state.fg_parameters, &resources,
                                        &options))

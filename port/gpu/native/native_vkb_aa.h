@@ -4,9 +4,11 @@
 #pragma once
 
 #include <array>
+#include <memory>
 #include <span>
 #include <nlohmann/json_fwd.hpp>
 #include "common/types.h"
+#include "native/native_vkb_fg_camera.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_common.h"
 
 namespace VkbVulkan {
@@ -34,8 +36,9 @@ void FollowMenu();
 /// Recording thread, recording lock held: a draw of the motion pass with its pass's attachments (colours, then depth)
 void NoteMotionPass(std::span<const vk::Image> attachments, u32 color_count, bool has_depth);
 /// Recording thread, recording lock held, outside a pass: right before the combine dispatch. Records the AA when this frame's inputs are known.
-/// `jitter`: the sub-pixel offset this frame's scene geometry was drawn with (OnCombineQueued)
-void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool camera_cut = false);
+/// `jitter`: the sub-pixel offset this frame's scene geometry was drawn with (OnCombineQueued); `fg_camera`: its camera for DLSS frame generation
+/// (FgCamera::Take, null: none), carried to the frame's FgInputs
+void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool camera_cut = false, std::shared_ptr<const FgCamera::Frame> fg_camera = nullptr);
 /// api-contract.md K4, the game's render thread: BeginRecording of a frame hands its FrameData; `cut` = the engine's camera-cut flag of that frame
 /// (FrameData + 0x31ea8: 1 set by Scene_SnapshotToFrameData on a cut request or a paused step, 2 by RenderFrame; RenderScene clears its own TAA history then)
 void NoteFrameCut(bool cut);
@@ -92,6 +95,7 @@ struct FgInputs {
     u32 width{}, height{};
     float jitter_x{}, jitter_y{}; ///< the offset this frame's geometry had (render pixels, FSR's sign convention)
     bool reset{};
+    std::shared_ptr<const FgCamera::Frame> camera; ///< F2b G2: the frame's camera (null: the bridge's stand-in)
 };
 bool TakeFgInputs(FgInputs& out);
 /// F2: the presenter's counts (stats aa.frame_generation): generated frames made, presented, failures

@@ -635,14 +635,16 @@ void Presenter::RecordFrameGeneration(Frame* frame, vk::CommandBuffer cmdbuf) {
         frame->fg_view = Check(device.createImageView({.image = frame->fg_image, .viewType = vk::ImageViewType::e2D, .format = format,
                                                        .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}}));
     }
-    if (!fsr && (fg_width != frame->width || fg_height != frame->height || fg_format != format)) {
-        if (!Core::Vkb::DlssGlue::FgCreate(device, cmdbuf, frame->width, frame->height, format)) {
+    if (!fsr && (fg_width != frame->width || fg_height != frame->height || fg_format != format || fg_render_width != inputs.width ||
+                 fg_render_height != inputs.height)) {
+        if (!Core::Vkb::DlssGlue::FgCreate(device, cmdbuf, frame->width, frame->height, format, inputs.width, inputs.height)) {
             LOG_ERROR(Render_Vulkan, "vkb frame generation: off, NVIDIA refused to create it ({}x{} {})", frame->width, frame->height, vk::to_string(format));
             fg_failed = true;
             Core::Vkb::Aa::NoteFg(false, false, true);
             return;
         }
         fg_width = frame->width, fg_height = frame->height, fg_format = format;
+        fg_render_width = inputs.width, fg_render_height = inputs.height;
         LOG_INFO(Render_Vulkan, "vkb frame generation (DLSS): {}x{} {}, from {}x{} depth and motion", frame->width, frame->height, vk::to_string(format), inputs.width,
                  inputs.height);
     }
@@ -665,7 +667,8 @@ void Presenter::RecordFrameGeneration(Frame* frame, vk::CommandBuffer cmdbuf) {
                         : Core::Vkb::DlssGlue::FgEvaluate(cmdbuf, Image{frame->image, frame->image_view, format, color, frame->width, frame->height},
                                                     Image{inputs.depth, inputs.depth_view, inputs.depth_format, vk::ImageAspectFlagBits::eDepth, inputs.width, inputs.height},
                                                     Image{inputs.motion, inputs.motion_view, vk::Format::eR16G16Sfloat, color, inputs.width, inputs.height},
-                                                    Image{frame->fg_image, frame->fg_view, format, color, frame->width, frame->height}, inputs.reset);
+                                                    Image{frame->fg_image, frame->fg_view, format, color, frame->width, frame->height}, inputs.reset, nullptr,
+                                                    inputs.camera.get());
     if (!ok) {
         LOG_ERROR(Render_Vulkan, "vkb frame generation: off, evaluation failed");
         fg_failed = true;

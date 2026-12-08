@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include "common/types.h"
+#include "native/native_vkb_fg_camera.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_common.h"
 
 /// F1d: their DLSS wrapper (gpu/shadps4/video_core/renderer_vulkan/vk_dlss.h: tlg_dlss.dll + NVIDIA's nvngx_dlss.dll next to the executable) used by our
@@ -46,9 +47,11 @@ bool Run(vk::Device device, vk::CommandBuffer cmd, const Image& color, const Ima
 void Release(vk::Device device);
 
 /// F2: DLSS frame generation: one image between the previous finished frame and `backbuffer` (the finished frame with the interface), from the render depth and the
-/// motion (render pixels, previous - current). FgCreate on the first use and a size or format change (`device` idles first).
+/// motion (render pixels, previous - current). FgCreate on the first use and a change of the output size, format or the render (depth / motion) size (`device`
+/// idles first). F2b: `hudless` the finished frame before the interface (null: none), `camera` the frame's camera (null: the bridge's stand-in).
 [[nodiscard]] bool FgAvailable();
-bool FgCreate(vk::Device device, vk::CommandBuffer cmd, u32 width, u32 height, vk::Format format);
-bool FgEvaluate(vk::CommandBuffer cmd, const Image& backbuffer, const Image& depth, const Image& motion, const Image& output, bool reset);
+bool FgCreate(vk::Device device, vk::CommandBuffer cmd, u32 width, u32 height, vk::Format format, u32 render_width, u32 render_height);
+bool FgEvaluate(vk::CommandBuffer cmd, const Image& backbuffer, const Image& depth, const Image& motion, const Image& output, bool reset, const Image* hudless = nullptr,
+                const FgCamera::Frame* camera = nullptr);
 
 } // namespace Core::Vkb::DlssGlue

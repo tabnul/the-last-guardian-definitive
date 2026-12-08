@@ -106,6 +106,7 @@ private:
     int fg_state{-1}; ///< -1 not asked yet, 0 not available, 1 available
     bool fg_failed{};
     u32 fg_width{}, fg_height{};
+    u32 fg_render_width{}, fg_render_height{}; ///< F2b: the depth / motion size the feature was made for
     vk::Format fg_format{};
     float fg_interval_ms{16.6f};
     std::chrono::steady_clock::time_point fg_last_flip{};
