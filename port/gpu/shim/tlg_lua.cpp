@@ -727,25 +727,56 @@ const TlgFun::Point* StartPoint() {
 std::atomic<bool> start_due_set{false};
 std::chrono::steady_clock::time_point start_due;
 
+// A save from before Trico's armour came off (chapter 2) keeps the fur under it hidden, and the
+// game shows it again only at that moment (s02_02). A later start point skips the moment, so the
+// same effect is connected once the target stage runs ("fun start fur" from the retarget below).
+std::atomic<bool> fur_wanted{false};
+std::atomic<bool> fur_due_set{false};
+std::chrono::steady_clock::time_point fur_due;
+
+bool PastArmour(const TlgFun::Point* p) {
+    for (const auto& q : TlgFun::Points) {
+        if (std::string_view(q.scene) == "s02_03_Care_Finished_001") return p >= &q;
+    }
+    return false;
+}
+
+std::string FurChunk() {
+    static bool done = false;
+    if (done || !fur_due_set || std::chrono::steady_clock::now() < fur_due) return {};
+    done = true;
+    return "\ndo local ok,e=pcall(function()\n"
+           "local res=Load('game/objects/chara/skin/condorA/dirty_tc_01/condorA_tc_01')\n"
+           "MS.SetDelayProc(function() local c=CharacterMngr:FindCondor('Condor')\n"
+           "if c then Connect(c.RootEntity,res) L('fun start fur on') else L('fun start fur: no Trico') end\n"
+           "MS.SetDelayProc(function() Disconnect(res) end,1) end,2) end)\n"
+           "if not ok then L('fun start fur error: '..tostring(e)) end end\n";
+}
+
 std::string StartChunk() {
     static bool done = false;
     if (done || !start_due_set || std::chrono::steady_clock::now() < start_due) return {};
     done = true;
     const TlgFun::Point* p = StartPoint();
     std::printf("Fun: start at %s %s (%s)\n", p->stage, p->area, p->scene);
+    const char* fur = PastArmour(p)
+        ? "if s0:find('^s01') or c0:find('^s02_01') or c0:find('^s02_02') then L('fun start fur') end "
+        : "";
     return std::string("\ndo L('fun start ") + p->stage + " " + p->scene + "')\n"
            "if ControllerMenu and ControllerMenu.Tick then pcall(function() UnRegisterTick(ControllerMenu.Tick) "
            "DelayExec(function() GUI_DrawText(0,0,1,1,'0x0',' ') end) end) end\n"
            "local orig=LoadCheckPoint\n"
            "LoadCheckPoint=function(...) LoadCheckPoint=orig local r=orig(...) "
+           "local s0,c0=tostring(GameFlag.Stage),tostring(GameFlag.Scene) "
            "GameFlag.Stage,GameFlag.Scene='" + p->stage + "','" + p->scene + "' "
-           "L('fun start retarget '..GameFlag.Stage..' '..GameFlag.Scene) return r end\n"
+           "L('fun start retarget '..GameFlag.Stage..' '..GameFlag.Scene..' from '..s0..' '..c0) " +
+           fur + "return r end\n"
            "local ok,e=pcall(GameMenu_AutoAsing_SelectTitleContinue)\n"
            "if not ok then L('fun start error: '..tostring(e)) end\nend\n";
 }
 
 std::string FunChunk() {
-    std::string code = StartChunk();
+    std::string code = StartChunk() + FurChunk();
     std::lock_guard lock(fun_mutex);
     return code + std::exchange(fun_queue, {}) + std::exchange(eye_pending, {}) + std::exchange(size_pending, {}) + std::exchange(cam_pending, {});
 }
@@ -1378,6 +1409,14 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
             text.starts_with("demo game/stages/s01_OpeningA/demo/opA_010 titleScreen")) {
             start_due = std::chrono::steady_clock::now() + std::chrono::seconds(1);
             start_due_set = true;
+        }
+        if (text == "fun start fur") {
+            fur_wanted = true;
+        }
+        if (fur_wanted && !fur_due_set && text.starts_with("mission ") &&
+            text.substr(8).starts_with(StartPoint()->stage)) {
+            fur_due = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            fur_due_set = true;
         }
         if (text.starts_with("fun tricos ")) {
             fun_tricos = std::atoi(std::string(text.substr(11)).c_str());
