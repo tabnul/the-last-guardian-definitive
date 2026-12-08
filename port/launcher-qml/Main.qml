@@ -589,12 +589,56 @@ ApplicationWindow {
                     }
                 }
 
+                // what is wrong with the game folder, with the fix (game_check.py); errors keep Play off
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 12
+                    visible: launcher.problems.length > 0
+                    implicitHeight: problemList.implicitHeight + 24
+                    radius: 8
+                    color: theme.raised
+                    border.color: launcher.hasErrors ? "#7a4a40" : "#6b5a36"
+                    ColumnLayout {
+                        id: problemList
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        spacing: 10
+                        Repeater {
+                            model: launcher.problems.slice(0, 3)
+                            delegate: RowLayout {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                spacing: 10
+                                Rectangle {
+                                    Layout.alignment: Qt.AlignTop
+                                    Layout.topMargin: 5
+                                    width: 7; height: 7; radius: 4
+                                    color: modelData.level === "error" ? "#e0866f" : "#d9b36a"
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 3
+                                    Text { text: modelData.title; color: theme.text; font.pixelSize: 13; font.weight: Font.Medium
+                                           Layout.fillWidth: true; wrapMode: Text.Wrap }
+                                    Text { text: modelData.fix; color: theme.dim; font.pixelSize: 11; lineHeight: 1.15
+                                           Layout.fillWidth: true; wrapMode: Text.Wrap }
+                                }
+                            }
+                        }
+                        Text {
+                            visible: launcher.problems.length > 3
+                            text: "+ " + (launcher.problems.length - 3) + " more"
+                            color: theme.faint; font.pixelSize: 11
+                        }
+                    }
+                }
+
                 Button {
                     id: play
                     Layout.fillWidth: true
                     Layout.topMargin: 16
                     implicitHeight: 54
-                    enabled: !launcher.busy
+                    enabled: !launcher.busy && !launcher.hasErrors
                     text: launcher.busy ? (launcher.status === "Playing" ? "Playing" : "Starting…") : "Play"
                     focus: true
                     contentItem: Text {
@@ -618,7 +662,8 @@ ApplicationWindow {
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.topMargin: 12
-                    Text { objectName: "statusText"; text: launcher.status; color: launcher.status === "Ready" ? theme.faint : theme.accent; font.pixelSize: 11; Layout.fillWidth: true; elide: Text.ElideRight }
+                    Text { objectName: "statusText"; text: launcher.status; color: launcher.status === "Ready" ? theme.faint : theme.accent; font.pixelSize: 11; Layout.fillWidth: true; elide: Text.ElideRight
+                           Layout.minimumWidth: 0 }
                     Text { text: "Tricks and cheats: in game"; color: theme.faint; font.pixelSize: 11 }
                 }
             }

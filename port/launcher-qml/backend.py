@@ -14,6 +14,7 @@ from PySide6.QtGui import QDesktopServices
 from backend_paths import PORT  # noqa: E402,F401  (puts the port's launcher/ and scripts/ on sys.path)
 import tlg_run  # noqa: E402
 import game_image  # noqa: E402
+import game_check  # noqa: E402
 import gameart  # noqa: E402
 import logtail  # noqa: E402
 import savemanager  # noqa: E402
@@ -54,6 +55,7 @@ class Launcher(QObject):
         self._point = ""          # developer tools: a start point for the next Play ('' = from the save)
         self._gpus = None
         self._art = {}            # art.json of the pictures read from the player's game (gameart.py)
+        self._problems = []       # game_check.Problem list of the current game folder
         self._art_lock = threading.Lock()
         self.refresh_status()
         self.load_art()
@@ -88,16 +90,21 @@ class Launcher(QObject):
             def progress(done, total, name):
                 self._set_status(f"Reading the game's pictures… {done} of {total}")
                 if done == len(gameart.LOGOS):      # the logos are written: show them while the pictures follow
-                    self._art = {"logos": {k: f"{k}.png" for k in gameart.LOGOS}, "loading": []}
+                    self._art = {"logos": {k: f"{k}.png" for k in gameart.LOGOS if (self.ART_DIR / f"{k}_ink.png").is_file()},
+                                 "loading": []}
                     self.artChanged.emit()
             self._art = gameart.extract(archive, self.ART_DIR, progress)
             self.refresh_status()
+            self.artChanged.emit()
+        except RuntimeError as error:
+            if "deleted" not in str(error):     # "Signal source has been deleted": the window closed while reading; nothing to show
+                raise
         except Exception as error:  # noqa: BLE001  a damaged or unexpected archive: the launcher just has no pictures
             self._art = {}
             self._set_status(f"Could not read the game's pictures: {error}")
+            self.artChanged.emit()
         finally:
             self._art_lock.release()
-            self.artChanged.emit()
 
     def _art_url(self, name):
         return QUrl.fromLocalFile(str(self.ART_DIR / name)).toString() if name else ""
@@ -146,15 +153,39 @@ class Launcher(QObject):
             self._set_busy(True); self._set_status("The game is already running")
 
     def refresh_status(self):
-        problems = tlg_run.check_game(self.settings.get("game_dir", ""))
-        hard = [p for p in problems if p[0] not in tlg_run.WARNINGS]
-        if not self.settings.get("game_dir"):
+        """Checks the game folder in the background (game_check: missing files, the update, cut-off archives, the version,
+        the disc); the window lists the problems with their fixes above Play, and Play stays off while one is an error."""
+        if not tlg_run.PROBE.is_file():
+            self._set_status("Game not built yet: " + tlg_run.PROBE.name)
+        elif not self.settings.get("game_dir"):
             self._set_status("Choose the game folder in Advanced settings")
-        elif hard:
-            kind, detail = hard[0]
-            self._set_status("Game not built yet: " + Path(detail).name if kind == "not_built" else f"Missing in the game folder: {detail}")
         else:
-            self._set_status("Ready")
+            self._set_status("Checking the game folder…")
+        threading.Thread(target=self._check_folder, args=(self.settings.get("game_dir", ""),), daemon=True).start()
+
+    def _check_folder(self, game_dir):
+        try:
+            found = game_check.check(game_dir)
+        except Exception as error:  # noqa: BLE001  the check itself failed: say so, do not block Play on it
+            found = [game_check.Problem("check_failed", "warning", "The game folder could not be checked", str(error))]
+        if game_dir != self.settings.get("game_dir", ""):
+            return                      # the folder changed meanwhile: its own check reports
+        self._problems = [p for p in found if p.key != "no_folder"]     # no folder: the status line says it
+        self.problemsChanged.emit()
+        if not tlg_run.PROBE.is_file() or not game_dir or self._busy:
+            return                      # those keep their own status line ("not built", "choose…", "Playing")
+        errors = [p for p in found if p.level == "error"]
+        self._set_status("The game folder needs a fix" if errors else "Ready")
+
+    def _get_problems(self):
+        return [{"level": p.level, "title": p.title, "fix": p.fix} for p in self._problems]
+
+    def _get_has_errors(self):
+        return any(p.level == "error" for p in self._problems) or not self.settings.get("game_dir")
+
+    problemsChanged = Signal()
+    problems = Property("QVariantList", _get_problems, notify=problemsChanged)
+    hasErrors = Property(bool, _get_has_errors, notify=problemsChanged)
 
     # ---------------------------------------------------------------- values
     def _ini(self):
@@ -267,7 +298,7 @@ class Launcher(QObject):
         if self._busy:
             return
         problems = tlg_run.check_game(self.settings.get("game_dir", ""))
-        if tlg_run.blocking(problems):
+        if tlg_run.blocking(problems) or self._get_has_errors():
             self.refresh_status(); return
         self._set_busy(True)
         threading.Thread(target=self._run, args=(self._point,), daemon=True).start()
