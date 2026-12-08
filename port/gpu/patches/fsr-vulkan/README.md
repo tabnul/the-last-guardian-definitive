@@ -12,3 +12,7 @@ patches here to its working tree when they are not applied yet:
   for `swprintf_s`, `<cmath>` for `log2` and `<new>` for placement new.
 - `0004-...`: `ffxVkPortableUpscaleContextSetVelocityFactor`, FSR 3's `fVelocityFactor` (how much
   motion cuts the history) in the portable API, for the `fsr_velocity` setting.
+- `0005-...`: the FSR 3.1 frame generation context now calls `BridgeBeginFrame` /
+  `BridgeRetireFrame` like the upscaler does. Without it every per-frame constant buffer and
+  descriptor set stayed untagged (frame id 0) and was never freed, so memory outside VMA grew
+  until `ErrorOutOfDeviceMemory` (issue #153).
