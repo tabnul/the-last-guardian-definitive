@@ -45,6 +45,7 @@ struct Sample {
     float fps = 0.0f, frame_ms = 0.0f;
     float low1_fps = -1.0f; ///< -1: not enough frames yet
     float fg_fps = -1.0f;   ///< frames on screen with frame generation (real + generated); -1: frame generation not running
+    std::string fg_name;    ///< which frame generation runs, with its version ("DLSS", "FSR 3.1.4"); empty: not known
     std::string upscaler;
     std::string gpu_name;
     float gpu_percent = -1.0f, cpu_percent = -1.0f;
@@ -82,7 +83,11 @@ inline std::string Format(const Sample& s, unsigned mask, bool row) {
         std::snprintf(part, sizeof(part), "%.0f FPS", s.fps);
         add();
         if (s.fg_fps >= 0.0f) {
-            std::snprintf(part, sizeof(part), "Frame gen %.0f FPS", s.fg_fps);
+            if (s.fg_name.empty()) {
+                std::snprintf(part, sizeof(part), "Frame gen %.0f FPS", s.fg_fps);
+            } else {
+                std::snprintf(part, sizeof(part), "Frame gen (%s) %.0f FPS", s.fg_name.c_str(), s.fg_fps);
+            }
             add();
         }
     }

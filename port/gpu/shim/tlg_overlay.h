@@ -62,6 +62,8 @@ bool Visible();
 void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent);
 /// Frame generation: the presenter marks the generated images it presents, so the counter shows real frames and frames on screen apart
 void SetPresentingGenerated(bool generated);
+/// Frame generation: which one runs, with its version, for the "Frame gen" line ("DLSS", "FSR 3.1.4"; a string literal: it is kept, not copied)
+void SetFrameGenerationName(const char* name);
 
 /// A short message at the top of the screen for `seconds` (any thread), e.g. an input mode change.
 void Notice(const std::string& text, float seconds);

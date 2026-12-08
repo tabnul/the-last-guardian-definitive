@@ -37,9 +37,9 @@ AA_PLAIN = [("off", "Off"), ("smaa", "SMAA"), ("taa", "TAA")]
 UPSCALERS = [("off", "Off"), ("dlss", "DLSS"), ("fsr", "FSR")]
 PRESETS = [("0", "DLAA"),("1", "Quality"), ("2", "Balanced"), ("3", "Performance"), ("4", "Ultra performance")]
 RENDERERS = [("default", "Classic"), ("vulkan", "Vulkan")]
-# Frame generation (tlg.ini frame_generation: 0 off, 1 DLSS, 2 FSR, as the in-game menu): one made-up image between two game frames. DLSS first (owner
-# 2026-12-08: NVIDIA first, AMD FSR in a later step); FSR is listed only when the in-game menu already chose it
-FRAME_GENERATION = [("0", "Off"), ("1", "DLSS")]
+# Frame generation (tlg.ini frame_generation: 0 off, 1 DLSS, 2 FSR, as the in-game menu): one made-up image between two game frames. Options carry a
+# third and fourth item when they can be greyed: usable, and why not (the files they need are missing)
+FRAME_GENERATION = [("0", "Off"), ("1", "DLSS"), ("2", "FSR")]
 # NVIDIA Reflex (settings.json reflex -> TLG_REFLEX, Vulkan renderer only): Auto = on while DLSS frame generation runs
 REFLEX = [("auto", "Auto"), ("on", "On"), ("boost", "Boost"), ("off", "Off")]
 # keys kept in tlg.ini (the game's own file, also changed by the in-game menu); everything else is in settings.json
@@ -301,6 +301,24 @@ class Launcher(QObject):
             return {"aa_row": 1, "dlaa": 1, "upscaler": "taa", "game_smaa": 1}
         return {"aa_row": 1, "dlaa": 0, "game_smaa": 0 if choice == "off" else 1}
 
+    def _renderer(self):
+        r = str(self.settings.get("renderer", tlg_run.DEFAULT_SETTINGS.get("renderer", "default")))
+        return r if r in ("default", "vulkan") else "default"
+
+    def _fsr_name(self):
+        """The FSR upscaler that runs: FSR 4 when chosen (in-game menu) and its model is installed, else FSR 3.1 in the renderer's version."""
+        if self._ini().get("upscaler", "") in ("fsr4", "fsr411") and tlg_run.fsr4_installed():
+            return "FSR 4"
+        return f"FSR {tlg_run.FSR_VERSION.get(self._renderer(), '3.1')}" if self._renderer() == "vulkan" else "FSR 3.1"
+
+    @staticmethod
+    def _needs_files(value, name, files):
+        """An option greyed out (third item false, the fourth says why) while a file it loads is not next to the game."""
+        missing = tlg_run.missing_files(files)
+        if not missing:
+            return [value, name, True, ""]
+        return [value, name, False, f"{', '.join(missing)} {'is' if len(missing) == 1 else 'are'} not in the game folder"]
+
     @Slot(str, result="QVariant")
     def value(self, key):
         s = self.settings
@@ -373,12 +391,26 @@ class Launcher(QObject):
         if key == "frame_rate": return [list(x) for x in FRAME_RATES]
         if key == "aa":
             return [list(x) for x in AA_PLAIN]
-        if key == "upscaler": return [list(x) for x in UPSCALERS]
+        if key == "upscaler":
+            rows = []
+            for value, name in UPSCALERS:
+                if value == "dlss":
+                    rows.append(self._needs_files(value, name, tlg_run.DLSS_FILES))
+                elif value == "fsr":
+                    rows.append([value, self._fsr_name()])
+                else:
+                    rows.append([value, name])
+            return rows
         if key == "reflex": return [list(x) for x in REFLEX]
         if key == "frame_generation":
-            rows = [list(x) for x in FRAME_GENERATION]
-            if self.value("frame_generation") == "2":
-                rows.append(["2", "FSR"])
+            rows = []
+            for value, name in FRAME_GENERATION:
+                if value == "1":
+                    rows.append(self._needs_files(value, name, tlg_run.DLSS_FG_FILES))
+                elif value == "2":
+                    rows.append([value, f"FSR {tlg_run.FSR_VERSION.get(self._renderer(), '3.1')}"])
+                else:
+                    rows.append([value, name])
             return rows
         if key == "preset":
             # the render size each level gives at the chosen output size (tlg_run.render_resolution: what the launcher patches the game to)

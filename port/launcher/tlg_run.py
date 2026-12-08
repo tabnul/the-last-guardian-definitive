@@ -1006,6 +1006,27 @@ def ini_int(ini, key, default):
     return int(match.group(1)) if match else 0
 
 
+# The files each AI feature loads next to the game (gpu/shadps4/video_core/renderer_vulkan/vk_dlss.cpp: the bridge and NVIDIA's runtime beside the
+# executable; nvngx_dlssg.dll is DLSS frame generation's). FSR 3.1 and FSR frame generation are built into the game: nothing to install.
+DLSS_FILES = ('tlg_dlss.dll', 'nvngx_dlss.dll') if os.name == 'nt' else ('libtlg_dlss.so',)
+DLSS_FG_FILES = DLSS_FILES + (('nvngx_dlssg.dll',) if os.name == 'nt' else ())
+# The FSR version each renderer runs: the Vulkan backend's portable FSR 3.1.4 (vkb_fsr_fg.cpp, the AA's FSR 3.1), the classic renderer's FSR 3.1.6 bridge
+FSR_VERSION = {'vulkan': '3.1.4', 'default': '3.1.6'}
+
+
+def missing_files(names, folder=None):
+    """The names in `names` that are not files in `folder` (the game's folder, out/, by default)."""
+    folder = Path(folder) if folder is not None else OUT_DIR
+    return [n for n in names if not (folder / n).is_file()]
+
+
+def fsr4_installed(env=None):
+    """FSR 4's model files: TLG_FSR4_DIR, else the fsr4_shaders folder next to the launcher (as game_env passes it)."""
+    env = os.environ if env is None else env
+    folder = Path(env['TLG_FSR4_DIR']) if env.get('TLG_FSR4_DIR') else PORT_DIR / 'fsr4_shaders'
+    return folder.is_dir() and any(folder.iterdir())
+
+
 def loaded_upscaler(ini):
     """The upscaler the game itself loads from tlg.ini (TlgSettings::Load, before the card checks): a name it does not
     know keeps its default (fsr3); a file from before the AA row (no aa_row), and every upscaler but off, fsr3, fsr4 and

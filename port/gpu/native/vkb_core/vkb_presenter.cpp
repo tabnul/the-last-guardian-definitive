@@ -679,6 +679,8 @@ void Presenter::RecordFrameGeneration(Frame* frame, vk::CommandBuffer cmdbuf, vk
     const int kind = fsr ? 2 : Core::Vkb::DlssGlue::FgWanted() ? 1 : 0;
     if (kind != fg_kind) {
         fg_kind = kind;
+        // the overlay's "Frame gen" line names it: FSR here is the portable FSR 3.1.4 (FidelityFX SDK 1.1.4: frame interpolation 1.1.3, optical flow 1.1.2)
+        TlgOverlay::SetFrameGenerationName(kind == 2 ? "FSR 3.1.4" : kind == 1 ? "DLSS" : "");
         fg_failed = false;
         fg_state = -1;
     }

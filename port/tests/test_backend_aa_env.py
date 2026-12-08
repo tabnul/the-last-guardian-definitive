@@ -76,6 +76,22 @@ class BackendAaEnvTests(unittest.TestCase):
         self.assertEqual(tlg_run.reflex_env({'reflex': 'boost'}), {'TLG_REFLEX': 'boost'})
         self.assertEqual(tlg_run.reflex_env({'reflex': 'off'}), {'TLG_REFLEX': '0'})
 
+    def test_missing_files(self):
+        # the launcher greys DLSS / DLSS frame generation while a file they load is not next to the game
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(tlg_run.missing_files(tlg_run.DLSS_FG_FILES, tmp), list(tlg_run.DLSS_FG_FILES))
+            for name in tlg_run.DLSS_FILES:
+                (Path(tmp) / name).write_bytes(b'x')
+            self.assertEqual(tlg_run.missing_files(tlg_run.DLSS_FILES, tmp), [])
+            self.assertEqual(tlg_run.missing_files(tlg_run.DLSS_FG_FILES, tmp), [n for n in tlg_run.DLSS_FG_FILES if n not in tlg_run.DLSS_FILES])
+            # FSR 4's model: the folder named by TLG_FSR4_DIR must hold files
+            self.assertFalse(tlg_run.fsr4_installed({'TLG_FSR4_DIR': str(Path(tmp) / 'none')}))
+            model = Path(tmp) / 'fsr4'
+            model.mkdir()
+            self.assertFalse(tlg_run.fsr4_installed({'TLG_FSR4_DIR': str(model)}))
+            (model / 'pass0.spv').write_bytes(b'x')
+            self.assertTrue(tlg_run.fsr4_installed({'TLG_FSR4_DIR': str(model)}))
+
     def test_switch_keeps_the_old_table(self):
         os.environ['TLG_VKB_AA_CHOICE'] = '0'
         self.assertEqual(tlg_run.backend_aa_env({}, {'aa_row': '1', 'upscaler': 'fsr411'}), {})
