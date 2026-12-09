@@ -53,12 +53,18 @@ extern RuntimeTimelineHooks runtime_timeline;
 void runtime_pad_set_image(uintptr_t image, uint64_t size);
 /* VKB: the backing view's window of a guest range (the engine-to-Vulkan backend's host import) */
 int runtime_memory_backing_window(uintptr_t address, uint64_t size, void **base, uint64_t *offset, uint64_t *section_bytes);
-/* VKB GPU pool (Linux, TLG_VKB_GPU_POOL): a provider returns a file (dma-buf) of `bytes` bytes that the runtime maps as the guest
- * pool instead of its memfd, or -1. Accepted (0) only before the pool exists. Not on Windows. */
-typedef int (*RuntimePoolProvider)(uint64_t bytes);
-int runtime_memory_set_pool_provider(RuntimePoolProvider provider);
-/* 1 when the pool is the GPU's memory; *exec_dropped: guest requests for execute permission on it that were dropped */
+/* VKB GPU pool (Linux, TLG_VKB_GPU_POOL): a provider returns a file (dma-buf) of `bytes` bytes of GPU memory that the runtime maps
+ * where its memfd holds the physical range [phys, phys + bytes) otherwise, or -1. Accepted (0) only before the pool exists. Not on Windows.
+ * whole=1: one part for the whole pool, made with the pool (the way before). whole=0: one part per direct allocation, made at the
+ * allocation's first mapping when that mapping gives the GPU access; memory the game maps for the CPU only stays in the memfd, where
+ * only the pages the game touches take memory. */
+typedef int (*RuntimePoolProvider)(uint64_t bytes, uint64_t phys);
+int runtime_memory_set_pool_provider(RuntimePoolProvider provider, int whole);
+/* 1 when the pool is GPU memory or may get GPU parts (execute is then dropped on guest mappings); *exec_dropped: guest requests for execute permission that were dropped */
 int runtime_memory_pool_is_gpu(uint64_t *exec_dropped);
+/* GPU parts mode: mappings that ask for GPU access to memory that is not GPU memory (first mapped for the CPU only, or flexible
+ * memory): the GPU cannot read it in place. *gpu_bytes: the GPU parts' bytes. */
+uint64_t runtime_memory_gpu_refused(uint64_t *gpu_bytes);
 const char *runtime_import_name(const char *name);
 uintptr_t runtime_rwlock_resolve(const char *name);
 void runtime_rwlock_report(void);

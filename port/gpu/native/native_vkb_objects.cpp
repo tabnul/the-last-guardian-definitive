@@ -369,6 +369,7 @@ void InitNewImages() {
     }
     c_layout_jobs.fetch_add(1, std::memory_order_relaxed);
     c_layout_images.fetch_add(list.size(), std::memory_order_relaxed);
+    const QueueScope no_queue{NoQueue}; // issue 74: a new image's layout belongs to no game queue (work of any queue may use the image next)
     Stream::Defer(Stream::Work::Other, [list = std::move(list), zero](vk::CommandBuffer cmd) {
         boost::container::small_vector<vk::ImageMemoryBarrier2, 8> barriers;
         for (const NewImage& n : list) {
@@ -5136,7 +5137,9 @@ nlohmann::json ObjectsReport() {
                           {"in_place_imported_mb", host_import ? host_import->ImportedBytes() >> 20 : 0},
                           {"in_place_failed_chunks", host_import ? host_import->FailedChunks() : 0},
                           {"gpu_pool", {{"on", host_import ? host_import->OnGpuPool() : false}, {"mb", VkbVulkan::GpuPool::Bytes() >> 20}, {"reason", VkbVulkan::GpuPool::Reason()},
-                                        {"exec_dropped", VkbVulkan::GpuPool::ExecDropped()}, {"a18_arena_is_ours", static_cast<bool>(VkbVulkan::GpuPool::ArenaMemory())}}},
+                                        {"exec_dropped", VkbVulkan::GpuPool::ExecDropped()}, {"a18_arena_is_ours", static_cast<bool>(VkbVulkan::GpuPool::ArenaMemory())},
+                                         {"parts", VkbVulkan::GpuPool::Parts()}, {"whole", VkbVulkan::GpuPool::Whole()}, {"gpu_access_refused", VkbVulkan::GpuPool::Refused()},
+                                         {"lookups_outside_the_parts", host_import ? host_import->NotGpuMemory() : 0}}},
                           {"objects_before_the_device", c_too_early.load()},
                           {"deletes_of_objects_with_no_vulkan_object", c_deleted_unknown.load()},
                           {"contents_wanted", c_upload_wanted.load()},
