@@ -287,6 +287,78 @@
    "find": "state.cc_TROPHY_flyaway_Flag = state.cc_TROPHY_flyaway_Flag - 1",
    "replace": "state.cc_TROPHY_flyaway_Flag = state.cc_TROPHY_flyaway_Flag - FRAME30",
    "count": 1
+  },
+  {
+   "chunk": "game_scripts_stages_s09_fallingbridge2_missionscript.lua",
+   "find": "state.reach_success_loop = state.reach_success_loop + 0.033333333333333333",
+   "replace": "state.reach_success_loop = state.reach_success_loop + 0.033333333333333333 * FRAME30",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_stages_s09_fallingbridge2_missionscript.lua",
+   "find": "state.reach_loop_R_Timer = state.reach_loop_R_Timer + 0.0333333",
+   "replace": "state.reach_loop_R_Timer = state.reach_loop_R_Timer + 0.0333333 * FRAME30",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_stages_s09_fallingbridge2_missionscript.lua",
+   "find": "state.BoyIsRidingOnCondor_Timer = state.BoyIsRidingOnCondor_Timer + 0.03333",
+   "replace": "state.BoyIsRidingOnCondor_Timer = state.BoyIsRidingOnCondor_Timer + 0.03333 * FRAME30",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_stages_s09_fallingbridge2_missionscript.lua",
+   "find": "state.timer = state.timer + 0.0333333",
+   "replace": "state.timer = state.timer + 0.0333333 * FRAME30",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_stages_s06_fallingbridge_missionscript.lua",
+   "find": "state.time_01 = state.time_01 + 0.0333333333",
+   "replace": "state.time_01 = state.time_01 + 0.0333333333 * FRAME30",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_stages_s06_fallingbridge_missionscript.lua",
+   "find": "state.TreasureHelmet_Spawn_Delay_Timer = state.TreasureHelmet_Spawn_Delay_Timer -0.033333",
+   "replace": "state.TreasureHelmet_Spawn_Delay_Timer = state.TreasureHelmet_Spawn_Delay_Timer -0.033333 * FRAME30",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_ai2_condor_stage_s17_sentineltower.lua",
+   "find": "if delta > 0.15 then",
+   "replace": "if delta > 0.15 * FRAME30 then",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_ai2_condor_stage_s17_sentineltower.lua",
+   "find": "work.ST_RodeoRelease_DownCnt = work.ST_RodeoRelease_DownCnt - (0.033*rate)",
+   "replace": "work.ST_RodeoRelease_DownCnt = work.ST_RodeoRelease_DownCnt - (0.033*rate*FRAME30)",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_stages_common_extension_statemachine_sm_callbacks_unique.lua",
+   "find": "changeAnglePerFrame    = script_param.values[3]",
+   "replace": "changeAnglePerFrame    = script_param.values[3] * FRAME30",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_ai2_condor_condorcommonactioneatable.lua",
+   "find": "newLookVec = lookVec:Lerp3(work.FaceDownWalk_TmpPos, rate)",
+   "replace": "newLookVec = lookVec:Lerp3(work.FaceDownWalk_TmpPos, rate ^ FRAME30)",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_ai2_condor_stage_s16_soldiersden.lua",
+   "find": "work.SD_GazeCircleAngle = work.SD_GazeCircleAngle - (3/work.SD_GazeCircleHigh)*work.SD_GazeCircleDir",
+   "replace": "work.SD_GazeCircleAngle = work.SD_GazeCircleAngle - (3/work.SD_GazeCircleHigh)*work.SD_GazeCircleDir*FRAME30",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_stages_common_extension_bgm_bgm.lua",
+   "find": "force_Fade = force_Fade + 1",
+   "replace": "force_Fade = force_Fade + FRAME30",
+   "count": 2
   }
  ]
 }
