@@ -528,7 +528,6 @@ std::atomic<bool> photo{false};
 std::atomic<bool> photo_frozen{true}; // photo mode: world frozen (Freeze world on / off button)
 std::atomic<bool> photo_sticks_boy{false}; // photo mode: the sticks drive the boy, not the camera
 std::atomic<uint32_t> photo_sticks{0x80808080u}; // the last raw sticks lx|ly<<8|rx<<16|ry<<24 (pad thread)
-std::atomic<TlgFun::PhotoFreeze> photo_freeze{TlgFun::PhotoFreeze::Pause};
 std::atomic<bool> pilot{false}; // Tricopilot (TlgFun::Tricopilot)
 // Which camera watches him (TlgFun::PilotCam). Middle is what autoTrico() picks itself, so that
 // stays our default; the launcher and the Extras tab can pick another one, also while he drives.
@@ -1900,7 +1899,7 @@ bool FreeCameraOn() {
 // again. While frozen, the tick freezes again when something else let the world run: the game's
 // pause menu resumes the game when it closes (user 2026-11-16), so it checks every 30 ticks.
 // _TLG_PHOTO remembers what we changed, so leaving undoes only that: a pause we did not make
-// (the pause menu) stays, and the scene's own slow motion comes back at its own speed.
+// (the pause menu) stays. Always the game's pause: the old "Stop time" (game speed 0.001) is gone.
 // The first test (2026-11-14) logged paused=false right after "trico pause" and the boy kept
 // moving; the tick logs the pause state again 30 frames in, to see whether it took later.
 constexpr std::string_view PhotoOnLua =
@@ -1911,11 +1910,9 @@ constexpr std::string_view PhotoOnLua =
     " CameraManager:SetActiveCamera('default')\n"
     " P.name='_default_camera' local cam=FindObject(P.name)\n"
     " P.x,P.y,P.z=pos.X,pos.Y,pos.Z cam.position=pos P.pitch=rot.X P.yaw=rot.Y cam.rotation=Vector(P.pitch,P.yaw,0)\n"
-    " P.stop=%STOPTIME% P.frozen=true P.try=0\n"
-    " P.freeze=function(p) if p.stop then if not p.speed then p.speed=MS.GetGameSpeed() end MS.SetGameSpeed(0.001,0)\n"
-    "  elseif not TricoGame_IsGamePause() then luaCommand('trico pause') p.paused=true end end\n"
-    " P.thaw=function(p) if p.paused then luaCommand('trico resume') p.paused=nil end\n"
-    "  if p.speed then MS.SetGameSpeed(p.speed,0) p.speed=nil end end\n"
+    " P.frozen=true P.try=0\n"
+    " P.freeze=function(p) if not TricoGame_IsGamePause() then luaCommand('trico pause') p.paused=true end end\n"
+    " P.thaw=function(p) if p.paused then luaCommand('trico resume') p.paused=nil end end\n"
     " P.ls=loadstring or load\n"
     " P.n=0 P:freeze()\n"
     " P.tick=function(dt,edt)\n"
@@ -1924,8 +1921,7 @@ constexpr std::string_view PhotoOnLua =
     "   local t=edt if type(t)~='number' or t<=0 or t>0.25 then t=1/60 end\n"
     "   p.n=p.n+1\n"
     "   if p.frozen and p.n>=p.try then p.try=p.n+30\n"
-    "    if p.stop then if MS.GetGameSpeed()>0.01 then p:freeze() end\n"
-    "    elseif not TricoGame_IsGamePause() then p:freeze() L('fun photo re-freeze') end end\n"
+    "    if not TricoGame_IsGamePause() then p:freeze() L('fun photo re-freeze') end end\n"
     "   if p.n==30 then L('fun photo tick dt='..tostring(dt)..' edt='..tostring(edt)..' paused='"
     "..tostring(TricoGame_IsGamePause())..' speed='..tostring(MS.GetGameSpeed())..' cam='"
     "..tostring(w.activeCamera:GetName())) end\n"
@@ -1960,7 +1956,6 @@ constexpr std::string_view PhotoOffLua =
     "if _TLG_PHOTO then local p=_TLG_PHOTO _TLG_PHOTO=nil\n"
     " if p.tick then pcall(UnRegisterTick,p.tick) end\n"
     " if p.paused then luaCommand('trico resume') end\n"
-    " if p.speed then MS.SetGameSpeed(p.speed,0) end\n"
     " GameCamera:ToActive()\n"
     " L('fun photo off')\n"
     "end\n";
@@ -1971,12 +1966,6 @@ void PhotoMode(bool on) {
     photo_sticks_boy = false;
     std::printf("Fun: photo mode %s\n", on ? "on" : "off");
     std::string code(on ? PhotoOnLua : PhotoOffLua);
-    if (on) {
-        auto put = [&](const std::string& mark, const std::string& with) {
-            code.replace(code.find(mark), mark.size(), with);
-        };
-        put("%STOPTIME%", photo_freeze == TlgFun::PhotoFreeze::StopTime ? "true" : "false");
-    }
     if (!on) free_cam = false; // leaving gives the normal camera back, whatever was on before
     FunQueue("\ndo local ok,e=pcall(function()\n" + code +
              "end) if not ok then L('fun error: '..tostring(e)) end end\n");
@@ -2036,14 +2025,6 @@ std::string PhotoPadChunk() {
     std::snprintf(line, sizeof(line), "return %.3f,%.3f,%.3f,%.3f", axis(v, false), axis(v >> 8, true),
                   axis(v >> 16, false), axis(v >> 24, true));
     return line;
-}
-
-void PhotoModeFreeze(TlgFun::PhotoFreeze how) {
-    photo_freeze = how;
-}
-
-TlgFun::PhotoFreeze PhotoModeFreeze() {
-    return photo_freeze.load();
 }
 
 // Tricopilot: the developers' own self-driving Trico (game/scripts/ai2/condor/
