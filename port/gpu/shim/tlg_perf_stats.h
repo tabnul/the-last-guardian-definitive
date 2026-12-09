@@ -37,6 +37,11 @@ struct RamNow {
 RamNow ReadRam();
 /// One line of text (no newline) for RamNow: "process 9214 MiB (peak 9300), ...".
 std::string FormatRam(const RamNow& ram);
+/// tlg (issue #149): watch RAM twice a second and print a "RAM jump" / "RAM low" line at once when
+/// the process grew by 512 MiB or the system is low. Starts once; later calls do nothing. With
+/// line_every_5s the same thread also prints the "RAM stats" line every 5 s (the new engine, whose
+/// frame path has no stats window of its own; the normal renderer prints it from videoout).
+void StartRamWatch(bool line_every_5s);
 
 /// Overlay items (TlgSettings::Values::overlay_items).
 enum Item : unsigned {

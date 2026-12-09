@@ -336,20 +336,24 @@ namespace {
 std::atomic<const Vulkan::Instance*> report_instance{nullptr};
 }
 
-void SetMemoryReportInstance(const Vulkan::Instance* instance) {
-    report_instance.store(instance, std::memory_order_release);
+void StartRamWatch(bool line_every_5s) {
     // tlg (issue #149): RAM filled up within seconds and the game crashed between two 5 s stats
     // reports. Check twice a second and print at once when the process grew by 512 MiB since the
     // last line, or when the system is under 1 GiB available and lost another 256 MiB. Never
     // joined (see Start); two small file reads per check.
     static std::once_flag ram_watch_started;
-    std::call_once(ram_watch_started, [] {
-        std::thread([] {
+    std::call_once(ram_watch_started, [line_every_5s] {
+        std::thread([line_every_5s] {
             const auto start = std::chrono::steady_clock::now();
             RamNow last = ReadRam();
+            unsigned checks = 0;
             while (true) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(500));
                 const RamNow now = ReadRam();
+                if (line_every_5s && ++checks % 10 == 0) {
+                    std::printf("RAM stats: %s\n", FormatRam(now).c_str());
+                    std::fflush(stdout);
+                }
                 // After a drop, measure the next rise from the lower point.
                 last.process = (std::min)(last.process, now.process);
                 const bool jump = now.process >= 0 && now.process - last.process >= 512;
@@ -370,6 +374,11 @@ void SetMemoryReportInstance(const Vulkan::Instance* instance) {
             }
         }).detach();
     });
+}
+
+void SetMemoryReportInstance(const Vulkan::Instance* instance) {
+    report_instance.store(instance, std::memory_order_release);
+    StartRamWatch(false);
     // tlg (issue #79, diagnostics): TLG_MEMORY_LINE_S=N prints the buffer arena pieces every N s.
     const char* env = std::getenv("TLG_MEMORY_LINE_S");
     const long seconds = env ? std::strtol(env, nullptr, 10) : 0;
