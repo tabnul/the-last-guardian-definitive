@@ -74,6 +74,7 @@
     "launcher.home_soundtrack": "Soundtrack",
     "launcher.soundtrack_hint": "Alle muziek van de game, gelezen uit je eigen gamemap. De game heeft geen titels voor de nummers: elk stuk is genoemd naar de stage waarin het speelt, met de eigen werknaam van de game als die er is. De muziek is in surround gemixt: kies Stereo voor twee speakers of een koptelefoon, 5.1 surround voor een surroundset.",
     "launcher.soundtrack_piece": "Stuk {n}",
+    "launcher.soundtrack_fight": "Gevecht met soldaten, laag {n}",
     "launcher.soundtrack_length": "Lengte",
     "launcher.soundtrack_play": "Afspelen",
     "launcher.soundtrack_pause": "Pause",

@@ -74,6 +74,7 @@
     "launcher.home_soundtrack": "Bande-son",
     "launcher.soundtrack_hint": "Toute la musique du jeu, lue depuis votre propre dossier du jeu. Le jeu n'a pas de titres de pistes : chaque morceau porte le nom du niveau où il est joué, avec le nom de travail du jeu lorsqu'il en a un. La musique est mixée en surround : choisissez Stéréo pour deux enceintes ou un casque, Surround 5.1 pour un système surround.",
     "launcher.soundtrack_piece": "Morceau {n}",
+    "launcher.soundtrack_fight": "Combat contre les soldats, couche {n}",
     "launcher.soundtrack_length": "Durée",
     "launcher.soundtrack_play": "Lecture",
     "launcher.soundtrack_pause": "Pause",

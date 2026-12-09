@@ -74,6 +74,7 @@
     "launcher.home_soundtrack": "Banda sonora",
     "launcher.soundtrack_hint": "Toda la música del juego, leída de tu propia carpeta del juego. El juego no tiene títulos de pistas: cada pieza lleva el nombre de la fase en la que suena, con el nombre de trabajo del propio juego cuando lo tiene. La música está mezclada en envolvente: elige Estéreo para dos altavoces o auriculares, 5.1 envolvente para un equipo envolvente.",
     "launcher.soundtrack_piece": "Pieza {n}",
+    "launcher.soundtrack_fight": "Combate con soldados, capa {n}",
     "launcher.soundtrack_length": "Duración",
     "launcher.soundtrack_play": "Reproducir",
     "launcher.soundtrack_pause": "Pausa",

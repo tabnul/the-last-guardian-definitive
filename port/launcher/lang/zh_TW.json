@@ -74,6 +74,7 @@
     "launcher.home_soundtrack": "原聲音樂",
     "launcher.soundtrack_hint": "遊戲的全部音樂，從你自己的遊戲資料夾中讀取。遊戲沒有曲目名稱：每首曲子以其播放的關卡命名，如有遊戲內部的工作名稱也會一併顯示。音樂為環繞聲混音：使用兩個音箱或耳機請選擇立體聲，使用環繞聲音箱請選擇 5.1 環繞聲。",
     "launcher.soundtrack_piece": "曲目 {n}",
+    "launcher.soundtrack_fight": "士兵戰鬥·第 {n} 層",
     "launcher.soundtrack_length": "時長",
     "launcher.soundtrack_play": "播放",
     "launcher.soundtrack_pause": "暫停",

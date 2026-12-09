@@ -74,6 +74,7 @@
     "launcher.home_soundtrack": "サウンドトラック",
     "launcher.soundtrack_hint": "ゲームの全楽曲を、お使いのゲームフォルダーから読み込みます。ゲームには曲名がないため、各曲は流れるステージ名と、あればゲーム内部の仮題で表示されます。楽曲はサラウンドでミックスされています。スピーカー2台またはヘッドホンならステレオ、サラウンド環境なら5.1サラウンドを選んでください。",
     "launcher.soundtrack_piece": "曲 {n}",
+    "launcher.soundtrack_fight": "兵士との戦い・レイヤー {n}",
     "launcher.soundtrack_length": "長さ",
     "launcher.soundtrack_play": "再生",
     "launcher.soundtrack_pause": "一時停止",

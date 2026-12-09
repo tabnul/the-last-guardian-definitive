@@ -74,6 +74,7 @@
     "launcher.home_soundtrack": "Soundtrack",
     "launcher.soundtrack_hint": "Die gesamte Musik des Spiels, gelesen aus deinem eigenen Spielordner. Das Spiel hat keine Titelnamen: Jedes Stück ist nach dem Abschnitt benannt, in dem es läuft, mit dem internen Arbeitsnamen des Spiels, wo es einen gibt. Die Musik ist in Surround abgemischt: Wähle Stereo für zwei Lautsprecher oder Kopfhörer, 5.1-Surround für eine Surround-Anlage.",
     "launcher.soundtrack_piece": "Stück {n}",
+    "launcher.soundtrack_fight": "Soldatenkampf, Ebene {n}",
     "launcher.soundtrack_length": "Länge",
     "launcher.soundtrack_play": "Abspielen",
     "launcher.soundtrack_pause": "Pause",

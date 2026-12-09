@@ -74,6 +74,7 @@
     "launcher.home_soundtrack": "Colonna sonora",
     "launcher.soundtrack_hint": "Tutta la musica del gioco, letta dalla tua cartella di gioco. Il gioco non ha titoli per i brani: ogni pezzo prende il nome dallo stage in cui suona, con il nome di lavoro del gioco quando c'è. La musica è mixata in surround: scegli Stereo per due altoparlanti o le cuffie, Surround 5.1 per un impianto surround.",
     "launcher.soundtrack_piece": "Brano {n}",
+    "launcher.soundtrack_fight": "Scontro con i soldati, strato {n}",
     "launcher.soundtrack_length": "Durata",
     "launcher.soundtrack_play": "Riproduci",
     "launcher.soundtrack_pause": "Pausa",

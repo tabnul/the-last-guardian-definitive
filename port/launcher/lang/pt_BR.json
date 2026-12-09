@@ -74,6 +74,7 @@
     "launcher.home_soundtrack": "Trilha sonora",
     "launcher.soundtrack_hint": "Toda a música do jogo, lida da sua própria pasta do jogo. O jogo não tem títulos de faixas: cada peça leva o nome da fase em que toca, com o nome de trabalho do próprio jogo quando existe. A música é mixada em surround: escolha Estéreo para duas caixas ou fones, Surround 5.1 para um sistema surround.",
     "launcher.soundtrack_piece": "Peça {n}",
+    "launcher.soundtrack_fight": "Luta contra soldados, camada {n}",
     "launcher.soundtrack_length": "Duração",
     "launcher.soundtrack_play": "Tocar",
     "launcher.soundtrack_pause": "Pausar",

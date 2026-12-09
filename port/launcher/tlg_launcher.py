@@ -135,6 +135,7 @@ TEXT = {
                         "named by the stage it plays in, with the game's own working name where it has one. The music is "
                         "mixed in surround: pick Stereo for two speakers or headphones, 5.1 surround for a surround set."),
     'soundtrack_piece': 'Piece {n}',
+    'soundtrack_fight': 'Soldier fight, layer {n}',
     'soundtrack_length': 'Length',
     'soundtrack_play': 'Play',
     'soundtrack_pause': 'Pause',
@@ -2246,7 +2247,7 @@ class Launcher:
         # Second line: what plays, a progress slider to skip through the piece, and the time.
         now = ttk.Frame(win, padding=(12, 8, 12, 0))
         now.pack(fill='x')
-        self.track_label = ttk.Label(now, text='', foreground=MUTED, width=34, anchor='w')
+        self.track_label = ttk.Label(now, text='', foreground=MUTED, width=50, anchor='w')
         self.track_label.pack(side='left')
         self.track_time = ttk.Label(now, text='', foreground=MUTED, width=11, anchor='e')
         self.track_time.pack(side='right')
@@ -2262,7 +2263,7 @@ class Launcher:
         tree.heading('#0', text=self.t('home_soundtrack'), anchor='w')
         tree.heading('length', text=self.t('soundtrack_length'), anchor='e')
         # Fixed columns, the list only as wide as they are: the length stays next to the name.
-        tree.column('#0', width=440, stretch=False, anchor='w')
+        tree.column('#0', width=580, stretch=False, anchor='w')
         tree.column('length', width=70, stretch=False, anchor='e')
         scroll = ttk.Scrollbar(frame, command=tree.yview)
         tree.configure(yscrollcommand=scroll.set)
@@ -2300,7 +2301,9 @@ class Launcher:
                 parent = tree.insert('', 'end', text=stage, open=True)
             text = self.t('soundtrack_piece', n=track['number'])
             if track.get('name'):
-                text += f"   ·  {track['name']}"
+                text += f"   ·  {soundtrack.readable(track['name'])}   ({track['name']})"
+            elif track.get('layer'):
+                text += f"   ·  {self.t('soundtrack_fight', n=track['layer'])}"
             tree.insert(parent, 'end', iid=f't{index}', text=text,
                         values=(f"{int(track['seconds']) // 60}:{int(track['seconds']) % 60:02d}",))
         minutes = round(sum(t['seconds'] for t in tracks) / 60)
@@ -2347,6 +2350,10 @@ class Launcher:
             return
         self.track, self.track_index, self.track_paused = proc, index, False
         self.track_text = f"{track['stage']} · {self.t('soundtrack_piece', n=track['number'])}"
+        if track.get('name'):
+            self.track_text += f" · {soundtrack.readable(track['name'])}"
+        elif track.get('layer'):
+            self.track_text += f" · {self.t('soundtrack_fight', n=track['layer'])}"
         self.track_button.configure(text=self.t('soundtrack_pause'))
         self.track_tree.selection_set(f't{index}')
         self.track_tree.focus(f't{index}')

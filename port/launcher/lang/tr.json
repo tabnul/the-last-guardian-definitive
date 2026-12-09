@@ -74,6 +74,7 @@
     "launcher.home_soundtrack": "Film müziği",
     "launcher.soundtrack_hint": "Oyunun tüm müzikleri, kendi oyun klasörünüzden okunur. Oyunda parça adları yoktur: her parça çaldığı bölümün adını taşır, varsa oyunun kendi çalışma adıyla birlikte. Müzik surround olarak miksajlanmıştır: iki hoparlör veya kulaklık için Stereo, surround sistem için 5.1 surround seçin.",
     "launcher.soundtrack_piece": "Parça {n}",
+    "launcher.soundtrack_fight": "Asker dövüşü, katman {n}",
     "launcher.soundtrack_length": "Süre",
     "launcher.soundtrack_play": "Çal",
     "launcher.soundtrack_pause": "Duraklat",
