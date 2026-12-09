@@ -22,6 +22,7 @@
 #include "native/native_begin_recording.h"
 #include "native/native_draw.h"
 #include "native/native_hooks.h"
+#include "native/native_readbacks.h"
 
 #pragma clang fp contract(off)
 
@@ -395,6 +396,7 @@ u64 PS4_SYSV_ABI RayGroup(GuestHooks::MidContext* c) {
             W<u32>(result + 0x5c, first);
             set.CopyInto(result + 0x40);
         }
+        NativeReadbacks::NoteRecordedTable(0, frame + 0x31e30); // issue 295: the table these records' group numbers index
         Unlock(frame + 0x31e44);
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(WaitForCompute))(ctx);
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(CounterReadback))(ctx, R<u64>(rd + 0x26f8), R<u64>(rd + 0x2708));
@@ -642,6 +644,7 @@ u64 PS4_SYSV_ABI BoxGroup(GuestHooks::MidContext* c) {
                 W<u32>(result + 0x2c, first);
                 set.CopyInto(result + 0x40);
             }
+            NativeReadbacks::NoteRecordedTable(1, group); // issue 295: the table these records' group numbers index
             Unlock(frame + 0x31e74);
             reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(WaitForCompute))(ctx);
             reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(CounterReadback))(ctx, R<u64>(rd + 0x27a8), R<u64>(rd + 0x27b8));
@@ -913,6 +916,7 @@ u64 PS4_SYSV_ABI ItemGroup(GuestHooks::MidContext* c) {
             W<u32>(result + 0x90, kind2);
             W<u32>(result + 0xa0, kind1);
         }
+        NativeReadbacks::NoteRecordedTable(2, group); // issue 295: the table these records' group numbers index
         Unlock(frame + 0x31e5c);
         using Copy = void(PS4_SYSV_ABI*)(u64, u64, u64);
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(WaitForCompute))(ctx);
@@ -980,12 +984,16 @@ u64 PS4_SYSV_ABI Finish(GuestHooks::MidContext* c) {
         const u64 label = TakeLabel(R<u64>(rd + 0x2c8));
         if (label == 0) {
             b5_pool_dry.fetch_add(1, std::memory_order_relaxed);
+            NativeReadbacks::NoteRecordingSubmitted();
             return 0; // the engine's path (it writes through the null word)
         }
         W<u64>(label, 1);
         W<u64>(rd + 0x2c0, label);
         b5_labels.fetch_add(1, std::memory_order_relaxed);
     }
+    // issue 295: the table copies of this recording belong to the records the reader reads after this submit's label. Noted before the submit: the label still
+    // says "pending" (the reader set it after its last read), so no read can pass it before this unit is done.
+    NativeReadbacks::NoteRecordingSubmitted();
     reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Global(0x02472ed0))(c->r13, R<u64>(rd + 0x2c0)); // the async queue submit, its label word gets 0x11
     W<u8>(Global(0x067d6b20), 1);
     c->rax = R<u64>(Global(0x02700698));

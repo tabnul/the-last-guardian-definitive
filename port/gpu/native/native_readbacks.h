@@ -26,6 +26,15 @@ u64 PS4_SYSV_ABI FurReadResults(u64 fur, u64 out, u64 channel, u64, u64, u64, u6
 
 u64 FindHandler(const char* name);
 
+/// Issue 295: each read-back family's records name their group by its index in the family's table as it was when BeginRecording made them. The reader resolves
+/// that index against a copy of the table taken then (one reference per group, given back the engine's way when a newer copy replaces it), not against the
+/// table as it is at the read. LEGACY(reader_table): TLG_LEGACY_READER_TABLE=1 resolves against the table at the read (the engine's own reader does).
+/// BeginRecording (our B2-B4), the family's table lock held, where it issues the copies of the family's records for the CPU: `family` 0 rays (+ 0x31e30),
+/// 1 boxes (+ 0x31e60), 2 items (+ 0x31e48); `table` is the engine array {ptr, u32 count, ...}.
+void NoteRecordedTable(u32 family, u64 table);
+/// BeginRecording's submit of the async queue with the shared label (our B5): the copies noted since belong to the records the reader reads after that label.
+void NoteRecordingSubmitted();
+
 [[nodiscard]] nlohmann::json Report();
 
 } // namespace Core::NativeReadbacks
