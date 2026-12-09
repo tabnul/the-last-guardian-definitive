@@ -251,6 +251,42 @@
    "find": "local dstPos = goalPos",
    "replace": "if currentInfo.isPlayingSlideAnim then return end local dstPos = goalPos",
    "count": 1
+  },
+  {
+   "chunk": "game_scripts_ai2_actions_condor_movecost_freemovecost.lua",
+   "find": "self.finishCnt = self.finishCnt + 1",
+   "replace": "self.finishCnt = self.finishCnt + FRAME30",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_ai2_actions_condor_movecost_freemovecost.lua",
+   "find": "string.format( \"finish - count(%d)\", self.finishCnt )",
+   "replace": "string.format( \"finish - count(%d)\", math.floor(self.finishCnt) )",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_ai2_condor_stage_s08_largetower.lua",
+   "find": "dt_cnt = dt_cnt + 1",
+   "replace": "dt_cnt = dt_cnt + FRAME30",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_ai2_condor_stage_s08_largetower.lua",
+   "find": "if (dt_cnt % 50) ~= 0 then return end",
+   "replace": "if not F30Every(dt_cnt, 50) then return end",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_ai2_interestacts_intactcondor.lua",
+   "find": "work.tmp < 4 ) then",
+   "replace": "work.tmp < 4 ) then work.tmp = work.tmp + FRAME30 - 1",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_stages_s11_columncorridor_missionscript.lua",
+   "find": "state.cc_TROPHY_flyaway_Flag = state.cc_TROPHY_flyaway_Flag - 1",
+   "replace": "state.cc_TROPHY_flyaway_Flag = state.cc_TROPHY_flyaway_Flag - FRAME30",
+   "count": 1
   }
  ]
 }
