@@ -159,14 +159,12 @@ float SizeNow();
 void FreeCamera(bool on);
 bool FreeCameraOn();
 // Photo mode: our own fly camera (on the developers' editor camera), with the world frozen so
-// the pad flies only the camera and the boy stays where he is. Two ways to freeze, because it is
-// not yet tested which one keeps the fly camera moving:
-//  Pause     - the game's own pause (luaCommand "trico pause", as the pause menu does).
-//  StopTime  - the game's slow-motion speed set to almost zero (MS.SetGameSpeed); not exactly 0,
-//              the game's scripts divide by the speed. The scene's own speed comes back after.
-// Leaving puts back the normal camera and the game's speed or pause. A jump turns it off.
-enum class PhotoFreeze { Pause = 0, StopTime = 1 };
-inline constexpr const char* PhotoFreezeNames[] = {"Pause the game", "Stop time"};
+// the pad flies only the camera and the boy stays where he is. The world is frozen with the game's
+// own pause (luaCommand "trico pause", as the pause menu does); the fly camera keeps moving while
+// paused. The old "Stop time" choice (game speed 0.001) is gone: it was only a fallback in case
+// the pause stopped the camera, which it does not, and the near-zero speed broke the water in the
+// new renderer (work issue 290). Leaving puts back the normal camera and resumes the game if we
+// paused it. A jump turns it off.
 // Photo mode button rows (Controls tab), in tlg_overlay.cpp PhotoSlots order.
 inline constexpr const char* PhotoButtonNames[] = {"Screenshot", "Fly up", "Fly down", "Fast (hold)", "Slow (hold)",
                                                    "Hide / show the button help", "Freeze world on / off",
@@ -190,8 +188,6 @@ std::string PhotoPadChunk();
 /// The photo buttons held now and the invert setting, for the camera tick (the overlay sends
 /// them when they change; does nothing outside photo mode).
 void PhotoPad(bool up, bool down, bool fast, bool slow, bool invert_y);
-void PhotoModeFreeze(PhotoFreeze how); // takes effect at the next start of photo mode
-PhotoFreeze PhotoModeFreeze();
 // Tricopilot: the developers' self-driving Trico, left in the retail game
 // (game/scripts/ai2/condor/condordebugautotrico.lua). Trico walks the scene by himself and the
 // camera follows him. The launcher's benchmark can keep it on for a whole run (TLG_TRICOPILOT=1).

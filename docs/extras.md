@@ -231,9 +231,8 @@ Screenshots are lossless PNG files at the full render resolution, in `user/scree
 on, every photo is saved twice: a normal picture that looks right on any screen, and an HDR picture
 (name ending in `-hdr.png`) for HDR screens; **Also save an HDR picture** in the Extras tab switches
 the second one off. You can
-also turn photo mode on with **Photo mode** in the Extras tab. **Freeze** chooses how the world
-stops: **Pause the game** (everything stops) or **Stop time** (the game's slow motion turned down
-until nothing moves). With **Freeze world on / off** (D-pad down) the world runs on while you keep
+also turn photo mode on with **Photo mode** in the Extras tab. The world is frozen with the game's
+own pause. With **Freeze world on / off** (D-pad down) the world runs on while you keep
 the photo camera, so you can watch events play out from any angle. The game's pause menu does not undo
 the freeze: closing it freezes the world again. **Sticks: camera / boy** (D-pad left) gives the
 controller to the boy while the camera stays put, so you can play a moment and film it from your own

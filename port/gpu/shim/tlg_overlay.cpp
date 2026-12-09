@@ -1866,15 +1866,6 @@ void FunTab() {
         if (photo) SetOpen(false);
     }
     Help(TR("The world stands still and you fly the camera to take a picture. Left stick: fly. Right stick: look around. The other buttons are set on the Controls tab and shown on screen in photo mode. Print Screen also saves a screenshot to user/screenshots. F9 (or this menu) turns it on and off. A jump turns it off."));
-    ImGui::BeginDisabled(photo);
-    int freeze = int(TlgFun::PhotoModeFreeze());
-    const char* freeze_names[] = {TR(TlgFun::PhotoFreezeNames[0]), TR(TlgFun::PhotoFreezeNames[1])};
-    ImGui::SetNextItemWidth(200.0f);
-    if (StepCombo(TR("Freeze##photofreeze"), &freeze, freeze_names, 2)) {
-        TlgFun::PhotoModeFreeze(TlgFun::PhotoFreeze(freeze));
-    }
-    Help(TR("How the world is frozen. Pause the game: the game's own pause, everything stops. Stop time: the game's own slow motion, turned down until nothing moves; try it if the camera does not move with the first one."));
-    ImGui::EndDisabled();
     bool photo_hdr = TlgSettings::Get().photo_hdr;
     Store(TlgSettings::Get().photo_hdr, photo_hdr,
           StepCheckbox(TR("Also save an HDR picture##photohdr"), &photo_hdr));
