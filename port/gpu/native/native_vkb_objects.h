@@ -16,6 +16,7 @@
 namespace VkbVulkan {
 class HostImport;
 }
+struct VmaAllocation_T;
 
 /// V2 of the engine-to-Vulkan backend (documents/tlg/native plan/engine-vulkan-backend.md), `TLG_VKB=1`: our Vulkan objects for the engine's objects, made when the engine makes
 /// its own and keyed by the engine's id (+0x10, never reused).
@@ -80,6 +81,8 @@ void DumpImageHandle(vk::CommandBuffer cmd, vk::Image image, const std::string& 
 bool ImageFacts(vk::Image image, vk::Format& format, u32& width, u32& height, bool& depth);
 /// A view recorded into the graphics stream, destroyed once the GPU has done the submit that may use it (as views of deleted engine objects)
 void RetireView(vk::ImageView view);
+/// An image of ours outside the engine's objects (a texture pack image), destroyed with its memory as RetireView
+void RetireImage(vk::Image image, VmaAllocation_T* allocation);
 /// note 91: dump files queued and not yet written; waits (up to `timeout_ms`) until none is left
 [[nodiscard]] u64 DumpsPending();
 bool WaitDumps(u64 timeout_ms);
