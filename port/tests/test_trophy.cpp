@@ -100,40 +100,57 @@ int main() {
     std::remove(store.c_str());
 
     // No key: numbered trophies, icons there.
-    TlgSettings::Get().trophy_key.clear();
+    TlgSettings::Get().trophy_key.Set({});
     TlgTrophy::Setup(trp, npbind, store, 1);
     int state = 9;
     std::vector<TlgTrophy::Entry> list = TlgTrophy::List(&state);
     assert(state == 0 && list.size() == 2 && list[0].name.empty());
     assert(TlgTrophy::DisplayName(list[1]) == "Trophy 2");
     assert(TlgTrophy::IconPng(1) == png1);
-    assert(TlgTrophy::Count() == 2 && TlgTrophy::NextLocked() == 0);
+    // Without the key the platinum is id 0 (console rule): the next one to unlock skips it.
+    assert(TlgTrophy::Count() == 2 && TlgTrophy::NextLocked() == 1);
 
-    // Unlock: once only, a pop-up, flags, saved.
-    assert(TlgTrophy::Unlock(1) && !TlgTrophy::Unlock(1) && !TlgTrophy::Unlock(5));
+    // Unlock: once only, a pop-up, flags, saved. Trophy 1 is the last one besides the platinum, so the
+    // platinum comes with it: reported to the caller, its pop-up after trophy 1's.
+    int platinum = 9;
+    assert(TlgTrophy::Unlock(1, &platinum) && platinum == 0);
+    assert(!TlgTrophy::Unlock(1, &platinum) && platinum == -1 && !TlgTrophy::Unlock(5));
     TlgTrophy::Entry toast;
     assert(TlgTrophy::HasToast() && TlgTrophy::TakeUnlockToast(toast) && toast.id == 1);
+    assert(TlgTrophy::TakeUnlockToast(toast) && toast.id == 0);
     assert(!TlgTrophy::HasToast());
     uint32_t flags[4];
     TlgTrophy::UnlockFlags(flags);
-    assert(flags[0] == 2u && flags[1] == 0 && TlgTrophy::NextLocked() == 0);
+    assert(flags[0] == 3u && flags[1] == 0 && TlgTrophy::NextLocked() == -1);
 
     // Restart with the key: the unlock is kept, names and grades read.
-    TlgSettings::Get().trophy_key = "000102030405060708090A0B0C0D0E0F";
+    TlgSettings::Get().trophy_key.Set("000102030405060708090A0B0C0D0E0F");
     TlgTrophy::Setup(trp, npbind, store, 1);
     std::string title;
     list = TlgTrophy::List(&state, &title);
     assert(state == 1 && title == "Test & Game");
-    assert(list[0].name == "All of them" && list[0].grade == 'P' && !list[0].hidden && !list[0].unlocked_at);
+    assert(list[0].name == "All of them" && list[0].grade == 'P' && !list[0].hidden && list[0].unlocked_at > 0);
     assert(list[1].name == "Secret" && list[1].detail == "A <hidden> one" && list[1].grade == 'B' && list[1].hidden);
     assert(list[1].unlocked_at > 0);
 
+    // The restored trophy: its own list, an icon, a pop-up, kept over a restart, never in the game's count.
+    std::vector<TlgTrophy::Entry> extra = TlgTrophy::ListExtra();
+    assert(extra.size() == 1 && extra[0].id == TlgTrophy::Mischief && extra[0].grade == 'R' && !extra[0].unlocked_at);
+    assert(!TlgTrophy::IconPng(TlgTrophy::Mischief).empty());
+    assert(TlgTrophy::Unlock(TlgTrophy::Mischief) && !TlgTrophy::Unlock(TlgTrophy::Mischief));
+    assert(TlgTrophy::TakeUnlockToast(toast) && toast.id == TlgTrophy::Mischief);
+    TlgTrophy::UnlockFlags(flags);
+    assert(flags[0] == 3u && flags[1] == 0 && flags[2] == 0 && flags[3] == 0 && TlgTrophy::Count() == 2);
+    TlgTrophy::Setup(trp, npbind, store, 1);
+    extra = TlgTrophy::ListExtra();
+    assert(extra[0].unlocked_at > 0 && TlgTrophy::List()[1].unlocked_at > 0);
+
     // A wrong key: numbered again, flagged as wrong.
-    TlgSettings::Get().trophy_key = "ffffffffffffffffffffffffffffffff";
+    TlgSettings::Get().trophy_key.Set("ffffffffffffffffffffffffffffffff");
     TlgTrophy::Reload();
     list = TlgTrophy::List(&state);
     assert(state == -1 && list[0].name.empty() && list[1].unlocked_at > 0);
-    TlgSettings::Get().trophy_key = "not a key";
+    TlgSettings::Get().trophy_key.Set("not a key");
     TlgTrophy::Reload();
     TlgTrophy::List(&state);
     assert(state == -1);

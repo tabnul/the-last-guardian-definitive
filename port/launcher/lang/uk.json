@@ -145,8 +145,7 @@
     "launcher.fps_30": "30 FPS (як на PS4)",
     "launcher.deck_preset": "Steam Deck (експериментально)",
     "launcher.fps_60": "60 FPS",
-    "launcher.fps_unlocked": "Без обмеження (не для гри)",
-    "launcher.fps_unlocked_warning": "Увага: Без обмеження ламає деякі сцени. Лише для тестів і бенчмарків.",
+    "launcher.fps_unlocked": "Без обмеження",
     "launcher.fps_hint": "Патч 60/без обмеження для eboot 1.03 у пам'яті. Без обмеження знижує базову частоту кадрів приблизно на 10 FPS порівняно з 60 у тому самому місці; вибирайте 60, якщо ваш ПК не працює значно вище 60",
     "launcher.skip_logos": "Пропускати логотипи при запуску",
     "launcher.horns_built": "Моделі рогів створено на цьому ПК.",
@@ -230,6 +229,8 @@
     "launcher.aa_no_xess": "XeSS тут недоступний (лише Windows, потрібен libxess.dll): працює як FSR 3.1",
     "launcher.sharpening": "Різкість",
     "launcher.sharpening_hint": "Підвищує різкість зображення. З DLSS, FSR або TAA це їхня власна різкість (лише сцена); з Вбудованим — AMD CAS на фінальному зображенні. До 100% — власна різкість апскейлера; кожні 100% понад це додають ще один прохід (CAS зупиняється на 100%). Типово 175%.",
+    "launcher.sharpening_enable": "Увімкнути різкість",
+    "launcher.sharpening_disable": "Вимкнути різкість",
     "launcher.color_adjust": "Корекція кольору",
     "launcher.color_brightness": "Яскравість (0 = без змін)",
     "launcher.color_contrast": "Контраст (1 = без змін)",
@@ -413,6 +414,7 @@
     "launcher.audio_native": "Звук: рідний (модуль консолі знайдено).",
     "launcher.audio_builtin": "Звук: вбудований мікшер. Можливі проблеми зі звуком (відлуння, зниклі звуки). Рішення: покладіть libSceNgs2.sprx у папку системних модулів консолі (Налаштування).",
     "launcher.missing": "Відсутнє",
+    "launcher.game_file_wrong": "Файл гри має іншу версію, ніж потрібно грі ({detail}). Скопіюйте sce_module/libc.prx із власного дампу базової гри назад у теку гри та запустіть знову.",
     "launcher.not_built": "Порт не зібрано (запустіть build.sh)",
     "launcher.preparing": "Підготовка гри…",
     "launcher.running": "Гра триває — журнал:",
@@ -452,9 +454,10 @@
     "pad.rumble": "Вібрація",
     "pad.gyro": "Рух",
     "pad.icons": "Значки кнопок у грі",
-    "pad.icons_auto": "Автоматично (за останнім використаним контролером)",
+    "pad.icons_auto": "Автоматично (за останнім використаним: контролер або клавіатура й миша)",
     "pad.icons_ps": "PlayStation",
     "pad.icons_xbox": "Xbox",
+    "pad.icons_kbm": "Клавіатура й миша",
     "pad.credit": "Малюнок: RPCS3 DualShock 3 від HerrHulaHoop (GPL-2.0), перероблений на DualShock 4 для цього порту.",
     "preset.ps_export": "Експортувати конфігурацію…",
     "preset.ps_import": "Імпортувати конфігурацію…",
@@ -911,6 +914,19 @@
     "menu:shader_prebuild": {
       "name": "Збирати шейдери заздалегідь",
       "what": "Під час запуску збирає у фоні шейдери зі списку шейдерів, що постачається з портом, тож місця, які ви бачите вперше, менше підторможують. Перший запуск після оновлення або після очищення кешу шейдерів триває довше: завантаження етапу чекає, доки збирання завершиться. Список містить лише рецепти збирання, без коду гри. Діє з наступного запуску. Типово увімкнено."
+    },
+    "menu:mod_mischief": {
+      "name": "Відновлений трофей",
+      "what": "Трофей, який розробники вирізали перед виходом гри, з їхнім власним правилом: поклади три речі на Трико, поки він спить або лежить, і залиш їх там. Він показується в окремому розділі вкладки «Трофеї» і не зараховується до 24."
+    },
+    "menu:trust_meter": {
+      "name": "Шкала довіри",
+      "what": "Показує внизу ліворуч, наскільки Трико довіряє хлопчикові: завжди або лише тоді, коли відкрите меню паузи гри. Гра сама зберігає це значення і підвищує його з розділу в розділ (від 1 до 16): що більше він довіряє хлопчикові, то ближче хлопчик може підійти, коли Трико схвильований.",
+      "choices": {
+        "0": "Вимк.",
+        "1": "Завжди",
+        "2": "Лише в меню паузи"
+      }
     }
   },
   "menu": {
@@ -1107,12 +1123,6 @@
     "How far the camera turns for the same mouse movement.": "Наскільки камера повертається за той самий рух миші.",
     "Invert Y axis": "Інвертувати вісь Y",
     "Moving the mouse forward looks down.": "Рух миші вперед — погляд униз.",
-    "Smoothing": "Згладжування",
-    "Evens out the camera motion; higher values feel softer and a little slower.": "Вирівнює рух камери; вищі значення відчуваються м'якшими й трохи повільнішими.",
-    "Acceleration": "Прискорення",
-    "Fast movements turn more than slow ones. 0 is linear.": "Швидкі рухи повертають більше, ніж повільні. 0 — лінійно.",
-    "Anti-dead zone": "Анти-мертва зона",
-    "Small mouse movements skip the game's stick dead zone. Raise it if slow movements do nothing.": "Малі рухи миші оминають мертву зону стіка гри. Збільште, якщо повільні рухи нічого не роблять.",
     "Keyboard and mouse layout": "Розкладка клавіатури й миші",
     "Move / camera": "Рух / камера",
     "WASD / mouse or arrow keys": "WASD / миша або стрілки",
@@ -1218,7 +1228,8 @@
     "Controller": "Контролер",
     "Automatic": "Автоматично",
     "Button icons": "Значки кнопок",
-    "The controller drawn in the game's button hints. Automatic follows the controller used last.": "Контролер, намальований у підказках кнопок гри. Автоматично: за останнім використаним контролером.",
+    "The buttons drawn in the game's hints. Automatic follows what was used last: a controller, or the keyboard and mouse.": "Кнопки, намальовані в підказках гри. Автоматично — за тим, що використовувалося останнім: контролер або клавіатура й миша.",
+    "Keyboard and mouse": "Клавіатура й миша",
     "Quit game (hold 2 seconds)": "Вийти з гри (утримувати 2 секунди)",
     "In-game menu": "Меню в грі",
     "QA menu": "Меню QA",
@@ -1333,6 +1344,22 @@
     "Realistic tree shade": "Реалістична тінь дерев",
     "Build shaders ahead": "Збирати шейдери заздалегідь",
     "At start, builds the shaders of the shader list that comes with the port in the background, so places you see for the first time stutter less. The first start after an update or after clearing the shader cache takes longer: loading a stage waits until the build is done. The list holds only build recipes, no game code. Applies at the next start. On by default.": "Під час запуску збирає у фоні шейдери зі списку шейдерів, що постачається з портом, тож місця, які ви бачите вперше, менше підторможують. Перший запуск після оновлення або після очищення кешу шейдерів триває довше: завантаження етапу чекає, доки збирання завершиться. Список містить лише рецепти збирання, без коду гри. Діє з наступного запуску. Типово увімкнено.",
-    "Building shaders %u%%": "Збирання шейдерів %u%%"
+    "Building shaders %u%%": "Збирання шейдерів %u%%",
+    "Restored trophy": "Відновлений трофей",
+    "A trophy the developers cut before release, with their own rule: put three things on Trico while he sleeps or lies down, and let them stay there. It shows in its own section of the Trophies tab and does not count toward the 24.": "Трофей, який розробники вирізали перед виходом гри, з їхнім власним правилом: поклади три речі на Трико, поки він спить або лежить, і залиш їх там. Він показується в окремому розділі вкладки «Трофеї» і не зараховується до 24.",
+    "Trust meter": "Шкала довіри",
+    "Mischief": "Пустощі",
+    "Put three things on Trico while he sleeps, and let them stay there.": "Поклади три речі на Трико, поки він спить, і залиш їх там.",
+    "Restored (cut from the game)": "Відновлені (вирізані з гри)",
+    "Trust": "Довіра",
+    "Shows how much Trico trusts the boy, bottom left: always, or only while the game's pause menu is open. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset.": "Показує внизу ліворуч, наскільки Трико довіряє хлопчикові: завжди або лише тоді, коли відкрите меню паузи гри. Гра сама зберігає це значення і підвищує його з розділу в розділ (від 1 до 16): що більше він довіряє хлопчикові, то ближче хлопчик може підійти, коли Трико схвильований.",
+    "Always": "Завжди",
+    "Only in the pause menu": "Лише в меню паузи",
+    "PC Settings": "Налаштування ПК",
+    "Choose": "Вибрати",
+    "Change": "Змінити",
+    "Tab": "Вкладка",
+    "Move bar in the game (F12)": "Панель рухів у грі (F12)",
+    "Shows Trico's moves as a bar at the bottom of the screen while you play, after this menu is closed. Click a move to ask Trico for it.": "Після закриття цього меню показує рухи Trico панеллю внизу екрана під час гри. Клацніть рух, щоб попросити Trico його виконати."
   }
 }

@@ -145,8 +145,7 @@
     "launcher.fps_30": "30 FPS (zoals op PS4)",
     "launcher.deck_preset": "Steam Deck (experimenteel)",
     "launcher.fps_60": "60 FPS",
-    "launcher.fps_unlocked": "Onbegrensd (niet om te spelen)",
-    "launcher.fps_unlocked_warning": "Waarschuwing: Onbegrensd breekt bepaalde scènes. Alleen voor testen en benchmarks.",
+    "launcher.fps_unlocked": "Onbegrensd",
     "launcher.fps_hint": "60/onbegrensd-patch eboot 1.03 in het geheugen. Onbegrensd verlaagt de basisframerate met ongeveer 10 FPS ten opzichte van 60 op dezelfde plek; kies 60 tenzij je pc ruim boven de 60 draait",
     "launcher.skip_logos": "Opstartlogo's overslaan",
     "launcher.horns_built": "De hoornmodellen worden op deze pc gebouwd.",
@@ -230,6 +229,8 @@
     "launcher.aa_no_xess": "XeSS is hier niet beschikbaar (alleen Windows, vereist libxess.dll): het draait als FSR 3.1",
     "launcher.sharpening": "Verscherping",
     "launcher.sharpening_hint": "Verscherpt het beeld. Met DLSS, FSR of TAA is het hun eigen verscherping (alleen de scène); met Ingebouwd is het AMD CAS op het eindbeeld. Tot 100% de eigen verscherping van de upscaler; elke 100% daarboven voegt nog een stap toe (CAS stopt bij 100%). Standaard 175%.",
+    "launcher.sharpening_enable": "Verscherping aanzetten",
+    "launcher.sharpening_disable": "Verscherping uitzetten",
     "launcher.color_adjust": "Kleuraanpassingen",
     "launcher.color_brightness": "Helderheid (0 = ongewijzigd)",
     "launcher.color_contrast": "Contrast (1 = ongewijzigd)",
@@ -413,6 +414,7 @@
     "launcher.audio_native": "Audio: native (consolemodule gevonden).",
     "launcher.audio_builtin": "Audio: ingebouwde mixer. Er kunnen geluidsproblemen optreden (echo, ontbrekende geluiden). Oplossing: zet libSceNgs2.sprx in de map met systeemmodules van de console (Instellingen).",
     "launcher.missing": "Ontbreekt",
+    "launcher.game_file_wrong": "Een gamebestand is een andere versie dan de game nodig heeft ({detail}). Kopieer sce_module/libc.prx uit je eigen dump van de basisgame terug naar de gamemap en start opnieuw.",
     "launcher.not_built": "Port niet gebouwd (voer build.sh uit)",
     "launcher.preparing": "Game voorbereiden…",
     "launcher.running": "Speelt — log:",
@@ -452,9 +454,10 @@
     "pad.rumble": "Trillen",
     "pad.gyro": "Beweging",
     "pad.icons": "Knopiconen in het spel",
-    "pad.icons_auto": "Automatisch (volgt de laatst gebruikte controller)",
+    "pad.icons_auto": "Automatisch (volgt wat het laatst is gebruikt: een controller, of toetsenbord en muis)",
     "pad.icons_ps": "PlayStation",
     "pad.icons_xbox": "Xbox",
+    "pad.icons_kbm": "Toetsenbord en muis",
     "pad.credit": "Tekening: RPCS3 DualShock 3 door HerrHulaHoop (GPL-2.0), voor deze port omgebouwd tot DualShock 4.",
     "preset.ps_export": "Configuratie exporteren…",
     "preset.ps_import": "Configuratie importeren…",
@@ -911,6 +914,19 @@
     "menu:shader_prebuild": {
       "name": "Shaders vooraf bouwen",
       "what": "Bouwt bij de start op de achtergrond de shaders uit de shaderlijst die bij de port hoort, zodat plekken die je voor het eerst ziet minder haperen. De eerste start na een update of na het wissen van de shadercache duurt langer: het laden van een stage wacht tot het bouwen klaar is. De lijst bevat alleen bouwrecepten, geen spelcode. Geldt vanaf de volgende start. Standaard aan."
+    },
+    "menu:mod_mischief": {
+      "name": "Herstelde trofee",
+      "what": "Een trofee die de makers vóór de release schrapten, met hun eigen regel: leg drie dingen op Trico terwijl hij slaapt of ligt, en laat ze liggen. Hij staat in een eigen deel van het tabblad Trofeeën en telt niet mee voor de 24."
+    },
+    "menu:trust_meter": {
+      "name": "Vertrouwensmeter",
+      "what": "Toont linksonder hoeveel Trico de jongen vertrouwt: altijd, of alleen zolang het pauzemenu van de game open is. De game houdt deze waarde zelf bij en verhoogt hem per hoofdstuk (1 tot 16): hoe meer hij de jongen vertrouwt, hoe dichterbij de jongen mag komen als Trico van streek is.",
+      "choices": {
+        "0": "Uit",
+        "1": "Altijd",
+        "2": "Alleen in het pauzemenu"
+      }
     }
   },
   "menu": {
@@ -1107,12 +1123,6 @@
     "How far the camera turns for the same mouse movement.": "Hoe ver de camera draait bij dezelfde muisbeweging.",
     "Invert Y axis": "Y-as omkeren",
     "Moving the mouse forward looks down.": "Muis naar voren bewegen kijkt omlaag.",
-    "Smoothing": "Afvlakking",
-    "Evens out the camera motion; higher values feel softer and a little slower.": "Maakt de camerabeweging gelijkmatiger; hogere waarden voelen zachter en iets trager.",
-    "Acceleration": "Versnelling",
-    "Fast movements turn more than slow ones. 0 is linear.": "Snelle bewegingen draaien meer dan langzame. 0 is lineair.",
-    "Anti-dead zone": "Anti-dode zone",
-    "Small mouse movements skip the game's stick dead zone. Raise it if slow movements do nothing.": "Kleine muisbewegingen slaan de dode zone van de stick in de game over. Verhoog het als langzame bewegingen niets doen.",
     "Keyboard and mouse layout": "Indeling toetsenbord en muis",
     "Move / camera": "Bewegen / camera",
     "WASD / mouse or arrow keys": "WASD / muis of pijltjestoetsen",
@@ -1218,7 +1228,8 @@
     "Controller": "Controller",
     "Automatic": "Automatisch",
     "Button icons": "Knopiconen",
-    "The controller drawn in the game's button hints. Automatic follows the controller used last.": "De controller die in de knophints van het spel wordt getekend. Automatisch volgt de laatst gebruikte controller.",
+    "The buttons drawn in the game's hints. Automatic follows what was used last: a controller, or the keyboard and mouse.": "De knoppen die in de hints van het spel worden getekend. Automatisch volgt wat het laatst is gebruikt: een controller, of toetsenbord en muis.",
+    "Keyboard and mouse": "Toetsenbord en muis",
     "Quit game (hold 2 seconds)": "Spel afsluiten (2 seconden vasthouden)",
     "In-game menu": "Menu in het spel",
     "QA menu": "QA-menu",
@@ -1333,6 +1344,22 @@
     "Realistic tree shade": "Realistische boomschaduw",
     "Build shaders ahead": "Shaders vooraf bouwen",
     "At start, builds the shaders of the shader list that comes with the port in the background, so places you see for the first time stutter less. The first start after an update or after clearing the shader cache takes longer: loading a stage waits until the build is done. The list holds only build recipes, no game code. Applies at the next start. On by default.": "Bouwt bij de start op de achtergrond de shaders uit de shaderlijst die bij de port hoort, zodat plekken die je voor het eerst ziet minder haperen. De eerste start na een update of na het wissen van de shadercache duurt langer: het laden van een stage wacht tot het bouwen klaar is. De lijst bevat alleen bouwrecepten, geen spelcode. Geldt vanaf de volgende start. Standaard aan.",
-    "Building shaders %u%%": "Shaders bouwen %u%%"
+    "Building shaders %u%%": "Shaders bouwen %u%%",
+    "Restored trophy": "Herstelde trofee",
+    "A trophy the developers cut before release, with their own rule: put three things on Trico while he sleeps or lies down, and let them stay there. It shows in its own section of the Trophies tab and does not count toward the 24.": "Een trofee die de makers vóór de release schrapten, met hun eigen regel: leg drie dingen op Trico terwijl hij slaapt of ligt, en laat ze liggen. Hij staat in een eigen deel van het tabblad Trofeeën en telt niet mee voor de 24.",
+    "Trust meter": "Vertrouwensmeter",
+    "Mischief": "Kattenkwaad",
+    "Put three things on Trico while he sleeps, and let them stay there.": "Leg drie dingen op Trico terwijl hij slaapt, en laat ze liggen.",
+    "Restored (cut from the game)": "Hersteld (geschrapt uit de game)",
+    "Trust": "Vertrouwen",
+    "Shows how much Trico trusts the boy, bottom left: always, or only while the game's pause menu is open. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset.": "Toont linksonder hoeveel Trico de jongen vertrouwt: altijd, of alleen zolang het pauzemenu van de game open is. De game houdt deze waarde zelf bij en verhoogt hem per hoofdstuk (1 tot 16): hoe meer hij de jongen vertrouwt, hoe dichterbij de jongen mag komen als Trico van streek is.",
+    "Always": "Altijd",
+    "Only in the pause menu": "Alleen in het pauzemenu",
+    "PC Settings": "Pc-instellingen",
+    "Choose": "Kiezen",
+    "Change": "Wijzigen",
+    "Tab": "Tab",
+    "Move bar in the game (F12)": "Bewegingsbalk in het spel (F12)",
+    "Shows Trico's moves as a bar at the bottom of the screen while you play, after this menu is closed. Click a move to ask Trico for it.": "Toont Trico's bewegingen als balk onderaan het scherm terwijl je speelt, zodra dit menu dicht is. Klik op een beweging om Trico erom te vragen."
   }
 }

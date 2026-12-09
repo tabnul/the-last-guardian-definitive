@@ -141,9 +141,10 @@ def main():
     if A.base:
         buttons += "<button data-f='diff'>largest visual difference first</button>"
     parts.append("<h2 id='shots'>Screenshots at 10 s</h2><p class='small'>" + (f"Left {E(A.base)}, right {E(A.run)}. " if A.base else "")
-                 + "Click a picture for the full shot. The scenes are not deterministic (Trico, animals and the camera move), so a "
-                 "difference is not a bug by itself; look for wrong colours, missing or stretched geometry, black or flickering "
-                 f"surfaces.</p><div class='filters'>{buttons}</div><div id='shotlist'>")
+                 + "<b>For a quick look only, not for comparing pictures.</b> Click a picture for the full shot. The scenes are "
+                 "not deterministic (Trico, animals and the camera move), so a difference is not a bug by itself and the "
+                 "difference sort is only a rough pointer; look for wrong colours, missing or stretched geometry, black or "
+                 f"flickering surfaces.</p><div class='filters'>{buttons}</div><div id='shotlist'>")
     probtags = {p[0] for p in problems}
     for tag, rs, d, vd in scenes:
         any_r = next(r for r in rs if r)

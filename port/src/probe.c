@@ -20,6 +20,7 @@
 #include <windows.h>
 #include <signal.h>
 #include "fault_dispatch_win.h"
+#include <dbghelp.h>
 #else
 #include <sys/mman.h>
 #include <malloc.h>
@@ -67,7 +68,13 @@ int tlg_portable_recipes(const char *recipe_dir, const char *out);
 int tlg_keys_from_portable(const char *dir);
 int tlg_prebuild(const char *cache_dir, const char *recipe_dir, const char *list, const char *game_dir, unsigned jobs);
 
-static void fail(const char *message) { fprintf(stderr, "ERROR: %s\n", message); exit(1); }
+/* Stops at a fatal error, also after the GPU threads started: _exit skips the exit handlers and
+ * destructors that could hang or crash on those threads and hide this message. */
+static void fail(const char *message) {
+    fprintf(stderr, "ERROR: %s\n", message);
+    fflush(NULL);
+    _exit(1);
+}
 static uint64_t read64(FILE *f) {
     unsigned char b[8];
     if (fread(b, 1, 8, f) != 8) fail("truncated boot file");
@@ -183,9 +190,73 @@ static void describe_address(char *out, size_t size, uintptr_t address) {
     }
     snprintf(out,size,"%p",(void *)address);
 }
+/* Crash dump files (Windows): user/crashes/crash-<date>-<time>.dmp, written after the text report,
+ * small kind (threads, stacks, modules; no game memory). The newest 5 are kept. TLG_MINIDUMP=0: off.
+ * dbghelp is loaded at start, not in the crash. Idea from the SotC port (#18, @Oussama268). */
+typedef BOOL (WINAPI *MiniDumpWriteDumpFn)(HANDLE, DWORD, HANDLE, MINIDUMP_TYPE, PMINIDUMP_EXCEPTION_INFORMATION,
+                                           PMINIDUMP_USER_STREAM_INFORMATION, PMINIDUMP_CALLBACK_INFORMATION);
+static MiniDumpWriteDumpFn minidump_write;
+static char minidump_dir[600];
+enum { MINIDUMP_KEEP = 5 };
+static void minidump_setup(void) {
+    const char *off=getenv("TLG_MINIDUMP");
+    if (off && off[0]=='0') return;
+    HMODULE dbghelp=LoadLibraryA("dbghelp.dll");
+    if (dbghelp) minidump_write=(MiniDumpWriteDumpFn)(void *)GetProcAddress(dbghelp,"MiniDumpWriteDump");
+    if (!minidump_write) { fprintf(stderr,"Runtime: no crash dump files (dbghelp.dll not loaded)\n"); return; }
+    snprintf(minidump_dir,sizeof(minidump_dir),"%s/crashes",runtime_file_user_dir());
+    /* Keep the newest MINIDUMP_KEEP - 1, so the next crash makes MINIDUMP_KEEP. Names sort by time. */
+    char pattern[640], names[64][MAX_PATH];
+    int count=0;
+    snprintf(pattern,sizeof(pattern),"%s/crash-*.dmp",minidump_dir);
+    WIN32_FIND_DATAA found;
+    HANDLE find=FindFirstFileA(pattern,&found);
+    if (find!=INVALID_HANDLE_VALUE) {
+        do if (count<64) snprintf(names[count++],MAX_PATH,"%s",found.cFileName); while (FindNextFileA(find,&found));
+        FindClose(find);
+    }
+    for (int i=1;i<count;++i) for (int j=i;j>0 && strcmp(names[j-1],names[j])>0;--j) {
+        char t[MAX_PATH]; memcpy(t,names[j],MAX_PATH); memcpy(names[j],names[j-1],MAX_PATH); memcpy(names[j-1],t,MAX_PATH);
+    }
+    for (int i=0;i+(MINIDUMP_KEEP-1)<count;++i) {
+        char path[900]; snprintf(path,sizeof(path),"%s/%s",minidump_dir,names[i]);
+        DeleteFileA(path);
+    }
+}
+static void minidump_save(EXCEPTION_POINTERS *info) {
+    if (!minidump_write) return;
+    CreateDirectoryA(runtime_file_user_dir(),NULL);
+    CreateDirectoryA(minidump_dir,NULL);
+    SYSTEMTIME t; GetLocalTime(&t);
+    char path[700];
+    snprintf(path,sizeof(path),"%s/crash-%04u%02u%02u-%02u%02u%02u.dmp",minidump_dir,
+             t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute,t.wSecond);
+    HANDLE file=CreateFileA(path,GENERIC_WRITE,0,NULL,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,NULL);
+    if (file==INVALID_HANDLE_VALUE) { fprintf(stderr,"Fault: crash dump file not written (%lu)\n",GetLastError()); return; }
+    MINIDUMP_EXCEPTION_INFORMATION exception={GetCurrentThreadId(),info,FALSE};
+    BOOL ok=minidump_write(GetCurrentProcess(),GetCurrentProcessId(),file,
+                           (MINIDUMP_TYPE)(MiniDumpNormal|MiniDumpWithThreadInfo|MiniDumpWithUnloadedModules),
+                           &exception,NULL,NULL);
+    CloseHandle(file);
+    if (ok) fprintf(stderr,"Fault: crash dump file %s\n",path);
+    else { fprintf(stderr,"Fault: crash dump file failed (%lu)\n",GetLastError()); DeleteFileA(path); }
+}
 static int fatal_reported;
+static DWORD fatal_thread;
 static LONG fatal_exception(EXCEPTION_POINTERS *info) {
-    if (__atomic_exchange_n(&fatal_reported,1,__ATOMIC_ACQ_REL)) { Sleep(INFINITE); }
+    if (__atomic_exchange_n(&fatal_reported,1,__ATOMIC_ACQ_REL)) {
+        /* Another thread is writing the report: wait, it ends the process. The same thread here
+         * means the report itself faulted: end now with what was written, instead of hanging
+         * forever. Guard from the SotC port (#141, @Oussama268). */
+        if (__atomic_load_n(&fatal_thread,__ATOMIC_ACQUIRE)==GetCurrentThreadId()) {
+            fprintf(stderr,"Fault: the crash report faulted itself (exception 0x%08lx); report ends here\n",
+                    info->ExceptionRecord->ExceptionCode);
+            fflush(NULL);
+            TerminateProcess(GetCurrentProcess(),3);
+        }
+        Sleep(INFINITE);
+    }
+    __atomic_store_n(&fatal_thread,GetCurrentThreadId(),__ATOMIC_RELEASE);
     const EXCEPTION_RECORD *record=info->ExceptionRecord;
     const CONTEXT *c=info->ContextRecord;
     char where[MAX_PATH+64];
@@ -211,6 +282,8 @@ static LONG fatal_exception(EXCEPTION_POINTERS *info) {
     }
     if (isa_table) isa_rewrite_report(isa_table,stderr);
     fflush(NULL);
+    minidump_save(info); /* after the text report: a fault in here still leaves the report */
+    fflush(NULL);
     TerminateProcess(GetCurrentProcess(),3);
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -221,7 +294,39 @@ static void isa_context_regs(CONTEXT *c, IsaRegs *regs, int to_context) {
     for (int i=0;i<16;++i) { if (to_context) *g[i]=regs->gpr[i]; else regs->gpr[i]=*g[i]; }
     if (to_context) c->EFlags=(DWORD)regs->rflags; else regs->rflags=c->EFlags;
 }
+/* TLG_TEST_CRASH=<seconds>: test only, crashes the game on purpose after that many seconds, to check
+ * the crash report and the dump file. */
+static DWORD WINAPI test_crash_thread(LPVOID arg) {
+    Sleep((DWORD)(uintptr_t)arg*1000u);
+    fprintf(stderr,"Fault: TLG_TEST_CRASH: crashing on purpose now\n");
+    fflush(NULL);
+    *(volatile int *)(uintptr_t)8=1;
+    return 0;
+}
+static void test_crash_setup(void) {
+    const char *v=getenv("TLG_TEST_CRASH");
+    int seconds=v ? atoi(v) : 0;
+    if (seconds<=0) return;
+    printf("Runtime: TLG_TEST_CRASH: the game will crash on purpose in %d s\n",seconds);
+    HANDLE t=CreateThread(NULL,0,test_crash_thread,(LPVOID)(uintptr_t)seconds,0,NULL);
+    if (t) CloseHandle(t);
+}
+static LONG vectored_fault_body(EXCEPTION_POINTERS *info);
+/* Faults inside this handler (a GPU page handler that faults, and so on) nest on the same thread's
+ * stack: logged at 12 deep, reported as a crash at 24, before the stack runs out with no report at
+ * all. Idea from the SotC port (#141, @Oussama268). */
+static _Thread_local int fault_depth;
 static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
+    int depth=++fault_depth;
+    if (depth==12)
+        fprintf(stderr,"Fault: 12 faults nested in the fault handler (exception 0x%08lx, thread %lu)\n",
+                info->ExceptionRecord->ExceptionCode,GetCurrentThreadId());
+    if (depth>=24) return fatal_exception(info);
+    LONG r=vectored_fault_body(info);
+    --fault_depth;
+    return r;
+}
+static LONG vectored_fault_body(EXCEPTION_POINTERS *info) {
     const EXCEPTION_RECORD *record=info->ExceptionRecord;
     DWORD code=record->ExceptionCode;
     /* Debug read trap (TLG_VKB_GPU_READ_TRAP): an access to memory the graphics card writes, or the single step after it. */
@@ -1671,6 +1776,542 @@ static void install_physics_carry(Segment *segments, uint64_t count) {
     install_physics_exact(segments, count);
 }
 
+/* s06 tail catch / s10 bridge: the slow motion runs capped at 30 FPS, but the unlocked mode's raw
+ * game step (#97 game_step_raw, tlg_patches.py) still replaces SmoothDeltaTime's rounded 1/360 s
+ * step there, and the boy then falls short of Trico's tail (the pure 30 FPS mode and unlocked
+ * without game_step_raw both catch it). While the cap runs (tlg_slowmo_game_step, tlg_lua.cpp)
+ * a stub at the patched site runs the game's own rounding again; otherwise the raw step stays.
+ * Installed only when the game_step_raw bytes are there (unlocked mode). */
+extern volatile unsigned char tlg_slowmo_game_step;
+
+/* The new engine (TLG_VKB=1, as tlggpu reads it): merged old-renderer hooks stay off there. */
+static int vkb_renderer(void) { const char *e = getenv("TLG_VKB"); return e && e[0] == '1'; }
+
+static void install_slowmo_step(Segment *segments, uint64_t count) {
+    static const uint64_t site = 0xd1665a, back = 0xd16668, scale = 0x14f1818; /* 1/360 */
+    /* game_step_raw: vmovss xmm0, [rdi+0x19c]; 6-byte nop */
+    static const unsigned char raw[14] = {0xc5,0xfa,0x10,0x87,0x9c,0x01,0x00,0x00, 0x66,0x0f,0x1f,0x44,0x00,0x00};
+    if (!mapped(segments, count, site, 14) || memcmp(image + site, raw, 14)) return;
+    unsigned char *stub = allocate(page_size), *s = stub;
+    const uintptr_t flag = (uintptr_t)&tlg_slowmo_game_step, to_back = (uintptr_t)image + back,
+                    to_scale = (uintptr_t)image + scale;
+    /* lea rsp,[rsp-128]; push rax; mov rax, &flag; cmp byte [rax], 0; pop rax; lea rsp,[rsp+128] */
+    static const unsigned char a[] = {0x48,0x8d,0x64,0x24,0x80, 0x50, 0x48,0xb8};
+    memcpy(s, a, sizeof a); s += sizeof a; memcpy(s, &flag, 8); s += 8;
+    static const unsigned char b[] = {0x80,0x38,0x00, 0x58, 0x48,0x8d,0xa4,0x24,0x80,0x00,0x00,0x00};
+    memcpy(s, b, sizeof b); s += sizeof b;
+    *s++ = 0x75; *s++ = 8 + 14;                                     /* jne rounded */
+    memcpy(s, raw, 8); s += 8;                                      /* vmovss xmm0, [rdi+0x19c] */
+    *s++ = 0xff; *s++ = 0x25; memset(s, 0, 4); s += 4; memcpy(s, &to_back, 8); s += 8;
+    /* rounded: vroundss xmm0,xmm0,xmm0,9; lea rsp,[rsp-128]; push rax; mov rax, &scale;
+     * vmulss xmm0,xmm0,[rax]; pop rax; lea rsp,[rsp+128]; jmp back */
+    static const unsigned char c[] = {0xc4,0xe3,0x79,0x0a,0xc0,0x09, 0x48,0x8d,0x64,0x24,0x80, 0x50, 0x48,0xb8};
+    memcpy(s, c, sizeof c); s += sizeof c; memcpy(s, &to_scale, 8); s += 8;
+    static const unsigned char d[] = {0xc5,0xfa,0x59,0x00, 0x58, 0x48,0x8d,0xa4,0x24,0x80,0x00,0x00,0x00};
+    memcpy(s, d, sizeof d); s += sizeof d;
+    *s++ = 0xff; *s++ = 0x25; memset(s, 0, 4); s += 4; memcpy(s, &to_back, 8);
+    const int64_t delta = (int64_t)(uintptr_t)stub - (int64_t)(uintptr_t)(image + site + 5);
+    if (delta < INT32_MIN || delta > INT32_MAX) {
+        printf("Slow-motion step: unavailable (outside relative-jump range)\n");
+        return;
+    }
+    protect(stub, page_size, 5);
+    const int32_t relative = (int32_t)delta;
+    image[site] = 0xe9; memcpy(image + site + 1, &relative, 4);
+    memset(image + site + 5, 0x90, 9);
+    printf("Slow-motion step: ready (game's own step while the slow-motion cap runs)\n");
+}
+
+/* Direct mouse camera (issue #136; TLG_MOUSE_DIRECT=0 turns it off, the mouse then moves the right
+ * stick). Through the stick the mouse got the game's stick feel: an ease-in, a speed cap and a spin
+ * that carries on after the stick is let go (the turn speed is kept in cam+0x2530/0x2534 and halved
+ * every frame on the idle path). Here mouse counts become a turn angle that goes straight into the
+ * game's own turn step, so the pitch limits still apply:
+ *   gate    0x6a58b1  input stage: with mouse motion waiting, also run the camera lock checks
+ *                     (0x6a58cf) when the stick is idle;
+ *   idle    0x6a5980  no input or a locked camera: closed, and waiting motion is dropped;
+ *   open    0x6a5fae  the lock checks passed: open;
+ *   route   0x70617e  turn step: take the waiting motion (mouse_cam_take); with some, run the turn
+ *                     code (0x7061fb) also when the stick is idle;
+ *   pitch   0x70625f  add this pass's pitch to the frame's pitch step (xmm3);
+ *   yaw     0x706272  add this pass's yaw to the frame's yaw step (xmm5); the flags of the compare
+ *                     before it are still in use, so the stub leaves them alone;
+ *   spin    0x706943  after the turn speed is stored: zero it when the mouse turned this pass.
+ * Gate and idle both count camera passes; runtime_pad.c drops mouse motion while they stop
+ * (menus, other camera modes), so no turn piles up for later. */
+extern volatile unsigned char tlg_mouse_cam_ready, tlg_mouse_cam_open;
+extern volatile uint64_t tlg_mouse_cam_passes, tlg_mouse_cam_pending;
+static float mouse_cam_step[2]; /* this pass: pitch, yaw (radians) */
+static unsigned char mouse_cam_turned;
+
+static ABI int mouse_cam_take(void) {
+    float f[2] = {0.0f, 0.0f};
+    if (tlg_mouse_cam_open) {
+        const uint64_t v = __atomic_exchange_n(&tlg_mouse_cam_pending, 0, __ATOMIC_ACQ_REL);
+        memcpy(f, &v, sizeof f);
+        for (int i = 0; i < 2; ++i) f[i] = f[i] > 1.0f ? 1.0f : f[i] < -1.0f ? -1.0f : f[i];
+    }
+    mouse_cam_step[0] = f[0]; mouse_cam_step[1] = f[1];
+    mouse_cam_turned = f[0] != 0.0f || f[1] != 0.0f;
+    return mouse_cam_turned;
+}
+
+static unsigned char *put(unsigned char *s, const void *bytes, size_t n) { memcpy(s, bytes, n); return s + n; }
+static unsigned char *put_rax(unsigned char *s, uintptr_t value) { /* movabs rax, value */
+    *s++ = 0x48; *s++ = 0xb8; memcpy(s, &value, 8); return s + 8;
+}
+static unsigned char *put_jump(unsigned char *s, uintptr_t to) { /* jmp [rip]; dq to */
+    *s++ = 0xff; *s++ = 0x25; memset(s, 0, 4); s += 4; memcpy(s, &to, 8); return s + 8;
+}
+
+static void install_mouse_camera(Segment *segments, uint64_t count) {
+    const char *mode = getenv("TLG_MOUSE_DIRECT");
+    if (mode && !strtoul(mode, NULL, 0)) { printf("Mouse camera: right stick (TLG_MOUSE_DIRECT=0)\n"); return; }
+    enum { GATE, IDLE, OPEN, ROUTE, PITCH, YAW, SPIN, SITES };
+    static const struct { uint64_t at; unsigned char n, code[11]; } site[SITES] = {
+        {0x6a58b1, 8, {0xc5,0xfa,0x10,0x80,0x74,0x01,0x00,0x00}},                     /* vmovss xmm0,[rax+0x174] */
+        {0x6a5980, 11, {0x49,0xc7,0x87,0x90,0x24,0x00,0x00,0x00,0x00,0x00,0x00}},    /* mov qword [r15+0x2490],0 */
+        {0x6a5fae, 9, {0xc4,0xc1,0x7a,0x11,0x8f,0x94,0x24,0x00,0x00}},              /* vmovss [r15+0x2494],xmm1 */
+        {0x70617e, 9, {0xc4,0xc1,0x7a,0x10,0x87,0x90,0x24,0x00,0x00}},              /* vmovss xmm0,[r15+0x2490] */
+        {0x70625f, 5, {0xc5,0xfa,0x59,0x5a,0x0c}},                                  /* vmulss xmm3,xmm0,[rdx+0xc] */
+        {0x706272, 9, {0xc4,0xc1,0x72,0x59,0xaf,0x94,0x24,0x00,0x00}},              /* vmulss xmm5,xmm1,[r15+0x2494] */
+        {0x706943, 9, {0xc4,0xc1,0x7a,0x11,0x97,0x34,0x25,0x00,0x00}}};             /* vmovss [r15+0x2534],xmm2 */
+    static const uint64_t lock_checks = 0x6a58cf, turn = 0x7061fb;
+    static const unsigned char turn_code[2] = {0xa8, 0x02}; /* test al, 2 */
+    for (int i = 0; i < SITES; ++i)
+        if (!mapped(segments, count, site[i].at, site[i].n) || memcmp(image + site[i].at, site[i].code, site[i].n)) goto mismatch;
+    if (!mapped(segments, count, turn, 2) || memcmp(image + turn, turn_code, 2) || !mapped(segments, count, lock_checks, 1))
+        goto mismatch;
+
+    static const unsigned char red_in[] = {0x48,0x8d,0x64,0x24,0x80}, red_out[] = {0x48,0x8d,0xa4,0x24,0x80,0x00,0x00,0x00};
+    static const unsigned char count_pass[] = {0x51, 0x48,0x8b,0x08, 0x48,0x8d,0x49,0x01, 0x48,0x89,0x08, 0x59}; /* push rcx; ++[rax] without flags; pop rcx */
+    const uintptr_t pending = (uintptr_t)&tlg_mouse_cam_pending, open = (uintptr_t)&tlg_mouse_cam_open,
+                    passes = (uintptr_t)&tlg_mouse_cam_passes;
+    unsigned char *stub = allocate(page_size), *s = stub, *entry[SITES];
+#define BACK(i) ((uintptr_t)image + site[i].at + site[i].n)
+
+    /* gate: replay; pending != 0 -> lock checks, else back */
+    entry[GATE] = s; s = put(s, site[GATE].code, site[GATE].n);
+    s = put(s, red_in, sizeof red_in); *s++ = 0x50; s = put_rax(s, pending);
+    { static const unsigned char b[] = {0x48,0x83,0x38,0x00, 0x58}; s = put(s, b, sizeof b); } /* cmp qword [rax],0; pop rax */
+    s = put(s, red_out, sizeof red_out);
+    *s++ = 0x75; *s++ = 14;                                                       /* jne lock checks */
+    s = put_jump(s, BACK(GATE)); s = put_jump(s, (uintptr_t)image + lock_checks);
+
+    /* idle: replay; open = 0; pending = 0; ++passes */
+    entry[IDLE] = s; s = put(s, site[IDLE].code, site[IDLE].n);
+    s = put(s, red_in, sizeof red_in); *s++ = 0x50;
+    s = put_rax(s, open); *s++ = 0xc6; *s++ = 0x00; *s++ = 0x00;                  /* mov byte [rax],0 */
+    s = put_rax(s, pending);
+    { static const unsigned char b[] = {0x48,0xc7,0x00,0x00,0x00,0x00,0x00}; s = put(s, b, sizeof b); } /* mov qword [rax],0 */
+    s = put_rax(s, passes); s = put(s, count_pass, sizeof count_pass);
+    *s++ = 0x58; s = put(s, red_out, sizeof red_out); s = put_jump(s, BACK(IDLE));
+
+    /* open: replay; open = 1; ++passes */
+    entry[OPEN] = s; s = put(s, site[OPEN].code, site[OPEN].n);
+    s = put(s, red_in, sizeof red_in); *s++ = 0x50;
+    s = put_rax(s, open); *s++ = 0xc6; *s++ = 0x00; *s++ = 0x01;                  /* mov byte [rax],1 */
+    s = put_rax(s, passes); s = put(s, count_pass, sizeof count_pass);
+    *s++ = 0x58; s = put(s, red_out, sizeof red_out); s = put_jump(s, BACK(OPEN));
+
+    /* route: replay; eax = mouse_cam_take() with everything else kept (rax is not live here: both
+     * ways on set eax from [r15+0x2444] first); turned -> eax = [r15+0x2444], turn code */
+    entry[ROUTE] = s; s = put(s, site[ROUTE].code, site[ROUTE].n);
+    s = put(s, red_in, sizeof red_in);
+    { static const unsigned char b[] = {0x55, 0x48,0x89,0xe5, 0x48,0x83,0xe4,0xf0,       /* push rbp; mov rbp,rsp; and rsp,-16 */
+          0x51,0x52,0x56,0x57,0x41,0x50,0x41,0x51,0x41,0x52,0x41,0x53,                  /* push rcx rdx rsi rdi r8-r11 */
+          0x48,0x8d,0xa4,0x24,0x00,0xff,0xff,0xff};                                    /* lea rsp,[rsp-0x100] */
+      s = put(s, b, sizeof b); }
+    for (int r = 0; r < 16; r++) {                                                /* movups [rsp+r*16], xmmR */
+        if (r >= 8) *s++ = 0x44;
+        *s++ = 0x0f; *s++ = 0x11; *s++ = (unsigned char)(0x84 | ((r & 7) << 3)); *s++ = 0x24;
+        const int32_t off = r * 16; memcpy(s, &off, 4); s += 4;
+    }
+    s = put_rax(s, (uintptr_t)mouse_cam_take); *s++ = 0xff; *s++ = 0xd0;          /* call rax */
+    for (int r = 0; r < 16; r++) {                                                /* movups xmmR, [rsp+r*16] */
+        if (r >= 8) *s++ = 0x44;
+        *s++ = 0x0f; *s++ = 0x10; *s++ = (unsigned char)(0x84 | ((r & 7) << 3)); *s++ = 0x24;
+        const int32_t off = r * 16; memcpy(s, &off, 4); s += 4;
+    }
+    { static const unsigned char b[] = {0x48,0x8d,0xa4,0x24,0x00,0x01,0x00,0x00,        /* lea rsp,[rsp+0x100] */
+          0x41,0x5b,0x41,0x5a,0x41,0x59,0x41,0x58,0x5f,0x5e,0x5a,0x59,                  /* pop r11-r8 rdi rsi rdx rcx */
+          0x48,0x89,0xec, 0x5d};                                                       /* mov rsp,rbp; pop rbp */
+      s = put(s, b, sizeof b); }
+    s = put(s, red_out, sizeof red_out);
+    { static const unsigned char b[] = {0x85,0xc0, 0x74,7 + 14,                         /* test eax,eax; jz back */
+          0x41,0x8b,0x87,0x44,0x24,0x00,0x00};                                         /* mov eax,[r15+0x2444] */
+      s = put(s, b, sizeof b); }
+    s = put_jump(s, (uintptr_t)image + turn); s = put_jump(s, BACK(ROUTE));
+
+    /* pitch / yaw: replay; add this pass's step (vaddss leaves the flags alone) */
+    for (int k = 0; k < 2; ++k) {
+        const int i = k ? YAW : PITCH;
+        entry[i] = s; s = put(s, site[i].code, site[i].n);
+        s = put(s, red_in, sizeof red_in); *s++ = 0x50; s = put_rax(s, (uintptr_t)&mouse_cam_step[k]);
+        *s++ = 0xc5; *s++ = k ? 0xd2 : 0xe2; *s++ = 0x58; *s++ = k ? 0x28 : 0x18;    /* vaddss xmm5/xmm3, same, [rax] */
+        *s++ = 0x58; s = put(s, red_out, sizeof red_out); s = put_jump(s, BACK(i));
+    }
+
+    /* spin: replay; turned -> zero the stored turn speed (pitch, yaw) */
+    entry[SPIN] = s; s = put(s, site[SPIN].code, site[SPIN].n);
+    s = put(s, red_in, sizeof red_in); *s++ = 0x50; s = put_rax(s, (uintptr_t)&mouse_cam_turned);
+    { static const unsigned char b[] = {0x80,0x38,0x00, 0x74,22,                        /* cmp byte [rax],0; je done */
+          0x41,0xc7,0x87,0x30,0x25,0x00,0x00,0x00,0x00,0x00,0x00,                      /* mov dword [r15+0x2530],0 */
+          0x41,0xc7,0x87,0x34,0x25,0x00,0x00,0x00,0x00,0x00,0x00,                      /* mov dword [r15+0x2534],0 */
+          0x58};                                                                       /* done: pop rax */
+      s = put(s, b, sizeof b); }
+    s = put(s, red_out, sizeof red_out); s = put_jump(s, BACK(SPIN));
+#undef BACK
+
+    int32_t relative[SITES];
+    for (int i = 0; i < SITES; ++i) {
+        const int64_t delta = (int64_t)(uintptr_t)entry[i] - (int64_t)(uintptr_t)(image + site[i].at + 5);
+        if (delta < INT32_MIN || delta > INT32_MAX) {
+            printf("Mouse camera: unavailable (outside relative-jump range), right stick\n");
+            return;
+        }
+        relative[i] = (int32_t)delta;
+    }
+    protect(stub, page_size, 5);
+    for (int i = 0; i < SITES; ++i) {
+        image[site[i].at] = 0xe9; memcpy(image + site[i].at + 1, &relative[i], 4);
+        memset(image + site[i].at + 5, 0x90, site[i].n - 5u);
+    }
+    tlg_mouse_cam_ready = 1;
+    printf("Mouse camera: ready (mouse counts turn the camera directly)\n");
+    return;
+mismatch:
+    printf("Mouse camera: unavailable (code signature mismatch), right stick\n");
+}
+
+/* PC Settings door: a "PC Settings" row in the game's own Options list (title screen and pause
+ * menu) that opens the settings overlay. The row is a part of the game's menu manager
+ * (OptionMenu_ITEM_PC2 title, _PC pause, _PC3 pause without Treasure: entries added to
+ * gamemenusetting.lua by tlg_lua.cpp, the unused Exit Game model); its text is drawn by the overlay.
+ * Five hooks in the game's menu code (update 1.03 offsets, each checked; the fifth, "cursor", below):
+ * - list: after the Options update picked its item list ([rbp-8C0h], count [rbp-8C4h]), it gets a
+ *   copy with the PC row before Back, once the manager has made the row's part;
+ * - helper: the list helper's start (its items in rsi): whether a list with the row is on screen;
+ * - choice: the helper's chosen item (eax) before the item's callback: the PC row hides the list
+ *   (as the game's pages do) and opens the overlay instead;
+ * - request: the part request function (manager rdi, part rsi, request r12d): drops the cursor's
+ *   show while the overlay is open over the list, shows the list again after it closes, and drops
+ *   "reqCancel" for the PC row (its part never reports the cancel done: leaving the list would wait
+ *   forever); from that cancel on the list is the game's own until its title shows again.
+ * TLG_PC_DOOR=0 turns it off. */
+extern void tlg_door_open(int title);                  /* tlg_overlay.cpp */
+
+enum { DOOR_LIST, DOOR_HELPER, DOOR_CHOICE, DOOR_REQUEST, DOOR_CURSOR };
+enum { DS_PC_TITLE, DS_PC_PAUSE, DS_PC_PAUSE3, DS_TITLE, DS_TITLE2, DS_CURSOR, DS_CANCEL, DS_COUNT };
+static const uint64_t door_list_site = 0x92756c, door_helper_site = 0x93e621, door_choice_site = 0x93e8ef,
+                      door_choice_done = 0x93e94b, door_send_request = 0x93dc50, door_req_site = 0x93dc61,
+                      door_req_epilogue = 0x93ddbb, door_sym_hash = 0xe45080, door_sym_intern = 0xe45240,
+                      door_req_show = 0x588742c, door_req_hide = 0x588743c, door_req_select = 0x5887440,
+                      door_title_list = 0x5887460, door_pause_list = 0x5887480, door_pause_list_t = 0x58874a0;
+typedef ABI uint64_t (*DoorHash)(const char *);
+typedef ABI uint32_t (*DoorIntern)(const char *, uint64_t, uint64_t, uint64_t);
+typedef ABI void (*DoorSend)(uint64_t, uint64_t, uint64_t);
+
+static uintptr_t door_tail[5];                /* each stub's replay of the moved instruction */
+static uint32_t door_syms[DS_COUNT];
+static int door_syms_ready;
+static uint32_t door_copy[3][16];              /* the lists with the row: title, pause+Treasure, pause */
+static uint32_t door_items[16], door_count;    /* the list shown last */
+static uint32_t door_title_count;               /* entries in door_copy[0] */
+static uint64_t door_title_mgr;                 /* the manager of the title screen's Options list */
+static int door_title, door_extending, door_leaving;
+static uint32_t door_hide_pc;
+static float door_row;                          /* the row's place in 1080p pixels (y of its middle) */
+static uint64_t door_last_pick, door_cursor_seen, door_list_seen;
+static int door_from_list, door_show_pending;   /* atomics: the overlay thread closes */
+static _Thread_local int door_own;              /* our own requests pass unfiltered */
+
+static uint32_t door_global(uint64_t offset) { return *(volatile uint32_t *)(image + offset); }
+static uint32_t door_intern(const char *name) {
+    const uint64_t hash = ((DoorHash)(image + door_sym_hash))(name);
+    return ((DoorIntern)(image + door_sym_intern))(name, hash & 0xffffffffu, strlen(name), 0);
+}
+static void door_symbols(void) {
+    if (door_syms_ready) return;
+    static const char *const names[DS_COUNT] = {"OptionMenu_ITEM_PC2", "OptionMenu_ITEM_PC", "OptionMenu_ITEM_PC3",
+        "OptionMenu_TITLE", "OptionMenu_TITLE2", "OptionMenu_ITEM_CURSOR", "reqCancel"};
+    for (int i = 0; i < DS_COUNT; i++) door_syms[i] = door_intern(names[i]);
+    door_syms_ready = 1;
+}
+static int door_is_pc(uint32_t sym) {
+    return sym && (sym == door_syms[DS_PC_TITLE] || sym == door_syms[DS_PC_PAUSE] || sym == door_syms[DS_PC_PAUSE3]);
+}
+static void door_send(uint64_t mgr, uint32_t part, uint32_t request) {
+    if (!mgr || !part || !request) return;
+    door_own = 1;
+    ((DoorSend)(image + door_send_request))(mgr, part, request);
+    door_own = 0;
+}
+/* The manager's part table: [mgr+148h], [mgr+150h] entries of 48 bytes, the part at +8, its key at +28h. */
+static int door_has_part(uint64_t mgr, uint32_t key) {
+    if (!mgr || !key) return 0;
+    const uint64_t parts = *(uint64_t *)(uintptr_t)(mgr + 0x148);
+    const uint32_t n = *(uint32_t *)(uintptr_t)(mgr + 0x150);
+    for (uint32_t i = 0; i < n && n < 4096; i++) {
+        const uint64_t part = *(uint64_t *)(uintptr_t)(parts + i * 48ull + 8);
+        if (part && *(uint32_t *)(uintptr_t)(part + 0x28) == key) return 1;
+    }
+    return 0;
+}
+
+static ABI uintptr_t door_list(uint64_t list_var, uint64_t count_var, uint64_t mgr) {
+    const uint64_t list = *(uint64_t *)(uintptr_t)list_var;
+    const uint32_t count = *(uint32_t *)(uintptr_t)count_var;
+    const uint64_t base = (uint64_t)(uintptr_t)image;
+    const int which = list == base + door_title_list ? 0 : list == base + door_pause_list_t ? 1
+                    : list == base + door_pause_list ? 2 : -1;
+    if (which < 0 || count < 2 || count > 15) return door_tail[DOOR_LIST];
+    door_symbols();
+    const uint64_t now = host_ticks_ms();
+    if (now - door_last_pick > 500) door_leaving = 0;   /* the Options update started again */
+    door_last_pick = now;
+    if (door_leaving) {
+        const uint32_t hide = door_hide_pc;
+        door_hide_pc = 0;
+        if (hide) door_send(mgr, hide, door_global(door_req_hide));
+        return door_tail[DOOR_LIST];
+    }
+    /* Pause rows: Treasure's 638 (no Treasure) or the free one at 685 above Back; title: half way
+     * between Copyright (613) and Back (707). */
+    static const int pc_sym[3] = {DS_PC_TITLE, DS_PC_PAUSE, DS_PC_PAUSE3};
+    static const float row[3] = {660.0f, 685.0f, 638.0f};
+    const uint32_t pc = door_syms[pc_sym[which]];
+    if (!door_has_part(mgr, pc)) {          /* the manager makes the Options parts a frame later */
+        door_extending = 0;
+        return door_tail[DOOR_LIST];
+    }
+    const uint32_t *items = (const uint32_t *)(uintptr_t)list;
+    uint32_t *copy = door_copy[which];
+    memcpy(copy, items, (count - 1) * 4ull);
+    copy[count - 1] = pc;
+    copy[count] = items[count - 1];
+    memcpy(door_items, copy, (count + 1) * 4ull);
+    door_count = count + 1;
+    door_title = which == 0;
+    if (door_title) { door_title_count = count + 1; door_title_mgr = mgr; }
+    door_row = row[which];
+    *(uint64_t *)(uintptr_t)list_var = (uint64_t)(uintptr_t)copy;
+    *(uint32_t *)(uintptr_t)count_var = count + 1;
+    if (!door_extending) {
+        door_extending = 1;
+        door_send(mgr, pc, door_global(door_req_show));
+        door_send(mgr, pc, door_global(door_req_select));
+    }
+    return door_tail[DOOR_LIST];
+}
+
+static ABI uintptr_t door_helper(uint64_t ctx, uint64_t items, uint32_t count, uint64_t cursor) {
+    (void)ctx; (void)count; (void)cursor;
+    for (int i = 0; i < 3; i++)
+        if (items == (uint64_t)(uintptr_t)door_copy[i]) door_list_seen = host_ticks_ms();
+    return door_tail[DOOR_HELPER];
+}
+
+static ABI uintptr_t door_choice(uint64_t ctx, uint32_t sym, uint64_t rbp, uint64_t cursor) {
+    if (!door_syms_ready || !door_is_pc(sym)) return door_tail[DOOR_CHOICE];
+    *(uint64_t *)(uintptr_t)(rbp - 0x58) = cursor;     /* what the skipped code stores for the rest */
+    const uint64_t mgr = *(uint64_t *)(uintptr_t)*(uint64_t *)(uintptr_t)(ctx + 0x18);
+    const uint32_t hide = door_global(door_req_hide);
+    door_send(mgr, door_syms[door_title ? DS_TITLE2 : DS_TITLE], hide);
+    for (uint32_t i = 0; i < door_count; i++) door_send(mgr, door_items[i], hide);
+    door_send(mgr, door_syms[DS_CURSOR], hide);
+    __atomic_store_n(&door_show_pending, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&door_from_list, 1, __ATOMIC_RELEASE);
+    printf("PC Settings: chosen in the %s Options list\n", door_title ? "title screen's" : "pause menu's");
+    tlg_door_open(door_title);
+    return (uintptr_t)image + door_choice_done;
+}
+
+static ABI uintptr_t door_request(uint64_t mgr, uint32_t part, uint32_t request) {
+    if (door_own || !door_syms_ready) return door_tail[DOOR_REQUEST];
+    const uint32_t show = door_global(door_req_show);
+    const int cancel = request == door_syms[DS_CANCEL];
+    if (cancel && door_extending && !door_leaving)
+        for (uint32_t i = 0; i < door_count; i++)
+            if (door_items[i] == part) {           /* the list is being left: the game's own again */
+                door_leaving = 1;
+                door_extending = 0;
+                for (uint32_t k = 0; k < door_count; k++)
+                    if (door_is_pc(door_items[k])) door_hide_pc = door_items[k];
+                break;
+            }
+    if (request == show && (part == door_syms[DS_TITLE] || part == door_syms[DS_TITLE2])) door_leaving = 0;
+    if (cancel && door_is_pc(part)) return (uintptr_t)image + door_req_epilogue;
+    if (__atomic_exchange_n(&door_show_pending, 0, __ATOMIC_ACQ_REL)) {
+        door_send(mgr, door_syms[door_title ? DS_TITLE2 : DS_TITLE], show);
+        const uint32_t select = door_global(door_req_select);
+        for (uint32_t i = 0; i < door_count; i++) door_send(mgr, door_items[i], select);
+        return door_tail[DOOR_REQUEST];
+    }
+    if (part == door_syms[DS_CURSOR] && request == show) {
+        if (__atomic_load_n(&door_from_list, __ATOMIC_ACQUIRE)) return (uintptr_t)image + door_req_epilogue;
+        door_cursor_seen = host_ticks_ms();
+    }
+    return door_tail[DOOR_REQUEST];
+}
+
+/* cursor: the end of the game's place function for a list row's cursor (0x922f40: out rdi, the row's
+ * part-table entry rsi; the list helper then moves the cursor left by the row picture's width). The
+ * title row is a centred picture, so its cursor would sit mid-screen: it gets the left edge of the
+ * row above (Copyright) and the height half way between that row and the one below (Back). */
+static const uint64_t door_place = 0x922f40, door_place_end = 0x9230f9, door_box = 0xd1d340,
+                      door_box_arg = 0x59ae2d8, door_width_k = 0x14efb48, door_width_c = 0x14efb44;
+typedef ABI void (*DoorPlace)(float *, uint64_t);
+typedef ABI uint64_t (*DoorBox)(uint64_t, uint64_t, uint64_t);
+static uint64_t door_entry(uint64_t mgr, uint32_t key) {
+    const uint64_t parts = *(uint64_t *)(uintptr_t)(mgr + 0x148);
+    const uint32_t n = *(uint32_t *)(uintptr_t)(mgr + 0x150);
+    for (uint32_t i = 0; i < n && n < 4096; i++) {
+        const uint64_t part = *(uint64_t *)(uintptr_t)(parts + i * 48ull + 8);
+        if (part && *(uint32_t *)(uintptr_t)(part + 0x28) == key) return parts + i * 48ull;
+    }
+    return 0;
+}
+/* What the list helper takes off a row's x for the cursor (its picture's width, scaled). */
+static float door_cursor_shift(uint64_t entry) {
+    const float c = *(const float *)(image + door_width_c);
+    const uint64_t model = *(uint64_t *)(uintptr_t)(entry + 0x20);
+    if (!model) return c;
+    const uint64_t box = ((DoorBox)(image + door_box))(model, *(uint64_t *)(image + door_box_arg), 0);
+    if (!box) return c;
+    return (*(float *)(uintptr_t)(box + 0x160) - *(float *)(uintptr_t)(box + 0x150)) *
+           *(const float *)(image + door_width_k) + c;
+}
+static ABI uintptr_t door_cursor(float *out, uint64_t entry) {
+    if (!door_syms_ready || !entry || !door_title_mgr) return door_tail[DOOR_CURSOR];
+    const uint64_t part = *(uint64_t *)(uintptr_t)(entry + 8);
+    if (!part || *(uint32_t *)(uintptr_t)(part + 0x28) != door_syms[DS_PC_TITLE]) return door_tail[DOOR_CURSOR];
+    uint32_t i = 1;
+    while (i + 1 < door_title_count && door_copy[0][i] != door_syms[DS_PC_TITLE]) i++;
+    if (i + 1 >= door_title_count) return door_tail[DOOR_CURSOR];
+    const uint64_t above = door_entry(door_title_mgr, door_copy[0][i - 1]);
+    const uint64_t below = door_entry(door_title_mgr, door_copy[0][i + 1]);
+    if (!above || !below) return door_tail[DOOR_CURSOR];
+    float a[2] = {0, 0}, b[2] = {0, 0};
+    ((DoorPlace)(image + door_place))(a, above);      /* other rows: this hook passes them through */
+    ((DoorPlace)(image + door_place))(b, below);
+    out[0] = a[0] - door_cursor_shift(above) + door_cursor_shift(entry);
+    out[1] = (a[1] + b[1]) * 0.5f;
+    return door_tail[DOOR_CURSOR];
+}
+
+/* The overlay opened from the row closed: the list comes back at the next request. */
+void tlg_door_closed(void) {
+    if (__atomic_exchange_n(&door_from_list, 0, __ATOMIC_ACQ_REL)) __atomic_store_n(&door_show_pending, 1, __ATOMIC_RELEASE);
+}
+/* The pause menu ended (the door un-pauses the game): its list is gone, nothing to show again. */
+void tlg_door_menu_gone(void) {
+    __atomic_store_n(&door_from_list, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&door_show_pending, 0, __ATOMIC_RELEASE);
+    door_extending = 0;
+}
+/* The row's text place while its list is on screen: 1080p pixels (left edge, middle). */
+int tlg_door_label(float *x, float *y, int *title) {
+    const uint64_t now = host_ticks_ms();
+    if (!door_extending || __atomic_load_n(&door_from_list, __ATOMIC_ACQUIRE) || now - door_cursor_seen > 150 ||
+        now - door_list_seen > 150)
+        return 0;
+    *x = 199.0f; *y = door_row; /* the other rows' text starts at 199 (measured at 3840x1600) */ *title = door_title;
+    return 1;
+}
+
+/* A stub at `site` (`length` bytes, moved to the stub's tail as `replay`): saves the caller-saved
+ * registers, flags and xmm0-15, runs `setup` then calls fn (System V); fn returns where to go on,
+ * door_tail[slot] for the moved instruction and the code after the site. */
+static int door_stub(uint64_t site, unsigned length, const unsigned char *setup, size_t nsetup, void *fn,
+                     const unsigned char *replay, size_t nreplay, int slot) {
+    unsigned char *stub = allocate(page_size), *s = stub;
+    static const unsigned char pre[] = {0x48,0x8d,0x64,0x24,0x80, 0x50,0x51,0x52,0x56,0x57,0x41,0x50,0x41,0x51,
+        0x41,0x52,0x41,0x53, 0x9c, 0x48,0x81,0xec,0x00,0x01,0x00,0x00};
+    memcpy(s, pre, sizeof pre); s += sizeof pre;
+    for (int r = 0; r < 16; r++) {                            /* movups [rsp+r*16], xmmR */
+        *s++ = 0x0f; if (r >= 8) { s[-1] = 0x44; *s++ = 0x0f; }
+        *s++ = 0x11; *s++ = (unsigned char)(0x84 | ((r & 7) << 3)); *s++ = 0x24;
+        const int32_t off = r * 16; memcpy(s, &off, 4); s += 4;
+    }
+    memcpy(s, setup, nsetup); s += nsetup;
+    *s++ = 0x48; *s++ = 0xb8; const uintptr_t to = (uintptr_t)fn; memcpy(s, &to, 8); s += 8;
+    *s++ = 0xff; *s++ = 0xd0;                                 /* call rax */
+    static const unsigned char keep[] = {0x48,0x89,0x84,0x24,0x50,0x01,0x00,0x00}; /* mov [rsp+150h], rax */
+    memcpy(s, keep, sizeof keep); s += sizeof keep;
+    for (int r = 0; r < 16; r++) {                            /* movups xmmR, [rsp+r*16] */
+        *s++ = 0x0f; if (r >= 8) { s[-1] = 0x44; *s++ = 0x0f; }
+        *s++ = 0x10; *s++ = (unsigned char)(0x84 | ((r & 7) << 3)); *s++ = 0x24;
+        const int32_t off = r * 16; memcpy(s, &off, 4); s += 4;
+    }
+    /* add rsp, 100h; popfq; pop r11-r8 rdi rsi rdx rcx rax; lea rsp, [rsp+128]; jmp [rsp-128] */
+    static const unsigned char post[] = {0x48,0x81,0xc4,0x00,0x01,0x00,0x00, 0x9d,
+        0x41,0x5b,0x41,0x5a,0x41,0x59,0x41,0x58,0x5f,0x5e,0x5a,0x59,0x58,
+        0x48,0x8d,0xa4,0x24,0x80,0x00,0x00,0x00, 0xff,0x64,0x24,0x80};
+    memcpy(s, post, sizeof post); s += sizeof post;
+    door_tail[slot] = (uintptr_t)s;
+    memcpy(s, replay, nreplay); s += nreplay;
+    *s++ = 0xff; *s++ = 0x25; memset(s, 0, 4); s += 4;
+    const uintptr_t back = (uintptr_t)image + site + length; memcpy(s, &back, 8);
+    const int64_t delta = (int64_t)(uintptr_t)stub - (int64_t)(uintptr_t)(image + site + 5);
+    if (delta < INT32_MIN || delta > INT32_MAX) return 0;
+    protect(stub, page_size, 5);
+    const int32_t relative = (int32_t)delta;
+    image[site] = 0xe9; memcpy(image + site + 1, &relative, 4);
+    memset(image + site + 5, 0x90, length - 5);
+    return 1;
+}
+
+static void install_pc_door(Segment *segments, uint64_t count) {
+    const char *mode = getenv("TLG_PC_DOOR");
+    if (mode && !strtoul(mode, NULL, 0)) return;
+    static const unsigned char list_b[7] = {0x4c,0x89,0xb5,0xa0,0xef,0xff,0xff},    /* mov [rbp-1060h], r14 */
+        helper_b[7] = {0x4c,0x8b,0x3d,0x70,0x20,0xdc,0x00},                         /* mov r15, [rip+..] */
+        choice_b[7] = {0x48,0x8d,0x1d,0x3a,0x79,0xdd,0x00},                         /* lea rbx, [rip+..] */
+        req_b[6] = {0x8b,0x97,0x50,0x01,0x00,0x00},                                 /* mov edx, [rdi+150h] */
+        epilogue_b[15] = {0x48,0x83,0xc4,0x08,0x5b,0x41,0x5c,0x41,0x5d,0x41,0x5e,0x41,0x5f,0x5d,0xc3},
+        hash_b[8] = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x49}, intern_b[8] = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56},
+        place_b[11] = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x10},
+        place_end_b[7] = {0x48,0x83,0xc4,0x10,0x5b,0x41,0x5e},                       /* add rsp, 10h; pop rbx; pop r14 */
+        box_b[1] = {0x55};
+    const struct { uint64_t at; const unsigned char *bytes; unsigned n; } checks[] = {
+        {door_list_site, list_b, 7}, {door_helper_site, helper_b, 7}, {door_choice_site, choice_b, 7},
+        {door_req_site, req_b, 6}, {door_req_epilogue, epilogue_b, 15}, {door_sym_hash, hash_b, 8},
+        {door_sym_intern, intern_b, 8}, {door_req_hide, NULL, 16}, {door_pause_list_t, NULL, 24},
+        {door_place, place_b, 11}, {door_place_end, place_end_b, 7}, {door_box, box_b, 1},
+        {door_box_arg, NULL, 8}, {door_width_c, NULL, 8}};
+    for (size_t i = 0; i < sizeof checks / sizeof *checks; i++)
+        if (!mapped(segments, count, checks[i].at, checks[i].n) ||
+            (checks[i].bytes && memcmp(image + checks[i].at, checks[i].bytes, checks[i].n))) {
+            printf("PC Settings: no row in the Options menu (code signature mismatch at 0x%" PRIx64 ")\n", checks[i].at);
+            return;
+        }
+    /* The moved rip-relative instructions become absolute: mov r15, imm64; mov r15, [r15] and mov rbx, imm64. */
+    int32_t disp;
+    memcpy(&disp, image + door_helper_site + 3, 4);
+    const uintptr_t guard = (uintptr_t)image + door_helper_site + 7 + disp;
+    unsigned char helper_r[13] = {0x49,0xbf}; memcpy(helper_r + 2, &guard, 8);
+    helper_r[10] = 0x4d; helper_r[11] = 0x8b; helper_r[12] = 0x3f;
+    memcpy(&disp, image + door_choice_site + 3, 4);
+    const uintptr_t table = (uintptr_t)image + door_choice_site + 7 + disp;
+    unsigned char choice_r[10] = {0x48,0xbb}; memcpy(choice_r + 2, &table, 8);
+    static const unsigned char list_setup[] = {0x48,0x8d,0xbd,0x40,0xf7,0xff,0xff,   /* lea rdi, [rbp-8C0h] */
+        0x48,0x8d,0xb5,0x3c,0xf7,0xff,0xff, 0x4c,0x89,0xe2};                        /* lea rsi, [rbp-8C4h]; mov rdx, r12 */
+    static const unsigned char choice_setup[] = {0x4c,0x89,0xe7, 0x89,0xc6, 0x48,0x89,0xea}; /* rdi r12, esi eax, rdx rbp */
+    static const unsigned char req_setup[] = {0x44,0x89,0xe2};                       /* mov edx, r12d */
+    static const unsigned char place_setup[] = {0x4c,0x89,0xf7, 0x48,0x89,0xde};     /* mov rdi, r14; mov rsi, rbx */
+    if (!door_stub(door_list_site, 7, list_setup, sizeof list_setup, (void *)door_list, list_b, 7, DOOR_LIST) ||
+        !door_stub(door_helper_site, 7, NULL, 0, (void *)door_helper, helper_r, sizeof helper_r, DOOR_HELPER) ||
+        !door_stub(door_choice_site, 7, choice_setup, sizeof choice_setup, (void *)door_choice, choice_r,
+                   sizeof choice_r, DOOR_CHOICE) ||
+        !door_stub(door_req_site, 6, req_setup, sizeof req_setup, (void *)door_request, req_b, 6, DOOR_REQUEST) ||
+        !door_stub(door_place_end, 7, place_setup, sizeof place_setup, (void *)door_cursor, place_end_b, 7, DOOR_CURSOR)) {
+        printf("PC Settings: no row in the Options menu (outside relative-jump range)\n");
+        return;
+    }
+    printf("PC Settings: row in the game's Options menu ready\n");
+}
+
 /* TLGPATCH (tlg_patches.py): the patches' image base, then byte writes at image offsets, applied
  * after relocation. A write may replace a whole base-relative pointer slot (60/90 FPS++ swap
  * function pointers): the patch holds the address at the patches' base, rebased here. */
@@ -1806,7 +2447,7 @@ static void log_system_specs(void) {
                 char *v = line + 12;
                 if (*v == '"') ++v;
                 v[strcspn(v, "\"\n")] = 0;
-                snprintf(os, sizeof os, "%s", v);
+                snprintf(os, sizeof os, "%.95s", v); /* os[96]: gcc -Werror=format-truncation */
                 break;
             }
         }
@@ -1930,9 +2571,11 @@ int main(int argc, char **argv) {
     tlggpu_register_kernel();
 #ifdef _WIN32
     SYSTEM_INFO system_info; GetSystemInfo(&system_info); page_size = system_info.dwPageSize;
+    minidump_setup();
     AddVectoredExceptionHandler(1, vectored_fault);
     SetUnhandledExceptionFilter(unhandled_fault);
     signal(SIGABRT, fatal_abort);
+    test_crash_setup();
     if (getenv("TLG_STRICT_HANDLES")) {
         PROCESS_MITIGATION_STRICT_HANDLE_CHECK_POLICY strict={0};
         strict.RaiseExceptionOnInvalidHandleReference=1;
@@ -2182,6 +2825,10 @@ int main(int argc, char **argv) {
     if (gpu_enabled) { void (*m)(uint64_t *,int)=NULL; volatile uint64_t *spin=NULL; runtime_sema_test_hooks(&m,&spin); tlggpu_set_sema_test(m,spin); } /* K4 test only */
     if (gpu_enabled) tlggpu_install_hooks((uintptr_t)image, size); /* VKB: the engine-to-Vulkan backend's hooks (TLG_VKB=1 only) */
     runtime_pad_set_image((uintptr_t)image, size); /* VKB: TLG_AUTO_START */
+    /* tabnul's public repo (old renderer): not under the new engine (TLG_VKB=1), which keeps its own fixes */
+    if (gpu_enabled && !vkb_renderer()) install_pc_door(segments, ns);
+    if (gpu_enabled && !vkb_renderer()) install_slowmo_step(segments, ns);
+    if (gpu_enabled) install_mouse_camera(segments, ns); /* game input, both renderers: the stick route lost its smoothing in this merge */
 #ifdef _WIN32
     printf("Guest TCB loads redirected to the TEB TLS slot: %" PRIu64 "\n", patch_tcb_loads(segments, ns));
 #endif

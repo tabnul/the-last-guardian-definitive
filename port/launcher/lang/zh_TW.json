@@ -145,8 +145,7 @@
     "launcher.fps_30": "30 FPS（同 PS4）",
     "launcher.deck_preset": "Steam Deck（實驗性）",
     "launcher.fps_60": "60 FPS",
-    "launcher.fps_unlocked": "不鎖幀（不適合遊玩）",
-    "launcher.fps_unlocked_warning": "警告：不鎖幀會導致某些場景出錯。僅用於測試和效能測試。",
+    "launcher.fps_unlocked": "不鎖幀",
     "launcher.fps_hint": "60/不鎖幀會在記憶體中修補 eboot 1.03。在同一位置，不鎖幀的基礎幀率比 60 低約 10 FPS；除非你的電腦能穩定遠超 60，否則請選擇 60",
     "launcher.skip_logos": "跳過開機標誌",
     "launcher.horns_built": "角的模型已在這臺電腦上生成。",
@@ -230,6 +229,8 @@
     "launcher.aa_no_xess": "此處無法使用 XeSS（僅限 Windows，需要 libxess.dll）：將以 FSR 3.1 執行",
     "launcher.sharpening": "銳化",
     "launcher.sharpening_hint": "銳化畫面。使用 DLSS、FSR 或 TAA 時為它們自帶的銳化（僅場景）；使用內建時為作用於最終畫面的 AMD CAS。100% 以內為超解析度自帶的銳化；超過 100% 後每多 100% 增加一次銳化（CAS 止於 100%）。預設 175%。",
+    "launcher.sharpening_enable": "開啟銳化",
+    "launcher.sharpening_disable": "關閉銳化",
     "launcher.color_adjust": "色彩調整",
     "launcher.color_brightness": "亮度（0 = 不變）",
     "launcher.color_contrast": "對比度（1 = 不變）",
@@ -413,6 +414,7 @@
     "launcher.audio_native": "音訊：原生（已找到主機模組）。",
     "launcher.audio_builtin": "音訊：內建混音器。可能出現聲音問題（回音、聲音缺失）。解決方法：將 libSceNgs2.sprx 放入主機系統模組資料夾（設定）。",
     "launcher.missing": "缺失",
+    "launcher.game_file_wrong": "某個遊戲檔案的版本與遊戲所需的不同（{detail}）。請從你自己的基礎遊戲傾印中將 sce_module/libc.prx 複製回遊戲資料夾，然後重新啟動。",
     "launcher.not_built": "移植版尚未構建（請執行 build.sh）",
     "launcher.preparing": "正在準備遊戲…",
     "launcher.running": "遊戲中 — 日誌：",
@@ -452,9 +454,10 @@
     "pad.rumble": "震動",
     "pad.gyro": "體感",
     "pad.icons": "遊戲內按鍵圖示",
-    "pad.icons_auto": "自動（跟隨最後使用的控制器）",
+    "pad.icons_auto": "自動（跟隨最後使用的裝置：控制器，或鍵盤和滑鼠）",
     "pad.icons_ps": "PlayStation",
     "pad.icons_xbox": "Xbox",
+    "pad.icons_kbm": "鍵盤和滑鼠",
     "pad.credit": "圖示：RPCS3 DualShock 3，作者 HerrHulaHoop（GPL-2.0），為本移植版改為 DualShock 4。",
     "preset.ps_export": "匯出配置…",
     "preset.ps_import": "匯入配置…",
@@ -911,6 +914,19 @@
     "menu:shader_prebuild": {
       "name": "預先建置著色器",
       "what": "啟動時在背景建置移植版附帶的著色器清單中的著色器，讓第一次看到的地方更少卡頓。更新後或清除著色器快取後的首次啟動會更久：關卡載入會等待建置完成。清單只包含建置配方，不含遊戲程式碼。下次啟動時生效。預設開啟。"
+    },
+    "menu:mod_mischief": {
+      "name": "復原獎盃",
+      "what": "開發者在發售前刪掉的一個獎盃，規則也是他們定的：在 Trico 睡覺或躺下時，把三樣東西放到牠身上，並讓它們留在那裡。它顯示在獎盃頁的獨立區域，不計入 24 個獎盃。"
+    },
+    "menu:trust_meter": {
+      "name": "信任度表",
+      "what": "在畫面左下角顯示 Trico 對少年的信任程度：一直顯示，或只在遊戲的暫停選單開啟時顯示。這個數值由遊戲自己保存，並隨章節逐步提高（1 到 16）：牠越信任少年，Trico 不安時少年就能靠得越近。",
+      "choices": {
+        "0": "關閉",
+        "1": "一直顯示",
+        "2": "僅在暫停選單中"
+      }
     }
   },
   "menu": {
@@ -1107,12 +1123,6 @@
     "How far the camera turns for the same mouse movement.": "相同滑鼠移動下鏡頭轉動的幅度。",
     "Invert Y axis": "反轉 Y 軸",
     "Moving the mouse forward looks down.": "向前移動滑鼠時視角向下。",
-    "Smoothing": "平滑",
-    "Evens out the camera motion; higher values feel softer and a little slower.": "讓鏡頭運動更平穩；值越高手感越柔和，也稍慢一些。",
-    "Acceleration": "加速",
-    "Fast movements turn more than slow ones. 0 is linear.": "快速移動比慢速移動轉得更多。0 為線性。",
-    "Anti-dead zone": "反死區",
-    "Small mouse movements skip the game's stick dead zone. Raise it if slow movements do nothing.": "細微的滑鼠移動可跳過遊戲的搖桿死區。如果緩慢移動沒有反應，請調高此值。",
     "Keyboard and mouse layout": "鍵盤和滑鼠佈局",
     "Move / camera": "移動 / 鏡頭",
     "WASD / mouse or arrow keys": "WASD / 滑鼠或方向鍵",
@@ -1218,7 +1228,8 @@
     "Controller": "控制器",
     "Automatic": "自動",
     "Button icons": "按鍵圖示",
-    "The controller drawn in the game's button hints. Automatic follows the controller used last.": "遊戲按鍵提示中繪製的控制器。自動會跟隨最後使用的控制器。",
+    "The buttons drawn in the game's hints. Automatic follows what was used last: a controller, or the keyboard and mouse.": "遊戲提示中繪製的按鍵。自動會跟隨最後使用的裝置：控制器，或鍵盤和滑鼠。",
+    "Keyboard and mouse": "鍵盤和滑鼠",
     "Quit game (hold 2 seconds)": "退出遊戲（按住 2 秒）",
     "In-game menu": "遊戲內選單",
     "QA menu": "QA 選單",
@@ -1333,6 +1344,22 @@
     "Realistic tree shade": "真實樹蔭",
     "Build shaders ahead": "預先建置著色器",
     "At start, builds the shaders of the shader list that comes with the port in the background, so places you see for the first time stutter less. The first start after an update or after clearing the shader cache takes longer: loading a stage waits until the build is done. The list holds only build recipes, no game code. Applies at the next start. On by default.": "啟動時在背景建置移植版附帶的著色器清單中的著色器，讓第一次看到的地方更少卡頓。更新後或清除著色器快取後的首次啟動會更久：關卡載入會等待建置完成。清單只包含建置配方，不含遊戲程式碼。下次啟動時生效。預設開啟。",
-    "Building shaders %u%%": "正在建置著色器 %u%%"
+    "Building shaders %u%%": "正在建置著色器 %u%%",
+    "Restored trophy": "復原獎盃",
+    "A trophy the developers cut before release, with their own rule: put three things on Trico while he sleeps or lies down, and let them stay there. It shows in its own section of the Trophies tab and does not count toward the 24.": "開發者在發售前刪掉的一個獎盃，規則也是他們定的：在 Trico 睡覺或躺下時，把三樣東西放到牠身上，並讓它們留在那裡。它顯示在獎盃頁的獨立區域，不計入 24 個獎盃。",
+    "Trust meter": "信任度表",
+    "Mischief": "惡作劇",
+    "Put three things on Trico while he sleeps, and let them stay there.": "在 Trico 睡覺時把三樣東西放到牠身上，並讓它們留在那裡。",
+    "Restored (cut from the game)": "復原（從遊戲中刪掉的內容）",
+    "Trust": "信任",
+    "Shows how much Trico trusts the boy, bottom left: always, or only while the game's pause menu is open. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset.": "在畫面左下角顯示 Trico 對少年的信任程度：一直顯示，或只在遊戲的暫停選單開啟時顯示。這個數值由遊戲自己保存，並隨章節逐步提高（1 到 16）：牠越信任少年，Trico 不安時少年就能靠得越近。",
+    "Always": "一直顯示",
+    "Only in the pause menu": "僅在暫停選單中",
+    "PC Settings": "PC 設定",
+    "Choose": "選擇",
+    "Change": "變更",
+    "Tab": "分頁",
+    "Move bar in the game (F12)": "遊戲內動作列 (F12)",
+    "Shows Trico's moves as a bar at the bottom of the screen while you play, after this menu is closed. Click a move to ask Trico for it.": "關閉此選單後，在遊玩時於畫面底部以動作列顯示 Trico 的動作。點擊一個動作即可請 Trico 去做。"
   }
 }

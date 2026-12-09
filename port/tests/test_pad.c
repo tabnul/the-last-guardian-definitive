@@ -10,8 +10,13 @@ static int capture;
 void tlggpu_pad_game_buttons(uint32_t buttons) { (void)buttons; }
 void tlggpu_pad_kind(int xbox) { (void)xbox; }
 int tlggpu_overlay_captures_input(void) { return capture; }
+/* Button icons (issue #136): the device used last and the key/pad maps for the hints. */
+void tlggpu_input_device(int kbm) { (void)kbm; }
+void tlggpu_button_maps(const char *keys, const char *pad) { (void)keys; (void)pad; }
 /* The GPU library (not linked here): on-screen notices. */
 void tlggpu_overlay_notice(const char *text, float seconds) { (void)text; (void)seconds; }
+/* Photo mode (GPU library) never takes the sticks here. */
+int tlggpu_photo_takes_pad(uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry) { (void)lx; (void)ly; (void)rx; (void)ry; return 0; }
 /* The window's mouse (gpu/shim/window.cpp), driven by the test. */
 static TlgGpuMouse test_mouse;
 void tlggpu_mouse_take(TlgGpuMouse *m) {
@@ -19,7 +24,7 @@ void tlggpu_mouse_take(TlgGpuMouse *m) {
     test_mouse.dx=test_mouse.dy=0; test_mouse.pressed=0;
     test_mouse.wheel_up=test_mouse.wheel_down=test_mouse.wheel_left=test_mouse.wheel_right=0;
 }
-static TlgGpuInputSettings test_input={1,0,1.0f,0.0f,0.0f,0.1f,""};
+static TlgGpuInputSettings test_input={1,0,1.0f,""};
 void tlggpu_input_settings(TlgGpuInputSettings *s) { *s=test_input; }
 uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *name) {
     (void)table; (void)count; (void)name;
@@ -202,7 +207,31 @@ int main(void) {
     gamepad=NULL;
     assert(SDL_DetachVirtualJoystick(id));
 
-    /* Mouse: motion turns the right stick and stops with the mouse; buttons and wheel notches
+    /* Mouse, camera hooks in: motion becomes a turn for the camera (right: yaw down, forward:
+     * pitch up), the stick stays centred; with no camera pass for 300 ms motion is dropped. */
+    test_mouse.captured=1;
+    tlg_mouse_cam_ready=1;
+    data=read_pad();
+    ++tlg_mouse_cam_passes;
+    test_mouse.dx=100; test_mouse.dy=-50;
+    data=read_pad();
+    assert(data.right_x==128 && data.right_y==128);
+    {
+        float f[2];
+        uint64_t v=__atomic_exchange_n(&tlg_mouse_cam_pending,0,__ATOMIC_ACQ_REL);
+        memcpy(f,&v,sizeof f);
+        const float k=MOUSE_CAMERA_DEG_PER_COUNT*3.14159265f/180.0f;
+        assert(fabsf(f[1]+100*k)<1e-5f && fabsf(f[0]-50*k)<1e-5f);
+    }
+    usleep(320000);
+    test_mouse.dx=100;
+    data=read_pad();
+    assert(tlg_mouse_cam_pending==0);
+    tlg_mouse_cam_ready=0;
+    test_mouse.captured=0;
+    data=read_pad();
+
+    /* Mouse, no camera hooks: motion turns the right stick and stops with the mouse; buttons and wheel notches
      * press their default PS4 buttons (left Triangle, right R1, middle Square). */
     test_mouse.captured=1;
     data=read_pad(); /* first sample: the time base */
@@ -211,12 +240,12 @@ int main(void) {
     data=read_pad();
     assert(data.right_x>=250 && data.right_y==128);
     usleep(20000);
-    data=read_pad(); /* still: back to the centre at once without smoothing */
+    data=read_pad(); /* still: back to the centre at once */
     usleep(20000);
     data=read_pad();
     assert(data.right_x==128 && data.right_y==128);
     usleep(20000);
-    test_mouse.dy=-12; /* up, slower: a partial deflection past the anti-dead zone */
+    test_mouse.dy=-12; /* up, slower: a partial deflection past the game's dead zone */
     data=read_pad();
     assert(data.right_y<128-13 && data.right_y>20 && data.right_x==128);
     test_input.invert_y=1;

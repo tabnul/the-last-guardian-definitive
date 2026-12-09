@@ -7,6 +7,7 @@
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-2f6f4f?style=for-the-badge" alt="Windows and Linux">
   <a href="port/LICENSE"><img src="https://img.shields.io/badge/license-GPL--2.0-555?style=for-the-badge" alt="GPL-2.0"></a>
   <a href="https://playported.com/ports/1466-the-last-guardian/"><img src="https://playported.com/badge.svg" alt="Listed on PlayPorted"></a>
+  <a href="https://recomplauncher.com/game/the-last-guardian-definitive"><img src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" alt="Get it on RecompLauncher" height="28"></a>
 </p>
 
 <p align="center"><i>A fan project, by fans, for fans.</i></p>
@@ -21,6 +22,9 @@ see [Cut and hidden content](#cut-and-hidden-content) and the [full guide](docs/
 
 > **Work in progress:** we are bringing back much more that the developers cut, or that the game
 > keeps locked behind its trophies. New finds arrive with each release.
+
+> **Playable from start to end:** you can play the whole game through at any frame rate, up to
+> 120 FPS and beyond.
 
 No game files are included. You need your own copy, dumped from your own PS4.
 
@@ -52,6 +56,12 @@ No game files are included. You need your own copy, dumped from your own PS4.
   game files. A pop-up with our own chime is optional (off by default). Trophy names need your
   PS4 trophy key (32 hex digits) in the launcher or the menu; the port does not include it, so
   without the key the trophies are numbered.
+- **[Restored trophy](docs/extras.md#restored-trophy-mischief):** a 25th trophy the developers cut
+  before release, with their own rule: put three things on Trico while he sleeps. It sits in its
+  own section and does not count toward the 24. Optional, off by default.
+- **[Trust meter](docs/extras.md#trust-meter):** shows how much Trico trusts the boy, the game's
+  own value that grows chapter by chapter. Bottom left, always or only in the pause menu. Optional,
+  off by default.
 - **[Trico Tricks](docs/extras.md#trico-tricks-make-trico-move):** 49 of Trico's own moves on a bar (**F12**) in coloured
   groups, with your own favourites, the poses of the game's press shots and E3 demos, and the
   throw-up animation the developers sealed.
@@ -86,14 +96,16 @@ No game files are included. You need your own copy, dumped from your own PS4.
   intended, or on demand from Trico Tricks.
 - **Extra Tricos:** up to 8 more next to the boy, the armoured one too.
 - **Trico's size:** from half to twice his size.
-- **Trico's coat:** thicker fur and feathers, up to 250%, for a fluffy Trico. Just for fun.
+- **Trico's coat:** thicker fur and feathers, up to 500%, for a fluffy Trico. Just for fun.
 - **Trico's helmet:** the armour helmet, a broken one or the other Trico's mask, kept on for the
   whole story. Or no helmet at all.
 - **Trico's eyes:** the hidden disco-eye effect, or any colour.
 - **Trico's toilet:** he goes right away, in front of you.
 - **All treasures:** unlocks every treasure (the boy's outfits, Trico's feathers) and the
   Treasures entry in the options menu, with the developers' own unlock. Off by default. It is
-  stored in your save, so your saves are backed up before the first unlock.
+  stored in your save, so your saves are backed up before the first unlock. The
+  [Fine Featherpainter](docs/extras.md#the-fine-featherpainter) treasure works too: keep spraying,
+  the colour builds up slowly.
 - **Cut narrator hints:** the 23 narrator hints the developers cut in September 2016. When you
   seem stuck, the narrator helps again, where they first placed his lines. Off by default: they
   give puzzle solutions away.
@@ -105,10 +117,11 @@ No game files are included. You need your own copy, dumped from your own PS4.
 - Windows and Linux builds
 - DLSS, FSR 4, FSR 3.1 and XeSS anti-aliasing and upscaling, and DLSS or FSR frame generation
 - Any resolution including 21:9 ultrawide (32:9 experimental), and 30, 60 or unlocked FPS
-- An in-game settings menu (**Insert**) with presets, shadows, field of view, effects, colour and HDR10
+- An in-game settings menu (**Insert**, or **PC Settings** in the game's Options) with presets, shadows, field of view, effects, colour and HDR10
 - Shader recipes against stutter and calmer wind
 - 7.1 surround, output device choice and headphone surround
-- [Xbox button icons](#controllers-and-languages) in the game's button hints and Controls screen
+- [Xbox and keyboard/mouse button icons](#controllers-and-languages) in the game's button hints and
+  Controls screen; keyboard hints show your own keys and switch with the device you used last
 - Language packs for 14 languages
 - [Packed game files](#get-started): play straight from one ZArchive `.zar` file
   and save about half the disk space (about 26 GB becomes about 12.5 GB)
@@ -117,8 +130,7 @@ No game files are included. You need your own copy, dumped from your own PS4.
 
 1. Download the latest build from [Releases](https://github.com/tabnul/the-last-guardian-definitive/releases).
 2. Put the game files in one folder, with update 01.03, about 25 GB. Supported discs: CUSA03627
-   (US), CUSA03745 (EU), CUSA04936 (Korea) and CUSA04943 (China). CUSA04937 (Asia) is accepted
-   but untested: the launcher shows a warning, and a report on how it runs is welcome.
+   (US), CUSA03745 (EU), CUSA04936 (Korea), CUSA04937 (Asia) and CUSA04943 (China).
    The full list is in [docs/game-files.md](docs/game-files.md). How to dump your own copy:
    [Dumping your own copy](port/packaging/README-player.md#dumping-your-own-copy).
 3. For audio, copy `libSceNgs2.sprx` from your PS4 firmware into `system_lib/` next to the executable.
@@ -153,7 +165,7 @@ launcher's Controller page.
 
 | Key | In game |
 |---|---|
-| Insert (R3 + L2) | The port's menu |
+| Insert (R3 + L2) | The port's menu (also: PC Settings in the game's Options) |
 | Ctrl+X (hold Share + Options 2 s) | Quit the game (settings and progress saved) |
 | F9 (L3 + R3) | Photo mode |
 | F8 | Switch between DLSS/FSR and the game's own anti-aliasing |
@@ -163,7 +175,11 @@ launcher's Controller page.
 
 ## Graphics
 
-Press **Insert** in game to change settings while you play; the launcher has the same settings.
+Press **Insert** in game to change settings while you play, or pick **PC Settings** in the game's
+own Options list (title screen and pause menu); the launcher has the same settings.
+
+<p align="center"><img src="docs/screenshots/pc-settings-row.jpg" width="50%" alt="The game's Options list with the new PC Settings row"></p>
+
 Each setting shows what the game originally used and what we recommend.
 
 - **Resolution:** the game renders at your window size, 21:9 and 32:9 included. At 21:9 the menus
@@ -180,6 +196,10 @@ Each setting shows what the game originally used and what we recommend.
   between each pair of real ones, and works with any upscaler setting, the game's own (Built-in)
   included. It needs a game frame rate above 30, so it is off at 30 FPS. Off by default.
 - **Frame rate:** 30 (as on PS4), 60 or unlocked. On an RTX 5090, unlocked runs at about 90-120 FPS.
+  The frame rate limit in the port's menu caps it at 30, 60, 90, 120 or 240 (or Unlimited); 90 and
+  up only matter in the unlocked mode. A few scenes always drop to 30 FPS for a moment to fix a game
+  bug (the falling and collapsing bridges, Trico's jump down from the last pillar in the Condor Clash
+  stage); no limit setting overrules that.
 - **Steam Deck (experimental):** a graphics preset in the launcher, next to Stock and
   Recommended, sets the game up for a Steam Deck: 1280x800, 30 FPS, no upscaling, frame
   generation off, and every graphics setting at Stock (as on PS4). It is new and still being tuned: tell us how it runs.
@@ -300,74 +320,31 @@ the picture.
 ## Cut and hidden content
 
 The game's scripts still contain things the developers built and then switched off or kept for
-themselves. This port turns them back on. You won't find them in any other version of the game.
-They are in the in-game menu (**Insert**, the **Extras** and **Trico Tricks** tabs).
+themselves. This port turns them back on, and adds a few of its own. You find them in the in-game
+menu (**Insert**, or **PC Settings** in the game's Options), on the **Extras** and **Trico Tricks**
+tabs. A few highlights:
 
-> **[Read the full guide: everything we found and how to use it →](docs/extras.md)**
+> ### [📖 Read the extras guide: every find, with pictures, the story behind it and how to use it →](docs/extras.md)
 
-**Trico's drool.** The developers made it: the drool thickens when Trico smells something he
-wants and thins out when he loses interest. Just before release it was switched off with one line
-that is still in `condorcommonslaver.lua`:
-
-```lua
-	-- 一旦よだれを消してくれということなので消しておく
-	do return end
-```
-
-*"We've been asked to get rid of the drool for now, so I'm getting rid of it."* You can set it to
-**As the developers planned** or **Always**, in the launcher's Extras page or the Extras tab.
+**[Trico's drool](docs/extras.md#tricos-drool):** switched off just before release, with a note
+still in the script: *"We've been asked to get rid of the drool for now."* Now it's back.
 
 <p align="center"><a href="docs/extras.md#tricos-drool"><img src="docs/screenshots/extras/drool.jpg" width="49%" alt="Trico drooling"></a> <a href="docs/extras.md#tricos-drool"><img src="docs/screenshots/extras/drool2.jpg" width="49%" alt="Trico drooling, close up"></a></p>
 
-### ICO horns, only in this port
-
-The Horned Apparel finally gets its horns. One of the boy's
-treasure outfits is the Ico one, and the game's own script calls it "the horned garment", but the
-boy never had any. Now he does, just like Ico. Tick **ICO horns** on
-the launcher's Extras page. They go with every outfit,
-[more in the full guide](docs/extras.md#made-for-ico-fans-ico-horns).
+**[ICO horns](docs/extras.md#made-for-ico-fans-ico-horns), only in this port:** the Horned Apparel
+outfit finally gives the boy Ico's horns.
 
 <p align="center"><a href="docs/extras.md#made-for-ico-fans-ico-horns"><img src="docs/screenshots/extras/outfits.jpg" width="100%" alt="The boy in Enduring Attire, Homecoming, Warrior, Horned Apparel, and Horned Apparel with ICO horns, and from behind with the Featherpainter idol"></a></p>
 
-### Foxtail toy, only in this port
-
-In Japan, foxtail grass is called nekojarashi (猫じゃらし), "cat teaser": you wave a stalk in
-front of a cat until it pounces. The developers planned that for the boy and Trico. Trico's script
-still has the whole act, but the toy's model was cut and is not on the disc. For Trico's part we
-use a pounce move that is still in the game; it looks like the one meant for this act, but we
-can't prove it is. We made a new foxtail stalk, built on your PC by the
-launcher like the ICO horns. Tick **Foxtail toy** on the launcher's Extras page, then use the gold
-**Foxtail** and **Foxtail play** buttons in Trico Tricks,
-[more in the full guide](docs/extras.md#the-foxtail-toy).
+**[Foxtail toy](docs/extras.md#the-foxtail-toy), only in this port:** the developers cut the boy's
+cat teaser. We remade it: the boy waves it, and Trico pounces like a cat.
 
 <p align="center"><a href="https://youtu.be/uQKJ5CMcbLg"><img src="docs/screenshots/extras/foxtail-video.jpg" width="100%" alt="Video: Trico pounces at the foxtail toy the boy holds out"></a></p>
 
 <p align="center">▶️ <a href="https://youtu.be/uQKJ5CMcbLg"><b>Watch the video:</b> the foxtail toy and Trico's pounce</a></p>
 
-More about the cut foxtail on the [Team ICO wiki](https://teamico.fandom.com/wiki/Unused_Content_%28The_Last_Guardian%29#Green_Foxtail_plant_%28nekojarashi%29).
-
-**Trico's toilet.** Trico does need to go, but the game's scripts make sure you almost never see
-it. He has to have eaten enough barrels, then 30 minutes of play must pass, then he waits until
-the boy is more than 10 metres away and Trico's head has been out of the camera's view for 3
-seconds. Look at him and the wait starts over. Most players only ever find the green dung balls
-later, and the boy can pick them up and carry them. **Toilet** in the Trico Tricks tab skips all of
-that: he goes right away, in front of you.
-
-<p align="center"><a href="docs/extras.md#tricos-toilet"><img src="docs/screenshots/extras/toilet.jpg" width="49%" alt="Trico's droppings, green dung balls next to him"></a> <a href="docs/extras.md#tricos-toilet"><img src="docs/screenshots/extras/toilet2.jpg" width="49%" alt="The boy holding one of Trico's dung balls"></a></p>
-
-The rest:
-
-- **Trico Tricks** (**F12**): a bar with 49 of Trico's own moves in coloured groups, such as yawn,
-  sneeze, roar, sit and roll over, the photo pose and lion roar of the press shots and E3 demos,
-  plus the throw-up animation the developers sealed in July 2016. Right-click a move to add it to
-  your favourites. 10 of them are in their own "May not work" group. Trico doesn't always listen.
-- **Extra Tricos**: up to 8 more, including the armoured one.
-- **Size:** from half to twice his size.
-- **Coat:** fur and feather density from 50% to 250%, for a thin or a very fluffy Trico.
-- **Eyes:** the hidden disco-eye effect, or any colour.
-- **Free camera:** the developers' own camera.
-- **Tricopilot:** the developers' test tool where Trico walks around by himself and the camera
-  follows him.
+**[Trico Tricks](docs/extras.md#trico-tricks-make-trico-move), extra Tricos, Trico's size and
+coat:**
 
 <table>
   <tr>
@@ -377,17 +354,14 @@ The rest:
   </tr>
   <tr>
     <td><a href="docs/extras.md#extra-tricos"><img src="docs/screenshots/extras/armored-trico.jpg" alt="An armoured Trico"></a></td>
-    <td><a href="docs/extras.md#tricos-eyes"><img src="docs/screenshots/extras/eye-colour.jpg" alt="Coloured eyes"></a></td>
-    <td><a href="docs/extras.md#tricos-size"><img src="docs/screenshots/extras/small2.jpg" alt="Riding a small Trico"></a></td>
+    <td><a href="docs/extras.md#tricos-size"><img src="docs/screenshots/extras/baby-trico.jpg" alt="A small Trico next to the big one"></a></td>
+    <td><a href="docs/extras.md#tricos-coat"><img src="docs/screenshots/extras/fluffy.jpg" alt="A very fluffy Trico on a cliff edge"></a></td>
   </tr>
 </table>
 
-<p align="center"><a href="docs/extras.md#tricos-coat"><img src="docs/screenshots/extras/fluffy.jpg" width="60%" alt="A very fluffy Trico on a cliff edge, with the subtitle: Oh. You can't fly? Are your wings broken?"></a></p>
-
-**More is coming.** We are working on bringing back much more: content the developers cut, and
-extras the game keeps locked behind its trophies.
-
-<p align="center"><b><a href="docs/extras.md">More pictures, the full story behind each find, and how to use them: docs/extras.md</a></b></p>
+> ### [📖 And much more in the extras guide →](docs/extras.md)
+> Trico's toilet, the restored Mischief trophy, the trust meter, Trico's helmet and eyes, the
+> developers' free camera and Tricopilot, and the story behind every find.
 
 ## Sound
 
@@ -416,8 +390,13 @@ trigger points, check for stick drift, and remap keyboard and mouse. See
 - **Xbox button icons:** with an Xbox controller the game's button hints and its Controls screen
   (Options > Controls) show an Xbox pad, with the glow on the right button, and the launcher's
   Controller page draws one too. **Button icons**
-  (Controller page, or Controls in the port's menu) picks Automatic, PlayStation or Xbox;
-  Automatic follows the controller you used last.
+  (Controller page, or Controls in the port's menu) picks Automatic, PlayStation, Xbox or
+  Keyboard and mouse; Automatic follows what you used last (keyboard and mouse when no controller
+  is connected).
+- **Keyboard and mouse icons:** when you play with keyboard and mouse, the button hints show the
+  keys and mouse buttons you set yourself on the launcher's Controls page (WASD for moving, for
+  example). With a controller the hints switch back on the next button press. Options > Controls
+  then shows the default keys next to the pad; controller players keep the normal picture.
 - **Hide button hints:** turns the game's button hint boxes off (issue #84). The tutorial still
   runs in the background, so nothing is skipped, and you can switch it while you play. Off by
   default; on the launcher's Controller page, or under Controls in the port's menu.
@@ -433,6 +412,8 @@ trigger points, check for stick drift, and remap keyboard and mouse. See
   under Controls in the port's menu. The quit combo is always held for 2 seconds.
 
 <p align="center"><img src="docs/screenshots/extras/xbox-icons.jpg" width="100%" alt="The game's Controls screen and two button hints with an Xbox pad"></p>
+
+<p align="center"><img src="docs/screenshots/extras/kbm-icons.jpg" width="60%" alt="Keyboard and mouse icons from two hints: E or the mouse wheel button, and WASD for moving"></p>
 
 <p align="center"><img src="docs/screenshots/extras/controller.png" width="49%" alt="The launcher's Controls page with a PlayStation controller"> <img src="docs/screenshots/extras/controller-xbox.png" width="49%" alt="The launcher's Controls page with an Xbox controller"></p>
 

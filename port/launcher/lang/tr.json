@@ -145,8 +145,7 @@
     "launcher.fps_30": "30 FPS (PS4'teki gibi)",
     "launcher.deck_preset": "Steam Deck (deneysel)",
     "launcher.fps_60": "60 FPS",
-    "launcher.fps_unlocked": "Sınırsız (oynamak için değil)",
-    "launcher.fps_unlocked_warning": "Uyarı: Sınırsız bazı sahneleri bozar. Yalnızca test ve benchmark için.",
+    "launcher.fps_unlocked": "Sınırsız",
     "launcher.fps_hint": "60/sınırsız, eboot 1.03'ü bellekte yamalar. Sınırsız, aynı noktada 60'a göre temel kare hızını yaklaşık 10 FPS düşürür; bilgisayarınız 60'ın çok üstünde çalışmıyorsa 60'ı seçin",
     "launcher.skip_logos": "Açılış logolarını atla",
     "launcher.horns_built": "Boynuz modelleri bu bilgisayarda oluşturuldu.",
@@ -230,6 +229,8 @@
     "launcher.aa_no_xess": "XeSS burada kullanılamaz (yalnızca Windows, libxess.dll gerekir): FSR 3.1 olarak çalışır",
     "launcher.sharpening": "Keskinleştirme",
     "launcher.sharpening_hint": "Görüntüyü keskinleştirir. DLSS, FSR veya TAA ile onların kendi keskinleştirmesidir (yalnızca sahne); Yerleşik ile son resimde AMD CAS'tır. %100'e kadar ölçekleyicinin kendi keskinleştirmesi; %100'ün üstündeki her %100 bir geçiş daha ekler (CAS %100'de durur). Varsayılan %175.",
+    "launcher.sharpening_enable": "Keskinleştirmeyi aç",
+    "launcher.sharpening_disable": "Keskinleştirmeyi kapat",
     "launcher.color_adjust": "Renk ayarları",
     "launcher.color_brightness": "Parlaklık (0 = değişmez)",
     "launcher.color_contrast": "Kontrast (1 = değişmez)",
@@ -413,6 +414,7 @@
     "launcher.audio_native": "Ses: yerel (konsol modülü bulundu).",
     "launcher.audio_builtin": "Ses: yerleşik karıştırıcı. Ses sorunları olabilir (yankı, eksik sesler). Çözüm: libSceNgs2.sprx dosyasını konsol sistem modülleri klasörüne koyun (Ayarlar).",
     "launcher.missing": "Eksik",
+    "launcher.game_file_wrong": "Bir oyun dosyası, oyunun ihtiyaç duyduğundan farklı bir sürüm ({detail}). Kendi temel oyun dökümünüzdeki sce_module/libc.prx dosyasını oyun klasörüne geri kopyalayın ve yeniden başlatın.",
     "launcher.not_built": "Port derlenmemiş (build.sh çalıştırın)",
     "launcher.preparing": "Oyun hazırlanıyor…",
     "launcher.running": "Oynanıyor — günlük:",
@@ -452,9 +454,10 @@
     "pad.rumble": "Titreşim",
     "pad.gyro": "Hareket",
     "pad.icons": "Oyundaki düğme simgeleri",
-    "pad.icons_auto": "Otomatik (son kullanılan kumandayı izler)",
+    "pad.icons_auto": "Otomatik (en son kullanılanı izler: kumanda ya da klavye ve fare)",
     "pad.icons_ps": "PlayStation",
     "pad.icons_xbox": "Xbox",
+    "pad.icons_kbm": "Klavye ve fare",
     "pad.credit": "Çizim: HerrHulaHoop'un RPCS3 DualShock 3 çizimi (GPL-2.0), bu port için DualShock 4'e dönüştürüldü.",
     "preset.ps_export": "Yapılandırmayı dışa aktar…",
     "preset.ps_import": "Yapılandırmayı içe aktar…",
@@ -911,6 +914,19 @@
     "menu:shader_prebuild": {
       "name": "Gölgelendiricileri önceden derle",
       "what": "Başlangıçta, port ile gelen gölgelendirici listesindeki gölgelendiricileri arka planda derler; böylece ilk kez gördüğün yerlerde daha az takılma olur. Bir güncellemeden veya gölgelendirici önbelleğini temizledikten sonraki ilk başlatma daha uzun sürer: bir bölümün yüklenmesi derleme bitene kadar bekler. Liste yalnızca derleme tariflerini içerir, oyun kodu içermez. Bir sonraki başlatmada geçerli olur. Varsayılan olarak açık."
+    },
+    "menu:mod_mischief": {
+      "name": "Geri getirilen kupa",
+      "what": "Geliştiricilerin çıkıştan önce kestiği bir kupa, kendi kurallarıyla: Trico uyurken ya da yatarken üstüne üç şey koy ve orada kalsınlar. Kupalar sekmesinde ayrı bir bölümde görünür ve 24'e sayılmaz."
+    },
+    "menu:trust_meter": {
+      "name": "Güven göstergesi",
+      "what": "Trico'nun çocuğa ne kadar güvendiğini sol altta gösterir: her zaman ya da yalnızca oyunun duraklatma menüsü açıkken. Bu değeri oyunun kendisi tutar ve bölüm bölüm artırır (1 ile 16 arası): çocuğa ne kadar güvenirse, Trico huzursuzken çocuk o kadar yaklaşabilir.",
+      "choices": {
+        "0": "Kapalı",
+        "1": "Her zaman",
+        "2": "Yalnızca duraklatma menüsünde"
+      }
     }
   },
   "menu": {
@@ -1107,12 +1123,6 @@
     "How far the camera turns for the same mouse movement.": "Aynı fare hareketi için kameranın ne kadar döndüğü.",
     "Invert Y axis": "Y eksenini ters çevir",
     "Moving the mouse forward looks down.": "Fareyi ileri itmek aşağı baktırır.",
-    "Smoothing": "Yumuşatma",
-    "Evens out the camera motion; higher values feel softer and a little slower.": "Kamera hareketini dengeler; daha yüksek değerler daha yumuşak ve biraz daha yavaş hissettirir.",
-    "Acceleration": "İvme",
-    "Fast movements turn more than slow ones. 0 is linear.": "Hızlı hareketler yavaş olanlardan daha fazla döndürür. 0 doğrusaldır.",
-    "Anti-dead zone": "Ölü bölge önleme",
-    "Small mouse movements skip the game's stick dead zone. Raise it if slow movements do nothing.": "Küçük fare hareketleri oyunun çubuk ölü bölgesini atlar. Yavaş hareketler hiçbir şey yapmıyorsa yükseltin.",
     "Keyboard and mouse layout": "Klavye ve fare düzeni",
     "Move / camera": "Hareket / kamera",
     "WASD / mouse or arrow keys": "WASD / fare veya ok tuşları",
@@ -1218,7 +1228,8 @@
     "Controller": "Kumanda",
     "Automatic": "Otomatik",
     "Button icons": "Düğme simgeleri",
-    "The controller drawn in the game's button hints. Automatic follows the controller used last.": "Oyunun düğme ipuçlarında çizilen kumanda. Otomatik, son kullanılan kumandayı izler.",
+    "The buttons drawn in the game's hints. Automatic follows what was used last: a controller, or the keyboard and mouse.": "Oyunun ipuçlarında çizilen düğmeler. Otomatik, en son kullanılanı izler: bir kumanda ya da klavye ve fare.",
+    "Keyboard and mouse": "Klavye ve fare",
     "Quit game (hold 2 seconds)": "Oyundan çık (2 saniye basılı tut)",
     "In-game menu": "Oyun içi menü",
     "QA menu": "QA menüsü",
@@ -1333,6 +1344,22 @@
     "Realistic tree shade": "Gerçekçi ağaç gölgesi",
     "Build shaders ahead": "Gölgelendiricileri önceden derle",
     "At start, builds the shaders of the shader list that comes with the port in the background, so places you see for the first time stutter less. The first start after an update or after clearing the shader cache takes longer: loading a stage waits until the build is done. The list holds only build recipes, no game code. Applies at the next start. On by default.": "Başlangıçta, port ile gelen gölgelendirici listesindeki gölgelendiricileri arka planda derler; böylece ilk kez gördüğün yerlerde daha az takılma olur. Bir güncellemeden veya gölgelendirici önbelleğini temizledikten sonraki ilk başlatma daha uzun sürer: bir bölümün yüklenmesi derleme bitene kadar bekler. Liste yalnızca derleme tariflerini içerir, oyun kodu içermez. Bir sonraki başlatmada geçerli olur. Varsayılan olarak açık.",
-    "Building shaders %u%%": "Gölgelendiriciler derleniyor %u%%"
+    "Building shaders %u%%": "Gölgelendiriciler derleniyor %u%%",
+    "Restored trophy": "Geri getirilen kupa",
+    "A trophy the developers cut before release, with their own rule: put three things on Trico while he sleeps or lies down, and let them stay there. It shows in its own section of the Trophies tab and does not count toward the 24.": "Geliştiricilerin çıkıştan önce kestiği bir kupa, kendi kurallarıyla: Trico uyurken ya da yatarken üstüne üç şey koy ve orada kalsınlar. Kupalar sekmesinde ayrı bir bölümde görünür ve 24'e sayılmaz.",
+    "Trust meter": "Güven göstergesi",
+    "Mischief": "Yaramazlık",
+    "Put three things on Trico while he sleeps, and let them stay there.": "Trico uyurken üstüne üç şey koy ve orada kalsınlar.",
+    "Restored (cut from the game)": "Geri getirilenler (oyundan kesilmiş)",
+    "Trust": "Güven",
+    "Shows how much Trico trusts the boy, bottom left: always, or only while the game's pause menu is open. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset.": "Trico'nun çocuğa ne kadar güvendiğini sol altta gösterir: her zaman ya da yalnızca oyunun duraklatma menüsü açıkken. Bu değeri oyunun kendisi tutar ve bölüm bölüm artırır (1 ile 16 arası): çocuğa ne kadar güvenirse, Trico huzursuzken çocuk o kadar yaklaşabilir.",
+    "Always": "Her zaman",
+    "Only in the pause menu": "Yalnızca duraklatma menüsünde",
+    "PC Settings": "PC Ayarları",
+    "Choose": "Seç",
+    "Change": "Değiştir",
+    "Tab": "Sekme",
+    "Move bar in the game (F12)": "Oyun içi hareket çubuğu (F12)",
+    "Shows Trico's moves as a bar at the bottom of the screen while you play, after this menu is closed. Click a move to ask Trico for it.": "Bu menü kapandıktan sonra oynarken Trico'nun hareketlerini ekranın altında bir çubuk olarak gösterir. Trico'dan istemek için bir harekete tıkla."
   }
 }

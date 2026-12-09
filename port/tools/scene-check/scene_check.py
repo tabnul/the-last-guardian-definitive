@@ -1,6 +1,9 @@
 """Scene check: enters every start point of the game, the boy stands still for 10 s. Per point: FPS per
 second (with the shader compiles of that second), a screenshot at the end, the fade and the mission scene
 from Lua, and what went wrong if anything. Windows only (tasklist/taskkill, screen capture).
+The FPS is unlocked (TLG_FPS=unlocked; --env TLG_FPS=N sets a cap).
+The screenshot is for a quick look only (black or broken scenes): Trico and the game camera keep moving, so
+two runs' shots of a point are not comparable picture for picture.
 
   python scene_check.py LABEL --install DIR [--mode launch|jump] [--points FILE] [--seconds N] [--save DIR]
                   [--env NAME=VALUE ...] [--exe PATH] [--display Fullscreen|Windowed|keep] [--pack off|NAME|keep]
@@ -128,7 +131,7 @@ class Game:
 
     def __init__(self, env, tag):
         self.launched, self.tag, self.log, self.seen = time.time(), tag, None, []
-        full = dict(os.environ, TLG_SKIP_LOGOS="1", TLG_FPS="120", TLG_HDR="0", TLG_FRAME_STATS="1",
+        full = dict(os.environ, TLG_SKIP_LOGOS="1", TLG_FPS="unlocked", TLG_HDR="0", TLG_FRAME_STATS="1",
                     TLG_FRAME_STATS_MS="1000", TLG_LUA_EXEC=EXEC)
         full.update(env)
         subprocess.Popen([os.path.join(A.install, "Play The Last Guardian.exe")], cwd=A.install, env=full,

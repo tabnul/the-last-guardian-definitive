@@ -36,7 +36,7 @@
 
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
-static constexpr u32 ShaderBinaryVersion = 7u; // tlg: interpolated integer fix (Pascal)
+static constexpr u32 ShaderBinaryVersion = 9u; // tlg: AA jitter in the vertex shader
 static constexpr u32 ShaderMetaVersion = 7u; // tlg: ImageResource::needs_native
 static constexpr u32 PipelineKeyVersion = 5u; // tlg: Info layout (ImageResource::needs_native)
 } // namespace Serialization
@@ -1237,6 +1237,9 @@ bool PipelineCache::CheckCacheProfile() {
     std::vector<u8> profile_data{};
     Storage::DataBase::Instance().Load(Storage::BlobType::ShaderProfile, "profile", profile_data);
     if (profile_data.empty()) {
+        // tlg: no profile, or a damaged one: whatever else the folder holds is of unknown origin.
+        Storage::DataBase::Instance().Clear();
+        Storage::DataBase::Instance().TakeDamaged();
         Storage::DataBase::Instance().FinishPreload();
 
         SaveCacheHeader();
@@ -1286,7 +1289,8 @@ void PipelineCache::SaveCacheHeader() {
 // to stop the game at every start until the cache was deleted by hand. The entries that loaded
 // stay in use this session; the store is cleared so the next start rebuilds it clean.
 void PipelineCache::RebuildIfDamaged(u32 failed_builds) {
-    const u32 damaged = cache_damaged.exchange(0, std::memory_order_relaxed) + failed_builds;
+    const u32 damaged = cache_damaged.exchange(0, std::memory_order_relaxed) + failed_builds +
+                        Storage::DataBase::Instance().TakeDamaged();
     if (!damaged) {
         return;
     }

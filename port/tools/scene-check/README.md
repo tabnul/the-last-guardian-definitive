@@ -1,7 +1,8 @@
 # Scene check
 
 Visits every start point of the game by itself, measures the FPS of each second and takes a screenshot
-per point. The full guide is in [docs/scene-check.md](../../../docs/scene-check.md).
+per point. The FPS is unlocked. The screenshot is for a quick look only (black or broken scenes): Trico and
+the game camera keep moving, so shots of two runs are not comparable picture for picture. The full guide is in [docs/scene-check.md](../../../docs/scene-check.md).
 
 ```
 python scene_check.py LABEL --install DIR

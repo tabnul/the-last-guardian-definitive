@@ -3,6 +3,7 @@
 #include "tlg_overlay.h"
 #include "tlg_png.h"
 #include "tlg_settings.h"
+#include "tlg_keycaps.h"
 #include "tlg_copy.h"
 #ifndef _WIN32
 #include <utility>
@@ -540,6 +541,17 @@ extern "C" void tlggpu_pad_kind(int xbox) {
     std::printf("Button icons: controller in use is %s\n", xbox ? "Xbox" : "PlayStation");
 }
 
+// Keyboard/mouse or controller used last (runtime_pad.c), for Button icons: Automatic (issue #136).
+extern "C" void tlggpu_input_device(int kbm) {
+    TlgSettings::Get().input_kbm = kbm != 0;
+    std::printf("Button icons: input in use is %s\n", kbm ? "keyboard and mouse" : "the controller");
+}
+
+// The remaps as the hint pictures need them (runtime_pad.c report_button_maps).
+extern "C" void tlggpu_button_maps(const char* keys, const char* pad) {
+    TlgKeycaps::SetMaps(keys ? keys : "", pad ? pad : "");
+}
+
 extern "C" void tlggpu_pad_game_buttons(uint32_t buttons) {
     TlgOverlay::SetGameButtons(buttons);
 }
@@ -555,7 +567,7 @@ extern "C" int tlggpu_overlay_captures_input(void) {
 extern "C" void tlggpu_audio_settings(TlgGpuAudioSettings* out) {
     const auto& s = TlgSettings::Get();
     out->surround = s.audio_surround ? 1 : 0;
-    std::snprintf(out->device, sizeof(out->device), "%s", s.audio_device.c_str());
+    std::snprintf(out->device, sizeof(out->device), "%s", s.audio_device.Get().c_str());
 }
 
 extern "C" void tlggpu_input_settings(TlgGpuInputSettings* out) {
@@ -563,10 +575,7 @@ extern "C" void tlggpu_input_settings(TlgGpuInputSettings* out) {
     out->mouse_enabled = s.mouse_enabled ? 1 : 0;
     out->invert_y = s.mouse_invert_y ? 1 : 0;
     out->sensitivity = s.mouse_sensitivity;
-    out->smoothing = s.mouse_smoothing;
-    out->accel = s.mouse_accel;
-    out->deadzone = s.mouse_deadzone;
-    std::snprintf(out->key_map, sizeof(out->key_map), "%s", s.key_map.c_str());
+    std::snprintf(out->key_map, sizeof(out->key_map), "%s", s.key_map.Get().c_str());
 }
 
 extern "C" int tlggpu_text_input_begin(const char* initial, const char* prompt) {
@@ -646,8 +655,8 @@ extern "C" void tlggpu_trophy_setup(const void* trp, uint64_t trp_size, const vo
                      store ? store : "trophies.txt", language);
 }
 
-extern "C" int tlggpu_trophy_unlock(int id) {
-    return TlgTrophy::Unlock(id) ? 1 : 0;
+extern "C" int tlggpu_trophy_unlock(int id, int* platinum) {
+    return TlgTrophy::Unlock(id, platinum) ? 1 : 0;
 }
 
 extern "C" void tlggpu_trophy_flags(uint32_t flags[4]) {

@@ -7,6 +7,10 @@
 #include "video_core/amdgpu/regs_color.h"
 #include "video_core/texture_cache/image_info.h"
 
+// Match the library's Vulkan-Hpp dispatcher layout (built with NDEBUG), then enable test assertions.
+#undef NDEBUG
+#include <cassert>
+
 using AmdGpu::CbDbExtent;
 using AmdGpu::ColorBuffer;
 using AmdGpu::TileMode;

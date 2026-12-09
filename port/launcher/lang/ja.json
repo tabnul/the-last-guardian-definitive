@@ -137,8 +137,7 @@
     "launcher.fps_30": "30 FPS（PS4と同じ）",
     "launcher.deck_preset": "Steam Deck（試験的）",
     "launcher.fps_60": "60 FPS",
-    "launcher.fps_unlocked": "上限なし（プレイ用ではありません）",
-    "launcher.fps_unlocked_warning": "警告: 上限なしでは一部のシーンが正常に動作しません。テストとベンチマーク専用です。",
+    "launcher.fps_unlocked": "上限なし",
     "launcher.fps_hint": "60/上限なしパッチ（eboot 1.03、メモリ上で適用）。上限なしでは同じ場所で60に比べ基本フレームレートが約10 FPS下がります。PCが60を大きく超えて動くのでなければ60を選んでください",
     "launcher.skip_logos": "起動時のロゴをスキップ",
     "launcher.debug": "デバッグ（起動時）",
@@ -207,6 +206,8 @@
     "launcher.aa_no_xess": "ここでは XeSS を使えません（Windows のみ、libxess.dll が必要）：FSR 3.1で動作します",
     "launcher.sharpening": "シャープネス",
     "launcher.sharpening_hint": "画像をシャープにします。DLSS、FSR、TAAではそれぞれ自身のシャープ化（シーンのみ）、内蔵では最終画像へのAMD CASです。100%まではアップスケーラー自身のシャープ化で、100%を超えるごとに1パス追加されます（CASは100%まで）。デフォルトは175%。",
+    "launcher.sharpening_enable": "シャープ化を有効にする",
+    "launcher.sharpening_disable": "シャープ化を無効にする",
     "launcher.color_adjust": "色調整",
     "launcher.color_brightness": "明るさ（0 = 変更なし）",
     "launcher.color_contrast": "コントラスト（1 = 変更なし）",
@@ -388,6 +389,7 @@
     "launcher.audio_native": "オーディオ：ネイティブ（本体モジュールを検出）。",
     "launcher.audio_builtin": "オーディオ：内蔵ミキサー。音の問題（エコー、音が出ない）が起こる場合があります。解決するには、libSceNgs2.sprx を本体のシステムモジュールのフォルダーに入れてください（設定）。",
     "launcher.missing": "見つかりません",
+    "launcher.game_file_wrong": "ゲームファイルのバージョンが必要なものと異なります（{detail}）。ご自身のベースゲームのダンプから sce_module/libc.prx をゲームフォルダーにコピーし直してから、もう一度起動してください。",
     "launcher.not_built": "ポートがビルドされていません（build.sh を実行してください）",
     "launcher.preparing": "ゲームを準備中…",
     "launcher.running": "プレイ中 — ログ：",
@@ -427,9 +429,10 @@
     "pad.rumble": "振動",
     "pad.gyro": "モーション",
     "pad.icons": "ゲーム内のボタンアイコン",
-    "pad.icons_auto": "自動（最後に使ったコントローラーに合わせる）",
+    "pad.icons_auto": "自動（最後に使ったものに合わせる：コントローラー、またはキーボードとマウス）",
     "pad.icons_ps": "PlayStation",
     "pad.icons_xbox": "Xbox",
+    "pad.icons_kbm": "キーボードとマウス",
     "pad.credit": "イラスト：HerrHulaHoop による RPCS3 の DualShock 3（GPL-2.0）を、このポート用に DualShock 4 にしたものです。",
     "preset.ps_export": "設定をエクスポート…",
     "preset.ps_import": "設定をインポート…",
@@ -904,6 +907,19 @@
     "menu:shader_prebuild": {
       "name": "シェーダーを事前に構築",
       "what": "起動時に、移植版に同梱のシェーダーリストのシェーダーをバックグラウンドで構築し、初めて訪れる場所でのカクつきを減らします。アップデート後やシェーダーキャッシュの削除後の最初の起動は時間がかかります：ステージの読み込みは構築の完了を待ちます。リストには構築用のレシピだけが含まれ、ゲームのコードは含まれません。次回の起動から有効です。初期設定はオンです。"
+    },
+    "menu:mod_mischief": {
+      "name": "復元トロフィー",
+      "what": "開発者が発売前にカットしたトロフィーで、ルールも開発者のものです。トリコが眠っているか横になっている間に、3つの物を乗せて、そのままにしておきます。トロフィータブの専用の欄に表示され、24個には数えられません。"
+    },
+    "menu:trust_meter": {
+      "name": "信頼度メーター",
+      "what": "トリコが少年をどれだけ信頼しているかを左下に表示します。常に表示するか、ゲームのポーズメニューを開いている間だけ表示するかを選べます。この値はゲーム自身が持ち、章ごとに上がります（1〜16）。信頼が高いほど、トリコが興奮しているときでも少年はより近くまで行けます。",
+      "choices": {
+        "0": "オフ",
+        "1": "常に表示",
+        "2": "ポーズメニューのみ"
+      }
     }
   },
   "menu": {
@@ -1090,12 +1106,6 @@
     "How far the camera turns for the same mouse movement.": "同じマウスの動きでカメラがどれだけ回るかです。",
     "Invert Y axis": "Y軸を反転",
     "Moving the mouse forward looks down.": "マウスを前に動かすと下を向きます。",
-    "Smoothing": "スムージング",
-    "Evens out the camera motion; higher values feel softer and a little slower.": "カメラの動きをならします。値を上げるほど柔らかく、少し遅く感じます。",
-    "Acceleration": "加速",
-    "Fast movements turn more than slow ones. 0 is linear.": "速い動きほど大きく回ります。0で線形です。",
-    "Anti-dead zone": "アンチデッドゾーン",
-    "Small mouse movements skip the game's stick dead zone. Raise it if slow movements do nothing.": "マウスの小さな動きでゲームのスティックのデッドゾーンを越えます。ゆっくり動かしても反応しない場合は上げてください。",
     "Keyboard and mouse layout": "キーボードとマウスの配置",
     "Move / camera": "移動 / カメラ",
     "WASD / mouse or arrow keys": "WASD / マウスまたは矢印キー",
@@ -1205,7 +1215,8 @@
     "Controller": "コントローラー",
     "Automatic": "自動",
     "Button icons": "ボタンアイコン",
-    "The controller drawn in the game's button hints. Automatic follows the controller used last.": "ゲームのボタンヒントに描かれるコントローラーです。自動は最後に使ったコントローラーに合わせます。",
+    "The buttons drawn in the game's hints. Automatic follows what was used last: a controller, or the keyboard and mouse.": "ゲームのヒントに描かれるボタンです。自動は最後に使ったもの（コントローラー、またはキーボードとマウス）に合わせます。",
+    "Keyboard and mouse": "キーボードとマウス",
     "Quit game (hold 2 seconds)": "ゲームを終了（2秒長押し）",
     "In-game menu": "ゲーム内メニュー",
     "QA menu": "QAメニュー",
@@ -1320,6 +1331,22 @@
     "Realistic tree shade": "リアルな木の陰影",
     "Build shaders ahead": "シェーダーを事前に構築",
     "At start, builds the shaders of the shader list that comes with the port in the background, so places you see for the first time stutter less. The first start after an update or after clearing the shader cache takes longer: loading a stage waits until the build is done. The list holds only build recipes, no game code. Applies at the next start. On by default.": "起動時に、移植版に同梱のシェーダーリストのシェーダーをバックグラウンドで構築し、初めて訪れる場所でのカクつきを減らします。アップデート後やシェーダーキャッシュの削除後の最初の起動は時間がかかります：ステージの読み込みは構築の完了を待ちます。リストには構築用のレシピだけが含まれ、ゲームのコードは含まれません。次回の起動から有効です。初期設定はオンです。",
-    "Building shaders %u%%": "シェーダーを構築中 %u%%"
+    "Building shaders %u%%": "シェーダーを構築中 %u%%",
+    "Restored trophy": "復元トロフィー",
+    "A trophy the developers cut before release, with their own rule: put three things on Trico while he sleeps or lies down, and let them stay there. It shows in its own section of the Trophies tab and does not count toward the 24.": "開発者が発売前にカットしたトロフィーで、ルールも開発者のものです。トリコが眠っているか横になっている間に、3つの物を乗せて、そのままにしておきます。トロフィータブの専用の欄に表示され、24個には数えられません。",
+    "Trust meter": "信頼度メーター",
+    "Mischief": "いたずら",
+    "Put three things on Trico while he sleeps, and let them stay there.": "トリコが眠っている間に3つの物を乗せて、そのままにしておく。",
+    "Restored (cut from the game)": "復元（ゲームからカット）",
+    "Trust": "信頼",
+    "Shows how much Trico trusts the boy, bottom left: always, or only while the game's pause menu is open. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset.": "トリコが少年をどれだけ信頼しているかを左下に表示します。常に表示するか、ゲームのポーズメニューを開いている間だけ表示するかを選べます。この値はゲーム自身が持ち、章ごとに上がります（1〜16）。信頼が高いほど、トリコが興奮しているときでも少年はより近くまで行けます。",
+    "Always": "常に表示",
+    "Only in the pause menu": "ポーズメニューのみ",
+    "PC Settings": "PC設定",
+    "Choose": "選択",
+    "Change": "変更",
+    "Tab": "タブ",
+    "Move bar in the game (F12)": "ゲーム内のアクションバー (F12)",
+    "Shows Trico's moves as a bar at the bottom of the screen while you play, after this menu is closed. Click a move to ask Trico for it.": "このメニューを閉じると、プレイ中に画面下部にトリコのアクションをバーとして表示します。アクションをクリックするとトリコに頼みます。"
   }
 }

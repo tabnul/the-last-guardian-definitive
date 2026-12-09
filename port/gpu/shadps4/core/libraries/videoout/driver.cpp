@@ -807,8 +807,9 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
     const bool fast_vblank = vblank_hz == 480;
     const auto current_limit = [&] {
         const auto& s = TlgSettings::Get();
-        if (fixed_limit) return EmulatorSettings.GetFrameLimit();
+        // The game-fix locks (credits, slow motion, #120 column jump) beat a fixed limit too.
         if (const u32 credits = s.credits_fps_lock) return credits;
+        if (fixed_limit) return EmulatorSettings.GetFrameLimit();
         const u32 limit = u32(TlgGraphics::PresentLimit(s.fps_limit, s.applied_engine_fps));
         if (limit) return limit;
         if (fast_vblank) return EmulatorSettings.GetFrameLimit();

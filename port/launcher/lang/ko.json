@@ -145,8 +145,7 @@
     "launcher.fps_30": "30 FPS(PS4와 동일)",
     "launcher.deck_preset": "Steam Deck(실험적)",
     "launcher.fps_60": "60 FPS",
-    "launcher.fps_unlocked": "제한 없음(플레이용 아님)",
-    "launcher.fps_unlocked_warning": "경고: 제한 없음은 일부 장면을 망가뜨립니다. 테스트와 벤치마크 전용입니다.",
+    "launcher.fps_unlocked": "제한 없음",
     "launcher.fps_hint": "eboot 1.03에 60/제한 없음 패치를 메모리에서 적용합니다. 제한 없음은 같은 장소에서 60 대비 기본 프레임 레이트가 약 10 FPS 낮아집니다. PC가 60을 훨씬 넘게 돌리지 않는다면 60을 선택하세요",
     "launcher.skip_logos": "부팅 로고 건너뛰기",
     "launcher.horns_built": "뿔 모델이 이 PC에서 생성되었습니다.",
@@ -230,6 +229,8 @@
     "launcher.aa_no_xess": "여기서는 XeSS를 쓸 수 없음(Windows 전용, libxess.dll 필요): FSR 3.1로 실행됩니다",
     "launcher.sharpening": "샤프닝",
     "launcher.sharpening_hint": "이미지를 선명하게 합니다. DLSS, FSR, TAA에서는 각 방식 자체의 샤프닝(장면만)이고, 내장에서는 최종 이미지에 AMD CAS를 적용합니다. 100%까지는 업스케일러 자체 샤프닝이며, 100%를 넘을 때마다 패스가 하나씩 추가됩니다(CAS는 100%에서 멈춤). 기본값 175%.",
+    "launcher.sharpening_enable": "샤프닝 켜기",
+    "launcher.sharpening_disable": "샤프닝 끄기",
     "launcher.color_adjust": "색상 조정",
     "launcher.color_brightness": "밝기(0 = 변경 없음)",
     "launcher.color_contrast": "대비(1 = 변경 없음)",
@@ -413,6 +414,7 @@
     "launcher.audio_native": "오디오: 네이티브(콘솔 모듈 발견).",
     "launcher.audio_builtin": "오디오: 내장 믹서. 소리 문제(메아리, 소리 누락)가 생길 수 있습니다. 해결: libSceNgs2.sprx를 콘솔 시스템 모듈 폴더에 넣으세요(설정).",
     "launcher.missing": "없음",
+    "launcher.game_file_wrong": "게임 파일 버전이 게임에 필요한 버전과 다릅니다({detail}). 직접 만든 기본 게임 덤프에서 sce_module/libc.prx를 게임 폴더로 다시 복사한 뒤 다시 시작하세요.",
     "launcher.not_built": "포트가 빌드되지 않음(build.sh 실행)",
     "launcher.preparing": "게임 준비 중…",
     "launcher.running": "플레이 중 — 로그:",
@@ -452,9 +454,10 @@
     "pad.rumble": "진동",
     "pad.gyro": "모션",
     "pad.icons": "게임 내 버튼 아이콘",
-    "pad.icons_auto": "자동 (마지막으로 사용한 컨트롤러를 따름)",
+    "pad.icons_auto": "자동 (마지막으로 사용한 것을 따름: 컨트롤러, 또는 키보드와 마우스)",
     "pad.icons_ps": "PlayStation",
     "pad.icons_xbox": "Xbox",
+    "pad.icons_kbm": "키보드와 마우스",
     "pad.credit": "그림: HerrHulaHoop의 RPCS3 DualShock 3(GPL-2.0)을 이 포트용 DualShock 4로 수정.",
     "preset.ps_export": "구성 내보내기…",
     "preset.ps_import": "구성 가져오기…",
@@ -911,6 +914,19 @@
     "menu:shader_prebuild": {
       "name": "셰이더 미리 빌드",
       "what": "시작할 때 포트에 포함된 셰이더 목록의 셰이더를 백그라운드에서 빌드하여, 처음 보는 장소에서 끊김이 줄어듭니다. 업데이트 후나 셰이더 캐시를 지운 후 첫 시작은 더 오래 걸립니다: 스테이지 로딩이 빌드가 끝날 때까지 기다립니다. 목록에는 빌드 레시피만 있고 게임 코드는 없습니다. 다음 시작부터 적용됩니다. 기본값은 켜짐입니다."
+    },
+    "menu:mod_mischief": {
+      "name": "복원된 트로피",
+      "what": "개발자가 출시 전에 삭제한 트로피로, 규칙도 그들이 정한 그대로입니다. 트리코가 잠들어 있거나 누워 있는 동안 물건 세 개를 올려 두고 그대로 두세요. 트로피 탭의 별도 항목에 표시되며 24개에는 포함되지 않습니다."
+    },
+    "menu:trust_meter": {
+      "name": "신뢰도 표시",
+      "what": "트리코가 소년을 얼마나 신뢰하는지 왼쪽 아래에 표시합니다. 항상 표시하거나, 게임의 일시 정지 메뉴가 열려 있을 때만 표시합니다. 이 값은 게임이 직접 관리하며 장마다 올라갑니다(1~16). 신뢰가 높을수록 트리코가 흥분했을 때 소년이 더 가까이 다가갈 수 있습니다.",
+      "choices": {
+        "0": "끔",
+        "1": "항상",
+        "2": "일시 정지 메뉴에서만"
+      }
     }
   },
   "menu": {
@@ -1107,12 +1123,6 @@
     "How far the camera turns for the same mouse movement.": "같은 마우스 이동에 카메라가 회전하는 정도입니다.",
     "Invert Y axis": "Y축 반전",
     "Moving the mouse forward looks down.": "마우스를 앞으로 밀면 아래를 봅니다.",
-    "Smoothing": "스무딩",
-    "Evens out the camera motion; higher values feel softer and a little slower.": "카메라 움직임을 고르게 합니다. 값이 높을수록 부드럽고 약간 느리게 느껴집니다.",
-    "Acceleration": "가속",
-    "Fast movements turn more than slow ones. 0 is linear.": "빠른 움직임이 느린 움직임보다 더 많이 회전합니다. 0은 선형입니다.",
-    "Anti-dead zone": "안티 데드존",
-    "Small mouse movements skip the game's stick dead zone. Raise it if slow movements do nothing.": "작은 마우스 움직임이 게임의 스틱 데드존을 건너뜁니다. 느린 움직임이 반응하지 않으면 높이세요.",
     "Keyboard and mouse layout": "키보드 및 마우스 배치",
     "Move / camera": "이동 / 카메라",
     "WASD / mouse or arrow keys": "WASD / 마우스 또는 방향키",
@@ -1218,7 +1228,8 @@
     "Controller": "컨트롤러",
     "Automatic": "자동",
     "Button icons": "버튼 아이콘",
-    "The controller drawn in the game's button hints. Automatic follows the controller used last.": "게임의 버튼 안내에 그려지는 컨트롤러입니다. 자동은 마지막으로 사용한 컨트롤러를 따릅니다.",
+    "The buttons drawn in the game's hints. Automatic follows what was used last: a controller, or the keyboard and mouse.": "게임 안내에 그려지는 버튼입니다. 자동은 마지막으로 사용한 것(컨트롤러, 또는 키보드와 마우스)을 따릅니다.",
+    "Keyboard and mouse": "키보드와 마우스",
     "Quit game (hold 2 seconds)": "게임 종료 (2초 누르기)",
     "In-game menu": "게임 내 메뉴",
     "QA menu": "QA 메뉴",
@@ -1333,6 +1344,22 @@
     "Realistic tree shade": "사실적인 나무 그늘",
     "Build shaders ahead": "셰이더 미리 빌드",
     "At start, builds the shaders of the shader list that comes with the port in the background, so places you see for the first time stutter less. The first start after an update or after clearing the shader cache takes longer: loading a stage waits until the build is done. The list holds only build recipes, no game code. Applies at the next start. On by default.": "시작할 때 포트에 포함된 셰이더 목록의 셰이더를 백그라운드에서 빌드하여, 처음 보는 장소에서 끊김이 줄어듭니다. 업데이트 후나 셰이더 캐시를 지운 후 첫 시작은 더 오래 걸립니다: 스테이지 로딩이 빌드가 끝날 때까지 기다립니다. 목록에는 빌드 레시피만 있고 게임 코드는 없습니다. 다음 시작부터 적용됩니다. 기본값은 켜짐입니다.",
-    "Building shaders %u%%": "셰이더 빌드 중 %u%%"
+    "Building shaders %u%%": "셰이더 빌드 중 %u%%",
+    "Restored trophy": "복원된 트로피",
+    "A trophy the developers cut before release, with their own rule: put three things on Trico while he sleeps or lies down, and let them stay there. It shows in its own section of the Trophies tab and does not count toward the 24.": "개발자가 출시 전에 삭제한 트로피로, 규칙도 그들이 정한 그대로입니다. 트리코가 잠들어 있거나 누워 있는 동안 물건 세 개를 올려 두고 그대로 두세요. 트로피 탭의 별도 항목에 표시되며 24개에는 포함되지 않습니다.",
+    "Trust meter": "신뢰도 표시",
+    "Mischief": "장난",
+    "Put three things on Trico while he sleeps, and let them stay there.": "트리코가 자는 동안 물건 세 개를 올려 두고 그대로 두세요.",
+    "Restored (cut from the game)": "복원됨 (게임에서 삭제됨)",
+    "Trust": "신뢰",
+    "Shows how much Trico trusts the boy, bottom left: always, or only while the game's pause menu is open. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset.": "트리코가 소년을 얼마나 신뢰하는지 왼쪽 아래에 표시합니다. 항상 표시하거나, 게임의 일시 정지 메뉴가 열려 있을 때만 표시합니다. 이 값은 게임이 직접 관리하며 장마다 올라갑니다(1~16). 신뢰가 높을수록 트리코가 흥분했을 때 소년이 더 가까이 다가갈 수 있습니다.",
+    "Always": "항상",
+    "Only in the pause menu": "일시 정지 메뉴에서만",
+    "PC Settings": "PC 설정",
+    "Choose": "선택",
+    "Change": "변경",
+    "Tab": "탭",
+    "Move bar in the game (F12)": "게임 내 동작 바 (F12)",
+    "Shows Trico's moves as a bar at the bottom of the screen while you play, after this menu is closed. Click a move to ask Trico for it.": "이 메뉴를 닫으면 플레이 중 화면 아래쪽에 트리코의 동작을 바로 표시합니다. 동작을 클릭하면 트리코에게 요청합니다."
   }
 }

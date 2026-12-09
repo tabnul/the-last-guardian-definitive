@@ -7,6 +7,18 @@ mkdir -p out
 # TLG_PGO (Clang): generate = instrumented build in out/gpu-pgogen, copied to
 # out/tlg-probe-pgogen.exe (play it, then TLG_PGO=merge); merge = pgo/*.profraw into
 # pgo/tlggpu.profdata; use, off. Default: use when pgo/tlggpu.profdata exists.
+# --test also builds and runs the CMake tests (out/gpu, ctest). TLG_TEST_NO_GPU=1 skips the ones
+# that need a GPU and a Vulkan driver (CI machines have neither) and the ci-skip ones.
+run_cmake_tests() {
+    if ! ninja -C out/gpu tlg-tests > out/tests-build.log 2>&1; then
+        grep -v '^\[' out/tests-build.log | tail -40 >&2
+        echo 'Test build failed (full log: out/tests-build.log)' >&2; exit 1
+    fi
+    local args=(--test-dir out/gpu --output-on-failure -j "$(nproc)")
+    # ci-skip: known failures on CI machines (gpu/CMakeLists.txt says why).
+    if [[ -n ${TLG_TEST_NO_GPU:-} ]]; then args+=(-LE '^(gpu|ci-skip)$'); fi
+    ctest "${args[@]}"
+}
 case $(uname -s) in
 MINGW*|MSYS*)
     # shellcheck source=msys2-env.sh
@@ -18,9 +30,12 @@ MINGW*|MSYS*)
           ! -f gpu/third_party/xbyak/xbyak/xbyak.h ]]; then
         git submodule update --init --recursive
     fi
+    # --ignore-whitespace: a Windows checkout (core.autocrlf=true, the CI default) turns the
+    # submodule files into CRLF while these patches stay LF (.gitattributes); CRLF vs LF context
+    # must not make the patch fail.
     for patch in gpu/patches/fsr-vulkan/*.patch; do
-        if ! git -C gpu/third_party/fsr-vulkan apply --reverse --check "$PWD/$patch" 2>/dev/null; then
-            git -C gpu/third_party/fsr-vulkan apply "$PWD/$patch"
+        if ! git -C gpu/third_party/fsr-vulkan apply --ignore-whitespace --reverse --check "$PWD/$patch" 2>/dev/null; then
+            git -C gpu/third_party/fsr-vulkan apply --ignore-whitespace "$PWD/$patch"
         fi
     done
     pgo=${TLG_PGO:-}
@@ -53,6 +68,7 @@ MINGW*|MSYS*)
     fi
     cp out/gpu/tlg-probe.exe out/gpu/tlg-gpu-capabilities.exe out/gpu/tlg-play.exe out/gpu/tlg-pad-tool.exe out/gpu/tlg-music-tool.exe out/
     echo "Built $PWD/out/tlg-probe.exe"
+    if [[ ${1:-} == --test ]]; then run_cmake_tests; fi
     exit 0
     ;;
 esac
@@ -108,8 +124,8 @@ if [[ ! -f gpu/third_party/fsr-vulkan/CMakeLists.txt || ! -f gpu/third_party/img
     git submodule update --init --recursive
 fi
 for patch in gpu/patches/fsr-vulkan/*.patch; do
-    if ! git -C gpu/third_party/fsr-vulkan apply --reverse --check "$PWD/$patch" 2>/dev/null; then
-        git -C gpu/third_party/fsr-vulkan apply "$PWD/$patch"
+    if ! git -C gpu/third_party/fsr-vulkan apply --ignore-whitespace --reverse --check "$PWD/$patch" 2>/dev/null; then
+        git -C gpu/third_party/fsr-vulkan apply --ignore-whitespace "$PWD/$patch"
     fi
 done
 cmake -S gpu -B out/gpu -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DTLG_PGO="$pgo" \
@@ -149,9 +165,9 @@ if [[ ${1:-} == --test ]]; then
     out/mouse-stick-test
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_runtime.c "${runtime[@]}" out/libatrac9.a -lm "${gpu[@]}" "${libraries[@]}" -o out/runtime-test
     out/runtime-test
-    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -Isrc tests/test_file_mods.c -o out/file-mods-test
+    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -Isrc tests/test_file_mods.c tests/zarchive_stub.c -o out/file-mods-test
     out/file-mods-test
-    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -Isrc tests/test_japanese_language.c -o out/japanese-language-test
+    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -Isrc tests/test_japanese_language.c tests/zarchive_stub.c -o out/japanese-language-test
     out/japanese-language-test
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_sema.c "${runtime[@]}" out/libatrac9.a -lm "${gpu[@]}" "${libraries[@]}" -o out/sema-test
     out/sema-test
@@ -184,4 +200,5 @@ if [[ ${1:-} == --test ]]; then
     out/cpu-check-test
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -I. -Isrc tests/test_input_timing.c -o out/input-timing-test
     out/input-timing-test
+    run_cmake_tests
 fi

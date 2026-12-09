@@ -123,15 +123,15 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         return;
     }
     if (key == "key_map") {
-        v.key_map = value;
+        v.key_map.Set(value);
         return;
     }
     if (key == "audio_device") {
-        v.audio_device = value;
+        v.audio_device.Set(value);
         return;
     }
     if (key == "trophy_key") {
-        v.trophy_key = value;
+        v.trophy_key.Set(value);
         return;
     }
     if (key == "pad_combo_quit" || key == "pad_combo_menu" || key == "pad_combo_qa" ||
@@ -268,7 +268,7 @@ void Set(Values& v, const std::string& key, const std::string& value) {
     } else if (key == "trico_helmet") {
         v.trico_helmet = i >= 1 && i <= 4 ? i : 0;
     } else if (key == "button_icons") {
-        v.button_icons = value == "playstation" ? 1 : value == "xbox" ? 2 : i == 1 || i == 2 ? i : 0;
+        v.button_icons = value == "playstation" ? 1 : value == "xbox" ? 2 : value == "keyboard" ? 3 : i >= 1 && i <= 3 ? i : 0;
     } else if (key == "hide_hints") {
         v.hide_hints = i != 0;
     } else if (key == "trophy_popup") {
@@ -283,6 +283,10 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.mod_horns = i != 0;
     } else if (key == "mod_foxtail") {
         v.mod_foxtail = i != 0;
+    } else if (key == "mod_mischief") {
+        v.mod_mischief = i != 0;
+    } else if (key == "trust_meter") {
+        v.trust_meter = i < 0 ? 0 : i > 2 ? 2 : i;
     } else if (key == "mod_plays") {
         v.mod_plays = i != 0;
     } else if (key == "mod_throw_up") {
@@ -324,13 +328,7 @@ void Set(Values& v, const std::string& key, const std::string& value) {
     } else if (key == "mouse_invert_y") {
         v.mouse_invert_y = i != 0;
     } else if (key == "mouse_sensitivity") {
-        v.mouse_sensitivity = Clamp(value.empty() ? 1.0f : f, 0.05f, 10.0f);
-    } else if (key == "mouse_smoothing") {
-        v.mouse_smoothing = Clamp(f, 0.0f, 0.95f);
-    } else if (key == "mouse_accel") {
-        v.mouse_accel = Clamp(f, 0.0f, 2.0f);
-    } else if (key == "mouse_deadzone") {
-        v.mouse_deadzone = Clamp(f, 0.0f, 0.5f);
+        v.mouse_sensitivity = Clamp(value.empty() ? 3.0f : f, 0.05f, 10.0f);
     } else if (key == "output_res") {
         for (int r = 0; r < OutputCount; ++r) {
             if (value == std::to_string(OutputWidths[r]) + "x" + std::to_string(OutputHeights[r])) {
@@ -507,11 +505,11 @@ void Load() {
     }
     // tlg: the upscaler row: Built-in (off), DLSS, FSR 3.1 or FSR 4; at Native AA quality the
     // choice is the anti-aliasing (DLAA, FSR native AA). Files from before the AA row, and
-    // other upscalers, load as DLSS. The quality (preset) is the render size the launcher
-    // patches in (startup); the menu keeps it for the next launch.
-    if (!aa_row_file || (v.upscaler != UpscalerTaa && v.upscaler != UpscalerFsr3 &&
-                         v.upscaler != UpscalerFsr4 && v.upscaler != UpscalerXess &&
-                         v.upscaler != UpscalerOff)) {
+    // unknown upscalers, load as DLSS. FSR 4.1.1 (experimental, tlg.ini only) stays; a GPU
+    // without it falls back in ConfigureUpscalerSupport. The quality (preset) is the render size
+    // the launcher patches in (startup); the menu keeps it for the next launch.
+    if (!aa_row_file || (v.upscaler != UpscalerTaa && v.upscaler != UpscalerFsr3 && !IsFsr4(v.upscaler) &&
+                         v.upscaler != UpscalerXess && v.upscaler != UpscalerOff)) {
         v.upscaler = UpscalerDlss;
     }
     // tlg: the AA row is gone (2026-11-07); a file with AA off keeps its picture as Built-in.
@@ -539,8 +537,7 @@ void Load() {
         {"TLG_SHOW_FPS", "show_fps"},                {"TLG_FSR_VELOCITY", "fsr_velocity"},
         {"TLG_DLSS_PRESET", "dlss_preset"},
         {"TLG_MOUSE", "mouse_enabled"},              {"TLG_MOUSE_SENS", "mouse_sensitivity"},
-        {"TLG_MOUSE_INVERT_Y", "mouse_invert_y"},    {"TLG_MOUSE_SMOOTHING", "mouse_smoothing"},
-        {"TLG_MOUSE_ACCEL", "mouse_accel"},          {"TLG_MOUSE_DEADZONE", "mouse_deadzone"},
+        {"TLG_MOUSE_INVERT_Y", "mouse_invert_y"},
         {"TLG_SMAA", "smaa"},                        {"TLG_DLAA", "dlaa"},
         {"TLG_LEVEL_SELECT", "level_select"},       {"TLG_TRICO_DROOL", "trico_drool"},
         {"TLG_TRICO_HELMET", "trico_helmet"},
@@ -549,6 +546,7 @@ void Load() {
         {"TLG_MOD_TREASURES", "mod_treasures"},     {"TLG_MOD_HORNS", "mod_horns"},
         {"TLG_MOD_PLAYS", "mod_plays"},             {"TLG_MOD_THROW_UP", "mod_throw_up"},
         {"TLG_MOD_HINTS", "mod_hints"},             {"TLG_MOD_FOXTAIL", "mod_foxtail"},
+        {"TLG_MOD_MISCHIEF", "mod_mischief"},       {"TLG_TRUST_METER", "trust_meter"},
         {"TLG_CAS", "cas"},                          {"TLG_COLOR_ADJUST", "color_adjust"},
         {"TLG_HDR", "hdr"},                          {"TLG_FG", "frame_generation"},
         {"TLG_ARENA_RELEASE", "arena_release"},      {"TLG_GC_LIVE_BUDGET", "gc_live_budget"},
@@ -944,17 +942,16 @@ void Save() {
                  v.engine_fps.load(), int(v.hdr.load()), int(v.deferred_readback.load()), int(v.stale_readback.load()),
                  int(v.restart_unconfirmed.load()));
     std::fprintf(file, "frame_generation=%d\n", v.frame_generation.load());
-    std::fprintf(file, "audio_device=%s\naudio_surround=%d\n", v.audio_device.c_str(), int(v.audio_surround.load()));
-    std::fprintf(file, "trophy_key=%s\ntrophy_popup=%d\n", v.trophy_key.c_str(), int(v.trophy_popup.load()));
+    std::fprintf(file, "audio_device=%s\naudio_surround=%d\n", v.audio_device.Get().c_str(), int(v.audio_surround.load()));
+    std::fprintf(file, "trophy_key=%s\ntrophy_popup=%d\n", v.trophy_key.Get().c_str(), int(v.trophy_popup.load()));
     std::fprintf(file, "keep_gpu_textures=%d\n", int(v.keep_gpu_textures.load()));
     std::fprintf(file, "shader_prebuild=%d\n", int(v.shader_prebuild.load()));
     std::fprintf(file, "arena_release=%d\ngc_live_budget=%d\n", int(v.arena_release.load()),
                  int(v.gc_live_budget.load()));
     std::fprintf(file,
-                 "mouse_enabled=%d\nmouse_sensitivity=%.2f\nmouse_invert_y=%d\nmouse_smoothing=%.2f\n"
-                 "mouse_accel=%.2f\nmouse_deadzone=%.2f\nkey_map=%s\n",
+                 "mouse_enabled=%d\nmouse_sensitivity=%.2f\nmouse_invert_y=%d\nkey_map=%s\n",
                  int(v.mouse_enabled.load()), v.mouse_sensitivity.load(), int(v.mouse_invert_y.load()),
-                 v.mouse_smoothing.load(), v.mouse_accel.load(), v.mouse_deadzone.load(), v.key_map.c_str());
+                 v.key_map.Get().c_str());
     std::fprintf(file,
                  "dlaa=%d\nshadow_scale=%d\nsmaa=%d\ncolor_adjust=%d\n"
                  "color_brightness=%.2f\ncolor_contrast=%.2f\ncolor_saturation=%.2f\ncolor_gamma=%.2f\n",
@@ -986,6 +983,8 @@ void Save() {
                  int(v.mod_horns.load()), int(v.mod_foxtail.load()));
     std::fprintf(file, "mod_plays=%d\nmod_throw_up=%d\nmod_hints=%d\n", int(v.mod_plays.load()),
                  v.mod_throw_up.load(), int(v.mod_hints.load()));
+    std::fprintf(file, "mod_mischief=%d\ntrust_meter=%d\n", int(v.mod_mischief.load()),
+                 v.trust_meter.load());
     std::fprintf(file, "leaf_ao=%d\n", v.leaf_ao.load());
     for (const auto& [name, member] : EffectKeys)
         std::fprintf(file, "%s=%d\n", name, (v.*member).load());
@@ -1183,7 +1182,7 @@ int AaModeOf() {
     if (!AaOn() || v.upscaler == UpscalerTaa || v.upscaler == UpscalerOff) return AaOff;
     if (v.upscaler == UpscalerFsr3) return AaFsr3Native;
     if (v.upscaler == UpscalerXess) return AaXessNative;
-    return v.upscaler == UpscalerFsr4 ? AaFsr4Native : AaDlaa;
+    return IsFsr4(v.upscaler) ? AaFsr4Native : AaDlaa;
 }
 
 void SetAaMode(int mode) {

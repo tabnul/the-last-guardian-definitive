@@ -2,6 +2,10 @@
 #undef NDEBUG /* the checks are asserts; release builds define NDEBUG */
 #include "../src/runtime_services.c"
 #include <assert.h>
+#ifdef _WIN32 /* no setenv/unsetenv; an empty value removes the variable */
+#define setenv(name, value, overwrite) _putenv_s(name, value)
+#define unsetenv(name) _putenv_s(name, "")
+#endif
 
 uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *nid) { (void)table; (void)count; (void)nid; return 0; }
 int tlggpu_text_input_begin(const char *text, const char *prompt) { (void)text; (void)prompt; return 0; }
@@ -18,6 +22,15 @@ int tlggpu_save_message_begin(int kind, int code, uint64_t value, const char *te
 int tlggpu_save_message_poll(void) { return message_next; }
 void tlggpu_save_dialog_close(void) {}
 void tlggpu_save_progress(int kind, int active, int percent, const char *text) { (void)kind; (void)percent; (void)text; progress_shown=active; }
+/* Trophy set: none loaded (no trophy file), nothing unlocked. */
+const char *runtime_file_user_dir(void) { return "."; }
+void tlggpu_trophy_setup(const void *trp, uint64_t trp_size, const void *npbind, uint64_t npbind_size, const char *store, int language) {
+    (void)trp; (void)trp_size; (void)npbind; (void)npbind_size; (void)store; (void)language;
+}
+int tlggpu_trophy_unlock(int id, int *platinum) { (void)id; if (platinum) *platinum=-1; return 0; }
+void tlggpu_trophy_flags(uint32_t flags[4]) { memset(flags,0,4*sizeof flags[0]); }
+int tlggpu_trophy_next_locked(void) { return -1; }
+int tlggpu_trophy_count(void) { return 0; }
 void tlggpu_save_toast(int kind) { (void)kind; ++toasts; }
 int runtime_savedata_param(int32_t user, const char *dir, void *param) { (void)user; (void)dir; (void)param; return -1; }
 int runtime_savedata_icon(int32_t user, const char *dir, char *out, size_t size) { (void)user; (void)dir; (void)out; (void)size; return -1; }

@@ -1,7 +1,11 @@
 #include <thread>
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 #endif
 // SPDX-License-Identifier: GPL-2.0-or-later
@@ -15,10 +19,12 @@
 // again only when its text changes, so a tick compiles nothing and creates few strings.
 #include "tlg_fun.h"
 #include "tlg_fun_points.h"
+#include "tlg_keycaps.h"
 #include "tlg_lab.h"
 #include "tlg_overlay.h"
 #include "tlg_settings.h"
 #include "tlg_toggles.h"
+#include "tlg_trophy.h"
 #include "video_core/renderer_vulkan/shader_list.h"
 #include "video_core/renderer_vulkan/shader_recipe.h"
 #include "native/native_vkb_shader_prebuild.h"
@@ -272,28 +278,87 @@ local XBOXPAD={R1={158.0,7.7},R2={159.4,-1.1},L1={66.0,7.7},L2={64.6,-1.1},Left=
 -- wide: screen shape / 16:9 (1 up to 16:9). The game draws the glow that much wider, from its left
 -- edge (the glow sheet has 32 pixels a button), so its place moves left by half the extra width.
 -- The PlayStation places get the same move under names of their own ('Ps'..name), wider than 16:9.
-local function ButtonIcons(xbox,wide)
+-- mode: 0 PlayStation, 1 Xbox, 2 keyboard and mouse (issue #136). ver changes with every key or
+-- pad remap (tlg_keycaps.cpp); remap: the button each hint button glows on with a remapped pad
+-- ({Cross='Circle'}: the controller's cross is bound to circle, so the glow goes on circle).
+-- Keyboard: every hint gets a picture of its own with just its keys (a slot texture tlg_guide_NN,
+-- drawn on the PC side) instead of the pad, and its glow goes on those keys ('K'..slot..name).
+local function ButtonIcons(mode,wide,ver,remap)
   local G=GuideSystem local B=G and G._Const and G._Const.BUTTON
   if not B or not B.Cross or Loading() then return end
-  if not Guide_SetButtonData or not Guide_SetButtonParam then return end
-  -- The engine keeps the first place it was given for a button name, so the Xbox places go in
-  -- under names of their own ('Xb'..name) and the hints ask for those while Xbox icons are on.
+  if not Guide_SetButtonData or not Guide_SetButtonParam or not Guide_CreateGuide then return end
+  -- The engine keeps the first place it was given for a button name, so the other places go in
+  -- under names of their own ('Xb'..name and so on, tagged per remap and screen shape) and the
+  -- hints ask for those.
   local shift=16*((wide or 1)-1)
-  _TLGPADPS=shift>0.05
-  local function Names()
-    for k,v in pairs(XBOXPAD) do local d=B[k]
-      if d then Guide_SetButtonData('Xb'..k,d.uv[1],d.uv[2],d.uv[3],d.uv[4],v[1]-shift,v[2]) end
+  remap=remap or {}
+  local tag=tostring(ver or 0)..string.format('_%d_',math.floor(shift*10+0.5))
+  _TLGPADTAG=tag _TLGPADXB=mode==1 _TLGPADKB=mode==2
+  _TLGPADPS=shift>0.05 or next(remap)~=nil
+  local function Keys()
+    _TLGKB={}
+    if not _TLGPADKB or not G.data_list then return end
+    _TLGKBTEX=_TLGKBTEX or {}
+    local ls=loadstring or load
+    for i,data in ipairs(G.data_list) do
+      local p=data.sysParam local e=data.effect and data.effect.Param
+      if p and p.DbgName and e then
+        local seen,list={},{}
+        for j,ef in pairs(e) do local id=ef.uvID
+          if type(id)=='string' and not seen[id] then seen[id]=true list[#list+1]=id end
+        end
+        table.sort(list)
+        local f=#list>0 and ls('--TLGKBM '..table.concat(list,'+'))
+        local slot,glow if f then slot,glow=f() end
+        if slot then
+          local tex=_TLGKBTEX[slot]
+          if tex==nil then
+            local ok,t=pcall(Load,string.format('game/textures/ui/alert/tlg_guide_%02d',slot))
+            tex=ok and t or false _TLGKBTEX[slot]=tex
+          end
+          local ok,name=false,nil
+          if tex then ok,name=pcall(tex.GetName,tex) end
+          if ok and name then
+            local ids={}
+            for id,g in pairs(glow) do local d=B[g[3] and 'StickBaseL' or 'Square']
+              Guide_SetButtonData('K'..tag..slot..id,d.uv[1],d.uv[2],d.uv[3],d.uv[4],g[1]-shift,g[2]) ids[id]=true
+            end
+            _TLGKB[p.DbgName]={slot=slot,tex=name,ids=ids}
+          end
+        end
+      end
     end
-    if _TLGPADPS then for k,d in pairs(B) do
-      if d.uv and d.offsetX then Guide_SetButtonData('Ps'..k,d.uv[1],d.uv[2],d.uv[3],d.uv[4],d.offsetX-shift,d.offsetY) end
-    end end
+  end
+  local function Names()
+    for k,d in pairs(B) do
+      if d.uv and d.offsetX then
+        local q=B[remap[k] or k] and (remap[k] or k) or k local o=B[q]
+        local x=XBOXPAD[q]
+        if x then Guide_SetButtonData('Xb'..tag..k,o.uv[1],o.uv[2],o.uv[3],o.uv[4],x[1]-shift,x[2]) end
+        if _TLGPADPS then Guide_SetButtonData('Ps'..tag..k,o.uv[1],o.uv[2],o.uv[3],o.uv[4],o.offsetX-shift,o.offsetY) end
+      end
+    end
+    Keys()
   end
   if not _TLGPADSET then
     _TLGPADSET=Guide_SetButtonParam
     Guide_SetButtonParam=function(n,id,...)
-      if _TLGPADXB and XBOXPAD[id] then id='Xb'..id
-      elseif not _TLGPADXB and _TLGPADPS and type(id)=='string' and B[id] then id='Ps'..id end
+      if type(id)=='string' then
+        local k=_TLGPADKB and _TLGKB and _TLGKB[n]
+        if k then if k.ids[id] then id='K'.._TLGPADTAG..k.slot..id end
+        elseif _TLGPADXB and XBOXPAD[id] then id='Xb'.._TLGPADTAG..id
+        elseif _TLGPADPS and B[id] then id='Ps'.._TLGPADTAG..id end
+      end
       return _TLGPADSET(n,id,...)
+    end
+  end
+  if not _TLGGUIDESET then
+    -- The 10th value is the pad picture: a hint with keys gets its slot picture instead.
+    _TLGGUIDESET=Guide_CreateGuide
+    Guide_CreateGuide=function(n,a2,a3,a4,a5,a6,a7,a8,a9,a10,...)
+      local k=_TLGPADKB and _TLGKB and _TLGKB[n]
+      if k then a10=k.tex end
+      return _TLGGUIDESET(n,a2,a3,a4,a5,a6,a7,a8,a9,a10,...)
     end
   end
   if not G._tlgCreate then
@@ -301,8 +366,11 @@ local function ButtonIcons(xbox,wide)
     G.CreateObject=function(self,...) pcall(Names) return G._tlgCreate(self,...) end
   end
   -- The first run regenerates too when the PlayStation places move (hints made before the hook).
-  if (_TLGPADXB or false)==xbox and (_TLGPADXB~=nil or not _TLGPADPS) then return end
-  _TLGPADXB=xbox
+  local state=mode..'|'..tag
+  if _TLGPADSTATE==state then return end
+  local first=_TLGPADSTATE==nil
+  _TLGPADSTATE=state
+  if first and mode==0 and not _TLGPADPS then return end
   if G.isCreateObj then pcall(G.RegenerationGuide,G) end
 end
 
@@ -419,10 +487,51 @@ local function Helmet(m)
   end
 end
 -- Field of view: every camera mode has its own GameCameraParam (Base_FovDeg 70 as shipped).
+-- gamecamera_param_ref is the live camera the game blends toward the current mode each frame:
+-- widening it too fed our own result back into the blend and the view grew on and on (#119).
+-- The game also copies widened params (the cutscene param at the title screen): a value we wrote
+-- keeps the game's value it came from (W), so a copy is not widened a second time.
+-- fresh: the game has just written its own value (OverwriteParam), it is the new base.
+local function FovOne(o,n,pct,fresh)
+  local W=B.fovw or {} B.fovw=W
+  local key='fov|'..n
+  local s,e=tostring(o.Base_FovDeg),B[key]
+  if fresh then B[key]={b=o.Base_FovDeg,w=s}
+  elseif W[s] and (not e or s~=e.w) then B[key]={b=W[s],w=s} end
+  Scale(o,key,'Base_FovDeg',pct)
+  if B[key] then W[tostring(o.Base_FovDeg)]=B[key].b end
+end
+-- The game makes camera params on the spot (a lever, Trico's jump: a clone filled from its tables
+-- by GameCamera.OverwriteParam); they are not in the list made at the area load, so the wrap
+-- widens each one right after the game fills it.
+local function FovWrap()
+  local G=GameCamera
+  if type(G)~='table' or type(G.OverwriteParam)~='function' or G.OverwriteParam==B.fovwf then return end
+  local orig=G.OverwriteParam
+  B.fovwf=function(modified,obj,...)
+    if type(obj)=='string' then obj=FindObject(obj) end
+    local before=obj and obj.Base_FovDeg
+    local r=orig(modified,obj,...)
+    local pct=B.fovpct
+    if obj and pct and pct~=100 and type(obj.Base_FovDeg)=='number' then
+      local ok,n=pcall(function() return obj:GetName() end)
+      if ok and type(n)=='string' and n~='gamecamera_param_ref' then
+        FovOne(obj,n,pct,obj.Base_FovDeg~=before)
+        B.fovc=(B.fovc or 0)+1
+      end
+    end
+    return r
+  end
+  G.OverwriteParam=B.fovwf
+end
 local function Fov(deg)
   if deg==70 and not B.fovd then return end
+  local pct=deg*100/70
+  B.fovpct=pct
+  FovWrap()
   for _,n in ipairs(Each('fovl','GameCameraParam','gamecamera_param')) do
-    Scale(FindObject(n),'fov|'..n,'Base_FovDeg',deg*100/70)
+    local o=FindObject(n)
+    if o and n~='gamecamera_param_ref' then FovOne(o,n,pct) end
   end
   B.fovd=deg~=70
 end
@@ -481,6 +590,9 @@ end
 // The start of the function the tick runs: objects are looked up again every run.
 constexpr std::string_view PerRun = R"(
 return function()
+if _TLG_COLARM then pcall(_TLG_COLARM) end
+if _TLGMISCHIEF and _TLG_TROPHYARM then pcall(_TLG_TROPHYARM) end
+if _TLG_TRUST then pcall(_TLG_TRUST) end
 B.run=(B.run or 0)+1
 local pp=FindObject('_default_env_pp')
 local cam=FindObject('_trico_camera')
@@ -518,6 +630,7 @@ std::string DevChunk() {
 std::mutex fun_mutex;
 std::string fun_queue;
 std::atomic<int> fun_tricos{-1};
+std::atomic<int> trust_level{0}; // Trico's trust (MischiefLua _TLG_TRUST), 0 = none or meter off
 std::atomic<bool> disco{false}; // Trico's disco eyes (TlgFun::Disco)
 std::atomic<bool> eye_custom{false}; // Trico's own eye colour (TlgFun::EyeColour)
 std::string size_pending; // the latest Trico size, under fun_mutex: a slider drag sends only the last
@@ -554,6 +667,100 @@ void FunQueue(const std::string& code) {
     std::lock_guard lock(fun_mutex);
     fun_queue += "\ndo local ok,e=pcall(function()\n" + code + "\nend) if not ok then L('fun error: '..tostring(e)) end end\n";
 }
+
+// Column jump fix (workaround, issue #120): s14_CondorClash _000_Start, Trico's small slide turn
+// on a column (c_column_turn_15_*) pushes his AI point away and back at ~146 m/s above 30 FPS, so
+// the game warps him (proxy error rescue) or he freezes before the jump down. While he is on the
+// last column (his chosen jump is Jump_column_to_stand, the jump down) and plays a slide turn (and
+// 60 frames after) the frame rate is capped at 30, the same
+// switch as the slow-motion fixes (no effect at 30 FPS). The Trico stage script does not load
+// through tlg_lua_load and exists only in s14 (some time after the scene starts), so every settings
+// tick (PerRun) looks for it and wraps its Exec once per script load ("column jump fix on").
+constexpr std::string_view ColumnCapLua = R"(
+_TLG_COLARM=function()
+local T=Ai2 and Ai2.Condor and Ai2.Condor.StageScripts and Ai2.Condor.StageScripts.CondorClash
+if T and not T._tlg_exec then
+  T._tlg_exec=T.Exec
+  local hold,on=0,false
+  T.Exec=function(self,props)
+    pcall(function()
+      local i=props.currentInfo
+      local s=i and i.selectSpAction
+      local last=type(s)=='table' and s.name=='Jump_column_to_stand'
+      if last and props.isColumnMovementMode and i.isPlayingSlideAnim then hold=60 elseif hold>0 then hold=hold-1 end
+      local c=hold>0
+      if c~=on then on=c L('column cap '..(c and 'on' or 'off')) end
+    end)
+    return T._tlg_exec(self,props)
+  end
+  L('column jump fix on')
+end end
+)";
+
+
+// Mods > Restored trophy (tlg.ini mod_mischief): the developers' cut trophy TROPHY_Set_on_Sleeping_Trico
+// (ai2/condor/condorcommontrophy.lua, commented out with its two calls). Their own rule, run from the
+// game's own trophy tick (Ai2.TrophyScript.Tick, condorscripttick.lua): while Trico sleeps or lies
+// down, count the barrels, pots, helmets, shields and bolts inside his volume JudgeVol_Outer_Trophy24
+// (still in his data, ai2volumeentitycondor.bod), less the one in the boy's hands; at least
+// TrophySetupTbl.Set_on_Sleeping_Trico (3) for 3 s unlocks it. Their timer never started (nil), so
+// it is ours here. The settings tick (PerRun) wraps the tick once per script load while it is on.
+// "trophy mischief" goes to the C++ side, which unlocks the restored trophy (TlgTrophy::Mischief).
+constexpr std::string_view MischiefLua = R"(
+local MISCHIEF_SUB={'Barrel','Pot_Mini','TC_Barrel','TC_Barrel_pullOut','CA_Barrel','FF_Barrel','FB_Pot_Mini',
+  'TreasurePot_Gold','TreasurePot_Silver','TreasurePot_Bronze','Pot_Bronz','Helmet','Mirror_Shield','Bolt'}
+local function MischiefJudge(st)
+  local U=Ai2.Utils
+  local pp=U.GetAIProps('Player')
+  local props=U.GetAIProps('Condor')
+  if not pp or not props then return end
+  local info=props.currentInfo
+  local mode=info.controlMode
+  local asleep=mode=='SLEEP' or mode=='LIEDOWN'
+  local n=0
+  if asleep then
+    local ok,list=U.IsInVolumeSubTypeByAssetName(props,'JudgeVol_Outer_Trophy24',MISCHIEF_SUB)
+    if ok and type(list)=='table' then
+      for _ in pairs(list) do n=n+1 end
+      local ext=pp.currentInfo and pp.currentInfo.ai2Ext
+      local held=ext and ext.attachingInterestName
+      if held and held~='' and U.IsInVolumeByAssetName(props,'JudgeVol_Outer_Trophy24',held) then n=n-1 end
+    end
+  end
+  if asleep~=st.asleep or n~=st.n then
+    st.asleep,st.n=asleep,n L('mischief '..tostring(mode)..' things '..n)
+  end
+  local need=(TrophySetupTbl and tonumber(TrophySetupTbl.Set_on_Sleeping_Trico)) or 3
+  if n>=need then
+    st.t=st.t+(tonumber(info.dt) or 0)
+    if st.t>=3 and not st.done then st.done=true L('trophy mischief') end
+  else st.t=0 end
+end
+_TLG_TROPHYARM=function()
+  local T=Ai2 and Ai2.TrophyScript
+  if not T or type(T.Tick)~='function' or T._tlg_tick then return end
+  T._tlg_tick=T.Tick
+  local st={t=0,n=-1}
+  T.Tick=function(this,...)
+    if _TLGMISCHIEF then
+      local ok,err=pcall(MischiefJudge,st)
+      if not ok and not st.err then st.err=true L('mischief error '..tostring(err)) end
+    end
+    return T._tlg_tick(this,...)
+  end
+  L('mischief judge on')
+end
+-- Mods > Trust meter (tlg.ini trust_meter): the game's own trust level (GetTrustLevel: one step per
+-- stage, 1 to 16; 1 while Trico wears the other Trico's mask), sent when it changes; 0 = no Trico.
+_TLG_TRUST=function()
+  local lv=0
+  if _TLGTRUSTON and Ai2 and Ai2.Utils and Ai2.Utils.GetAIProps('Condor') then
+    local ok,v=pcall(Ai2.CommonScript.Condor.GetTrustLevel)
+    lv=ok and tonumber(v) or 0
+  end
+  if lv~=_TLGTRUSTLV then _TLGTRUSTLV=lv L('trust '..lv) end
+end
+)";
 
 // Grip log (TLG_GRIP_LOG=1, AMD fall-off test 2026-11-09): per tick the boy's physics state, what he
 // rides or holds, his and Trico's position and the game's frame time. Quiet while nothing changes;
@@ -868,6 +1075,13 @@ std::string SetChunk() {
     code += TlgLab::Lua(s.wind_skip.load());
     code += DevChunk();
     code += FunChunk();
+    // tabnul's s14 column cap (old renderer only): the new engine (TLG_VKB=1) has the root fix
+    // (lua_patches.json StayCondor rule, engine.db COLUMN-JUMP-120) and no cap.
+    static const bool vkb_renderer = [] { const char* e = std::getenv("TLG_VKB"); return e && e[0] == '1'; }();
+    if (!vkb_renderer) code += ColumnCapLua;
+    code += MischiefLua;
+    code += std::string("_TLGMISCHIEF=") + (s.mod_mischief.load() ? "true" : "false") +
+            " _TLGTRUSTON=" + (s.trust_meter.load() != 0 ? "true" : "false") + "\n";
     code += PerRun;
     // Proof that the game's exit list ran (config and perpetual data are saved there, gameflag.lua).
     code += "if not _TLGEXITCB and type(ExitCallback)=='table' then _TLGEXITCB=true "
@@ -903,7 +1117,8 @@ std::string SetChunk() {
     code += std::string("Treasures(") + (s.mod_treasures.load() ? "true" : "false") + ") Horns(" +
             (s.mod_horns.load() ? "true" : "false") + ") Foxtail(" +
             (s.mod_foxtail.load() ? "true" : "false") + ") ButtonIcons(" +
-            (s.XboxIcons() ? "true" : "false") + "," + std::to_string(WideFactor()) + ")\n";
+            std::to_string(s.IconMode()) + "," + std::to_string(WideFactor()) + "," +
+            std::to_string(TlgKeycaps::Version()) + "," + TlgKeycaps::PadRemapLua() + ")\n";
     if (subtitle_shift || subtitle_drop) {
         // Re-applied every tick: SubtitleSystem:Initialize resets it to (0, -OFFSET_Y). The second
         // value is the offset upwards, so the drop is added to the game's -OFFSET_Y.
@@ -1055,6 +1270,30 @@ bool GameEdits(std::string& patched, std::string_view name) {
         for (size_t at = patched.find(Close); at != std::string::npos; at = patched.find(Close, at + 1)) {
             patched.insert(at + Close.size(), " do local f=(loadstring or load)('--TLGPAUSE0') if f then f() end end");
         }
+        // The PC Settings row ends the pause (its own end request) at the menu's next tick.
+        static constexpr std::string_view Update = "Update = function(self)";
+        if (const size_t at = patched.find(Update); at != std::string::npos) {
+            patched.insert(at + Update.size(), " do local f=(loadstring or load)('--TLGDOOR') if f then f() end end");
+        }
+        return true;
+    }
+    static constexpr std::string_view SettingFile = "/common/gamemenusetting.lua";
+    if (name.size() >= SettingFile.size() &&
+        std::equal(SettingFile.begin(), SettingFile.end(), name.end() - SettingFile.size(),
+                   [](char a, char b) { return a == std::tolower(static_cast<unsigned char>(b)); })) {
+        // The PC Settings row of the Options lists (src/probe.c): one part per list, the unused Exit
+        // Game model (its text is the overlay's). Title: half way between Copyright and Back;
+        // pause: the free row above Back, or Treasure's row when the list has no Treasure.
+        static constexpr std::string_view Back = "\"OptionMenu_ITEM_RETURN2\"";
+        const size_t back = patched.find(Back);
+        const size_t entry = back == std::string::npos ? back : patched.rfind('{', back);
+        if (entry == std::string::npos) {
+            return false;
+        }
+        patched.insert(entry,
+            "{\"option\", \"\", \"OptionMenu_ITEM_PC2\", \"game/objects/ui/gamemenu/model/SYS_EXITGAME\", 960.0, 660.0, \"Center\", 0.0, 0.0, 0.15 }, "
+            "{\"option\", \"UseSc2Layout\", \"OptionMenu_ITEM_PC\", \"game/objects/ui/gamemenu/model/SYS_EXITGAME\", \"game/objects/ui/gamemenu/model/SYS_OPTION_ITEM_COPYRIGHT_model_pos\" }, "
+            "{\"option\", \"UseSc2Layout\", \"OptionMenu_ITEM_PC3\", \"game/objects/ui/gamemenu/model/SYS_EXITGAME\", \"game/objects/ui/gamemenu/model/SYS_OPTION_ITEM_TREASURE_model_pos\" }, ");
         return true;
     }
     if (name == "data_trico/game/scripts/common/GameSetupTbl.lua") {
@@ -1068,6 +1307,19 @@ bool GameEdits(std::string& patched, std::string_view name) {
         for (size_t at = patched.find(LoadEnd); at != std::string::npos;
              at = patched.find(LoadEnd, at + LoadEnd.size() + Loaded.size())) {
             patched.insert(at + LoadEnd.size(), Loaded);
+            changed = true;
+        }
+        // Issue #121 (mirror missing from the boy's hand): StartStage wipes the hide list
+        // (Reset_Game -> Reset_Sub_A) without showing what is on it, so an object hidden at that
+        // moment stays hidden for good (the mirror in s04-s14). Show the hidden models first. Only the
+        // models: the game's PopHidingObject_RecAll also turns physics back on, which mid stage
+        // switch made the boy fall through the floors.
+        static constexpr std::string_view ResetGame = "self:Reset_Game()";
+        if (const size_t at = patched.find(ResetGame); at != std::string::npos) {
+            patched.insert(at,
+                           "pcall(function() for _, r in pairs(MissionScript_State.stack_Visible_Active) do"
+                           " for _, n in ipairs(r.hidden or {}) do local o = FindObject(n)"
+                           " if o then o.renderableFlags = '~Hidden' end end end end) ");
             changed = true;
         }
         // A stage started from the QA menu or the Extras tab is loaded on top of the current one (StartStage
@@ -1360,6 +1612,12 @@ extern "C" void tlg_pad_timeline(const char* event); // src/runtime_pad.c: the p
 // step in whole 1/360 s units as in the 30 FPS game (tabnul 2d019e33 / 241cf1c3, public issue 131).
 extern "C" volatile unsigned char tlg_slowmo_game_step = 0;
 
+// PC Settings row in the pause menu's Options list (src/probe.c, tlg_overlay.cpp): the overlay asks
+// for the pause to end; once the game menu is gone, probe.c lets the list draw again next time.
+extern "C" volatile int tlg_door_end_pause = 0;
+extern "C" void tlg_door_menu_gone(void);
+static bool door_pause_ending = false; // game thread only
+
 extern "C" void tlg_lua_status(uintptr_t loadbuffer) {
     original = reinterpret_cast<LoadFn>(loadbuffer);
 }
@@ -1420,6 +1678,12 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
             TlgSettings::Get().credits_fps_lock = slowmo ? 30u : 0u;
             tlg_slowmo_game_step = slowmo;
         }
+        // Column jump fix (s14, see PatchChunk): 30 FPS while Trico's column slide turn runs.
+        static bool column = false;
+        if (text == "column cap on" || text == "column cap off") {
+            column = text == "column cap on";
+            TlgSettings::Get().credits_fps_lock = (slowmo || column) ? 30u : 0u;
+        }
         // Bridge fix (s10): the cap ends with the slow-motion cutscene, not the speed reset.
         if (slowmo && text.starts_with("demo game/stages/s10_Pit/demo/pi_160_p04_A ") &&
             text.find("finish") != std::string_view::npos) {
@@ -1440,6 +1704,14 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
             text.substr(8).starts_with(StartPoint()->stage)) {
             fur_due = std::chrono::steady_clock::now() + std::chrono::seconds(5);
             fur_due_set = true;
+        }
+        // Restored trophy (MischiefLua): only while the switch is on.
+        if (text == "trophy mischief" && TlgSettings::Get().mod_mischief.load()) {
+            const bool fresh = TlgTrophy::Unlock(TlgTrophy::Mischief);
+            std::printf("Trophies: restored trophy Mischief %s\n", fresh ? "unlocked" : "was already unlocked");
+        }
+        if (text.starts_with("trust ")) {
+            trust_level = std::atoi(std::string(text.substr(6)).c_str());
         }
         if (text.starts_with("fun tricos ")) {
             fun_tricos = std::atoi(std::string(text.substr(11)).c_str());
@@ -1502,10 +1774,18 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
                     slowmo = false;
                     tlg_slowmo_game_step = 0;
                 }
-                TlgSettings::Get().credits_fps_lock = credits ? credits_fps : slowmo ? 30u : 0u;
+                if (!scene.starts_with("s14_CondorClash ")) {
+                    column = false;
+                }
+                TlgSettings::Get().credits_fps_lock = credits ? credits_fps : (slowmo || column) ? 30u : 0u;
             }
         }
         return original(L, options, Empty.data(), Empty.size(), name);
+    }
+    if (StartsWith(buffer, size, "--TLGKBM ")) { // a hint's keyboard picture slot (issue #136)
+        static std::string chunk; // game thread only
+        chunk = TlgKeycaps::SlotLua(std::string_view(buffer + 9, size - 9));
+        return original(L, options, chunk.data(), chunk.size(), name);
     }
     if (StartsWith(buffer, size, "--TLGVAL ")) {
         TlgLab::Report(std::string_view(buffer + 9, size - 9));
@@ -1517,7 +1797,21 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
         return original(L, options, pad.data(), pad.size(), name);
     }
     if (StartsWith(buffer, size, "--TLGPAUSE")) {
-        TlgOverlay::SetPauseMenu(size > 10 && buffer[10] == '1');
+        const bool open = size > 10 && buffer[10] == '1';
+        TlgOverlay::SetPauseMenu(open);
+        if (!open && door_pause_ending) {
+            door_pause_ending = false;
+            tlg_door_menu_gone();
+        }
+        return original(L, options, Empty.data(), Empty.size(), name);
+    }
+    if (StartsWith(buffer, size, "--TLGDOOR")) { // PauseMenuUI.Update, every frame
+        if (tlg_door_end_pause) {
+            tlg_door_end_pause = 0;
+            door_pause_ending = true;
+            static constexpr std::string_view End = "PauseMenuUI.isEndPauseRequest = true";
+            return original(L, options, End.data(), End.size(), name);
+        }
         return original(L, options, Empty.data(), Empty.size(), name);
     }
     if (StartsWith(buffer, size, "--TLGLOADING")) {
@@ -1791,6 +2085,10 @@ void CountTricos() {
 
 int Tricos() {
     return fun_tricos;
+}
+
+int TrustLevel() {
+    return trust_level;
 }
 
 // EyeColorRandomSet('START') saves the eye colours in work.eyeDemoRandom_Backup (which must exist)

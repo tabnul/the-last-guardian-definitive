@@ -25,12 +25,18 @@
 #include "tlg_lab.h"
 #include "tlg_fun.h"
 #include "tlg_lang.h"
+#include "tlg_extra_icons.h"
 #include "tlg_fun_icons.h"
 #include "tlg_fun_points.h"
 #include "tlg_graphics.h"
 #include "tlg_perf_stats.h"
 #include "tlg_trophy.h"
 extern "C" void runtime_restart(void); // src/probe.c: starts the launch again, ends this process
+// src/probe.c, the PC Settings row in the game's Options list: the menu opened from it closed; the
+// row's text place (1080p pixels) while its list is on screen.
+extern "C" void tlg_door_closed(void);
+extern "C" int tlg_door_label(float* x, float* y, int* title);
+extern "C" volatile int tlg_door_end_pause; // tlg_lua.cpp: ends the pause menu at its next tick
 #include "common/elf_info.h"
 #include "imgui.h"
 #include "imgui_internal.h" // RegisterUserTexture (save pictures)
@@ -48,6 +54,12 @@ asm(".section .rdata,\"dr\"\n"
     ".incbin \"" TLG_FONT_PATH "\"\n"
     ".global tlg_font_ttf_end\n"
     "tlg_font_ttf_end:\n"
+    ".balign 16\n"
+    ".global tlg_font_bold_ttf\n"
+    "tlg_font_bold_ttf:\n"
+    ".incbin \"" TLG_FONT_BOLD_PATH "\"\n"
+    ".global tlg_font_bold_ttf_end\n"
+    "tlg_font_bold_ttf_end:\n"
     ".text\n");
 #else
 asm(".section .rodata\n"
@@ -59,10 +71,21 @@ asm(".section .rodata\n"
     ".hidden tlg_font_ttf_end\n"
     ".global tlg_font_ttf_end\n"
     "tlg_font_ttf_end:\n"
+    ".balign 16\n"
+    ".hidden tlg_font_bold_ttf\n"
+    ".global tlg_font_bold_ttf\n"
+    "tlg_font_bold_ttf:\n"
+    ".incbin \"" TLG_FONT_BOLD_PATH "\"\n"
+    ".hidden tlg_font_bold_ttf_end\n"
+    ".global tlg_font_bold_ttf_end\n"
+    "tlg_font_bold_ttf_end:\n"
     ".previous\n");
 #endif
 extern "C" const unsigned char tlg_font_ttf[];
 extern "C" const unsigned char tlg_font_ttf_end[];
+// DejaVu Sans Bold: the "PC Settings" row in the game's own Options menu.
+extern "C" const unsigned char tlg_font_bold_ttf[];
+extern "C" const unsigned char tlg_font_bold_ttf_end[];
 
 namespace Core::Vkb::Aa {
 bool PicturePart(char part); // VKB: native_vkb_aa.h (not included here: it brings the backend's own Vulkan headers)
@@ -79,8 +102,9 @@ namespace {
 std::mutex imgui_mutex; // the ImGui context: window thread (input) and present thread
 bool initialized = false;
 VkFormat overlay_color_format = VK_FORMAT_UNDEFINED; // the colour format the overlay's pipeline draws into (imgui_mutex)
-bool cjk_font_merged = false; // a system font with Japanese characters is in the menu font
+[[maybe_unused]] bool cjk_font_merged = false; // a system font with Japanese characters is in the menu font
 std::atomic<bool> menu_open{false};
+ImFont* door_font = nullptr; // DejaVu Sans Bold, for the PC Settings row in the game's Options menu
 // tlg: the Fun move bar (F12): Trico's working moves as icons; the mouse goes to it while it is up.
 std::atomic<bool> move_bar_open{false};
 ImTextureData* move_icons = nullptr; // TlgFunIcons atlas, made on first use (present thread)
@@ -173,9 +197,20 @@ float shown_ms_avg = 0.0f;
 std::atomic<const char*> backend_aa_name{nullptr};
 std::atomic<std::chrono::steady_clock::rep> backend_aa_at{0};
 
+// The PC Settings row was chosen (game thread): the present thread opens the menu.
+std::atomic<bool> door_request{false};
+bool door_opened = false; // the open menu came from the row (imgui_mutex)
+
+// The game picture's place in the window (SetPicture, present thread); 0 size = the whole window.
+float picture_x = 0.0f, picture_y = 0.0f, picture_w = 0.0f, picture_h = 0.0f;
+
 void SetOpen(bool value) {
     if (menu_open.exchange(value) == value) {
         return;
+    }
+    if (!value && door_opened) {
+        door_opened = false;
+        tlg_door_closed();
     }
     ImGui::GetIO().MouseDrawCursor = value || move_bar_open;
     if (value) {
@@ -252,6 +287,207 @@ float PixelDensity(SDL_WindowID id) {
     return density > 0.0f ? density : 1.0f;
 }
 
+// The menu's look, after the game's own menus: dark see-through panel, warm white text, no colour
+// accents; the chosen row has a soft light band (MenuGlow), not a box.
+constexpr ImVec4 MenuText{0.94f, 0.93f, 0.90f, 1.0f};
+constexpr ImVec4 MenuDim{0.66f, 0.65f, 0.61f, 1.0f};
+constexpr ImVec4 MenuWarn{0.90f, 0.78f, 0.52f, 1.0f};
+
+constexpr std::pair<ImGuiCol, ImVec4> MenuColors[] = {
+        {ImGuiCol_Text, MenuText},
+        {ImGuiCol_TextDisabled, MenuDim},
+        {ImGuiCol_WindowBg, {0, 0, 0, 0}},
+        {ImGuiCol_ChildBg, {0, 0, 0, 0}},
+        {ImGuiCol_PopupBg, {0.03f, 0.03f, 0.04f, 0.96f}},
+        {ImGuiCol_Border, {1, 1, 1, 0.12f}},
+        {ImGuiCol_FrameBg, {1, 1, 1, 0.05f}},
+        {ImGuiCol_FrameBgHovered, {1, 1, 1, 0.10f}},
+        {ImGuiCol_FrameBgActive, {1, 1, 1, 0.16f}},
+        {ImGuiCol_Button, {1, 1, 1, 0.07f}},
+        {ImGuiCol_ButtonHovered, {1, 1, 1, 0.14f}},
+        {ImGuiCol_ButtonActive, {1, 1, 1, 0.22f}},
+        {ImGuiCol_Header, {1, 1, 1, 0.08f}},
+        {ImGuiCol_HeaderHovered, {1, 1, 1, 0.14f}},
+        {ImGuiCol_HeaderActive, {1, 1, 1, 0.20f}},
+        {ImGuiCol_CheckMark, MenuText},
+        {ImGuiCol_SliderGrab, {0.94f, 0.93f, 0.90f, 0.65f}},
+        {ImGuiCol_SliderGrabActive, MenuText},
+        {ImGuiCol_Separator, {1, 1, 1, 0.14f}},
+        {ImGuiCol_SeparatorHovered, {1, 1, 1, 0.14f}},
+        {ImGuiCol_SeparatorActive, {1, 1, 1, 0.14f}},
+        {ImGuiCol_Tab, {0, 0, 0, 0}},
+        {ImGuiCol_TabHovered, {1, 1, 1, 0.08f}},
+        {ImGuiCol_TabSelected, {1, 1, 1, 0.10f}},
+        {ImGuiCol_TabSelectedOverline, {0.94f, 0.93f, 0.90f, 0.85f}},
+        {ImGuiCol_TabDimmed, {0, 0, 0, 0}},
+        {ImGuiCol_TabDimmedSelected, {1, 1, 1, 0.10f}},
+        {ImGuiCol_TabDimmedSelectedOverline, {0.94f, 0.93f, 0.90f, 0.85f}},
+        {ImGuiCol_ScrollbarBg, {0, 0, 0, 0}},
+        {ImGuiCol_ScrollbarGrab, {1, 1, 1, 0.14f}},
+        {ImGuiCol_ScrollbarGrabHovered, {1, 1, 1, 0.24f}},
+        {ImGuiCol_ScrollbarGrabActive, {1, 1, 1, 0.32f}},
+        {ImGuiCol_TableHeaderBg, {1, 1, 1, 0.05f}},
+        {ImGuiCol_TableBorderLight, {1, 1, 1, 0.06f}},
+        {ImGuiCol_TableBorderStrong, {1, 1, 1, 0.10f}},
+        {ImGuiCol_TableRowBg, {0, 0, 0, 0}},
+        {ImGuiCol_TableRowBgAlt, {1, 1, 1, 0.02f}},
+        {ImGuiCol_TextSelectedBg, {1, 1, 1, 0.22f}},
+        {ImGuiCol_NavCursor, {1, 1, 1, 0.22f}},
+        {ImGuiCol_ResizeGrip, {0, 0, 0, 0}},
+        {ImGuiCol_ResizeGripHovered, {0, 0, 0, 0}},
+        {ImGuiCol_ResizeGripActive, {0, 0, 0, 0}},
+};
+
+// The small windows over the game (FPS, notices, move bar, hints, ...) in the menu's look: its
+// colours, square corners, no border, the menu panel's dark tone behind them (user 2026-12-06).
+void ApplyOverlayStyle(ImGuiStyle& style) {
+    for (const auto& [col, value] : MenuColors) style.Colors[col] = value;
+    style.Colors[ImGuiCol_WindowBg] = {0.016f, 0.020f, 0.027f, 0.85f};
+    style.Colors[ImGuiCol_ChildBg] = {0, 0, 0, 0};
+    style.WindowRounding = 0.0f;
+    style.ChildRounding = 0.0f;
+    style.PopupRounding = 0.0f;
+    style.WindowBorderSize = 0.0f;
+    style.PopupBorderSize = 0.0f;
+    style.FrameRounding = 2.0f;
+    style.GrabRounding = 2.0f;
+    style.TabRounding = 0.0f;
+    style.ScrollbarRounding = 0.0f;
+}
+
+int PushMenuStyle(float k) {
+    const auto& colors = MenuColors;
+    for (const auto& [col, value] : colors) ImGui::PushStyleColor(col, value);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(44.0f * k, 34.0f * k));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 2.0f * k);
+    ImGui::PushStyleVar(ImGuiStyleVar_GrabRounding, 2.0f * k);
+    ImGui::PushStyleVar(ImGuiStyleVar_TabRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 6.0f * k);
+    ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f * k, 5.0f * k));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(10.0f * k, 8.0f * k));
+    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(8.0f * k, 6.0f * k));
+    ImGui::PushStyleVar(ImGuiStyleVar_SeparatorTextPadding, ImVec2(8.0f * k, 10.0f * k));
+    return int(std::size(colors)) | (13 << 16);
+}
+
+void PopMenuStyle(int pushed) {
+    ImGui::PopStyleVar(pushed >> 16);
+    ImGui::PopStyleColor(pushed & 0xffff);
+}
+
+// The chosen row's light band. Help() records the focused (else hovered) row of this frame, in
+// the body's own coordinates; the next frame draws it before the rows (so it lies behind them).
+ImGuiID glow_window = 0;
+float glow_top = 0.0f, glow_bottom = -1.0f;            // drawn this frame
+float glow_next_top = 0.0f, glow_next_bottom = -1.0f;  // seen this frame
+bool glow_next_focused = false;
+float row_top = -1.0f;                                 // screen y of the current Row()
+
+void GlowSeen(bool focused) {
+    if (!focused && glow_next_focused) return;
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    if (!window || window->ID != glow_window) return;
+    const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+    const float pad = ImGui::GetStyle().CellPadding.y;
+    float top = lo.y - pad;
+    if (row_top >= 0.0f && row_top <= lo.y && lo.y - row_top < ImGui::GetFrameHeight() * 2.5f) {
+        top = row_top;
+    }
+    const float base = window->Pos.y - window->Scroll.y;
+    glow_next_top = top - base;
+    glow_next_bottom = hi.y + pad - base;
+    glow_next_focused = focused;
+}
+
+void MenuGlow(float k) {
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    glow_window = window->ID;
+    if (glow_bottom > glow_top) {
+        const float base = window->Pos.y - window->Scroll.y;
+        const float x0 = window->Pos.x, x1 = x0 + window->Size.x * 0.9f;
+        const float y0 = base + glow_top, y1 = base + glow_bottom;
+        ImDrawList* dl = window->DrawList;
+        const ImU32 band = IM_COL32(255, 246, 225, 40), line = IM_COL32(255, 246, 225, 70), clear = IM_COL32(255, 246, 225, 0);
+        dl->AddRectFilledMultiColor(ImVec2(x0, y0), ImVec2(x1, y1), band, clear, clear, band);
+        dl->AddRectFilledMultiColor(ImVec2(x0, y0), ImVec2(x1, y0 + 1.0f), line, clear, clear, line);
+        dl->AddRectFilledMultiColor(ImVec2(x0, y1 - 1.0f), ImVec2(x1, y1), line, clear, clear, line);
+        dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + 3.0f * k, y1), IM_COL32(255, 250, 240, 210));
+    }
+}
+
+// Left / right on the focused value (controller d-pad or left stick, keyboard arrows): -1, +1 or 0.
+// The keys then belong to the value, so they do not move the focus sideways (to Default / PS4).
+int StepDir(bool repeat = true) {
+    if (!ImGui::IsItemFocused() || ImGui::GetIO().WantTextInput ||
+        (ImGui::GetItemFlags() & ImGuiItemFlags_Disabled)) {
+        return 0;
+    }
+    static constexpr ImGuiKey left[] = {ImGuiKey_GamepadDpadLeft, ImGuiKey_LeftArrow};
+    static constexpr ImGuiKey right[] = {ImGuiKey_GamepadDpadRight, ImGuiKey_RightArrow};
+    const ImGuiID id = ImGui::GetItemID();
+    int dir = 0;
+    for (const ImGuiKey key : left) {
+        ImGui::SetKeyOwner(key, id);
+        if (ImGui::IsKeyPressed(key, repeat)) dir = -1;
+    }
+    for (const ImGuiKey key : right) {
+        ImGui::SetKeyOwner(key, id);
+        if (ImGui::IsKeyPressed(key, repeat)) dir = 1;
+    }
+    return dir;
+}
+
+// The neighbouring choice in `dir` that `ok` allows, or -1.
+template <typename Ok>
+int StepPick(int dir, int current, int count, Ok ok) {
+    for (int i = current + dir; dir && i >= 0 && i < count; i += dir) {
+        if (ok(i)) return i;
+    }
+    return -1;
+}
+int StepPick(int dir, int current, int count) {
+    return StepPick(dir, current, count, [](int) { return true; });
+}
+
+// ImGui's value widgets plus left / right (StepDir).
+bool StepCheckbox(const char* label, bool* v) {
+    bool changed = ImGui::Checkbox(label, v);
+    if (StepDir(false)) {
+        *v = !*v;
+        changed = true;
+    }
+    return changed;
+}
+bool StepCombo(const char* label, int* current, const char* const items[], int count) {
+    bool changed = ImGui::Combo(label, current, items, count);
+    if (const int i = StepPick(StepDir(), *current, count); i >= 0) {
+        *current = i;
+        changed = true;
+    }
+    return changed;
+}
+bool StepSliderInt(const char* label, int* v, int lo, int hi, const char* format = "%d", ImGuiSliderFlags flags = 0) {
+    bool changed = ImGui::SliderInt(label, v, lo, hi, format, flags);
+    if (const int dir = StepDir()) {
+        *v = std::clamp(*v + dir, lo, hi);
+        changed = true;
+    }
+    return changed;
+}
+bool StepSliderFloat(const char* label, float* v, float lo, float hi, const char* format = "%.3f",
+                     ImGuiSliderFlags flags = 0) {
+    bool changed = ImGui::SliderFloat(label, v, lo, hi, format, flags);
+    if (const int dir = StepDir()) {
+        *v = std::clamp(*v + dir * (hi - lo) / 100.0f, lo, hi);
+        changed = true;
+    }
+    return changed;
+}
+
 // Marks the settings dirty when a widget changed them.
 template <typename T>
 void Store(std::atomic<T>& target, T value, bool changed) {
@@ -263,7 +499,7 @@ void Store(std::atomic<T>& target, T value, bool changed) {
 
 void Checkbox(const char* label, std::atomic<bool>& value) {
     bool v = value;
-    const bool changed = ImGui::Checkbox(label, &v);
+    const bool changed = StepCheckbox(label, &v);
     Store(value, v, changed);
 }
 
@@ -274,7 +510,7 @@ void Choice(const char* label, std::atomic<int>& target, const char* const* labe
     for (int i = 0; i < count; ++i) {
         if ((values ? values[i] : i) == target.load()) current = i;
     }
-    if (ImGui::Combo(label, &current, labels, count)) {
+    if (StepCombo(label, &current, labels, count)) {
         Store(target, values ? values[current] : current, true);
     }
 }
@@ -288,8 +524,10 @@ std::string footer_text;
 inline const char* TR(const char* en) { return TlgLang::Tr(en); }
 
 void Help(const char* text) {
-    if (text && (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) || ImGui::IsItemFocused())) {
-        footer_help = text;
+    const bool focused = ImGui::IsItemFocused();
+    if (focused || ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        GlowSeen(focused);
+        if (text) footer_help = text;
     }
 }
 
@@ -300,7 +538,9 @@ struct Marks {
 };
 
 void Help(const char* text, const Marks& marks) {
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) || ImGui::IsItemFocused()) {
+    const bool focused = ImGui::IsItemFocused();
+    if (focused || ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        GlowSeen(focused);
         footer_text = std::string(TR("Default: ")) + marks.def;
         if (!marks.ps4.empty()) footer_text += " · PS4: " + marks.ps4;
         if (text) (footer_text += '\n') += text;
@@ -365,6 +605,7 @@ bool BeginRows(const char* id) {
 void Row(const char* label) {
     ImGui::TableNextRow();
     ImGui::TableNextColumn();
+    row_top = ImGui::GetCursorScreenPos().y - ImGui::GetStyle().CellPadding.y;
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(label);
     ImGui::TableNextColumn();
@@ -400,7 +641,7 @@ void SliderRow(const char* label, std::atomic<int>& value, int lo, int hi, const
     const Marks marks{Format(format, def), ps4 ? Format(format, *ps4) : ""};
     ImGui::SetNextItemWidth(-ResetWidth(ps4.has_value()));
     int v = value;
-    if (ImGui::SliderInt("##value", &v, lo, hi, format, ImGuiSliderFlags_AlwaysClamp)) {
+    if (StepSliderInt("##value", &v, lo, hi, format, ImGuiSliderFlags_AlwaysClamp)) {
         Store(value, std::clamp(v, lo, hi), true);
     }
     Help(help, marks);
@@ -414,7 +655,7 @@ void FloatRow(const char* label, std::atomic<float>& value, float lo, float hi, 
     const Marks marks{Format(format, def), ""};
     ImGui::SetNextItemWidth(-ResetWidth(false));
     float v = value;
-    if (ImGui::SliderFloat("##value", &v, lo, hi, format, ImGuiSliderFlags_AlwaysClamp)) {
+    if (StepSliderFloat("##value", &v, lo, hi, format, ImGuiSliderFlags_AlwaysClamp)) {
         Store(value, std::clamp(v, lo, hi), true);
     }
     Help(help, marks);
@@ -429,7 +670,7 @@ void FloatSliderRow(const char* label, std::atomic<float>& value, const TlgGraph
     const Marks marks{Format("%.2f", def), Format("%.2f", range.neutral)};
     ImGui::SetNextItemWidth(-ResetWidth(true));
     float v = value;
-    if (ImGui::SliderFloat("##value", &v, range.min, range.max, "%.2f", ImGuiSliderFlags_AlwaysClamp)) {
+    if (StepSliderFloat("##value", &v, range.min, range.max, "%.2f", ImGuiSliderFlags_AlwaysClamp)) {
         Store(value, TlgGraphics::ClampColor(range, v), true);
     }
     Help(help, marks);
@@ -531,8 +772,6 @@ std::string OverlayText() {
     return P::Format(sample, items, s.overlay_layout == 0);
 }
 
-constexpr const char* Unsupported = "Unavailable: game version or code signature mismatch.";
-
 
 // tlg: graphics presets (TlgSettings::GraphicsPresetNames): every look setting at once, the
 // texture pack included. Changing a setting by hand shows "Custom".
@@ -547,7 +786,13 @@ void PresetRows() {
     const std::vector<std::string> names = TlgSettings::GraphicsPresetNames();
     const int current = TlgSettings::MatchingGraphicsPreset();
     Row(TR("Graphics preset"));
-    if (ImGui::BeginCombo("##value", current < 0 ? TR("Custom") : PresetLabel(current, names[current]))) {
+    const bool preset_open = ImGui::BeginCombo("##value", current < 0 ? TR("Custom") : PresetLabel(current, names[current]));
+    if (!preset_open) {
+        if (const int i = StepPick(StepDir(), current, int(names.size())); i >= 0) {
+            TlgSettings::ApplyGraphicsPreset(i);
+            dirty = true;
+        }
+    } else {
         for (int i = 0; i < int(names.size()); ++i) {
             if (ImGui::Selectable(PresetLabel(i, names[i]), i == current)) {
                 TlgSettings::ApplyGraphicsPreset(i);
@@ -654,7 +899,12 @@ void ImageTab() {
             }
             Row(TR("Frame generation"));
             ImGui::BeginDisabled(blocked);
-            if (ImGui::BeginCombo("##value", fg_labels[shown])) {
+            const bool fg_open = ImGui::BeginCombo("##value", fg_labels[shown]);
+            if (!fg_open) {
+                if (const int i = StepPick(StepDir(), shown, 3, [&](int i) { return i != 1 || dlss_fg; }); i >= 0) {
+                    Store(s.frame_generation, fg_values[i], true);
+                }
+            } else {
                 for (int i = 0; i < 3; ++i) {
                     ImGui::BeginDisabled(i == 1 && !dlss_fg);
                     if (ImGui::Selectable(fg_labels[i], i == shown) && i != shown) {
@@ -695,7 +945,7 @@ void ImageTab() {
             const Marks marks{Format("%.0f%%", d.sharpness * 100.0f), ""};
             ImGui::SetNextItemWidth(-ResetWidth(false));
             float pct = s.sharpness * 100.0f;
-            if (ImGui::SliderFloat("##value", &pct, 0.0f, 400.0f, "%.0f%%", ImGuiSliderFlags_AlwaysClamp)) {
+            if (StepSliderFloat("##value", &pct, 0.0f, 400.0f, "%.0f%%", ImGuiSliderFlags_AlwaysClamp)) {
                 Store(s.sharpness, std::clamp(std::round(pct) / 100.0f, 0.0f, 4.0f), true);
             }
             Help(aa_sharpens ? TR("How strong the sharpening is. Up to 100%: the upscaler's own sharpening; every 100% above adds one more sharpening pass.")
@@ -743,20 +993,25 @@ void ImageTab() {
         }();
         if (backend_upscale) EndTheirs();
         Row(TR("Upscale method"));
-        if (ImGui::BeginCombo("##value", method_labels[method])) {
+        const auto method_supported = [&](int i) {
+            return (i != MethodDlss || s.dlss_supported) && (i != MethodFsr4 || s.fsr4_supported) &&
+                   (i != MethodXess || s.xess_supported);
+        };
+        const auto pick_method = [&](int i) {
+            if (i == MethodOff) {
+                s.preset = S::NativeAA;
+            } else {
+                if (method == MethodOff) s.preset = S::Quality;
+                S::SetUpscaler(method_upscalers[i]);
+            }
+            dirty = true;
+        };
+        if (!ImGui::BeginCombo("##value", method_labels[method])) {
+            if (const int i = StepPick(StepDir(), method, MethodCount, method_supported); i >= 0) pick_method(i);
+        } else {
             for (int i = 0; i < MethodCount; ++i) {
-                const bool supported = (i != MethodDlss || s.dlss_supported) && (i != MethodFsr4 || s.fsr4_supported) &&
-                                       (i != MethodXess || s.xess_supported);
-                ImGui::BeginDisabled(!supported);
-                if (ImGui::Selectable(method_labels[i], i == method) && i != method) {
-                    if (i == MethodOff) {
-                        s.preset = S::NativeAA;
-                    } else {
-                        if (method == MethodOff) s.preset = S::Quality;
-                        S::SetUpscaler(method_upscalers[i]);
-                    }
-                    dirty = true;
-                }
+                ImGui::BeginDisabled(!method_supported(i));
+                if (ImGui::Selectable(method_labels[i], i == method) && i != method) pick_method(i);
                 ImGui::EndDisabled();
             }
             ImGui::EndCombo();
@@ -792,7 +1047,13 @@ void ImageTab() {
         quality_help += TR(" Output / 1.5 (Quality), 1.7 (Balanced), 2 (Performance) or 3 (Ultra Performance) per side; the upscaler fills in the rest. Set at start, so changing it needs Apply and restart.");
         Row(TR("Upscale quality (requires restart)"));
         ImGui::BeginDisabled(method == MethodOff);
-        if (ImGui::BeginCombo("##value", method == MethodOff ? "" : quality_labels[preset])) {
+        if (!ImGui::BeginCombo("##value", method == MethodOff ? "" : quality_labels[preset])) {
+            if (const int i = StepPick(StepDir(), preset, S::UltraPerformance + 1, [](int i) { return i >= S::Quality; });
+                i >= 0 && method != MethodOff) {
+                s.preset = i;
+                dirty = true;
+            }
+        } else {
             for (int i = S::Quality; i <= S::UltraPerformance; ++i) {
                 if (ImGui::Selectable(quality_labels[i], i == preset) && i != preset) {
                     s.preset = i;
@@ -829,17 +1090,22 @@ void ImageTab() {
         Row(TR("Anti-aliasing"));
         if (backend_aa_live) EndTheirs();
         ImGui::BeginDisabled(!aa_free);
-        if (ImGui::BeginCombo("##value", aa_labels[aa_index])) {
+        const auto aa_supported = [&](int i) {
+            return (aa_values[i] != S::UpscalerDlss || s.dlss_supported) &&
+                   (aa_values[i] != S::UpscalerFsr4 || s.fsr4_supported) &&
+                   (aa_values[i] != S::UpscalerXess || s.xess_supported);
+        };
+        const auto pick_aa = [&](int i) {
+            S::SetUpscaler(aa_values[i]);
+            if (i == 0) s.game_smaa = false;
+            dirty = true;
+        };
+        if (!ImGui::BeginCombo("##value", aa_labels[aa_index])) {
+            if (const int i = StepPick(StepDir(), aa_index, aa_count, aa_supported); i >= 0) pick_aa(i);
+        } else {
             for (int i = 0; i < aa_count; ++i) {
-                const bool supported = (aa_values[i] != S::UpscalerDlss || s.dlss_supported) &&
-                                       (aa_values[i] != S::UpscalerFsr4 || s.fsr4_supported) &&
-                                       (aa_values[i] != S::UpscalerXess || s.xess_supported);
-                ImGui::BeginDisabled(!supported);
-                if (ImGui::Selectable(aa_labels[i], i == aa_index) && i != aa_index) {
-                    S::SetUpscaler(aa_values[i]);
-                    if (i == 0) s.game_smaa = false;
-                    dirty = true;
-                }
+                ImGui::BeginDisabled(!aa_supported(i));
+                if (ImGui::Selectable(aa_labels[i], i == aa_index) && i != aa_index) pick_aa(i);
                 ImGui::EndDisabled();
             }
             ImGui::EndCombo();
@@ -925,7 +1191,7 @@ void ImageTab() {
         // PS4: the game's own bias (0).
         const Marks bias_marks{Format("%+.2f", d.lod_bias * 0.25f), Format("%+.2f", 0.0f)};
         ImGui::SetNextItemWidth(-ResetWidth(true));
-        if (ImGui::SliderInt("##value", &bias, -12, 4, bias_text, ImGuiSliderFlags_AlwaysClamp)) {
+        if (StepSliderInt("##value", &bias, -12, 4, bias_text, ImGuiSliderFlags_AlwaysClamp)) {
             Store(s.lod_bias, std::clamp(bias, -12, 4), true);
         }
         Help(TR("Sharper (below 0) or softer (above 0) scene textures under DLAA; no effect without DLAA. -1.00 is NVIDIA's advice for native resolution. Lower brings out fine detail, mostly on grass (-3.00 has 31% more fine detail than +1.00), but can shimmer in motion."), bias_marks);
@@ -994,7 +1260,6 @@ void ImageTab() {
 // or the game closes. Settings that prove worth keeping move to the Image tab.
 [[maybe_unused]] void LabTab() {
     auto& s = TlgSettings::Get();
-    const auto& d = Defaults();
     const std::vector<TlgLab::Row> rows = TlgLab::Rows();
     ImGui::SeparatorText(TR("Game values (lab.txt, not saved)"));
     if (rows.empty()) {
@@ -1023,7 +1288,7 @@ void ImageTab() {
             if (!row.active && row.mode == '=' && !row.game.empty()) {
                 v = std::strtof(row.game.c_str(), nullptr);
             }
-            if (ImGui::SliderFloat("##value", &v, row.lo, row.hi, row.format.c_str())) {
+            if (StepSliderFloat("##value", &v, row.lo, row.hi, row.format.c_str())) {
                 TlgLab::Set(i, v);
             }
             Help(row.help.empty() ? nullptr : row.help.c_str());
@@ -1060,7 +1325,7 @@ void PerformanceTab() {
     // shortcuts: they crash TLG (it needs precise readbacks).
     ImGui::SeparatorText(TR("Live"));
     if (BeginRows("##live")) {
-        static const char* const fps_labels[] = {"30", "60", "120", "240", TR("Unlimited")};
+        static const char* const fps_labels[] = {"30", "60", "90", "120", "240", TR("Unlimited")};
         // tlg: the engine ceiling is the launch's frame rate mode (launcher, TLG_FPS): a limit above it
         // has no effect.
         const char* fps_tip = s.applied_engine_fps <= 30
@@ -1156,13 +1421,13 @@ void OverlayTab() {
         for (unsigned item = 0; item < std::size(TlgPerfStats::ItemOrder); ++item) {
             const unsigned bit = TlgPerfStats::ItemOrder[item];
             bool on = (s.overlay_items & bit) != 0;
-            if (ImGui::Checkbox(names[item], &on)) {
+            if (StepCheckbox(names[item], &on)) {
                 s.overlay_items = on ? (s.overlay_items | bit) : (s.overlay_items & ~bit);
                 dirty = true;
             }
         }
         ImGui::TableNextColumn();
-        ImGui::TextDisabled(TR("Preview"));
+        ImGui::TextDisabled("%s", TR("Preview"));
         ImGui::BeginChild("##preview", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
         ImGui::SetWindowFontScale(s.overlay_scale / 100.0f);
         const std::string text = OverlayText();
@@ -1193,7 +1458,7 @@ void OverlayTab() {
         if (total) {
             std::snprintf(text, sizeof(text), TR("loading %u%%"), u32(u64(background_done) * 100 / total));
         } else {
-            std::snprintf(text, sizeof(text), TR("ready"));
+            std::snprintf(text, sizeof(text), "%s", TR("ready"));
         }
         InfoRow(TR("Shader cache"), text);
         ImGui::EndTable();
@@ -1209,18 +1474,19 @@ void SoundRows() {
         return;
     }
     Row(TR("Output device"));
-    const std::string current = s.audio_device.empty() ? std::string(TR("System default")) : s.audio_device;
+    const std::string device = s.audio_device.Get();
+    const std::string current = device.empty() ? std::string(TR("System default")) : device;
     if (ImGui::BeginCombo("##value", current.c_str())) {
-        if (ImGui::Selectable(TR("System default"), s.audio_device.empty()) && !s.audio_device.empty()) {
-            s.audio_device.clear();
+        if (ImGui::Selectable(TR("System default"), device.empty()) && !device.empty()) {
+            s.audio_device.Set({});
             dirty = true;
         }
         int count = 0;
         SDL_AudioDeviceID* ids = SDL_GetAudioPlaybackDevices(&count);
         for (int i = 0; ids && i < count; ++i) {
             const char* name = SDL_GetAudioDeviceName(ids[i]);
-            if (name && ImGui::Selectable(name, s.audio_device == name) && s.audio_device != name) {
-                s.audio_device = name;
+            if (name && ImGui::Selectable(name, device == name) && device != name) {
+                s.audio_device.Set(name);
                 dirty = true;
             }
         }
@@ -1251,21 +1517,15 @@ void ControlsTab() {
                  TR("How far the camera turns for the same mouse movement."), d.mouse_sensitivity);
         CheckRow(TR("Invert Y axis"), s.mouse_invert_y,
                  TR("Moving the mouse forward looks down."), d.mouse_invert_y);
-        FloatRow(TR("Smoothing"), s.mouse_smoothing, 0.0f, 0.9f, "%.2f",
-                 TR("Evens out the camera motion; higher values feel softer and a little slower."), d.mouse_smoothing);
-        FloatRow(TR("Acceleration"), s.mouse_accel, 0.0f, 2.0f, "%.2f",
-                 TR("Fast movements turn more than slow ones. 0 is linear."), d.mouse_accel);
-        FloatRow(TR("Anti-dead zone"), s.mouse_deadzone, 0.0f, 0.5f, "%.2f",
-                 TR("Small mouse movements skip the game's stick dead zone. Raise it if slow movements do nothing."), d.mouse_deadzone);
         ImGui::EndDisabled();
         ImGui::EndTable();
     }
     ImGui::SeparatorText(TR("Controller"));
     if (BeginRows("##padicons")) {
-        static const char* const icon_labels[] = {TR("Automatic"), "PlayStation", "Xbox"};
-        static const int icon_values[] = {0, 1, 2};
-        ChoiceRow(TR("Button icons"), s.button_icons, icon_labels, icon_values, 3,
-                  TR("The controller drawn in the game's button hints. Automatic follows the controller used last."),
+        static const char* const icon_labels[] = {TR("Automatic"), "PlayStation", "Xbox", TR("Keyboard and mouse")};
+        static const int icon_values[] = {0, 1, 2, 3};
+        ChoiceRow(TR("Button icons"), s.button_icons, icon_labels, icon_values, 4,
+                  TR("The buttons drawn in the game's hints. Automatic follows what was used last: a controller, or the keyboard and mouse."),
                   0);
         CheckRow(TR("Hide button hints"), s.hide_hints,
                  TR("The game's button hint boxes are never shown. The tutorial still runs in the background, so nothing is skipped."),
@@ -1392,7 +1652,7 @@ void ControlsTab() {
         InfoRow(TR("Touchpad (photo / pause)"), "Tab / Backspace");
         InfoRow(TR("Release the mouse"), "Esc");
         const char* env = std::getenv("TLG_KEY_MAP");
-        const std::string remap = env && env[0] ? std::string(env) : s.key_map;
+        const std::string remap = env && env[0] ? std::string(env) : s.key_map.Get();
         if (!remap.empty()) {
             InfoRow(TR("Remapped (launcher)"), remap.c_str());
         }
@@ -1588,7 +1848,8 @@ void MoveButton(int action, float slot) {
     const char* end = std::strstr(a.name, " (");
     const std::string label = end ? std::string(a.name, end) : std::string(a.name);
     ImGui::BeginChild("##label", ImVec2(slot + 4, label_h), ImGuiChildFlags_None,
-                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground);
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground |
+                          ImGuiWindowFlags_NoNav);
     ImGui::SetWindowFontScale(0.8f);
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextColored(hovered ? ImVec4(1.0f, 0.86f, 0.5f, 1.0f) : ImVec4(0.92f, 0.92f, 0.92f, 1.0f), "%s",
@@ -1653,6 +1914,14 @@ void MoveBarWindow() {
 
 // tlg: Trico Tricks, Trico's moves on their own tab (user 2026-11-05: moves out of the Extras tab).
 void TricksTab() {
+    // The move bar in the game (also F12), switched on from here (user 2026-12-06); it shows once
+    // this menu is closed.
+    bool bar = move_bar_open;
+    if (StepCheckbox(TR("Move bar in the game (F12)"), &bar)) {
+        move_bar_open = bar;
+        ImGui::GetIO().MouseDrawCursor = menu_open || bar;
+    }
+    Help(TR("Shows Trico's moves as a bar at the bottom of the screen while you play, after this menu is closed. Click a move to ask Trico for it."));
     ImGui::TextDisabled("%s", TR("Click a move (also as a bar in the game: F12). Right-click a move to add it to your favourites."));
     MoveBar(44.0f * base_scale, 12);
     Help(TR("Asks the story's Trico to do it, as the game itself does. He first gets into the pose the move needs (stands up, sits or lies down). When the move does not start, he is reset to standing and asked once more, but never during a story event, a jump or a climb. His own mind can still win, and some moves need room (a roll can push the boy off a ledge). \"May not work\": not seen working in our tests."));
@@ -1750,7 +2019,7 @@ void FunTab() {
     ImGui::SeparatorText("Trico's size");
     float size = TlgFun::SizeNow();
     ImGui::SetNextItemWidth(260);
-    if (ImGui::SliderFloat("##size", &size, TlgFun::SizeMin, TlgFun::SizeMax, "%.2fx")) {
+    if (StepSliderFloat("##size", &size, TlgFun::SizeMin, TlgFun::SizeMax, "%.2fx")) {
         TlgFun::Size(size);
     }
     ImGui::SameLine();
@@ -1764,7 +2033,7 @@ void FunTab() {
     ImGui::SeparatorText("Free camera");
     bool free_cam = TlgFun::FreeCameraOn();
     ImGui::BeginDisabled(TlgFun::PhotoModeOn());
-    if (ImGui::Checkbox("Free camera##freecam", &free_cam)) {
+    if (StepCheckbox("Free camera##freecam", &free_cam)) {
         TlgFun::FreeCamera(free_cam);
     }
     ImGui::EndDisabled();
@@ -1772,14 +2041,14 @@ void FunTab() {
 
     ImGui::SeparatorText(TR("Photo mode"));
     bool photo = TlgFun::PhotoModeOn();
-    if (ImGui::Checkbox(TR("Photo mode##photo"), &photo)) {
+    if (StepCheckbox(TR("Photo mode##photo"), &photo)) {
         TlgFun::PhotoMode(photo);
         if (photo) SetOpen(false);
     }
     Help(TR("The world stands still and you fly the camera to take a picture. Left stick: fly. Right stick: look around. The other buttons are set on the Controls tab and shown on screen in photo mode. Print Screen also saves a screenshot to user/screenshots. F9 (or this menu) turns it on and off. A jump turns it off."));
     bool photo_hdr = TlgSettings::Get().photo_hdr;
     Store(TlgSettings::Get().photo_hdr, photo_hdr,
-          ImGui::Checkbox(TR("Also save an HDR picture##photohdr"), &photo_hdr));
+          StepCheckbox(TR("Also save an HDR picture##photohdr"), &photo_hdr));
     Help(TR("With HDR on, every photo is saved twice: a normal picture that looks right everywhere, and an HDR picture (name ending in -hdr.png) for HDR screens; Chrome and Edge show it in HDR. Off: only the normal picture. With HDR off there is only the normal picture."));
 
     ImGui::SeparatorText("Tricopilot");
@@ -1807,14 +2076,14 @@ void FunTab() {
                                TR(TlgFun::PilotCamNames[2]),
                                TR(TlgFun::PilotCamNames[3])};
     ImGui::SetNextItemWidth(180.0f);
-    if (ImGui::Combo(TR("Camera##pilotcam"), &cam, cam_names, 4)) {
+    if (StepCombo(TR("Camera##pilotcam"), &cam, cam_names, 4)) {
         TlgFun::TricopilotCamera(TlgFun::PilotCam(cam));
     }
     Help(TR(TlgFun::TricopilotCamHelp));
 
     ImGui::SeparatorText(TR("Trico's eyes"));
     bool disco = TlgFun::DiscoOn();
-    if (ImGui::Checkbox(TR("Disco eyes"), &disco)) {
+    if (StepCheckbox(TR("Disco eyes"), &disco)) {
         TlgFun::Disco(disco);
     }
     static float colour[3] = {1.0f, 0.08f, 0.08f};
@@ -1924,6 +2193,15 @@ void FunTab() {
         static const int leaf_values[] = {0, 1, 2, 3, 4};
         ChoiceRow(TR("Realistic tree shade"), TlgSettings::Get().leaf_ao, leaf_labels, leaf_values, 5,
                   TR("Tree crowns look flat and too bright: the light inside them has no shadow between the layers of leaves. This darkens the light inside the crowns."), 0, 0);
+        CheckRow(TR("Restored trophy"), TlgSettings::Get().mod_mischief,
+                 TR("A trophy the developers cut before release, with their own rule: put three things on Trico while he sleeps or lies down, and let them stay there. "
+                    "It shows in its own section of the Trophies tab and does not count toward the 24."),
+                 false);
+        static const char* const trust_labels[] = {TR("Off"), TR("Always"), TR("Only in the pause menu")};
+        static const int trust_values[] = {0, 1, 2};
+        ChoiceRow(TR("Trust meter"), TlgSettings::Get().trust_meter, trust_labels, trust_values, 3,
+                  TR("Shows how much Trico trusts the boy, bottom left: always, or only while the game's pause menu is open. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset."),
+                  0);
         ImGui::EndTable();
     }
 }
@@ -1961,6 +2239,9 @@ ImTextureData* TrophyIcon(int id) {
 }
 
 std::string TrophyName(const TlgTrophy::Entry& e) {
+    if (e.id == TlgTrophy::Mischief) {
+        return TR("Mischief");
+    }
     if (!e.name.empty()) {
         return e.name;
     }
@@ -1976,6 +2257,7 @@ ImVec4 TrophyGradeColor(char grade) {
     case 'G': return ImVec4(0.95f, 0.78f, 0.32f, 1.0f);
     case 'S': return ImVec4(0.80f, 0.80f, 0.82f, 1.0f);
     case 'B': return ImVec4(0.80f, 0.55f, 0.35f, 1.0f);
+    case 'R': return ImVec4(0.70f, 0.58f, 0.92f, 1.0f); // restored (cut from the game)
     default: return ImVec4(0.85f, 0.72f, 0.45f, 1.0f);
     }
 }
@@ -2050,7 +2332,7 @@ void TrophyKeyRows(int key_state) {
     static char key_text[80] = {};
     static bool loaded = false;
     if (!loaded) {
-        std::snprintf(key_text, sizeof(key_text), "%s", s.trophy_key.c_str());
+        std::snprintf(key_text, sizeof(key_text), "%s", s.trophy_key.Get().c_str());
         loaded = true;
     }
     ImGui::SeparatorText(TR("Trophy key"));
@@ -2066,24 +2348,16 @@ void TrophyKeyRows(int key_state) {
         for (const char* c = key_text; *c; ++c) {
             if (!std::isspace((unsigned char)*c)) text += *c;
         }
-        s.trophy_key = text;
+        s.trophy_key.Set(text);
         TlgSettings::Save();
         TlgTrophy::Reload();
     }
 }
 
-void TrophiesTab() {
-    int key_state = 0;
-    std::string title;
-    const auto list = TlgTrophy::List(&key_state, &title);
-    if (!list.empty()) {
-        int done = 0;
-        for (const auto& e : list) done += e.unlocked_at != 0;
-        ImGui::Text(TR("%d of %d trophies unlocked"), done, int(list.size()));
-        ImGui::ProgressBar(float(done) / float(list.size()), ImVec2(-1, 0), "");
-    }
+// One table of trophies (icon | dot, name, detail, unlock time).
+void TrophyTable(const char* id, const std::vector<TlgTrophy::Entry>& list) {
     const float icon = 48.0f * base_scale;
-    if (!list.empty() && ImGui::BeginTable("##trophies", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
+    if (!list.empty() && ImGui::BeginTable(id, 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
         ImGui::TableSetupColumn("##icon", ImGuiTableColumnFlags_WidthFixed, icon);
         ImGui::TableSetupColumn("##text", ImGuiTableColumnFlags_WidthStretch);
         for (const auto& e : list) {
@@ -2113,9 +2387,12 @@ void TrophiesTab() {
             } else {
                 ImGui::TextUnformatted(name.c_str());
             }
-            if (!e.detail.empty() && !secret) {
+            const std::string detail = e.id == TlgTrophy::Mischief
+                                           ? std::string(TR("Put three things on Trico while he sleeps, and let them stay there."))
+                                           : e.detail;
+            if (!detail.empty() && !secret) {
                 ImGui::PushTextWrapPos(0.0f);
-                ImGui::TextDisabled("%s", e.detail.c_str());
+                ImGui::TextDisabled("%s", detail.c_str());
                 ImGui::PopTextWrapPos();
             }
             if (!locked) {
@@ -2126,6 +2403,28 @@ void TrophiesTab() {
             }
         }
         ImGui::EndTable();
+    }
+}
+
+void TrophiesTab() {
+    int key_state = 0;
+    std::string title;
+    const auto list = TlgTrophy::List(&key_state, &title);
+    if (!list.empty()) {
+        int done = 0;
+        for (const auto& e : list) done += e.unlocked_at != 0;
+        ImGui::Text(TR("%d of %d trophies unlocked"), done, int(list.size()));
+        ImGui::ProgressBar(float(done) / float(list.size()), ImVec2(-1, 0), "");
+    }
+    TrophyTable("##trophies", list);
+    // The restored trophies: shown while their switch is on, or once unlocked. Not in the count above.
+    auto extras = TlgTrophy::ListExtra();
+    std::erase_if(extras, [](const TlgTrophy::Entry& e) {
+        return e.id == TlgTrophy::Mischief && !TlgSettings::Get().mod_mischief && !e.unlocked_at;
+    });
+    if (!extras.empty()) {
+        ImGui::SeparatorText(TR("Restored (cut from the game)"));
+        TrophyTable("##trophies_restored", extras);
     }
     if (BeginRows("##trophy_rows")) {
         CheckRow(TR("Pop-up and sound on unlock"), TlgSettings::Get().trophy_popup,
@@ -2139,29 +2438,64 @@ void TrophiesTab() {
 
 void Menu() {
     auto& s = TlgSettings::Get();
+    const float k = base_scale;
+    const ImGuiIO& io = ImGui::GetIO();
+    // Circle (Cross when swapped) or Esc goes back: closes a list or stops an edit first (ImGui does
+    // that), and closes the menu only when nothing was open on the previous frame either.
+    static bool busy_before = false;
+    const ImGuiKey cancel = io.ConfigNavSwapGamepadButtons ? ImGuiKey_GamepadFaceDown : ImGuiKey_GamepadFaceRight;
+    const bool busy = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId) || ImGui::IsAnyItemActive() ||
+                      capture_slot >= 0 || quit_key_capture || io.WantTextInput;
+    bool keep_open = !(ImGui::IsKeyPressed(cancel, false) && !busy && !busy_before);
+
+    // A side panel over the live game, like the game's own menus: dark on the left, fading out
+    // to the right, so the picture stays visible for comparisons.
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f,
-                                   viewport->WorkPos.y + viewport->WorkSize.y * 0.5f),
-                            ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(std::min(760.0f * base_scale, viewport->WorkSize.x * 0.95f),
-                                    std::min(680.0f * base_scale, viewport->WorkSize.y * 0.9f)),
-                             ImGuiCond_Appearing);
-    bool keep_open = true;
-    // tlg: the game's own title (param.sfo), not a fixed one, then this port's name (Japanese
-    // title removed, user 2026-11-10).
+    const float width = std::min(std::max(viewport->WorkSize.x * 0.40f, 600.0f * k), viewport->WorkSize.x);
+    const ImVec2 at = viewport->WorkPos;
+    {
+        ImDrawList* dl = ImGui::GetBackgroundDrawList();
+        const float y1 = at.y + viewport->WorkSize.y, edge = at.x + width, fade = 90.0f * k;
+        const ImU32 dark = IM_COL32(4, 5, 7, 215), mid = IM_COL32(4, 5, 7, 170), clear = IM_COL32(4, 5, 7, 0);
+        dl->AddRectFilledMultiColor(at, ImVec2(edge, y1), dark, mid, mid, dark);
+        dl->AddRectFilledMultiColor(ImVec2(edge, at.y), ImVec2(edge + fade, y1), mid, clear, clear, mid);
+    }
+    ImGui::SetNextWindowPos(at, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(width, viewport->WorkSize.y), ImGuiCond_Always);
+    const int style_pushed = PushMenuStyle(k);
+    if (!ImGui::Begin("##pc_settings", nullptr,
+                      ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                          ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoBackground |
+                          ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::End();
+        PopMenuStyle(style_pushed);
+        return;
+    }
+    glow_next_bottom = -1.0f;
+    glow_next_focused = false;
+
+    // Header: "PC Settings", then the game's own title (param.sfo) and this port's name.
     static const std::string heading = [] {
         const std::string_view title = Common::ElfInfo::Instance().Title();
         const char* app_name = std::getenv("TLG_APP_NAME");
         return std::string(!title.empty() ? title : app_name && *app_name ? app_name : "The Last Guardian") +
-               " - The Definitive Edition  (Insert / R3+L2)";
+               "  -  The Definitive Edition";
     }();
-    if (!ImGui::Begin(heading.c_str(), &keep_open, ImGuiWindowFlags_NoCollapse)) {
-        ImGui::End();
-        return;
+    ImGui::PushFont(nullptr, 30.0f);
+    ImGui::TextUnformatted(TR("PC Settings"));
+    ImGui::PopFont();
+    ImGui::TextDisabled("%s", heading.c_str());
+    {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float w = ImGui::GetContentRegionAvail().x;
+        ImGui::GetWindowDrawList()->AddRectFilledMultiColor(ImVec2(p.x, p.y + 4.0f * k), ImVec2(p.x + w, p.y + 4.0f * k + 1.0f),
+                                                           IM_COL32(255, 246, 225, 110), IM_COL32(255, 246, 225, 0),
+                                                           IM_COL32(255, 246, 225, 0), IM_COL32(255, 246, 225, 110));
+        ImGui::Dummy(ImVec2(w, 14.0f * k));
     }
+
     footer_help = nullptr;
     constexpr int TabCount = 7; // tlg: Lab tab out of the menu (user 2026-11-05); Trophies (issue #60)
-    const ImGuiIO& io = ImGui::GetIO();
     if (!io.WantTextInput) {
         const int step = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_E, false) ? 1
                          : ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_Q, false)
@@ -2181,14 +2515,21 @@ void Menu() {
                                                    "Trico Tricks", TR("Trophies")};
         for (int tab = 0; tab < TabCount; ++tab) {
             const ImGuiTabItemFlags flags = requested_tab == tab ? ImGuiTabItemFlags_SetSelected : 0;
-            if (!ImGui::BeginTabItem(tabs[tab], nullptr, flags)) {
+            // The tabs are out of the d-pad's reach: L1 / R1 or a click switch them (user 2026-12-06).
+            ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
+            const bool open = ImGui::BeginTabItem(tabs[tab], nullptr, flags);
+            ImGui::PopItemFlag();
+            if (!open) {
                 continue;
             }
             if (s.menu_tab != tab && requested_tab < 0) {
                 s.menu_tab = tab;
                 dirty = true;
             }
-            if (ImGui::BeginChild("##body", ImVec2(0, -footer))) {
+            // Flattened: the controller moves from the tabs straight onto the rows, not onto the
+            // body as one block (user 2026-12-06).
+            if (ImGui::BeginChild("##body", ImVec2(0, -footer), ImGuiChildFlags_NavFlattened)) {
+                MenuGlow(k);
                 switch (tab) {
                 case 1: ImageTab(); break;
                 case 2: PerformanceTab(); break;
@@ -2212,7 +2553,7 @@ void Menu() {
 
     ImGui::Separator();
     if (const int changes = RestartChanges()) {
-        ImGui::TextColored(ImVec4(0.85f, 0.72f, 0.45f, 1.0f), "%d change%s need%s a restart (unsaved progress is lost).",
+        ImGui::TextColored(MenuWarn, "%d change%s need%s a restart (unsaved progress is lost).",
                            changes, changes == 1 ? "" : "s", changes == 1 ? "s" : "");
         ImGui::SameLine();
         ImGui::BeginDisabled(!std::getenv("TLG_RESTART_COMMAND"));
@@ -2227,18 +2568,30 @@ void Menu() {
     } else {
         ImGui::NewLine();
     }
-    if (ImGui::BeginChild("##help", ImVec2(0, help_height))) {
+    if (ImGui::BeginChild("##help", ImVec2(0, help_height), ImGuiChildFlags_None, ImGuiWindowFlags_NoNav)) {
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextDisabled("%s", footer_help ? footer_help : TR("L1 / R1 or Q / E: switch tabs. Settings are saved in tlg.ini."));
         ImGui::PopTextWrapPos();
     }
     ImGui::EndChild();
+    // Button hints on the left, Close on the right.
+    const char* const back = io.ConfigNavSwapGamepadButtons ? "\xE2\x9C\x95" : "\xE2\x97\x8B"; // ✕ / ○
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("\xE2\x86\x91\xE2\x86\x93 %s     \xE2\x86\x90\xE2\x86\x92 %s     L1 R1 %s     %s / Esc %s",
+                        TR("Choose"), TR("Change"), TR("Tab"), back, TR("Back"));
     const float close_width = ImGui::CalcTextSize(TR("Close")).x + ImGui::GetStyle().FramePadding.x * 2;
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - close_width);
+    ImGui::SameLine();
+    ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(),
+                                  ImGui::GetWindowContentRegionMax().x - close_width));
     if (ImGui::Button(TR("Close"))) {
         keep_open = false;
     }
     ImGui::End();
+    PopMenuStyle(style_pushed);
+    glow_top = glow_next_top;
+    glow_bottom = glow_next_bottom;
+    busy_before = busy || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId) || ImGui::IsAnyItemActive() ||
+                  capture_slot >= 0 || quit_key_capture || io.WantTextInput;
     if (!keep_open) {
         SetOpen(false);
     }
@@ -2780,6 +3133,69 @@ void FpsCounter() {
     ImGui::End();
 }
 
+// tlg: Extras > Trust meter (tlg.ini trust_meter: 0 off, 1 always, 2 only in the pause menu). Bottom
+// left: the barrel-and-paw icon, "Trust" and 16 steps, the game's own trust level (TlgFun::TrustLevel,
+// from GetTrustLevel in the game's Lua).
+bool TrustMeterOn() {
+    return TlgSettings::Get().trust_meter.load() != 0 && TlgFun::TrustLevel() > 0;
+}
+
+void TrustMeter() {
+    static ImTextureData* icon_tex = nullptr;
+    static bool icon_tried = false;
+    if (!icon_tried) {
+        icon_tried = true;
+        TlgPng::Image image;
+        if (TlgPng::DecodeRgba(TlgExtraIcons::TrustPng, sizeof(TlgExtraIcons::TrustPng), image) && !image.rgba.empty()) {
+            icon_tex = IM_NEW(ImTextureData)();
+            icon_tex->Create(ImTextureFormat_RGBA32, image.width, image.height);
+            std::memcpy(icon_tex->GetPixels(), image.rgba.data(), image.rgba.size());
+            ImGui::RegisterUserTexture(icon_tex);
+        }
+    }
+    constexpr int steps = 16;
+    const int level = std::clamp(TlgFun::TrustLevel(), 0, steps);
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    const float k = viewport->WorkSize.y / 720.0f;
+    ImDrawList* draw = ImGui::GetForegroundDrawList();
+    ImFont* font = ImGui::GetFont();
+    const float icon = 34 * k, pad = 8 * k, small = 13 * k, pip_w = 7 * k, pip_h = 9 * k, gap = 2.5f * k;
+    const float bar_w = steps * pip_w + (steps - 1) * gap;
+    const float box_w = pad * 3 + icon + bar_w;
+    const float box_h = pad * 2 + icon;
+    float bottom = viewport->WorkPos.y + viewport->WorkSize.y - 24 * k;
+    // Above the FPS counter when it sits in this corner.
+    if (const ImGuiWindow* w = ImGui::FindWindowByName("##fps");
+        w && (w->Active || w->WasActive) && w->Pos.x < viewport->WorkPos.x + box_w + 24 * k &&
+        w->Pos.y > viewport->WorkPos.y + viewport->WorkSize.y * 0.5f) {
+        bottom = std::min(bottom, w->Pos.y - 8 * k);
+    }
+    const ImVec2 a(viewport->WorkPos.x + 24 * k, bottom - box_h);
+    const ImVec2 b(a.x + box_w, bottom);
+    const ImU32 gold = ImGui::GetColorU32(ImVec4(0.95f, 0.78f, 0.42f, 1.0f));
+    draw->AddRectFilled(a, b, ImGui::GetColorU32(ImVec4(0.07f, 0.07f, 0.08f, 0.72f)), 10 * k);
+    const ImVec2 ia(a.x + pad, a.y + pad);
+    if (icon_tex) {
+        draw->AddImage(icon_tex->GetTexRef(), ia, ImVec2(ia.x + icon, ia.y + icon));
+    }
+    const float tx = ia.x + icon + pad;
+    char number[16];
+    std::snprintf(number, sizeof(number), "%d / %d", level, steps);
+    draw->AddText(font, small, ImVec2(tx, ia.y + 1 * k), ImGui::GetColorU32(ImVec4(0.94f, 0.92f, 0.87f, 1)), TR("Trust"));
+    const float num_w = font->CalcTextSizeA(small, FLT_MAX, 0, number).x;
+    draw->AddText(font, small, ImVec2(tx + bar_w - num_w, ia.y + 1 * k), gold, number);
+    const float py = ia.y + icon - pip_h - 1 * k;
+    for (int i = 0; i < steps; ++i) {
+        const ImVec2 p(tx + i * (pip_w + gap), py);
+        if (i < level) {
+            draw->AddRectFilled(p, ImVec2(p.x + pip_w, p.y + pip_h), gold, 2 * k);
+        } else {
+            draw->AddRect(p, ImVec2(p.x + pip_w, p.y + pip_h), ImGui::GetColorU32(ImVec4(0.6f, 0.58f, 0.55f, 0.6f)),
+                          2 * k, 0, 1.0f * k);
+        }
+    }
+}
+
 std::string notice_text;
 std::chrono::steady_clock::time_point notice_until;
 
@@ -2960,6 +3376,45 @@ std::string GamePhotoButtons(bool xbox) {
 
 /// tlg: while the game's pause menu is open: the shortcuts with the player's own buttons, as a
 /// two-column list (buttons | action) like the photo mode help.
+// The PC Settings row's text, at its place in the game's Options list (the game's menus are drawn
+// 1920x1080, scaled to the picture height and centred).
+bool DoorLabelOn() {
+    float x, y;
+    int title;
+    return !menu_open && tlg_door_label(&x, &y, &title);
+}
+void DoorLabel() {
+    float x, y;
+    int title;
+    if (menu_open || !tlg_door_label(&x, &y, &title)) {
+        return;
+    }
+    // The game's menus are scaled to the picture height and stay at the left edge on wide screens
+    // (seen at 3840x1600, user 2026-12-06), so no centring. The picture, not the window: with
+    // letterbox bars (a window of another shape than the render resolution, issue #151) the
+    // menus sit inside the picture.
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    const bool picture = picture_w > 0.0f && picture_h > 0.0f;
+    const float top = viewport->Pos.y + (picture ? picture_y : 0.0f);
+    const float left = viewport->Pos.x + (picture ? picture_x : 0.0f);
+    const float k = (picture ? picture_h : viewport->Size.y) / 1080.0f;
+    const float size = 30.0f * k;
+    const char* text = TR("PC Settings");
+    ImDrawList* draw = ImGui::GetForegroundDrawList();
+    const ImVec2 at(left + x * k, top + y * k - size * 0.5f);
+    // Like the game's rows: bold white letters with a dark rim and one soft drop shadow.
+    ImFont* font = door_font ? door_font : ImGui::GetFont();
+    draw->AddText(font, size, ImVec2(at.x + 1.5f * k, at.y + 2.0f * k), IM_COL32(0, 0, 0, 140), text);
+    // The rim: the text drawn dark in two rings of 16 steps around the letters (the game's rim is thick).
+    for (const float r : {1.75f * k, 3.75f * k}) {
+        for (int i = 0; i < 16; ++i) {
+            const float a = float(i) * (6.2831853f / 16.0f);
+            draw->AddText(font, size, ImVec2(at.x + r * std::cos(a), at.y + r * std::sin(a)), IM_COL32(12, 10, 8, 245), text);
+        }
+    }
+    draw->AddText(font, size, at, IM_COL32(245, 243, 236, 255), text);
+}
+
 void QuitHintBox() {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f,
@@ -3088,10 +3543,7 @@ static bool InitImGui(const Device& device, vk::Format format, u32 image_count) 
 
     ImGui::StyleColorsDark();
     ImGuiStyle& style = ImGui::GetStyle();
-    style.WindowRounding = 6.0f;
-    style.FrameRounding = 4.0f;
-    style.GrabRounding = 4.0f;
-    style.Colors[ImGuiCol_WindowBg].w = 0.92f;
+    ApplyOverlayStyle(style);
 
     ImFontConfig font_config;
     font_config.FontDataOwnedByAtlas = false;
@@ -3100,6 +3552,7 @@ static bool InitImGui(const Device& device, vk::Format format, u32 image_count) 
     // A language pack in Japanese, Chinese, Korean, ...: DejaVu Sans lacks those characters, so a
     // system font is merged in (ImGui 1.92 loads the characters it draws on demand). Without
     // such a pack too, for the Japanese title in the menu's heading (a Japanese font first).
+    door_font = nullptr;
     {
         bool merged = false;
         for (const auto& extra : TlgLang::ExtraFontCandidates()) {
@@ -3114,12 +3567,28 @@ static bool InitImGui(const Device& device, vk::Format format, u32 image_count) 
             if (io.Fonts->AddFontFromFileTTF(extra.path.c_str(), 18.0f, &merge_config)) {
                 std::fprintf(stderr, "[tlg] language pack font: %s (face %d)\n", extra.path.c_str(), extra.face);
                 merged = true;
+                // The bold font of the PC Settings row, with the same language pack font merged in.
+                ImFontConfig bold_config;
+                bold_config.FontDataOwnedByAtlas = false;
+                door_font = io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(tlg_font_bold_ttf),
+                                                           int(tlg_font_bold_ttf_end - tlg_font_bold_ttf), 18.0f,
+                                                           &bold_config);
+                if (door_font) {
+                    io.Fonts->AddFontFromFileTTF(extra.path.c_str(), 18.0f, &merge_config);
+                }
                 break;
             }
         }
         cjk_font_merged = merged;
         if (!merged && TlgLang::NeedsExtraFont()) {
             std::fprintf(stderr, "[tlg] language pack font: none found, set TLG_LANG_FONT=<font file>\n");
+        }
+        if (!door_font) {
+            ImFontConfig bold_config;
+            bold_config.FontDataOwnedByAtlas = false;
+            door_font = io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(tlg_font_bold_ttf),
+                                                       int(tlg_font_bold_ttf_end - tlg_font_bold_ttf), 18.0f,
+                                                       &bold_config);
         }
     }
 
@@ -3565,7 +4034,31 @@ bool HandleEvent(const SDL_Event& event) {
         return true;
     }
     case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
-        return false; // triggers: PadEvent
+        // Triggers: PadEvent. In the menu the left stick works as the d-pad (up/down: row,
+        // left/right: value); the game gets a neutral pad meanwhile.
+        const u8 axis = event.gaxis.axis;
+        if (!is_open || (axis != SDL_GAMEPAD_AXIS_LEFTX && axis != SDL_GAMEPAD_AXIS_LEFTY)) {
+            return false;
+        }
+        static int stick_dir[2] = {};
+        static constexpr ImGuiKey stick_keys[2][2] = {{ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight},
+                                                      {ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadDpadDown}};
+        const int a = axis == SDL_GAMEPAD_AXIS_LEFTX ? 0 : 1;
+        const int value = event.gaxis.value;
+        int dir = stick_dir[a];
+        if (value > 16000) {
+            dir = 1;
+        } else if (value < -16000) {
+            dir = -1;
+        } else if (value > -8000 && value < 8000) {
+            dir = 0; // back near the middle (the gap stops flicker at the edge)
+        }
+        if (dir != stick_dir[a]) {
+            if (stick_dir[a]) io.AddKeyEvent(stick_keys[a][stick_dir[a] > 0], false);
+            if (dir) io.AddKeyEvent(stick_keys[a][dir > 0], true);
+            stick_dir[a] = dir;
+        }
+        return true;
     }
     case SDL_EVENT_TEXT_INPUT: {
         // Typed characters (Ctrl+click on a slider, a text field): key events alone erase but
@@ -3677,11 +4170,13 @@ bool AaLabelOn() {
 bool Visible() {
     const auto& s = TlgSettings::Get();
     const auto now = std::chrono::steady_clock::now();
-    return initialized && (loading || background_total || build_total || menu_open || text_entry_active || choice_active ||
+    // door_request: the PC Settings row was chosen; Render opens the menu, so it must run even
+    // when nothing else is on screen (the game list is hidden already, #151).
+    return initialized && (door_request || loading || background_total || build_total || menu_open || text_entry_active || choice_active ||
                            message_active || progress_on || now < progress_until || now < toast_until || AaLabelOn() ||
-                           NoticeActive() || quit_hold_start != 0 || pause_menu_open ||
+                           NoticeActive() || quit_hold_start != 0 || pause_menu_open || DoorLabelOn() ||
                            choice_retiring || s.show_fps || move_bar_open ||
-                           TlgFun::PhotoModeOn() || TrophyToastOn());
+                           TlgFun::PhotoModeOn() || TrophyToastOn() || TrustMeterOn());
 }
 
 void SetGameButtons(u32 buttons) {
@@ -3815,6 +4310,13 @@ void NoteBackendAa(const char* name) {
     backend_aa_name.store(name, std::memory_order_release);
 }
 
+void SetPicture(s32 x, s32 y, u32 width, u32 height) {
+    picture_x = float(x);
+    picture_y = float(y);
+    picture_w = float(width);
+    picture_h = float(height);
+}
+
 void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
     // Present interval for the FPS readout (measured also while nothing is drawn).
     const auto now = std::chrono::steady_clock::now();
@@ -3836,6 +4338,11 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
     }
     ConfirmRestart();
     QuitHoldTick();
+    if (door_request.exchange(false)) {
+        std::scoped_lock lock{imgui_mutex};
+        SetOpen(true);
+        door_opened = menu_open;
+    }
     if (!Visible()) {
         return;
     }
@@ -3880,12 +4387,19 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
     if (TrophyToastOn() && !loading && !TlgFun::PhotoModeOn()) {
         TrophyToastBox();
     }
+    if (TrustMeterOn() && !menu_open && !loading && !TlgFun::PhotoModeOn() &&
+        (pause_menu_open || TlgSettings::Get().trust_meter.load() == 1)) {
+        TrustMeter();
+    }
     PhotoPadSync();
     if (TlgFun::PhotoModeOn() && !menu_open && !loading && !photo_help_hidden) {
         PhotoHelpBox();
     }
     if (pause_menu_open && !menu_open && !quit_hold_start) {
         QuitHintBox();
+    }
+    if (!loading) {
+        DoorLabel();
     }
     if (move_bar_open && !menu_open && !loading) {
         MoveBarWindow();
@@ -3929,3 +4443,12 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
 }
 
 } // namespace TlgOverlay
+
+// src/probe.c: the PC Settings row was chosen in the game's Options list (game thread). From the
+// pause menu the game also leaves its pause: the settings open over the running game.
+extern "C" void tlg_door_open(int title) {
+    if (!title) {
+        tlg_door_end_pause = 1;
+    }
+    TlgOverlay::door_request = true;
+}

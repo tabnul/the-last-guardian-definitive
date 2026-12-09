@@ -68,9 +68,9 @@ LANGUAGES_BY_TITLE = {'CUSA03627': LANGUAGES_US, 'CUSA03745': LANGUAGES_EU,
                       'CUSA04943': LANGUAGES_ASIA}
 DEFAULT_LANGUAGE_BY_TITLE = {'CUSA03627': 'es_LA', 'CUSA03745': 'es_ES',
                              'CUSA04936': 'ko', 'CUSA04937': 'zh_TW', 'CUSA04943': 'zh_CN'}
-# Discs added on a player's request but never run here: the language table and default are a
-# guess (Asia disc, Traditional Chinese assumed). check_game shows a warning until a log confirms.
-UNTESTED_TITLES = {'CUSA04937'}
+# Discs added on a player's request but never run here: check_game shows a warning until a log
+# confirms. Empty since 2026-12-04 (the Asia disc CUSA04937 counts as supported, user decision).
+UNTESTED_TITLES = set()
 
 
 def game_languages(game_dir=''):
@@ -340,7 +340,7 @@ DEFAULT_SETTINGS = {
     'native_audio': True,
     # Mouse and keyboard (tlg.ini; the in-game menu's Controls tab changes the mouse ones too).
     'mouse_enabled': True,
-    'mouse_sensitivity': 1.0,
+    'mouse_sensitivity': 3.0,
     'mouse_invert_y': False,
     'key_map': {},                 # PS4 button -> 'Key|Mouse Left' (empty: the default)
     'menu_confirm': 'cross',       # cross | circle; menu-only, applied on next launch
@@ -354,6 +354,9 @@ DEFAULT_SETTINGS = {
     'pad_map': {},                 # PS4 button -> SDL gamepad button name(s); TLG_PAD_MAP
     'close_on_play': True,         # Qt launcher: close about 2 s after the game starts
     'reopen_launcher': True,       # ... and open again when the game exits
+    # RecompLauncher's settings page (packaging/recomplauncher.json): 'game' starts the game at once,
+    # 'launcher' opens this launcher's window first (all its pages). Read only under RECOMPLAUNCHER=1.
+    'recomp_start': 'launcher',
 }
 FRAME_RATES = ['30', '60', '120', 'unlocked']
 # 16:9, then ultrawide 21:9 and super ultrawide 32:9 (Hor+ and a widened UI). 32:9 is
@@ -388,7 +391,11 @@ INI_KEYS = ('mouse_enabled', 'mouse_sensitivity', 'mouse_invert_y', 'key_map', '
 
 
 def key_map_spec(mapping):
-    """The tlg.ini key_map value: only the buttons that differ from the defaults."""
+    """The tlg.ini key_map value: only the buttons that differ from the defaults. A ',' key
+    (typed in, or saved by an older launcher) goes out as "Comma": ',' splits the entries."""
+    def comma(value):
+        return '|'.join('Comma' if part.strip() == ',' else part.strip() for part in value.split('|'))
+    mapping = {button: comma(value) for button, value in mapping.items()}
     return ','.join(f'{button}={value.strip()}' for button, value in mapping.items()
                     if button in DEFAULT_KEYS and value.strip() and value.strip() != DEFAULT_KEYS[button])
 
@@ -415,6 +422,11 @@ def read_ini(path):
 
 
 def config_path():
+    # RecompLauncher (RECOMPLAUNCHER=1): beside tlg.ini in the user folder inside the install, the
+    # only place that launcher lets a game write; its settings page edits this file
+    # (packaging/recomplauncher.json). Every other start keeps the per-user file.
+    if userdata.external_launcher():
+        return user_dir() / 'settings.json'
     base = Path(os.environ.get('APPDATA') or os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
     return base / 'tlg-launcher' / 'settings.json'
 
@@ -772,6 +784,10 @@ def set_mod_enabled(key, enabled):
     path.write_text(json.dumps({'enabled': sorted(on), 'disabled': sorted(off)}, indent=2))
 
 
+class GameFileError(RuntimeError):
+    """A game file is another version than the game needs (link_modules.py 'GAME FILE:' line)."""
+
+
 def prepare(settings, log=print):
     """Builds out/boot-linked.bin, out/content.bin and out/patches.bin (frame rate patches and
     any enabled mod); returns the module list that was linked."""
@@ -818,8 +834,12 @@ def prepare(settings, log=print):
         result = subprocess.run(step, cwd=str(scripts), capture_output=True, text=True,
                                 creationflags=NO_WINDOW, env=step_env)
         if result.returncode:
+            text = result.stderr.strip() or result.stdout.strip()
+            gap = next((line for line in text.splitlines() if line.startswith('GAME FILE: ')), None)
+            if gap:
+                raise GameFileError(gap[len('GAME FILE: '):])
             name = next(Path(arg).name for arg in step if arg.endswith('.py'))
-            raise RuntimeError(f'{name}: {result.stderr.strip() or result.stdout.strip()}')
+            raise RuntimeError(f'{name}: {text}')
         for line in result.stdout.splitlines():
             log(line)
             if line.startswith('Frame rate: ') and line.endswith(' patch writes'):
@@ -903,6 +923,14 @@ def gpu_list():
         if len(parts) == 3 and parts[0].isdigit():
             cards.append((parts[1], parts[2]))
     return cards
+
+
+def recomp_window(settings=None, env=None):
+    """True when RecompLauncher started --play and its page asks for the full launcher window."""
+    if not userdata.external_launcher(env):
+        return False
+    settings = load_settings() if settings is None else settings
+    return settings.get('recomp_start') == 'launcher'
 
 
 def play_command():
@@ -1262,9 +1290,10 @@ def build_env(settings, extra=None):
 
 
 # What the models archive holds; written next to it (trico_other.txt), so an older archive is built
-# again. 1 = ICO horns only (no stamp file), 2 = horns and the foxtail toy. The in-game menu reads it
-# too (tlg_overlay.cpp models_version).
-MODELS_VERSION = 2
+# again. 1 = ICO horns only (no stamp file), 2 = horns and the foxtail toy, 3 = also the empty hint
+# pictures for keyboard button icons (guide_slots.py, issue #136). The in-game menu reads it too
+# (tlg_overlay.cpp models_version).
+MODELS_VERSION = 3
 MOD_MODEL_KEYS = ('mod_horns', 'mod_foxtail')   # the mods that need the models
 
 
@@ -1282,8 +1311,10 @@ def build_mod_models(data, force=False):
         return None
     try:
         import foxtail
+        import guide_slots
+        import ico_horns
         models.parent.mkdir(parents=True, exist_ok=True)
-        foxtail.write(str(models))
+        ico_horns.write_psarc(str(models), {**foxtail.build(), **guide_slots.build()})
         stamp.write_text(f'{MODELS_VERSION}\n')
         return None
     except Exception as error:  # never blocks the game: only the ICO horns and the foxtail stay away
@@ -1422,14 +1453,13 @@ def launch(settings, seconds=0, extra_env=None, detached=False, header=()):
         'show_fps': int(bool(settings['show_fps'])),
         'level_select': int(bool(settings.get('level_select', False))),
         'mouse_enabled': int(bool(settings.get('mouse_enabled', True))),
-        'mouse_sensitivity': f"{float(settings.get('mouse_sensitivity', 1.0)):.2f}",
+        'mouse_sensitivity': f"{float(settings.get('mouse_sensitivity', 3.0)):.2f}",
         'mouse_invert_y': int(bool(settings.get('mouse_invert_y', False))),
         'menu_confirm': settings.get('menu_confirm', 'cross'),
         'key_map': key_map_spec(key_map) if isinstance(key_map, dict) else str(key_map),
     })
     ini = read_ini(data / 'tlg.ini')
-    if any(ini.get(key, '0') not in ('0', '') for key in MOD_MODEL_KEYS):
-        build_mod_models(data)   # only for players who turned the horns or the foxtail on; built once
+    build_mod_models(data)   # built once per MODELS_VERSION: the hint pictures (issue #136) need it too
     log = new_log()
     try:   # saves copied aside before every start; never blocks the game
         import savemanager

@@ -11,6 +11,7 @@
 #include <deque>
 #include <mutex>
 
+#include "tlg_extra_icons.h"
 #include "tlg_settings.h"
 
 namespace TlgTrophy {
@@ -164,6 +165,24 @@ int key_state = 0;
 std::vector<Entry> entries;
 std::deque<Entry> toasts;
 
+// The restored trophies (not in the trophy file): the game never sees them, so the console's count
+// and unlock flags stay the game's own. Names in English; the overlay translates them.
+std::vector<Entry> MakeExtras() {
+    Entry e;
+    e.id = Mischief;
+    e.grade = 'R';
+    e.name = "Mischief";
+    e.detail = "Put three things on Trico while he sleeps, and let them stay there.";
+    return {e};
+}
+std::vector<Entry> extras = MakeExtras();
+
+Entry* Find(int id) {
+    for (auto& e : entries) if (e.id == id) return &e;
+    for (auto& e : extras) if (e.id == id) return &e;
+    return nullptr;
+}
+
 void LoadStore() {
     FILE* f = std::fopen(store_path.c_str(), "r");
     if (!f) return;
@@ -171,7 +190,7 @@ void LoadStore() {
     while (std::fgets(line, sizeof(line), f)) {
         int id = -1; long long at = 0;
         if (line[0] == '#' || std::sscanf(line, "%d %lld", &id, &at) != 2) continue;
-        for (auto& e : entries) if (e.id == id && !e.unlocked_at) e.unlocked_at = at > 0 ? at : 1;
+        if (Entry* e = Find(id); e && !e->unlocked_at) e->unlocked_at = at > 0 ? at : 1;
     }
     std::fclose(f);
 }
@@ -181,8 +200,9 @@ void SaveStore() {
     FILE* f = std::fopen(tmp.c_str(), "w");
     if (!f) { std::printf("Trophies: cannot write %s\n", store_path.c_str()); return; }
     std::fprintf(f, "# trophy id, unlock time (Unix seconds), name; written by the game\n");
-    for (const auto& e : entries)
-        if (e.unlocked_at) std::fprintf(f, "%d %lld %s\n", e.id, (long long)e.unlocked_at, DisplayName(e).c_str());
+    for (const auto* list : {&entries, &extras})
+        for (const auto& e : *list)
+            if (e.unlocked_at) std::fprintf(f, "%d %lld %s\n", e.id, (long long)e.unlocked_at, DisplayName(e).c_str());
     std::fclose(f);
     std::remove(store_path.c_str());
     std::rename(tmp.c_str(), store_path.c_str());
@@ -193,7 +213,7 @@ void ReadNames() {
     key_state = 0;
     for (auto& e : entries) { e.name.clear(); e.detail.clear(); e.grade = 0; e.hidden = false; }
     unsigned char key[16];
-    const std::string& hex = TlgSettings::Get().trophy_key;
+    const std::string hex = TlgSettings::Get().trophy_key.Get();
     if (hex.empty()) return;
     if (!ParseKey(hex, key) || np_id.empty()) { key_state = -1; return; }
     const auto files = TrpEntries(trp_file);
@@ -274,6 +294,37 @@ bool DecryptEsfm(const unsigned char key[16], const std::string& np_comm_id, con
     return xml.find("<trophy") != std::string::npos;
 }
 
+namespace {
+// The platinum's id, -1 = none. With the key: the trophy with grade 'P'. Without it: id 0, as a
+// console's trophy set always puts the platinum (if any) at 0. Called with the mutex held.
+int PlatinumId() {
+    for (const auto& e : entries) if (e.grade == 'P') return e.id;
+    if (key_state == 1 || entries.size() < 2) return -1;
+    for (const auto& e : entries) if (e.id == 0) return 0;
+    return -1;
+}
+
+void QueueToast(const Entry& e) {
+    Entry toast = e;
+    toast.icon_png.clear();
+    toasts.push_back(std::move(toast));
+}
+
+// On a console the system, not the game, gives the platinum once every other trophy of the set is
+// unlocked; the game never unlocks it itself. Same here (idea from SotC PR #520, @Alexatre). The
+// restored trophies do not count. Returns the platinum id when it was given now, else -1. Mutex held.
+int GivePlatinumIfDone() {
+    const int pid = PlatinumId();
+    Entry* p = pid < 0 ? nullptr : Find(pid);
+    if (!p || p->unlocked_at) return -1;
+    for (const auto& e : entries)
+        if (e.id != pid && !e.unlocked_at) return -1;
+    p->unlocked_at = (int64_t)std::time(nullptr);
+    std::printf("Trophies: every trophy unlocked: platinum %d given\n", pid);
+    return pid;
+}
+} // namespace
+
 void Setup(std::vector<unsigned char> trp, std::vector<unsigned char> npbind, std::string store, int language) {
     std::scoped_lock lock{mutex};
     trp_file = std::move(trp);
@@ -287,6 +338,7 @@ void Setup(std::vector<unsigned char> trp, std::vector<unsigned char> npbind, st
         }
     }
     entries.clear();
+    extras = MakeExtras();
     for (const auto& f : TrpEntries(trp_file)) {
         int id = -1;
         if (f.name.size() == 11 && std::sscanf(f.name.c_str(), "TROP%3d.PNG", &id) == 1 && id >= 0 && id < 128) {
@@ -299,25 +351,31 @@ void Setup(std::vector<unsigned char> trp, std::vector<unsigned char> npbind, st
     std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.id < b.id; });
     ReadNames();
     LoadStore();
+    // A store from before the platinum was given (or edited by hand): give it now, with its pop-up.
+    if (const int pid = GivePlatinumIfDone(); pid >= 0) {
+        if (!store_path.empty()) SaveStore();
+        QueueToast(*Find(pid));
+    }
     int done = 0;
     for (const auto& e : entries) done += e.unlocked_at != 0;
     std::printf("Trophies: %zu in the trophy file, %d unlocked (%s), NP id %s\n", entries.size(), done,
                 store_path.c_str(), np_id.empty() ? "missing" : np_id.c_str());
 }
 
-bool Unlock(int id) {
+bool Unlock(int id, int* platinum) {
+    if (platinum) *platinum = -1;
     std::scoped_lock lock{mutex};
-    for (auto& e : entries) {
-        if (e.id != id) continue;
-        if (e.unlocked_at) return false;
-        e.unlocked_at = (int64_t)std::time(nullptr);
-        SaveStore();
-        Entry toast = e;
-        toast.icon_png.clear();
-        toasts.push_back(std::move(toast));
-        return true;
+    Entry* e = Find(id);
+    if (!e || e->unlocked_at) return false;
+    e->unlocked_at = (int64_t)std::time(nullptr);
+    const int pid = GivePlatinumIfDone();
+    if (!store_path.empty()) SaveStore();
+    QueueToast(*e);
+    if (pid >= 0) {
+        QueueToast(*Find(pid)); // after the last trophy's pop-up
+        if (platinum) *platinum = pid;
     }
-    return false;
+    return true;
 }
 
 void UnlockFlags(uint32_t flags[4]) {
@@ -334,8 +392,9 @@ int Count() {
 
 int NextLocked() {
     std::scoped_lock lock{mutex};
+    const int pid = PlatinumId(); // the platinum comes by itself, after all the others
     for (const auto& e : entries)
-        if (!e.unlocked_at) return e.id;
+        if (!e.unlocked_at && e.id != pid) return e.id;
     return -1;
 }
 
@@ -348,7 +407,14 @@ std::vector<Entry> List(int* state, std::string* title) {
     return out;
 }
 
+std::vector<Entry> ListExtra() {
+    std::scoped_lock lock{mutex};
+    return extras;
+}
+
 std::vector<unsigned char> IconPng(int id) {
+    if (id == Mischief)
+        return {std::begin(TlgExtraIcons::MischiefPng), std::end(TlgExtraIcons::MischiefPng)};
     std::scoped_lock lock{mutex};
     for (const auto& e : entries)
         if (e.id == id) return e.icon_png;

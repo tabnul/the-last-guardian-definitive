@@ -11,7 +11,8 @@
  *   and shake in the key map); the left touchpad key + the camera keys swipes the touchpad
  *   (apply_swipe).
  * Mouse (while the window has it, see tlggpu_mouse_take; Esc releases it, a click takes it back):
- *   motion turns the camera (right stick, src/mouse_stick.h), left button Triangle (grab and
+ *   motion turns the camera (directly, probe.c install_mouse_camera; the right stick when those
+ *   hooks are not in, src/mouse_stick.h), left button Triangle (grab and
  *   hold on), right button R1 (call Trico), middle button Square. X1/X2 and the wheel are free
  *   for TLG_KEY_MAP ("Mouse X1", "Wheel Up", ...). */
 #define _GNU_SOURCE
@@ -107,13 +108,22 @@ static int trigger_threshold(void) {
     if (t<0) { float f=env_fraction("TLG_TRIGGER_THRESHOLD",30.f/255.f,0.9f); t=(int)lroundf((f<0.02f ? 0.02f : f)*255.f); }
     return t;
 }
-static uint8_t axis(int16_t v, int right) {
-    float f=(float)v/32767.f, zone=stick_deadzone(right);
-    if (f>1) f=1;
-    if (f<-1) f=-1;
-    f=fabsf(f)<=zone ? 0.f : (f>0 ? f-zone : f+zone)/(1.f-zone);
+static uint8_t to_byte(float f) {
+    if (f>1.f) f=1.f;
+    if (f<-1.f) f=-1.f;
     int x=(int)lroundf(f*127.5f+127.5f);
     return (uint8_t)(x<0 ? 0 : x>255 ? 255 : x);
+}
+static void stick_pair(int16_t vx, int16_t vy, int right, uint8_t *ox, uint8_t *oy) {
+    float fx=(float)vx/32767.f, fy=(float)vy/32767.f, zone=stick_deadzone(right);
+    float mag=hypotf(fx,fy);
+    if (mag<=zone) {
+        *ox=*oy=128;
+        return;
+    }
+    float scale=((mag>1.f ? 1.f : mag)-zone)/((1.f-zone)*mag);
+    *ox=to_byte(fx*scale);
+    *oy=to_byte(fy*scale);
 }
 static uint8_t trigger(int16_t v) { int x=v>>7; return (uint8_t)(x<0 ? 0 : x>255 ? 255 : x); }
 static uint16_t touch_axis(float v, int max) {
@@ -215,7 +225,8 @@ static SDL_Gamepad *current_gamepad(void) {
  * changed per PS4 button with TLG_PAD_MAP (gamepad) and TLG_KEY_MAP (keyboard), e.g.
  * TLG_KEY_MAP="cross=Q,square=Left Shift" or TLG_PAD_MAP="cross=b,circle=a": comma-separated
  * <ps4 button>=<SDL key or gamepad button name>. A mapped PS4 button loses its default sources;
- * '|' gives it several ("triangle=Q|Mouse Left") and "none" leaves it without any. The keyboard
+ * '|' gives it several ("triangle=Q|Mouse Left") and "none" leaves it without any. The comma
+ * key is "Comma" (a bare ',' would split the entry). The keyboard
  * map also takes the mouse: Mouse Left/Middle/Right/X1/X2, Wheel Up/Down/Left/Right.
  * touchpad_left (alias touchpad) and touchpad_right are the two sides of the touchpad click:
  * photo mode and the pause menu. Back/View (Share on a DualSense) is the right click, and with
@@ -294,6 +305,8 @@ static int source_from_name(const char *name, bool keyboard) {
         return b>SDL_GAMEPAD_BUTTON_INVALID ? (int)b : -1;
     }
     for (size_t i=0;i<sizeof(mouse_names)/sizeof(*mouse_names);++i) if (!SDL_strcasecmp(name,mouse_names[i].name)) return mouse_names[i].source;
+    /* SDL calls the comma key ",", which is the entry separator here (issue #115). */
+    if (!SDL_strcasecmp(name,"Comma")) return SDL_SCANCODE_COMMA;
     const SDL_Scancode k=SDL_GetScancodeFromName(name);
     return k>SDL_SCANCODE_UNKNOWN ? (int)k : -1;
 }
@@ -343,6 +356,66 @@ static int apply_button_map(ButtonMap *map, const char *spec, bool keyboard) {
     return used;
 }
 
+/* Button icons (issue #136): the hint pictures follow the remaps. Hint button names are the
+ * game's (GuideSystem._Const.BUTTON); MoveUp.. and CamUp.. are the keyboard's stick directions. */
+static const struct { const char *hint; uint32_t ps; } hint_buttons[]={
+    {"Cross",BTN_CROSS}, {"Circle",BTN_CIRCLE}, {"Square",BTN_SQUARE}, {"Triangle",BTN_TRIANGLE},
+    {"L1",BTN_L1}, {"R1",BTN_R1}, {"L2",BTN_L2}, {"R2",BTN_R2}, {"L3",BTN_L3}, {"R3",BTN_R3},
+    {"Start",BTN_OPTIONS}, {"Push",CLICK_LEFT}, {"PushR",CLICK_RIGHT},
+    {"Up",BTN_UP}, {"Down",BTN_DOWN}, {"Left",BTN_LEFT}, {"Right",BTN_RIGHT},
+    {"MoveUp",KEY_MOVE_UP}, {"MoveDown",KEY_MOVE_DOWN}, {"MoveLeft",KEY_MOVE_LEFT}, {"MoveRight",KEY_MOVE_RIGHT},
+    {"CamUp",KEY_CAM_UP}, {"CamDown",KEY_CAM_DOWN}, {"CamLeft",KEY_CAM_LEFT}, {"CamRight",KEY_CAM_RIGHT},
+};
+static const char *source_name(int source) {
+    for (size_t i=0;i<sizeof(mouse_names)/sizeof(*mouse_names);++i) if (mouse_names[i].source==source) return mouse_names[i].name;
+    if (source==SDL_SCANCODE_COMMA) return ",";
+    const char *name=source>0 && source<SDL_SCANCODE_COUNT ? SDL_GetScancodeName((SDL_Scancode)source) : "";
+    return name && *name ? name : "?";
+}
+/* Keyboard: "Cross\tSpace\tMouse Left\n..." (every source of each hint button). Gamepad: for each
+ * button the game asks for, where the controller's button for it sits on a standard pad
+ * ("Cross\tCircle\n" when cross and circle are swapped), so the glow lands on the button to press. */
+static void report_button_maps(void) {
+    static const ButtonMap pad_default={{
+        {SDL_GAMEPAD_BUTTON_SOUTH,BTN_CROSS}, {SDL_GAMEPAD_BUTTON_EAST,BTN_CIRCLE},
+        {SDL_GAMEPAD_BUTTON_WEST,BTN_SQUARE}, {SDL_GAMEPAD_BUTTON_NORTH,BTN_TRIANGLE},
+        {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,BTN_L1}, {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,BTN_R1},
+        {SDL_GAMEPAD_BUTTON_LEFT_STICK,BTN_L3}, {SDL_GAMEPAD_BUTTON_RIGHT_STICK,BTN_R3},
+        {SDL_GAMEPAD_BUTTON_START,BTN_OPTIONS}, {SDL_GAMEPAD_BUTTON_BACK,CLICK_RIGHT},
+        {SDL_GAMEPAD_BUTTON_DPAD_UP,BTN_UP}, {SDL_GAMEPAD_BUTTON_DPAD_DOWN,BTN_DOWN},
+        {SDL_GAMEPAD_BUTTON_DPAD_LEFT,BTN_LEFT}, {SDL_GAMEPAD_BUTTON_DPAD_RIGHT,BTN_RIGHT},
+    },14};
+    static char keys[2048], pad[512];
+    size_t k=0, p=0;
+    keys[0]=pad[0]=0;
+    for (size_t h=0;h<sizeof(hint_buttons)/sizeof(*hint_buttons);++h) {
+        const uint32_t ps=hint_buttons[h].ps;
+        if (k<sizeof(keys)) k+=(size_t)snprintf(keys+k,sizeof(keys)-k,"%s",hint_buttons[h].hint);
+        for (size_t i=0;i<key_map.count;++i)
+            if (key_map.entries[i].ps==ps && k<sizeof(keys)) k+=(size_t)snprintf(keys+k,sizeof(keys)-k,"\t%s",source_name(key_map.entries[i].source));
+        if (k<sizeof(keys)) k+=(size_t)snprintf(keys+k,sizeof(keys)-k,"\n");
+        if (ps & KEY_ACTIONS) continue;
+        int source=-1;
+        for (size_t i=0;i<pad_map.count && source<0;++i) if (pad_map.entries[i].ps==ps) source=pad_map.entries[i].source;
+        for (size_t i=0;i<pad_default.count && source>=0;++i)
+            if (pad_default.entries[i].source==source) {
+                for (size_t j=0;j<sizeof(hint_buttons)/sizeof(*hint_buttons);++j)
+                    if (hint_buttons[j].ps==pad_default.entries[i].ps && j!=h && p<sizeof(pad))
+                        p+=(size_t)snprintf(pad+p,sizeof(pad)-p,"%s\t%s\n",hint_buttons[h].hint,hint_buttons[j].hint);
+                break;
+            }
+    }
+    tlggpu_button_maps(keys,pad);
+}
+/* Button icons: Automatic also follows the keyboard and mouse (issue #136). 1 = keyboard/mouse,
+ * 0 = the controller; told once per change. TLG_PAD_FILE "kbm" / "gamepad" set it for tests. */
+static int input_device=-1, injected_device=-1;
+static void set_device(int kbm) {
+    if (kbm==input_device) return;
+    input_device=kbm;
+    tlggpu_input_device(kbm);
+}
+
 static void load_button_maps(void) {
     static bool loaded;
     if (loaded) return;
@@ -354,6 +427,7 @@ static void load_button_maps(void) {
     tlggpu_input_settings(&in);
     const int keys=apply_button_map(&key_map,env && *env ? env : in.key_map,true);
     if (pad || keys) printf("Runtime: pad map: %d gamepad and %d keyboard buttons remapped\n",pad,keys);
+    report_button_maps();
 }
 
 /* Motion (orientation quaternion, acceleration in g, angular velocity in rad/s; axes as SDL's:
@@ -504,8 +578,24 @@ static void apply_swipe(PadData *d, SDL_Gamepad *g, uint32_t keys) {
         ++d->touch_count;
     }
 }
-/* The mouse: motion on the right stick, buttons and wheel pulses as source bits (1 << (source -
- * MOUSE_SOURCE)). A wheel notch holds its button WHEEL_PULSE_US, then WHEEL_GAP_US up, so each
+/* Direct mouse camera (issue #136): probe.c's camera hooks take the turn from here. ready: the hooks
+ * are in. open, passes: set by the hooks (the game's camera takes input now; camera input passes).
+ * pending: the turn waiting for the camera, two floats (pitch, yaw; radians) in one word so both
+ * sides swap it whole. */
+volatile unsigned char tlg_mouse_cam_ready, tlg_mouse_cam_open;
+volatile uint64_t tlg_mouse_cam_passes, tlg_mouse_cam_pending;
+static void mouse_camera_add(float pitch, float yaw) {
+    uint64_t old=__atomic_load_n(&tlg_mouse_cam_pending,__ATOMIC_RELAXED), next;
+    do {
+        float f[2];
+        memcpy(f,&old,sizeof f);
+        f[0]+=pitch; f[1]+=yaw;
+        memcpy(&next,f,sizeof next);
+    } while (!__atomic_compare_exchange_n(&tlg_mouse_cam_pending,&old,next,true,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED));
+}
+
+/* The mouse: motion turns the camera (or moves the right stick), buttons and wheel pulses as
+ * source bits (1 << (source - MOUSE_SOURCE)). A wheel notch holds its button WHEEL_PULSE_US, then WHEEL_GAP_US up, so each
  * notch is one press (menus scroll one item per notch). TLG_MOUSE_LOG=1 (or TLG_MOUSE_TEST)
  * logs what the game gets. Called under lock. */
 enum { WHEEL_PULSE_US=80000, WHEEL_GAP_US=40000 };
@@ -513,6 +603,7 @@ static MouseStick mouse_stick;
 static uint64_t mouse_last_us;
 static struct { int pending; uint64_t until, next; } wheel[4];
 static size_t mouse_samples;
+static bool mouse_moved; /* this sample: the mouse moved clearly (Button icons: Automatic) */
 static uint32_t sample_mouse(PadData *d) {
     TlgGpuMouse m;
     tlggpu_mouse_take(&m);
@@ -522,6 +613,7 @@ static uint32_t sample_mouse(PadData *d) {
     const float dt=mouse_last_us ? (float)(now-mouse_last_us)/1e6f : MOUSE_STICK_WINDOW_S;
     mouse_last_us=now;
     static bool was_captured;
+    mouse_moved=false;
     if (!in.mouse_enabled || !m.captured) {
         memset(&mouse_stick,0,sizeof(mouse_stick));
         memset(wheel,0,sizeof(wheel));
@@ -530,11 +622,25 @@ static uint32_t sample_mouse(PadData *d) {
     }
     if (!was_captured) { m.dx=m.dy=0; was_captured=true; } /* motion from before the game read the pad */
     ++mouse_samples;
-    const MouseStickParams p={in.sensitivity,in.smoothing,in.accel,in.deadzone,in.invert_y};
-    mouse_stick_update(&mouse_stick,&p,m.dx,m.dy,dt);
+    const MouseStickParams p={in.sensitivity,in.invert_y};
+    mouse_moved=fabsf(m.dx)+fabsf(m.dy)>8.f; /* a nudge of the desk is no switch */
     const uint8_t base_x=d->right_x, base_y=d->right_y;
-    d->right_x=mouse_stick_add(d->right_x,mouse_stick_axis(&mouse_stick,&p,0));
-    d->right_y=mouse_stick_add(d->right_y,mouse_stick_axis(&mouse_stick,&p,1));
+    float turn[2]={0,0};
+    if (tlg_mouse_cam_ready) {
+        /* Motion while the camera takes no input passes (menus, other camera modes) is dropped,
+         * so it does not turn the camera all at once later. */
+        static uint64_t seen_passes, seen_at;
+        const uint64_t passes=tlg_mouse_cam_passes;
+        if (passes!=seen_passes) { seen_passes=passes; seen_at=now; }
+        if (now-seen_at<300000 && (m.dx!=0 || m.dy!=0)) {
+            mouse_camera_turn(&p,m.dx,m.dy,&turn[0],&turn[1]);
+            mouse_camera_add(turn[0],turn[1]);
+        }
+    } else {
+        mouse_stick_update(&mouse_stick,&p,m.dx,m.dy,dt);
+        d->right_x=mouse_stick_add(d->right_x,mouse_stick_axis(&mouse_stick,0));
+        d->right_y=mouse_stick_add(d->right_y,mouse_stick_axis(&mouse_stick,1));
+    }
     uint32_t bits=m.held|m.pressed;
     const int32_t notches[4]={m.wheel_up,m.wheel_down,m.wheel_left,m.wheel_right};
     for (int i=0;i<4;++i) {
@@ -551,10 +657,10 @@ static uint32_t sample_mouse(PadData *d) {
     if (log_state<0) { const char *a=getenv("TLG_MOUSE_LOG"), *b=getenv("TLG_MOUSE_TEST"); log_state=(a && *a=='1') || (b && *b=='1'); }
     if (log_state) {
         static bool was_active;
-        const bool active=bits || d->right_x!=base_x || d->right_y!=base_y;
+        const bool active=bits || d->right_x!=base_x || d->right_y!=base_y || turn[0]!=0 || turn[1]!=0;
         if ((active && now-last_log>=250000) || (was_active && !active)) {
-            printf("Runtime: mouse dx=%.1f dy=%.1f -> right stick %u,%u, mouse buttons 0x%x\n",m.dx,m.dy,
-                   d->right_x,d->right_y,bits);
+            printf("Runtime: mouse dx=%.1f dy=%.1f -> turn pitch %.4f yaw %.4f rad, right stick %u,%u, mouse buttons 0x%x\n",
+                   m.dx,m.dy,turn[0],turn[1],d->right_x,d->right_y,bits);
             last_log=now;
         }
         was_active=active;
@@ -575,12 +681,15 @@ static void sample_host(PadData *d) {
     if (tlggpu_overlay_captures_input()) return; /* settings menu open: neutral input */
     const bool *k=SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(NULL) : NULL;
     load_button_maps();
+    if (injected_device>=0) { set_device(injected_device); injected_device=-1; }
+    if (input_device<0 && !g) set_device(1); /* no controller at all: keyboard pictures */
+    if (g && gamepad_active(g)) set_device(0);
     if (g) {
         for (size_t i=0;i<pad_map.count;++i)
             if (SDL_GetGamepadButton(g,(SDL_GamepadButton)pad_map.entries[i].source)) d->buttons|=pad_map.entries[i].ps;
         const uint32_t mapped=d->buttons;
-        d->left_x=axis(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFTX),0); d->left_y=axis(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFTY),0);
-        d->right_x=axis(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHTX),1); d->right_y=axis(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHTY),1);
+        stick_pair(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFTX),SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFTY),0,&d->left_x,&d->left_y);
+        stick_pair(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHTX),SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHTY),1,&d->right_x,&d->right_y);
         d->l2=trigger(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFT_TRIGGER)); d->r2=trigger(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
         if (d->l2>trigger_threshold()) d->buttons|=BTN_L2;
         if (d->r2>trigger_threshold()) d->buttons|=BTN_R2;
@@ -607,8 +716,9 @@ static void sample_host(PadData *d) {
     const uint32_t held=key_map_pressed(k,0);
     key_axis(&d->right_x,held & KEY_CAM_LEFT,held & KEY_CAM_RIGHT);
     key_axis(&d->right_y,held & KEY_CAM_UP,held & KEY_CAM_DOWN);
-    const uint32_t mouse=sample_mouse(d); /* adds to the right stick */
+    const uint32_t mouse=sample_mouse(d); /* turns the camera (or adds to the right stick) */
     const uint32_t keys=key_map_pressed(k,mouse);
+    if (keys || mouse_moved) set_device(1);
     key_axis(&d->left_x,keys & KEY_MOVE_LEFT,keys & KEY_MOVE_RIGHT);
     key_axis(&d->left_y,keys & KEY_MOVE_UP,keys & KEY_MOVE_DOWN);
     d->buttons|=keys & ~(uint32_t)KEY_ACTIONS;
@@ -726,6 +836,8 @@ static void read_inject(void) {
         if (!strcmp(token,"tilt_right")) injected_motion|=1;
         if (!strcmp(token,"tilt_left")) injected_motion|=2;
         if (!strcmp(token,"shake")) injected_motion|=4;
+        if (!strcmp(token,"kbm")) injected_device=1;
+        if (!strcmp(token,"gamepad")) injected_device=0;
         for (int i=0;i<4;++i) if (!strncmp(token,sticks[i],3)) { int v=atoi(token+3); injected.stick[i]=v<0 ? 0 : v>255 ? 255 : v; }
     }
     fclose(f);

@@ -36,6 +36,7 @@
 #include <unistd.h>
 #endif
 
+#include "common/blob_seal.h"
 #include "common/hash.h"
 #include "common/logging/log.h"
 #include "common/serdes.h"
@@ -293,6 +294,12 @@ std::optional<Recipe> Parse(std::span<const u8> data, const char*& why) {
             return std::nullopt;
         }
     }
+    // tlg: a recipe ends where its data ends. More bytes = a damaged file with a checksum
+    // (ReadBlob hands it over as it is) or one of unknown origin.
+    if (r.pos != data.size()) {
+        why = "is damaged";
+        return std::nullopt;
+    }
     recipe.runtime.hw.gs.vs_copy = {};
     return recipe;
 }
@@ -422,6 +429,21 @@ bool WriteFile(const std::filesystem::path& path, const void* data, size_t size)
     std::error_code error;
     std::filesystem::rename(temp, path, error);
     return !error;
+}
+
+/// tlg: a cache or recipe file without its checksum (common/blob_seal.h). A file whose checksum
+/// does not match is returned as it is: recipes and keys of builds before the checksum have
+/// none, and their readers check the contents (a recipe must end where its data ends, Parse).
+std::vector<u8> ReadBlob(const std::filesystem::path& path) {
+    auto data = ReadFile(path);
+    auto contents = data;
+    return Serialization::Unseal(contents) ? contents : data;
+}
+
+/// A cache file as the game writes it: the contents, then their checksum.
+bool WriteSealed(const std::filesystem::path& path, const void* data, size_t size) {
+    const auto sealed = Serialization::Sealed(data, size);
+    return WriteFile(path, sealed.data(), sealed.size());
 }
 
 /// Programs (pgm_hash) with any shader binary in `dir`.
@@ -1460,7 +1482,7 @@ int ImportChild(const std::filesystem::path& cache_dir, const std::filesystem::p
                 u32 part, u32 parts) {
     // tlg: profile.bin starts with the cache's version header since v0.10.0; reading it as a bare
     // profile made every import stop here (exit 2) without a word in the game's log.
-    const auto cached_profile = DecodeCacheHeader(ReadFile(cache_dir / "profile.bin"));
+    const auto cached_profile = DecodeCacheHeader(ReadBlob(cache_dir / "profile.bin"));
     if (!cached_profile) {
         std::fprintf(stderr, "import-shaders: no profile.bin of this build in %s\n",
                      cache_dir.string().c_str());
@@ -1573,8 +1595,10 @@ int ImportChild(const std::filesystem::path& cache_dir, const std::filesystem::p
     for (const auto& entry : std::filesystem::directory_iterator{key_dir, error}) {
         if (entry.path().extension() == ".key" &&
             !std::filesystem::exists(cache_dir / entry.path().filename())) {
-            std::filesystem::copy_file(entry.path(), cache_dir / entry.path().filename(), error);
-            keys += !error;
+            // Sealed again: a key of a recipe folder from before the checksum has none, and the
+            // cache counts a key without it as damaged (and is cleared at every start).
+            const auto data = ReadBlob(entry.path());
+            keys += WriteSealed(cache_dir / entry.path().filename(), data.data(), data.size());
         }
     }
     if (list && part == 0) {
@@ -1586,7 +1610,7 @@ int ImportChild(const std::filesystem::path& cache_dir, const std::filesystem::p
         for (const auto& [key_name, bytes] : list->keys) {
             const auto path = cache_dir / std::filesystem::u8path(key_name);
             if (!std::filesystem::exists(path, error)) {
-                keys += WriteFile(path, bytes.data(), bytes.size());
+                keys += WriteSealed(path, bytes.data(), bytes.size());
             }
         }
     }
@@ -1634,7 +1658,7 @@ int ImportChild(const std::filesystem::path& cache_dir, const std::filesystem::p
                 ++not_found;
             }
         } else {
-            const auto data = ReadFile(item.file);
+            const auto data = ReadBlob(item.file);
             const char* why = "";
             recipe = Parse(data, why);
             if (!recipe) {
@@ -1701,10 +1725,10 @@ int ImportChild(const std::filesystem::path& cache_dir, const std::filesystem::p
         spec->info = &info;
         const auto meta = EncodeShaderMeta(info, *spec, HashCombine(item.pgm_hash, item.perm_idx),
                                            item.perm_idx);
-        WriteFile(cache_dir / fmt::format("{:#018x}.meta",
-                                          HashCombine(item.pgm_hash, item.perm_idx)),
-                  meta.data(), meta.size());
-        WriteFile(cache_dir / (name + ".spv"), spv.data(), spv.size() * sizeof(u32));
+        WriteSealed(cache_dir / fmt::format("{:#018x}.meta",
+                                            HashCombine(item.pgm_hash, item.perm_idx)),
+                    meta.data(), meta.size());
+        WriteSealed(cache_dir / (name + ".spv"), spv.data(), spv.size() * sizeof(u32));
         ++built;
         from_list += item.entry != nullptr;
     }
@@ -1787,7 +1811,7 @@ int PortableRecipes(const std::filesystem::path& recipe_dir, const std::filesyst
 
     u32 written = 0, refused = 0, v1 = 0, raw_same = 0;
     for (const auto& path : ins) {
-        const auto data = ReadFile(path);
+        const auto data = ReadBlob(path);
         const char* why = "";
         auto recipe = Parse(data, why);
         if (!recipe) {
@@ -1828,7 +1852,7 @@ int PortableRecipes(const std::filesystem::path& recipe_dir, const std::filesyst
         key_files.clear();
     }
     for (const auto& path : key_files) {
-        const auto data = ReadFile(path);
+        const auto data = ReadBlob(path);
         std::string why;
         const auto portable = PortableKey(data, why);
         if (!portable) {
@@ -1847,7 +1871,7 @@ int PortableRecipes(const std::filesystem::path& recipe_dir, const std::filesyst
     }
     u32 other_count = 0;
     for (const auto& path : other_key_files) {
-        const auto data = ReadFile(path);
+        const auto data = ReadBlob(path);
         if (ShaderList::PortableKind(data) != ShaderList::OtherKeyKind) {
             std::printf("portable-recipes: key %s skipped: not a key of kind %u\n",
                         path.filename().string().c_str(), ShaderList::OtherKeyKind);
@@ -1911,8 +1935,10 @@ extern "C" int tlg_keys_from_portable(const char* dir_name) {
             ++refused;
             continue;
         }
+        // tlg: a key for a cache folder: sealed as the cache writes it (common/blob_seal.h).
+        const auto sealed = Serialization::Sealed(bytes->data(), bytes->size());
         std::ofstream file{out, std::ios::binary};
-        file.write(reinterpret_cast<const char*>(bytes->data()), std::streamsize(bytes->size()));
+        file.write(reinterpret_cast<const char*>(sealed.data()), std::streamsize(sealed.size()));
         written += bool(file);
         refused += !file;
     }
@@ -1961,7 +1987,7 @@ bool ReadMetaFile(const std::filesystem::path& p, Shader::StageSpecialization& s
                   Shader::Info& info, u64& perm_hash, size_t& perm_idx) {
     std::ifstream file{p, std::ios::binary};
     std::vector<u8> data{std::istreambuf_iterator<char>{file}, {}};
-    if (data.empty()) {
+    if (!Serialization::Unseal(data)) { // tlg: a damaged file, or one of a build without the seal
         return false;
     }
     Serialization::Archive ar{std::move(data)};

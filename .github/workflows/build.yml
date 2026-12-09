@@ -1,12 +1,14 @@
 # (Releases ship Linux and Windows; Linux reports: tabnul/the-last-guardian-definitive#1.)
-# Pull requests to master (from integration) build the Windows package, kept as a run artifact for 3
-# days. Only a pushed tag v* (e.g. v0.2) publishes a release, named after that tag and marked latest.
+# Pushes to integration and pull requests to master build and test both packages (Linux and
+# Windows), kept as run artifacts for 3 days. Only a pushed tag vX.Y.Z-release (e.g. v0.15.0-release; issue #110) publishes a release, named after that tag and marked latest.
 # Every release is kept as version history. No game or console file is ever built in or uploaded.
 name: Build
 
 on:
   push:
     tags: ['v*']
+    # Every merge into integration (the test branch) is built and tested too.
+    branches: [integration]
   # Pull requests to master build the package (artifact only): the Release is left untouched.
   pull_request:
     branches: [master]
@@ -16,8 +18,9 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
+# Read-only by default; only the release job below can write (publish, delete old runs).
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # Linux: released next to Windows (reports: tabnul/the-last-guardian-definitive#1).
@@ -55,7 +58,21 @@ jobs:
             libdecor-0-dev libegl-dev libgl-dev libdrm-dev libgbm-dev libpulse-dev libasound2-dev \
             libpipewire-0.3-dev libudev-dev libdbus-1-dev libusb-1.0-0-dev libzstd-dev \
             libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxkbcommon-x11-0 \
-            libabsl-dev nlohmann-json3-dev make build-essential
+            libabsl-dev nlohmann-json3-dev make build-essential xvfb
+      # Issue #110: a release tag must be vX.Y.Z-release (a plain vX.Y.Z breaks older launchers).
+      # Checked first, so a wrong tag stops in a minute instead of after the build.
+      - name: Release tag form
+        if: startsWith(github.ref, 'refs/tags/')
+        run: python3 -I launcher/update_check.py --release-tag "$GITHUB_REF_NAME"
+      # Issue #110: the launcher window with a release notice, broken texts, offline, odd answers.
+      # A virtual screen (xvfb) so the window tests run; TLG_REQUIRE_TK=1 fails instead of skipping.
+      - name: Regression - launcher release check
+        env:
+          TLG_REQUIRE_TK: '1'
+        run: |
+          xvfb-run -a python3 -m unittest discover -s tests -p test_update_check.py -v
+          xvfb-run -a python3 -m unittest discover -s tests -p test_recomplauncher.py -v
+          xvfb-run -a python3 -m unittest discover -s tests -p test_tk_launcher_builds.py -v
       - name: Clang 23 (reads the PGO profile recorded with Windows Clang 23)
         timeout-minutes: 15
         run: |
@@ -88,6 +105,14 @@ jobs:
           set -o pipefail
           TLG_LTO=OFF bash build.sh 2>&1 | tee /tmp/build-out.txt
           grep -q "PGO off" /tmp/build-out.txt && { echo "::error::PGO did not turn on"; exit 1; } || true
+      # All C/C++ tests (build.sh --test: the C runtime tests and every CMake test target) and the
+      # whole Python suite. No GPU on the runner: the tests that need one are skipped.
+      - name: Tests - C/C++
+        env:
+          TLG_TEST_NO_GPU: '1'
+        run: TLG_LTO=OFF bash build.sh --test
+      - name: Tests - Python
+        run: xvfb-run -a python3 -m unittest discover -s tests
       # DLAA: the same pinned DLSS SDK as Windows; gpu/dlss_bridge built with GCC (libtlg_dlss.so).
       - name: DLSS SDK
         uses: actions/checkout@v4
@@ -126,6 +151,19 @@ jobs:
         id: python
         with:
           python-version: '3.12'
+      # Issue #110: a newer release once broke the launcher home page. The window tests must run
+      # (TLG_REQUIRE_TK=1 fails instead of skipping), with the Python the package ships.
+      - name: Regression - launcher release check
+        shell: pwsh
+        env:
+          TLG_REQUIRE_TK: '1'
+        run: |
+          & "${{ steps.python.outputs.python-path }}" -m unittest discover -s tests -p test_update_check.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "${{ steps.python.outputs.python-path }}" -m unittest discover -s tests -p test_recomplauncher.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "${{ steps.python.outputs.python-path }}" -m unittest discover -s tests -p test_tk_launcher_builds.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: msys2/setup-msys2@v2
         with:
           msystem: CLANG64
@@ -154,8 +192,22 @@ jobs:
           progress_pid=$!
           trap 'kill "$progress_pid" 2>/dev/null || true' EXIT
           TLG_LTO=OFF bash build.sh
-      - name: Regression - speculative fault recovery
-        run: python -m unittest discover -s tests -p test_windows_fault_recovery.py -v
+      # Every CMake test target (no GPU on the runner: the tests that need one are skipped) and the
+      # whole Python suite, including the speculative fault recovery regression.
+      - name: Tests - C/C++
+        env:
+          TLG_TEST_NO_GPU: '1'
+          MSYS2_ROOT: ${{ runner.temp }}/msys64
+        run: |
+          export MSYS2_ROOT=$(cygpath -u "$MSYS2_ROOT")
+          TLG_LTO=OFF bash build.sh --test
+      - name: Tests - Python
+        env:
+          MSYS2_ROOT: ${{ runner.temp }}/msys64
+        run: |
+          # The Python the package ships (with Tk), not the MSYS2 one; MSYS2_ROOT finds the clang
+          # the fault recovery regression compiles with (kept as a Windows path for Windows Python).
+          "$(cygpath -u '${{ steps.python.outputs.python-path }}')" -m unittest discover -s tests
       # DLAA: NVIDIA's DLSS SDK (pinned release) and the MSVC bridge (gpu/dlss_bridge). The SDK
       # license allows shipping nvngx_dlss.dll with the application; NVIDIA's license text ships too.
       - name: DLSS SDK
@@ -186,7 +238,7 @@ jobs:
 
   release:
     needs: [linux, windows]
-    # Only a pushed v* tag publishes; master pushes and pull requests stop at the artifacts.
+    # Only a pushed v* tag publishes; integration pushes and pull requests stop at the artifacts.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
@@ -200,7 +252,11 @@ jobs:
         with:
           sparse-checkout: |
             .github/release-template.md
+            port/launcher/update_check.py
           sparse-checkout-cone-mode: false
+      # Issue #110: never publish a plain vX.Y.Z as Latest; launchers v0.9.1..v0.14.0 break on it.
+      - name: Release tag form
+        run: python3 -I port/launcher/update_check.py --release-tag "$GITHUB_REF_NAME"
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -214,7 +270,7 @@ jobs:
           short=${GITHUB_SHA::7}
           tag=$GITHUB_REF_NAME
           # The notes are .github/release-template.md, with {{CHANGES}} taken from the annotated
-          # tag's message (git tag -a v0.2 -m "..."). A lightweight tag leaves that part out.
+          # tag's message (git tag -a v0.15.0-release -m "..."). A lightweight tag leaves that part out.
           git fetch -q --depth=1 origin "+refs/tags/$tag:refs/tags/$tag"
           : > changes.md
           if [[ $(git cat-file -t "$tag") == tag ]]; then

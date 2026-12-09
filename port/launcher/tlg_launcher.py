@@ -341,6 +341,8 @@ TEXT = {
     'sharpening_hint': ('Sharpens the image. With DLSS, FSR or TAA it is their own sharpening (scene only); with '
                         "Built-in it is AMD CAS on the final picture. Up to 100% the upscaler's own sharpening; "
                         'every 100% above adds one more pass (CAS stops at 100%). Default 175%.'),
+    'sharpening_enable': 'Enable sharpening',
+    'sharpening_disable': 'Disable sharpening',
     'color_adjust': 'Color adjustments',
     'color_brightness': 'Brightness (0 = unchanged)',
     'color_contrast': 'Contrast (1 = unchanged)',
@@ -593,6 +595,7 @@ TEXT = {
     'audio_native': 'Audio: native (console module found).',
     'audio_builtin': 'Audio: built-in mixer. Sound problems may occur (echo, missing sounds). To fix: put libSceNgs2.sprx in the console system modules folder (Settings).',
     'missing': 'Missing',
+    'game_file_wrong': 'A game file is a different version than the game needs ({detail}). Copy sce_module/libc.prx from your own base game dump back into the game folder, then start again.',
     'not_built': 'Port not built (run build.sh)',
     'preparing': 'Preparing the game…',
     'running': 'Playing — log:',
@@ -639,15 +642,46 @@ TK_TO_SDL = {
     'Control_R': 'Right Ctrl', 'Alt_L': 'Left Alt', 'Alt_R': 'Right Alt', 'Return': 'Return', 'Tab': 'Tab',
     'BackSpace': 'Backspace', 'Up': 'Up', 'Down': 'Down', 'Left': 'Left', 'Right': 'Right', 'Delete': 'Delete',
     'Insert': 'Insert', 'Home': 'Home', 'End': 'End', 'Prior': 'PageUp', 'Next': 'PageDown',
-    'Caps_Lock': 'CapsLock', 'comma': ',', 'period': '.', 'minus': '-', 'equal': '=', 'slash': '/',
+    # The comma is "Comma": a bare ',' splits the key_map entries (issue #115).
+    'Caps_Lock': 'CapsLock', 'comma': 'Comma', 'period': '.', 'minus': '-', 'equal': '=', 'slash': '/',
     'semicolon': ';', 'apostrophe': "'", 'bracketleft': '[', 'bracketright': ']', 'backslash': '\\',
     'grave': '`', 'KP_Enter': 'Keypad Enter',
+    # The rest of the numpad (issue #115); with NumLock off Tk names the digits by their arrows.
+    'KP_Add': 'Keypad +', 'KP_Subtract': 'Keypad -', 'KP_Multiply': 'Keypad *', 'KP_Divide': 'Keypad /',
+    'KP_Decimal': 'Keypad .', 'KP_Delete': 'Keypad .', 'KP_Insert': 'Keypad 0', 'KP_End': 'Keypad 1',
+    'KP_Down': 'Keypad 2', 'KP_Next': 'Keypad 3', 'KP_Left': 'Keypad 4', 'KP_Begin': 'Keypad 5',
+    'KP_Right': 'Keypad 6', 'KP_Home': 'Keypad 7', 'KP_Up': 'Keypad 8', 'KP_Prior': 'Keypad 9',
 }
+# Windows key codes of the numpad: Tk there may name its keys as the main ones ('8', 'Up').
+WIN_NUMPAD = {**{0x60 + n: f'Keypad {n}' for n in range(10)}, 0x6A: 'Keypad *', 0x6B: 'Keypad +',
+              0x6D: 'Keypad -', 0x6E: 'Keypad .', 0x6F: 'Keypad /'}
 TK_MOUSE = {1: 'Mouse Left', 2: 'Mouse Middle', 3: 'Mouse Right', 8: 'Mouse X1', 9: 'Mouse X2'}
 
 
-def sdl_key_name(keysym):
+def sdl_mouse_name(num, windowing, tk_version):
+    """The SDL name of a Tk mouse button, or None. Tk numbers the extra buttons per system: Tk 8.6
+    on Windows gives the side buttons as 4/5, X11 before Tk 9 gives the wheel as 4-7 (up, down,
+    left, right) and the side buttons as 8/9; Tk 9 sends the wheel as <MouseWheel> everywhere."""
+    if tk_version < 8.7 and windowing == 'win32' and num in (4, 5):
+        return 'Mouse X1' if num == 4 else 'Mouse X2'
+    if tk_version < 9.0 and windowing == 'x11' and num in (4, 5, 6, 7):
+        return ('Wheel Up', 'Wheel Down', 'Wheel Left', 'Wheel Right')[num - 4]
+    return TK_MOUSE.get(num)
+
+
+def sdl_wheel_name(delta, horizontal):
+    """The SDL name of a Tk <MouseWheel> turn (Shift: the sideways wheel; positive = up / left)."""
+    if not delta:
+        return None
+    if horizontal:
+        return 'Wheel Left' if delta > 0 else 'Wheel Right'
+    return 'Wheel Up' if delta > 0 else 'Wheel Down'
+
+
+def sdl_key_name(keysym, keycode=None):
     """The SDL name of a Tk key, or None (Esc releases the mouse in game; F-keys are the port's)."""
+    if sys.platform == 'win32' and keycode in WIN_NUMPAD:
+        return WIN_NUMPAD[keycode]
     if keysym in TK_TO_SDL:
         return TK_TO_SDL[keysym]
     if len(keysym) == 1 and keysym.isalnum():
@@ -1558,6 +1592,9 @@ class Launcher:
     def __init__(self, root):
         self.root = root
         self.settings = tlg_run.load_settings()
+        # RecompLauncher passes the player's game folder it checked (recomplauncher.json).
+        if tlg_run.userdata.external_launcher() and os.environ.get('TLG_GAME_DIR'):
+            self.settings['game_dir'] = os.environ['TLG_GAME_DIR']
         langpack.apply(langpack.resolve(self.settings.get('ui_language', 'en')))
         self.process = None
         self.lines = queue.Queue()
@@ -1585,7 +1622,15 @@ class Launcher:
 
     # -- text ---------------------------------------------------------------------------------
     def t(self, key, **fmt):
-        return TEXT[key].format(**fmt)
+        """A UI text in the chosen language. A pack text that does not format (stray or missing
+        {placeholder}) falls back to English, so a translation can never break a page (issue #110)."""
+        try:
+            return TEXT[key].format(**fmt)
+        except (KeyError, IndexError, ValueError, AttributeError):
+            try:
+                return langpack.english()['text'][f'launcher.{key}'].format(**fmt)
+            except Exception:  # noqa: BLE001 - last resort: the raw text, never an exception
+                return str(TEXT.get(key, key))
 
     def update_strength(self, ini):
         """The one Sharpening slider (sharpness 0..4 in tlg.ini, shown 0..400%), steps of 5%."""
@@ -1724,13 +1769,6 @@ class Launcher:
             self.fg_note.grid_remove()
         self.apply_renderer()
 
-    def update_fps_note(self):
-        """The red warning under Frame rate while Unlocked is picked."""
-        if self.settings.get('frame_rate') == 'unlocked':
-            self.fps_note.grid()
-        else:
-            self.fps_note.grid_remove()
-
     def update_aa_note(self, ini):
         # DLSS or FSR 4 stays the choice in tlg.ini; the game runs FSR 3.1 while the card lacks it.
         mode = self.video_state[1]
@@ -1818,16 +1856,38 @@ class Launcher:
         self.start_update_check()
 
     def start_update_check(self):
-        """Once per launcher start, in the background; silent when off, offline or not a release."""
-        if getattr(self, 'update_checked', False) or not self.settings.get('update_check', True):
-            return
-        self.update_checked = True
+        """Once per launcher start, in the background; silent when off, offline or not a release.
+        The worker thread never touches Tk: it leaves its answer in a list that the main thread
+        picks up (Tk calls from another thread can fail). Nothing here may stop the launcher."""
+        try:
+            if getattr(self, 'update_checked', False) or not self.settings.get('update_check', True):
+                return
+            self.update_checked = True
+            result = []
 
-        def work():
-            found = update_check.check(tlg_run.PORT_DIR)
-            if found:
-                self.root.after(0, lambda: (setattr(self, 'update_found', found), self.schedule_home()))
-        threading.Thread(target=work, daemon=True).start()
+            def work():
+                try:
+                    result.append(update_check.check(tlg_run.PORT_DIR))
+                except Exception:  # noqa: BLE001
+                    result.append(None)
+
+            def pick_up(tries=0):
+                try:
+                    if not result:
+                        if tries < 120:               # 60 s, far past the 5 s request timeout
+                            self.root.after(500, pick_up, tries + 1)
+                        return
+                    found = result[0]
+                    if (isinstance(found, tuple) and len(found) == 2
+                            and all(isinstance(part, str) for part in found)):
+                        self.update_found = found
+                        self.schedule_home()
+                except Exception:  # noqa: BLE001 - window closed meanwhile, etc.
+                    pass
+            threading.Thread(target=work, daemon=True).start()
+            self.root.after(500, pick_up)
+        except Exception:  # noqa: BLE001
+            pass
 
     def build_settings(self):
         """Settings: Game + Audio | Language + Launcher + Debug."""
@@ -1987,7 +2047,7 @@ class Launcher:
         texts[-1].grid(row=1, column=0, columnspan=2, sticky='w', pady=(6, 0))
         ini = tlg_run.read_ini(tlg_run.USER_DIR / 'tlg.ini')
         for index, key in enumerate(('trico_fur', 'trico_helmet', 'mod_treasures', 'mod_horns', 'mod_foxtail', 'mod_plays',
-                    'mod_throw_up', 'mod_hints', 'leaf_ao'), start=1):
+                    'mod_throw_up', 'mod_hints', 'leaf_ao', 'mod_mischief', 'trust_meter'), start=1):
             item = next(i for i in backports_table.MENU if i.key == key)
             mod = section(grid, item.name)
             mod.columnconfigure(1, weight=1)   # spare width goes right of the control
@@ -2087,12 +2147,8 @@ class Launcher:
         self.renderer_note = ttk.Label(video, text=self.t('renderer_note'), foreground=MUTED, wraplength=320)
         self.renderer_note.grid(row=6, column=0, columnspan=2, sticky='w')
         self.combo(video, 5, 'frame_rate', tlg_run.FRAME_RATES, lambda k: self.t(f'fps_{k}'),
-                   on_change=lambda: (self.update_fg(), self.update_fps_note(), self.refresh_status()))
+                   on_change=lambda: (self.update_fg(), self.refresh_status()))
         self.hint(video, 5, 2, 'fps_hint')
-        # Unlocked breaks some scenes (the boy misses Trico's tail in s06 at ~116 FPS, fine at 120; 11-23).
-        self.fps_note = ttk.Label(video, text=self.t('fps_unlocked_warning'), foreground='#e0605a', wraplength=320)
-        self.fps_note.grid(row=6, column=0, columnspan=3, sticky='w')
-        self.update_fps_note()
         self.combo(video, 7, 'resolution', tlg_run.RESOLUTIONS, tlg_run.resolution_label)
         self.hint(video, 7, 2, 'resolution_hint')
         ini = tlg_run.read_ini(tlg_run.USER_DIR / 'tlg.ini')
@@ -2536,7 +2592,7 @@ class Launcher:
         self.check(mouse, 0, 'mouse_enabled')
         self.check(mouse, 1, 'mouse_invert_y')
         ttk.Label(mouse, text=self.t('mouse_sensitivity')).grid(row=2, column=0, sticky='w', pady=(4, 0))
-        sens = tk.DoubleVar(value=float(self.settings.get('mouse_sensitivity', 1.0)))
+        sens = tk.DoubleVar(value=float(self.settings.get('mouse_sensitivity', 3.0)))
         self.vars['mouse_sensitivity'] = sens
         sens_spin = ttk.Spinbox(mouse, from_=0.1, to=5.0, increment=0.1, format='%.2f', textvariable=sens,
                                 width=6, command=self.changed)
@@ -2662,7 +2718,9 @@ class Launcher:
                                      fill=ACCENT)
             label = c.create_text(left + 95, height - 36, text=play_text, fill=BG, font=(SERIF, 13))
             c.create_window(300, 40, window=self.panel, anchor='nw', width=width - 340, height=height - 80)
-        self.home_items['status'] = c.create_text(left, status_y, text='', anchor='w', fill=MUTED,
+        # Anchored at the bottom: a long message wraps upward only, so it never covers the cache
+        # and music links or PLAY below it (issue #114: the narrow side column took 5 lines).
+        self.home_items['status'] = c.create_text(left, status_y + 9, text='', anchor='sw', fill=MUTED,
                                                   font=(SERIF, 11 if home else 10, 'italic'), width=status_width)
         cache = c.create_text(left, cache_y, text=self.t('home_cache'), anchor='w', fill=MUTED,
                               font=(SERIF, 9), tags='cache')
@@ -2679,13 +2737,7 @@ class Launcher:
         if getattr(self, 'version', ''):
             c.create_text(width - 12, height - 10, anchor='se', fill=DIM, font=(SERIF, 8), text=self.version)
         # A newer release on GitHub (update_check.py): one clickable line above the status.
-        if getattr(self, 'update_found', None):
-            tag, url = self.update_found
-            note = c.create_text(left, status_y - 24, anchor='w', fill=ACCENT, font=(SERIF, 10),
-                                 tags='update', text=self.t('update_available').format(tag=tag))
-            c.tag_bind('update', '<Enter>', lambda _: c.configure(cursor='hand2'))
-            c.tag_bind('update', '<Leave>', lambda _: c.configure(cursor=''))
-            c.tag_bind('update', '<Button-1>', lambda _: __import__('webbrowser').open(url))
+        # Drawn last, by draw_update_note(), so it can never keep the rest of the page from working.
         self.home_items.update(play_box=box, play_label=label)
         # A small square next to PLAY copies the start command (Steam, SteamOS).
         if home:
@@ -2720,6 +2772,34 @@ class Launcher:
             c.tag_bind(tag, '<Leave>', lambda _: self.hover_play(False))
             c.tag_bind(tag, '<Button-1>', lambda _: self.play() if self.play_ready() else None)
         self.refresh_home()
+        self.draw_update_note(left, status_y - 24)
+
+    def draw_update_note(self, x, y):
+        """The 'new release' line (update_check.py), clickable. Optional: any failure here only
+        leaves the line out; the page stays complete (issue #110: it once broke the whole page)."""
+        try:
+            found = getattr(self, 'update_found', None)
+            if not found:
+                return
+            tag, url = found
+            if not url.startswith(update_check.RELEASES):
+                url = update_check.RELEASES
+            c = self.home
+            c.create_text(x, y, anchor='w', fill=ACCENT, font=(SERIF, 10), tags='update',
+                          text=self.t('update_available', tag=tag))
+            c.tag_bind('update', '<Enter>', lambda _: c.configure(cursor='hand2'))
+            c.tag_bind('update', '<Leave>', lambda _: c.configure(cursor=''))
+            c.tag_bind('update', '<Button-1>', lambda _: self.open_release_page(url))
+        except Exception as error:  # noqa: BLE001
+            print(f'update notice left out: {error!r}', file=sys.stderr)
+
+    @staticmethod
+    def open_release_page(url):
+        try:
+            # The packaged Linux launcher must not hand its own libraries to the browser.
+            tlg_run.open_external(url)
+        except Exception:  # noqa: BLE001 - no browser: nothing happens
+            pass
 
     def play_ready(self):
         return str(self.play_button.cget('state')) == 'normal'
@@ -2797,14 +2877,18 @@ class Launcher:
         ini = dict(INI_DEFAULTS)
         ini.update({k: v for k, v in tlg_run.read_ini(tlg_run.USER_DIR / 'tlg.ini').items() if k in ini})
         self.ini_vars = getattr(self, 'ini_vars', {})
-        ttk.Label(parent, text=self.t('sharpening')).grid(row=row + 1, column=0, sticky='w')
+        name = ttk.Label(parent, text=self.t('sharpening'))
+        name.grid(row=row + 1, column=0, sticky='w')
         cell = ttk.Frame(parent)
         cell.grid(row=row + 1, column=1, sticky='w', padx=6, pady=2)
         # One Sharpening setting (2026-11-07): sharpen + sharpness, used by the AA step or by CAS.
         self.sharpen_var = tk.BooleanVar(value=ini['sharpen'] not in ('0', ''))
         box = ttk.Checkbutton(cell, variable=self.sharpen_var, command=self.filters_changed)
         box.pack(side='left')
-        self.hint_mark(cell, 'sharpening_hint', box).pack(side='left', padx=(4, 0))
+        # The box says what a click does (issue #126); the full help stays on the name and the "?".
+        add_tooltip(box, lambda: self.t('sharpening_disable' if self.sharpen_var.get() else 'sharpening_enable'))
+        # The question mark in the hint column like every other row (issue #126).
+        self.hint_mark(parent, 'sharpening_hint', name).grid(row=row + 1, column=2, sticky='w', padx=(4, 0))
         self.sharpen_shown = ttk.Label(cell, width=5)
         self.sharpen_strength = ttk.Scale(cell, from_=0, to=400, length=110, command=self.strength_moved)
         self.sharpen_strength.pack(side='left', padx=(8, 4))
@@ -2965,14 +3049,24 @@ class Launcher:
         if index < 0:
             return
         tlg_run.USER_DIR.mkdir(parents=True, exist_ok=True)
-        tlg_run.update_ini(tlg_run.USER_DIR / 'tlg.ini', {**self.presets[index][1], 'game_smaa': 1})  # as the in-game menu (SetUpscaler)
-        self.ini_stamp = self.ini_files_stamp()  # our own write: nothing to reload
+        ini_path = tlg_run.USER_DIR / 'tlg.ini'
+        old_ini = tlg_run.read_ini(ini_path)
+        values = {**self.presets[index][1], 'game_smaa': 1}  # as the in-game menu (SetUpscaler)
         if index == preset_share.DECK_INDEX:  # the Steam Deck entry: its resolution and frame rate too
-            self.settings.update(preset_share.DECK_SETTINGS)
-            tlg_run.save_settings(self.settings)
-            for key, value in preset_share.DECK_SETTINGS.items():
-                box, values = self.combo_boxes[key]
-                box.current(values.index(value))
+            preset_share.remember_before_deck(self.settings, old_ini)
+            new_settings = dict(preset_share.DECK_SETTINGS)
+        else:  # leaving the Deck entry puts back what it changed (issue #112)
+            new_settings, leave_ini = preset_share.leave_deck(self.settings, old_ini, tlg_run.DEFAULT_SETTINGS)
+            values = {**leave_ini, **values}
+        tlg_run.update_ini(ini_path, values)
+        self.ini_stamp = self.ini_files_stamp()  # our own write: nothing to reload
+        self.settings.update(new_settings)
+        tlg_run.save_settings(self.settings)
+        for key, value in new_settings.items():
+            box, choices = self.combo_boxes[key]
+            if value in choices:
+                box.current(choices.index(value))
+        if new_settings:
             self.refresh_status()
         self.reload_ini()
         self.refresh_preset()
@@ -3003,7 +3097,8 @@ class Launcher:
         if refused:
             self.aa_note.configure(text=self.t('aa_no_xess'))
             self.aa_note.grid()
-        self.update_strength(current_ini)
+        # The file is only written further down: show the click, not the old file value (issue #150).
+        self.update_strength({**current_ini, 'sharpen': str(values['sharpen'])})
         # tlg.ini dlaa: anti-aliasing or upscaling by something else than the game's own.
         values.update(upscaler='off' if upscaler == 'none' else upscaler, aa_row=1, preset=preset,
                       dlaa=int(upscaler not in ('off', 'none')), game_smaa=int(upscaler != 'none'))
@@ -3109,13 +3204,27 @@ class Launcher:
             self.settings['key_map'] = {b: e.get().strip() for b, e in entries.items() if e.get().strip()}
             tlg_run.save_settings(self.settings)
 
+        windowing = win.tk.call('tk', 'windowingsystem')
+        # The click that set a mouse button often lands on a Set button: its release would
+        # start a new capture right away, so a release that soon after a capture is ignored.
+        captured = {'at': 0.0}
+        # win is a page (a frame) of the main window: keys reach it through its focus, but a click
+        # goes to the widget under the pointer, whose bindings name the main window and not the
+        # page. So the mouse is listened to on the main window (before the wheel's bind_all).
+        top = win.winfo_toplevel()
+        mouse_events = ('<ButtonPress>', '<MouseWheel>', '<Shift-MouseWheel>')
+
         def capture(button, entry, set_button):
+            if time.monotonic() - captured['at'] < 0.5:
+                return
             set_button.configure(text=self.t('press'))
             win.focus_set()
 
             def done(name):
-                for sequence in ('<KeyPress>', '<ButtonPress>'):
-                    win.unbind(sequence)
+                win.unbind('<KeyPress>')
+                for sequence in mouse_events:
+                    top.unbind(sequence)
+                captured['at'] = time.monotonic()
                 set_button.configure(text=self.t('set'))
                 if name:
                     entry.delete(0, 'end')
@@ -3126,13 +3235,27 @@ class Launcher:
                 if event.keysym == 'Escape':
                     done(None)
                 else:
-                    done(sdl_key_name(event.keysym))
+                    done(sdl_key_name(event.keysym, event.keycode))
                 return 'break'
 
             def mouse(event):
-                done(TK_MOUSE.get(event.num))
+                name = sdl_mouse_name(event.num, windowing, tk.TkVersion)
+                if name:  # an unknown button keeps waiting
+                    done(name)
                 return 'break'
-            win.after(150, lambda: (win.bind('<KeyPress>', key), win.bind('<ButtonPress>', mouse)))
+
+            def wheel(event, horizontal=False):
+                name = sdl_wheel_name(event.delta, horizontal)
+                if name:
+                    done(name)
+                return 'break'
+
+            def listen():
+                win.bind('<KeyPress>', key)
+                top.bind('<ButtonPress>', mouse)
+                top.bind('<MouseWheel>', wheel)
+                top.bind('<Shift-MouseWheel>', lambda event: wheel(event, True))
+            win.after(150, listen)
 
         for index, (button, name, action) in enumerate(PS4_BUTTONS):
             row, column = index % half + 1, 0 if index < half else 4
@@ -3550,12 +3673,14 @@ class Launcher:
 
         def work():
             try:
-                game_image.pack(folder, path, lambda line: show(self.t('pack_zar_running').format(line=line)))
+                game_image.pack(folder, path, lambda line: show(self.t('pack_zar_running', line=line)))
             except Exception as error:
-                self.root.after(0, lambda: messagebox.showerror(TITLE, self.t('pack_zar_failed').format(error=error)))
+                # Python deletes `error` when this block ends, so the delayed callback gets the text.
+                message = str(error)
+                self.root.after(0, lambda: messagebox.showerror(TITLE, self.t('pack_zar_failed', error=message)))
                 return
             self.root.after(0, lambda: (self.vars['game_dir'].set(path),
-                                        messagebox.showinfo(TITLE, self.t('pack_zar_done').format(path=path))))
+                                        messagebox.showinfo(TITLE, self.t('pack_zar_done', path=path))))
         threading.Thread(target=work, daemon=True).start()
 
     def open(self, path):
@@ -3700,7 +3825,8 @@ class Launcher:
             if point:
                 self.end_practice()
             self.practice = False
-            self.lines.put(('error', str(error)))
+            self.lines.put(('error', self.t('game_file_wrong', detail=error)
+                            if isinstance(error, tlg_run.GameFileError) else str(error)))
             return
         self.lines.put(f"{self.t('running')} {log}")
         tail = logtail.LogTail(log)
@@ -3848,6 +3974,15 @@ class Launcher:
             self.root.clipboard_clear()
             self.root.clipboard_append(text)
             note.configure(text=self.t('disc_check_copied'))
+
+        def closed(event):
+            # The 'saved as' line has done its job once the window is gone (issue #114: it stayed
+            # in the status line until a restart). Left alone if something newer replaced it.
+            if event.widget is win and self.status.winfo_exists() and \
+                    self.status.cget('text') == self.t('disc_check_done', file=path.name):
+                self.status.configure(text='')
+                self.refresh_home()
+        win.bind('<Destroy>', closed)
         ttk.Button(buttons, text=self.t('close'), command=win.destroy).pack(side='right')
         ttk.Button(buttons, text=self.t('disc_check_open'), command=lambda: tlg_run.open_external(path)).pack(
             side='right', padx=(0, 6))
@@ -3857,6 +3992,19 @@ class Launcher:
         self.root.clipboard_clear()
         self.root.clipboard_append(tlg_run.play_command())
         self.home.itemconfig(self.home_items['status'], text=self.t('copy_command'))
+        # Back to the normal status line after a few seconds (issue #114).
+        if getattr(self, 'copy_note_timer', None):
+            self.root.after_cancel(self.copy_note_timer)
+        self.copy_note_timer = self.root.after(8000, self.end_copy_note)
+
+    def end_copy_note(self):
+        self.copy_note_timer = None
+        item = self.home_items.get('status') if getattr(self, 'home_items', None) else None
+        try:
+            if item and self.home.itemcget(item, 'text') == self.t('copy_command'):
+                self.refresh_home()
+        except tk.TclError:   # page redrawn or closed meanwhile: nothing to put back
+            pass
 
     def toggle_music(self, item):
         on = not self.settings.get('menu_music', True)
@@ -3928,7 +4076,8 @@ def main():
         sys.exit(tlg_run.run_script(args[1:]))
     if args[:1] == ['--clear-shader-cache']:
         sys.exit(tlg_run.main(args))
-    if args[:1] == ['--play']:
+    # RecompLauncher's page can ask for this window instead (tlg_run.recomp_window).
+    if args[:1] == ['--play'] and not tlg_run.recomp_window():
         sys.exit(tlg_run.main(args[1:]))
     # The legacy menu was removed (user, 2026-11-07); an old legacy_menu setting is ignored.
     root = tk.Tk(className='tlg-pc')  # matches StartupWMClass in the desktop entry

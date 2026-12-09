@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2020 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <cstdlib>
+#include <cstdlib> // tlg: TLG_SEM_SPIN (below)
 #include <limits>
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
@@ -53,7 +53,7 @@ void Semaphore::Wait(u64 tick) {
     if (IsFree(tick)) {
         return;
     }
-    // tlg (PR #174, @YsraEstudos): TLG_SEM_SPIN=1 polls a few more times with short pauses
+    // tlg: (PR #174, @YsraEstudos) TLG_SEM_SPIN=1 polls a few more times with short pauses
     // before the kernel wait (WDDM wait wake-up latency). Off = one refresh, as before.
     static const bool spin = [] {
         const char* env = std::getenv("TLG_SEM_SPIN");

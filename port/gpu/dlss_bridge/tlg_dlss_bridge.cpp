@@ -432,9 +432,13 @@ int32_t FgEvaluate(VkCommandBuffer command, const TlgDlssFgEvaluate* evaluate) {
     } else {
         StandInCamera(options, aspect);
     }
-    // the motion in pixels of its own resource, current -> previous: normalized to [-1, 1]
-    options.mvecScale[0] = 1.0f / float(evaluate->motion.width);
-    options.mvecScale[1] = 1.0f / float(evaluate->motion.height);
+    // the motion in pixels of its own resource, current -> previous. The new engine (TLG_VKB=1):
+    // normalized to [-1, 1], as checked with its camera. The old renderer (tabnul #130): mvecScale
+    // converts to pixels of the motion image and its vectors are pixels already, so 1 (1/size made
+    // the motion ~3840x too small and DLSS-FG fell back to its own optical flow: blocks in fast pans).
+    static const bool vkb = [] { const char* e = std::getenv("TLG_VKB"); return e && e[0] == '1'; }();
+    options.mvecScale[0] = vkb ? 1.0f / float(evaluate->motion.width) : 1.0f;
+    options.mvecScale[1] = vkb ? 1.0f / float(evaluate->motion.height) : 1.0f;
     options.colorBuffersHDR = evaluate->hdr != 0;
     options.depthInverted = evaluate->depth_inverted != 0;
     options.cameraMotionIncluded = true;

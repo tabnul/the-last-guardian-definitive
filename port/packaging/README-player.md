@@ -77,7 +77,7 @@ On Linux, `./install_desktop.sh` adds the game to the applications menu.
 
 ## Keyboard and mouse
 
-While the game window has focus, it takes the mouse and the mouse turns the camera. **Esc** releases the mouse; a click in the window takes it back. Opening the port's menu (Insert) also releases it.
+While the game window has focus, it takes the mouse and the mouse turns the camera. **Esc** releases the mouse; a click in the window takes it back. Opening the port's menu (Insert) also releases it. The mouse turns the camera 1:1: the camera turns exactly as far as the mouse moves and stops when the mouse stops. The arrow keys and a controller keep the game's own camera feel.
 
 | In game | PS4 button | Keyboard and mouse |
 |---|---|---|
@@ -95,7 +95,7 @@ While the game window has focus, it takes the mouse and the mouse turns the came
 | Photo mode / pause | Touchpad (left / right) | Tab / Backspace |
 
 - In the launcher, the **Controls** box turns the mouse on or off, sets its sensitivity and inverts the Y axis. **Keyboard and mouse buttons…** remaps each button: click *Set* and press the key or mouse button (the side buttons and the wheel work too). It applies at the next start.
-- In game, the **Controls** tab of the port's menu (Insert) changes sensitivity, Y axis, smoothing, acceleration and anti-dead zone at once.
+- In game, the **Controls** tab of the port's menu (Insert) changes sensitivity and the Y axis at once.
 
 ## Where things are
 

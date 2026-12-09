@@ -4,19 +4,31 @@
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
-#include <unistd.h>
 #include "tlg_settings.h"
+
+// Windows has no setenv/unsetenv; an empty value removes the variable there.
+static void SetEnv(const char* name, const char* value) {
+#ifdef _WIN32
+    _putenv_s(name, value);
+#else
+    setenv(name, value, 1);
+#endif
+}
+static void UnsetEnv(const char* name) {
+#ifdef _WIN32
+    _putenv_s(name, "");
+#else
+    unsetenv(name);
+#endif
+}
 
 int main() {
     using namespace TlgSettings;
-    char path[] = "/tmp/tlg-upscaler-test-XXXXXX";
-    const int fd = mkstemp(path);
-    assert(fd >= 0);
-    close(fd);
-    setenv("TLG_CONFIG", path, 1);
-    unsetenv("TLG_UPSCALER");
-    unsetenv("TLG_UPSCALE_PRESET");
-    unsetenv("TLG_RENDER_RES");
+    const char* path = "upscaler-support-test.ini";
+    SetEnv("TLG_CONFIG", path);
+    UnsetEnv("TLG_UPSCALER");
+    UnsetEnv("TLG_UPSCALE_PRESET");
+    UnsetEnv("TLG_RENDER_RES");
     auto& s = Get();
     s.upscaler = UpscalerTaa;
     s.preset = Performance;
@@ -33,11 +45,16 @@ int main() {
             for (int requested = 0; requested < UpscalerCount; ++requested) {
                 FILE* config = std::fopen(path, "w");
                 assert(config);
-                std::fprintf(config, "upscaler=%s\npreset=3\noutput_res=2560x1440\n",
+                // aa_row=1: a file from after the AA row (older files load every upscaler as DLSS).
+                std::fprintf(config, "aa_row=1\ndlaa=1\nupscaler=%s\npreset=3\noutput_res=2560x1440\n",
                              UpscalerName(requested));
                 std::fclose(config);
                 s.fsr4_problem = nullptr;
+                // FSR 4.1.1 is in no menu: only the TLG_UPSCALER switch selects it (a saved
+                // "fsr411" loads as DLSS, like any upscaler the menu does not offer).
+                if (requested == UpscalerFsr411) SetEnv("TLG_UPSCALER", "fsr411");
                 Load();
+                UnsetEnv("TLG_UPSCALER");
                 assert(s.upscaler == requested);
                 ConfigureUpscalerSupport(fsr4, fsr411);
                 const bool unsupported = (requested == UpscalerFsr4 && !fsr4) ||
@@ -59,7 +76,7 @@ int main() {
     s.upscaler = UpscalerFsr3;
     s.preset = Performance;
     assert(RenderPreset() == Performance && !ResolutionNeedsRestart());
-    setenv("TLG_RENDER_RES", "1706x960", 1);
+    SetEnv("TLG_RENDER_RES", "1706x960");
     assert(RenderPreset() == Quality && ResolutionNeedsRestart());
     s.preset = Quality;
     assert(!ResolutionNeedsRestart());
@@ -74,9 +91,9 @@ int main() {
     s.output_res = (output + 1) % OutputCount;
     assert(ResolutionNeedsRestart());
     s.output_res = output;
-    setenv("TLG_RENDER_RES", "", 1);
+    SetEnv("TLG_RENDER_RES", "");
     assert(!FixedRenderSession() && !ResolutionNeedsRestart());
-    unsetenv("TLG_RENDER_RES");
+    UnsetEnv("TLG_RENDER_RES");
     std::remove(path);
     std::puts("Upscaler support: saved choices and FSR 3.1 fallback PASS");
 }

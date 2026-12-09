@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <atomic>
+#include <csignal>
 #include <cstdlib>
 #include <string>
 #include <xxhash.h>
@@ -31,6 +33,10 @@
 
 // runtime_memory.c
 extern "C" int runtime_memory_read_backing(uintptr_t address, void* data, uint64_t size);
+namespace {
+// Image hash reads in MarkAsMaybeDirty that faulted and were recovered (written in the fault handler).
+std::atomic<u64> hash_reads_recovered{0};
+} // namespace
 
 namespace VideoCore {
 
@@ -567,16 +573,33 @@ void TextureCache::MarkAsMaybeDirty(ImageId image_id, Image& image) {
         // draw pipe and the draw pipe for this lock (route pulse, 2026-10-27). The read gives up on
         // such a fault instead (runtime_fault_recover); the hash stays 0, so the next refresh
         // uploads the image.
+        // tlg (issue #149, crash after long Linux play): on Linux this runs inside the SIGSEGV
+        // handler, where SIGSEGV is blocked; a fault of the hash was then not delivered to the
+        // handler (so the recovery below never ran) but killed the process (-11, after 45-60 min
+        // of play in one game process). The fault signals are unblocked for the read and the
+        // caller's mask is put back after it, recovered or not. Windows delivers nested
+        // exceptions to its handler as they are.
         const u8* addr = std::bit_cast<u8*>(image.info.guest_address);
         sigjmp_buf* outer_recover = runtime_fault_recover;
         sigjmp_buf recover;
+#ifndef _WIN32
+        sigset_t fault_signals, caller_mask;
+        sigemptyset(&fault_signals);
+        sigaddset(&fault_signals, SIGSEGV);
+        sigaddset(&fault_signals, SIGBUS);
+        pthread_sigmask(SIG_UNBLOCK, &fault_signals, &caller_mask);
+#endif
         if (sigsetjmp(recover, 0)) {
             runtime_fault_recover = outer_recover;
+            hash_reads_recovered.fetch_add(1, std::memory_order_relaxed);
         } else {
             runtime_fault_recover = &recover;
             image.hash = XXH3_64bits(addr, image.info.guest_size);
             runtime_fault_recover = outer_recover;
         }
+#ifndef _WIN32
+        pthread_sigmask(SIG_SETMASK, &caller_mask, nullptr);
+#endif
     }
     image.SetFlags(ImageFlagBits::MaybeCpuDirty);
     UntrackImage(image_id);
@@ -763,6 +786,19 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested_info, Bindi
     return cache_image_id;
 }
 
+// #89: the first 32 replaced 3D volumes go to the log (rare: a few per stage load).
+static void NoteVolumeReplace(const ImageInfo& req, const Image& cache, bool safe) {
+    static std::atomic<u32> printed{0};
+    if (printed.fetch_add(1, std::memory_order_relaxed) >= 32) {
+        return;
+    }
+    std::printf("Texture cache: 3D volume at %#llx replaced (%ux%ux%u -> %ux%ux%u, freed=%d)\n",
+                (unsigned long long)req.guest_address, cache.info.size.width,
+                cache.info.size.height, cache.info.size.depth, req.size.width, req.size.height,
+                req.size.depth, safe ? 1 : 0);
+    std::fflush(stdout);
+}
+
 std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& image_info,
                                                            BindingType binding,
                                                            ImageId cache_image_id,
@@ -791,6 +827,27 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
         // Compressed view of uncompressed image with same block size.
         if (image_info.props.is_block && !cache_image.info.props.is_block) {
             return {ExpandImage(image_info, cache_image_id), -1, -1};
+        }
+
+        // tlg (#89 root): a 3D volume with other dimensions at the same address is a different
+        // texture. The engine's GPU heap moves place a light grid (36x36x1431 RGBA16F) where an
+        // older, deeper grid (36x36x1584) was cached. The view case below reused the deeper image
+        // (its byte size is larger), so every depth lookup hit the wrong slice and slices past the
+        // grid held the next texture's bytes: red/cyan/blue tints that change with world height.
+        // A 3D view cannot select a depth range, and the expand case copied the old slices over
+        // the fresh upload. So replace it; the new image is built from memory, which (or the GPU
+        // buffer the move wrote) holds the current bytes. Images with GPU-only content keep the
+        // old path. Old behaviour: toggle Volume3DReuseOld.
+        if (image_info.type == AmdGpu::ImageType::Color3D &&
+            cache_image.info.type == AmdGpu::ImageType::Color3D &&
+            image_info.size != cache_image.info.size &&
+            False(cache_image.flags & ImageFlagBits::GpuModified) &&
+            !TlgToggle::Disabled2(TlgToggle::Volume3DReuseOld)) {
+            NoteVolumeReplace(image_info, cache_image, safe_to_delete);
+            if (safe_to_delete) {
+                FreeImage(cache_image_id);
+            }
+            return {merged_image_id, -1, -1};
         }
 
         if (image_info.guest_size == cache_image.info.guest_size &&
@@ -2057,6 +2114,12 @@ void TextureCache::ReportMemory() {
                 num(passes), num(walked), num(skip_tiled), num(skip_unpressured), num(kept_gpu), num(freed),
                 num(lookups), num(candidates),
                 lookups ? static_cast<double>(candidates) / static_cast<double>(lookups) : 0.0);
+    if (const u64 recovered = hash_reads_recovered.exchange(0, std::memory_order_relaxed)) {
+        // Each one ended the game before the fix (issue #149).
+        std::printf("Texture cache: %llu image hash reads hit a protected page in the write-fault "
+                    "handler and gave up (recovered; the image is uploaded again)\n",
+                    num(recovered));
+    }
     std::printf("Small image sweep (5 s): %llu freed, %llu walked\n",
                 num(std::exchange(small_swept, 0)), num(std::exchange(small_sweep_walked, 0)));
     std::printf("Subresource GPU writes (5 s): %llu\n",

@@ -145,8 +145,7 @@
     "launcher.fps_30": "30 FPS (como no PS4)",
     "launcher.deck_preset": "Steam Deck (experimental)",
     "launcher.fps_60": "60 FPS",
-    "launcher.fps_unlocked": "Livre (não para jogar)",
-    "launcher.fps_unlocked_warning": "Aviso: Livre estraga certas cenas. Apenas para testes e benchmarks.",
+    "launcher.fps_unlocked": "Livre",
     "launcher.fps_hint": "60/livre alteram o eboot 1.03 na memória. Livre reduz a taxa base em cerca de 10 FPS em relação a 60 no mesmo lugar; escolha 60, a não ser que o seu PC corra bem acima de 60",
     "launcher.skip_logos": "Saltar os logotipos de abertura",
     "launcher.horns_built": "Os modelos dos chifres foram criados neste PC.",
@@ -230,6 +229,8 @@
     "launcher.aa_no_xess": "XeSS não está disponível aqui (só Windows, precisa da libxess.dll): corre como FSR 3.1",
     "launcher.sharpening": "Nitidez",
     "launcher.sharpening_hint": "Deixa a imagem mais nítida. Com DLSS, FSR ou TAA é a nitidez deles (só a cena); com Do jogo é o AMD CAS na imagem final. Até 100% a nitidez do próprio upscaler; cada 100% acima adiciona mais uma passada (o CAS para em 100%). Padrão 175%.",
+    "launcher.sharpening_enable": "Ativar nitidez",
+    "launcher.sharpening_disable": "Desativar nitidez",
     "launcher.color_adjust": "Ajustes de cor",
     "launcher.color_brightness": "Brilho (0 = sem alteração)",
     "launcher.color_contrast": "Contraste (1 = sem alteração)",
@@ -413,6 +414,7 @@
     "launcher.audio_native": "Áudio: nativo (módulo do console encontrado).",
     "launcher.audio_builtin": "Áudio: mixer próprio. Podem ocorrer problemas de som (eco, sons em falta). Solução: coloque o libSceNgs2.sprx na pasta de módulos do sistema da consola (Definições).",
     "launcher.missing": "Em falta",
+    "launcher.game_file_wrong": "Um ficheiro do jogo é de uma versão diferente da que o jogo precisa ({detail}). Copie sce_module/libc.prx do seu próprio dump do jogo base de volta para a pasta do jogo e inicie novamente.",
     "launcher.not_built": "Port não compilado (rode o build.sh)",
     "launcher.preparing": "A preparar o jogo…",
     "launcher.running": "A jogar — log:",
@@ -452,9 +454,10 @@
     "pad.rumble": "Vibrar",
     "pad.gyro": "Movimento",
     "pad.icons": "Ícones de botões no jogo",
-    "pad.icons_auto": "Automático (segue o último comando usado)",
+    "pad.icons_auto": "Automático (segue o que foi usado por último: comando, ou teclado e rato)",
     "pad.icons_ps": "PlayStation",
     "pad.icons_xbox": "Xbox",
+    "pad.icons_kbm": "Teclado e rato",
     "pad.credit": "Desenho: DualShock 3 do RPCS3 por HerrHulaHoop (GPL-2.0), virou um DualShock 4 neste port.",
     "preset.ps_export": "Exportar configuração…",
     "preset.ps_import": "Importar configuração…",
@@ -911,6 +914,19 @@
     "menu:shader_prebuild": {
       "name": "Compilar shaders antecipadamente",
       "what": "Ao iniciar, compila em segundo plano os shaders da lista de shaders que vem com o port, para que os locais que vês pela primeira vez engasguem menos. O primeiro arranque após uma atualização ou após limpar a cache de shaders demora mais: o carregamento de uma fase espera que a compilação termine. A lista contém apenas receitas de compilação, nenhum código do jogo. Aplica-se no próximo arranque. Ativado por predefinição."
+    },
+    "menu:mod_mischief": {
+      "name": "Troféu restaurado",
+      "what": "Um troféu que os criadores cortaram antes do lançamento, com a regra deles: põe três coisas em cima do Trico enquanto ele dorme ou está deitado e deixa-as lá ficar. Aparece numa secção própria do separador Troféus e não conta para os 24."
+    },
+    "menu:trust_meter": {
+      "name": "Medidor de confiança",
+      "what": "Mostra no canto inferior esquerdo quanto o Trico confia no rapaz: sempre, ou só enquanto o menu de pausa do jogo está aberto. O jogo guarda este valor e aumenta-o capítulo a capítulo (de 1 a 16): quanto mais ele confia no rapaz, mais perto o rapaz pode chegar quando o Trico está agitado.",
+      "choices": {
+        "0": "Desligado",
+        "1": "Sempre",
+        "2": "Só no menu de pausa"
+      }
     }
   },
   "menu": {
@@ -1107,12 +1123,6 @@
     "How far the camera turns for the same mouse movement.": "Quanto a câmara gira para o mesmo movimento do rato.",
     "Invert Y axis": "Inverter eixo Y",
     "Moving the mouse forward looks down.": "Empurrar o rato para a frente olha para baixo.",
-    "Smoothing": "Suavização",
-    "Evens out the camera motion; higher values feel softer and a little slower.": "Deixa o movimento da câmara mais uniforme; valores altos ficam mais suaves e um pouco mais lentos.",
-    "Acceleration": "Aceleração",
-    "Fast movements turn more than slow ones. 0 is linear.": "Movimentos rápidos giram mais que os lentos. 0 é linear.",
-    "Anti-dead zone": "Anti-zona morta",
-    "Small mouse movements skip the game's stick dead zone. Raise it if slow movements do nothing.": "Movimentos pequenos do rato pulam a zona morta do analógico do jogo. Aumente se movimentos lentos não fizerem nada.",
     "Keyboard and mouse layout": "Layout de teclado e rato",
     "Move / camera": "Andar / câmara",
     "WASD / mouse or arrow keys": "WASD / rato ou setas",
@@ -1218,7 +1228,8 @@
     "Controller": "Comando",
     "Automatic": "Automático",
     "Button icons": "Ícones de botões",
-    "The controller drawn in the game's button hints. Automatic follows the controller used last.": "O comando desenhado nas dicas de botões do jogo. Automático segue o último comando usado.",
+    "The buttons drawn in the game's hints. Automatic follows what was used last: a controller, or the keyboard and mouse.": "Os botões desenhados nas dicas do jogo. Automático segue o que foi usado por último: um comando, ou teclado e rato.",
+    "Keyboard and mouse": "Teclado e rato",
     "Quit game (hold 2 seconds)": "Sair do jogo (manter 2 segundos)",
     "In-game menu": "Menu do jogo",
     "QA menu": "Menu QA",
@@ -1333,6 +1344,22 @@
     "Realistic tree shade": "Sombra realista das árvores",
     "Build shaders ahead": "Compilar shaders antecipadamente",
     "At start, builds the shaders of the shader list that comes with the port in the background, so places you see for the first time stutter less. The first start after an update or after clearing the shader cache takes longer: loading a stage waits until the build is done. The list holds only build recipes, no game code. Applies at the next start. On by default.": "Ao iniciar, compila em segundo plano os shaders da lista de shaders que vem com o port, para que os locais que vês pela primeira vez engasguem menos. O primeiro arranque após uma atualização ou após limpar a cache de shaders demora mais: o carregamento de uma fase espera que a compilação termine. A lista contém apenas receitas de compilação, nenhum código do jogo. Aplica-se no próximo arranque. Ativado por predefinição.",
-    "Building shaders %u%%": "A compilar shaders %u%%"
+    "Building shaders %u%%": "A compilar shaders %u%%",
+    "Restored trophy": "Troféu restaurado",
+    "A trophy the developers cut before release, with their own rule: put three things on Trico while he sleeps or lies down, and let them stay there. It shows in its own section of the Trophies tab and does not count toward the 24.": "Um troféu que os criadores cortaram antes do lançamento, com a regra deles: põe três coisas em cima do Trico enquanto ele dorme ou está deitado e deixa-as lá ficar. Aparece numa secção própria do separador Troféus e não conta para os 24.",
+    "Trust meter": "Medidor de confiança",
+    "Mischief": "Travessura",
+    "Put three things on Trico while he sleeps, and let them stay there.": "Põe três coisas em cima do Trico enquanto ele dorme e deixa-as lá ficar.",
+    "Restored (cut from the game)": "Restaurados (cortados do jogo)",
+    "Trust": "Confiança",
+    "Shows how much Trico trusts the boy, bottom left: always, or only while the game's pause menu is open. The game keeps this value and raises it chapter by chapter (1 to 16): the more he trusts the boy, the closer the boy can come when Trico is upset.": "Mostra no canto inferior esquerdo quanto o Trico confia no rapaz: sempre, ou só enquanto o menu de pausa do jogo está aberto. O jogo guarda este valor e aumenta-o capítulo a capítulo (de 1 a 16): quanto mais ele confia no rapaz, mais perto o rapaz pode chegar quando o Trico está agitado.",
+    "Always": "Sempre",
+    "Only in the pause menu": "Só no menu de pausa",
+    "PC Settings": "Definições de PC",
+    "Choose": "Escolher",
+    "Change": "Alterar",
+    "Tab": "Separador",
+    "Move bar in the game (F12)": "Barra de movimentos no jogo (F12)",
+    "Shows Trico's moves as a bar at the bottom of the screen while you play, after this menu is closed. Click a move to ask Trico for it.": "Mostra os movimentos do Trico como uma barra na parte inferior do ecrã enquanto jogas, depois de fechares este menu. Clica num movimento para o pedires ao Trico."
   }
 }

@@ -521,6 +521,22 @@ static void host_discard(uint64_t phys, uint64_t size) {
     }
 }
 #endif
+/* Memory the game memory file holds (its allocated pages, each counted once; pages swapped out
+ * included) and the file's size, in bytes; -1 when there is none (before the first map, or on Windows). The process RSS counts a page
+ * once per mapping, and game memory is mapped twice (at the game's address and in the host view),
+ * so RSS shows up to twice this (issue: long Linux play). */
+int64_t runtime_memory_pool_ram(uint64_t *file_bytes) {
+#ifndef _WIN32
+    const int fd=__atomic_load_n(&pool_fd,__ATOMIC_RELAXED);
+    struct stat st;
+    if (fd>=0 && !fstat(fd,&st)) {
+        if (file_bytes) *file_bytes=(uint64_t)st.st_size;
+        return (int64_t)st.st_blocks*512;
+    }
+#endif
+    (void)file_bytes;
+    return -1;
+}
 static void queue_hook(int kind, uintptr_t address, uint64_t size) {
     GpuRange hook = kind==HOOK_MAP ? hook_map : kind==HOOK_UNMAP ? hook_unmap : hook_invalidate;
     if (!hook) return;
