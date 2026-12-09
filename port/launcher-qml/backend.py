@@ -355,6 +355,9 @@ class Launcher(QObject):
         if key == "frame_generation":
             v = str(self._ini().get("frame_generation", "0"))
             return v if v in ("0", "1", "2") else "0"
+        if key == "hdr":
+            # tlg.ini hdr (on by default, as the game: TlgSettings hdr{true}); the game outputs HDR10 only while Windows HDR is on for the screen
+            return tlg_run.ini_int(self._ini(), "hdr", 1) != 0
         if key == "graphics_quality":
             return self._quality()
         if key in QUALITY_ROWS:
@@ -377,6 +380,10 @@ class Launcher(QObject):
     def setValue(self, key, val):
         if key == "start_point":
             self._point = str(val); return
+        if key == "hdr":
+            path = tlg_run.user_dir() / "tlg.ini"; path.parent.mkdir(parents=True, exist_ok=True)
+            tlg_run.update_ini(path, {"hdr": 1 if val else 0})
+            return
         if key == "graphics_quality":
             wanted = next((w for value, _name, w in QUALITY if value == str(val)), None)
             if wanted:          # "custom" is only shown, never written
