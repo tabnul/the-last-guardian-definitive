@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -116,7 +117,7 @@ float TargetFrameTime() {
     }();
     return t;
 }
-std::atomic<u64> c_continuous{0}, c_auto_raw_frames{0}, c_auto_switches{0}, c_slowmo_game_step{0}, c_slowed{0};
+std::atomic<u64> c_continuous{0}, c_auto_raw_frames{0}, c_auto_switches{0}, c_slowmo_game_step{0}, c_slowed{0}, c_attach_pull{0};
 /// TLG_VKB_GAME_FIX_CAPS=0: the continuous step runs through the slow-motion cap as before (the boy can fall short of Trico's tail), and a
 /// fixed frame limit wins over the game-fix lock again (videoout/driver.cpp)
 bool SlowmoKeepsGameStep() {
@@ -201,6 +202,37 @@ u64 PS4_SYSV_ABI ContinuousStep(GuestHooks::MidContext* context) {
     return 0;
 }
 
+// A held character (Trico's mouth, a soldier's grip): DynamicsAttach_Update asks the mover for the whole distance to the holding bone in one frame (TransitTime 0),
+// and the mover drops a move faster than about 200 m/s (measured: 150 taken, 400 dropped). At 30 FPS that is metres of room; with short frames (slow motion above
+// 30 FPS: 1 ms) a 1.5 m pull is 1400 m/s, so the boy is never moved, falls, and the checkpoint restarts (s10 collapsing bridge: "Trico grabs him and lets go").
+// So ask for no more than the mover takes: the same pull over a few frames (the update asks again next frame). Only for distances the game itself covers in one
+// 30 FPS frame (150 m/s * 1/30 s), longer ones stay as they were. Hooked at the update's exit (r12 = the state, r14 = its context, + 4 = the frame step).
+// TLG_ATTACH_PULL_LIMIT=0: off.
+constexpr float AttachPullSpeed = 150.0f;
+u64 PS4_SYSV_ABI AttachPull(GuestHooks::MidContext* context) {
+    static const bool on = [] { const char* e = std::getenv("TLG_ATTACH_PULL_LIMIT"); return e == nullptr || e[0] != '0'; }();
+    if (!on || TargetFrameTime() >= 1.0f / 45.0f) {
+        return 0;
+    }
+    const u64 owner = *reinterpret_cast<const u64*>(context->r12 + 0x68);
+    float step = 0.0f, delta[3];
+    std::memcpy(&step, reinterpret_cast<const void*>(context->r14 + 4), sizeof(step));
+    std::memcpy(delta, reinterpret_cast<const void*>(owner + 0xba0), sizeof(delta)); // posDelta
+    const float length = std::sqrt(delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]);
+    const float most = AttachPullSpeed * step;
+    if (!(most > 0.0f && length > most && length <= AttachPullSpeed * ConsoleStep)) {
+        return 0;
+    }
+    for (float& d : delta) {
+        d *= most / length;
+    }
+    std::memcpy(reinterpret_cast<void*>(owner + 0xba0), delta, sizeof(delta));
+    if (c_attach_pull.fetch_add(1, std::memory_order_relaxed) == 0) {
+        std::printf("Game step: a held character's pull spread over frames (%.2f m asked in %.2f ms)\n", length, step * 1000.0f);
+    }
+    return 0;
+}
+
 template <u32 Site, u32 Reg>
 u64 PS4_SYSV_ABI ScaleRegister(GuestHooks::MidContext* context) {
     const u64 n = calls[Site].fetch_add(1, std::memory_order_relaxed);
@@ -251,6 +283,9 @@ u64 FindHandler(const char* name) {
     if (n == "continuous_step") {
         return reinterpret_cast<u64>(&ContinuousStep);
     }
+    if (n == "attach_pull") {
+        return reinterpret_cast<u64>(&AttachPull);
+    }
     return 0;
 }
 
@@ -274,6 +309,7 @@ void Report() {
                                        {"continuous_step", {{"on", ContinuousStepOn()}, {"auto", Mode() == StepMode::Auto}, {"frames", c_continuous.load()},
                                                             {"auto_raw_frames", c_auto_raw_frames.load()}, {"auto_switches", c_auto_switches.load()},
                                                             {"slowmo_game_step_frames", c_slowmo_game_step.load()}, {"slowmo_keeps_game_step", SlowmoKeepsGameStep()}}},
+                                       {"attach_pulls_spread", c_attach_pull.load()},
                                        {"note", "factor = raw frame time * 30; 1 at 30 fps, 0.25 at 120 fps"}});
 }
 
