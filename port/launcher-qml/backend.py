@@ -54,6 +54,12 @@ QUALITY = [
     ("high", "High", dict(QUALITY_DEFAULTS)),
     ("ultra", "Ultra", {**QUALITY_DEFAULTS, "shadow_scale": 2}),
 ]
+# Three of them also have their own row (Advanced settings): key -> [(value, label), ...]. Changing one may turn the quality to Custom
+QUALITY_ROWS = {
+    "shadow_scale": [("1", "Game (2048)"), ("2", "4096"), ("4", "8192")],
+    "aniso": [("0", "Game"), ("2", "2×"), ("4", "4×"), ("8", "8×"), ("16", "16×")],
+    "grass_smooth": [("0", "Every 4th frame (game)"), ("1", "Every frame")],
+}
 # keys kept in tlg.ini (the game's own file, also changed by the in-game menu); everything else is in settings.json
 INI_KEYS = ("aa", "upscaler", "preset", "frame_generation")
 
@@ -351,6 +357,11 @@ class Launcher(QObject):
             return v if v in ("0", "1", "2") else "0"
         if key == "graphics_quality":
             return self._quality()
+        if key in QUALITY_ROWS:
+            # the nearest offered value at or below the file's (the game rounds the same way: 3 filters as 2x, 3 shadows as 4096)
+            n = tlg_run.ini_int(self._ini(), key, QUALITY_DEFAULTS[key])
+            offered = [v for v, _name in QUALITY_ROWS[key] if int(v) <= n]
+            return offered[-1] if offered else QUALITY_ROWS[key][0][0]
         if key == "gpu_id":
             return str(s.get("gpu_id", -1))
         if key == "start_point":
@@ -372,6 +383,11 @@ class Launcher(QObject):
                 path = tlg_run.user_dir() / "tlg.ini"; path.parent.mkdir(parents=True, exist_ok=True)
                 tlg_run.update_ini(path, wanted)
                 self._bump()
+            return
+        if key in QUALITY_ROWS:
+            path = tlg_run.user_dir() / "tlg.ini"; path.parent.mkdir(parents=True, exist_ok=True)
+            tlg_run.update_ini(path, {key: int(val)})
+            self._bump()            # the Graphics quality row follows (a level, or Custom)
             return
         if key in INI_KEYS:
             path = tlg_run.user_dir() / "tlg.ini"; path.parent.mkdir(parents=True, exist_ok=True)
@@ -432,6 +448,11 @@ class Launcher(QObject):
         if key == "graphics_quality":
             rows = [[value, name] for value, name, _w in QUALITY]
             return rows + [["custom", "Custom"]] if self._quality() == "custom" else rows
+        if key == "shadow_scale" and self._renderer() == "vulkan":
+            # the Vulkan renderer draws the game's 2048 shadow maps: the larger ones are greyed, with the reason
+            return [[v, name] if v == "1" else [v, name, False, "Classic renderer only: the Vulkan renderer draws the game's 2048 shadows"]
+                    for v, name in QUALITY_ROWS[key]]
+        if key in QUALITY_ROWS: return [list(x) for x in QUALITY_ROWS[key]]
         if key == "frame_generation":
             rows = []
             for value, name in FRAME_GENERATION:
