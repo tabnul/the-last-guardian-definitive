@@ -42,6 +42,18 @@ RENDERERS = [("default", "Classic"), ("vulkan", "Vulkan")]
 FRAME_GENERATION = [("0", "Off"), ("1", "DLSS"), ("2", "FSR")]
 # NVIDIA Reflex (settings.json reflex -> TLG_REFLEX, Vulkan renderer only): Auto = on while DLSS frame generation runs
 REFLEX = [("auto", "Auto"), ("on", "On"), ("boost", "Boost"), ("off", "Off")]
+# Graphics quality (owner 2026-12-09, launcher only): one row that sets the shadows and textures together, in tlg.ini keys the game reads at the
+# start (tlg_settings.cpp). The game's Lua applies the shadow distance, lite shadows and grass, so they work on both renderers; the Vulkan
+# renderer reads the texture filtering (issue 42); shadow resolution is the Classic renderer's only. High = the defaults (a fresh tlg.ini).
+# Any other mix (changed in the in-game menu) shows as Custom.
+QUALITY_KEYS = ("shadow_distance", "shadow_lite", "grass_smooth", "aniso", "shadow_scale")
+QUALITY_DEFAULTS = {"shadow_distance": 100, "shadow_lite": 0, "grass_smooth": 1, "aniso": 16, "shadow_scale": 1}
+QUALITY = [
+    ("low", "Low", {"shadow_distance": 50, "shadow_lite": 1, "grass_smooth": 0, "aniso": 4, "shadow_scale": 1}),
+    ("medium", "Medium", {"shadow_distance": 75, "shadow_lite": 0, "grass_smooth": 1, "aniso": 8, "shadow_scale": 1}),
+    ("high", "High", dict(QUALITY_DEFAULTS)),
+    ("ultra", "Ultra", {**QUALITY_DEFAULTS, "shadow_scale": 2}),
+]
 # keys kept in tlg.ini (the game's own file, also changed by the in-game menu); everything else is in settings.json
 INI_KEYS = ("aa", "upscaler", "preset", "frame_generation")
 
@@ -319,6 +331,12 @@ class Launcher(QObject):
             return [value, name, True, ""]
         return [value, name, False, f"{', '.join(missing)} {'is' if len(missing) == 1 else 'are'} not in the game folder"]
 
+    def _quality(self):
+        """The quality level tlg.ini matches, else custom."""
+        ini = self._ini()
+        now = {k: tlg_run.ini_int(ini, k, QUALITY_DEFAULTS[k]) for k in QUALITY_KEYS}
+        return next((value for value, _name, wanted in QUALITY if wanted == now), "custom")
+
     @Slot(str, result="QVariant")
     def value(self, key):
         s = self.settings
@@ -331,6 +349,8 @@ class Launcher(QObject):
         if key == "frame_generation":
             v = str(self._ini().get("frame_generation", "0"))
             return v if v in ("0", "1", "2") else "0"
+        if key == "graphics_quality":
+            return self._quality()
         if key == "gpu_id":
             return str(s.get("gpu_id", -1))
         if key == "start_point":
@@ -346,6 +366,13 @@ class Launcher(QObject):
     def setValue(self, key, val):
         if key == "start_point":
             self._point = str(val); return
+        if key == "graphics_quality":
+            wanted = next((w for value, _name, w in QUALITY if value == str(val)), None)
+            if wanted:          # "custom" is only shown, never written
+                path = tlg_run.user_dir() / "tlg.ini"; path.parent.mkdir(parents=True, exist_ok=True)
+                tlg_run.update_ini(path, wanted)
+                self._bump()
+            return
         if key in INI_KEYS:
             path = tlg_run.user_dir() / "tlg.ini"; path.parent.mkdir(parents=True, exist_ok=True)
             if key == "preset":
@@ -402,6 +429,9 @@ class Launcher(QObject):
                     rows.append([value, name])
             return rows
         if key == "reflex": return [list(x) for x in REFLEX]
+        if key == "graphics_quality":
+            rows = [[value, name] for value, name, _w in QUALITY]
+            return rows + [["custom", "Custom"]] if self._quality() == "custom" else rows
         if key == "frame_generation":
             rows = []
             for value, name in FRAME_GENERATION:

@@ -663,6 +663,8 @@ ApplicationWindow {
                                 Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.line }
                             }
                             SettingRow { label: "Graphics card"; Pick { width: parent.width; key: "gpu_id" } }
+                            // shadows and textures together (tlg.ini); Custom shows when the in-game menu changed one of them
+                            SettingRow { label: "Graphics quality"; Seg { width: parent.width; key: "graphics_quality" } }
                             SettingRow { label: "VSync"; Toggle { width: parent.width; key: "vsync" } }
                             SettingRow { label: "Show FPS"; Toggle { width: parent.width; key: "show_fps" } }
                             SettingRow { label: "Skip intro logos"; Toggle { width: parent.width; key: "skip_logos" } }
