@@ -914,7 +914,7 @@ void ImageTab() {
     BeginTheirs(); // VKB: LOD bias, anisotropy (texture packs: below)
     if (BeginRows("##textures")) {
         // VKB (issue 188): the backend applies both rows as the normal renderer (native_vkb_aa.cpp LookFor: the bias while its DLAA or FSR native AA
-        // runs, the anisotropy rule on every sampler), so they stay usable under it; TLG_VKB_PICTURE_SETTINGS without b / a: greyed as before
+        // runs, the anisotropy rule on every sampler), so they stay usable under it; TLG_VKB_PICTURE_SETTINGS without b / a: greyed as before (b is off by default: hair and fur sparkle)
         static const bool backend_bias = BackendRuns() && Core::Vkb::Aa::PicturePart('b');
         static const bool backend_aniso = BackendRuns() && Core::Vkb::Aa::PicturePart('a');
         if (backend_bias) EndTheirs();

@@ -142,9 +142,11 @@ void NoteFgHudless(bool used, bool other_buffer);
 void NoteFg(bool made, bool presented, bool failed);
 
 /// Issue 42: the player's picture settings (tlg.ini) that the normal renderer applies around its AA, applied here the same way. Switch
-/// TLG_VKB_PICTURE_SETTINGS: unset or 1 = all parts, 0 = the old behaviour (none), or a list of letters = only those parts (measurement):
+/// TLG_VKB_PICTURE_SETTINGS: unset = fsa (no scene texture bias: any negative bias makes hair and fur sparkle), 1 = all parts, 0 = the old behaviour (none), or a
+/// list of letters = only those parts (measurement):
 /// f = FSR 3.1 native AA when DLAA is asked for and DLSS is not installed (their DlssFallback), s = the Sharpening setting (0..100% the AA's own RCAS,
-/// every 100% above one more RCAS pass: their ExtraSharpen), b = the scene texture bias while the AA runs (their SceneMipBias), a = the anisotropic
+/// every 100% above one more RCAS pass: their ExtraSharpen), u = the upscale term of the scene texture bias (log2(render / output) while
+/// the AA upscales), b = the Lab tab's part of that bias (together their SceneMipBias), a = the anisotropic
 /// filtering setting (their forced anisotropy in texture_cache/sampler.cpp).
 [[nodiscard]] bool PicturePart(char part);
 /// FSR 4 native AA (TLG_VKB_FSR4: unset or 1 on, 0 = the old way: fsr4 runs as FSR 3.1, auto as dlaa, and the device does not ask for FSR 4's features)
