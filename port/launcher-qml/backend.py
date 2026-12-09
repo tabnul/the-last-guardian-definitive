@@ -33,8 +33,9 @@ FRAME_RATES = [("30", "30"), ("60", "60"), ("120", "120"), ("unlocked", "Max")]
 # Anti-aliasing: the plain (non-AI) ones. tlg.ini holds them as dlaa=0 + game_smaa (the game's own SMAA, or none) and dlaa=1 + upscaler=taa
 # (the port's TAA). Off = no AA at all on both renderers (Classic clears the game's SMAA; the new engine runs the engine's own "no AA" mode 0).
 AA_PLAIN = [("off", "Off"), ("smaa", "SMAA"), ("taa", "TAA")]
-# Upscaler: the AI / temporal upscalers (dlaa=1 + upscaler=dlss / fsr3 / fsr4). While one runs the plain anti-aliasing is off: the upscaler is the AA
-UPSCALERS = [("off", "Off"), ("dlss", "DLSS"), ("fsr", "FSR")]
+# Upscaler: the AI / temporal upscalers (dlaa=1 + upscaler=dlss / fsr3 / fsr4). While one runs the plain anti-aliasing is off: the upscaler is the AA.
+# FSR 3.1 and FSR 4 are two choices (owner 2026-12-09): both renderers run FSR 4 (the Vulkan renderer's native_vkb_fsr4.cpp, Classic's vk_fsr4.cpp)
+UPSCALERS = [("off", "Off"), ("dlss", "DLSS"), ("fsr3", "FSR 3.1"), ("fsr4", "FSR 4")]
 PRESETS = [("0", "DLAA"),("1", "Quality"), ("2", "Balanced"), ("3", "Performance"), ("4", "Ultra performance")]
 RENDERERS = [("default", "Classic"), ("vulkan", "Vulkan")]
 # Frame generation (tlg.ini frame_generation: 0 off, 1 DLSS, 2 FSR, as the in-game menu): one made-up image between two game frames. Options carry a
@@ -297,9 +298,9 @@ class Launcher(QObject):
 
     # ---------------------------------------------------------------- anti-aliasing and upscaler (one tlg.ini model: dlaa, upscaler, game_smaa)
     def _upscaler(self):
-        """The upscaler that runs: DLSS or FSR (dlaa=1 with dlss / fsr3 / fsr4, as the game loads it), else off."""
+        """The upscaler tlg.ini runs: dlss, fsr3 or fsr4 (dlaa=1 with that upscaler, as the game loads it), else off."""
         up = tlg_run.loaded_upscaler(self._ini())
-        return "dlss" if up == "dlss" else "fsr" if up in ("fsr3", "fsr4", "fsr411") else "off"
+        return up if up in ("dlss", "fsr3", "fsr4") else "off"
 
     def _plain_choice(self):
         """The plain anti-aliasing: what tlg.ini runs when no upscaler does, else the one remembered for when the upscaler goes off."""
@@ -323,11 +324,15 @@ class Launcher(QObject):
         r = str(self.settings.get("renderer", tlg_run.DEFAULT_SETTINGS.get("renderer", "default")))
         return r if r in ("default", "vulkan") else "default"
 
-    def _fsr_name(self):
-        """The FSR upscaler that runs: FSR 4 when chosen (in-game menu) and its model is installed, else FSR 3.1 in the renderer's version."""
-        if self._ini().get("upscaler", "") in ("fsr4", "fsr411") and tlg_run.fsr4_installed():
-            return "FSR 4"
-        return f"FSR {tlg_run.FSR_VERSION.get(self._renderer(), '3.1')}" if self._renderer() == "vulkan" else "FSR 3.1"
+    def _fsr4_option(self):
+        """FSR 4, greyed out while it cannot run: its model files (fsr4_shaders) are missing, or the game's last check of the graphics card
+        (tlg.ini fsr4_supported, written by both renderers) said no. No check yet (a fresh tlg.ini): offered. The game falls back to FSR 3.1
+        itself when FSR 4 fails, so a greyed choice is only a hint."""
+        if not tlg_run.fsr4_installed():
+            return ["fsr4", "FSR 4", False, "the FSR 4 model files (fsr4_shaders) are not next to the launcher"]
+        if tlg_run.ini_int(self._ini(), "fsr4_supported", -1) == 0:
+            return ["fsr4", "FSR 4", False, "the game found that this graphics card cannot run FSR 4"]
+        return ["fsr4", "FSR 4", True, ""]
 
     @staticmethod
     def _needs_files(value, name, files):
@@ -412,8 +417,7 @@ class Launcher(QObject):
                 # own bilinear enlarge)
                 tlg_run.update_ini(path, {**self._plain_ini(self._plain_choice()), "preset": 0})
             else:
-                current = self._ini().get("upscaler", "")
-                up = "dlss" if val == "dlss" else (current if current in ("fsr3", "fsr4") else "fsr3")
+                up = val if val in ("dlss", "fsr3", "fsr4") else "fsr3"
                 tlg_run.update_ini(path, {"aa_row": 1, "dlaa": 1, "upscaler": up})
             self._bump()
             return
@@ -446,8 +450,10 @@ class Launcher(QObject):
             for value, name in UPSCALERS:
                 if value == "dlss":
                     rows.append(self._needs_files(value, name, tlg_run.DLSS_FILES))
-                elif value == "fsr":
-                    rows.append([value, self._fsr_name()])
+                elif value == "fsr3":
+                    rows.append([value, f"FSR {tlg_run.FSR_VERSION.get(self._renderer(), '3.1')}" if self._renderer() == "vulkan" else name])
+                elif value == "fsr4":
+                    rows.append(self._fsr4_option())
                 else:
                     rows.append([value, name])
             return rows
