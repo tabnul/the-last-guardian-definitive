@@ -222,6 +222,7 @@ Buffer cache, texture cache, page manager and GPU memory budget.
 | `TLG_GC_SMALL_BYTES` | bytes (default 4096) | test | Size limit for what counts as a tiny image in the small-image sweep. |
 | `TLG_HOT_PAGES` | `1` = on (default off; also needs HotPages toggle) | test | Pages written over and over stay writable and are uploaded on every use; measured slower (33 FPS). |
 | `TLG_IMAGE_FLAGS_FIX` | `0` = off (default on) | debug | Updates image flags atomically, avoiding lost CpuDirty and Picked freezes; 0 restores plain updates. |
+| `TLG_LEGACY_DISCARD_RANGES` | `1` = old way (default off) | debug | Buffer cache: a memcpy/memset over whole pages also drops their GPU-written ranges, so a later download can't copy stale GPU bytes over newer game data (AntennaRoom black wedges); 1 keeps the ranges as before. Read at start. |
 | `TLG_LRU_LOCK` | `0` = old unlocked way (default on) | debug | Locks the texture LRU cache for Touch/Free/Insert across GPU threads. |
 | `TLG_MAX_BUFFER_MB` | MB; 0/unset = driver limit | debug | Lowers the buffer-size limit the arenas see, to reproduce AMD Windows (2048) or RADV (4095) limits. |
 | `TLG_PAGE_HISTORY` | `1` = on (default off) | debug | Keeps recent page-tracking changes to print in the FAULT LOOP report. Launcher Advanced logging and Debug > Flags. |
