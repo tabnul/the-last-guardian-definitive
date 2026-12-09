@@ -31,11 +31,13 @@
 #include "native/vkb_core/vkb_reflex.h"
 #include "native/native_vkb_fsr4.h"
 #include "native/native_vkb_stream.h"
+#include "native/native_vkb_xess_glue.h"
 #include "native/native_vkb_objects.h"
 #include "native/shadps4/video_core/host_shaders/vkb_aa_motion_comp.h"
 #include "native/shadps4/video_core/host_shaders/vkb_rcas_comp.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_instance.h"
 #include "tlg_overlay.h"
+#include "native/native_vkb_postfx.h" // CasSwitch: the presenter's CAS skips frames the AA step sharpened
 #include "tlg_settings.h"
 #include "tlg_toggles.h"
 // issue 57: the normal renderer's own TAA shader (compiled from their taa.comp in this build; only read, never changed)
@@ -53,7 +55,7 @@ void IdleDevice(vk::Device device) {
 namespace Core::Vkb::Aa {
 namespace {
 
-enum class Kind : u32 { Off, Fsr3, Dlaa, Fsr4, Taa };
+enum class Kind : u32 { Off, Fsr3, Dlaa, Fsr4, Taa, Xess };
 
 } // namespace
 
@@ -125,8 +127,8 @@ bool DlaaFallbackSwitch() {
 /// does not work) is an error line and an on-screen message; the two quiet cases the owner named (DLSS not installed, FSR 4 model files not installed) are
 /// an info line. The line is written once the AA that takes over is made (EnsureContext), so a chain (DLAA -> FSR 4 without model files -> FSR 3.1) is one
 /// line that names every step and the AA that took over. Counted per kind (the report).
-enum class From : u32 { Choice, Dlaa, Fsr4, Taa, Count };
-constexpr std::array<const char*, u32(From::Count)> from_names{"the anti-aliasing choice", "DLAA", "FSR 4", "TAA"};
+enum class From : u32 { Choice, Dlaa, Fsr4, Taa, Xess, Count };
+constexpr std::array<const char*, u32(From::Count)> from_names{"the anti-aliasing choice", "DLAA", "FSR 4", "TAA", "XeSS"};
 std::array<std::atomic<u64>, u32(From::Count)> c_handover_faults{}, c_handover_quiet{};
 std::mutex handover_mutex;
 std::array<std::string, u32(From::Count)> handover_fault, handover_quiet; ///< the last reason per kind, fault or quiet (report; under handover_mutex)
@@ -151,8 +153,9 @@ Kind HandOver(From from, const VkbVulkan::Instance& inst, const std::string& why
     return next;
 }
 
-/// The one line of a hand-over, once the AA that took over is made (`made`: its name) or nothing could be made (null: AA off)
-void HandOverLine(const char* made) {
+/// The one line of a hand-over, once the AA that took over is made (`made`: its name; `upscale`: it upscales at the game's enlarge pass, issue 188) or
+/// nothing could be made (null: AA off)
+void HandOverLine(const char* made, bool upscale = false) {
     if (!handover_due.exchange(false, std::memory_order_acq_rel)) {
         return;
     }
@@ -161,7 +164,7 @@ void HandOverLine(const char* made) {
         return; // a second hand-over's flag, its steps already in the line written before
     }
     took_over = made != nullptr ? made : "off";
-    const std::string text = handover_line + ". " + (made != nullptr ? fmt::format("{} native AA took over", made) : std::string("Nothing could take over: AA off"));
+    const std::string text = handover_line + ". " + (made != nullptr ? fmt::format("{} {} took over", made, upscale ? "upscaling" : "native AA") : std::string("Nothing could take over: AA off"));
     if (handover_line_fault || made == nullptr) {
         LOG_ERROR(Render_Vulkan, "vkb aa: {}", text);
         std::string notice = text;
@@ -183,7 +186,17 @@ Kind DlaaOrFallback(const VkbVulkan::Instance& inst) {
     return HandOver(From::Dlaa, inst, "DLSS is installed but cannot start: " + why, true);
 }
 
-/// TLG_VKB_AA: fsr3 (or 1), fsr4, dlaa, off, taa, auto (the launcher on a fresh launch: the player chose nothing). The launcher passes every choice the game's
+/// XeSS as chosen (XessGlue: their XeSS wrapper, libxess.dll on Windows), or, where it cannot run (Linux; no library; a card or driver XeSS refuses;
+/// TLG_VKB_XESS=0), the hand-over to FSR 3.1 that pull request 187 gave every choice the engine has no AA for: a fault, an error line and a notice
+Kind XessOrHandOver(const VkbVulkan::Instance& inst) {
+    std::string why;
+    if (Core::Vkb::XessGlue::Usable(why)) {
+        return Kind::Xess;
+    }
+    return HandOver(From::Choice, inst, "XeSS was chosen, but " + why, true);
+}
+
+/// TLG_VKB_AA: fsr3 (or 1), fsr4, dlaa, off, taa, xess, auto (the launcher on a fresh launch: the player chose nothing). The launcher passes every choice the game's
 /// own settings can hold (tlg_run.backend_aa_env, the rule of TlgSettings::Load). The owner's rules (pull request 51): a choice is used as is (DLAA that
 /// cannot run is FSR 4 where the card runs it, else FSR 3.1: HandOver, issue 99); the fresh-launch default is DLSS if present, else FSR 4 on an RDNA 4 card, else FSR 3.1; never without AA, so a
 /// choice this engine has no AA for (an unknown value; taa with TLG_VKB_TAA=0) is a fault and FSR 3.1 runs. Not set at all (a tool that starts the engine without the
@@ -238,6 +251,9 @@ Kind Resolve(const VkbVulkan::Instance& inst) {
     if (!ChoiceSwitch()) {
         return Kind::Off; // the old way
     }
+    if (v == "xess") {
+        return XessOrHandOver(inst);
+    }
     if (v == "taa") {
         if (TaaSwitch()) {
             return Kind::Taa; // issue 57: the normal renderer's TAA (their taa.comp), native size
@@ -263,7 +279,7 @@ int MenuCode() {
 }
 
 const char* KindName(Kind k) {
-    return k == Kind::Fsr3 ? "FSR 3.1" : k == Kind::Dlaa ? "DLAA" : k == Kind::Fsr4 ? "FSR 4" : k == Kind::Taa ? "TAA" : "off";
+    return k == Kind::Fsr3 ? "FSR 3.1" : k == Kind::Dlaa ? "DLAA" : k == Kind::Fsr4 ? "FSR 4" : k == Kind::Taa ? "TAA" : k == Kind::Xess ? "XeSS" : "off";
 }
 
 /// TLG_VKB_AA_OTHER_OFF=1: a menu choice the engine has no AA for runs without AA (the behaviour before the hand-over)
@@ -289,13 +305,18 @@ Kind MenuKind(int code, const VkbVulkan::Instance& inst) {
         return Kind::Fsr3;
     case TlgSettings::UpscalerOff:
         return Kind::Off;
+    case TlgSettings::UpscalerXess:
+        if (Core::Vkb::XessGlue::Switch() || !OtherChoiceOff()) {
+            return XessOrHandOver(inst);
+        }
+        return Kind::Off; // TLG_VKB_XESS=0 and TLG_VKB_AA_OTHER_OFF=1: the behaviour before both
     default:
-        // a choice the new engine has no AA for (XeSS, or a code added later) is handed over like TAA: "the game is never left without AA"
+        // a choice the new engine has no AA for (a code added later) is handed over like TAA: "the game is never left without AA"
         // (pull request 51). TLG_VKB_AA_OTHER_OFF=1: such a choice runs without AA, as before.
         if (OtherChoiceOff()) {
             return Kind::Off;
         }
-        const std::string name = code == TlgSettings::UpscalerXess ? std::string("XeSS") : fmt::format("anti-aliasing choice {}", code);
+        const std::string name = fmt::format("anti-aliasing choice {}", code);
         return HandOver(From::Choice, inst, fmt::format("{} was chosen, but the new engine has no {} yet", name, name), true);
     }
 }
@@ -329,9 +350,11 @@ std::chrono::steady_clock::time_point last_run{};
 bool failed = false;
 bool fsr4_made = false;                     ///< the FSR 4 provider exists (Fsr4::Create returned Ok)
 std::atomic<u64> c_fsr4_runs{0};
+std::atomic<u64> c_xess_runs{0};
 
 std::atomic<u64> c_motion_passes{0}, c_runs{0}, c_no_inputs{0}, c_unusable{0}, c_failed{0}, c_resets{0}, c_cut_resets{0};
 std::atomic<u64> c_rcas_passes{0}, c_scene_bias_draws{0};
+std::atomic<u64> c_smaa_drawn{0}, c_smaa_cleared_aa{0}, c_smaa_cleared_row_off{0}; ///< ClearGameSmaa's decisions
 
 // Issue 188: the upscale result in 8-bit sRGB, and the game's finished frame copied into an sRGB image of ours (MakeUpscaleSrgb)
 VkImage up_srgb = VK_NULL_HANDLE, up_in = VK_NULL_HANDLE;
@@ -839,14 +862,19 @@ bool EnsureTaa(u32 w, u32 h, std::string& why) {
 }
 
 const char* AaName() {
-    return Chosen() == Kind::Fsr4 ? "FSR 4" : Chosen() == Kind::Taa ? "TAA" : Chosen() == Kind::Dlaa ? "DLAA" : "FSR 3.1";
+    return Chosen() == Kind::Fsr4 ? "FSR 4" : Chosen() == Kind::Taa ? "TAA" : Chosen() == Kind::Dlaa ? "DLAA" : Chosen() == Kind::Xess ? "XeSS" : "FSR 3.1";
+}
+
+/// DLAA and XeSS: a library outside the engine runs the AA (DlssGlue, XessGlue), the engine makes only the output image and the motion in render pixels
+bool LibraryAa() {
+    return Chosen() == Kind::Dlaa || Chosen() == Kind::Xess;
 }
 
 /// `w` x `h`: the render size; `ow` x `oh`: the output size (the same at the combine); `ldr`: the input is the game's finished 8-bit frame (issue 188 upscale)
 bool EnsureContext(u32 w, u32 h, u32 ow, u32 oh, bool ldr) {
-    if ((context != nullptr || (Chosen() == Kind::Dlaa && output != VK_NULL_HANDLE) || (Chosen() == Kind::Fsr4 && fsr4_made) ||
+    if ((context != nullptr || (LibraryAa() && output != VK_NULL_HANDLE) || (Chosen() == Kind::Fsr4 && fsr4_made) ||
          (Chosen() == Kind::Taa && taa_hist[0] != VK_NULL_HANDLE)) && ctx_w == w && ctx_h == h && ctx_ow == ow && ctx_oh == oh && ctx_ldr == ldr) {
-        HandOverLine(AaName()); // a hand-over to an AA that already exists (none today) still gets its line
+        HandOverLine(AaName(), ldr); // a hand-over to an AA that already exists (none today) still gets its line
         return true;
     }
     DestroyContext();
@@ -870,8 +898,8 @@ bool EnsureContext(u32 w, u32 h, u32 ow, u32 oh, bool ldr) {
             TaaFault(why);
         }
     }
-    if (Chosen() == Kind::Dlaa || Chosen() == Kind::Fsr4 || Chosen() == Kind::Taa) {
-        goto make_output; // DLAA (DlssGlue), FSR 4 (native_vkb_fsr4) and TAA (above) have their own; only the output image is shared
+    if (LibraryAa() || Chosen() == Kind::Fsr4 || Chosen() == Kind::Taa) {
+        goto make_output; // DLAA (DlssGlue), XeSS (XessGlue), FSR 4 (native_vkb_fsr4) and TAA (above) have their own; only the output image is shared
     }
     {
     FfxVkPortableDeviceInfo device_info{};
@@ -952,7 +980,7 @@ make_output:
     } else if (Chosen() == Kind::Taa) {
         LOG_INFO(Render_Vulkan, "vkb aa: TAA {}x{} on the game's motion vectors (in render pixels)", w, h);
     }
-    HandOverLine(AaName());
+    HandOverLine(AaName(), ldr);
     return true;
 }
 
@@ -1029,6 +1057,17 @@ void Init(const VkbVulkan::Instance& instance_) {
             active.store(MenuKind(menu_code, instance_), std::memory_order_relaxed);
             LOG_INFO(Render_Vulkan, "vkb aa: TLG_VKB_AA not set: the in-game menu's choice ({}) runs", KindName(active.load()));
         }
+#ifdef _WIN32
+        // XeSS (Windows): the menu greys XeSS out from this check and tlg.ini keeps it for the launcher (xess_supported), as the normal renderer does
+        // (their vk_temporal_upscaler.cpp). After the start choice: where XeSS cannot run, their rule turns the menu's XeSS into FSR 3.1, so the start
+        // choice above has made its hand-over line and notice first. Linux (no XeSS) and TLG_VKB_XESS=0: not called, as before
+        if (Core::Vkb::XessGlue::Switch()) {
+            std::string xess_why;
+            const bool xess = Core::Vkb::XessGlue::Usable(xess_why);
+            TlgSettings::ConfigureXessSupport(xess, xess ? nullptr : xess_why.c_str());
+            menu_code = MenuCode(); // their fallback may have changed the menu's choice: still the start value, not a switch
+        }
+#endif
     }
 }
 
@@ -1092,7 +1131,7 @@ const UpscaleSizes& Sizes() {
         UpscaleSizes z{.rw = static_cast<u32>(rw), .rh = static_cast<u32>(rh), .ow = static_cast<u32>(ow), .oh = static_cast<u32>(oh)};
         z.session = UpscaleSwitch() && z.rw != 0 && z.rh != 0 && z.rw <= z.ow && z.rh <= z.oh && (z.rw < z.ow || z.rh < z.oh);
         if (z.session) {
-            LOG_INFO(Render_Vulkan, "vkb aa: render size {}x{}, output {}x{}: DLSS, FSR 3.1 and FSR 4 upscale in place of the game's enlarge pass", z.rw, z.rh, z.ow,
+            LOG_INFO(Render_Vulkan, "vkb aa: render size {}x{}, output {}x{}: DLSS, XeSS, FSR 3.1 and FSR 4 upscale in place of the game's enlarge pass", z.rw, z.rh, z.ow,
                      z.oh);
         }
         return z;
@@ -1100,10 +1139,10 @@ const UpscaleSizes& Sizes() {
     return sizes;
 }
 /// This frame is upscaled at the enlarge pass: an upscale session and an AA that upscales (TAA runs at the render size and the game's pass enlarges, as their
-/// EngineUpscale: DLSS or FSR only)
+/// EngineUpscale: DLSS, XeSS or FSR only)
 bool UpscaleNow() {
     const Kind k = Chosen();
-    return Sizes().session && !up_off.load(std::memory_order_relaxed) && (k == Kind::Dlaa || k == Kind::Fsr3 || k == Kind::Fsr4);
+    return Sizes().session && !up_off.load(std::memory_order_relaxed) && (k == Kind::Dlaa || k == Kind::Xess || k == Kind::Fsr3 || k == Kind::Fsr4);
 }
 /// What the combine of an upscaled frame leaves for its enlarge pass (under `mutex`)
 struct Pending {
@@ -1164,7 +1203,17 @@ float Halton(u32 index, u32 base) {
     return r;
 }
 
+std::atomic<u64> c_depth_notes_on_workers{0};
 void NoteSceneDepth(u64 depth_view_id) {
+    if (t_frame != nullptr) [[unlikely]] {
+        // the motion pass drawn by a pass worker: the frame state is the render thread's alone (a worker writing it would race its reads). Never seen (counters
+        // 2026-12-04, 2 and 4 workers): counted, reported (aa.scene_depth_notes_on_workers) and left out; a hit means the motion pass moved to the workers and the
+        // hand-over has to carry it back to the render thread
+        if (c_depth_notes_on_workers.fetch_add(1, std::memory_order_relaxed) == 0) {
+            LOG_ERROR(Render_Vulkan, "vkb aa: the motion pass was drawn by a pass worker; its scene depth is not taken (aa.scene_depth_notes_on_workers)");
+        }
+        return;
+    }
     if (depth_view_id != scene_depth_view) {
         scene_depth_other = scene_depth_view;
         scene_depth_view = depth_view_id;
@@ -1277,6 +1326,28 @@ bool FgInputsWanted() {
     return On() || Core::Vkb::DlssGlue::AnyFgWanted();
 }
 
+bool SmaaRowOffSwitch() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_SMAA_ROW_OFF"); return e == nullptr || e[0] != '0'; }();
+    return on;
+}
+
+bool ClearGameSmaa() {
+    if (Running()) {
+        c_smaa_cleared_aa.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+    // their SkipGameSmaa's no_aa: the anti-aliasing row's Off (tlg_overlay.cpp: upscaler Off told apart from "Game's own (SMAA)" by game_smaa)
+    const auto& settings = TlgSettings::Get();
+    const bool row_off = settings.upscaler == TlgSettings::UpscalerOff && !settings.game_smaa && TlgSettings::RenderPreset() == TlgSettings::NativeAA &&
+                         !TlgSettings::AaOn();
+    if (row_off && SmaaRowOffSwitch()) {
+        c_smaa_cleared_row_off.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+    c_smaa_drawn.fetch_add(1, std::memory_order_relaxed);
+    return false;
+}
+
 void NoteMotionPass(std::span<const vk::Image> attachments, u32 color_count, bool has_depth) {
     c_motion_passes.fetch_add(1, std::memory_order_relaxed);
     if (color_count < 3 || !has_depth || attachments.size() < color_count + 1) {
@@ -1372,6 +1443,8 @@ void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool came
         DestroyContext(); // idles the device first: frames already sent may still use the old AA's images
         if (before == Kind::Dlaa) {
             Core::Vkb::DlssGlue::Release(instance->GetDevice());
+        } else if (before == Kind::Xess) {
+            Core::Vkb::XessGlue::Release();
         }
         failed = false; // a new choice gets a new try
         frame_id = 0;
@@ -1534,9 +1607,9 @@ bool Record(vk::CommandBuffer cmd, const Input& frame, const Input& m, const Inp
         Barrier(cmd);
         s = {.image = vk::Image{up_in}, .format = vk::Format::eR8G8B8A8Srgb, .width = w, .height = h, .depth = false};
     }
-    // the motion in render pixels, previous - current: what DLSS, FSR 4 and TAA read (the normal renderer gives FSR 4 and TAA the same: their
-    // RecordGameMotion, mode 2 without a camera), and frame generation
-    const bool want_px = Chosen() == Kind::Dlaa || Chosen() == Kind::Fsr4 || Chosen() == Kind::Taa || Core::Vkb::DlssGlue::AnyFgWanted();
+    // the motion in render pixels, previous - current: what DLSS, XeSS, FSR 4 and TAA read (the normal renderer gives XeSS, FSR 4 and TAA the same as
+    // DLSS: their RecordGameMotion, mode 2 without a camera), and frame generation
+    const bool want_px = LibraryAa() || Chosen() == Kind::Fsr4 || Chosen() == Kind::Taa || Core::Vkb::DlssGlue::AnyFgWanted();
     if (!context_ok || (want_px && !EnsureDlaa(w, h)) || (Core::Vkb::DlssGlue::AnyFgWanted() && !EnsureDepthCopies(w, h, d.format))) {
         HandOverLine(nullptr); // a hand-over waiting for an AA that could not be made
         failed = true;
@@ -1710,6 +1783,28 @@ bool Record(vk::CommandBuffer cmd, const Input& frame, const Input& m, const Inp
         }
         goto copy_back;
     }
+    if (Chosen() == Kind::Xess) {
+        // the inputs DLAA gets (the normal renderer's RecordXess gives XeSS what it gives DLSS): the scene colour and depth, the motion in render pixels,
+        // the jitter this frame's geometry had; XeSS has no sharpening of its own (the RCAS passes after it, as DLAA)
+        using Core::Vkb::XessGlue::Image;
+        // issue 188: at the game's enlarge pass (`ldr`) the game's 8-bit frame read as sRGB goes in, the output has the output size (their RunGameUpscale)
+        const Image color{s.image, ViewOf(s.image, cfmt, vk::ImageAspectFlagBits::eColor), cfmt, vk::ImageAspectFlagBits::eColor, w, h};
+        const Image dimg{d.image, ViewOf(d.image, d.format, vk::ImageAspectFlagBits::eDepth), d.format, vk::ImageAspectFlagBits::eDepth, w, h};
+        const Image mimg{vk::Image{motion_px}, motion_px_view, vk::Format::eR16G16Sfloat, vk::ImageAspectFlagBits::eColor, w, h};
+        const Image oimg{vk::Image{output}, output_view, vk::Format::eR16G16B16A16Sfloat, vk::ImageAspectFlagBits::eColor, ow, oh};
+        ++frame_id;
+        std::string why;
+        if (!Core::Vkb::XessGlue::Run(instance->GetDevice(), cmd, color, dimg, mimg, oimg, jitter[0], jitter[1], reset, !ldr, why)) {
+            // as DLAA (issue 99) and the normal renderer's XeSS ("XeSS failed; falling back to FSR 3.1"): this frame keeps the scene colour as drawn,
+            // FSR 3.1 runs from the next one (the hand-over line says which step failed)
+            HandOver(From::Xess, *instance, why, true);
+            Core::Vkb::XessGlue::Release();
+            Barrier(cmd);
+            return false;
+        }
+        c_xess_runs.fetch_add(1, std::memory_order_relaxed);
+        goto copy_back;
+    }
     {
     FfxVkPortableUpscaleDispatchInfo info{};
     info.structSize = sizeof(info);
@@ -1765,11 +1860,11 @@ copy_back:
     Barrier(cmd);
     VkImage result = output;
     if (setting_sharpen) {
-        // the passes: DLAA's and TAA's own share first (they have no RCAS of their own; their RecordTaa runs one RCAS pass at 0..100%), then one per
+        // the passes: DLAA's, XeSS's and TAA's own share first (they have no RCAS of their own; their RecordTaa runs one RCAS pass at 0..100%), then one per
         // 100% above
         std::array<float, 5> passes{};
         u32 count = 0;
-        if ((Chosen() == Kind::Dlaa || Chosen() == Kind::Taa) && own > 0.0f) {
+        if ((LibraryAa() || Chosen() == Kind::Taa) && own > 0.0f) {
             passes[count++] = own;
         }
         for (float extra = wanted - 1.0f; extra > 0.0f && count < passes.size(); extra -= 1.0f) {
@@ -1813,7 +1908,15 @@ copy_back:
         c_up_runs.fetch_add(1, std::memory_order_relaxed);
     }
     Barrier(cmd);
+    // the overlay's upscaler line names what ran, as the normal renderer's line names its upscaler (there DLAA is "DLSS" too)
+    TlgOverlay::NoteBackendAa(Chosen() == Kind::Dlaa ? "DLSS" : KindName(Chosen()));
     c_runs.fetch_add(1, std::memory_order_relaxed);
+    // one sharpener per frame, as the normal renderer's AA step: a frame sharpened here gets no CAS in the presenter (vkb_postfx.h). Sharpened here: the
+    // player's setting drives the passes above, or (TLG_VKB_PICTURE_SETTINGS without s, or no RCAS pipeline) FSR 3.1 / FSR 4 / DLAA use their own at the
+    // fixed strength; TAA has none of its own, so then the presenter's CAS sharpens. TLG_VKB_CAS=0: not marked (no CAS then; the old behaviour)
+    if (Core::Vkb::PostFx::CasSwitch() && (setting_sharpen || (Chosen() != Kind::Taa && own > 0.0f))) {
+        TlgSettings::MarkAaSharpened(AaName());
+    }
     return true;
 }
 } // namespace
@@ -1979,7 +2082,8 @@ static std::string Why(const std::array<std::string, u32(From::Count)>& list, Fr
 
 nlohmann::json Report() {
     return {{"on", On()},
-            {"kind", Chosen() == Kind::Fsr3 ? "fsr3" : Chosen() == Kind::Dlaa ? "dlaa" : Chosen() == Kind::Fsr4 ? "fsr4" : Chosen() == Kind::Taa ? "taa" : "off"},
+            {"kind", Chosen() == Kind::Fsr3 ? "fsr3" : Chosen() == Kind::Dlaa ? "dlaa" : Chosen() == Kind::Fsr4 ? "fsr4" : Chosen() == Kind::Taa ? "taa"
+                     : Chosen() == Kind::Xess ? "xess" : "off"},
             {"asked", asked},
             {"live", {{"switch", Core::Vkb::DlssGlue::LiveAaSwitch()}, {"switches", c_switches.load()},
                       {"menu", menu_code < 0 ? "" : TlgSettings::UpscalerName(menu_code)}}},
@@ -1989,6 +2093,10 @@ nlohmann::json Report() {
                       {"faults", c_handover_faults[u32(From::Fsr4)].load()}, {"fault", Why(handover_fault, From::Fsr4)}}},
             {"dlaa", {{"fallback_switch", DlaaFallbackSwitch()}, {"faults", c_handover_faults[u32(From::Dlaa)].load()},
                       {"not_installed", c_handover_quiet[u32(From::Dlaa)].load()}, {"fault", Why(handover_fault, From::Dlaa)}}},
+            {"xess", {{"switch", Core::Vkb::XessGlue::Switch()}, {"wanted", Core::Vkb::XessGlue::Wanted()},
+                      {"usable", [] { std::string why; return Core::Vkb::XessGlue::Usable(why); }()},
+                      {"problem", [] { std::string why; (void)Core::Vkb::XessGlue::Usable(why); return why; }()}, {"runs", c_xess_runs.load()},
+                      {"faults", c_handover_faults[u32(From::Xess)].load()}, {"fault", Why(handover_fault, From::Xess)}}},
             {"took_over", [] { std::scoped_lock lock{handover_mutex}; return took_over; }()}, // issue 99: the AA of the last hand-over ("" none, "off")
             {"taa", {{"switch", TaaSwitch()}, {"runs", c_taa_runs.load()}, {"faults", c_handover_faults[u32(From::Taa)].load()},
                      {"fault", Why(handover_fault, From::Taa)},
@@ -2009,10 +2117,13 @@ nlohmann::json Report() {
             {"jitter", JitterWanted()},
             {"jittered_draws", c_jittered.load()},
             {"jittered_mesh_redraws", c_jittered_meshes.load()},
+            {"scene_depth_notes_on_workers", c_depth_notes_on_workers.load()},
             {"mesh_key_index_data", MeshKeySwitch()}, // issue 54
             {"picture_settings", {{"fallback_fsr3", PicturePart('f')}, {"sharpening", PicturePart('s')}, {"scene_bias", PicturePart('b')}, {"aniso", PicturePart('a')},
                                   {"rcas_passes", c_rcas_passes.load()}, {"rcas_broken", rcas_broken}, {"sharpness_env_ignored", sharpness_env_noted.load()},
                                   {"scene_bias_draws", c_scene_bias_draws.load()}}},
+            {"game_smaa", {{"row_off_switch", SmaaRowOffSwitch()}, {"drawn", c_smaa_drawn.load()}, {"cleared_for_our_aa", c_smaa_cleared_aa.load()},
+                           {"cleared_row_off", c_smaa_cleared_row_off.load()}}},
             {"frame_generation", {{"made", c_fg_made.load()}, {"presented", c_fg_presented.load()}, {"failed", c_fg_failed.load()}, {"without_aa", c_fg_only_runs.load()}, {"runs_without_sky", c_runs_without_sky.load()},
                                   {"motion_writes", c_motion_writes.load()}, {"learned_images_gone", c_learned_gone.load()},
                                   {"taken_matched", c_fg_take_matched.load()}, {"taken_finished", c_fg_take_finished.load()},

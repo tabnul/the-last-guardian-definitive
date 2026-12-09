@@ -21,6 +21,7 @@
 #include <SDL3/SDL.h>
 #include "tlg_settings.h"
 #include "native/native_vkb.h" // VKB: Core::Vkb::On (their settings greyed under the backend)
+#include "native/native_vkb_postfx.h" // VKB: the backend's SMAA 1x and CAS switches (those rows stay usable)
 #include "tlg_lab.h"
 #include "tlg_fun.h"
 #include "tlg_lang.h"
@@ -163,6 +164,9 @@ std::atomic<bool> presenting_generated{false};
 std::atomic<const char*> fg_name{""}; ///< the running frame generation and its version ("DLSS", "FSR 3.1.4"), for the "Frame gen" line
 std::chrono::steady_clock::time_point last_shown{}, last_generated{};
 float shown_ms_avg = 0.0f;
+// VKB: the backend's AA of the newest game frame it ran on (NoteBackendAa), and when
+std::atomic<const char*> backend_aa_name{nullptr};
+std::atomic<std::chrono::steady_clock::rep> backend_aa_at{0};
 
 void SetOpen(bool value) {
     if (menu_open.exchange(value) == value) {
@@ -511,7 +515,14 @@ std::string OverlayText() {
         sample.fg_name = fg_name.load(std::memory_order_relaxed);
     }
     sample.frame_ms = frame_ms_avg;
-    sample.upscaler = BackendRuns() ? std::string{} : UpscalerLabel(s.upscaler); // VKB: ours has no upscaler (yet)
+    if (BackendRuns()) { // VKB: the AA the backend ran (not the stored choice: it may hand over to another one, or run none)
+        const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+        const char* name = backend_aa_name.load(std::memory_order_acquire);
+        const auto age = std::chrono::steady_clock::duration(now - backend_aa_at.load(std::memory_order_relaxed));
+        sample.upscaler = name != nullptr && age < std::chrono::milliseconds(500) ? name : "";
+    } else {
+        sample.upscaler = UpscalerLabel(s.upscaler);
+    }
     return P::Format(sample, items, s.overlay_layout == 0);
 }
 
@@ -661,6 +672,10 @@ void ImageTab() {
     // the scene color (vk_temporal_upscaler), so they are not offered here.
     ImGui::SeparatorText(TR("Sharpening"));
     BeginTheirs(); // VKB: sharpening, upscaling and anti-aliasing
+    // VKB: the backend sharpens as the normal renderer (the AA step's RCAS, else CAS in its presenter, vkb_postfx.h), so these rows stay usable under it
+    // (TLG_VKB_CAS=0: greyed as before)
+    static const bool backend_cas = BackendRuns() && Core::Vkb::PostFx::CasSwitch();
+    if (backend_cas) EndTheirs();
     if (BeginRows("##scaling")) {
         // tlg: one Sharpening setting (2026-11-07): with DLSS / FSR / TAA it is their own RCAS in
         // the AA step (scene only, the UI stays crisp), with Built-in AMD CAS on the final picture.
@@ -686,6 +701,7 @@ void ImageTab() {
         ImGui::EndDisabled();
         ImGui::EndTable();
     }
+    if (backend_cas) BeginTheirs();
     ImGui::SeparatorText(TR("Upscaling and anti-aliasing"));
     if (BeginRows("##antialiasing")) {
         namespace S = TlgSettings;
@@ -828,8 +844,12 @@ void ImageTab() {
         Help(TR("Smooths jagged edges. Yours to choose with Upscale method Off; an upscaler does its own. DLAA (NVIDIA RTX cards) and FSR 4 (any recent card) are the sharpest, XeSS Native AA (any recent card, Windows only) is close, FSR 3.1 runs on any card, TAA is lighter and softer. Game's own keeps only the game's SMAA, Off smooths nothing."),
              {s.dlss_supported ? "DLAA (NVIDIA)" : aa_labels[s.fsr4_supported ? 4 : 3], ""});
         ImGui::PopID();
+        // VKB: the backend's presenter runs SMAA 1x too (vkb_postfx.h), so the row stays usable under it (TLG_VKB_SMAA=0: greyed as before)
+        static const bool backend_smaa = BackendRuns() && Core::Vkb::PostFx::SmaaSwitch();
+        if (backend_smaa) EndTheirs();
         CheckRow("SMAA 1x", s.smaa,
                  TR("Smooths jagged edges (feathers, grass, railings) on the final image. The game draws its HUD and subtitles into the same image, so text edges are smoothed too. About 0.2 to 0.4 ms per frame at 1080p (RTX 2060)."), d.smaa, false);
+        if (backend_smaa) BeginTheirs();
         ImGui::EndTable();
     }
     EndTheirs();
@@ -946,7 +966,7 @@ void ImageTab() {
         InfoRow(TR("Game image"), text);
         std::snprintf(text, sizeof(text), "%d x %d", ww, wh);
         InfoRow(TR("Windowed"), text);
-        InfoRow(TR("Sharpening"), !s.sharpen || BackendRuns() ? TR("off") : s.rcas_applied ? TR("applied (CAS)") : TlgSettings::AaSharpenedRecently() ? TR("applied (RCAS, in the AA step)") : TR("not applied"));
+        InfoRow(TR("Sharpening"), !s.sharpen || (BackendRuns() && !Core::Vkb::PostFx::CasSwitch()) ? TR("off") : s.rcas_applied ? TR("applied (CAS)") : TlgSettings::AaSharpenedRecently() ? TR("applied (RCAS, in the AA step)") : TR("not applied"));
         ImGui::EndTable();
     }
 }
@@ -3753,6 +3773,11 @@ void SetPresentingGenerated(bool generated) {
 
 void SetFrameGenerationName(const char* name) {
     fg_name.store(name != nullptr ? name : "", std::memory_order_relaxed);
+}
+
+void NoteBackendAa(const char* name) {
+    backend_aa_at.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+    backend_aa_name.store(name, std::memory_order_release);
 }
 
 void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {

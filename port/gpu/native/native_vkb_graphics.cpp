@@ -3,6 +3,7 @@
 
 #include "native/native_vkb_aa.h"
 #include "native/native_vkb_dlss_glue.h"
+#include "native/native_vkb_postfx.h"
 #include "native/native_vkb_shader_dump.h"
 #include "native/native_framewalk.h"
 #include "native/native_debug_server.h"
@@ -3305,6 +3306,11 @@ bool LeanAppend(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kin
     if (v.has_ps && v.ps.info && v.ps.info->pgm_hash == Core::Vkb::Aa::UpscalePs && Core::Vkb::Aa::UpscaleSession()) [[unlikely]] {
         return false; // issue 188: the game's enlarge pass goes through DrawJob::Run, where the AA may upscale in its place
     }
+    // issue 188: the game's SMAA edge weights always take the job path, where ClearGameSmaa decides (with the anti-aliasing row's Off the weights are
+    // cleared while our AA is off too); TLG_VKB_SMAA_ROW_OFF=0: the old rule (only with AA on)
+    if (v.vs.info && v.vs.info->pgm_hash == Core::Vkb::Aa::SmaaVs && Core::Vkb::Aa::SmaaRowOffSwitch()) {
+        return false;
+    }
     const u64 serial = t_batch->serial;
     // step E bound, kill experiment only (TLG_VKB_TEST_LEAN_FREE=1, the picture is wrong): the draw reuses the previous draw's row and index buffer (no row, no lookups)
     static const bool lean_free = [] { const char* e = std::getenv("TLG_VKB_TEST_LEAN_FREE"); return e != nullptr && e[0] == '1'; }();
@@ -3674,8 +3680,8 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
     }
     static const bool no_draw = [] { const char* e = std::getenv("TLG_VKB_NO_DRAW"); return e != nullptr && *e == '1'; }(); // kill experiment: everything but the draw
     if (no_draw) {
-    } else if (vs_hash == Core::Vkb::Aa::SmaaVs && Core::Vkb::Aa::Running()) [[unlikely]] {
-        // F1: the native AA replaces the game's SMAA: its edge weights are cleared instead of drawn (their SkipGameSmaa)
+    } else if (vs_hash == Core::Vkb::Aa::SmaaVs && Core::Vkb::Aa::ClearGameSmaa()) [[unlikely]] {
+        // F1: the native AA replaces the game's SMAA, and the anti-aliasing row's Off has none: its edge weights are cleared instead of drawn (their SkipGameSmaa)
         const vk::ClearAttachment clear{vk::ImageAspectFlagBits::eColor, 0, vk::ClearColorValue{std::array{0.0f, 0.0f, 0.0f, 0.0f}}};
         cmd.clearAttachments(clear, vk::ClearRect{vk::Rect2D{{0, 0}, pass.extent}, 0, 1});
     } else if (kind == 0) {
@@ -4428,6 +4434,7 @@ nlohmann::json Report() {
             {"variant_find_us_mean", draws ? static_cast<double>(c_variant_find_ns.load()) / 1e3 / static_cast<double>(draws) : 0.0},
             {"lookups", Core::Vkb::LookupReport()},
             {"aa", Core::Vkb::Aa::Report()},
+            {"postfx", Core::Vkb::PostFx::Report()},
             {"reads_out_of_branch", ReadsOutOfBranchReport()},
             {"leaf_ao", LeafAoReport()},
             {"recorder_job_us_mean", c_job_n.load() ? static_cast<double>(c_job_ns.load()) / 1e3 / static_cast<double>(c_job_n.load()) : 0.0},

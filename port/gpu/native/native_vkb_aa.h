@@ -22,7 +22,7 @@ struct MidContext;
 /// The motion pass (pixel shader 5fce13a4) gives the scene colour (target 0), the game's motion vectors (target 2) and the scene depth; right before the
 /// post-processing combine (compute 252f2091) the AA runs and writes its result back into the scene colour, so the game's post, tonemap and interface go on
 /// unchanged; the game's SMAA (vertex shader 0a449aef) is cleared instead of drawn while it runs. TLG_VKB_AA turns it on (off by default): fsr3, fsr4 (FSR 4,
-/// native_vkb_fsr4.h), dlaa, taa (issue 57: the normal renderer's TAA shader, native size; TLG_VKB_TAA=0 the old way: a fault line and FSR 3.1), or auto (the launcher on a fresh launch: DLAA if DLSS is installed, else FSR 4 on an RDNA 4 card, else FSR 3.1).
+/// native_vkb_fsr4.h), dlaa, xess (XeSS native AA, Windows: native_vkb_xess_glue.h; TLG_VKB_XESS=0 the old way: FSR 3.1 with a notice), taa (issue 57: the normal renderer's TAA shader, native size; TLG_VKB_TAA=0 the old way: a fault line and FSR 3.1), or auto (the launcher on a fresh launch: DLAA if DLSS is installed, else FSR 4 on an RDNA 4 card, else FSR 3.1).
 namespace Core::Vkb::Aa {
 
 constexpr u64 MotionPassPs = 0x5fce13a4, CombineCs = 0x252f2091, SmaaVs = 0x0a449aef;
@@ -43,6 +43,13 @@ void FollowMenu();
 [[nodiscard]] bool SwitchDue();
 /// On, not failed, and run at least once (the game's SMAA is cleared only then)
 [[nodiscard]] bool Running();
+/// Recording thread, at a draw of the game's SMAA edge weights (vertex shader SmaaVs): true = clear the weights instead of drawing them (the SMAA
+/// blend then passes the picture through), as the normal renderer's TemporalUpscaler::SkipGameSmaa: while our AA runs, and with the anti-aliasing
+/// row's Off (no anti-aliasing at all: upscaler off, the game's SMAA off, native size, no DLAA), read live. Counted per decision (Report "game_smaa").
+/// TLG_VKB_SMAA_ROW_OFF=0: the old rule (cleared only while our AA runs; with the row's Off the game's SMAA was still drawn)
+[[nodiscard]] bool ClearGameSmaa();
+/// TLG_VKB_SMAA_ROW_OFF (default on): with it off, the old rule above and the lean draw path may take the SMAA draw while our AA is off
+[[nodiscard]] bool SmaaRowOffSwitch();
 /// Recording thread, recording lock held: a draw of the motion pass with its pass's attachments (colours, then depth)
 void NoteMotionPass(std::span<const vk::Image> attachments, u32 color_count, bool has_depth);
 /// F2b: the motion pass is found by its one draw, the sky (MotionPassPs); a frame without a sky in view has no such draw, but its G-buffer passes still write
@@ -88,8 +95,8 @@ void UseFrameState(const FrameState* state);
 [[nodiscard]] nlohmann::json Report();
 
 /// Issue 188 (render resolution): the launcher's Quality row makes the game draw its scene and post-processing at a smaller size (TLG_RENDER_RESOLUTION, below
-/// TLG_RESOLUTION_PATCH on both sides) and enlarge the finished frame with its own pass (this pixel shader, the normal renderer's "PS_Upscale"). With DLSS, FSR 3.1 or
-/// FSR 4 chosen, the AA then does not run at the combine; it takes the place of that pass, as the normal renderer's engine upscale: the finished frame, the game's
+/// TLG_RESOLUTION_PATCH on both sides) and enlarge the finished frame with its own pass (this pixel shader, the normal renderer's "PS_Upscale"). With DLSS, XeSS, FSR 3.1
+/// or FSR 4 chosen, the AA then does not run at the combine; it takes the place of that pass, as the normal renderer's engine upscale: the finished frame, the game's
 /// motion vectors and depth are upscaled into the pass's target. With the AA off (Upscale method "Built-in") or TAA (native size only, as theirs), the game's own
 /// pass enlarges. Supersampling (a render size above the output) needs nothing here: the game's pass shrinks the larger frame. Switch TLG_VKB_UPSCALE=0: the
 /// old way (the launcher draws at the output size under the new engine; the engine never upscales)

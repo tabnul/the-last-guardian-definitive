@@ -1734,11 +1734,12 @@ class Launcher:
     def update_aa_note(self, ini):
         # DLSS or FSR 4 stays the choice in tlg.ini; the game runs FSR 3.1 while the card lacks it.
         mode = self.video_state[1]
-        if tlg_run.backend_on(self.settings):  # the default renderer's DLSS / FSR 4 checks say nothing about the backend
-            self.aa_note.grid_remove()
-            return
         notes = {'dlss': (dlss_unsupported, 'aa_no_dlss'), 'fsr4': (fsr4_unsupported, 'aa_no_fsr4'),
                  'xess': (xess_unsupported, 'aa_no_xess')}
+        if tlg_run.backend_on(self.settings):
+            # the default renderer's DLSS / FSR 4 checks say nothing about the backend; XeSS's does: both renderers use the one libxess.dll check
+            # and both write xess_supported (gpu/native/native_vkb_aa.cpp Init), and both run FSR 3.1 where XeSS cannot run
+            notes = {'xess': notes['xess']}
         if mode in notes and notes[mode][0](ini):
             self.aa_note.configure(text=self.t(notes[mode][1]))
             self.aa_note.grid()
@@ -2145,7 +2146,7 @@ class Launcher:
         ttk.Checkbutton(video, text=self.t('photo_hdr'), variable=self.photo_hdr_var,
                         command=photo_hdr_toggled).grid(row=17, column=0, columnspan=2, sticky='w')
         self.hint(video, 17, 2, 'photo_hdr_hint')
-        # Anti-aliasing and Frame generation stay usable with the backend (DLAA / FSR 3.1 / FSR 4, DLSS frame generation: tlg_run.backend_aa_env)
+        # Anti-aliasing and Frame generation stay usable with the backend (DLAA / FSR 3.1 / FSR 4 / TAA / XeSS, DLSS frame generation: tlg_run.backend_aa_env)
         self.theirs(*video.grid_slaves(row=17, column=0), self.method_box, self.quality_box)
         self.build_aa_filters(video, 18)
 
