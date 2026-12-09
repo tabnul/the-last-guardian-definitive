@@ -837,10 +837,9 @@ void ImageTab() {
     if (BeginRows("##enhancements")) {
         static const char* const shadow_labels[] = {TR("Game (2048)"), "4096", "8192"};
         static const int shadow_values[] = {1, 2, 4};
-        BeginTheirs(); // VKB
+        // both renderers: the new engine through the engine's own shadowMapSize setting (native_scene_cull.cpp ShadowMapSize)
         ChoiceRow(TR("Shadow resolution"), s.shadow_scale, shadow_labels, shadow_values, 3,
                   TR("Draws the shadow maps at 2x or 4x the game's 2048x2048 (default: Game). The main gain is much less shimmer of tree and leaf shadows, with any anti-aliasing. 8192 costs about 8 FPS and up to about 2 GB of video memory (4096 about a quarter of that). With 8 GB of video memory or less keep Game: running out causes stutter and crashes."), d.shadow_scale, 1);
-        EndTheirs();
         SliderRow(TR("Field of view"), s.fov, 50, 110, "%d°",
                   TR("Camera field of view. Default 70° is as shipped; higher shows more around the boy. Applies while the game runs (not in the paused menu)."), d.fov, 70);
         ImGui::EndTable();
@@ -887,7 +886,7 @@ void ImageTab() {
         ImGui::EndTable();
     }
     ImGui::SeparatorText(TR("Textures"));
-    BeginTheirs(); // VKB: LOD bias, anisotropy, texture packs
+    // LOD bias and anisotropy: both renderers (the new engine: native_vkb_aa.cpp LookFor, issue 42); texture packs: the Classic renderer only
     if (BeginRows("##textures")) {
         Row(TR("Texture LOD bias (DLAA)"));
         int bias = s.lod_bias;
@@ -921,12 +920,13 @@ void ImageTab() {
             for (int i = 0; i < int(pack_names.size()); ++i) values.push_back(i);
             return values;
         }();
+        BeginTheirs(); // VKB: texture packs
         ChoiceRow(TR("Texture pack"), s.texture_pack, pack_labels.data(), pack_values.data(),
                   int(pack_labels.size()),
                   TR("AI-upscaled versions of the game's textures, made from your own copy of the game (ps4-texturepack-generator, docs/texture-pack.md); the game files are not changed. Switches live; textures appear as they load (a second or two)."), d.texture_pack, 0);
+        EndTheirs();
         ImGui::EndTable();
     }
-    EndTheirs();
     ImGui::SeparatorText(TR("Color"));
     if (BeginRows("##color")) {
         CheckRow(TR("Color adjustments"), s.color_adjust,

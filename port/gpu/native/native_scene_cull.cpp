@@ -18,6 +18,8 @@
 #include "native/native_c_path.h"
 #include "native/native_guest.h"
 #include "native/native_scene_cull.h"
+#include "native/native_vkb.h"
+#include "tlg_settings.h"
 
 namespace Core::NativeSceneCull {
 using namespace Core::NativeGuest;
@@ -619,6 +621,34 @@ void SkinBounds(u64 o) {
 
 // ===== level 2: the sun's cascade setup (0x01ce4430) =====
 std::atomic<u64> cascade_setup_runs{0}, cascade_verify_runs{0}, cascade_verify_diffs{0}, cascade_fixed2{0}, cascade_fixed3{0}, cascade_drops{0};
+std::atomic<u32> shadow_base{0}, shadow_written{0}, shadow_size{0};
+std::atomic<u64> shadow_size_writes{0};
+/// Shadow resolution (tlg.ini shadow_scale 1 / 2 / 4) on the new engine: the engine's own setting RenderSettings.shadowMapSize (engine core 0x069a1b40
+/// -> + 0x48 -> + 0x130 -> + 0x44, 2048 in the game's data) set to the game's value times the scale. Every reader follows that number: the frame's
+/// target check (native_render_frame.cpp, the engine's 0x01c55ca3: release 0x01c7e940 and make the shadow targets again at the new size, 0x01c7df30),
+/// the cascades' texel snapping below (e + 0x114; a change drops the cached cascades), the shadow pass viewport and the 1 / size constants (render device
+/// + 0x4118). The value the game left is the base: one that differs from our last write is the game's (a reload). The Classic renderer keeps the game's
+/// value: it enlarges the 2048 depth images itself (vk_scene_resolution.cpp SetShadowScale). Live: the in-game menu's change applies on the next setup.
+u32 ShadowMapSize() {
+    const u64 field = R<u64>(R<u64>(R<u64>(Global(App)) + 0x48) + 0x130) + 0x44;
+    const u32 now = R<u32>(field);
+    if (!Core::Vkb::On()) {
+        return now;
+    }
+    if (now != shadow_written.load(std::memory_order_relaxed) || shadow_base.load(std::memory_order_relaxed) == 0) {
+        shadow_base.store(now, std::memory_order_relaxed);
+    }
+    const u32 scale = static_cast<u32>(std::clamp(TlgSettings::Get().shadow_scale.load(), 1, 4));
+    const u32 base = shadow_base.load(std::memory_order_relaxed);
+    const u32 want = base >= 64 && base <= 4096 ? base * (scale >= 4 ? 4 : scale >= 2 ? 2 : 1) : base;
+    if (want != now) {
+        W<u32>(field, want);
+        shadow_size_writes.fetch_add(1, std::memory_order_relaxed);
+    }
+    shadow_written.store(want, std::memory_order_relaxed);
+    shadow_size.store(want, std::memory_order_relaxed);
+    return want;
+}
 
 /// CVTTSS2SI: truncation, 0x80000000 when out of range (as the engine's conversion).
 s32 Trunc(float x) {
@@ -651,7 +681,7 @@ void CascadeSetupOurs(u64 e, u64 cam, u64 sun, u64 o) {
     Zero(o + 0x258, 0x10);
     W<u32>(o + 0x254, R<u32>(e + 0x10c));
     const u32 old_size = R<u32>(e + 0x114);
-    const u32 size = R<u32>(R<u64>(R<u64>(R<u64>(Global(App)) + 0x48) + 0x130) + 0x44);
+    const u32 size = ShadowMapSize(); // RenderSettings.shadowMapSize, times the shadow resolution setting on the new engine
     W<u32>(e + 0x114, size);
     const u32 changed = old_size != size ? 1 : 0;
     alignas(16) float A[4][16], B[4][16];
@@ -2138,7 +2168,7 @@ nlohmann::json Report() {
                         {"spawn_verify", {spawn_verify_runs.load(), spawn_verify_diffs.load()}},
                         {"volume_calls", volume_calls.load()}, {"volume_meshes", volume_meshes.load()},
                         {"skin_runs", skin_runs.load()}, {"skin_done", skin_done.load()},
-                        {"cascade_setups", cascade_setup_runs.load()}, {"cascade_fixed", {cascade_fixed2.load(), cascade_fixed3.load(), cascade_drops.load()}},
+                        {"cascade_setups", cascade_setup_runs.load()}, {"shadow_map", {{"base", shadow_base.load()}, {"size", shadow_size.load()}, {"writes", shadow_size_writes.load()}}}, {"cascade_fixed", {cascade_fixed2.load(), cascade_fixed3.load(), cascade_drops.load()}},
                         {"cascade_verify", {cascade_verify_runs.load(), cascade_verify_diffs.load()}},
                         {"skin_verify", {skin_verify_runs.load(), skin_verify_diffs.load()}},
                         {"volume_verify", {volume_verify_runs.load(), volume_verify_diffs.load()}},

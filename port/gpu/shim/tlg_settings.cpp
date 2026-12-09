@@ -553,6 +553,7 @@ void Load() {
         {"TLG_HDR", "hdr"},                          {"TLG_FG", "frame_generation"},
         {"TLG_ARENA_RELEASE", "arena_release"},      {"TLG_GC_LIVE_BUDGET", "gc_live_budget"},
         {"TLG_SHADOW_DISTANCE", "shadow_distance"}, {"TLG_SHADOW_LITE", "shadow_lite"},
+        {"TLG_SHADOW_SCALE", "shadow_scale"},       {"TLG_ANISO", "aniso"},
         {"TLG_SHADER_PREBUILD", "shader_prebuild"},
     };
     for (const auto& [env, key] : env_keys) {

@@ -44,7 +44,7 @@ FRAME_GENERATION = [("0", "Off"), ("1", "DLSS"), ("2", "FSR")]
 REFLEX = [("auto", "Auto"), ("on", "On"), ("boost", "Boost"), ("off", "Off")]
 # Graphics quality (owner 2026-12-09, launcher only): one row that sets the shadows and textures together, in tlg.ini keys the game reads at the
 # start (tlg_settings.cpp). The game's Lua applies the shadow distance, lite shadows and grass, so they work on both renderers; the Vulkan
-# renderer reads the texture filtering (issue 42); shadow resolution is the Classic renderer's only. High = the defaults (a fresh tlg.ini).
+# renderer reads the texture filtering (issue 42); shadow resolution: the engine's own shadowMapSize on the Vulkan renderer (native_scene_cull.cpp), image enlarging on Classic. High = the defaults (a fresh tlg.ini).
 # Any other mix (changed in the in-game menu) shows as Custom.
 QUALITY_KEYS = ("shadow_distance", "shadow_lite", "grass_smooth", "aniso", "shadow_scale")
 QUALITY_DEFAULTS = {"shadow_distance": 100, "shadow_lite": 0, "grass_smooth": 1, "aniso": 16, "shadow_scale": 1}
@@ -448,10 +448,6 @@ class Launcher(QObject):
         if key == "graphics_quality":
             rows = [[value, name] for value, name, _w in QUALITY]
             return rows + [["custom", "Custom"]] if self._quality() == "custom" else rows
-        if key == "shadow_scale" and self._renderer() == "vulkan":
-            # the Vulkan renderer draws the game's 2048 shadow maps: the larger ones are greyed, with the reason
-            return [[v, name] if v == "1" else [v, name, False, "Classic renderer only: the Vulkan renderer draws the game's 2048 shadows"]
-                    for v, name in QUALITY_ROWS[key]]
         if key in QUALITY_ROWS: return [list(x) for x in QUALITY_ROWS[key]]
         if key == "frame_generation":
             rows = []
