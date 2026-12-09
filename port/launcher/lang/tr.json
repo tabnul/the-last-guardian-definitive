@@ -1333,6 +1333,12 @@
     "Realistic tree shade": "Gerçekçi ağaç gölgesi",
     "Build shaders ahead": "Gölgelendiricileri önceden derle",
     "At start, builds the shaders of the shader list that comes with the port in the background, so places you see for the first time stutter less. The first start after an update or after clearing the shader cache takes longer: loading a stage waits until the build is done. The list holds only build recipes, no game code. Applies at the next start. On by default.": "Başlangıçta, port ile gelen gölgelendirici listesindeki gölgelendiricileri arka planda derler; böylece ilk kez gördüğün yerlerde daha az takılma olur. Bir güncellemeden veya gölgelendirici önbelleğini temizledikten sonraki ilk başlatma daha uzun sürer: bir bölümün yüklenmesi derleme bitene kadar bekler. Liste yalnızca derleme tariflerini içerir, oyun kodu içermez. Bir sonraki başlatmada geçerli olur. Varsayılan olarak açık.",
-    "Building shaders %u%%": "Gölgelendiriciler derleniyor %u%%"
+    "Building shaders %u%%": "Gölgelendiriciler derleniyor %u%%",
+    "PC Settings": "PC Ayarları",
+    "Choose": "Seç",
+    "Change": "Değiştir",
+    "Tab": "Sekme",
+    "Move bar in the game (F12)": "Oyun içi hareket çubuğu (F12)",
+    "Shows Trico's moves as a bar at the bottom of the screen while you play, after this menu is closed. Click a move to ask Trico for it.": "Bu menü kapandıktan sonra oynarken Trico'nun hareketlerini ekranın altında bir çubuk olarak gösterir. Trico'dan istemek için bir harekete tıkla."
   }
 }

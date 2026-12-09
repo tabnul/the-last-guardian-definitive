@@ -1333,6 +1333,12 @@
     "Realistic tree shade": "Realistyczny cień drzew",
     "Build shaders ahead": "Buduj shadery z wyprzedzeniem",
     "At start, builds the shaders of the shader list that comes with the port in the background, so places you see for the first time stutter less. The first start after an update or after clearing the shader cache takes longer: loading a stage waits until the build is done. The list holds only build recipes, no game code. Applies at the next start. On by default.": "Przy starcie buduje w tle shadery z listy shaderów dołączonej do portu, dzięki czemu miejsca oglądane po raz pierwszy mniej się zacinają. Pierwszy start po aktualizacji lub po wyczyszczeniu pamięci shaderów trwa dłużej: wczytywanie etapu czeka, aż budowanie się skończy. Lista zawiera tylko przepisy budowania, bez kodu gry. Działa od następnego startu. Domyślnie włączone.",
-    "Building shaders %u%%": "Budowanie shaderów %u%%"
+    "Building shaders %u%%": "Budowanie shaderów %u%%",
+    "PC Settings": "Ustawienia PC",
+    "Choose": "Wybierz",
+    "Change": "Zmień",
+    "Tab": "Karta",
+    "Move bar in the game (F12)": "Pasek ruchów w grze (F12)",
+    "Shows Trico's moves as a bar at the bottom of the screen while you play, after this menu is closed. Click a move to ask Trico for it.": "Pokazuje ruchy Trico jako pasek na dole ekranu podczas gry, po zamknięciu tego menu. Kliknij ruch, aby poprosić o niego Trico."
   }
 }

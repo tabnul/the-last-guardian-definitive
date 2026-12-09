@@ -61,6 +61,10 @@ void SetShaderBuild(u32 done, u32 total);
 /// Whether anything is drawn this frame (menu open or FPS counter on).
 bool Visible();
 
+/// Present thread, before Render: where the game picture lands in the window (letterbox bars
+/// when the window's shape differs from the render resolution's).
+void SetPicture(s32 x, s32 y, u32 width, u32 height);
+
 /// Present thread: draws into `view` (layout ColorAttachmentOptimal).
 void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent);
 /// Frame generation: the presenter marks the generated images it presents, so the counter shows real frames and frames on screen apart
