@@ -3,7 +3,7 @@
   {
    "chunk": "system_scripts_utils.lua",
    "find": "function Tick(dt, edt)",
-   "replace": "FRAME30 = 1 F30_PREV = 1 function F30_Factor(dt, edt) local f = (edt or 0) * 30 if f > 4 then f = 4 elseif not (f > 0) then f = 1 end return f end function F30Cross(x, n) return x >= n and x - F30_PREV < n end function F30CrossNow(x, n) return x >= n and x - FRAME30 < n end function F30Every(x, n) return math.floor(x / n) ~= math.floor((x - FRAME30) / n) end function Tick(dt, edt) F30_PREV = FRAME30 FRAME30 = F30_Factor(dt, edt)",
+   "replace": "FRAME30 = 1 F30_PREV = 1 F30_CLOCK = 0 function F30_Factor(dt, edt) local f = (edt or 0) * 30 if f > 4 then f = 4 elseif not (f > 0) then f = 1 end return f end function F30Cross(x, n) return x >= n and x - F30_PREV < n end function F30CrossNow(x, n) return x >= n and x - FRAME30 < n end function F30Every(x, n) return math.floor(x / n) ~= math.floor((x - FRAME30) / n) end function F30Tick() return math.floor(F30_CLOCK) ~= math.floor(F30_CLOCK - FRAME30) end function F30Slot() return math.floor(F30_CLOCK) end function Tick(dt, edt) F30_PREV = FRAME30 FRAME30 = F30_Factor(dt, edt) F30_CLOCK = F30_CLOCK + FRAME30",
    "count": 1
   },
   {
@@ -359,6 +359,54 @@
    "find": "force_Fade = force_Fade + 1",
    "replace": "force_Fade = force_Fade + FRAME30",
    "count": 2
+  },
+  {
+   "chunk": "game_scripts_ai2_condor_condorcommonphysicsevent.lua",
+   "find": "work.ChainShakeReinTimer.sum = work.ChainShakeReinTimer.sum + 0.5",
+   "replace": "if work.ChainShakeSlot == F30Slot() then work.ChainShakeReinTimer.vel = Vector.Length3(param.bodyB.velocity) return end work.ChainShakeSlot = F30Slot() work.ChainShakeReinTimer.sum = work.ChainShakeReinTimer.sum + 0.5",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_common_sound_soundsystem_state.lua",
+   "find": "SoundSystem_State.state.sound.group_emitter_list[k][ii].count = SoundSystem_State.state.sound.group_emitter_list[k][ii].count - 1",
+   "replace": "if F30Tick() then SoundSystem_State.state.sound.group_emitter_list[k][ii].count = SoundSystem_State.state.sound.group_emitter_list[k][ii].count - 1 end",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_stages_common_extension_bgm_bgm_s02_tc.lua",
+   "find": "val = val - 1",
+   "replace": "if F30Tick() then val = val - 1 end",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_stages_common_extension_bgm_bgm_s17_st.lua",
+   "find": "val = val - 1",
+   "replace": "if F30Tick() then val = val - 1 end",
+   "count": 3
+  },
+  {
+   "chunk": "game_scripts_ai2_actions_condor_freemove.lua",
+   "find": "if l_utils.GetDistanceXZ( aiPos, ai.lastPos) > 0.3 then",
+   "replace": "if l_utils.GetDistanceXZ( aiPos, ai.lastPos) > 0.3 * FRAME30 then",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_ai2_actions_condor_actionmove.lua",
+   "find": "local predictPoint = Ai2DetailPathGetPoint( info.detailPath, Ai2.Actions.Condor.ActionFreemove.kPredictTimes * zProgress )",
+   "replace": "local predictPoint = Ai2DetailPathGetPoint( info.detailPath, Ai2.Actions.Condor.ActionFreemove.kPredictTimes * zProgress * FRAME30 )",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_ai2_condor_condorplayersoldierarmer.lua",
+   "find": "add_level = (add_level + self.add_level_previous * 9) / 10",
+   "replace": "add_level = add_level + (self.add_level_previous - add_level) * 0.9 ^ FRAME30",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_ai2_condor_condorplayersoldierarmer.lua",
+   "find": "add_level = (add_level + self.add_level_previous * 19) / 20",
+   "replace": "add_level = add_level + (self.add_level_previous - add_level) * 0.95 ^ FRAME30",
+   "count": 1
   }
  ]
 }
