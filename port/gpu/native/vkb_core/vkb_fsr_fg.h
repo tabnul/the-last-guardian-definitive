@@ -26,8 +26,9 @@ public:
 
     /// Records the image between the last frame and this one into `output` on `cmdbuf`. `frame`: the shown frame (with its interface), `hudless`: the same
     /// frame before its interface at the display size (null: none this frame). All stay in General.
+    /// `hdr`: the frames hold the HDR10 signal (PQ), else sRGB.
     bool Record(vk::CommandBuffer cmdbuf, vk::Image frame, vk::Image hudless, vk::Image output, u32 width, u32 height, const Core::Vkb::Aa::FgInputs& inputs,
-                float frame_ms);
+                bool hdr, float frame_ms);
 
 private:
     struct Image {

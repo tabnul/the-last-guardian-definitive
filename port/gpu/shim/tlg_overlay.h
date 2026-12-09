@@ -37,6 +37,9 @@ struct Device {
     vk::Queue queue{};
 };
 void Init(const Device& device, vk::Format format, u32 image_count);
+/// VKB: the swapchain's image format changed (HDR on or off): the overlay's pipeline is made again for it. Present thread, with no overlay draw in flight
+/// (the caller waited for the device).
+void SetColorFormat(vk::Format format);
 /// VKB: the GPU name and video memory figures of the performance overlay under such a presenter
 void SetStatsDevice(TlgPerfStats::Device device);
 /// VKB: the lock every submission to the graphics queue holds, for the overlay's own font atlas uploads (ImGui submits and waits on the queue

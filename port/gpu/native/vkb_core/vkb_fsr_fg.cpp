@@ -170,7 +170,7 @@ void FsrFg::Destroy() {
 }
 
 bool FsrFg::Record(vk::CommandBuffer cmdbuf, vk::Image frame, vk::Image hudless, vk::Image output, u32 width, u32 height, const Core::Vkb::Aa::FgInputs& inputs,
-                   float frame_ms) {
+                   bool hdr, float frame_ms) {
     if (inputs.depth_format != vk::Format::eD32Sfloat && inputs.depth_format != vk::Format::eD32SfloatS8Uint) {
         LOG_ERROR(Render_Vulkan, "vkb frame generation (FSR): needs 32-bit depth, the game has {}", vk::to_string(inputs.depth_format));
         return false;
@@ -234,8 +234,9 @@ bool FsrFg::Record(vk::CommandBuffer cmdbuf, vk::Image frame, vk::Image hudless,
     const float scale_x = static_cast<float>(fsr_w) / static_cast<float>(inputs.width), scale_y = static_cast<float>(fsr_h) / static_cast<float>(inputs.height);
     FullBarrier(cmdbuf);
 
-    // the backend has no HDR output (Presenter::IsHDRSupported): sRGB
-    const auto transfer = FFX_VK_PORTABLE_TRANSFER_FUNCTION_SRGB;
+    // the frame's signal: HDR10 (PQ, up to 1000 nits as their presenter) or sRGB
+    const auto transfer = hdr ? FFX_VK_PORTABLE_TRANSFER_FUNCTION_PQ : FFX_VK_PORTABLE_TRANSFER_FUNCTION_SRGB;
+    const float max_luminance = hdr ? 1000.0f : 1.0f;
     const auto read = FFX_VK_PORTABLE_RESOURCE_STATE_GENERIC_READ; // General (the FidelityFX Vulkan backend's layout for it)
     const auto color_info = Describe(color.image, ColorFormat, width, height, SourceUsage, VK_IMAGE_ASPECT_COLOR_BIT, read);
     const auto hudless_info = Describe(hudless_color.image, ColorFormat, width, height, SourceUsage, VK_IMAGE_ASPECT_COLOR_BIT, read);
@@ -258,7 +259,7 @@ bool FsrFg::Record(vk::CommandBuffer cmdbuf, vk::Image frame, vk::Image hudless,
     prepare.cameraVerticalFovRadians = cam_fov;
     prepare.viewSpaceToMeters = 1.0f;
     prepare.minLuminance = 0.0f;
-    prepare.maxLuminance = 1.0f;
+    prepare.maxLuminance = max_luminance;
     prepare.transferFunction = transfer;
     if (cam != nullptr) {
         // world position and unit axes of the game's camera (row-vector world matrix: right, up, back rows; forward = -back)
@@ -310,7 +311,7 @@ bool FsrFg::Record(vk::CommandBuffer cmdbuf, vk::Image frame, vk::Image hudless,
     dispatch.cameraVerticalFovRadians = cam_fov;
     dispatch.viewSpaceToMeters = 1.0f;
     dispatch.minLuminance = 0.0f;
-    dispatch.maxLuminance = 1.0f;
+    dispatch.maxLuminance = max_luminance;
     dispatch.transferFunction = transfer;
     dispatch.reset = reset ? VK_TRUE : VK_FALSE;
     dispatch.frameId = id;

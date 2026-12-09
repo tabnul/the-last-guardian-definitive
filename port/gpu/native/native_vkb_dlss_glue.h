@@ -58,7 +58,7 @@ void Release(vk::Device device);
 /// idles first). F2b: `hudless` the finished frame before the interface (null: none), `camera` the frame's camera (null: the bridge's stand-in).
 [[nodiscard]] bool FgAvailable();
 bool FgCreate(vk::Device device, vk::CommandBuffer cmd, u32 width, u32 height, vk::Format format, u32 render_width, u32 render_height);
-bool FgEvaluate(vk::CommandBuffer cmd, const Image& backbuffer, const Image& depth, const Image& motion, const Image& output, bool reset, const Image* hudless = nullptr,
+bool FgEvaluate(vk::CommandBuffer cmd, const Image& backbuffer, const Image& depth, const Image& motion, const Image& output, bool reset, bool hdr, const Image* hudless = nullptr,
                 const FgCamera::Frame* camera = nullptr);
 
 } // namespace Core::Vkb::DlssGlue
