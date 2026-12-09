@@ -113,6 +113,21 @@ bool RunUpscale(vk::CommandBuffer cmd, std::span<const vk::Image> reads, vk::Ima
 /// the chosen AA into our output-size image, whose view comes back in `upscaled` with `source` the image it stands for: the draw then samples it in place of
 /// `source`, so the engine's own HDR encode runs at the output size. False: the draw runs as the engine made it (counted: upscale.hdr_*)
 bool RunUpscaleHdr(vk::CommandBuffer cmd, std::span<const vk::Image> reads, vk::Image& source, vk::ImageView& upscaled);
+/// HDR output: the game draws its interface into the render-size float frame (B10G11R11) with an output-size viewport, before the HDR output pass (only its
+/// top-left part fits, then the enlarge blows it up: big, cut-off text). True: a draw of that kind (any thread; `width` its first viewport's, not
+/// clip-disabled). Such draws go alone (no lean/batch path). Switch TLG_VKB_HDR_UI=0: off (the old way)
+[[nodiscard]] bool HdrUiDraw(float width, bool clip_disabled);
+/// Recording thread, recording lock held, before such a draw's pass begins: `frame` its colour target (the float frame), `depth` its depth target (null: none).
+/// The first call of a frame upscales the frame into an output-size float image of ours and readies an output-size depth/stencil stand-in; the draw then
+/// draws into those (`color` / `depth`, GENERAL, `extent`). RunUpscaleHdr later samples the same image without upscaling again. False: draw as it is.
+struct HdrUiTargets {
+    vk::Image color_image{};
+    vk::ImageView color{};
+    vk::Image depth_image{};
+    vk::ImageView depth{};
+    vk::Extent2D extent{};
+};
+bool HdrUiTarget(vk::CommandBuffer cmd, vk::Image frame, vk::Image depth, HdrUiTargets& out);
 
 /// F2: what frame generation reads of the newest frame the AA ran on: the scene depth and the motion in render pixels (previous - current). False: nothing new.
 struct FgInputs {
@@ -142,9 +157,11 @@ void NoteFgHudless(bool used, bool other_buffer);
 void NoteFg(bool made, bool presented, bool failed);
 
 /// Issue 42: the player's picture settings (tlg.ini) that the normal renderer applies around its AA, applied here the same way. Switch
-/// TLG_VKB_PICTURE_SETTINGS: unset or 1 = all parts, 0 = the old behaviour (none), or a list of letters = only those parts (measurement):
+/// TLG_VKB_PICTURE_SETTINGS: unset = fsa (no scene texture bias: any negative bias makes hair and fur sparkle), 1 = all parts, 0 = the old behaviour (none), or a
+/// list of letters = only those parts (measurement):
 /// f = FSR 3.1 native AA when DLAA is asked for and DLSS is not installed (their DlssFallback), s = the Sharpening setting (0..100% the AA's own RCAS,
-/// every 100% above one more RCAS pass: their ExtraSharpen), b = the scene texture bias while the AA runs (their SceneMipBias), a = the anisotropic
+/// every 100% above one more RCAS pass: their ExtraSharpen), u = the upscale term of the scene texture bias (log2(render / output) while
+/// the AA upscales), b = the Lab tab's part of that bias (together their SceneMipBias), a = the anisotropic
 /// filtering setting (their forced anisotropy in texture_cache/sampler.cpp).
 [[nodiscard]] bool PicturePart(char part);
 /// FSR 4 native AA (TLG_VKB_FSR4: unset or 1 on, 0 = the old way: fsr4 runs as FSR 3.1, auto as dlaa, and the device does not ask for FSR 4's features)

@@ -2825,10 +2825,10 @@ int main(int argc, char **argv) {
     if (gpu_enabled) { void (*m)(uint64_t *,int)=NULL; volatile uint64_t *spin=NULL; runtime_sema_test_hooks(&m,&spin); tlggpu_set_sema_test(m,spin); } /* K4 test only */
     if (gpu_enabled) tlggpu_install_hooks((uintptr_t)image, size); /* VKB: the engine-to-Vulkan backend's hooks (TLG_VKB=1 only) */
     runtime_pad_set_image((uintptr_t)image, size); /* VKB: TLG_AUTO_START */
-    /* tabnul's public repo (old renderer): not under the new engine (TLG_VKB=1), which keeps its own fixes */
-    if (gpu_enabled && !vkb_renderer()) install_pc_door(segments, ns);
+    if (gpu_enabled) install_pc_door(segments, ns); /* both renderers (tabnul PR 33-36 for the new engine) */
+    /* tabnul's slow-motion step: old renderer only (the new engine has its own, native_game_time.cpp) */
     if (gpu_enabled && !vkb_renderer()) install_slowmo_step(segments, ns);
-    if (gpu_enabled) install_mouse_camera(segments, ns); /* game input, both renderers: the stick route lost its smoothing in this merge */
+    if (gpu_enabled) install_mouse_camera(segments, ns); /* game input, both renderers */
 #ifdef _WIN32
     printf("Guest TCB loads redirected to the TEB TLS slot: %" PRIu64 "\n", patch_tcb_loads(segments, ns));
 #endif
