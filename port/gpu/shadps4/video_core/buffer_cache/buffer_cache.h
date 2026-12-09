@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <array>
+
 #include "tlg_copy.h"
 
 #include <atomic>
@@ -219,6 +221,9 @@ private:
         std::atomic<bool> applied{};
         std::atomic<bool> recovered{};
         std::mutex mutex;
+        /// tlg: ranges the guest overwrote (DiscardForOverwrite) while this copy was in flight:
+        /// never written back to RAM, never brought back into gpu_modified_ranges. Under mutex.
+        boost::container::small_vector<std::pair<VAddr, u64>, 2> discarded;
         bool Done() const noexcept {
             return applied.load(std::memory_order_acquire) ||
                    recovered.load(std::memory_order_acquire);
@@ -240,6 +245,32 @@ private:
     std::mutex deferred_mutex;
     std::vector<std::shared_ptr<DeferredReadback>> deferred_readbacks;
     std::atomic<u32> deferred_count{0};
+
+    /// tlg: DiscardForOverwrite runs on the guest thread and drops the tracker's GPU
+    /// mark of pages the guest is about to overwrite. The exact GPU-written ranges inside them
+    /// (gpu_modified_ranges) belong to the recording side, so they are queued here and dropped
+    /// there before the next use (ApplyDiscardedRanges). Left in place, such a range came back
+    /// to life when a GPU write to a neighbouring range marked its page again, and the next
+    /// download copied the old GPU bytes over what the guest had written since.
+    /// A buffer readback being started while the guest discards (StartDeferredReadback, before
+    /// it is in deferred_readbacks) picks the discards up by their sequence number.
+    /// TLG_LEGACY_DISCARD_RANGES=1 keeps them (the old behaviour).
+    void ApplyDiscardedRanges();
+    static bool DiscardDropsRanges();
+    std::mutex discarded_mutex;
+    std::vector<std::pair<VAddr, u64>> discarded_ranges;
+    std::atomic<bool> has_discarded_ranges{false};
+    struct RecentDiscard {
+        u64 seq;
+        VAddr addr;
+        u64 size;
+    };
+    static constexpr u64 RecentDiscards = 1024;
+    std::array<RecentDiscard, RecentDiscards> recent_discards{}; ///< under discarded_mutex
+    std::atomic<u64> discard_seq{0};
+    /// counted always, printed with the readback stats
+    std::atomic<u64> discard_drops{0}, discard_drop_bytes{0}, discard_skipped_writeback_bytes{0},
+        discard_empty_fallbacks{0}, discard_ring_overflows{0};
 
     bool SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 size, bool is_written,
                            bool is_texel_buffer);
