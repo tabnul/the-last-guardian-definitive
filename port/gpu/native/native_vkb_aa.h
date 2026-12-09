@@ -113,6 +113,21 @@ bool RunUpscale(vk::CommandBuffer cmd, std::span<const vk::Image> reads, vk::Ima
 /// the chosen AA into our output-size image, whose view comes back in `upscaled` with `source` the image it stands for: the draw then samples it in place of
 /// `source`, so the engine's own HDR encode runs at the output size. False: the draw runs as the engine made it (counted: upscale.hdr_*)
 bool RunUpscaleHdr(vk::CommandBuffer cmd, std::span<const vk::Image> reads, vk::Image& source, vk::ImageView& upscaled);
+/// HDR output: the game draws its interface into the render-size float frame (B10G11R11) with an output-size viewport, before the HDR output pass (only its
+/// top-left part fits, then the enlarge blows it up: big, cut-off text). True: a draw of that kind (any thread; `width` its first viewport's, not
+/// clip-disabled). Such draws go alone (no lean/batch path). Switch TLG_VKB_HDR_UI=0: off (the old way)
+[[nodiscard]] bool HdrUiDraw(float width, bool clip_disabled);
+/// Recording thread, recording lock held, before such a draw's pass begins: `frame` its colour target (the float frame), `depth` its depth target (null: none).
+/// The first call of a frame upscales the frame into an output-size float image of ours and readies an output-size depth/stencil stand-in; the draw then
+/// draws into those (`color` / `depth`, GENERAL, `extent`). RunUpscaleHdr later samples the same image without upscaling again. False: draw as it is.
+struct HdrUiTargets {
+    vk::Image color_image{};
+    vk::ImageView color{};
+    vk::Image depth_image{};
+    vk::ImageView depth{};
+    vk::Extent2D extent{};
+};
+bool HdrUiTarget(vk::CommandBuffer cmd, vk::Image frame, vk::Image depth, HdrUiTargets& out);
 
 /// F2: what frame generation reads of the newest frame the AA ran on: the scene depth and the motion in render pixels (previous - current). False: nothing new.
 struct FgInputs {

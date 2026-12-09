@@ -3334,6 +3334,9 @@ bool LeanAppend(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kin
     if (v.has_ps && v.ps.info && v.ps.info->pgm_hash == Core::Vkb::Aa::UpscalePs && Core::Vkb::Aa::UpscaleSession()) [[unlikely]] {
         return false; // issue 188: the game's enlarge pass goes through DrawJob::Run, where the AA may upscale in its place
     }
+    if (v.color_formats[0] == vk::Format::eB10G11R11UfloatPack32 && Core::Vkb::Aa::HdrUiDraw(fixed.viewports[0].width, fixed.clip_disabled)) [[unlikely]] {
+        return false; // HDR interface draw: DrawJob::Run sends it to the output-size image
+    }
     // issue 188: the game's SMAA edge weights always take the job path, where ClearGameSmaa decides (with the anti-aliasing row's Off the weights are
     // cleared while our AA is off too); TLG_VKB_SMAA_ROW_OFF=0: the old rule (only with AA on)
     if (v.vs.info && v.vs.info->pgm_hash == Core::Vkb::Aa::SmaaVs && Core::Vkb::Aa::SmaaRowOffSwitch()) {
@@ -3526,7 +3529,9 @@ bool BatchOn() {
 /// The draw job of a record-mode indexed draw joins the open batch (false: it goes alone)
 bool JoinBatch(DrawJob& job) {
     if ((job.kind != 0 && (job.kind != 2 || !job.args_buffer)) || !job.dump_views.empty() || job.debug_id != 0 || job.vs_hash == Core::Vkb::Aa::SmaaVs || !job.index_buffer ||
-        (job.ps_hash == Core::Vkb::Aa::UpscalePs && (Core::Vkb::Aa::UpscaleSession() || Core::Vkb::DlssGlue::FgWanted()))) {
+        (job.ps_hash == Core::Vkb::Aa::UpscalePs && (Core::Vkb::Aa::UpscaleSession() || Core::Vkb::DlssGlue::FgWanted())) ||
+        (job.color_format0 == static_cast<u32>(vk::Format::eB10G11R11UfloatPack32) &&
+         Core::Vkb::Aa::HdrUiDraw(job.fixed_state->viewports[0].width, job.fixed_state->clip_disabled))) {
         return false; // the final quad goes alone: the AA upscale replaces it, DLSS FG copies its target after it (Aa::NoteFinalQuad)
     }
     if (t_batch && !(t_batch->pass == job.pass)) {
@@ -3640,7 +3645,33 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
             }
         }
     }
-    if (Stream::UsePass(cmd, pass, std::span<const Stream::Use>{attachment_uses.data(), attachment_uses.size()})) {
+    Stream::Pass ui_pass;
+    boost::container::small_vector<Stream::Use, 9> ui_uses;
+    const Stream::Pass* use_pass = &pass;
+    std::span<const Stream::Use> use_attachments{attachment_uses.data(), attachment_uses.size()};
+    if (color_format0 == static_cast<u32>(vk::Format::eB10G11R11UfloatPack32) && pass.color_count == 1 && !attachment_uses.empty() &&
+        static_cast<float>(pass.extent.width) < fixed.viewports[0].width && Core::Vkb::Aa::HdrUiDraw(fixed.viewports[0].width, fixed.clip_disabled)) [[unlikely]] {
+        // HDR output: the game's interface draws into the render-size float frame with an output-size viewport (only its top-left part fits; the HDR
+        // output pass then blows it up: big, cut-off text). The frame is upscaled now (once a frame) and the interface draws into that output-size image
+        // (and an output-size depth/stencil stand-in); the HDR output pass then samples it (RunUpscaleHdr), as the normal renderer's StartEngineHdrUi
+        const vk::Image frame{reinterpret_cast<VkImage>(attachment_uses[0].handle)};
+        const vk::Image depth_image = pass.depth && attachment_uses.size() >= 2 ? vk::Image{reinterpret_cast<VkImage>(attachment_uses.back().handle)} : vk::Image{};
+        Core::Vkb::Aa::HdrUiTargets t;
+        if (Core::Vkb::Aa::HdrUiTarget(cmd, frame, depth_image, t)) {
+            ui_pass = pass;
+            ui_pass.colors[0] = t.color;
+            ui_pass.depth = t.depth;
+            ui_pass.extent = t.extent;
+            ui_pass.layers = 1;
+            ui_uses.push_back(Stream::ImageUse(t.color_image, true));
+            if (t.depth) {
+                ui_uses.push_back(Stream::ImageUse(t.depth_image, true));
+            }
+            use_pass = &ui_pass;
+            use_attachments = std::span<const Stream::Use>{ui_uses.data(), ui_uses.size()};
+        }
+    }
+    if (Stream::UsePass(cmd, *use_pass, use_attachments)) {
         c_new_passes.fetch_add(1, std::memory_order_relaxed);
     }
     // note 60: what this recording already holds (a D3D11 driver's redundant-state filter): the pipeline, the dynamic state, the vertex input, the vertex and index
@@ -3710,7 +3741,7 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
     state.fixed = fixed_state, state.pass_key = pass_key, state.masks = masks, state.jittered = jittered, state.jitter = jitter;
     (same_state ? c_state_skipped : c_state_sent).fetch_add(1, std::memory_order_relaxed);
     if (send_state) {
-        SendDynamicState(cmd, fixed, pass, masks, jittered, jitter, ps_hash, color_format0);
+        SendDynamicState(cmd, fixed, *use_pass, masks, jittered, jitter, ps_hash, color_format0);
     }
     const auto same_span = [](const auto& a, const auto& b) { return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(a[0])) == 0; };
     if (!state.vertex_input || !same_span(state.bindings, input_bindings) || !same_span(state.attributes, input_attributes)) {

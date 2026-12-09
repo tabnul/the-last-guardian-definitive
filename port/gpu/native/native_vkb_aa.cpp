@@ -359,6 +359,23 @@ std::atomic<u64> c_smaa_drawn{0}, c_smaa_cleared_aa{0}, c_smaa_cleared_row_off{0
 // Issue 188: the upscale result in 8-bit sRGB, and the game's finished frame copied into an sRGB image of ours (MakeUpscaleSrgb)
 VkImage up_srgb = VK_NULL_HANDLE, up_in = VK_NULL_HANDLE;
 VmaAllocation up_srgb_alloc = nullptr, up_in_alloc = nullptr;
+// HDR interface (HdrUiTarget): the upscaled float frame the interface draws into and the HDR output pass then samples, the output-size depth/stencil
+// stand-in the interface draws use, and this frame's state (recording thread). Not freed in DestroyContext: an AA switch remakes the context in the
+// middle of an upscale into up_hdr (that freed it under the draw: device lost / crash when switching FSR 3.1 <-> DLSS with HDR on)
+VkImage up_hdr = VK_NULL_HANDLE;
+VmaAllocation up_hdr_alloc = nullptr;
+vk::ImageView up_hdr_view{};
+u32 up_hdr_w = 0, up_hdr_h = 0;
+vk::Format up_hdr_format{};
+VkImage ui_depth = VK_NULL_HANDLE;
+VmaAllocation ui_depth_alloc = nullptr;
+vk::ImageView ui_depth_view{};
+u32 ui_depth_w = 0, ui_depth_h = 0;
+vk::Format ui_depth_format{};
+bool ui_active = false;      ///< this frame's interface draws into up_hdr (the frame is upscaled already)
+vk::Image ui_frame{};        ///< the render-size float frame they were sent away from
+std::atomic<u64> c_ui_frames{0}, c_ui_draws{0};
+u64 ui_depth_frame = ~0ull; ///< the c_ui_frames value the stand-in was last cleared for
 
 // Issue 42 (part s): RCAS passes after the AA, as the normal renderer's ExtraSharpen / DlssSharpen; the result ping-pongs between `output` and this image
 VkImage sharpen_img = VK_NULL_HANDLE;
@@ -738,6 +755,91 @@ void DestroyContext() {
         vmaDestroyImage(instance->GetAllocator(), up_in, up_in_alloc);
         up_in = VK_NULL_HANDLE, up_in_alloc = nullptr;
     }
+    // up_hdr and ui_depth stay (see their declaration): EnsureUpscaleHdr / EnsureUiDepth remake them when the size or format changes
+}
+
+/// The HDR interface's float image (`ow` x `oh`, the game's float frame format): the AA's result is blitted in, the interface draws into it, the HDR output
+/// pass samples it
+bool EnsureUpscaleHdr(u32 ow, u32 oh, vk::Format format) {
+    if (up_hdr != VK_NULL_HANDLE && up_hdr_w == ow && up_hdr_h == oh && up_hdr_format == format) {
+        return true;
+    }
+    if (up_hdr != VK_NULL_HANDLE) {
+        IdleDevice(instance->GetDevice()); // frames already sent may still sample the old one
+        instance->GetDevice().destroyImageView(up_hdr_view);
+        up_hdr_view = vk::ImageView{};
+        vmaDestroyImage(instance->GetAllocator(), up_hdr, up_hdr_alloc);
+        up_hdr = VK_NULL_HANDLE, up_hdr_alloc = nullptr, up_hdr_w = 0, up_hdr_h = 0;
+    }
+    const VkImageCreateInfo ci{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                               .imageType = VK_IMAGE_TYPE_2D,
+                               .format = static_cast<VkFormat>(format),
+                               .extent = {ow, oh, 1},
+                               .mipLevels = 1,
+                               .arrayLayers = 1,
+                               .samples = VK_SAMPLE_COUNT_1_BIT,
+                               .tiling = VK_IMAGE_TILING_OPTIMAL,
+                               .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+                               .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                               .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+    const VmaAllocationCreateInfo alloc{.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    if (vmaCreateImage(instance->GetAllocator(), &ci, &alloc, &up_hdr, &up_hdr_alloc, nullptr) != VK_SUCCESS) {
+        up_hdr = VK_NULL_HANDLE, up_hdr_alloc = nullptr;
+        return false;
+    }
+    const auto [r, view] = instance->GetDevice().createImageView({.image = vk::Image{up_hdr}, .viewType = vk::ImageViewType::e2D, .format = format,
+                                                                   .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}});
+    if (r != vk::Result::eSuccess) {
+        vmaDestroyImage(instance->GetAllocator(), up_hdr, up_hdr_alloc);
+        up_hdr = VK_NULL_HANDLE, up_hdr_alloc = nullptr;
+        return false;
+    }
+    up_hdr_view = view, up_hdr_w = ow, up_hdr_h = oh, up_hdr_format = format;
+    return true;
+}
+
+bool HasStencil(vk::Format f) {
+    return f == vk::Format::eD32SfloatS8Uint || f == vk::Format::eD24UnormS8Uint || f == vk::Format::eD16UnormS8Uint || f == vk::Format::eS8Uint;
+}
+
+/// The HDR interface's depth/stencil stand-in (`ow` x `oh`, the game's depth format): the interface draws keep their depth/stencil attachment at the output size
+bool EnsureUiDepth(u32 ow, u32 oh, vk::Format format) {
+    if (ui_depth != VK_NULL_HANDLE && ui_depth_w == ow && ui_depth_h == oh && ui_depth_format == format) {
+        return true;
+    }
+    if (ui_depth != VK_NULL_HANDLE) {
+        IdleDevice(instance->GetDevice());
+        instance->GetDevice().destroyImageView(ui_depth_view);
+        ui_depth_view = vk::ImageView{};
+        vmaDestroyImage(instance->GetAllocator(), ui_depth, ui_depth_alloc);
+        ui_depth = VK_NULL_HANDLE, ui_depth_alloc = nullptr, ui_depth_w = 0, ui_depth_h = 0;
+    }
+    const VkImageCreateInfo ci{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                               .imageType = VK_IMAGE_TYPE_2D,
+                               .format = static_cast<VkFormat>(format),
+                               .extent = {ow, oh, 1},
+                               .mipLevels = 1,
+                               .arrayLayers = 1,
+                               .samples = VK_SAMPLE_COUNT_1_BIT,
+                               .tiling = VK_IMAGE_TILING_OPTIMAL,
+                               .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                               .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                               .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+    const VmaAllocationCreateInfo alloc{.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    if (vmaCreateImage(instance->GetAllocator(), &ci, &alloc, &ui_depth, &ui_depth_alloc, nullptr) != VK_SUCCESS) {
+        ui_depth = VK_NULL_HANDLE, ui_depth_alloc = nullptr;
+        return false;
+    }
+    const vk::ImageAspectFlags aspect = HasStencil(format) ? vk::ImageAspectFlagBits::eDepth | vk::ImageAspectFlagBits::eStencil : vk::ImageAspectFlagBits::eDepth;
+    const auto [r, view] = instance->GetDevice().createImageView({.image = vk::Image{ui_depth}, .viewType = vk::ImageViewType::e2D, .format = format,
+                                                                   .subresourceRange = {aspect, 0, 1, 0, 1}});
+    if (r != vk::Result::eSuccess) {
+        vmaDestroyImage(instance->GetAllocator(), ui_depth, ui_depth_alloc);
+        ui_depth = VK_NULL_HANDLE, ui_depth_alloc = nullptr;
+        return false;
+    }
+    ui_depth_view = view, ui_depth_w = ow, ui_depth_h = oh, ui_depth_format = format, ui_depth_frame = ~0ull;
+    return true;
 }
 
 /// Issue 188: the upscale's images in the game's 8-bit encoding. Input (`w` x `h`): the game's finished frame copied bit for bit into an sRGB image, so the AA
@@ -1443,12 +1545,9 @@ bool RunUpscale(vk::CommandBuffer cmd, std::span<const vk::Image> reads, vk::Ima
     return true;
 }
 
-bool RunUpscaleHdr(vk::CommandBuffer cmd, std::span<const vk::Image> reads, vk::Image& source, vk::ImageView& upscaled) {
-    Pending p;
-    {
-        std::scoped_lock lock{mutex};
-        p = std::exchange(up_pending, Pending{});
-    }
+/// The HDR upscale of this frame (`p`): the float scene result among `reads` upscaled by the chosen AA. `into_ui`: the result is blitted into up_hdr (the
+/// interface draws into it next), else it stays in our output image (kept_view). `source` the render-size image it stands for, `upscaled` the result's view
+bool UpscaleHdrFrame(vk::CommandBuffer cmd, Pending p, std::span<const vk::Image> reads, bool into_ui, vk::Image& source, vk::ImageView& upscaled) {
     if (!On() || instance == nullptr || failed || !UpscaleNow()) {
         c_up_not_now.fetch_add(1, std::memory_order_relaxed);
         return false;
@@ -1499,17 +1598,112 @@ bool RunUpscaleHdr(vk::CommandBuffer cmd, std::span<const vk::Image> reads, vk::
         LOG_INFO(Render_Vulkan, "vkb aa: HDR output: {} upscales the HDR scene result ({} {}x{}) to {}x{} for the engine's HDR output pass", KindName(Chosen()),
                  vk::to_string(c.format), c.width, c.height, z.ow, z.oh);
     }
+    if (into_ui && !EnsureUpscaleHdr(z.ow, z.oh, c.format)) {
+        return miss("the interface's float image could not be made");
+    }
     Core::Vkb::Stream::BreakPass(cmd);
     Barrier(cmd);
-    kept_view = vk::ImageView{};
-    // HDR colour in (as at the combine: FSR's HDR flags, DLSS / XeSS HDR), the result kept in our output image (no `dest`)
-    if (!Record(cmd, c, p.motion, p.depth, z.ow, z.oh, false, vk::Image{}, p.jitter, p.cut, std::move(p.camera)) || !kept_view) {
-        return false;
+    if (into_ui) {
+        const vk::ImageMemoryBarrier2 to_general{.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands, .srcAccessMask = vk::AccessFlagBits2::eNone,
+                                                 .dstStageMask = vk::PipelineStageFlagBits2::eTransfer, .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                                                 .oldLayout = vk::ImageLayout::eUndefined, .newLayout = vk::ImageLayout::eGeneral, .image = vk::Image{up_hdr},
+                                                 .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
+        cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_general});
+        // the result blitted into up_hdr (Record ends with a barrier)
+        if (!Record(cmd, c, p.motion, p.depth, z.ow, z.oh, false, vk::Image{up_hdr}, p.jitter, p.cut, std::move(p.camera))) {
+            return false;
+        }
+        upscaled = up_hdr_view;
+    } else {
+        kept_view = vk::ImageView{};
+        // HDR colour in (as at the combine: FSR's HDR flags, DLSS / XeSS HDR), the result kept in our output image (no `dest`)
+        if (!Record(cmd, c, p.motion, p.depth, z.ow, z.oh, false, vk::Image{}, p.jitter, p.cut, std::move(p.camera)) || !kept_view) {
+            return false;
+        }
+        upscaled = kept_view;
     }
     up_misses.store(0, std::memory_order_relaxed);
     c_up_hdr_runs.fetch_add(1, std::memory_order_relaxed);
     source = c.image;
-    upscaled = kept_view;
+    return true;
+}
+
+bool RunUpscaleHdr(vk::CommandBuffer cmd, std::span<const vk::Image> reads, vk::Image& source, vk::ImageView& upscaled) {
+    if (ui_active) {
+        // the interface drew into up_hdr (HdrUiTarget upscaled the frame before it): the HDR output pass samples that one, no second upscale
+        ui_active = false;
+        if (up_hdr == VK_NULL_HANDLE || std::find(reads.begin(), reads.end(), ui_frame) == reads.end()) {
+            return false;
+        }
+        Core::Vkb::Stream::BreakPass(cmd);
+        Barrier(cmd);
+        source = ui_frame;
+        upscaled = up_hdr_view;
+        return true;
+    }
+    Pending p;
+    {
+        std::scoped_lock lock{mutex};
+        p = std::exchange(up_pending, Pending{});
+    }
+    return UpscaleHdrFrame(cmd, std::move(p), reads, false, source, upscaled);
+}
+
+bool HdrUiDraw(float width, bool clip_disabled) {
+    static const bool off = [] {
+        const char* e = std::getenv("TLG_VKB_HDR_UI");
+        return e != nullptr && e[0] == '0';
+    }();
+    return !off && !clip_disabled && UpscaleNow() && width > static_cast<float>(Sizes().rw) + 0.5f;
+}
+
+bool HdrUiTarget(vk::CommandBuffer cmd, vk::Image frame, vk::Image depth_image, HdrUiTargets& out) {
+    bool fresh = false;
+    {
+        std::scoped_lock lock{mutex};
+        fresh = up_pending.valid; // a frame not upscaled yet (a new combine since the last interface draw)
+    }
+    if (!ui_active || fresh || frame != ui_frame) {
+        ui_active = false;
+        Pending p;
+        {
+            std::scoped_lock lock{mutex};
+            p = std::exchange(up_pending, Pending{});
+        }
+        vk::Image source{};
+        vk::ImageView view{};
+        if (!UpscaleHdrFrame(cmd, std::move(p), std::span<const vk::Image>{&frame, 1}, true, source, view)) {
+            return false;
+        }
+        ui_active = true, ui_frame = frame;
+        c_ui_frames.fetch_add(1, std::memory_order_relaxed);
+    }
+    out = {};
+    if (depth_image) {
+        Input d;
+        if (!Facts(depth_image, d) || !d.depth || !EnsureUiDepth(up_hdr_w, up_hdr_h, d.format)) {
+            return false; // the frame is upscaled already: the HDR output pass samples it without this draw (better than a second upscale)
+        }
+        if (ui_depth_frame != c_ui_frames.load(std::memory_order_relaxed)) {
+            // cleared once per frame (depth 1, stencil 0, as a fresh target): the interface does not test against the scene
+            ui_depth_frame = c_ui_frames.load(std::memory_order_relaxed);
+            const vk::ImageAspectFlags aspect = HasStencil(d.format) ? vk::ImageAspectFlagBits::eDepth | vk::ImageAspectFlagBits::eStencil
+                                                                     : vk::ImageAspectFlagBits::eDepth;
+            Core::Vkb::Stream::BreakPass(cmd);
+            const vk::ImageMemoryBarrier2 to_general{.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands, .srcAccessMask = vk::AccessFlagBits2::eNone,
+                                                     .dstStageMask = vk::PipelineStageFlagBits2::eTransfer, .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                                                     .oldLayout = vk::ImageLayout::eUndefined, .newLayout = vk::ImageLayout::eGeneral,
+                                                     .image = vk::Image{ui_depth}, .subresourceRange = {aspect, 0, 1, 0, 1}};
+            cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_general});
+            const vk::ClearDepthStencilValue clear{1.0f, 0};
+            const vk::ImageSubresourceRange range{aspect, 0, 1, 0, 1};
+            cmd.clearDepthStencilImage(vk::Image{ui_depth}, vk::ImageLayout::eGeneral, clear, range);
+            Barrier(cmd);
+        }
+        out.depth_image = vk::Image{ui_depth}, out.depth = ui_depth_view;
+    }
+    out.color_image = vk::Image{up_hdr}, out.color = up_hdr_view, out.extent = vk::Extent2D{up_hdr_w, up_hdr_h};
+    c_ui_draws.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
 
@@ -2185,6 +2379,7 @@ nlohmann::json Report() {
             {"upscale", {{"switch", UpscaleSwitch()}, {"session", Sizes().session}, {"render", fmt::format("{}x{}", Sizes().rw, Sizes().rh)},
                          {"output", fmt::format("{}x{}", Sizes().ow, Sizes().oh)}, {"now", UpscaleNow()}, {"context_output", fmt::format("{}x{}", ctx_ow, ctx_oh)},
                          {"runs", c_up_runs.load()}, {"draws_replaced", c_up_replaced.load()}, {"unusable", c_up_unusable.load()}, {"hdr_runs", c_up_hdr_runs.load()}, {"hdr_unusable", c_up_hdr_unusable.load()},
+                         {"hdr_ui_frames", c_ui_frames.load()}, {"hdr_ui_draws", c_ui_draws.load()},
                          {"enlarge_without_scene_frame", c_up_no_frame.load()}, {"enlarge_aa_not_upscaling", c_up_not_now.load()}}},
             {"motion_passes", c_motion_passes.load()},
             {"runs", c_runs.load()},
