@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "native/native_vkb_aa.h"
+#include "native/native_guest.h"
 #include "native/native_vkb_dlss_glue.h"
 #include "native/native_vkb_postfx.h"
 #include "native/native_vkb_shader_dump.h"
@@ -152,6 +153,7 @@ struct Variant {
     bool ok{};
     bool record{};     ///< R2: compiled in record mode (resources through the global set and the draw's row)
     u32 row_dwords{};  ///< R2: the entries of a draw's row
+    bool hdr_out{};    ///< the engine's HDR output pass (its pixel shader is render device + 0xff8): the upscale point with HDR on (Aa::RunUpscaleHdr)
 };
 
 std::mutex mutex;
@@ -859,8 +861,15 @@ bool RecordEligible(const Stage& st) {
     return true;
 }
 
+/// The engine's HDR output pixel shader: the object RenderScene's HDR tail binds (render device 0x0689eed8 -> + 0xff8; engine.db 01c593d0 L11504-11698).
+/// Its shader objects are made once at start, so the object identifies the pass (its code hash is not needed)
+u64 HdrOutputPs() {
+    const u64 rd = Core::NativeGuest::R<u64>(Core::NativeGuest::Global(0x0689eed8));
+    return rd != 0 ? Core::NativeGuest::R<u64>(rd + 0xff8) : 0;
+}
 void Compile(u64 ctx, u64 vs, u64 ps, u64 fetch_object, const VkbVulkan::FixedState& fixed, Variant& v, bool indirect, bool record = false) {
     v.record = record;
+    v.hdr_out = ps != 0 && ps == HdrOutputPs();
     const u64 t0 = NowNs();
     const u64 vs_gnm = Rd<u64>(vs, 0x120);
     const u64 ps_gnm = ps != 0 ? Rd<u64>(ps, 0x120) : 0;
@@ -1225,6 +1234,8 @@ struct DrawJob final : Stream::Job {
     u64 ps_hash{};
     u32 color_format0{};
     bool record{};    ///< R3: a record-mode draw: its resources are in its row (push row base), the global set is bound
+    bool hdr_out{};   ///< the engine's HDR output pass with an upscale session: `image_map` holds its images (Aa::RunUpscaleHdr)
+    std::vector<std::pair<u32, VkImage>> image_map; ///< index into b.images -> the image it views (the HDR output pass only; empty otherwise)
     void Run(vk::CommandBuffer cmd) override;
     static void* operator new(size_t) {
         return Stream::JobBlocks<sizeof(DrawJob)>::Get();
@@ -1346,6 +1357,8 @@ vk::Sampler ConstantSamplerFor(const Stage& st, u32 i, bool is_depth, Core::Vkb:
     return handle;
 }
 
+/// Set by Record around the HDR output pass's BindStage calls: each image bound goes into the job's map (index into Bound::images, its image)
+thread_local std::vector<std::pair<u32, VkImage>>* t_image_map = nullptr;
 bool BindStage(u64 ctx, Stage& st, vk::CommandBuffer cmd, VkbShader::PushData& push, u32& buffer_index, Bound& b, Ranges& ranges,
                boost::container::small_vector<Stream::Use, 64>& uses, LateList* late_list, LateImages* late_images = nullptr, Core::Vkb::Aa::SamplerLook look = {}) {
     if (StageCensusOn()) {
@@ -1581,6 +1594,9 @@ bool BindStage(u64 ctx, Stage& st, vk::CommandBuffer cmd, VkbShader::PushData& p
             StageMix(1, object), StageMix(1, reinterpret_cast<u64>(static_cast<VkImageView>(view)));
         }
         b.images.push_back({{}, view, vk::ImageLayout::eGeneral});
+        if (t_image_map != nullptr) [[unlikely]] {
+            t_image_map->push_back({static_cast<u32>(b.images.size() - 1), static_cast<VkImage>(image)});
+        }
         uses.push_back(Stream::ImageUse(image, info.images[i].is_written));
         if (dumping) {
             dump_text += fmt::format("\n  image {} slot {} as {}{}: {}", i, src.slot, vk::to_string(st.image_types[i]), info.images[i].is_written ? " written" : "",
@@ -2259,6 +2275,12 @@ void Record(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u
         job->record = true;
         c_rec_draws.fetch_add(1, std::memory_order_relaxed);
     } else {
+    // the HDR output pass with an upscale session: its images are mapped for RunUpscaleHdr (never with late images: those are found later)
+    job->hdr_out = v.hdr_out && late_imgs == nullptr && Core::Vkb::Aa::UpscaleSession();
+    struct MapScope {
+        explicit MapScope(std::vector<std::pair<u32, VkImage>>* m) { t_image_map = m; }
+        ~MapScope() { t_image_map = nullptr; }
+    } map_scope{job->hdr_out ? &job->image_map : nullptr};
     if (v.has_ps && !BindStage(ctx, v.ps, cmd, push, buffer_index, b, ranges, uses, late, late_imgs, look)) {
         return;
     }
@@ -3597,6 +3619,25 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
                                       vk::Image{reinterpret_cast<VkImage>(attachment_uses[0].handle)})) {
             Core::Vkb::Aa::NoteFinalQuad(cmd, vk::Image{reinterpret_cast<VkImage>(attachment_uses[0].handle)}); // F2b G3: the frame before its interface
             return;
+        }
+    }
+    if (hdr_out && !image_map.empty()) [[unlikely]] {
+        // HDR output: the engine's HDR pass enlarges its render-size HDR result into the display buffer. The chosen AA upscales that result into our
+        // output-size image and the pass samples it instead (same slot, same sampler): the engine's own HDR encode then runs on the full-size picture
+        boost::container::small_vector<vk::Image, 4> reads;
+        for (const auto& [index, image] : image_map) {
+            if (std::find(reads.begin(), reads.end(), vk::Image{image}) == reads.end()) {
+                reads.push_back(vk::Image{image});
+            }
+        }
+        vk::Image source{};
+        vk::ImageView upscaled{};
+        if (Core::Vkb::Aa::RunUpscaleHdr(cmd, std::span<const vk::Image>{reads.data(), reads.size()}, source, upscaled)) {
+            for (const auto& [index, image] : image_map) {
+                if (vk::Image{image} == source && index < b.images.size()) {
+                    b.images[index].imageView = upscaled;
+                }
+            }
         }
     }
     if (Stream::UsePass(cmd, pass, std::span<const Stream::Use>{attachment_uses.data(), attachment_uses.size()})) {

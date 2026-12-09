@@ -107,6 +107,12 @@ constexpr u64 UpscalePs = 0xf5fe28e2;
 /// the game's finished frame is the 8-bit RGBA one at the render size, picked here), `target` its colour target.
 /// True: the chosen AA upscaled this frame into `target` and the draw is not made (counted: upscale.draws_replaced); false: the game's own pass draws
 bool RunUpscale(vk::CommandBuffer cmd, std::span<const vk::Image> reads, vk::Image target);
+/// HDR output (render device + 0x18a51): the engine does not draw the enlarge pass above; RenderScene's HDR tail draws one pass (VS render device + 0x838, PS + 0xff8,
+/// engine.db 01c593d0 L11504-11698) that reads the HDR scene result at the render size and writes the display buffer (A2R10G10B10, PQ) at the output size, after
+/// the interface. That pass is the upscale point here: `reads` are the colour images it samples; the HDR result (the float one at the motion size) is upscaled by
+/// the chosen AA into our output-size image, whose view comes back in `upscaled` with `source` the image it stands for: the draw then samples it in place of
+/// `source`, so the engine's own HDR encode runs at the output size. False: the draw runs as the engine made it (counted: upscale.hdr_*)
+bool RunUpscaleHdr(vk::CommandBuffer cmd, std::span<const vk::Image> reads, vk::Image& source, vk::ImageView& upscaled);
 
 /// F2: what frame generation reads of the newest frame the AA ran on: the scene depth and the motion in render pixels (previous - current). False: nothing new.
 struct FgInputs {
