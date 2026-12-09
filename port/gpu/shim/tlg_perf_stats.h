@@ -24,6 +24,25 @@ void SetMemoryReportInstance(const Vulkan::Instance* instance);
 /// Vulkan heap, and the sparse buffer arenas. Any thread; never throws.
 void MemoryStopReport();
 
+/// tlg (issue #149): system RAM as the player's own monitor shows it. Values in MiB, -1 when the
+/// system does not tell. Process: resident set (Linux VmRSS) or working set (Windows), its peak,
+/// and on Windows the private commit. System: RAM available to programs, swap or page file free.
+struct RamNow {
+    long long process = -1, process_peak = -1, process_private = -1;
+    // Linux: the process's own memory (RssAnon + RssFile) and what the game memory file holds (pages
+    // swapped out included), each page counted once; other shared memory is in neither; process (VmRSS) counts game memory pages once per mapping, up to twice.
+    long long own = -1, game_memory = -1, game_reserved = -1;
+    long long system_available = -1, system_total = -1, swap_free = -1, swap_total = -1;
+};
+RamNow ReadRam();
+/// One line of text (no newline) for RamNow: "process 9214 MiB (peak 9300), ...".
+std::string FormatRam(const RamNow& ram);
+/// tlg (issue #149): watch RAM twice a second and print a "RAM jump" / "RAM low" line at once when
+/// the process grew by 512 MiB or the system is low. Starts once; later calls do nothing. With
+/// line_every_5s the same thread also prints the "RAM stats" line every 5 s (the new engine, whose
+/// frame path has no stats window of its own; the normal renderer prints it from videoout).
+void StartRamWatch(bool line_every_5s);
+
 /// Overlay items (TlgSettings::Values::overlay_items).
 enum Item : unsigned {
     Fps = 1u << 0,

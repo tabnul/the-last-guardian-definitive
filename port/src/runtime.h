@@ -65,6 +65,8 @@ int runtime_memory_pool_is_gpu(uint64_t *exec_dropped);
 /* GPU parts mode: mappings that ask for GPU access to memory that is not GPU memory (first mapped for the CPU only, or flexible
  * memory): the GPU cannot read it in place. *gpu_bytes: the GPU parts' bytes. */
 uint64_t runtime_memory_gpu_refused(uint64_t *gpu_bytes);
+/* Linux: RAM held by the game memory file (pages counted once) and its size (*file_bytes), in bytes; -1 when not known. */
+int64_t runtime_memory_pool_ram(uint64_t *file_bytes);
 const char *runtime_import_name(const char *name);
 uintptr_t runtime_rwlock_resolve(const char *name);
 void runtime_rwlock_report(void);

@@ -169,6 +169,9 @@ Presenter::Presenter(Frontend::WindowSDL& window_)
         .memory_used = [this] { return uint64_t(instance.GetDeviceMemoryUsage()); },
         .memory_budget = [this] { return uint64_t(instance.GetDeviceMemoryBudgetNow()); },
     });
+    // tlg (issue #149): the "RAM stats" line every 5 s and the RAM jump / low watcher, as with the normal
+    // renderer (which starts them from its buffer cache and videoout, both never created here)
+    TlgPerfStats::StartRamWatch(true);
     // The backend's objects, pipelines and streams reach this device from here on (they wait for it: Core::Vkb::Device::Ready)
     Core::Vkb::Device::Init(instance, frame_scheduler);
     LOG_INFO(Render_Vulkan, "Engine-to-Vulkan backend: presenter ready ({} swapchain images)", num_images);
