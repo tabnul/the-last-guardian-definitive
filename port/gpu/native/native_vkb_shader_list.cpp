@@ -236,6 +236,15 @@ std::optional<Stage> Convert(const Vulkan::ShaderList::Entry& e, std::string& wh
     return s;
 }
 
+bool RecordStages() {
+    static const bool on = [] {
+        const char* list = std::getenv("TLG_VKB_SHADER_LIST_RECORD");
+        const char* record = std::getenv("TLG_VKB_RECORD"); // the engine's own switch (native_vkb_graphics.cpp RecordOn)
+        return (list == nullptr || list[0] != '0') && (record == nullptr || record[0] != '0');
+    }();
+    return on;
+}
+
 std::filesystem::path HostGameDir() {
     char host[4096];
     if (runtime_file_translate("/app0/eboot.bin", host, sizeof(host)) != 0) {

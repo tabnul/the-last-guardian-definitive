@@ -16,7 +16,16 @@
 // without blaming an entry (the next start goes on with it: no marker). Everything is
 // counted and logged: entries built, already there, and skipped by reason (programs the game files lack, entries the build could not make).
 //
-// Off (TLG_VKB_SHADER_PREBUILD=0, the default, or TLG_VKB not 1) nothing here runs. TLG_VKB_SHADER_LIST=0: no list (the store alone).
+// Before the list, the same background build imports the player's recorded shader recipes whose stage the folder does not hold
+// (native_vkb_shader_recipe.h: tlg-probe --vkb-build-store FOLDER --recipes RECIPES PART PARTS, one process per 64 recipes, at most the
+// list's count), each part supervised as the list's (a recipe a process stops on is left out: recipes-build-left-out.txt). Stage loads wait
+// for it as for the list. That is the normal renderer's recipe import (ImportMissing): it also repairs the store (a stage file that is gone is
+// built again). The list's marker keeps how many stage files the folder held when the list build ended (store_files); a start that finds
+// fewer builds the list again, so list stages that are gone come back too. TLG_VKB_SHADER_RECIPES=0: no recipes recorded, none imported and
+// no list repair (the old behaviour).
+//
+// Off (TLG_VKB_SHADER_PREBUILD=0 or the player's "Build shaders ahead" off, or TLG_VKB not 1) nothing here runs. TLG_VKB_SHADER_LIST=0: no
+// list (the store and the recipe import alone).
 
 #include <filesystem>
 #include <nlohmann/json_fwd.hpp>

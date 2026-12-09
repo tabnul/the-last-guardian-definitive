@@ -83,6 +83,13 @@ struct Stage {
 /// one the new engine can build (a geometry stage, a damaged entry).
 [[nodiscard]] std::optional<Stage> Convert(const Vulkan::ShaderList::Entry& entry, std::string& why);
 
+/// TLG_VKB_SHADER_LIST_RECORD (default on; =0: off, the old build): the list build also makes the record-mode stages the game translates
+/// (R2/R3, native_vkb_graphics.cpp: with TLG_VKB_RECORD on, the indexed draws go through a record-mode twin of their pipeline, whose stages are
+/// translated with salt 1, the record profile, and one binding counter from zero: the pixel stage first, the vertex stage from the pixel stage's
+/// end, or from zero without one). Per stage pair of the list's graphics keys (PipelineWarm::ListPairs). Off with TLG_VKB_RECORD=0 too (no
+/// record-mode pipelines then). The list's keys do not say which draws are indexed, so every pair gets its twin (some the game never draws).
+[[nodiscard]] bool RecordStages();
+
 /// The files of the list build in the store folder (they go with it: the launcher's "clear shader cache" removes them, and a new build of
 /// the engine, card or setting has a new folder without them). Progress: the entry a build process works on. Result: its counts. Left out: a
 /// first line "list <id>", then one line per entry a build process stopped on (its number, how it stopped). Built: the marker of a finished
