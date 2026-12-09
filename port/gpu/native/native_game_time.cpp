@@ -245,6 +245,176 @@ u64 PS4_SYSV_ABI ScaleRegister(GuestHooks::MidContext* context) {
     }
     return 0;
 }
+
+// Engine frame counts (documents/native plan/frame-rate-gaps.md track C, notes 6-7). Places in the game's compiled code that count updates where they mean 30 FPS frames;
+// each is right at 30 FPS. At a fixed 30 FPS target (TLG_ENGINE_FPS=30) the game's own code runs unchanged. TLG_FRAME_COUNTS=0: all off.
+bool FrameCountsOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_FRAME_COUNTS"); return e == nullptr || e[0] != '0'; }();
+    return on && TargetFrameTime() < 1.0f / 31.0f;
+}
+/// The engine clock's raw frame time (see Factor), 0 when unreadable.
+float RawFrameTime() {
+    const u64 image = GuestHooks::EbootBase();
+    const u64 clock = image != 0 ? *reinterpret_cast<const u64*>(image + ClockSlotImageOffset) : 0;
+    if (clock == 0) {
+        return 0.0f;
+    }
+    float dt;
+    std::memcpy(&dt, reinterpret_cast<const void*>(clock + RawFrameTimeOffset), sizeof(dt));
+    return dt > 0.0001f && dt <= 0.1f ? dt : 0.0f;
+}
+std::atomic<u64> c_pin_calls{0}, c_pin_restored{0}, c_wing{0}, c_break_held{0}, c_break_ticks{0}, c_work_default{0}, c_work_fallback{0}, c_work_fallback_all{0};
+
+// C-a. Trico's foot pin markers (pin_FL_pin ...; CondorA_SetupTaskStages): the frames of the animation's flag track crossed since the last update are read as
+// n = int((t - t_prev) * 30), skipped when t - t_prev < 1/30, so above 30 FPS n is always 0 and the foot pins are never set. The frames crossed are
+// floor(t * 30) - floor(t_prev * 30) (they add up to the same count over updates). Hooked at the compare (0x23330a3): xmm0 = t - t_prev, xmm1 = t_prev,
+// [rbp - 0xe0] = t; xmm0 is set so the game's own code takes exactly that many frames (or skips).
+u64 PS4_SYSV_ABI FootPinFrames(GuestHooks::MidContext* context) {
+    if (!FrameCountsOn()) {
+        return 0;
+    }
+    float t, prev;
+    std::memcpy(&t, reinterpret_cast<const void*>(context->rbp - 0xe0), sizeof(t));
+    std::memcpy(&prev, context->ymm[1], sizeof(prev));
+    const double frames = std::floor(static_cast<double>(t) * 30.0) - std::floor(static_cast<double>(prev) * 30.0);
+    float diff = 0.0f;
+    if (frames > 0.0 && frames < 1000.0) {
+        diff = (static_cast<float>(frames) + 0.5f) / 30.0f;
+        if (static_cast<double>(static_cast<s32>((t - prev) * 30.0f)) < frames) {
+            c_pin_restored.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    std::memcpy(context->ymm[0], &diff, sizeof(diff));
+    const u64 n = c_pin_calls.fetch_add(1, std::memory_order_relaxed);
+    if (n == 0) {
+        std::printf("Frame counts: Trico's foot pin markers read at the 30 FPS pace\n");
+    }
+    if (n % 600 == 0) {
+        Report();
+    }
+    return 0;
+}
+
+// C-b. Trico's wing simulation (Trico_WingPose_Update) steps by clamp(dt, 1/60, 1/15): above 60 FPS every update simulates 1/60 s, so the wings move up to
+// 4x too fast. Hooked where the lower bound is stored (0x246138c, xmm0 = dt, xmm1 = 1/60): a shorter frame lowers the bound to dt, which sends it down the
+// game's own variable-step path (step dt, rate 1 / dt from the work record) that it already takes between 1/60 and 1/15 s.
+u64 PS4_SYSV_ABI WingStep(GuestHooks::MidContext* context) {
+    if (!FrameCountsOn()) {
+        return 0;
+    }
+    float dt;
+    std::memcpy(&dt, context->ymm[0], sizeof(dt));
+    if (dt > 1e-5f && dt < 1.0f / 60.0f) {
+        std::memcpy(context->ymm[1], &dt, sizeof(dt));
+        if (c_wing.fetch_add(1, std::memory_order_relaxed) == 0) {
+            std::printf("Frame counts: Trico's wing simulation steps by the frame time (%.2f ms)\n", dt * 1000.0f);
+        }
+    }
+    return 0;
+}
+
+// C-c. A breakable's change of state waits BreakEventLink.delay_frame updates (BreakableExt + 0x198, counted down once per update by the game task at
+// 0x197c585). The count is kept at the 30 FPS pace: each object gathers the raw frame time and the count goes down once per 1/30 s (a long frame takes
+// the extra steps, the game's own decrement takes the last). Hooked at the load of the count (r14 = the BreakableExt).
+struct DelaySlot {
+    u64 object;
+    float time;
+};
+DelaySlot delay_slots[64]{};
+std::atomic_flag delay_lock = ATOMIC_FLAG_INIT;
+u64 PS4_SYSV_ABI BreakDelay(GuestHooks::MidContext* context) {
+    if (!FrameCountsOn()) {
+        return 0;
+    }
+    const u64 object = context->r14;
+    s32 count;
+    std::memcpy(&count, reinterpret_cast<const void*>(object + 0x198), sizeof(count));
+    while (delay_lock.test_and_set(std::memory_order_acquire)) {
+    }
+    DelaySlot* slot = nullptr;
+    DelaySlot* free_slot = nullptr;
+    for (auto& s : delay_slots) {
+        if (s.object == object) {
+            slot = &s;
+            break;
+        }
+        if (s.object == 0 && free_slot == nullptr) {
+            free_slot = &s;
+        }
+    }
+    const float dt = RawFrameTime();
+    if (count <= 0 || dt == 0.0f) {
+        if (slot != nullptr && count <= 0) {
+            slot->object = 0;
+        }
+        delay_lock.clear(std::memory_order_release);
+        return 0;
+    }
+    if (slot == nullptr) {
+        slot = free_slot != nullptr ? free_slot : &delay_slots[object % 64]; // full: one object loses its part of a 1/30 s
+        slot->object = object;
+        slot->time = 0.0f;
+    }
+    slot->time += dt;
+    s32 ticks = 0;
+    while (slot->time >= ConsoleStep - 1e-6f && ticks < 8) {
+        slot->time -= ConsoleStep;
+        ++ticks;
+    }
+    delay_lock.clear(std::memory_order_release);
+    if (ticks == 0) {
+        ++count; // the game's decrement leaves it as it was
+        c_break_held.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        count -= std::min(ticks - 1, count - 1);
+        if (c_break_ticks.fetch_add(static_cast<u64>(ticks), std::memory_order_relaxed) == 0) {
+            std::printf("Frame counts: a breakable's delay counts at the 30 FPS pace (%d left)\n", count);
+        }
+    }
+    std::memcpy(reinterpret_cast<void*>(object + 0x198), &count, sizeof(count));
+    return 0;
+}
+
+// C-f. The rig update gives every work record in the animation's list (+ 0x170) this update's step and its inverse (+ 0x14, + 0x18), but not the default
+// record at + 0x148 (dt 1/30, rate 30 from its constructor), which readers take when no list record matches (FUN_01fc1a60 blends, FUN_01fc55c0, the rig
+// update itself): above 30 FPS those blends run 2-4x too fast. The default gets the same step at the end of the refresh (0x212879b; r10 = the instance,
+// its + 0x68 the animation, [+ 0x58] + 0xc the step). Not tied to the 30 FPS target: the list records get the real step at any rate.
+u64 PS4_SYSV_ABI WorkDefault(GuestHooks::MidContext* context) {
+    static const bool on = [] { const char* e = std::getenv("TLG_FRAME_COUNTS"); return e == nullptr || e[0] != '0'; }();
+    const u64 instance = context->r10;
+    if (!on || instance == 0) {
+        return 0;
+    }
+    u32 ready;
+    std::memcpy(&ready, reinterpret_cast<const void*>(instance + 0x1d8), sizeof(ready));
+    const u64 animation = *reinterpret_cast<const u64*>(instance + 0x68);
+    const u64 clock = *reinterpret_cast<const u64*>(instance + 0x58);
+    if (ready == 0 || animation == 0 || clock == 0) {
+        return 0;
+    }
+    float step;
+    std::memcpy(&step, reinterpret_cast<const void*>(clock + 0xc), sizeof(step));
+    const float rate = step != 0.0f ? 1.0f / step : 0.0f;
+    std::memcpy(reinterpret_cast<void*>(animation + 0x148 + 0x14), &step, sizeof(step));
+    std::memcpy(reinterpret_cast<void*>(animation + 0x148 + 0x18), &rate, sizeof(rate));
+    const u64 n = c_work_default.fetch_add(1, std::memory_order_relaxed);
+    if (n == 0) {
+        std::printf("Frame counts: the rig's default work record gets the frame step (%.2f ms)\n", step * 1000.0f);
+    }
+    if (n % 2000 == 0) {
+        Report();
+    }
+    return 0;
+}
+// Measurement only (track C3): counts the blends of FUN_01fc1a60 that take the default record (r8 = it, rdi = the instance). Not in the hook list by default.
+u64 PS4_SYSV_ABI WorkFallbackProbe(GuestHooks::MidContext* context) {
+    c_work_fallback_all.fetch_add(1, std::memory_order_relaxed);
+    const u64 animation = *reinterpret_cast<const u64*>(context->rdi + 0x68);
+    if (context->r8 == animation + 0x148) {
+        c_work_fallback.fetch_add(1, std::memory_order_relaxed);
+    }
+    return 0;
+}
 } // namespace
 
 void NoteClock() {
@@ -286,6 +456,21 @@ u64 FindHandler(const char* name) {
     if (n == "attach_pull") {
         return reinterpret_cast<u64>(&AttachPull);
     }
+    if (n == "foot_pin_frames") {
+        return reinterpret_cast<u64>(&FootPinFrames);
+    }
+    if (n == "wing_step") {
+        return reinterpret_cast<u64>(&WingStep);
+    }
+    if (n == "break_delay") {
+        return reinterpret_cast<u64>(&BreakDelay);
+    }
+    if (n == "work_default") {
+        return reinterpret_cast<u64>(&WorkDefault);
+    }
+    if (n == "work_fallback_probe") {
+        return reinterpret_cast<u64>(&WorkFallbackProbe);
+    }
     return 0;
 }
 
@@ -310,6 +495,10 @@ void Report() {
                                                             {"auto_raw_frames", c_auto_raw_frames.load()}, {"auto_switches", c_auto_switches.load()},
                                                             {"slowmo_game_step_frames", c_slowmo_game_step.load()}, {"slowmo_keeps_game_step", SlowmoKeepsGameStep()}}},
                                        {"attach_pulls_spread", c_attach_pull.load()},
+                                       {"frame_counts", {{"on", FrameCountsOn()}, {"foot_pin_calls", c_pin_calls.load()}, {"foot_pin_frames_restored", c_pin_restored.load()},
+                                                         {"wing_short_steps", c_wing.load()}, {"break_delay_held", c_break_held.load()}, {"break_delay_ticks", c_break_ticks.load()},
+                                                         {"work_default_refreshed", c_work_default.load()}, {"work_fallback_probe", c_work_fallback.load()},
+                                                         {"work_fallback_probe_calls", c_work_fallback_all.load()}}},
                                        {"note", "factor = raw frame time * 30; 1 at 30 fps, 0.25 at 120 fps"}});
 }
 

@@ -717,7 +717,9 @@ bool IsGameHook(std::string_view name) noexcept {
     // GameTimeContinuousStep stays with the backend: on the old renderer the unlocked mode's game_step_raw patch and the slow-motion step
     // (src/probe.c install_slowmo_step) already set the game's step.
     static constexpr std::string_view game[] = {"LuaDumpLoadBuffer", "GameTimeEnvPhase", "GameTimeParticleA", "GameTimeParticleB",
-                                                "GameTimeParticleC", "GameTimeAttachPull"};
+                                                "GameTimeParticleC", "GameTimeAttachPull",
+                                                "FrameCountFootPins", "FrameCountWingStep", "FrameCountBreakDelay", "FrameCountWorkDefault",
+                                                "ProbeWorkFallback"};
     for (const auto g : game) {
         if (name == g) {
             return true;

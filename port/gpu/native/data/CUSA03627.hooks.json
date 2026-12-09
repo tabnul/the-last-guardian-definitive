@@ -1683,6 +1683,34 @@
       "expect": "488b03483b45d075"
     },
     {
+      "name": "FrameCountFootPins",
+      "ghidra": "0x23330a3",
+      "mode": "mid",
+      "handler": "foot_pin_frames",
+      "expect": "c5f82e059d5c1c00"
+    },
+    {
+      "name": "FrameCountWingStep",
+      "ghidra": "0x246138c",
+      "mode": "mid",
+      "handler": "wing_step",
+      "expect": "c5fa118d30fdffff"
+    },
+    {
+      "name": "FrameCountBreakDelay",
+      "ghidra": "0x197c585",
+      "mode": "mid",
+      "handler": "break_delay",
+      "expect": "418b8e9801000085"
+    },
+    {
+      "name": "FrameCountWorkDefault",
+      "ghidra": "0x212879b",
+      "mode": "mid",
+      "handler": "work_default",
+      "expect": "c5f8100dfd099d04"
+    },
+    {
       "name": "LuaDumpLoadBuffer",
       "ghidra": "0x1e7e430",
       "mode": "mid",
