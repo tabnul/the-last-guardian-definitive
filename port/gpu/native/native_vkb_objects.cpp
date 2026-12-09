@@ -68,6 +68,7 @@ void* runtime_low_map(size_t size, int prot);
 namespace Core::Vkb {
 void BumpBufferEpoch(); ///< note 46: an A1 memo answer may have changed (definitions below)
 void BumpViewEpoch();
+void BumpSwapEpoch(); ///< button icons (below)
 
 /// API contract census (documents/tlg/native plan/engine/api-contract.md, step C8; debug, TLG_VKB_CONTRACT_CENSUS=1): counts of the engine values the contract rows
 /// depend on (sampler descriptions, texture and view formats, clear formats, alpha to coverage, depth bias, a texture copied into and then rewritten by the CPU)
@@ -2700,6 +2701,15 @@ void BumpViewEpoch() {
 }
 u64 ViewEpoch() {
     return g_view_epoch.load(std::memory_order_acquire);
+}
+std::atomic<u64> g_swap_epoch{0};
+/// button icons: a lookup answer by view id changes (the bind memo and the draw rows' caches look again)
+void BumpSwapEpoch() {
+    g_swap_epoch.fetch_add(1, std::memory_order_release);
+    BumpViewEpoch();
+}
+u64 SwapEpoch() {
+    return g_swap_epoch.load(std::memory_order_acquire);
 }
 /// note 45: time in our object lookups (views, buffers, samplers, attachments), by lookup kind, on any thread
 std::atomic<u64> g_lookup_ns[4]{}, g_lookup_n[4]{};
