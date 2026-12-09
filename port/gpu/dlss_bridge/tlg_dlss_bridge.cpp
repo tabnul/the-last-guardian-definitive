@@ -432,9 +432,12 @@ int32_t FgEvaluate(VkCommandBuffer command, const TlgDlssFgEvaluate* evaluate) {
     } else {
         StandInCamera(options, aspect);
     }
-    // the motion in pixels of its own resource, current -> previous: normalized to [-1, 1]
-    options.mvecScale[0] = 1.0f / float(evaluate->motion.width);
-    options.mvecScale[1] = 1.0f / float(evaluate->motion.height);
+    // #130: mvecScale converts the motion vectors to pixels of the motion image (FG guide: 1 for
+    // pixel values, width/height for normalized ones). Ours are already pixels, so 1. The old
+    // 1/size made the motion ~3840x too small: DLSS-FG then ignored it and fell back to its own
+    // optical flow, which showed as blocks that do not line up during fast pans.
+    options.mvecScale[0] = 1.0f;
+    options.mvecScale[1] = 1.0f;
     options.colorBuffersHDR = evaluate->hdr != 0;
     options.depthInverted = evaluate->depth_inverted != 0;
     options.cameraMotionIncluded = true;
