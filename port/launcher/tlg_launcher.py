@@ -624,6 +624,7 @@ PS4_BUTTONS = [
     ('camera_left', 'Right stick left', 'camera left'), ('camera_right', 'Right stick right', 'camera right'),
     ('tilt_right', 'Tilt controller right', None), ('tilt_left', 'Tilt controller left', None),
     ('shake', 'Shake controller', None),
+    ('walk', 'Walk (hold)', 'move keys walk instead of run'),
 ]
 # Tk key names -> SDL key names (src/runtime_pad.c reads SDL names); letters and digits are the same.
 TK_TO_SDL = {

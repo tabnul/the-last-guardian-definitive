@@ -65,6 +65,7 @@ The game loader: files, audio, input, system calls, game fixes and crash reports
 | `TLG_SENSOR_MODE` | value starting with `1` = on (default off) | player | Allows sensor mode, where L3+R3 or TLG_MOTION_BUTTON toggles stick-driven tilt and shake for motion prompts. |
 | `TLG_STICK_DEADZONE` | fraction 0..0.5 (default 0.10) | player | Stick dead zone against drift; rest of the range is rescaled; set by the launcher from its stick_deadzone percent. |
 | `TLG_STICK_DEADZONE_RIGHT` | fraction 0..0.5 (default: same as TLG_STICK_DEADZONE) | player | Separate dead zone for the right stick; set by the launcher. |
+| `TLG_WALK_STICK` | fraction 0.1..1 (default 0.5) | test | How far the move keys push the left stick while the walk key (default Left Ctrl) is held (issue #154). |
 | `TLG_STOP_REPORT_MS` | milliseconds, 0/unset = off | debug | Logs every thread's state when no frame comes for that long, and again at 2, 4 and 8 times it; launcher Advanced logging sets 250. |
 | `TLG_STRICT_HANDLES` | set to any value = on, even `0` (default off; Windows only) | debug | Makes Windows report any use of a closed or invalid handle as a crash. |
 | `TLG_TEST_CRASH` | seconds (default unset; Windows only) | test | Crashes the game on purpose after that many seconds, to test the crash report and dump file. |

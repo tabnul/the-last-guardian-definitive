@@ -321,6 +321,7 @@ DEFAULT_KEYS = {
     'move_up': 'W', 'move_down': 'S', 'move_left': 'A', 'move_right': 'D',
     'camera_up': 'Up', 'camera_down': 'Down', 'camera_left': 'Left', 'camera_right': 'Right',
     'tilt_right': 'T', 'tilt_left': 'G', 'shake': 'Y',
+    'walk': 'Left Ctrl',  # held: the move keys walk (issue #154)
 }
 # Synced with tlg.ini both ways: the in-game menu saves them there.
 INI_KEYS = ('mouse_enabled', 'mouse_sensitivity', 'mouse_invert_y', 'key_map', 'menu_confirm')
