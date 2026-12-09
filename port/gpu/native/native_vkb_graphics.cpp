@@ -2957,6 +2957,7 @@ struct FastImg {
     u32 want{}, key{}, slot{};
     vk::Image image{};
     u64 serial{};
+    u64 swap{}; ///< Core::Vkb::SwapEpoch at the lookup (button icons: the same view id can give another view)
 };
 struct FastSmp {
     u64 id{}, object{};
@@ -3181,8 +3182,10 @@ bool FastRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector<
         const bool by_pointer = RowByPointer();
         const u32 gen = by_pointer ? Core::Vkb::ObjectPointerGen(object) : 0;
         const u64 epoch = by_pointer ? Core::Vkb::Indexed::Epoch() : 0;
+        const u64 swap = Core::Vkb::SwapEpoch();
         FastImg& e = f.imgs[FastHash(object, want | key << 8) & (f.imgs.size() - 1)];
-        if (e.object == object && e.want == want && e.key == key && e.slot != 0 && (by_pointer ? (e.gen == gen && e.epoch == epoch) : e.id == Rd<u64>(object, 0x10))) {
+        if (e.object == object && e.want == want && e.key == key && e.slot != 0 && e.swap == swap &&
+            (by_pointer ? (e.gen == gen && e.epoch == epoch) : e.id == Rd<u64>(object, 0x10))) {
             ++f.hits;
         } else {
             ++f.misses;
@@ -3196,7 +3199,7 @@ bool FastRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector<
             if (slot == 0) {
                 return false;
             }
-            e = {id, object, gen, epoch, want, key, slot, image, 0};
+            e = {id, object, gen, epoch, want, key, slot, image, 0, swap};
         }
         row[at++] = e.slot;
         if (written || e.serial != serial) {

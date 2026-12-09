@@ -280,6 +280,32 @@ GUIDE_SCALE_EXPECTED = struct.pack('<4f', 1 / 1920, 1 / 1080, -32, 16 / 1920)
 # there) stretched the subtitle lines sideways on a wider canvas.
 SUBTITLE_SCALE = 0x24f1464
 SUBTITLE_SCALE_EXPECTED = struct.pack('<2f', 1 / 1920, 1 / 1080)
+# Guide (button hint box) list layout, 0x1bbbcf0: places the hint boxes from the guide's layout
+# parameters (a game data file, game/guide/GuideUIParameters), whose x values are 1920-layout
+# pixels; it is the only caller of the per-box position setter (0x1bc3210), and every part of a box
+# (frame, text, pad picture, glow) is placed relative to that position. On a wider UI canvas the
+# boxes stayed where a 1920-wide screen has its right edge. With `wide_hint` (the engine-to-Vulkan
+# backend; the normal renderer moves right-hand pieces at the draw itself) the function is replaced
+# by the same code whose three reads of the layout's x add (canvas width - 1920), so the boxes keep
+# their margin to the right edge. The room for the adds comes from its stack canary check (the
+# function keeps only single floats on its stack). Source: scripts/asm/guide_list_hint_edge.S
+# (test_tlg_patches assembles it and compares); the original is checked by its hash (no game code here).
+GUIDE_LIST = 0x1bbbcf0
+GUIDE_LIST_SIZE = 448
+GUIDE_LIST_SHA256 = 'f61e2eb6b4f795613e6175d556d51943dac96d6f252cf40312e52cfc0a71102b'
+GUIDE_LIST_NEW = bytes.fromhex(
+    '554889e54157415641554154534883ec284989ff498bbf80000000418b9788000000488d34d7e895010000498b7f1848'
+    '85ff0f84d2000000498b8798000000488d75c8c5fa7e4024c5fa580558010000c5f9d645c8e8c6740000498b87980000'
+    '00c5fa10402cc5fa58053a010000c5fa1145c0c5fa104030498b4f18c5fa1089f4010000c5f25c483cc5f258c0c5fa11'
+    '45c4c5fa1145bc458baf880000004d85ed0f84ed0000004d8ba78000000049c1e5034c8d75c0498b1c2483bbc4000000'
+    '007438837b100774324889df4c89f6e84c740000498b8798000000c5fa104dbcc5fa10405cc5fa5883f4010000c5fa58'
+    'c9c5fa114dbcc5fa114dc44983c4084983c5f875b1e98a000000498b8798000000c5fa10402cc5fa58058a000000c5fa'
+    '1145c08b40308945c4458ba7880000004d85e4745f498b9f80000000c5f96ec049c1e4034c8d75c0c5fa1145bc4c8b2b'
+    '41837d100774334c89ef4c89f6e8be730000498b8798000000c5fa104dbcc5fa10405cc4c17a5885f4010000c5fa58c9'
+    'c5fa114dbcc5fa114dc44883c3084983c4f875b941c64709004883c4285b415c415d415e415f5dc300000000cccccccc'
+    'cccccccccccccccccccccccccccccccc')
+# f32 (canvas width - 1920) inside GUIDE_LIST_NEW
+GUIDE_LIST_SHIFT_AT = 0x1a8
 # Garlic (GPU) heap: the render setup (0x1dd3a46) allocates 0xb0000000 bytes (2816 MiB; the Pro
 # path adds 512 MiB) for the game's own allocator (Gomalloc), render targets included. A large
 # stage at 1080p already uses most of it, so it always gets 4064 MiB: headroom for larger frames
@@ -336,6 +362,27 @@ def checked_offset(eboot, address, expected):
     return offset
 
 
+def checked_hash_offset(eboot, address, size, sha256):
+    """Image offset of `address` (Ghidra) after checking the `size` bytes there have the hash `sha256`."""
+    offset = address - GHIDRA_BASE
+    start = file_offset(eboot or b'', offset, size)
+    if start is None:
+        raise ValueError(f'{address:#x} is not in the eboot image')
+    if hashlib.sha256(eboot[start:start + size]).hexdigest() != sha256:
+        raise ValueError(f'{address:#x}: other bytes than expected ({size} bytes, hash differs)')
+    return offset
+
+
+def guide_list_writes(eboot, ui_width):
+    """The hint-box list layout with its x moved by (ui_width - 1920) (see GUIDE_LIST)."""
+    offset = checked_hash_offset(eboot, GUIDE_LIST, GUIDE_LIST_SIZE, GUIDE_LIST_SHA256)
+    shift = ui_width - 1920
+    new = bytearray(GUIDE_LIST_NEW)
+    assert new[GUIDE_LIST_SHIFT_AT:GUIDE_LIST_SHIFT_AT + 4] == bytes(4)
+    new[GUIDE_LIST_SHIFT_AT:GUIDE_LIST_SHIFT_AT + 4] = struct.pack('<f', shift)
+    return [(offset, bytes(new), f'UI: {GUIDE_LIST:#x} hint boxes anchored to the right edge (+{shift} px)')]
+
+
 def parse_render_resolution(value):
     """(width, height) of the smaller render size "WxH" (TLG_RENDER_RESOLUTION), or None."""
     parts = str(value or '').lower().replace(' ', '').split('x')
@@ -347,11 +394,15 @@ def parse_render_resolution(value):
     return width, height
 
 
-def resolution_writes(eboot, size, render=None):
+def resolution_writes(eboot, size, render=None, tall_ui=False, wide_hint=False, notes=None):
     """[(image offset, new bytes, description)] of the default mode entry, and of Hor+ and the UI
     canvas for frames wider than 16:9, after checking them. `render` (w, h) makes the engine
     render the scene at that size and enlarge it to `size` with its own PS_Upscale pass (the
-    PS4 Pro "1920x1080(scale)" path); None renders at the output size."""
+    PS4 Pro "1920x1080(scale)" path); None renders at the output size. `tall_ui`: frames taller
+    than 16:9 get a UI canvas of the frame's shape too (1920 wide); without it the interface
+    stays 1920x1080 and the renderer has to place it. `wide_hint`: on frames wider than 16:9 the
+    game anchors the hint boxes to the right edge of the wider canvas (else the renderer moves them);
+    with a `notes` list, other bytes there only drop that part (a line in `notes`), not the resolution."""
     width, height = size
     render_width, render_height = render or size
     offset = checked_offset(eboot, RESOLUTION_ENTRY, RESOLUTION_EXPECTED)
@@ -376,11 +427,19 @@ def resolution_writes(eboot, size, render=None):
         subtitle = checked_offset(eboot, SUBTITLE_SCALE, SUBTITLE_SCALE_EXPECTED)
         writes.append((subtitle, struct.pack('<2f', 1 / ui_width, 1 / 1080),
                        f'UI: {SUBTITLE_SCALE:#x} subtitle scale 1920 -> {ui_width}'))
+        if wide_hint:
+            try:
+                writes += guide_list_writes(eboot, ui_width)
+            except ValueError as error:
+                if notes is None:
+                    raise
+                notes.append(f'Resolution: hint boxes at the right edge: {error}: not applied')
     elif width * 9 < height * 16:
         # Taller than 16:9 (16:10): Vert+, the same routine with its last multiply swapped from
         # m00 = m11 / frame aspect (Hor+) to m11 = m00 * frame aspect (vmulss xmm8,xmm10,[rip+15h]),
         # so 16:9 cameras keep their width and show more at the top and bottom. The interface stays
-        # 1920x1080 and the GPU maps it into a centred 16:9 area (vk_rasterizer.cpp).
+        # 1920x1080 and the normal renderer maps it into a centred 16:9 area (vk_rasterizer.cpp);
+        # with `tall_ui` (the engine-to-Vulkan backend) the game lays it out itself, below.
         call = checked_offset(eboot, HOR_PLUS_CALL, HOR_PLUS_CALL_EXPECTED)
         block = checked_offset(eboot, HOR_PLUS_BLOCK, HOR_PLUS_BLOCK_EXPECTED)
         aspect = width / height
@@ -390,6 +449,21 @@ def resolution_writes(eboot, size, render=None):
         new += bytes([0xcc]) * (len(HOR_PLUS_BLOCK_EXPECTED) - len(new))
         writes += [(block, new, f'Vert+: {HOR_PLUS_BLOCK:#x} 16:9 cameras -> {width}:{height}'),
                    (call, HOR_PLUS_CALL_NEW, f'Vert+: {HOR_PLUS_CALL:#x} calls it')]
+        if tall_ui:
+            # The same canvas the wider frames get, the other way: 1920 x (1920 / frame aspect), so the
+            # UI keeps its proportions and edge-anchored elements move out to the top and bottom
+            # edges. The hint box and subtitle scales follow the canvas height as they follow its
+            # width above. Only the projection taller (layout left 1080) leaves the screen grey.
+            ui_height = round(1920 * height / width)
+            ui = checked_offset(eboot, UI_SIZE, UI_SIZE_EXPECTED)
+            writes.append((ui, struct.pack('<4i', 1920, ui_height, 1920, ui_height),
+                           f'UI: {UI_SIZE:#x} canvas 1920x1080 -> 1920x{ui_height}'))
+            guide = checked_offset(eboot, GUIDE_SCALE, GUIDE_SCALE_EXPECTED)
+            writes.append((guide, struct.pack('<4f', 1 / 1920, 1 / ui_height, -32, 16 / 1920),
+                           f'UI: {GUIDE_SCALE:#x} hint box scale 1080 -> {ui_height}'))
+            subtitle = checked_offset(eboot, SUBTITLE_SCALE, SUBTITLE_SCALE_EXPECTED)
+            writes.append((subtitle, struct.pack('<2f', 1 / 1920, 1 / ui_height),
+                           f'UI: {SUBTITLE_SCALE:#x} subtitle scale 1080 -> {ui_height}'))
     return writes
 
 
@@ -478,7 +552,8 @@ def compile_mods(game_dir, eboot, mods_dir, mods_config, lines):
 
 
 def prepare(game_dir, out_dir, mode, mods_dir=None, mods_config=None, resolution=None,
-            skip_logos=False, menu_confirm='cross', render_resolution=None):
+            skip_logos=False, menu_confirm='cross', render_resolution=None, tall_ui=False,
+            wide_hint=False):
     """Writes out/patches.bin for the mode plus any enabled mod; returns (applied mode, lines).
     Any problem with the frame rate patches (other eboot build, unexpected bytes) falls back to
     30 FPS without them; a mod problem only drops that mod, never the frame rate patches."""
@@ -560,7 +635,7 @@ def prepare(game_dir, out_dir, mode, mods_dir=None, mods_config=None, resolution
         lines.append(f'Resolution: render {render[0]}x{render[1]} larger than output (supersampling)')
     if size:
         try:
-            res_writes = resolution_writes(read_eboot_elf(game_dir), size, render)
+            res_writes = resolution_writes(read_eboot_elf(game_dir), size, render, tall_ui, wide_hint, lines)
         except ValueError as error:
             lines.append(f'Resolution: {error}: not applied, 1920x1080')
             render, supersampling = None, False
@@ -619,9 +694,13 @@ def main():
     p.add_argument('--skip-logos', action='store_true', help='skip the boot logos')
     p.add_argument('--menu-confirm', choices=('cross', 'circle'), default='cross',
                    help='menu confirm button; Circle game-menu patch requires verified EU 01.03')
+    p.add_argument('--tall-ui', action='store_true',
+                   help='frames taller than 16:9: a UI canvas of the frame shape (the engine-to-Vulkan backend)')
+    p.add_argument('--hint-edge', action='store_true',
+                   help='frames wider than 16:9: hint boxes anchored to the right edge (the engine-to-Vulkan backend)')
     a = p.parse_args()
     _, lines = prepare(a.game_dir, a.out, a.mode, a.mods_dir, a.mods_config, a.resolution,
-                       a.skip_logos, a.menu_confirm, a.render_resolution)
+                       a.skip_logos, a.menu_confirm, a.render_resolution, a.tall_ui, a.hint_edge)
     print('\n'.join(lines))
 
 
