@@ -245,6 +245,12 @@
    "find": "elseif pulseTimer == 1 then",
    "replace": "elseif F30CrossNow(pulseTimer, 1) then",
    "count": 1
+  },
+  {
+   "chunk": "game_scripts_ai2_actions_condor_staycondor.lua",
+   "find": "local dstPos = goalPos",
+   "replace": "if currentInfo.isPlayingSlideAnim then return end local dstPos = goalPos",
+   "count": 1
   }
  ]
 }
