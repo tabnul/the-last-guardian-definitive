@@ -669,6 +669,8 @@ ApplicationWindow {
                             SettingRow { label: "Texture filtering"; Seg { width: parent.width; key: "aniso" } }
                             SettingRow { label: "Grass animation"; Seg { width: parent.width; key: "grass_smooth" } }
                             SettingRow { label: "VSync"; Toggle { width: parent.width; key: "vsync" } }
+                            // HDR10 output (tlg.ini hdr): used only while Windows HDR is on for the screen; the game reads it at start
+                            SettingRow { label: "HDR"; Toggle { width: parent.width; key: "hdr" } }
                             SettingRow { label: "Show FPS"; Toggle { width: parent.width; key: "show_fps" } }
                             SettingRow { label: "Skip intro logos"; Toggle { width: parent.width; key: "skip_logos" } }
                             SettingRow { label: "Mouse speed"; Level { width: parent.width; key: "mouse_sensitivity"; from: 0.1; to: 5; step: 0.05; decimals: 2 } }
