@@ -973,6 +973,8 @@ make_output:
     frame_id = 0;
     if (ldr) {
         LOG_INFO(Render_Vulkan, "vkb aa: {} upscale {}x{} -> {}x{} on the game's motion vectors, in place of the game's enlarge pass", AaName(), w, h, ow, oh);
+    } else if (ow != w || oh != h) {
+        LOG_INFO(Render_Vulkan, "vkb aa: {} upscale {}x{} -> {}x{} of the HDR scene result, for the engine's HDR output pass", AaName(), w, h, ow, oh);
     } else if (Chosen() == Kind::Fsr3) {
         LOG_INFO(Render_Vulkan, "vkb aa: FSR 3.1 native AA {}x{} on the game's motion vectors", w, h);
     } else if (Chosen() == Kind::Fsr4) {
@@ -1153,6 +1155,10 @@ struct Pending {
 };
 Pending up_pending;
 std::atomic<u64> c_up_runs{0}, c_up_replaced{0}, c_up_unusable{0}, c_up_no_frame{0}, c_up_not_now{0};
+/// HDR upscale (RunUpscaleHdr): frames upscaled for the engine's HDR output pass, and frames it could not use
+std::atomic<u64> c_up_hdr_runs{0}, c_up_hdr_unusable{0};
+/// Record with no `dest`: the result stays in our output-size image (the output, or the sharpening image after an odd number of RCAS passes); its view
+vk::ImageView kept_view{};
 bool Record(vk::CommandBuffer cmd, const Input& s, const Input& m, const Input& d, u32 ow, u32 oh, bool ldr, vk::Image dest, std::array<float, 2> jitter,
             bool camera_cut, std::shared_ptr<const FgCamera::Frame> fg_camera);
 /// The game's motion `m` (w x h) into motion_px as DLSS and frame generation read it: render pixels, previous - current (vkb_aa_motion.comp)
@@ -1434,6 +1440,76 @@ bool RunUpscale(vk::CommandBuffer cmd, std::span<const vk::Image> reads, vk::Ima
     }
     up_misses.store(0, std::memory_order_relaxed);
     c_up_replaced.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+bool RunUpscaleHdr(vk::CommandBuffer cmd, std::span<const vk::Image> reads, vk::Image& source, vk::ImageView& upscaled) {
+    Pending p;
+    {
+        std::scoped_lock lock{mutex};
+        p = std::exchange(up_pending, Pending{});
+    }
+    if (!On() || instance == nullptr || failed || !UpscaleNow()) {
+        c_up_not_now.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    if (!p.valid) {
+        c_up_no_frame.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    // the HDR scene result among the images the pass samples: a float colour image at the size of this frame's motion target (both render-size targets)
+    const auto is_float = [](vk::Format f) {
+        return f == vk::Format::eR16G16B16A16Sfloat || f == vk::Format::eB10G11R11UfloatPack32 || f == vk::Format::eR32G32B32A32Sfloat ||
+               f == vk::Format::eE5B9G9R9UfloatPack32;
+    };
+    Input c, any;
+    for (const vk::Image image : reads) {
+        Input r;
+        if (Facts(image, r) && !r.depth && r.width == p.motion.width && r.height == p.motion.height) {
+            any = r;
+            if (is_float(r.format)) {
+                c = r;
+                break;
+            }
+        }
+    }
+    const auto miss = [&](const char* why) {
+        if (c_up_hdr_unusable.fetch_add(1, std::memory_order_relaxed) == 0) {
+            LOG_WARNING(Render_Vulkan, "vkb aa: HDR upscale inputs unusable ({}: {} image(s) read, render-size one {} {}x{}, motion {}x{}, depth {}x{}); the engine's HDR "
+                        "output pass enlarges", why, reads.size(), vk::to_string(any.format), any.width, any.height, p.motion.width, p.motion.height, p.depth.width,
+                        p.depth.height);
+        }
+        if (up_misses.fetch_add(1, std::memory_order_relaxed) + 1 >= kUpMissLimit && !up_off.exchange(true, std::memory_order_relaxed)) {
+            LOG_WARNING(Render_Vulkan, "vkb aa: upscaling off for this run after {} unusable HDR frames in a row: the AA runs at the render size, the engine's HDR pass "
+                        "enlarges", kUpMissLimit);
+        }
+        return false;
+    };
+    if (!c.image) {
+        return miss("no float HDR result at the render size");
+    }
+    if (p.depth.width != c.width || p.depth.height != c.height) {
+        return miss("depth");
+    }
+    // the real sizes (the targets are allocated aligned, as in RunUpscale)
+    const UpscaleSizes& z = Sizes();
+    c.width = std::min(c.width, z.rw), c.height = std::min(c.height, z.rh);
+    static std::atomic<bool> noted{false};
+    if (!noted.exchange(true, std::memory_order_relaxed)) {
+        LOG_INFO(Render_Vulkan, "vkb aa: HDR output: {} upscales the HDR scene result ({} {}x{}) to {}x{} for the engine's HDR output pass", KindName(Chosen()),
+                 vk::to_string(c.format), c.width, c.height, z.ow, z.oh);
+    }
+    Core::Vkb::Stream::BreakPass(cmd);
+    Barrier(cmd);
+    kept_view = vk::ImageView{};
+    // HDR colour in (as at the combine: FSR's HDR flags, DLSS / XeSS HDR), the result kept in our output image (no `dest`)
+    if (!Record(cmd, c, p.motion, p.depth, z.ow, z.oh, false, vk::Image{}, p.jitter, p.cut, std::move(p.camera)) || !kept_view) {
+        return false;
+    }
+    up_misses.store(0, std::memory_order_relaxed);
+    c_up_hdr_runs.fetch_add(1, std::memory_order_relaxed);
+    source = c.image;
+    upscaled = kept_view;
     return true;
 }
 
@@ -1890,7 +1966,10 @@ copy_back:
                                .srcOffsets = std::array{vk::Offset3D{0, 0, 0}, vk::Offset3D{static_cast<s32>(ow), static_cast<s32>(oh), 1}},
                                .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
                                .dstOffsets = std::array{vk::Offset3D{0, 0, 0}, vk::Offset3D{static_cast<s32>(ow), static_cast<s32>(oh), 1}}};
-    if (!ldr) {
+    if (!ldr && !dest) {
+        // HDR upscale (RunUpscaleHdr): the result stays where it is; the engine's HDR output pass samples it in place of its render-size result
+        kept_view = result == output ? output_view : sharpen_view;
+    } else if (!ldr) {
         cmd.blitImage(vk::Image{result}, vk::ImageLayout::eGeneral, dest, vk::ImageLayout::eGeneral, region, vk::Filter::eNearest);
     } else {
         // issue 188: encoded into our sRGB image, then copied bit for bit into the enlarge pass's target (it stands in for that pass's output; the
@@ -2105,7 +2184,7 @@ nlohmann::json Report() {
             {"fsr_camera", {{"real", c_fsr_camera_real.load()}, {"standin", c_fsr_camera_standin.load()}}},
             {"upscale", {{"switch", UpscaleSwitch()}, {"session", Sizes().session}, {"render", fmt::format("{}x{}", Sizes().rw, Sizes().rh)},
                          {"output", fmt::format("{}x{}", Sizes().ow, Sizes().oh)}, {"now", UpscaleNow()}, {"context_output", fmt::format("{}x{}", ctx_ow, ctx_oh)},
-                         {"runs", c_up_runs.load()}, {"draws_replaced", c_up_replaced.load()}, {"unusable", c_up_unusable.load()},
+                         {"runs", c_up_runs.load()}, {"draws_replaced", c_up_replaced.load()}, {"unusable", c_up_unusable.load()}, {"hdr_runs", c_up_hdr_runs.load()}, {"hdr_unusable", c_up_hdr_unusable.load()},
                          {"enlarge_without_scene_frame", c_up_no_frame.load()}, {"enlarge_aa_not_upscaling", c_up_not_now.load()}}},
             {"motion_passes", c_motion_passes.load()},
             {"runs", c_runs.load()},
