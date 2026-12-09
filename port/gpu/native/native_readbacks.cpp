@@ -9,7 +9,9 @@
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -18,6 +20,7 @@
 #include "native/native_c_path.h"
 #include "native/native_draw.h"
 #include "native/native_hooks.h"
+#include "native/native_log.h"
 #include "native/native_readbacks.h"
 
 namespace Core::NativeReadbacks {
@@ -173,12 +176,168 @@ void Dedup(u64 records, u32 count, u32 stride, u32 key, u8* keep) {
     }
 }
 
+/// Issue 295 (see NoteRecordedTable): the families' tables as BeginRecording saw them when it made their records.
+bool LegacyTableOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_LEGACY_READER_TABLE"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
+/// A 32-bit counted engine object (+ 8, 0xdeadc0de: not counted / destroyed): one reference taken, or given back as the engine does (the deferred delete off the
+/// main thread), the same rules as BeginRecording's mesh set.
+void AddRef32(u64 object) {
+    if (object != 0 && R<u32>(object + 8) != 0xdeadc0deu) {
+        std::atomic_ref<u32>(*reinterpret_cast<u32*>(object + 8)).fetch_add(1);
+    }
+}
+void ReleaseRef32(u64 object) {
+    if (object == 0 || R<u32>(object + 8) == 0xdeadc0deu) {
+        return;
+    }
+    std::atomic_ref<u32> refs(*reinterpret_cast<u32*>(object + 8));
+    if (refs.fetch_sub(1) != 1) {
+        return;
+    }
+    if ((R<u8>(GuestTcb() - 0x48) & 1) == 1) {
+        refs.store(0xdeadc0deu);
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Virtual(object, 0x10))(object);
+    } else {
+        Call1(0x01cd54c0, object); // the engine's deferred delete
+    }
+}
+/// One family's table at one recording: its groups, each with one reference of ours (given back when the copy goes, on the guest thread that drops it last).
+struct TableCopy {
+    u64 recording = 0; ///< the number of the submit that carried the records (0 until submitted)
+    std::vector<u64> groups;
+    TableCopy() = default;
+    TableCopy(const TableCopy&) = delete;
+    TableCopy& operator=(const TableCopy&) = delete;
+    ~TableCopy() {
+        for (const u64 group : groups) {
+            ReleaseRef32(group);
+        }
+    }
+};
+constexpr u32 Families = 3;
+constexpr const char* FamilyNames[Families] = {"rays", "boxes", "items"};
+struct TableCopies {
+    std::mutex mutex;
+    std::array<std::shared_ptr<TableCopy>, Families> pending, submitted;
+    u64 submits = 0;
+};
+TableCopies& Copies() {
+    static auto* const copies = new TableCopies; // never destroyed: dropping a copy calls the engine, which is gone at exit
+    return *copies;
+}
+struct FamilyStats {
+    std::atomic<u64> copies{0}, reads{0}, records{0}, no_copy{0}, older{0}, differ{0}, past_live{0}, other_live{0}, past_copy{0}, during_recording{0};
+};
+std::array<FamilyStats, Families> rt_stats;
+
+/// The copies current at one reader pass, taken once after its label wait (so all three families answer for the same recording).
+struct ReaderCopies {
+    std::array<std::shared_ptr<TableCopy>, Families> copy;
+    std::array<bool, Families> during{};
+    u64 latest = 0;
+};
+ReaderCopies TakeCopies() {
+    ReaderCopies out;
+    auto& copies = Copies();
+    std::scoped_lock lock{copies.mutex};
+    for (u32 f = 0; f < Families; ++f) {
+        out.copy[f] = copies.submitted[f];
+        out.during[f] = copies.pending[f] != nullptr;
+    }
+    out.latest = copies.submits;
+    return out;
+}
+
+/// The groups of one family's records at one read: from the copy of the recording that made them (the live table with TLG_LEGACY_READER_TABLE=1 or no copy).
+/// Every record's index is also checked against the live table (counters only): `past_live` = the old resolve read past the table (the issue 295 crash),
+/// `other_live` = it named another group.
+class Resolver {
+public:
+    /// `table_locked`: the reader holds the table's lock here (boxes, items), so the live table is compared with the copy (counters `differ`, `past_live`,
+    /// `other_live`); the ray family's reader takes no lock (the engine's own reader neither), so its live table is not read for counters.
+    Resolver(const ReaderCopies& copies, u32 family, u64 table, bool table_locked)
+        : family_(family), table_(table), copy_(copies.copy[family]), table_locked_(table_locked) {
+        auto& s = rt_stats[family_];
+        s.reads.fetch_add(1, std::memory_order_relaxed);
+        if (copies.during[family]) {
+            s.during_recording.fetch_add(1, std::memory_order_relaxed); // a read while a recording of this family is not yet submitted (not expected)
+        }
+        if (copy_ == nullptr) {
+            if (s.no_copy.fetch_add(1, std::memory_order_relaxed) == 0 && !LegacyTableOn()) {
+                TLG_LOG(CP, Info, "staging reader: {} records read before any recording noted its table (start, or our BeginRecording off): the table at the read is used",
+                        FamilyNames[family_]);
+            }
+            return;
+        }
+        if (copy_->recording != copies.latest) {
+            s.older.fetch_add(1, std::memory_order_relaxed); // the newest recording made none of this family's records: they are an earlier one's
+        }
+        if (!table_locked) {
+            return;
+        }
+        const u32 live = R<u32>(table_ + 8);
+        bool same = live == copy_->groups.size();
+        for (u32 i = 0; same && i < live; ++i) {
+            same = R<u64>(R<u64>(table_) + 8ull * i) == copy_->groups[i];
+        }
+        if (!same) {
+            s.differ.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    Resolver(const Resolver&) = delete;
+    Resolver& operator=(const Resolver&) = delete;
+    ~Resolver() {
+        auto& s = rt_stats[family_];
+        s.records.fetch_add(records_, std::memory_order_relaxed);
+        s.past_live.fetch_add(past_live_, std::memory_order_relaxed);
+        s.other_live.fetch_add(other_live_, std::memory_order_relaxed);
+    }
+    /// The group of a record whose key names table index `index`; 0 (counted, logged) when the index is past the recording's own table. Counted per pass
+    /// (added up when the pass ends); the live table is compared only where the reader holds its lock.
+    u64 operator()(u32 index) const {
+        ++records_;
+        if (copy_ == nullptr) {
+            return R<u64>(R<u64>(table_) + 8ull * index); // no copy (start, or TLG_LEGACY_READER_TABLE=1): the engine's resolve, unchecked
+        }
+        if (table_locked_) {
+            const u32 live = R<u32>(table_ + 8);
+            if (index >= live) {
+                if (past_live_++ == 0 && rt_stats[family_].past_live.load(std::memory_order_relaxed) < 8) {
+                    TLG_LOG(CP, Info, "staging reader: a {} record names group {} of its recording's table ({} groups), the table now holds {}: resolved by "
+                                      "the recording's copy (issue 295)",
+                            FamilyNames[family_], index, copy_->groups.size(), live);
+                }
+            } else if (index < copy_->groups.size() && R<u64>(R<u64>(table_) + 8ull * index) != copy_->groups[index]) {
+                ++other_live_;
+            }
+        }
+        if (index >= copy_->groups.size()) {
+            if (rt_stats[family_].past_copy.fetch_add(1, std::memory_order_relaxed) < 8) {
+                TLG_LOG(CP, Error, "staging reader: a {} record names group {} of a recording whose table held {} groups: record not read (issue 295)",
+                        FamilyNames[family_], index, copy_->groups.size());
+            }
+            return 0;
+        }
+        return copy_->groups[index];
+    }
+
+private:
+    u32 family_;
+    u64 table_;
+    std::shared_ptr<TableCopy> copy_;
+    bool table_locked_;
+    mutable u64 records_ = 0, past_live_ = 0, other_live_ = 0;
+};
+
 void ReaderBody(u64 rd, u64 frame, Sink& sink, StackMirror& stack) {
     if (!sink.dry && R<u64>(rd + 0x2c0) != 0) {
         Call1(0x02473180, R<u64>(rd + 0x2c0)); // the CPU waits the async queue's label
         W<u64>(R<u64>(rd + 0x2c0), 0x11);
         Call1(0x0246e8e0, R<u64>(R<u64>(R<u64>(Global(RenderDevice)) + 0x2c8) + 0x30258)); // a new async batch
     }
+    const ReaderCopies copies = TakeCopies(); // issue 295: after the label wait, once for the three families
     u64 result = R<u64>(frame + 0x31e90);
     // block 1: the ray hits (0x70-byte records, at most 0x400) into each group's list (+ 0x58, 0x80-byte entries)
     if (R<u32>(rd + 0x2710) != 0) {
@@ -188,10 +347,14 @@ void ReaderBody(u64 rd, u64 frame, Sink& sink, StackMirror& stack) {
         const u32 count = R<u32>(counter);
         if (count != 0) {
             n = count < 0x400 ? count : 0x400;
-            const auto group_of = [&](u64 record) { return R<u64>(R<u64>(frame + 0x31e30) + 8ull * R<u16>(record + 0x6a)); };
+            const Resolver group_at(copies, 0, frame + 0x31e30, false);
             for (u32 i = 0; i < n; ++i) {
                 const u64 record = records + 0x70ull * i;
-                const u64 group = group_of(record);
+                const u64 group = group_at(R<u16>(record + 0x6a));
+                if (group == 0) {
+                    stack.keep[i] = 0; // past the recording's table (counted, logged)
+                    continue;
+                }
                 Call1(0x01583580, group + 0x10);
                 Call1(0x01271ab0, group + 0x28);
                 Call1(0x015836b0, group + 0x58);
@@ -214,7 +377,10 @@ void ReaderBody(u64 rd, u64 frame, Sink& sink, StackMirror& stack) {
                 }
                 const u64 record = records + 0x70ull * i;
                 const u32 key = R<u32>(record + 0x68), word = R<u32>(record + 0x6c);
-                const u64 group = R<u64>(R<u64>(frame + 0x31e30) + 8ull * (key >> 16));
+                const u64 group = group_at(key >> 16);
+                if (group == 0) {
+                    continue; // past the recording's table (counted, logged)
+                }
                 Call1(0x01583580, group + 0x10);
                 Call1(0x01271ab0, group + 0x28);
                 Call1(0x015836b0, group + 0x58);
@@ -264,10 +430,14 @@ void ReaderBody(u64 rd, u64 frame, Sink& sink, StackMirror& stack) {
             if (count != 0) {
                 n = count < 0x2000 ? count : 0x2000;
                 Call1(0x01ce58e0, table);
+                const Resolver group_at(copies, 1, table, true);
                 for (u32 i = 0; i < n; ++i) {
                     const u64 record = records + 0x90ull * i;
                     const u32 key = R<u32>(record + 0x80), word = R<u32>(record + 0x84);
-                    const u64 group = R<u64>(R<u64>(table) + 8ull * (key >> 16));
+                    const u64 group = group_at(key >> 16);
+                    if (group == 0) {
+                        continue; // past the recording's table (counted, logged)
+                    }
                     Call1(0x01271980, group + 0x10);
                     Call1(0x01271ab0, group + 0x28);
                     Call1(0x01271be0, group + 0x48);
@@ -311,7 +481,8 @@ void ReaderBody(u64 rd, u64 frame, Sink& sink, StackMirror& stack) {
         const u64 items_c = Map(R<u64>(rd + 0x2888));
         const u64 index_count = Map(R<u64>(rd + 0x28b0));
         const u64 index_list = Map(R<u64>(rd + 0x28a8));
-        const auto item_group = [&](u32 key) { return R<u64>(R<u64>(table) + 8ull * (key >> 16)); };
+        std::optional<Resolver> group_at; // made under the table's lock, at its first take below
+        const auto item_group = [&](u32 key) { return (*group_at)(key >> 16); };
         const auto snapshot = [](u64 group) {
             Call1(0x012819c0, group + 0x30);
             Call1(0x01271ab0, group + 0x18);
@@ -331,10 +502,14 @@ void ReaderBody(u64 rd, u64 frame, Sink& sink, StackMirror& stack) {
                 indices[i] = R<u32>(index_list + 4ull * i);
             }
             Call1(0x01c995b0, table);
+            group_at.emplace(copies, 2, table, true);
             for (u32 i = 0; i < n; ++i) {
                 const u64 record = items_a + 0x28ull * indices[i];
                 const u32 key = R<u32>(record + 0x24);
                 const u64 group = item_group(key);
+                if (group == 0) {
+                    continue; // past the recording's table (counted, logged)
+                }
                 snapshot(group);
                 const u32 item = key & 0xffff;
                 if (item < R<u32>(group + 0x38)) {
@@ -367,6 +542,9 @@ void ReaderBody(u64 rd, u64 frame, Sink& sink, StackMirror& stack) {
                     const u64 record = hits + 0x30ull * i;
                     const u32 key = R<u32>(record + 0x28), word = R<u32>(record + 0x2c);
                     const u64 group = item_group(key);
+                    if (group == 0) {
+                        continue; // past the recording's table (counted, logged)
+                    }
                     snapshot(group);
                     const u32 item = key & 0xffff;
                     if (item < R<u32>(group + 0x38)) {
@@ -406,6 +584,9 @@ void ReaderBody(u64 rd, u64 frame, Sink& sink, StackMirror& stack) {
                     const u64 record = items_c + 0x90ull * i;
                     const u32 key = R<u32>(record + 0x80), word = R<u32>(record + 0x84);
                     const u64 group = item_group(key);
+                    if (group == 0) {
+                        continue; // past the recording's table (counted, logged)
+                    }
                     snapshot(group);
                     u8 entry[0xb0];
                     std::memcpy(entry, reinterpret_cast<const void*>(record), 0x80);
@@ -434,6 +615,46 @@ std::mutex srv_mutex;
 std::string srv_first;
 
 } // namespace
+
+void NoteRecordedTable(u32 family, u64 table) {
+    if (family >= Families || LegacyOn() || LegacyTableOn()) {
+        return; // the switch gives the old resolve back whole: no copy, no reference held
+    }
+    auto copy = std::make_shared<TableCopy>();
+    const u32 count = R<u32>(table + 8);
+    copy->groups.reserve(count);
+    for (u32 i = 0; i < count; ++i) {
+        const u64 group = R<u64>(R<u64>(table) + 8ull * i);
+        AddRef32(group);
+        copy->groups.push_back(group);
+    }
+    rt_stats[family].copies.fetch_add(1, std::memory_order_relaxed);
+    std::shared_ptr<TableCopy> old;
+    {
+        auto& copies = Copies();
+        std::scoped_lock lock{copies.mutex};
+        old = std::move(copies.pending[family]); // a second recording before the submit (not expected): the newer one made the records
+        copies.pending[family] = std::move(copy);
+    }
+    old.reset(); // its references given back outside our lock
+}
+
+void NoteRecordingSubmitted() {
+    std::array<std::shared_ptr<TableCopy>, Families> old;
+    {
+        auto& copies = Copies();
+        std::scoped_lock lock{copies.mutex};
+        ++copies.submits;
+        for (u32 f = 0; f < Families; ++f) {
+            if (copies.pending[f] != nullptr) {
+                copies.pending[f]->recording = copies.submits;
+                old[f] = std::move(copies.submitted[f]);
+                copies.submitted[f] = std::move(copies.pending[f]);
+            }
+        }
+    }
+    // the replaced copies' references are given back here, outside our lock (a reader still holding one gives them back when it ends)
+}
 
 u64 PS4_SYSV_ABI StagingReader(u64 device, u64 frame, u64, u64, u64, u64, u64, u64) {
     if (LegacyOn()) {
@@ -976,6 +1197,18 @@ u64 FindHandler(const char* name) {
     return 0;
 }
 
+static nlohmann::json ReaderTablesReport() {
+    nlohmann::json j = {{"legacy", LegacyTableOn()}};
+    for (u32 f = 0; f < Families; ++f) {
+        const auto& s = rt_stats[f];
+        j[FamilyNames[f]] = {{"copies", s.copies.load()},       {"reads", s.reads.load()},         {"records", s.records.load()},
+                             {"no_copy", s.no_copy.load()},     {"older", s.older.load()},         {"differ", s.differ.load()},
+                             {"past_live", s.past_live.load()}, {"other_live", s.other_live.load()}, {"past_copy", s.past_copy.load()},
+                             {"during_recording", s.during_recording.load()}};
+    }
+    return j;
+}
+
 nlohmann::json Report() {
     std::lock_guard lock{srv_mutex};
     return {{"enabled", !LegacyOn()},
@@ -985,6 +1218,7 @@ nlohmann::json Report() {
                          {"selector_miss", triple_selector_miss.load()}}},
             {"reader", {{"calls", sr_calls.load()}, {"rays", sr_rays.load()}, {"rays_kept", sr_rays_kept.load()}, {"boxes", sr_boxes.load()},
                         {"boxes_kept", sr_boxes_kept.load()}, {"index", sr_index.load()}, {"hits", sr_hits.load()}, {"items", sr_items.load()}}},
+            {"reader_tables", ReaderTablesReport()},
             {"fur", {{"calls", fur_calls.load()}, {"pending", fur_pending.load()}, {"packed", fur_packed.load()}}},
             {"fur_verify", {{"runs", furv_runs.load()}, {"same", furv_same.load()}, {"differ", furv_differ.load()}}},
             {"reader_verify", {{"runs", srv_runs.load()}, {"same", srv_same.load()}, {"differ", srv_differ.load()}, {"entries", srv_entries.load()},
