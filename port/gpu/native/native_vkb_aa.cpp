@@ -63,7 +63,10 @@ bool PicturePart(char part) {
     static const std::string parts = [] {
         const char* e = std::getenv("TLG_VKB_PICTURE_SETTINGS");
         const std::string v = e != nullptr ? e : "";
-        return v.empty() || v == "1" ? std::string("fsba") : v == "0" ? std::string() : v;
+        // The scene texture bias is off by default, both parts: u (upscale term, log2(render / output), -0.5 at 2560 of 3840) and b (the Lab
+        // tab's extra bias, default -1.00). Any negative bias on the scene pass makes the boy's hair and Trico's fur sparkle with white dots
+        // while the camera orbits (s11_ColumnCorridor _050_CC_diving_01_001, hair dots per frame: -0.5 = 31, 0 = 1, +0.5 = 2.5).
+        return v.empty() ? std::string("fsa") : v == "1" ? std::string("fsuba") : v == "0" ? std::string() : v;
     }();
     return parts.find(part) != std::string::npos;
 }
@@ -2142,7 +2145,7 @@ SamplerLook LookFor(u32 mrt_mask) {
     // size; issue 188: while the AA upscales (UpscaleNow), that term in quarter steps, rounded (Quality 1280 of 1920: -0.585 -> -0.5)
     // their SceneMipBias is 0 under TAA: no bias then
     const bool scene_pass = std::popcount(mrt_mask & 0xffu) >= 5 && Running() && Chosen() != Kind::Taa;
-    if (scene_pass && UpscaleNow()) {
+    if (PicturePart('u') && scene_pass && UpscaleNow()) {
         look.bias_q = static_cast<s32>(std::lround(4.0 * std::log2(static_cast<double>(Sizes().rw) / Sizes().ow)));
     }
     if (PicturePart('b') && scene_pass) {
@@ -2198,7 +2201,7 @@ nlohmann::json Report() {
             {"jittered_mesh_redraws", c_jittered_meshes.load()},
             {"scene_depth_notes_on_workers", c_depth_notes_on_workers.load()},
             {"mesh_key_index_data", MeshKeySwitch()}, // issue 54
-            {"picture_settings", {{"fallback_fsr3", PicturePart('f')}, {"sharpening", PicturePart('s')}, {"scene_bias", PicturePart('b')}, {"aniso", PicturePart('a')},
+            {"picture_settings", {{"fallback_fsr3", PicturePart('f')}, {"sharpening", PicturePart('s')}, {"upscale_bias", PicturePart('u')}, {"scene_bias", PicturePart('b')}, {"aniso", PicturePart('a')},
                                   {"rcas_passes", c_rcas_passes.load()}, {"rcas_broken", rcas_broken}, {"sharpness_env_ignored", sharpness_env_noted.load()},
                                   {"scene_bias_draws", c_scene_bias_draws.load()}}},
             {"game_smaa", {{"row_off_switch", SmaaRowOffSwitch()}, {"drawn", c_smaa_drawn.load()}, {"cleared_for_our_aa", c_smaa_cleared_aa.load()},
