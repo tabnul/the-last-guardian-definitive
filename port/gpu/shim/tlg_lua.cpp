@@ -1389,6 +1389,16 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
                 }).detach();
             }
         }
+        // Scripted tests (dev): a Lua test script holds the pad ("--TLGLOG pad lx=128 ly=0 triangle").
+        // Does nothing unless TLG_PAD_FILE is set.
+        if (text.starts_with("pad ")) {
+            if (const char* pf = std::getenv("TLG_PAD_FILE"); pf && *pf) {
+                if (FILE* f = std::fopen(pf, "w")) {
+                    std::fwrite(text.data() + 4, 1, text.size() - 4, f);
+                    std::fclose(f);
+                }
+            }
+        }
         if (text.starts_with("mission ") || text.starts_with("demo ") || text.starts_with("fade out")) {
             tlg_pad_timeline(std::string(text).c_str());
         }
