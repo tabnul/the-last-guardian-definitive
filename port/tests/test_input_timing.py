@@ -30,7 +30,7 @@ class InputTimingCode(unittest.TestCase):
             self.fail(f'{address:#x} not in a PT_LOAD segment')
 
         code = re.findall(r'\{(0x[0-9a-f]+), (0x[0-9a-f]+), (0x[0-9a-f]+)ull\}', HEADER.read_text())
-        self.assertEqual(len(code), 10)
+        self.assertEqual(len(code), 14)
         for address, size, value in code:
             with self.subTest(address=address):
                 self.assertEqual(fnv(read(int(address, 16), int(size, 16))), int(value, 16))

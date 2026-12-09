@@ -18,6 +18,13 @@
  * lock). Right after that memcpy the snapshot's button counts and stick hold ages are replaced
  * with 30 Hz-equivalent counts from the update's dt. The live counts, axes, bits, seconds timers
  * and stamina stay native. At 30 FPS the counts are the game's own.
+ *
+ * Stick runs (frame-rate-gaps.md track B, engine.db GAP-1205-08): the stick update (0x730360) also
+ * counts updates in a row with the stick past a threshold (+0x1e4) and with its velocity past one
+ * (+0x1ec), and publishes NormMagnitudeByContinousInput (+0x168) / InputVelocityByContinousInput
+ * (+0x17c) only once a run reaches ValidContinousFrame (+0x160, 3): 100 ms at 30 FPS, 25 ms at 120.
+ * These live counters are set before each update so that the game's own +1 lands on the 30 Hz count
+ * of the run's game time; the compare and the publish stay the game's. TLG_INPUT_STICK_RUNS=0: off.
  */
 enum {
     TLG_INPUT_UPDATE = 0x72d170,         /* CharacterSensorExt::update(sensor, dt) */
@@ -37,6 +44,10 @@ enum {
     TLG_INPUT_STICK_SNAPSHOT = 0x2be0,
     TLG_INPUT_STICK_STRIDE = 0x1f0,
     TLG_INPUT_STICK_AGE = 0x1e0,
+    TLG_INPUT_STICK_RUN_MAGNITUDE = 0x1e4, /* updates in a row past the magnitude threshold */
+    TLG_INPUT_STICK_RUN_VELOCITY = 0x1ec,  /* updates in a row past the velocity threshold */
+    TLG_INPUT_STICK_VALID_RUN = 0x160,     /* ValidContinousFrame (3) */
+    TLG_INPUT_STICK_RUNS = 2,
     TLG_INPUT_TRAMPOLINE = 0,
     TLG_INPUT_ENTRY_RELAY = 32,
     TLG_INPUT_COPY_RELAY = 64,
@@ -58,6 +69,10 @@ static const TlgInputCode tlg_input_code[] = {
     {0x731638, 0x0b, 0x9fed0f8e750fb647ull},  /* +1 */
     {0x731750, 0x08, 0x97085dbebca684b8ull},  /* store */
     {0x731fb5, 0x11, 0x59acbe625b961d8dull},  /* stick snapshot copy takes the age along */
+    {0x731643, 0x26, 0xb6408a05e4410917ull},  /* +0x1e4 run: +1 past the threshold, else 0 */
+    {0x7316da, 0x0a, 0x8b95f3007ae37528ull},  /* run >= ValidContinousFrame (+0x160) */
+    {0x731758, 0x08, 0x105e0229a039ca48ull},  /* store +0x1e4 */
+    {0x731876, 0x2e, 0x848d9fa3365cf1bfull},  /* +0x1ec run, compare, publish +0x17c */
 };
 
 static inline uint64_t tlg_input_fnv(const unsigned char *bytes, size_t size) {
@@ -82,6 +97,32 @@ static inline int32_t tlg_input_hold_step(TlgInputHold *hold, uint32_t raw, floa
     hold->previous = raw;
     double rounded = hold->ticks + 0.00001; /* float(1/60) accumulated roundoff */
     return rounded >= INT32_MAX ? INT32_MAX : (int32_t)rounded;
+}
+
+/* One stick run counter. Before the update: the value to put in the live counter (the game adds 1
+ * when the run goes on). After it: the counter the game left. At 30 FPS nothing changes. */
+typedef struct { int active; double ticks; int32_t written; } TlgInputRun;
+
+static inline int32_t tlg_input_run_before(TlgInputRun *run, int32_t live, float dt) {
+    run->written = live;
+    if (run->active && live > 0 && dt > 0.0f && dt <= 3.402823466e38f) {
+        double next = run->ticks + 30.0 * (double)dt + 0.00001;
+        int32_t target = next >= INT32_MAX ? INT32_MAX : (int32_t)next;
+        run->written = target > 1 ? target - 1 : 0;
+    }
+    return run->written;
+}
+
+static inline void tlg_input_run_after(TlgInputRun *run, int32_t live, float dt) {
+    if (live <= 0) { run->active = 0; run->ticks = 0; return; }
+    if (live == run->written) return;                      /* not updated this time (a 0 we wrote reads as a release above) */
+    if (live == run->written + 1 && run->active) {
+        if (dt > 0.0f && dt <= 3.402823466e38f) run->ticks += 30.0 * (double)dt;
+        if (run->ticks < live) run->ticks = live;
+        return;
+    }
+    run->active = 1;                                        /* a new run (1), or one seen late */
+    run->ticks = live;
 }
 
 static inline void tlg_input_abs_jump(unsigned char *out, uintptr_t target) {

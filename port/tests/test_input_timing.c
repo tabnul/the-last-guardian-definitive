@@ -50,6 +50,52 @@ int main(void) {
     unsigned char branch[8];
     assert(tlg_input_rel_branch(branch, 0x1000, 0x2000, sizeof(branch), 0) && branch[0] == 0xe9 && branch[7] == 0x90);
     assert(!tlg_input_rel_branch(branch, 0, (uintptr_t)1 << 40, sizeof(branch), 1));
+    /* Stick runs: the game's own update (+1 while past the threshold, else 0), with our counter set before it. Returns the
+     * number of updates until the run reaches 3 (ValidContinousFrame). */
+    for (int rate = 0; rate < 4; ++rate) {
+        static const float dts[] = {1.0f / 30.0f, 1.0f / 60.0f, 1.0f / 120.0f, 1.0f / 144.0f};
+        static const int want[] = {3, 5, 9, 11}; /* 1 + 2 x (rate / 30): 66.7 ms of run time at every rate */
+        TlgInputRun run = {0};
+        int32_t live = 0;
+        int updates = 0;
+        while (live < 3) {
+            live = tlg_input_run_before(&run, live, dts[rate]);
+            ++live;                                   /* the game: past the threshold */
+            tlg_input_run_after(&run, live, dts[rate]);
+            ++updates;
+            assert(updates < 100);
+        }
+        assert(updates == want[rate]);
+        /* released: the game writes 0 and the next run starts at 1 */
+        live = tlg_input_run_before(&run, live, dts[rate]);
+        live = 0;
+        tlg_input_run_after(&run, live, dts[rate]);
+        assert(!run.active);
+        live = tlg_input_run_before(&run, live, dts[rate]);
+        assert(live == 0);
+        ++live;
+        tlg_input_run_after(&run, live, dts[rate]);
+        assert(run.active && live == 1);
+    }
+    /* 30 FPS: exactly the game's counts (the counter is never changed). */
+    TlgInputRun g = {0};
+    int32_t glive = 0;
+    for (int32_t i = 1; i <= 50; ++i) {
+        assert(tlg_input_run_before(&g, glive, 1.0f / 30.0f) == glive);
+        tlg_input_run_after(&g, ++glive, 1.0f / 30.0f);
+        assert(glive == i);
+    }
+    /* A stick block the update did not touch keeps its time (when the counter we wrote is above 0; a 0 we wrote that stays 0
+     * reads as a release, which only restarts the run at 1). */
+    TlgInputRun skip = {0};
+    int32_t slive = tlg_input_run_before(&skip, 0, 1.0f / 30.0f);
+    tlg_input_run_after(&skip, ++slive, 1.0f / 30.0f);
+    slive = tlg_input_run_before(&skip, slive, 1.0f / 30.0f);
+    tlg_input_run_after(&skip, ++slive, 1.0f / 30.0f);
+    const double before = skip.ticks;
+    slive = tlg_input_run_before(&skip, slive, 1.0f / 30.0f);
+    tlg_input_run_after(&skip, slive, 1.0f / 30.0f);    /* unchanged: not updated */
+    assert(skip.active && skip.ticks == before);
     puts("input timing: ok");
     return 0;
 }
