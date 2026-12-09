@@ -1075,10 +1075,18 @@ std::string SetChunk() {
     code += TlgLab::Lua(s.wind_skip.load());
     code += DevChunk();
     code += FunChunk();
-    // tabnul's s14 column cap (old renderer only): the new engine (TLG_VKB=1) has the root fix
-    // (lua_patches.json StayCondor rule, engine.db COLUMN-JUMP-120) and no cap.
-    static const bool vkb_renderer = [] { const char* e = std::getenv("TLG_VKB"); return e && e[0] == '1'; }();
-    if (!vkb_renderer) code += ColumnCapLua;
+    // tabnul's s14 column cap: only when the root fix is not loaded (lua_patches.json StayCondor rule, engine.db
+    // COLUMN-JUMP-120). The rules load on both renderers (native_hooks.cpp IsGameHook) unless TLG_LUA_TIME=0, or on the old
+    // renderer TLG_GAME_HOOKS=0.
+    static const bool root_fix = [] {
+        const char* lua_time = std::getenv("TLG_LUA_TIME");
+        const char* vkb = std::getenv("TLG_VKB");
+        const char* game_hooks = std::getenv("TLG_GAME_HOOKS");
+        const bool rules = lua_time == nullptr || lua_time[0] != '0';
+        const bool hooks = (vkb != nullptr && vkb[0] == '1') || game_hooks == nullptr || game_hooks[0] != '0';
+        return rules && hooks;
+    }();
+    if (!root_fix) code += ColumnCapLua;
     code += MischiefLua;
     code += std::string("_TLGMISCHIEF=") + (s.mod_mischief.load() ? "true" : "false") +
             " _TLGTRUSTON=" + (s.trust_meter.load() != 0 ? "true" : "false") + "\n";

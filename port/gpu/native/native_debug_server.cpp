@@ -656,7 +656,14 @@ void RegisterBuiltins() {
     Register("/drain", "(N6a, TLG_DRAIN_AUDIT=1) the command processor's wait for queued memory writes: did any guest read of the planning touch a pending write",
              [](const Params&) { return Core::DrainAudit::Report(); });
     Register("/zpassgen", "(N6.3i, TLG_ZPASS_GEN=1) the cascade generator: passes generated, run by the loop, declined (and why), verify runs and their differences, the learned variant table",
-             [](const Params&) { return Core::NativeZPassGen::Report(); });
+             [](const Params&) -> nlohmann::json {
+                 // its reports read game globals relative to the image base, which the guest hooks' install sets: without it (the old
+                 // renderer with TLG_GAME_HOOKS=0) they read unmapped low addresses and faulted the game during a stage load (2026-12-09)
+                 if (Core::NativeDraw::ImageBase() == 0) {
+                     return {{"available", false}, {"why", "no game image base (guest hooks not installed)"}};
+                 }
+                 return Core::NativeZPassGen::Report();
+             });
     Register("/threads", "CPU use of the busiest threads since the previous call", Threads);
     Register("/memory", "?addr=0x..&size=N (max 65536): guest memory as hex", Memory);
     Register("/log", "?lines=N&filter=text&file=shad_log.txt: tail of a log file", Log);

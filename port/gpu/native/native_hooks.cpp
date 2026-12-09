@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -712,7 +713,20 @@ u64 EbootBase() noexcept {
     return g_eboot_base.load(std::memory_order_acquire);
 }
 
-void InstallForEboot(VAddr base, u64 image_size) {
+bool IsGameHook(std::string_view name) noexcept {
+    // GameTimeContinuousStep stays with the backend: on the old renderer the unlocked mode's game_step_raw patch and the slow-motion step
+    // (src/probe.c install_slowmo_step) already set the game's step.
+    static constexpr std::string_view game[] = {"LuaDumpLoadBuffer", "GameTimeEnvPhase", "GameTimeParticleA", "GameTimeParticleB",
+                                                "GameTimeParticleC", "GameTimeAttachPull"};
+    for (const auto g : game) {
+        if (name == g) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void InstallForEboot(VAddr base, u64 image_size, bool game_only) {
     g_eboot_base.store(base, std::memory_order_release);
     struct ReadyAtExit {
         ~ReadyAtExit() {
@@ -721,7 +735,9 @@ void InstallForEboot(VAddr base, u64 image_size) {
     } ready_at_exit;
     NativeDraw::SetImageBase(base);
     stub_area_base = base;
-    InstallSpans(base, image_size);
+    if (!game_only) {
+        InstallSpans(base, image_size);
+    }
     // M3 (5): the user's custom_configs file, else the built-in one (native/data)
     std::string source;
     const std::string text = Core::BuiltinData::Read(MemoryPatcher::g_game_serial, ".hooks.json", source);
@@ -753,7 +769,7 @@ void InstallForEboot(VAddr base, u64 image_size) {
         // The hook file is made for one build of the game's code: where an entry names the bytes the code must have, all of them must match.
         u32 mismatches = 0;
         for (const auto& item : config.at("hooks")) {
-            if (!item.contains("expect")) {
+            if (!item.contains("expect") || (game_only && !IsGameHook(item.value("name", std::string())))) {
                 continue;
             }
             const auto address = item.contains("ghidra") ? ParseHex(item.at("ghidra")) - ghidra_base : ParseHex(item.at("offset"));
@@ -785,6 +801,9 @@ void InstallForEboot(VAddr base, u64 image_size) {
                 const auto mode_name = item.value("mode", std::string("count"));
                 const bool acting = mode_name == "call" || mode_name == "mid";
                 if (acting != (pass == 0)) {
+                    continue;
+                }
+                if (game_only && !IsGameHook(item.at("name").get<std::string>())) {
                     continue;
                 }
             }
@@ -876,6 +895,9 @@ void InstallForEboot(VAddr base, u64 image_size) {
             }
         }
         LOG_INFO(Core, "guest hooks: {} installed, {} failed ({})", installed, failed, source);
+        if (game_only) {
+            std::printf("Game fixes (old renderer): %u hooks installed, %u failed\n", installed, failed);
+        }
     } catch (const std::exception& e) {
         TLG_LOG(HOOK, Error, "guest hooks: bad configuration {}: {}", source, e.what());
     }

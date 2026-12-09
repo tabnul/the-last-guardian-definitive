@@ -28,6 +28,7 @@
 #include <SDL3/SDL.h>
 #include "../tlggpu.h"
 #include "common/elf_info.h"
+#include "common/memory_patcher.h"
 #include "common/logging/log.h"
 #include "common/rdtsc.h"
 #include "core/libraries/kernel/orbis_error.h"
@@ -456,6 +457,15 @@ extern "C" void tlggpu_set_guest_image(std::uintptr_t base, std::uint64_t size) 
 extern "C" void tlggpu_install_hooks(std::uintptr_t image_base, std::uint64_t image_size) { // VKB
     if (Core::Vkb::On()) {
         Core::GuestHooks::InstallForEboot(image_base, image_size);
+        return;
+    }
+    // The old renderer (frame-rate-gaps.md track A): the game-logic fixes only (Lua frame-rate rules, 1/30 s environment and
+    // particle steps, held-character pull limit). TLG_GAME_HOOKS=0: none, as before.
+    const char* e = std::getenv("TLG_GAME_HOOKS");
+    if (e == nullptr || e[0] != '0') {
+        // the hook file is looked up by the game's serial: the new engine sets it in its GnmDriver start-up, which the old renderer never runs
+        MemoryPatcher::g_game_serial = std::string{Common::ElfInfo::Instance().GameSerial()};
+        Core::GuestHooks::InstallForEboot(image_base, image_size, true);
     }
 }
 
