@@ -44,6 +44,11 @@ extern "C" uint32_t runtime_thread_tcb_offset(void);
 u64 GuestTcb() {
     return __readgsqword(runtime_thread_tcb_offset());
 }
+/// TLG_LEGACY_ENGINE_CALL_ARGS=1: the game calls of this file without the arguments the game function reads (the state before 2026-12-10, argument audit).
+bool OldCallArgs() {
+    static const bool on = [] { const char* e = std::getenv("TLG_LEGACY_ENGINE_CALL_ARGS"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
 bool TaskOff() {
     static const bool off = [] {
         const char* legacy = std::getenv("TLG_LEGACY_ENGINE_SOUND");
@@ -504,7 +509,13 @@ void Tail(u64 task, u64 condor) {
         W<u32>(record + 0x11c, static_cast<u32>(static_cast<s64>(hits)));
         W<float>(record + 0x120, mean);
         const u64 sound = R<u64>(R<u64>(Global(App)) + 0x100);
-        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Vcall(sound, 0xa0))(sound);
+        // Slot 0xa0 takes the hit count (an int in esi: 0x01e3c600 stores it as a float), as the game passes it (0x01ad9225 vcvttss2si rsi).
+        // LEGACY(TLG_LEGACY_ENGINE_CALL_ARGS): =1 passes only the object (the callee then stores whatever esi holds).
+        if (OldCallArgs()) {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Vcall(sound, 0xa0))(sound);
+        } else {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(sound, 0xa0))(sound, static_cast<u64>(static_cast<s64>(hits)));
+        }
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float)>(Vcall(sound, 0xb0))(sound, mean);
     }
     for (u32 i = 0; i < 4; ++i) {

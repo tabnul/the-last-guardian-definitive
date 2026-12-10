@@ -3067,13 +3067,24 @@ u64 PS4_SYSV_ABI AmbientOcclusion(GuestHooks::MidContext* c) {
     return Global(0x01c64680);
 }
 
+/// TLG_LEGACY_ENGINE_CALL_ARGS=1: the game calls of this file without the arguments the game function reads (the state before 2026-12-10, argument audit).
+bool OldCallArgs() {
+    static const bool on = [] { const char* e = std::getenv("TLG_LEGACY_ENGINE_CALL_ARGS"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
 u64 PS4_SYSV_ABI ForwardPasses(GuestHooks::MidContext* c) {
     if (LegacyOn("ForwardPasses") || !Core::Vkb::On()) {
         return 0; // the PS4 path needs the engine's EOP packet
     }
     const u64 rd = c->r13, view = c->r8, sp = c->rsp;
     const u64 env_texture = R<u64>(sp + 0xd0);
-    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Global(0x01c44560))(rd + 0x4620, R<u64>(rd + 0x2d8), R<u64>(sp + 0xc8), env_texture);
+    // 0x01c44560 reads a fifth argument (r8, 0x01c4457f): the view, which the game's own call (0x01c646a1) leaves in r8.
+    // LEGACY(TLG_LEGACY_ENGINE_CALL_ARGS): =1 passes four (the callee then reads whatever r8 holds).
+    if (OldCallArgs()) {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Global(0x01c44560))(rd + 0x4620, R<u64>(rd + 0x2d8), R<u64>(sp + 0xc8), env_texture);
+    } else {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Global(0x01c44560))(rd + 0x4620, R<u64>(rd + 0x2d8), R<u64>(sp + 0xc8), env_texture, view);
+    }
     const auto lod_bias = [&] {
         if (R<u64>(rd + 0x8930) != 0) {
             const float bias = R<u32>(Global(ProFrameParity)) != 0 ? R<float>(Global(0x024f1530)) : R<float>(Global(0x024f152c));
