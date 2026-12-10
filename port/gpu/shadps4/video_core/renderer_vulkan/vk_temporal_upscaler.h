@@ -91,7 +91,17 @@ public:
     [[nodiscard]] bool GameMotion() const noexcept {
         return game_motion_on && game_motion_ok && jitter_active;
     }
-    [[nodiscard]] u64 SkyMotionPs() const noexcept { return sky_motion_ps; }
+    /// The game's sky pass: drawn right after the G-buffer into the scene colour (target 0), a constant (1)
+    /// and the motion target (2), so it marks where this frame's motion target is. The game has one pixel
+    /// shader per sky kind (issue #157: the night sky in Trico's cave after the spear is a cube map).
+    [[nodiscard]] bool IsSkyMotionPs(u64 hash) const noexcept {
+        for (u32 i = 0; i < sky_motion_count; ++i) {
+            if (sky_motion_ps[i] == hash) {
+                return true;
+            }
+        }
+        return false;
+    }
     /// The game's SMAA blending-weight pass (vertex shader; edges 0ea3ec8b, blend 0811cca2).
     /// While DLAA runs it is cleared instead: zero weights make the blend pass a plain copy,
     /// so DLSS gets the unfiltered, temporally consistent edges it expects.
@@ -320,7 +330,9 @@ private:
     bool game_motion_on = true;
     bool game_motion_ok = true; ///< false after a format mismatch
     bool jitter_active = false; ///< this frame jitters for DLSS (OnFrameStart)
-    u64 sky_motion_ps = 0x5fce13a4;
+    // 5fce13a4: sky texture, writes the sky's camera motion; 097006b3: sky cube map (night), writes zero motion.
+    std::array<u64, 8> sky_motion_ps{0x5fce13a4, 0x097006b3};
+    u32 sky_motion_count = 2;
     u64 game_trigger_hash = 0x252f2091;
     struct GameFrame {
         VideoCore::ImageId scene{}, motion{}, depth{};
