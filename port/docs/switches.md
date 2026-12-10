@@ -334,6 +334,7 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 | `TLG_UPSCALE_BEFORE_CS` | hex shader hash (default `9a9cf8a9`) | test | Compute shader before which the generic FSR 3.1 path runs on scene colour. |
 | `TLG_UPSCALE_PS` | hex shader hash (default: found at run time) | test | Engine-upscale mode (TLG_RENDER_RESOLUTION): the game's PS_Upscale pixel shader that DLSS/FSR/XeSS replaces. |
 | `TLG_VK_FAULT` | first char `1` = on; else off | debug | Enables VK_EXT_device_fault to report which GPU draw faulted on a device lost; launcher Advanced logging / Debug > Flags sets 1. |
+| `TLG_VKB_STORED_SHADOW_RESIZE` | `0` = off; unset/other = on (default on) | test | New engine (`TLG_VKB=1`): drops a stored far shadow made at another shadow size (shadow_scale 2/4) so the game draws it again at the current size; 0 = old behaviour (far shadow missing, scene too bright). |
 | `TLG_WARN_META_TEXTURE` | any value = on (even `0`); unset = off | debug | Logs a warning when a shader samples a texture address that is GPU metadata (costs a hash lookup per texture per draw). |
 | `TLG_WAVE64_STAGES` | `1` = on; unset/other = off | player | Requests 64-wide subgroups only for stages the driver lists as supporting it (fixes a validation error on RDNA2/3, PR #173); launcher Debug > Flags sets 1. |
 | `TLG_XESS` | `0` = off; unset/other = on (needs libxess.dll, Windows) | debug | 0 never loads XeSS, so it is reported unavailable. |
