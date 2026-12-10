@@ -1482,7 +1482,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         }
     }
     if (upscaler->Enabled() &&
-        pipeline->FragmentHash() == upscaler->SkyMotionPs()) {
+        upscaler->IsSkyMotionPs(pipeline->FragmentHash())) {
         upscaler->OnGameMotionPass(cb_descs[0].first, cb_descs[2].first, db_desc.first);
         ReadJitterControl();
     }
@@ -1797,7 +1797,7 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     motion_geometry = 0;
     PrepareRenderState(pipeline);
     if (upscaler->Enabled() &&
-        pipeline->FragmentHash() == upscaler->SkyMotionPs()) {
+        upscaler->IsSkyMotionPs(pipeline->FragmentHash())) {
         upscaler->OnGameMotionPass(cb_descs[0].first, cb_descs[2].first, db_desc.first);
         ReadJitterControl();
     }

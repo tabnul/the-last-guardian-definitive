@@ -227,7 +227,20 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
         trigger_hash = std::strtoull(hash, nullptr, 16);
     }
     if (const char* v = std::getenv("TLG_GAME_MOTION")) game_motion_on = v[0] != '0';
-    if (const char* hash = std::getenv("TLG_SKY_PS")) sky_motion_ps = std::strtoull(hash, nullptr, 16);
+    // TLG_SKY_PS: a comma-separated list of hex hashes in place of the built-in sky shaders.
+    if (const char* list = std::getenv("TLG_SKY_PS")) {
+        sky_motion_count = 0;
+        for (char* end = nullptr; *list && sky_motion_count < sky_motion_ps.size(); list = end) {
+            const u64 hash = std::strtoull(list, &end, 16);
+            if (end == list) {
+                break;
+            }
+            sky_motion_ps[sky_motion_count++] = hash;
+            while (*end == ',' || *end == ' ') {
+                ++end;
+            }
+        }
+    }
     if (const char* hash = std::getenv("TLG_GAME_TRIGGER_CS")) {
         game_trigger_hash = std::strtoull(hash, nullptr, 16);
     }

@@ -321,7 +321,7 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 | `TLG_SHADER_RECIPES` | first char `0` = off; else on (default on) | test | Uses the `<serial>-recipes` cache folder of recorded shader recipes; 0 turns recipes off (also off with archived cache or direct memory access). |
 | `TLG_SHADER_STORE_FILL` | first char `1` = on, other non-empty = off; unset/empty = same as TLG_SHADER_STORE_LOOKUP | test | Before building a new permutation of a known program, adds that program's other permutations from the shader cache. |
 | `TLG_SHADER_STORE_LOOKUP` | first char `1` = on, other non-empty = off; unset/empty = on when shader_prebuild is on | test | A program the game meets that no pipeline key loaded is looked up in the shader cache before translating it. |
-| `TLG_SKY_PS` | hex shader hash (default `5fce13a4`) | test | Pixel shader of the sky / game motion pass where the game's motion target is taken and the jitter control file is read. |
+| `TLG_SKY_PS` | comma-separated hex shader hashes (default `5fce13a4,097006b3`) | test | Pixel shaders of the sky / game motion pass (one per sky kind) where the game's motion target is taken and the jitter control file is read. |
 | `TLG_SQUARE_PASS` | `0` = off; unset/other = on (default on) | test | Second draw that squares self-scaled MIN/MAX blends (GNM blend emulation); 0 skips it. |
 | `TLG_STAGING_KEEP_MB` | number of MB (default 512) | test | Staging ring blocks kept and never trimmed when idle. |
 | `TLG_SUBMIT_DRAWS` | number of draws, 0 = off (default 0) | player | Submits piled-up work early when this many draws were recorded before a new render pass begins (PR #174); launcher Debug > Flags sets 1024. |
