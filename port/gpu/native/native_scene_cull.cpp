@@ -20,6 +20,7 @@
 #include "native/native_scene_cull.h"
 #include "native/native_vkb.h"
 #include "tlg_settings.h"
+#include "common/logging/log.h"
 
 namespace Core::NativeSceneCull {
 using namespace Core::NativeGuest;
@@ -684,6 +685,20 @@ void CascadeSetupOurs(u64 e, u64 cam, u64 sun, u64 o) {
     const u32 size = ShadowMapSize(); // RenderSettings.shadowMapSize, times the shadow resolution setting on the new engine
     W<u32>(e + 0x114, size);
     const u32 changed = old_size != size ? 1 : 0;
+    // Stored far shadows (e + 0x70 / 0x78, the level's fixed cascades 2/3) made at another shadow size (2048 before the shadow_scale write) are
+    // sampled as if they were the current size: the far shadow goes missing (s14_CondorClash too bright). Drop such a one; the game draws it again
+    // at the current size. TLG_VKB_STORED_SHADOW_RESIZE=0 turns it off.
+    static const bool stored_resize = [] { const char* v = std::getenv("TLG_VKB_STORED_SHADOW_RESIZE"); return v == nullptr || v[0] != '0'; }();
+    if (stored_resize) {
+        for (const u32 at : {0x70u, 0x78u}) {
+            const u64 obj = R<u64>(e + at);
+            if (obj != 0 && R<u32>(obj + 0x84) != size) {
+                LOG_WARNING(Render_Vulkan, "shadow: stored far shadow +{:#x} is {} at shadow size {}, drawn again", at, R<u32>(obj + 0x84), size);
+                Release(std::atomic_ref<u64>(*reinterpret_cast<u64*>(e + at)).exchange(0));
+                W<u32>(e + (at == 0x70 ? 0xe4u : 0x104u), 1);
+            }
+        }
+    }
     alignas(16) float A[4][16], B[4][16];
     // The light frame: d = -sun normalised; b, a = (dx, dz) normalised; rows (-a, -b*dy, -dx), (0, c, -dy), (b, e, -dz).
     const float nlx = -lx, nly = -ly, nlz = -lz;

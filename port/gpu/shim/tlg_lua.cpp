@@ -1769,9 +1769,12 @@ extern "C" __attribute__((sysv_abi)) int tlg_lua_load(void* L, void* options, co
                 // The credits (s18_Ending *_Ending_StaffRoll*) hitch at every cut above 30 FPS,
                 // the rate the PS4 game runs them at. The next real scene ends the lock.
                 // TLG_CREDITS_FPS=30|60|unlocked (benchmarks) wins over tlg.ini credits_fps.
+                // Old renderer only: the new engine (TLG_VKB=1) plays the credits without those
+                // hitches, so there they run unlocked unless TLG_CREDITS_FPS asks for a cap.
                 static const char* credits_env = std::getenv("TLG_CREDITS_FPS");
+                static const bool credits_vkb = [] { const char* e = std::getenv("TLG_VKB"); return e && e[0] == '1'; }();
                 const std::uint32_t credits_fps =
-                    !credits_env ? std::uint32_t(TlgSettings::Get().credits_fps.load())
+                    !credits_env ? (credits_vkb ? 0u : std::uint32_t(TlgSettings::Get().credits_fps.load()))
                     : std::strcmp(credits_env, "unlocked") == 0 ? 0u
                     : std::strcmp(credits_env, "60") == 0      ? 60u
                                                                 : 30u;

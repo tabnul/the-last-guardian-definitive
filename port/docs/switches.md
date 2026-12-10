@@ -96,7 +96,7 @@ Most of these override a tlg.ini key for one launch; the in-game menu and the la
 | `TLG_CONFIG` | file path (`tlg.ini` in the working folder) | player | Which settings file to load and save. Launcher sets it to the user folder's tlg.ini. |
 | `TLG_COPY_GPU_BUFFERS` | `1`/`y`/`t` = on, else off (off) | debug | Emulator setting: copy GPU buffers instead of using game memory directly (shadPS4 option). |
 | `TLG_COPY_THREADS` | number 0..16 (a quarter of available CPU threads, clamped 1..4) | debug | Number of helper threads for large game-memory copies; 0 = no helper threads. |
-| `TLG_CREDITS_FPS` | `30` \| `60` \| `unlocked` (tlg.ini `credits_fps`, default 30) | test | Frame rate of the end credits; wins over the tlg.ini value. Used by benchmarks. |
+| `TLG_CREDITS_FPS` | `30` \| `60` \| `unlocked` (tlg.ini `credits_fps`, default 30; the new engine, `TLG_VKB=1`: no lock) | test | Frame rate of the end credits; wins over the tlg.ini value. Used by benchmarks. The old renderer reads tlg.ini `credits_fps`; the new engine runs the credits unlocked unless this is set. |
 | `TLG_DEFERRED_READBACK` | `0` = off, anything else = on (on) | debug | Overrides tlg.ini `deferred_readback`; texture cache also reads it directly: only the thread that needs GPU results waits for them. Launcher Advanced readback dialog. |
 | `TLG_DIRECT_MEMORY_ACCESS` | `1`/`y`/`t` = on, else off (off) | debug | Shaders read constants straight from game memory; uses a separate shader cache folder ("-dma"); slower. Launcher Advanced. |
 | `TLG_DLAA` | 0/1 (1) | debug | Overrides tlg.ini `dlaa` (anti-aliasing on). Normally derived from the upscaler choice, so setting it can disagree with TLG_UPSCALER. |
@@ -334,6 +334,7 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 | `TLG_UPSCALE_BEFORE_CS` | hex shader hash (default `9a9cf8a9`) | test | Compute shader before which the generic FSR 3.1 path runs on scene colour. |
 | `TLG_UPSCALE_PS` | hex shader hash (default: found at run time) | test | Engine-upscale mode (TLG_RENDER_RESOLUTION): the game's PS_Upscale pixel shader that DLSS/FSR/XeSS replaces. |
 | `TLG_VK_FAULT` | first char `1` = on; else off | debug | Enables VK_EXT_device_fault to report which GPU draw faulted on a device lost; launcher Advanced logging / Debug > Flags sets 1. |
+| `TLG_VKB_STORED_SHADOW_RESIZE` | `0` = off; unset/other = on (default on) | test | New engine (`TLG_VKB=1`): drops a stored far shadow made at another shadow size (shadow_scale 2/4) so the game draws it again at the current size; 0 = old behaviour (far shadow missing, scene too bright). |
 | `TLG_WARN_META_TEXTURE` | any value = on (even `0`); unset = off | debug | Logs a warning when a shader samples a texture address that is GPU metadata (costs a hash lookup per texture per draw). |
 | `TLG_WAVE64_STAGES` | `1` = on; unset/other = off | player | Requests 64-wide subgroups only for stages the driver lists as supporting it (fixes a validation error on RDNA2/3, PR #173); launcher Debug > Flags sets 1. |
 | `TLG_XESS` | `0` = off; unset/other = on (needs libxess.dll, Windows) | debug | 0 never loads XeSS, so it is reported unavailable. |
