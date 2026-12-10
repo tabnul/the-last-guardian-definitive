@@ -40,6 +40,11 @@ bool LegacyOn() {
     static const bool on = [] { const char* e = std::getenv("TLG_LEGACY_ENGINE_SCENE_PREP"); return e != nullptr && e[0] == '1'; }();
     return on;
 }
+/// TLG_LEGACY_ENGINE_CALL_ARGS=1: the palette reset called without its source argument (the state before 2026-12-10).
+bool OldCallArgs() {
+    static const bool on = [] { const char* e = std::getenv("TLG_LEGACY_ENGINE_CALL_ARGS"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
 
 constexpr u64 RegistryForEach = 0x01d89d30, SkinCountRegistry = 0x069b1e10, PaletteRegistry = 0x069f5e60, Allocators = 0x069ac2c0;
 constexpr u64 SkinSetup = 0x01e28ac0, SkinJob = 0x01e2c040, ResetPalettes = 0x01e28690;
@@ -64,7 +69,14 @@ u64 PS4_SYSV_ABI CopySkinCount(u64 owner) {
         return 1;
     }
     if (R<u32>(owner + 0x50) == 0) {
-        CallG(ResetPalettes, owner + 0x48);
+        // The engine's own pass (0x01e13150) passes the source as the second argument; the reset locks it (+ 0x30) and walks its
+        // palettes. LEGACY(TLG_LEGACY_ENGINE_CALL_ARGS): =1 passes only the list (the callee then reads whatever rsi holds: in an
+        // instrumented build that was the callee's own address, a write into the code page at the title screen).
+        if (OldCallArgs()) {
+            CallG(ResetPalettes, owner + 0x48);
+        } else {
+            CallG(ResetPalettes, owner + 0x48, source);
+        }
         return 1;
     }
     for (u32 i = 0; i < R<u32>(owner + 0x50); ++i) {
