@@ -36,6 +36,11 @@ template <class... A>
 u64 CallG(u64 ghidra, A... a) {
     return reinterpret_cast<u64(PS4_SYSV_ABI*)(A...)>(Global(ghidra))(a...);
 }
+/// TLG_LEGACY_ENGINE_CALL_ARGS=1: the game calls of this file without the arguments the game function reads (the state before 2026-12-10, argument audit).
+bool OldCallArgs() {
+    static const bool on = [] { const char* e = std::getenv("TLG_LEGACY_ENGINE_CALL_ARGS"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
 bool LegacyOn() {
     static const bool on = [] { const char* e = std::getenv("TLG_LEGACY_ENGINE_SCENE_PREP"); return e != nullptr && e[0] == '1'; }();
     return on;
@@ -64,7 +69,13 @@ u64 PS4_SYSV_ABI CopySkinCount(u64 owner) {
         return 1;
     }
     if (R<u32>(owner + 0x50) == 0) {
-        CallG(ResetPalettes, owner + 0x48);
+        // The reset reads a second argument (rsi, 0x01e2869e): the source, as the game's own call passes it (0x01e13156 loads it into rsi).
+        // LEGACY(TLG_LEGACY_ENGINE_CALL_ARGS): =1 passes only the list (the callee then reads whatever rsi holds).
+        if (OldCallArgs()) {
+            CallG(ResetPalettes, owner + 0x48);
+        } else {
+            CallG(ResetPalettes, owner + 0x48, source);
+        }
         return 1;
     }
     for (u32 i = 0; i < R<u32>(owner + 0x50); ++i) {
