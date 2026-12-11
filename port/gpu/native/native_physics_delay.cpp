@@ -288,6 +288,9 @@ void AnimPost(u64 d) {
             null_entries.fetch_add(1, std::memory_order_relaxed);
             continue;
         }
+        if ((R<u32>(e + 0x4c) & 4) == 0) {
+            continue; // issue 37: listed for the query order only (a soldier, LockList); its post-physics step already ran in PostPhysicsTick
+        }
         AddRef(e);
         if (R<u32>(e + 0x30) != 0) {
             reinterpret_cast<void(PS4_SYSV_ABI*)(u64, float)>(Vcall(e, 0x50))(e, step);
