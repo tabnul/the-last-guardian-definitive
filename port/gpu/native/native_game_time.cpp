@@ -415,6 +415,71 @@ u64 PS4_SYSV_ABI WorkDefault(GuestHooks::MidContext* context) {
     }
     return 0;
 }
+// C-g. A soldier hit by Trico (SoldierAi2ComPortExt impact; character controller body 0x017c3390) posts the launch velocity to each bone of its body once
+// per update for as long as the hit lasts (about 1/3 s, ImpactElapsedFrame + 0x7c counts the updates), so above 30 FPS the body gets 2-4x the pushes and
+// flies too far (issue 37). The posts keep the 30 FPS pace: per (soldier, bone) the frame time is gathered and a post goes out once per 1/30 s; the
+// others go out with a count of 0 (the queue's own empty post). The first post of a hit always goes out. Hooked before the post (0x17c6ed2): rdx = the
+// count, [rbp - 0x70] = the bone name id, [rbp - 0x298] = the soldier's impact port.
+struct ImpactSlot {
+    u64 port;
+    u32 name;
+    float time;
+};
+ImpactSlot impact_slots[128]{};
+std::atomic_flag impact_lock = ATOMIC_FLAG_INIT;
+std::atomic<u64> c_impact_posts{0}, c_impact_held{0};
+u64 PS4_SYSV_ABI ImpactPost(GuestHooks::MidContext* context) {
+    if (!FrameCountsOn()) {
+        return 0;
+    }
+    const float dt = RawFrameTime();
+    u64 port;
+    u32 name;
+    std::memcpy(&port, reinterpret_cast<const void*>(context->rbp - 0x298), sizeof(port));
+    std::memcpy(&name, reinterpret_cast<const void*>(context->rbp - 0x70), sizeof(name));
+    if (dt == 0.0f || port == 0) {
+        return 0;
+    }
+    s32 frame;
+    std::memcpy(&frame, reinterpret_cast<const void*>(port + 0x7c), sizeof(frame));
+    while (impact_lock.test_and_set(std::memory_order_acquire)) {
+    }
+    ImpactSlot* slot = nullptr;
+    ImpactSlot* free_slot = nullptr;
+    for (auto& s : impact_slots) {
+        if (s.port == port && s.name == name) {
+            slot = &s;
+            break;
+        }
+        if (s.port == 0 && free_slot == nullptr) {
+            free_slot = &s;
+        }
+    }
+    if (slot == nullptr) {
+        slot = free_slot != nullptr ? free_slot : &impact_slots[(port ^ name) % 128]; // full: one bone's gathered time starts over
+        slot->port = port;
+        slot->name = name;
+        slot->time = 0.0f;
+    }
+    bool post = true;
+    if (frame == 0) {
+        slot->time = 0.0f;
+    } else {
+        slot->time = std::min(slot->time + dt, ConsoleStep);
+        post = slot->time >= ConsoleStep - 0.004f; // a 30 FPS frame a few ms short still posts
+        if (post) {
+            slot->time = std::max(0.0f, slot->time - ConsoleStep);
+        }
+    }
+    impact_lock.clear(std::memory_order_release);
+    if (!post) {
+        context->rdx = 0;
+        c_impact_held.fetch_add(1, std::memory_order_relaxed);
+    } else if (c_impact_posts.fetch_add(1, std::memory_order_relaxed) == 0) {
+        std::printf("Frame counts: a soldier's hit launch is posted at the 30 FPS pace\n");
+    }
+    return 0;
+}
 // Measurement only (track C3): counts the blends of FUN_01fc1a60 that take the default record (r8 = it, rdi = the instance). Not in the hook list by default.
 u64 PS4_SYSV_ABI WorkFallbackProbe(GuestHooks::MidContext* context) {
     c_work_fallback_all.fetch_add(1, std::memory_order_relaxed);
@@ -477,6 +542,9 @@ u64 FindHandler(const char* name) {
     if (n == "work_default") {
         return reinterpret_cast<u64>(&WorkDefault);
     }
+    if (n == "impact_post") {
+        return reinterpret_cast<u64>(&ImpactPost);
+    }
     if (n == "work_fallback_probe") {
         return reinterpret_cast<u64>(&WorkFallbackProbe);
     }
@@ -509,7 +577,8 @@ void Report() {
                                                          {"wing_short_steps", c_wing.load()}, {"wing_calls", c_wing_calls.load()}, {"wing_last_dt", f(static_cast<u32>(c_wing_dt_bits.load()))},
                                                          {"break_delay_calls", c_break_calls.load()}, {"break_delay_held", c_break_held.load()}, {"break_delay_ticks", c_break_ticks.load()},
                                                          {"work_default_refreshed", c_work_default.load()}, {"work_fallback_probe", c_work_fallback.load()},
-                                                         {"work_fallback_probe_calls", c_work_fallback_all.load()}}},
+                                                         {"work_fallback_probe_calls", c_work_fallback_all.load()},
+                                                         {"impact_posts", c_impact_posts.load()}, {"impact_posts_held", c_impact_held.load()}}},
                                        {"note", "factor = raw frame time * 30; 1 at 30 fps, 0.25 at 120 fps"}});
 }
 

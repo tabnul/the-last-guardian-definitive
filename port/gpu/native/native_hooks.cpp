@@ -718,7 +718,7 @@ bool IsGameHook(std::string_view name) noexcept {
     // (src/probe.c install_slowmo_step) already set the game's step.
     static constexpr std::string_view game[] = {"LuaDumpLoadBuffer", "GameTimeEnvPhase", "GameTimeParticleA", "GameTimeParticleB",
                                                 "GameTimeParticleC", "GameTimeAttachPull",
-                                                "FrameCountFootPins", "FrameCountWingStep", "FrameCountBreakDelay", "FrameCountWorkDefault",
+                                                "FrameCountFootPins", "FrameCountWingStep", "FrameCountBreakDelay", "FrameCountWorkDefault", "FrameCountImpactPost",
                                                 "ProbeWorkFallback"};
     for (const auto g : game) {
         if (name == g) {
