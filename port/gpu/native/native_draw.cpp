@@ -9682,7 +9682,12 @@ void AfterListCleared(u64 slot19) {
         if (listed) {
             continue;
         }
-        *reinterpret_cast<u32*>(t.ext + 0x4c) |= 0x44; // as DelayPrepareTick marks the extensions it lists (017287c0 clears these bits)
+        // Issue 37: only bit 0x40 (the query order). DelayPrepareTick also sets 0x4 on what it lists, and with it AnimPostPhysics
+        // (01caa360) skips the post-physics step so DelayAnimPostPhysicsTick runs it late. For a soldier that late step corrects
+        // a ragdoll that already simulated this frame: dead soldiers spin or freeze, armour flies off. Its step stays in
+        // PostPhysicsTick now (AnimPost in native_physics_delay.cpp skips entries without 0x4). TLG_LEGACY_SOLDIER_LATE_STEP=1 = 0x44 as before.
+        static const bool late_step = [] { const char* e = std::getenv("TLG_LEGACY_SOLDIER_LATE_STEP"); return e != nullptr && e[0] == '1'; }();
+        *reinterpret_cast<u32*>(t.ext + 0x4c) |= late_step ? 0x44u : 0x40u; // 017287c0 clears these bits
         u64 element = t.ext;
         append(slot19 + 0x58, reinterpret_cast<u64>(&element)); // the engine's own append: grows the array, takes the list's reference
         c_appended.fetch_add(1, std::memory_order_relaxed);
