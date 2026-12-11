@@ -383,6 +383,8 @@ bool FrameGenerationBlocked();
 int EffectiveFrameGeneration();
 /// The selected upscaler does not work here: runs FSR 3.1, while Save keeps the selection.
 void FallBackToFsr3();
+/// A failed provider hands over to `upscaler`; the menu and the saved file keep the selection.
+void FallBackTo(int upscaler);
 /// Startup-patched scene dimensions cannot change until the launcher prepares a new image.
 bool FixedRenderSession();
 int RenderPreset();

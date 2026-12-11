@@ -61,6 +61,7 @@ bool xess_checked = false;
 int xess_supported_file = -1;
 // The upscaler tlg.ini selected before a fallback to FSR 3.1 (-1: none): Save writes it back.
 int selected_upscaler = -1;
+int fallback_upscaler = UpscalerFsr3; // tlg: what a failed DLSS / XeSS runs instead (AA backport test)
 // fsr4_default in tlg.ini: the one-time switch from FSR 3.1 to FSR 4 native AA on a card that
 // runs FSR 4 ran (once per install; later choices stay).
 bool fsr4_default_done = false;
@@ -842,14 +843,19 @@ void ConfigureXessSupport(bool available, const char* problem) {
 }
 
 void FallBackToFsr3() {
+    FallBackTo(UpscalerFsr3);
+}
+
+void FallBackTo(int upscaler) {
     auto& v = Get();
-    if (v.upscaler != UpscalerFsr3) selected_upscaler = v.upscaler;
-    v.upscaler = UpscalerFsr3;
+    if (v.upscaler != upscaler) selected_upscaler = v.upscaler;
+    fallback_upscaler = upscaler;
+    v.upscaler = upscaler;
 }
 
 int SelectedUpscaler() {
     const auto& v = Get();
-    return selected_upscaler >= 0 && v.upscaler == UpscalerFsr3 ? selected_upscaler : v.upscaler.load();
+    return selected_upscaler >= 0 && v.upscaler == fallback_upscaler ? selected_upscaler : v.upscaler.load();
 }
 
 int DefaultAaUpscaler() {
@@ -895,7 +901,7 @@ bool ResolutionNeedsRestart() {
 void Save() {
     const auto& v = Get();
     // A fallback still running FSR 3.1 keeps the selection in the file.
-    const int upscaler = selected_upscaler >= 0 && v.upscaler == UpscalerFsr3 ? selected_upscaler
+    const int upscaler = selected_upscaler >= 0 && v.upscaler == fallback_upscaler ? selected_upscaler
                                                                               : v.upscaler.load();
     FILE* file = std::fopen(Path(), "w");
     if (!file) {
