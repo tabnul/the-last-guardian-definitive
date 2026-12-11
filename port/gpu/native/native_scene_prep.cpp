@@ -69,8 +69,9 @@ u64 PS4_SYSV_ABI CopySkinCount(u64 owner) {
         return 1;
     }
     if (R<u32>(owner + 0x50) == 0) {
-        // The reset reads a second argument (rsi, 0x01e2869e): the source, as the game's own call passes it (0x01e13156 loads it into rsi).
-        // LEGACY(TLG_LEGACY_ENGINE_CALL_ARGS): =1 passes only the list (the callee then reads whatever rsi holds).
+        // The engine's own pass (0x01e13150) passes the source as the second argument; the reset locks it (+ 0x30) and walks its
+        // palettes. LEGACY(TLG_LEGACY_ENGINE_CALL_ARGS): =1 passes only the list (the callee then reads whatever rsi holds: in an
+        // instrumented build that was the callee's own address, a write into the code page at the title screen).
         if (OldCallArgs()) {
             CallG(ResetPalettes, owner + 0x48);
         } else {
