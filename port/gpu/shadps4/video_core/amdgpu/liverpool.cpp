@@ -775,8 +775,12 @@ void ScanDcb(std::span<const u32> dcb, int depth) {
 } // namespace
 
 Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<const u32> ccb,
-                                           u64 seq) {
+                                           u64 seq, bool frame_cut) {
     FIBER_ENTER(dcb_task_name);
+    // tlg: the game cut the camera in the frame this submit starts (BeginRecording, probe.c).
+    if (frame_cut && rasterizer) {
+        rasterizer->GetUpscaler().OnFrameCut();
+    }
     // Top-level buffers enqueued for the draw preparation workers (nested IBs are not).
     Vulkan::DrawPreparation* draw_prep =
         seq != NoSeq && rasterizer ? &rasterizer->GetDrawPreparation() : nullptr;
@@ -1890,7 +1894,7 @@ void Liverpool::SubmitGfx(std::span<const u32> dcb, std::span<const u32> ccb) {
             seq = gfx_submit_seq++;
             draw_prep->Enqueue(seq, std::move(prep_submission));
         }
-        auto task = ProcessGraphics(dcb, ccb, seq);
+        auto task = ProcessGraphics(dcb, ccb, seq, Vulkan::TemporalUpscaler::TakeSubmitCut());
         queue.submits.emplace(task.handle);
         // spartanport: publish the task and its counts together, locking queue then submit.
         std::scoped_lock lk{submit_mutex};

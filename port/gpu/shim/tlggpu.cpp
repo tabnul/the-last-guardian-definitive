@@ -358,6 +358,14 @@ extern "C" int tlggpu_handle_fault(void* ucontext, void* address) {
     return handled;
 }
 
+extern "C" void tlggpu_note_game_camera(float near_plane, float far_plane, float fov) {
+    Vulkan::TemporalUpscaler::NoteGameCamera(near_plane, far_plane, fov);
+}
+
+extern "C" void tlggpu_note_frame_cut(int cut) {
+    Vulkan::TemporalUpscaler::NoteCpuFrameCut(cut != 0);
+}
+
 extern "C" void tlggpu_set_guest_image(std::uintptr_t base, std::uint64_t size) {
     TlgFreeze::guest_size.store(size);
     TlgFreeze::guest_base.store(base);
