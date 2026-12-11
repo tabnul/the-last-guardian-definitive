@@ -160,12 +160,13 @@ inline std::atomic<std::uint64_t> scene_epoch{0};
 inline std::mutex scene_label_mutex;
 inline std::string scene_label{"(boot)"};
 inline void SetScene(std::string_view label) {
-    if (!write_attrib) {
-        return;
-    }
     {
+        // Kept always (once per scene): the AA warnings name the scene too.
         std::scoped_lock lock{scene_label_mutex};
         scene_label.assign(label);
+    }
+    if (!write_attrib) {
+        return;
     }
     scene_epoch.fetch_add(1, std::memory_order_release);
 }

@@ -6,7 +6,8 @@
  *   WASD left stick, arrow keys right stick (move_* and camera_* in the key map), Space Cross (jump), LShift Circle, E Square,
  *   Q Triangle (grab), 1 L1, 3 R1 (call Trico), R L2, F R2, Z L3, C R3,
  *   Enter Options, Tab left touchpad (photo mode), Backspace right touchpad (pause menu),
- *   IJKL d-pad (I up, K down, J left, L right).
+ *   IJKL d-pad (I up, K down, J left, L right), Left Ctrl held: walk (walk in the key map, issue
+ *   #154; the move keys then push the stick only part way, TLG_WALK_STICK).
  *   T / G tilt and Y shakes the simulated motion sensor (sample_motion; tilt_right, tilt_left
  *   and shake in the key map); the left touchpad key + the camera keys swipes the touchpad
  *   (apply_swipe).
@@ -46,7 +47,8 @@ enum {
     KEY_MOVE_UP=0x10000, KEY_MOVE_DOWN=0x20000, KEY_MOVE_LEFT=0x40000, KEY_MOVE_RIGHT=0x80000,
     KEY_CAM_UP=0x200000, KEY_CAM_DOWN=0x400000, KEY_CAM_LEFT=0x800000, KEY_CAM_RIGHT=0x1000000,
     KEY_TILT_RIGHT=0x2000000, KEY_TILT_LEFT=0x4000000, KEY_SHAKE=0x8000000,
-    KEY_ACTIONS=0x0fef0000,
+    KEY_WALK=0x10000000, /* held: the move keys walk instead of run (issue #154) */
+    KEY_ACTIONS=0x1fef0000,
 };
 typedef struct { uint16_t x, y; uint8_t id, reserve[3]; } PadTouch;
 typedef struct {
@@ -225,7 +227,7 @@ static SDL_Gamepad *current_gamepad(void) {
  * photo mode and the pause menu. Back/View (Share on a DualSense) is the right click, and with
  * L1 held the left one; misc1 (Share on Xbox Series pads, Mute on a DualSense) is the left one too.
  * The keyboard map also has the stick directions and the motion keys: move_up/down/left/right
- * (left stick), camera_up/down/left/right (right stick), tilt_right, tilt_left and shake.
+ * (left stick), camera_up/down/left/right (right stick), tilt_right, tilt_left, shake and walk.
  * Gamepad sticks and triggers, the real touchpad click and the overlay shortcuts are not
  * remapped. */
 static const struct { const char *name; uint32_t ps; } ps_names[]={
@@ -237,6 +239,7 @@ static const struct { const char *name; uint32_t ps; } ps_names[]={
     {"move_up",KEY_MOVE_UP}, {"move_down",KEY_MOVE_DOWN}, {"move_left",KEY_MOVE_LEFT}, {"move_right",KEY_MOVE_RIGHT},
     {"camera_up",KEY_CAM_UP}, {"camera_down",KEY_CAM_DOWN}, {"camera_left",KEY_CAM_LEFT}, {"camera_right",KEY_CAM_RIGHT},
     {"tilt_right",KEY_TILT_RIGHT}, {"tilt_left",KEY_TILT_LEFT}, {"shake",KEY_SHAKE},
+    {"walk",KEY_WALK},
 };
 /* Mouse sources in the keyboard map: MOUSE_SOURCE + bit of TlgGpuMouse (SDL button - 1), then
  * the wheel directions (pulses, see sample_mouse). */
@@ -269,7 +272,8 @@ static ButtonMap key_map={{
     {SDL_SCANCODE_W,KEY_MOVE_UP}, {SDL_SCANCODE_S,KEY_MOVE_DOWN}, {SDL_SCANCODE_A,KEY_MOVE_LEFT}, {SDL_SCANCODE_D,KEY_MOVE_RIGHT},
     {SDL_SCANCODE_UP,KEY_CAM_UP}, {SDL_SCANCODE_DOWN,KEY_CAM_DOWN}, {SDL_SCANCODE_LEFT,KEY_CAM_LEFT}, {SDL_SCANCODE_RIGHT,KEY_CAM_RIGHT},
     {SDL_SCANCODE_T,KEY_TILT_RIGHT}, {SDL_SCANCODE_G,KEY_TILT_LEFT}, {SDL_SCANCODE_Y,KEY_SHAKE},
-},31};
+    {SDL_SCANCODE_LCTRL,KEY_WALK},
+},32};
 /* What the keyboard map presses now: PS4 buttons and KEY_* actions. `mouse`: sample_mouse's bits. */
 static uint32_t key_map_pressed(const bool *k, uint32_t mouse) {
     uint32_t pressed=0;
@@ -664,6 +668,18 @@ static uint32_t sample_mouse(PadData *d) {
 static void key_axis(uint8_t *axis, bool negative, bool positive) {
     if (negative || positive) *axis=(uint8_t)(128-(negative ? 128 : 0)+(positive ? 127 : 0));
 }
+/* The walk key (issue #154): the boy walks or runs by how far the left stick is pushed, and the
+ * move keys push it all the way. While walk is held they push it TLG_WALK_STICK of the way
+ * (0.1..1, default 0.5), the same in every direction (diagonals too). */
+static void walk_stick(PadData *d) {
+    static float reach=-1;
+    if (reach<0) { reach=env_fraction("TLG_WALK_STICK",0.5f,1.f); if (reach<0.1f) reach=0.1f; }
+    const float x=((float)d->left_x-127.5f)/127.5f, y=((float)d->left_y-127.5f)/127.5f;
+    const float length=sqrtf(x*x+y*y);
+    if (length<0.01f) return;
+    d->left_x=to_byte(x/length*reach);
+    d->left_y=to_byte(y/length*reach);
+}
 static void sample_host(PadData *d) {
     memset(d,0,sizeof(*d));
     d->left_x=d->left_y=d->right_x=d->right_y=128;
@@ -714,6 +730,7 @@ static void sample_host(PadData *d) {
     if (keys || mouse_moved) set_device(1);
     key_axis(&d->left_x,keys & KEY_MOVE_LEFT,keys & KEY_MOVE_RIGHT);
     key_axis(&d->left_y,keys & KEY_MOVE_UP,keys & KEY_MOVE_DOWN);
+    if ((keys & KEY_WALK) && (keys & (KEY_MOVE_UP|KEY_MOVE_DOWN|KEY_MOVE_LEFT|KEY_MOVE_RIGHT))) walk_stick(d);
     d->buttons|=keys & ~(uint32_t)KEY_ACTIONS;
     apply_swipe(d,g,keys); /* after the key map: Tab+arrows swipe instead of clicking */
     if (d->buttons & BTN_L2) d->l2=255;

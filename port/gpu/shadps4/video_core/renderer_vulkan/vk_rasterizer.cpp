@@ -1482,9 +1482,12 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         }
     }
     if (upscaler->Enabled() &&
-        pipeline->FragmentHash() == upscaler->SkyMotionPs()) {
+        upscaler->IsSkyMotionPs(pipeline->FragmentHash())) {
         upscaler->OnGameMotionPass(cb_descs[0].first, cb_descs[2].first, db_desc.first);
-        ReadJitterControl();
+        ReadJitterControl();    } else if (upscaler->Enabled() && upscaler->WantsMotionTargetDraws() &&
+               (pipeline->GetGraphicsKey().mrt_mask & 4) != 0) {
+        // tlg: AA backport test: a G-buffer draw writing the learned motion target (target 2).
+        upscaler->OnMotionTargetDraw(cb_descs[0].first, cb_descs[2].first, db_desc.first);
     }
     bool draw_replaced = false;
     if (upscaler->Enabled() && std::popcount(pipeline->GetGraphicsKey().mrt_mask) == 1) {
@@ -1689,7 +1692,6 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     }
     UpdateDynamicState(pipeline, is_indexed);
     MarkPass(pipeline, state);
-    scheduler.BeginRendering(state);
 
     const auto& vs_info = pipeline->GetStage(Shader::SwStage::Vertex);
     const auto& fetch_shader = pipeline->GetFetchShader();
@@ -1705,7 +1707,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     const u32 num_instances = regs.num_instances.NumInstances();
     const u32 first_vertex = vertex_offset;
     const u32 first_instance = instance_offset;
-    scheduler.Record([=](vk::CommandBuffer cmdbuf) {
+    const auto record_draw = [=](vk::CommandBuffer cmdbuf) {
         const auto draw = [&] {
             if (is_indexed) {
                 cmdbuf.drawIndexed(num_indices, num_instances, 0, s32(first_vertex),
@@ -1729,7 +1731,45 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, square);
             draw();
         }
-    });
+    };
+    // tlg (#159, HDR): the game's HDR draw (PS d1884a19) runs twice when frame generation wants
+    // the frame before the interface: first on the float frame as it was before the interface
+    // (the copy goes to frame generation), then as normal.
+    const bool display_target =
+        regs.color_buffers[0] && FrameCapture::IsDisplayBuffer(regs.color_buffers[0].Address());
+    const bool hdr_final =
+        display_target && TemporalUpscaler::IsHdrFinalPs(pipeline->FragmentHash());
+    bool hdr_redrawn = false;
+    if (hdr_final && !skipped && upscaler->HdrHudlessDue()) {
+        upscaler->HdrHudlessSwapIn();
+        scheduler.BeginRendering(state);
+        scheduler.Record(record_draw);
+        upscaler->HdrHudlessSwapOut(cb_descs[0].first);
+        state.color_attachments[0].is_clear = 0;
+        state.color_attachments[0].image_layout = vk::ImageLayout::eColorAttachmentOptimal;
+        hdr_redrawn = true;
+    }
+    scheduler.BeginRendering(state);
+    scheduler.Record(record_draw);
+    // tlg (#159): the game's final scene draw into a display buffer; what follows in that buffer
+    // (subtitles, hints, menus) is interface. Frame generation gets a copy from this point.
+    // TLG_HUDLESS_PS=<hex> names another final draw.
+    // A replaced draw (engine upscale: DLSS/FSR wrote PS_Upscale's output) also counts: the
+    // target then holds the upscaled frame before the interface.
+    // HDR: the game's HDR draw is the final draw too; without an interface this frame (no copy
+    // from before it) its result is already the frame before the interface.
+    if (upscaler->HudlessWanted() && (draw_replaced || !skipped) && display_target) {
+        static const u64 hudless_ps = [] {
+            const char* env = std::getenv("TLG_HUDLESS_PS");
+            return env ? std::strtoull(env, nullptr, 16) : 0xf5fe28e2ull;
+        }();
+        if (hdr_final) {
+            upscaler->NoteHdrFinal();
+        }
+        if ((pipeline->FragmentHash() == hudless_ps || hdr_final) && !hdr_redrawn) {
+            upscaler->OnFinalQuad(cb_descs[0].first);
+        }
+    }
     if (FrameCapture::Active()) {
         const auto* ps = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
         FrameCapture::Draw(vs_info.pgm_hash, ps ? ps->pgm_hash : 0, num_indices, num_instances);
@@ -1797,9 +1837,12 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     motion_geometry = 0;
     PrepareRenderState(pipeline);
     if (upscaler->Enabled() &&
-        pipeline->FragmentHash() == upscaler->SkyMotionPs()) {
+        upscaler->IsSkyMotionPs(pipeline->FragmentHash())) {
         upscaler->OnGameMotionPass(cb_descs[0].first, cb_descs[2].first, db_desc.first);
-        ReadJitterControl();
+        ReadJitterControl();    } else if (upscaler->Enabled() && upscaler->WantsMotionTargetDraws() &&
+               (pipeline->GetGraphicsKey().mrt_mask & 4) != 0) {
+        // tlg: AA backport test: a G-buffer draw writing the learned motion target (target 2).
+        upscaler->OnMotionTargetDraw(cb_descs[0].first, cb_descs[2].first, db_desc.first);
     }
     if (upscaler->Enabled() && std::popcount(pipeline->GetGraphicsKey().mrt_mask) == 1) {
         const auto& viewport = Regs().viewports[0];

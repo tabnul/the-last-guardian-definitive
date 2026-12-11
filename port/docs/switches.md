@@ -65,6 +65,7 @@ The game loader: files, audio, input, system calls, game fixes and crash reports
 | `TLG_SENSOR_MODE` | value starting with `1` = on (default off) | player | Allows sensor mode, where L3+R3 or TLG_MOTION_BUTTON toggles stick-driven tilt and shake for motion prompts. |
 | `TLG_STICK_DEADZONE` | fraction 0..0.5 (default 0.10) | player | Stick dead zone against drift; rest of the range is rescaled; set by the launcher from its stick_deadzone percent. |
 | `TLG_STICK_DEADZONE_RIGHT` | fraction 0..0.5 (default: same as TLG_STICK_DEADZONE) | player | Separate dead zone for the right stick; set by the launcher. |
+| `TLG_WALK_STICK` | fraction 0.1..1 (default 0.5) | test | How far the move keys push the left stick while the walk key (default Left Ctrl) is held (issue #154). |
 | `TLG_STOP_REPORT_MS` | milliseconds, 0/unset = off | debug | Logs every thread's state when no frame comes for that long, and again at 2, 4 and 8 times it; launcher Advanced logging sets 250. |
 | `TLG_STRICT_HANDLES` | set to any value = on, even `0` (default off; Windows only) | debug | Makes Windows report any use of a closed or invalid handle as a crash. |
 | `TLG_TEST_CRASH` | seconds (default unset; Windows only) | test | Crashes the game on purpose after that many seconds, to test the crash report and dump file. |
@@ -221,6 +222,7 @@ Buffer cache, texture cache, page manager and GPU memory budget.
 | `TLG_GC_SMALL_BYTES` | bytes (default 4096) | test | Size limit for what counts as a tiny image in the small-image sweep. |
 | `TLG_HOT_PAGES` | `1` = on (default off; also needs HotPages toggle) | test | Pages written over and over stay writable and are uploaded on every use; measured slower (33 FPS). |
 | `TLG_IMAGE_FLAGS_FIX` | `0` = off (default on) | debug | Updates image flags atomically, avoiding lost CpuDirty and Picked freezes; 0 restores plain updates. |
+| `TLG_LEGACY_DISCARD_RANGES` | `1` = old way (default off) | debug | Buffer cache: a memcpy/memset over whole pages also drops their GPU-written ranges, so a later download can't copy stale GPU bytes over newer game data (AntennaRoom black wedges); 1 keeps the ranges as before. Read at start. |
 | `TLG_LRU_LOCK` | `0` = old unlocked way (default on) | debug | Locks the texture LRU cache for Touch/Free/Insert across GPU threads. |
 | `TLG_MAX_BUFFER_MB` | MB; 0/unset = driver limit | debug | Lowers the buffer-size limit the arenas see, to reproduce AMD Windows (2048) or RADV (4095) limits. |
 | `TLG_PAGE_HISTORY` | `1` = on (default off) | debug | Keeps recent page-tracking changes to print in the FAULT LOOP report. Launcher Advanced logging and Debug > Flags. |
@@ -250,6 +252,12 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 
 | Switch | Values (default) | Kind | What it does |
 |---|---|---|---|
+| `TLG_AA_BACKPORT` | bit mask (default `63` = all on); `0` = off | test | AA logic from the new engine: 1 a bad frame is skipped, not the session; 2 log and count silent skips; 4 DLSS / XeSS hand over to FSR 4 / FSR 3.1 and retry after a menu change; 8 no sky draw: run on the learned images; 16 clear the AA history at camera cuts; 32 the game's own camera values. |
+| `TLG_AA_BP_BAD_AT` | frame number (default 0 = off) | test | Backport test: from this frame on, `TLG_AA_BP_BAD_COUNT` frames are made bad on purpose, to check that only those frames are skipped. |
+| `TLG_AA_BP_BAD_COUNT` | number of frames (default 0) | test | How many bad frames `TLG_AA_BP_BAD_AT` makes. |
+| `TLG_AA_BP_FAIL_DLSS` | call number (default 0 = off) | test | Backport test: DLSS fails once at this call, to check the hand-over to FSR. |
+| `TLG_AA_BP_RETRY_MS` | milliseconds (default 0 = off) | test | Backport test: after a hand-over, ask for DLSS again after this time (what a menu change does). |
+| `TLG_AA_CUT_HOOK` | `0` = off; unset/other = on | test | Hooks the game's camera-cut code so the AA history is cleared at a cut (`TLG_AA_BACKPORT` bit 16) and the game camera is read (bit 32); 0 leaves the game code alone. |
 | `TLG_BACKGROUND_WARMUP` | `0` = off; unset/other = on (default on) | player | Loads cached pipelines in the background while the game runs (corner progress note); 0 blocks on a loading screen until all are built. Launcher Advanced toggle. |
 | `TLG_BARRIER_GUEST_SYNC` | first char `1`/`y`/`t` = on, any other set value = off (default on) | test | Drops barriers between compute dispatches that only exist because of earlier compute writes, until a guest sync packet; 0 = a barrier at every overlap. |
 | `TLG_CAPTURE_DIR` | folder path (default `<TLG_GPU_USER_DIR or user>/captures`) | debug | Folder where the frame analyzer writes its frame captures. |
@@ -257,6 +265,7 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 | `TLG_COPY_MERGE_KB` | number of KiB (default 64) | test | Largest gap between small buffer copies of the copy-shader HLE that are still merged into one batch. |
 | `TLG_DEBUG_MOTION` | `1` = on; unset/other = off | debug | Draws the camera motion vectors as an overlay over the displayed frame. |
 | `TLG_DLSS` | `0` = off; unset/other = on (needs the DLSS DLLs) | debug | 0 never loads the DLSS bridge, so DLSS/DLAA/DLSS FG are reported unavailable. |
+| `TLG_DLSS_NGX_LOG` | `1` = on, `2` = verbose; unset/other = off | debug | NVIDIA's own DLSS log into the port's log, for checking the integration. |
 | `TLG_DRAIN_SLEEP` | `0` = off; unset/other = on (default on) | test | Waiting for the draw pipe to drain sleeps after its spin instead of a yield loop; 0 restores the yield loop for comparisons. |
 | `TLG_DRAW_PIPE` | first char `1` = on, other non-empty = off; unset/empty = on with 8+ hardware threads | test | Splits draw recording into two threads (decode stage and recording stage) connected by a packet pipe. |
 | `TLG_DUMP_DIR` | folder path (default `out/dump`) | debug | Output folder for the raw image dumps of TLG_DUMP_TRIGGER, TLG_PRESENT_DUMP_TRIGGER and TLG_FRAME_DUMP_TRIGGER. |
@@ -265,6 +274,8 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 | `TLG_ENGINE_UPSCALE_DEBUG` | `1` = on; unset/other = off | debug | In engine-upscale mode (SDR only) replaces DLSS/FSR with a plain linear blit of the low-res input, to check the path without the upscaler. |
 | `TLG_FAST_READ_FAULT` | `0` = off; unset/other = on (default on) | player | A CPU read fault on memory the GPU did not modify just lifts the protection instead of waiting for the GPU thread. Launcher Advanced (readback) toggle. |
 | `TLG_FENCE_FLUSH_MIN_US` | microseconds, 0 = no limit (default 4000) | test | Rate limit for early submits at guest fences other than end-of-pipe: at most one per this many microseconds per thread. |
+| `TLG_FG_HUDLESS` | `0` = off; unset/other = on | test | Frame generation gets a copy of the frame without subtitles and hints, so the text does not shake (#159); 0 hands it only the finished frame. |
+| `TLG_FG_HUDLESS_HDR` | `0` = off; unset/other = on | test | The HDR part of `TLG_FG_HUDLESS`: the game's HDR draw also runs on the frame from before the interface; 0 turns only this part off. |
 | `TLG_FRAME_10BIT` | `0` = off; unset/other = on (default on) | test | The post-process frame is 10-bit (A2B10G10R10) so HDR10 output does not band; 0 uses the swapchain's 8-bit format. |
 | `TLG_FRAME_DUMP_TRIGGER` | path to a trigger file (default unset = off) | debug | When the file exists it is deleted and that frame's guest display buffer and presented image are dumped raw to TLG_DUMP_DIR (menus and movies too). |
 | `TLG_FRAME_STATS_MS` | milliseconds, >0 (default 5000) | test | Window of the TLG_FRAME_STATS FPS/frame-time log line; bench and scene-check set 1000 for per-second FPS. |
@@ -277,6 +288,9 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 | `TLG_GAME_TRIGGER_CS` | hex shader hash (default `252f2091`) | test | Compute shader at whose dispatch the game-motion AA (or engine-upscale / frame-gen inputs) runs. |
 | `TLG_GPU_PROFILE` | `1` = timestamps, `2` = counts only; unset/other = off | debug | 1 logs GPU ms per frame by render pass, dispatch and upscaler every 5 s; 2 logs only draws per pass. |
 | `TLG_HDR_POST_VS` | hex shader hash (default `0811cca2`); launcher sets `0` when its flag is unticked | player | Vertex shader after which HDR UI is drawn into the HDR frame (21:9 HDR hint boxes rule); 0 matches no shader, turning the rule off. |
+| `TLG_HUDLESS_HDR_PS` | hex shader hash (default `d1884a19`) | debug | The game's last HDR draw, where the HDR frame without interface is made. |
+| `TLG_HUDLESS_HDR_TRACE` | number of frames (default 0 = off) | debug | Logs the draw order of this many frames after 600 HDR frames, to find where the interface starts. |
+| `TLG_HUDLESS_PS` | hex shader hash (default `f5fe28e2`) | debug | The game's final SDR draw; right after it the frame without interface is copied for frame generation. |
 | `TLG_INTERP_INT_FIX` | `1` = on, other set value = off; unset = auto (NVIDIA without barycentrics, e.g. Pascal) | test | Forces the shader recompiler's integer interpolation workaround on or off. |
 | `TLG_JITTER_CONTROL` | path to a control file (default unset = off) | debug | File re-read every 0.5 s with draw-index ranges and skip/only/not/halfonly/halfnot shader hashes, map, follow, nomesh, nodecal: live per-draw jitter bisection. |
 | `TLG_JITTER_VIEWPORT` | exactly `1` = on (default off) | test | Puts the AA jitter back into the viewport offset (old way) instead of the vertex shader; for A/B of the AMD right/bottom edge band. |
@@ -319,7 +333,7 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 | `TLG_SHADER_RECIPES` | first char `0` = off; else on (default on) | test | Uses the `<serial>-recipes` cache folder of recorded shader recipes; 0 turns recipes off (also off with archived cache or direct memory access). |
 | `TLG_SHADER_STORE_FILL` | first char `1` = on, other non-empty = off; unset/empty = same as TLG_SHADER_STORE_LOOKUP | test | Before building a new permutation of a known program, adds that program's other permutations from the shader cache. |
 | `TLG_SHADER_STORE_LOOKUP` | first char `1` = on, other non-empty = off; unset/empty = on when shader_prebuild is on | test | A program the game meets that no pipeline key loaded is looked up in the shader cache before translating it. |
-| `TLG_SKY_PS` | hex shader hash (default `5fce13a4`) | test | Pixel shader of the sky / game motion pass where the game's motion target is taken and the jitter control file is read. |
+| `TLG_SKY_PS` | comma-separated hex shader hashes (default `5fce13a4,097006b3`) | test | Pixel shaders of the sky / game motion pass (one per sky kind) where the game's motion target is taken and the jitter control file is read. |
 | `TLG_SQUARE_PASS` | `0` = off; unset/other = on (default on) | test | Second draw that squares self-scaled MIN/MAX blends (GNM blend emulation); 0 skips it. |
 | `TLG_STAGING_KEEP_MB` | number of MB (default 512) | test | Staging ring blocks kept and never trimmed when idle. |
 | `TLG_SUBMIT_DRAWS` | number of draws, 0 = off (default 0) | player | Submits piled-up work early when this many draws were recorded before a new render pass begins (PR #174); launcher Debug > Flags sets 1024. |

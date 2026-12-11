@@ -6,6 +6,7 @@
 #include "video_core/renderer_vulkan/ui_composition.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -32,6 +33,13 @@
 #include "video_core/texture_cache/texture_cache.h"
 
 namespace Vulkan {
+
+// tlg: the game's camera cut, noted on the game's thread (see NoteCpuFrameCut).
+static std::atomic<bool> g_cpu_frame_cut{false};
+// tlg: the game's main camera (near, far, vertical field of view), read at BeginRecording from the
+// frame's view slots like the new engine (NoteGameCamera). 0 = none seen yet.
+static std::atomic<float> g_game_near{0.0f}, g_game_far{0.0f}, g_game_fov{0.0f};
+static std::atomic<u64> g_game_camera_notes{0};
 
 namespace {
 
@@ -168,6 +176,12 @@ float CameraValue(float value, float fallback, float limit = 1e30f) {
     return fallback;
 }
 
+// tlg: the game's own camera value (TLG_AA_BACKPORT bit 32), else what CameraMotion found.
+float GameCamera(const std::atomic<float>& game, float captured, bool use_game) {
+    const float v = use_game ? game.load(std::memory_order_relaxed) : 0.0f;
+    return std::isfinite(v) && v > 0.0f ? v : captured;
+}
+
 } // namespace
 
 TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& scheduler_,
@@ -179,6 +193,12 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
     TlgSettings::ConfigureUpscalerSupport(instance.IsFsr4Int8Supported(),
                                          instance.IsFsr411Supported());
     fsr4 = std::make_unique<Fsr4Upscaler>(instance, scheduler);
+    if (const char* hudless = std::getenv("TLG_FG_HUDLESS")) {
+        hudless_enabled = std::atoi(hudless) != 0;
+    }
+    if (const char* hudless_hdr = std::getenv("TLG_FG_HUDLESS_HDR")) {
+        hudless_hdr_enabled = std::atoi(hudless_hdr) != 0;
+    }
     // tlg: engine upscale: the resolution patch gave the game a render size below its output.
     if (const char* render = std::getenv("TLG_RENDER_RESOLUTION")) {
         u32 ow = 1920, oh = 1080;
@@ -227,7 +247,28 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
         trigger_hash = std::strtoull(hash, nullptr, 16);
     }
     if (const char* v = std::getenv("TLG_GAME_MOTION")) game_motion_on = v[0] != '0';
-    if (const char* hash = std::getenv("TLG_SKY_PS")) sky_motion_ps = std::strtoull(hash, nullptr, 16);
+    if (const char* v = std::getenv("TLG_AA_BACKPORT")) backport = u32(std::strtoul(v, nullptr, 0));
+    // Test switches for the backport: fail DLSS once at its Nth call; N bad frames from frame K;
+    // after a hand-over, ask for DLSS again after M ms (what a menu change does).
+    if (const char* v = std::getenv("TLG_AA_BP_FAIL_DLSS")) bp_fail_dlss_at = u32(std::strtoul(v, nullptr, 0));
+    if (const char* v = std::getenv("TLG_AA_BP_BAD_AT")) bp_bad_at = u32(std::strtoul(v, nullptr, 0));
+    if (const char* v = std::getenv("TLG_AA_BP_BAD_COUNT")) bp_bad_count = u32(std::strtoul(v, nullptr, 0));
+    if (const char* v = std::getenv("TLG_AA_BP_RETRY_MS")) bp_retry_ms = u32(std::strtoul(v, nullptr, 0));
+    if (backport) std::printf("Upscaler: AA backport test on (bits %u)\n", backport);
+    // TLG_SKY_PS: a comma-separated list of hex hashes in place of the built-in sky shaders.
+    if (const char* list = std::getenv("TLG_SKY_PS")) {
+        sky_motion_count = 0;
+        for (char* end = nullptr; *list && sky_motion_count < sky_motion_ps.size(); list = end) {
+            const u64 hash = std::strtoull(list, &end, 16);
+            if (end == list) {
+                break;
+            }
+            sky_motion_ps[sky_motion_count++] = hash;
+            while (*end == ',' || *end == ' ') {
+                ++end;
+            }
+        }
+    }
     if (const char* hash = std::getenv("TLG_GAME_TRIGGER_CS")) {
         game_trigger_hash = std::strtoull(hash, nullptr, 16);
     }
@@ -368,6 +409,13 @@ bool TemporalUpscaler::OnFrameStart() {
     // tlg: the AA row, or forced in the engine upscale mode (DLSS/FSR is the AA then).
     const bool jitter_on = active && settings.jitter && !TlgToggle::Disabled(1u << 25) &&
                            TlgSettings::AaOn();
+    if (bp_retry_ms && bp_failed_time != std::chrono::steady_clock::time_point{} &&
+        std::chrono::steady_clock::now() - bp_failed_time > std::chrono::milliseconds(bp_retry_ms)) {
+        // Test switch TLG_AA_BP_RETRY_MS: pick DLSS again in the menu.
+        bp_failed_time = {};
+        std::printf("Upscaler: test: picking DLSS again\n");
+        TlgSettings::SetUpscaler(TlgSettings::UpscalerDlss);
+    }
     const int upscaler = settings.upscaler.load();
     const int output = settings.output_res.load();
     const bool output_changed = !scaled_session && applied_output != output;
@@ -395,6 +443,11 @@ bool TemporalUpscaler::OnFrameStart() {
         if (TlgSettings::IsFsr4(upscaler)) TlgSettings::Get().fsr4_problem = nullptr;
     }
     if (applied_upscaler != upscaler) fsr4_failed = false; // retry after a menu change
+    if ((backport & 4) && applied_upscaler != upscaler) {
+        // New engine: a failed DLSS / XeSS is tried again once the menu asks for it again.
+        dlss_failed = false;
+        xess_failed = false;
+    }
     // Dynamic scene resolution scaling (live preset switching) works on all GPUs.
     // On GPUs without D32S8 blit support, UI depth is cleared instead of copied from scene.
     if (!scaled_session) {
@@ -425,6 +478,16 @@ bool TemporalUpscaler::OnFrameStart() {
     engine_ui_color = {};
     engine_ui_read_barrier = false;
     engine_hdr_post_done = false;
+    hdr_post_target = {};
+    if (hdr_trace_frames < 1000) {
+        static u64 frames = 0;
+        if (++frames > 600) {
+            ++hdr_trace_frames;
+        }
+    }
+    if (hdr_pre_ui_ready && ++hdr_pre_ui_age > 1) {
+        hdr_pre_ui_ready = false; // its HDR draw never came: never use it for a later frame
+    }
     done_this_frame = false;
     ldr_target = {};
     scene_color = {};
@@ -469,13 +532,152 @@ void TemporalUpscaler::OnGameMotionPass(VideoCore::ImageId scene, VideoCore::Ima
                                         VideoCore::ImageId depth) {
     // The jitter this frame's geometry was drawn with; the post runs in the next emulator frame.
     game_frame = {scene, motion, depth, jitter, scene && motion && depth};
+    if (backport && game_frame.valid) {
+        learned_motion = motion;
+        bool known = false;
+        for (const auto& l : learned) {
+            known |= l.scene == scene && l.motion == motion && l.depth == depth;
+        }
+        if (!known) {
+            LearnedSet set{scene, motion, depth};
+            set.uid_scene = texture_cache.GetImage(scene).image_uid;
+            set.uid_motion = texture_cache.GetImage(motion).image_uid;
+            set.uid_depth = texture_cache.GetImage(depth).image_uid;
+            const auto& size = texture_cache.GetImage(motion).info.size;
+            set.width = size.width;
+            set.height = size.height;
+            learned[learned_next] = set;
+            learned_next = (learned_next + 1) % learned.size();
+        }
+        ++bp.sky_frames;
+    }
     if (depth) {
         const auto& size = texture_cache.GetImage(depth).info.size;
         game_size = {size.width, size.height};
     }
 }
 
+void TemporalUpscaler::OnMotionTargetDraw(VideoCore::ImageId scene, VideoCore::ImageId motion,
+                                          VideoCore::ImageId depth) {
+    // The G-buffer writes the scene colour, the motion target and the depth the sky pass named.
+    for (auto& l : learned) {
+        if (!l.motion || l.scene != scene || l.motion != motion || l.depth != depth) {
+            continue;
+        }
+        if (!LearnedStillThere(l)) {
+            l = {};
+            return;
+        }
+        fallback_frame = {scene, motion, depth, jitter, true};
+        fallback_set = l;
+        fallback_time = std::chrono::steady_clock::now();
+        return;
+    }
+}
+
+bool TemporalUpscaler::LearnedStillThere(const LearnedSet& l) {
+    const auto* s = texture_cache.TryGetImage(l.scene, l.uid_scene);
+    const auto* m = texture_cache.TryGetImage(l.motion, l.uid_motion);
+    const auto* d = texture_cache.TryGetImage(l.depth, l.uid_depth);
+    if (s && d && m && m->info.size.width == l.width && m->info.size.height == l.height) {
+        return true;
+    }
+    ++bp.learned_gone;
+    if (l.motion == learned_motion) {
+        learned_motion = {};
+    }
+    std::printf("Upscaler: the learned G-buffer images are gone (freed or remade); the no-sky "
+                "fallback waits for the next sky pass\n");
+    return false;
+}
+
+void TemporalUpscaler::NoteGameCamera(float near_plane, float far_plane, float fov) noexcept {
+    g_game_near.store(near_plane, std::memory_order_relaxed);
+    g_game_far.store(far_plane, std::memory_order_relaxed);
+    g_game_fov.store(fov, std::memory_order_relaxed);
+    g_game_camera_notes.fetch_add(1, std::memory_order_relaxed);
+}
+
+void TemporalUpscaler::NoteCpuFrameCut(bool cut) noexcept {
+    if (cut) {
+        g_cpu_frame_cut.store(true, std::memory_order_relaxed);
+    }
+}
+
+bool TemporalUpscaler::TakeSubmitCut() noexcept {
+    return g_cpu_frame_cut.exchange(false, std::memory_order_relaxed);
+}
+
+void TemporalUpscaler::OnFrameCut() noexcept {
+    ++bp.cuts;
+    cut_pending.store(true, std::memory_order_relaxed);
+}
+
+bool TemporalUpscaler::TakeCut() noexcept {
+    if (!(backport & 16) || !cut_pending.exchange(false, std::memory_order_relaxed)) {
+        return false;
+    }
+    ++bp.cut_resets;
+    return true;
+}
+
+void TemporalUpscaler::BackportReport(bool force) {
+    const auto now = std::chrono::steady_clock::now();
+    if (!force && now - bp_report < std::chrono::seconds(10)) {
+        return;
+    }
+    bp_report = now;
+    if (std::memcmp(&bp, &bp_shown, sizeof(bp)) == 0) {
+        return;
+    }
+    bp_shown = bp;
+    std::printf("Upscaler: AA backport counters: triggers %llu, sky frames %llu, AA runs %llu, "
+                "runs without sky %llu, triggers without inputs %llu, bad frames skipped %llu, "
+                "record failures %llu, hand-overs %llu, camera-cut resets %llu, learned images "
+                "gone %llu (cuts seen %llu)\n",
+                (unsigned long long)bp.triggers, (unsigned long long)bp.sky_frames,
+                (unsigned long long)bp.runs, (unsigned long long)bp.fallback_runs,
+                (unsigned long long)bp.no_frame, (unsigned long long)bp.bad_skips,
+                (unsigned long long)bp.record_fails, (unsigned long long)bp.handovers,
+                (unsigned long long)bp.cut_resets, (unsigned long long)bp.learned_gone,
+                (unsigned long long)bp.cuts);
+    if (backport & 32) {
+        std::printf("Upscaler: game camera near %.3f far %.1f fov %.1f deg (%llu notes)\n",
+                    g_game_near.load(std::memory_order_relaxed),
+                    g_game_far.load(std::memory_order_relaxed),
+                    g_game_fov.load(std::memory_order_relaxed) * 57.29578f,
+                    (unsigned long long)g_game_camera_notes.load(std::memory_order_relaxed));
+    }
+}
+
 void TemporalUpscaler::OnDispatch(u64 cs_hash) {
+    if (cs_hash == game_trigger_hash && backport) {
+        ++bp.triggers;
+        if (!game_frame.valid && (backport & 8) && fallback_frame.valid &&
+            std::chrono::steady_clock::now() - fallback_time < std::chrono::milliseconds(250) &&
+            LearnedStillThere(fallback_set)) {
+            // No sky draw this frame, but its G-buffer wrote the learned images: use them. Not
+            // silent: a warning per scene, so a new sky shader (the next #157) shows in the log.
+            const std::string scene = TlgStats::SceneLabel();
+            if (bp.fallback_runs == 0 || scene != fallback_scene) {
+                fallback_scene = scene;
+                std::printf("Upscaler: WARNING: no known sky draw in scene '%s'; AA runs on the "
+                            "learned G-buffer images (an unknown sky shader? see TLG_SKY_PS)\n",
+                            scene.empty() ? "?" : scene.c_str());
+            }
+            game_frame = fallback_frame;
+            ++bp.fallback_runs;
+        } else if (!game_frame.valid && GameMotion() && !EngineUpscale()) {
+            // Engine upscale reads the frame later, at PS_Upscale: the sky can still come.
+            ++bp.no_frame;
+            static bool told = false;
+            if ((backport & 2) && !std::exchange(told, true)) {
+                std::printf("Upscaler: AA trigger without a sky draw this frame; AA skipped\n");
+            }
+        }
+        fallback_frame.valid = false;
+        if (backport & 2) BackportReport(false);
+    }
     if (cs_hash == game_trigger_hash && game_frame.valid) {
         // Engine upscale: the frame is resolved later, at the PS_Upscale draw (RunGameUpscale).
         if (EngineUpscale()) {
@@ -1159,6 +1361,332 @@ bool TemporalUpscaler::RecordReactive(vk::ImageView color_view) {
     return true;
 }
 
+// tlg (#159): the frame before its interface, for frame generation. Called right after the
+// game's final scene draw into a display buffer (PS f5fe28e2): everything drawn into that buffer
+// later this frame (subtitles, hints, menus) is interface. The copy keeps the buffer's own format
+// and size (the redirected host buffer at scaled presets, else the guest buffer), so the presenter
+// can send it through the same filters as the shown frame: the two then differ only where the
+// interface is, which is what DLSS and FSR frame generation look for.
+void TemporalUpscaler::OnFinalQuad(VideoCore::ImageId color) {
+    if (!HudlessWanted()) {
+        return;
+    }
+    auto& guest = texture_cache.GetImage(color);
+    const VAddr address = guest.info.guest_address;
+    vk::Image source{};
+    vk::ImageLayout source_layout{};
+    vk::Format format{};
+    u32 w = 0, h = 0;
+    {
+        std::scoped_lock lock{display_mutex};
+        const auto it = displays.find(address);
+        if (display_redirect && it != displays.end() && it->second.valid && it->second.image) {
+            source = vk::Image(it->second.image);
+            source_layout = vk::ImageLayout::eGeneral;
+            format = it->second.format;
+            w = it->second.width;
+            h = it->second.height;
+        }
+    }
+    scheduler.EndRendering();
+    if (!source) {
+        runtime.Transit(&guest, vk::ImageLayout::eTransferSrcOptimal,
+                        vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferRead);
+        runtime.FlushBarriers();
+        source = guest.GetImage();
+        source_layout = vk::ImageLayout::eTransferSrcOptimal;
+        format = guest.info.pixel_format;
+        w = guest.info.size.width;
+        h = guest.info.size.height;
+    }
+    if (!hudless_image || hudless_format != format || hudless_width != w || hudless_height != h) {
+        // The old copy can still be in recorded commands.
+        scheduler.Finish();
+        hudless_image = VideoCore::UniqueImage(instance.GetDevice(), instance.GetAllocator());
+        hudless_image.Create(vk::ImageCreateInfo{
+            .flags = vk::ImageCreateFlagBits::eMutableFormat,
+            .imageType = vk::ImageType::e2D,
+            .format = format,
+            .extent = {w, h, 1},
+            .mipLevels = 1,
+            .arrayLayers = 1,
+            .samples = vk::SampleCountFlagBits::e1,
+            .tiling = vk::ImageTiling::eOptimal,
+            .usage = vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eTransferSrc |
+                     vk::ImageUsageFlagBits::eSampled,
+            .initialLayout = vk::ImageLayout::eUndefined,
+        });
+        hudless_format = format;
+        hudless_width = w;
+        hudless_height = h;
+        std::printf("Frame generation: frame before the interface %ux%u (format %d)\n", w, h,
+                    int(format));
+    }
+    const vk::Image target = vk::Image(hudless_image);
+    const vk::ImageCopy region{
+        .srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+        .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+        .extent = {w, h, 1},
+    };
+    const bool host = source_layout == vk::ImageLayout::eGeneral;
+    scheduler.Record([source, source_layout, target, region, host](vk::CommandBuffer cmdbuf) {
+        const auto all = vk::PipelineStageFlagBits2::eAllCommands;
+        std::array<vk::ImageMemoryBarrier2, 2> before{
+            vk::ImageMemoryBarrier2{
+                .srcStageMask = all,
+                .srcAccessMask = vk::AccessFlagBits2::eNone,
+                .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                .oldLayout = vk::ImageLayout::eUndefined,
+                .newLayout = vk::ImageLayout::eGeneral,
+                .image = target,
+                .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+            },
+            // the host buffer was just drawn to as an attachment (the guest one by the Transit)
+            vk::ImageMemoryBarrier2{
+                .srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                .srcAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite,
+                .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                .dstAccessMask = vk::AccessFlagBits2::eTransferRead,
+                .oldLayout = vk::ImageLayout::eGeneral,
+                .newLayout = vk::ImageLayout::eGeneral,
+                .image = source,
+                .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+            },
+        };
+        cmdbuf.pipelineBarrier2(
+            {.imageMemoryBarrierCount = host ? 2u : 1u, .pImageMemoryBarriers = before.data()});
+        cmdbuf.copyImage(source, source_layout, target, vk::ImageLayout::eGeneral, region);
+        // the interface draws that follow write the source again; the presenter reads the copy
+        const vk::MemoryBarrier2 after{.srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                                       .srcAccessMask = vk::AccessFlagBits2::eTransferWrite |
+                                                        vk::AccessFlagBits2::eTransferRead,
+                                       .dstStageMask = all,
+                                       .dstAccessMask = vk::AccessFlagBits2::eMemoryRead |
+                                                        vk::AccessFlagBits2::eMemoryWrite};
+        cmdbuf.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &after});
+    });
+    hudless_address = address;
+    ++hudless_serial;
+    ++hudless_copies;
+}
+
+namespace {
+vk::ImageMemoryBarrier2 ColorBarrier(vk::PipelineStageFlags2 src_stage, vk::AccessFlags2 src_access,
+                                     vk::PipelineStageFlags2 dst_stage, vk::AccessFlags2 dst_access,
+                                     vk::ImageLayout old_layout, vk::ImageLayout new_layout,
+                                     vk::Image image) {
+    return vk::ImageMemoryBarrier2{
+        .srcStageMask = src_stage,
+        .srcAccessMask = src_access,
+        .dstStageMask = dst_stage,
+        .dstAccessMask = dst_access,
+        .oldLayout = old_layout,
+        .newLayout = new_layout,
+        .image = image,
+        .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+    };
+}
+
+// Copies a whole color image; each side goes to General for the copy and back to its layout.
+void CopyColorKeepLayouts(vk::CommandBuffer cmd, vk::Image src, vk::ImageLayout src_layout,
+                          vk::Image dst, vk::ImageLayout dst_layout, u32 w, u32 h) {
+    const auto all = vk::PipelineStageFlagBits2::eAllCommands;
+    const auto xfer_stage = vk::PipelineStageFlagBits2::eTransfer;
+    const vk::AccessFlags2 mem = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite;
+    const vk::AccessFlags2 xfer =
+        vk::AccessFlagBits2::eTransferRead | vk::AccessFlagBits2::eTransferWrite;
+    const auto general = vk::ImageLayout::eGeneral;
+    const std::array before{
+        ColorBarrier(all, mem, xfer_stage, xfer, src_layout, general, src),
+        ColorBarrier(all, mem, xfer_stage, xfer, dst_layout, general, dst),
+    };
+    cmd.pipelineBarrier2(vk::DependencyInfo{.imageMemoryBarrierCount = 2,
+                                            .pImageMemoryBarriers = before.data()});
+    const vk::ImageCopy region{
+        .srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+        .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+        .extent = {w, h, 1},
+    };
+    cmd.copyImage(src, general, dst, general, region);
+    const std::array after{
+        ColorBarrier(xfer_stage, xfer, all, mem, general, src_layout, src),
+        ColorBarrier(xfer_stage, xfer, all, mem, general, dst_layout, dst),
+    };
+    cmd.pipelineBarrier2(vk::DependencyInfo{.imageMemoryBarrierCount = 2,
+                                            .pImageMemoryBarriers = after.data()});
+}
+} // namespace
+
+bool TemporalUpscaler::IsHdrFinalPs(u64 ps_hash) {
+    static const u64 hdr_ps = [] {
+        const char* env = std::getenv("TLG_HUDLESS_HDR_PS");
+        return env ? std::strtoull(env, nullptr, 16) : 0xd1884a19ull;
+    }();
+    return ps_hash == hdr_ps;
+}
+
+// #159 HDR, native size (no engine upscale): the same rule as the upscaled path (OnDraw,
+// StartEngineHdrUi): once the game's last image pass (vs 0811cca2) ran, the first other draw into
+// a float frame at output size starts the interface; the copy is taken right before it.
+// Traced 2026-12-11: 0811cca2 draws into its own frame; the interface frame (the one the HDR draw
+// reads) is written next by other shaders.
+void TemporalUpscaler::NoteHdrUiNative(u64 vs_hash, VideoCore::ImageId color) {
+    if (!hudless_hdr_enabled || !hudless_hdr_seen || !HudlessWanted() || hdr_pre_ui_ready) {
+        return;
+    }
+    static const u64 hdr_post_vs = [] {
+        const char* env = std::getenv("TLG_HDR_POST_VS");
+        return env ? std::strtoull(env, nullptr, 16) : 0x0811cca2ull;
+    }();
+    if (vs_hash == hdr_post_vs) {
+        hdr_post_target = color; // marks "the last image pass ran this frame"
+        return;
+    }
+    if (!hdr_post_target) {
+        return;
+    }
+    auto& image = texture_cache.GetImage(color);
+    if (image.info.pixel_format != vk::Format::eB10G11R11UfloatPack32 ||
+        image.info.size.width != hudless_width || image.info.size.height != hudless_height) {
+        return;
+    }
+    hdr_post_target = {};
+    SnapshotPreUi(image.GetImage(), color, image.info.pixel_format, image.info.size.width,
+                  image.info.size.height);
+}
+
+void TemporalUpscaler::SnapshotPreUi(vk::Image src, VideoCore::ImageId guest, vk::Format format,
+                                     u32 w, u32 h) {
+    if (!hudless_hdr_enabled || !HudlessWanted() || !src || !w || !h) {
+        return;
+    }
+    scheduler.EndRendering();
+    runtime.FlushBarriers(); // the layout read below must be the one the GPU will see
+    const vk::ImageLayout layout =
+        guest ? texture_cache.GetImage(guest).backing->state.layout : vk::ImageLayout::eGeneral;
+    if (layout == vk::ImageLayout::eUndefined) {
+        return;
+    }
+    if (!hdr_pre_ui_image || hdr_pre_ui_format != format || hdr_pre_ui_w != w ||
+        hdr_pre_ui_h != h) {
+        scheduler.Finish(); // the old copies can still be in recorded commands
+        for (auto* img : {&hdr_pre_ui_image, &hdr_backup_image}) {
+            *img = VideoCore::UniqueImage(instance.GetDevice(), instance.GetAllocator());
+            img->Create(vk::ImageCreateInfo{
+                .imageType = vk::ImageType::e2D,
+                .format = format,
+                .extent = {w, h, 1},
+                .mipLevels = 1,
+                .arrayLayers = 1,
+                .samples = vk::SampleCountFlagBits::e1,
+                .tiling = vk::ImageTiling::eOptimal,
+                .usage = vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eTransferSrc,
+                .initialLayout = vk::ImageLayout::eUndefined,
+            });
+        }
+        const vk::Image a = vk::Image(hdr_pre_ui_image), b = vk::Image(hdr_backup_image);
+        scheduler.Record([a, b](vk::CommandBuffer cmd) {
+            const auto none = vk::PipelineStageFlagBits2::eNone;
+            const auto all = vk::PipelineStageFlagBits2::eAllCommands;
+            const std::array init{
+                ColorBarrier(none, {}, all, {}, vk::ImageLayout::eUndefined,
+                             vk::ImageLayout::eGeneral, a),
+                ColorBarrier(none, {}, all, {}, vk::ImageLayout::eUndefined,
+                             vk::ImageLayout::eGeneral, b),
+            };
+            cmd.pipelineBarrier2(vk::DependencyInfo{.imageMemoryBarrierCount = 2,
+                                                    .pImageMemoryBarriers = init.data()});
+        });
+        hdr_pre_ui_format = format;
+        hdr_pre_ui_w = w;
+        hdr_pre_ui_h = h;
+        std::printf("Frame generation: HDR frame before the interface %ux%u (format %d, %s)\n", w,
+                    h, int(format), guest ? "native size" : "upscaled");
+    }
+    const vk::Image dst = vk::Image(hdr_pre_ui_image);
+    scheduler.Record([=](vk::CommandBuffer cmd) {
+        CopyColorKeepLayouts(cmd, src, layout, dst, vk::ImageLayout::eGeneral, w, h);
+    });
+    hdr_pre_ui_src = src;
+    hdr_pre_ui_guest = guest;
+    hdr_pre_ui_ready = true;
+    hdr_pre_ui_age = 0;
+    ++hdr_snapshots;
+}
+
+// Before the extra HDR draw: the frame it reads gets the copy from before the interface (its own
+// content waits in the backup).
+void TemporalUpscaler::HdrHudlessSwapIn() {
+    scheduler.EndRendering();
+    runtime.FlushBarriers();
+    hdr_swap_layout = hdr_pre_ui_guest
+                          ? texture_cache.GetImage(hdr_pre_ui_guest).backing->state.layout
+                          : vk::ImageLayout::eGeneral;
+    const vk::Image src = hdr_pre_ui_src, pre = vk::Image(hdr_pre_ui_image),
+                    backup = vk::Image(hdr_backup_image);
+    const auto layout = hdr_swap_layout;
+    const u32 w = hdr_pre_ui_w, h = hdr_pre_ui_h;
+    scheduler.Record([=](vk::CommandBuffer cmd) {
+        CopyColorKeepLayouts(cmd, src, layout, backup, vk::ImageLayout::eGeneral, w, h);
+        CopyColorKeepLayouts(cmd, pre, vk::ImageLayout::eGeneral, src, layout, w, h);
+    });
+}
+
+// After the extra HDR draw: its result (the HDR frame before the interface) becomes the copy for
+// frame generation, and the frame gets its own content back for the normal draw.
+void TemporalUpscaler::HdrHudlessSwapOut(VideoCore::ImageId display) {
+    OnFinalQuad(display);
+    const vk::Image src = hdr_pre_ui_src, backup = vk::Image(hdr_backup_image);
+    const auto layout = hdr_swap_layout;
+    const u32 w = hdr_pre_ui_w, h = hdr_pre_ui_h;
+    scheduler.Record([=](vk::CommandBuffer cmd) {
+        CopyColorKeepLayouts(cmd, backup, vk::ImageLayout::eGeneral, src, layout, w, h);
+    });
+    // OnFinalQuad read the display buffer as a copy source: back to the layout the draw renders in
+    auto& out = texture_cache.GetImage(display);
+    runtime.Transit(&out, vk::ImageLayout::eColorAttachmentOptimal,
+                    vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                    vk::AccessFlagBits2::eColorAttachmentWrite |
+                        vk::AccessFlagBits2::eColorAttachmentRead);
+    runtime.FlushBarriers();
+    hdr_pre_ui_ready = false;
+    ++hdr_replays;
+    static bool logged = false;
+    if (!std::exchange(logged, true)) {
+        std::printf("Frame generation: HDR frame before the interface: the game's HDR draw ran on "
+                    "the copy from before the interface (%ux%u)\n", w, h);
+    }
+}
+
+bool TemporalUpscaler::TakeHudless(VAddr address, Hudless& out) {
+    {
+        // one line every 10 s while frame generation asks for it: the proof it runs (#159)
+        static auto last = std::chrono::steady_clock::now();
+        const auto now = std::chrono::steady_clock::now();
+        if (now - last >= std::chrono::seconds(10)) {
+            last = now;
+            std::printf("Frame generation: frame before the interface: copies %llu, used %llu, "
+                        "other buffer %llu, HDR copies %llu, HDR redraws %llu\n",
+                        (unsigned long long)hudless_copies, (unsigned long long)hudless_used,
+                        (unsigned long long)hudless_other_buffer,
+                        (unsigned long long)hdr_snapshots, (unsigned long long)hdr_replays);
+        }
+    }
+    if (!hudless_image || hudless_serial == hudless_taken_serial) {
+        return false;
+    }
+    hudless_taken_serial = hudless_serial;
+    if (hudless_address != address) {
+        ++hudless_other_buffer; // the copy is of another buffer than the one shown: not this frame
+        return false;
+    }
+    ++hudless_used;
+    out = {vk::Image(hudless_image), {}, hudless_format, hudless_width, hudless_height,
+           hudless_serial};
+    return true;
+}
+
 bool TemporalUpscaler::TakeFgInputs(FgInputs& inputs) {
     if (!std::exchange(fg_pending, false)) {
         return false;
@@ -1180,8 +1708,11 @@ bool TemporalUpscaler::TakeFgInputs(FgInputs& inputs) {
               fg_reset,
               sign * fg_jitter[0],
               sign * fg_jitter[1],
-              CameraValue(camera_motion.Near(), 0.1f),
-              CameraValue(camera_motion.VerticalFov(), 1.0f, 3.0f)};
+              CameraValue(GameCamera(g_game_near, camera_motion.Near(), (backport & 32) != 0), 0.1f),
+              CameraValue(GameCamera(g_game_fov, camera_motion.VerticalFov(), (backport & 32) != 0), 1.0f,
+                          3.0f),
+              (backport & 32) != 0 ? CameraValue(g_game_far.load(std::memory_order_relaxed), 3000.0f)
+                                   : 3000.0f};
     return true;
 }
 
@@ -1333,7 +1864,24 @@ void TemporalUpscaler::RunGameMotion() {
                         motion.info.size.width == w && motion.info.size.height == h &&
                         depth.info.size.width == w && depth.info.size.height == h &&
                         (color.usage_flags & vk::ImageUsageFlagBits::eTransferDst);
-    if (!usable) {
+    bool bad = !usable;
+    if (bp_bad_count && bp.triggers >= bp_bad_at && bp.triggers < u64(bp_bad_at) + bp_bad_count) {
+        bad = true; // test switch: TLG_AA_BP_BAD_AT / TLG_AA_BP_BAD_COUNT
+    }
+    if (bad && (backport & 1) && ++bad_streak < 30) {
+        // New engine: one bad frame skips that frame; only 30 in a row turn the AA off.
+        static bool told = false;
+        if (!std::exchange(told, true)) {
+            std::printf("Upscaler: game motion inputs unusable this frame (scene %d %ux%u, "
+                        "motion %d); frame skipped\n",
+                        int(color.info.pixel_format), w, h, int(motion.info.pixel_format));
+        }
+        ++bp.bad_skips;
+        game_reset = true;
+        return;
+    }
+    if (!bad) bad_streak = 0;
+    if (bad) {
         std::printf("Upscaler: game motion inputs unusable (scene %d %ux%u, motion %d, depth %d "
                     "%ux%u); DLAA off\n",
                     int(color.info.pixel_format), w, h, int(motion.info.pixel_format),
@@ -1400,6 +1948,8 @@ void TemporalUpscaler::RunGameMotion() {
     if (frame_ms <= 0.0f || frame_ms > 200.0f) frame_ms = 16.6f;
     last_frame = now;
     // Fresh history after a settings change, a skipped frame, or a menu or loading screen.
+    // tlg: the game's camera cut (backport bit 16): the history starts over, as in the new engine.
+    if (TakeCut()) game_reset = true;
     reset = game_reset || now - last_game_motion > std::chrono::milliseconds(100);
     AaMark(profile_path, "2 DLSS / FSR");
     cpu_timer.CallStart();
@@ -1426,8 +1976,16 @@ void TemporalUpscaler::RunGameMotion() {
                          false, game_frame.jitter);
     cpu_timer.CallEnd();
     if (!ok) {
+        if (backport) {
+            ++bp.record_fails;
+            static bool told = false;
+            if ((backport & 2) && !std::exchange(told, true)) {
+                std::printf("Upscaler: %s did not run this frame\n", provider);
+            }
+        }
         return;
     }
+    ++bp.runs;
     TlgSettings::MarkAaSharpened(SharpenerName()); // the presenter skips CAS: one sharpener per frame
     AaMark(profile_path, "3 sharpen");
     if (taa) {
@@ -1769,6 +2327,23 @@ bool TemporalUpscaler::OnDraw(u64 vs_hash, u64 ps_hash, VideoCore::ImageId color
         }
         engine_redirect = {};
     }
+    // #159 HDR trace (TLG_HUDLESS_HDR_TRACE=N): the draw order of N frames after 600 HDR frames
+    static const int hdr_trace = [] {
+        const char* env = std::getenv("TLG_HUDLESS_HDR_TRACE");
+        return env ? std::atoi(env) : 0;
+    }();
+    if (hdr_trace > 0 && color) {
+        if (hdr_trace_frames >= 1 && hdr_trace_frames <= hdr_trace) {
+            const auto& info = texture_cache.GetImage(color).info;
+            std::printf("HDR trace f%d%s: vs %08llx ps %08llx -> #%u fmt %d %ux%u%s\n",
+                        hdr_trace_frames, hudless_hdr_seen ? "" : " (HDR draw not seen)", (unsigned long long)vs_hash, (unsigned long long)ps_hash,
+                        color.index, int(info.pixel_format), info.size.width, info.size.height,
+                        color == hdr_post_target ? " (post target)" : "");
+        }
+    }
+    if (!engine_upscale && color) {
+        NoteHdrUiNative(vs_hash, color);
+    }
     if (engine_ui) {
         // A UI movie can start without stencil and enable it for later text/masks.
         if (color == engine_ui_color && depth && depth != ui_depth) {
@@ -1879,6 +2454,8 @@ bool TemporalUpscaler::StartEngineHdrUi(VideoCore::ImageId color, VideoCore::Ima
     EnsureUiResources(engine_output_w, engine_output_h, vk::Format::eR8G8B8A8Unorm, depth_format);
     PrepareUiDepth(depth);
     ui_depth = depth;
+    // #159 HDR: the upscaled frame before the interface lands on it
+    SnapshotPreUi(vk::Image(engine_hdr_image), {}, engine_hdr_format, engine_hdr_w, engine_hdr_h);
     engine_ui = true;
     engine_ui_color = color;
     engine_ui_read_barrier = false;
@@ -2103,6 +2680,12 @@ bool TemporalUpscaler::RunGameUpscale(VideoCore::ImageId ldr, VideoCore::ImageId
                     w, h, int(motion.info.pixel_format), motion.info.size.width,
                     motion.info.size.height, depth.info.size.width, depth.info.size.height,
                     u32(out.usage_flags));
+        if ((backport & 1) && ++engine_bad_streak < 30) {
+            ++bp.bad_skips;
+            game_frame.valid = false;
+            game_reset = true;
+            return false; // this frame uses the engine's own PS_Upscale; the next one retries
+        }
         engine_failed = true;
         return false;
     }
@@ -2193,6 +2776,8 @@ bool TemporalUpscaler::RunGameUpscale(VideoCore::ImageId ldr, VideoCore::ImageId
     float frame_ms = std::chrono::duration<float, std::milli>(now - last_frame).count();
     if (frame_ms <= 0.0f || frame_ms > 200.0f) frame_ms = 16.6f;
     last_frame = now;
+    // tlg: the game's camera cut (backport bit 16): the history starts over, as in the new engine.
+    if (TakeCut()) game_reset = true;
     reset = game_reset || now - last_game_motion > std::chrono::milliseconds(100);
     AaMark(profile_path, "2 DLSS / FSR");
     cpu_timer.CallStart();
@@ -2216,6 +2801,7 @@ bool TemporalUpscaler::RunGameUpscale(VideoCore::ImageId ldr, VideoCore::ImageId
         return false;
     }
     TlgSettings::MarkAaSharpened(SharpenerName()); // the presenter skips CAS: one sharpener per frame
+    ++bp.runs;
     AaMark(profile_path, "3 sharpen");
     if (UseMl()) {
         DlssSharpen(cmdbuf, ow, oh);
@@ -2952,9 +3538,12 @@ bool TemporalUpscaler::RecordFsr3(vk::CommandBuffer cmdbuf, vk::Image color, vk:
     info.outputSize = {ow, oh};
     info.frameTimeMilliseconds = frame_ms;
     info.preExposure = 1.0f;
-    info.cameraNear = CameraValue(camera_motion.Near(), 0.1f);
-    info.cameraFar = 3000.0f;
-    info.cameraVerticalFovRadians = CameraValue(camera_motion.VerticalFov(), 1.0f, 3.0f);
+    const bool game_camera = (backport & 32) != 0;
+    info.cameraNear = CameraValue(GameCamera(g_game_near, camera_motion.Near(), game_camera), 0.1f);
+    info.cameraFar = game_camera ? CameraValue(g_game_far.load(std::memory_order_relaxed), 3000.0f)
+                                 : 3000.0f;
+    info.cameraVerticalFovRadians =
+        CameraValue(GameCamera(g_game_fov, camera_motion.VerticalFov(), game_camera), 1.0f, 3.0f);
     info.viewSpaceToMeters = 1.0f;
     // 0..100% = FSR's own RCAS; every 100% above adds one full RCAS pass (ExtraSharpen).
     info.sharpness = std::min(TlgSettings::Get().sharpness.load(), 1.0f);
@@ -3115,9 +3704,21 @@ bool TemporalUpscaler::RecordDlss(vk::CommandBuffer cmdbuf, const Dlss::Resource
             .sharpness = settings.sharpen ? std::min(settings.sharpness.load(), 1.0f) : 0.0f,
         });
     }
-    if (!ok) {
+    if (ok && bp_fail_dlss_at && ++bp_record_calls == bp_fail_dlss_at) {
+        ok = false; // test switch: TLG_AA_BP_FAIL_DLSS
+    }
+    if (!ok && (backport & 4) && TlgSettings::Get().fsr4_supported && !fsr4_failed) {
+        // New engine: DLSS hands over to FSR 4 where the card has it, else FSR 3.1.
+        std::printf("Upscaler: DLSS failed; handing over to FSR 4\n");
+        TlgSettings::FallBackTo(TlgSettings::UpscalerFsr4);
+        dlss_failed = true;
+        reset = true;
+        ++bp.handovers;
+        bp_failed_time = std::chrono::steady_clock::now();
+    } else if (!ok) {
         std::printf("Upscaler: DLSS failed; falling back to FSR 3.1\n");
         TlgSettings::FallBackToFsr3();
+        if (backport) ++bp.handovers, bp_failed_time = std::chrono::steady_clock::now();
         dlss_failed = true; // EnsureResources creates the FSR 3 context next frame
         reset = true;
     }
@@ -3207,8 +3808,14 @@ bool TemporalUpscaler::RecordXess(vk::CommandBuffer cmdbuf, const Dlss::Resource
         cmdbuf.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &written});
     }
     if (!ok) {
-        std::printf("Upscaler: XeSS failed; falling back to FSR 3.1\n");
-        TlgSettings::FallBackToFsr3();
+        if ((backport & 4) && TlgSettings::Get().fsr4_supported && !fsr4_failed) {
+            std::printf("Upscaler: XeSS failed; handing over to FSR 4\n");
+            TlgSettings::FallBackTo(TlgSettings::UpscalerFsr4);
+        } else {
+            std::printf("Upscaler: XeSS failed; falling back to FSR 3.1\n");
+            TlgSettings::FallBackToFsr3();
+        }
+        if (backport) ++bp.handovers;
         xess_failed = true; // EnsureResources creates the FSR 3 context next frame
         reset = true;
     }

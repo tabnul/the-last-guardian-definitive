@@ -1637,6 +1637,83 @@ static void install_height_pull_fix(Segment *segments, uint64_t count) {
  * Installed only when the game_step_raw bytes are there (unlocked mode). */
 extern volatile unsigned char tlg_slowmo_game_step;
 
+/* Camera cut for the AA history (same source as the new engine, api-contract K4): the entry of
+ * RenderDev BeginRecording 0xc49540 (rdi device, rsi FrameData, rdx record flag). FrameData +
+ * 0x31ea8 is 1 when the culling saw a cut request or a zero game step (+0x31eac is the step, 0.0
+ * then), 2 when the targets were re-made. Zero-step frames come in normal play above 30 FPS and
+ * the picture does not move then, so only a cut request (flag 1 with a step) or new targets count.
+ * TLG_AA_CUT_HOOK=0 leaves the entry alone. */
+/* The main camera for FSR / frame generation, as the new engine reads it: the frame's view slots
+ * (FrameData + 0x5d0 + 0xa60 * i, count + 0x29dd0, at most 64), the one whose render object
+ * (+0x290) has kind 0 (object + 0x40). + 0x1d0 is its projection without the TAA jitter, for row
+ * vectors: w = s * z with s = +-1 in [11]; depth = A + B / d with A = s * [10], B = [14]. */
+static int frame_camera_wanted; /* TLG_AA_BACKPORT bit 32 */
+static void frame_camera_note(uint64_t frame) {
+    uint32_t views;
+    memcpy(&views, (const void *)(uintptr_t)(frame + 0x29dd0), 4);
+    if (views > 64) return;
+    for (uint32_t i = 0; i < views; ++i) {
+        const uint64_t view = frame + 0x5d0 + 0xa60 * (uint64_t)i;
+        uint64_t object;
+        memcpy(&object, (const void *)(uintptr_t)(view + 0x290), 8);
+        if (!object) continue;
+        uint32_t kind;
+        memcpy(&kind, (const void *)(uintptr_t)(object + 0x40), 4);
+        if (kind != 0) continue;
+        float p[16];
+        memcpy(p, (const void *)(uintptr_t)(view + 0x1d0), sizeof p);
+        const float s = p[11];
+        if (fabsf(fabsf(s) - 1.0f) > 1e-3f || fabsf(p[3]) > 1e-4f || fabsf(p[7]) > 1e-4f ||
+            fabsf(p[15]) > 1e-4f || p[0] == 0.0f || p[5] == 0.0f) return;
+        const double A = (double)s * p[10], B = p[14];
+        const double d0 = A != 0.0 ? -B / A : INFINITY, d1 = A != 1.0 ? B / (1.0 - A) : INFINITY;
+        if (!(d0 > 0.0) || !(d1 > 0.0)) return;
+        const double near_d = d0 < d1 ? d0 : d1, far_d = d0 < d1 ? d1 : d0;
+        tlggpu_note_game_camera((float)near_d, isinf(far_d) ? 1.0e7f : (float)far_d,
+                                2.0f * atanf(1.0f / fabsf(p[5])));
+        return;
+    }
+}
+static ABI void frame_cut_note(uint64_t device, uint64_t frame, uint64_t record) {
+    (void)device, (void)record;
+    if (!frame) return;
+    uint32_t flag;
+    float step;
+    memcpy(&flag, (const void *)(uintptr_t)(frame + 0x31ea8), 4);
+    memcpy(&step, (const void *)(uintptr_t)(frame + 0x31eac), 4);
+    if (flag == 2 || (flag == 1 && step != 0.0f)) tlggpu_note_frame_cut(1);
+    if (frame_camera_wanted) frame_camera_note(frame);
+}
+static void install_frame_cut(Segment *segments, uint64_t count) {
+    const char *mode = getenv("TLG_AA_CUT_HOOK");
+    if (mode && !strtoul(mode, NULL, 0)) return;
+    static const uint64_t site = 0xc49540;
+    const char *bp = getenv("TLG_AA_BACKPORT");
+    frame_camera_wanted = !bp || (strtoul(bp, NULL, 0) & 32); /* on by default */
+    /* push rbp; mov rbp, rsp; push r15; push r14 */
+    static const unsigned char prologue[8] = {0x55, 0x48,0x89,0xe5, 0x41,0x57, 0x41,0x56};
+    if (!mapped(segments, count, site, 8) || memcmp(image + site, prologue, 8)) {
+        printf("Camera cut hook: unavailable (code differs)\n");
+        return;
+    }
+    unsigned char *stub = allocate(page_size);
+    reinit_stub(stub, (uintptr_t)frame_cut_note, (uintptr_t)(stub + 64));
+    /* the 6 bytes the jump replaces (push rbp; mov rbp, rsp; push r15), then jmp [rip] back */
+    const uintptr_t back = (uintptr_t)image + site + 6;
+    memcpy(stub + 64, prologue, 6);
+    stub[70] = 0xff; stub[71] = 0x25; memset(stub + 72, 0, 4); memcpy(stub + 76, &back, 8);
+    const int64_t delta = (int64_t)(uintptr_t)stub - (int64_t)(uintptr_t)(image + site + 5);
+    if (delta < INT32_MIN || delta > INT32_MAX) {
+        printf("Camera cut hook: unavailable (outside relative-jump range)\n");
+        return;
+    }
+    protect(stub, page_size, 5);
+    const int32_t relative = (int32_t)delta;
+    image[site] = 0xe9; memcpy(image + site + 1, &relative, 4);
+    image[site + 5] = 0x90;
+    printf("Camera cut hook: ready (AA history resets on the game's camera cuts)\n");
+}
+
 static void install_slowmo_step(Segment *segments, uint64_t count) {
     static const uint64_t site = 0xd1665a, back = 0xd16668, scale = 0x14f1818; /* 1/360 */
     /* game_step_raw: vmovss xmm0, [rdi+0x19c]; 6-byte nop */
@@ -2664,6 +2741,7 @@ int main(int argc, char **argv) {
     install_height_pull_fix(segments, ns);
     if (gpu_enabled) install_pc_door(segments, ns);
     if (gpu_enabled) install_slowmo_step(segments, ns);
+    if (gpu_enabled) install_frame_cut(segments, ns);
     if (gpu_enabled) install_mouse_camera(segments, ns);
 #ifdef _WIN32
     printf("Guest TCB loads redirected to the TEB TLS slot: %" PRIu64 "\n", patch_tcb_loads(segments, ns));

@@ -124,6 +124,12 @@ void tlggpu_set_guest_image(uintptr_t base, uint64_t size);
  * page-protection faults being handled now and handled so far. */
 typedef struct { uint64_t submitted, shown, presented, vblanks, faults_in_progress, faults_handled; } TlgGpuFrameCounters;
 void tlggpu_frame_counters(TlgGpuFrameCounters *out);
+/* The game's camera cut for the frame BeginRecording starts (api-contract K4): the AA history
+ * resets at the next AA run after this frame's submits, as in the new engine. */
+void tlggpu_note_frame_cut(int cut);
+/* The game's main camera for FSR / frame generation (near, far, vertical field of view in
+ * radians), read from the frame's view slots at BeginRecording. */
+void tlggpu_note_game_camera(float near_plane, float far_plane, float fov);
 /* Number of symbols registered by the vendored libraries (diagnostics). */
 unsigned tlggpu_symbol_count(void);
 #ifdef __cplusplus

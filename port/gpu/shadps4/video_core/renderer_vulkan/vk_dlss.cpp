@@ -292,9 +292,11 @@ bool Dlss::FgAvailable() const {
     return impl->available && impl->api->FgAvailable();
 }
 
-bool Dlss::FgCreate(vk::CommandBuffer command, u32 width, u32 height, vk::Format format) {
-    return impl->available &&
-           impl->api->FgCreate(command, width, height, static_cast<VkFormat>(format));
+bool Dlss::FgCreate(vk::CommandBuffer command, u32 width, u32 height, vk::Format format,
+                    u32 render_width, u32 render_height) {
+    return impl->available && impl->api->FgCreate(command, width, height,
+                                                  static_cast<VkFormat>(format), render_width,
+                                                  render_height);
 }
 
 bool Dlss::FgEvaluate(vk::CommandBuffer command, const FgFrame& frame) {
@@ -310,9 +312,15 @@ bool Dlss::FgEvaluate(vk::CommandBuffer command, const FgFrame& frame) {
                            r.width,
                            r.height};
     };
-    const TlgDlssFgEvaluate parameters{image(frame.backbuffer), image(frame.depth),
-                                      image(frame.motion),     image(frame.output),
-                                      frame.reset ? 1 : 0,     frame.hdr ? 1 : 0};
+    const TlgDlssFgEvaluate parameters{image(frame.backbuffer),
+                                      image(frame.depth),
+                                      image(frame.motion),
+                                      image(frame.output),
+                                      frame.reset ? 1 : 0,
+                                      frame.hdr ? 1 : 0,
+                                      frame.hudless.image ? image(frame.hudless) : TlgDlssImage{},
+                                      frame.camera,
+                                      frame.depth_inverted ? 1 : 0};
     return impl->api->FgEvaluate(command, &parameters) != 0;
 }
 
@@ -362,7 +370,7 @@ void Dlss::ReleaseFeature() {}
 bool Dlss::FgAvailable() const {
     return false;
 }
-bool Dlss::FgCreate(vk::CommandBuffer, u32, u32, vk::Format) {
+bool Dlss::FgCreate(vk::CommandBuffer, u32, u32, vk::Format, u32, u32) {
     return false;
 }
 bool Dlss::FgEvaluate(vk::CommandBuffer, const FgFrame&) {

@@ -16,6 +16,8 @@
 #include "common/types.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 
+struct TlgDlssFgCamera; // dlss_bridge/tlg_dlss_bridge.h (ABI 3)
+
 namespace Vulkan {
 
 class Dlss {
@@ -72,9 +74,14 @@ public:
         Resource backbuffer, depth, motion, output;
         bool reset;
         bool hdr;
+        // ABI 3, optional: the frame before its interface (image null: none), the frame's camera (null: a stand-in), depth 1 = near
+        Resource hudless{};
+        const TlgDlssFgCamera* camera = nullptr;
+        bool depth_inverted = false;
     };
     [[nodiscard]] bool FgAvailable() const;
-    bool FgCreate(vk::CommandBuffer command, u32 width, u32 height, vk::Format format);
+    /// `render_width` / `render_height`: the depth and motion size (0: the output size)
+    bool FgCreate(vk::CommandBuffer command, u32 width, u32 height, vk::Format format, u32 render_width = 0, u32 render_height = 0);
     bool FgEvaluate(vk::CommandBuffer command, const FgFrame& frame);
     void FgRelease();
 

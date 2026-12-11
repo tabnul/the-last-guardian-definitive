@@ -12,10 +12,12 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <mutex>
 #include <span>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -91,7 +93,17 @@ public:
     [[nodiscard]] bool GameMotion() const noexcept {
         return game_motion_on && game_motion_ok && jitter_active;
     }
-    [[nodiscard]] u64 SkyMotionPs() const noexcept { return sky_motion_ps; }
+    /// The game's sky pass: drawn right after the G-buffer into the scene colour (target 0), a constant (1)
+    /// and the motion target (2), so it marks where this frame's motion target is. The game has one pixel
+    /// shader per sky kind (issue #157: the night sky in Trico's cave after the spear is a cube map).
+    [[nodiscard]] bool IsSkyMotionPs(u64 hash) const noexcept {
+        for (u32 i = 0; i < sky_motion_count; ++i) {
+            if (sky_motion_ps[i] == hash) {
+                return true;
+            }
+        }
+        return false;
+    }
     /// The game's SMAA blending-weight pass (vertex shader; edges 0ea3ec8b, blend 0811cca2).
     /// While DLAA runs it is cleared instead: zero weights make the blend pass a plain copy,
     /// so DLSS gets the unfiltered, temporally consistent edges it expects.
@@ -101,6 +113,20 @@ public:
     /// The sky pass writes the HDR scene, the motion target and the scene depth of a frame.
     void OnGameMotionPass(VideoCore::ImageId scene, VideoCore::ImageId motion,
                           VideoCore::ImageId depth);
+    /// tlg: AA backport test (TLG_AA_BACKPORT bit 8): draws that write the learned motion target.
+    [[nodiscard]] bool WantsMotionTargetDraws() const noexcept {
+        return (backport & 8) && bool(learned_motion);
+    }
+    void OnMotionTargetDraw(VideoCore::ImageId scene, VideoCore::ImageId motion,
+                            VideoCore::ImageId depth);
+    /// tlg: the game's camera cut (api-contract K4, the new engine's source): BeginRecording's
+    /// frame data flag, noted on the game's thread (NoteCpuFrameCut), carried by the next graphics
+    /// submit (TakeSubmitCut) and applied when the GPU thread starts that submit (OnFrameCut), so
+    /// the AA history resets on the frame the game cut, in submit order.
+    static void NoteGameCamera(float near_plane, float far_plane, float fov) noexcept;
+    static void NoteCpuFrameCut(bool cut) noexcept;
+    [[nodiscard]] static bool TakeSubmitCut() noexcept;
+    void OnFrameCut() noexcept;
 
     // Scaled presets.
 
@@ -160,10 +186,76 @@ public:
         bool reset;
         float jitter_x, jitter_y; ///< in FSR's sign convention
         float camera_near, camera_fov;
+        float camera_far; ///< tlg: the game's far plane (TLG_AA_BACKPORT bit 32), else the old stand-in 3000
     };
     bool TakeFgInputs(FgInputs& inputs);
 
+    /// tlg (#159): the frame before its interface. The presenter asks for it while frame generation
+    /// runs (SetHudlessWanted); the rasterizer calls OnFinalQuad right after the game's last scene
+    /// draw into a display buffer (PS f5fe28e2, before subtitles and hints are drawn on top). The
+    /// copy is the display buffer at that moment, so the presenter can run it through the same
+    /// steps as the shown frame. TLG_FG_HUDLESS=0 turns it off.
+    void SetHudlessWanted(bool wanted) noexcept {
+        hudless_wanted.store(wanted, std::memory_order_relaxed);
+    }
+    [[nodiscard]] bool HudlessWanted() const noexcept {
+        return hudless_enabled && hudless_wanted.load(std::memory_order_relaxed);
+    }
+    void OnFinalQuad(VideoCore::ImageId color);
+    struct Hudless {
+        vk::Image image;
+        vk::ImageView view;
+        vk::Format format;
+        u32 width, height;
+        u64 serial;
+    };
+    /// The copy for the display buffer at `address`, when one was taken since the last call.
+    bool TakeHudless(VAddr address, Hudless& out);
+
+    /// tlg (#159, HDR): in HDR the game draws the interface (subtitles, hints) into its float
+    /// frame and converts to HDR only in its last draw (PS d1884a19), so no HDR frame without the
+    /// interface exists. The fix keeps the same order as SDR: a copy of the float frame is taken
+    /// right before the first interface draw (SnapshotPreUi), and the game's HDR draw runs once
+    /// more on that copy (HdrHudlessSwapIn, draw, HdrHudlessSwapOut, then the normal draw). The
+    /// frame before the interface is then in the same HDR encoding as the shown frame.
+    /// TLG_FG_HUDLESS_HDR=0 turns it off (the HDR copy then still has the interface on it).
+    [[nodiscard]] static bool IsHdrFinalPs(u64 ps_hash);
+    [[nodiscard]] bool HdrHudlessDue() const noexcept {
+        return hudless_hdr_enabled && HudlessWanted() && hdr_pre_ui_ready && !display_redirect;
+    }
+    void HdrHudlessSwapIn();
+    void HdrHudlessSwapOut(VideoCore::ImageId display);
+    void NoteHdrFinal() noexcept {
+        hudless_hdr_seen = true;
+    }
+
 private:
+    std::atomic<bool> hudless_wanted{false};
+    bool hudless_enabled = true;
+    VideoCore::UniqueImage hudless_image{};
+    vk::UniqueImageView hudless_view{};
+    vk::Format hudless_format{};
+    u32 hudless_width = 0, hudless_height = 0;
+    VAddr hudless_address = 0;
+    u64 hudless_serial = 0, hudless_taken_serial = 0;
+    u64 hudless_copies = 0, hudless_used = 0, hudless_other_buffer = 0;
+    // HDR (see HdrHudlessDue)
+    void SnapshotPreUi(vk::Image src, VideoCore::ImageId guest, vk::Format format, u32 w, u32 h);
+    void NoteHdrUiNative(u64 vs_hash, VideoCore::ImageId color);
+    bool hudless_hdr_enabled = true;
+    bool hudless_hdr_seen = false;  ///< the game's HDR draw (PS d1884a19) ran into a display buffer
+    bool hdr_pre_ui_ready = false;  ///< a copy from before this frame's interface waits
+    u32 hdr_pre_ui_age = 0;         ///< frame resets since the copy (the interface can straddle one)
+    VideoCore::ImageId hdr_post_target{}; ///< native size: the frame the last image pass drew into
+    vk::Image hdr_pre_ui_src{};     ///< the frame the interface draws into (the HDR draw reads it)
+    VideoCore::ImageId hdr_pre_ui_guest{}; ///< that frame as a game image (else the port's own)
+    vk::ImageLayout hdr_swap_layout{};
+    VideoCore::UniqueImage hdr_pre_ui_image{}, hdr_backup_image{};
+    vk::Format hdr_pre_ui_format{};
+    u32 hdr_pre_ui_w = 0, hdr_pre_ui_h = 0;
+    u64 hdr_snapshots = 0, hdr_replays = 0;
+    int hdr_trace_frames = 0;
+
     /// tlg: views of guest images the upscaler reads, kept across frames: FSR 4 registers
     /// images by view in a registry of eight (a new view per frame filled it at Native AA).
     vk::ImageView CachedView(const VideoCore::Image& image, vk::Format format,
@@ -320,13 +412,49 @@ private:
     bool game_motion_on = true;
     bool game_motion_ok = true; ///< false after a format mismatch
     bool jitter_active = false; ///< this frame jitters for DLSS (OnFrameStart)
-    u64 sky_motion_ps = 0x5fce13a4;
+    // 5fce13a4: sky texture, writes the sky's camera motion; 097006b3: sky cube map (night), writes zero motion.
+    std::array<u64, 8> sky_motion_ps{0x5fce13a4, 0x097006b3};
+    u32 sky_motion_count = 2;
     u64 game_trigger_hash = 0x252f2091;
     struct GameFrame {
         VideoCore::ImageId scene{}, motion{}, depth{};
         std::array<float, 2> jitter{};
         bool valid = false;
     } game_frame;
+    // tlg: AA backport test from the new engine (TLG_AA_BACKPORT, bits): 1 a bad frame is skipped,
+    // not the session; 2 log and count silent skips; 4 DLSS / XeSS hand over to FSR 4 when supported
+    // and retry after a menu change; 8 no sky draw: run on the learned images when this frame's
+    // G-buffer wrote them.
+    u32 backport = 63; ///< on by default (what was tested); TLG_AA_BACKPORT=0 turns it off
+    // The game swaps two motion / depth pairs frame by frame: keep the last few sky-pass sets.
+    struct LearnedSet {
+        VideoCore::ImageId scene{}, motion{}, depth{};
+        u64 uid_scene = 0, uid_motion = 0, uid_depth = 0; ///< the images as learned (ids are reused)
+        u32 width = 0, height = 0;                          ///< the motion target's size then
+    };
+    /// Like the new engine's learned-gone check: an image of the set was freed or remade at
+    /// another size. Such a set is dropped (counted) instead of being used.
+    bool LearnedStillThere(const LearnedSet& l);
+    LearnedSet fallback_set{}; ///< the set the fallback frame matched
+    std::array<LearnedSet, 4> learned{};
+    u32 learned_next = 0;
+    VideoCore::ImageId learned_motion{}; ///< set once a sky pass was seen
+    GameFrame fallback_frame{};
+    std::chrono::steady_clock::time_point fallback_time{};
+    u32 bad_streak = 0, engine_bad_streak = 0;
+    struct BackportCounters {
+        u64 triggers = 0, sky_frames = 0, no_frame = 0, fallback_runs = 0, bad_skips = 0,
+            record_fails = 0, handovers = 0, runs = 0, cuts = 0, cut_resets = 0,
+            learned_gone = 0;
+    } bp, bp_shown;
+    std::atomic<bool> cut_pending{false}; ///< a camera cut waits for the next AA run
+    bool TakeCut() noexcept; ///< bit 16: the pending cut, counted
+    std::string fallback_scene; ///< the scene the no-sky warning was given for
+    std::chrono::steady_clock::time_point bp_report{};
+    u32 bp_fail_dlss_at = 0, bp_bad_at = 0, bp_bad_count = 0, bp_retry_ms = 0;
+    u64 bp_record_calls = 0;
+    std::chrono::steady_clock::time_point bp_failed_time{};
+    void BackportReport(bool force);
     std::array<u32, 2> game_size{};
     VideoCore::ImageId ldr_target{};
     // tlg: engine upscale (see OnEngineDraw).

@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#define TLG_DLSS_BRIDGE_ABI 2
+#define TLG_DLSS_BRIDGE_ABI 3
 
 typedef void (*TlgDlssLogFn)(int warning, const char* message);
 
@@ -51,6 +51,25 @@ typedef struct TlgDlssEvaluate {
     float sharpness; // 0..1; 0 leaves the output unsharpened
 } TlgDlssEvaluate;
 
+// ABI 3: the camera of the frame, as NVIDIA's DLSS-FG guide asks (section 6, "Required Input Engine
+// Data"): 4x4 matrices row-major for row vectors (clip = view * view_to_clip), WITHOUT the
+// temporal AA jitter; world-space position and unit axes; near / far plane distances, the vertical
+// field of view in radians, the view's width / height.
+typedef struct TlgDlssFgCamera {
+    float view_to_clip[4][4];
+    float clip_to_view[4][4];
+    float clip_to_prev_clip[4][4];
+    float prev_clip_to_clip[4][4];
+    float position[3];
+    float up[3];
+    float right[3];
+    float forward[3];
+    float near_plane;
+    float far_plane;
+    float fov;
+    float aspect;
+} TlgDlssFgCamera;
+
 typedef struct TlgDlssFgEvaluate {
     TlgDlssImage backbuffer; // sampled, the finished frame
     TlgDlssImage depth;      // sampled, hardware depth
@@ -58,6 +77,10 @@ typedef struct TlgDlssFgEvaluate {
     TlgDlssImage output;     // storage, general layout, same size and format as backbuffer
     int32_t reset;
     int32_t hdr;
+    // ABI 3
+    TlgDlssImage hudless;          // sampled, the finished frame before the interface; image 0: none
+    const TlgDlssFgCamera* camera; // null: a stand-in camera (all motion in the motion vectors)
+    int32_t depth_inverted;        // 1: 1 is near
 } TlgDlssFgEvaluate;
 
 typedef struct TlgDlssApi {
@@ -80,7 +103,9 @@ typedef struct TlgDlssApi {
     // Frame generation (nvngx_dlssg). FgRequest goes before the extension queries.
     void (*FgRequest)(int32_t wanted);
     int32_t (*FgAvailable)(void);
-    int32_t (*FgCreate)(VkCommandBuffer command, uint32_t width, uint32_t height, VkFormat format);
+    // render_width / render_height: the size of the depth and motion (0: the same as width / height)
+    int32_t (*FgCreate)(VkCommandBuffer command, uint32_t width, uint32_t height, VkFormat format,
+                        uint32_t render_width, uint32_t render_height);
     int32_t (*FgEvaluate)(VkCommandBuffer command, const TlgDlssFgEvaluate* evaluate);
     void (*FgRelease)(void);
 } TlgDlssApi;
