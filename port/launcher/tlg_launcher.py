@@ -211,6 +211,13 @@ TEXT = {
     'vsync': 'VSync',
     'gpu': 'Graphics card',
     'gpu_auto': 'Automatic (most video memory)',
+    'monitor': 'Monitor',
+    'monitor_main': 'Main display',
+    'monitor_main_tag': 'main',
+    'monitor_missing': '{name} (not connected)',
+    'monitor_hint': ('Which monitor the game opens on: a window is centred on it, Borderless and '
+                     'Fullscreen fill it. Main display is the one the system marks as main. If the '
+                     'chosen monitor is not connected, the game opens on the main display.'),
     'gpu_hint': ('Which graphics card runs the game. On a PC with two cards, '
                  'pick the integrated one to test a weak-GPU problem. Automatic takes the card with the most video memory.'),
     'frame_rate': 'Frame rate (experimental)',
@@ -1154,6 +1161,36 @@ def art_path(settings, name):
     return None
 
 
+def monitor_at(root, x, y):
+    """(left, top, width, height) of the monitor at screen point x, y. Tk sees all monitors as one
+    screen, so on Linux with two monitors the window was centred across both. xrandr lists them:
+    the monitor under the point, else the primary one. Without it (Windows and macOS put the
+    window on the main monitor anyway, or no xrandr) the whole screen."""
+    whole = (0, 0, root.winfo_screenwidth(), root.winfo_screenheight())
+    if os.name == 'nt' or sys.platform == 'darwin':
+        return whole
+    try:
+        listing = subprocess.run(['xrandr', '--listactivemonitors'], capture_output=True, text=True,
+                                 timeout=3, env=tlg_run.desktop_env()).stdout
+    except (OSError, subprocess.SubprocessError):
+        return whole
+    monitors, primary = [], None
+    # " 0: +*HDMI-1 3840/600x2160/340+0+144  HDMI-1": width/mm x height/mm + left + top.
+    for line in listing.splitlines():
+        match = re.search(r':\s+\+?(\*?)\S*\s+(\d+)/\d+x(\d+)/\d+\+(-?\d+)\+(-?\d+)', line)
+        if not match:
+            continue
+        width, height, left, top = (int(value) for value in match.groups()[1:])
+        monitors.append((left, top, width, height))
+        if match.group(1):
+            primary = monitors[-1]
+    # The smallest one: a monitor that spans the others (a virtual one) must not win.
+    for left, top, width, height in sorted(monitors, key=lambda m: m[2] * m[3]):
+        if left <= x < left + width and top <= y < top + height:
+            return left, top, width, height
+    return primary or (monitors[0] if monitors else whole)
+
+
 def apply_theme(root):
     """Dark warm ttk look on top of clam, for the settings page and every dialog."""
     style = ttk.Style(root)
@@ -2018,6 +2055,36 @@ class Launcher:
             tlg_run.save_settings(self.settings)
         box.bind('<<ComboboxSelected>>', picked)
 
+    def build_display_choice(self, parent, row):
+        """Video > Monitor: the main display or one of the monitors the game's SDL lists
+        (tlg_run.display_list). Settings display_name / display_index -> TLG_DISPLAY(_INDEX); a
+        monitor that is gone stays listed as not connected, and the game then uses the main one."""
+        choices = [('', -1, self.t('monitor_main'))]
+        for display in tlg_run.display_list():
+            details = f"{display['size']}, {display['hz']} Hz" if display['hz'] else display['size']
+            if display['main']:
+                details += f", {self.t('monitor_main_tag')}"
+            choices.append((display['name'], display['index'], f"{display['index'] + 1}: {display['name']} ({details})"))
+        name, index = self.settings.get('display_name', ''), int(self.settings.get('display_index', -1))
+        current = next((i for i, c in enumerate(choices) if c[0] == name and c[1] == index), None)
+        if current is None:
+            current = next((i for i, c in enumerate(choices) if name and c[0] == name), None)
+        if current is None:
+            choices.append((name, index, self.t('monitor_missing', name=name)))
+            current = len(choices) - 1
+        ttk.Label(parent, text=self.t('monitor')).grid(row=row, column=0, sticky='w', pady=(6, 0))
+        box = ttk.Combobox(parent, values=[c[2] for c in choices], state='readonly',
+                           width=max(28, min(48, max(len(c[2]) for c in choices))))
+        box.current(current)
+        box.grid(row=row, column=1, sticky='w', padx=6, pady=2)
+        self.hint(parent, row, 2, 'monitor_hint')
+
+        def picked(_):
+            name, index, _label = choices[box.current()]
+            self.settings['display_name'], self.settings['display_index'] = name, index
+            tlg_run.save_settings(self.settings)
+        box.bind('<<ComboboxSelected>>', picked)
+
     def build_video(self):
         """Video: display, frame rate, resolution, anti-aliasing, frame generation | video memory."""
         win = self.video_window = Page(self, 'video')
@@ -2032,6 +2099,7 @@ class Launcher:
         self.check(video, 1, 'vsync')
         self.check(video, 2, 'show_fps')
         self.build_gpu_choice(video, 3)
+        self.build_display_choice(video, 4)
         self.combo(video, 5, 'frame_rate', tlg_run.FRAME_RATES, lambda k: self.t(f'fps_{k}'),
                    on_change=lambda: (self.update_fg(), self.refresh_status()))
         self.hint(video, 5, 2, 'fps_hint')
@@ -2510,13 +2578,14 @@ class Launcher:
             # Always 16:9: 70% of the screen height (at least 1280x720, larger with larger fonts:
             # home_scale), the width from that.
             self.sized = True
-            sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+            # On the monitor under the mouse (Tk counts all monitors as one screen: monitor_at).
+            mx, my, sw, sh = monitor_at(self.root, *self.root.winfo_pointerxy())
             k = self.home_scale()
             h = min(max(round(720 * k), int(sh * 0.7)), sh)
             w = h * 16 // 9
             if w > sw:
                 w, h = sw, sw * 9 // 16
-            self.root.geometry(f'{w}x{h}+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 3)}')
+            self.root.geometry(f'{w}x{h}+{mx + max(0, (sw - w) // 2)}+{my + max(0, (sh - h) // 3)}')
             self.root.minsize(min(round(1280 * k), sw), min(round(720 * k), sh))
             self.root.aspect(16, 9, 16, 9)
         for child in self.panel.pack_slaves():

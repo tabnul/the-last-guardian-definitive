@@ -274,6 +274,8 @@ DEFAULT_SETTINGS = {
     'debug_flags': {},             # Debug > Flags ticks that differ from DEBUG_FLAGS defaults
     'bench_custom_points': '',     # Debug > Benchmark custom list, kept across launcher restarts (#68)
     'gpu_id': -1,                  # TLG_GPU_ID: index in gpu_list(); -1 = automatic (most video memory)
+    'display_name': '',            # TLG_DISPLAY: the game's monitor (display_list name); '' = the main one
+    'display_index': -1,           # TLG_DISPLAY_INDEX: its place in display_list (two of one model)
     'vram_budget_mb': 7000,
     'native_audio': True,
     # Mouse and keyboard (tlg.ini; the in-game menu's Controls tab changes the mouse ones too).
@@ -830,6 +832,27 @@ def gpu_list():
     return cards
 
 
+def display_list():
+    """The monitors as the game's SDL sees them, in its order (TLG_DISPLAY_INDEX), as dicts with index,
+    main, size, hz and name: out/tlg-pad-tool --displays (tools/pad_tool.c). Empty when the tool is
+    missing or fails."""
+    tool = pad_tool()
+    if not tool:
+        return []
+    try:
+        out = subprocess.run([str(tool), '--displays'], capture_output=True, text=True, timeout=10,
+                             env=pad_tool_env(), **(detach_options() if os.name == 'nt' else {})).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    displays = []
+    for line in out.splitlines():
+        parts = line.split('\t')
+        if len(parts) == 5 and parts[0].startswith('display ') and parts[0][8:].isdigit():
+            displays.append({'index': int(parts[0][8:]), 'main': parts[1] == '1', 'size': parts[2],
+                             'hz': int(parts[3]) if parts[3].isdigit() else 0, 'name': parts[4]})
+    return displays
+
+
 def recomp_window(settings=None, env=None):
     """True when RecompLauncher started --play and its page asks for the full launcher window."""
     if not userdata.external_launcher(env):
@@ -1060,6 +1083,9 @@ def build_env(settings, extra=None):
             env[variable] = value
     if int(settings.get('gpu_id', -1)) >= 0:
         env.setdefault('TLG_GPU_ID', str(int(settings['gpu_id'])))
+    if settings.get('display_name'):
+        env.setdefault('TLG_DISPLAY', str(settings['display_name']))
+        env.setdefault('TLG_DISPLAY_INDEX', str(int(settings.get('display_index', -1))))
     if extra:
         env.update(extra)
     return env
