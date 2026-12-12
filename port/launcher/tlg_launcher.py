@@ -1692,6 +1692,15 @@ class Page(ttk.Frame):
 class Launcher:
     def __init__(self, root):
         self.root = root
+        # No X input method (XIM). With ibus behind XWayland (XMODIFIERS=@im=ibus, the GNOME
+        # default) Tk traded 1 KB XIM messages with it for about a minute after the window was
+        # built, one round trip per ~0.1 s, before it drew anything. The launcher's text fields
+        # take paths and numbers; keyboard layouts (Russian, German, ...) work without XIM.
+        if root.tk.call('tk', 'windowingsystem') == 'x11':
+            try:
+                root.tk.call('tk', 'useinputmethods', '-displayof', root, 0)
+            except tk.TclError:
+                pass
         self.settings = tlg_run.load_settings()
         # RecompLauncher passes the player's game folder it checked (recomplauncher.json).
         if tlg_run.userdata.external_launcher() and os.environ.get('TLG_GAME_DIR'):
