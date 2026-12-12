@@ -2139,8 +2139,20 @@ class Launcher:
             choices.append((name, index, self.t('monitor_missing', name=name)))
             current = len(choices) - 1
         ttk.Label(parent, text=self.t('monitor')).grid(row=row, column=0, sticky='w', pady=(6, 0))
-        box = ttk.Combobox(parent, values=[c[2] for c in choices], state='readonly',
-                           width=max(28, min(48, max(len(c[2]) for c in choices))))
+        # As wide as the graphics card box above; the open list grows to the longest monitor
+        # (style postoffset, set just before it opens) so the full names and modes show there.
+        labels = [c[2] for c in choices]
+
+        def widen():
+            try:
+                fonts = [tkfont.nametofont(n) for n in ('TkTextFont', 'TkDefaultFont')]
+                need = max(f.measure(t) for f in fonts for t in labels) + 2 * fonts[0].measure('0') + 24
+                extra = max(0, need - box.winfo_width())
+                ttk.Style(box).configure('Monitor.TCombobox', postoffset=(0, 0, extra, 0))
+            except tk.TclError:
+                pass
+        box = ttk.Combobox(parent, values=labels, state='readonly', width=28,
+                           style='Monitor.TCombobox', postcommand=widen)
         box.current(current)
         box.grid(row=row, column=1, sticky='w', padx=6, pady=2)
         self.hint(parent, row, 2, 'monitor_hint')
