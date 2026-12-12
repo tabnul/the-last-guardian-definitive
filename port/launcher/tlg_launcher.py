@@ -1942,13 +1942,16 @@ class Launcher:
         self.check(lang, 2, 'skip_logos')
         launcher = section(right, self.t('launcher_section'))
         launcher.grid(sticky='ew', pady=(0, 8))
-        ttk.Button(launcher, text=self.t('home_picture'), command=self.pick_background).pack(side='left')
-        ttk.Button(launcher, text=self.t('home_picture_reset'), command=self.reset_background).pack(
-            side='left', padx=(6, 0))
+        # The check box on a line of its own: next to the two buttons it ran past the column's
+        # right edge with longer texts (Russian) until the window was widened by hand.
+        ttk.Button(launcher, text=self.t('home_picture'), command=self.pick_background).grid(
+            row=0, column=0, sticky='w')
+        ttk.Button(launcher, text=self.t('home_picture_reset'), command=self.reset_background).grid(
+            row=0, column=1, sticky='w', padx=(6, 0))
         update_var = tk.BooleanVar(value=bool(self.settings.get('update_check', True)))
         self.vars['update_check'] = update_var
         ttk.Checkbutton(launcher, text=self.t('update_check'), variable=update_var,
-                        command=self.changed).pack(side='left', padx=(12, 0))
+                        command=self.changed).grid(row=1, column=0, columnspan=2, sticky='w', pady=(6, 0))
         self.build_trophy_key(right)
         debug = section(right, self.t('debug'))
         debug.grid(sticky='ew')
@@ -2670,8 +2673,16 @@ class Launcher:
             k = self.home_scale()
             h = min(max(round(720 * k), int(sh * 0.7)), sh)
             w = h * 16 // 9
+            # Wide enough for the widest page (the panel is the window less round(340 * k), see
+            # draw_home), so no page opens cut off on the right behind a horizontal scroll bar:
+            # at 200% scaling 70% of a 4K screen left Settings, Graphics and Controls too narrow.
+            # At most 90% of the monitor's width; a page that still does not fit scrolls, as before.
+            w = max(w, min(self.pages_width() + round(340 * k), sw * 9 // 10))
+            h = max(h, w * 9 // 16)
             if w > sw:
                 w, h = sw, sw * 9 // 16
+            if h > sh:
+                w, h = sh * 16 // 9, sh
             self.root.geometry(f'{w}x{h}+{mx + max(0, (sw - w) // 2)}+{my + max(0, (sh - h) // 3)}')
             self.root.minsize(min(round(1280 * k), sw), min(round(720 * k), sh))
             self.root.aspect(16, 9, 16, 9)
@@ -2683,6 +2694,21 @@ class Launcher:
             self.load_soundtrack()
         self.update_controller()
         self.draw_home()
+
+    def pages_width(self):
+        """The panel width the widest page asks for: its scroll area's content plus the page's
+        padding, the scroll bar and the panel's border."""
+        self.root.update_idletasks()
+        widths = []
+
+        def walk(widget):
+            for child in widget.winfo_children():
+                inner = getattr(child, 'scroll_inner', None)
+                if inner is not None:
+                    widths.append(inner.winfo_reqwidth())
+                walk(child)
+        walk(self.panel)
+        return max(widths, default=0) + 2 * 12 + 2 + round(24 * self.home_scale())
 
     def schedule_home(self):
         # Redraw once the window stops changing size (the fade is rendered per size).
