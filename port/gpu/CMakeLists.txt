@@ -24,6 +24,11 @@ endif()
 option(TLG_LTO "Link-time optimization of tlggpu" ON)
 set(TLG_PGO "off" CACHE STRING "Profile-guided optimization: off, generate, use")
 set(TLG_PGO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../pgo" CACHE PATH "Profile directory")
+# Clang only: the merged profile to build with (build.sh picks it, see TLG_PGO_PROFILE there).
+set(TLG_PGO_FILE "" CACHE FILEPATH "Clang profile to use (default: TLG_PGO_DIR/tlggpu.profdata)")
+if (NOT TLG_PGO_FILE)
+    set(TLG_PGO_FILE "${TLG_PGO_DIR}/tlggpu.profdata")
+endif()
 if (TLG_LTO)
     include(CheckIPOSupported)
     check_ipo_supported(RESULT tlg_ipo_ok OUTPUT tlg_ipo_error)
@@ -40,7 +45,7 @@ if (TLG_PGO STREQUAL "generate" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     add_link_options(-fprofile-generate=${TLG_PGO_DIR})
     add_compile_definitions(TLG_PGO_GENERATE TLG_PGO_CLANG)
 elseif (TLG_PGO STREQUAL "use" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-    add_compile_options(-fprofile-use=${TLG_PGO_DIR}/tlggpu.profdata -Wno-profile-instr-unprofiled
+    add_compile_options(-fprofile-use=${TLG_PGO_FILE} -Wno-profile-instr-unprofiled
                         -Wno-profile-instr-out-of-date -Wno-profile-instr-missing -Wno-backend-plugin)
 elseif (TLG_PGO STREQUAL "generate")
     # Atomic counters: the GPU, recording, preparation and copy threads run the same code.

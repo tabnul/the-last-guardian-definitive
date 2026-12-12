@@ -361,7 +361,9 @@ Read by the launcher, build.sh and the packaging and test scripts, not by the ga
 | `TLG_NGS2` | native \| hle (set by the launcher) | player | Audio mixer: the port's own mixer (hle) or the console's firmware module (native). TLG_NGS2=hle before launch also turns native audio off. |
 | `TLG_NVIDIA_LIB_DIR` | path (default unset) | player | Extra folder searched first for the host NVIDIA Vulkan driver library by the Linux package. |
 | `TLG_PACKAGE_NAME` | name (default $PORT_SLUG-linux-x86_64 / $PORT_SLUG-windows-x86_64) | build | Name of the package folder and archive made by packaging/*/package.sh. |
-| `TLG_PGO` | generate \| merge \| use \| off (default: use when pgo/tlggpu.profdata exists) | build | build.sh: profile-guided build of the GPU library (instrumented build, merge profiles, or use them). |
+| `TLG_PGO` | generate \| merge \| combine \| use \| off (default: use when the chosen profile exists) | build | build.sh: profile-guided build of the GPU library (instrumented build, merge recordings into one engine's profile, rebuild the combined profile, or use a profile). |
+| `TLG_PGO_ENGINE` | new \| old (required with TLG_PGO=merge) | build | build.sh: the engine the recording ran on; the recordings go into pgo/new-engine.profdata or pgo/old-engine.profdata and the combined pgo/tlggpu.profdata is rebuilt (new engine weighted 2, old 1). |
+| `TLG_PGO_PROFILE` | both \| new \| old (default both) | build | build.sh: profile to build with: the combined pgo/tlggpu.profdata, or one engine's own. |
 | `TLG_REQUIRE_DLSS` | any non-empty value (default unset) | build | Packaging fails if the DLSS bridge/runtime is missing from out/ (used by CI). |
 | `TLG_RESOLUTION` | WxH (launcher's resolution, default 1920x1080) | test | Launcher: render and output size of the launch; wins over the launcher setting. Picks the resolution patch. |
 | `TLG_SKIP_LOGOS` | exactly `1` = on (default off) | test | Patches the eboot to skip the start logos, like --skip-logos/skip_logos; set by benchmark, scene_check and grip-replay. |
