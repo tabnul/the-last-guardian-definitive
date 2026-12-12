@@ -4932,6 +4932,7 @@ struct ParTask {
     Core::Vkb::Stream::Splice* splice{};
     u8* arena{};
     u64 arena_size{};
+    u64 arena_bytes{0}; ///< issue 323: a G-buffer pass's arena from its own content (ParKickG); 0: from the view's last need (depth passes; TLG_VKB_PAR_ARENA_BOUND=0)
     u64 xtick_gen{0};
     u32 twin_image{~0u}; ///< decoupling stage 2 census: the image that handed this pass over (the worker may still run when the next image starts)
     Core::Vkb::Aa::FrameState aa{}; ///< the frame's AA jitter state at the hand-over: the render thread moves on to the next frame's while the worker draws
@@ -5057,6 +5058,18 @@ void ParReasons(const std::vector<const char*>& reasons, u32 view, u64 g_list = 
         ps.learn_frames.fetch_add(1, std::memory_order_relaxed);
     }
 }
+/// Issue 323: a worker left pieces of its pass out (the engine's loop would have drawn them): a fault, counted (refused, rs_fail, group_fail, arena_short) and
+/// logged here (the first 16, then 32, 64, ...), so a case the hand-over's checks miss shows in every log
+void ParNoteRefused(const Target& t, const ParTask& task) {
+    static std::atomic<u64> n{0};
+    const u64 k = n.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (k <= 16 || (k & (k - 1)) == 0) {
+        LOG_WARNING(Render_Vulkan, "vkb pass worker: {} pass (view {}) left {} pieces out (#{}): binding failed {} (arena {} of {} bytes needed{}), instance group failed {}",
+                    task.kind == 1 ? "G-buffer" : "depth", task.view, t.refused, k, t.rs_fail, t.arena_size, t.arena_need,
+                    t.arena_need > t.arena_size ? (task.kind == 1 && task.arena_bytes != 0 ? ": short, over the pass's own bound" : ": short") : "", t.group_fail);
+    }
+}
+
 void ParDone(const Target& t, const ParTask& task, u64 steps) {
     ParState& ps = PS();
     ps.pend_draws.fetch_add(t.draws, std::memory_order_relaxed);
@@ -5064,6 +5077,9 @@ void ParDone(const Target& t, const ParTask& task, u64 steps) {
     ps.need[task.view].store(t.arena_need, std::memory_order_relaxed);
     if (t.arena_need > t.arena_size) {
         ps.arena_short.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (t.refused != 0 || t.arena_need > t.arena_size) {
+        ParNoteRefused(t, task);
     }
     ps.steps.fetch_add(steps, std::memory_order_relaxed);
     ps.drawn.fetch_add(static_cast<u64>(t.draws), std::memory_order_relaxed);
@@ -5218,7 +5234,7 @@ void ParWorkerMain(u32 index) {
         g_worker_tasks_by[task.kind == 1 ? 15u : (task.view & 15u)].fetch_add(1, std::memory_order_relaxed);
     }
 }
-std::array<std::array<std::atomic<u64>, 2>, 12> g_refuse{}; ///< ParKickG census: [reason][passes, batches]
+std::array<std::array<std::atomic<u64>, 2>, 13> g_refuse{}; ///< ParKickG census: [reason][passes, batches]
 std::atomic<u64> c_gsplit{0}, c_gchunks{0}; ///< G-buffer passes split over the workers, their chunks
 constexpr u32 GSplitMinBatches = 64;
 void ParPublish() {
@@ -5237,10 +5253,11 @@ void ParPublish() {
                           {"worker_ms", static_cast<double>(ps.worker_ns.load()) / 1e6}, {"reasons", reasons},
                           {"groups_published", c_par_group_publish.load()}, {"moved_checked", ps.moved_checked.load()}, {"moved_cb", ps.moved_cb.load()}, {"moved_vb", ps.moved_vb.load()}, {"draw", NativeDraw::WorkerDrawStats()}};
     {
-        static const char* why[12] = {"no list", "mode 1", "query mode 1", "query mode 2", "query mode 5", "view off", "loop asked (learn)", "list unreadable",
-                                      "first-use pieces missing (learn)", "no worker slot", "list copy failed", "TAKEN by a worker"};
+        static const char* why[13] = {"no list", "mode 1", "query mode 1", "query mode 2", "query mode 5", "view off", "loop asked (learn)", "list unreadable",
+                                      "first-use pieces missing (learn)", "no worker slot", "list copy failed", "TAKEN by a worker",
+                                      "the worker could not bind all of it (arena or resource set block)"};
         nlohmann::json g = nlohmann::json::object();
-        for (u32 i = 0; i < 12; ++i) {
+        for (u32 i = 0; i < 13; ++i) {
             g[why[i]] = {g_refuse[i][0].load(), g_refuse[i][1].load()};
         }
         out["gbuffer_kick_passes_batches"] = g;
@@ -5486,6 +5503,13 @@ u64 ParListFor(u32 slot, bool desc) {
     return c.live_list != 0 ? reinterpret_cast<u64>(c.list.data()) : 0;
 }
 /// The shared tail of a hand-over: the counters of the worker's earlier passes, its ring block, the placeholder, the task
+/// Issue 323: TLG_VKB_PAR_ARENA_BOUND (default on). A G-buffer pass's worker gets an arena of what this pass can take (ParKickG adds it up from the
+/// pass's own list), and a pass the worker could not bind in full stays on the engine's thread. 0: the arena is twice the need of the G-buffer pass
+/// that finished last (all G-buffer passes share one view entry, so a large pass after a small one ran short and its later pieces were not drawn)
+bool ParArenaBoundOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_PAR_ARENA_BOUND"); return e == nullptr || e[0] != '0'; }();
+    return on;
+}
 void ParSend(ParTask task) {
     ParState& ps = PS();
     task.aa = Core::Vkb::Aa::TakeFrameState();
@@ -5496,7 +5520,8 @@ void ParSend(ParTask task) {
     if (const s64 tr = ps.pend_triangles.exchange(0, std::memory_order_relaxed); tr != 0) {
         W<s32>(rd + 0x14, R<s32>(rd + 0x14) + static_cast<s32>(tr));
     }
-    const u64 bytes = std::clamp<u64>(ps.need[task.view].load(std::memory_order_relaxed) * 2, ParArenaMin, ParArenaMax);
+    // issue 323: a G-buffer pass brings its own size (ParKickG); a depth pass (one per shadow view) takes twice its view's last need
+    const u64 bytes = task.arena_bytes != 0 ? task.arena_bytes : std::clamp<u64>(ps.need[task.view].load(std::memory_order_relaxed) * 2, ParArenaMin, ParArenaMax);
     const u64 holder = R<u64>(Global(GlobalDeviceHolder));
     task.arena = reinterpret_cast<u8*>(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(FunctionAllocFrameGarlic))(R<u64>(holder + 0x10238), bytes, 0x100));
     task.arena_size = task.arena != nullptr ? bytes : 0;
@@ -5569,7 +5594,9 @@ bool ParKickG(u64 rd, u64 mode, u64 list, u64 args, u64 flags, u64 query_mode) {
         u64 rd, list, flags, ctx, v68;
         u32 last_flags;
         bool ok, learn;
-    } head{rd, list, flags, 0, 0, 0, false, false};
+        u64 arena;  // issue 323: what the worker can take from its arena for this pass (an upper bound)
+        bool unfit; // issue 323: a block the worker cannot make (the resource set's constant buffer of another shape or larger than its staging block)
+    } head{rd, list, flags, 0, 0, 0, false, false, 0, false};
     if (!NativeDraw::GuardedCall(
             [](void* p) {
                 auto* h = static_cast<Head*>(p);
@@ -5640,6 +5667,31 @@ bool ParKickG(u64 rd, u64 mode, u64 list, u64 args, u64 flags, u64 query_mode) {
                         }
                     }
                 }
+                // issue 323: the worker's arena, from this pass: each primitive takes at most one block of the resource set's constant buffer (ResourceSetStep), each
+                // instance group batch one block of its group's buffer (GroupBindWorker); WorkerAlloc puts each block at a 256 byte boundary. The same buffer the
+                // worker's copy of the render device holds (its snapshot is taken below); a buffer of another shape is refused by the worker for every primitive
+                if (ParArenaBoundOn()) {
+                    const auto block = [](u64 bytes) { return (bytes + 255) & ~u64{255}; };
+                    const u64 rs_buffer = R<u64>(h->rd + 0x2910 + 0xef0);
+                    const u32 rs_size = rs_buffer != 0 ? R<u32>(rs_buffer + 0x180) : 0;
+                    h->unfit = rs_buffer == 0 || R<s32>(rs_buffer + 0x124) != 1 || (R<u8>(rs_buffer + 0x188) & 4) == 0 || rs_size < 112 || rs_size > ParStageBytes;
+                    for (u32 b = 0; b < count && !h->unfit; ++b) {
+                        const u64 batch = R<u64>(array + u64{b} * 8);
+                        if (batch == 0) {
+                            continue;
+                        }
+                        h->arena += u64{R<u16>(batch + 100)} * block(rs_size);
+                        if (const u64 group = R<u64>(batch + 0x38); group != 0) {
+                            const u64 group_inner = R<u64>(group + 8);
+                            const u64 group_object = group_inner != 0 ? R<u64>(group_inner + 0x38) : 0;
+                            const u64 uploader = group_object != 0 ? R<u64>(group_object + 0xf0) : 0;
+                            const u64 buffer = uploader != 0 ? R<u64>(R<u64>(uploader) + 0x10) : 0;
+                            if (buffer != 0) {
+                                h->arena += block(R<u32>(buffer + 0x180));
+                            }
+                        }
+                    }
+                }
                 h->ok = true;
             },
             &head) ||
@@ -5649,6 +5701,10 @@ bool ParKickG(u64 rd, u64 mode, u64 list, u64 args, u64 flags, u64 query_mode) {
     if (head.learn) {
         ps.g_held.fetch_add(1, std::memory_order_relaxed);
         return refuse(8);
+    }
+    // issue 323: a pass the worker cannot bind in full is drawn by the engine's loop (the worker has no way back once it has the pass)
+    if (ParArenaBoundOn() && (head.unfit || head.arena > ParArenaMax)) {
+        return refuse(12);
     }
     const u64 ctx = head.ctx;
     const u32 slot = ParSnapshot(ctx, rd);
@@ -5809,6 +5865,7 @@ bool ParKickG(u64 rd, u64 mode, u64 list, u64 args, u64 flags, u64 query_mode) {
     task.mode = mode, task.list = list, task.args = args, task.flags = flags, task.query_mode = query_mode;
     task.view = ParGView;
     task.slot = slot;
+    task.arena_bytes = ParArenaBoundOn() ? std::max<u64>(head.arena, 256) : 0; // issue 323: every chunk gets the whole pass's bound
     for (u32 c = 0; c < chunks; ++c) { // in order: each chunk's splice placeholder opens after the one before
         ParTask t = task;
         t.slot = slots[c];
