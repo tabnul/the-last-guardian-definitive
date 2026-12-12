@@ -1261,20 +1261,86 @@ def background_source(settings):
     return art_path(settings, 'pic1.png') or art_path(settings, 'pic0.png')
 
 
+def _alpha_png(width, height, alphas, rgb):
+    """A width x height PNG (base64) of one colour whose alpha runs along alphas (one value per
+    column when height is 1, else one per row): the fades of tk_background."""
+    import base64
+    import binascii
+    import struct
+    import zlib
+    r, g, b = rgb
+    if height == 1:
+        rows = [b'\0' + b''.join(bytes((r, g, b, a)) for a in alphas)]
+    else:
+        rows = [b'\0' + bytes((r, g, b, a)) for a in alphas]
+
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', binascii.crc32(kind + data) & 0xffffffff)
+    png = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0))
+           + chunk(b'IDAT', zlib.compress(b''.join(rows))) + chunk(b'IEND', b''))
+    return base64.b64encode(png).decode('ascii')
+
+
+def tk_background(source, size, faded=False):
+    """home_background without Pillow: the picture cover-fitted to size with Tk's own zoom and
+    subsample (nearest pixel; the scale is the smallest fraction z/s that covers the window, s up
+    to 2 when enlarging), then the fades as alpha gradients laid over it. Without this the packaged
+    launcher showed the picture at its own size in a corner of a large window, with no fade
+    behind the menu."""
+    if source is None:
+        return None
+    width, height = max(1, size[0]), max(1, size[1])
+    try:
+        src = tk.PhotoImage(file=str(source))
+    except tk.TclError:
+        return None
+    w0, h0 = src.width(), src.height()
+    if w0 < 1 or h0 < 1:
+        return None
+    need = max(width / w0, height / h0)
+    # Tk subsamples before it zooms, so 7/5 in one copy keeps every 5th pixel and blows it up
+    # 7 times (blocks). Enlarging zooms first into a picture s times the window, then subsamples:
+    # s stays at 2 at most (that picture is at most 4 window sizes, for a moment).
+    top = max(8, int(need) + 1)
+    fractions = [(z, s) for z in range(1, top + 1) for s in (1, 2) if z > s] + [(1, s) for s in range(1, 9)]
+    zoom, sub = min(((z, s) for z, s in fractions if z / s >= need),
+                    key=lambda zs: (zs[0] / zs[1], zs[0]))
+    # The part of the picture that lands in the window (centred), in the picture's own pixels.
+    fw, fh = min(w0, -(-width * sub // zoom)), min(h0, -(-height * sub // zoom))
+    fx, fy = (w0 - fw) // 2, (h0 - fh) // 2
+    img = tk.PhotoImage(width=width, height=height)
+    if zoom > 1:
+        big = tk.PhotoImage(width=width * sub, height=height * sub)
+        big.tk.call(big, 'copy', src, '-from', fx, fy, fx + fw, fy + fh, '-zoom', zoom, zoom)
+        img.tk.call(img, 'copy', big, '-subsample', sub, sub)
+        del big
+    else:
+        img.tk.call(img, 'copy', src, '-from', fx, fy, fx + fw, fy + fh, '-subsample', sub, sub)
+    dark = tuple(int(BG[i:i + 2], 16) for i in (1, 3, 5))
+
+    def lay(alphas, horizontal):
+        fade = tk.PhotoImage(data=_alpha_png(len(alphas), 1, alphas, dark) if horizontal
+                             else _alpha_png(1, len(alphas), alphas, dark))
+        zoom_xy = (1, height) if horizontal else (width, 1)
+        img.tk.call(img, 'copy', fade, '-zoom', *zoom_xy, '-compositingrule', 'overlay')
+    if faded:
+        lay([int(255 * 0.45)] * width, True)
+        lay([int(255 * 0.95 * max(0.0, 1 - x / (width * 0.3)) ** 1.2) for x in range(width)], True)
+        return img
+    lay([int(255 * 0.95 * max(0.0, 1 - x / (width * 0.5)) ** 1.3) for x in range(width)], True)
+    lay([int(255 * 0.85 * max(0.0, (y - height * 0.7) / (height * 0.3)) ** 1.6) for y in range(height)], False)
+    return img
+
+
 def home_background(source, size, faded=False):
     """The picture cover-fitted to size, softened and faded into BG on the left and bottom (Pillow);
-    faded: blurred and darker, behind an open page. Without Pillow a plain Tk copy; None when
-    there is no picture."""
+    faded: blurred and darker, behind an open page. Without Pillow (the packaged launcher ships
+    none) tk_background does the same in plain Tk. None when there is no picture."""
     width, height = size
     try:
         from PIL import Image, ImageEnhance, ImageFilter, ImageTk
     except ImportError:
-        if source is None:
-            return None
-        try:
-            return tk.PhotoImage(file=str(source))
-        except tk.TclError:
-            return None
+        return tk_background(source, size, faded)
     dark = tuple(int(BG[i:i + 2], 16) for i in (1, 3, 5))
     if source is None:
         img = Image.new('RGB', size, dark)
