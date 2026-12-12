@@ -6,6 +6,8 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <set>
 #include <tuple>
@@ -21,6 +23,8 @@
 #include <xxhash.h>
 
 #include "common/logging/log.h"
+#include "common/path_util.h"
+#include "common/memory_patcher.h"
 #include "native/native_vkb_graphics.h"
 #include "native/native_vkb_indexed.h"
 #include "native/native_vkb_pipeline.h"
@@ -93,6 +97,89 @@ struct State {
 State& St() {
     static State s;
     return s;
+}
+
+/// The inputs one stage of a kept pipeline was made from
+struct KeptStage {
+    bool has = false;
+    VkbShader::RuntimeInfo runtime{};
+    VkbShader::Backend::Bindings start{};
+    void Set(const VkbShader::RuntimeInfo& r, const VkbShader::Backend::Bindings& s) {
+        has = true;
+        std::memcpy(&runtime, &r, sizeof(runtime));
+        start = s;
+    }
+    bool Same(const KeptStage& o) const {
+        return has == o.has && (!has || (start == o.start && std::memcmp(&runtime, &o.runtime, sizeof(runtime)) == 0));
+    }
+};
+
+/// A pipeline the warm-up made and keeps for the draw that asks for it (Take), or one the game made first (pipeline null)
+struct Kept {
+    Key key;
+    vk::Format depth_format = vk::Format::eUndefined;
+    bool twin = false;
+    KeptStage vs, ps;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    bool Same(const Kept& o) const {
+        return twin == o.twin && depth_format == o.depth_format && key == o.key && vs.Same(o.vs) && ps.Same(o.ps);
+    }
+};
+
+struct KeptState {
+    std::mutex mutex;
+    std::unordered_map<u64, std::vector<Kept>> by_stages; ///< as State::by_stages
+    u64 kept = 0, given = 0, given_twins = 0, game_first = 0, dropped = 0, repeats = 0, game_given = 0, busy = 0;
+};
+
+KeptState& Keep() {
+    static KeptState* k = new KeptState; // never freed: the handles outlive the statics (the device goes first at exit)
+    return *k;
+}
+
+/// TLG_VKB_PIPELINE_WARM_KEEP (default on; 0: the warm-up drops each pipeline and counts on the driver's cache, as before)
+bool KeepOn() {
+    static const bool on = [] {
+        const char* e = std::getenv("TLG_VKB_PIPELINE_WARM_KEEP");
+        return e == nullptr || e[0] != '0';
+    }();
+    return on;
+}
+
+u64 KeptPair(const Key& key) {
+    return key.stage_hashes[static_cast<u32>(VkbShader::SwStage::Vertex)] ^ (key.stage_hashes[static_cast<u32>(VkbShader::SwStage::Fragment)] * 0x9E3779B97F4A7C15ull);
+}
+
+/// True when the game already made this pipeline (the warm-up then skips it)
+bool KeptByGame(const Kept& want) {
+    auto& k = Keep();
+    std::scoped_lock lock{k.mutex};
+    const auto it = k.by_stages.find(KeptPair(want.key));
+    if (it == k.by_stages.end()) {
+        return false;
+    }
+    for (const auto& e : it->second) {
+        if (e.Same(want)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Keeps the warm-up's pipeline; false when the game made it meanwhile (the caller destroys it)
+bool KeepPipeline(Kept&& made) {
+    auto& k = Keep();
+    std::scoped_lock lock{k.mutex};
+    auto& list = k.by_stages[KeptPair(made.key)];
+    for (const auto& e : list) {
+        if (e.Same(made)) { // made by the game meanwhile, or the list has this pipeline twice
+            ++k.dropped;
+            return false;
+        }
+    }
+    list.push_back(std::move(made));
+    ++k.kept;
+    return true;
 }
 
 void Say(const std::string& line) {
@@ -611,6 +698,7 @@ namespace {
 
 std::atomic<bool> warm_started{false};
 std::atomic<u64> w_total{0}, w_done{0}, w_built{0}, w_no_stage{0}, w_failed{0}, w_ms{0};
+std::atomic<u64> w_skipped{0}; ///< pipelines and twins the warm-up left out because the game had made them
 std::atomic<u64> w_rec_built{0}, w_rec_no_stage{0}, w_rec_attributes{0}, w_rec_refused{0}, w_rec_failed{0};
 std::atomic<bool> w_rec_on{false};
 
@@ -661,6 +749,7 @@ Got Module(vk::Device device, Prepared& p) {
 struct RecordPair {
     bool ok = false;
     Prepared vs, ps;
+    VkbShader::Backend::Bindings vs_start{}; ///< where the vertex stage's bindings start (the pixel stage's end)
 };
 
 void Work() {
@@ -737,6 +826,7 @@ void Work() {
                 }
                 start = rp->ps.t.end;
             }
+            rp->vs_start = start;
             if (const Got got = Load(vs_st->second.pgm, vs_st->second.runtime, start, 1, rp->vs); got != Got::Ok) {
                 count(got);
                 return;
@@ -772,6 +862,7 @@ void Work() {
     const size_t steps = all.size() * (record ? 2 : 1);
     TlgOverlay::SetShaderBuild(0, static_cast<u32>(std::max<size_t>(steps, 1)));
     const vk::PipelineCache cache{Cache()};
+    const bool keep = KeepOn();
     std::atomic<size_t> next{0}, steps_done{0};
     const auto worker = [&] {
         for (size_t step = next.fetch_add(1); step < steps; step = next.fetch_add(1)) {
@@ -783,6 +874,25 @@ void Work() {
             if (!twin_step && !stages_ready) {
                 w_no_stage.fetch_add(1, std::memory_order_relaxed);
             } else if (!twin_step) {
+                Kept kept{.key = c.key, .depth_format = c.depth_format, .twin = false};
+                if (keep) {
+                    const auto& vs_st = stages.at(c.vs_entry);
+                    kept.vs.Set(vs_st.runtime, vs_st.start);
+                    if (c.ps_entry >= 0) {
+                        const auto& ps_st = stages.at(c.ps_entry);
+                        kept.ps.Set(ps_st.runtime, ps_st.start);
+                    }
+                    // only plain stages (salt 0) are what the game's plain pipeline asks for
+                    if (vs_st.salt != 0 || (c.ps_entry >= 0 && stages.at(c.ps_entry).salt != 0)) {
+                        kept.vs.has = false;
+                    }
+                }
+                if (keep && kept.vs.has && KeptByGame(kept)) {
+                    w_skipped.fetch_add(1, std::memory_order_relaxed);
+                    w_done.fetch_add(1, std::memory_order_relaxed);
+                    TlgOverlay::SetShaderBuild(static_cast<u32>(steps_done.fetch_add(1, std::memory_order_relaxed) + 1), static_cast<u32>(steps));
+                    continue;
+                }
                 std::array<const VkbShader::Info*, VkbVulkan::Vkb::MaxShaderStages> infos{};
                 std::array<VkbShader::RuntimeInfo, VkbVulkan::Vkb::MaxShaderStages> runtimes{};
                 std::array<vk::ShaderModule, VkbVulkan::Vkb::MaxShaderStages> modules{};
@@ -797,15 +907,31 @@ void Work() {
                     modules[f] = ps->second.module;
                 }
                 VkbVulkan::Vkb::GraphicsPipeline::SerializationSupport sdata{};
-                const VkbVulkan::Vkb::GraphicsPipeline pipeline{instance, Core::Vkb::Device::Scheduler(), Core::Vkb::Device::DescHeap(), Core::Vkb::Device::Profile(),
+                VkbVulkan::Vkb::GraphicsPipeline pipeline{instance, Core::Vkb::Device::Scheduler(), Core::Vkb::Device::DescHeap(), Core::Vkb::Device::Profile(),
                                                                c.key, cache, std::span<const VkbShader::Info*, VkbVulkan::Vkb::MaxShaderStages>{infos},
                                                                std::span<const VkbShader::RuntimeInfo, VkbVulkan::Vkb::MaxShaderStages>{runtimes}, nullptr,
                                                                std::span<const vk::ShaderModule>{modules}, sdata, false, c.depth_format};
                 (pipeline.Handle() ? w_built : w_failed).fetch_add(1, std::memory_order_relaxed);
+                if (keep && kept.vs.has && pipeline.Handle()) {
+                    kept.pipeline = pipeline.ReleaseHandle();
+                    const VkPipeline raw = kept.pipeline;
+                    if (!KeepPipeline(std::move(kept))) {
+                        device.destroyPipeline(vk::Pipeline{raw});
+                    }
+                }
             }
             if (twin_step && stages_ready) { // its record-mode twin (same key; a pipeline without a stored stage is counted in its plain step)
                 const RecordPair& rp = record_pair(c.vs_entry, c.ps_entry);
-                if (rp.ok) {
+                Kept kept{.key = c.key, .depth_format = c.depth_format, .twin = true};
+                if (rp.ok && keep) {
+                    kept.vs.Set(stages.at(c.vs_entry).runtime, rp.vs_start);
+                    if (c.ps_entry >= 0) {
+                        kept.ps.Set(stages.at(c.ps_entry).runtime, VkbShader::Backend::Bindings{});
+                    }
+                }
+                if (rp.ok && keep && KeptByGame(kept)) {
+                    w_skipped.fetch_add(1, std::memory_order_relaxed);
+                } else if (rp.ok) {
                     std::array<const VkbShader::Info*, VkbVulkan::Vkb::MaxShaderStages> infos{};
                     std::array<VkbShader::RuntimeInfo, VkbVulkan::Vkb::MaxShaderStages> runtimes{};
                     std::array<vk::ShaderModule, VkbVulkan::Vkb::MaxShaderStages> modules{};
@@ -820,11 +946,18 @@ void Work() {
                         modules[f] = rp.ps.module;
                     }
                     VkbVulkan::Vkb::GraphicsPipeline::SerializationSupport sdata{};
-                    const VkbVulkan::Vkb::GraphicsPipeline twin{instance, Core::Vkb::Device::Scheduler(), Core::Vkb::Device::DescHeap(), record_profile, c.key, cache,
+                    VkbVulkan::Vkb::GraphicsPipeline twin{instance, Core::Vkb::Device::Scheduler(), Core::Vkb::Device::DescHeap(), record_profile, c.key, cache,
                                                                 std::span<const VkbShader::Info*, VkbVulkan::Vkb::MaxShaderStages>{infos},
                                                                 std::span<const VkbShader::RuntimeInfo, VkbVulkan::Vkb::MaxShaderStages>{runtimes}, nullptr,
                                                                 std::span<const vk::ShaderModule>{modules}, sdata, false, c.depth_format, global_layout};
                     (twin.Handle() ? w_rec_built : w_rec_failed).fetch_add(1, std::memory_order_relaxed);
+                    if (keep && twin.Handle()) {
+                        kept.pipeline = twin.ReleaseHandle();
+                        const VkPipeline raw = kept.pipeline;
+                        if (!KeepPipeline(std::move(kept))) {
+                            device.destroyPipeline(vk::Pipeline{raw});
+                        }
+                    }
                 }
             }
             if (!twin_step) {
@@ -867,9 +1000,94 @@ void Work() {
         Say(WarmRecordOn() ? "vkb pipeline warm-up: record-mode twins not made (the global set is off on this device)"
                            : "vkb pipeline warm-up: record-mode twins not made (TLG_VKB_PIPELINE_WARM_RECORD=0, TLG_VKB_SHADER_LIST_RECORD=0 or TLG_VKB_RECORD=0)");
     }
+    {
+        auto& k = Keep();
+        std::scoped_lock lock{k.mutex};
+        Say(fmt::format("vkb pipeline warm-up: kept pipelines: {} (TLG_VKB_PIPELINE_WARM_KEEP), {} kept, {} skipped (the game made them first), {} dropped (made "
+                        "meanwhile or twice in the list); so far {} given to draws ({} twins), {} made by the game first ({} of them in the store), {} made twice at the same time",
+                        keep ? "on" : "off", k.kept, w_skipped.load(), k.dropped, k.given, k.given_twins, k.game_first, k.game_given, k.busy));
+    }
+    SaveCache(); // the next start loads it: the driver then makes each pipeline from its stored result
 }
 
 } // namespace
+
+namespace {
+Kept Wanted(const Key& key, u32 depth_format, bool record, const StageInputs& vs_in, const StageInputs& ps_in) {
+    Kept want{.key = key, .depth_format = static_cast<vk::Format>(depth_format), .twin = record};
+    want.vs.Set(*vs_in.runtime, *vs_in.start);
+    if (ps_in.runtime != nullptr && ps_in.start != nullptr) {
+        want.ps.Set(*ps_in.runtime, *ps_in.start);
+    }
+    return want;
+}
+} // namespace
+
+u64 Take(const Key& key, u32 depth_format, bool record, const StageInputs& vs_in, const StageInputs& ps_in) {
+    if (!KeepOn() || !WarmOn() || vs_in.runtime == nullptr || vs_in.start == nullptr) {
+        return 0;
+    }
+    Kept want = Wanted(key, depth_format, record, vs_in, ps_in);
+    auto& k = Keep();
+    u64 given = 0;
+    std::string line;
+    {
+        std::scoped_lock lock{k.mutex};
+        auto& list = k.by_stages[KeptPair(key)];
+        bool found = false;
+        for (auto& e : list) {
+            if (!e.Same(want)) {
+                continue;
+            }
+            found = true;
+            if (e.pipeline == VK_NULL_HANDLE) { // the game is making it right now (another variant): this one makes its own
+                ++k.busy;
+                return 0;
+            }
+            given = reinterpret_cast<u64>(e.pipeline);
+            ++k.given;
+            k.given_twins += record ? 1 : 0;
+            break;
+        }
+        if (!found) {
+            list.push_back(std::move(want)); // the game makes it now and hands it in (Give): the warm-up skips it
+            ++k.game_first;
+        }
+        if (given != 0 && (k.given & (k.given - 1)) == 0) { // 1, 2, 4, ... : the log shows it works without a line per pipeline
+            line = fmt::format("vkb pipeline warm-up: {} pipelines given to draws from the store ({} twins); {} made by the game first ({} of them now in the "
+                               "store), {} made twice at the same time; {} kept by the warm-up",
+                               k.given, k.given_twins, k.game_first, k.game_given, k.busy, k.kept);
+        }
+    }
+    if (!line.empty()) {
+        Say(line);
+    }
+    return given;
+}
+
+bool Give(const Key& key, u32 depth_format, bool record, const StageInputs& vs_in, const StageInputs& ps_in, u64 pipeline) {
+    if (!KeepOn() || !WarmOn() || pipeline == 0 || vs_in.runtime == nullptr || vs_in.start == nullptr) {
+        return false;
+    }
+    const Kept want = Wanted(key, depth_format, record, vs_in, ps_in);
+    auto& k = Keep();
+    std::scoped_lock lock{k.mutex};
+    const auto it = k.by_stages.find(KeptPair(key));
+    if (it == k.by_stages.end()) {
+        return false;
+    }
+    for (auto& e : it->second) {
+        if (e.Same(want)) {
+            if (e.pipeline != VK_NULL_HANDLE) {
+                return false;
+            }
+            e.pipeline = reinterpret_cast<VkPipeline>(pipeline);
+            ++k.game_given;
+            return true;
+        }
+    }
+    return false;
+}
 
 void Start() {
     if (!WarmOn()) {
@@ -889,16 +1107,99 @@ void Start() {
     std::thread{Work}.detach();
 }
 
+namespace {
+
+/// TLG_VKB_PIPELINE_CACHE_FILE=0: the driver's pipeline cache is not kept on disk (every start makes each pipeline from nothing again)
+bool CacheFileOn() {
+    static const bool on = [] {
+        const char* e = std::getenv("TLG_VKB_PIPELINE_CACHE_FILE");
+        return !(e && *e == '0');
+    }();
+    return on;
+}
+
+/// The cache's file: one per game, in the user's cache folder. The driver's own header in it (vendor, device, driver build) says whose it is.
+std::filesystem::path CacheFilePath() {
+    return Common::FS::GetUserPath(Common::FS::PathType::CacheDir) / (MemoryPatcher::g_game_serial + "-vkb-pipeline-cache.bin");
+}
+
+/// The stored cache when it is this device's and this driver build's (the Vulkan header: length, version, vendor, device, cache UUID); else empty
+std::vector<char> ReadCacheFile() {
+    std::vector<char> data;
+    std::error_code ec;
+    const auto path = CacheFilePath();
+    const auto size = std::filesystem::file_size(path, ec);
+    if (ec || size < 32 || size > (1ull << 30)) {
+        return data;
+    }
+    std::ifstream f{path, std::ios::binary};
+    data.resize(static_cast<size_t>(size));
+    if (!f || !f.read(data.data(), static_cast<std::streamsize>(size))) {
+        return {};
+    }
+    const auto props = Core::Vkb::Device::Instance().GetPhysicalDevice().getProperties();
+    u32 head[4];
+    std::memcpy(head, data.data(), sizeof(head));
+    if (head[0] != 32 || head[1] != static_cast<u32>(vk::PipelineCacheHeaderVersion::eOne) || head[2] != props.vendorID || head[3] != props.deviceID ||
+        std::memcmp(data.data() + 16, props.pipelineCacheUUID.data(), VK_UUID_SIZE) != 0) {
+        Say("vkb pipeline cache: the stored file is of another card or driver build: not used");
+        return {};
+    }
+    return data;
+}
+
+std::atomic<size_t> cache_loaded_bytes{0};
+
+} // namespace
+
 VkPipelineCache Cache() {
     static std::once_flag once;
     static vk::PipelineCache cache{};
     std::call_once(once, [] {
-        auto [result, made] = Core::Vkb::Device::Instance().GetDevice().createPipelineCache(vk::PipelineCacheCreateInfo{});
+        const std::vector<char> stored = CacheFileOn() ? ReadCacheFile() : std::vector<char>{};
+        auto [result, made] = Core::Vkb::Device::Instance().GetDevice().createPipelineCache(
+            vk::PipelineCacheCreateInfo{.initialDataSize = stored.size(), .pInitialData = stored.empty() ? nullptr : stored.data()});
+        if (result != vk::Result::eSuccess && !stored.empty()) { // the driver refused the stored data: start empty
+            std::tie(result, made) = Core::Vkb::Device::Instance().GetDevice().createPipelineCache(vk::PipelineCacheCreateInfo{});
+        } else if (result == vk::Result::eSuccess) {
+            cache_loaded_bytes.store(stored.size(), std::memory_order_relaxed);
+        }
         if (result == vk::Result::eSuccess) {
             cache = made;
         }
+        Say(fmt::format("vkb pipeline cache: {} ({:.1f} MB read from disk)", !CacheFileOn() ? "not kept on disk (TLG_VKB_PIPELINE_CACHE_FILE=0)" : cache_loaded_bytes.load() ? "loaded" : "started empty",
+                        cache_loaded_bytes.load() / 1048576.0));
     });
     return static_cast<VkPipelineCache>(cache);
+}
+
+void SaveCache() {
+    if (!CacheFileOn()) {
+        return;
+    }
+    static std::mutex save_mutex;
+    std::scoped_lock lock{save_mutex};
+    const vk::PipelineCache cache{Cache()};
+    if (!cache) {
+        return;
+    }
+    const auto [result, data] = Core::Vkb::Device::Instance().GetDevice().getPipelineCacheData(cache);
+    if (result != vk::Result::eSuccess || data.size() < 32) {
+        return;
+    }
+    std::error_code ec;
+    const auto path = CacheFilePath();
+    auto tmp = path;
+    tmp += ".tmp"; // tmp, then renamed: a start never reads half a file
+    {
+        std::ofstream f{tmp, std::ios::binary | std::ios::trunc};
+        if (!f || !f.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()))) {
+            std::filesystem::remove(tmp, ec);
+            return;
+        }
+    }
+    std::filesystem::rename(tmp, path, ec);
+    Say(ec ? fmt::format("vkb pipeline cache: not saved ({})", ec.message()) : fmt::format("vkb pipeline cache: saved, {:.1f} MB", data.size() / 1048576.0));
 }
 
 nlohmann::json Report() {

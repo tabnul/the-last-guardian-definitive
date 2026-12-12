@@ -1101,14 +1101,28 @@ void Compile(u64 ctx, u64 vs, u64 ps, u64 fetch_object, const VkbVulkan::FixedSt
         Core::Vkb::PipelineWarm::Check(key, static_cast<u32>(v.depth_format), {&v.vs.runtime_in, &v.vs.start_in},
                                        v.has_ps ? Core::Vkb::PipelineWarm::StageInputs{&v.ps.runtime_in, &v.ps.start_in} : Core::Vkb::PipelineWarm::StageInputs{}); // is this pipeline among the list's converted keys
     }
+    // the warm-up's own pipeline of this key and these stages, when it has it (no second driver make); a pipeline with vertex attributes baked
+    // in (no dynamic vertex input) is not the warm-up's
+    const u64 ready = (v.has_fetch && !instance->IsVertexInputDynamicState())
+                          ? 0
+                          : Core::Vkb::PipelineWarm::Take(key, static_cast<u32>(v.depth_format), record, {&v.vs.runtime_in, &v.vs.start_in},
+                                                          v.has_ps ? Core::Vkb::PipelineWarm::StageInputs{&v.ps.runtime_in, &v.ps.start_in}
+                                                                   : Core::Vkb::PipelineWarm::StageInputs{});
     const u64 make_t0 = Core::Vkb::ShaderStore::BuildStatsOn() ? NowNs() : 0; // TLG_SHADER_BUILD_STATS: the driver's make
     v.pipeline = std::make_unique<VkbVulkan::Vkb::GraphicsPipeline>(*instance, Core::Vkb::Device::Scheduler(), Core::Vkb::Device::DescHeap(), record ? record_profile : profile, key, vk::PipelineCache{Core::Vkb::PipelineWarm::Cache()},
                                                              std::span<const VkbShader::Info*, VkbVulkan::Vkb::MaxShaderStages>{infos},
                                                              std::span<const VkbShader::RuntimeInfo, VkbVulkan::Vkb::MaxShaderStages>{runtimes}, v.has_fetch ? &v.fetch : nullptr,
                                                              std::span<const vk::ShaderModule>{modules}, sdata, false, v.depth_format,
-                                                             record ? Core::Vkb::Indexed::Layout() : vk::DescriptorSetLayout{});
+                                                             record ? Core::Vkb::Indexed::Layout() : vk::DescriptorSetLayout{},
+                                                             vk::Pipeline{reinterpret_cast<VkPipeline>(ready)});
     if (make_t0 != 0) {
         Core::Vkb::ShaderStore::NotePipeline(record, static_cast<u32>((NowNs() - make_t0) / 1000));
+    }
+    if (ready == 0 && v.pipeline->Handle() && !(v.has_fetch && !instance->IsVertexInputDynamicState()) &&
+        Core::Vkb::PipelineWarm::Give(key, static_cast<u32>(v.depth_format), record, {&v.vs.runtime_in, &v.vs.start_in},
+                                      v.has_ps ? Core::Vkb::PipelineWarm::StageInputs{&v.ps.runtime_in, &v.ps.start_in} : Core::Vkb::PipelineWarm::StageInputs{},
+                                      reinterpret_cast<u64>(static_cast<VkPipeline>(v.pipeline->Handle())))) {
+        v.pipeline->MarkShared(); // the next variant of this pipeline gets the same handle
     }
     if (!v.pipeline->Handle()) {
         c_fail[FailPipeline].fetch_add(1, std::memory_order_relaxed);
