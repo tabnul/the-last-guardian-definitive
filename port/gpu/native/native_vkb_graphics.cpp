@@ -2781,6 +2781,32 @@ struct DrawStateCache {
 thread_local DrawStateCache t_draw_state; ///< R3b: namespace scope (a batch job resets it)
 thread_local VkCommandBuffer t_global_cmd{};
 thread_local u64 t_global_generation{~0ull};
+/// issue #66 test switch (TLG_VKB_JITTER_VIEWPORT=1): the AA jitter as a viewport shift again (the old way, for A/B). On AMD Windows a left/up shift
+/// left the last column/row of the scene unwritten: a light, flashing right/bottom edge with FSR AA (worst flying over the woods in the flashback).
+static bool ViewportJitter() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_JITTER_VIEWPORT"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
+/// issue #66: the AA jitter for the vertex shader (AddClipJitter in emit_spirv_special.cpp), in NDC units, in the push data's viewport words of a
+/// clip-enabled draw (0 when not jittered). The same shift as the viewport offset in pixels: NDC = 2 * pixels / viewport size (signed, so a flipped
+/// viewport keeps the direction). Clip-disabled draws keep their screen-to-clip transform there and their viewport shift (SendDynamicState).
+static void SetClipJitter(VkbShader::PushData& push, const VkbVulkan::FixedState& fixed, bool jittered, const std::array<float, 2>& jitter) {
+    if (fixed.clip_disabled) {
+        return;
+    }
+    push.xoffset = 0.f;
+    push.yoffset = 0.f;
+    if (!jittered || ViewportJitter()) {
+        return;
+    }
+    const vk::Viewport& viewport = fixed.viewports[0];
+    if (viewport.width != 0.f) {
+        push.xoffset = 2.f * jitter[0] / viewport.width;
+    }
+    if (viewport.height != 0.f) {
+        push.yoffset = 2.f * jitter[1] / viewport.height;
+    }
+}
 /// R3b: the dynamic state a draw's pipeline declares (from the interned fixed state, the pass, the write masks); shared by the draw job and the batch job
 void SendDynamicState(vk::CommandBuffer cmd, const VkbVulkan::FixedState& fixed, const Stream::Pass& pass, const std::array<vk::ColorComponentFlags, VkbAmdGpu::NUM_COLOR_BUFFERS>& masks,
                       bool jittered, const std::array<float, 2>& jitter, u64 ps_hash, u32 color_format0) {
@@ -2798,7 +2824,8 @@ void SendDynamicState(vk::CommandBuffer cmd, const VkbVulkan::FixedState& fixed,
             viewport.y = 0.f;
             viewport.width = float(std::min<u32>(instance->GetMaxViewportWidth(), 16384));
             viewport.height = float(std::min<u32>(instance->GetMaxViewportHeight(), 16384));
-        } else if (jittered) { // F1c: the frame's sub-pixel offset, in pixels (their viewport jitter)
+        } else if (jittered && (fixed.clip_disabled || ViewportJitter())) { // F1c: the frame's sub-pixel offset, in pixels (their viewport jitter); a
+            // clip-enabled draw gets it in its vertex shader instead (SetClipJitter, issue #66)
             viewport.x += jitter[0];
             viewport.y += jitter[1];
         }
@@ -2932,7 +2959,9 @@ struct BatchJob final : Stream::Job {
                 SendDynamicState(cmd, *d.fixed, pass, d.masks, d.jittered, d.jitter, d.ps_hash, d.color_format0);
                 fixed = d.fixed, masks = &d.masks, jittered = d.jittered, jitter = d.jitter;
             }
-            cmd.pushConstants(d.layout, VkbVulkan::Vkb::AllGraphicsStageBits, 0, sizeof(d.push), &d.push);
+            VkbShader::PushData push = d.push;
+            SetClipJitter(push, *d.fixed, d.jittered, d.jitter);
+            cmd.pushConstants(d.layout, VkbVulkan::Vkb::AllGraphicsStageBits, 0, sizeof(push), &push);
             if (d.index_buffer != index_buffer || d.index_offset != index_offset || d.index_type != index_type) {
                 cmd.bindIndexBuffer(d.index_buffer, d.index_offset, d.index_type);
                 index_buffer = d.index_buffer, index_offset = d.index_offset, index_type = d.index_type;
@@ -3727,6 +3756,7 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
             t_global_cmd = {};
         }
     }
+    SetClipJitter(push, fixed, jittered, jitter);
     cmd.pushConstants(layout, VkbVulkan::Vkb::AllGraphicsStageBits, 0, sizeof(push), &push);
     // note 59 bound, kill experiment only (TLG_VKB_TEST_STATE_ONCE=1, the picture is wrong): the dynamic state sent once per command buffer, not every draw
     static const bool state_once = [] { const char* e = std::getenv("TLG_VKB_TEST_STATE_ONCE"); return e != nullptr && e[0] == '1'; }();
