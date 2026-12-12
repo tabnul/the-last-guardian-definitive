@@ -19,6 +19,7 @@ import threading
 import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+import tkinter.font as tkfont
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Started as a script this module is __main__; without this alias `import tlg_launcher` (langpack)
@@ -1175,9 +1176,19 @@ def apply_theme(root):
         style.map(bar, background=[('pressed', ACCENT), ('active', '#8c826e')],
                   lightcolor=[('pressed', ACCENT), ('active', '#8c826e')],
                   darkcolor=[('pressed', ACCENT), ('active', '#8c826e')])
-    style.configure('TCheckbutton', background=BG, indicatorbackground=FIELD, indicatorforeground=BG)
+    # Check box and radio button marks: clam draws them 10 px whatever the font, so with larger
+    # fonts (Linux at 200% scaling) they were tiny next to their text. Sized from the text instead.
+    try:
+        ascent, linespace = (tkfont.nametofont('TkDefaultFont', root=root).metrics(key)
+                             for key in ('ascent', 'linespace'))
+    except tk.TclError:
+        ascent, linespace = 13, 17
+    mark = max(10, round(ascent * 0.75))
+    gap = max(4, round(mark * 0.4))
+    indicator = dict(indicatorsize=mark, indicatormargin=(1, 1, gap, 1))
+    style.configure('TCheckbutton', background=BG, indicatorbackground=FIELD, indicatorforeground=BG, **indicator)
     style.map('TCheckbutton', indicatorbackground=[('selected', ACCENT)], background=[('active', BG)])
-    style.configure('TRadiobutton', background=BG, indicatorbackground=FIELD)
+    style.configure('TRadiobutton', background=BG, indicatorbackground=FIELD, **indicator)
     style.map('TRadiobutton', indicatorbackground=[('selected', ACCENT)], background=[('active', BG)])
     for name in ('TCombobox', 'TSpinbox', 'TEntry'):
         style.configure(name, fieldbackground=FIELD, foreground=TEXT_COLOR, background=PANEL)
@@ -1186,7 +1197,9 @@ def apply_theme(root):
     style.configure('TNotebook', background=BG, bordercolor=LINE)
     style.configure('TNotebook.Tab', background=PANEL, foreground=MUTED, padding=(12, 4))
     style.map('TNotebook.Tab', background=[('selected', BG)], foreground=[('selected', ACCENT)])
-    style.configure('Treeview', background=FIELD, fieldbackground=FIELD, foreground=TEXT_COLOR)
+    # Rows as tall as the text (the fixed default ran the lines into each other with larger fonts).
+    style.configure('Treeview', background=FIELD, fieldbackground=FIELD, foreground=TEXT_COLOR,
+                    rowheight=max(20, linespace + 4))
     style.configure('Treeview.Heading', background=PANEL, foreground=MUTED)
     style.configure('Back.TLabel', foreground=MUTED, font=(SERIF, 12))
     style.configure('Play.TButton', font=(SERIF, 13), foreground=ACCENT, bordercolor=ACCENT)
@@ -2263,8 +2276,13 @@ class Launcher:
         tree.heading('#0', text=self.t('home_soundtrack'), anchor='w')
         tree.heading('length', text=self.t('soundtrack_length'), anchor='e')
         # Fixed columns, the list only as wide as they are: the length stays next to the name.
-        tree.column('#0', width=580, stretch=False, anchor='w')
-        tree.column('length', width=70, stretch=False, anchor='e')
+        # Measured in the list's font, so larger fonts (desktop scaling) get wider columns.
+        font = tkfont.nametofont('TkDefaultFont', root=self.root)
+        heading = tkfont.nametofont('TkHeadingFont', root=self.root)
+        tree.column('#0', width=max(580, font.measure('0') * 78), stretch=False, anchor='w')
+        tree.column('length', width=max(70, font.measure('00:00') + 24,
+                                        heading.measure(self.t('soundtrack_length')) + 24),
+                    stretch=False, anchor='e')
         scroll = ttk.Scrollbar(frame, command=tree.yview)
         tree.configure(yscrollcommand=scroll.set)
         tree.pack(side='left', fill='y')
@@ -2489,15 +2507,17 @@ class Launcher:
         """'home' is the full picture; any other page opens in the panel over the faded picture."""
         self.page = page
         if not getattr(self, 'sized', False):
-            # Always 16:9: 70% of the screen height (at least 1280x720), the width from that.
+            # Always 16:9: 70% of the screen height (at least 1280x720, larger with larger fonts:
+            # home_scale), the width from that.
             self.sized = True
             sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-            h = max(720, int(sh * 0.7))
+            k = self.home_scale()
+            h = min(max(round(720 * k), int(sh * 0.7)), sh)
             w = h * 16 // 9
             if w > sw:
                 w, h = sw, sw * 9 // 16
             self.root.geometry(f'{w}x{h}+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 3)}')
-            self.root.minsize(min(1280, sw), min(720, sh))
+            self.root.minsize(min(round(1280 * k), sw), min(round(720 * k), sh))
             self.root.aspect(16, 9, 16, 9)
         for child in self.panel.pack_slaves():
             child.pack_forget()
@@ -2514,6 +2534,21 @@ class Launcher:
             self.root.after_cancel(self.home_job)
         self.home_job = self.root.after(120, self.draw_home)
 
+    def home_scale(self):
+        """How much larger than Tk expects the desktop draws fonts (1 = as expected). The home page
+        places its texts at fixed pixel positions; on Linux at 200% scaling (Xft.dpi 192 while Tk
+        counts 96 dpi) the fonts came out twice as large and the titles ran into each other."""
+        if getattr(self, '_home_scale', None) is None:
+            try:
+                points = 34
+                pixels = points * float(self.root.tk.call('tk', 'scaling'))
+                linespace = tkfont.Font(root=self.root, family=SERIF, size=points).metrics('linespace')
+                # A serif font's line is 1.1-1.4 times its size; more than that is desktop scaling.
+                self._home_scale = max(1.0, linespace / (pixels * 1.4))
+            except (tk.TclError, ValueError):
+                self._home_scale = 1.0
+        return self._home_scale
+
     def draw_home(self):
         self.home_job = None
         c = self.home
@@ -2526,23 +2561,29 @@ class Launcher:
         self.home_art = home_background(background_source(self.settings), (width, height), faded=not home)
         if self.home_art is not None:
             c.create_image(0, 0, image=self.home_art, anchor='nw')
-        left = 64 if home else 48
-        top = 92 if home else 56
+        # Fixed pixel positions, made for fonts drawn at Tk's DPI; scaled up when the desktop draws
+        # fonts larger (home_scale), so the titles and the menu never run into each other.
+        k = self.home_scale()
+
+        def s(n):
+            return round(n * k)
+        left = s(64 if home else 48)
+        top = s(92 if home else 56)
         c.create_text(left, top, text='T H E   L A S T', anchor='w', fill=MUTED,
                       font=(SERIF, 14 if home else 11), tags='title')
-        c.create_text(left, top + (44 if home else 30), text='G U A R D I A N', anchor='w', fill=TEXT_COLOR,
+        c.create_text(left, top + s(44 if home else 30), text='G U A R D I A N', anchor='w', fill=TEXT_COLOR,
                       font=(SERIF, 34 if home else 22), tags='title')
         # The Japanese title right under the game's title, as it means the same (user 2026-11-11).
-        c.create_text(left, top + (76 if home else 50), text='人喰いの大鷲トリコ',
+        c.create_text(left, top + s(76 if home else 50), text='人喰いの大鷲トリコ',
                       anchor='w', fill=MUTED, font=('Yu Mincho' if sys.platform == 'win32' else 'serif', 11 if home else 9),
                       tags='title')
-        line_y = top + (100 if home else 66)
-        c.create_line(left, line_y, left + 46, line_y, fill=ACCENT)
+        line_y = top + s(100 if home else 66)
+        c.create_line(left, line_y, left + s(46), line_y, fill=ACCENT)
         # This port's name under the titles on every page (English only).
-        c.create_text(left, 214 if home else 140, text='   '.join(' '.join(word) for word in EDITION.upper().split()),
+        c.create_text(left, s(214 if home else 140), text='   '.join(' '.join(word) for word in EDITION.upper().split()),
                       anchor='w', fill=ACCENT, font=(SERIF, 10 if home else 7), tags='title')
         if home:
-            c.create_line(left, 244, left + 46, 244, fill=ACCENT)
+            c.create_line(left, s(244), left + s(46), s(244), fill=ACCENT)
         else:
             c.tag_bind('title', '<Button-1>', lambda _: self.show_page('home'))
             c.tag_bind('title', '<Enter>', lambda _: c.configure(cursor='hand2'))
@@ -2557,18 +2598,18 @@ class Launcher:
                  ('home_soundtrack', 'soundtrack', lambda: self.show_page('soundtrack')),
                  ('home_logs', 'logs', lambda: self.show_page('logs')),
                  ('home_quit', None, self.quit)]
-        first = 274 if home else 204
-        step = min(38 if home else 36, max(28, (height - first - 120) // len(items)))
+        first = s(274 if home else 204)
+        step = min(s(38 if home else 36), max(s(28), (height - first - s(120)) // len(items)))
         for index, (key, page, action) in enumerate(items):
             y = first + index * step
             on = page is not None and page == self.page
-            item = c.create_text(left + (16 if on else 0), y, text=self.t(key), anchor='w',
+            item = c.create_text(left + (s(16) if on else 0), y, text=self.t(key), anchor='w',
                                  fill=TEXT_COLOR if on else MUTED,
                                  font=(SERIF, 14 if on else 13 if home else 12))
             if on:
-                c.create_oval(left, y - 3, left + 6, y + 3, fill=ACCENT, outline='')
+                c.create_oval(left, y - s(3), left + s(6), y + s(3), fill=ACCENT, outline='')
                 continue
-            dot = c.create_oval(left - 16, y - 3, left - 10, y + 3, fill=ACCENT, outline='', state='hidden')
+            dot = c.create_oval(left - s(16), y - s(3), left - s(10), y + s(3), fill=ACCENT, outline='', state='hidden')
             c.tag_bind(item, '<Enter>', lambda _, i=item, d=dot: (c.itemconfig(i, fill=TEXT_COLOR),
                                                                   c.itemconfig(d, state='normal'),
                                                                   c.configure(cursor='hand2')))
@@ -2578,43 +2619,53 @@ class Launcher:
             c.tag_bind(item, '<Button-1>', lambda _, a=action: a())
         play_text = ' '.join(self.t('play').upper())
         if home:
-            status_y, cache_y, status_width = height - 60, height - 34, max(200, width - 360)
-            right, mid = width - 64, height - 60
-            box = c.create_rectangle(right - 190, mid - 24, right, mid + 24, outline=ACCENT, width=1, fill='')
-            label = c.create_text(right - 95, mid, text=play_text, fill=ACCENT, font=(SERIF, 15))
+            status_y, cache_y, status_width = height - s(60), height - s(34), max(s(200), width - s(360))
+            right, mid = width - s(64), height - s(60)
+            box = c.create_rectangle(right - s(190), mid - s(24), right, mid + s(24), outline=ACCENT, width=1, fill='')
+            label = c.create_text(right - s(95), mid, text=play_text, fill=ACCENT, font=(SERIF, 15))
         else:
-            status_y, cache_y, status_width = height - 100, height - 76, 230
-            box = c.create_rectangle(left, height - 56, left + 190, height - 16, outline=ACCENT, width=1,
+            status_y, cache_y, status_width = height - s(100), height - s(76), s(230)
+            box = c.create_rectangle(left, height - s(56), left + s(190), height - s(16), outline=ACCENT, width=1,
                                      fill=ACCENT)
-            label = c.create_text(left + 95, height - 36, text=play_text, fill=BG, font=(SERIF, 13))
-            c.create_window(300, 40, window=self.panel, anchor='nw', width=width - 340, height=height - 80)
+            label = c.create_text(left + s(95), height - s(36), text=play_text, fill=BG, font=(SERIF, 13))
+            c.create_window(s(300), s(40), window=self.panel, anchor='nw', width=width - s(340), height=height - s(80))
+        # Menu music on/off, next to the cache link, after it however long the translated link
+        # is. The side column of the other pages is narrow: when both do not fit on one line, the
+        # music link goes on a line of its own above, and the status moves up with it.
+        link_font = tkfont.Font(root=self.root, family=SERIF, size=9)
+        music_text = self.t('home_music_on' if self.settings.get('menu_music', True) else 'home_music_off')
+        music_x = max(left + s(150), left + link_font.measure(self.t('home_cache')) + s(16))
+        music_y = cache_y
+        if not home and music_x + link_font.measure(music_text) > s(292):
+            music_x, music_y = left, cache_y - link_font.metrics('linespace')
+            status_y -= link_font.metrics('linespace')
         # Anchored at the bottom: a long message wraps upward only, so it never covers the cache
         # and music links or PLAY below it (issue #114: the narrow side column took 5 lines).
-        self.home_items['status'] = c.create_text(left, status_y + 9, text='', anchor='sw', fill=MUTED,
+        self.home_items['status'] = c.create_text(left, status_y + s(9), text='', anchor='sw', fill=MUTED,
                                                   font=(SERIF, 11 if home else 10, 'italic'), width=status_width)
         cache = c.create_text(left, cache_y, text=self.t('home_cache'), anchor='w', fill=MUTED,
                               font=(SERIF, 9), tags='cache')
         c.tag_bind('cache', '<Enter>', lambda _: (c.itemconfig(cache, fill=ACCENT), c.configure(cursor='hand2')))
         c.tag_bind('cache', '<Leave>', lambda _: (c.itemconfig(cache, fill=MUTED), c.configure(cursor='')))
         c.tag_bind('cache', '<Button-1>', lambda _: self.clear_cache())
-        # Menu music on/off, next to the cache link (saved at once).
-        music = c.create_text(left + 150, cache_y, anchor='w', fill=DIM, font=(SERIF, 9), tags='music',
-                              text=self.t('home_music_on' if self.settings.get('menu_music', True) else 'home_music_off'))
+        # Menu music on/off (saved at once).
+        music = c.create_text(music_x, music_y, anchor='w', fill=DIM, font=(SERIF, 9), tags='music',
+                              text=music_text)
         c.tag_bind('music', '<Enter>', lambda _: (c.itemconfig(music, fill=ACCENT), c.configure(cursor='hand2')))
         c.tag_bind('music', '<Leave>', lambda _: (c.itemconfig(music, fill=DIM), c.configure(cursor='')))
         c.tag_bind('music', '<Button-1>', lambda _: self.toggle_music(music))
         # This build's version (VERSION file, written by every package build), bottom right.
         if getattr(self, 'version', ''):
-            c.create_text(width - 12, height - 10, anchor='se', fill=DIM, font=(SERIF, 8), text=self.version)
+            c.create_text(width - s(12), height - s(10), anchor='se', fill=DIM, font=(SERIF, 8), text=self.version)
         # A newer release on GitHub (update_check.py): one clickable line above the status.
         # Drawn last, by draw_update_note(), so it can never keep the rest of the page from working.
         self.home_items.update(play_box=box, play_label=label)
         # A small square next to PLAY copies the start command (Steam, SteamOS).
         if home:
-            x0, y0 = right - 190 - 54, mid - 24
+            x0, y0 = right - s(190 + 54), mid - s(24)
         else:
-            x0, y0 = left + 198, height - 56
-        size = 48 if home else 40
+            x0, y0 = left + s(198), height - s(56)
+        size = s(48 if home else 40)
         c.create_rectangle(x0, y0, x0 + size, y0 + size, outline=DIM, width=1, fill='', tags='copycmd')
         c.create_text(x0 + size / 2, y0 + size / 2, text='⧉', fill=MUTED, font=(SERIF, 14 if home else 12),
                       tags=('copycmd', 'copycmd_glyph'))
@@ -2642,7 +2693,7 @@ class Launcher:
             c.tag_bind(tag, '<Leave>', lambda _: self.hover_play(False))
             c.tag_bind(tag, '<Button-1>', lambda _: self.play() if self.play_ready() else None)
         self.refresh_home()
-        self.draw_update_note(left, status_y - 24)
+        self.draw_update_note(left, status_y - s(24))
 
     def draw_update_note(self, x, y):
         """The 'new release' line (update_check.py), clickable. Optional: any failure here only
