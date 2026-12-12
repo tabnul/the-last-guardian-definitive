@@ -34,6 +34,41 @@ extern "C" void tlggpu_mouse_take(TlgGpuMouse* out) {
     mouse_state.wheel_up = mouse_state.wheel_down = mouse_state.wheel_left = mouse_state.wheel_right = 0;
 }
 
+// tlg: the monitor the game opens on (launcher: Video > Monitor). TLG_DISPLAY is its name as SDL
+// gives it, TLG_DISPLAY_INDEX its place in SDL_GetDisplays (tools/pad_tool.c --displays lists both):
+// the index wins when its name still matches (two monitors of the same model), else the first
+// display with that name. Unset, or the monitor is gone: the main display, as before.
+u32 TlgGameDisplay() {
+    static const SDL_DisplayID display = [] {
+        const SDL_DisplayID primary = SDL_GetPrimaryDisplay();
+        const char* wanted = std::getenv("TLG_DISPLAY");
+        if (!wanted || !*wanted) {
+            return primary;
+        }
+        const char* index_text = std::getenv("TLG_DISPLAY_INDEX");
+        const int index = index_text && *index_text ? std::atoi(index_text) : -1;
+        int count = 0;
+        SDL_DisplayID* ids = SDL_GetDisplays(&count);
+        SDL_DisplayID found = 0;
+        for (int pass = 0; ids && pass < 2 && !found; ++pass) {
+            for (int i = 0; i < count && !found; ++i) {
+                const char* name = SDL_GetDisplayName(ids[i]);
+                if ((pass == 1 || i == index) && name && !std::strcmp(name, wanted)) {
+                    found = ids[i];
+                }
+            }
+        }
+        SDL_free(ids);
+        if (!found) {
+            LOG_WARNING(Frontend, "Display \"{}\" not found: opening on the main display", wanted);
+            return primary;
+        }
+        LOG_INFO(Frontend, "Opening on display \"{}\"", wanted);
+        return found;
+    }();
+    return display;
+}
+
 namespace Frontend {
 
 WindowSDL::WindowSDL(s32 width_, s32 height_, const char* title) : width{width_}, height{height_} {
@@ -59,7 +94,8 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, const char* title) : width{width_}
     // largest same-shape size that fits the usable area (taskbar and title bar kept clear); it can
     // still be maximized, resized or made fullscreen.
     SDL_Rect usable{};
-    if (width_ > 0 && height_ > 0 && SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &usable) &&
+    const SDL_DisplayID display = TlgGameDisplay();
+    if (width_ > 0 && height_ > 0 && SDL_GetDisplayUsableBounds(display, &usable) &&
         usable.w > 0 && usable.h > 0) {
         const double fit = std::min({1.0, usable.w * 0.95 / width_, (usable.h - 40) * 0.95 / height_});
         if (fit < 1.0) {
@@ -72,8 +108,9 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, const char* title) : width{width_}
     }
     SDL_PropertiesID props = SDL_CreateProperties();
     SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, title);
-    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, SDL_WINDOWPOS_CENTERED);
-    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, SDL_WINDOWPOS_CENTERED);
+    // Centred on the game display; borderless and fullscreen then fill that display.
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, SDL_WINDOWPOS_CENTERED_DISPLAY(display));
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, SDL_WINDOWPOS_CENTERED_DISPLAY(display));
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, width_);
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, height_);
     SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, true);
