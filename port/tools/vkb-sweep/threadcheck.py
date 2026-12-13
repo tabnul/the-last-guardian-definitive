@@ -35,10 +35,14 @@ of its pixels whose largest colour difference is above 16. Two checks, each per 
 Extra serial takes (--retakes, default 4): when a scene is FLAGGED by the wrong-state check alone, the reference set
 gets one more take at a time (re-scored after each, up to N) before the verdict. Some game states change per take by the
 game's own timing, not by threads (issue 327: in AL_a01_SkyAthletics_01 a subtitle was on screen in 5 of 14 takes, in
-the threaded and the serial set alike), and two takes per set can, by chance, give T one state and S the other. A thread fault
-never shows in a serial take, however many are taken, so its tile stays FLAGGED; a game state of the scene soon shows
-in a serial take and clears. Flicker flags get no extra takes (a burst is compared with itself). The report lists the
-extra takes per scene. --analyze scores every take that is in OUT, the extra ones included; it takes nothing.
+the threaded and the serial set alike), and two takes per set can, by chance, give T one state and S the other. The
+extra takes only add serial pictures a threaded picture may match; the noise still comes from as many takes of each set
+as T has, so it does not grow with them. A fault that shows in every T take and in no serial take stays FLAGGED. Limit:
+a fault that looks like a state the game itself shows in some serial take (for example a subtitle missing in T while
+the game also leaves it out in some takes) can be cleared by the extra takes; so can a fault in a tile whose serial
+pictures happen to match the threaded one there. Flicker flags get no extra takes (a burst is compared with itself).
+The report says per scene what the first takes gave (verdict, worst tile) and how many extra takes were made
+(OUT/retakes.tsv). --analyze scores every take that is in OUT, the extra ones included; it takes nothing.
 A scene is FLAGGED when either check is, else CLEAN. The report names the worst tile of each check and writes sheets
 (T | S | difference 4x; for a flicker the two T pictures of one burst) for each flagged scene. Known limit: a fault
 that is wrong in some takes only and steady within each burst raises the T take-to-take noise and can hide; more takes
@@ -130,8 +134,9 @@ def read_scenes(arg):
 
 
 def take(out, sets, scene, build, extra, burst, n):
-    """Runs take n of every set (shot.py, one take each)."""
+    """Runs take n of every set (shot.py, one take each). Returns per set whether the take gave its pictures."""
     stage, name = scene.split("__", 1)
+    oks = []
     for s in sets:
         folder = os.path.join(out, s, scene)
         os.makedirs(folder, exist_ok=True)
@@ -149,11 +154,13 @@ def take(out, sets, scene, build, extra, burst, n):
                f"TLG_DEBUG_SERVER_PORT={PORT}"] + extra + SETS[s]
         r = subprocess.run(cmd, env=env, capture_output=True, text=True)
         status = [l for l in r.stdout.splitlines() if re.match(r"vkb1_take\d+:", l)]
+        oks.append(bool(status) and ": ok " in status[-1])
         print(f"{scene} {s} take {n}: {status[-1] if status else 'no status (' + r.stdout.strip()[-200:] + r.stderr.strip()[-300:] + ')'}",
               flush=True)
         guard = [l for l in r.stdout.splitlines() if "remaining takes not started" in l]  # shot.py's line once the guard fired
         if guard:  # the GPU memory guard stopped the game: no more starts in this run
             sys.exit(f"stopped: the GPU memory guard fired ({guard[-1].strip()})")
+    return oks
 
 
 def load(path):
@@ -218,11 +225,16 @@ def sheet(a, b, path):
     os.remove(ppm)
 
 
+def reference(sets):
+    """The set the others are judged against: S, else the last one given."""
+    return "S" if "S" in sets else sets[-1]
+
+
 UNSTABLE_WHOLE = 20.0  # share of pixels off by more than 16 between takes of the serial set
 
 
 def score(out, scene, sets, gx, gy, margin):
-    ref = "S" if "S" in sets else sets[-1]
+    ref = reference(sets)
     row = {"scene": scene}
     P, short = {}, {}
     for s in sets:
@@ -268,11 +280,17 @@ def score(out, scene, sets, gx, gy, margin):
     if len({a.shape for v in img.values() for a in v.values()}) > 1:
         row["verdict"] = "PICTURE SIZES DIFFER"
         return row
+    for f in glob.glob(os.path.join(out, "sheets", glob.escape(scene) + "__*.jpg")):  # sheets of an earlier score (before extra takes)
+        os.remove(f)
+    n_noise = len(P["T"])  # the noise comes from as many takes of each set as T has: extra serial takes (--retakes) only add
+                           # pictures a threaded picture may match, they never raise the noise
+
     def change(st, within):
-        """Per tile, the largest change between pictures of set st: within one take's burst (neighbours), or between
-        the first pictures of different takes."""
+        """Per tile, the largest change between pictures of set st, over its first n_noise takes: within one take's
+        burst (neighbours), or between the first pictures of different takes."""
         m, mw = np.zeros((gy, gx)), 0.0
-        groups = list(P[st].values()) if within else [[v[0] for v in P[st].values()]]
+        first = [P[st][t] for t in sorted(P[st])[:n_noise]]
+        groups = first if within else [[v[0] for v in first]]
         for g in groups:
             pairs = zip(g, g[1:]) if within else [(g[i], g[j]) for i in range(len(g)) for j in range(i + 1, len(g))]
             for x, y in pairs:
@@ -340,7 +358,7 @@ def score(out, scene, sets, gx, gy, margin):
 
 
 def report(out, rows, sets, gx, gy, margin):
-    ref = "S" if "S" in sets else sets[-1]
+    ref = reference(sets)
     md = [f"# Threading self-check: {out}", "",
           f"Sets: {', '.join(sets)}; reference {ref}. Tiles {gx}x{gy}, values = share of pixels off by more than 16. FLAGGED = a tile where "
           f"(wrong state) T differs from the closest {ref} picture by more than the noise + {margin} points and more than twice the noise "
@@ -365,11 +383,24 @@ def report(out, rows, sets, gx, gy, margin):
             md.append(f"| {r['scene']} | **{r['verdict']}** {r.get('why', '')} |" + " |" * 11 + f" {fr} | {wl} | {d4} |")
             tsv.append(f"{r['scene']}\t{r['verdict']}")
     md.append("")  # the list below must not join the table
+    retakes = {}
+    if os.path.exists(os.path.join(out, "retakes.tsv")):
+        with open(os.path.join(out, "retakes.tsv")) as f:
+            for line in f:
+                x = line.rstrip("\n").split("\t")
+                retakes[x[0]] = x
+    extra_lines = []
     for r in rows:
         n = {s: len(r["takes"][s]) for s in sets} if "takes" in r else {}
-        if n and n[ref] > n["T"]:
-            md.append(f"- {r['scene']}: {n[ref] - n['T']} extra {ref} takes (--retakes: the first takes gave a wrong state "
-                      f"only), {n[ref]} {ref} takes in the score")
+        x = retakes.get(r["scene"])
+        if x:
+            extra_lines.append(f"- {r['scene']}: {x[1]} after the first takes (wrong state, worst tile {x[2]}: {x[3]}% against noise "
+                               f"{x[4]}%), then {x[5]} extra {ref} takes ({x[6]} of them failed): **{r['verdict']}** with "
+                               f"{n.get('T', 0)} T and {n.get(ref, 0)} {ref} takes (noise from up to {n.get('T', 0)} takes of each set)")
+        elif n and n[ref] != n["T"]:
+            extra_lines.append(f"- {r['scene']}: {n[ref]} {ref} takes and {n['T']} T takes in OUT (noise from up to "
+                               f"{n['T']} takes of each set)")
+    md += extra_lines
     for r in rows:
         for s, t in r.get("short", {}).items():
             md.append(f"- {r['scene']} {s}: takes {t} left out (burst cut short)")
@@ -405,7 +436,7 @@ def report(out, rows, sets, gx, gy, margin):
         f.write("\n".join(md) + "\n")
     with open(os.path.join(out, "report.tsv"), "w") as f:
         f.write("\n".join(tsv) + "\n")
-    print("\n".join(md[:6 + len(rows)]))
+    print("\n".join(md[:6 + len(rows)] + extra_lines))
     print(f"\nreport: {os.path.join(out, 'report.md')}")
 
 
@@ -441,7 +472,7 @@ def main():
             build = os.path.join(build, "port")
         if not os.path.isfile(os.path.join(build, "launcher", "tlg_run.py")):
             sys.exit(f"--build {build}: no launcher/tlg_run.py there")
-    if not opts["--retakes"].isdigit():
+    if not re.fullmatch(r"[0-9]+", opts["--retakes"]):
         sys.exit("--retakes: 0 or more")
     if int(opts["--takes"]) < 2 or int(opts["--burst"]) < 2:
         sys.exit("--takes and --burst: 2 or more (take-to-take noise and the flicker check need them)")
@@ -459,12 +490,18 @@ def main():
                 take(out, sets, scene, build, extra, int(opts["--burst"]), n)
             # a wrong state alone may be a game state that changes per take: more serial takes until a serial take shows
             # the threaded picture too, or the limit (a thread fault never shows in a serial take)
-            ref = "S" if "S" in sets else sets[-1]
+            ref, first, done, failed = reference(sets), None, 0, 0
             for k in range(int(opts["--retakes"])):
                 r = score(out, scene, sets, gx, gy, margin)
+                first = first or r
                 if r["verdict"] != "FLAGGED" or r["T"]["flicker"]:
                     break
-                take(out, [ref], scene, build, extra, int(opts["--burst"]), int(opts["--takes"]) + 1 + k)
+                ok = take(out, [ref], scene, build, extra, int(opts["--burst"]), int(opts["--takes"]) + 1 + k)
+                done, failed = done + 1, failed + (not ok[0])
+            if done:
+                t = first["T"]
+                with open(os.path.join(out, "retakes.tsv"), "a") as f:
+                    f.write(f"{scene}\t{first['verdict']}\t{t['tile']}\t{t['cross']:.1f}\t{t['noise']:.1f}\t{done}\t{failed}\n")
     rows = [score(out, sc, sets, gx, gy, margin) for sc in scenes]
     report(out, rows, sets, gx, gy, margin)
     sys.exit(1 if any(r["verdict"] != "CLEAN" for r in rows) else 0)
