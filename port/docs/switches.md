@@ -667,8 +667,7 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 | `TLG_TARGET_REGONLY` | value starting with `1` = on (default off) | debug | Counters only: candidate values for register-only target fields are compared with the register decode, plus value histograms per field. |
 | `TLG_TARGET_TABLE` | 0 = off, 1 = shadow, 2 = on; other values = 0 (default 2) | debug | Render and depth targets are found by the engine view id in the view table; 0 = found by their register words. |
 | `TLG_TARGET_TAIL` | any (default unset) | debug | Only echoed in the `legacy` switch report; no code reads it in this build. |
-| `TLG_TEST_DELAY_GPU_MHZ` | MHz (default 2250) | test | GPU clock used to turn TLG_TEST_DELAY_GPU_US into spin cycles. |
-| `TLG_TEST_DELAY_GPU_US` | microseconds (default 0 = off) | test | Sensitivity test: adds a serial GPU spin of that length once a frame, to see if the GPU is on the critical path; changeable live via /test_delay. |
+| `TLG_TEST_DELAY_GPU_US` | microseconds (default 0 = off) | test | Sensitivity test: adds a serial GPU spin of that length once a frame (its rate measured by timestamps on the machine, at most 1 s a frame; /test_delay shows the real length under gpu_spin), to see if the GPU is on the critical path; changeable live via /test_delay. |
 | `TLG_TEST_DELAY_PRESENT_US` | microseconds (default 0 = off) | test | Sensitivity test: busy-waits that long on the presenter thread before each present; changeable live via /test_delay. |
 | `TLG_TEST_DELAY_RECORD_US` | microseconds (default 0 = off) | test | Sensitivity test: busy-waits that long once a frame on the recording thread of the frame's first graphics submit. |
 | `TLG_TEST_DELAY_RENDER_US` | microseconds (default 0 = off) | test | Sensitivity test: busy-waits that long once a frame on the engine's render thread (at the flip). |

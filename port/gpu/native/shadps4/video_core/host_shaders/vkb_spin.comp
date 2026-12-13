@@ -1,21 +1,24 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// tlg sensitivity test (TLG_TEST_DELAY_GPU_US, native_test_delay.cpp): one invocation that spins for `cycles` SM clock cycles. Recorded once a frame between two
-// full barriers, so the GPU's frame stream gets a serial step of a known length.
+// tlg sensitivity test (TLG_TEST_DELAY_GPU_US, native_test_delay.cpp): one invocation that runs a chain of `steps` dependent multiply-adds. Recorded once a frame
+// between two full barriers, so the GPU's frame stream gets a serial step of a known length. The result is written out: a loop without output is dead code
+// (RADV removed the earlier clock-read loop whole). How long one step takes is measured on the machine with timestamps around the spin (native_test_delay.cpp).
 
 #version 450 core
-#extension GL_ARB_shader_clock : require
 
 layout(local_size_x = 1) in;
 
 layout(push_constant) uniform Params {
-    uint cycles;
+    uint steps;
+};
+
+layout(std430, set = 0, binding = 0) buffer Sink {
+    uint value;
 };
 
 void main() {
-    const uint start = clock2x32ARB().x;
-    for (;;) {
-        if (clock2x32ARB().x - start >= cycles) { // (the low word wraps at 2^32 cycles: well above any test length)
-            break;
-        }
+    uint x = value; // read from memory: the chain cannot be worked out when the shader is built
+    for (uint i = 0u; i < steps; ++i) {
+        x = x * 1664525u + 1013904223u;
     }
+    value = x;
 }
