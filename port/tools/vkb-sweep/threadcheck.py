@@ -17,7 +17,13 @@ Sets (each one take after the other, T and S alternating, so a slow drift hits b
       "worker threads" from "overlap" when S is not enough.
 Each take keeps the game's counters at the photo (TLG_DEBUG_SERVER_PORT, TAG.stats.json); the report proves from them
 that every switch of the set took effect (worker draws 0, split passes 0, 1 recorder, run-ahead off, overlap off for S0).
-A set whose switches did not all take effect is not used ("serial NOT PROVEN").
+A serial set whose counters do not prove all its switches gives "SERIAL NOT PROVEN"; a T whose counters do not show
+worker passes, two recorders, run-ahead and overlap gives "THREADED NOT PROVEN" (equal pictures would prove nothing).
+The pass-worker block is missing from the counters when no pass was ever offered to a worker; it counts as 0 only in a
+set that has both TLG_VKB_PAR_ZPASS=0 and TLG_VKB_PAR_GBUFFER=0 and only when the engine's other counters are there.
+Also refused or named: fewer than 2 takes or 2 pictures per burst (NO DATA), an OUT that already has takes (mixing runs),
+pictures of different sizes; a take whose burst was cut short is left out and listed; the run stops when the GPU
+memory guard fired.
 
 Score, per scene: the picture is cut into GRID tiles (default 16x9). For a pair of pictures, a tile's value is the share
 of its pixels whose largest colour difference is above 16. Two checks, each per tile:
@@ -66,16 +72,17 @@ def get(d, *path):
     return d
 
 
-def proof(stats):
-    """What the take's counters say about each threading switch: name -> (value, on?)."""
+def proof(stats, switches=()):
+    """What the take's counters say about each threading switch: name -> (value, on?). None: not in the counters."""
     rec = get(stats, "vkb", "compute", "stream", "recorder") or {}
-    if stats and "par_zpass" not in stats:
-        # the engine publishes its pass-worker counters only from the hand-over to a worker; TLG_VKB_PAR_ZPASS=0 and
-        # TLG_VKB_PAR_GBUFFER=0 keep every pass from being offered, so the missing block means: no pass went to a worker
-        stats = dict(stats, par_zpass={"draw": {"worker_draws": 0}, "gbuffer_split_passes": 0, "worker_tasks_us_by_pass": []})
+    if rec and "par_zpass" not in stats and {"TLG_VKB_PAR_ZPASS=0", "TLG_VKB_PAR_GBUFFER=0"} <= set(switches):
+        # the engine publishes its pass-worker counters only from the hand-over to a worker (ParPublish, called from
+        # ParKick / ParKickG); both switches keep every pass from being offered, so with the engine's own counters
+        # present the missing block means: no pass went to a worker. Without both switches a missing block stays unproven.
+        stats = dict(stats, par_zpass={"draw": {"worker_draws": 0}, "gbuffer_split_passes": 0, "worker_tasks_us_by_pass": [[0, 0]]})
     r4a = rec.get("r4a_recorders_submissions_jobs_transition_jobs_worker_waits_batches")
-    tasks = get(stats, "par_zpass", "worker_tasks_us_by_pass") or []
-    worker_tasks = sum(t[0] for t in tasks if isinstance(t, list) and t)
+    tasks = get(stats, "par_zpass", "worker_tasks_us_by_pass")  # per view: [tasks run on a worker, their microseconds]
+    worker_tasks = sum(t[0] for t in tasks if isinstance(t, list) and t) if isinstance(tasks, list) else None
     out = {
         "pass workers (worker draws)": (get(stats, "par_zpass", "draw", "worker_draws"), None),
         "pass workers (worker tasks)": (worker_tasks, None),
@@ -96,7 +103,7 @@ def proof(stats):
 MUST_BE_OFF = {"S": ["pass workers (worker draws)", "pass workers (worker tasks)", "G-buffer split (split passes)",
                      "recorders", "run-ahead (on)", "run-ahead (runner splices)"]}
 MUST_BE_OFF["S0"] = MUST_BE_OFF["S"] + ["overlap", "recorder thread"]
-MUST_BE_ON = {"T": ["pass workers (worker draws)", "recorders", "run-ahead (on)", "overlap"]}  # T really threaded
+MUST_BE_ON = {"T": ["pass workers (worker draws)", "pass workers (worker tasks)", "recorders", "run-ahead (on)", "overlap"]}  # T really threaded
 
 
 def read_scenes(arg):
@@ -136,6 +143,9 @@ def take(out, sets, scene, build, extra, burst, n):
         status = [l for l in r.stdout.splitlines() if re.match(r"vkb1_take\d+:", l)]
         print(f"{scene} {s} take {n}: {status[-1] if status else 'no status (' + r.stdout.strip()[-200:] + r.stderr.strip()[-300:] + ')'}",
               flush=True)
+        guard = [l for l in r.stdout.splitlines() if "remaining takes not started" in l]  # shot.py's line once the guard fired
+        if guard:  # the GPU memory guard stopped the game: no more starts in this run
+            sys.exit(f"stopped: the GPU memory guard fired ({guard[-1].strip()})")
 
 
 def load(path):
@@ -159,7 +169,10 @@ def pictures(out, s, scene):
         m = re.match(r"vkb1_take(\d+)(?:_b\d+)?\.png$", os.path.basename(p))
         if m:
             takes.setdefault(int(m[1]), []).append(p)
-    return {t: sorted(v, key=lambda p: (len(p), p)) for t, v in takes.items() if os.path.exists(os.path.join(d, f"vkb1_take{t}.png"))}
+    takes = {t: sorted(v, key=lambda p: (len(p), p)) for t, v in takes.items() if os.path.exists(os.path.join(d, f"vkb1_take{t}.png"))}
+    full = max((len(v) for v in takes.values()), default=0)
+    short = sorted(t for t, v in takes.items() if len(v) < full)  # a burst cut short (crash, failed picture): left out
+    return {t: v for t, v in takes.items() if t not in short}, short
 
 
 LEVEL = re.compile(r"<(Warning|Error|Critical)>")
@@ -200,7 +213,10 @@ def sheet(a, b, path):
 def score(out, scene, sets, gx, gy, margin):
     ref = "S" if "S" in sets else sets[-1]
     row = {"scene": scene}
-    P = {s: pictures(out, s, scene) for s in sets}
+    P, short = {}, {}
+    for s in sets:
+        P[s], short[s] = pictures(out, s, scene)
+    row["short"] = {s: short[s] for s in sets if short[s]}
     row["frames"] = {s: sum(len(v) for v in P[s].values()) for s in sets}
     # switch proof, per set: every take's counters
     proofs = {}
@@ -212,7 +228,7 @@ def score(out, scene, sets, gx, gy, margin):
                 missing += 1
                 continue
             with open(f) as fh:
-                pr = proof(json.load(fh))
+                pr = proof(json.load(fh), SETS[s])
             for k in MUST_BE_OFF.get(s, []):
                 if pr[k][1] is not False:
                     bad.add(f"{k}={pr[k][0]}")
@@ -220,17 +236,25 @@ def score(out, scene, sets, gx, gy, margin):
                 if pr[k][1] is not True:
                     bad.add(f"{k}={pr[k][0]}")
             proofs.setdefault(s, pr)
-        ok = not bad and not missing and P[s]
+        ok = not bad and not missing and bool(P[s])
         proofs[s + "_ok"] = ok
         proofs[s + "_why"] = ", ".join(sorted(bad)) + (f"; {missing} takes without counters" if missing else "")
     row["proof"] = proofs
     row["logs"] = {s: logs(out, s, scene) for s in sets}
     img = {s: {p: load(p) for v in P[s].values() for p in v} for s in sets}
-    if not img.get(ref) or not img.get("T") or len(img[ref]) < 2:
+    bursts = [len(v) for x in ("T", ref) for v in P[x].values()]
+    if len(P[ref]) < 2 or len(P["T"]) < 2 or min(bursts, default=0) < 2:  # take-to-take noise and the flicker check need both
         row["verdict"] = "NO DATA"
+        row["why"] = f"takes T {len(P['T'])}, {ref} {len(P[ref])}; shortest burst {min(bursts, default=0)} (need 2 and 2)"
         return row
     if not proofs[ref + "_ok"]:
         row["verdict"] = "SERIAL NOT PROVEN"
+        return row
+    if not proofs["T_ok"]:  # T must really have run its threads, else equal pictures prove nothing
+        row["verdict"] = "THREADED NOT PROVEN"
+        return row
+    if len({a.shape for v in img.values() for a in v.values()}) > 1:
+        row["verdict"] = "PICTURE SIZES DIFFER"
         return row
     def change(st, within):
         """Per tile, the largest change between pictures of set st: within one take's burst (neighbours), or between
@@ -322,8 +346,11 @@ def report(out, rows, sets, gx, gy, margin):
             tsv.append(f"{r['scene']}\t{r['verdict']}\t{t['tile']}\t{t['cross']:.2f}\t{t['noise']:.2f}\t{t['excess']:.2f}\t{t['tiles']}\t"
                        f"{t['whole']:.3f}\t{r['noise_whole']:.3f}\t{t['pair']}\t{t['f_tile']}\t{t['f_s']:.2f}\t{t['f_ref']:.2f}\t{t['f_tiles']}")
         else:
-            md.append(f"| {r['scene']} | **{r['verdict']}** |" + " |" * 11 + f" {fr} | {wl} | {d4} |")
+            md.append(f"| {r['scene']} | **{r['verdict']}** {r.get('why', '')} |" + " |" * 11 + f" {fr} | {wl} | {d4} |")
             tsv.append(f"{r['scene']}\t{r['verdict']}")
+    for r in rows:
+        for s, t in r.get("short", {}).items():
+            md.append(f"- {r['scene']} {s}: takes {t} left out (burst cut short)")
     md += ["", "## Switch proof (counters at the photo, first take of each set; every take checked)", "",
            "| scene | set | " + " | ".join(proof({}).keys()) + " | took effect |", "|---|---|" + "---|" * (len(proof({})) + 1)]
     for r in rows:
@@ -392,6 +419,12 @@ def main():
             build = os.path.join(build, "port")
         if not os.path.isfile(os.path.join(build, "launcher", "tlg_run.py")):
             sys.exit(f"--build {build}: no launcher/tlg_run.py there")
+    if int(opts["--takes"]) < 2 or int(opts["--burst"]) < 2:
+        sys.exit("--takes and --burst: 2 or more (take-to-take noise and the flicker check need them)")
+    if not analyze:
+        used = [f"{s}/{sc}" for s in sets for sc in scenes if glob.glob(os.path.join(out, s, sc, "vkb1_take*"))]
+        if used:
+            sys.exit(f"{out} already has takes ({', '.join(used[:3])}...): use a new OUT, or --analyze to score what is there")
     os.makedirs(out, exist_ok=True)
     if not analyze:
         with open(os.path.join(out, "run.txt"), "a") as f:

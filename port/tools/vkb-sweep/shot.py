@@ -35,6 +35,8 @@ import compare  # noqa: E402  (blank picture check)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = os.path.abspath(os.environ.get("SHOT_PORT") or os.path.dirname(os.path.dirname(HERE)))
+if not os.path.isfile(os.path.join(PORT, "launcher", "tlg_run.py")):
+    sys.exit(f"SHOT_PORT={PORT}: no launcher/tlg_run.py there (give a build's port folder)")
 START = os.path.join(PORT, "tools", "scene-check", "start.save")
 # Windows (owner's PC sweep, issue 89): the game runs from an install folder (SHOT_INSTALL, a staged release with
 # this build's out/), fullscreen on the real screen; the picture is the game window's area of that screen.
@@ -597,9 +599,14 @@ def steps(game, send, out, tag, stage, scene, env, cam_file, cam_arg):
         game.wait(BURST_GAP_S)
         if game.ended() is not None:
             return f"crash during the burst (before picture {b})"
-        size_b = picture(os.path.join(out, f"{tag}_b{b:02d}.png"))
+        png_b = os.path.join(out, f"{tag}_b{b:02d}.png")
+        size_b = picture(png_b)
         if size_b.startswith(("no", "import")):
             return f"picture {b} of the burst failed: {size_b}"
+        why = compare.blank(compare.rgb(png_b)[2])
+        if why:  # as the first picture: a blank one is set aside, never compared
+            os.replace(png_b, png_b[:-4] + ".blank.png")
+            return f"picture {b} of the burst failed: {why} (kept as {os.path.basename(png_b)[:-4]}.blank.png)"
     faults = sum(1 for l in game.lines() if "Fault: exception" in l)
     return f"ok {size}, faults {faults}" + (f", burst {BURST}" if BURST > 1 else "")
 

@@ -120,7 +120,12 @@ burst of 5, and the threaded pictures must match the serial ones within the seri
   adds `S0` = `S` plus `TLG_VKB_OVERLAP=0` (recording on the engine's own thread too), reported apart, not in the verdict.
 - Proof that each switch took effect: every take keeps the game's counters at the photo (`TAG.stats.json`); the
   report's switch table shows, per set, worker draws and worker tasks (0), G-buffer split passes (0), recorders (1),
-  run-ahead on and its splices (off, 0), overlap. A serial set whose counters do not prove all of it is not used.
+  run-ahead on and its splices (off, 0), overlap. A serial set whose counters do not prove all of it gives
+  `SERIAL NOT PROVEN`, a threaded set that did not really run its threads `THREADED NOT PROVEN`; neither is scored.
+  The pass-worker block is missing when no pass was ever offered to a worker (the engine publishes it from the
+  hand-over); it counts as 0 only with both worker switches set and the engine's other counters present.
+- Refused: fewer than 2 takes or 2 pictures per take, and an `OUT` that already has takes (use a new one, or
+  `--analyze` to score again). A take whose burst was cut short is left out and listed.
 - Score, per tile of 16x9 (share of pixels off by more than 16): **flicker** = the threaded run changes within its
   bursts (the game nearly stands still there) by more than the serial run + 5 points and more than twice that;
   **wrong state** = a threaded picture differs from the closest serial picture by more than the noise + 5 points and
