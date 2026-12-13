@@ -32,6 +32,13 @@ of its pixels whose largest colour difference is above 16. Two checks, each per 
   wrong state  every T picture against the closest S picture; noise = the change between the first pictures of
                different takes (of S and of T: the game moment differs a little per take, so the boy, grass or a
                swinging sign move) and within S's bursts. FLAGGED when above noise + MARGIN and above twice noise.
+Extra serial takes (--retakes, default 4): when a scene is FLAGGED by the wrong-state check alone, the reference set
+gets one more take at a time (re-scored after each, up to N) before the verdict. Some game states change per take by the
+game's own timing, not by threads (issue 327: in AL_a01_SkyAthletics_01 a subtitle was on screen in 5 of 14 takes, in
+the threaded and the serial set alike), and two takes per set can, by chance, give T one state and S the other. A thread fault
+never shows in a serial take, however many are taken, so its tile stays FLAGGED; a game state of the scene soon shows
+in a serial take and clears. Flicker flags get no extra takes (a burst is compared with itself). The report lists the
+extra takes per scene. --analyze scores every take that is in OUT, the extra ones included; it takes nothing.
 A scene is FLAGGED when either check is, else CLEAN. The report names the worst tile of each check and writes sheets
 (T | S | difference 4x; for a flicker the two T pictures of one burst) for each flagged scene. Known limit: a fault
 that is wrong in some takes only and steady within each burst raises the T take-to-take noise and can hide; more takes
@@ -40,12 +47,13 @@ Also per set: log lines at Warning or above, and the kinds of such lines that on
 
 Usage:
   threadcheck.py OUT [--scenes FILE|STAGE__SCENE,...] [--build DIR] [--sets T,S] [--takes 2] [--burst 5]
-                 [--env NAME=VALUE ...] [--margin 5] [--grid 16x9] [--analyze]
+                 [--env NAME=VALUE ...] [--margin 5] [--grid 16x9] [--retakes 4] [--analyze]
   OUT       run folder (outside the repo): OUT/<set>/STAGE__SCENE/vkb1_takeN[_bNN].png + .log + .stats.json,
             OUT/report.md, OUT/report.tsv, OUT/sheets/
   --scenes  default threadcheck-scenes.txt next to this script (the 5-scene set)
   --build   the build to run: a worktree or its port folder (default: the port folder this script is in)
   --env     added to every set (for example a switch of the change under test); repeat for more
+  --retakes most extra takes of the reference set for a scene FLAGGED by the wrong-state check alone (0 = none)
   --analyze score an OUT that already has its pictures, take nothing
 Needs: Python with numpy, ImageMagick, and what shot.py needs (on the box: source /home/runner/loop/build-env and run
 with /home/runner/diag/venv/bin/python). Every game start goes through shot.py and its GPU memory guard.
@@ -221,6 +229,7 @@ def score(out, scene, sets, gx, gy, margin):
         P[s], short[s] = pictures(out, s, scene)
     row["short"] = {s: short[s] for s in sets if short[s]}
     row["frames"] = {s: sum(len(v) for v in P[s].values()) for s in sets}
+    row["takes"] = {s: sorted(P[s]) for s in sets}
     # switch proof, per set: every take's counters
     proofs = {}
     for s in sets:
@@ -357,6 +366,11 @@ def report(out, rows, sets, gx, gy, margin):
             tsv.append(f"{r['scene']}\t{r['verdict']}")
     md.append("")  # the list below must not join the table
     for r in rows:
+        n = {s: len(r["takes"][s]) for s in sets} if "takes" in r else {}
+        if n and n[ref] > n["T"]:
+            md.append(f"- {r['scene']}: {n[ref] - n['T']} extra {ref} takes (--retakes: the first takes gave a wrong state "
+                      f"only), {n[ref]} {ref} takes in the score")
+    for r in rows:
         for s, t in r.get("short", {}).items():
             md.append(f"- {r['scene']} {s}: takes {t} left out (burst cut short)")
     md += ["", "## Switch proof (counters at the photo, first take of each set; every take checked)", "",
@@ -400,7 +414,7 @@ def main():
     if not args or args[0].startswith("-"):
         sys.exit(__doc__)
     out = os.path.abspath(args.pop(0))
-    opts = {"--scenes": None, "--build": None, "--sets": "T,S", "--takes": "2", "--burst": "5", "--margin": "5", "--grid": "16x9"}
+    opts = {"--scenes": None, "--build": None, "--sets": "T,S", "--takes": "2", "--burst": "5", "--margin": "5", "--grid": "16x9", "--retakes": "4"}
     extra, analyze = [], False
     while args:
         a = args.pop(0)
@@ -427,6 +441,8 @@ def main():
             build = os.path.join(build, "port")
         if not os.path.isfile(os.path.join(build, "launcher", "tlg_run.py")):
             sys.exit(f"--build {build}: no launcher/tlg_run.py there")
+    if not opts["--retakes"].isdigit():
+        sys.exit("--retakes: 0 or more")
     if int(opts["--takes"]) < 2 or int(opts["--burst"]) < 2:
         sys.exit("--takes and --burst: 2 or more (take-to-take noise and the flicker check need them)")
     if not analyze:
@@ -441,6 +457,14 @@ def main():
         for scene in scenes:
             for n in range(1, int(opts["--takes"]) + 1):
                 take(out, sets, scene, build, extra, int(opts["--burst"]), n)
+            # a wrong state alone may be a game state that changes per take: more serial takes until a serial take shows
+            # the threaded picture too, or the limit (a thread fault never shows in a serial take)
+            ref = "S" if "S" in sets else sets[-1]
+            for k in range(int(opts["--retakes"])):
+                r = score(out, scene, sets, gx, gy, margin)
+                if r["verdict"] != "FLAGGED" or r["T"]["flicker"]:
+                    break
+                take(out, [ref], scene, build, extra, int(opts["--burst"]), int(opts["--takes"]) + 1 + k)
     rows = [score(out, sc, sets, gx, gy, margin) for sc in scenes]
     report(out, rows, sets, gx, gy, margin)
     sys.exit(1 if any(r["verdict"] != "CLEAN" for r in rows) else 0)
