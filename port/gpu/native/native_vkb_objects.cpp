@@ -929,6 +929,59 @@ void R3dTracePath(u64 start, const char* path, u64 address, u64 size, u64 now) {
                     Stream::OnRecorder(), now, t_census_tag);
     }
 }
+// Issue 326: the engine's device buffers and its device copies of game buffers get an allocator pool of their own. In the allocator's shared blocks, the small buffers
+// the game keeps for the whole session sat between the textures of one stage, so blocks emptied by a stage change could not be given back: the held but unused
+// space grew with every lap through the game (+256 to +512 MiB per lap of 10 stages on AMD Linux). The pool has the memory type the shared path picks for these
+// buffers; when it refuses one (its memory type full, or any other failure), the buffer is made in the shared blocks as before, counted and logged once.
+// LEGACY(shared_buffer_blocks): TLG_LEGACY_SHARED_BUFFER_BLOCKS=1 makes them in the shared blocks, as before.
+// (The pool is left to the end of the process, like the engine's images and buffers in it: none of them is freed at shutdown.)
+std::atomic<u64> c_pool_made{0}, c_pool_fallback{0};
+std::atomic<bool> c_pool_on{false};
+VmaPool DeviceBufferPool(const VkBufferCreateInfo& ci) {
+    static const bool legacy = [] { const char* e = std::getenv("TLG_LEGACY_SHARED_BUFFER_BLOCKS"); return e != nullptr && e[0] == '1'; }();
+    if (legacy) {
+        return VK_NULL_HANDLE;
+    }
+    // the memory type comes from the first caller's create info: every caller passes the same usage flags and sharing mode (only the size differs)
+    static const VmaPool pool = [&ci] {
+        VmaAllocationCreateInfo probe{};
+        probe.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        u32 type = 0;
+        VmaPool p = VK_NULL_HANDLE;
+        if (vmaFindMemoryTypeIndexForBufferInfo(instance->GetAllocator(), &ci, &probe, &type) == VK_SUCCESS) {
+            const VmaPoolCreateInfo pci{.memoryTypeIndex = type}; // block size 0: the allocator's own block sizes, and large buffers get memory of their own
+            if (vmaCreatePool(instance->GetAllocator(), &pci, &p) != VK_SUCCESS) {
+                p = VK_NULL_HANDLE;
+            }
+        }
+        if (p == VK_NULL_HANDLE) {
+            LOG_ERROR(Render_Vulkan, "vkb: the device buffer pool could not be made: device buffers stay in the allocator's shared blocks");
+        } else {
+            c_pool_on.store(true, std::memory_order_relaxed);
+            LOG_INFO(Render_Vulkan, "vkb: device buffers and device copies in a pool of their own (memory type {})", type);
+        }
+        return p;
+    }();
+    return pool;
+}
+/// vmaCreateBuffer for an engine device buffer or device copy: in the pool, else (the pool refused it, or the pool is off) in the shared blocks.
+VkResult CreateDeviceBuffer(const VkBufferCreateInfo& ci, VkBuffer* buffer, VmaAllocation* allocation) {
+    VmaAllocationCreateInfo alloc{};
+    alloc.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    alloc.pool = DeviceBufferPool(ci);
+    if (alloc.pool != VK_NULL_HANDLE) {
+        if (vmaCreateBuffer(instance->GetAllocator(), &ci, &alloc, buffer, allocation, nullptr) == VK_SUCCESS) {
+            c_pool_made.fetch_add(1, std::memory_order_relaxed);
+            return VK_SUCCESS;
+        }
+        if (c_pool_fallback.fetch_add(1, std::memory_order_relaxed) == 0) {
+            LOG_WARNING(Render_Vulkan, "vkb: the device buffer pool refused a buffer of {} bytes: made in the shared blocks (counted in vkb_objects.device_buffer_pool)", ci.size);
+        }
+        alloc.pool = VK_NULL_HANDLE;
+    }
+    return vmaCreateBuffer(instance->GetAllocator(), &ci, &alloc, buffer, allocation, nullptr);
+}
+
 VkBuffer MakeDeviceBuffer(u64 bytes, VmaAllocation& allocation) {
     const VkBufferCreateInfo ci{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
                                 .size = bytes,
@@ -936,10 +989,8 @@ VkBuffer MakeDeviceBuffer(u64 bytes, VmaAllocation& allocation) {
                                          VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
                                          VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
                                 .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
-    VmaAllocationCreateInfo alloc{};
-    alloc.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
     VkBuffer handle{};
-    if (vmaCreateBuffer(instance->GetAllocator(), &ci, &alloc, &handle, &allocation, nullptr) != VK_SUCCESS) {
+    if (CreateDeviceBuffer(ci, &handle, &allocation) != VK_SUCCESS) {
         return VK_NULL_HANDLE;
     }
     return handle;
@@ -1795,11 +1846,9 @@ void BufferCreated(const Object& buffer) {
                                              VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
                                              VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
                                     .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
-        VmaAllocationCreateInfo alloc{};
-        alloc.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
         VkBuffer handle{};
         VmaAllocation allocation{};
-        if (vmaCreateBuffer(instance->GetAllocator(), &ci, &alloc, &handle, &allocation, nullptr) != VK_SUCCESS) {
+        if (CreateDeviceBuffer(ci, &handle, &allocation) != VK_SUCCESS) {
             c_dev_failed.fetch_add(1, std::memory_order_relaxed);
             return;
         }
@@ -2610,9 +2659,7 @@ void ObjectsTick() {
                                                  VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
                                                  VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
                                         .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
-            VmaAllocationCreateInfo alloc{};
-            alloc.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-            if (!src.buffer || vmaCreateBuffer(instance->GetAllocator(), &ci, &alloc, &w.device, &w.allocation, nullptr) != VK_SUCCESS) {
+            if (!src.buffer || CreateDeviceBuffer(ci, &w.device, &w.allocation) != VK_SUCCESS) {
                 w.device = VK_NULL_HANDLE;
                 BumpBufferEpoch(); // note 46: A1 memo answers may change
                 w.state = Watched::State::Unstable;
@@ -5275,6 +5322,7 @@ nlohmann::json ObjectsReport() {
                           {"upload", Upload::Report()},
                           {"a18_gnf_matches", c_gnf_matches.load()},
                           {"a18_no_guest", A18::Report()},
+                          {"device_buffer_pool", {{"on", c_pool_on.load()}, {"made_in_pool", c_pool_made.load()}, {"made_in_shared_blocks_pool_refused", c_pool_fallback.load()}}},
                           {"device_buffers", {{"made", c_dev_buffers.load()}, {"failed", c_dev_failed.load()}, {"mb_live", c_dev_bytes.load() >> 20},
                                               {"destroyed", c_dev_destroyed.load()}, {"replaced_at_same_memory", c_dev_replaced.load()},
                                               {"no_initial_data", c_dev_no_initial.load()}, {"cpu_writes_copied", c_cpu_writes.load()},
