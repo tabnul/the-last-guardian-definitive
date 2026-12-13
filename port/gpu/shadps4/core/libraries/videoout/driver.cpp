@@ -782,7 +782,7 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
             .eop = is_eop,
         });
     }
-    request_cv.notify_one();
+    request_wake.Wake();
 }
 
 void VideoOutDriver::PresentThread(std::stop_token token) {
@@ -793,6 +793,7 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
     Common::SetCurrentThreadRealtime(vblank_period);
 
     Common::AccurateTimer timer{vblank_period};
+    Common::TickWaiter sleeper; // tlg: sleeps below 1 ms on Windows (std::this_thread::sleep_until rounds up to whole ms there)
 
     // tlg: frame limit (see EmulatorSettings::GetFrameLimit). A request waits in the queue
     // until its slot; slots advance by one period (no drift) but never lag behind by more.
@@ -907,18 +908,17 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
             continue;
         }
         while (!token.stop_requested()) {
-            {
-                std::unique_lock lk{mutex};
-                if (!request_cv.wait_until(lk, tick_deadline,
-                                           [&] { return !requests.empty(); })) {
-                    break; // next vblank
-                }
+            if (!request_wake.WaitUntil(tick_deadline, [&] {
+                    std::scoped_lock lk{mutex};
+                    return !requests.empty();
+                })) {
+                break; // next vblank
             }
             if (std::chrono::steady_clock::now() < next_flip) {
                 if (next_flip >= tick_deadline) {
                     break;
                 }
-                std::this_thread::sleep_until(next_flip);
+                sleeper.SleepUntil(next_flip);
             }
             const auto now = std::chrono::steady_clock::now();
             const auto request = receive_request();
@@ -928,7 +928,7 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
                 FRAME_END;
             }
         }
-        std::this_thread::sleep_until(tick_deadline);
+        sleeper.SleepUntil(tick_deadline);
     }
 }
 

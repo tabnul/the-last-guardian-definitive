@@ -3,7 +3,10 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <atomic>
+#include <condition_variable>
 #include <ctime>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -241,6 +244,111 @@ void AccurateTimer::End() {
     total_wait +=
         target_interval - std::chrono::duration_cast<std::chrono::nanoseconds>(now - start_time);
 }
+
+#ifdef _WIN32
+
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
+struct TickWaiter::Impl {
+    HANDLE timer{};
+    HANDLE event{}; // auto-reset: a Wake() with nobody waiting ends the next wait
+    std::atomic<u64> generation{};
+
+    // Arms the timer for the deadline (rounded up to 100 ns); false if the deadline has passed.
+    bool Arm(Clock::time_point deadline) {
+        const auto left = deadline - Clock::now();
+        if (left <= Clock::duration::zero()) {
+            return false;
+        }
+        const auto ticks = (std::chrono::duration_cast<std::chrono::nanoseconds>(left).count() + 99) / 100;
+        LARGE_INTEGER due{.QuadPart = -static_cast<LONGLONG>(ticks)};
+        return SetWaitableTimerEx(timer, &due, 0, nullptr, nullptr, nullptr, 0) != 0;
+    }
+};
+
+TickWaiter::TickWaiter() : impl{new Impl} {
+    impl->timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (!impl->timer) { // before Windows 10 1803: a normal timer (sleeps to the next system timer tick)
+        impl->timer = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
+    }
+    impl->event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+}
+
+TickWaiter::~TickWaiter() {
+    CloseHandle(impl->timer);
+    CloseHandle(impl->event);
+    delete impl;
+}
+
+void TickWaiter::Wake() {
+    impl->generation.fetch_add(1, std::memory_order_release);
+    SetEvent(impl->event);
+}
+
+u64 TickWaiter::Generation() {
+    return impl->generation.load(std::memory_order_acquire);
+}
+
+bool TickWaiter::Wait(Clock::time_point deadline, u64 seen) {
+    if (Generation() != seen) {
+        return true;
+    }
+    if (!impl->Arm(deadline)) {
+        return false;
+    }
+    const HANDLE handles[2] = {impl->event, impl->timer};
+    const DWORD ret = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+    if (ret == WAIT_OBJECT_0) {
+        return true;
+    }
+    return Clock::now() < deadline; // timer: early by a rounding step -> the caller waits again
+}
+
+void TickWaiter::SleepUntil(Clock::time_point deadline) {
+    while (impl->Arm(deadline)) {
+        WaitForSingleObject(impl->timer, INFINITE);
+    }
+}
+
+#else
+
+struct TickWaiter::Impl {
+    std::mutex mutex;
+    std::condition_variable cv;
+    u64 generation{};
+};
+
+TickWaiter::TickWaiter() : impl{new Impl} {}
+
+TickWaiter::~TickWaiter() {
+    delete impl;
+}
+
+void TickWaiter::Wake() {
+    {
+        std::scoped_lock lock{impl->mutex};
+        ++impl->generation;
+    }
+    impl->cv.notify_all();
+}
+
+u64 TickWaiter::Generation() {
+    std::scoped_lock lock{impl->mutex};
+    return impl->generation;
+}
+
+bool TickWaiter::Wait(Clock::time_point deadline, u64 seen) {
+    std::unique_lock lock{impl->mutex};
+    return impl->cv.wait_until(lock, deadline, [&] { return impl->generation != seen; });
+}
+
+void TickWaiter::SleepUntil(Clock::time_point deadline) {
+    std::this_thread::sleep_until(deadline);
+}
+
+#endif
 
 std::string GetCurrentThreadName() {
 #ifdef _WIN32

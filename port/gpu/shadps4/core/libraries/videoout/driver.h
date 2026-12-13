@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "common/thread.h"
+
 #include <deque>
 #include <functional>
 
@@ -128,7 +130,7 @@ private:
     std::jthread swap_thread; ///< before present_thread: destroyed after it
 
     std::mutex mutex;
-    std::condition_variable request_cv; ///< tlg: a flip was queued (immediate flips)
+    Common::TickWaiter request_wake; ///< tlg: a flip was queued (immediate flips); no spin below 1 ms on Windows
     VideoOutPort main_port{};
     std::jthread present_thread;
     std::queue<Request> requests;
