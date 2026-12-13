@@ -210,6 +210,9 @@ def sheet(a, b, path):
     os.remove(ppm)
 
 
+UNSTABLE_WHOLE = 20.0  # share of pixels off by more than 16 between takes of the serial set
+
+
 def score(out, scene, sets, gx, gy, margin):
     ref = "S" if "S" in sets else sets[-1]
     row = {"scene": scene}
@@ -269,6 +272,10 @@ def score(out, scene, sets, gx, gy, margin):
         return m, mw
     burst_ref, _ = change(ref, True)
     takes_ref, row["noise_whole"] = change(ref, False)
+    if row["noise_whole"] > UNSTABLE_WHOLE:  # the serial reference itself differs this much between takes: the scene moves
+        row["verdict"] = "NOT JUDGEABLE"      # (a creature walks through), so a threaded-vs-serial difference proves nothing
+        row["why"] = f"serial take-to-take change {row['noise_whole']:.1f}% of the picture (limit {UNSTABLE_WHOLE:.0f}%)"
+        return row
     for s in [x for x in sets if x != ref]:
         if s != "T" and not proofs[s + "_ok"]:
             row[s] = None
