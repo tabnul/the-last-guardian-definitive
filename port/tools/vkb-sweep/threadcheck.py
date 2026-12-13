@@ -235,6 +235,8 @@ UNSTABLE_WHOLE = 20.0  # share of pixels off by more than 16 between takes of th
 
 def score(out, scene, sets, gx, gy, margin):
     ref = reference(sets)
+    for f in glob.glob(os.path.join(out, "sheets", glob.escape(scene) + "__*.jpg")):  # sheets of an earlier score (before extra takes)
+        os.remove(f)
     row = {"scene": scene}
     P, short = {}, {}
     for s in sets:
@@ -280,8 +282,6 @@ def score(out, scene, sets, gx, gy, margin):
     if len({a.shape for v in img.values() for a in v.values()}) > 1:
         row["verdict"] = "PICTURE SIZES DIFFER"
         return row
-    for f in glob.glob(os.path.join(out, "sheets", glob.escape(scene) + "__*.jpg")):  # sheets of an earlier score (before extra takes)
-        os.remove(f)
     n_noise = len(P["T"])  # the noise comes from as many takes of each set as T has: extra serial takes (--retakes) only add
                            # pictures a threaded picture may match, they never raise the noise
 
@@ -489,7 +489,7 @@ def main():
             for n in range(1, int(opts["--takes"]) + 1):
                 take(out, sets, scene, build, extra, int(opts["--burst"]), n)
             # a wrong state alone may be a game state that changes per take: more serial takes until a serial take shows
-            # the threaded picture too, or the limit (a thread fault never shows in a serial take)
+            # the threaded picture too, or the limit (a fault that shows in no serial take stays FLAGGED)
             ref, first, done, failed = reference(sets), None, 0, 0
             for k in range(int(opts["--retakes"])):
                 r = score(out, scene, sets, gx, gy, margin)
