@@ -348,6 +348,7 @@ def report(out, rows, sets, gx, gy, margin):
         else:
             md.append(f"| {r['scene']} | **{r['verdict']}** {r.get('why', '')} |" + " |" * 11 + f" {fr} | {wl} | {d4} |")
             tsv.append(f"{r['scene']}\t{r['verdict']}")
+    md.append("")  # the list below must not join the table
     for r in rows:
         for s, t in r.get("short", {}).items():
             md.append(f"- {r['scene']} {s}: takes {t} left out (burst cut short)")
