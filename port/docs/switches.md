@@ -252,6 +252,7 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 |---|---|---|---|
 | `TLG_BACKGROUND_WARMUP` | `0` = off; unset/other = on (default on) | player | Loads cached pipelines in the background while the game runs (corner progress note); 0 blocks on a loading screen until all are built. Launcher Advanced toggle. |
 | `TLG_BARRIER_GUEST_SYNC` | first char `1`/`y`/`t` = on, any other set value = off (default on) | test | Drops barriers between compute dispatches that only exist because of earlier compute writes, until a guest sync packet; 0 = a barrier at every overlap. |
+| `TLG_CARD` | DRM card name such as `card1` (default: the first card with GTT memory counters) | test | Which card the memory sampler `tools/vkb-sweep/memsample.sh` reads. |
 | `TLG_CAPTURE_DIR` | folder path (default `<TLG_GPU_USER_DIR or user>/captures`) | debug | Folder where the frame analyzer writes its frame captures. |
 | `TLG_CAPTURE_TRIGGER` | path to a trigger file (default unset = off) | debug | When the file exists at a flip it is deleted and the next frame is recorded: every pass, dispatch, target, shader, texture and the presented buffer. |
 | `TLG_COPY_MERGE_KB` | number of KiB (default 64) | test | Largest gap between small buffer copies of the copy-shader HLE that are still merged into one batch. |
@@ -358,6 +359,7 @@ Read by the launcher, build.sh and the packaging and test scripts, not by the ga
 | `TLG_IN_NIX_SHELL` | any non-empty value (script sets 1 itself) | build | Tells build.sh it already re-ran inside nix-shell. |
 | `TLG_LTO` | CMake bool ON/OFF (default OFF on Windows/MSYS2, ON on Linux) | build | Passed to CMake as -DTLG_LTO: link-time optimization of the GPU library. |
 | `TLG_MODS_CONFIG` | path (default <user dir>/mods.json) | test | File holding which cheat mods are enabled or disabled. |
+| `TLG_PROC` | process name (default `tlg-probe`) | test | Name of the game process `tools/vkb-sweep/memsample.sh` samples for its once-a-second memory log. |
 | `TLG_NGS2` | native \| hle (set by the launcher) | player | Audio mixer: the port's own mixer (hle) or the console's firmware module (native). TLG_NGS2=hle before launch also turns native audio off. |
 | `TLG_NVIDIA_LIB_DIR` | path (default unset) | player | Extra folder searched first for the host NVIDIA Vulkan driver library by the Linux package. |
 | `TLG_PACKAGE_NAME` | name (default $PORT_SLUG-linux-x86_64 / $PORT_SLUG-windows-x86_64) | build | Name of the package folder and archive made by packaging/*/package.sh. |
