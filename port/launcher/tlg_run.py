@@ -778,6 +778,12 @@ def frame_rate(settings):
     return os.environ.get('TLG_FPS') or str(settings.get('frame_rate', '30'))
 
 
+def vsync(settings):
+    """VSync: TLG_VSYNC (0/1, tests), else the launcher's setting."""
+    value = os.environ.get('TLG_VSYNC')
+    return value != '0' if value else bool(settings['vsync'])
+
+
 def resolution(settings):
     """The requested render and output size "WxH": TLG_RESOLUTION, else the launcher's setting."""
     return os.environ.get('TLG_RESOLUTION') or str(settings.get('resolution', '1920x1080'))
@@ -1647,7 +1653,7 @@ def launch(settings, seconds=0, extra_env=None, detached=False, header=()):
     key_map = settings.get('key_map') or {}
     update_ini(data / 'tlg.ini', {
         'display_mode': str(settings['display_mode']).lower(),  # the game's keys: windowed|borderless|fullscreen
-        'vsync': int(bool(settings['vsync'])),
+        'vsync': int(vsync(settings)),
         'show_fps': int(bool(settings['show_fps'])),
         'level_select': int(bool(settings.get('level_select', False))),
         'mouse_enabled': int(bool(settings.get('mouse_enabled', True))),
