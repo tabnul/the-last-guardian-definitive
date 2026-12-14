@@ -271,12 +271,19 @@ THEIR_RENDERER_ENV = frozenset((
 ))
 
 
+def ini_renderer():
+    """The renderer line of tlg.ini (the game's settings file, kept by the game's own Save): 'vulkan', 'default', or '' when the
+    file has none (issue 188, owner 12-03: the engine choice is also readable from tlg.ini, so any launcher can pick it there)."""
+    return read_ini(user_dir() / 'tlg.ini').get('renderer', '')
+
+
 def backend_on(settings):
-    """The engine-to-Vulkan backend is the renderer: picked in the launcher, or TLG_VKB=1 set outside it."""
+    """The engine-to-Vulkan backend is the renderer: TLG_VKB set outside the launcher (wins, both ways), else picked in the launcher, or
+    renderer=vulkan in tlg.ini. Either of the two picks it; a file without the line changes nothing (the behaviour before)."""
     explicit = os.environ.get('TLG_VKB')
     if explicit is not None and explicit != '':
         return explicit != '0'
-    return settings.get('renderer', 'default') == 'vulkan'
+    return settings.get('renderer', 'default') == 'vulkan' or ini_renderer() == 'vulkan'
 
 
 def tall_ui(settings):
