@@ -4,10 +4,18 @@
 Recipe per take: fresh start (clean save from scene-check/start.save) -> title -> retarget CONTINUE to
 STAGE/SCENE -> wait until the load overlay ended -> 8 s -> hide Trico -> own camera at a fixed position,
 set every tick -> game speed 0.001 -> 4 s -> picture of the game window on the virtual screen.
+SHOT_EXPOSURE_S=N (issue 254) lets the game run N s at normal speed at the photo camera before the speed 0.001 step, so
+its eye adaptation settles there (default 0 = off, the recipe of the answer key). Without it the photo keeps the
+brightness the game had adapted to while its own camera looked elsewhere, which differs per take and per engine:
+set it (4) for both engines whenever both are taken fresh in the same run.
 SHOT_TRICO=show (environment) leaves out the "hide Trico" step only; the default is SHOT_TRICO=hide.
+SHOT_TRICO=away hides him as now and then sends him 1000 units up (MS.CondorSetPosition), so his occluder spheres
+no longer darken walls and floor near the camera (issue 260); the log says where he was before and after.
 SHOT_LEAVEOUT=camera,pose,speed,tick leaves out those photo steps (active camera, camera pose once, game speed, camera tick).
 SHOT_PLAY_S=N lets the game play N seconds after the load, before the photo steps (measurement runs; default 0).
 SHOT_PAD_PATTERN=FILE plays a timed pad pattern (pads/*.txt) during that time; the play time is at least the pattern's.
+A take that ends during the photo steps says "crash during photo (before the picture)" (issue 20); sweep.py retries those.
+No FPS here: photo mode nearly freezes the game, so its frame rate says nothing (FPS: scene-check or bench).
 
 Usage: shot.py OUT STAGE SCENE VKB TAKES [--cam "X Y Z PITCH YAW"] [NAME=VALUE ...]
   OUT   folder for the pictures and logs (outside the repo). Pictures: OUT/STAGE__SCENE/vkbV_takeN.png
@@ -33,6 +41,12 @@ USER = os.path.join(INSTALL, "user") if WIN else os.environ.get("TLG_USER_DIR", 
 DISPLAY = os.environ.get("SHOT_DISPLAY", ":93")
 TITLE_S, LOAD_S, WAIT_S, SETTLE_S = 400, 240, 8, 4
 PLAY_S = float(os.environ.get("SHOT_PLAY_S", "0"))
+try:  # issue 254: eye adaptation settles at the photo camera first
+    EXPOSURE_S = float(os.environ.get("SHOT_EXPOSURE_S", "0"))
+except ValueError:
+    sys.exit("SHOT_EXPOSURE_S: seconds, a number (0 = off)")
+if EXPOSURE_S < 0:
+    sys.exit("SHOT_EXPOSURE_S: seconds, 0 or more (0 = off)")
 PAD_PATTERN = os.environ.get("SHOT_PAD_PATTERN", "")
 
 
@@ -98,6 +112,15 @@ PHOTO = HEAD + """local ok, e = pcall(function()
 end)
 if not ok then L('shot photo error: ' .. tostring(e)) end
 """
+# issue 254: the game adapts its exposure over game time to what the camera sees (luminance read back from the GPU
+# each frame); game speed 0.001 freezes that state. So the photo camera is held at normal speed first, then frozen.
+FREEZE = HEAD + """local ok, e = pcall(function() MS.SetGameSpeed(0.001, 0) end)
+local lum = 'none'
+pcall(function() lum = tostring(FindObject('_default_env').averageLuminance) end)
+local speed = 'none'
+pcall(function() speed = tostring(MS.GetGameSpeed()) end)
+L('shot freeze ' .. tostring(ok) .. ' ' .. tostring(e) .. ' speed=' .. speed .. ' luminance=' .. lum)
+"""
 # the photo setup as separate steps; SHOT_LEAVEOUT=camera,pose,speed,tick leaves those out (measurement, issue 20)
 STEPS = {
     "camera": "  CameraManager:SetActiveCamera('default')",
@@ -115,6 +138,16 @@ HIDE = """  local t = FindObject('Condor')
     L('shot trico hide ' .. tostring(ok) .. ' ' .. tostring(e))
   else
     L('shot trico hide none')
+  end"""
+AWAY = """
+  local function P(tag) pcall(function() local q = Vector(t.worldPosition) L(string.format('shot trico pos %s %.2f %.2f %.2f', tag, q.X, q.Y, q.Z)) end) end
+  if t then
+    P('before')
+    local ok2, e2 = pcall(MS.CondorSetPosition, Vector(185.5, 1000, -141.2))
+    L('shot trico away ' .. tostring(ok2) .. ' ' .. tostring(e2))
+    P('after')
+    local n = 0
+    RegisterTick(function() n = n + 1 if n == 30 or n == 300 then P('tick' .. n) end end)
   end"""
 SHOW = "  L('shot trico hide off (SHOT_TRICO=show): Trico stays visible and keeps moving')"
 # SHOT_TRICO=show leaves out the "hide Trico" step (no CondorStopAll, no InvisibleEntity); every other step stays
@@ -493,7 +526,7 @@ def steps(game, send, out, tag, stage, scene, env, cam_file, cam_arg):
     if PLAY_S > 0 and not PATTERN:
         print(f"  playing {PLAY_S:.0f} s before the photo (SHOT_PLAY_S)", flush=True)
         game.wait(PLAY_S)
-        if game.proc.poll() is not None:
+        if game.ended() is not None:  # (Windows: game.proc is the launcher, which may end early)
             return "ended while playing"
     cam = cam_arg or (open(cam_file).read().split() if os.path.exists(cam_file) else None)
     if not cam:
@@ -507,8 +540,11 @@ def steps(game, send, out, tag, stage, scene, env, cam_file, cam_arg):
         with open(cam_file, "w") as f:
             f.write(" ".join(cam) + "\n")
         print(f"  camera taken from the game in this take: {' '.join(cam)}", flush=True)
-    lua = PHOTO.replace("@TRICO@", SHOW if TRICO == "show" else HIDE)
+    lua = PHOTO.replace("@TRICO@", SHOW if TRICO == "show" else HIDE + (AWAY if TRICO == "away" else ""))
+    settle = EXPOSURE_S > 0 and "speed" not in LEAVEOUT
     for k, v in STEPS.items():
+        if k == "speed" and settle:
+            v = f"  L('shot speed later: {EXPOSURE_S:g} s at normal speed first, the exposure settles (SHOT_EXPOSURE_S)')"
         lua = lua.replace("@" + k.upper() + "@", f"  L('shot step {k} left out (SHOT_LEAVEOUT)')" if k in LEAVEOUT else v)
     for k, v in zip(("PX", "PY", "PZ", "PITCH", "YAW"), cam):
         lua = lua.replace(f"@{k}@", v)
@@ -517,9 +553,24 @@ def steps(game, send, out, tag, stage, scene, env, cam_file, cam_arg):
     game.wait(5, lambda ls: any("Lua: shot photo" in l for l in ls[mark:]))
     for text in ("Lua: shot trico hide", "Lua: shot photo"):
         print("  " + (game.find(text, mark)[5:] or f"no '{text}' line"), flush=True)
+    if game.ended() is not None:
+        return "crash during photo (before the picture)"
     if "photo on" not in game.find("Lua: shot photo", mark):
         return "photo setup failed"
+    if settle:
+        game.wait(EXPOSURE_S)
+        if game.ended() is not None:
+            return "crash during photo (before the picture)"
+        mark = len(game.lines())
+        send(FREEZE)
+        game.wait(5, lambda ls: any("Lua: shot freeze" in l for l in ls[mark:]))
+        line = game.find("Lua: shot freeze", mark)
+        print("  " + (line[5:] or "no 'Lua: shot freeze' line"), flush=True)
+        if not line.startswith("Lua: shot freeze true"):
+            return "photo setup failed (freeze)"
     game.wait(SETTLE_S)
+    if game.ended() is not None:  # issue 20: the fault after the photo setup, within the settle wait
+        return "crash during photo (before the picture)"
     png = os.path.join(out, tag + ".png")
     size = picture(png)
     counters(env, out, tag)
@@ -590,8 +641,8 @@ def main():
     root, stage, scene, vkb, takes = args[0], args[1], args[2], args[3], int(args[4])
     if any(x not in STEPS for x in LEAVEOUT):
         sys.exit(f"SHOT_LEAVEOUT={LEAVEOUT}: use a list of {', '.join(STEPS)}")
-    if TRICO not in ("hide", "show"):
-        sys.exit(f"SHOT_TRICO={TRICO}: use hide (the default) or show")
+    if TRICO not in ("hide", "show", "away"):
+        sys.exit(f"SHOT_TRICO={TRICO}: use hide (the default), show or away")
     env = dict(e.split("=", 1) for e in args[5:])
     env["TLG_VKB"] = vkb
     if PATTERN:

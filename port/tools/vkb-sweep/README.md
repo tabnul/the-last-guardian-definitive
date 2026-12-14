@@ -27,7 +27,8 @@ python3 compare.py ~/vkb-shots/s13_FirstFlight__FF_b01_EnterGarden/vkb0_take1.pn
 1. Fresh start of the game with the save `../scene-check/start.save` (the player's save is put back after).
 2. Waits for the title screen, then makes CONTINUE load `STAGE` / `SCENE` instead.
 3. Waits until the load overlay has ended, then 8 s.
-4. Hides Trico, switches to its own camera at a fixed position (set again every tick), game speed 0.001.
+4. Hides Trico, switches to its own camera at a fixed position (set again every tick), game speed 0.001
+   (with `SHOT_EXPOSURE_S=N`: first N s at normal speed at that camera, see below).
 5. Waits 4 s and takes the picture of the game window on the virtual screen.
 
 A take fails (and the script exits with 1) when a step does not happen in time, when the game ends, or
@@ -70,8 +71,33 @@ power-cycled (issue 11). Killing the game before the memory is full avoids that.
   `hide` (the default) keeps the recipe as it is. `show` leaves out the "hide Trico" step only: no
   `MS.CondorStopAll`, no `MS.InvisibleEntity`. The own camera, the game speed 0.001 and every wait stay.
   The take's log then says `shot trico hide off (SHOT_TRICO=show)`.
+- `away` (issue 260): hides him as `hide` does, then sends him 1000 units up with
+  `MS.CondorSetPosition(Vector(185.5, 1000, -141.2))`. Without it his occluder spheres stay where he stood at the
+  photo moment (it differs between takes) and darken nearby walls and floor by up to 60%, in both renderers.
+  The log has `shot trico pos before/after X Y Z` and `shot trico away true ...`. On Windows set it the same way
+  (`set SHOT_TRICO=away`) for both engines. An answer key made with `hide` does not match `away` pictures.
 - Pictures with `show` hold a Trico that keeps moving, so they are not the same picture as a `hide` take:
   keep them in their own OUT folder, never mixed with an answer key made with `hide`.
+
+## Exposure settle (issue 254)
+
+- Why: the game adapts its brightness (eye adaptation) over game time to what its camera sees: each frame it reads the
+  scene's luminance back from the GPU and moves the exposure towards it. Game speed 0.001 freezes that state. Before
+  this step the photo kept whatever the game had adapted to while its own camera still looked elsewhere, and where the
+  game's camera looks in those seconds differs from take to take and between the two engines (timing). Measured on the
+  box, s07_Alone AL_a01_MillerFall_01 after 20 s of play: normal renderer 4 of 5 takes darker and bluer than the new
+  engine (up to 39% darker), the luminance read back at the photo the same in both; with 4 s at normal speed at the
+  photo camera both match (fit 1.00, 0.32% of pixels off by more than 16).
+- What: the photo steps run without the speed step, the script waits `SHOT_EXPOSURE_S` seconds, then sends the freeze
+  (game speed 0.001). The log has `shot speed later: ...` and `shot freeze true ... luminance=X`: X is the luminance
+  the game read back at that moment, so two takes can be checked for the same exposure input.
+- Switch: `SHOT_EXPOSURE_S` (seconds; default `0` = off, speed 0.001 at once as before). `SHOT_LEAVEOUT=speed` also
+  leaves out the freeze. The boy and other moving things keep moving for those seconds, as in normal play.
+- When to set it: whenever both engines are taken fresh in the same run (the Windows sweep, any paired check), set
+  `SHOT_EXPOSURE_S=4` for both, together with `SHOT_TRICO=away`. Leave it off when comparing with pictures made
+  without it, such as the box answer key (`/home/runner/sweep/answer-key`, 2026-11-18): there the extra seconds of
+  movement raise the difference (SkyAthletics against the answer key: 4.53% of pixels off by more than 16 with it,
+  the answer key's own take-to-take is 1.92%).
 
 ## Output
 
@@ -224,7 +250,32 @@ limit. No code in the sweep judges a picture against a limit yet, so `own-limit`
 No scene needs log only because of noise any more: the 15 scenes that the solid-blob rule had moved to `log-only.txt` are
 back in the picture check. Switch: remove `moving` from an entry's CAUSES (2-photo mask) or the whole line.
 
-## Speed in results and reports (owner 2026-11-20)
+## No speed in the picture sweep (owner 2026-12-07)
 
-`sweep.py` reads the last `Frame stats: <x> FPS, worst frame <y> ms` line of every take's game log into the result line (`fps`, `worst_frame_ms` per take; `null` when the line is missing).
-`python3 -I speed.py BEFORE AFTER` (two `results-vkb*.jsonl` or their folders; old results work, it reads the take logs) prints a speed column per scene: average FPS before and after, the change, the worst frame. A scene is flagged `slower` only when FPS drops 15% or more on both takes. The box runs at ~15 FPS, so smaller changes are noise. Speed alone never makes a change unsafe; box numbers are relative only, real speed numbers come from the owner's Nvidia PC.
+The photo steps nearly freeze the game, so the frame rate of a take runs at the frame cap and says nothing (the old
+`fps` field of the result line was that number). The sweep has no FPS field and no speed column any more (speed.py was
+removed). FPS per scene: `port/tools/scene-check`; routes: the bench.
+
+## Total memory (issue 45, Steam Deck check)
+
+The Steam Deck has one memory pool for the CPU and the GPU, so a take's memory is counted as one total: the highest one-second sum of GTT +
+VRAM + RAM behind the game's memory file + anonymous RAM over the take (method: issue 45 entry of `docs/vkb-decisions.md` on the `vkb` branch).
+`memsample.sh OUT [PID]` samples it once a second while the game runs (start it next to `shot.py`, with the shot.py PID);
+`python3 -I memtable.py ROOT [--answer-key DIR]` makes the per-scene table from arm folders `normal`, `before`, `after`
+(and `normal-after`) under ROOT, each with `STAGE__SCENE/mem-vkbV.txt` and the take. Both read only `/proc`, `/sys` and the
+game's own outputs; the card is found by its GTT counters (`TLG_CARD=card1` picks another). Same build and settings for both
+renderers; a scene fits when the new engine's total is not above the normal renderer's.
+
+## Photo retry (issue 20)
+
+Some scenes fault during the photo steps (after "shot photo on", within the settle wait). shot.py says
+`crash during photo (before the picture)` for such a take; sweep.py then makes one more take, up to
+`SWEEP_PHOTO_RETRIES` (default 2) per scene, while the scene has fewer good pictures than TAKES. Retry takes are marked
+`retry` in the result line, and each take has `crash_phase` (`photo` or null).
+
+## Windows
+
+For a sweep of both engines on Windows set `SHOT_EXPOSURE_S=4` and `SHOT_TRICO=away` in the shell first (both
+engines, same run): see "Exposure settle (issue 254)" and issue 260.
+
+On Windows without ImageMagick (`magick`), compare.py reads pictures with Pillow (the same 8-bit RGB pixels).

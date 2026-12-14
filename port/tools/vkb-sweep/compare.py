@@ -7,7 +7,7 @@ is above 8, 16 and 32, and the largest difference. DIFF.png (optional) is the di
 brighter so small differences can be seen.
 A blank picture (one flat colour, such as a black screen) is refused with exit code 2: it cannot be
 compared with anything."""
-import os, subprocess, sys
+import os, shutil, subprocess, sys
 
 # Windows (owner's PC sweep, issue 89): ImageMagick 7 is called as "magick"; convert.exe there is a Windows disk tool
 WIN = os.name == "nt"
@@ -23,7 +23,12 @@ BLANK_SPREAD, BLANK_SHARE = 8, 99.5  # blank: this share (%) of pixels within th
 
 
 def rgb(path):
-    size = subprocess.run([*IDENTIFY, "-format", "%w %h", path], capture_output=True, text=True, check=True).stdout
+    if WIN and not shutil.which("magick"):  # Windows PC without ImageMagick: Pillow gives the same 8-bit RGB bytes
+        from PIL import Image
+        with Image.open(path) as img:
+            img = img.convert("RGB")
+            return img.width, img.height, img.tobytes()
+    size =subprocess.run([*IDENTIFY, "-format", "%w %h", path], capture_output=True, text=True, check=True).stdout
     w, h = map(int, size.split())
     data = subprocess.run(im(path, "-depth", "8", "rgb:-"), capture_output=True, check=True).stdout
     return w, h, data
