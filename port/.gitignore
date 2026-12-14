@@ -6,6 +6,8 @@ tlg.ini
 fsr4_shaders/
 pgo/*
 !pgo/tlggpu.profdata
+!pgo/new-engine.profdata
+!pgo/old-engine.profdata
 *.png
 !packaging/icon/*.png
 last_run.log

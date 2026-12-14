@@ -5,10 +5,51 @@ mkdir -p out
 # Windows: MSYS2 CLANG64 (packages in packaging/windows/README.md). The GPU library is static
 # there and CMake links tlg-probe.exe as well; LTO off by default.
 # TLG_PGO (Clang): generate = instrumented build in out/gpu-pgogen, copied to
-# out/tlg-probe-pgogen.exe (play it, then TLG_PGO=merge); merge = pgo/*.profraw into
-# pgo/tlggpu.profdata; use, off. Default: use when pgo/tlggpu.profdata exists.
+# out/tlg-probe-pgogen.exe (play it, then TLG_PGO=merge); use, off. Default: use when the
+# profile exists.
+# Profiles, one per engine, kept apart so either engine can be built on its own later:
+#   pgo/new-engine.profdata  recorded on the new engine (TLG_VKB=1)
+#   pgo/old-engine.profdata  recorded on the old engine
+#   pgo/tlggpu.profdata      both combined (new engine weighted 2, it is the default engine)
+# TLG_PGO=merge TLG_PGO_ENGINE=new|old: pgo/*.profraw into that engine's profile, then the
+# combined one is rebuilt. TLG_PGO_PROFILE=both (default) | new | old: which profile to build with.
+# A changed profile rebuilds everything (Ninja does not see it as an input).
 # --test also builds and runs the CMake tests (out/gpu, ctest). TLG_TEST_NO_GPU=1 skips the ones
 # that need a GPU and a Vulkan driver (CI machines have neither) and the ci-skip ones.
+pgo_profile() {
+    case ${TLG_PGO_PROFILE:-both} in
+    both) echo pgo/tlggpu.profdata ;;
+    new | old) echo "pgo/${TLG_PGO_PROFILE}-engine.profdata" ;;
+    *) echo "TLG_PGO_PROFILE must be both, new or old." >&2; exit 1 ;;
+    esac
+}
+pgo_combine() {
+    local args=()
+    if [[ -f pgo/new-engine.profdata ]]; then args+=(--weighted-input=2,pgo/new-engine.profdata); fi
+    if [[ -f pgo/old-engine.profdata ]]; then args+=(--weighted-input=1,pgo/old-engine.profdata); fi
+    if (( ${#args[@]} == 0 )); then echo 'No engine profile in pgo/ to combine.' >&2; exit 1; fi
+    llvm-profdata merge -o pgo/tlggpu.profdata "${args[@]}"
+    echo "Combined into $PWD/pgo/tlggpu.profdata"
+}
+pgo_merge() {
+    local engine=${TLG_PGO_ENGINE:-}
+    if [[ $engine != new && $engine != old ]]; then
+        echo 'TLG_PGO=merge needs TLG_PGO_ENGINE=new or old: the engine the recording ran on.' >&2; exit 1
+    fi
+    llvm-profdata merge -o "pgo/$engine-engine.profdata" pgo/*.profraw
+    echo "Merged into $PWD/pgo/$engine-engine.profdata"
+    pgo_combine
+}
+# Clean the build folder when the PGO mode or the profile changed since its last build.
+pgo_stamp() {
+    local dir=$1 prof=$2 now
+    now="$pgo $(cksum < "$prof" 2>/dev/null || echo none)"
+    if [[ -f $dir/pgo-profile.stamp && $(cat "$dir/pgo-profile.stamp") != "$now" ]]; then
+        ninja -C "$dir" -t clean >/dev/null 2>&1 || true
+    fi
+    mkdir -p "$dir"
+    echo "$now" > "$dir/pgo-profile.stamp"
+}
 run_cmake_tests() {
     if ! ninja -C out/gpu tlg-tests > out/tests-build.log 2>&1; then
         grep -v '^\[' out/tests-build.log | tail -40 >&2
@@ -39,18 +80,19 @@ MINGW*|MSYS*)
         fi
     done
     pgo=${TLG_PGO:-}
-    if [[ -z $pgo ]]; then
-        if [[ -f pgo/tlggpu.profdata ]]; then pgo=use; else pgo=off; fi
-    fi
     mkdir -p pgo
-    if [[ $pgo == merge ]]; then
-        llvm-profdata merge -o pgo/tlggpu.profdata pgo/*.profraw
-        echo "Merged into $PWD/pgo/tlggpu.profdata"
-        exit 0
+    if [[ $pgo == merge ]]; then pgo_merge; exit 0; fi
+    if [[ $pgo == combine ]]; then pgo_combine; exit 0; fi
+    prof=$(pgo_profile)
+    if [[ -z $pgo ]]; then
+        if [[ -f $prof ]]; then pgo=use; else pgo=off; fi
     fi
     dir=out/gpu
     if [[ $pgo == generate ]]; then dir=out/gpu-pgogen; fi
+    pgo_stamp "$dir" "$prof"
+    echo "PGO profile: $prof"
     cmake -S gpu -B "$dir" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DTLG_PGO="$pgo" -DTLG_PGO_DIR="$PWD/pgo" \
+        -DTLG_PGO_FILE="$PWD/$prof" \
         -DTLG_LTO="${TLG_LTO:-OFF}" -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ >/dev/null
     echo "GPU library and loader: PGO $pgo, LTO ${TLG_LTO:-OFF}"
     if [[ $pgo == generate ]]; then
@@ -99,18 +141,17 @@ read -r -a libraries <<< "$(pkg-config --libs vulkan sdl3 libavcodec libavutil l
 # TLG_LTO=OFF disables link-time optimization.
 pgo=${TLG_PGO:-}
 mkdir -p pgo
-if [[ $pgo == merge ]]; then
-    llvm-profdata merge -o pgo/tlggpu.profdata pgo/*.profraw
-    echo "Merged into $PWD/pgo/tlggpu.profdata"; exit 0
-fi
+if [[ $pgo == merge ]]; then pgo_merge; exit 0; fi
+if [[ $pgo == combine ]]; then pgo_combine; exit 0; fi
+prof=$(pgo_profile)
 if [[ -z $pgo ]]; then
     pgo=off
-    if [[ -f pgo/tlggpu.profdata ]]; then
+    if [[ -f $prof ]]; then
         if ! command -v clang++ >/dev/null; then
             echo 'PGO off: profile found but clang++ is not installed.' >&2
-        elif ! echo 'int main(){return 0;}' | clang++ -x c++ -fprofile-use="$PWD/pgo/tlggpu.profdata" \
+        elif ! echo 'int main(){return 0;}' | clang++ -x c++ -fprofile-use="$PWD/$prof" \
                 -Wno-profile-instr-unprofiled -o /dev/null - 2>/dev/null; then
-            echo "PGO off: $(clang++ --version | head -1) cannot read pgo/tlggpu.profdata (needs a newer Clang)." >&2
+            echo "PGO off: $(clang++ --version | head -1) cannot read $prof (needs a newer Clang)." >&2
         else
             pgo=use
         fi
@@ -128,8 +169,10 @@ for patch in gpu/patches/fsr-vulkan/*.patch; do
         git -C gpu/third_party/fsr-vulkan apply --ignore-whitespace "$PWD/$patch"
     fi
 done
+pgo_stamp out/gpu "$prof"
+echo "PGO profile: $prof"
 cmake -S gpu -B out/gpu -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DTLG_PGO="$pgo" \
-    -DTLG_LTO="${TLG_LTO:-ON}" -DTLG_PGO_DIR="$PWD/pgo" "${pgo_compiler[@]}" >/dev/null
+    -DTLG_LTO="${TLG_LTO:-ON}" -DTLG_PGO_DIR="$PWD/pgo" -DTLG_PGO_FILE="$PWD/$prof" "${pgo_compiler[@]}" >/dev/null
 echo "GPU library: PGO $pgo, LTO ${TLG_LTO:-ON}"
 # A failed GPU build must stop here: an older libtlggpu.so would otherwise be used silently.
 if ! ninja -C out/gpu tlggpu > out/gpu-build.log 2>&1; then
