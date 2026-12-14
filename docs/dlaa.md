@@ -68,8 +68,8 @@ the DLSS SDK is a Visual Studio library:
    DLSS_SDK_ROOT=F:/sdk/DLSS bash packaging/windows/build_dlss.sh
    ```
    It puts `tlg_dlss.dll`, `nvngx_dlss.dll` and `NVIDIA-DLSS-LICENSE.txt` in `out/`, next to
-   `tlg-probe.exe`. `packaging/windows/package.sh` ships them when they are there;
-   `TLG_REQUIRE_DLSS=1` makes their absence an error (the CI sets it).
+   `tlg-probe.exe`. `packaging/windows/package.sh` ships them and stops with an
+   error when they are missing; `TLG_REQUIRE_DLSS=0` packages without DLAA.
 
 `DLSS_VS_GENERATOR` overrides the Visual Studio version that `vswhere` finds; `CMAKE_EXE` points at
 a CMake other than the one on the `PATH`.

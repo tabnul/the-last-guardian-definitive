@@ -44,8 +44,9 @@ switches FSR 3.1 to it once on a card that runs it (`fsr4_default=1` records tha
 DLAA (optional, NVIDIA RTX): `DLSS_SDK_ROOT=<checkout of github.com/NVIDIA/DLSS, tag v310.9.16>
 bash packaging/windows/build_dlss.sh` builds `tlg_dlss.dll` (`gpu/dlss_bridge`, the only code that
 uses the NVIDIA SDK, compiled with MSVC 2022 or 2026) and copies it with `nvngx_dlss.dll` and
-`NVIDIA-DLSS-LICENSE.txt` next to `out/tlg-probe.exe`; `package.sh` ships all three when present
-(`TLG_REQUIRE_DLSS=1` makes their absence an error, as in CI, which fetches the SDK itself). The
+`NVIDIA-DLSS-LICENSE.txt` next to `out/tlg-probe.exe`; `package.sh` ships all three and
+stops with an error when they are missing (`TLG_REQUIRE_DLSS=0` packages without DLAA; CI fetches
+the SDK itself). The
 renderer loads the bridge at run time (`vk_dlss.cpp`). DLSS runs on the game's own motion
 vectors (sky pass), with a sub-pixel jitter on the scene draws: at native resolution (DLAA) before
 the first post pass, or, at a Quality below Native AA, in place of the game's own upscale pass
