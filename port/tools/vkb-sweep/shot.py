@@ -14,6 +14,11 @@ no longer darken walls and floor near the camera (issue 260); the log says where
 SHOT_LEAVEOUT=camera,pose,speed,tick leaves out those photo steps (active camera, camera pose once, game speed, camera tick).
 SHOT_PLAY_S=N lets the game play N seconds after the load, before the photo steps (measurement runs; default 0).
 SHOT_PAD_PATTERN=FILE plays a timed pad pattern (pads/*.txt) during that time; the play time is at least the pattern's.
+SHOT_BURST=N takes N pictures per take instead of one (issue 327): the first as always, then N-1 more, SHOT_BURST_GAP_S
+apart (default 0.2), named TAG_b02.png ... A still scene must give N equal pictures; a picture that changes between
+them while the game stands still is a flicker (threadcheck.py uses this).
+SHOT_PORT=DIR runs the game build in DIR (a worktree's port folder) with this copy of the script (default: the port
+folder this script is in), so a build made before a change to this script can be photographed the same way.
 A take that ends during the photo steps says "crash during photo (before the picture)" (issue 20); sweep.py retries those.
 No FPS here: photo mode nearly freezes the game, so its frame rate says nothing (FPS: scene-check or bench).
 
@@ -29,7 +34,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import compare  # noqa: E402  (blank picture check)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PORT = os.path.dirname(os.path.dirname(HERE))
+PORT = os.path.abspath(os.environ.get("SHOT_PORT") or os.path.dirname(os.path.dirname(HERE)))
+if not os.path.isfile(os.path.join(PORT, "launcher", "tlg_run.py")):
+    sys.exit(f"SHOT_PORT={PORT}: no launcher/tlg_run.py there (give a build's port folder)")
 START = os.path.join(PORT, "tools", "scene-check", "start.save")
 # Windows (owner's PC sweep, issue 89): the game runs from an install folder (SHOT_INSTALL, a staged release with
 # this build's out/), fullscreen on the real screen; the picture is the game window's area of that screen.
@@ -48,6 +55,13 @@ except ValueError:
 if EXPOSURE_S < 0:
     sys.exit("SHOT_EXPOSURE_S: seconds, 0 or more (0 = off)")
 PAD_PATTERN = os.environ.get("SHOT_PAD_PATTERN", "")
+try:  # issue 327: pictures per take, and the time between them
+    BURST = int(os.environ.get("SHOT_BURST", "1"))
+    BURST_GAP_S = float(os.environ.get("SHOT_BURST_GAP_S", "0.2"))
+except ValueError:
+    sys.exit("SHOT_BURST: a whole number of pictures; SHOT_BURST_GAP_S: seconds")
+if BURST < 1 or BURST_GAP_S < 0:
+    sys.exit("SHOT_BURST: 1 or more; SHOT_BURST_GAP_S: 0 or more")
 
 
 def read_pattern(path):
@@ -581,8 +595,20 @@ def steps(game, send, out, tag, stage, scene, env, cam_file, cam_arg):
     if why:
         os.replace(png, os.path.join(out, tag + ".blank.png"))
         return f"picture failed: {why} (kept as {tag}.blank.png)"
+    for b in range(2, BURST + 1):  # SHOT_BURST: more pictures of the same still state
+        game.wait(BURST_GAP_S)
+        if game.ended() is not None:
+            return f"crash during the burst (before picture {b})"
+        png_b = os.path.join(out, f"{tag}_b{b:02d}.png")
+        size_b = picture(png_b)
+        if size_b.startswith(("no", "import")):
+            return f"picture {b} of the burst failed: {size_b}"
+        why = compare.blank(compare.rgb(png_b)[2])
+        if why:  # as the first picture: a blank one is set aside, never compared
+            os.replace(png_b, png_b[:-4] + ".blank.png")
+            return f"picture {b} of the burst failed: {why} (kept as {os.path.basename(png_b)[:-4]}.blank.png)"
     faults = sum(1 for l in game.lines() if "Fault: exception" in l)
-    return f"ok {size}, faults {faults}"
+    return f"ok {size}, faults {faults}" + (f", burst {BURST}" if BURST > 1 else "")
 
 
 def play_pattern(game, send, pad_file):

@@ -99,6 +99,48 @@ power-cycled (issue 11). Killing the game before the memory is full avoids that.
   movement raise the difference (SkyAthletics against the answer key: 4.53% of pixels off by more than 16 with it,
   the answer key's own take-to-take is 1.92%).
 
+## Burst and another build (issue 327)
+
+- `SHOT_BURST=N` takes N pictures per take instead of one: the usual first one (`vkbV_takeN.png`), then N-1 more,
+  `SHOT_BURST_GAP_S` apart (default 0.2 s), named `vkbV_takeN_b02.png` and on. The game is nearly stopped at that point,
+  so a still scene gives N equal pictures; one that changes between them flickers. Default 1 = as before.
+- `SHOT_PORT=DIR` runs the game build in DIR (a worktree's `port` folder) with this copy of the script, so an older
+  build is photographed with today's recipe. The GPU memory guard is the same. Default: the port folder of the script.
+
+## threadcheck.py: threading self-check of the new engine (issue 327)
+
+Catches mistakes in the order of work between the new engine's threads without the normal renderer as reference:
+each scene is photographed with all threads on (set `T`, the defaults) and serial (set `S`), 2 takes each with a
+burst of 5, and the threaded pictures must match the serial ones within the serial run's own noise.
+
+- Serial set `S`: `TLG_VKB_PAR_ZPASS=0 TLG_VKB_PAR_GBUFFER=0 TLG_VKB_PAR_GSPLIT=0 TLG_VKB_RECORDERS=1
+  TLG_VKB_SPLICE_AHEAD=0` (pass workers off for depth and G-buffer passes, no G-buffer split, one recorder, no
+  run-ahead runners). Overlap stays on: with `TLG_VKB_OVERLAP=0` the engine has no measured answer to the game's
+  visibility questions (log `open_item_D4-09`), so glare and flares may differ for that reason alone. `--sets T,S,S0`
+  adds `S0` = `S` plus `TLG_VKB_OVERLAP=0` (recording on the engine's own thread too), reported apart, not in the verdict.
+- Proof that each switch took effect: every take keeps the game's counters at the photo (`TAG.stats.json`); the
+  report's switch table shows, per set, worker draws and worker tasks (0), G-buffer split passes (0), recorders (1),
+  run-ahead on and its splices (off, 0), overlap. A serial set whose counters do not prove all of it gives
+  `SERIAL NOT PROVEN`, a threaded set that did not really run its threads `THREADED NOT PROVEN`; neither is scored.
+  The pass-worker block is missing when no pass was ever offered to a worker (the engine publishes it from the
+  hand-over); it counts as 0 only with both worker switches set and the engine's other counters present.
+- Refused: fewer than 2 takes or 2 pictures per take, and an `OUT` that already has takes (use a new one, or
+  `--analyze` to score again). A take whose burst was cut short is left out and listed.
+- Score, per tile of 16x9 (share of pixels off by more than 16): **flicker** = the threaded run changes within its
+  bursts (the game nearly stands still there) by more than the serial run + 5 points and more than twice that;
+  **wrong state** = a threaded picture differs from the closest serial picture by more than the noise + 5 points and
+  more than twice the noise (noise = change between takes of both runs, since the boy, grass and swinging things sit
+  a little differently per take, and within the serial bursts). Either check = FLAGGED. Sheets (threaded | serial |
+  difference 4x, or the two threaded pictures of a burst) of flagged scenes go to `OUT/sheets/`. A single
+  whole-picture number does not work: in SF_c01 the missing lamp of issue 323 is 4.52% of the picture against a
+  take-to-take noise of 4.50%; per tile it is 38.4% against 2.0%.
+- Scenes: `threadcheck-scenes.txt` (5 scenes that each had a threading fault before), or `--scenes`.
+- Run on the box: `source /home/runner/loop/build-env`, then
+  `/home/runner/diag/venv/bin/python -I threadcheck.py OUT [--build WORKTREE] [--env NAME=VALUE]` (numpy needed).
+  About 2.5 minutes per scene and set with 2 takes. Exit code 0 = every scene CLEAN.
+- What it does not see: only the photo moment of each scene with the game nearly stopped; a fault that needs
+  movement, or only shows on another machine, is not caught.
+
 ## Output
 
 `OUT/STAGE__SCENE/` holds `vkbV_takeN.png`, the game log of each take (`vkbV_takeN.log`) and `camera.txt`.
