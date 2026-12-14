@@ -32,6 +32,8 @@ static int isa_rewrite_trap(void *table, uintptr_t at, IsaRegs *regs, void *xmm,
     (void)table; (void)at; (void)regs; (void)xmm; (void)rip; return 0;
 }
 static LONG fatal_exception(EXCEPTION_POINTERS *info) { (void)info; return EXCEPTION_CONTINUE_SEARCH; }
+/* Debug switch TLG_VKB_GPU_READ_TRAP: off in this test, so the trap never claims a fault. */
+static int tlggpu_read_trap(void *info, int sig, void *address) { (void)info; (void)sig; (void)address; return 0; }
 static int tlggpu_handle_fault(void *context, void *address) {
     (void)context;
     ++gpu_calls;
