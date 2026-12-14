@@ -225,6 +225,9 @@ Most of these override a tlg.ini key for one launch; the in-game menu and the la
 | `TLG_LUA_TIME` | value starting with `0` = off (default on) | debug | Applies the text rules of `<serial>.lua_patches.json` to the game's Lua scripts as they load (frame-counted timers fixed for high FPS); counters in /stats `lua_time`. |
 | `TLG_TEST_GC_SCALE` | factor, decimal (default 1.0) | test | Scales the Lua garbage collector's per-frame time budget, to test its effect; heap size is reported to check it stays flat. |
 | `TLG_UI_CANVAS` | `WxH` (default unset; the launcher sets it) | player | The UI canvas size the launcher applied. When the canvas is taller than 1080, subtitles move down by (H-1080)/2. |
+| `TLG_VKB_JITTER_VIEWPORT` | `1` = on (default off) | debug | The AA jitter as a viewport shift again (the old way, for A/B against the clip-space jitter of issue #66). |
+| `TLG_VKB_PAR_ARENA_BOUND` | `0` = off (default on) | debug | Sizes a G-buffer worker pass's arena from its own content (issue 323); `0` sizes it from the view's last need, as before. |
+| `TLG_VKB_PIPELINE_CACHE_FILE` | `0` = off (default on) | debug | Keeps the driver's pipeline cache on disk in the user's cache folder; `0` makes every pipeline from nothing at each start. |
 | `TLG_VKB_XBOX_PAD` | `0` = off (default on) | debug | The new engine swaps the game's pad button pictures for Xbox ones when Xbox icons are on; `0` = no swap. |
 | `TLG_ANISO` | 0, 2, 4, 8 or 16 (0 = the game's own filter) | player | Overrides tlg.ini `aniso`: texture anisotropy. |
 | `TLG_BRIDGE_CATCH_REACH` | metres, above 1.1 and below 10 (unset = the game's 1.1) | test | Widens the distance in the bridge scene's Lua at which Trico catches the boy. |
@@ -599,6 +602,7 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 | `TLG_LEGACY_SCENE_CULL` | value starting with `1` = on (default off) | debug | Gives the frame's scene culling (SceneCull task) back to the engine's own code. |
 | `TLG_LEGACY_SCENE_DRAW` | value starting with `1` = on (default off) | debug | Gives the scene-to-frame snapshot (SceneDraw task) back to the engine's own code. |
 | `TLG_LEGACY_SCENE_PREPARE` | value starting with `1` = on (default off) | debug | Gives PrepareScene and GatherSceneOnly (frame upkeep, 2D overlay geometry, scene object lists) back to the engine's own code. |
+| `TLG_LEGACY_SHARED_BUFFER_BLOCKS` | `1` = on (default off) | legacy | Makes the engine's device buffers and device copies in the allocator's shared blocks again, as before work issue 326 (default: a pool of their own, so blocks freed at a stage change go back). |
 | `TLG_LEGACY_TRICO_PHYSICS` | value starting with `1` = on (default off) | debug | Gives Trico's physics tasks back to the engine's own code (TLG_LEGACY_PHYSICS=1 does this too). |
 | `TLG_LEGACY_VIEW_IDENTITY` | value starting with `1` = on (default off) | debug | Old path: every image view uses the identity channel mapping instead of the channel selects the texture asks for. |
 | `TLG_LEGACY_VKB_BARRIERS` | value starting with `1` = on (default off) | debug | Old barrier rule in the new renderer: a full barrier before every command except draws and at every pass change, instead of only where memory overlaps. |
@@ -783,6 +787,7 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 | `TLG_VKB_PICTURE_SETTINGS` | letters of `f` (FSR 3.1 fallback), `s` (sharpening), `b` (scene bias), `a` (anisotropic filtering); `0` = none; empty or `1` = all (default `fsba`) | debug | Which picture settings the new engine applies; leave letters out to bisect a picture difference. |
 | `TLG_VKB_PIPELINE_REFUSAL_STOP` | `1` = on; unset/other = off | debug | New engine: a graphics pipeline the driver refuses stops the game again (the old behaviour, exit code 23) instead of skipping its draws. Read once, at the first refusal. A lost device or no memory always stops (exit codes 25, 24). |
 | `TLG_VKB_PIPELINE_WARM` | `0` = off (default on) | debug | After the shader pre-build, a background thread builds each listed pipeline once so the driver has it cached when the game needs it ("Building shaders NN%"). |
+| `TLG_VKB_PIPELINE_WARM_KEEP` | `0` = off (default on) | debug | The pipeline warm-up keeps each pipeline it makes and gives it to the draw that needs it; `0` drops them and counts on the driver's cache, as before. |
 | `TLG_VKB_PIPELINE_WARM_RECORD` | `0` = off (default on; needs the shader list's record-mode stages) | debug | The pipeline warm-up also builds the record-mode twins (the pipelines a pass's indexed draws use); `0` = plain pipelines only. |
 | `TLG_VKB_PROBE_VERIFY` | value starting with `1` = on (default off) | debug | Our probe/cell layout is worked out without writing, the engine runs the tick, and the next tick compares the cells' segments. |
 | `TLG_VKB_QUERY_CARRY` | value starting with `1` = on (default off) | debug | Old fix B for late readback query groups: carries them over a cycle, instead of the default lock-list fix (issue 1). |
