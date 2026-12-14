@@ -44,6 +44,11 @@ int32_t* runtime_errno() { std::abort(); }
 int runtime_memory_write_backing(uintptr_t, const void*, uint64_t) { std::abort(); }
 int runtime_memory_read_backing(uintptr_t, void*, uint64_t) { std::abort(); }
 int64_t runtime_memory_pool_ram(uint64_t*) { return -1; }
+void runtime_set_timeline_hooks(const void*) {}
+size_t runtime_thread_names(uint64_t*, char (*)[32], size_t) { return 0; }
+uint32_t runtime_thread_tcb_offset(void) { std::abort(); }
+int runtime_memory_backing_window(uintptr_t, uint64_t, void**, uint64_t*, uint64_t*) { return 0; }
+void tlg_pad_timeline(const char*) {}
 // new engine GPU pool (Linux, src/runtime.h): no guest memory, so no pool
 int runtime_memory_set_pool_provider(int (*)(uint64_t, uint64_t), int) { return -1; }
 int runtime_memory_pool_is_gpu(uint64_t* exec_dropped) { if (exec_dropped) *exec_dropped = 0; return 0; }
