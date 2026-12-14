@@ -101,7 +101,17 @@ public:
                      const VkbShader::Gcn::FetchShaderData* fetch_shader,
                      std::span<const vk::ShaderModule> modules, SerializationSupport& sdata,
                      bool preloading, vk::Format depth_format_override = vk::Format::eUndefined,
-                     vk::DescriptorSetLayout global_layout = {}); ///< scene on the GPU R2: set 0 is the global set (record mode)
+                     vk::DescriptorSetLayout global_layout = {},
+                     vk::Pipeline ready = {}); ///< scene on the GPU R2: set 0 is the global set (record mode)
+    /// tlg: gives the pipeline handle away (the pipeline warm-up keeps it for the draw that asks for this pipeline); Handle() is null after it
+    [[nodiscard]] vk::Pipeline ReleaseHandle() noexcept {
+        return pipeline.release();
+    }
+    /// tlg: the handle belongs to the pipeline warm-up's store (several variants of one pipeline share it): not destroyed with this object
+    void MarkShared() noexcept {
+        shared_handle = true;
+    }
+
     ~GraphicsPipeline();
 
     const VkbShader::Gcn::FetchShaderData& GetFetchShader() const noexcept {
@@ -120,6 +130,7 @@ public:
                          u32 step_rate_1) const;
 
 private:
+    bool shared_handle = false; ///< tlg: see MarkShared
     void BuildDescSetLayout(bool preloading);
 
 private:
