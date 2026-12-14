@@ -1576,6 +1576,9 @@ bool BindStage(u64 ctx, Stage& st, vk::CommandBuffer cmd, VkbShader::PushData& p
                 ok = true;
             } else if (desc.buffer_type == VkbShader::BufferType::ClipPlanes || desc.buffer_type == VkbShader::BufferType::GdsBuffer) {
                 b.buffers.push_back({desc.buffer_type == VkbShader::BufferType::GdsBuffer ? Stream::GdsBuffer() : Stream::NullBuffer(), 0, VK_WHOLE_SIZE});
+                if (desc.buffer_type == VkbShader::BufferType::GdsBuffer) { // C6a (D16): the GDS used (declared and barriered); the null buffer is a dummy
+                    uses.push_back(Stream::BufferUse(Stream::GdsBuffer(), 0, VK_WHOLE_SIZE, desc.is_written));
+                }
                 ok = true;
             } else {
                 c_skip_special.fetch_add(1, std::memory_order_relaxed);
@@ -1745,6 +1748,8 @@ bool BuildRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector
         const auto& desc = info.buffers[i];
         if (desc.buffer_type == BT::GdsBuffer) {
             row[at++] = Core::Vkb::Indexed::BufferSlot(Stream::GdsBuffer());
+            // C6a (D16): the GDS is a resource like any other (counters a shader writes order later users): used, so declared and barriered
+            uses.push_back(Stream::BufferUse(Stream::GdsBuffer(), 0, VK_WHOLE_SIZE, desc.is_written));
             continue;
         }
         if (desc.buffer_type == BT::ClipPlanes) {
@@ -3083,6 +3088,8 @@ bool FastRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector<
         const auto& desc = info.buffers[i];
         if (desc.buffer_type == BT::GdsBuffer) {
             row[at++] = Core::Vkb::Indexed::BufferSlot(Stream::GdsBuffer());
+            // C6a (D16): the GDS is a resource like any other (counters a shader writes order later users): used, so declared and barriered
+            uses.push_back(Stream::BufferUse(Stream::GdsBuffer(), 0, VK_WHOLE_SIZE, desc.is_written));
             continue;
         }
         if (desc.buffer_type == BT::ClipPlanes) {
