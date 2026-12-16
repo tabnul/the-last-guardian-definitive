@@ -42,6 +42,7 @@
 #include "native/shadps4/core/guest_heap.h" // VKB
 #include "native/shadps4/core/libraries/gnmdriver/gnmdriver.h" // VKB
 #include "native/shadps4/core/libraries/videoout/video_out.h" // VKB
+#include "core/emulator_settings.h"
 #include "core/memory.h"
 #include "core/signals.h"
 #include "sdl_window.h"
@@ -241,7 +242,7 @@ bool g_window_ready;
 
 u32 TlgDisplayRefreshHz() {
     static const u32 hz = [] {
-        const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay());
+        const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(TlgGameDisplay());
         const u32 rate = mode && mode->refresh_rate > 0 ? u32(mode->refresh_rate + 0.5f) : 60;
         std::printf("GPU: vblank follows the display refresh rate, %u Hz\n", rate);
         return std::max<u32>(rate, 60);
@@ -447,6 +448,14 @@ extern "C" int tlggpu_handle_fault(void* ucontext, void* address) {
     TlgFreeze::faults_in_progress.fetch_sub(1, std::memory_order_relaxed);
     TlgFreeze::faults_handled.fetch_add(handled, std::memory_order_relaxed);
     return handled;
+}
+
+extern "C" void tlggpu_note_game_camera(float near_plane, float far_plane, float fov) {
+    Vulkan::TemporalUpscaler::NoteGameCamera(near_plane, far_plane, fov);
+}
+
+extern "C" void tlggpu_note_frame_cut(int cut) {
+    Vulkan::TemporalUpscaler::NoteCpuFrameCut(cut != 0);
 }
 
 extern "C" void tlggpu_set_guest_image(std::uintptr_t base, std::uint64_t size) {

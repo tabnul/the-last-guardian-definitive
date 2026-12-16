@@ -50,6 +50,12 @@ struct Frame {
     vk::Image fg_image{};
     vk::ImageView fg_view{};
     bool fg_ready{false};
+    // tlg (#159): the same frame before the game drew its interface (subtitles, hints), through the
+    // same filters, so frame generation does not move the interface with the scene.
+    VmaAllocation fg_hudless_allocation{};
+    vk::Image fg_hudless_image{};
+    vk::ImageView fg_hudless_view{};
+    bool fg_hudless_ready{false};
 };
 
 enum SchedulerType {
@@ -123,6 +129,9 @@ private:
     void DestroyFgImage(Frame* frame);
     /// tlg: records the generated image for a finished frame, when frame generation is on.
     void RecordFrameGeneration(Frame* frame);
+    /// tlg (#159): runs the frame before the interface through the presenter filters.
+    void PrepareHudless(Frame* frame, VAddr cpu_address, vk::Format view_format,
+                        vk::Extent2D image_size, bool smaa, bool use_cas);
     void SaveScreenshot(vk::CommandBuffer cmdbuf, Scheduler& scheduler, vk::Image image, u32 w,
                         u32 h, vk::Format format, bool hdr); // tlg: photo mode PNG
 

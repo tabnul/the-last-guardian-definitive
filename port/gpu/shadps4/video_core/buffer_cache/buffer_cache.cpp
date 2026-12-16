@@ -297,6 +297,64 @@ void BufferCache::InvalidateMemory(VAddr device_addr, u64 size, bool assume_lock
 void BufferCache::DiscardForOverwrite(VAddr device_addr, u64 size) {
     memory_tracker->UnmarkRegionAsGpuModified(device_addr, size);
     memory_tracker->MarkRegionAsCpuModified(device_addr, size);
+    if (!DiscardDropsRanges()) {
+        return;
+    }
+    // The GPU bytes in these pages are worthless now, so are their exact ranges: dropped on the
+    // recording side before anything there can download them (see buffer_cache.h).
+    {
+        std::scoped_lock lock{discarded_mutex};
+        discarded_ranges.emplace_back(device_addr, size);
+        has_discarded_ranges.store(true, std::memory_order_release);
+        const u64 seq = discard_seq.load(std::memory_order_relaxed) + 1;
+        recent_discards[seq % RecentDiscards] = {seq, device_addr, size};
+        discard_seq.store(seq, std::memory_order_release);
+    }
+    // A buffer readback already in flight over these pages must neither write its copy back
+    // nor, if it is recovered, list its ranges again.
+    if (deferred_count.load(std::memory_order_acquire)) {
+        boost::container::small_vector<std::shared_ptr<DeferredReadback>, 4> overlapping;
+        {
+            std::scoped_lock lock{deferred_mutex};
+            for (const auto& readback : deferred_readbacks) {
+                if (!readback->Done() && readback->start < device_addr + size &&
+                    device_addr < readback->end) {
+                    overlapping.push_back(readback);
+                }
+            }
+        }
+        for (const auto& readback : overlapping) {
+            std::scoped_lock lock{readback->mutex};
+            readback->discarded.emplace_back(device_addr, size);
+        }
+    }
+}
+
+
+bool BufferCache::DiscardDropsRanges() {
+    static const bool on = [] {
+        const char* env = std::getenv("TLG_LEGACY_DISCARD_RANGES");
+        return !(env && env[0] == '1');
+    }();
+    return on;
+}
+
+void BufferCache::ApplyDiscardedRanges() {
+    if (!has_discarded_ranges.load(std::memory_order_acquire)) {
+        return;
+    }
+    std::scoped_lock lock{discarded_mutex};
+    for (const auto& [addr, size] : discarded_ranges) {
+        u64 bytes = 0;
+        gpu_modified_ranges.ForEachInRange(addr, size, [&](VAddr start, VAddr end) { bytes += end - start; });
+        if (bytes != 0) {
+            gpu_modified_ranges.Subtract(addr, size);
+            discard_drops.fetch_add(1, std::memory_order_relaxed);
+            discard_drop_bytes.fetch_add(bytes, std::memory_order_relaxed);
+        }
+    }
+    discarded_ranges.clear();
+    has_discarded_ranges.store(false, std::memory_order_release);
 }
 
 // tlg: the game fills its per-frame buffers (constants, skinning output) sequentially and
@@ -602,7 +660,14 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
                 TlgStats::cmd_buffer_readback.fetch_add(1, std::memory_order_relaxed);
             liverpool->SendCommand<true>([&] {
                 readback = StartDeferredReadback(device_addr, size);
-                if (!readback && is_write) {
+                if (!readback && DiscardDropsRanges() &&
+                    memory_tracker->IsRegionGpuModified(device_addr, size)) {
+                    discard_empty_fallbacks.fetch_add(1, std::memory_order_relaxed);
+                    // tlg: nothing recorded to copy back. The plain download handles that case
+                    // (it clears a GPU mark that has no range left under it, which a dropped
+                    // discard range can leave); keeping the mark meant the same fault forever.
+                    flush_request();
+                } else if (!readback && is_write) {
                     memory_tracker->MarkRegionAsCpuModified(device_addr, size);
                 }
             });
@@ -717,6 +782,7 @@ static void TlgNoDrainReport() {
 }
 
 bool BufferCache::TryNoDrainDownload(VAddr device_addr, u64 size) {
+    ApplyDiscardedRanges();
     if (async_active) {
         return false;
     }
@@ -839,6 +905,7 @@ bool BufferCache::TryNoDrainDownload(VAddr device_addr, u64 size) {
 
 u64 BufferCache::CollectDownloads(const Buffer* arena, VAddr device_addr, u64 size,
                                   boost::container::small_vector<vk::BufferCopy, 8>& copies) {
+    ApplyDiscardedRanges();
     u64 total_size_bytes = 0;
     const VAddr arena_base = arena->cpu_addr;
     memory_tracker->ForEachDownloadRange<false>(device_addr, size, [&](u64 address, u64 size) {
@@ -858,6 +925,7 @@ u64 BufferCache::CollectDownloads(const Buffer* arena, VAddr device_addr, u64 si
 
 void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 size,
                                  VAddr gather_addr, u64 gather_size) {
+    ApplyDiscardedRanges();
     SettleDeferredReadbacks(device_addr, device_addr + size);
     if (eager_count.load(std::memory_order_acquire)) {
         std::scoped_lock lock{eager_mutex};
@@ -1390,6 +1458,7 @@ void BufferCache::ResolveAsyncReadback(const Buffer* arena) {
 }
 
 void BufferCache::IssueAsyncReadback(const Buffer* arena) {
+    ApplyDiscardedRanges();
     const vk::Queue queue = instance.GetReadbackQueue();
     if (!queue || !readback_pool) {
         // The pool exists once the synchronous side-queue path has run; until then the scene
@@ -1546,6 +1615,16 @@ void BufferCache::ReportReadbackStats() {
                 static_cast<unsigned long long>(readback_gather_islands.exchange(0)),
                 readback_gather_bytes.exchange(0) / 1048576.0,
                 static_cast<unsigned long long>(readback_gather_declined.exchange(0)));
+    std::printf("Buffer discards (5 s): %llu overwritten ranges dropped GPU-written bytes the guest "
+                "replaced (%.2f KiB), %.2f KiB kept out of buffer readbacks, %llu empty readbacks "
+                "cleared their GPU mark, %llu ring overflows; TLG_LEGACY_DISCARD_RANGES=1 keeps them\n",
+                static_cast<unsigned long long>(discard_drops.exchange(0, std::memory_order_relaxed)),
+                discard_drop_bytes.exchange(0, std::memory_order_relaxed) / 1024.0,
+                discard_skipped_writeback_bytes.exchange(0, std::memory_order_relaxed) / 1024.0,
+                static_cast<unsigned long long>(
+                    discard_empty_fallbacks.exchange(0, std::memory_order_relaxed)),
+                static_cast<unsigned long long>(
+                    discard_ring_overflows.exchange(0, std::memory_order_relaxed)));
     std::printf("Buffer readback stale skips (5 s): %.2f MiB not re-downloaded, %llu write "
                 "faults resolved without a flush; %llu GPU marks cleared without data (%.2f MiB)\n",
                 readback_stale_bytes.exchange(0, std::memory_order_relaxed) / 1048576.0,
@@ -1802,6 +1881,7 @@ std::shared_ptr<BufferCache::DeferredReadback> BufferCache::StartDeferredReadbac
     readback->arena_base = arena->cpu_addr;
     readback->start = window_start;
     readback->end = window_end;
+    const u64 seq_at_collect = discard_seq.load(std::memory_order_acquire);
     const u64 total_size_bytes =
         CollectDownloads(arena, window_start, window_end - window_start, readback->copies);
     if (total_size_bytes == 0) {
@@ -1828,6 +1908,31 @@ std::shared_ptr<BufferCache::DeferredReadback> BufferCache::StartDeferredReadbac
         deferred_readbacks.push_back(readback);
         deferred_count.store(static_cast<u32>(deferred_readbacks.size()),
                              std::memory_order_release);
+    }
+    // A discard since the collect may have missed this readback (it was not listed yet): its
+    // ranges are added here; DiscardForOverwrite adds them from now on. Both sides take
+    // discarded_mutex after their own step (listing here, counting there), so one of them
+    // always sees the other.
+    if (DiscardDropsRanges()) {
+        std::scoped_lock lock{discarded_mutex};
+        const u64 seq_now = discard_seq.load(std::memory_order_relaxed);
+        if (seq_now != seq_at_collect) {
+            if (seq_now - seq_at_collect > RecentDiscards) {
+                // More discards than the ring keeps: the copy is not trusted (recovered, not
+                // applied); counted, never seen so far.
+                readback->stale.store(true);
+                discard_ring_overflows.fetch_add(1, std::memory_order_relaxed);
+            }
+            std::scoped_lock readback_lock{readback->mutex};
+            const u64 first = std::max(seq_at_collect + 1,
+                                       seq_now > RecentDiscards ? seq_now - RecentDiscards + 1 : u64{1});
+            for (u64 seq = first; seq <= seq_now; ++seq) {
+                const auto& d = recent_discards[seq % RecentDiscards];
+                if (d.seq == seq && d.addr < window_end && window_start < d.addr + d.size) {
+                    readback->discarded.emplace_back(d.addr, d.size);
+                }
+            }
+        }
     }
     if (ReadbackStatsEnabled()) {
         Readbacks().deferred.fetch_add(1);
@@ -1874,9 +1979,29 @@ bool BufferCache::FinishDeferredReadback(DeferredReadback& readback, bool wait) 
                 const VAddr copy_start = readback.arena_base + copy.srcOffset;
                 const VAddr lo = std::max<VAddr>(copy_start, start);
                 const VAddr hi = std::min<VAddr>(copy_start + copy.size, end);
-                if (lo < hi) {
-                    memory->TryWriteBacking(reinterpret_cast<void*>(lo),
-                                            mapped + copy.dstOffset + (lo - copy_start), hi - lo);
+                if (lo >= hi) {
+                    continue;
+                }
+                // Parts the guest overwrote since the copy was made stay as the guest wrote them.
+                VAddr at = lo;
+                while (at < hi) {
+                    VAddr next = hi, skip_to = at;
+                    for (const auto& [d_addr, d_size] : readback.discarded) {
+                        if (d_addr <= at && at < d_addr + d_size) {
+                            skip_to = std::max<VAddr>(skip_to, std::min<VAddr>(d_addr + d_size, hi));
+                        } else if (d_addr > at) {
+                            next = std::min<VAddr>(next, d_addr);
+                        }
+                    }
+                    if (skip_to > at) {
+                        discard_skipped_writeback_bytes.fetch_add(skip_to - at,
+                                                                  std::memory_order_relaxed);
+                        at = skip_to;
+                        continue;
+                    }
+                    memory->TryWriteBacking(reinterpret_cast<void*>(at),
+                                            mapped + copy.dstOffset + (at - copy_start), next - at);
+                    at = next;
                 }
             }
         });
@@ -1888,12 +2013,16 @@ bool BufferCache::FinishDeferredReadback(DeferredReadback& readback, bool wait) 
 }
 
 void BufferCache::RecoverDeferredReadback(DeferredReadback& readback) {
+    ApplyDiscardedRanges();
     std::scoped_lock lock{readback.mutex};
     if (readback.Done()) {
         return;
     }
     for (const auto& copy : readback.copies) {
         gpu_modified_ranges.Add(readback.arena_base + copy.srcOffset, copy.size);
+    }
+    for (const auto& [addr, size] : readback.discarded) {
+        gpu_modified_ranges.Subtract(addr, size);
     }
     readback.recovered.store(true, std::memory_order_release);
 }
@@ -2106,6 +2235,7 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
             TlgStats::buffer_upload_bytes.load(std::memory_order_relaxed) - uploaded_before;
     }
     if (is_written) {
+        ApplyDiscardedRanges();
         gpu_modified_ranges.Add(device_addr, size);
         // tlg: Runtime::AccessBuffer notes the tick the write is recorded in; this covers a
         // write that does not pass through it.

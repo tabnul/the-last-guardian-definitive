@@ -162,6 +162,7 @@ inline std::string scene_label{"(boot)"};
 /// The label is kept always (once per scene change): the open items log names the scene a hit came from (native_debug_server.cpp, RareEvents::OpenItem).
 inline void SetScene(std::string_view label) {
     {
+        // Kept always (once per scene): the AA warnings name the scene too.
         std::scoped_lock lock{scene_label_mutex};
         scene_label.assign(label);
     }

@@ -441,6 +441,117 @@ local function Foxtail(on)
   _TLGFOXON=on
   _TLGFox(on and _TLGFOXWANT~=nil)
 end
+-- Boy's look (tlg.ini boy_look): 0 = the boy himself, 1..11 = one of the village children of the
+-- cutscenes (game/assets/event/common/skin/childa/child<a..k>_model, in trico_boot and trico_003).
+-- The children are built on the boy's own skeleton (same bone names, same size), so a copy put on
+-- Player follows every move of his. His own skin meshes are hidden (NoRender) again on every run,
+-- as the game may show them again. Horns and the foxtail toy hang on his bones and stay. A stage
+-- load drops the copy; the next run makes a new one. Live test 2026-12-14 (Garden Terrace).
+local LOOKS='abcdefghijk'
+local function LookShow(n,on)
+  pcall(VisitExtensionByType,n,'SkinMesh',function(r) r.renderableFlags=on and '~NoRender' or '|NoRender' end,true)
+end
+local function BoyRoot(pl,mine)
+  local ok,ch=pcall(function() return pl.children end)
+  if not ok or not ch then return end
+  local first
+  for i=1,ch._size do
+    local n=ch[i]._object_name
+    if n~=mine then
+      local k=0
+      pcall(VisitExtensionByType,n,'SkinMesh',function() k=k+1 end,true)
+      if k>0 then
+        if string.find(n,'boyA_model',1,true) then return n end
+        first=first or n
+      end
+    end
+  end
+  return first
+end
+local function BoyLook(m)
+  local W=_TLGLOOK
+  local pl=Has('Player') and FindObject('Player')
+  if W and (W.m~=m or not pl or not Has(W.c) or not Has(W.b)) then
+    if Has(W.c) then
+      LookShow(W.c,false)
+      pcall(function() local o=FindObject(W.c) Disconnect(o) o.entityFlags='|Hide' end)
+    end
+    if Has(W.b) then LookShow(W.b,true) end
+    W=nil _TLGLOOK=nil
+  end
+  if not pl then _TLGLOOKX=nil return end
+  if m<1 or m>#LOOKS then return end
+  if not W then
+    if _TLGLOOKX==m then return end
+    local b=BoyRoot(pl)
+    if not b then return end
+    local k=LOOKS:sub(m,m)
+    local fn='game/assets/event/common/skin/childa/child'..k..'_model'
+    -- Clone gives the new object's name (a string).
+    local ok,c=pcall(function() return Clone(FindObject(fn) or Load(fn)) end)
+    local name=ok and type(c)=='string' and c or nil
+    if not name or not Has(name) then _TLGLOOKX=m L('fun boy look: child'..k..' did not load') return end
+    Connect(pl,c)
+    pcall(VisitExtensionByType,c,'SkinMesh',function(r) r.decalId='Boy' end,true)
+    W={m=m,c=name,b=b} _TLGLOOK=W
+    L('fun boy look: child'..k..' on '..b)
+  end
+  LookShow(W.b,false)
+end
+-- The boy's tattoos (tlg.ini boy_tattoos): 0 = as in the story, 1 none, 2 full, 3 full and glowing,
+-- 4 faded.
+-- They live on his skin material SM_boya_skin_04; his clothes have their own materials, so they stay
+-- as they are. None uses the game's own switch from the s19 flashback (BoyNoTattooOn/Off):
+-- alphaThreshold 0 hides the tattoos, 1 shows them. The tattoo level runs 0..7 and the marks thin out
+-- as it rises: full holds level 0, as at the start, and faded level 7, through the game's own
+-- TatooLevel.Override event, which leaves the save alone (the s18 credits and s19 use it);
+-- Override.end goes back to the save's level. The engine keeps level*0.05 in refractionAmount, and
+-- both are checked again every 30 runs, as a stage may set its own. The glow is the curse glow of
+-- common/tatoostate.lua at its peak, held steady; while the game runs that glow itself
+-- (Tatoo_State.b_tatu>0) it is left alone, and its fade ends on the game's off values.
+local TATSKIN='game/materials/SM_boya_skin_04'
+local function TatGlow(s,on)
+  pcall(function()
+    s.color2=on and '52 111 89 255 0.25' or '52 111 89 255 0'
+    s.customParamArray[2]=on and '0.4, 1.25, 0, 0.03' or '0.4, 0, 0, 0.03'
+  end)
+end
+local function TatHide(s,on) pcall(function() s.alphaThreshold=on and 0 or 1 end) end
+local function Tattoos(m)
+  local T=_TLGTAT or {} _TLGTAT=T
+  if m==0 and not T.o and not T.g and not T.h then return end
+  local s=FindObject(TATSKIN)
+  if not s or not Exists(s) then T.m=nil return end
+  local ts=Tatoo_State
+  local busy=type(ts)=='table' and (tonumber(ts.b_tatu) or 0)>0
+  local new=T.m~=m or T.gen~=B.gen
+  if m~=1 and T.h then TatHide(s,false) T.h=nil end
+  if m~=3 and T.g and not busy then TatGlow(s,false) T.g=nil end
+  if m<2 and T.o then PostEvent('TatooLevel.Override.end','','') T.o=nil end
+  if m==0 then
+    if T.m and T.m~=0 then L('fun tattoos: as in the story') end
+    T.m=nil return
+  end
+  T.n=(T.n or 0)+1
+  if not new and T.n<30 then return end
+  T.n=0
+  if m==1 then
+    local ok,a=pcall(function() return tonumber(s.alphaThreshold) end)
+    if new or not ok or a~=0 then TatHide(s,true) end
+    T.h=true
+    if T.m~=m then L('fun tattoos: none') end
+  else
+    local want=m==4 and 7 or 0
+    local ok,lv=pcall(function() return tonumber(s.refractionAmount) end)
+    if new or not ok or not lv or math.abs(lv-want*0.05)>0.01 then
+      PostEvent('TatooLevel.Override.start','',tostring(want))
+      T.o=true
+    end
+    if m==3 and not busy then TatGlow(s,true) T.g=true end
+    if T.m~=m then L('fun tattoos: '..(m==4 and 'faded' or 'full')..(m==3 and ', glowing' or '')) end
+  end
+  T.m=m T.gen=B.gen
+end
 -- Trico's helmet (tlg.ini trico_helmet): 0 = the story's own, 1 armour helmet, 2 broken helmet,
 -- 3 the other Trico's mask, 4 none. The game sets Trico's look ~30 times along the story
 -- (CharacterMngr.SetupTricoParts -> CondorCharacter.SetParts); our wrapper swaps the helmet part
@@ -1123,7 +1234,9 @@ std::string SetChunk() {
             (s.mod_hints.load() ? "true" : "false") + " _TLGHIDEHINTS=" +
             (s.hide_hints.load() ? "true" : "false") + "\n";
     code += std::string("Treasures(") + (s.mod_treasures.load() ? "true" : "false") + ") Horns(" +
-            (s.mod_horns.load() ? "true" : "false") + ") Foxtail(" +
+            (s.mod_horns.load() ? "true" : "false") + ") BoyLook(" +
+            std::to_string(std::clamp(s.boy_look.load(), 0, 11)) + ") Tattoos(" +
+            std::to_string(std::clamp(s.boy_tattoos.load(), 0, 4)) + ") Foxtail(" +
             (s.mod_foxtail.load() ? "true" : "false") + ") ButtonIcons(" +
             std::to_string(s.IconMode()) + "," + std::to_string(WideFactor()) + "," +
             std::to_string(TlgKeycaps::Version()) + "," + TlgKeycaps::PadRemapLua() + ")\n";
@@ -1302,6 +1415,32 @@ bool GameEdits(std::string& patched, std::string_view name) {
             "{\"option\", \"\", \"OptionMenu_ITEM_PC2\", \"game/objects/ui/gamemenu/model/SYS_EXITGAME\", 960.0, 660.0, \"Center\", 0.0, 0.0, 0.15 }, "
             "{\"option\", \"UseSc2Layout\", \"OptionMenu_ITEM_PC\", \"game/objects/ui/gamemenu/model/SYS_EXITGAME\", \"game/objects/ui/gamemenu/model/SYS_OPTION_ITEM_COPYRIGHT_model_pos\" }, "
             "{\"option\", \"UseSc2Layout\", \"OptionMenu_ITEM_PC3\", \"game/objects/ui/gamemenu/model/SYS_EXITGAME\", \"game/objects/ui/gamemenu/model/SYS_OPTION_ITEM_TREASURE_model_pos\" }, ");
+        // The pause menu's Exit row (src/probe.c, issue #164): the disc's own Exit Game picture placed
+        // like a stock row, by a layout the launcher makes from the player's Back row layout one row
+        // step lower, and its question at the place of the game's other questions (its Yes/No are the
+        // Return to title ask's). The models are the launcher's animated copies (SYS_EXITMENU,
+        // SYS_QS_EXITMENU, launcher/menu_rows.py): the disc's own have no animation graph, and a
+        // row without one never shows.
+        static constexpr std::string_view PauseBack = "\"PauseMenu_RETURN\",";
+        const size_t pause_back = patched.find(PauseBack);
+        const size_t pause_end = pause_back == std::string::npos ? pause_back : patched.find('}', pause_back);
+        if (pause_end != std::string::npos) {
+            patched.insert(pause_end + 1,
+                ", {\"pause\", \"UseSc2Layout\", \"PauseMenu_EXITGAME\", \"game/objects/ui/gamemenu/model/SYS_EXITMENU\", \"game/objects/ui/gamemenu/model/SYS_PAUSE_ITEM_EXITGM_model_pos\" }"
+                ", {\"pause\", \"UseSc2Layout\", \"PauseMenu_EXITGAME_Q\", \"game/objects/ui/gamemenu/model/SYS_QS_EXITMENU\", \"game/objects/ui/gamemenu/model/SYS_common_Q_model_pos\" }");
+        }
+        // The start menu's Exit row (src/probe.c, same issue): the same animated picture, one part
+        // for all three of the menu's lists, placed one row step under Options by a layout the
+        // launcher makes from the player's Options row layout. Without the layout file the part is
+        // not made, and the menu stays the game's own.
+        static constexpr std::string_view TitleOptions = "\"TitleMenu_OPTION\"";
+        const size_t title_options = patched.find(TitleOptions);
+        const size_t title_end = title_options == std::string::npos ? title_options : patched.find('}', title_options);
+        if (title_end != std::string::npos) {
+            patched.insert(title_end + 1,
+                ", {\"title\", \"UseSc2Layout\", \"TitleMenu_EXITGAME\", \"game/objects/ui/gamemenu/model/SYS_EXITMENU\", \"game/objects/ui/gamemenu/model/SYS_EXITGM_model_pos\" }"
+                ", {\"title\", \"UseSc2Layout\", \"TitleMenu_EXITGAME_Q\", \"game/objects/ui/gamemenu/model/SYS_QS_EXITMENU\", \"game/objects/ui/gamemenu/model/SYS_common_Q_model_pos\" }");
+        }
         return true;
     }
     if (name == "data_trico/game/scripts/common/GameSetupTbl.lua") {
@@ -2477,3 +2616,5 @@ void Request(const char* why) {
 } // namespace TlgQuit
 
 extern "C" int tlggpu_quit_requested(void) { return TlgQuit::Requested() ? 1 : 0; }
+// The Quit row of the pause menu (src/probe.c, issue #164): Yes on its ask.
+extern "C" void tlg_pause_quit_request(void) { TlgQuit::Request("pause menu"); }

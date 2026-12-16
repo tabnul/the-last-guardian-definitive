@@ -6,7 +6,8 @@
 #include <string>
 #include "common/types.h"
 
-u32 TlgDisplayRefreshHz(); // tlggpu.cpp: primary display refresh rate, 60 when unknown
+u32 TlgDisplayRefreshHz(); // tlggpu.cpp: the game display's refresh rate, 60 when unknown
+u32 TlgGameDisplay();      // window.cpp: SDL_DisplayID the game opens on (TLG_DISPLAY, else the main one)
 bool TlgHdrStartup();      // tlggpu.cpp: the HDR setting this launch started with
 
 enum GpuReadbacksMode : int { Disabled, Relaxed, Precise };

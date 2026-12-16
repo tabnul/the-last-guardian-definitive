@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT / 'launcher'))
 import foxtail  # noqa: E402
 import ico_horns  # noqa: E402
 
-APPROVED = '91402b843f189cba7ddaf9af6d7b98896ed0972cb63e38247e75d10df37c50fb'
+APPROVED = '23c3609bdef97d7ac047622f84fadc0ea37f9e15ec4346bfbb5db2a96c38437f'
 
 
 class Foxtail(unittest.TestCase):

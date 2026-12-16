@@ -64,6 +64,18 @@ jobs:
       - name: Release tag form
         if: startsWith(github.ref, 'refs/tags/')
         run: python3 -I launcher/update_check.py --release-tag "$GITHUB_REF_NAME"
+      # Issue #162: the tag message must follow docs/releasing.md (checked again before publishing).
+      - name: Release notes format
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          set -euo pipefail
+          tag=$GITHUB_REF_NAME
+          git fetch -q --depth=1 origin "+refs/tags/$tag:refs/tags/$tag"
+          : > "$RUNNER_TEMP/changes.md"
+          if [[ $(git cat-file -t "$tag") == tag ]]; then
+            git tag -l --format='%(contents)' "$tag" | sed '/^-----BEGIN PGP SIGNATURE-----/,$d' > "$RUNNER_TEMP/changes.md"
+          fi
+          python3 -I launcher/release_notes.py --check "$RUNNER_TEMP/changes.md"
       # Issue #110: the launcher window with a release notice, broken texts, offline, odd answers.
       # A virtual screen (xvfb) so the window tests run; TLG_REQUIRE_TK=1 fails instead of skipping.
       - name: Regression - launcher release check
@@ -254,6 +266,7 @@ jobs:
           sparse-checkout: |
             .github/release-template.md
             port/launcher/update_check.py
+            port/launcher/release_notes.py
           sparse-checkout-cone-mode: false
       # Issue #110: never publish a plain vX.Y.Z as Latest; launchers v0.9.1..v0.14.0 break on it.
       - name: Release tag form
@@ -275,8 +288,11 @@ jobs:
           git fetch -q --depth=1 origin "+refs/tags/$tag:refs/tags/$tag"
           : > changes.md
           if [[ $(git cat-file -t "$tag") == tag ]]; then
-            git tag -l --format='%(contents:subject)%0a%0a%(contents:body)' "$tag" > changes.md
+            # %(contents), not subject+body: git folds the subject paragraph onto one line (v0.20.0).
+            git tag -l --format='%(contents)' "$tag" | sed '/^-----BEGIN PGP SIGNATURE-----/,$d' > changes.md
           fi
+          # Issue #162: the launcher's "What's new" shows the change bullets of each release.
+          python3 -I port/launcher/release_notes.py --check changes.md
           python3 - "$tag" "$short" "$GH_REPO" <<'PY'
           import sys
           tag, commit, repo = sys.argv[1:]

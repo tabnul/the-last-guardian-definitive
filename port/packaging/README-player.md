@@ -64,6 +64,22 @@ On Linux, `./install_desktop.sh` adds the game to the applications menu.
 
 **Beta launcher:** **The Last Guardian (beta launcher)** (`The Last Guardian (beta launcher).exe` on Windows) is a new, simpler launcher with the game settings only (display, resolution, frame rate, anti-aliasing, language, Advanced settings, and developer tools behind a switch). It shares its settings with the main launcher, so you can switch between them. Once you choose the game folder it reads the title and the loading-screen engravings from your own game files (a few seconds, once) and plays them as the game's loading screen does; no game art ships with it. It is a beta: Benchmark, Report, the Controller page and the mods are only in the main launcher for now.
 
+## Updating to a new version
+
+The launcher tells you when a new release is out. A click on that line opens **What's new**: the notes of every release since yours, newest first.
+
+**From the launcher:** click **Install** in that window. The launcher downloads the new version, checks it against the release's `SHA256SUMS`, puts it over this folder and starts again. Close the game first. The files it replaced are kept in `update/backup/` (with `update.json`, which says from and to which version) until the next update. To go back, copy the contents of `update/backup/` over the game folder. Install is off in a few cases: a source checkout, a folder the launcher may not write to, or a release whose notes say it needs a fresh download (a big jump such as a new launcher). Then update by hand.
+
+**By hand:**
+
+1. Close the launcher and the game.
+2. Download the new `.zip` (Windows) or `.tar.gz` (Linux) and extract it **over your current folder**, replacing the files that are already there. The package holds the same `tlg-windows-x86_64` (or `tlg-linux-x86_64`) folder every time, so extracting it in the same place merges it.
+3. Start the launcher as usual. The bottom right corner shows the new version.
+
+Your saves, settings, screenshots, trophies and shader cache are in the `user/` folder, which is not in the package, so updating never overwrites them. The launcher settings are outside the game folder (see [Where things are](#where-things-are)) and are kept too. `system_lib/libSceNgs2.sprx` stays where it is.
+
+**A clean install** (when something is broken after an update): extract the new version into a new, empty folder, then copy your old `user/` folder and `system_lib/libSceNgs2.sprx` into it. Delete the old folder once the new one works. You do not need this for a normal update; files an older version left behind do no harm.
+
 ## While playing
 
 - **F10**: toggles the FPS counter
@@ -99,7 +115,7 @@ While the game window has focus, it takes the mouse and the mouse turns the came
 
 ## Where things are
 
-- Saves: `user/savedata/` next to the executable (keep this folder when updating)
+- Saves: `user/savedata/` next to the executable (updating keeps it, see [Updating to a new version](#updating-to-a-new-version))
 - Logs: `out/logs/` (`out/last_run.log` is the latest session; attach it to bug reports)
 - Launcher settings: `~/.config/tlg-launcher/` (Linux) or `%APPDATA%\tlg-launcher` (Windows). If you pick another data folder in **Saves & data**, its path is kept in `~/.config/tlg-pc/launcher.json` (`%APPDATA%\TLG-PC` on Windows)
 - Launcher background: by default the picture from your own game files (`sce_sys/pic1.png`). To use another one, save it as `launcher_background.png` (or `.jpg`) in the `user/` folder; it is fitted to the window. Example: [the game's cover art](https://tpi-public.s3.eu-central-1.amazonaws.com/tlg_cover.png) (3840×2160).

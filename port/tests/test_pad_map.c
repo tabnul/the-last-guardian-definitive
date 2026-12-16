@@ -37,8 +37,8 @@ int main(void) {
 
     /* Names with spaces, any case; the last entry for a button wins. */
     ButtonMap again=key_map;
-    assert(apply_button_map(&again,"CIRCLE=left shift,circle=Left Ctrl",true)==2);
-    assert(pressed_by(&again,SDL_SCANCODE_LCTRL)==BTN_CIRCLE);
+    assert(apply_button_map(&again,"CIRCLE=left shift,circle=Right Ctrl",true)==2);
+    assert(pressed_by(&again,SDL_SCANCODE_RCTRL)==BTN_CIRCLE);
     assert(pressed_by(&again,SDL_SCANCODE_LSHIFT)==0);
 
     /* Bad entries are skipped and leave the defaults alone. */

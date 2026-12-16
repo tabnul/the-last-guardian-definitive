@@ -1787,6 +1787,83 @@ extern volatile unsigned char tlg_slowmo_game_step;
 /* The new engine (TLG_VKB=1, as tlggpu reads it): merged old-renderer hooks stay off there. */
 static int vkb_renderer(void) { const char *e = getenv("TLG_VKB"); return e && e[0] == '1'; }
 
+/* Camera cut for the AA history (same source as the new engine, api-contract K4): the entry of
+ * RenderDev BeginRecording 0xc49540 (rdi device, rsi FrameData, rdx record flag). FrameData +
+ * 0x31ea8 is 1 when the culling saw a cut request or a zero game step (+0x31eac is the step, 0.0
+ * then), 2 when the targets were re-made. Zero-step frames come in normal play above 30 FPS and
+ * the picture does not move then, so only a cut request (flag 1 with a step) or new targets count.
+ * TLG_AA_CUT_HOOK=0 leaves the entry alone. */
+/* The main camera for FSR / frame generation, as the new engine reads it: the frame's view slots
+ * (FrameData + 0x5d0 + 0xa60 * i, count + 0x29dd0, at most 64), the one whose render object
+ * (+0x290) has kind 0 (object + 0x40). + 0x1d0 is its projection without the TAA jitter, for row
+ * vectors: w = s * z with s = +-1 in [11]; depth = A + B / d with A = s * [10], B = [14]. */
+static int frame_camera_wanted; /* TLG_AA_BACKPORT bit 32 */
+static void frame_camera_note(uint64_t frame) {
+    uint32_t views;
+    memcpy(&views, (const void *)(uintptr_t)(frame + 0x29dd0), 4);
+    if (views > 64) return;
+    for (uint32_t i = 0; i < views; ++i) {
+        const uint64_t view = frame + 0x5d0 + 0xa60 * (uint64_t)i;
+        uint64_t object;
+        memcpy(&object, (const void *)(uintptr_t)(view + 0x290), 8);
+        if (!object) continue;
+        uint32_t kind;
+        memcpy(&kind, (const void *)(uintptr_t)(object + 0x40), 4);
+        if (kind != 0) continue;
+        float p[16];
+        memcpy(p, (const void *)(uintptr_t)(view + 0x1d0), sizeof p);
+        const float s = p[11];
+        if (fabsf(fabsf(s) - 1.0f) > 1e-3f || fabsf(p[3]) > 1e-4f || fabsf(p[7]) > 1e-4f ||
+            fabsf(p[15]) > 1e-4f || p[0] == 0.0f || p[5] == 0.0f) return;
+        const double A = (double)s * p[10], B = p[14];
+        const double d0 = A != 0.0 ? -B / A : INFINITY, d1 = A != 1.0 ? B / (1.0 - A) : INFINITY;
+        if (!(d0 > 0.0) || !(d1 > 0.0)) return;
+        const double near_d = d0 < d1 ? d0 : d1, far_d = d0 < d1 ? d1 : d0;
+        tlggpu_note_game_camera((float)near_d, isinf(far_d) ? 1.0e7f : (float)far_d,
+                                2.0f * atanf(1.0f / fabsf(p[5])));
+        return;
+    }
+}
+static ABI void frame_cut_note(uint64_t device, uint64_t frame, uint64_t record) {
+    (void)device, (void)record;
+    if (!frame) return;
+    uint32_t flag;
+    float step;
+    memcpy(&flag, (const void *)(uintptr_t)(frame + 0x31ea8), 4);
+    memcpy(&step, (const void *)(uintptr_t)(frame + 0x31eac), 4);
+    if (flag == 2 || (flag == 1 && step != 0.0f)) tlggpu_note_frame_cut(1);
+    if (frame_camera_wanted) frame_camera_note(frame);
+}
+static void install_frame_cut(Segment *segments, uint64_t count) {
+    const char *mode = getenv("TLG_AA_CUT_HOOK");
+    if (mode && !strtoul(mode, NULL, 0)) return;
+    static const uint64_t site = 0xc49540;
+    const char *bp = getenv("TLG_AA_BACKPORT");
+    frame_camera_wanted = !bp || (strtoul(bp, NULL, 0) & 32); /* on by default */
+    /* push rbp; mov rbp, rsp; push r15; push r14 */
+    static const unsigned char prologue[8] = {0x55, 0x48,0x89,0xe5, 0x41,0x57, 0x41,0x56};
+    if (!mapped(segments, count, site, 8) || memcmp(image + site, prologue, 8)) {
+        printf("Camera cut hook: unavailable (code differs)\n");
+        return;
+    }
+    unsigned char *stub = allocate(page_size);
+    reinit_stub(stub, (uintptr_t)frame_cut_note, (uintptr_t)(stub + 64));
+    /* the 6 bytes the jump replaces (push rbp; mov rbp, rsp; push r15), then jmp [rip] back */
+    const uintptr_t back = (uintptr_t)image + site + 6;
+    memcpy(stub + 64, prologue, 6);
+    stub[70] = 0xff; stub[71] = 0x25; memset(stub + 72, 0, 4); memcpy(stub + 76, &back, 8);
+    const int64_t delta = (int64_t)(uintptr_t)stub - (int64_t)(uintptr_t)(image + site + 5);
+    if (delta < INT32_MIN || delta > INT32_MAX) {
+        printf("Camera cut hook: unavailable (outside relative-jump range)\n");
+        return;
+    }
+    protect(stub, page_size, 5);
+    const int32_t relative = (int32_t)delta;
+    image[site] = 0xe9; memcpy(image + site + 1, &relative, 4);
+    image[site + 5] = 0x90;
+    printf("Camera cut hook: ready (AA history resets on the game's camera cuts)\n");
+}
+
 static void install_slowmo_step(Segment *segments, uint64_t count) {
     static const uint64_t site = 0xd1665a, back = 0xd16668, scale = 0x14f1818; /* 1/360 */
     /* game_step_raw: vmovss xmm0, [rdi+0x19c]; 6-byte nop */
@@ -2001,7 +2078,8 @@ mismatch:
  * TLG_PC_DOOR=0 turns it off. */
 extern void tlg_door_open(int title);                  /* tlg_overlay.cpp */
 
-enum { DOOR_LIST, DOOR_HELPER, DOOR_CHOICE, DOOR_REQUEST, DOOR_CURSOR };
+enum { DOOR_LIST, DOOR_HELPER, DOOR_CHOICE, DOOR_REQUEST, DOOR_CURSOR, DOOR_PQ_FILL, DOOR_PQ_INPUT, DOOR_PQ_ASK,
+       DOOR_TQ_COUNT, DOOR_TQ_FILL, DOOR_TQ_INPUT, DOOR_TQ_ASK, DOOR_TQ_SOUND, DOOR_TQ_BACK, DOOR_SLOTS };
 enum { DS_PC_TITLE, DS_PC_PAUSE, DS_PC_PAUSE3, DS_TITLE, DS_TITLE2, DS_CURSOR, DS_CANCEL, DS_COUNT };
 static const uint64_t door_list_site = 0x92756c, door_helper_site = 0x93e621, door_choice_site = 0x93e8ef,
                       door_choice_done = 0x93e94b, door_send_request = 0x93dc50, door_req_site = 0x93dc61,
@@ -2012,7 +2090,7 @@ typedef ABI uint64_t (*DoorHash)(const char *);
 typedef ABI uint32_t (*DoorIntern)(const char *, uint64_t, uint64_t, uint64_t);
 typedef ABI void (*DoorSend)(uint64_t, uint64_t, uint64_t);
 
-static uintptr_t door_tail[5];                /* each stub's replay of the moved instruction */
+static uintptr_t door_tail[DOOR_SLOTS];               /* each stub's replay of the moved instruction */
 static uint32_t door_syms[DS_COUNT];
 static int door_syms_ready;
 static uint32_t door_copy[3][16];              /* the lists with the row: title, pause+Treasure, pause */
@@ -2182,6 +2260,117 @@ static float door_cursor_shift(uint64_t entry) {
     return (*(float *)(uintptr_t)(box + 0x160) - *(float *)(uintptr_t)(box + 0x150)) *
            *(const float *)(image + door_width_k) + c;
 }
+/* Exit row (issue #164, asked for by @TruePCgamer): an "Exit game" row under Back in the game's own
+ * pause menu, drawn by the game itself: the part PauseMenu_EXITGAME (the disc's own SYS_EXITGAME
+ * picture, in the player's language) and its question PauseMenu_EXITGAME_Q (SYS_QS_EXITGAME), both
+ * added to gamemenusetting.lua by tlg_lua.cpp. The disc's two models have no animation graph, so
+ * the launcher makes copies that have one (launcher/menu_rows.py); without it a row never shows. The page's code (update 1.03, 0x942fa0) keeps its rows
+ * in a table of 4 part keys (0x5887a30, the guard right behind it) and its cursor in [menu+184h]:
+ * - rows: the table is copied to a near page with a fifth key; the 6 places that read it point
+ *   there, the 2 loops that send the rows their requests count 5 (the 2 that wait until every
+ *   row is done keep the game's 4);
+ * - fill: the table's last store (0x943329, once): the copy and our keys;
+ * - input (0x94527c, the load of the pad's pressed flags [rax+0E7Ch]: up 10h, down 20h, decide
+ *   20000h, cancel 40000h): up/down wrap over 5 rows here (the game's "and 3" would skip ours);
+ *   decide on our row borrows the game's Return to title ask (cursor 1): its question table
+ *   (0x16db770, one key pointer per ask, copied near like the rows) gets our question while it is
+ *   open, so the game opens, draws and closes it as its own; back on the list the cursor is ours again;
+ * - ask (0x944ef7, the ask's load of the same flags): Yes on our ask quits like the quit key
+ *   (TlgQuit::Request) instead of returning to the title.
+ * TLG_PAUSE_QUIT=0 turns it off. */
+extern void tlg_pause_quit_request(void);              /* tlg_lua.cpp */
+static const uint64_t pq_rows = 0x5887a30, pq_fill_site = 0x943329, pq_input_site = 0x94527c,
+                      pq_ask_site = 0x944ef7, pq_asks = 0x16db770, pq_symbols = 0x1716240,
+                      pq_sound = 0x9224a0, pq_snd_cursor = 0x157a35b, pq_snd_decide = 0x157a30d;
+static const uint64_t pq_row_sites[6] = {0x943778, 0x944330, 0x945365, 0x9456d0, 0x94713e, 0x947324};
+static const uint64_t pq_ask_sites[6] = {0x944008, 0x945938, 0x945c9a, 0x945e13, 0x9470c5, 0x9476c7};
+static const struct { uint64_t at; unsigned char reg, from; } pq_loops[4] = {
+    {0x944537, 0xfe, 4}, {0x9458d0, 0xff, 4}, {0x94712b, 0xfe, 3}, {0x947311, 0xfe, 3}};  /* cmp r14/r15, n */
+enum { PQ_UP = 0x10, PQ_DOWN = 0x20, PQ_DECIDE = 0x20000, PQ_CANCEL = 0x40000, PQ_ROWS = 5, PQ_EXIT = 4,
+       PQ_TITLE = 1 /* Return to title: its ask is borrowed */ };
+typedef ABI void (*PqSound)(const char *);
+static uint32_t *pq_keys;                               /* near: the 5 row keys */
+static uint64_t *pq_ask_q;                              /* near: the 3 asks' question key pointers */
+static uint32_t *pq_exit_q;                             /* near: our question's key */
+static uint64_t pq_title_q;                             /* the game's pointer for the Return to title ask */
+static int pq_asking;                                   /* game thread: our ask is open */
+static uint64_t pq_ask_seen;
+
+static void pq_play(uint64_t sound) { ((PqSound)(image + pq_sound))((const char *)(image + sound)); }
+static uint32_t pq_intern(const char *name) {           /* with a reference of ours: the game drops its own */
+    const uint32_t key = door_intern(name);
+    if (key) __atomic_add_fetch((int32_t *)(image + pq_symbols + key * 32ull), 1, __ATOMIC_ACQ_REL);
+    return key;
+}
+static ABI uintptr_t pq_fill(uint32_t back) {
+    const uint32_t *game = (const uint32_t *)(image + pq_rows);
+    memcpy(pq_keys, game, 3 * 4);
+    pq_keys[3] = back;                                  /* the store this hook replaces */
+    ((uint32_t *)(image + pq_rows))[3] = back;          /* and the game's own table, for its other readers */
+    *pq_exit_q = pq_intern("PauseMenu_EXITGAME_Q");
+    pq_keys[PQ_EXIT] = pq_intern("PauseMenu_EXITGAME");
+    printf("Exit row: pause menu keys %u %u %u %u + %u (question %u)\n", pq_keys[0], pq_keys[1], pq_keys[2],
+           pq_keys[3], pq_keys[PQ_EXIT], *pq_exit_q);
+    return door_tail[DOOR_PQ_FILL];
+}
+/* Whether the page made our row's part (its layout comes from the launcher, launcher/menu_rows.py):
+ * [rbp-50h] holds the page's part list (+10h entries of 48 bytes, the part at +8, its key at +28h;
+ * +18h count). Without it the cursor keeps to the game's 4 rows. */
+static int pq_exit_ready(uint64_t parts) {
+    static int said = -1;
+    const uint64_t list = parts ? *(uint64_t *)(uintptr_t)parts : 0;
+    const uint32_t count = list ? *(uint32_t *)(uintptr_t)(list + 0x18) : 0;
+    const uint64_t entries = list ? *(uint64_t *)(uintptr_t)(list + 0x10) : 0;
+    int ready = 0;
+    for (uint32_t i = 0; entries && i < count && count < 4096 && !ready; i++) {
+        const uint64_t part = *(uint64_t *)(uintptr_t)(entries + i * 48ull + 8);
+        ready = part && *(uint32_t *)(uintptr_t)(part + 0x28) == pq_keys[PQ_EXIT];
+    }
+    if (ready != said) {
+        said = ready;
+        printf(ready ? "Exit row: shown in the pause menu\n"
+                     : "Exit row: its part is missing (no layout from the launcher?), 4 rows\n");
+    }
+    return ready;
+}
+static ABI uintptr_t pq_input(uint64_t pad, uint64_t menu, uint64_t parts) {
+    if (!pad || !menu || !pq_keys[PQ_EXIT]) return door_tail[DOOR_PQ_INPUT];
+    const int rows = pq_exit_ready(parts) ? PQ_ROWS : PQ_ROWS - 1;
+    volatile uint32_t *flags = (volatile uint32_t *)(uintptr_t)(pad + 0xe7c);
+    int32_t *cursor = (int32_t *)(uintptr_t)(menu + 0x184);
+    if (*cursor >= rows) *cursor = rows - 1;
+    if (pq_asking) {                                    /* the ask closed (No or cancel): our row again */
+        pq_asking = 0;
+        pq_ask_q[2] = pq_title_q;
+        if (host_ticks_ms() - pq_ask_seen < 1000) *cursor = PQ_EXIT;
+    }
+    uint32_t f = *flags;
+    if (f & PQ_UP) { *cursor = (*cursor + rows - 1) % rows; pq_play(pq_snd_cursor); }
+    if (f & PQ_DOWN) { *cursor = (*cursor + 1) % rows; pq_play(pq_snd_cursor); }
+    f &= ~(uint32_t)(PQ_UP | PQ_DOWN);
+    *flags = f;
+    if (*cursor == PQ_EXIT && (f & PQ_DECIDE) && !(f & PQ_CANCEL) && !*(volatile uint8_t *)(uintptr_t)(menu + 0x214)) {
+        pq_ask_q[2] = (uint64_t)(uintptr_t)pq_exit_q;   /* the game's decide below opens the ask with our question */
+        pq_asking = 1;
+        pq_ask_seen = host_ticks_ms();
+        *cursor = PQ_TITLE;
+    }
+    return door_tail[DOOR_PQ_INPUT];
+}
+static ABI uintptr_t pq_ask(uint64_t pad, uint64_t menu) {
+    if (!pq_asking || !pad || !menu) return door_tail[DOOR_PQ_ASK];
+    pq_ask_seen = host_ticks_ms();
+    volatile uint32_t *flags = (volatile uint32_t *)(uintptr_t)(pad + 0xe7c);
+    const uint32_t f = *flags;
+    if ((f & PQ_DECIDE) && !(f & PQ_CANCEL) && *(int32_t *)(uintptr_t)(menu + 0x184) == 0) {  /* Yes */
+        *flags = f & ~(uint32_t)PQ_DECIDE;              /* not the title: the ask stays until the game ends */
+        pq_play(pq_snd_decide);
+        printf("Exit row: Yes, quitting\n");
+        tlg_pause_quit_request();
+    }
+    return door_tail[DOOR_PQ_ASK];
+}
+
 static ABI uintptr_t door_cursor(float *out, uint64_t entry) {
     if (!door_syms_ready || !entry || !door_title_mgr) return door_tail[DOOR_CURSOR];
     const uint64_t part = *(uint64_t *)(uintptr_t)(entry + 8);
@@ -2312,6 +2501,308 @@ static void install_pc_door(Segment *segments, uint64_t count) {
     printf("PC Settings: row in the game's Options menu ready\n");
 }
 
+static void install_pause_quit(Segment *segments, uint64_t count) {
+    const char *mode = getenv("TLG_PAUSE_QUIT");
+    if (mode && !strtoul(mode, NULL, 0)) return;
+    static const unsigned char fill_b[2] = {0x89,0x15},                                 /* mov [rip+..], edx */
+        input_b[6] = {0x8b,0x80,0x7c,0x0e,0x00,0x00},                                    /* mov eax, [rax+0E7Ch] */
+        ask_b[6] = {0x8b,0x88,0x7c,0x0e,0x00,0x00},                                      /* mov ecx, [rax+0E7Ch] */
+        hash_b[8] = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x49}, intern_b[8] = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56},
+        sound_b[4] = {0x55,0x48,0x89,0xe5}, cursor_b[7] = {'c','u','r','s','o','l',0},
+        decide_b[7] = {'d','e','c','i','d','e',0};
+    const struct { uint64_t at; const unsigned char *bytes; unsigned n; } checks[] = {
+        {pq_fill_site, fill_b, 2}, {pq_input_site, input_b, 6}, {pq_ask_site, ask_b, 6}, {pq_rows, NULL, 16},
+        {pq_asks, NULL, 24}, {door_sym_hash, hash_b, 8}, {door_sym_intern, intern_b, 8}, {pq_sound, sound_b, 4},
+        {pq_snd_cursor, cursor_b, 7}, {pq_snd_decide, decide_b, 7}};
+    for (size_t i = 0; i < sizeof checks / sizeof *checks; i++)
+        if (!mapped(segments, count, checks[i].at, checks[i].n) ||
+            (checks[i].bytes && memcmp(image + checks[i].at, checks[i].bytes, checks[i].n))) {
+            printf("Exit row: none in the pause menu (code signature mismatch at 0x%" PRIx64 ")\n", checks[i].at);
+            return;
+        }
+    /* The table reads: lea rcx/rax, [rip+disp] onto the row table or the ask table. */
+    int32_t disp;
+    memcpy(&disp, image + pq_fill_site + 2, 4);
+    int ok = pq_fill_site + 6 + (int64_t)disp == pq_rows + 12;
+    for (int i = 0; i < 6 && ok; i++) {
+        const unsigned char *at = image + pq_row_sites[i];
+        memcpy(&disp, at + 3, 4);
+        ok = at[0] == 0x48 && at[1] == 0x8d && (at[2] == 0x0d || at[2] == 0x05) &&
+             pq_row_sites[i] + 7 + (int64_t)disp == pq_rows;
+        at = image + pq_ask_sites[i];
+        memcpy(&disp, at + 3, 4);
+        ok = ok && at[0] == 0x48 && at[1] == 0x8d && (at[2] == 0x0d || at[2] == 0x05 || at[2] == 0x15) &&
+             pq_ask_sites[i] + 7 + (int64_t)disp == pq_asks;
+    }
+    for (int i = 0; i < 4 && ok; i++) {
+        const unsigned char *at = image + pq_loops[i].at;
+        ok = at[0] == 0x49 && at[1] == 0x83 && at[2] == pq_loops[i].reg && at[3] == pq_loops[i].from;
+    }
+    if (!ok) {
+        printf("Exit row: none in the pause menu (code signature mismatch in the row table's users)\n");
+        return;
+    }
+    unsigned char *spare = allocate(page_size);
+    pq_keys = (uint32_t *)spare;
+    pq_ask_q = (uint64_t *)(spare + 32);
+    pq_exit_q = (uint32_t *)(spare + 64);
+    memcpy(pq_ask_q, image + pq_asks, 24);              /* relocated already: absolute pointers */
+    pq_title_q = pq_ask_q[2];
+    int32_t rows[6], asks[6];
+    for (int i = 0; i < 6; i++) {
+        const int64_t r = (int64_t)(uintptr_t)pq_keys - (int64_t)(uintptr_t)(image + pq_row_sites[i] + 7);
+        const int64_t a = (int64_t)(uintptr_t)pq_ask_q - (int64_t)(uintptr_t)(image + pq_ask_sites[i] + 7);
+        if (r < INT32_MIN || r > INT32_MAX || a < INT32_MIN || a > INT32_MAX) ok = 0;
+        rows[i] = (int32_t)r; asks[i] = (int32_t)a;
+    }
+    static const unsigned char fill_setup[] = {0x89,0xd7};                              /* mov edi, edx */
+    static const unsigned char input_setup[] = {0x48,0x89,0xc7,                          /* mov rdi, rax */
+        0x48,0x8b,0xb5,0x18,0xff,0xff,0xff,                                             /* mov rsi, [rbp-0E8h] */
+    0x48,0x8b,0x55,0xb0};                                                           /* mov rdx, [rbp-50h] (parts) */
+    static const unsigned char ask_setup[] = {0x48,0x89,0xc7, 0x48,0x89,0xde};           /* mov rdi, rax; mov rsi, rbx */
+    /* fill: the replaced store goes to the copy (pq_fill), so nothing is replayed */
+    if (!ok || !door_stub(pq_fill_site, 6, fill_setup, sizeof fill_setup, (void *)pq_fill, fill_b, 0, DOOR_PQ_FILL) ||
+        !door_stub(pq_input_site, 6, input_setup, sizeof input_setup, (void *)pq_input, input_b, 6, DOOR_PQ_INPUT) ||
+        !door_stub(pq_ask_site, 6, ask_setup, sizeof ask_setup, (void *)pq_ask, ask_b, 6, DOOR_PQ_ASK)) {
+        printf("Exit row: none in the pause menu (outside relative-jump range)\n");
+        return;
+    }
+    for (int i = 0; i < 6; i++) {
+        memcpy(image + pq_row_sites[i] + 3, &rows[i], 4);
+        memcpy(image + pq_ask_sites[i] + 3, &asks[i], 4);
+    }
+    /* Only the two loops that send the rows their requests take the fifth row. The two that wait
+     * until every row is done keep to the game's four: a row whose layout did not come up never
+     * reports done, and the menu would wait for it forever (no way out of the pause menu). */
+    for (int i = 0; i < 2; i++) image[pq_loops[i].at + 3] = (unsigned char)(pq_loops[i].from + 1);
+    printf("Exit row: in the game's pause menu, under Back\n");
+}
+
+/* Exit Game row of the start menu (issue #164, asked by @TruePCgamer): the same row as the pause
+ * menu's, under Options, in all three of the menu's lists (New Game/Options without a save,
+ * Continue/Options, New Game/Continue/Options). The start menu (0x91dbd0) keeps its parts in a
+ * list filled from a table of 11 part keys (0x5887400), and shows the rows a small list of part
+ * numbers names (0x1538d98 {4,5}, 0x1538da0 {1,2}, 0x15af960 {3,4,5}), 2 or 3 of them. Ours is
+ * part 11 (TitleMenu_EXITGAME: tlg_lua.cpp adds its entry, the launcher its layout, menu_rows.py):
+ * - fill (0x91f270, the loop that looks every key's part up): reads a copy of the table with our
+ *   key as its twelfth, and runs to 12 (0x91f4ba); without our part it stops at the game's 11;
+ * - the three lists: copies that end with part 11 (the lea of each points at its copy);
+ * - count (0x91de6a, "or esi, 2": the row count, 2 or 3): one more while the menu has our part.
+ *   Every later use (cursor wrap, the loops over the rows) reads the count from the frame;
+ * - input (0x91f82f, before the test of the decide flag): decide on our row asks "Exit game?"
+ *   with the game's own New Game question. The game's own decide knows parts 1-5 only and does
+ *   nothing for ours, so we set New Game's state (500: the rows leave) ourselves, and:
+ *   - the question's part (number 6) trades places with ours (part 12, TitleMenu_EXITGAME_Q) in
+ *     the menu's part list, so the game shows, waits for and hides our question; Yes and No are
+ *     the game's own parts;
+ *   - ask (0x91f74a, after the rows left): the question (state 800), not the game start (900);
+ *   - sound (0x920be7): the plain decide sound, not the game start's;
+ *   - Yes (seen at the count hook, before the game reads the pad in state 322h): quits like the
+ *     quit key; the question stays until the game ends. No and cancel are the game's own way
+ *     back to the list (state 300); there the two parts trade back and the cursor returns to
+ *     our row.
+ * TLG_PAUSE_QUIT=0 turns it off, with the pause menu's row. */
+static const uint64_t tq_keys_game = 0x5887400, tq_fill_site = 0x91f270, tq_fill_end = 0x91f4ba,
+                      tq_fill_done = 0x91f4c4, tq_count_site = 0x91de6a, tq_input_site = 0x91f82f,
+                      tq_decide_site = 0x91faf9, tq_ask_site = 0x91f74a, tq_ask_yes = 0x91f77f,
+                      tq_sound_site = 0x920be7, tq_sound_plain = 0x920c02,
+                      tq_back_site = 0x91ee99, tq_back_next = 0x91eea5;
+enum { TQ_GAME_ASK = 6, TQ_EXIT = 11, TQ_ASK = 12, TQ_PARTS = 13 /* our parts' numbers: the game's are 0-10 */ };
+static const struct { uint64_t at, list; unsigned char reg; int n; int32_t rows[3]; } tq_lists[3] = {
+    {0x91ddff, 0x1538d98, 0x0d, 2, {4, 5}}, {0x91de06, 0x1538da0, 0x15, 2, {1, 2}},
+    {0x91de2b, 0x15af960, 0x0d, 3, {3, 4, 5}}};
+static uint32_t *tq_keys;                               /* near: the game's 11 part keys and ours */
+static uint32_t tq_extra;                               /* 1 while the menu has our row: added to its count */
+static int tq_ready, tq_quit, tq_asking;
+static int32_t tq_row;                                  /* the cursor on our row, for after a No */
+
+/* Whether the menu's part manager ([menu+238h]: +58h part pointers, +60h count; a part's key at
+ * +28h) made our part: the fill loop's own lookup. */
+static int tq_has(uint64_t menu, int number) {
+    const uint64_t mgr = menu ? *(uint64_t *)(uintptr_t)(menu + 0x238) : 0;
+    const uint32_t key = tq_keys[number];
+    if (!mgr || !key) return 0;
+    const uint64_t parts = *(uint64_t *)(uintptr_t)(mgr + 0x58);
+    const uint32_t n = *(uint32_t *)(uintptr_t)(mgr + 0x60);
+    for (uint32_t i = 0; parts && i < n && n < 4096; i++) {
+        const uint64_t part = *(uint64_t *)(uintptr_t)(parts + i * 8ull);
+        if (part && *(uint32_t *)(uintptr_t)(part + 0x28) == key) return 1;
+    }
+    return 0;
+}
+/* The menu's part list ([menu+F8h], 30h bytes a part, [menu+100h] parts): the game's question
+ * and ours trade places. */
+static int tq_swap(uint64_t menu) {
+    const uint64_t parts = *(uint64_t *)(uintptr_t)(menu + 0xf8);
+    if (!parts || *(uint32_t *)(uintptr_t)(menu + 0x100) < TQ_PARTS) return 0;
+    unsigned char keep[0x30], *a = (unsigned char *)(uintptr_t)(parts + TQ_GAME_ASK * 0x30ull),
+                  *b = (unsigned char *)(uintptr_t)(parts + TQ_ASK * 0x30ull);
+    memcpy(keep, a, sizeof keep);
+    memcpy(a, b, sizeof keep);
+    memcpy(b, keep, sizeof keep);
+    return 1;
+}
+static void tq_yes(void) {
+    if (tq_quit) return;
+    tq_quit = 1;
+    pq_play(pq_snd_decide);
+    printf("Exit row: Yes in the start menu, quitting\n");
+    tlg_pause_quit_request();
+}
+/* Every call of the menu, after the game filled its key table: the row count. [menu+100h] is the
+ * number of parts the menu looked up (0 before the fill of this same call, 13 with ours). While
+ * our question is up, also its Yes and its end. */
+static ABI uintptr_t tq_count(uint64_t menu, uint64_t frame) {
+    if (!tq_keys[TQ_EXIT]) {
+        memcpy(tq_keys, image + tq_keys_game, TQ_EXIT * 4);
+        tq_keys[TQ_EXIT] = pq_intern("TitleMenu_EXITGAME");
+        tq_keys[TQ_ASK] = pq_intern("TitleMenu_EXITGAME_Q");
+        printf("Exit row: start menu keys %u %u\n", tq_keys[TQ_EXIT], tq_keys[TQ_ASK]);
+    }
+    const uint32_t made = menu ? *(uint32_t *)(uintptr_t)(menu + 0x100) : 0;
+    const uint32_t extra = tq_ready && (made == 0 || made >= TQ_PARTS) && tq_has(menu, TQ_EXIT) && tq_has(menu, TQ_ASK);
+    if (extra != tq_extra) printf("Exit row: %s the start menu\n", extra ? "shown in" : "not in");
+    tq_extra = extra;
+    if (tq_asking && menu) {
+        int32_t *state = (int32_t *)(uintptr_t)(menu + 0xe0), *cursor = (int32_t *)(uintptr_t)(menu + 0xe8);
+        const int asked = *state >= 800 && *state <= 0x324;
+        if (!asked && !(*state >= 500 && *state <= 502)) {      /* No or cancel: the list again */
+            tq_swap(menu);
+            tq_asking = 0;
+            *cursor = tq_row;
+            printf("Exit row: No in the start menu (state %d)\n", *state);
+        } else if (asked && *cursor == 0) {                     /* on Yes */
+            const uint64_t pad = frame ? *(uint64_t *)(uintptr_t)(frame - 0xd0) : 0;
+            volatile uint32_t *flags = pad ? (volatile uint32_t *)(uintptr_t)(pad + 0xe7c) : NULL;
+            const uint32_t f = flags ? *flags : 0;
+            if (*state == 0x322 && (f & PQ_DECIDE)) {
+                *flags = f & ~(uint32_t)PQ_DECIDE;              /* not the game start: the question stays */
+                if (!(f & PQ_CANCEL)) tq_yes();
+            } else if (*state > 0x322) {                        /* a Yes we did not see: never the game start */
+                *state = 0x322;
+                tq_yes();
+            }
+        }
+    }
+    return door_tail[DOOR_TQ_COUNT];
+}
+static ABI uintptr_t tq_fill(uint64_t index, uint64_t menu) {
+    if (index == TQ_EXIT && !(tq_has(menu, TQ_EXIT) && tq_has(menu, TQ_ASK))) {
+        printf("Exit row: none in the start menu (its parts were not made)\n");
+        return (uintptr_t)image + tq_fill_done;        /* as the game's loop ends: 11 parts */
+    }
+    return door_tail[DOOR_TQ_FILL];
+}
+static ABI uintptr_t tq_input(uint32_t flags, uint64_t menu, uint64_t frame) {
+    if (!tq_extra || tq_quit || tq_asking || !(flags & PQ_DECIDE) || !menu || !frame) return door_tail[DOOR_TQ_INPUT];
+    const int32_t cursor = *(int32_t *)(uintptr_t)(menu + 0xe8);
+    const int32_t *list = *(const int32_t **)(uintptr_t)(frame - 0xa0);
+    const uint32_t rows = *(uint32_t *)(uintptr_t)(frame - 0xc8);
+    if (list && cursor >= 0 && (uint32_t)cursor < rows && rows <= 4 && list[cursor] == TQ_EXIT && tq_swap(menu)) {
+        tq_asking = 1;
+        tq_row = cursor;
+        *(int32_t *)(uintptr_t)(menu + 0xe0) = 500;     /* as New Game: the rows leave, then the question */
+        printf("Exit row: chosen in the start menu, asking\n");
+    }
+    return door_tail[DOOR_TQ_INPUT];
+}
+static ABI uintptr_t tq_ask(void) {                     /* the rows left: our question, not the game start */
+    return tq_asking ? (uintptr_t)image + tq_ask_yes : door_tail[DOOR_TQ_ASK];
+}
+/* The question closed on No: the game puts its cursor on its second row there, before it shows the
+ * rows again. After our question it goes back on our row instead. */
+static ABI uintptr_t tq_back(uint64_t menu) {
+    if (!tq_asking || !menu) return door_tail[DOOR_TQ_BACK];
+    *(int32_t *)(uintptr_t)(menu + 0xe8) = tq_row;
+    return (uintptr_t)image + tq_back_next;
+}
+static ABI uintptr_t tq_sound(void) {
+    return tq_asking ? (uintptr_t)image + tq_sound_plain : door_tail[DOOR_TQ_SOUND];
+}
+
+static void install_title_quit(Segment *segments, uint64_t count) {
+    const char *mode = getenv("TLG_PAUSE_QUIT");
+    if (mode && !strtoul(mode, NULL, 0)) return;
+    static const unsigned char fill_b[7] = {0x48,0x8d,0x05,0x89,0x81,0xf6,0x04},        /* lea rax, [rip+..] */
+        end_b[10] = {0x49,0x83,0xff,0x0b, 0x0f,0x85,0xac,0xfd,0xff,0xff},                /* cmp r15, 11; jne fill */
+        done_b[3] = {0x48,0x8b,0x05},                                                    /* mov rax, [rip+..] */
+        count_b[9] = {0x83,0xce,0x02, 0x89,0xbd,0x0c,0xff,0xff,0xff},                    /* or esi, 2; mov [rbp-0F4h], edi */
+        input_b[14] = {0x49,0x63,0x84,0x24,0xe8,0x00,0x00,0x00,                          /* movsxd rax, [r12+0E8h] */
+                       0xf7,0xc1,0x00,0x00,0x02,0x00},                                   /* test ecx, 20000h */
+        decide_b[10] = {0x48,0x8b,0x8d,0x60,0xff,0xff,0xff, 0x8b,0x0c,0x81},             /* mov rcx, [rbp-0A0h]; mov ecx, [rcx+4*rax] */
+        hash_b[8] = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x49}, intern_b[8] = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56},
+        sound_b[4] = {0x55,0x48,0x89,0xe5}, snd_b[7] = {'d','e','c','i','d','e',0},
+        ask_b[11] = {0x41,0x83,0xbc,0x24,0x40,0x02,0x00,0x00,0x00, 0x75,0x14},           /* cmp dword [r12+240h], 0; jne start */
+        ask_yes_b[8] = {0x41,0xc7,0x84,0x24,0xe0,0x00,0x00,0x00},                        /* mov dword [r12+0E0h], 800 */
+        sound_at_b[11] = {0x41,0x83,0xbc,0x24,0x40,0x02,0x00,0x00,0x00, 0x74,0x10},      /* the same cmp; je plain */
+        back_b[12] = {0x41,0xc7,0x84,0x24,0xe8,0x00,0x00,0x00,0x01,0x00,0x00,0x00},      /* mov dword [r12+0E8h], 1 */
+        plain_b[7] = {0x4c,0x89,0xa5,0x58,0xff,0xff,0xff};                               /* mov [rbp-0A8h], r12 */
+    const struct { uint64_t at; const unsigned char *bytes; unsigned n; } checks[] = {
+        {tq_fill_site, fill_b, 7}, {tq_fill_end, end_b, 10}, {tq_fill_done, done_b, 3}, {tq_count_site, count_b, 9},
+        {tq_input_site, input_b, 14}, {tq_decide_site, decide_b, 10}, {tq_keys_game, NULL, 44},
+        {tq_ask_site, ask_b, 11}, {tq_ask_yes, ask_yes_b, 8}, {tq_sound_site, sound_at_b, 11}, {tq_sound_plain, plain_b, 7}, {tq_back_site, back_b, 12},
+        {door_sym_hash, hash_b, 8}, {door_sym_intern, intern_b, 8}, {pq_sound, sound_b, 4}, {pq_snd_decide, snd_b, 7},
+        {tq_lists[0].at, NULL, 7}, {tq_lists[1].at, NULL, 7}, {tq_lists[2].at, NULL, 7},
+        {tq_lists[0].list, NULL, 8}, {tq_lists[1].list, NULL, 8}, {tq_lists[2].list, NULL, 12}};
+    for (size_t i = 0; i < sizeof checks / sizeof *checks; i++)
+        if (!mapped(segments, count, checks[i].at, checks[i].n) ||
+            (checks[i].bytes && memcmp(image + checks[i].at, checks[i].bytes, checks[i].n))) {
+            printf("Exit row: none in the start menu (code signature mismatch at 0x%" PRIx64 ")\n", checks[i].at);
+            return;
+        }
+    int32_t disp;
+    memcpy(&disp, image + tq_fill_site + 3, 4);
+    int ok = tq_fill_site + 7 + (int64_t)disp == tq_keys_game;
+    for (int i = 0; i < 3 && ok; i++) {                 /* lea rcx/rdx, [rip+disp] onto the list, and the list itself */
+        const unsigned char *at = image + tq_lists[i].at;
+        memcpy(&disp, at + 3, 4);
+        ok = at[0] == 0x48 && at[1] == 0x8d && at[2] == tq_lists[i].reg &&
+             tq_lists[i].at + 7 + (int64_t)disp == tq_lists[i].list &&
+             !memcmp(image + tq_lists[i].list, tq_lists[i].rows, tq_lists[i].n * 4);
+    }
+    if (!ok) {
+        printf("Exit row: none in the start menu (code signature mismatch in the row lists)\n");
+        return;
+    }
+    unsigned char *spare = allocate(page_size);
+    tq_keys = (uint32_t *)spare;
+    int32_t (*lists)[4] = (int32_t (*)[4])(spare + 64);
+    int32_t to[3];
+    for (int i = 0; i < 3; i++) {
+        memcpy(lists[i], tq_lists[i].rows, tq_lists[i].n * 4);
+        lists[i][tq_lists[i].n] = TQ_EXIT;
+        const int64_t d = (int64_t)(uintptr_t)lists[i] - (int64_t)(uintptr_t)(image + tq_lists[i].at + 7);
+        if (d < INT32_MIN || d > INT32_MAX) ok = 0;
+        to[i] = (int32_t)d;
+    }
+    /* count: the moved "or esi, 2; mov [rbp-0F4h], edi" with our row added between them:
+     * mov rdx, &tq_extra; add esi, [rdx] (rdx is free there: the game loads it again before its next use). */
+    const uintptr_t extra = (uintptr_t)&tq_extra, keys = (uintptr_t)tq_keys;
+    unsigned char count_r[21] = {0x83,0xce,0x02, 0x48,0xba};
+    memcpy(count_r + 5, &extra, 8);
+    count_r[13] = 0x03; count_r[14] = 0x32;
+    memcpy(count_r + 15, count_b + 3, 6);
+    unsigned char fill_r[10] = {0x48,0xb8};             /* mov rax, our key table */
+    memcpy(fill_r + 2, &keys, 8);
+    static const unsigned char count_setup[] = {0x4c,0x89,0xe7, 0x48,0x89,0xee};         /* mov rdi, r12; mov rsi, rbp */
+    static const unsigned char fill_setup[] = {0x4c,0x89,0xff, 0x4c,0x89,0xe6};          /* mov rdi, r15; mov rsi, r12 */
+    static const unsigned char input_setup[] = {0x89,0xcf, 0x4c,0x89,0xe6, 0x48,0x89,0xea}; /* edi ecx, rsi r12, rdx rbp */
+    if (!ok || !door_stub(tq_count_site, 9, count_setup, sizeof count_setup, (void *)tq_count, count_r,
+                          sizeof count_r, DOOR_TQ_COUNT) ||
+        !door_stub(tq_fill_site, 7, fill_setup, sizeof fill_setup, (void *)tq_fill, fill_r, sizeof fill_r, DOOR_TQ_FILL) ||
+        !door_stub(tq_input_site, 8, input_setup, sizeof input_setup, (void *)tq_input, input_b, 8, DOOR_TQ_INPUT) ||
+        !door_stub(tq_ask_site, 9, ask_b, 0, (void *)tq_ask, ask_b, 9, DOOR_TQ_ASK) ||
+        !door_stub(tq_sound_site, 9, ask_b, 0, (void *)tq_sound, sound_at_b, 9, DOOR_TQ_SOUND) ||
+        !door_stub(tq_back_site, 12, count_setup, 3, (void *)tq_back, back_b, 12, DOOR_TQ_BACK)) {
+        printf("Exit row: none in the start menu (outside relative-jump range)\n");
+        return;
+    }
+    for (int i = 0; i < 3; i++) memcpy(image + tq_lists[i].at + 3, &to[i], 4);
+    image[tq_fill_end + 3] = TQ_PARTS;
+    tq_ready = 1;
+    printf("Exit row: in the game's start menu, under Options\n");
+}
+
 /* TLGPATCH (tlg_patches.py): the patches' image base, then byte writes at image offsets, applied
  * after relocation. A write may replace a whole base-relative pointer slot (60/90 FPS++ swap
  * function pointers): the patch holds the address at the patches' base, rebased here. */
@@ -2374,7 +2865,15 @@ void runtime_restart(void) {
     const char *command=getenv("TLG_RESTART_COMMAND");
     if (!command || !*command) { fputs("runtime_restart: TLG_RESTART_COMMAND is not set\n",stderr); _exit(1); }
     puts("Runtime: restarting through TLG_RESTART_COMMAND");
-    syscall(SYS_close_range, 3u, ~0u, 0u);
+    /* Mark the descriptors close-on-exec instead of closing them now: the GPU and window threads still
+     * run until exec, and a closed X connection under them crashed the restart after the ending (#149,
+     * XIO error then swapchain timeout, exit code 23). exec closes them all at once. Kernels before 5.11
+     * lack the flag: close them now as before. */
+#ifndef CLOSE_RANGE_CLOEXEC
+#define CLOSE_RANGE_CLOEXEC (1u << 2)
+#endif
+    if (syscall(SYS_close_range, 3u, ~0u, CLOSE_RANGE_CLOEXEC) != 0)
+        syscall(SYS_close_range, 3u, ~0u, 0u);
     execl("/bin/sh", "sh", "-c", command, (char *)NULL);
     perror("runtime_restart: exec");
     _exit(1);
@@ -2520,6 +3019,51 @@ int main(int argc, char **argv) {
         return 1;
     }
     log_system_specs();
+#ifdef _WIN32
+    /* Issue #169: Windows power saving (power throttling / EcoQoS) may run a process's threads at
+     * low clocks and on efficiency cores, more so when its window is not in front. The game opts
+     * out, and the process runs a class above normal for the CPU and the GPU: ported from
+     * bloodborne_pc's RaiseProcessPriority (posix_win32.cpp, on by default there), thanks to
+     * @deadinside28. Windows 10 refuses the timer resolution flag (Windows 11 only): then execution
+     * speed alone. TLG_POWER_THROTTLING=1 keeps Windows' default; TLG_PROCESS_PRIORITY=normal|above|high
+     * (default above). */
+    {
+        const char *p = getenv("TLG_POWER_THROTTLING");
+        if (p && p[0] == '1') {
+            printf("Power throttling: Windows default (TLG_POWER_THROTTLING=1)\n");
+        } else {
+            struct { ULONG Version, ControlMask, StateMask; } state = {
+                1u /* PROCESS_POWER_THROTTLING_CURRENT_VERSION */,
+                0x1u | 0x4u /* EXECUTION_SPEED | IGNORE_TIMER_RESOLUTION */, 0u};
+            typedef BOOL (WINAPI *set_info_fn)(HANDLE, int, LPVOID, DWORD);
+            set_info_fn set = (set_info_fn)(void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"),
+                                                                 "SetProcessInformation");
+            BOOL ok = set && set(GetCurrentProcess(), 4 /* ProcessPowerThrottling */, &state, sizeof state);
+            if (set && !ok) {
+                state.ControlMask = 0x1u;
+                ok = set(GetCurrentProcess(), 4, &state, sizeof state);
+            }
+            printf("Power throttling: off for this process (%s)\n", ok ? "ok" : "refused");
+        }
+        const char *pp = getenv("TLG_PROCESS_PRIORITY");
+        if (pp && (!strcmp(pp, "normal") || !strcmp(pp, "0"))) {
+            printf("Process priority: normal (TLG_PROCESS_PRIORITY=%s)\n", pp);
+        } else {
+            const int high = pp && !strcmp(pp, "high");
+            const BOOL cpu = SetPriorityClass(GetCurrentProcess(),
+                                              high ? HIGH_PRIORITY_CLASS : ABOVE_NORMAL_PRIORITY_CLASS);
+            /* gdi32's D3DKMTSetProcessSchedulingPriorityClass: 3 above normal, 4 high. */
+            typedef LONG (WINAPI *gpu_prio_fn)(HANDLE, int);
+            int gpu = 0;
+            HMODULE gdi = LoadLibraryA("gdi32.dll");
+            gpu_prio_fn gpu_prio = gdi ? (gpu_prio_fn)(void *)GetProcAddress(
+                                             gdi, "D3DKMTSetProcessSchedulingPriorityClass") : NULL;
+            if (gpu_prio) gpu = gpu_prio(GetCurrentProcess(), high ? 4 : 3) == 0;
+            printf("Process priority: %s (CPU %s, GPU %s)\n", high ? "high" : "above normal",
+                   cpu ? "set" : "refused", gpu ? "set" : "refused");
+        }
+    }
+#endif
     if (!cpu_supported(missing, sizeof missing)) return 20;
     if (cpu_missing_sets) printf("CPU: missing %s\n", missing);
     /* TLG_ISA_REWRITE=0 never rewrites, =1 rewrites every emulated site (MOVBE,
@@ -2826,8 +3370,12 @@ int main(int argc, char **argv) {
     if (gpu_enabled) tlggpu_install_hooks((uintptr_t)image, size); /* VKB: the engine-to-Vulkan backend's hooks (TLG_VKB=1 only) */
     runtime_pad_set_image((uintptr_t)image, size); /* VKB: TLG_AUTO_START */
     if (gpu_enabled) install_pc_door(segments, ns); /* both renderers (tabnul PR 33-36 for the new engine) */
+    if (gpu_enabled) install_pause_quit(segments, ns);  /* Exit rows (#164): game menus, both renderers */
+    if (gpu_enabled) install_title_quit(segments, ns);
     /* tabnul's slow-motion step: old renderer only (the new engine has its own, native_game_time.cpp) */
     if (gpu_enabled && !vkb_renderer()) install_slowmo_step(segments, ns);
+    /* Camera cut for the old renderer's AA history; the new engine runs BeginRecording itself */
+    if (gpu_enabled && !vkb_renderer()) install_frame_cut(segments, ns);
     if (gpu_enabled) install_mouse_camera(segments, ns); /* game input, both renderers */
 #ifdef _WIN32
     printf("Guest TCB loads redirected to the TEB TLS slot: %" PRIu64 "\n", patch_tcb_loads(segments, ns));

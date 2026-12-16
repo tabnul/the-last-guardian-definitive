@@ -32,6 +32,7 @@ Shipped packs:
 | `pl` | Polski | Machine translation, needs a native check |
 | `pt_BR` | Português (Brasil) | HayatoG's original translation from [HayatoG/tlg_pc](https://github.com/HayatoG/tlg_pc) |
 | `pt_PT` | Português (Portugal) | Machine translation, needs a native check |
+| `ru` | Русский | Machine translation, needs a native check |
 | `tr` | Türkçe | Machine translation, needs a native check |
 | `uk` | Українська | Machine translation, needs a native check |
 | `zh_CN` | 简体中文 | Machine translation, needs a native check |
@@ -41,7 +42,7 @@ Shipped packs:
 there with the same code as a shipped one replaces it, so you can fix a translation without
 waiting for a release.
 
-Latin and Cyrillic packs (Polish, Turkish, Ukrainian, ...) need nothing extra: the menu font has
+Latin and Cyrillic packs (Polish, Turkish, Russian, Ukrainian, ...) need nothing extra: the menu font has
 those letters.
 
 **Japanese, Chinese and Korean in the in-game menu** need a font with those characters. The menu

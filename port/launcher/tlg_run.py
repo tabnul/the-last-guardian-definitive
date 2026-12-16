@@ -85,7 +85,7 @@ def default_language(game_dir=''):
     return DEFAULT_LANGUAGE_BY_TITLE.get(title, 'es_LA')
 
 
-JAPANESE_FALLBACK_LABEL = '日本語 (EU 1.03 text fallback)'
+JAPANESE_FALLBACK_LABEL = 'Ã¦â€”Â¥Ã¦Å“Â¬Ã¨ÂªÅ¾ (EU 1.03 text fallback)'
 
 
 def japanese_fallback_available(game_dir):
@@ -343,6 +343,8 @@ DEFAULT_SETTINGS = {
     'debug_flags': {},             # Debug > Flags ticks that differ from DEBUG_FLAGS defaults
     'bench_custom_points': '',     # Debug > Benchmark custom list, kept across launcher restarts (#68)
     'gpu_id': -1,                  # TLG_GPU_ID: index in gpu_list(); -1 = automatic (most video memory)
+    'display_name': '',            # TLG_DISPLAY: the game's monitor (display_list name); '' = the main one
+    'display_index': -1,           # TLG_DISPLAY_INDEX: its place in display_list (two of one model)
     'vram_budget_mb': 7000,
     'native_audio': True,
     # Mouse and keyboard (tlg.ini; the in-game menu's Controls tab changes the mouse ones too).
@@ -392,6 +394,7 @@ DEFAULT_KEYS = {
     'move_up': 'W', 'move_down': 'S', 'move_left': 'A', 'move_right': 'D',
     'camera_up': 'Up', 'camera_down': 'Down', 'camera_left': 'Left', 'camera_right': 'Right',
     'tilt_right': 'T', 'tilt_left': 'G', 'shake': 'Y',
+    'walk': 'Left Ctrl',  # held: the move keys walk (issue #154)
 }
 # Synced with tlg.ini both ways: the in-game menu saves them there.
 INI_KEYS = ('mouse_enabled', 'mouse_sensitivity', 'mouse_invert_y', 'key_map', 'menu_confirm')
@@ -752,7 +755,7 @@ def resolution_label(size):
     ratio = width / height
     name = ('32:9, experimental' if ratio > 3.4 else '21:9' if ratio > 2.2 else '16:9' if ratio > 1.7
             else '16:10')
-    return f'{width} × {height} ({name})'
+    return f'{width} Ãƒâ€” {height} ({name})'
 
 
 def mods_dir():
@@ -930,6 +933,27 @@ def gpu_list():
         if len(parts) == 3 and parts[0].isdigit():
             cards.append((parts[1], parts[2]))
     return cards
+
+
+def display_list():
+    """The monitors as the game's SDL sees them, in its order (TLG_DISPLAY_INDEX), as dicts with index,
+    main, size, hz and name: out/tlg-pad-tool --displays (tools/pad_tool.c). Empty when the tool is
+    missing or fails."""
+    tool = pad_tool()
+    if not tool:
+        return []
+    try:
+        out = subprocess.run([str(tool), '--displays'], capture_output=True, text=True, timeout=10,
+                             env=pad_tool_env(), **(detach_options() if os.name == 'nt' else {})).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    displays = []
+    for line in out.splitlines():
+        parts = line.split('\t')
+        if len(parts) == 5 and parts[0].startswith('display ') and parts[0][8:].isdigit():
+            displays.append({'index': int(parts[0][8:]), 'main': parts[1] == '1', 'size': parts[2],
+                             'hz': int(parts[3]) if parts[3].isdigit() else 0, 'name': parts[4]})
+    return displays
 
 
 def recomp_window(settings=None, env=None):
@@ -1155,6 +1179,54 @@ def reflex_env(settings):
     return {'TLG_REFLEX': value} if value else {}
 
 
+def gpu_card(settings=None):
+    """(vendor, device, name) of the card the game will use (the GPU choice, else the game's own pick):
+    out/tlg-gpu-capabilities --card. None when the tool is missing or fails."""
+    tool = OUT_DIR / ('tlg-gpu-capabilities.exe' if os.name == 'nt' else 'tlg-gpu-capabilities')
+    if not tool.is_file():
+        return None
+    env = dict(os.environ)
+    if settings is not None and int(settings.get('gpu_id', -1)) >= 0:
+        env['TLG_GPU_ID'] = str(int(settings['gpu_id']))
+    try:
+        out = subprocess.run([str(tool), '--card'], capture_output=True, text=True, timeout=10, env=env,
+                             **(detach_options() if os.name == 'nt' else {})).stdout
+        vendor, device, name = out.splitlines()[0].split('\t', 2)
+        return int(vendor, 16), int(device, 16), name
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
+
+
+def first_aa_pick(card, ini, env=None):
+    """The anti-aliasing the launcher selects while the player has chosen none (owner 2026-12-15):
+    DLSS on an NVIDIA RTX card with the DLSS files in place (and no failed DLSS check in tlg.ini),
+    else FSR 4 on an RX 9000 card (RDNA 4, PCI 0x75xx: there it runs fast) with its files, else FSR 3.1."""
+    vendor, device, name = card
+    if (vendor == 0x10de and 'RTX' in name.upper() and not missing_files(DLSS_FILES)
+            and ini.get('dlss_supported') != '0'):
+        return 'dlss'
+    if vendor == 0x1002 and (device & 0xff00) == 0x7500 and fsr4_installed(env) and ini.get('fsr4_supported') != '0':
+        return 'fsr4'
+    return 'fsr3'
+
+
+def select_first_aa(settings=None):
+    """With no anti-aliasing chosen yet (tlg.ini without aa_row, anti-aliasing not turned off), writes
+    first_aa_pick as the choice, so the launcher shows it and the game runs it. Returns the pick, or None
+    (a choice exists, or the card is unknown: the game then runs its own default)."""
+    path = user_dir() / 'tlg.ini'
+    ini = read_ini(path) if path.is_file() else {}
+    if ini_int(ini, 'aa_row', 0) != 0 or ini.get('dlaa', '1') in ('0', ''):
+        return None
+    card = gpu_card(settings)
+    if card is None:
+        return None
+    pick = first_aa_pick(card, ini)
+    update_ini(path, {'aa_row': 1, 'upscaler': pick})
+    print(f'Anti-aliasing: none chosen yet; selected {pick} for {card[2]}', flush=True)
+    return pick
+
+
 def build_env(settings, extra=None):
     env = dict(os.environ)
     for key, value in DEFAULT_ENV.items():
@@ -1275,6 +1347,9 @@ def build_env(settings, extra=None):
             env[variable] = value
     if int(settings.get('gpu_id', -1)) >= 0:
         env.setdefault('TLG_GPU_ID', str(int(settings['gpu_id'])))
+    if settings.get('display_name'):
+        env.setdefault('TLG_DISPLAY', str(settings['display_name']))
+        env.setdefault('TLG_DISPLAY_INDEX', str(int(settings.get('display_index', -1))))
     # The renderer (M3 (7)): with the backend, the default renderer's own variables are left out.
     if backend_on(settings):
         env.setdefault('TLG_VKB', '1')
@@ -1300,29 +1375,53 @@ def build_env(settings, extra=None):
 # again. 1 = ICO horns only (no stamp file), 2 = horns and the foxtail toy, 3 = also the empty hint
 # pictures for keyboard button icons (guide_slots.py, issue #136). The in-game menu reads it too
 # (tlg_overlay.cpp models_version).
-MODELS_VERSION = 3
+# 4 = also the pause menu's Exit row layout (menu_rows.py, issue #164), made from the player's disc.
+# 5 = also the Exit row's animated models (same file): without them the row never shows.
+# 6 = those models with their own part labels: the same labels as the originals crash Options.
+# 7 = also the start menu's Exit row layout (same file).
+# 8 = the Exit row's own shape per language, a little wider: the disc's cuts off the first letter.
+# 9 = that shape for the language the game runs in only (the English one shows nothing in other
+#     languages, issue #164); the stamp's second word is that language, built again on a change.
+MODELS_VERSION = 10
 MOD_MODEL_KEYS = ('mod_horns', 'mod_foxtail')   # the mods that need the models
 
 
-def build_mod_models(data, force=False):
+def build_mod_models(data, force=False, game_dir=None, language=None):
     """Mods > ICO horns and Foxtail toy: builds our own models (foxtail.py, horns included) into
     <user>/mods-builtin, where the game mounts them. Only called when the player turns one of them on.
+    language: the game's TLG_LANGUAGE number (the Exit row's shape follows it); None = the saved one.
     Returns None or the error text."""
     models = Path(data) / 'mods-builtin' / 'trico_other.psarc'
     stamp = models.with_suffix('.txt')
     try:
-        current = int(stamp.read_text().strip()) if stamp.is_file() else (1 if models.is_file() else 0)
+        words = stamp.read_text().split() if stamp.is_file() else []
+        current = int(words[0]) if words else (1 if models.is_file() else 0)
     except ValueError:
-        current = 0
-    if current >= MODELS_VERSION and models.is_file() and not force:
+        words, current = [], 0
+    try:
+        import menu_rows
+        if language is None:
+            language = game_language_environment(load_settings())['TLG_LANGUAGE']
+        code = menu_rows.language_code(language)
+    except Exception:  # noqa: BLE001 - the English shape then, as before
+        code = ''
+    built_for = words[1] if len(words) > 1 else ''
+    if current >= MODELS_VERSION and built_for == code and models.is_file() and not force:
         return None
     try:
         import foxtail
         import guide_slots
         import ico_horns
+        import menu_rows
+        rows, version = {}, MODELS_VERSION
+        try:   # from the player's own disc; without it the menus have no Exit row (tlg_lua.cpp)
+            rows = menu_rows.build(game_dir or load_settings()['game_dir'], code)
+        except Exception as error:  # noqa: BLE001 - tried again at the next start
+            print(f'Mods: no Exit row files: {error}')
+            version = MODELS_VERSION - 1
         models.parent.mkdir(parents=True, exist_ok=True)
-        ico_horns.write_psarc(str(models), {**foxtail.build(), **guide_slots.build()})
-        stamp.write_text(f'{MODELS_VERSION}\n')
+        ico_horns.write_psarc(str(models), {**foxtail.build(), **guide_slots.build(), **rows})
+        stamp.write_text(f'{version} {code}\n' if code else f'{version}\n')   # the game reads the number
         return None
     except Exception as error:  # never blocks the game: only the ICO horns and the foxtail stay away
         print(f'Mods: could not build the models: {error}')
@@ -1465,8 +1564,12 @@ def launch(settings, seconds=0, extra_env=None, detached=False, header=()):
         'menu_confirm': settings.get('menu_confirm', 'cross'),
         'key_map': key_map_spec(key_map) if isinstance(key_map, dict) else str(key_map),
     })
+    select_first_aa(settings)   # --play and a launcher that never showed the Video page
     ini = read_ini(data / 'tlg.ini')
-    build_mod_models(data)   # built once per MODELS_VERSION: the hint pictures (issue #136) need it too
+    env = build_env(settings, extra_env)
+    # built once per MODELS_VERSION and game language: the hint pictures (issue #136) and the Exit
+    # row (#164) need it too
+    build_mod_models(data, game_dir=settings['game_dir'], language=env.get('TLG_LANGUAGE'))
     log = new_log()
     try:   # saves copied aside before every start; never blocks the game
         import savemanager
@@ -1492,7 +1595,7 @@ def launch(settings, seconds=0, extra_env=None, detached=False, header=()):
         if changed:
             out.write(('Debug flags: ' + ' '.join(changed) + '\n').encode('utf-8'))
         out.flush()
-        process = subprocess.Popen(cmd, cwd=str(data), env=build_env(settings, extra_env),
+        process = subprocess.Popen(cmd, cwd=str(data), env=env,
                                    stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                    **(detach_options() if detached else console_options()))
     return process, log
