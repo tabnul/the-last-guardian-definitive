@@ -3655,7 +3655,7 @@ class Launcher:
         if index in preset_share.DECK_INDEXES:  # a Steam Deck entry: its resolution, frame rate, engine and flags too
             preset_share.remember_before_deck(self.settings, old_ini)
             preset_share.deck_flags_on(self.settings)
-            new_settings = dict(preset_share.DECK_SETTINGS)
+            new_settings = {**preset_share.DECK_SETTINGS, **preset_share.DECK_DEFAULTS}  # full screen by default
         else:  # leaving the Deck entry puts back what it changed (issue #112)
             new_settings, leave_ini = preset_share.leave_deck(self.settings, old_ini, tlg_run.DEFAULT_SETTINGS)
             values = {**leave_ini, **values}

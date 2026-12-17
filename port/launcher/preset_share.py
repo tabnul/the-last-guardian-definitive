@@ -68,6 +68,8 @@ GAME_LOWEND = {**GAME_STOCK, 'shadow_distance': '50', 'shadow_lite': '1'}
 # over 20 scenes, 12-17), FSR 4 the cleaner picture. Frame generation off (too low a base rate),
 # shadows at the game's own size and no texture pack (from Low-end PC).
 DECK_SETTINGS = {'resolution': '1280x800', 'frame_rate': '30', 'renderer': 'vulkan'}
+# Set by a Deck entry too, but the player may change them and keep the entry (not part of on_deck).
+DECK_DEFAULTS = {'display_mode': 'Fullscreen'}
 DECK_FLAGS = ('deck_job_sleep', 'deck_sr2_edge')
 DECK_LOOK = {**GAME_LOWEND, 'motion_blur': '0', 'shadow_stagger': '1', 'aa_row': '1', 'preset': '1',
              'dlaa': '1', 'frame_generation': '0'}
@@ -99,7 +101,7 @@ def remember_before_deck(settings, ini):
     if on_deck(settings, ini):
         return
     flags = settings.get('debug_flags') or {}
-    settings[BEFORE_DECK] = {'settings': {k: settings.get(k) for k in DECK_SETTINGS},
+    settings[BEFORE_DECK] = {'settings': {k: settings.get(k) for k in (*DECK_SETTINGS, *DECK_DEFAULTS)},
                              'ini': {k: ini[k] for k in (*DECK_EXTRA_INI, 'upscaler') if k in ini},
                              'flags': {k: flags[k] for k in DECK_FLAGS if k in flags}}
 
@@ -118,7 +120,7 @@ def leave_deck(settings, ini, defaults):
     saved_settings, saved_ini = saved.get('settings') or {}, saved.get('ini') or {}
     was_deck = on_deck(settings, ini)
     new_settings = {k: saved_settings.get(k) or defaults[k]
-                    for k, v in DECK_SETTINGS.items() if settings.get(k) == v}
+                    for k, v in {**DECK_SETTINGS, **DECK_DEFAULTS}.items() if settings.get(k) == v and (k in DECK_SETTINGS or saved)}
     deck_ini = {**DECK_EXTRA_INI, 'upscaler': ini.get('upscaler') if was_deck else None}
     new_ini = {k: saved_ini.get(k, DECK_LEAVE_INI[k])
                for k, v in deck_ini.items() if v is not None and ini.get(k) == v and k in DECK_LEAVE_INI}
