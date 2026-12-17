@@ -1432,6 +1432,20 @@ u64 LastValue() {
 u64 RecordingValue() {
     return RecValue();
 }
+bool WaitEarlierRecorded() {
+    // safe: a worker holds no shared lock while it records, the submissions before this one are closed already, and each one's submit waits only for
+    // the ones before it. Runners are left out (the resolver waits for their Prepare).
+    const u64 value = t_rec->value;
+    if (value == 0 || RunnerSeq() != 0) {
+        return false;
+    }
+    bool waited = false;
+    for (u64 last = last_value.load(std::memory_order_acquire); last + 1 < value; last = last_value.load(std::memory_order_acquire)) {
+        waited = true;
+        last_value.wait(last, std::memory_order_acquire);
+    }
+    return waited;
+}
 
 u64 CompletedValue() {
     return instance != nullptr ? instance->GetDevice().getSemaphoreCounterValue(timeline).value : 0;

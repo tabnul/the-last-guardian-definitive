@@ -18,6 +18,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 #include <map>
 
 #include <nlohmann/json.hpp>
@@ -1257,8 +1258,41 @@ struct Pending {
     std::array<float, 2> jitter{};
     bool cut{}, valid{};
     std::shared_ptr<const FgCamera::Frame> camera; ///< F2b G2
+    u64 value = 0; ///< the submission the combine was recorded in
 };
-Pending up_pending;
+/// The combines' inputs, oldest first (under `mutex`). The recording threads record submissions side by side, so a later frame's combine can be stored
+/// before an earlier frame's enlarge or HDR menu text takes its own: each one takes the newest combine of its own submission or an earlier one.
+std::vector<Pending> up_pending;
+constexpr size_t kPendingKeep = 8;
+/// HDR upscale ordering: waits for earlier submissions before taking, takes on a runner thread (not ordered), inputs never taken (dropped)
+std::atomic<u64> c_up_waits{0}, c_up_on_runner{0}, c_up_dropped{0};
+void PushPending(Pending p) { // under `mutex`
+    const auto at = std::upper_bound(up_pending.begin(), up_pending.end(), p.value, [](u64 v, const Pending& e) { return v < e.value; });
+    up_pending.insert(at, std::move(p));
+    if (up_pending.size() > kPendingKeep) {
+        up_pending.erase(up_pending.begin());
+        c_up_dropped.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+/// The newest combine recorded in submission `value` or before it; it and the older ones are taken (those of later submissions stay)
+Pending TakePending(u64 value) {
+    std::scoped_lock lock{mutex};
+    const auto end = std::upper_bound(up_pending.begin(), up_pending.end(), value, [](u64 v, const Pending& e) { return v < e.value; });
+    if (end == up_pending.begin()) {
+        return {};
+    }
+    Pending p = std::move(*(end - 1));
+    up_pending.erase(up_pending.begin(), end);
+    return p;
+}
+/// HDR: the menu text and the HDR output pass share up_hdr and ui_active; waiting for the earlier submissions keeps them in frame order
+void WaitEarlierForHdr() {
+    if (Core::Vkb::Stream::RunnerSeq() != 0) {
+        c_up_on_runner.fetch_add(1, std::memory_order_relaxed);
+    } else if (Core::Vkb::Stream::WaitEarlierRecorded()) {
+        c_up_waits.fetch_add(1, std::memory_order_relaxed);
+    }
+}
 std::atomic<u64> c_up_runs{0}, c_up_replaced{0}, c_up_unusable{0}, c_up_no_frame{0}, c_up_not_now{0};
 /// HDR upscale (RunUpscaleHdr): frames upscaled for the engine's HDR output pass, and frames it could not use
 std::atomic<u64> c_up_hdr_runs{0}, c_up_hdr_unusable{0};
@@ -1488,11 +1522,7 @@ bool UpscaleSession() {
 }
 
 bool RunUpscale(vk::CommandBuffer cmd, std::span<const vk::Image> reads, vk::Image target) {
-    Pending p;
-    {
-        std::scoped_lock lock{mutex};
-        p = std::exchange(up_pending, Pending{});
-    }
+    Pending p = TakePending(Core::Vkb::Stream::RecordingValue());
     if (!On() || instance == nullptr || failed || !UpscaleNow()) {
         // the AA does not upscale (Built-in = AA off, TAA, a failed AA, or switched so since the combine): the game's own pass enlarges, as theirs
         c_up_not_now.fetch_add(1, std::memory_order_relaxed);
@@ -1632,6 +1662,7 @@ bool UpscaleHdrFrame(vk::CommandBuffer cmd, Pending p, std::span<const vk::Image
 }
 
 bool RunUpscaleHdr(vk::CommandBuffer cmd, std::span<const vk::Image> reads, vk::Image& source, vk::ImageView& upscaled) {
+    WaitEarlierForHdr();
     if (ui_active) {
         // the interface drew into up_hdr (HdrUiTarget upscaled the frame before it): the HDR output pass samples that one, no second upscale
         ui_active = false;
@@ -1644,12 +1675,7 @@ bool RunUpscaleHdr(vk::CommandBuffer cmd, std::span<const vk::Image> reads, vk::
         upscaled = up_hdr_view;
         return true;
     }
-    Pending p;
-    {
-        std::scoped_lock lock{mutex};
-        p = std::exchange(up_pending, Pending{});
-    }
-    return UpscaleHdrFrame(cmd, std::move(p), reads, false, source, upscaled);
+    return UpscaleHdrFrame(cmd, TakePending(Core::Vkb::Stream::RecordingValue()), reads, false, source, upscaled);
 }
 
 bool HdrUiDraw(float width, bool clip_disabled) {
@@ -1661,18 +1687,10 @@ bool HdrUiDraw(float width, bool clip_disabled) {
 }
 
 bool HdrUiTarget(vk::CommandBuffer cmd, vk::Image frame, vk::Image depth_image, HdrUiTargets& out) {
-    bool fresh = false;
-    {
-        std::scoped_lock lock{mutex};
-        fresh = up_pending.valid; // a frame not upscaled yet (a new combine since the last interface draw)
-    }
-    if (!ui_active || fresh || frame != ui_frame) {
+    WaitEarlierForHdr();
+    Pending p = TakePending(Core::Vkb::Stream::RecordingValue()); // valid: a frame not upscaled yet (a new combine since the last interface draw)
+    if (!ui_active || p.valid || frame != ui_frame) {
         ui_active = false;
-        Pending p;
-        {
-            std::scoped_lock lock{mutex};
-            p = std::exchange(up_pending, Pending{});
-        }
         vk::Image source{};
         vk::ImageView view{};
         if (!UpscaleHdrFrame(cmd, std::move(p), std::span<const vk::Image>{&frame, 1}, true, source, view)) {
@@ -1774,7 +1792,8 @@ void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool came
     if (UpscaleNow()) {
         // issue 188: this frame is upscaled at the game's enlarge pass (RunUpscale), from its finished frame; the motion and depth of now go with it
         std::scoped_lock lock{mutex};
-        up_pending = {.motion = m, .depth = d, .jitter = jitter, .cut = camera_cut, .valid = true, .camera = std::move(fg_camera)};
+        PushPending({.motion = m, .depth = d, .jitter = jitter, .cut = camera_cut, .valid = true, .camera = std::move(fg_camera),
+                     .value = Core::Vkb::Stream::RecordingValue()});
         return;
     }
     (void)Record(cmd, s, m, d, w, h, false, s.image, jitter, camera_cut, std::move(fg_camera));
@@ -2383,7 +2402,8 @@ nlohmann::json Report() {
                          {"output", fmt::format("{}x{}", Sizes().ow, Sizes().oh)}, {"now", UpscaleNow()}, {"context_output", fmt::format("{}x{}", ctx_ow, ctx_oh)},
                          {"runs", c_up_runs.load()}, {"draws_replaced", c_up_replaced.load()}, {"unusable", c_up_unusable.load()}, {"hdr_runs", c_up_hdr_runs.load()}, {"hdr_unusable", c_up_hdr_unusable.load()},
                          {"hdr_ui_frames", c_ui_frames.load()}, {"hdr_ui_draws", c_ui_draws.load()},
-                         {"enlarge_without_scene_frame", c_up_no_frame.load()}, {"enlarge_aa_not_upscaling", c_up_not_now.load()}}},
+                         {"enlarge_without_scene_frame", c_up_no_frame.load()}, {"enlarge_aa_not_upscaling", c_up_not_now.load()},
+                         {"hdr_order_waits", c_up_waits.load()}, {"hdr_on_runner", c_up_on_runner.load()}, {"inputs_dropped", c_up_dropped.load()}}},
             {"motion_passes", c_motion_passes.load()},
             {"runs", c_runs.load()},
             {"combines_without_inputs", c_no_inputs.load()},

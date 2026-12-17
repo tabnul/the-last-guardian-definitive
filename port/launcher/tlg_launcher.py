@@ -2702,7 +2702,7 @@ class Launcher:
         ttk.Checkbutton(video, text='HDR', variable=self.hdr_var, command=hdr_toggled).grid(
             row=16, column=0, columnspan=2, sticky='w', pady=(6, 0))
         self.hint(video, 16, 2, 'hdr_hint')
-        self.theirs(*video.grid_slaves(row=16, column=0))  # HDR
+        # HDR stays open with the Arico Engine: it reads the same hdr setting
         self.photo_hdr_var = tk.BooleanVar(value=ini.get('photo_hdr', '1') != '0')
 
         def photo_hdr_toggled():
