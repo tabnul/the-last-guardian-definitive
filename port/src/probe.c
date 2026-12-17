@@ -1359,13 +1359,14 @@ static void install_async_guard_more(Segment *segments, uint64_t count) {
          * and after the walk 0xc49ee5 reloads what it uses, so rbx = 0 is never read) */
         {0xc497ee, 0xc497f6, 0xc49eb0, {0x48,0x85,0xdb}, 8, {0x48,0x8b,0x1c,0xc1, 0x4c,0x8d,0x73,0x10}, 7},
     };
+    /* Every site is checked on its own: one whose code does not match (another game version, a
+     * rewrite of that spot) is left out and logged, the others are still guarded. ok[] follows the
+     * order of entries[] below: the four table sites, then sites 5 and 6. */
+    unsigned char ok[6];
     for (unsigned i = 0; i < 4; ++i)
-        if (!mapped(segments, count, site[i].at, site[i].length) ||
-            memcmp(image + site[i].at, site[i].expect, site[i].length) ||
-            !mapped(segments, count, site[i].skip, 1)) {
-            printf("Async guard: extra lookups unavailable (code signature mismatch at 0x%" PRIx64 ")\n", site[i].at);
-            return;
-        }
+        ok[i] = mapped(segments, count, site[i].at, site[i].length) &&
+                !memcmp(image + site[i].at, site[i].expect, site[i].length) &&
+                mapped(segments, count, site[i].skip, 1);
     /* site 5 (0xc4c6a4, phase 1 of the reader 0xc4c570, the lookup the scan of #93 missed because its
      * lock is a third copy of the spinlock, 0x583580, for the pool list at ctx+0x31e30: the other
      * lookups use 0x271980 and 0x2819c0). It crashed at 0x5835aa (null + 0x24, minidump 2026-12-16):
@@ -1378,11 +1379,8 @@ static void install_async_guard_more(Segment *segments, uint64_t count) {
     static const unsigned char expect5[14] = {0x4c,0x8b,0x24,0xc1, 0x49,0x8d,0x7c,0x24,0x10,
                                               0xe8,0xce,0x6e,0x93,0xff};
     const uint64_t at5 = 0xc4c6a4, back5 = 0xc4c6ad, skip5 = 0xc4c7f9;
-    if (!mapped(segments, count, at5, sizeof(expect5)) || memcmp(image + at5, expect5, sizeof(expect5)) ||
-        !mapped(segments, count, skip5, 1)) {
-        printf("Async guard: extra lookups unavailable (code signature mismatch at 0x%" PRIx64 ")\n", at5);
-        return;
-    }
+    ok[4] = mapped(segments, count, at5, sizeof(expect5)) && !memcmp(image + at5, expect5, sizeof(expect5)) &&
+            mapped(segments, count, skip5, 1);
     /* site 6 (0xc4db7a, a third reader: its loop at 0xc4dac0 walks records of 0x90 bytes, rbx = the
      * record + 0x84, rdx = the index in [rbp-0x500], r13 = the pool list = [rbp-0x4f8], the count in
      * [rbp-0x620]). It faulted at 0x2819ea (null + 0x44, minidump 2026-12-17, called from 0xc4dc5b):
@@ -1394,9 +1392,12 @@ static void install_async_guard_more(Segment *segments, uint64_t count) {
     static const unsigned char expect6[15] = {0x4c,0x8b,0x34,0xc7, 0x48,0x89,0x95,0xa0,0xfa,0xff,0xff,
                                               0x48,0x8b,0x53,0x94};
     const uint64_t at6 = 0xc4db7a, back6 = 0xc4db85, loop6 = 0xc4dac0, exit6 = 0xc4df13;
-    if (!mapped(segments, count, at6, sizeof(expect6)) || memcmp(image + at6, expect6, sizeof(expect6)) ||
-        !mapped(segments, count, exit6, 1)) {
-        printf("Async guard: extra lookups unavailable (code signature mismatch at 0x%" PRIx64 ")\n", at6);
+    ok[5] = mapped(segments, count, at6, sizeof(expect6)) && !memcmp(image + at6, expect6, sizeof(expect6)) &&
+            mapped(segments, count, exit6, 1);
+    unsigned guarded = 0;
+    for (unsigned i = 0; i < 6; ++i) guarded += ok[i];
+    if (!guarded) {
+        printf("Async guard: extra lookups unavailable (code signature mismatch at every site)\n");
         return;
     }
     /* skip path: push rbp; mov rbp,rsp; push rax,rcx,rdx,rsi,rdi,r8-r11; and rsp,-64; sub rsp,0xc00;
@@ -1505,6 +1506,7 @@ static void install_async_guard_more(Segment *segments, uint64_t count) {
     const unsigned length[6] = {site[0].length, site[1].length, site[2].length, site[3].length, 9, 11};
     int32_t relative[6];
     for (unsigned i = 0; i < 6; ++i) {
+        if (!ok[i]) continue;
         const int64_t delta = (int64_t)(uintptr_t)entries[i] - (int64_t)(uintptr_t)(image + at[i] + 5);
         if (delta < INT32_MIN || delta > INT32_MAX) {
             printf("Async guard: extra lookups unavailable (outside relative-jump range)\n");
@@ -1514,11 +1516,15 @@ static void install_async_guard_more(Segment *segments, uint64_t count) {
     }
     protect(stub, page_size, 5);
     for (unsigned i = 0; i < 6; ++i) {
+        if (!ok[i]) {
+            printf("Async guard: pool lookup at 0x%" PRIx64 " left out (code signature mismatch)\n", at[i]);
+            continue;
+        }
         image[at[i]] = 0xe9;
         memcpy(image + at[i] + 1, &relative[i], 4);
         memset(image + at[i] + 5, 0x90, length[i] - 5u);
     }
-    printf("Async guard: ready (6 more pool lookups, #93%s)\n", guard_mode == 2 ? ", TEST: skipping every record" : "");
+    printf("Async guard: ready (%u more pool lookups, #93%s)\n", guarded, guard_mode == 2 ? ", TEST: skipping every record" : "");
 }
 
 /* Re-init lock (load crash #19, divide by zero at 0x149a1a0; TLG_REINIT_LOCK: 1 fix, the default;
