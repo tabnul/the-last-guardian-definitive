@@ -70,7 +70,7 @@ def english():
 # MENU_TEXTS lists them, made from the source by `langpack.py menu-scan` (a test checks it is
 # current), so the template/check/update commands work without the C++ sources.
 MENU_TEXTS = SHIPPED_DIR / 'menu-texts.json'
-MENU_SOURCES = ('gpu/shim/tlg_overlay.cpp',)
+MENU_SOURCES = ('gpu/shim/tlg_overlay.cpp', 'gpu/shim/tlg_gamecheck.cpp')
 MENU_CONSTANTS = 'gpu/shim/tlg_fun.h'      # TR(TlgFun::Name) / TR(TlgFun::Name[i]) come from here
 _LITERAL = re.compile(r'"((?:[^"\\]|\\.)*)"')
 # printf conversions as tlg_lang.h counts them: no space flag, so "0% turns" is a plain percent sign.

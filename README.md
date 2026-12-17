@@ -137,6 +137,7 @@ No game files are included. You need your own copy, dumped from your own PS4.
 1. Download the latest build from [Releases](https://github.com/tabnul/the-last-guardian-definitive/releases).
 2. Put the game files in one folder, with update 01.03, about 25 GB. Supported discs: CUSA03627
    (US), CUSA03745 (EU), CUSA04936 (Korea), CUSA04937 (Asia) and CUSA04943 (China).
+   **Update 01.03 is required:** without it the game does not start (it shows a message saying so).
    The full list is in [docs/game-files.md](docs/game-files.md). How to dump your own copy:
    [Dumping your own copy](port/packaging/README-player.md#dumping-your-own-copy).
 3. For audio, copy `libSceNgs2.sprx` from your PS4 firmware into `system_lib/` next to the executable.
@@ -146,12 +147,17 @@ No game files are included. You need your own copy, dumped from your own PS4.
 which the download does not contain, so they are kept. A clean install and more details:
 [Updating to a new version](port/packaging/README-player.md#updating-to-a-new-version).
 
-**Stuck at 30 FPS?** 60 FPS and Unlocked need the 1.03 game code in `eboot.bin`. The port checks
-the exact bytes it changes, so any 1.03 dump works (US or EU, PS4 or PS5 dump tool). When the
-check fails, the game safely runs at 30 FPS and the launcher shows a warning next to Play. The
-usual cause is a folder where the update was not merged on top of the base game, or an
-`eboot.bin` that was already changed by another patch or cheat. Dump the game again with update
-01.03 and copy its `eboot.bin` over the old one.
+**"The game cannot start" / "install update 01.03"?** The port is made for the game code of
+update 01.03 in `eboot.bin`. It checks the code itself, not the file hash, so any 1.03 dump works
+(US or EU, PS4 or PS5 dump tool). Other game code (the base game alone, another update) cannot
+work with the port's fixes, so the game refuses to start, also when it is started from another
+launcher such as RecompLauncher. The usual cause is a folder where the update was not merged on
+top of the base game. Dump the game again with update 01.03 and copy its `eboot.bin` over the old
+one.
+
+**Stuck at 30 FPS?** 60 FPS and Unlocked also need the exact bytes they change. When `eboot.bin`
+was already changed by another patch or cheat, the game safely runs at 30 FPS and the launcher
+shows a warning next to Play. Copy a clean 1.03 `eboot.bin` over it.
 
 **Save half the disk space:** the port can play the game straight from one packed file. In the
 launcher, under Game folder, press **Pack…** to turn the folder into a `.zar` file (about 26 GB

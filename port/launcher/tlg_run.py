@@ -439,7 +439,7 @@ def save_settings(settings):
 # Messages about the player's game folder the Qt launcher can show; none blocks only as a
 # warning in this port (check_game reports missing files and the unbuilt probe).
 TEXT = {}
-WARNINGS = {'old_version', 'fps_unsupported', 'untested_disc'}   # check_game: shown, but Play stays enabled
+WARNINGS = {'old_version', 'game_code', 'fps_unsupported', 'untested_disc'}   # check_game: shown, but Play stays enabled
 
 
 def message(key, **fmt):
@@ -499,10 +499,12 @@ _version_cache = {}
 
 def game_version(game):
     """A check_game warning about eboot.bin, or None when it holds the 1.03 game code the frame
-    rate patches expect (or the folder cannot be read). ('old_version', APP_VER) when param.sfo
-    is older than update 01.03 too; else ('fps_unsupported', ''). The bytes decide, not the
-    file hash: 1.03 dumps of other regions and dump tools differ elsewhere in the file (#87).
-    With either warning the game starts at 30 FPS without the frame rate patches."""
+    rate patches expect (or the folder cannot be read). Not update 01.03's game code (the game
+    itself refuses to start then, src/probe.c require_game_code): ('old_version', APP_VER) when
+    param.sfo is older than update 01.03, else ('game_code', ''). The 1.03 code with changed frame
+    rate bytes (another patch or cheat): ('fps_unsupported', ''), the game starts at 30 FPS. The
+    bytes decide, not the file hash: 1.03 dumps of other regions and dump tools differ elsewhere
+    in the file (#87). Warnings only: a direct start (RecompLauncher) gets the game's own message."""
     try:
         sfo, eboot = game / 'sce_sys' / 'param.sfo', game / 'eboot.bin'
         stamp = (str(game), eboot.stat().st_mtime_ns, eboot.stat().st_size,
@@ -515,8 +517,11 @@ def game_version(game):
     try:
         import tlg_patches
         elf = tlg_patches.read_eboot_elf(game)
-        if not tlg_patches.fps_patches_fit(elf):   # None: unreadable or a broken SELF
+        if not tlg_patches.game_code_fits(elf):   # also None: unreadable or a broken SELF
+            result = ('game_code', '')
+        elif not tlg_patches.fps_patches_fit(elf):
             result = ('fps_unsupported', '')
+        if result and result[0] == 'game_code':
             if sfo.is_file():
                 from prepare import sfo as read_sfo
                 app_ver = str(read_sfo(sfo.read_bytes()).get('APP_VER', ''))
@@ -1402,8 +1407,11 @@ def main(argv=None):
         settings['native_audio'] = False
     problems = check_game(settings['game_dir'])
     for kind, detail in problems:
-        print(f'{"Compile primeiro / Build first" if kind == "not_built" else "Faltando / Missing"}: {detail}',
-              file=sys.stderr)
+        label = ('Build first' if kind == 'not_built'
+                 else 'Install update 01.03, the game does not start without it' if kind in ('old_version', 'game_code')
+                 else 'Runs at 30 FPS: eboot.bin was changed by another patch' if kind == 'fps_unsupported'
+                 else 'Warning' if kind in WARNINGS else 'Missing')
+        print(f'{label}: {detail}' if detail else label, file=sys.stderr)
     if blocking(problems):
         return 1
     notes = []

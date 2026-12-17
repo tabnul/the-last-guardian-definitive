@@ -188,8 +188,9 @@
     "launcher.update_err_space": "Yeterli boş disk alanı yok: yaklaşık {need} gerekli.",
     "launcher.update_err_swap": "Kurulum {path} konumunda başarısız oldu ({error}). Eski sürüm geri yüklendi.",
     "launcher.update_err_cancelled": "Durduruldu. Hiçbir şey kurulmadı.",
-    "launcher.old_version": "Oyun sürümü: {version}. 01.03 güncellemesini kurun (port onun için yapıldı)",
-    "launcher.fps_unsupported": "eboot.bin 1.03 oyun kodu değil: 60 FPS ve Sınırsız çalışmaz, oyun 30 FPS ile çalışır (README dosyasına bakın)",
+    "launcher.old_version": "Oyun sürümü: {version}. 01.03 güncellemesini kurun, o olmadan oyun başlamaz",
+    "launcher.game_code": "eboot.bin 01.03 güncellemesinin oyun kodu değil: oyun başlamaz. 01.03 güncellemesini kurun (README dosyasına bakın)",
+    "launcher.fps_unsupported": "eboot.bin başka bir yama veya hile ile değiştirilmiş: 60 FPS ve Sınırsız çalışmaz, oyun 30 FPS ile çalışır (README dosyasına bakın)",
     "launcher.untested_disc": "Test edilmemiş oyun sürümü ({serial}): tam olarak çalışmayabilir. Bir sorun olursa lütfen günlüğünüzü paylaşın",
     "launcher.debug": "Hata ayıklama (açılışta)",
     "launcher.bench_title": "Performans testi",
@@ -1448,6 +1449,8 @@
     "DLSS needs an NVIDIA RTX graphics card and an up-to-date graphics driver. Anti-aliasing is now set to FSR 3.1.": "DLSS için NVIDIA RTX ekran kartı ve güncel bir ekran kartı sürücüsü gerekir. Kenar yumuşatma artık FSR 3.1 olarak ayarlandı.",
     "%s does not run on this graphics card. Anti-aliasing is now set to FSR 3.1.": "%s bu ekran kartında çalışmıyor. Kenar yumuşatma artık FSR 3.1 olarak ayarlandı.",
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s başlatılamadı. Ekran kartı sürücüsünü güncellemek yardımcı olabilir. Kenar yumuşatma artık FSR 3.1 olarak ayarlandı.",
-    "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s çalışmayı durdurdu. Oyun yeniden başlatılana kadar FSR 3.1 kullanılıyor."
+    "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s çalışmayı durdurdu. Oyun yeniden başlatılana kadar FSR 3.1 kullanılıyor.",
+    "The game cannot start": "Oyun başlatılamıyor",
+    "This copy of The Last Guardian does not have update 01.03.\n\nThe port is made for the game code of update 01.03. With any other version the frame rate settings and the port's fixes cannot work.\n\nInstall update 01.03 on top of the base game, in the same folder, then start the game again.": "Bu The Last Guardian kopyasında 01.03 güncellemesi yok.\n\nPort, 01.03 güncellemesinin oyun kodu için yapıldı. Başka herhangi bir sürümle kare hızı ayarları ve portun düzeltmeleri çalışamaz.\n\n01.03 güncellemesini temel oyunun üzerine, aynı klasöre kurun, sonra oyunu yeniden başlatın."
   }
 }

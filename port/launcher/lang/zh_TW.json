@@ -188,8 +188,9 @@
     "launcher.update_err_space": "磁碟空間不足：大約需要 {need}。",
     "launcher.update_err_swap": "安裝在 {path} 處失敗（{error}）。已還原舊版本。",
     "launcher.update_err_cancelled": "已停止。未安裝任何內容。",
-    "launcher.old_version": "Game version {version}: install update 01.03 (the port is made for it)",
-    "launcher.fps_unsupported": "eboot.bin 不是 1.03 版遊戲程式碼：60 FPS 和不限幀率無法使用，遊戲以 30 FPS 執行（請參閱 README）",
+    "launcher.old_version": "遊戲版本 {version}：請安裝 01.03 更新，沒有它遊戲無法啟動",
+    "launcher.game_code": "eboot.bin 不是 01.03 更新的遊戲程式碼：遊戲無法啟動。請安裝 01.03 更新（請參閱 README）",
+    "launcher.fps_unsupported": "eboot.bin 已被其他修補或作弊修改：60 FPS 和不限幀率無法使用，遊戲以 30 FPS 執行（請參閱 README）",
     "launcher.untested_disc": "未經測試的遊戲版本（{serial}）：可能無法完全正常運作。如遇問題，請分享你的日誌",
     "launcher.debug": "除錯（啟動時）",
     "launcher.bench_title": "效能測試",
@@ -1448,6 +1449,8 @@
     "DLSS needs an NVIDIA RTX graphics card and an up-to-date graphics driver. Anti-aliasing is now set to FSR 3.1.": "DLSS 需要 NVIDIA RTX 顯示卡和最新的顯示卡驅動程式。反鋸齒現已設為 FSR 3.1。",
     "%s does not run on this graphics card. Anti-aliasing is now set to FSR 3.1.": "%s 無法在此顯示卡上執行。反鋸齒現已設為 FSR 3.1。",
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s 無法啟動。更新顯示卡驅動程式可能會有幫助。反鋸齒現已設為 FSR 3.1。",
-    "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s 已停止運作。在重新啟動遊戲前將使用 FSR 3.1。"
+    "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s 已停止運作。在重新啟動遊戲前將使用 FSR 3.1。",
+    "The game cannot start": "遊戲無法啟動",
+    "This copy of The Last Guardian does not have update 01.03.\n\nThe port is made for the game code of update 01.03. With any other version the frame rate settings and the port's fixes cannot work.\n\nInstall update 01.03 on top of the base game, in the same folder, then start the game again.": "這份 The Last Guardian 沒有安裝 01.03 更新。\n\n本移植是為 01.03 更新的遊戲程式碼製作的。使用任何其他版本，幀率設定和移植的修正都無法生效。\n\n請將 01.03 更新安裝到基礎遊戲之上（同一資料夾），然後重新啟動遊戲。"
   }
 }

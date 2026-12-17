@@ -419,7 +419,8 @@
     "launcher.mods_empty": "modsフォルダーにチートXMLファイルがまだありません。",
     "launcher.quit": "終了",
     "launcher.ready": "プレイの準備ができました。",
-    "launcher.fps_unsupported": "eboot.bin が 1.03 のゲームコードではありません: 60 FPS と無制限は使えず、ゲームは 30 FPS で動作します (README を参照)",
+    "launcher.game_code": "eboot.bin がアップデート 01.03 のゲームコードではありません: ゲームは起動しません。アップデート 01.03 をインストールしてください (README を参照)",
+    "launcher.fps_unsupported": "eboot.bin が別のパッチやチートで変更されています: 60 FPS と無制限は使えず、ゲームは 30 FPS で動作します (README を参照)",
     "launcher.untested_disc": "未検証のゲームバージョン（{serial}）：正しく動作しない場合があります。問題があればログを共有してください",
     "launcher.audio_native": "オーディオ：ネイティブ（本体モジュールを検出）。",
     "launcher.audio_builtin": "オーディオ：内蔵ミキサー。音の問題（エコー、音が出ない）が起こる場合があります。解決するには、libSceNgs2.sprx を本体のシステムモジュールのフォルダーに入れてください（設定）。",
@@ -570,7 +571,8 @@
     "launcher.disc_check_done": "ディスク確認を {file} としてログフォルダーに保存しました。このファイルかコピーしたテキストを開発者に送ってください。",
     "launcher.disc_check_copy": "コピー",
     "launcher.disc_check_copied": "コピーしました。GitHub の issue かメッセージに貼り付けてください。",
-    "launcher.disc_check_open": "ファイルを開く"
+    "launcher.disc_check_open": "ファイルを開く",
+    "launcher.old_version": "ゲームのバージョン {version}: アップデート 01.03 をインストールしてください。これがないとゲームは起動しません"
   },
   "items": {
     "menu:sharpen": {
@@ -1436,6 +1438,8 @@
     "DLSS needs an NVIDIA RTX graphics card and an up-to-date graphics driver. Anti-aliasing is now set to FSR 3.1.": "DLSS には NVIDIA RTX グラフィックカードと最新のグラフィックドライバーが必要です。アンチエイリアスは FSR 3.1 に設定されました。",
     "%s does not run on this graphics card. Anti-aliasing is now set to FSR 3.1.": "%s はこのグラフィックカードでは動作しません。アンチエイリアスは FSR 3.1 に設定されました。",
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s を開始できませんでした。グラフィックドライバーを更新すると解決する場合があります。アンチエイリアスは FSR 3.1 に設定されました。",
-    "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s が動作しなくなりました。ゲームを再起動するまで FSR 3.1 を使用します。"
+    "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s が動作しなくなりました。ゲームを再起動するまで FSR 3.1 を使用します。",
+    "The game cannot start": "ゲームを起動できません",
+    "This copy of The Last Guardian does not have update 01.03.\n\nThe port is made for the game code of update 01.03. With any other version the frame rate settings and the port's fixes cannot work.\n\nInstall update 01.03 on top of the base game, in the same folder, then start the game again.": "この The Last Guardian にはアップデート 01.03 が適用されていません。\n\nこの移植はアップデート 01.03 のゲームコード用に作られています。他のバージョンでは、フレームレート設定や移植の修正が機能しません。\n\nベースゲームと同じフォルダーにアップデート 01.03 を上書きでインストールしてから、ゲームをもう一度起動してください。"
   }
 }

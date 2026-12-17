@@ -188,8 +188,9 @@
     "launcher.update_err_space": "Za mało wolnego miejsca: potrzeba około {need}.",
     "launcher.update_err_swap": "Instalacja nie powiodła się przy {path} ({error}). Przywrócono starą wersję.",
     "launcher.update_err_cancelled": "Przerwano. Nic nie zainstalowano.",
-    "launcher.old_version": "Wersja gry {version}: zainstaluj aktualizację 01.03 (port jest dla niej zrobiony)",
-    "launcher.fps_unsupported": "eboot.bin to nie kod gry 1.03: 60 FPS i Bez limitu nie działają, gra działa w 30 FPS (zobacz README)",
+    "launcher.old_version": "Wersja gry {version}: zainstaluj aktualizację 01.03, bez niej gra się nie uruchomi",
+    "launcher.game_code": "eboot.bin to nie kod gry z aktualizacji 01.03: gra się nie uruchomi. Zainstaluj aktualizację 01.03 (zobacz README)",
+    "launcher.fps_unsupported": "eboot.bin został zmieniony przez inną łatkę lub kod: 60 FPS i Bez limitu nie działają, gra działa w 30 FPS (zobacz README)",
     "launcher.untested_disc": "Nieprzetestowana wersja gry ({serial}): może nie działać w pełni. Udostępnij swój log, jeśli coś pójdzie nie tak",
     "launcher.debug": "Debug (przy starcie)",
     "launcher.bench_title": "Benchmark",
@@ -1448,6 +1449,8 @@
     "DLSS needs an NVIDIA RTX graphics card and an up-to-date graphics driver. Anti-aliasing is now set to FSR 3.1.": "DLSS wymaga karty graficznej NVIDIA RTX i aktualnego sterownika grafiki. Wygładzanie krawędzi ustawiono teraz na FSR 3.1.",
     "%s does not run on this graphics card. Anti-aliasing is now set to FSR 3.1.": "%s nie działa na tej karcie graficznej. Wygładzanie krawędzi ustawiono teraz na FSR 3.1.",
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "Nie udało się uruchomić %s. Aktualizacja sterownika grafiki może pomóc. Wygładzanie krawędzi ustawiono teraz na FSR 3.1.",
-    "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s przestał działać. Do ponownego uruchomienia gry używany jest FSR 3.1."
+    "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s przestał działać. Do ponownego uruchomienia gry używany jest FSR 3.1.",
+    "The game cannot start": "Nie można uruchomić gry",
+    "This copy of The Last Guardian does not have update 01.03.\n\nThe port is made for the game code of update 01.03. With any other version the frame rate settings and the port's fixes cannot work.\n\nInstall update 01.03 on top of the base game, in the same folder, then start the game again.": "Ta kopia The Last Guardian nie ma aktualizacji 01.03.\n\nPort jest zrobiony dla kodu gry z aktualizacji 01.03. Z każdą inną wersją ustawienia liczby klatek i poprawki portu nie mogą działać.\n\nZainstaluj aktualizację 01.03 na grę podstawową, w tym samym folderze, a potem uruchom grę ponownie."
   }
 }

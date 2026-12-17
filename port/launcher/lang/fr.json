@@ -419,7 +419,8 @@
     "launcher.mods_empty": "Aucun fichier XML de triche trouvé dans le dossier des mods pour l'instant.",
     "launcher.quit": "Quitter",
     "launcher.ready": "Prêt à jouer.",
-    "launcher.fps_unsupported": "eboot.bin n'est pas le code du jeu 1.03 : 60 FPS et Illimité ne fonctionnent pas, le jeu tourne à 30 FPS (voir le README)",
+    "launcher.game_code": "eboot.bin n'est pas le code du jeu de la mise à jour 01.03 : le jeu ne démarre pas. Installez la mise à jour 01.03 (voir le README)",
+    "launcher.fps_unsupported": "eboot.bin a été modifié par un autre patch ou une triche : 60 FPS et Illimité ne fonctionnent pas, le jeu tourne à 30 FPS (voir le README)",
     "launcher.untested_disc": "Version du jeu non testée ({serial}) : elle peut ne pas fonctionner entièrement. Partagez votre journal en cas de problème",
     "launcher.audio_native": "Audio : natif (module de la console trouvé).",
     "launcher.audio_builtin": "Audio : mixeur intégré. Des problèmes de son sont possibles (écho, sons manquants). Solution : placez libSceNgs2.sprx dans le dossier des modules système de la console (Paramètres).",
@@ -570,7 +571,8 @@
     "launcher.disc_check_done": "Vérification enregistrée sous {file} dans le dossier des journaux. Envoyez ce fichier ou le texte copié aux développeurs.",
     "launcher.disc_check_copy": "Copier",
     "launcher.disc_check_copied": "Copié : collez-le dans votre ticket GitHub ou votre message.",
-    "launcher.disc_check_open": "Ouvrir le fichier"
+    "launcher.disc_check_open": "Ouvrir le fichier",
+    "launcher.old_version": "Version du jeu {version} : installez la mise à jour 01.03, le jeu ne démarre pas sans elle"
   },
   "items": {
     "menu:sharpen": {
@@ -1436,6 +1438,8 @@
     "DLSS needs an NVIDIA RTX graphics card and an up-to-date graphics driver. Anti-aliasing is now set to FSR 3.1.": "DLSS nécessite une carte graphique NVIDIA RTX et un pilote graphique à jour. L'anticrénelage est maintenant réglé sur FSR 3.1.",
     "%s does not run on this graphics card. Anti-aliasing is now set to FSR 3.1.": "%s ne fonctionne pas sur cette carte graphique. L'anticrénelage est maintenant réglé sur FSR 3.1.",
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s n'a pas pu démarrer. Mettre à jour le pilote graphique peut aider. L'anticrénelage est maintenant réglé sur FSR 3.1.",
-    "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s a cessé de fonctionner. FSR 3.1 est utilisé jusqu'au redémarrage du jeu."
+    "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s a cessé de fonctionner. FSR 3.1 est utilisé jusqu'au redémarrage du jeu.",
+    "The game cannot start": "Le jeu ne peut pas démarrer",
+    "This copy of The Last Guardian does not have update 01.03.\n\nThe port is made for the game code of update 01.03. With any other version the frame rate settings and the port's fixes cannot work.\n\nInstall update 01.03 on top of the base game, in the same folder, then start the game again.": "Cette copie de The Last Guardian n'a pas la mise à jour 01.03.\n\nLe port est fait pour le code du jeu de la mise à jour 01.03. Avec toute autre version, les réglages de fréquence d'images et les correctifs du port ne peuvent pas fonctionner.\n\nInstallez la mise à jour 01.03 par-dessus le jeu de base, dans le même dossier, puis relancez le jeu."
   }
 }

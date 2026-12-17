@@ -788,15 +788,43 @@ static int mapped(Segment *segments, uint64_t count, uint64_t address, uint64_t 
 extern ABI int tlg_lua_load(void *L, void *options, const char *buffer, uint64_t size,
                             const char *name);
 extern void tlg_lua_status(uintptr_t original);
-static void install_lua_hook(Segment *segments, uint64_t count) {
-    static const uint64_t calls[] = {0xd4fe8e, 0xe7e37f, 0xec24bc};
-    const uint64_t target = 0xe7e430;
+static const uint64_t lua_calls[] = {0xd4fe8e, 0xe7e37f, 0xec24bc};
+static const uint64_t lua_target = 0xe7e430;
+/* True when the three loadbuffer calls sit where update 01.03's code has them. Also the game check:
+ * the same structure in the player's own eboot.bin, no reference data from the game. */
+static int lua_calls_match(Segment *segments, uint64_t count) {
     for (unsigned i = 0; i < 3; ++i) {
         int32_t relative;
-        if (!mapped(segments, count, calls[i], 5) || image[calls[i]] != 0xe8) goto mismatch;
-        memcpy(&relative, image + calls[i] + 1, 4);
-        if (calls[i] + 5 + (int64_t)relative != target) goto mismatch;
+        if (!mapped(segments, count, lua_calls[i], 5) || image[lua_calls[i]] != 0xe8) return 0;
+        memcpy(&relative, image + lua_calls[i] + 1, 4);
+        if (lua_calls[i] + 5 + (int64_t)relative != lua_target) return 0;
     }
+    return 1;
+}
+
+/* The port is made for the game code of update 01.03 (docs/game-files.md): the frame rate patches
+ * and every hook below look for it at fixed places. Other game code (the base game, another update)
+ * started anyway but ran without them: 30 FPS, none of the fixes, stock GPU memory (report
+ * 2026-12-17, started from RecompLauncher). So the game stops here with a message box in the
+ * player's language. TLG_ALLOW_OTHER_EBOOT=1 starts it anyway (developers). */
+extern void tlg_wrong_game_code(void);
+static void require_game_code(Segment *segments, uint64_t count) {
+    if (lua_calls_match(segments, count)) return;
+    const char *allow = getenv("TLG_ALLOW_OTHER_EBOOT");
+    if (allow && !strcmp(allow, "1")) {
+        printf("Game code: not update 01.03; started anyway (TLG_ALLOW_OTHER_EBOOT=1)\n");
+        return;
+    }
+    printf("Game code: eboot.bin is not update 01.03; the game does not start (install update 01.03)\n");
+    fflush(NULL);
+    tlg_wrong_game_code();
+    _exit(3);
+}
+
+static void install_lua_hook(Segment *segments, uint64_t count) {
+    static const uint64_t *calls = lua_calls;
+    const uint64_t target = lua_target;
+    if (!lua_calls_match(segments, count)) goto mismatch;
     unsigned char *stub = allocate(page_size);
     static const unsigned char jump[] = {0x48,0xb8, 0,0,0,0,0,0,0,0, 0xff,0xe0}; /* movabs rax; jmp rax */
     memcpy(stub, jump, sizeof(jump));
@@ -3126,6 +3154,7 @@ int main(int argc, char **argv) {
         isa_table = NULL;
         red_zone_on = 0;
     }
+    if (!cpu_only) require_game_code(segments, ns);   /* before the window: the box stays in front */
     if (!cpu_only) {
         char title[128]="The Last Guardian", serial[16]="UNKNOWN";
         const char *sfo=app0 ? app0 : ".";

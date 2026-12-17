@@ -188,8 +188,9 @@
     "launcher.update_err_space": "Niet genoeg vrije schijfruimte: ongeveer {need} is nodig.",
     "launcher.update_err_swap": "Installeren mislukte bij {path} ({error}). De oude versie is teruggezet.",
     "launcher.update_err_cancelled": "Gestopt. Er is niets geïnstalleerd.",
-    "launcher.old_version": "Gameversie {version}: installeer update 01.03 (de port is daarvoor gemaakt)",
-    "launcher.fps_unsupported": "eboot.bin is niet de 1.03-gamecode: 60 FPS en Onbeperkt werken niet, de game draait op 30 FPS (zie de README)",
+    "launcher.old_version": "Gameversie {version}: installeer update 01.03, zonder die start de game niet",
+    "launcher.game_code": "eboot.bin is niet de gamecode van update 01.03: de game start niet. Installeer update 01.03 (zie de README)",
+    "launcher.fps_unsupported": "eboot.bin is aangepast door een andere patch of cheat: 60 FPS en Onbeperkt werken niet, de game draait op 30 FPS (zie de README)",
     "launcher.untested_disc": "Niet-geteste gameversie ({serial}): werkt mogelijk niet helemaal. Deel je log als er iets misgaat",
     "launcher.debug": "Debug (bij de start)",
     "launcher.bench_title": "Benchmark",
@@ -1448,6 +1449,8 @@
     "DLSS needs an NVIDIA RTX graphics card and an up-to-date graphics driver. Anti-aliasing is now set to FSR 3.1.": "DLSS heeft een NVIDIA RTX-videokaart en een recente videodriver nodig. Anti-aliasing staat nu op FSR 3.1.",
     "%s does not run on this graphics card. Anti-aliasing is now set to FSR 3.1.": "%s werkt niet op deze videokaart. Anti-aliasing staat nu op FSR 3.1.",
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s kon niet starten. De videodriver bijwerken kan helpen. Anti-aliasing staat nu op FSR 3.1.",
-    "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s werkt niet meer. Tot het spel opnieuw start wordt FSR 3.1 gebruikt."
+    "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s werkt niet meer. Tot het spel opnieuw start wordt FSR 3.1 gebruikt.",
+    "The game cannot start": "De game kan niet starten",
+    "This copy of The Last Guardian does not have update 01.03.\n\nThe port is made for the game code of update 01.03. With any other version the frame rate settings and the port's fixes cannot work.\n\nInstall update 01.03 on top of the base game, in the same folder, then start the game again.": "Deze kopie van The Last Guardian heeft update 01.03 niet.\n\nDe port is gemaakt voor de gamecode van update 01.03. Met elke andere versie kunnen de framerate-instellingen en de fixes van de port niet werken.\n\nInstalleer update 01.03 over de basisgame heen, in dezelfde map, en start de game daarna opnieuw."
   }
 }

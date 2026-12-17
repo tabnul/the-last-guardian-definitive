@@ -419,7 +419,8 @@
     "launcher.mods_empty": "Noch keine Cheat-XML-Dateien im Mods-Ordner gefunden.",
     "launcher.quit": "Beenden",
     "launcher.ready": "Bereit zum Spielen.",
-    "launcher.fps_unsupported": "eboot.bin ist nicht der 1.03-Spielcode: 60 FPS und Unbegrenzt funktionieren nicht, das Spiel läuft mit 30 FPS (siehe README)",
+    "launcher.game_code": "eboot.bin ist nicht der Spielcode von Update 01.03: Das Spiel startet nicht. Update 01.03 installieren (siehe README)",
+    "launcher.fps_unsupported": "eboot.bin wurde von einem anderen Patch oder Cheat geändert: 60 FPS und Unbegrenzt funktionieren nicht, das Spiel läuft mit 30 FPS (siehe README)",
     "launcher.untested_disc": "Ungetestete Spielversion ({serial}): Sie funktioniert eventuell nicht vollständig. Bitte teile dein Log, wenn etwas schiefgeht",
     "launcher.audio_native": "Audio: nativ (Konsolenmodul gefunden).",
     "launcher.audio_builtin": "Audio: eingebauter Mixer. Tonprobleme möglich (Hall, fehlende Geräusche). Abhilfe: libSceNgs2.sprx in den Ordner der Konsolen-Systemmodule legen (Einstellungen).",
@@ -570,7 +571,8 @@
     "launcher.disc_check_done": "Disc-Prüfung als {file} im Log-Ordner gespeichert. Schicke diese Datei oder den kopierten Text an die Entwickler.",
     "launcher.disc_check_copy": "Kopieren",
     "launcher.disc_check_copied": "Kopiert: füge es in dein GitHub-Issue oder deine Nachricht ein.",
-    "launcher.disc_check_open": "Datei öffnen"
+    "launcher.disc_check_open": "Datei öffnen",
+    "launcher.old_version": "Spielversion {version}: Update 01.03 installieren, ohne es startet das Spiel nicht"
   },
   "items": {
     "menu:sharpen": {
@@ -1436,6 +1438,8 @@
     "DLSS needs an NVIDIA RTX graphics card and an up-to-date graphics driver. Anti-aliasing is now set to FSR 3.1.": "DLSS benötigt eine NVIDIA-RTX-Grafikkarte und einen aktuellen Grafiktreiber. Kantenglättung ist jetzt auf FSR 3.1 gestellt.",
     "%s does not run on this graphics card. Anti-aliasing is now set to FSR 3.1.": "%s läuft nicht auf dieser Grafikkarte. Kantenglättung ist jetzt auf FSR 3.1 gestellt.",
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s konnte nicht starten. Ein Update des Grafiktreibers kann helfen. Kantenglättung ist jetzt auf FSR 3.1 gestellt.",
-    "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s funktioniert nicht mehr. Bis zum Neustart des Spiels wird FSR 3.1 verwendet."
+    "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s funktioniert nicht mehr. Bis zum Neustart des Spiels wird FSR 3.1 verwendet.",
+    "The game cannot start": "Das Spiel kann nicht starten",
+    "This copy of The Last Guardian does not have update 01.03.\n\nThe port is made for the game code of update 01.03. With any other version the frame rate settings and the port's fixes cannot work.\n\nInstall update 01.03 on top of the base game, in the same folder, then start the game again.": "Diese Kopie von The Last Guardian hat das Update 01.03 nicht.\n\nDer Port ist für den Spielcode von Update 01.03 gemacht. Mit jeder anderen Version können die Bildraten-Einstellungen und die Korrekturen des Ports nicht funktionieren.\n\nInstalliere Update 01.03 über dem Basisspiel, im selben Ordner, und starte das Spiel dann erneut."
   }
 }

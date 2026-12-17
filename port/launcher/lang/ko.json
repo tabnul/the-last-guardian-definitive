@@ -188,8 +188,9 @@
     "launcher.update_err_space": "디스크 여유 공간이 부족합니다: 약 {need}가 필요합니다.",
     "launcher.update_err_swap": "{path}에서 설치에 실패했습니다({error}). 이전 버전으로 되돌렸습니다.",
     "launcher.update_err_cancelled": "중지했습니다. 아무것도 설치하지 않았습니다.",
-    "launcher.old_version": "게임 버전 {version}: 업데이트 01.03을 설치하세요(포트는 이 버전용입니다)",
-    "launcher.fps_unsupported": "eboot.bin이 1.03 게임 코드가 아닙니다: 60 FPS와 무제한이 작동하지 않으며 게임은 30 FPS로 실행됩니다(README 참조)",
+    "launcher.old_version": "게임 버전 {version}: 업데이트 01.03을 설치하세요. 없으면 게임이 시작되지 않습니다",
+    "launcher.game_code": "eboot.bin이 업데이트 01.03의 게임 코드가 아닙니다: 게임이 시작되지 않습니다. 업데이트 01.03을 설치하세요(README 참조)",
+    "launcher.fps_unsupported": "eboot.bin이 다른 패치나 치트로 변경되었습니다: 60 FPS와 무제한이 작동하지 않으며 게임은 30 FPS로 실행됩니다(README 참조)",
     "launcher.untested_disc": "테스트되지 않은 게임 버전({serial}): 제대로 작동하지 않을 수 있습니다. 문제가 생기면 로그를 공유해 주세요",
     "launcher.debug": "디버그(시작 시)",
     "launcher.bench_title": "벤치마크",
@@ -1448,6 +1449,8 @@
     "DLSS needs an NVIDIA RTX graphics card and an up-to-date graphics driver. Anti-aliasing is now set to FSR 3.1.": "DLSS는 NVIDIA RTX 그래픽 카드와 최신 그래픽 드라이버가 필요합니다. 안티앨리어싱이 FSR 3.1로 설정되었습니다.",
     "%s does not run on this graphics card. Anti-aliasing is now set to FSR 3.1.": "%s은(는) 이 그래픽 카드에서 실행되지 않습니다. 안티앨리어싱이 FSR 3.1로 설정되었습니다.",
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s을(를) 시작할 수 없습니다. 그래픽 드라이버를 업데이트하면 해결될 수 있습니다. 안티앨리어싱이 FSR 3.1로 설정되었습니다.",
-    "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s이(가) 작동을 멈췄습니다. 게임을 다시 시작할 때까지 FSR 3.1을 사용합니다."
+    "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s이(가) 작동을 멈췄습니다. 게임을 다시 시작할 때까지 FSR 3.1을 사용합니다.",
+    "The game cannot start": "게임을 시작할 수 없습니다",
+    "This copy of The Last Guardian does not have update 01.03.\n\nThe port is made for the game code of update 01.03. With any other version the frame rate settings and the port's fixes cannot work.\n\nInstall update 01.03 on top of the base game, in the same folder, then start the game again.": "이 The Last Guardian에는 업데이트 01.03이 없습니다.\n\n이 포트는 업데이트 01.03의 게임 코드용으로 만들어졌습니다. 다른 버전에서는 프레임 레이트 설정과 포트의 수정 사항이 작동할 수 없습니다.\n\n기본 게임 위에 같은 폴더로 업데이트 01.03을 설치한 다음 게임을 다시 시작하세요."
   }
 }

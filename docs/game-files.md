@@ -1,10 +1,10 @@
 # Required game files
 
-None of it is in the download; you need your own copy. Use **The Last Guardian with update 01.03**: CUSA03627 (US), CUSA03745 (EU), CUSA04936 (Korea), CUSA04937 (Asia) or CUSA04943 (China). Merged into one folder, with the base game and the update on top. About 25 GB.
+None of it is in the download; you need your own copy. Use **The Last Guardian with update 01.03**: CUSA03627 (US), CUSA03745 (EU), CUSA04936 (Korea), CUSA04937 (Asia) or CUSA04943 (China). Merged into one folder, with the base game and the update on top. About 25 GB. **Without update 01.03 the game does not start.**
 
 | File | From | Size | Purpose |
 |---|---|---|---|
-| `eboot.bin` | update 01.03 | 89 MB | the game code (must be the 1.03 one; any other build or an already patched one runs at 30 FPS, the launcher warns) |
+| `eboot.bin` | update 01.03 | 89 MB | the game code (must be the 1.03 one: with any other build the game does not start; one already changed by another patch runs at 30 FPS) |
 | `sce_module/libc.prx`, `sce_module/libSceFios2.prx` | update 01.03 | 1.5 MB | the game's own libraries |
 | `sce_sys/` (`param.sfo`, `playgo-chunk.dat`, `icon0.png`, `pic0.png`, `pic1.png`) | base + update | ~5 MB | metadata, install info and the launcher art |
 | `trico_boot.psarc`, `trico_001.psarc`, `trico_002.psarc`, `trico_003.psarc` | base game | 2.8 + 5.8 + 5.4 + 6.8 GB | main content |
