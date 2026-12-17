@@ -147,9 +147,9 @@ def build_mesh():
     return pos, nrm, tan, uv, tris
 
 
-def build():
-    """The horns (unchanged) plus the foxtail toy: {path in the archive: bytes}."""
-    files = H.build()
+def build_toy():
+    """The foxtail toy's own files only: {path in the archive: bytes}."""
+    files = {}
     D = 'game/textures/props/foxtail_'; MAT = 'game/materials/SM_foxtail'
     files[MAT.lower() + '.bod'] = H.material(MAT, D + 'cl', D + 'nm', D + 'sp', D + 'rg', 0.2, 0.15)
     files[D + 'cl.gnf'] = H.gnf(512, 512, H.BC1, False, (4, 5, 6, 7), colours())
@@ -168,6 +168,11 @@ def build():
     files[path + '_gbuf_elems.data'] = H.cdat(0xc0000029, 2, b''.join(struct.pack('<3H', *t) for t in tris))
     files[path + '_gbuf_uv1.data'] = H.cdat(0xc0000021, 8, b''.join(struct.pack('<2f', *q) for q in uv))
     return files
+
+
+def build():
+    """The horns (unchanged) plus the foxtail toy, the one archive the game mounts: {path in the archive: bytes}."""
+    return {**H.build(), **build_toy()}
 
 
 def write(path):

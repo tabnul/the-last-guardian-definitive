@@ -127,44 +127,74 @@ def gnf(w, h, fmt, snorm, channels, blocks):
 def rgb565(r, g, b): return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
 
 
+def bc1_fade(top, bottom):
+    """One 4x4 block that runs from colour top (first pixel row) to colour bottom (last row), so a fade along
+    the horn has no steps from block to block."""
+    a, b = rgb565(*top), rgb565(*bottom)
+    if a == b:
+        return struct.pack('<HHI', a, a, 0)
+    rows = (0, 2, 3, 1) if a > b else (1, 3, 2, 0)   # 2 = 2/3 first + 1/3 second colour, 3 = the other way round
+    if a < b:
+        a, b = b, a
+    idx = 0
+    for r, i in enumerate(rows):
+        for c in range(4):
+            idx |= i << (2 * (r * 4 + c))
+    return struct.pack('<HHI', a, b, idx)
+
+
+FADE = (0.30, 0.72, 0.035)   # the dark part: starts, fully black at (fraction of the length), edge unevenness
+
+
 def horn_colours(ring=0.0):
-    """512x512, one colour per 4x4 block: bone white at the base, grey streaks along the outer half, black tip."""
+    """512x512: bone white at the base, grey streaks along the outer half, then one smooth fade through brown
+    into the black tip, with an uneven edge like a real horn."""
     rnd = random.Random(7)
     raw = [rnd.random() for _ in range(128)]
-    st = [sum(raw[(x + d) % 128] for d in range(-3, 4)) / 7 for x in range(128)]
-    lo, hi = min(st), max(st); st = [(v - lo) / (hi - lo) for v in st]
     def ss(e0, e1, x):
         k = max(0.0, min(1.0, (x - e0) / (e1 - e0))); return k * k * (3 - 2 * k)
-    bone, tip0, sk = (182, 184, 142), 0.30, 0.8          # ICO's horn: greyish olive-khaki, black from ~62% along
-    grey, black, brown = (118, 116, 92), (20, 18, 16), (78, 58, 38)
+    # Waves around the horn: the picture's columns 0.1..0.9 wrap once around it, so these join up without a seam.
+    waves = [(k, 1.0 / k, rnd.random() * 6.283) for k in range(1, 7)]
+    def around(x, shift):
+        u = ((x + 0.5) / 128 - 0.1) / 0.8
+        return sum(w * math.sin(6.283 * k * u + p + shift) for k, w, p in waves)
+    st = [around(x, 0.0) for x in range(128)]; lo, hi = min(st), max(st); st = [(v - lo) / (hi - lo) for v in st]
+    edge = [around(x, 2.1) for x in range(128)]; lo, hi = min(edge), max(edge)
+    edge = [((v - lo) / (hi - lo) * 2 - 1) * FADE[2] for v in edge]
+    bone, tip0, sk = (182, 184, 142), FADE[0], 0.8       # ICO's horn: greyish olive-khaki, then brown into black
+    grey, black, brown = (118, 116, 92), (20, 18, 16), (88, 62, 38)
     r2 = random.Random(23); lines, f0 = [], 0.03          # growth rings: irregular dark lines across the horn
     while f0 < 0.8: lines.append((f0, 0.5 + 0.5 * r2.random(), r2.random() * 6.28)); f0 += 0.018 + 0.03 * r2.random()
     fib = [r2.random() for _ in range(128)]               # fine fibres along the horn
-    out = bytearray()
-    for y in range(128):
-        f = (y + 0.5) / 128
-        for x in range(128):
-            n = rnd.random() * 0.06
-            g1 = min(1.0, sk * ss(tip0 - 0.25, tip0 + 0.03, f) * (0.35 + 0.9 * st[x]) + n * ss(0.3, 0.6, f))
-            c = tuple(a + (z - a) * g1 for a, z in zip(bone, grey))
-            if ring:
-                fw = f + 0.006 * math.sin(x * 2 * math.pi / 128 * 3 + y * 0.2)
-                d = max([w * max(0.0, 1 - abs(fw - p) / 0.007) for p, w, _ in lines] or [0])
-                m = (1 - ring * d) * (1 - ring * 0.25 * (fib[x] - 0.5)) * (1 - ring * 0.12 * ss(0.0, 0.5, f))
-                c = tuple(q * m for q in c)
-            k = ss(tip0, min(0.99, tip0 + 0.32), f)          # through a short brown band into black
-            c = tuple(a + (z - a) * min(1.0, 2 * k) for a, z in zip(c, brown))
-            v = rgb565(*(int(round(a + (z - a) * max(0.0, 2 * k - 1))) for a, z in zip(c, black)))
-            out += struct.pack('<HHI', v, v, 0)
-    # The game reads the picture in small tiles of 8x8 blocks, not row by row (seen in game: blocks written at the
-    # left edge showed up as a regular grid of dots). Place the hair strip where the left edge is really shown.
+
+    def colour(f, x, n):
+        g1 = min(1.0, sk * ss(tip0 - 0.25, tip0 + 0.03, f) * (0.35 + 0.9 * st[x]) + n * ss(0.3, 0.6, f))
+        c = tuple(a + (z - a) * g1 for a, z in zip(bone, grey))
+        if ring:
+            fw = f + 0.006 * math.sin(x * 2 * math.pi / 128 * 3 + f * 25.6)
+            d = max([w * max(0.0, 1 - abs(fw - p) / 0.007) for p, w, _ in lines] or [0])
+            m = (1 - ring * d) * (1 - ring * 0.25 * (fib[x] - 0.5)) * (1 - ring * 0.12 * ss(0.0, 0.5, f))
+            c = tuple(q * m for q in c)
+        k = ss(FADE[0], FADE[1], f + edge[x])             # one curve through brown into black, no corner
+        return tuple(min(255, int(round((1 - k) ** 2 * a + 2 * k * (1 - k) * b + k * k * z)))
+                     for a, b, z in zip(c, brown, black))
+
+    # The game reads the picture in small tiles of 8x8 blocks, not row by row (seen in game: blocks written row by
+    # row showed up as a regular grid of dots, and the fade as a few hard bands). Every block goes where it is shown.
+    out = bytearray(128 * 128 * 8)
+    def put(X, Y, block):
+        ty, py, tx, px = Y // 8, Y % 8, X // 8, X % 8
+        at = ((ty * 8 + tx // 2) * 128 + (tx % 2) * 64 + py * 8 + px) * 8
+        out[at:at + 8] = block
     for Y in range(128):
+        for X in range(128):
+            n = rnd.random() * 0.06
+            put(X, Y, bc1_fade(colour((4 * Y + 0.5) / 512, X, n), colour((4 * Y + 3.5) / 512, X, n)))
+    for Y in range(128):                                  # the hair strip at the left edge
         for X in range(10):
-            ty, py, tx, px = Y // 8, Y % 8, X // 8, X % 8
-            sy, sx = ty * 8 + tx // 2, (tx % 2) * 64 + py * 8 + px
             h = HAIR[0] if Y < 64 else HAIR[1]; m = 0.85 + 0.3 * raw[(X * 13 + Y // 3) % 128]
             v = rgb565(*(min(255, int(q * m)) for q in h))
-            out[(sy * 128 + sx) * 8:(sy * 128 + sx) * 8 + 8] = struct.pack('<HHI', v, v, 0)
+            put(X, Y, struct.pack('<HHI', v, v, 0))
     return bytes(out)
 
 
