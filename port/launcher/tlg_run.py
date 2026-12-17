@@ -809,6 +809,13 @@ def probe_env():
             env['LD_LIBRARY_PATH'] = os.pathsep.join(paths)
         else:
             env.pop('LD_LIBRARY_PATH', None)
+    else:
+        # A dev launcher on Windows (not started from an MSYS2 shell) runs every tlg-probe call,
+        # also --cpu-features, with the toolchain's DLLs (SDL3, FFmpeg, libc++) on PATH; without
+        # them Windows shows a "SDL3.dll was not found" dialog for each call.
+        toolchain = Path(os.environ.get('MSYS2_ROOT', r'C:\msys64')) / 'clang64' / 'bin'
+        if not FROZEN and toolchain.is_dir():
+            env['PATH'] = str(toolchain) + os.pathsep + env.get('PATH', '')
     return env
 
 
