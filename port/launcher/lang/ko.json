@@ -149,7 +149,6 @@
     "launcher.resolution": "해상도",
     "launcher.resolution_hint": "네이티브로 렌더링합니다. 16:9보다 넓으면 장면이 더 많이 보이고 HUD가 가장자리로 이동합니다",
     "launcher.fps_30": "30 FPS(PS4와 동일)",
-    "launcher.deck_preset": "Steam Deck(실험적)",
     "launcher.fps_60": "60 FPS",
     "launcher.fps_unlocked": "제한 없음",
     "launcher.fps_hint": "eboot 1.03에 60/제한 없음 패치를 메모리에서 적용합니다. 제한 없음은 같은 장소에서 60 대비 기본 프레임 레이트가 약 10 FPS 낮아집니다. PC가 60을 훨씬 넘게 돌리지 않는다면 60을 선택하세요",
@@ -576,7 +575,19 @@
     "launcher.disc_check_done": "디스크 확인 결과를 로그 폴더에 {file}(으)로 저장했습니다. 이 파일이나 복사한 텍스트를 개발자에게 보내 주세요.",
     "launcher.disc_check_copy": "복사",
     "launcher.disc_check_copied": "복사했습니다. GitHub 이슈나 메시지에 붙여 넣으세요.",
-    "launcher.disc_check_open": "파일 열기"
+    "launcher.disc_check_open": "파일 열기",
+    "launcher.deck_preset_fsr3": "Steam Deck FSR 3.1 (Arico Engine)",
+    "launcher.deck_preset_fsr4": "Steam Deck FSR 4 (Arico Engine)",
+    "launcher.shadow_stagger": "그림자 타이밍: 먼 그림자를 덜 자주",
+    "launcher.shadow_stagger_hint": "Arico Engine 전용. 먼 그림자 맵을 덜 자주 다시 그립니다: 가장 가까운 것은 매 프레임, 그다음은 2프레임마다, 먼 것은 3프레임마다. Steam Deck에서 FPS가 조금 오릅니다. 먼 그림자가 움직이는 물체보다 한 프레임 늦을 수 있습니다. 끄면 출시 상태 그대로입니다.",
+    "launcher.flags_deck": "Steam Deck",
+    "launcher.deck_job_sleep": "대기 중 워커 잠자기",
+    "launcher.deck_job_sleep_hint": "게임의 워커 스레드가 서로를 기다리는 동안 헛돌지 않고 잠듭니다. Steam Deck에서는 프로세서와 그래픽이 하나의 전력 한도를 나눠 쓰므로 그래픽이 더 많이 받습니다: 평균 약 14% 더 높은 FPS, 특히 전투에서. 데스크톱 PC에서는 FPS가 떨어집니다. 그래픽 프리셋의 Steam Deck 항목이 \"트리코 부착 순서\"와 함께 이것을 켭니다.",
+    "launcher.deck_sr2_edge": "트리코 부착 순서",
+    "launcher.deck_sr2_edge_hint": "@thearturord 제작, 고마워요! 게임이 아이템 표를 초기화할 때까지 트리코의 부착 단계를 기다리게 해서, 잠든 워커가 순서를 바꿀 수 없게 합니다. \"대기 중 워커 잠자기\"와 함께 사용하세요.",
+    "launcher.renderer_vulkan": "Arico Engine (실험적)",
+    "launcher.renderer_hint": "기본: 모든 그래픽 옵션이 있는 렌더러로, PS4의 그래픽 작업을 그래픽 카드에서 재현합니다.\n\nArico Engine (실험적, 기본값 꺼짐): 게임 자체의 렌더 호출에서 자체 Vulkan 코드로 바로 그리는 새 엔진입니다. PS4 그래픽 작업을 만들고 재현하지 않으므로 프로세서 작업이 줄어듭니다. DLAA, FSR 3.1, FSR 4, TAA, XeSS, 프레임 생성, 앰비언트 오클루전, 그림자 타이밍을 지원합니다. 아직 미지원(회색): HDR, 샤프닝, 텍스처 팩, 그림자 해상도, LOD 바이어스, 비등방성 필터링, 메모리 스위치. 전환하려면 게임을 다시 시작하세요. 프리셋 목록의 Steam Deck 항목은 이것을 선택합니다.\n\nArico Engine은 @thearturord의 작품입니다. 엄청난 노력이 들어갔고, 그만큼 훌륭한 결과를 냈습니다.",
+    "launcher.renderer_note": "회색 옵션은 아직 Arico Engine에서 사용할 수 없습니다."
   },
   "items": {
     "menu:sharpen": {
@@ -1143,7 +1154,6 @@
     "Since v0.5.2: when the game frees memory, its graphics card copy goes too. Test switch (issue #38): turn it off to check whether a problem started with v0.5.2. Off is the behaviour before v0.5.2. From the Shadow of the Colossus PC port (@AjncSystem, @Oussama268).": "v0.5.2부터: 게임이 메모리를 해제하면 그래픽 카드의 사본도 함께 해제됩니다. 테스트 스위치(이슈 #38): 문제가 v0.5.2부터 시작되었는지 확인하려면 끄세요. 끄면 v0.5.2 이전 동작입니다. Shadow of the Colossus PC 포트(@AjncSystem, @Oussama268)에서 가져왔습니다.",
     "Debug: texture cleanup follows the driver": "디버그: 텍스처 정리가 드라이버를 따름",
     "Since v0.5.2: texture cleanup starts at the video memory the driver offers now, never below the start-up limits. Test switch (issue #38): off uses only the start-up limits (the behaviour before v0.5.2), so textures are cleaned up sooner.": "v0.5.2부터: 텍스처 정리가 드라이버가 현재 제공하는 비디오 메모리 기준으로 시작되며, 시작 시 한도 아래로는 내려가지 않습니다. 테스트 스위치(이슈 #38): 끄면 시작 시 한도만 사용하므로(v0.5.2 이전 동작) 텍스처가 더 일찍 정리됩니다.",
-    "Greyed with the Vulkan backend because it has nothing for them to do. GPU readback batch: the graphics card uses the game's memory in place, so the normal renderer's copying back is not needed; the game's own read-backs wait for the card through the backend's own calls. Texture cleanup after loads, Keep GPU-only textures, Debug: texture cleanup follows the driver: it keeps no texture cache; every texture is freed together with the game's own texture, never earlier. Debug: give back freed buffer memory: it keeps no graphics card copy of the game's memory.": "Vulkan 백엔드에서는 할 일이 없어서 회색으로 표시됩니다. GPU 리드백 일괄 처리: 그래픽 카드가 게임 메모리를 그대로 사용하므로 일반 렌더러의 복사가 필요 없습니다. 게임 자체의 읽기는 백엔드 자체 호출을 통해 카드를 기다립니다. 로딩 후 텍스처 정리, GPU 전용 텍스처 유지, 디버그: 텍스처 정리가 드라이버를 따름: 텍스처 캐시를 두지 않으며, 각 텍스처는 게임의 텍스처와 함께 해제되고 그보다 먼저 해제되지 않습니다. 디버그: 해제된 버퍼 메모리 반환: 게임 메모리의 복사본을 그래픽 카드에 두지 않습니다.",
     "Show overlay (F10)": "오버레이 표시(F10)",
     "The performance overlay in a corner of the screen.": "화면 구석의 성능 오버레이입니다.",
     "What to show": "표시 항목",
@@ -1449,6 +1459,12 @@
     "DLSS needs an NVIDIA RTX graphics card and an up-to-date graphics driver. Anti-aliasing is now set to FSR 3.1.": "DLSS는 NVIDIA RTX 그래픽 카드와 최신 그래픽 드라이버가 필요합니다. 안티앨리어싱이 FSR 3.1로 설정되었습니다.",
     "%s does not run on this graphics card. Anti-aliasing is now set to FSR 3.1.": "%s은(는) 이 그래픽 카드에서 실행되지 않습니다. 안티앨리어싱이 FSR 3.1로 설정되었습니다.",
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s을(를) 시작할 수 없습니다. 그래픽 드라이버를 업데이트하면 해결될 수 있습니다. 안티앨리어싱이 FSR 3.1로 설정되었습니다.",
-    "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s이(가) 작동을 멈췄습니다. 게임을 다시 시작할 때까지 FSR 3.1을 사용합니다."
+    "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s이(가) 작동을 멈췄습니다. 게임을 다시 시작할 때까지 FSR 3.1을 사용합니다.",
+    "Greyed with the Arico Engine because it has nothing for them to do. GPU readback batch: the graphics card uses the game's memory in place, so the normal renderer's copying back is not needed; the game's own read-backs wait for the card through the backend's own calls. Texture cleanup after loads, Keep GPU-only textures, Debug: texture cleanup follows the driver: it keeps no texture cache; every texture is freed together with the game's own texture, never earlier. Debug: give back freed buffer memory: it keeps no graphics card copy of the game's memory.": "Arico Engine에서는 할 일이 없어서 회색으로 표시됩니다. GPU 리드백 일괄 처리: 그래픽 카드가 게임 메모리를 그대로 사용하므로 일반 렌더러의 복사가 필요 없습니다. 게임 자체의 읽기는 백엔드 자체 호출을 통해 카드를 기다립니다. 로딩 후 텍스처 정리, GPU 전용 텍스처 유지, 디버그: 텍스처 정리가 드라이버를 따름: 텍스처 캐시를 두지 않으며, 각 텍스처는 게임의 텍스처와 함께 해제되고 그보다 먼저 해제되지 않습니다. 디버그: 해제된 버퍼 메모리 반환: 게임 메모리의 복사본을 그래픽 카드에 두지 않습니다.",
+    "Shadow timing": "그림자 타이밍",
+    "Staggered (faster)": "분산 (더 빠름)",
+    "Arico Engine only. Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "Arico Engine 전용. 먼 그림자 맵을 덜 자주 다시 그립니다: 가장 가까운 것은 매 프레임, 그다음은 2프레임마다, 먼 것은 3프레임마다. Steam Deck에서 FPS가 조금 오릅니다. 먼 그림자가 움직이는 물체보다 한 프레임 늦을 수 있습니다. 매 프레임이 출시 상태 그대로입니다.",
+    "Greyed: not available with the Arico Engine yet.": "회색: 아직 Arico Engine에서 사용할 수 없습니다.",
+    "With the Arico Engine it works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "Arico Engine에서는 안티앨리어싱(DLAA, FSR 또는 TAA)이나 업스케일러 위에서 동작하며, 그 깊이와 움직임을 사용합니다."
   }
 }

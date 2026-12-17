@@ -35,6 +35,7 @@
 #include "native/shadps4/core/guest_heap.h"
 #include "native/native_primitive.h"
 #include "native/native_log.h"
+#include "native/native_systems.h"
 #include "native/native_config.h"
 #include "common/logging/log.h"
 #include "common/thread.h"
@@ -9701,6 +9702,7 @@ void AfterListCleared(u64 slot19) {
 
 /// Mid hook at 012532a0 in DelayPrepareTick, right after 017287c0 cleared the query lock list (r12 = slot 19): K2 lock list (default)
 u64 PS4_SYSV_ABI LockListRefill(Core::GuestHooks::MidContext* c) {
+    Guarded([&]() -> u64 { Core::NativeSystems::Sr2EdgeCycle(); return 0; });
     if (LockList::On() && IsHeapPointer(c->r12)) {
         Guarded([&]() -> u64 { LockList::AfterListCleared(c->r12); return 0; });
     }

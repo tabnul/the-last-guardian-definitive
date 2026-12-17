@@ -149,7 +149,6 @@
     "launcher.resolution": "解析度",
     "launcher.resolution_hint": "原生渲染；寬於 16:9 時可看到更多場景，HUD 會移到畫面邊緣",
     "launcher.fps_30": "30 FPS（同 PS4）",
-    "launcher.deck_preset": "Steam Deck（實驗性）",
     "launcher.fps_60": "60 FPS",
     "launcher.fps_unlocked": "不鎖幀",
     "launcher.fps_hint": "60/不鎖幀會在記憶體中修補 eboot 1.03。在同一位置，不鎖幀的基礎幀率比 60 低約 10 FPS；除非你的電腦能穩定遠超 60，否則請選擇 60",
@@ -576,7 +575,19 @@
     "launcher.disc_check_done": "光碟檢查已儲存為記錄資料夾中的 {file}。請將該檔案或複製的文字傳送給開發者。",
     "launcher.disc_check_copy": "複製",
     "launcher.disc_check_copied": "已複製：請貼到你的 GitHub issue 或訊息中。",
-    "launcher.disc_check_open": "開啟檔案"
+    "launcher.disc_check_open": "開啟檔案",
+    "launcher.deck_preset_fsr3": "Steam Deck FSR 3.1 (Arico Engine)",
+    "launcher.deck_preset_fsr4": "Steam Deck FSR 4 (Arico Engine)",
+    "launcher.shadow_stagger": "陰影時序：遠處陰影更新更少",
+    "launcher.shadow_stagger_hint": "僅限 Arico Engine。減少遠處陰影貼圖的重繪：最近的每幀重繪，下一級每 2 幀，遠處的每 3 幀。在 Steam Deck 上多幾 FPS；遠處陰影可能比移動物體慢一幀。關閉即為原版效果。",
+    "launcher.flags_deck": "Steam Deck",
+    "launcher.deck_job_sleep": "等待時工作執行緒休眠",
+    "launcher.deck_job_sleep_hint": "遊戲的工作執行緒在互相等待時休眠，而不是空轉。在 Steam Deck 上處理器和顯示晶片共用同一個功耗預算，因此圖形能分到更多：平均約多 14% FPS，戰鬥中最明顯。在桌上型電腦上會降低 FPS。圖形預設中的 Steam Deck 選項會將其與「Trico 掛接順序」一起開啟。",
+    "launcher.deck_sr2_edge": "Trico 掛接順序",
+    "launcher.deck_sr2_edge_hint": "作者 @thearturord，感謝！讓 Trico 的掛接步驟等到遊戲重設其物品表之後再執行，使休眠的工作執行緒無法改變順序。請與「等待時工作執行緒休眠」一起使用。",
+    "launcher.renderer_vulkan": "Arico Engine（實驗性）",
+    "launcher.renderer_hint": "預設：擁有全部圖形選項的渲染器，在你的顯示卡上重播 PS4 的圖形工作。\n\nArico Engine（實驗性，預設關閉）：一個新引擎，用自己的 Vulkan 程式碼直接從遊戲本身的渲染呼叫進行繪製，因此從不產生和重播 PS4 圖形工作，從而節省處理器開銷。支援 DLAA、FSR 3.1、FSR 4、TAA 和 XeSS、影格生成、環境光遮蔽和陰影時序。尚不支援（灰色）：HDR、銳化、材質包、陰影解析度、LOD 偏移、非等向性過濾和記憶體開關。切換需重新啟動遊戲。預設清單中的 Steam Deck 選項會選擇它。\n\nArico Engine 是 @thearturord 的作品。他為此投入了大量心血，成果非常出色。",
+    "launcher.renderer_note": "灰色選項暫不支援 Arico Engine。"
   },
   "items": {
     "menu:sharpen": {
@@ -1143,7 +1154,6 @@
     "Since v0.5.2: when the game frees memory, its graphics card copy goes too. Test switch (issue #38): turn it off to check whether a problem started with v0.5.2. Off is the behaviour before v0.5.2. From the Shadow of the Colossus PC port (@AjncSystem, @Oussama268).": "自 v0.5.2 起：遊戲釋放記憶體時，其顯示卡上的副本也會一併釋放。測試開關（issue #38）：關閉它可檢查問題是否從 v0.5.2 開始出現。關閉即 v0.5.2 之前的行為。來自 Shadow of the Colossus PC 移植版（@AjncSystem、@Oussama268）。",
     "Debug: texture cleanup follows the driver": "除錯：紋理清理跟隨驅動",
     "Since v0.5.2: texture cleanup starts at the video memory the driver offers now, never below the start-up limits. Test switch (issue #38): off uses only the start-up limits (the behaviour before v0.5.2), so textures are cleaned up sooner.": "自 v0.5.2 起：紋理清理從驅動當前提供的視訊記憶體開始，且不低於啟動時的限制。測試開關（issue #38）：關閉則只使用啟動時的限制（v0.5.2 之前的行為），因此紋理會更早被清理。",
-    "Greyed with the Vulkan backend because it has nothing for them to do. GPU readback batch: the graphics card uses the game's memory in place, so the normal renderer's copying back is not needed; the game's own read-backs wait for the card through the backend's own calls. Texture cleanup after loads, Keep GPU-only textures, Debug: texture cleanup follows the driver: it keeps no texture cache; every texture is freed together with the game's own texture, never earlier. Debug: give back freed buffer memory: it keeps no graphics card copy of the game's memory.": "使用 Vulkan 後端時這些選項顯示為灰色，因為它們無事可做。GPU 回讀批處理：顯示卡直接使用遊戲的記憶體，因此不需要一般渲染器的回拷；遊戲自己的回讀透過後端自身的呼叫等待顯示卡。載入後清理紋理、保留僅存於 GPU 的紋理、除錯：紋理清理跟隨驅動：不保留紋理快取；每個紋理都與遊戲自己的紋理一同釋放，絕不提前。除錯：歸還已釋放的緩衝區記憶體：不在顯示卡上保留遊戲記憶體的副本。",
     "Show overlay (F10)": "顯示疊加層（F10）",
     "The performance overlay in a corner of the screen.": "螢幕角落的效能疊加層。",
     "What to show": "顯示內容",
@@ -1449,6 +1459,12 @@
     "DLSS needs an NVIDIA RTX graphics card and an up-to-date graphics driver. Anti-aliasing is now set to FSR 3.1.": "DLSS 需要 NVIDIA RTX 顯示卡和最新的顯示卡驅動程式。反鋸齒現已設為 FSR 3.1。",
     "%s does not run on this graphics card. Anti-aliasing is now set to FSR 3.1.": "%s 無法在此顯示卡上執行。反鋸齒現已設為 FSR 3.1。",
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s 無法啟動。更新顯示卡驅動程式可能會有幫助。反鋸齒現已設為 FSR 3.1。",
-    "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s 已停止運作。在重新啟動遊戲前將使用 FSR 3.1。"
+    "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s 已停止運作。在重新啟動遊戲前將使用 FSR 3.1。",
+    "Greyed with the Arico Engine because it has nothing for them to do. GPU readback batch: the graphics card uses the game's memory in place, so the normal renderer's copying back is not needed; the game's own read-backs wait for the card through the backend's own calls. Texture cleanup after loads, Keep GPU-only textures, Debug: texture cleanup follows the driver: it keeps no texture cache; every texture is freed together with the game's own texture, never earlier. Debug: give back freed buffer memory: it keeps no graphics card copy of the game's memory.": "使用 Arico Engine 時這些選項顯示為灰色，因為它們無事可做。GPU 回讀批處理：顯示卡直接使用遊戲的記憶體，因此不需要一般渲染器的回拷；遊戲自己的回讀透過後端自身的呼叫等待顯示卡。載入後清理紋理、保留僅存於 GPU 的紋理、除錯：紋理清理跟隨驅動：不保留紋理快取；每個紋理都與遊戲自己的紋理一同釋放，絕不提前。除錯：歸還已釋放的緩衝區記憶體：不在顯示卡上保留遊戲記憶體的副本。",
+    "Shadow timing": "陰影時序",
+    "Staggered (faster)": "錯開（更快）",
+    "Arico Engine only. Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "僅限 Arico Engine。減少遠處陰影貼圖的重繪：最近的每幀重繪，下一級每 2 幀，遠處的每 3 幀。在 Steam Deck 上多幾 FPS；遠處陰影可能比移動物體慢一幀。每幀即為原版效果。",
+    "Greyed: not available with the Arico Engine yet.": "灰色：暫不支援 Arico Engine。",
+    "With the Arico Engine it works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "使用 Arico Engine 時，它在反鋸齒（DLAA、FSR 或 TAA）或超解析度之上運作：使用它們的深度和運動資訊。"
   }
 }

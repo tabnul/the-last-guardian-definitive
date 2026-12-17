@@ -112,6 +112,9 @@ struct Values {
     /// Lite shadows (1) or as shipped (0): the closest of the sun's four shadow layers left out
     /// (first split distance -1), as the game's own *_Lite cascade presets do; tlg_lua.cpp.
     std::atomic<int> shadow_lite{0};
+    /// Shadow timing (Arico Engine only): 0 = every shadow map every frame (default, as shipped), 1 = the far
+    /// maps redrawn less often (nearest every frame, next every 2nd, far ones every 3rd); native_render_scene.cpp.
+    std::atomic<int> shadow_stagger{0};
     /// Lab tab (menu, live; tuning tests): texture LOD bias under DLAA in quarter steps (-4 =
     /// -1.0, the DLSS guide value), anisotropic filtering forced on mipmapped textures (0 = the
     /// game's own), the half-resolution effect targets drawn at 2x (fog, particles, AO;

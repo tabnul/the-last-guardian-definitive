@@ -120,6 +120,17 @@ TEXT = {
     'game_tail_climb': "Trico's tail climbing fix",
     'game_tail_climb_hint': "Experimental: the boy should no longer climb in place on Trico's moving tail. Changes the game's climbing code, so it works on every graphics card. Not fully tested: letting go, shake-offs, ropes and chains may behave differently. By @YsraEstudos. On by default.",
     'flags_rdna': 'RDNA2: possible improvements',
+    'flags_deck': 'Steam Deck',
+    'deck_job_sleep': 'Workers sleep while blocked',
+    'deck_job_sleep_hint': ("The game's worker threads sleep instead of spinning while they wait for each other. "
+                            'On the Steam Deck the processor and the graphics share one power budget, so the '
+                            'graphics get more: about 14% more FPS on average there, most in fights. On a desktop PC '
+                            'it costs FPS. The Steam Deck entries in the graphics presets turn it on, together with '
+                            'Trico attachment order.'),
+    'deck_sr2_edge': 'Trico attachment order',
+    'deck_sr2_edge_hint': ("By @thearturord, thanks! Makes Trico's attachment step wait until the game has reset its "
+                           'item table, so the sleeping workers cannot change the order. Use it together with '
+                           "'Workers sleep while blocked'."),
     'rdna_memory_priority': 'Memory priority',
     'rdna_memory_priority_hint': 'Tells the graphics driver which memory matters most, so it stays on the card. May help older AMD cards (RDNA2, such as RX 6000). No gain measured on newer cards. By @YsraEstudos. Off by default.',
     'rdna_wave64': 'Wave64 shader stages',
@@ -213,12 +224,17 @@ TEXT = {
     'gpu': 'Graphics card',
     'renderer': 'Renderer',
     'renderer_default': 'Default',
-    'renderer_vulkan': 'Vulkan backend (experimental)',
-    'renderer_hint': ('Default: the renderer with every graphics option. Vulkan backend: draws straight from the game\'s own '
-                      'render calls (experimental, restart to switch); the options it does not have yet are greyed out '
-                      'and left out at start: upscaling, anti-aliasing, frame generation, HDR, sharpening, presets, '
-                      'texture packs, shadow resolution, LOD bias, anisotropic filtering and the memory switches.'),
-    'renderer_note': 'Greyed options are not available with the Vulkan backend yet.',
+    'renderer_vulkan': 'Arico Engine (experimental)',
+    'renderer_hint': ('Default: the renderer with every graphics option, which replays the PS4\'s graphics work on your '
+                      'graphics card.\n\nArico Engine (experimental, off by default): a new engine that draws straight '
+                      'from the game\'s own render calls with its own Vulkan code, so the PS4 graphics work is never '
+                      'made and replayed, which saves processor work. It has DLAA, FSR 3.1, FSR 4, '
+                      'TAA and XeSS, frame generation, ambient occlusion and shadow timing. Not yet: HDR, sharpening, '
+                      'texture packs, shadow resolution, LOD bias, anisotropic filtering and the memory switches '
+                      '(greyed out). Restart the game to switch. The Steam Deck entries in the preset list pick it.\n\n'
+                      'The Arico Engine is the work of @thearturord. A great deal of effort went into it, with great '
+                      'results.'),
+    'renderer_note': 'Greyed options are not available with the Arico Engine yet.',
     'renderer_disabled': 'disabled',
     'gpu_auto': 'Automatic (most video memory)',
     'monitor': 'Monitor',
@@ -234,7 +250,8 @@ TEXT = {
     'resolution': 'Resolution',
     'resolution_hint': 'Rendered natively; wider than 16:9 shows more of the scene and moves the HUD out to the edges',
     'fps_30': '30 FPS (as on PS4)',
-    'deck_preset': 'Steam Deck (experimental)',
+    'deck_preset_fsr3': 'Steam Deck FSR 3.1 (Arico Engine)',
+    'deck_preset_fsr4': 'Steam Deck FSR 4 (Arico Engine)',
     'fps_60': '60 FPS',
     'fps_120': '120 FPS',
     'fps_unlocked': 'Unlocked (up to the display)',
@@ -591,6 +608,10 @@ TEXT = {
     'shadow_lite_hint': ("Leaves out the closest of the game's four shadow layers, as the game itself does in "
                          'some areas. A few % more FPS on older CPUs and the Steam Deck; shadows close to the '
                          'camera get a little softer. Off is as shipped.'),
+    'shadow_stagger': 'Shadow timing: far shadows less often',
+    'shadow_stagger_hint': ('Arico Engine only. Redraws the far shadow maps less often: the nearest every frame, the '
+                            'next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far '
+                            'shadows can trail moving objects by a frame. Off is as shipped.'),
     'effect_fog_distance': 'Fog distance',
     'effect_fog_distance_hint': ('Where the fog starts and reaches full strength. Default 100% is as shipped; lower '
                                  'brings the fog closer.'),
@@ -2765,6 +2786,10 @@ class Launcher:
         for name, _, _, _, default in tlg_run.DEBUG_FLAGS:
             if name.startswith('rdna_'):
                 flag_box(name, default)
+        heading('flags_deck')
+        for name, _, _, _, default in tlg_run.DEBUG_FLAGS:
+            if name.startswith('deck_'):
+                flag_box(name, default)
         # Memory test switches (issue #38; tlg.ini, apply at once), moved from Advanced (2026-11-12).
         heading('flags_memory')
         ini_now = tlg_run.read_ini(tlg_run.USER_DIR / 'tlg.ini')
@@ -3517,7 +3542,8 @@ class Launcher:
         self.hint(parent, row + 4, 2, 'texture_pack_hint')
         ttk.Button(parent, text=self.t('texbuild_button'), command=self.open_texbuild).grid(
             row=row + 5, column=1, sticky='w', padx=6, pady=(0, 2))
-        self.theirs(self.preset_box, self.pack_box, *save.winfo_children())
+        # the preset list stays usable under the Arico Engine: the Steam Deck entries live in it
+        self.theirs(self.pack_box, *save.winfo_children())
         self.refresh_preset()
         self.refresh_texture_pack()
         self.ini_stamp = self.ini_files_stamp()
@@ -3598,7 +3624,7 @@ class Launcher:
         self.refresh_preset()
 
     def preset_label(self, index, name):
-        builtin = ('preset_stock', 'preset_recommended', 'preset_lowend', 'deck_preset')
+        builtin = ('preset_stock', 'preset_recommended', 'preset_lowend', 'deck_preset_fsr3', 'deck_preset_fsr4')
         return self.t(builtin[index]) if index < len(builtin) else name
 
     def refresh_preset(self):
@@ -3618,8 +3644,10 @@ class Launcher:
         ini_path = tlg_run.USER_DIR / 'tlg.ini'
         old_ini = tlg_run.read_ini(ini_path)
         values = {**self.presets[index][1], 'game_smaa': 1}  # as the in-game menu (SetUpscaler)
-        if index == preset_share.DECK_INDEX:  # the Steam Deck entry: its resolution and frame rate too
+        old_renderer = self.settings.get('renderer', 'default')
+        if index in preset_share.DECK_INDEXES:  # a Steam Deck entry: its resolution, frame rate, engine and flags too
             preset_share.remember_before_deck(self.settings, old_ini)
+            preset_share.deck_flags_on(self.settings)
             new_settings = dict(preset_share.DECK_SETTINGS)
         else:  # leaving the Deck entry puts back what it changed (issue #112)
             new_settings, leave_ini = preset_share.leave_deck(self.settings, old_ini, tlg_run.DEFAULT_SETTINGS)
@@ -3629,11 +3657,20 @@ class Launcher:
         self.settings.update(new_settings)
         tlg_run.save_settings(self.settings)
         for key, value in new_settings.items():
+            if key not in self.combo_boxes:
+                continue
             box, choices = self.combo_boxes[key]
             if value in choices:
                 box.current(choices.index(value))
+        flags = self.settings.get('debug_flags') or {}
+        for name in preset_share.DECK_FLAGS:  # the Deck pair's boxes on the Debug page
+            holder = getattr(self, 'flag_boxes', {}).get(name)
+            if holder is not None:
+                holder[1].set(bool(flags.get(name)))
         if new_settings:
             self.refresh_status()
+        if self.settings.get('renderer', 'default') != old_renderer:
+            self.renderer_changed()  # greys or ungreys the other renderer's rows
         self.reload_ini()
         self.refresh_preset()
 
@@ -3950,8 +3987,13 @@ class Launcher:
                         command=lambda: write({'shadow_lite': int(lite.get())})).grid(
             row=7, column=0, columnspan=4, sticky='w')
         hint(scene, 8, 'shadow_lite_hint', on_off(False), on_off(False))
+        stagger = tk.BooleanVar(value=number('shadow_stagger', 0) != 0)
+        ttk.Checkbutton(scene, text=self.t('shadow_stagger'), variable=stagger,
+                        command=lambda: write({'shadow_stagger': int(stagger.get())})).grid(
+            row=9, column=0, columnspan=4, sticky='w')
+        hint(scene, 10, 'shadow_stagger_hint', on_off(False), on_off(False))
         # Textures (the in-game menu's Image tab): LOD bias, anisotropic filtering.
-        row = 9
+        row = 11
         ttk.Separator(scene).grid(row=row, column=0, columnspan=5, sticky='ew', pady=(8, 4))
         ttk.Label(scene, text=self.t('textures'), foreground=MUTED).grid(row=row + 1, column=0, columnspan=4, sticky='w')
         bias_text = lambda quarters: f'{quarters * 0.25:+.2f}'
@@ -4028,8 +4070,9 @@ class Launcher:
             shadow.current(0)
             grass.set(True)
             lite.set(False)
+            stagger.set(False)
             aniso.current(len(ANISO_LEVELS) - 1)
-            write({'shadow_scale': 1, 'grass_smooth': 1, 'shadow_lite': 0, 'aniso': 16, 'texture_pack': 'off'})
+            write({'shadow_scale': 1, 'grass_smooth': 1, 'shadow_lite': 0, 'shadow_stagger': 0, 'aniso': 16, 'texture_pack': 'off'})
             self.refresh_texture_pack()
             bias_slider.set(LOD_BIAS_DEFAULT)
             bias_moved(LOD_BIAS_DEFAULT)

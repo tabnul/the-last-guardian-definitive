@@ -236,6 +236,10 @@ DEBUG_FLAGS = (
     ('rdna_wave64', 'TLG_WAVE64_STAGES', '1', None, False),            # PR #173
     ('rdna_sem_spin', 'TLG_SEM_SPIN', '1', None, False),               # PR #174
     ('rdna_submit_draws', 'TLG_SUBMIT_DRAWS', '1024', None, False),    # PR #174, AMD cards only
+    # Steam Deck pair (from @thearturord's Bazzite iGPU work): the Steam Deck entries tick both
+    # (preset_share.DECK_FLAGS). Deck 12-17: fights 21.5 -> 27.5 FPS; a desktop loses FPS with it.
+    ('deck_job_sleep', 'TLG_JOB_BLOCKED_SLEEP', '1', None, False),
+    ('deck_sr2_edge', 'TLG_SR2_EDGE', '1', None, False),               # @thearturord
 )
 DEBUG_LOG_FLAGS = tuple(flag[0] for flag in DEBUG_FLAGS if flag[0].startswith('log_'))
 

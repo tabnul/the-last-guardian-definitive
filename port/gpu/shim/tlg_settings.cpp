@@ -36,7 +36,8 @@ constexpr std::pair<const char*, Effect> EffectKeys[] = {
     {"game_sharpen", &Values::game_sharpen}, {"shadow_distance", &Values::shadow_distance},
     {"trico_feathers", &Values::trico_feathers}, {"boy_wind", &Values::boy_wind}, {"tree_wind", &Values::tree_wind},
     {"fog_distance", &Values::fog_distance}, {"haze_fringe", &Values::haze_fringe},
-    {"grass_smooth", &Values::grass_smooth}, {"shadow_lite", &Values::shadow_lite}};
+    {"grass_smooth", &Values::grass_smooth}, {"shadow_lite", &Values::shadow_lite},
+    {"shadow_stagger", &Values::shadow_stagger}};
 
 std::atomic<int>* EffectSetting(Values& v, const std::string& key) {
     for (const auto& [name, member] : EffectKeys)
@@ -573,7 +574,7 @@ void Load() {
         {"TLG_CAS", "cas"},                          {"TLG_COLOR_ADJUST", "color_adjust"},
         {"TLG_HDR", "hdr"},                          {"TLG_FG", "frame_generation"},
         {"TLG_ARENA_RELEASE", "arena_release"},      {"TLG_GC_LIVE_BUDGET", "gc_live_budget"},
-        {"TLG_SHADOW_DISTANCE", "shadow_distance"}, {"TLG_SHADOW_LITE", "shadow_lite"},
+        {"TLG_SHADOW_DISTANCE", "shadow_distance"}, {"TLG_SHADOW_LITE", "shadow_lite"}, {"TLG_SHADOW_STAGGER", "shadow_stagger"},
         {"TLG_SHADOW_SCALE", "shadow_scale"},       {"TLG_ANISO", "aniso"},
         {"TLG_SHADER_PREBUILD", "shader_prebuild"},
     };
@@ -1178,7 +1179,7 @@ int SaveGraphicsPreset(const std::string& name) {
     clean.erase(0, clean.find_first_not_of(' '));
     clean.erase(clean.find_last_not_of(' ') + 1);
     if (clean.empty() || clean == "Stock" || clean == "Recommended" || clean == "Low-end PC" ||
-        clean == "Steam Deck")
+        clean == "Steam Deck" || clean == "Steam Deck FSR 31" || clean == "Steam Deck FSR 4")  // launcher-only entries
         return -1;
     std::error_code error;
     std::filesystem::create_directories(PresetDir(), error);

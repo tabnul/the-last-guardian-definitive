@@ -844,7 +844,7 @@ void EndTheirs() {
 }
 void TheirsNote() {
     if (BackendRuns()) {
-        ImGui::TextDisabled("%s", TR("Greyed: not available with the Vulkan backend yet."));
+        ImGui::TextDisabled("%s", TR("Greyed: not available with the Arico Engine yet."));
     }
 }
 
@@ -895,7 +895,7 @@ void ImageTab() {
                                : TR("With VSync on, the screen's refresh rate must be at least twice the game's frame rate.");
             if (backend_fg_live) {
                 fg_help += ' ';
-                fg_help += TR("With the Vulkan backend it works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.");
+                fg_help += TR("With the Arico Engine it works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.");
             }
             Row(TR("Frame generation"));
             ImGui::BeginDisabled(blocked);
@@ -1157,6 +1157,12 @@ void ImageTab() {
         static const int lite_values[] = {0, 1};
         ChoiceRow(TR("Lite shadows"), s.shadow_lite, lite_labels, lite_values, 2,
                   TR("Leaves out the closest of the game's four shadow layers, as the game itself does in some areas. A few % more FPS on older CPUs and the Steam Deck; shadows close to the camera get a little softer. Off is as shipped."), d.shadow_lite, 0);
+        static const char* const stagger_labels[] = {TR("Every frame (default)"), TR("Staggered (faster)")};
+        static const int stagger_values[] = {0, 1};
+        ImGui::BeginDisabled(!BackendRuns()); // only the Arico Engine has it
+        ChoiceRow(TR("Shadow timing"), s.shadow_stagger, stagger_labels, stagger_values, 2,
+                  TR("Arico Engine only. Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped."), d.shadow_stagger, 0);
+        ImGui::EndDisabled();
         SliderRow(TR("Haze color fringe"), s.haze_fringe, 0, 100, "%d%%",
                   TR("The game's chromatic aberration on the light haze: yellow and blue edges around objects against fog, strongest toward the screen edges. Sharp anti-aliasing (DLAA, DLSS) makes it stand out more. Default 0% gives clean edges; 100% is as shipped."), d.haze_fringe, 100);
         ImGui::EndTable();
@@ -1393,7 +1399,7 @@ void PerformanceTab() {
     if (BackendRuns()) {
         // VKB: why the rows above stay greyed with the Vulkan backend (vkb_device.cpp NoteUnusedRendererSwitches logs the changed ones)
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextDisabled("%s", TR("Greyed with the Vulkan backend because it has nothing for them to do. GPU readback batch: the graphics card "
+        ImGui::TextDisabled("%s", TR("Greyed with the Arico Engine because it has nothing for them to do. GPU readback batch: the graphics card "
                                      "uses the game's memory in place, so the normal renderer's copying back is not needed; the "
                                      "game's own read-backs wait for the card through the backend's own calls. Texture cleanup after loads, Keep "
                                      "GPU-only textures, Debug: texture cleanup follows the driver: it keeps no texture cache; every texture "

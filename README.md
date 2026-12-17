@@ -5,6 +5,7 @@
 <p align="center">
   <a href="https://github.com/tabnul/the-last-guardian-definitive/releases/latest"><img src="https://img.shields.io/github/v/release/tabnul/the-last-guardian-definitive?label=download&style=for-the-badge&color=d9a441" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-2f6f4f?style=for-the-badge" alt="Windows and Linux">
+  <a href="#verified-on"><img src="https://img.shields.io/badge/steam%20deck-30%20FPS%20profiles-1a7f64?style=for-the-badge&logo=steamdeck&logoColor=white" alt="Steam Deck: 30 FPS profiles"></a>
   <a href="port/LICENSE"><img src="https://img.shields.io/badge/license-GPL--2.0-555?style=for-the-badge" alt="GPL-2.0"></a>
   <a href="https://playported.com/ports/1466-the-last-guardian/"><img src="https://playported.com/badge.svg" alt="Listed on PlayPorted"></a>
   <a href="https://recomplauncher.com/game/the-last-guardian-definitive"><img src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" alt="Get it on RecompLauncher" height="28"></a>
@@ -13,7 +14,9 @@
 <p align="center"><i>A fan project, by fans, for fans.</i></p>
 
 An unofficial Windows and Linux PC port of The Last Guardian (PS4). The game code runs natively on
-your CPU. The graphics still go through a translation layer based on the shadPS4 emulator. It adds
+your CPU. The graphics go through a translation layer based on the shadPS4 emulator, or through the
+[Arico Engine](docs/arico-engine.md) by @thearturord (experimental), which skips that layer: faster,
+and true to the game at high frame rates. It adds
 DLSS and FSR, frame generation, ultrawide support, an optional texture pack, an in-game graphics menu
 and a [photo mode](#photo-mode).
 It also brings back many
@@ -22,6 +25,9 @@ see [Cut and hidden content](#cut-and-hidden-content) and the [full guide](docs/
 
 > **Work in progress:** we are bringing back much more that the developers cut, or that the game
 > keeps locked behind its trophies. New finds arrive with each release.
+
+> **Tested on Steam Deck:** every release is checked on a Steam Deck before it goes out, aimed at
+> a steady 30 FPS. Pick a Steam Deck entry in the launcher's preset list.
 
 > **Playable from start to end:** you can play the whole game through at any frame rate, up to
 > 120 FPS and beyond.
@@ -37,6 +43,12 @@ No game files are included. You need your own copy, dumped from your own PS4.
 
 **Made by us, not in any version of the game:**
 
+- **[Arico Engine (experimental)](docs/arico-engine.md):** a new graphics engine by
+  @thearturord that skips the PS4 emulation layer. Faster on every PC (60% on a Steam Deck in the
+  heaviest scenes), the game as designed at high frame rates, and built for the future, with ray tracing and
+  more within reach.
+  The Steam Deck entries turn it on. On other PCs, pick it under *Renderer* on the launcher's
+  Graphics page.
 - **[Photo mode](#photo-mode):** freeze the world, fly a free camera anywhere and save lossless
   PNG screenshots at full render resolution.
 - **[Free camera, live world](#photo-mode):** unfreeze the world and keep the free camera. Watch
@@ -208,9 +220,13 @@ Each setting shows what the game originally used and what we recommend.
   up only matter in the unlocked mode. A few scenes always drop to 30 FPS for a moment to fix a game
   bug (the falling and collapsing bridges, Trico's jump down from the last pillar in the Condor Clash
   stage); no limit setting overrules that.
-- **Steam Deck (experimental):** a graphics preset in the launcher, next to Stock and
-  Recommended, sets the game up for a Steam Deck: 1280x800, 30 FPS, no upscaling, frame
-  generation off, and every graphics setting at Stock (as on PS4). It is new and still being tuned: tell us how it runs.
+- **Steam Deck (experimental):** two entries in the launcher's preset list, next to Stock and
+  Recommended: **Steam Deck FSR 3.1** (slightly more FPS) and **Steam Deck FSR 4** (fewer
+  artifacts, slightly fewer FPS). Both turn on the [Arico Engine](docs/arico-engine.md) and set
+  1280x800 with Quality upscaling, a 30 FPS lock, no frame generation, lighter shadows (50 m),
+  shadow timing and two Steam Deck debug flags. Ambient occlusion and the far landscape stay on.
+  Picking another preset puts the renderer and the flags back as they were. Every release is
+  checked on a Steam Deck, aimed at a steady 30 FPS. Tell us how it runs.
 - **Shader stutter:** shaders are prepared at start from shader recipes (from
   [bloodborne_pc](https://github.com/deadinside28/bloodborne_pc) by @deadinside28), so new
   drivers and updates don't bring the stutter back. The port also comes with a shader list: on
@@ -267,7 +283,7 @@ Settings that made no visible difference were left out; see
 | RX 9060 XT | SteamOS, Windows 11 | 1920x1080, FSR 4 AA | 60-100 |
 | RX 6600 | SteamOS | 1920x1080, FSR 3.1 AA, 60 FPS cap | mostly 60 |
 | RX 580 | Windows | 1920x1080 | steady 30 (capped) in the starting area; not measured further |
-| Steam Deck | SteamOS | 1280x800 | works, but under 20 in heavy scenes |
+| Steam Deck | SteamOS | Steam Deck entries (Arico Engine, 1280x800, Quality upscaling) | 30 lock; without it the 10 heaviest scenes run 30-37 FPS (FSR 3.1) / 28-33 (FSR 4), lighter scenes 36-52 / 33-44 |
 
 <details>
 <summary>Screenshots: stock vs this port</summary>

@@ -149,7 +149,6 @@
     "launcher.resolution": "Resolutie",
     "launcher.resolution_hint": "Native gerenderd; breder dan 16:9 laat meer van de scène zien en schuift de HUD naar de randen",
     "launcher.fps_30": "30 FPS (zoals op PS4)",
-    "launcher.deck_preset": "Steam Deck (experimenteel)",
     "launcher.fps_60": "60 FPS",
     "launcher.fps_unlocked": "Onbegrensd",
     "launcher.fps_hint": "60/onbegrensd-patch eboot 1.03 in het geheugen. Onbegrensd verlaagt de basisframerate met ongeveer 10 FPS ten opzichte van 60 op dezelfde plek; kies 60 tenzij je pc ruim boven de 60 draait",
@@ -576,7 +575,19 @@
     "launcher.disc_check_done": "Disccontrole opgeslagen als {file} in de logmap. Stuur dat bestand of de gekopieerde tekst naar de ontwikkelaars.",
     "launcher.disc_check_copy": "Kopiëren",
     "launcher.disc_check_copied": "Gekopieerd: plak het in je GitHub-issue of bericht.",
-    "launcher.disc_check_open": "Bestand openen"
+    "launcher.disc_check_open": "Bestand openen",
+    "launcher.deck_preset_fsr3": "Steam Deck FSR 3.1 (Arico Engine)",
+    "launcher.deck_preset_fsr4": "Steam Deck FSR 4 (Arico Engine)",
+    "launcher.shadow_stagger": "Schaduwtiming: verre schaduwen minder vaak",
+    "launcher.shadow_stagger_hint": "Alleen Arico Engine. Tekent de verre schaduwkaarten minder vaak opnieuw: de dichtstbijzijnde elk frame, de volgende elk 2e frame, de verre elk 3e. Een paar FPS meer op de Steam Deck; verre schaduwen kunnen een frame achter bewegende objecten aan lopen. Uit is zoals uitgebracht.",
+    "launcher.flags_deck": "Steam Deck",
+    "launcher.deck_job_sleep": "Workers slapen tijdens wachten",
+    "launcher.deck_job_sleep_hint": "De werkthreads van de game slapen in plaats van rond te draaien terwijl ze op elkaar wachten. Op de Steam Deck delen processor en grafische chip één stroombudget, dus de grafische kant krijgt meer: daar gemiddeld zo'n 14% meer FPS, het meest in gevechten. Op een desktop-pc kost het FPS. De Steam Deck-items in de grafische voorinstellingen zetten het aan, samen met \"Trico-koppelvolgorde\".",
+    "launcher.deck_sr2_edge": "Trico-koppelvolgorde",
+    "launcher.deck_sr2_edge_hint": "Door @thearturord, bedankt! Laat de koppelstap van Trico wachten tot de game zijn objecttabel heeft gereset, zodat de slapende workers de volgorde niet kunnen veranderen. Gebruik het samen met \"Workers slapen tijdens wachten\".",
+    "launcher.renderer_vulkan": "Arico Engine (experimenteel)",
+    "launcher.renderer_hint": "Standaard: de renderer met alle grafische opties, die het grafische werk van de PS4 op je videokaart naspeelt.\n\nArico Engine (experimenteel, standaard uit): een nieuwe engine die rechtstreeks tekent vanuit de eigen render-aanroepen van de game, met eigen Vulkan-code. Het grafische werk van de PS4 wordt dus nooit gemaakt en nagespeeld, wat processorwerk scheelt. Hij heeft DLAA, FSR 3.1, FSR 4, TAA en XeSS, frame generation, ambient occlusion en schaduwtiming. Nog niet: HDR, verscherpen, texture packs, schaduwresolutie, LOD-bias, anisotrope filtering en de geheugenschakelaars (grijs). Start de game opnieuw om te wisselen. De Steam Deck-items in de lijst met voorinstellingen kiezen hem.\n\nDe Arico Engine is het werk van @thearturord. Er is ontzettend veel werk in gestoken, met geweldige resultaten.",
+    "launcher.renderer_note": "Grijze opties zijn nog niet beschikbaar met de Arico Engine."
   },
   "items": {
     "menu:sharpen": {
@@ -1143,7 +1154,6 @@
     "Since v0.5.2: when the game frees memory, its graphics card copy goes too. Test switch (issue #38): turn it off to check whether a problem started with v0.5.2. Off is the behaviour before v0.5.2. From the Shadow of the Colossus PC port (@AjncSystem, @Oussama268).": "Sinds v0.5.2: als de game geheugen vrijgeeft, gaat de kopie op de videokaart ook weg. Testschakelaar (issue #38): zet hem uit om te kijken of een probleem met v0.5.2 begon. Uit is het gedrag van vóór v0.5.2. Uit de Shadow of the Colossus PC-port (@AjncSystem, @Oussama268).",
     "Debug: texture cleanup follows the driver": "Debug: texture-opruiming volgt de driver",
     "Since v0.5.2: texture cleanup starts at the video memory the driver offers now, never below the start-up limits. Test switch (issue #38): off uses only the start-up limits (the behaviour before v0.5.2), so textures are cleaned up sooner.": "Sinds v0.5.2: texture-opruiming begint bij het videogeheugen dat de driver nu aanbiedt, nooit onder de opstartlimieten. Testschakelaar (issue #38): uit gebruikt alleen de opstartlimieten (het gedrag van vóór v0.5.2), dus textures worden eerder opgeruimd.",
-    "Greyed with the Vulkan backend because it has nothing for them to do. GPU readback batch: the graphics card uses the game's memory in place, so the normal renderer's copying back is not needed; the game's own read-backs wait for the card through the backend's own calls. Texture cleanup after loads, Keep GPU-only textures, Debug: texture cleanup follows the driver: it keeps no texture cache; every texture is freed together with the game's own texture, never earlier. Debug: give back freed buffer memory: it keeps no graphics card copy of the game's memory.": "Grijs met de Vulkan-backend, omdat die er niets mee hoeft te doen. GPU-readback-batch: de videokaart gebruikt het geheugen van de game direct, dus het terugkopiëren van de normale renderer is niet nodig; de eigen teruglezingen van de game wachten op de kaart via de eigen aanroepen van de backend. Textures opruimen na laden, GPU-only textures bewaren, Debug: texture-opruiming volgt de driver: er is geen texturecache; elke texture wordt samen met de texture van de game vrijgegeven, nooit eerder. Debug: vrijgegeven buffergeheugen teruggeven: er staat geen kopie van het gamegeheugen op de videokaart.",
     "Show overlay (F10)": "Overlay tonen (F10)",
     "The performance overlay in a corner of the screen.": "De prestatie-overlay in een hoek van het scherm.",
     "What to show": "Wat tonen",
@@ -1449,6 +1459,12 @@
     "DLSS needs an NVIDIA RTX graphics card and an up-to-date graphics driver. Anti-aliasing is now set to FSR 3.1.": "DLSS heeft een NVIDIA RTX-videokaart en een recente videodriver nodig. Anti-aliasing staat nu op FSR 3.1.",
     "%s does not run on this graphics card. Anti-aliasing is now set to FSR 3.1.": "%s werkt niet op deze videokaart. Anti-aliasing staat nu op FSR 3.1.",
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s kon niet starten. De videodriver bijwerken kan helpen. Anti-aliasing staat nu op FSR 3.1.",
-    "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s werkt niet meer. Tot het spel opnieuw start wordt FSR 3.1 gebruikt."
+    "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s werkt niet meer. Tot het spel opnieuw start wordt FSR 3.1 gebruikt.",
+    "Greyed with the Arico Engine because it has nothing for them to do. GPU readback batch: the graphics card uses the game's memory in place, so the normal renderer's copying back is not needed; the game's own read-backs wait for the card through the backend's own calls. Texture cleanup after loads, Keep GPU-only textures, Debug: texture cleanup follows the driver: it keeps no texture cache; every texture is freed together with the game's own texture, never earlier. Debug: give back freed buffer memory: it keeps no graphics card copy of the game's memory.": "Grijs met de Arico Engine, omdat die er niets mee hoeft te doen. GPU-readback-batch: de videokaart gebruikt het geheugen van de game direct, dus het terugkopiëren van de normale renderer is niet nodig; de eigen teruglezingen van de game wachten op de kaart via de eigen aanroepen van de backend. Textures opruimen na laden, GPU-only textures bewaren, Debug: texture-opruiming volgt de driver: er is geen texturecache; elke texture wordt samen met de texture van de game vrijgegeven, nooit eerder. Debug: vrijgegeven buffergeheugen teruggeven: er staat geen kopie van het gamegeheugen op de videokaart.",
+    "Shadow timing": "Schaduwtiming",
+    "Staggered (faster)": "Gespreid (sneller)",
+    "Arico Engine only. Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "Alleen Arico Engine. Tekent de verre schaduwkaarten minder vaak opnieuw: de dichtstbijzijnde elk frame, de volgende elk 2e frame, de verre elk 3e. Een paar FPS meer op de Steam Deck; verre schaduwen kunnen een frame achter bewegende objecten aan lopen. Elk frame is zoals uitgebracht.",
+    "Greyed: not available with the Arico Engine yet.": "Grijs: nog niet beschikbaar met de Arico Engine.",
+    "With the Arico Engine it works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "Met de Arico Engine werkt het bovenop een anti-aliasing (DLAA, FSR of TAA) of een upscaler: het gebruikt hun diepte en beweging."
   }
 }

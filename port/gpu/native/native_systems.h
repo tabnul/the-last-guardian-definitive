@@ -31,6 +31,8 @@ u64 PS4_SYSV_ABI SmallAnimalPrepareTick(u64, u64, u64, u64, u64, u64, u64, u64);
 /// + 0x100 bit 3) changes, seven tasks' dependencies are rewired (Lua, script GC, behind-physics scripts, world transform, editor, object
 /// manager, AI interests). Call hook "systems_limiter".
 u64 PS4_SYSV_ABI FramerateLimitterTick(u64, u64, u64, u64, u64, u64, u64, u64);
+/// TLG_SR2_EDGE=1 (@thearturord) orders Trico's attachment queries after DelayPrepareTick resets the item table.
+void Sr2EdgeCycle();
 
 /// mission_commands_break (ghidra 0x01960180): finished mission commands dropped from the list, then each remaining one gets its break
 /// step (0x01953380) outside the list lock. Call hook "systems_mission_break".

@@ -79,21 +79,43 @@ class DeckPreset(unittest.TestCase):
         self.assertIn(preset_share.DECK_SETTINGS['resolution'], tlg_run.RESOLUTIONS)
         self.assertIn(preset_share.DECK_SETTINGS['frame_rate'], tlg_run.FRAME_RATES)
 
-    def test_look_is_lowend(self):
-        self.assertTrue(preset_share.game_preset_matches(preset_share.DECK_INI, preset_share.GAME_LOWEND))
+    def test_look_is_lowend_with_ao_and_far_landscape(self):
+        for ini in (preset_share.DECK_FSR3_INI, preset_share.DECK_FSR4_INI):
+            look = {k: v for k, v in preset_share.GAME_LOWEND.items() if k not in ('motion_blur', 'dlaa', 'shadow_stagger')}
+            self.assertTrue(preset_share.game_preset_matches(ini, look))
+            self.assertEqual(ini['ssao'], '100')
+        self.assertEqual(preset_share.DECK_FSR3_INI['upscaler'], 'fsr3')
+        self.assertEqual(preset_share.DECK_FSR4_INI['upscaler'], 'fsr4')
+
+    def test_deck_runs_the_arico_engine(self):
+        self.assertEqual(preset_share.DECK_SETTINGS['renderer'], 'vulkan')
+        import tlg_run
+        self.assertIn('vulkan', tlg_run.RENDERERS)
+        self.assertEqual(tlg_run.DEFAULT_SETTINGS['renderer'], 'default')  # everyone else: not by default
+        names = {flag[0]: flag for flag in tlg_run.DEBUG_FLAGS}
+        for name in preset_share.DECK_FLAGS:
+            self.assertIn(name, names)
+            self.assertFalse(names[name][4])  # off by default
+
+    def test_deck_names_reserved_in_game_too(self):
+        for name in preset_share.DECK_NAMES:
+            self.assertIn('"' + name.replace('.', '') + '"', CPP)
 
     def test_shown_in_the_list(self):
         import tempfile
         with tempfile.TemporaryDirectory() as folder:
             presets = preset_share.launcher_presets(folder)
-            self.assertIsNone(preset_share.save_game_preset(folder, preset_share.DECK_NAME, {}))
+            for name in preset_share.DECK_NAMES:
+                self.assertIsNone(preset_share.save_game_preset(folder, name, {}))
             self.assertIsNone(preset_share.save_game_preset(folder, preset_share.LOWEND_NAME, {}))
-        self.assertEqual(presets[preset_share.DECK_INDEX][0], preset_share.DECK_NAME)
+        self.assertEqual([presets[i][0] for i in preset_share.DECK_INDEXES], list(preset_share.DECK_NAMES))
         self.assertEqual(presets[2][0], preset_share.LOWEND_NAME)
         deck, other = preset_share.DECK_SETTINGS, {'resolution': '1920x1080', 'frame_rate': '60'}
-        # With the Deck's screen settings the list shows the Deck entry, without them Low-end PC.
-        self.assertEqual(preset_share.current_preset(presets, preset_share.DECK_INI, deck), preset_share.DECK_INDEX)
-        self.assertEqual(preset_share.current_preset(presets, preset_share.DECK_INI, other), 2)
+        # With the Deck's screen settings the list shows the Deck entry, without them none.
+        fsr3, fsr4 = preset_share.DECK_INDEXES
+        self.assertEqual(preset_share.current_preset(presets, preset_share.DECK_FSR3_INI, deck), fsr3)
+        self.assertEqual(preset_share.current_preset(presets, preset_share.DECK_FSR4_INI, deck), fsr4)
+        self.assertEqual(preset_share.current_preset(presets, preset_share.DECK_FSR4_INI, other), -1)
         self.assertEqual(preset_share.current_preset(presets, preset_share.GAME_LOWEND, other), 2)
         self.assertEqual(preset_share.current_preset(presets, preset_share.GAME_STOCK, other), 0)
         self.assertEqual(preset_share.current_preset(presets, preset_share.GAME_RECOMMENDED, deck), 1)

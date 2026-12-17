@@ -231,15 +231,19 @@ class ValidationTests(Base):
 
     def test_leaving_the_deck_entry_puts_back_what_it_changed(self):
         # Issue #112: Low-end PC after the Steam Deck entry showed the Deck again (1280x800 at 30 stayed).
-        defaults = {'resolution': '1920x1080', 'frame_rate': '30'}
-        settings = {'resolution': '2560x1440', 'frame_rate': '60'}
+        defaults = {'resolution': '1920x1080', 'frame_rate': '30', 'renderer': 'default'}
+        settings = {'resolution': '2560x1440', 'frame_rate': '60', 'debug_flags': {'deck_sr2_edge': False}}
         ini = {'upscaler': 'dlss', 'aa_row': '1', 'preset': '2'}
         preset_share.remember_before_deck(settings, ini)
         settings.update(preset_share.DECK_SETTINGS)
-        ini.update(preset_share.DECK_INI)
+        ini.update(preset_share.DECK_FSR3_INI)
+        preset_share.deck_flags_on(settings)
         preset_share.remember_before_deck(settings, ini)  # the Deck twice keeps the first values
+        ini.update(preset_share.DECK_FSR4_INI)
+        preset_share.remember_before_deck(settings, ini)  # and so does the other Deck entry
         new_settings, new_ini = preset_share.leave_deck(settings, ini, defaults)
-        self.assertEqual(new_settings, {'resolution': '2560x1440', 'frame_rate': '60'})
+        self.assertEqual(new_settings, {'resolution': '2560x1440', 'frame_rate': '60', 'renderer': 'default'})
+        self.assertEqual(settings['debug_flags'], {'deck_sr2_edge': False})  # the Deck pair as it was before
         self.assertEqual(new_ini, {'upscaler': 'dlss', 'aa_row': '1', 'preset': '2', 'frame_generation': '0'})
         self.assertNotIn(preset_share.BEFORE_DECK, settings)
         settings.update(new_settings)
@@ -248,11 +252,12 @@ class ValidationTests(Base):
         self.assertEqual(presets[preset_share.current_preset(presets, ini, settings)][0], preset_share.LOWEND_NAME)
 
     def test_leaving_the_deck_entry_without_saved_values_and_keeping_later_choices(self):
-        defaults = {'resolution': '1920x1080', 'frame_rate': '30'}
-        settings = {'resolution': '1280x800', 'frame_rate': '60'}  # frame rate changed after the Deck
-        ini = {**preset_share.DECK_INI, 'upscaler': 'fsr4'}  # and the upscaler
+        defaults = {'resolution': '1920x1080', 'frame_rate': '30', 'renderer': 'default'}
+        settings = {'resolution': '1280x800', 'frame_rate': '60', 'renderer': 'vulkan'}  # frame rate changed after the Deck
+        ini = {**preset_share.DECK_FSR4_INI, 'upscaler': 'dlss'}  # and the upscaler
         self.assertEqual(preset_share.leave_deck(settings, ini, defaults),
-                         ({'resolution': '1920x1080'}, {'aa_row': '1', 'preset': '0', 'frame_generation': '0'}))
+                         ({'resolution': '1920x1080', 'renderer': 'default'},
+                          {'aa_row': '1', 'preset': '0', 'frame_generation': '0'}))
 
     def test_every_problem_code_has_a_text(self):
         for code in ('unreadable', 'too_big', 'not_json', 'format', 'version', 'newer', 'empty', 'game',

@@ -162,7 +162,6 @@
     "launcher.resolution": "Разрешение",
     "launcher.resolution_hint": "Рендерится в родном разрешении; формат шире 16:9 показывает больше сцены и сдвигает интерфейс к краям",
     "launcher.fps_30": "30 FPS (как на PS4)",
-    "launcher.deck_preset": "Steam Deck (экспериментально)",
     "launcher.fps_60": "60 FPS",
     "launcher.fps_120": "120 FPS",
     "launcher.fps_unlocked": "Без ограничения",
@@ -577,7 +576,19 @@
     "preset.ps_p_unknown_item": "Пропущено, неизвестная настройка: {detail}",
     "preset.ps_p_unknown_setting": "Пропущено, неизвестный или привязанный к компьютеру параметр: {detail}",
     "preset.ps_p_bad_item": "Отклонено, недопустимое значение: {detail}",
-    "preset.ps_p_bad_setting": "Отклонено, недопустимое значение: {detail}"
+    "preset.ps_p_bad_setting": "Отклонено, недопустимое значение: {detail}",
+    "launcher.deck_preset_fsr3": "Steam Deck FSR 3.1 (Arico Engine)",
+    "launcher.deck_preset_fsr4": "Steam Deck FSR 4 (Arico Engine)",
+    "launcher.shadow_stagger": "Тайминг теней: дальние тени реже",
+    "launcher.shadow_stagger_hint": "Только Arico Engine. Реже перерисовывает дальние карты теней: ближайшую каждый кадр, следующую каждый 2-й кадр, дальние каждый 3-й. Немного больше FPS на Steam Deck; дальние тени могут отставать от движущихся объектов на кадр. Выключено — как в оригинале.",
+    "launcher.flags_deck": "Steam Deck",
+    "launcher.deck_job_sleep": "Рабочие потоки спят при ожидании",
+    "launcher.deck_job_sleep_hint": "Рабочие потоки игры спят, а не крутятся впустую, пока ждут друг друга. На Steam Deck процессор и графика делят один бюджет питания, поэтому графике достаётся больше: там в среднем примерно на 14% больше FPS, больше всего в боях. На настольном ПК это стоит FPS. Пункты Steam Deck в графических пресетах включают это вместе с «Порядком прикрепления Трико».",
+    "launcher.deck_sr2_edge": "Порядок прикрепления Трико",
+    "launcher.deck_sr2_edge_hint": "Автор — @thearturord, спасибо! Заставляет шаг прикрепления Трико ждать, пока игра не сбросит свою таблицу предметов, чтобы спящие рабочие потоки не могли изменить порядок. Используйте вместе с «Рабочие потоки спят при ожидании».",
+    "launcher.renderer_vulkan": "Arico Engine (экспериментальный)",
+    "launcher.renderer_hint": "По умолчанию: рендерер со всеми графическими настройками, который воспроизводит графическую работу PS4 на вашей видеокарте.\n\nArico Engine (экспериментальный, по умолчанию выключен): новый движок, который рисует прямо из собственных вызовов рендеринга игры своим кодом Vulkan, поэтому графическая работа PS4 никогда не создаётся и не воспроизводится, что экономит работу процессора. В нём есть DLAA, FSR 3.1, FSR 4, TAA и XeSS, генерация кадров, затенение окружения и тайминг теней. Пока нет: HDR, резкость, пакеты текстур, разрешение теней, смещение LOD, анизотропная фильтрация и переключатели памяти (серые). Для переключения перезапустите игру. Пункты Steam Deck в списке пресетов выбирают его.\n\nArico Engine — работа @thearturord. В него вложено огромное количество труда, и результаты отличные.",
+    "launcher.renderer_note": "Серые параметры пока недоступны с Arico Engine."
   },
   "items": {
     "menu:sharpen": {
@@ -1444,6 +1455,11 @@
     "Full and glowing": "Полностью и светятся",
     "Tattoos": "Татуировки",
     "The tattoos on the boy's skin fade as the story goes on. None hides them, Full keeps them as they are at the start, Full and glowing adds the glow they get at times in the story, Faded shows them at their thinnest. Only his skin changes, his clothes stay as they are. These are the game's own tattoos, and your save keeps its own level. Stays on through new stages and loading a save, and is kept for the next start.": "Татуировки на коже мальчика бледнеют по ходу истории. «Нет» скрывает их, «Полностью» показывает их как в начале, «Полностью и светятся» добавляет свечение, которое иногда появляется в истории, «Бледные» показывает их самыми тонкими. Меняется только его кожа, одежда остаётся прежней. Это собственные татуировки игры, а сохранение хранит свой уровень. Сохраняется в новых этапах и при загрузке сохранения, а также запоминается до следующего запуска.",
-    "Faded": "Бледные"
+    "Faded": "Бледные",
+    "Shadow timing": "Тайминг теней",
+    "Staggered (faster)": "Вразбивку (быстрее)",
+    "Arico Engine only. Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "Только Arico Engine. Реже перерисовывает дальние карты теней: ближайшую каждый кадр, следующую каждый 2-й кадр, дальние каждый 3-й. Немного больше FPS на Steam Deck; дальние тени могут отставать от движущихся объектов на кадр. Каждый кадр — как в оригинале.",
+    "Greyed: not available with the Arico Engine yet.": "Серое: пока недоступно с Arico Engine.",
+    "With the Arico Engine it works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "С Arico Engine работает поверх сглаживания (DLAA, FSR или TAA) или апскейлера: использует их глубину и движение."
   }
 }

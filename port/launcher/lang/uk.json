@@ -149,7 +149,6 @@
     "launcher.resolution": "Роздільність",
     "launcher.resolution_hint": "Рендериться в рідній роздільності; ширше за 16:9 показує більше сцени й зсуває HUD до країв",
     "launcher.fps_30": "30 FPS (як на PS4)",
-    "launcher.deck_preset": "Steam Deck (експериментально)",
     "launcher.fps_60": "60 FPS",
     "launcher.fps_unlocked": "Без обмеження",
     "launcher.fps_hint": "Патч 60/без обмеження для eboot 1.03 у пам'яті. Без обмеження знижує базову частоту кадрів приблизно на 10 FPS порівняно з 60 у тому самому місці; вибирайте 60, якщо ваш ПК не працює значно вище 60",
@@ -576,7 +575,19 @@
     "launcher.disc_check_done": "Перевірку збережено як {file} у теці журналів. Надішліть цей файл або скопійований текст розробникам.",
     "launcher.disc_check_copy": "Копіювати",
     "launcher.disc_check_copied": "Скопійовано: вставте це у свій запит на GitHub або повідомлення.",
-    "launcher.disc_check_open": "Відкрити файл"
+    "launcher.disc_check_open": "Відкрити файл",
+    "launcher.deck_preset_fsr3": "Steam Deck FSR 3.1 (Arico Engine)",
+    "launcher.deck_preset_fsr4": "Steam Deck FSR 4 (Arico Engine)",
+    "launcher.shadow_stagger": "Таймінг тіней: далекі тіні рідше",
+    "launcher.shadow_stagger_hint": "Лише Arico Engine. Рідше перемальовує далекі карти тіней: найближчу щокадру, наступну кожен 2-й кадр, далекі кожен 3-й. Трохи більше FPS на Steam Deck; далекі тіні можуть відставати від рухомих об'єктів на кадр. Вимкнено — як в оригіналі.",
+    "launcher.flags_deck": "Steam Deck",
+    "launcher.deck_job_sleep": "Робочі потоки сплять під час очікування",
+    "launcher.deck_job_sleep_hint": "Робочі потоки гри сплять, а не крутяться вхолосту, поки чекають одне на одного. На Steam Deck процесор і графіка ділять один бюджет живлення, тож графіці дістається більше: там у середньому приблизно на 14% більше FPS, найбільше в боях. На настільному ПК це коштує FPS. Пункти Steam Deck у графічних пресетах вмикають це разом із «Порядком прикріплення Тріко».",
+    "launcher.deck_sr2_edge": "Порядок прикріплення Тріко",
+    "launcher.deck_sr2_edge_hint": "Автор — @thearturord, дякуємо! Змушує крок прикріплення Тріко чекати, доки гра не скине свою таблицю предметів, щоб сплячі робочі потоки не могли змінити порядок. Використовуйте разом із «Робочі потоки сплять під час очікування».",
+    "launcher.renderer_vulkan": "Arico Engine (експериментальний)",
+    "launcher.renderer_hint": "Типовий: рендерер з усіма графічними параметрами, який відтворює графічну роботу PS4 на вашій відеокарті.\n\nArico Engine (експериментальний, типово вимкнений): новий рушій, який малює прямо з власних викликів рендерингу гри своїм кодом Vulkan, тож графічна робота PS4 ніколи не створюється й не відтворюється, що економить роботу процесора. Має DLAA, FSR 3.1, FSR 4, TAA і XeSS, генерацію кадрів, затінення оточення й таймінг тіней. Поки що ні: HDR, різкість, пакети текстур, роздільність тіней, зсув LOD, анізотропна фільтрація й перемикачі пам'яті (сірі). Щоб перемкнути, перезапустіть гру. Пункти Steam Deck у списку пресетів вибирають його.\n\nArico Engine — робота @thearturord. У нього вкладено величезну кількість праці, і результати чудові.",
+    "launcher.renderer_note": "Сірі параметри поки що недоступні з Arico Engine."
   },
   "items": {
     "menu:sharpen": {
@@ -1143,7 +1154,6 @@
     "Since v0.5.2: when the game frees memory, its graphics card copy goes too. Test switch (issue #38): turn it off to check whether a problem started with v0.5.2. Off is the behaviour before v0.5.2. From the Shadow of the Colossus PC port (@AjncSystem, @Oussama268).": "З v0.5.2: коли гра звільняє пам'ять, її копія на відеокарті теж зникає. Тестовий перемикач (issue #38): вимкніть, щоб перевірити, чи проблема з'явилася з v0.5.2. Вимкнено — поведінка до v0.5.2. З PC-порту Shadow of the Colossus (@AjncSystem, @Oussama268).",
     "Debug: texture cleanup follows the driver": "Налагодження: очищення текстур за драйвером",
     "Since v0.5.2: texture cleanup starts at the video memory the driver offers now, never below the start-up limits. Test switch (issue #38): off uses only the start-up limits (the behaviour before v0.5.2), so textures are cleaned up sooner.": "З v0.5.2: очищення текстур починається з тієї відеопам'яті, яку драйвер пропонує зараз, ніколи не нижче стартових меж. Тестовий перемикач (issue #38): вимкнено — лише стартові межі (поведінка до v0.5.2), тож текстури очищуються раніше.",
-    "Greyed with the Vulkan backend because it has nothing for them to do. GPU readback batch: the graphics card uses the game's memory in place, so the normal renderer's copying back is not needed; the game's own read-backs wait for the card through the backend's own calls. Texture cleanup after loads, Keep GPU-only textures, Debug: texture cleanup follows the driver: it keeps no texture cache; every texture is freed together with the game's own texture, never earlier. Debug: give back freed buffer memory: it keeps no graphics card copy of the game's memory.": "Сірі з бекендом Vulkan, бо йому немає що з ними робити. Пакет зворотного читання GPU: відеокарта використовує пам'ять гри напряму, тож зворотне копіювання звичайного рендерера не потрібне; власні зворотні читання гри чекають на карту через власні виклики бекенда. Очищення текстур після завантажень, Зберігати текстури лише на GPU, Налагодження: очищення текстур за драйвером: кеш текстур не ведеться; кожна текстура звільняється разом із текстурою гри, ніколи раніше. Налагодження: повертати звільнену пам'ять буферів: копія пам'яті гри на відеокарті не зберігається.",
     "Show overlay (F10)": "Показувати накладку (F10)",
     "The performance overlay in a corner of the screen.": "Накладка продуктивності в куті екрана.",
     "What to show": "Що показувати",
@@ -1449,6 +1459,12 @@
     "DLSS needs an NVIDIA RTX graphics card and an up-to-date graphics driver. Anti-aliasing is now set to FSR 3.1.": "DLSS потребує відеокарти NVIDIA RTX і оновленого графічного драйвера. Згладжування тепер встановлено на FSR 3.1.",
     "%s does not run on this graphics card. Anti-aliasing is now set to FSR 3.1.": "%s не працює на цій відеокарті. Згладжування тепер встановлено на FSR 3.1.",
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "Не вдалося запустити %s. Оновлення графічного драйвера може допомогти. Згладжування тепер встановлено на FSR 3.1.",
-    "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s перестав працювати. До перезапуску гри використовується FSR 3.1."
+    "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s перестав працювати. До перезапуску гри використовується FSR 3.1.",
+    "Greyed with the Arico Engine because it has nothing for them to do. GPU readback batch: the graphics card uses the game's memory in place, so the normal renderer's copying back is not needed; the game's own read-backs wait for the card through the backend's own calls. Texture cleanup after loads, Keep GPU-only textures, Debug: texture cleanup follows the driver: it keeps no texture cache; every texture is freed together with the game's own texture, never earlier. Debug: give back freed buffer memory: it keeps no graphics card copy of the game's memory.": "Сірі з Arico Engine, бо йому немає що з ними робити. Пакет зворотного читання GPU: відеокарта використовує пам'ять гри напряму, тож зворотне копіювання звичайного рендерера не потрібне; власні зворотні читання гри чекають на карту через власні виклики бекенда. Очищення текстур після завантажень, Зберігати текстури лише на GPU, Налагодження: очищення текстур за драйвером: кеш текстур не ведеться; кожна текстура звільняється разом із текстурою гри, ніколи раніше. Налагодження: повертати звільнену пам'ять буферів: копія пам'яті гри на відеокарті не зберігається.",
+    "Shadow timing": "Таймінг тіней",
+    "Staggered (faster)": "Почергово (швидше)",
+    "Arico Engine only. Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "Лише Arico Engine. Рідше перемальовує далекі карти тіней: найближчу щокадру, наступну кожен 2-й кадр, далекі кожен 3-й. Трохи більше FPS на Steam Deck; далекі тіні можуть відставати від рухомих об'єктів на кадр. Щокадру — як в оригіналі.",
+    "Greyed: not available with the Arico Engine yet.": "Сіре: поки що недоступно з Arico Engine.",
+    "With the Arico Engine it works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "З Arico Engine працює поверх згладжування (DLAA, FSR або TAA) чи апскейлера: використовує їхню глибину й рух."
   }
 }

@@ -48,7 +48,7 @@ GAME_RECOMMENDED = {'dlaa': '1', 'smaa': '0', 'fsr1': '0', 'sharpen': '1', 'shar
                     'motion_blur': '100', 'vignette_add': '0', 'ssao': '100', 'ssr': '100',
                     'game_sharpen': '100', 'shadow_distance': '100', 'trico_feathers': '100',
                     'boy_wind': '100', 'tree_wind': '100', 'fog_distance': '100', 'haze_fringe': '0',
-                    'grass_smooth': '1', 'shadow_lite': '0',
+                    'grass_smooth': '1', 'shadow_lite': '0', 'shadow_stagger': '0',
                     'color_adjust': '1', 'color_brightness': '0.00', 'color_contrast': '1.00',
                     'color_saturation': '1.00', 'color_gamma': '1.00', 'lod_bias': '-4', 'aniso': '16',
                     'texture_pack': 'off'}
@@ -60,69 +60,98 @@ GAME_STOCK = {**GAME_RECOMMENDED, 'dlaa': '0', 'sharpen': '0', 'lod_bias': '0', 
 # on both sides (tlg_settings.cpp ReadPresets); it keeps the player's resolution and frame rate.
 LOWEND_NAME = 'Low-end PC'
 GAME_LOWEND = {**GAME_STOCK, 'shadow_distance': '50', 'shadow_lite': '1'}
-# Steam Deck (experimental): a launcher-only entry in the preset list (the in-game menu cannot
-# change the resolution). The Low-end PC look plus the machine settings for the Deck's own
-# screen, so it always ends in one known state.
-# Native 1280x800 at the game's own 30 FPS, no upscaler (they cost more than they give on that
-# chip), frame generation off (too low a base frame rate), shadows at the game's own size (2x
-# and 4x halve the frame rate there) and no texture pack.
-DECK_SETTINGS = {'resolution': '1280x800', 'frame_rate': '30'}
-DECK_INI = {**GAME_LOWEND, 'upscaler': 'off', 'aa_row': '1', 'preset': '0', 'dlaa': '0',
-            'frame_generation': '0'}
+# Steam Deck: two launcher-only entries in the preset list (the in-game menu cannot change the
+# resolution or the engine). Both run the Arico Engine (renderer 'vulkan') at 1280x800 with the
+# game's own 30 FPS, the Low-end PC look with ambient occlusion and the far landscape kept, motion
+# blur off, shadow timing on, and the Steam Deck pair of debug flags (DECK_FLAGS). They differ in
+# the upscaler, both at Quality (854x534 drawn): FSR 3.1 has the higher FPS (38.0 vs 34.6 average
+# over 20 scenes, 12-17), FSR 4 the cleaner picture. Frame generation off (too low a base rate),
+# shadows at the game's own size and no texture pack (from Low-end PC).
+DECK_SETTINGS = {'resolution': '1280x800', 'frame_rate': '30', 'renderer': 'vulkan'}
+DECK_FLAGS = ('deck_job_sleep', 'deck_sr2_edge')
+DECK_LOOK = {**GAME_LOWEND, 'motion_blur': '0', 'shadow_stagger': '1', 'aa_row': '1', 'preset': '1',
+             'dlaa': '1', 'frame_generation': '0'}
+DECK_FSR3_INI = {**DECK_LOOK, 'upscaler': 'fsr3'}
+DECK_FSR4_INI = {**DECK_LOOK, 'upscaler': 'fsr4'}
+DECK_INI = DECK_FSR4_INI  # older callers: the default Deck entry
 
 
-# Issue #112: what the Deck entry sets on top of Low-end PC (its tlg.ini extras and the launcher's
-# resolution and frame rate). Picking the Deck saves what these were before; picking another
-# preset puts them back, or the defaults below when nothing was saved (an older launcher). Without
-# that the Deck's 1280x800 at 30 FPS stayed and the list showed the Deck again.
-DECK_EXTRA_INI = {k: v for k, v in DECK_INI.items() if GAME_LOWEND.get(k) != v}
+# Issue #112: what the Deck entries set on top of Low-end PC (their tlg.ini extras, the launcher's
+# resolution, frame rate and engine, and the Deck flags). Picking a Deck entry saves what these
+# were before; picking another preset puts them back, or the defaults below when nothing was saved
+# (an older launcher). Without that the Deck's 1280x800 at 30 FPS stayed and the list showed the
+# Deck again.
+DECK_EXTRA_INI = {k: v for k, v in DECK_FSR4_INI.items() if GAME_LOWEND.get(k) != v and k != 'upscaler'}
+DECK_UPSCALERS = ('fsr3', 'fsr4')
 DECK_LEAVE_INI = {'upscaler': 'dlss', 'aa_row': '1', 'preset': '0', 'frame_generation': '0'}
-BEFORE_DECK = 'before_deck'  # launcher settings key: {'settings': {...}, 'ini': {...}}
+BEFORE_DECK = 'before_deck'  # launcher settings key: {'settings': {...}, 'ini': {...}, 'flags': {...}}
+
+
+def on_deck(settings, ini):
+    """One of the Deck entries is set up (its settings and tlg.ini extras)."""
+    return all(settings.get(k) == v for k, v in DECK_SETTINGS.items()) and \
+        ini.get('upscaler') in DECK_UPSCALERS and all(ini.get(k) == v for k, v in DECK_EXTRA_INI.items())
 
 
 def remember_before_deck(settings, ini):
-    """Saves the values the Deck entry is about to change, unless the Deck setup is already on
-    (picking it twice must not save the Deck's own values)."""
-    if all(settings.get(k) == v for k, v in DECK_SETTINGS.items()) and \
-            all(ini.get(k) == v for k, v in DECK_EXTRA_INI.items()):
+    """Saves the values a Deck entry is about to change, unless a Deck setup is already on
+    (picking it twice, or the other Deck entry, must not save the Deck's own values)."""
+    if on_deck(settings, ini):
         return
+    flags = settings.get('debug_flags') or {}
     settings[BEFORE_DECK] = {'settings': {k: settings.get(k) for k in DECK_SETTINGS},
-                             'ini': {k: ini[k] for k in DECK_EXTRA_INI if k in ini}}
+                             'ini': {k: ini[k] for k in (*DECK_EXTRA_INI, 'upscaler') if k in ini},
+                             'flags': {k: flags[k] for k in DECK_FLAGS if k in flags}}
+
+
+def deck_flags_on(settings):
+    """Ticks the Deck pair of debug flags (launcher settings debug_flags)."""
+    settings['debug_flags'] = {**(settings.get('debug_flags') or {}), **{k: True for k in DECK_FLAGS}}
 
 
 def leave_deck(settings, ini, defaults):
     """For a pick of another preset: ({setting: value}, {tlg.ini key: value}) that undo the Deck
-    entry. Only values that still are the Deck's change; one the player set since stays.
+    entry. Only values that still are the Deck's change; one the player set since stays. The Deck
+    flags go back to what they were (unticked when nothing was saved).
     defaults: the launcher's default settings. Drops the saved values."""
     saved = settings.pop(BEFORE_DECK, None) or {}
     saved_settings, saved_ini = saved.get('settings') or {}, saved.get('ini') or {}
+    was_deck = on_deck(settings, ini)
     new_settings = {k: saved_settings.get(k) or defaults[k]
                     for k, v in DECK_SETTINGS.items() if settings.get(k) == v}
+    deck_ini = {**DECK_EXTRA_INI, 'upscaler': ini.get('upscaler') if was_deck else None}
     new_ini = {k: saved_ini.get(k, DECK_LEAVE_INI[k])
-               for k, v in DECK_EXTRA_INI.items() if ini.get(k) == v and k in DECK_LEAVE_INI}
+               for k, v in deck_ini.items() if v is not None and ini.get(k) == v and k in DECK_LEAVE_INI}
+    if was_deck or saved:
+        saved_flags = saved.get('flags') or {}
+        flags = {k: v for k, v in (settings.get('debug_flags') or {}).items() if k not in DECK_FLAGS}
+        flags.update(saved_flags)
+        settings['debug_flags'] = flags
     return new_settings, new_ini
 
 
-DECK_NAME = 'Steam Deck'
-DECK_INDEX = 3  # its place in launcher_presets, after Stock, Recommended and Low-end PC
+DECK_NAMES = ('Steam Deck FSR 3.1', 'Steam Deck FSR 4')
+DECK_NAME = DECK_NAMES[1]
+DECK_INDEX = 3  # the first Deck entry's place in launcher_presets, after Stock, Recommended and Low-end PC
+DECK_INDEXES = (DECK_INDEX, DECK_INDEX + 1)
 
 
 def launcher_presets(folder):
-    """game_presets with the Steam Deck entry (launcher-only) after the three built-in ones."""
+    """game_presets with the two Steam Deck entries (launcher-only) after the three built-in ones."""
     result = game_presets(folder)
-    result.insert(DECK_INDEX, (DECK_NAME, DECK_INI))
+    result[DECK_INDEX:DECK_INDEX] = [(DECK_NAMES[0], DECK_FSR3_INI), (DECK_NAMES[1], DECK_FSR4_INI)]
     return result
 
 
 def current_preset(presets, ini, settings):
-    """The index in launcher_presets of the preset tlg.ini (and, for the Steam Deck entry, the
-    launcher's settings) equals, or -1. The Deck entry holds the Stock look too, so of several
+    """The index in launcher_presets of the preset tlg.ini (and, for the Steam Deck entries, the
+    launcher's settings) equals, or -1. The Deck entries hold the Low-end PC look too, so of several
     that fit the one that sets the most wins."""
     best = -1
     for index, (_, values) in enumerate(presets):
         if not game_preset_matches(ini, values):
             continue
-        if index == DECK_INDEX and any(settings.get(k) != v for k, v in DECK_SETTINGS.items()):
+        if index in DECK_INDEXES and any(settings.get(k) != v for k, v in DECK_SETTINGS.items()):
             continue
         if best < 0 or len(values) > len(presets[best][1]):
             best = index
@@ -151,7 +180,8 @@ def save_game_preset(folder, name, ini):
     defaults), as the in-game menu's "Save as preset" does (tlg_settings.cpp SaveGraphicsPreset).
     Returns the name as saved, or None when nothing is left of it or it is a built-in preset."""
     clean = ''.join(c for c in name if c.isascii() and (c.isalnum() or c in ' -_')).strip()
-    if not clean or clean in ('Stock', 'Recommended', LOWEND_NAME, DECK_NAME):
+    reserved = ('Stock', 'Recommended', LOWEND_NAME, 'Steam Deck', *(n.replace('.', '') for n in DECK_NAMES))
+    if not clean or clean in reserved:
         return None
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)

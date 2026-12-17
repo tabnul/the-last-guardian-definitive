@@ -92,7 +92,8 @@ The game loader: files, audio, input, system calls, game fixes and crash reports
 | `TLG_HEADLESS` | any value except empty or `0` = on (default off) | test | Hidden window that never takes focus; implies auto start. The launcher clears the restart command. |
 | `TLG_HOOK_RIP_RELATIVE` | `0` = off (default on) | debug | Code hooks may move RIP-relative instructions, with the displacement fixed. |
 | `TLG_HRTIMER_CENSUS` | `1` = on (default off) | debug | Census of short high-resolution timer waits per thread, logged every 4096 waits. |
-| `TLG_JOB_BLOCKED_SLEEP` | `1` = on (default off) | test | When only parked jobs are left, one worker watches and the others sleep. Measured slower. |
+| `TLG_JOB_BLOCKED_SLEEP` | `1` = on (default off; launcher debug flag "Workers sleep while blocked", ticked by the Steam Deck entries) | player | When only parked jobs are left, one worker watches and the others sleep. Slower on a desktop PC; on the Steam Deck about +14% FPS on average (processor and graphics share one power budget). Use with `TLG_SR2_EDGE`. |
+| `TLG_SR2_EDGE` | `1` = on (default off; launcher debug flag "Trico attachment order", ticked by the Steam Deck entries) | player | By @thearturord: makes Trico's attachment step wait until the game has reset its item table, so sleeping workers (`TLG_JOB_BLOCKED_SLEEP`) cannot change the order. |
 | `TLG_LEGACY_ENGINE_LOADING` | value starting with `1` = on (default off) | debug | Gives the game's resource loading and streaming threads back to the engine. |
 | `TLG_LEGACY_ENGINE_SOUND` | value starting with `1` = on (default off) | debug | Gives the game's sound engine and per-frame sound task back to the engine. |
 | `TLG_LOG` | comma list `<category>:<level>`, categories CP, RASTER, UPLOAD, IMAGE, BUFFER, GEN, HOOK, GATE, PRESENT, GPU, RUNTIME, SAVE or ALL; levels error, warn, info, trace (default: every category warn) | debug | Log level per category of the renderer's own log (e.g. `GEN:trace,ALL:info`). |
@@ -203,6 +204,7 @@ Most of these override a tlg.ini key for one launch; the in-game menu and the la
 | `TLG_SHADER_PREBUILD` | 0/1 (1) | player | Overrides tlg.ini `shader_prebuild`: build the shipped shader list into the cache in the background at start. |
 | `TLG_SHADOW_DISTANCE` | number 0..400 (100) | player | Overrides tlg.ini `shadow_distance`: % of the game's shadow distance (menu 10..100). |
 | `TLG_SHADOW_LITE` | number 0..400, meant 0/1 (0) | player | Overrides tlg.ini `shadow_lite`: 1 leaves out the closest of four sun shadow layers. |
+| `TLG_SHADOW_STAGGER` | `0` \| `1` (tlg.ini `shadow_stagger`, default 0) | player | Overrides tlg.ini `shadow_stagger` (menu "Shadow timing"): Arico Engine (`TLG_VKB=1`) only, redraws the far sun shadow maps less often (nearest every frame, next every 2nd, far ones every 3rd). The Steam Deck entries turn it on. |
 | `TLG_SHOW_FPS` | 0/1 (0) | player | Overrides tlg.ini `show_fps`: performance overlay (F10 toggles). |
 | `TLG_SLOT_LOCK` | `0` = off, else on (on) | debug | 0 = old way: no lock around the slot free list. |
 | `TLG_SLOT_STABLE` | `0` = off, else on (on) | debug | 0 = old way: slot blocks move when the list grows. |
@@ -698,7 +700,8 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 | `TLG_UI_TRACE` | value starting with `1` = on from the start (default off) | debug | Traces what the chosen UI pixel shaders read from game memory. It can also be started in-game with /uitrace. It writes uitrace.json. |
 | `TLG_UI_TRACE_PS` | comma list of hex pixel shader hashes (default `bb4d66bf`) | debug | Picks which pixel shaders the UI trace follows. |
 | `TLG_VIEW_TABLE` | `0` = off, `1` = shadow, `2` = on (default 2) | debug | Finds read-only image bindings by the engine's view id. With 0, each binding is found by its texture descriptor (the old path). |
-| `TLG_VKB` | `1` = on, `0` = off (default off; the launcher sets it when the renderer is vulkan) | player | Turns on the new Vulkan engine. A value set outside the launcher wins. With it on, frames in flight default to 1. |
+| `TLG_VKB` | `1` = on, `0` = off (default off; the launcher sets it when the renderer is vulkan) | player | Turns on the Arico Engine (experimental). A value set outside the launcher wins. With it on, frames in flight default to 1. |
+| `TLG_SHADOW_RATE` | `a,b,c,d` redraw rates per sun shadow layer, nearest first (unset = 1,2,3,3 when shadow timing is on) | test | Arico Engine only: sets other shadow timing rates and turns shadow timing on by itself; 1 = every frame. |
 | `TLG_VKB_AA` | `fsr3` (or `1`), `fsr4`, `dlaa`, `taa`, `xess`, `auto`, `off` (or `0`) (default off; the launcher sets it) | player | Anti-aliasing at start. `auto` = DLAA if DLSS is installed, else FSR 4 on RDNA 4, else FSR 3.1. A choice that cannot run hands over to another one. |
 | `TLG_VKB_AA_CENSUS` | value starting with `1` = on (default off) | debug | Counts draws per depth target (writes and tests) for the anti-aliasing work. |
 | `TLG_VKB_AA_CHOICE` | `0` = old way (default on) | test | Read by the launcher and the engine. With 0, `taa` or unknown values mean AA off without a log line, and the launcher only passes dlss, fsr3 and fsr4. |

@@ -112,6 +112,10 @@ MENU = [
           ("Leaves out the closest of the game's four shadow layers, as the game itself does in some areas. "
            'A few % more FPS on older CPUs and the Steam Deck; shadows close to the camera get a little softer. '
            'Off is as shipped.')),
+    _menu('Effects', 'shadow_stagger', 'bool', '0', 'Shadow timing',
+          ('Arico Engine only. Redraws the far shadow maps less often: the nearest every frame, the next every 2nd '
+           'frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects '
+           'by a frame. Every frame is as shipped.')),
     _menu('Effects', 'grass_smooth', 'bool', '1', 'Grass animated every frame',
           'The game moves most grass only every 4th frame. On (default) moves it every frame; off is as shipped.'),
     _menu('Effects', 'boy_wind', 'int', '100', 'Boy wind (hair + clothing)',

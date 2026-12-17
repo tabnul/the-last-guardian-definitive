@@ -149,7 +149,6 @@
     "launcher.resolution": "Resolução",
     "launcher.resolution_hint": "Renderizado nativamente; mais largo que 16:9 mostra mais da cena e leva o HUD às bordas",
     "launcher.fps_30": "30 FPS (como no PS4)",
-    "launcher.deck_preset": "Steam Deck (experimental)",
     "launcher.fps_60": "60 FPS",
     "launcher.fps_unlocked": "Livre",
     "launcher.fps_hint": "60/livre alteram o eboot 1.03 na memória. Livre reduz a taxa base em cerca de 10 FPS em relação a 60 no mesmo lugar; escolha 60, a não ser que o seu PC corra bem acima de 60",
@@ -576,7 +575,19 @@
     "launcher.disc_check_done": "Verificação guardada como {file} na pasta de registos. Envie esse ficheiro ou o texto copiado aos programadores.",
     "launcher.disc_check_copy": "Copiar",
     "launcher.disc_check_copied": "Copiado: cole-o na sua issue do GitHub ou na sua mensagem.",
-    "launcher.disc_check_open": "Abrir ficheiro"
+    "launcher.disc_check_open": "Abrir ficheiro",
+    "launcher.deck_preset_fsr3": "Steam Deck FSR 3.1 (Arico Engine)",
+    "launcher.deck_preset_fsr4": "Steam Deck FSR 4 (Arico Engine)",
+    "launcher.shadow_stagger": "Ritmo das sombras: sombras distantes com menos frequência",
+    "launcher.shadow_stagger_hint": "Só Arico Engine. Redesenha os mapas de sombra distantes com menos frequência: o mais próximo em cada fotograma, o seguinte a cada 2 fotogramas e os distantes a cada 3. Alguns FPS a mais na Steam Deck; as sombras distantes podem ficar um fotograma atrás de objetos em movimento. Desligado é como o jogo original.",
+    "launcher.flags_deck": "Steam Deck",
+    "launcher.deck_job_sleep": "Workers dormem enquanto esperam",
+    "launcher.deck_job_sleep_hint": "Os threads de trabalho do jogo dormem em vez de girar enquanto esperam uns pelos outros. Na Steam Deck o processador e os gráficos partilham um único orçamento de energia, por isso os gráficos recebem mais: aí, cerca de 14% mais FPS em média, sobretudo em combates. Num PC de secretária custa FPS. As entradas Steam Deck nas predefinições gráficas ligam isto, juntamente com \"Ordem de engate do Trico\".",
+    "launcher.deck_sr2_edge": "Ordem de engate do Trico",
+    "launcher.deck_sr2_edge_hint": "Por @thearturord, obrigado! Faz o passo de engate do Trico esperar até o jogo repor a sua tabela de objetos, para que os workers a dormir não possam mudar a ordem. Usa juntamente com \"Workers dormem enquanto esperam\".",
+    "launcher.renderer_vulkan": "Arico Engine (experimental)",
+    "launcher.renderer_hint": "Predefinido: o renderizador com todas as opções gráficas, que reproduz o trabalho gráfico da PS4 na tua placa gráfica.\n\nArico Engine (experimental, desligado por predefinição): um novo motor que desenha diretamente a partir das próprias chamadas de renderização do jogo com o seu próprio código Vulkan, por isso o trabalho gráfico da PS4 nunca é gerado nem reproduzido, o que poupa trabalho ao processador. Tem DLAA, FSR 3.1, FSR 4, TAA e XeSS, geração de fotogramas, oclusão ambiente e ritmo das sombras. Ainda não: HDR, nitidez, pacotes de texturas, resolução das sombras, desvio de LOD, filtragem anisotrópica e os interruptores de memória (a cinzento). Reinicia o jogo para mudar. As entradas Steam Deck na lista de predefinições escolhem-no.\n\nO Arico Engine é obra de @thearturord. Foi investido imenso trabalho nele, com ótimos resultados.",
+    "launcher.renderer_note": "As opções a cinzento ainda não estão disponíveis com o Arico Engine."
   },
   "items": {
     "menu:sharpen": {
@@ -1143,7 +1154,6 @@
     "Since v0.5.2: when the game frees memory, its graphics card copy goes too. Test switch (issue #38): turn it off to check whether a problem started with v0.5.2. Off is the behaviour before v0.5.2. From the Shadow of the Colossus PC port (@AjncSystem, @Oussama268).": "Desde a v0.5.2: quando o jogo liberta memória, a cópia na placa de vídeo vai junto. Chave de teste (issue #38): desligue para ver se um problema começou na v0.5.2. Desligado é o comportamento antes da v0.5.2. Do port de Shadow of the Colossus para PC (@AjncSystem, @Oussama268).",
     "Debug: texture cleanup follows the driver": "Debug: limpeza de texturas segue o driver",
     "Since v0.5.2: texture cleanup starts at the video memory the driver offers now, never below the start-up limits. Test switch (issue #38): off uses only the start-up limits (the behaviour before v0.5.2), so textures are cleaned up sooner.": "Desde a v0.5.2: a limpeza de texturas começa pela memória de vídeo que o driver oferece agora, nunca abaixo dos limites do início. Chave de teste (issue #38): desligado usa só os limites do início (o comportamento antes da v0.5.2), então as texturas são limpas mais cedo.",
-    "Greyed with the Vulkan backend because it has nothing for them to do. GPU readback batch: the graphics card uses the game's memory in place, so the normal renderer's copying back is not needed; the game's own read-backs wait for the card through the backend's own calls. Texture cleanup after loads, Keep GPU-only textures, Debug: texture cleanup follows the driver: it keeps no texture cache; every texture is freed together with the game's own texture, never earlier. Debug: give back freed buffer memory: it keeps no graphics card copy of the game's memory.": "A cinzento com o backend Vulkan porque este não tem nada para fazer com eles. Lote de leituras da GPU: a placa gráfica usa a memória do jogo diretamente, por isso a cópia de volta do renderizador normal não é necessária; as leituras do próprio jogo esperam pela placa através das chamadas do próprio backend. Limpeza de texturas após carregamentos, Manter texturas só na GPU, Debug: limpeza de texturas segue o driver: não mantém cache de texturas; cada textura é libertada juntamente com a textura do jogo, nunca antes. Debug: devolver memória de buffer liberada: não mantém cópia da memória do jogo na placa gráfica.",
     "Show overlay (F10)": "Mostrar overlay (F10)",
     "The performance overlay in a corner of the screen.": "O overlay de desempenho num canto do ecrã.",
     "What to show": "O que mostrar",
@@ -1449,6 +1459,12 @@
     "DLSS needs an NVIDIA RTX graphics card and an up-to-date graphics driver. Anti-aliasing is now set to FSR 3.1.": "O DLSS precisa de uma placa gráfica NVIDIA RTX e de um controlador gráfico atualizado. O antialiasing está agora definido para FSR 3.1.",
     "%s does not run on this graphics card. Anti-aliasing is now set to FSR 3.1.": "O %s não funciona nesta placa gráfica. O antialiasing está agora definido para FSR 3.1.",
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "Não foi possível iniciar o %s. Atualizar o controlador gráfico pode ajudar. O antialiasing está agora definido para FSR 3.1.",
-    "%s stopped working. FSR 3.1 is used until the game is restarted.": "O %s deixou de funcionar. É usado o FSR 3.1 até o jogo ser reiniciado."
+    "%s stopped working. FSR 3.1 is used until the game is restarted.": "O %s deixou de funcionar. É usado o FSR 3.1 até o jogo ser reiniciado.",
+    "Greyed with the Arico Engine because it has nothing for them to do. GPU readback batch: the graphics card uses the game's memory in place, so the normal renderer's copying back is not needed; the game's own read-backs wait for the card through the backend's own calls. Texture cleanup after loads, Keep GPU-only textures, Debug: texture cleanup follows the driver: it keeps no texture cache; every texture is freed together with the game's own texture, never earlier. Debug: give back freed buffer memory: it keeps no graphics card copy of the game's memory.": "A cinzento com o Arico Engine porque este não tem nada para fazer com eles. Lote de leituras da GPU: a placa gráfica usa a memória do jogo diretamente, por isso a cópia de volta do renderizador normal não é necessária; as leituras do próprio jogo esperam pela placa através das chamadas do próprio backend. Limpeza de texturas após carregamentos, Manter texturas só na GPU, Debug: limpeza de texturas segue o driver: não mantém cache de texturas; cada textura é libertada juntamente com a textura do jogo, nunca antes. Debug: devolver memória de buffer liberada: não mantém cópia da memória do jogo na placa gráfica.",
+    "Shadow timing": "Ritmo das sombras",
+    "Staggered (faster)": "Escalonado (mais rápido)",
+    "Arico Engine only. Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "Só Arico Engine. Redesenha os mapas de sombra distantes com menos frequência: o mais próximo em cada fotograma, o seguinte a cada 2 fotogramas e os distantes a cada 3. Alguns FPS a mais na Steam Deck; as sombras distantes podem ficar um fotograma atrás de objetos em movimento. Cada fotograma é como o jogo original.",
+    "Greyed: not available with the Arico Engine yet.": "A cinzento: ainda não disponível com o Arico Engine.",
+    "With the Arico Engine it works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "Com o Arico Engine funciona sobre um anti-aliasing (DLAA, FSR ou TAA) ou um upscaler: usa a profundidade e o movimento deles."
   }
 }

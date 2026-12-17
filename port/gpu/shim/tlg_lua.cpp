@@ -27,6 +27,8 @@
 #include "tlg_trophy.h"
 #include "video_core/renderer_vulkan/shader_list.h"
 #include "video_core/renderer_vulkan/shader_recipe.h"
+#include "native/native_vkb.h"
+#include "native/native_vkb_aa.h"
 #include "native/native_vkb_shader_prebuild.h"
 #include "../tlggpu.h"
 #include <algorithm>
@@ -1227,6 +1229,10 @@ std::string SetChunk() {
                   std::clamp(s.trico_fur.load(), 0, 500), s.fov.load(),
                   s.grass_smooth.load() ? "true" : "false", s.boy_wind.load(), s.tree_wind.load());
     code += line;
+    // Arico Engine with its own anti-aliasing (DLAA, FSR 3.1, FSR 4, XeSS, TAA; native_vkb_aa.h): the game's own AA entry
+    // is turned off, as the engine's AA does that job (box 12-14: +3 to +4% FPS; Steam Deck profiles 12-17). It comes back
+    // when the engine's AA is off. Feature() only puts back what it took away; the default renderer is not touched.
+    if (Core::Vkb::On()) code += Core::Vkb::Aa::On() ? "Feature(pp,'AA',0)\n" : "Feature(pp,'AA',100)\n";
     code += "Drool(" + std::to_string(std::clamp(s.trico_drool.load(), 0, 2)) + ") Helmet(" +
             std::to_string(std::clamp(s.trico_helmet.load(), 0, 4)) + ") Dome()\n";
     code += std::string("Plays(") + (s.mod_plays.load() ? "true" : "false") + ") ThrowUp(" +
