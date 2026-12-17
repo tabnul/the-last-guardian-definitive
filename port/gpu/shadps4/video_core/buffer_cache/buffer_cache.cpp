@@ -558,14 +558,93 @@ std::tuple<const Buffer*, VAddr, VAddr> BufferCache::GetReadbackWindow(VAddr dev
     return {arena, window_start, window_end};
 }
 
+// tlg async check (vk_rasterizer.cpp): faults on the watched staging list.
+// [0] served by an eager copy, [1] any other path.
+extern "C" volatile uint64_t tlg_async_watch_lo, tlg_async_watch_hi;
+extern "C" volatile uint64_t tlg_async_watch_read[4] = {};
+extern "C" volatile uint64_t tlg_async_watch_ctr;
+// TEST trace (PR #170 proof): who sets and clears the GPU-written mark on the first page of the
+// async reader's staging list. Unique call stacks (as offsets in the exe) with counts.
+extern "C" volatile int tlg_async_gpu_last = -1;
+extern "C" volatile uint64_t tlg_async_gpu_events[2] = {};
+namespace {
+struct TlgBitStack {
+    unsigned long hash;
+    int enable;
+    u64 count;
+    u64 frames[10];
+};
+TlgBitStack tlg_bit_stacks[48];
+std::atomic<int> tlg_bit_lock{0};
+} // namespace
+extern "C" void tlg_async_note_gpu_bit(int enable, uint64_t addr, uint64_t size) {
+    void* frames[10] = {};
+    unsigned long hash = 0;
+    const unsigned short n = RtlCaptureStackBackTrace(1, 10, frames, &hash);
+    const u64 base = reinterpret_cast<u64>(GetModuleHandleW(nullptr));
+    while (tlg_bit_lock.exchange(1, std::memory_order_acquire)) {
+    }
+    tlg_async_gpu_last = enable;
+    ++tlg_async_gpu_events[enable ? 1 : 0];
+    for (auto& entry : tlg_bit_stacks) {
+        if (entry.count && entry.hash == hash && entry.enable == enable) {
+            ++entry.count;
+            break;
+        }
+        if (!entry.count) {
+            entry.hash = hash;
+            entry.enable = enable;
+            entry.count = 1;
+            for (unsigned short i = 0; i < 10; ++i) {
+                entry.frames[i] = i < n && frames[i] ? reinterpret_cast<u64>(frames[i]) - base : 0;
+            }
+            break;
+        }
+    }
+    tlg_bit_lock.store(0, std::memory_order_release);
+    (void)addr;
+    (void)size;
+}
+extern "C" void tlg_async_print_gpu_bit_stacks() {
+    while (tlg_bit_lock.exchange(1, std::memory_order_acquire)) {
+    }
+    for (const auto& entry : tlg_bit_stacks) {
+        if (!entry.count) {
+            break;
+        }
+        std::printf("Async check: list page GPU mark %s x%llu:", entry.enable ? "SET" : "CLEARED",
+                    static_cast<unsigned long long>(entry.count));
+        for (const u64 f : entry.frames) {
+            if (f) {
+                std::printf(" %llx", static_cast<unsigned long long>(f));
+            }
+        }
+        std::printf("\n");
+    }
+    tlg_bit_lock.store(0, std::memory_order_release);
+}
+
 void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool assume_locks) {
     if (TlgStats::perf_diag_enabled && TlgStats::ReadbackReuseEnabled())
         TlgStats::NoteReadbackReuse(device_addr, size, is_write);
+    const bool watched = device_addr < tlg_async_watch_hi && device_addr + size > tlg_async_watch_lo;
     if (!assume_locks && TryEagerRead(device_addr, size)) {
+        if (watched) {
+            ++tlg_async_watch_read[0];
+        }
+        if (tlg_async_watch_ctr && device_addr <= tlg_async_watch_ctr && device_addr + size > tlg_async_watch_ctr) {
+            ++tlg_async_watch_read[2];
+        }
         if (is_write) {
             memory_tracker->MarkRegionAsCpuModifiedUnlessGpu(device_addr, size);
         }
         return;
+    }
+    if (watched) {
+        ++tlg_async_watch_read[1];
+    }
+    if (tlg_async_watch_ctr && device_addr <= tlg_async_watch_ctr && device_addr + size > tlg_async_watch_ctr) {
+        ++tlg_async_watch_read[3];
     }
     const s64 queued_at = ReadbackStatsEnabled() ? NowNs() : 0;
     const bool inspect_hot_page = TlgStats::perf_diag_enabled && TlgStats::ReadbackReuseEnabled() &&

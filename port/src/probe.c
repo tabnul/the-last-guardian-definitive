@@ -1136,6 +1136,7 @@ static int64_t async_guard_skips[6];
 struct async_guard_regs { uint64_t rax, rcx, rdx, rbx, rbp, r12, r13, r14; };
 static int async_guard_detail = 1;   /* TLG_ASYNC_GUARD_DETAIL=0: only the "skipped" line, as before */
 void tlg_compute_state(char *out, size_t size);   /* liverpool.cpp: slowest compute times, open work */
+int64_t tlg_compute_wait_submitted(int64_t timeout_us); /* liverpool.cpp TEST: waited us, or -1-waited on timeout */
 static size_t async_guard_peek(void *to, uint64_t from, size_t size) {
 #ifdef _WIN32
     SIZE_T got = 0;
@@ -1715,6 +1716,489 @@ static void install_height_pull_fix(Segment *segments, uint64_t count) {
  * Installed only when the game_step_raw bytes are there (unlocked mode). */
 extern volatile unsigned char tlg_slowmo_game_step;
 
+/* Async check (#94, the cause behind the async guard sites; TLG_ASYNC_CHECK: 0 off, 1 log only,
+ * 2 fix). One FrameData (stage + 0x28) carries the pool tables the async results point into.
+ * Each frame the stage's side tick (0x2530a0) resets it (0xdfdea0) and refills it, the kick task
+ * calls BeginRecording (0xc49540, flag 1), and the read task (0x2558a0) queues a job that runs the
+ * reader (0xc4c570). All three take the stage lock (stage + 0x38), but the read task holds it only
+ * while it queues: the reader itself runs later on a worker with no lock, so nothing stops the next
+ * frame's reset from emptying and refilling the tables before or while the reader walks them. The
+ * check counts each such ordering; mode 2 makes the reset wait (at most 1 s) while a reader is
+ * queued or running on that FrameData, so the reader always sees the tables its results were made
+ * for. TLG_ASYNC_CHECK_DELAY=ms with TLG_ASYNC_CHECK_EVERY=n (test only) holds every n-th reader
+ * that long at its start, to force the overlap. */
+static int async_check_mode;
+static unsigned async_check_delay_ms, async_check_every = 1;
+static int async_check_state_lock;
+static uint64_t async_check_fd;            /* the FrameData of the kick and the reader */
+static int64_t ac_version, ac_kick_version = -1, ac_read_version;
+static int ac_kicked, ac_queued, ac_active;
+static uint64_t ac_queue_us, ac_read_us, ac_summary_us;
+static uint32_t ac_kick_count_a, ac_read_count_a;
+static int64_t ac_kicks, ac_queues, ac_reads, ac_resets, ac_other_resets, ac_foreign_reads;
+static int64_t ac_reset_during_read, ac_reset_queued, ac_reset_kicked, ac_read_moved, ac_delays;
+static int64_t ac_fix_waits, ac_fix_timeouts, ac_events;
+static uint64_t ac_max_read_us, ac_max_queue_us, ac_max_wait_us;
+
+static uint64_t async_check_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
+static void async_check_take(void) {
+    while (__atomic_exchange_n(&async_check_state_lock, 1, __ATOMIC_ACQUIRE)) __builtin_ia32_pause();
+}
+static void async_check_give(void) { __atomic_store_n(&async_check_state_lock, 0, __ATOMIC_RELEASE); }
+static uint32_t async_check_count_a(uint64_t fd) {   /* table A's pool count, FrameData + 0x31e38 */
+    uint32_t n = 0;
+    return fd && async_guard_peek(&n, fd + 0x31e38, 4) == 4 ? n : 0xffffffffu;
+}
+static int async_check_log_now(void) {   /* the first 20 events, then every power of two */
+    const int64_t n = __atomic_add_fetch(&ac_events, 1, __ATOMIC_RELAXED);
+    return n <= 20 || !(n & (n - 1));
+}
+/* The GPU layer's view of the copies into the staging list A and of the reads of it
+ * (vk_rasterizer.cpp, buffer_cache.cpp): which path each took. */
+extern volatile uint64_t tlg_async_watch_lo, tlg_async_watch_hi;
+extern volatile uint64_t tlg_async_watch_copy[8], tlg_async_watch_read[4];
+static uint64_t ac_ctr_addr, ac_read_faults0, ac_ctr_faults0;
+static int64_t ac_reads_records, ac_reads_records_nofault, ac_reads_faulted;
+extern volatile uint64_t tlg_async_watch_ctr;
+extern volatile int tlg_async_gpu_last;
+extern volatile uint64_t tlg_async_gpu_events[2];
+void tlg_async_print_gpu_bit_stacks(void);
+static int64_t ac_reads_marked_nofault;
+/* TEST (PR #170 proof): the three pool lists' counts (A +0x31e38, B +0x31e50, C +0x31e68) at the kick,
+ * at the read's start and end, and whether the reader's FrameData is the one the game builds now. */
+static uint32_t ac_cnt_kick[3], ac_cnt_start[3];
+static int64_t ac_kick_in_read, ac_kick_other_in_read, ac_kick_queued, ac_read_end_building, ac_kicks_at_start;
+static int64_t ac_reads_overrun;
+static uint64_t ac_read_device;
+/* Did our GPU thread reach this kick's copy into staging list A before the reader started? The
+ * copy count (CPU shortcut + GPU path) at the kick vs at the reader's start and end. */
+static uint64_t ac_copies_at_kick;
+static int64_t ac_read_before_copy, ac_end_before_copy, ac_lag_lines;
+/* Lag, confirmed: the read started before our GPU thread reached its kick's copy, and that copy
+ * did come before the next kick (so the kick really had one and the read used older staging). */
+static int ac_pending_lag;
+static uint64_t ac_pending_lag_copies;
+static int64_t ac_lag_confirmed;
+/* TEST fix TLG_ASYNC_SYNC=<timeout us>: the reader first waits until our GPU thread has worked
+ * through all compute work submitted before it (its kick's copy into staging included). */
+static int64_t ac_sync_timeout_us, ac_sync_waits, ac_sync_waited, ac_sync_timeouts, ac_sync_us_total, ac_sync_us_max;
+static uint64_t async_check_copies(void) { return tlg_async_watch_copy[0] + tlg_async_watch_copy[1]; }
+static int64_t ac_b_reads, ac_b_records, ac_b_bad, ac_b_newest, ac_b_other_more, ac_b_lines, ac_b_nomap;
+static int64_t ac_b_hist[4]; /* largest pool index in a read vs the table count: -1 newest, -2, -3.., below */
+static int64_t ac_cnt_grew_before[3], ac_cnt_grew_during[3], ac_cnt_shrank[3], ac_cnt_lines, ac_read_building;
+static void async_check_counts(uint64_t fd, uint32_t out[3]) {
+    for (int t = 0; t < 3; ++t) {
+        uint32_t n = 0xffffffffu;
+        if (fd) async_guard_peek(&n, fd + 0x31e38 + 0x18 * (uint64_t)t, 4);
+        out[t] = n;
+    }
+}
+static uint64_t async_check_building_fd(void) {
+    uint64_t g = 0, fd = 0; uint32_t i = 0;
+    if (async_guard_peek(&g, (uint64_t)(uintptr_t)(image + 0x59a1b40), 8) != 8 || !g) return 0;
+    if (async_guard_peek(&i, g + 0x88, 4) != 4 || i > 8) return 0;
+    return async_guard_peek(&fd, g + 0x58 + 8 * (uint64_t)i, 8) == 8 ? fd : 0;
+}
+/* the counter source at the kick (+0x84 GDS slot, +0x88 CPU value) and what the reads found */
+static int32_t ac_kick_slot = -3, ac_kick_value = -3, ac_read_slot, ac_read_value;
+static int64_t ac_kicks_gds, ac_bad_reads, ac_bad_records, ac_records_total, ac_slot_lines;
+static uint32_t ac_max_count;
+/* A JsCompute buffer resource: its guest address and size (AsyncCopyResource's layout). */
+static uint64_t async_check_res(uint64_t res, uint64_t *size) {
+    if (!res || *(volatile int32_t *)(res + 0x124) != 1) return 0;
+    const uint32_t lo = *(volatile uint32_t *)(res + 0x60), hi = *(volatile uint32_t *)(res + 0x64);
+    const uint64_t bytes = (uint64_t)((hi >> 16) & 0x3fff) * *(volatile uint32_t *)(res + 0x68);
+    if (size) *size = bytes && bytes <= (64u << 20) ? bytes : 0x10000;
+    return lo | ((uint64_t)(hi & 0xfff) << 32);
+}
+static void async_check_summary(uint64_t now, int force) {
+    if (!force && now - ac_summary_us < 60000000u) return;
+    ac_summary_us = now;
+    printf("Async check: t=%.3f s; %" PRId64 " kicks, %" PRId64 " queued, %" PRId64 " reads, %" PRId64
+           " resets (%" PRId64 " of other frame data); reset while the reader ran %" PRId64 ", while queued %" PRId64
+           ", after the kick %" PRId64 "; tables moved under a reader %" PRId64 "; longest read %.1f ms, longest queue %.1f ms",
+           now / 1e6, ac_kicks, ac_queues, ac_reads, ac_resets, ac_other_resets, ac_reset_during_read, ac_reset_queued,
+           ac_reset_kicked, ac_read_moved, ac_max_read_us / 1e3, ac_max_queue_us / 1e3);
+    if (async_check_mode == 2)
+        printf("; fix: %" PRId64 " waits (longest %.1f ms), %" PRId64 " gave up", ac_fix_waits, ac_max_wait_us / 1e3,
+               ac_fix_timeouts);
+    if (ac_delays) printf("; TEST delays %" PRId64, ac_delays);
+    if (ac_foreign_reads) printf("; %" PRId64 " reads of other frame data", ac_foreign_reads);
+    printf("; pool lists A/B/C grew kick->read %" PRId64 "/%" PRId64 "/%" PRId64 ", during a read %" PRId64 "/%" PRId64
+           "/%" PRId64 ", shrank %" PRId64 "/%" PRId64 "/%" PRId64 "; reads of the FrameData being built %" PRId64,
+           ac_cnt_grew_before[0], ac_cnt_grew_before[1], ac_cnt_grew_before[2], ac_cnt_grew_during[0],
+           ac_cnt_grew_during[1], ac_cnt_grew_during[2], ac_cnt_shrank[0], ac_cnt_shrank[1], ac_cnt_shrank[2],
+           ac_read_building);
+    printf("; kicks while a read ran %" PRId64 " (of other frame data %" PRId64 "), while one was queued %" PRId64
+           "; reads with a kick before their end %" PRId64 "; reads ending on the FrameData being built %" PRId64,
+           ac_kick_in_read, ac_kick_other_in_read, ac_kick_queued, ac_reads_overrun, ac_read_end_building);
+    printf("; table B: reads with results %" PRId64 " (%" PRId64 " results, %" PRId64 " with a pool past the end or "
+           "empty, staging not found %" PRId64 "); largest pool used = newest pool %" PRId64 ", one below %" PRId64
+           ", two below %" PRId64 ", further %" PRId64 "; other FrameData had more B pools %" PRId64 " (reads using exactly the newest pool %" PRId64 ")",
+           ac_b_reads, ac_b_records, ac_b_bad, ac_b_nomap, ac_b_hist[0], ac_b_hist[1], ac_b_hist[2], ac_b_hist[3],
+           ac_b_other_more, ac_b_newest);
+    printf("; reads that started before our GPU thread reached their kick's copy %" PRId64 ", still not reached at "
+           "the end %" PRId64 ", confirmed (the copy came before the next kick) %" PRId64,
+           ac_read_before_copy, ac_end_before_copy, ac_lag_confirmed);
+    if (ac_sync_timeout_us)
+        printf("; reader waits for compute: %" PRId64 " calls, %" PRId64 " had to wait, %" PRId64 " timed out, "
+               "%.1f ms in total, longest %.2f ms", ac_sync_waits, ac_sync_waited, ac_sync_timeouts,
+               ac_sync_us_total / 1000.0, ac_sync_us_max / 1000.0);
+    printf("; staging list A: copies %" PRIu64 " on the CPU, %" PRIu64 " on the GPU (source GPU-written %" PRIu64
+           ", not %" PRIu64 "; staging already GPU-written %" PRIu64 ", %.1f MB); faults %" PRIu64 " eager, %" PRIu64
+           " other; reads with records %" PRId64 " (%" PRId64 " without a fault on the list), reads with a fault %" PRId64,
+           tlg_async_watch_copy[0], tlg_async_watch_copy[1], tlg_async_watch_copy[2], tlg_async_watch_copy[3],
+           tlg_async_watch_copy[4], tlg_async_watch_copy[5] / 1e6, tlg_async_watch_read[0], tlg_async_watch_read[1],
+           ac_reads_records, ac_reads_records_nofault, ac_reads_faulted);
+    printf("; count: kicks with a GDS counter %" PRId64 ", copies into it %" PRIu64 " from GDS, %" PRIu64
+           " other; faults on it %" PRIu64 " eager, %" PRIu64 " other; records read %" PRId64 " (largest count %u); "
+           "reads with a pool past the end %" PRId64 " (%" PRId64 " records)",
+           ac_kicks_gds, tlg_async_watch_copy[6], tlg_async_watch_copy[7], tlg_async_watch_read[2],
+           tlg_async_watch_read[3], ac_records_total, ac_max_count, ac_bad_reads, ac_bad_records);
+    printf("; list page GPU mark set %" PRIu64 " cleared %" PRIu64 "; reads with records, no fault and the mark still "
+           "set %" PRId64, tlg_async_gpu_events[1], tlg_async_gpu_events[0], ac_reads_marked_nofault);
+    printf("\n");
+    tlg_async_print_gpu_bit_stacks();
+}
+static ABI void async_check_reset(uint64_t fd) {
+    if (!fd || fd != __atomic_load_n(&async_check_fd, __ATOMIC_RELAXED)) {
+        __atomic_add_fetch(&ac_other_resets, 1, __ATOMIC_RELAXED);
+        return;
+    }
+    uint64_t waited = 0;
+    if (async_check_mode == 2 && (__atomic_load_n(&ac_queued, __ATOMIC_ACQUIRE) || __atomic_load_n(&ac_active, __ATOMIC_ACQUIRE))) {
+        const uint64_t start = async_check_us();
+        for (unsigned spin = 0;; ++spin) {
+            if (!__atomic_load_n(&ac_queued, __ATOMIC_ACQUIRE) && !__atomic_load_n(&ac_active, __ATOMIC_ACQUIRE)) break;
+            waited = async_check_us() - start;
+            if (waited > 1000000u) {
+                ++ac_fix_timeouts;
+                printf("Async check: fix gave up after %.1f ms (queued %d, running %d), reset goes on\n", waited / 1e3,
+                       ac_queued, ac_active);
+                break;
+            }
+            if (spin < 200) __builtin_ia32_pause();
+            else host_sleep_ms(spin < 2000 ? 0 : 1);
+        }
+        ++ac_fix_waits;
+        if (waited > ac_max_wait_us) ac_max_wait_us = waited;
+    }
+    async_check_take();
+    ++ac_version;
+    ++ac_resets;
+    const char *what = NULL;
+    if (ac_active) what = "while the reader ran", ++ac_reset_during_read;
+    else if (ac_queued) what = "after the reader was queued, before it started", ++ac_reset_queued;
+    else if (ac_kicked) what = "after the kick, before the reader was queued", ++ac_reset_kicked;
+    const uint32_t kick_a = ac_kick_count_a;
+    async_check_give();
+    if (what && async_check_log_now())
+        printf("Async check: frame data reset %s (t=%.3f s, thread %u, table A had %u pools at the kick, %u now%s)\n",
+               what, async_check_us() / 1e6, host_thread_id(), kick_a, async_check_count_a(fd),
+               waited ? ", fix waited first" : "");
+}
+static ABI void async_check_kick(uint64_t device, uint64_t fd, uint64_t flag) {
+    if (!fd || !(flag & 0xff)) return;
+    if (device) {
+        uint64_t size = 0, src_size = 0, ctr_size = 0;
+        const uint64_t list = async_check_res(*(volatile uint64_t *)(device + 0x26f0), &size);
+        const uint64_t src = async_check_res(*(volatile uint64_t *)(device + 0x26e8), &src_size);
+        const uint64_t ctr = async_check_res(*(volatile uint64_t *)(device + 0x26f8), &ctr_size);
+        if (list && (list != tlg_async_watch_lo || ctr != ac_ctr_addr)) {
+            const uint64_t csrc = *(volatile uint64_t *)(device + 0x2708);
+            printf("Async check: staging list A at %#" PRIx64 " (%" PRIu64 " bytes) from %#" PRIx64 " (%" PRIu64
+                   " bytes); its count at %#" PRIx64 ", counter slot %d value %d\n",
+                   list, size, src, src_size, ctr, csrc ? *(volatile int32_t *)(csrc + 0x84) : -2,
+                   csrc ? *(volatile int32_t *)(csrc + 0x88) : -2);
+            tlg_async_watch_hi = 0;
+            tlg_async_watch_lo = list;
+            tlg_async_watch_hi = list + size;
+            ac_ctr_addr = ctr;
+            tlg_async_watch_ctr = ctr;
+        }
+        const uint64_t csrc = *(volatile uint64_t *)(device + 0x2708);
+        const int32_t slot = csrc ? *(volatile int32_t *)(csrc + 0x84) : -2;
+        const int32_t value = csrc ? *(volatile int32_t *)(csrc + 0x88) : -2;
+        if (slot != -1) __atomic_add_fetch(&ac_kicks_gds, 1, __ATOMIC_RELAXED);
+        if ((slot != ac_kick_slot || value != ac_kick_value) && ac_slot_lines < 60) {
+            ++ac_slot_lines;
+            printf("Async check: counter source now slot %d value %d (was %d %d) at kick %" PRId64 ", t=%.3f s\n", slot,
+                   value, ac_kick_slot, ac_kick_value, ac_kicks + 1, async_check_us() / 1e6);
+        }
+        ac_kick_slot = slot;
+        ac_kick_value = value;
+    }
+    async_check_take();
+    if (ac_active > 0) { ++ac_kick_in_read; if (fd != async_check_fd) ++ac_kick_other_in_read; }
+    if (ac_queued > 0) ++ac_kick_queued;
+    if (async_check_fd != fd) __atomic_store_n(&async_check_fd, fd, __ATOMIC_RELAXED);
+    ++ac_kicks;
+    ac_kick_version = ac_version;
+    ac_kicked = 1;
+    ac_kick_count_a = async_check_count_a(fd);
+    async_check_counts(fd, ac_cnt_kick);
+    if (ac_pending_lag && async_check_copies() > ac_pending_lag_copies) ++ac_lag_confirmed;
+    ac_pending_lag = 0;
+    ac_copies_at_kick = async_check_copies();
+    async_check_give();
+}
+static ABI void async_check_queue(void) {
+    async_check_take();
+    ++ac_queues;
+    __atomic_add_fetch(&ac_queued, 1, __ATOMIC_RELEASE);
+    ac_queue_us = async_check_us();
+    async_check_give();
+}
+static ABI void async_check_read_start(uint64_t device, uint64_t fd) {
+    ac_read_device = device;
+    if (ac_sync_timeout_us) {
+        int64_t w = tlg_compute_wait_submitted(ac_sync_timeout_us);
+        ++ac_sync_waits;
+        if (w < 0) { ++ac_sync_timeouts; w = -1 - w; }
+        if (w > 20) ++ac_sync_waited;
+        ac_sync_us_total += w;
+        if (w > ac_sync_us_max) ac_sync_us_max = w;
+    }
+    const int before_copy = ac_kicks && async_check_copies() == ac_copies_at_kick;
+    if (before_copy) ++ac_read_before_copy;
+    ac_pending_lag = before_copy;
+    ac_pending_lag_copies = ac_copies_at_kick;
+    const uint64_t now = async_check_us();
+    async_check_take();
+    if (fd != async_check_fd) ++ac_foreign_reads;
+    if (ac_queued > 0) __atomic_sub_fetch(&ac_queued, 1, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&ac_active, 1, __ATOMIC_RELEASE);
+    ac_kicked = 0;
+    const int64_t n = ++ac_reads;
+    ac_read_version = ac_version;
+    ac_read_us = now;
+    ac_read_count_a = async_check_count_a(fd);
+    async_check_counts(fd, ac_cnt_start);
+    ac_kicks_at_start = ac_kicks;
+    if (fd && fd == async_check_building_fd()) ++ac_read_building;
+    ac_read_faults0 = tlg_async_watch_read[0] + tlg_async_watch_read[1];
+    ac_ctr_faults0 = tlg_async_watch_read[2] + tlg_async_watch_read[3];
+    ac_read_slot = ac_kick_slot;
+    ac_read_value = ac_kick_value;
+    const uint64_t queue = ac_queue_us && now > ac_queue_us ? now - ac_queue_us : 0;
+    if (queue > ac_max_queue_us) ac_max_queue_us = queue;
+    const int moved = ac_kick_version != ac_version;
+    const uint32_t kick_a = ac_kick_count_a, read_a = ac_read_count_a;
+    async_check_give();
+    if (moved && async_check_log_now())
+        printf("Async check: reader starts on tables reset after its kick (t=%.3f s, thread %u, waited %.1f ms in the "
+               "queue, table A %u pools at the kick, %u now)\n",
+               now / 1e6, host_thread_id(), queue / 1e3, kick_a, read_a);
+    if (async_check_delay_ms && n % async_check_every == 0) {
+        ++ac_delays;
+        host_sleep_ms(async_check_delay_ms);
+    }
+}
+static ABI void async_check_read_end(void) {
+    const uint64_t now = async_check_us();
+    async_check_take();
+    __atomic_sub_fetch(&ac_active, 1, __ATOMIC_RELEASE);
+    const uint64_t took = now - ac_read_us;
+    if (took > ac_max_read_us) ac_max_read_us = took;
+    const int moved = ac_read_version != ac_version;
+    if (moved) ++ac_read_moved;
+    const uint32_t read_a = ac_read_count_a;
+    const int faulted = tlg_async_watch_read[0] + tlg_async_watch_read[1] != ac_read_faults0;
+    ac_reads_faulted += faulted;
+    const int ctr_faulted = tlg_async_watch_read[2] + tlg_async_watch_read[3] != ac_ctr_faults0;
+    const uint32_t count = ac_ctr_addr ? *(volatile uint32_t *)ac_ctr_addr : 0;
+    uint32_t bad = 0, first_bad = 0, first_pool = 0;
+    const uint64_t fd = async_check_fd, base = tlg_async_watch_lo;
+    const uint32_t pools = fd ? async_check_count_a(fd) : 0;
+    if (count) {
+        ++ac_reads_records;
+        ac_reads_records_nofault += !faulted;
+        ac_reads_marked_nofault += !faulted && tlg_async_gpu_last == 1;
+        if (count > ac_max_count) ac_max_count = count;
+        const uint32_t n = count < 0x400 ? count : 0x400;
+        ac_records_total += n;
+        const uint64_t table = fd ? *(volatile uint64_t *)(fd + 0x31e30) : 0;
+        for (uint32_t i = 0; base && table && i < n; ++i) {
+            const uint32_t pool = *(volatile uint16_t *)(base + (uint64_t)i * 0x70 + 0x6a);
+            if (pool < pools && *(volatile uint64_t *)(table + (uint64_t)pool * 8)) continue;
+            if (!bad++) first_bad = i, first_pool = pool;
+        }
+        if (bad) ++ac_bad_reads, ac_bad_records += bad;
+    }
+    /* table B results (where the player crashes were): records dev+0x2840 (40 bytes, pool at +0x26),
+     * order dev+0x28a8, count dev+0x28b0; table B of this FrameData at +0x31e48 / +0x31e50 */
+    uint32_t b_bad = 0, b_max = 0, b_n = 0, b_pools = 0, b_other = 0, b_first = 0;
+    if (ac_read_device && fd) {
+        uint64_t sz = 0, rec_sz = 0;
+        const uint64_t rec = async_check_res(*(volatile uint64_t *)(ac_read_device + 0x2840), &rec_sz);
+        const uint64_t ord = async_check_res(*(volatile uint64_t *)(ac_read_device + 0x28a8), &sz);
+        const uint64_t cnt = async_check_res(*(volatile uint64_t *)(ac_read_device + 0x28b0), &sz);
+        const uint64_t btab = *(volatile uint64_t *)(fd + 0x31e48);
+        b_pools = *(volatile uint32_t *)(fd + 0x31e50);
+        uint64_t g = 0, f0 = 0, f1 = 0;
+        async_guard_peek(&g, (uint64_t)(uintptr_t)(image + 0x59a1b40), 8);
+        if (g && async_guard_peek(&f0, g + 0x58, 8) == 8 && async_guard_peek(&f1, g + 0x60, 8) == 8) {
+            const uint64_t of = f0 == fd ? f1 : f1 == fd ? f0 : 0;
+            if (of) b_other = *(volatile uint32_t *)(of + 0x31e50);
+        }
+        if (rec && ord && cnt && btab && b_pools) { /* no B pools: the reader skips phase B */
+            b_n = *(volatile uint32_t *)cnt;
+            if (b_n > 0x1000) b_n = 0x1000;
+            if (b_n) ++ac_b_reads;
+            for (uint32_t i = 0; i < b_n; ++i) {
+                const uint32_t k = *(volatile uint32_t *)(ord + 4ull * i);
+                if (40ull * k + 40 > rec_sz) { ++b_bad; continue; }
+                const uint32_t pool = *(volatile uint16_t *)(rec + 40ull * k + 0x26);
+                if (pool + 1 > b_max) b_max = pool + 1;
+                if (pool >= b_pools || !*(volatile uint64_t *)(btab + 8ull * pool)) { if (!b_bad++) b_first = pool; }
+            }
+            ac_b_records += b_n;
+            ac_b_bad += b_bad;
+            if (b_n) {
+                const int64_t d = (int64_t)b_pools - b_max; /* 0 = newest pool used */
+                ++ac_b_hist[d <= 0 ? 0 : d == 1 ? 1 : d == 2 ? 2 : 3];
+                if (b_max == b_pools) ++ac_b_newest;
+                if (b_other > b_pools) ++ac_b_other_more;
+            }
+        } else if (b_pools) ++ac_b_nomap;
+    }
+    const int end_before_copy = ac_kicks && async_check_copies() == ac_copies_at_kick;
+    if (end_before_copy) ++ac_end_before_copy;
+    if (ac_kicks != ac_kicks_at_start) ++ac_reads_overrun;
+    if (fd && fd == async_check_building_fd()) ++ac_read_end_building;
+    uint32_t cnt_end[3];
+    async_check_counts(fd, cnt_end);
+    int grew = 0;
+    for (int t = 0; t < 3; ++t) {
+        if (ac_cnt_start[t] > ac_cnt_kick[t]) ++ac_cnt_grew_before[t];
+        if (cnt_end[t] > ac_cnt_start[t]) ++ac_cnt_grew_during[t], grew = 1;
+        if (cnt_end[t] < ac_cnt_start[t] || ac_cnt_start[t] < ac_cnt_kick[t]) ++ac_cnt_shrank[t];
+    }
+    const uint32_t ck[3] = {ac_cnt_kick[0], ac_cnt_kick[1], ac_cnt_kick[2]};
+    const uint32_t cs[3] = {ac_cnt_start[0], ac_cnt_start[1], ac_cnt_start[2]};
+    const int cnt_line = (grew || cs[0] != ck[0] || cs[1] != ck[1] || cs[2] != ck[2]) && ac_cnt_lines < 30;
+    if (cnt_line) ++ac_cnt_lines;
+    const int32_t rslot = ac_read_slot, rvalue = ac_read_value;
+    const int64_t nread = ac_reads, nkick = ac_kicks;
+    async_check_summary(now, 0);
+    async_check_give();
+    if (cnt_line)
+        printf("Async check: pool lists changed (read %" PRId64 ", t=%.3f s): A %u/%u/%u, B %u/%u/%u, C %u/%u/%u "
+               "(kick/start/end), read took %.1f ms, records %u\n", nread, now / 1e6, ck[0], cs[0], cnt_end[0], ck[1],
+               cs[1], cnt_end[1], ck[2], cs[2], cnt_end[2], took / 1e3, count);
+    if (end_before_copy && ac_lag_lines < 40) {
+        ++ac_lag_lines;
+        printf("Async check: read %" PRId64 " (t=%.3f s) ran before our GPU thread reached its kick's copy: table B "
+               "%u results (%u bad), %u pools, other FrameData %u, largest pool used %u; table A records %u (%u bad)\n",
+               nread, now / 1e6, b_n, b_bad, b_pools, b_other, b_max ? b_max - 1 : 0, count, bad);
+    }
+    if (b_bad && ac_b_lines < 40) {
+        ++ac_b_lines;
+        printf("Async check: table B read %" PRId64 " (t=%.3f s): %u results, %u with a pool past the end or empty "
+               "(first pool %u), table B %u pools, other FrameData %u, largest pool used %u\n", nread, now / 1e6, b_n,
+               b_bad, b_first, b_pools, b_other, b_max ? b_max - 1 : 0);
+    }
+    if (bad && ac_bad_reads <= 40) {
+        const unsigned char *r = (const unsigned char *)(base + (uint64_t)first_bad * 0x70);
+        printf("Async check: read %" PRId64 " (kick %" PRId64 ", t=%.3f s): count %u, %u records with a pool past the end or "
+               "empty (first #%u: pool %u of %u); counter slot %d value %d; faults this read: list %d, count %d; record:",
+               nread, nkick, now / 1e6, count, bad, first_bad, first_pool, pools, rslot, rvalue, faulted, ctr_faulted);
+        for (int b = 0; b < 0x70; ++b) printf("%s%02x", b % 16 ? "" : " ", r[b]);
+        if (first_bad) {
+            printf("; record before:");
+            for (int b = 0; b < 0x70; ++b) printf("%s%02x", b % 16 ? "" : " ", r[b - 0x70]);
+        }
+        printf("\n");
+    }
+    if (moved && async_check_log_now())
+        printf("Async check: tables were reset while the reader ran (t=%.3f s, read took %.1f ms, table A %u pools at "
+               "the start, %u now)\n",
+               now / 1e6, took / 1e3, read_a, async_check_count_a(async_check_fd));
+}
+/* A hook at a function entry whose first 6 bytes are push rbp; mov rbp,rsp; push r15: the stub
+ * calls hook with the entry's argument registers, then runs those 6 bytes and jumps back. */
+static const unsigned char async_check_prologue[6] = {0x55, 0x48,0x89,0xe5, 0x41,0x57};
+static int async_check_entry(Segment *segments, uint64_t count, uint64_t site, uintptr_t hook) {
+    if (!mapped(segments, count, site, 6) || memcmp(image + site, async_check_prologue, 6)) return 0;
+    unsigned char *stub = allocate(page_size);
+    reinit_stub(stub, hook, (uintptr_t)(stub + 64));
+    const uintptr_t back = (uintptr_t)image + site + 6;
+    memcpy(stub + 64, async_check_prologue, 6);
+    stub[70] = 0xff; stub[71] = 0x25; memset(stub + 72, 0, 4); memcpy(stub + 76, &back, 8);
+    const int64_t delta = (int64_t)(uintptr_t)stub - (int64_t)(uintptr_t)(image + site + 5);
+    if (delta < INT32_MIN || delta > INT32_MAX) return 0;
+    protect(stub, page_size, 5);
+    const int32_t relative = (int32_t)delta;
+    image[site] = 0xe9; memcpy(image + site + 1, &relative, 4);
+    image[site + 5] = 0x90;
+    return 1;
+}
+static void install_async_check(Segment *segments, uint64_t count) {
+    const char *mode = getenv("TLG_ASYNC_CHECK");
+    async_check_mode = mode ? (int)strtoul(mode, NULL, 0) : 0;
+    if (async_check_mode <= 0) return;
+    const char *delay = getenv("TLG_ASYNC_CHECK_DELAY"), *every = getenv("TLG_ASYNC_CHECK_EVERY");
+    async_check_delay_ms = delay ? (unsigned)strtoul(delay, NULL, 0) : 0;
+    if (every && strtoul(every, NULL, 0)) async_check_every = (unsigned)strtoul(every, NULL, 0);
+    const char *sync = getenv("TLG_ASYNC_SYNC");
+    ac_sync_timeout_us = sync ? (int64_t)strtoul(sync, NULL, 0) : 0;
+    static const uint64_t reset = 0xdfdea0, kick = 0xc49540, queue = 0x2558a0, reader = 0xc4c570;
+    if (!mapped(segments, count, reader, 6) || memcmp(image + reader, async_check_prologue, 6) ||
+        !mapped(segments, count, reset, 6) || memcmp(image + reset, async_check_prologue, 6) ||
+        !mapped(segments, count, queue, 6) || memcmp(image + queue, async_check_prologue, 6) ||
+        !mapped(segments, count, kick, 6)) {
+        printf("Async check: unavailable (code differs)\n");
+        return;
+    }
+    /* the kick: the camera cut hook owns that entry when it is on and calls async_check_kick */
+    const int kick_shared = image[kick] == 0xe9;
+    if (!kick_shared && !async_check_entry(segments, count, kick, (uintptr_t)async_check_kick)) {
+        printf("Async check: unavailable (kick entry differs)\n");
+        return;
+    }
+    /* the reader: wrapped, so the end is seen too.
+     * push rdi,rsi,rdx,rcx,r8,r9; sub rsp,8; call start; add rsp,8; pop them; sub rsp,8; call trampoline;
+     * add rsp,8; push rax,rdx; sub rsp,8; call end; add rsp,8; pop rdx,rax; ret */
+    unsigned char *stub = allocate(page_size), *p = stub;
+    static const unsigned char save[] = {0x57, 0x56, 0x52, 0x51, 0x41,0x50, 0x41,0x51, 0x48,0x83,0xec,0x08};
+    static const unsigned char load[] = {0x48,0x83,0xc4,0x08, 0x41,0x59, 0x41,0x58, 0x59, 0x5a, 0x5e, 0x5f, 0x48,0x83,0xec,0x08};
+    static const unsigned char keep[] = {0x48,0x83,0xc4,0x08, 0x50, 0x52, 0x48,0x83,0xec,0x08};
+    static const unsigned char done[] = {0x48,0x83,0xc4,0x08, 0x5a, 0x58, 0xc3};
+    unsigned char *const trampoline = stub + 128;
+    p = async_guard_emit(p, save, sizeof(save));
+    p = async_guard_abs(p, 0xb8, (uintptr_t)async_check_read_start, 0xd0);
+    p = async_guard_emit(p, load, sizeof(load));
+    p = async_guard_abs(p, 0xb8, (uintptr_t)trampoline, 0xd0);
+    p = async_guard_emit(p, keep, sizeof(keep));
+    p = async_guard_abs(p, 0xb8, (uintptr_t)async_check_read_end, 0xd0);
+    p = async_guard_emit(p, done, sizeof(done));
+    if (p > trampoline) fail("async check: stub too large");
+    memcpy(trampoline, async_check_prologue, 6);
+    async_guard_jmp_abs(trampoline + 6, (uintptr_t)image + reader + 6);
+    const int64_t delta = (int64_t)(uintptr_t)stub - (int64_t)(uintptr_t)(image + reader + 5);
+    if (delta < INT32_MIN || delta > INT32_MAX) {
+        printf("Async check: unavailable (outside relative-jump range)\n");
+        return;
+    }
+    if (!async_check_entry(segments, count, reset, (uintptr_t)async_check_reset) ||
+        !async_check_entry(segments, count, queue, (uintptr_t)async_check_queue)) {
+        printf("Async check: unavailable (hook failed)\n");
+        return;
+    }
+    protect(stub, page_size, 5);
+    const int32_t relative = (int32_t)delta;
+    image[reader] = 0xe9; memcpy(image + reader + 1, &relative, 4);
+    image[reader + 5] = 0x90;
+    printf("Async check: ready (%s%s; kick %s)", async_check_mode == 2 ? "fix: a reset waits for its reader" : "log only",
+           async_check_delay_ms ? ", TEST: delaying readers" : "", kick_shared ? "via the camera cut hook" : "own hook");
+    if (async_check_delay_ms) printf(" delay %u ms every %u reads", async_check_delay_ms, async_check_every);
+    printf("\n");
+}
+
 /* Camera cut for the AA history (same source as the new engine, api-contract K4): the entry of
  * RenderDev BeginRecording 0xc49540 (rdi device, rsi FrameData, rdx record flag). FrameData +
  * 0x31ea8 is 1 when the culling saw a cut request or a zero game step (+0x31eac is the step, 0.0
@@ -1753,6 +2237,7 @@ static void frame_camera_note(uint64_t frame) {
     }
 }
 static ABI void frame_cut_note(uint64_t device, uint64_t frame, uint64_t record) {
+    if (async_check_mode > 0) async_check_kick(device, frame, record);
     (void)device, (void)record;
     if (!frame) return;
     uint32_t flag;
@@ -3290,6 +3775,7 @@ int main(int argc, char **argv) {
     if (gpu_enabled) install_title_quit(segments, ns);
     if (gpu_enabled) install_slowmo_step(segments, ns);
     if (gpu_enabled) install_frame_cut(segments, ns);
+    if (gpu_enabled) install_async_check(segments, ns);   /* after the camera cut hook: it may share the kick entry */
     if (gpu_enabled) install_mouse_camera(segments, ns);
 #ifdef _WIN32
     printf("Guest TCB loads redirected to the TEB TLS slot: %" PRIu64 "\n", patch_tcb_loads(segments, ns));

@@ -3915,15 +3915,39 @@ void Rasterizer::FillBuffer(VAddr address, u32 num_bytes, u32 value, bool is_gds
     runtime.FillBuffer(buffer, offset, num_bytes, value);
 }
 
+// tlg async check (TLG_ASYNC_CHECK, probe.c): the range of the game's async readback staging
+// list, published by probe.c at every kick, and how the copies into it are carried out.
+// [0] CPU shortcut, [1] GPU copy, [2] source marked GPU-written, [3] source not marked,
+// [4] destination already marked, [5] bytes. Diagnostics only.
+extern "C" volatile uint64_t tlg_async_watch_lo = 0, tlg_async_watch_hi = 0;
+extern "C" volatile uint64_t tlg_async_watch_copy[8] = {};
+extern "C" volatile uint64_t tlg_async_watch_ctr = 0;
+
 void Rasterizer::CopyBuffer(VAddr dst, VAddr src, u32 num_bytes, bool dst_gds, bool src_gds) {
     DrainDrawPipe();
+    const bool watched = !dst_gds && dst < tlg_async_watch_hi && dst + num_bytes > tlg_async_watch_lo;
+    if (watched) {
+        const bool src_marked = !src_gds && buffer_cache.IsRegionGpuModified(src, num_bytes);
+        ++tlg_async_watch_copy[src_gds || src_marked ? 2 : 3];
+        tlg_async_watch_copy[4] += buffer_cache.IsRegionGpuModified(dst, num_bytes);
+        tlg_async_watch_copy[5] += num_bytes;
+    }
+    if (!dst_gds && tlg_async_watch_ctr && dst <= tlg_async_watch_ctr && dst + num_bytes > tlg_async_watch_ctr) {
+        ++tlg_async_watch_copy[src_gds ? 6 : 7];
+    }
     if (!dst_gds && !buffer_cache.IsRegionGpuModified(dst, num_bytes)) {
         if (!src_gds && !buffer_cache.IsRegionGpuModified(src, num_bytes) &&
             !texture_cache.FindImageFromRange(src, num_bytes)) {
             // Both buffers were not transferred to GPU yet. Can safely copy in host memory.
+            if (watched) {
+                ++tlg_async_watch_copy[0];
+            }
             std::memcpy(std::bit_cast<void*>(dst), std::bit_cast<void*>(src), num_bytes);
             return;
         }
+    }
+    if (watched) {
+        ++tlg_async_watch_copy[1];
     }
     texture_cache.InvalidateMemoryFromGPU(dst, num_bytes);
     const auto* gds_buffer = buffer_cache.GetGdsBuffer();

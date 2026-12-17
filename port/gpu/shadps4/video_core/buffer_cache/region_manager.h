@@ -13,6 +13,9 @@
 #include "tlg_toggles.h"
 #include "tlg_core_types.h"
 #include "common/div_ceil.h"
+
+extern "C" volatile uint64_t tlg_async_watch_lo;
+extern "C" void tlg_async_note_gpu_bit(int enable, uint64_t addr, uint64_t size);
 #include "common/logging/log.h"
 #include "core/emulator_settings.h"
 
@@ -105,6 +108,12 @@ public:
         }
 
         RegionBits& bits = GetRegionBits<type>();
+        if constexpr (type == Type::GPU) {
+            const u64 page = tlg_async_watch_lo & ~u64{0xfff};
+            if (page && dirty_addr < page + 0x1000 && dirty_addr + size > page) {
+                tlg_async_note_gpu_bit(enable ? 1 : 0, dirty_addr, size);
+            }
+        }
         if constexpr (type == Type::CPU && enable) {
             CountWriteFaults(start_page, end_page);
         }

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <chrono>
+#include <thread>
 #include <pthread.h>
 #ifndef _WIN32
 #include <sys/resource.h>
@@ -1494,6 +1495,29 @@ static std::atomic<s64> compute_open[Liverpool::NumTotalQueues];
 static std::atomic<s64> compute_in_progress_us[Liverpool::NumTotalQueues];
 static std::atomic<s64> compute_wait_start_us[Liverpool::NumTotalQueues];
 
+// TEST (async check): compute submissions per queue, counted when SubmitAsc takes them and when
+// the GPU thread has worked through them. tlg_compute_wait_submitted waits until every queue has
+// worked through what was submitted before the call (the reader's own kick included).
+static std::atomic<u64> asc_submitted[Liverpool::NumTotalQueues];
+static std::atomic<u64> asc_done[Liverpool::NumTotalQueues];
+extern "C" s64 tlg_compute_wait_submitted(s64 timeout_us) {
+    u64 target[Liverpool::NumTotalQueues];
+    for (u32 q = 0; q < Liverpool::NumTotalQueues; ++q) {
+        target[q] = asc_submitted[q].load(std::memory_order_acquire);
+    }
+    const s64 start = ComputeNowUs();
+    for (u32 spins = 0;; ++spins) {
+        bool all = true;
+        for (u32 q = 0; q < Liverpool::NumTotalQueues && all; ++q) {
+            all = asc_done[q].load(std::memory_order_acquire) >= target[q];
+        }
+        const s64 waited = ComputeNowUs() - start;
+        if (all) return waited;
+        if (waited >= timeout_us) return -1 - waited;
+        if (spins < 64) std::this_thread::yield(); else std::this_thread::sleep_for(std::chrono::microseconds(50));
+    }
+}
+
 // One line for the "Async guard" skip note: the slowest fence and memory wait of the last
 // minute (this window and the one before), and the compute work that is open right now.
 extern "C" void tlg_compute_state(char* out, size_t size) {
@@ -1534,6 +1558,17 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid, s6
     }
     if (!is_indirect && compute_open_on) {
         compute_in_progress_us[vqid].store(submit_us, std::memory_order_relaxed); // tlg async guard detail, log only
+    }
+    // TEST (async check, not for release): TLG_TEST_ASC_DELAY_MS=n holds every compute submission
+    // n ms after its submit before its first packet, so the GPU thread lags the guest on purpose.
+    static const s64 tlg_test_asc_delay_us = [] {
+        const char* v = std::getenv("TLG_TEST_ASC_DELAY_MS");
+        return v ? static_cast<s64>(std::strtoul(v, nullptr, 0)) * 1000 : s64{0};
+    }();
+    if (!is_indirect && tlg_test_asc_delay_us) {
+        while (ComputeNowUs() - submit_us < tlg_test_asc_delay_us) {
+            YIELD_ASC(vqid);
+        }
     }
     auto& queue = asc_queues[{vqid}];
 
@@ -1841,6 +1876,7 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid, s6
         compute_in_progress_us[vqid].store(0, std::memory_order_relaxed); // tlg async guard detail, log only
         compute_open[vqid].fetch_sub(1, std::memory_order_relaxed);
     }
+    if (!is_indirect) asc_done[vqid].fetch_add(1, std::memory_order_release); // TEST async check
     FIBER_EXIT;
 }
 
@@ -1913,6 +1949,7 @@ void Liverpool::SubmitAsc(u32 gnm_vqid, std::span<const u32> acb) {
 
     const auto vqid = gnm_vqid - 1;
     if (compute_open_on) compute_open[vqid].fetch_add(1, std::memory_order_relaxed); // tlg async guard detail, log only
+    asc_submitted[vqid].fetch_add(1, std::memory_order_release); // TEST async check
     // Taken here, not in the task: the task body first runs when the GPU thread picks it up.
     const auto& task = ProcessCompute(acb, vqid, ComputeNowUs());
     {
