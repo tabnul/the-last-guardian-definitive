@@ -12,7 +12,7 @@ from paths import ROOT
 sys.path.insert(0, str(ROOT / 'launcher'))
 import ico_horns  # noqa: E402
 
-APPROVED = 'f05255c40cf08d74ca92b5731123a9cbbab4f1940ad404f07b574ef9bec8b1c0'
+APPROVED = '89b78bb50ba5166d76b6c14a0739238ebea57b8a3f8bb1215986ec6b964455d4'
 
 
 class IcoHorns(unittest.TestCase):

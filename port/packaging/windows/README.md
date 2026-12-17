@@ -38,8 +38,12 @@ From a source tree the launcher adds `C:\msys64\clang64\bin` (or `$MSYS2_ROOT`) 
 `TLG_FSR4_MODELS=native` and ships the native FSR 4 model, the two helper shaders and
 `LICENSE-FSR4-v07.txt` (MIT) in `fsr4_shaders\` (packaging idea from @FelipePrado0's SpartanPort,
 files from @FireBurn's UniversalScalers-Vulkan / Q2RTX); `tlg_run.py` points `TLG_FSR4_DIR` at it.
-FSR 4 Native AA (`upscaler=fsr4`) runs on the same motion vectors and jitter as DLAA; the game
-switches FSR 3.1 to it once on a card that runs it (`fsr4_default=1` records that).
+FSR 4 Native AA (`upscaler=fsr4`) runs on the same motion vectors and jitter as DLAA. While no
+anti-aliasing is chosen yet (no `aa_row` in `tlg.ini`) the launcher selects one when it opens
+(`tlg_run.select_first_aa`, card from `tlg-gpu-capabilities --card`): DLSS on an NVIDIA RTX card
+with the DLSS files, else FSR 4 on an RX 9000 card, else FSR 3.1. The game runs what is selected;
+a choice this PC cannot run becomes FSR 3.1 in `tlg.ini`, with a message on screen that says why
+(files missing, card or driver, or it stopped during play: then only until the next start).
 
 DLAA (optional, NVIDIA RTX): `DLSS_SDK_ROOT=<checkout of github.com/NVIDIA/DLSS, tag v310.9.16>
 bash packaging/windows/build_dlss.sh` builds `tlg_dlss.dll` (`gpu/dlss_bridge`, the only code that

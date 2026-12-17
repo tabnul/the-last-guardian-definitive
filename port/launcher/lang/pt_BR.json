@@ -417,7 +417,8 @@
     "launcher.mods_empty": "Nenhum arquivo de cheat XML encontrado na pasta de mods ainda.",
     "launcher.quit": "Sair",
     "launcher.ready": "Pronto para jogar.",
-    "launcher.fps_unsupported": "eboot.bin não é o código do jogo 1.03: 60 FPS e Sem limite não funcionam, o jogo roda a 30 FPS (veja o README)",
+    "launcher.game_code": "eboot.bin não é o código do jogo da atualização 01.03: o jogo não inicia. Instale a atualização 01.03 (veja o README)",
+    "launcher.fps_unsupported": "eboot.bin foi alterado por outro patch ou trapaça: 60 FPS e Sem limite não funcionam, o jogo roda a 30 FPS (veja o README)",
     "launcher.untested_disc": "Versão do jogo não testada ({serial}): pode não funcionar totalmente. Compartilhe seu log se algo der errado",
     "launcher.audio_native": "Áudio: nativo (módulo do console encontrado).",
     "launcher.audio_builtin": "Áudio: mixer próprio. Podem ocorrer problemas de som (eco, sons ausentes). Solução: coloque o libSceNgs2.sprx na pasta de módulos do sistema do console (Configurações).",
@@ -568,7 +569,8 @@
     "launcher.disc_check_done": "Verificação salva como {file} na pasta de logs. Envie esse arquivo ou o texto copiado aos desenvolvedores.",
     "launcher.disc_check_copy": "Copiar",
     "launcher.disc_check_copied": "Copiado: cole na sua issue do GitHub ou na sua mensagem.",
-    "launcher.disc_check_open": "Abrir arquivo"
+    "launcher.disc_check_open": "Abrir arquivo",
+    "launcher.old_version": "Versão do jogo {version}: instale a atualização 01.03, o jogo não inicia sem ela"
   },
   "items": {
     "menu:sharpen": {
@@ -969,7 +971,18 @@
         "8": "Criança da vila H",
         "9": "Criança da vila I",
         "10": "Criança da vila J",
-        "11": "Criança fantasma"
+        "11": "Menino tatuado"
+      }
+    },
+    "menu:boy_tattoos": {
+      "name": "Tatuagens",
+      "what": "As tatuagens na pele do menino desbotam conforme a história avança. Nenhuma as esconde, Completas mostra como no início, Completas e brilhantes adiciona o brilho que elas às vezes têm na história, Desbotadas mostra no ponto mais fraco. Só a pele dele muda, as roupas continuam como estão. São as tatuagens do próprio jogo, e o save mantém o próprio nível. Continua ativo em novas fases e ao carregar um save, e fica salvo para o próximo início.",
+      "choices": {
+        "0": "Como na história (padrão)",
+        "1": "Nenhuma",
+        "2": "Completas",
+        "3": "Completas e brilhantes",
+        "4": "Desbotadas"
       }
     }
   },
@@ -1408,6 +1421,19 @@
     "Village child H": "Criança da vila H",
     "Village child I": "Criança da vila I",
     "Village child J": "Criança da vila J",
-    "Ghost child": "Criança fantasma"
+    "Tattoo boy": "Menino tatuado",
+    "None": "Nenhuma",
+    "Full": "Completas",
+    "Full and glowing": "Completas e brilhantes",
+    "Tattoos": "Tatuagens",
+    "The tattoos on the boy's skin fade as the story goes on. None hides them, Full keeps them as they are at the start, Full and glowing adds the glow they get at times in the story, Faded shows them at their thinnest. Only his skin changes, his clothes stay as they are. These are the game's own tattoos, and your save keeps its own level. Stays on through new stages and loading a save, and is kept for the next start.": "As tatuagens na pele do menino desbotam conforme a história avança. Nenhuma as esconde, Completas mostra como no início, Completas e brilhantes adiciona o brilho que elas às vezes têm na história, Desbotadas mostra no ponto mais fraco. Só a pele dele muda, as roupas continuam como estão. São as tatuagens do próprio jogo, e o save mantém o próprio nível. Continua ativo em novas fases e ao carregar um save, e fica salvo para o próximo início.",
+    "Faded": "Desbotadas",
+    "%s could not start: some of its files are missing from the game folder. Reinstalling the game puts them back. Anti-aliasing is now set to FSR 3.1.": "Não foi possível iniciar o %s: alguns dos seus arquivos estão faltando na pasta do jogo. Reinstalar o jogo os restaura. O antisserrilhamento agora está em FSR 3.1.",
+    "DLSS needs an NVIDIA RTX graphics card and an up-to-date graphics driver. Anti-aliasing is now set to FSR 3.1.": "O DLSS precisa de uma placa de vídeo NVIDIA RTX e de um driver de vídeo atualizado. O antisserrilhamento agora está em FSR 3.1.",
+    "%s does not run on this graphics card. Anti-aliasing is now set to FSR 3.1.": "O %s não funciona nesta placa de vídeo. O antisserrilhamento agora está em FSR 3.1.",
+    "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "Não foi possível iniciar o %s. Atualizar o driver de vídeo pode ajudar. O antisserrilhamento agora está em FSR 3.1.",
+    "%s stopped working. FSR 3.1 is used until the game is restarted.": "O %s parou de funcionar. O FSR 3.1 é usado até o jogo ser reiniciado.",
+    "The game cannot start": "O jogo não pode ser iniciado",
+    "This copy of The Last Guardian does not have update 01.03.\n\nThe port is made for the game code of update 01.03. With any other version the frame rate settings and the port's fixes cannot work.\n\nInstall update 01.03 on top of the base game, in the same folder, then start the game again.": "Esta cópia de The Last Guardian não tem a atualização 01.03.\n\nO port foi feito para o código do jogo da atualização 01.03. Com qualquer outra versão, as configurações de taxa de quadros e as correções do port não funcionam.\n\nInstale a atualização 01.03 por cima do jogo base, na mesma pasta, e depois inicie o jogo de novo."
   }
 }

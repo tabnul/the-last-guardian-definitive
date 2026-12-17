@@ -189,7 +189,15 @@ MENU = [
           choices=(('0', 'The boy (default)'), ('1', 'Village child A'), ('2', 'Village child B'),
                    ('3', 'Village child C'), ('4', 'Village child D'), ('5', 'Village child E'),
                    ('6', 'Village child F'), ('7', 'Village child G'), ('8', 'Village child H'),
-                   ('9', 'Village child I'), ('10', 'Village child J'), ('11', 'Ghost child'))),
+                   ('9', 'Village child I'), ('10', 'Village child J'), ('11', 'Tattoo boy'))),
+    _menu('Fun', 'boy_tattoos', 'choice', '0', 'Tattoos',
+          "The tattoos on the boy's skin fade as the story goes on. None hides them, Full keeps them as "
+          'they are at the start, Full and glowing adds the glow they get at times in the story, Faded '
+          'shows them at their thinnest. Only his skin '
+          'changes, his clothes stay as they are. These are the game\'s own tattoos, and your save keeps '
+          'its own level. Stays on through new stages and loading a save, and is kept for the next start.',
+          choices=(('0', 'As in the story (default)'), ('1', 'None'), ('2', 'Full'),
+                   ('3', 'Full and glowing'), ('4', 'Faded'))),
     _menu('Fun', 'mod_plays', 'bool', '1', 'Trico plays',
           'A Trico behaviour the developers built and then sealed "for now": now and then he sniffs the boy '
           'and paws at him. It only happens where his cheek rubs can happen too, with the boy clear of ledges.'),

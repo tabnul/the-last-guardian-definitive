@@ -203,6 +203,25 @@ def fps_patches_fit(eboot):
         return False
 
 
+# The game's own check (src/probe.c lua_calls_match): the three Lua loadbuffer calls sit where
+# update 01.03's code has them, all calling the same function. Without that the game does not start.
+# The structure of the player's own eboot.bin, no reference data from the game.
+LUA_CALLS = (0xd4fe8e, 0xe7e37f, 0xec24bc)
+LUA_TARGET = 0xe7e430
+
+
+def game_code_fits(eboot):
+    """True when the ELF eboot is update 01.03's game code as the game checks it at start."""
+    for address in LUA_CALLS:
+        at = file_offset(eboot or b'', address, 5)
+        if at is None or eboot[at] != 0xe8:
+            return False
+        relative, = struct.unpack_from('<i', eboot, at + 1)
+        if address + 5 + relative != LUA_TARGET:
+            return False
+    return True
+
+
 # Resolution (TLG_RESOLUTION=WxH, e.g. 3440x1440): the mode table (0x18 bytes per entry: u16
 # render W,H, output W,H; u64 checkerboard; name pointer) starts with the normal (non-Pro) list,
 # whose default entry at 0x26ec3a0 is 1920x1080 rendered, 1920x1080 output. It becomes WxH, WxH;

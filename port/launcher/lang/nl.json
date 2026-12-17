@@ -188,8 +188,9 @@
     "launcher.update_err_space": "Niet genoeg vrije schijfruimte: ongeveer {need} is nodig.",
     "launcher.update_err_swap": "Installeren mislukte bij {path} ({error}). De oude versie is teruggezet.",
     "launcher.update_err_cancelled": "Gestopt. Er is niets geïnstalleerd.",
-    "launcher.old_version": "Gameversie {version}: installeer update 01.03 (de port is daarvoor gemaakt)",
-    "launcher.fps_unsupported": "eboot.bin is niet de 1.03-gamecode: 60 FPS en Onbeperkt werken niet, de game draait op 30 FPS (zie de README)",
+    "launcher.old_version": "Gameversie {version}: installeer update 01.03, zonder die start de game niet",
+    "launcher.game_code": "eboot.bin is niet de gamecode van update 01.03: de game start niet. Installeer update 01.03 (zie de README)",
+    "launcher.fps_unsupported": "eboot.bin is aangepast door een andere patch of cheat: 60 FPS en Onbeperkt werken niet, de game draait op 30 FPS (zie de README)",
     "launcher.untested_disc": "Niet-geteste gameversie ({serial}): werkt mogelijk niet helemaal. Deel je log als er iets misgaat",
     "launcher.debug": "Debug (bij de start)",
     "launcher.bench_title": "Benchmark",
@@ -977,7 +978,18 @@
         "8": "Dorpskind H",
         "9": "Dorpskind I",
         "10": "Dorpskind J",
-        "11": "Spookkind"
+        "11": "Tattoojongen"
+      }
+    },
+    "menu:boy_tattoos": {
+      "name": "Tatoeages",
+      "what": "De tatoeages op de huid van de jongen vervagen naarmate het verhaal vordert. Geen verbergt ze, Volledig toont ze zoals aan het begin, Volledig en gloeiend voegt de gloed toe die ze soms in het verhaal krijgen, Vervaagd toont ze op hun dunst. Alleen zijn huid verandert, zijn kleren blijven zoals ze zijn. Het zijn de eigen tatoeages van het spel, en je save houdt zijn eigen niveau. Blijft aan bij nieuwe gebieden en bij het laden van een save, en wordt bewaard voor de volgende start.",
+      "choices": {
+        "0": "Zoals in het verhaal (standaard)",
+        "1": "Geen",
+        "2": "Volledig",
+        "3": "Volledig en gloeiend",
+        "4": "Vervaagd"
       }
     }
   },
@@ -1426,6 +1438,19 @@
     "Village child H": "Dorpskind H",
     "Village child I": "Dorpskind I",
     "Village child J": "Dorpskind J",
-    "Ghost child": "Spookkind"
+    "Tattoo boy": "Tattoojongen",
+    "None": "Geen",
+    "Full": "Volledig",
+    "Full and glowing": "Volledig en gloeiend",
+    "Tattoos": "Tatoeages",
+    "The tattoos on the boy's skin fade as the story goes on. None hides them, Full keeps them as they are at the start, Full and glowing adds the glow they get at times in the story, Faded shows them at their thinnest. Only his skin changes, his clothes stay as they are. These are the game's own tattoos, and your save keeps its own level. Stays on through new stages and loading a save, and is kept for the next start.": "De tatoeages op de huid van de jongen vervagen naarmate het verhaal vordert. Geen verbergt ze, Volledig toont ze zoals aan het begin, Volledig en gloeiend voegt de gloed toe die ze soms in het verhaal krijgen, Vervaagd toont ze op hun dunst. Alleen zijn huid verandert, zijn kleren blijven zoals ze zijn. Het zijn de eigen tatoeages van het spel, en je save houdt zijn eigen niveau. Blijft aan bij nieuwe gebieden en bij het laden van een save, en wordt bewaard voor de volgende start.",
+    "Faded": "Vervaagd",
+    "%s could not start: some of its files are missing from the game folder. Reinstalling the game puts them back. Anti-aliasing is now set to FSR 3.1.": "%s kon niet starten: een paar van de bestanden ontbreken in de gamemap. Het spel opnieuw installeren zet ze terug. Anti-aliasing staat nu op FSR 3.1.",
+    "DLSS needs an NVIDIA RTX graphics card and an up-to-date graphics driver. Anti-aliasing is now set to FSR 3.1.": "DLSS heeft een NVIDIA RTX-videokaart en een recente videodriver nodig. Anti-aliasing staat nu op FSR 3.1.",
+    "%s does not run on this graphics card. Anti-aliasing is now set to FSR 3.1.": "%s werkt niet op deze videokaart. Anti-aliasing staat nu op FSR 3.1.",
+    "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s kon niet starten. De videodriver bijwerken kan helpen. Anti-aliasing staat nu op FSR 3.1.",
+    "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s werkt niet meer. Tot het spel opnieuw start wordt FSR 3.1 gebruikt.",
+    "The game cannot start": "De game kan niet starten",
+    "This copy of The Last Guardian does not have update 01.03.\n\nThe port is made for the game code of update 01.03. With any other version the frame rate settings and the port's fixes cannot work.\n\nInstall update 01.03 on top of the base game, in the same folder, then start the game again.": "Deze kopie van The Last Guardian heeft update 01.03 niet.\n\nDe port is gemaakt voor de gamecode van update 01.03. Met elke andere versie kunnen de framerate-instellingen en de fixes van de port niet werken.\n\nInstalleer update 01.03 over de basisgame heen, in dezelfde map, en start de game daarna opnieuw."
   }
 }

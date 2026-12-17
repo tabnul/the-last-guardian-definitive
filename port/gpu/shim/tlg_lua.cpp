@@ -492,6 +492,60 @@ local function BoyLook(m)
   end
   LookShow(W.b,false)
 end
+-- The boy's tattoos (tlg.ini boy_tattoos): 0 = as in the story, 1 none, 2 full, 3 full and glowing,
+-- 4 faded.
+-- They live on his skin material SM_boya_skin_04; his clothes have their own materials, so they stay
+-- as they are. None uses the game's own switch from the s19 flashback (BoyNoTattooOn/Off):
+-- alphaThreshold 0 hides the tattoos, 1 shows them. The tattoo level runs 0..7 and the marks thin out
+-- as it rises: full holds level 0, as at the start, and faded level 7, through the game's own
+-- TatooLevel.Override event, which leaves the save alone (the s18 credits and s19 use it);
+-- Override.end goes back to the save's level. The engine keeps level*0.05 in refractionAmount, and
+-- both are checked again every 30 runs, as a stage may set its own. The glow is the curse glow of
+-- common/tatoostate.lua at its peak, held steady; while the game runs that glow itself
+-- (Tatoo_State.b_tatu>0) it is left alone, and its fade ends on the game's off values.
+local TATSKIN='game/materials/SM_boya_skin_04'
+local function TatGlow(s,on)
+  pcall(function()
+    s.color2=on and '52 111 89 255 0.25' or '52 111 89 255 0'
+    s.customParamArray[2]=on and '0.4, 1.25, 0, 0.03' or '0.4, 0, 0, 0.03'
+  end)
+end
+local function TatHide(s,on) pcall(function() s.alphaThreshold=on and 0 or 1 end) end
+local function Tattoos(m)
+  local T=_TLGTAT or {} _TLGTAT=T
+  if m==0 and not T.o and not T.g and not T.h then return end
+  local s=FindObject(TATSKIN)
+  if not s or not Exists(s) then T.m=nil return end
+  local ts=Tatoo_State
+  local busy=type(ts)=='table' and (tonumber(ts.b_tatu) or 0)>0
+  local new=T.m~=m or T.gen~=B.gen
+  if m~=1 and T.h then TatHide(s,false) T.h=nil end
+  if m~=3 and T.g and not busy then TatGlow(s,false) T.g=nil end
+  if m<2 and T.o then PostEvent('TatooLevel.Override.end','','') T.o=nil end
+  if m==0 then
+    if T.m and T.m~=0 then L('fun tattoos: as in the story') end
+    T.m=nil return
+  end
+  T.n=(T.n or 0)+1
+  if not new and T.n<30 then return end
+  T.n=0
+  if m==1 then
+    local ok,a=pcall(function() return tonumber(s.alphaThreshold) end)
+    if new or not ok or a~=0 then TatHide(s,true) end
+    T.h=true
+    if T.m~=m then L('fun tattoos: none') end
+  else
+    local want=m==4 and 7 or 0
+    local ok,lv=pcall(function() return tonumber(s.refractionAmount) end)
+    if new or not ok or not lv or math.abs(lv-want*0.05)>0.01 then
+      PostEvent('TatooLevel.Override.start','',tostring(want))
+      T.o=true
+    end
+    if m==3 and not busy then TatGlow(s,true) T.g=true end
+    if T.m~=m then L('fun tattoos: '..(m==4 and 'faded' or 'full')..(m==3 and ', glowing' or '')) end
+  end
+  T.m=m T.gen=B.gen
+end
 -- Trico's helmet (tlg.ini trico_helmet): 0 = the story's own, 1 armour helmet, 2 broken helmet,
 -- 3 the other Trico's mask, 4 none. The game sets Trico's look ~30 times along the story
 -- (CharacterMngr.SetupTricoParts -> CondorCharacter.SetParts); our wrapper swaps the helmet part
@@ -1120,7 +1174,8 @@ std::string SetChunk() {
             (s.hide_hints.load() ? "true" : "false") + "\n";
     code += std::string("Treasures(") + (s.mod_treasures.load() ? "true" : "false") + ") Horns(" +
             (s.mod_horns.load() ? "true" : "false") + ") BoyLook(" +
-            std::to_string(std::clamp(s.boy_look.load(), 0, 11)) + ") Foxtail(" +
+            std::to_string(std::clamp(s.boy_look.load(), 0, 11)) + ") Tattoos(" +
+            std::to_string(std::clamp(s.boy_tattoos.load(), 0, 4)) + ") Foxtail(" +
             (s.mod_foxtail.load() ? "true" : "false") + ") ButtonIcons(" +
             std::to_string(s.IconMode()) + "," + std::to_string(WideFactor()) + "," +
             std::to_string(TlgKeycaps::Version()) + "," + TlgKeycaps::PadRemapLua() + ")\n";

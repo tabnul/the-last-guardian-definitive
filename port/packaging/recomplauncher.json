@@ -7,7 +7,7 @@
     {
       "id": "game",
       "label": "The Last Guardian PS4 game folder",
-      "help": "Your own dump: base game and update 1.03 merged in one folder. Discs: US CUSA03627, EU CUSA03745, Korea CUSA04936, Asia CUSA04937, China CUSA04943. Sound works without PS4 files, but for the best sound (the game's own, with reverb and filters) put libSceNgs2.sprx from your PS4 firmware in the system_lib folder of this install. Recommended, not required.",
+      "help": "Your own dump: base game and update 01.03 merged in one folder. Update 01.03 is required: without it the game does not start. Discs: US CUSA03627, EU CUSA03745, Korea CUSA04936, Asia CUSA04937, China CUSA04943. Sound works without PS4 files, but for the best sound (the game's own, with reverb and filters) put libSceNgs2.sprx from your PS4 firmware in the system_lib folder of this install. Recommended, not required.",
       "role": "game",
       "formats": [{ "type": "folder" }],
       "check": { "file": "eboot.bin", "ids": ["CUSA03627", "CUSA03745", "CUSA04936", "CUSA04937", "CUSA04943"] }

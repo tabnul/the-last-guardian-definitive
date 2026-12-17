@@ -18,6 +18,7 @@ The game loader: files, audio, input, system calls, game fixes and crash reports
 
 | Switch | Values (default) | Kind | What it does |
 |---|---|---|---|
+| `TLG_ALLOW_OTHER_EBOOT` | `1` = on (default off) | debug | Starts the game even when eboot.bin is not the game code of update 01.03 (frame rate patches and most fixes then do nothing). Without it the game stops at start with a "The game cannot start" message. |
 | `TLG_ASYNC_GUARD` | 0 (or any non-number) = off, 1 = fix, 2 = skip every record (test only) (default 1) | debug | Skips async-compute result records whose pool is already freed, fixing the null-pointer crashes of #86 and related issues. |
 | `TLG_ASYNC_GUARD_DETAIL` | 0 = off (default on) | debug | When the async guard skips a record, also logs which pool and what compute work was still open; 0 logs only the "skipped" line. |
 | `TLG_AUDIO` | `none` = no sound device (default: SDL audio) | test | `none` runs without an audio device; sound goes to a silent timer, for headless runs. |
@@ -37,6 +38,7 @@ The game loader: files, audio, input, system calls, game fixes and crash reports
 | `TLG_DISPLAY_INDEX` | index in SDL's display list; unset or negative = none (unset) | player | With `TLG_DISPLAY`: picks between two monitors of the same name; used only while the display at that index still has that name. |
 | `TLG_HEIGHT_PULL` | 0 (or any non-number) = off (default on) | debug | #122 fix: scales the boy's and Trico's height pull to the frame time above 30 FPS, so the boy can crouch under the slanted rock. |
 | `TLG_IME_TEXT` | text (default unset) | test | Every text-entry dialog completes at once with this text instead of opening on screen. |
+| `TLG_IMPACT_POST` | 0 (or any non-number) = off (default on) | debug | Above 30 FPS a soldier hit by Trico gets its launch push at the 30 FPS pace, so it no longer flies too far. |
 | `TLG_IMPORT_TRACE` | number n; non-number or <= 0 = 50; empty/unset = off | debug | Logs the first n calls of each system import (name, first four arguments, caller), to see what precedes a crash. |
 | `TLG_INPUT_TIMING` | `0` = off (default on) | player | Keeps button and stick hold counts at 30 FPS timing at any frame rate; a toggle on the Qt launcher's Fixes screen. |
 | `TLG_ISA_REWRITE` | `0` = never, `1` = every set, or a list (`movbe,bmi1,lzcnt,sse4a`) (default: only the sets the CPU lacks) | test | Which CPU instruction sets get rewritten in the game code; the launcher also reads it to decide whether to build the rewrite table. |
@@ -71,6 +73,9 @@ The game loader: files, audio, input, system calls, game fixes and crash reports
 | `TLG_STOP_REPORT_MS` | milliseconds, 0/unset = off | debug | Logs every thread's state when no frame comes for that long, and again at 2, 4 and 8 times it; launcher Advanced logging sets 250. |
 | `TLG_STRICT_HANDLES` | set to any value = on, even `0` (default off; Windows only) | debug | Makes Windows report any use of a closed or invalid handle as a crash. |
 | `TLG_TEST_CRASH` | seconds (default unset; Windows only) | test | Crashes the game on purpose after that many seconds, to test the crash report and dump file. |
+| `TLG_POWER_THROTTLING` | `1` = keep Windows' default (default: power throttling off for the game) | test | Windows only. By default the game opts out of Windows power saving (EcoQoS: low clocks, efficiency cores), issue #169. `1` lets Windows throttle it again, for an A/B run. |
+| `TLG_PROCESS_PRIORITY` | `normal` / `0`, `above` (default), `high` | test | Windows only. The game's process priority class for the CPU and the GPU (D3DKMT scheduling class), issue #169; from bloodborne_pc (@deadinside28). `normal` = Windows' default. |
+| `TLG_GPU_THREAD_PRIORITY` | `0` (default) off, `1` above normal, `2` highest | test | Windows only. Raises the GPU command processor, Vulkan recorder and present threads above the game's threads, issue #169. Off by default: in bloodborne_pc it let the game send half-written command buffers at loads. |
 | `TLG_THREAD_PRIO` | value starting with `1` = on (default off) | test | Lowers the host priority of game threads whose PS4 priority is below normal; never raises it. |
 | `TLG_TOGGLE_FILE` | file path holding one or two numbers (bit masks) (default unset) | debug | Optimizations whose bits are set in the file are switched off while the game runs; re-read every 250 ms. |
 | `TLG_TRACE_SEMA` | set to any value = on (default off) | debug | Logs every blocking semaphore wait, for deadlock hunting (capped at 2000 lines with TLG_VERBOSE_LOG). |
@@ -186,7 +191,8 @@ Most of these override a tlg.ini key for one launch; the in-game menu and the la
 | `TLG_TRICOPILOT_CAM` | `near` \| `middle` \| `far` \| `game` (middle) | test | Camera that watches Trico while Tricopilot drives (benchmark tab). Picture only, not the numbers. |
 | `TLG_TRICO_DROOL` | 0 off, 1 always, 2 as planned; other = 0 (0) | player | Overrides tlg.ini `trico_drool`: Trico drools (2 = when he wants the smell pot/bottle). |
 | `TLG_TRICO_HELMET` | 0..4; other = 0 (0) | player | Overrides tlg.ini `trico_helmet`: 0 story, 1 armour helmet, 2 broken, 3 other Trico's mask, 4 none. |
-| `TLG_BOY_LOOK` | 0..11; other = 0 (0) | player | Overrides tlg.ini `boy_look`: 0 the boy, 1..10 village children A..J, 11 the ghost child (the game's own cutscene models). |
+| `TLG_BOY_LOOK` | 0..11; other = 0 (0) | player | Overrides tlg.ini `boy_look`: 0 the boy, 1..10 village children A..J, 11 the tattoo boy (the game's own cutscene models). |
+| `TLG_BOY_TATTOOS` | 0..4; other = 0 (0) | player | Overrides tlg.ini `boy_tattoos`: 0 as in the story, 1 none, 2 full, 3 full and glowing, 4 faded. The game's own tattoo level and glow on the boy's skin material only; the save keeps its own level. |
 | `TLG_TRUST_METER` | 0..2 (0) | player | Overrides tlg.ini trust meter: Trico's trust level 1-16 bottom left (1 always, 2 only in pause menu). |
 | `TLG_UPSCALER` | `off` \| `fsr3` \| `fsr4` \| `fsr411` \| `taa` \| `dlss` \| `xess`; other = off (tlg.ini `upscaler`) | player | Which AA/upscaler to use; `fsr411` (experimental) is not in the menu or launcher: env or tlg.ini only. Temporal upscaler/camera motion treat `none` as "no upscaler". |
 | `TLG_UPSCALE_PRESET` | 0..6; 5/6 load as 0 (tlg.ini `preset`) | player | Overrides tlg.ini `preset`: 0 Native AA, 1 Quality, 2 Balanced, 3 Performance, 4 Ultra Performance. Launcher also reads it for render size. |

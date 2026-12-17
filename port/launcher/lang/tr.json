@@ -188,8 +188,9 @@
     "launcher.update_err_space": "Yeterli boş disk alanı yok: yaklaşık {need} gerekli.",
     "launcher.update_err_swap": "Kurulum {path} konumunda başarısız oldu ({error}). Eski sürüm geri yüklendi.",
     "launcher.update_err_cancelled": "Durduruldu. Hiçbir şey kurulmadı.",
-    "launcher.old_version": "Oyun sürümü: {version}. 01.03 güncellemesini kurun (port onun için yapıldı)",
-    "launcher.fps_unsupported": "eboot.bin 1.03 oyun kodu değil: 60 FPS ve Sınırsız çalışmaz, oyun 30 FPS ile çalışır (README dosyasına bakın)",
+    "launcher.old_version": "Oyun sürümü: {version}. 01.03 güncellemesini kurun, o olmadan oyun başlamaz",
+    "launcher.game_code": "eboot.bin 01.03 güncellemesinin oyun kodu değil: oyun başlamaz. 01.03 güncellemesini kurun (README dosyasına bakın)",
+    "launcher.fps_unsupported": "eboot.bin başka bir yama veya hile ile değiştirilmiş: 60 FPS ve Sınırsız çalışmaz, oyun 30 FPS ile çalışır (README dosyasına bakın)",
     "launcher.untested_disc": "Test edilmemiş oyun sürümü ({serial}): tam olarak çalışmayabilir. Bir sorun olursa lütfen günlüğünüzü paylaşın",
     "launcher.debug": "Hata ayıklama (açılışta)",
     "launcher.bench_title": "Performans testi",
@@ -977,7 +978,18 @@
         "8": "Köy çocuğu H",
         "9": "Köy çocuğu I",
         "10": "Köy çocuğu J",
-        "11": "Hayalet çocuk"
+        "11": "Dövmeli çocuk"
+      }
+    },
+    "menu:boy_tattoos": {
+      "name": "Dövmeler",
+      "what": "Çocuğun tenindeki dövmeler hikâye ilerledikçe solar. Yok onları gizler, Tam onları başlangıçtaki gibi gösterir, Tam ve parlayan hikâyede zaman zaman görülen parıltıyı ekler, Solmuş onları en ince hâlleriyle gösterir. Yalnızca teni değişir, kıyafetleri olduğu gibi kalır. Bunlar oyunun kendi dövmeleridir ve kayıt dosyası kendi seviyesini korur. Yeni bölümlerde ve kayıt yüklerken açık kalır, bir sonraki başlatma için de saklanır.",
+      "choices": {
+        "0": "Hikâyedeki gibi (varsayılan)",
+        "1": "Yok",
+        "2": "Tam",
+        "3": "Tam ve parlayan",
+        "4": "Solmuş"
       }
     }
   },
@@ -1426,6 +1438,19 @@
     "Village child H": "Köy çocuğu H",
     "Village child I": "Köy çocuğu I",
     "Village child J": "Köy çocuğu J",
-    "Ghost child": "Hayalet çocuk"
+    "Tattoo boy": "Dövmeli çocuk",
+    "None": "Yok",
+    "Full": "Tam",
+    "Full and glowing": "Tam ve parlayan",
+    "Tattoos": "Dövmeler",
+    "The tattoos on the boy's skin fade as the story goes on. None hides them, Full keeps them as they are at the start, Full and glowing adds the glow they get at times in the story, Faded shows them at their thinnest. Only his skin changes, his clothes stay as they are. These are the game's own tattoos, and your save keeps its own level. Stays on through new stages and loading a save, and is kept for the next start.": "Çocuğun tenindeki dövmeler hikâye ilerledikçe solar. Yok onları gizler, Tam onları başlangıçtaki gibi gösterir, Tam ve parlayan hikâyede zaman zaman görülen parıltıyı ekler, Solmuş onları en ince hâlleriyle gösterir. Yalnızca teni değişir, kıyafetleri olduğu gibi kalır. Bunlar oyunun kendi dövmeleridir ve kayıt dosyası kendi seviyesini korur. Yeni bölümlerde ve kayıt yüklerken açık kalır, bir sonraki başlatma için de saklanır.",
+    "Faded": "Solmuş",
+    "%s could not start: some of its files are missing from the game folder. Reinstalling the game puts them back. Anti-aliasing is now set to FSR 3.1.": "%s başlatılamadı: oyun klasöründe bazı dosyaları eksik. Oyunu yeniden yüklemek onları geri getirir. Kenar yumuşatma artık FSR 3.1 olarak ayarlandı.",
+    "DLSS needs an NVIDIA RTX graphics card and an up-to-date graphics driver. Anti-aliasing is now set to FSR 3.1.": "DLSS için NVIDIA RTX ekran kartı ve güncel bir ekran kartı sürücüsü gerekir. Kenar yumuşatma artık FSR 3.1 olarak ayarlandı.",
+    "%s does not run on this graphics card. Anti-aliasing is now set to FSR 3.1.": "%s bu ekran kartında çalışmıyor. Kenar yumuşatma artık FSR 3.1 olarak ayarlandı.",
+    "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s başlatılamadı. Ekran kartı sürücüsünü güncellemek yardımcı olabilir. Kenar yumuşatma artık FSR 3.1 olarak ayarlandı.",
+    "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s çalışmayı durdurdu. Oyun yeniden başlatılana kadar FSR 3.1 kullanılıyor.",
+    "The game cannot start": "Oyun başlatılamıyor",
+    "This copy of The Last Guardian does not have update 01.03.\n\nThe port is made for the game code of update 01.03. With any other version the frame rate settings and the port's fixes cannot work.\n\nInstall update 01.03 on top of the base game, in the same folder, then start the game again.": "Bu The Last Guardian kopyasında 01.03 güncellemesi yok.\n\nPort, 01.03 güncellemesinin oyun kodu için yapıldı. Başka herhangi bir sürümle kare hızı ayarları ve portun düzeltmeleri çalışamaz.\n\n01.03 güncellemesini temel oyunun üzerine, aynı klasöre kurun, sonra oyunu yeniden başlatın."
   }
 }

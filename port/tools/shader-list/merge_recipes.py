@@ -51,6 +51,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import blob_seal  # noqa: E402
+
 MASK = (1 << 64) - 1
 STAGES = 6  # Shader::SwStage::NumLogicalStages (runtime_info.h)
 KEY_HEADER = 8  # u32 version, u32 is_compute (vk_pipeline_serialization.cpp, ReadWarmEntry)
@@ -173,8 +176,10 @@ def main():
                                 break
                     if target is None:
                         target = max(have) + 1
-                        at = perm_offset(data)
-                        data = data[:at] + struct.pack('<Q', target) + data[at + 8:]
+                        body, sealed = blob_seal.unseal(data)
+                        at = perm_offset(body)
+                        body = body[:at] + struct.pack('<Q', target) + body[at + 8:]
+                        data = blob_seal.seal(body) if sealed else body
                         renumbered += 1
                     have.setdefault(target, data)
                     own[(program, perm)] = target
@@ -204,8 +209,11 @@ def main():
                 mapped = [stage_map[s] if s else 0 for s in stages]
                 name = f.name
                 if mapped != stages:
-                    data = (data[:KEY_HEADER] + struct.pack('<%dQ' % len(mapped), *mapped) +
-                            data[KEY_HEADER + 8 * len(mapped):])
+                    # Cache files end with a check value (blob_seal.py): change the contents, seal again.
+                    body, sealed = blob_seal.unseal(data)
+                    body = (body[:KEY_HEADER] + struct.pack('<%dQ' % len(mapped), *mapped) +
+                            body[KEY_HEADER + 8 * len(mapped):])
+                    data = blob_seal.seal(body) if sealed else body
                     name = (f'c_{mapped[0]:#018x}.key' if compute else
                             f'g_0x{hashlib.blake2b(data, digest_size=8).hexdigest()}.key')
                     changed += 1

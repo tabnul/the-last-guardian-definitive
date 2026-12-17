@@ -229,6 +229,10 @@ struct Values {
     /// Boy's look (tlg.ini boy_look, env TLG_BOY_LOOK wins; tlg_lua.cpp BoyLook): 0 = the boy,
     /// 1..11 = one of the village children (the game's own models, built on the boy's skeleton).
     std::atomic<int> boy_look{0};
+    /// Tattoos (tlg.ini boy_tattoos, env TLG_BOY_TATTOOS wins; tlg_lua.cpp Tattoos): 0 = as in the
+    /// story, 1 none, 2 full, 3 full and glowing, 4 faded. The game's own tattoo level and glow, on the boy's
+    /// skin material only; the save keeps its own level.
+    std::atomic<int> boy_tattoos{0};
     /// Mods > ICO horns (tlg.ini mod_horns, env TLG_MOD_HORNS wins): the boy wears ICO-style horns
     /// (own models, tlg_lua.cpp Horns).
     std::atomic<bool> mod_horns{false};
@@ -286,6 +290,8 @@ struct Values {
     /// Why FSR 4 cannot run (assets, device features), or null. Set by the renderer.
     std::atomic<const char*> fsr4_problem{nullptr};
     std::atomic<bool> fsr4_supported{false}, fsr411_supported{false};
+    /// FSR 4 runs fast here (an RDNA 4 card, RX 9000): only then is it the default pick.
+    std::atomic<bool> fsr4_fast{false};
     /// DLSS (tlg_dlss.dll, NVIDIA RTX) is ready, or why not (null before the device exists).
     std::atomic<bool> dlss_supported{false};
     std::atomic<const char*> dlss_problem{nullptr};
@@ -370,12 +376,19 @@ void DeleteGraphicsPreset(int index);
 
 /// Reads the file, then the environment overrides. Called once at start.
 void Load();
-/// Checks the loaded choice before the first frame; unsupported FSR 4 uses FSR 3.1.
-void ConfigureUpscalerSupport(bool fsr4, bool fsr411);
-/// After device creation: DLSS availability; a DLSS setting falls back to FSR 3.1 without it.
-void ConfigureDlssSupport(bool available, const char* problem);
+/// An RDNA 4 card (RX 9000): AMD, PCI device range 0x75xx (Navi 48: 0x7550, 0x7551; Navi 44:
+/// 0x7590). RDNA 3 is 0x74xx, RDNA 2 0x73xx. FSR 4 runs fast only there.
+inline bool IsRdna4(uint32_t vendor, uint32_t device) {
+    return vendor == 0x1002 && (device & 0xff00u) == 0x7500u;
+}
+/// Checks the loaded choice before the first frame; unsupported FSR 4 uses FSR 3.1 (AaCannotRun).
+/// `fast`: FSR 4 runs fast on this card (IsRdna4): F8 and a preset with AA on pick it.
+void ConfigureUpscalerSupport(bool fsr4, bool fsr411, bool fast = false);
+/// After device creation: DLSS availability; a DLSS setting uses FSR 3.1 without it (AaCannotRun).
+/// `files_missing`: its files are not in the game folder (else: the card or driver cannot run it).
+void ConfigureDlssSupport(bool available, const char* problem, bool files_missing = false);
 /// The renderer's XeSS check; kept in tlg.ini (xess_supported) for the launcher.
-void ConfigureXessSupport(bool available, const char* problem);
+void ConfigureXessSupport(bool available, const char* problem, bool files_missing = false);
 /// The presenter's DLSS frame generation check; kept in tlg.ini (dlss_fg_supported) for the launcher.
 void ConfigureDlssFgSupport(bool available);
 /// The frame rate settings rule frame generation out: the game runs at 30 FPS (launch mode or
@@ -386,8 +399,24 @@ bool FrameGenerationBlocked();
 int EffectiveFrameGeneration();
 /// The selected upscaler does not work here: runs FSR 3.1, while Save keeps the selection.
 void FallBackToFsr3();
-/// A failed provider hands over to `upscaler`; the menu and the saved file keep the selection.
-void FallBackTo(int upscaler);
+/// The one rule for an anti-aliasing choice that cannot run (both renderers; owner 2026-12-15:
+/// "it just needs to run what you select", the fallback is always FSR 3.1, never silent).
+/// `name`: what the player chose, as the menu names it ("DLSS", "FSR 4", "XeSS").
+/// Every cause but AaStopped: this PC cannot run it as it is: FSR 3.1 runs and tlg.ini is
+///   rewritten to fsr3 (not under TLG_UPSCALER), so the stale choice is gone.
+/// AaStopped: it ran (or should have), then failed: FSR 3.1 until the next start; tlg.ini keeps it.
+/// All write a log line (`why`, for us) and put a message on screen that says, in the player's
+/// words, what happened and what helps (TakeAaNotice, the overlay's AaNoticeText).
+enum AaProblem : int {
+    AaFilesMissing,  ///< its files are not in the game folder: reinstalling the game puts them back
+    AaNotOnThisCard, ///< this graphics card (or, for DLSS, its driver) cannot run it
+    AaStartFailed,   ///< it should run here but did not start: a driver update may help
+    AaStopped,       ///< it failed during play: FSR 3.1 until the game is restarted
+};
+void AaCannotRun(const char* name, AaProblem problem, const char* why = nullptr);
+/// The message waiting for the overlay (it shows it once it draws): true with the chosen name
+/// and the cause, at most once per AaCannotRun (the same name twice in a row is one).
+bool TakeAaNotice(std::string& name, AaProblem& problem);
 /// Startup-patched scene dimensions cannot change until the launcher prepares a new image.
 bool FixedRenderSession();
 int RenderPreset();
@@ -438,7 +467,8 @@ bool QualityNeedsRestart();
 /// The upscaler row: the selection (a fallback to FSR 3.1 keeps it) and setting it.
 int SelectedUpscaler();
 void SetUpscaler(int upscaler);
-/// DLSS, else FSR 4, else FSR 3.1: what F8 and a preset with AA on pick from Built-in.
+/// DLSS where it runs, else FSR 4 where it runs fast (fsr4_fast), else FSR 3.1: what F8 and a
+/// preset with AA on pick from Built-in (the launcher makes the same pick for a fresh tlg.ini).
 int DefaultAaUpscaler();
 
 /// tlg: the anti-aliasing row (menu, launcher): one choice over dlaa + upscaler (native size).

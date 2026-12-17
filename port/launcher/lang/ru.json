@@ -202,8 +202,9 @@
     "launcher.update_err_space": "Недостаточно свободного места: нужно около {need}.",
     "launcher.update_err_swap": "Установка не удалась на {path} ({error}). Старая версия возвращена.",
     "launcher.update_err_cancelled": "Остановлено. Ничего не установлено.",
-    "launcher.old_version": "Версия игры {version}: установите обновление 01.03 (порт сделан для него)",
-    "launcher.fps_unsupported": "eboot.bin — не код игры версии 1.03: 60 FPS и «Без ограничения» не работают, игра идёт в 30 FPS (см. README)",
+    "launcher.old_version": "Версия игры {version}: установите обновление 01.03, без него игра не запустится",
+    "launcher.game_code": "eboot.bin — не код игры из обновления 01.03: игра не запустится. Установите обновление 01.03 (см. README)",
+    "launcher.fps_unsupported": "eboot.bin изменён другим патчем или читом: 60 FPS и «Без ограничения» не работают, игра идёт в 30 FPS (см. README)",
     "launcher.untested_disc": "Непроверенная версия игры ({serial}): она может работать не полностью. Если что-то пойдёт не так, пожалуйста, поделитесь журналом",
     "launcher.debug": "Отладка (при запуске)",
     "launcher.bench_title": "Бенчмарк",
@@ -978,7 +979,18 @@
         "8": "Деревенский ребёнок H",
         "9": "Деревенский ребёнок I",
         "10": "Деревенский ребёнок J",
-        "11": "Ребёнок-призрак"
+        "11": "Мальчик с татуировками"
+      }
+    },
+    "menu:boy_tattoos": {
+      "name": "Татуировки",
+      "what": "Татуировки на коже мальчика бледнеют по ходу истории. «Нет» скрывает их, «Полностью» показывает их как в начале, «Полностью и светятся» добавляет свечение, которое иногда появляется в истории, «Бледные» показывает их самыми тонкими. Меняется только его кожа, одежда остаётся прежней. Это собственные татуировки игры, а сохранение хранит свой уровень. Сохраняется в новых этапах и при загрузке сохранения, а также запоминается до следующего запуска.",
+      "choices": {
+        "0": "Как в сюжете (по умолчанию)",
+        "1": "Нет",
+        "2": "Полностью",
+        "3": "Полностью и светятся",
+        "4": "Бледные"
       }
     }
   },
@@ -1427,6 +1439,14 @@
     "Village child H": "Деревенский ребёнок H",
     "Village child I": "Деревенский ребёнок I",
     "Village child J": "Деревенский ребёнок J",
-    "Ghost child": "Ребёнок-призрак"
+    "Tattoo boy": "Мальчик с татуировками",
+    "None": "Нет",
+    "Full": "Полностью",
+    "Full and glowing": "Полностью и светятся",
+    "Tattoos": "Татуировки",
+    "The tattoos on the boy's skin fade as the story goes on. None hides them, Full keeps them as they are at the start, Full and glowing adds the glow they get at times in the story, Faded shows them at their thinnest. Only his skin changes, his clothes stay as they are. These are the game's own tattoos, and your save keeps its own level. Stays on through new stages and loading a save, and is kept for the next start.": "Татуировки на коже мальчика бледнеют по ходу истории. «Нет» скрывает их, «Полностью» показывает их как в начале, «Полностью и светятся» добавляет свечение, которое иногда появляется в истории, «Бледные» показывает их самыми тонкими. Меняется только его кожа, одежда остаётся прежней. Это собственные татуировки игры, а сохранение хранит свой уровень. Сохраняется в новых этапах и при загрузке сохранения, а также запоминается до следующего запуска.",
+    "Faded": "Бледные",
+    "The game cannot start": "Игру невозможно запустить",
+    "This copy of The Last Guardian does not have update 01.03.\n\nThe port is made for the game code of update 01.03. With any other version the frame rate settings and the port's fixes cannot work.\n\nInstall update 01.03 on top of the base game, in the same folder, then start the game again.": "В этой копии The Last Guardian нет обновления 01.03.\n\nПорт сделан для кода игры из обновления 01.03. С любой другой версией настройки частоты кадров и исправления порта работать не могут.\n\nУстановите обновление 01.03 поверх базовой игры, в ту же папку, и запустите игру снова."
   }
 }

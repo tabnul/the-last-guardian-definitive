@@ -419,7 +419,8 @@
     "launcher.mods_empty": "modsフォルダーにチートXMLファイルがまだありません。",
     "launcher.quit": "終了",
     "launcher.ready": "プレイの準備ができました。",
-    "launcher.fps_unsupported": "eboot.bin が 1.03 のゲームコードではありません: 60 FPS と無制限は使えず、ゲームは 30 FPS で動作します (README を参照)",
+    "launcher.game_code": "eboot.bin がアップデート 01.03 のゲームコードではありません: ゲームは起動しません。アップデート 01.03 をインストールしてください (README を参照)",
+    "launcher.fps_unsupported": "eboot.bin が別のパッチやチートで変更されています: 60 FPS と無制限は使えず、ゲームは 30 FPS で動作します (README を参照)",
     "launcher.untested_disc": "未検証のゲームバージョン（{serial}）：正しく動作しない場合があります。問題があればログを共有してください",
     "launcher.audio_native": "オーディオ：ネイティブ（本体モジュールを検出）。",
     "launcher.audio_builtin": "オーディオ：内蔵ミキサー。音の問題（エコー、音が出ない）が起こる場合があります。解決するには、libSceNgs2.sprx を本体のシステムモジュールのフォルダーに入れてください（設定）。",
@@ -570,7 +571,8 @@
     "launcher.disc_check_done": "ディスク確認を {file} としてログフォルダーに保存しました。このファイルかコピーしたテキストを開発者に送ってください。",
     "launcher.disc_check_copy": "コピー",
     "launcher.disc_check_copied": "コピーしました。GitHub の issue かメッセージに貼り付けてください。",
-    "launcher.disc_check_open": "ファイルを開く"
+    "launcher.disc_check_open": "ファイルを開く",
+    "launcher.old_version": "ゲームのバージョン {version}: アップデート 01.03 をインストールしてください。これがないとゲームは起動しません"
   },
   "items": {
     "menu:sharpen": {
@@ -971,7 +973,18 @@
         "8": "村の子ども H",
         "9": "村の子ども I",
         "10": "村の子ども J",
-        "11": "幽霊の子ども"
+        "11": "刺青の少年"
+      }
+    },
+    "menu:boy_tattoos": {
+      "name": "刺青",
+      "what": "少年の肌の刺青は物語が進むにつれて薄れていきます。「なし」は刺青を隠し、「全身」は最初の状態で表示し、「全身・発光」は物語の中で時々見られる光も加え、「薄い」は最も薄い状態で表示します。変わるのは肌だけで、服はそのままです。ゲーム本来の刺青で、セーブデータの段階は変わりません。新しいステージやセーブデータのロード後もそのままで、次回の起動にも引き継がれます。",
+      "choices": {
+        "0": "ストーリーどおり（デフォルト）",
+        "1": "なし",
+        "2": "全身",
+        "3": "全身・発光",
+        "4": "薄い"
       }
     }
   },
@@ -1414,6 +1427,19 @@
     "Village child H": "村の子ども H",
     "Village child I": "村の子ども I",
     "Village child J": "村の子ども J",
-    "Ghost child": "幽霊の子ども"
+    "Tattoo boy": "刺青の少年",
+    "None": "なし",
+    "Full": "全身",
+    "Full and glowing": "全身・発光",
+    "Tattoos": "刺青",
+    "The tattoos on the boy's skin fade as the story goes on. None hides them, Full keeps them as they are at the start, Full and glowing adds the glow they get at times in the story, Faded shows them at their thinnest. Only his skin changes, his clothes stay as they are. These are the game's own tattoos, and your save keeps its own level. Stays on through new stages and loading a save, and is kept for the next start.": "少年の肌の刺青は物語が進むにつれて薄れていきます。「なし」は刺青を隠し、「全身」は最初の状態で表示し、「全身・発光」は物語の中で時々見られる光も加え、「薄い」は最も薄い状態で表示します。変わるのは肌だけで、服はそのままです。ゲーム本来の刺青で、セーブデータの段階は変わりません。新しいステージやセーブデータのロード後もそのままで、次回の起動にも引き継がれます。",
+    "Faded": "薄い",
+    "%s could not start: some of its files are missing from the game folder. Reinstalling the game puts them back. Anti-aliasing is now set to FSR 3.1.": "%s を開始できませんでした：ゲームフォルダーに一部のファイルがありません。ゲームを再インストールすると元に戻ります。アンチエイリアスは FSR 3.1 に設定されました。",
+    "DLSS needs an NVIDIA RTX graphics card and an up-to-date graphics driver. Anti-aliasing is now set to FSR 3.1.": "DLSS には NVIDIA RTX グラフィックカードと最新のグラフィックドライバーが必要です。アンチエイリアスは FSR 3.1 に設定されました。",
+    "%s does not run on this graphics card. Anti-aliasing is now set to FSR 3.1.": "%s はこのグラフィックカードでは動作しません。アンチエイリアスは FSR 3.1 に設定されました。",
+    "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s を開始できませんでした。グラフィックドライバーを更新すると解決する場合があります。アンチエイリアスは FSR 3.1 に設定されました。",
+    "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s が動作しなくなりました。ゲームを再起動するまで FSR 3.1 を使用します。",
+    "The game cannot start": "ゲームを起動できません",
+    "This copy of The Last Guardian does not have update 01.03.\n\nThe port is made for the game code of update 01.03. With any other version the frame rate settings and the port's fixes cannot work.\n\nInstall update 01.03 on top of the base game, in the same folder, then start the game again.": "この The Last Guardian にはアップデート 01.03 が適用されていません。\n\nこの移植はアップデート 01.03 のゲームコード用に作られています。他のバージョンでは、フレームレート設定や移植の修正が機能しません。\n\nベースゲームと同じフォルダーにアップデート 01.03 を上書きでインストールしてから、ゲームをもう一度起動してください。"
   }
 }

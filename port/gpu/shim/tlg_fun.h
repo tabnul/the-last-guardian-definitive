@@ -139,13 +139,22 @@ inline constexpr const char* DroolHelp =
 inline constexpr const char* BoyLookNames[] = {
     "The boy (default)", "Village child A", "Village child B", "Village child C", "Village child D",
     "Village child E", "Village child F", "Village child G", "Village child H", "Village child I",
-    "Village child J", "Ghost child"};
+    "Village child J", "Tattoo boy"};
 inline constexpr const char* BoyLookHelp =
     "The boy takes the look of one of the village children from the cutscenes. They are the game's "
     "own models. ICO horns can be worn on top. "
     "The outfits from the treasures change only the boy's own look. Stays on through new stages and "
     "loading a save, and is kept for the next start. Best tried in the in-game menu (Insert, Extras "
     "tab): there you see the change at once.";
+// The boy's tattoos (setting boy_tattoos, tlg_lua.cpp Tattoos). The Extras tab and the launcher show these texts.
+inline constexpr const char* TattooNames[] = {"As in the story (default)", "None", "Full",
+                                              "Full and glowing", "Faded"};
+inline constexpr const char* TattooHelp =
+    "The tattoos on the boy's skin fade as the story goes on. None hides them, Full keeps them as "
+    "they are at the start, Full and glowing adds the glow they get at times in the story, Faded "
+    "shows them at their thinnest. Only his skin "
+    "changes, his clothes stay as they are. These are the game's own tattoos, and your save keeps "
+    "its own level. Stays on through new stages and loading a save, and is kept for the next start.";
 // Trico's helmet (setting trico_helmet, tlg_lua.cpp Helmet). The Extras tab and the launcher show this text.
 inline constexpr const char* HelmetHelp =
     "Puts a helmet on Trico, or takes it off, for the whole game. All are the game's own: the armour "

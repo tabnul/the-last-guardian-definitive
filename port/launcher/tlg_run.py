@@ -439,7 +439,7 @@ def save_settings(settings):
 # Messages about the player's game folder the Qt launcher can show; none blocks only as a
 # warning in this port (check_game reports missing files and the unbuilt probe).
 TEXT = {}
-WARNINGS = {'old_version', 'fps_unsupported', 'untested_disc'}   # check_game: shown, but Play stays enabled
+WARNINGS = {'old_version', 'game_code', 'fps_unsupported', 'untested_disc'}   # check_game: shown, but Play stays enabled
 
 
 def message(key, **fmt):
@@ -499,10 +499,12 @@ _version_cache = {}
 
 def game_version(game):
     """A check_game warning about eboot.bin, or None when it holds the 1.03 game code the frame
-    rate patches expect (or the folder cannot be read). ('old_version', APP_VER) when param.sfo
-    is older than update 01.03 too; else ('fps_unsupported', ''). The bytes decide, not the
-    file hash: 1.03 dumps of other regions and dump tools differ elsewhere in the file (#87).
-    With either warning the game starts at 30 FPS without the frame rate patches."""
+    rate patches expect (or the folder cannot be read). Not update 01.03's game code (the game
+    itself refuses to start then, src/probe.c require_game_code): ('old_version', APP_VER) when
+    param.sfo is older than update 01.03, else ('game_code', ''). The 1.03 code with changed frame
+    rate bytes (another patch or cheat): ('fps_unsupported', ''), the game starts at 30 FPS. The
+    bytes decide, not the file hash: 1.03 dumps of other regions and dump tools differ elsewhere
+    in the file (#87). Warnings only: a direct start (RecompLauncher) gets the game's own message."""
     try:
         sfo, eboot = game / 'sce_sys' / 'param.sfo', game / 'eboot.bin'
         stamp = (str(game), eboot.stat().st_mtime_ns, eboot.stat().st_size,
@@ -515,8 +517,11 @@ def game_version(game):
     try:
         import tlg_patches
         elf = tlg_patches.read_eboot_elf(game)
-        if not tlg_patches.fps_patches_fit(elf):   # None: unreadable or a broken SELF
+        if not tlg_patches.game_code_fits(elf):   # also None: unreadable or a broken SELF
+            result = ('game_code', '')
+        elif not tlg_patches.fps_patches_fit(elf):
             result = ('fps_unsupported', '')
+        if result and result[0] == 'game_code':
             if sfo.is_file():
                 from prepare import sfo as read_sfo
                 app_ver = str(read_sfo(sfo.read_bytes()).get('APP_VER', ''))
@@ -804,6 +809,13 @@ def probe_env():
             env['LD_LIBRARY_PATH'] = os.pathsep.join(paths)
         else:
             env.pop('LD_LIBRARY_PATH', None)
+    else:
+        # A dev launcher on Windows (not started from an MSYS2 shell) runs every tlg-probe call,
+        # also --cpu-features, with the toolchain's DLLs (SDL3, FFmpeg, libc++) on PATH; without
+        # them Windows shows a "SDL3.dll was not found" dialog for each call.
+        toolchain = Path(os.environ.get('MSYS2_ROOT', r'C:\msys64')) / 'clang64' / 'bin'
+        if not FROZEN and toolchain.is_dir():
+            env['PATH'] = str(toolchain) + os.pathsep + env.get('PATH', '')
     return env
 
 
@@ -985,6 +997,78 @@ def texture_packs(folder):
     return sorted(entry.name for entry in folder.iterdir() if (entry / 'index.txt').is_file())
 
 
+def ini_int(ini, key, default):
+    """A tlg.ini number as the game reads it (TlgSettings::Set: C atoi; a key that is not there keeps the default)."""
+    if key not in ini:
+        return default
+    match = re.match(r'[ \t\n\v\f\r]*([+-]?[0-9]+)', ini[key])
+    return int(match.group(1)) if match else 0
+
+
+DLSS_FILES = ('tlg_dlss.dll', 'nvngx_dlss.dll') if os.name == 'nt' else ('libtlg_dlss.so',)
+
+
+def missing_files(names, folder=None):
+    """The names in `names` that are not files in `folder` (the game's folder, out/, by default)."""
+    folder = Path(folder) if folder is not None else OUT_DIR
+    return [n for n in names if not (folder / n).is_file()]
+
+
+def fsr4_installed(env=None):
+    """FSR 4's model files: TLG_FSR4_DIR, else the fsr4_shaders folder next to the launcher (as game_env passes it)."""
+    env = os.environ if env is None else env
+    folder = Path(env['TLG_FSR4_DIR']) if env.get('TLG_FSR4_DIR') else PORT_DIR / 'fsr4_shaders'
+    return folder.is_dir() and any(folder.iterdir())
+
+
+def gpu_card(settings=None):
+    """(vendor, device, name) of the card the game will use (the GPU choice, else the game's own pick):
+    out/tlg-gpu-capabilities --card. None when the tool is missing or fails."""
+    tool = OUT_DIR / ('tlg-gpu-capabilities.exe' if os.name == 'nt' else 'tlg-gpu-capabilities')
+    if not tool.is_file():
+        return None
+    env = dict(os.environ)
+    if settings is not None and int(settings.get('gpu_id', -1)) >= 0:
+        env['TLG_GPU_ID'] = str(int(settings['gpu_id']))
+    try:
+        out = subprocess.run([str(tool), '--card'], capture_output=True, text=True, timeout=10, env=env,
+                             **(detach_options() if os.name == 'nt' else {})).stdout
+        vendor, device, name = out.splitlines()[0].split('\t', 2)
+        return int(vendor, 16), int(device, 16), name
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
+
+
+def first_aa_pick(card, ini, env=None):
+    """The anti-aliasing the launcher selects while the player has chosen none (owner 2026-12-15):
+    DLSS on an NVIDIA RTX card with the DLSS files in place (and no failed DLSS check in tlg.ini),
+    else FSR 4 on an RX 9000 card (RDNA 4, PCI 0x75xx: there it runs fast) with its files, else FSR 3.1."""
+    vendor, device, name = card
+    if (vendor == 0x10de and 'RTX' in name.upper() and not missing_files(DLSS_FILES)
+            and ini.get('dlss_supported') != '0'):
+        return 'dlss'
+    if vendor == 0x1002 and (device & 0xff00) == 0x7500 and fsr4_installed(env) and ini.get('fsr4_supported') != '0':
+        return 'fsr4'
+    return 'fsr3'
+
+
+def select_first_aa(settings=None):
+    """With no anti-aliasing chosen yet (tlg.ini without aa_row, anti-aliasing not turned off), writes
+    first_aa_pick as the choice, so the launcher shows it and the game runs it. Returns the pick, or None
+    (a choice exists, or the card is unknown: the game then runs its own default)."""
+    path = user_dir() / 'tlg.ini'
+    ini = read_ini(path) if path.is_file() else {}
+    if ini_int(ini, 'aa_row', 0) != 0 or ini.get('dlaa', '1') in ('0', ''):
+        return None
+    card = gpu_card(settings)
+    if card is None:
+        return None
+    pick = first_aa_pick(card, ini)
+    update_ini(path, {'aa_row': 1, 'upscaler': pick})
+    print(f'Anti-aliasing: none chosen yet; selected {pick} for {card[2]}', flush=True)
+    return pick
+
+
 def build_env(settings, extra=None):
     env = dict(os.environ)
     for key, value in DEFAULT_ENV.items():
@@ -1102,7 +1186,9 @@ def build_env(settings, extra=None):
 # 8 = the Exit row's own shape per language, a little wider: the disc's cuts off the first letter.
 # 9 = that shape for the language the game runs in only (the English one shows nothing in other
 #     languages, issue #164); the stamp's second word is that language, built again on a change.
-MODELS_VERSION = 9
+# 10 = the ICO horns' new shape and colour.
+# 11 = the horns' colour fade without bands (the picture in the game's tile order).
+MODELS_VERSION = 11
 MOD_MODEL_KEYS = ('mod_horns', 'mod_foxtail')   # the mods that need the models
 
 
@@ -1278,6 +1364,7 @@ def launch(settings, seconds=0, extra_env=None, detached=False, header=()):
         'menu_confirm': settings.get('menu_confirm', 'cross'),
         'key_map': key_map_spec(key_map) if isinstance(key_map, dict) else str(key_map),
     })
+    select_first_aa(settings)   # --play and a launcher that never showed the Video page
     ini = read_ini(data / 'tlg.ini')
     env = build_env(settings, extra_env)
     # built once per MODELS_VERSION and game language: the hint pictures (issue #136) and the Exit
@@ -1329,8 +1416,11 @@ def main(argv=None):
         settings['native_audio'] = False
     problems = check_game(settings['game_dir'])
     for kind, detail in problems:
-        print(f'{"Compile primeiro / Build first" if kind == "not_built" else "Faltando / Missing"}: {detail}',
-              file=sys.stderr)
+        label = ('Build first' if kind == 'not_built'
+                 else 'Install update 01.03, the game does not start without it' if kind in ('old_version', 'game_code')
+                 else 'Runs at 30 FPS: eboot.bin was changed by another patch' if kind == 'fps_unsupported'
+                 else 'Warning' if kind in WARNINGS else 'Missing')
+        print(f'{label}: {detail}' if detail else label, file=sys.stderr)
     if blocking(problems):
         return 1
     notes = []

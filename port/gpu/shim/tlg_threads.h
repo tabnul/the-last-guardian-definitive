@@ -64,6 +64,22 @@ inline unsigned PhysicalCores() {
 inline void MakeBackground() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
 }
+
+/// Issue #169: the GPU-side threads (command processor, Vulkan recorder, present) ahead of the
+/// game's own threads, as bloodborne_pc's MakeCritical (bbport_threads.h, thanks @deadinside28).
+/// OFF by default: there it made the game send command buffers it had not finished writing (a
+/// packet cut short at load, 2 of 10 runs), its threads preempted by the raised ones.
+/// TLG_GPU_THREAD_PRIORITY=1 above normal, 2 highest. Windows only.
+inline void MakeCritical() {
+    static const int level = [] {
+        const char* env = std::getenv("TLG_GPU_THREAD_PRIORITY");
+        return env ? std::atoi(env) : 0;
+    }();
+    if (level > 0) {
+        SetThreadPriority(GetCurrentThread(),
+                          level >= 2 ? THREAD_PRIORITY_HIGHEST : THREAD_PRIORITY_ABOVE_NORMAL);
+    }
+}
 #else
 
 /// Hardware threads available to the process.
@@ -117,6 +133,9 @@ inline void MakeBackground() {
         setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 19);
     }
 }
+
+/// Windows only (raising a priority on Linux needs CAP_SYS_NICE).
+inline void MakeCritical() {}
 #endif
 
 /// TLG_PHYS_CORES=1 (default off): the counts the spin budgets and the helper threads of the

@@ -1954,6 +1954,12 @@ void FunTab() {
             look_labels[i] = TR(TlgFun::BoyLookNames[i]);
         ChoiceRow(TR("Look"), TlgSettings::Get().boy_look, look_labels, look_values, 12,
                   TR(TlgFun::BoyLookHelp), 0);
+        static const char* tattoo_labels[5];
+        static const int tattoo_values[] = {0, 1, 2, 3, 4};
+        for (int i = 0; i < 5; ++i)
+            tattoo_labels[i] = TR(TlgFun::TattooNames[i]);
+        ChoiceRow(TR("Tattoos"), TlgSettings::Get().boy_tattoos, tattoo_labels, tattoo_values, 5,
+                  TR(TlgFun::TattooHelp), 0);
         ImGui::EndTable();
     }
 
@@ -4090,6 +4096,37 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
         std::scoped_lock lock{imgui_mutex};
         SetOpen(true);
         door_opened = menu_open;
+    }
+    // tlg: an anti-aliasing choice that cannot run (TlgSettings::AaCannotRun, the one rule for
+    // both renderers): its message waits for the overlay, as the settings code may run under
+    // imgui_mutex (menu, F8) or before the overlay exists.
+    if (initialized) {
+        std::string aa_name;
+        TlgSettings::AaProblem aa_problem = TlgSettings::AaStopped;
+        if (TlgSettings::TakeAaNotice(aa_name, aa_problem)) {
+            // What happened and what helps, in the player's words (owner 2026-12-15); the log line has the details.
+            const char* format = nullptr;
+            switch (aa_problem) {
+            case TlgSettings::AaFilesMissing:
+                format = TR("%s could not start: some of its files are missing from the game folder. Reinstalling the game puts them back. Anti-aliasing is now set to FSR 3.1.");
+                break;
+            case TlgSettings::AaNotOnThisCard:
+                format = aa_name == "DLSS"
+                             ? TR("DLSS needs an NVIDIA RTX graphics card and an up-to-date graphics driver. Anti-aliasing is now set to FSR 3.1.")
+                             : TR("%s does not run on this graphics card. Anti-aliasing is now set to FSR 3.1.");
+                break;
+            case TlgSettings::AaStartFailed:
+                format = TR("%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.");
+                break;
+            default:
+                format = TR("%s stopped working. FSR 3.1 is used until the game is restarted.");
+                break;
+            }
+            char text[768]; // Format's 48 is too short for these sentences in every language
+            std::snprintf(text, sizeof(text), format, aa_name.c_str());
+            std::scoped_lock lock{imgui_mutex};
+            NoticeLocked(text, 20.0f); // a longer read than most notices
+        }
     }
     if (!Visible()) {
         return;

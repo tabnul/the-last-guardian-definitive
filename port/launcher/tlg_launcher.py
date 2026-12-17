@@ -271,8 +271,9 @@ TEXT = {
     'update_err_space': 'Not enough free disk space: about {need} is needed.',
     'update_err_swap': 'Installing failed at {path} ({error}). The old version was put back.',
     'update_err_cancelled': 'Stopped. Nothing was installed.',
-    'old_version': 'Game version {version}: install update 01.03 (the port is made for it)',
-    'fps_unsupported': 'eboot.bin is not the 1.03 game code: 60 FPS and Unlocked do not work, the game runs at 30 FPS (see the README)',
+    'old_version': 'Game version {version}: install update 01.03, the game does not start without it',
+    'game_code': 'eboot.bin is not the game code of update 01.03: the game does not start. Install update 01.03 (see the README)',
+    'fps_unsupported': 'eboot.bin was changed by another patch or cheat: 60 FPS and Unlocked do not work, the game runs at 30 FPS (see the README)',
     'untested_disc': 'Untested game version ({serial}): it may not work fully. Please share your log if something goes wrong',
     'debug': 'Debug (at start)',
     'bench_title': 'Benchmark',
@@ -881,7 +882,10 @@ def add_tooltip(widget, text, click=False):
                               min(event.y_root + 14, widget.winfo_screenheight() - win.winfo_reqheight() - 4)),
                  tip)
         # The pointer may have left while the text was built: close it then.
-        under = widget.winfo_containing(widget.winfo_pointerx(), widget.winfo_pointery())
+        try:
+            under = widget.winfo_containing(widget.winfo_pointerx(), widget.winfo_pointery())
+        except KeyError:   # over the open list of a drop-down (Tk's own popdown): not this widget
+            under = None
         if tip and (under is None or not str(under).startswith(str(widget))):
             hide()
 
@@ -2012,6 +2016,7 @@ class Launcher:
         if tlg_run.userdata.external_launcher() and os.environ.get('TLG_GAME_DIR'):
             self.settings['game_dir'] = os.environ['TLG_GAME_DIR']
         langpack.apply(langpack.resolve(self.settings.get('ui_language', 'en')))
+        tlg_run.select_first_aa(self.settings)   # nothing chosen yet: the Video page shows the pick
         self.process = None
         self.lines = queue.Queue()
         for sequence in ('<MouseWheel>', '<Button-4>', '<Button-5>', '<Shift-MouseWheel>'):
@@ -2023,7 +2028,10 @@ class Launcher:
 
     def wheel(self, event):
         """The mouse wheel scrolls the scroll area under the pointer (lists and text scroll themselves)."""
-        widget = self.root.winfo_containing(event.x_root, event.y_root)
+        try:
+            widget = self.root.winfo_containing(event.x_root, event.y_root)
+        except KeyError:   # the open list of a drop-down (Tk's own popdown, not a tkinter widget) scrolls itself
+            return
         if widget is None or widget.winfo_class() in ('Text', 'Listbox', 'TCombobox', 'Treeview'):
             return
         while widget is not None and not hasattr(widget, 'scroll_inner'):
@@ -2362,7 +2370,7 @@ class Launcher:
 
         combo.bind('<<ComboboxSelected>>', lambda _: picked())
         ini = tlg_run.read_ini(tlg_run.USER_DIR / 'tlg.ini')
-        for index, key in enumerate(('trico_fur', 'trico_helmet', 'boy_look', 'mod_treasures', 'mod_horns', 'mod_foxtail', 'mod_plays',
+        for index, key in enumerate(('trico_fur', 'trico_helmet', 'boy_look', 'boy_tattoos', 'mod_treasures', 'mod_horns', 'mod_foxtail', 'mod_plays',
                     'mod_throw_up', 'mod_hints', 'leaf_ao', 'mod_mischief', 'trust_meter'), start=1):
             item = next(i for i in backports_table.MENU if i.key == key)
             mod = section(grid, item.name, help_text=item.what)
@@ -4048,6 +4056,7 @@ class Launcher:
         if problems:
             text = '; '.join(self.t('not_built') if k == 'not_built'
                              else self.t('old_version', version=d) if k == 'old_version'
+                             else self.t('game_code') if k == 'game_code'
                              else self.t('fps_unsupported') if k == 'fps_unsupported'
                              else self.t('untested_disc', serial=d) if k == 'untested_disc'
                              else f"{self.t('missing')}: {d}" for k, d in problems)

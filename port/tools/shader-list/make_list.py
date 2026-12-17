@@ -367,6 +367,9 @@ def main():
         entries += e
         count += 1
     out += struct.pack('<I', count) + entries
+    # The same key under several file names (merged sessions name it differently): once.
+    seen = set()
+    keys = [(name, data) for name, data in keys if not (data in seen or seen.add(data))]
     out += struct.pack('<I', len(keys))
     for name, data in keys:
         # Version 3: the game names a key file itself (by its key's hash in that build).

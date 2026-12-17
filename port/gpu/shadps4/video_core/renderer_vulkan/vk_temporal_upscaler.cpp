@@ -190,8 +190,9 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
     : instance{instance_}, scheduler{scheduler_}, texture_cache{texture_cache_},
       runtime{runtime_}, camera_motion{camera_motion_}, scene_targets{scene_targets_} {
     // Reject unsupported shaders before allocating resources or recording a frame.
-    TlgSettings::ConfigureUpscalerSupport(instance.IsFsr4Int8Supported(),
-                                         instance.IsFsr411Supported());
+    // fast: F8 and presets pick FSR 4 only on an RDNA 4 card (RX 9000); elsewhere it runs, slower
+    TlgSettings::ConfigureUpscalerSupport(instance.IsFsr4Int8Supported(), instance.IsFsr411Supported(),
+                                         TlgSettings::IsRdna4(instance.GetVendorID(), instance.GetDeviceID()));
     fsr4 = std::make_unique<Fsr4Upscaler>(instance, scheduler);
     if (const char* hudless = std::getenv("TLG_FG_HUDLESS")) {
         hudless_enabled = std::atoi(hudless) != 0;
@@ -228,7 +229,7 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
         static std::string problem;
         problem = !dlss ? "tlg_dlss.dll and nvngx_dlss.dll are not installed"
                         : dlss->Problem();
-        TlgSettings::ConfigureDlssSupport(dlss && dlss->Available(), problem.c_str());
+        TlgSettings::ConfigureDlssSupport(dlss && dlss->Available(), problem.c_str(), !dlss);
     }
     {
         const Xess* xess = Xess::Get();
@@ -238,7 +239,11 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
 #else
         problem = "XeSS is only available on Windows";
 #endif
-        TlgSettings::ConfigureXessSupport(xess && xess->Available(), problem.c_str());
+#ifdef _WIN32
+        TlgSettings::ConfigureXessSupport(xess && xess->Available(), problem.c_str(), !xess);
+#else
+        TlgSettings::ConfigureXessSupport(false, problem.c_str());
+#endif
     }
     // Available unless TLG_UPSCALER=none; on/off and the parameters are the menu's settings.
     const char* env = std::getenv("TLG_UPSCALER");
@@ -3626,8 +3631,14 @@ bool TemporalUpscaler::RecordFsr4(vk::CommandBuffer cmdbuf, Fsr4Upscaler::Image 
         next = (next + 1) % kept.size();
     }
     if (!ok && fsr4->Fatal()) {
-        std::printf("Upscaler: falling back to FSR 3.1\n");
-        TlgSettings::FallBackToFsr3();
+        // Fatal: its files or the card's features are missing, so this PC cannot run it (the one
+        // rule: FSR 3.1 from now on, tlg.ini rewritten, a message on screen that says why)
+        const std::string_view why = problem ? problem : "";
+        const auto cause = why.find("missing ") != std::string_view::npos ? TlgSettings::AaFilesMissing
+                           : why.find("INT8") != std::string_view::npos   ? TlgSettings::AaNotOnThisCard
+                                                                          : TlgSettings::AaStartFailed;
+        TlgSettings::AaCannotRun(TlgSettings::Get().upscaler == TlgSettings::UpscalerFsr411 ? "FSR 4.1.1" : "FSR 4",
+                                 cause, problem);
         fsr4_failed = true; // EnsureResources creates the FSR 3 context next frame
         reset = true;
     }
@@ -3707,17 +3718,9 @@ bool TemporalUpscaler::RecordDlss(vk::CommandBuffer cmdbuf, const Dlss::Resource
     if (ok && bp_fail_dlss_at && ++bp_record_calls == bp_fail_dlss_at) {
         ok = false; // test switch: TLG_AA_BP_FAIL_DLSS
     }
-    if (!ok && (backport & 4) && TlgSettings::Get().fsr4_supported && !fsr4_failed) {
-        // New engine: DLSS hands over to FSR 4 where the card has it, else FSR 3.1.
-        std::printf("Upscaler: DLSS failed; handing over to FSR 4\n");
-        TlgSettings::FallBackTo(TlgSettings::UpscalerFsr4);
-        dlss_failed = true;
-        reset = true;
-        ++bp.handovers;
-        bp_failed_time = std::chrono::steady_clock::now();
-    } else if (!ok) {
-        std::printf("Upscaler: DLSS failed; falling back to FSR 3.1\n");
-        TlgSettings::FallBackToFsr3();
+    if (!ok) {
+        // It started, then failed: FSR 3.1 until the next start, tlg.ini keeps DLSS (the one rule)
+        TlgSettings::AaCannotRun("DLSS", TlgSettings::AaStopped, "DLSS failed on a frame");
         if (backport) ++bp.handovers, bp_failed_time = std::chrono::steady_clock::now();
         dlss_failed = true; // EnsureResources creates the FSR 3 context next frame
         reset = true;
@@ -3808,13 +3811,8 @@ bool TemporalUpscaler::RecordXess(vk::CommandBuffer cmdbuf, const Dlss::Resource
         cmdbuf.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &written});
     }
     if (!ok) {
-        if ((backport & 4) && TlgSettings::Get().fsr4_supported && !fsr4_failed) {
-            std::printf("Upscaler: XeSS failed; handing over to FSR 4\n");
-            TlgSettings::FallBackTo(TlgSettings::UpscalerFsr4);
-        } else {
-            std::printf("Upscaler: XeSS failed; falling back to FSR 3.1\n");
-            TlgSettings::FallBackToFsr3();
-        }
+        // It started, then failed: FSR 3.1 until the next start, tlg.ini keeps XeSS (the one rule)
+        TlgSettings::AaCannotRun("XeSS", TlgSettings::AaStopped, "XeSS failed on a frame");
         if (backport) ++bp.handovers;
         xess_failed = true; // EnsureResources creates the FSR 3 context next frame
         reset = true;

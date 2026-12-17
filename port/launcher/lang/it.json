@@ -188,8 +188,9 @@
     "launcher.update_err_space": "Spazio libero insufficiente: servono circa {need}.",
     "launcher.update_err_swap": "L'installazione non è riuscita su {path} ({error}). La versione precedente è stata ripristinata.",
     "launcher.update_err_cancelled": "Interrotto. Non è stato installato nulla.",
-    "launcher.old_version": "Versione del gioco {version}: installa l'aggiornamento 01.03 (il port è fatto per quello)",
-    "launcher.fps_unsupported": "eboot.bin non è il codice di gioco 1.03: 60 FPS e Illimitato non funzionano, il gioco gira a 30 FPS (vedi il README)",
+    "launcher.old_version": "Versione del gioco {version}: installa l'aggiornamento 01.03, senza di esso il gioco non si avvia",
+    "launcher.game_code": "eboot.bin non è il codice di gioco dell'aggiornamento 01.03: il gioco non si avvia. Installa l'aggiornamento 01.03 (vedi il README)",
+    "launcher.fps_unsupported": "eboot.bin è stato modificato da un'altra patch o da un trucco: 60 FPS e Illimitato non funzionano, il gioco gira a 30 FPS (vedi il README)",
     "launcher.untested_disc": "Versione del gioco non testata ({serial}): potrebbe non funzionare del tutto. Condividi il tuo log se qualcosa va storto",
     "launcher.debug": "Debug (all'avvio)",
     "launcher.bench_title": "Benchmark",
@@ -977,7 +978,18 @@
         "8": "Bambino del villaggio H",
         "9": "Bambino del villaggio I",
         "10": "Bambino del villaggio J",
-        "11": "Bambino fantasma"
+        "11": "Ragazzo tatuato"
+      }
+    },
+    "menu:boy_tattoos": {
+      "name": "Tatuaggi",
+      "what": "I tatuaggi sulla pelle del ragazzo sbiadiscono man mano che la storia va avanti. Nessuno li nasconde, Completi li mostra come all'inizio, Completi e luminosi aggiunge il bagliore che a volte hanno nella storia, Sbiaditi li mostra al loro minimo. Cambia solo la sua pelle, i vestiti restano come sono. Sono i tatuaggi originali del gioco, e il salvataggio mantiene il suo livello. Resta attivo nelle nuove aree e al caricamento di un salvataggio, e viene mantenuto per il prossimo avvio.",
+      "choices": {
+        "0": "Come nella storia (predefinito)",
+        "1": "Nessuno",
+        "2": "Completi",
+        "3": "Completi e luminosi",
+        "4": "Sbiaditi"
       }
     }
   },
@@ -1426,6 +1438,19 @@
     "Village child H": "Bambino del villaggio H",
     "Village child I": "Bambino del villaggio I",
     "Village child J": "Bambino del villaggio J",
-    "Ghost child": "Bambino fantasma"
+    "Tattoo boy": "Ragazzo tatuato",
+    "None": "Nessuno",
+    "Full": "Completi",
+    "Full and glowing": "Completi e luminosi",
+    "Tattoos": "Tatuaggi",
+    "The tattoos on the boy's skin fade as the story goes on. None hides them, Full keeps them as they are at the start, Full and glowing adds the glow they get at times in the story, Faded shows them at their thinnest. Only his skin changes, his clothes stay as they are. These are the game's own tattoos, and your save keeps its own level. Stays on through new stages and loading a save, and is kept for the next start.": "I tatuaggi sulla pelle del ragazzo sbiadiscono man mano che la storia va avanti. Nessuno li nasconde, Completi li mostra come all'inizio, Completi e luminosi aggiunge il bagliore che a volte hanno nella storia, Sbiaditi li mostra al loro minimo. Cambia solo la sua pelle, i vestiti restano come sono. Sono i tatuaggi originali del gioco, e il salvataggio mantiene il suo livello. Resta attivo nelle nuove aree e al caricamento di un salvataggio, e viene mantenuto per il prossimo avvio.",
+    "Faded": "Sbiaditi",
+    "%s could not start: some of its files are missing from the game folder. Reinstalling the game puts them back. Anti-aliasing is now set to FSR 3.1.": "%s non è riuscito ad avviarsi: alcuni dei suoi file mancano nella cartella del gioco. Reinstallare il gioco li ripristina. L'antialiasing ora è impostato su FSR 3.1.",
+    "DLSS needs an NVIDIA RTX graphics card and an up-to-date graphics driver. Anti-aliasing is now set to FSR 3.1.": "DLSS richiede una scheda grafica NVIDIA RTX e un driver grafico aggiornato. L'antialiasing ora è impostato su FSR 3.1.",
+    "%s does not run on this graphics card. Anti-aliasing is now set to FSR 3.1.": "%s non funziona su questa scheda grafica. L'antialiasing ora è impostato su FSR 3.1.",
+    "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s non è riuscito ad avviarsi. Aggiornare il driver grafico può aiutare. L'antialiasing ora è impostato su FSR 3.1.",
+    "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s ha smesso di funzionare. Viene usato FSR 3.1 fino al riavvio del gioco.",
+    "The game cannot start": "Il gioco non può avviarsi",
+    "This copy of The Last Guardian does not have update 01.03.\n\nThe port is made for the game code of update 01.03. With any other version the frame rate settings and the port's fixes cannot work.\n\nInstall update 01.03 on top of the base game, in the same folder, then start the game again.": "Questa copia di The Last Guardian non ha l'aggiornamento 01.03.\n\nIl port è fatto per il codice di gioco dell'aggiornamento 01.03. Con qualsiasi altra versione le impostazioni del frame rate e le correzioni del port non possono funzionare.\n\nInstalla l'aggiornamento 01.03 sopra il gioco base, nella stessa cartella, poi avvia di nuovo il gioco."
   }
 }

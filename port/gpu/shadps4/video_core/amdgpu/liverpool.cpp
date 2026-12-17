@@ -10,6 +10,7 @@
 #include "tlg_copy.h"
 #include "tlg_toggles.h"
 #include "tlg_command_diag.h"
+#include "tlg_threads.h"
 #include <cstdio>
 #include <cstdlib>
 #include <boost/preprocessor/stringize.hpp>
@@ -111,6 +112,7 @@ void Liverpool::ProcessCommands() {
 
 void Liverpool::Process(std::stop_token stoken) {
     Common::SetCurrentThreadName("shadPS4:GpuCommandProcessor");
+    TlgThreads::MakeCritical(); // issue #169, TLG_GPU_THREAD_PRIORITY
 #ifndef _WIN32
     if (clockid_t clock; pthread_getcpuclockid(pthread_self(), &clock) == 0) {
         TlgStats::gpu_thread_clock.store(static_cast<int>(clock));

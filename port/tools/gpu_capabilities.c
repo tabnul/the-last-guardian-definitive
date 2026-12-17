@@ -119,6 +119,16 @@ int main(int argc, char **argv) {
         for (uint32_t i = 1; i < count; ++i)
             if (better_device(devices[i], selected)) selected = devices[i];
     }
+    if (argc > 1 && !strcmp(argv[1], "--card")) {
+        /* The launcher's first anti-aliasing pick: the card the game will use, as
+           vendor and device id (hex) and name. */
+        VkPhysicalDeviceProperties card;
+        vkGetPhysicalDeviceProperties(selected, &card);
+        printf("%04x\t%04x\t%s\n", card.vendorID, card.deviceID, card.deviceName);
+        free(devices);
+        vkDestroyInstance(instance, NULL);
+        return 0;
+    }
     if (live_mode) {
         printf("%d\n", live_resolution_suits(selected));
         free(devices);
