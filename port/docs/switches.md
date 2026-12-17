@@ -38,7 +38,6 @@ The game loader: files, audio, input, system calls, game fixes and crash reports
 | `TLG_DISPLAY_INDEX` | index in SDL's display list; unset or negative = none (unset) | player | With `TLG_DISPLAY`: picks between two monitors of the same name; used only while the display at that index still has that name. |
 | `TLG_HEIGHT_PULL` | 0 (or any non-number) = off (default on) | debug | #122 fix: scales the boy's and Trico's height pull to the frame time above 30 FPS, so the boy can crouch under the slanted rock. |
 | `TLG_IME_TEXT` | text (default unset) | test | Every text-entry dialog completes at once with this text instead of opening on screen. |
-| `TLG_IMPACT_POST` | 0 (or any non-number) = off (default on) | debug | Above 30 FPS a soldier hit by Trico gets its launch push at the 30 FPS pace, so it no longer flies too far. |
 | `TLG_IMPORT_TRACE` | number n; non-number or <= 0 = 50; empty/unset = off | debug | Logs the first n calls of each system import (name, first four arguments, caller), to see what precedes a crash. |
 | `TLG_INPUT_TIMING` | `0` = off (default on) | player | Keeps button and stick hold counts at 30 FPS timing at any frame rate; a toggle on the Qt launcher's Fixes screen. |
 | `TLG_ISA_REWRITE` | `0` = never, `1` = every set, or a list (`movbe,bmi1,lzcnt,sse4a`) (default: only the sets the CPU lacks) | test | Which CPU instruction sets get rewritten in the game code; the launcher also reads it to decide whether to build the rewrite table. |
