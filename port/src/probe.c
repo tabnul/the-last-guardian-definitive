@@ -1119,8 +1119,8 @@ mismatch:
  * the null test: 0xc4d8a9 (same reader, fault at 0x2819ea from 0xc4d8c0) and 0xc4a3b5 / 0xc4afc5
  * in the twin reader 0xc49540. They are guarded the same way (see install_async_guard_more).
  * Root cause (results arriving long after their pool is freed) is tracked in #94. */
-static const char *const async_guard_sites[5] = {"0xc4cdc4", "0xc4d62f", "0xc4d8a9", "0xc4a3b5", "0xc4afc5"};
-static int64_t async_guard_skips[5];
+static const char *const async_guard_sites[6] = {"0xc4cdc4", "0xc4d62f", "0xc4d8a9", "0xc4a3b5", "0xc4afc5", "0xc4c6a4"};
+static int64_t async_guard_skips[6];
 /* async guard detail (log only, no behaviour change): what a skip note shows, to tell a pool freed a few frames
  * before (area unload, reload, mission change) from compute results that arrive late. Every stub
  * pushes the game's registers in this order before it calls the note; rsp is the game's rsp at
@@ -1130,6 +1130,7 @@ static int64_t async_guard_skips[5];
  *   2 0xc4d8a9: table rdx, index rax, pool list [rbp-0x4f8], record r12 (0x30 bytes, index at +0x28)
  *   3 0xc4a3b5: table rdx, index [rsp+0xa0], pool list [rsp+0xc0]; a walk over every pool, no record
  *   4 0xc4afc5: table rcx, index rax, pool list [rsp+0x98]; a walk over every pool, no record
+ *   5 0xc4c6a4: table rcx, index rax, pool list rdx+0x31e30 (the list itself), record r14+rbx (0x70 bytes, index at +0x6a)
  * A pool list is {table, 32-bit count}. Every read goes through async_guard_peek, which cannot fault:
  * a wrong guess here costs a line that says "unreadable", never the game. */
 struct async_guard_regs { uint64_t rax, rcx, rdx, rbx, rbp, r12, r13, r14; };
@@ -1172,6 +1173,8 @@ static void async_guard_context(uint64_t site, const struct async_guard_regs *r,
             record = r->r12; size = 0x30; field = 0x28; break;
     case 3: { uint32_t i = 0; table = r->rdx; ok = async_guard_peek(&i, rsp + 0xa0, 4) == 4; index = i;
               list = async_guard_u64(rsp + 0xc0, &ok); break; }
+    case 5: table = r->rcx; index = r->rax; list = r->rdx + 0x31e30;
+            record = r->r14 + r->rbx; size = 0x70; field = 0x68; break;
     default: table = r->rcx; index = r->rax; list = async_guard_u64(rsp + 0x98, &ok); break;
     }
     int n = snprintf(text, sizeof(text), "Async guard: skip detail: site %s, pool index %" PRIu64 ", table 0x%" PRIx64,
@@ -1221,7 +1224,7 @@ static void async_guard_context(uint64_t site, const struct async_guard_regs *r,
     __atomic_store_n(&busy, 0, __ATOMIC_RELEASE);
 }
 static ABI void async_guard_note(uint64_t site, const struct async_guard_regs *regs, uint64_t rsp) {
-    if (site >= 5) return;
+    if (site >= 6) return;
     const int64_t n = __atomic_add_fetch(&async_guard_skips[site], 1, __ATOMIC_RELAXED);
     if (n <= 5 || !(n & (n - 1))) {
         /* t = same steady clock as the GPU "Compute timing" lines (QPC on Windows). */
@@ -1349,6 +1352,23 @@ static void install_async_guard_more(Segment *segments, uint64_t count) {
             printf("Async guard: extra lookups unavailable (code signature mismatch at 0x%" PRIx64 ")\n", site[i].at);
             return;
         }
+    /* site 5 (0xc4c6a4, phase 1 of the reader 0xc4c570, the lookup the scan of #93 missed because its
+     * lock is a third copy of the spinlock, 0x583580, for the pool list at ctx+0x31e30: the other
+     * lookups use 0x271980 and 0x2819c0). It crashed at 0x5835aa (null + 0x24, minidump 2026-12-16):
+     *   mov r12,[rcx+rax*8]; lea rdi,[r12+0x10]; call 0x583580 -> back at the call (0xc4c6ad)
+     * Here the index is also tested against the list's count ([rdx+0x31e38]): every skip logged
+     * so far named a pool at or past the end of the list, so table[index] was read out of bounds.
+     * The skip path marks the record as not processed ([rbp+r15-0x440] = 0, which phase 2 checks)
+     * and takes the loop's own tail (r14 = count, r15++, cmp r15,r14 at 0xc4c7f9): it must not land
+     * on 0xc4c7c9, which unlocks [r12+0x24] and so faults again with r12 = 0. */
+    static const unsigned char expect5[14] = {0x4c,0x8b,0x24,0xc1, 0x49,0x8d,0x7c,0x24,0x10,
+                                              0xe8,0xce,0x6e,0x93,0xff};
+    const uint64_t at5 = 0xc4c6a4, back5 = 0xc4c6ad, skip5 = 0xc4c7f9;
+    if (!mapped(segments, count, at5, sizeof(expect5)) || memcmp(image + at5, expect5, sizeof(expect5)) ||
+        !mapped(segments, count, skip5, 1)) {
+        printf("Async guard: extra lookups unavailable (code signature mismatch at 0x%" PRIx64 ")\n", at5);
+        return;
+    }
     /* skip path: push rbp; mov rbp,rsp; push rax,rcx,rdx,rsi,rdi,r8-r11; and rsp,-64; sub rsp,0xc00;
      * zero the xsave header; eax=edx=-1; xsave64 [rsp]; rdi=site; rax=note; call rax; eax=edx=-1; xrstor64 [rsp];
      * lea rsp,[rbp-72]; pop r11-r8,rdi,rsi,rdx,rcx,rax; pop rbp; jmp skip */
@@ -1391,10 +1411,40 @@ static void install_async_guard_more(Segment *segments, uint64_t count) {
         p = async_guard_emit(p, restore, sizeof(restore));
         p = async_guard_jmp_abs(p, (uintptr_t)image + site[i].skip);
     }
+    /* site 5: cmp eax,[rdx+0x31e38]; jae skip; mov r12,[rcx+rax*8]; test r12,r12; jz skip;
+     * lea rdi,[r12+0x10]; jmp back; skip: note; mov byte [rbp+r15-0x440],0; mov r14,[rbp-0x4f8];
+     * inc r15; jmp 0xc4c7f9 */
+    static const unsigned char cmp5[] = {0x3b,0x82,0x38,0x1e,0x03,0x00};
+    static const unsigned char mark5[] = {0x42,0xc6,0x84,0x3d,0xc0,0xfb,0xff,0xff,0x00,
+                                          0x4c,0x8b,0xb5,0x08,0xfb,0xff,0xff,
+                                          0x49,0xff,0xc7};
+    unsigned char *const entry5 = p;
+    p = async_guard_emit(p, cmp5, sizeof(cmp5));
+    *p++ = guard_mode == 2 ? 0xeb : 0x73;                                /* jae skip (2: jmp, test only) */
+    unsigned char *const jae5 = p++;
+    p = async_guard_emit(p, expect5, 4);                                 /* the load */
+    static const unsigned char test5[] = {0x4d,0x85,0xe4, 0x74,0x00};    /* test r12,r12; jz skip */
+    p = async_guard_emit(p, test5, sizeof(test5));
+    unsigned char *const jz5 = p - 1;
+    p = async_guard_emit(p, expect5 + 4, 5);                             /* lea rdi,[r12+0x10] */
+    p = async_guard_jmp_abs(p, (uintptr_t)image + back5);
+    *jae5 = (unsigned char)(p - (jae5 + 1));
+    *jz5 = (unsigned char)(p - (jz5 + 1));
+    p = async_guard_emit(p, save, sizeof(save));
+    p = async_guard_emit(p, regs24, sizeof(regs24));
+    p = async_guard_abs(p, 0xbf, 5, 0);                                  /* rdi = site */
+    p = async_guard_abs(p, 0xb8, (uintptr_t)async_guard_note, 0xd0);
+    p = async_guard_emit(p, regs_drop, sizeof(regs_drop));
+    p = async_guard_emit(p, restore, sizeof(restore));
+    p = async_guard_emit(p, mark5, sizeof(mark5));
+    p = async_guard_jmp_abs(p, (uintptr_t)image + skip5);
     if ((size_t)(p - stub) > page_size) fail("async guard: stub too large");
-    int32_t relative[3];
-    for (unsigned i = 0; i < 3; ++i) {
-        const int64_t delta = (int64_t)(uintptr_t)entry[i] - (int64_t)(uintptr_t)(image + site[i].at + 5);
+    const unsigned char *const entries[4] = {entry[0], entry[1], entry[2], entry5};
+    const uint64_t at[4] = {site[0].at, site[1].at, site[2].at, at5};
+    const unsigned length[4] = {site[0].length, site[1].length, site[2].length, 9};
+    int32_t relative[4];
+    for (unsigned i = 0; i < 4; ++i) {
+        const int64_t delta = (int64_t)(uintptr_t)entries[i] - (int64_t)(uintptr_t)(image + at[i] + 5);
         if (delta < INT32_MIN || delta > INT32_MAX) {
             printf("Async guard: extra lookups unavailable (outside relative-jump range)\n");
             return;
@@ -1402,12 +1452,12 @@ static void install_async_guard_more(Segment *segments, uint64_t count) {
         relative[i] = (int32_t)delta;
     }
     protect(stub, page_size, 5);
-    for (unsigned i = 0; i < 3; ++i) {
-        image[site[i].at] = 0xe9;
-        memcpy(image + site[i].at + 1, &relative[i], 4);
-        memset(image + site[i].at + 5, 0x90, site[i].length - 5u);
+    for (unsigned i = 0; i < 4; ++i) {
+        image[at[i]] = 0xe9;
+        memcpy(image + at[i] + 1, &relative[i], 4);
+        memset(image + at[i] + 5, 0x90, length[i] - 5u);
     }
-    printf("Async guard: ready (3 more pool lookups, #93%s)\n", guard_mode == 2 ? ", TEST: skipping every record" : "");
+    printf("Async guard: ready (4 more pool lookups, #93%s)\n", guard_mode == 2 ? ", TEST: skipping every record" : "");
 }
 
 /* Re-init lock (load crash #19, divide by zero at 0x149a1a0; TLG_REINIT_LOCK: 1 fix, the default;
