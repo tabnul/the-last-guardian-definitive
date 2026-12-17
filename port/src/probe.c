@@ -1657,6 +1657,106 @@ static void install_height_pull_fix(Segment *segments, uint64_t count) {
     printf("Height pull: ready\n");
 }
 
+/* Soldiers flying too far above 30 FPS: a soldier hit by Trico
+ * (SoldierAi2ComPortExt impact, character controller body 0x17c3390) posts the launch velocity to
+ * each bone once per update for as long as the hit lasts (about 1/3 s; port + 0x7c counts the
+ * updates), so above 30 FPS the body gets 2-4x the pushes and flies too far. A stub before the
+ * post (0x17c6ed2, the call at 0x17c6ed9) keeps the 30 FPS pace: per (soldier port [rbp-0x298],
+ * bone name id [rbp-0x70]) the raw frame time (clock + 0x190) is gathered and a post goes out once
+ * per 1/30 s; the others go out with a count (rdx) of 0, the queue's own empty post. The first post
+ * of a hit always goes out. While the game's step (clock filter + 0x39c) is 1/31 s or longer
+ * (30 FPS mode) nothing changes. TLG_IMPACT_POST=0 turns it off. */
+#define IMPACT_STEP (1.0f / 30.0f)
+static struct { uint64_t port; uint32_t name; float time; } impact_slots[128];
+static volatile int impact_lock;
+static int64_t impact_posts, impact_held;
+
+static ABI uint64_t impact_post_count(uint64_t rbp, uint64_t count) {
+    const char *clock = *(char **)(image + 0x59a1b40);
+    const char *filter = clock ? *(char **)(clock + 0xb0) : NULL;
+    const float step = filter ? *(const float *)(filter + 0x39c) : 0.0f;
+    const float dt = clock ? *(const float *)(clock + 0x190) : 0.0f;
+    const uint64_t port = *(const uint64_t *)(uintptr_t)(rbp - 0x298);
+    const uint32_t name = *(const uint32_t *)(uintptr_t)(rbp - 0x70);
+    if (!(step > 0.0f && step < 1.0f / 31.0f) || !(dt > 0.0001f && dt <= 0.1f) || !port) return count;
+    const int32_t frame = *(const int32_t *)(uintptr_t)(port + 0x7c);
+    while (__atomic_exchange_n(&impact_lock, 1, __ATOMIC_ACQUIRE)) {
+    }
+    __typeof__(&impact_slots[0]) slot = NULL, free_slot = NULL;
+    for (int i = 0; i < 128; i++) {
+        if (impact_slots[i].port == port && impact_slots[i].name == name) { slot = &impact_slots[i]; break; }
+        if (!impact_slots[i].port && !free_slot) free_slot = &impact_slots[i];
+    }
+    if (!slot) {        /* full: one bone's gathered time starts over */
+        slot = free_slot ? free_slot : &impact_slots[(port ^ name) % 128];
+        slot->port = port; slot->name = name; slot->time = 0.0f;
+    }
+    int post = 1;
+    if (frame == 0) {
+        slot->time = 0.0f;
+    } else {
+        slot->time = fminf(slot->time + dt, IMPACT_STEP);
+        post = slot->time >= IMPACT_STEP - 0.004f;     /* a 30 FPS frame a few ms short still posts */
+        if (post) slot->time = fmaxf(0.0f, slot->time - IMPACT_STEP);
+    }
+    __atomic_store_n(&impact_lock, 0, __ATOMIC_RELEASE);
+    const int64_t n = __atomic_add_fetch(post ? &impact_posts : &impact_held, 1, __ATOMIC_RELAXED);
+    if (n == 1 || !(n % 1000))
+        printf("Impact post: %s (%" PRId64 " posted, %" PRId64 " held so far, dt %.4f)\n",
+               post ? "a soldier's hit launch posted at the 30 FPS pace" : "held a soldier's hit launch post",
+               __atomic_load_n(&impact_posts, __ATOMIC_RELAXED), __atomic_load_n(&impact_held, __ATOMIC_RELAXED), dt);
+    return post ? count : 0;
+}
+static void install_impact_post_fix(Segment *segments, uint64_t count) {
+    const char *mode = getenv("TLG_IMPACT_POST");
+    if (mode && !strtoul(mode, NULL, 0)) return;
+    static const uint64_t site = 0x7c6ed2, back = 0x7c6ed9;
+    /* mov dword [rbp-0x40], 3: replayed at the stub start */
+    static const unsigned char expect[7] = {0xc7,0x45,0xc0,0x03,0x00,0x00,0x00};
+    if (!mapped(segments, count, site, 7) || memcmp(image + site, expect, 7)) {
+        printf("Impact post: unavailable (code signature mismatch)\n");
+        return;
+    }
+    unsigned char *stub = allocate(page_size), *s = stub;
+    memcpy(s, expect, 7); s += 7;
+    /* lea rsp, [rsp-128] (red zone); push rax rcx rdx rsi rdi r8-r11; sub rsp, 0x108 */
+    static const unsigned char pre[] = {0x48,0x8d,0x64,0x24,0x80,
+        0x50,0x51,0x52,0x56,0x57,0x41,0x50,0x41,0x51,0x41,0x52,0x41,0x53, 0x48,0x81,0xec,0x08,0x01,0x00,0x00};
+    memcpy(s, pre, sizeof pre); s += sizeof pre;
+    for (int r = 0; r < 16; r++) {                            /* movups [rsp+r*16], xmmR */
+        *s++ = 0x0f; if (r >= 8) { s[-1] = 0x44; *s++ = 0x0f; }
+        *s++ = 0x11; *s++ = (unsigned char)(0x84 | ((r & 7) << 3)); *s++ = 0x24;
+        const int32_t off = r * 16; memcpy(s, &off, 4); s += 4;
+    }
+    /* mov rdi, rbp; mov rsi, rdx; mov rax, fn; call rax; mov [rsp+0x138], rax (the saved rdx) */
+    static const unsigned char call_a[] = {0x48,0x89,0xef, 0x48,0x89,0xd6, 0x48,0xb8};
+    memcpy(s, call_a, sizeof call_a); s += sizeof call_a;
+    const uintptr_t fn = (uintptr_t)impact_post_count; memcpy(s, &fn, 8); s += 8;
+    static const unsigned char call_b[] = {0xff,0xd0, 0x48,0x89,0x84,0x24,0x38,0x01,0x00,0x00};
+    memcpy(s, call_b, sizeof call_b); s += sizeof call_b;
+    for (int r = 0; r < 16; r++) {                            /* movups xmmR, [rsp+r*16] */
+        *s++ = 0x0f; if (r >= 8) { s[-1] = 0x44; *s++ = 0x0f; }
+        *s++ = 0x10; *s++ = (unsigned char)(0x84 | ((r & 7) << 3)); *s++ = 0x24;
+        const int32_t off = r * 16; memcpy(s, &off, 4); s += 4;
+    }
+    /* add rsp, 0x108; pop r11-r8 rdi rsi rdx rcx rax; lea rsp, [rsp+128]; jmp [rip] */
+    static const unsigned char post[] = {0x48,0x81,0xc4,0x08,0x01,0x00,0x00,
+        0x41,0x5b,0x41,0x5a,0x41,0x59,0x41,0x58,0x5f,0x5e,0x5a,0x59,0x58,
+        0x48,0x8d,0xa4,0x24,0x80,0x00,0x00,0x00, 0xff,0x25,0x00,0x00,0x00,0x00};
+    memcpy(s, post, sizeof post); s += sizeof post;
+    const uintptr_t to_back = (uintptr_t)image + back; memcpy(s, &to_back, 8);
+    const int64_t delta = (int64_t)(uintptr_t)stub - (int64_t)(uintptr_t)(image + site + 5);
+    if (delta < INT32_MIN || delta > INT32_MAX) {
+        printf("Impact post: unavailable (outside relative-jump range)\n");
+        return;
+    }
+    protect(stub, page_size, 5);
+    const int32_t relative = (int32_t)delta;
+    image[site] = 0xe9; memcpy(image + site + 1, &relative, 4);
+    memset(image + site + 5, 0x90, 2);
+    printf("Impact post: ready (a soldier's hit launch keeps the 30 FPS pace above 30 FPS)\n");
+}
+
 /* s06 tail catch / s10 bridge: the slow motion runs capped at 30 FPS, but the unlocked mode's raw
  * game step (#97 game_step_raw, tlg_patches.py) still replaces SmoothDeltaTime's rounded 1/360 s
  * step there, and the boy then falls short of Trico's tail (the pure 30 FPS mode and unlocked
@@ -3235,6 +3335,7 @@ int main(int argc, char **argv) {
     if (gpu_enabled) install_reinit_lock(segments, ns);
     if (gpu_enabled) install_trico_guard(segments, ns);
     install_height_pull_fix(segments, ns);
+    install_impact_post_fix(segments, ns);
     if (gpu_enabled) install_pc_door(segments, ns);
     if (gpu_enabled) install_pause_quit(segments, ns);
     if (gpu_enabled) install_title_quit(segments, ns);
