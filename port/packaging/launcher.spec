@@ -25,8 +25,10 @@ datas += [(str(path), 'lang') for path in sorted((root / 'launcher' / 'lang').gl
 # The known GPU problems for the report page (launcher/report.py: HERE / 'data' / 'known_issues.json').
 datas += [(str(root / 'launcher' / 'data' / 'known_issues.json'), 'data')]
 
+# PIL._tkinter_finder: PyInstaller's PIL hook drops PIL's tkinter link, and ImageTk (the home
+# picture) then fails with "No module named 'PIL._tkinter_finder'" once Pillow is in the build env.
 a = Analysis([str(root / 'launcher' / os.environ['TLG_SPEC_TK'])], pathex=paths, datas=datas,
-             hiddenimports=hidden, excludes=['PySide6', 'shiboken6'], noarchive=False)
+             hiddenimports=hidden + ['PIL._tkinter_finder'], excludes=['PySide6', 'shiboken6'], noarchive=False)
 exe = EXE(PYZ(a.pure), a.scripts, [], exclude_binaries=True, name=name, console=False, icon=icon,
           debug=False, strip=False, upx=False)
 parts = [exe, a.binaries, a.datas]
