@@ -418,7 +418,8 @@
     "launcher.mods_empty": "modsフォルダーにチートXMLファイルがまだありません。",
     "launcher.quit": "終了",
     "launcher.ready": "プレイの準備ができました。",
-    "launcher.fps_unsupported": "eboot.bin が 1.03 のゲームコードではありません: 60 FPS と無制限は使えず、ゲームは 30 FPS で動作します (README を参照)",
+    "launcher.game_code": "eboot.bin がアップデート 01.03 のゲームコードではありません: ゲームは起動しません。アップデート 01.03 をインストールしてください (README を参照)",
+    "launcher.fps_unsupported": "eboot.bin が別のパッチやチートで変更されています: 60 FPS と無制限は使えず、ゲームは 30 FPS で動作します (README を参照)",
     "launcher.untested_disc": "未検証のゲームバージョン（{serial}）：正しく動作しない場合があります。問題があればログを共有してください",
     "launcher.audio_native": "オーディオ：ネイティブ（本体モジュールを検出）。",
     "launcher.audio_builtin": "オーディオ：内蔵ミキサー。音の問題（エコー、音が出ない）が起こる場合があります。解決するには、libSceNgs2.sprx を本体のシステムモジュールのフォルダーに入れてください（設定）。",
@@ -581,7 +582,8 @@
     "launcher.deck_sr2_edge_hint": "@thearturord 作、ありがとう！ゲームがアイテム表をリセットするまでトリコの取り付け処理を待たせ、スリープ中のワーカーが順番を変えられないようにします。「待機中はワーカーをスリープ」と一緒に使ってください。",
     "launcher.renderer_vulkan": "Arico Engine（実験的）",
     "launcher.renderer_hint": "デフォルト：すべてのグラフィックオプションを備えたレンダラーで、PS4のグラフィック処理をお使いのグラフィックカード上で再現します。\n\nArico Engine（実験的、デフォルトはオフ）：ゲーム自身の描画呼び出しから独自のVulkanコードで直接描画する新しいエンジンです。PS4のグラフィック処理を作って再現することがないため、プロセッサの負荷が減ります。DLAA、FSR 3.1、FSR 4、TAA、XeSS、フレーム生成、アンビエントオクルージョン、影のタイミングに対応。未対応（グレー表示）：HDR、シャープ化、テクスチャパック、影の解像度、LODバイアス、異方性フィルタリング、メモリ関連の切り替え。切り替えにはゲームの再起動が必要です。プリセット一覧の Steam Deck 項目はこれを選びます。\n\nArico Engine は @thearturord の作品です。膨大な労力が注がれ、素晴らしい成果を上げています。",
-    "launcher.renderer_note": "グレー表示のオプションは Arico Engine ではまだ使えません。"
+    "launcher.renderer_note": "グレー表示のオプションは Arico Engine ではまだ使えません。",
+    "launcher.old_version": "ゲームのバージョン {version}: アップデート 01.03 をインストールしてください。これがないとゲームは起動しません"
   },
   "items": {
     "menu:sharpen": {
@@ -1453,6 +1455,8 @@
     "Staggered (faster)": "ずらす（高速）",
     "Arico Engine only. Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "Arico Engine のみ。遠くのシャドウマップの再描画を減らします：最も近いものは毎フレーム、次は2フレームごと、遠いものは3フレームごと。Steam Deck で数FPS向上します。遠くの影が動く物体より1フレーム遅れることがあります。毎フレームは出荷時のままです。",
     "Greyed: not available with the Arico Engine yet.": "グレー表示：Arico Engine ではまだ使えません。",
-    "With the Arico Engine it works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "Arico Engine では、アンチエイリアス（DLAA、FSR、TAA）またはアップスケーラーの上で動作し、それらの深度と動きを使います。"
+    "With the Arico Engine it works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "Arico Engine では、アンチエイリアス（DLAA、FSR、TAA）またはアップスケーラーの上で動作し、それらの深度と動きを使います。",
+    "The game cannot start": "ゲームを起動できません",
+    "This copy of The Last Guardian does not have update 01.03.\n\nThe port is made for the game code of update 01.03. With any other version the frame rate settings and the port's fixes cannot work.\n\nInstall update 01.03 on top of the base game, in the same folder, then start the game again.": "この The Last Guardian にはアップデート 01.03 が適用されていません。\n\nこの移植はアップデート 01.03 のゲームコード用に作られています。他のバージョンでは、フレームレート設定や移植の修正が機能しません。\n\nベースゲームと同じフォルダーにアップデート 01.03 を上書きでインストールしてから、ゲームをもう一度起動してください。"
   }
 }

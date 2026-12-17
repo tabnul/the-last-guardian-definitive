@@ -187,8 +187,9 @@
     "launcher.update_err_space": "Недостатньо вільного місця: потрібно близько {need}.",
     "launcher.update_err_swap": "Установлення не вдалося на {path} ({error}). Стару версію повернуто.",
     "launcher.update_err_cancelled": "Зупинено. Нічого не встановлено.",
-    "launcher.old_version": "Версія гри {version}: встановіть оновлення 01.03 (порт створено для нього)",
-    "launcher.fps_unsupported": "eboot.bin не є кодом гри 1.03: 60 FPS і Без обмежень не працюють, гра йде на 30 FPS (див. README)",
+    "launcher.old_version": "Версія гри {version}: встановіть оновлення 01.03, без нього гра не запуститься",
+    "launcher.game_code": "eboot.bin не є кодом гри з оновлення 01.03: гра не запуститься. Встановіть оновлення 01.03 (див. README)",
+    "launcher.fps_unsupported": "eboot.bin змінено іншим патчем або чітом: 60 FPS і Без обмежень не працюють, гра йде на 30 FPS (див. README)",
     "launcher.untested_disc": "Неперевірена версія гри ({serial}): може працювати не повністю. Якщо щось піде не так, поділіться своїм журналом",
     "launcher.debug": "Налагодження (під час запуску)",
     "launcher.bench_title": "Benchmark",
@@ -1465,6 +1466,8 @@
     "Staggered (faster)": "Почергово (швидше)",
     "Arico Engine only. Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "Лише Arico Engine. Рідше перемальовує далекі карти тіней: найближчу щокадру, наступну кожен 2-й кадр, далекі кожен 3-й. Трохи більше FPS на Steam Deck; далекі тіні можуть відставати від рухомих об'єктів на кадр. Щокадру — як в оригіналі.",
     "Greyed: not available with the Arico Engine yet.": "Сіре: поки що недоступно з Arico Engine.",
-    "With the Arico Engine it works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "З Arico Engine працює поверх згладжування (DLAA, FSR або TAA) чи апскейлера: використовує їхню глибину й рух."
+    "With the Arico Engine it works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "З Arico Engine працює поверх згладжування (DLAA, FSR або TAA) чи апскейлера: використовує їхню глибину й рух.",
+    "The game cannot start": "Гру неможливо запустити",
+    "This copy of The Last Guardian does not have update 01.03.\n\nThe port is made for the game code of update 01.03. With any other version the frame rate settings and the port's fixes cannot work.\n\nInstall update 01.03 on top of the base game, in the same folder, then start the game again.": "У цій копії The Last Guardian немає оновлення 01.03.\n\nПорт створено для коду гри з оновлення 01.03. З будь-якою іншою версією налаштування частоти кадрів і виправлення порту не можуть працювати.\n\nВстановіть оновлення 01.03 поверх базової гри, у ту саму папку, і запустіть гру знову."
   }
 }

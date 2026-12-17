@@ -798,15 +798,43 @@ static int mapped(Segment *segments, uint64_t count, uint64_t address, uint64_t 
 extern ABI int tlg_lua_load(void *L, void *options, const char *buffer, uint64_t size,
                             const char *name);
 extern void tlg_lua_status(uintptr_t original);
-static void install_lua_hook(Segment *segments, uint64_t count) {
-    static const uint64_t calls[] = {0xd4fe8e, 0xe7e37f, 0xec24bc};
-    const uint64_t target = 0xe7e430;
+static const uint64_t lua_calls[] = {0xd4fe8e, 0xe7e37f, 0xec24bc};
+static const uint64_t lua_target = 0xe7e430;
+/* True when the three loadbuffer calls sit where update 01.03's code has them. Also the game check:
+ * the same structure in the player's own eboot.bin, no reference data from the game. */
+static int lua_calls_match(Segment *segments, uint64_t count) {
     for (unsigned i = 0; i < 3; ++i) {
         int32_t relative;
-        if (!mapped(segments, count, calls[i], 5) || image[calls[i]] != 0xe8) goto mismatch;
-        memcpy(&relative, image + calls[i] + 1, 4);
-        if (calls[i] + 5 + (int64_t)relative != target) goto mismatch;
+        if (!mapped(segments, count, lua_calls[i], 5) || image[lua_calls[i]] != 0xe8) return 0;
+        memcpy(&relative, image + lua_calls[i] + 1, 4);
+        if (lua_calls[i] + 5 + (int64_t)relative != lua_target) return 0;
     }
+    return 1;
+}
+
+/* The port is made for the game code of update 01.03 (docs/game-files.md): the frame rate patches
+ * and every hook below look for it at fixed places. Other game code (the base game, another update)
+ * started anyway but ran without them: 30 FPS, none of the fixes, stock GPU memory (report
+ * 2026-12-17, started from RecompLauncher). So the game stops here with a message box in the
+ * player's language. TLG_ALLOW_OTHER_EBOOT=1 starts it anyway (developers). */
+extern void tlg_wrong_game_code(void);
+static void require_game_code(Segment *segments, uint64_t count) {
+    if (lua_calls_match(segments, count)) return;
+    const char *allow = getenv("TLG_ALLOW_OTHER_EBOOT");
+    if (allow && !strcmp(allow, "1")) {
+        printf("Game code: not update 01.03; started anyway (TLG_ALLOW_OTHER_EBOOT=1)\n");
+        return;
+    }
+    printf("Game code: eboot.bin is not update 01.03; the game does not start (install update 01.03)\n");
+    fflush(NULL);
+    tlg_wrong_game_code();
+    _exit(3);
+}
+
+static void install_lua_hook(Segment *segments, uint64_t count) {
+    static const uint64_t *calls = lua_calls;
+    const uint64_t target = lua_target;
+    if (!lua_calls_match(segments, count)) goto mismatch;
     unsigned char *stub = allocate(page_size);
     static const unsigned char jump[] = {0x48,0xb8, 0,0,0,0,0,0,0,0, 0xff,0xe0}; /* movabs rax; jmp rax */
     memcpy(stub, jump, sizeof(jump));
@@ -1100,9 +1128,13 @@ mismatch:
  * #93: a scan of every pool-table lookup that feeds these two spinlocks found three more without
  * the null test: 0xc4d8a9 (same reader, fault at 0x2819ea from 0xc4d8c0) and 0xc4a3b5 / 0xc4afc5
  * in the twin reader 0xc49540. They are guarded the same way (see install_async_guard_more).
+ * A later scan of every instruction that indexes the three pool lists (ctx+0x31e30/48/60, only the
+ * two readers do) left one: 0xc497ee, the twin reader's walk over list A (ctx+0x31e30), the
+ * same walk as 0xc4a3b5 / 0xc4afc5 over the other two lists, also without the null test.
  * Root cause (results arriving long after their pool is freed) is tracked in #94. */
-static const char *const async_guard_sites[5] = {"0xc4cdc4", "0xc4d62f", "0xc4d8a9", "0xc4a3b5", "0xc4afc5"};
-static int64_t async_guard_skips[5];
+static const char *const async_guard_sites[8] = {"0xc4cdc4", "0xc4d62f", "0xc4d8a9", "0xc4a3b5", "0xc4afc5", "0xc4c6a4", "0xc4db7a",
+                                                 "0xc497ee"};
+static int64_t async_guard_skips[8];
 /* async guard detail (log only, no behaviour change): what a skip note shows, to tell a pool freed a few frames
  * before (area unload, reload, mission change) from compute results that arrive late. Every stub
  * pushes the game's registers in this order before it calls the note; rsp is the game's rsp at
@@ -1112,6 +1144,9 @@ static int64_t async_guard_skips[5];
  *   2 0xc4d8a9: table rdx, index rax, pool list [rbp-0x4f8], record r12 (0x30 bytes, index at +0x28)
  *   3 0xc4a3b5: table rdx, index [rsp+0xa0], pool list [rsp+0xc0]; a walk over every pool, no record
  *   4 0xc4afc5: table rcx, index rax, pool list [rsp+0x98]; a walk over every pool, no record
+ *   5 0xc4c6a4: table rcx, index rax, pool list rdx+0x31e30 (the list itself), record r14+rbx (0x70 bytes, index at +0x6a)
+ *   6 0xc4db7a: table [r13], index rax, pool list r13, record rbx-0x84 (0x90 bytes, index at +0x80)
+ *   7 0xc497ee: table rcx, index rax, pool list r12 (ctx+0x31e30); a walk over every pool, no record
  * A pool list is {table, 32-bit count}. Every read goes through async_guard_peek, which cannot fault:
  * a wrong guess here costs a line that says "unreadable", never the game. */
 struct async_guard_regs { uint64_t rax, rcx, rdx, rbx, rbp, r12, r13, r14; };
@@ -1154,6 +1189,11 @@ static void async_guard_context(uint64_t site, const struct async_guard_regs *r,
             record = r->r12; size = 0x30; field = 0x28; break;
     case 3: { uint32_t i = 0; table = r->rdx; ok = async_guard_peek(&i, rsp + 0xa0, 4) == 4; index = i;
               list = async_guard_u64(rsp + 0xc0, &ok); break; }
+    case 5: table = r->rcx; index = r->rax; list = r->rdx + 0x31e30;
+            record = r->r14 + r->rbx; size = 0x70; field = 0x68; break;
+    case 6: table = async_guard_u64(r->r13, &ok); index = r->rax; list = r->r13;
+            record = r->rbx - 0x84; size = 0x90; field = 0x80; break;
+    case 7: table = r->rcx; index = r->rax; list = r->r12; break;
     default: table = r->rcx; index = r->rax; list = async_guard_u64(rsp + 0x98, &ok); break;
     }
     int n = snprintf(text, sizeof(text), "Async guard: skip detail: site %s, pool index %" PRIu64 ", table 0x%" PRIx64,
@@ -1203,7 +1243,7 @@ static void async_guard_context(uint64_t site, const struct async_guard_regs *r,
     __atomic_store_n(&busy, 0, __ATOMIC_RELEASE);
 }
 static ABI void async_guard_note(uint64_t site, const struct async_guard_regs *regs, uint64_t rsp) {
-    if (site >= 5) return;
+    if (site >= 8) return;
     const int64_t n = __atomic_add_fetch(&async_guard_skips[site], 1, __ATOMIC_RELAXED);
     if (n <= 5 || !(n & (n - 1))) {
         /* t = same steady clock as the GPU "Compute timing" lines (QPC on Windows). */
@@ -1316,21 +1356,60 @@ static void install_async_guard_more(Segment *segments, uint64_t count) {
         unsigned char reg_test[3];   /* test reg,reg on the loaded register */
         unsigned char length;        /* displaced bytes: the load first (4 bytes), then the rest */
         unsigned char expect[11];
-    } site[3] = {
+        unsigned char id;            /* index in async_guard_sites */
+    } site[4] = {
         /* mov r13,[rdx+rax*8]; mov [rbp-0x500],rcx -> skip to 0xc4d9e5 (reload r13, next record) */
-        {0xc4d8a9, 0xc4d8b4, 0xc4d9e5, {0x4d,0x85,0xed}, 11, {0x4c,0x8b,0x2c,0xc2, 0x48,0x89,0x8d,0x00,0xfb,0xff,0xff}},
+        {0xc4d8a9, 0xc4d8b4, 0xc4d9e5, {0x4d,0x85,0xed}, 11, {0x4c,0x8b,0x2c,0xc2, 0x48,0x89,0x8d,0x00,0xfb,0xff,0xff}, 2},
         /* mov rcx,[rdx+rcx*8]; cmp dword [rcx+0x18],0 -> skip to 0xc4aa50 (the game's own skip) */
-        {0xc4a3b5, 0xc4a3bd, 0xc4aa50, {0x48,0x85,0xc9}, 8, {0x48,0x8b,0x0c,0xca, 0x83,0x79,0x18,0x00}},
+        {0xc4a3b5, 0xc4a3bd, 0xc4aa50, {0x48,0x85,0xc9}, 8, {0x48,0x8b,0x0c,0xca, 0x83,0x79,0x18,0x00}, 3},
         /* mov r12,[rcx+rax*8]; lea r14,[r12+0x30] -> skip to 0xc4b0e0 (the game's own skip) */
-        {0xc4afc5, 0xc4afce, 0xc4b0e0, {0x4d,0x85,0xe4}, 9, {0x4c,0x8b,0x24,0xc1, 0x4d,0x8d,0x74,0x24,0x30}},
+        {0xc4afc5, 0xc4afce, 0xc4b0e0, {0x4d,0x85,0xe4}, 9, {0x4c,0x8b,0x24,0xc1, 0x4d,0x8d,0x74,0x24,0x30}, 4},
+        /* mov rbx,[rcx+rax*8]; lea r14,[rbx+0x10] -> skip to 0xc49eb0 (the game's own skip for a pool
+         * with nothing to do: edx = [rsp+0x98], next pool; r12 = the list and r15 are still intact,
+         * and after the walk 0xc49ee5 reloads what it uses, so rbx = 0 is never read) */
+        {0xc497ee, 0xc497f6, 0xc49eb0, {0x48,0x85,0xdb}, 8, {0x48,0x8b,0x1c,0xc1, 0x4c,0x8d,0x73,0x10}, 7},
     };
-    for (unsigned i = 0; i < 3; ++i)
-        if (!mapped(segments, count, site[i].at, site[i].length) ||
-            memcmp(image + site[i].at, site[i].expect, site[i].length) ||
-            !mapped(segments, count, site[i].skip, 1)) {
-            printf("Async guard: extra lookups unavailable (code signature mismatch at 0x%" PRIx64 ")\n", site[i].at);
-            return;
-        }
+    /* Every site is checked on its own: one whose code does not match (another game version, a
+     * rewrite of that spot) is left out and logged, the others are still guarded. ok[] follows the
+     * order of entries[] below: the four table sites, then sites 5 and 6. */
+    unsigned char ok[6];
+    for (unsigned i = 0; i < 4; ++i)
+        ok[i] = mapped(segments, count, site[i].at, site[i].length) &&
+                !memcmp(image + site[i].at, site[i].expect, site[i].length) &&
+                mapped(segments, count, site[i].skip, 1);
+    /* site 5 (0xc4c6a4, phase 1 of the reader 0xc4c570, the lookup the scan of #93 missed because its
+     * lock is a third copy of the spinlock, 0x583580, for the pool list at ctx+0x31e30: the other
+     * lookups use 0x271980 and 0x2819c0). It crashed at 0x5835aa (null + 0x24, minidump 2026-12-16):
+     *   mov r12,[rcx+rax*8]; lea rdi,[r12+0x10]; call 0x583580 -> back at the call (0xc4c6ad)
+     * Here the index is also tested against the list's count ([rdx+0x31e38]): every skip logged
+     * so far named a pool at or past the end of the list, so table[index] was read out of bounds.
+     * The skip path marks the record as not processed ([rbp+r15-0x440] = 0, which phase 2 checks)
+     * and takes the loop's own tail (r14 = count, r15++, cmp r15,r14 at 0xc4c7f9): it must not land
+     * on 0xc4c7c9, which unlocks [r12+0x24] and so faults again with r12 = 0. */
+    static const unsigned char expect5[14] = {0x4c,0x8b,0x24,0xc1, 0x49,0x8d,0x7c,0x24,0x10,
+                                              0xe8,0xce,0x6e,0x93,0xff};
+    const uint64_t at5 = 0xc4c6a4, back5 = 0xc4c6ad, skip5 = 0xc4c7f9;
+    ok[4] = mapped(segments, count, at5, sizeof(expect5)) && !memcmp(image + at5, expect5, sizeof(expect5)) &&
+            mapped(segments, count, skip5, 1);
+    /* site 6 (0xc4db7a, a third reader: its loop at 0xc4dac0 walks records of 0x90 bytes, rbx = the
+     * record + 0x84, rdx = the index in [rbp-0x500], r13 = the pool list = [rbp-0x4f8], the count in
+     * [rbp-0x620]). It faulted at 0x2819ea (null + 0x44, minidump 2026-12-17, called from 0xc4dc5b):
+     *   mov r14,[rdi+rax*8]; mov [rbp-0x560],rdx -> back at 0xc4db85
+     * The lookup is the first thing in the iteration that depends on the pool; everything before it
+     * only copies the record to the stack. The skip path takes the loop's own tail without the
+     * record: rdx = [rbp-0x500] + 1, rbx += 0x90, r13 = [rbp-0x4f8], jb 0xc4dac0 else the exit
+     * 0xc4df13 (which reloads everything from the stack). */
+    static const unsigned char expect6[15] = {0x4c,0x8b,0x34,0xc7, 0x48,0x89,0x95,0xa0,0xfa,0xff,0xff,
+                                              0x48,0x8b,0x53,0x94};
+    const uint64_t at6 = 0xc4db7a, back6 = 0xc4db85, loop6 = 0xc4dac0, exit6 = 0xc4df13;
+    ok[5] = mapped(segments, count, at6, sizeof(expect6)) && !memcmp(image + at6, expect6, sizeof(expect6)) &&
+            mapped(segments, count, exit6, 1);
+    unsigned guarded = 0;
+    for (unsigned i = 0; i < 6; ++i) guarded += ok[i];
+    if (!guarded) {
+        printf("Async guard: extra lookups unavailable (code signature mismatch at every site)\n");
+        return;
+    }
     /* skip path: push rbp; mov rbp,rsp; push rax,rcx,rdx,rsi,rdi,r8-r11; and rsp,-64; sub rsp,0xc00;
      * zero the xsave header; eax=edx=-1; xsave64 [rsp]; rdi=site; rax=note; call rax; eax=edx=-1; xrstor64 [rsp];
      * lea rsp,[rbp-72]; pop r11-r8,rdi,rsi,rdx,rcx,rax; pop rbp; jmp skip */
@@ -1355,8 +1434,8 @@ static void install_async_guard_more(Segment *segments, uint64_t count) {
                                            0xff,0x75,0xe8, 0xff,0x75,0xf0, 0xff,0x75,0xf8,
                                            0x48,0x89,0xe6, 0x48,0x8d,0x55,0x08};
     static const unsigned char regs_drop[] = {0x48,0x83,0xc4,0x40};
-    unsigned char *stub = allocate(page_size), *p = stub, *entry[3];
-    for (unsigned i = 0; i < 3; ++i) {
+    unsigned char *stub = allocate(page_size), *p = stub, *entry[4];
+    for (unsigned i = 0; i < 4; ++i) {
         entry[i] = p;
         p = async_guard_emit(p, site[i].expect, 4);                      /* the load */
         p = async_guard_emit(p, site[i].reg_test, 3);
@@ -1367,16 +1446,78 @@ static void install_async_guard_more(Segment *segments, uint64_t count) {
         *jz = (unsigned char)(p - (jz + 1));
         p = async_guard_emit(p, save, sizeof(save));
         p = async_guard_emit(p, regs24, sizeof(regs24));                 /* async guard detail: registers, rsi, rdx */
-        p = async_guard_abs(p, 0xbf, 2 + i, 0);                          /* rdi = site */
+        p = async_guard_abs(p, 0xbf, site[i].id, 0);                     /* rdi = site */
         p = async_guard_abs(p, 0xb8, (uintptr_t)async_guard_note, 0xd0);
         p = async_guard_emit(p, regs_drop, sizeof(regs_drop));
         p = async_guard_emit(p, restore, sizeof(restore));
         p = async_guard_jmp_abs(p, (uintptr_t)image + site[i].skip);
     }
+    /* site 5: cmp eax,[rdx+0x31e38]; jae skip; mov r12,[rcx+rax*8]; test r12,r12; jz skip;
+     * lea rdi,[r12+0x10]; jmp back; skip: note; mov byte [rbp+r15-0x440],0; mov r14,[rbp-0x4f8];
+     * inc r15; jmp 0xc4c7f9 */
+    static const unsigned char cmp5[] = {0x3b,0x82,0x38,0x1e,0x03,0x00};
+    static const unsigned char mark5[] = {0x42,0xc6,0x84,0x3d,0xc0,0xfb,0xff,0xff,0x00,
+                                          0x4c,0x8b,0xb5,0x08,0xfb,0xff,0xff,
+                                          0x49,0xff,0xc7};
+    unsigned char *const entry5 = p;
+    p = async_guard_emit(p, cmp5, sizeof(cmp5));
+    *p++ = guard_mode == 2 ? 0xeb : 0x73;                                /* jae skip (2: jmp, test only) */
+    unsigned char *const jae5 = p++;
+    p = async_guard_emit(p, expect5, 4);                                 /* the load */
+    static const unsigned char test5[] = {0x4d,0x85,0xe4, 0x74,0x00};    /* test r12,r12; jz skip */
+    p = async_guard_emit(p, test5, sizeof(test5));
+    unsigned char *const jz5 = p - 1;
+    p = async_guard_emit(p, expect5 + 4, 5);                             /* lea rdi,[r12+0x10] */
+    p = async_guard_jmp_abs(p, (uintptr_t)image + back5);
+    *jae5 = (unsigned char)(p - (jae5 + 1));
+    *jz5 = (unsigned char)(p - (jz5 + 1));
+    p = async_guard_emit(p, save, sizeof(save));
+    p = async_guard_emit(p, regs24, sizeof(regs24));
+    p = async_guard_abs(p, 0xbf, 5, 0);                                  /* rdi = site */
+    p = async_guard_abs(p, 0xb8, (uintptr_t)async_guard_note, 0xd0);
+    p = async_guard_emit(p, regs_drop, sizeof(regs_drop));
+    p = async_guard_emit(p, restore, sizeof(restore));
+    p = async_guard_emit(p, mark5, sizeof(mark5));
+    p = async_guard_jmp_abs(p, (uintptr_t)image + skip5);
+    /* site 6: cmp eax,[r13+8]; jae skip; mov r14,[rdi+rax*8]; test r14,r14; jz skip; the displaced
+     * store; jmp back; skip: note; rdx = [rbp-0x500] + 1; rbx += 0x90; r13 = [rbp-0x4f8];
+     * cmp rdx,[rbp-0x620]; jae exit; jmp loop; exit: jmp 0xc4df13 */
+    static const unsigned char cmp6[] = {0x41,0x3b,0x45,0x08};
+    static const unsigned char test6[] = {0x4d,0x85,0xf6, 0x74,0x00};      /* test r14,r14; jz skip */
+    static const unsigned char tail6[] = {0x48,0x8b,0x95,0x00,0xfb,0xff,0xff,     /* mov rdx,[rbp-0x500] */
+                                          0x48,0xff,0xc2,                           /* inc rdx */
+                                          0x48,0x81,0xc3,0x90,0x00,0x00,0x00,       /* add rbx,0x90 */
+                                          0x4c,0x8b,0xad,0x08,0xfb,0xff,0xff,       /* mov r13,[rbp-0x4f8] */
+                                          0x48,0x3b,0x95,0xe0,0xf9,0xff,0xff,       /* cmp rdx,[rbp-0x620] */
+                                          0x73,0x0e};                               /* jae exit (over the 14-byte jmp) */
+    unsigned char *const entry6 = p;
+    p = async_guard_emit(p, cmp6, sizeof(cmp6));
+    *p++ = guard_mode == 2 ? 0xeb : 0x73;                                /* jae skip (2: jmp, test only) */
+    unsigned char *const jae6 = p++;
+    p = async_guard_emit(p, expect6, 4);                                 /* the load */
+    p = async_guard_emit(p, test6, sizeof(test6));
+    unsigned char *const jz6 = p - 1;
+    p = async_guard_emit(p, expect6 + 4, 7);                             /* mov [rbp-0x560],rdx */
+    p = async_guard_jmp_abs(p, (uintptr_t)image + back6);
+    *jae6 = (unsigned char)(p - (jae6 + 1));
+    *jz6 = (unsigned char)(p - (jz6 + 1));
+    p = async_guard_emit(p, save, sizeof(save));
+    p = async_guard_emit(p, regs24, sizeof(regs24));
+    p = async_guard_abs(p, 0xbf, 6, 0);                                  /* rdi = site */
+    p = async_guard_abs(p, 0xb8, (uintptr_t)async_guard_note, 0xd0);
+    p = async_guard_emit(p, regs_drop, sizeof(regs_drop));
+    p = async_guard_emit(p, restore, sizeof(restore));
+    p = async_guard_emit(p, tail6, sizeof(tail6));
+    p = async_guard_jmp_abs(p, (uintptr_t)image + loop6);
+    p = async_guard_jmp_abs(p, (uintptr_t)image + exit6);
     if ((size_t)(p - stub) > page_size) fail("async guard: stub too large");
-    int32_t relative[3];
-    for (unsigned i = 0; i < 3; ++i) {
-        const int64_t delta = (int64_t)(uintptr_t)entry[i] - (int64_t)(uintptr_t)(image + site[i].at + 5);
+    const unsigned char *const entries[6] = {entry[0], entry[1], entry[2], entry[3], entry5, entry6};
+    const uint64_t at[6] = {site[0].at, site[1].at, site[2].at, site[3].at, at5, at6};
+    const unsigned length[6] = {site[0].length, site[1].length, site[2].length, site[3].length, 9, 11};
+    int32_t relative[6];
+    for (unsigned i = 0; i < 6; ++i) {
+        if (!ok[i]) continue;
+        const int64_t delta = (int64_t)(uintptr_t)entries[i] - (int64_t)(uintptr_t)(image + at[i] + 5);
         if (delta < INT32_MIN || delta > INT32_MAX) {
             printf("Async guard: extra lookups unavailable (outside relative-jump range)\n");
             return;
@@ -1384,12 +1525,16 @@ static void install_async_guard_more(Segment *segments, uint64_t count) {
         relative[i] = (int32_t)delta;
     }
     protect(stub, page_size, 5);
-    for (unsigned i = 0; i < 3; ++i) {
-        image[site[i].at] = 0xe9;
-        memcpy(image + site[i].at + 1, &relative[i], 4);
-        memset(image + site[i].at + 5, 0x90, site[i].length - 5u);
+    for (unsigned i = 0; i < 6; ++i) {
+        if (!ok[i]) {
+            printf("Async guard: pool lookup at 0x%" PRIx64 " left out (code signature mismatch)\n", at[i]);
+            continue;
+        }
+        image[at[i]] = 0xe9;
+        memcpy(image + at[i] + 1, &relative[i], 4);
+        memset(image + at[i] + 5, 0x90, length[i] - 5u);
     }
-    printf("Async guard: ready (3 more pool lookups, #93%s)\n", guard_mode == 2 ? ", TEST: skipping every record" : "");
+    printf("Async guard: ready (%u more pool lookups, #93%s)\n", guarded, guard_mode == 2 ? ", TEST: skipping every record" : "");
 }
 
 /* Re-init lock (load crash #19, divide by zero at 0x149a1a0; TLG_REINIT_LOCK: 1 fix, the default;
@@ -1774,6 +1919,106 @@ static void install_physics_carry(Segment *segments, uint64_t count) {
     memset(image + site + 5, 0x90, 5);
     printf("Physics step carry: ready\n");
     install_physics_exact(segments, count);
+}
+
+/* Soldiers flying too far above 30 FPS: a soldier hit by Trico
+ * (SoldierAi2ComPortExt impact, character controller body 0x17c3390) posts the launch velocity to
+ * each bone once per update for as long as the hit lasts (about 1/3 s; port + 0x7c counts the
+ * updates), so above 30 FPS the body gets 2-4x the pushes and flies too far. A stub before the
+ * post (0x17c6ed2, the call at 0x17c6ed9) keeps the 30 FPS pace: per (soldier port [rbp-0x298],
+ * bone name id [rbp-0x70]) the raw frame time (clock + 0x190) is gathered and a post goes out once
+ * per 1/30 s; the others go out with a count (rdx) of 0, the queue's own empty post. The first post
+ * of a hit always goes out. While the game's step (clock filter + 0x39c) is 1/31 s or longer
+ * (30 FPS mode) nothing changes. TLG_IMPACT_POST=0 turns it off. */
+#define IMPACT_STEP (1.0f / 30.0f)
+static struct { uint64_t port; uint32_t name; float time; } impact_slots[128];
+static volatile int impact_lock;
+static int64_t impact_posts, impact_held;
+
+static ABI uint64_t impact_post_count(uint64_t rbp, uint64_t count) {
+    const char *clock = *(char **)(image + 0x59a1b40);
+    const char *filter = clock ? *(char **)(clock + 0xb0) : NULL;
+    const float step = filter ? *(const float *)(filter + 0x39c) : 0.0f;
+    const float dt = clock ? *(const float *)(clock + 0x190) : 0.0f;
+    const uint64_t port = *(const uint64_t *)(uintptr_t)(rbp - 0x298);
+    const uint32_t name = *(const uint32_t *)(uintptr_t)(rbp - 0x70);
+    if (!(step > 0.0f && step < 1.0f / 31.0f) || !(dt > 0.0001f && dt <= 0.1f) || !port) return count;
+    const int32_t frame = *(const int32_t *)(uintptr_t)(port + 0x7c);
+    while (__atomic_exchange_n(&impact_lock, 1, __ATOMIC_ACQUIRE)) {
+    }
+    __typeof__(&impact_slots[0]) slot = NULL, free_slot = NULL;
+    for (int i = 0; i < 128; i++) {
+        if (impact_slots[i].port == port && impact_slots[i].name == name) { slot = &impact_slots[i]; break; }
+        if (!impact_slots[i].port && !free_slot) free_slot = &impact_slots[i];
+    }
+    if (!slot) {        /* full: one bone's gathered time starts over */
+        slot = free_slot ? free_slot : &impact_slots[(port ^ name) % 128];
+        slot->port = port; slot->name = name; slot->time = 0.0f;
+    }
+    int post = 1;
+    if (frame == 0) {
+        slot->time = 0.0f;
+    } else {
+        slot->time = fminf(slot->time + dt, IMPACT_STEP);
+        post = slot->time >= IMPACT_STEP - 0.004f;     /* a 30 FPS frame a few ms short still posts */
+        if (post) slot->time = fmaxf(0.0f, slot->time - IMPACT_STEP);
+    }
+    __atomic_store_n(&impact_lock, 0, __ATOMIC_RELEASE);
+    const int64_t n = __atomic_add_fetch(post ? &impact_posts : &impact_held, 1, __ATOMIC_RELAXED);
+    if (n == 1 || !(n % 1000))
+        printf("Impact post: %s (%" PRId64 " posted, %" PRId64 " held so far, dt %.4f)\n",
+               post ? "a soldier's hit launch posted at the 30 FPS pace" : "held a soldier's hit launch post",
+               __atomic_load_n(&impact_posts, __ATOMIC_RELAXED), __atomic_load_n(&impact_held, __ATOMIC_RELAXED), dt);
+    return post ? count : 0;
+}
+static void install_impact_post_fix(Segment *segments, uint64_t count) {
+    const char *mode = getenv("TLG_IMPACT_POST");
+    if (mode && !strtoul(mode, NULL, 0)) return;
+    static const uint64_t site = 0x7c6ed2, back = 0x7c6ed9;
+    /* mov dword [rbp-0x40], 3: replayed at the stub start */
+    static const unsigned char expect[7] = {0xc7,0x45,0xc0,0x03,0x00,0x00,0x00};
+    if (!mapped(segments, count, site, 7) || memcmp(image + site, expect, 7)) {
+        printf("Impact post: unavailable (code signature mismatch)\n");
+        return;
+    }
+    unsigned char *stub = allocate(page_size), *s = stub;
+    memcpy(s, expect, 7); s += 7;
+    /* lea rsp, [rsp-128] (red zone); push rax rcx rdx rsi rdi r8-r11; sub rsp, 0x108 */
+    static const unsigned char pre[] = {0x48,0x8d,0x64,0x24,0x80,
+        0x50,0x51,0x52,0x56,0x57,0x41,0x50,0x41,0x51,0x41,0x52,0x41,0x53, 0x48,0x81,0xec,0x08,0x01,0x00,0x00};
+    memcpy(s, pre, sizeof pre); s += sizeof pre;
+    for (int r = 0; r < 16; r++) {                            /* movups [rsp+r*16], xmmR */
+        *s++ = 0x0f; if (r >= 8) { s[-1] = 0x44; *s++ = 0x0f; }
+        *s++ = 0x11; *s++ = (unsigned char)(0x84 | ((r & 7) << 3)); *s++ = 0x24;
+        const int32_t off = r * 16; memcpy(s, &off, 4); s += 4;
+    }
+    /* mov rdi, rbp; mov rsi, rdx; mov rax, fn; call rax; mov [rsp+0x138], rax (the saved rdx) */
+    static const unsigned char call_a[] = {0x48,0x89,0xef, 0x48,0x89,0xd6, 0x48,0xb8};
+    memcpy(s, call_a, sizeof call_a); s += sizeof call_a;
+    const uintptr_t fn = (uintptr_t)impact_post_count; memcpy(s, &fn, 8); s += 8;
+    static const unsigned char call_b[] = {0xff,0xd0, 0x48,0x89,0x84,0x24,0x38,0x01,0x00,0x00};
+    memcpy(s, call_b, sizeof call_b); s += sizeof call_b;
+    for (int r = 0; r < 16; r++) {                            /* movups xmmR, [rsp+r*16] */
+        *s++ = 0x0f; if (r >= 8) { s[-1] = 0x44; *s++ = 0x0f; }
+        *s++ = 0x10; *s++ = (unsigned char)(0x84 | ((r & 7) << 3)); *s++ = 0x24;
+        const int32_t off = r * 16; memcpy(s, &off, 4); s += 4;
+    }
+    /* add rsp, 0x108; pop r11-r8 rdi rsi rdx rcx rax; lea rsp, [rsp+128]; jmp [rip] */
+    static const unsigned char post[] = {0x48,0x81,0xc4,0x08,0x01,0x00,0x00,
+        0x41,0x5b,0x41,0x5a,0x41,0x59,0x41,0x58,0x5f,0x5e,0x5a,0x59,0x58,
+        0x48,0x8d,0xa4,0x24,0x80,0x00,0x00,0x00, 0xff,0x25,0x00,0x00,0x00,0x00};
+    memcpy(s, post, sizeof post); s += sizeof post;
+    const uintptr_t to_back = (uintptr_t)image + back; memcpy(s, &to_back, 8);
+    const int64_t delta = (int64_t)(uintptr_t)stub - (int64_t)(uintptr_t)(image + site + 5);
+    if (delta < INT32_MIN || delta > INT32_MAX) {
+        printf("Impact post: unavailable (outside relative-jump range)\n");
+        return;
+    }
+    protect(stub, page_size, 5);
+    const int32_t relative = (int32_t)delta;
+    image[site] = 0xe9; memcpy(image + site + 1, &relative, 4);
+    memset(image + site + 5, 0x90, 2);
+    printf("Impact post: ready (a soldier's hit launch keeps the 30 FPS pace above 30 FPS)\n");
 }
 
 /* s06 tail catch / s10 bridge: the slow motion runs capped at 30 FPS, but the unlocked mode's raw
@@ -3284,6 +3529,7 @@ int main(int argc, char **argv) {
         isa_table = NULL;
         red_zone_on = 0;
     }
+    if (!cpu_only) require_game_code(segments, ns);   /* before the window: the box stays in front */
     if (!cpu_only) {
         char title[128]="The Last Guardian", serial[16]="UNKNOWN";
         const char *sfo=app0 ? app0 : ".";
@@ -3365,6 +3611,7 @@ int main(int argc, char **argv) {
     if (gpu_enabled) install_trico_guard(segments, ns);
     install_height_pull_fix(segments, ns);
     install_physics_carry(segments, ns);
+    install_impact_post_fix(segments, ns);
     if (gpu_enabled) tlggpu_set_game_sema_signal(runtime_sema_signal); /* VKB: a backend wait keeps the game's job scheduler awake (issue 78) */
     if (gpu_enabled) { void (*m)(uint64_t *,int)=NULL; volatile uint64_t *spin=NULL; runtime_sema_test_hooks(&m,&spin); tlggpu_set_sema_test(m,spin); } /* K4 test only */
     if (gpu_enabled) tlggpu_install_hooks((uintptr_t)image, size); /* VKB: the engine-to-Vulkan backend's hooks (TLG_VKB=1 only) */

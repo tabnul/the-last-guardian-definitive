@@ -187,8 +187,9 @@
     "launcher.update_err_space": "Spazio libero insufficiente: servono circa {need}.",
     "launcher.update_err_swap": "L'installazione non è riuscita su {path} ({error}). La versione precedente è stata ripristinata.",
     "launcher.update_err_cancelled": "Interrotto. Non è stato installato nulla.",
-    "launcher.old_version": "Versione del gioco {version}: installa l'aggiornamento 01.03 (il port è fatto per quello)",
-    "launcher.fps_unsupported": "eboot.bin non è il codice di gioco 1.03: 60 FPS e Illimitato non funzionano, il gioco gira a 30 FPS (vedi il README)",
+    "launcher.old_version": "Versione del gioco {version}: installa l'aggiornamento 01.03, senza di esso il gioco non si avvia",
+    "launcher.game_code": "eboot.bin non è il codice di gioco dell'aggiornamento 01.03: il gioco non si avvia. Installa l'aggiornamento 01.03 (vedi il README)",
+    "launcher.fps_unsupported": "eboot.bin è stato modificato da un'altra patch o da un trucco: 60 FPS e Illimitato non funzionano, il gioco gira a 30 FPS (vedi il README)",
     "launcher.untested_disc": "Versione del gioco non testata ({serial}): potrebbe non funzionare del tutto. Condividi il tuo log se qualcosa va storto",
     "launcher.debug": "Debug (all'avvio)",
     "launcher.bench_title": "Benchmark",
@@ -1465,6 +1466,8 @@
     "Staggered (faster)": "Scaglionato (più veloce)",
     "Arico Engine only. Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "Solo Arico Engine. Ridisegna meno spesso le mappe d'ombra lontane: la più vicina a ogni frame, la successiva ogni 2 frame, quelle lontane ogni 3. Qualche FPS in più su Steam Deck; le ombre lontane possono restare un frame indietro rispetto agli oggetti in movimento. Ogni frame è come il gioco originale.",
     "Greyed: not available with the Arico Engine yet.": "In grigio: non ancora disponibile con Arico Engine.",
-    "With the Arico Engine it works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "Con Arico Engine funziona sopra un anti-aliasing (DLAA, FSR o TAA) o un upscaler: ne usa la profondità e il movimento."
+    "With the Arico Engine it works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "Con Arico Engine funziona sopra un anti-aliasing (DLAA, FSR o TAA) o un upscaler: ne usa la profondità e il movimento.",
+    "The game cannot start": "Il gioco non può avviarsi",
+    "This copy of The Last Guardian does not have update 01.03.\n\nThe port is made for the game code of update 01.03. With any other version the frame rate settings and the port's fixes cannot work.\n\nInstall update 01.03 on top of the base game, in the same folder, then start the game again.": "Questa copia di The Last Guardian non ha l'aggiornamento 01.03.\n\nIl port è fatto per il codice di gioco dell'aggiornamento 01.03. Con qualsiasi altra versione le impostazioni del frame rate e le correzioni del port non possono funzionare.\n\nInstalla l'aggiornamento 01.03 sopra il gioco base, nella stessa cartella, poi avvia di nuovo il gioco."
   }
 }

@@ -418,7 +418,8 @@
     "launcher.mods_empty": "Aucun fichier XML de triche trouvé dans le dossier des mods pour l'instant.",
     "launcher.quit": "Quitter",
     "launcher.ready": "Prêt à jouer.",
-    "launcher.fps_unsupported": "eboot.bin n'est pas le code du jeu 1.03 : 60 FPS et Illimité ne fonctionnent pas, le jeu tourne à 30 FPS (voir le README)",
+    "launcher.game_code": "eboot.bin n'est pas le code du jeu de la mise à jour 01.03 : le jeu ne démarre pas. Installez la mise à jour 01.03 (voir le README)",
+    "launcher.fps_unsupported": "eboot.bin a été modifié par un autre patch ou une triche : 60 FPS et Illimité ne fonctionnent pas, le jeu tourne à 30 FPS (voir le README)",
     "launcher.untested_disc": "Version du jeu non testée ({serial}) : elle peut ne pas fonctionner entièrement. Partagez votre journal en cas de problème",
     "launcher.audio_native": "Audio : natif (module de la console trouvé).",
     "launcher.audio_builtin": "Audio : mixeur intégré. Des problèmes de son sont possibles (écho, sons manquants). Solution : placez libSceNgs2.sprx dans le dossier des modules système de la console (Paramètres).",
@@ -581,7 +582,8 @@
     "launcher.deck_sr2_edge_hint": "Par @thearturord, merci ! L'étape d'attache de Trico attend que le jeu ait réinitialisé sa table d'objets, pour que les workers en veille ne puissent pas changer l'ordre. À utiliser avec « Workers en veille pendant l'attente ».",
     "launcher.renderer_vulkan": "Arico Engine (expérimental)",
     "launcher.renderer_hint": "Par défaut : le moteur de rendu avec toutes les options graphiques, qui rejoue le travail graphique de la PS4 sur ta carte graphique.\n\nArico Engine (expérimental, désactivé par défaut) : un nouveau moteur qui dessine directement à partir des appels de rendu du jeu avec son propre code Vulkan. Le travail graphique de la PS4 n'est donc jamais produit ni rejoué, ce qui économise du travail processeur. Il a le DLAA, FSR 3.1, FSR 4, TAA et XeSS, la génération d'images, l'occlusion ambiante et le rythme des ombres. Pas encore : HDR, netteté, packs de textures, résolution des ombres, biais de LOD, filtrage anisotrope et les options mémoire (grisés). Redémarre le jeu pour changer. Les entrées Steam Deck de la liste de préréglages le choisissent.\n\nL'Arico Engine est l'œuvre de @thearturord. Énormément de travail y a été consacré, avec d'excellents résultats.",
-    "launcher.renderer_note": "Les options grisées ne sont pas encore disponibles avec l'Arico Engine."
+    "launcher.renderer_note": "Les options grisées ne sont pas encore disponibles avec l'Arico Engine.",
+    "launcher.old_version": "Version du jeu {version} : installez la mise à jour 01.03, le jeu ne démarre pas sans elle"
   },
   "items": {
     "menu:sharpen": {
@@ -1453,6 +1455,8 @@
     "Staggered (faster)": "Échelonné (plus rapide)",
     "Arico Engine only. Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "Arico Engine uniquement. Redessine moins souvent les cartes d'ombres lointaines : la plus proche à chaque image, la suivante toutes les 2 images, les lointaines toutes les 3. Quelques FPS de plus sur le Steam Deck ; les ombres lointaines peuvent avoir une image de retard sur les objets en mouvement. Chaque image correspond au jeu d'origine.",
     "Greyed: not available with the Arico Engine yet.": "Grisé : pas encore disponible avec l'Arico Engine.",
-    "With the Arico Engine it works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "Avec l'Arico Engine, cela fonctionne par-dessus un anticrénelage (DLAA, FSR ou TAA) ou un upscaler : cela utilise leur profondeur et leur mouvement."
+    "With the Arico Engine it works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "Avec l'Arico Engine, cela fonctionne par-dessus un anticrénelage (DLAA, FSR ou TAA) ou un upscaler : cela utilise leur profondeur et leur mouvement.",
+    "The game cannot start": "Le jeu ne peut pas démarrer",
+    "This copy of The Last Guardian does not have update 01.03.\n\nThe port is made for the game code of update 01.03. With any other version the frame rate settings and the port's fixes cannot work.\n\nInstall update 01.03 on top of the base game, in the same folder, then start the game again.": "Cette copie de The Last Guardian n'a pas la mise à jour 01.03.\n\nLe port est fait pour le code du jeu de la mise à jour 01.03. Avec toute autre version, les réglages de fréquence d'images et les correctifs du port ne peuvent pas fonctionner.\n\nInstallez la mise à jour 01.03 par-dessus le jeu de base, dans le même dossier, puis relancez le jeu."
   }
 }

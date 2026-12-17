@@ -85,6 +85,17 @@ class FrameRatePatchTests(unittest.TestCase):
         self.assertFalse(t.fps_patches_fit(plain_elf(text_with(every, expected=False))))
         self.assertFalse(t.fps_patches_fit(None))
 
+    def test_game_code_fits(self):
+        # The game's own start check (probe.c require_game_code): three calls to one function.
+        text = bytearray(t.TEXT_SIZE)
+        for address in t.LUA_CALLS:
+            text[address] = 0xe8
+            struct.pack_into('<i', text, address + 1, t.LUA_TARGET - (address + 5))
+        self.assertTrue(t.game_code_fits(plain_elf(text)))
+        text[t.LUA_CALLS[1]] = 0x90   # other game code: the game refuses to start
+        self.assertFalse(t.game_code_fits(plain_elf(text)))
+        self.assertFalse(t.game_code_fits(None))
+
     def test_30_writes_an_empty_patch_file(self):
         applied, lines, blob = self.prepare(b'', '30')
         self.assertEqual((applied, struct.unpack_from('<8sQQ', blob)), ('30', (b'TLGPATCH', 0, 0)))

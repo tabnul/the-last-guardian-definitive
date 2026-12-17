@@ -418,7 +418,8 @@
     "launcher.mods_empty": "mods 文件夹中还没有找到作弊 XML 文件。",
     "launcher.quit": "退出",
     "launcher.ready": "准备就绪。",
-    "launcher.fps_unsupported": "eboot.bin 不是 1.03 版游戏代码：60 FPS 和不限帧率无法使用，游戏以 30 FPS 运行（参见 README）",
+    "launcher.game_code": "eboot.bin 不是 01.03 更新的游戏代码：游戏无法启动。请安装 01.03 更新（参见 README）",
+    "launcher.fps_unsupported": "eboot.bin 已被其他补丁或作弊修改：60 FPS 和不限帧率无法使用，游戏以 30 FPS 运行（参见 README）",
     "launcher.untested_disc": "未经测试的游戏版本（{serial}）：可能无法完全正常运行。如遇问题，请分享你的日志",
     "launcher.audio_native": "音频：原生（已找到主机模块）。",
     "launcher.audio_builtin": "音频：内置混音器。可能出现声音问题（回声、声音缺失）。解决方法：将 libSceNgs2.sprx 放入主机系统模块文件夹（设置）。",
@@ -581,7 +582,8 @@
     "launcher.deck_sr2_edge_hint": "作者 @thearturord，感谢！让 Trico 的挂接步骤等到游戏重置其物品表之后再执行，使休眠的工作线程无法改变顺序。请与“等待时工作线程休眠”一起使用。",
     "launcher.renderer_vulkan": "Arico Engine（实验性）",
     "launcher.renderer_hint": "默认：拥有全部图形选项的渲染器，在你的显卡上重放 PS4 的图形工作。\n\nArico Engine（实验性，默认关闭）：一个新引擎，用自己的 Vulkan 代码直接从游戏自身的渲染调用进行绘制，因此从不生成和重放 PS4 图形工作，从而节省处理器开销。支持 DLAA、FSR 3.1、FSR 4、TAA 和 XeSS、帧生成、环境光遮蔽和阴影时序。尚不支持（灰色）：HDR、锐化、纹理包、阴影分辨率、LOD 偏移、各向异性过滤和内存开关。切换需重启游戏。预设列表中的 Steam Deck 选项会选择它。\n\nArico Engine 是 @thearturord 的作品。他为此投入了大量心血，成果非常出色。",
-    "launcher.renderer_note": "灰色选项暂不支持 Arico Engine。"
+    "launcher.renderer_note": "灰色选项暂不支持 Arico Engine。",
+    "launcher.old_version": "游戏版本 {version}：请安装 01.03 更新，没有它游戏无法启动"
   },
   "items": {
     "menu:sharpen": {
@@ -1453,6 +1455,8 @@
     "Staggered (faster)": "错开（更快）",
     "Arico Engine only. Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "仅限 Arico Engine。减少远处阴影贴图的重绘：最近的每帧重绘，下一级每 2 帧，远处的每 3 帧。在 Steam Deck 上多几 FPS；远处阴影可能比移动物体慢一帧。每帧即为原版效果。",
     "Greyed: not available with the Arico Engine yet.": "灰色：暂不支持 Arico Engine。",
-    "With the Arico Engine it works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "使用 Arico Engine 时，它在抗锯齿（DLAA、FSR 或 TAA）或超分辨率之上工作：使用它们的深度和运动信息。"
+    "With the Arico Engine it works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "使用 Arico Engine 时，它在抗锯齿（DLAA、FSR 或 TAA）或超分辨率之上工作：使用它们的深度和运动信息。",
+    "The game cannot start": "游戏无法启动",
+    "This copy of The Last Guardian does not have update 01.03.\n\nThe port is made for the game code of update 01.03. With any other version the frame rate settings and the port's fixes cannot work.\n\nInstall update 01.03 on top of the base game, in the same folder, then start the game again.": "这份 The Last Guardian 没有安装 01.03 更新。\n\n本移植是为 01.03 更新的游戏代码制作的。使用任何其他版本，帧率设置和移植的修复都无法生效。\n\n请将 01.03 更新安装到基础游戏之上（同一文件夹），然后重新启动游戏。"
   }
 }

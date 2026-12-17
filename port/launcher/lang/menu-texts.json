@@ -469,5 +469,7 @@
  "DLSS needs an NVIDIA RTX graphics card and an up-to-date graphics driver. Anti-aliasing is now set to FSR 3.1.",
  "%s does not run on this graphics card. Anti-aliasing is now set to FSR 3.1.",
  "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.",
- "%s stopped working. FSR 3.1 is used until the game is restarted."
+ "%s stopped working. FSR 3.1 is used until the game is restarted.",
+ "The game cannot start",
+ "This copy of The Last Guardian does not have update 01.03.\n\nThe port is made for the game code of update 01.03. With any other version the frame rate settings and the port's fixes cannot work.\n\nInstall update 01.03 on top of the base game, in the same folder, then start the game again."
 ]

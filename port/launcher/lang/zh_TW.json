@@ -187,8 +187,9 @@
     "launcher.update_err_space": "磁碟空間不足：大約需要 {need}。",
     "launcher.update_err_swap": "安裝在 {path} 處失敗（{error}）。已還原舊版本。",
     "launcher.update_err_cancelled": "已停止。未安裝任何內容。",
-    "launcher.old_version": "Game version {version}: install update 01.03 (the port is made for it)",
-    "launcher.fps_unsupported": "eboot.bin 不是 1.03 版遊戲程式碼：60 FPS 和不限幀率無法使用，遊戲以 30 FPS 執行（請參閱 README）",
+    "launcher.old_version": "遊戲版本 {version}：請安裝 01.03 更新，沒有它遊戲無法啟動",
+    "launcher.game_code": "eboot.bin 不是 01.03 更新的遊戲程式碼：遊戲無法啟動。請安裝 01.03 更新（請參閱 README）",
+    "launcher.fps_unsupported": "eboot.bin 已被其他修補或作弊修改：60 FPS 和不限幀率無法使用，遊戲以 30 FPS 執行（請參閱 README）",
     "launcher.untested_disc": "未經測試的遊戲版本（{serial}）：可能無法完全正常運作。如遇問題，請分享你的日誌",
     "launcher.debug": "除錯（啟動時）",
     "launcher.bench_title": "效能測試",
@@ -1465,6 +1466,8 @@
     "Staggered (faster)": "錯開（更快）",
     "Arico Engine only. Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "僅限 Arico Engine。減少遠處陰影貼圖的重繪：最近的每幀重繪，下一級每 2 幀，遠處的每 3 幀。在 Steam Deck 上多幾 FPS；遠處陰影可能比移動物體慢一幀。每幀即為原版效果。",
     "Greyed: not available with the Arico Engine yet.": "灰色：暫不支援 Arico Engine。",
-    "With the Arico Engine it works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "使用 Arico Engine 時，它在反鋸齒（DLAA、FSR 或 TAA）或超解析度之上運作：使用它們的深度和運動資訊。"
+    "With the Arico Engine it works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "使用 Arico Engine 時，它在反鋸齒（DLAA、FSR 或 TAA）或超解析度之上運作：使用它們的深度和運動資訊。",
+    "The game cannot start": "遊戲無法啟動",
+    "This copy of The Last Guardian does not have update 01.03.\n\nThe port is made for the game code of update 01.03. With any other version the frame rate settings and the port's fixes cannot work.\n\nInstall update 01.03 on top of the base game, in the same folder, then start the game again.": "這份 The Last Guardian 沒有安裝 01.03 更新。\n\n本移植是為 01.03 更新的遊戲程式碼製作的。使用任何其他版本，幀率設定和移植的修正都無法生效。\n\n請將 01.03 更新安裝到基礎遊戲之上（同一資料夾），然後重新啟動遊戲。"
   }
 }
