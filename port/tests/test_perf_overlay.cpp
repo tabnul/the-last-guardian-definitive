@@ -34,10 +34,10 @@ int main() {
     s.ram_total_gb = 31.9;
     s.vram_used_gb = 5.4;
     s.vram_total_gb = 12.0;
-    assert(P::Format(s, P::DefaultItems, true) == "238 FPS   4.2 ms   RTX 4070 87%   VRAM 5.4 / 12.0 GB");
+    assert(P::Format(s, P::DefaultItems, true) == "238 FPS   1% low n/a   4.2 ms   RTX 4070 87%   VRAM 5.4 / 12.0 GB");
     assert(P::Format(s, P::Fps | P::FrameTime | P::Upscaler, true) == "238 FPS   4.2 ms   FSR 3.1");
     assert(P::Format(s, P::AllItems, false) ==
-           "238 FPS\n4.2 ms\nFSR 3.1\nRTX 4070 87%\nCPU 34%\nRAM 6.1 / 31.9 GB\nVRAM 5.4 / 12.0 GB");
+           "238 FPS\n1% low n/a\n4.2 ms\nFSR 3.1\nRTX 4070 87%\nCPU 34%\nRAM 6.1 / 31.9 GB\nVRAM 5.4 / 12.0 GB");
     assert(P::Format(s, P::Cpu | P::Vram, true) == "CPU 34%   VRAM 5.4 / 12.0 GB");
     assert(P::Format(s, 0, true).empty());
 
@@ -63,7 +63,7 @@ int main() {
     auto& v = TlgSettings::Get();
     assert(v.overlay_items == P::DefaultItems && v.overlay_scale == 100 && v.overlay_corner == 1);
     TlgSettings::Load();
-    assert(v.overlay_items == (P::FrameTime | P::Gpu | P::Cpu | P::Vram));
+    assert(v.overlay_items == (P::FrameTime | P::Gpu | P::Cpu | P::Vram | P::Low1)); // overlay_low1 not in the file: stays on
     assert(v.overlay_scale == 300 && v.overlay_corner == 2 && v.overlay_opacity == 0);
     assert(v.overlay_layout == 1 && v.menu_tab == 3);
     v.overlay_items = P::Fps | P::Ram;
