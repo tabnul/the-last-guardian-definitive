@@ -1,4 +1,5 @@
-/* The Steam Deck's own controls in Desktop Mode. Steam's desktop layout turns them into a keyboard
+/* The Steam Deck's own controls in Desktop Mode, and a Steam Controller on any PC where Steam runs
+ * ("Deck" below means either). Steam's desktop layout turns them into a keyboard
  * and mouse (left stick: arrow keys, right stick and trackpad: mouse, A: Enter, B: Esc, triggers:
  * clicks) while SDL reads the same controls as a gamepad, so every move arrives twice. Once the
  * Deck's controls are used, the keyboard and mouse are ignored until a key that Steam's layout does
@@ -11,7 +12,21 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-enum { DECK_VENDOR=0x28de, DECK_PRODUCT=0x1205, DECK_AXIS_ACTIVE=8000, DECK_REST_MS=250 };
+enum { DECK_VENDOR=0x28de, DECK_AXIS_ACTIVE=8000, DECK_REST_MS=250 };
+
+/* Controllers Steam's desktop layout plays as keys and mouse. Steam's virtual gamepad (11ff) is not
+ * one: Steam sends no desktop keys next to it. */
+static inline bool deck_echo_device(uint16_t vendor, uint16_t product) {
+    if (vendor!=DECK_VENDOR) return false;
+    switch (product) {
+    case 0x1205: /* Steam Deck */
+    case 0x1102: case 0x1105: case 0x1106: case 0x1142: /* Steam Controller (2015): cable, Bluetooth, dongle */
+    case 0x1302: case 0x1303: case 0x1304: case 0x1305: /* Steam Controller (new): cable, Bluetooth, dongles */
+        return true;
+    default:
+        return false;
+    }
+}
 
 typedef struct {
     bool on;          /* the Deck's controls are in use: keyboard and mouse are echoes */

@@ -7,6 +7,7 @@
 #include <cstring>
 #include <mutex>
 #include <utility>
+#include <vector>
 #include <SDL3/SDL.h>
 #include "native/native_dev_keys.h" // VKB
 #include "native/native_vkb.h" // VKB
@@ -251,7 +252,7 @@ bool WindowSDL::HandleMouse(const SDL_Event& event) {
     }
 }
 
-// The Deck's controls arrive as a gamepad and, through Steam's desktop layout, as keys and mouse
+// The controls of a Deck or a Steam Controller arrive as a gamepad and, through Steam's desktop layout, as keys and mouse
 // (src/deck_echo.h). Releases always pass, so nothing stays held. TLG_DECK_ECHO=0 turns this off.
 bool WindowSDL::DropDeckEcho(const SDL_Event& event) {
     static const bool enabled = [] {
@@ -262,31 +263,35 @@ bool WindowSDL::DropDeckEcho(const SDL_Event& event) {
         return false;
     }
     static DeckEcho echo{};
-    static SDL_JoystickID deck = 0;
+    static std::vector<SDL_JoystickID> decks; // a docked Deck can have a Steam Controller too
+    const auto is_deck = [](SDL_JoystickID id) { return std::find(decks.begin(), decks.end(), id) != decks.end(); };
     const bool was_on = echo.on;
     const u64 now = SDL_GetTicks();
     bool drop = false;
     switch (event.type) {
     case SDL_EVENT_GAMEPAD_ADDED:
-        if (SDL_GetGamepadVendorForID(event.gdevice.which) == DECK_VENDOR &&
-            SDL_GetGamepadProductForID(event.gdevice.which) == DECK_PRODUCT) {
-            deck = event.gdevice.which;
+        if (const u16 product = SDL_GetGamepadProductForID(event.gdevice.which);
+            deck_echo_device(SDL_GetGamepadVendorForID(event.gdevice.which), product) &&
+            !is_deck(event.gdevice.which)) {
+            decks.push_back(event.gdevice.which);
+            std::printf("Input: Steam controls found (28de:%04x), Steam's desktop keys and mouse are ignored once they are used\n",
+                        product);
         }
         break;
     case SDL_EVENT_GAMEPAD_REMOVED:
-        if (deck && event.gdevice.which == deck) {
-            deck = 0;
+        if (is_deck(event.gdevice.which)) {
+            std::erase(decks, event.gdevice.which);
             echo = DeckEcho{};
         }
         break;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
     case SDL_EVENT_GAMEPAD_BUTTON_UP:
-        if (deck && event.gbutton.which == deck && event.gbutton.button < 48) {
+        if (is_deck(event.gbutton.which) && event.gbutton.button < 48) {
             deck_echo_pad(&echo, now, event.gbutton.button, event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
         }
         break;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
-        if (deck && event.gaxis.which == deck && event.gaxis.axis < 16) {
+        if (is_deck(event.gaxis.which) && event.gaxis.axis < 16) {
             const int value = event.gaxis.value;
             deck_echo_pad(&echo, now, 48u + event.gaxis.axis, value > DECK_AXIS_ACTIVE || value < -DECK_AXIS_ACTIVE);
         }
@@ -314,7 +319,7 @@ bool WindowSDL::DropDeckEcho(const SDL_Event& event) {
             mouse_state = TlgGpuMouse{};
             mouse_state.captured = captured;
         }
-        std::printf("Input: %s\n", echo.on ? "Steam Deck controls in use, Steam's desktop keys and mouse are ignored"
+        std::printf("Input: %s\n", echo.on ? "Steam controls in use, Steam's desktop keys and mouse are ignored"
                                            : "keyboard and mouse in use");
     }
     return drop;

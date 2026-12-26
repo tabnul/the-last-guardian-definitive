@@ -4,6 +4,10 @@
 #include "../src/deck_echo.h"
 
 int main(void) {
+    /* The Deck and both Steam Controllers; not Steam's virtual gamepad, not another maker's. */
+    assert(deck_echo_device(0x28de,0x1205) && deck_echo_device(0x28de,0x1102) && deck_echo_device(0x28de,0x1142));
+    assert(deck_echo_device(0x28de,0x1302) && deck_echo_device(0x28de,0x1303) && deck_echo_device(0x28de,0x1304) && deck_echo_device(0x28de,0x1305));
+    assert(!deck_echo_device(0x28de,0x11ff) && !deck_echo_device(0x045e,0x1205));
     DeckEcho s={0};
     /* Nothing of the Deck used yet: every key works. */
     assert(!deck_echo_key(&s,0,SDL_SCANCODE_UP,false) && !deck_echo_key(&s,0,SDL_SCANCODE_W,false));
