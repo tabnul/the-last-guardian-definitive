@@ -566,6 +566,7 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 | `TLG_DARK_FRAMES` | `1` = on (default off) | debug | Dark-frame monitor: shrinks each frame to 256x144 and logs any frame clearly darker than both neighbours. |
 | `TLG_DEBUG_SERVER_PORT` | port, `0` = off (default off; the launcher sets 7777 when the new engine is on, the sweep 8790) | debug | Port of the local debug server on 127.0.0.1 (`/status`, `/stats` and more). |
 | `TLG_DECAL_GEN` | `0` = off (default on under the new engine) | debug | Our code runs the decal pass loop instead of the engine's. |
+| `TLG_DEV_KEYS` | value starting with `1` = on (default off) | debug | Under the new engine the keys F5 to F9, F12 and Print Screen run the dev tools (frame walk, glitch marker, profilers, screenshot and video) instead of the player's F8, F9, F12 and Print Screen. |
 | `TLG_DISPATCH_EXECUTOR` | `0` off, `1` shadow, `2` real (default 2) | debug | Dispatch buffer bindings come from the executor's native sources; `0` sends every binding through the old path. |
 | `TLG_DISPATCH_SPLIT` | exactly `1` = on (default off) | debug | Timing census of dispatches (counters only). |
 | `TLG_DISPATCH_SPLIT_EVERY` | N ≥ 1 (default 8) | debug | One dispatch or draw in N is timed by the split censuses. |
@@ -585,7 +586,7 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 | `TLG_FLIGHT` | `0` = off (default on) | debug | Per-thread flight recorder, read by `/flight`, the crash report and the glitch marker. |
 | `TLG_FORWARD_GEN` | `0` = off (default on under the new engine) | debug | Our code runs the forward pass loop instead of the engine's. |
 | `TLG_FRAMES_IN_FLIGHT` | `0` = the game waits for its own frame, `1` = one frame in flight (default 0 or the frames.json value; the launcher sets 1) | player | Overrides `user/custom_configs/<serial>.frames.json`. |
-| `TLG_FRAMEWALK` | `0` = off (default on) | debug | F5 freezes the frame and enables the recording keys (Shift+F5 = debugger mode). |
+| `TLG_FRAMEWALK` | `0` = off (default on) | debug | F5 freezes the frame and enables the recording keys (Shift+F5 = debugger mode). The keys need `TLG_DEV_KEYS`. |
 | `TLG_FRAMEWALK_CAPTURE` | `0` = off (default on) | debug | In debugger mode, F5 captures one whole frame before freezing; `0` freezes at once. |
 | `TLG_FRAME_OFF` | `jobs` (default none) | debug | Gives the frame's four job calls back to the engine. |
 | `TLG_FRONT_DECIDE` | `0` off, `1` shadow, `2` real (default 0) | debug | The front end decides each buffer binding's ring copy and engine record for the executor. |
@@ -644,7 +645,7 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 | `TLG_LEGACY_VIEW_IDENTITY` | value starting with `1` = on (default off) | debug | Old path: every image view uses the identity channel mapping instead of the channel selects the texture asks for. |
 | `TLG_LEGACY_VKB_BARRIERS` | value starting with `1` = on (default off) | debug | Old barrier rule in the new renderer: a full barrier before every command except draws and at every pass change, instead of only where memory overlaps. |
 | `TLG_LEGACY_WORKER_WAITRENDER` | value starting with `1` = on (default off) | debug | Old path: engine worker 1 waits for the render thread before every job (a PS4 core share); by default the wait returns at once. |
-| `TLG_MARKER` | value starting with `0` = off (default on) | debug | The glitch marker: F6 (full) or F7 (light) writes a `user/log/glitch_<n>_<time>/` folder with recent draws, counters and the frame; 0 turns the keys and the draw table off. |
+| `TLG_MARKER` | value starting with `0` = off (default on) | debug | The glitch marker: F6 (full) or F7 (light) writes a `user/log/glitch_<n>_<time>/` folder with recent draws, counters and the frame; 0 turns the keys and the draw table off. The keys need `TLG_DEV_KEYS`. |
 | `TLG_NATIVE_DEVICE` | value starting with `0` = off (default on) | debug | The table of every engine device object (buffers, textures, views) by its engine id, filled from the creation hooks; 0 turns the table off. |
 | `TLG_NATIVE_HANDLES` | 0 = off, 1 = by id, 2 = by id and compared with the address lookup (default 2) | debug | Finds a draw's immutable engine buffers by the engine's id instead of by address; 2 also checks each against the address lookup (the lookup wins). |
 | `TLG_NATIVE_LIST` | value starting with `0` = off (default on) | debug | Reuses a stored package of a draw record's state half (targets, fixed state, programs) per engine state key instead of building it again. |
@@ -662,7 +663,7 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 | `TLG_PLANNER_THREAD` | value starting with `1` = on (default off) | debug | A separate planner thread makes the hook's draw plans instead of the game's thread (correct but measured slower). |
 | `TLG_PLAN_POINTERS` | 0 = off, 1 = shadow, 2 = on; other values = 0 (default 2) | debug | A draw plan points at the cached fixed state instead of copying it (about 1 KB); 1 copies and checks a pointer would have matched. |
 | `TLG_POST_SETUP_TRACE` | value starting with `1` = on (default off) | debug | Logs every render API call inside the SMAA and tile post-effect setups ("setup-trace" lines), to compare the engine's run with ours. |
-| `TLG_PROF_GROUPS` | comma list of probe group names (default: every group) | debug | Which probe groups the Shift+F9 profiler capture records. |
+| `TLG_PROF_GROUPS` | comma list of probe group names (default: every group) | debug | Which probe groups the Shift+F9 profiler capture records (the key needs `TLG_DEV_KEYS`). |
 | `TLG_PROF_LEVEL` | 1..9 (default 2) | debug | Probe detail level of the Shift+F9 profiler capture; higher records finer probes. |
 | `TLG_PROF_SECONDS` | seconds, 1..60 (default 10) | debug | Length of the Shift+F9 profiler capture. |
 | `TLG_PROF_THREADS` | comma list of thread name parts, or `all` (default: the raster thread; with the new renderer its render, present and vkb threads) | debug | Which threads the Shift+F9 profiler capture records. |

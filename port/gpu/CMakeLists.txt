@@ -523,6 +523,10 @@ target_compile_options(upscaler-support-test PRIVATE -UNDEBUG)
 add_executable(tlg-ini-upscaler EXCLUDE_FROM_ALL ../tests/tlg_ini_upscaler.cpp
     shim/tlg_settings.cpp)
 target_include_directories(tlg-ini-upscaler PRIVATE shim)
+add_executable(dev-keys-test EXCLUDE_FROM_ALL ../tests/test_dev_keys.cpp)
+target_include_directories(dev-keys-test PRIVATE .)
+target_link_libraries(dev-keys-test PRIVATE PkgConfig::SDL3)
+target_compile_options(dev-keys-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 add_executable(perf-overlay-test EXCLUDE_FROM_ALL ../tests/test_perf_overlay.cpp
     shim/tlg_settings.cpp)
 target_include_directories(perf-overlay-test PRIVATE shim)

@@ -494,10 +494,10 @@ bool WindowSDL::PollEvents() {
             const char* env = std::getenv("TLG_FRAME_CAPTURE_KEY");
             return env && *env == '1';
         }();
-        // VKB: our dev keys while the engine-to-Vulkan backend runs (F5-F9, F12, Print Screen; native/native_dev_keys.h). Before the menu's own handler,
-        // so their F8 / F9 / F12 do not run then; with their renderer nothing changes.
-        // tlg: with the pad recorder on (TLG_PAD_RECORD, src/runtime_pad.c) Shift+F9 starts and stops the recording (owner 2026-12-01); F9 alone stays the
-        // frame profiler.
+        // VKB: our dev keys (F5-F9, F12, Print Screen; native/native_dev_keys.h), only with TLG_DEV_KEYS=1 and while the engine-to-Vulkan backend runs.
+        // Before the menu's own handler, so the player's F8 / F9 / F12 do not run then; without the switch they do, with both renderers.
+        // tlg: with the pad recorder on (TLG_PAD_RECORD, src/runtime_pad.c) Shift+F9 starts and stops the recording (owner 2026-12-01); F9 alone stays photo
+        // mode (the frame profiler with TLG_DEV_KEYS).
         static const bool pad_record = [] {
             const char* env = std::getenv("TLG_PAD_RECORD");
             return env && *env;
@@ -505,8 +505,8 @@ bool WindowSDL::PollEvents() {
         if (pad_record && (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) && event.key.key == SDLK_F9 && (event.key.mod & SDL_KMOD_SHIFT) != 0) {
             continue;
         }
-        static const bool backend = Core::Vkb::On();
-        if (backend && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && Core::DevKeys::Handle(event.key.key, event.key.mod)) {
+        static const bool dev_keys = Core::DevKeys::Enabled(Core::Vkb::On(), std::getenv("TLG_DEV_KEYS"));
+        if (dev_keys && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && Core::DevKeys::Handle(event.key.key, event.key.mod)) {
             continue;
         }
         if (!capture_key && event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_F11 && !event.key.repeat) {

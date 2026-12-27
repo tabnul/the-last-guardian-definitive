@@ -21,5 +21,5 @@ that read the debug server need them.
 | `threads.cmd` / `threads.ps1` (+ `profile_view.py`) | live view of the game's threads, frame rate and switches from the debug server |
 | `shadps4_mcp.py` | MCP server (stdio) over the debug server: status, threads, stats, profile, logs, memory, hooks. Register: `claude mcp add shadps4 -s local -- python "<repo>\port\tools\dev\shadps4_mcp.py"` |
 
-In-game dev keys (with the backend): F5 / Shift+F5 frame walk (freeze, record), F6 / F7 glitch markers, F8 stall profiler, F9 / Shift+F9 frame and probe
+In-game dev keys (with the backend and `TLG_DEV_KEYS=1`, which `play_start.ps1` sets; without it the player's keys run): F5 / Shift+F5 frame walk (freeze, record), F6 / F7 glitch markers, F8 stall profiler, F9 / Shift+F9 frame and probe
 profilers, F12 / Shift+F12 screenshot and 5 s video.

@@ -13,6 +13,7 @@ Stop-Game
 Start-Sleep 3
 $e = [ordered]@{
     TLG_DEBUG_SERVER_PORT = $DebugPort; TLG_GAME_DIR = $Cfg.game_dir
+    TLG_DEV_KEYS = "1"             # F5-F9, F12, Print Screen: the dev tools instead of the player's keys
     MSYS2_ROOT = $Cfg.msys2_root   # the runner puts its clang64in (SDL3, FFmpeg, libc++) on the game's PATH
     # owner default: 120 fps at 4K. The fork's runner has no "120" mode: unlocked (its uncapped eboot patches) held to 120 by the 120 Hz vblank;
     # 3840x2160 is its native resolution patch. The launcher's own settings apply when the game starts from the launcher.

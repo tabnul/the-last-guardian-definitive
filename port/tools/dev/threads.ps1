@@ -370,7 +370,7 @@ try {
             } elseif ($script:profileState) {
                 $lines += Line (" PROFILE: " + $script:profileState) 'Cyan'
             } else {
-                $lines += Line ' PROFILE: press P here (or F9 in the game) for a 10 s frame profile; its graphs open when it ends' 'DarkGray'
+                $lines += Line ' PROFILE: press P here (or F9 in the game, TLG_DEV_KEYS=1) for a 10 s frame profile; its graphs open when it ends' 'DarkGray'
             }
             $lines += Line ' the stage near 100% is the limit; the GPU waits for it    Ctrl+C to quit' 'DarkGray'
             Show $lines
