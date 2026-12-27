@@ -144,8 +144,8 @@ power-cycled (issue 11). Killing the game before the memory is full avoids that.
   game's drawing state after the cut. A blank picture already fails the take; the
   missing room shows as an exposure far from the other takes (2.91 against 3.6).
 - When to set it: whenever both engines are taken fresh in the same run (the Windows sweep, any paired check), set
-  `SHOT_EXPOSURE_S=steady` (before 2026-12-09: 4) for both, together with `SHOT_TRICO=away`. Leave it off when comparing with pictures made
-  without it, such as the box answer key (`/home/runner/sweep/answer-key`, 2026-11-18): there the extra seconds of
+  `SHOT_EXPOSURE_S=steady` (before 2026-12-09: 4) for both, together with `SHOT_TRICO=away`. Leave it off
+  when comparing with pictures made without it, such as the box answer key (`/home/runner/sweep/answer-key`, 2026-11-18): there the extra seconds of
   movement raise the difference (SkyAthletics against the answer key: 4.53% of pixels off by more than 16 with it,
   the answer key's own take-to-take is 1.92%).
 
@@ -229,7 +229,8 @@ One command for a list of scenes and one renderer, unattended. Every take is one
 take is a fresh game start with the GPU memory guard and the fixed recipe above.
 
 - The list: by default every point of `../scene-check/scenes.json` minus the three the scene check skips
-  (`SKIP` in `scene_check.py`, read from there so there is one list): 219 scenes, in story order.
+  (`SKIP` in `scene_check.py`, read from there so there is one list) and the one of `PICTURE_SKIP` in `sweep.py`
+  (s07_Alone AL_a01_SkyAthletics_01: the photo camera ends inside a wall): 218 scenes, in story order.
   `--scenes FILE` takes `STAGE SCENE` lines instead.
 - Counters: the debug server is on for every take (`TLG_DEBUG_SERVER_PORT=8790` unless given), and `shot.py`
   keeps `/stats` and `/native` at the moment of the picture as `vkbV_takeN.stats.json` and `.native.json`.

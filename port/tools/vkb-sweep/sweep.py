@@ -6,7 +6,7 @@ Usage: sweep.py OUT VKB TAKES [--scenes FILE] [--reference DIR] [NAME=VALUE ...]
   VKB     0 = normal renderer, 1 = new engine
   TAKES   takes per scene (2 or more also gives the noise between take 1 and take 2)
   --scenes FILE   "STAGE SCENE" lines instead of the default set: every point of ../scene-check/scenes.json
-                  minus the ones the scene check skips (SKIP in scene_check.py), so 219 scenes.
+                  minus the ones the scene check skips (SKIP in scene_check.py) and PICTURE_SKIP, so 218 scenes.
   --reference DIR the folder of the normal renderer's sweep (its results-vkb0.jsonl and logs): the log verdict of
                   a scene compares the error/warning lines with that scene's normal-renderer logs.
   NAME=VALUE      go into the game's environment of every take (passed on to shot.py).
@@ -56,11 +56,17 @@ COUNTERS = {
 }
 
 
+# Picture compare only (the scene check still runs them): scenes that can never give a fair old/new picture.
+PICTURE_SKIP = {("s07_Alone", "_050_SkyAthletics_01"): "photo camera ends inside a wall; the game's own exposure "
+                                                       "makes every compare differ"}
+
+
 def default_scenes():
-    """scenes.json in story order, minus the scene check's SKIP (read from scene_check.py, so there is one list)."""
+    """scenes.json in story order, minus the scene check's SKIP (read from scene_check.py, so there is one list)
+    and PICTURE_SKIP."""
     src = open(os.path.join(CHECK, "scene_check.py")).read()
     node = next(n for n in ast.parse(src).body if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "SKIP")
-    skip = ast.literal_eval(node.value)
+    skip = {**ast.literal_eval(node.value), **PICTURE_SKIP}
     pts = json.load(open(os.path.join(CHECK, "scenes.json")))
     return [(p["stage"], p["scene"]) for p in pts if (p["stage"], p["area"]) not in skip]
 
