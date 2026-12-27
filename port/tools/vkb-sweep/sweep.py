@@ -13,7 +13,8 @@ Usage: sweep.py OUT VKB TAKES [--scenes FILE] [--reference DIR] [NAME=VALUE ...]
 
 Environment switches of shot.py pass through, for example SHOT_TRICO=hide|show|away (away: Trico sent far up,
 issue 260; default hide) and SHOT_EXPOSURE_S (seconds at normal speed at the photo camera before the freeze,
-issue 254; default 0 = off, set 4 when both engines are taken fresh in one run) and SHOT_FREEZE (pause =
+or "steady": until the game's exposure stops moving; default 0 = off, set steady when both engines are taken fresh
+in one run) and SHOT_FREEZE (pause =
 the game's own pause, the default; speed = game speed 0.001, the way of every answer key and noise mask made before
 2026-12-08: set it when comparing with those).
 
@@ -130,6 +131,29 @@ def ended_takes(folder, vkb):
     return done
 
 
+def exposure_at_picture(path):
+    """(exposure, settle) of a take from its game log. exposure: the game's exposure at the picture (shot.py's
+    "shot state at picture ... exposure=X" line; None before it logged one). The same camera gives the same value in
+    every good take of either engine; a take that differs a lot kept a state of the game from before the photo
+    (the camera inside a wall, for example). settle (SHOT_EXPOSURE_S=steady only, else None): "steady", "steady, sees
+    nothing" (luminance 0; shot.py fails such a take), "unknown" (value not readable, frozen at once), "timeout"
+    (not steady in time, picture taken anyway) or "cut off" (the take ended during the wait)."""
+    try:
+        with open(path, errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return None, None
+    m = re.findall(r"shot state at picture .* exposure=(-?\d+(?:\.\d+)?)\s*$", text, re.M)
+    settle = None
+    if "Lua: shot exposure steady" in text:
+        settle = "steady, sees nothing" if "luminance 0: the camera sees nothing" in text else "steady"
+    elif "Lua: shot exposure unknown" in text:
+        settle = "unknown"
+    elif "Lua: shot exposure watch start" in text:  # waited, never steady: timeout if the take reached the picture
+        settle = "timeout" if "shot state at picture" in text else "cut off"
+    return (float(m[-1]) if m else None), settle
+
+
 def result(folder, stage, scene, vkb, takes):
     ended = ended_takes(folder, vkb)
     row = {"stage": stage, "scene": scene, "vkb": int(vkb), "takes": []}
@@ -137,13 +161,15 @@ def result(folder, stage, scene, vkb, takes):
         status, seconds, peak, crash, retry = ended[n]
         stem = os.path.join(folder, f"vkb{vkb}_take{n}")
         pic = next((stem + e for e in (".png", ".blank.png") if os.path.exists(stem + e)), None)
+        exposure, settle = exposure_at_picture(stem + ".log")
         row["takes"].append({
             "retry": retry, "crash_phase": "photo" if status.startswith("crash during photo") else None,
             "take": n, "ok": status.startswith("ok "), "status": status, "seconds": seconds,
             "picture": pic, "blank": bool(pic and pic.endswith(".blank.png")),
             # the game ended by itself before the take was done (a crash or an exit), as shot.py saw it
             "crash": crash,
-            "log": log_counts(stem + ".log"), "counters": counters(stem + ".stats.json"), "peak_gtt_gb": peak})
+            "log": log_counts(stem + ".log"), "counters": counters(stem + ".stats.json"), "peak_gtt_gb": peak,
+            "exposure": exposure, "exposure_settle": settle})
     good = [t["picture"] for t in row["takes"] if t["ok"]]
     row["noise"] = None
     if len(good) >= 2:  # take 1 against take 2 of the same renderer: what this scene changes by itself

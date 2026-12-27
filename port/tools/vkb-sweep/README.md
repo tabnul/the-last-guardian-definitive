@@ -29,7 +29,8 @@ python3 compare.py ~/vkb-shots/s13_FirstFlight__FF_b01_EnterGarden/vkb0_take1.pn
 3. Waits until the load overlay has ended, then 8 s.
 4. Hides Trico, switches to its own camera at a fixed position (set again every tick), freezes the game with its
    own pause (`SHOT_FREEZE`, see below; before 2026-12-08: game speed 0.001)
-   (with `SHOT_EXPOSURE_S=N`: first N s at normal speed at that camera, see below).
+   (with `SHOT_EXPOSURE_S=N`: first N s at normal speed at that camera; `SHOT_EXPOSURE_S=steady`: until the game's
+   exposure stops moving; see below).
 5. Waits 4 s, logs the state (`shot state at picture paused=... speed=... cam=... trico=... boy=...`) and takes the
    picture of the game window on the virtual screen.
 
@@ -93,9 +94,9 @@ power-cycled (issue 11). Killing the game before the memory is full avoids that.
 ## Exposure settle (issue 254)
 
 - Why: the game adapts its brightness (eye adaptation) over game time to what its camera sees: each frame it reads the
-  scene's luminance back from the GPU and moves the exposure towards it. Game speed 0.001 freezes that state (measured, issue 254); whether the
-  pause freezes it too is not measured (pictures 4 to 64 s after the pause do not change, so it does not move after
-  the first 4 s). Before
+  scene's luminance back from the GPU and moves the exposure towards it. Game speed 0.001 freezes that state
+  (measured); the pause slows it but does not stop it (measured 2026-12-09: the exposure still moved from 3.87 to 3.60
+  in the 5 s after the pause when it had not settled; from a settled value it moves about 1%). Before
   this step the photo kept whatever the game had adapted to while its own camera still looked elsewhere, and where the
   game's camera looks in those seconds differs from take to take and between the two engines (timing). Measured on the
   box, s07_Alone AL_a01_MillerFall_01 after 20 s of play: normal renderer 4 of 5 takes darker and bluer than the new
@@ -106,8 +107,44 @@ power-cycled (issue 11). Killing the game before the memory is full avoids that.
   the game read back at that moment, so two takes can be checked for the same exposure input.
 - Switch: `SHOT_EXPOSURE_S` (seconds; default `0` = off, the freeze at once as before). `SHOT_LEAVEOUT=freeze` also
   leaves out the freeze. The boy and other moving things keep moving for those seconds, as in normal play.
+- `SHOT_EXPOSURE_S=steady` (2026-12-09): instead of a fixed time, the game runs at normal speed
+  at the photo camera until its own exposure value (`_default_env_pp.exposure`, the value the game moves towards the
+  luminance it reads back) changes less than 1% over 2 s of game time and the luminance it reads less than 2%,
+  then the freeze follows. The luminance is checked too: right after the camera cut it can still be moving (in the
+  new engine it creeps for about 3 s), and with the exposure alone a cave take of the new engine was called steady
+  after 1 s at 3.96 while the other engine settled at 3.63. At most
+  `SHOT_EXPOSURE_MAX_S` seconds of wall time (default 40; on a slow machine game time runs slower than wall time);
+  a take that does not settle says `exposure not steady within ...` and is
+  taken anyway. Log lines: `shot exposure watch start X`, `shot exposure steady X after S s game time (N ticks)
+  luminance Y`
+  (or `shot exposure unknown`: the value could not be read for 10 ticks in a row, the freeze follows at once). The
+  steady line ends in `(luminance 0: the camera sees nothing)` when the game's reading is 0 at that moment (camera
+  inside geometry, or nothing drawn): such a take fails like a blank picture (`picture failed: the camera sees
+  nothing ...`, kept as `.blank.png`). Ticks whose luminance cannot be read are left out of its check (`luminance not
+  read` on the steady line when none could be). Why not 4 s: when the camera
+  was inside a wall before the photo, the game reads luminance 0 and raises the exposure towards its maximum (both
+  engines alike, 4.4 to 9.3 in 6 s); from there it takes about 10 s of game time to come back, and 4 s left the
+  normal renderer's photo 2.1 brighter in mean (1.28% of pixels off by more than 16). Measured on the box,
+  s07_Alone AL_a01_MillerFall_01 with the camera held 6 or 15 s inside a wall: with `steady` (7 takes per engine: 6
+  with 6 s, 1 with 15 s in the wall) 12 of 12 good takes match
+  a take without a wall (0.24 to 0.77% of pixels off by more than 16; takes without a wall among themselves 0.29 to
+  0.45%). Time it
+  takes per take on the box: 1 to 8 s of game time after a normal start, about 11 s after 6 s inside a wall; at the
+  exposure's lower or upper limit (garden terrace, pit, canyon start) about 2 s.
+- Every take now logs the exposure at the freeze (`shot freeze ... exposure=X`) and at the picture
+  (`shot state at picture ... exposure=X`), and sweep.py keeps it per take (`exposure` in the result line) with the
+  outcome of the wait (`exposure_settle`: `steady`, `steady, sees nothing`, `unknown`, `timeout`, or null without
+  `steady`; `cut off` when the take ended during the wait). Nothing compares these values across takes yet: look
+  for a take far from the others by hand. With a
+  settled exposure the same camera gives the same value in every good take of either engine (3.55 to 3.57 in
+  MillerFall); a take far off kept some other state from before the photo.
+- What it does not prevent: in 2 of 10 normal-renderer takes with the camera held 6 or 15 s inside a wall, the photo
+  camera still saw nothing for more than 10 s after the cut (all black, luminance 0), or the room behind the bridge was
+  missing (luminance 0.154 instead of 0.122); the new engine never did (0 of 10). This is not exposure: it is the
+  game's drawing state after the cut. A blank picture already fails the take; the
+  missing room shows as an exposure far from the other takes (2.91 against 3.6).
 - When to set it: whenever both engines are taken fresh in the same run (the Windows sweep, any paired check), set
-  `SHOT_EXPOSURE_S=4` for both, together with `SHOT_TRICO=away`. Leave it off when comparing with pictures made
+  `SHOT_EXPOSURE_S=steady` (before 2026-12-09: 4) for both, together with `SHOT_TRICO=away`. Leave it off when comparing with pictures made
   without it, such as the box answer key (`/home/runner/sweep/answer-key`, 2026-11-18): there the extra seconds of
   movement raise the difference (SkyAthletics against the answer key: 4.53% of pixels off by more than 16 with it,
   the answer key's own take-to-take is 1.92%).
@@ -352,7 +389,8 @@ Some scenes fault during the photo steps (after "shot photo on", within the sett
 
 ## Windows
 
-For a sweep of both engines on Windows set `SHOT_EXPOSURE_S=4` and `SHOT_TRICO=away` in the shell first (both
-engines, same run): see "Exposure settle (issue 254)" and issue 260.
+For a sweep of both engines on Windows set `SHOT_EXPOSURE_S=steady` and `SHOT_TRICO=away` in the shell first (both
+engines, same run): see "Exposure settle" above. `steady` has not run on Windows yet (2026-12-09): look at
+`exposure_settle` of the first scenes; if they say `timeout` or `unknown`, set `SHOT_EXPOSURE_S=4` instead.
 
 On Windows without ImageMagick (`magick`), compare.py reads pictures with Pillow (the same 8-bit RGB pixels).

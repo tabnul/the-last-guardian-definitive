@@ -12,8 +12,14 @@ play. "speed" stays only for comparisons with data made before 2026-12-08 (answe
 speed, and where the camera, Trico and the boy are.
 SHOT_EXPOSURE_S=N (issue 254) lets the game run N s at normal speed at the photo camera before the freeze step, so
 its eye adaptation settles there (default 0 = off, the recipe of the answer key). Without it the photo keeps the
-brightness the game had adapted to while its own camera looked elsewhere, which differs per take and per engine:
-set it (4) for both engines whenever both are taken fresh in the same run.
+brightness the game had adapted to while its own camera looked elsewhere, which differs per take and per engine.
+SHOT_EXPOSURE_S=steady runs the game at normal speed at the photo camera until the game's own exposure value stops
+moving (less than 1% change over 2 s of game time, and the luminance it reads less than 2%; at most
+SHOT_EXPOSURE_MAX_S seconds of wall time, default 40), then freezes: the photo's exposure then no longer depends on
+what the game's camera saw before, even after it was inside a wall (there the game reads luminance 0 and raises its
+exposure towards the maximum; 4 s did not bring it back). It does not undo every other state from before (see README:
+in 2 of 10 normal-renderer takes after a wall the camera still saw nothing or a room was missing). Set it for both
+engines whenever both are taken fresh in the same run.
 SHOT_TRICO=show (environment) leaves out the "hide Trico" step only; the default is SHOT_TRICO=hide.
 SHOT_TRICO=away hides him as now and then sends him 1000 units up (MS.CondorSetPosition), so his occluder spheres
 no longer darken walls and floor near the camera (issue 260); the log says where he was before and after.
@@ -58,13 +64,16 @@ USER = os.path.join(INSTALL, "user") if WIN else os.environ.get("TLG_USER_DIR", 
 DISPLAY = os.environ.get("SHOT_DISPLAY", ":93")
 TITLE_S, LOAD_S, WAIT_S, SETTLE_S = 400, 240, 8, 4
 PLAY_S = float(os.environ.get("SHOT_PLAY_S", "0"))
-try:  # issue 254: eye adaptation settles at the photo camera first
-    EXPOSURE_S = float(os.environ.get("SHOT_EXPOSURE_S", "0"))
-except ValueError:
-    sys.exit("SHOT_EXPOSURE_S: seconds, a number (0 = off)")
-if EXPOSURE_S < 0:
-    sys.exit("SHOT_EXPOSURE_S: seconds, 0 or more (0 = off)")
 GAME_CLOCK = os.environ.get("SHOT_GAME_CLOCK", "1") != "0"
+# eye adaptation settles at the photo camera first; "steady" = until the game's exposure stops moving
+EXPOSURE_STEADY = os.environ.get("SHOT_EXPOSURE_S", "0").strip().lower() == "steady"
+try:
+    EXPOSURE_S = 0.0 if EXPOSURE_STEADY else float(os.environ.get("SHOT_EXPOSURE_S", "0"))
+    EXPOSURE_MAX_S = float(os.environ.get("SHOT_EXPOSURE_MAX_S", "40"))
+except ValueError:
+    sys.exit("SHOT_EXPOSURE_S: seconds (0 = off) or 'steady'; SHOT_EXPOSURE_MAX_S: seconds")
+if EXPOSURE_S < 0 or EXPOSURE_MAX_S <= 0:
+    sys.exit("SHOT_EXPOSURE_S: seconds, 0 or more (0 = off), or 'steady'; SHOT_EXPOSURE_MAX_S: more than 0")
 PAD_PATTERN = os.environ.get("SHOT_PAD_PATTERN", "")
 try:  # issue 327: pictures per take, and the time between them
     BURST = int(os.environ.get("SHOT_BURST", "1"))
@@ -149,6 +158,9 @@ end
 """
 # the paused state as text; 'x' when the game's function fails (a pcall, so a missing function cannot stop the photo)
 PAUSED = "local function paused() local ok, v = pcall(TricoGame_IsGamePause) return ok and tostring(v) or 'x' end\n"
+# the game's current (adapted) exposure: the post-process object of the default environment; 'x' when not found
+EXPO = ("local function exposure() local ok, v = pcall(function() return FindObject('_default_env_pp').exposure end)\n"
+        "  return ok and tostring(v) or 'x' end\n")
 # How the photo freezes the game (SHOT_FREEZE). "pause" does what the in-game photo mode does by default
 # (PhotoOnLua in port/gpu/shim/tlg_lua.cpp): the game's own pause, and a tick that pauses again every 30 ticks when
 # something let the game run on (photo mode logged paused=false right after the command once). Ticks keep running in
@@ -183,17 +195,19 @@ if not ok then L('shot photo error: ' .. tostring(e)) end
 """
 # issue 254: the game adapts its exposure over game time to what the camera sees (luminance read back from the GPU
 # each frame); the freeze stops that state. So the photo camera is held at normal speed first, then frozen.
-FREEZE = HEAD + PAUSED + """local ok, e = pcall(function()
+FREEZE = HEAD + PAUSED + EXPO + """if _TLG_SHOTEXP then pcall(UnRegisterTick, _TLG_SHOTEXP) end
+local ok, e = pcall(function()
 @FREEZE@
 end)
 local lum = 'none'
 pcall(function() lum = tostring(FindObject('_default_env').averageLuminance) end)
 local speed = 'none'
 pcall(function() speed = tostring(MS.GetGameSpeed()) end)
-L('shot freeze ' .. tostring(ok) .. ' ' .. tostring(e) .. ' speed=' .. speed .. ' paused=' .. paused() .. ' luminance=' .. lum)
+L('shot freeze ' .. tostring(ok) .. ' ' .. tostring(e) .. ' speed=' .. speed .. ' paused=' .. paused() .. ' luminance=' .. lum
+  .. ' exposure=' .. exposure())
 """.replace("@FREEZE@", FREEZE_STEP or "")
 # The state at each picture: paused, game speed, camera, Trico and the boy (world positions)
-STATE = HEAD + PAUSED + """local function at(name)
+STATE = HEAD + PAUSED + EXPO + """local function at(name)
   local ok, v = pcall(function()
     local o = name == 'cam' and FindObject('_world').activeCamera or FindObject(name)
     local p = Vector(o.worldPosition)
@@ -204,7 +218,50 @@ end
 local speed = 'x'
 pcall(function() speed = tostring(MS.GetGameSpeed()) end)
 L('shot state at picture paused=' .. paused() .. ' speed=' .. speed .. ' cam=' .. at('cam') .. ' trico=' .. at('Condor')
-  .. ' boy=' .. at('Player'))
+  .. ' boy=' .. at('Player') .. ' exposure=' .. exposure())
+"""
+# SHOT_EXPOSURE_S=steady: a tick sums the game's step (dt) and keeps the exposure and the luminance the game reads
+# back over the last 2 s of game time; when that window spans 2 s, the exposure values lie within 1% of each other and
+# the luminance values within 2%, it logs "shot exposure steady" and stops. The luminance is checked too because
+# right after the camera cut it can still be moving (the new engine's reading creeps for about 3 s), and the
+# exposure then has not started to follow it yet; ticks whose luminance cannot be read are left out of that check
+# ("luminance not read" on the line when none could be). "shot exposure unknown" when the exposure cannot be read
+# for 10 ticks in a row (then the script freezes at once, as without the switch).
+STEADY = HEAD + EXPO + """if _TLG_SHOTEXP then pcall(UnRegisterTick, _TLG_SHOTEXP) end
+local t, n, misses, hist = 0, 0, 0, {}
+-- values of field i in the window lie within share of each other (fields that could not be read are left out;
+-- true when none was read)
+local function within(i, share)
+  local lo, hi
+  for _, h in ipairs(hist) do
+    if h[i] then lo = math.min(lo or h[i], h[i]) hi = math.max(hi or h[i], h[i]) end
+  end
+  return lo == nil or hi - lo <= share * math.abs(hi)
+end
+_TLG_SHOTEXP = function(dt)
+  n = n + 1
+  if type(dt) == 'number' then t = t + dt end
+  local v = tonumber(exposure())
+  if not v then  -- 10 ticks in a row without a value: give up (one missing tick does not end the wait)
+    misses = misses + 1
+    if misses == 10 then L('shot exposure unknown') pcall(UnRegisterTick, _TLG_SHOTEXP) end
+    return
+  end
+  misses = 0
+  local ok, lum = pcall(function() return tonumber(FindObject('_default_env').averageLuminance) end)
+  if not ok then lum = nil end
+  hist[#hist + 1] = {t, v, lum}
+  while #hist > 1 and t - hist[2][1] >= 2.0 do table.remove(hist, 1) end
+  if t - hist[1][1] < 2.0 then return end
+  if within(2, 0.01) and within(3, 0.02) then
+    -- luminance 0 = the camera sees nothing (inside geometry, or nothing drawn): the take fails (shot.py)
+    L(string.format('shot exposure steady %.4f after %.2f s game time (%d ticks) luminance %s%s', v, t, n,
+      lum and string.format('%.4f', lum) or 'not read', lum == 0 and ' (luminance 0: the camera sees nothing)' or ''))
+    pcall(UnRegisterTick, _TLG_SHOTEXP)
+  end
+end
+RegisterTick(_TLG_SHOTEXP)
+L('shot exposure watch start ' .. exposure())
 """
 # the photo setup as separate steps; SHOT_LEAVEOUT=camera,pose,freeze,tick leaves those out (measurement, issue 20).
 # The camera tick comes before the freeze, so a failing freeze cannot leave the camera without its tick (the take then
@@ -637,10 +694,11 @@ def steps(game, send, out, tag, stage, scene, env, cam_file, cam_arg):
     if GAME_CLOCK:
         report_clock(game, send, clock)
     lua = PHOTO.replace("@TRICO@", SHOW if TRICO == "show" else HIDE + (AWAY if TRICO == "away" else ""))
-    settle = EXPOSURE_S > 0 and "freeze" not in LEAVEOUT
+    settle = (EXPOSURE_S > 0 or EXPOSURE_STEADY) and "freeze" not in LEAVEOUT
     for k, v in STEPS.items():
         if k == "freeze" and settle:
-            v = f"  L('shot freeze later: {EXPOSURE_S:g} s at normal speed first, the exposure settles (SHOT_EXPOSURE_S)')"
+            v = ("  L('shot freeze later: normal speed until the exposure is steady (SHOT_EXPOSURE_S=steady)')" if EXPOSURE_STEADY else
+                 f"  L('shot freeze later: {EXPOSURE_S:g} s at normal speed first, the exposure settles (SHOT_EXPOSURE_S)')")
         lua = lua.replace("@" + k.upper() + "@", f"  L('shot step {k} left out (SHOT_LEAVEOUT)')" if k in LEAVEOUT else v)
     for k, v in zip(("PX", "PY", "PZ", "PITCH", "YAW"), cam):
         lua = lua.replace(f"@{k}@", v)
@@ -653,8 +711,18 @@ def steps(game, send, out, tag, stage, scene, env, cam_file, cam_arg):
         return "crash during photo (before the picture)"
     if "photo on" not in game.find("Lua: shot photo", mark):
         return "photo setup failed"
-    if settle:
+    if settle and EXPOSURE_STEADY:
+        mark = len(game.lines())
+        send(STEADY)
+        if game.wait(EXPOSURE_MAX_S, lambda ls: any("Lua: shot exposure steady" in l or "Lua: shot exposure unknown" in l
+                                                     for l in ls[mark:])):
+            print("  " + (game.find("Lua: shot exposure steady", mark) or game.find("Lua: shot exposure unknown", mark))[5:],
+                  flush=True)
+        elif game.ended() is None:
+            print(f"  exposure not steady within {EXPOSURE_MAX_S:g} s (SHOT_EXPOSURE_MAX_S): picture taken anyway", flush=True)
+    elif settle:
         game.wait(EXPOSURE_S)
+    if settle:
         if game.ended() is not None:
             return "crash during photo (before the picture)"
         mark = len(game.lines())
@@ -675,6 +743,8 @@ def steps(game, send, out, tag, stage, scene, env, cam_file, cam_arg):
         return "picture failed: " + size
     # a blank picture (black screen) can never be compared: the take fails and the picture is set aside
     why = compare.blank(compare.rgb(png)[2])
+    if not why and "the camera sees nothing" in game.find("Lua: shot exposure steady"):
+        why = "the camera sees nothing at the photo (luminance 0, SHOT_EXPOSURE_S=steady)"
     if why:
         os.replace(png, os.path.join(out, tag + ".blank.png"))
         return f"picture failed: {why} (kept as {tag}.blank.png)"
