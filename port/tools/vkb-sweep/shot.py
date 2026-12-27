@@ -13,6 +13,9 @@ SHOT_TRICO=away hides him as now and then sends him 1000 units up (MS.CondorSetP
 no longer darken walls and floor near the camera (issue 260); the log says where he was before and after.
 SHOT_LEAVEOUT=camera,pose,speed,tick leaves out those photo steps (active camera, camera pose once, game speed, camera tick).
 SHOT_PLAY_S=N lets the game play N seconds after the load, before the photo steps (measurement runs; default 0).
+SHOT_GAME_CLOCK=0 turns off the game clock line (default on): the sum of the game's per-frame steps from the end of
+loading to the photo, printed as "shot game clock <game s> over <wall s>" (below 20 FPS the game moves its
+world by at most 50 ms a frame, so the same 8 s of wall time are different game moments on different builds).
 SHOT_PAD_PATTERN=FILE plays a timed pad pattern (pads/*.txt) during that time; the play time is at least the pattern's.
 SHOT_BURST=N takes N pictures per take instead of one (issue 327): the first as always, then N-1 more, SHOT_BURST_GAP_S
 apart (default 0.2), named TAG_b02.png ... A still scene must give N equal pictures; a picture that changes between
@@ -54,6 +57,7 @@ except ValueError:
     sys.exit("SHOT_EXPOSURE_S: seconds, a number (0 = off)")
 if EXPOSURE_S < 0:
     sys.exit("SHOT_EXPOSURE_S: seconds, 0 or more (0 = off)")
+GAME_CLOCK = os.environ.get("SHOT_GAME_CLOCK", "1") != "0"
 PAD_PATTERN = os.environ.get("SHOT_PAD_PATTERN", "")
 try:  # issue 327: pictures per take, and the time between them
     BURST = int(os.environ.get("SHOT_BURST", "1"))
@@ -115,6 +119,26 @@ CAM = HEAD + """local ok, e = pcall(function()
   L(string.format('shot cam %.4f %.4f %.4f %.4f %.4f from=%s', p.X, p.Y, p.Z, r.X, r.Y, tostring(src:GetName())))
 end)
 if not ok then L('shot cam error: ' .. tostring(e)) end
+"""
+# game clock: a tick that sums the two step numbers every tick gets (dt, edt) from the end of loading; read at the photo
+CLOCK_START = HEAD + """if _TLG_SHOTCLK then pcall(UnRegisterTick, _TLG_SHOTCLK) end
+local c = {n = 0, dt = 0, edt = 0}
+_TLG_SHOTCLK_SUM = c
+_TLG_SHOTCLK = function(dt, edt)
+  c.n = c.n + 1
+  if type(dt) == 'number' then c.dt = c.dt + dt end
+  if type(edt) == 'number' then c.edt = c.edt + edt end
+end
+RegisterTick(_TLG_SHOTCLK)
+L('shot clock start')
+"""
+CLOCK_READ = HEAD + """local c = _TLG_SHOTCLK_SUM
+if c then
+  pcall(UnRegisterTick, _TLG_SHOTCLK)
+  L(string.format('shot clock read frames=%d dt=%.4f edt=%.4f', c.n, c.dt, c.edt))
+else
+  L('shot clock read none')
+end
 """
 PHOTO = HEAD + """local ok, e = pcall(function()
 @TRICO@
@@ -532,6 +556,12 @@ def steps(game, send, out, tag, stage, scene, env, cam_file, cam_arg):
         return i is not None and any("blocking overlay ended" in l for l in new[i:])
     if not game.wait(LOAD_S, loaded):
         return "no load" if game.ended() is None else "ended during load"
+    clock = None
+    if GAME_CLOCK:
+        mark = len(game.lines())
+        send(CLOCK_START)
+        game.wait(5, lambda ls: any("Lua: shot clock start" in l for l in ls[mark:]))
+        clock = time.monotonic() if game.find("Lua: shot clock start", mark) else None
     game.wait(WAIT_S)
     if PATTERN:
         why = play_pattern(game, send, env["TLG_PAD_FILE"])
@@ -554,6 +584,8 @@ def steps(game, send, out, tag, stage, scene, env, cam_file, cam_arg):
         with open(cam_file, "w") as f:
             f.write(" ".join(cam) + "\n")
         print(f"  camera taken from the game in this take: {' '.join(cam)}", flush=True)
+    if GAME_CLOCK:
+        report_clock(game, send, clock)
     lua = PHOTO.replace("@TRICO@", SHOW if TRICO == "show" else HIDE + (AWAY if TRICO == "away" else ""))
     settle = EXPOSURE_S > 0 and "speed" not in LEAVEOUT
     for k, v in STEPS.items():
@@ -609,6 +641,23 @@ def steps(game, send, out, tag, stage, scene, env, cam_file, cam_arg):
             return f"picture {b} of the burst failed: {why} (kept as {os.path.basename(png_b)[:-4]}.blank.png)"
     faults = sum(1 for l in game.lines() if "Fault: exception" in l)
     return f"ok {size}, faults {faults}" + (f", burst {BURST}" if BURST > 1 else "")
+
+
+def report_clock(game, send, start):
+    """Reads the game clock tick (CLOCK_START) just before the photo steps and says it in the take's output.
+    Wall seconds are measured here, from the "clock start" line to the "clock read" line (both seen in the game log)."""
+    mark = len(game.lines())
+    send(CLOCK_READ)
+    game.wait(5, lambda ls: any("Lua: shot clock read" in l for l in ls[mark:]))
+    end = time.monotonic()
+    line = game.find("Lua: shot clock read", mark)
+    m = re.search(r"frames=(\d+) dt=([\d.]+) edt=([\d.]+)", line)
+    if not m or start is None:
+        print("  shot game clock: not read (" + (line[5:] or "no 'shot clock read' line") + ")", flush=True)
+        return
+    wall = end - start
+    print(f"  shot game clock {float(m[2]):.2f} s over {wall:.2f} wall s (frames {m[1]}, "
+          f"step sum edt {float(m[3]):.2f} s; ratio {float(m[2]) / wall:.3f} game s per wall s)", flush=True)
 
 
 def play_pattern(game, send, pad_file):

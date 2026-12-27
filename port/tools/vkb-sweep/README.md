@@ -79,6 +79,15 @@ power-cycled (issue 11). Killing the game before the memory is full avoids that.
 - Pictures with `show` hold a Trico that keeps moving, so they are not the same picture as a `hide` take:
   keep them in their own OUT folder, never mixed with an answer key made with `hide`.
 
+## Game clock line
+
+- Every take says how much GAME time passed between the end of loading and the photo steps, so a report can tell
+  "the scene is at another moment" from "the renderer draws wrong": `shot game clock <game s> over <wall s> wall s
+  (frames N, ...; ratio R game s per wall s)`. It stays in `vkbV_shot.txt`. Below 20 FPS the game moves its world
+  by at most 50 ms per frame, so the same wall time is a different game moment on a slower build.
+- How: one Lua tick (works with both renderers; no hook) sums the step the game hands every tick; it is removed
+  at the photo. Switch: `SHOT_GAME_CLOCK=0` leaves it out (default on).
+
 ## Exposure settle (issue 254)
 
 - Why: the game adapts its brightness (eye adaptation) over game time to what its camera sees: each frame it reads the
