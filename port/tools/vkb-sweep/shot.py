@@ -3,15 +3,22 @@
 
 Recipe per take: fresh start (clean save from scene-check/start.save) -> title -> retarget CONTINUE to
 STAGE/SCENE -> wait until the load overlay ended -> 8 s -> hide Trico -> own camera at a fixed position,
-set every tick -> game speed 0.001 -> 4 s -> picture of the game window on the virtual screen.
-SHOT_EXPOSURE_S=N (issue 254) lets the game run N s at normal speed at the photo camera before the speed 0.001 step, so
+set every tick -> freeze -> 4 s -> picture of the game window on the virtual screen.
+SHOT_FREEZE chooses the freeze: "pause" (default) is the game's own pause, the way the in-game photo mode
+freezes by default (luaCommand('trico pause'), checked again every 30 ticks); "speed" is the old way, game speed 0.001
+(the photo mode's optional "Stop time" choice). At speed 0.001, and at 0.01 too, the new engine draws the water of
+s10_Pit and s11_ColumnCorridor wrong, with the pause it does not: near-zero speed is a fault of the test and not of
+play. "speed" stays only for comparisons with data made before 2026-12-08 (answer key, noise masks). The log line "shot state at picture" says, at each picture, whether the game is paused, its
+speed, and where the camera, Trico and the boy are.
+SHOT_EXPOSURE_S=N (issue 254) lets the game run N s at normal speed at the photo camera before the freeze step, so
 its eye adaptation settles there (default 0 = off, the recipe of the answer key). Without it the photo keeps the
 brightness the game had adapted to while its own camera looked elsewhere, which differs per take and per engine:
 set it (4) for both engines whenever both are taken fresh in the same run.
 SHOT_TRICO=show (environment) leaves out the "hide Trico" step only; the default is SHOT_TRICO=hide.
 SHOT_TRICO=away hides him as now and then sends him 1000 units up (MS.CondorSetPosition), so his occluder spheres
 no longer darken walls and floor near the camera (issue 260); the log says where he was before and after.
-SHOT_LEAVEOUT=camera,pose,speed,tick leaves out those photo steps (active camera, camera pose once, game speed, camera tick).
+SHOT_LEAVEOUT=camera,pose,freeze,tick leaves out those photo steps (active camera, camera pose once, freeze, camera tick;
+"speed" is the old name of "freeze").
 SHOT_PLAY_S=N lets the game play N seconds after the load, before the photo steps (measurement runs; default 0).
 SHOT_GAME_CLOCK=0 turns off the game clock line (default on): the sum of the game's per-frame steps from the end of
 loading to the photo, printed as "shot game clock <game s> over <wall s>" (below 20 FPS the game moves its
@@ -23,7 +30,7 @@ them while the game stands still is a flicker (threadcheck.py uses this).
 SHOT_PORT=DIR runs the game build in DIR (a worktree's port folder) with this copy of the script (default: the port
 folder this script is in), so a build made before a change to this script can be photographed the same way.
 A take that ends during the photo steps says "crash during photo (before the picture)" (issue 20); sweep.py retries those.
-No FPS here: photo mode nearly freezes the game, so its frame rate says nothing (FPS: scene-check or bench).
+No FPS here: photo mode pauses the game, so its frame rate says nothing (FPS: scene-check or bench).
 
 Usage: shot.py OUT STAGE SCENE VKB TAKES [--cam "X Y Z PITCH YAW"] [NAME=VALUE ...]
   OUT   folder for the pictures and logs (outside the repo). Pictures: OUT/STAGE__SCENE/vkbV_takeN.png
@@ -140,35 +147,78 @@ else
   L('shot clock read none')
 end
 """
-PHOTO = HEAD + """local ok, e = pcall(function()
+# the paused state as text; 'x' when the game's function fails (a pcall, so a missing function cannot stop the photo)
+PAUSED = "local function paused() local ok, v = pcall(TricoGame_IsGamePause) return ok and tostring(v) or 'x' end\n"
+# How the photo freezes the game (SHOT_FREEZE). "pause" does what the in-game photo mode does by default
+# (PhotoOnLua in port/gpu/shim/tlg_lua.cpp): the game's own pause, and a tick that pauses again every 30 ticks when
+# something let the game run on (photo mode logged paused=false right after the command once). Ticks keep running in
+# the pause, so the camera tick still holds the pose. "speed" is the old game speed 0.001.
+FREEZE_MODE = os.environ.get("SHOT_FREEZE", "pause")
+FREEZE_STEP = {
+    "speed": "  MS.SetGameSpeed(0.001, 0)",
+    "pause": ("  if not TricoGame_IsGamePause() then luaCommand('trico pause') end\n"
+              "  if _TLG_SHOTPAUSE then pcall(UnRegisterTick, _TLG_SHOTPAUSE) end\n"
+              "  local n, again = 0, 0\n"
+              "  _TLG_SHOTPAUSE = function()\n"
+              "    n = n + 1\n"
+              "    if n % 30 ~= 0 then return end\n"
+              "    if n == 30 then L('shot freeze tick 30 paused=' .. paused()) end\n"
+              "    if not TricoGame_IsGamePause() then\n"
+              "      again = again + 1 luaCommand('trico pause')\n"
+              "      if again <= 5 then L('shot freeze pause again at tick ' .. n .. ' (' .. again .. ')') end\n"
+              "    end\n"
+              "  end\n"
+              "  RegisterTick(_TLG_SHOTPAUSE)"),
+}.get(FREEZE_MODE)
+PHOTO = HEAD + PAUSED + """local ok, e = pcall(function()
 @TRICO@
 @CAMERA@
 @POSE@
-@SPEED@
 @TICK@
-  L('shot photo on cam=' .. tostring(FindObject('_world').activeCamera:GetName()) .. ' speed=' .. tostring(MS.GetGameSpeed()))
+@FREEZE@
+  L('shot photo on cam=' .. tostring(FindObject('_world').activeCamera:GetName()) .. ' speed=' .. tostring(MS.GetGameSpeed())
+    .. ' paused=' .. paused())
 end)
 if not ok then L('shot photo error: ' .. tostring(e)) end
 """
 # issue 254: the game adapts its exposure over game time to what the camera sees (luminance read back from the GPU
-# each frame); game speed 0.001 freezes that state. So the photo camera is held at normal speed first, then frozen.
-FREEZE = HEAD + """local ok, e = pcall(function() MS.SetGameSpeed(0.001, 0) end)
+# each frame); the freeze stops that state. So the photo camera is held at normal speed first, then frozen.
+FREEZE = HEAD + PAUSED + """local ok, e = pcall(function()
+@FREEZE@
+end)
 local lum = 'none'
 pcall(function() lum = tostring(FindObject('_default_env').averageLuminance) end)
 local speed = 'none'
 pcall(function() speed = tostring(MS.GetGameSpeed()) end)
-L('shot freeze ' .. tostring(ok) .. ' ' .. tostring(e) .. ' speed=' .. speed .. ' luminance=' .. lum)
+L('shot freeze ' .. tostring(ok) .. ' ' .. tostring(e) .. ' speed=' .. speed .. ' paused=' .. paused() .. ' luminance=' .. lum)
+""".replace("@FREEZE@", FREEZE_STEP or "")
+# The state at each picture: paused, game speed, camera, Trico and the boy (world positions)
+STATE = HEAD + PAUSED + """local function at(name)
+  local ok, v = pcall(function()
+    local o = name == 'cam' and FindObject('_world').activeCamera or FindObject(name)
+    local p = Vector(o.worldPosition)
+    return string.format('%.4f,%.4f,%.4f', p.X, p.Y, p.Z)
+  end)
+  return ok and v or 'x'
+end
+local speed = 'x'
+pcall(function() speed = tostring(MS.GetGameSpeed()) end)
+L('shot state at picture paused=' .. paused() .. ' speed=' .. speed .. ' cam=' .. at('cam') .. ' trico=' .. at('Condor')
+  .. ' boy=' .. at('Player'))
 """
-# the photo setup as separate steps; SHOT_LEAVEOUT=camera,pose,speed,tick leaves those out (measurement, issue 20)
+# the photo setup as separate steps; SHOT_LEAVEOUT=camera,pose,freeze,tick leaves those out (measurement, issue 20).
+# The camera tick comes before the freeze, so a failing freeze cannot leave the camera without its tick (the take then
+# fails with "photo setup failed").
 STEPS = {
     "camera": "  CameraManager:SetActiveCamera('default')",
     "pose": ("  local cam = FindObject('_default_camera')\n"
              "  cam.position = Vector(@PX@, @PY@, @PZ@) cam.rotation = Vector(@PITCH@, @YAW@, 0)"),
-    "speed": "  MS.SetGameSpeed(0.001, 0)",
+    "freeze": FREEZE_STEP,
     "tick": ("  local pos, rot = Vector(@PX@, @PY@, @PZ@), Vector(@PITCH@, @YAW@, 0)\n"
              "  RegisterTick(function() local c = FindObject('_default_camera') if c then c.position = pos c.rotation = rot end end)"),
 }
-LEAVEOUT = [x for x in os.environ.get("SHOT_LEAVEOUT", "").split(",") if x]
+# "speed" is the old name of the freeze step (before 2026-12-08)
+LEAVEOUT = ["freeze" if x == "speed" else x for x in os.environ.get("SHOT_LEAVEOUT", "").split(",") if x]
 HIDE = """  local t = FindObject('Condor')
   if t then
     pcall(MS.CondorStopAll)
@@ -587,10 +637,10 @@ def steps(game, send, out, tag, stage, scene, env, cam_file, cam_arg):
     if GAME_CLOCK:
         report_clock(game, send, clock)
     lua = PHOTO.replace("@TRICO@", SHOW if TRICO == "show" else HIDE + (AWAY if TRICO == "away" else ""))
-    settle = EXPOSURE_S > 0 and "speed" not in LEAVEOUT
+    settle = EXPOSURE_S > 0 and "freeze" not in LEAVEOUT
     for k, v in STEPS.items():
-        if k == "speed" and settle:
-            v = f"  L('shot speed later: {EXPOSURE_S:g} s at normal speed first, the exposure settles (SHOT_EXPOSURE_S)')"
+        if k == "freeze" and settle:
+            v = f"  L('shot freeze later: {EXPOSURE_S:g} s at normal speed first, the exposure settles (SHOT_EXPOSURE_S)')"
         lua = lua.replace("@" + k.upper() + "@", f"  L('shot step {k} left out (SHOT_LEAVEOUT)')" if k in LEAVEOUT else v)
     for k, v in zip(("PX", "PY", "PZ", "PITCH", "YAW"), cam):
         lua = lua.replace(f"@{k}@", v)
@@ -617,6 +667,7 @@ def steps(game, send, out, tag, stage, scene, env, cam_file, cam_arg):
     game.wait(SETTLE_S)
     if game.ended() is not None:  # issue 20: the fault after the photo setup, within the settle wait
         return "crash during photo (before the picture)"
+    state(game, send)
     png = os.path.join(out, tag + ".png")
     size = picture(png)
     counters(env, out, tag)
@@ -641,6 +692,14 @@ def steps(game, send, out, tag, stage, scene, env, cam_file, cam_arg):
             return f"picture {b} of the burst failed: {why} (kept as {os.path.basename(png_b)[:-4]}.blank.png)"
     faults = sum(1 for l in game.lines() if "Fault: exception" in l)
     return f"ok {size}, faults {faults}" + (f", burst {BURST}" if BURST > 1 else "")
+
+
+def state(game, send):
+    """Logs and prints the game's state just before a picture (STATE): paused, speed, camera, Trico, boy."""
+    mark = len(game.lines())
+    send(STATE)
+    game.wait(5, lambda ls: any("Lua: shot state at picture" in l for l in ls[mark:]))
+    print("  " + (game.find("Lua: shot state at picture", mark)[5:] or "no 'shot state at picture' line"), flush=True)
 
 
 def report_clock(game, send, start):
@@ -716,6 +775,8 @@ def main():
     root, stage, scene, vkb, takes = args[0], args[1], args[2], args[3], int(args[4])
     if any(x not in STEPS for x in LEAVEOUT):
         sys.exit(f"SHOT_LEAVEOUT={LEAVEOUT}: use a list of {', '.join(STEPS)}")
+    if FREEZE_STEP is None:
+        sys.exit(f"SHOT_FREEZE={FREEZE_MODE}: use pause (the default) or speed")
     if TRICO not in ("hide", "show", "away"):
         sys.exit(f"SHOT_TRICO={TRICO}: use hide (the default), show or away")
     env = dict(e.split("=", 1) for e in args[5:])

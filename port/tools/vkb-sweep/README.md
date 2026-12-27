@@ -27,9 +27,11 @@ python3 compare.py ~/vkb-shots/s13_FirstFlight__FF_b01_EnterGarden/vkb0_take1.pn
 1. Fresh start of the game with the save `../scene-check/start.save` (the player's save is put back after).
 2. Waits for the title screen, then makes CONTINUE load `STAGE` / `SCENE` instead.
 3. Waits until the load overlay has ended, then 8 s.
-4. Hides Trico, switches to its own camera at a fixed position (set again every tick), game speed 0.001
+4. Hides Trico, switches to its own camera at a fixed position (set again every tick), freezes the game with its
+   own pause (`SHOT_FREEZE`, see below; before 2026-12-08: game speed 0.001)
    (with `SHOT_EXPOSURE_S=N`: first N s at normal speed at that camera, see below).
-5. Waits 4 s and takes the picture of the game window on the virtual screen.
+5. Waits 4 s, logs the state (`shot state at picture paused=... speed=... cam=... trico=... boy=...`) and takes the
+   picture of the game window on the virtual screen.
 
 A take fails (and the script exits with 1) when a step does not happen in time, when the game ends, or
 when the renderer that runs is not the one asked for (the new engine names itself in the log), or when
@@ -69,7 +71,7 @@ power-cycled (issue 11). Killing the game before the memory is full avoids that.
 
 - Switch: `SHOT_TRICO` in the environment of `shot.py` (and so of `sweep.py`, which passes its environment on).
   `hide` (the default) keeps the recipe as it is. `show` leaves out the "hide Trico" step only: no
-  `MS.CondorStopAll`, no `MS.InvisibleEntity`. The own camera, the game speed 0.001 and every wait stay.
+  `MS.CondorStopAll`, no `MS.InvisibleEntity`. The own camera, the freeze and every wait stay.
   The take's log then says `shot trico hide off (SHOT_TRICO=show)`.
 - `away` (issue 260): hides him as `hide` does, then sends him 1000 units up with
   `MS.CondorSetPosition(Vector(185.5, 1000, -141.2))`. Without it his occluder spheres stay where he stood at the
@@ -91,16 +93,18 @@ power-cycled (issue 11). Killing the game before the memory is full avoids that.
 ## Exposure settle (issue 254)
 
 - Why: the game adapts its brightness (eye adaptation) over game time to what its camera sees: each frame it reads the
-  scene's luminance back from the GPU and moves the exposure towards it. Game speed 0.001 freezes that state. Before
+  scene's luminance back from the GPU and moves the exposure towards it. Game speed 0.001 freezes that state (measured, issue 254); whether the
+  pause freezes it too is not measured (pictures 4 to 64 s after the pause do not change, so it does not move after
+  the first 4 s). Before
   this step the photo kept whatever the game had adapted to while its own camera still looked elsewhere, and where the
   game's camera looks in those seconds differs from take to take and between the two engines (timing). Measured on the
   box, s07_Alone AL_a01_MillerFall_01 after 20 s of play: normal renderer 4 of 5 takes darker and bluer than the new
   engine (up to 39% darker), the luminance read back at the photo the same in both; with 4 s at normal speed at the
   photo camera both match (fit 1.00, 0.32% of pixels off by more than 16).
-- What: the photo steps run without the speed step, the script waits `SHOT_EXPOSURE_S` seconds, then sends the freeze
-  (game speed 0.001). The log has `shot speed later: ...` and `shot freeze true ... luminance=X`: X is the luminance
+- What: the photo steps run without the freeze step, the script waits `SHOT_EXPOSURE_S` seconds, then sends the freeze
+  (`SHOT_FREEZE`). The log has `shot freeze later: ...` and `shot freeze true ... luminance=X`: X is the luminance
   the game read back at that moment, so two takes can be checked for the same exposure input.
-- Switch: `SHOT_EXPOSURE_S` (seconds; default `0` = off, speed 0.001 at once as before). `SHOT_LEAVEOUT=speed` also
+- Switch: `SHOT_EXPOSURE_S` (seconds; default `0` = off, the freeze at once as before). `SHOT_LEAVEOUT=freeze` also
   leaves out the freeze. The boy and other moving things keep moving for those seconds, as in normal play.
 - When to set it: whenever both engines are taken fresh in the same run (the Windows sweep, any paired check), set
   `SHOT_EXPOSURE_S=4` for both, together with `SHOT_TRICO=away`. Leave it off when comparing with pictures made
@@ -111,7 +115,7 @@ power-cycled (issue 11). Killing the game before the memory is full avoids that.
 ## Burst and another build (issue 327)
 
 - `SHOT_BURST=N` takes N pictures per take instead of one: the usual first one (`vkbV_takeN.png`), then N-1 more,
-  `SHOT_BURST_GAP_S` apart (default 0.2 s), named `vkbV_takeN_b02.png` and on. The game is nearly stopped at that point,
+  `SHOT_BURST_GAP_S` apart (default 0.2 s), named `vkbV_takeN_b02.png` and on. The game is paused at that point,
   so a still scene gives N equal pictures; one that changes between them flickers. Default 1 = as before.
 - `SHOT_PORT=DIR` runs the game build in DIR (a worktree's `port` folder) with this copy of the script, so an older
   build is photographed with today's recipe. The GPU memory guard is the same. Default: the port folder of the script.
@@ -136,7 +140,7 @@ burst of 5, and the threaded pictures must match the serial ones within the seri
 - Refused: fewer than 2 takes or 2 pictures per take, and an `OUT` that already has takes (use a new one, or
   `--analyze` to score again). A take whose burst was cut short is left out and listed.
 - Score, per tile of 16x9 (share of pixels off by more than 16): **flicker** = the threaded run changes within its
-  bursts (the game nearly stands still there) by more than the serial run + 5 points and more than twice that;
+  bursts (the game stands still there) by more than the serial run + 5 points and more than twice that;
   **wrong state** = a threaded picture differs from the closest serial picture by more than the noise + 5 points and
   more than twice the noise (noise = change between takes of both runs, since the boy, grass and swinging things sit
   a little differently per take, and within the serial bursts). Either check = FLAGGED. Sheets (threaded | serial |
@@ -147,8 +151,30 @@ burst of 5, and the threaded pictures must match the serial ones within the seri
 - Run on the box: `source /home/runner/loop/build-env`, then
   `/home/runner/diag/venv/bin/python -I threadcheck.py OUT [--build WORKTREE] [--env NAME=VALUE]` (numpy needed).
   About 2.5 minutes per scene and set with 2 takes. Exit code 0 = every scene CLEAN.
-- What it does not see: only the photo moment of each scene with the game nearly stopped; a fault that needs
+- What it does not see: only the photo moment of each scene with the game paused; a fault that needs
   movement, or only shows on another machine, is not caught.
+
+## Freeze: the game's pause
+
+- Why: the photo used to freeze the game with game speed 0.001, the photo mode's optional "Stop time" choice. Players
+  freeze with the game's own pause (the photo mode default). At speed 0.001 the new engine breaks the water of
+  s10_Pit s10_02_Pitfall_002 and s11_ColumnCorridor CC_switch_gateWater_02_001 within seconds (big dark quads), a
+  fault of the test and not of play. Measured on the Linux test box (2026-12-08, 13 pictures 5 s apart): new engine at speed 0.001 up to 46% of pixels off by more than 16 against the normal renderer,
+  with the pause 4.9% in all 13 (the normal renderer's own take-to-take is 5.7%).
+- What: `if not TricoGame_IsGamePause() then luaCommand('trico pause') end`, plus a tick that pauses again every 30
+  ticks when the game runs on (the photo mode does the same). Right after the command the game still says
+  paused=false (so the `shot photo on` line shows `paused=false`); from the next frames on it is paused. Ticks keep
+  running in the pause, so the camera tick still holds the pose. The log has `shot photo on ... paused=...`, `shot freeze tick 30 paused=...`,
+  `shot freeze pause again at tick N` (when it had to pause again) and, at the picture,
+  `shot state at picture paused=... speed=... cam=X,Y,Z trico=X,Y,Z boy=X,Y,Z`.
+- Switch: `SHOT_FREEZE=pause` (default) or `SHOT_FREEZE=speed` (game speed 0.001, the way before 2026-12-08).
+  `SHOT_LEAVEOUT=freeze` leaves the freeze out (`speed` is still taken as the old name of that step).
+- Saved data: the box answer key (`/home/runner/sweep/answer-key`, 2026-11-18), the noise masks of `noise-ignore.txt`
+  and the take-to-take numbers were made with speed 0.001. On 6 scenes a normal-renderer take with the pause differs
+  from answer-key take 1 about as much as the answer key's own take 1 and take 2 differ (at most 1.09 times as much:
+  6.85% against 6.31% at CC_switch_gateWater_02_001), so on these scenes checks against it stay valid (the other
+  scenes are not measured). `SHOT_FREEZE=speed` gives the
+  same freeze as before (the steps around it log a little more: the state line, `paused=`).
 
 ## Output
 
@@ -303,7 +329,7 @@ back in the picture check. Switch: remove `moving` from an entry's CAUSES (2-pho
 
 ## No speed in the picture sweep (owner 2026-12-07)
 
-The photo steps nearly freeze the game, so the frame rate of a take runs at the frame cap and says nothing (the old
+The photo steps freeze the game, so the frame rate of a take runs at the frame cap and says nothing (the old
 `fps` field of the result line was that number). The sweep has no FPS field and no speed column any more (speed.py was
 removed). FPS per scene: `port/tools/scene-check`; routes: the bench.
 

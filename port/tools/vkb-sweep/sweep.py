@@ -13,7 +13,9 @@ Usage: sweep.py OUT VKB TAKES [--scenes FILE] [--reference DIR] [NAME=VALUE ...]
 
 Environment switches of shot.py pass through, for example SHOT_TRICO=hide|show|away (away: Trico sent far up,
 issue 260; default hide) and SHOT_EXPOSURE_S (seconds at normal speed at the photo camera before the freeze,
-issue 254; default 0 = off, set 4 when both engines are taken fresh in one run).
+issue 254; default 0 = off, set 4 when both engines are taken fresh in one run) and SHOT_FREEZE (pause =
+the game's own pause, the default; speed = game speed 0.001, the way of every answer key and noise mask made before
+2026-12-08: set it when comparing with those).
 
 Every take is one run of shot.py: a fresh game start, the GPU memory guard (SHOT_GTT_LIMIT_GB), the fixed
 picture recipe. The debug server is switched on for every take (TLG_DEBUG_SERVER_PORT, default 8790 here) so
@@ -25,7 +27,7 @@ result in OUT/STAGE__SCENE/vkbV_shot.txt) count; a take cut off by a stop is lef
 
 Photo retry (issue 20): when a take crashed during the photo steps ("crash during photo") and the scene has fewer
 good pictures than TAKES, one more take is made, up to SWEEP_PHOTO_RETRIES (default 2) per scene; such takes are
-marked "retry" in the result line. No FPS in the results: the photo steps nearly freeze the game, so the frame rate of
+marked "retry" in the result line. No FPS in the results: the photo steps pause the game, so the frame rate of
 a take says nothing (FPS per scene: scene-check; routes: bench).
 
 The sweep stops (and can be resumed) when shot.py cannot run at all (the game is still running, a save backup
