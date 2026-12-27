@@ -524,6 +524,9 @@ class Game:
                     TLG_FRAME_STATS="1", TLG_LUA_EXEC=exec_path)
         full.update(env)
         self.launched, self.game_log, self.log = time.time(), None, None
+        # logs that exist before the start are never this game's: the previous take's game can still write its last
+        # lines (a newer time) when this one starts, and was then taken for this game's log
+        self.old_logs = set(glob.glob(os.path.join(INSTALL, "out", "logs", "run-*.log")))
         self.proc = subprocess.Popen([os.path.join(INSTALL, "Play The Last Guardian.exe")], cwd=INSTALL, env=full,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -537,6 +540,8 @@ class Game:
         if not self.game_log:
             logs = []
             for p in glob.glob(os.path.join(INSTALL, "out", "logs", "run-*.log")):
+                if p in self.old_logs:
+                    continue
                 try:
                     if os.path.getmtime(p) >= self.launched - 1:
                         logs.append((os.path.getmtime(p), p))
