@@ -1,6 +1,9 @@
 # vkb-sweep: comparable pictures of the scenes
 
-Scripts for the Linux test box. No AI inside. They take the same picture of one scene with the normal
+No AI inside. The scripts run on the Linux test box and on Windows (there: see "Windows" below).
+To check a code change of the new engine against itself, pass or fail, use the picture gate: `GATE.md`.
+
+They take the same picture of one scene with the normal
 renderer (`TLG_VKB=0`) and with the new engine (`TLG_VKB=1`), run that over a list of scenes, and measure how
 far two pictures differ.
 
@@ -393,5 +396,8 @@ Some scenes fault during the photo steps (after "shot photo on", within the sett
 For a sweep of both engines on Windows set `SHOT_EXPOSURE_S=steady` and `SHOT_TRICO=away` in the shell first (both
 engines, same run): see "Exposure settle" above. `steady` has not run on Windows yet (2026-12-09): look at
 `exposure_settle` of the first scenes; if they say `timeout` or `unknown`, set `SHOT_EXPOSURE_S=4` instead.
+
+The game is started from the install in `SHOT_INSTALL` (an unpacked release; `gate.py install` makes one from this
+worktree's build). Its window must stay in front: a take whose window is behind another one stops with `not in front`.
 
 On Windows without ImageMagick (`magick`), compare.py reads pictures with Pillow (the same 8-bit RGB pixels).

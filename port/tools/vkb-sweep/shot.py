@@ -325,16 +325,84 @@ class Screen:
         self.proc.wait(10)
 
 
-def win_picture(path):
-    """Windows: bring the game window to the front, then save only that window's area of the screen."""
+TITLE = "Lua: demo game/stages/s01_OpeningA/demo/opA_010 titleScreen"
+
+
+def said(lines, text):
+    """The log has this line, also when another thread wrote into the middle of it. Seen at the title, where the new
+    engine's camera cut warning comes at the same moment: "GLua: demo game/Pstages/.../opA_010U [Render.Vul titleScreenk"."""
+    for i, line in enumerate(lines):
+        if text in line:
+            return True
+        both = line + (lines[i + 1] if i + 1 < len(lines) else "")
+        at = start = both.find(text[0])
+        for c in text:
+            at = both.find(c, at) + 1
+            if not at or at - start > len(text) + 200:  # the other thread's line in between
+                break
+        else:
+            return True
+    return False
+
+
+def win_pids():
+    """Windows: the process ids of this install's game, by the program's full path (never another install's game)."""
+    exe = os.path.join(os.path.abspath(INSTALL), "out", "tlg-probe.exe").replace("'", "''")
+    out = run(["powershell", "-NoProfile", "-Command", "Get-Process tlg-probe -ErrorAction SilentlyContinue | "
+               f"Where-Object Path -eq '{exe}' | ForEach-Object Id"]).stdout
+    return {int(p) for p in out.split()}
+
+
+def win_raise(hwnd):
+    """Windows: one try to make this window the foreground window; True when it is."""
     import ctypes
     from ctypes import wintypes
-    from PIL import ImageGrab
+    u, me = ctypes.windll.user32, ctypes.windll.kernel32.GetCurrentThreadId()
+    u.GetForegroundWindow.restype = wintypes.HWND
+    u.SetForegroundWindow.argtypes = u.BringWindowToTop.argtypes = u.IsIconic.argtypes = [wintypes.HWND]
+    u.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    u.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.c_void_p]
+    front = u.GetForegroundWindow()
+    if front == hwnd:
+        return True
+    # Windows refuses SetForegroundWindow from a program that is not in front itself: this thread joins the input of
+    # the front window's thread for the call and taps Alt
+    them = u.GetWindowThreadProcessId(front, None) if front else 0
+    joined = bool(them and them != me and u.AttachThreadInput(me, them, True))
+    u.keybd_event(0x12, 0, 0, 0)  # VK_MENU down
+    u.keybd_event(0x12, 0, 2, 0)  # VK_MENU up
+    if u.IsIconic(hwnd):
+        u.ShowWindow(hwnd, 9)  # restore
+    u.BringWindowToTop(hwnd)
+    u.SetForegroundWindow(hwnd)
+    if joined:
+        u.AttachThreadInput(me, them, False)
+    return u.GetForegroundWindow() == hwnd
+
+
+def win_front(game, seconds=10):
+    """Windows: "" once the game window is the foreground window, else why not. A game that is not in front gives no
+    picture, so the take stops here and not after the waits for the title and the load."""
+    opened, hwnd = time.monotonic() + TITLE_S, None  # the launcher prepares the game files first
+    while not hwnd:
+        if game.ended() is not None or time.monotonic() > opened:
+            return "no window"
+        game.wait(1)
+        hwnd = win_window()
+    end = time.monotonic() + seconds
+    while not win_raise(hwnd):
+        if time.monotonic() > end:
+            return "not in front: Windows keeps another window before the game"
+        game.wait(1)
+    return ""
+
+
+def win_window():
+    """Windows: the largest visible window of the game, or None."""
+    import ctypes
+    from ctypes import wintypes
     u = ctypes.windll.user32
-    u.SetProcessDPIAware()
-    out = run(["tasklist", "/FI", "IMAGENAME eq tlg-probe.exe", "/FO", "CSV", "/NH"]).stdout
-    pids = {int(m) for m in re.findall(r'"tlg-probe\.exe","(\d+)"', out)}
-    found = []
+    pids, found = win_pids(), []
 
     @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     def each(hwnd, _):
@@ -345,22 +413,21 @@ def win_picture(path):
             found.append(((r.right - r.left) * (r.bottom - r.top), hwnd))
         return True
     u.EnumWindows(each, 0)
-    if not found:
+    return max(found)[1] if found else None
+
+
+def win_picture(path):
+    """Windows: bring the game window to the front, then save only that window's area of the screen."""
+    import ctypes
+    from ctypes import wintypes
+    from PIL import ImageGrab
+    u = ctypes.windll.user32
+    u.SetProcessDPIAware()
+    hwnd = win_window()
+    if not hwnd:
         return "no window"
-    hwnd = max(found)[1]
     u.ShowWindow(hwnd, 9)  # restore if minimised
-    # Windows refuses SetForegroundWindow from a background process: join the front window's input queue and tap Alt
-    u.GetForegroundWindow.restype = wintypes.HWND
-    u.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.c_void_p]
-    front = u.GetForegroundWindow()
-    them, me = u.GetWindowThreadProcessId(front, None) if front else 0, ctypes.windll.kernel32.GetCurrentThreadId()
-    joined = bool(them) and them != me and u.AttachThreadInput(me, them, True)
-    u.keybd_event(0x12, 0, 0, 0)  # VK_MENU down
-    u.keybd_event(0x12, 0, 2, 0)  # VK_MENU up
-    u.BringWindowToTop(hwnd)
-    u.SetForegroundWindow(hwnd)
-    if joined:
-        u.AttachThreadInput(me, them, False)
+    win_raise(hwnd)
     time.sleep(1.0)
     r, pt = wintypes.RECT(), wintypes.POINT(0, 0)
     u.GetClientRect(hwnd, ctypes.byref(r))
@@ -590,7 +657,8 @@ class Game:
 
     def close(self):
         if WIN:  # our own test start of the game (never the owner's): closed like bench.py does
-            run(["taskkill", "/F", "/IM", "tlg-probe.exe"])
+            for pid in win_pids():
+                run(["taskkill", "/F", "/PID", str(pid)])
             if self.game_log:
                 shutil.copyfile(self.game_log, self.log_path)
             if not gone():
@@ -654,7 +722,10 @@ def take(guard, out, tag, stage, scene, env, cam_file, cam_arg):
 
 
 def steps(game, send, out, tag, stage, scene, env, cam_file, cam_arg):
-    if not game.wait(TITLE_S, lambda ls: any("opA_010 titleScreen" in l for l in ls)):
+    why = win_front(game) if WIN else ""
+    if why:
+        return "picture failed: " + why
+    if not game.wait(TITLE_S, lambda ls: said(ls, TITLE)):
         return "no title" if game.ended() is None else "ended before title"
     # the renderer that really runs: the new engine says so in its log, the normal renderer does not
     # Windows (issue 89): the release launcher writes no "Renderer:" line; the new engine's own frame-rate lines end in
@@ -666,6 +737,9 @@ def steps(game, send, out, tag, stage, scene, env, cam_file, cam_arg):
     if new_engine != (env["TLG_VKB"] == "1"):
         return f"wrong renderer: TLG_VKB={env['TLG_VKB']} but the new engine {'ran' if new_engine else 'did not run'}"
     game.wait(1)
+    why = win_front(game) if WIN else ""
+    if why:
+        return "picture failed: " + why
     send(WARP.replace("@STAGE@", stage).replace("@SCENE@", scene))
     if not game.wait(20, lambda ls: any("Lua: shot retarget" in l or "Lua: shot warp error" in l for l in ls)):
         return "no continue"

@@ -507,4 +507,5 @@ def main():
     sys.exit(1 if any(r["verdict"] != "CLEAN" for r in rows) else 0)
 
 
-main()
+if __name__ == "__main__":
+    main()
