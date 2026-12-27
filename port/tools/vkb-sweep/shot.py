@@ -349,7 +349,18 @@ def win_picture(path):
         return "no window"
     hwnd = max(found)[1]
     u.ShowWindow(hwnd, 9)  # restore if minimised
+    # Windows refuses SetForegroundWindow from a background process: join the front window's input queue and tap Alt
+    u.GetForegroundWindow.restype = wintypes.HWND
+    u.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.c_void_p]
+    front = u.GetForegroundWindow()
+    them, me = u.GetWindowThreadProcessId(front, None) if front else 0, ctypes.windll.kernel32.GetCurrentThreadId()
+    joined = bool(them) and them != me and u.AttachThreadInput(me, them, True)
+    u.keybd_event(0x12, 0, 0, 0)  # VK_MENU down
+    u.keybd_event(0x12, 0, 2, 0)  # VK_MENU up
+    u.BringWindowToTop(hwnd)
     u.SetForegroundWindow(hwnd)
+    if joined:
+        u.AttachThreadInput(me, them, False)
     time.sleep(1.0)
     r, pt = wintypes.RECT(), wintypes.POINT(0, 0)
     u.GetClientRect(hwnd, ctypes.byref(r))
