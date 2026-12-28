@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "native/picks.h"
 #include "native/vkb_core/vkb_device.h"
 #include "native/native_a18_phantom.h"
 #include "native/native_vkb_objects.h"
@@ -279,7 +280,75 @@ std::vector<u64> volumes_first_copy;
 std::unordered_map<u64, Image> images;
 std::unordered_map<u64, View> views;
 std::unordered_map<u64, u64> image_at_address; ///< V4c: the newest render target image at an engine texture's memory, by address
-std::map<u64, DeviceBuffer> device_buffers;
+/// A map by address whose lookups go over a flat, sorted list of the addresses (picks.h bit 4): some twelve steps in one array instead of twelve nodes all over the memory
+template <typename V>
+class AddressMap : public std::map<u64, V> {
+    using Map = std::map<u64, V>;
+
+public:
+    using iterator = typename Map::iterator;
+    iterator upper_bound(u64 address) {
+        return Core::Picks::On(Core::Picks::FlatBuffers) ? Checked(At(std::upper_bound(keys_.begin(), keys_.end(), address)), [&] { return Map::upper_bound(address); }) : Map::upper_bound(address);
+    }
+    iterator lower_bound(u64 address) {
+        return Map::lower_bound(address);
+    }
+    /// The last one that starts at or below `address`; end(): none
+    iterator AtOrBelow(u64 address) {
+        if (Core::Picks::On(Core::Picks::FlatBuffers)) {
+            const auto k = std::upper_bound(keys_.begin(), keys_.end(), address);
+            return Checked(k == keys_.begin() ? Map::end() : places_[static_cast<size_t>(k - keys_.begin()) - 1], [&] {
+                const auto it = Map::upper_bound(address);
+                return it == Map::begin() ? Map::end() : std::prev(it);
+            });
+        }
+        const auto it = Map::upper_bound(address);
+        return it == Map::begin() ? Map::end() : std::prev(it);
+    }
+    iterator find(u64 address) {
+        if (!Core::Picks::On(Core::Picks::FlatBuffers)) {
+            return Map::find(address);
+        }
+        const auto k = std::lower_bound(keys_.begin(), keys_.end(), address);
+        return Checked(k != keys_.end() && *k == address ? At(k) : Map::end(), [&] { return Map::find(address); });
+    }
+    V& operator[](u64 address) {
+        const auto [it, fresh] = Map::try_emplace(address);
+        if (fresh) {
+            const auto k = std::upper_bound(keys_.begin(), keys_.end(), address);
+            places_.insert(places_.begin() + (k - keys_.begin()), it);
+            keys_.insert(k, address);
+        }
+        return it->second;
+    }
+    iterator erase(iterator it) {
+        const auto k = std::lower_bound(keys_.begin(), keys_.end(), it->first);
+        places_.erase(places_.begin() + (k - keys_.begin()));
+        keys_.erase(k);
+        return Map::erase(it);
+    }
+    void clear() = delete;
+    template <typename... A>
+    void emplace(A&&...) = delete;
+    template <typename... A>
+    void insert(A&&...) = delete;
+
+private:
+    template <typename F>
+    iterator Checked(iterator found, F&& old_way) {
+        if (Core::Picks::On(Core::Picks::Check)) [[unlikely]] {
+            Core::Picks::searches_checked.fetch_add(1, std::memory_order_relaxed);
+            Core::Picks::searches_different.fetch_add(old_way() != found ? 1 : 0, std::memory_order_relaxed);
+        }
+        return found;
+    }
+    iterator At(std::vector<u64>::const_iterator k) {
+        return k == keys_.end() ? Map::end() : places_[static_cast<size_t>(k - keys_.begin())];
+    }
+    std::vector<u64> keys_;
+    std::vector<iterator> places_; ///< (a map's iterators stay valid until their own node goes)
+};
+AddressMap<DeviceBuffer> device_buffers;
 std::unordered_map<u64, u64> devbuf_hash; ///< api-contract.md Y7 census: device buffer start -> hash of its guest memory at the last check (under `mutex`)
 std::unordered_map<u64, std::string> devbuf_desc; ///< api-contract.md Y7 census: device buffer start -> its engine description (under `mutex`)
 std::unordered_map<u64, u64> device_buffer_start; ///< engine id -> start address
@@ -703,11 +772,10 @@ void FullBarrier(vk::CommandBuffer cmd) {
 /// The device buffer holding [address, address + size) (mutex held); null when none; `straddle` when the range starts in one and leaves it
 const DeviceBuffer* DeviceBufferOf(u64 address, u64 size, u64& start, bool& straddle) {
     straddle = false;
-    auto it = device_buffers.upper_bound(address);
-    if (it == device_buffers.begin()) {
+    const auto it = device_buffers.AtOrBelow(address);
+    if (it == device_buffers.end()) {
         return nullptr;
     }
-    --it;
     if (address >= it->second.end) {
         return nullptr;
     }
@@ -763,7 +831,7 @@ std::vector<u64> settling; ///< addresses of class-0 buffers bound and still in 
 std::atomic<u64> c_dev2_made{0}, c_dev2_mb{0}, c_dev2_unstable{0}, c_dev2_binds{0}, c_dev2_bind_mb{0}, c_dev2_failed{0}, c_dev2_settle_changes{0};
 std::atomic<u64> c_watch_changed_before_bind{0}, c_watch_changed_after_bind{0}, c_watch_buffers_changed_after_bind{0}, c_watch_buffers_changed_often{0},
     c_watch_changed_within_3{0};
-std::map<u64, Watched> watched; ///< by address
+AddressMap<Watched> watched; ///< by address
 std::unordered_map<u64, u64> watched_by_id;
 u64 watch_cursor = 0;
 std::atomic<u64> c_watch_binds[4], c_watch_bind_bytes[4], c_watch_buffers[3], c_watch_bytes[3], c_watch_mismatch{0}, c_watch_mismatch_gpu{0}, c_watch_cpu_updates{0},
@@ -772,11 +840,10 @@ u64 HashGuest(u64 address, u64 bytes) {
     return XXH3_64bits(reinterpret_cast<const void*>(address), bytes);
 }
 Watched* WatchedAt(u64 address, u64 size) {
-    auto it = watched.upper_bound(address);
-    if (it == watched.begin()) {
+    const auto it = watched.AtOrBelow(address);
+    if (it == watched.end()) {
         return nullptr;
     }
-    --it;
     return address >= it->first && address + size <= it->second.end ? &it->second : nullptr;
 }
 std::vector<std::pair<u64, u64>> gpu_write_pending; ///< destinations of our in-place copies and fills (stream lock held when pushed), marked at the tick
@@ -1042,9 +1109,8 @@ bool FindLocked(u64 address, u64 size, BufferWindow& out) {
                     }
                 }
             }
-            auto it = watched.upper_bound(address);
-            if (it != watched.begin()) {
-                --it;
+            const auto it = watched.AtOrBelow(address);
+            if (it != watched.end()) {
                 Watched& wb = it->second;
                 if (address >= it->first && address + size <= wb.end && wb.cls == 0) {
                     const u64 now = GraphicsSubmits();
@@ -3954,7 +4020,7 @@ void StagingCopied(u64 texture_id, u32 sub) {
     c_staging_copies.fetch_add(1, std::memory_order_relaxed);
 }
 
-bool StagingRead(u64 texture_id, u32 sub, u8* out, u32 row_pitch, u32 depth_pitch) {
+bool StagingRead(u64 texture_id, u32 sub, u8* out, u32 row_pitch, u32 depth_pitch, StagingView* view) {
     StagingCopy copy;
     u32 width = 0, height = 0, depth = 1, texel = 0;
     vk::Format format{};
@@ -3988,6 +4054,11 @@ bool StagingRead(u64 texture_id, u32 sub, u8* out, u32 row_pitch, u32 depth_pitc
     // (a no-op on coherent memory)
     vmaInvalidateAllocation(instance->GetAllocator(), copy.allocation, 0, VK_WHOLE_SIZE);
     const u32 row = width * texel;
+    if (view != nullptr) {
+        *view = {copy.mapped, row, row * height};
+        c_staging_reads.fetch_add(1, std::memory_order_relaxed);
+        return copy.mapped != nullptr;
+    }
     const u64 out_row = std::max(row_pitch, row);
     const u64 out_slice = std::max<u64>(depth_pitch, out_row * height); // D4-03: a volume mip's slices, at the depth pitch the engine's Map returned
     for (u32 z = 0; z < depth; ++z) {

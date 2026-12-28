@@ -31,6 +31,7 @@
 #include "tlg_game_sema.h"
 #include "tlg_toggles.h" // sigjmp_buf, tlg_setjmp, runtime_fault_recover
 #endif
+#include "native/picks.h"
 #include "native/native_linux.h" // Linux side of the Windows calls (empty on Windows)
 #include "native/shadps4/core/guest_heap.h"
 #include "native/native_primitive.h"
@@ -10930,7 +10931,16 @@ u64 PS4_SYSV_ABI TagMap(u64 ctx, u64 resource, u64 subresource, u64 type, u64 a4
             const u64 pointer = Rd<u64>(out_map, 0);
             const u32 row_pitch = Rd<u32>(out_map, 8), depth_pitch = Rd<u32>(out_map, 0xc); // the engine's mapped subresource: pointer, row pitch, depth pitch
             if (pointer != 0) {
-                (void)Core::Vkb::StagingRead(Rd<u64>(resource, 0x10), static_cast<u32>(subresource), reinterpret_cast<u8*>(pointer), row_pitch, depth_pitch);
+                Core::Vkb::StagingView view;
+                if (type == 1 && Core::Picks::On(Core::Picks::DirectRead) && Core::Vkb::StagingRead(Rd<u64>(resource, 0x10), static_cast<u32>(subresource), nullptr, 0, 0, &view)) {
+                    const u64 data = reinterpret_cast<u64>(view.data); // (read only: the caller gets our copy itself, with its pitches; the texture's own memory keeps older bytes)
+                    std::memcpy(reinterpret_cast<void*>(out_map), &data, 8);
+                    std::memcpy(reinterpret_cast<void*>(out_map + 8), &view.row_pitch, 8);
+                    Core::Picks::reads_direct.fetch_add(1, std::memory_order_relaxed);
+                } else {
+                    (void)Core::Vkb::StagingRead(Rd<u64>(resource, 0x10), static_cast<u32>(subresource), reinterpret_cast<u8*>(pointer), row_pitch, depth_pitch);
+                    Core::Picks::reads_copied.fetch_add(1, std::memory_order_relaxed);
+                }
             }
             return 0x8000000000000000ull | (result & 0x7fffffffffffffffull);
         }

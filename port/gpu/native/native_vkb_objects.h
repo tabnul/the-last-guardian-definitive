@@ -101,7 +101,13 @@ bool CopyTexture(u64 destination_id, u32 destination_sub, u64 source_id, u32 sou
 /// subresource of our image into a host buffer in the same submission; `StagingRead` (at the engine's Map for reading) waits for it and writes its rows to `out` with
 /// `row_pitch` bytes per row (a volume mip: its slices `depth_pitch` bytes apart, the pitches the engine's Map returned). False: nothing pending for that texture.
 void StagingCopied(u64 texture_id, u32 sub);
-bool StagingRead(u64 texture_id, u32 sub, u8* out, u32 row_pitch, u32 depth_pitch = 0);
+/// Our mapped copy of a staging texture's contents (picks.h bit 8): it stays as it is until three more copies were made
+struct StagingView {
+    const void* data{};
+    u32 row_pitch{}, depth_pitch{};
+};
+/// `view`: nothing is copied, it is told where the contents lie
+bool StagingRead(u64 texture_id, u32 sub, u8* out, u32 row_pitch, u32 depth_pitch = 0, StagingView* view = nullptr);
 /// Every subresource the two images share (mips and layers), as CopyTexture; the depth copy of the engine (ExCsDepthCopy)
 void CopyTextureAll(u64 destination_id, u64 source_id);
 
