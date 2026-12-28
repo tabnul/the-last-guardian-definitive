@@ -702,6 +702,11 @@ bool LateCheckOn() {
     return on;
 }
 thread_local u32 t_job_queue = 0xff; ///< the game queue of the job this thread records
+/// Issue 85, mode 2: a queue whose work waits for the game's submit. The renderer's own async compute context takes the queues 3, 4 and 5 in turn; its work is made by
+/// the same thread, in the same way as the graphics queue's. Any other compute queue (the physics: 1) waits.
+bool QueueWaits(u32 queue) {
+    return queue != Core::Vkb::GraphicsQueue && !(queue >= 3 && queue <= 5) && queue <= 64;
+}
 struct LateRead {
     u64 handle, begin, end, hash, program;
     const u8* bytes;
@@ -762,8 +767,8 @@ void NoteLate(std::span<const Use> uses) {
             AddWritten(u);
             continue;
         }
-        if (t_job_queue > 64) {
-            continue; // our copies of what the CPU wrote: taken at the call
+        if (t_job_queue > 64 || (Core::TestDelay::ReleaseMode() == 2 && QueueWaits(t_job_queue))) {
+            continue; // our copies of what the CPU wrote: taken at the call; a queue that waits for its submit: recorded after it, and the game uses the memory again
         }
         bool again = false; // the engine appends to a block (Map type 5) and records its copy again: what counts is that nothing changes after the last copy
         {
@@ -1831,13 +1836,8 @@ bool ReleaseAtSubmitOn() {
 bool CallOrder() {
     return Core::TestDelay::ReleaseMode() == 2;
 }
-/// Mode 2: must this job wait for the game's submit of its queue? The renderer's own async compute context takes the queues 3, 4 and 5 in turn; its work is made by
-/// the same thread, in the same way as the graphics queue's. Any other compute queue (the physics: 1) waits.
 bool WaitsForSubmit(const Job& job) {
-    if (job.late_data) {
-        return true;
-    }
-    return job.queue != Core::Vkb::GraphicsQueue && !(job.queue >= 3 && job.queue <= 5) && job.queue <= 64;
+    return job.late_data || QueueWaits(job.queue);
 }
 constexpr u8 MarkSignal = 1, MarkWait = 2;
 struct MarkJob final : Job {
