@@ -5,8 +5,7 @@
 Shared by the command line (run_tlg.sh -> `tlg_run.py [seconds]`) and the launcher window
 (tlg_launcher.py), so both start the game the same way:
   1. prepare.py / link_modules.py / content_profile.py build out/boot-linked.bin from the game
-     folder (eboot 1.03 + the game's libc/Fios2, and libSceNgs2.sprx from the console firmware
-     when present: native audio; otherwise the built-in mixer, runtime_ngs2.c); on a CPU without
+     folder (eboot 1.03 + the game's libc/Fios2); on a CPU without
      the PS4's MOVBE/BMI1/LZCNT/SSE4A, and on Windows for the red-zone protection, isa_rewrite.py
      writes out/isa-rewrite.bin, the instruction sites tlg-probe rewrites;
   2. the TLG defaults below become TLG_* environment variables (each one validated in play);
@@ -335,10 +334,8 @@ def their_renderer_flag(name):
 DEFAULT_SETTINGS = {
     'renderer': 'vulkan',          # RENDERERS: the Arico Engine (engine-to-Vulkan backend, the default since owner 2026-12-25) or the classic renderer
     'reflex': 'auto',              # NVIDIA Reflex under the backend (TLG_REFLEX): auto (on with DLSS frame generation) | on | boost | off
-    # Source tree: the merged game view and the console modules of ~/decomp. Package: the player
-    # picks the game folder; libSceNgs2.sprx goes in system_lib/ next to the executable.
+    # Source tree: the merged game view of ~/decomp. Package: the player picks the game folder.
     'game_dir': '' if FROZEN else str(REPO_DIR / 'game' / 'CUSA03627'),
-    'system_lib_dir': str(PORT_DIR / 'system_lib') if FROZEN else str(REPO_DIR / 'dump' / 'system_lib'),
     'game_language': 'en',
     'texpack_dir': '',             # texture packs folder; empty = texpack_dir()'s default
     'show_fps': False,
@@ -357,7 +354,6 @@ DEFAULT_SETTINGS = {
     'display_name': '',            # TLG_DISPLAY: the game's monitor (display_list name); '' = the main one
     'display_index': -1,           # TLG_DISPLAY_INDEX: its place in display_list (two of one model)
     'vram_budget_mb': 7000,
-    'native_audio': True,
     # Mouse and keyboard (tlg.ini; the in-game menu's Controls tab changes the mouse ones too).
     'mouse_enabled': True,
     'mouse_sensitivity': 3.0,
@@ -645,21 +641,6 @@ def game_version(game):
     return result
 
 
-def ngs2_module(settings):
-    """libSceNgs2.sprx from the console modules folder of Settings, else from this install's own
-    system_lib folder (where the README tells players to put it); None when Native audio is off
-    or neither has it. The launcher stores that folder as a full path in the per-user settings.json,
-    which outlives the install: a new version unpacked in another folder kept the old install's
-    path and played without the module (issue 359), even with the file in the new system_lib."""
-    if not settings.get('native_audio', True):
-        return None
-    for folder in dict.fromkeys(filter(None, (settings.get('system_lib_dir'), DEFAULT_SETTINGS['system_lib_dir']))):
-        path = Path(folder) / 'libSceNgs2.sprx'
-        if path.is_file():
-            return path
-    return None
-
-
 def read_ini(path):
     """The key=value pairs of tlg.ini (empty when the file does not exist yet)."""
     values = {}
@@ -896,12 +877,6 @@ def prepare(settings, log=print):
         render = None
     scripts = PORT_DIR / 'scripts'
     modules = ['libc.prx', 'libSceFios2.prx']
-    ngs2 = ngs2_module(settings)
-    if ngs2:
-        modules.append(str(ngs2))
-    # Which audio the game gets, and from which file (issue 359: the folder of Settings or this install's system_lib).
-    log(f'Audio: console module {ngs2}' if ngs2 else
-        'Audio: built-in mixer (Native audio off, or no libSceNgs2.sprx in the console modules folder or system_lib)')
     steps = [
         [*python_command(scripts / 'prepare.py'), game, '--out', str(OUT_DIR)],
         [*python_command(scripts / 'link_modules.py'), game, '--out', str(OUT_DIR), '--modules', *modules],
@@ -1333,8 +1308,6 @@ def build_env(settings, extra=None):
     pack = language_pack_path(settings)
     if pack:
         env['TLG_LANG_PACK'] = str(pack)   # in-game menu texts (gpu/shim/tlg_lang.h)
-    # Without the console module the port's own mixer (runtime_ngs2.c) plays the audio.
-    env['TLG_NGS2'] = 'native' if ngs2_module(settings) else 'hle'
     env['TLG_CONFIG'] = str(user_dir() / 'tlg.ini')
     if 'TLG_TEXPACK_DIR' not in env:
         env['TLG_TEXPACK_DIR'] = str(texpack_dir(settings))
@@ -1712,8 +1685,6 @@ def main(argv=None):
         for path, error in failures:
             print(f'Not deleted (in use? close the game): {path}: {error}', file=sys.stderr)
         return 1 if failures else 0
-    if os.environ.get('TLG_NGS2') == 'hle':
-        settings['native_audio'] = False
     problems = check_game(settings['game_dir'])
     for kind, detail in problems:
         label = ('Build first' if kind == 'not_built'

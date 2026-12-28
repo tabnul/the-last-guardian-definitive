@@ -56,8 +56,6 @@ The game loader: files, audio, input, system calls, game fixes and crash reports
 | `TLG_MOUSE_LOG` | value starting with `1` = on (default off) | debug | Logs the stick and button input the game gets from the mouse. |
 | `TLG_MOUSE_TEST` | value starting with `1` = on (default off) | test | Plays an 8 s loop of synthetic mouse motion, clicks and wheel notches through the real input path, and logs it. |
 | `TLG_NGS2_RECORD` | file path (default unset = off) | debug | Records every call to the built-in sound mixer with its data. `tests/ngs2_replay.c` plays it back without the game, to time the mixer and compare two versions sample by sample. Holds game sounds: never publish it. |
-| `TLG_NGS2_TRACE` | file path (default unset = off) | debug | Records how the game drives the native NGS2 sound library (creates, voice parameters, buffer layouts) into a summary file. |
-| `TLG_NGS2_TRACE_WAV` | file path, needs TLG_NGS2_TRACE (default off) | debug | Also writes the first render buffer (the mastered mix) as a float WAV file. |
 | `TLG_PAD_FILE` | file path (default unset = off) | test | Scripted input: button names, stick values and motion tokens in this file are held while listed; re-read when it changes. |
 | `TLG_PAD_GUID` | SDL controller GUID, or `auto`/empty (default `auto`) | player | Only this controller is read, others ignored; set by the launcher's Controller page. |
 | `TLG_PAD_MAP` | comma list `<ps4 button>=<SDL gamepad button>`, `\|` for several, `none` (default: built-in layout) | player | Gamepad button remap; set by the launcher from its pad_map setting. |
@@ -943,7 +941,6 @@ Read by the launcher, build.sh and the packaging and test scripts, not by the ga
 | `TLG_LTO` | CMake bool ON/OFF (default OFF on Windows/MSYS2, ON on Linux) | build | Passed to CMake as -DTLG_LTO: link-time optimization of the GPU library. |
 | `TLG_MODS_CONFIG` | path (default <user dir>/mods.json) | test | File holding which cheat mods are enabled or disabled. |
 | `TLG_PROC` | process name (default `tlg-probe`) | test | Name of the game process `tools/vkb-sweep/memsample.sh` samples for its once-a-second memory log. |
-| `TLG_NGS2` | native \| hle (set by the launcher) | player | Audio mixer: the port's own mixer (hle) or the console's firmware module (native). TLG_NGS2=hle before launch also turns native audio off. |
 | `TLG_NVIDIA_LIB_DIR` | path (default unset) | player | Extra folder searched first for the host NVIDIA Vulkan driver library by the Linux package. |
 | `TLG_PACKAGE_NAME` | name (default $PORT_SLUG-linux-x86_64 / $PORT_SLUG-windows-x86_64) | build | Name of the package folder and archive made by packaging/*/package.sh. |
 | `TLG_PGO` | generate \| merge \| combine \| use \| off (default: use when the chosen profile exists) | build | build.sh: profile-guided build of the GPU library (instrumented build, merge recordings into one engine's profile, rebuild the combined profile, or use a profile). |

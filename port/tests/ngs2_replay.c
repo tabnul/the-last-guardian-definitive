@@ -12,10 +12,8 @@
 #include <time.h>
 #include "runtime.h"
 
-#ifndef NGS2_REPLAY_INSIDE
 uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *nid) { (void)table; (void)count; (void)nid; return 0; }
 typedef struct { void *buffer; uint64_t size; uint32_t waveform, channels; } RenderBuffer;
-#endif
 typedef struct { uint32_t data_offset, data_size, repeats, skip, samples, reserved; uint64_t user_data; } Block;
 
 static const uint8_t *at, *end;
@@ -156,11 +154,9 @@ static int play(const Mixer *mixer, int argc, char **argv) {
     if (out) fclose(out);
     return 0;
 }
-#ifndef NGS2_REPLAY_INSIDE
 int main(int argc, char **argv) {
     const Mixer own = {runtime_ngs2_function("sceNgs2SystemCreateWithAllocator"), runtime_ngs2_function("sceNgs2SystemDestroy"), runtime_ngs2_function("sceNgs2SystemRender"),
                        runtime_ngs2_function("sceNgs2RackCreateWithAllocator"), runtime_ngs2_function("sceNgs2RackDestroy"), runtime_ngs2_function("sceNgs2RackGetVoiceHandle"),
                        runtime_ngs2_function("sceNgs2VoiceControl"), runtime_ngs2_function("sceNgs2VoiceGetState"), NULL};
     return play(&own, argc, argv);
 }
-#endif

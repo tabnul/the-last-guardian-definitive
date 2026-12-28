@@ -43,7 +43,7 @@ TLG_SPEC_TK=$PORT_LAUNCHER TLG_SPEC_HIDDEN="${hidden[*]}" \
 
 dest=out/stage/$name
 rm -rf -- out/stage
-mkdir -p "$dest/out" "$dest/launcher" "$dest/system_lib"
+mkdir -p "$dest/out" "$dest/launcher"
 cp -r "out/pyi-dist/$PORT_NAME/." "$dest/"
 llvm-strip -o "$dest/Play $PORT_NAME.exe" out/tlg-play.exe
 cp launcher/$PORT_ICON.ico launcher/$PORT_ICON.png "$dest/launcher/"
@@ -113,7 +113,6 @@ find "$dest" -name __pycache__ -prune -exec rm -r {} +
 cp LICENSE packaging/README-player.md "$dest/"
 # RecompLauncher reads this from the top of the package (recomplauncher.com/sdk); tests/test_recomplauncher.py
 cp packaging/recomplauncher.json "$dest/"
-printf '%s\r\n' 'Put libSceNgs2.sprx from your PS4 firmware (/system/common/lib) here for audio.' > "$dest/system_lib/README.txt"
 # The release name (vYYYY.MM.DD-<commit> or the pushed v* tag, as the CI publishes it): the launcher
 # shows it and compares it with the latest release.
 if [[ ${GITHUB_REF:-} == refs/tags/v* ]]; then echo "$GITHUB_REF_NAME" > "$dest/VERSION"

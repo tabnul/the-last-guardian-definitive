@@ -2,9 +2,9 @@
  *
  * Written against the API surface traced from the console module in The Last Guardian and
  * Gravity Rush 2: ten functions, five rack types, and the
- * VoiceControl parameter blocks those games send. Nothing here is specific to one game; the
- * selection between this mixer and the firmware module is TLG_NGS2 (native = the console's
- * libSceNgs2.sprx linked as a module; anything else = this file).
+ * VoiceControl parameter blocks those games send. Nothing here is specific to one game.
+ * The console module itself is not used any more (since 2026-12-28); the last version that could play
+ * it, and compare the two on a recording, is commit a87524327.
  *
  * Model:
  *   - A system owns racks; a rack owns voices. Handles are host objects tagged with a magic.
@@ -27,7 +27,6 @@
  *     until the voice ends (blocks exhausted, release finished, STOP/KILL).
  *
  * Environment (TLG_ prefix; ports with another prefix alias it):
- *   TLG_NGS2=native|hle      firmware module or this mixer (default: this mixer)
  *   TLG_NGS2_LOG=1           unknown parameters, decoder errors, a summary every 30 s
  *   TLG_NGS2_WAV=<file>      writes render buffer 0 as float WAV (compare with the native mix)
  *   TLG_NGS2_USERFX=0        do not call the game's user FX handlers
@@ -2696,15 +2695,7 @@ static const RuntimeExport exports[] = {
     {"sceNgs2VoiceControl", ngs2_voice_control}, {"sceNgs2VoiceGetState", ngs2_voice_state},
 };
 
-/* TLG_NGS2=native: libSceNgs2.sprx from the console firmware is linked as a module and its
- * exports must win, so nothing resolves here. */
-int runtime_ngs2_native(void) {
-    static int value = -1;
-    if (value < 0) { const char *v = env("NGS2"); value = v && !strcmp(v, "native"); }
-    return value;
-}
 uintptr_t runtime_ngs2_resolve(const char *name) {
-    if (runtime_ngs2_native()) return 0;
     return RUNTIME_LOOKUP(exports, name);
 }
 /* Direct access by symbol name for the offline tests (tests/test_ngs2.c). */

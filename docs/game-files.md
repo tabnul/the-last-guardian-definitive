@@ -14,4 +14,4 @@ None of it is in the download; you need your own copy. Use **The Last Guardian w
 
 **CUSA03745 (EU)** ships 15 languages instead of CUSA03627's four: English, French, Spanish (Spain), German, Italian, Dutch, Portuguese (Portugal), Russian, Finnish, Swedish, Danish, Norwegian, Polish, Turkish and Arabic. The launcher lists the languages of the loaded CUSA.
 
-**From the console firmware (optional, for audio):** `libSceNgs2.sprx` (372 KB). It goes in the `system_lib/` folder next to the executable.
+**From the console firmware:** nothing. The port has its own sound mixer; `libSceNgs2.sprx` of earlier versions is no longer used.

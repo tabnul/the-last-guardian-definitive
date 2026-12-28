@@ -97,7 +97,6 @@ class JapaneseLanguageTests(unittest.TestCase):
     def test_build_env_uses_the_same_language_policy(self):
         with patch.dict(os.environ, {}, clear=True), \
                 patch.object(tlg_run, 'window_icon', return_value=None), \
-                patch.object(tlg_run, 'ngs2_module', return_value=None), \
                 patch.object(tlg_run, 'user_dir', return_value=self.game / 'unused-user'), \
                 patch.object(tlg_run, 'probe_env', return_value={}):
             settings = dict(tlg_run.DEFAULT_SETTINGS, **self.settings)
