@@ -922,6 +922,7 @@ void CullRange(u64 p, u64 j) {
         const u64 v = R<u64>(j + 0x28);
         const u64 list_at = v + 0x1b0 + 0x18 * static_cast<s64>(cat);
         const bool by_field = static_cast<u32>(cat - 6) <= 5;
+        u64 added = 0; // (counted once for the whole job)
         for (s64 i = start;; ++i) {
             const u64 o = R<u64>(R<u64>(R<u64>(j + 0x30)) + 8 * i);
             [&] {
@@ -1029,12 +1030,13 @@ void CullRange(u64 p, u64 j) {
                 const u64 data = R<u64>(list_at);
                 W<u64>(data + 16 * static_cast<s64>(at), o);
                 W<float>(data + 16 * static_cast<s64>(at) + 8, key);
-                objects_added.fetch_add(1, std::memory_order_relaxed);
+                ++added;
             }();
             if (!(i < R<s32>(j + 0x3c))) {
                 break;
             }
         }
+        objects_added.fetch_add(added, std::memory_order_relaxed);
     }
     std::atomic_ref<s32>(*reinterpret_cast<s32*>(R<u64>(j + 0x50))).fetch_sub(1);
 }

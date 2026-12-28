@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Engine ownership plan A17b: see native_loading.h. Written from the engine's code read in Ghidra (no decompiler output copied).
 
+#include "native/trims.h"
 #include "native/native_intrin.h"
 #ifndef _WIN32
 #include <strings.h>
@@ -68,12 +69,13 @@ std::atomic<u64> by_extension[8]{};
 /// The engine's lock words here: 0 -> 1, else a 100 us wait and again; released 1 -> 0.
 void Lock(u64 word) {
     std::atomic_ref<u32> lock(*reinterpret_cast<u32*>(word));
+    Core::Trims::LockWait wait{Core::Trims::Place::Loading};
     for (;;) {
         u32 expected = 0;
         if (lock.compare_exchange_strong(expected, 1)) {
             return;
         }
-        std::this_thread::sleep_for(std::chrono::microseconds(100));
+        wait.Step();
     }
 }
 void Unlock(u64 word) {

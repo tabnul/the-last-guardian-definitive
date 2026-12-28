@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The small waste of issue 83, each with a bit: TLG_TRIMS=BITS at start (default all, 7; 0 = off), live /test_delay?trims=BITS, counts under /trims.
+// Bit 1: the statistics of the draw path are counted by each thread for itself (Tally), not in one place all threads write to.
+// Bit 2: a thread that finds an engine lock taken pauses, then yields, before it sleeps (LockWait). The engine waits 100 us on a PS4 timer; a Windows sleep of 100 us was seen to last 1.8 ms in the game.
+// Bit 4: the window is cleared only when the picture leaves bars (vkb_presenter.cpp).
+#pragma once
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <thread>
+#include <immintrin.h>
+namespace Core::Trims {
+enum : std::uint32_t { Counters = 1, Pauses = 2, Clear = 4, All = 7 };
+inline const std::uint32_t at_start = [] { const char* e = std::getenv("TLG_TRIMS"); return e != nullptr && *e != 0 ? static_cast<std::uint32_t>(std::strtoul(e, nullptr, 10)) : std::uint32_t{All}; }();
+inline std::atomic<std::uint32_t> bits{at_start};
+[[nodiscard]] inline bool On(std::uint32_t bit) { return (bits.load(std::memory_order_relaxed) & bit) != 0; }
+
+inline std::atomic<std::uint64_t> clears{0}, clears_left_out{0};
+
+// ---- waiting for an engine lock ----
+enum class Place : std::uint32_t { Animation, Scripts, PostEffects, Loading, Count };
+struct alignas(64) PlaceCount {
+    std::atomic<std::uint64_t> waits{0}, steps{0}, ns{0}, longest_ns{0}; ///< locks found taken, tries after the first, time waited
+};
+inline std::array<PlaceCount, static_cast<std::size_t>(Place::Count)> places{};
+/// One attempt to take a lock: Step() after every failed try. Costs nothing when the lock is free.
+class LockWait {
+public:
+    explicit LockWait(Place p) : place(p) {}
+    LockWait(const LockWait&) = delete;
+    LockWait& operator=(const LockWait&) = delete;
+    ~LockWait() {
+        if (tries != 0) {
+            Note();
+        }
+    }
+    void Step() {
+        if (tries++ == 0) {
+            t0 = std::chrono::steady_clock::now();
+        }
+        if (!On(Pauses) || tries > 4096) { // (held for long: the holder is not running, or loads something)
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
+        } else if (tries < 64) {
+            _mm_pause();
+        } else {
+            std::this_thread::yield();
+        }
+    }
+
+private:
+    void Note() const {
+        const auto ns = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+        PlaceCount& c = places[static_cast<std::size_t>(place)];
+        c.waits.fetch_add(1, std::memory_order_relaxed);
+        c.steps.fetch_add(tries, std::memory_order_relaxed);
+        c.ns.fetch_add(ns, std::memory_order_relaxed);
+        std::uint64_t longest = c.longest_ns.load(std::memory_order_relaxed);
+        while (ns > longest && !c.longest_ns.compare_exchange_weak(longest, ns, std::memory_order_relaxed)) {
+        }
+    }
+    Place place;
+    std::uint32_t tries = 0;
+    std::chrono::steady_clock::time_point t0{};
+};
+
+// ---- counters ----
+inline constexpr std::uint32_t TallyThreads = 64, TallyCounts = 128;
+struct alignas(64) TallyRow {
+    std::array<std::atomic<std::uint64_t>, TallyCounts> n{};
+};
+inline constinit std::array<TallyRow, TallyThreads> tally_rows{};
+inline constinit std::atomic<std::uint32_t> tally_next_row{0}, tally_next_id{0};
+/// A statistics counter used like a std::atomic<u64> (fetch_add, load), but each thread adds in a row of its own. A sum may miss what other threads add meanwhile, nothing gets lost.
+class Tally {
+public:
+    Tally(std::uint64_t = 0) : id(tally_next_id.fetch_add(1, std::memory_order_relaxed)) {}
+    Tally(const Tally&) = delete;
+    Tally& operator=(const Tally&) = delete;
+    void fetch_add(std::uint64_t n, std::memory_order = std::memory_order_relaxed) {
+        const std::uint32_t row = Row();
+        if (row >= TallyThreads || id >= TallyCounts || !On(Counters)) [[unlikely]] {
+            shared.fetch_add(n, std::memory_order_relaxed);
+            return;
+        }
+        std::atomic<std::uint64_t>& mine = tally_rows[row].n[id];
+        mine.store(mine.load(std::memory_order_relaxed) + n, std::memory_order_relaxed); // (only this thread writes the row)
+    }
+    [[nodiscard]] std::uint64_t load(std::memory_order = std::memory_order_relaxed) const {
+        std::uint64_t sum = shared.load(std::memory_order_relaxed);
+        for (std::uint32_t r = 0; id < TallyCounts && r < TallyThreads && r < tally_next_row.load(std::memory_order_acquire); ++r) {
+            sum += tally_rows[r].n[id].load(std::memory_order_relaxed);
+        }
+        return sum;
+    }
+
+private:
+    static std::uint32_t Row() {
+        thread_local const std::uint32_t row = tally_next_row.fetch_add(1, std::memory_order_acq_rel); // (a row is never given to a second thread; past the last one: the shared count)
+        return row;
+    }
+    std::atomic<std::uint64_t> shared{0};
+    std::uint32_t id;
+};
+} // namespace Core::Trims

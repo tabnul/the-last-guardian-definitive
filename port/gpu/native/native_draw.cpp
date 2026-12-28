@@ -33,6 +33,7 @@
 #endif
 #include "native/picks.h"
 #include "native/slot_blocks.h"
+#include "native/trims.h"
 #include "native/native_linux.h" // Linux side of the Windows calls (empty on Windows)
 #include "native/shadps4/core/guest_heap.h"
 #include "native/native_primitive.h"
@@ -6912,8 +6913,8 @@ bool On() {
     }();
     return on;
 }
-std::atomic<u64> draws{0}, inline_draws{0}, dispatches{0}, indirect_dispatches{0}, async_dispatches{0};
-std::atomic<u64> instance_resets{0}; ///< R5: draws whose instance count the engine's entry write set back to 1
+Core::Trims::Tally draws{0}, inline_draws{0}, dispatches{0}, indirect_dispatches{0}, async_dispatches{0};
+Core::Trims::Tally instance_resets{0}; ///< R5: draws whose instance count the engine's entry write set back to 1
 /// perf (heaviest save): our time on the engine thread per captured draw / dispatch (TakeDraw, TakeDispatch whole) and inside Graphics::Draw / Compute::Dispatch
 std::atomic<u64> take_draw_ns{0}, take_draw_n{0}, graphics_draw_ns{0}, take_dispatch_ns{0}, take_dispatch_n{0}, compute_dispatch_ns{0}, note_shader_ns{0};
 /// note 45: the capture timers run only with TLG_VKB_TIMES=1 (they cost about 0.2 us per draw)
@@ -7100,7 +7101,7 @@ u64 TakeDrawImpl(u64 ctx, u64 a1, u64 a2, u64 a3, u32 kind, bool inline_draw, bo
 /// P1 (parallel passes, TLG_VKB_PAR_ZPASS): an indexed draw of a pass made on another thread from a private copy of the device context (`ctx`). What TakeDrawImpl does for an
 /// indexed draw, without what belongs to the engine's thread: the target side effects (the engine's thread made them when it handed the pass over), the per-context state
 /// table, the census. False: not drawn (the vertex shader's fetch shader is not made yet: the engine's own path must run once; the caller keeps such draws on its thread).
-std::atomic<u64> worker_draws{0}, worker_refused{0};
+Core::Trims::Tally worker_draws{0}, worker_refused{0};
 bool TakeDrawWorker(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3) {
     if (const u64 vs = Rd<u64>(ctx, Ctx::VertexShader); vs != 0 && Rd<u64>(ctx, Ctx::InputLayout) != 0 && Rd<u64>(vs + 0x30, 0xe0) == 0) {
         worker_refused.fetch_add(1, std::memory_order_relaxed);

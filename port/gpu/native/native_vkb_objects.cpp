@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "native/trims.h"
 #include "native/address_map.h"
 #include "native/picks.h"
 #include "native/vkb_core/vkb_device.h"
@@ -836,7 +837,7 @@ void NoteSource(u64 address, u64 size) {
 std::atomic<u64> vram_ring_base{0}, vram_ring_end{0};
 VkBuffer vram_ring_buffer{};
 VmaAllocation vram_ring_allocation{};
-std::atomic<u64> c_ring_vram_binds{0}, c_ring_vram_straddle{0};
+Core::Trims::Tally c_ring_vram_binds{0}, c_ring_vram_straddle{0};
 std::atomic<u64> host_side_ring_base{0}, host_side_ring_size{0};
 constexpr u64 VramRingSlack = 16ull << 20; ///< bound ranges may reach past the ring's end (the guest memory behind it was readable): our block is that much larger
 inline bool InVramRing(u64 address, u64 size, BufferWindow& out) {
@@ -2275,7 +2276,7 @@ struct ObjectBufferMemo {
     bool ok{};
 };
 thread_local std::unique_ptr<std::array<ObjectBufferMemo, 4096>> t_object_buffers;
-std::atomic<u64> c_r7_ring_buffers{0}, c_r7_window_checks{0}, c_r7_window_differs{0}, c_r7_hits{0}, c_r7_resolves{0}, c_r7_whole_failed{0}, c_r7_range_fallback{0}, c_r7_past_end{0}, c_r7_ring_cb{0}, c_r7_cb_copied{0};
+Core::Trims::Tally c_r7_ring_buffers{0}, c_r7_window_checks{0}, c_r7_window_differs{0}, c_r7_hits{0}, c_r7_resolves{0}, c_r7_whole_failed{0}, c_r7_range_fallback{0}, c_r7_past_end{0}, c_r7_ring_cb{0}, c_r7_cb_copied{0};
 std::atomic<u64> c_memo_memory_moved{0}; ///< entries that matched object, id and epoch but not memory or bytes (switch on: resolved again; off: the old window served)
 } // namespace
 void NoteConstantCopied() {

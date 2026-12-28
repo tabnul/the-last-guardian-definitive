@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Engine ownership plan A13: see native_scripts.h. Written from the engine's code read in Ghidra (no decompiler output copied).
 
+#include "native/trims.h"
 #include "native/native_intrin.h"
 #include <xmmintrin.h>
 
@@ -259,12 +260,13 @@ void ReleaseRef32(u64 object) {
 }
 void SpinLock(u64 word) {
     std::atomic_ref<u32> lock(*reinterpret_cast<u32*>(word));
+    Core::Trims::LockWait wait{Core::Trims::Place::Scripts};
     for (;;) {
         u32 expected = 0;
         if (lock.compare_exchange_strong(expected, 1)) {
             return;
         }
-        std::this_thread::sleep_for(std::chrono::microseconds(100));
+        wait.Step();
     }
 }
 void SpinUnlock(u64 word) {

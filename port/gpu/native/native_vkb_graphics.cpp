@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "native/trims.h"
 #include "native/native_vkb_aa.h"
 #include "native/native_guest.h"
 #include "native/native_vkb_dlss_glue.h"
@@ -163,7 +164,7 @@ std::unordered_map<u64, std::unique_ptr<Variant>> record_variants; ///< R2: the 
 std::unique_ptr<VkbShader::Pools> pools;
 VkbShader::Profile profile{};
 VkbShader::Profile record_profile{}; ///< R2: the profile with the constant offset layout (a read-only guest buffer's offset and size in the row)
-std::atomic<u64> c_rec_compiled{0}, c_rec_refused{0}, c_rec_draws{0}, c_rec_fallback{0}, c_rec_row_fail{0};
+Core::Trims::Tally c_rec_compiled{0}, c_rec_refused{0}, c_rec_draws{0}, c_rec_fallback{0}, c_rec_row_fail{0};
 std::array<std::atomic<u64>, 8> c_rec_refused_by{};
 constexpr std::array<const char*, 8> RecRefusedNames{"flat_user_data", "written_buffer", "not_indexed_buffer", "bda_or_fault", "image_without_key", "compile", "pipeline", "other"};
 /// R2 / R3 switch: TLG_VKB_RECORD=1 (the global set is made) and the scope; this step: the shadow cascades (Z pass views 1, 2)
@@ -180,7 +181,8 @@ const VkbVulkan::Instance* instance = nullptr;
 enum Fail : u32 { FailLayout, FailNoCode, FailTranslation, FailFetch, FailNoDynamicVertexInput, FailPipeline, FailCount };
 constexpr std::array<const char*, FailCount> FailNames{"user_data_layout", "no_program", "translation", "fetch_shader", "no_dynamic_vertex_input", "pipeline"};
 std::array<std::atomic<u64>, FailCount> c_fail{};
-std::atomic<u64> c_draws{0}, c_by_kind[3]{}, c_no_vs{0}, c_special{0}, c_no_fixed{0}, c_found{0}, c_compiled{0}, c_failed{0}, c_compile_ns{0}, c_key_ns{0};
+Core::Trims::Tally c_draws{0}, c_by_kind[3]{}, c_no_vs{0}, c_special{0}, c_no_fixed{0}, c_found{0};
+std::atomic<u64> c_compiled{0}, c_failed{0}, c_compile_ns{0}, c_key_ns{0};
 std::atomic<u64> c_depth_only{0}, c_targets_seen{0}, c_unsupported_layout_bits{0};
 /// D3 census (note 77, TLG_VKB_TARGET_CENSUS=1, debug only): at each variant compile, every bound target's engine description (the view's format and dimension at
 /// + 0x40 / + 0x44, its texture's sample count at + 0x194) against what the PS4 register block in the view gives (format, number type, swap, blend bypass, samples)
@@ -1332,7 +1334,7 @@ vk::DescriptorSet BigDescriptorSet(vk::DescriptorSetLayout set_layout) {
     }
     return {};
 }
-std::atomic<u64> c_state_sent{0}, c_state_skipped{0}, c_state_pipelines{0}, c_state_vertex_inputs{0}; ///< note 60: the redundant-state filter
+Core::Trims::Tally c_state_sent{0}, c_state_skipped{0}, c_state_pipelines{0}, c_state_vertex_inputs{0}; ///< note 60: the redundant-state filter
 /// note 52 census (TLG_VKB_STAGE_CENSUS=1): does a stage resolve to exactly what it resolved at the previous draw (same shader, same buffer windows, views, samplers)?
 bool StageCensusOn() { static const bool on = [] { const char* e = std::getenv("TLG_VKB_STAGE_CENSUS"); return e != nullptr && e[0] == '1'; }(); return on; }
 std::atomic<u64> c_stage_same[2]{}, c_stage_changed[2]{}, c_stage_buffers_same[2]{}, c_stage_images_same[2]{}, c_stage_samplers_same[2]{};
@@ -1871,7 +1873,7 @@ bool BuildRow(u64 ctx, const Stage& st, u32* row, boost::container::small_vector
 
 /// R7 step C: a cached record-mode draw goes straight into the open batch of its pass (the same depth and colour targets): its row (memo per batch), its index buffer,
 /// its push constants; no draw job. False: the generic path (first draw of a batch, other targets, AA on, a buffer the lean path does not take).
-std::atomic<u64> c_lean{0}, c_lean_refused{0};
+Core::Trims::Tally c_lean{0}, c_lean_refused{0};
 std::atomic<u64> c_lean_ns{0}, c_lean_n{0}, c_lean_words_ns{0}, c_lean_row_ns{0}; ///< TLG_VKB_LEAN_TIMES=1
 bool LeanAppend(u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u64 a1, u64 a2, u64 a3);
 
@@ -4082,7 +4084,8 @@ struct StepHint {
     bool valid{};
 };
 thread_local StepHint t_hint;
-std::atomic<u64> c_pipe_hits{0}, c_pipe_misses{0}, c_pipe_verify{0}, c_pipe_verify_diff{0};
+Core::Trims::Tally c_pipe_hits{0}, c_pipe_misses{0};
+std::atomic<u64> c_pipe_verify{0}, c_pipe_verify_diff{0};
 void SetStepHint(u64 batch, u64 material) {
     t_hint = {batch, material, true};
 }

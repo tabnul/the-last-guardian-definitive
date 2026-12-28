@@ -6,11 +6,16 @@
 #include <string.h>
 #include <pthread.h>
 #include <errno.h>
+#include <stdatomic.h>
 #include <time.h>
 typedef struct { int type; } GuestAttr;
 /* owner/depth: who holds it, for the freeze report (written only while holding the mutex). */
 typedef struct { pthread_mutex_t native; void *owner; unsigned depth; char name[32]; } GuestMutex;
-static size_t created, locks, unlocks;
+static size_t created;
+static _Atomic size_t locks, unlocks;
+/* Counted by every thread at every lock and unlock: each keeps 1024 to itself before it touches the shared count (the report may lack that many a thread). */
+static inline void locked_once(void) { static _Thread_local unsigned mine; if ((++mine&1023)==0) atomic_fetch_add_explicit(&locks,1024,memory_order_relaxed); }
+static inline void unlocked_once(void) { static _Thread_local unsigned mine; if ((++mine&1023)==0) atomic_fetch_add_explicit(&unlocks,1024,memory_order_relaxed); }
 static int32_t orbis_error(int e) {
     if (!e) return 0;
     unsigned code;
@@ -101,7 +106,7 @@ static int32_t lock_mutex(GuestMutex **mutex, uintptr_t frame) {
         runtime_wait_end();
     }
     e = orbis_error(r);
-    if (!e) { ++locks; took(m); }
+    if (!e) { locked_once(); took(m); }
     return e;
 }
 static ABI int32_t mutex_lock(GuestMutex **mutex) { return lock_mutex(mutex, RUNTIME_GUEST_FRAME()); }
@@ -109,7 +114,7 @@ static ABI int32_t mutex_trylock(GuestMutex **mutex) {
     int32_t e = ensure_mutex(mutex);
     if (e) return e;
     e = orbis_error(pthread_mutex_trylock(&(*mutex)->native));
-    if (!e) { ++locks; took(*mutex); }
+    if (!e) { locked_once(); took(*mutex); }
     return e;
 }
 static ABI int32_t mutex_unlock(GuestMutex **mutex) {
@@ -120,7 +125,7 @@ static ABI int32_t mutex_unlock(GuestMutex **mutex) {
     unsigned depth = m->depth;
     releasing(m);
     int32_t e = orbis_error(pthread_mutex_unlock(&m->native));
-    if (!e) ++unlocks;
+    if (!e) unlocked_once();
     else { m->owner = owner; m->depth = depth; } /* not unlocked: still held as before */
     return e;
 }
@@ -149,7 +154,7 @@ static ABI int32_t mutex_timedlock(GuestMutex **mutex, uint32_t usec) {
     runtime_wait_begin("mutex (timed)", m, m->name, (const void *const *)&m->owner, frame);
     e = timed_error(pthread_mutex_timedlock(&m->native, &end));
     runtime_wait_end();
-    if (!e) { ++locks; took(m); }
+    if (!e) { locked_once(); took(m); }
     return e;
 }
 /* Condition variables: opaque handles over host pthread_cond (CLOCK_REALTIME,
@@ -302,7 +307,7 @@ uintptr_t runtime_mutex_resolve(const char *name) {
     return 0;
 }
 void runtime_mutex_report(void) {
-    printf("Runtime: mutexes created=%zu, locks=%zu, unlocks=%zu\n", created, locks, unlocks);
+    printf("Runtime: mutexes created=%zu, locks=%zu, unlocks=%zu\n", created, (size_t)locks, (size_t)unlocks);
     printf("Runtime: condition variables created=%zu, waits=%zu, wakeups=%zu\n", conds, waits, wakeups);
 }
 

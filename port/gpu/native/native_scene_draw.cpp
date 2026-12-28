@@ -20,6 +20,7 @@
 #include <nlohmann/json.hpp>
 
 #include "common/logging/log.h"
+#include "native/trims.h"
 #include "native/native_c_path.h"
 #include "native/native_game_fixes.h"
 #include "native/native_guest.h"
@@ -1733,7 +1734,7 @@ void FreeLocalArray(LocalArray& a) {
     }
 }
 // ===== level 2: BuildBatches (0x01e05330) =====
-std::atomic<u64> batch_runs{0}, batch_heads{0}, batch_objects{0};
+Core::Trims::Tally batch_runs{0}, batch_heads{0}, batch_objects{0};
 /// One more element in an engine array (data + 0, count + 8, capacity + 0xc, allocator + 0x10): grown by (count / 2 + 1, at most
 /// `step_max`) when full (blocks aligned `align`, the block's allocator from its header word - 0xe). Returns the data; `index` = old count.
 u64 GrowN(u64 array_at, u32 elem, u32 align, u32 step_max, u32& index) {
@@ -1786,7 +1787,7 @@ void InsertAt(u64 array_at, u32 elem, u32 step_max, u32 pos, u64 value) {
         W<u32>(at, static_cast<u32>(value));
     }
 }
-std::atomic<u64> constants_ours{0}, constants_engine{0};
+Core::Trims::Tally constants_ours{0}, constants_engine{0};
 float rsqrt(float x) {
     return _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(x)));
 }
