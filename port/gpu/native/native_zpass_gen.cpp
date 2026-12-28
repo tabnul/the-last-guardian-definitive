@@ -371,6 +371,7 @@ struct Target {
     bool worker{false}; // P1: the worker's run (a private copy of the context; lanes 1 and 2; no engine-visible side effects but its draws)
     bool split{false};  // P1: the engine's thread's run of a handed-over pass (lanes 0 and 2's state)
     u32 refused{0};     // P1: worker draws not drawn (fetch shader missing, a binding it cannot make)
+    u32 special_left{0}; // issue 66: batches with an entry at + 0x48 the worker left out
     bool step_failed{false}; // P1b: the worker could not make this primitive's binding (the draw is left out)
     u8* ring{nullptr};       // P1b: the worker's block of the frame ring (taken by the engine's thread at the hand-over), for the matrices and instance data
     u64 arena_size{0}, arena_used{0}, arena_need{0};
@@ -1009,6 +1010,7 @@ void Generate(Target& t, const Plan& plan) {
     bool raster_flag = false; // bVar15: which of the two raster state objects the last primitive asked for
     for (const BatchLevel& level : plan.batches) {
         if (t.worker && level.special != 0) {
+            ++t.special_left; // issue 66: this list goes to the engine's thread from the next pass on (ParListHasSpecial)
             ++t.refused; // P1b: the vertex modifier entry binds through the engine's own function (it reads the global device): not on the worker (none in the cascades)
             continue;
         }
@@ -4098,6 +4100,7 @@ void GenerateWet(Target& t, const WetPlan& p) {
                 lock_list(s);
                 const u32 jobs = R<u32>(s + 0x1a8);
                 const u64 list = R<u64>(s + 0x1a0);
+                bool left_out = false; // issue 66: a job without its buffers yet (the request came between two steps): the request stays for the next frame
                 for (u32 j = 0; live && j < jobs; ++j) {
                     const u64 e = list + u64{j} * 0x20;
                     const u64 object = R<u64>(e);
@@ -4114,6 +4117,7 @@ void GenerateWet(Target& t, const WetPlan& p) {
                     const u32 dwords = R<u32>(e + 0x18);
                     const u64 rd_s = staging != 0 ? render_data(staging) : 0;
                     if (rd_c == 0 || rd_s == 0 || destination == 0) {
+                        left_out = true;
                         continue;
                     }
                     wet_dispatches[3].fetch_add(1, std::memory_order_relaxed);
@@ -4125,7 +4129,7 @@ void GenerateWet(Target& t, const WetPlan& p) {
                         vcall(0xc8, R<u64>(rd_s + 0x20), 0, 0, 0, 0);
                     }
                 }
-                if (live) {
+                if (live && !left_out) {
                     W<u8>(s + 0x1b8, static_cast<u8>(R<u8>(s + 0x1b8) & 0xfbu));
                 }
                 unlock_list(s);
@@ -4970,6 +4974,13 @@ struct ParState {
     std::mutex g_serial_mutex;
     std::vector<u64> g_serial;
     std::atomic<u64> g_held{0}, g_learn_asked{0};
+    std::mutex special_mutex; ///< issue 66: draw lists (by their header) the worker found a vertex modifier batch in: ParKick keeps them on the engine's thread
+    struct SpecialList {
+        u64 list;
+        u32 clean; ///< passes in a row without one
+    };
+    std::vector<SpecialList> special_lists;
+    std::atomic<u32> special_count{0};
     std::array<std::atomic<u64>, 16> need{};
     std::atomic<s64> pend_draws{0}, pend_triangles{0};
     std::atomic<u64> calls{0}, passes{0}, no_slot{0}, copy_faults{0}, scan_faults{0}, worker_faults{0}, learn_frames{0}, views_off{0};
@@ -5080,6 +5091,15 @@ void ParDone(const Target& t, const ParTask& task, u64 steps) {
     }
     if (t.refused != 0 || t.arena_need > t.arena_size) {
         ParNoteRefused(t, task);
+    }
+    if (t.special_left != 0 && task.kind == 0) {
+        if (const u64 list = ps.lists[task.slot].live_list; list != 0) {
+            std::scoped_lock lock{ps.special_mutex};
+            if (std::none_of(ps.special_lists.begin(), ps.special_lists.end(), [&](const ParState::SpecialList& s) { return s.list == list; }) && ps.special_lists.size() < 64) {
+                ps.special_lists.push_back({list, 0});
+                ps.special_count.store(static_cast<u32>(ps.special_lists.size()), std::memory_order_relaxed);
+            }
+        }
     }
     ps.steps.fetch_add(steps, std::memory_order_relaxed);
     ps.drawn.fetch_add(static_cast<u64>(t.draws), std::memory_order_relaxed);
@@ -5873,6 +5893,43 @@ bool ParKickG(u64 rd, u64 mode, u64 list, u64 args, u64 flags, u64 query_mode) {
     }
     return true;
 }
+/// Issue 66: a draw list the worker found a batch with an entry at + 0x48 in (the vertex modifier: a water mesh), which only the engine's thread can draw. Such a list stays on
+/// this thread as long as it holds one; only the lists in the (normally empty) set are read here. A list leaves the set after 1,000 passes without one, so a mesh that comes and
+/// goes loses its shadow only the first time.
+bool ParListHasSpecial(u64 desc) {
+    ParState& ps = PS();
+    if (ps.special_count.load(std::memory_order_relaxed) == 0) {
+        return false;
+    }
+    struct Args {
+        u64 desc, list;
+        bool special;
+    } a{desc, 0, false};
+    (void)NativeDraw::GuardedCall([](void* p) { auto* a = static_cast<Args*>(p); a->list = R<u64>(a->desc); }, &a);
+    std::scoped_lock lock{ps.special_mutex};
+    const auto it = std::find_if(ps.special_lists.begin(), ps.special_lists.end(), [&](const ParState::SpecialList& s) { return s.list == a.list; });
+    if (it == ps.special_lists.end()) {
+        return false;
+    }
+    (void)NativeDraw::GuardedCall(
+        [](void* p) {
+            auto* a = static_cast<Args*>(p);
+            const u64 array = R<u64>(a->list);
+            const u32 count = R<u32>(a->list + 8);
+            for (u32 b = 0; array != 0 && count <= 100000 && b < count && !a->special; ++b) {
+                const u64 batch = R<u64>(array + u64{b} * 8);
+                a->special = batch != 0 && R<u64>(batch + 0x48) != 0;
+            }
+        },
+        &a);
+    if (a.special) {
+        it->clean = 0;
+    } else if (++it->clean >= 1000) {
+        ps.special_lists.erase(it);
+        ps.special_count.store(static_cast<u32>(ps.special_lists.size()), std::memory_order_relaxed);
+    }
+    return a.special;
+}
 /// The engine's thread: hand the pass to the worker. False: nothing done (the caller runs the pass as before).
 bool ParKick(u64 rd, u64 desc, u32 view) {
     ParState& ps = PS();
@@ -5895,6 +5952,9 @@ bool ParKick(u64 rd, u64 desc, u32 view) {
             },
             &head) ||
         !head.ok) {
+        return false;
+    }
+    if (ParListHasSpecial(desc)) {
         return false;
     }
     const u32 slot = ParSnapshot(head.ctx, rd);

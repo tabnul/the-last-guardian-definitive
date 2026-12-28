@@ -2,7 +2,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
-#include "../src/input_timing.h"
+#include "../src/input_timing.c"
 
 /* Feeds the game's own count (+1 per update while held) and returns the published count. */
 static int32_t hold(TlgInputHold *h, uint32_t *raw, float dt) {
@@ -10,6 +10,39 @@ static int32_t hold(TlgInputHold *h, uint32_t *raw, float dt) {
     return tlg_input_hold_step(h, *raw, dt);
 }
 
+/* 16 stick slots, taken by the sensors of earlier scenes: the next sensor takes over one that rests. */
+static void TLG_INPUT_ABI game_update(void *sensor, float dt) {   /* the game: +1 per update while pushed (first byte) */
+    (void)dt;
+    unsigned char *live = (unsigned char *)sensor + TLG_INPUT_STICK_LIVE + TLG_INPUT_STICK_RUN_MAGNITUDE;
+    int32_t count;
+    memcpy(&count, live, 4);
+    count = *(unsigned char *)sensor ? count + 1 : 0;
+    memcpy(live, &count, 4);
+}
+static int updates_to_three(unsigned char *sensor) {
+    int32_t count = 0;
+    int updates = 0;
+    sensor[0] = 1;
+    while (count < 3) {
+        tlg_input_update(sensor, 1.0f / 120.0f);
+        memcpy(&count, sensor + TLG_INPUT_STICK_LIVE + TLG_INPUT_STICK_RUN_MAGNITUDE, 4);
+        ++updates;
+    }
+    return updates;
+}
+static void seventeenth_sensor(void) {
+    static unsigned char sensors[18][0x4000];
+    tlg_input_configure(game_update);
+    for (int i = 0; i < 16; ++i) assert(updates_to_three(sensors[i]) == 9);
+    assert(updates_to_three(sensors[16]) == 3);                    /* all 16 in use: the game's own count */
+    sensors[5][0] = 0;
+    tlg_input_update(sensors[5], 1.0f / 120.0f);                   /* one lets go */
+    assert(updates_to_three(sensors[17]) == 9);
+    tlg_input_update(sensors[0], 1.0f / 120.0f);                   /* the others keep theirs */
+    sensors[0][0] = 0;
+    tlg_input_update(sensors[0], 1.0f / 120.0f);
+    assert(updates_to_three(sensors[0]) == 9);
+}
 int main(void) {
     TlgInputHold h = {0};
     uint32_t raw = 0;
@@ -96,6 +129,7 @@ int main(void) {
     slive = tlg_input_run_before(&skip, slive, 1.0f / 30.0f);
     tlg_input_run_after(&skip, slive, 1.0f / 30.0f);    /* unchanged: not updated */
     assert(skip.active && skip.ticks == before);
+    seventeenth_sensor();
     puts("input timing: ok");
     return 0;
 }

@@ -885,7 +885,44 @@ void LanternDrawReadImpl(u64 address, u64 size, u64 vs_hash, u64 ps_hash, u32 st
         ++lantern_readers[fmt::format("draw vs {:#x} ps {:#x} s{} slot {} reads {:#x}+{:#x} (state {:#x})", vs_hash, ps_hash, stage, slot, address, size, lantern_hit_base)];
     }
 }
-void Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_address) {
+/// The append / consume counters of a dispatch that start at a value (GDS offset, value). Both contexts have them: the async one (PrepareDispatch 0246f8e0: GDS base
+/// ctx + 0x22f8, UAVs + 0x2118, initial counts + 0x2158, cleared to -1 once written) and the device context (api-contract.md W7, FUN_0247dad0: GDS base ctx + 0x130b8,
+/// UAVs + 0x2098, initial counts + 0x20d8, written before every dispatch until the UAVs are set again)
+using CounterInits = boost::container::small_vector<std::pair<u64, u32>, 4>;
+void CollectCounterInits(u64 ctx, u64 shader, bool async, CounterInits& out) {
+    const u32 counter_base = Rd<u32>(ctx, async ? 0x22f8 : 0x130b8);
+    const u64 uavs = async ? 0x2118 : 0x2098, inits = async ? 0x2158 : 0x20d8;
+    for (u32 mask = Rd<u32>(shader, 0x100), index = 0; mask != 0 && index < 8; mask >>= 1, ++index) {
+        if ((mask & 1) == 0) {
+            continue;
+        }
+        const u64 view = Rd<u64>(ctx, uavs + index * 8);
+        if (view == 0 || !IsHeapPointer(view) || Rd<u32>(view, 0x44) != 1 || (Rd<u8>(view, 0x50) & 2) == 0) {
+            continue;
+        }
+        if (const u32 init = Rd<u32>(ctx, inits + index * 4); init != 0xffffffffu && counter_base + index * 4ull + 4 <= (64u << 10)) {
+            out.push_back({counter_base + index * 4ull, init});
+            c_gds_inits.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+}
+/// The engine's DMA packets for those counters, in our stream (inside a job)
+void WriteCounterInits(vk::CommandBuffer cmd, const CounterInits& list) {
+    for (const auto& [offset, init] : list) {
+        Stream::Hazard(cmd, {Stream::BufferUse(Stream::GdsBuffer(), offset, 4, true)}, Stream::Agent::Transfer);
+        cmd.fillBuffer(Stream::GdsBuffer(), offset, 4, init);
+    }
+}
+/// Issue 66: an async dispatch left out (its shader is not built yet): the engine clears the start values after the call, so they are written here all the same.
+void KeepCounterInits(u64 jcc, u64 shader) {
+    CounterInits list;
+    CollectCounterInits(jcc, shader, true, list);
+    if (!list.empty()) {
+        Stream::Defer(Stream::Work::Dispatch, [list = std::move(list)](vk::CommandBuffer cmd) { WriteCounterInits(cmd, list); });
+    }
+}
+/// False: left out before anything was queued.
+bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_address) {
     Core::TestDelay::XtickTag(v.info != nullptr ? v.info->pgm_hash : shader); // stage 2 cross-tick probe: reads below belong to this program
     if (v.grid_x != 0 && indirect_address == 0 && x == 1 && y == 1 && z == 1) {
         x = v.grid_x;
@@ -896,7 +933,7 @@ void Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
     }
     if (v.multi_binding) {
         c_skip_multi_binding.fetch_add(1, std::memory_order_relaxed);
-        return;
+        return false;
     }
     const u64 t0 = DispatchTimesOn() ? NowNs() : 0; // note 60: no clock reads per dispatch with the timers off
     const u64 alignment = instance->StorageMinAlignment();
@@ -907,7 +944,7 @@ void Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
     boost::container::small_vector<vk::WriteDescriptorSet, 32> writes;
     const vk::CommandBuffer cmd{}; // V4g: resolved here; its commands are recorded by the recording thread (the job below)
     boost::container::small_vector<Stream::Use, 32> uses; // V4d: what the dispatch reads and writes
-    boost::container::small_vector<std::pair<u64, u32>, 4> gds_inits; // GDS offset, start value
+    CounterInits gds_inits; // GDS offset, start value
     boost::container::small_vector<u8, 16> stageable; // V4h: per buffer binding, read only in place
     // buffers: the engine objects' live ranges, ours in device memory for a buffer the GPU writes (V2f), else where they are in guest memory; the remainder of the offset below
     // the storage alignment goes through the push data
@@ -1047,7 +1084,7 @@ void Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
                 const u64 bytes = static_cast<u64>(v.program.SharedMemSize()) * groups;
                 if (bytes == 0 || bytes > (8ull << 20)) {
                     c_skip_shared_memory.fetch_add(1, std::memory_order_relaxed);
-                    return;
+                    return false;
                 }
                 const Stream::Slice slice = Stream::HostRing(bytes, alignment);
                 std::memset(slice.data, 0, bytes);
@@ -1057,12 +1094,12 @@ void Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
             }
             default:
                 c_skip_special.fetch_add(1, std::memory_order_relaxed);
-                return;
+                return false;
             }
         }
         if (!ok) {
             c_skip_buffer.fetch_add(1, std::memory_order_relaxed);
-            return;
+            return false;
         }
     }
     if (LanternCensusOn() && v.info) {
@@ -1129,7 +1166,7 @@ void Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
         vk::Image image{};
         if (object == 0 || !Core::Vkb::ViewForCompute(Rd<u64>(object, 0x10), v.image_types[i], cmd, view, &image)) {
             c_skip_image.fetch_add(1, std::memory_order_relaxed);
-            return;
+            return false;
         }
         image_infos.push_back({{}, view, vk::ImageLayout::eGeneral});
         uses.push_back(Stream::ImageUse(image, v.info->images[i].is_written));
@@ -1145,7 +1182,7 @@ void Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
         const vk::Sampler sampler = object != 0 ? Core::Vkb::SamplerFor(object, compare, own.bias_q, own.aniso) : vk::Sampler{};
         if (!sampler) {
             c_skip_sampler.fetch_add(1, std::memory_order_relaxed);
-            return;
+            return false;
         }
         sampler_infos.push_back({sampler, {}, vk::ImageLayout::eUndefined});
     }
@@ -1155,7 +1192,7 @@ void Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
         Core::Vkb::BufferWindow w;
         if (!Core::Vkb::FindBuffer(indirect_address, 12, w) || (w.offset & 3) != 0) {
             c_skip_indirect_args.fetch_add(1, std::memory_order_relaxed);
-            return;
+            return false;
         }
         args_buffer = w.buffer, args_offset = w.offset;
         uses.push_back(Stream::BufferUse(w.buffer, w.offset, 12, false));
@@ -1164,27 +1201,8 @@ void Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
     for (u32 i = 0; i < image_infos.size(); ++i) {
         image_types.push_back(v.info->images[i].is_written ? vk::DescriptorType::eStorageImage : vk::DescriptorType::eSampledImage);
     }
-    // append / consume counters that start at a value: our GDS gets it in front of the dispatch (the engine's DMA packet on the console). Both contexts do it:
-    // the async one (PrepareDispatch 0246f8e0: GDS base ctx + 0x22f8, UAVs + 0x2118, initial counts + 0x2158, cleared to -1 once written) and the device context
-    // (api-contract.md W7, FUN_0247dad0: GDS base ctx + 0x130b8, UAVs + 0x2098, initial counts + 0x20d8, written before every dispatch until the UAVs are set again)
-    {
-        const u64 shader_obj = shader;
-        const u32 counter_base = Rd<u32>(ctx, v.async ? 0x22f8 : 0x130b8);
-        const u64 uavs = v.async ? 0x2118 : 0x2098, inits = v.async ? 0x2158 : 0x20d8;
-        for (u32 mask = Rd<u32>(shader_obj, 0x100), index = 0; mask != 0 && index < 8; mask >>= 1, ++index) {
-            if ((mask & 1) == 0) {
-                continue;
-            }
-            const u64 view = Rd<u64>(ctx, uavs + index * 8);
-            if (view == 0 || !IsHeapPointer(view) || Rd<u32>(view, 0x44) != 1 || (Rd<u8>(view, 0x50) & 2) == 0) {
-                continue;
-            }
-            if (const u32 init = Rd<u32>(ctx, inits + index * 4); init != 0xffffffffu && counter_base + index * 4ull + 4 <= (64u << 10)) {
-                gds_inits.push_back({counter_base + index * 4ull, init});
-                c_gds_inits.fetch_add(1, std::memory_order_relaxed);
-            }
-        }
-    }
+    // append / consume counters that start at a value: our GDS gets it in front of the dispatch (the engine's DMA packet on the console)
+    CollectCounterInits(ctx, shader, v.async, gds_inits);
     // api-contract.md W7 census (debug): device dispatches with a counter UAV
     if (!v.async && Core::Vkb::ContractCensusOn()) {
         for (u32 index = 0; index < 8; ++index) {
@@ -1264,10 +1282,7 @@ void Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
                                            args_buffer, args_offset, x, y, z, sid = Rd<u64>(shader, 0x10), hash = v.info->pgm_hash,
                                            stageable = std::move(stageable), lantern, job_async = v.async](vk::CommandBuffer cmd) mutable {
         // the async context's append / consume counters that start at a value: our GDS gets it in front of the dispatch (the engine's DMA packet on the console)
-        for (const auto& [offset, init] : gds_inits) {
-            Stream::Hazard(cmd, {Stream::BufferUse(Stream::GdsBuffer(), offset, 4, true)}, Stream::Agent::Transfer);
-            cmd.fillBuffer(Stream::GdsBuffer(), offset, 4, init);
-        }
+        WriteCounterInits(cmd, gds_inits);
         if (hash == Core::Vkb::Aa::CombineCs && (Core::Vkb::Aa::FgInputsWanted() || Core::Vkb::Aa::SwitchDue())) [[unlikely]] { // F1: native AA writes the scene colour the combine reads
             Core::Vkb::Aa::BeforeCombine(cmd, aa_jitter, aa_cut, fg_camera);
         }
@@ -1340,6 +1355,7 @@ void Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
     if (DispatchTimesOn()) {
         c_record_ns.fetch_add(NowNs() - t0, std::memory_order_relaxed);
     }
+    return true;
 }
 
 } // namespace
@@ -1404,7 +1420,7 @@ void Dispatch(u64 ctx, u32 x, u32 y, u32 z, u64 indirect_address) {
         return;
     }
     if (!no_record) {
-        Record(ctx, shader, *it->second, x, y, z, indirect_address);
+        (void)Record(ctx, shader, *it->second, x, y, z, indirect_address); // (left out: the device context's start values stay for the next dispatch)
     }
 }
 
@@ -1440,6 +1456,7 @@ void DispatchAsync(u64 jcc, u32 x, u32 y, u32 z) {
     }
     if (!it->second->ok) {
         c_skip_not_compiled.fetch_add(1, std::memory_order_relaxed);
+        KeepCounterInits(jcc, shader);
         return;
     }
     if (Core::FrameWalk::DebuggerMode() && it->second->info) [[unlikely]] { // note 89: the shaders of the scene for the freeze
@@ -1467,7 +1484,9 @@ void DispatchAsync(u64 jcc, u32 x, u32 y, u32 z) {
     if (Core::TestDelay::SkipDispatch(u64{x} * y * z, false, it->second->info ? it->second->info->pgm_hash : 0)) { // K3 kill experiment only (off unless set)
         return;
     }
-    Record(jcc, shader, *it->second, x, y, z, 0);
+    if (!Record(jcc, shader, *it->second, x, y, z, 0)) {
+        KeepCounterInits(jcc, shader);
+    }
 }
 
 nlohmann::json GpuTimeReport() {

@@ -523,18 +523,19 @@ void ObserveComputeContext(u64 ctx) {
         return;
     }
     Observe(cs, Kind::ComputeShader);
-    const u32 cb_mask = Rd<u32>(cs, 0xb0) & 0xffff;
+    // the masks sit in the stage block at shader + 0x30 (+ 0xb0 / + 0xc0 / + 0xc8 / + 0xd0 of the block; PrepareDispatch 02479b70 reads + 0xf0, + 0xf8, + 0x100): issue 66
+    const u32 cb_mask = Rd<u32>(cs, 0xe0) & 0xffff;
     for (u32 slot = 0; slot < 16; ++slot) {
         if ((cb_mask >> slot) & 1) {
             Observe(Obj(Rd<u64>(ctx, 5 * 0x80 + 0x280 + slot * 8)), Kind::Buffer);
         }
     }
     for (u32 slot = 0; slot < 128; ++slot) {
-        if (((Rd<u64>(cs, slot < 64 ? 0xc0 : 0xc8) >> (slot & 63)) & 1) != 0) {
+        if (((Rd<u64>(cs, slot < 64 ? 0xf0 : 0xf8) >> (slot & 63)) & 1) != 0) {
             Observe(Obj(Rd<u64>(ctx, 0x1980 + slot * 8)), Kind::ShaderResourceView);
         }
     }
-    for (u32 bits = Rd<u32>(cs, 0xd0), slot = 0; bits != 0 && slot < 8; bits >>= 1, ++slot) {
+    for (u32 bits = Rd<u32>(cs, 0x100), slot = 0; bits != 0 && slot < 8; bits >>= 1, ++slot) {
         if ((bits & 1) != 0) {
             Observe(Obj(Rd<u64>(ctx, 0x2098 + slot * 8)), Kind::UnorderedAccessView);
         }
@@ -6234,16 +6235,18 @@ void ComputeSideEffects(u64 ctx) {
     const u64 cs = Rd<u64>(ctx, 0x4670);
     const u32 stamp = Rd<u32>(ctx, 0x47ac);
     Wr<u32>(cs, 0x2c, stamp);
-    const u32 samplers = Rd<u32>(cs, 0xb0) & 0xffff;
+    // the masks sit in the stage block at shader + 0x30 (0247dad0 gets shader + 0x30): constant buffers + 0xe0, resources + 0xf0 / + 0xf8, unordered views + 0x100 (issue 66:
+    // they were read 0x30 too low, so what a dispatch used got no last-use stamp)
+    const u32 buffers = Rd<u32>(cs, 0xe0) & 0xffff;
     for (u32 slot = 0; slot < 16; ++slot) {
-        if (((samplers >> slot) & 1) != 0) {
-            if (const u64 sampler = Rd<u64>(ctx, 5 * 0x80 + 0x280 + slot * 8); valid(sampler)) {
-                Wr<u32>(sampler, 0x2c, stamp);
+        if (((buffers >> slot) & 1) != 0) {
+            if (const u64 buffer = Rd<u64>(ctx, 5 * 0x80 + 0x280 + slot * 8); valid(buffer)) {
+                Wr<u32>(buffer, 0x2c, stamp);
             }
         }
     }
     for (u32 slot = 0; slot < 128; ++slot) {
-        if (((Rd<u64>(cs, slot < 64 ? 0xc0 : 0xc8) >> (slot & 63)) & 1) != 0) {
+        if (((Rd<u64>(cs, slot < 64 ? 0xf0 : 0xf8) >> (slot & 63)) & 1) != 0) {
             if (const u64 view = Rd<u64>(ctx, 0x1980 + slot * 8); valid(view)) {
                 Wr<u32>(view, 0x2c, stamp);
                 if (const u64 resource = Rd<u64>(view, 0x30); valid(resource)) {
@@ -6252,7 +6255,7 @@ void ComputeSideEffects(u64 ctx) {
             }
         }
     }
-    for (u32 bits = Rd<u32>(cs, 0xd0), slot = 0; bits != 0; bits >>= 1, ++slot) {
+    for (u32 bits = Rd<u32>(cs, 0x100), slot = 0; bits != 0 && slot < 8; bits >>= 1, ++slot) {
         if ((bits & 1) != 0) {
             if (const u64 view = Rd<u64>(ctx, 0x2098 + slot * 8); valid(view)) {
                 Wr<u32>(view, 0x2c, stamp);
@@ -6895,18 +6898,19 @@ int ZPassTest() {
 }
 thread_local bool t_drop_draws = false;
 /// A draw (kind 0 indexed, 1 auto, 2 indirect; `inline_draw`: the decal loop's inlined auto draw, where the hook sits on PrepareDraw).
-u64 TakeDrawImpl(u64 ctx, u64 a1, u64 a2, u64 a3, u32 kind, bool inline_draw);
-u64 TakeDraw(u64 ctx, u64 a1, u64 a2, u64 a3, u32 kind, bool inline_draw) {
+/// `track`: the engine's draw notes the resources it uses (PrepareDraw's third argument).
+u64 TakeDrawImpl(u64 ctx, u64 a1, u64 a2, u64 a3, u32 kind, bool inline_draw, bool track);
+u64 TakeDraw(u64 ctx, u64 a1, u64 a2, u64 a3, u32 kind, bool inline_draw, bool track) {
     if (!TimesOn()) {
-        return TakeDrawImpl(ctx, a1, a2, a3, kind, inline_draw);
+        return TakeDrawImpl(ctx, a1, a2, a3, kind, inline_draw, track);
     }
     const u64 t0 = TakeNs();
-    const u64 r = TakeDrawImpl(ctx, a1, a2, a3, kind, inline_draw);
+    const u64 r = TakeDrawImpl(ctx, a1, a2, a3, kind, inline_draw, track);
     take_draw_ns.fetch_add(TakeNs() - t0, std::memory_order_relaxed);
     take_draw_n.fetch_add(1, std::memory_order_relaxed);
     return r;
 }
-u64 TakeDrawImpl(u64 ctx, u64 a1, u64 a2, u64 a3, u32 kind, bool inline_draw) {
+u64 TakeDrawImpl(u64 ctx, u64 a1, u64 a2, u64 a3, u32 kind, bool inline_draw, bool track) {
     if (auto& state = ContextStateOf(ctx); state.target_pointers != TargetPointers(ctx)) {
         state.target_pointers = TargetPointers(ctx);
         ApplyTargetSideEffects(ctx);
@@ -6935,10 +6939,21 @@ u64 TakeDrawImpl(u64 ctx, u64 a1, u64 a2, u64 a3, u32 kind, bool inline_draw) {
         return 0x8000000000000000ull; // PrepareDraw returns false: the caller does not draw
     }
     if (const u64 vs = Rd<u64>(ctx, Ctx::VertexShader); vs != 0 && Rd<u64>(ctx, Ctx::InputLayout) != 0 && Rd<u64>(vs + 0x30, 0xe0) == 0) {
-        // V4: the engine makes the fetch shader of a vertex shader and an input layout in PrepareDraw the first time the two meet (FUN_02488580, stored at vs + 0x30 + 0xe0): this
-        // draw runs the engine's own path once (its packets go unread), every later one is ours
+        // V4: the engine makes the fetch shader of a vertex shader and an input layout in PrepareDraw the first time the two meet (FUN_02488580, stored at vs + 0x30 + 0xe0): its
+        // PrepareDraw runs here once (its packets go unread) and the draw is ours like every later one (issue 66: the draw itself went to the engine's path too, whose packets
+        // nobody reads, so the first draw of each vertex shader was missing). The draw functions set the instance count before PrepareDraw
         fetch_builds.fetch_add(1, std::memory_order_relaxed);
-        return 0;
+        static const u64 original_prepare = Core::GuestHooks::OriginalEntry("PrepareDraw");
+        if (original_prepare == 0) {
+            return 0;
+        }
+        if (kind != 2 && Rd<u32>(ctx, 0x4724) != 1) {
+            Wr<u32>(ctx, 0x4724, 1);
+        }
+        reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64)>(original_prepare)(ctx, kind == 2 ? 1 : 0, track ? 1 : 0); // as the three draw functions call it (0248e0a7, 024882f7, 0248e475)
+        if (Rd<u64>(vs + 0x30, 0xe0) == 0) {
+            return 0; // not made: the engine's own path, as before
+        }
     }
     // R5: the hooked draw functions (DrawAuto 0x2488220, DrawIndexedCommon 0x248e080) set the instance count to 1 at their entry, before they draw; the hook sits at that
     // entry, so the write comes first here. Without it a draw took the count the decal loop's inlined draw left (11 to 43: one 4K full-screen pass drawn that many times).
@@ -7032,7 +7047,7 @@ u64 Tag(u64 ctx, u64 a1, u64 a2, u64 a3, u64 ret, u32 kind, bool track, bool inl
     }
     if (Vkb::On() && ctx != 0) [[unlikely]] {
         Core::Vkb::WorkCensus::Note(inline_draw ? "draw_inline" : kind == 0 ? "draw_indexed" : kind == 1 ? "draw_auto" : "draw_indirect", ret); // D2 census (debug)
-        return Vkb::TakeDraw(ctx, a1, a2, a3, kind, inline_draw);
+        return Vkb::TakeDraw(ctx, a1, a2, a3, kind, inline_draw, track);
     }
     if (Core::NativeTsharpWatch::CtxCensusOn()) [[unlikely]] {
         Core::NativeTsharpWatch::CtxCensusNote(ctx); // S1b census (experiment branch)
@@ -11471,7 +11486,7 @@ struct ClearPrelude {
 };
 thread_local ClearPrelude clear_prelude;
 
-u64 PS4_SYSV_ABI NoteClearDsv(u64 ctx, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret) {
+u64 PS4_SYSV_ABI NoteClearDsv(u64 ctx, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret, float depth) { // depth: xmm0 (the hook hands the xmm registers on)
     if (ctx != 0 && !Core::Vkb::SkipEnginePs4()) {
         clear_prelude = {ctx + 0x47c0, Rd<u64>(ctx, 0x47d0)};
     }
@@ -11480,7 +11495,7 @@ u64 PS4_SYSV_ABI NoteClearDsv(u64 ctx, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u
         static const u64 original = Core::GuestHooks::OriginalEntry("ClearDSV");
         if (original != 0) {
             Core::Vkb::WorkCensus::Scope scope{"ClearDepthStencilView"};
-            reinterpret_cast<GuestDraw6>(original)(ctx, a1, a2, a3, a4, a5);
+            reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u64, float)>(original)(ctx, a1, a2, a3, a4, a5, depth); // issue 66: with the clear depth
             return 1;
         }
     }
@@ -12695,8 +12710,9 @@ u64 PS4_SYSV_ABI FileReadAsync(u64 fs, u64 fh, u64 offset, u64 buf, u64 len, u64
     std::scoped_lock lock{FileLoads::mutex};
     auto& p = FileLoads::pending;
     // a read that never reported back (an error path) leaves after 30 s
+    // (issue 66: not a redirected one: its bytes sit in our host buffer and only its completion hands them on)
     std::erase_if(p, [&](const FileLoads::Pending& e) {
-        const bool old = now - e.ns > 30'000'000'000ull;
+        const bool old = now - e.ns > 30'000'000'000ull && !FileLoads::redirects.contains(e.buf);
         if (old) {
             FileLoads::c_dropped.fetch_add(1, std::memory_order_relaxed);
         }

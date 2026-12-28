@@ -489,7 +489,7 @@ u64 PS4_SYSV_ABI SysRehome(u64, u64 ptr, u64, u64, u64, u64, u64, u64) {
     const u64 usable = Libc1(MspaceUsableSize, block);
     const bool high = block >= R<u64>(Global(SplitAddress));
     const bool small = usable < 0x480001;
-    if (small == high) {
+    if (small != high) { // issue 63: a small block in the space of the large ones or the reverse (setae / sbb / cmp / je, 01d723b4)
         sys_rehome_moved.fetch_add(1, std::memory_order_relaxed);
         const u64 moved = Libc2(GlobalRealloc, block, usable);
         return (1ull << 63) | (moved != 0 ? moved + 0x10 : ptr);
@@ -652,7 +652,8 @@ u64 PS4_SYSV_ABI HeapDumpOurs(u64 heap, u64 detail_arg, u64, u64, u64, u64, u64,
         largest = in_long < largest ? largest : in_long;
     }
     const float mb = R<float>(Global(0x024fa898));
-    LOG_INFO(Core, "Chunk stats [Use {}][Vacant {}][Free {}], Largest Block {:.3f} MB", used, vacant, free_chunks, static_cast<float>(largest) * mb);
+    // issue 66: the engine prints the length of the list + 0x70 as Vacant and the empty records + 0x90 as Free (0246d4c7)
+    LOG_INFO(Core, "Chunk stats [Use {}][Vacant {}][Free {}], Largest Block {:.3f} MB", used, free_chunks, vacant, static_cast<float>(largest) * mb);
     u64 space[3] = {};
     FreeSpace(heap, reinterpret_cast<u64>(space), 0, 0, 0, 0);
     u64 used_bytes = 0;

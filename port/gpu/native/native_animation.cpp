@@ -806,7 +806,7 @@ u64 PS4_SYSV_ABI PostPhysicsBody(GuestHooks::MidContext* c) {
             flags = R<u32>(x + 0x4c);
         }
         if ((flags & 0x10) != 0) {
-            W<u32>(x + 0x4c, (flags & ~0x12u) | 1);
+            W<u32>(x + 0x4c, (flags & ~0x10u) | 1); // issue 66: and 0xffffffee, or 1 (015a3ce8); bit 1 (on the query lock list) stays
         }
         W<u64>(tcb - 0x40, saved_allocator);
     }

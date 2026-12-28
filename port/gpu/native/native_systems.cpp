@@ -3144,6 +3144,9 @@ u64 FurBody() {
                 W<u8>(f + 0x51, R<u8>(f + 0x51) & 0x7f);
             }
         }
+        if (R<u32>(f + 0x40) == 0) {
+            continue; // issue 66: no parts yet: the engine leaves this control alone (015afe16), its one-time commands stay set
+        }
         // 5. every fur part's material: flags, colours (powf 1/2.2), fur shape, wind, weights (+ 0x78, 24 of them), damping
         for (u32 pi = 0; pi < R<u32>(f + 0x40); ++pi) {
             const u64 c = R<u64>(R<u64>(f + 0x38) + 8ull * pi);

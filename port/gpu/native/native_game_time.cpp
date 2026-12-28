@@ -299,7 +299,8 @@ u64 PS4_SYSV_ABI FootPinFrames(GuestHooks::MidContext* context) {
     float t, prev;
     std::memcpy(&t, reinterpret_cast<const void*>(context->rbp - 0xe0), sizeof(t));
     std::memcpy(&prev, context->ymm[1], sizeof(prev));
-    const double frames = std::floor(static_cast<double>(t) * 30.0) - std::floor(static_cast<double>(prev) * 30.0);
+    // the game's own rounding (float product, cut to a whole number; 023330e0): it reads the frames back from there, so each frame is read once (issue 66)
+    const double frames = static_cast<double>(static_cast<s32>(t * 30.0f)) - static_cast<double>(static_cast<s32>(prev * 30.0f));
     float diff = 0.0f;
     if (const float own = t - prev; own >= ConsoleStep) {
         c_pin_game_frames.fetch_add(static_cast<u64>(own * 30.0f), std::memory_order_relaxed); // what the game's own code would take
@@ -488,10 +489,10 @@ u64 PS4_SYSV_ABI ImpactPost(GuestHooks::MidContext* context) {
     if (frame == 0) {
         slot->time = 0.0f;
     } else {
-        slot->time = std::min(slot->time + dt, ConsoleStep);
+        slot->time = std::min(slot->time + dt, 2.0f * ConsoleStep); // the rest of a step counts for the next post (issue 66: 20 a second at 40 FPS)
         post = slot->time >= ConsoleStep - 0.004f; // a 30 FPS frame a few ms short still posts
         if (post) {
-            slot->time = std::max(0.0f, slot->time - ConsoleStep);
+            slot->time -= ConsoleStep;
         }
     }
     impact_lock.clear(std::memory_order_release);

@@ -24,6 +24,7 @@ typedef struct {
 /* The stick run counters, per sensor (input_timing.h). */
 typedef struct {
     void *sensor;
+    int updating;   /* inside tlg_input_update: not to be taken over */
     TlgInputRun runs[TLG_INPUT_STICKS][TLG_INPUT_STICK_RUNS];
 } TlgInputRuns;
 static TlgInputRuns stick_runs[16];
@@ -70,8 +71,17 @@ void TLG_INPUT_ABI tlg_input_update(void *sensor, float dt) {
             if (stick_runs[i].sensor == sensor) { runs = &stick_runs[i]; break; }
             if (!stick_runs[i].sensor && !free_slot) free_slot = &stick_runs[i];
         }
+        /* All 16 taken (sensors of earlier scenes): one without a run in progress is taken over (issue 66).
+         * Its owner, if it still lives, gets a slot again at its next update. */
+        for (unsigned i = 0; !runs && !free_slot && i < sizeof(stick_runs) / sizeof(stick_runs[0]); ++i) {
+            int idle = !stick_runs[i].updating;
+            for (unsigned s = 0; s < TLG_INPUT_STICKS; ++s)
+                for (unsigned r = 0; r < TLG_INPUT_STICK_RUNS; ++r) idle &= !stick_runs[i].runs[s][r].active;
+            if (idle) free_slot = &stick_runs[i];
+        }
         if (!runs && free_slot) { runs = free_slot; memset(runs, 0, sizeof(*runs)); runs->sensor = sensor; }
         if (runs) {
+            ++runs->updating;
             for (unsigned s = 0; s < TLG_INPUT_STICKS; ++s)
                 for (unsigned r = 0; r < TLG_INPUT_STICK_RUNS; ++r) {
                     unsigned char *at = blocks + s * TLG_INPUT_STICK_STRIDE + stick_run_offset[r];
@@ -94,6 +104,7 @@ void TLG_INPUT_ABI tlg_input_update(void *sensor, float dt) {
                 memcpy(&live, blocks + s * TLG_INPUT_STICK_STRIDE + stick_run_offset[r], 4);
                 tlg_input_run_after(&runs->runs[s][r], live, dt);
             }
+        --runs->updating;
         history_lock_give();
     }
     if (stick_log) {
