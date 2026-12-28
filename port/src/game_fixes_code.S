@@ -224,7 +224,7 @@ PIECE fork_walk
     mov rbx, qword ptr [rsi + 0x240]
 1:  GAME_JMP 0x013c190a
 
-/* ---- 73 run-to-item: called in 0146a620 (r15 = the boy) and 01463280 (rax) in place of a turn by three angles that are
+/* ---- 73 run-to-item: called in 0146a620 (r15 = the boy) and 01463200 (rax) in place of a turn by three angles that are
  * really the place (+ 0x120): the forward direction of the rotation in the world (+ 0x140) into rdi */
 PIECE run_to_item
     lea rsi, [r15 + 0x140]
