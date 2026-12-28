@@ -31,6 +31,7 @@
 #include <nlohmann/json.hpp>
 
 #include "native/native_c_path.h"
+#include "native/native_game_fixes.h"
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
 #include "native/native_physics_trico.h"
@@ -2074,12 +2075,14 @@ void WatchedStep(u64 m) {
         }
     }
 }
-/// The ray-triangle search over a hit record's mesh (Moller-Trumbore in the engine's operation order; no u + v <= 1 test, as the engine).
+/// The ray-triangle search over a hit record's mesh (Moller-Trumbore in the engine's operation order). The engine leaves out u + v <= 1 and so also takes hits on the
+/// other half of the parallelogram: game fix "spear-triangle" (issue 74), here and in the engine's own copy (src/game_fixes.c).
 struct TriHit {
     s32 tri = -1;
     float t, u = 0.0f, v = 0.0f, hit[3];
 };
 TriHit TriangleHit(u64 node, u64 mesh) {
+    static const bool inside = tlg_game_fix_on("spear-triangle") != 0;
     TriHit h;
     h.t = K(0x024f0430);
     h.hit[0] = h.hit[1] = h.hit[2] = K(0x024f0430);
@@ -2146,7 +2149,7 @@ TriHit TriangleHit(u64 node, u64 mesh) {
         vv = vv + Q2 * D2;
         vv = vv + Q1 * D1;
         const float v = inv * vv;
-        if (!(v >= K(0x024f0434)) || v > K(0x024f0418)) {
+        if (!(v >= K(0x024f0434)) || (inside ? v + u : v) > K(0x024f0418)) {
             continue;
         }
         float tt = Q1 * e2y;
@@ -2306,9 +2309,11 @@ void GatherBody(u64 m) {
             SpearStep(m, i, list);
         }
         if (list != nullptr && rest.count != 0) {
+            // the list is sorted by distance (the farthest first), but the engine takes the spears 0, 1, 2 ...: game fix "spear-limit" (issue 74)
+            static const bool farthest = tlg_game_fix_on("spear-limit") != 0;
             s32 excess = static_cast<s32>(n) - 0x14;
             for (u32 k = 1; excess > 0; ++k) {
-                const u64 sp = R<u64>(SpearAt(m, k - 1) + 0xd0);
+                const u64 sp = R<u64>(SpearAt(m, farthest ? R<u32>(rest.data + 8ull * (k - 1)) : k - 1) + 0xd0);
                 if (Unseen(sp)) {
                     if (const u64 o = CallA(0x01a9cbb0, R<u64>(sp + 0x28)); o != 0) {
                         --excess;

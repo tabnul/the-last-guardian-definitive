@@ -13,6 +13,7 @@
 #include "isa_rewrite.h"
 #include "gpu/tlggpu.h"
 #include "input_timing.h"
+#include "game_fixes.h"
 #if !defined(__x86_64__) || !defined(__GNUC__)
 #error This prototype requires x86-64 GCC or Clang (including MinGW).
 #endif
@@ -1792,6 +1793,27 @@ static void install_height_pull_fix(Segment *segments, uint64_t count) {
     printf("Height pull: ready\n");
 }
 
+/* Faults of the game itself (game_fixes.h). TLG_GAME_FIXES=0: none; -name,-name: all but those. */
+static void install_game_fixes(uint64_t image_size) {
+    const char *setting = getenv("TLG_GAME_FIXES");
+    if (setting && setting[0] == '0' && !setting[1]) {
+        printf("Game fixes: off\n");
+        return;
+    }
+    const size_t size = round_page(tlg_game_fixes_block_size());
+    unsigned char *block = allocate(size);
+    TlgGameFixReport r;
+    if (!tlg_game_fixes_apply(image, image_size, block, setting, &r)) {
+        printf("Game fixes: unavailable (outside relative-jump range)\n");
+        return;
+    }
+    protect(block, tlg_game_fixes_code_size(), 5);
+    printf("Game fixes: %u of %u on", r.on, r.fixes);
+    if (r.off) printf(", %u switched off", r.off);
+    if (r.unfit) printf(", %u do not fit this game file:%s", r.unfit, r.unfit_names);
+    printf("\n");
+}
+
 /* The physics world step (0x1f84b70) moves Havok by whole units of 1/360 s: N = floor(step * 360
  * + 0.1), two world steps of about N / 2 units, one solver sub-step per unit. The rest of the frame
  * time is dropped. The game's own step is already whole units, but Unlocked (TLG_GAME_STEP=raw) feeds
@@ -3558,6 +3580,7 @@ int main(int argc, char **argv) {
     if (gpu_enabled) install_trico_guard(segments, ns);
     install_height_pull_fix(segments, ns);
     install_physics_carry(segments, ns);
+    install_game_fixes(size);
     if (gpu_enabled) tlggpu_set_game_sema_signal(runtime_sema_signal); /* VKB: a backend wait keeps the game's job scheduler awake (issue 78) */
     if (gpu_enabled) { void (*m)(uint64_t *,int)=NULL; volatile uint64_t *spin=NULL; runtime_sema_test_hooks(&m,&spin); tlggpu_set_sema_test(m,spin); } /* K4 test only */
     if (gpu_enabled) tlggpu_install_hooks((uintptr_t)image, size); /* VKB: the engine-to-Vulkan backend's hooks (TLG_VKB=1 only) */

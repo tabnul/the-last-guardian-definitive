@@ -323,13 +323,14 @@ endif()
 # linked here, where CMake knows its dependencies (build.sh builds them with ninja).
 if (WIN32)
     enable_language(RC)
+    enable_language(ASM)
     file(GLOB TLG_RUNTIME CONFIGURE_DEPENDS ../src/runtime*.c)
     file(GLOB TLG_ATRAC9 CONFIGURE_DEPENDS ../third_party/LibAtrac9/C/src/*.c)
     add_library(atrac9 STATIC ${TLG_ATRAC9})
     target_compile_options(atrac9 PRIVATE -w)
     set_target_properties(atrac9 PROPERTIES C_STANDARD 99 INTERPROCEDURAL_OPTIMIZATION OFF)
     add_executable(tlg-probe ../src/probe.c ${TLG_RUNTIME} ../src/compat_win.c ../src/cpu_check.c ../src/input_timing.c ../src/vulkan_smoke.c
-        ../src/isa_rewrite.c ../src/isa_emulate.c
+        ../src/isa_rewrite.c ../src/isa_emulate.c ../src/game_fixes.c ../src/game_fixes_code.S
         ../packaging/windows/tlg-probe.rc)
     set_target_properties(tlg-probe PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
     target_compile_options(tlg-probe PRIVATE $<$<COMPILE_LANGUAGE:C>:-Wall -Wextra -Werror>)
@@ -394,6 +395,12 @@ if (WIN32)
     set_target_properties(isa-sse4a-test PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
     target_compile_options(isa-sse4a-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
     target_include_directories(isa-sse4a-test PRIVATE .. ../src)
+    # The game fixes on the game's own code, before and after; skipped without a prepared game file (out/eboot.elf).
+    add_executable(game-fixes-test EXCLUDE_FROM_ALL ../tests/test_game_fixes.c ../src/game_fixes.c ../src/game_fixes_code.S)
+    set_source_files_properties(../tests/test_game_fixes.c PROPERTIES COMPILE_OPTIONS "-mavx")
+    set_target_properties(game-fixes-test PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
+    target_compile_options(game-fixes-test PRIVATE $<$<COMPILE_LANGUAGE:C>:-UNDEBUG -Wall -Wextra -Werror>)
+    target_include_directories(game-fixes-test PRIVATE .. ../src)
     # Memory another program holds in the PS4 range at start-up (SpartanPort #1076).
     add_executable(memory-reserve-test EXCLUDE_FROM_ALL ../tests/test_memory_reserve.c ../src/compat_win.c)
     set_target_properties(memory-reserve-test PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
@@ -584,6 +591,7 @@ set(TLG_TEST_DATA ${CMAKE_CURRENT_SOURCE_DIR}/../tests/data)
 set(TLG_TEST_ARGS_mp3-test ${TLG_TEST_DATA}/sine.mp3)
 set(TLG_TEST_ARGS_videodec-test ${TLG_TEST_DATA}/tiny.h264)
 set(TLG_TEST_ARGS_isa-stub-test ${TLG_TEST_DATA}/isa_fixture.bin)
+set(TLG_TEST_ARGS_game-fixes-test ${CMAKE_CURRENT_SOURCE_DIR}/../out/eboot.elf)
 set(TLG_TEST_ARGS_settings-snapshot-test ${TLG_TEST_DATA}/settings_snapshot.txt)
 set(TLG_GPU_TESTS scene-resolution-test taa-shader-test postfx-test camera-motion-test
     pipeline-binary-initialization-test async-pipeline-cache-test)

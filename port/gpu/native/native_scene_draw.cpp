@@ -21,6 +21,7 @@
 
 #include "common/logging/log.h"
 #include "native/native_c_path.h"
+#include "native/native_game_fixes.h"
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
 #include "native/native_scene_draw.h"
@@ -2199,8 +2200,10 @@ void BuildBatches(u64 fd, u32 list, u64 obj, u32 mask, float dist) {
                             if (k == 4) {
                                 sorted = 1;
                             }
-                            const u32 key = R<u32>(R<u64>(g0 + 0x18) + 0x160);
+                            // the engine reads the first part's key for every part: game fix "layer-order" (issue 70)
+                            static const bool own_key = tlg_game_fix_on("layer-order") != 0;
                             grec = g0 + 0x38ull * nth;
+                            const u32 key = R<u32>(R<u64>((own_key ? grec : g0) + 0x18) + 0x160);
                             const u64 keys = v + 0x730 + 0x18ull * sorted, heads = v + 0x760 + 0x18ull * sorted;
                             const u32 kn = R<u32>(keys + 8);
                             u32 pos = 0;

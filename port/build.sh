@@ -191,7 +191,7 @@ if [[ ! -f out/libatrac9.a || -n $(find third_party/LibAtrac9/C/src -newer out/l
 fi
 # isa_emulate runs inside guest code: no XMM/YMM.
 "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -mgeneral-regs-only -c src/isa_emulate.c -o out/isa_emulate.o
-"$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -no-pie "${includes[@]}" -I. -Isrc src/probe.c "${runtime[@]}" src/input_timing.c src/cpu_check.c src/vulkan_smoke.c out/isa_emulate.o src/isa_rewrite.c out/libatrac9.a -lm "${gpu[@]}" "${libraries[@]}" -o out/tlg-probe
+"$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -no-pie "${includes[@]}" -I. -Isrc src/probe.c "${runtime[@]}" src/input_timing.c src/cpu_check.c src/vulkan_smoke.c src/game_fixes.c src/game_fixes_code.S out/isa_emulate.o src/isa_rewrite.c out/libatrac9.a -lm "${gpu[@]}" "${libraries[@]}" -o out/tlg-probe
 echo "Built $PWD/out/tlg-probe"
 # GPU check for the launcher (live_resolution=auto): links only the Vulkan loader.
 "$CC" -std=c11 -O2 -Wall -Wextra -Werror tools/gpu_capabilities.c "${libraries[@]}" -o out/tlg-gpu-capabilities
@@ -245,5 +245,8 @@ if [[ ${1:-} == --test ]]; then
     out/cpu-check-test
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -I. -Isrc tests/test_input_timing.c -o out/input-timing-test
     out/input-timing-test
+    # The game fixes on the game's own code (skipped without out/eboot.elf).
+    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -mavx -I. -Isrc tests/test_game_fixes.c src/game_fixes.c src/game_fixes_code.S -lm -o out/game-fixes-test
+    out/game-fixes-test
     run_cmake_tests
 fi
