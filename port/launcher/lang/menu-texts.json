@@ -85,8 +85,6 @@
  "The game's own sharpening filter. On by default: 100% is the original and the maximum (recommended).",
  "Fog distance",
  "Where the fog starts and reaches full strength. Default 100% is as shipped; lower brings the fog closer.",
- "Shadow distance",
- "How far away objects still get sharp shadows. Default 100% is as shipped. 50% gives a few to 10% more FPS on older CPUs and the Steam Deck; far shadows get softer, near ones stay the same.",
  "Off (default)",
  "On (lighter)",
  "Lite shadows",

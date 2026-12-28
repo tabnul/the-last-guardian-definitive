@@ -388,8 +388,6 @@
     "launcher.grass_hint": "游戏只在每 4 帧移动一次大部分草地，在高帧率下看起来一顿一顿的。关闭即游戏原样。",
     "launcher.effect_fog_distance": "雾气距离",
     "launcher.effect_fog_distance_hint": "雾气开始出现以及达到最大浓度的位置。默认 100% 即游戏原样；更低会让雾气更近。",
-    "launcher.effect_shadow_distance": "阴影距离",
-    "launcher.effect_shadow_distance_hint": "多远的物体仍然有清晰的阴影。默认 100% 与发售时相同。50% 在较旧的 CPU 和 Steam Deck 上可提高几个百分点到 10% 的 FPS;远处阴影变柔和,近处不变。",
     "launcher.effect_haze_fringe": "雾霭色边",
     "launcher.effect_haze_fringe_hint": "游戏在光雾上的色差效果：物体在雾气前出现黄蓝色边缘，越靠近屏幕边缘越明显。锐利的抗锯齿（DLAA、DLSS）会让它更显眼。默认 0% 边缘干净；100% 即游戏原样。",
     "launcher.effect_boy_wind": "少年风效（头发 + 衣服）",
@@ -685,10 +683,6 @@
     "menu:fog_distance": {
       "name": "雾气距离",
       "what": "雾气开始出现以及达到最大浓度的位置。默认 100% 即游戏原样；更低会让雾气更近。"
-    },
-    "menu:shadow_distance": {
-      "name": "阴影距离",
-      "what": "多远的物体仍然有清晰的阴影。默认 100% 与发售时相同。50% 在较旧的 CPU 和 Steam Deck 上可提高几个百分点到 10% 的 FPS;远处阴影变柔和,近处不变。"
     },
     "menu:haze_fringe": {
       "name": "雾霭色边",
@@ -1077,8 +1071,6 @@
     "The game's own sharpening filter. On by default: 100% is the original and the maximum (recommended).": "游戏自带的锐化滤镜。默认开启：100% 即原始值，也是最大值（推荐）。",
     "Fog distance": "雾气距离",
     "Where the fog starts and reaches full strength. Default 100% is as shipped; lower brings the fog closer.": "雾气开始出现以及达到最大浓度的位置。默认 100% 即游戏原样；更低会让雾气更近。",
-    "Shadow distance": "阴影距离",
-    "How far away objects still get sharp shadows. Default 100% is as shipped. 50% gives a few to 10% more FPS on older CPUs and the Steam Deck; far shadows get softer, near ones stay the same.": "多远的物体仍然有清晰的阴影。默认 100% 与发售时相同。50% 在较旧的 CPU 和 Steam Deck 上可提高几个百分点到 10% 的 FPS;远处阴影变柔和,近处不变。",
     "Haze color fringe": "雾霭色边",
     "The game's chromatic aberration on the light haze: yellow and blue edges around objects against fog, strongest toward the screen edges. Sharp anti-aliasing (DLAA, DLSS) makes it stand out more. Default 0% gives clean edges; 100% is as shipped.": "游戏在光雾上的色差效果：物体在雾气前出现黄蓝色边缘，越靠近屏幕边缘越明显。锐利的抗锯齿（DLAA、DLSS）会让它更显眼。默认 0% 边缘干净；100% 即游戏原样。",
     "Wind and foliage": "风与植被",

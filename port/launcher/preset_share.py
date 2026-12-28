@@ -38,6 +38,9 @@ MAX_BYTES = 1 << 20
 # never exported, and skipped without a warning in files that still carry them.
 EXPORT_SETTINGS = {'vsync': 'bool', 'show_fps': 'bool', 'frame_rate': ('30', '60', '120', 'unlocked')}
 NOT_IN_PRESETS_SETTINGS = ('gpu_readbacks',)
+# Settings that are gone (the shadow distance: under 100% shadows only appeared close in front of the camera).
+# Older preset files still carry them: they are skipped without a warning.
+REMOVED_KEYS = frozenset(('shadow_distance',))
 SETTING_DEFAULTS = {'show_fps': False, **gfxlogic.SETTING_DEFAULTS}
 
 # ------------------------------------------------------------------ in-game graphics presets
@@ -47,7 +50,7 @@ SETTING_DEFAULTS = {'show_fps': False, **gfxlogic.SETTING_DEFAULTS}
 GAME_RECOMMENDED = {'dlaa': '1', 'smaa': '0', 'fsr1': '0', 'sharpen': '1', 'sharpness': '1.75',
                     'shadow_scale': '1', 'fov': '70', 'bloom': '100', 'dof': '100',
                     'motion_blur': '100', 'vignette_add': '0', 'ssao': '100', 'ssr': '100',
-                    'game_sharpen': '100', 'shadow_distance': '100', 'trico_feathers': '100',
+                    'game_sharpen': '100', 'trico_feathers': '100',
                     'boy_wind': '100', 'tree_wind': '100', 'fog_distance': '100', 'haze_fringe': '0',
                     'grass_smooth': '1', 'shadow_lite': '0', 'shadow_stagger': '0',
                     'color_adjust': '1', 'color_brightness': '0.00', 'color_contrast': '1.00',
@@ -56,9 +59,7 @@ GAME_RECOMMENDED = {'dlaa': '1', 'smaa': '0', 'fsr1': '0', 'sharpen': '1', 'shar
 GAME_STOCK = {**GAME_RECOMMENDED, 'dlaa': '0', 'sharpen': '0', 'lod_bias': '0', 'aniso': '0', 'grass_smooth': '0',
               'haze_fringe': '100', 'color_adjust': '0', 'color_gamma': '1.00'}
 # Low-end PC (issues #85, #75): the Stock look (the lightest one) with Lite shadows (closest shadow
-# layer left out, +6% in one stand-in run, look approved 2026-11-16). Shadow distance is Stock's 100%: the
-# 50% it had until 2026-12-29 cut the shadows off too close to the camera (seen on a real Deck,
-# s04_FirstAntenna _075_TricoAwakeBattle_001). A tlg.ini with the old 50% shows as Custom. Built in
+# layer left out, +6% in one stand-in run, look approved 2026-11-16). Built in
 # on both sides (tlg_settings.cpp ReadPresets); it keeps the player's resolution and frame rate.
 # Issue 373: also shadow maps at 1024 (shadow_scale 0, half the game's 2048; the new engine only, the
 # Classic renderer keeps 2048): +3 to 11% FPS on a weak AMD laptop chip, the most at low render sizes.
@@ -89,8 +90,7 @@ DECK_INI = DECK_FSR4_INI  # older callers: the default Deck entry
 # resolution, frame rate and engine, and the Deck flags). Picking a Deck entry saves what these
 # were before; picking another preset puts them back, or the defaults below when nothing was saved
 # (an older launcher). Without that the Deck's 1280x800 at 30 FPS stayed and the list showed the
-# Deck again. Shadow distance is not among them (the same as in Low-end PC), so a setup made while the
-# Deck entry still had 50% keeps counting as a Deck setup.
+# Deck again.
 DECK_EXTRA_INI = {k: v for k, v in DECK_FSR4_INI.items() if GAME_LOWEND.get(k) != v and k != 'upscaler'}
 # fsr3: the Steam Deck FSR 3.1 entry, removed 2026-12-26 (owner: FSR 4 is the way to play on the Deck).
 # A setup made with it still counts as a Deck setup, so picking another preset puts things back.
@@ -181,7 +181,8 @@ def game_presets(folder):
             for line in path.read_text(encoding='utf-8').splitlines():
                 if '=' in line and not line.lstrip().startswith('#'):
                     key, value = line.split('=', 1)
-                    values[key.strip()] = backports_table.current_value(key.strip(), value.strip())
+                    if key.strip() not in REMOVED_KEYS:
+                        values[key.strip()] = backports_table.current_value(key.strip(), value.strip())
         except OSError:
             continue
         result.append((path.stem, values))
@@ -399,7 +400,7 @@ def parse_preset(data, profile=''):
         except ValueError:
             problems.append(Problem('bad_setting', f'{key} = {_short(value)}', False))
     for item_id, value in raw_items.items():
-        if item_id in backports_table.NOT_IN_PRESETS:
+        if item_id in backports_table.NOT_IN_PRESETS or item_id.removeprefix('menu:') in REMOVED_KEYS:
             continue
         item = by_id.get(item_id)
         if item is None:

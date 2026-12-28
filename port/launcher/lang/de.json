@@ -388,8 +388,6 @@
     "launcher.grass_hint": "Das Spiel bewegt das meiste Gras nur in jedem 4. Bild, was bei hohen Bildraten ruckelig aussieht. Aus ist wie ausgeliefert.",
     "launcher.effect_fog_distance": "Nebeldistanz",
     "launcher.effect_fog_distance_hint": "Wo der Nebel beginnt und seine volle Stärke erreicht. Standard 100% ist wie ausgeliefert; niedriger holt den Nebel näher.",
-    "launcher.effect_shadow_distance": "Schattendistanz",
-    "launcher.effect_shadow_distance_hint": "Wie weit entfernt Objekte noch scharfe Schatten bekommen. Standard 100% ist wie ausgeliefert. 50% bringt ein paar bis 10% mehr FPS auf älteren CPUs und dem Steam Deck; ferne Schatten werden weicher, nahe bleiben gleich.",
     "launcher.effect_haze_fringe": "Farbsaum im Dunst",
     "launcher.effect_haze_fringe_hint": "Die chromatische Aberration des Spiels im hellen Dunst: gelbe und blaue Ränder um Objekte vor Nebel, am stärksten zu den Bildrändern hin. Scharfe Kantenglättung (DLAA, DLSS) lässt sie stärker hervortreten. Standard 0% gibt saubere Kanten; 100% ist wie ausgeliefert.",
     "launcher.effect_boy_wind": "Wind beim Jungen (Haare + Kleidung)",
@@ -685,10 +683,6 @@
     "menu:fog_distance": {
       "name": "Nebeldistanz",
       "what": "Wo der Nebel beginnt und seine volle Stärke erreicht. Standard 100% ist wie ausgeliefert; niedriger holt den Nebel näher."
-    },
-    "menu:shadow_distance": {
-      "name": "Schattendistanz",
-      "what": "Wie weit entfernt Objekte noch scharfe Schatten bekommen. Standard 100% ist wie ausgeliefert. 50% bringt ein paar bis 10% mehr FPS auf älteren CPUs und dem Steam Deck; ferne Schatten werden weicher, nahe bleiben gleich."
     },
     "menu:haze_fringe": {
       "name": "Farbsaum im Dunst",
@@ -1077,8 +1071,6 @@
     "The game's own sharpening filter. On by default: 100% is the original and the maximum (recommended).": "Der eigene Schärfefilter des Spiels. Standardmäßig an: 100% ist das Original und das Maximum (empfohlen).",
     "Fog distance": "Nebeldistanz",
     "Where the fog starts and reaches full strength. Default 100% is as shipped; lower brings the fog closer.": "Wo der Nebel beginnt und seine volle Stärke erreicht. Standard 100% ist wie ausgeliefert; niedriger holt den Nebel näher.",
-    "Shadow distance": "Schattendistanz",
-    "How far away objects still get sharp shadows. Default 100% is as shipped. 50% gives a few to 10% more FPS on older CPUs and the Steam Deck; far shadows get softer, near ones stay the same.": "Wie weit entfernt Objekte noch scharfe Schatten bekommen. Standard 100% ist wie ausgeliefert. 50% bringt ein paar bis 10% mehr FPS auf älteren CPUs und dem Steam Deck; ferne Schatten werden weicher, nahe bleiben gleich.",
     "Haze color fringe": "Farbsaum im Dunst",
     "The game's chromatic aberration on the light haze: yellow and blue edges around objects against fog, strongest toward the screen edges. Sharp anti-aliasing (DLAA, DLSS) makes it stand out more. Default 0% gives clean edges; 100% is as shipped.": "Die chromatische Aberration des Spiels im hellen Dunst: gelbe und blaue Ränder um Objekte vor Nebel, am stärksten zu den Bildrändern hin. Scharfe Kantenglättung (DLAA, DLSS) lässt sie stärker hervortreten. Standard 0% gibt saubere Kanten; 100% ist wie ausgeliefert.",
     "Wind and foliage": "Wind und Pflanzen",

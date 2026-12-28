@@ -18,7 +18,7 @@ python gate.py score BASE OUT                            # the verdict again on 
   source file is newer than the build, or the build is newer than the install (`--allow-stale` runs it anyway).
 - `--scenes fast` is `gate-fast.txt` (25 scenes, every stage), `full` is the list of `sweep.py` (218 scenes), or a file
   with `STAGE SCENE` lines. `check` takes every scene of BASE unless told otherwise.
-- `NAME=VALUE` after the folders sets a `TLG_` switch, for example `python gate.py check BASE OUT TLG_SHADOW_DISTANCE=10`.
+- `NAME=VALUE` after the folders sets a `TLG_` switch, for example `python gate.py check BASE OUT TLG_SHADOW_LITE=1`.
 - Exit code: 0 every scene clean, 1 a scene changed or failed (for `baseline`: a scene needs a look), 2 it could not run or
   is not complete.
 - Stopped halfway: the same command goes on where it was. One folder holds one build with one set of switches; anything

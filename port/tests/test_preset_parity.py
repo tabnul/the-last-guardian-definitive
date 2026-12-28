@@ -86,7 +86,6 @@ class DeckPreset(unittest.TestCase):
             look = {k: v for k, v in preset_share.GAME_LOWEND.items() if k not in ('motion_blur', 'dlaa', 'shadow_stagger')}
             self.assertTrue(preset_share.game_preset_matches(ini, look))
             self.assertEqual(ini['ssao'], '100')
-            self.assertEqual(ini['shadow_distance'], '100')  # owner 2026-12-28
         self.assertEqual(preset_share.DECK_FSR4_INI['upscaler'], 'fsr4')
 
     def test_deck_runs_the_arico_engine(self):
@@ -140,7 +139,6 @@ class LowendPreset(unittest.TestCase):
         """In-game Low-end PC = Stock lines + its extra lines; the launcher's = GAME_STOCK + the same."""
         self.assertEqual(preset_share.GAME_LOWEND, {**preset_share.GAME_STOCK, **self.cpp_lines(preset_share.LOWEND_SHADOW_1024)})
         self.assertEqual(preset_share.GAME_LOWEND['shadow_scale'], '0' if preset_share.LOWEND_SHADOW_1024 else '1')
-        self.assertEqual(preset_share.GAME_LOWEND['shadow_distance'], '100')  # 50 until 2026-12-29 (owner)
 
     def test_legacy_switch_keeps_the_game_shadow_size(self):
         """TLG_LEGACY_LOWEND_SHADOW=1 (issue 373): both sides leave the 1024 shadow maps out."""

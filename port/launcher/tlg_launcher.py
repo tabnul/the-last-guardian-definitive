@@ -621,10 +621,6 @@ TEXT = {
     'effect_fog_distance': 'Fog distance',
     'effect_fog_distance_hint': ('Where the fog starts and reaches full strength. Default 100% is as shipped; lower '
                                  'brings the fog closer.'),
-    'effect_shadow_distance': 'Shadow distance',
-    'effect_shadow_distance_hint': ('How far away objects still get sharp shadows. Default 100% is as shipped. '
-                                    '50% gives a few to 10% more FPS on older CPUs and the Steam Deck; far '
-                                    'shadows get softer, near ones stay the same.'),
     'effect_haze_fringe':'Haze color fringe',
     'effect_haze_fringe_hint': ("The game's chromatic aberration on the light haze: yellow and blue edges around "
                                 'objects against fog, strongest toward the screen edges. Sharp anti-aliasing (DLAA, '
@@ -884,7 +880,7 @@ LOD_BIAS_DEFAULT = -4
 ANISO_LEVELS = [0, 2, 4, 8, 16]  # 0 = the game's own (PS4); default 16
 EFFECTS = {'ssao': (100, 0, 400), 'bloom': (100, 0, 400), 'ssr': (100, 0, 400), 'motion_blur': (100, 0, 400),
            'vignette_add': (0, 0, 100), 'game_sharpen': (100, 0, 100),
-           'fog_distance': (100, 25, 400), 'shadow_distance': (100, 10, 100), 'haze_fringe': (0, 0, 100),
+           'fog_distance': (100, 25, 400), 'haze_fringe': (0, 0, 100),
            'boy_wind': (100, 0, 200),
            'tree_wind': (100, 0, 200), 'trico_feathers': (100, 0, 400),
            'fov': (70, 50, 110, '°')}

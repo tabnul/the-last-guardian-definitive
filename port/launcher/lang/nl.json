@@ -415,8 +415,6 @@
     "launcher.grass_hint": "De game beweegt het meeste gras maar elk 4e frame, wat schokkerig oogt bij hoge framerates. Uit is zoals uitgebracht.",
     "launcher.effect_fog_distance": "Mistafstand",
     "launcher.effect_fog_distance_hint": "Waar de mist begint en zijn volle sterkte bereikt. Standaard 100% is zoals uitgebracht; lager haalt de mist dichterbij.",
-    "launcher.effect_shadow_distance": "Schaduwafstand",
-    "launcher.effect_shadow_distance_hint": "Hoe ver weg objecten nog scherpe schaduwen krijgen. Standaard 100% is zoals uitgebracht. 50% geeft een paar tot 10% meer FPS op oudere CPU's en de Steam Deck; verre schaduwen worden zachter, dichtbij blijft gelijk.",
     "launcher.effect_haze_fringe": "Kleurrand in de nevel",
     "launcher.effect_haze_fringe_hint": "De chromatische aberratie van de game op de lichte nevel: gele en blauwe randen rond objecten tegen mist, het sterkst richting de randen van het scherm. Scherpe anti-aliasing (DLAA, DLSS) laat het meer opvallen. Standaard 0% geeft schone randen; 100% is zoals uitgebracht.",
     "launcher.effect_boy_wind": "Wind bij de jongen (haar + kleding)",
@@ -690,10 +688,6 @@
     "menu:fog_distance": {
       "name": "Mistafstand",
       "what": "Waar de mist begint en zijn volle sterkte bereikt. Standaard 100% is zoals uitgebracht; lager haalt de mist dichterbij."
-    },
-    "menu:shadow_distance": {
-      "name": "Schaduwafstand",
-      "what": "Hoe ver weg objecten nog scherpe schaduwen krijgen. Standaard 100% is zoals uitgebracht. 50% geeft een paar tot 10% meer FPS op oudere CPU's en de Steam Deck; verre schaduwen worden zachter, dichtbij blijft gelijk."
     },
     "menu:haze_fringe": {
       "name": "Kleurrand in de nevel",
@@ -1086,8 +1080,6 @@
     "The game's own sharpening filter. On by default: 100% is the original and the maximum (recommended).": "Het eigen verscherpingsfilter van de game. Standaard aan: 100% is het origineel en het maximum (aanbevolen).",
     "Fog distance": "Mistafstand",
     "Where the fog starts and reaches full strength. Default 100% is as shipped; lower brings the fog closer.": "Waar de mist begint en zijn volle sterkte bereikt. Standaard 100% is zoals uitgebracht; lager haalt de mist dichterbij.",
-    "Shadow distance": "Schaduwafstand",
-    "How far away objects still get sharp shadows. Default 100% is as shipped. 50% gives a few to 10% more FPS on older CPUs and the Steam Deck; far shadows get softer, near ones stay the same.": "Hoe ver weg objecten nog scherpe schaduwen krijgen. Standaard 100% is zoals uitgebracht. 50% geeft een paar tot 10% meer FPS op oudere CPU's en de Steam Deck; verre schaduwen worden zachter, dichtbij blijft gelijk.",
     "Haze color fringe": "Kleurrand in de nevel",
     "The game's chromatic aberration on the light haze: yellow and blue edges around objects against fog, strongest toward the screen edges. Sharp anti-aliasing (DLAA, DLSS) makes it stand out more. Default 0% gives clean edges; 100% is as shipped.": "De chromatische aberratie van de game op de lichte nevel: gele en blauwe randen rond objecten tegen mist, het sterkst richting de randen van het scherm. Scherpe anti-aliasing (DLAA, DLSS) laat het meer opvallen. Standaard 0% geeft schone randen; 100% is zoals uitgebracht.",
     "Wind and foliage": "Wind en begroeiing",

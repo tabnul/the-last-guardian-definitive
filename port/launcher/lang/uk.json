@@ -415,8 +415,6 @@
     "launcher.grass_hint": "Гра рухає більшість трави лише кожен 4-й кадр, що виглядає ривками при високій частоті кадрів. Вимк. — як випущено.",
     "launcher.effect_fog_distance": "Відстань туману",
     "launcher.effect_fog_distance_hint": "Де туман починається й досягає повної сили. Типові 100% — як випущено; нижче наближає туман.",
-    "launcher.effect_shadow_distance": "Відстань тіней",
-    "launcher.effect_shadow_distance_hint": "Наскільки далекі об'єкти ще отримують чіткі тіні. Типово 100% — як у релізі. 50% дає від кількох до 10% більше FPS на старіших процесорах і Steam Deck; далекі тіні стають м'якшими, близькі не змінюються.",
     "launcher.effect_haze_fringe": "Кольорова облямівка серпанку",
     "launcher.effect_haze_fringe_hint": "Хроматична аберація гри на світловому серпанку: жовті й сині краї навколо об'єктів на тлі туману, найсильніші до країв екрана. Чітке згладжування (DLAA, DLSS) робить її помітнішою. Типові 0% дають чисті краї; 100% — як випущено.",
     "launcher.effect_boy_wind": "Вітер хлопчика (волосся + одяг)",
@@ -690,10 +688,6 @@
     "menu:fog_distance": {
       "name": "Відстань туману",
       "what": "Де туман починається й досягає повної сили. Типові 100% — як випущено; нижче наближає туман."
-    },
-    "menu:shadow_distance": {
-      "name": "Відстань тіней",
-      "what": "Наскільки далекі об'єкти ще отримують чіткі тіні. Типово 100% — як у релізі. 50% дає від кількох до 10% більше FPS на старіших процесорах і Steam Deck; далекі тіні стають м'якшими, близькі не змінюються."
     },
     "menu:haze_fringe": {
       "name": "Кольорова облямівка серпанку",
@@ -1086,8 +1080,6 @@
     "The game's own sharpening filter. On by default: 100% is the original and the maximum (recommended).": "Власний фільтр різкості гри. Типово ввімкнено: 100% — оригінал і максимум (рекомендовано).",
     "Fog distance": "Відстань туману",
     "Where the fog starts and reaches full strength. Default 100% is as shipped; lower brings the fog closer.": "Де туман починається й досягає повної сили. Типові 100% — як випущено; нижче наближає туман.",
-    "Shadow distance": "Відстань тіней",
-    "How far away objects still get sharp shadows. Default 100% is as shipped. 50% gives a few to 10% more FPS on older CPUs and the Steam Deck; far shadows get softer, near ones stay the same.": "Наскільки далекі об'єкти ще отримують чіткі тіні. Типово 100% — як у релізі. 50% дає від кількох до 10% більше FPS на старіших процесорах і Steam Deck; далекі тіні стають м'якшими, близькі не змінюються.",
     "Haze color fringe": "Кольорова облямівка серпанку",
     "The game's chromatic aberration on the light haze: yellow and blue edges around objects against fog, strongest toward the screen edges. Sharp anti-aliasing (DLAA, DLSS) makes it stand out more. Default 0% gives clean edges; 100% is as shipped.": "Хроматична аберація гри на світловому серпанку: жовті й сині краї навколо об'єктів на тлі туману, найсильніші до країв екрана. Чітке згладжування (DLAA, DLSS) робить її помітнішою. Типові 0% дають чисті краї; 100% — як випущено.",
     "Wind and foliage": "Вітер і рослинність",

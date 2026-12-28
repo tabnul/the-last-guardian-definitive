@@ -44,7 +44,7 @@ const char* const EnvSwitches[] = {
     "TLG_TRICO_HELMET", "TLG_BOY_TATTOOS", "TLG_BUTTON_ICONS", "TLG_HIDE_HINTS", "TLG_MOD_TREASURES", "TLG_MOD_HORNS",
     "TLG_MOD_PLAYS", "TLG_MOD_THROW_UP", "TLG_MOD_HINTS", "TLG_MOD_FOXTAIL", "TLG_MOD_MISCHIEF",
     "TLG_TRUST_METER", "TLG_CAS", "TLG_COLOR_ADJUST", "TLG_HDR", "TLG_FG", "TLG_ARENA_RELEASE",
-    "TLG_GC_LIVE_BUDGET", "TLG_SHADOW_DISTANCE", "TLG_SHADOW_LITE", "TLG_SHADER_PREBUILD",
+    "TLG_GC_LIVE_BUDGET", "TLG_SHADOW_LITE", "TLG_SHADER_PREBUILD",
     "TLG_ASYNC_SHADERS", "TLG_OBJECT_MOTION", "TLG_ENGINE_FPS", "TLG_RESOLUTION_PATCH",
     "TLG_RENDER_RESOLUTION", "TLG_RENDER_RES", "TLG_SETTINGS_RELOAD"};
 
@@ -60,7 +60,7 @@ const char* const Keys[] = {
     "object_motion", "reactive_scale", "reactive_threshold", "reactive_max", "fsr_velocity", "dlss_preset",
     "debug_view", "show_fps", "display_mode", "vsync", "fps_limit", "fsr1", "rcas", "rcas_strength",
     "game_smaa", "dlaa", "level_select", "shadow_scale", "bloom", "dof", "motion_blur", "vignette_add",
-    "ssao", "ssr", "game_sharpen", "shadow_distance", "trico_feathers", "boy_wind", "tree_wind",
+    "ssao", "ssr", "game_sharpen", "trico_feathers", "boy_wind", "tree_wind",
     "fog_distance", "haze_fringe", "grass_smooth", "shadow_lite", "fov", "lod_bias", "texture_pack",
     "aniso", "smaa", "cas", "cas_strength", "color_adjust", "color_brightness", "color_contrast",
     "color_saturation", "color_gamma", "frames_queued", "frame_generation", "readback_batch",
@@ -71,7 +71,8 @@ const char* const Keys[] = {
     "resolution", "render_resolution" /* removed (issue 368): Load ignores it */, "engine_fps", "hdr", "photo_hdr", "deferred_readback", "stale_readback",
     "restart_unconfirmed", "fsr4_auto_exposure", "fsr4_invert_jitter", "live_resolution",
     "mouse_enabled", "mouse_invert_y", "mouse_sensitivity", "output_res", "not_a_key",
-    "mouse_smoothing" /* removed (issue #136): old files keep it, Load ignores it */};
+    "mouse_smoothing" /* removed (issue #136): old files keep it, Load ignores it */,
+    "shadow_distance" /* removed: old files keep it, Load ignores it */};
 
 const char* const ConfigPath = "settings-snapshot-test.ini";
 
@@ -189,11 +190,16 @@ int main(int argc, char** argv) {
                              {"TLG_UPSCALE_PRESET", "3"}, {"TLG_FRAMES_AHEAD", "2"}, {"TLG_DLSS_PRESET", "12"},
                              {"TLG_MOUSE_SENS", "0.01"}, {"TLG_TRICO_DROOL", "2"}, {"TLG_TRICO_HELMET", "4"},
                              {"TLG_BUTTON_ICONS", "playstation"}, {"TLG_TRUST_METER", "2"}, {"TLG_FG", "2"},
-                             {"TLG_SHADOW_DISTANCE", "250"}, {"TLG_ENGINE_FPS", "1000"}});
+                             {"TLG_ENGINE_FPS", "1000"}});
     EnvStep("env: upscaler dlss", {{"TLG_UPSCALER", "dlss"}});
     EnvStep("env: upscaler fsr4", {{"TLG_UPSCALER", "fsr4"}});
     EnvStep("env: upscaler bogus", {{"TLG_UPSCALER", "bogus"}});
     Step("back to a normal file", "aa_row=1\nupscaler=dlss\ndlaa=1\npreset=1\n");
+    // The removed shadow distance (Low-end PC had 50): no effect, and the file is that preset again.
+    TlgSettings::ApplyGraphicsPreset(2);
+    TlgSettings::Save();
+    Step("old Low-end PC file with the removed shadow distance", (ReadAll(ConfigPath) + "shadow_distance=50\n").c_str());
+    assert(TlgSettings::GraphicsPresetNames()[2] == "Low-end PC" && TlgSettings::MatchingGraphicsPreset() == 2);
     std::remove(ConfigPath);
 
     const char* snapshot = argv[1];

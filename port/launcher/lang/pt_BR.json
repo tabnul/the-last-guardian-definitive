@@ -386,8 +386,6 @@
     "launcher.grass_hint": "O jogo move a maior parte da grama só a cada 4 quadros, o que fica truncado em taxas altas. Desligado é o original.",
     "launcher.effect_fog_distance": "Distância da neblina",
     "launcher.effect_fog_distance_hint": "Onde a neblina começa e chega à força total. Padrão 100% é o original; mais baixo traz a neblina mais perto.",
-    "launcher.effect_shadow_distance": "Distância das sombras",
-    "launcher.effect_shadow_distance_hint": "Até que distância os objetos ainda recebem sombras nítidas. O padrão de 100% é como foi lançado. 50% dá de alguns a 10% mais FPS em CPUs antigas e no Steam Deck; sombras distantes ficam mais suaves, as próximas não mudam.",
     "launcher.effect_haze_fringe": "Franja colorida na névoa",
     "launcher.effect_haze_fringe_hint": "A aberração cromática do jogo na névoa de luz: bordas amarelas e azuis em volta de objetos contra a neblina, mais fortes perto das bordas da tela. O anti-aliasing nítido (DLAA, DLSS) a deixa mais visível. Padrão 0% deixa as bordas limpas; 100% é o original.",
     "launcher.effect_boy_wind": "Vento no menino (cabelo + roupa)",
@@ -683,10 +681,6 @@
     "menu:fog_distance": {
       "name": "Distância da neblina",
       "what": "Onde a neblina começa e chega à força total. Padrão 100% é o original; mais baixo traz a neblina mais perto."
-    },
-    "menu:shadow_distance": {
-      "name": "Distância das sombras",
-      "what": "Até que distância os objetos ainda recebem sombras nítidas. O padrão de 100% é como foi lançado. 50% dá de alguns a 10% mais FPS em CPUs antigas e no Steam Deck; sombras distantes ficam mais suaves, as próximas não mudam."
     },
     "menu:haze_fringe": {
       "name": "Franja colorida na névoa",
@@ -1074,8 +1068,6 @@
     "The game's own sharpening filter. On by default: 100% is the original and the maximum (recommended).": "O filtro de nitidez do próprio jogo. Ligado por padrão: 100% é o original e o máximo (recomendado).",
     "Fog distance": "Distância da neblina",
     "Where the fog starts and reaches full strength. Default 100% is as shipped; lower brings the fog closer.": "Onde a neblina começa e chega à força total. Padrão 100% é o original; mais baixo traz a neblina mais perto.",
-    "Shadow distance": "Distância das sombras",
-    "How far away objects still get sharp shadows. Default 100% is as shipped. 50% gives a few to 10% more FPS on older CPUs and the Steam Deck; far shadows get softer, near ones stay the same.": "Até que distância os objetos ainda recebem sombras nítidas. O padrão de 100% é como foi lançado. 50% dá de alguns a 10% mais FPS em CPUs antigas e no Steam Deck; sombras distantes ficam mais suaves, as próximas não mudam.",
     "Haze color fringe": "Franja colorida na névoa",
     "The game's chromatic aberration on the light haze: yellow and blue edges around objects against fog, strongest toward the screen edges. Sharp anti-aliasing (DLAA, DLSS) makes it stand out more. Default 0% gives clean edges; 100% is as shipped.": "A aberração cromática do jogo na névoa de luz: bordas amarelas e azuis em volta de objetos contra a neblina, mais fortes perto das bordas da tela. O anti-aliasing nítido (DLAA, DLSS) a deixa mais visível. Padrão 0% deixa as bordas limpas; 100% é o original.",
     "Wind and foliage": "Vento e vegetação",

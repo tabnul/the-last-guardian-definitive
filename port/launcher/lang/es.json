@@ -388,8 +388,6 @@
     "launcher.grass_hint": "El juego mueve la mayor parte de la hierba solo cada 4 fotogramas, lo que se ve a saltos a tasas altas. Desactivado es como salió.",
     "launcher.effect_fog_distance": "Distancia de la niebla",
     "launcher.effect_fog_distance_hint": "Dónde empieza la niebla y dónde alcanza su máxima intensidad. El 100% predeterminado es como salió; más bajo acerca la niebla.",
-    "launcher.effect_shadow_distance": "Distancia de sombras",
-    "launcher.effect_shadow_distance_hint": "Hasta qué distancia los objetos siguen teniendo sombras nítidas. El 100% predeterminado es como se lanzó. 50% da entre un poco y un 10% más de FPS en CPU antiguas y en Steam Deck; las sombras lejanas se suavizan, las cercanas no cambian.",
     "launcher.effect_haze_fringe": "Franja de color de la bruma",
     "launcher.effect_haze_fringe_hint": "La aberración cromática del juego en la bruma luminosa: bordes amarillos y azules alrededor de objetos contra la niebla, más fuertes hacia los bordes de la pantalla. Un antialiasing nítido (DLAA, DLSS) hace que destaque más. El 0% predeterminado da bordes limpios; 100% es como salió.",
     "launcher.effect_boy_wind": "Viento en el niño (pelo + ropa)",
@@ -685,10 +683,6 @@
     "menu:fog_distance": {
       "name": "Distancia de la niebla",
       "what": "Dónde empieza la niebla y dónde alcanza su máxima intensidad. El 100% predeterminado es como salió; más bajo acerca la niebla."
-    },
-    "menu:shadow_distance": {
-      "name": "Distancia de sombras",
-      "what": "Hasta qué distancia los objetos siguen teniendo sombras nítidas. El 100% predeterminado es como se lanzó. 50% da entre un poco y un 10% más de FPS en CPU antiguas y en Steam Deck; las sombras lejanas se suavizan, las cercanas no cambian."
     },
     "menu:haze_fringe": {
       "name": "Franja de color de la bruma",
@@ -1077,8 +1071,6 @@
     "The game's own sharpening filter. On by default: 100% is the original and the maximum (recommended).": "El filtro de nitidez propio del juego. Activado por defecto: 100% es el original y el máximo (recomendado).",
     "Fog distance": "Distancia de la niebla",
     "Where the fog starts and reaches full strength. Default 100% is as shipped; lower brings the fog closer.": "Dónde empieza la niebla y dónde alcanza su máxima intensidad. El 100% predeterminado es como salió; más bajo acerca la niebla.",
-    "Shadow distance": "Distancia de sombras",
-    "How far away objects still get sharp shadows. Default 100% is as shipped. 50% gives a few to 10% more FPS on older CPUs and the Steam Deck; far shadows get softer, near ones stay the same.": "Hasta qué distancia los objetos siguen teniendo sombras nítidas. El 100% predeterminado es como se lanzó. 50% da entre un poco y un 10% más de FPS en CPU antiguas y en Steam Deck; las sombras lejanas se suavizan, las cercanas no cambian.",
     "Haze color fringe": "Franja de color de la bruma",
     "The game's chromatic aberration on the light haze: yellow and blue edges around objects against fog, strongest toward the screen edges. Sharp anti-aliasing (DLAA, DLSS) makes it stand out more. Default 0% gives clean edges; 100% is as shipped.": "La aberración cromática del juego en la bruma luminosa: bordes amarillos y azules alrededor de objetos contra la niebla, más fuertes hacia los bordes de la pantalla. Un antialiasing nítido (DLAA, DLSS) hace que destaque más. El 0% predeterminado da bordes limpios; 100% es como salió.",
     "Wind and foliage": "Viento y vegetación",

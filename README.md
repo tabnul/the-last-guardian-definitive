@@ -229,7 +229,7 @@ Each setting shows what the game originally used and what we recommend.
   stage); no limit setting overrules that.
 - **Steam Deck (experimental):** the **Steam Deck FSR 4** entry in the launcher's preset list,
   next to Stock and Recommended. It turns on the [Arico Engine](docs/arico-engine.md) and sets
-  1280x800 with Quality upscaling, a 30 FPS lock, no frame generation, lighter shadows (at full distance),
+  1280x800 with Quality upscaling, a 30 FPS lock, no frame generation, lighter shadows,
   shadow timing and two Steam Deck debug flags. Ambient occlusion and the far landscape stay on.
   Picking another preset puts the renderer and the flags back as they were. Every release is
   checked on a Steam Deck, aimed at a steady 30 FPS. Tell us how it runs.

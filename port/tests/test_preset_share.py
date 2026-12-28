@@ -263,14 +263,26 @@ class ValidationTests(Base):
         presets = preset_share.launcher_presets(Path(tempfile.mkdtemp()))
         self.assertEqual(presets[preset_share.current_preset(presets, ini, settings)][0], preset_share.LOWEND_NAME)
 
-    def test_a_deck_setup_from_before_the_shadow_distance_change_still_counts(self):
-        # The Deck entry had shadow_distance 50 until 2026-12-28: picking it again must not save the
-        # Deck's own 1280x800 at 30 as the player's values.
-        settings = {**preset_share.DECK_SETTINGS}
-        ini = {**preset_share.DECK_FSR4_INI, 'shadow_distance': '50'}
-        self.assertTrue(preset_share.on_deck(settings, ini))
-        preset_share.remember_before_deck(settings, ini)
-        self.assertNotIn(preset_share.BEFORE_DECK, settings)
+    def test_an_old_shadow_distance_is_ignored(self):
+        # The setting was removed 2026-12-29; Low-end PC and the Deck entry had 50 before. An old tlg.ini
+        # with it matches those presets, and picking the Deck entry again must not save the Deck's own
+        # 1280x800 at 30 as the player's values.
+        presets = preset_share.launcher_presets(Path(tempfile.mkdtemp()))
+        deck = {**preset_share.DECK_SETTINGS}
+        for values, settings, name in ((preset_share.GAME_LOWEND, {}, preset_share.LOWEND_NAME),
+                                       (preset_share.DECK_FSR4_INI, deck, preset_share.DECK_NAME)):
+            index = preset_share.current_preset(presets, {**values, 'shadow_distance': '50'}, settings)
+            self.assertEqual(presets[index][0], name)
+        preset_share.remember_before_deck(deck, {**preset_share.DECK_FSR4_INI, 'shadow_distance': '50'})
+        self.assertNotIn(preset_share.BEFORE_DECK, deck)
+        # A saved preset file and a shared preset that carry it load without it and without a warning.
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / 'mine.ini').write_text('bloom=60\nshadow_distance=50\n', encoding='utf-8')
+            self.assertEqual(preset_share.game_presets(folder)[-1], ('mine', {'bloom': '60'}))
+        preset, problems = preset_share.parse_preset({
+            'format': preset_share.FORMAT, 'version': 1, 'game': preset_share.GAME,
+            'items': {'menu:bloom': '60', 'menu:shadow_distance': '50'}})
+        self.assertEqual((preset['items'], problems), ({'menu:bloom': '60'}, []))
 
     def test_leaving_the_deck_entry_without_saved_values_and_keeping_later_choices(self):
         defaults = {'resolution': '1920x1080', 'frame_rate': '30', 'renderer': 'default'}

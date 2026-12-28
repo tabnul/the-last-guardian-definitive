@@ -388,8 +388,6 @@
     "launcher.grass_hint": "Le jeu n'anime la plupart de l'herbe qu'une image sur 4, ce qui paraît saccadé à haute fréquence d'images. Désactivé correspond au jeu d'origine.",
     "launcher.effect_fog_distance": "Distance du brouillard",
     "launcher.effect_fog_distance_hint": "Où le brouillard commence et atteint sa pleine intensité. Par défaut 100% correspond au jeu d'origine ; plus bas rapproche le brouillard.",
-    "launcher.effect_shadow_distance": "Distance des ombres",
-    "launcher.effect_shadow_distance_hint": "Jusqu'à quelle distance les objets gardent des ombres nettes. 100 % par défaut, comme à la sortie. 50 % donne de quelques % à 10 % de FPS en plus sur les anciens CPU et le Steam Deck ; les ombres lointaines deviennent plus douces, les proches restent identiques.",
     "launcher.effect_haze_fringe": "Frange colorée de la brume",
     "launcher.effect_haze_fringe_hint": "L'aberration chromatique du jeu sur la brume lumineuse : bords jaunes et bleus autour des objets devant le brouillard, plus forts vers les bords de l'écran. Un anticrénelage net (DLAA, DLSS) la fait davantage ressortir. Par défaut 0% donne des bords propres ; 100% correspond au jeu d'origine.",
     "launcher.effect_boy_wind": "Vent sur le garçon (cheveux + vêtements)",
@@ -685,10 +683,6 @@
     "menu:fog_distance": {
       "name": "Distance du brouillard",
       "what": "Où le brouillard commence et atteint sa pleine intensité. Par défaut 100% correspond au jeu d'origine ; plus bas rapproche le brouillard."
-    },
-    "menu:shadow_distance": {
-      "name": "Distance des ombres",
-      "what": "Jusqu'à quelle distance les objets gardent des ombres nettes. 100 % par défaut, comme à la sortie. 50 % donne de quelques % à 10 % de FPS en plus sur les anciens CPU et le Steam Deck ; les ombres lointaines deviennent plus douces, les proches restent identiques."
     },
     "menu:haze_fringe": {
       "name": "Frange colorée de la brume",
@@ -1077,8 +1071,6 @@
     "The game's own sharpening filter. On by default: 100% is the original and the maximum (recommended).": "Le filtre de netteté propre au jeu. Activé par défaut : 100% est l'original et le maximum (recommandé).",
     "Fog distance": "Distance du brouillard",
     "Where the fog starts and reaches full strength. Default 100% is as shipped; lower brings the fog closer.": "Où le brouillard commence et atteint sa pleine intensité. Par défaut 100% correspond au jeu d'origine ; plus bas rapproche le brouillard.",
-    "Shadow distance": "Distance des ombres",
-    "How far away objects still get sharp shadows. Default 100% is as shipped. 50% gives a few to 10% more FPS on older CPUs and the Steam Deck; far shadows get softer, near ones stay the same.": "Jusqu'à quelle distance les objets gardent des ombres nettes. 100 % par défaut, comme à la sortie. 50 % donne de quelques % à 10 % de FPS en plus sur les anciens CPU et le Steam Deck ; les ombres lointaines deviennent plus douces, les proches restent identiques.",
     "Haze color fringe": "Frange colorée de la brume",
     "The game's chromatic aberration on the light haze: yellow and blue edges around objects against fog, strongest toward the screen edges. Sharp anti-aliasing (DLAA, DLSS) makes it stand out more. Default 0% gives clean edges; 100% is as shipped.": "L'aberration chromatique du jeu sur la brume lumineuse : bords jaunes et bleus autour des objets devant le brouillard, plus forts vers les bords de l'écran. Un anticrénelage net (DLAA, DLSS) la fait davantage ressortir. Par défaut 0% donne des bords propres ; 100% correspond au jeu d'origine.",
     "Wind and foliage": "Vent et végétation",

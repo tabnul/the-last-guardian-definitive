@@ -1186,8 +1186,6 @@ void ImageTab() {
                   TR("The game's own sharpening filter. On by default: 100% is the original and the maximum (recommended)."), d.game_sharpen, 100);
         SliderRow(TR("Fog distance"), s.fog_distance, 25, 400, "%d%%",
                   TR("Where the fog starts and reaches full strength. Default 100% is as shipped; lower brings the fog closer."), d.fog_distance, 100);
-        SliderRow(TR("Shadow distance"), s.shadow_distance, 10, 100, "%d%%",
-                  TR("How far away objects still get sharp shadows. Default 100% is as shipped. 50% gives a few to 10% more FPS on older CPUs and the Steam Deck; far shadows get softer, near ones stay the same."), d.shadow_distance, 100);
         static const char* const lite_labels[] = {TR("Off (default)"), TR("On (lighter)")};
         static const int lite_values[] = {0, 1};
         ChoiceRow(TR("Lite shadows"), s.shadow_lite, lite_labels, lite_values, 2,

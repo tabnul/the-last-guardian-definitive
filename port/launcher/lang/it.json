@@ -415,8 +415,6 @@
     "launcher.grass_hint": "Il gioco muove gran parte dell'erba solo ogni 4 frame, il che sembra a scatti con frame rate alti. Disattivato è come uscito.",
     "launcher.effect_fog_distance": "Distanza della nebbia",
     "launcher.effect_fog_distance_hint": "Dove la nebbia inizia e raggiunge la piena intensità. Il predefinito 100% è come uscito; più basso avvicina la nebbia.",
-    "launcher.effect_shadow_distance": "Distanza delle ombre",
-    "launcher.effect_shadow_distance_hint": "Fino a che distanza gli oggetti hanno ancora ombre nitide. Il 100% predefinito è come all'uscita. 50% dà da qualche punto a un 10% di FPS in più su CPU vecchie e su Steam Deck; le ombre lontane diventano più morbide, quelle vicine restano uguali.",
     "launcher.effect_haze_fringe": "Frange colorate della foschia",
     "launcher.effect_haze_fringe_hint": "L'aberrazione cromatica del gioco sulla foschia luminosa: bordi gialli e blu intorno agli oggetti contro la nebbia, più forti verso i bordi dello schermo. Un anti-aliasing nitido (DLAA, DLSS) la fa risaltare di più. Il predefinito 0% dà bordi puliti; 100% è come uscito.",
     "launcher.effect_boy_wind": "Vento sul ragazzo (capelli + vestiti)",
@@ -690,10 +688,6 @@
     "menu:fog_distance": {
       "name": "Distanza della nebbia",
       "what": "Dove la nebbia inizia e raggiunge la piena intensità. Il predefinito 100% è come uscito; più basso avvicina la nebbia."
-    },
-    "menu:shadow_distance": {
-      "name": "Distanza delle ombre",
-      "what": "Fino a che distanza gli oggetti hanno ancora ombre nitide. Il 100% predefinito è come all'uscita. 50% dà da qualche punto a un 10% di FPS in più su CPU vecchie e su Steam Deck; le ombre lontane diventano più morbide, quelle vicine restano uguali."
     },
     "menu:haze_fringe": {
       "name": "Frange colorate della foschia",
@@ -1086,8 +1080,6 @@
     "The game's own sharpening filter. On by default: 100% is the original and the maximum (recommended).": "Il filtro di nitidezza del gioco stesso. Attivo di default: 100% è l'originale e il massimo (consigliato).",
     "Fog distance": "Distanza della nebbia",
     "Where the fog starts and reaches full strength. Default 100% is as shipped; lower brings the fog closer.": "Dove la nebbia inizia e raggiunge la piena intensità. Il predefinito 100% è come uscito; più basso avvicina la nebbia.",
-    "Shadow distance": "Distanza delle ombre",
-    "How far away objects still get sharp shadows. Default 100% is as shipped. 50% gives a few to 10% more FPS on older CPUs and the Steam Deck; far shadows get softer, near ones stay the same.": "Fino a che distanza gli oggetti hanno ancora ombre nitide. Il 100% predefinito è come all'uscita. 50% dà da qualche punto a un 10% di FPS in più su CPU vecchie e su Steam Deck; le ombre lontane diventano più morbide, quelle vicine restano uguali.",
     "Haze color fringe": "Frange colorate della foschia",
     "The game's chromatic aberration on the light haze: yellow and blue edges around objects against fog, strongest toward the screen edges. Sharp anti-aliasing (DLAA, DLSS) makes it stand out more. Default 0% gives clean edges; 100% is as shipped.": "L'aberrazione cromatica del gioco sulla foschia luminosa: bordi gialli e blu intorno agli oggetti contro la nebbia, più forti verso i bordi dello schermo. Un anti-aliasing nitido (DLAA, DLSS) la fa risaltare di più. Il predefinito 0% dà bordi puliti; 100% è come uscito.",
     "Wind and foliage": "Vento e vegetazione",
