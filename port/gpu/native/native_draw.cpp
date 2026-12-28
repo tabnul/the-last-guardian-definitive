@@ -8013,6 +8013,7 @@ u64 PS4_SYSV_ABI TagAscCounterReadback(u64 jcc, u64 buffer, u64 view, u64 a3, u6
         pending = Rd<u32>(jcc, 0x2158 + slot * 4);
     }
     if (Vkb::On() && slot != 0xffffffffu && pending == 0xffffffffu) [[unlikely]] {
+        TakePendingMapCopies(); // issue 85: the counter goes into a buffer the game may just have mapped and filled
         const Core::Vkb::QueueScope queue_scope{AsyncQueueOf(jcc)}; // issue 74: the async compute context's work
         (void)Core::Vkb::CopyFromGds(Rd<u32>(jcc, 0x22f8) + slot * 4ull, memory, sizeof(u32)); // the GPU counter, GDS to memory in the frame stream
         Wr<u32>(buffer, 0x2c, Rd<u32>(jcc, 0x22fc));
@@ -8058,6 +8059,7 @@ u64 PS4_SYSV_ABI TagAscCounterReadback(u64 jcc, u64 buffer, u64 view, u64 a3, u6
         // fill at this point of the frame stream, in the game's order, like the copy from GDS. The engine's own processor write landed at record time, while
         // earlier work on the buffer could still be in flight, and never reached a device copy of it. TLG_VKB_COUNTER_VALUE_STREAM=0: that old write.
         if (Vkb::On() && CounterValueInStream()) [[unlikely]] {
+            TakePendingMapCopies(); // issue 85
             if (Core::Vkb::FillBuffer(memory, sizeof(u32), value)) {
                 Live().counter_value_stream.fetch_add(1, std::memory_order_relaxed);
             } else { // not one of our buffers (counted; the engine's write is the only way left)
@@ -8127,6 +8129,7 @@ u64 PS4_SYSV_ABI TagCopyStructureCount(u64 ctx, u64 buffer, u64 offset, u64 view
         return 0; // the game's function as it is
     }
     if (Rd<u32>(ctx, 0x20d8 + slot * 4) == 0xffffffffu) {
+        TakePendingMapCopies(); // issue 85
         (void)Core::Vkb::CopyFromGds(Rd<u32>(ctx, 0x130b8) + slot * 4ull, memory, sizeof(u32));
         Wr<u32>(buffer, 0x2c, Rd<u32>(ctx, 0x47ac)); // the engine's use stamp (frame stamp), as its function does
         return 1;
@@ -15330,6 +15333,9 @@ bool GraphicsLabelFence(u64 address) {
     }
     VkbGraphicsFence(address, 0x10, false);
     return true;
+}
+bool MapCopiesWaiting() {
+    return !t_map_copies.empty();
 }
 void TakeMapCopiesAtSubmit() {
     render_thread.store(ThisThread(), std::memory_order_relaxed);

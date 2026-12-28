@@ -45,6 +45,7 @@
 
 namespace Core::NativeDraw {
 nlohmann::json MapCopyReport(); // (native_draw.cpp; late check)
+bool MapCopiesWaiting();        // (native_draw.cpp)
 }
 namespace Core::Vkb::Stream {
 namespace {
@@ -750,6 +751,7 @@ bool GpuWrote(const LateRead& r) {
     return it != h->second.begin() && std::prev(it)->second > r.begin;
 }
 std::atomic<u64> c_late_reads{0}, c_late_changed{0}, c_late_cut_short{0}, c_late_not_the_games{0}, c_late_gpu{0}, c_late_submits{0}, c_late_bytes{0}, c_late_again{0};
+std::array<std::atomic<u64>, static_cast<u32>(Work::Count)> c_passed_map_copy{}; ///< (issue 85) by kind: jobs made while a copy of the same thread's Map still waits. Only work that touches no mapped buffer may
 /// (a recording thread) what the command about to be recorded reads and writes
 void NoteLate(std::span<const Use> uses) {
     for (const Use& u : uses) {
@@ -838,6 +840,10 @@ void CompareLate(u32 queue) {
 }
 nlohmann::json LateReport(const Core::DebugServer::Params&) {
     std::scoped_lock lock{late_mutex};
+    nlohmann::json passed = nlohmann::json::array();
+    for (const auto& n : c_passed_map_copy) {
+        passed.push_back(n.load());
+    }
     nlohmann::json late = nlohmann::json::array();
     std::map<std::pair<u32, u32>, u64> by_kind;
     for (const auto& [k, s] : late_stats) {
@@ -852,7 +858,7 @@ nlohmann::json LateReport(const Core::DebugServer::Params&) {
         kinds.push_back({{"queue", k.first}, {"work", k.second}, {"reads", n}});
     }
     return {{"on", LateCheckOn()}, {"mode", Core::TestDelay::ReleaseMode()}, {"reads", c_late_reads.load()}, {"bytes_hashed", c_late_bytes.load()}, {"late", c_late_changed.load()},
-            {"submits", c_late_submits.load()}, {"copied_again", c_late_again.load()}, {"longer_than_hashed", c_late_cut_short.load()}, {"not_the_games_memory", c_late_not_the_games.load()},
+            {"submits", c_late_submits.load()}, {"copied_again", c_late_again.load()}, {"passed_a_waiting_map_copy", passed}, {"longer_than_hashed", c_late_cut_short.load()}, {"not_the_games_memory", c_late_not_the_games.load()},
             {"changed_by_the_gpu", c_late_gpu.load()}, {"map_copies", Core::NativeDraw::MapCopyReport()}, {"reads_by_queue_and_work", kinds}, {"late_reads", late}};
 }
 } // namespace
@@ -2529,6 +2535,9 @@ void EnqueueNoHook(std::unique_ptr<Job> job) {
     EnqueueImpl(std::move(job));
 }
 void Enqueue(std::unique_ptr<Job> job) {
+    if (LateCheckOn() && Core::NativeDraw::MapCopiesWaiting()) [[unlikely]] {
+        c_passed_map_copy[std::min<u32>(static_cast<u32>(job->work), static_cast<u32>(Work::Count) - 1)].fetch_add(1, std::memory_order_relaxed);
+    }
     if (auto* hook = g_before_enqueue.load(std::memory_order_acquire)) {
         hook(static_cast<u32>(job->work));
     }
