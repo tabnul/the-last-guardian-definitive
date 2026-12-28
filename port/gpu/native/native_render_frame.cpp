@@ -1139,12 +1139,15 @@ u64 PS4_SYSV_ABI ExtraFrames(GuestHooks::MidContext* c) {
     }
     constexpr u64 RequestSlot = 0x0689ef00;
     const u64 device = c->r15;
-    u32 done = 0;
+    u32 done = 0, frozen_frames = 0;
     while (Core::TestDelay::FreezeSim() || (done < max && R<u64>(Global(RequestSlot)) == 0)) { // (freeze_sim: the same tick until cleared, test only)
         if (Core::NativePresenter::Pending() > 1) { // the presenter is behind: no frame piles up
             x_presenter_waits.fetch_add(1, std::memory_order_relaxed);
             std::this_thread::yield();
             continue;
+        }
+        if (Core::TestDelay::FreezeSim()) {
+            Core::NativeDraw::SlotBlocksAgain(x_fd); // (test only: when asked for)
         }
         const u64 chain = R<u64>(device + 0x2d0);
         const u64 context = chain != 0 ? R<u64>(chain + 0x40 + 8ull * R<u32>(chain + 0x38)) : 0;
@@ -1236,7 +1239,9 @@ u64 PS4_SYSV_ABI ExtraFrames(GuestHooks::MidContext* c) {
             x_obj_blocks.fetch_add(made, std::memory_order_relaxed);
         }
         const bool frozen = Core::TestDelay::FreezeSim();
-        const u32 alloc_mark = frozen ? Core::NativeDraw::FrameAllocMark() : 0; // (freeze_sim test: rewound once this frame is done on the GPU)
+        // (freeze_sim test: rewound once this frame is done on the GPU; not the first one: what the engine uploads only once a frame lies in it and
+        // stays bound. Rewound too, anything allocated later while frozen wrote over it: wrong material colours in 2 of 4 launches, none in 5 since, issue 81)
+        const u32 alloc_mark = frozen && frozen_frames++ != 0 ? Core::NativeDraw::FrameAllocMark() : 0;
         NativeRenderScene::SetExtraImage(true);
         NativeRenderScene::SetDeferConsume(true);
         Core::TestDelay::XCensusKind(1);

@@ -2,6 +2,8 @@
 // Sensitivity test switches: see native_test_delay.h. Test only, all off unless set.
 
 #include "native/picks.h"
+#include "native/slot_blocks.h"
+#include "native/native_draw.h"
 #include "native/native_test_delay.h"
 
 #include <algorithm>
@@ -536,6 +538,8 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
         no_capture.store(false, std::memory_order_relaxed);
         release_mode.store(release_mode_default, std::memory_order_relaxed);
         Core::Picks::bits.store(Core::Picks::at_start, std::memory_order_relaxed);
+        Core::SlotBlocks::check.store(Core::SlotBlocks::check_at_start, std::memory_order_relaxed);
+        Core::SlotBlocks::vram.store(Core::SlotBlocks::vram_at_start, std::memory_order_relaxed);
         freeze_sim.store(false, std::memory_order_relaxed);
         no_cs_waw.store(false, std::memory_order_relaxed);
         sched_all.store(false, std::memory_order_relaxed);
@@ -616,6 +620,15 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     }
     if (const auto it = p.find("picks"); it != p.end()) {
         Core::Picks::bits.store(static_cast<u32>(std::atoi(it->second.c_str())), std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("slot_check"); it != p.end()) {
+        Core::SlotBlocks::check.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("slot_vram"); it != p.end()) {
+        Core::SlotBlocks::vram.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("slot_again"); it != p.end()) {
+        Core::SlotBlocks::again.store(it->second == "1", std::memory_order_relaxed);
     }
     if (const auto it = p.find("release"); it != p.end()) {
         release_mode.store(std::min(2u, static_cast<u32>(std::atoi(it->second.c_str()))), std::memory_order_relaxed);
@@ -935,6 +948,8 @@ void RegisterEndpoint() {
                     {"wet_list_uploaded_by_another_thread", wet_other_thread.load()}, {"bits", bits.load()}, {"wet_lists", wet_lists.load()}, {"wet_lists_where_no_force_acts", wet_lists_idle.load()}, {"wet_steps_run", wet_steps.load()},
                     {"wet_steps_left_out", wet_left_out.load()}, {"reads_direct", reads_direct.load()}, {"reads_copied", reads_copied.load()}, {"searches_checked", searches_checked.load()}, {"searches_different", searches_different.load()}};
         });
+        Core::DebugServer::Register("/slot_blocks", "the frame's copies of the object constants (slot_blocks.h, /test_delay?slot_vram=0|1&slot_check=0|1): where they lie, what the check found",
+                                    [](const Core::DebugServer::Params&) { return Core::NativeDraw::SlotBlocksReport(); });
         Core::DebugServer::Register("/test_delay",
                                     "sensitivity test delays: ?render=us&resolver=us&record=us&gpu=us&present=us&task=name@us+name@us, ?off=1; no arguments: the state",
                                     Endpoint);

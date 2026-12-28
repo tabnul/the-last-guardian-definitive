@@ -495,5 +495,8 @@ void JobCallbackDone(u64 job);
 /// rewinds to where the one before started once its GPU work is done (else the tick's frame ring fills: VolatileGarlic out of memory). 0 / no-op before the first allocation.
 [[nodiscard]] u32 FrameAllocMark();
 void FrameAllocRewind(u32 mark);
+/// slot_blocks.h: the blocks of a frozen moment copied afresh when asked for (test only); the counters of /slot_blocks
+void SlotBlocksAgain(u64 frame);
+[[nodiscard]] nlohmann::json SlotBlocksReport();
 
 } // namespace Core::NativeDraw

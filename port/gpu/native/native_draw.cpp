@@ -32,6 +32,7 @@
 #include "tlg_toggles.h" // sigjmp_buf, tlg_setjmp, runtime_fault_recover
 #endif
 #include "native/picks.h"
+#include "native/slot_blocks.h"
 #include "native/native_linux.h" // Linux side of the Windows calls (empty on Windows)
 #include "native/shadps4/core/guest_heap.h"
 #include "native/native_primitive.h"
@@ -7658,7 +7659,7 @@ bool FrameAllocLocked() {
     return on;
 }
 std::mutex g_frame_alloc_mutex;
-thread_local bool t_host_side_alloc = false;   // R3c: this allocation is for the slot ring (the game reads its copies back on the CPU): host memory
+thread_local bool t_host_side_alloc = false;   // R3c: this allocation is for the slot ring with its blocks in normal memory (slot_blocks.h)
 
 u64 LockedFrameAlloc(u64 original, u64 allocator, u64 size, u64 alignment) {
     u64 block;
@@ -12508,7 +12509,8 @@ constexpr u64 SceneSlotRingGhidra = 0x69b1630, SceneSlotGroupGhidra = 0x69b1678;
 // data; a group comes back after 3 frames, while the raster thread (game two frames ahead) may still read it. Instead of waiting at the group switch (the removed TLG_SLOT_GATE), each slot
 // the call took is copied, after the call, into a fresh block of the frame ring and the slot buffer's descriptor points there (as TLG_LIGHT_RING does for the lights): the draw
 // recorded later binds the block, and the next frame's write into the slot's own memory touches nothing a frame in flight reads.
-// Check: the slots copied are compared with their memory again before the next call and at the group switch; a difference means a write after the copy (lost to the draw).
+// Check (slot_blocks.h, off by default): the slots copied are compared with their memory again before the next call and at the group switch; a difference means a write after the
+// copy (lost to the draw). It was the only reader of the copies on the CPU, and the reason they were kept in normal memory (issue 81).
 namespace {
 bool SlotRingOn() {
     static const bool on = [] { const char* e = std::getenv("TLG_SLOT_RING"); return e == nullptr || e[0] != '0'; }(); // LEGACY(slot_ring): default on since 2026-11-11 (review notes A3), =0 old path
@@ -12520,13 +12522,21 @@ struct SlotCopy {
 };
 std::mutex g_slot_ring_mutex;
 std::vector<SlotCopy> g_slot_copies; ///< slots copied since the last check (under g_slot_ring_mutex)
+std::atomic<bool> g_slot_copies_any{false}; ///< the list is not empty
 std::atomic<u64> c_sr_calls{0}, c_sr_slots{0}, c_sr_bytes{0}, c_sr_skipped{0}, c_sr_alloc_failed{0}, c_sr_checked{0}, c_sr_changed{0}, c_sr_group_reset{0};
 
 void SlotRingCheck(const char* where) {
+    if (!g_slot_copies_any.load(std::memory_order_acquire)) {
+        return;
+    }
     std::vector<SlotCopy> copies;
     {
         std::scoped_lock lock{g_slot_ring_mutex};
         copies.swap(g_slot_copies);
+        g_slot_copies_any.store(false, std::memory_order_relaxed);
+    }
+    if (!Core::SlotBlocks::check.load(std::memory_order_relaxed)) {
+        return; // (just switched off: what was noted before is dropped)
     }
     for (const SlotCopy& c : copies) {
         c_sr_checked.fetch_add(1, std::memory_order_relaxed);
@@ -12547,6 +12557,35 @@ void SlotRingCheck(const char* where) {
     }
 }
 
+/// The blocks in graphics memory are cut out of 64 KB pieces of the frame ring: the engine's allocator takes at least 0x440 bytes more than asked for, every time, and one lock and one
+/// engine call each. A new frame starts a new piece (the allocator's frame index at + 8, 0 to 2, moves at the frame's end; the engine's frame counter at device + 0x10240), so no block is older
+/// in the ring than one allocated by itself. The workers that fill the next frame's data take them while the render thread may still end the frame before: such a block counts to that earlier
+/// frame, as the light, skin and recording redirects' do. Its bytes are only written again after a whole lap of the ring (64 MB; the frames in flight held at most 28 MB in the heaviest save).
+struct SlotPiece {
+    u64 at = 0, end = 0, allocator = 0;
+    u32 index = 0, frame = 0;
+};
+thread_local SlotPiece t_slot_piece{};
+std::atomic<u64> c_sr_pieces{0};
+u64 SlotBlock(u64 alloc_entry, u64 device, u64 allocator, u32 size) {
+    constexpr u64 PieceBytes = 64 * 1024, Line = 64;
+    SlotPiece& p = t_slot_piece;
+    const u32 index = Rd<u32>(allocator, 8), frame = Rd<u32>(device, 0x10240);
+    const u64 need = (size + Line - 1) & ~(Line - 1);
+    if (p.at + need > p.end || p.allocator != allocator || p.index != index || p.frame != frame) {
+        const u64 piece = LockedFrameAlloc(alloc_entry, allocator, PieceBytes, Line);
+        if (piece == 0) {
+            p = {};
+            return 0;
+        }
+        p = {piece, piece + PieceBytes, allocator, index, frame};
+        c_sr_pieces.fetch_add(1, std::memory_order_relaxed);
+    }
+    const u64 block = p.at;
+    p.at += need;
+    return block;
+}
+
 void SlotRingCopy(u32 group, u32 first, u32 upto) {
     const VAddr base = image_base.load(std::memory_order_relaxed);
     if (base == 0 || group >= 3 || upto <= first || upto > 8192) {
@@ -12564,7 +12603,9 @@ void SlotRingCopy(u32 group, u32 first, u32 upto) {
         if (!IsHeapPointer(ring)) {
             return 0;
         }
-        std::vector<SlotCopy> made;
+        const bool check = Core::SlotBlocks::check.load(std::memory_order_relaxed), host_side = !Core::Vkb::On() || !Core::SlotBlocks::vram.load(std::memory_order_relaxed); // (the old engine: one block each, as before)
+        std::vector<SlotCopy> made; // (check only)
+        u64 slots = 0, bytes = 0;
         for (u32 i = first; i < upto; ++i) {
             const u64 slot = Rd<u64>(ring, static_cast<u64>(i) * 8);
             const u64 buffer = IsHeapPointer(slot) ? Rd<u64>(slot, 0x130) : 0;
@@ -12578,8 +12619,8 @@ void SlotRingCopy(u32 group, u32 first, u32 upto) {
                 c_sr_skipped.fetch_add(1, std::memory_order_relaxed);
                 continue;
             }
-            t_host_side_alloc = true;
-            const u64 block = LockedFrameAlloc(alloc_entry, allocator, size, 0x10);
+            t_host_side_alloc = host_side;
+            const u64 block = host_side ? LockedFrameAlloc(alloc_entry, allocator, size, 0x10) : SlotBlock(alloc_entry, holder, allocator, size);
             t_host_side_alloc = false;
             if (block == 0) {
                 c_sr_alloc_failed.fetch_add(1, std::memory_order_relaxed);
@@ -12592,13 +12633,19 @@ void SlotRingCopy(u32 group, u32 first, u32 upto) {
             Wr<u32>(buffer, 0x68, (size + 0xfu) >> 4);
             const s64 version = reinterpret_cast<std::atomic<s64>*>(holder + 0x302a0)->fetch_add(1);
             Wr<s64>(buffer, 0x160, version);
-            c_sr_slots.fetch_add(1, std::memory_order_relaxed);
-            c_sr_bytes.fetch_add(size, std::memory_order_relaxed);
-            made.push_back({memory, block, size, i});
+            ++slots, bytes += size;
+            if (check) {
+                made.push_back({memory, block, size, i});
+            }
         }
-        std::scoped_lock lock{g_slot_ring_mutex};
-        if (g_slot_copies.size() < 20000) {
-            g_slot_copies.insert(g_slot_copies.end(), made.begin(), made.end());
+        c_sr_slots.fetch_add(slots, std::memory_order_relaxed);
+        c_sr_bytes.fetch_add(bytes, std::memory_order_relaxed);
+        if (!made.empty()) {
+            std::scoped_lock lock{g_slot_ring_mutex};
+            if (g_slot_copies.size() < 20000) {
+                g_slot_copies.insert(g_slot_copies.end(), made.begin(), made.end());
+            }
+            g_slot_copies_any.store(true, std::memory_order_release);
         }
         return 0;
     });
@@ -12642,6 +12689,45 @@ bool SlotRingRun(const char* name, u64 frame, Run&& run) {
     return true;
 }
 } // namespace
+
+namespace {
+std::atomic<u64> c_again_runs{0}, c_again_blocks{0}, c_again_different{0};
+} // namespace
+/// slot_blocks.h, `again`: a repeated moment does not write its slots again, so without this its blocks stay where they were when it was first drawn. All three groups (which one the
+/// moment belongs to does not matter): a slot whose block still holds its bytes gets a new block; any other is left alone and counted.
+void SlotBlocksAgain(u64 frame) {
+    const VAddr base = image_base.load(std::memory_order_relaxed);
+    if (!Core::SlotBlocks::again.exchange(false, std::memory_order_relaxed) || !SlotRingOn() || base == 0 || !IsHeapPointer(frame)) {
+        return;
+    }
+    const u32 count = std::min<u32>(Rd<u32>(frame, 0x31ea4), 8192);
+    for (u32 group = 0; group < 3; ++group) {
+        const u64 ring = Rd<u64>(base + SceneSlotRingGhidra - 0x1000000, static_cast<u64>(group) * 0x18);
+        for (u32 i = 0; IsHeapPointer(ring) && i < count; ++i) {
+            const u64 slot = Rd<u64>(ring, static_cast<u64>(i) * 8), buffer = IsHeapPointer(slot) ? Rd<u64>(slot, 0x130) : 0;
+            if (!IsHeapPointer(buffer)) {
+                continue;
+            }
+            const u64 memory = Rd<u64>(buffer, 0x30), block = static_cast<u64>(Rd<u32>(buffer, 0x60)) | static_cast<u64>(Rd<u32>(buffer, 0x64) & 0xffu) << 32;
+            const u32 size = Rd<u32>(buffer, 0x180);
+            if (memory == 0 || block == 0 || block == memory || size == 0 || size > 0x1000) {
+                continue;
+            }
+            if (std::memcmp(reinterpret_cast<const void*>(memory), reinterpret_cast<const void*>(block), size) != 0) {
+                c_again_different.fetch_add(1, std::memory_order_relaxed);
+                continue;
+            }
+            SlotRingCopy(group, i, i + 1);
+            c_again_blocks.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    c_again_runs.fetch_add(1, std::memory_order_relaxed);
+}
+nlohmann::json SlotBlocksReport() {
+    return {{"pieces", c_sr_pieces.load()}, {"check", Core::SlotBlocks::check.load()}, {"vram", Core::SlotBlocks::vram.load()}, {"slots_copied", c_sr_slots.load()}, {"bytes_copied", c_sr_bytes.load()},
+            {"ring_allocation_failed", c_sr_alloc_failed.load()}, {"slots_checked", c_sr_checked.load()}, {"slots_written_after_the_copy", c_sr_changed.load()},
+            {"again_runs", c_again_runs.load()}, {"again_blocks", c_again_blocks.load()}, {"again_different", c_again_different.load()}};
+}
 
 /// Mid hook at 0x1d18266 (`FUN_01d169b0`, inside `group = (group + 1) % 3`: rax holds the old group, the store comes 17 bytes later; 0x1d1827d was refused, a call follows after 4 bytes):
 /// the slot ring's check at the group switch (the old `TLG_SLOT_GATE` wait that stood here is gone: the slot ring copies the slots instead).

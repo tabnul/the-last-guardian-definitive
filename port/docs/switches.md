@@ -385,6 +385,8 @@ Buffer cache, texture cache, page manager and GPU memory budget.
 | `TLG_SKIN_RING` | value starting with `0` = off (default on) | debug | Skinning matrices are written into a fresh frame-ring block instead of the slot's own memory, so the raster thread never reads them mid-rewrite; 0 = old path. |
 | `TLG_SKIN_RING_OUT` | any (default unset) | debug | Only echoed in the `legacy` switch report; no code reads it in this build. |
 | `TLG_SLOT_RING` | value starting with `0` = off (default on) | debug | Copies each written scene slot into a fresh frame-ring block and points its descriptor there, instead of the raster thread reading the slot's own memory; 0 = old path. |
+| `TLG_SLOT_RING_CHECK` | `1` = on (default off) | debug | Compares every such copy with its slot again before the next call and counts late writes (`slot_ring_written_after_copy`, issue 81). Reads the copies back, so it puts them in normal memory unless `TLG_SLOT_RING_VRAM` says otherwise. Live: `/test_delay?slot_check=0/1`. |
+| `TLG_SLOT_RING_VRAM` | `0` = off (default on; off with `TLG_SLOT_RING_CHECK=1`) | debug | Those copies lie in the frame ring in graphics memory and a draw binds them directly (issue 81); 0 = in normal memory, and every draw copies them once more. Live: `/test_delay?slot_vram=0/1`. |
 | `TLG_STAGING_LOG` | value starting with `1` = on (default off; old renderer only) | debug | Logs the values the CPU reads from the 16x16 R32F staging texture, as a reference for the new renderer's readback. |
 | `TLG_STATIC_ROWS` | any (default unset) | debug | Only echoed in the `legacy` switch report; no code reads it in this build. |
 | `TLG_TEXSET_BY_ID` | any (default unset) | debug | Only echoed in the `legacy` switch report; no code reads it in this build. |
