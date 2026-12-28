@@ -1142,13 +1142,13 @@ struct GraphicsPreset {
 };
 
 std::vector<GraphicsPreset> ReadPresets() {
-    // Low-end PC (#85, #75): Stock with shadows at 50% distance and Lite shadows (launcher
+    // Low-end PC (#85, #75): Stock with Lite shadows (launcher
     // preset_share GAME_LOWEND); since issue 373 also shadow maps at 1024 (shadow_scale 0, the new engine only: the
     // Classic renderer keeps 2048). TLG_LEGACY_LOWEND_SHADOW=1 leaves that out (the old preset), as the launcher does.
     static const bool lowend_1024 = [] { const char* e = std::getenv("TLG_LEGACY_LOWEND_SHADOW"); return e == nullptr || std::string(e) != "1"; }();
     std::vector<GraphicsPreset> list{{"Stock", Normalized(StockLines)},
                                      {"Recommended", Normalized("")},
-                                     {"Low-end PC", Normalized(std::string(StockLines) + "shadow_distance=50\nshadow_lite=1\n" +
+                                     {"Low-end PC", Normalized(std::string(StockLines) + "shadow_lite=1\n" +
                                                                 (lowend_1024 ? "shadow_scale=0\n" : ""))}};
     std::vector<std::filesystem::path> files;
     std::error_code error;

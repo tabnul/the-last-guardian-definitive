@@ -55,9 +55,10 @@ GAME_RECOMMENDED = {'dlaa': '1', 'smaa': '0', 'fsr1': '0', 'sharpen': '1', 'shar
                     'texture_pack': 'off'}
 GAME_STOCK = {**GAME_RECOMMENDED, 'dlaa': '0', 'sharpen': '0', 'lod_bias': '0', 'aniso': '0', 'grass_smooth': '0',
               'haze_fringe': '100', 'color_adjust': '0', 'color_gamma': '1.00'}
-# Low-end PC (issues #85, #75): the Stock look (the lightest one) with shadows at 50% of their
-# distance, +3-10% FPS on a 4-core stand-in, hardly visible (user's live A/B 2026-11-16), and Lite
-# shadows (closest shadow layer left out, +6% in one stand-in run, look approved 2026-11-16). Built in
+# Low-end PC (issues #85, #75): the Stock look (the lightest one) with Lite shadows (closest shadow
+# layer left out, +6% in one stand-in run, look approved 2026-11-16). Shadow distance is Stock's 100%: the
+# 50% it had until 2026-12-29 cut the shadows off too close to the camera (seen on a real Deck,
+# s04_FirstAntenna _075_TricoAwakeBattle_001). A tlg.ini with the old 50% shows as Custom. Built in
 # on both sides (tlg_settings.cpp ReadPresets); it keeps the player's resolution and frame rate.
 # Issue 373: also shadow maps at 1024 (shadow_scale 0, half the game's 2048; the new engine only, the
 # Classic renderer keeps 2048): +3 to 11% FPS on a weak AMD laptop chip, the most at low render sizes.
@@ -65,7 +66,7 @@ GAME_STOCK = {**GAME_RECOMMENDED, 'dlaa': '0', 'sharpen': '0', 'lod_bias': '0', 
 # way by the in-game menu (tlg_settings.cpp ReadPresets).
 LOWEND_NAME = 'Low-end PC'
 LOWEND_SHADOW_1024 = os.environ.get('TLG_LEGACY_LOWEND_SHADOW', '') != '1'
-GAME_LOWEND = {**GAME_STOCK, 'shadow_distance': '50', 'shadow_lite': '1',
+GAME_LOWEND = {**GAME_STOCK, 'shadow_lite': '1',
                **({'shadow_scale': '0'} if LOWEND_SHADOW_1024 else {})}
 # Steam Deck: two launcher-only entries in the preset list (the in-game menu cannot change the
 # engine; it changes the resolution only through its own Resolution row, issue 368). Both run the Arico Engine (renderer 'vulkan') at 1280x800 with the
@@ -73,14 +74,12 @@ GAME_LOWEND = {**GAME_STOCK, 'shadow_distance': '50', 'shadow_lite': '1',
 # blur off, shadow timing on, and the Steam Deck pair of debug flags (DECK_FLAGS). They differ in
 # the upscaler, both at Quality (854x534 drawn): FSR 3.1 has the higher FPS (38.0 vs 34.6 average
 # over 20 scenes, 12-17), FSR 4 the cleaner picture. Frame generation off (too low a base rate),
-# shadows at 1024 (from Low-end PC, issue 373) and no texture pack. Shadow distance stays at 100%, not
-# Low-end PC's 50%: on a real Deck that cut the shadows off too close to the camera (owner 2026-12-28,
-# s04_FirstAntenna _075_TricoAwakeBattle_001).
+# shadows at 1024 (from Low-end PC, issue 373) and no texture pack.
 DECK_SETTINGS = {'resolution': '1280x800', 'frame_rate': '30', 'renderer': 'vulkan'}
 # Set by a Deck entry too, but the player may change them and keep the entry (not part of on_deck).
 DECK_DEFAULTS = {'display_mode': 'Fullscreen'}
 DECK_FLAGS = ('deck_job_sleep', 'deck_sr2_edge')
-DECK_LOOK = {**GAME_LOWEND, 'shadow_distance': '100', 'motion_blur': '0', 'shadow_stagger': '1', 'aa_row': '1', 'preset': '1',
+DECK_LOOK = {**GAME_LOWEND, 'motion_blur': '0', 'shadow_stagger': '1', 'aa_row': '1', 'preset': '1',
              'dlaa': '1', 'frame_generation': '0'}
 DECK_FSR4_INI = {**DECK_LOOK, 'upscaler': 'fsr4'}
 DECK_INI = DECK_FSR4_INI  # older callers: the default Deck entry
@@ -90,10 +89,9 @@ DECK_INI = DECK_FSR4_INI  # older callers: the default Deck entry
 # resolution, frame rate and engine, and the Deck flags). Picking a Deck entry saves what these
 # were before; picking another preset puts them back, or the defaults below when nothing was saved
 # (an older launcher). Without that the Deck's 1280x800 at 30 FPS stayed and the list showed the
-# Deck again. Without shadow_distance: every preset sets it, and a setup made while the Deck entry still
-# had 50% must keep counting as a Deck setup.
-DECK_EXTRA_INI = {k: v for k, v in DECK_FSR4_INI.items()
-                  if GAME_LOWEND.get(k) != v and k not in ('upscaler', 'shadow_distance')}
+# Deck again. Shadow distance is not among them (the same as in Low-end PC), so a setup made while the
+# Deck entry still had 50% keeps counting as a Deck setup.
+DECK_EXTRA_INI = {k: v for k, v in DECK_FSR4_INI.items() if GAME_LOWEND.get(k) != v and k != 'upscaler'}
 # fsr3: the Steam Deck FSR 3.1 entry, removed 2026-12-26 (owner: FSR 4 is the way to play on the Deck).
 # A setup made with it still counts as a Deck setup, so picking another preset puts things back.
 DECK_UPSCALERS = ('fsr3', 'fsr4')

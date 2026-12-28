@@ -378,7 +378,7 @@ std::string TexturePackDir(int index);
 
 /// Graphics presets: the look settings (Image tab, texture rows of the Lab tab) as one set.
 /// 0 = Stock (the game as shipped), 1 = Recommended (the defaults), 2 = Low-end PC (Stock with
-/// shadows at 50% distance, Lite shadows and 1024 shadow maps), then the files presets/<name>.ini next to tlg.ini, sorted. The
+/// Lite shadows and 1024 shadow maps), then the files presets/<name>.ini next to tlg.ini, sorted. The
 /// launcher uses the same files.
 constexpr int BuiltInPresets = 3;
 std::vector<std::string> GraphicsPresetNames();
