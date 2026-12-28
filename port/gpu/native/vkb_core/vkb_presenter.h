@@ -76,7 +76,7 @@ public:
         used = can ? instance.GetDeviceMemoryUsage() : 0;
         budget = can ? instance.GetDeviceMemoryBudgetNow() : 0;
     }
-    /// The game is offered HDR10 output (sceVideoOutGetDeviceCapabilityInfo) when the screen takes the HDR10 format and tlg.ini hdr was on at the start
+    /// The game is offered HDR10 output (sceVideoOutGetDeviceCapabilityInfo) when the screen takes the HDR10 format and tlg.ini hdr10 was on at the start
     /// (Swapchain::HasHDR), or under the box test TLG_VKB_HDR_TEST=1 (see HdrTest)
     [[nodiscard]] bool IsHDRSupported() const;
     /// Present thread, before each flip (VideoOutDriver::Flip): the game's output mode (HDR10 or not). On a change the swapchain is made again in the HDR10

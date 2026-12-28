@@ -367,7 +367,7 @@
     "launcher.graphics_tips": "Consejo: ajusta mientras juegas",
     "launcher.graphics_hint": "Mejor ajustarlo en el juego: el menú gráfico del juego tiene estos ajustes y más (filtros, color, Lab), y cada cambio se ve al instante en la escena que estás mirando. Ve a algún sitio al aire libre con Trico a la vista, abre el menú y compara. Los cambios se guardan para el próximo inicio. 100% es el juego tal como salió.",
     "launcher.graphics_keys": "Insert          abrir / cerrar el menú gráfico (Esc cierra)\nL2 + R3         mando: mantén L2, pulsa R3\nQ / E, L1 / R1  pestaña anterior / siguiente\nF8              alternar entre tu escalador e Integrado\nF10             mostrar / ocultar el contador de FPS",
-    "launcher.hdr_hint": "La salida HDR10 propia del juego, usada cuando HDR está activado en la configuración de pantalla de Windows. Recomendado: activado.",
+    "launcher.hdr_hint": "La salida HDR10 propia del juego, usada cuando HDR está activado en la configuración de pantalla de Windows.",
     "launcher.photo_hdr": "Modo foto: guardar también una imagen HDR",
     "launcher.photo_hdr_hint": "Con HDR activado, cada foto se guarda dos veces: una imagen normal que se ve bien en todas partes y una imagen HDR (el nombre termina en -hdr.png) para pantallas HDR; Chrome y Edge la muestran en HDR. Desactivado: solo la imagen normal. Con HDR desactivado solo hay imagen normal.",
     "launcher.shadow_scale": "Resolución de sombras",
@@ -634,9 +634,9 @@
         "2": "FSR 3.1"
       }
     },
-    "menu:hdr": {
+    "menu:hdr10": {
       "name": "HDR",
-      "what": "La salida HDR10 propia del juego, usada cuando HDR está activado en la configuración de pantalla de Windows. Recomendado: activado."
+      "what": "La salida HDR10 propia del juego, usada cuando HDR está activado en la configuración de pantalla de Windows."
     },
     "menu:shadow_scale": {
       "name": "Resolución de sombras",

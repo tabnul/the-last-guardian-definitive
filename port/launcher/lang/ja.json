@@ -367,7 +367,7 @@
     "launcher.graphics_tips": "ヒント：プレイしながら調整",
     "launcher.graphics_hint": "ゲーム内での設定がおすすめです。ゲーム内グラフィックメニューにはこれらの設定とそれ以上の項目（フィルター、色、ラボ）があり、変更は見ているシーンにすぐ反映されます。トリコが見える屋外に行き、メニューを開いて比べてみてください。変更は次回起動用に保存されます。100%は発売時のゲームのままです。",
     "launcher.graphics_keys": "Insert          グラフィックメニューを開く / 閉じる（Escで閉じる）\nL2 + R3         コントローラー：L2を押しながらR3\nQ / E, L1 / R1  前 / 次のタブ\nF8              選択したアップスケーラーと内蔵を切り替え 切り替え\nF10             FPSカウンターの表示 / 非表示",
-    "launcher.hdr_hint": "ゲーム自身のHDR10出力です。Windowsのディスプレイ設定でHDRがオンのときに使われます。推奨：オン。",
+    "launcher.hdr_hint": "ゲーム自身のHDR10出力です。Windowsのディスプレイ設定でHDRがオンのときに使われます。",
     "launcher.photo_hdr": "フォトモード: HDR 画像も保存",
     "launcher.photo_hdr_hint": "HDR がオンのとき、写真は 2 枚保存されます。どこでも正しく見える通常の画像と、HDR 画面向けの HDR 画像 (名前の末尾が -hdr.png) です。Chrome と Edge は HDR で表示します。オフ: 通常の画像のみ。HDR がオフのときは通常の画像のみです。",
     "launcher.shadow_scale": "影の解像度",
@@ -634,9 +634,9 @@
         "2": "FSR 3.1"
       }
     },
-    "menu:hdr": {
+    "menu:hdr10": {
       "name": "HDR",
-      "what": "ゲーム自身のHDR10出力です。Windowsのディスプレイ設定でHDRがオンのときに使われます。推奨：オン。"
+      "what": "ゲーム自身のHDR10出力です。Windowsのディスプレイ設定でHDRがオンのときに使われます。"
     },
     "menu:shadow_scale": {
       "name": "影の解像度",

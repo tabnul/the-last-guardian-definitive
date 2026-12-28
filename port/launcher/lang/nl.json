@@ -394,7 +394,7 @@
     "launcher.graphics_tips": "Tip: aanpassen tijdens het spelen",
     "launcher.graphics_hint": "Het best in de game in te stellen: het grafische in-game menu heeft deze instellingen en meer (filters, kleur, Lab), en elke wijziging zie je meteen op de scène waar je naar kijkt. Ga ergens buiten staan met Trico in beeld, open het menu en vergelijk. Wijzigingen worden bewaard voor de volgende start. 100% is de game zoals hij uitkwam.",
     "launcher.graphics_keys": "Insert          grafisch menu openen / sluiten (Esc sluit)\nL2 + R3         controller: houd L2 vast, druk op R3\nQ / E, L1 / R1  vorig / volgend tabblad\nF8              wissel tussen je upscaler / Ingebouwd\nF10             FPS-teller tonen / verbergen",
-    "launcher.hdr_hint": "De eigen HDR10-uitvoer van de game, gebruikt als HDR aan staat in de beeldscherminstellingen van Windows. Aanbevolen: aan.",
+    "launcher.hdr_hint": "De eigen HDR10-uitvoer van de game, gebruikt als HDR aan staat in de beeldscherminstellingen van Windows.",
     "launcher.photo_hdr": "Fotomodus: ook een HDR-foto opslaan",
     "launcher.photo_hdr_hint": "Met HDR aan wordt elke foto twee keer opgeslagen: een gewone foto die er overal goed uitziet, en een HDR-foto (naam eindigt op -hdr.png) voor HDR-schermen; Chrome en Edge tonen die in HDR. Uit: alleen de gewone foto. Met HDR uit is er alleen de gewone foto.",
     "launcher.shadow_scale": "Schaduwresolutie",
@@ -639,9 +639,9 @@
         "2": "FSR 3.1"
       }
     },
-    "menu:hdr": {
+    "menu:hdr10": {
       "name": "HDR",
-      "what": "De eigen HDR10-uitvoer van de game, gebruikt als HDR aan staat in de beeldscherminstellingen van Windows. Aanbevolen: aan."
+      "what": "De eigen HDR10-uitvoer van de game, gebruikt als HDR aan staat in de beeldscherminstellingen van Windows."
     },
     "menu:shadow_scale": {
       "name": "Schaduwresolutie",

@@ -394,7 +394,7 @@
     "launcher.graphics_tips": "提示：邊玩邊調",
     "launcher.graphics_hint": "最好在遊戲中設定：遊戲內畫面選單有這些設定以及更多選項（濾鏡、色彩、Lab），每次更改都會立即顯示在你正在看的場景上。找個能看到特里科的戶外場景，開啟選單進行比較。更改會儲存到下次啟動。100% 即遊戲原樣。",
     "launcher.graphics_keys": "Insert          開啟 / 關閉畫面選單（Esc 關閉）\nL2 + R3         手把：按住 L2，按 R3\nQ / E, L1 / R1  上一頁 / 下一頁\nF8              在你的放大器與內建之間切換\nF10             顯示 / 隱藏 FPS 計數器",
-    "launcher.hdr_hint": "遊戲自帶的 HDR10 輸出，在 Windows 顯示設定中開啟 HDR 時使用。推薦：開啟。",
+    "launcher.hdr_hint": "遊戲自帶的 HDR10 輸出，在 Windows 顯示設定中開啟 HDR 時使用。",
     "launcher.photo_hdr": "拍照模式：同時儲存 HDR 圖片",
     "launcher.photo_hdr_hint": "開啟 HDR 時，每張照片會儲存兩份：一張在任何地方都顯示正常的一般圖片，以及一張供 HDR 螢幕使用的 HDR 圖片（檔名以 -hdr.png 結尾）；Chrome 和 Edge 會以 HDR 顯示它。關閉：只儲存一般圖片。關閉 HDR 時只有一般圖片。",
     "launcher.shadow_scale": "陰影解析度",
@@ -639,9 +639,9 @@
         "2": "FSR 3.1"
       }
     },
-    "menu:hdr": {
+    "menu:hdr10": {
       "name": "HDR",
-      "what": "遊戲自帶的 HDR10 輸出，在 Windows 顯示設定中開啟 HDR 時使用。推薦：開啟。"
+      "what": "遊戲自帶的 HDR10 輸出，在 Windows 顯示設定中開啟 HDR 時使用。"
     },
     "menu:shadow_scale": {
       "name": "陰影解析度",

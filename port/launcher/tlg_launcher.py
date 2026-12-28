@@ -582,7 +582,7 @@ TEXT = {
                       'Q / E, L1 / R1  previous / next tab\n'
                       'F8              switch your upscaler / Built-in\n'
                       'F10             show / hide the FPS counter'),
-    'hdr_hint': "The game's own HDR10 output, used when HDR is on in Windows display settings. Recommended: on.",
+    'hdr_hint': "The game's own HDR10 output, used when HDR is on in Windows display settings.",
     'photo_hdr': 'Photo mode: also save an HDR picture',
     'photo_hdr_hint': ('With HDR on, every photo is saved twice: a normal picture that looks right everywhere, and an HDR picture '
                        '(name ending in -hdr.png) for HDR screens; Chrome and Edge show it in HDR. Off: only the normal picture. '
@@ -2709,11 +2709,11 @@ class Launcher:
         self.fg_note = ttk.Label(video, text=self.t('fg_blocked'), foreground=MUTED, wraplength=320)
         self.fg_note.grid(row=15, column=0, columnspan=2, sticky='w')
         self.update_fg(ini)
-        self.hdr_var = tk.BooleanVar(value=ini.get('hdr', '1') != '0')
+        self.hdr_var = tk.BooleanVar(value=ini.get('hdr10', '0') != '0')
 
         def hdr_toggled():
             tlg_run.USER_DIR.mkdir(parents=True, exist_ok=True)
-            tlg_run.update_ini(tlg_run.USER_DIR / 'tlg.ini', {'hdr': int(self.hdr_var.get())})
+            tlg_run.update_ini(tlg_run.USER_DIR / 'tlg.ini', {'hdr10': int(self.hdr_var.get())})
             self.ini_stamp = self.ini_files_stamp()  # our own write: nothing to reload
             self.refresh_preset()
         ttk.Checkbutton(video, text='HDR', variable=self.hdr_var, command=hdr_toggled).grid(
@@ -3598,7 +3598,7 @@ class Launcher:
         self.show_video_rows(tlg_run.quality_preset(ini), aa_value_of(ini))
         self.update_fg(ini)
         self.update_aa_note(ini)
-        self.hdr_var.set(ini.get('hdr', '1') != '0')
+        self.hdr_var.set(ini.get('hdr10', '0') != '0')
         self.photo_hdr_var.set(ini.get('photo_hdr', '1') != '0')
         # Its sliders show the old values; rebuilt after, not from inside one of its own events.
         self.root.after_idle(self.rebuild_graphics)

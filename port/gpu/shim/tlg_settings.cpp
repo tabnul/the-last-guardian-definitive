@@ -335,7 +335,7 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.resolution = TlgGraphics::ParseResolution(value);
     } else if (key == "engine_fps") {
         v.engine_fps = TlgGraphics::ParseEngineFps(i);
-    } else if (key == "hdr") {
+    } else if (key == "hdr10") {
         v.hdr = i != 0;
     } else if (key == "photo_hdr") {
         v.photo_hdr = i != 0;
@@ -578,7 +578,7 @@ void Load() {
         {"TLG_MOD_HINTS", "mod_hints"},             {"TLG_MOD_FOXTAIL", "mod_foxtail"},
         {"TLG_MOD_MISCHIEF", "mod_mischief"},       {"TLG_TRUST_METER", "trust_meter"},
         {"TLG_CAS", "cas"},                          {"TLG_COLOR_ADJUST", "color_adjust"},
-        {"TLG_HDR", "hdr"},                          {"TLG_FG", "frame_generation"},
+        {"TLG_HDR", "hdr10"},                        {"TLG_FG", "frame_generation"},
         {"TLG_ARENA_RELEASE", "arena_release"},      {"TLG_GC_LIVE_BUDGET", "gc_live_budget"},
         {"TLG_SHADOW_DISTANCE", "shadow_distance"}, {"TLG_SHADOW_LITE", "shadow_lite"}, {"TLG_SHADOW_STAGGER", "shadow_stagger"},
         {"TLG_SHADOW_SCALE", "shadow_scale"},       {"TLG_ANISO", "aniso"},
@@ -995,7 +995,7 @@ void Save() {
     std::fprintf(file,
                  "display_mode=%s\nvsync=%d\nfps_limit=%d\n"
                  "fsr1=%d\nframes_queued=%d\n"
-                 "readback_batch=%d\ntexture_cleanup=%d\nengine_fps=%d\nhdr=%d\n"
+                 "readback_batch=%d\ntexture_cleanup=%d\nengine_fps=%d\nhdr10=%d\n"
                  "deferred_readback=%d\nstale_readback=%d\nrestart_unconfirmed=%d\n",
                  TlgGraphics::DisplayModeKeys[std::clamp(v.display_mode.load(), 0, 2)].data(),
                  int(v.vsync.load()), v.fps_limit.load(),

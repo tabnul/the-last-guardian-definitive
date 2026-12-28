@@ -163,7 +163,7 @@ Most of these override a tlg.ini key for one launch; the in-game menu and the la
 | `TLG_GRIP_PASSIVE` | any value = on (off) | test | Grip test only watches and logs; the boy is not moved. |
 | `TLG_GRIP_REPLAY` | any value = on (off) | test | Grip test logs the boy's state for a recorded pad replay (with TLG_PAD_REPLAY/TLG_PAD_FILE). |
 | `TLG_GRIP_SPOT` | `x,y,z`, pasted raw into Lua (unset = computed spot) | test | Grip jump test: exact spot to place the boy instead of the computed one. |
-| `TLG_HDR` | 0/1 (1) | player | Overrides tlg.ini `hdr`: use the game's HDR10 output when Windows HDR is on; read at start only. |
+| `TLG_HDR` | 0/1 (0) | player | Overrides tlg.ini `hdr10`: use the game's HDR10 output when Windows HDR is on; read at start only. Off by default since 2026-12-28; the older key `hdr` is no longer read. |
 | `TLG_HIDE_HINTS` | 0/1 (0) | player | Overrides tlg.ini `hide_hints`: hint boxes are never shown; tutorial logic still runs. |
 | `TLG_INTERNAL_HEIGHT` | number (1080) | debug | Emulator setting: internal screen height. |
 | `TLG_INTERNAL_WIDTH` | number (1920) | debug | Emulator setting: internal screen width. |

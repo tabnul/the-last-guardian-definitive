@@ -68,7 +68,7 @@ const char* const Keys[] = {
     "button_icons", "hide_hints", "trophy_popup", "trico_favourites", "trico_bar_group", "mod_treasures",
     "mod_horns", "mod_foxtail", "mod_mischief", "trust_meter", "mod_plays", "mod_throw_up", "mod_hints",
     "leaf_ao", "keep_gpu_textures", "shader_prebuild", "arena_release", "gc_live_budget",
-    "resolution", "render_resolution" /* removed (issue 368): Load ignores it */, "engine_fps", "hdr", "photo_hdr", "deferred_readback", "stale_readback",
+    "resolution", "render_resolution" /* removed (issue 368): Load ignores it */, "engine_fps", "hdr10", "hdr" /* until 2026-12-28, saved as 1 for everybody: Load ignores it */, "photo_hdr", "deferred_readback", "stale_readback",
     "restart_unconfirmed", "fsr4_auto_exposure", "fsr4_invert_jitter", "live_resolution",
     "mouse_enabled", "mouse_invert_y", "mouse_sensitivity", "output_res", "not_a_key",
     "mouse_smoothing" /* removed (issue #136): old files keep it, Load ignores it */};
@@ -148,7 +148,7 @@ int main(int argc, char** argv) {
          "aa_row=1\nupscaler=fsr4\npreset=2\nsharpen=1\nsharpness=0.35\njitter=1\nreactive=1\n"
          "reactive_scale=1.50\nreactive_threshold=0.20\nreactive_max=0.90\nfsr_velocity=0.75\n"
          "dlss_preset=11\ndebug_view=0\nshow_fps=1\ndisplay_mode=borderless\nvsync=0\nfps_limit=144\n"
-         "output_res=2560x1440\nresolution=1280x720\nengine_fps=60\nhdr=1\nframe_generation=1\n"
+         "output_res=2560x1440\nresolution=1280x720\nengine_fps=60\nhdr10=1\nframe_generation=1\n"
          "audio_device=Speakers (Realtek)\naudio_surround=1\ntrophy_key=F9\ntrophy_popup=0\n"
          "key_map=w=up;s=down\nmouse_enabled=1\nmouse_sensitivity=2.25\nmouse_smoothing=0.30\n"
          "mouse_accel=0.50\nmouse_deadzone=0.10\ndlaa=1\nshadow_scale=4\nsmaa=1\ncolor_adjust=1\n"
@@ -166,6 +166,7 @@ int main(int argc, char** argv) {
     Step("old file without aa_row", "upscaler=fsr3\ndlaa=1\n");
     Step("old file with AA off", "aa_row=1\nupscaler=fsr3\ndlaa=0\n");
     Step("button icons by name", "button_icons=playstation\n");
+    Step("old key hdr is not read", "hdr10=0\nhdr=1\n"); // HDR is off by default since 2026-12-28
     Step("output_res not in the list", "output_res=1234x567\n");
     Step("resolution: the running size", "resolution=1920x1080\n");  // issue 368: no pending pick, not saved
     Step("resolution not in the list", "resolution=1440p\n");

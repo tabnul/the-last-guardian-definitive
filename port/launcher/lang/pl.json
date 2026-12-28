@@ -394,7 +394,7 @@
     "launcher.graphics_tips": "Wskazówka: dostrajaj w trakcie gry",
     "launcher.graphics_hint": "Najlepiej ustawiać w grze: menu grafiki w grze ma te ustawienia i więcej (filtry, kolor, Lab), a każda zmiana od razu widać na oglądanej scenie. Idź gdzieś na zewnątrz z Trico w kadrze, otwórz menu i porównuj. Zmiany są zapisywane na następne uruchomienie. 100% to gra w wersji wydanej.",
     "launcher.graphics_keys": "Insert          otwórz / zamknij menu grafiki (Esc zamyka)\nL2 + R3         kontroler: przytrzymaj L2, naciśnij R3\nQ / E, L1 / R1  poprzednia / następna karta\nF8              przełącz upscaler / Wbudowane\nF10             pokaż / ukryj licznik FPS",
-    "launcher.hdr_hint": "Własne wyjście HDR10 gry, używane, gdy HDR jest włączony w ustawieniach ekranu Windows. Zalecane: wł.",
+    "launcher.hdr_hint": "Własne wyjście HDR10 gry, używane, gdy HDR jest włączony w ustawieniach ekranu Windows.",
     "launcher.photo_hdr": "Tryb fotograficzny: zapisuj też obraz HDR",
     "launcher.photo_hdr_hint": "Przy włączonym HDR każde zdjęcie jest zapisywane dwa razy: zwykły obraz, który wszędzie wygląda dobrze, oraz obraz HDR (nazwa kończy się na -hdr.png) dla ekranów HDR; Chrome i Edge pokazują go w HDR. Wyłączone: tylko zwykły obraz. Przy wyłączonym HDR jest tylko zwykły obraz.",
     "launcher.shadow_scale": "Rozdzielczość cieni",
@@ -639,9 +639,9 @@
         "2": "FSR 3.1"
       }
     },
-    "menu:hdr": {
+    "menu:hdr10": {
       "name": "HDR",
-      "what": "Własne wyjście HDR10 gry, używane, gdy HDR jest włączony w ustawieniach ekranu Windows. Zalecane: wł."
+      "what": "Własne wyjście HDR10 gry, używane, gdy HDR jest włączony w ustawieniach ekranu Windows."
     },
     "menu:shadow_scale": {
       "name": "Rozdzielczość cieni",

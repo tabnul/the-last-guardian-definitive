@@ -85,7 +85,7 @@ void WaitFence(vk::Device device, vk::Fence fence) {
 
 /// Box test TLG_VKB_HDR_TEST=1 (default off; read once): HDR10 is offered to the game although the screen has no HDR10 format, so a machine without an HDR
 /// screen runs the game's HDR output, the 10-bit frames, the post process pass's HDR mode and the HDR photo. The swapchain stays SDR: the screen shows the
-/// PQ signal pale; the captures translate it as with a real HDR screen. tlg.ini hdr=0 (TLG_HDR=0) keeps it off as well.
+/// PQ signal pale; the captures translate it as with a real HDR screen. Off unless tlg.ini hdr10=1 (TLG_HDR=1).
 bool HdrTest() {
     static const bool on = EmulatorSettingsImpl::Flag("TLG_VKB_HDR_TEST", false) && EmulatorSettings.IsHdrAllowed();
     return on;

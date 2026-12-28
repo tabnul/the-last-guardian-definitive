@@ -367,7 +367,7 @@
     "launcher.graphics_tips": "Tipp: beim Spielen einstellen",
     "launcher.graphics_hint": "Am besten im Spiel einstellen: Das Grafikmenü im Spiel hat diese Einstellungen und mehr (Filter, Farbe, Lab), und jede Änderung zeigt sich sofort in der Szene, die du gerade siehst. Geh nach draußen mit Trico im Blick, öffne das Menü und vergleiche. Änderungen werden für den nächsten Start gespeichert. 100% ist das Spiel wie ausgeliefert.",
     "launcher.graphics_keys": "Insert          Grafikmenü öffnen / schließen (Esc schließt)\nL2 + R3         Controller: L2 halten, R3 drücken\nQ / E, L1 / R1  vorheriger / nächster Reiter\nF8              zwischen deinem Upscaler und Eingebaut umschalten\nF10             FPS-Anzeige ein / aus",
-    "launcher.hdr_hint": "Die eigene HDR10-Ausgabe des Spiels, genutzt, wenn HDR in den Windows-Anzeigeeinstellungen an ist. Empfohlen: an.",
+    "launcher.hdr_hint": "Die eigene HDR10-Ausgabe des Spiels, genutzt, wenn HDR in den Windows-Anzeigeeinstellungen an ist.",
     "launcher.photo_hdr": "Fotomodus: auch ein HDR-Bild speichern",
     "launcher.photo_hdr_hint": "Mit HDR an wird jedes Foto zweimal gespeichert: ein normales Bild, das überall richtig aussieht, und ein HDR-Bild (Name endet auf -hdr.png) für HDR-Bildschirme; Chrome und Edge zeigen es in HDR. Aus: nur das normale Bild. Mit HDR aus gibt es nur das normale Bild.",
     "launcher.shadow_scale": "Schattenauflösung",
@@ -634,9 +634,9 @@
         "2": "FSR 3.1"
       }
     },
-    "menu:hdr": {
+    "menu:hdr10": {
       "name": "HDR",
-      "what": "Die eigene HDR10-Ausgabe des Spiels, genutzt, wenn HDR in den Windows-Anzeigeeinstellungen an ist. Empfohlen: an."
+      "what": "Die eigene HDR10-Ausgabe des Spiels, genutzt, wenn HDR in den Windows-Anzeigeeinstellungen an ist."
     },
     "menu:shadow_scale": {
       "name": "Schattenauflösung",

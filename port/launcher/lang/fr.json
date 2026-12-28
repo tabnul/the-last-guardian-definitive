@@ -367,7 +367,7 @@
     "launcher.graphics_tips": "Astuce : réglez en jouant",
     "launcher.graphics_hint": "Mieux réglé en jeu : le menu graphique en jeu propose ces réglages et plus encore (filtres, couleur, Lab), et chaque changement s'affiche aussitôt sur la scène que vous regardez. Allez en extérieur avec Trico en vue, ouvrez le menu et comparez. Les changements sont enregistrés pour le prochain démarrage. 100% correspond au jeu d'origine.",
     "launcher.graphics_keys": "Insert          ouvrir / fermer le menu graphique (Échap ferme)\nL2 + R3         manette : maintenez L2, appuyez sur R3\nQ / E, L1 / R1  onglet précédent / suivant\nF8              basculer entre votre upscaler et Intégré\nF10             afficher / masquer le compteur FPS",
-    "launcher.hdr_hint": "La sortie HDR10 propre au jeu, utilisée quand le HDR est activé dans les paramètres d'affichage de Windows. Recommandé : activé.",
+    "launcher.hdr_hint": "La sortie HDR10 propre au jeu, utilisée quand le HDR est activé dans les paramètres d'affichage de Windows.",
     "launcher.photo_hdr": "Mode photo : enregistrer aussi une image HDR",
     "launcher.photo_hdr_hint": "Avec le HDR activé, chaque photo est enregistrée deux fois : une image normale qui s'affiche bien partout, et une image HDR (nom se terminant par -hdr.png) pour les écrans HDR ; Chrome et Edge l'affichent en HDR. Désactivé : seulement l'image normale. Avec le HDR désactivé, il n'y a que l'image normale.",
     "launcher.shadow_scale": "Résolution des ombres",
@@ -634,9 +634,9 @@
         "2": "FSR 3.1"
       }
     },
-    "menu:hdr": {
+    "menu:hdr10": {
       "name": "HDR",
-      "what": "La sortie HDR10 propre au jeu, utilisée quand le HDR est activé dans les paramètres d'affichage de Windows. Recommandé : activé."
+      "what": "La sortie HDR10 propre au jeu, utilisée quand le HDR est activé dans les paramètres d'affichage de Windows."
     },
     "menu:shadow_scale": {
       "name": "Résolution des ombres",

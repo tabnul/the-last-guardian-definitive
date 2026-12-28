@@ -7,6 +7,7 @@
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "core/emulator_settings.h"
+#include "tlg_screen_hdr.h"
 #include "tlg_settings.h"
 #include "imgui/renderer/imgui_core.h"
 #include "sdl_window.h"
@@ -202,6 +203,11 @@ void Swapchain::FindPresentFormat() {
         }) != formats.end();
     // Also make sure that user allowed us to use HDR
     supports_hdr &= EmulatorSettings.IsHdrAllowed();
+    // tlg: and that the screen really is in HDR: Windows lists the format also for an SDR screen with automatic colour management on
+    if (supports_hdr && TlgScreenHdr(window.GetWindowInfo().render_surface) == 0) {
+        supports_hdr = false;
+        std::printf("Swapchain: HDR is on in the settings, but Windows shows this screen in SDR: SDR output\n");
+    }
 
     // If there is a single undefined surface format, the device doesn't care, so we'll just use
     // RGBA sRGB.
