@@ -32,6 +32,9 @@ struct TargetSet;
 
 namespace Core::NativeDraw {
 
+/// Issue 85: the engine's graphics submit is about to be made on this thread (its render thread): the copies of its Maps that no work followed go first
+void TakeMapCopiesAtSubmit();
+
 /// Register groups of the draw state: the group of a register is fixed by its index in the PS4 register file. The registers of a record are stored by group.
 enum RegisterGroup : u32 {
     GroupOther,

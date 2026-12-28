@@ -11,7 +11,9 @@
 #include "native/vkb_core/vkb_reflex.h"
 #include "native/native_test_delay.h"
 #include "native/native_vkb.h"
+#include "native/native_content.h"
 
+#include <set>
 #include <tuple>
 #include <map>
 #include <algorithm>
@@ -41,6 +43,9 @@
 #include <windows.h> // QueryPerformanceFrequency: the timeline capture's GPU clock calibration
 #endif
 
+namespace Core::NativeDraw {
+nlohmann::json MapCopyReport(); // (native_draw.cpp; late check)
+}
 namespace Core::Vkb::Stream {
 namespace {
 std::atomic<bool> frame_capture{false};    ///< note 91: draws made now belong to the frame capture
@@ -679,6 +684,173 @@ bool LegacyBarriersOn() {
 }
 
 thread_local u64 hazard_tag = 0;
+namespace {
+/// Late check (issue 85; TLG_VKB_LATE_CHECK=1, /late_check; test only): which work reads bytes the game writes after the call that made it. Every range of the game's
+/// own memory a job reads in place is hashed when the job is recorded (the GPU can't run it earlier) and again at the game's submit of its queue. A difference: with
+/// the work sent before that submit the GPU could have read old bytes. In mode 1 nothing is recorded before the submit, so the check says something in 0 and 2 only.
+/// With TLG_VKB_RING_VRAM=0 the frame ring is ordinary memory: the hashes are quick enough for a whole run.
+nlohmann::json LateReport(const Core::DebugServer::Params&);
+bool LateCheckOn() {
+    static const bool on = [] {
+        const char* e = std::getenv("TLG_VKB_LATE_CHECK");
+        const bool v = e != nullptr && e[0] == '1';
+        if (v) {
+            Core::DebugServer::Register("/late_check", "TLG_VKB_LATE_CHECK=1 (issue 85): reads of game memory whose bytes changed between the call and the game's submit", LateReport);
+        }
+        return v;
+    }();
+    return on;
+}
+thread_local u32 t_job_queue = 0xff; ///< the game queue of the job this thread records
+struct LateRead {
+    u64 handle, begin, end, hash, program;
+    const u8* bytes;
+    u32 size, queue; ///< size: hashed
+    Work work;
+};
+struct LateKey {
+    u32 queue, work;
+    u64 program;
+    u32 size;
+    auto operator<=>(const LateKey&) const = default;
+};
+struct LateStat {
+    u64 reads{}, late{}, last_offset{};
+};
+constexpr u32 LateMax = 256 << 10; ///< of a longer range: the first bytes only (counted)
+std::mutex late_mutex;
+std::vector<LateRead> late_reads; ///< (late_mutex) recorded, their queue's submit not reached
+std::set<std::tuple<u64, u64, u64>> late_seen; ///< (late_mutex) the same ranges
+std::map<LateKey, LateStat> late_stats;
+std::map<u64, std::map<u64, u64>> late_gpu_written; ///< (late_mutex) handle -> begin -> end: what our GPU work writes in place: its changes are not the game's
+void AddWritten(const Use& u) {
+    auto& set = late_gpu_written[u.handle];
+    u64 b = u.begin, e = u.end;
+    auto it = set.upper_bound(b);
+    if (it != set.begin() && std::prev(it)->second >= b) {
+        --it;
+    }
+    while (it != set.end() && it->first <= e) {
+        b = std::min(b, it->first), e = std::max(e, it->second);
+        it = set.erase(it);
+    }
+    set[b] = e;
+}
+bool GpuWrote(const LateRead& r) {
+    const auto h = late_gpu_written.find(r.handle);
+    if (h == late_gpu_written.end()) {
+        return false;
+    }
+    const auto it = h->second.lower_bound(r.end);
+    return it != h->second.begin() && std::prev(it)->second > r.begin;
+}
+std::atomic<u64> c_late_reads{0}, c_late_changed{0}, c_late_cut_short{0}, c_late_not_the_games{0}, c_late_gpu{0}, c_late_submits{0}, c_late_bytes{0}, c_late_again{0};
+/// (a recording thread) what the command about to be recorded reads and writes
+void NoteLate(std::span<const Use> uses) {
+    for (const Use& u : uses) {
+        if (u.end == ~0ull) {
+            continue; // an image, or a whole buffer of ours
+        }
+        const u64 bytes = Core::Vkb::RingBlockBytes(u.handle, u.begin, u.end - u.begin);
+        const u8* at = Core::Vkb::InPlaceBytes(u.handle, u.begin, bytes);
+        if (at == nullptr) {
+            c_late_not_the_games.fetch_add(1, std::memory_order_relaxed);
+            continue;
+        }
+        if (u.write) {
+            std::scoped_lock lock{late_mutex};
+            AddWritten(u);
+            continue;
+        }
+        if (t_job_queue > 64) {
+            continue; // our copies of what the CPU wrote: taken at the call
+        }
+        bool again = false; // the engine appends to a block (Map type 5) and records its copy again: what counts is that nothing changes after the last copy
+        {
+            std::scoped_lock lock{late_mutex};
+            if (!late_seen.insert({u.handle, u.begin, u.end}).second) {
+                if (t_rec->current_work != Work::CopyBuffer) {
+                    continue; // (its first reader's hash is the stricter one)
+                }
+                again = true;
+            }
+        }
+        const u32 size = static_cast<u32>(std::min<u64>(bytes, LateMax));
+        if (size != bytes) {
+            c_late_cut_short.fetch_add(1, std::memory_order_relaxed);
+        }
+        u64 hash = 0;
+        if (Core::NativeContent::HashGuarded3(reinterpret_cast<u64>(at), size, hash)) {
+            c_late_reads.fetch_add(1, std::memory_order_relaxed);
+            c_late_bytes.fetch_add(size, std::memory_order_relaxed);
+            std::scoped_lock lock{late_mutex};
+            if (again) {
+                const auto it = std::find_if(late_reads.rbegin(), late_reads.rend(), [&](const LateRead& r) { return r.handle == u.handle && r.begin == u.begin && r.end == u.end; });
+                if (it != late_reads.rend()) {
+                    it->hash = hash;
+                    c_late_again.fetch_add(1, std::memory_order_relaxed);
+                    continue;
+                }
+            }
+            late_reads.push_back({u.handle, u.begin, u.end, hash, hazard_tag, at, size, t_job_queue, t_rec->current_work});
+        }
+    }
+}
+/// (the resolver, at the game's submit of `queue`, before anything held for it goes) what changed since it was recorded. The graphics submit ends the frame: all of it.
+void CompareLate(u32 queue) {
+    std::vector<LateRead> now;
+    {
+        std::scoped_lock lock{late_mutex};
+        if (queue == Core::Vkb::GraphicsQueue) {
+            now.swap(late_reads);
+            late_seen.clear();
+        } else {
+            const auto mine = std::stable_partition(late_reads.begin(), late_reads.end(), [&](const LateRead& r) { return r.queue != queue; });
+            now.assign(mine, late_reads.end());
+            late_reads.erase(mine, late_reads.end());
+        }
+    }
+    c_late_submits.fetch_add(1, std::memory_order_relaxed);
+    for (const LateRead& r : now) {
+        u64 hash = 0;
+        if (!Core::NativeContent::HashGuarded3(reinterpret_cast<u64>(r.bytes), r.size, hash)) {
+            continue;
+        }
+        std::scoped_lock lock{late_mutex};
+        LateStat& s = late_stats[{r.queue, static_cast<u32>(r.work), r.work == Work::CopyBuffer ? 0 : r.program, r.size}];
+        ++s.reads;
+        if (hash == r.hash) {
+            continue;
+        }
+        if (GpuWrote(r)) {
+            c_late_gpu.fetch_add(1, std::memory_order_relaxed);
+            continue;
+        }
+        ++s.late;
+        s.last_offset = r.begin;
+        c_late_changed.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+nlohmann::json LateReport(const Core::DebugServer::Params&) {
+    std::scoped_lock lock{late_mutex};
+    nlohmann::json late = nlohmann::json::array();
+    std::map<std::pair<u32, u32>, u64> by_kind;
+    for (const auto& [k, s] : late_stats) {
+        by_kind[{k.queue, k.work}] += s.reads;
+        if (s.late != 0 || (k.work == static_cast<u32>(Work::CopyBuffer) && k.size == 512)) {
+            late.push_back({{"queue", k.queue}, {"work", k.work}, {"program", fmt::format("{:x}", k.program)}, {"bytes", k.size}, {"reads", s.reads}, {"late", s.late},
+                            {"last_offset", s.last_offset}});
+        }
+    }
+    nlohmann::json kinds = nlohmann::json::array();
+    for (const auto& [k, n] : by_kind) {
+        kinds.push_back({{"queue", k.first}, {"work", k.second}, {"reads", n}});
+    }
+    return {{"on", LateCheckOn()}, {"mode", Core::TestDelay::ReleaseMode()}, {"reads", c_late_reads.load()}, {"bytes_hashed", c_late_bytes.load()}, {"late", c_late_changed.load()},
+            {"submits", c_late_submits.load()}, {"copied_again", c_late_again.load()}, {"longer_than_hashed", c_late_cut_short.load()}, {"not_the_games_memory", c_late_not_the_games.load()},
+            {"changed_by_the_gpu", c_late_gpu.load()}, {"map_copies", Core::NativeDraw::MapCopyReport()}, {"reads_by_queue_and_work", kinds}, {"late_reads", late}};
+}
+} // namespace
 void SetHazardTag(u64 tag) {
     hazard_tag = tag;
 }
@@ -1019,6 +1191,10 @@ bool HoistCopy(vk::Buffer src, u64 src_offset, vk::Buffer dst, u64 dst_offset, u
         c_hoist_in_place.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
+    if (LateCheckOn()) [[unlikely]] {
+        const Use read = BufferUse(src, src_offset, size, false);
+        NoteLate({&read, 1});
+    }
     EnsureStageCmd();
     t_rec->stage_cmd.copyBuffer(src, dst, vk::BufferCopy{src_offset, dst_offset, size});
     Touch(handle); // a second copy into it in this command buffer goes in place (after the first, behind the current command buffer's first barrier)
@@ -1028,6 +1204,9 @@ bool HoistCopy(vk::Buffer src, u64 src_offset, vk::Buffer dst, u64 dst_offset, u
 }
 thread_local u64 t_job_census_tag = 0, t_job_census_program = 0; ///< owner-2 census: the job being recorded on this thread
 bool Hazard(vk::CommandBuffer cmd, std::span<const Use> uses, Agent agent) {
+    if (LateCheckOn()) [[unlikely]] {
+        NoteLate(uses);
+    }
     if (LegacyBarriers()) {
         EndPassLocked(EndWhy::Barrier);
         FullBarrierLocked(cmd); // the old rule: every command but a draw (draws call UsePass only)
@@ -1297,6 +1476,9 @@ u64 SubmitImpl(u32 queue, Snapshot* snap) {
     if (auto* hook = g_before_enqueue.load(std::memory_order_acquire)) {
         hook(~0u); // R3b: the open batch belongs to this submission
     }
+    if (LateCheckOn()) [[unlikely]] {
+        CompareLate(queue);
+    }
     if (Recorders() > 1 && on_recorder && t_rec == &shared_rec) {
         for (std::unique_ptr<Job>& job : TakeReleased(queue)) { // issue 74: the queue's held jobs, in stream order (their Prepare ran in stream order)
             AddToSubmission(std::move(job));
@@ -1536,6 +1718,7 @@ std::atomic<u64> c_held_at_split{0};
 size_t HeldCount();
 void RunJob(Job& job, bool lock_held) {
     t_job_census_tag = job.census_tag, t_job_census_program = job.census_program;
+    t_job_queue = job.queue; // (late check)
     if (job.locked || !job.transitions.empty()) {
         const bool shared = t_rec == &shared_rec; // R4a: a recording thread's state is its own (no lock; its submission is cut by the resolver)
         std::unique_lock lock{mutex, std::defer_lock};
@@ -1636,9 +1819,25 @@ struct TransitionJob final : Job {
 /// (its late buffer lookups) still runs in stream order, where it is made: our tables follow the engine's deletions in that order (R2a). Its layout changes go into
 /// the stream at once (images keep one layout: later work of another queue may use the image). Nothing of ours waits on held work: a held job has no timeline value
 /// until it is in a submission. The R4a path: the resolver's (no lock). The single recorder and the direct path: under `mutex`.
+///
+/// Issue 85 (mode 2, call order): holding everything leaves the GPU without work until the frame's end. The late check (above) says what the hold is needed for: of
+/// the frame's reads of game memory only two kinds change after their call. The copy inside the engine's Map (0247f990), recorded before the caller fills its block:
+/// it is made once the block is full (NativeDraw::TakeMapCopies), a copy from another thread than the engine's render thread keeps the hold (Job::late_data). And the
+/// physics' own compute queue, whose rays and boxes are filled up to its submit. So in mode 2 the stream goes in call order, as in mode 0, up to the first job that
+/// must wait for its submit; nothing passes it. The physics jobs of a frame are made and submitted within about 0.1 ms.
 bool ReleaseAtSubmitOn() {
-    static const bool on = [] { const char* e = std::getenv("TLG_VKB_RELEASE_AT_SUBMIT"); return e == nullptr || e[0] != '0'; }();
-    return on;
+    return Core::TestDelay::ReleaseMode() != 0;
+}
+bool CallOrder() {
+    return Core::TestDelay::ReleaseMode() == 2;
+}
+/// Mode 2: must this job wait for the game's submit of its queue? The renderer's own async compute context takes the queues 3, 4 and 5 in turn; its work is made by
+/// the same thread, in the same way as the graphics queue's. Any other compute queue (the physics: 1) waits.
+bool WaitsForSubmit(const Job& job) {
+    if (job.late_data) {
+        return true;
+    }
+    return job.queue != Core::Vkb::GraphicsQueue && !(job.queue >= 3 && job.queue <= 5) && job.queue <= 64;
 }
 constexpr u8 MarkSignal = 1, MarkWait = 2;
 struct MarkJob final : Job {
@@ -1674,6 +1873,7 @@ std::array<std::atomic<u64>, 65> c_held_by_queue{};
 size_t HeldCount() {
     return held.size();
 }
+std::atomic<u64> c_in_call_order{0}; ///< mode 2: jobs that did not wait
 bool Holds(const Job& job) {
     return ReleaseAtSubmitOn() && (job.locked || job.mark != 0) && job.queue <= 64;
 }
@@ -1738,6 +1938,21 @@ std::vector<std::unique_ptr<Job>> Pump() {
     }
 }
 /// At the game's submit of `queue`: its held work (and a compute queue's work held over a graphics submit, at the next one) is submitted; what can go, in order
+/// Mode 2: the held jobs that go now, in call order, up to the first whose submit has not come. A mark is met: everything before it is in the stream.
+void PumpInOrder(std::vector<std::unique_ptr<Job>>& out) {
+    while (!held.empty()) {
+        Held& h = held.front();
+        if (h.job->mark == 0 && h.seq == 0 && WaitsForSubmit(*h.job)) {
+            return;
+        }
+        Forget(*h.job);
+        if (h.job->mark == 0) {
+            out.push_back(std::move(h.job));
+            c_released.fetch_add(1, std::memory_order_relaxed);
+        }
+        held.pop_front();
+    }
+}
 std::vector<std::unique_ptr<Job>> TakeReleased(u32 queue) {
     if (queue > 64) {
         c_submit_no_queue.fetch_add(1, std::memory_order_relaxed); // a cut that is no game submit releases nothing
@@ -1769,7 +1984,14 @@ std::vector<std::unique_ptr<Job>> TakeReleased(u32 queue) {
         }
     }
     (graphics ? c_held_at_graphics_cut : c_held_at_compute_cut).fetch_add(left, std::memory_order_relaxed);
-    std::vector<std::unique_ptr<Job>> out = Pump();
+    std::vector<std::unique_ptr<Job>> out;
+    if (CallOrder()) {
+        PumpInOrder(out);
+    }
+    if (!held.empty()) { // (mode 2: a submit made while work before it still waits for its own: this submit's work goes as in mode 1)
+        std::vector<std::unique_ptr<Job>> more = Pump();
+        std::move(more.begin(), more.end(), std::back_inserter(out));
+    }
     for (const Held& h : held) {
         if (h.seq != 0) {
             snapshot.oldest_waiting[h.job->queue] = std::min(snapshot.oldest_waiting[h.job->queue], h.seq);
@@ -1782,6 +2004,14 @@ std::vector<std::unique_ptr<Job>> TakeReleased(u32 queue) {
 template <class Emit>
 bool Hold(std::unique_ptr<Job>& job, Emit&& emit) {
     if (!Holds(*job)) {
+        return false;
+    }
+    if (CallOrder() && held.empty() && (job->mark != 0 || !WaitsForSubmit(*job))) {
+        if (job->mark != 0) {
+            job.reset(); // everything before it is in the stream
+            return true;
+        }
+        c_in_call_order.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
     if (!job->transitions.empty()) {
@@ -2819,6 +3049,9 @@ bool StageRead(vk::Buffer& buffer, u64& offset, u64 size) {
         return false;
     }
     const Use u = BufferUse(buffer, offset, size, false);
+    if (LateCheckOn()) [[unlikely]] {
+        NoteLate({&u, 1}); // (the draw reads a copy the GPU makes at the start of the submission: the game's memory is read then)
+    }
     if (Touches(t_rec->cmd_written, u) != 0) { // (a write in an earlier submission is before the copy in queue order)
         c_stage_written.fetch_add(1, std::memory_order_relaxed); // our GPU work wrote it earlier in this submission: the copy in front would miss that
         return false;
@@ -3441,7 +3674,7 @@ nlohmann::json ReleaseReport() {
             by_queue[q == 0 ? std::string{"graphics"} : fmt::format("compute_{}", q)] = n;
         }
     }
-    return {{"on", ReleaseAtSubmitOn()},
+    return {{"on", ReleaseAtSubmitOn()}, {"mode", Core::TestDelay::ReleaseMode()}, {"sent_in_call_order", c_in_call_order.load()},
             {"what", "a job of a game queue goes to the GPU only after the game's submit of that queue (TLG_VKB_RELEASE_AT_SUBMIT, =0 off)"},
             {"held", c_held.load()},
             {"held_by_queue", std::move(by_queue)},
@@ -3610,6 +3843,18 @@ QueueScope::~QueueScope() {
 }
 u8 CurrentQueue() {
     return t_queue;
+}
+namespace {
+thread_local u32 t_late_data = 0; ///< issue 85
+}
+LateDataScope::LateDataScope() {
+    ++t_late_data;
+}
+LateDataScope::~LateDataScope() {
+    --t_late_data;
+}
+bool LateDataNow() {
+    return t_late_data != 0;
 }
 bool ReleaseAtSubmit() {
     return Stream::ReleaseAtSubmitOn();

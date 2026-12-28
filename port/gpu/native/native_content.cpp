@@ -70,4 +70,13 @@ bool HashGuarded64(u64 address, u64 size, u64& out) {
     return ok;
 }
 
+bool HashGuarded3(u64 address, u64 size, u64& out) {
+    struct Job {
+        u64 address, size, out;
+    } job{address, size, 0};
+    const bool ok = RunGuarded([](void* p) { auto& j = *static_cast<Job*>(p); j.out = XXH3_64bits(reinterpret_cast<const void*>(j.address), j.size); }, &job);
+    out = job.out;
+    return ok;
+}
+
 } // namespace Core::NativeContent

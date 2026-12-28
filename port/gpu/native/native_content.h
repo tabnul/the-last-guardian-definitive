@@ -12,5 +12,7 @@ namespace Core::NativeContent {
 [[nodiscard]] bool HashChunksGuarded(u64 address, u64 count, u64 chunk_bytes, u32* out);
 /// XXH64 of `size` bytes of guest memory; false if the memory is not readable
 [[nodiscard]] bool HashGuarded64(u64 address, u64 size, u64& out);
+/// XXH3 (64 bits) of `size` bytes of guest memory; false if the memory is not readable (COORD-1212-bazzite C6a: the late-write audit, several times faster)
+[[nodiscard]] bool HashGuarded3(u64 address, u64 size, u64& out);
 
 } // namespace Core::NativeContent

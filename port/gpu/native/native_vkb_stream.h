@@ -24,6 +24,7 @@ class Instance;
 namespace Core::Vkb {
 /// Issue 74: the game queue of the jobs this thread makes now (native_vkb.h: QueueScope)
 [[nodiscard]] u8 CurrentQueue();
+bool LateDataNow(); ///< (native_vkb.h: LateDataScope)
 } // namespace Core::Vkb
 
 namespace Core::Vkb::Stream {
@@ -62,6 +63,7 @@ struct Job {
     bool splice{false}; ///< P1 (parallel passes): a Splice placeholder (the resolver waits for its jobs and handles them in its place)
     /// issue 74: the game queue the job belongs to: the one of the hook it is made in (Core::Vkb::CurrentQueue(); a draw batch: its first draw's). 0xff NoQueue: none.
     /// Uploads and unlocked jobs are set to NoQueue where they are enqueued.
+    bool late_data{Core::Vkb::LateDataNow()}; ///< issue 85: the game may still write what it reads: it waits for the game's submit in every mode but 0
     u8 queue{Core::Vkb::CurrentQueue()};
     u8 mark{}; ///< issue 74: 0 work; 1 the queue signals a label here, 2 the queue waits for a label here (NoteSignal / NoteWait: no GPU work)
     std::vector<Transition> transitions;

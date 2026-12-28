@@ -75,6 +75,9 @@ public:
     };
     /// A window for [address, address + size) of guest memory; `buffer` is null when there is none.
     Window Find(VAddr address, u64 size);
+    /// COORD-1212-bazzite C6a (late-write audit): the host bytes under [offset, offset + size) of chunk buffer `buffer` (the backing view: what the GPU reads),
+    /// or null when `buffer` is not one of our chunks or the range leaves it
+    [[nodiscard]] const u8* HostBytes(VkBuffer buffer, u64 offset, u64 size);
 
     [[nodiscard]] bool Available() const noexcept {
         return available;
@@ -101,6 +104,7 @@ private:
         vk::DeviceMemory memory{};
         u64 bytes{0};
         bool tried{false};
+        const u8* host{nullptr}; ///< the backing view's bytes at the chunk's start (C6a)
     };
     /// `exported`: the section's memory when it is our exported memory (the GPU pool, the A18 arena): the window is bound into it; null: the pages are imported
     bool ImportChunk(u32 index, Chunk& chunk, u8* backing_base, u64 section_bytes, vk::DeviceMemory exported);

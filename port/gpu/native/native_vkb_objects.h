@@ -112,6 +112,13 @@ struct BufferWindow {
     bool device{};
 };
 bool FindBuffer(u64 address, u64 size, BufferWindow& out);
+/// Issue 85 (late check, test): the bytes the GPU reads under [offset, offset + size) of `buffer`, as the processor sees them, when it is an in-place window's
+/// buffer or the frame ring in graphics memory; else null
+[[nodiscard]] const u8* InPlaceBytes(u64 buffer, u64 offset, u64 size);
+/// Issue 85 (late check): a block of the frame ring whose readers see no more than `bytes` of it, whatever their view's size says; and that size for a read of
+/// `buffer` at `offset` (`size` when no such block starts there)
+void NoteRingBlock(u64 address, u64 bytes);
+[[nodiscard]] u64 RingBlockBytes(u64 buffer, u64 offset, u64 size);
 /// tier-2 gap pass (debug): the buffer lives in our device memory (its engine memory is not updated by the GPU). No side effects.
 bool BufferOnDevice(u64 address, u64 size);
 /// Rows by pointer (G3): a generation per engine object pointer (hashed), bumped whenever an engine object is created or deleted at that pointer (the creation and

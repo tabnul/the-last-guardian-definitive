@@ -2522,6 +2522,39 @@ void FillReadersCheck(u64 address, u64 size, int what) {
     }
 }
 
+namespace {
+std::array<std::pair<std::atomic<u64>, std::atomic<u64>>, 16> ring_blocks{}; ///< address, bytes
+std::atomic<u32> ring_block_next{0};
+} // namespace
+void NoteRingBlock(u64 address, u64 bytes) {
+    auto& b = ring_blocks[ring_block_next.fetch_add(1, std::memory_order_relaxed) % ring_blocks.size()];
+    b.first.store(0, std::memory_order_relaxed);
+    b.second.store(bytes, std::memory_order_relaxed);
+    b.first.store(address, std::memory_order_release);
+}
+u64 RingBlockBytes(u64 buffer, u64 offset, u64 size) {
+    u64 address = 0;
+    if (const u64 base = vram_ring_base.load(std::memory_order_acquire); base != 0 && buffer == reinterpret_cast<u64>(static_cast<VkBuffer>(vram_ring_buffer))) {
+        address = base + offset;
+    } else if (buffer != 0 && buffer == frame_ring_handle.load(std::memory_order_acquire)) {
+        address = frame_ring_base.load(std::memory_order_relaxed) + (offset - frame_ring_in_place_begin.load(std::memory_order_relaxed));
+    }
+    for (const auto& b : ring_blocks) {
+        if (address != 0 && b.first.load(std::memory_order_acquire) == address) {
+            return std::min(size, b.second.load(std::memory_order_relaxed));
+        }
+    }
+    return size;
+}
+const u8* InPlaceBytes(u64 buffer, u64 offset, u64 size) {
+    if (const u64 base = vram_ring_base.load(std::memory_order_acquire); base != 0 && buffer == reinterpret_cast<u64>(static_cast<VkBuffer>(vram_ring_buffer))) {
+        return base + offset + size <= vram_ring_end.load(std::memory_order_relaxed) ? reinterpret_cast<const u8*>(base + offset) : nullptr;
+    }
+    if (!device_ready || host_import == nullptr || !host_import->Available()) {
+        return nullptr;
+    }
+    return host_import->HostBytes(reinterpret_cast<VkBuffer>(buffer), offset, size);
+}
 BufferWindow SourceWindow(u64 address, u64 size) {
     FillReadersCheck(address, size, 1);
     BufferWindow out;

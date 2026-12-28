@@ -486,6 +486,9 @@ HostImport::Window HostImport::Find(VAddr address, u64 size) {
         if (!chunk.buffer || in_chunk + size > chunk.bytes) {
             return {};
         }
+        if (chunk.host == nullptr) {
+            chunk.host = reinterpret_cast<const u8*>(address) - in_chunk;
+        }
         return {chunk.buffer, in_chunk, chunk.bytes - in_chunk};
     }
     void* base = nullptr;
@@ -522,6 +525,9 @@ HostImport::Window HostImport::Find(VAddr address, u64 size) {
         if (!chunk.buffer || in_chunk + size > chunk.bytes) {
             return {};
         }
+        if (chunk.host == nullptr) {
+            chunk.host = static_cast<const u8*>(base) + part.phys + offset - in_chunk;
+        }
         return {chunk.buffer, in_chunk, chunk.bytes - in_chunk};
     }
     const u32 index = static_cast<u32>(offset / ChunkBytes);
@@ -540,7 +546,27 @@ HostImport::Window HostImport::Find(VAddr address, u64 size) {
     if (!chunk.buffer || in_chunk + size > chunk.bytes) {
         return {}; // a range that leaves the chunk's window (longer than the overlap) stays on the ordinary path
     }
+    if (chunk.host == nullptr) {
+        chunk.host = static_cast<const u8*>(base) + offset - in_chunk;
+    }
     return {chunk.buffer, in_chunk, chunk.bytes - in_chunk};
+}
+
+const u8* HostImport::HostBytes(VkBuffer buffer, u64 offset, u64 size) {
+    if (buffer == VK_NULL_HANDLE) {
+        return nullptr;
+    }
+    std::scoped_lock lock{mutex};
+    for (const auto* list : {&chunks[0], &own_chunks[0]}) {
+        const size_t n = list == &chunks[0] ? chunks.size() : own_chunks.size();
+        for (size_t i = 0; i < n; ++i) {
+            const Chunk& c = list[i];
+            if (c.buffer && static_cast<VkBuffer>(c.buffer) == buffer) {
+                return c.host != nullptr && offset + size <= c.bytes ? c.host + offset : nullptr;
+            }
+        }
+    }
+    return nullptr;
 }
 
 } // namespace VkbVulkan

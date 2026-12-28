@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "native/native_vkb.h"
+#include "native/native_draw.h"
 
 #include <array>
 #include <atomic>
@@ -561,6 +562,7 @@ std::vector<Entry> Take(u32 queue) {
 std::atomic<u64> c_lap_waits{0}, c_lap_wait_us{0}, c_lap_gave_up{0};
 
 void SubmitGraphics() {
+    Core::NativeDraw::TakeMapCopiesAtSubmit(); // issue 85
     c_submits[0].fetch_add(1, std::memory_order_relaxed);
     // note 44 test (TLG_VKB_LAP_FENCE=<submits>, default 0 = off): the engine's thread waits here until the GPU has finished the graphics submit that many submits back.
     // The game rewrites its per-object constants (lights, scene slots, instance data) in rings of three a few frames later and reads them in place on our GPU; if the

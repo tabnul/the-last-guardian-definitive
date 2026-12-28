@@ -46,6 +46,7 @@
 #include "core/libraries/kernel/process.h"
 #include "native/native_timeline.h"
 #include "native/native_test_delay.h"
+#include "native/native_content.h"
 #include "native/native_device.h"
 #include "native/native_c_path.h"
 #include "native/native_image_desc.h"
@@ -6769,8 +6770,83 @@ inline void TakePendingTextureMap() {
     t_tex_map = {};
     (void)Core::Vkb::TextureMapWritten(m.texture_id, m.subresource, reinterpret_cast<const u8*>(m.pointer), m.row_pitch, m.depth_pitch, m.width, m.height); // refusals are counted there
 }
+/// Issue 85: a Map that discards (0247f990) hands out a block of the frame ring and records the copy of that block into the buffer at once, before the caller has filled
+/// it. The console runs the copy after the game's submit. With the work sent in call order (Stream::Hold, mode 2) the copy is made here instead: at the first draw,
+/// dispatch or copy the thread makes after the Map (nothing of its work lies between, so the order is the same), as its other Maps are taken. A thread that is not
+/// the engine's render thread may never make one: its copies go at once and wait for the game's submit.
+struct MapCopy {
+    u64 destination, source, bytes, hash; ///< hash: of the block at the Map (late check only)
+};
+thread_local std::vector<MapCopy> t_map_copies;
+thread_local u64 t_map_caller = 0; ///< (late check) the call site of this thread's last Map
+std::mutex map_callers_mutex;
+std::map<std::pair<u64, u64>, u64> map_callers; ///< (late check) call site, bytes -> copies
+std::atomic<u32> render_thread{0}; ///< the thread of the last graphics submit
+std::atomic<u64> c_map_copies{0}, c_map_copies_other_thread{0}, c_map_copies_filled{0}, c_map_copies_same{0}, c_map_copies_at_submit{0};
+bool MapCopyLateCheck() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_LATE_CHECK"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
+u64 MapBlockHash(const MapCopy& c) {
+    u64 h = 0;
+    (void)Core::NativeContent::HashGuarded3(c.source, c.bytes, h);
+    return h;
+}
+u32 ThisThread() {
+    static std::atomic<u32> next{0};
+    thread_local const u32 id = next.fetch_add(1, std::memory_order_relaxed) + 1;
+    return id;
+}
+void TakeMapCopiesNow() {
+    std::vector<MapCopy> copies;
+    copies.swap(t_map_copies);
+    const Core::Vkb::QueueScope queue_scope{Core::Vkb::GraphicsQueue};
+    for (const MapCopy& c : copies) {
+        if (MapCopyLateCheck()) [[unlikely]] {
+            (MapBlockHash(c) != c.hash ? c_map_copies_filled : c_map_copies_same).fetch_add(1, std::memory_order_relaxed);
+        }
+        (void)Core::Vkb::CopyBuffer(c.destination, c.source, c.bytes);
+    }
+    copies.clear();
+    if (t_map_copies.empty()) {
+        t_map_copies.swap(copies); // (its storage is kept)
+    }
+}
+inline void TakePendingMapCopies() {
+    if (!t_map_copies.empty()) [[unlikely]] {
+        TakeMapCopiesNow();
+    }
+}
+/// (CsCopyBufferDwords called by the engine's Map) true: the copy is made later, or was made to wait
+bool KeepMapCopy(u64 destination, u64 source, u64 bytes, u64 ret) {
+    const u64 at = ret - ImageBase() + 0x1000000;
+    if (Core::TestDelay::ReleaseMode() != 2 || at < 0x247f990 || at >= 0x247f990 + 4567) {
+        return false;
+    }
+    static const bool control = [] { const char* e = std::getenv("TLG_VKB_LATE_CONTROL"); return e != nullptr && e[0] == '1'; }(); // the late check's control: too early, it must say so
+    if (control) {
+        return false;
+    }
+    if (render_thread.load(std::memory_order_relaxed) != ThisThread()) {
+        const Core::Vkb::LateDataScope late;
+        const Core::Vkb::QueueScope queue_scope{Core::Vkb::GraphicsQueue};
+        c_map_copies_other_thread.fetch_add(1, std::memory_order_relaxed);
+        (void)Core::Vkb::CopyBuffer(destination, source, bytes);
+        return true;
+    }
+    MapCopy c{destination, source, bytes, 0};
+    if (MapCopyLateCheck()) [[unlikely]] {
+        c.hash = MapBlockHash(c);
+        std::scoped_lock lock{map_callers_mutex};
+        ++map_callers[{t_map_caller, bytes}];
+    }
+    t_map_copies.push_back(c);
+    c_map_copies.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
 inline void TakePendingDynamicMap() {
     TakePendingTextureMap(); // issue 259: a texture Map's block too
+    TakePendingMapCopies();  // issue 85
     if (t_dyn_map.resource == 0) [[likely]] {
         return;
     }
@@ -7775,8 +7851,11 @@ u64 TagCsCopy(u64 writer, u64 destination, u64 source, u64 bytes, u64 ret) {
         return 0;
     }
     if (Vkb::On()) [[unlikely]] {
-        TakePendingDynamicMap(); // pointer trace: before a buffer copy that may read this thread's mapped buffer
         Core::Vkb::WorkCensus::Note("cs_copy", ret, bytes); // D2 census (debug)
+        if (KeepMapCopy(destination, source, bytes, ret)) { // issue 85 (first: a second Map does not end the filling of the first one's block)
+            return 1;
+        }
+        TakePendingDynamicMap(); // pointer trace: before a buffer copy that may read this thread's mapped buffer
         const Core::Vkb::QueueScope queue_scope{Core::Vkb::GraphicsQueue}; // issue 74: the device context's work
         (void)Core::Vkb::CopyBuffer(destination, source, bytes); // V3c for buffers: our copy in the frame stream (the engine's copy shader and its packets are skipped)
         return 1;
@@ -7829,6 +7908,7 @@ u64 PS4_SYSV_ABI TagAscCsCopy(u64 jcc, u64 destination, u64 source, u64 bytes_ar
         return 0;
     }
     if (Vkb::On()) [[unlikely]] {
+        TakePendingMapCopies(); // issue 85
         Core::Vkb::WorkCensus::Note("async_cs_copy", ret, bytes); // D2 census (debug)
         const Core::Vkb::QueueScope queue_scope{AsyncQueueOf(jcc)}; // issue 74: the async compute context's work
         // api-contract.md W5b: the engine's buffer move (GpuHeap_MoveOneResource, the call at 01f7eec3) swaps the holder to the new buffer as soon as this returns
@@ -8113,6 +8193,7 @@ u64 PS4_SYSV_ABI TagAscCopyResource(u64 jcc, u64 destination, u64 source, u64 a3
     }
     if (Vkb::On()) [[unlikely]] {
         // our copy: a buffer's bytes, or a texture's first subresource (what the engine's memory copy of width x height bytes covers)
+        TakePendingMapCopies(); // issue 85
         const Core::Vkb::QueueScope queue_scope{AsyncQueueOf(jcc)}; // issue 74: the async compute context's work
         if (Rd<u32>(source, 0x124) == 1 && Rd<u32>(destination, 0x124) == 1) {
             (void)Core::Vkb::CopyBuffer(to, from, bytes);
@@ -8533,6 +8614,7 @@ u64 PS4_SYSV_ABI TagDmaCopy(u64 dcb, u64 destination, u64 source, u64 bytes, u64
     const u64 after = Rd<u64>(dcb, 0x10);
     const u32 size = static_cast<u32>(bytes);
     if (Core::Vkb::On()) {
+        TakePendingMapCopies(); // issue 85
         Core::Vkb::WorkCensus::Note("dma_copy", ret, size); // D2 census (debug)
         const Core::Vkb::QueueScope queue_scope{Core::Vkb::GraphicsQueue}; // issue 74: the device context's work
         if (size != 0 && !Core::Vkb::CopyBuffer(destination, source, size)) {
@@ -9160,6 +9242,7 @@ SkinRename SkinRingRename(u64 ring, u64 scene) {
         r.memory = memory;
         r.block = block;
         r.bytes = bytes;
+        Core::Vkb::NoteRingBlock(block, bytes); // (late check: the view says 4 MiB, the pass reads this much)
         c_skr_renamed.fetch_add(1, std::memory_order_relaxed);
         c_skr_bytes.fetch_add(bytes, std::memory_order_relaxed);
         return 0;
@@ -10670,6 +10753,9 @@ void InstallUnmapSlot() {
 
 u64 PS4_SYSV_ABI TagMap(u64 ctx, u64 resource, u64 subresource, u64 type, u64 a4, u64 size, u64 ret, u64 caller_rsp) {
     static const bool map_census = [] { const char* e = std::getenv("TLG_VKB_MAP_CENSUS"); return e != nullptr && e[0] == '1'; }();
+    if (MapCopyLateCheck()) [[unlikely]] {
+        t_map_caller = ret - ImageBase() + 0x1000000;
+    }
     if (type == 1 && Core::Vkb::On() && Core::Vkb::R3dTraceSize() != 0 && ctx != 0 && IsHeapPointer(resource) && (resource & 7) == 0 && Rd<u32>(resource, 0x124) == 1) {
         Core::Vkb::R3dTraceMapRead(Rd<u64>(resource, 0x30), Rd<u32>(resource, 0x180), ret - ImageBase() + 0x1000000); // debug R3d trace
     }
@@ -11038,6 +11124,7 @@ u64 TagAsc(u64 jcc, u64 x, u64 y, u64 z, u64 ret, bool allow_exec = true) {
         Vkb::Publish();
         Vkb::NoteShader(3, Rd<u64>(jcc, 0x1d10), 0x28);
         if (Rd<u8>(jcc, 0x1c7c) != 0) {
+            TakePendingMapCopies(); // issue 85
             const Core::Vkb::QueueScope queue_scope{AsyncQueueOf(jcc)}; // issue 74: the async compute context's work
             Core::Vkb::Compute::DispatchAsync(jcc, static_cast<u32>(x), static_cast<u32>(y), static_cast<u32>(z)); // V3a part 2: before the side effects (they clear the counter inits)
         }
@@ -11190,6 +11277,7 @@ u64 PS4_SYSV_ABI TagFill(u64 ctx, u64 destination, u64 count_arg, u64 source, u6
         // V3c for buffers: a fill with one value is our fill in the frame stream; any other pattern keeps the engine's path (its packets go unread, counted)
         if (size != 0 && size <= 64 && count != 0 && source != 0 && destination != 0 && (destination & 3) == 0 && SourceDwordsEqual(source, size)) {
             Core::Vkb::WorkCensus::Note("fill_one_value", ret, static_cast<u64>(count) * 4); // D2 census (debug)
+            TakePendingMapCopies(); // issue 85
             (void)Core::Vkb::FillBuffer(destination, static_cast<u64>(count) * 4, Rd<u32>(source, 0));
             return 1;
         }
@@ -15222,5 +15310,28 @@ bool GraphicsLabelFence(u64 address) {
     }
     VkbGraphicsFence(address, 0x10, false);
     return true;
+}
+void TakeMapCopiesAtSubmit() {
+    render_thread.store(ThisThread(), std::memory_order_relaxed);
+    if (!t_map_copies.empty()) {
+        c_map_copies_at_submit.fetch_add(t_map_copies.size(), std::memory_order_relaxed);
+        TakeMapCopiesNow();
+    }
+}
+nlohmann::json MapCopyReport() {
+    nlohmann::json callers = nlohmann::json::array();
+    {
+        std::scoped_lock lock{map_callers_mutex};
+        std::map<u64, std::array<u64, 3>> by_site; // copies, smallest, largest
+        for (const auto& [k, n] : map_callers) {
+            auto& s = by_site.try_emplace(k.first, std::array<u64, 3>{0, ~0ull, 0}).first->second;
+            s[0] += n, s[1] = std::min(s[1], k.second), s[2] = std::max(s[2], k.second);
+        }
+        for (const auto& [site, s] : by_site) {
+            callers.push_back({{"site", fmt::format("{:08x}", site)}, {"copies", s[0]}, {"bytes", {s[1], s[2]}}});
+        }
+    }
+    return {{"callers", callers}, {"made_after_their_map", c_map_copies.load()}, {"of_other_threads_held", c_map_copies_other_thread.load()}, {"first_at_the_submit", c_map_copies_at_submit.load()},
+            {"checked_filled_after_the_map", c_map_copies_filled.load()}, {"checked_the_same", c_map_copies_same.load()}};
 }
 } // namespace Core::NativeDraw
