@@ -83,9 +83,10 @@ class DeckPreset(unittest.TestCase):
 
     def test_look_is_lowend_with_ao_and_far_landscape(self):
         for ini in (preset_share.DECK_FSR4_INI,):
-            look = {k: v for k, v in preset_share.GAME_LOWEND.items() if k not in ('motion_blur', 'dlaa', 'shadow_stagger')}
+            look = {k: v for k, v in preset_share.GAME_LOWEND.items() if k not in ('motion_blur', 'dlaa', 'shadow_stagger', 'shadow_distance')}
             self.assertTrue(preset_share.game_preset_matches(ini, look))
             self.assertEqual(ini['ssao'], '100')
+            self.assertEqual(ini['shadow_distance'], '100')  # not Low-end PC's 50 (owner 2026-12-28)
         self.assertEqual(preset_share.DECK_FSR4_INI['upscaler'], 'fsr4')
 
     def test_deck_runs_the_arico_engine(self):

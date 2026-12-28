@@ -263,6 +263,15 @@ class ValidationTests(Base):
         presets = preset_share.launcher_presets(Path(tempfile.mkdtemp()))
         self.assertEqual(presets[preset_share.current_preset(presets, ini, settings)][0], preset_share.LOWEND_NAME)
 
+    def test_a_deck_setup_from_before_the_shadow_distance_change_still_counts(self):
+        # The Deck entry had shadow_distance 50 until 2026-12-28: picking it again must not save the
+        # Deck's own 1280x800 at 30 as the player's values.
+        settings = {**preset_share.DECK_SETTINGS}
+        ini = {**preset_share.DECK_FSR4_INI, 'shadow_distance': '50'}
+        self.assertTrue(preset_share.on_deck(settings, ini))
+        preset_share.remember_before_deck(settings, ini)
+        self.assertNotIn(preset_share.BEFORE_DECK, settings)
+
     def test_leaving_the_deck_entry_without_saved_values_and_keeping_later_choices(self):
         defaults = {'resolution': '1920x1080', 'frame_rate': '30', 'renderer': 'default'}
         settings = {'resolution': '1280x800', 'frame_rate': '60', 'renderer': 'vulkan'}  # frame rate changed after the Deck
