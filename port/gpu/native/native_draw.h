@@ -34,6 +34,8 @@ namespace Core::NativeDraw {
 
 /// Issue 85: the engine's graphics submit is about to be made on this thread (its render thread): the copies of its Maps that no work followed go first
 void TakeMapCopiesAtSubmit();
+/// (late check) counts a write into (kind 0: by the processor) or a move of (1: by a memory copy) memory a waiting Map copy goes to
+void NoteUnderWaitingCopy(u64 address, u64 bytes, u32 kind);
 [[nodiscard]] bool MapCopiesWaiting(); ///< of this thread (the late check counts the work that passes one)
 
 /// Register groups of the draw state: the group of a register is fixed by its index in the PS4 register file. The registers of a record are stored by group.

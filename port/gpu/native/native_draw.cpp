@@ -6778,6 +6778,14 @@ struct MapCopy {
     u64 destination, source, bytes, hash; ///< hash: of the block at the Map (late check only)
 };
 thread_local std::vector<MapCopy> t_map_copies;
+/// (late check) every thread's waiting copies: what writes into, or moves, a buffer whose copy waits
+struct WaitingCopy {
+    u64 destination, bytes;
+    u32 thread;
+};
+std::mutex waiting_copies_mutex;
+std::vector<WaitingCopy> waiting_copies;
+std::array<std::atomic<u64>, 2> c_under_waiting_copy{}; ///< [0] a processor write announced, [1] a memory copy of another thread
 thread_local u64 t_map_caller = 0; ///< (late check) the call site of this thread's last Map
 std::mutex map_callers_mutex;
 std::map<std::pair<u64, u64>, u64> map_callers; ///< (late check) call site, bytes -> copies
@@ -6806,6 +6814,10 @@ void TakeMapCopiesNow() {
             (MapBlockHash(c) != c.hash ? c_map_copies_filled : c_map_copies_same).fetch_add(1, std::memory_order_relaxed);
         }
         (void)Core::Vkb::CopyBuffer(c.destination, c.source, c.bytes);
+    }
+    if (MapCopyLateCheck()) [[unlikely]] {
+        std::scoped_lock lock{waiting_copies_mutex};
+        std::erase_if(waiting_copies, [me = ThisThread()](const WaitingCopy& w) { return w.thread == me; });
     }
     copies.clear();
     if (t_map_copies.empty()) {
@@ -6839,6 +6851,8 @@ bool KeepMapCopy(u64 destination, u64 source, u64 bytes, u64 ret) {
         c.hash = MapBlockHash(c);
         std::scoped_lock lock{map_callers_mutex};
         ++map_callers[{t_map_caller, bytes}];
+        std::scoped_lock waiting_lock{waiting_copies_mutex};
+        waiting_copies.push_back({destination, bytes, ThisThread()});
     }
     t_map_copies.push_back(c);
     c_map_copies.fetch_add(1, std::memory_order_relaxed);
@@ -8138,6 +8152,7 @@ u64 PS4_SYSV_ABI TagCopyStructureCount(u64 ctx, u64 buffer, u64 offset, u64 view
     if (original == 0) {
         return 0;
     }
+    TakePendingMapCopies(); // issue 85: the count after the block the game mapped and filled for it
     reinterpret_cast<GuestFunction6>(original)(ctx, buffer, offset, view, a4, a5);
     Core::Vkb::BufferCpuWritten(memory, sizeof(u32));
     return 1;
@@ -8638,6 +8653,8 @@ u64 PS4_SYSV_ABI TagDmaCopy(u64 dcb, u64 destination, u64 source, u64 bytes, u64
     const u32 size = static_cast<u32>(bytes);
     if (Core::Vkb::On()) {
         TakePendingMapCopies(); // issue 85
+        NoteUnderWaitingCopy(destination, size, 1);
+        NoteUnderWaitingCopy(source, size, 1);
         Core::Vkb::WorkCensus::Note("dma_copy", ret, size); // D2 census (debug)
         const Core::Vkb::QueueScope queue_scope{Core::Vkb::GraphicsQueue}; // issue 74: the device context's work
         if (size != 0 && !Core::Vkb::CopyBuffer(destination, source, size)) {
@@ -11304,6 +11321,7 @@ u64 PS4_SYSV_ABI TagFill(u64 ctx, u64 destination, u64 count_arg, u64 source, u6
             (void)Core::Vkb::FillBuffer(destination, static_cast<u64>(count) * 4, Rd<u32>(source, 0));
             return 1;
         }
+        TakePendingMapCopies(); // issue 85
         // V5c: a pattern of more dwords: written once and doubled (the source is read by the GPU at its place in the stream, as the engine's shader did)
         if (Core::Vkb::FillReadersOn() && size != 0 && size <= 64 && count != 0) {
             Core::Vkb::FillReadersTarget(destination, static_cast<u64>(count) * 4, ret, "pattern fill"); // note 49 census: the engine's caller
@@ -15334,6 +15352,18 @@ bool GraphicsLabelFence(u64 address) {
     VkbGraphicsFence(address, 0x10, false);
     return true;
 }
+void NoteUnderWaitingCopy(u64 address, u64 bytes, u32 kind) {
+    if (!MapCopyLateCheck()) [[likely]] {
+        return;
+    }
+    std::scoped_lock lock{waiting_copies_mutex};
+    for (const WaitingCopy& w : waiting_copies) {
+        if (address < w.destination + w.bytes && w.destination < address + bytes) {
+            c_under_waiting_copy[kind].fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+    }
+}
 bool MapCopiesWaiting() {
     return !t_map_copies.empty();
 }
@@ -15357,7 +15387,7 @@ nlohmann::json MapCopyReport() {
             callers.push_back({{"site", fmt::format("{:08x}", site)}, {"copies", s[0]}, {"bytes", {s[1], s[2]}}});
         }
     }
-    return {{"callers", callers}, {"made_after_their_map", c_map_copies.load()}, {"of_other_threads_held", c_map_copies_other_thread.load()}, {"first_at_the_submit", c_map_copies_at_submit.load()},
+    return {{"callers", callers}, {"written_by_the_processor_while_waiting", c_under_waiting_copy[0].load()}, {"moved_by_another_thread_while_waiting", c_under_waiting_copy[1].load()}, {"made_after_their_map", c_map_copies.load()}, {"of_other_threads_held", c_map_copies_other_thread.load()}, {"first_at_the_submit", c_map_copies_at_submit.load()},
             {"checked_filled_after_the_map", c_map_copies_filled.load()}, {"checked_the_same", c_map_copies_same.load()}};
 }
 u32 FrameAllocMark() {

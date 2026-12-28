@@ -3358,6 +3358,7 @@ bool BufferHasDeviceCopy(u64 address, u64 size) {
 }
 void BufferCpuWritten(u64 address, u64 size) {
     R3dTrace("UpdateSubresource", address, size);
+    Core::NativeDraw::NoteUnderWaitingCopy(address, size, 0); // issue 85, late check only
     if (!On() || !device_ready || size == 0) {
         return;
     }

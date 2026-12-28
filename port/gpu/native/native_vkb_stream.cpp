@@ -2736,7 +2736,10 @@ std::deque<PendingDone> pending_dones; ///< in the order of their submits
 std::mutex done_run_mutex;
 } // namespace
 void SubmitQueue(u32 queue, std::function<void(u64)> done) {
-    if (!ReleaseAtSubmitOn() || queue > 64) {
+    if (queue > 64 || (!ReleaseAtSubmitOn() && [] { // (the switch went to 0 live: a submit that still waits is completed below, or nothing ever would)
+            std::scoped_lock lock{done_mutex};
+            return pending_dones.empty();
+        }())) {
         done(Submit(queue));
         return;
     }
