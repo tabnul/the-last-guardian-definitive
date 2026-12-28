@@ -21,7 +21,7 @@ $deadline = (Get-Date).AddSeconds($Wait); $ok = $false
 while ((Get-Date) -lt $deadline) {
     try { $s = Invoke-RestMethod "$Base/status" -TimeoutSec 2; if ($s.presents -ge $Presents) { $ok = $true; break } } catch { }
     # the game ended (crash or exit): stop now instead of waiting out -Wait
-    if (((Get-Date) - $deadline.AddSeconds(-$Wait)).TotalSeconds -gt 30 -and -not (Test-GameRunning)) { "FAIL: the game ended"; exit 1 }
+    if (((Get-Date) - $deadline.AddSeconds(-$Wait)).TotalSeconds -gt 30 -and -not (Test-GameRunning) -and -not (Test-LauncherRunning)) { "FAIL: the game ended"; exit 1 }
     Start-Sleep 1
 }
 if (-not $ok) { "FAIL: $Presents presents not reached"; Stop-Game; exit 1 }

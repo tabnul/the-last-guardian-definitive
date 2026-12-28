@@ -36,3 +36,7 @@ function Restore-Save([string]$Name) {
 
 function Stop-Game { Get-Process -Name 'tlg-probe' -ErrorAction SilentlyContinue | Stop-Process -Force }
 function Test-GameRunning { [bool](Get-Process -Name 'tlg-probe' -ErrorAction SilentlyContinue) }
+# The launcher before the game: after a new build it prepares for about a minute before the game's process starts
+function Test-LauncherRunning { [bool](Get-CimInstance Win32_Process -Filter "Name like 'python%'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'tlg_run\.py' }) }
+# The background shader build of a new build's first starts (tlg-probe --vkb-build-store): it loads every core, fps numbers do not count while it runs
+function Test-ShaderBuildRunning { [bool](Get-CimInstance Win32_Process -Filter "Name='tlg-probe.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match '--vkb-build-store' }) }
