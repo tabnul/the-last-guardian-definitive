@@ -1140,7 +1140,7 @@ u64 PS4_SYSV_ABI ExtraFrames(GuestHooks::MidContext* c) {
     constexpr u64 RequestSlot = 0x0689ef00;
     const u64 device = c->r15;
     u32 done = 0;
-    while (done < max && R<u64>(Global(RequestSlot)) == 0) {
+    while (Core::TestDelay::FreezeSim() || (done < max && R<u64>(Global(RequestSlot)) == 0)) { // (freeze_sim: the same tick until cleared, test only)
         if (Core::NativePresenter::Pending() > 1) { // the presenter is behind: no frame piles up
             x_presenter_waits.fetch_add(1, std::memory_order_relaxed);
             std::this_thread::yield();
@@ -1166,7 +1166,7 @@ u64 PS4_SYSV_ABI ExtraFrames(GuestHooks::MidContext* c) {
         alignas(16) static u8 saved_rec[0xa60];
         alignas(16) static u8 saved_block[0x1140];
         bool refilled = false;
-        if (XCamOn() && x_main_ok && x_cam_cur.valid && x_cam_prev.valid && x_cam_cur.ns > x_cam_prev.ns) {
+        if (XCamOn() && !Core::TestDelay::FreezeSim() && x_main_ok && x_cam_cur.valid && x_cam_prev.valid && x_cam_cur.ns > x_cam_prev.ns) {
             const float tick = static_cast<float>(x_cam_cur.ns - x_cam_prev.ns);
             const float f = std::clamp(static_cast<float>(XNowNs() - x_cam_cur.ns) / tick, 0.0f, 1.0f);
             float m[16], p[4];
@@ -1235,6 +1235,8 @@ u64 PS4_SYSV_ABI ExtraFrames(GuestHooks::MidContext* c) {
             (made != 0 ? x_obj_runs : x_obj_none).fetch_add(1, std::memory_order_relaxed);
             x_obj_blocks.fetch_add(made, std::memory_order_relaxed);
         }
+        const bool frozen = Core::TestDelay::FreezeSim();
+        const u32 alloc_mark = frozen ? Core::NativeDraw::FrameAllocMark() : 0; // (freeze_sim test: rewound once this frame is done on the GPU)
         NativeRenderScene::SetExtraImage(true);
         NativeRenderScene::SetDeferConsume(true);
         Core::TestDelay::XCensusKind(1);
@@ -1260,6 +1262,15 @@ u64 PS4_SYSV_ABI ExtraFrames(GuestHooks::MidContext* c) {
         Core::Vkb::SubmitGraphics();
         Core::Vkb::Stream::Drain();
         restore(); // after the recorders: they read the view's guest memory when they record
+        if (frozen && alloc_mark != 0) {
+            Core::Vkb::Stream::Wait(Core::Vkb::Stream::LastValue()); // this frame's blocks are read by its GPU work: done before they are handed out again
+            Core::NativeDraw::FrameAllocRewind(alloc_mark);
+        }
+        if (frozen) {
+            // the tick's other per-frame command space (the async compute context's DCB) is not rewound: frozen frames are paced (~25 a second) so a test's
+            // dozen captures stay far below where it runs out (several thousand frames)
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        }
         if (Libraries::VkbVideoOut::TlgExtraPresent(index)) {
             x_presents.fetch_add(1, std::memory_order_relaxed);
         } else {
@@ -1295,9 +1306,19 @@ u64 PS4_SYSV_ABI AutoExposure(GuestHooks::MidContext* c) {
     const u64 holder = R<u64>(env + 0x48);
     const u64 ctx = R<u64>(rd + 0x2d8), vtable = R<u64>(ctx);
     const u64 staging = R<u64>(holder + 0x18);
-    reinterpret_cast<CopyFn>(R<u64>(vtable + 0x88))(ctx, staging, R<u64>(holder));
+    // freeze_sim (equivalence test only): the exposure of the first frozen frame is kept (re-rendering one tick feeds its own luminance back each frame: the picture drifts)
+    static bool frozen_have = false;
+    static u32 frozen_value = 0;
+    const bool frozen = Core::TestDelay::FreezeSim();
+    if (!frozen) {
+        frozen_have = false;
+    }
     u32 value;
-    if (reinterpret_cast<MapReadFn>(R<u64>(vtable + 0x90))(ctx, staging, 0, 1, 0, sp + 0x240) >= 0) {
+    if (frozen && frozen_have) {
+        value = frozen_value;
+        W<u32>(holder + 0x20, value);
+    } else if (reinterpret_cast<CopyFn>(R<u64>(vtable + 0x88))(ctx, staging, R<u64>(holder)),
+               reinterpret_cast<MapReadFn>(R<u64>(vtable + 0x90))(ctx, staging, 0, 1, 0, sp + 0x240) >= 0) {
         const u64 data = R<u64>(sp + 0x240);
         const u32 pitch = R<u32>(sp + 0x248);
         float sum = 0.0f;
@@ -1322,6 +1343,9 @@ u64 PS4_SYSV_ABI AutoExposure(GuestHooks::MidContext* c) {
     } else {
         value = R<u32>(holder + 0x20);
         exposure_map_failed.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (frozen && !frozen_have) {
+        frozen_value = value, frozen_have = true;
     }
     W<u32>(entity + 0x294, value);
     u32 keep = R<u32>(sp + 0x3c);

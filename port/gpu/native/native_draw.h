@@ -488,5 +488,9 @@ bool GraphicsLabelFence(u64 address);
 /// The end of a job's first callback on this thread (`job` = the job record): what the mid hooks AnimJobDone / AnimJobDonePrio (01e4bb59 / 01e4bb95) do inside the engine's
 /// job run. Our JobRun (native_frame.cpp) replaces that function, so the hooks never run there and it calls this itself.
 void JobCallbackDone(u64 job);
+/// Frozen-input equivalence test (freeze_sim, test only): the engine's frame allocator offset (`allocator + 4`, under the allocator lock), so each frame of the same tick
+/// rewinds to where the one before started once its GPU work is done (else the tick's frame ring fills: VolatileGarlic out of memory). 0 / no-op before the first allocation.
+[[nodiscard]] u32 FrameAllocMark();
+void FrameAllocRewind(u32 mark);
 
 } // namespace Core::NativeDraw
