@@ -818,6 +818,13 @@ void CompareLate(u32 queue) {
         }
     }
     c_late_submits.fetch_add(1, std::memory_order_relaxed);
+    std::set<std::tuple<u64, u64, u64>> final_copied; // a block copied twice (Map type 5): two recording threads may note the copies in either order, one with the final bytes is enough
+    for (const LateRead& r : now) {
+        u64 hash = 0;
+        if (r.work == Work::CopyBuffer && Core::NativeContent::HashGuarded3(reinterpret_cast<u64>(r.bytes), r.size, hash) && hash == r.hash) {
+            final_copied.insert({r.handle, r.begin, r.end});
+        }
+    }
     for (const LateRead& r : now) {
         u64 hash = 0;
         if (!Core::NativeContent::HashGuarded3(reinterpret_cast<u64>(r.bytes), r.size, hash)) {
@@ -831,6 +838,10 @@ void CompareLate(u32 queue) {
         }
         if (GpuWrote(r)) {
             c_late_gpu.fetch_add(1, std::memory_order_relaxed);
+            continue;
+        }
+        if (r.work == Work::CopyBuffer && final_copied.contains({r.handle, r.begin, r.end})) {
+            c_late_again.fetch_add(1, std::memory_order_relaxed);
             continue;
         }
         ++s.late;

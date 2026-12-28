@@ -45,6 +45,7 @@
 #include "native/native_hooks.h"
 #include "core/libraries/kernel/process.h"
 #include "native/native_timeline.h"
+#include "native/native_vkb_stream.h"
 #include "native/native_test_delay.h"
 #include "native/native_content.h"
 #include "native/native_device.h"
@@ -6785,6 +6786,8 @@ struct WaitingCopy {
 };
 std::mutex waiting_copies_mutex;
 std::vector<WaitingCopy> waiting_copies;
+thread_local std::map<u64, MapCopy> t_made_copies; ///< (late check) by block: this frame's last copy, with the block's hash when it was made
+std::atomic<u64> c_blocks_done{0}, c_blocks_filled_late{0};
 std::array<std::atomic<u64>, 2> c_under_waiting_copy{}; ///< [0] a processor write announced, [1] a memory copy of another thread
 thread_local u64 t_map_caller = 0; ///< (late check) the call site of this thread's last Map
 std::mutex map_callers_mutex;
@@ -6811,7 +6814,11 @@ void TakeMapCopiesNow() {
     const Core::Vkb::QueueScope queue_scope{Core::Vkb::GraphicsQueue};
     for (const MapCopy& c : copies) {
         if (MapCopyLateCheck()) [[unlikely]] {
-            (MapBlockHash(c) != c.hash ? c_map_copies_filled : c_map_copies_same).fetch_add(1, std::memory_order_relaxed);
+            const u64 now = MapBlockHash(c);
+            (now != c.hash ? c_map_copies_filled : c_map_copies_same).fetch_add(1, std::memory_order_relaxed);
+            MapCopy made = c;
+            made.hash = now;
+            t_made_copies.insert_or_assign(c.source, made);
         }
         (void)Core::Vkb::CopyBuffer(c.destination, c.source, c.bytes);
     }
@@ -6828,6 +6835,28 @@ inline void TakePendingMapCopies() {
     if (!t_map_copies.empty()) [[unlikely]] {
         TakeMapCopiesNow();
     }
+}
+/// Picture test (TLG_VKB_LATE_FORCE=1, issue 85): the worst case of issue 74 made to happen every time. After the 512-byte copy of a Map (the list the wetness shader
+/// reads) everything made so far runs on the GPU to its end, and only then does the engine's Map return and its caller fill the block. A copy sent at the Map has read
+/// old bytes then; one that is held or made later has not.
+bool LateForced(u64 bytes, u64 ret) {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_LATE_FORCE"); return e != nullptr && e[0] == '1'; }();
+    if (!on || bytes != 512) [[likely]] {
+        return false;
+    }
+    const u64 at = ret - ImageBase() + 0x1000000;
+    return at >= 0x247f990 && at < 0x247f990 + 4567;
+}
+std::atomic<u64> c_late_forced{0};
+void RunAllNow() {
+    auto done = std::make_shared<std::atomic<u32>>(0u);
+    Core::Vkb::Stream::DeferUnlocked([done](vk::CommandBuffer) {
+        Core::Vkb::Stream::Wait(Core::Vkb::Stream::Submit());
+        done->store(1, std::memory_order_release);
+        done->notify_one();
+    });
+    done->wait(0, std::memory_order_acquire);
+    c_late_forced.fetch_add(1, std::memory_order_relaxed);
 }
 /// (CsCopyBufferDwords called by the engine's Map) true: the copy is made later, or was made to wait
 bool KeepMapCopy(u64 destination, u64 source, u64 bytes, u64 ret) {
@@ -7886,12 +7915,19 @@ u64 TagCsCopy(u64 writer, u64 destination, u64 source, u64 bytes, u64 ret) {
     }
     if (Vkb::On()) [[unlikely]] {
         Core::Vkb::WorkCensus::Note("cs_copy", ret, bytes); // D2 census (debug)
+        const bool forced = LateForced(bytes, ret); // (picture test)
         if (KeepMapCopy(destination, source, bytes, ret)) { // issue 85 (first: a second Map does not end the filling of the first one's block)
+            if (forced) [[unlikely]] {
+                RunAllNow();
+            }
             return 1;
         }
         TakePendingDynamicMap(); // pointer trace: before a buffer copy that may read this thread's mapped buffer
         const Core::Vkb::QueueScope queue_scope{Core::Vkb::GraphicsQueue}; // issue 74: the device context's work
         (void)Core::Vkb::CopyBuffer(destination, source, bytes); // V3c for buffers: our copy in the frame stream (the engine's copy shader and its packets are skipped)
+        if (forced) [[unlikely]] {
+            RunAllNow();
+        }
         return 1;
     }
     if (bytes >= (8u << 20)) {
@@ -15373,6 +15409,12 @@ void TakeMapCopiesAtSubmit() {
         c_map_copies_at_submit.fetch_add(t_map_copies.size(), std::memory_order_relaxed);
         TakeMapCopiesNow();
     }
+    if (MapCopyLateCheck()) [[unlikely]] { // the exact form of the late check for these blocks: on the thread that fills them, nothing may change after the last copy
+        for (const auto& [source, c] : t_made_copies) {
+            (MapBlockHash(c) == c.hash ? c_blocks_done : c_blocks_filled_late).fetch_add(1, std::memory_order_relaxed);
+        }
+        t_made_copies.clear();
+    }
 }
 nlohmann::json MapCopyReport() {
     nlohmann::json callers = nlohmann::json::array();
@@ -15387,7 +15429,7 @@ nlohmann::json MapCopyReport() {
             callers.push_back({{"site", fmt::format("{:08x}", site)}, {"copies", s[0]}, {"bytes", {s[1], s[2]}}});
         }
     }
-    return {{"callers", callers}, {"written_by_the_processor_while_waiting", c_under_waiting_copy[0].load()}, {"moved_by_another_thread_while_waiting", c_under_waiting_copy[1].load()}, {"made_after_their_map", c_map_copies.load()}, {"of_other_threads_held", c_map_copies_other_thread.load()}, {"first_at_the_submit", c_map_copies_at_submit.load()},
+    return {{"callers", callers}, {"forced_to_run_before_the_fill", c_late_forced.load()}, {"blocks_done_at_their_last_copy", c_blocks_done.load()}, {"blocks_filled_after_their_last_copy", c_blocks_filled_late.load()}, {"written_by_the_processor_while_waiting", c_under_waiting_copy[0].load()}, {"moved_by_another_thread_while_waiting", c_under_waiting_copy[1].load()}, {"made_after_their_map", c_map_copies.load()}, {"of_other_threads_held", c_map_copies_other_thread.load()}, {"first_at_the_submit", c_map_copies_at_submit.load()},
             {"checked_filled_after_the_map", c_map_copies_filled.load()}, {"checked_the_same", c_map_copies_same.load()}};
 }
 u32 FrameAllocMark() {
