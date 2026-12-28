@@ -145,7 +145,8 @@ MENU = [
                    ('0', 'Unlimited'))),
     _menu('Performance', 'slow_motion', 'choice', '0', 'Slow-motion freeze fix (60 FPS / unlocked)',
           ('Two moments of the game play in slow motion: the jump to Trico\'s tail (s06_FallingBridge) and the '
-           'collapsing bridge (s10_Pit). They run at your frame rate, with no drop to 30 FPS. Or skip the slow motion.'),
+           'collapsing bridge (s10_Pit). On the Arico Engine they run at your '
+           'frame rate. On the Classic Engine the game drops to 30 FPS while they last. Or skip the slow motion.'),
           choices=(('0', 'Keep the slow motion (advised)'),
                    ('1', 'Skip the slow motion'))),
     # Hack and fun (English only): the same text as the in-game Extras tab (tlg_fun.h DroolHelp).

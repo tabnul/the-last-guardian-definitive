@@ -749,7 +749,7 @@
     },
     "menu:slow_motion": {
       "name": "Исправление зависания в замедлении (60 FPS / без ограничения)",
-      "what": "Два момента игры идут в замедлении: прыжок на хвост Трико (s06_FallingBridge) и обрушение моста (s10_Pit). Они идут с вашей частотой кадров, без падения до 30 FPS. Или пропускать замедление.",
+      "what": "Два момента игры идут в замедлении: прыжок на хвост Трико (s06_FallingBridge) и обрушение моста (s10_Pit). С Arico Engine они идут с вашей частотой кадров. С Classic Engine игра на это время падает до 30 FPS. Или пропускать замедление.",
       "choices": {
         "0": "Сохранять замедление (рекомендуется)",
         "1": "Пропускать замедление"
@@ -1154,7 +1154,7 @@
     "Keep the slow motion (advised)": "Сохранять замедление (рекомендуется)",
     "Skip the slow motion": "Пропускать замедление",
     "Slow-motion freeze fix (60 FPS / unlocked)": "Исправление зависания в замедлении (60 FPS / без ограничения)",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Два момента идут в замедлении: прыжок на хвост Трико (s06_FallingBridge) и обрушение моста (s10_Pit). Применяется при начале сцены.",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). On the Classic Engine the game drops to 30 FPS while they last. Applies when the scene starts.": "Два момента идут в замедлении: прыжок на хвост Трико (s06_FallingBridge) и обрушение моста (s10_Pit). С Classic Engine игра на это время падает до 30 FPS. Применяется при начале сцены.",
     "Texture cleanup after loads": "Очистка текстур после загрузок",
     "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "После каждой загрузки этапа или контрольной точки освобождает текстуры предыдущих этапов, которые не использует новый. Без этого они остаются в видеопамяти, пока её не станет не хватать. В одном тесте это сохранило 69 FPS там, где игра упала до 57 после 28 загрузок, но в более длинном тесте игра всё равно замедлялась после многих загрузок (issue #20), поэтому пока по умолчанию выключено. Выкл. — исходное поведение эмулятора.",
     "Keep GPU-only textures": "Сохранять текстуры только на GPU",

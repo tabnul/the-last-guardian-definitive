@@ -154,7 +154,7 @@
  "Keep the slow motion (advised)",
  "Skip the slow motion",
  "Slow-motion freeze fix (60 FPS / unlocked)",
- "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.",
+ "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). On the Classic Engine the game drops to 30 FPS while they last. Applies when the scene starts.",
  "Texture cleanup after loads",
  "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.",
  "Keep GPU-only textures",

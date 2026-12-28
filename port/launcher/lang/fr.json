@@ -743,7 +743,7 @@
     },
     "menu:slow_motion": {
       "name": "Correctif du blocage au ralenti (60 FPS / illimité)",
-      "what": "Deux moments du jeu passent au ralenti : le saut vers la queue de Trico (s06_FallingBridge) et le pont qui s'effondre (s10_Pit). Ils tournent à votre fréquence d'images, sans descendre à 30 FPS. Ou passez le ralenti.",
+      "what": "Deux moments du jeu passent au ralenti : le saut vers la queue de Trico (s06_FallingBridge) et le pont qui s'effondre (s10_Pit). Avec l'Arico Engine, ils tournent à votre fréquence d'images. Avec le Classic Engine, le jeu descend à 30 FPS pendant leur durée. Ou passez le ralenti.",
       "choices": {
         "0": "Garder le ralenti (conseillé)",
         "1": "Passer le ralenti"
@@ -1142,7 +1142,7 @@
     "Keep the slow motion (advised)": "Garder le ralenti (conseillé)",
     "Skip the slow motion": "Passer le ralenti",
     "Slow-motion freeze fix (60 FPS / unlocked)": "Correctif du blocage au ralenti (60 FPS / illimité)",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Deux moments passent au ralenti : le saut vers la queue de Trico (s06_FallingBridge) et le pont qui s'effondre (s10_Pit). S'applique au début de la scène.",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). On the Classic Engine the game drops to 30 FPS while they last. Applies when the scene starts.": "Deux moments passent au ralenti : le saut vers la queue de Trico (s06_FallingBridge) et le pont qui s'effondre (s10_Pit). Avec le Classic Engine, le jeu descend à 30 FPS pendant leur durée. S'applique au début de la scène.",
     "Texture cleanup after loads": "Nettoyage des textures après les chargements",
     "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "Après chaque chargement de niveau ou de point de contrôle, libère les textures des niveaux précédents que le nouveau n'utilise pas. Sans cela, elles restent en mémoire vidéo jusqu'à ce qu'elle vienne à manquer. Dans un test, cela a maintenu 69 FPS là où le jeu était tombé à 57 après 28 chargements, mais dans un test plus long le jeu ralentissait encore au fil de nombreux chargements (issue #20) : c'est donc désactivé par défaut pour l'instant. Désactivé est le comportement d'origine de l'émulateur.",
     "Keep GPU-only textures": "Conserver les textures GPU uniquement",

@@ -748,7 +748,7 @@
     },
     "menu:slow_motion": {
       "name": "Ağır çekim donma düzeltmesi (60 FPS / sınırsız)",
-      "what": "Oyunun iki anı ağır çekimde oynar: Trico'nun kuyruğuna atlayış (s06_FallingBridge) ve çöken köprü (s10_Pit). 30 FPS'ye düşmeden kendi kare hızınızda çalışırlar. İsterseniz ağır çekimi atlayın.",
+      "what": "Oyunun iki anı ağır çekimde oynar: Trico'nun kuyruğuna atlayış (s06_FallingBridge) ve çöken köprü (s10_Pit). Arico Engine ile kendi kare hızınızda çalışırlar. Classic Engine ile oyun bu sırada 30 FPS'ye düşer. İsterseniz ağır çekimi atlayın.",
       "choices": {
         "0": "Ağır çekimi koru (önerilir)",
         "1": "Ağır çekimi atla"
@@ -1151,7 +1151,7 @@
     "Keep the slow motion (advised)": "Ağır çekimi koru (önerilir)",
     "Skip the slow motion": "Ağır çekimi atla",
     "Slow-motion freeze fix (60 FPS / unlocked)": "Ağır çekim donma düzeltmesi (60 FPS / sınırsız)",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "İki an ağır çekimde oynar: Trico'nun kuyruğuna atlayış (s06_FallingBridge) ve çöken köprü (s10_Pit). Sahne başladığında uygulanır.",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). On the Classic Engine the game drops to 30 FPS while they last. Applies when the scene starts.": "İki an ağır çekimde oynar: Trico'nun kuyruğuna atlayış (s06_FallingBridge) ve çöken köprü (s10_Pit). Classic Engine ile oyun bu sırada 30 FPS'ye düşer. Sahne başladığında uygulanır.",
     "Texture cleanup after loads": "Yüklemelerden sonra doku temizliği",
     "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "Her bölüm veya kontrol noktası yüklemesinden sonra, önceki bölümlerin yenisinde kullanılmayan dokularını serbest bırakır. Bu olmadan, video belleği azalana kadar orada kalırlar. Bir testte, oyunun 28 yüklemeden sonra 57'ye düştüğü yerde 69 FPS'yi korudu, ama daha uzun bir testte oyun birçok yüklemeden sonra yine yavaşladı (sorun #20), bu yüzden şimdilik varsayılan olarak kapalı. Kapalı, emülatörün orijinal davranışıdır.",
     "Keep GPU-only textures": "Yalnızca GPU'daki dokuları koru",

@@ -748,7 +748,7 @@
     },
     "menu:slow_motion": {
       "name": "Poprawka zawieszenia w zwolnionym tempie (60 FPS / odblokowane)",
-      "what": "Dwa momenty w grze są w zwolnionym tempie: skok na ogon Trico (s06_FallingBridge) i walący się most (s10_Pit). Działają w twojej liczbie klatek, bez spadku do 30 FPS. Możesz też pominąć zwolnione tempo.",
+      "what": "Dwa momenty w grze są w zwolnionym tempie: skok na ogon Trico (s06_FallingBridge) i walący się most (s10_Pit). Z Arico Engine działają w twojej liczbie klatek. Z Classic Engine gra spada w tym czasie do 30 FPS. Możesz też pominąć zwolnione tempo.",
       "choices": {
         "0": "Zachowaj zwolnione tempo (zalecane)",
         "1": "Pomiń zwolnione tempo"
@@ -1151,7 +1151,7 @@
     "Keep the slow motion (advised)": "Zachowaj zwolnione tempo (zalecane)",
     "Skip the slow motion": "Pomiń zwolnione tempo",
     "Slow-motion freeze fix (60 FPS / unlocked)": "Poprawka zawieszenia w zwolnionym tempie (60 FPS / odblokowane)",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Dwa momenty są w zwolnionym tempie: skok na ogon Trico (s06_FallingBridge) i walący się most (s10_Pit). Działa od początku sceny.",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). On the Classic Engine the game drops to 30 FPS while they last. Applies when the scene starts.": "Dwa momenty są w zwolnionym tempie: skok na ogon Trico (s06_FallingBridge) i walący się most (s10_Pit). Z Classic Engine gra spada w tym czasie do 30 FPS. Działa od początku sceny.",
     "Texture cleanup after loads": "Czyszczenie tekstur po wczytaniu",
     "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "Po każdym wczytaniu etapu lub punktu kontrolnego zwalnia tekstury wcześniejszych etapów, których nowy nie używa. Bez tego zostają w pamięci wideo, aż zabraknie miejsca. W jednym teście utrzymało 69 FPS tam, gdzie gra spadła do 57 po 28 wczytaniach, ale w dłuższym teście gra i tak zwalniała po wielu wczytaniach (zgłoszenie #20), więc na razie jest domyślnie wyłączone. Wył. to oryginalne zachowanie emulatora.",
     "Keep GPU-only textures": "Zachowuj tekstury tylko z GPU",

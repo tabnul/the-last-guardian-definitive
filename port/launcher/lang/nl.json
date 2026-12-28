@@ -748,7 +748,7 @@
     },
     "menu:slow_motion": {
       "name": "Fix voor bevriezen bij slow motion (60 FPS / onbegrensd)",
-      "what": "Twee momenten in het spel spelen in slow motion: de sprong naar Trico's staart (s06_FallingBridge) en de instortende brug (s10_Pit). Ze draaien op jouw beeldsnelheid, zonder terug te vallen naar 30 FPS. Of sla de slow motion over.",
+      "what": "Twee momenten in het spel spelen in slow motion: de sprong naar Trico's staart (s06_FallingBridge) en de instortende brug (s10_Pit). Met de Arico Engine draaien ze op jouw beeldsnelheid. Met de Classic Engine zakt het spel zolang ze duren naar 30 FPS. Of sla de slow motion over.",
       "choices": {
         "0": "Slow motion behouden (aangeraden)",
         "1": "Slow motion overslaan"
@@ -1151,7 +1151,7 @@
     "Keep the slow motion (advised)": "Slow motion behouden (aangeraden)",
     "Skip the slow motion": "Slow motion overslaan",
     "Slow-motion freeze fix (60 FPS / unlocked)": "Fix voor bevriezen bij slow motion (60 FPS / onbegrensd)",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Twee momenten spelen in slow motion: de sprong naar Trico's staart (s06_FallingBridge) en de instortende brug (s10_Pit). Geldt zodra de scène begint.",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). On the Classic Engine the game drops to 30 FPS while they last. Applies when the scene starts.": "Twee momenten spelen in slow motion: de sprong naar Trico's staart (s06_FallingBridge) en de instortende brug (s10_Pit). Met de Classic Engine zakt het spel zolang ze duren naar 30 FPS. Geldt zodra de scène begint.",
     "Texture cleanup after loads": "Textures opruimen na laden",
     "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "Geeft na elke stage- of checkpointlaadbeurt de textures van eerdere stages vrij die de nieuwe niet gebruikt. Zonder dit blijven ze in het videogeheugen tot dat krap wordt. In één test hield het 69 FPS waar de game na 28 laadbeurten naar 57 was gezakt, maar in een langere test werd de game na veel laadbeurten toch trager (issue #20), dus het staat voorlopig standaard uit. Uit is het oorspronkelijke gedrag van de emulator.",
     "Keep GPU-only textures": "GPU-only textures bewaren",

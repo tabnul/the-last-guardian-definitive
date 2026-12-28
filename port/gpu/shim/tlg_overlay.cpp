@@ -1394,7 +1394,8 @@ void PerformanceTab() {
         ChoiceRow(TR("Slow-motion freeze fix (60 FPS / unlocked)"),
                   s.slow_motion, slow_labels, slow_values, 2,
                   TR("Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the "
-                     "collapsing bridge (s10_Pit). Applies when the scene starts."),
+                     "collapsing bridge (s10_Pit). On the Classic Engine the game drops to 30 FPS while they last. "
+                     "Applies when the scene starts."),
                   d.slow_motion);
         BeginTheirs(); // VKB: their texture cache and buffer memory
         CheckRow(TR("Texture cleanup after loads"), s.texture_cleanup,

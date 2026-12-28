@@ -743,7 +743,7 @@
     },
     "menu:slow_motion": {
       "name": "Arreglo del bloqueo en cámara lenta (60 FPS / desbloqueado)",
-      "what": "Dos momentos del juego se ven a cámara lenta: el salto a la cola de Trico (s06_FallingBridge) y el puente que se derrumba (s10_Pit). Van a tu frecuencia de imagen, sin bajar a 30 FPS. O salta la cámara lenta.",
+      "what": "Dos momentos del juego se ven a cámara lenta: el salto a la cola de Trico (s06_FallingBridge) y el puente que se derrumba (s10_Pit). Con Arico Engine van a tu frecuencia de imagen. Con Classic Engine el juego baja a 30 FPS mientras duran. O salta la cámara lenta.",
       "choices": {
         "0": "Mantener la cámara lenta (aconsejado)",
         "1": "Saltar la cámara lenta"
@@ -1142,7 +1142,7 @@
     "Keep the slow motion (advised)": "Mantener la cámara lenta (aconsejado)",
     "Skip the slow motion": "Saltar la cámara lenta",
     "Slow-motion freeze fix (60 FPS / unlocked)": "Arreglo del bloqueo en cámara lenta (60 FPS / desbloqueado)",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Dos momentos se ven a cámara lenta: el salto a la cola de Trico (s06_FallingBridge) y el puente que se derrumba (s10_Pit). Se aplica al empezar la escena.",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). On the Classic Engine the game drops to 30 FPS while they last. Applies when the scene starts.": "Dos momentos se ven a cámara lenta: el salto a la cola de Trico (s06_FallingBridge) y el puente que se derrumba (s10_Pit). Con Classic Engine el juego baja a 30 FPS mientras duran. Se aplica al empezar la escena.",
     "Texture cleanup after loads": "Limpieza de texturas tras cargas",
     "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "Tras cada carga de fase o de punto de control, libera las texturas de fases anteriores que la nueva no usa. Sin esto se quedan en la memoria de vídeo hasta que falta espacio. En una prueba mantuvo 69 FPS donde el juego había bajado a 57 tras 28 cargas, pero en una prueba más larga el juego aún se volvió más lento tras muchas cargas (issue #20), así que por ahora está desactivado por defecto. Desactivado es el comportamiento original del emulador.",
     "Keep GPU-only textures": "Conservar texturas solo de GPU",
