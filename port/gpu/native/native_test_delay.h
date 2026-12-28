@@ -112,7 +112,7 @@ void XtickTag(u64 tag);
 [[nodiscard]] u32 ExtraObjects();
 /// Bound test (/test_delay?gbuf_half=1): the G-buffer pass a worker takes gets only the first half of its batches (wrong picture: measures the walk's cost on the chain)
 [[nodiscard]] bool GbufHalf();
-/// Issue 74 / 85 (TLG_VKB_RELEASE_AT_SUBMIT, live /test_delay?release=): 0 work goes at every cut; 1 held until the game's submit of its queue (default); 2 in call order,
+/// Issue 74 / 85 (TLG_VKB_RELEASE_AT_SUBMIT, live /test_delay?release=): 0 work goes at every cut; 1 held until the game's submit of its queue; 2 (default) in call order,
 /// only what the game still fills is held (Stream::Hold)
 [[nodiscard]] u32 ReleaseMode();
 /// Bound test (/test_delay?gskip=1): the G-buffer worker passes make no jobs (the walk skipped; placeholders still opened and closed; wrong picture)

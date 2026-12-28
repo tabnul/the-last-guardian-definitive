@@ -104,7 +104,7 @@ std::atomic<bool> job_times_on{false};
 std::atomic<u32> xshots_extra{0}, xshots_real{0}, xshots_total{0};
 std::atomic<bool> gbuf_half{false};
 std::atomic<bool> gskip{false};
-const u32 release_mode_default = [] { const char* e = std::getenv("TLG_VKB_RELEASE_AT_SUBMIT"); return e == nullptr || e[0] < '0' || e[0] > '2' ? 1u : static_cast<u32>(e[0] - '0'); }();
+const u32 release_mode_default = [] { const char* e = std::getenv("TLG_VKB_RELEASE_AT_SUBMIT"); return e == nullptr || e[0] < '0' || e[0] > '2' ? 2u : static_cast<u32>(e[0] - '0'); }();
 std::atomic<u32> release_mode{release_mode_default};
 std::atomic<bool> freeze_sim{false}; ///< equivalence test: extra frames of the same tick until cleared (test only)
 std::atomic<bool> splice_ahead{[] { const char* e = std::getenv("TLG_VKB_SPLICE_AHEAD"); return e == nullptr || e[0] != '0'; }()}; // DEFAULT since 2026-12-02 (owner)
