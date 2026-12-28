@@ -3,8 +3,10 @@
 // Bit 1: a hook's setting is looked up in the environment once, not at every call (EnvOnce).
 // Bit 2: the wetness pass's force step is left out when no force in the frame's list can act (WetNoForceActs).
 // Bit 4: an engine buffer is found by its address in a flat list of addresses (native_vkb_objects.cpp, AddressMap).
-// Bit 8: a texture the game maps for reading is our mapped copy itself, not a second copy of it.
-// Bit 16 (check, test only, not in the default): every flat search is done the old way too; /picks counts the differences, which must be 0.
+// Bit 8: a texture the game maps for reading is our mapped copy itself, not a second copy of it, when the reader cannot tell the difference (StagingRead: same thread, same row
+//   widths, same alignment as the texture's own memory). Else it is copied as before.
+// Bit 16 (check, test only, not in the default), counted under /picks: every flat search is done the old way too (searches_different must be 0); the force list the wetness rule
+//   judged is compared with the block the GPU gets (wet_lists_different must be 0); who reads what is listed.
 #pragma once
 #include <array>
 #include <atomic>
@@ -12,6 +14,10 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <map>
+#include <mutex>
+#include <thread>
+#include <tuple>
 namespace Core::Picks {
 enum : std::uint32_t { Env = 1, WetForce = 2, FlatBuffers = 4, DirectRead = 8, All = 15, Check = 16 };
 inline const std::uint32_t at_start = [] { const char* e = std::getenv("TLG_PICKS"); return e != nullptr && *e != 0 ? static_cast<std::uint32_t>(std::strtoul(e, nullptr, 10)) : std::uint32_t{All}; }();
@@ -48,6 +54,44 @@ inline const char* EnvOnce(const char* name) {
         }
     }
     return std::getenv(name);
+}
+
+// ---- check mode ----
+struct Reader {
+    std::uint64_t site;
+    std::uint32_t width, height, row_pitch;
+    bool same_thread, same_layout, direct;
+    auto operator<=>(const Reader&) const = default;
+};
+inline std::mutex check_mutex;
+inline std::map<Reader, std::uint64_t> readers;
+inline void NoteReader(std::uint64_t site, std::uint32_t width, std::uint32_t height, std::uint32_t row_pitch, bool same_thread, bool same_layout, bool direct) {
+    const std::scoped_lock lock{check_mutex};
+    ++readers[{site, width, height, row_pitch, same_thread, same_layout, direct}];
+}
+/// The engine's upload of a dynamic buffer (RenderDev_UpdateDynamicResource, its Map at 01c4594d): the block it fills, by resource
+struct Upload {
+    std::uint64_t block{}, bytes{};
+    std::thread::id thread{};
+};
+inline std::map<std::uint64_t, Upload> uploads; ///< (check_mutex) the last one of each resource
+inline std::atomic<std::uint64_t> wet_lists_same{0}, wet_lists_different{0}, wet_lists_unseen{0}, wet_other_thread{0};
+inline void NoteUpload(std::uint64_t resource, std::uint64_t block, std::uint64_t bytes) {
+    const std::scoped_lock lock{check_mutex};
+    uploads.insert_or_assign(resource, Upload{block, bytes, std::this_thread::get_id()});
+}
+/// The list the rule judged against the block the GPU's copy is made from
+inline void CheckWetList(std::uint64_t resource, std::uint64_t records, std::uint32_t count) {
+    const std::scoped_lock lock{check_mutex};
+    const auto it = uploads.find(resource);
+    if (it == uploads.end() || it->second.block == 0) {
+        wet_lists_unseen.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    wet_other_thread.fetch_add(it->second.thread != std::this_thread::get_id() ? 1 : 0, std::memory_order_relaxed);
+    const std::size_t bytes = std::size_t{64} * count;
+    const bool same = it->second.bytes == bytes && std::memcmp(reinterpret_cast<const void*>(it->second.block), reinterpret_cast<const void*>(records), bytes) == 0;
+    (same ? wet_lists_same : wet_lists_different).fetch_add(1, std::memory_order_relaxed);
 }
 
 /// The wetness pass's force step (Water_SimulateCompute 0x0199bf00, its third phase; programs 08d09057 and 3cc5f11c). The programs walk the frame's force list (FrameData + 0x31ed0:

@@ -4041,6 +4041,10 @@ void GenerateWet(Target& t, const WetPlan& p) {
         if (live) {
             Core::Picks::wet_lists.fetch_add(1, std::memory_order_relaxed);
             Core::Picks::wet_lists_idle.fetch_add(no_force_acts ? 1 : 0, std::memory_order_relaxed);
+            if (Core::Picks::On(Core::Picks::Check)) [[unlikely]] {
+                const u64 holder = R<u64>(water + 0x38);
+                Core::Picks::CheckWetList(holder != 0 ? R<u64>(holder + 0x20) : 0, R<u64>(water + 0x50), R<u32>(water + 0x48));
+            }
         }
         bool any = false;
         for (u32 i = 0; i < system_count; ++i) {

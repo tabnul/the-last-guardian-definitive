@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "native/address_map.h"
 #include "native/picks.h"
 #include "native/vkb_core/vkb_device.h"
 #include "native/native_a18_phantom.h"
@@ -280,75 +281,7 @@ std::vector<u64> volumes_first_copy;
 std::unordered_map<u64, Image> images;
 std::unordered_map<u64, View> views;
 std::unordered_map<u64, u64> image_at_address; ///< V4c: the newest render target image at an engine texture's memory, by address
-/// A map by address whose lookups go over a flat, sorted list of the addresses (picks.h bit 4): some twelve steps in one array instead of twelve nodes all over the memory
-template <typename V>
-class AddressMap : public std::map<u64, V> {
-    using Map = std::map<u64, V>;
-
-public:
-    using iterator = typename Map::iterator;
-    iterator upper_bound(u64 address) {
-        return Core::Picks::On(Core::Picks::FlatBuffers) ? Checked(At(std::upper_bound(keys_.begin(), keys_.end(), address)), [&] { return Map::upper_bound(address); }) : Map::upper_bound(address);
-    }
-    iterator lower_bound(u64 address) {
-        return Map::lower_bound(address);
-    }
-    /// The last one that starts at or below `address`; end(): none
-    iterator AtOrBelow(u64 address) {
-        if (Core::Picks::On(Core::Picks::FlatBuffers)) {
-            const auto k = std::upper_bound(keys_.begin(), keys_.end(), address);
-            return Checked(k == keys_.begin() ? Map::end() : places_[static_cast<size_t>(k - keys_.begin()) - 1], [&] {
-                const auto it = Map::upper_bound(address);
-                return it == Map::begin() ? Map::end() : std::prev(it);
-            });
-        }
-        const auto it = Map::upper_bound(address);
-        return it == Map::begin() ? Map::end() : std::prev(it);
-    }
-    iterator find(u64 address) {
-        if (!Core::Picks::On(Core::Picks::FlatBuffers)) {
-            return Map::find(address);
-        }
-        const auto k = std::lower_bound(keys_.begin(), keys_.end(), address);
-        return Checked(k != keys_.end() && *k == address ? At(k) : Map::end(), [&] { return Map::find(address); });
-    }
-    V& operator[](u64 address) {
-        const auto [it, fresh] = Map::try_emplace(address);
-        if (fresh) {
-            const auto k = std::upper_bound(keys_.begin(), keys_.end(), address);
-            places_.insert(places_.begin() + (k - keys_.begin()), it);
-            keys_.insert(k, address);
-        }
-        return it->second;
-    }
-    iterator erase(iterator it) {
-        const auto k = std::lower_bound(keys_.begin(), keys_.end(), it->first);
-        places_.erase(places_.begin() + (k - keys_.begin()));
-        keys_.erase(k);
-        return Map::erase(it);
-    }
-    void clear() = delete;
-    template <typename... A>
-    void emplace(A&&...) = delete;
-    template <typename... A>
-    void insert(A&&...) = delete;
-
-private:
-    template <typename F>
-    iterator Checked(iterator found, F&& old_way) {
-        if (Core::Picks::On(Core::Picks::Check)) [[unlikely]] {
-            Core::Picks::searches_checked.fetch_add(1, std::memory_order_relaxed);
-            Core::Picks::searches_different.fetch_add(old_way() != found ? 1 : 0, std::memory_order_relaxed);
-        }
-        return found;
-    }
-    iterator At(std::vector<u64>::const_iterator k) {
-        return k == keys_.end() ? Map::end() : places_[static_cast<size_t>(k - keys_.begin())];
-    }
-    std::vector<u64> keys_;
-    std::vector<iterator> places_; ///< (a map's iterators stay valid until their own node goes)
-};
-AddressMap<DeviceBuffer> device_buffers;
+Core::AddressMap<DeviceBuffer> device_buffers; ///< every use under `mutex`
 std::unordered_map<u64, u64> devbuf_hash; ///< api-contract.md Y7 census: device buffer start -> hash of its guest memory at the last check (under `mutex`)
 std::unordered_map<u64, std::string> devbuf_desc; ///< api-contract.md Y7 census: device buffer start -> its engine description (under `mutex`)
 std::unordered_map<u64, u64> device_buffer_start; ///< engine id -> start address
@@ -831,7 +764,7 @@ std::vector<u64> settling; ///< addresses of class-0 buffers bound and still in 
 std::atomic<u64> c_dev2_made{0}, c_dev2_mb{0}, c_dev2_unstable{0}, c_dev2_binds{0}, c_dev2_bind_mb{0}, c_dev2_failed{0}, c_dev2_settle_changes{0};
 std::atomic<u64> c_watch_changed_before_bind{0}, c_watch_changed_after_bind{0}, c_watch_buffers_changed_after_bind{0}, c_watch_buffers_changed_often{0},
     c_watch_changed_within_3{0};
-AddressMap<Watched> watched; ///< by address
+Core::AddressMap<Watched> watched; ///< by address; every use under `mutex`
 std::unordered_map<u64, u64> watched_by_id;
 u64 watch_cursor = 0;
 std::atomic<u64> c_watch_binds[4], c_watch_bind_bytes[4], c_watch_buffers[3], c_watch_bytes[3], c_watch_mismatch{0}, c_watch_mismatch_gpu{0}, c_watch_cpu_updates{0},
@@ -3909,11 +3842,13 @@ struct StagingCopy {
     u64 value{~0ull}; ///< the timeline value at which the copy is done; ~0 until recorded
     u64 serial{};     ///< the copy's order among this subresource's copies (0 = never filled)
 };
+constexpr VkDeviceSize StagingAlignment = 256;
 struct StagingRing {
     std::array<StagingCopy, 3> copies{};
     u32 width{}, height{}, depth{1}, texel{};
     vk::Format format{}; ///< the image format of the newest copy (for the developer dump)
     u64 serial{};
+    std::thread::id copied_by{}; ///< the thread that makes the copies (StagingCopied): only it may be handed a copy's own memory, for only it can reuse the copy
 };
 std::mutex staging_mutex;
 std::map<std::pair<u64, u32>, StagingRing> staging_copies;
@@ -3982,6 +3917,7 @@ void StagingCopied(u64 texture_id, u32 sub) {
             ring.width = width, ring.height = height, ring.depth = depth, ring.texel = texel;
         }
         ring.format = format;
+        ring.copied_by = std::this_thread::get_id();
         serial = ++ring.serial;
         index = u32(serial % ring.copies.size());
         auto& slot = ring.copies[index];
@@ -3992,7 +3928,8 @@ void StagingCopied(u64 texture_id, u32 sub) {
             alloc.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
             alloc.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
             VmaAllocationInfo info{};
-            if (vmaCreateBuffer(instance->GetAllocator(), &ci, &alloc, &slot.buffer, &slot.allocation, &info) != VK_SUCCESS) {
+            // (the alignment of the texture memory the game would read instead: a driver may ask for 4 bytes only, the game's vector loads for more)
+            if (vmaCreateBufferWithAlignment(instance->GetAllocator(), &ci, &alloc, StagingAlignment, &slot.buffer, &slot.allocation, &info) != VK_SUCCESS) {
                 slot = {};
                 c_staging_unhandled.fetch_add(1, std::memory_order_relaxed);
                 Core::RareEvents::OpenItem("D4-13", fmt::format("staging copy of texture {:#x} sub {}: its host buffer could not be made", texture_id, sub));
@@ -4043,6 +3980,18 @@ bool StagingRead(u64 texture_id, u32 sub, u8* out, u32 row_pitch, u32 depth_pitc
             c_staging_unready.fetch_add(1, std::memory_order_relaxed); // nothing submitted yet (the first frames)
             return false;
         }
+        if (view != nullptr) {
+            // handed out as it is only when nothing can tell it from the texture's own memory: same thread (it reads before it can make the copy that reuses this one),
+            // same row and slice widths as the engine's Map answered, same alignment. Else the caller copies, as before
+            const u32 row_bytes = ring.width * ring.texel;
+            const bool same_thread = ring.copied_by == std::this_thread::get_id();
+            const bool same_layout = row_pitch == row_bytes && (ring.depth == 1 || depth_pitch == row_bytes * ring.height);
+            const bool aligned = (reinterpret_cast<u64>(best->mapped) & (StagingAlignment - 1)) == 0;
+            view->same_thread = same_thread, view->same_layout = same_layout;
+            if (best->mapped == nullptr || !same_thread || !same_layout || !aligned) {
+                return false;
+            }
+        }
         newest = best->serial == ring.serial;
         copy = *best, width = ring.width, height = ring.height, depth = ring.depth, texel = ring.texel, format = ring.format;
     }
@@ -4055,9 +4004,9 @@ bool StagingRead(u64 texture_id, u32 sub, u8* out, u32 row_pitch, u32 depth_pitc
     vmaInvalidateAllocation(instance->GetAllocator(), copy.allocation, 0, VK_WHOLE_SIZE);
     const u32 row = width * texel;
     if (view != nullptr) {
-        *view = {copy.mapped, row, row * height};
+        view->data = copy.mapped;
         c_staging_reads.fetch_add(1, std::memory_order_relaxed);
-        return copy.mapped != nullptr;
+        return true;
     }
     const u64 out_row = std::max(row_pitch, row);
     const u64 out_slice = std::max<u64>(depth_pitch, out_row * height); // D4-03: a volume mip's slices, at the depth pitch the engine's Map returned

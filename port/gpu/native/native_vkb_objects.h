@@ -104,9 +104,9 @@ void StagingCopied(u64 texture_id, u32 sub);
 /// Our mapped copy of a staging texture's contents (picks.h bit 8): it stays as it is until three more copies were made
 struct StagingView {
     const void* data{};
-    u32 row_pitch{}, depth_pitch{};
+    bool same_thread{}, same_layout{}; ///< what decided (counted)
 };
-/// `view`: nothing is copied, it is told where the contents lie
+/// `view`: nothing is copied, it is told where the contents lie. False when the reader could tell the difference (another thread, other row widths): copy then
 bool StagingRead(u64 texture_id, u32 sub, u8* out, u32 row_pitch, u32 depth_pitch = 0, StagingView* view = nullptr);
 /// Every subresource the two images share (mips and layers), as CopyTexture; the depth copy of the engine (ExCsDepthCopy)
 void CopyTextureAll(u64 destination_id, u64 source_id);

@@ -10874,6 +10874,9 @@ u64 PS4_SYSV_ABI TagMap(u64 ctx, u64 resource, u64 subresource, u64 type, u64 a4
             }
             const u64 result = reinterpret_cast<GuestMap7>(original_map)(ctx, resource, subresource, type, a4, size, out_map);
             const u64 pointer = Rd<u64>(out_map, 0), memory = Rd<u64>(resource, 0x30), bytes = Rd<u32>(resource, 0x180);
+            if (Core::Picks::On(Core::Picks::Check) && ret - ImageBase() + 0x1000000 == 0x1c4594d) [[unlikely]] {
+                Core::Picks::NoteUpload(resource, Rd<u64>(out_map, 0), size & 0xffffffff);
+            }
             const bool in_place = pointer >= memory && pointer < memory + std::max<u64>(bytes, 1);
             Core::Vkb::NoteBufferMap(Rd<u32>(resource, 0x184), static_cast<u32>(type), in_place, bytes);
             if (in_place && type != 1 && Core::Vkb::DynamicDeviceOn() && Rd<u32>(resource, 0x184) == 2) {
@@ -10932,14 +10935,16 @@ u64 PS4_SYSV_ABI TagMap(u64 ctx, u64 resource, u64 subresource, u64 type, u64 a4
             const u32 row_pitch = Rd<u32>(out_map, 8), depth_pitch = Rd<u32>(out_map, 0xc); // the engine's mapped subresource: pointer, row pitch, depth pitch
             if (pointer != 0) {
                 Core::Vkb::StagingView view;
-                if (type == 1 && Core::Picks::On(Core::Picks::DirectRead) && Core::Vkb::StagingRead(Rd<u64>(resource, 0x10), static_cast<u32>(subresource), nullptr, 0, 0, &view)) {
-                    const u64 data = reinterpret_cast<u64>(view.data); // (read only: the caller gets our copy itself, with its pitches; the texture's own memory keeps older bytes)
+                if (type == 1 && Core::Picks::On(Core::Picks::DirectRead) && Core::Vkb::StagingRead(Rd<u64>(resource, 0x10), static_cast<u32>(subresource), nullptr, row_pitch, depth_pitch, &view)) {
+                    const u64 data = reinterpret_cast<u64>(view.data); // (read only: the caller gets our copy itself; the texture's own memory keeps older bytes)
                     std::memcpy(reinterpret_cast<void*>(out_map), &data, 8);
-                    std::memcpy(reinterpret_cast<void*>(out_map + 8), &view.row_pitch, 8);
                     Core::Picks::reads_direct.fetch_add(1, std::memory_order_relaxed);
                 } else {
                     (void)Core::Vkb::StagingRead(Rd<u64>(resource, 0x10), static_cast<u32>(subresource), reinterpret_cast<u8*>(pointer), row_pitch, depth_pitch);
                     Core::Picks::reads_copied.fetch_add(1, std::memory_order_relaxed);
+                }
+                if (Core::Picks::On(Core::Picks::Check)) [[unlikely]] {
+                    Core::Picks::NoteReader(ret - ImageBase() + 0x1000000, Rd<u32>(resource, 0x180), Rd<u32>(resource, 0x184), row_pitch, view.same_thread, view.same_layout, view.data != nullptr);
                 }
             }
             return 0x8000000000000000ull | (result & 0x7fffffffffffffffull);
@@ -10985,6 +10990,9 @@ u64 PS4_SYSV_ABI TagMap(u64 ctx, u64 resource, u64 subresource, u64 type, u64 a4
             const u64 result = reinterpret_cast<GuestMap7>(original_map)(ctx, resource, subresource, type, a4, size, out_map);
             if (versions) {
                 Core::HookDiff::BumpVersion(Rd<u64>(resource, 0x10));
+            }
+            if (Core::Picks::On(Core::Picks::Check) && ret - ImageBase() + 0x1000000 == 0x1c4594d) [[unlikely]] {
+                Core::Picks::NoteUpload(resource, Rd<u64>(out_map, 0), size & 0xffffffff);
             }
             Core::NativeDevice::NoteMapped(Rd<u64>(resource, 0x10), Rd<u64>(out_map, 0), Rd<u32>(out_map, 8), static_cast<u32>(type));
             return 0x8000000000000000ull | (result & 0x7fffffffffffffffull);

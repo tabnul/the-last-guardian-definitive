@@ -923,7 +923,16 @@ void RegisterEndpoint() {
     std::call_once(once, [] {
         Core::DebugServer::Register("/picks", "the four small savings of picks.h (/test_delay?picks=BITS): which are on, what they did", [](const Core::DebugServer::Params&) -> nlohmann::json {
             using namespace Core::Picks;
-            return {{"bits", bits.load()}, {"wet_lists", wet_lists.load()}, {"wet_lists_where_no_force_acts", wet_lists_idle.load()}, {"wet_steps_run", wet_steps.load()},
+            nlohmann::json who = nlohmann::json::array();
+            {
+                const std::scoped_lock lock{check_mutex};
+                for (const auto& [r, n] : readers) {
+                    who.push_back({{"site", fmt::format("{:08x}", r.site)}, {"size", {r.width, r.height}}, {"row_pitch", r.row_pitch}, {"same_thread", r.same_thread},
+                                   {"same_layout", r.same_layout}, {"direct", r.direct}, {"reads", n}});
+                }
+            }
+            return {{"readers", who}, {"wet_lists_same", wet_lists_same.load()}, {"wet_lists_different", wet_lists_different.load()}, {"wet_lists_unseen", wet_lists_unseen.load()},
+                    {"wet_list_uploaded_by_another_thread", wet_other_thread.load()}, {"bits", bits.load()}, {"wet_lists", wet_lists.load()}, {"wet_lists_where_no_force_acts", wet_lists_idle.load()}, {"wet_steps_run", wet_steps.load()},
                     {"wet_steps_left_out", wet_left_out.load()}, {"reads_direct", reads_direct.load()}, {"reads_copied", reads_copied.load()}, {"searches_checked", searches_checked.load()}, {"searches_different", searches_different.load()}};
         });
         Core::DebugServer::Register("/test_delay",

@@ -456,6 +456,10 @@ add_executable(aliasing-test EXCLUDE_FROM_ALL ../tests/test_aliasing.cpp
 target_compile_options(aliasing-test PRIVATE -UNDEBUG)
 target_include_directories(aliasing-test PRIVATE shim shadps4 third_party/gcn/include)
 target_link_libraries(aliasing-test PRIVATE Vulkan::Headers fmt::fmt Boost::headers magic_enum::magic_enum)
+# picks.h and address_map.h: the flat buffer search against a plain map, the settings lookup from 16 threads, the wetness rule (no game needed)
+add_executable(picks-test EXCLUDE_FROM_ALL ../tests/test_picks.cpp)
+target_include_directories(picks-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
 add_executable(blend-rewrite-test EXCLUDE_FROM_ALL ../tests/test_blend_rewrite.cpp)
 target_compile_options(blend-rewrite-test PRIVATE -UNDEBUG)
 target_include_directories(blend-rewrite-test PRIVATE shim shadps4 third_party/gcn/include)
