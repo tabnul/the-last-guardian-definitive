@@ -223,7 +223,18 @@ static void finish(int index, int32_t result) {
     }
 }
 
+#define NGS2_REPLAY_INSIDE
+#include "../tests/ngs2_replay.c"
+static void replay_here(const void *allocator) {
+    const char *list = getenv("TLG_NGS2_REPLAY");   /* REC>OUT|REC>OUT ... */
+    if (!list || !*list) return;
+    const Mixer m = {(void *)native[F_SYS_CREATE_ALLOC], (void *)native[F_SYS_DESTROY], (void *)native[F_RENDER], (void *)native[F_RACK_CREATE_ALLOC], (void *)native[F_RACK_DESTROY], (void *)native[F_VOICE_HANDLE], (void *)native[F_VOICE_CONTROL], (void *)native[F_VOICE_STATE], allocator};
+    static char copy[4096]; snprintf(copy, sizeof(copy), "%s", list);
+    for (char *p = strtok(copy, "|"); p; p = strtok(NULL, "|")) { char *o = strchr(p, '>'); if (o) *o++ = 0; char *v[] = {"replay", p, o ? o : "-", "1"}; printf("REPLAY %s\n", p); play(&m, 4, v); fflush(stdout); }
+    printf("REPLAY done\n"); fflush(stdout); _Exit(0);
+}
 static ABI int32_t t_sys_create(uintptr_t option, uintptr_t allocator, uintptr_t out) {
+    replay_here((const void *)allocator);
     int32_t r = ((Fn3)native[F_SYS_CREATE_ALLOC])(option, allocator, out);
     acquire();
     char line[200] = "";
