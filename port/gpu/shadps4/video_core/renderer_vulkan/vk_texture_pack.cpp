@@ -47,6 +47,9 @@ TLG_EMBED(tlg_pad_xbox_controls_dds, TLG_PAD_XBOX_CONTROLS_PATH)
 // Keyboard and mouse (issue #136): the Controls screen with the default keys
 // (scripts/make_kbm_controls.py).
 TLG_EMBED(tlg_pad_kbm_controls_dds, TLG_PAD_KBM_CONTROLS_PATH)
+// Both Controls screens for after the boy got the mirror.
+TLG_EMBED(tlg_pad_xbox_controls_mirror_dds, TLG_PAD_XBOX_CONTROLS_MIRROR_PATH)
+TLG_EMBED(tlg_pad_kbm_controls_mirror_dds, TLG_PAD_KBM_CONTROLS_MIRROR_PATH)
 
 namespace Vulkan {
 
@@ -71,6 +74,15 @@ const XboxPicture XboxPictures[] = {
     {0x9e20a9967275538full, 1920, 1088, tlg_pad_xbox_controls_dds, tlg_pad_xbox_controls_dds_end,
      "Controls screen"},
 };
+
+/// The game's line from "Equip/Unequip Mirror" to a DualShock's d-pad on the Controls screen
+/// (game/textures/ui/gamemenu/sys_option_item_guide_bt_left_line, 230x94, plain RGBA8).
+constexpr u64 MirrorLineKey = 0x7bac71c57e20175full;
+constexpr u32 MirrorLineWidth = 230, MirrorLineHeight = 94;
+
+bool IsControls(u64 key) {
+    return key == XboxPictures[1].key || key == XboxPictures[2].key;
+}
 
 constexpr u64 KeycapsKey = 0x544c474b00000000ull; ///< Key() of keyboard picture slot n: this | n
 constexpr u64 Budget = 16ull << 30; ///< most video memory pack images ever take
@@ -156,6 +168,9 @@ TexturePack::~TexturePack() {
         xbox_pads.clear();
         keycaps.clear();
         kbm_controls.reset();
+        xbox_controls_mirror.reset();
+        kbm_controls_mirror.reset();
+        no_line.reset();
         std::scoped_lock lock{mutex};
         queue.clear();
         done.clear();
@@ -165,6 +180,15 @@ TexturePack::~TexturePack() {
 
 u64 TexturePack::Key(const VideoCore::Image& image) {
     const auto& info = image.info;
+    if (!info.props.is_block && !info.props.is_volume && info.size.width == MirrorLineWidth &&
+        info.size.height == MirrorLineHeight && info.num_bits == 32 && info.num_samples == 1 &&
+        info.resources.layers == 1 && info.guest_address) {
+        const u32 bytes = info.mips_layout[0].size;
+        const bool line = bytes != 0 && bytes <= info.guest_size &&
+                          XXH3_64bits(reinterpret_cast<const void*>(info.guest_address), bytes) ==
+                              MirrorLineKey;
+        return line ? MirrorLineKey : 0;
+    }
     if (!info.props.is_block || info.props.is_volume || info.resources.layers != 1 ||
         info.num_samples > 1 || !info.guest_address ||
         !(IsColorBc(info.pixel_format) || IsDataBc(info.pixel_format))) {
@@ -332,6 +356,10 @@ void TexturePack::Tick() {
         keyboard_icons = TlgSettings::Get().KeyboardIcons();
         keycaps_version = TlgKeycaps::Version();
         ++generation; // bindings of the slot pictures look again (and draw anew after a remap)
+    }
+    if (TlgSettings::Get().MirrorControls() != mirror_controls) {
+        mirror_controls = !mirror_controls;
+        ++generation; // bindings of the Controls screen look again
     }
     const u32 seconds = u32(std::chrono::duration_cast<std::chrono::seconds>(
                                 std::chrono::steady_clock::now() - start)
@@ -515,8 +543,20 @@ vk::ImageView TexturePack::Sample(VideoCore::Image& image, const VideoCore::Imag
     if ((image.pack_key & ~0xffull) == KeycapsKey) {
         return keyboard_icons ? Keycaps(int(image.pack_key & 0xff), image, info) : vk::ImageView{};
     }
-    if (keyboard_icons && (image.pack_key == XboxPictures[1].key || image.pack_key == XboxPictures[2].key)) {
-        if (const vk::ImageView view = KbmControls(image, info)) {
+    if (image.pack_key == MirrorLineKey) { // ours is part of the pictures below
+        return mirror_controls && (xbox || keyboard_icons) ? NoLine(image, info) : vk::ImageView{};
+    }
+    if (IsControls(image.pack_key) && (keyboard_icons || (xbox && mirror_controls))) {
+        const vk::ImageView view =
+            !keyboard_icons
+                ? Controls(xbox_controls_mirror, tlg_pad_xbox_controls_mirror_dds,
+                           tlg_pad_xbox_controls_mirror_dds_end, "Xbox Controls screen (mirror)", image, info)
+            : mirror_controls
+                ? Controls(kbm_controls_mirror, tlg_pad_kbm_controls_mirror_dds,
+                           tlg_pad_kbm_controls_mirror_dds_end, "keyboard Controls screen (mirror)", image, info)
+                : Controls(kbm_controls, tlg_pad_kbm_controls_dds, tlg_pad_kbm_controls_dds_end,
+                           "keyboard Controls screen", image, info);
+        if (view) {
             return view;
         }
     }
@@ -560,7 +600,8 @@ vk::ImageView TexturePack::View(Entry& entry, const VideoCore::Image& image,
     if (entry.state != Entry::State::Ready || info.type != AmdGpu::ImageType::Color2D ||
         info.range.base.level != 0 || info.range.extent.levels < image.info.resources.levels ||
         info.min_lod != 0 ||
-        (IsDataBc(entry.format) ? info.format != entry.format : !IsColorBc(info.format))) {
+        (IsDataBc(entry.format) ? info.format != entry.format
+                                : !IsColorBc(info.format) && &entry != no_line.get())) {
         refused += entry.state == Entry::State::Ready;
         return {};
     }
@@ -627,23 +668,42 @@ vk::ImageView TexturePack::Keycaps(int slot, const VideoCore::Image& image,
     return View(*entry, image, info);
 }
 
-vk::ImageView TexturePack::KbmControls(const VideoCore::Image& image,
-                                       const VideoCore::ImageViewInfo& info) {
-    if (!kbm_controls) {
-        kbm_controls = std::make_unique<Entry>();
-        kbm_controls->path = "the built-in keyboard Controls screen";
-        kbm_controls->width = 1920;
-        kbm_controls->height = 1088;
-        kbm_controls->file.assign(tlg_pad_kbm_controls_dds, tlg_pad_kbm_controls_dds_end);
-        Upload(*kbm_controls, false);
-        if (kbm_controls->state == Entry::State::Ready) {
-            resident_bytes -= kbm_controls->bytes; // not the pack's
-            std::printf("Button icons: keyboard Controls screen loaded\n");
+vk::ImageView TexturePack::Controls(std::unique_ptr<Entry>& entry, const unsigned char* begin,
+                                    const unsigned char* end, const char* name,
+                                    const VideoCore::Image& image,
+                                    const VideoCore::ImageViewInfo& info) {
+    if (!entry) {
+        entry = std::make_unique<Entry>();
+        entry->path = std::string("the built-in ") + name;
+        entry->width = 1920;
+        entry->height = 1088;
+        entry->file.assign(begin, end);
+        Upload(*entry, false);
+        if (entry->state == Entry::State::Ready) {
+            resident_bytes -= entry->bytes; // not the pack's
+            std::printf("Button icons: %s loaded\n", name);
         } else {
-            std::printf("Button icons: keyboard Controls screen failed to load\n");
+            std::printf("Button icons: %s failed to load\n", name);
         }
     }
-    return View(*kbm_controls, image, info);
+    return View(*entry, image, info);
+}
+
+vk::ImageView TexturePack::NoLine(const VideoCore::Image& image,
+                                  const VideoCore::ImageViewInfo& info) {
+    if (!no_line) {
+        no_line = std::make_unique<Entry>();
+        no_line->path = "the empty picture for the mirror line";
+        no_line->rgba = true;
+        no_line->width = no_line->height = 4;
+        no_line->file.assign(4 * 4 * 4, 0);
+        Upload(*no_line, false);
+        if (no_line->state == Entry::State::Ready) {
+            resident_bytes -= no_line->bytes; // not the pack's
+            std::printf("Button icons: the game's mirror line is hidden\n");
+        }
+    }
+    return View(*no_line, image, info);
 }
 
 void TexturePack::Touch(const VideoCore::Image& image) {

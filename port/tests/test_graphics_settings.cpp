@@ -24,7 +24,7 @@ static std::string Read(const char* path) {
 int main() {
     assert(G::ParseDisplayMode("borderless") == G::Borderless && G::ParseDisplayMode("bogus") == G::Windowed);
     assert(G::ParseFpsLimit(240) == 240 && G::ParseFpsLimit(75) == 0);
-    assert(G::ParseResolution("1440p") == 3 && G::ParseResolution("8K") == 0);
+    assert(G::ParseResolution("2560x1440") == 2 && G::ParseResolution("1280x800") == 11 && G::ParseResolution("1440p") == -1);
     assert(G::ParseEngineFps(240) == 240 && G::ParseEngineFps(90) == 120);
     // unlocked (experimental): no ceiling, a menu limit still applies
     assert(G::ParseAppliedEngineFps(1000) == 1000 && G::ParseEngineFps(1000) == 120);
@@ -47,10 +47,10 @@ int main() {
     {
         std::ofstream out(path);
         out << "display_mode=borderless\nvsync=0\nfps_limit=240\nasync_shaders=1\n"
-               "render_resolution=1440p\nengine_fps=240\ndeferred_readback=0\nstale_readback=1\n"
+               "resolution=1920x1080\nengine_fps=240\ndeferred_readback=0\nstale_readback=1\n"
                "fsr1=1\nrcas=0\nrcas_strength=40\nframes_queued=2\n"
                "smaa=1\ncas=1\ncas_strength=30\ncolor_adjust=1\ncolor_brightness=0.10\n"
-               "color_contrast=1.20\ncolor_saturation=0.80\ncolor_gamma=9\n";
+               "color_contrast=1.20\ncolor_saturation=0.80\ncolor_gamma=9\nrenderer=vulkan\n";
     }
     _putenv_s("TLG_CONFIG", path);
     _putenv_s("TLG_ASYNC_SHADERS", "");
@@ -59,7 +59,8 @@ int main() {
     assert(!v.smaa && v.cas && v.color_adjust && v.cas_strength == 100 && v.color_gamma == 1.0f);
     TlgSettings::Load();
     assert(v.display_mode == G::Borderless && !v.vsync && v.fps_limit == 240 && !v.async_shaders);  // a stored async_shaders=1 is ignored
-    assert(v.render_resolution == 3 && v.engine_fps == 240 && !v.deferred_readback && v.stale_readback);
+    // resolution: the size this launch runs at (no TLG_RESOLUTION_PATCH: 1920x1080) is no pending pick
+    assert(v.resolution == 1 && v.startup_resolution == 1 && v.engine_fps == 240 && !v.deferred_readback && v.stale_readback);
     assert(!v.fsr1 && !v.rcas && v.rcas_strength == 40 && v.frames_queued == 2);
     assert(v.smaa && v.cas && v.cas_strength == 30 && v.color_adjust && v.color_gamma == 2.0f);
     assert(v.brightness == 0.10f && v.contrast == 1.20f && v.saturation == 0.80f);
@@ -102,26 +103,40 @@ int main() {
     TlgSettings::Save();
     const std::string saved = Read(path);
     for (const char* line : {"display_mode=borderless\n", "vsync=0\n", "fps_limit=60\n",
-                             "render_resolution=1440p\n", "engine_fps=240\n", "deferred_readback=0\n",
+                             "engine_fps=240\n", "deferred_readback=0\n",
                              "stale_readback=1\n", "frames_queued=2\n", "smaa=1\n",
                              // FSR 1 was removed (2026-11-10): always saved off. rcas / cas are still
                              // read but no longer written (one Sharpening setting, 2026-11-07).
                              "fsr1=0\n", "color_adjust=1\n", "color_brightness=0.10\n", "color_contrast=1.20\n",
-                             "color_saturation=0.80\n", "color_gamma=2.00\n"}) {
+                             "color_saturation=0.80\n", "color_gamma=2.00\n",
+                             "renderer=vulkan\n"}) {  // issue 188: the engine choice survives the menu's Save
         assert(saved.find(line) != std::string::npos);
     }
     assert(saved.find("async_shaders") == std::string::npos);
+    // Issue 368: no resolution line while the pick is the running size; the old key is gone.
+    assert(saved.find("\nresolution=") == std::string::npos && saved.find("render_resolution") == std::string::npos);
+    v.resolution = 0;  // Display > Resolution: 1280x720 for the next start
+    assert(TlgSettings::ResolutionPending() && TlgSettings::GraphicsNeedRestart());
+    TlgSettings::Save();
+    assert(Read(path).find("\nresolution=1280x720\n") != std::string::npos);
+    _putenv_s("TLG_RESOLUTION_PATCH", "1280x720");  // the launcher took it: the next launch runs at it
+    TlgSettings::Load();
+    assert(v.resolution == 0 && v.startup_resolution == 0 && !TlgSettings::ResolutionPending());
+    _putenv_s("TLG_RESOLUTION_PATCH", "1366x768");  // a size the row does not list
+    TlgSettings::Load();
+    assert(v.startup_resolution == -1 && TlgSettings::ResolutionPending());
+    _putenv_s("TLG_RESOLUTION_PATCH", "");
     assert(saved.find("\nrcas=") == std::string::npos && saved.find("\ncas=") == std::string::npos);
 
     {
         std::ofstream out(path);
-        out << "display_mode=huge\nfps_limit=7\nrender_resolution=8K\nengine_fps=1\n"
+        out << "display_mode=huge\nfps_limit=7\nresolution=8K\nengine_fps=1\n"
                "rcas_strength=250\nframes_queued=9\n";
     }
     _putenv_s("TLG_ASYNC_SHADERS", "1");  // the environment still wins at start
     v.async_shaders = false;
     TlgSettings::Load();
-    assert(v.display_mode == G::Windowed && v.fps_limit == 0 && v.render_resolution == 0 && v.engine_fps == 120);
+    assert(v.display_mode == G::Windowed && v.fps_limit == 0 && v.resolution == -1 && v.engine_fps == 120);
     assert(v.rcas_strength == 75 && v.frames_queued == 1);
     assert(v.async_shaders);
     std::remove(path);

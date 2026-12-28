@@ -3,6 +3,7 @@
 
 #include "native/native_intrin.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -659,6 +660,11 @@ u64 PS4_SYSV_ABI HeapDumpOurs(u64 heap, u64 detail_arg, u64, u64, u64, u64, u64,
         for (u64 r = R<u64>(heap + 0xf0 + 8ull * b); r != 0; r = Next(r)) {
             used_bytes += Size(r);
         }
+    }
+    // A18 step 5: FreeSpace answers the small garlic heap with the removed bytes added (what the engine's readers expect); the check and this print
+    // use the heap's own free room (issue 235: the added bytes made every start log a broken block)
+    if (heap == garlic_heap.load(std::memory_order_relaxed)) {
+        space[0] -= std::min(space[0], GarlicRemovedBytes());
     }
     if (R<u64>(heap + 0x50) != used_bytes + space[0]) {
         LOG_ERROR(Core, "Gomalloc block is broken {} != {}(used) + {}(free)", R<u64>(heap + 0x50), used_bytes, space[0]);

@@ -21,7 +21,8 @@ T_GAME_WAIT, T_GAME_SIGNAL = 10, 11
 T_STAGE, T_GPU_CB, T_GPU_PASS, T_CPU, T_SYNC = 20, 21, 22, 23, 24
 T_SPAN = 25
 STAGE = {1: 'front op', 2: 'front: queue full', 3: 'front: drain writes', 4: 'raster op', 5: 'raster idle', 6: 'raster pass', 7: 'encoder replay',
-         8: 'encoder submit', 9: 'encoder idle', 10: 'raster: handoff wait'}
+         8: 'encoder submit', 9: 'encoder idle', 10: 'raster: handoff wait', 11: 'vkb: submission closed', 12: 'vkb: closed by a game submit',
+         13: 'vkb: handed to the driver', 14: 'vkb: queue lock wait', 15: 'present call (queue lock held)'}
 WAIT_KIND = {1: 'cond', 2: 'sema', 3: 'sleep', 4: 'equeue', 5: 'mutex', 6: 'other'}
 PASS_KIND = {0x01: 'between passes (before a pass)', 0x11: 'pass depth only', 0x12: 'pass color', 0x13: 'pass gbuffer (4+ targets)',
              0x20: 'between passes (before a dispatch)', 0x21: 'dispatch', 0xF0: 'out of order stamp',

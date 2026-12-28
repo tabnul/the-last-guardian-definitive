@@ -49,7 +49,16 @@ static uint64_t pool_size_bytes(void) {
 #define FLEXIBLE_SIZE (UINT64_C(448) * 1024 * 1024)
 #define PAGE UINT64_C(16384)
 #define USER_MIN UINT64_C(0x1000000000)
+#ifdef _WIN32
+/* The new engine's own GPU memory needs addresses below 1 TB (a texture descriptor holds 40 bits). The user range took nearly all
+ * of them, and textures got what was left (under 4 GB): they ran over into the arena, filled it, and the next GPU allocation of
+ * the game failed (issue #187). So a window above a smaller user range is set aside at the start (runtime_texture_window). It ends
+ * well below 1 TB: the engine uses made-up table addresses right under it (native_draw.cpp ArenaWindowBase). */
+#define USER_MAX UINT64_C(0xf000000000)
+#define TEXTURE_WINDOW_SIZE (UINT64_C(32) << 30) /* addresses only, never committed */
+#else
 #define USER_MAX UINT64_C(0xfc00000000)
+#endif
 /* System-reserved window (shim AddressSpace::SystemReservedVirtualBase/Size). Gnm places fixed
  * objects there, e.g. the tessellation factor ring at 0x7f0000000 that The Last Guardian maps by
  * hint and then verifies; an exact free hint in this window is honoured. */
@@ -234,9 +243,17 @@ static void reserve_around_foreign(void) {
         at=end;
     }
 }
+/* Addresses for the new engine's textures; NULL when something else was there first. */
+static void *texture_window;
+void *runtime_texture_window(size_t *size) { *size=TEXTURE_WINDOW_SIZE; return texture_window; }
+static void reserve_texture_window(void) {
+    texture_window=VirtualAlloc((void *)USER_MAX,TEXTURE_WINDOW_SIZE,MEM_RESERVE,PAGE_NOACCESS);
+    if (!texture_window) fprintf(stderr,"Runtime: the texture address window is already in use (error %lu); the new engine looks for another place\n",GetLastError());
+}
 /* The guest range is reserved before anything else can be placed there (runtime_start). */
 void runtime_memory_reserve(void) {
     if (region_count) return;
+    reserve_texture_window();
     /* The system-reserved window sits below USER_MIN; without its own placeholder, a hinted map
      * there (TLG's tessellation ring) stopped the game with "guest range outside the reservation".
      * Reserved first: regions stay sorted, and system_window_reserved() looks at the first one. */
@@ -493,6 +510,8 @@ static int pool(void) {
     return 0;
 }
 void runtime_memory_reserve(void) {}
+/* Linux: the user range is not reserved as a whole, so the new engine finds its room by itself. */
+void *runtime_texture_window(size_t *size) { *size=0; return NULL; }
 static int system_window_reserved(void) { return 1; }
 static int host_map(uintptr_t address, uint64_t size, int prot, int reserved, uint64_t phys) {
     if (reserved)
@@ -521,22 +540,14 @@ static void host_discard(uint64_t phys, uint64_t size) {
     }
 }
 #endif
-/* Memory the game memory file holds (its allocated pages, each counted once; pages swapped out
- * included) and the file's size, in bytes; -1 when there is none (before the first map, or on Windows). The process RSS counts a page
- * once per mapping, and game memory is mapped twice (at the game's address and in the host view),
- * so RSS shows up to twice this (issue: long Linux play). */
+#ifdef _WIN32
+/* Windows has no game memory file: -1. The Linux version (GPU pool aware) is in the #else part above;
+ * a second, older copy of it here broke every Linux build since the 12-09 merge (redefinition). */
 int64_t runtime_memory_pool_ram(uint64_t *file_bytes) {
-#ifndef _WIN32
-    const int fd=__atomic_load_n(&pool_fd,__ATOMIC_RELAXED);
-    struct stat st;
-    if (fd>=0 && !fstat(fd,&st)) {
-        if (file_bytes) *file_bytes=(uint64_t)st.st_size;
-        return (int64_t)st.st_blocks*512;
-    }
-#endif
     (void)file_bytes;
     return -1;
 }
+#endif
 static void queue_hook(int kind, uintptr_t address, uint64_t size) {
     GpuRange hook = kind==HOOK_MAP ? hook_map : kind==HOOK_UNMAP ? hook_unmap : hook_invalidate;
     if (!hook) return;

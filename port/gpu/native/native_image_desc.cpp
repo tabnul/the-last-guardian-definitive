@@ -33,6 +33,10 @@ constexpr FormatEntry FormatTable[] = {
     {10, 12, 7, 0xfac}, {16, 11, 7, 0x22c}, {24, 9, 0, 0xfac},  {26, 6, 7, 0x3ac}, {28, 10, 0, 0xfac}, {29, 10, 9, 0xfac}, {31, 10, 1, 0xfac}, {34, 5, 7, 0x22c},
     {37, 5, 1, 0x22c},  {39, 4, 4, 0x4},    {40, 4, 7, 0x204},  {41, 4, 7, 0x204}, {46, 4, 7, 0x204}, {49, 3, 0, 0x22c},  {54, 2, 7, 0x204},  {61, 1, 0, 0x204},
     {70, 35, 0, 0xfac}, {76, 37, 0, 0xfac}, {79, 38, 0, 0x204}, {84, 39, 1, 0x22c}, {87, 10, 0, 0xf2e}, {94, 40, 0, 0x3ac}, {95, 40, 0, 0x3ac}, {97, 41, 0, 0xfac},
+    // Not used by the original game, but its file loader and our image creation accept them, so modified game files may hold them (a fan translation has its text
+    // pictures in sRGB B8G8R8A8). Without an entry here such a picture is created and never filled: it stays blank.
+    {90, 10, 9, 0xf2e}, {91, 10, 9, 0xf2e}, {92, 10, 9, 0x32e}, {93, 10, 9, 0x32e}, {71, 35, 0, 0xfac}, {72, 35, 9, 0xfac}, {74, 36, 0, 0xfac}, {75, 36, 9, 0xfac},
+    {77, 37, 0, 0xfac}, {78, 37, 9, 0xfac}, {80, 38, 0, 0x204}, {83, 39, 0, 0x22c}, {98, 41, 0, 0xfac}, {99, 41, 9, 0xfac},
 };
 
 const FormatEntry* FindFormat(u32 dxgi) {
@@ -79,6 +83,21 @@ constexpr PlainEntry PlainTable[] = {
     {94, vk::Format::eBc6HUfloatBlock, vk::Format::eBc6HUfloatBlock, 128, true, {R, G, B, O}},
     {95, vk::Format::eBc6HUfloatBlock, vk::Format::eBc6HUfloatBlock, 128, true, {R, G, B, O}},
     {97, vk::Format::eBc7UnormBlock, vk::Format::eBc7UnormBlock, 128, true, {R, G, B, A}},
+    // formats only modified game files use (see FormatTable)
+    {90, vk::Format::eR8G8B8A8Srgb, vk::Format::eR8G8B8A8Unorm, 32, false, {B, G, R, A}},
+    {91, vk::Format::eR8G8B8A8Srgb, vk::Format::eR8G8B8A8Unorm, 32, false, {B, G, R, A}},
+    {92, vk::Format::eR8G8B8A8Srgb, vk::Format::eR8G8B8A8Unorm, 32, false, {B, G, R, O}},
+    {93, vk::Format::eR8G8B8A8Srgb, vk::Format::eR8G8B8A8Unorm, 32, false, {B, G, R, O}},
+    {71, vk::Format::eBc1RgbaUnormBlock, vk::Format::eBc1RgbaUnormBlock, 64, true, {R, G, B, A}},
+    {72, vk::Format::eBc1RgbaSrgbBlock, vk::Format::eBc1RgbaUnormBlock, 64, true, {R, G, B, A}},
+    {74, vk::Format::eBc2UnormBlock, vk::Format::eBc2UnormBlock, 128, true, {R, G, B, A}},
+    {75, vk::Format::eBc2SrgbBlock, vk::Format::eBc2UnormBlock, 128, true, {R, G, B, A}},
+    {77, vk::Format::eBc3UnormBlock, vk::Format::eBc3UnormBlock, 128, true, {R, G, B, A}},
+    {78, vk::Format::eBc3SrgbBlock, vk::Format::eBc3UnormBlock, 128, true, {R, G, B, A}},
+    {80, vk::Format::eBc4UnormBlock, vk::Format::eBc4UnormBlock, 64, true, {R, Z, Z, O}},
+    {83, vk::Format::eBc5UnormBlock, vk::Format::eBc5UnormBlock, 128, true, {R, G, Z, O}},
+    {98, vk::Format::eBc7UnormBlock, vk::Format::eBc7UnormBlock, 128, true, {R, G, B, A}},
+    {99, vk::Format::eBc7SrgbBlock, vk::Format::eBc7UnormBlock, 128, true, {R, G, B, A}},
 };
 
 const PlainEntry* FindPlain(u32 dxgi) {

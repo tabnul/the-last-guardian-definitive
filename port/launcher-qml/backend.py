@@ -57,7 +57,7 @@ QUALITY = [
 ]
 # Three of them also have their own row (Advanced settings): key -> [(value, label), ...]. Changing one may turn the quality to Custom
 QUALITY_ROWS = {
-    "shadow_scale": [("1", "Game (2048)"), ("2", "4096"), ("4", "8192")],
+    "shadow_scale": [("0", "Low (1024)"), ("1", "Medium (2048)"), ("2", "High (4096)")],
     "aniso": [("0", "Game"), ("2", "2×"), ("4", "4×"), ("8", "8×"), ("16", "16×")],
     "grass_smooth": [("0", "Every 4th frame (game)"), ("1", "Every frame")],
 }
@@ -461,6 +461,9 @@ class Launcher(QObject):
         if key == "graphics_quality":
             rows = [[value, name] for value, name, _w in QUALITY]
             return rows + [["custom", "Custom"]] if self._quality() == "custom" else rows
+        if key == "shadow_scale" and self._renderer() != "vulkan":
+            # the Classic Engine has no 1024 shadow maps (it keeps 2048 for them)
+            return [[v, name, v != "0", "Arico Engine only" if v == "0" else ""] for v, name in QUALITY_ROWS[key]]
         if key in QUALITY_ROWS: return [list(x) for x in QUALITY_ROWS[key]]
         if key == "frame_generation":
             rows = []

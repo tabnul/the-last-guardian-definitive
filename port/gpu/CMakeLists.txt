@@ -24,6 +24,11 @@ endif()
 option(TLG_LTO "Link-time optimization of tlggpu" ON)
 set(TLG_PGO "off" CACHE STRING "Profile-guided optimization: off, generate, use")
 set(TLG_PGO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../pgo" CACHE PATH "Profile directory")
+# Clang only: the merged profile to build with (build.sh picks it, see TLG_PGO_PROFILE there).
+set(TLG_PGO_FILE "" CACHE FILEPATH "Clang profile to use (default: TLG_PGO_DIR/tlggpu.profdata)")
+if (NOT TLG_PGO_FILE)
+    set(TLG_PGO_FILE "${TLG_PGO_DIR}/tlggpu.profdata")
+endif()
 if (TLG_LTO)
     include(CheckIPOSupported)
     check_ipo_supported(RESULT tlg_ipo_ok OUTPUT tlg_ipo_error)
@@ -40,7 +45,7 @@ if (TLG_PGO STREQUAL "generate" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     add_link_options(-fprofile-generate=${TLG_PGO_DIR})
     add_compile_definitions(TLG_PGO_GENERATE TLG_PGO_CLANG)
 elseif (TLG_PGO STREQUAL "use" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-    add_compile_options(-fprofile-use=${TLG_PGO_DIR}/tlggpu.profdata -Wno-profile-instr-unprofiled
+    add_compile_options(-fprofile-use=${TLG_PGO_FILE} -Wno-profile-instr-unprofiled
                         -Wno-profile-instr-out-of-date -Wno-profile-instr-missing -Wno-backend-plugin)
 elseif (TLG_PGO STREQUAL "generate")
     # Atomic counters: the GPU, recording, preparation and copy threads run the same code.
@@ -255,10 +260,9 @@ target_sources(tlggpu PRIVATE third_party/imgui/imgui.cpp third_party/imgui/imgu
     third_party/imgui/backends/imgui_impl_vulkan.cpp)
 target_include_directories(tlggpu PRIVATE third_party/imgui third_party/imgui/backends)
 target_compile_definitions(tlggpu PRIVATE IMGUI_IMPL_VULKAN_NO_PROTOTYPES
-    TLG_FONT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans.ttf"
-    TLG_FONT_BOLD_PATH="${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans-Bold.ttf")
+    TLG_FONT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans.ttf")
 set_source_files_properties(shim/tlg_overlay.cpp PROPERTIES
-    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans.ttf;${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans-Bold.ttf")
+    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans.ttf")
 target_include_directories(tlggpu PRIVATE shim shadps4 ${CMAKE_CURRENT_SOURCE_DIR} ${SHADER_INCLUDE} third_party/gcn/include third_party/half/include)
 target_include_directories(tlggpu PRIVATE third_party/cpp-httplib) # VKB: the debug server
 target_compile_definitions(tlggpu PRIVATE TLG_PORT=1) # VKB: native code shared with the shadPS4 tree switches on this
@@ -271,9 +275,11 @@ set_source_files_properties(native/native_builtin_data.cpp PROPERTIES OBJECT_DEP
 # scripts/make_kbm_controls.py), embedded like the font.
 target_compile_definitions(tlggpu PRIVATE TLG_PAD_XBOX_PATH="${CMAKE_CURRENT_SOURCE_DIR}/assets/pad_xbox.dds"
     TLG_PAD_XBOX_CONTROLS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/assets/pad_xbox_controls.dds"
-    TLG_PAD_KBM_CONTROLS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/assets/pad_kbm_controls.dds")
+    TLG_PAD_XBOX_CONTROLS_MIRROR_PATH="${CMAKE_CURRENT_SOURCE_DIR}/assets/pad_xbox_controls_mirror.dds"
+    TLG_PAD_KBM_CONTROLS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/assets/pad_kbm_controls.dds"
+    TLG_PAD_KBM_CONTROLS_MIRROR_PATH="${CMAKE_CURRENT_SOURCE_DIR}/assets/pad_kbm_controls_mirror.dds")
 set_source_files_properties(shadps4/video_core/renderer_vulkan/vk_texture_pack.cpp PROPERTIES
-    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/pad_xbox.dds;${CMAKE_CURRENT_SOURCE_DIR}/assets/pad_xbox_controls.dds;${CMAKE_CURRENT_SOURCE_DIR}/assets/pad_kbm_controls.dds")
+    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/pad_xbox.dds;${CMAKE_CURRENT_SOURCE_DIR}/assets/pad_xbox_controls.dds;${CMAKE_CURRENT_SOURCE_DIR}/assets/pad_xbox_controls_mirror.dds;${CMAKE_CURRENT_SOURCE_DIR}/assets/pad_kbm_controls.dds;${CMAKE_CURRENT_SOURCE_DIR}/assets/pad_kbm_controls_mirror.dds")
 # NDEBUG in every build type, debug builds too (as the shadPS4 base did): it removes plain assert()
 # and the per-draw LOG_TRACE lines of the vendored renderer. Tests that include renderer headers
 # define NDEBUG first so they see the same code, then #undef it for their own asserts.

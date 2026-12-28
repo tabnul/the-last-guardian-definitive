@@ -40,8 +40,10 @@ std::string Read(const std::string& serial, std::string_view suffix, std::string
         source = path.string();
         return text.str();
     }
-    // US CUSA03627 and EU CUSA03745 v1.03 ship the same code: all hook 'expect' bytes match both.
-    if (serial != "CUSA03627" && serial != "CUSA03745") {
+    // US CUSA03627 and EU CUSA03745 v1.03 ship the same code: all hook 'expect' bytes match both. The Asian discs
+    // (CUSA04936, CUSA04937) are taken to be the same game with other languages (#179; not tested here). The 'expect' bytes and
+    // the Lua rules' match counts are checked against the running game, so different code gets no hooks instead of wrong ones.
+    if (serial != "CUSA03627" && serial != "CUSA03745" && serial != "CUSA04936" && serial != "CUSA04937") {
         return {};
     }
     if (suffix == ".hooks.json") {

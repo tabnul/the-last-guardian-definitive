@@ -9,6 +9,8 @@ here changes the story or your save on its own.
 Open the in-game menu with **Insert** (or **R3 + L2** on a controller, or **PC Settings** in the
 game's Options list) and go to the **Extras** or **Trico Tricks** tab.
 
+<p align="center"><img src="screenshots/pc-settings-row.jpg" width="30%" alt="The game's Options list with the new PC Settings row"></p>
+
 ![The Extras tab](screenshots/extras/fun-tab.png)
 
 ## Contents
@@ -48,6 +50,8 @@ We don't ship the horns as a file. When you tick the box, the launcher builds th
 small script draws the shape, the colour and the hair tuft from scratch. Not a single byte comes
 from the game disc, and there's no model file to pass around. If you never tick it, nothing is
 built.
+
+The horns curve up and back like Ico's, pale at the root with a dark tip.
 
 ## The foxtail toy
 
@@ -144,6 +148,43 @@ Trico gets one too: the **Badge of Honour**, around his neck. He may not have ea
 sure can wear it in our port.
 
 <p align="center"><img src="screenshots/extras/badge-of-honor.jpg" width="70%" alt="Trico wearing the Badge of Honour"></p>
+
+## The boy's look
+
+*"Be among the chosen ones..."*, a voice says near the end of the game. This time, you do the
+choosing.
+
+Play the whole game as one of the village children you meet in the cutscenes, or as the tattoo
+boy, covered in the tattoos from the story.
+
+<p align="center"><img src="screenshots/extras/boy-looks.jpg" width="100%" alt="The boy, the ten village children and the tattoo boy, all standing on the garden terrace"></p>
+
+<p align="center"><sub>Top: the boy · village children A to E. Bottom: village children F to J · the tattoo boy</sub></p>
+
+Pick a look on the launcher's Extras page, or under **Boy's look** on the Extras tab of the in-game
+menu. It changes at once, no restart needed, and stays after a restart. Choose **The boy
+(default)** to get him back.
+
+The child's own clothes replace the boy's, so the treasure outfits don't show while a child stands
+in. The [ICO horns](#made-for-ico-fans-ico-horns) do: they go with every look.
+
+### The boy's tattoos
+
+The markings on the boy's skin fade as the story goes on. With **Tattoos**, also under
+**Boy's look**, you decide how they look for the whole game:
+
+- **As in the story (default)**: they change as the game intends.
+- **None**: his skin stays clean.
+- **Full**: they stay as they are at the start, all the way through.
+- **Full and glowing**: the same, and they glow, as they do at times in the story.
+- **Faded**: they show at their thinnest, as late in the story.
+
+<p align="center"><img src="screenshots/extras/tattoos.jpg" width="100%" alt="The boy twice in the same spot: with his tattoos, and with his tattoos glowing teal"></p>
+
+<p align="center"><sub>Left: his tattoos · Right: glowing</sub></p>
+
+Only his skin changes; his clothes stay as they are. These are the game's own tattoos, and your save
+keeps its own level, so going back to **As in the story** puts things back the way they were.
 
 ## The Fine Featherpainter
 

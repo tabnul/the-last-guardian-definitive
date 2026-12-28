@@ -3,17 +3,18 @@
 
 #include <algorithm>
 #include <atomic>
-#include <condition_variable>
 #include <mutex>
 #include <queue>
 
 #include <nlohmann/json.hpp>
 
+#include "common/thread.h"
+
 namespace Core::NativePresenter {
 
 namespace {
 std::mutex g_mutex;
-std::condition_variable g_cv;
+Common::TickWaiter g_waiter; // tlg: sleeps below 1 ms on Windows (a condition variable's timed wait spins there)
 std::queue<Request> g_queue;
 u32 g_limit = 0;
 Clock::duration g_period{};
@@ -32,7 +33,7 @@ void Push(const Request& request) {
         }
     }
     g_pushed.fetch_add(1, std::memory_order_relaxed);
-    g_cv.notify_one();
+    g_waiter.Wake();
 }
 
 bool TryTake(Request& out) {
@@ -50,8 +51,10 @@ bool TryTake(Request& out) {
 }
 
 bool WaitForRequest(Clock::time_point deadline) {
-    std::unique_lock lock{g_mutex};
-    return g_cv.wait_until(lock, deadline, [] { return !g_queue.empty(); });
+    return g_waiter.WaitUntil(deadline, [] {
+        std::scoped_lock lock{g_mutex};
+        return !g_queue.empty();
+    });
 }
 
 std::size_t Pending() {

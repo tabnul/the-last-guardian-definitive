@@ -2,7 +2,7 @@
 picture; with keys shown, each hint gets a picture of its own. These are the empty "slot" pictures
 for that: game/textures/ui/alert/tlg_guide_NN, 256x128, fully see-through, with a mark in the first
 block ("TLGK", the slot number, a version) by which the port swaps each for the keys it draws on the
-PC (gpu/shim/tlg_keycaps.cpp, vk_texture_pack.cpp). They go into the models archive
+PC (gpu/shim/tlg_keycaps.cpp; swapped by vk_texture_pack.cpp and, in the new engine, native_vkb_xbox_pad.cpp). They go into the models archive
 (tlg_run.py build_mod_models).
   python guide_slots.py   (prints the file names)"""
 import sys

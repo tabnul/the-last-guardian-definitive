@@ -101,6 +101,9 @@ typedef struct {
     int32_t captured;
 } TlgGpuMouse;
 void tlggpu_mouse_take(TlgGpuMouse *mouse);
+/* 1 while the Steam Deck's own controls are in use in Desktop Mode: the keyboard state then holds
+ * Steam's copy of them (src/deck_echo.h) and must not be read. */
+int tlggpu_deck_echo(void);
 /* Mouse and keyboard settings (tlg.ini; the menu changes the mouse ones live). key_map: the
  * tlg.ini key_map value, the TLG_KEY_MAP syntax (runtime_pad.c), read once at start. */
 typedef struct {
@@ -117,6 +120,8 @@ typedef struct {
     char device[256];
 } TlgGpuAudioSettings;
 void tlggpu_audio_settings(TlgGpuAudioSettings *settings);
+/* Mute game sound (tlg.ini audio_mute; the menu changes it live), read for every audio buffer. */
+int tlggpu_audio_muted(void);
 /* Freeze report (src/runtime_freeze.c): the GPU library marks its blocking calls (event queue,
  * GPU idle and vblank waits, GPU thread commands, readbacks, page faults) through these hooks. */
 typedef void (*TlgGpuWaitBegin)(const char *kind, const void *object, const char *name, uintptr_t frame);
@@ -136,6 +141,12 @@ void tlggpu_install_hooks(uintptr_t image_base, uint64_t image_size);
  * page-protection faults being handled now and handled so far. */
 typedef struct { uint64_t submitted, shown, presented, vblanks, faults_in_progress, faults_handled; } TlgGpuFrameCounters;
 void tlggpu_frame_counters(TlgGpuFrameCounters *out);
+/* The game's camera cut for the frame BeginRecording starts (api-contract K4): the AA history
+ * resets at the next AA run after this frame's submits, as in the new engine. */
+void tlggpu_note_frame_cut(int cut);
+/* The game's main camera for FSR / frame generation (near, far, vertical field of view in
+ * radians), read from the frame's view slots at BeginRecording. */
+void tlggpu_note_game_camera(float near_plane, float far_plane, float fov);
 /* Number of symbols registered by the vendored libraries (diagnostics). */
 unsigned tlggpu_symbol_count(void);
 #ifdef __cplusplus

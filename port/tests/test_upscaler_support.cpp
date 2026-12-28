@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
+#include <string>
 #include "tlg_settings.h"
 
 // Windows has no setenv/unsetenv; an empty value removes the variable there.
@@ -70,6 +71,72 @@ int main() {
                 assert(s.upscaler == (unsupported ? UpscalerFsr3 : requested));
             }
         }
+    }
+    std::string name;
+    AaProblem problem = AaStopped;
+    while (TakeAaNotice(name, problem)) {
+    }
+    // The one rule (2026-12-15). The game does not pick: the launcher selects for a fresh tlg.ini
+    // (tlg_run.select_first_aa). Without it (no aa_row) the DLSS placeholder runs where DLSS runs;
+    // where it cannot, FSR 3.1 with a message, saved. DefaultAaUpscaler (F8, presets): DLSS where
+    // it runs, else FSR 4 where it runs fast (RDNA 4), else FSR 3.1.
+    struct Pick {
+        bool dlss, fsr4, fast;
+        int expect;
+    };
+    for (const Pick p : {Pick{true, true, true, UpscalerDlss}, Pick{false, true, true, UpscalerFsr4},
+                         Pick{false, true, false, UpscalerFsr3}, Pick{false, false, false, UpscalerFsr3}}) {
+        FILE* config = std::fopen(path, "w");
+        assert(config);
+        std::fprintf(config, "dlaa=1\npreset=0\n");
+        std::fclose(config);
+        s.dlss_supported = p.dlss;
+        Load();
+        ConfigureUpscalerSupport(p.fsr4, p.fsr4, p.fast);
+        ConfigureDlssSupport(p.dlss, p.dlss ? nullptr : "test");
+        assert(DefaultAaUpscaler() == p.expect);
+        assert(s.upscaler == (p.dlss ? UpscalerDlss : UpscalerFsr3));
+        assert(TakeAaNotice(name, problem) == !p.dlss);
+        assert(p.dlss || (name == "DLSS" && problem == AaNotOnThisCard));
+        Load();
+        assert(s.upscaler == (p.dlss ? UpscalerDlss : UpscalerFsr3));
+    }
+    assert(IsRdna4(0x1002, 0x7550) && IsRdna4(0x1002, 0x7590) && !IsRdna4(0x1002, 0x744c) && !IsRdna4(0x10de, 0x7550));
+    // A stale choice this PC cannot run (DLSS after a card swap): FSR 3.1, tlg.ini rewritten, a message.
+    {
+        FILE* config = std::fopen(path, "w");
+        assert(config);
+        std::fprintf(config, "aa_row=1\ndlaa=1\nupscaler=dlss\npreset=0\n");
+        std::fclose(config);
+        s.dlss_supported = true; // the last check, before this start's
+        Load();
+        assert(s.upscaler == UpscalerDlss);
+        ConfigureUpscalerSupport(true, true, false);
+        ConfigureDlssSupport(false, "test", true); // its files are not in the game folder
+        assert(s.upscaler == UpscalerFsr3 && SelectedUpscaler() == UpscalerFsr3);
+        assert(TakeAaNotice(name, problem) && name == "DLSS" && problem == AaFilesMissing);
+        assert(!TakeAaNotice(name, problem));
+        Load();
+        assert(s.upscaler == UpscalerFsr3);
+    }
+    // It ran, then failed: FSR 3.1 until the next start; tlg.ini keeps the choice.
+    {
+        FILE* config = std::fopen(path, "w");
+        assert(config);
+        std::fprintf(config, "aa_row=1\ndlaa=1\nupscaler=dlss\npreset=0\n");
+        std::fclose(config);
+        s.dlss_supported = true;
+        Load();
+        ConfigureDlssSupport(true, nullptr);
+        assert(s.upscaler == UpscalerDlss);
+        AaCannotRun("DLSS", AaStopped, "test");
+        AaCannotRun("DLSS", AaStopped, "test"); // the same failure twice in a row: one message
+        assert(s.upscaler == UpscalerFsr3 && SelectedUpscaler() == UpscalerDlss);
+        assert(TakeAaNotice(name, problem) && name == "DLSS" && problem == AaStopped);
+        assert(!TakeAaNotice(name, problem));
+        Save();
+        Load();
+        assert(s.upscaler == UpscalerDlss);
     }
     s.startup_preset = Quality;
     s.startup_upscaler = UpscalerFsr3;

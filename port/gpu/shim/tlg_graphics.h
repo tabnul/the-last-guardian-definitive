@@ -19,9 +19,12 @@ inline constexpr std::array<const char*, DisplayModeCount> DisplayModeNames = {
 /// Present rate limits; 0 = unlimited.
 inline constexpr std::array<int, 6> FpsLimits = {30, 60, 90, 120, 240, 0};
 
-/// Game patch suffixes ("Resolution Patch - <name>"); "native" is no resolution patch.
-inline constexpr std::array<std::string_view, 6> Resolutions = {"native", "480p", "720p",
-                                                                "1440p", "1800p", "4K"};
+/// The output sizes of the in-game Resolution row (issue 368), in the order of the launcher's list
+/// (tlg_run.RESOLUTIONS; tests/test_ingame_resolution.py keeps the two equal): 16:9, 21:9 and
+/// 32:9 (experimental), 16:10. The launcher's resolution patch makes the game draw at the size.
+inline constexpr std::array<std::string_view, 14> OutputSizes = {
+    "1280x720",  "1920x1080", "2560x1440", "3840x2160", "2560x1080", "3440x1440", "3840x1600",
+    "5120x2160", "3840x1080", "5120x1440", "7680x2160", "1280x800",  "1920x1200", "2560x1600"};
 /// Engine frame rate ceilings: 60 is the game's own, 120 and 240 are frame rate patches.
 inline constexpr std::array<int, 3> EngineFps = {60, 120, 240};
 
@@ -51,9 +54,9 @@ inline int ParseDisplayMode(std::string_view text) {
 inline int ParseFpsLimit(int value) {
     return IndexOf(FpsLimits, value, -1) >= 0 ? value : 0;
 }
-/// Index into Resolutions; unknown text is native.
+/// Index into OutputSizes ("WxH"); -1 for any other text.
 inline int ParseResolution(std::string_view text) {
-    return IndexOf(Resolutions, text, 0);
+    return IndexOf(OutputSizes, text, -1);
 }
 /// A listed ceiling, else 120 (the default patch).
 inline int ParseEngineFps(int value) {

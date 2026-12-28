@@ -24,6 +24,12 @@ int main(void) {
     const uint64_t grain = UINT64_C(0x10000), size = UINT64_C(1) << 20;
     assert(VirtualAlloc((void *)taken, taken_end - taken, MEM_RESERVE, PAGE_NOACCESS) == (void *)taken);
     runtime_memory_reserve();
+    /* The new engine's texture addresses are set aside above the game's range, below 1 TB (issue #187). */
+    size_t window_size = 0;
+    const uintptr_t window = (uintptr_t)runtime_texture_window(&window_size);
+    MEMORY_BASIC_INFORMATION w;
+    assert(window == USER_MAX && window_size == UINT64_C(32) << 30 && window + window_size < UINT64_C(1) << 40);
+    assert(VirtualQuery((void *)window, &w, sizeof w) && w.State == MEM_RESERVE && w.RegionSize == window_size);
     int64_t phys = -1;
     assert(!direct_allocate(0, (int64_t)POOL_SIZE, size, 0, 0, &phys));
     /* A mapping that would cross the held part is placed after it. */

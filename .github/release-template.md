@@ -18,8 +18,7 @@ Extract it, start the launcher, pick your game folder and press **Play**. For th
   |---|---|
   | CUSA03627 | US |
   | CUSA03745 | EU |
-  | CUSA04936 | Korea |
-  | CUSA04943 | China |
+  | CUSA04936 | Asia/Korea (English, Chinese, Korean) |
   | CUSA04937 | Asia |
 
   The full file list: [game files](https://github.com/{{REPO}}/blob/{{TAG}}/docs/game-files.md).

@@ -10,6 +10,7 @@
 #include <thread>
 #include <vector>
 
+#include "tlg_settings.h"
 #include "tlg_trophy.h"
 
 namespace TlgTrophy {
@@ -75,8 +76,8 @@ std::vector<float> MakeChime() {
 } // namespace
 
 void PlayChime() {
-    // No sound when the game runs without sound (TLG_AUDIO=none), or while one plays.
-    if (!SDL_WasInit(SDL_INIT_AUDIO) || playing.exchange(true)) {
+    // No sound when the game runs without sound (TLG_AUDIO=none) or muted, or while one plays.
+    if (TlgSettings::Get().audio_mute || !SDL_WasInit(SDL_INIT_AUDIO) || playing.exchange(true)) {
         return;
     }
     std::thread([] {

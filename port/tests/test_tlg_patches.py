@@ -85,6 +85,17 @@ class FrameRatePatchTests(unittest.TestCase):
         self.assertFalse(t.fps_patches_fit(plain_elf(text_with(every, expected=False))))
         self.assertFalse(t.fps_patches_fit(None))
 
+    def test_game_code_fits(self):
+        # The game's own start check (probe.c require_game_code): three calls to one function.
+        text = bytearray(t.TEXT_SIZE)
+        for address in t.LUA_CALLS:
+            text[address] = 0xe8
+            struct.pack_into('<i', text, address + 1, t.LUA_TARGET - (address + 5))
+        self.assertTrue(t.game_code_fits(plain_elf(text)))
+        text[t.LUA_CALLS[1]] = 0x90   # other game code: the game refuses to start
+        self.assertFalse(t.game_code_fits(plain_elf(text)))
+        self.assertFalse(t.game_code_fits(None))
+
     def test_30_writes_an_empty_patch_file(self):
         applied, lines, blob = self.prepare(b'', '30')
         self.assertEqual((applied, struct.unpack_from('<8sQQ', blob)), ('30', (b'TLGPATCH', 0, 0)))
@@ -254,6 +265,9 @@ class GuideListTests(unittest.TestCase):
         import subprocess
         if not (shutil.which('as') and shutil.which('ld')):
             self.skipTest('no GNU as / ld')
+        version = subprocess.run(['as', '--version'], capture_output=True, text=True).stdout
+        if 'GNU assembler' not in version:
+            self.skipTest('as is not GNU as (MSYS2 CLANG64 has the LLVM one)')
         source = ROOT / 'scripts' / 'asm' / 'guide_list_hint_edge.S'
         with tempfile.TemporaryDirectory() as tmp:
             subprocess.run(['as', '--64', '-o', f'{tmp}/g.o', str(source)], check=True)
@@ -313,7 +327,7 @@ class GuideListTests(unittest.TestCase):
             os.environ.pop('TLG_VKB', None)  # backend_on() reads it first
             self.assertTrue(tlg_run.hint_edge({'renderer': 'vulkan'}))
             self.assertFalse(tlg_run.hint_edge({'renderer': 'default'}))
-            self.assertFalse(tlg_run.hint_edge({}))
+            self.assertTrue(tlg_run.hint_edge({}))   # no choice stored: the Arico Engine, the default (owner 2026-12-25)
             os.environ['TLG_VKB_UI_HINT_EDGE'] = '0'
             self.assertFalse(tlg_run.hint_edge({'renderer': 'vulkan'}))
 

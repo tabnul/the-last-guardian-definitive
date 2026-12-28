@@ -54,6 +54,8 @@ private:
     u64 mouse_test_start{}, mouse_test_last{}; ///< TLG_MOUSE_TEST: synthetic motion and clicks
     bool HandleMouse(const SDL_Event& event);
     void UpdateMouseCapture();
+    /// Steam Deck, Desktop Mode: true for Steam's keyboard/mouse copy of the Deck's own controls.
+    bool DropDeckEcho(const SDL_Event& event);
     void MouseTest();
     SDL_Window* window{};
     WindowSystemInfo window_info{};

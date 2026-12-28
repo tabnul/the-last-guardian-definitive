@@ -115,11 +115,14 @@ bool RunUpscale(vk::CommandBuffer cmd, std::span<const vk::Image> reads, vk::Ima
 bool RunUpscaleHdr(vk::CommandBuffer cmd, std::span<const vk::Image> reads, vk::Image& source, vk::ImageView& upscaled);
 /// HDR output: the game draws its interface into the render-size float frame (B10G11R11) with an output-size viewport, before the HDR output pass (only its
 /// top-left part fits, then the enlarge blows it up: big, cut-off text). True: a draw of that kind (any thread; `width` its first viewport's, not
-/// clip-disabled). Such draws go alone (no lean/batch path). Switch TLG_VKB_HDR_UI=0: off (the old way)
-[[nodiscard]] bool HdrUiDraw(float width, bool clip_disabled);
+/// clip-disabled; an upscale session, whether the AA upscales or not). Such draws go alone (no lean/batch path). Switch TLG_VKB_HDR_UI=0: off (the old
+/// way); TLG_VKB_HDR_UI_ENLARGE=0: only when the AA upscales (before issue 347)
+/// `count`: the call made when the draw is recorded into its pass (once per draw): a draw left in the render-size frame with HDR on in a session is counted
+[[nodiscard]] bool HdrUiDraw(float width, bool clip_disabled, bool count = false);
 /// Recording thread, recording lock held, before such a draw's pass begins: `frame` its colour target (the float frame), `depth` its depth target (null: none).
-/// The first call of a frame upscales the frame into an output-size float image of ours and readies an output-size depth/stencil stand-in; the draw then
-/// draws into those (`color` / `depth`, GENERAL, `extent`). RunUpscaleHdr later samples the same image without upscaling again. False: draw as it is.
+/// The first call of a frame upscales the frame into an output-size float image of ours (the AA's upscale; when the AA does not upscale this frame, a
+/// plain enlargement, issue 347) and readies an output-size depth/stencil stand-in; the draw then draws into those (`color` / `depth`, GENERAL, `extent`).
+/// RunUpscaleHdr later samples the same image without upscaling again. False: draw as it is.
 struct HdrUiTargets {
     vk::Image color_image{};
     vk::ImageView color{};
@@ -128,6 +131,11 @@ struct HdrUiTargets {
     vk::Extent2D extent{};
 };
 bool HdrUiTarget(vk::CommandBuffer cmd, vk::Image frame, vk::Image depth, HdrUiTargets& out);
+/// Issue 347: the engine's HDR output pass was recorded (every HDR frame ends with it; called after RunUpscaleHdr's place, also when its images were
+/// not mapped). Marks the frame for HdrUiTarget.
+void HdrOutputPassRecorded();
+/// Issue 347: the game chose HDR output or SDR (sceVideoOutConfigureOutputMode); HdrUiDraw enlarges frames the AA does not upscale only with HDR.
+void NoteGameHdr(bool hdr);
 
 /// F2: what frame generation reads of the newest frame the AA ran on: the scene depth and the motion in render pixels (previous - current). False: nothing new.
 struct FgInputs {

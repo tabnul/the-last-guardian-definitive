@@ -6,6 +6,7 @@
 #include "native/native_vkb_dlss_glue.h"
 #include "native/native_vkb_aa.h"
 #include "native/vkb_core/vkb_presenter.h"
+#include <array>
 
 #include <cmath>
 #include <cstdio>
@@ -410,6 +411,23 @@ Frame* Presenter::PrepareFrame(const Libraries::VkbVideoOut::BufferAttributeGrou
             std::printf("Sharpening: %s\n", text);
             std::fflush(stdout);
         }
+        // The picture's settings, one line whenever they change: the Classic Engine's Upscaler / Output resolution / Frame generation lines in one
+        // (log parity for players' reports, owner 2026-12-25)
+        const auto& st = TlgSettings::Get();
+        int render_w = 0, render_h = 0;
+        TlgSettings::StartupRenderSize(render_w, render_h);
+        const int upscaler = st.upscaler.load(), preset = st.preset.load(), fg = TlgSettings::EffectiveFrameGeneration();
+        const bool no_aa = TlgSettings::NoAaChosen();
+        static std::array<int, 7> last_picture{-1, -1, -1, -1, -1, -1, -1};
+        const std::array<int, 7> picture{upscaler, preset, fg, int(no_aa), int(image_size.width), int(image_size.height), render_w * 65536 + render_h};
+        if (picture != last_picture) {
+            last_picture = picture;
+            static constexpr const char* fg_names[] = {"off", "DLSS", "FSR 3.1"};
+            std::printf("Picture: %ux%u on screen, rendered at %dx%d; anti-aliasing %s%s%s; frame generation %s; new engine\n", image_size.width, image_size.height,
+                        render_w, render_h, no_aa ? "off" : TlgSettings::UpscalerName(upscaler), no_aa ? "" : " ", no_aa ? "" : TlgSettings::PresetName(preset),
+                        fg >= 0 && fg < 3 ? fg_names[fg] : "?");
+            std::fflush(stdout);
+        }
     }
     (frame->is_hdr ? pp_pass_hdr : pp_pass).Render(cmdbuf, pp_input, image_size, *frame, pp_settings);
 
@@ -651,8 +669,11 @@ bool Presenter::PresentImage(Frame* frame, vk::Image source, bool real, bool is_
     cmdbuf.clearColorImage(swapchain_image, vk::ImageLayout::eTransferDstOptimal, vk::ClearColorValue{std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f}}, ColorRange);
     const vk::MemoryBarrier clear_done{.srcAccessMask = vk::AccessFlagBits::eTransferWrite, .dstAccessMask = vk::AccessFlagBits::eTransferWrite};
     cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eTransfer, vk::DependencyFlagBits::eByRegion, clear_done, {}, {});
-    cmdbuf.blitImage(source, vk::ImageLayout::eTransferSrcOptimal, swapchain_image, vk::ImageLayout::eTransferDstOptimal,
-                     BlitFit(frame->width, frame->height, extent.width, extent.height), vk::Filter::eLinear);
+    const vk::ImageBlit fit = BlitFit(frame->width, frame->height, extent.width, extent.height);
+    cmdbuf.blitImage(source, vk::ImageLayout::eTransferSrcOptimal, swapchain_image, vk::ImageLayout::eTransferDstOptimal, fit, vk::Filter::eLinear);
+    // where the picture lands in the window (letterbox bars): the overlay lines its pieces up with the game's interface there (issue 346)
+    TlgOverlay::SetPicture(fit.dstOffsets[0].x, fit.dstOffsets[0].y, u32(fit.dstOffsets[1].x - fit.dstOffsets[0].x),
+                           u32(fit.dstOffsets[1].y - fit.dstOffsets[0].y));
     // F12 / Shift+F12, the glitch marker and the frame walk: a copy of the game frame, before the overlay (native/native_capture.h)
     if (real && !is_reusing_frame) {
         // photo mode's Cross and the menu's Print Screen ask the overlay for a picture; under ours it is our capture (user/screenshots)
@@ -723,8 +744,13 @@ bool Presenter::PresentImage(Frame* frame, vk::Image source, bool real, bool is_
     present_scheduler.Flush(info);
     {
         std::scoped_lock submit_lock{Scheduler::submit_mutex};
+        const u64 call_from = Core::FrameTimeline::capture_active.load(std::memory_order_relaxed) ? Core::FrameTimeline::Now() : 0;
         if (!swapchain.Present(present_id) && window.GetWidth() != 0 && window.GetHeight() != 0) {
             swapchain.Recreate(window.GetWidth(), window.GetHeight());
+        }
+        if (call_from != 0) { // issue 371: how long the present call holds the queue lock the frame stream also needs (timeline capture only)
+            const u64 now = Core::FrameTimeline::Now();
+            Core::FrameTimeline::Record(Core::FrameTimeline::StageSpan, (static_cast<u64>(Core::FrameTimeline::StagePresentCall) << 56) | (now - call_from), now, 0);
         }
     }
     Reflex::PresentEnd(present_id);

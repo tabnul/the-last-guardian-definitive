@@ -1279,7 +1279,16 @@ void RunJob(Job& job, bool lock_held = false);
 } // namespace
 
 extern std::atomic<void (*)(u32)> g_before_enqueue; // R3b (defined at Enqueue)
-thread_local u32 t_submit_source = 0; ///< D4-10 counts: who asked for the submit being closed (Submit's `source`)
+namespace {
+/// Issue 371: a frame stream mark for the timeline capture (stages 11-14 of native_timeline.h); nothing is recorded while no capture runs
+void StreamMark(u32 stage, u64 value, u64 low = 0) {
+    if (FrameTimeline::capture_active.load(std::memory_order_relaxed)) [[unlikely]] {
+        FrameTimeline::Record(FrameTimeline::StageSpan, (static_cast<u64>(stage) << 56) | low, FrameTimeline::Now(), value);
+    }
+}
+} // namespace
+thread_local u32 t_submit_source = 0;
+thread_local u32 t_mark_source = 0; ///< issue 371: the game submit (1 graphics, 2 async compute) whose CloseSubmission call runs now; 0: a split ///< D4-10 counts: who asked for the submit being closed (Submit's `source`)
 namespace {
 struct Snapshot;
 void FillSnapshot(Snapshot* out);
@@ -1295,7 +1304,10 @@ u64 SubmitImpl(u32 queue, Snapshot* snap) {
         if (snap != nullptr) {
             FillSnapshot(snap);
         }
-        return CloseSubmission(); // R4a: on the resolver (the engine's submit job)
+        t_mark_source = t_submit_source; // marked by CloseSubmission when it closes a submission (a submit with nothing to close marks nothing)
+        const u64 value = CloseSubmission(); // R4a: on the resolver (the engine's submit job)
+        t_mark_source = 0;
+        return value;
     }
     std::scoped_lock lock{mutex};
     for (std::unique_ptr<Job>& job : TakeReleased(queue)) { // issue 74: the single recorder / the direct path: recorded now, in stream order
@@ -1304,7 +1316,13 @@ u64 SubmitImpl(u32 queue, Snapshot* snap) {
     if (snap != nullptr) {
         FillSnapshot(snap);
     }
-    return SubmitLocked();
+    const u32 source = t_submit_source;
+    const u64 before = next_value.load(std::memory_order_relaxed);
+    const u64 value = SubmitLocked();
+    if (value > before) { // (an empty submit returns the last value, 0 without an instance: not marked)
+        StreamMark(FrameTimeline::StageStreamClosedByGame, value, source);
+    }
+    return value;
 }
 } // namespace
 
@@ -1325,6 +1343,9 @@ u64 SubmitLocked() {
         return next_value.load(std::memory_order_relaxed);
     }
     const u64 value = worker ? t_rec->value : next_value.load(std::memory_order_relaxed) + 1;
+    if (!worker) {
+        StreamMark(FrameTimeline::StageStreamClosed, value); // (R4a: CloseSubmission marks it on the resolver)
+    }
     if (t_rec->current) {
         EndPassLocked(EndWhy::Submit);
         if (t_rec->query_open) {
@@ -1390,12 +1411,17 @@ u64 SubmitLocked() {
     const vk::SubmitInfo2 submit{.pNext = latency.presentID != 0 ? &latency : nullptr, .commandBufferInfoCount = cmd_count, .pCommandBufferInfos = cmd_infos.data(),
                                  .signalSemaphoreInfoCount = 1, .pSignalSemaphoreInfos = &signal};
     {
+        const u64 lock_from = FrameTimeline::capture_active.load(std::memory_order_relaxed) ? FrameTimeline::Now() : 0;
         std::scoped_lock queue_lock{VkbVulkan::Scheduler::submit_mutex};
+        if (lock_from != 0) {
+            StreamMark(FrameTimeline::StageStreamLockWait, value, FrameTimeline::Now() - lock_from);
+        }
         Core::Flight::Add(Core::Flight::Kind::QueueSubmit, 0, value, 0); // flight recorder: the frame stream's submission (timeline value)
         if (const vk::Result result = instance->GetGraphicsQueue().submit2(submit); result != vk::Result::eSuccess) {
             LOG_ERROR(Render_Vulkan, "vkb: frame stream submit failed: {}", vk::to_string(result));
         }
     }
+    StreamMark(FrameTimeline::StageStreamQueueSubmit, value);
     if (t_rec->current) {
         t_rec->in_flight.emplace_back(value, t_rec->current);
     }
@@ -1431,6 +1457,20 @@ u64 LastValue() {
 }
 u64 RecordingValue() {
     return RecValue();
+}
+bool WaitEarlierRecorded() {
+    // safe: a worker holds no shared lock while it records, the submissions before this one are closed already, and each one's submit waits only for
+    // the ones before it. Runners are left out (the resolver waits for their Prepare).
+    const u64 value = t_rec->value;
+    if (value == 0 || RunnerSeq() != 0) {
+        return false;
+    }
+    bool waited = false;
+    for (u64 last = last_value.load(std::memory_order_acquire); last + 1 < value; last = last_value.load(std::memory_order_acquire)) {
+        waited = true;
+        last_value.wait(last, std::memory_order_acquire);
+    }
+    return waited;
 }
 
 u64 CompletedValue() {
@@ -1863,6 +1903,10 @@ u64 CloseSubmission() {
         }
     }
     batch.push_back({nullptr, value});
+    StreamMark(FrameTimeline::StageStreamClosed, value);
+    if (t_mark_source != 0) {
+        StreamMark(FrameTimeline::StageStreamClosedByGame, value, t_mark_source);
+    }
     FlushBatch();
     closed_value.store(value, std::memory_order_release);
     open_worker = nullptr;
@@ -2951,6 +2995,35 @@ void CalibrateGpuClockLocked() {
     }
     gpu_clock.gpu_ns = static_cast<u64>(static_cast<double>(stamps[0]) * stamp_period_ns); // the same conversion as the stamps (FinishedStamps)
     gpu_clock.cpu_ns = static_cast<u64>(static_cast<double>(stamps[1]) * 1e9 / static_cast<double>(frequency));
+    gpu_clock.valid = true;
+    FrameTimeline::Record(FrameTimeline::GpuClockSync, stamps[0], gpu_clock.cpu_ns, static_cast<u64>(stamp_period_ns * 1000.0));
+#else
+    // Linux (issue 371: the capture had no GPU work there): FrameTimeline::Now() is std::chrono::steady_clock, which is CLOCK_MONOTONIC on Linux; the
+    // device clock is calibrated against that same domain (keep the two equal: a change of Now() needs a change here)
+    static const bool monotonic = [] {
+        if (!instance->IsCalibratedTimestampsSupported()) {
+            LOG_INFO(Render_Vulkan, "vkb timeline: no calibrated timestamps on this device; captures hold no GPU work");
+            return false;
+        }
+        const auto [result, domains] = instance->GetPhysicalDevice().getCalibrateableTimeDomainsEXT();
+        const bool found = result == vk::Result::eSuccess && std::find(domains.cbegin(), domains.cend(), vk::TimeDomainEXT::eClockMonotonic) != domains.cend();
+        if (!found) {
+            LOG_INFO(Render_Vulkan, "vkb timeline: the device offers no CLOCK_MONOTONIC calibration; captures hold no GPU work");
+        }
+        return found;
+    }();
+    if (!monotonic) {
+        return;
+    }
+    const std::array<vk::CalibratedTimestampInfoEXT, 2> infos = {vk::CalibratedTimestampInfoEXT{.timeDomain = vk::TimeDomainEXT::eDevice},
+                                                                 vk::CalibratedTimestampInfoEXT{.timeDomain = vk::TimeDomainEXT::eClockMonotonic}};
+    std::array<u64, 2> stamps{};
+    u64 deviation = 0;
+    if (instance->GetDevice().getCalibratedTimestampsEXT(static_cast<u32>(infos.size()), infos.data(), stamps.data(), &deviation) != vk::Result::eSuccess) {
+        return;
+    }
+    gpu_clock.gpu_ns = static_cast<u64>(static_cast<double>(stamps[0]) * stamp_period_ns); // the same conversion as the stamps (FinishedStamps)
+    gpu_clock.cpu_ns = stamps[1];
     gpu_clock.valid = true;
     FrameTimeline::Record(FrameTimeline::GpuClockSync, stamps[0], gpu_clock.cpu_ns, static_cast<u64>(stamp_period_ns * 1000.0));
 #endif

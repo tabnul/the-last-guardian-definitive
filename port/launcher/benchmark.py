@@ -32,7 +32,7 @@ import savemanager
 import start_points
 import tlg_run
 
-FPS_LINE = re.compile(r"Frame stats: ([\d.]+) FPS, worst frame ([\d.]+) ms .*?; (\d+) shader/pipeline compiles")
+FPS_LINE = re.compile(r"Frame stats: ([\d.]+) FPS, worst frame ([\d.]+) ms .*?; (?:(\d+) shader/pipeline compiles|new engine)")
 CPU_LINE = re.compile(r"CPU stats: process ([\d.]+)%")
 ZAR_LINE = re.compile(r"ZAR stats: game read [\d.]+ MB in [\d.]+ ms; disk ([\d.]+) MB in ([\d.]+) ms; "
                       r"unpacked [\d.]+ MB in ([\d.]+) ms")
@@ -58,12 +58,13 @@ OVERHEAD_S = 35        # per-scene launch + load, for the time estimate
 
 # The game runs with the launcher's own settings (graphics, frame rate, display...), recorded in
 # meta.json. Only what would break the measurement is forced: boot logos skipped, the per-second
-# frame stats on, frame generation off (generated frames would inflate the numbers) and the end
+# frame stats on, frame generation off for both engines (TLG_FG, TLG_VKB_FG; generated frames would inflate the numbers) and the end
 # credits' own 30 FPS cap lifted (a capped reading says nothing).
 # TLG_RESTART_COMMAND empty: a scene that restarts the game (the end of s18_Ending
 # _070_Ending_Owari) exits instead. A restart starts a second game the benchmark does not know
 # and never closes (Windows and Linux): it stayed open at the opening cutscene after the run.
 BENCH_ENV = {"TLG_SKIP_LOGOS": "1", "TLG_FG": "0",
+             "TLG_VKB_FG": "0",
              "TLG_FRAME_STATS": "1", "TLG_FRAME_STATS_MS": "1000",
              "TLG_RESTART_COMMAND": ""}
 BENCH_INI = {"credits_fps": "unlocked"}
@@ -265,8 +266,9 @@ class Sweep:
                         else:
                             stats = FPS_LINE.search(line)
                             if stats:
+                                # the new engine's line has no compile count: None, not 0
                                 samples.append([float(stats.group(1)), float(stats.group(2)),
-                                                int(stats.group(3))])
+                                                None if stats.group(3) is None else int(stats.group(3))])
                 if done:
                     if row['status'] == 'ok' and phase != 'done':
                         row['status'] = 'crash'
@@ -291,7 +293,8 @@ class Sweep:
             row['fps_min'] = round(min(fps), 1)
             row['fps_max'] = round(max(fps), 1)
             row['worst_ms'] = round(max(s[1] for s in samples), 1)
-            row['compiles'] = sum(s[2] for s in samples)
+            if any(s[2] is not None for s in samples):
+                row['compiles'] = sum(s[2] or 0 for s in samples)
         elif row['status'] == 'ok':
             row['status'] = 'no stats'
         row['stalls'] = stalls

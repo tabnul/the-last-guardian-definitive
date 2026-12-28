@@ -16,7 +16,8 @@ void tlggpu_button_maps(const char *keys, const char *pad) { (void)keys; (void)p
 /* The GPU library (not linked here): on-screen notices. */
 void tlggpu_overlay_notice(const char *text, float seconds) { (void)text; (void)seconds; }
 /* Photo mode (GPU library) never takes the sticks here. */
-int tlggpu_photo_takes_pad(uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry) { (void)lx; (void)ly; (void)rx; (void)ry; return 0; }
+static uint8_t photo_seen[4]; /* what photo mode was shown (issue 351: the player's stick, before the hand-over) */
+int tlggpu_photo_takes_pad(uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry) { photo_seen[0]=lx; photo_seen[1]=ly; photo_seen[2]=rx; photo_seen[3]=ry; return 0; }
 /* The window's mouse (gpu/shim/window.cpp), driven by the test. */
 static TlgGpuMouse test_mouse;
 void tlggpu_mouse_take(TlgGpuMouse *m) {
@@ -24,6 +25,8 @@ void tlggpu_mouse_take(TlgGpuMouse *m) {
     test_mouse.dx=test_mouse.dy=0; test_mouse.pressed=0;
     test_mouse.wheel_up=test_mouse.wheel_down=test_mouse.wheel_left=test_mouse.wheel_right=0;
 }
+static int deck_echo;
+int tlggpu_deck_echo(void) { return deck_echo; }
 static TlgGpuInputSettings test_input={1,0,1.0f,""};
 void tlggpu_input_settings(TlgGpuInputSettings *s) { *s=test_input; }
 uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *name) {
@@ -267,6 +270,15 @@ int main(void) {
     data=read_pad();
     assert(data.buttons & BTN_SQUARE);
     test_mouse.held=0;
+    /* The Steam Deck's controls in Desktop Mode: Steam's mouse copy of them is not read. */
+    deck_echo=1;
+    test_mouse.held=1u<<1; test_mouse.dx=96;
+    usleep(20000);
+    data=read_pad();
+    assert(data.buttons==0 && data.right_x==128);
+    deck_echo=0;
+    test_mouse.held=0; test_mouse.dx=0;
+    data=read_pad();
     /* The wheel is free by default; mapped, each notch is one press. */
     key_map.entries[key_map.count++]=(ButtonSource){WHEEL_DOWN,BTN_DOWN};
     test_mouse.wheel_down=2;
@@ -289,7 +301,47 @@ int main(void) {
     data=read_pad();
     assert(data.right_x==128 && !(data.buttons & BTN_TRIANGLE));
     test_mouse.held=0;
+    test_input.mouse_enabled=1; test_mouse.captured=0;
+
+    /* Issue 351: with the game's stick reader in the image, a pushed stick is handed over past the
+     * game's own 25 % radius, so the strength the game computes is the stick as it was here. */
+    {
+        enum { AT=0x14f1874 };
+        const size_t size=AT+64;
+        unsigned char *image=calloc(1,size);
+        assert(image);
+        const float reader[8]={1.f/128.f,1.f,-1.f,-3.f,-0.5f,0.25f,-0.25f,1.f/0.75f};
+        memcpy(image+AT,reader,sizeof reader);
+        runtime_pad_set_image((uintptr_t)image,size);
+        inject(path,"");
+        data=read_pad();
+        assert(data.left_x==128 && data.left_y==128 && data.right_x==128 && data.right_y==128);
+        static const char *const tokens[]={"rx=129","rx=255","lx=0","ly=191","lx=160 ly=96"};
+        for (size_t i=0;i<sizeof(tokens)/sizeof(*tokens);++i) {
+            inject(path,tokens[i]);
+            data=read_pad();
+            for (int s=0;s<2;++s) {
+                const uint8_t want[2]={(uint8_t)(injected.stick[2*s]<0 ? 128 : injected.stick[2*s]),
+                                       (uint8_t)(injected.stick[2*s+1]<0 ? 128 : injected.stick[2*s+1])};
+                const uint8_t got[2]={s ? data.right_x : data.left_x,s ? data.right_y : data.left_y};
+                float wl=hypotf(stick_axis(want[0]),stick_axis(want[1]));
+                if (wl>1.f) wl=1.f;
+                /* the game's own reading: (byte-128)/128 per axis, 25 % radius, the rest stretched */
+                const float gx=fminf(fmaxf((got[0]-128)/128.f,-1.f),1.f), gy=fminf(fmaxf((got[1]-128)/128.f,-1.f),1.f);
+                float gl=fminf(hypotf(gx,gy),1.f);
+                gl=gl>=0.25f ? (gl-0.25f)/0.75f : 0.f;
+                assert(fabsf(gl-wl)<0.02f);
+                assert(wl==0.f || ((got[0]>128)==(want[0]>128) && (got[1]>128)==(want[1]>128)));
+            }
+        }
+        inject(path,"rx=129");
+        data=read_pad();
+        assert(data.right_x==128+33 && data.right_y==128); /* the smallest push: just past the radius */
+        assert(photo_seen[2]==129 && photo_seen[3]==128); /* photo mode reads the player's stick */
+        runtime_pad_set_image(0,0);
+        free(image);
+    }
     SDL_Quit();
     unlink(path);
-    puts("PASS: pad ABI, staged left/right clicks, L1 chord, SDL touch coordinates, overlay capture, mouse");
+    puts("PASS: pad ABI, staged left/right clicks, L1 chord, SDL touch coordinates, overlay capture, mouse, game stick radius");
 }

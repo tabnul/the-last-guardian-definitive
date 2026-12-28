@@ -10,6 +10,7 @@ int tlggpu_photo_takes_pad(uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry) { (vo
 void tlggpu_input_device(int kbm) { (void)kbm; }
 void tlggpu_button_maps(const char *keys, const char *pad) { (void)keys; (void)pad; }
 void tlggpu_overlay_notice(const char *text, float seconds) { (void)text; (void)seconds; }
+int tlggpu_deck_echo(void) { return 0; }
 void tlggpu_mouse_take(TlgGpuMouse *m) { memset(m,0,sizeof(*m)); }
 void tlggpu_input_settings(TlgGpuInputSettings *s) { memset(s,0,sizeof(*s)); }
 uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *name) {
@@ -37,8 +38,8 @@ int main(void) {
 
     /* Names with spaces, any case; the last entry for a button wins. */
     ButtonMap again=key_map;
-    assert(apply_button_map(&again,"CIRCLE=left shift,circle=Left Ctrl",true)==2);
-    assert(pressed_by(&again,SDL_SCANCODE_LCTRL)==BTN_CIRCLE);
+    assert(apply_button_map(&again,"CIRCLE=left shift,circle=Right Ctrl",true)==2);
+    assert(pressed_by(&again,SDL_SCANCODE_RCTRL)==BTN_CIRCLE);
     assert(pressed_by(&again,SDL_SCANCODE_LSHIFT)==0);
 
     /* Bad entries are skipped and leave the defaults alone. */
@@ -108,6 +109,23 @@ int main(void) {
     assert(key_map_pressed(held,1u<<(MOUSE_LEFT-MOUSE_SOURCE))==(KEY_MOVE_UP|BTN_SQUARE|BTN_TRIANGLE));
     assert(key_map_pressed(NULL,0)==0);
     key_map=saved;
+    /* Issue #154: the walk key. Left Ctrl by default, remappable to a key or a mouse button, never
+     * a PS4 button; while held the move keys push the stick half way, the same in every direction. */
+    assert(pressed_by(&key_map,SDL_SCANCODE_LCTRL)==KEY_WALK && (KEY_ACTIONS & KEY_WALK));
+    ButtonMap walk=key_map;
+    assert(apply_button_map(&walk,"walk=Left Alt|Mouse X2",true)==1);
+    assert(pressed_by(&walk,SDL_SCANCODE_LALT)==KEY_WALK && pressed_by(&walk,MOUSE_X2)==KEY_WALK);
+    assert(pressed_by(&walk,SDL_SCANCODE_LCTRL)==0);
+    for (int x=-1;x<=1;++x) for (int y=-1;y<=1;++y) {
+        PadData d={.left_x=128,.left_y=128};
+        key_axis(&d.left_x,x<0,x>0);
+        key_axis(&d.left_y,y<0,y>0);
+        walk_stick(&d);
+        const float sx=((float)d.left_x-127.5f)/127.5f, sy=((float)d.left_y-127.5f)/127.5f;
+        const float length=sqrtf(sx*sx+sy*sy);
+        if (!x && !y) assert(length<0.01f);
+        else assert(fabsf(length-0.5f)<0.02f && sx*(float)x>=-0.01f && sy*(float)y>=-0.01f);
+    }
     assert((KEY_ACTIONS & (BTN_TOUCHPAD|CLICK_LEFT|CLICK_RIGHT|0xffff))==0);
     puts("PASS: pad and key maps");
 }

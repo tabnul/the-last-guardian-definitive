@@ -31,7 +31,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mod_patches
 
-TITLE_IDS = {'CUSA03627', 'CUSA03745', 'CUSA04936', 'CUSA04937', 'CUSA04943'}   # US, EU, KR, Asia (untested), CN (tlg_run.py LANGUAGES_BY_TITLE)
+TITLE_IDS = {'CUSA03627', 'CUSA03745', 'CUSA04936', 'CUSA04937'}   # US, EU, Asia/KR, Asia (untested) (tlg_run.py LANGUAGES_BY_TITLE)
 SELF_MAGIC = b'O\x15=\x1d'
 TEXT_FILE_OFFSET = 0x4000      # PT_LOAD 0 (R E): file offset of vaddr 0
 TEXT_SIZE = 0x16b2d5c
@@ -187,6 +187,25 @@ def fps_patches_fit(eboot):
         return True
     except ValueError:
         return False
+
+
+# The game's own check (src/probe.c lua_calls_match): the three Lua loadbuffer calls sit where
+# update 01.03's code has them, all calling the same function. Without that the game does not start.
+# The structure of the player's own eboot.bin, no reference data from the game.
+LUA_CALLS = (0xd4fe8e, 0xe7e37f, 0xec24bc)
+LUA_TARGET = 0xe7e430
+
+
+def game_code_fits(eboot):
+    """True when the ELF eboot is update 01.03's game code as the game checks it at start."""
+    for address in LUA_CALLS:
+        at = file_offset(eboot or b'', address, 5)
+        if at is None or eboot[at] != 0xe8:
+            return False
+        relative, = struct.unpack_from('<i', eboot, at + 1)
+        if address + 5 + relative != LUA_TARGET:
+            return False
+    return True
 
 
 # Resolution (TLG_RESOLUTION=WxH, e.g. 3440x1440): the mode table (0x18 bytes per entry: u16

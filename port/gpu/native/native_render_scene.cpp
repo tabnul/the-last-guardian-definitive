@@ -284,6 +284,7 @@
 #include "native/native_draw.h"
 #include "native/native_hooks.h"
 #include "native/native_render_scene.h"
+#include "native/native_scene_cull.h"
 #include "native/native_test_delay.h"
 #include "native/native_vkb.h"
 #include "native/native_vkb_fg_camera.h"
@@ -614,6 +615,47 @@ void FillIdBuffer(u64 rd, u64 sp, u64 system, SpinLock& lock, u32 kind, float ep
 
 } // namespace
 
+// Shadow timing (setting shadow_stagger, new engine only, off by default = every map every frame, as the game does): a far shadow map is not redrawn every frame.
+// On a frame it is not redrawn the map is kept (no clear, no Z pass) and the cascade's view record gets the view / view-projection / projection it was drawn with,
+// so every reader matches the map. Rates per cascade with the setting on: 1,2,3,3 = the nearest map every frame, the next every other frame, the far ones every
+// third frame (Steam Deck 12-17: about +3 FPS in the garden, owner checked the picture). TLG_SHADOW_RATE=a,b,c,d sets other rates and turns it on by itself (tests).
+static u32 x_keep_rate[4] = {1, 2, 3, 3};
+static bool StaggerRateEnv() {
+    static const bool set = [] {
+        const char* r = std::getenv("TLG_SHADOW_RATE");
+        if (r == nullptr || *r == 0) {
+            return false;
+        }
+        for (u32 n = 0; n < 4 && *r != 0; ++n) {
+            char* end = nullptr;
+            const unsigned long v = std::strtoul(r, &end, 10);
+            x_keep_rate[n] = v < 1 ? 1 : static_cast<u32>(v);
+            if (end == r || *end != ',') {
+                break;
+            }
+            r = end + 1;
+        }
+        return true;
+    }();
+    return set;
+}
+static bool x_keep_have[4] = {};
+static bool x_keep_was_on = false;
+// Read every frame: the setting can change in the menu. Turning it on starts with every map drawn once.
+static bool XKeepOn() {
+    const bool on = Core::Vkb::On() && (StaggerRateEnv() || TlgSettings::Get().shadow_stagger.load(std::memory_order_relaxed) != 0);
+    if (on && !x_keep_was_on) {
+        for (bool& have : x_keep_have) {
+            have = false;
+        }
+    }
+    x_keep_was_on = on;
+    return on;
+}
+static u64 x_keep_frame = 0;
+static u8 x_keep_saved[4][0xc0];
+static std::atomic<u64> x_keep_kept{0}, x_keep_drawn{0};
+
 u64 PS4_SYSV_ABI CascadeShadows(GuestHooks::MidContext* c) {
     if (LegacyOn("CascadeShadows")) {
         return 0;
@@ -628,6 +670,18 @@ u64 PS4_SYSV_ABI CascadeShadows(GuestHooks::MidContext* c) {
         const float one = R<float>(Global(ShadowClearDepth));
         const bool near_on = R<u32>(view + 0xa10) != 0;
         u32 cleared = 0;
+        u32 kept = 0;
+        const bool x_keep = XKeepOn();
+        const u64 x_frame = x_keep ? x_keep_frame++ : 0;
+        const auto keep = [&](u32 i) {
+            if (!x_keep || i >= 4 || (i + x_frame) % x_keep_rate[i] == 0 || !x_keep_have[i]) {
+                return false;
+            }
+            std::memcpy(reinterpret_cast<void*>(R<u64>(view + 0x7a8 + 8ull * i)), x_keep_saved[i], 0xc0);
+            kept |= 1u << i;
+            x_keep_kept.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        };
         const auto depth_target = [&](u32 i) { return R<u64>(rd + 0x41b8 + 8ull * i); };
         const auto clear = [&](u32 i, float depth) {
             reinterpret_cast<ClearDepthFn>(Global(ClearDepthStencil))(R<u64>(rd + 0x2d8), depth_target(i), 1, 0, depth);
@@ -641,14 +695,18 @@ u64 PS4_SYSV_ABI CascadeShadows(GuestHooks::MidContext* c) {
         };
         for (u32 i = 0; i < cascades; ++i) {
             if (i < 2) {
-                clear(i, near_on ? one : 0.0f);
+                if (!(near_on && (i == 1 || !(0.0f > R<float>(view + 0x9d0))) && keep(i))) {
+                    clear(i, near_on ? one : 0.0f);
+                }
             } else if (i == 2) {
                 if (!draw2) {
                     continue;
                 }
                 const u64 cached = R<u64>(view + 0xa28);
                 if (!cache2_valid || cached == 0) {
-                    clear(2, one);
+                    if (!keep(2)) {
+                        clear(2, one);
+                    }
                 } else {
                     copy_static(2, cached);
                     draw2 = false;
@@ -662,7 +720,9 @@ u64 PS4_SYSV_ABI CascadeShadows(GuestHooks::MidContext* c) {
                     copy_static(3, cached);
                     cascade3 = false;
                 } else {
-                    clear(3, one);
+                    if (!keep(3)) {
+                        clear(3, one);
+                    }
                 }
             } else {
                 clear(i, one);
@@ -670,6 +730,9 @@ u64 PS4_SYSV_ABI CascadeShadows(GuestHooks::MidContext* c) {
         }
         for (u32 i = 0; i < cascades; ++i) {
             bool cached_flag = false;
+            if ((kept >> i & 1) != 0) {
+                continue;
+            }
             if (i == 0) {
                 if (0.0f > R<float>(view + 0x9d0) || !near_on) {
                     continue;
@@ -690,6 +753,11 @@ u64 PS4_SYSV_ABI CascadeShadows(GuestHooks::MidContext* c) {
                 cached_flag = cache_mode;
             }
             const u64 cascade_view = R<u64>(view + 0x7a8 + 8ull * i);
+            if (x_keep && i < 4) {
+                std::memcpy(x_keep_saved[i], reinterpret_cast<const void*>(cascade_view), 0xc0);
+                x_keep_have[i] = true;
+                x_keep_drawn.fetch_add(1, std::memory_order_relaxed);
+            }
             ShadowPassTarget(rd, depth_target(i));
             if (R<u32>(cascade_view + 0x480) == 0) {
                 continue;
@@ -715,6 +783,10 @@ u64 PS4_SYSV_ABI CascadeShadows(GuestHooks::MidContext* c) {
                 reinterpret_cast<Call2>(Global(DecompressDepth))(R<u64>(rd + 0x2d8), R<u64>(depth_target(i) + 0x30));
             }
         }
+    }
+    if (XKeepOn() && x_keep_frame != 0 && x_keep_frame % 600 == 0 && cascades != 0) {
+        LOG_INFO(Core, "X_KEEP frames {} kept {} drawn {} cascades {} view {:x} rates {},{},{},{}", x_keep_frame, x_keep_kept.load(), x_keep_drawn.load(), cascades, view,
+                 x_keep_rate[0], x_keep_rate[1], x_keep_rate[2], x_keep_rate[3]);
     }
     c->r13 = rd;
     c->r14 = view;
@@ -1961,7 +2033,7 @@ void BuildCascadeBlock(u64 view, u8* block) {
     W<float>(b + 0x218, lod * R<float>(view + 0x9e8));
     W<u32>(b + 0x21c, R<u32>(view + 0x9ec));
     std::memcpy(block + 0x220, reinterpret_cast<const void*>(view + 0x9f0), 0x10);
-    const float size = static_cast<float>(R<u32>(R<u64>(Global(0x0689eed8)) + 0x4118));
+    const float size = static_cast<float>(Core::NativeSceneCull::ShadowFilterSize(R<u32>(R<u64>(Global(0x0689eed8)) + 0x4118)));
     W<float>(b + 0x230, size);
     W<float>(b + 0x234, R<float>(Global(ShadowClearDepth)) / size);
     W<u32>(b + 0x238, R<u32>(view + 0x364));
@@ -3067,24 +3139,15 @@ u64 PS4_SYSV_ABI AmbientOcclusion(GuestHooks::MidContext* c) {
     return Global(0x01c64680);
 }
 
-/// TLG_LEGACY_ENGINE_CALL_ARGS=1: the game calls of this file without the arguments the game function reads (the state before 2026-12-10, argument audit).
-bool OldCallArgs() {
-    static const bool on = [] { const char* e = std::getenv("TLG_LEGACY_ENGINE_CALL_ARGS"); return e != nullptr && e[0] == '1'; }();
-    return on;
-}
 u64 PS4_SYSV_ABI ForwardPasses(GuestHooks::MidContext* c) {
     if (LegacyOn("ForwardPasses") || !Core::Vkb::On()) {
         return 0; // the PS4 path needs the engine's EOP packet
     }
-    const u64 rd = c->r13, view = c->r8, sp = c->rsp;
+    // The stage starts right after the engine's shadow-view compute call: the engine makes that call itself, with its own five
+    // arguments (a hand-written copy here dropped the fifth, the view). The engine copies the view from r8 into rbx before the call
+    // and keeps it there: r8 is set by the previous stage on our path (its c->r8) or by the engine's own code on its path.
+    const u64 rd = c->r13, view = c->rbx, sp = c->rsp;
     const u64 env_texture = R<u64>(sp + 0xd0);
-    // 0x01c44560 reads a fifth argument (r8, 0x01c4457f): the view, which the game's own call (0x01c646a1) leaves in r8.
-    // LEGACY(TLG_LEGACY_ENGINE_CALL_ARGS): =1 passes four (the callee then reads whatever r8 holds).
-    if (OldCallArgs()) {
-        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Global(0x01c44560))(rd + 0x4620, R<u64>(rd + 0x2d8), R<u64>(sp + 0xc8), env_texture);
-    } else {
-        reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64)>(Global(0x01c44560))(rd + 0x4620, R<u64>(rd + 0x2d8), R<u64>(sp + 0xc8), env_texture, view);
-    }
     const auto lod_bias = [&] {
         if (R<u64>(rd + 0x8930) != 0) {
             const float bias = R<u32>(Global(ProFrameParity)) != 0 ? R<float>(Global(0x024f1530)) : R<float>(Global(0x024f152c));

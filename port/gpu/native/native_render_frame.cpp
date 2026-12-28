@@ -325,7 +325,7 @@ constexpr u64 GuestNew = 0x024bd918, ObjectInit = 0x01c80b60, TargetInit = 0x01c
               JsDevice = 0x06b03558;
 constexpr u64 SetBufferAttribute = 0x024bdd68, SubmitChangeBufferAttribute = 0x024bdd88, ModeSetAny = 0x024bdd28,
               ConfigureOutputMode = 0x024bdd08;
-constexpr u64 LabelAlloc = 0x02476350, InstanceBufferRun = 0x01ee5130, LabelAEnd = 0x01c57372, LabelBEnd = 0x01c57805;
+constexpr u64 LabelAlloc = 0x02476350, InstanceBufferRun = 0x01ee5130, InstanceBufferCall = 0x01c577f4, LabelAEnd = 0x01c57372, LabelBEnd = 0x01c57805;
 using Call3 = void(PS4_SYSV_ABI*)(u64, u64, u64);
 using Call4 = void(PS4_SYSV_ABI*)(u64, u64, u64, u64);
 using New1 = u64(PS4_SYSV_ABI*)(u64);
@@ -618,6 +618,16 @@ u64 PS4_SYSV_ABI LabelBeforeJobs(GuestHooks::MidContext* c) {
     return Global(LabelAEnd);
 }
 
+/// The function the engine's own call at 0x01c577f4 goes to: InstanceBufferCompute (0x01ee5130), or the stub probe.c put there (the bind guard,
+/// TLG_BIND_GUARD, which runs before it). LabelInstancesWait leaves past that call, so it has to take the same way.
+u64 InstanceBufferTarget() {
+    const u64 site = Global(InstanceBufferCall);
+    if (R<u8>(site) != 0xe8) {
+        return Global(InstanceBufferRun);
+    }
+    return site + 5 + static_cast<u64>(static_cast<s64>(R<s32>(site + 1)));
+}
+
 /// Mid hook 0x01c576f0 (after the auto-exposure): the second label when the main view wants it (r12 = its "no label" bit clear and
 /// rsp + 0x3c's low byte set), the instance buffer compute (0x01ee5130 on render device + 0x2070 with FrameData) and the graphics
 /// context's compute wait. After: rbx = FrameData, r14 = rcx = the render device (A4c).
@@ -630,7 +640,7 @@ u64 PS4_SYSV_ABI LabelInstancesWait(GuestHooks::MidContext* c) {
         AsyncWaitsGraphics(rd);
         label_b.fetch_add(1, std::memory_order_relaxed);
     }
-    reinterpret_cast<Call2>(Global(InstanceBufferRun))(rd + 0x2070, frame_data);
+    reinterpret_cast<Call2>(InstanceBufferTarget())(rd + 0x2070, frame_data);
     reinterpret_cast<Call1>(Global(WaitForCompute))(R<u64>(rd + 0x2d8));
     c->rbx = frame_data;
     c->r14 = c->rcx = rd;

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: Copyright 2026 TLG PC port
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Builds the keyboard and mouse Controls screen (issue #136): gpu/assets/pad_kbm_controls.dds.
+"""Builds the keyboard and mouse Controls screen (issue #136): gpu/assets/pad_kbm_controls.dds,
+and pad_kbm_controls_mirror.dds for after the boy got the mirror (more labels, more keys).
 
 Options > Controls shows one 1920x1088 picture of the game (a panel, the pad, lines to the labels the
 game writes itself). With "Button icons: Keyboard and mouse" (or Automatic after keyboard or mouse
@@ -11,8 +12,8 @@ keys. With a PlayStation or Xbox pad in use the normal picture stays. It is draw
 the player's own key map (the hints follow that one).
 
 Run after a change of the Xbox drawing or the default keys (needs Pillow):
-    python scripts/make_kbm_controls.py           writes the DDS
-    python scripts/make_kbm_controls.py --png x   also writes a preview PNG
+    python scripts/make_kbm_controls.py           writes both DDS files
+    python scripts/make_kbm_controls.py --png x   also writes preview PNGs (x, x_mirror)
 """
 import argparse
 import sys
@@ -130,13 +131,17 @@ class Draw:
         return self.image.resize((self.image.width // K, self.image.height // K), Image.BOX)
 
 
-# The keys sit right above or under the label words the game writes at the line ends, lined up
-# with the side where the word starts (so a longer translation grows away from them), clear of
-# the pad and of the lines.
-# Only for the --png preview: where the game writes its labels (text, x, y, anchor).
-LABELS = [('Pause', 590, 175, 'rm'), ('Jump', 855, 255, 'lm'), ('Pick Up/Grab', 917, 352, 'mm'),
-          ('Crouch', 855, 460, 'lm'), ('Tackle/Throw', 782, 518, 'lm'), ('Move', 455, 565, 'mm'),
-          ('Move Camera', 695, 565, 'mm')]
+# The game writes more labels as the story goes on (Call Trico, Pet Trico, Brandish Mirror, Contemplate;
+# Pick Up/Grab then has two lines below it), so no key may sit above or under a label on the right.
+# Those keys stand in one column at the panel's right edge, each level with its label (Shift with the
+# middle of the three);
+# the move keys stay below Contemplate.
+# Only for the --png preview: where the game writes its labels (text, x, y, anchor), late in the story.
+LABELS = [('Pause', 588, 177, 'rm'), ('Call Trico', 793, 177, 'lm'), ('Jump', 852, 258, 'lm'),
+          ('Pick Up/Grab', 838, 316, 'lm'), ('Pet Trico', 838, 350, 'lm'), ('Brandish Mirror', 838, 385, 'lm'),
+          ('Crouch', 855, 462, 'lm'), ('Tackle/Throw', 785, 518, 'lm'), ('Move', 455, 563, 'mm'),
+          ('Contemplate (Hold)', 455, 598, 'mm'), ('Move Camera', 695, 563, 'mm'),
+          ('Equip/Unequip Mirror', 280, 292, 'rm'), ('Back', 153, 655, 'lm')]
 
 
 def keys_width(d, keys):
@@ -144,21 +149,25 @@ def keys_width(d, keys):
         + (18 + 2 * 3) * (len(keys) - 1)              # the '/' and the gaps around it, as keys()
 
 
-def render(labels=False):
+def render(labels=False, mirror=False):
     # The Xbox picture (pad untouched) with the DEFAULT keys (src/runtime_pad.c, tlg_run.py
     # DEFAULT_KEYS) next to the label words.
-    base = xbox.render_controls()
+    base = xbox.render_controls(mirror)
     d = Draw(base.size)
 
     def left(x, y, keys):                # a row of keys that starts at x
         d.keys(x + keys_width(d, keys) / 2, y, keys)
 
     left(590 - keys_width(d, ['Enter']), 210, ['Enter'])  # under "Pause" (ends at 590)
-    left(855, 213, ['Q', 'Mouse Left'])                    # above "Jump"
-    d.keys(868, 315, ['Shift'])                            # above "Pick Up/Grab", on its line
-    left(855, 425, ['Space'])                              # above "Crouch"
-    left(812, 555, ['E', 'Mouse Middle'])                  # under "Tackle/Throw", clear of "Move Camera"
-    d.cluster(P(112, 88)[0], 628, 'W', 'A', 'S', 'D')      # under "Move"
+    column = xbox.C_PANEL[2] - 18
+    rows = [(258, ['Q', 'Mouse Left']), (348, ['Shift']), (462, ['Space']), (518, ['E', 'Mouse Middle'])]
+    if mirror:
+        rows.append((177, ['3', 'Mouse Right']))           # Call Trico
+        keys = ['J', 'L']                                  # under "Equip/Unequip Mirror" (ends at 280)
+        left(280 - keys_width(d, keys), 336, keys)
+    for y, keys in rows:                                   # beside Jump, Pick Up/Grab, Crouch, Tackle/Throw
+        left(column - keys_width(d, keys), y, keys)
+    d.cluster(P(112, 88)[0], 660, 'W', 'A', 'S', 'D')      # under "Move" and "Contemplate (Hold)"
     d.mouse(695 - 15, 600, 30, 46, arrows=True)            # under "Move Camera"
     _, _, x1, y1 = xbox.C_PANEL
     d.text(NOTE, 19, x1 - 30, y1 - 30, fill=(200, 200, 200, 255), anchor='rm')
@@ -178,12 +187,15 @@ def main():
     args.add_argument('--png', help='also write a preview PNG here')
     args.add_argument('--labels', action='store_true', help="preview: draw stand-ins for the game's labels")
     args = args.parse_args()
-    image = render()
-    if args.png:
-        (render(True) if args.labels else image).save(args.png)
-    out = Path(args.out)
-    out.write_bytes(xbox.dds(image))
-    print(f'{out}: {out.stat().st_size} bytes, {image.width}x{image.height}')
+    for name, mirror in (('', False), ('_mirror', True)):
+        image = render(mirror=mirror)
+        if args.png:
+            png = Path(args.png)
+            (render(True, mirror) if args.labels else image).save(str(png.with_name(png.stem + name + '.png')))
+        out = Path(args.out)
+        out = out.with_name(out.stem + name + '.dds')
+        out.write_bytes(xbox.dds(image))
+        print(f'{out}: {out.stat().st_size} bytes, {image.width}x{image.height}')
 
 
 if __name__ == '__main__':

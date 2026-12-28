@@ -269,6 +269,9 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
         }
         if (p->dump) fwrite(converted,1,bytes,p->dump); /* before the fold: shows the game's own channels */
         if (p->downmix) bytes=downmix_stereo(p,converted,(size_t)p->frames,p->is_float);
+        /* tlg.ini audio_mute, live from the menu: silence to the device, the cadence stays the same. Every
+           sound engine (built-in, or the console's libSceNgs2) ends here. */
+        if (tlggpu_audio_muted()) memset(converted,0,bytes);
         if (p->stats) {
             for (size_t f=0;f<(size_t)p->frames;++f) for (int c=0;c<p->channels && c<8;++c) {
                 size_t from=f*(size_t)p->channels+(size_t)c;

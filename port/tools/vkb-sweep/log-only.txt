@@ -37,6 +37,7 @@ confirmed s17_SentinelTower ST_090_ShootingBrain alive with action (characters/e
 # --- need a look: nothing moves, the normal renderer itself is lighter or darker between photos (owner 2026-11-18, issue 27; see issues 12 and 28)
 confirmed s07_Alone AL_b01_BreakBridge_01 owner: normal renderer differs from itself between photos without anything moving (issue 12/28)
 confirmed s07_Alone AL_c01_BeamArea_01 owner: normal renderer differs from itself between photos without anything moving (issue 12/28)
+confirmed s07_Alone AL_d01_DarkPlace_01 owner 2026-12-07: left out of the picture comparison (dark scene)
 confirmed s11_ColumnCorridor CC_Passage_Area_001 owner: normal renderer differs from itself between photos without anything moving (issue 12/28)
 confirmed s12_TheNest s12_00_Start_001 owner: normal renderer differs from itself between photos without anything moving (issue 12/28)
 confirmed s14_CondorClash CH_a01_Start_001 owner: normal renderer differs from itself between photos without anything moving (issue 12/28)

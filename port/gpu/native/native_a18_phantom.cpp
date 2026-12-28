@@ -24,6 +24,8 @@
 #include "native/native_c_path.h"
 #include "native/shadps4/core/guest_heap.h"
 
+extern "C" void* runtime_texture_window(size_t* size); // src/runtime_memory.c
+
 namespace VkbVulkan::GpuPool {
 void* CommitArena(u64 at, u64 bytes); // vk_host_import.cpp: the arena as our GPU memory where the guest pool is (Linux GPU pool); null elsewhere
 }
@@ -82,10 +84,13 @@ bool TryReserve(u64& best_base, u64& best_size) {
     if (best_size == 0) {
         best_base = big_base, best_size = big_size;
     }
-    if (best_size != 0) {
-        const u64 size = std::min(best_size, RangeBytes);
+    // Windows: the runtime set the range aside at the start (runtime_memory.c); the search is for Linux and for a window already in use
+    size_t window_size = 0;
+    void* const window = runtime_texture_window(&window_size);
+    if (window != nullptr || best_size != 0) {
+        const u64 size = window != nullptr ? window_size : std::min(best_size, RangeBytes);
         const u64 base = best_base + best_size - size; // the top of the hole
-        if (void* p = VirtualAlloc(reinterpret_cast<void*>(base), size, MEM_RESERVE, PAGE_NOACCESS); p != nullptr) {
+        if (void* p = window != nullptr ? window : VirtualAlloc(reinterpret_cast<void*>(base), size, MEM_RESERVE, PAGE_NOACCESS); p != nullptr) {
             range_base = reinterpret_cast<u64>(p);
             range_end = range_base + size;
             free_blocks[range_base] = range_end - range_base;
@@ -414,9 +419,9 @@ void CountUpload(bool matched) {
         TLG_RARE("a18_upload_unmatched", "address-less texture upload with no payload");
     }
 }
-void CountGuestReadRefused() {
+void CountGuestReadRefused(const std::string& what) {
     c_refused.fetch_add(1, std::memory_order_relaxed);
-    TLG_RARE("a18_guest_read_refused", "a guest read of an address-less texture was refused");
+    TLG_RARE("a18_guest_read_refused", "a guest read of an address-less texture was refused: {}", what);
 }
 
 namespace {

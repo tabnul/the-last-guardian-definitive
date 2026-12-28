@@ -86,6 +86,14 @@ struct StageInputs {
 /// builds it like the converted keys.
 void Check(const VkbVulkan::Vkb::GraphicsPipelineKey& key, u32 depth_format, const StageInputs& vs, const StageInputs& ps);
 
+/// The warm-up's own pipeline for a pipeline the new engine is about to make (Compile), or 0: the same key and depth format, made from the
+/// same stored stages (each stage's inputs equal), `record`: the record-mode twin. The store owns the returned VkPipeline handle (every variant of
+/// one pipeline gets the same handle; never destroyed). 0: the game makes it and hands it in with Give, and the warm-up skips it. A driver without a working pipeline cache (AMD on Windows returns
+/// an empty one) makes every pipeline twice without this. TLG_VKB_PIPELINE_WARM_KEEP=0: off (the warm-up drops its pipelines, as before).
+[[nodiscard]] u64 Take(const VkbVulkan::Vkb::GraphicsPipelineKey& key, u32 depth_format, bool record, const StageInputs& vs, const StageInputs& ps);
+/// The pipeline the game made itself after Take gave 0: true when the store took it (it then owns the handle: GraphicsPipeline::MarkShared)
+[[nodiscard]] bool Give(const VkbVulkan::Vkb::GraphicsPipelineKey& key, u32 depth_format, bool record, const StageInputs& vs, const StageInputs& ps, u64 pipeline);
+
 /// Step 2, the warm-up: once the shader pre-build is done (or found its build from before), a background thread makes each converted
 /// pipeline once from the stored stages, through the shared pipeline cache below, and drops it again: the driver keeps the compiled
 /// pipeline, so the game's own make of the same pipeline is a cache hit. "Building shaders NN%" shows its progress. TLG_VKB_PIPELINE_WARM=0: off.
@@ -96,6 +104,8 @@ void Start();
 
 /// The pipeline cache the warm-up and the game's pipelines share (made on first use; the device must be ready)
 [[nodiscard]] VkPipelineCache Cache();
+/// Writes the driver's pipeline cache to the user's cache folder (loaded again by Cache() at the next start). TLG_VKB_PIPELINE_CACHE_FILE=0: off
+void SaveCache();
 
 [[nodiscard]] nlohmann::json Report();
 

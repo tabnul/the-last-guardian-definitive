@@ -7,7 +7,7 @@
 
 <!-- Tick what you ran; leave the rest open. -->
 
-- Disc: [ ] CUSA03627 (US) [ ] CUSA03745 (EU) [ ] CUSA04936 (Korea) [ ] CUSA04943 (China) [ ] CUSA04937 (Asia)
+- Disc: [ ] CUSA03627 (US) [ ] CUSA03745 (EU) [ ] CUSA04936 (Asia/Korea) [ ] CUSA04937 (Asia)
 - System: [ ] Windows [ ] Linux [ ] Steam Deck
 - Graphics card: [ ] NVIDIA [ ] AMD [ ] Intel
 - Frame rate mode: [ ] 30 [ ] 60 [ ] 120 [ ] Unlocked

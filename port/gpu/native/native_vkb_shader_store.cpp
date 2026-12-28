@@ -715,7 +715,13 @@ void LoadKey(u64 key) {
 
 // ---- build statistics ----
 
+/// On unless TLG_SHADER_BUILD_STATS=0 (owner 2026-12-25: players' logs show shader builds while playing, as the Classic Engine's do): one line per
+/// shader built and the 5-second summary. The per-frame "Frame time:" lines and the cache-use lines only with TLG_SHADER_BUILD_STATS=1 (tests).
 bool StatsOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_SHADER_BUILD_STATS"); return e == nullptr || e[0] != '0'; }();
+    return on;
+}
+bool StatsVerbose() {
     static const bool on = [] { const char* e = std::getenv("TLG_SHADER_BUILD_STATS"); return e != nullptr && e[0] == '1'; }();
     return on;
 }
@@ -729,6 +735,7 @@ struct Stats {
     std::vector<std::pair<u32, u32>> frames; ///< microseconds, builds
     std::vector<std::pair<u32, u32>> frame_pipes_us; ///< per frame: pipelines made, the driver's microseconds
     size_t judged = 0;
+    size_t frames_total = 0; ///< the session's frames (`frames` keeps only the ones still needed for the slow-frame rule)
     std::chrono::steady_clock::time_point last_frame{}, last_report{};
 };
 Stats& GetStats() {
@@ -756,17 +763,23 @@ void ReportLocked(Stats& s) { // the rule and the text of the normal renderer's 
     for (size_t i = s.judged; i < s.frames.size(); ++i) {
         pending += s.frames[i].second;
     }
+    if (s.judged > 4 * Window) { // keep only the frames the rule still looks back at: a long session's list stays small now that the stats are on by default
+        const size_t drop = s.judged - Window;
+        s.frames.erase(s.frames.begin(), s.frames.begin() + static_cast<std::ptrdiff_t>(drop));
+        s.frame_pipes_us.erase(s.frame_pipes_us.begin(), s.frame_pipes_us.begin() + static_cast<std::ptrdiff_t>(drop));
+        s.judged -= drop;
+    }
     std::printf("Shader builds while playing: %u (%u inside slow frames; %u before the first frame, %u while the background build ran, %u of programs in the shader "
                 "list); %zu frames, %u slow (over twice the median of the 61 frames around them), %u builds in the last frames not judged yet; %u waits for the build "
                 "gave up; new engine\n",
-                s.builds, s.in_slow, s.before_frame, s.while_build, s.listed, s.frames.size(), s.slow, pending, Prebuild::WaitsGivenUp());
+                s.builds, s.in_slow, s.before_frame, s.while_build, s.listed, s.frames_total, s.slow, pending, Prebuild::WaitsGivenUp());
     std::printf("Pipelines made while playing: %u (%u record-mode twins); driver time %.0f ms (twins %.0f ms), %u makes over 5 ms; %u inside slow frames, %.0f ms of "
                 "driver time there; new engine\n",
                 s.pipes, s.pipes_rec, s.pipes_driver_us / 1000.0, s.pipes_rec_driver_us / 1000.0, s.pipes_slow_make, s.pipes_in_slow, s.slow_driver_us / 1000.0);
 }
 
 void NoteUse(u64 pgm_hash, u32 hw_stage, Entry& e) {
-    if (!StatsOn() || e.used) {
+    if (!StatsVerbose() || e.used) {
         return;
     }
     e.used = true;
@@ -1171,8 +1184,11 @@ void NoteFrame() {
     std::scoped_lock lock{s.mutex};
     if (s.last_frame != std::chrono::steady_clock::time_point{}) {
         const u32 us = static_cast<u32>(std::chrono::duration_cast<std::chrono::microseconds>(now - s.last_frame).count());
-        std::printf("Frame time: %.1f ms, %u shader builds, %u pipelines made (%u record-mode twins), %.1f ms in the driver\n", us / 1000.0, s.frame_builds, s.frame_pipes,
-                    s.frame_rec, s.frame_driver_us / 1000.0);
+        if (StatsVerbose()) {
+            std::printf("Frame time: %.1f ms, %u shader builds, %u pipelines made (%u record-mode twins), %.1f ms in the driver\n", us / 1000.0, s.frame_builds,
+                        s.frame_pipes, s.frame_rec, s.frame_driver_us / 1000.0);
+        }
+        ++s.frames_total;
         s.frames.emplace_back(us, std::exchange(s.frame_builds, 0));
         s.frame_pipes_us.emplace_back(s.frame_pipes, s.frame_driver_us);
     } else {

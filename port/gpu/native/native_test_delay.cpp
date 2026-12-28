@@ -28,6 +28,7 @@
 #include "common/path_util.h"
 #include "native/shadps4/video_core/host_shaders/vkb_spin_comp.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_instance.h"
+#include <vk_mem_alloc.h>
 #include "native/shadps4/video_core/thread_usage.h"
 #include "native/vkb_core/vkb_device.h"
 
@@ -56,7 +57,6 @@ std::atomic<u64> d_resolver{EnvUs("TLG_TEST_DELAY_RESOLVER_US")};
 std::atomic<u64> d_record{EnvUs("TLG_TEST_DELAY_RECORD_US")};
 std::atomic<u64> d_gpu{EnvUs("TLG_TEST_DELAY_GPU_US")};
 std::atomic<u64> d_present{EnvUs("TLG_TEST_DELAY_PRESENT_US")};
-std::atomic<u64> gpu_mhz{EnvUs("TLG_TEST_DELAY_GPU_MHZ") != 0 ? EnvUs("TLG_TEST_DELAY_GPU_MHZ") : 2250ull};
 
 constexpr u32 MaxTaskIds = 4096;
 std::array<std::atomic<u32>, MaxTaskIds> task_us{};
@@ -281,29 +281,59 @@ void ApplyTaskList(const std::string& list) {
     }
 }
 
-// GPU spin pipeline (made on first use, on the recording thread)
+// GPU spin (made on first use, on the recording thread). One invocation runs a chain of `steps` multiply-adds and writes the result to a small buffer: the write
+// keeps the loop (a loop without output is dead code; RADV removed the earlier clock-read loop whole, so that delay never waited). How long a step takes differs per
+// chip and clock, so it is measured where it runs: two timestamps around every spin, and the measured time per step turns the asked us into steps for the next
+// spins. Until the first measurement is back (a few frames) the start guess is used.
+constexpr u32 SpinSlots = 8;             ///< timestamp pairs in turn: a pair is read back when its slot comes round again, frames later
+constexpr u64 SpinMaxUs = 1'000'000;     ///< one frame's spin stays below the drivers' GPU watchdog (Windows: 2 s; a 2.3 s spin lost the device on the AMD test box)
 std::once_flag spin_once;
+vk::DescriptorSetLayout spin_set_layout{};
 vk::PipelineLayout spin_layout{};
 vk::Pipeline spin_pipeline{};
+vk::QueryPool spin_stamps{};
+VkBuffer spin_sink = VK_NULL_HANDLE;
+VmaAllocation spin_sink_allocation{};
+double spin_tick_ns = 1.0;   ///< timestampPeriod
+u64 spin_stamp_mask = ~0ull; ///< the graphics queue's timestampValidBits
 bool spin_ok = false;
+std::mutex spin_mutex;                       ///< the slots and the measurement below
+std::array<u32, SpinSlots> spin_slot_steps{}; ///< steps recorded in each slot (0: not used yet)
+u32 spin_next = 0;
+double spin_ns_per_step = 25.0; ///< start guess (the AMD test box measures about 23), replaced by the measurement
+u64 spin_measured = 0;          ///< spins measured
+double spin_measured_ns = 0.0;  ///< their GPU time together
+double spin_last_ns = 0.0;
+std::atomic<u64> c_gpu_capped{0};
 
 void MakeSpin() {
     const VkbVulkan::Instance& instance = Core::Vkb::Device::Instance();
-    if (!instance.IsShaderSubgroupClockSupported()) {
-        LOG_ERROR(Render_Vulkan, "test delay: the GPU delay needs VK_KHR_shader_clock (shaderSubgroupClock): GPU delay off");
+    const vk::PhysicalDevice physical = instance.GetPhysicalDevice();
+    const u32 family = instance.GetGraphicsQueueFamilyIndex();
+    const auto families = physical.getQueueFamilyProperties();
+    const u32 valid_bits = family < families.size() ? families[family].timestampValidBits : 0;
+    if (valid_bits == 0) {
+        LOG_ERROR(Render_Vulkan, "test delay: the GPU delay needs timestamps on the graphics queue (timestampValidBits 0): GPU delay off");
         return;
     }
+    spin_stamp_mask = valid_bits >= 64 ? ~0ull : (1ull << valid_bits) - 1;
+    spin_tick_ns = physical.getProperties().limits.timestampPeriod;
     const vk::Device device = instance.GetDevice();
+    const vk::DescriptorSetLayoutBinding sink{.binding = 0, .descriptorType = vk::DescriptorType::eStorageBuffer, .descriptorCount = 1, .stageFlags = vk::ShaderStageFlagBits::eCompute};
+    spin_set_layout = device.createDescriptorSetLayout({.flags = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR, .bindingCount = 1, .pBindings = &sink}).value;
     const vk::PushConstantRange range{.stageFlags = vk::ShaderStageFlagBits::eCompute, .offset = 0, .size = sizeof(u32)};
-    spin_layout = device.createPipelineLayout({.pushConstantRangeCount = 1, .pPushConstantRanges = &range}).value;
+    spin_layout = device.createPipelineLayout({.setLayoutCount = 1, .pSetLayouts = &spin_set_layout, .pushConstantRangeCount = 1, .pPushConstantRanges = &range}).value;
     const std::span<const u32> code{VKB_SPIN_COMP};
     const vk::ShaderModule module = device.createShaderModule({.codeSize = code.size_bytes(), .pCode = code.data()}).value;
     const auto [r, pipeline] = device.createComputePipeline({}, {.stage = {.stage = vk::ShaderStageFlagBits::eCompute, .module = module, .pName = "main"}, .layout = spin_layout});
     device.destroyShaderModule(module);
-    if (r != vk::Result::eSuccess) {
-        LOG_ERROR(Render_Vulkan, "test delay: spin pipeline failed: GPU delay off");
+    const VkBufferCreateInfo buffer_info{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = 16, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};
+    const VmaAllocationCreateInfo alloc_info{.usage = VMA_MEMORY_USAGE_AUTO};
+    if (r != vk::Result::eSuccess || vmaCreateBuffer(instance.GetAllocator(), &buffer_info, &alloc_info, &spin_sink, &spin_sink_allocation, nullptr) != VK_SUCCESS) {
+        LOG_ERROR(Render_Vulkan, "test delay: spin pipeline or its buffer failed: GPU delay off");
         return;
     }
+    spin_stamps = device.createQueryPool({.queryType = vk::QueryType::eTimestamp, .queryCount = 2 * SpinSlots}).value;
     spin_pipeline = pipeline;
     spin_ok = true;
 }
@@ -314,23 +344,60 @@ void RecordSpin(vk::CommandBuffer cmd, u64 us) {
         c_gpu_skipped.fetch_add(1, std::memory_order_relaxed);
         return;
     }
+    if (us > SpinMaxUs) {
+        if (c_gpu_capped.fetch_add(1, std::memory_order_relaxed) == 0) {
+            LOG_WARNING(Render_Vulkan, "test delay: GPU delay {} us is above the {} us a frame's spin may take (GPU watchdog): capped", us, SpinMaxUs);
+        }
+        us = SpinMaxUs;
+    }
+    std::scoped_lock lock{spin_mutex};
+    const u32 slot = spin_next;
+    spin_next = (spin_next + 1) % SpinSlots;
+    if (const u32 steps = spin_slot_steps[slot]; steps != 0) { // this slot's last spin, frames ago: its time per step
+        std::array<u64, 4> stamps{}; // start, its availability, end, its availability
+        const vk::Result status = Core::Vkb::Device::Instance().GetDevice().getQueryPoolResults(
+            spin_stamps, 2 * slot, 2, sizeof(stamps), stamps.data(), 2 * sizeof(u64), vk::QueryResultFlagBits::e64 | vk::QueryResultFlagBits::eWithAvailability);
+        if (status == vk::Result::eSuccess && stamps[1] != 0 && stamps[3] != 0) {
+            const double ns = static_cast<double>((stamps[2] - stamps[0]) & spin_stamp_mask) * spin_tick_ns;
+            spin_measured += 1;
+            spin_measured_ns += ns;
+            spin_last_ns = ns;
+            if (steps >= 1000 && ns > 0.0) { // long enough that the dispatch's own start cost does not count
+                spin_ns_per_step = ns / steps;
+            }
+        }
+    }
+    const double want = static_cast<double>(us) * 1000.0 / spin_ns_per_step;
+    const u32 steps = static_cast<u32>(std::clamp(want, 1.0, 4294967295.0));
+    spin_slot_steps[slot] = steps;
     // a serial step: everything before it finishes first, everything after waits for it (the stream's own barrier tracking does not see these: more order, never less)
     const vk::MemoryBarrier all{.srcAccessMask = vk::AccessFlagBits::eMemoryWrite, .dstAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite};
+    cmd.resetQueryPool(spin_stamps, 2 * slot, 2);
     cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eAllCommands, {}, all, {}, {});
+    cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, spin_stamps, 2 * slot);
     cmd.bindPipeline(vk::PipelineBindPoint::eCompute, spin_pipeline);
-    const u32 cycles = static_cast<u32>(us * gpu_mhz.load(std::memory_order_relaxed));
-    cmd.pushConstants(spin_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(cycles), &cycles);
+    const vk::DescriptorBufferInfo sink_info{.buffer = spin_sink, .offset = 0, .range = 16};
+    const vk::WriteDescriptorSet write{.dstBinding = 0, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eStorageBuffer, .pBufferInfo = &sink_info};
+    cmd.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, spin_layout, 0, write);
+    cmd.pushConstants(spin_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(steps), &steps);
     cmd.dispatch(1, 1, 1);
+    cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, spin_stamps, 2 * slot + 1);
     cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eAllCommands, {}, all, {}, {});
     c_gpu.fetch_add(1, std::memory_order_relaxed);
 }
 
+nlohmann::json SpinJson() {
+    std::scoped_lock lock{spin_mutex};
+    return {{"ns_per_step", spin_ns_per_step}, {"measured", spin_measured}, {"ms_mean", spin_measured != 0 ? spin_measured_ns / spin_measured / 1e6 : 0.0},
+            {"ms_last", spin_last_ns / 1e6}, {"capped", c_gpu_capped.load()}};
+}
+
 nlohmann::json ReportJson() {
     nlohmann::json j;
-    j["us"] = {{"render", d_render.load()}, {"resolver", d_resolver.load()}, {"record", d_record.load()}, {"gpu", d_gpu.load()}, {"present", d_present.load()},
-               {"gpu_mhz", gpu_mhz.load()}};
+    j["us"] = {{"render", d_render.load()}, {"resolver", d_resolver.load()}, {"record", d_record.load()}, {"gpu", d_gpu.load()}, {"present", d_present.load()}};
     j["ran"] = {{"render", c_render.load()}, {"resolver", c_resolver.load()}, {"record", c_record.load()}, {"gpu", c_gpu.load()}, {"gpu_skipped", c_gpu_skipped.load()},
                 {"present", c_present.load()}};
+    j["gpu_spin"] = SpinJson(); // the GPU delay as it really ran (measured by timestamps)
     nlohmann::json tasks = nlohmann::json::object();
     u32 spans = 0;
     std::scoped_lock lock{task_names_mutex};
@@ -451,7 +518,7 @@ nlohmann::json ReportJson() {
     return j;
 }
 
-/// /test_delay?render=us&resolver=us&record=us&gpu=us&present=us&gpu_mhz=n&task=name@us+name@us ; ?off=1 clears every delay; no arguments: the state
+/// /test_delay?render=us&resolver=us&record=us&gpu=us&present=us&task=name@us+name@us ; ?off=1 clears every delay; no arguments: the state
 nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     const auto set = [&p](const char* key, std::atomic<u64>& v) {
         if (const auto it = p.find(key); it != p.end()) {
@@ -628,7 +695,6 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     set("record", d_record);
     set("gpu", d_gpu);
     set("present", d_present);
-    set("gpu_mhz", gpu_mhz);
     if (const auto it = p.find("task"); it != p.end()) {
         std::scoped_lock lock{task_names_mutex};
         tasks_asked = it->second;
@@ -848,8 +914,8 @@ void RegisterEndpoint() {
         Core::DebugServer::Register("/task_profile", "?seconds=8&hz=1000: samples every thread that runs engine task spans; per task the game-image addresses (spans file on)",
                                     TaskProfile);
         if (d_render.load() + d_resolver.load() + d_record.load() + d_gpu.load() + d_present.load() != 0 || !tasks_asked.empty()) {
-            LOG_WARNING(Core, "TEST DELAY ON at start: render {} us, resolver {} us, record {} us, gpu {} us ({} MHz), present {} us, tasks '{}'", d_render.load(),
-                        d_resolver.load(), d_record.load(), d_gpu.load(), gpu_mhz.load(), d_present.load(), tasks_asked);
+            LOG_WARNING(Core, "TEST DELAY ON at start: render {} us, resolver {} us, record {} us, gpu {} us, present {} us, tasks '{}'", d_render.load(),
+                        d_resolver.load(), d_record.load(), d_gpu.load(), d_present.load(), tasks_asked);
         }
     });
 }

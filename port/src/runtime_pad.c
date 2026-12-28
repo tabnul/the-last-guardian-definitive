@@ -6,7 +6,8 @@
  *   WASD left stick, arrow keys right stick (move_* and camera_* in the key map), Space Cross (jump), LShift Circle, E Square,
  *   Q Triangle (grab), 1 L1, 3 R1 (call Trico), R L2, F R2, Z L3, C R3,
  *   Enter Options, Tab left touchpad (photo mode), Backspace right touchpad (pause menu),
- *   IJKL d-pad (I up, K down, J left, L right).
+ *   IJKL d-pad (I up, K down, J left, L right), Left Ctrl held: walk (walk in the key map, issue
+ *   #154; the move keys then push the stick only part way, TLG_WALK_STICK).
  *   T / G tilt and Y shakes the simulated motion sensor (sample_motion; tilt_right, tilt_left
  *   and shake in the key map); the left touchpad key + the camera keys swipes the touchpad
  *   (apply_swipe).
@@ -53,7 +54,8 @@ enum {
     KEY_MOVE_UP=0x10000, KEY_MOVE_DOWN=0x20000, KEY_MOVE_LEFT=0x40000, KEY_MOVE_RIGHT=0x80000,
     KEY_CAM_UP=0x200000, KEY_CAM_DOWN=0x400000, KEY_CAM_LEFT=0x800000, KEY_CAM_RIGHT=0x1000000,
     KEY_TILT_RIGHT=0x2000000, KEY_TILT_LEFT=0x4000000, KEY_SHAKE=0x8000000,
-    KEY_ACTIONS=0x0fef0000,
+    KEY_WALK=0x10000000, /* held: the move keys walk instead of run (issue #154) */
+    KEY_ACTIONS=0x1fef0000,
 };
 typedef struct { uint16_t x, y; uint8_t id, reserve[3]; } PadTouch;
 typedef struct {
@@ -91,7 +93,8 @@ static uint8_t connected_count;
 static uint64_t now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return (uint64_t)t.tv_sec*1000000u+(uint64_t)t.tv_nsec/1000u; }
 /* TLG_STICK_DEADZONE (0..0.5, default 0.10): stick values inside it read as centered, the rest
  * is rescaled, so worn sticks (drift) don't move the character or camera. TLG_STICK_DEADZONE_RIGHT
- * sets the right stick apart (default: the same as the left). */
+ * sets the right stick apart (default: the same as the left). It is the whole dead zone the game
+ * gets: the game's own one is taken out where the sticks are handed over (stick_to_game). */
 static float env_fraction(const char *name, float fallback, float max) {
     const char *e=getenv(name);
     float v=e && *e ? (float)atof(e) : fallback;
@@ -124,6 +127,61 @@ static void stick_pair(int16_t vx, int16_t vy, int right, uint8_t *ox, uint8_t *
     float scale=((mag>1.f ? 1.f : mag)-zone)/((1.f-zone)*mag);
     *ox=to_byte(fx*scale);
     *oy=to_byte(fy*scale);
+}
+/* The game's own stick dead zone (issue 351). The game reads each stick as (byte-128)/128 per axis,
+ * counts a deflection shorter than its own radius (25 %) as centred and stretches the rest back to
+ * 0..1. Our dead zone came on top of that: 0 % acted as 25 %, 50 % as 62.5 %. Up to the hand-over
+ * to the game the sticks here are the player's stick (the pad past our dead zone, the keys, the
+ * mouse, the pad file, a replay; photo mode reads them so too); at the hand-over a pushed stick is
+ * moved out past the game's radius, so the strength the game computes is the player's stick and
+ * the dead zone is ours alone. The radius is read from the game's stick reader constants (Ghidra
+ * 0x24f1874: 1/128, 1, -1, -3, -0.5, radius, -radius, 1/(1-radius)), not assumed; when they are
+ * not there (another game version) or TLG_LEGACY_STICK_DEADZONE=1, the sticks go as they are and
+ * our dead zone adds to the game's, as before. The log says which, once. */
+static uintptr_t auto_image;      /* the game's image (runtime_pad_set_image, below) */
+static uint64_t auto_image_size;
+static int auto_readable(uint64_t address, size_t size);
+static float game_stick_radius(void) {
+    enum { GAME_STICK_READER=0x14f1874 };
+    static int known;
+    static float radius;
+    if (known) return radius;
+    if (!auto_image) return 0.f; /* not loaded yet: the game reads no pad before that */
+    known=1;
+    const char *legacy=getenv("TLG_LEGACY_STICK_DEADZONE");
+    if (legacy && *legacy=='1') {
+        puts("Runtime: stick dead zone adds to the game's own (TLG_LEGACY_STICK_DEADZONE=1)");
+        return radius=0.f;
+    }
+    float c[8]={0};
+    const int readable=auto_image_size>GAME_STICK_READER+sizeof(c) && auto_readable(auto_image+GAME_STICK_READER,sizeof(c));
+    if (readable) memcpy(c,(const void *)(auto_image+GAME_STICK_READER),sizeof(c));
+    const float r=c[5];
+    if (c[0]==1.f/128.f && c[1]==1.f && c[2]==-1.f && c[3]==-3.f && c[4]==-0.5f && r>0.f && r<0.9f && c[6]==-r &&
+        fabsf(c[7]*(1.f-r)-1.f)<1e-5f) {
+        radius=r;
+        printf("Runtime: stick dead zone left %.0f %%, right %.0f %% (the game's own %.0f %% taken out)\n",
+               stick_deadzone(0)*100.f,stick_deadzone(1)*100.f,r*100.f);
+    } else {
+        printf("Runtime: stick dead zone left %.0f %%, right %.0f %%, adds to the game's own: %s\n",
+               stick_deadzone(0)*100.f,stick_deadzone(1)*100.f,
+               readable ? "the game's stick reader is not where this game version has it"
+                        : "the game's memory could not be read there (see the line before, if any)");
+    }
+    return radius;
+}
+/* -1..1 to the game's byte, rounded away from the centre so the length the game reads is never short. */
+static uint8_t game_axis(float v) {
+    const int b=(int)ceilf(fabsf(v)*128.f-1e-3f), x=128+(v<0 ? -b : b);
+    return (uint8_t)(x<0 ? 0 : x>255 ? 255 : x);
+}
+static float stick_axis(uint8_t b) { return b>=128 ? (float)(b-128)/127.f : (float)(b-128)/128.f; }
+static void stick_to_game(uint8_t *x, uint8_t *y, float radius) {
+    if (*x==128 && *y==128) return;
+    const float fx=stick_axis(*x), fy=stick_axis(*y), length=hypotf(fx,fy);
+    const float reach=radius+(1.f-radius)*(length>1.f ? 1.f : length);
+    *x=game_axis(fx/length*reach);
+    *y=game_axis(fy/length*reach);
 }
 static uint8_t trigger(int16_t v) { int x=v>>7; return (uint8_t)(x<0 ? 0 : x>255 ? 255 : x); }
 static uint16_t touch_axis(float v, int max) {
@@ -232,7 +290,7 @@ static SDL_Gamepad *current_gamepad(void) {
  * photo mode and the pause menu. Back/View (Share on a DualSense) is the right click, and with
  * L1 held the left one; misc1 (Share on Xbox Series pads, Mute on a DualSense) is the left one too.
  * The keyboard map also has the stick directions and the motion keys: move_up/down/left/right
- * (left stick), camera_up/down/left/right (right stick), tilt_right, tilt_left and shake.
+ * (left stick), camera_up/down/left/right (right stick), tilt_right, tilt_left, shake and walk.
  * Gamepad sticks and triggers, the real touchpad click and the overlay shortcuts are not
  * remapped. */
 static const struct { const char *name; uint32_t ps; } ps_names[]={
@@ -244,6 +302,7 @@ static const struct { const char *name; uint32_t ps; } ps_names[]={
     {"move_up",KEY_MOVE_UP}, {"move_down",KEY_MOVE_DOWN}, {"move_left",KEY_MOVE_LEFT}, {"move_right",KEY_MOVE_RIGHT},
     {"camera_up",KEY_CAM_UP}, {"camera_down",KEY_CAM_DOWN}, {"camera_left",KEY_CAM_LEFT}, {"camera_right",KEY_CAM_RIGHT},
     {"tilt_right",KEY_TILT_RIGHT}, {"tilt_left",KEY_TILT_LEFT}, {"shake",KEY_SHAKE},
+    {"walk",KEY_WALK},
 };
 /* Mouse sources in the keyboard map: MOUSE_SOURCE + bit of TlgGpuMouse (SDL button - 1), then
  * the wheel directions (pulses, see sample_mouse). */
@@ -276,7 +335,8 @@ static ButtonMap key_map={{
     {SDL_SCANCODE_W,KEY_MOVE_UP}, {SDL_SCANCODE_S,KEY_MOVE_DOWN}, {SDL_SCANCODE_A,KEY_MOVE_LEFT}, {SDL_SCANCODE_D,KEY_MOVE_RIGHT},
     {SDL_SCANCODE_UP,KEY_CAM_UP}, {SDL_SCANCODE_DOWN,KEY_CAM_DOWN}, {SDL_SCANCODE_LEFT,KEY_CAM_LEFT}, {SDL_SCANCODE_RIGHT,KEY_CAM_RIGHT},
     {SDL_SCANCODE_T,KEY_TILT_RIGHT}, {SDL_SCANCODE_G,KEY_TILT_LEFT}, {SDL_SCANCODE_Y,KEY_SHAKE},
-},31};
+    {SDL_SCANCODE_LCTRL,KEY_WALK},
+},32};
 /* What the keyboard map presses now: PS4 buttons and KEY_* actions. `mouse`: sample_mouse's bits. */
 static uint32_t key_map_pressed(const bool *k, uint32_t mouse) {
     uint32_t pressed=0;
@@ -671,6 +731,18 @@ static uint32_t sample_mouse(PadData *d) {
 static void key_axis(uint8_t *axis, bool negative, bool positive) {
     if (negative || positive) *axis=(uint8_t)(128-(negative ? 128 : 0)+(positive ? 127 : 0));
 }
+/* The walk key (issue #154): the boy walks or runs by how far the left stick is pushed, and the
+ * move keys push it all the way. While walk is held they push it TLG_WALK_STICK of the way
+ * (0.1..1, default 0.5), the same in every direction (diagonals too). */
+static void walk_stick(PadData *d) {
+    static float reach=-1;
+    if (reach<0) { reach=env_fraction("TLG_WALK_STICK",0.5f,1.f); if (reach<0.1f) reach=0.1f; }
+    const float x=((float)d->left_x-127.5f)/127.5f, y=((float)d->left_y-127.5f)/127.5f;
+    const float length=sqrtf(x*x+y*y);
+    if (length<0.01f) return;
+    d->left_x=to_byte(x/length*reach);
+    d->left_y=to_byte(y/length*reach);
+}
 static void sample_host(PadData *d) {
     memset(d,0,sizeof(*d));
     d->left_x=d->left_y=d->right_x=d->right_y=128;
@@ -679,7 +751,8 @@ static void sample_host(PadData *d) {
     d->timestamp=now_us();
     SDL_Gamepad *g=current_gamepad();
     if (tlggpu_overlay_captures_input()) return; /* settings menu open: neutral input */
-    const bool *k=SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(NULL) : NULL;
+    /* Steam Deck in Desktop Mode: Steam plays the Deck's controls as keys and mouse too (deck_echo.h). */
+    const bool *k=SDL_WasInit(SDL_INIT_VIDEO) && !tlggpu_deck_echo() ? SDL_GetKeyboardState(NULL) : NULL;
     load_button_maps();
     if (injected_device>=0) { set_device(injected_device); injected_device=-1; }
     if (input_device<0 && !g) set_device(1); /* no controller at all: keyboard pictures */
@@ -721,6 +794,7 @@ static void sample_host(PadData *d) {
     if (keys || mouse_moved) set_device(1);
     key_axis(&d->left_x,keys & KEY_MOVE_LEFT,keys & KEY_MOVE_RIGHT);
     key_axis(&d->left_y,keys & KEY_MOVE_UP,keys & KEY_MOVE_DOWN);
+    if ((keys & KEY_WALK) && (keys & (KEY_MOVE_UP|KEY_MOVE_DOWN|KEY_MOVE_LEFT|KEY_MOVE_RIGHT))) walk_stick(d);
     d->buttons|=keys & ~(uint32_t)KEY_ACTIONS;
     apply_swipe(d,g,keys); /* after the key map: Tab+arrows swipe instead of clicking */
     if (d->buttons & BTN_L2) d->l2=255;
@@ -741,8 +815,6 @@ static uint64_t replay_start; /* 0: (re)start at the next sample */
  * (0 during start-up and in the level), +0x218 becomes 1 once Continue is chosen and stays 1. The pad presses Cross for 150 ms every
  * TLG_AUTO_START_GAP ms (default 2500) while a screen waits, and stops for good once Continue is chosen (or after TLG_AUTO_START_LIMIT seconds, default 300).
  * Not the game version this knows: nothing is pressed. */
-static uintptr_t auto_image;
-static uint64_t auto_image_size;
 void runtime_pad_set_image(uintptr_t image, uint64_t size) { auto_image=image; auto_image_size=size; }
 static int auto_readable(uint64_t address, size_t size) {
     if (address<0x10000 || address>0x7fffffffffffull) return 0;
@@ -1038,6 +1110,11 @@ static void sample(PadData *d) {
         d->left_x=d->left_y=d->right_x=d->right_y=128;
         d->l2=d->r2=0;
         d->buttons&=BTN_OPTIONS|BTN_TOUCHPAD;
+    }
+    const float radius=game_stick_radius(); /* the hand-over (issue 351) */
+    if (radius>0.f) {
+        stick_to_game(&d->left_x,&d->left_y,radius);
+        stick_to_game(&d->right_x,&d->right_y,radius);
     }
 }
 

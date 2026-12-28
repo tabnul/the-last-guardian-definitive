@@ -24,6 +24,8 @@
 #include "tlg_settings.h"
 #include "tlg_graphics.h"
 #include "tlg_perf_stats.h"
+#include "tlg_core_types.h"
+#include "tlg_threads.h"
 #include "video_core/renderer_vulkan/vk_frame_capture.h"
 #include "common/debug.h"
 #include "common/thread.h"
@@ -104,6 +106,7 @@ void VideoOutDriver::RunPresenter(std::function<void()> work, bool if_idle) {
 
 void VideoOutDriver::SwapThread(std::stop_token token) {
     Common::SetCurrentThreadName("tlg:Present");
+    TlgThreads::MakeCritical(); // issue #169, TLG_GPU_THREAD_PRIORITY
     while (true) {
         std::function<void()> work;
         {
@@ -567,6 +570,10 @@ void VideoOutDriver::Flip(const Request& req) {
                                 std::min(100.0, busy * 100.0 / threads), threads, busy);
                 }
                 last_cpu_us = cpu_us;
+                // tlg (issue #169): fast vs slow cores (Intel performance/efficiency cores).
+                if (const std::string cores = TlgCoreTypes::TakeWindowLine(); !cores.empty()) {
+                    std::printf("%s\n", cores.c_str());
+                }
                 // tlg (issue #149): system RAM per window, next to the video memory lines.
                 std::printf("RAM stats: %s\n",
                             TlgPerfStats::FormatRam(TlgPerfStats::ReadRam()).c_str());
@@ -782,7 +789,7 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
             .eop = is_eop,
         });
     }
-    request_cv.notify_one();
+    request_wake.Wake();
 }
 
 void VideoOutDriver::PresentThread(std::stop_token token) {
@@ -793,6 +800,7 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
     Common::SetCurrentThreadRealtime(vblank_period);
 
     Common::AccurateTimer timer{vblank_period};
+    Common::TickWaiter sleeper; // tlg: sleeps below 1 ms on Windows (std::this_thread::sleep_until rounds up to whole ms there)
 
     // tlg: frame limit (see EmulatorSettings::GetFrameLimit). A request waits in the queue
     // until its slot; slots advance by one period (no drift) but never lag behind by more.
@@ -907,18 +915,17 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
             continue;
         }
         while (!token.stop_requested()) {
-            {
-                std::unique_lock lk{mutex};
-                if (!request_cv.wait_until(lk, tick_deadline,
-                                           [&] { return !requests.empty(); })) {
-                    break; // next vblank
-                }
+            if (!request_wake.WaitUntil(tick_deadline, [&] {
+                    std::scoped_lock lk{mutex};
+                    return !requests.empty();
+                })) {
+                break; // next vblank
             }
             if (std::chrono::steady_clock::now() < next_flip) {
                 if (next_flip >= tick_deadline) {
                     break;
                 }
-                std::this_thread::sleep_until(next_flip);
+                sleeper.SleepUntil(next_flip);
             }
             const auto now = std::chrono::steady_clock::now();
             const auto request = receive_request();
@@ -928,7 +935,7 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
                 FRAME_END;
             }
         }
-        std::this_thread::sleep_until(tick_deadline);
+        sleeper.SleepUntil(tick_deadline);
     }
 }
 

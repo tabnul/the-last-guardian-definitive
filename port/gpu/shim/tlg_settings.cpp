@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -35,7 +36,8 @@ constexpr std::pair<const char*, Effect> EffectKeys[] = {
     {"game_sharpen", &Values::game_sharpen}, {"shadow_distance", &Values::shadow_distance},
     {"trico_feathers", &Values::trico_feathers}, {"boy_wind", &Values::boy_wind}, {"tree_wind", &Values::tree_wind},
     {"fog_distance", &Values::fog_distance}, {"haze_fringe", &Values::haze_fringe},
-    {"grass_smooth", &Values::grass_smooth}, {"shadow_lite", &Values::shadow_lite}};
+    {"grass_smooth", &Values::grass_smooth}, {"shadow_lite", &Values::shadow_lite},
+    {"shadow_stagger", &Values::shadow_stagger}};
 
 std::atomic<int>* EffectSetting(Values& v, const std::string& key) {
     for (const auto& [name, member] : EffectKeys)
@@ -60,16 +62,25 @@ int dlss_fg_supported_file = -1;
 bool xess_checked = false;
 int xess_supported_file = -1;
 // The upscaler tlg.ini selected before a fallback to FSR 3.1 (-1: none): Save writes it back.
+// Only a fallback for this session keeps it (AaCannotRun); one for good clears it.
 int selected_upscaler = -1;
-// fsr4_default in tlg.ini: the one-time switch from FSR 3.1 to FSR 4 native AA on a card that
-// runs FSR 4 ran (once per install; later choices stay).
-bool fsr4_default_done = false;
+// AaCannotRun's message for the overlay (TakeAaNotice); the name empty: none waiting.
+std::mutex aa_notice_mutex;
+std::string aa_notice_name;
+AaProblem aa_notice_problem = AaStopped;
+// The cause of the last failed DLSS / XeSS check, for a tlg.ini reload that chooses them again.
+AaProblem dlss_cause = AaNotOnThisCard;
+AaProblem xess_cause = AaNotOnThisCard;
 // fsr4_supported in tlg.ini: the game's last FSR 4 check, for the launcher (-1: none).
 int fsr4_supported_file = -1;
+// renderer in tlg.ini (issue 188): the engine choice the start module reads (launcher/tlg_run.py backend_on: "vulkan" = the new engine);
+// the game itself only keeps the line, so Save does not drop it (empty: none in the file)
+std::string renderer_file;
 
+// A reloaded tlg.ini that chooses what the checks said cannot run here.
 void DlssFallback(Values& v) {
-    if (v.upscaler == UpscalerDlss && dlss_checked && !v.dlss_supported) FallBackToFsr3();
-    if (v.upscaler == UpscalerXess && xess_checked && !v.xess_supported) FallBackToFsr3();
+    if (v.upscaler == UpscalerDlss && dlss_checked && !v.dlss_supported) AaCannotRun("DLSS", dlss_cause, v.dlss_problem);
+    if (v.upscaler == UpscalerXess && xess_checked && !v.xess_supported) AaCannotRun("XeSS", xess_cause, v.xess_problem);
 }
 
 void Set(Values& v, const std::string& key, const std::string& value) {
@@ -119,7 +130,14 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         fsr4_supported_file = i != 0;
         return;
     } else if (key == "fsr4_default") {
-        fsr4_default_done = i != 0;
+        // The old once-per-install move from FSR 3.1 to FSR 4 (gone 2026-12-15: the launcher
+        // selects for a fresh tlg.ini instead). Read and dropped, so Save leaves it out.
+        return;
+    } else if (key == "renderer") {
+        renderer_file = value;
+        if (value != "default" && value != "vulkan" && !value.empty()) {
+            std::printf("Settings: renderer=%s is not known (default or vulkan); kept in tlg.ini, not read as the new engine\n", value.c_str());
+        }
         return;
     }
     if (key == "key_map") {
@@ -161,6 +179,10 @@ void Set(Values& v, const std::string& key, const std::string& value) {
     }
     if (key == "photo_invert_y") {
         v.photo_invert_y = std::atoi(value.c_str()) != 0;
+        return;
+    }
+    if (key == "audio_mute") {
+        v.audio_mute = std::atoi(value.c_str()) != 0;
         return;
     }
     if (key == "audio_surround") {
@@ -219,7 +241,9 @@ void Set(Values& v, const std::string& key, const std::string& value) {
     } else if (key == "level_select") {
         v.level_select = i != 0;
     } else if (key == "shadow_scale") {
-        v.shadow_scale = i >= 4 ? 4 : i >= 2 ? 2 : 1;
+        // 0 = half the game's size (1024, the new engine only, issue 373); only the plain text "0", so an unreadable value stays at the game's size
+        // 4 (8192) was removed: no visible gain over 4096 for four times the memory; an old file's 4 becomes 2
+        v.shadow_scale = i >= 2 ? 2 : value == "0" ? 0 : 1;
     } else if (std::atomic<int>* effect = EffectSetting(v, key)) {
         *effect = std::clamp(i, 0, 400);
     } else if (key == "fov") {
@@ -279,6 +303,10 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.trico_bar_group = std::max(i, 0);
     } else if (key == "mod_treasures") {
         v.mod_treasures = i != 0;
+    } else if (key == "boy_look") {
+        v.boy_look = i >= 1 && i <= 11 ? i : 0;
+    } else if (key == "boy_tattoos") {
+        v.boy_tattoos = i >= 1 && i <= 4 ? i : 0;
     } else if (key == "mod_horns") {
         v.mod_horns = i != 0;
     } else if (key == "mod_foxtail") {
@@ -303,8 +331,8 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.arena_release = value.empty() || i != 0;
     } else if (key == "gc_live_budget") {
         v.gc_live_budget = value.empty() || i != 0;
-    } else if (key == "render_resolution") {
-        v.render_resolution = TlgGraphics::ParseResolution(value);
+    } else if (key == "resolution") {
+        v.resolution = TlgGraphics::ParseResolution(value);
     } else if (key == "engine_fps") {
         v.engine_fps = TlgGraphics::ParseEngineFps(i);
     } else if (key == "hdr") {
@@ -500,6 +528,7 @@ void ReloadIfRequested() {
 
 void Load() {
     auto& v = Get();
+    aa_row_file = false; // only the file says the player chose (tests load several files)
     if (ReadFile(v)) {
         std::printf("Settings: %s\n", Path());
     }
@@ -540,7 +569,8 @@ void Load() {
         {"TLG_MOUSE_INVERT_Y", "mouse_invert_y"},
         {"TLG_SMAA", "smaa"},                        {"TLG_DLAA", "dlaa"},
         {"TLG_LEVEL_SELECT", "level_select"},       {"TLG_TRICO_DROOL", "trico_drool"},
-        {"TLG_TRICO_HELMET", "trico_helmet"},
+        {"TLG_TRICO_HELMET", "trico_helmet"},      {"TLG_BOY_LOOK", "boy_look"},
+        {"TLG_BOY_TATTOOS", "boy_tattoos"},
         {"TLG_BUTTON_ICONS", "button_icons"},
         {"TLG_HIDE_HINTS", "hide_hints"},
         {"TLG_MOD_TREASURES", "mod_treasures"},     {"TLG_MOD_HORNS", "mod_horns"},
@@ -550,7 +580,7 @@ void Load() {
         {"TLG_CAS", "cas"},                          {"TLG_COLOR_ADJUST", "color_adjust"},
         {"TLG_HDR", "hdr"},                          {"TLG_FG", "frame_generation"},
         {"TLG_ARENA_RELEASE", "arena_release"},      {"TLG_GC_LIVE_BUDGET", "gc_live_budget"},
-        {"TLG_SHADOW_DISTANCE", "shadow_distance"}, {"TLG_SHADOW_LITE", "shadow_lite"},
+        {"TLG_SHADOW_DISTANCE", "shadow_distance"}, {"TLG_SHADOW_LITE", "shadow_lite"}, {"TLG_SHADOW_STAGGER", "shadow_stagger"},
         {"TLG_SHADOW_SCALE", "shadow_scale"},       {"TLG_ANISO", "aniso"},
         {"TLG_SHADER_PREBUILD", "shader_prebuild"},
     };
@@ -573,7 +603,12 @@ void Load() {
     v.startup_object_motion = v.object_motion;
     v.startup_output_res = v.output_res;
     v.startup_live_resolution = v.live_resolution;
-    v.startup_render_resolution = v.render_resolution;
+    {
+        // The size this launch runs at: the resolution patch the launcher applied (OutputSize).
+        int width = 0, height = 0;
+        OutputSize(width, height);
+        v.startup_resolution = TlgGraphics::ParseResolution(std::to_string(width) + "x" + std::to_string(height));
+    }
     v.startup_engine_fps = v.engine_fps;
     const char* applied = std::getenv("TLG_ENGINE_FPS");
     v.applied_engine_fps = applied && applied[0] ? TlgGraphics::ParseAppliedEngineFps(std::atoi(applied))
@@ -656,11 +691,17 @@ void LeafAoLive(float& strength, float& radius) {
 
 bool GraphicsNeedRestart() {
     const auto& v = Get();
-    return v.render_resolution != v.startup_render_resolution ||
+    return ResolutionPending() ||
            v.engine_fps != v.startup_engine_fps ||
            v.deferred_readback != v.startup_deferred_readback ||
            v.stale_readback != v.startup_stale_readback || v.hdr != v.startup_hdr ||
            QualityNeedsRestart();
+}
+
+bool ResolutionPending() {
+    const auto& v = Get();
+    const int picked = v.resolution;
+    return picked >= 0 && picked != v.startup_resolution;
 }
 
 bool QualityNeedsRestart() {
@@ -752,17 +793,17 @@ bool WriteKeys(const std::vector<std::pair<std::string, std::string>>& keys) {
 }
 } // namespace
 
-void ConfigureUpscalerSupport(bool fsr4, bool fsr411) {
+void ConfigureUpscalerSupport(bool fsr4, bool fsr411, bool fast) {
     auto& v = Get();
     v.fsr4_supported = fsr4;
     v.fsr411_supported = fsr4 && fsr411;
+    v.fsr4_fast = fsr4 && fast;
     const int requested = v.upscaler;
     if ((requested == UpscalerFsr4 && !v.fsr4_supported) ||
         (requested == UpscalerFsr411 && !v.fsr411_supported)) {
         v.fsr4_problem = "GPU does not support the selected FSR 4 shaders; using FSR 3.1";
-        std::printf("Upscaler: %s unsupported on this GPU; falling back to FSR 3.1 before the first frame\n",
-                    UpscalerName(requested));
-        FallBackToFsr3();
+        AaCannotRun(requested == UpscalerFsr411 ? "FSR 4.1.1" : "FSR 4", AaNotOnThisCard,
+                    "this GPU does not support its shaders");
     }
 }
 
@@ -788,7 +829,7 @@ int EffectiveFrameGeneration() {
     return mode == 1 && v.dlss_fg_supported == 0 ? 0 : mode;
 }
 
-void ConfigureDlssSupport(bool available, const char* problem) {
+void ConfigureDlssSupport(bool available, const char* problem, bool files_missing) {
     auto& v = Get();
     v.dlss_supported = available;
     dlss_checked = true;
@@ -800,27 +841,13 @@ void ConfigureDlssSupport(bool available, const char* problem) {
     static std::string kept;
     kept = problem ? problem : "";
     v.dlss_problem = available || kept.empty() ? nullptr : kept.c_str();
+    // The first anti-aliasing pick for a fresh tlg.ini is the launcher's (tlg_run.select_first_aa,
+    // owner 2026-12-15: select, do not switch on load); the game runs what is selected.
+    dlss_cause = files_missing ? AaFilesMissing : AaNotOnThisCard;
     if (v.upscaler == UpscalerDlss && !available) {
-        std::printf("Upscaler: DLSS unavailable (%s); falling back to FSR 3.1\n",
-                    kept.empty() ? "tlg_dlss.dll or nvngx_dlss.dll missing" : kept.c_str());
-        FallBackToFsr3();
+        AaCannotRun("DLSS", dlss_cause, kept.empty() ? "tlg_dlss.dll or nvngx_dlss.dll missing" : kept.c_str());
     }
-    // tlg: once per install, a card that runs FSR 4 moves from FSR 3.1 native AA (chosen, or
-    // the fallback from DLAA without DLSS) to FSR 4 native AA. Later choices stay; scripts that
-    // set TLG_UPSCALER keep theirs.
-    const char* env = std::getenv("TLG_UPSCALER");
     std::vector<std::pair<std::string, std::string>> keys;
-    if (v.fsr4_supported && !fsr4_default_done && !(env && env[0])) {
-        fsr4_default_done = true;
-        keys.emplace_back("fsr4_default", "1");
-        if (v.dlaa && v.upscaler == UpscalerFsr3) {
-            std::printf("Upscaler: this GPU runs FSR 4; native AA moves from FSR 3.1 to FSR 4 (once)\n");
-            v.upscaler = UpscalerFsr4;
-            selected_upscaler = -1;
-            v.preset = NativeAA;
-            keys.emplace_back("upscaler", "fsr4");
-        }
-    }
     if (fsr4_supported_file != int(v.fsr4_supported.load())) {
         keys.emplace_back("fsr4_supported", std::to_string(int(v.fsr4_supported.load())));
         fsr4_supported_file = v.fsr4_supported;
@@ -828,7 +855,7 @@ void ConfigureDlssSupport(bool available, const char* problem) {
     if (!keys.empty()) WriteKeys(keys);
 }
 
-void ConfigureXessSupport(bool available, const char* problem) {
+void ConfigureXessSupport(bool available, const char* problem, bool files_missing) {
     auto& v = Get();
     v.xess_supported = available;
     xess_checked = true;
@@ -840,10 +867,9 @@ void ConfigureXessSupport(bool available, const char* problem) {
     static std::string kept;
     kept = problem ? problem : "";
     v.xess_problem = available || kept.empty() ? nullptr : kept.c_str();
+    xess_cause = files_missing ? AaFilesMissing : AaNotOnThisCard;
     if (v.upscaler == UpscalerXess && !available) {
-        std::printf("Upscaler: XeSS unavailable (%s); falling back to FSR 3.1\n",
-                    kept.empty() ? "libxess.dll missing" : kept.c_str());
-        FallBackToFsr3();
+        AaCannotRun("XeSS", xess_cause, kept.empty() ? "libxess.dll missing" : kept.c_str());
     }
 }
 
@@ -853,6 +879,40 @@ void FallBackToFsr3() {
     v.upscaler = UpscalerFsr3;
 }
 
+void AaCannotRun(const char* name, AaProblem problem, const char* why) {
+    auto& v = Get();
+    const bool permanent = problem != AaStopped;
+    const char* env = std::getenv("TLG_UPSCALER");
+    const bool scripted = env && env[0];
+    std::printf("Upscaler: %s %s (%s); FSR 3.1 %s\n", name, permanent ? "cannot run on this PC" : "stopped working",
+                why && why[0] ? why : "no reason given",
+                permanent && !scripted ? "is the choice from now on (tlg.ini)" : "runs until the next start");
+    if (permanent && !scripted) {
+        // The stale choice is gone: tlg.ini and the menu say FSR 3.1, as runs.
+        selected_upscaler = -1;
+        v.upscaler = UpscalerFsr3;
+        v.dlaa = true;
+        aa_row_file = true;
+        WriteKeys({{"aa_row", "1"}, {"upscaler", UpscalerName(UpscalerFsr3)}});
+    } else {
+        FallBackToFsr3();
+    }
+    std::scoped_lock lock{aa_notice_mutex};
+    if (aa_notice_name != name || aa_notice_problem == AaStopped) {
+        aa_notice_name = name; // the same choice twice: the cause that rewrote tlg.ini wins
+        aa_notice_problem = problem;
+    }
+}
+
+bool TakeAaNotice(std::string& name, AaProblem& problem) {
+    std::scoped_lock lock{aa_notice_mutex};
+    if (aa_notice_name.empty()) return false;
+    name = std::move(aa_notice_name);
+    aa_notice_name.clear();
+    problem = aa_notice_problem;
+    return true;
+}
+
 int SelectedUpscaler() {
     const auto& v = Get();
     return selected_upscaler >= 0 && v.upscaler == UpscalerFsr3 ? selected_upscaler : v.upscaler.load();
@@ -860,7 +920,7 @@ int SelectedUpscaler() {
 
 int DefaultAaUpscaler() {
     const auto& v = Get();
-    return v.dlss_supported ? UpscalerDlss : v.fsr4_supported ? UpscalerFsr4 : UpscalerFsr3;
+    return v.dlss_supported ? UpscalerDlss : v.fsr4_fast ? UpscalerFsr4 : UpscalerFsr3;
 }
 
 void SetUpscaler(int upscaler) {
@@ -871,8 +931,10 @@ void SetUpscaler(int upscaler) {
     v.dlaa = v.upscaler != UpscalerOff;
     v.game_smaa = true;  // the AA row's Off sets it false after this call
     selected_upscaler = -1;
-    if (v.upscaler == UpscalerDlss && !v.dlss_supported) FallBackToFsr3();
-    if (v.upscaler == UpscalerXess && !v.xess_supported) FallBackToFsr3();
+    // The menus grey these out where they cannot run; a choice that gets here anyway follows the
+    // one rule (before the renderer's checks ran nothing is known yet: the checks decide).
+    if (v.upscaler == UpscalerDlss && dlss_checked && !v.dlss_supported) AaCannotRun("DLSS", dlss_cause, v.dlss_problem);
+    if (v.upscaler == UpscalerXess && xess_checked && !v.xess_supported) AaCannotRun("XeSS", xess_cause, v.xess_problem);
 }
 
 bool FixedRenderSession() {
@@ -933,16 +995,21 @@ void Save() {
     std::fprintf(file,
                  "display_mode=%s\nvsync=%d\nfps_limit=%d\n"
                  "fsr1=%d\nframes_queued=%d\n"
-                 "readback_batch=%d\ntexture_cleanup=%d\nrender_resolution=%s\nengine_fps=%d\nhdr=%d\n"
+                 "readback_batch=%d\ntexture_cleanup=%d\nengine_fps=%d\nhdr=%d\n"
                  "deferred_readback=%d\nstale_readback=%d\nrestart_unconfirmed=%d\n",
                  TlgGraphics::DisplayModeKeys[std::clamp(v.display_mode.load(), 0, 2)].data(),
                  int(v.vsync.load()), v.fps_limit.load(),
                  int(v.fsr1.load()), v.frames_queued.load(),
-                 v.readback_batch.load(), int(v.texture_cleanup.load()), TlgGraphics::Resolutions[std::clamp(v.render_resolution.load(), 0, 5)].data(),
+                 v.readback_batch.load(), int(v.texture_cleanup.load()),
                  v.engine_fps.load(), int(v.hdr.load()), int(v.deferred_readback.load()), int(v.stale_readback.load()),
                  int(v.restart_unconfirmed.load()));
+    // Only a pick for the next start: the launcher takes the line and removes it (issue 368).
+    if (ResolutionPending()) {
+        std::fprintf(file, "resolution=%s\n", TlgGraphics::OutputSizes[v.resolution.load()].data());
+    }
     std::fprintf(file, "frame_generation=%d\n", v.frame_generation.load());
-    std::fprintf(file, "audio_device=%s\naudio_surround=%d\n", v.audio_device.Get().c_str(), int(v.audio_surround.load()));
+    std::fprintf(file, "audio_device=%s\naudio_surround=%d\naudio_mute=%d\n", v.audio_device.Get().c_str(),
+                 int(v.audio_surround.load()), int(v.audio_mute.load()));
     std::fprintf(file, "trophy_key=%s\ntrophy_popup=%d\n", v.trophy_key.Get().c_str(), int(v.trophy_popup.load()));
     std::fprintf(file, "keep_gpu_textures=%d\n", int(v.keep_gpu_textures.load()));
     std::fprintf(file, "shader_prebuild=%d\n", int(v.shader_prebuild.load()));
@@ -974,6 +1041,8 @@ void Save() {
                  int(v.photo_invert_y.load()));
     std::fprintf(file, "trico_drool=%d\n", v.trico_drool.load());
     std::fprintf(file, "trico_helmet=%d\n", v.trico_helmet.load());
+    std::fprintf(file, "boy_look=%d\n", v.boy_look.load());
+    std::fprintf(file, "boy_tattoos=%d\n", v.boy_tattoos.load());
     std::fprintf(file, "trico_fur=%d\n", v.trico_fur.load());
     std::fprintf(file, "button_icons=%d\nhide_hints=%d\n", v.button_icons.load(),
                  int(v.hide_hints.load()));
@@ -1000,7 +1069,7 @@ void Save() {
     if (const int fg = v.dlss_fg_supported >= 0 ? v.dlss_fg_supported.load() : dlss_fg_supported_file; fg >= 0)
         std::fprintf(file, "dlss_fg_supported=%d\n", fg);
     if (fsr4_supported_file >= 0) std::fprintf(file, "fsr4_supported=%d\n", fsr4_supported_file);
-    if (fsr4_default_done) std::fprintf(file, "fsr4_default=1\n");
+    if (!renderer_file.empty()) std::fprintf(file, "renderer=%s\n", renderer_file.c_str());
     // Read by the launcher at start.
     std::fprintf(file, "live_resolution=%s\n", v.live_resolution < 0 ? "auto"
                                                   : v.live_resolution ? "1" : "0");
@@ -1074,10 +1143,13 @@ struct GraphicsPreset {
 
 std::vector<GraphicsPreset> ReadPresets() {
     // Low-end PC (#85, #75): Stock with shadows at 50% distance and Lite shadows (launcher
-    // preset_share GAME_LOWEND).
+    // preset_share GAME_LOWEND); since issue 373 also shadow maps at 1024 (shadow_scale 0, the new engine only: the
+    // Classic renderer keeps 2048). TLG_LEGACY_LOWEND_SHADOW=1 leaves that out (the old preset), as the launcher does.
+    static const bool lowend_1024 = [] { const char* e = std::getenv("TLG_LEGACY_LOWEND_SHADOW"); return e == nullptr || std::string(e) != "1"; }();
     std::vector<GraphicsPreset> list{{"Stock", Normalized(StockLines)},
                                      {"Recommended", Normalized("")},
-                                     {"Low-end PC", Normalized(std::string(StockLines) + "shadow_distance=50\nshadow_lite=1\n")}};
+                                     {"Low-end PC", Normalized(std::string(StockLines) + "shadow_distance=50\nshadow_lite=1\n" +
+                                                                (lowend_1024 ? "shadow_scale=0\n" : ""))}};
     std::vector<std::filesystem::path> files;
     std::error_code error;
     for (const auto& entry : std::filesystem::directory_iterator(PresetDir(), error)) {
@@ -1132,7 +1204,7 @@ int SaveGraphicsPreset(const std::string& name) {
     clean.erase(0, clean.find_first_not_of(' '));
     clean.erase(clean.find_last_not_of(' ') + 1);
     if (clean.empty() || clean == "Stock" || clean == "Recommended" || clean == "Low-end PC" ||
-        clean == "Steam Deck")
+        clean == "Steam Deck" || clean == "Steam Deck FSR 31" || clean == "Steam Deck FSR 4")  // launcher-only entries
         return -1;
     std::error_code error;
     std::filesystem::create_directories(PresetDir(), error);

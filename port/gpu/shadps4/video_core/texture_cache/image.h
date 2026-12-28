@@ -196,6 +196,11 @@ public:
     u64 image_uid{};
     /// tlg: order of the last GPU write, to sync images sharing memory (texture_cache.h).
     u64 alias_generation{};
+    /// tlg (issue 354): a page holding the start (bit 0) or the end (bit 1) of this image, shared
+    /// with other data, was left unwatched after a write to that other data; edge_hash holds the
+    /// hash of this image's bytes on that page from then. Checked when the image is next used.
+    u8 edge_unwatched = 0;
+    u64 edge_hash[2]{};
 
     ImageInfo info;
     Vulkan::Runtime* runtime;

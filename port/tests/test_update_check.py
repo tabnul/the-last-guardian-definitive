@@ -156,6 +156,75 @@ class Check(unittest.TestCase):
         self.assertIsNone(update_check.check(None))
 
 
+class ReleaseListShapes(unittest.TestCase):
+    """Issue #162: the "What's new" list comes from GitHub's /releases answer. Whatever it holds, the
+    launcher gets either None or clean items, never an exception."""
+
+    def random_json(self, rng, depth=0):
+        kinds = ['none', 'int', 'str', 'tag', 'bool', 'list', 'dict', 'release']
+        kind = rng.choice(kinds if depth < 3 else kinds[:5])
+        if kind == 'none':
+            return None
+        if kind == 'int':
+            return rng.randint(-5, 10**12)
+        if kind == 'str':
+            return rng.choice(['', 'x', 'v0.20.0', '日本', 'https://evil.example/a', update_check.DOWNLOADS + 'a b'])
+        if kind == 'tag':
+            return f'v{rng.randint(0, 3)}.{rng.randint(0, 30)}.{rng.randint(0, 9)}-release'
+        if kind == 'bool':
+            return rng.random() < 0.5
+        if kind == 'list':
+            return [self.random_json(rng, depth + 1) for _ in range(rng.randint(0, 4))]
+        if kind == 'dict':
+            return {rng.choice(['tag_name', 'body', 'assets', 'x']): self.random_json(rng, depth + 1)
+                    for _ in range(rng.randint(0, 4))}
+        return {'tag_name': self.random_json(rng, depth + 1) if rng.random() < 0.3 else self.random_json(rng, 3),
+                'draft': self.random_json(rng, 3), 'prerelease': self.random_json(rng, 3),
+                'body': self.random_json(rng, depth + 1), 'published_at': self.random_json(rng, 3),
+                'html_url': self.random_json(rng, 3),
+                'assets': self.random_json(rng, depth + 1) if rng.random() < 0.5 else
+                [{'name': 'tlg-windows-x86_64.zip', 'browser_download_url': self.random_json(rng, 3)}]}
+
+    def test_random_answers_give_clean_items(self):
+        import random
+        rng = random.Random(162)
+        for _ in range(3000):
+            data = self.random_json(rng)
+            try:
+                items = update_check.release_items(data)
+            except Exception as error:  # noqa: BLE001
+                self.fail(f'{type(error).__name__}: {error} for {data!r}')
+            for item in items:
+                self.assertIsInstance(item['tag'], str)
+                self.assertIsInstance(item['version'], tuple)
+                self.assertIsInstance(item['body'], str)
+                self.assertIsInstance(item['date'], str)
+                self.assertTrue(all(link.startswith(update_check.DOWNLOADS) for link in item['assets'].values()))
+            update_check.since('v0.16.0-release', items)
+
+    def test_list_network_failures_and_odd_bodies(self):
+        for error in (urllib.error.URLError('offline'), socket.timeout('slow'), TimeoutError(), OSError('reset'),
+                      urllib.error.HTTPError(update_check.LIST_API, 403, 'rate limited', {}, None)):
+            with mock.patch('urllib.request.urlopen', side_effect=error):
+                self.assertIsNone(update_check.release_list(), error)
+        for body in (b'', b'not json', b'\xff\xfe', b'null', b'{}', b'{"message": "Not Found"}'):
+            with mock.patch('urllib.request.urlopen', answer_of(body)):
+                self.assertIn(update_check.release_list(), (None, []), body)
+
+    def test_requests_carry_a_timeout(self):
+        """A hanging GitHub must end in the request itself, not keep a thread forever."""
+        seen = []
+
+        def opener(_request, timeout=None):
+            seen.append(timeout)
+            raise urllib.error.URLError('offline')
+        with mock.patch('urllib.request.urlopen', opener):
+            update_check.latest()
+            update_check.release_list()
+        self.assertEqual(len(seen), 2)
+        self.assertTrue(all(isinstance(value, (int, float)) and 0 < value <= 10 for value in seen), seen)
+
+
 class Texts(unittest.TestCase):
     def test_every_pack_formats_the_notice(self):
         for path in sorted(LANG.glob('*.json')):
@@ -221,6 +290,139 @@ class Window(unittest.TestCase):
                     self.root.update()
             self.home_works(app)
             self.assertEqual(bool(app.home.find_withtag('update')), outcome is hit, outcome)
+
+    def test_hanging_github_never_delays_the_start(self):
+        """No network, or GitHub answering very slowly: the start of the launcher does not wait."""
+        import threading
+        import time
+        gate = threading.Event()
+
+        def hanging(*_args, **_kwargs):
+            gate.wait(10)
+            raise urllib.error.URLError('too slow')
+        app = self.tlg.Launcher(self.root)
+        app.update_checked, app.update_found = False, None
+        app.settings['update_check'] = True
+        try:
+            with mock.patch('urllib.request.urlopen', hanging), \
+                    mock.patch.object(update_check, 'own_version', return_value='v0.16.0-release'):
+                started = time.monotonic()
+                app.start_update_check()
+                for _ in range(10):
+                    self.root.update()
+                self.assertLess(time.monotonic() - started, 1.0)
+                self.home_works(app)
+                self.assertFalse(app.home.find_withtag('update'))
+        finally:
+            gate.set()
+
+    # -- the "What's new" window (issue #162) ------------------------------------------------------
+    NOTE = ('v0.20.0\n\n- **DLSS stays on in the cave** (#157). Details here.\n- Plain change. More.\n\n'
+            'Thanks @someone.\n\n## Download\n\n- Windows: `tlg-windows-x86_64.zip`\n')
+
+    def item(self, tag='v0.20.0-release', body=NOTE, assets=None):
+        return {'tag': tag, 'version': update_check.parse(tag), 'url': update_check.RELEASES, 'body': body,
+                'date': '2026-12-11', 'assets': assets if assets is not None else
+                {'tlg-windows-x86_64.zip': update_check.DOWNLOADS + 'v0.20.0-release/tlg-windows-x86_64.zip'}}
+
+    def open_window(self, answer, wait=True):
+        """The window as a v0.16.0 player sees it, with release_list() answering `answer` (a value, an
+        exception, or a callable)."""
+        app = self.tlg.Launcher(self.root)
+        kwargs = ({'side_effect': answer} if callable(answer) or isinstance(answer, Exception)
+                  else {'return_value': answer})
+        patch = mock.patch.object(update_check, 'release_list', **kwargs)   # before the fetch thread starts
+        patch.start()
+        self.addCleanup(patch.stop)
+        with mock.patch.object(update_check, 'own_version', return_value='v0.16.0-release'):
+            window = self.tlg.UpdateWindow(app, update_check.RELEASES)
+        loading = app.t('whatsnew_loading')
+        for _ in range(60 if wait else 0):
+            self.root.after(50)
+            self.root.update()
+            if str(window.heading.cget('text')) != loading:
+                break
+        return app, window
+
+    def body_text(self, window):
+        return window.body.get('1.0', 'end')
+
+    def test_window_offline(self):
+        for answer in (None, urllib.error.URLError('offline'), RuntimeError('boom')):
+            app, window = self.open_window(answer)
+            self.assertEqual(window.heading.cget('text'), app.t('whatsnew_offline'), answer)
+            self.assertEqual(str(window.install_button.cget('state')), 'disabled')
+            window.close()
+
+    def test_window_with_hanging_github_opens_at_once(self):
+        import threading
+        import time
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        started = time.monotonic()
+        app, window = self.open_window(lambda *_a, **_k: gate.wait(10) and None, wait=False)
+        self.root.update()
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertEqual(window.heading.cget('text'), app.t('whatsnew_loading'))
+        window.close()                          # closing while it loads is fine
+        gate.set()
+        for _ in range(5):
+            self.root.after(50)
+            self.root.update()
+
+    def test_window_shows_versions_dates_and_changes_only(self):
+        app, window = self.open_window([self.item(), self.item('v0.19.2-release', '- **Older fix** (#153). x')])
+        text = self.body_text(window)
+        for wanted in ('v0.20.0-release', '2026-12-11', 'DLSS stays on in the cave (#157)', 'Plain change.',
+                       'v0.19.2-release', 'Older fix (#153)'):
+            self.assertIn(wanted, text)
+        for unwanted in ('Details here', 'Thanks', 'Download', '**'):
+            self.assertNotIn(unwanted, text)
+        # From source Install is off (it would overwrite the checkout); the reason is shown.
+        self.assertEqual(str(window.install_button.cget('state')), 'disabled')
+        self.assertTrue(window.status.cget('text'))
+        window.close()
+
+    def test_documented_format_end_to_end(self):
+        """docs/releasing.md's example, made into a release page the way CI does, in the window."""
+        repo = Path(__file__).resolve().parents[2]
+        doc = (repo / 'docs' / 'releasing.md').read_text(encoding='utf-8')
+        example = doc.split('```markdown\n', 1)[1].split('```', 1)[0]
+        import release_notes
+        self.assertEqual(release_notes.check(example), [])       # the doc's own example passes CI
+        page = (repo / '.github' / 'release-template.md').read_text(encoding='utf-8')
+        page = page.replace('{{CHANGES}}', example).replace('{{REPO}}', 'o/r').replace(
+            '{{TAG}}', 'v0.21.0-release').replace('{{COMMIT}}', 'abc1234')
+        banner = '> [!IMPORTANT]\n> **Read this first.** Text.\n\n<!-- launcher: manual-install -->\n'
+        app, window = self.open_window([self.item('v0.21.0-release', banner + page), self.item(body=page)])
+        text = self.body_text(window)
+        for wanted in ('v0.21.0-release', 'One-click update in the launcher (#162)',
+                       'Boy no longer falls through the floor in the tower (#170)', 'Small fixes:',
+                       'The Sharpening box works on the first click (#150)'):
+            self.assertIn(wanted, text)
+        for unwanted in ('Thanks', 'Shaders are built', 'Download', 'What you need', 'CUSA', '**', 'launcher:'):
+            self.assertNotIn(unwanted, text)
+        self.assertIn('Read this first', window.banner.cget('text'))
+        window.close()
+
+    def test_window_survives_odd_notes(self):
+        odd = [self.item(body=''), self.item('v0.19.0-release', body='## Only a heading\n\ntext'),
+               self.item('v0.18.0-release', body='> [!IMPORTANT]\n> **Big**\n<!-- launcher: manual-install -->'),
+               self.item('v0.17.0-release', body='```\nunclosed fence\n- **x'), self.item('v0.16.1-release', assets={})]
+        app, window = self.open_window(odd)
+        self.assertIn('v0.17.0-release', self.body_text(window))
+        self.assertIn('Big', window.banner.cget('text'))
+        window.close()
+        # Items that are not what release_items() makes, and note helpers that raise: the window still answers.
+        for answer in ([{'tag': 'v0.20.0-release'}], ['junk'], 'junk', [self.item(body=None)]):
+            app, window = self.open_window(answer)
+            self.assertTrue(window.alive())
+            window.close()
+        with mock.patch('release_notes.changes', side_effect=RuntimeError('boom')), \
+                mock.patch('release_notes.alerts', side_effect=RuntimeError('boom')):
+            app, window = self.open_window([self.item()])
+            self.assertIn('DLSS stays on in the cave', self.body_text(window))   # shown as written
+            window.close()
 
 
 if __name__ == '__main__':

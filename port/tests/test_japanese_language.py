@@ -67,7 +67,7 @@ class JapaneseLanguageTests(unittest.TestCase):
 
     def test_other_regions_and_versions_are_not_advertised(self):
         for title, version in [('CUSA03627', '01.03'), ('CUSA04936', '01.03'),
-                               ('CUSA04943', '01.03'), ('CUSA99999', '01.03'),
+                               ('CUSA04937', '01.03'), ('CUSA99999', '01.03'),
                                ('CUSA03745', '01.00'), ('CUSA03745', '01.04')]:
             self.metadata(title, version)
             self.assertFalse(tlg_run.japanese_fallback_available(self.game))

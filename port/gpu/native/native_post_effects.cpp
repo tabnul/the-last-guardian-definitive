@@ -25,6 +25,7 @@
 #include "native/native_draw.h"
 #include "native/native_hooks.h"
 #include "native/native_post_effects.h"
+#include "native/native_scene_cull.h"
 
 namespace Core::NativePostEffects {
 namespace {
@@ -258,7 +259,7 @@ void ShadowViewRows(Sink&& sink) {
             std::memcpy(matrix, reinterpret_cast<const void*>(Global(0x024fd840)), 0x20);
             std::memcpy(matrix + 8, reinterpret_cast<const void*>(Global(0x024fd820)), 0x20);
         }
-        const float size = static_cast<float>(R<u32>(device + 0x4118));
+        const float size = static_cast<float>(Core::NativeSceneCull::ShadowFilterSize(R<u32>(device + 0x4118)));
         const u32 words[4] = {std::bit_cast<u32>(size), std::bit_cast<u32>(R<float>(Global(0x024f14dc)) / size), R<u32>(holder + 8), R<u32>(holder + 4)};
         sink(slot, matrix, words, regular);
     }

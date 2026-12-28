@@ -722,6 +722,21 @@ u64 PS4_SYSV_ABI JobSubmit(u64 handle, u64 job_slot, u64, u64, u64, u64, u64, u6
     return 1;
 }
 
+namespace {
+/// TLG_LEGACY_JOB_DONE=1: our job run without the note that a job's callback has ended (the state before 2026-12-25, issue 60).
+bool JobDoneOff() {
+    static const bool on = [] { const char* e = std::getenv("TLG_LEGACY_JOB_DONE"); return e != nullptr && e[0] == '1'; }();
+    return on;
+}
+/// A job's callback (+ 8) on its body, then the note the engine's job run gets from the hooks behind that call (NativeDraw::JobCallbackDone).
+void RunJobCallback(u64 job) {
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(R<u64>(job + 8))(job + 0x30);
+    if (!JobDoneOff()) {
+        NativeDraw::JobCallbackDone(job);
+    }
+}
+} // namespace
+
 u64 PS4_SYSV_ABI JobRun(u64 system, u64 job, u64, u64, u64, u64, u64, u64) {
     // 0x01e4baf0 (system, job): the job's owner task is this thread's current task (TCB - 0x18) while its callback (+ 8) and then its record's first slot
     // (*(job + 0x30)) run on job + 0x30 (kind bit 0x40: one priority step higher meanwhile); its signal group released (0x01e4bd50); the job back on the
@@ -741,13 +756,13 @@ u64 PS4_SYSV_ABI JobRun(u64 system, u64 job, u64, u64, u64, u64, u64, u64) {
     W<u64>(tcb - 0x18, owner);
     using Body = void(PS4_SYSV_ABI*)(u64);
     if ((R<u8>(job + 0x24) & 0x40) == 0) {
-        reinterpret_cast<Body>(R<u64>(job + 8))(job + 0x30);
+        RunJobCallback(job);
         reinterpret_cast<Body>(R<u64>(R<u64>(job + 0x30)))(job + 0x30);
     } else {
         s32 priority = 0;
         CallG(GetPrio, CallG(PthreadSelf), reinterpret_cast<u64>(&priority));
         CallG(SetPrio, CallG(PthreadSelf), static_cast<u64>(static_cast<u32>(priority - 1)));
-        reinterpret_cast<Body>(R<u64>(job + 8))(job + 0x30);
+        RunJobCallback(job);
         reinterpret_cast<Body>(R<u64>(R<u64>(job + 0x30)))(job + 0x30);
         CallG(SetPrio, CallG(PthreadSelf), static_cast<u64>(static_cast<u32>(priority)));
         job_runs_raised.fetch_add(1, std::memory_order_relaxed);

@@ -9,6 +9,9 @@ namespace Core::NativeGameTime {
 
 /// Hook handler by name ("env_phase_dt", "particle_dt_a", "particle_dt_b", "particle_dt_c"), 0 when the name is not one of them.
 u64 FindHandler(const char* name);
+/// This frame's time * 30 (1 at 30 FPS, 0.5 at 60), for native bodies that replace a function with one of the hooks above: the hook inside it then never runs.
+/// 1 with TLG_GAME_TIME=0 or TLG_LEGACY_GAME_TIME=1.
+float FrameFactor();
 /// Publishes the counters to the debug server (/stats key "game_time").
 void Report();
 /// Frame pacing study: records the engine clock's raw frame time, the step the game uses, its carried error and smoothed time as a timeline event (GameClock)

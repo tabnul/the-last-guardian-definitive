@@ -5,6 +5,7 @@
 <p align="center">
   <a href="https://github.com/tabnul/the-last-guardian-definitive/releases/latest"><img src="https://img.shields.io/github/v/release/tabnul/the-last-guardian-definitive?label=download&style=for-the-badge&color=d9a441" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-2f6f4f?style=for-the-badge" alt="Windows and Linux">
+  <a href="#verified-on"><img src="https://img.shields.io/badge/steam%20deck-30%20FPS%20profiles-1a7f64?style=for-the-badge&logo=steamdeck&logoColor=white" alt="Steam Deck: 30 FPS profiles"></a>
   <a href="port/LICENSE"><img src="https://img.shields.io/badge/license-GPL--2.0-555?style=for-the-badge" alt="GPL-2.0"></a>
   <a href="https://playported.com/ports/1466-the-last-guardian/"><img src="https://playported.com/badge.svg" alt="Listed on PlayPorted"></a>
   <a href="https://recomplauncher.com/game/the-last-guardian-definitive"><img src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" alt="Get it on RecompLauncher" height="28"></a>
@@ -13,7 +14,9 @@
 <p align="center"><i>A fan project, by fans, for fans.</i></p>
 
 An unofficial Windows and Linux PC port of The Last Guardian (PS4). The game code runs natively on
-your CPU. The graphics still go through a translation layer based on the shadPS4 emulator. It adds
+your CPU. The graphics go through a translation layer based on the shadPS4 emulator, or through the
+[Arico Engine](docs/arico-engine.md) by @thearturord (new), which skips that layer: faster,
+and true to the game at high frame rates. It adds
 DLSS and FSR, frame generation, ultrawide support, an optional texture pack, an in-game graphics menu
 and a [photo mode](#photo-mode).
 It also brings back many
@@ -22,6 +25,9 @@ see [Cut and hidden content](#cut-and-hidden-content) and the [full guide](docs/
 
 > **Work in progress:** we are bringing back much more that the developers cut, or that the game
 > keeps locked behind its trophies. New finds arrive with each release.
+
+> **Tested on Steam Deck:** every release is checked on a Steam Deck before it goes out, aimed at
+> a steady 30 FPS. Pick a Steam Deck entry in the launcher's preset list.
 
 > **Playable from start to end:** you can play the whole game through at any frame rate, up to
 > 120 FPS and beyond.
@@ -37,14 +43,27 @@ No game files are included. You need your own copy, dumped from your own PS4.
 
 **Made by us, not in any version of the game:**
 
+- **[Arico Engine (new)](docs/arico-engine.md):** a new graphics engine by
+  @thearturord that skips the PS4 emulation layer. Faster on every PC (60% on a Steam Deck in the
+  heaviest scenes), the game as designed at high frame rates, and built for the future, with ray tracing and
+  more within reach.
+  It is the default renderer: the game starts with it. If something looks wrong, switch back to the
+  *Classic Engine (maintenance mode)* under *Renderer* on the launcher's Video page. The Classic Engine
+  still gets fixes, but no new features.
 - **[Photo mode](#photo-mode):** freeze the world, fly a free camera anywhere and save lossless
   PNG screenshots at full render resolution.
 - **[Free camera, live world](#photo-mode):** unfreeze the world and keep the free camera. Watch
   events unfold from any angle you like, or play the game itself from that angle while the camera
   stays where you put it.
-- **[ICO horns](#ico-horns-only-in-this-port):** the Horned Apparel outfit finally gives the boy
+- **[ICO horns](docs/extras.md#made-for-ico-fans-ico-horns):** the Horned Apparel outfit finally gives the boy
   Ico's horns. Optional, off by default.
-- **[Foxtail toy](#foxtail-toy-only-in-this-port):** the developers cut the boy's foxtail toy
+- **[Boy's look](docs/extras.md#the-boys-look):** *"Be among the chosen ones,"* the game tells
+  you. Now you get to pick which one. Play as any of the village children, or as the tattoo boy.
+  Off by default.
+- **[Tattoos](docs/extras.md#the-boys-tattoos):** choose how the tattoos on the boy's skin look for
+  the whole game: as in the story, none, full, full and glowing, or faded. Only his skin changes.
+  Off by default.
+- **[Foxtail toy](docs/extras.md#the-foxtail-toy):** the developers cut the boy's foxtail toy
   (nekojarashi, "cat teaser") before release. We remade it: the boy waves it, claps, and Trico
   pounces like a cat. Optional, off by default.
 - **[Quit directly](#controllers-and-languages):** quit the game from anywhere with a controller
@@ -130,18 +149,28 @@ No game files are included. You need your own copy, dumped from your own PS4.
 
 1. Download the latest build from [Releases](https://github.com/tabnul/the-last-guardian-definitive/releases).
 2. Put the game files in one folder, with update 01.03, about 25 GB. Supported discs: CUSA03627
-   (US), CUSA03745 (EU), CUSA04936 (Korea), CUSA04937 (Asia) and CUSA04943 (China).
+   (US), CUSA03745 (EU), CUSA04936 (Asia/Korea) and CUSA04937 (Asia).
+   **Update 01.03 is required:** without it the game does not start (it shows a message saying so).
    The full list is in [docs/game-files.md](docs/game-files.md). How to dump your own copy:
    [Dumping your own copy](port/packaging/README-player.md#dumping-your-own-copy).
 3. For audio, copy `libSceNgs2.sprx` from your PS4 firmware into `system_lib/` next to the executable.
 4. Start the launcher, pick the game folder and press **Play**.
 
-**Stuck at 30 FPS?** 60 FPS and Unlocked need the 1.03 game code in `eboot.bin`. The port checks
-the exact bytes it changes, so any 1.03 dump works (US or EU, PS4 or PS5 dump tool). When the
-check fails, the game safely runs at 30 FPS and the launcher shows a warning next to Play. The
-usual cause is a folder where the update was not merged on top of the base game, or an
-`eboot.bin` that was already changed by another patch or cheat. Dump the game again with update
-01.03 and copy its `eboot.bin` over the old one.
+**Updating:** click the "new release" line in the launcher and then **Install**, or extract the new release over your current folder. Saves and settings live in `user/`,
+which the download does not contain, so they are kept. A clean install and more details:
+[Updating to a new version](port/packaging/README-player.md#updating-to-a-new-version).
+
+**"The game cannot start" / "install update 01.03"?** The port is made for the game code of
+update 01.03 in `eboot.bin`. It checks the code itself, not the file hash, so any 1.03 dump works
+(US or EU, PS4 or PS5 dump tool). Other game code (the base game alone, another update) cannot
+work with the port's fixes, so the game refuses to start, also when it is started from another
+launcher such as RecompLauncher. The usual cause is a folder where the update was not merged on
+top of the base game. Dump the game again with update 01.03 and copy its `eboot.bin` over the old
+one.
+
+**Stuck at 30 FPS?** 60 FPS and Unlocked also need the exact bytes they change. When `eboot.bin`
+was already changed by another patch or cheat, the game safely runs at 30 FPS and the launcher
+shows a warning next to Play. Copy a clean 1.03 `eboot.bin` over it.
 
 **Save half the disk space:** the port can play the game straight from one packed file. In the
 launcher, under Game folder, press **Pack…** to turn the folder into a `.zar` file (about 26 GB
@@ -178,8 +207,6 @@ launcher's Controller page.
 Press **Insert** in game to change settings while you play, or pick **PC Settings** in the game's
 own Options list (title screen and pause menu); the launcher has the same settings.
 
-<p align="center"><img src="docs/screenshots/pc-settings-row.jpg" width="50%" alt="The game's Options list with the new PC Settings row"></p>
-
 Each setting shows what the game originally used and what we recommend.
 
 - **Resolution:** the game renders at your window size, 21:9 and 32:9 included. At 21:9 the menus
@@ -200,9 +227,12 @@ Each setting shows what the game originally used and what we recommend.
   up only matter in the unlocked mode. A few scenes always drop to 30 FPS for a moment to fix a game
   bug (the falling and collapsing bridges, Trico's jump down from the last pillar in the Condor Clash
   stage); no limit setting overrules that.
-- **Steam Deck (experimental):** a graphics preset in the launcher, next to Stock and
-  Recommended, sets the game up for a Steam Deck: 1280x800, 30 FPS, no upscaling, frame
-  generation off, and every graphics setting at Stock (as on PS4). It is new and still being tuned: tell us how it runs.
+- **Steam Deck (experimental):** the **Steam Deck FSR 4** entry in the launcher's preset list,
+  next to Stock and Recommended. It turns on the [Arico Engine](docs/arico-engine.md) and sets
+  1280x800 with Quality upscaling, a 30 FPS lock, no frame generation, lighter shadows (50 m),
+  shadow timing and two Steam Deck debug flags. Ambient occlusion and the far landscape stay on.
+  Picking another preset puts the renderer and the flags back as they were. Every release is
+  checked on a Steam Deck, aimed at a steady 30 FPS. Tell us how it runs.
 - **Shader stutter:** shaders are prepared at start from shader recipes (from
   [bloodborne_pc](https://github.com/deadinside28/bloodborne_pc) by @deadinside28), so new
   drivers and updates don't bring the stutter back. The port also comes with a shader list: on
@@ -238,7 +268,7 @@ The in-game menu also has:
 | | |
 |---|---|
 | Presets | Stock, Recommended (default) and your own, shareable as a `.json` file |
-| Shadows | 2048, 4096 or 8192 shadow maps |
+| Shadows | Low (1024, Arico Engine only), Medium (2048, default) or High (4096) |
 | Camera | Field of view from 50 to 110 degrees |
 | Effects | Ambient occlusion, bloom, reflections, motion blur, vignette, sharpening, fog |
 | Textures | LOD bias, anisotropic filtering up to 16x |
@@ -259,7 +289,7 @@ Settings that made no visible difference were left out; see
 | RX 9060 XT | SteamOS, Windows 11 | 1920x1080, FSR 4 AA | 60-100 |
 | RX 6600 | SteamOS | 1920x1080, FSR 3.1 AA, 60 FPS cap | mostly 60 |
 | RX 580 | Windows | 1920x1080 | steady 30 (capped) in the starting area; not measured further |
-| Steam Deck | SteamOS | 1280x800 | works, but under 20 in heavy scenes |
+| Steam Deck | SteamOS | Steam Deck entries (Arico Engine, 1280x800, Quality upscaling) | 30 lock; without it the 10 heaviest scenes run 30-37 FPS (FSR 3.1) / 28-33 (FSR 4), lighter scenes 36-52 / 33-44 |
 
 <details>
 <summary>Screenshots: stock vs this port</summary>
@@ -336,6 +366,11 @@ outfit finally gives the boy Ico's horns.
 
 <p align="center"><a href="docs/extras.md#made-for-ico-fans-ico-horns"><img src="docs/screenshots/extras/outfits.jpg" width="100%" alt="The boy in Enduring Attire, Homecoming, Warrior, Horned Apparel, and Horned Apparel with ICO horns, and from behind with the Featherpainter idol"></a></p>
 
+**[Boy's look](docs/extras.md#the-boys-look):** *"Be among the chosen ones,"* the game tells you.
+Now you get to pick which one: any of the village children, or the tattoo boy.
+
+<p align="center"><a href="docs/extras.md#the-boys-look"><img src="docs/screenshots/extras/boy-looks.jpg" width="100%" alt="The boy, the ten village children and the tattoo boy, all standing on the garden terrace"></a></p>
+
 **[Foxtail toy](docs/extras.md#the-foxtail-toy), only in this port:** the developers cut the boy's
 cat teaser. We remade it: the boy waves it, and Trico pounces like a cat.
 
@@ -369,7 +404,8 @@ The game mixes in 7.1. Set Windows (or your Linux sound server) to 5.1 or 7.1 an
 goes to its own speaker; on a stereo device you get a stereo mix-down. In the launcher (Settings,
 Audio) or the in-game menu (Controls, Sound) you can pick the **output device** and turn on
 **Always send 7.1**: then a stereo headset gets all 8 channels, so Windows Sonic or Dolby Atmos for
-Headphones turn them into headphone surround. Both apply at the next start.
+Headphones turn them into headphone surround. Both apply at the next start. **Mute game sound**, in the
+same place, silences only the game; in the in-game menu it works at once.
 
 ## Soundtrack
 

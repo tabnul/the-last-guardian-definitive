@@ -83,6 +83,63 @@ def latest(timeout=5):
         return None
 
 
+LIST_API = f'https://api.github.com/repos/{REPO}/releases?per_page=100'
+DOWNLOADS = f'https://github.com/{REPO}/releases/download/'
+_MAX_LIST = 4 * 1024 * 1024
+
+
+def release_items(data):
+    """The published releases in a /releases answer, newest first: dicts with tag, version (tuple),
+    url (release page), body (Markdown notes), date (YYYY-MM-DD) and assets {name: download url}.
+    Drafts, pre-releases, other tag forms and download links outside this repository are left out."""
+    items = []
+    if not isinstance(data, list):
+        return items
+    for entry in data:
+        if not isinstance(entry, dict) or entry.get('draft') or entry.get('prerelease'):
+            continue
+        version = parse(entry.get('tag_name'))
+        if version is None:
+            continue
+        found = answer(entry)
+        assets = {}
+        for asset in entry.get('assets') or []:
+            if not isinstance(asset, dict):
+                continue
+            name, link = asset.get('name'), asset.get('browser_download_url')
+            if (isinstance(name, str) and isinstance(link, str) and link.startswith(DOWNLOADS)
+                    and link.isprintable() and ' ' not in link):
+                assets[name] = link
+        body = entry.get('body')
+        date = entry.get('published_at')
+        items.append({'tag': found[0], 'version': version, 'url': found[1],
+                      'body': body if isinstance(body, str) else '',
+                      'date': date[:10] if isinstance(date, str) else '', 'assets': assets})
+    items.sort(key=lambda item: item['version'], reverse=True)
+    return items
+
+
+def release_list(timeout=10):
+    """Every published release (release_items), newest first; None on any failure. Only asked for when
+    the player opens the "What's new" window, so the start of the launcher still makes one small request."""
+    try:
+        request = urllib.request.Request(LIST_API, headers={'Accept': 'application/vnd.github+json',
+                                                            'User-Agent': 'tlg-launcher'})
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            data = json.loads(response.read(_MAX_LIST).decode('utf-8'))
+        return release_items(data)
+    except Exception:  # noqa: BLE001 - offline, GitHub down, rate limited, bad JSON
+        return None
+
+
+def since(current, items):
+    """The releases newer than the current version, newest first (the notes the player has not seen)."""
+    mine = parse(current)
+    if not mine:
+        return []
+    return [item for item in items or [] if item['version'] > mine]
+
+
 def newer(current, release):
     """The release tag when it is newer than the current release build; else None."""
     mine, theirs = parse(current), parse(release)

@@ -718,7 +718,7 @@ bool IsGameHook(std::string_view name) noexcept {
     // (src/probe.c install_slowmo_step) already set the game's step.
     static constexpr std::string_view game[] = {"LuaDumpLoadBuffer", "GameTimeEnvPhase", "GameTimeParticleA", "GameTimeParticleB",
                                                 "GameTimeParticleC", "GameTimeAttachPull",
-                                                "FrameCountFootPins", "FrameCountWingStep", "FrameCountBreakDelay", "FrameCountWorkDefault",
+                                                "FrameCountFootPins", "FrameCountWingStep", "FrameCountBreakDelay", "FrameCountWorkDefault", "FrameCountImpactPost",
                                                 "ProbeWorkFallback"};
     for (const auto g : game) {
         if (name == g) {
@@ -728,7 +728,7 @@ bool IsGameHook(std::string_view name) noexcept {
     return false;
 }
 
-void InstallForEboot(VAddr base, u64 image_size, bool game_only) {
+bool InstallForEboot(VAddr base, u64 image_size, bool game_only) {
     g_eboot_base.store(base, std::memory_order_release);
     struct ReadyAtExit {
         ~ReadyAtExit() {
@@ -745,14 +745,14 @@ void InstallForEboot(VAddr base, u64 image_size, bool game_only) {
     const std::string text = Core::BuiltinData::Read(MemoryPatcher::g_game_serial, ".hooks.json", source);
     if (text.empty()) {
         TLG_LOG(HOOK, Error, "guest hooks: no {}.hooks.json (user folder or built in): the backend gets no engine calls", MemoryPatcher::g_game_serial);
-        return;
+        return false;
     }
     nlohmann::json config;
     try {
         config = nlohmann::json::parse(text);
     } catch (const std::exception& e) {
         TLG_LOG(HOOK, Error, "guest hooks: cannot read {}: {}", source, e.what());
-        return;
+        return false;
     }
     TLG_LOG(HOOK, Info, "guest hooks: {}", source);
 
@@ -790,7 +790,7 @@ void InstallForEboot(VAddr base, u64 image_size, bool game_only) {
         if (mismatches != 0) {
             TLG_LOG(HOOK, Error, "guest hooks: {} hooks do not match this build of the game (the hook file is made for The Last Guardian 1.03): no hook is installed",
                       mismatches);
-            return;
+            return false;
         }
 
         u32 installed = 0;
@@ -905,10 +905,10 @@ void InstallForEboot(VAddr base, u64 image_size, bool game_only) {
     }
 
     if (hooks.empty()) {
-        return;
+        return false;
     }
     if (!log_csv) {
-        return;
+        return true;
     }
     const auto log_dir = Common::FS::GetUserPath(Common::FS::PathType::LogDir);
     counts_file.open(log_dir / "guest_hooks.csv", std::ios::trunc);
@@ -933,6 +933,7 @@ void InstallForEboot(VAddr base, u64 image_size, bool game_only) {
     fault_ring = std::make_unique<FaultRecord[]>(FaultRingSize);
     fault_file.open(log_dir / "write_faults.csv", std::ios::trunc);
     fault_file << "frame,page,npages,rip,st0,st1,st2\n";
+    return true;
 }
 
 u64 FaultRip() {

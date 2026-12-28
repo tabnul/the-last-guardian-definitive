@@ -74,6 +74,12 @@ enum CaptureStage : u32 {
     StageEncoderSubmit = 8, ///< encoder: queue submit
     StageEncoderIdle = 9,  ///< encoder: waited for work
     StageRasterHandoffWait = 10, ///< raster: waited for the encoder's queue to have room
+    // The new engine's frame stream (issue 371: where the GPU waits; port/tools/dev/timeline_gpu_gaps.py). Recorded only while a capture runs.
+    StageStreamClosed = 11,       ///< a frame stream submission was closed (its work is complete; it is recorded and handed to the driver next): arg2 = its timeline value
+    StageStreamClosedByGame = 12, ///< the submission was closed by the game's submit of a queue: arg low byte = 1 graphics, 2 async compute; arg2 = its timeline value
+    StageStreamQueueSubmit = 13,  ///< the submission was handed to the driver (after vkQueueSubmit2 returned): arg2 = its timeline value
+    StageStreamLockWait = 14,     ///< the frame stream waited for the shared queue lock before that hand-over: duration = the wait, arg2 = the timeline value
+    StagePresentCall = 15,        ///< the presenter's present call, made under the shared queue lock: duration = the call
 };
 
 struct Event {

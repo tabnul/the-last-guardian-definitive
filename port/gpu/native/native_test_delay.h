@@ -12,7 +12,8 @@
 ///   TLG_TEST_DELAY_RENDER_US=<us>    the engine's render thread, once a frame (the flip, before it waits for the recording side)
 ///   TLG_TEST_DELAY_RESOLVER_US=<us>  the resolver thread (vkb:Recorder), once a frame (a job of the frame's first graphics submit after the flip)
 ///   TLG_TEST_DELAY_RECORD_US=<us>    the recording thread that records that submission (vkb:Record1 / 2), once a frame
-///   TLG_TEST_DELAY_GPU_US=<us>       the GPU, once a frame: a serial spin in that submission (SM clock cycles at TLG_TEST_DELAY_GPU_MHZ, default 2250: the 4090 under the 270 W cap)
+///   TLG_TEST_DELAY_GPU_US=<us>       the GPU, once a frame: a serial spin in that submission (its length per step is measured with
+///                                    timestamps on the machine; at most 1 s a frame, below the GPU watchdog; the report says how long it really ran)
 ///   TLG_TEST_DELAY_PRESENT_US=<us>   the presenter thread, before each present
 ///   TLG_TEST_DELAY_TASK=<name>@<us>[+<name>@<us>...]   an engine task (a span of the spans file: copy CUSA03627.spans.json.study to .spans.json), at each run's end;
 ///                                    <name> with or without "Task:"

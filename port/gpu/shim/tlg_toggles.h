@@ -99,6 +99,16 @@ enum : std::uint64_t {
     /// reuses that volume (old: as a view when not larger in bytes, else expanded with a copy of
     /// the old slices). New: the cached volume is replaced and the request built from memory.
     Volume3DReuseOld = 8192,
+    /// Issue 354: a texture's bytes on a first or last page shared with other data are no
+    /// longer compared after that page was left unwatched (the old behaviour; env
+    /// TLG_LEGACY_TEXTURE_EDGES=1 does the same from the start).
+    TextureEdgesOld = 16384,
+    /// Issue 354: not an optimization; switching it on compares every cached texture once with
+    /// what an upload from game memory or GPU data would give now (TLG_TEXTURE_CHECK).
+    TextureCheckNow = 32768,
+    /// Arico: shadow softening in pixels of the enlarged shadow map (narrower edges at 4096),
+    /// as before; bit clear: as wide as at the game's own size, like the Classic Engine.
+    ShadowSoftNarrow = 65536,
 };
 inline bool Disabled2(std::uint64_t bit) {
     return (__atomic_load_n(&runtime_disabled_optimizations2, __ATOMIC_RELAXED) & bit) != 0;
@@ -162,6 +172,7 @@ inline std::string scene_label{"(boot)"};
 /// The label is kept always (once per scene change): the open items log names the scene a hit came from (native_debug_server.cpp, RareEvents::OpenItem).
 inline void SetScene(std::string_view label) {
     {
+        // Kept always (once per scene): the AA warnings name the scene too.
         std::scoped_lock lock{scene_label_mutex};
         scene_label.assign(label);
     }

@@ -19,6 +19,7 @@ import threading
 import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+import tkinter.font as tkfont
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Started as a script this module is __main__; without this alias `import tlg_launcher` (langpack)
@@ -26,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.modules.setdefault('tlg_launcher', sys.modules[__name__])
 import backports_table  # noqa: E402
 import game_image  # noqa: E402
+import input_method  # noqa: E402
 import langpack  # noqa: E402
 import logtail  # noqa: E402
 import pad_page  # noqa: E402
@@ -118,6 +120,17 @@ TEXT = {
     'game_tail_climb': "Trico's tail climbing fix",
     'game_tail_climb_hint': "Experimental: the boy should no longer climb in place on Trico's moving tail. Changes the game's climbing code, so it works on every graphics card. Not fully tested: letting go, shake-offs, ropes and chains may behave differently. By @YsraEstudos. On by default.",
     'flags_rdna': 'RDNA2: possible improvements',
+    'flags_deck': 'Steam Deck',
+    'deck_job_sleep': 'Workers sleep while blocked',
+    'deck_job_sleep_hint': ("The game's worker threads sleep instead of spinning while they wait for each other. "
+                            'On the Steam Deck the processor and the graphics share one power budget, so the '
+                            'graphics get more: about 14% more FPS on average there, most in fights. On a desktop PC '
+                            'it costs FPS. The Steam Deck entries in the graphics presets turn it on, together with '
+                            'Trico attachment order.'),
+    'deck_sr2_edge': 'Trico attachment order',
+    'deck_sr2_edge_hint': ("By @thearturord, thanks! Makes Trico's attachment step wait until the game has reset its "
+                           'item table, so the sleeping workers cannot change the order. Use it together with '
+                           "'Workers sleep while blocked'."),
     'rdna_memory_priority': 'Memory priority',
     'rdna_memory_priority_hint': 'Tells the graphics driver which memory matters most, so it stays on the card. May help older AMD cards (RDNA2, such as RX 6000). No gain measured on newer cards. By @YsraEstudos. Off by default.',
     'rdna_wave64': 'Wave64 shader stages',
@@ -135,6 +148,7 @@ TEXT = {
                         "named by the stage it plays in, with the game's own working name where it has one. The music is "
                         "mixed in surround: pick Stereo for two speakers or headphones, 5.1 surround for a surround set."),
     'soundtrack_piece': 'Piece {n}',
+    'soundtrack_fight': 'Soldier fight, layer {n}',
     'soundtrack_length': 'Length',
     'soundtrack_play': 'Play',
     'soundtrack_pause': 'Pause',
@@ -209,22 +223,37 @@ TEXT = {
     'vsync': 'VSync',
     'gpu': 'Graphics card',
     'renderer': 'Renderer',
-    'renderer_default': 'Default',
-    'renderer_vulkan': 'Vulkan backend (experimental)',
-    'renderer_hint': ('Default: the renderer with every graphics option. Vulkan backend: draws straight from the game\'s own '
-                      'render calls (experimental, restart to switch); the options it does not have yet are greyed out '
-                      'and left out at start: upscaling, anti-aliasing, frame generation, HDR, sharpening, presets, '
-                      'texture packs, shadow resolution, LOD bias, anisotropic filtering and the memory switches.'),
-    'renderer_note': 'Greyed options are not available with the Vulkan backend yet.',
+    'renderer_default': 'Classic Engine (maintenance mode)',
+    'renderer_vulkan': 'Arico Engine (new)',
+    'arico_notice_title': 'Arico Engine',
+    'arico_notice': ('The game now starts with the Arico Engine, a new renderer. Your other settings stay as they were.\n\n'
+                     'If something looks wrong or runs badly, you can switch back at any time: {video} page, '
+                     '{renderer}: {default}. Please report the problem with the log, so it can be fixed.'),
+    'renderer_hint': ('Classic Engine (maintenance mode): the renderer with every graphics option, which replays the PS4\'s '
+                      'graphics work on your graphics card. It still gets fixes, but no new features.\n\nArico Engine (the default): a new engine that draws straight '
+                      'from the game\'s own render calls with its own Vulkan code, so the PS4 graphics work is never '
+                      'made and replayed, which saves processor work. It has DLAA, FSR 3.1, FSR 4, '
+                      'TAA and XeSS, frame generation, ambient occlusion and shadow timing. Not yet: HDR, sharpening, '
+                      'texture packs, shadow resolution, LOD bias, anisotropic filtering and the memory switches '
+                      '(greyed out). Restart the game to switch. The Steam Deck entries in the preset list pick it.\n\n'
+                      'The Arico Engine is the work of @thearturord. A great deal of effort went into it, with great '
+                      'results.'),
     'renderer_disabled': 'disabled',
     'gpu_auto': 'Automatic (most video memory)',
+    'monitor': 'Monitor',
+    'monitor_main': 'Main display',
+    'monitor_main_tag': 'main',
+    'monitor_missing': '{name} (not connected)',
+    'monitor_hint': ('Which monitor the game opens on: a window is centred on it, Borderless and '
+                     'Fullscreen fill it. Main display is the one the system marks as main. If the '
+                     'chosen monitor is not connected, the game opens on the main display.'),
     'gpu_hint': ('Which graphics card runs the game. On a PC with two cards, '
                  'pick the integrated one to test a weak-GPU problem. Automatic takes the card with the most video memory.'),
     'frame_rate': 'Frame rate (experimental)',
     'resolution': 'Resolution',
     'resolution_hint': 'Rendered natively; wider than 16:9 shows more of the scene and moves the HUD out to the edges',
     'fps_30': '30 FPS (as on PS4)',
-    'deck_preset': 'Steam Deck (experimental)',
+    'deck_preset_fsr4': 'Steam Deck FSR 4 (Arico Engine)',
     'fps_60': '60 FPS',
     'fps_120': '120 FPS',
     'fps_unlocked': 'Unlocked (up to the display)',
@@ -238,9 +267,43 @@ TEXT = {
     'foxtail_built': 'The foxtail model is built on this PC.',
     'foxtail_failed': 'Could not build the foxtail model: {error}',
     'update_check': 'Check for new releases at start',
-    'update_available': 'New release {tag} is out: click to open the download page',
-    'old_version': 'Game version {version}: install update 01.03 (the port is made for it)',
-    'fps_unsupported': 'eboot.bin is not the 1.03 game code: 60 FPS and Unlocked do not work, the game runs at 30 FPS (see the README)',
+    'update_available': 'New release {tag} is out: click to see what is new and install it',
+    'update_how': 'To update, unpack it over this folder: your saves and settings are kept.',
+    'whatsnew_title': "What's new",
+    'whatsnew_loading': 'Getting the release notes from GitHub…',
+    'whatsnew_offline': 'Could not get the release notes (offline or GitHub busy). The download page has them.',
+    'whatsnew_none': 'You have {version}: there is no newer release.',
+    'whatsnew_since': 'You have {version}. New since then ({count} releases, newest first):',
+    'update_install': 'Install {tag}',
+    'update_download_page': 'Download page',
+    'update_keeps': 'Install downloads the new version, checks it, puts it over this folder and starts the '
+                    'launcher again. Your saves and settings are kept.',
+    'update_confirm': 'Install {tag} now?\n\nThe launcher downloads it, checks it and replaces its program '
+                      'files, then starts again. Your saves and settings are kept. The replaced files go to '
+                      'the update/backup folder.',
+    'update_downloading': 'Downloading: {done} of {total} MB…',
+    'update_step_verify': 'Checking the download…',
+    'update_step_extract': 'Unpacking…',
+    'update_step_apply': 'Installing…',
+    'update_done': '{tag} is installed. The launcher starts again…',
+    'update_restart_by_hand': 'The update is installed, but the launcher could not start again ({error}). '
+                              'Please start it yourself.',
+    'update_close_running': 'The update is still downloading. Stop it?',
+    'update_manual': 'This update needs a fresh download, so Install is off: get it from the download page '
+                     'and follow its notes.',
+    'update_err_source':'Install works only in a release download.',
+    'update_err_no_write': 'The launcher may not write to this folder.',
+    'update_err_no_package': 'Release {tag} has no download for this system yet.',
+    'update_err_game_running': 'Close the game first, then install.',
+    'update_err_download': 'The download failed: {error}',
+    'update_err_checksum': 'The download does not match its checksum, so nothing was installed. Try again.',
+    'update_err_package': 'The download is not a valid package ({error}), so nothing was installed.',
+    'update_err_space': 'Not enough free disk space: about {need} is needed.',
+    'update_err_swap': 'Installing failed at {path} ({error}). The old version was put back.',
+    'update_err_cancelled': 'Stopped. Nothing was installed.',
+    'old_version': 'Game version {version}: install update 01.03, the game does not start without it',
+    'game_code': 'eboot.bin is not the game code of update 01.03: the game does not start. Install update 01.03 (see the README)',
+    'fps_unsupported': 'eboot.bin was changed by another patch or cheat: 60 FPS and Unlocked do not work, the game runs at 30 FPS (see the README)',
     'untested_disc': 'Untested game version ({serial}): it may not work fully. Please share your log if something goes wrong',
     'debug': 'Debug (at start)',
     'bench_title': 'Benchmark',
@@ -350,6 +413,7 @@ TEXT = {
     'color_gamma': 'Gamma (1 = unchanged)',
     'audio': 'Audio',
     'native_audio': 'Native audio (libSceNgs2.sprx from your console)',
+    'audio_mute': 'Mute game sound',
     'audio_device': 'Output device',
     'audio_default': 'System default',
     'audio_surround': 'Always send 7.1 (for Windows Sonic / Dolby Atmos headphones)',
@@ -524,11 +588,13 @@ TEXT = {
                        '(name ending in -hdr.png) for HDR screens; Chrome and Edge show it in HDR. Off: only the normal picture. '
                        'With HDR off there is only the normal picture.'),
     'shadow_scale': 'Shadow resolution',
-    'shadow_game': 'Game (2048)',
+    'shadow_game': 'Medium (2048)',
+    'shadow_low': 'Low (1024)',
+    'shadow_high': 'High (4096)',
     'graphics_preset': 'Graphics preset',
     'graphics_preset_hint': ('All look settings and the texture pack at once. Stock is the game as shipped; '
                              'save your own here or in the in-game menu (Insert, Image tab). Older or '
-                             'weaker PC: pick Low-end PC (Stock with shadows at 50% distance and Lite shadows; keeps your '
+                             'weaker PC: pick Low-end PC (Stock with shadows at 50% distance, Lite shadows and 1024 shadow maps; keeps your '
                              'resolution and FPS). Steam Deck: pick Steam Deck (experimental), Low-end PC '
                              'plus 1280x800, 30 FPS, no upscaling and frame generation off: tell us how it runs.'),
     'preset_save': 'Save as preset',
@@ -538,9 +604,8 @@ TEXT = {
     'preset_recommended': 'Recommended (default)',
     'preset_lowend': 'Low-end PC',
     'preset_custom': 'Custom',
-    'shadow_hint': ("Draws the shadow maps at 2x or 4x the game's 2048x2048 (default: Game). The main gain is much "
-                    'less shimmer of tree and leaf shadows, with any anti-aliasing. '
-                    '8192 costs about 8 FPS and up to about 2 GB of video memory (4096 about a quarter of that). With 8 GB of video memory or less keep Game: running out causes stutter and crashes.'),
+    'shadow_hint': ("Draws the shadow maps at the game's 2048x2048 or at 2x that (default: Medium). "
+                    'High looks slightly better, with a bit less shimmer of tree and leaf shadows, and uses up to about 0.5 GB of video memory. With 8 GB of video memory or less keep Medium: running out causes stutter and crashes.'),
     'grass_smooth': 'Grass animated every frame (default)',
     'grass_hint': ('The game moves most grass only every 4th frame, which looks choppy at high frame rates. '
                    'Off is as shipped.'),
@@ -548,6 +613,10 @@ TEXT = {
     'shadow_lite_hint': ("Leaves out the closest of the game's four shadow layers, as the game itself does in "
                          'some areas. A few % more FPS on older CPUs and the Steam Deck; shadows close to the '
                          'camera get a little softer. Off is as shipped.'),
+    'shadow_stagger': 'Shadow timing: far shadows less often',
+    'shadow_stagger_hint': ('Arico Engine only. Redraws the far shadow maps less often: the nearest every frame, the '
+                            'next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far '
+                            'shadows can trail moving objects by a frame. Off is as shipped.'),
     'effect_fog_distance': 'Fog distance',
     'effect_fog_distance_hint': ('Where the fog starts and reaches full strength. Default 100% is as shipped; lower '
                                  'brings the fog closer.'),
@@ -635,6 +704,7 @@ PS4_BUTTONS = [
     ('camera_left', 'Right stick left', 'camera left'), ('camera_right', 'Right stick right', 'camera right'),
     ('tilt_right', 'Tilt controller right', None), ('tilt_left', 'Tilt controller left', None),
     ('shake', 'Shake controller', None),
+    ('walk', 'Walk (hold)', 'move keys walk instead of run'),
 ]
 # Tk key names -> SDL key names (src/runtime_pad.c reads SDL names); letters and digits are the same.
 TK_TO_SDL = {
@@ -736,9 +806,9 @@ def fg_modes(ini):
 
 
 def fg_modes_for(settings, ini):
-    """fg_modes for the renderer picked: the engine-to-Vulkan backend has DLSS frame generation only (its own
-    DLSS glue: the default renderer's dlss_fg_supported check never runs with it)."""
-    return [0, 1] if tlg_run.backend_on(settings) else fg_modes(ini)
+    """fg_modes for the renderer picked: the same choices with both, as the in-game menu (owner 12-26: the Arico
+    Engine runs DLSS and FSR frame generation, tlg_run.backend_aa_env TLG_VKB_FG dlss / fsr)."""
+    return fg_modes(ini)
 
 
 def fg_shown(settings, ini):
@@ -806,7 +876,8 @@ COLOR_RANGES = {'color_brightness': (-0.5, 0.5), 'color_contrast': (0.5, 1.5),
 # Graphics dialog: the in-game menu's HDR, Enhancements and Game effects, same tlg.ini keys
 # (tlg_settings.cpp). Effects: key -> (default, low, high[, unit]) in percent unless a unit is
 # given, the default as shipped (so also the PS4 value).
-SHADOW_SCALES = [1, 2, 4]
+# 0 = 1024, half the game's size: the new engine only (issue 373); the Classic renderer keeps 2048 for it
+SHADOW_SCALES = [0, 1, 2]
 # tlg.ini lod_bias is in quarter steps (-12..4 = -3.00..+1.00); default -4 (-1.00), PS4 0.
 LOD_BIAS_DEFAULT = -4
 ANISO_LEVELS = [0, 2, 4, 8, 16]  # 0 = the game's own (PS4); default 16
@@ -835,7 +906,7 @@ def open_tip(parent, text, wraplength, place, tip):
     win.deiconify()
 
 
-def add_tooltip(widget, text):
+def add_tooltip(widget, text, click=False):
     """Shows text in a small window next to the pointer while it is over the widget."""
     tip = []
 
@@ -854,21 +925,29 @@ def add_tooltip(widget, text):
                               min(event.y_root + 14, widget.winfo_screenheight() - win.winfo_reqheight() - 4)),
                  tip)
         # The pointer may have left while the text was built: close it then.
-        under = widget.winfo_containing(widget.winfo_pointerx(), widget.winfo_pointery())
+        try:
+            under = widget.winfo_containing(widget.winfo_pointerx(), widget.winfo_pointery())
+        except KeyError:   # over the open list of a drop-down (Tk's own popdown): not this widget
+            under = None
         if tip and (under is None or not str(under).startswith(str(widget))):
             hide()
 
     widget.bind('<Enter>', show, add='+')
     widget.bind('<Leave>', hide, add='+')
     widget.bind('<Destroy>', hide, add='+')
+    if click:
+        # A tap on a touch screen: the pointer does not hover, so a tap opens or closes the text.
+        widget.bind('<Button-1>', lambda event: hide() if tip else show(event), add='+')
 
 
 def help_mark(parent, text, *also):
-    """A small "?" that shows the help text while the pointer is over it (or over also)."""
+    """A small "?" that shows the help text while the pointer is over it (or over also);
+    a click or tap on the "?" opens or closes it too."""
     mark = tk.Label(parent, text='?', foreground=ACCENT, background=PANEL, cursor='question_arrow',
                     font=('TkDefaultFont', 8, 'bold'), padx=5, pady=0, relief='flat',
                     highlightthickness=1, highlightbackground=LINE)
-    for widget in (mark, *also):
+    add_tooltip(mark, text, click=True)
+    for widget in also:
         add_tooltip(widget, text)
     return mark
 
@@ -1168,6 +1247,36 @@ def art_path(settings, name):
     return None
 
 
+def monitor_at(root, x, y):
+    """(left, top, width, height) of the monitor at screen point x, y. Tk sees all monitors as one
+    screen, so on Linux with two monitors the window was centred across both. xrandr lists them:
+    the monitor under the point, else the primary one. Without it (Windows and macOS put the
+    window on the main monitor anyway, or no xrandr) the whole screen."""
+    whole = (0, 0, root.winfo_screenwidth(), root.winfo_screenheight())
+    if os.name == 'nt' or sys.platform == 'darwin':
+        return whole
+    try:
+        listing = subprocess.run(['xrandr', '--listactivemonitors'], capture_output=True, text=True,
+                                 timeout=3, env=tlg_run.desktop_env()).stdout
+    except (OSError, subprocess.SubprocessError):
+        return whole
+    monitors, primary = [], None
+    # " 0: +*HDMI-1 3840/600x2160/340+0+144  HDMI-1": width/mm x height/mm + left + top.
+    for line in listing.splitlines():
+        match = re.search(r':\s+\+?(\*?)\S*\s+(\d+)/\d+x(\d+)/\d+\+(-?\d+)\+(-?\d+)', line)
+        if not match:
+            continue
+        width, height, left, top = (int(value) for value in match.groups()[1:])
+        monitors.append((left, top, width, height))
+        if match.group(1):
+            primary = monitors[-1]
+    # The smallest one: a monitor that spans the others (a virtual one) must not win.
+    for left, top, width, height in sorted(monitors, key=lambda m: m[2] * m[3]):
+        if left <= x < left + width and top <= y < top + height:
+            return left, top, width, height
+    return primary or (monitors[0] if monitors else whole)
+
+
 def apply_theme(root):
     """Dark warm ttk look on top of clam, for the settings page and every dialog."""
     style = ttk.Style(root)
@@ -1190,9 +1299,19 @@ def apply_theme(root):
         style.map(bar, background=[('pressed', ACCENT), ('active', '#8c826e')],
                   lightcolor=[('pressed', ACCENT), ('active', '#8c826e')],
                   darkcolor=[('pressed', ACCENT), ('active', '#8c826e')])
-    style.configure('TCheckbutton', background=BG, indicatorbackground=FIELD, indicatorforeground=BG)
+    # Check box and radio button marks: clam draws them 10 px whatever the font, so with larger
+    # fonts (Linux at 200% scaling) they were tiny next to their text. Sized from the text instead.
+    try:
+        ascent, linespace = (tkfont.nametofont('TkDefaultFont', root=root).metrics(key)
+                             for key in ('ascent', 'linespace'))
+    except tk.TclError:
+        ascent, linespace = 13, 17
+    mark = max(10, round(ascent * 0.75))
+    gap = max(4, round(mark * 0.4))
+    indicator = dict(indicatorsize=mark, indicatormargin=(1, 1, gap, 1))
+    style.configure('TCheckbutton', background=BG, indicatorbackground=FIELD, indicatorforeground=BG, **indicator)
     style.map('TCheckbutton', indicatorbackground=[('selected', ACCENT)], background=[('active', BG)])
-    style.configure('TRadiobutton', background=BG, indicatorbackground=FIELD)
+    style.configure('TRadiobutton', background=BG, indicatorbackground=FIELD, **indicator)
     style.map('TRadiobutton', indicatorbackground=[('selected', ACCENT)], background=[('active', BG)])
     for name in ('TCombobox', 'TSpinbox', 'TEntry'):
         style.configure(name, fieldbackground=FIELD, foreground=TEXT_COLOR, background=PANEL)
@@ -1201,7 +1320,9 @@ def apply_theme(root):
     style.configure('TNotebook', background=BG, bordercolor=LINE)
     style.configure('TNotebook.Tab', background=PANEL, foreground=MUTED, padding=(12, 4))
     style.map('TNotebook.Tab', background=[('selected', BG)], foreground=[('selected', ACCENT)])
-    style.configure('Treeview', background=FIELD, fieldbackground=FIELD, foreground=TEXT_COLOR)
+    # Rows as tall as the text (the fixed default ran the lines into each other with larger fonts).
+    style.configure('Treeview', background=FIELD, fieldbackground=FIELD, foreground=TEXT_COLOR,
+                    rowheight=max(20, linespace + 4))
     style.configure('Treeview.Heading', background=PANEL, foreground=MUTED)
     style.configure('Back.TLabel', foreground=MUTED, font=(SERIF, 12))
     style.configure('Play.TButton', font=(SERIF, 13), foreground=ACCENT, bordercolor=ACCENT)
@@ -1226,20 +1347,86 @@ def background_source(settings):
     return art_path(settings, 'pic1.png') or art_path(settings, 'pic0.png')
 
 
+def _alpha_png(width, height, alphas, rgb):
+    """A width x height PNG (base64) of one colour whose alpha runs along alphas (one value per
+    column when height is 1, else one per row): the fades of tk_background."""
+    import base64
+    import binascii
+    import struct
+    import zlib
+    r, g, b = rgb
+    if height == 1:
+        rows = [b'\0' + b''.join(bytes((r, g, b, a)) for a in alphas)]
+    else:
+        rows = [b'\0' + bytes((r, g, b, a)) for a in alphas]
+
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', binascii.crc32(kind + data) & 0xffffffff)
+    png = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0))
+           + chunk(b'IDAT', zlib.compress(b''.join(rows))) + chunk(b'IEND', b''))
+    return base64.b64encode(png).decode('ascii')
+
+
+def tk_background(source, size, faded=False):
+    """home_background without Pillow: the picture cover-fitted to size with Tk's own zoom and
+    subsample (nearest pixel; the scale is the smallest fraction z/s that covers the window, s up
+    to 2 when enlarging), then the fades as alpha gradients laid over it. Without this the packaged
+    launcher showed the picture at its own size in a corner of a large window, with no fade
+    behind the menu."""
+    if source is None:
+        return None
+    width, height = max(1, size[0]), max(1, size[1])
+    try:
+        src = tk.PhotoImage(file=str(source))
+    except tk.TclError:
+        return None
+    w0, h0 = src.width(), src.height()
+    if w0 < 1 or h0 < 1:
+        return None
+    need = max(width / w0, height / h0)
+    # Tk subsamples before it zooms, so 7/5 in one copy keeps every 5th pixel and blows it up
+    # 7 times (blocks). Enlarging zooms first into a picture s times the window, then subsamples:
+    # s stays at 2 at most (that picture is at most 4 window sizes, for a moment).
+    top = max(8, int(need) + 1)
+    fractions = [(z, s) for z in range(1, top + 1) for s in (1, 2) if z > s] + [(1, s) for s in range(1, 9)]
+    zoom, sub = min(((z, s) for z, s in fractions if z / s >= need),
+                    key=lambda zs: (zs[0] / zs[1], zs[0]))
+    # The part of the picture that lands in the window (centred), in the picture's own pixels.
+    fw, fh = min(w0, -(-width * sub // zoom)), min(h0, -(-height * sub // zoom))
+    fx, fy = (w0 - fw) // 2, (h0 - fh) // 2
+    img = tk.PhotoImage(width=width, height=height)
+    if zoom > 1:
+        big = tk.PhotoImage(width=width * sub, height=height * sub)
+        big.tk.call(big, 'copy', src, '-from', fx, fy, fx + fw, fy + fh, '-zoom', zoom, zoom)
+        img.tk.call(img, 'copy', big, '-subsample', sub, sub)
+        del big
+    else:
+        img.tk.call(img, 'copy', src, '-from', fx, fy, fx + fw, fy + fh, '-subsample', sub, sub)
+    dark = tuple(int(BG[i:i + 2], 16) for i in (1, 3, 5))
+
+    def lay(alphas, horizontal):
+        fade = tk.PhotoImage(data=_alpha_png(len(alphas), 1, alphas, dark) if horizontal
+                             else _alpha_png(1, len(alphas), alphas, dark))
+        zoom_xy = (1, height) if horizontal else (width, 1)
+        img.tk.call(img, 'copy', fade, '-zoom', *zoom_xy, '-compositingrule', 'overlay')
+    if faded:
+        lay([int(255 * 0.45)] * width, True)
+        lay([int(255 * 0.95 * max(0.0, 1 - x / (width * 0.3)) ** 1.2) for x in range(width)], True)
+        return img
+    lay([int(255 * 0.95 * max(0.0, 1 - x / (width * 0.5)) ** 1.3) for x in range(width)], True)
+    lay([int(255 * 0.85 * max(0.0, (y - height * 0.7) / (height * 0.3)) ** 1.6) for y in range(height)], False)
+    return img
+
+
 def home_background(source, size, faded=False):
     """The picture cover-fitted to size, softened and faded into BG on the left and bottom (Pillow);
-    faded: blurred and darker, behind an open page. Without Pillow a plain Tk copy; None when
-    there is no picture."""
+    faded: blurred and darker, behind an open page. Without Pillow (the packaged launcher ships
+    none) tk_background does the same in plain Tk. None when there is no picture."""
     width, height = size
     try:
         from PIL import Image, ImageEnhance, ImageFilter, ImageTk
     except ImportError:
-        if source is None:
-            return None
-        try:
-            return tk.PhotoImage(file=str(source))
-        except tk.TclError:
-            return None
+        return tk_background(source, size, faded)
     dark = tuple(int(BG[i:i + 2], 16) for i in (1, 3, 5))
     if source is None:
         img = Image.new('RGB', size, dark)
@@ -1557,6 +1744,270 @@ class TexpackBuildWindow:
             tlg_run.open_external(self.pack_root() if self.pack_root().is_dir() else tlg_run.USER_DIR)
 
 
+class UpdateWindow:
+    """"What's new" (issue #162): the release notes of every release newer than this one, newest first,
+    and an Install button that puts the newest release over this folder (updater.py) and starts the
+    launcher again. The notes come from GitHub only when this window opens."""
+
+    STEPS = {'download': (0, 700), 'verify': (700, 750), 'extract': (750, 900), 'apply': (900, 1000)}
+
+    def __init__(self, app, fallback_url):
+        import release_notes
+        import updater
+        self.notes, self.updater = release_notes, updater
+        self.app = app
+        self.fallback_url = fallback_url
+        self.current = update_check.own_version(tlg_run.PORT_DIR)
+        self.newest = None
+        self.running = False
+        self.stop_event = threading.Event()
+        self.events = queue.Queue()
+        t = app.t
+
+        top = self.top = tk.Toplevel(app.root)
+        top.title(t('whatsnew_title'))
+        top.configure(background=BG)
+        top.transient(app.root)
+        top.geometry('760x600')
+        top.minsize(520, 360)
+        top.protocol('WM_DELETE_WINDOW', self.close)
+        win = ttk.Frame(top, padding=14)
+        win.pack(fill='both', expand=True)
+        win.columnconfigure(0, weight=1)
+        win.rowconfigure(1, weight=1)
+
+        head = ttk.Frame(win)
+        head.grid(row=0, column=0, columnspan=2, sticky='ew')
+        self.heading = ttk.Label(head, text=t('whatsnew_loading'), wraplength=700, justify='left')
+        self.heading.pack(anchor='w')
+        # The release author's messages (> [!IMPORTANT] blocks, release_notes.alerts): English, as written.
+        self.banner = tk.Label(head, text='', background=PANEL, foreground=ACCENT, font=(SERIF, 11, 'bold'),
+                               wraplength=700, justify='left', anchor='w', padx=12, pady=8,
+                               highlightthickness=1, highlightbackground=ACCENT)
+        body = tk.Text(win, wrap='word', background=FIELD, foreground=TEXT_COLOR, insertbackground=TEXT_COLOR,
+                       relief='flat', borderwidth=0, highlightthickness=1, highlightbackground=LINE,
+                       padx=12, pady=10, font=(SERIF, 10), cursor='arrow', spacing1=1, spacing3=1)
+        scroll = ttk.Scrollbar(win, orient='vertical', command=body.yview)
+        body.configure(yscrollcommand=scroll.set)
+        body.grid(row=1, column=0, sticky='nsew', pady=(8, 0))
+        scroll.grid(row=1, column=1, sticky='ns', pady=(8, 0))
+        self.body = body
+        body.tag_configure('release', font=(SERIF, 15, 'bold'), foreground=ACCENT, spacing1=12, spacing3=2)
+        body.tag_configure('date', foreground=DIM, font=(SERIF, 9))
+        body.tag_configure('h1', font=(SERIF, 13, 'bold'), spacing1=8)
+        body.tag_configure('h2', font=(SERIF, 12, 'bold'), spacing1=8)
+        body.tag_configure('h3', font=(SERIF, 11, 'bold'), spacing1=6)
+        body.tag_configure('bold', font=(SERIF, 10, 'bold'))
+        body.tag_configure('italic', font=(SERIF, 10, 'italic'))
+        body.tag_configure('code', font=('Consolas' if sys.platform == 'win32' else 'monospace', 9),
+                           foreground=ACCENT)
+        body.tag_configure('quote', foreground=MUTED, lmargin1=16, lmargin2=16)
+        body.tag_configure('bullet', foreground=ACCENT)
+        body.tag_configure('rule', foreground=LINE)
+        body.tag_configure('link', foreground=ACCENT, underline=True)
+        body.tag_bind('link', '<Enter>', lambda _: body.configure(cursor='hand2'))
+        body.tag_bind('link', '<Leave>', lambda _: body.configure(cursor='arrow'))
+        self.links = {}
+        body.configure(state='disabled')
+
+        self.progress = ttk.Progressbar(win, mode='determinate', maximum=1000)
+        self.progress.grid(row=2, column=0, columnspan=2, sticky='ew', pady=(10, 0))
+        self.status = ttk.Label(win, text='', wraplength=700, justify='left', foreground=MUTED)
+        self.status.grid(row=3, column=0, columnspan=2, sticky='w', pady=(4, 0))
+        buttons = ttk.Frame(win)
+        buttons.grid(row=4, column=0, columnspan=2, sticky='w', pady=(10, 0))
+        self.install_button = ttk.Button(buttons, text=t('update_install', tag='…'), command=self.install,
+                                         state='disabled')
+        self.install_button.pack(side='left')
+        ttk.Button(buttons, text=t('update_download_page'), command=self.open_page).pack(side='left', padx=(6, 0))
+        self.close_button = ttk.Button(buttons, text=t('close'), command=self.close)
+        self.close_button.pack(side='left', padx=(6, 0))
+
+        threading.Thread(target=self.fetch, daemon=True).start()
+        top.after(100, self.pump)
+
+    def alive(self):
+        try:
+            return bool(self.top.winfo_exists())
+        except tk.TclError:
+            return False
+
+    # -- worker threads -> window --------------------------------------------------------------
+    def fetch(self):
+        try:
+            items = update_check.release_list()
+        except Exception:  # noqa: BLE001
+            items = None
+        self.events.put(('notes', items))
+
+    def work(self, item):
+        def progress(step, done, total):
+            self.events.put(('progress', step, done, total))
+        try:
+            launcher = self.updater.install(item, tlg_run.PORT_DIR, self.current, progress, self.stop_event.is_set)
+            self.events.put(('installed', launcher))
+        except self.updater.UpdateError as error:
+            self.events.put(('failed', error.key, error.fmt))
+        except Exception as error:  # noqa: BLE001
+            self.events.put(('failed', 'update_err_swap', {'path': '?', 'error': error}))
+
+    def pump(self):
+        if not self.alive():
+            return
+        while True:
+            try:
+                event = self.events.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                getattr(self, 'on_' + event[0])(*event[1:])
+            except tk.TclError:
+                return                          # the window is gone
+            except Exception:  # noqa: BLE001 - odd release data must never freeze the window
+                if event[0] == 'notes':
+                    self.heading.configure(text=self.app.t('whatsnew_offline'))
+        try:
+            self.top.after(100, self.pump)
+        except tk.TclError:
+            pass
+
+    # -- window side ---------------------------------------------------------------------------
+    def on_notes(self, items):
+        t = self.app.t
+        if items is None:
+            self.heading.configure(text=t('whatsnew_offline'))
+            return
+        new = update_check.since(self.current, items)
+        if not new:
+            self.heading.configure(text=t('whatsnew_none', version=self.current or '?'))
+            return
+        self.newest = new[0]
+        self.heading.configure(text=t('whatsnew_since', version=self.current, count=len(new)))
+        self.show(new)
+        try:
+            messages = [message for item in new for message in self.notes.alerts(item['body'])]
+        except Exception:  # noqa: BLE001 - no banner rather than no window
+            messages = []
+        if messages:
+            self.banner.configure(text='\n\n'.join(messages))
+            self.banner.pack(anchor='w', fill='x', pady=(8, 0))
+        reason = self.updater.can_install(tlg_run.PORT_DIR)
+        try:
+            manual = any(self.notes.manual_install(item['body']) for item in new)
+        except Exception:  # noqa: BLE001 - unsure: no one-click install
+            manual = True
+        if reason is None and manual:
+            reason = 'update_manual'        # a release on the way needs a fresh download (e.g. 1.0)
+        if reason is None and self.updater.ASSET not in self.newest['assets']:
+            reason = 'update_err_no_package'
+        self.install_button.configure(text=t('update_install', tag=self.newest['tag']))
+        if reason == 'update_manual':     # unpacking over this folder may be wrong for that jump
+            self.status.configure(text=t(reason), foreground=WARN)
+        elif reason:
+            self.status.configure(text=t(reason, tag=self.newest['tag']) + ' ' + t('update_how'))
+        else:
+            self.install_button.configure(state='normal')
+            self.status.configure(text=t('update_keeps'))
+
+    def show(self, releases):
+        body = self.body
+        body.configure(state='normal')
+        for index, item in enumerate(releases):
+            if index:
+                body.insert('end', '\n')
+            body.insert('end', item['tag'], 'release')
+            if item['date']:
+                body.insert('end', '   ' + item['date'], 'date')
+            body.insert('end', '\n')
+            try:
+                lines = self.notes.render(self.notes.changes(item['body']))
+            except Exception:  # noqa: BLE001 - an odd note: show it as it is written
+                lines = [[(text, '', None)] for text in str(item.get('body') or '').splitlines()]
+            for line in lines:
+                for text, style, link in line:
+                    tags = tuple(style.split())
+                    if 'rule' in tags:
+                        text = '─' * 40
+                    if link:
+                        name = f'link{len(self.links)}'
+                        self.links[name] = link
+                        body.tag_bind(name, '<Button-1>', lambda _e, url=link: self.app.open_release_page(url))
+                        tags += (name,)
+                    body.insert('end', text, tags)
+                body.insert('end', '\n')
+        body.configure(state='disabled')
+        body.yview_moveto(0)
+
+    def on_progress(self, step, done, total):
+        t = self.app.t
+        start, end = self.STEPS.get(step, (0, 1000))
+        share = done / total if total else 0
+        self.progress['value'] = start + (end - start) * min(share, 1)
+        self.step = step
+        if step == 'apply':
+            self.close_button.configure(state='disabled')   # the swap is short and must not stop half way
+        if step == 'download':
+            text = t('update_downloading', done=done >> 20, total=(total >> 20) if total else '?')
+        else:
+            text = t('update_step_' + step)
+        self.status.configure(text=text, foreground=MUTED)
+
+    def on_installed(self, launcher):
+        self.running = False
+        self.progress['value'] = 1000
+        self.status.configure(text=self.app.t('update_done', tag=self.newest['tag']), foreground=ACCENT)
+        self.top.after(1500, self.restart, launcher)
+
+    def restart(self, launcher):
+        try:
+            self.updater.restart(launcher)
+        except Exception as error:  # noqa: BLE001 - installed, only the restart failed
+            messagebox.showinfo(self.app.t('whatsnew_title'), self.app.t('update_restart_by_hand', error=error),
+                                parent=self.top)
+        self.app.quit()
+
+    def on_failed(self, key, fmt):
+        self.running = False
+        self.progress['value'] = 0
+        fmt = dict(fmt)
+        fmt.setdefault('tag', self.newest['tag'] if self.newest else '?')
+        self.status.configure(text=self.app.t(key, **fmt), foreground=WARN)
+        self.install_button.configure(state='normal')
+        self.close_button.configure(state='normal')
+        self.updater.cleanup(tlg_run.PORT_DIR)
+
+    def install(self):
+        t = self.app.t
+        if self.running or not self.newest:
+            return
+        if self.app.process is not None or self.updater.game_running(tlg_run.PORT_DIR):
+            self.status.configure(text=t('update_err_game_running'), foreground=WARN)
+            return
+        if not messagebox.askyesno(t('whatsnew_title'), t('update_confirm', tag=self.newest['tag']),
+                                   parent=self.top):
+            return
+        self.app.stop_music()
+        self.app.stop_track()
+        self.running = True
+        self.stop_event.clear()
+        self.install_button.configure(state='disabled')
+        threading.Thread(target=self.work, args=(self.newest,), daemon=True).start()
+
+    def open_page(self):
+        self.app.open_release_page(self.newest['url'] if self.newest else self.fallback_url)
+
+    def close(self):
+        if self.running:
+            if getattr(self, 'step', '') == 'apply':
+                return
+            if not messagebox.askyesno(self.app.t('whatsnew_title'), self.app.t('update_close_running'),
+                                       parent=self.top):
+                return
+            self.stop_event.set()       # the worker stops at its next piece; nothing is half installed
+        self.top.destroy()
+        self.app.update_window = None
+
+
 class Page(ttk.Frame):
     """A launcher page in the main window, standing in for what used to be a pop-up window:
     the window calls the pages make (title, transient, protocol, ...) are accepted and ignored."""
@@ -1591,11 +2042,24 @@ class Page(ttk.Frame):
 class Launcher:
     def __init__(self, root):
         self.root = root
+        # The X input method (XIM) only when an input-method engine (Chinese, Japanese, ...) is
+        # set up (input_method.use_xim; TLG_LAUNCHER_XIM=1/0 decides outright). With ibus behind
+        # XWayland Tk traded XIM messages with it for about a minute before it drew anything
+        # (an input context per widget, ~0.1 s round trips); keyboard layouts need no XIM.
+        self.xim = (True, 'not X11')
+        if root.tk.call('tk', 'windowingsystem') == 'x11':
+            self.xim = input_method.use_xim()
+            if not self.xim[0]:
+                try:
+                    root.tk.call('tk', 'useinputmethods', '-displayof', root, 0)
+                except tk.TclError:
+                    pass
         self.settings = tlg_run.load_settings()
         # RecompLauncher passes the player's game folder it checked (recomplauncher.json).
         if tlg_run.userdata.external_launcher() and os.environ.get('TLG_GAME_DIR'):
             self.settings['game_dir'] = os.environ['TLG_GAME_DIR']
         langpack.apply(langpack.resolve(self.settings.get('ui_language', 'en')))
+        tlg_run.select_first_aa(self.settings)   # nothing chosen yet: the Video page shows the pick
         self.process = None
         self.lines = queue.Queue()
         for sequence in ('<MouseWheel>', '<Button-4>', '<Button-5>', '<Shift-MouseWheel>'):
@@ -1604,10 +2068,30 @@ class Launcher:
         self.recover_practice()
         self.root.after(100, self.pump)
         self.root.after(5000, self.music_tick)
+        self.root.after(600, self.arico_notice)
+
+    def arico_notice(self):
+        """Once per player (owner 2026-12-25): the Arico Engine is now the default renderer, and how to switch back.
+        Marked as shown before it opens, so a closed window never shows it twice. TLG_LAUNCHER_NOTICE=0: never (tests)."""
+        if self.settings.get('arico_notice_shown') or os.environ.get('TLG_LAUNCHER_NOTICE') == '0':
+            return
+        self.settings['arico_notice_shown'] = True
+        tlg_run.save_settings(self.settings)
+        if self.settings.get('renderer') != 'vulkan':
+            return
+        try:
+            messagebox.showinfo(self.t('arico_notice_title'),
+                                self.t('arico_notice', video=self.t('video'), renderer=self.t('renderer'),
+                                       default=self.t('renderer_default')), parent=self.root)
+        except tk.TclError:
+            pass
 
     def wheel(self, event):
         """The mouse wheel scrolls the scroll area under the pointer (lists and text scroll themselves)."""
-        widget = self.root.winfo_containing(event.x_root, event.y_root)
+        try:
+            widget = self.root.winfo_containing(event.x_root, event.y_root)
+        except KeyError:   # the open list of a drop-down (Tk's own popdown, not a tkinter widget) scrolls itself
+            return
         if widget is None or widget.winfo_class() in ('Text', 'Listbox', 'TCombobox', 'Treeview'):
             return
         while widget is not None and not hasattr(widget, 'scroll_inner'):
@@ -1705,9 +2189,6 @@ class Launcher:
     def apply_renderer(self):
         """Greys the default renderer's options while the backend is picked (the rows' own rules apply otherwise)."""
         if not tlg_run.backend_on(self.settings):
-            note = getattr(self, 'renderer_note', None)
-            if note is not None and note.winfo_exists():
-                note.grid_remove()
             if getattr(self, 'disabled_labels', None):
                 self.show_disabled_labels(False)
             return
@@ -1722,13 +2203,10 @@ class Launcher:
             alive.append(widget)
         self.their_widgets = alive
         self.show_disabled_labels(True)
-        note = getattr(self, 'renderer_note', None)
-        if note is not None and note.winfo_exists():
-            note.grid()
 
     def renderer_changed(self):
         """Renderer picked: their options greyed, or back under their own rules (the rows read tlg.ini again).
-        Picking the backend also sets its defaults (tlg_run.BACKEND_DEFAULTS: 4K, unlocked FPS, logos skipped)."""
+        Picking the backend also sets its defaults (tlg_run.BACKEND_DEFAULTS: logos skipped)."""
         if self.settings.get('renderer') == 'vulkan':
             self.settings.update(tlg_run.BACKEND_DEFAULTS)
             tlg_run.save_settings(self.settings)
@@ -1801,9 +2279,8 @@ class Launcher:
         choices = AA_CHOICES
         values = [value for _, value in choices]
         self.aa_box.configure(state='readonly', values=[self.t(label) for label, _ in choices])
-        # An upscaler as the method: the row shows Off, greyed out (user, 2026-11-10). With the backend (no upscaler,
-        # drawn at the output size) the row is its anti-aliasing: usable, showing the stored choice (DLSS as DLAA).
-        free = method == METHOD_OFF or tlg_run.backend_on(self.settings)
+        # An upscaler as the method: the row shows Off, greyed out (user, 2026-11-10), with both renderers (owner 12-26).
+        free = method == METHOD_OFF
         self.aa_box.current(values.index(upscaler) if free and upscaler in values else 0)
         if not free:
             self.aa_box.configure(state='disabled')
@@ -1866,6 +2343,12 @@ class Launcher:
             result = []
 
             def work():
+                try:
+                    if (tlg_run.PORT_DIR / 'update').is_dir():   # an update that stopped half way
+                        import updater
+                        updater.cleanup(tlg_run.PORT_DIR)
+                except Exception:  # noqa: BLE001
+                    pass
                 try:
                     result.append(update_check.check(tlg_run.PORT_DIR))
                 except Exception:  # noqa: BLE001
@@ -1939,13 +2422,16 @@ class Launcher:
         self.check(lang, 3, 'auto_continue')
         launcher = section(right, self.t('launcher_section'))
         launcher.grid(sticky='ew', pady=(0, 8))
-        ttk.Button(launcher, text=self.t('home_picture'), command=self.pick_background).pack(side='left')
-        ttk.Button(launcher, text=self.t('home_picture_reset'), command=self.reset_background).pack(
-            side='left', padx=(6, 0))
+        # The check box on a line of its own: next to the two buttons it ran past the column's
+        # right edge with longer texts (Russian) until the window was widened by hand.
+        ttk.Button(launcher, text=self.t('home_picture'), command=self.pick_background).grid(
+            row=0, column=0, sticky='w')
+        ttk.Button(launcher, text=self.t('home_picture_reset'), command=self.reset_background).grid(
+            row=0, column=1, sticky='w', padx=(6, 0))
         update_var = tk.BooleanVar(value=bool(self.settings.get('update_check', True)))
         self.vars['update_check'] = update_var
         ttk.Checkbutton(launcher, text=self.t('update_check'), variable=update_var,
-                        command=self.changed).pack(side='left', padx=(12, 0))
+                        command=self.changed).grid(row=1, column=0, columnspan=2, sticky='w', pady=(6, 0))
         self.build_trophy_key(right)
         debug = section(right, self.t('debug'))
         debug.grid(sticky='ew')
@@ -1988,7 +2474,7 @@ class Launcher:
                   ).grid(row=4, column=0, columnspan=3, sticky='w')
 
     def build_sound_output(self, parent):
-        """Output device and 'Always send 7.1' (tlg.ini audio_device / audio_surround, also in the
+        """Mute, output device and 'Always send 7.1' (tlg.ini audio_mute / audio_device / audio_surround, also in the
         in-game menu's Controls tab). Kept in tlg.ini only, so a change made in the game stays. The
         device names come from user/audio_devices.txt, which the game writes at every start."""
         ini_path = tlg_run.USER_DIR / 'tlg.ini'
@@ -2011,12 +2497,16 @@ class Launcher:
         ttk.Checkbutton(parent, text=self.t('audio_surround'), variable=surround,
                         command=lambda: tlg_run.update_ini(ini_path, {'audio_surround': int(surround.get())})
                         ).grid(row=3, column=0, sticky='w', pady=2)
+        mute = tk.BooleanVar(value=ini.get('audio_mute', '0') == '1')
+        ttk.Checkbutton(parent, text=self.t('audio_mute'), variable=mute,
+                        command=lambda: tlg_run.update_ini(ini_path, {'audio_mute': int(mute.get())})
+                        ).grid(row=4, column=0, sticky='w', pady=2)
         ttk.Label(parent, text=self.t('audio_hint'), foreground=MUTED, wraplength=380).grid(
-            row=4, column=0, sticky='w')
+            row=5, column=0, sticky='w')
 
     def build_drool(self, parent):
-        """Built-in mods on the Extras page: Trico's drool, with its story in plain sight: the developers built it
-        and switched it off just before release (tlg.ini trico_drool; the game reads it live, also from
+        """Built-in mods on the Extras page: Trico's drool (its story sits behind the "?": the developers built it
+        and switched it off just before release) (tlg.ini trico_drool; the game reads it live, also from
         the in-game Extras tab)."""
         drool = next(item for item in backports_table.MENU if item.key == 'trico_drool')
         # Two columns of equal width (#103); the texts wrap to the column (see rewrap below).
@@ -2029,7 +2519,7 @@ class Launcher:
             box.grid(row=index // 2, column=index % 2, sticky='nsew', pady=(0, 8),
                      padx=(0, 8) if index % 2 == 0 else (8, 0))
 
-        box = section(grid, drool.name)
+        box = section(grid, drool.name, help_text=drool.what)   # texts behind a "?" (user 2026-12-14)
         place(box, 0)
         values = [choice[0] for choice in drool.choices]
         combo = ttk.Combobox(box, values=[choice[1] for choice in drool.choices], state='readonly', width=28)
@@ -2043,13 +2533,11 @@ class Launcher:
             self.ini_stamp = self.ini_files_stamp()  # our own write: nothing to reload
 
         combo.bind('<<ComboboxSelected>>', lambda _: picked())
-        texts.append(ttk.Label(box, text=drool.what, foreground=DIM, wraplength=420, justify='left'))
-        texts[-1].grid(row=1, column=0, columnspan=2, sticky='w', pady=(6, 0))
         ini = tlg_run.read_ini(tlg_run.USER_DIR / 'tlg.ini')
-        for index, key in enumerate(('trico_fur', 'trico_helmet', 'mod_treasures', 'mod_horns', 'mod_foxtail', 'mod_plays',
+        for index, key in enumerate(('trico_fur', 'trico_helmet', 'boy_look', 'boy_tattoos', 'mod_treasures', 'mod_horns', 'mod_foxtail', 'mod_plays',
                     'mod_throw_up', 'mod_hints', 'leaf_ao', 'mod_mischief', 'trust_meter'), start=1):
             item = next(i for i in backports_table.MENU if i.key == key)
-            mod = section(grid, item.name)
+            mod = section(grid, item.name, help_text=item.what)
             mod.columnconfigure(1, weight=1)   # spare width goes right of the control
             place(mod, index)
             def write(value, k=key):
@@ -2094,8 +2582,6 @@ class Launcher:
                         n.grid(row=2, column=0, sticky='w', pady=(4, 0))
 
                 ttk.Checkbutton(mod, text=item.name, variable=var, command=ticked).grid(row=0, column=0, sticky='w')
-            texts.append(ttk.Label(mod, text=item.what, foreground=DIM, wraplength=420, justify='left'))
-            texts[-1].grid(row=1, column=0, columnspan=2, sticky='w', pady=(6, 0))
 
         # Wrap to the column, measured from the visible area (not from the boxes: those never
         # shrink below their own text). Below the floor the page scrolls sideways instead.
@@ -2127,6 +2613,48 @@ class Launcher:
             tlg_run.save_settings(self.settings)
         box.bind('<<ComboboxSelected>>', picked)
 
+    def build_display_choice(self, parent, row):
+        """Video > Monitor: the main display or one of the monitors the game's SDL lists
+        (tlg_run.display_list). Settings display_name / display_index -> TLG_DISPLAY(_INDEX); a
+        monitor that is gone stays listed as not connected, and the game then uses the main one."""
+        choices = [('', -1, self.t('monitor_main'))]
+        for display in tlg_run.display_list():
+            details = f"{display['size']}, {display['hz']} Hz" if display['hz'] else display['size']
+            if display['main']:
+                details += f", {self.t('monitor_main_tag')}"
+            choices.append((display['name'], display['index'], f"{display['index'] + 1}: {display['name']} ({details})"))
+        name, index = self.settings.get('display_name', ''), int(self.settings.get('display_index', -1))
+        current = next((i for i, c in enumerate(choices) if c[0] == name and c[1] == index), None)
+        if current is None:
+            current = next((i for i, c in enumerate(choices) if name and c[0] == name), None)
+        if current is None:
+            choices.append((name, index, self.t('monitor_missing', name=name)))
+            current = len(choices) - 1
+        ttk.Label(parent, text=self.t('monitor')).grid(row=row, column=0, sticky='w', pady=(6, 0))
+        # As wide as the graphics card box above; the open list grows to the longest monitor
+        # (style postoffset, set just before it opens) so the full names and modes show there.
+        labels = [c[2] for c in choices]
+
+        def widen():
+            try:
+                fonts = [tkfont.nametofont(n) for n in ('TkTextFont', 'TkDefaultFont')]
+                need = max(f.measure(t) for f in fonts for t in labels) + 2 * fonts[0].measure('0') + 24
+                extra = max(0, need - box.winfo_width())
+                ttk.Style(box).configure('Monitor.TCombobox', postoffset=(0, 0, extra, 0))
+            except tk.TclError:
+                pass
+        box = ttk.Combobox(parent, values=labels, state='readonly', width=28,
+                           style='Monitor.TCombobox', postcommand=widen)
+        box.current(current)
+        box.grid(row=row, column=1, sticky='w', padx=6, pady=2)
+        self.hint(parent, row, 2, 'monitor_hint')
+
+        def picked(_):
+            name, index, _label = choices[box.current()]
+            self.settings['display_name'], self.settings['display_index'] = name, index
+            tlg_run.save_settings(self.settings)
+        box.bind('<<ComboboxSelected>>', picked)
+
     def build_video(self):
         """Video: display, frame rate, resolution, anti-aliasing, frame generation | video memory."""
         win = self.video_window = Page(self, 'video')
@@ -2141,16 +2669,15 @@ class Launcher:
         self.check(video, 1, 'vsync')
         self.check(video, 2, 'show_fps')
         self.build_gpu_choice(video, 3)
-        self.combo(video, 4, 'renderer', tlg_run.RENDERERS, lambda k: self.t('renderer_' + k),
+        self.build_display_choice(video, 4)
+        self.combo(video, 5, 'renderer', tlg_run.RENDERERS, lambda k: self.t('renderer_' + k),
                    on_change=self.renderer_changed)
-        self.hint(video, 4, 2, 'renderer_hint')
-        self.renderer_note = ttk.Label(video, text=self.t('renderer_note'), foreground=MUTED, wraplength=320)
-        self.renderer_note.grid(row=6, column=0, columnspan=2, sticky='w')
-        self.combo(video, 5, 'frame_rate', tlg_run.FRAME_RATES, lambda k: self.t(f'fps_{k}'),
+        self.hint(video, 5, 2, 'renderer_hint')
+        self.combo(video, 7, 'frame_rate', tlg_run.FRAME_RATES, lambda k: self.t(f'fps_{k}'),
                    on_change=lambda: (self.update_fg(), self.refresh_status()))
-        self.hint(video, 5, 2, 'fps_hint')
-        self.combo(video, 7, 'resolution', tlg_run.RESOLUTIONS, tlg_run.resolution_label)
-        self.hint(video, 7, 2, 'resolution_hint')
+        self.hint(video, 7, 2, 'fps_hint')
+        self.combo(video, 8, 'resolution', tlg_run.RESOLUTIONS, tlg_run.resolution_label)
+        self.hint(video, 8, 2, 'resolution_hint')
         ini = tlg_run.read_ini(tlg_run.USER_DIR / 'tlg.ini')
         # Upscale method, Upscale quality (render size, applied at start) and Anti-aliasing: tlg.ini
         # keys upscaler, dlaa and preset, the in-game menu's Image tab (restart for the render size).
@@ -2192,7 +2719,7 @@ class Launcher:
         ttk.Checkbutton(video, text='HDR', variable=self.hdr_var, command=hdr_toggled).grid(
             row=16, column=0, columnspan=2, sticky='w', pady=(6, 0))
         self.hint(video, 16, 2, 'hdr_hint')
-        self.theirs(*video.grid_slaves(row=16, column=0))  # HDR
+        # HDR stays open with the Arico Engine: it reads the same hdr setting
         self.photo_hdr_var = tk.BooleanVar(value=ini.get('photo_hdr', '1') != '0')
 
         def photo_hdr_toggled():
@@ -2202,8 +2729,12 @@ class Launcher:
         ttk.Checkbutton(video, text=self.t('photo_hdr'), variable=self.photo_hdr_var,
                         command=photo_hdr_toggled).grid(row=17, column=0, columnspan=2, sticky='w')
         self.hint(video, 17, 2, 'photo_hdr_hint')
-        # Anti-aliasing and Frame generation stay usable with the backend (DLAA / FSR 3.1 / FSR 4 / TAA / XeSS, DLSS frame generation: tlg_run.backend_aa_env)
-        self.theirs(*video.grid_slaves(row=17, column=0), self.method_box, self.quality_box)
+        # Anti-aliasing and Frame generation stay usable with the backend (DLAA / FSR 3.1 / FSR 4 / TAA / XeSS, DLSS frame generation: tlg_run.backend_aa_env).
+        # Upscale method and quality too: the backend upscales at the game's render size (as the in-game menu, work issue 188);
+        # greyed only with TLG_VKB_UPSCALE=0, the backend's switch to leave upscaling to the game's own enlarge pass.
+        self.theirs(*video.grid_slaves(row=17, column=0))
+        if os.environ.get('TLG_VKB_UPSCALE', '1') == '0':
+            self.theirs(self.method_box, self.quality_box)
         self.build_aa_filters(video, 18)
 
         memory = section(main, self.t('memory'))
@@ -2282,6 +2813,10 @@ class Launcher:
         heading('flags_rdna')
         for name, _, _, _, default in tlg_run.DEBUG_FLAGS:
             if name.startswith('rdna_'):
+                flag_box(name, default)
+        heading('flags_deck')
+        for name, _, _, _, default in tlg_run.DEBUG_FLAGS:
+            if name.startswith('deck_'):
                 flag_box(name, default)
         # Memory test switches (issue #38; tlg.ini, apply at once), moved from Advanced (2026-11-12).
         heading('flags_memory')
@@ -2383,7 +2918,7 @@ class Launcher:
         # Second line: what plays, a progress slider to skip through the piece, and the time.
         now = ttk.Frame(win, padding=(12, 8, 12, 0))
         now.pack(fill='x')
-        self.track_label = ttk.Label(now, text='', foreground=MUTED, width=34, anchor='w')
+        self.track_label = ttk.Label(now, text='', foreground=MUTED, width=50, anchor='w')
         self.track_label.pack(side='left')
         self.track_time = ttk.Label(now, text='', foreground=MUTED, width=11, anchor='e')
         self.track_time.pack(side='right')
@@ -2399,8 +2934,13 @@ class Launcher:
         tree.heading('#0', text=self.t('home_soundtrack'), anchor='w')
         tree.heading('length', text=self.t('soundtrack_length'), anchor='e')
         # Fixed columns, the list only as wide as they are: the length stays next to the name.
-        tree.column('#0', width=440, stretch=False, anchor='w')
-        tree.column('length', width=70, stretch=False, anchor='e')
+        # Measured in the list's font, so larger fonts (desktop scaling) get wider columns.
+        font = tkfont.nametofont('TkDefaultFont', root=self.root)
+        heading = tkfont.nametofont('TkHeadingFont', root=self.root)
+        tree.column('#0', width=max(580, font.measure('0') * 78), stretch=False, anchor='w')
+        tree.column('length', width=max(70, font.measure('00:00') + 24,
+                                        heading.measure(self.t('soundtrack_length')) + 24),
+                    stretch=False, anchor='e')
         scroll = ttk.Scrollbar(frame, command=tree.yview)
         tree.configure(yscrollcommand=scroll.set)
         tree.pack(side='left', fill='y')
@@ -2437,7 +2977,9 @@ class Launcher:
                 parent = tree.insert('', 'end', text=stage, open=True)
             text = self.t('soundtrack_piece', n=track['number'])
             if track.get('name'):
-                text += f"   ·  {track['name']}"
+                text += f"   ·  {soundtrack.readable(track['name'])}   ({track['name']})"
+            elif track.get('layer'):
+                text += f"   ·  {self.t('soundtrack_fight', n=track['layer'])}"
             tree.insert(parent, 'end', iid=f't{index}', text=text,
                         values=(f"{int(track['seconds']) // 60}:{int(track['seconds']) % 60:02d}",))
         minutes = round(sum(t['seconds'] for t in tracks) / 60)
@@ -2484,6 +3026,10 @@ class Launcher:
             return
         self.track, self.track_index, self.track_paused = proc, index, False
         self.track_text = f"{track['stage']} · {self.t('soundtrack_piece', n=track['number'])}"
+        if track.get('name'):
+            self.track_text += f" · {soundtrack.readable(track['name'])}"
+        elif track.get('layer'):
+            self.track_text += f" · {self.t('soundtrack_fight', n=track['layer'])}"
         self.track_button.configure(text=self.t('soundtrack_pause'))
         self.track_tree.selection_set(f't{index}')
         self.track_tree.focus(f't{index}')
@@ -2619,15 +3165,26 @@ class Launcher:
         """'home' is the full picture; any other page opens in the panel over the faded picture."""
         self.page = page
         if not getattr(self, 'sized', False):
-            # Always 16:9: 70% of the screen height (at least 1280x720), the width from that.
+            # Always 16:9: 70% of the screen height (at least 1280x720, larger with larger fonts:
+            # home_scale), the width from that.
             self.sized = True
-            sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-            h = max(720, int(sh * 0.7))
+            # On the monitor under the mouse (Tk counts all monitors as one screen: monitor_at).
+            mx, my, sw, sh = monitor_at(self.root, *self.root.winfo_pointerxy())
+            k = self.home_scale()
+            h = min(max(round(720 * k), int(sh * 0.7)), sh)
             w = h * 16 // 9
+            # Wide enough for the widest page (the panel is the window less round(340 * k), see
+            # draw_home), so no page opens cut off on the right behind a horizontal scroll bar:
+            # at 200% scaling 70% of a 4K screen left Settings, Graphics and Controls too narrow.
+            # At most 90% of the monitor's width; a page that still does not fit scrolls, as before.
+            w = max(w, min(self.pages_width() + round(340 * k), sw * 9 // 10))
+            h = max(h, w * 9 // 16)
             if w > sw:
                 w, h = sw, sw * 9 // 16
-            self.root.geometry(f'{w}x{h}+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 3)}')
-            self.root.minsize(min(1280, sw), min(720, sh))
+            if h > sh:
+                w, h = sh * 16 // 9, sh
+            self.root.geometry(f'{w}x{h}+{mx + max(0, (sw - w) // 2)}+{my + max(0, (sh - h) // 3)}')
+            self.root.minsize(min(round(1280 * k), sw), min(round(720 * k), sh))
             self.root.aspect(16, 9, 16, 9)
         for child in self.panel.pack_slaves():
             child.pack_forget()
@@ -2638,11 +3195,41 @@ class Launcher:
         self.update_controller()
         self.draw_home()
 
+    def pages_width(self):
+        """The panel width the widest page asks for: its scroll area's content plus the page's
+        padding, the scroll bar and the panel's border."""
+        self.root.update_idletasks()
+        widths = []
+
+        def walk(widget):
+            for child in widget.winfo_children():
+                inner = getattr(child, 'scroll_inner', None)
+                if inner is not None:
+                    widths.append(inner.winfo_reqwidth())
+                walk(child)
+        walk(self.panel)
+        return max(widths, default=0) + 2 * 12 + 2 + round(24 * self.home_scale())
+
     def schedule_home(self):
         # Redraw once the window stops changing size (the fade is rendered per size).
         if getattr(self, 'home_job', None):
             self.root.after_cancel(self.home_job)
         self.home_job = self.root.after(120, self.draw_home)
+
+    def home_scale(self):
+        """How much larger than Tk expects the desktop draws fonts (1 = as expected). The home page
+        places its texts at fixed pixel positions; on Linux at 200% scaling (Xft.dpi 192 while Tk
+        counts 96 dpi) the fonts came out twice as large and the titles ran into each other."""
+        if getattr(self, '_home_scale', None) is None:
+            try:
+                points = 34
+                pixels = points * float(self.root.tk.call('tk', 'scaling'))
+                linespace = tkfont.Font(root=self.root, family=SERIF, size=points).metrics('linespace')
+                # A serif font's line is 1.1-1.4 times its size; more than that is desktop scaling.
+                self._home_scale = max(1.0, linespace / (pixels * 1.4))
+            except (tk.TclError, ValueError):
+                self._home_scale = 1.0
+        return self._home_scale
 
     def draw_home(self):
         self.home_job = None
@@ -2656,23 +3243,29 @@ class Launcher:
         self.home_art = home_background(background_source(self.settings), (width, height), faded=not home)
         if self.home_art is not None:
             c.create_image(0, 0, image=self.home_art, anchor='nw')
-        left = 64 if home else 48
-        top = 92 if home else 56
+        # Fixed pixel positions, made for fonts drawn at Tk's DPI; scaled up when the desktop draws
+        # fonts larger (home_scale), so the titles and the menu never run into each other.
+        k = self.home_scale()
+
+        def s(n):
+            return round(n * k)
+        left = s(64 if home else 48)
+        top = s(92 if home else 56)
         c.create_text(left, top, text='T H E   L A S T', anchor='w', fill=MUTED,
                       font=(SERIF, 14 if home else 11), tags='title')
-        c.create_text(left, top + (44 if home else 30), text='G U A R D I A N', anchor='w', fill=TEXT_COLOR,
+        c.create_text(left, top + s(44 if home else 30), text='G U A R D I A N', anchor='w', fill=TEXT_COLOR,
                       font=(SERIF, 34 if home else 22), tags='title')
         # The Japanese title right under the game's title, as it means the same (user 2026-11-11).
-        c.create_text(left, top + (76 if home else 50), text='人喰いの大鷲トリコ',
+        c.create_text(left, top + s(76 if home else 50), text='人喰いの大鷲トリコ',
                       anchor='w', fill=MUTED, font=('Yu Mincho' if sys.platform == 'win32' else 'serif', 11 if home else 9),
                       tags='title')
-        line_y = top + (100 if home else 66)
-        c.create_line(left, line_y, left + 46, line_y, fill=ACCENT)
+        line_y = top + s(100 if home else 66)
+        c.create_line(left, line_y, left + s(46), line_y, fill=ACCENT)
         # This port's name under the titles on every page (English only).
-        c.create_text(left, 214 if home else 140, text='   '.join(' '.join(word) for word in EDITION.upper().split()),
+        c.create_text(left, s(214 if home else 140), text='   '.join(' '.join(word) for word in EDITION.upper().split()),
                       anchor='w', fill=ACCENT, font=(SERIF, 10 if home else 7), tags='title')
         if home:
-            c.create_line(left, 244, left + 46, 244, fill=ACCENT)
+            c.create_line(left, s(244), left + s(46), s(244), fill=ACCENT)
         else:
             c.tag_bind('title', '<Button-1>', lambda _: self.show_page('home'))
             c.tag_bind('title', '<Enter>', lambda _: c.configure(cursor='hand2'))
@@ -2687,18 +3280,18 @@ class Launcher:
                  ('home_soundtrack', 'soundtrack', lambda: self.show_page('soundtrack')),
                  ('home_logs', 'logs', lambda: self.show_page('logs')),
                  ('home_quit', None, self.quit)]
-        first = 274 if home else 204
-        step = min(38 if home else 36, max(28, (height - first - 120) // len(items)))
+        first = s(274 if home else 204)
+        step = min(s(38 if home else 36), max(s(28), (height - first - s(120)) // len(items)))
         for index, (key, page, action) in enumerate(items):
             y = first + index * step
             on = page is not None and page == self.page
-            item = c.create_text(left + (16 if on else 0), y, text=self.t(key), anchor='w',
+            item = c.create_text(left + (s(16) if on else 0), y, text=self.t(key), anchor='w',
                                  fill=TEXT_COLOR if on else MUTED,
                                  font=(SERIF, 14 if on else 13 if home else 12))
             if on:
-                c.create_oval(left, y - 3, left + 6, y + 3, fill=ACCENT, outline='')
+                c.create_oval(left, y - s(3), left + s(6), y + s(3), fill=ACCENT, outline='')
                 continue
-            dot = c.create_oval(left - 16, y - 3, left - 10, y + 3, fill=ACCENT, outline='', state='hidden')
+            dot = c.create_oval(left - s(16), y - s(3), left - s(10), y + s(3), fill=ACCENT, outline='', state='hidden')
             c.tag_bind(item, '<Enter>', lambda _, i=item, d=dot: (c.itemconfig(i, fill=TEXT_COLOR),
                                                                   c.itemconfig(d, state='normal'),
                                                                   c.configure(cursor='hand2')))
@@ -2708,43 +3301,53 @@ class Launcher:
             c.tag_bind(item, '<Button-1>', lambda _, a=action: a())
         play_text = ' '.join(self.t('play').upper())
         if home:
-            status_y, cache_y, status_width = height - 60, height - 34, max(200, width - 360)
-            right, mid = width - 64, height - 60
-            box = c.create_rectangle(right - 190, mid - 24, right, mid + 24, outline=ACCENT, width=1, fill='')
-            label = c.create_text(right - 95, mid, text=play_text, fill=ACCENT, font=(SERIF, 15))
+            status_y, cache_y, status_width = height - s(60), height - s(34), max(s(200), width - s(360))
+            right, mid = width - s(64), height - s(60)
+            box = c.create_rectangle(right - s(190), mid - s(24), right, mid + s(24), outline=ACCENT, width=1, fill='')
+            label = c.create_text(right - s(95), mid, text=play_text, fill=ACCENT, font=(SERIF, 15))
         else:
-            status_y, cache_y, status_width = height - 100, height - 76, 230
-            box = c.create_rectangle(left, height - 56, left + 190, height - 16, outline=ACCENT, width=1,
+            status_y, cache_y, status_width = height - s(100), height - s(76), s(230)
+            box = c.create_rectangle(left, height - s(56), left + s(190), height - s(16), outline=ACCENT, width=1,
                                      fill=ACCENT)
-            label = c.create_text(left + 95, height - 36, text=play_text, fill=BG, font=(SERIF, 13))
-            c.create_window(300, 40, window=self.panel, anchor='nw', width=width - 340, height=height - 80)
+            label = c.create_text(left + s(95), height - s(36), text=play_text, fill=BG, font=(SERIF, 13))
+            c.create_window(s(300), s(40), window=self.panel, anchor='nw', width=width - s(340), height=height - s(80))
+        # Menu music on/off, next to the cache link, after it however long the translated link
+        # is. The side column of the other pages is narrow: when both do not fit on one line, the
+        # music link goes on a line of its own above, and the status moves up with it.
+        link_font = tkfont.Font(root=self.root, family=SERIF, size=9)
+        music_text = self.t('home_music_on' if self.settings.get('menu_music', True) else 'home_music_off')
+        music_x = max(left + s(150), left + link_font.measure(self.t('home_cache')) + s(16))
+        music_y = cache_y
+        if not home and music_x + link_font.measure(music_text) > s(292):
+            music_x, music_y = left, cache_y - link_font.metrics('linespace')
+            status_y -= link_font.metrics('linespace')
         # Anchored at the bottom: a long message wraps upward only, so it never covers the cache
         # and music links or PLAY below it (issue #114: the narrow side column took 5 lines).
-        self.home_items['status'] = c.create_text(left, status_y + 9, text='', anchor='sw', fill=MUTED,
+        self.home_items['status'] = c.create_text(left, status_y + s(9), text='', anchor='sw', fill=MUTED,
                                                   font=(SERIF, 11 if home else 10, 'italic'), width=status_width)
         cache = c.create_text(left, cache_y, text=self.t('home_cache'), anchor='w', fill=MUTED,
                               font=(SERIF, 9), tags='cache')
         c.tag_bind('cache', '<Enter>', lambda _: (c.itemconfig(cache, fill=ACCENT), c.configure(cursor='hand2')))
         c.tag_bind('cache', '<Leave>', lambda _: (c.itemconfig(cache, fill=MUTED), c.configure(cursor='')))
         c.tag_bind('cache', '<Button-1>', lambda _: self.clear_cache())
-        # Menu music on/off, next to the cache link (saved at once).
-        music = c.create_text(left + 150, cache_y, anchor='w', fill=DIM, font=(SERIF, 9), tags='music',
-                              text=self.t('home_music_on' if self.settings.get('menu_music', True) else 'home_music_off'))
+        # Menu music on/off (saved at once).
+        music = c.create_text(music_x, music_y, anchor='w', fill=DIM, font=(SERIF, 9), tags='music',
+                              text=music_text)
         c.tag_bind('music', '<Enter>', lambda _: (c.itemconfig(music, fill=ACCENT), c.configure(cursor='hand2')))
         c.tag_bind('music', '<Leave>', lambda _: (c.itemconfig(music, fill=DIM), c.configure(cursor='')))
         c.tag_bind('music', '<Button-1>', lambda _: self.toggle_music(music))
         # This build's version (VERSION file, written by every package build), bottom right.
         if getattr(self, 'version', ''):
-            c.create_text(width - 12, height - 10, anchor='se', fill=DIM, font=(SERIF, 8), text=self.version)
+            c.create_text(width - s(12), height - s(10), anchor='se', fill=DIM, font=(SERIF, 8), text=self.version)
         # A newer release on GitHub (update_check.py): one clickable line above the status.
         # Drawn last, by draw_update_note(), so it can never keep the rest of the page from working.
         self.home_items.update(play_box=box, play_label=label)
         # A small square next to PLAY copies the start command (Steam, SteamOS).
         if home:
-            x0, y0 = right - 190 - 54, mid - 24
+            x0, y0 = right - s(190 + 54), mid - s(24)
         else:
-            x0, y0 = left + 198, height - 56
-        size = 48 if home else 40
+            x0, y0 = left + s(198), height - s(56)
+        size = s(48 if home else 40)
         c.create_rectangle(x0, y0, x0 + size, y0 + size, outline=DIM, width=1, fill='', tags='copycmd')
         c.create_text(x0 + size / 2, y0 + size / 2, text='⧉', fill=MUTED, font=(SERIF, 14 if home else 12),
                       tags=('copycmd', 'copycmd_glyph'))
@@ -2772,7 +3375,7 @@ class Launcher:
             c.tag_bind(tag, '<Leave>', lambda _: self.hover_play(False))
             c.tag_bind(tag, '<Button-1>', lambda _: self.play() if self.play_ready() else None)
         self.refresh_home()
-        self.draw_update_note(left, status_y - 24)
+        self.draw_update_note(left, status_y - s(24))
 
     def draw_update_note(self, x, y):
         """The 'new release' line (update_check.py), clickable. Optional: any failure here only
@@ -2785,13 +3388,29 @@ class Launcher:
             if not url.startswith(update_check.RELEASES):
                 url = update_check.RELEASES
             c = self.home
-            c.create_text(x, y, anchor='w', fill=ACCENT, font=(SERIF, 10), tags='update',
+            c.create_text(x, y - 16, anchor='w', fill=ACCENT, font=(SERIF, 10), tags='update',
                           text=self.t('update_available', tag=tag))
+            # How to install it (issue #162): the zip has no user/ folder, so unpacking over the
+            # old one keeps saves and settings.
+            c.create_text(x, y, anchor='w', fill=MUTED, font=(SERIF, 9), tags='update',
+                          text=self.t('update_how'))
             c.tag_bind('update', '<Enter>', lambda _: c.configure(cursor='hand2'))
             c.tag_bind('update', '<Leave>', lambda _: c.configure(cursor=''))
-            c.tag_bind('update', '<Button-1>', lambda _: self.open_release_page(url))
+            c.tag_bind('update', '<Button-1>', lambda _: self.open_whats_new(url))
         except Exception as error:  # noqa: BLE001
             print(f'update notice left out: {error!r}', file=sys.stderr)
+
+    def open_whats_new(self, url):
+        """The "What's new" window (notes + Install); the release page when the window cannot open."""
+        try:
+            window = getattr(self, 'update_window', None)
+            if window and window.alive():
+                window.top.lift()
+                return
+            self.update_window = UpdateWindow(self, url)
+        except Exception as error:  # noqa: BLE001
+            print(f'what\'s new window failed: {error!r}', file=sys.stderr)
+            self.open_release_page(url)
 
     @staticmethod
     def open_release_page(url):
@@ -2951,7 +3570,8 @@ class Launcher:
         self.hint(parent, row + 4, 2, 'texture_pack_hint')
         ttk.Button(parent, text=self.t('texbuild_button'), command=self.open_texbuild).grid(
             row=row + 5, column=1, sticky='w', padx=6, pady=(0, 2))
-        self.theirs(self.preset_box, self.pack_box, *save.winfo_children())
+        # the preset list stays usable under the Arico Engine: the Steam Deck entries live in it
+        self.theirs(self.pack_box, *save.winfo_children())
         self.refresh_preset()
         self.refresh_texture_pack()
         self.ini_stamp = self.ini_files_stamp()
@@ -3032,7 +3652,7 @@ class Launcher:
         self.refresh_preset()
 
     def preset_label(self, index, name):
-        builtin = ('preset_stock', 'preset_recommended', 'preset_lowend', 'deck_preset')
+        builtin = ('preset_stock', 'preset_recommended', 'preset_lowend', 'deck_preset_fsr4')
         return self.t(builtin[index]) if index < len(builtin) else name
 
     def refresh_preset(self):
@@ -3052,9 +3672,11 @@ class Launcher:
         ini_path = tlg_run.USER_DIR / 'tlg.ini'
         old_ini = tlg_run.read_ini(ini_path)
         values = {**self.presets[index][1], 'game_smaa': 1}  # as the in-game menu (SetUpscaler)
-        if index == preset_share.DECK_INDEX:  # the Steam Deck entry: its resolution and frame rate too
+        old_renderer = self.settings.get('renderer', 'vulkan')
+        if index in preset_share.DECK_INDEXES:  # a Steam Deck entry: its resolution, frame rate, engine and flags too
             preset_share.remember_before_deck(self.settings, old_ini)
-            new_settings = dict(preset_share.DECK_SETTINGS)
+            preset_share.deck_flags_on(self.settings)
+            new_settings = {**preset_share.DECK_SETTINGS, **preset_share.DECK_DEFAULTS}  # full screen by default
         else:  # leaving the Deck entry puts back what it changed (issue #112)
             new_settings, leave_ini = preset_share.leave_deck(self.settings, old_ini, tlg_run.DEFAULT_SETTINGS)
             values = {**leave_ini, **values}
@@ -3063,11 +3685,20 @@ class Launcher:
         self.settings.update(new_settings)
         tlg_run.save_settings(self.settings)
         for key, value in new_settings.items():
+            if key not in self.combo_boxes:
+                continue
             box, choices = self.combo_boxes[key]
             if value in choices:
                 box.current(choices.index(value))
+        flags = self.settings.get('debug_flags') or {}
+        for name in preset_share.DECK_FLAGS:  # the Deck pair's boxes on the Debug page
+            holder = getattr(self, 'flag_boxes', {}).get(name)
+            if holder is not None:
+                holder[1].set(bool(flags.get(name)))
         if new_settings:
             self.refresh_status()
+        if self.settings.get('renderer', 'vulkan') != old_renderer:
+            self.renderer_changed()  # greys or ungreys the other renderer's rows
         self.reload_ini()
         self.refresh_preset()
 
@@ -3081,12 +3712,9 @@ class Launcher:
         picked = modes[self.fg_box.current()] if 0 <= self.fg_box.current() < len(modes) else 0
         if not fg_blocked(self.settings, current_ini) and picked != fg_shown(self.settings, current_ini):
             values['frame_generation'] = picked
-        if tlg_run.backend_on(self.settings) and 0 <= self.aa_box.current() < len(AA_CHOICES):
-            # the backend: the Anti-aliasing row is the pick (native size, as the backend draws)
-            preset, upscaler = 0, AA_CHOICES[self.aa_box.current()][1]
-        else:
-            preset, upscaler = video_choice(self.video_state, self.method_box.current(), self.quality_box.current(),
-                                            self.aa_box.current())
+        # both renderers alike (owner 12-26): the Arico Engine upscales too (work issue 188)
+        preset, upscaler = video_choice(self.video_state, self.method_box.current(), self.quality_box.current(),
+                                        self.aa_box.current())
         # XeSS is Windows only: off Windows the pick is refused (the in-game menu greys it out;
         # a Tk list cannot grey one entry), the rows go back and the note says why.
         refused = upscaler == 'xess' and sys.platform != 'win32'
@@ -3368,9 +3996,9 @@ class Launcher:
         scene.grid(row=0, column=1, sticky='nsew', padx=(8, 0), pady=(0, 8))
         scene.columnconfigure(1, weight=1)
         ttk.Label(scene, text=self.t('shadow_scale')).grid(row=3, column=0, sticky='w')
-        shadow = ttk.Combobox(scene, values=[self.t('shadow_game'), '4096', '8192'], state='readonly', width=14)
+        shadow = ttk.Combobox(scene, values=[self.t('shadow_low'), self.t('shadow_game'), self.t('shadow_high')], state='readonly', width=18)
         scale = number('shadow_scale', 1)
-        shadow.current(2 if scale >= 4 else 1 if scale >= 2 else 0)
+        shadow.current(2 if scale >= 2 else 0 if scale == 0 else 1)
         shadow.grid(row=3, column=1, sticky='w', padx=6, pady=2)
         shadow.bind('<<ComboboxSelected>>', lambda _: write({'shadow_scale': SHADOW_SCALES[shadow.current()]}))
         hint(scene, 4, 'shadow_hint', self.t('shadow_game'), self.t('shadow_game'))
@@ -3384,8 +4012,13 @@ class Launcher:
                         command=lambda: write({'shadow_lite': int(lite.get())})).grid(
             row=7, column=0, columnspan=4, sticky='w')
         hint(scene, 8, 'shadow_lite_hint', on_off(False), on_off(False))
+        stagger = tk.BooleanVar(value=number('shadow_stagger', 0) != 0)
+        ttk.Checkbutton(scene, text=self.t('shadow_stagger'), variable=stagger,
+                        command=lambda: write({'shadow_stagger': int(stagger.get())})).grid(
+            row=9, column=0, columnspan=4, sticky='w')
+        hint(scene, 10, 'shadow_stagger_hint', on_off(False), on_off(False))
         # Textures (the in-game menu's Image tab): LOD bias, anisotropic filtering.
-        row = 9
+        row = 11
         ttk.Separator(scene).grid(row=row, column=0, columnspan=5, sticky='ew', pady=(8, 4))
         ttk.Label(scene, text=self.t('textures'), foreground=MUTED).grid(row=row + 1, column=0, columnspan=4, sticky='w')
         bias_text = lambda quarters: f'{quarters * 0.25:+.2f}'
@@ -3462,8 +4095,9 @@ class Launcher:
             shadow.current(0)
             grass.set(True)
             lite.set(False)
+            stagger.set(False)
             aniso.current(len(ANISO_LEVELS) - 1)
-            write({'shadow_scale': 1, 'grass_smooth': 1, 'shadow_lite': 0, 'aniso': 16, 'texture_pack': 'off'})
+            write({'shadow_scale': 1, 'grass_smooth': 1, 'shadow_lite': 0, 'shadow_stagger': 0, 'aniso': 16, 'texture_pack': 'off'})
             self.refresh_texture_pack()
             bias_slider.set(LOD_BIAS_DEFAULT)
             bias_moved(LOD_BIAS_DEFAULT)
@@ -3633,6 +4267,7 @@ class Launcher:
         if problems:
             text = '; '.join(self.t('not_built') if k == 'not_built'
                              else self.t('old_version', version=d) if k == 'old_version'
+                             else self.t('game_code') if k == 'game_code'
                              else self.t('fps_unsupported') if k == 'fps_unsupported'
                              else self.t('untested_disc', serial=d) if k == 'untested_disc'
                              else f"{self.t('missing')}: {d}" for k, d in problems)

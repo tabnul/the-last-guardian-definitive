@@ -19,6 +19,7 @@ _CONFIG = _tempfile.mkdtemp(prefix='tlg-test-config-')
 _os.environ['XDG_CONFIG_HOME'] = _CONFIG
 _os.environ['APPDATA'] = _CONFIG
 _atexit.register(_shutil.rmtree, _CONFIG, True)
+_os.environ['TLG_LAUNCHER_NOTICE'] = '0'   # no one-time message boxes (they would wait for a click)
 
 # Same for the data folder (saves, tlg.ini, mods): tlg_run.user_dir() falls back to <port>/user, the
 # real one in a source checkout. A test that needs the fallback patches tlg_run.PORT_DIR too.

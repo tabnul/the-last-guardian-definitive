@@ -12,6 +12,7 @@
 #include "native/shadps4/core/libraries/videoout/videoout_error.h"
 #include "core/platform.h"
 #include "native/native_frame_events.h"
+#include "native/native_vkb_aa.h"
 #include "native/vkb_core/vkb_presenter.h"
 #include "tlg_freeze.h"
 
@@ -453,6 +454,7 @@ s32 PS4_SYSV_ABI sceVideoOutConfigureOutputMode_(s32 handle, u32 reserved, const
     default:
         return ORBIS_VIDEO_OUT_ERROR_INVALID_VALUE;
     }
+    Core::Vkb::Aa::NoteGameHdr(port->is_hdr); // issue 347: the game draws its HDR output (its interface goes into the HDR frame) from now on, or not
 
     return ORBIS_OK;
 }

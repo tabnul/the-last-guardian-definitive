@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <string>
 #include <nlohmann/json_fwd.hpp>
 #include "common/types.h"
 
@@ -63,7 +64,8 @@ void CountReason(int reason);
 void CountMemsetSkipped();
 void CountPayload(u64 bytes, bool whole);
 void CountUpload(bool matched);
-void CountGuestReadRefused();
+/// `what`: the texture and the reason, for the event log
+void CountGuestReadRefused(const std::string& what);
 
 /// A18 step 3 census (debug, TLG_A18_CENSUS=1): every engine GPU allocation (0 garlic, 1 onion) by its caller, live bytes kept until the free
 void CensusAlloc(u32 which, u64 caller, u64 address, u64 size, u64 type);

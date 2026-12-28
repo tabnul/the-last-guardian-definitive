@@ -100,7 +100,7 @@ struct Values {
     /// Debug (launcher, at start; tlg_lua.cpp): the game's level select and QA menu.
     std::atomic<bool> level_select{false};
     /// Enhancements (menu, live): shadow map resolution as a multiple of the game's 2048
-    /// (1, 2 or 4; vk_scene_resolution SetShadowScale). 8192 looked barely different, ~8 FPS.
+    /// (1 or 2; vk_scene_resolution SetShadowScale). 4 (8192) was removed: no visible gain.
     std::atomic<int> shadow_scale{1};
     /// Game effects (menu, live): percent of the game's own value, written into its
     /// post-process and camera objects through Lua (tlg_lua.cpp). 100 = as shipped.
@@ -112,6 +112,9 @@ struct Values {
     /// Lite shadows (1) or as shipped (0): the closest of the sun's four shadow layers left out
     /// (first split distance -1), as the game's own *_Lite cascade presets do; tlg_lua.cpp.
     std::atomic<int> shadow_lite{0};
+    /// Shadow timing (Arico Engine only): 0 = every shadow map every frame (default, as shipped), 1 = the far
+    /// maps redrawn less often (nearest every frame, next every 2nd, far ones every 3rd); native_render_scene.cpp.
+    std::atomic<int> shadow_stagger{0};
     /// Lab tab (menu, live; tuning tests): texture LOD bias under DLAA in quarter steps (-4 =
     /// -1.0, the DLSS guide value), anisotropic filtering forced on mipmapped textures (0 = the
     /// game's own), the half-resolution effect targets drawn at 2x (fog, particles, AO;
@@ -207,6 +210,12 @@ struct Values {
     /// Not a setting: the keyboard or mouse was used last, not a controller (runtime_pad.c,
     /// tlggpu_input_device).
     std::atomic<bool> input_kbm{false};
+    /// Not a setting: how much the game's Controls screen shows (its guideProgressNumber, set at every
+    /// pause: tlg_lua.cpp "--TLGGUIDE"): 0 = the first buttons, 1 = Call Trico, 2 = the mirror too,
+    /// 3 = all. With the mirror our Controls pictures are others (MirrorControls).
+    std::atomic<int> guide_progress{0};
+    /// The boy has the mirror: the game adds "Equip/Unequip Mirror" and a line to a DualShock's d-pad.
+    bool MirrorControls() const { return guide_progress.load() >= 2; }
     /// What the hints show: 0 = PlayStation pad, 1 = Xbox pad, 2 = keyboard and mouse.
     int IconMode() const {
         const int icons = button_icons.load();
@@ -226,6 +235,13 @@ struct Values {
     /// Mods > All treasures (tlg.ini mod_treasures, env TLG_MOD_TREASURES wins): owns every treasure
     /// and opens the Treasures menu. Written to the save: turning it off takes nothing back.
     std::atomic<bool> mod_treasures{false};
+    /// Boy's look (tlg.ini boy_look, env TLG_BOY_LOOK wins; tlg_lua.cpp BoyLook): 0 = the boy,
+    /// 1..11 = one of the village children (the game's own models, built on the boy's skeleton).
+    std::atomic<int> boy_look{0};
+    /// Tattoos (tlg.ini boy_tattoos, env TLG_BOY_TATTOOS wins; tlg_lua.cpp Tattoos): 0 = as in the
+    /// story, 1 none, 2 full, 3 full and glowing, 4 faded. The game's own tattoo level and glow, on the boy's
+    /// skin material only; the save keeps its own level.
+    std::atomic<int> boy_tattoos{0};
     /// Mods > ICO horns (tlg.ini mod_horns, env TLG_MOD_HORNS wins): the boy wears ICO-style horns
     /// (own models, tlg_lua.cpp Horns).
     std::atomic<bool> mod_horns{false};
@@ -255,7 +271,11 @@ struct Values {
     /// Set by tlg_lua.cpp when the game ends a stage load; the texture cache takes it.
     std::atomic<bool> stage_loaded{false};
     // Startup: tlg_run.py turns them into patches and environment variables; "Apply and restart".
-    std::atomic<int> render_resolution{0};
+    /// Display > Resolution (issue 368): the output size picked in the menu for the next start, an
+    /// index into TlgGraphics::OutputSizes; -1 = none picked. Saved as tlg.ini resolution=WxH only
+    /// while it differs from the size this launch runs at; the launcher takes it from there at the
+    /// next start into its own setting (tlg_run.load_settings) and removes the line.
+    std::atomic<int> resolution{-1};
     std::atomic<int> engine_fps{120};
     std::atomic<bool> deferred_readback{true};
     std::atomic<bool> stale_readback{true};
@@ -267,7 +287,9 @@ struct Values {
     /// Set before an "Apply and restart"; cleared once the new launch shows the game. tlg_run.py
     /// restores the previous startup options when a launch never cleared it.
     std::atomic<bool> restart_unconfirmed{false};
-    int startup_render_resolution = 0, startup_engine_fps = 120;
+    /// The output size this launch runs at (OutputSize), an index into OutputSizes; -1 = not listed.
+    int startup_resolution = -1;
+    int startup_engine_fps = 120;
     /// The engine rate this launch really runs at (tlg_run.py's TLG_ENGINE_FPS): 60 when the frame
     /// rate patch does not apply to this game build.
     std::atomic<int> applied_engine_fps{120};
@@ -283,6 +305,8 @@ struct Values {
     /// Why FSR 4 cannot run (assets, device features), or null. Set by the renderer.
     std::atomic<const char*> fsr4_problem{nullptr};
     std::atomic<bool> fsr4_supported{false}, fsr411_supported{false};
+    /// FSR 4 runs fast here (an RDNA 4 card, RX 9000): only then is it the default pick.
+    std::atomic<bool> fsr4_fast{false};
     /// DLSS (tlg_dlss.dll, NVIDIA RTX) is ready, or why not (null before the device exists).
     std::atomic<bool> dlss_supported{false};
     std::atomic<const char*> dlss_problem{nullptr};
@@ -304,6 +328,8 @@ struct Values {
     LockedText audio_device;
     LockedText trophy_key; // tlg: PS4 trophy key, 32 hex digits (issue #60); empty = numbered trophies
     std::atomic<bool> audio_surround{false};
+    /// Mute game sound (tlg.ini audio_mute): silences the game and the trophy chime, live from the menu.
+    std::atomic<bool> audio_mute{false};
     /// Controller button combos (Controls tab + launcher Controller page, tlg.ini pad_combo_*):
     /// PadCombo bits. Quit game (held 2 s, tlg_overlay.cpp), our menu (tlg_overlay.cpp) and the
     /// QA menu of level_select (tlg_lua.cpp) and photo mode on/off (tlg_overlay.cpp). Defaults are the combos the port always used.
@@ -352,7 +378,7 @@ std::string TexturePackDir(int index);
 
 /// Graphics presets: the look settings (Image tab, texture rows of the Lab tab) as one set.
 /// 0 = Stock (the game as shipped), 1 = Recommended (the defaults), 2 = Low-end PC (Stock with
-/// shadows at 50% distance and Lite shadows), then the files presets/<name>.ini next to tlg.ini, sorted. The
+/// shadows at 50% distance, Lite shadows and 1024 shadow maps), then the files presets/<name>.ini next to tlg.ini, sorted. The
 /// launcher uses the same files.
 constexpr int BuiltInPresets = 3;
 std::vector<std::string> GraphicsPresetNames();
@@ -367,12 +393,19 @@ void DeleteGraphicsPreset(int index);
 
 /// Reads the file, then the environment overrides. Called once at start.
 void Load();
-/// Checks the loaded choice before the first frame; unsupported FSR 4 uses FSR 3.1.
-void ConfigureUpscalerSupport(bool fsr4, bool fsr411);
-/// After device creation: DLSS availability; a DLSS setting falls back to FSR 3.1 without it.
-void ConfigureDlssSupport(bool available, const char* problem);
+/// An RDNA 4 card (RX 9000): AMD, PCI device range 0x75xx (Navi 48: 0x7550, 0x7551; Navi 44:
+/// 0x7590). RDNA 3 is 0x74xx, RDNA 2 0x73xx. FSR 4 runs fast only there.
+inline bool IsRdna4(uint32_t vendor, uint32_t device) {
+    return vendor == 0x1002 && (device & 0xff00u) == 0x7500u;
+}
+/// Checks the loaded choice before the first frame; unsupported FSR 4 uses FSR 3.1 (AaCannotRun).
+/// `fast`: FSR 4 runs fast on this card (IsRdna4): F8 and a preset with AA on pick it.
+void ConfigureUpscalerSupport(bool fsr4, bool fsr411, bool fast = false);
+/// After device creation: DLSS availability; a DLSS setting uses FSR 3.1 without it (AaCannotRun).
+/// `files_missing`: its files are not in the game folder (else: the card or driver cannot run it).
+void ConfigureDlssSupport(bool available, const char* problem, bool files_missing = false);
 /// The renderer's XeSS check; kept in tlg.ini (xess_supported) for the launcher.
-void ConfigureXessSupport(bool available, const char* problem);
+void ConfigureXessSupport(bool available, const char* problem, bool files_missing = false);
 /// The presenter's DLSS frame generation check; kept in tlg.ini (dlss_fg_supported) for the launcher.
 void ConfigureDlssFgSupport(bool available);
 /// The frame rate settings rule frame generation out: the game runs at 30 FPS (launch mode or
@@ -383,12 +416,32 @@ bool FrameGenerationBlocked();
 int EffectiveFrameGeneration();
 /// The selected upscaler does not work here: runs FSR 3.1, while Save keeps the selection.
 void FallBackToFsr3();
+/// The one rule for an anti-aliasing choice that cannot run (both renderers; owner 2026-12-15:
+/// "it just needs to run what you select", the fallback is always FSR 3.1, never silent).
+/// `name`: what the player chose, as the menu names it ("DLSS", "FSR 4", "XeSS").
+/// Every cause but AaStopped: this PC cannot run it as it is: FSR 3.1 runs and tlg.ini is
+///   rewritten to fsr3 (not under TLG_UPSCALER), so the stale choice is gone.
+/// AaStopped: it ran (or should have), then failed: FSR 3.1 until the next start; tlg.ini keeps it.
+/// All write a log line (`why`, for us) and put a message on screen that says, in the player's
+/// words, what happened and what helps (TakeAaNotice, the overlay's AaNoticeText).
+enum AaProblem : int {
+    AaFilesMissing,  ///< its files are not in the game folder: reinstalling the game puts them back
+    AaNotOnThisCard, ///< this graphics card (or, for DLSS, its driver) cannot run it
+    AaStartFailed,   ///< it should run here but did not start: a driver update may help
+    AaStopped,       ///< it failed during play: FSR 3.1 until the game is restarted
+};
+void AaCannotRun(const char* name, AaProblem problem, const char* why = nullptr);
+/// The message waiting for the overlay (it shows it once it draws): true with the chosen name
+/// and the cause, at most once per AaCannotRun (the same name twice in a row is one).
+bool TakeAaNotice(std::string& name, AaProblem& problem);
 /// Startup-patched scene dimensions cannot change until the launcher prepares a new image.
 bool FixedRenderSession();
 int RenderPreset();
 bool ResolutionNeedsRestart();
 /// A startup graphics option differs from the one this launch started with.
 bool GraphicsNeedRestart();
+/// A Resolution row pick that differs from the size this launch runs at (issue 368).
+bool ResolutionPending();
 /// Realistic tree shade (leaf_ambient_occlusion_pass.cpp): the material entries the shader pass treats
 /// as leaves (0: TLG_LEAF_AO=off, the pass is left out), read once at start.
 unsigned LeafAoMaterials();
@@ -436,7 +489,8 @@ bool QualityNeedsRestart();
 /// The upscaler row: the selection (a fallback to FSR 3.1 keeps it) and setting it.
 int SelectedUpscaler();
 void SetUpscaler(int upscaler);
-/// DLSS, else FSR 4, else FSR 3.1: what F8 and a preset with AA on pick from Built-in.
+/// DLSS where it runs, else FSR 4 where it runs fast (fsr4_fast), else FSR 3.1: what F8 and a
+/// preset with AA on pick from Built-in (the launcher makes the same pick for a fresh tlg.ini).
 int DefaultAaUpscaler();
 
 /// tlg: the anti-aliasing row (menu, launcher): one choice over dlaa + upscaler (native size).

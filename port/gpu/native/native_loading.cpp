@@ -587,15 +587,27 @@ u64 PS4_SYSV_ABI Request(u64 manager, u64 out, u64 name_ptr, u64 flags_arg, u64,
         return 1ull << 63;
     }
     std::atomic_ref<s32>(*reinterpret_cast<s32*>(Global(NameTable) + 0x20ull * name + 0x10)).fetch_add(1);
-    // one request per name at a time: wait while another thread has it in flight, then mark it
+    // one request per name at a time: wait while another thread has it in flight, then mark it. The engine's own request does the same (100 us
+    // steps); the waiting thread then finds the object the first one loaded and takes it without loading it again (issue 261: checked in a run,
+    // same object, no second load, no reference taken here). An expected state, so an info line, not a rare event.
     const u64 list = R<u64>(app + 0x38) + 0xe0;
     InFlightLock(list);
+    u32 in_flight_steps = 0;
     while (R<u32>(list + 8) != 0 && InFlightIndex(list, R<u32>(name_ptr)) >= 0) {
+        ++in_flight_steps;
         in_flight_waits.fetch_add(1, std::memory_order_relaxed);
-        TLG_C_PATH("a17b_in_flight_wait", "two threads asking for one name {}", name);
+        if (in_flight_steps == 10000) { // 1 s: seen waits: 1-22 steps, under 3.5 ms; one this long means the other thread's load is stuck
+            LOG_WARNING(Core, "loading: still waiting after 1 s for name {}, which another thread is loading", name);
+        }
         Unlock(list + 0x14);
         std::this_thread::sleep_for(std::chrono::microseconds(100));
         InFlightLock(list);
+    }
+    if (in_flight_steps != 0) {
+        static std::atomic<u32> in_flight_notes{0};
+        if (in_flight_notes.fetch_add(1, std::memory_order_relaxed) < 5) {
+            LOG_INFO(Core, "loading: name {} was being loaded by another thread; waited {} steps of 100 us, then looked it up again", name, in_flight_steps);
+        }
     }
     CallA(NamesPushBack, list, name_ptr);
     Unlock(list + 0x14);

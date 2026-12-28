@@ -31,6 +31,8 @@ __pycache__/
 port/out/
 port/pgo/*
 !port/pgo/tlggpu.profdata
+!port/pgo/new-engine.profdata
+!port/pgo/old-engine.profdata
 port/user
 /game
 port/dist/

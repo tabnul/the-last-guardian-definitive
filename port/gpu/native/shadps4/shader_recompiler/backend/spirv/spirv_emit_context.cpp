@@ -155,8 +155,8 @@ void EmitContext::DefineArithmeticTypes() {
     u32_zero_value = ConstU32(0U);
     f32_one_value = ConstF32(1.f);
     f32_zero_value = ConstF32(0.f);
-    u64_one_value = Constant(U64, 1ULL);
-    u64_zero_value = Constant(U64, 0ULL);
+    u64_one_value = Constant(U64, std::uint64_t{1});
+    u64_zero_value = Constant(U64, std::uint64_t{0});
 
     pi_x2 = ConstF32(2.0f * float{std::numbers::pi});
 

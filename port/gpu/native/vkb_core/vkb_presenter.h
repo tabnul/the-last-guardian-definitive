@@ -70,6 +70,12 @@ public:
     HostPasses::PostProcessingPass::Settings& GetPPSettingsRef() {
         return pp_settings;
     }
+    /// The graphics card's memory in use and the budget now, in bytes (0, 0: the driver cannot tell); for the log's GPU memory line
+    void GpuMemory(u64& used, u64& budget) const {
+        const bool can = instance.CanReportMemoryUsage();
+        used = can ? instance.GetDeviceMemoryUsage() : 0;
+        budget = can ? instance.GetDeviceMemoryBudgetNow() : 0;
+    }
     /// The game is offered HDR10 output (sceVideoOutGetDeviceCapabilityInfo) when the screen takes the HDR10 format and tlg.ini hdr was on at the start
     /// (Swapchain::HasHDR), or under the box test TLG_VKB_HDR_TEST=1 (see HdrTest)
     [[nodiscard]] bool IsHDRSupported() const;

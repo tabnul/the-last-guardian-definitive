@@ -65,7 +65,8 @@ struct MidContext {
 /// Must run before the guest starts executing.
 /// game_only (the old renderer, frame-rate-gaps.md track A): only the game-logic fixes that do not need the engine-to-Vulkan backend
 /// (IsGameHook: the Lua frame-rate rules, the 1/30 s environment and particle steps, the held-character pull limit); no frame profiler spans.
-void InstallForEboot(VAddr base, u64 image_size, bool game_only = false);
+/// False: no hook at all is installed (no hook file for this disc, or other code bytes), so the Arico Engine cannot run (#179).
+bool InstallForEboot(VAddr base, u64 image_size, bool game_only = false);
 /// A hook of the game's own logic, installed on both renderers (see InstallForEboot).
 [[nodiscard]] bool IsGameHook(std::string_view name) noexcept;
 /// The runtime address the eboot image was loaded at (0 before InstallForEboot): ghidra address = runtime - base + 0x1000000.

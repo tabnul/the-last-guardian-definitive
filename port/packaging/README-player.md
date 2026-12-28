@@ -8,11 +8,11 @@ Experimental build: the game runs from boot to gameplay, but may still crash in 
 
 ## Required game files
 
-None of it is in the download; you need your own copy. Use **The Last Guardian CUSA03627 (US) with update 01.03**, merged into one folder, with the base game and the update on top. About 25 GB.
+None of it is in the download; you need your own copy. Use **The Last Guardian with update 01.03**: CUSA03627 (US), CUSA03745 (EU), CUSA04936 (Asia/Korea) or CUSA04937 (Asia). Merged into one folder, with the base game and the update on top. About 25 GB. **Update 01.03 is required: without it the game does not start.**
 
 | File | From | Size | Purpose |
 |---|---|---|---|
-| `eboot.bin` | update 01.03 | 89 MB | the game code (must be the 1.03 one; any other build or an already patched one runs at 30 FPS, the launcher warns) |
+| `eboot.bin` | update 01.03 | 89 MB | the game code (must be the 1.03 one: with any other build the game does not start; one already changed by another patch runs at 30 FPS) |
 | `sce_module/libc.prx`, `sce_module/libSceFios2.prx` | update 01.03 | 1.5 MB | the game's own libraries |
 | `sce_sys/` (`param.sfo`, `playgo-chunk.dat`, `icon0.png`, `pic0.png`, `pic1.png`) | base + update | ~5 MB | metadata, install info and the launcher art |
 | `trico_boot.psarc`, `trico_001.psarc`, `trico_002.psarc`, `trico_003.psarc` | base game | 2.8 + 5.8 + 5.4 + 6.8 GB | main content |
@@ -44,8 +44,8 @@ Steps:
 Pitfalls:
 - **FTP can cut big files off at 4 GB.** Compare the file sizes with the console. When one is short, copy it again from a USB dump.
 - **FAT32 cannot hold files over 4 GB.** Format the USB drive as exFAT.
-- **Without update 01.03 the port does not work properly** (30 FPS, none of the port's fixes). The launcher shows a warning when the folder is older.
-- **Stuck at 30 FPS?** 60 FPS and Unlocked need the 1.03 game code in `eboot.bin`. The port checks the exact bytes it changes, so any 1.03 dump works (US or EU, PS4 or PS5 dump tool). When the check fails, the game runs at 30 FPS and the launcher shows a warning. Usually the update was not merged on top of the base game, or `eboot.bin` was already changed by another patch or cheat: dump it again with update 01.03.
+- **Without update 01.03 the game does not start.** It shows "The game cannot start" with what to do, also when started from another launcher such as RecompLauncher, and the launcher shows a warning next to Play. The port checks the game code itself, not the file hash, so any 1.03 dump works (US or EU, PS4 or PS5 dump tool). Usually the update was not merged on top of the base game: dump it again with update 01.03.
+- **Stuck at 30 FPS?** 60 FPS and Unlocked also need the exact bytes they change. When `eboot.bin` was already changed by another patch or cheat, the game runs at 30 FPS and the launcher shows a warning. Copy a clean 1.03 `eboot.bin` over it.
 
 ## How to play
 
@@ -62,7 +62,21 @@ Pitfalls:
 
 On Linux, `./install_desktop.sh` adds the game to the applications menu.
 
-**Beta launcher:** **The Last Guardian (beta launcher)** (`The Last Guardian (beta launcher).exe` on Windows) is a new, simpler launcher with the game settings only (display, resolution, frame rate, anti-aliasing, language, Advanced settings, and developer tools behind a switch). It shares its settings with the main launcher, so you can switch between them. Once you choose the game folder it reads the title and the loading-screen engravings from your own game files (a few seconds, once) and plays them as the game's loading screen does; no game art ships with it. It is a beta: Benchmark, Report, the Controller page and the mods are only in the main launcher for now.
+## Updating to a new version
+
+The launcher tells you when a new release is out. A click on that line opens **What's new**: the notes of every release since yours, newest first.
+
+**From the launcher:** click **Install** in that window. The launcher downloads the new version, checks it against the release's `SHA256SUMS`, puts it over this folder and starts again. Close the game first. The files it replaced are kept in `update/backup/` (with `update.json`, which says from and to which version) until the next update. To go back, copy the contents of `update/backup/` over the game folder. Install is off in a few cases: a source checkout, a folder the launcher may not write to, or a release whose notes say it needs a fresh download (a big jump such as a new launcher). Then update by hand.
+
+**By hand:**
+
+1. Close the launcher and the game.
+2. Download the new `.zip` (Windows) or `.tar.gz` (Linux) and extract it **over your current folder**, replacing the files that are already there. The package holds the same `tlg-windows-x86_64` (or `tlg-linux-x86_64`) folder every time, so extracting it in the same place merges it.
+3. Start the launcher as usual. The bottom right corner shows the new version.
+
+Your saves, settings, screenshots, trophies and shader cache are in the `user/` folder, which is not in the package, so updating never overwrites them. The launcher settings are outside the game folder (see [Where things are](#where-things-are)) and are kept too. `system_lib/libSceNgs2.sprx` stays where it is.
+
+**A clean install** (when something is broken after an update): extract the new version into a new, empty folder, then copy your old `user/` folder and `system_lib/libSceNgs2.sprx` into it. Delete the old folder once the new one works. You do not need this for a normal update; files an older version left behind do no harm.
 
 ## While playing
 
@@ -99,7 +113,7 @@ While the game window has focus, it takes the mouse and the mouse turns the came
 
 ## Where things are
 
-- Saves: `user/savedata/` next to the executable (keep this folder when updating)
+- Saves: `user/savedata/` next to the executable (updating keeps it, see [Updating to a new version](#updating-to-a-new-version))
 - Logs: `out/logs/` (`out/last_run.log` is the latest session; attach it to bug reports)
 - Launcher settings: `~/.config/tlg-launcher/` (Linux) or `%APPDATA%\tlg-launcher` (Windows). If you pick another data folder in **Saves & data**, its path is kept in `~/.config/tlg-pc/launcher.json` (`%APPDATA%\TLG-PC` on Windows)
 - Launcher background: by default the picture from your own game files (`sce_sys/pic1.png`). To use another one, save it as `launcher_background.png` (or `.jpg`) in the `user/` folder; it is fitted to the window. Example: [the game's cover art](https://tpi-public.s3.eu-central-1.amazonaws.com/tlg_cover.png) (3840×2160).

@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include "tlg_threads.h"
+#include "tlg_core_types.h"
 #include "tlg_toggles.h"
 #include "common/thread.h"
 #include "video_core/amdgpu/liverpool.h"
@@ -363,6 +364,7 @@ void DrawPreparation::ScannerLoop(std::stop_token stop) {
             // Unscanned buffers are only collected by a rebase, so `next_seq` is still queued.
             submission = submissions[next_seq - submissions.front()->seq];
         }
+        TlgCoreTypes::Sample(TlgCoreTypes::DrawPrep); // issue #169
         submission->start_checksum = checksum;
         dirty.Clear();
         ForEachPacket(submission->commands, [&](const AmdGpu::PM4Header* header) {
@@ -418,6 +420,7 @@ void DrawPreparation::WorkerLoop(std::stop_token stop, u32 index) {
                 return;
             }
             target->claimed.store(true, std::memory_order_relaxed);
+            TlgCoreTypes::Sample(TlgCoreTypes::DrawPrep); // issue #169
             // Buffers between this worker's state and the target: their deltas. A position
             // already collected (or past the target) restarts from the queue's tail state.
             if (position == NoPosition || position < tail_seq || position > target->seq) {

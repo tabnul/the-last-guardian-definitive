@@ -3,6 +3,7 @@
 // decompile side by side; no decompiler output copied). Off with TLG_LEGACY_ENGINE_SYSTEMS=1, per part with TLG_SYSTEMS_OFF=cond,timer,
 // subtitle,animal.
 
+#include <algorithm>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -17,6 +18,7 @@
 
 #include "native/native_c_path.h"
 #include "native/native_guest.h"
+#include "native/native_log.h"
 #include "native/native_systems.h"
 
 namespace Core::NativeSystems {
@@ -216,6 +218,75 @@ u64 PS4_SYSV_ABI FramerateLimitterTick(u64, u64, u64, u64, u64, u64, u64, u64) {
 
 namespace {
 std::atomic<u64> break_runs{0}, break_commands{0}, break_dropped{0};
+}
+
+// Trico registers attachment queries in table C. Order registration after the
+// reset, so that a worker timing change cannot erase an unrecorded group.
+namespace {
+const bool sr2_enabled = [] { const char* e = std::getenv("TLG_SR2_EDGE"); return e != nullptr && e[0] == '1'; }();
+std::atomic<u64> sr2_adds{0}, sr2_refused{0}, sr2_missing{0};
+
+bool SafeToOrder(u64 prepare, u64 trico) {
+    // Refuse the new dependency if Trico is already a prerequisite of the
+    // reset, or if we cannot check the entire active and staged graph.
+    std::vector<u64> todo{prepare}, seen;
+    while (!todo.empty()) {
+        const u64 node = todo.back();
+        todo.pop_back();
+        if (node == trico || seen.size() >= 4096) {
+            return false;
+        }
+        if (std::find(seen.begin(), seen.end(), node) != seen.end()) {
+            continue;
+        }
+        seen.push_back(node);
+        for (const u64 list : {node + 0x40, node + 0x28}) {
+            const u32 count = R<u32>(list + 8);
+            const u64 data = R<u64>(list);
+            if (count > 256 || (count != 0 && data == 0)) {
+                return false;
+            }
+            for (u32 i = 0; i < count; ++i) {
+                if (const u64 dep = R<u64>(data + 8ull * i); dep != 0) {
+                    todo.push_back(dep);
+                }
+            }
+        }
+    }
+    return true;
+}
+} // namespace
+
+void Sr2EdgeCycle() {
+    if (!sr2_enabled) {
+        return;
+    }
+    // Resolve every cycle so level loads and graph rebuilds need no cached pointers.
+    const u64 prepare = TaskNamed(0x0253e5df, 0x15); // Task:DelayPrepareTick
+    const u64 trico = TaskNamed(0x0253dfc2, 0x31);   // Task:TricoPhysicsExtTick_AnimationPostPhysicsTick
+    if (prepare == 0 || trico == 0) {
+        ++sr2_missing;
+        return;
+    }
+    const u32 count = R<u32>(trico + 0x30);
+    const u64 staged = R<u64>(trico + 0x28);
+    if (count > 256 || (count != 0 && staged == 0)) {
+        ++sr2_refused;
+        return;
+    }
+    for (u32 i = 0; i < count; ++i) {
+        if (R<u64>(staged + 8ull * i) == prepare) {
+            return;
+        }
+    }
+    if (!SafeToOrder(prepare, trico)) {
+        if (sr2_refused.fetch_add(1) == 0) {
+            TLG_LOG(CP, Warn, "SR2 dependency refused because the task graph may contain a cycle");
+        }
+        return;
+    }
+    CallA(0x01e473b0, trico, prepare); // Task_AddDependency, staged for the next graph run
+    ++sr2_adds;
 }
 
 u64 PS4_SYSV_ABI MissionCommandsBreakTick(u64, u64, u64, u64, u64, u64, u64, u64) {
@@ -5919,6 +5990,7 @@ nlohmann::json Report() {
              {{"runs", animal_runs.load()}, {"animals", animal_count.load()}, {"hidden", animal_hidden.load()},
               {"refreshes", animal_refreshes.load()}}},
             {"limiter", {{"runs", limiter_runs.load()}, {"switches", limiter_switches.load()}}},
+            {"sr2_edge", {{"enabled", sr2_enabled}, {"adds", sr2_adds.load()}, {"refused", sr2_refused.load()}, {"missing_task", sr2_missing.load()}}},
             {"mission_break", {{"runs", break_runs.load()}, {"commands", break_commands.load()}, {"dropped", break_dropped.load()}}},
             {"animal_precompute",
              {{"runs", pre_runs.load()}, {"spawned", pre_spawned.load()}, {"flocks", pre_flocks.load()}, {"simple", pre_simple.load()},

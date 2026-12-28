@@ -9,6 +9,8 @@ uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *n
     return 0;
 }
 void tlggpu_audio_settings(TlgGpuAudioSettings *s) { memset(s,0,sizeof(*s)); }
+static int muted;
+int tlggpu_audio_muted(void) { return muted; }
 const char *runtime_file_user_dir(void) { return ""; }
 
 static int near(float a, float b) { return fabsf(a-b)<1e-3f; }
@@ -52,6 +54,25 @@ int main(void) {
     for (int f=0;f<48000;++f) quiet[f*8]=0.1f;
     downmix_stereo(&loud,(unsigned char *)quiet,48000,1);
     assert(loud.limiter_gain>0.95f); /* back up over ~1 s */
+
+    /* Mute game sound: the same buffers go out on the same path, as silence, and back live. */
+    SDL_AudioSpec spec={SDL_AUDIO_F32,2,48000};
+    Port *out=&ports[0];
+    out->used=1; out->channels=2; out->is_float=1; out->sample_bytes=4; out->frames=256; out->limiter_gain=1.0f;
+    for (int c=0;c<8;++c) out->volume[c]=VOLUME_0DB;
+    pthread_mutex_init(&out->lock,NULL);
+    out->stream=SDL_CreateAudioStream(&spec,&spec);
+    assert(out->stream);
+    static float tone[256*2], got[256*2*8];
+    for (int i=0;i<256*2;++i) tone[i]=0.5f;
+    for (int pass=0;pass<3;++pass) {
+        muted=pass==1;
+        assert(output_port(0x20000000,tone,0)==256*2);
+        int bytes=SDL_GetAudioStreamData(out->stream,got,(int)sizeof(got));
+        assert(bytes>=(int)sizeof(tone));
+        assert(near(got[bytes/4-1],muted ? 0.0f : 0.5f));
+    }
+    SDL_DestroyAudioStream(out->stream);
     puts("audio downmix ok");
     return 0;
 }

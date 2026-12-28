@@ -67,12 +67,17 @@ C_RAISED = ('Joystick', 'ButtonBorder', 'DpadButton', 'PSButton', 'ShareButton',
 C_LEADS = [
     ((226, 88, 6), ['u175', 'x597']),              # Menu: Pause
     ((288, 66, 11), ['r835', 'y255', 'x849']),     # Y: Jump
-    ((310, 88, 11), ['r868', 'y333']),             # B: Pick Up/Grab
+    ((310, 88, 11), ['r790', 'y348', 'x832']),     # B: Pick Up/Grab (later with two words below it)
     ((288, 110, 11), ['d460', 'x849']),            # A: Crouch
     ((266, 88, 11), ['d518', 'x776']),             # X: Tackle/Throw (crosses the right stick)
     ((112, 88, 0), ['d546']),                     # left stick: Move
     ((246, 140, 0), ['d546']),                    # right stick: Move Camera
 ]
+# Once the boy has the mirror the game adds "Equip/Unequip Mirror" with a line of its own, drawn to
+# where a DualShock 4 has its d-pad. That line is hidden with our pictures, and this second picture
+# (pad_xbox_controls_mirror.dds) has one to the Xbox d-pad: from the words to both buttons.
+C_MIRROR_LEAD = [(290, 292), (360, 292), (360, 'pad'), ('right', 'pad')]
+C_MIRROR_BUTTONS = ((135, 140), (173, 140))   # d-pad left and right in the drawing
 
 
 def shapes(scale=SCALE, ox=OX, oy=OY):
@@ -87,8 +92,9 @@ def shapes(scale=SCALE, ox=OX, oy=OY):
             yield el.get('id'), [], (*P(cx, cy), r * scale)
 
 
-def render_controls():
-    """The Controls screen picture: see-through black panel, the pad, white lines to the labels."""
+def render_controls(mirror=False):
+    """The Controls screen picture: see-through black panel, the pad, white lines to the labels.
+    mirror: the one for after the boy got the mirror."""
     k = C_SUPER
     size = (C_W * k, C_ROWS * k)
     grey, alpha = Image.new('L', size, 0), Image.new('L', size, 0)
@@ -122,6 +128,13 @@ def render_controls():
             box = (x - r, y - r, x + r, y + r)
             both('ellipse', box, fill=C_PART if raised else None, outline=C_LINE, width=width)
     lead = 2 * k
+
+    def pieces(pts):                         # square corners: every piece one pixel-exact box
+        for a, b in zip(pts, pts[1:]):
+            box = (min(a[0], b[0]) * k - lead // 2, min(a[1], b[1]) * k - lead // 2,
+                   max(a[0], b[0]) * k + lead // 2 - 1, max(a[1], b[1]) * k + lead // 2 - 1)
+            both('rectangle', box, fill=C_LEAD)
+
     for (bx, by, gap), steps in C_LEADS:
         x, y = C_OX + bx * C_SCALE, C_OY + by * C_SCALE
         if not gap:                          # a stick: a dot in its middle
@@ -135,10 +148,13 @@ def render_controls():
             else:
                 y = float(step[1:])
             pts.append((x, y))
-        for a, b in zip(pts, pts[1:]):       # square corners: every piece one pixel-exact box
-            box = (min(a[0], b[0]) * k - lead // 2, min(a[1], b[1]) * k - lead // 2,
-                   max(a[0], b[0]) * k + lead // 2 - 1, max(a[1], b[1]) * k + lead // 2 - 1)
-            both('rectangle', box, fill=C_LEAD)
+        pieces(pts)
+    if mirror:
+        ends = [(C_OX + bx * C_SCALE, C_OY + by * C_SCALE) for bx, by in C_MIRROR_BUTTONS]
+        at = {'pad': ends[0][1], 'right': ends[1][0]}
+        pieces([(at.get(x, x), at.get(y, y)) for x, y in C_MIRROR_LEAD])
+        for x, y in ends:
+            both('ellipse', ((x - 4) * k, (y - 4) * k, (x + 4) * k, (y + 4) * k), fill=C_LEAD)
     both('rectangle', (0, C_H * k, C_W * k, C_ROWS * k), fill=0)
     small = (C_W, C_ROWS)
     grey, alpha = grey.resize(small, Image.BOX), alpha.resize(small, Image.BOX)
@@ -327,12 +343,13 @@ def main():
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(dds(image))
     print(f'{out}: {out.stat().st_size} bytes, {image.width}x{image.height}')
-    image = render_controls()
-    if args.png:
-        image.save(str(Path(args.png).with_name(Path(args.png).stem + '_controls.png')))
-    out = out.with_name(out.stem + '_controls.dds')
-    out.write_bytes(dds(image))
-    print(f'{out}: {out.stat().st_size} bytes, {image.width}x{image.height}')
+    for name, mirror in (('_controls', False), ('_controls_mirror', True)):
+        image = render_controls(mirror)
+        if args.png:
+            image.save(str(Path(args.png).with_name(Path(args.png).stem + name + '.png')))
+        path = out.with_name(out.stem + name + '.dds')
+        path.write_bytes(dds(image))
+        print(f'{path}: {path.stat().st_size} bytes, {image.width}x{image.height}')
     print('Glow table (tlg_lua.cpp XBOXPAD):')
     print(glow_table())
 

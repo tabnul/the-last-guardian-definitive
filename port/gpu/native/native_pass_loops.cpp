@@ -21,6 +21,7 @@
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
 #include "native/native_pass_loops.h"
+#include "native/native_scene_cull.h"
 
 namespace Core::NativePassLoops {
 using namespace Core::NativeGuest;
@@ -780,7 +781,8 @@ void LightMaskConstants(u64 rd, u64 light, u64 view) {
     const float t523 = ((t410 * R<float>(light + 0xd4)) + (t413 * R<float>(light + 0x104))) + ((t411 * R<float>(light + 0xe4)) + (t412 * R<float>(light + 0xf4)));
     const float t524 = ((t410 * R<float>(light + 0xd8)) + (t413 * R<float>(light + 0x108))) + ((t411 * R<float>(light + 0xe8)) + (t412 * R<float>(light + 0xf8)));
     const float t525 = ((t410 * R<float>(light + 0xdc)) + (t413 * R<float>(light + 0x10c))) + ((t411 * R<float>(light + 0xec)) + (t412 * R<float>(light + 0xfc)));
-    const float t526 = 1.0f / static_cast<float>(static_cast<s64>(R<u32>(rd + 0x4118)));
+    const u32 filter_size = Core::NativeSceneCull::ShadowFilterSize(R<u32>(rd + 0x4118));
+    const float t526 = 1.0f / static_cast<float>(static_cast<s64>(filter_size));
     W<float>(rd + 0x2dc0, t462);
     W<float>(rd + 0x2dc4, t463);
     W<float>(rd + 0x2dc8, t464);
@@ -797,7 +799,7 @@ void LightMaskConstants(u64 rd, u64 light, u64 view) {
     W<float>(rd + 0x2df4, t523);
     W<float>(rd + 0x2df8, t524);
     W<float>(rd + 0x2dfc, t525);
-    W<float>(rd + 0x2e00, static_cast<float>(static_cast<s64>(R<u32>(rd + 0x4118))));
+    W<float>(rd + 0x2e00, static_cast<float>(static_cast<s64>(filter_size)));
     W<float>(rd + 0x2e04, t526);
     W<u32>(rd + 0x2e08, R<u32>(light + 0x8));
     W<u32>(rd + 0x2e0c, R<u32>(light + 0x4));

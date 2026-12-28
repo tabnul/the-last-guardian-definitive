@@ -6,7 +6,10 @@
  *   state <id> <buttons> <lx> <ly> <rx> <ry> <lt> <rt> <gx> <gy> <gz>
  *                                buttons: hex bitmask of SDL_GamepadButton; axes -32768..32767;
  *                                gyro in rad/s (0 without a sensor); about 60 per second per pad
- * Input (stdin): "rumble <id>" (half a second), "quit". End of stdin also quits. */
+ * Input (stdin): "rumble <id>" (half a second), "quit". End of stdin also quits.
+ * --displays: the monitors as the game's SDL sees them (Video > Monitor), then exits:
+ *   display <index>\t<main 0|1>\t<width>x<height>\t<refresh Hz>\t<name>
+ *   index: SDL_GetDisplays order (TLG_DISPLAY_INDEX); size: the desktop mode in pixels. */
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <string.h>
@@ -61,8 +64,30 @@ static void list_pads(void) {
     fflush(stdout);
 }
 
+static int list_displays(void) {
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        printf("error %s\n", SDL_GetError());
+        return 1;
+    }
+    int count = 0;
+    SDL_DisplayID *ids = SDL_GetDisplays(&count);
+    const SDL_DisplayID primary = SDL_GetPrimaryDisplay();
+    for (int i = 0; ids && i < count; ++i) {
+        const SDL_DisplayMode *mode = SDL_GetDesktopDisplayMode(ids[i]);
+        const char *name = SDL_GetDisplayName(ids[i]);
+        /* In pixels: Wayland gives the mode in desktop points (1920x1080 for 4K at 200%). */
+        const float density = mode && mode->pixel_density > 0.0f ? mode->pixel_density : 1.0f;
+        printf("display %d\t%d\t%dx%d\t%d\t%s\n", i, ids[i] == primary, mode ? (int)(mode->w * density + 0.5f) : 0,
+               mode ? (int)(mode->h * density + 0.5f) : 0, mode ? (int)(mode->refresh_rate + 0.5f) : 0, name ? name : "");
+    }
+    SDL_free(ids);
+    fflush(stdout);
+    SDL_Quit();
+    return 0;
+}
+
 int main(int argc, char **argv) {
-    (void)argc; (void)argv;
+    if (argc > 1 && !strcmp(argv[1], "--displays")) return list_displays();
     /* No window of our own: read the pads while the launcher has the focus. */
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     if (!SDL_Init(SDL_INIT_GAMEPAD)) {

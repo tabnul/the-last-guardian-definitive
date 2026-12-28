@@ -54,12 +54,6 @@ asm(".section .rdata,\"dr\"\n"
     ".incbin \"" TLG_FONT_PATH "\"\n"
     ".global tlg_font_ttf_end\n"
     "tlg_font_ttf_end:\n"
-    ".balign 16\n"
-    ".global tlg_font_bold_ttf\n"
-    "tlg_font_bold_ttf:\n"
-    ".incbin \"" TLG_FONT_BOLD_PATH "\"\n"
-    ".global tlg_font_bold_ttf_end\n"
-    "tlg_font_bold_ttf_end:\n"
     ".text\n");
 #else
 asm(".section .rodata\n"
@@ -71,21 +65,10 @@ asm(".section .rodata\n"
     ".hidden tlg_font_ttf_end\n"
     ".global tlg_font_ttf_end\n"
     "tlg_font_ttf_end:\n"
-    ".balign 16\n"
-    ".hidden tlg_font_bold_ttf\n"
-    ".global tlg_font_bold_ttf\n"
-    "tlg_font_bold_ttf:\n"
-    ".incbin \"" TLG_FONT_BOLD_PATH "\"\n"
-    ".hidden tlg_font_bold_ttf_end\n"
-    ".global tlg_font_bold_ttf_end\n"
-    "tlg_font_bold_ttf_end:\n"
     ".previous\n");
 #endif
 extern "C" const unsigned char tlg_font_ttf[];
 extern "C" const unsigned char tlg_font_ttf_end[];
-// DejaVu Sans Bold: the "PC Settings" row in the game's own Options menu.
-extern "C" const unsigned char tlg_font_bold_ttf[];
-extern "C" const unsigned char tlg_font_bold_ttf_end[];
 
 namespace Core::Vkb::Aa {
 bool PicturePart(char part); // VKB: native_vkb_aa.h (not included here: it brings the backend's own Vulkan headers)
@@ -104,7 +87,7 @@ bool initialized = false;
 VkFormat overlay_color_format = VK_FORMAT_UNDEFINED; // the colour format the overlay's pipeline draws into (imgui_mutex)
 [[maybe_unused]] bool cjk_font_merged = false; // a system font with Japanese characters is in the menu font
 std::atomic<bool> menu_open{false};
-ImFont* door_font = nullptr; // DejaVu Sans Bold, for the PC Settings row in the game's Options menu
+ImFont* door_font = nullptr; // DejaVu Sans (regular, owner 12-26), for the PC Settings row in the game's Options menu
 // tlg: the Fun move bar (F12): Trico's working moves as icons; the mouse goes to it while it is up.
 std::atomic<bool> move_bar_open{false};
 ImTextureData* move_icons = nullptr; // TlgFunIcons atlas, made on first use (present thread)
@@ -678,6 +661,49 @@ void FloatSliderRow(const char* label, std::atomic<float>& value, const TlgGraph
     ImGui::PopID();
 }
 
+// Display > Resolution (issue 368): the output size for the next start, so a start without the
+// launcher's window (Steam Deck, RecompLauncher's direct start) can change it too. The launcher's
+// resolution patch sets the size at start, under both engines; the pick waits in tlg.ini until the
+// launcher takes it (TlgSettings::ResolutionPending, tlg_run.load_settings).
+void ResolutionRow() {
+    namespace G = TlgGraphics;
+    auto& s = TlgSettings::Get();
+    static const std::vector<std::string> labels = [] {
+        std::vector<std::string> out;
+        for (const std::string_view size : G::OutputSizes) {
+            int w = 0, h = 0;
+            std::sscanf(std::string(size).c_str(), "%dx%d", &w, &h);
+            const float ratio = float(w) / float(h);
+            out.push_back(std::to_string(w) + " x " + std::to_string(h) +
+                          (ratio > 3.4f ? " (32:9)" : ratio > 2.2f ? " (21:9)" : ratio > 1.7f ? " (16:9)" : " (16:10)"));
+        }
+        return out;
+    }();
+    const int count = int(G::OutputSizes.size());
+    const int running = s.startup_resolution;
+    const int shown = s.resolution >= 0 ? s.resolution.load() : running;
+    int ow = 0, oh = 0;
+    TlgSettings::OutputSize(ow, oh);
+    const std::string now = std::to_string(ow) + " x " + std::to_string(oh);
+    Row(TR("Resolution (requires restart)"));
+    if (!ImGui::BeginCombo("##value", shown >= 0 ? labels[shown].c_str() : now.c_str())) {
+        if (const int i = StepPick(StepDir(), shown, count); i >= 0) Store(s.resolution, i, true);
+    } else {
+        for (int i = 0; i < count; ++i) {
+            if (ImGui::Selectable(labels[i].c_str(), i == shown) && i != shown) Store(s.resolution, i, true);
+        }
+        ImGui::EndCombo();
+    }
+    static std::string help;
+    help = TR("The size of the picture the game draws. Set at start: changing it needs Apply and restart (or applies at the next start). Smaller is faster; on a Steam Deck connected to a TV, 1280 x 720 (16:9) fits the TV and runs best. 21:9 and 32:9 widen the view; 32:9 is experimental.");
+    help += std::string(" ") + TR("Now:") + " " + now + ".";
+    if (const char* forced = std::getenv("TLG_RESOLUTION"); forced && forced[0]) {
+        help += std::string(" ") + TR("TLG_RESOLUTION is set outside the game and wins at the next start:") + " " + forced + ".";
+    }
+    Help(help.c_str(), {labels[1], labels[1]});
+    ImGui::PopID();
+}
+
 const char* UpscalerLabel(int upscaler) {
     switch (upscaler) {
     case TlgSettings::UpscalerFsr3: return "FSR 3.1";
@@ -801,7 +827,7 @@ void PresetRows() {
         }
         ImGui::EndCombo();
     }
-    Help(TR("Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with shadows at 50% distance and Lite shadows, for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher."));
+    Help(TR("Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with shadows at 50% distance, Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher."));
     ImGui::PopID();
     static char name[48] = "";
     Row(TR("Save as preset"));
@@ -844,7 +870,7 @@ void EndTheirs() {
 }
 void TheirsNote() {
     if (BackendRuns()) {
-        ImGui::TextDisabled("%s", TR("Greyed: not available with the Vulkan backend yet."));
+        ImGui::TextDisabled("%s", TR("Greyed: not available with the Arico Engine yet."));
     }
 }
 
@@ -865,6 +891,7 @@ void ImageTab() {
         static const char* const modes[] = {TR("Windowed"), TR("Borderless window"), TR("Fullscreen")};
         ChoiceRow(TR("Display mode"), s.display_mode, G::DisplayModeCount == 3 ? modes : G::DisplayModeNames.data(),
                   nullptr, G::DisplayModeCount, TR("Windowed, borderless window or exclusive fullscreen."), d.display_mode);
+        ResolutionRow();
         CheckRow("VSync", s.vsync, TR("Waits for the monitor: no tearing, a little more input delay."), d.vsync);
         CheckRow("HDR", s.hdr,
                  TR("The game's own HDR10 output, used when HDR is on in Windows display settings. Applies after a restart."), d.hdr);
@@ -895,7 +922,7 @@ void ImageTab() {
                                : TR("With VSync on, the screen's refresh rate must be at least twice the game's frame rate.");
             if (backend_fg_live) {
                 fg_help += ' ';
-                fg_help += TR("With the Vulkan backend it works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.");
+                fg_help += TR("With the Arico Engine it works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.");
             }
             Row(TR("Frame generation"));
             ImGui::BeginDisabled(blocked);
@@ -1126,11 +1153,19 @@ void ImageTab() {
     EndTheirs();
     ImGui::SeparatorText(TR("Enhancements"));
     if (BeginRows("##enhancements")) {
-        static const char* const shadow_labels[] = {TR("Game (2048)"), "4096", "8192"};
-        static const int shadow_values[] = {1, 2, 4};
-        // both renderers: the new engine through the engine's own shadowMapSize setting (native_scene_cull.cpp ShadowMapSize)
-        ChoiceRow(TR("Shadow resolution"), s.shadow_scale, shadow_labels, shadow_values, 3,
-                  TR("Draws the shadow maps at 2x or 4x the game's 2048x2048 (default: Game). The main gain is much less shimmer of tree and leaf shadows, with any anti-aliasing. 8192 costs about 8 FPS and up to about 2 GB of video memory (4096 about a quarter of that). With 8 GB of video memory or less keep Game: running out causes stutter and crashes."), d.shadow_scale, 1);
+        static const char* const shadow_labels[] = {TR("Medium (2048)"), TR("High (4096)")};
+        static const int shadow_values[] = {1, 2};
+        // both renderers: the new engine through the engine's own shadowMapSize setting (native_scene_cull.cpp ShadowMapSize); the new engine also has
+        // 1024 (shadow_scale 0, issue 373: the game's size halved for weak graphics chips; the Classic renderer keeps the game's 2048 for it)
+        static const char* const shadow_labels_new[] = {TR("Low (1024)"), TR("Medium (2048)"), TR("High (4096)")};
+        static const int shadow_values_new[] = {0, 1, 2};
+        if (BackendRuns()) {
+            ChoiceRow(TR("Shadow resolution"), s.shadow_scale, shadow_labels_new, shadow_values_new, 3,
+                      TR("Draws the shadow maps at half or 2x the game's 2048x2048 (default: Medium). Low is for weak graphics chips such as the Steam Deck: a few % more FPS (3 to 11% measured on an AMD laptop chip, the most at low render sizes), softer shadows, and small shadows (grass, hands) fade. High looks slightly better, with a bit less shimmer of tree and leaf shadows, and uses up to about 0.5 GB of video memory. With 8 GB of video memory or less keep Medium or lower: running out causes stutter and crashes."), d.shadow_scale, 1);
+        } else {
+            ChoiceRow(TR("Shadow resolution"), s.shadow_scale, shadow_labels, shadow_values, 2,
+                      TR("Draws the shadow maps at the game's 2048x2048 or at 2x that (default: Medium). High looks slightly better, with a bit less shimmer of tree and leaf shadows, and uses up to about 0.5 GB of video memory. With 8 GB of video memory or less keep Medium: running out causes stutter and crashes."), d.shadow_scale, 1);
+        }
         SliderRow(TR("Field of view"), s.fov, 50, 110, "%d°",
                   TR("Camera field of view. Default 70° is as shipped; higher shows more around the boy. Applies while the game runs (not in the paused menu)."), d.fov, 70);
         ImGui::EndTable();
@@ -1157,6 +1192,12 @@ void ImageTab() {
         static const int lite_values[] = {0, 1};
         ChoiceRow(TR("Lite shadows"), s.shadow_lite, lite_labels, lite_values, 2,
                   TR("Leaves out the closest of the game's four shadow layers, as the game itself does in some areas. A few % more FPS on older CPUs and the Steam Deck; shadows close to the camera get a little softer. Off is as shipped."), d.shadow_lite, 0);
+        static const char* const stagger_labels[] = {TR("Every frame (default)"), TR("Staggered (faster)")};
+        static const int stagger_values[] = {0, 1};
+        ImGui::BeginDisabled(!BackendRuns()); // only the Arico Engine has it
+        ChoiceRow(TR("Shadow timing"), s.shadow_stagger, stagger_labels, stagger_values, 2,
+                  TR("Arico Engine only. Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped."), d.shadow_stagger, 0);
+        ImGui::EndDisabled();
         SliderRow(TR("Haze color fringe"), s.haze_fringe, 0, 100, "%d%%",
                   TR("The game's chromatic aberration on the light haze: yellow and blue edges around objects against fog, strongest toward the screen edges. Sharp anti-aliasing (DLAA, DLSS) makes it stand out more. Default 0% gives clean edges; 100% is as shipped."), d.haze_fringe, 100);
         ImGui::EndTable();
@@ -1393,7 +1434,7 @@ void PerformanceTab() {
     if (BackendRuns()) {
         // VKB: why the rows above stay greyed with the Vulkan backend (vkb_device.cpp NoteUnusedRendererSwitches logs the changed ones)
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextDisabled("%s", TR("Greyed with the Vulkan backend because it has nothing for them to do. GPU readback batch: the graphics card "
+        ImGui::TextDisabled("%s", TR("Greyed with the Arico Engine because it has nothing for them to do. GPU readback batch: the graphics card "
                                      "uses the game's memory in place, so the normal renderer's copying back is not needed; the "
                                      "game's own read-backs wait for the card through the backend's own calls. Texture cleanup after loads, Keep "
                                      "GPU-only textures, Debug: texture cleanup follows the driver: it keeps no texture cache; every texture "
@@ -1465,14 +1506,18 @@ void OverlayTab() {
     }
 }
 
-// Sound output (src/runtime_audio.c, tlg.ini audio_device / audio_surround). The game opens its
-// audio at boot, so both apply at the next start. The device list is SDL's (the runtime's own).
+// Sound output (src/runtime_audio.c, tlg.ini audio_mute / audio_device / audio_surround). Mute is
+// live; the game opens its audio at boot, so the other two apply at the next start. The device
+// list is SDL's (the runtime's own).
 void SoundRows() {
     auto& s = TlgSettings::Get();
     ImGui::SeparatorText(TR("Sound"));
     if (!BeginRows("##sound")) {
         return;
     }
+    CheckRow(TR("Mute game sound"), s.audio_mute,
+             TR("Silences the game, including the trophy sound. Works at once; other programs keep their sound."),
+             false);
     Row(TR("Output device"));
     const std::string device = s.audio_device.Get();
     const std::string current = device.empty() ? std::string(TR("System default")) : device;
@@ -2125,6 +2170,24 @@ void FunTab() {
         ImGui::EndTable();
     }
 
+    // The boy's look (tlg_lua.cpp BoyLook; also on the launcher's Extras page).
+    ImGui::SeparatorText(TR("Boy's look"));
+    if (BeginRows("##boylook")) {
+        static const char* look_labels[12];
+        static const int look_values[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+        for (int i = 0; i < 12; ++i)
+            look_labels[i] = TR(TlgFun::BoyLookNames[i]);
+        ChoiceRow(TR("Look"), TlgSettings::Get().boy_look, look_labels, look_values, 12,
+                  TR(TlgFun::BoyLookHelp), 0);
+        static const char* tattoo_labels[5];
+        static const int tattoo_values[] = {0, 1, 2, 3, 4};
+        for (int i = 0; i < 5; ++i)
+            tattoo_labels[i] = TR(TlgFun::TattooNames[i]);
+        ChoiceRow(TR("Tattoos"), TlgSettings::Get().boy_tattoos, tattoo_labels, tattoo_values, 5,
+                  TR(TlgFun::TattooHelp), 0);
+        ImGui::EndTable();
+    }
+
     // Mods (also on the launcher's Extras page; tlg_lua.cpp Treasures / Horns).
     ImGui::SeparatorText(TR("Mods"));
     if (BeginRows("##mods")) {
@@ -2208,7 +2271,7 @@ void FunTab() {
 
 int RestartChanges() {
     const auto& s = TlgSettings::Get();
-    return (s.render_resolution != s.startup_render_resolution) + (s.engine_fps != s.startup_engine_fps) +
+    return TlgSettings::ResolutionPending() + (s.engine_fps != s.startup_engine_fps) +
            (s.deferred_readback != s.startup_deferred_readback) + (s.stale_readback != s.startup_stale_readback) +
            (s.hdr != s.startup_hdr) + (s.preset != s.startup_preset);
 }
@@ -3376,8 +3439,45 @@ std::string GamePhotoButtons(bool xbox) {
 
 /// tlg: while the game's pause menu is open: the shortcuts with the player's own buttons, as a
 /// two-column list (buttons | action) like the photo mode help.
-// The PC Settings row's text, at its place in the game's Options list (the game's menus are drawn
-// 1920x1080, scaled to the picture height and centred).
+// Where the game's 2D interface lands in the window (issue 346). The game places its menu rows in
+// 1920x1080 layout units spread over its whole interface canvas (measured on this box with both
+// renderers, issue 346: the Options rows' text starts at layout x 147.5, 7.7% of the width, on 16:9 and
+// 16:10; the 21:9 number the label used before, 199, is the same share of a 2592-wide canvas), and its
+// height is a share of the canvas height the same way. The canvas covers:
+// - the picture, not the window (letterbox bars when the window has another shape than the render
+//   resolution, public issue 151; both presenters report it with SetPicture): with both renderers on
+//   16:9 and wider screens, and with the new engine on taller ones (the game's own taller canvas,
+//   TLG_UI_CANVAS; with TLG_VKB_UI_CANVAS=0 the 1920x1080 interface stretched over the picture);
+// - with the normal renderer on screens taller than 16:9 (16:10, the Steam Deck): the largest 16:9
+//   area in the middle of the picture, where its rasterizer boxes the interface (vk_rasterizer.cpp,
+//   with the same test for "taller").
+struct InterfaceArea {
+    float x, y, w, h;
+};
+bool NewEngine() {
+    static const bool on = [] {
+        const char* vkb = std::getenv("TLG_VKB");
+        return vkb && vkb[0] == '1';
+    }();
+    return on;
+}
+InterfaceArea GameInterfaceArea() {
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    const bool picture = picture_w > 0.0f && picture_h > 0.0f;
+    InterfaceArea area{viewport->Pos.x + (picture ? picture_x : 0.0f), viewport->Pos.y + (picture ? picture_y : 0.0f),
+                       picture ? picture_w : viewport->Size.x, picture ? picture_h : viewport->Size.y};
+    if (!NewEngine() && area.w * 9.0f < area.h * 16.0f - 16.0f) {
+        const float box_h = area.w * 9.0f / 16.0f;
+        area.y += (area.h - box_h) * 0.5f;
+        area.h = box_h;
+    }
+    return area;
+}
+
+// The PC Settings row's text, at the game's own place of the row in its Options list (tlg_door_label,
+// layout units), mapped like the rest of the game's interface (GameInterfaceArea). The letters keep
+// their shape: their size follows the canvas's smaller scale, as the game's own letters do.
+// TLG_DOOR_LABEL=fixed: the place before issue 346 (fixed numbers, picture height scale).
 bool DoorLabelOn() {
     float x, y;
     int title;
@@ -3389,20 +3489,26 @@ void DoorLabel() {
     if (menu_open || !tlg_door_label(&x, &y, &title)) {
         return;
     }
-    // The game's menus are scaled to the picture height and stay at the left edge on wide screens
-    // (seen at 3840x1600, user 2026-12-06), so no centring. The picture, not the window: with
-    // letterbox bars (a window of another shape than the render resolution, issue #151) the
-    // menus sit inside the picture.
-    const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const bool picture = picture_w > 0.0f && picture_h > 0.0f;
-    const float top = viewport->Pos.y + (picture ? picture_y : 0.0f);
-    const float left = viewport->Pos.x + (picture ? picture_x : 0.0f);
-    const float k = (picture ? picture_h : viewport->Size.y) / 1080.0f;
+    static const bool fixed = [] {
+        const char* mode = std::getenv("TLG_DOOR_LABEL");
+        return mode && std::strcmp(mode, "fixed") == 0;
+    }();
+    InterfaceArea area = GameInterfaceArea();
+    if (fixed) {
+        // Before issue 346: the menus taken as scaled to the picture height from its left edge; the
+        // new engine did not report the picture (the whole window).
+        const ImGuiViewport* viewport = ImGui::GetMainViewport();
+        const bool picture = picture_w > 0.0f && picture_h > 0.0f && !NewEngine();
+        area = {viewport->Pos.x + (picture ? picture_x : 0.0f), viewport->Pos.y + (picture ? picture_y : 0.0f), 0.0f,
+                picture ? picture_h : viewport->Size.y};
+        area.w = area.h * 1920.0f / 1080.0f;
+    }
+    const float k = std::min(area.w / 1920.0f, area.h / 1080.0f);
     const float size = 30.0f * k;
     const char* text = TR("PC Settings");
     ImDrawList* draw = ImGui::GetForegroundDrawList();
-    const ImVec2 at(left + x * k, top + y * k - size * 0.5f);
-    // Like the game's rows: bold white letters with a dark rim and one soft drop shadow.
+    const ImVec2 at(area.x + x * area.w / 1920.0f, area.y + y * area.h / 1080.0f - size * 0.5f);
+    // Like the game's rows: white letters (regular weight, owner 12-26) with a dark rim and one soft drop shadow.
     ImFont* font = door_font ? door_font : ImGui::GetFont();
     draw->AddText(font, size, ImVec2(at.x + 1.5f * k, at.y + 2.0f * k), IM_COL32(0, 0, 0, 140), text);
     // The rim: the text drawn dark in two rings of 16 steps around the letters (the game's rim is thick).
@@ -3567,12 +3673,12 @@ static bool InitImGui(const Device& device, vk::Format format, u32 image_count) 
             if (io.Fonts->AddFontFromFileTTF(extra.path.c_str(), 18.0f, &merge_config)) {
                 std::fprintf(stderr, "[tlg] language pack font: %s (face %d)\n", extra.path.c_str(), extra.face);
                 merged = true;
-                // The bold font of the PC Settings row, with the same language pack font merged in.
-                ImFontConfig bold_config;
-                bold_config.FontDataOwnedByAtlas = false;
-                door_font = io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(tlg_font_bold_ttf),
-                                                           int(tlg_font_bold_ttf_end - tlg_font_bold_ttf), 18.0f,
-                                                           &bold_config);
+                // The PC Settings row font, with the same language pack font merged in.
+                ImFontConfig font_config;
+                font_config.FontDataOwnedByAtlas = false;
+                door_font = io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(tlg_font_ttf),
+                                                           int(tlg_font_ttf_end - tlg_font_ttf), 18.0f,
+                                                           &font_config);
                 if (door_font) {
                     io.Fonts->AddFontFromFileTTF(extra.path.c_str(), 18.0f, &merge_config);
                 }
@@ -3584,11 +3690,11 @@ static bool InitImGui(const Device& device, vk::Format format, u32 image_count) 
             std::fprintf(stderr, "[tlg] language pack font: none found, set TLG_LANG_FONT=<font file>\n");
         }
         if (!door_font) {
-            ImFontConfig bold_config;
-            bold_config.FontDataOwnedByAtlas = false;
-            door_font = io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(tlg_font_bold_ttf),
-                                                       int(tlg_font_bold_ttf_end - tlg_font_bold_ttf), 18.0f,
-                                                       &bold_config);
+            ImFontConfig font_config;
+            font_config.FontDataOwnedByAtlas = false;
+            door_font = io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(tlg_font_ttf),
+                                                       int(tlg_font_ttf_end - tlg_font_ttf), 18.0f,
+                                                       &font_config);
         }
     }
 
@@ -4342,6 +4448,37 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
         std::scoped_lock lock{imgui_mutex};
         SetOpen(true);
         door_opened = menu_open;
+    }
+    // tlg: an anti-aliasing choice that cannot run (TlgSettings::AaCannotRun, the one rule for
+    // both renderers): its message waits for the overlay, as the settings code may run under
+    // imgui_mutex (menu, F8) or before the overlay exists.
+    if (initialized) {
+        std::string aa_name;
+        TlgSettings::AaProblem aa_problem = TlgSettings::AaStopped;
+        if (TlgSettings::TakeAaNotice(aa_name, aa_problem)) {
+            // What happened and what helps, in the player's words (owner 2026-12-15); the log line has the details.
+            const char* format = nullptr;
+            switch (aa_problem) {
+            case TlgSettings::AaFilesMissing:
+                format = TR("%s could not start: some of its files are missing from the game folder. Reinstalling the game puts them back. Anti-aliasing is now set to FSR 3.1.");
+                break;
+            case TlgSettings::AaNotOnThisCard:
+                format = aa_name == "DLSS"
+                             ? TR("DLSS needs an NVIDIA RTX graphics card and an up-to-date graphics driver. Anti-aliasing is now set to FSR 3.1.")
+                             : TR("%s does not run on this graphics card. Anti-aliasing is now set to FSR 3.1.");
+                break;
+            case TlgSettings::AaStartFailed:
+                format = TR("%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.");
+                break;
+            default:
+                format = TR("%s stopped working. FSR 3.1 is used until the game is restarted.");
+                break;
+            }
+            char text[768]; // Format's 48 is too short for these sentences in every language
+            std::snprintf(text, sizeof(text), format, aa_name.c_str());
+            std::scoped_lock lock{imgui_mutex};
+            NoticeLocked(text, 20.0f); // a longer read than most notices
+        }
     }
     if (!Visible()) {
         return;

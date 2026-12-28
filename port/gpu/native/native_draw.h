@@ -482,4 +482,8 @@ const StateTemplate* IndirectStateTemplate(const u32* packets, u32 dwords);
 /// without its PS4 packet: under the backend the same fence the InlineFence hooks record. False when the backend is off (the caller keeps the engine's code).
 bool GraphicsLabelFence(u64 address);
 
+/// The end of a job's first callback on this thread (`job` = the job record): what the mid hooks AnimJobDone / AnimJobDonePrio (01e4bb59 / 01e4bb95) do inside the engine's
+/// job run. Our JobRun (native_frame.cpp) replaces that function, so the hooks never run there and it calls this itself.
+void JobCallbackDone(u64 job);
+
 } // namespace Core::NativeDraw

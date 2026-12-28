@@ -343,6 +343,9 @@ void NoteWait(u32 queue, u64 label);
 [[nodiscard]] u64 LastValue();
 /// R4a: the timeline value the command buffer being recorded on this thread goes out with (inside a job; LastValue() + 1 on the single recorder)
 u64 RecordingValue();
+/// On a recording worker: waits until every earlier submission is recorded and on the queue, so what they leave behind (the combine's upscale inputs) is
+/// there. Nothing on the shared recorder (it records in order) or on a runner. Returns whether it had to wait.
+bool WaitEarlierRecorded();
 /// Waits until the GPU has passed `value`
 void Wait(u64 value);
 

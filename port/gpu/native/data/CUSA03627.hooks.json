@@ -1711,6 +1711,13 @@
       "expect": "c5f8100dfd099d04"
     },
     {
+      "name": "FrameCountImpactPost",
+      "ghidra": "0x17c6ed2",
+      "mode": "mid",
+      "handler": "impact_post",
+      "expect": "c745c003000000"
+    },
+    {
       "name": "LuaDumpLoadBuffer",
       "ghidra": "0x1e7e430",
       "mode": "mid",
@@ -2436,10 +2443,10 @@
     },
     {
       "name": "RenderSceneS16Forward",
-      "ghidra": "0x1c64680",
+      "ghidra": "0x1c646a6",
       "mode": "mid",
       "handler": "render_scene_s16",
-      "expect": "498bb5d802000048"
+      "expect": "4983bd3089000000"
     },
     {
       "name": "RenderSceneS15Ao",

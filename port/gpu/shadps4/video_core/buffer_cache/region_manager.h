@@ -11,6 +11,7 @@
 
 #include <fmt/format.h>
 #include "tlg_toggles.h"
+#include "tlg_core_types.h"
 #include "common/div_ceil.h"
 #include "common/logging/log.h"
 #include "core/emulator_settings.h"
@@ -278,6 +279,7 @@ private:
                 continue; // not protected: no fault
             }
             TlgStats::tracker_faults.fetch_add(1, std::memory_order_relaxed);
+            TlgCoreTypes::Sample(TlgCoreTypes::GameThread); // issue #169
             if (!hot_enabled) {
                 continue;
             }

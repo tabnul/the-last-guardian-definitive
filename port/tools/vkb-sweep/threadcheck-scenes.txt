@@ -1,0 +1,6 @@
+# threadcheck.py: the 5-scene set (issue 327). Each one showed a threading fault of the new engine before.
+s15_SecondFlight__SF_c01_Before_1st_Jump    # tower and tree flicker: G-buffer worker work area (issue 323, PR 324)
+s17_SentinelTower__ST_060_LandingRoof       # black roof floor: G-buffer passes on workers (issue 130)
+s16_SoldiersDen__SD_a01_Open_Door_01        # dark room: G-buffer passes on workers (issue 137, group B)
+s07_Alone__AL_a01_SkyAthletics_01           # glass of the eye sign missing: batched draws in record mode (issue 130)
+s04_FirstAntenna__FA_c01_GardenTerrace_001  # the garden: the usual first check

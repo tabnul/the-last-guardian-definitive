@@ -170,6 +170,11 @@ public:
         return values_capacity - free_list.size();
     }
 
+    /// tlg: one past the highest slot index in use (for walks that resume at an index).
+    u32 capacity() const noexcept {
+        return static_cast<u32>(values_capacity);
+    }
+
     iterator begin() noexcept {
         return iterator(*this, 0);
     }

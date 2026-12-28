@@ -18,6 +18,12 @@ u64 PS4_SYSV_ABI SceneCullBody(u64, u64, u64, u64, u64, u64, u64, u64);
 /// The SceneCull task (ghidra 0x01d0cd50): the body above for the scene (App + 0xa8). Hook "scene_cull_task".
 u64 PS4_SYSV_ABI SceneCullTask(u64, u64, u64, u64, u64, u64, u64, u64);
 
+/// The shadow size the shadow shaders get for their softening (size, 1 / size): the game's own size when the shadow resolution setting enlarges the
+/// maps. The filter is a fixed number of map pixels wide, so with the enlarged size its edges get 2 times narrower and shimmer; the Classic
+/// renderer enlarges the images without telling the game, so its shaders keep the game's size too. `real`: the size of the maps now.
+/// Toggle ShadowSoftNarrow (live): the enlarged size, as before.
+u32 ShadowFilterSize(u32 real);
+
 u64 FindHandler(const char* name);
 nlohmann::json Report();
 

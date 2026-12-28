@@ -34,6 +34,8 @@
 /// Old path (2026-11-27, api-contract.md K2 step 7): TLG_LEGACY_ANIM_QUERY_WAIT=1 = K2 fix A (the query recording waits for the soldiers' jobs); the default puts
 /// every readback-group producer on the engine's own query lock list (LockList, native_draw.cpp), same order, no wait.
 /// The state before is kept in branch 4090.
+/// Old path (2026-12-13, work issue 326): TLG_LEGACY_SHARED_BUFFER_BLOCKS=1 makes the engine's device buffers and device copies in the allocator's shared blocks
+/// again (the default: a pool of their own, so textures freed at a stage change can give their blocks back).
 /// Old path (2026-12-02, cpu-census-2026-12-02.md): TLG_LEGACY_GC_BUDGET=1 gives the Lua GC the engine's per-frame budget (sized for 30 fps: ~2.1 ms every frame in
 /// Unlocked); the default scales it by the real frame time (the same per second as at 30; equal to gc_budget_120 at 120).
 /// Old path (2026-11-27, research section 15 / K2 step 7): TLG_LEGACY_WORKER_WAITRENDER=1 lets engine worker 1 wait for the render thread before every job (a PS4 core
@@ -125,8 +127,9 @@
 ///   TLG_LEGACY_FILL_DOUBLING=1 our pattern fill copies the pattern once and doubles it (about 20 barriers, 2 ms a frame) instead of one dispatch of fill_pattern.comp (note 30)
 /// Old path (2026-12-03, issue 188): TLG_LEGACY_ENGINE_CALL_ARGS=1 calls three game functions from the native particle and animation code without arguments they
 /// read (the particle node hook's matrix without the scale, the rotation and colour key blends without the second key), as the author's code did.
-/// 2026-12-10 (argument audit): also the skin palette reset without its source (native_scene_prep), the forward passes' 0x01c44560 without the view
-/// (native_render_scene) and Trico's tail sound slot 0xa0 without the hit count (native_sound_task).
+/// 2026-12-10 (argument audit): also the skin palette reset without its source (native_scene_prep) and Trico's tail sound slot 0xa0 without the
+/// hit count (native_sound_task). The forward passes' 0x01c44560 has no old path since tabnul PR 40: the engine makes that call itself (hook after it).
+/// 2026-12-25 (issue 61): also the two slot writers 0x01e05330 without their distance (xmm0) and 0x01e07330 without the first vertex (the seventh, on the stack).
 /// Old path (2026-12-05, issue 227): TLG_LEGACY_UNDEFINED_IMAGES=1 leaves an image made without contents undefined instead of zeros (the water simulation then read
 /// leftover NaN values; the camera and the boy went wrong in the water scenes).
 namespace Core::Legacy {

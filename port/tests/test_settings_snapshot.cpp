@@ -41,7 +41,7 @@ const char* const EnvSwitches[] = {
     "TLG_REACTIVE_THRESHOLD", "TLG_REACTIVE_MAX", "TLG_UPSCALE_PRESET", "TLG_DEFERRED_READBACK",
     "TLG_STALE_READBACK", "TLG_FSR1", "TLG_RCAS", "TLG_FRAMES_AHEAD", "TLG_SHOW_FPS", "TLG_FSR_VELOCITY",
     "TLG_DLSS_PRESET", "TLG_MOUSE", "TLG_MOUSE_SENS", "TLG_MOUSE_INVERT_Y", "TLG_SMAA", "TLG_DLAA", "TLG_LEVEL_SELECT", "TLG_TRICO_DROOL",
-    "TLG_TRICO_HELMET", "TLG_BUTTON_ICONS", "TLG_HIDE_HINTS", "TLG_MOD_TREASURES", "TLG_MOD_HORNS",
+    "TLG_TRICO_HELMET", "TLG_BOY_TATTOOS", "TLG_BUTTON_ICONS", "TLG_HIDE_HINTS", "TLG_MOD_TREASURES", "TLG_MOD_HORNS",
     "TLG_MOD_PLAYS", "TLG_MOD_THROW_UP", "TLG_MOD_HINTS", "TLG_MOD_FOXTAIL", "TLG_MOD_MISCHIEF",
     "TLG_TRUST_METER", "TLG_CAS", "TLG_COLOR_ADJUST", "TLG_HDR", "TLG_FG", "TLG_ARENA_RELEASE",
     "TLG_GC_LIVE_BUDGET", "TLG_SHADOW_DISTANCE", "TLG_SHADOW_LITE", "TLG_SHADER_PREBUILD",
@@ -56,7 +56,7 @@ const char* const Keys[] = {
     "key_map", "audio_device", "trophy_key", "pad_combo_quit", "pad_combo_menu", "pad_combo_qa",
     "pad_combo_photo", "quit_key", "pad_photo_shot", "pad_photo_up", "pad_photo_down", "pad_photo_fast",
     "pad_photo_slow", "pad_photo_help", "pad_photo_world", "pad_photo_sticks", "pad_photo_bogus",
-    "photo_invert_y", "audio_surround", "upscaler", "preset", "sharpen", "sharpness", "jitter", "reactive",
+    "photo_invert_y", "audio_surround", "audio_mute", "upscaler", "preset", "sharpen", "sharpness", "jitter", "reactive",
     "object_motion", "reactive_scale", "reactive_threshold", "reactive_max", "fsr_velocity", "dlss_preset",
     "debug_view", "show_fps", "display_mode", "vsync", "fps_limit", "fsr1", "rcas", "rcas_strength",
     "game_smaa", "dlaa", "level_select", "shadow_scale", "bloom", "dof", "motion_blur", "vignette_add",
@@ -64,11 +64,11 @@ const char* const Keys[] = {
     "fog_distance", "haze_fringe", "grass_smooth", "shadow_lite", "fov", "lod_bias", "texture_pack",
     "aniso", "smaa", "cas", "cas_strength", "color_adjust", "color_brightness", "color_contrast",
     "color_saturation", "color_gamma", "frames_queued", "frame_generation", "readback_batch",
-    "texture_cleanup", "credits_fps", "slow_motion", "trico_fur", "trico_drool", "trico_helmet",
+    "texture_cleanup", "credits_fps", "slow_motion", "trico_fur", "trico_drool", "trico_helmet", "boy_tattoos",
     "button_icons", "hide_hints", "trophy_popup", "trico_favourites", "trico_bar_group", "mod_treasures",
     "mod_horns", "mod_foxtail", "mod_mischief", "trust_meter", "mod_plays", "mod_throw_up", "mod_hints",
     "leaf_ao", "keep_gpu_textures", "shader_prebuild", "arena_release", "gc_live_budget",
-    "render_resolution", "engine_fps", "hdr", "photo_hdr", "deferred_readback", "stale_readback",
+    "resolution", "render_resolution" /* removed (issue 368): Load ignores it */, "engine_fps", "hdr", "photo_hdr", "deferred_readback", "stale_readback",
     "restart_unconfirmed", "fsr4_auto_exposure", "fsr4_invert_jitter", "live_resolution",
     "mouse_enabled", "mouse_invert_y", "mouse_sensitivity", "output_res", "not_a_key",
     "mouse_smoothing" /* removed (issue #136): old files keep it, Load ignores it */};
@@ -109,11 +109,11 @@ void Step(const char* name, const char* file) {
     std::snprintf(extra, sizeof(extra),
                   "-- not saved: rcas=%d rcas_strength=%d cas=%d cas_strength=%d async_shaders=%d\n"
                   "-- startup: preset=%d upscaler=%d object_motion=%d output_res=%d live_resolution=%d "
-                  "render_resolution=%d engine_fps=%d applied_engine_fps=%d deferred_readback=%d "
+                  "resolution=%d engine_fps=%d applied_engine_fps=%d deferred_readback=%d "
                   "stale_readback=%d hdr=%d shader_prebuild=%d\n",
                   int(v.rcas.load()), v.rcas_strength.load(), int(v.cas.load()), v.cas_strength.load(),
                   int(v.async_shaders.load()), v.startup_preset, v.startup_upscaler, int(v.startup_object_motion),
-                  v.startup_output_res, v.startup_live_resolution, v.startup_render_resolution,
+                  v.startup_output_res, v.startup_live_resolution, v.startup_resolution,
                   v.startup_engine_fps, v.applied_engine_fps.load(), int(v.startup_deferred_readback),
                   int(v.startup_stale_readback), int(v.startup_hdr), int(v.startup_shader_prebuild));
     output += std::string("== ") + name + "\n" + ReadAll(ConfigPath) + extra;
@@ -148,10 +148,10 @@ int main(int argc, char** argv) {
          "aa_row=1\nupscaler=fsr4\npreset=2\nsharpen=1\nsharpness=0.35\njitter=1\nreactive=1\n"
          "reactive_scale=1.50\nreactive_threshold=0.20\nreactive_max=0.90\nfsr_velocity=0.75\n"
          "dlss_preset=11\ndebug_view=0\nshow_fps=1\ndisplay_mode=borderless\nvsync=0\nfps_limit=144\n"
-         "output_res=2560x1440\nrender_resolution=1440p\nengine_fps=60\nhdr=1\nframe_generation=1\n"
+         "output_res=2560x1440\nresolution=1280x720\nengine_fps=60\nhdr=1\nframe_generation=1\n"
          "audio_device=Speakers (Realtek)\naudio_surround=1\ntrophy_key=F9\ntrophy_popup=0\n"
          "key_map=w=up;s=down\nmouse_enabled=1\nmouse_sensitivity=2.25\nmouse_smoothing=0.30\n"
-         "mouse_accel=0.50\nmouse_deadzone=0.10\ndlaa=1\nshadow_scale=3\nsmaa=1\ncolor_adjust=1\n"
+         "mouse_accel=0.50\nmouse_deadzone=0.10\ndlaa=1\nshadow_scale=4\nsmaa=1\ncolor_adjust=1\n"
          "color_brightness=0.10\ncolor_contrast=1.20\ncolor_saturation=0.80\ncolor_gamma=1.10\n"
          "pad_combo_quit=L2+R2+Options\npad_combo_menu=R3+L2\nquit_key=Ctrl+X\npad_photo_shot=Square\n"
          "trico_favourites=3,7,12\ntrico_bar_group=2\nbutton_icons=xbox\nlive_resolution=auto\n"
@@ -167,6 +167,8 @@ int main(int argc, char** argv) {
     Step("old file with AA off", "aa_row=1\nupscaler=fsr3\ndlaa=0\n");
     Step("button icons by name", "button_icons=playstation\n");
     Step("output_res not in the list", "output_res=1234x567\n");
+    Step("resolution: the running size", "resolution=1920x1080\n");  // issue 368: no pending pick, not saved
+    Step("resolution not in the list", "resolution=1440p\n");
     Step("long key_map", ("key_map=" + std::string(1500, 'k') + "\n").c_str());
 
     EnvStep("env: every override 1", [] {

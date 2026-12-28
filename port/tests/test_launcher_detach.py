@@ -172,7 +172,7 @@ class TkPathTests(unittest.TestCase):
             self.assertEqual(str(log), popen.call_args.kwargs['stdout'].name)
             self.assertNotIn('start_new_session', popen.call_args.kwargs)
             # Every log starts with the build line (tlg_run.build_info), then the header.
-            self.assertRegex(log.read_text(encoding='utf-8'), r'\ABuild: \S+.*\nFrame rate: test\n\Z')
+            self.assertRegex(log.read_text(encoding='utf-8'), r'\ABuild: \S+.*\nRenderer: engine-to-Vulkan backend \(TLG_VKB=1\)\nFrame rate: test\n\Z')
 
 
 @unittest.skipIf(os.name == 'nt', 'Linux only')

@@ -18,6 +18,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 #include <map>
 
 #include <nlohmann/json.hpp>
@@ -378,6 +379,17 @@ vk::Format ui_depth_format{};
 bool ui_active = false;      ///< this frame's interface draws into up_hdr (the frame is upscaled already)
 vk::Image ui_frame{};        ///< the render-size float frame they were sent away from
 std::atomic<u64> c_ui_frames{0}, c_ui_draws{0};
+std::atomic<u64> c_ui_plain{0}; ///< issue 347: interface frames enlarged plainly (the AA did not upscale them)
+std::array<std::atomic<u64>, 4> c_ui_plain_failed{}; ///< issue 347: plain enlargements refused (EnlargeHdrForUi: image, format, output image)
+std::atomic<u64> c_ui_used{0}; ///< interface frames the HDR output pass sampled (RunUpscaleHdr); equal to hdr_ui_frames when none is left unused
+std::atomic<u64> c_ui_unused{0}; ///< interface frames the HDR output pass did not sample (it ran without RunUpscaleHdr, or read another frame)
+/// Issue 347: the engine's HDR output pass, one per HDR frame (HdrOutputPassRecorded). Its count marks the frame: up_hdr filled before the last one is
+/// an earlier frame's (ui_epoch); its time says HDR output is on (the plain enlargement only then)
+std::atomic<u64> hdr_out_passes{0};
+std::atomic<bool> game_hdr{false}; ///< the game chose HDR output (sceVideoOutConfigureOutputMode BT.2020 PQ; NoteGameHdr)
+std::atomic<u64> c_ui_left_small{0}; ///< HDR interface draws (HDR on, upscale session) left in the render-size frame: HdrUiDraw false at the pass
+std::atomic<u64> c_ui_no_depth{0};   ///< interface draws lost: the frame was enlarged but the depth stand-in could not be made
+u64 ui_epoch = 0; ///< hdr_out_passes when up_hdr was last filled for the interface
 u64 ui_depth_frame = ~0ull; ///< the c_ui_frames value the stand-in was last cleared for
 
 // Issue 42 (part s): RCAS passes after the AA, as the normal renderer's ExtraSharpen / DlssSharpen; the result ping-pongs between `output` and this image
@@ -1257,8 +1269,41 @@ struct Pending {
     std::array<float, 2> jitter{};
     bool cut{}, valid{};
     std::shared_ptr<const FgCamera::Frame> camera; ///< F2b G2
+    u64 value = 0; ///< the submission the combine was recorded in
 };
-Pending up_pending;
+/// The combines' inputs, oldest first (under `mutex`). The recording threads record submissions side by side, so a later frame's combine can be stored
+/// before an earlier frame's enlarge or HDR menu text takes its own: each one takes the newest combine of its own submission or an earlier one.
+std::vector<Pending> up_pending;
+constexpr size_t kPendingKeep = 8;
+/// HDR upscale ordering: waits for earlier submissions before taking, takes on a runner thread (not ordered), inputs never taken (dropped)
+std::atomic<u64> c_up_waits{0}, c_up_on_runner{0}, c_up_dropped{0};
+void PushPending(Pending p) { // under `mutex`
+    const auto at = std::upper_bound(up_pending.begin(), up_pending.end(), p.value, [](u64 v, const Pending& e) { return v < e.value; });
+    up_pending.insert(at, std::move(p));
+    if (up_pending.size() > kPendingKeep) {
+        up_pending.erase(up_pending.begin());
+        c_up_dropped.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+/// The newest combine recorded in submission `value` or before it; it and the older ones are taken (those of later submissions stay)
+Pending TakePending(u64 value) {
+    std::scoped_lock lock{mutex};
+    const auto end = std::upper_bound(up_pending.begin(), up_pending.end(), value, [](u64 v, const Pending& e) { return v < e.value; });
+    if (end == up_pending.begin()) {
+        return {};
+    }
+    Pending p = std::move(*(end - 1));
+    up_pending.erase(up_pending.begin(), end);
+    return p;
+}
+/// HDR: the menu text and the HDR output pass share up_hdr and ui_active; waiting for the earlier submissions keeps them in frame order
+void WaitEarlierForHdr() {
+    if (Core::Vkb::Stream::RunnerSeq() != 0) {
+        c_up_on_runner.fetch_add(1, std::memory_order_relaxed);
+    } else if (Core::Vkb::Stream::WaitEarlierRecorded()) {
+        c_up_waits.fetch_add(1, std::memory_order_relaxed);
+    }
+}
 std::atomic<u64> c_up_runs{0}, c_up_replaced{0}, c_up_unusable{0}, c_up_no_frame{0}, c_up_not_now{0};
 /// HDR upscale (RunUpscaleHdr): frames upscaled for the engine's HDR output pass, and frames it could not use
 std::atomic<u64> c_up_hdr_runs{0}, c_up_hdr_unusable{0};
@@ -1488,11 +1533,7 @@ bool UpscaleSession() {
 }
 
 bool RunUpscale(vk::CommandBuffer cmd, std::span<const vk::Image> reads, vk::Image target) {
-    Pending p;
-    {
-        std::scoped_lock lock{mutex};
-        p = std::exchange(up_pending, Pending{});
-    }
+    Pending p = TakePending(Core::Vkb::Stream::RecordingValue());
     if (!On() || instance == nullptr || failed || !UpscaleNow()) {
         // the AA does not upscale (Built-in = AA off, TAA, a failed AA, or switched so since the combine): the game's own pass enlarges, as theirs
         c_up_not_now.fetch_add(1, std::memory_order_relaxed);
@@ -1632,60 +1673,160 @@ bool UpscaleHdrFrame(vk::CommandBuffer cmd, Pending p, std::span<const vk::Image
 }
 
 bool RunUpscaleHdr(vk::CommandBuffer cmd, std::span<const vk::Image> reads, vk::Image& source, vk::ImageView& upscaled) {
+    WaitEarlierForHdr();
     if (ui_active) {
         // the interface drew into up_hdr (HdrUiTarget upscaled the frame before it): the HDR output pass samples that one, no second upscale
         ui_active = false;
         if (up_hdr == VK_NULL_HANDLE || std::find(reads.begin(), reads.end(), ui_frame) == reads.end()) {
+            c_ui_unused.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
         Core::Vkb::Stream::BreakPass(cmd);
         Barrier(cmd);
         source = ui_frame;
         upscaled = up_hdr_view;
+        c_ui_used.fetch_add(1, std::memory_order_relaxed);
         return true;
     }
-    Pending p;
-    {
-        std::scoped_lock lock{mutex};
-        p = std::exchange(up_pending, Pending{});
-    }
-    return UpscaleHdrFrame(cmd, std::move(p), reads, false, source, upscaled);
+    return UpscaleHdrFrame(cmd, TakePending(Core::Vkb::Stream::RecordingValue()), reads, false, source, upscaled);
 }
 
-bool HdrUiDraw(float width, bool clip_disabled) {
+/// Issue 347 switch TLG_VKB_HDR_UI_ENLARGE (default on): the HDR interface gets its output-size image also when the AA does not upscale the frame.
+/// TLG_VKB_HDR_UI_ENLARGE=0: the old way (the interface stays in the render-size frame then: start logos and menus off centre, too big, cut off)
+static bool HdrUiEnlargeSwitch() {
+    static const bool on = [] {
+        const char* e = std::getenv("TLG_VKB_HDR_UI_ENLARGE");
+        return e == nullptr || e[0] != '0';
+    }();
+    return on;
+}
+
+bool HdrUiDraw(float width, bool clip_disabled, bool count) {
     static const bool off = [] {
         const char* e = std::getenv("TLG_VKB_HDR_UI");
         return e != nullptr && e[0] == '0';
     }();
-    return !off && !clip_disabled && UpscaleNow() && width > static_cast<float>(Sizes().rw) + 0.5f;
+    // the frame is drawn below the output size (an upscale session: the Quality row): the interface's output-size viewport does not fit it, whether the
+    // AA upscales this frame or not (HdrUiTarget enlarges plainly then)
+    if (off || clip_disabled || width <= static_cast<float>(Sizes().rw) + 0.5f) {
+        return false;
+    }
+    // issue 347: also when the AA does not upscale, while the game draws its HDR output (its interface then goes into the float frame that the HDR
+    // output pass enlarges; in SDR it is drawn after the game's own enlarge pass and never comes here)
+    if (UpscaleNow() || (HdrUiEnlargeSwitch() && Sizes().session && game_hdr.load(std::memory_order_relaxed))) {
+        return true;
+    }
+    if (count && Sizes().session && game_hdr.load(std::memory_order_relaxed)) {
+        c_ui_left_small.fetch_add(1, std::memory_order_relaxed); // the fault of issue 347 (switch off, or the AA neither upscales nor the switch is on)
+    }
+    return false;
+}
+
+void NoteGameHdr(bool hdr) {
+    game_hdr.store(hdr, std::memory_order_relaxed);
+}
+
+void HdrOutputPassRecorded() {
+    hdr_out_passes.fetch_add(1, std::memory_order_relaxed);
+    if (ui_active && HdrUiEnlargeSwitch()) {
+        // the interface image of this frame was not taken by the pass (RunUpscaleHdr did not run for it): counted, and not used for the next frame
+        ui_active = false;
+        c_ui_unused.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+/// Issue 347: the interface's output-size image when the AA does not upscale this frame (AA off or not upscaling, an AA that failed or was switched off
+/// after unusable frames, or no scene combine before the interface: start logos, menus, loading screens). The render-size float frame is enlarged plainly
+/// (linear blit, as the normal renderer's EnlargeEngineHdr) into up_hdr; the interface draws there and the HDR output pass samples it (RunUpscaleHdr),
+/// as after an upscale. Without it the interface drew into the render-size frame with its output-size viewport and the HDR output pass blew that up.
+bool EnlargeHdrForUi(vk::CommandBuffer cmd, vk::Image frame) {
+    const UpscaleSizes& z = Sizes();
+    Input f;
+    const auto refuse = [](u32 reason, const char* why) {
+        // said once per reason in the log; the counters keep the number (the interface then stays in the render-size frame, as before issue 347)
+        static std::array<std::atomic<bool>, 4> said{};
+        c_ui_plain_failed[reason].fetch_add(1, std::memory_order_relaxed);
+        if (!said[reason].exchange(true, std::memory_order_relaxed)) {
+            LOG_ERROR(Render_Vulkan, "vkb aa: the HDR interface could not be enlarged to the output size ({}): it stays in the render-size frame", why);
+        }
+        return false;
+    };
+    if (instance == nullptr || !z.session || !Facts(frame, f) || f.depth) {
+        return refuse(0, "its frame is not a known colour image of an upscale session");
+    }
+    if (f.width >= z.ow || f.height >= z.oh) {
+        return refuse(3, "its frame is at the output size already");
+    }
+    // the real render size (the targets are allocated aligned, as in UpscaleHdrFrame)
+    const u32 w = std::min(f.width, z.rw), h = std::min(f.height, z.rh);
+    // asked once per format: a linear blit from the frame's format into the same format (B10G11R11 on every driver seen; the AA path blits into up_hdr too)
+    static std::mutex format_mutex;
+    static std::unordered_map<VkFormat, bool> format_ok;
+    bool can_blit = false;
+    {
+        std::scoped_lock lock{format_mutex};
+        const auto it = format_ok.find(static_cast<VkFormat>(f.format));
+        if (it != format_ok.end()) {
+            can_blit = it->second;
+        } else {
+            const vk::FormatFeatureFlags have = instance->GetPhysicalDevice().getFormatProperties(f.format).optimalTilingFeatures;
+            const vk::FormatFeatureFlags need = vk::FormatFeatureFlagBits::eBlitSrc | vk::FormatFeatureFlagBits::eBlitDst | vk::FormatFeatureFlagBits::eSampledImageFilterLinear;
+            can_blit = (have & need) == need;
+            format_ok.emplace(static_cast<VkFormat>(f.format), can_blit);
+        }
+    }
+    if (!can_blit) {
+        return refuse(1, "the driver cannot blit its format with a linear filter");
+    }
+    if (!EnsureUpscaleHdr(z.ow, z.oh, f.format)) {
+        return refuse(2, "the output-size float image could not be made");
+    }
+    Core::Vkb::Stream::BreakPass(cmd);
+    Barrier(cmd);
+    const vk::ImageMemoryBarrier2 to_general{.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands, .srcAccessMask = vk::AccessFlagBits2::eNone,
+                                             .dstStageMask = vk::PipelineStageFlagBits2::eTransfer, .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                                             .oldLayout = vk::ImageLayout::eUndefined, .newLayout = vk::ImageLayout::eGeneral, .image = vk::Image{up_hdr},
+                                             .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
+    cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_general});
+    const vk::ImageSubresourceLayers layers{vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+    const vk::ImageBlit region{.srcSubresource = layers,
+                               .srcOffsets = std::array{vk::Offset3D{0, 0, 0}, vk::Offset3D{s32(w), s32(h), 1}},
+                               .dstSubresource = layers,
+                               .dstOffsets = std::array{vk::Offset3D{0, 0, 0}, vk::Offset3D{s32(z.ow), s32(z.oh), 1}}};
+    cmd.blitImage(frame, vk::ImageLayout::eGeneral, vk::Image{up_hdr}, vk::ImageLayout::eGeneral, region, vk::Filter::eLinear);
+    Barrier(cmd);
+    c_ui_plain.fetch_add(1, std::memory_order_relaxed);
+    return true;
 }
 
 bool HdrUiTarget(vk::CommandBuffer cmd, vk::Image frame, vk::Image depth_image, HdrUiTargets& out) {
-    bool fresh = false;
-    {
-        std::scoped_lock lock{mutex};
-        fresh = up_pending.valid; // a frame not upscaled yet (a new combine since the last interface draw)
-    }
-    if (!ui_active || fresh || frame != ui_frame) {
+    WaitEarlierForHdr();
+    Pending p = TakePending(Core::Vkb::Stream::RecordingValue()); // valid: a frame not upscaled yet (a new combine since the last interface draw)
+    const u64 epoch = hdr_out_passes.load(std::memory_order_relaxed);
+    // issue 347: an HDR output pass since the fill = a new frame (with the switch; =0: as before)
+    if (!ui_active || p.valid || frame != ui_frame || (HdrUiEnlargeSwitch() && epoch != ui_epoch)) {
         ui_active = false;
-        Pending p;
-        {
-            std::scoped_lock lock{mutex};
-            p = std::exchange(up_pending, Pending{});
-        }
         vk::Image source{};
         vk::ImageView view{};
-        if (!UpscaleHdrFrame(cmd, std::move(p), std::span<const vk::Image>{&frame, 1}, true, source, view)) {
+        // the AA's upscale when it upscales this frame; else (or when it could not) the plain enlargement (issue 347)
+        const bool upscaled = UpscaleNow() && UpscaleHdrFrame(cmd, std::move(p), std::span<const vk::Image>{&frame, 1}, true, source, view);
+        if (!upscaled && !(HdrUiEnlargeSwitch() && EnlargeHdrForUi(cmd, frame))) {
             return false;
         }
-        ui_active = true, ui_frame = frame;
+        ui_active = true, ui_frame = frame, ui_epoch = epoch;
         c_ui_frames.fetch_add(1, std::memory_order_relaxed);
     }
     out = {};
     if (depth_image) {
         Input d;
         if (!Facts(depth_image, d) || !d.depth || !EnsureUiDepth(up_hdr_w, up_hdr_h, d.format)) {
-            return false; // the frame is upscaled already: the HDR output pass samples it without this draw (better than a second upscale)
+            // the frame is upscaled already: the HDR output pass samples it without this draw (better than a second upscale); counted and said once
+            static std::atomic<bool> said{false};
+            c_ui_no_depth.fetch_add(1, std::memory_order_relaxed);
+            if (!said.exchange(true, std::memory_order_relaxed)) {
+                LOG_ERROR(Render_Vulkan, "vkb aa: an HDR interface draw is lost: its output-size depth/stencil stand-in could not be made");
+            }
+            return false;
         }
         if (ui_depth_frame != c_ui_frames.load(std::memory_order_relaxed)) {
             // cleared once per frame (depth 1, stencil 0, as a fresh target): the interface does not test against the scene
@@ -1774,7 +1915,8 @@ void BeforeCombine(vk::CommandBuffer cmd, std::array<float, 2> jitter, bool came
     if (UpscaleNow()) {
         // issue 188: this frame is upscaled at the game's enlarge pass (RunUpscale), from its finished frame; the motion and depth of now go with it
         std::scoped_lock lock{mutex};
-        up_pending = {.motion = m, .depth = d, .jitter = jitter, .cut = camera_cut, .valid = true, .camera = std::move(fg_camera)};
+        PushPending({.motion = m, .depth = d, .jitter = jitter, .cut = camera_cut, .valid = true, .camera = std::move(fg_camera),
+                     .value = Core::Vkb::Stream::RecordingValue()});
         return;
     }
     (void)Record(cmd, s, m, d, w, h, false, s.image, jitter, camera_cut, std::move(fg_camera));
@@ -2383,10 +2525,17 @@ nlohmann::json Report() {
                          {"output", fmt::format("{}x{}", Sizes().ow, Sizes().oh)}, {"now", UpscaleNow()}, {"context_output", fmt::format("{}x{}", ctx_ow, ctx_oh)},
                          {"runs", c_up_runs.load()}, {"draws_replaced", c_up_replaced.load()}, {"unusable", c_up_unusable.load()}, {"hdr_runs", c_up_hdr_runs.load()}, {"hdr_unusable", c_up_hdr_unusable.load()},
                          {"hdr_ui_frames", c_ui_frames.load()}, {"hdr_ui_draws", c_ui_draws.load()},
-                         {"enlarge_without_scene_frame", c_up_no_frame.load()}, {"enlarge_aa_not_upscaling", c_up_not_now.load()}}},
+                         {"enlarge_without_scene_frame", c_up_no_frame.load()}, {"enlarge_aa_not_upscaling", c_up_not_now.load()},
+                         {"hdr_order_waits", c_up_waits.load()}, {"hdr_on_runner", c_up_on_runner.load()}, {"inputs_dropped", c_up_dropped.load()}}},
             {"motion_passes", c_motion_passes.load()},
             {"runs", c_runs.load()},
             {"combines_without_inputs", c_no_inputs.load()},
+            {"hdr_ui_enlarge", {{"switch", HdrUiEnlargeSwitch()}, {"frames", c_ui_plain.load()}, {"refused_image", c_ui_plain_failed[0].load()},
+                                {"refused_format", c_ui_plain_failed[1].load()}, {"refused_output_image", c_ui_plain_failed[2].load()},
+                                {"refused_output_size", c_ui_plain_failed[3].load()}, {"interface_frames_used", c_ui_used.load()},
+                                {"interface_frames_unused", c_ui_unused.load()}, {"hdr_output_passes", hdr_out_passes.load()},
+                                {"game_hdr", game_hdr.load()}, {"interface_draws_left_small", c_ui_left_small.load()},
+                                {"interface_draws_lost_no_depth", c_ui_no_depth.load()}}}, // issue 347
             {"unusable", c_unusable.load()},
             {"failed", c_failed.load()},
             {"history_resets", c_resets.load()},

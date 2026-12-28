@@ -96,7 +96,7 @@ GraphicsPipeline::GraphicsPipeline(
     vk::PipelineCache pipeline_cache, std::span<const VkbShader::Info*, MaxShaderStages> infos,
     std::span<const VkbShader::RuntimeInfo, MaxShaderStages> runtime_infos,
     const VkbShader::Gcn::FetchShaderData* fetch_shader_, std::span<const vk::ShaderModule> modules,
-    SerializationSupport& sdata, bool preloading, vk::Format depth_format_override, vk::DescriptorSetLayout global_layout)
+    SerializationSupport& sdata, bool preloading, vk::Format depth_format_override, vk::DescriptorSetLayout global_layout, vk::Pipeline ready)
     : Pipeline{instance, scheduler, desc_heap, profile, pipeline_cache}, key{key_} {
     if (fetch_shader_) {
         fetch_shader = *fetch_shader_;
@@ -484,6 +484,11 @@ GraphicsPipeline::GraphicsPipeline(
         .layout = *pipeline_layout,
     };
 
+    if (ready) { // tlg: the pipeline warm-up made this very pipeline (same key, stages and layout definition) and kept it: no second driver make
+        pipeline = vk::UniquePipeline{ready, vk::UniqueHandleTraits<vk::Pipeline, VULKAN_HPP_DEFAULT_DISPATCHER_TYPE>::deleter{device}};
+        shared_handle = true; // the warm-up's store owns it
+        return;
+    }
     const bool forced = Forced(Step::Pipeline, stages);
     auto [pipeline_result, pipe] = forced ? vk::ResultValue<vk::UniquePipeline>{vk::Result::eErrorInitializationFailed, {}}
                                           : device.createGraphicsPipelineUnique(pipeline_cache, pipeline_info);
@@ -495,7 +500,11 @@ GraphicsPipeline::GraphicsPipeline(
     SetObjectName(device, *pipeline, "Graphics Pipeline {}", debug_str);
 }
 
-GraphicsPipeline::~GraphicsPipeline() = default;
+GraphicsPipeline::~GraphicsPipeline() {
+    if (shared_handle) {
+        (void)pipeline.release();
+    }
+}
 
 template <typename Attribute, typename Binding>
 void GraphicsPipeline::GetVertexInputs(

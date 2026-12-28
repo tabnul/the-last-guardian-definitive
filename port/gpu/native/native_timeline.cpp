@@ -221,7 +221,8 @@ void WriteCapture(const std::string& tag) {
                   {"21", "GpuCommandBuffer"}, {"22", "GpuPass"}, {"23", "ThreadCpu"}, {"24", "GpuClockSync"}, {"25", "GuestSpan"}, {"26", "GuestSpanInfo"},
                   {"27", "SchedPoll"}, {"28", "SchedNode"}, {"29", "AscKick"}, {"30", "CpResume"}, {"31", "FenceSignaled"}, {"32", "LabelWrite"}, {"33", "ResourceUse"}, {"34", "ResourceHash"}, {"35", "GameWaitSite"}, {"36", "ResourceStale"}, {"37", "ThumbFrame"}, {"38", "GlitchMark"}, {"39", "WriterHit"}};
     j["stages"] = {{"1", "FrontOp"}, {"2", "FrontQueueFull"}, {"3", "FrontDrain"}, {"4", "RasterOp"}, {"5", "RasterIdle"}, {"6", "RasterPass"},
-                   {"7", "EncoderReplay"}, {"8", "EncoderSubmit"}, {"9", "EncoderIdle"}};
+                   {"7", "EncoderReplay"}, {"8", "EncoderSubmit"}, {"9", "EncoderIdle"}, {"10", "RasterHandoffWait"},
+                   {"11", "StreamClosed"}, {"12", "StreamClosedByGame"}, {"13", "StreamQueueSubmit"}, {"14", "StreamLockWait"}, {"15", "PresentCall"}};
     {
         auto& spans = j["spans"] = nlohmann::json::object();
         std::scoped_lock lock{capture_mutex};

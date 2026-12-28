@@ -109,7 +109,15 @@ private:
     /// The Controls screen with the default keys (gpu/assets/pad_kbm_controls.dds), loaded on
     /// first use; never evicted.
     std::unique_ptr<Entry> kbm_controls;
-    vk::ImageView KbmControls(const VideoCore::Image& image, const VideoCore::ImageViewInfo& info);
+    /// Once the boy has the mirror (TlgSettings::MirrorControls): the Controls screens with a line
+    /// to the Xbox d-pad, and an empty picture for the game's own line to a DualShock's.
+    std::unique_ptr<Entry> xbox_controls_mirror, kbm_controls_mirror, no_line;
+    bool mirror_controls = false;
+    /// The built-in Controls screen begin..end, loaded into `entry` on first use.
+    vk::ImageView Controls(std::unique_ptr<Entry>& entry, const unsigned char* begin,
+                           const unsigned char* end, const char* name,
+                           const VideoCore::Image& image, const VideoCore::ImageViewInfo& info);
+    vk::ImageView NoLine(const VideoCore::Image& image, const VideoCore::ImageViewInfo& info);
     /// Pack images only: freed ones empty whole blocks, which VMA returns to the driver (in the
     /// default pools they left holes in blocks the game still uses). Large images get their own
     /// memory, released at once.
