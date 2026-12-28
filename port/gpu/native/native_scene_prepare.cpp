@@ -13,6 +13,7 @@
 #include <nlohmann/json.hpp>
 
 #include "common/logging/log.h"
+#include "native/picks.h"
 #include "native/native_c_path.h"
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
@@ -30,7 +31,7 @@ bool LegacyOn() {
     return on;
 }
 bool Listed(const char* env, const char* name) {
-    const char* v = std::getenv(env);
+    const char* v = Core::Picks::EnvOnce(env);
     if (v == nullptr) {
         return false;
     }

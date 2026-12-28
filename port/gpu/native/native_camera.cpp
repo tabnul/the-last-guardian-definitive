@@ -4,6 +4,7 @@
 
 #pragma clang fp contract(off)
 
+#include "native/picks.h"
 #include "native/native_intrin.h"
 
 #include <atomic>
@@ -38,7 +39,7 @@ constexpr u64 Mgr = 0x06832568;
 
 // ---- switches ----
 bool EnvHas(const char* var, const char* part) {
-    const char* v = std::getenv(var);
+    const char* v = Core::Picks::EnvOnce(var);
     return v != nullptr && (std::strstr(v, part) != nullptr || std::strstr(v, "all") != nullptr);
 }
 bool Off(const char* part) {

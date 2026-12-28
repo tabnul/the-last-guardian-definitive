@@ -14,6 +14,7 @@
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
+#include "native/picks.h"
 #include "native/native_c_path.h"
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
@@ -30,7 +31,7 @@ constexpr u64 ListClear = 0x01728d30, PushSkinned = 0x01729920, PushHeld = 0x017
               JobRecordVtable = 0x026d7090, SkinnedClass = 0x069b1e28, PostPhysics = 0x06832568;
 
 bool Listed(const char* env, const char* name) {
-    const char* v = std::getenv(env);
+    const char* v = Core::Picks::EnvOnce(env);
     if (v == nullptr) {
         return false;
     }

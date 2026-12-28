@@ -195,6 +195,7 @@ Most of these override a tlg.ini key for one launch; the in-game menu and the la
 | `TLG_PAUSE_QUIT` | `0` = off (default on) | debug | The "Exit game" row under Back in the game's pause menu (issue #164; the disc's own picture and question): Yes saves the settings and closes the game; 0 leaves the pause menu untouched. |
 | `TLG_PERF_DIAG` | `1` = on (off) | debug | Reports where GPU waits and drains go. Launcher Advanced logging. |
 | `TLG_PHYS_CORES` | `1` = on (off) | test | Sizes helper threads and spin budgets by physical cores instead of SMT threads. |
+| `TLG_PICKS` | bits, sum of `1`, `2`, `4`, `8`; `0` = off (default 15 = all) | debug | Four small savings: 1 a hook's setting is read from the environment once; 2 the wetness force step is left out when no force can act; 4 engine buffers are found in a flat list; 8 a read-back is handed out without a second copy. Live: `/test_delay?picks=BITS`, counts: `/picks`. |
 | `TLG_PIPELINE_CACHE` | `1`/`y`/`t` = on, other value = off (on) | debug | Emulator setting: Vulkan pipeline cache. |
 | `TLG_PRESENT_MODE` | text (`Mailbox`) | debug | Emulator setting: Vulkan present mode. Read on every call, not cached. |
 | `TLG_RCAS` | 0/1 (1) | debug | Overrides tlg.ini `rcas`, but that key is no longer used (one Sharpening setting): no effect. |

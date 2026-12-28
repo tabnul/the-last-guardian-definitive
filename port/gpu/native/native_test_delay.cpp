@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Sensitivity test switches: see native_test_delay.h. Test only, all off unless set.
 
+#include "native/picks.h"
 #include "native/native_test_delay.h"
 
 #include <algorithm>
@@ -534,6 +535,7 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
         }
         no_capture.store(false, std::memory_order_relaxed);
         release_mode.store(release_mode_default, std::memory_order_relaxed);
+        Core::Picks::bits.store(Core::Picks::at_start, std::memory_order_relaxed);
         freeze_sim.store(false, std::memory_order_relaxed);
         no_cs_waw.store(false, std::memory_order_relaxed);
         sched_all.store(false, std::memory_order_relaxed);
@@ -611,6 +613,9 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     }
     if (const auto it = p.find("ahead"); it != p.end()) {
         splice_ahead.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("picks"); it != p.end()) {
+        Core::Picks::bits.store(static_cast<u32>(std::atoi(it->second.c_str())), std::memory_order_relaxed);
     }
     if (const auto it = p.find("release"); it != p.end()) {
         release_mode.store(std::min(2u, static_cast<u32>(std::atoi(it->second.c_str()))), std::memory_order_relaxed);
@@ -916,6 +921,11 @@ nlohmann::json TaskProfile(const Core::DebugServer::Params& p) {
 void RegisterEndpoint() {
     static std::once_flag once;
     std::call_once(once, [] {
+        Core::DebugServer::Register("/picks", "the four small savings of picks.h (/test_delay?picks=BITS): which are on, what they did", [](const Core::DebugServer::Params&) -> nlohmann::json {
+            using namespace Core::Picks;
+            return {{"bits", bits.load()}, {"wet_lists", wet_lists.load()}, {"wet_lists_where_no_force_acts", wet_lists_idle.load()}, {"wet_steps_run", wet_steps.load()},
+                    {"wet_steps_left_out", wet_left_out.load()}, {"reads_direct", reads_direct.load()}, {"reads_copied", reads_copied.load()}, {"searches_checked", searches_checked.load()}, {"searches_different", searches_different.load()}};
+        });
         Core::DebugServer::Register("/test_delay",
                                     "sensitivity test delays: ?render=us&resolver=us&record=us&gpu=us&present=us&task=name@us+name@us, ?off=1; no arguments: the state",
                                     Endpoint);

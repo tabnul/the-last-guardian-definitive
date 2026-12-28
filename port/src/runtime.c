@@ -20,6 +20,11 @@ static uint64_t capabilities;
 static _Atomic size_t guards_acquired, guards_released;
 static uint64_t stack_canary;
 static _Atomic size_t memory_calls;
+/* Counted by every thread at every copy: each keeps 1024 to itself before it touches the shared count (the report may lack that many a thread) */
+static inline void memory_called(void) {
+    static _Thread_local unsigned mine;
+    if ((++mine&1023)==0) atomic_fetch_add_explicit(&memory_calls,1024,memory_order_relaxed);
+}
 /* Dynamic TLS of linked modules: module IDs 2..7 (1 is the eboot's static TLS). */
 #define TLS_MODULES 8
 static struct { const void *data; uint64_t filesz, memsz; } tls_modules[TLS_MODULES];
@@ -174,18 +179,18 @@ static void discard_overwrite(void *dst, size_t size) {
 }
 static ABI void *guest_memset(void *dst, int value, size_t size) {
     discard_overwrite(dst,size);
-    atomic_fetch_add_explicit(&memory_calls,1,memory_order_relaxed); return memset(dst, value, size);
+    memory_called(); return memset(dst, value, size);
 }
 static ABI void *guest_memcpy(void *dst, const void *src, size_t size) {
     discard_overwrite(dst,size);
-    atomic_fetch_add_explicit(&memory_calls,1,memory_order_relaxed); return memcpy(dst, src, size);
+    memory_called(); return memcpy(dst, src, size);
 }
 static ABI void *guest_memmove(void *dst, const void *src, size_t size) {
     if ((const char*)src+size<=(const char*)dst || (const char*)dst+size<=(const char*)src) discard_overwrite(dst,size);
-    atomic_fetch_add_explicit(&memory_calls,1,memory_order_relaxed); return memmove(dst, src, size);
+    memory_called(); return memmove(dst, src, size);
 }
 static ABI int guest_memcmp(const void *a, const void *b, size_t size) {
-    atomic_fetch_add_explicit(&memory_calls,1,memory_order_relaxed); return memcmp(a, b, size);
+    memory_called(); return memcmp(a, b, size);
 }
 static ABI size_t guest_strlen(const char *text) { return strlen(text); }
 static ABI __attribute__((noreturn)) void guest_libc_exit(int status) {
