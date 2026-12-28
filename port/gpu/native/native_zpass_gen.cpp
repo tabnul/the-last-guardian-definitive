@@ -34,6 +34,7 @@
 #endif
 #include <windows.h>
 #endif
+#include "native/picks.h"
 #include "native/native_test_delay.h"
 #include "native/native_linux.h" // Linux side of the Windows calls (empty on Windows)
 #include <fmt/format.h>
@@ -4035,6 +4036,12 @@ void GenerateWet(Target& t, const WetPlan& p) {
     const u64 water = R<u64>(F + 0x31ed0);
     if (water != 0 && R<s32>(water + 0x48) != 0 && system_count != 0) {
         const u64 def = R<u64>(R<u64>(G + 0x38) + 0x20);
+        // picks.h bit 2: no force in the list can act, so the step's dispatches would write back what they read. The list is the one the upload is made from
+        const bool no_force_acts = live && Core::Picks::WetNoForceActs(R<u64>(water + 0x50), R<u32>(water + 0x48));
+        if (live) {
+            Core::Picks::wet_lists.fetch_add(1, std::memory_order_relaxed);
+            Core::Picks::wet_lists_idle.fetch_add(no_force_acts ? 1 : 0, std::memory_order_relaxed);
+        }
         bool any = false;
         for (u32 i = 0; i < system_count; ++i) {
             const u64 s = R<u64>(systems + u64{i} * 8);
@@ -4085,7 +4092,14 @@ void GenerateWet(Target& t, const WetPlan& p) {
                     wet_system = s;
                     wet_water = water;
                     wet_block = s + 0x130;
-                    dispatch((static_cast<u32>(amount) + 0xffu) >> 8, WetSiteForce);
+                    if (no_force_acts && Core::Picks::On(Core::Picks::WetForce)) {
+                        Core::Picks::wet_left_out.fetch_add(1, std::memory_order_relaxed);
+                    } else {
+                        dispatch((static_cast<u32>(amount) + 0xffu) >> 8, WetSiteForce);
+                        if (live) {
+                            Core::Picks::wet_steps.fetch_add(1, std::memory_order_relaxed);
+                        }
+                    }
                 }
                 if (live) {
                     reinterpret_cast<std::atomic<s32>*>(s + 0x250)->fetch_sub(1, std::memory_order_acq_rel);
