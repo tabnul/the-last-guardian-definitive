@@ -55,6 +55,7 @@ The game loader: files, audio, input, system calls, game fixes and crash reports
 | `TLG_MOTION_BUTTON` | SDL gamepad button name (default `misc1`) | player | Button that toggles sensor mode (simulated tilt/shake from the stick); only used with TLG_SENSOR_MODE=1. |
 | `TLG_MOUSE_LOG` | value starting with `1` = on (default off) | debug | Logs the stick and button input the game gets from the mouse. |
 | `TLG_MOUSE_TEST` | value starting with `1` = on (default off) | test | Plays an 8 s loop of synthetic mouse motion, clicks and wheel notches through the real input path, and logs it. |
+| `TLG_NGS2_RECORD` | file path (default unset = off) | debug | Records every call to the built-in sound mixer with its data. `tests/ngs2_replay.c` plays it back without the game, to time the mixer and compare two versions sample by sample. Holds game sounds: never publish it. |
 | `TLG_NGS2_TRACE` | file path (default unset = off) | debug | Records how the game drives the native NGS2 sound library (creates, voice parameters, buffer layouts) into a summary file. |
 | `TLG_NGS2_TRACE_WAV` | file path, needs TLG_NGS2_TRACE (default off) | debug | Also writes the first render buffer (the mastered mix) as a float WAV file. |
 | `TLG_PAD_FILE` | file path (default unset = off) | test | Scripted input: button names, stick values and motion tokens in this file are held while listed; re-read when it changes. |

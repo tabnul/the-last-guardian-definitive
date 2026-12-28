@@ -36,6 +36,7 @@
  *   TLG_NGS2_REVERB=pass     reverb racks pass their input through unprocessed (debug; mute = silence)
  *   TLG_NGS2_CUSTOM=mute     custom racks (chorus/delay) output silence (debug; nodelay = chorus only)
  *   TLG_NGS2_SWITCH=<file>   the two switches above, live: reverb=on|pass|mute|old custom=on|mute|nodelay
+ *   TLG_NGS2_RECORD=<file>   writes every call with its data, for tests/ngs2_replay.c (the mixer without the game)
  *   TLG_NGS2_DELAY_TYPE=0    custom delay on a mono downmix instead of per channel (the default)
  *
  * HEVAG coefficients: vgmstream (ISC license), src/coding/psv_decoder.c. */
@@ -48,7 +49,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <xmmintrin.h>
+#include <immintrin.h>
 #include "third_party/LibAtrac9/C/src/libatrac9.h"
 
 #define NGS2_OK 0
@@ -182,7 +183,7 @@ typedef struct {
     float gain, delay_ms, rate_hz, depth, feedback, dry, wet;
     float phase;
     uint32_t write;
-    float *line;             /* MAX_CH * 4 phases * CHORUS_LINE */
+    float *line;             /* 4 phases * CHORUS_LINE frames of MAX_CH */
 } Chorus;
 typedef struct {
     int used;
@@ -533,21 +534,135 @@ static void biquad_run(const float c[5], float z[4], const float *in, float *out
     if (fabsf(y2) < 1e-20f) y2 = 0.0f;
     z[0] = x1; z[1] = x2; z[2] = y1; z[3] = y2;
 }
+
+/* ---- Eight channels at a time ---- */
+/* The game's own code needs AVX, so every machine that runs it has it. Each step below is the scalar one with a channel (or a comb) in each lane:
+ * the same operations in the same order, so the sound is the same bit for bit (tests/ngs2_replay.c). No FMA: it rounds differently. */
+#define AVX __attribute__((target("avx")))
+typedef float Frames[MAX_GRAIN * MAX_CH] __attribute__((aligned(32)));
+AVX static inline void transpose8(__m256 r[8]) {
+    __m256 a0 = _mm256_unpacklo_ps(r[0], r[1]), a1 = _mm256_unpackhi_ps(r[0], r[1]), a2 = _mm256_unpacklo_ps(r[2], r[3]), a3 = _mm256_unpackhi_ps(r[2], r[3]);
+    __m256 a4 = _mm256_unpacklo_ps(r[4], r[5]), a5 = _mm256_unpackhi_ps(r[4], r[5]), a6 = _mm256_unpacklo_ps(r[6], r[7]), a7 = _mm256_unpackhi_ps(r[6], r[7]);
+    __m256 b0 = _mm256_shuffle_ps(a0, a2, 0x44), b1 = _mm256_shuffle_ps(a0, a2, 0xee), b2 = _mm256_shuffle_ps(a1, a3, 0x44), b3 = _mm256_shuffle_ps(a1, a3, 0xee);
+    __m256 b4 = _mm256_shuffle_ps(a4, a6, 0x44), b5 = _mm256_shuffle_ps(a4, a6, 0xee), b6 = _mm256_shuffle_ps(a5, a7, 0x44), b7 = _mm256_shuffle_ps(a5, a7, 0xee);
+    r[0] = _mm256_permute2f128_ps(b0, b4, 0x20); r[1] = _mm256_permute2f128_ps(b1, b5, 0x20); r[2] = _mm256_permute2f128_ps(b2, b6, 0x20); r[3] = _mm256_permute2f128_ps(b3, b7, 0x20);
+    r[4] = _mm256_permute2f128_ps(b0, b4, 0x31); r[5] = _mm256_permute2f128_ps(b1, b5, 0x31); r[6] = _mm256_permute2f128_ps(b2, b6, 0x31); r[7] = _mm256_permute2f128_ps(b3, b7, 0x31);
+}
+/* Eight planar channels to frames of eight, and back for the channels of `lanes`. */
+AVX static void to_frames(float in[MAX_CH][MAX_GRAIN], float *frames, uint32_t n) {
+    uint32_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        __m256 r[8];
+        for (int c = 0; c < 8; ++c) r[c] = _mm256_loadu_ps(in[c] + i);
+        transpose8(r);
+        for (int k = 0; k < 8; ++k) _mm256_store_ps(frames + (i + (uint32_t)k) * 8, r[k]);
+    }
+    for (; i < n; ++i) for (int c = 0; c < 8; ++c) frames[i * 8 + (uint32_t)c] = in[c][i];
+}
+AVX static void from_frames(const float *frames, float out[MAX_CH][MAX_GRAIN], uint32_t lanes, uint32_t n) {
+    uint32_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        __m256 r[8];
+        for (int k = 0; k < 8; ++k) r[k] = _mm256_load_ps(frames + (i + (uint32_t)k) * 8);
+        transpose8(r);
+        for (int c = 0; c < 8; ++c) if (lanes >> c & 1) _mm256_storeu_ps(out[c] + i, r[c]);
+    }
+    for (; i < n; ++i) for (int c = 0; c < 8; ++c) if (lanes >> c & 1) out[c][i] = frames[i * 8 + (uint32_t)c];
+}
+AVX static inline __m256 lane_mask(uint32_t lanes) {
+    int32_t m[8] __attribute__((aligned(32)));
+    for (int c = 0; c < 8; ++c) m[c] = lanes >> c & 1 ? -1 : 0;
+    return _mm256_castsi256_ps(_mm256_load_si256((const __m256i *)m));
+}
+
+/* `count` filters one after another over one channel in one pass: each waits only for its own last output, so they overlap in the processor. */
+static inline __attribute__((always_inline)) void chain_one(Biquad *const *f, const int count, uint32_t channel, const float *in, float *out, uint32_t n) {
+    float c[4][5], x1[4], x2[4], y1[4], y2[4];
+    for (int k = 0; k < count; ++k) {
+        memcpy(c[k], f[k]->c, sizeof(c[k]));
+        x1[k] = f[k]->z[channel][0]; x2[k] = f[k]->z[channel][1]; y1[k] = f[k]->z[channel][2]; y2[k] = f[k]->z[channel][3];
+    }
+    for (uint32_t i = 0; i < n; ++i) {
+        float x = in[i];
+        for (int k = 0; k < count; ++k) {
+            float y = c[k][0] * x + c[k][1] * x1[k] + c[k][2] * x2[k] + c[k][3] * y1[k] + c[k][4] * y2[k];
+            x2[k] = x1[k]; x1[k] = x; y2[k] = y1[k]; y1[k] = y;
+            x = y;
+        }
+        out[i] = x;
+    }
+    for (int k = 0; k < count; ++k) {
+        float *z = f[k]->z[channel];
+        z[0] = x1[k]; z[1] = x2[k]; z[2] = fabsf(y1[k]) < 1e-20f ? 0.0f : y1[k]; z[3] = fabsf(y2[k]) < 1e-20f ? 0.0f : y2[k];
+    }
+}
+/* The same over frames of eight channels; a channel in a filter's mask passes it by, its state stays. */
+AVX static inline __attribute__((always_inline)) void chain_eight(Biquad *const *f, const int count, uint32_t channels, float *frames, uint32_t n) {
+    __m256 c[2][5], x1[2], x2[2], y1[2], y2[2], pass[2];
+    float z[4][8] __attribute__((aligned(32)));
+    for (int k = 0; k < count; ++k) {
+        for (int j = 0; j < 5; ++j) c[k][j] = _mm256_set1_ps(f[k]->c[j]);
+        for (int j = 0; j < 4; ++j) for (int h = 0; h < 8; ++h) z[j][h] = f[k]->z[h][j];
+        x1[k] = _mm256_load_ps(z[0]); x2[k] = _mm256_load_ps(z[1]); y1[k] = _mm256_load_ps(z[2]); y2[k] = _mm256_load_ps(z[3]);
+        pass[k] = lane_mask(f[k]->mask);
+    }
+    for (uint32_t i = 0; i < n; ++i) {
+        __m256 x = _mm256_load_ps(frames + i * 8);
+        for (int k = 0; k < count; ++k) {
+            __m256 y = _mm256_add_ps(_mm256_mul_ps(c[k][0], x), _mm256_mul_ps(c[k][1], x1[k]));
+            y = _mm256_add_ps(y, _mm256_mul_ps(c[k][2], x2[k]));
+            y = _mm256_add_ps(y, _mm256_mul_ps(c[k][3], y1[k]));
+            y = _mm256_add_ps(y, _mm256_mul_ps(c[k][4], y2[k]));
+            x2[k] = x1[k]; x1[k] = x; y2[k] = y1[k]; y1[k] = y;
+            x = _mm256_blendv_ps(y, x, pass[k]);
+        }
+        _mm256_store_ps(frames + i * 8, x);
+    }
+    for (int k = 0; k < count; ++k) {
+        _mm256_store_ps(z[0], x1[k]); _mm256_store_ps(z[1], x2[k]); _mm256_store_ps(z[2], y1[k]); _mm256_store_ps(z[3], y2[k]);
+        for (uint32_t h = 0; h < channels; ++h) {
+            if (f[k]->mask >> h & 1) continue;
+            for (int j = 0; j < 4; ++j) f[k]->z[h][j] = j >= 2 && fabsf(z[j][h]) < 1e-20f ? 0.0f : z[j][h];
+        }
+    }
+}
 /* Runs the voice's filters whose location is `location` from `in` into `out` (may alias). */
-static void filters_run(Voice *v, uint32_t location, float in[MAX_CH][MAX_GRAIN], float out[MAX_CH][MAX_GRAIN],
+AVX static void filters_run(Voice *v, uint32_t location, float in[MAX_CH][MAX_GRAIN], float out[MAX_CH][MAX_GRAIN],
                         uint32_t channels, uint32_t n) {
-    int copied = in == out;
+    Biquad *chain[MAX_FILTERS];
+    int count = 0;
     for (int i = 0; i < MAX_FILTERS; ++i) {
         Biquad *f = &v->filters[i];
         if (!f->used || f->location != location) continue;
         if (f->dirty) biquad_design(f, v->rack->system->rate);
-        for (uint32_t c = 0; c < channels; ++c) {
-            if (f->mask & (1u << c) || f->type == 0) { if (!copied) memcpy(out[c], in[c], n * sizeof(float)); continue; }
-            biquad_run(f->c, f->z[c], copied ? out[c] : in[c], out[c], n);
-        }
-        copied = 1;
+        if (f->type != 0) chain[count++] = f;
     }
-    if (!copied) for (uint32_t c = 0; c < channels; ++c) memcpy(out[c], in[c], n * sizeof(float));
+    if (!count) {
+        if (in != out) for (uint32_t c = 0; c < channels; ++c) memcpy(out[c], in[c], n * sizeof(float));
+        return;
+    }
+    if (channels > 2) {
+        static Frames frames;
+        to_frames(in, frames, n);
+        int k = 0;
+        for (; k + 2 <= count; k += 2) chain_eight(chain + k, 2, channels, frames, n);
+        if (k < count) chain_eight(chain + k, 1, channels, frames, n);
+        from_frames(frames, out, (1u << channels) - 1, n);
+        return;
+    }
+    for (uint32_t c = 0; c < channels; ++c) {
+        Biquad *own[MAX_FILTERS];
+        int m = 0, k = 0;
+        for (int i = 0; i < count; ++i) if (!(chain[i]->mask >> c & 1)) own[m++] = chain[i];
+        const float *from = in[c];
+        for (; k + 4 <= m; k += 4) { chain_one(own + k, 4, c, from, out[c], n); from = out[c]; }
+        switch (m - k) {
+        case 3: chain_one(own + k, 3, c, from, out[c], n); break;
+        case 2: chain_one(own + k, 2, c, from, out[c], n); break;
+        case 1: chain_one(own + k, 1, c, from, out[c], n); break;
+        default: if (!m && in != out) memcpy(out[c], in[c], n * sizeof(float)); break;
+        }
+    }
 }
 static int filters_at(const Voice *v, uint32_t location) {
     for (int i = 0; i < MAX_FILTERS; ++i) if (v->filters[i].used && v->filters[i].location == location) return 1;
@@ -556,7 +671,7 @@ static int filters_at(const Voice *v, uint32_t location) {
 
 /* Dynamics: game flags bit 0 = bypass, bit 1 = RMS detector, bit 3 = link all but LFE. */
 static void dynamics_reset(Dynamics *d) { for (int c = 0; c < MAX_CH; ++c) d->gain[c] = 1.0f; }
-static void dynamics_run(Dynamics *d, uint32_t rate, float data[MAX_CH][MAX_GRAIN], uint32_t channels, uint32_t n) {
+AVX static void dynamics_run(Dynamics *d, uint32_t rate, float data[MAX_CH][MAX_GRAIN], uint32_t channels, uint32_t n) {
     if (d->dirty) {
         uint32_t a = (uint32_t)((float)rate * d->attack), r = (uint32_t)((float)rate * d->release);
         d->attack_coef = a ? expf(-1.0f / (float)a) : 0.0f;
@@ -564,15 +679,23 @@ static void dynamics_run(Dynamics *d, uint32_t rate, float data[MAX_CH][MAX_GRAI
         d->dirty = 0;
     }
     if (!d->enabled) { dynamics_reset(d); return; }
+    static Frames frames;
+    const uint32_t lanes = (1u << channels) - 1;
+    to_frames(data, frames, n);
     for (uint32_t start = 0; start < n; start += 32) {
         uint32_t len = n - start < 32 ? n - start : 32;
-        float level[MAX_CH] = {0};
-        for (uint32_t c = 0; c < channels; ++c) {
-            const float *x = data[c] + start;
-            float m = 0.0f;
-            if (d->rms) { for (uint32_t i = 0; i < len; ++i) m += x[i] * x[i]; m = sqrtf(m / (float)len); }
-            else for (uint32_t i = 0; i < len; ++i) { float a = fabsf(x[i]); if (a > m) m = a; }
-            level[c] = m;
+        float *x = frames + start * 8;
+        float level[MAX_CH] __attribute__((aligned(32))), gain[MAX_CH] __attribute__((aligned(32))) = {0};
+        float targets[MAX_CH] __attribute__((aligned(32))) = {0}, coefs[MAX_CH] __attribute__((aligned(32))) = {0};
+        __m256 m = _mm256_setzero_ps();
+        if (d->rms) {
+            for (uint32_t i = 0; i < len; ++i) { __m256 v = _mm256_load_ps(x + i * 8); m = _mm256_add_ps(m, _mm256_mul_ps(v, v)); }
+            _mm256_store_ps(level, m);
+            for (uint32_t c = 0; c < channels; ++c) level[c] = sqrtf(level[c] / (float)len);
+        } else {
+            const __m256 sign = _mm256_set1_ps(-0.0f);
+            for (uint32_t i = 0; i < len; ++i) m = _mm256_max_ps(_mm256_andnot_ps(sign, _mm256_load_ps(x + i * 8)), m);
+            _mm256_store_ps(level, m);
         }
         float peak = 0.0f;
         for (uint32_t c = 0; c < channels; ++c) if ((!d->link || c != 3) && level[c] > peak) peak = level[c];
@@ -583,12 +706,17 @@ static void dynamics_run(Dynamics *d, uint32_t rate, float data[MAX_CH][MAX_GRAI
             if (d->knee > 0.0f && over > 0.0f && over < thr - knee_start)
                 target = (knee_start + over * ((over / (thr - knee_start)) * 0.5f * (d->ratio - 1.0f) + 1.0f)) / det;
             else if (thr < det) target = (thr + (det - thr) * d->ratio) / det;
-            float g = d->gain[c], coef = g <= target ? d->release_coef : d->attack_coef;
-            float *x = data[c] + start;
-            for (uint32_t i = 0; i < len; ++i) { g = target + coef * (g - target); x[i] *= d->level * g; }
-            d->gain[c] = g;
+            gain[c] = d->gain[c]; targets[c] = target; coefs[c] = gain[c] <= target ? d->release_coef : d->attack_coef;
         }
+        __m256 g = _mm256_load_ps(gain), target = _mm256_load_ps(targets), coef = _mm256_load_ps(coefs), out = _mm256_set1_ps(d->level);
+        for (uint32_t i = 0; i < len; ++i) {
+            g = _mm256_add_ps(target, _mm256_mul_ps(coef, _mm256_sub_ps(g, target)));
+            _mm256_store_ps(x + i * 8, _mm256_mul_ps(_mm256_load_ps(x + i * 8), _mm256_mul_ps(out, g)));
+        }
+        _mm256_store_ps(gain, g);
+        for (uint32_t c = 0; c < channels; ++c) d->gain[c] = gain[c];
     }
+    from_frames(frames, data, lanes, n);
 }
 static void dynamics_set(Dynamics *d, uint32_t flags, const float values[6]) {
     d->enabled = !(flags & 1);
@@ -748,8 +876,143 @@ static void reverb_set_i3dl2(Reverb *r, const ParamHeader *p, float (*f)(const P
     r->hf_reference = clampf(f(p, 60), 20.0f, 20000.0f);
     r->dirty = 1;
 }
+/* A stretch of a ring of `length` floats from `at` on, which must not be longer than the ring. */
+static void ring_read(const float *restrict line, uint32_t length, uint32_t at, float *restrict to, uint32_t n) {
+    uint32_t first = length - at < n ? length - at : n;
+    memcpy(to, line + at, first * sizeof(float));
+    memcpy(to + first, line, (n - first) * sizeof(float));
+}
+static void ring_write(float *restrict line, uint32_t length, uint32_t at, const float *restrict from, uint32_t n) {
+    uint32_t first = length - at < n ? length - at : n;
+    memcpy(line + at, from, first * sizeof(float));
+    memcpy(line, from + first, (n - first) * sizeof(float));
+}
+AVX static void add_scaled(float *restrict to, const float *restrict from, float g, uint32_t n) { for (uint32_t i = 0; i < n; ++i) to[i] += g * from[i]; }
+AVX static void ring_add(float *restrict to, const float *restrict line, uint32_t length, uint32_t at, float g, uint32_t n) {
+    uint32_t first = length - at < n ? length - at : n;
+    add_scaled(to, line + at, g, first);
+    add_scaled(to + first, line, g, n - first);
+}
+/* A round over whole stretches: possible while no delay line is shorter than the round (else a sample would need one of the same round). */
+static int reverb_long_lines(const Reverb *r, uint32_t n) {
+    for (int t = 0; t < 5; ++t) if (r->tap_delay[t] + n > r->er_length) return 0;
+    for (int k = 0; k < REVERB_COMBS; ++k) if (r->comb[k].length < n) return 0;
+    return 1;
+}
+AVX static void reverb_run_long(Reverb *r, float data[MAX_CH][MAX_GRAIN], uint32_t in_channels, uint32_t out_channels, uint32_t n) {
+    static float combs[REVERB_COMBS][MAX_GRAIN], revs[MAX_CH][MAX_GRAIN];
+    static Frames frames;
+    float *restrict mono = r->work, *restrict er = mono + MAX_GRAIN, *restrict late_in = er + MAX_GRAIN;
+    float dg = in_channels >= 8 ? 0.267f : in_channels >= 6 ? 0.31623f : in_channels >= 2 ? 0.70711f : 1.0f;
+    memset(mono, 0, n * sizeof(float));
+    for (uint32_t c = 0; c < in_channels; ++c) {
+        if (in_channels > 1 && c == 3 && in_channels >= 6) continue;
+        add_scaled(mono, data[c], in_channels == 1 ? 1.0f : dg, n);
+    }
+    ring_write(r->er_line, r->er_length, r->er_index, mono, n);
+    memset(er, 0, n * sizeof(float));
+    for (int t = 0; t < 4; ++t) ring_add(er, r->er_line, r->er_length, (r->er_index + r->er_length - r->tap_delay[t]) % r->er_length, r->tap_gain[t], n);
+    ring_read(r->er_line, r->er_length, (r->er_index + r->er_length - r->tap_delay[4]) % r->er_length, late_in, n);
+    r->er_index = (r->er_index + n) % r->er_length;
+    /* Combs: only the damping depends on the sample before, so eight combs go side by side. */
+    for (int group = 0; group < REVERB_COMBS; group += 8) {
+        Comb *cb = &r->comb[group];
+        float da[8] __attribute__((aligned(32))), db[8] __attribute__((aligned(32))), sa[8] __attribute__((aligned(32))), sb[8] __attribute__((aligned(32))),
+              g[8] __attribute__((aligned(32))), lp[8] __attribute__((aligned(32)));
+        for (int k = 0; k < 8; ++k) {
+            ring_read(cb[k].line, cb[k].length, cb[k].index, combs[group + k], n);
+            da[k] = cb[k].damp_a; db[k] = cb[k].damp_b; sa[k] = cb[k].shelf_a; sb[k] = cb[k].shelf_b; g[k] = cb[k].gain; lp[k] = cb[k].lp_state;
+        }
+        to_frames(combs + group, frames, n);
+        const __m256 vda = _mm256_load_ps(da), vdb = _mm256_load_ps(db), vsa = _mm256_load_ps(sa), vsb = _mm256_load_ps(sb), vg = _mm256_load_ps(g);
+        __m256 state = _mm256_load_ps(lp);
+        for (uint32_t i = 0; i < n; ++i) {
+            __m256 d = _mm256_load_ps(frames + i * 8);
+            state = _mm256_add_ps(_mm256_mul_ps(d, vda), _mm256_mul_ps(state, vdb));
+            _mm256_store_ps(frames + i * 8, _mm256_mul_ps(_mm256_add_ps(_mm256_mul_ps(d, vsa), _mm256_mul_ps(state, vsb)), vg));
+        }
+        _mm256_store_ps(lp, state);
+        from_frames(frames, combs + group, 0xff, n);
+        for (int k = 0; k < 8; ++k) {
+            float *restrict y = combs[group + k], fed[MAX_GRAIN];
+            const float fa = cb[k].fir_a, fb = cb[k].fir_b;
+            fed[0] = fa * late_in[0] + fb * cb[k].x1 + y[0];
+            for (uint32_t i = 1; i < n; ++i) fed[i] = fa * late_in[i] + fb * late_in[i - 1] + y[i];
+            cb[k].x1 = late_in[n - 1];
+            ring_write(cb[k].line, cb[k].length, cb[k].index, fed, n);
+            cb[k].index += n;
+            if (cb[k].index >= cb[k].length) cb[k].index -= cb[k].length;
+            cb[k].lp_state = fabsf(lp[k]) < 1e-20f ? 0.0f : lp[k];
+            if (!reverb_unnormalized) {
+                /* 8 combs per output channel (comb_mask): 1/sqrt(8) keeps their sum at unit energy. */
+                const float scale = cb[k].norm * 0.35355339f;
+                for (uint32_t i = 0; i < n; ++i) y[i] *= scale;
+            }
+        }
+    }
+    uint32_t lanes = 0;
+    for (uint32_t c = 0; c < out_channels; ++c) {
+        if (c == 3 && out_channels >= 6) {
+            float d = r->dry;
+            for (uint32_t i = 0; i < n; ++i) data[c][i] = (c < in_channels ? data[c][i] : 0.0f) * d;
+            continue;
+        }
+        lanes |= 1u << c;
+        float *restrict rev = revs[c];
+        memset(rev, 0, n * sizeof(float));
+        uint32_t j = 0;
+        for (int k = 0; k < REVERB_COMBS; ++k) {
+            if (!(comb_mask[c] >> k & 1)) continue;
+            float g = (j & 1) ? 1.0f : 1.0f / ((float)j * 0.5f * 20.0f + 40.0f) * (r->diffusion - 100.0f) + 1.0f;
+            add_scaled(rev, combs[k], g, n);
+            ++j;
+        }
+        for (int a = 0; a < REVERB_ALLPASS; ++a) {
+            Allpass *ap = &r->ap[c][a];
+            const float coef = r->ap_coef;
+            for (uint32_t done = 0; done < n;) {
+                uint32_t len = ap->length - ap->index < n - done ? ap->length - ap->index : n - done;
+                float *restrict line = ap->line + ap->index, *restrict x = rev + done;
+                for (uint32_t i = 0; i < len; ++i) {
+                    float d = line[i], w = x[i] + coef * d;
+                    line[i] = w;
+                    x[i] = d - coef * w;
+                }
+                done += len;
+                ap->index += len;
+                if (ap->index >= ap->length) ap->index = 0;
+            }
+        }
+        const float eg = r->er_gain, lg = r->late_gain;
+        for (uint32_t i = 0; i < n; ++i) rev[i] = eg * er[i] + lg * rev[i];
+    }
+    if (r->hf_k != 0.0f) {
+        const float k = r->hf_k, b = (1.0f - k) * (1.0f - k);
+        float z0[8] __attribute__((aligned(32))), z1[8] __attribute__((aligned(32)));
+        for (int c = 0; c < 8; ++c) { z0[c] = r->hf_z[c][0]; z1[c] = r->hf_z[c][1]; }
+        __m256 a = _mm256_load_ps(z0), o = _mm256_load_ps(z1);
+        const __m256 vb = _mm256_set1_ps(b), k2 = _mm256_set1_ps(2.0f * k), kk = _mm256_set1_ps(k * k);
+        to_frames(revs, frames, n);
+        for (uint32_t i = 0; i < n; ++i) {
+            __m256 y = _mm256_sub_ps(_mm256_add_ps(_mm256_mul_ps(vb, _mm256_load_ps(frames + i * 8)), _mm256_mul_ps(k2, a)), _mm256_mul_ps(kk, o));
+            o = a; a = y;
+            _mm256_store_ps(frames + i * 8, y);
+        }
+        from_frames(frames, revs, lanes, n);
+        _mm256_store_ps(z0, a); _mm256_store_ps(z1, o);
+        for (int c = 0; c < 8; ++c) if (lanes >> c & 1) { r->hf_z[c][0] = z0[c]; r->hf_z[c][1] = z1[c]; }
+    }
+    for (uint32_t c = 0; c < out_channels; ++c) {
+        if (!(lanes >> c & 1)) continue;
+        const float wet = r->wet, dry = r->dry, *restrict y = revs[c];
+        float *restrict x = data[c];
+        if (c < in_channels) for (uint32_t i = 0; i < n; ++i) x[i] = wet * y[i] + dry * x[i];
+        else for (uint32_t i = 0; i < n; ++i) x[i] = wet * y[i] + dry * 0.0f;
+    }
+}
 static void reverb_run(Reverb *r, uint32_t rate, float data[MAX_CH][MAX_GRAIN], uint32_t in_channels, uint32_t out_channels, uint32_t n) {
     if (r->dirty) reverb_design(r, rate);
+    if (reverb_long_lines(r, n)) { reverb_run_long(r, data, in_channels, out_channels, n); return; }
     float *mono = r->work, *er = mono + MAX_GRAIN, *late_in = er + MAX_GRAIN, *combs = late_in + MAX_GRAIN;
     /* Mono downmix without the LFE. */
     float dg = in_channels >= 8 ? 0.267f : in_channels >= 6 ? 0.31623f : in_channels >= 2 ? 0.70711f : 1.0f;
@@ -824,40 +1087,42 @@ static void reverb_run(Reverb *r, uint32_t rate, float data[MAX_CH][MAX_GRAIN], 
 }
 
 /* ---- Chorus and delay (custom rack modules) ---- */
-static void chorus_run(Chorus *ch, uint32_t rate, float data[MAX_CH][MAX_GRAIN], uint32_t channels, uint32_t n) {
+AVX static void chorus_run(Chorus *ch, uint32_t rate, float data[MAX_CH][MAX_GRAIN], uint32_t channels, uint32_t n) {
     if (!ch->line) return;
     uint32_t phases = ch->phases < 1 ? 1 : ch->phases > 4 ? 4 : ch->phases;
     float base = (float)(int)(ch->delay_ms * 0.001f * (float)rate);
     float depth = base * ch->depth, step = ch->rate_hz / (float)rate;
     float dry = ch->gain * ch->dry, wet = ch->gain * ch->wet;
-    float phase0 = ch->phase;
-    uint32_t write0 = ch->write;
-    for (uint32_t c = 0; c < channels; ++c) {
-        if (ch->mask >> c & 1) continue;
-        float phase = phase0;
-        uint32_t w = write0;
-        float *lines = ch->line + (size_t)c * 4 * CHORUS_LINE;
-        for (uint32_t i = 0; i < n; ++i) {
-            float x = data[c][i], in = x, v = 0.0f;
-            for (uint32_t k = 0; k < phases; ++k) {
-                float ph = phase + (float)k / (float)phases;
-                ph -= floorf(ph);
-                float d = base + 1.0f + depth * sinf(6.2831855f * ph);
-                uint32_t di = (uint32_t)d;
-                float fr = d - (float)di;
-                float *line = lines + (size_t)k * CHORUS_LINE;
-                v = fr * line[(w + di + 1) & (CHORUS_LINE - 1)] + (1.0f - fr) * line[(w + di) & (CHORUS_LINE - 1)];
-                line[w] = in + ch->feedback * v;
-                in = v;
-            }
-            data[c][i] = dry * x + wet * v;
-            phase += step;
-            w = (w - 1) & (CHORUS_LINE - 1);
+    const uint32_t lanes = ((1u << channels) - 1) & ~ch->mask;
+    float phase = ch->phase;
+    uint32_t w = ch->write;
+    static Frames frames;
+    to_frames(data, frames, n);
+    const __m256 own = lane_mask(lanes), vdry = _mm256_set1_ps(dry), vwet = _mm256_set1_ps(wet), feedback = _mm256_set1_ps(ch->feedback);
+    for (uint32_t i = 0; i < n; ++i) {
+        const __m256 x = _mm256_load_ps(frames + i * 8);
+        __m256 in = x, v = _mm256_setzero_ps();
+        for (uint32_t k = 0; k < phases; ++k) {
+            /* where the line is read is the same for every channel */
+            float ph = phase + (float)k / (float)phases;
+            ph -= floorf(ph);
+            float d = base + 1.0f + depth * sinf(6.2831855f * ph);
+            uint32_t di = (uint32_t)d;
+            float fr = d - (float)di;
+            float *line = ch->line + (size_t)k * CHORUS_LINE * MAX_CH, *here = line + (size_t)w * MAX_CH;   /* frames of eight channels */
+            v = _mm256_add_ps(_mm256_mul_ps(_mm256_set1_ps(fr), _mm256_loadu_ps(line + (size_t)((w + di + 1) & (CHORUS_LINE - 1)) * MAX_CH)),
+                              _mm256_mul_ps(_mm256_set1_ps(1.0f - fr), _mm256_loadu_ps(line + (size_t)((w + di) & (CHORUS_LINE - 1)) * MAX_CH)));
+            _mm256_storeu_ps(here, _mm256_blendv_ps(_mm256_loadu_ps(here), _mm256_add_ps(in, _mm256_mul_ps(feedback, v)), own));
+            in = v;
         }
+        _mm256_store_ps(frames + i * 8, _mm256_add_ps(_mm256_mul_ps(vdry, x), _mm256_mul_ps(vwet, v)));
+        phase += step;
+        w = (w - 1) & (CHORUS_LINE - 1);
     }
-    float p = phase0 + step * (float)n;
+    from_frames(frames, data, lanes, n);
+    float p = ch->phase + step * (float)n;
     ch->phase = p - floorf(p);
-    ch->write = (write0 - n) & (CHORUS_LINE - 1);
+    ch->write = (ch->write - n) & (CHORUS_LINE - 1);
 }
 static void delay_design(Delay *d, uint32_t rate, uint32_t grain) {
     uint32_t need = grain + 1;
@@ -874,7 +1139,7 @@ static void delay_design(Delay *d, uint32_t rate, uint32_t grain) {
     float c = cosf(d->lowpass_hz * 6.2831855f / (float)rate), k = 2.0f - c;
     d->lp_coef = k - sqrtf(k * k - 1.0f);
 }
-static void delay_run(Delay *d, float data[MAX_CH][MAX_GRAIN], uint32_t channels, uint32_t n) {
+AVX static void delay_run(Delay *d, float data[MAX_CH][MAX_GRAIN], uint32_t channels, uint32_t n) {
     if (!d->line) return;
     float sum = 0.0f;
     for (uint32_t t = 0; t < d->taps; ++t) sum += fabsf(d->tap_level[t]);
@@ -902,7 +1167,7 @@ static void delay_run(Delay *d, float data[MAX_CH][MAX_GRAIN], uint32_t channels
         for (uint32_t t = 0; t < d->taps; ++t) {
             if (d->tap_level[t] == 0.0f) continue;
             uint32_t r = (d->write + len - d->tap_delay[t]) % len;
-            for (uint32_t i = 0; i < n; ++i) { delayed[i] += d->tap_level[t] * line[r]; if (++r == len) r = 0; }
+            ring_add(delayed, line, len, r, d->tap_level[t], n);
         }
         if (d->flags & 1) {
             float k = d->lp_coef, s = d->lp_state[c];
@@ -910,7 +1175,14 @@ static void delay_run(Delay *d, float data[MAX_CH][MAX_GRAIN], uint32_t channels
             d->lp_state[c] = fabsf(s) < 1e-20f ? 0.0f : s;
         }
         uint32_t w = d->write;
-        for (uint32_t i = 0; i < n; ++i) { line[w] = g_in * in[i] + fb * delayed[i]; if (++w == len) w = 0; }
+        for (uint32_t done = 0; done < n;) {
+            uint32_t part = len - w < n - done ? len - w : n - done;
+            float *restrict to = line + w;
+            const float *restrict a = in + done, *restrict b = delayed + done;
+            for (uint32_t i = 0; i < part; ++i) to[i] = g_in * a[i] + fb * b[i];
+            done += part;
+            w = w + part == len ? 0 : w + part;
+        }
         if (d->type == 0) {
             for (uint32_t o = 0; o < channels; ++o) {
                 if (o == 3 || (d->mask >> o & 1)) { if (dry != 1.0f) for (uint32_t i = 0; i < n; ++i) data[o][i] *= dry; continue; }
@@ -1034,6 +1306,74 @@ static void voice_free(Voice *v) {
     v->magic = 0;
 }
 
+/* ---- Recorder (TLG_NGS2_RECORD) ---- */
+/* Every call in lock order: a tag byte, then plain fields. tests/ngs2_replay.c plays it back on any version of this file: the same sounds
+ * without the game, to compare two mixers sample by sample and to time them. Guest code (user FX, block callbacks) is not part of it. */
+static FILE *rec_file;
+static void rec_bytes(const void *p, size_t n) { if (n) fwrite(p, 1, n, rec_file); }
+static void rec_u32(uint32_t v) { rec_bytes(&v, 4); }
+static void rec_u64(uint64_t v) { rec_bytes(&v, 8); }
+static int rec_on(char tag) {
+    static int opened;
+    if (!opened) {
+        opened = 1;
+        const char *path = env("NGS2_RECORD");
+        if (path && *path && (rec_file = fopen(path, "wb"))) { setvbuf(rec_file, NULL, _IOFBF, 1 << 20); rec_bytes("TLGNGS21", 8); }
+    }
+    if (!rec_file) return 0;
+    rec_bytes(&tag, 1);
+    return 1;
+}
+/* A waveform block's bytes, once for each content (a loop or a bank sound comes back often). */
+static void rec_block_data(const uint8_t *data, uint32_t size) {
+    static uint64_t seen[65536];
+    uint64_t h = 1469598103934665603u ^ size;
+    for (uint32_t i = 0; i < size; ++i) h = (h ^ data[i]) * 1099511628211u;
+    if (!h) h = 1;
+    uint32_t at = (uint32_t)(h >> 16) & 65535, tries = 0;
+    while (seen[at] && seen[at] != h && ++tries < 64) at = (at + 1) & 65535;
+    int known = seen[at] == h;
+    if (!known) seen[at] = h;
+    rec_u64(h); rec_u32(size); rec_u32(!known);
+    if (!known) rec_bytes(data, size);
+}
+static uint32_t u32_at(const ParamHeader *p, uint32_t offset);
+static uintptr_t ptr_at(const ParamHeader *p, uint32_t offset);
+static void rec_control(const Voice *v, const ParamHeader *params) {
+    if (!rec_on('C')) return;
+    rec_u64((uintptr_t)v->rack); rec_u32(v->index);
+    const uint8_t *p = (const uint8_t *)params;
+    for (int guard = 0; p && guard < 256; ++guard) {
+        const ParamHeader *h = (const ParamHeader *)p;
+        if (h->size >= sizeof(ParamHeader)) {
+            rec_u32(h->size); rec_u32(h->id); rec_bytes(p + sizeof(*h), h->size - sizeof(*h));
+            if (h->id == 0x1) {
+                uint32_t n = ptr_at(h, 16) ? u32_at(h, 12) : 0;
+                if (n > MAX_LEVELS) n = MAX_LEVELS;
+                rec_u32(n); rec_bytes((const void *)ptr_at(h, 16), n * sizeof(float));
+            } else if (h->id == 0x5) {
+                uintptr_t dest = ptr_at(h, 16);
+                Voice *d = dest ? as_voice(dest) : NULL;
+                rec_u64(d ? (uintptr_t)d->rack : 0); rec_u32(d ? d->index : 0);
+            } else if (h->id == 0x10000006 && v->sampler) {
+                uint32_t n = ptr_at(h, 16) ? u32_at(h, 8) + u32_at(h, 12) : 0;
+                if (n > MAX_ENV) n = MAX_ENV;
+                rec_u32(n); rec_bytes((const void *)ptr_at(h, 16), n * sizeof(EnvPoint));
+            } else if (h->id == 0x10000001 && v->sampler) {
+                const uint8_t *data = (const uint8_t *)ptr_at(h, 8);
+                const GuestBlock *b = (const GuestBlock *)ptr_at(h, 24);
+                uint32_t n = data && b ? u32_at(h, 20) : 0;
+                if (n > MAX_BLOCKS) n = MAX_BLOCKS;
+                rec_u32(n);
+                for (uint32_t i = 0; i < n; ++i) { rec_bytes(&b[i], sizeof(b[i])); rec_block_data(data + b[i].data_offset, b[i].data_size); }
+            }
+        }
+        if (!h->next) break;
+        p += h->next;
+    }
+    rec_u32(0);
+}
+
 /* Guest allocator: ask for a small context buffer so the game's accounting sees the object.
  * The mixer itself lives in host memory. */
 static void guest_alloc(const Allocator *a, BufferInfo *info, uint64_t size) {
@@ -1070,6 +1410,7 @@ static ABI int32_t ngs2_system_create(const uint8_t *option, const Allocator *al
     if (allocator) { s->allocator = *allocator; guest_alloc(allocator, &s->buffer, CONTEXT_BUFFER_SIZE); s->allocated = 1; }
     pthread_mutex_lock(&lock);
     s->next = systems; systems = s;
+    if (rec_on('S')) { rec_u64((uintptr_t)s); rec_u32(s->max_grain); rec_u32(s->grain); rec_u32(s->rate); }
     pthread_mutex_unlock(&lock);
     static int announced;
     if (!announced++) printf("NGS2: built-in mixer (grain %u, %u Hz)\n", s->grain, s->rate);
@@ -1100,6 +1441,7 @@ static ABI int32_t ngs2_system_destroy(uintptr_t handle, BufferInfo *out) {
     pthread_mutex_lock(&lock);
     System *s = as_system(handle);
     if (!s) { pthread_mutex_unlock(&lock); return NGS2_ERR_HANDLE; }
+    if (rec_on('Y')) { rec_u64(handle); fflush(rec_file); }
     for (System **p = &systems; *p; p = &(*p)->next) if (*p == s) { *p = s->next; break; }
     while (s->racks) { Rack *r = s->racks; s->racks = r->next; rack_release(r); r->magic = 0; free(r); }
     if (out) *out = s->buffer;
@@ -1175,6 +1517,7 @@ static int32_t rack_create(uintptr_t system, uint32_t rack_id, const uint8_t *op
     Rack **tail = &s->racks;
     while (*tail) tail = &(*tail)->next;
     *tail = r;
+    if (rec_on('K')) { rec_u64((uintptr_t)s); rec_u64((uintptr_t)r); rec_u32(rack_id); rec_u32(r->max_voices); rec_u32(r->max_matrices); rec_u32(r->max_ports); }
     pthread_mutex_unlock(&lock);
     note("rack 0x%04x created: %u voices, %u ports, %u matrices", rack_id, r->max_voices, r->max_ports, r->max_matrices);
     *out = (uintptr_t)r;
@@ -1191,6 +1534,7 @@ static ABI int32_t ngs2_rack_destroy(uintptr_t handle, BufferInfo *out) {
     Rack *r = as_rack(handle);
     if (!r) { pthread_mutex_unlock(&lock); return NGS2_ERR_HANDLE; }
     System *s = r->system;
+    if (rec_on('X')) rec_u64(handle);
     for (Rack **p = &s->racks; *p; p = &(*p)->next) if (*p == r) { *p = r->next; break; }
     unpatch_all(s, r);
     if (out) *out = r->buffer;
@@ -1556,6 +1900,7 @@ static ABI int32_t ngs2_voice_control(uintptr_t handle, const ParamHeader *param
     pthread_mutex_lock(&lock);
     Voice *v = as_voice(handle);
     if (!v) { pthread_mutex_unlock(&lock); return NGS2_ERR_HANDLE; }
+    rec_control(v, params);
     const uint8_t *p = (const uint8_t *)params;
     for (int guard = 0; p && guard < 256; ++guard) {
         const ParamHeader *h = (const ParamHeader *)p;
@@ -1641,17 +1986,20 @@ static void vag_frame(const uint8_t *frame, float hist[4], float *out, uint32_t 
     uint32_t index = (uint32_t)(frame[0] >> 4) | (frame[1] & 0xf0u), shift = frame[0] & 0xfu, flag = frame[1] & 0xfu;
     if (index > 127) index = 0;
     const float *c = hevag_coefs[index];
+    const float c0 = c[0], c1 = c[1], c2 = c[2], c3 = c[3];
+    float h0 = hist[0], h1 = hist[1], h2 = hist[2], h3 = hist[3];
     for (uint32_t i = 0; i < 28; ++i) {
         float sample = 0.0f;
         if (flag != 7) {
             int code = (i & 1) ? frame[2 + i / 2] >> 4 : frame[2 + i / 2] & 0xf;
             if (code >= 8) code -= 16;
-            sample = (float)((code * 4096) >> shift) + hist[0] * c[0] + hist[1] * c[1] + hist[2] * c[2] + hist[3] * c[3];
+            sample = (float)((code * 4096) >> shift) + h0 * c0 + h1 * c1 + h2 * c2 + h3 * c3;
         }
-        hist[3] = hist[2]; hist[2] = hist[1]; hist[1] = hist[0]; hist[0] = sample;
+        h3 = h2; h2 = h1; h1 = h0; h0 = sample;
         float v = sample / 32768.0f;
         out[i * stride] = v > 1.0f ? 1.0f : v < -1.0f ? -1.0f : v;
     }
+    hist[0] = h0; hist[1] = h1; hist[2] = h2; hist[3] = h3;
 }
 
 /* Appends decoded frames to the FIFO, dropping the block's skip samples and clipping to its
@@ -1668,7 +2016,7 @@ static void fifo_push(Sampler *s, uint32_t channels, const float *frames, uint32
     if (s->fifo_len + count > FIFO_FRAMES) count = FIFO_FRAMES - s->fifo_len;
     if (count) s->ends_without_output = 0;
     float *dst = s->fifo + (size_t)s->fifo_len * MAX_CH;
-    for (uint32_t i = 0; i < count; ++i) for (uint32_t c = 0; c < MAX_CH; ++c) dst[i * MAX_CH + c] = c < channels ? frames[i * MAX_CH + c] : 0.0f;
+    for (uint32_t i = 0; i < count; ++i) for (uint32_t c = 0; c < channels; ++c) dst[i * MAX_CH + c] = frames[i * MAX_CH + c];   /* (the others are never read) */
     s->fifo_len += count;
     s->decoded_samples += count;
 }
@@ -1825,7 +2173,8 @@ static float envelope_next(Sampler *s, int *done) {
         if (s->env_position < p->duration) {
             float t = (float)s->env_position / (float)p->duration;
             ++s->env_position;
-            if (p->curve < 6) s->env_level = s->env_start + (p->height - s->env_start) * envelope_curve(p->curve, t, p->height > s->env_start);
+            if (p->height == s->env_start) { if (p->curve < 6) s->env_level = s->env_start; }   /* a level part: no curve to work out */
+            else if (p->curve < 6) s->env_level = s->env_start + (p->height - s->env_start) * envelope_curve(p->curve, t, p->height > s->env_start);
             return s->env_level;
         }
         s->env_level = s->env_start = p->height;
@@ -1834,6 +2183,44 @@ static float envelope_next(Sampler *s, int *done) {
     }
     if (s->releasing || s->env_level == 0.0f) *done = 1;
     return s->env_level;
+}
+
+/* From frame `i` on while the four frames around the position are in the FIFO; returns the next frame. *ended = 2: the envelope ended at it. */
+static inline __attribute__((always_inline)) uint32_t resample(Sampler *s, const double step, const uint32_t ch, uint32_t i, const uint32_t n,
+                                                               float out[MAX_CH][MAX_GRAIN], const int moving, int *ended) {
+    const uint32_t have = s->fifo_len;
+    const float *fifo = s->fifo;
+    const float held = s->env_forward ? s->env_level : 1.0f;
+    double pos = s->pos;
+    for (; i < n; ++i) {
+        const uint32_t at = (uint32_t)pos;
+        if (at + 2 >= have) break;
+        const float t = (float)(pos - at);
+        const float *f = fifo + (size_t)(at - 1) * MAX_CH;
+        int done = 0;
+        const float gain = moving ? envelope_next(s, &done) : held;
+        for (uint32_t c = 0; c < ch; ++c) {
+            const float y0 = f[c], y1 = f[MAX_CH + c], y2 = f[2 * MAX_CH + c], y3 = f[3 * MAX_CH + c];
+            /* Catmull-Rom */
+            const float a = -0.5f * y0 + 1.5f * y1 - 1.5f * y2 + 0.5f * y3;
+            const float b = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+            const float c1 = -0.5f * y0 + 0.5f * y2;
+            out[c][i] = (((a * t + b) * t + c1) * t + y1) * gain;
+        }
+        pos += step;
+        if (moving && done) { *ended = 2; break; }
+        if (moving && !s->releasing && s->env_segment >= s->env_forward) { ++i; break; }   /* it stands still from here on */
+    }
+    s->pos = pos;
+    return i;
+}
+static uint32_t resample_decoded(Sampler *s, double step, uint32_t ch, uint32_t i, uint32_t n, float out[MAX_CH][MAX_GRAIN], int *ended) {
+    if (s->releasing || (s->env_forward && s->env_segment < s->env_forward)) {
+        i = ch == 1 ? resample(s, step, 1, i, n, out, 1, ended) : resample(s, step, ch, i, n, out, 1, ended);
+        if (*ended || s->releasing || s->env_segment < s->env_forward) return i;
+    }
+    if (s->env_forward && s->env_level == 0.0f) return i;   /* ends with the next frame: envelope_next says so */
+    return ch == 1 ? resample(s, step, 1, i, n, out, 0, ended) : ch == 2 ? resample(s, step, 2, i, n, out, 0, ended) : resample(s, step, ch, i, n, out, 0, ended);
 }
 
 /* Renders `n` frames of a playing sampler voice into planar `out`; returns frames written. */
@@ -1845,6 +2232,10 @@ static uint32_t sampler_render(Voice *v, uint32_t n, float out[MAX_CH][MAX_GRAIN
     uint32_t i = 0;
     int ended = 0;
     for (; i < n; ++i) {
+        /* The usual case: the four frames around the position are decoded already. */
+        i = resample_decoded(s, step, ch, i, n, out, &ended);
+        if (ended) { ++i; break; }
+        if (i >= n) break;
         uint32_t index = (uint32_t)s->pos;
         fifo_fill(v, index + 2);
         index = (uint32_t)s->pos;
@@ -1887,7 +2278,7 @@ static uint32_t sampler_render(Voice *v, uint32_t n, float out[MAX_CH][MAX_GRAIN
 /* ---- Mixing ---- */
 /* Adds `in` through a port into its destination's input; level = volume * matrix level, each
  * ramped linearly over the grain from the previous render's value. */
-static void mix_port(const Voice *src, Port *port, float in[MAX_CH][MAX_GRAIN], uint32_t n) {
+AVX static void mix_port(const Voice *src, Port *port, float in[MAX_CH][MAX_GRAIN], uint32_t n) {
     Voice *dst = port->dest;
     if (!dst || !dst->input) return;
     uint32_t sc = src->channels, dc = dst->channels;
@@ -1899,9 +2290,12 @@ static void mix_port(const Voice *src, Port *port, float in[MAX_CH][MAX_GRAIN], 
      * game's user FX (its ducking compressor) reads it as channels 8-15; it is not part of
      * what the bus sends on. It was summed into input 0 before. */
     const int side = port->input == 1;
-    for (uint32_t o = 0; o < dc; ++o) {
-        float *acc = dst->input + (size_t)(side ? MAX_CH + o : o) * MAX_GRAIN;
-        for (uint32_t i = 0; i < sc; ++i) {
+    float *base = dst->input + (size_t)(side ? MAX_CH : 0) * MAX_GRAIN;
+    for (uint32_t i = 0; i < sc; ++i) {
+        const float *restrict x = in[i];
+        float from[MAX_CH] __attribute__((aligned(32))) = {0}, by[MAX_CH] __attribute__((aligned(32))) = {0};
+        uint32_t ramps = 0;
+        for (uint32_t o = 0; o < dc; ++o) {
             float level;
             if (m) {
                 uint32_t k = o * sc + i;
@@ -1909,16 +2303,27 @@ static void mix_port(const Voice *src, Port *port, float in[MAX_CH][MAX_GRAIN], 
             } else level = o == i ? 1.0f : 0.0f;
             level *= port->volume;
             float *last = &port->last[o * MAX_CH + i];
-            float from = port->primed ? *last : level;
+            float was = port->primed ? *last : level;
             *last = level;
-            if (from == 0.0f && level == 0.0f) continue;
-            const float *x = in[i];
-            if (from == level) for (uint32_t k = 0; k < n; ++k) acc[k] += x[k] * level;
-            else {
-                float step = (level - from) / (float)n, g = from;
-                for (uint32_t k = 0; k < n; ++k) { g += step; acc[k] += x[k] * g; }
-            }
+            if (was == 0.0f && level == 0.0f) continue;
             any = 1;
+            if (was == level) { add_scaled(base + (size_t)o * MAX_GRAIN, x, level, n); continue; }
+            from[o] = was; by[o] = (level - was) / (float)n;
+            ramps |= 1u << o;
+        }
+        if (!ramps) continue;
+        /* A ramp adds its step sample by sample (the rounding of each sum is part of the sound): the outputs' ramps run side by side. */
+        static float ramp[MAX_CH][MAX_GRAIN];
+        static Frames frames;
+        __m256 g = _mm256_load_ps(from);
+        const __m256 step = _mm256_load_ps(by);
+        for (uint32_t k = 0; k < n; ++k) { g = _mm256_add_ps(g, step); _mm256_store_ps(frames + k * 8, g); }
+        from_frames(frames, ramp, ramps, n);
+        for (uint32_t o = 0; o < dc; ++o) {
+            if (!(ramps >> o & 1)) continue;
+            float *restrict acc = base + (size_t)o * MAX_GRAIN;
+            const float *restrict level = ramp[o];
+            for (uint32_t k = 0; k < n; ++k) acc[k] += x[k] * level[k];
         }
     }
     port->primed = 1;
@@ -1960,9 +2365,17 @@ static void call_user_fx(Voice *v, float data[MAX_CH][MAX_GRAIN], uint32_t n) {
     handler(&context);
     pthread_mutex_lock(&lock);
 }
-static float peak_of(float data[MAX_CH][MAX_GRAIN], uint32_t channels, uint32_t n) {
-    float peak = 0.0f;
-    for (uint32_t c = 0; c < channels; ++c) for (uint32_t k = 0; k < n; ++k) { float a = fabsf(data[c][k]); if (a > peak) peak = a; }
+AVX static float peak_of(float data[MAX_CH][MAX_GRAIN], uint32_t channels, uint32_t n) {
+    const __m256 sign = _mm256_set1_ps(-0.0f);
+    __m256 m = _mm256_setzero_ps();
+    float peak = 0.0f, lanes[8] __attribute__((aligned(32)));
+    for (uint32_t c = 0; c < channels; ++c) {
+        uint32_t k = 0;
+        for (; k + 8 <= n; k += 8) m = _mm256_max_ps(_mm256_andnot_ps(sign, _mm256_loadu_ps(data[c] + k)), m);
+        for (; k < n; ++k) { float a = fabsf(data[c][k]); if (a > peak) peak = a; }
+    }
+    _mm256_store_ps(lanes, m);
+    for (int k = 0; k < 8; ++k) if (lanes[k] > peak) peak = lanes[k];
     return peak;
 }
 
@@ -2228,6 +2641,11 @@ static ABI int32_t ngs2_render(uintptr_t handle, const RenderBuffer *buffers, ui
     pthread_mutex_lock(&lock);
     System *s = as_system(handle);
     if (!s || (count && !buffers)) { pthread_mutex_unlock(&lock); return NGS2_ERR_HANDLE; }
+    if (rec_on('R')) {
+        rec_u64(handle); rec_u32(count);
+        for (uint32_t i = 0; i < count; ++i) { rec_u64(buffers[i].size); rec_u32(buffers[i].waveform); rec_u32(buffers[i].channels); }
+        if (!(s->renders % 188)) fflush(rec_file);
+    }
     uint32_t n = s->grain;
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
