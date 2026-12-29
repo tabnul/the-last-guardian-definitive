@@ -4,8 +4,9 @@ Test and measuring tools for the engine-to-Vulkan backend work (`TLG_VKB`). Ever
 (game folder, save backups, MSYS2) come from `paths.local.json` here, which is git-ignored: copy `paths.example.json` to it and fill it in. The game's data folder is
 `port/user` (or `TLG_USER_DIR`), the same as the launcher's default.
 
-The debug server (`TLG_DEBUG_SERVER_PORT`, default 7777), headless mode (`TLG_HEADLESS=1`) and auto start (`TLG_AUTO_START=1`) come with the backend; the tools
-that read the debug server need them.
+The debug server (`TLG_DEBUG_SERVER_PORT`), headless mode (`TLG_HEADLESS=1`) and auto start (`TLG_AUTO_START=1`) come with the backend; the tools
+that read the debug server need them. The debug server is off unless `TLG_DEBUG_SERVER_PORT` is set: `play_start.ps1` sets it (7777 unless given). For a game started
+another way (the launcher), set `TLG_DEBUG_SERVER_PORT=7777` before the start, or `threads.ps1` and `shadps4_mcp.py` find no server.
 
 | Tool | What it does |
 |---|---|

@@ -559,11 +559,11 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 | `TLG_COMPUTE_CONST_RING` | any (default unset) | debug | Only shown in the debug server's legacy report; has no effect in this build. |
 | `TLG_CONST_OFFSET_FLOATRULE` | `0` = off (default on) | debug | Under the constant-offset layout every load element size gets its own offset; `0` keeps the old rule. Part of the shader cache's translator key. |
 | `TLG_COUNTER_RING` | any value except empty or `0` = on (default off) | debug | Samples counters at every present into `user/log/counter_ring.csv` (marks in `counter_ring_marks.txt`). |
-| `TLG_COUNTER_SNAPSHOT` | `0` = off (default on) | debug | Every 20 s the debug server writes its reports to `user/log/last_counters.json`. |
+| `TLG_COUNTER_SNAPSHOT` | `0` = off (default on) | debug | Every 20 s the debug server writes its reports to `user/log/last_counters.json` (needs `TLG_DEBUG_SERVER_PORT`). |
 | `TLG_COVERAGE_CENSUS` | exactly `1` = on (default off) | debug | Counts, per operation, whether every binding has a native path. |
 | `TLG_CROSS_WAIT` | any (default unset) | debug | Only shown in the debug server's legacy report; has no effect in this build. |
 | `TLG_DARK_FRAMES` | `1` = on (default off) | debug | Dark-frame monitor: shrinks each frame to 256x144 and logs any frame clearly darker than both neighbours. |
-| `TLG_DEBUG_SERVER_PORT` | port, `0` = off (default off; the launcher sets 7777 when the new engine is on, the sweep 8790) | debug | Port of the local debug server on 127.0.0.1 (`/status`, `/stats` and more). |
+| `TLG_DEBUG_SERVER_PORT` | port, `0` = off (default off, also from the launcher; the sweep sets 8790, `tools/dev/play_start.ps1` 7777) | debug | Port of the local debug server on 127.0.0.1 (`/status`, `/stats` and more). To switch it on by hand, set it before starting the launcher or the game. |
 | `TLG_DECAL_GEN` | `0` = off (default on under the new engine) | debug | Our code runs the decal pass loop instead of the engine's. |
 | `TLG_DEV_KEYS` | value starting with `1` = on (default off) | debug | Under the new engine the keys F5 to F9, F12 and Print Screen run the dev tools (frame walk, glitch marker, profilers, screenshot and video) instead of the player's F8, F9, F12 and Print Screen. |
 | `TLG_DISPATCH_EXECUTOR` | `0` off, `1` shadow, `2` real (default 2) | debug | Dispatch buffer bindings come from the executor's native sources; `0` sends every binding through the old path. |
@@ -670,7 +670,7 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 | `TLG_PUBLISHED_PLAN` | any (default unset) | debug | Only echoed in the `legacy` switch report; no code reads it in this build. |
 | `TLG_PUBLISH_OBJECT_IDS` | value starting with `1` = on (default off; also /test_delay?publish_ids=1) | test | Fills the object id buffers from ids computed at SceneDraw for that frame, not from the engine object list already rebuilt for the next tick. |
 | `TLG_PURE_PLAN` | any (default unset) | debug | Only echoed in the `legacy` switch report; no code reads it in this build. |
-| `TLG_RARE_EVENT_TEST` | set to any value = on, even `0`; a positive number = seconds, else 3 (default off) | debug | Makes up one rare event and open item after that many seconds, to check the rare_events.txt file and the snapshot. |
+| `TLG_RARE_EVENT_TEST` | set to any value = on, even `0`; a positive number = seconds, else 3 (default off) | debug | Makes up one rare event and open item after that many seconds, to check the rare_events.txt file and the snapshot (needs `TLG_DEBUG_SERVER_PORT`). |
 | `TLG_REGISTRY` | value starting with `1` = on (default off) | debug | Shadow resource registry: every engine object a draw binds is entered by its id, for the backend's audit; nothing in rendering depends on it. |
 | `TLG_RENDERDOC` | value starting with `1` = on (default off) | debug | Loads RenderDoc from TLG_RENDERDOC_DIR before Vulkan starts and enables its layer for this process only, for frame captures (/renderdoc?capture=1). |
 | `TLG_RENDERDOC_AT` | present number, or a comma list (default unset) | debug | With TLG_RENDERDOC=1: captures the frame after each listed present. |

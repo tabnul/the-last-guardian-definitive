@@ -394,7 +394,7 @@ try {
         } catch {
             Show @(
                 (Line " PC port live view" 'Cyan'),
-                (Line " waiting for the port on $base ... (start the game with the native overlay: debug_server_port 7777; Ctrl+C to quit)" 'Yellow')
+                (Line " waiting for the port on $base ... (start the game with TLG_DEBUG_SERVER_PORT=$Port; Ctrl+C to quit)" 'Yellow')
             )
             Write-LogLine -Path $log -Value ("{0} no answer: {1}" -f $now, $_.Exception.Message) -Encoding utf8
             $script:lastCount = -1
