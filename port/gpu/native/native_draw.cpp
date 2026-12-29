@@ -7169,6 +7169,20 @@ bool TakeDrawWorker(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3) {
     ExecSideEffects(ctx, kind, a1, a2, a3);
     return true;
 }
+/// The decal pass on a pass worker: its inlined auto draw from the worker's context copy (the instance count is the one in ctx + 0x4724, unlike a draw function's reset to 1)
+void TakeInlineDrawWorker(u64 ctx, u32 count) {
+    draws.fetch_add(1, std::memory_order_relaxed);
+    worker_draws.fetch_add(1, std::memory_order_relaxed);
+    const Core::Vkb::QueueScope queue_scope{Core::Vkb::GraphicsQueue}; // issue 74: a pass of the device context, made on another thread
+    Core::Vkb::Graphics::Draw(ctx, 1, count, 0, 0);
+}
+/// ... and on the engine's thread, where that draw would have been: what PrepareDraw and the inlined draw leave in the engine's objects and counters
+void NoteInlineDrawNotMade(u64 ctx, u32 count, u32 instances) {
+    inline_draws.fetch_add(1, std::memory_order_relaxed);
+    PrepareDrawSideEffects(ctx);
+    Wr<u32>(ctx, 0x30, Rd<u32>(ctx, 0x30) + 1);
+    Wr<u32>(ctx, 0x38, Rd<u32>(ctx, 0x38) + instances * count);
+}
 void NoteTargetsHandedOver(u64 ctx) {
     ApplyTargetSideEffects(ctx);
     TakePendingDynamicMap(); // P2: this thread's in-place Map is taken before the pass it may feed (as its first draw here would take it)
@@ -15346,6 +15360,13 @@ bool IssueWorkerDraw(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3) {
 }
 void HandOverTargets(u64 ctx) {
     Vkb::NoteTargetsHandedOver(ctx);
+}
+bool IssueWorkerInlineDraw(u64 ctx, u32 count) {
+    Vkb::TakeInlineDrawWorker(ctx, count);
+    return true;
+}
+void NoteInlineDrawHandedOver(u64 ctx, u32 count, u32 instances) {
+    Vkb::NoteInlineDrawNotMade(ctx, count, instances);
 }
 nlohmann::json WorkerDrawStats() {
     return {{"worker_draws", Vkb::worker_draws.load()}, {"worker_refused", Vkb::worker_refused.load()}};

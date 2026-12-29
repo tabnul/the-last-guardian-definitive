@@ -135,6 +135,9 @@ inline std::atomic<bool> doorbell_old_lock{false};
 [[nodiscard]] bool QuestionCheck();
 /// Bound test (/test_delay?gskip=1): the G-buffer worker passes make no jobs (the walk skipped; placeholders still opened and closed; wrong picture)
 [[nodiscard]] bool GSkip();
+/// The decal pass on a pass worker, live (/test_delay?par_decal=0|1|2 and ?par_decal_min=N; -1: not set, the environment variable counts)
+[[nodiscard]] int ParDecal();
+[[nodiscard]] int ParDecalMin();
 /// Run-ahead placeholders (TLG_VKB_SPLICE_AHEAD, default 1 since 2026-12-02, =0 the resolver waits at each placeholder as before; /test_delay?ahead=0|1): the resolver does not wait at a worker pass still being made
 [[nodiscard]] bool SpliceAhead();
 /// Frozen-input equivalence test (/test_delay?extra_frames=1&freeze_sim=1, test only): the extra-frame loop renders the last tick again and again, its camera

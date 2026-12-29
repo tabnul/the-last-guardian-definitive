@@ -153,6 +153,9 @@ void IssueIndexedDraw(u64 ctx, u64 count, u64 first, u64 site_ghidra, u64 a4, u6
 bool IssueWorkerDraw(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3); ///< kind 0 indexed (count, first, a3), 2 indirect (argument buffer, offset)
 /// P1: the engine-visible side effects of the bound targets and the thread's pending in-place Map, made on the engine's thread when a pass is handed to another thread
 void HandOverTargets(u64 ctx);
+/// The decal pass handed to a worker: the worker's inlined auto draw, and what that draw leaves in the engine's objects, made on the engine's thread in its place
+bool IssueWorkerInlineDraw(u64 ctx, u32 count);
+void NoteInlineDrawHandedOver(u64 ctx, u32 count, u32 instances);
 nlohmann::json WorkerDrawStats();
 
 /// Native at the source S2b (`TLG_NDD=1`, shadow): what the native draw description of a generator's draw holds for the raster thread, by the record number of the draw.
