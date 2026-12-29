@@ -5333,11 +5333,14 @@ const RpDraw& ReplayApply(Replay& r, u8* ctx, u8* pool) {
         const u64 holder = R<u64>(Global(GlobalDeviceHolder));
         W<s64>(reinterpret_cast<u64>(clone) + 0x160, reinterpret_cast<std::atomic<s64>*>(holder + 0x302a0)->fetch_add(1));
     }
-    for (u32 k = 0; k < RpCbSlots; ++k) { // the bound constant buffers are the copies
+    // the bound constant buffers are this slot's copies. A slot holds the engine's object (its piece of the context has just come in) or a copy: ours, or, before the first
+    // record, one of the snapshot's, which are numbered by use and not by slot (ParSnapshot) and have been written over just now
+    const u64 pool_begin = reinterpret_cast<u64>(pool), pool_end = pool_begin + RpCbSlots * 0x200;
+    for (u32 k = 0; k < RpCbSlots; ++k) {
         u64 object = 0;
         std::memcpy(&object, ctx + RpCbAt + k * 8, 8);
-        if (object != 0 && object == r.real[k]) {
-            const u64 clone = reinterpret_cast<u64>(pool + k * 0x200);
+        if (object != 0 && r.real[k] != 0 && (object == r.real[k] || (object >= pool_begin && object < pool_end))) {
+            const u64 clone = pool_begin + k * 0x200;
             std::memcpy(ctx + RpCbAt + k * 8, &clone, 8);
         }
     }
