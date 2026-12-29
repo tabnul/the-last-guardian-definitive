@@ -1389,6 +1389,7 @@ void ControlsTab() {
         CheckRow(TR("Hide button hints"), s.hide_hints,
                  TR("The game's button hint boxes are never shown. The tutorial still runs in the background, so nothing is skipped."),
                  false);
+        CheckRow(TR("Rumble"), s.rumble, TR("The controller vibrates when the game asks for it."), d.rumble);
         ImGui::EndTable();
     }
     if (BeginRows("##combos")) {

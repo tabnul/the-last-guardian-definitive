@@ -472,6 +472,10 @@ extern "C" int tlggpu_audio_muted(void) {
     return TlgSettings::Get().audio_mute ? 1 : 0;
 }
 
+extern "C" int tlggpu_rumble(void) {
+    return TlgSettings::Get().rumble ? 1 : 0;
+}
+
 extern "C" void tlggpu_input_settings(TlgGpuInputSettings* out) {
     const auto& s = TlgSettings::Get();
     out->mouse_enabled = s.mouse_enabled ? 1 : 0;
