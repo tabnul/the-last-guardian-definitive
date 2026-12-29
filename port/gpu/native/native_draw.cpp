@@ -7183,6 +7183,20 @@ void NoteInlineDrawNotMade(u64 ctx, u32 count, u32 instances) {
     Wr<u32>(ctx, 0x30, Rd<u32>(ctx, 0x30) + 1);
     Wr<u32>(ctx, 0x38, Rd<u32>(ctx, 0x38) + instances * count);
 }
+/// A pass's draw recorded for a pass worker, on the engine's thread where the draw would have been: what TakeDrawImpl does around our draw
+void NoteDrawNotMade(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3) {
+    if (auto& state = ContextStateOf(ctx); state.target_pointers != TargetPointers(ctx)) {
+        state.target_pointers = TargetPointers(ctx);
+        ApplyTargetSideEffects(ctx);
+    }
+    NoteShader(0, Rd<u64>(ctx, Ctx::VertexShader), 0x28);
+    NoteShader(1, Rd<u64>(ctx, Ctx::PixelShader), 0x3c);
+    if (kind != 2 && Rd<u32>(ctx, 0x4724) != 1) {
+        Wr<u32>(ctx, 0x4724, 1);
+    }
+    TakePendingDynamicMap();
+    ExecSideEffects(ctx, kind, a1, a2, a3);
+}
 void NoteTargetsHandedOver(u64 ctx) {
     ApplyTargetSideEffects(ctx);
     TakePendingDynamicMap(); // P2: this thread's in-place Map is taken before the pass it may feed (as its first draw here would take it)
@@ -15364,6 +15378,9 @@ void HandOverTargets(u64 ctx) {
 bool IssueWorkerInlineDraw(u64 ctx, u32 count) {
     Vkb::TakeInlineDrawWorker(ctx, count);
     return true;
+}
+void NoteDrawHandedOver(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3) {
+    Vkb::NoteDrawNotMade(ctx, kind, a1, a2, a3);
 }
 void NoteInlineDrawHandedOver(u64 ctx, u32 count, u32 instances) {
     Vkb::NoteInlineDrawNotMade(ctx, count, instances);

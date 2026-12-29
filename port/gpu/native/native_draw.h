@@ -156,6 +156,8 @@ void HandOverTargets(u64 ctx);
 /// The decal pass handed to a worker: the worker's inlined auto draw, and what that draw leaves in the engine's objects, made on the engine's thread in its place
 bool IssueWorkerInlineDraw(u64 ctx, u32 count);
 void NoteInlineDrawHandedOver(u64 ctx, u32 count, u32 instances);
+/// A pass's draw recorded for a worker (kind 0 indexed, 2 indirect): what the draw would have left in the engine's objects and the context
+void NoteDrawHandedOver(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3);
 nlohmann::json WorkerDrawStats();
 
 /// Native at the source S2b (`TLG_NDD=1`, shadow): what the native draw description of a generator's draw holds for the raster thread, by the record number of the draw.
