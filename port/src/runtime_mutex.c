@@ -1,6 +1,9 @@
-/* Linux pthread-backed opaque PS4 mutex handles. No guest threads yet. */
+/* Linux pthread-backed opaque PS4 mutex handles. No guest threads yet.
+ * Direct mode (TLG_DIRECT_WAIT=1, see runtime_word.h; default 0): a guest mutex is one word (`word`, and `native` is never locked), a condition variable is a queue of waiters in the order
+ * they came, each asleep on its own word; a signal wakes exactly the first one, a broadcast all. Types, error codes, recursion and timeouts as before. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "runtime_word.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,7 +13,12 @@
 #include <time.h>
 typedef struct { int type; } GuestAttr;
 /* owner/depth: who holds it, for the freeze report (written only while holding the mutex). */
-typedef struct { pthread_mutex_t native; void *owner; unsigned depth; char name[32]; } GuestMutex;
+typedef struct {
+    pthread_mutex_t native; void *owner; unsigned depth; char name[32];
+    /* direct mode */
+    uint32_t word; int type; const void *mine; /* `mine`: the holder's thread mark (`owner` is 1 for every host thread) */
+} GuestMutex;
+static _Thread_local char self_mark;
 static size_t created;
 static _Atomic size_t locks, unlocks;
 /* Counted by every thread at every lock and unlock: each keeps 1024 to itself before it touches the shared count (the report may lack that many a thread). */
@@ -56,6 +64,7 @@ static ABI int32_t mutex_init(GuestMutex **out, GuestAttr **attr, const char *na
     GuestMutex *mutex = calloc(1, sizeof(*mutex));
     if (!mutex) return orbis_error(ENOMEM);
     if (name) snprintf(mutex->name, sizeof(mutex->name), "%s", name);
+    mutex->type = type;
     pthread_mutexattr_t native_attr;
     int e = pthread_mutexattr_init(&native_attr);
     if (e) { free(mutex); return orbis_error(e); }
@@ -93,16 +102,40 @@ static void took(GuestMutex *m) {
 static void releasing(GuestMutex *m) {
     if (m->depth && m->owner == holder() && !--m->depth) m->owner = NULL;
 }
+/* Direct mode. Type 1 and 4: error check, 2: recursive, 3: normal (a second lock by the holder waits for ever, anybody may unlock). */
+static int held_by_me(GuestMutex *m) { return __atomic_load_n(&m->mine, __ATOMIC_RELAXED) == &self_mark; } /* only this thread writes its own mark: no race for the answer */
+static int direct_lock(GuestMutex *m, int64_t deadline) {
+    if (held_by_me(m)) {
+        if (m->type == 2) return 0; /* took() counts it */
+        if (m->type != 3) return EDEADLK;
+    }
+    const int e = word_lock_until(&m->word, deadline);
+    if (!e) __atomic_store_n(&m->mine, &self_mark, __ATOMIC_RELAXED);
+    return e;
+}
+static int direct_trylock(GuestMutex *m) {
+    if (held_by_me(m)) return m->type == 2 ? 0 : EBUSY;
+    if (!word_trylock(&m->word)) return EBUSY;
+    __atomic_store_n(&m->mine, &self_mark, __ATOMIC_RELAXED);
+    return 0;
+}
+/* Gives the whole mutex back, whatever the depth */
+static void direct_release(GuestMutex *m) {
+    m->owner = NULL; m->depth = 0;
+    __atomic_store_n(&m->mine, NULL, __ATOMIC_RELAXED);
+    word_unlock(&m->word);
+}
 /* A contended lock marks the wait (the uncontended path only adds the trylock). An error-check
  * mutex the caller holds fails the trylock with EBUSY and the lock with EDEADLK, as before. */
 static int32_t lock_mutex(GuestMutex **mutex, uintptr_t frame) {
     int32_t e = ensure_mutex(mutex);
     if (e) return e;
     GuestMutex *m = *mutex;
-    int r = pthread_mutex_trylock(&m->native);
+    const int direct = direct_wait();
+    int r = direct ? direct_trylock(m) : pthread_mutex_trylock(&m->native);
     if (r == EBUSY) {
         runtime_wait_begin("mutex", m, m->name, (const void *const *)&m->owner, frame);
-        r = pthread_mutex_lock(&m->native);
+        r = direct ? direct_lock(m, 0) : pthread_mutex_lock(&m->native);
         runtime_wait_end();
     }
     e = orbis_error(r);
@@ -113,7 +146,7 @@ static ABI int32_t mutex_lock(GuestMutex **mutex) { return lock_mutex(mutex, RUN
 static ABI int32_t mutex_trylock(GuestMutex **mutex) {
     int32_t e = ensure_mutex(mutex);
     if (e) return e;
-    e = orbis_error(pthread_mutex_trylock(&(*mutex)->native));
+    e = orbis_error(direct_wait() ? direct_trylock(*mutex) : pthread_mutex_trylock(&(*mutex)->native));
     if (!e) { locked_once(); took(*mutex); }
     return e;
 }
@@ -121,6 +154,13 @@ static ABI int32_t mutex_unlock(GuestMutex **mutex) {
     if (!mutex || (uintptr_t)*mutex == 2) return orbis_error(EINVAL);
     if ((uintptr_t)*mutex < 2) return orbis_error(EPERM);
     GuestMutex *m = *mutex;
+    if (direct_wait()) {
+        if (!held_by_me(m) && m->type != 3) return orbis_error(EPERM);
+        if (m->type == 2 && m->depth > 1) --m->depth;
+        else direct_release(m);
+        unlocked_once();
+        return 0;
+    }
     void *owner = m->owner;
     unsigned depth = m->depth;
     releasing(m);
@@ -132,6 +172,7 @@ static ABI int32_t mutex_unlock(GuestMutex **mutex) {
 static ABI int32_t mutex_destroy(GuestMutex **mutex) {
     if (!mutex || (uintptr_t)*mutex == 2) return orbis_error(EINVAL);
     if ((uintptr_t)*mutex < 2) return 0;
+    if (direct_wait() && __atomic_load_n(&(*mutex)->word, __ATOMIC_ACQUIRE)) return orbis_error(EBUSY);
     int e = pthread_mutex_destroy(&(*mutex)->native);
     if (!e) { free(*mutex); *mutex = (GuestMutex *)(uintptr_t)2; }
     return orbis_error(e);
@@ -152,14 +193,18 @@ static ABI int32_t mutex_timedlock(GuestMutex **mutex, uint32_t usec) {
     if (deadline_after(&end, usec)) return orbis_error(EINVAL);
     GuestMutex *m = *mutex;
     runtime_wait_begin("mutex (timed)", m, m->name, (const void *const *)&m->owner, frame);
-    e = timed_error(pthread_mutex_timedlock(&m->native, &end));
+    e = timed_error(direct_wait() ? direct_lock(m, (int64_t)end.tv_sec * 1000000000 + end.tv_nsec) : pthread_mutex_timedlock(&m->native, &end));
     runtime_wait_end();
     if (!e) { locked_once(); took(m); }
     return e;
 }
 /* Condition variables: opaque handles over host pthread_cond (CLOCK_REALTIME,
  * like FreeBSD's default), sharing the host mutex behind GuestMutex. */
-typedef struct { pthread_cond_t native; char name[32]; } GuestCond;
+typedef struct CondWaiter { uint32_t done; struct CondWaiter *next; } CondWaiter; /* direct mode; on the waiter's stack */
+typedef struct {
+    pthread_cond_t native; char name[32];
+    uint32_t lock; CondWaiter *first, *last; /* direct mode: the queue, under `lock` */
+} GuestCond;
 static size_t conds, waits, wakeups;
 static ABI int32_t cond_init(GuestCond **out, void **attr, const char *name) {
     (void)attr;
@@ -187,9 +232,74 @@ static int32_t ensure_cond(GuestCond **cond) {
 static ABI int32_t cond_destroy(GuestCond **cond) {
     if (!cond) return orbis_error(EINVAL);
     if ((uintptr_t)*cond < 2) return 0;
+    if (direct_wait()) {
+        word_lock(&(*cond)->lock);
+        const int busy = (*cond)->first != NULL;
+        word_unlock(&(*cond)->lock);
+        if (busy) return orbis_error(EBUSY);
+    }
     int e = pthread_cond_destroy(&(*cond)->native);
     if (!e) { free(*cond); *cond = NULL; }
     return orbis_error(e);
+}
+/* Direct mode. The waiter is in the queue before the mutex is given back, so a signal of whoever takes the mutex next finds it. */
+static int direct_cond_wait(GuestCond *c, GuestMutex *m, const struct timespec *end) {
+    CondWaiter w = {0, NULL};
+    if (end && end->tv_sec > 9000000000) end = NULL; /* past what 64 bits of ns hold: no limit */
+    const int64_t deadline = end ? (int64_t)end->tv_sec * 1000000000 + end->tv_nsec : 0;
+    int r = 0;
+    word_lock(&c->lock);
+    if (c->last) c->last->next = &w;
+    else c->first = &w;
+    c->last = &w;
+    word_unlock(&c->lock);
+    direct_release(m);
+    while (!__atomic_load_n(&w.done, __ATOMIC_ACQUIRE)) {
+        int64_t left = -1;
+        if (end) {
+            left = deadline - word_now_ns();
+            if (left <= 0) { /* out of the queue, unless a signal was faster (both look under the lock) */
+                word_lock(&c->lock);
+                if (!w.done) {
+                    CondWaiter *before = NULL, *q = c->first;
+                    while (q != &w) before = q, q = q->next;
+                    if (before) before->next = w.next;
+                    else c->first = w.next;
+                    if (c->last == &w) c->last = before;
+                    r = ETIMEDOUT;
+                }
+                word_unlock(&c->lock);
+                break;
+            }
+        }
+        word_wait(&w.done, 0, left);
+    }
+    word_lock(&m->word);
+    __atomic_store_n(&m->mine, &self_mark, __ATOMIC_RELAXED);
+    return r;
+}
+/* Signal: the first waiter; broadcast: all. The woken do not take `lock`; the wake of a single one comes after the unlock. */
+static void direct_cond_wake(GuestCond *c, int all) {
+    word_lock(&c->lock);
+    CondWaiter *w = c->first;
+    uint32_t *single = NULL;
+    if (w && !all) {
+        c->first = w->next;
+        if (!c->first) c->last = NULL;
+        single = &w->done;
+        __atomic_store_n(single, 1, __ATOMIC_RELEASE); /* the record may be gone from here on */
+    } else if (w) {
+        c->first = c->last = NULL;
+        while (w) {
+            CondWaiter *next = w->next;
+            uint32_t *word = &w->done;
+            __atomic_store_n(word, 1, __ATOMIC_RELEASE);
+            word_wake_one(word);
+            w = next;
+        }
+    }
+    word_unlock(&c->lock);
+    if (single) word_wake_one(single);
 }
 /* The mutex is released while waiting: its holder is cleared for the report, then restored.
  * A caller that does not hold the mutex gets EPERM at once, as from the PS4's libthr: the host
@@ -201,7 +311,7 @@ static int wait_cond(GuestCond *c, GuestMutex *m, const struct timespec *end, ui
     unsigned depth = m->depth;
     m->owner = NULL; m->depth = 0;
     runtime_wait_begin(end ? "condition variable (timed)" : "condition variable", c, c->name, NULL, frame);
-    int r = end ? pthread_cond_timedwait(&c->native, &m->native, end) : pthread_cond_wait(&c->native, &m->native);
+    int r = direct_wait() ? direct_cond_wait(c, m, end) : end ? pthread_cond_timedwait(&c->native, &m->native, end) : pthread_cond_wait(&c->native, &m->native);
     runtime_wait_end();
     m->owner = owner; m->depth = depth;
     return r;
@@ -231,13 +341,17 @@ static ABI int32_t cond_signal(GuestCond **cond) {
     int32_t e = ensure_cond(cond);
     if (e) return e;
     if (runtime_timeline.signal) runtime_timeline.signal(5,*cond); /* VKB: the frame timeline's guest signals */
-    ++wakeups; return orbis_error(pthread_cond_signal(&(*cond)->native));
+    ++wakeups;
+    if (direct_wait()) { direct_cond_wake(*cond, 0); return 0; }
+    return orbis_error(pthread_cond_signal(&(*cond)->native));
 }
 static ABI int32_t cond_broadcast(GuestCond **cond) {
     int32_t e = ensure_cond(cond);
     if (e) return e;
     if (runtime_timeline.signal) runtime_timeline.signal(6,*cond);
-    ++wakeups; return orbis_error(pthread_cond_broadcast(&(*cond)->native));
+    ++wakeups;
+    if (direct_wait()) { direct_cond_wake(*cond, 1); return 0; }
+    return orbis_error(pthread_cond_broadcast(&(*cond)->native));
 }
 /* PS4 struct timespec is {int64 sec, int64 nsec}, identical to Linux x86-64. */
 typedef struct { int64_t sec, nsec; } GuestTimespec;

@@ -6,6 +6,7 @@
  */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "runtime_word.h"
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -48,6 +49,7 @@ typedef struct {
     uint32_t magic, attr;
     uint64_t bits;
     int waiters, deleted, cancel_generation;
+    uint32_t changes; /* direct mode (runtime_word.h): the word the waiters sleep on; counted under `lock` at every set, cancel and delete */
     pthread_mutex_t lock;
     pthread_cond_t cond;
     char name[32];
@@ -65,13 +67,24 @@ static ABI int32_t ef_create(EventFlag **out,const char *name,uint32_t attr,uint
     *out=ef; return 0;
 }
 static int ef_valid(const EventFlag *ef) { return ef && ef->magic==EF_MAGIC && !ef->deleted; }
+/* Unlocks and wakes every waiter; each looks at the flag again under the lock. Direct mode wakes after the unlock (the flag may be freed by then: only its address is used). */
+static void ef_unlock_and_wake(EventFlag *ef) {
+    if (direct_wait()) {
+        const int any=ef->waiters;
+        __atomic_add_fetch(&ef->changes,1,__ATOMIC_RELAXED);
+        pthread_mutex_unlock(&ef->lock);
+        if (any) word_wake_all(&ef->changes);
+    } else {
+        pthread_cond_broadcast(&ef->cond);
+        pthread_mutex_unlock(&ef->lock);
+    }
+}
 static ABI int32_t ef_delete(EventFlag *ef) {
     if (!ef_valid(ef)) return KERR_ESRCH;
     pthread_mutex_lock(&ef->lock);
     ef->deleted=1;
-    pthread_cond_broadcast(&ef->cond);
     int busy=ef->waiters;
-    pthread_mutex_unlock(&ef->lock);
+    ef_unlock_and_wake(ef);
     /* Waiters return ESRCH; the object is leaked if any were blocked, since they still read it. */
     if (!busy) { ef->magic=0; pthread_cond_destroy(&ef->cond); pthread_mutex_destroy(&ef->lock); free(ef); }
     return 0;
@@ -80,8 +93,7 @@ static ABI int32_t ef_set(EventFlag *ef,uint64_t bits) {
     if (!ef_valid(ef)) return KERR_ESRCH;
     pthread_mutex_lock(&ef->lock);
     ef->bits|=bits;
-    pthread_cond_broadcast(&ef->cond);
-    pthread_mutex_unlock(&ef->lock);
+    ef_unlock_and_wake(ef);
     return 0;
 }
 static ABI int32_t ef_clear(EventFlag *ef,uint64_t mask) {
@@ -98,8 +110,7 @@ static ABI int32_t ef_cancel(EventFlag *ef,uint64_t pattern,int32_t *waiters) {
     if (waiters) *waiters=ef->waiters;
     ef->bits=pattern;
     ++ef->cancel_generation;
-    pthread_cond_broadcast(&ef->cond);
-    pthread_mutex_unlock(&ef->lock);
+    ef_unlock_and_wake(ef);
     return 0;
 }
 static int ef_match(uint64_t bits,uint64_t pattern,uint32_t mode) {
@@ -141,6 +152,18 @@ static ABI int32_t ef_wait(EventFlag *ef,uint64_t pattern,uint32_t mode,uint64_t
     ++ef->waiters;
     runtime_wait_begin(timeout_us ? "event flag (timed)" : "event flag",ef,ef->name,NULL,RUNTIME_GUEST_FRAME());
     while (!ef->deleted && ef->cancel_generation==generation && !ef_match(ef->bits,pattern,mode)) {
+        if (direct_wait()) {
+            int64_t left=-1;
+            if (timeout_us) {
+                left=(int64_t)deadline.tv_sec*1000000000+deadline.tv_nsec-word_now_ns();
+                if (left<=0) { r=KERR_ETIMEDOUT; break; }
+            }
+            const uint32_t seen=__atomic_load_n(&ef->changes,__ATOMIC_RELAXED); /* under the lock: a set after the unlock changes it */
+            pthread_mutex_unlock(&ef->lock);
+            word_wait(&ef->changes,seen,left);
+            pthread_mutex_lock(&ef->lock);
+            continue;
+        }
         int e=timeout_us ? pthread_cond_timedwait(&ef->cond,&ef->lock,&deadline) : pthread_cond_wait(&ef->cond,&ef->lock);
         if (e==ETIMEDOUT) { r=KERR_ETIMEDOUT; break; }
     }
