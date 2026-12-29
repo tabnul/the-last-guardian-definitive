@@ -35,7 +35,7 @@
  *   TLG_NGS2_DIAG=1          SotC fix: with LOG, every 5 s each playing voice and bus: levels, filters, ports
  *   TLG_NGS2_REVERB=pass     reverb racks pass their input through unprocessed (debug; mute = silence)
  *   TLG_NGS2_CUSTOM=mute     custom racks (chorus/delay) output silence (debug; nodelay = chorus only)
- *   TLG_NGS2_SWITCH=<file>   the two switches above, live: reverb=on|pass|mute|old custom=on|mute|nodelay
+ *   TLG_NGS2_SWITCH=<file>   the two switches above, live: reverb=on|pass|mute custom=on|mute|nodelay
  *   TLG_NGS2_DELAY_TYPE=0    custom delay on a mono downmix instead of per channel (the default)
  *
  * HEVAG coefficients: vgmstream (ISC license), src/coding/psv_decoder.c. */
@@ -156,10 +156,7 @@ typedef struct {
     float *line; uint32_t length, index;
     float gain, lp_in, lp_state, damp_a, damp_b, shelf_a, shelf_b;
     float fir_a, fir_b, x1;
-    float norm;   /* sqrt(1 - gain^2): the comb's impulse response carries unit energy */
 } Comb;
-/* Debug: 1 = the late reverb without the energy normalization (louder with longer decay). */
-static int reverb_unnormalized;
 typedef struct { float *line; uint32_t length, index; } Allpass;
 typedef struct {
     int dirty;
@@ -827,10 +824,6 @@ static void reverb_design(Reverb *r, uint32_t rate) {
         if (l != cb->length) { cb->length = l; if (cb->index >= l) cb->index = 0; }
         float g = powf(10.0f, (float)l / (float)rate / r->decay_time * -3.0f);
         cb->gain = g;
-        /* A feedback comb's tail energy grows as 1 / (1 - g^2): without this a 3 s decay came
-         * out ~15 dB above the requested reverb level (#90, everything sounded like a cave).
-         * Same density normalization as OpenAL Soft's EFX reverb. */
-        cb->norm = sqrtf(fmaxf(1.0f - g * g, 0.0f));
         if (ratio > 1.0f) {
             float f = powf(10.0f, (ratio - 1.0f) * log10f(g));
             cb->damp_a = 0.0506f; cb->damp_b = 0.9494f; cb->shelf_a = 1.0f; cb->shelf_b = 1.0f - f;
@@ -937,11 +930,6 @@ AVX static void reverb_run_long(Reverb *r, float data[MAX_CH][MAX_GRAIN], uint32
             cb[k].index += n;
             if (cb[k].index >= cb[k].length) cb[k].index -= cb[k].length;
             cb[k].lp_state = fabsf(lp[k]) < 1e-20f ? 0.0f : lp[k];
-            if (!reverb_unnormalized) {
-                /* 8 combs per output channel (comb_mask): 1/sqrt(8) keeps their sum at unit energy. */
-                const float scale = cb[k].norm * 0.35355339f;
-                for (uint32_t i = 0; i < n; ++i) y[i] *= scale;
-            }
         }
     }
     uint32_t lanes = 0;
@@ -954,12 +942,9 @@ AVX static void reverb_run_long(Reverb *r, float data[MAX_CH][MAX_GRAIN], uint32
         lanes |= 1u << c;
         float *restrict rev = revs[c];
         memset(rev, 0, n * sizeof(float));
-        uint32_t j = 0;
         for (int k = 0; k < REVERB_COMBS; ++k) {
             if (!(comb_mask[c] >> k & 1)) continue;
-            float g = (j & 1) ? 1.0f : 1.0f / ((float)j * 0.5f * 20.0f + 40.0f) * (r->diffusion - 100.0f) + 1.0f;
-            add_scaled(rev, combs[k], g, n);
-            ++j;
+            add_scaled(rev, combs[k], 1.0f, n);   /* the module's weights: 1, whatever the diffusion */
         }
         for (int a = 0; a < REVERB_ALLPASS; ++a) {
             Allpass *ap = &r->ap[c][a];
@@ -1038,11 +1023,6 @@ static void reverb_run(Reverb *r, uint32_t rate, float data[MAX_CH][MAX_GRAIN], 
             if (++cb->index >= cb->length) cb->index = 0;
             out[i] = y;
         }
-        if (!reverb_unnormalized) {
-            /* 8 combs per output channel (comb_mask): 1/sqrt(8) keeps their sum at unit energy. */
-            float s = cb->norm * 0.35355339f;
-            for (uint32_t i = 0; i < n; ++i) out[i] *= s;
-        }
         if (fabsf(cb->lp_state) < 1e-20f) cb->lp_state = 0.0f;
     }
     /* Per output channel: comb mix, 4 allpasses, ER + late, room HF, wet + dry. */
@@ -1054,13 +1034,10 @@ static void reverb_run(Reverb *r, uint32_t rate, float data[MAX_CH][MAX_GRAIN], 
             continue;
         }
         memset(rev, 0, n * sizeof(float));
-        uint32_t j = 0;
         for (int k = 0; k < REVERB_COMBS; ++k) {
             if (!(comb_mask[c] >> k & 1)) continue;
-            float g = (j & 1) ? 1.0f : 1.0f / ((float)j * 0.5f * 20.0f + 40.0f) * (r->diffusion - 100.0f) + 1.0f;
             const float *o = combs + (size_t)k * MAX_GRAIN;
-            for (uint32_t i = 0; i < n; ++i) rev[i] += o[i] * g;
-            ++j;
+            for (uint32_t i = 0; i < n; ++i) rev[i] += o[i];
         }
         for (int a = 0; a < REVERB_ALLPASS; ++a) {
             Allpass *ap = &r->ap[c][a];
@@ -1574,6 +1551,14 @@ static void sampler_setup(Voice *v, const ParamHeader *p) {
     s->decoded_samples = s->decoded_bytes = s->user = 0;
     s->waveform_pointer = NULL;
     v->paused = 0;
+    /* A setup starts a new sound on the voice, so the connections of the sound that used it before go
+     * (measured on the console module: volumes, matrix numbers and patches are all back to their start
+     * values). The game patches only the outputs the new sound uses; an old one left in place kept
+     * feeding a reverb, and the echo grew with every sound that reused a voice (#90). */
+    for (int p = 0; p < MAX_PORTS; ++p) {
+        Port *port = &v->ports[p];
+        port->dest = NULL; port->input = port->delay = 0; port->volume = 1.0f; port->matrix = -1;
+    }
     /* SotC fix: a setup starts a new sound on the voice: the filters of the sound that used it
      * before must not shape it. The game sets a sound's filters only after its setup and only
      * the indexes that sound uses, so leftovers stayed in the chain (a 500 Hz high-pass and a
@@ -2336,8 +2321,7 @@ static void switches_poll(const struct timespec *now) {
     static double next = 0.0;
     if (sw_reverb < 0) {
         const char *e = switch_raw(TLG_NGS2_REVERB), *c = switch_raw(TLG_NGS2_CUSTOM);
-        sw_reverb = e && !strcmp(e, "pass") ? 1 : e && !strcmp(e, "mute") ? 2 : e && !strcmp(e, "old") ? 3 : 0;
-        reverb_unnormalized = sw_reverb == 3;
+        sw_reverb = e && !strcmp(e, "pass") ? 1 : e && !strcmp(e, "mute") ? 2 : 0;
         sw_custom = c && !strcmp(c, "mute") ? 1 : c && !strcmp(c, "nodelay") ? 2 : 0;
     }
     const char *path = switch_raw(TLG_NGS2_SWITCH);
@@ -2350,13 +2334,12 @@ static void switches_poll(const struct timespec *now) {
     size_t got = fread(text, 1, sizeof(text) - 1, f);
     fclose(f);
     text[got] = 0;
-    int rv = strstr(text, "reverb=pass") ? 1 : strstr(text, "reverb=mute") ? 2 : strstr(text, "reverb=old") ? 3 : 0;
+    int rv = strstr(text, "reverb=pass") ? 1 : strstr(text, "reverb=mute") ? 2 : 0;
     int cu = strstr(text, "custom=mute") ? 1 : strstr(text, "custom=nodelay") ? 2 : 0;
     if (rv != sw_reverb || cu != sw_custom) {
-        static const char *rn[] = {"on", "pass", "mute", "old"}, *cn[] = {"on", "mute", "nodelay"};
+        static const char *rn[] = {"on", "pass", "mute"}, *cn[] = {"on", "mute", "nodelay"};
         fprintf(stderr, "NGS2: switches reverb=%s custom=%s\n", rn[rv], cn[cu]);
         sw_reverb = rv; sw_custom = cu;
-        reverb_unnormalized = rv == 3;
     }
 }
 
