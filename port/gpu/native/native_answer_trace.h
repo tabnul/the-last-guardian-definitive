@@ -59,6 +59,19 @@ inline void NoteStage(u64 value, u64 first, u64 end) {
     }
 }
 
+// ---- how long each job of a question that went first takes on the card, with the wait in front of it (?jobs=1): by its place in the row ----
+struct CardJob {
+    u64 tag = 0, seen = 0, waits = 0, ns = 0;
+    u32 work = 0;
+};
+struct JobNote {
+    u64 tag;
+    u32 work, waits, stamp;
+};
+inline std::atomic<bool> jobs_on{false};
+inline std::mutex jobs_mutex;
+inline std::vector<CardJob> card_jobs;
+
 // ---- what the physics jobs share with the work in front of them (?uses=1) ----
 struct Used {
     u64 handle, begin, end, tag;

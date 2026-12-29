@@ -5053,7 +5053,7 @@ bool CopyBuffer(u64 destination, u64 source, u64 bytes) {
     Stream::NoteBytes(Stream::Work::CopyBuffer, bytes);
     Stream::Defer(Stream::Work::CopyBuffer, [from, to, bytes, fur_traced, destination](vk::CommandBuffer cmd) {
         Stream::Hazard(cmd, {Stream::BufferUse(from.buffer, from.offset, bytes, false), Stream::BufferUse(to.buffer, to.offset, bytes, true)});
-        cmd.copyBuffer(from.buffer, to.buffer, vk::BufferCopy{from.offset, to.offset, bytes});
+        cmd.copyBuffer(from.buffer, to.buffer, vk::BufferCopy{from.offset, to.offset, Stream::AnswerCopy(false, from.buffer, from.offset, to.buffer, to.offset, bytes, to.device ? 0 : destination)});
         if (fur_traced) {
             std::scoped_lock lock{fur_copy_mutex};
             fur_copy[destination].second = Stream::RecordingValue();
@@ -5084,9 +5084,9 @@ bool CopyFromGds(u64 gds_offset, u64 destination, u64 bytes) {
         return false;
     }
     Stream::NoteBytes(Stream::Work::CopyGds, bytes);
-    Stream::Defer(Stream::Work::CopyGds, [gds_offset, to, bytes](vk::CommandBuffer cmd) {
+    Stream::Defer(Stream::Work::CopyGds, [gds_offset, to, bytes, destination](vk::CommandBuffer cmd) {
         Stream::Hazard(cmd, {Stream::BufferUse(Stream::GdsBuffer(), gds_offset, bytes, false), Stream::BufferUse(to.buffer, to.offset, bytes, true)});
-        cmd.copyBuffer(Stream::GdsBuffer(), to.buffer, vk::BufferCopy{gds_offset, to.offset, bytes});
+        cmd.copyBuffer(Stream::GdsBuffer(), to.buffer, vk::BufferCopy{gds_offset, to.offset, Stream::AnswerCopy(true, Stream::GdsBuffer(), gds_offset, to.buffer, to.offset, bytes, to.device ? 0 : destination)});
         if (!to.device) {
             Stream::NoteInPlaceWrite(to.buffer, to.offset, bytes);
         }

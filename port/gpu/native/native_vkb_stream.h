@@ -345,6 +345,10 @@ void NoteWait(u32 queue, u64 label);
 /// see "the physics question goes first" in native_vkb_stream.cpp. On the resolver, in the game's submit of that queue: true: its jobs are taken, `told` runs once the card has done them (on
 /// the question's own thread); SubmitQueue follows as always, for the work behind it. False: nothing was done, the usual way.
 [[nodiscard]] bool AskFirst(u32 queue, std::function<void()> told, void* asked);
+/// (the thread that shows pictures, before it takes the queue lock for up to a millisecond) A question that is being asked goes to the card first; 0.3 ms at most
+void LetQuestionGo();
+/// (inside a copy job) One of the question's copies to the processor: a counter, or the list it counts right behind it. How many of `bytes` are copied now (all of them outside the question)
+[[nodiscard]] u64 AnswerCopy(bool counter, vk::Buffer from, u64 from_offset, vk::Buffer to, u64 to_offset, u64 bytes, u64 host);
 [[nodiscard]] nlohmann::json QuestionReport();
 /// The last value handed out by Submit
 [[nodiscard]] u64 LastValue();

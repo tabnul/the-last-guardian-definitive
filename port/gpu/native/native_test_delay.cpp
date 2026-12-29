@@ -112,6 +112,8 @@ std::atomic<bool> gskip{false};
 const u32 release_mode_default = [] { const char* e = std::getenv("TLG_VKB_RELEASE_AT_SUBMIT"); return e == nullptr || e[0] < '0' || e[0] > '2' ? 2u : static_cast<u32>(e[0] - '0'); }();
 std::atomic<u32> release_mode{release_mode_default};
 std::atomic<bool> question_first{[] { const char *e = std::getenv("TLG_VKB_QUESTION_FIRST"), *engine = std::getenv("TLG_NEW_ENGINE"); return e != nullptr && e[0] != 0 ? e[0] == '1' : engine != nullptr && engine[0] == '1'; }()}; // on with the new engine
+std::atomic<u32> question_ways{[] { const char* e = std::getenv("TLG_VKB_QUESTION_WAYS"); return e != nullptr && e[0] != 0 ? static_cast<u32>(std::atoi(e)) : question_first.load() ? 57u : 0u; }()}; // (2 and 4: no gain seen at 30 FPS)
+std::atomic<bool> question_check{false};
 std::atomic<bool> freeze_sim{false}; ///< equivalence test: extra frames of the same tick until cleared (test only)
 std::atomic<bool> splice_ahead{[] { const char* e = std::getenv("TLG_VKB_SPLICE_AHEAD"); return e == nullptr || e[0] != '0'; }()}; // DEFAULT since 2026-12-02 (owner)
 std::atomic<u32> gchunks{[] { const char* e = std::getenv("TLG_VKB_PAR_GCHUNKS"); return e != nullptr ? static_cast<u32>(std::atoi(e)) : 2u; }()};
@@ -652,6 +654,12 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     if (const auto it = p.find("question_first"); it != p.end()) {
         question_first.store(it->second == "1", std::memory_order_relaxed);
     }
+    if (const auto it = p.find("question_ways"); it != p.end()) {
+        question_ways.store(static_cast<u32>(std::atoi(it->second.c_str())), std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("question_check"); it != p.end()) {
+        question_check.store(it->second == "1", std::memory_order_relaxed);
+    }
     if (const auto it = p.find("release"); it != p.end()) {
         release_mode.store(std::min(2u, static_cast<u32>(std::atoi(it->second.c_str()))), std::memory_order_relaxed);
     }
@@ -1108,6 +1116,11 @@ void RegisterEndpoint() {
             namespace T = Core::AnswerTrace;
             if (const auto it = p.find("on"); it != p.end()) {
                 T::uses_on.store(it->second == "1" && p.contains("uses"));
+                T::jobs_on.store(it->second == "1" && p.contains("jobs"));
+                {
+                    const std::scoped_lock lock{T::jobs_mutex};
+                    T::card_jobs.clear();
+                }
                 T::on.store(it->second == "1");
                 return {{"on", T::On()}};
             }
@@ -1138,7 +1151,14 @@ void RegisterEndpoint() {
             for (const auto& [w, n] : T::unit_works) {
                 works[std::to_string(w)] = n;
             }
-            return {{"asked", T::asked_count.load()}, {"questions", list}, {"question_first", Core::Vkb::Stream::QuestionReport()}, {"shared", shared}, {"uses", {{"questions", T::uses_questions}, {"nothing_shared_in_its_submission", T::uses_clean}, {"nothing_shared_4_back", T::uses_clean_all}, {"physics_uses_by_work", works}}}};
+            nlohmann::json card = nlohmann::json::array();
+            {
+                const std::scoped_lock jobs_lock{T::jobs_mutex};
+                for (const T::CardJob& c : T::card_jobs) {
+                    card.push_back({{"shader", fmt::format("{:x}", c.tag)}, {"work", c.work}, {"seen", c.seen}, {"waits", c.waits}, {"ns", c.seen != 0 ? c.ns / c.seen : 0}});
+                }
+            }
+            return {{"card_jobs", card}, {"asked", T::asked_count.load()}, {"questions", list}, {"question_first", Core::Vkb::Stream::QuestionReport()}, {"shared", shared}, {"uses", {{"questions", T::uses_questions}, {"nothing_shared_in_its_submission", T::uses_clean}, {"nothing_shared_4_back", T::uses_clean_all}, {"physics_uses_by_work", works}}}};
         });
         Core::DebugServer::Register("/slot_blocks", "the frame's copies of the object constants (slot_blocks.h, /test_delay?slot_vram=0|1&slot_check=0|1): where they lie, what the check found",
                                     [](const Core::DebugServer::Params&) { return Core::NativeDraw::SlotBlocksReport(); });
@@ -1463,6 +1483,12 @@ u32 GChunks() {
 
 bool QuestionFirst() {
     return question_first.load(std::memory_order_relaxed);
+}
+u32 QuestionWays() {
+    return question_ways.load(std::memory_order_relaxed);
+}
+bool QuestionCheck() {
+    return question_check.load(std::memory_order_relaxed);
 }
 u32 ReleaseMode() {
     return release_mode.load(std::memory_order_relaxed);

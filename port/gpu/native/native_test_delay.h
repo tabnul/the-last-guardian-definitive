@@ -122,6 +122,13 @@ void XtickTag(u64 tag);
 [[nodiscard]] u32 ReleaseMode();
 /// The physics question goes to the card in front of the unsent picture work (on with the new engine; TLG_VKB_QUESTION_FIRST=0|1, ?question_first=0|1)
 [[nodiscard]] bool QuestionFirst();
+/// How the question goes first (TLG_VKB_QUESTION_WAYS, /test_delay?question_ways=bits): 1 its jobs are recorded while the game still asks, 2 it waits only for work it needs, not for the
+/// picture on the card, 4 its thread watches for the end instead of sleeping, 8 the jobs of one group run together on the card, as on the console, 16 the call that shows a picture gives way,
+/// 32 only the filled part of the result lists is copied back
+enum QuestionWay : u32 { QuestionEarly = 1, QuestionNoWait = 2, QuestionWatch = 4, QuestionTogether = 8, PresentGivesWay = 16, QuestionShort = 32 };
+[[nodiscard]] u32 QuestionWays();
+/// (check) every question that goes first is worked out twice in its parcel, the second time one job after another with whole copies, and the hits are compared (/test_delay?question_check=1)
+[[nodiscard]] bool QuestionCheck();
 /// Bound test (/test_delay?gskip=1): the G-buffer worker passes make no jobs (the walk skipped; placeholders still opened and closed; wrong picture)
 [[nodiscard]] bool GSkip();
 /// Run-ahead placeholders (TLG_VKB_SPLICE_AHEAD, default 1 since 2026-12-02, =0 the resolver waits at each placeholder as before; /test_delay?ahead=0|1): the resolver does not wait at a worker pass still being made

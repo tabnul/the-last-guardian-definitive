@@ -1062,6 +1062,21 @@ bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
             switch (desc.buffer_type) {
             case VkbShader::BufferType::GdsBuffer:
                 buffer_infos.push_back({Stream::GdsBuffer(), 0, VK_WHOLE_SIZE});
+                if (v.async && (Core::TestDelay::QuestionWays() & Core::TestDelay::QuestionTogether) != 0) { // the counters it adds to, by their places (as CollectCounterInits)
+                    const u32 counter_base = Rd<u32>(ctx, 0x22f8);
+                    bool any = false;
+                    for (u32 mask = Rd<u32>(shader, 0x100), index = 0; mask != 0 && index < 8; mask >>= 1, ++index) {
+                        const u64 view = (mask & 1) != 0 ? Rd<u64>(ctx, 0x2118 + index * 8) : 0;
+                        if (view != 0 && IsHeapPointer(view) && Rd<u32>(view, 0x44) == 1 && (Rd<u8>(view, 0x50) & 2) != 0) {
+                            uses.push_back(Stream::BufferUse(Stream::GdsBuffer(), counter_base + index * 4ull, 4, desc.is_written));
+                            any = true;
+                        }
+                    }
+                    if (any) {
+                        ok = true;
+                        break;
+                    }
+                }
                 uses.push_back(Stream::BufferUse(Stream::GdsBuffer(), 0, VK_WHOLE_SIZE, desc.is_written));
                 ok = true;
                 break;

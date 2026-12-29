@@ -24,6 +24,7 @@
 #include "native/native_hooks.h"
 #include "native/native_prof.h"
 #include "native/native_test_delay.h"
+#include "native/native_vkb_stream.h"
 #include "native/native_timeline.h"
 #include "native/native_vkb_objects.h"
 #include "native/native_vkb_postfx.h"
@@ -750,6 +751,7 @@ bool Presenter::PresentImage(Frame* frame, vk::Image source, bool real, bool is_
     const u64 present_id = real && !is_reusing_frame ? std::exchange(frame->present_id, 0) : 0;
     Reflex::PresentStart(present_id);
     present_scheduler.Flush(info);
+    Core::Vkb::Stream::LetQuestionGo();
     {
         std::scoped_lock submit_lock{Scheduler::submit_mutex};
         const u64 call_from = Core::FrameTimeline::capture_active.load(std::memory_order_relaxed) ? Core::FrameTimeline::Now() : 0;

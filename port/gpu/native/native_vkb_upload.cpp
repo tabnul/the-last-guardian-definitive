@@ -691,6 +691,11 @@ void Submit() {
     current = {};
 }
 
+bool Done() {
+    std::scoped_lock lock{mutex};
+    return instance == nullptr || (!current.cmd && (next_value == 0 || instance->GetDevice().getSemaphoreCounterValue(timeline).value >= next_value));
+}
+
 nlohmann::json Report() {
     const u64 n = c_uploads.load();
     return {{"textures_uploaded", n},

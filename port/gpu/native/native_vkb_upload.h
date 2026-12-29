@@ -56,6 +56,9 @@ void Submit();
 /// `zero`: then it is cleared to zeros (issue 227: an image made without contents starts as zeros; used before the frame stream is ready)
 void InitLayout(vk::Image image, bool zero);
 
+/// Everything given to the batches so far is on the card and done
+[[nodiscard]] bool Done();
+
 [[nodiscard]] nlohmann::json Report();
 
 } // namespace Core::Vkb::Upload
