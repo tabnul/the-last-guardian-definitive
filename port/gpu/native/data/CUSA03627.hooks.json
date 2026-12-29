@@ -579,6 +579,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "HksTableFindNode",
+      "ghidra": "0x1e75b50",
+      "mode": "replace",
+      "handler": "new_engine_ai_find_node",
+      "expect": "8b4f1c31c0baffff"
+    },
+    {
       "name": "NameIntern",
       "ghidra": "0x1e45240",
       "mode": "replace",
