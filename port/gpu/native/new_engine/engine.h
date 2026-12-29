@@ -31,9 +31,10 @@ enum class Part : u32 {
     Scene = 128,  ///< SceneDraw's draw batches made by all free threads (scene_batches.inc)
     Ai = 256,     ///< our own versions of the AI task's busy functions (ai_work.cpp; being built, off)
     Anim = 512,   ///< our own versions of the animation's busy functions (anim_work.cpp; being built, off)
+    Materials = 1024, ///< the materials' constants are written only when they change (materials.cpp; being built, off)
     // 16 was our own deciding part of a character's animation: no gain on the RTX 4090 (29 December 2026). It stays in branch opus-new-engine
 };
-constexpr u32 AllParts = 1005, UsualParts = 229;
+constexpr u32 AllParts = 2029, UsualParts = 229;
 /// On, and this part of it as well (TLG_NE_PARTS, /new_engine?parts=bits; UsualParts by default). A change counts from the next step on
 [[nodiscard]] bool Has(Part part);
 /// TLG_NEW_ENGINE=1 was set. Only then the hooks with a "new_engine_" handler are made: without it nothing of this costs anything

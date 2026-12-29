@@ -23,6 +23,7 @@
 #include "native/new_engine/ai_work.h"
 #include "native/new_engine/anim_work.h"
 #include "native/new_engine/bodies.h"
+#include "native/new_engine/materials.h"
 #include "native/new_engine/node_walks.h"
 #include "native/new_engine/plan.h"
 #include "native/new_engine/positions.h"
@@ -160,6 +161,9 @@ bool On() {
                 if (const auto it = p.find("anim_check"); it != p.end()) {
                     AnimWork::SetCheck(it->second == "1");
                 }
+                if (const auto it = p.find("material_check"); it != p.end()) {
+                    Materials::SetCheck(it->second == "1");
+                }
                 if (const auto it = p.find("shot"); it != p.end()) {
                     TlgCapture::RequestScreenshotTo(it->second); // (the next picture shown, for comparing)
                 }
@@ -221,7 +225,7 @@ nlohmann::json Report() {
     j["order"] = o == Order::Game ? "game" : o == Order::Safe ? "safe" : "new";
     j["parts"] = parts.load(), j["parts_wanted"] = wanted_parts.load(), j["runs_left_to_the_game"] = c_game_runs.load();
     j["plan"] = Plan::Report(), j["workers"] = Workers::Report(), j["positions"] = Positions::Report(), j["bodies"] = Bodies::Report(), j["scripts"] = Scripts::Report();
-    j["ai"] = AiWork::Report(), j["animation"] = AnimWork::Report();
+    j["ai"] = AiWork::Report(), j["animation"] = AnimWork::Report(), j["materials"] = Materials::Report();
     return j;
 }
 
