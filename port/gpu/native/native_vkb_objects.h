@@ -191,6 +191,9 @@ std::string ContractWhereLives(u64 address, u64 size);
 /// The engine read a file into [address, address + bytes) (its file layer, note 81): every texture there gets its contents again; returns how many
 /// A18 step 2: `data` holds the read's bytes when they are not at `address` (an address-less texture's payload read into a host buffer)
 u32 MemoryLoaded(u64 address, u64 bytes, bool gnf_payload = false, const u8* data = nullptr);
+/// Issue 193: the engine's texture loader finished reading a file into [address, address + bytes): a GPU-flagged 3D texture (a light grid) that starts there
+/// gets its contents now, whatever its first copy (made when the memory became readable) held. Returns how many.
+u32 VolumeFileRead(u64 address, u64 bytes);
 /// debug (tint hunt): every 3D texture uploaded again from the engine's memory; returns how many
 u32 ReuploadVolumes();
 /// V3c for buffers: the engine's buffer copies and fills (the compute copy, the SDK fill, DMA copies) as copies and fills in the frame stream. False: a range not found (counted).

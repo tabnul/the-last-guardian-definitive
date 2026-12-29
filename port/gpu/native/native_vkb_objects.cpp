@@ -235,6 +235,7 @@ struct Image {
     u64 guest_bytes{}; ///< the engine texture's memory size (+0x38): a file read into it gives the image new contents (MemoryLoaded)
     bool size_tried{};  ///< guest_bytes derived from the description once (note 84)
     bool gpu_written{}; ///< a render target or UAV: its contents live in our image only (the engine's memory under it is stale), never uploaded from a file read
+    bool first_copied{}; ///< a GPU-flagged 3D texture that had its one copy of the engine's memory (VolumeFirstCopy)
     bool deleted{}; ///< the engine deleted it (at its call, before it frees the memory); set until our entry goes later in stream order (R2a). A file read into that memory is no longer its own
     vk::ImageLayout layout{vk::ImageLayout::eUndefined}; ///< after its upload (V2b); render targets stay undefined until V4 writes them
     u64 pad_key{}; ///< button icons (native_vkb_xbox_pad.h): the key of its top level when it holds one of the game's pad pictures, else 0
@@ -4741,6 +4742,12 @@ void VolumeFirstCopy() {
             continue;
         }
         TextureCpuWritten(id);
+        {
+            std::scoped_lock lock{mutex};
+            if (const auto it = images.find(id); it != images.end()) {
+                it->second.first_copied = true;
+            }
+        }
         if (++copied <= 32) {
             LOG_INFO(Render_Vulkan, "vkb volume first copy: texture {} at {:#x} ({} B)", id, address, bytes);
         }
@@ -4749,6 +4756,33 @@ void VolumeFirstCopy() {
         std::scoped_lock lock{mutex};
         volumes_first_copy.insert(volumes_first_copy.end(), later.begin(), later.end());
     }
+}
+
+u32 VolumeFileRead(u64 address, u64 bytes) {
+    // the loader (0x01c982e0) creates the texture first and reads its file into it after: the first copy can run in between and then holds unfilled memory,
+    // and nothing copied it again (false colours of the room light). The file's bytes are the engine's own contents, so they always go to the image.
+    // TLG_VKB_VOLUME_FILE_READ=0: off
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_VOLUME_FILE_READ"); return e == nullptr || std::atoi(e) != 0; }();
+    static std::atomic<u32> logged{0};
+    std::vector<std::pair<u64, bool>> ids;
+    {
+        std::scoped_lock lock{mutex};
+        for (const auto& [id, img] : images) {
+            if (img.type == vk::ImageType::e3D && !img.is_depth && img.gpu_written && !img.deleted && img.address == address && address != 0) {
+                ids.push_back({id, img.first_copied});
+            }
+        }
+    }
+    for (const auto& [id, early] : ids) {
+        if (on) {
+            TextureCpuWritten(id);
+        }
+        if (logged.fetch_add(1, std::memory_order_relaxed) < 64) {
+            LOG_INFO(Render_Vulkan, "vkb volume file read: texture {} at {:#x} ({} B), first copy {}{}", id, address, bytes, early ? "was made before the read ended" : "not made yet",
+                     on ? ", copied now" : ", left as it is");
+        }
+    }
+    return on ? static_cast<u32>(ids.size()) : 0u;
 }
 
 u32 ReuploadVolumes() {

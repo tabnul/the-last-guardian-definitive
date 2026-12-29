@@ -12983,7 +12983,25 @@ u64 PS4_SYSV_ABI A18SkipZeroFill(Core::GuestHooks::MidContext* c) {
 /// contents from it, and the registers and the size slot are as after the call (rax the read's result), continuing at 0x01c98539.
 u64 PS4_SYSV_ABI A18PayloadRead(Core::GuestHooks::MidContext* c) {
     if (!Core::A18::IsPhantom(c->rdx)) {
-        return 0;
+        // issue 193: a light grid (a 3D texture with the UAV flag) keeps its memory and is created before this read. Its image can already have been copied
+        // from the unfilled memory, so the end of the read hands it its contents (Core::Vkb::VolumeFileRead). Every other texture: the engine's own call.
+        const u64 memory = c->rdx, size = c->rcx & 0xffffffffull;
+        if (!Core::Vkb::On()) {
+            return 0;
+        }
+        static const u32 delay_ms = [] { const char* e = std::getenv("TLG_VKB_VOLUME_READ_DELAY_MS"); return e != nullptr ? static_cast<u32>(std::strtoul(e, nullptr, 10)) : 0u; }();
+        if (delay_ms != 0) { // debug: a slow disk, to show a copy made before the read
+            std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
+        }
+        c->rdi = c->r12;
+        c->rsi = c->rbx;
+        c->rcx = size;
+        *reinterpret_cast<u64*>(c->rbp - 0x298) = size;
+        c->rax = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(Rd<u64>(Rd<u64>(c->rdi, 0), 0x18))(c->rdi, c->rsi, memory, size);
+        if (c->rax == size) {
+            Core::Vkb::VolumeFileRead(memory, size);
+        }
+        return ImageBase() + (0x01c98539 - 0x1000000);
     }
     const u64 bytes = c->rcx & 0xffffffffull;
     c->rdi = c->r12;
