@@ -2259,7 +2259,9 @@ void DrawingThread() {
 }
 
 void Dispatch(u64 ctx, u32 x, u32 y, u32 z, u64 indirect_address) {
-    c_dispatches.fetch_add(1, std::memory_order_relaxed);
+    if (!t_runner && t_keep == nullptr) { // (the game's call, not the compute thread's making of it)
+        c_dispatches.fetch_add(1, std::memory_order_relaxed);
+    }
     const u64 shader = Rd<u64>(ctx, 0x4670);
     if (shader == 0 || Rd<u64>(shader, 0x120) == 0) {
         c_no_shader.fetch_add(1, std::memory_order_relaxed);
@@ -2344,7 +2346,9 @@ void NoteConstants(u64 buffer, u64 source) {
 }
 
 void DispatchAsync(u64 jcc, u32 x, u32 y, u32 z) {
-    c_async_dispatches.fetch_add(1, std::memory_order_relaxed);
+    if (!t_runner && t_keep == nullptr) { // (the game's call, not the compute thread's making of it)
+        c_async_dispatches.fetch_add(1, std::memory_order_relaxed);
+    }
     static const bool no_async = [] { const char* e = std::getenv("TLG_VKB_NO_ASYNC_DISPATCH"); return e != nullptr && e[0] == '1'; }(); // note 34 bound only: what overlap could hide
     if (no_async) {
         return;
