@@ -2171,9 +2171,54 @@ u64 PS4_SYSV_ABI AsyncLabel(GuestHooks::MidContext* c) {
 
 namespace {
 using Update7 = void(PS4_SYSV_ABI*)(u64, u64, u32, u64, u64, u32, u32);
+Core::Trims::Tally constants_direct{0}, constants_not_plain{0}, constants_checked{0}, constants_different{0};
+/// (TLG_TRIMS 2048) What FUN_024721a0 (JsComputeContext::UpdateSubresource) does with a whole plain dynamic constant buffer on a context that takes its memory from the frame
+/// allocator: a new block, the bytes, the buffer's descriptor words, its version number. False: another kind of buffer or context, the virtual call does it.
+bool ConstantsDirect(u64 ctx, u64 buffer, u64 source) {
+    if (!Core::Vkb::On() || buffer == 0 || R<u64>(R<u64>(ctx) + 0xd0) != Global(0x024721a0) || R<u32>(buffer + 0x124) != 1 || (R<u8>(buffer + 0x188) & 4) == 0 ||
+        R<u8>(ctx + 0x2310) == 0) {
+        return false; // (without + 0x2310 the block is taken inside the command buffer: the engine's)
+    }
+    const u32 size = R<u32>(buffer + 0x180);
+    if (size == 0 || size >= 4096) {
+        return false; // (a copy of a page or more also tells the tracker of GPU data: guest_memcpy)
+    }
+    W<u32>(buffer + 0x2c, R<u32>(ctx + 0x22fc));
+    const u64 system = R<u64>(Global(0x06b03558));
+    // (through the engine's entry: the hook there keeps the allocator's lock)
+    const u64 block = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(0x02476350))(R<u64>(system + 0x10238), size, 0x10);
+    std::memcpy(reinterpret_cast<void*>(block), reinterpret_cast<const void*>(source), size);
+    W<u32>(buffer + 0x60, static_cast<u32>(block));
+    W<u32>(buffer + 0x64, (static_cast<u32>(block >> 32) & 0xfff) | 0x100000);
+    W<u32>(buffer + 0x6c, 0x20077fac);
+    W<u32>(buffer + 0x68, (size + 0xf) >> 4);
+    W<u64>(buffer + 0x160, std::atomic_ref<u64>(*reinterpret_cast<u64*>(system + 0x302a0)).fetch_add(1));
+    return true;
+}
 /// The draw context's UpdateSubresource (virtual + 0xd0) of a whole buffer from `source`.
 void UpdateBuffer(u64 ctx, u64 buffer, u64 source) {
-    reinterpret_cast<Update7>(R<u64>(R<u64>(ctx) + 0xd0))(ctx, buffer, 0, 0, source, 0, 0);
+    const auto engine = [&] { reinterpret_cast<Update7>(R<u64>(R<u64>(ctx) + 0xd0))(ctx, buffer, 0, 0, source, 0, 0); };
+    if (!Core::Trims::On(Core::Trims::DirectConstants)) {
+        engine();
+    } else if (!ConstantsDirect(ctx, buffer, source)) {
+        constants_not_plain.fetch_add(1);
+        engine();
+    } else {
+        constants_direct.fetch_add(1);
+        if (Core::Trims::On(Core::Trims::FlatCheck)) { // test: the engine's function writes the same buffer again (its result stays)
+            const auto block_of = [&] { return u64{R<u32>(buffer + 0x60)} | (u64{R<u32>(buffer + 0x64) & 0xfffu} << 32); };
+            const u64 ours = block_of();
+            const std::array<u32, 3> words{R<u32>(buffer + 0x2c), R<u32>(buffer + 0x68), R<u32>(buffer + 0x6c)};
+            const u64 version = R<u64>(buffer + 0x160);
+            const u32 high = R<u32>(buffer + 0x64) & ~0xfffu, size = R<u32>(buffer + 0x180);
+            engine();
+            const u64 theirs = block_of();
+            const bool same = words == std::array<u32, 3>{R<u32>(buffer + 0x2c), R<u32>(buffer + 0x68), R<u32>(buffer + 0x6c)} && (R<u32>(buffer + 0x64) & ~0xfffu) == high &&
+                              R<u64>(buffer + 0x160) > version && ours != theirs && std::memcmp(reinterpret_cast<const void*>(ours), reinterpret_cast<const void*>(theirs), size) == 0;
+            constants_checked.fetch_add(1);
+            constants_different.fetch_add(same ? 0 : 1);
+        }
+    }
     if (Core::Vkb::On()) {
         Core::Vkb::Compute::NoteConstants(buffer, source);
     }
@@ -5083,6 +5128,7 @@ nlohmann::json Report() {
                          {"verify_differ_words", s12v_differ.load()}, {"verify_first_offset", s12v_first_offset.load()}}},
             {"s11_shadow_masks", {{"frames", s11_frames.load()}, {"spot_boxes", s11_spot_boxes.load()}}},
             {"s10_particles", {{"frames", s10a_frames.load()}, {"simulations", s10a_simulations.load()}, {"emitters", s10a_emitters.load()},
+                               {"direct_constants", {{"writes", constants_direct.load()}, {"not_plain", constants_not_plain.load()}, {"checked", constants_checked.load()}, {"different", constants_different.load()}}},
                                {"group_dispatches", s10_group_dispatches.load()}}},
             {"s9_async_label", {{"frames", s9_frames.load()}}},
             {"s8_cascade_constants", {{"frames", s8_frames.load()}, {"verify_frames", s8v_frames.load()}, {"verify_words", s8v_words.load()}, {"verify_exact", s8v_exact.load()},
