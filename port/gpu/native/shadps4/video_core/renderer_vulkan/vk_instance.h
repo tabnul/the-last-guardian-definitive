@@ -79,6 +79,18 @@ public:
         return async_queue;
     }
 
+    /// A lane for the game's physics question, beside the graphics queue: a queue of a family with compute and without graphics. (A second queue of the graphics family is no use:
+    /// an NVIDIA card runs those one after the other.) Only with the new engine; TLG_VKB_QUESTION_LANE=0|1
+    [[nodiscard]] bool HasQuestionQueue() const {
+        return has_question_queue;
+    }
+    vk::Queue GetQuestionQueue() const {
+        return question_queue;
+    }
+    u32 GetQuestionFamily() const {
+        return question_family;
+    }
+
     vk::Queue GetPresentQueue() const {
         return present_queue;
     }
@@ -574,6 +586,9 @@ private:
     vk::Queue graphics_queue;
     vk::Queue async_queue;     ///< second queue of the graphics family (TLG_ASC_QUEUE=1), null otherwise
     bool has_async_queue{};
+    vk::Queue question_queue;
+    bool has_question_queue{};
+    u32 question_family{0};
     std::vector<vk::PhysicalDevice> physical_devices;
     std::vector<std::string> available_extensions;
     std::unordered_map<vk::Format, vk::FormatProperties3> format_properties;
