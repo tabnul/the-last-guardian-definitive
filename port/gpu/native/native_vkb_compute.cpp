@@ -1049,6 +1049,104 @@ struct Batch {
     u32 stamp{}, count{}, first{};
 };
 thread_local Batch t_batch; ///< NoteConstants: the last particle constants this thread wrote
+/// TLG_TRIMS bit 512: what a buffer view or buffer UAV in a slot answered, by the engine object, with every word the answer came from
+struct ViewWords {
+    u64 object{}, buffer{}, id{}, memory{};
+    u32 srv{}, state{}, bytes{};
+    std::array<u32, 3> range{}; ///< the view's own V#: base and records (ViewRange)
+    std::array<u32, 2> base{};  ///< the buffer's V# (ViewRange)
+    bool operator==(const ViewWords&) const = default;
+};
+struct RememberedView {
+    ViewWords words{};
+    u64 epoch{~0ull}, offset{}, size{}; ///< epoch: Vkb::BufferEpoch() at the answer
+    Core::Vkb::BufferWindow window{};
+};
+std::array<RememberedView, 8192> remembered_views; ///< direct mapped by object (under `mutex`)
+std::atomic<u64> c_view_kept{0}, c_view_asked{0}, c_view_checked{0}, c_view_different{0};
+/// buffer is not 0 and bytes is not 0. True: `w`, `offset` and `size` are the answer of ViewRange and BufferOfObject
+bool ViewWindow(u64 object, bool srv, u64 buffer, u64& offset, u64& size, Core::Vkb::BufferWindow& w) {
+    const u32 bytes = Rd<u32>(buffer, 0x180);
+    const auto ask = [&](u64& o, u64& s, Core::Vkb::BufferWindow& out) {
+        o = 0, s = bytes;
+        Core::Vkb::ViewRange(object, srv, buffer, bytes, o, s);
+        return Core::Vkb::BufferOfObject(buffer, o, s, out);
+    };
+    if (!Core::Trims::On(Core::Trims::RememberViews)) {
+        return ask(offset, size, w);
+    }
+    const u64 v = object + (srv ? 0x78 : 0x74);
+    const ViewWords words{object, buffer, Rd<u64>(buffer, 0x10), Rd<u64>(buffer, 0x30), srv ? 1u : 0u, Rd<u32>(object, 0x44), bytes,
+                          {Rd<u32>(v, 0), Rd<u32>(v, 4), Rd<u32>(v, 8)}, {Rd<u32>(buffer, 0x60), Rd<u32>(buffer, 0x64)}};
+    RememberedView& r = remembered_views[((object >> 4) ^ (object >> 17)) & (remembered_views.size() - 1)];
+    const u64 epoch = Core::Vkb::BufferEpoch();
+    const bool hit = r.epoch == epoch && r.words == words;
+    if (hit && !Core::Trims::On(Core::Trims::FlatCheck)) [[likely]] {
+        offset = r.offset, size = r.size, w = r.window;
+        c_view_kept.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+    const bool ok = ask(offset, size, w);
+    if (hit) { // test: both ways, the long answer is used
+        c_view_checked.fetch_add(1, std::memory_order_relaxed);
+        if (!ok || w.buffer != r.window.buffer || w.offset != r.window.offset || w.device != r.window.device || offset != r.offset || size != r.size) {
+            if (c_view_different.fetch_add(1, std::memory_order_relaxed) < 16) {
+                LOG_ERROR(Render_Vulkan, "remembered view: object {:#x} buffer {:#x} ({} bytes, {}): kept {}+{} range {}+{} device {}, now ok {} {}+{} range {}+{} device {}", object, buffer, bytes,
+                          srv ? "srv" : "uav", reinterpret_cast<u64>(static_cast<VkBuffer>(r.window.buffer)), r.window.offset, r.offset, r.size, r.window.device, ok,
+                          reinterpret_cast<u64>(static_cast<VkBuffer>(w.buffer)), w.offset, offset, size, w.device);
+            }
+        }
+    }
+    c_view_asked.fetch_add(1, std::memory_order_relaxed);
+    if (ok && Core::Vkb::BufferEpoch() == epoch) { // (the lookup itself may have made a device copy: asked again next time)
+        r = {words, epoch, offset, size, w};
+    } else {
+        r.epoch = ~0ull;
+    }
+    return ok;
+}
+/// TLG_TRIMS bit 128 (test): how many compute jobs a thread queues with no other stream job between them
+enum Family : u32 { Particles, Cull, Wet, Skinning, Normals, Rest, Families };
+constexpr u32 RunBuckets = 5; ///< 1, 2..3, 4..7, 8..15, 16 and more
+std::array<std::atomic<u64>, RunBuckets> c_runs{};
+std::array<std::array<std::atomic<u64>, RunBuckets>, Families> c_run_jobs{};
+Family FamilyOf(u64 hash) {
+    switch (hash) {
+    case 0x1171c360: case 0xa4f2ed2d: case 0x82c47ba4: case 0x7a83ef95: return Particles;
+    case 0xeb218825: case 0xa3c4525b: case 0x96d32d22: case 0xee29a0b1: case 0x1d99a308: return Cull;
+    case 0xcdb2ad36: case 0x07d8296d: case 0x08d09057: case 0x3cc5f11c: return Wet;
+    case 0xbdcd8c92: case 0xdca25e50: case 0xb5a91460: case 0x06b8f121: case 0x54e22353: case 0x46e97de8: case 0x2222f99c: return Skinning;
+    case 0x48ff2aab: case 0x9a6cbac7: case 0xf9a5a832: return Normals;
+    default: return Rest;
+    }
+}
+void NoteRun(u64 hash) {
+    thread_local u64 at = 0;
+    thread_local u32 length = 0;
+    thread_local std::array<u32, Families> in{};
+    const u64 now = Stream::ThreadJobs();
+    if (length != 0 && now != at + 1) { // something else went into the stream since the last job: that run is over
+        const u32 bucket = length == 1 ? 0 : length <= 3 ? 1 : length <= 7 ? 2 : length <= 15 ? 3 : 4;
+        c_runs[bucket].fetch_add(1, std::memory_order_relaxed);
+        for (u32 f = 0; f < Families; ++f) {
+            c_run_jobs[f][bucket].fetch_add(in[f], std::memory_order_relaxed);
+        }
+        length = 0, in = {};
+    }
+    ++length, ++in[FamilyOf(hash)];
+    at = now;
+}
+nlohmann::json RunsReport() {
+    constexpr const char* Names[Families] = {"particles", "cull", "wet", "skinning", "normals", "rest"};
+    const auto row = [](const std::array<std::atomic<u64>, RunBuckets>& a) {
+        return nlohmann::json::array({a[0].load(), a[1].load(), a[2].load(), a[3].load(), a[4].load()});
+    };
+    nlohmann::json jobs = nlohmann::json::object();
+    for (u32 f = 0; f < Families; ++f) {
+        jobs[Names[f]] = row(c_run_jobs[f]);
+    }
+    return {{"lengths", "1, 2-3, 4-7, 8-15, 16+"}, {"runs", row(c_runs)}, {"jobs_in_them", jobs}};
+}
 /// Where a dispatch's time goes (with the job census, under the compute mutex)
 struct Phases {
     enum Kind : u32 { Key, Find, Start, Constant, View, Flat, Other, Footprint, Images, Samplers, Between, Queue, Count };
@@ -1303,12 +1401,15 @@ bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
         const bool view = (src.kind == 1 && (Rd<u32>(object, 0x44) == 1 || Rd<u32>(object, 0x44) == 0xb)) || (src.kind == 4 && Rd<u32>(object, 0x44) == 1);
         const u64 buffer = view ? Rd<u64>(object, 0x30) : 0;
         const u64 bytes = buffer != 0 ? Rd<u32>(buffer, 0x180) : 0;
+        if (bytes == 0) {
+            return false;
+        }
         u64 offset = 0, size = bytes; // api-contract.md V4 / review A6: the view's own range of its buffer (SRV kind 1, UAV kind 4)
-        Core::Vkb::ViewRange(object, src.kind == 1, buffer, bytes, offset, size);
-        if (bytes != 0 && src.kind == 1 && !v.info->buffers[index].is_written) {
+        const bool found = ViewWindow(object, src.kind == 1, buffer, offset, size, w);
+        if (src.kind == 1 && !v.info->buffers[index].is_written) {
             Core::TestDelay::TwinRead(9, Rd<u64>(buffer, 0x30) + offset, size); // stage 2 census: compute read-only buffer view
         }
-        return bytes != 0 && Core::Vkb::BufferOfObject(buffer, offset, size, w) && bind_window(index, Rd<u64>(buffer, 0x30) + offset, size, w);
+        return found && bind_window(index, Rd<u64>(buffer, 0x30) + offset, size, w);
     };
     t_phases.Mark(Phases::Start);
     for (u32 i = 0; i < v.buffers.size(); ++i) {
@@ -1605,6 +1706,9 @@ bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
     job->sid = Rd<u64>(shader, 0x10), job->hash = v.info->pgm_hash, job->job_async = v.async;
     Stream::Enqueue(std::move(job));
     t_phases.Mark(Phases::Queue);
+    if (Core::Trims::On(Core::Trims::FlatCheck)) [[unlikely]] {
+        NoteRun(v.info->pgm_hash);
+    }
     if (JobCensusOn()) [[unlikely]] {
         JobCensus(ctx, v, x, y, z);
     }
@@ -1873,6 +1977,8 @@ nlohmann::json Report() {
     }
     return {{"dispatches", dispatches},
             {"job_census", census},
+            {"remembered", {{"kept", c_view_kept.load()}, {"asked", c_view_asked.load()}, {"checked", c_view_checked.load()}, {"different", c_view_different.load()}}},
+            {"runs", RunsReport()},
             {"flat_direct", {{"jobs", c_flat_direct.load()}, {"words_checked", c_flat_checked.load()}, {"words_different", c_flat_different.load()}}},
             {"particle_batch", {{"kept", c_batch_kept.load()}, {"read_back", c_batch_read.load()}, {"different", c_batch_different.load()}}},
             {"variant_found", c_found.load()},

@@ -2865,6 +2865,9 @@ void BumpViewEpoch() {
 u64 ViewEpoch() {
     return g_view_epoch.load(std::memory_order_acquire);
 }
+u64 BufferEpoch() {
+    return g_buffer_epoch.load(std::memory_order_acquire);
+}
 std::atomic<u64> g_swap_epoch{0};
 /// button icons: a lookup answer by view id changes (the bind memo and the draw rows' caches look again)
 void BumpSwapEpoch() {

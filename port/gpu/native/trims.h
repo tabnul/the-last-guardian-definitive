@@ -8,7 +8,9 @@
 // Bit 32: a compute job's flat user data: only the words its shader reads, straight from the engine's objects (native_vkb_compute.cpp, FlatWords), not the whole table walk.
 // Bit 64: a particle job's record count and first record are kept when our code writes them, not read back from the memory they went to; no sampler setting for a job without samplers.
 // Bit 256: the C library's sort swaps 8 bytes a round instead of one (native_sort_swaps.cpp).
-// Bit 128 (test only, not in the default): bit 32's words are also made the long way and compared (stats vkb.compute.flat_direct).
+// Bit 128 (test only, not in the default): bit 32's words are also made the long way and compared (stats vkb.compute.flat_direct); bit 512's answers too (vkb.compute.remembered); compute
+// jobs in a row are counted (vkb.compute.runs).
+// Bit 512 (not in the default): a compute job's buffer view that answered before is taken again while every word behind the answer is the same (native_vkb_compute.cpp, RememberedView).
 #pragma once
 #include <array>
 #include <atomic>
@@ -20,7 +22,7 @@
 namespace Core::Trims {
 // Bit 1024 (not in the default): memory the drawing thread is about to need is fetched while it works on what comes before (motion history, particle groups), and a pass that goes
 // to a worker takes only the words of the context with it that a draw reads (21 of 78 KB; finished draws need no copy of the render device either).
-enum : std::uint32_t { Counters = 1, Pauses = 2, Clear = 4, ScanTogether = 8, RecordFree = 16, FlatDirect = 32, KeepBatch = 64, FlatCheck = 128, SortWords = 256, Ahead = 1024, All = 127 + 256 };
+enum : std::uint32_t { Counters = 1, Pauses = 2, Clear = 4, ScanTogether = 8, RecordFree = 16, FlatDirect = 32, KeepBatch = 64, FlatCheck = 128, SortWords = 256, RememberViews = 512, Ahead = 1024, All = 127 + 256 };
 inline const std::uint32_t at_start = [] { const char* e = std::getenv("TLG_TRIMS"); return e != nullptr && *e != 0 ? static_cast<std::uint32_t>(std::strtoul(e, nullptr, 10)) : std::uint32_t{All}; }();
 inline std::atomic<std::uint32_t> bits{at_start};
 /// The graphics card is chosen. A graphics unit inside the processor: the scans one after another (bit 8 off), unless TLG_TRIMS says otherwise. Measured on a Ryzen 4700U (29 December

@@ -2897,6 +2897,10 @@ void Enqueue(std::unique_ptr<Job> job) {
 }
 std::atomic<u64> g_order_serial{1};
 std::atomic<u32> g_open_splices{0};
+thread_local u64 t_thread_jobs = 0;
+u64 ThreadJobs() {
+    return t_thread_jobs;
+}
 u64 OrderSerial() {
     return g_order_serial.fetch_add(1, std::memory_order_acq_rel);
 }
@@ -3017,6 +3021,7 @@ void TagQueue(Job& job) {
 }
 } // namespace
 void EnqueueImpl(std::unique_ptr<Job> job) {
+    ++t_thread_jobs;
     if (Core::TestDelay::OwnCensusOn()) [[unlikely]] {
         job->census_tag = Core::TestDelay::OwnJobTag(), job->census_program = Core::TestDelay::OwnJobProgram();
     } else {

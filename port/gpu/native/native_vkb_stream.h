@@ -162,6 +162,8 @@ bool MoverIntoSplice(); ///< (move census) this thread runs the mover and a plac
 u64 OrderSerial();
 u64 SinkOpenSerial();
 u32 OpenSplices();
+/// Jobs this thread has queued so far
+u64 ThreadJobs();
 /// Run-ahead placeholders (2026-12-02): a worker pass still being made gets a submission of its own, prepared and recorded by a runner thread, while the
 /// resolver goes on with what follows. AheadSeqNow: on the resolver while a runner prepares, the newest runner's number (0: none); RunnerSeq: on a runner, its
 /// number (0: not a runner). A device copy the resolver makes while runner N prepares is in a later submission than runner N's: runner N reads in place.
