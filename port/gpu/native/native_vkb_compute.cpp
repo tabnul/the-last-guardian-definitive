@@ -1889,20 +1889,19 @@ bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
 // What stays on the drawing thread: jobs the game waits for (the physics question), the picture's combine (it takes the frame's state), shaders that write images (a new image's first
 // layout change has to come with its first use in the stream) and every shader's first job.
 constexpr u32 RunJobs = 32, MostRuns = 16;
-constexpr u64 CtxStride = 0x1080; ///< the copies of a run's contexts lie over one another this far apart: the words a job reads do not meet (checked below)
+constexpr u64 CtxStride = 0x1080; ///< the copies of a run's device contexts lie over one another this far apart: the words a job reads do not meet (checked below)
+/// An async context's copy is a block of its own: its layout also reads the global table's address (+ 0x118) and the shader's table (+ 0x138, up to 0x600 words; BuildAsyncLayout)
+constexpr u64 AsyncCtxBytes = 0x2300;
 struct Piece {
     u32 from, bytes;
 };
-constexpr std::array<Piece, 2> AsyncPieces{{{0x1940, 8}, {0x1d10, 0x2300 - 0x1d10}}};
+constexpr std::array<Piece, 3> AsyncPieces{{{0x118, 8}, {0x1940, 8}, {0x1d10, AsyncCtxBytes - 0x1d10}}};
 constexpr std::array<Piece, 6> DevicePieces{{{0x500, 0x80}, {0x1980, 0x400}, {0x2000, 0x100}, {0x4670, 8}, {0x12f30, 8}, {0x130b8, 8}}};
-/// Two jobs of a run, whatever their kinds: their words lie at the same address only if two different places are the same after division by the stride
+/// Two device context jobs of a run: their words lie at the same address only if two different places are the same after division by the stride
 constexpr bool PiecesMeet() {
     std::array<bool, CtxStride / 8> taken{};
     for (u32 at = 0; at < 0x13100; at += 8) {
         bool read = false;
-        for (const Piece& p : AsyncPieces) {
-            read = read || (at >= p.from && at < p.from + p.bytes);
-        }
         for (const Piece& p : DevicePieces) {
             read = read || (at >= p.from && at < p.from + p.bytes);
         }
@@ -1915,7 +1914,7 @@ constexpr bool PiecesMeet() {
 }
 static_assert(!PiecesMeet());
 struct Run {
-    std::unique_ptr<u8[]> contexts;
+    std::unique_ptr<u8[]> contexts, async_contexts;
     std::array<u8*, RunJobs> constants{}; ///< per job, Taken::Constants copies of engine buffer objects, in the game's heap (our backend tells engine objects by their address)
     std::array<Taken, RunJobs> jobs;
     u32 count{};
@@ -2004,6 +2003,7 @@ Run* GetRun() {
     }
     auto run = std::make_unique<Run>();
     run->contexts = std::make_unique<u8[]>(0x13100 + u64{RunJobs} * CtxStride);
+    run->async_contexts = std::make_unique<u8[]>(u64{RunJobs} * AsyncCtxBytes);
     using GuestMalloc = u64(PS4_SYSV_ABI*)(u64); // the game's malloc (libc thunk 0x024bdc18), on the engine's thread
     const u64 block = reinterpret_cast<GuestMalloc>(Core::NativeGuest::Global(0x024bdc18))(u64{RunJobs} * Taken::Constants * 0x200 + 0x40);
     if (!IsHeapPointer(block)) {
@@ -2141,13 +2141,18 @@ bool Take(u64 ctx, bool async, u64 shader, u32 x, u32 y, u32 z, u64 indirect, st
     Run& run = *t_run;
     const u32 n = run.count;
     Taken& j = run.jobs[n];
-    const u64 copy = reinterpret_cast<u64>(run.contexts.get()) + u64{n} * CtxStride;
+    const u64 copy = async ? reinterpret_cast<u64>(run.async_contexts.get()) + u64{n} * AsyncCtxBytes : reinterpret_cast<u64>(run.contexts.get()) + u64{n} * CtxStride;
     const auto take_pieces = [&](const auto& pieces) {
         for (const Piece p : pieces) {
             std::memcpy(reinterpret_cast<void*>(copy + p.from), reinterpret_cast<const void*>(ctx + p.from), p.bytes);
         }
     };
     async ? take_pieces(AsyncPieces) : take_pieces(DevicePieces);
+    if (async) {
+        if (const u32 words = Rd<u16>(shader, 0x130); words <= 0x600) { // (more: the layout refuses the shader without reading)
+            std::memcpy(reinterpret_cast<void*>(copy + 0x138), reinterpret_cast<const void*>(ctx + 0x138), words * sizeof(u32));
+        }
+    }
     // the constant buffers: a copy of each object as it is now
     j.copied = 0, j.memories = 0, j.batch = {};
     u32 used = 0;
