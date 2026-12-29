@@ -3913,6 +3913,31 @@ void DrawJob::Run(vk::CommandBuffer cmd) {
 } // namespace
 
 
+/// Records a draw of a found variant. Trims::RecordFree: the variants' mutex is given back first. What Record touches is each thread's own, only read, or has its own lock (objects,
+/// samplers, stream); a variant is never changed or freed after its compile, but for a stage's flat user data, which is made anew at every draw in the stage itself: those draws
+/// (one or two a picture) go one at a time.
+std::mutex flat_mutex;
+std::atomic<u64> c_records_free{0}, c_records_together{0}, c_records_flat{0};
+std::atomic<u32> records_running{0};
+void RecordHeld(std::unique_lock<std::mutex>& held, u64 ctx, Variant& v, const VkbVulkan::FixedState& fixed, u32 kind, u64 a1, u64 a2, u64 a3) {
+    if (!Core::Trims::On(Core::Trims::RecordFree)) {
+        Record(ctx, v, fixed, kind, a1, a2, a3);
+        return;
+    }
+    held.unlock();
+    std::unique_lock flat{flat_mutex, std::defer_lock};
+    if (v.vs.has_flat || (v.has_ps && v.ps.has_flat)) {
+        flat.lock();
+        c_records_flat.fetch_add(1, std::memory_order_relaxed);
+    }
+    c_records_free.fetch_add(1, std::memory_order_relaxed);
+    if (records_running.fetch_add(1, std::memory_order_relaxed) != 0) {
+        c_records_together.fetch_add(1, std::memory_order_relaxed);
+    }
+    Record(ctx, v, fixed, kind, a1, a2, a3);
+    records_running.fetch_sub(1, std::memory_order_relaxed);
+}
+
 /// GPU-driven research census (debug, TLG_VKB_GD_CENSUS=1, every draw): (1) could the draw's shaders take resources from a GPU-written row (the record-mode rules),
 /// by the first reason they cannot; (2) what its resources are (constant buffers in the frame ring / copied at the draw, views, samplers, fixed-function vertex
 /// input); (3) do the engine object fields a GPU translation would read still hold at the next graphics submit (when the GPU starts), and do the bytes of constant
@@ -4350,7 +4375,8 @@ void DrawImpl(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3) {
         c_key_ns.fetch_add(NowNs() - k0, std::memory_order_relaxed);
     }
     const u64 vl0 = TimesOn() ? NowNs() : 0;
-    std::scoped_lock lock{mutex};
+    // the mutex is for finding and compiling a variant; recording a draw with it needs none (RecordHeld below), so the render thread and the pass workers record side by side
+    std::unique_lock lock{mutex};
     if (!Ready()) {
         return;
     }
@@ -4410,12 +4436,18 @@ void DrawImpl(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3) {
                 t_pipe_pending = false;
             }
             t_row_failed = false;
-            Record(ctx, *rit->second, *fixed, kind, a1, a2, a3);
+            RecordHeld(lock, ctx, *rit->second, *fixed, kind, a1, a2, a3);
             if (!t_row_failed) {
                 return;
             }
+            c_rec_fallback.fetch_add(1, std::memory_order_relaxed);
+            if (!lock.owns_lock()) {
+                lock.lock();
+                it = variants.find(key);
+            }
+        } else {
+            c_rec_fallback.fetch_add(1, std::memory_order_relaxed);
         }
-        c_rec_fallback.fetch_add(1, std::memory_order_relaxed);
     }
     if (Core::FrameWalk::DebuggerMode()) [[unlikely]] { // note 89: the shaders of the scene for the freeze
         Core::Vkb::ShaderDump::NoteDraw(it->second->vs.info ? it->second->vs.info->pgm_hash : 0, it->second->has_ps && it->second->ps.info ? it->second->ps.info->pgm_hash : 0);
@@ -4427,7 +4459,7 @@ void DrawImpl(u64 ctx, u32 kind, u64 a1, u64 a2, u64 a3) {
         DcCensus(ctx, *it->second, fixed, kind);
     }
     if (!no_draw_record && !(no_record_after != 0 && Core::Vkb::GraphicsSubmits() >= no_record_after)) {
-        Record(ctx, *it->second, *fixed, kind, a1, a2, a3);
+        RecordHeld(lock, ctx, *it->second, *fixed, kind, a1, a2, a3);
     }
 }
 
@@ -4536,6 +4568,7 @@ nlohmann::json Report() {
             {"no_fixed_state", c_no_fixed.load()},
             {"variant_found", c_found.load()},
             {"variants", compiled + c_failed.load()},
+            {"recorded_without_the_mutex", {{"draws", c_records_free.load()}, {"while_another_thread_recorded", c_records_together.load()}, {"flat_one_at_a_time", c_records_flat.load()}}},
             {"compiled", compiled},
             {"failed", c_failed.load()},
             {"failed_by", fails},
