@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <span>
 #include <unordered_map>
 
@@ -89,6 +90,16 @@ public:
     }
     u32 GetQuestionFamily() const {
         return question_family;
+    }
+    /// How a buffer is made: for both kinds of queue when the lane exists (the question reads and writes buffers the picture uses too)
+    [[nodiscard]] VkSharingMode BufferSharing() const {
+        return has_question_queue ? VK_SHARING_MODE_CONCURRENT : VK_SHARING_MODE_EXCLUSIVE;
+    }
+    [[nodiscard]] u32 BufferFamilyCount() const {
+        return has_question_queue ? 2u : 0u;
+    }
+    [[nodiscard]] const u32* BufferFamilies() const {
+        return has_question_queue ? buffer_families.data() : nullptr;
     }
 
     vk::Queue GetPresentQueue() const {
@@ -589,6 +600,7 @@ private:
     vk::Queue question_queue;
     bool has_question_queue{};
     u32 question_family{0};
+    std::array<u32, 2> buffer_families{};
     std::vector<vk::PhysicalDevice> physical_devices;
     std::vector<std::string> available_extensions;
     std::unordered_map<vk::Format, vk::FormatProperties3> format_properties;

@@ -359,7 +359,9 @@ bool HostImport::BindPoolChunk(u32 index, Chunk& chunk, u64 begin, vk::DeviceMem
         .pNext = &external_info,
         .size = chunk.bytes,
         .usage = vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eIndirectBuffer,
-        .sharingMode = vk::SharingMode::eExclusive,
+        .sharingMode = static_cast<vk::SharingMode>(instance.BufferSharing()),
+        .queueFamilyIndexCount = instance.BufferFamilyCount(),
+        .pQueueFamilyIndices = instance.BufferFamilies(),
     });
     if (buffer.result != vk::Result::eSuccess) {
         LOG_ERROR(Render_Vulkan, "in place buffers: pool chunk {}: buffer creation failed ({})", index, vk::to_string(buffer.result));
@@ -412,7 +414,9 @@ bool HostImport::ImportChunk(u32 index, Chunk& chunk, u8* backing_base, u64 sect
         .pNext = &external_info,
         .size = chunk.bytes,
         .usage = vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eIndirectBuffer,
-        .sharingMode = vk::SharingMode::eExclusive,
+        .sharingMode = static_cast<vk::SharingMode>(instance.BufferSharing()),
+        .queueFamilyIndexCount = instance.BufferFamilyCount(),
+        .pQueueFamilyIndices = instance.BufferFamilies(),
     };
     auto buffer = device.createBuffer(buffer_info);
     if (buffer.result != vk::Result::eSuccess) {

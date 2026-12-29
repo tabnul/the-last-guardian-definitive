@@ -990,7 +990,7 @@ VkBuffer MakeDeviceBuffer(u64 bytes, VmaAllocation& allocation) {
                                 .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                          VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
                                          VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                                .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
+                                .sharingMode = instance->BufferSharing(), .queueFamilyIndexCount = instance->BufferFamilyCount(), .pQueueFamilyIndices = instance->BufferFamilies()};
     VkBuffer handle{};
     if (CreateDeviceBuffer(ci, &handle, &allocation) != VK_SUCCESS) {
         return VK_NULL_HANDLE;
@@ -1846,7 +1846,7 @@ void BufferCreated(const Object& buffer) {
                                     .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                              VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
                                              VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                                    .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
+                                    .sharingMode = instance->BufferSharing(), .queueFamilyIndexCount = instance->BufferFamilyCount(), .pQueueFamilyIndices = instance->BufferFamilies()};
         VkBuffer handle{};
         VmaAllocation allocation{};
         if (CreateDeviceBuffer(ci, &handle, &allocation) != VK_SUCCESS) {
@@ -2150,7 +2150,7 @@ bool PlaceFrameRing(u64 allocator) {
                                     .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                              VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
                                              VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                                    .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
+                                    .sharingMode = instance->BufferSharing(), .queueFamilyIndexCount = instance->BufferFamilyCount(), .pQueueFamilyIndices = instance->BufferFamilies()};
         VmaAllocationCreateInfo alloc{};
         alloc.usage = VMA_MEMORY_USAGE_UNKNOWN;
         alloc.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
@@ -2692,7 +2692,7 @@ void ObjectsTick() {
                                         .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                                  VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
                                                  VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                                        .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
+                                        .sharingMode = instance->BufferSharing(), .queueFamilyIndexCount = instance->BufferFamilyCount(), .pQueueFamilyIndices = instance->BufferFamilies()};
             if (!src.buffer || CreateDeviceBuffer(ci, &w.device, &w.allocation) != VK_SUCCESS) {
                 w.device = VK_NULL_HANDLE;
                 BumpBufferEpoch(); // note 46: A1 memo answers may change

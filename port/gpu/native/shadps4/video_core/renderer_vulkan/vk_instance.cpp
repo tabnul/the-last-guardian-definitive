@@ -427,6 +427,7 @@ bool Instance::CreateDevice() {
                 has_question_queue = (flags & vk::QueueFlagBits::eCompute) && !(flags & vk::QueueFlagBits::eGraphics) && family_properties[i].queueCount != 0;
                 question_family = has_question_queue ? i : 0;
             }
+            buffer_families = {queue_family_index, question_family};
             LOG_INFO(Render_Vulkan, "Lane for the physics question: {}", has_question_queue ? fmt::format("queue family {}", question_family) : std::string("none on this card"));
         }
     }
