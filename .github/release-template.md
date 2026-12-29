@@ -22,8 +22,8 @@ Extract it, start the launcher, pick your game folder and press **Play**. For th
   | CUSA04937 | Asia |
 
   The full file list: [game files](https://github.com/{{REPO}}/blob/{{TAG}}/docs/game-files.md).
-- Recommended: `libSceNgs2.sprx` from your own PS4 firmware, for the game's own sound (with
-  reverb and filters). Without it, sound works through a built-in mixer.
+- Sound works out of the box through a built-in mixer. For the best sound, add `libSceNgs2.sprx`
+  from your own PS4 firmware: that gives you the game's own sound, with reverb and filters.
 - A Vulkan 1.3 graphics card with 8 GB of video memory or more. DLSS (DLAA and upscaling) needs an
   NVIDIA RTX card, FSR 4 a recent AMD card; FSR 3.1 runs on any card.
 
