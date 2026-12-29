@@ -4498,21 +4498,20 @@ void GenerateInst(Target& t, const InstPlan& p) {
             return;
         }
         fill_views(sys, rd, R<u32>(sys + 0xa4), true, InstSite2);
-        u32 flags = R<u32>(sys + 0x40);
-        if ((flags & 0x20000000u) != 0) {
-            if (live) {
-                W<u32>(sys + 0x40, flags & ~0x20000000u);
-                vcall(0x88, R<u64>(rd + 0x2a0), R<u64>(rd + 0x2b0), 0, 0, 0);
-                W<u32>(rd + 0x2d0, 1);
+        // The fur's state for the processor (a checkpoint is saved): the fur task (_FurControlManager) asks with these flags, on another thread, at any moment. The game makes the copy's target
+        // here at first use; we leave that to its own loop (ScanInst declines while a target is missing). Asked for after ScanInst looked: no target yet. The request then stays for the next
+        // pass (it was a copy into nothing, a crash seen once: 29 December 2026).
+        const auto copy_for_processor = [&](u32 flag, u32 to, u32 from) {
+            const u64 target = R<u64>(rd + to);
+            if (!live || (R<u32>(sys + 0x40) & flag) == 0 || target == 0) {
+                return;
             }
-            flags &= ~0x20000000u;
-        }
-        if ((flags & 0x2000000u) != 0 && live) {
-            Core::RareEvents::Note("instancing_flag_0x2000000", fmt::format("system {:#x}, flags {:#x}: the second resource copy of loop 2 (never verified before)", sys, flags));
-            W<u32>(sys + 0x40, flags & ~0x2000000u);
-            vcall(0x88, R<u64>(rd + 0x2a8), R<u64>(rd + 0x2b8), 0, 0, 0);
+            std::atomic_ref<u32>(*reinterpret_cast<u32*>(sys + 0x40)).fetch_and(~flag);
+            vcall(0x88, target, R<u64>(rd + from), 0, 0, 0);
             W<u32>(rd + 0x2d0, 1);
-        }
+        };
+        copy_for_processor(0x20000000u, 0x2a0, 0x2b0);
+        copy_for_processor(0x2000000u, 0x2a8, 0x2b8);
     });
     // ---- the scene's pass mask: the scene block and loops 3 to 5
     const u32 mask = R<u32>(F);
