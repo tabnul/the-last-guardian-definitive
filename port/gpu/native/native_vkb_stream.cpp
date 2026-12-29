@@ -400,6 +400,8 @@ struct Rec {
     std::vector<std::tuple<vk::Buffer, u64, u64, u32>> capture_buffers; ///< note 91: buffer ranges of captured draws, copied at the pass end (with their file index)
     u32 jobs_in_cmd = 0;
     bool express = false;                ///< the physics question's own parcel: goes to the queue out of the values' order, with a timeline of its own
+    bool lane = false;                   ///< (with express) its command buffers go to the question's own queue
+    u64 need = 0;                        ///< (lane) the submission of the stream it waits for on the card
     u64 express_value = 0;               ///< its value there
     std::vector<Use> question_uses;      ///< what it uses (the counters' memory left out)
     std::vector<Met> met;                ///< (not the question) what this command buffer does with memory physics work uses
@@ -444,7 +446,8 @@ thread_local Rec* t_rec = &shared_rec;
 constexpr u8 QuestionQueue = 1;
 std::atomic<u64> express_opened_ns{0}; ///< when the parcel that is open was opened
 std::atomic<u64> express_cover{0}; ///< a parcel is taken and not on the queue yet: submissions from this value on wait for it (0: none)
-vk::Semaphore express_timeline{};
+vk::Semaphore express_timeline{}, lane_timeline{}; ///< the question's parcels: on the graphics queue; on a queue of their own (QuestionLane)
+std::atomic<u64> lane_sent{0};                    ///< the newest parcel on that queue: the next submission waits for it on the card
 std::atomic<u64> uploads_last{0}; ///< the newest submission on the queue with such a job in it
 std::atomic<u64> uploads_made{0}, uploads_sent{0}; ///< jobs that bring a buffer's first data: made; on the queue
 u64 question_after_physics = 0, question_after_wait = 0; ///< (resolver) the newest submission with physics work in it / with a wait mark of the physics queue behind it
@@ -562,7 +565,7 @@ bool MakeBuffer(u64 size, VkBufferUsageFlags usage, bool host, OwnedBuffer& out)
 u64 SubmitLocked();
 void MakePool() {
     if (!t_rec->pool) {
-        t_rec->pool = instance->GetDevice().createCommandPool({.flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer, .queueFamilyIndex = instance->GetGraphicsQueueFamilyIndex()}).value;
+        t_rec->pool = instance->GetDevice().createCommandPool({.flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer, .queueFamilyIndex = t_rec->lane ? instance->GetQuestionFamily() : instance->GetGraphicsQueueFamilyIndex()}).value;
     }
 }
 vk::CommandBuffer Begin() {
@@ -1858,12 +1861,31 @@ u64 SubmitLocked() {
         cmd_infos[cmd_count++] = vk::CommandBufferSubmitInfo{.commandBuffer = t_rec->current};
 #endif
     }
-    const vk::SemaphoreSubmitInfo signal{.semaphore = express ? express_timeline : timeline, .value = express ? t_rec->express_value : value, .stageMask = vk::PipelineStageFlagBits2::eAllCommands};
+    // The question's own queue: the parcel waits for the submissions it needs (Express::need), the next submission of the stream waits for the parcel (it may use what the parcel wrote,
+    // and its end means that the parcel is over too)
+    static u64 lane_waited = 0; // (the stream's submissions come one at a time here)
+    vk::SemaphoreSubmitInfo wait_for{.stageMask = vk::PipelineStageFlagBits2::eAllCommands};
+    if (t_rec->lane) {
+        if (t_rec->need != 0) {
+            wait_for.semaphore = timeline, wait_for.value = std::exchange(t_rec->need, 0ull);
+        }
+    } else if (!express) {
+        if (const u64 sent = lane_sent.load(std::memory_order_acquire); sent > lane_waited) {
+            wait_for.semaphore = lane_timeline, wait_for.value = sent, lane_waited = sent;
+        }
+    }
+    const vk::SemaphoreSubmitInfo signal{.semaphore = t_rec->lane ? lane_timeline : express ? express_timeline : timeline, .value = express ? t_rec->express_value : value, .stageMask = vk::PipelineStageFlagBits2::eAllCommands};
     // F2b G4b: the work goes with the Reflex id of the frame the render thread is on (none unless Reflex runs)
     const VkLatencySubmissionPresentIdNV latency{.sType = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV, .pNext = nullptr, .presentID = VkbVulkan::Reflex::SubmitId()};
-    const vk::SubmitInfo2 submit{.pNext = latency.presentID != 0 ? &latency : nullptr, .commandBufferInfoCount = cmd_count, .pCommandBufferInfos = cmd_infos.data(),
+    const vk::SubmitInfo2 submit{.pNext = latency.presentID != 0 ? &latency : nullptr, .waitSemaphoreInfoCount = wait_for.semaphore ? 1u : 0u, .pWaitSemaphoreInfos = &wait_for,
+                                 .commandBufferInfoCount = cmd_count, .pCommandBufferInfos = cmd_infos.data(),
                                  .signalSemaphoreInfoCount = 1, .pSignalSemaphoreInfos = &signal};
-    {
+    if (t_rec->lane) { // (only the question's thread uses this queue: no lock)
+        if (const vk::Result result = instance->GetQuestionQueue().submit2(submit); result != vk::Result::eSuccess) {
+            LOG_ERROR(Render_Vulkan, "vkb: the physics question's submit failed: {}", vk::to_string(result));
+        }
+        lane_sent.store(t_rec->express_value, std::memory_order_release);
+    } else {
         const u64 lock_from = FrameTimeline::capture_active.load(std::memory_order_relaxed) ? FrameTimeline::Now() : 0;
         std::scoped_lock queue_lock{VkbVulkan::Scheduler::submit_mutex};
         if (lock_from != 0) {
@@ -3169,7 +3191,9 @@ struct Express {
     u32 jobs_ahead = 0; ///< in `cover`, in front of the question
     std::atomic<u32> news{0};       ///< (counted under m, so that a sleeper misses none)
     std::condition_variable called; ///< news came
-    Rec rec;
+    Rec rec, lane_rec;              ///< for the graphics queue; for the question's own (a command pool belongs to one kind of queue)
+    bool lane = false;              ///< the open parcel goes over the question's own queue
+    u64 need = 0;                   ///< it waits on the card for the submissions up to this one
 } express;
 std::atomic<u64> c_present_gave_way{0}, c_present_gave_up{0};
 std::atomic<u64> c_early_jobs{0}, c_early_waits{0}, c_early_rest{0}, c_early_whole{0}, c_early_given_up{0}, c_watched{0}, c_slept{0};
@@ -3205,10 +3229,11 @@ void ExpressSleep(u32 seen, bool open) {
 /// The card has done the parcel: watched for up to a millisecond (QuestionWatch), else asleep. False: the device is lost
 bool ExpressDone(u64 value) {
     const vk::Device device = instance->GetDevice();
+    const vk::Semaphore done = t_rec->lane ? lane_timeline : express_timeline;
     if ((Core::TestDelay::QuestionWays() & Core::TestDelay::QuestionWatch) != 0) {
         const u64 until = RecNs() + 1'000'000;
         do {
-            if (device.getSemaphoreCounterValue(express_timeline).value >= value) {
+            if (device.getSemaphoreCounterValue(done).value >= value) {
                 c_watched.fetch_add(1, std::memory_order_relaxed);
                 return true;
             }
@@ -3218,8 +3243,8 @@ bool ExpressDone(u64 value) {
         } while (RecNs() < until);
     }
     c_slept.fetch_add(1, std::memory_order_relaxed);
-    while (device.getSemaphoreCounterValue(express_timeline).value < value) {
-        const vk::SemaphoreWaitInfo wait{.semaphoreCount = 1, .pSemaphores = &express_timeline, .pValues = &value};
+    while (device.getSemaphoreCounterValue(done).value < value) {
+        const vk::SemaphoreWaitInfo wait{.semaphoreCount = 1, .pSemaphores = &done, .pValues = &value};
         if (device.waitSemaphores(wait, 100'000'000ull) == vk::Result::eErrorDeviceLost) {
             LOG_ERROR(Render_Vulkan, "vkb: device lost while waiting for the physics question");
             return false;
@@ -3231,7 +3256,7 @@ void ExpressThread() {
     Common::SetCurrentThreadName("vkb:Question");
     on_recorder = true;
     t_rec = &express.rec;
-    t_rec->express = true;
+    express.rec.express = express.lane_rec.express = express.lane_rec.lane = true;
     std::deque<Went> went; // checked when what they passed is on the queue
     std::vector<Express::Coming> mine;
     std::vector<std::unique_ptr<Job>> kept; // (check)
@@ -3244,11 +3269,14 @@ void ExpressThread() {
         {
             std::scoped_lock lock{express.m};
             mine.swap(express.coming);
+            if (n == 0) { // (a new parcel)
+                t_rec = express.lane ? &express.lane_rec : &express.rec;
+            }
             t_rec->value = express.value;
             if (express.go) { // (with the last jobs: everything is here)
                 go = true, express.go = false;
                 told = std::move(express.told), express.told = nullptr;
-                t_rec->asked = express.asked;
+                t_rec->asked = express.asked, t_rec->need = express.need;
                 passed.from = express.from, passed.cover = express.cover, passed.jobs = express.jobs_ahead;
             }
         }
@@ -3343,6 +3371,8 @@ bool Refused(First why) {
 namespace {
 // (the resolver's)
 bool express_open = false;  ///< a parcel takes the question's jobs while the game still makes them
+bool express_lane = false;  ///< it goes over the question's own queue
+std::atomic<u64> c_lane{0};
 bool express_quiet = false; ///< nothing in it waits for work on the card so far
 u64 express_waited = 0;     ///< its jobs from here on wait for everything up to this submission
 u32 express_jobs = 0;
@@ -3386,6 +3416,7 @@ void OpenExpress() {
     std::call_once(started, [] {
         const vk::SemaphoreTypeCreateInfo type{.semaphoreType = vk::SemaphoreType::eTimeline, .initialValue = 0};
         express_timeline = instance->GetDevice().createSemaphore({.pNext = &type}).value;
+        lane_timeline = instance->GetDevice().createSemaphore({.pNext = &type}).value;
         std::thread{ExpressThread}.detach();
     });
     // it counts as part of the submission that is open now or comes next: that one waits until the parcel is on the queue, so when it is done the parcel is too
@@ -3393,7 +3424,11 @@ void OpenExpress() {
     {
         std::scoped_lock lock{express.m};
         express.value = value;
+        // (first contents still on their way in the upload batch: that one has no number of the stream, the graphics queue's order is needed)
+        express.lane = express_lane = (Core::TestDelay::QuestionWays() & Core::TestDelay::QuestionLane) != 0 && instance->HasQuestionQueue() && Upload::Done();
+        express.need = 0;
     }
+    c_lane += express_lane;
     express_quiet = true, express_waited = 0, express_jobs = 0;
     express_opened_ns.store(RecNs(), std::memory_order_relaxed);
     express_cover.store(value, std::memory_order_release);
@@ -3402,7 +3437,9 @@ void OpenExpress() {
 void Come(std::unique_ptr<Job> job) {
     bool wait = false;
     const u64 needs = NeedsUpTo();
-    if ((Core::TestDelay::QuestionWays() & Core::TestDelay::QuestionNoWait) == 0) {
+    if (express_lane) {
+        // (a semaphore, not a barrier: Go hands `needs` over)
+    } else if ((Core::TestDelay::QuestionWays() & Core::TestDelay::QuestionNoWait) == 0) {
         wait = express_jobs == 0; // (as every command buffer: for everything on the card)
     } else if (needs > express_waited || express_jobs == 0) {
         wait = needs > CompletedValue() || (express_jobs == 0 && !Upload::Done());
@@ -3420,6 +3457,7 @@ void Come(std::unique_ptr<Job> job) {
 void Go(std::function<void()> told, void* asked) {
     {
         std::scoped_lock lock{express.m};
+        express.need = express_lane ? NeedsUpTo() : 0;
         express.told = std::move(told), express.asked = static_cast<Core::AnswerTrace::Asked*>(asked);
         // what it passes: all that is not on the queue yet; without a wait at its front also what the card has not done yet
         express.from = express_quiet ? std::min(CompletedValue(), last_value.load(std::memory_order_acquire)) : last_value.load(std::memory_order_acquire);
@@ -3569,6 +3607,7 @@ nlohmann::json QuestionReport() {
     }
     j["check"] = {{"questions", c_check_questions.load()}, {"lists", c_check_lists.load()}, {"hits", c_check_hits.load()}, {"other_order", c_check_other_order.load()}, {"wrong", c_check_wrong.load()}};
     j["ran_together"] = c_together.load(), j["present_gave_way"] = c_present_gave_way.load(), j["present_gave_up"] = c_present_gave_up.load();
+    j["over_its_own_queue"] = c_lane.load();
     j["early"] = {{"jobs", c_early_jobs.load()}, {"whole_questions", c_early_whole.load()}, {"part_of_a_question", c_early_rest.load()}, {"waits_inside", c_early_waits.load()}, {"given_up", c_early_given_up.load()}, {"watched", c_watched.load()}, {"slept", c_slept.load()}};
     j["jobs"] = c_first_jobs.load(), j["submissions_passed_and_checked"] = c_overtaken.load(), j["shared_memory_found"] = c_watched_hits.load(), j["submissions_not_checked"] = c_unchecked.load(), j["uses_compared"] = c_passed_uses[0].load(), j["in_the_same_buffer"] = c_passed_uses[1].load(), j["uses_behind_the_question"] = c_passed_uses[2].load(), j["first_uploads"] = {uploads_made.load(), uploads_sent.load()};
     return j;
