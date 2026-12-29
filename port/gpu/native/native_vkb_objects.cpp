@@ -2062,15 +2062,30 @@ void CensusFrame();
 }
 
 std::atomic<u64> frame_ring_handle{0}, frame_ring_in_place_begin{0}, frame_ring_in_place_end{0};
+namespace {
+/// The last ring the host import had no window for, and its imports at that time: the same question has the same answer until one of the three changes
+std::atomic<u64> ring_no_base{0}, ring_no_size{0};
+std::atomic<u32> ring_no_imports{0};
+} // namespace
+
 void NoteFrameRing(u64 base, u64 size) {
     if (frame_ring_base.load(std::memory_order_relaxed) != base || frame_ring_handle.load(std::memory_order_relaxed) == 0) {
         frame_ring_base.store(base, std::memory_order_relaxed);
         frame_ring_size.store(size, std::memory_order_relaxed);
-        if (device_ready && host_import && host_import->Available()) {
+        if (device_ready && host_import && host_import->Available()) { // (not ready: nothing is remembered, asked again)
+            const u32 imports = host_import->ImportedChunks();
+            if (ring_no_base.load(std::memory_order_acquire) == base && ring_no_size.load(std::memory_order_relaxed) == size &&
+                ring_no_imports.load(std::memory_order_relaxed) == imports) {
+                return;
+            }
             if (const VkbVulkan::HostImport::Window w = host_import->Find(base, size); w.buffer) {
                 frame_ring_in_place_begin.store(w.offset, std::memory_order_relaxed);
                 frame_ring_in_place_end.store(w.offset + size, std::memory_order_relaxed);
                 frame_ring_handle.store(reinterpret_cast<u64>(static_cast<VkBuffer>(w.buffer)), std::memory_order_release);
+            } else { // (`imports` from before the question: an import made meanwhile asks once more)
+                ring_no_size.store(size, std::memory_order_relaxed);
+                ring_no_imports.store(imports, std::memory_order_relaxed);
+                ring_no_base.store(base, std::memory_order_release);
             }
         }
     }
