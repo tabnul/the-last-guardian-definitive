@@ -25,19 +25,42 @@ namespace {
 using namespace Core::NativeGuest;
 
 enum Bit : u32 { EmptyNameTable = 1, AdditivePose = 2, DifferencePose = 4, AllBits = 7 };
-std::atomic<bool> on{false}, check{false};
-std::atomic<u32> bits{AllBits};
-std::atomic<u64> c_checked{0}, c_different{0};
-std::atomic<u64> c_tables_left{0}, c_tables_swept{0};
-std::atomic<u64> c_added{0}, c_added_joints{0}, c_differences{0}, c_difference_joints{0};
+// The switches, on a cache line of their own: nobody writes to it while the game runs
+struct alignas(64) Switches {
+    std::atomic<bool> on{false}, check{false};
+    std::atomic<u32> bits{AllBits};
+} switches;
+
+// The counters: each thread its own (one writer, no lock, no line shared), summed up in Report
+enum Counter : u32 { Checked, Differences, TablesLeft, TablesSwept, Added, AddedJoints, Subtracted, SubtractedJoints, Counters };
+struct alignas(64) Counts {
+    std::array<std::atomic<u64>, Counters> n{};
+};
+std::array<Counts, 128> counts{}; ///< (the last one is shared by whoever comes after 127 threads)
+std::atomic<u32> n_counts{0};
+thread_local Counts* t_counts = nullptr;
+void Count(Counter what, u64 more = 1) {
+    if (t_counts == nullptr) {
+        t_counts = &counts[std::min<u32>(n_counts.fetch_add(1), counts.size() - 1)];
+    }
+    auto& n = t_counts->n[what];
+    n.store(n.load(std::memory_order_relaxed) + more, std::memory_order_relaxed);
+}
+u64 Sum(Counter what) {
+    u64 sum = 0;
+    for (const Counts& c : counts) {
+        sum += c.n[what].load(std::memory_order_relaxed);
+    }
+    return sum;
+}
 std::array<std::atomic<u64>, 4> first_different{}; ///< what, where, two words of it
 std::atomic<bool> have_first{false};
 
 bool Has(Bit bit) {
-    return on.load(std::memory_order_acquire) && (bits.load(std::memory_order_relaxed) & bit) != 0;
+    return switches.on.load(std::memory_order_acquire) && (switches.bits.load(std::memory_order_relaxed) & bit) != 0;
 }
 void Different(u64 what, u64 where, u64 a, u64 b) {
-    c_different.fetch_add(1, std::memory_order_relaxed);
+    Count(Differences);
     if (!have_first.exchange(true)) {
         first_different[0] = what, first_different[1] = where, first_different[2] = a, first_different[3] = b;
     }
@@ -53,12 +76,12 @@ using ClearFn = u64(PS4_SYSV_ABI*)(u64);
 u64 PS4_SYSV_ABI NameTableClear(u64 table) {
     static const ClearFn game = Original<ClearFn>("AnimNameTableClear");
     if (!Has(EmptyNameTable) || R<u32>(table + 0x1018) != 0) {
-        c_tables_swept.fetch_add(Has(EmptyNameTable), std::memory_order_relaxed);
+        Count(TablesSwept, Has(EmptyNameTable));
         return game(table);
     }
-    c_tables_left.fetch_add(1, std::memory_order_relaxed);
-    if (check.load(std::memory_order_relaxed)) {
-        c_checked.fetch_add(1, std::memory_order_relaxed);
+    Count(TablesLeft);
+    if (switches.check.load(std::memory_order_relaxed)) {
+        Count(Checked);
         for (u32 i = 0; i < 512; ++i) {
             if (const u64 head = R<u64>(table + 8ull * i); head != 0) { // (the game would free it)
                 Different(EmptyNameTable, table, i, head);
@@ -86,9 +109,9 @@ void PS4_SYSV_ABI AdditiveBlend(u64 out, u64 a, u64 b, u64 ref, float weight) {
     if (count == 0) {
         return;
     }
-    c_added.fetch_add(1, std::memory_order_relaxed);
-    c_added_joints.fetch_add(count, std::memory_order_relaxed);
-    if (check.load(std::memory_order_relaxed) && count <= MaxJoints) {
+    Count(Added);
+    Count(AddedJoints, count);
+    if (switches.check.load(std::memory_order_relaxed) && count <= MaxJoints) {
         thread_local std::vector<u8> before, theirs;
         auto* const joints = reinterpret_cast<u8*>(out + 0x10);
         before.assign(joints, joints + Bytes(count));
@@ -96,7 +119,7 @@ void PS4_SYSV_ABI AdditiveBlend(u64 out, u64 a, u64 b, u64 ref, float weight) {
         theirs.assign(joints, joints + Bytes(count));
         std::memcpy(joints, before.data(), before.size());
         Pose::AdditiveAll(out, a, b, ref, weight, count);
-        c_checked.fetch_add(count, std::memory_order_relaxed);
+        Count(Checked, count);
         for (u64 i = 0; i < theirs.size(); i += 4) {
             u32 ours_word, their_word;
             std::memcpy(&ours_word, joints + i, 4), std::memcpy(&their_word, theirs.data() + i, 4);
@@ -126,9 +149,9 @@ u64 PS4_SYSV_ABI DifferenceLoop(GuestHooks::MidContext* c) {
     const u32 count = static_cast<u32>(c->r13);
     const float weight = R<float>(c->rbp - 0x58);
     const u64 ref = R<u64>(R<u64>(c->rbp - 0x88) + 0xf0);
-    c_differences.fetch_add(1, std::memory_order_relaxed);
-    c_difference_joints.fetch_add(count, std::memory_order_relaxed);
-    if (check.load(std::memory_order_relaxed)) { // (ours into a copy; the game's loop runs; compared behind it)
+    Count(Subtracted);
+    Count(SubtractedJoints, count);
+    if (switches.check.load(std::memory_order_relaxed)) { // (ours into a copy; the game's loop runs; compared behind it)
         if (count <= MaxJoints) {
             t_shadow.pose.resize(0x10 + Bytes(count));
             std::memcpy(t_shadow.pose.data(), reinterpret_cast<const void*>(c->rbx), t_shadow.pose.size());
@@ -143,7 +166,7 @@ u64 PS4_SYSV_ABI DifferenceLoop(GuestHooks::MidContext* c) {
 u64 PS4_SYSV_ABI DifferenceDone(GuestHooks::MidContext* c) {
     if (t_shadow.out != 0 && t_shadow.out == c->rbx) {
         const auto* const theirs = reinterpret_cast<const u8*>(c->rbx);
-        c_checked.fetch_add(t_shadow.count, std::memory_order_relaxed);
+        Count(Checked, t_shadow.count);
         for (u64 i = 0x10; i < t_shadow.pose.size(); i += 4) {
             u32 ours_word, their_word;
             std::memcpy(&ours_word, t_shadow.pose.data() + i, 4), std::memcpy(&their_word, theirs + i, 4);
@@ -159,13 +182,15 @@ u64 PS4_SYSV_ABI DifferenceDone(GuestHooks::MidContext* c) {
 } // namespace
 
 void Switch(bool wanted) {
-    on.store(wanted, std::memory_order_release);
+    if (switches.on.load(std::memory_order_relaxed) != wanted) { // (no write when nothing changes: every worker reads this line)
+        switches.on.store(wanted, std::memory_order_release);
+    }
 }
 void SetCheck(bool wanted) {
-    check.store(wanted);
+    switches.check.store(wanted);
 }
 void SetBits(u32 wanted) {
-    bits.store(wanted & AllBits);
+    switches.bits.store(wanted & AllBits);
 }
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
@@ -176,9 +201,9 @@ u64 FindHandler(const char* name) {
                                                     : 0;
 }
 nlohmann::json Report() {
-    nlohmann::json j{{"on", on.load()}, {"bits", bits.load()}, {"checking", check.load()}, {"checked", c_checked.load()}, {"different", c_different.load()},
-                     {"name_tables", {{"left_alone", c_tables_left.load()}, {"swept", c_tables_swept.load()}}},
-                     {"additive", {{"calls", c_added.load()}, {"joints", c_added_joints.load()}}}, {"difference", {{"calls", c_differences.load()}, {"joints", c_difference_joints.load()}}}};
+    nlohmann::json j{{"on", switches.on.load()}, {"bits", switches.bits.load()}, {"checking", switches.check.load()}, {"checked", Sum(Checked)}, {"different", Sum(Differences)},
+                     {"name_tables", {{"left_alone", Sum(TablesLeft)}, {"swept", Sum(TablesSwept)}}},
+                     {"additive", {{"calls", Sum(Added)}, {"joints", Sum(AddedJoints)}}}, {"difference", {{"calls", Sum(Subtracted)}, {"joints", Sum(SubtractedJoints)}}}};
     if (have_first.load()) {
         j["first_different"] = {first_different[0].load(), first_different[1].load(), first_different[2].load(), first_different[3].load()};
     }

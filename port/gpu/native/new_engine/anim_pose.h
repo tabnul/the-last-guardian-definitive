@@ -279,6 +279,7 @@ __attribute__((target("avx2"))) inline void AdditiveAll(u64 out, u64 a, u64 b, u
     if (i < count) {
         Additive<One>(out, a, b, ref, w, i);
     }
+    _mm256_zeroupper(); // (the game never clears the upper halves itself, and old SSE code pays for them)
 }
 __attribute__((target("avx2"))) inline void DifferenceAll(u64 out, u64 v, u64 b, u64 ref, float weight, u32 count) {
     const float w = Weight(weight);
@@ -292,6 +293,7 @@ __attribute__((target("avx2"))) inline void DifferenceAll(u64 out, u64 v, u64 b,
     if (i < count) {
         Difference<One>(out, v, b, ref, w, i);
     }
+    _mm256_zeroupper(); // (the game never clears the upper halves itself, and old SSE code pays for them)
 }
 
 #undef ANIM_INLINE

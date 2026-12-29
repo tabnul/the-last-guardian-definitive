@@ -71,6 +71,7 @@ struct Hook {
     std::unique_ptr<Core::Prof::Site> prof_site;
     u64 offset{};
     Mode mode{Mode::Count};
+    bool dead_vectors{}; ///< Mode Mid: no vector register of the interrupted code is used after this point ("dead_vectors": true): none is saved
     u8* entry{};
 
     // header (64 bytes): u64 index, then for "args" hooks the ring of 64-byte entries:
@@ -405,8 +406,10 @@ bool EmitMidStub(Xbyak::CodeGenerator& c, Hook& hook, const u8* original, size_t
         c.push(r14);
         c.push(r15);
         c.sub(rsp, Fields + YmmBytes);
-        for (int i = 0; i < 16; ++i) {
-            c.vmovups(ptr[rsp + 32 * i], Xbyak::Ymm(i));
+        if (!hook.dead_vectors) {
+            for (int i = 0; i < 16; ++i) {
+                c.vmovups(ptr[rsp + 32 * i], Xbyak::Ymm(i));
+            }
         }
         c.mov(rax, reinterpret_cast<u64>(hook.entry));
         c.mov(ptr[rsp + YmmBytes], rax);
@@ -414,8 +417,12 @@ bool EmitMidStub(Xbyak::CodeGenerator& c, Hook& hook, const u8* original, size_t
         c.mov(ptr[rsp + YmmBytes + 8], rax);
     };
     const auto restore = [&] {
-        for (int i = 0; i < 16; ++i) {
-            c.vmovups(Xbyak::Ymm(i), ptr[rsp + 32 * i]);
+        if (hook.dead_vectors) {
+            c.vzeroupper();
+        } else {
+            for (int i = 0; i < 16; ++i) {
+                c.vmovups(Xbyak::Ymm(i), ptr[rsp + 32 * i]);
+            }
         }
         c.add(rsp, Fields + YmmBytes);
         c.pop(r15);
@@ -855,6 +862,7 @@ bool InstallForEboot(VAddr base, u64 image_size, bool game_only) {
                              : mode_name == "snap" ? Mode::Snap
                              : mode_name == "args" ? Mode::Args
                                                    : Mode::Count;
+                hook->dead_vectors = hook->mode == Mode::Mid && item.value("dead_vectors", false);
             }
             if (hook->mode == Mode::Call || hook->mode == Mode::Mid || hook->mode == Mode::Replace) {
                 hook->handler = NativeDraw::FindHandler(item.value("handler", std::string()));
