@@ -438,6 +438,8 @@ sensor. On the launcher's **Controls** page you can remap buttons, set stick dea
 trigger points, check for stick drift, and remap keyboard and mouse. See
 [port/packaging/README-player.md](port/packaging/README-player.md).
 
+- **Rumble off:** untick **Rumble during the game** on the Controller page, or **Rumble** under
+  Controls in the port's menu. It applies at once.
 - **Xbox button icons:** with an Xbox controller the game's button hints and its Controls screen
   (Options > Controls) show an Xbox pad, with the glow on the right button, and the launcher's
   Controller page draws one too. **Button icons**

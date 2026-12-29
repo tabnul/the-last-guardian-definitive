@@ -191,6 +191,10 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.audio_mute = std::atoi(value.c_str()) != 0;
         return;
     }
+    if (key == "rumble") {
+        v.rumble = value.empty() || std::atoi(value.c_str()) != 0;
+        return;
+    }
     if (key == "audio_surround") {
         v.audio_surround = std::atoi(value.c_str()) != 0;
         return;
@@ -916,6 +920,7 @@ void Save() {
     std::fprintf(file, "frame_generation=%d\n", v.frame_generation.load());
     std::fprintf(file, "audio_device=%s\naudio_surround=%d\naudio_mute=%d\n", v.audio_device.Get().c_str(),
                  int(v.audio_surround.load()), int(v.audio_mute.load()));
+    std::fprintf(file, "rumble=%d\n", int(v.rumble.load()));
     std::fprintf(file, "trophy_key=%s\ntrophy_popup=%d\n", v.trophy_key.Get().c_str(), int(v.trophy_popup.load()));
     std::fprintf(file, "shader_prebuild=%d\n", int(v.shader_prebuild.load()));
     std::fprintf(file,

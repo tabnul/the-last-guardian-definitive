@@ -191,6 +191,8 @@
  "The buttons drawn in the game's hints. Automatic follows what was used last: a controller, or the keyboard and mouse.",
  "Hide button hints",
  "The game's button hint boxes are never shown. The tutorial still runs in the background, so nothing is skipped.",
+ "Rumble",
+ "The controller vibrates when the game asks for it.",
  "Quit game (hold 2 seconds)",
  "In-game menu",
  "QA menu",

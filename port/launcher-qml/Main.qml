@@ -692,6 +692,7 @@ ApplicationWindow {
                             SettingRow { label: "Skip intro logos"; Toggle { width: parent.width; key: "skip_logos" } }
                             SettingRow { label: "Mouse speed"; Level { width: parent.width; key: "mouse_sensitivity"; from: 0.1; to: 5; step: 0.05; decimals: 2 } }
                             SettingRow { label: "Stick dead zone"; Level { width: parent.width; key: "stick_deadzone"; from: 0; to: 40; step: 1; decimals: 0; unit: " %" } }
+                            SettingRow { label: "Rumble"; Toggle { width: parent.width; key: "rumble" } }
                             SettingRow {
                                 label: "Game folder"
                                 last: true

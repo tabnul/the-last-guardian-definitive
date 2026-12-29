@@ -265,6 +265,9 @@ struct Values {
     std::atomic<bool> audio_surround{false};
     /// Mute game sound (tlg.ini audio_mute): silences the game and the trophy chime, live from the menu.
     std::atomic<bool> audio_mute{false};
+    /// Controller rumble (tlg.ini rumble, issue #194; src/runtime_pad.c through tlggpu_rumble): off = the
+    /// game's vibration never reaches the controller. Live from the menu.
+    std::atomic<bool> rumble{true};
     /// Controller button combos (Controls tab + launcher Controller page, tlg.ini pad_combo_*):
     /// PadCombo bits. Quit game (held 2 s, tlg_overlay.cpp), our menu (tlg_overlay.cpp) and the
     /// QA menu of level_select (tlg_lua.cpp) and photo mode on/off (tlg_overlay.cpp). Defaults are the combos the port always used.
