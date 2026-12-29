@@ -264,12 +264,12 @@ def private_home():
         s = read_json(theirs)
     except (OSError, ValueError) as e:
         stop(f"cannot read the game's place from {theirs}: {e}")
-    keep = {k: v for k, v in s.items() if k in ("game_dir", "system_lib_dir", "gpu_id") or re.search(r"_20\d\d_\d\d$", k)}
+    keep = {k: v for k, v in s.items() if k in ("game_dir", "gpu_id") or re.search(r"_20\d\d_\d\d$", k)}
     if not os.path.isdir(keep.get("game_dir", "")):
         stop(f"{theirs}: game_dir is not a folder")
     keep.update(display_mode="Fullscreen", resolution=SIZE, frame_rate="unlocked", vsync=False,
                 game_language="en", ui_language="en", skip_logos=True, auto_continue=False, update_check=False,
-                menu_music=False, native_audio=True, level_select=True,
+                menu_music=False, level_select=True,
                 show_fps=False, texpack_dir=os.path.join(WORK, "no-texture-pack"), classic_notice_shown=True)
     os.makedirs(os.path.dirname(mine), exist_ok=True)
     os.makedirs(user, exist_ok=True)

@@ -2,7 +2,7 @@
 
 This folder holds the code that runs TLG's original `eboot.bin` (PS4, CUSA03627 v1.03) on PC:
 
-- `scripts/`: prepares and links the eboot with the game's and the console's modules (`prepare.py`, `link_modules.py`);
+- `scripts/`: prepares and links the eboot with the game's own modules (`prepare.py`, `link_modules.py`);
 - `src/`: the loader (`probe.c`) and the runtime that reimplements the PS4 libraries (`runtime_*.c`, `runtime_tlg.c`);
 - `arico/`: the renderer (Vulkan); `gpu/` holds its build file, the third-party code and the DLSS bridge;
 - `ui/`: the in-game menu; `platform/`: window, settings and what the runtime and the renderer share; `app/`: what ties these to the loader;

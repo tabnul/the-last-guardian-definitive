@@ -249,7 +249,7 @@ MUTE_INI = {'audio_mute': '1'}
 BASE_SETTINGS = {'display_mode': 'Fullscreen', 'resolution': native_size(), 'frame_rate': '60', 'skip_logos': True,
                  'show_fps': False, 'debug_logging': False, 'debug_flags': {}, 'auto_continue': False, 'update_check': False,
                  'close_on_play': False, 'reopen_launcher': False, 'classic_notice_shown': True}
-FROM_OWNER = ('game_dir', 'system_lib_dir', 'texpack_dir', 'game_language', 'native_audio', 'gpu_id', 'frame_rate_2026_11')
+FROM_OWNER = ('game_dir', 'texpack_dir', 'game_language', 'gpu_id', 'frame_rate_2026_11')
 
 
 def ini_text(values):

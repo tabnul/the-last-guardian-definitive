@@ -86,7 +86,6 @@ class MenuConfirmTests(unittest.TestCase):
             self.assertEqual(tlg_run.menu_confirm({}), 'cross')
             self.assertEqual(tlg_run.menu_confirm({'menu_confirm': 'invalid'}), 'cross')
             with patch.object(tlg_run, 'window_icon', return_value=None), \
-                    patch.object(tlg_run, 'ngs2_module', return_value=None), \
                     patch.object(tlg_run, 'user_dir', return_value=ROOT / 'unused-test-user'), \
                     patch.object(tlg_run, 'probe_env', return_value={}):
                 settings = dict(tlg_run.DEFAULT_SETTINGS, menu_confirm='circle')

@@ -57,8 +57,6 @@ The game loader: files, audio, input, system calls, game fixes and crash reports
 | `TLG_NGS2_LOG` | 1 = on (default off) | debug | Sound mixer: logs unknown parameters, decoder errors and a summary every 30 s. |
 | `TLG_NGS2_REVERB` | pass \| mute (default unset = normal) | debug | Sound mixer: reverb buses pass their input through unprocessed (pass) or are silent (mute). |
 | `TLG_NGS2_SWITCH` | file path (default unset = off) | debug | Sound mixer: a file read twice a second with `reverb=` and `custom=` words, to switch TLG_NGS2_REVERB and TLG_NGS2_CUSTOM while playing. |
-| `TLG_NGS2_TRACE` | file path (default unset = off) | debug | Records how the game drives the native NGS2 sound library (creates, voice parameters, buffer layouts) into a summary file. |
-| `TLG_NGS2_TRACE_WAV` | file path, needs TLG_NGS2_TRACE (default off) | debug | Also writes the first render buffer (the mastered mix) as a float WAV file. |
 | `TLG_NGS2_USERFX` | 0 = off (default on) | debug | Sound mixer: `0` = do not call the game's own effect handlers. |
 | `TLG_NGS2_WAV` | file path (default unset = off) | debug | Sound mixer: writes the first render buffer as a float WAV file. |
 | `TLG_PAD_FILE` | file path (default unset = off) | test | Scripted input: button names, stick values and motion tokens in this file are held while listed; re-read when it changes. |
@@ -437,7 +435,6 @@ Read by the launcher, build.sh and the packaging and test scripts, not by the ga
 | `TLG_LTO` | CMake bool ON/OFF (default OFF on Windows/MSYS2, ON on Linux) | build | Passed to CMake as -DTLG_LTO: link-time optimization of the GPU library. |
 | `TLG_MODS_CONFIG` | path (default <user dir>/mods.json) | test | File holding which cheat mods are enabled or disabled. |
 | `TLG_PROC` | process name (default `tlg-probe`) | test | Name of the game process `tools/vkb-sweep/memsample.sh` samples for its once-a-second memory log. |
-| `TLG_NGS2` | native \| hle (set by the launcher) | player | Audio mixer: the port's own mixer (hle) or the console's firmware module (native). TLG_NGS2=hle before launch also turns native audio off. |
 | `TLG_NVIDIA_LIB_DIR` | path (default unset) | player | Extra folder searched first for the host NVIDIA Vulkan driver library by the Linux package. |
 | `TLG_PACKAGE_NAME` | name (default $PORT_SLUG-linux-x86_64 / $PORT_SLUG-windows-x86_64) | build | Name of the package folder and archive made by packaging/*/package.sh. |
 | `TLG_PGO` | generate \| merge \| use \| off (default: use when the profile exists) | build | build.sh: profile-guided build of the GPU library (instrumented build, merge the recordings into pgo/tlggpu.profdata, or use that profile). |

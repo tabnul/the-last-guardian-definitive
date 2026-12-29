@@ -2,9 +2,8 @@
  *
  * Written against the API surface traced from the console module in The Last Guardian and
  * Gravity Rush 2: ten functions, five rack types, and the
- * VoiceControl parameter blocks those games send. Nothing here is specific to one game; the
- * selection between this mixer and the firmware module is TLG_NGS2 (native = the console's
- * libSceNgs2.sprx linked as a module; anything else = this file).
+ * VoiceControl parameter blocks those games send. Nothing here is specific to one game.
+ * The console module itself (libSceNgs2.sprx) is not used any more.
  *
  * Model:
  *   - A system owns racks; a rack owns voices. Handles are host objects tagged with a magic.
@@ -27,7 +26,6 @@
  *     until the voice ends (blocks exhausted, release finished, STOP/KILL).
  *
  * Environment (TLG_ prefix; ports with another prefix alias it):
- *   TLG_NGS2=native|hle      firmware module or this mixer (default: this mixer)
  *   TLG_NGS2_LOG=1           unknown parameters, decoder errors, a summary every 30 s
  *   TLG_NGS2_WAV=<file>      writes render buffer 0 as float WAV (compare with the native mix)
  *   TLG_NGS2_USERFX=0        do not call the game's user FX handlers
@@ -528,7 +526,7 @@ static void biquad_run(const float c[5], float z[4], const float *in, float *out
 
 /* ---- Eight channels at a time ---- */
 /* The game's own code needs AVX, so every machine that runs it has it. Each step below is the scalar one with a channel (or a comb) in each lane:
- * the same operations in the same order, so the sound is the same bit for bit (tests/ngs2_replay.c). No FMA: it rounds differently. */
+ * the same operations in the same order, so the sound is the same bit for bit. No FMA: it rounds differently. */
 #define AVX __attribute__((target("avx")))
 typedef float Frames[MAX_GRAIN * MAX_CH] __attribute__((aligned(32)));
 AVX static inline void transpose8(__m256 r[8]) {
@@ -2600,15 +2598,7 @@ static const RuntimeExport exports[] = {
     {"sceNgs2VoiceControl", ngs2_voice_control}, {"sceNgs2VoiceGetState", ngs2_voice_state},
 };
 
-/* TLG_NGS2=native: libSceNgs2.sprx from the console firmware is linked as a module and its
- * exports must win, so nothing resolves here. */
-int runtime_ngs2_native(void) {
-    static int value = -1;
-    if (value < 0) { const char *v = switch_raw(TLG_NGS2); value = v && !strcmp(v, "native"); }
-    return value;
-}
 uintptr_t runtime_ngs2_resolve(const char *name) {
-    if (runtime_ngs2_native()) return 0;
     return RUNTIME_LOOKUP(exports, name);
 }
 /* Direct access by symbol name for the offline tests (tests/test_ngs2.c). */

@@ -31,7 +31,7 @@ TLG_SPEC_HIDDEN="${hidden[*]}" \
 
 dest=out/stage/$name
 rm -rf -- out/stage
-mkdir -p "$dest/out/gpu" "$dest/out/lib" "$dest/launcher" "$dest/system_lib"
+mkdir -p "$dest/out/gpu" "$dest/out/lib" "$dest/launcher"
 cp -r "out/pyi-dist/$PORT_NAME/." "$dest/"
 cp launcher/$PORT_ICON.png "$dest/launcher/"
 strip --strip-debug -o "$dest/out/tlg-probe" out/tlg-probe
@@ -98,9 +98,6 @@ elif sha=$(git rev-parse --short=7 HEAD 2>/dev/null); then printf 'v%s-%s
 # Line 2: the full commit, printed at the top of every game log (tlg_run.build_info).
 commit=${GITHUB_SHA:-$(git rev-parse HEAD 2>/dev/null || true)}
 if [[ -f "$dest/VERSION" && -n $commit ]]; then echo "commit $commit" >> "$dest/VERSION"; fi
-cat > "$dest/system_lib/README.txt" <<'TXT'
-Put libSceNgs2.sprx from your PS4 firmware (/system/common/lib) here for audio.
-TXT
 bash packaging/check_package.sh "$dest"
 mkdir -p dist
 tar -C out/stage -czf "dist/$name.tar.gz" "$name"

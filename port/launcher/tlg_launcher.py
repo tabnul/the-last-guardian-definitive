@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The Last Guardian launcher (Tkinter, Linux and Windows), in English plus language packs.
 
-Game folder, game and interface language, display, FPS overlay, VRAM budget and native audio;
+Game folder, game and interface language, display, FPS overlay, VRAM budget and sound;
 Play starts the game through tlg_run.py (the same code path as run_tlg.sh) and shows its log.
 Settings live in ~/.config/tlg-launcher/settings.json (%APPDATA% on Windows).
 """
@@ -158,7 +158,6 @@ TEXT = {
     'home_running': 'Running',
     'game': 'Game',
     'game_dir': 'Game folder',
-    'system_lib_dir': 'Console system modules',
     'browse': 'Browse…',
     'browse_zar': '.zar…',
     'browse_zar_tip': ('Pick a packed game file (.zar) instead of a folder. The game unpacks data while '
@@ -358,7 +357,6 @@ TEXT = {
     'color_saturation': 'Saturation (1 = unchanged)',
     'color_gamma': 'Gamma (1 = unchanged)',
     'audio': 'Audio',
-    'native_audio': 'Native audio (libSceNgs2.sprx from your console)',
     'audio_mute': 'Mute game sound',
     'audio_device': 'Output device',
     'audio_default': 'System default',
@@ -583,8 +581,6 @@ TEXT = {
     'mods_empty': 'No cheat XML files found in the mods folder yet.',
     'quit': 'Quit',
     'ready': 'Ready to play.',
-    'audio_native': 'Audio: native (console module found).',
-    'audio_builtin': 'Audio: built-in mixer. Sound problems may occur (echo, missing sounds). To fix: put libSceNgs2.sprx in the console system modules folder (Settings).',
     'missing': 'Missing',
     'game_file_wrong': 'A game file is a different version than the game needs ({detail}). Copy sce_module/libc.prx from your own base game dump back into the game folder, then start again.',
     'not_built': 'Port not built (run build.sh)',
@@ -2211,7 +2207,7 @@ class Launcher:
         game = section(left, self.t('game'))
         game.grid(sticky='ew', pady=(0, 8))
         game.columnconfigure(0, weight=1)
-        for row, key in enumerate(('game_dir', 'system_lib_dir', 'texpack_dir')):
+        for row, key in enumerate(('game_dir', 'texpack_dir')):
             ttk.Label(game, text=self.t(key)).grid(row=row * 2, column=0, columnspan=2, sticky='w')
             var = tk.StringVar(value=self.settings[key])
             var.trace_add('write', lambda *_: self.changed())
@@ -2229,7 +2225,6 @@ class Launcher:
         self.vars['texpack_dir'].trace_add('write', lambda *_: self.refresh_texture_pack())
         audio = section(left, self.t('audio'))
         audio.grid(sticky='ew')
-        self.check(audio, 0, 'native_audio')
         self.build_sound_output(audio)
 
         lang = section(right, self.t('language'))
@@ -3214,8 +3209,7 @@ class Launcher:
         text = self.status.cget('text')
         if self.process:
             text = f"{self.t('home_running')}  ·  {text}"
-        self.home.itemconfig(self.home_items['status'], text=text,
-                             fill=WARN if getattr(self, 'audio_warning', False) else MUTED)
+        self.home.itemconfig(self.home_items['status'], text=text, fill=MUTED)
         ready = self.play_ready()
         if self.page != 'home':
             self.home.itemconfig(self.home_items['play_box'], outline=ACCENT if ready else LINE,
@@ -3971,10 +3965,7 @@ class Launcher:
                              else f"{self.t('missing')}: {d}" for k, d in problems)
         else:
             text = self.t('ready')
-        # Built-in mixer: known sound problems (issue #90), so the status line turns red.
-        self.audio_warning = not tlg_run.ngs2_module(self.settings)
-        audio = self.t('audio_builtin') if self.audio_warning else self.t('audio_native')
-        self.status.configure(text=f'{text}  {audio}')
+        self.status.configure(text=text)
         self.play_button.configure(state='disabled' if tlg_run.blocking(problems) or self.process else 'normal')
         self.cache_button.configure(state='disabled' if self.process else 'normal')
         self.refresh_home()

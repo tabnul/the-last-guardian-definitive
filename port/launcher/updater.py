@@ -11,7 +11,7 @@ The steps, all in <port>/update/ (never in the package, so an update never ships
   4. restart    the new launcher is started and the old one quits.
 
 Never written: user/ (saves, settings, screenshots, trophies, shader cache) and any file that is not
-in the package (system_lib/libSceNgs2.sprx, logs, the player's own files). backup/ holds the replaced
+in the package (logs, the player's own files, system_lib/ of older versions). backup/ holds the replaced
 files of the last update (with update.json) until the next update, so the old version can be put back
 by hand. Files an older version had and the new one dropped stay where they are; they do no harm.
 """
