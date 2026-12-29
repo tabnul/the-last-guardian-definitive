@@ -365,6 +365,13 @@ if (WIN32)
     target_compile_options(audio-downmix-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
     target_include_directories(audio-downmix-test PRIVATE .. ../src)
     target_link_libraries(audio-downmix-test PRIVATE PkgConfig::SDL3 bcrypt -pthread)
+    # The guest's semaphores, event flags, mutexes and condition variables, without the game; run twice (the second time with TLG_DIRECT_WAIT=1, see below).
+    add_executable(sema-test EXCLUDE_FROM_ALL ../tests/test_sema.c ${TLG_RUNTIME} ../src/compat_win.c)
+    set_target_properties(sema-test PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
+    target_compile_options(sema-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+    target_include_directories(sema-test PRIVATE .. ../src)
+    target_link_libraries(sema-test PRIVATE tlggpu atrac9 onecore bcrypt ws2_32 -pthread)
+    target_link_options(sema-test PRIVATE -Wl,--disable-high-entropy-va)
     # tlg: the runtime memory table's reader-preferring lock (winpthreads' rwlock deadlocks nested readers).
     add_executable(rwlock-rp-test EXCLUDE_FROM_ALL ../tests/test_rwlock_rp.c)
     set_target_properties(rwlock-rp-test PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
@@ -614,6 +621,10 @@ foreach(test ${TLG_TARGETS})
         set_tests_properties(${test} PROPERTIES LABELS gpu)
     endif()
 endforeach()
+if (TARGET sema-test)
+    add_test(NAME sema-direct-test COMMAND sema-test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(sema-direct-test PROPERTIES TIMEOUT 300 ENVIRONMENT TLG_DIRECT_WAIT=1)
+endif()
 # Known failure, skipped in CI (TLG_TEST_NO_GPU): on a Windows host WITH SSE4A (the CPU is the
 # oracle) one rewrite mode leaves a different red zone. The game rewrites SSE4A only on CPUs without
 # it, so players never run this path. Not reproduced locally (no SSE4A here); see the hygiene
