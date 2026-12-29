@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The small waste of issue 83, each with a bit: TLG_TRIMS=BITS at start (default all, 127; 0 = off), live /test_delay?trims=BITS, counts under /trims.
+// The small waste of issue 83, each with a bit: TLG_TRIMS=BITS at start (default all, 383; 0 = off), live /test_delay?trims=BITS, counts under /trims.
 // Bit 1: the statistics of the draw path are counted by each thread for itself (Tally), not in one place all threads write to.
 // Bit 2: a thread that finds an engine lock taken pauses, then yields, before it sleeps (LockWait). The engine waits 100 us on a PS4 timer; a Windows sleep of 100 us was seen to last 1.8 ms in the game.
 // Bit 4: the window is cleared only when the picture leaves bars (vkb_presenter.cpp).
@@ -7,6 +7,7 @@
 // Bit 16: a draw is recorded without the variants' mutex (native_vkb_graphics.cpp, RecordHeld). Bits 8 and 16 belong together: with one alone the render thread waits at the other lock.
 // Bit 32: a compute job's flat user data: only the words its shader reads, straight from the engine's objects (native_vkb_compute.cpp, FlatWords), not the whole table walk.
 // Bit 64: a particle job's record count and first record are kept when our code writes them, not read back from the memory they went to; no sampler setting for a job without samplers.
+// Bit 256: the C library's sort swaps 8 bytes a round instead of one (native_sort_swaps.cpp).
 // Bit 128 (test only, not in the default): bit 32's words are also made the long way and compared (stats vkb.compute.flat_direct).
 #pragma once
 #include <array>
@@ -17,7 +18,7 @@
 #include <thread>
 #include <immintrin.h>
 namespace Core::Trims {
-enum : std::uint32_t { Counters = 1, Pauses = 2, Clear = 4, ScanTogether = 8, RecordFree = 16, FlatDirect = 32, KeepBatch = 64, FlatCheck = 128, All = 127 };
+enum : std::uint32_t { Counters = 1, Pauses = 2, Clear = 4, ScanTogether = 8, RecordFree = 16, FlatDirect = 32, KeepBatch = 64, FlatCheck = 128, SortWords = 256, All = 127 + 256 };
 inline const std::uint32_t at_start = [] { const char* e = std::getenv("TLG_TRIMS"); return e != nullptr && *e != 0 ? static_cast<std::uint32_t>(std::strtoul(e, nullptr, 10)) : std::uint32_t{All}; }();
 inline std::atomic<std::uint32_t> bits{at_start};
 /// The graphics card is chosen. A graphics unit inside the processor: the scans one after another (bit 8 off), unless TLG_TRIMS says otherwise. Measured on a Ryzen 4700U (29 December

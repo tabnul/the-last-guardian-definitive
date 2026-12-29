@@ -22,6 +22,7 @@
 #include "common/decoder.h"
 #include "common/logging/log.h"
 #include "common/memory_patcher.h"
+#include "native/native_sort_swaps.h"
 #include "native/native_builtin_data.h"
 #include "common/path_util.h"
 #include "native/shadps4/core/cpu_patches.h"
@@ -551,6 +552,10 @@ bool InstallHook(Hook& hook, u8* image_base, u64 image_size) {
 #endif
     hook.entry = entry;
     stub_at_offset[hook.offset] = stub;
+    if (static const char* map = std::getenv("TLG_HOOK_MAP"); map != nullptr && *map == '1') { // for profiles: which bridge an address belongs to (Ghidra addresses)
+        static std::ofstream out{Common::FS::GetUserPath(Common::FS::PathType::LogDir) / "hook_map.txt"};
+        out << fmt::format("{:08x} {} {:08x} {}\n", static_cast<u64>(stub - image_base) + 0x1000000, static_cast<u32>(hook.mode), hook.offset + 0x1000000, hook.name) << std::flush;
+    }
     LOG_INFO(Core, "guest hook '{}' installed at {:#x} ({} bytes displaced, mode {})", hook.name,
              reinterpret_cast<u64>(entry), displaced, hook.mode == Mode::Call   ? "call"
                  : hook.mode == Mode::Mid  ? "mid"
@@ -749,6 +754,7 @@ bool InstallForEboot(VAddr base, u64 image_size, bool game_only) {
     } ready_at_exit;
     NativeDraw::SetImageBase(base);
     stub_area_base = base;
+    SortSwaps::Install(base);
     if (!game_only) {
         InstallSpans(base, image_size);
     }
