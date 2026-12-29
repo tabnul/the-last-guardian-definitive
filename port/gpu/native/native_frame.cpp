@@ -757,7 +757,14 @@ bool JobDoneOff() {
 }
 /// A job's callback (+ 8) on its body, then the note the engine's job run gets from the hooks behind that call (NativeDraw::JobCallbackDone).
 void RunJobCallback(u64 job) {
-    reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(R<u64>(job + 8))(job + 0x30);
+    if (const u64 function = R<u64>(job + 8); TestDelay::TaskProfiling()) {
+        const u64 at = function - NativeDraw::ImageBase() + 0x1000000;
+        TestDelay::ProfileJob(at < 0x10000000 ? static_cast<u32>(at) : 0x0fffffffu); // (0x0fffffff: one of our own functions)
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(function)(job + 0x30);
+        TestDelay::ProfileJobEnd();
+    } else {
+        reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(function)(job + 0x30);
+    }
     if (!JobDoneOff()) {
         NativeDraw::JobCallbackDone(job);
     }

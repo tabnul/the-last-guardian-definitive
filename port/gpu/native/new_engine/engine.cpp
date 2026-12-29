@@ -36,6 +36,7 @@ Order OrderFrom(std::string_view text) {
 std::atomic<Order> wanted_order{[] { const char* e = std::getenv("TLG_NE_ORDER"); return OrderFrom(e != nullptr ? e : ""); }()};
 std::atomic<u32> wanted_parts{Number("TLG_NE_PARTS", UsualParts)}, parts{0}; ///< asked for; in force (taken over between two steps)
 std::atomic<bool> in_step{false};
+std::atomic<u32> body_helpers{330};
 std::atomic<u64> c_game_runs{0};
 
 /// 0x01e4a040 (job system): one run of the task graph, called by the app's frame update on the main thread
@@ -76,12 +77,15 @@ bool On() {
             LOG_WARNING(Core, "NEW ENGINE: our scheduler and our plan run the game step (TLG_NEW_ENGINE=1; an experiment, expect mistakes)");
         }
         if (std::getenv("TLG_NEW_ENGINE") != nullptr) { // (also with 0: the page's picture command, to compare with the game's way)
-            DebugServer::Register("/new_engine", "the new engine for the game step: report; ?order=game|safe|new, ?parts=bits (1 places, 4 slices, 8 main thread works), ?spin=us, ?step=1 (the tasks of the last step with their times), ?open=1 (every task with something open), ?check=1 (compare objects at rest; 2: ask the game for every animation answer as well), ?shot=path (the next picture)", [](const DebugServer::Params& p) {
+            DebugServer::Register("/new_engine", "the new engine for the game step: report; ?order=game|safe|new, ?parts=bits (1 places, 4 slices, 8 main thread works, 32 bodies around the physics), ?spin=us, ?step=1 (the tasks of the last step with their times), ?open=1 (every task with something open), ?check=1 (compare objects at rest; 2: ask the game for every animation answer as well), ?shot=path (the next picture)", [](const DebugServer::Params& p) {
                 if (const auto it = p.find("order"); it != p.end()) {
                     wanted_order.store(OrderFrom(it->second));
                 }
                 if (const auto it = p.find("parts"); it != p.end()) {
                     wanted_parts.store(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 0)) & AllParts);
+                }
+                if (const auto it = p.find("body_helpers"); it != p.end()) {
+                    body_helpers.store(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 10)));
                 }
                 if (const auto it = p.find("spin"); it != p.end()) {
                     Workers::SetSpin(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 10)));
@@ -101,6 +105,10 @@ bool On() {
 }
 bool Has(Part part) {
     return On() && (parts.load(std::memory_order_acquire) & static_cast<u32>(part)) != 0;
+}
+u32 BodyHelpers(u32 task) {
+    const u32 three = body_helpers.load(std::memory_order_relaxed);
+    return task == 0 ? three / 100 % 10 : task == 1 ? three / 10 % 10 : three % 10;
 }
 Order WantedOrder() {
     return wanted_order.load(std::memory_order_relaxed);

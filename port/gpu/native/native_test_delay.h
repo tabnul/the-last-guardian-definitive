@@ -38,6 +38,11 @@ void AtTaskEnd(u32 id);
 /// step runs (Task:PhysicsUpdatePhase0 entered, Task:PhysicsEndPhase0 not yet ended), at most k7_cap_us (default 3000). Test only.
 void AtTaskStart(u32 id);
 
+/// /task_profile: a job of the game's scheduler runs on this thread (`function`: its callback, Ghidra address), shown as "job <address>". Only while a profile runs
+[[nodiscard]] bool TaskProfiling();
+void ProfileJob(u32 function);
+void ProfileJobEnd();
+
 /// K2 (design review 2026-12-01): /test_delay?no_capture=1 makes every engine draw return before our capture, live (TLG_VKB_TEST_NO_CAPTURE=1 does it from
 /// the start); ?off=1 clears it. Kill experiment only: nothing is drawn.
 [[nodiscard]] bool NoCapture();

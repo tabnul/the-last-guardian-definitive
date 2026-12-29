@@ -25,13 +25,17 @@ enum class Part : u32 {
     // 2 was "do not wait for the card's answer": the boy on Trico stood still for a step now and then (grip test, 26 December 2026). Not brought over
     Slices = 4,   ///< the walks over the bodies before and after the physics in small portions for whoever is free
     MainWorks = 8, ///< the main thread runs jobs too while a step runs (no gain on the laptop, 26 December 2026: off unless asked for)
+    Bodies = 32,  ///< the bodies around the physics step: both lists in one go, shared out by our workers instead of the game's jobs, and the flat list at the end of the physics
     // 16 was our own deciding part of a character's animation: no gain on the RTX 4090 (29 December 2026). It stays in branch opus-new-engine
 };
-constexpr u32 AllParts = 13, UsualParts = 5;
+constexpr u32 AllParts = 45, UsualParts = 37;
 /// On, and this part of it as well (TLG_NE_PARTS, /new_engine?parts=bits; UsualParts by default). A change counts from the next step on
 [[nodiscard]] bool Has(Part part);
 /// TLG_NEW_ENGINE=1 was set. Only then the hooks with a "new_engine_" handler are made: without it nothing of this costs anything
 [[nodiscard]] bool Asked();
+
+/// Part "bodies": helpers called for the walks of 0 PhysicsBegin, 1 PhysicsBeginPhase0, 2 PhysicsEndPhase0 (/new_engine?body_helpers=three digits)
+[[nodiscard]] u32 BodyHelpers(u32 task);
 
 /// Which order the tasks of a step get: the game's own inputs; ours with every order nobody has judged yet kept; ours
 enum class Order : u32 { Game, Safe, New };

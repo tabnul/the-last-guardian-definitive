@@ -212,6 +212,18 @@ void SlotPop() {
     }
 }
 
+} // namespace
+bool TaskProfiling() {
+    return task_profiling.load(std::memory_order_relaxed);
+}
+void ProfileJob(u32 function) {
+    SlotPush(function);
+}
+void ProfileJobEnd() {
+    SlotPop();
+}
+namespace {
+
 // K4: the game's kernel semaphores (src/runtime_sema.c): meters in TSC cycles and the spin-before-sleep setting, handed over at boot
 void (*sema_meters_fn)(u64*, int) = nullptr;
 volatile u64* sema_spin_cycles = nullptr;
@@ -835,6 +847,8 @@ nlohmann::json LayoutEndpoint(const Core::DebugServer::Params& p) {
 nlohmann::json TaskProfile(const Core::DebugServer::Params& p) {
     nlohmann::json j;
 #ifdef _WIN32
+    const u32 stacks_of = p.contains("stacks") ? static_cast<u32>(std::strtoul(p.at("stacks").c_str(), nullptr, 16)) : 0u; // a job's callback: its samples with the chain of callers
+    auto stacks = nlohmann::json::array();
     const double seconds = p.contains("seconds") ? std::atof(p.at("seconds").c_str()) : 8.0;
     const u32 hz = p.contains("hz") ? static_cast<u32>(std::strtoul(p.at("hz").c_str(), nullptr, 10)) : 1000u;
     const u64 base = Core::GuestHooks::EbootBase();
@@ -861,14 +875,36 @@ nlohmann::json TaskProfile(const Core::DebugServer::Params& p) {
                 continue;
             }
             CONTEXT ctx{};
-            ctx.ContextFlags = CONTEXT_CONTROL;
+            ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
             const bool ok = GetThreadContext(handles[i], &ctx) != 0;
             const u32 task = task_slots[i].task.load(std::memory_order_relaxed);
+            std::array<u64, 40> chain{};
+            u32 links = 0;
+            if (ok && stacks_of != 0 && task == stacks_of && stacks.size() < 30000) { // (the game keeps frame pointers; read through the system, a wrong one only ends the chain)
+                chain[links++] = ctx.Rip;
+                for (u64 frame = ctx.Rbp, two[2]; links < chain.size(); frame = two[0]) {
+                    SIZE_T got = 0;
+                    if (frame < 0x10000 || (frame & 7) != 0 || ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(frame), two, 16, &got) == 0 || got != 16) {
+                        break;
+                    }
+                    chain[links++] = two[1];
+                    if (two[0] <= frame) {
+                        break;
+                    }
+                }
+            }
             ResumeThread(handles[i]);
             if (!ok) {
                 continue;
             }
             const u64 off = ctx.Rip >= base && ctx.Rip - base < 0x8000000ull ? ctx.Rip - base : 0xffffffffull;
+            if (links != 0) {
+                auto one = nlohmann::json::array();
+                for (u32 k = 0; k < links; ++k) {
+                    one.push_back(chain[k] >= base && chain[k] - base < 0x8000000ull ? chain[k] - base + 0x1000000 : 0);
+                }
+                stacks.push_back(std::move(one));
+            }
             ++counts[(static_cast<u64>(task) << 32) | off];
             if (off == 0xffffffffull) {
                 ++host[task][ctx.Rip];
@@ -892,6 +928,7 @@ nlohmann::json TaskProfile(const Core::DebugServer::Params& p) {
         per_total[static_cast<u32>(k >> 32)] += c;
     }
     j["samples"] = samples;
+    j["stacks"] = std::move(stacks);
     j["threads"] = n_slots;
     j["seconds"] = seconds;
     j["hz"] = hz;
@@ -900,7 +937,7 @@ nlohmann::json TaskProfile(const Core::DebugServer::Params& p) {
     std::scoped_lock lock{task_names_mutex};
     for (auto& [task, list] : per) {
         std::sort(list.begin(), list.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
-        const std::string name = task == ~0u ? std::string{"(none)"} : task < MaxTaskIds && !task_names[task].empty() ? task_names[task] : fmt::format("span {}", task);
+        const std::string name = task == ~0u ? std::string{"(none)"} : task < MaxTaskIds && !task_names[task].empty() ? task_names[task] : task >= MaxTaskIds ? fmt::format("job {:08x}", task) : fmt::format("span {}", task);
         auto& t = tasks[name];
         t["samples"] = per_total[task];
         auto& top = t["top"] = nlohmann::json::array();
@@ -971,7 +1008,7 @@ void RegisterEndpoint() {
         Core::DebugServer::Register("/test_layout",
                                     "K1 / K6 thread layout test: ?render=mask&backend=mask&engine=mask&havok=mask&other=mask (logical CPU bits), ?prio_<group>=-2..2 (thread priority), ?off=1; no arguments: the state",
                                     LayoutEndpoint);
-        Core::DebugServer::Register("/task_profile", "?seconds=8&hz=1000: samples every thread that runs engine task spans; per task the game-image addresses (spans file on)",
+        Core::DebugServer::Register("/task_profile", "?seconds=8&hz=1000: samples every thread that runs engine task spans; per task the game-image addresses (spans file on); jobs by their callback; ?stacks=<callback, hex>: that job's samples with their callers",
                                     TaskProfile);
         if (d_render.load() + d_resolver.load() + d_record.load() + d_gpu.load() + d_present.load() != 0 || !tasks_asked.empty()) {
             LOG_WARNING(Core, "TEST DELAY ON at start: render {} us, resolver {} us, record {} us, gpu {} us, present {} us, tasks '{}'", d_render.load(),

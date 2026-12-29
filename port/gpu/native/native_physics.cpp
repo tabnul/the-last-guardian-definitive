@@ -18,7 +18,9 @@
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
 #include "native/native_physics.h"
+#include "native/native_world.h"
 #include "native/new_engine/engine.h"
+#include "native/new_engine/workers.h"
 
 namespace Core::NativePhysics {
 using namespace Core::NativeGuest;
@@ -341,6 +343,19 @@ struct Portions {
 bool Sliced() {
     return NewEngine::Has(NewEngine::Part::Slices);
 }
+/// New engine (part "bodies"): `n` entries in some 20 portions, shared out by our own workers. No job of the game is made, nobody waits for a helper that has not started
+bool BodiesOurs() {
+    return NewEngine::Has(NewEngine::Part::Bodies);
+}
+template <class Walk>
+void Share(u32 n, u32 task, Walk walk) {
+    const u32 step = std::max(8u, (n + 19) / 20), helpers = NewEngine::BodyHelpers(task);
+    if (helpers == 0) {
+        walk(0u, n);
+        return;
+    }
+    NewEngine::Workers::Each((n + step - 1) / step, [&](u32 i) { walk(i * step, std::min(n, (i + 1) * step)); }, helpers);
+}
 /// The engine's parallel walk over an array (`array`, count `n`): up to 0x13 entries the caller walks them all; above, four pool jobs
 /// (`job`, payload vtable `vtable`; payload + 0x10 the holder of the manager, + 0x18 the array, + 0x20 / + 0x24 the range, + 0x28 the
 /// done counter) take a fifth each and the caller walks the rest, then waits for the four.
@@ -348,6 +363,10 @@ template <class Walk>
 void Spread(u64 job, u64 vtable, u64 holder, u64 array, u32 n, Walk walk) {
     if (n <= 0x13) {
         walk(0u, n);
+        return;
+    }
+    if (BodiesOurs()) {
+        Share(n, job == 0x01db8d80 ? 2 : 0, walk);
         return;
     }
     if (Sliced()) {
@@ -411,7 +430,18 @@ void BeginPhase0(u64 p) {
         std::memcpy(ctx.bytes, &p, 8);
         std::memcpy(reinterpret_cast<u8*>(&ctx) + 8, &step, 0x10);
         const u64 lists[2] = {p + 0x270, p + 0x288};
-        if (Sliced()) { // (the same four walks, each in portions; one after the other as in the game)
+        if (BodiesOurs()) {
+            // First round over both lists at once: a body (01f99af0) copies its place out of the physics world, a joint (01f9c330) looks whether its two bodies and itself are in it. Both only
+            // read the world and write themselves. Second round: a body (01f99c30) may enter or leave the world and take its joints out, a joint (01f9c4c0) enters or leaves after that: bodies first
+            const u32 first = R<u32>(lists[0] + 8), joints = R<u32>(lists[1] + 8);
+            const u64 second = reinterpret_cast<u64>(&ctx) + 8;
+            Share(first + joints, 1, [&](u32 lo, u32 hi) {
+                TellEach(lists[0], 0x30, with_step, lo, std::min(hi, first));
+                TellEach(lists[1], 0x30, with_step, std::max(lo, first) - first, std::max(hi, first) - first);
+            });
+            Share(first, 1, [&](u32 lo, u32 hi) { TellEach(lists[0], 0x38, second, lo, hi); });
+            Share(joints, 1, [&](u32 lo, u32 hi) { TellEach(lists[1], 0x38, second, lo, hi); });
+        } else if (Sliced()) { // (the same four walks, each in portions; one after the other as in the game)
             for (const u64 list : lists) {
                 Spread(0x01db88f0, 0x026eb210, reinterpret_cast<u64>(&with_step), list, R<u32>(list + 8), [&](u32 lo, u32 hi) { TellEach(list, 0x30, with_step, lo, hi); });
             }
@@ -451,7 +481,7 @@ void EndPhase0(u64 p) {
             for (u32 i = 0; i < n; ++i) {
                 tell(i);
             }
-        } else if (Sliced()) {
+        } else if (BodiesOurs() || Sliced()) {
             Spread(0x01db8d80, 0x026eb250, reinterpret_cast<u64>(&ctx), list, n, [&](u32 lo, u32 hi) { TellEach(list, 0x40, step_copy, lo, hi); });
         } else {
             const u32 fifth = n / 5;
@@ -473,7 +503,10 @@ void EndPhase0(u64 p) {
                 std::this_thread::yield();
             }
         }
-        CallA(0x01e6d7e0, R<u64>(R<u64>(Global(App)) + 0x108));
+        // every object brought up to date (World_Transform). The game's walk makes a job for each tree and tells the flat list that somebody else was there; ours stops only where something moved
+        if (!BodiesOurs() || NativeWorld::WorldTransform(0, 0, 0, 0, 0, 0, 0, 0) == 0) {
+            CallA(0x01e6d7e0, R<u64>(R<u64>(Global(App)) + 0x108));
+        }
         W<u32>(p + 0x3bc, R<u32>(p + 0x3bc) + 1);
     });
 }
