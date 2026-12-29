@@ -503,10 +503,12 @@ On Windows, run this in an MSYS2 CLANG64 shell; see
 
 Thanks to everyone whose work this builds on.
 
-- [HayatoG/tlg_pc](https://github.com/HayatoG/tlg_pc): the original port. The loader, the
-  runtime and most of what makes the game run at all is HayatoG's work.
-- [gow3_pc](https://github.com/FelipePrado0/gow3_pc), [bloodborne_pc](https://github.com/deadinside28/bloodborne_pc)
-  and the [shadPS4](https://github.com/shadps4-emu/shadPS4) video core.
+- @thearturord: the [Arico Engine](docs/arico-engine.md), the renderer the port runs on, and its
+  settings in the launcher.
+- [HayatoG/tlg_pc](https://github.com/HayatoG/tlg_pc): the original port this one was forked from.
+- [gow3_pc](https://github.com/FelipePrado0/gow3_pc) and [bloodborne_pc](https://github.com/deadinside28/bloodborne_pc):
+  the loader and PS4 system layer it started from. [shadPS4](https://github.com/shadps4-emu/shadPS4):
+  the shader translator in the offline shader tool.
 - @illusionyy and @DanielSvoboda: the GoldHEN level select, QA menu and bridge fix patches.
 - [kanjieater](https://github.com/kanjieater): Cross/Circle menu confirmation and the EU 1.03
   Japanese text option.
@@ -531,7 +533,7 @@ Thanks to everyone whose work this builds on.
   HerrHulaHoop (GPL-2.0), redrawn as a DualShock 4.
 - Xbox button icons: the method (swap the game's pad pictures, move the glow) comes from
   [@SulphurS16](https://github.com/SulphurS16)'s [TLG-Port](https://github.com/SulphurS16/TLG-Port).
-  Thank you! The Xbox pad drawing and the code are our own.
+  The Xbox pad drawing and the code are our own.
 - Trophies: the idea, and checking the trophy key right away, also come from
   [@SulphurS16](https://github.com/SulphurS16)'s TLG-Port (#60). Our own code and chime.
 
@@ -539,6 +541,10 @@ Thanks to everyone whose work this builds on.
 
 Fixes, features, translations and test reports are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md)
 for how to report a bug and how to get a change in.
+
+## Maintainers
+
+Maintained by @tabnul and @thearturord.
 
 ## License
 
