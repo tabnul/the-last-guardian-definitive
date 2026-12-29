@@ -1,31 +1,260 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The new engine's part "Ai": the AI task (Ai2Tick), the names and the scripts' clean-up. Every function here gives the same result as the game's, for less work;
-// with the check on, both run on the same input and the results are compared.
+// with the check on, both run on the same input and the results are compared. One bit each (/new_engine?ai_work=bits):
+//   1  a name asked for before is found again without its list (0x01e45240). The game takes a lock and walks a chain of names with a text compare at each; we keep
+//      hash -> id, take a reference only on a name that is alive, and then compare hash, length and every byte. Anything else goes the game's way.
+//   2  the scripts' garbage collector (0x01d12950) rests after a whole round until the heap is 4 MB larger or 5 s have passed. The game goes round without end.
+//      Nothing to compare: what is freed is freed later.
+//   4  "the nearest polygon of the path mesh to this point" (0x019a1e20) asked again with the same point, box, smallest area and filter on an unchanged mesh is
+//      answered from the last time (83 % of the questions on the heaviest scene). Unchanged = the tiles of the box's grid cells (and one cell around) are the same
+//      ones: address, salt (Detour raises it whenever a tile is removed, and a rebuilt tile is a remove and an add), header and data. The game never writes into a
+//      tile after it is added (its tile cache sets all polygon flags before; no runtime setPolyFlags / setPolyArea caller found).
 
 #include "native/new_engine/ai_work.h"
 
+#include <array>
 #include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <mutex>
 #include <string_view>
 #include <nlohmann/json.hpp>
 
+#include "native/native_guest.h"
+#include "native/native_hooks.h"
+
 namespace Core::NewEngine::AiWork {
 namespace {
+using namespace Core::NativeGuest;
+
+enum : u32 { Names = 1, GcRest = 2, Nearest = 4, AllWork = 7 };
 std::atomic<bool> on{false}, check{false};
+std::atomic<u32> work{AllWork};
 std::atomic<u64> c_checked{0}, c_different{0};
+[[nodiscard]] bool Active(u32 bit) {
+    return on.load(std::memory_order_relaxed) && (work.load(std::memory_order_relaxed) & bit) != 0;
+}
+
+// ---- names ----
+constexpr u64 NameTable = 0x02716230, NameFree = 0x01e45a60;
+std::array<std::atomic<u64>, 8192> known_names{}; ///< hash in the upper half, id in the lower
+std::atomic<u64> c_name_quick{0}, c_name_game{0}, c_name_undone{0}, c_name_first_different{0};
+
+void NameDrop(u32 id) {
+    std::atomic_ref<s32> refs(*reinterpret_cast<s32*>(Global(NameTable) + 0x20ull * id + 0x10));
+    if (refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+        CallA(NameFree, u64{id});
+    }
+}
+/// The id of the live name `text`, with one more reference (as the game's function gives it), or 0: not known here
+u32 QuickName(const char* text, u32 hash, u32 length, u64 known) {
+    const u32 id = static_cast<u32>(known);
+    if (id == 0 || static_cast<u32>(known >> 32) != hash) {
+        return 0;
+    }
+    const u64 entry = Global(NameTable) + 0x20ull * id;
+    if (R<u32>(entry + 8) != hash) {
+        return 0;
+    }
+    std::atomic_ref<s32> refs(*reinterpret_cast<s32*>(entry + 0x10));
+    s32 have = refs.load(std::memory_order_relaxed);
+    do {
+        if (have <= 0) {
+            return 0; // (on its way out: the game's code knows how to bring it back)
+        }
+    } while (!refs.compare_exchange_weak(have, have + 1, std::memory_order_acq_rel, std::memory_order_relaxed));
+    // our reference holds the record: now it can be read
+    if (R<u32>(entry + 8) == hash && R<u16>(entry + 0x14) == length && std::memcmp(reinterpret_cast<const void*>(R<u64>(entry)), text, length) == 0) {
+        return id;
+    }
+    c_name_undone.fetch_add(1, std::memory_order_relaxed);
+    NameDrop(id);
+    return 0;
+}
+
+u64 PS4_SYSV_ABI NameIntern(u64 text, u64 hash, u64 length, u64 keep) {
+    static const u64 original = GuestHooks::OriginalEntry("NameIntern");
+    const auto game = [&] { return reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64)>(original)(text, hash, length, keep); };
+    if (!Active(Names) || text == 0 || R<u8>(text) == 0) {
+        return game();
+    }
+    const u32 h = static_cast<u32>(hash);
+    auto& place = known_names[(h ^ h >> 13) & (known_names.size() - 1)];
+    const u32 quick = QuickName(reinterpret_cast<const char*>(text), h, static_cast<u32>(length), place.load(std::memory_order_relaxed));
+    const bool checking = check.load(std::memory_order_relaxed);
+    if (quick != 0 && !checking) {
+        c_name_quick.fetch_add(1, std::memory_order_relaxed);
+        return quick;
+    }
+    const u64 result = game();
+    const u32 id = static_cast<u32>(result);
+    if (quick != 0) {
+        c_checked.fetch_add(1, std::memory_order_relaxed);
+        if (quick != id) {
+            c_different.fetch_add(1, std::memory_order_relaxed);
+            c_name_first_different.store(u64{quick} << 32 | id, std::memory_order_relaxed);
+        }
+        NameDrop(quick); // (the game's own reference stays)
+    } else {
+        c_name_game.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (id != 0) {
+        place.store(u64{h} << 32 | id, std::memory_order_relaxed);
+    }
+    return result;
+}
+
+// ---- path mesh: the nearest polygon to a point ----
+struct Question { ///< everything the game's function reads of its arguments; the mesh's state is the stamp
+    u64 mesh = 0, include = 0, exclude = 0;
+    std::array<u32, 7> numbers{}; ///< smallest area, centre, half sizes
+    bool operator==(const Question&) const = default;
+};
+struct Answer {
+    Question q;
+    u64 stamp = 0;
+    u32 ref = 0;
+    std::array<u32, 3> point{};
+};
+std::mutex answers_mutex;
+std::array<Answer, 4096> answers{};
+std::atomic<u64> c_path_hit{0}, c_path_miss{0}, c_path_changed{0}, c_path_checked{0}, c_path_different{0};
+
+/// The tiles the question can see, as one number; 0 = a box too large to be worth it
+u64 TileStamp(u64 mesh, const float* centre, const float* half) {
+    const float orig_x = R<float>(mesh + 0x1c), orig_z = R<float>(mesh + 0x24), width = R<float>(mesh + 0x28), height = R<float>(mesh + 0x2c);
+    const float fx0 = std::floor((centre[0] - half[0] - orig_x) / width) - 1, fx1 = std::floor((centre[0] + half[0] - orig_x) / width) + 1;
+    const float fy0 = std::floor((centre[2] - half[2] - orig_z) / height) - 1, fy1 = std::floor((centre[2] + half[2] - orig_z) / height) + 1;
+    if (!(fx1 - fx0 >= 0 && fx1 - fx0 < 8 && fy1 - fy0 >= 0 && fy1 - fy0 < 8 && std::fabs(fx0) < 1e6f && std::fabs(fy0) < 1e6f)) {
+        return 0;
+    }
+    const u32 mask = R<u32>(mesh + 0x38);
+    const u64 lookup = R<u64>(mesh + 0x40);
+    u64 stamp = 0xcbf29ce484222325ull ^ R<u64>(mesh + 0x50);
+    const auto mix = [&stamp](u64 v) { stamp = (stamp ^ v) * 0x100000001b3ull; };
+    for (s32 y = static_cast<s32>(fy0); y <= static_cast<s32>(fy1); ++y) {
+        for (s32 x = static_cast<s32>(fx0); x <= static_cast<s32>(fx1); ++x) {
+            const u32 place = (static_cast<u32>(x) * 0x8da6b343u + static_cast<u32>(y) * 0xd8163841u) & mask;
+            for (u64 tile = R<u64>(lookup + 8ull * place); tile != 0; tile = R<u64>(tile + 0x60)) {
+                const u64 header = R<u64>(tile + 8);
+                if (header != 0 && R<s32>(header + 8) == x && R<s32>(header + 0xc) == y) {
+                    mix(tile);
+                    mix(R<u32>(tile));
+                    mix(header);
+                    mix(R<u64>(tile + 0x10));
+                }
+            }
+            mix(0x9e3779b97f4a7c15ull); // (next cell)
+        }
+    }
+    return stamp | 1;
+}
+
+void PS4_SYSV_ABI NearestPoly(float min_area, u64 query, u64 centre, u64 half, u64 filter, u64 out_ref, u64 out_point) {
+    static const u64 original = GuestHooks::OriginalEntry("NavNearestPoly");
+    const auto game = [&] { reinterpret_cast<void(PS4_SYSV_ABI*)(float, u64, u64, u64, u64, u64, u64)>(original)(min_area, query, centre, half, filter, out_ref, out_point); };
+    if (!Active(Nearest) || out_ref == 0 || out_point == 0) {
+        game();
+        return;
+    }
+    Question q{R<u64>(query), R<u64>(filter + 0x100), R<u64>(filter + 0x108), {}};
+    std::memcpy(q.numbers.data(), &min_area, 4);
+    std::memcpy(q.numbers.data() + 1, reinterpret_cast<const void*>(centre), 12);
+    std::memcpy(q.numbers.data() + 4, reinterpret_cast<const void*>(half), 12);
+    std::array<float, 6> box;
+    std::memcpy(box.data(), q.numbers.data() + 1, 24);
+    const u64 stamp = q.mesh != 0 ? TileStamp(q.mesh, box.data(), box.data() + 3) : 0;
+    if (stamp == 0) {
+        game();
+        return;
+    }
+    u64 h = q.mesh ^ q.include ^ q.exclude * 3;
+    for (const u32 n : q.numbers) {
+        h = (h ^ n) * 0x9e3779b97f4a7c15ull;
+    }
+    Answer known;
+    {
+        const std::scoped_lock lock{answers_mutex};
+        known = answers[h >> 52];
+    }
+    const bool same = known.stamp != 0 && known.q == q;
+    const bool hit = same && known.stamp == stamp;
+    if (same && !hit) {
+        c_path_changed.fetch_add(1, std::memory_order_relaxed);
+    }
+    const bool checking = check.load(std::memory_order_relaxed);
+    if (hit) {
+        c_path_hit.fetch_add(1, std::memory_order_relaxed);
+        if (!checking) { // (the point is written exactly when a polygon is found, as the game does it)
+            W<u32>(out_ref, known.ref);
+            if (known.ref != 0) {
+                std::memcpy(reinterpret_cast<void*>(out_point), known.point.data(), 12);
+            }
+            return;
+        }
+    } else {
+        c_path_miss.fetch_add(1, std::memory_order_relaxed);
+    }
+    game();
+    Answer now{q, stamp, R<u32>(out_ref), {}};
+    if (now.ref != 0) {
+        std::memcpy(now.point.data(), reinterpret_cast<const void*>(out_point), 12);
+    }
+    if (hit) {
+        c_path_checked.fetch_add(1, std::memory_order_relaxed);
+        if (now.ref != known.ref || now.point != known.point) {
+            c_path_different.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    const std::scoped_lock lock{answers_mutex};
+    answers[h >> 52] = now;
+}
+
+// ---- the scripts' clean-up (called under the scripts' lock) ----
+s32 rest_until_kb = 0;
+std::chrono::steady_clock::time_point rested_since{};
+std::atomic<u64> c_gc_rests{0}, c_gc_rounds{0};
 } // namespace
 
+bool GcRests(s32 heap_kb) {
+    if (!Active(GcRest) || heap_kb >= rest_until_kb || std::chrono::steady_clock::now() - rested_since >= std::chrono::seconds(5)) {
+        return false;
+    }
+    c_gc_rests.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+void GcRan(bool finished, s32 heap_kb) {
+    rest_until_kb = finished ? heap_kb + 4096 : 0;
+    if (finished) {
+        rested_since = std::chrono::steady_clock::now();
+        c_gc_rounds.fetch_add(1, std::memory_order_relaxed);
+    }
+}
 void Switch(bool wanted) {
     on.store(wanted, std::memory_order_release);
 }
 void SetCheck(bool wanted) {
     check.store(wanted);
 }
+void SetWork(u32 bits) {
+    work.store(bits);
+}
 u64 FindHandler(const char* name) {
-    (void)name;
+    if (std::string_view{name} == "new_engine_ai_name_intern") {
+        return reinterpret_cast<u64>(&NameIntern);
+    }
+    if (std::string_view{name} == "new_engine_ai_nearest_poly") {
+        return reinterpret_cast<u64>(&NearestPoly);
+    }
     return 0;
 }
 nlohmann::json Report() {
-    return {{"on", on.load()}, {"checking", check.load()}, {"checked", c_checked.load()}, {"different", c_different.load()}};
+    return {{"on", on.load()}, {"work", work.load()}, {"checking", check.load()}, {"checked", c_checked.load()}, {"different", c_different.load()},
+            {"nearest_poly", {{"hit", c_path_hit.load()}, {"miss", c_path_miss.load()}, {"mesh_changed", c_path_changed.load()}, {"checked", c_path_checked.load()},
+                              {"different", c_path_different.load()}}},
+            {"names", {{"quick", c_name_quick.load()}, {"game", c_name_game.load()}, {"undone", c_name_undone.load()}, {"first_different_ours_game", c_name_first_different.load()}}},
+            {"gc", {{"rests", c_gc_rests.load()}, {"rounds", c_gc_rounds.load()}}}};
 }
 
 } // namespace Core::NewEngine::AiWork
