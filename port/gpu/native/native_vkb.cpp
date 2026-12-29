@@ -34,6 +34,8 @@
 #include "native/native_vkb_stream.h"
 #include "native/native_vkb_side_census.h"
 #include "native/native_vkb_work_census.h"
+#include "native/new_engine/engine.h"
+#include "native/new_engine/workers.h"
 
 namespace Core::Vkb {
 
@@ -129,6 +131,9 @@ void Run(const Entry& entry, bool graphics, u32 pipe_id) {
             entry.fence.Signal([](void*, u64, u32) {}, irq); // K1: an older unit's end: its interrupt, not its label value
         } else {
             entry.fence.Signal(WriteGuest, irq);
+            if (entry.unit != 0 && NewEngine::On()) {
+                NewEngine::Workers::Told(); // (the physics answer: the job that reads it may wait for this word)
+            }
         }
         c_fences[graphics ? 0 : 1].fetch_add(1, std::memory_order_relaxed);
         break;
@@ -143,6 +148,9 @@ void Run(const Entry& entry, bool graphics, u32 pipe_id) {
             }
         }
         std::memcpy(reinterpret_cast<void*>(entry.address), entry.data.data(), entry.bytes);
+        if (entry.unit != 0 && NewEngine::On()) {
+            NewEngine::Workers::Told();
+        }
         c_writes.fetch_add(1, std::memory_order_relaxed);
         break;
     }

@@ -30,6 +30,7 @@
 #include "native/native_timeline.h"
 #include "native/native_prof.h"
 #include "native/native_hooks.h"
+#include "native/new_engine/engine.h"
 #include "native/native_draw.h"
 #include "native/native_test_delay.h"
 #include "core/memory.h"
@@ -757,6 +758,11 @@ bool InstallForEboot(VAddr base, u64 image_size, bool game_only) {
     TLG_LOG(HOOK, Info, "guest hooks: {}", source);
 
     try {
+        // The new engine for the game step: a hook costs time at every call also when its handler does nothing, so its hooks are only made with TLG_NEW_ENGINE=1
+        if (!NewEngine::Asked() && config.contains("hooks")) {
+            auto& list = config.at("hooks");
+            list.erase(std::remove_if(list.begin(), list.end(), [](const auto& h) { return h.value("handler", std::string()).starts_with("new_engine_"); }), list.end());
+        }
         const u64 ghidra_base = config.contains("ghidra_image_base")
                                     ? ParseHex(config.at("ghidra_image_base"))
                                     : 0x1000000;

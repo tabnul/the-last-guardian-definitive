@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The new engine for the game step (26 December 2026, from branch opus-new-engine; an experiment, off by default).
+//
+// The game's functions for one object, one character, one body stay the game's. What is ours: who runs what and when.
+//   workers    all jobs of the game run through our own queues; who finishes a task starts the ones behind it; helpers stay awake while a step runs
+//   plan       starts the 120 tasks of a step after the game's own inputs, or in an order of ours (plan_table.inc; TLG_NE_ORDER: no gain on the laptop, and "new" still crashes)
+//   positions  one flat list of all objects; the walks over them stop only at those that changed
+//   slices     work over many characters or bodies in small portions for whoever is free
+//
+// TLG_NEW_ENGINE=1 at start turns it on; without it nothing here runs. The start of the game, loading and everything outside normal play keep the game's own order.
+// Live: /new_engine (report), ?order=game|safe|new, ?parts=bits. See docs/switches.md.
+
+#pragma once
+
+#include <nlohmann/json_fwd.hpp>
+#include "common/types.h"
+
+namespace Core::NewEngine {
+
+/// Our scheduler runs the game's jobs and our plan its tasks. Decided once, at the start
+[[nodiscard]] bool On();
+
+enum class Part : u32 {
+    Places = 1,   ///< the flat list of all objects, only what changed
+    // 2 was "do not wait for the card's answer": the boy on Trico stood still for a step now and then (grip test, 26 December 2026). Not brought over
+    Slices = 4,   ///< the walks over the bodies before and after the physics in small portions for whoever is free
+    MainWorks = 8, ///< the main thread runs jobs too while a step runs (no gain on the laptop, 26 December 2026: off unless asked for)
+    // 16 was our own deciding part of a character's animation: no gain on the RTX 4090 (29 December 2026). It stays in branch opus-new-engine
+};
+constexpr u32 AllParts = 13, UsualParts = 5;
+/// On, and this part of it as well (TLG_NE_PARTS, /new_engine?parts=bits; UsualParts by default). A change counts from the next step on
+[[nodiscard]] bool Has(Part part);
+/// TLG_NEW_ENGINE=1 was set. Only then the hooks with a "new_engine_" handler are made: without it nothing of this costs anything
+[[nodiscard]] bool Asked();
+
+/// Which order the tasks of a step get: the game's own inputs; ours with every order nobody has judged yet kept; ours
+enum class Order : u32 { Game, Safe, New };
+[[nodiscard]] Order WantedOrder();
+
+/// A step of ours runs now (between the first task's start and the last one's end)
+[[nodiscard]] bool InStep();
+
+/// Handlers of the hooks in data/CUSA03627.hooks.json that belong to the new engine ("new_engine_...")
+[[nodiscard]] u64 FindHandler(const char* name);
+[[nodiscard]] nlohmann::json Report();
+
+} // namespace Core::NewEngine

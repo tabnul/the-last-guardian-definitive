@@ -565,6 +565,62 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "GraphRunNew",
+      "ghidra": "0x1e4a040",
+      "mode": "call",
+      "handler": "new_engine_graph",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "JobLocksOpened",
+      "ghidra": "0x1254248",
+      "mode": "mid",
+      "handler": "new_engine_locks_opened",
+      "expect": "418b842420010000"
+    },
+    {
+      "name": "NodeTransforms",
+      "ghidra": "0x1d1c3b0",
+      "mode": "call",
+      "handler": "new_engine_node_places",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "NodeBounds",
+      "ghidra": "0x1d1c410",
+      "mode": "call",
+      "handler": "new_engine_node_boxes",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "WorldNodeSetParent",
+      "ghidra": "0x1d1b720",
+      "mode": "call",
+      "handler": "new_engine_set_parent",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "WorldNodeUnparent",
+      "ghidra": "0x1d1d0b0",
+      "mode": "call",
+      "handler": "new_engine_unparent",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PhysicsStepTail",
+      "ghidra": "0x1f84ee0",
+      "mode": "mid",
+      "handler": "new_engine_step_tail",
+      "expect": "4c89eb488b43284c"
+    },
+    {
+      "name": "WorldNodeFixLinks",
+      "ghidra": "0x1d19650",
+      "mode": "call",
+      "handler": "new_engine_fix_links",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "SndMgrPre",
       "ghidra": "0x1d12c70",
       "mode": "call",

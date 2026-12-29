@@ -77,6 +77,8 @@
 #include "native/native_ai.h"
 #include "native/native_frame.h"
 #include "native/native_scene_prep.h"
+#include "native/new_engine/engine.h"
+#include "native/new_engine/workers.h"
 #include "native/native_memory.h"
 #include "native/native_loading.h"
 #include "native/native_sound.h"
@@ -9736,6 +9738,11 @@ bool On() {
     return on;
 }
 void Post() {
+    if (NewEngine::On()) { // (our scheduler: its threads do not sleep on that semaphore)
+        NewEngine::Workers::Told();
+        c_posts.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
     const u64 s = scheduler.load(std::memory_order_relaxed);
     const auto signal = TlgGameSema::signal.load(std::memory_order_relaxed);
     if (s == 0) {
@@ -13526,6 +13533,9 @@ u64 PS4_SYSV_ABI SchedulerEnqueue(Core::GuestHooks::MidContext* c) {
     if (SchedulerWake::scheduler.load(std::memory_order_relaxed) != c->rdi && IsHeapPointer(c->rdi)) {
         SchedulerWake::scheduler.store(c->rdi, std::memory_order_relaxed);
     }
+    if (NativeFrame::PostJob(c->rdi, c->rsi)) {
+        return ImageBase() + (0x01e4a891 - 0x1000000); // (a lone `ret`: the job is not posted on the game's rings)
+    }
     return K2Enqueue(c);
 }
 
@@ -13736,6 +13746,9 @@ u64 FindHandler(const std::string& name) {
     }
     if (const u64 frame_handler = NativeFrame::FindHandler(std::string(name).c_str()); frame_handler != 0) { // A16 (engine ownership plan)
         return frame_handler;
+    }
+    if (const u64 new_engine_handler = NewEngine::FindHandler(std::string(name).c_str()); new_engine_handler != 0) { // the new engine for the game step
+        return new_engine_handler;
     }
     if (const u64 scene_prep_handler = NativeScenePrep::FindHandler(std::string(name).c_str()); scene_prep_handler != 0) { // A9 / A2 / A3 (engine ownership plan)
         return scene_prep_handler;
