@@ -2202,6 +2202,7 @@ bool PlaceFrameRing(u64 allocator) {
         vram_ring_base.store(mapped, std::memory_order_release);
         *reinterpret_cast<u64*>(allocator + 0x18) = mapped; // from the next allocation on, the blocks are ours (base + offset)
         placed.store(true, std::memory_order_release);
+        BumpBufferEpoch(); // a range of the ring remembered as read in place is asked again
         RingDecided(want_placed && ring_placed_failure.empty() ? "device memory, placed below 40 bits" : "device memory, at the driver's address");
         LOG_INFO(Render_Vulkan, "vkb R3a: the frame ring ({} MiB) is in device memory at {:#x} ({})", size >> 20, mapped, ring_route);
     });
