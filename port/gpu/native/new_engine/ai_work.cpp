@@ -133,15 +133,10 @@ void PS4_SYSV_ABI NearestPoly(float min_area, u64 query, u64 centre, u64 half, u
     for (const u32 n : q.numbers) {
         h = (h ^ n) * 0x9e3779b97f4a7c15ull;
     }
-    // the point is only written when a polygon is found: a marked value tells whether it was
-    constexpr std::array<u32, 3> Untouched{0xffc0dead, 0xffc0dead, 0xffc0dead};
-    std::array<u32, 3> before, point;
-    std::memcpy(before.data(), reinterpret_cast<const void*>(out_point), 12);
-    std::memcpy(reinterpret_cast<void*>(out_point), Untouched.data(), 12);
     game();
-    std::memcpy(point.data(), reinterpret_cast<const void*>(out_point), 12);
-    if (point == Untouched) {
-        std::memcpy(reinterpret_cast<void*>(out_point), before.data(), 12);
+    std::array<u32, 3> point{}; // (written exactly when a polygon is found)
+    if (R<u32>(out_ref) != 0) {
+        std::memcpy(point.data(), reinterpret_cast<const void*>(out_point), 12);
     }
     const u32 ref = R<u32>(out_ref);
     const s64 now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
