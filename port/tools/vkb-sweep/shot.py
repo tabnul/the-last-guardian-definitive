@@ -35,6 +35,9 @@ apart (default 0.2), named TAG_b02.png ... A still scene must give N equal pictu
 them while the game stands still is a flicker (threadcheck.py uses this).
 SHOT_PORT=DIR runs the game build in DIR (a worktree's port folder) with this copy of the script (default: the port
 folder this script is in), so a build made before a change to this script can be photographed the same way.
+One game at a time: a test start may never restart itself (NO_RESTART). A scene that asks for it (the end of s18_Ending
+_070_Ending_Owari) ends, and the take says "the scene restarted the game", which is not a crash and is not retried. A take
+during which a second game ran fails.
 A take that ends during the photo steps says "crash during photo (before the picture)" (issue 20); sweep.py retries those.
 No FPS here: photo mode pauses the game, so its frame rate says nothing (FPS: scene-check or bench).
 
@@ -63,6 +66,10 @@ if WIN and not os.path.isfile(os.path.join(INSTALL, "Play The Last Guardian.exe"
 USER = os.path.join(INSTALL, "user") if WIN else os.environ.get("TLG_USER_DIR", os.path.expanduser("~/tlgrun/user"))
 DISPLAY = os.environ.get("SHOT_DISPLAY", ":93")
 TITLE_S, LOAD_S, WAIT_S, SETTLE_S = 400, 240, 8, 4
+# Empty: a game that asks for a restart ends instead (runtime_restart in src/probe.c, also in v0.99.3). Otherwise it starts
+# a second game that this script does not know: two games at once, and one left open after the run (AMD PC, 2026-12-29).
+NO_RESTART = {"TLG_RESTART_COMMAND": ""}
+RESTART_LINE = "sceSystemServiceLoadExec("
 PLAY_S = float(os.environ.get("SHOT_PLAY_S", "0"))
 GAME_CLOCK = os.environ.get("SHOT_GAME_CLOCK", "1") != "0"
 # eye adaptation settles at the photo camera first; "steady" = until the game's exposure stops moving
@@ -590,7 +597,7 @@ class Game:
         base = {k: v for k, v in os.environ.items() if not k.startswith("TLG_")}
         full = dict(base, DISPLAY=DISPLAY, MESA_VK_WSI_DEBUG="sw", TLG_USER_DIR=USER, TLG_SKIP_LOGOS="1",
                     TLG_FPS="unlocked", TLG_HDR="0", TLG_FG="0", TLG_DLAA="1", TLG_LUA_EXEC=exec_path)
-        full.update(env)
+        full.update(env, **NO_RESTART)
         self.log = open(log_path, "w")
         self.proc = subprocess.Popen([sys.executable, os.path.join(PORT, "launcher", "tlg_run.py")], cwd=PORT,
                                      env=full, stdout=self.log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -600,7 +607,7 @@ class Game:
         base = {k: v for k, v in os.environ.items() if not k.startswith("TLG_")}
         full = dict(base, TLG_SKIP_LOGOS="1", TLG_FPS="unlocked", TLG_HDR="0", TLG_FG="0", TLG_DLAA="1",
                     TLG_FRAME_STATS="1", TLG_LUA_EXEC=exec_path)
-        full.update(env)
+        full.update(env, **NO_RESTART)
         self.launched, self.game_log, self.log = time.time(), None, None
         # logs that exist before the start are never this game's: the previous take's game can still write its last
         # lines (a newer time) when this one starts, and was then taken for this game's log
@@ -659,6 +666,10 @@ class Game:
         if WIN:  # our own test start of the game (never the owner's): closed like bench.py does
             for pid in win_pids():
                 run(["taskkill", "/F", "/PID", str(pid)])
+            try:
+                self.proc.wait(10)
+            except subprocess.TimeoutExpired:  # a launcher that stays could still start a game after this take
+                run(["taskkill", "/F", "/T", "/PID", str(self.proc.pid)])
             if self.game_log:
                 shutil.copyfile(self.game_log, self.log_path)
             if not gone():
@@ -683,6 +694,17 @@ def game_running():
     if WIN:
         return "tlg-probe.exe" in run(["tasklist", "/FI", "IMAGENAME eq tlg-probe.exe"]).stdout
     return run(["pgrep", "-x", "tlg-probe"]).returncode == 0
+
+
+def games():
+    """The command lines of all running games, of any install. The game program also runs as a helper that reads or packs
+    a .zar file; that is not a game."""
+    if WIN:
+        out = run(["powershell", "-NoProfile", "-Command",
+                   "Get-CimInstance Win32_Process -Filter \"Name='tlg-probe.exe'\" | ForEach-Object { 'game ' + $_.CommandLine }"]).stdout
+    else:
+        out = run(["pgrep", "-x", "-a", "tlg-probe"]).stdout
+    return [line for line in out.splitlines() if line.strip() and " --zar-" not in line]
 
 
 def gone(seconds=20):
@@ -711,7 +733,12 @@ def take(guard, out, tag, stage, scene, env, cam_file, cam_arg):
     try:
         status = steps(game, send, out, tag, stage, scene, env, cam_file, cam_arg)
         code = game.ended()
-        if code is not None and not guard.fired:  # it ended by itself, before this script closed it
+        running = games()
+        if len(running) > 1:
+            status = f"two games at once: {len(running)} games ran during the take, its result does not count"
+        elif code is not None and game.find(RESTART_LINE):
+            status = "the scene restarted the game (not a crash; test starts end there)"
+        elif code is not None and not guard.fired:  # it ended by itself, before this script closed it
             print(f"  game ended by itself before the take was done (exit code {code})", flush=True)
     finally:
         try:

@@ -163,6 +163,40 @@ class ToolDecisions(unittest.TestCase):
         new.write_text('this take\n')
         self.assertEqual(game.win_lines(), ['this take'])
 
+    def test_never_two_games_at_once(self):
+        """2026-12-29: two games ran on the AMD PC at the end of a sweep. The last scene restarts the game, and the tool did
+        not know the new one. Test starts never restart; a restart is no crash; a take next to a second game does not count."""
+        shot = self.load('shot')
+        for windows in (True, False):
+            shot.WIN = windows
+            with mock.patch.object(shot.subprocess, 'Popen') as start:
+                game = shot.Game({'TLG_RESTART_COMMAND': 'again'}, str(self.tmp / 'game.log'), str(self.tmp / 'exec.lua'))
+            if game.log:
+                game.log.close()
+            self.assertEqual(start.call_args.kwargs['env']['TLG_RESTART_COMMAND'], '')
+        for tool in ('tools/scene-check/scene_check.py', 'launcher/benchmark.py'):
+            self.assertRegex((paths.ROOT / tool).read_text(encoding='utf-8'), r'TLG_RESTART_COMMAND"?(=|: )""', tool)
+
+        def take(running, log, code):
+            game = mock.Mock()
+            game.ended.return_value = code
+            game.find = lambda text: next((line for line in log if text in line), '')
+            shot.Game, shot.games = mock.Mock(return_value=game), lambda: running
+            shot.steps = lambda *a: 'ok 1x1' if code is None else 'crash during photo (before the picture)'
+            guard = mock.Mock(fired='')
+            guard.before.return_value = ''
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said):
+                status = shot.take(guard, str(self.tmp), 'vkb1_take1', *DARK, {}, '', None)
+            game.close.assert_called_once()
+            return status, said.getvalue()
+        self.assertEqual(take(['game'], [], None)[0], 'ok 1x1')
+        self.assertIn('two games', take(['game', 'game'], [], None)[0])
+        self.assertTrue(take([], [], 'unknown')[0].startswith('crash during photo'))
+        status, said = take([], ['Runtime: sceSystemServiceLoadExec(/app0/main ...) -> restart'], 'unknown')
+        self.assertIn('restarted the game', status)
+        self.assertNotIn('ended by itself', said)     # sweep.py and gate.py count that line as a crash
+
     def test_game_window_comes_to_the_front_before_the_photo(self):
         """2026-12-09: on Windows the tool itself brings the game to the front; a take whose game stays behind stops at once."""
         shot = self.load('shot')
