@@ -844,11 +844,81 @@ nlohmann::json LayoutEndpoint(const Core::DebugServer::Params& p) {
     return j;
 }
 
+#ifdef _WIN32
+// The scripts inside the samples (/task_profile?lua=1). The script machine keeps a record per call (state + 0x18 first, + 0x28 the running one, 0x18 bytes: {the
+// caller's base, the caller's place}); the function lies in the slot below its base; function + 0x10 its text: + 0x20 the instructions, + 0x48 where it comes from
+// {line, last line, count, + 0x10 a line per instruction, + 0x28 the file, + 0x30 the name}. Read through the system: a wrong pointer only ends the walk.
+template <class T>
+T Peek(u64 address) {
+    T value{};
+    SIZE_T got = 0;
+    return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(address), &value, sizeof(T), &got) != 0 && got == sizeof(T) ? value : T{};
+}
+constexpr u64 LuaRunFrom = 0x024a8e80, LuaRunTo = 0x024a8e80 + 30912; ///< HksVm_Execute
+u64 LuaState() {
+    const u64 app = Peek<u64>(NativeDraw::ImageBase() + (0x069a1b40 - 0x1000000));
+    const u64 holder = app != 0 ? Peek<u64>(Peek<u64>(app + 0x40) + 0x20) : 0;
+    return holder != 0 ? Peek<u64>(holder + 8) : 0;
+}
+struct LuaFrame {
+    u64 text = 0; ///< the function's text; 0 = a function of the game
+    s32 line = 0;
+};
+u32 LuaFrames(const CONTEXT& ctx, std::array<LuaFrame, 24>& out, s32& op) {
+    const u64 state = LuaState();
+    const u64 first = Peek<u64>(state + 0x18), last = Peek<u64>(state + 0x28);
+    if (state == 0 || last < first || last - first > 0x18 * 400) {
+        return 0;
+    }
+    op = -1;
+    u64 base = Peek<u64>(state + 0x50), place = 0; // (the running function's place is only in a register)
+    u32 n = 0;
+    for (u64 record = last; record > first && n < out.size(); record -= 0x18) {
+        LuaFrame f{};
+        if ((Peek<u32>(base - 0x10) & 0xf) == 9) {
+            f.text = Peek<u64>(Peek<u64>(base - 8) + 0x10);
+            const u64 code = Peek<u64>(f.text + 0x20), from = Peek<u64>(f.text + 0x48);
+            const u32 count = Peek<u32>(from + 8);
+            const u64 in = place;
+            if (n == 0) {
+                for (const u64 r : {ctx.Rax, ctx.Rbx, ctx.Rcx, ctx.Rdx, ctx.Rsi, ctx.Rdi, ctx.R8, ctx.R9, ctx.R10, ctx.R11, ctx.R12, ctx.R13, ctx.R14, ctx.R15}) {
+                    if (r >= code && r < code + 4ull * count && (r & 3) == (code & 3)) {
+                        place = r;
+                        break;
+                    }
+                }
+                op = place != 0 ? static_cast<s32>(Peek<u32>(place) >> 25) : -1;
+            }
+            const u64 at = n == 0 ? place : in;
+            f.line = at >= code && at < code + 4ull * count ? Peek<s32>(Peek<u64>(from + 0x10) + ((at - code) & ~3ull)) : 0;
+        }
+        out[n++] = f;
+        base = Peek<u64>(record);
+        place = Peek<u64>(record + 8) - 4;
+    }
+    return n;
+}
+std::string LuaText(u64 string) {
+    std::array<char, 200> text{};
+    for (u32 i = 0; string != 0 && i + 1 < text.size(); ++i) {
+        if ((text[i] = Peek<char>(string + 0x14 + i)) == 0) {
+            break;
+        }
+    }
+    for (char& c : text) {
+        c = c != 0 && (c < 32 || c > 126) ? '?' : c;
+    }
+    return text.data();
+}
+#endif
+
 nlohmann::json TaskProfile(const Core::DebugServer::Params& p) {
     nlohmann::json j;
 #ifdef _WIN32
     const u32 stacks_of = p.contains("stacks") ? static_cast<u32>(std::strtoul(p.at("stacks").c_str(), nullptr, 16)) : 0u; // a job's callback: its samples with the chain of callers
-    auto stacks = nlohmann::json::array();
+    const bool lua = p.contains("lua"); // every sample inside the game's script machine, with the script functions that called each other
+    auto stacks = nlohmann::json::array(), scripts = nlohmann::json::array();
+    std::unordered_map<u64, u32> texts;
     const double seconds = p.contains("seconds") ? std::atof(p.at("seconds").c_str()) : 8.0;
     const u32 hz = p.contains("hz") ? static_cast<u32>(std::strtoul(p.at("hz").c_str(), nullptr, 10)) : 1000u;
     const u64 base = Core::GuestHooks::EbootBase();
@@ -880,7 +950,10 @@ nlohmann::json TaskProfile(const Core::DebugServer::Params& p) {
             const u32 task = task_slots[i].task.load(std::memory_order_relaxed);
             std::array<u64, 40> chain{};
             u32 links = 0;
-            if (ok && stacks_of != 0 && task == stacks_of && stacks.size() < 30000) { // (the game keeps frame pointers; read through the system, a wrong one only ends the chain)
+            std::array<LuaFrame, 24> frames{};
+            u32 depth = 0;
+            s32 op = -1;
+            if (ok && ((lua && task != ~0u) || (stacks_of != 0 && task == stacks_of)) && stacks.size() < (lua ? 200000u : 30000u)) { // (the game keeps frame pointers; read through the system, a wrong one only ends the chain)
                 chain[links++] = ctx.Rip;
                 for (u64 frame = ctx.Rbp, two[2]; links < chain.size(); frame = two[0]) {
                     SIZE_T got = 0;
@@ -893,7 +966,20 @@ nlohmann::json TaskProfile(const Core::DebugServer::Params& p) {
                     }
                 }
             }
+            if (lua && std::any_of(chain.begin(), chain.begin() + links, [&](u64 at) { return at - base >= LuaRunFrom - 0x1000000 && at - base < LuaRunTo - 0x1000000; })) {
+                depth = LuaFrames(ctx, frames, op);
+            }
             ResumeThread(handles[i]);
+            if (lua) {
+                links = depth != 0 ? links : 0;
+                if (depth != 0) {
+                    auto one = nlohmann::json::array({task < MaxTaskIds ? task_names[task] : fmt::format("job {:08x}", task), op});
+                    for (u32 k = 0; k < depth; ++k) {
+                        one.push_back({frames[k].text != 0 ? static_cast<s32>(texts.try_emplace(frames[k].text, static_cast<u32>(texts.size())).first->second) : -1, frames[k].line});
+                    }
+                    scripts.push_back(std::move(one));
+                }
+            }
             if (!ok) {
                 continue;
             }
@@ -901,6 +987,9 @@ nlohmann::json TaskProfile(const Core::DebugServer::Params& p) {
             if (links != 0) {
                 auto one = nlohmann::json::array();
                 for (u32 k = 0; k < links; ++k) {
+                    if (lua && k > 0 && chain[k - 1] - base >= LuaRunFrom - 0x1000000 && chain[k - 1] - base < LuaRunTo - 0x1000000) {
+                        break; // (what calls the script machine is not looked at)
+                    }
                     one.push_back(chain[k] >= base && chain[k] - base < 0x8000000ull ? chain[k] - base + 0x1000000 : 0);
                 }
                 stacks.push_back(std::move(one));
@@ -929,6 +1018,16 @@ nlohmann::json TaskProfile(const Core::DebugServer::Params& p) {
     }
     j["samples"] = samples;
     j["stacks"] = std::move(stacks);
+    if (lua) { // per sample of `stacks`: [task, instruction, [function, line] from the running one outwards]
+        std::vector<nlohmann::json> names(texts.size());
+        for (const auto& [text, index] : texts) {
+            const u64 from = Peek<u64>(text + 0x48);
+            names[index] = {LuaText(Peek<u64>(from + 0x28)), Peek<s32>(from), Peek<s32>(from + 4), LuaText(Peek<u64>(from + 0x30))};
+        }
+        j["scripts"] = std::move(scripts);
+        j["lua_state"] = LuaState();
+        j["script_functions"] = names;
+    }
     j["threads"] = n_slots;
     j["seconds"] = seconds;
     j["hz"] = hz;

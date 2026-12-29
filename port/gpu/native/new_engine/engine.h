@@ -5,6 +5,7 @@
 //   workers    all jobs of the game run through our own queues; who finishes a task starts the ones behind it; helpers stay awake while a step runs
 //   plan       starts the 120 tasks of a step after the game's own inputs, or in an order of ours (plan_table.inc; TLG_NE_ORDER: no gain on the laptop, and "new" still crashes)
 //   positions  one flat list of all objects; the walks over them stop only at those that changed
+//   scripts    the script machine reads and writes the game's objects without the game's detour (scripts.cpp)
 //   slices     work over many characters or bodies in small portions for whoever is free
 //
 // TLG_NEW_ENGINE=1 at start turns it on; without it nothing here runs. The start of the game, loading and everything outside normal play keep the game's own order.
@@ -26,9 +27,10 @@ enum class Part : u32 {
     Slices = 4,   ///< the walks over the bodies before and after the physics in small portions for whoever is free
     MainWorks = 8, ///< the main thread runs jobs too while a step runs (no gain on the laptop, 26 December 2026: off unless asked for)
     Bodies = 32,  ///< the bodies around the physics step: both lists in one go, shared out by our workers instead of the game's jobs, and the flat list at the end of the physics
+    Scripts = 64, ///< the scripts reach the game's objects the short way (scripts.cpp)
     // 16 was our own deciding part of a character's animation: no gain on the RTX 4090 (29 December 2026). It stays in branch opus-new-engine
 };
-constexpr u32 AllParts = 45, UsualParts = 37;
+constexpr u32 AllParts = 109, UsualParts = 37;
 /// On, and this part of it as well (TLG_NE_PARTS, /new_engine?parts=bits; UsualParts by default). A change counts from the next step on
 [[nodiscard]] bool Has(Part part);
 /// TLG_NEW_ENGINE=1 was set. Only then the hooks with a "new_engine_" handler are made: without it nothing of this costs anything

@@ -51,7 +51,7 @@ constexpr u64 RingEntrySize = 64;
 constexpr size_t MinDisplacedBytes = 5; // size of a near jump
 constexpr size_t MaxDisplacedBytes = 15;
 
-enum class Mode { Count, Args, Snap, Call, Mid };
+enum class Mode { Count, Args, Snap, Call, Mid, Replace }; ///< Replace: a jump to our function of the same shape, no register kept; it calls OriginalEntry itself if it wants the game's
 
 struct Deref {
     u32 reg{};  // index into rdi, rsi, rdx, rcx, r8, r9
@@ -500,6 +500,16 @@ bool InstallHook(Hook& hook, u8* image_base, u64 image_size) {
             fits = EmitCallStub(c, hook, original, displaced, fixes, resume);
             return fits;
         }
+        if (hook.mode == Mode::Replace) {
+            Xbyak::Label ours;
+            c.jmp(ptr[c.rip + ours]);
+            c.L(ours);
+            c.dq(hook.handler);
+            hook.original_call = c.getCurr<u64>();
+            fits = EmitDisplaced(c, resume - displaced, original, displaced, fixes);
+            c.jmp(resume, Xbyak::CodeGenerator::T_NEAR);
+            return fits;
+        }
         if (hook.mode == Mode::Mid) {
             hook.entry = entry;
             fits = EmitMidStub(c, hook, original, displaced, fixes, resume);
@@ -544,6 +554,7 @@ bool InstallHook(Hook& hook, u8* image_base, u64 image_size) {
     LOG_INFO(Core, "guest hook '{}' installed at {:#x} ({} bytes displaced, mode {})", hook.name,
              reinterpret_cast<u64>(entry), displaced, hook.mode == Mode::Call   ? "call"
                  : hook.mode == Mode::Mid  ? "mid"
+                 : hook.mode == Mode::Replace ? "replace"
                  : hook.mode == Mode::Snap ? "snap"
                  : hook.mode == Mode::Args ? "args"
                                            : "count");
@@ -807,7 +818,7 @@ bool InstallForEboot(VAddr base, u64 image_size, bool game_only) {
         for (const auto& item : config.at("hooks")) {
             {
                 const auto mode_name = item.value("mode", std::string("count"));
-                const bool acting = mode_name == "call" || mode_name == "mid";
+                const bool acting = mode_name == "call" || mode_name == "mid" || mode_name == "replace";
                 if (acting != (pass == 0)) {
                     continue;
                 }
@@ -832,11 +843,12 @@ bool InstallForEboot(VAddr base, u64 image_size, bool game_only) {
                 const auto mode_name = item.value("mode", std::string("count"));
                 hook->mode = mode_name == "call"   ? Mode::Call
                              : mode_name == "mid"  ? Mode::Mid
+                             : mode_name == "replace" ? Mode::Replace
                              : mode_name == "snap" ? Mode::Snap
                              : mode_name == "args" ? Mode::Args
                                                    : Mode::Count;
             }
-            if (hook->mode == Mode::Call || hook->mode == Mode::Mid) {
+            if (hook->mode == Mode::Call || hook->mode == Mode::Mid || hook->mode == Mode::Replace) {
                 hook->handler = NativeDraw::FindHandler(item.value("handler", std::string()));
                 if (hook->handler == 0) {
                     TLG_LOG(HOOK, Error, "guest hook '{}': unknown handler '{}'", hook->name,

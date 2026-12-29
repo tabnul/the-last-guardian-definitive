@@ -20,6 +20,7 @@
 #include "native/new_engine/node_walks.h"
 #include "native/new_engine/plan.h"
 #include "native/new_engine/positions.h"
+#include "native/new_engine/scripts.h"
 #include "native/new_engine/workers.h"
 
 namespace Core::NewEngine {
@@ -49,6 +50,7 @@ u64 PS4_SYSV_ABI RunGraph(u64 system, u64, u64, u64, u64, u64, u64, u64) {
         return 0;
     }
     parts.store(wanted_parts.load(std::memory_order_relaxed), std::memory_order_release);
+    Scripts::Switch(Has(Part::Scripts));
     in_step.store(true, std::memory_order_seq_cst);
     Plan::Begin(system);
     Workers::HelpUntil(system, Plan::Over);
@@ -77,7 +79,7 @@ bool On() {
             LOG_WARNING(Core, "NEW ENGINE: our scheduler and our plan run the game step (TLG_NEW_ENGINE=1; an experiment, expect mistakes)");
         }
         if (std::getenv("TLG_NEW_ENGINE") != nullptr) { // (also with 0: the page's picture command, to compare with the game's way)
-            DebugServer::Register("/new_engine", "the new engine for the game step: report; ?order=game|safe|new, ?parts=bits (1 places, 4 slices, 8 main thread works, 32 bodies around the physics), ?spin=us, ?step=1 (the tasks of the last step with their times), ?open=1 (every task with something open), ?check=1 (compare objects at rest; 2: ask the game for every animation answer as well), ?shot=path (the next picture)", [](const DebugServer::Params& p) {
+            DebugServer::Register("/new_engine", "the new engine for the game step: report; ?order=game|safe|new, ?parts=bits (1 places, 4 slices, 8 main thread works, 32 bodies around the physics, 64 scripts), ?spin=us, ?step=1 (the tasks of the last step with their times), ?open=1 (every task with something open), ?check=1 (compare objects at rest; 2: ask the game for every animation answer as well), ?script_check=1 (compare every read of the scripts with the game's own), ?shot=path (the next picture)", [](const DebugServer::Params& p) {
                 if (const auto it = p.find("order"); it != p.end()) {
                     wanted_order.store(OrderFrom(it->second));
                 }
@@ -92,6 +94,9 @@ bool On() {
                 }
                 if (const auto it = p.find("check"); it != p.end()) {
                     Positions::SetCheck(it->second == "1");
+                }
+                if (const auto it = p.find("script_check"); it != p.end()) {
+                    Scripts::SetCheck(it->second == "1");
                 }
                 if (const auto it = p.find("shot"); it != p.end()) {
                     TlgCapture::RequestScreenshotTo(it->second); // (the next picture shown, for comparing)
@@ -130,6 +135,9 @@ u64 FindHandler(const char* name) {
     if (const u64 h = NodeWalks::FindHandler(name); h != 0) {
         return h;
     }
+    if (const u64 h = Scripts::FindHandler(name); h != 0) {
+        return h;
+    }
     return Positions::FindHandler(name);
 }
 nlohmann::json Report() {
@@ -138,7 +146,7 @@ nlohmann::json Report() {
     const Order o = WantedOrder();
     j["order"] = o == Order::Game ? "game" : o == Order::Safe ? "safe" : "new";
     j["parts"] = parts.load(), j["parts_wanted"] = wanted_parts.load(), j["runs_left_to_the_game"] = c_game_runs.load();
-    j["plan"] = Plan::Report(), j["workers"] = Workers::Report(), j["positions"] = Positions::Report(), j["bodies"] = Bodies::Report();
+    j["plan"] = Plan::Report(), j["workers"] = Workers::Report(), j["positions"] = Positions::Report(), j["bodies"] = Bodies::Report(), j["scripts"] = Scripts::Report();
     return j;
 }
 

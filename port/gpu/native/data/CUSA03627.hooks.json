@@ -572,6 +572,20 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "ScriptReadField",
+      "ghidra": "0x1e9cd90",
+      "mode": "replace",
+      "handler": "new_engine_script_read",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "ScriptWriteField",
+      "ghidra": "0x1f5fff0",
+      "mode": "replace",
+      "handler": "new_engine_script_write",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "JobLocksOpened",
       "ghidra": "0x1254248",
       "mode": "mid",
