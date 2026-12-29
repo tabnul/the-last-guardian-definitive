@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://github.com/tabnul/the-last-guardian-definitive/releases/latest"><img src="https://img.shields.io/github/v/release/tabnul/the-last-guardian-definitive?label=download&style=for-the-badge&color=d9a441" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-2f6f4f?style=for-the-badge" alt="Windows and Linux">
-  <a href="#verified-on"><img src="https://img.shields.io/badge/steam%20deck-30%20FPS%20profiles-1a7f64?style=for-the-badge&logo=steamdeck&logoColor=white" alt="Steam Deck: 30 FPS profiles"></a>
+  <a href="#verified-on"><img src="https://img.shields.io/badge/steam%20deck-30%20FPS%20profile-1a7f64?style=for-the-badge&logo=steamdeck&logoColor=white" alt="Steam Deck: 30 FPS profile"></a>
   <a href="port/LICENSE"><img src="https://img.shields.io/badge/license-GPL--2.0-555?style=for-the-badge" alt="GPL-2.0"></a>
   <a href="https://playported.com/ports/1466-the-last-guardian/"><img src="https://playported.com/badge.svg" alt="Listed on PlayPorted"></a>
   <a href="https://recomplauncher.com/game/the-last-guardian-definitive"><img src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" alt="Get it on RecompLauncher" height="28"></a>
@@ -27,7 +27,7 @@ see [Cut and hidden content](#cut-and-hidden-content) and the [full guide](docs/
 > keeps locked behind its trophies. New finds arrive with each release.
 
 > **Tested on Steam Deck:** every release is checked on a Steam Deck before it goes out, aimed at
-> a steady 30 FPS. Pick a Steam Deck entry in the launcher's preset list.
+> a steady 30 FPS. Pick **Steam Deck FSR 4** in the launcher's preset list.
 
 > **Playable from start to end:** you can play the whole game through at any frame rate, up to
 > 120 FPS and beyond.
@@ -222,7 +222,7 @@ Each setting shows what the game originally used and what we recommend.
 - **Frame generation:** DLSS (RTX 40 or newer) or FSR 3.1 (any card). It shows one generated frame
   between each pair of real ones, and works with any upscaler setting, the game's own (Built-in)
   included. It needs a game frame rate above 30, so it is off at 30 FPS. Off by default.
-- **Frame rate:** 30 (as on PS4), 60 or unlocked. On an RTX 5090, unlocked runs at about 90-120 FPS.
+- **Frame rate:** 30 (as on PS4), 60 or unlocked. On an RTX 5090, unlocked runs at about 140-200 FPS.
   The frame rate limit in the port's menu caps it at 30, 60, 90, 120 or 240 (or Unlimited); 90 and
   up only matter in the unlocked mode. See [High frame rates](#high-frame-rates) for what the port
   corrects above 30 FPS.
@@ -298,13 +298,13 @@ rate. At a steady 30 FPS nothing is changed.
 
 | Graphics card | System | Settings | FPS |
 |---|---|---|---|
-| RTX 5090 | CachyOS, Windows 11 | 3840x1600, DLAA | mostly above 100, indoors mostly 120 |
+| RTX 5090 | CachyOS, Windows 11 | 3840x1600, DLAA | 140-200 |
 | RTX 4090 | Windows | 4K | mostly above 100 |
 | RX 9070 XT | SteamOS, Windows 11 | | 60-100 |
 | RX 9060 XT | SteamOS, Windows 11 | 1920x1080, FSR 4 AA | 60-100 |
 | RX 6600 | SteamOS | 1920x1080, FSR 3.1 AA, 60 FPS cap | mostly 60 |
 | RX 580 | Windows | 1920x1080 | steady 30 (capped) in the starting area; not measured further |
-| Steam Deck | SteamOS | Steam Deck entries (Arico Engine, 1280x800, Quality upscaling) | 30 lock; without it the 10 heaviest scenes run 30-37 FPS (FSR 3.1) / 28-33 (FSR 4), lighter scenes 36-52 / 33-44 |
+| Steam Deck | SteamOS | Steam Deck FSR 4 entry (1280x800, Quality upscaling) | 30 (capped) in most scenes; the heaviest can dip just below |
 
 <details>
 <summary>Screenshots: stock vs the port</summary>
