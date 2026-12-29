@@ -3467,7 +3467,15 @@ void OvQuad(u64 tex, float t, u64 params, float sx, float sy, float* p, float* a
 /// State 2: the loading screen. Pictures game/textures/ui/loading/loading_01..65 in a shuffled list (+ 0x80), shown one after another:
 /// sub-state + 0x9c 0 start, 100 first fade, 200 show (+ 0xf0 clock), 201 cross-fade to the next, 300-303 the end fades (+ 0x101 set);
 /// the old picture (+ 0xb0) and the new one (+ 0xb8) are drawn as moving quads with mirrored edge strips, under the hole mask (+ 0xa0).
+/// The engine shows a picture for 2.5 to 5.5 s and looks at the end flag (+ 0x101, set by the script once everything is loaded) only after that; the end fades take 5.5 s more. On the PS4
+/// the disk was slower than the show, here a Continue waited about 8 s with everything loaded. TLG_FAST_LOADING (default on, =0 the engine's times): from the end flag on the picture stops
+/// waiting and the screen's clock runs EndSpeed times as fast.
+bool FastLoadingOn() {
+    static const bool on = [] { const char* e = std::getenv("TLG_FAST_LOADING"); return e == nullptr || e[0] != '0'; }();
+    return on;
+}
 void OvLoading(u64 o) {
+    constexpr float EndSpeed = 4.0f;
     ov_loads.fetch_add(1, std::memory_order_relaxed);
     if (R<u8>(o + 0x100) != 0) {
         CallA(0x01279e90, o + 0x80);
@@ -3478,7 +3486,8 @@ void OvLoading(u64 o) {
         names[k] = InternCreate(Global(0x0253efc7 + 0x24ull * k), 0x23);
     }
     const u64 app = R<u64>(Global(App));
-    const float dt = R<float>(app + 0x194);
+    const bool end_asked = R<u8>(o + 0x101) != 0 && FastLoadingOn();
+    const float dt = end_asked ? R<float>(app + 0x194) * EndSpeed : R<float>(app + 0x194);
     const float back2 = Gf(0x024eb208) - dt;
     const float back4 = Gf(0x024eb1c8) - dt;
     const float one = Gf(0x024eb1d4);
@@ -3528,7 +3537,10 @@ void OvLoading(u64 o) {
             if (s == 200) {
                 const float x = dt + R<float>(o + 0xf0);
                 W<float>(o + 0xf0, x);
-                if (!(x >= Gf(0x024eb224) - R<float>(o + 0xc0))) {
+                if (end_asked && x < Gf(0x024eb224) - R<float>(o + 0xc0)) {
+                    W<float>(o + 0xc0, Gf(0x024eb224) - x); // the picture's time is up now: state 301 moves it on from where it is
+                }
+                if (!end_asked && !(x >= Gf(0x024eb224) - R<float>(o + 0xc0))) {
                     old_t = (x + Gf(0x024eb20c)) * Gf(0x024eb21c);
                     edge = 0.f;
                     break;
