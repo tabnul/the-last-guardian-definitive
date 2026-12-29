@@ -3167,14 +3167,18 @@ struct Express {
     Core::AnswerTrace::Asked* asked = nullptr;
     u64 value = 0, cover = 0, from = 0;
     u32 jobs_ahead = 0; ///< in `cover`, in front of the question
-    std::atomic<u32> news{0};
+    std::atomic<u32> news{0};       ///< (counted under m, so that a sleeper misses none)
+    std::condition_variable called; ///< news came
     Rec rec;
 } express;
 std::atomic<u64> c_present_gave_way{0}, c_present_gave_up{0};
 std::atomic<u64> c_early_jobs{0}, c_early_waits{0}, c_early_rest{0}, c_early_whole{0}, c_early_given_up{0}, c_watched{0}, c_slept{0};
 void ExpressNews() {
-    express.news.fetch_add(1, std::memory_order_release);
-    express.news.notify_one();
+    {
+        std::scoped_lock lock{express.m};
+        express.news.fetch_add(1, std::memory_order_release);
+    }
+    express.called.notify_one();
 }
 void EarlyTooLong();
 /// Until something new came: a short look, then asleep. While a parcel is open the next job is a few microseconds away; one that stays open is given up after 0.1 s here, by the
@@ -3186,14 +3190,17 @@ void ExpressSleep(u32 seen, bool open) {
         }
         _mm_pause();
     }
-    while (open && express_cover.load(std::memory_order_acquire) != 0) {
-        if (express.news.load(std::memory_order_acquire) != seen) {
-            return;
+    std::unique_lock lock{express.m};
+    const auto came = [seen] { return express.news.load(std::memory_order_acquire) != seen; };
+    while (open && !came() && express_cover.load(std::memory_order_acquire) != 0) {
+        // woken by the news; the time limit is for the look at the clock only. (No sleep_for of a fraction of a millisecond here: on Windows that is 1 ms and more, the answer came late)
+        if (!express.called.wait_for(lock, std::chrono::milliseconds(20), came)) {
+            lock.unlock();
+            EarlyTooLong();
+            lock.lock();
         }
-        std::this_thread::sleep_for(std::chrono::microseconds(200));
-        EarlyTooLong();
     }
-    express.news.wait(seen, std::memory_order_acquire);
+    express.called.wait(lock, came);
 }
 /// The card has done the parcel: watched for up to a millisecond (QuestionWatch), else asleep. False: the device is lost
 bool ExpressDone(u64 value) {
