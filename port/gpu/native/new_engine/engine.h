@@ -49,6 +49,20 @@ enum class Order : u32 { Game, Safe, New };
 /// Time every step, also the game's own way with the new engine off (TLG_NE_STEP_TIME=1): /new_engine?lengths=1
 [[nodiscard]] bool TimesSteps();
 
+/// One piece inside a task (a character's animation, one AI entity), written into /new_engine?step=1 with TLG_NE_STEP_TIME=1: from here to the end of the scope
+class Piece {
+public:
+    Piece(const char* what_, u64 object_, u32 stage_, u32 flags_);
+    ~Piece();
+    Piece(const Piece&) = delete;
+    Piece& operator=(const Piece&) = delete;
+
+private:
+    const char* what;
+    u64 object, from;
+    u32 stage, flags;
+};
+
 /// Handlers of the hooks in data/CUSA03627.hooks.json that belong to the new engine ("new_engine_...")
 [[nodiscard]] u64 FindHandler(const char* name);
 [[nodiscard]] nlohmann::json Report();

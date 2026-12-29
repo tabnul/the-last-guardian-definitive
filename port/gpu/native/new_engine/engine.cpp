@@ -104,6 +104,12 @@ bool TimesSteps() {
     static const bool on = Number("TLG_NE_STEP_TIME", 0) != 0;
     return on;
 }
+Piece::Piece(const char* what_, u64 object_, u32 stage_, u32 flags_) : what{what_}, object{object_}, from{TimesSteps() ? Plan::PieceNow() : 0}, stage{stage_}, flags{flags_} {}
+Piece::~Piece() {
+    if (from != 0) {
+        Plan::NotePiece(what, object, stage, flags, from);
+    }
+}
 bool Asked() {
     static const bool asked = Number("TLG_NEW_ENGINE", 0) != 0;
     return asked;

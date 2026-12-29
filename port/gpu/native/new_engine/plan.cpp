@@ -86,6 +86,13 @@ bool Counts(char kind, Order order) {
 }
 
 // ---- the plan ----
+struct NotedPiece {
+    const char* what;
+    u64 object, from, to;
+    u32 stage, flags;
+};
+std::array<NotedPiece, 1024> pieces;
+std::atomic<u32> pieces_count{0};
 u64 NowNs() {
     return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
@@ -588,6 +595,7 @@ void Begin(u64 system) {
         }
     }
     step_from = NowNs();
+    pieces_count.store(0, std::memory_order_relaxed);
     for (u32 i = 0; i < d.count; ++i) {
         Free(d, d.tasks[i]);
     }
@@ -623,6 +631,12 @@ void End(u64 system) {
                 const Task& t = d.tasks[i];
                 last_step["tasks"].push_back({{"task", d.names[i]}, {"start_us", (static_cast<double>(t.started_ns.load()) - static_cast<double>(step_from)) / 1000.0}, {"took_us", t.took.load() / 1000.0},
                                               {"level", t.level.load()}, {"part", PartNames[t.row >= 0 ? rows[t.row].part : 0]}});
+            }
+            for (u32 i = 0, n = std::min<u32>(pieces_count.load(), static_cast<u32>(pieces.size())); i < n; ++i) {
+                const NotedPiece& p = pieces[i];
+                const u64 entity = R<u64>(p.object + 0x28); // (the characters' and the AI's extensions: the object they belong to, its name + 0xc)
+                last_step["pieces"].push_back({{"what", p.what}, {"name", entity != 0 ? NameTextOf(R<u32>(entity + 0xc)) : ""}, {"object", p.object}, {"stage", p.stage}, {"flags", p.flags},
+                                               {"start_us", (static_cast<double>(p.from) - static_cast<double>(step_from)) / 1000.0}, {"took_us", static_cast<double>(p.to - p.from) / 1000.0}});
             }
         }
     }
@@ -710,6 +724,14 @@ nlohmann::json OpenTasks() {
         }
     }
     return j;
+}
+u64 PieceNow() {
+    return NowNs();
+}
+void NotePiece(const char* what, u64 object, u32 stage, u32 flags, u64 from) {
+    if (const u32 i = pieces_count.fetch_add(1, std::memory_order_relaxed); i < pieces.size()) {
+        pieces[i] = {what, object, from, NowNs(), stage, flags};
+    }
 }
 nlohmann::json LastStep() {
     last_step_wanted.store(true, std::memory_order_release);

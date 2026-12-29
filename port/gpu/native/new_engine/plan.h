@@ -29,6 +29,9 @@ void JobEnded(u64 task);
 [[nodiscard]] u32 LevelOf(u64 task);
 
 [[nodiscard]] nlohmann::json Report();
+/// A piece inside a task ran from `from` to now (engine.h: Piece)
+[[nodiscard]] u64 PieceNow();
+void NotePiece(const char* what, u64 object, u32 stage, u32 flags, u64 from);
 /// The tasks of the last step: when each started, how long until its last job was over
 [[nodiscard]] nlohmann::json LastStep();
 /// Every task with something open, whoever runs the step (for a hang)
