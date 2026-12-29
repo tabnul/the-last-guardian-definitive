@@ -151,6 +151,9 @@ bool On() {
                 if (const auto it = p.find("ai_check"); it != p.end()) {
                     AiWork::SetCheck(it->second == "1");
                 }
+                if (const auto it = p.find("ai_work"); it != p.end()) {
+                    AiWork::SetWork(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 10)));
+                }
                 if (const auto it = p.find("anim_check"); it != p.end()) {
                     AnimWork::SetCheck(it->second == "1");
                 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Engine ownership plan A13: see native_scripts.h. Written from the engine's code read in Ghidra (no decompiler output copied).
 
+#include "native/new_engine/ai_work.h"
 #include "native/trims.h"
 #include "native/native_intrin.h"
 #include <xmmintrin.h>
@@ -176,6 +177,11 @@ u64 PS4_SYSV_ABI ScriptGc(u64, u64, u64, u64, u64, u64, u64, u64) {
     ScriptLock lock{R<u64>(R<u64>(Global(App)) + 0x40)};
     const s32 heap_kb = Gc(lock.State(), GcCount, 0);
     W<s32>(Global(GcHeapKb), heap_kb);
+    if (NewEngine::AiWork::GcRests(heap_kb)) {
+        gc_last_run_ns.store(0, std::memory_order_relaxed); // (the first run after a rest has the time of one frame at 30, not of the whole rest)
+        gc_heap_kb.store(heap_kb, std::memory_order_relaxed);
+        return 1;
+    }
     Gc(lock.State(), GcRestart, 1);
     const u64 start = Call0(ReadTsc);
     float seconds = (static_cast<float>(heap_kb) * R<float>(Global(GcBudgetPerKb))) / R<float>(Global(TscRate));
@@ -214,6 +220,7 @@ u64 PS4_SYSV_ABI ScriptGc(u64, u64, u64, u64, u64, u64, u64, u64) {
         }
     }
     Gc(lock.State(), GcStop, 1);
+    NewEngine::AiWork::GcRan(finished, finished ? Gc(lock.State(), GcCount, 0) : 0);
     gc_runs.fetch_add(1, std::memory_order_relaxed);
     (finished ? gc_cycles : gc_timeouts).fetch_add(1, std::memory_order_relaxed);
     return 1;
