@@ -46,7 +46,7 @@ void AppendDeviceExtensions(vk::Instance instance, vk::PhysicalDevice physical, 
 void Initialize(vk::Instance instance, vk::PhysicalDevice physical, vk::Device device);
 /// DLAA (DLSS at the render size) or, issue 188, DLSS upscaling (`output` larger than `color`): a feature made on first use or a change of the sizes, the HDR
 /// input or the player's DLSS preset (tlg.ini dlss_preset, as the normal renderer's RecordMl; `device` idles first), then evaluated into `output`. `hdr`: the
-/// input is the HDR scene colour (native AA at the combine); false: the game's finished 8-bit frame (the upscale). False: failed.
+/// input is in linear light (the HDR scene colour, or the upscale's finished frame read as sRGB); false: gamma encoded. False: failed.
 bool Run(vk::Device device, vk::CommandBuffer cmd, const Image& color, const Image& depth, const Image& motion, const Image& output, float jitter_x, float jitter_y,
          bool reset, float frame_ms, float sharpness, bool hdr);
 

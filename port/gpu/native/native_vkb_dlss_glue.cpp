@@ -209,8 +209,8 @@ bool Run(vk::Device device, vk::CommandBuffer cmd, const Image& color, const Ima
             LOG_ERROR(Render_Vulkan, "vkb aa: DLSS feature creation failed");
             return false;
         }
-        LOG_INFO(Render_Vulkan, "vkb aa: {} {}x{} -> {}x{} on the game's motion vectors (preset {})", output.width == color.width ? "DLAA" : "DLSS upscale",
-                 color.width, color.height, output.width, output.height, desc.preset);
+        LOG_INFO(Render_Vulkan, "vkb aa: {} {}x{} -> {}x{} on the game's motion vectors (preset {}, HDR flag {})", output.width == color.width ? "DLAA" : "DLSS upscale",
+                 color.width, color.height, output.width, output.height, desc.preset, hdr ? "on" : "off");
         reset = true;
     }
     return dlss->Evaluate(cmd, {.color = Res(color), .depth = Res(depth), .motion = Res(motion), .output = Res(output), .jitter_x = jitter_x, .jitter_y = jitter_y,
