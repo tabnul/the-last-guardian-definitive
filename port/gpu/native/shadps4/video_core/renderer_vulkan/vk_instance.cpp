@@ -429,11 +429,18 @@ bool Instance::CreateDevice() {
             }
             buffer_families = {queue_family_index, question_family};
             LOG_INFO(Render_Vulkan, "Lane for the physics question: {}", has_question_queue ? fmt::format("queue family {}", question_family) : std::string("none on this card"));
+            // The question is about 0.1 ms of work, but it stands behind the picture on the card for much longer. A lane before the others: the card's scheduler takes it first
+            const char* before = std::getenv("TLG_VKB_QUESTION_PRIORITY");
+            question_priority = before != nullptr && before[0] >= '0' && before[0] <= '2' ? static_cast<u32>(before[0] - '0') : 0u;
+            if (!has_question_queue || question_priority == 0 || !add_extension(VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME)) {
+                question_priority = 0;
+            }
         }
     }
-    const std::array<vk::DeviceQueueCreateInfo, 2> queue_infos = {{
+    const vk::DeviceQueueGlobalPriorityCreateInfoKHR question_first{.globalPriority = question_priority == 2 ? vk::QueueGlobalPriorityKHR::eRealtime : vk::QueueGlobalPriorityKHR::eHigh};
+    std::array<vk::DeviceQueueCreateInfo, 2> queue_infos = {{
         {.queueFamilyIndex = queue_family_index, .queueCount = has_async_queue ? 2u : 1u, .pQueuePriorities = queue_priorities.data()},
-        {.queueFamilyIndex = question_family, .queueCount = 1u, .pQueuePriorities = queue_priorities.data()},
+        {.pNext = question_priority != 0 ? &question_first : nullptr, .queueFamilyIndex = question_family, .queueCount = 1u, .pQueuePriorities = queue_priorities.data()},
     }};
 
     const auto vk11_features = feature_chain.get<vk::PhysicalDeviceVulkan11Features>();
@@ -706,12 +713,21 @@ bool Instance::CreateDevice() {
         auto& device_info = device_chain.get<vk::DeviceCreateInfo>();
         device_info.pNext = Core::Vkb::XessGlue::AppendDeviceFeatures(*instance, physical_device, &device_chain.get<vk::PhysicalDeviceFeatures2>());
     }
-    auto [device_result, dev] = physical_device.createDeviceUnique(device_chain.get());
-    if (device_result != vk::Result::eSuccess) {
-        LOG_CRITICAL(Render_Vulkan, "Failed to create device: {}", vk::to_string(device_result));
+    auto created = physical_device.createDeviceUnique(device_chain.get());
+    if (created.result != vk::Result::eSuccess && question_priority != 0) { // (a system may refuse a lane before the others: Linux without the right for it)
+        LOG_WARNING(Render_Vulkan, "Lane for the physics question: not allowed to go first ({}), an ordinary one", vk::to_string(created.result));
+        question_priority = 0;
+        queue_infos[1].pNext = nullptr;
+        created = physical_device.createDeviceUnique(device_chain.get());
+    }
+    if (created.result != vk::Result::eSuccess) {
+        LOG_CRITICAL(Render_Vulkan, "Failed to create device: {}", vk::to_string(created.result));
         return false;
     }
-    device = std::move(dev);
+    device = std::move(created.value);
+    if (has_question_queue) {
+        LOG_INFO(Render_Vulkan, "Lane for the physics question: priority {}", question_priority == 0 ? "as the others" : question_priority == 1 ? "high" : "realtime");
+    }
 
     VULKAN_HPP_DEFAULT_DISPATCHER.init(*device);
     Core::Vkb::DlssGlue::Initialize(*instance, physical_device, *device); // F1d

@@ -600,6 +600,7 @@ private:
     vk::Queue question_queue;
     bool has_question_queue{};
     u32 question_family{0};
+    u32 question_priority{0}; ///< 0 as the others, 1 high, 2 realtime (VK_KHR_global_priority)
     std::array<u32, 2> buffer_families{};
     std::vector<vk::PhysicalDevice> physical_devices;
     std::vector<std::string> available_extensions;
