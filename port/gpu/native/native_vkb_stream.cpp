@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "native/native_answer_trace.h"
 #include "native/native_vkb_objects.h"
 #include "native/native_debug_server.h" // RareEvents::OpenItem
 #include "native/native_flight.h"
@@ -353,6 +354,13 @@ struct PassStamp {
     vk::Rect2D scissor{};
     u32 stat{~0u}; ///< R5 TLG_VKB_PASS_STATS=1: its pipeline statistics query in the pool of its command buffer
 };
+/// One use of memory the question uses too, by job number `job` of its command buffer
+struct Met {
+    Use use;
+    u32 job;
+    Work work;
+    u8 queue;
+};
 /// R4a (note 65): what one recording thread records into: its command pool, the command buffer of the submission it records, that buffer's pass, barrier tracking,
 /// stamps, staging copies and open query. The single recorder (and every thread before the recorder starts) shares one; each R4a recording thread has its own.
 struct Rec {
@@ -390,6 +398,15 @@ struct Rec {
     u32 capture_pass = ~0u;             ///< note 91: the open pass's index in the frame capture (~0: no captured draw in it yet)
     std::vector<std::tuple<vk::Buffer, u64, u64, u32>> capture_buffers; ///< note 91: buffer ranges of captured draws, copied at the pass end (with their file index)
     u32 jobs_in_cmd = 0;
+    bool express = false;                ///< the physics question's own parcel: goes to the queue out of the values' order, with a timeline of its own
+    u64 express_value = 0;               ///< its value there
+    std::vector<Use> question_uses;      ///< what it uses (the counters' memory left out)
+    std::vector<Met> met;                ///< (not the question) what this command buffer does with memory physics work uses
+    u32 ran = 0;                         ///< jobs given to this command buffer so far, as the resolver counts them
+    Core::AnswerTrace::Asked* asked = nullptr;
+    u32 uploads = 0;                     ///< first uploads and initial data in this command buffer
+    std::vector<Core::AnswerTrace::Used> trace_uses;
+    u32 trace_unit = ~0u, trace_jobs = 0, trace_before = 0; ///< answer trace: the stamp at this command buffer's first physics job
     std::unordered_set<u64> census_touched; ///< census: handles the current command buffer's commands touched
     std::vector<std::pair<u64, u64>> touched; ///< U1: (handle, generation) of what the current command buffer's commands touched (open addressing, reset by generation)
     u64 census_generation = 0;
@@ -397,6 +414,49 @@ struct Rec {
 };
 Rec shared_rec;
 thread_local Rec* t_rec = &shared_rec;
+
+// ---- the physics question goes first (issue 86, 29 December 2026) ----
+// Each step the game asks the card about rays and boxes against Trico's moved body, and the next step waits for the answer. On the console that work ran on a compute queue of its own beside
+// the picture. Here it stood in line: measured on the RTX 4090 in Trico's cave 1.35 ms from the question to the answer, of which the question itself is 0.4; the rest was the recording of
+// some 160 picture jobs in front of it, and the card doing those first. Now its jobs are recorded by a thread of their own into a parcel of their own, which goes to the queue at once, in front
+// of the picture work that is still being recorded; the same thread waits for it and tells the game.
+// What it may pass: the game's other queues, as on the console (no order between queues but by a wait mark). What it may not: older physics work, a wait mark of its own queue, and work of ours the
+// console does not have, the first upload of a buffer's data. With any of that not on the queue yet it goes the usual way (counted). In 1,800 questions of two scenes it shared no memory with
+// anything but physics work. That is checked for every question (Overtaken): what the jobs it passed read and write, against what it uses. Should they ever meet, the log says so and the next 600
+// go the usual way.
+// Lifetimes: the parcel counts as part of submission `cover`, the one that is open now or comes next; that one waits until the parcel is on the queue, so when it is done the parcel is too.
+constexpr u8 QuestionQueue = 1;
+std::atomic<u64> express_cover{0}; ///< a parcel is taken and not on the queue yet: submissions from this value on wait for it (0: none)
+vk::Semaphore express_timeline{};
+std::atomic<u64> uploads_made{0}, uploads_sent{0}; ///< jobs that bring a buffer's first data: made; on the queue
+u64 question_after_physics = 0, question_after_wait = 0; ///< (resolver) the newest submission with physics work in it / with a wait mark of the physics queue behind it
+std::atomic<u32> question_shy{0};
+enum class First : u32 { Went, Off, StillOpen, PhysicsAhead, UploadAhead, WaitMark, OtherKind, Nothing, Shy, Unmarked, Count };
+std::array<std::atomic<u64>, static_cast<size_t>(First::Count)> c_first{};
+std::atomic<u64> c_first_jobs{0}, c_watched_hits{0}, c_overtaken{0}, c_unchecked{0};
+std::array<std::atomic<u64>, 3> c_passed_uses{}; ///< uses of passed jobs looked at; of them in a buffer the question uses too (another part of it, or both only read); behind the question
+constexpr bool BringsFirstData(Work w) {
+    return w == Work::Upload || w == Work::UploadInitial;
+}
+/// A question that went first: it passes the submissions between `from` and `cover`, and of `cover` the first `jobs` jobs
+struct Went {
+    u64 from = 0, cover = 0;
+    u32 jobs = 0;
+    std::vector<Use> uses;
+};
+struct Overtaken { ///< under its lock: what the last submissions did with memory physics work uses, by their value
+    std::mutex m;
+    struct Submission {
+        u64 value = 0;
+        std::vector<Met> met;
+    };
+    std::array<Submission, 64> last;
+} overtaken;
+/// Which buffers physics work has used so far (a filter: the ranges are compared later)
+std::array<std::atomic<u64>, 64> question_buffers{};
+u32 QuestionBit(u64 handle) {
+    return static_cast<u32>((handle * 0x9E3779B97F4A7C15ull) >> 52);
+}
 /// the timeline value the command buffer being recorded will signal
 u64 RecValue() {
     return t_rec->value != 0 ? t_rec->value : next_value.load(std::memory_order_relaxed) + 1;
@@ -433,6 +493,8 @@ struct Submitted {
     std::vector<PassStamp> passes;
     bool lean = true;
     std::vector<DrawStamp> draws;
+    u32 unit{~0u}, jobs{0}, jobs_before_unit{0}; ///< answer trace: the stamp at the first physics job
+    Core::AnswerTrace::Asked* asked{};
 };
 constexpr u32 WorkKinds = static_cast<u32>(Work::Count);
 constexpr const char* WorkNames[WorkKinds] = {"draws", "dispatches", "copies_texture", "clears", "other", "uploads_first_bind", "copies_buffer", "copies_gds", "fills",
@@ -515,6 +577,7 @@ vk::CommandBuffer Begin() {
         t_rec->pass_stamps.clear();
         t_rec->draw_stamps.clear();
         t_rec->last_stamp = ~0u;
+        t_rec->trace_unit = ~0u, t_rec->trace_jobs = 0, t_rec->trace_before = 0;
         t_rec->current_work = Work::Count;
         t_rec->cmd_written.clear();
         // V4d: what earlier submissions (the upload batch, the frame before) wrote is visible to this one
@@ -1175,7 +1238,9 @@ bool HoistOn() {
     return on;
 }
 constexpr u64 TouchedSlots = 1u << 14;
-inline u64 TouchHash(u64 h) {
+inline void TraceUses(std::span<const Use> uses);
+void WatchUses(std::span<const Use> uses);
+u64 TouchHash(u64 h) {
     return ((h >> 4) * 0x9e3779b97f4a7c15ull) >> 50; // 14 bits
 }
 /// U1: true if the current command buffer touched `handle`; `mark` adds it
@@ -1217,6 +1282,12 @@ bool HoistCopy(vk::Buffer src, u64 src_offset, vk::Buffer dst, u64 dst_offset, u
         const Use read = BufferUse(src, src_offset, size, false);
         NoteLate({&read, 1});
     }
+    if (Core::AnswerTrace::uses_on.load(std::memory_order_relaxed)) [[unlikely]] {
+        const std::array<Use, 2> u{BufferUse(src, src_offset, size, false), BufferUse(dst, dst_offset, size, true)};
+        TraceUses(u);
+    }
+    const std::array<Use, 2> both{BufferUse(src, src_offset, size, false), BufferUse(dst, dst_offset, size, true)};
+    WatchUses(both);
     EnsureStageCmd();
     t_rec->stage_cmd.copyBuffer(src, dst, vk::BufferCopy{src_offset, dst_offset, size});
     Touch(handle); // a second copy into it in this command buffer goes in place (after the first, behind the current command buffer's first barrier)
@@ -1225,7 +1296,96 @@ bool HoistCopy(vk::Buffer src, u64 src_offset, vk::Buffer dst, u64 dst_offset, u
     return true;
 }
 thread_local u64 t_job_census_tag = 0, t_job_census_program = 0; ///< owner-2 census: the job being recorded on this thread
+/// Notes what this command buffer does with memory that physics work uses as well
+void WatchUses(std::span<const Use> uses) {
+    if (!Core::TestDelay::QuestionFirst() && !t_rec->express) {
+        return;
+    }
+    for (const Use& u : uses) {
+        if (u.handle == 0 || u.handle == reinterpret_cast<u64>(gds_buffer.buffer) || u.handle == reinterpret_cast<u64>(null_buffer.buffer)) {
+            continue; // (the counters' memory is declared as a whole; each user has its own word there)
+        }
+        const u32 bit = QuestionBit(u.handle);
+        std::atomic<u64>& word = question_buffers[bit >> 6];
+        const u64 mask = 1ull << (bit & 63);
+        if (t_job_queue == QuestionQueue) {
+            if ((word.load(std::memory_order_relaxed) & mask) == 0) {
+                word.fetch_or(mask, std::memory_order_relaxed);
+            }
+        } else if ((word.load(std::memory_order_relaxed) & mask) == 0) {
+            continue;
+        }
+        if (t_rec->express) {
+            t_rec->question_uses.push_back(u);
+        } else {
+            t_rec->met.push_back({u, t_rec->ran, t_rec->current_work, static_cast<u8>(t_job_queue)});
+        }
+    }
+}
+/// (the question's thread, when the game has its answer and every submission it passed is on the queue) Does what `q` passed meet what it uses, with a write on either side?
+void CheckOvertaken(const Went& q) {
+    std::unordered_map<u64, std::vector<const Use*>> by_buffer;
+    for (const Use& u : q.uses) {
+        by_buffer[u.handle].push_back(&u);
+    }
+    std::vector<Met> met;
+    for (u64 value = q.from + 1; value <= q.cover; ++value) {
+        {
+            std::scoped_lock lock{overtaken.m};
+            const Overtaken::Submission& w = overtaken.last[value % overtaken.last.size()];
+            if (w.value != value) {
+                c_unchecked.fetch_add(1, std::memory_order_relaxed);
+                continue;
+            }
+            met.assign(w.met.begin(), w.met.end());
+        }
+        u64 looked = 0, same_buffer = 0, behind = 0;
+        for (const Met& m : met) {
+            if (value == q.cover && m.job > q.jobs) {
+                ++behind;
+                continue; // (behind the question)
+            }
+            ++looked;
+            const auto it = by_buffer.find(m.use.handle);
+            if (it == by_buffer.end()) {
+                continue;
+            }
+            ++same_buffer;
+            for (const Use* u : it->second) {
+                if ((!m.use.write && !u->write) || m.use.begin >= u->end || u->begin >= m.use.end) {
+                    continue;
+                }
+                question_shy.store(600, std::memory_order_relaxed);
+                if (c_watched_hits.fetch_add(1, std::memory_order_relaxed) < 8) {
+                    LOG_WARNING(Render_Vulkan, "vkb: job {} (kind {}, queue {}) of submission {}, which the physics question passed ({} to {}, {} jobs), {} {} to {} of a buffer it {} ({} to {}): the next 600 questions go the usual way", m.job,
+                                static_cast<u32>(m.work), m.queue, value, q.from, q.cover, q.jobs, m.use.write ? "writes" : "reads", m.use.begin, m.use.end, u->write ? "writes" : "reads", u->begin, u->end);
+                }
+                break;
+            }
+        }
+        c_overtaken.fetch_add(1, std::memory_order_relaxed);
+        c_passed_uses[0].fetch_add(looked, std::memory_order_relaxed), c_passed_uses[1].fetch_add(same_buffer, std::memory_order_relaxed), c_passed_uses[2].fetch_add(behind, std::memory_order_relaxed);
+    }
+}
+/// A submission is recorded (its thread, before it goes to the queue)
+void KeepMet(u64 value) {
+    std::scoped_lock lock{overtaken.m};
+    Overtaken::Submission& w = overtaken.last[value % overtaken.last.size()];
+    w.value = value, w.met.swap(t_rec->met);
+    t_rec->met.clear();
+}
+void TraceUses(std::span<const Use> uses) {
+    for (const Use& u : uses) {
+        if (u.handle != 0) {
+            t_rec->trace_uses.push_back({u.handle, u.begin, u.end, hazard_tag, t_rec->trace_jobs, t_job_queue, static_cast<u8>(t_rec->current_work), u.write});
+        }
+    }
+}
 bool Hazard(vk::CommandBuffer cmd, std::span<const Use> uses, Agent agent) {
+    if (Core::AnswerTrace::uses_on.load(std::memory_order_relaxed)) [[unlikely]] {
+        TraceUses(uses);
+    }
+    WatchUses(uses);
     if (LateCheckOn()) [[unlikely]] {
         NoteLate(uses);
     }
@@ -1547,6 +1707,8 @@ u64 SubmitLocked() {
         return next_value.load(std::memory_order_relaxed);
     }
     const u64 value = worker ? t_rec->value : next_value.load(std::memory_order_relaxed) + 1;
+    const bool express = t_rec->express;
+    const u32 traced_unit = t_rec->trace_unit != ~0u ? t_rec->trace_before : ~0u;
     if (!worker) {
         StreamMark(FrameTimeline::StageStreamClosed, value); // (R4a: CloseSubmission marks it on the resolver)
     }
@@ -1576,10 +1738,18 @@ u64 SubmitLocked() {
         }
         (void)t_rec->stage_cmd.end();
     }
-    if (worker) {
+    if (Core::TestDelay::QuestionFirst() && !express) {
+        KeepMet(value);
+    }
+    if (express) {
+        ++t_rec->express_value; // (at once: that is what it is for)
+    } else if (worker) {
         // R4a: the submissions go to the queue in value order (each one's first barrier covers the ones before it)
         for (u64 last = last_value.load(std::memory_order_acquire); last + 1 != value; last = last_value.load(std::memory_order_acquire)) {
             last_value.wait(last, std::memory_order_acquire);
+        }
+        for (u64 cover = express_cover.load(std::memory_order_acquire); cover != 0 && value >= cover; cover = express_cover.load(std::memory_order_acquire)) {
+            express_cover.wait(cover, std::memory_order_acquire); // (the physics question in front of this one is not on the queue yet)
         }
     } else {
         next_value.store(value, std::memory_order_relaxed);
@@ -1609,7 +1779,7 @@ u64 SubmitLocked() {
         cmd_infos[cmd_count++] = vk::CommandBufferSubmitInfo{.commandBuffer = t_rec->current};
 #endif
     }
-    const vk::SemaphoreSubmitInfo signal{.semaphore = timeline, .value = value, .stageMask = vk::PipelineStageFlagBits2::eAllCommands};
+    const vk::SemaphoreSubmitInfo signal{.semaphore = express ? express_timeline : timeline, .value = express ? t_rec->express_value : value, .stageMask = vk::PipelineStageFlagBits2::eAllCommands};
     // F2b G4b: the work goes with the Reflex id of the frame the render thread is on (none unless Reflex runs)
     const VkLatencySubmissionPresentIdNV latency{.sType = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV, .pNext = nullptr, .presentID = VkbVulkan::Reflex::SubmitId()};
     const vk::SubmitInfo2 submit{.pNext = latency.presentID != 0 ? &latency : nullptr, .commandBufferInfoCount = cmd_count, .pCommandBufferInfos = cmd_infos.data(),
@@ -1637,7 +1807,7 @@ u64 SubmitLocked() {
         const u32 pool = static_cast<u32>(t_rec->generation % StampPools);
         std::scoped_lock stamp_lock{stamp_mutex};
         if (t_rec->stamp_count != 0) {
-            stamped.push_back({value, t_rec->generation, pool, t_rec->stamp_count, std::move(t_rec->segments), std::move(t_rec->pass_stamps), t_rec->lean, std::move(t_rec->draw_stamps)}); // its pool is freed once read
+            stamped.push_back({value, t_rec->generation, pool, t_rec->stamp_count, std::move(t_rec->segments), std::move(t_rec->pass_stamps), t_rec->lean, std::move(t_rec->draw_stamps), t_rec->trace_unit, t_rec->trace_jobs, t_rec->trace_before, t_rec->asked}); // its pool is freed once read
         } else {
             pool_busy[pool] = false;
         }
@@ -1649,6 +1819,26 @@ u64 SubmitLocked() {
     t_rec->stamping = false;
     t_rec->current = vk::CommandBuffer{};
     t_rec->current_has_work = false;
+    if (t_rec->uploads != 0) {
+        uploads_sent.fetch_add(std::exchange(t_rec->uploads, 0u), std::memory_order_release);
+    }
+    if (express) {
+        if (t_rec->asked != nullptr) {
+            t_rec->asked->sent.store(Core::AnswerTrace::NowNs());
+        }
+        t_rec->trace_uses.clear();
+        express_cover.store(0, std::memory_order_release);
+        express_cover.notify_all();
+        c_submits.fetch_add(1, std::memory_order_relaxed);
+        return value;
+    }
+    if (Core::AnswerTrace::On()) [[unlikely]] {
+        Core::AnswerTrace::NoteSent(value, cmd_count);
+        if (Core::AnswerTrace::uses_on.load(std::memory_order_relaxed)) {
+            Core::AnswerTrace::NoteUses(value, traced_unit, std::move(t_rec->trace_uses));
+        }
+        t_rec->trace_uses.clear();
+    }
     last_value.store(value, std::memory_order_release);
     last_value.notify_all();
     c_submits.fetch_add(1, std::memory_order_relaxed);
@@ -1774,6 +1964,13 @@ void RunJob(Job& job, bool lock_held) {
             }
             MarkWork(cmd, job.work);
             t_rec->current_has_work = true;
+            t_rec->uploads += BringsFirstData(job.work) ? 1u : 0u;
+            if (Core::AnswerTrace::On()) [[unlikely]] {
+                if (job.queue == 1 && t_rec->trace_unit == ~0u) {
+                    t_rec->trace_unit = StampLocked(cmd), t_rec->trace_before = t_rec->trace_jobs;
+                }
+                ++t_rec->trace_jobs;
+            }
             t_in_locked_run = true;
             job.Run(cmd);
             t_in_locked_run = false;
@@ -1822,6 +2019,7 @@ std::atomic<u64> c_ahead_splices{0}, c_ahead_no_runner{0}, c_ahead_query_open{0}
     c_ahead_jobs{0}, c_ahead_unlocked{0}, c_ahead_held_work{0};
 Worker* open_worker = nullptr;    ///< the resolver's open submission (none: null)
 u64 open_value = 0;
+u32 open_items = 0; ///< everything put into it so far
 u32 open_jobs = 0;
 bool open_query = false;
 u64 open_query_address = 0; ///< D4-10: the block of the open query
@@ -2119,9 +2317,11 @@ void HoldForRunners() {
     }
     FlushBatch();
     const u64 t0 = RecNs();
+    Core::AnswerTrace::resolver_in.store(3, std::memory_order_relaxed);
     for (u32 n = g_ahead_open.load(std::memory_order_acquire); n != 0; n = g_ahead_open.load(std::memory_order_acquire)) {
         g_ahead_open.wait(n, std::memory_order_acquire);
     }
+    Core::AnswerTrace::resolver_in.store(0, std::memory_order_relaxed);
     c_ahead_held_jobs.fetch_add(1, std::memory_order_relaxed);
     c_ahead_held_us.fetch_add((RecNs() - t0) / 1000, std::memory_order_relaxed);
 }
@@ -2165,6 +2365,7 @@ void AddToSubmission(std::unique_ptr<Job> job) {
     if (open_worker == nullptr) {
         open_value = next_value.fetch_add(1, std::memory_order_relaxed) + 1;
         open_worker = &workers[open_value % Recorders()];
+        open_items = 0;
         if (resume_query) { // D4-10: the query cut at the last submission goes on first thing in this one
             resume_query = false;
             if (open_query) {
@@ -2177,6 +2378,7 @@ void AddToSubmission(std::unique_ptr<Job> job) {
                 auto resume = std::make_unique<FnJob<ResumeQuery>>(ResumeQuery{open_query_address});
                 resume->work = Work::Other;
                 batch.push_back({resume.release(), open_value});
+                ++open_items;
             }
         }
     }
@@ -2188,7 +2390,11 @@ void AddToSubmission(std::unique_ptr<Job> job) {
     }
     const bool counts = job->locked;
     const u32 weight = job->weight;
+    if (job->queue == QuestionQueue && counts) {
+        question_after_physics = open_value;
+    }
     batch.push_back({job.release(), open_value});
+    ++open_items;
     c_r4a_jobs.fetch_add(1, std::memory_order_relaxed);
     if (const u32 split = SplitJobs(); counts && split != 0 && (open_jobs += weight) >= split && !open_query) {
         (void)CloseSubmission();
@@ -2200,6 +2406,9 @@ void AddToSubmission(std::unique_ptr<Job> job) {
 }
 void Resolve(std::unique_ptr<Job> job) {
     if (job->mark != 0) { // issue 74: a signal or wait of a game queue (no GPU work)
+        if (job->mark == MarkWait && job->queue == QuestionQueue) {
+            question_after_wait = open_worker != nullptr ? open_value : next_value.load(std::memory_order_relaxed);
+        }
         (void)Hold(job, [](std::unique_ptr<Job> j) {
             if (j->locked || !j->transitions.empty()) {
                 AddToSubmission(std::move(j));
@@ -2261,10 +2470,12 @@ void WorkerThread(u32 index) {
         for (const Item& item : mine) {
             t_rec->value = item.value;
             if (item.job != nullptr) {
+                ++t_rec->ran;
                 RunJob(*item.job);
                 delete item.job;
             } else {
                 (void)SubmitLocked();
+                t_rec->ran = 0;
             }
         }
         mine.clear();
@@ -2494,7 +2705,9 @@ void RecorderThread() {
                 if (Recorders() > 1) {
                     FlushBatch(); // what is resolved so far goes to its recording thread while we wait
                 }
+                Core::AnswerTrace::resolver_in.store(2, std::memory_order_relaxed);
                 sp->pushed.wait(state, std::memory_order_acquire);
+                Core::AnswerTrace::resolver_in.store(0, std::memory_order_relaxed);
                 c_splice_wait_us.fetch_add((RecNs() - w0) / 1000, std::memory_order_relaxed);
                 c_splice_wait_us_by[sp->label & 15].fetch_add((RecNs() - w0) / 1000, std::memory_order_relaxed);
             }
@@ -2701,6 +2914,9 @@ void EnqueueImpl(std::unique_ptr<Job> job) {
         c_mover_into_stream.fetch_add(1, std::memory_order_relaxed);
     }
     if (t_sink != nullptr) { // P1: a pass made on another thread (P2: the resolver takes it now)
+        if (BringsFirstData(job->work)) {
+            uploads_made.fetch_add(1, std::memory_order_relaxed);
+        }
         {
             std::scoped_lock lock{t_sink->m};
             t_sink->jobs.push_back(std::move(job));
@@ -2717,6 +2933,9 @@ void EnqueueImpl(std::unique_ptr<Job> job) {
     }
     static std::once_flag started;
     std::call_once(started, [] { std::thread{RecorderThread}.detach(); });
+    if (BringsFirstData(job->work)) {
+        uploads_made.fetch_add(1, std::memory_order_relaxed);
+    }
     if (queue_size.load(std::memory_order_relaxed) >= MaxJobs) {
         c_job_waits_full.fetch_add(1, std::memory_order_relaxed);
         while (queue_size.load(std::memory_order_relaxed) >= MaxJobs) {
@@ -2734,6 +2953,169 @@ void EnqueueImpl(std::unique_ptr<Job> job) {
     }
 }
 
+namespace {
+struct Ask {
+    std::vector<std::unique_ptr<Job>> jobs;
+    std::function<void()> told;
+    Core::AnswerTrace::Asked* asked = nullptr;
+    u64 cover = 0, from = 0;
+    u32 jobs_ahead = 0; ///< in `cover`, in front of the question
+};
+struct Express {
+    std::mutex m;
+    std::condition_variable cv;
+    std::deque<Ask> asks;
+    Rec rec;
+} express;
+void ExpressThread() {
+    Common::SetCurrentThreadName("vkb:Question");
+    on_recorder = true;
+    t_rec = &express.rec;
+    t_rec->express = true;
+    std::deque<Went> went; // checked when what they passed is on the queue
+    for (;;) {
+        Ask ask;
+        {
+            std::unique_lock lock{express.m};
+            express.cv.wait(lock, [] { return !express.asks.empty(); });
+            ask = std::move(express.asks.front());
+            express.asks.pop_front();
+        }
+        t_rec->value = ask.cover,  t_rec->asked = ask.asked;
+        if (ask.asked != nullptr) {
+            ask.asked->popped.store(Core::AnswerTrace::NowNs());
+        }
+        u64 longest = 0, which = 0, n = 0;
+        for (const std::unique_ptr<Job>& job : ask.jobs) {
+            const u64 t0 = ask.asked != nullptr ? Core::AnswerTrace::NowNs() : 0;
+            RunJob(*job);
+            if (t0 != 0) {
+                if (const u64 t = Core::AnswerTrace::NowNs() - t0; t > longest) {
+                    longest = t, which = n;
+                }
+            }
+            ++n;
+        }
+        if (ask.asked != nullptr) {
+            ask.asked->before.store(Core::AnswerTrace::NowNs()), ask.asked->longest.store(longest), ask.asked->longest_job.store(which);
+        }
+        ask.jobs.clear();
+        (void)SubmitLocked();
+        const u64 value = t_rec->express_value;
+        const vk::Device device = instance->GetDevice();
+        while (device.getSemaphoreCounterValue(express_timeline).value < value) {
+            const vk::SemaphoreWaitInfo wait{.semaphoreCount = 1, .pSemaphores = &express_timeline, .pValues = &value};
+            if (device.waitSemaphores(wait, 100'000'000ull) == vk::Result::eErrorDeviceLost) {
+                LOG_ERROR(Render_Vulkan, "vkb: device lost while waiting for the physics question");
+                return;
+            }
+        }
+        if (ask.asked != nullptr) {
+            ask.asked->done.store(Core::AnswerTrace::NowNs());
+        }
+        ask.told();
+        went.push_back({ask.from, ask.cover, ask.jobs_ahead, std::move(t_rec->question_uses)});
+        t_rec->question_uses.clear();
+        while (!went.empty() && last_value.load(std::memory_order_acquire) >= went.front().cover) {
+            CheckOvertaken(went.front());
+            went.pop_front();
+        }
+    }
+}
+bool Refused(First why) {
+    c_first[static_cast<size_t>(why)].fetch_add(1, std::memory_order_relaxed);
+    return false;
+}
+} // namespace
+bool AskFirst(u32 queue, std::function<void()> told, void* asked) {
+    if (queue != QuestionQueue) {
+        return false;
+    }
+    if (!Core::TestDelay::QuestionFirst() || !on_recorder || t_rec != &shared_rec || Recorders() <= 1 || !CallOrder()) {
+        return Refused(First::Off);
+    }
+    if (express_cover.load(std::memory_order_acquire) != 0) {
+        return Refused(First::StillOpen);
+    }
+    const u64 last = last_value.load(std::memory_order_acquire);
+    if (question_after_physics > last) {
+        return Refused(First::PhysicsAhead);
+    }
+    if (question_after_wait > last) {
+        return Refused(First::WaitMark);
+    }
+    if (uploads_made.load(std::memory_order_relaxed) != uploads_sent.load(std::memory_order_acquire)) {
+        return Refused(First::UploadAhead);
+    }
+    if (const u32 shy = question_shy.load(std::memory_order_relaxed); shy != 0) {
+        question_shy.store(shy - 1, std::memory_order_relaxed);
+        return Refused(First::Shy);
+    }
+    size_t jobs = 0;
+    bool unmarked = false; // work of no game queue behind the question's first job: whose it is nobody says
+    for (const Held& h : held) {
+        if (h.job->queue != QuestionQueue) {
+            unmarked |= h.job->queue > 64 && h.job->locked;
+            continue;
+        }
+        if (h.job->mark == MarkWait) {
+            return Refused(First::WaitMark);
+        }
+        if (h.job->mark != 0) {
+            continue;
+        }
+        const Work w = h.job->work;
+        if (h.seq != 0 || !h.job->locked || !h.job->transitions.empty() || (w != Work::Dispatch && w != Work::CopyBuffer && w != Work::CopyGds && w != Work::Fill)) {
+            return Refused(First::OtherKind);
+        }
+        if (unmarked) {
+            return Refused(First::Unmarked);
+        }
+        ++jobs;
+    }
+    if (jobs == 0) {
+        return Refused(First::Nothing);
+    }
+    Ask ask;
+    ask.jobs.reserve(jobs), ask.told = std::move(told), ask.asked = static_cast<Core::AnswerTrace::Asked*>(asked);
+    std::deque<Held> keep;
+    for (Held& h : held) {
+        if (h.job->queue == QuestionQueue && h.job->mark == 0) {
+            Forget(*h.job);
+            ask.jobs.push_back(std::move(h.job));
+        } else {
+            keep.push_back(std::move(h));
+        }
+    }
+    held.swap(keep);
+    c_released.fetch_add(jobs, std::memory_order_relaxed);
+    ask.cover = open_worker != nullptr ? open_value : next_value.load(std::memory_order_relaxed) + 1; // (only this thread opens submissions)
+    ask.from = last, ask.jobs_ahead = open_worker != nullptr ? open_items : 0;
+    static std::once_flag started;
+    std::call_once(started, [] {
+        const vk::SemaphoreTypeCreateInfo type{.semaphoreType = vk::SemaphoreType::eTimeline, .initialValue = 0};
+        express_timeline = instance->GetDevice().createSemaphore({.pNext = &type}).value;
+        std::thread{ExpressThread}.detach();
+    });
+    express_cover.store(ask.cover, std::memory_order_release);
+    c_first_jobs.fetch_add(jobs, std::memory_order_relaxed);
+    c_first[static_cast<size_t>(First::Went)].fetch_add(1, std::memory_order_relaxed);
+    {
+        std::scoped_lock lock{express.m};
+        express.asks.push_back(std::move(ask));
+    }
+    express.cv.notify_one();
+    return true;
+}
+nlohmann::json QuestionReport() {
+    constexpr const char* Names[] = {"went_first", "switch_off", "one_before_still_open", "physics_work_ahead", "first_upload_ahead", "wait_mark", "other_kind_of_work", "no_physics_work", "after_a_shared_write", "work_without_a_queue_between"};
+    nlohmann::json j = nlohmann::json::object();
+    for (size_t i = 0; i < c_first.size(); ++i) {
+        j[Names[i]] = c_first[i].load();
+    }
+    j["jobs"] = c_first_jobs.load(), j["submissions_passed_and_checked"] = c_overtaken.load(), j["shared_memory_found"] = c_watched_hits.load(), j["submissions_not_checked"] = c_unchecked.load(), j["uses_compared"] = c_passed_uses[0].load(), j["in_the_same_buffer"] = c_passed_uses[1].load(), j["uses_behind_the_question"] = c_passed_uses[2].load(), j["first_uploads"] = {uploads_made.load(), uploads_sent.load()};
+    return j;
+}
 namespace {
 struct PendingDone {
     u32 queue;
@@ -3581,6 +3963,9 @@ std::vector<Stamps> FinishedStamps() {
                                 stage_stamped.front().value);
             }
         }
+        if (Core::AnswerTrace::On()) [[unlikely]] {
+            Core::AnswerTrace::NoteStage(stage_stamped.front().value, static_cast<u64>(static_cast<double>(t[0]) * stamp_period_ns), static_cast<u64>(static_cast<double>(t[1]) * stamp_period_ns));
+        }
         stage_stamped.pop_front();
     }
     stage_lock.unlock();
@@ -3596,6 +3981,11 @@ std::vector<Stamps> FinishedStamps() {
         }
         if (capture) {
             TimelineSubmissionLocked(s, r.ns);
+        }
+        if (s.asked != nullptr && !s.segments.empty() && s.count != 0) [[unlikely]] {
+            s.asked->card_first.store(r.ns[s.segments.front().stamp]), s.asked->card_unit.store(s.unit < s.count ? r.ns[s.unit] : 0), s.asked->jobs.store(s.jobs), s.asked->card_end.store(r.ns[s.count - 1]);
+        } else if (Core::AnswerTrace::On() && !s.segments.empty() && s.count != 0) [[unlikely]] {
+            Core::AnswerTrace::NoteCard(s.value, r.ns[s.segments.front().stamp], s.unit < s.count ? r.ns[s.unit] : 0, r.ns[s.count - 1], s.jobs, s.jobs_before_unit);
         }
         NoteGpuPassesLocked(s, r.ns);
         static const bool dump = [] { const char* e = std::getenv("TLG_VKB_PASS_DUMP"); return e != nullptr && e[0] == '1'; }();

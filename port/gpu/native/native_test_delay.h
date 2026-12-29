@@ -120,6 +120,8 @@ void XtickTag(u64 tag);
 /// Issue 74 / 85 (TLG_VKB_RELEASE_AT_SUBMIT, live /test_delay?release=): 0 work goes at every cut; 1 held until the game's submit of its queue; 2 (default) in call order,
 /// only what the game still fills is held (Stream::Hold)
 [[nodiscard]] u32 ReleaseMode();
+/// The physics question goes to the card in front of the unsent picture work (on with the new engine; TLG_VKB_QUESTION_FIRST=0|1, ?question_first=0|1)
+[[nodiscard]] bool QuestionFirst();
 /// Bound test (/test_delay?gskip=1): the G-buffer worker passes make no jobs (the walk skipped; placeholders still opened and closed; wrong picture)
 [[nodiscard]] bool GSkip();
 /// Run-ahead placeholders (TLG_VKB_SPLICE_AHEAD, default 1 since 2026-12-02, =0 the resolver waits at each placeholder as before; /test_delay?ahead=0|1): the resolver does not wait at a worker pass still being made

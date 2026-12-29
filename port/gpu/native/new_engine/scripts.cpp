@@ -49,7 +49,7 @@ struct Count { ///< written by the one thread that holds the scripts' lock: no l
         n.store(n.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     }
 };
-Count c_numbers, c_pushed, c_functions, c_unknown, c_game, c_writes, c_found, c_checked, c_different;
+Count c_numbers, c_pushed, c_functions, c_unknown, c_game, c_writes, c_found, c_checked, c_different, c_meanwhile;
 std::atomic<bool> on{false}, check{false};
 std::atomic<u32> clocks_out{0};
 std::array<std::atomic<u64>, 8> last_different{};
@@ -189,11 +189,20 @@ bool Read(u64 state, u32 type, u64 box, u64 name, u64 place, Value& out) {
     W<u64>(state + 0x28, record - 0x18), W<u64>(state + 0x50, base + moved), W<u64>(state + 0x48, top + moved);
     return true;
 }
-void Compare(u64 name, const Value& ours, const Value& theirs) {
+bool Same(const Value& ours, const Value& theirs) {
+    const u32 a = ours.type & 0xf, b = theirs.type & 0xf;
+    return a == b && (a == Nil || (a == Object ? R<u64>(ours.value + 0x20) == R<u64>(theirs.value + 0x20) : a == Number || a == 1 ? static_cast<u32>(ours.value) == static_cast<u32>(theirs.value) : a == 5 || ours.value == theirs.value));
+}
+/// `again`: ours, read once more behind the game's: a field another task writes at this moment may differ between the first two
+template <class Again>
+void Compare(u64 name, const Value& ours, const Value& theirs, Again&& again) {
     ++c_checked;
     const u32 a = ours.type & 0xf, b = theirs.type & 0xf;
-    const bool same = a == b && (a == Nil || (a == Object ? R<u64>(ours.value + 0x20) == R<u64>(theirs.value + 0x20) : a == Number || a == 1 ? static_cast<u32>(ours.value) == static_cast<u32>(theirs.value) : a == 5 || ours.value == theirs.value));
-    if (!same) {
+    if (!Same(ours, theirs)) {
+        if (Same(again(), theirs)) {
+            ++c_meanwhile;
+            return;
+        }
         ++c_different;
         for (u32 i = 0; i < last_different.size(); ++i) {
             last_different[i].store(i < 4 ? R<u64>(name + 0x14 + 8 * i) : i == 4 ? a : i == 5 ? b : i == 6 ? ours.value : theirs.value, std::memory_order_relaxed);
@@ -207,7 +216,11 @@ Value PS4_SYSV_ABI ReadField(u64 state, u32 type, u64 box, u32 name_type, u64 na
         Value v;
         if (Read(state, type, box, name, place, v)) {
             if (check.load(std::memory_order_relaxed)) {
-                Compare(name, v, game_read(state, type, box, name_type, name, place, hops));
+                const Value theirs = game_read(state, type, box, name_type, name, place, hops);
+                Compare(name, v, theirs, [&] {
+                    Value once_more;
+                    return Read(state, type, box, name, place, once_more) ? once_more : Value{};
+                });
             }
             return v;
         }
@@ -307,7 +320,7 @@ u64 FindHandler(const char* name) {
 nlohmann::json Report() {
     const auto n = [](const Count& c) { return c.n.load(std::memory_order_relaxed); };
     nlohmann::json j{{"on", on.load()}, {"clock_reads_left_out", clocks_out.load()}, {"reads", {{"numbers", n(c_numbers)}, {"pushed_by_the_game", n(c_pushed)}, {"functions", n(c_functions)}, {"unknown", n(c_unknown)}, {"the_games_way", n(c_game)}}},
-                     {"writes", n(c_writes)}, {"searched_in_the_class", n(c_found)}, {"checked", n(c_checked)}, {"different", n(c_different)}};
+                     {"writes", n(c_writes)}, {"searched_in_the_class", n(c_found)}, {"checked", n(c_checked)}, {"different", n(c_different)}, {"changed_between_two_reads", n(c_meanwhile)}};
     if (n(c_different) != 0) {
         std::string text;
         for (u32 i = 0; i < 32; ++i) {

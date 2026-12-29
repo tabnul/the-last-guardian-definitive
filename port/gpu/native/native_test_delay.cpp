@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Sensitivity test switches: see native_test_delay.h. Test only, all off unless set.
 
+#include "native/native_answer_trace.h"
 #include "native/picks.h"
 #include "native/slot_blocks.h"
 #include "native/trims.h"
@@ -110,6 +111,7 @@ std::atomic<bool> gbuf_half{false};
 std::atomic<bool> gskip{false};
 const u32 release_mode_default = [] { const char* e = std::getenv("TLG_VKB_RELEASE_AT_SUBMIT"); return e == nullptr || e[0] < '0' || e[0] > '2' ? 2u : static_cast<u32>(e[0] - '0'); }();
 std::atomic<u32> release_mode{release_mode_default};
+std::atomic<bool> question_first{[] { const char *e = std::getenv("TLG_VKB_QUESTION_FIRST"), *engine = std::getenv("TLG_NEW_ENGINE"); return e != nullptr && e[0] != 0 ? e[0] == '1' : engine != nullptr && engine[0] == '1'; }()}; // on with the new engine
 std::atomic<bool> freeze_sim{false}; ///< equivalence test: extra frames of the same tick until cleared (test only)
 std::atomic<bool> splice_ahead{[] { const char* e = std::getenv("TLG_VKB_SPLICE_AHEAD"); return e == nullptr || e[0] != '0'; }()}; // DEFAULT since 2026-12-02 (owner)
 std::atomic<u32> gchunks{[] { const char* e = std::getenv("TLG_VKB_PAR_GCHUNKS"); return e != nullptr ? static_cast<u32>(std::atoi(e)) : 2u; }()};
@@ -647,6 +649,9 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     if (const auto it = p.find("slot_again"); it != p.end()) {
         Core::SlotBlocks::again.store(it->second == "1", std::memory_order_relaxed);
     }
+    if (const auto it = p.find("question_first"); it != p.end()) {
+        question_first.store(it->second == "1", std::memory_order_relaxed);
+    }
     if (const auto it = p.find("release"); it != p.end()) {
         release_mode.store(std::min(2u, static_cast<u32>(std::atoi(it->second.c_str()))), std::memory_order_relaxed);
     }
@@ -1099,6 +1104,42 @@ void RegisterEndpoint() {
             }
             return {{"bits", bits.load()}, {"locks", locks}, {"window_clears", clears.load()}, {"window_clears_left_out", clears_left_out.load()}};
         });
+        Core::DebugServer::Register("/answer_trace", "?on=0|1: times of the game's physics questions (native_answer_trace.h); without arguments the last ones", [](const Core::DebugServer::Params& p) -> nlohmann::json {
+            namespace T = Core::AnswerTrace;
+            if (const auto it = p.find("on"); it != p.end()) {
+                T::uses_on.store(it->second == "1" && p.contains("uses"));
+                T::on.store(it->second == "1");
+                return {{"on", T::On()}};
+            }
+            nlohmann::json list = nlohmann::json::array();
+            for (const T::Asked& a : T::asked) {
+                const u64 v = a.value.load();
+                if (v == ~0ull) { // (went first, in a parcel of its own)
+                    if (a.card_end.load() != 0) {
+                        list.push_back({{"first", true}, {"queue", a.queue.load()}, {"made", a.made.load()}, {"taken", a.taken.load()}, {"sent", a.sent.load()}, {"done", a.done.load()}, {"told", a.told.load()},
+                                        {"card_first", a.card_first.load()}, {"card_unit", a.card_unit.load()}, {"card_end", a.card_end.load()}, {"jobs", a.jobs.load()}, {"popped", a.popped.load()}, {"recorded", a.before.load()}, {"longest", a.longest.load()}, {"longest_job", a.longest_job.load()}, {"busy", a.busy.load()}});
+                    }
+                    continue;
+                }
+                const T::Sent &s = T::sent[v % T::Kept], &b = T::sent[(v - 1) % T::Kept];
+                if (v < 2 || s.value.load() != v || b.value.load() != v - 1 || s.end.load() == 0 || b.end.load() == 0) {
+                    continue;
+                }
+                list.push_back({{"value", v}, {"made", a.made.load()}, {"taken", a.taken.load()}, {"closed", a.closed.load()}, {"sent", s.sent.load()}, {"queue", a.queue.load()}, {"popped", a.popped.load()}, {"before", a.before.load()}, {"done", a.done.load()},
+                                {"told", a.told.load()}, {"card_first", s.first.load()}, {"card_unit", s.unit.load()}, {"card_end", s.end.load()}, {"card_before_first", b.first.load()},
+                                {"card_before_end", b.end.load()}, {"before_sent", b.sent.load()}, {"jobs", s.jobs.load()}, {"jobs_before_unit", s.jobs_before_unit.load()}, {"stage_first", s.stage_first.load()}, {"stage_end", s.stage_end.load()}, {"buffers", s.stage_bytes.load()}});
+            }
+            nlohmann::json shared = nlohmann::json::array(), works = nlohmann::json::object();
+            const std::scoped_lock lock{T::uses_mutex};
+            for (const auto& [k, f] : T::shared_uses) {
+                shared.push_back({{"back", std::get<0>(k)}, {"how", std::get<1>(k)}, {"queue", std::get<2>(k)}, {"work", std::get<3>(k)}, {"shader", fmt::format("{:x}", std::get<4>(k))},
+                                  {"questions", std::get<0>(f)}, {"bytes", std::get<1>(f)}, {"buffer", fmt::format("{:x}", std::get<2>(f))}});
+            }
+            for (const auto& [w, n] : T::unit_works) {
+                works[std::to_string(w)] = n;
+            }
+            return {{"asked", T::asked_count.load()}, {"questions", list}, {"question_first", Core::Vkb::Stream::QuestionReport()}, {"shared", shared}, {"uses", {{"questions", T::uses_questions}, {"nothing_shared_in_its_submission", T::uses_clean}, {"nothing_shared_4_back", T::uses_clean_all}, {"physics_uses_by_work", works}}}};
+        });
         Core::DebugServer::Register("/slot_blocks", "the frame's copies of the object constants (slot_blocks.h, /test_delay?slot_vram=0|1&slot_check=0|1): where they lie, what the check found",
                                     [](const Core::DebugServer::Params&) { return Core::NativeDraw::SlotBlocksReport(); });
         Core::DebugServer::Register("/test_delay",
@@ -1420,6 +1461,9 @@ u32 GChunks() {
     return gchunks.load(std::memory_order_relaxed);
 }
 
+bool QuestionFirst() {
+    return question_first.load(std::memory_order_relaxed);
+}
 u32 ReleaseMode() {
     return release_mode.load(std::memory_order_relaxed);
 }
