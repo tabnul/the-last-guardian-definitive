@@ -772,7 +772,9 @@ bool InstallForEboot(VAddr base, u64 image_size, bool game_only) {
         // The new engine for the game step: a hook costs time at every call also when its handler does nothing, so its hooks are only made with TLG_NEW_ENGINE=1
         if (!NewEngine::Asked() && config.contains("hooks")) {
             auto& list = config.at("hooks");
-            list.erase(std::remove_if(list.begin(), list.end(), [](const auto& h) { return h.value("handler", std::string()).starts_with("new_engine_"); }), list.end());
+            list.erase(std::remove_if(list.begin(), list.end(), [](const auto& h) {
+                return h.value("handler", std::string()).starts_with("new_engine_") && !(NewEngine::TimesSteps() && h.value("name", std::string()) == "GraphRunNew"); // (only its clock)
+            }), list.end());
         }
         const u64 ghidra_base = config.contains("ghidra_image_base")
                                     ? ParseHex(config.at("ghidra_image_base"))

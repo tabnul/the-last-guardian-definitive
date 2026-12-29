@@ -12767,6 +12767,20 @@ void SlotRingAround(u64 frame, void (*body)(void*), void* ctx) {
     SlotRingCopy(group, before, after);
 }
 
+/// The ring copy of slots `first` to `upto` - 1, on any thread (the new engine's portions; the slots are given out already)
+void SlotRingRange(u64 frame, u32 first, u32 upto) {
+    const VAddr base = image_base.load(std::memory_order_relaxed);
+    if (upto <= first || !SlotRingOn() || !IsHeapPointer(frame) || base == 0) {
+        return;
+    }
+    SlotRingCopy(Rd<u32>(base + SceneSlotGroupGhidra - 0x1000000, 0), first, upto);
+}
+void SlotRingNextCall() {
+    if (SlotRingOn()) {
+        SlotRingCheck("next call");
+    }
+}
+
 u64 PS4_SYSV_ABI SceneSlotWrites(u64 frame, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 ret, u64 caller_rsp) {
     (void)ret;
     if (SlotRingRun("SceneSlotWrites", frame, [&](u64 original) {

@@ -4,10 +4,13 @@
 #include "native/new_engine/engine.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -16,6 +19,7 @@
 #include "native/native_debug_server.h"
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
+#include "native/native_scene_draw.h"
 #include "native/new_engine/bodies.h"
 #include "native/new_engine/node_walks.h"
 #include "native/new_engine/plan.h"
@@ -40,8 +44,35 @@ std::atomic<bool> in_step{false};
 std::atomic<u32> body_helpers{330};
 std::atomic<u64> c_game_runs{0};
 
+u64 StepNs() {
+    return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
 /// 0x01e4a040 (job system): one run of the task graph, called by the app's frame update on the main thread
-u64 PS4_SYSV_ABI RunGraph(u64 system, u64, u64, u64, u64, u64, u64, u64) {
+/// The last steps' lengths, us, the same clock and the same place for the game's way and ours (one writer: the main thread)
+std::array<std::atomic<u32>, 512> lengths{};
+std::atomic<u32> lengths_at{0};
+void NoteLength(u64 from) {
+    lengths[lengths_at.fetch_add(1, std::memory_order_relaxed) % lengths.size()].store(static_cast<u32>((StepNs() - from) / 1000), std::memory_order_relaxed);
+}
+nlohmann::json LengthsReport(bool fresh) {
+    std::vector<u32> v;
+    for (std::atomic<u32>& l : lengths) {
+        if (const u32 us = fresh ? l.exchange(0) : l.load(); us != 0) {
+            v.push_back(us);
+        }
+    }
+    std::sort(v.begin(), v.end());
+    const auto at = [&](double p) { return v.empty() ? 0u : v[static_cast<std::size_t>(p * static_cast<double>(v.size() - 1))]; };
+    return {{"steps", v.size()}, {"middle_us", at(.5)}, {"fastest_tenth_us", at(.1)}, {"slowest_tenth_us", at(.9)}, {"new_engine", On()}, {"parts", parts.load()}};
+}
+u64 PS4_SYSV_ABI RunGraph(u64 system, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6, u64) {
+    if (!On() && TimesSteps() && system == R<u64>(Global(JobPool)) && R<u32>(system + 0x104) == 0) { // the game's own run, timed
+        static const u64 original = GuestHooks::OriginalEntry("GraphRunNew");
+        const u64 from = StepNs();
+        const u64 result = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u64, u64)>(original)(system, a1, a2, a3, a4, a5, a6);
+        NoteLength(from);
+        return (1ull << 63) | result;
+    }
     if (!On() || system != R<u64>(Global(JobPool)) || R<u32>(system + 0x104) != 0) { // (+ 0x104: the game's start-up phase runs every task on this thread first)
         c_game_runs.fetch_add(1, std::memory_order_relaxed);
         if (On() && system == R<u64>(Global(JobPool))) {
@@ -51,11 +82,13 @@ u64 PS4_SYSV_ABI RunGraph(u64 system, u64, u64, u64, u64, u64, u64, u64) {
     }
     parts.store(wanted_parts.load(std::memory_order_relaxed), std::memory_order_release);
     Scripts::Switch(Has(Part::Scripts));
+    const u64 from = StepNs();
     in_step.store(true, std::memory_order_seq_cst);
     Plan::Begin(system);
     Workers::HelpUntil(system, Plan::Over);
     in_step.store(false, std::memory_order_seq_cst);
     Plan::End(system);
+    NoteLength(from);
     return 1ull << 63;
 }
 /// Mid hook 0x01254248 in DelayPrepareTick: the characters' locks (+ 0x8c) are open now, their animation jobs may run
@@ -67,6 +100,10 @@ u64 PS4_SYSV_ABI LocksOpened(GuestHooks::MidContext*) {
 }
 } // namespace
 
+bool TimesSteps() {
+    static const bool on = Number("TLG_NE_STEP_TIME", 0) != 0;
+    return on;
+}
 bool Asked() {
     static const bool asked = Number("TLG_NEW_ENGINE", 0) != 0;
     return asked;
@@ -79,7 +116,7 @@ bool On() {
             LOG_WARNING(Core, "NEW ENGINE: our scheduler and our plan run the game step (TLG_NEW_ENGINE=1; an experiment, expect mistakes)");
         }
         if (std::getenv("TLG_NEW_ENGINE") != nullptr) { // (also with 0: the page's picture command, to compare with the game's way)
-            DebugServer::Register("/new_engine", "the new engine for the game step: report; ?order=game|safe|new, ?parts=bits (1 places, 4 slices, 8 main thread works, 32 bodies around the physics, 64 scripts), ?spin=us, ?step=1 (the tasks of the last step with their times), ?open=1 (every task with something open), ?check=1 (compare objects at rest; 2: ask the game for every animation answer as well), ?script_check=1 (compare every read of the scripts with the game's own), ?shot=path (the next picture)", [](const DebugServer::Params& p) {
+            DebugServer::Register("/new_engine", "the new engine for the game step: report; ?order=game|safe|new, ?parts=bits (1 places, 4 slices, 8 main thread works, 32 bodies around the physics, 64 scripts, 128 the draw batches of SceneDraw), ?spin=us, ?lengths=1 (how long the last 512 steps took; 0: and forget them), ?scene=1 (the counts of SceneDraw), ?step=1 (the tasks of the last step with their times), ?open=1 (every task with something open), ?check=1 (compare objects at rest; 2: ask the game for every animation answer as well), ?scene_check=1 (make the draw batches both ways and compare them), ?script_check=1 (compare every read of the scripts with the game's own), ?shot=path (the next picture)", [](const DebugServer::Params& p) {
                 if (const auto it = p.find("order"); it != p.end()) {
                     wanted_order.store(OrderFrom(it->second));
                 }
@@ -95,11 +132,20 @@ bool On() {
                 if (const auto it = p.find("check"); it != p.end()) {
                     Positions::SetCheck(it->second == "1");
                 }
+                if (const auto it = p.find("scene_check"); it != p.end()) {
+                    NativeSceneDraw::SetBatchCheck(it->second == "1");
+                }
                 if (const auto it = p.find("script_check"); it != p.end()) {
                     Scripts::SetCheck(it->second == "1");
                 }
                 if (const auto it = p.find("shot"); it != p.end()) {
                     TlgCapture::RequestScreenshotTo(it->second); // (the next picture shown, for comparing)
+                }
+                if (const auto it = p.find("lengths"); it != p.end()) {
+                    return LengthsReport(it->second == "0");
+                }
+                if (p.contains("scene")) {
+                    return NativeSceneDraw::Report();
                 }
                 return p.contains("open") ? Plan::OpenTasks() : p.contains("step") ? Plan::LastStep() : Report();
             });

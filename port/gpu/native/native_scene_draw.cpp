@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -29,9 +30,13 @@
 #include "native/vkb_core/vkb_reflex.h"
 #include "native/native_render_scene.h"
 #include "native/native_test_delay.h"
+#include "native/new_engine/engine.h"
+#include "native/new_engine/workers.h"
 
 namespace Core::NativeDraw {
 void SlotRingAround(u64 frame, void (*body)(void*), void* ctx);
+void SlotRingRange(u64 frame, u32 first, u32 upto);
+void SlotRingNextCall();
 void SetMatrixCallLog(std::vector<std::array<u64, 6>>* log);
 }
 namespace Core::NativeSceneDraw {
@@ -52,6 +57,11 @@ u64 AlignUp16(u64 x) {
 void AddLight(u64 v, u64 l);
 void BatchCall(u64 fd, u64 list, u64 obj, u64 mask, float dist);
 void BatchConstants(u64 fd, u64 obj, u64 v, u64 head, bool near);
+namespace SceneBatches {
+void Begin();
+void Flush(u64 fd);
+void End(u64 fd);
+} // namespace SceneBatches
 void AddViewChecked(u64 fd, u64 cam, u64 v, u32 flags);
 /// A view record: ours (level 2), or the engine's 0x01dff9a0 with TLG_SCENE_DRAW_OFF=views.
 void ViewCall(u64 fd, u64 cam, u64 v, u32 flags) {
@@ -473,6 +483,7 @@ void MainView(u64 fd, u64 scene, u64 p, u64 main) {
                 BatchCall(fd, l, R<u64>(list + 16ull * k), 0, R<float>(list + 16ull * k + 8));
             }
         }
+        SceneBatches::Flush(fd); // (what follows adds to the same lists)
         if (R<u32>(scene + 0x290) != 0) {
             W<u64>(R<u64>(fd + 0x31e20) + 0x458, R<u64>(R<u64>(scene + 0x288)));
         }
@@ -545,6 +556,7 @@ void MainView(u64 fd, u64 scene, u64 p, u64 main) {
                 const u64 item = R<u64>(R<u64>(scene + 0x1d8) + 8ull * i);
                 BatchCall(fd, R<u32>(item + 0x48), item, 0, 0.f);
             }
+            SceneBatches::Flush(fd);
         }
         const u64 t = R<u64>(fd + 0x31ef0);
         alignas(16) u32 probe_block[8] = {}; // the engine's slot (rsp + 0x340) has room after the count
@@ -1901,6 +1913,21 @@ void ObjectConstants(u64 s, u64 m, u64 v, bool near) {
     }
 }
 
+/// Where SceneDraw's time goes, in cycles (TLG_NE_STEP_TIME=1; the task's thread only): scene_draw.split of /stats
+enum class Part : u32 { WaitFrame, Reset, Head, PlainViews, MainViews, Tail, Batches, Body, Constants, Count };
+constexpr const char* PartNames[] = {"wait_for_the_frame_data", "reset", "head", "plain_views", "main_views", "tail", "batches", "batches_without_ring_copy", "of_it_constants"};
+std::array<std::atomic<u64>, static_cast<size_t>(Part::Count)> split{};
+struct Timed {
+    explicit Timed(Part p) : part(p), from(Core::NewEngine::TimesSteps() ? __rdtsc() : 0) {}
+    ~Timed() {
+        if (from != 0) {
+            auto& c = split[static_cast<size_t>(part)];
+            c.store(c.load(std::memory_order_relaxed) + (__rdtsc() - from), std::memory_order_relaxed);
+        }
+    }
+    Part part;
+    u64 from;
+};
 /// Extra frames: the usual-object blocks of a tick (by frame data), for RefillObjects
 struct ObjectLog {
     u64 s, v;
@@ -2226,7 +2253,10 @@ void BuildBatches(u64 fd, u32 list, u64 obj, u32 mask, float dist) {
                             PushPtr(special ? v + 0x6b8 : (dist >= 200.0f ? v + 0x6e8 : v + 0x6d0), head);
                         }
                     }
-                    BatchConstants(fd, obj, R<u64>(fd + 0x31e20), head, static_cast<s32>(list) < 0xd);
+                    {
+                        const Timed timed{Part::Constants};
+                        BatchConstants(fd, obj, R<u64>(fd + 0x31e20), head, static_cast<s32>(list) < 0xd);
+                    }
                     W<u64>(head + 0x20, model);
                     u32 shade = 0;
                     if (R<u32>(obj + 0x34) == 1) {
@@ -2452,18 +2482,24 @@ void BuildBatchesChecked(u64 fd, u32 list, u64 obj, u32 mask, float dist) {
 }
 void BatchBody(void* p) {
     const BatchArgs& a = *static_cast<const BatchArgs*>(p);
+    const Timed timed{Part::Body};
     if (BatchVerify()) {
         BuildBatchesChecked(a.fd, a.list, a.obj, a.mask, a.dist);
     } else {
         BuildBatches(a.fd, a.list, a.obj, a.mask, a.dist);
     }
 }
+#include "native/new_engine/scene_batches.inc"
 void BatchCall(u64 fd, u64 list, u64 obj, u64 mask, float dist) {
+    if (SceneBatches::Collect(fd, static_cast<u32>(list), obj, static_cast<u32>(mask), dist)) {
+        return;
+    }
     if (Off("batches")) {
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, float)>(Global(0x01e05330))(fd, list, obj, mask, dist);
         return;
     }
     BatchArgs a{fd, obj, static_cast<u32>(list), static_cast<u32>(mask), dist};
+    const Timed timed{Part::Batches};
     Core::NativeDraw::SlotRingAround(fd, &BatchBody, &a);
 }
 /// The engine's angle wrap into (-pi, pi]: -2 pi when above pi, + 2 pi added back when below -pi (in that order).
@@ -3266,6 +3302,7 @@ namespace {
 /// three ticked registries, the wind receivers near the camera and their motion, the wind field, then the cascades (0x01cecd60), the
 /// shadow setup (0x01ceb1c0), the frame's job list (0x01e44190) and the scene's added / removed lists; the scene lock is released last.
 void SceneTail(u64 fd, u64 scene, u64 main) {
+    const Timed timed{Part::Tail};
     const float dt = R<float>(R<u64>(Global(App)) + 0x19c);
     LocalArray spawners = NewLocalArray(), ticked = NewLocalArray(), gathered = NewLocalArray();
     CallA(0x01e52b70);
@@ -3445,7 +3482,9 @@ void SceneSnapshot(u64 scene, u64 fd) {
     }
     W<u32>(fd + 0x31eac, R<u32>(scene + 0x31c));
     // the plain views (+ 0x1bb38 chain)
+    SceneBatches::Begin();
     for (u64 p = R<u64>(scene + 0x1bb38); p != 0; p = R<u64>(p)) {
+        const Timed timed{Part::PlainViews};
         views.fetch_add(1, std::memory_order_relaxed);
         ViewCall(fd, R<u64>(p + 0x138), R<u64>(p + 0x140), R<u32>(p + 0x5b8) | 4);
         W<u8>(R<u64>(fd + 0x31e20) + 0xa50, R<u8>(p + 0x5c0));
@@ -3460,10 +3499,16 @@ void SceneSnapshot(u64 scene, u64 fd) {
         W<u64>(fd + 0x31e20, 0);
         W<u64>(fd + 0x31e28, 0);
     }
+    {
+        const Timed timed{Part::PlainViews};
+        SceneBatches::Flush(fd);
+    }
     for (u64 p = main; p != 0; p = R<u64>(p)) {
+        const Timed timed{Part::MainViews};
         main_views.fetch_add(1, std::memory_order_relaxed);
         MainView(fd, scene, p, main);
     }
+    SceneBatches::End(fd);
     SceneTail(fd, scene, main);
 }
 } // namespace
@@ -3529,6 +3574,7 @@ u64 PS4_SYSV_ABI SceneDrawTask(u64, u64, u64, u64, u64, u64, u64, u64) {
     const u64 fd = R<u64>(app + 0x58 + 8ull * side);
     std::atomic_ref<u32> state(*reinterpret_cast<u32*>(fd + 0x31ef8));
     if (state.load(std::memory_order_acquire) != 0) {
+        const Timed timed{Part::WaitFrame};
         while (state.load(std::memory_order_acquire) != 3) {
             _mm_pause();
         }
@@ -3537,7 +3583,10 @@ u64 PS4_SYSV_ABI SceneDrawTask(u64, u64, u64, u64, u64, u64, u64, u64) {
     ObjectLogBegin(fd); // extra frames: this frame data's object blocks are logged again
     Core::NativeRenderScene::SampleObjectListAtSceneDraw(); // decoupling stage 2 census
     Core::NativeRenderScene::PublishObjectIds(side, fd); // decoupling stage 2: this frame's object ids, before the game rebuilds the list
-    CallA(0x01dfdea0, fd);
+    {
+        const Timed timed{Part::Reset};
+        CallA(0x01dfdea0, fd);
+    }
     const u64 scene = R<u64>(R<u64>(Global(App)) + 0xa8);
     if (Off("body")) {
         CallA(0x01e15db0, scene, fd);
@@ -3560,6 +3609,9 @@ u64 FindHandler(const char* name) {
     return 0;
 }
 
+void SetBatchCheck(bool on) {
+    SceneBatches::check.store(on);
+}
 nlohmann::json Report() {
     nlohmann::json diff_at = nlohmann::json::array();
     for (u32 i = 0; i < 0x1f0 / 4; ++i) {
@@ -3573,7 +3625,20 @@ nlohmann::json Report() {
             view_diffs.push_back({i < 0xa60 / 4 ? fmt::format("r{:x}", i * 4) : fmt::format("b{:x}", i * 4 - 0xa60), k});
         }
     }
-    return {{"batches", {{"runs", batch_runs.load()}, {"heads", batch_heads.load()}, {"render_objects_made", batch_objects.load()},
+    nlohmann::json split_us;
+    {
+        static const double per_us = [] { // cycles a microsecond
+            const auto t0 = std::chrono::steady_clock::now();
+            const u64 c0 = __rdtsc();
+            while (std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(2)) {
+            }
+            return static_cast<double>(__rdtsc() - c0) / (std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
+        }();
+        for (size_t i = 0; i < split.size(); ++i) {
+            split_us[PartNames[i]] = static_cast<double>(split[i].load()) / per_us;
+        }
+    }
+    return {{"shared_out", SceneBatches::Report()}, {"split_us_sum", split_us}, {"batches", {{"runs", batch_runs.load()}, {"heads", batch_heads.load()}, {"render_objects_made", batch_objects.load()},
                          {"constants_ours", constants_ours.load()}, {"constants_engine", constants_engine.load()},
                          {"verify_runs", batch_verify_runs.load()}, {"verify_diffs", batch_verify_diffs.load()},
                          {"diff_kinds", {batch_diff_kind[0].load(), batch_diff_kind[1].load(), batch_diff_kind[2].load(), batch_diff_kind[3].load(), batch_diff_kind[4].load(), batch_diff_kind[5].load()}}}},
