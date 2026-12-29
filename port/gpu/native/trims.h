@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The small waste of issue 83, each with a bit: TLG_TRIMS=BITS at start (default all, 7; 0 = off), live /test_delay?trims=BITS, counts under /trims.
+// The small waste of issue 83, each with a bit: TLG_TRIMS=BITS at start (default 7; 0 = off), live /test_delay?trims=BITS, counts under /trims.
 // Bit 1: the statistics of the draw path are counted by each thread for itself (Tally), not in one place all threads write to.
 // Bit 2: a thread that finds an engine lock taken pauses, then yields, before it sleeps (LockWait). The engine waits 100 us on a PS4 timer; a Windows sleep of 100 us was seen to last 1.8 ms in the game.
 // Bit 4: the window is cleared only when the picture leaves bars (vkb_presenter.cpp).
+// Bit 8: the scans of the depth passes read the learned table side by side: the render thread does not wait until a pass worker has scanned a shadow cascade (0.8 ms a picture, heaviest scene). Off: the wait then moves to the draw path's mutex (native_vkb_graphics.cpp, held through Record), no gain until that one is gone too.
 #pragma once
 #include <array>
 #include <atomic>
@@ -12,8 +13,8 @@
 #include <thread>
 #include <immintrin.h>
 namespace Core::Trims {
-enum : std::uint32_t { Counters = 1, Pauses = 2, Clear = 4, All = 7 };
-inline const std::uint32_t at_start = [] { const char* e = std::getenv("TLG_TRIMS"); return e != nullptr && *e != 0 ? static_cast<std::uint32_t>(std::strtoul(e, nullptr, 10)) : std::uint32_t{All}; }();
+enum : std::uint32_t { Counters = 1, Pauses = 2, Clear = 4, ScanTogether = 8, Default = 7 };
+inline const std::uint32_t at_start = [] { const char* e = std::getenv("TLG_TRIMS"); return e != nullptr && *e != 0 ? static_cast<std::uint32_t>(std::strtoul(e, nullptr, 10)) : std::uint32_t{Default}; }();
 inline std::atomic<std::uint32_t> bits{at_start};
 [[nodiscard]] inline bool On(std::uint32_t bit) { return (bits.load(std::memory_order_relaxed) & bit) != 0; }
 

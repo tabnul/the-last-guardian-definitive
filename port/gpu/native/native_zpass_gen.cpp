@@ -22,6 +22,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <shared_mutex>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -42,6 +43,7 @@
 #include "common/logging/log.h"
 #include "native/native_draw.h"
 #include "native/native_log.h"
+#include "native/trims.h"
 #include "native/native_zpass_gen.h"
 #include "native/native_job_gen.h"
 #include "native/native_render_frame.h"
@@ -319,8 +321,10 @@ struct ViewStats {
 struct State {
     std::mutex mutex;
     std::map<u32, ViewStats> views;
+    std::shared_mutex table_mutex; // table and cache_seen: every scan reads them side by side, only a grown cache and the learning take it alone. Always after `mutex`
     std::unordered_map<u64, TableEntry> table;
     std::vector<u64> cache_seen;
+    std::mutex classes_mutex; // special_classes: a scan on a pass worker may count one
     u64 table_resets{0}, learned{0}, conflicts{0}, learn_not_in_cache{0}, learn_faults{0}, scan_faults{0};
     std::map<std::string, u64> mismatch_kinds;
     std::map<std::string, u64> special_classes;
@@ -765,7 +769,10 @@ void ScanImpl(ScanArgs& args) {
             // reference counted handle, net zero over the loop's sequence), +0x50 (special + 0x40 != 0) and +0x58 (the resource table fill inside FUN_01c92f30, the engine's own)
             const u64 vtable = R<u64>(special);
             if (vtable - NativeDraw::ImageBase() + 0x1000000 != 0x26dbfc8) {
-                S().special_classes[fmt::format("vtable {:#x}", vtable - NativeDraw::ImageBase() + 0x1000000)]++;
+                {
+                    std::scoped_lock classes{S().classes_mutex};
+                    S().special_classes[fmt::format("vtable {:#x}", vtable - NativeDraw::ImageBase() + 0x1000000)]++;
+                }
                 plan.Decline("batch with a special entry of an unknown class");
                 continue;
             }
@@ -1216,6 +1223,40 @@ void CheckCacheImpl(CacheArgs& args) {
             s.cache_seen[i] = R<u64>(array + u64{i} * 8);
         }
     }
+}
+
+/// The table held for a scan: shared, so the render thread and the pass workers scan at the same time. The cache is compared first and brought up to date alone when it moved.
+std::shared_lock<std::shared_mutex> HoldTable(State& s, u64 render_device, bool* faulted = nullptr) {
+    std::shared_lock lock{s.table_mutex};
+    struct Same {
+        const State* state;
+        u64 render_device;
+        bool same;
+    } q{&s, render_device, false};
+    (void)NativeDraw::GuardedCall(
+        [](void* p) {
+            auto* a = static_cast<Same*>(p);
+            const u64 array = R<u64>(a->render_device + 0x1c60);
+            const std::vector<u64>& seen = a->state->cache_seen;
+            bool same = array != 0 && R<u32>(a->render_device + 0x1c68) == seen.size();
+            for (size_t i = 0; same && i < seen.size(); ++i) {
+                same = R<u64>(array + i * 8) == seen[i];
+            }
+            a->same = same;
+        },
+        &q);
+    if (!q.same) {
+        lock.unlock();
+        {
+            std::unique_lock alone{s.table_mutex};
+            CacheArgs cache_args{&s, render_device};
+            if (!NativeDraw::GuardedCall([](void* p) { CheckCacheImpl(*static_cast<CacheArgs*>(p)); }, &cache_args) && faulted != nullptr) {
+                *faulted = true;
+            }
+        }
+        lock.lock();
+    }
+    return lock;
 }
 
 // ------------------------------------------------------------------------------------------------------------------------------- the G-buffer loop (N6.6)
@@ -5191,9 +5232,11 @@ void ParWork(ParTask& task, u32 index) {
     const u64 rd = reinterpret_cast<u64>(ps.rd_snapshots[task.slot].data()); // the render device as the hand-over left it
     ScanArgs scan_args{&plan, rd, ParListFor(task.slot, true), &s.table, true};
     {
-        std::scoped_lock lock{s.mutex};
-        CacheArgs cache_args{&s, rd};
-        (void)NativeDraw::GuardedCall([](void* p) { CheckCacheImpl(*static_cast<CacheArgs*>(p)); }, &cache_args);
+        std::unique_lock whole{s.mutex, std::defer_lock};
+        if (!Core::Trims::On(Core::Trims::ScanTogether)) { // (as it was: the render thread and the other worker wait until this scan is over)
+            whole.lock();
+        }
+        const auto table = HoldTable(s, rd);
         if (!NativeDraw::GuardedCall([](void* p) { ScanImpl(*static_cast<ScanArgs*>(p)); }, &scan_args)) {
             plan.scanned = false;
         }
@@ -6043,8 +6086,9 @@ bool HandlePass(u64 render_device, u64 desc, u64 original_loop) {
         if (!handled_view) {
             return false;
         }
-        CacheArgs cache_args{&s, render_device};
-        if (!NativeDraw::GuardedCall([](void* p) { CheckCacheImpl(*static_cast<CacheArgs*>(p)); }, &cache_args)) {
+        bool cache_faulted = false;
+        const auto table = HoldTable(s, render_device, &cache_faulted);
+        if (cache_faulted) {
             ++s.scan_faults;
         }
         ViewStats& vs = s.views[view];
@@ -6100,6 +6144,7 @@ bool HandlePass(u64 render_device, u64 desc, u64 original_loop) {
         std::scoped_lock lock{s.mutex};
         ++stats->loop_passes;
         if (plan.scanned && !plan.steps.empty()) {
+            std::unique_lock alone{s.table_mutex};
             CacheArgs cache_args{&s, render_device};
             if (!NativeDraw::GuardedCall([](void* p) { CheckCacheImpl(*static_cast<CacheArgs*>(p)); }, &cache_args)) {
                 ++s.scan_faults;
@@ -6499,6 +6544,8 @@ bool HandleInst(u64 holder, u64 scene, u64 original_loop) {
 nlohmann::json Report() {
     auto& s = S();
     std::scoped_lock lock{s.mutex};
+    const std::shared_lock table{s.table_mutex};
+    const std::scoped_lock classes{s.classes_mutex};
     const Config& cfg = Cfg();
     nlohmann::json out = nlohmann::json::object();
     out["enabled"] = cfg.on;
