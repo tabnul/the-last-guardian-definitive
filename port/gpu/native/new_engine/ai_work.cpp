@@ -11,6 +11,10 @@
 //      tile after it is added (its tile cache sets all polygon flags before; no runtime setPolyFlags / setPolyArea caller found).
 //   16 a script string that exists already is found with one memory compare instead of the game's byte-by-byte loop (0x01e72ae0, about 1,200 calls a frame).
 //      A string that is not there yet goes the game's way.
+//   32 (off by default) a script table's node for an engine object's address (0x01e75b50, key tag 2) is found where it was last time. The script system keeps one table from
+//      object address to the script's handle for it and asks it every time a function returns an object; its hash is (address >> 3) * golden, and addresses
+//      are multiples of 16 or more, so few buckets are used and the chains are long. We remember the node, and trust it only if it lies in the table's node
+//      array of now and holds that key: a key is in a table at most once, so that node is the answer. Nothing else can go stale.
 
 #include "native/new_engine/ai_work.h"
 
@@ -30,7 +34,7 @@ namespace Core::NewEngine::AiWork {
 namespace {
 using namespace Core::NativeGuest;
 
-enum : u32 { Names = 1, GcRest = 2, Nearest = 4, Strings = 16, AllWork = 23 };
+enum : u32 { Names = 1, GcRest = 2, Nearest = 4, Strings = 16, ObjectNodes = 32, AllWork = 23 }; // (32 off: under the gain asked for)
 std::atomic<bool> on{false}, check{false};
 std::atomic<u32> work{AllWork};
 std::atomic<u64> c_checked{0}, c_different{0};
@@ -259,6 +263,44 @@ u64 PS4_SYSV_ABI FindOrAddString(u64 table, u64 state, u64 ready, u64 bytes, u64
     return found;
 }
 
+// ---- a script table's node for an object's address ----
+std::array<std::atomic<u64>, 16384> known_nodes{};
+std::atomic<u64> c_node_hit{0}, c_node_miss{0}, c_node_checked{0}, c_node_different{0};
+
+u64 PS4_SYSV_ABI FindNode(u64 table, u64 key) {
+    static const u64 original = GuestHooks::OriginalEntry("HksTableFindNode");
+    const auto game = [&] { return reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64)>(original)(table, key); };
+    if (!Active(ObjectNodes) || (R<u32>(key) & 15) != 2) {
+        return game();
+    }
+    const u32 mask = R<u32>(table + 0x1c);
+    if (mask == 0xffffffffu) {
+        return game();
+    }
+    const u64 object = R<u64>(key + 8), nodes = R<u64>(table + 0x20);
+    auto& place = known_nodes[((object ^ table) * 0x9e3779b97f4a7c15ull) >> 50];
+    const u64 node = place.load(std::memory_order_relaxed);
+    const u64 offset = node - nodes; // (unsigned: a node below the array is far outside it too)
+    if (offset < (u64{mask} + 1) * 0x20 && (offset & 0x1f) == 0 && (R<u32>(node) & 15) == 2 && R<u64>(node + 8) == object) {
+        if (check.load(std::memory_order_relaxed)) {
+            const u64 theirs = game();
+            c_node_checked.fetch_add(1, std::memory_order_relaxed);
+            if (theirs != node) {
+                c_node_different.fetch_add(1, std::memory_order_relaxed);
+            }
+            return theirs;
+        }
+        c_node_hit.fetch_add(1, std::memory_order_relaxed);
+        return node;
+    }
+    const u64 found = game();
+    c_node_miss.fetch_add(1, std::memory_order_relaxed);
+    if (found != 0) {
+        place.store(found, std::memory_order_relaxed);
+    }
+    return found;
+}
+
 // ---- the scripts' clean-up (called under the scripts' lock) ----
 s32 rest_until_kb = 0;
 std::chrono::steady_clock::time_point rested_since{};
@@ -292,6 +334,9 @@ u64 FindHandler(const char* name) {
     if (std::string_view{name} == "new_engine_ai_name_intern") {
         return reinterpret_cast<u64>(&NameIntern);
     }
+    if (std::string_view{name} == "new_engine_ai_find_node") {
+        return reinterpret_cast<u64>(&FindNode);
+    }
     if (std::string_view{name} == "new_engine_ai_find_string") {
         return reinterpret_cast<u64>(&FindOrAddString);
     }
@@ -304,6 +349,7 @@ nlohmann::json Report() {
     return {{"on", on.load()}, {"work", work.load()}, {"checking", check.load()}, {"checked", c_checked.load()}, {"different", c_different.load()},
             {"nearest_poly", {{"hit", c_path_hit.load()}, {"miss", c_path_miss.load()}, {"mesh_changed", c_path_changed.load()}, {"checked", c_path_checked.load()},
                               {"different", c_path_different.load()}}},
+            {"nodes", {{"hit", c_node_hit.load()}, {"miss", c_node_miss.load()}, {"checked", c_node_checked.load()}, {"different", c_node_different.load()}}},
             {"strings", {{"quick", c_string_quick.load()}, {"game", c_string_game.load()}, {"checked", c_string_checked.load()},
                          {"different", c_string_different.load()}}},
             {"names", {{"quick", c_name_quick.load()}, {"game", c_name_game.load()}, {"undone", c_name_undone.load()}, {"first_different_ours_game", c_name_first_different.load()}}},
