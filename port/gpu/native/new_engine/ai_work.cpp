@@ -9,6 +9,8 @@
 //      answered from the last time (83 % of the questions on the heaviest scene). Unchanged = the tiles of the box's grid cells (and one cell around) are the same
 //      ones: address, salt (Detour raises it whenever a tile is removed, and a rebuilt tile is a remove and an add), header and data. The game never writes into a
 //      tile after it is added (its tile cache sets all polygon flags before; no runtime setPolyFlags / setPolyArea caller found).
+//   16 a script string that exists already is found with one memory compare instead of the game's byte-by-byte loop (0x01e72ae0, about 1,200 calls a frame).
+//      A string that is not there yet goes the game's way.
 
 #include "native/new_engine/ai_work.h"
 
@@ -28,7 +30,7 @@ namespace Core::NewEngine::AiWork {
 namespace {
 using namespace Core::NativeGuest;
 
-enum : u32 { Names = 1, GcRest = 2, Nearest = 4, AllWork = 7 };
+enum : u32 { Names = 1, GcRest = 2, Nearest = 4, Strings = 16, AllWork = 23 };
 std::atomic<bool> on{false}, check{false};
 std::atomic<u32> work{AllWork};
 std::atomic<u64> c_checked{0}, c_different{0};
@@ -211,6 +213,52 @@ void PS4_SYSV_ABI NearestPoly(float min_area, u64 query, u64 centre, u64 half, u
     answers[h >> 52] = now;
 }
 
+// ---- script strings (under the scripts' lock) ----
+std::atomic<u64> c_string_quick{0}, c_string_game{0}, c_string_checked{0}, c_string_different{0};
+
+/// The string's object, or 0: not in the table
+u64 FindString(u64 table, u64 bytes, u64 length, u32 hash) {
+    const u32 mask = R<u32>(table + 0xc);
+    const u64 slots = R<u64>(table);
+    for (u32 i = hash;; ++i) {
+        const u64 string = R<u64>(slots + 8ull * (i & mask));
+        if (string == 0) {
+            return 0;
+        }
+        if (R<u32>(string + 0x10) == hash && (R<u64>(string + 8) & 0x3fffffffffffffffull) == length &&
+            (length == 0 || std::memcmp(reinterpret_cast<const void*>(string + 0x14), reinterpret_cast<const void*>(bytes), length) == 0)) {
+            return string;
+        }
+    }
+}
+
+u64 PS4_SYSV_ABI FindOrAddString(u64 table, u64 state, u64 ready, u64 bytes, u64 length, u64 hash) {
+    static const u64 original = GuestHooks::OriginalEntry("HksStringFindOrAdd");
+    const auto game = [&] { return reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u64)>(original)(table, state, ready, bytes, length, hash); };
+    if (!Active(Strings)) {
+        return game();
+    }
+    const u64 found = FindString(table, bytes, length, static_cast<u32>(hash));
+    if (found == 0) {
+        c_string_game.fetch_add(1, std::memory_order_relaxed);
+        return game();
+    }
+    if (check.load(std::memory_order_relaxed)) {
+        const u64 theirs = game();
+        c_string_checked.fetch_add(1, std::memory_order_relaxed);
+        if (theirs != found) {
+            c_string_different.fetch_add(1, std::memory_order_relaxed);
+        }
+        return theirs;
+    }
+    c_string_quick.fetch_add(1, std::memory_order_relaxed);
+    // as the game does on a hit: keep the string from a collector that is under way (phases 2 to 4)
+    if (static_cast<s64>(R<u64>(found + 8)) >= 0 && R<u32>(R<u64>(state + 0x10) + 0xb8) - 2u <= 2u) {
+        W<u8>(found, R<u8>(found) | 1);
+    }
+    return found;
+}
+
 // ---- the scripts' clean-up (called under the scripts' lock) ----
 s32 rest_until_kb = 0;
 std::chrono::steady_clock::time_point rested_since{};
@@ -244,6 +292,9 @@ u64 FindHandler(const char* name) {
     if (std::string_view{name} == "new_engine_ai_name_intern") {
         return reinterpret_cast<u64>(&NameIntern);
     }
+    if (std::string_view{name} == "new_engine_ai_find_string") {
+        return reinterpret_cast<u64>(&FindOrAddString);
+    }
     if (std::string_view{name} == "new_engine_ai_nearest_poly") {
         return reinterpret_cast<u64>(&NearestPoly);
     }
@@ -253,6 +304,8 @@ nlohmann::json Report() {
     return {{"on", on.load()}, {"work", work.load()}, {"checking", check.load()}, {"checked", c_checked.load()}, {"different", c_different.load()},
             {"nearest_poly", {{"hit", c_path_hit.load()}, {"miss", c_path_miss.load()}, {"mesh_changed", c_path_changed.load()}, {"checked", c_path_checked.load()},
                               {"different", c_path_different.load()}}},
+            {"strings", {{"quick", c_string_quick.load()}, {"game", c_string_game.load()}, {"checked", c_string_checked.load()},
+                         {"different", c_string_different.load()}}},
             {"names", {{"quick", c_name_quick.load()}, {"game", c_name_game.load()}, {"undone", c_name_undone.load()}, {"first_different_ours_game", c_name_first_different.load()}}},
             {"gc", {{"rests", c_gc_rests.load()}, {"rounds", c_gc_rounds.load()}}}};
 }

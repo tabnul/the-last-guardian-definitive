@@ -572,6 +572,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "HksStringFindOrAdd",
+      "ghidra": "0x1e72ae0",
+      "mode": "replace",
+      "handler": "new_engine_ai_find_string",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "NameIntern",
       "ghidra": "0x1e45240",
       "mode": "replace",
