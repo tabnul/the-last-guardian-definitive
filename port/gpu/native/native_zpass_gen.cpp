@@ -372,7 +372,12 @@ struct Mark {
 };
 
 /// Where the generator writes: the live device context, or a private copy of it that logs every write (the verify run).
+struct Replay; // TLG_VKB_PAR_REPLAY: a live pass's draws recorded for a pass worker
 struct Target {
+    u64 replay_rd{0};        ///< set: this live pass's draws may go to a pass worker (the render device)
+    Replay* replay{nullptr}; ///< ... and they do: set at the first draw
+    u32 replay_slot{0};
+    bool replay_check{false};
     bool live{true};
     bool worker{false}; // P1: the worker's run (a private copy of the context; lanes 1 and 2; no engine-visible side effects but its draws)
     bool split{false};  // P1: the engine's thread's run of a handed-over pass (lanes 0 and 2's state)
@@ -962,6 +967,7 @@ void CountReuse(const Target& t) {
     recent[next++ & 7] = h;
 }
 
+bool ParReplayDraw(Target& t, u32 kind, u64 count, u64 first, u64 a3);
 void IssueDraw(Target& t, u32 kind, u64 count, u64 first, u64 a3 = 0) {
     if (t.worker) {
         if (!NativeDraw::IssueWorkerDraw(reinterpret_cast<u64>(t.base), kind == 0 ? 0u : 2u, count, first, a3)) {
@@ -971,6 +977,9 @@ void IssueDraw(Target& t, u32 kind, u64 count, u64 first, u64 a3 = 0) {
     }
     if (t.live && CensusOn()) {
         CountReuse(t);
+    }
+    if (t.replay_rd != 0 && ParReplayDraw(t, kind, count, first, a3)) {
+        return; // a pass worker makes it, from the record
     }
     if (t.live) {
         Timed(CallId::DrawIssue, [&] {
@@ -5034,7 +5043,7 @@ constexpr u32 ParRdMaxList = static_cast<u32>((ParRdBytes - 0x10988) / 0x18) - 1
 constexpr u64 ParArenaMin = 64 << 10, ParArenaMax = 2 << 20;
 struct ParTask {
     u64 rd{}, desc{};
-    u32 kind{0}; // 0 a shadow cascade (Z pass), 1 a G-buffer pass, 2 the decal pass
+    u32 kind{0}; // 0 a shadow cascade (Z pass), 1 a G-buffer pass, 2 the decal pass, 3 a live pass's recorded draws (g_replay[slot])
     std::shared_ptr<std::vector<DDraw>> decals; ///< kind 2: its draws, resolved on the engine's thread
     u32 decal_block_bytes{0};
     u64 mode{}, list{}, args{}, flags{}, query_mode{};
@@ -5115,6 +5124,7 @@ bool ParGOn() { // P2: the G-buffer passes on the workers too; default under TLG
 }
 constexpr u32 ParGView = 15; // the G-buffer's entry in the per-view switches
 constexpr u32 ParDecalView = 14; // the decal pass's entry in the per-pass census
+constexpr u32 ParReplayView = 13; // the replayed passes' entry
 bool Learnable(const char* reason) {
     // 2026-12-02: "material without a render object" too (a material still loading: seen once in a heavy-scene session, it turned the G-buffer workers off for
     // the rest of the session, look-up view 119 -> 86-96 fps); the pass goes to the engine's loop once and back to the workers after
@@ -5272,6 +5282,93 @@ void ParWorkG(ParTask& task, u32 index) {
     ps.moved_vb.fetch_add(args.t.moved_vb, std::memory_order_relaxed);
     ParDone(args.t, task, plan.steps.size());
 }
+// ------------------------------------------------------------- a live generated pass's draws on a pass worker (TLG_VKB_PAR_REPLAY)
+// The engine's thread runs the pass exactly as always, except our draw call. At each draw it keeps what changed since the draw before: the 64 byte pieces of the context a draw
+// reads, and, for every bound constant buffer, the object and its four descriptor words (renamed per piece by whoever renames: our generator or the engine's own function). This
+// is found by comparing, so no writer of the context has to be known. The worker applies the records to the slot's snapshot, with its own copy of each constant buffer object.
+constexpr std::array<std::pair<u32, u32>, 2> RpRanges{{{0x40, 0x2000}, {0x4440, 0x47c0}}}; // stage tables (constant buffers, resources, samplers), vertex input; the state words
+constexpr u32 RpRangeBytes = (0x2000 - 0x40) + (0x47c0 - 0x4440);
+constexpr u32 RpCbAt = 0x280, RpCbSlots = 80; // 5 stages x 16
+static_assert(RpCbSlots <= ParState::ParCbClones);
+struct RpBlock {
+    u32 at{};
+    std::array<u8, 64> bytes{};
+};
+struct RpCb {
+    u32 slot{};
+    std::array<u32, 4> words{}; ///< object + 0x60 .. 0x70
+    u64 object{};
+};
+struct RpDraw {
+    u32 kind{}, block_end{}, cb_end{};
+    u64 count{}, first{}, a3{};
+};
+struct Replay { // one per worker slot: the slot's owner is its only user (the engine's thread until ParSend, then the worker)
+    std::vector<RpDraw> draws;
+    std::vector<RpBlock> blocks;
+    std::vector<RpCb> cbs;
+    std::vector<u8> last; ///< the ranges as the last record left them
+    std::array<RpCb, RpCbSlots> last_cb{};
+    // the replaying side
+    std::array<u64, RpCbSlots> real{};
+    u32 next_draw{0}, next_block{0}, next_cb{0};
+};
+std::array<Replay, ParSlots> g_replay;
+std::atomic<u64> c_rp_passes{0}, c_rp_draws{0}, c_rp_few{0}, c_rp_off{0}, c_rp_no_slot{0}, c_rp_no_pool{0}, c_rp_back{0}, c_rp_left_out{0}, c_rp_blocks{0}, c_rp_cbs{0},
+    c_rp_check_draws{0}, c_rp_check_different{0}, c_rp_check_outside{0}, c_rp_check_first{0};
+/// The next record of `r` into the context copy `ctx`
+const RpDraw& ReplayApply(Replay& r, u8* ctx, u8* pool) {
+    const RpDraw& d = r.draws[r.next_draw++];
+    for (; r.next_block < d.block_end; ++r.next_block) {
+        std::memcpy(ctx + r.blocks[r.next_block].at, r.blocks[r.next_block].bytes.data(), 64);
+    }
+    for (; r.next_cb < d.cb_end; ++r.next_cb) {
+        const RpCb& c = r.cbs[r.next_cb];
+        u8* clone = pool + c.slot * 0x200;
+        if (r.real[c.slot] != c.object) {
+            std::memcpy(clone, reinterpret_cast<const void*>(c.object), 0x200);
+            r.real[c.slot] = c.object;
+        }
+        std::memcpy(clone + 0x60, c.words.data(), 16);
+        const u64 holder = R<u64>(Global(GlobalDeviceHolder));
+        W<s64>(reinterpret_cast<u64>(clone) + 0x160, reinterpret_cast<std::atomic<s64>*>(holder + 0x302a0)->fetch_add(1));
+    }
+    for (u32 k = 0; k < RpCbSlots; ++k) { // the bound constant buffers are the copies
+        u64 object = 0;
+        std::memcpy(&object, ctx + RpCbAt + k * 8, 8);
+        if (object != 0 && object == r.real[k]) {
+            const u64 clone = reinterpret_cast<u64>(pool + k * 0x200);
+            std::memcpy(ctx + RpCbAt + k * 8, &clone, 8);
+        }
+    }
+    return d;
+}
+/// Draws every record not yet drawn from the slot's snapshot (on a worker; on the engine's thread when a pass is taken back). False: a fault.
+bool ReplayRun(u32 slot) {
+    struct Args {
+        Replay* r;
+        u8* ctx;
+        u8* pool;
+        u64 done;
+    } args{&g_replay[slot], PS().snapshots[slot].data(), PS().cb_clones[slot], 0};
+    const u64 todo = args.r->draws.size() - args.r->next_draw;
+    const bool ok = NativeDraw::GuardedCall(
+        [](void* p) {
+            auto* a = static_cast<Args*>(p);
+            while (a->r->next_draw < a->r->draws.size()) {
+                const RpDraw& d = ReplayApply(*a->r, a->ctx, a->pool);
+                if (NativeDraw::IssueWorkerDraw(reinterpret_cast<u64>(a->ctx), d.kind == 0 ? 0u : 2u, d.count, d.first, d.a3)) {
+                    ++a->done;
+                }
+            }
+        },
+        &args);
+    if (todo != args.done) {
+        c_rp_left_out.fetch_add(todo - args.done, std::memory_order_relaxed);
+    }
+    return ok;
+}
+
 /// The context words of one decal draw, as the loop writes them (`t.base`: a private copy of the context).
 void ParDecalApply(Target& t, const DDraw& d) {
     if (t.Get<u64>(0x46f0) != d.state_entry) {
@@ -5336,6 +5433,12 @@ void ParWorkDecal(ParTask& task, u32 index) {
 void ParWork(ParTask& task, u32 index) {
     if (task.kind == 2) {
         ParWorkDecal(task, index);
+        return;
+    }
+    if (task.kind == 3) {
+        if (!ReplayRun(task.slot)) {
+            PS().worker_faults.fetch_add(1, std::memory_order_relaxed);
+        }
         return;
     }
     if (task.kind == 1) {
@@ -5456,6 +5559,10 @@ void ParPublish() {
                         {"kept_no_slot", c_decal_no_slot.load()}, {"kept_no_buffer_copy", c_decal_no_clone.load()}, {"kept_no_memory", c_decal_no_arena.load()},
                         {"left_out", c_decal_left_out.load()}, {"check_draws", c_decal_check_draws.load()}, {"check_different", c_decal_check_different.load()},
                         {"check_last_offset", c_decal_check_first.load()}};
+        out["replay"] = {{"passes", c_rp_passes.load()}, {"draws", c_rp_draws.load()}, {"kept_off", c_rp_off.load()}, {"kept_few", c_rp_few.load()},
+                         {"kept_no_slot", c_rp_no_slot.load()}, {"kept_no_buffer_copy", c_rp_no_pool.load()}, {"taken_back", c_rp_back.load()}, {"left_out", c_rp_left_out.load()},
+                         {"context_pieces", c_rp_blocks.load()}, {"buffer_entries", c_rp_cbs.load()}, {"check_draws", c_rp_check_draws.load()},
+                         {"check_different", c_rp_check_different.load()}, {"check_outside", c_rp_check_outside.load()}, {"check_last_offset", c_rp_check_first.load()}};
         nlohmann::json g = nlohmann::json::object();
         for (u32 i = 0; i < 13; ++i) {
             g[why[i]] = {g_refuse[i][0].load(), g_refuse[i][1].load()};
@@ -5721,7 +5828,7 @@ void ParSend(ParTask task) {
         W<s32>(rd + 0x14, R<s32>(rd + 0x14) + static_cast<s32>(tr));
     }
     // issue 323: a G-buffer pass brings its own size (ParKickG); a depth pass (one per shadow view) takes twice its view's last need
-    if (task.kind != 2) { // (the decal pass brings its filled blocks)
+    if (task.kind < 2) { // (the decal pass brings its filled blocks, a replayed pass needs none)
         const u64 bytes = task.arena_bytes != 0 ? task.arena_bytes : std::clamp<u64>(ps.need[task.view].load(std::memory_order_relaxed) * 2, ParArenaMin, ParArenaMax);
         const u64 holder = R<u64>(Global(GlobalDeviceHolder));
         task.arena = reinterpret_cast<u8*>(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(FunctionAllocFrameGarlic))(R<u64>(holder + 0x10238), bytes, 0x100));
@@ -5735,7 +5842,7 @@ void ParSend(ParTask task) {
         Core::Vkb::Graphics::SetDepthPass(task.kind == 0);
         ParWork(task, 3);
         static const bool copy_back = [] { const char* e = std::getenv("TLG_VKB_PAR_COPYBACK"); return e != nullptr && e[0] == '1'; }();
-        if (copy_back && task.kind != 2) { // debug: the context words the pass loop writes (0 .. 0xd80) as the worker's copy left them (is the end state the difference?)
+        if (copy_back && task.kind < 2) { // debug: the context words the pass loop writes (0 .. 0xd80) as the worker's copy left them (is the end state the difference?)
             std::memcpy(reinterpret_cast<void*>(R<u64>(task.rd + 0x2d8)), ps.snapshots[task.slot].data(), 0xd80);
         }
         Core::Vkb::Graphics::FlushBatch();
@@ -5772,6 +5879,195 @@ u32 ParDecalMin() { // fewer decals than this stay: the hand-over's own cost (sn
     static const u32 env = [] { const char* e = std::getenv("TLG_VKB_PAR_DECAL_MIN"); return e != nullptr ? static_cast<u32>(std::atoi(e)) : 8u; }();
     const s32 live = Core::TestDelay::ParDecalMin();
     return live >= 0 ? static_cast<u32>(live) : env;
+}
+s32 ParReplayMode() { // 0 off, 1 the worker draws, 2 check; TLG_VKB_PAR_REPLAY, live: /test_delay?par_replay=
+    static const s32 env = [] { const char* e = std::getenv("TLG_VKB_PAR_REPLAY"); return e != nullptr ? std::atoi(e) : 0; }();
+    const s32 live = Core::TestDelay::ParReplay();
+    return live >= 0 ? live : env;
+}
+/// May a live pass of this kind (bit 1 transparent, 2 depth, 4 G-buffer) with `draws` primitives record its draws?
+bool ParReplayWanted(u32 bit, u64 draws) {
+    static const u32 env_passes = [] { const char* e = std::getenv("TLG_VKB_PAR_REPLAY_PASSES"); return e != nullptr ? static_cast<u32>(std::atoi(e)) : 7u; }();
+    static const u32 env_min = [] { const char* e = std::getenv("TLG_VKB_PAR_REPLAY_MIN"); return e != nullptr ? static_cast<u32>(std::atoi(e)) : 8u; }();
+    if (ParReplayMode() == 0) {
+        return false;
+    }
+    ParState& ps = PS();
+    if ((ps.calls.fetch_add(1, std::memory_order_relaxed) & 255) == 0) {
+        ParPublish();
+    }
+    const s32 live_passes = Core::TestDelay::ParReplayPasses(), live_min = Core::TestDelay::ParReplayMin();
+    if ((bit & (live_passes >= 0 ? static_cast<u32>(live_passes) : env_passes)) == 0 || !ParOn() || !Core::Vkb::Stream::RecorderOn()) {
+        c_rp_off.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    if (draws < (live_min >= 0 ? static_cast<u32>(live_min) : env_min)) { // (the snapshot, the placeholder and the wake cost about that of a few draws; an estimate)
+        c_rp_few.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    return true;
+}
+void ReplayCopyRanges(u8* to, const u8* ctx) {
+    for (const auto& [from, end] : RpRanges) {
+        std::memcpy(to, ctx + from, end - from);
+        to += end - from;
+    }
+}
+/// The first draw of the pass: the slot, its snapshot of the context (all of it, as it is now) and empty records
+bool ReplayBegin(Target& t) {
+    const u64 ctx = reinterpret_cast<u64>(t.base);
+    const u32 slot = ParSnapshot(ctx, t.replay_rd);
+    ParState& ps = PS();
+    if (slot == ParSlots) {
+        c_rp_no_slot.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    if (ps.cb_clones[slot] == nullptr) {
+        ps.busy[slot].store(false, std::memory_order_release);
+        c_rp_no_pool.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    Replay& r = g_replay[slot];
+    r.draws.clear();
+    r.blocks.clear();
+    r.cbs.clear();
+    r.last.resize(RpRangeBytes);
+    ReplayCopyRanges(r.last.data(), t.base); // (the live context: the snapshot's constant buffer slots already point at copies)
+    r.last_cb.fill({});
+    r.real.fill(0);
+    r.next_draw = r.next_block = r.next_cb = 0;
+    t.replay = &r;
+    t.replay_slot = slot;
+    t.replay_check = ParReplayMode() == 2;
+    NativeDraw::HandOverTargets(ctx);
+    return true;
+}
+void ReplayRecord(Target& t, u32 kind, u64 count, u64 first, u64 a3) {
+    Replay& r = *t.replay;
+    u8* last = r.last.data();
+    for (const auto& [from, end] : RpRanges) {
+        for (u32 at = from; at < end; at += 64, last += 64) {
+            if (std::memcmp(last, t.base + at, 64) != 0) {
+                RpBlock& b = r.blocks.emplace_back();
+                b.at = at;
+                std::memcpy(b.bytes.data(), t.base + at, 64);
+                std::memcpy(last, t.base + at, 64);
+            }
+        }
+    }
+    for (u32 k = 0; k < RpCbSlots; ++k) {
+        RpCb c;
+        std::memcpy(&c.object, t.base + RpCbAt + k * 8, 8);
+        if (c.object == 0 || (c.object & 7) != 0 || !IsHeapPointer(c.object)) {
+            continue;
+        }
+        c.slot = k;
+        std::memcpy(c.words.data(), reinterpret_cast<const void*>(c.object + 0x60), 16);
+        if (c.object != r.last_cb[k].object || c.words != r.last_cb[k].words) {
+            r.last_cb[k] = c;
+            r.cbs.push_back(c);
+        }
+    }
+    r.draws.push_back({kind, static_cast<u32>(r.blocks.size()), static_cast<u32>(r.cbs.size()), count, first, a3});
+}
+/// Check mode: the record applied to the snapshot, then every word of the context compared with the live one (the constant buffers by their descriptor words)
+void ReplayCheck(Target& t) {
+    Replay& r = *t.replay;
+    u8* copy = PS().snapshots[t.replay_slot].data();
+    u8* pool = PS().cb_clones[t.replay_slot];
+    ReplayApply(r, copy, pool);
+    c_rp_check_draws.fetch_add(1, std::memory_order_relaxed);
+    const auto report = [&](std::atomic<u64>& counter, const char* what, u32 at) {
+        c_rp_check_first.store(at, std::memory_order_relaxed);
+        if (counter.fetch_add(1, std::memory_order_relaxed) < 16) {
+            LOG_WARNING(Render_Vulkan, "vkb replay check: {} at ctx + {:#x}: copy {:#x} engine {:#x} (draw {})", what, at, *reinterpret_cast<const u64*>(copy + at),
+                        *reinterpret_cast<const u64*>(t.base + at), r.next_draw - 1);
+        }
+    };
+    for (u32 k = 0; k < RpCbSlots; ++k) {
+        const u32 at = RpCbAt + k * 8;
+        u64 live = 0, mine = 0;
+        std::memcpy(&live, t.base + at, 8);
+        std::memcpy(&mine, copy + at, 8);
+        if (live == 0 || (live & 7) != 0 || !IsHeapPointer(live)) {
+            if (live != mine) {
+                report(c_rp_check_different, "constant buffer slot", at);
+            }
+        } else if (mine != reinterpret_cast<u64>(pool + k * 0x200) || std::memcmp(reinterpret_cast<const void*>(mine + 0x60), reinterpret_cast<const void*>(live + 0x60), 16) != 0) {
+            report(c_rp_check_different, "constant buffer address", at);
+        }
+    }
+    for (const auto& [from, end] : RpRanges) {
+        for (u32 at = from; at < end; at += 8) {
+            if (at - RpCbAt >= RpCbSlots * 8 && std::memcmp(copy + at, t.base + at, 8) != 0) {
+                report(c_rp_check_different, "word", at);
+                return;
+            }
+        }
+    }
+    // words outside the recorded ranges that changed during the pass: a draw that read one would get the old value (some are the command buffer's own)
+    for (const auto& [from, end] : {std::pair<u32, u32>{0x2000, 0x4440}, std::pair<u32, u32>{0x4800, 0x13100}}) {
+        for (u32 at = from; at < end; at += 8) {
+            if (std::memcmp(copy + at, t.base + at, 8) != 0) {
+                report(c_rp_check_outside, "word outside the ranges", at);
+                std::memcpy(copy + at, t.base + at, 8); // (once for each change)
+            }
+        }
+    }
+}
+/// At a draw of a live pass that may record: true when the draw is recorded and the engine's thread must not make it
+bool ParReplayDraw(Target& t, u32 kind, u64 count, u64 first, u64 a3) {
+    if (!t.live || t.worker) {
+        return false;
+    }
+    const u64 ctx = reinterpret_cast<u64>(t.base);
+    // a vertex shader's fetch shader is made by the engine's PrepareDraw at its first draw with a layout: that draw needs the engine's thread
+    const u64 vs = R<u64>(ctx + 0x4698);
+    if (vs != 0 && R<u64>(ctx + 0x68) != 0 && R<u64>(vs + 0x30 + 0xe0) == 0) {
+        if (t.replay != nullptr && !t.replay_check) {
+            // taken back: the records so far are drawn here and now, then this and the later draws as always
+            c_rp_back.fetch_add(1, std::memory_order_relaxed);
+            (void)ReplayRun(t.replay_slot);
+            PS().busy[t.replay_slot].store(false, std::memory_order_release);
+            t.replay = nullptr;
+            t.replay_rd = 0;
+        }
+        return false;
+    }
+    if (t.replay == nullptr && !ReplayBegin(t)) {
+        t.replay_rd = 0; // (not again in this pass)
+        return false;
+    }
+    Timed(CallId::DrawIssue, [&] { ReplayRecord(t, kind, count, first, a3); });
+    if (t.replay_check) {
+        ReplayCheck(t);
+        return false;
+    }
+    NativeDraw::NoteDrawHandedOver(ctx, kind == 0 ? 0u : 2u, count, first, a3);
+    return true;
+}
+/// The pass is over on the engine's thread: the records go to a worker, at this place of the stream
+void ParReplayEnd(Target& t) {
+    if (t.replay == nullptr) {
+        return;
+    }
+    Replay& r = *t.replay;
+    t.replay = nullptr;
+    ParState& ps = PS();
+    if (t.replay_check) {
+        ps.busy[t.replay_slot].store(false, std::memory_order_release);
+        return;
+    }
+    c_rp_passes.fetch_add(1, std::memory_order_relaxed);
+    c_rp_draws.fetch_add(r.draws.size(), std::memory_order_relaxed);
+    c_rp_blocks.fetch_add(r.blocks.size(), std::memory_order_relaxed);
+    c_rp_cbs.fetch_add(r.cbs.size(), std::memory_order_relaxed);
+    ParTask task;
+    task.rd = t.replay_rd;
+    task.kind = 3;
+    task.view = ParReplayView;
+    task.slot = t.replay_slot;
+    ParSend(task);
 }
 void ParDecalBegin(DHand& h, const DPlan& plan) {
     const s32 mode = ParDecalMode();
@@ -6382,7 +6678,11 @@ bool HandlePass(u64 render_device, u64 desc, u64 original_loop) {
         Target live;
         live.live = true;
         live.base = reinterpret_cast<u8*>(plan.ctx);
-        Timed(CallId::PassDepth, [&] { Generate(live, plan); });
+        live.replay_rd = ParReplayWanted(2, plan.steps.size()) ? render_device : 0;
+        Timed(CallId::PassDepth, [&] {
+            Generate(live, plan);
+            ParReplayEnd(live);
+        });
         std::scoped_lock lock{s.mutex};
         ++stats->generated;
         stats->generated_batches += plan.batches.size();
@@ -6460,7 +6760,11 @@ bool HandleGBuffer(u64 render_device, u64 mode, u64 list, u64 args, u64 flags, u
         live.indexed_site = GBufferIndexedSite;
         live.indirect_site = GBufferIndirectSite;
         live.indexed_a4 = 0;
-        Timed(CallId::PassGBuffer, [&] { GenerateGBuffer(live, plan, plan.flags); });
+        live.replay_rd = ParReplayWanted(4, plan.steps.size()) ? render_device : 0;
+        Timed(CallId::PassGBuffer, [&] {
+            GenerateGBuffer(live, plan, plan.flags);
+            ParReplayEnd(live);
+        });
         std::scoped_lock lock{s.mutex};
         ++gs.v.generated;
         gs.v.generated_batches += plan.batches.size();
@@ -6519,7 +6823,11 @@ bool HandleForward(u64 render_device, u64 a1, u64 a2, u64 list, u64 mode, u64 or
         live.base = reinterpret_cast<u8*>(plan.ctx);
         live.indexed_site = ForwardIndexedSite;
         live.indexed_a4 = 1;
-        Timed(CallId::PassForward, [&] { GenerateForward(live, plan); });
+        live.replay_rd = ParReplayWanted(1, plan.steps.size()) ? render_device : 0;
+        Timed(CallId::PassForward, [&] {
+            GenerateForward(live, plan);
+            ParReplayEnd(live);
+        });
         std::scoped_lock lock{s.mutex};
         ++fs.v.generated;
         fs.v.generated_batches += plan.batches.size();
