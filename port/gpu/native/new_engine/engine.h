@@ -30,7 +30,7 @@ enum class Part : u32 {
     Scripts = 64, ///< the scripts reach the game's objects the short way (scripts.cpp)
     // 16 was our own deciding part of a character's animation: no gain on the RTX 4090 (29 December 2026). It stays in branch opus-new-engine
 };
-constexpr u32 AllParts = 109, UsualParts = 37;
+constexpr u32 AllParts = 109, UsualParts = 101;
 /// On, and this part of it as well (TLG_NE_PARTS, /new_engine?parts=bits; UsualParts by default). A change counts from the next step on
 [[nodiscard]] bool Has(Part part);
 /// TLG_NEW_ENGINE=1 was set. Only then the hooks with a "new_engine_" handler are made: without it nothing of this costs anything
