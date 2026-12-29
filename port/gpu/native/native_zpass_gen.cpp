@@ -20,6 +20,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <shared_mutex>
@@ -2512,6 +2513,29 @@ struct DScanArgs {
     DPlan* plan;
 };
 
+/// The decal pass on a pass worker (TLG_VKB_PAR_DECAL): the loop stays on the engine's thread (every engine call, every word it leaves in the context, the block and the
+/// buffer), only our draws move. What one of them reads from the context and the pass changes between decals:
+struct DDraw {
+    u64 block{};       ///< the decal's constant block, in the frame's memory
+    u64 state_entry{}; ///< ctx + 0x46f0
+    u64 v580{};        ///< ctx + 0x580
+    std::array<u64, 5> views{}; ///< ctx + 0xa38 .. 0xa58
+    u64 vs{}, ps{};
+    u32 instances{}, vertices{};
+};
+constexpr u32 DBlockStride = 0x200;
+struct DHand {
+    bool active{false}; ///< a worker slot is held and `draws` is being filled
+    bool check{false};  ///< TLG_VKB_PAR_DECAL=2: the engine's thread draws as always; the records are applied to the slot's snapshot and compared with the context
+    u32 slot{0}, block_bytes{0};
+    u8* arena{};
+    u64 arena_size{};
+    std::shared_ptr<std::vector<DDraw>> draws;
+};
+void ParDecalBegin(DHand& h, const DPlan& plan);
+void ParDecalDraw(DHand& h, const DPlan& plan, u32 vertices);
+void ParDecalEnd(DHand& h, const DPlan& plan);
+
 void ScanDecalPass(DScanArgs& a) {
     DPlan& plan = *a.plan;
     const u64 rd = plan.render_device;
@@ -2612,7 +2636,7 @@ void ScanDecalPass(DScanArgs& a) {
     plan.scanned = true;
 }
 
-void GenerateDecal(Target& t, const DPlan& plan) {
+void GenerateDecal(Target& t, const DPlan& plan, DHand* hand = nullptr) {
     const u64 rd = plan.render_device, desc = plan.desc;
     const bool wide_state = plan.type == 10 || plan.type == 7; // the loop's two state object families
     std::array<u8, DecalStageBytes> shadow_stage{};
@@ -2726,6 +2750,16 @@ void GenerateDecal(Target& t, const DPlan& plan) {
     for (u32 i = 0; i < 5; ++i) {
         t.Set<u64>(0xa10 + i * 8, w_a10[i]);
     }
+    if (hand != nullptr) {
+        ParDecalBegin(*hand, plan); // the context as every decal of this pass finds it: the slot's snapshot
+    }
+    const bool handed = hand != nullptr && hand->active && !hand->check;
+    bool block_owed = false; // the live buffer still has to get the last decal's block
+    const auto update_buffer = [&] {
+        Timed(CallId::DecalUpdate, [&] {
+            reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u64, u64)>(R<u64>(R<u64>(plan.ctx) + 0xd0))(plan.ctx, R<u64>(rd + 0x3b80), 0, 0, rd + DecalStageBase, 0, 0);
+        });
+    };
     // ----- the batches
     u32 last_state = 1;
     for (const DBatch& db : plan.batches) {
@@ -2839,10 +2873,15 @@ void GenerateDecal(Target& t, const DPlan& plan) {
             put32(0x3b34, 0);
             put32(0x3b38, 0);
             put32(0x3b3c, 0);
-            if (t.live) {
-                Timed(CallId::DecalUpdate, [&] {
-                    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u64, u64)>(R<u64>(R<u64>(plan.ctx) + 0xd0))(plan.ctx, R<u64>(rd + 0x3b80), 0, 0, rd + DecalStageBase, 0, 0);
-                });
+            if (handed) {
+                // the same bytes into this decal's own piece (a decal left out below leaves the piece to the next one)
+                std::memcpy(hand->arena + hand->draws->size() * DBlockStride, stage, hand->block_bytes);
+                block_owed = true;
+            } else if (t.live) {
+                if (hand != nullptr && hand->active) {
+                    std::memcpy(hand->arena + hand->draws->size() * DBlockStride, stage, hand->block_bytes);
+                }
+                update_buffer();
             } else {
                 t.stages.push_back(shadow_stage);
                 t.stage_pending = static_cast<s32>(t.stages.size()) - 1;
@@ -2891,7 +2930,13 @@ void GenerateDecal(Target& t, const DPlan& plan) {
             }
             t.Set<u64>(0x479c, 0);
             if (t.live) {
-                Timed(CallId::DrawIssue, [&] { NativeDraw::IssueInlineAutoDraw(plan.ctx, vertices, DecalDrawSite); });
+                const bool record = hand != nullptr && hand->active && NativeDraw::InlineAutoDrawTagged(vertices);
+                if (record) {
+                    ParDecalDraw(*hand, plan, vertices);
+                }
+                if (!record || hand->check) {
+                    Timed(CallId::DrawIssue, [&] { NativeDraw::IssueInlineAutoDraw(plan.ctx, vertices, DecalDrawSite); });
+                }
             } else if (NativeDraw::InlineAutoDrawTagged(vertices)) {
                 t.marks.push_back({t.arena.size(), 2, vertices, 0, static_cast<u64>(instances), t.Get<u64>(0x4698), t.Get<u64>(0x4690)});
                 if (t.stage_pending >= 0) {
@@ -2907,6 +2952,9 @@ void GenerateDecal(Target& t, const DPlan& plan) {
                 t.triangles += instances * 2;
             }
         }
+    }
+    if (block_owed) {
+        update_buffer(); // once, with the block as the last decal left it
     }
     // ----- epilogue
     {
@@ -4986,7 +5034,9 @@ constexpr u32 ParRdMaxList = static_cast<u32>((ParRdBytes - 0x10988) / 0x18) - 1
 constexpr u64 ParArenaMin = 64 << 10, ParArenaMax = 2 << 20;
 struct ParTask {
     u64 rd{}, desc{};
-    u32 kind{0}; // 0 a shadow cascade (Z pass), 1 a G-buffer pass
+    u32 kind{0}; // 0 a shadow cascade (Z pass), 1 a G-buffer pass, 2 the decal pass
+    std::shared_ptr<std::vector<DDraw>> decals; ///< kind 2: its draws, resolved on the engine's thread
+    u32 decal_block_bytes{0};
     u64 mode{}, list{}, args{}, flags{}, query_mode{};
     u32 view{}, slot{};
     std::shared_ptr<std::unordered_map<u64, std::pair<u64, u64>>> moved; // P2 census (TLG_VKB_PAR_MOVED=1)
@@ -5064,6 +5114,7 @@ bool ParGOn() { // P2: the G-buffer passes on the workers too; default under TLG
     return ParGbufferSwitch();
 }
 constexpr u32 ParGView = 15; // the G-buffer's entry in the per-view switches
+constexpr u32 ParDecalView = 14; // the decal pass's entry in the per-pass census
 bool Learnable(const char* reason) {
     // 2026-12-02: "material without a render object" too (a material still loading: seen once in a heavy-scene session, it turned the G-buffer workers off for
     // the rest of the session, look-up view 119 -> 86-96 fps); the pass goes to the engine's loop once and back to the workers after
@@ -5221,7 +5272,72 @@ void ParWorkG(ParTask& task, u32 index) {
     ps.moved_vb.fetch_add(args.t.moved_vb, std::memory_order_relaxed);
     ParDone(args.t, task, plan.steps.size());
 }
+/// The context words of one decal draw, as the loop writes them (`t.base`: a private copy of the context).
+void ParDecalApply(Target& t, const DDraw& d) {
+    if (t.Get<u64>(0x46f0) != d.state_entry) {
+        t.Set<u64>(0x46f0, d.state_entry);
+        t.Set<u64>(0x46f8, 0x3f8000003f800000ull);
+        t.Set<u64>(0x4700, 0x3f8000003f800000ull);
+        t.Set<u32>(0x4708, 0xffffffffu);
+        t.Set<u8>(0x470c, 1);
+    }
+    t.Set<u64>(0x580, d.v580);
+    for (u32 i = 0; i < 5; ++i) {
+        t.Set<u64>(0xa38 + i * 8, d.views[i]);
+    }
+    t.Set<u64>(0x58, 0);
+    t.Set<u64>(0x60, 0x39);
+    if (t.Get<u32>(0x4480) != 5) {
+        t.Set<u32>(0x4480, 5);
+        t.Or8(0x447c, 1);
+    }
+    SetShader(t, 0x4698, d.vs, 1);
+    SetShader(t, 0x4690, d.ps, 2);
+    t.Set<u32>(0x4724, d.instances);
+    if (t.Get<u32>(0x278) != 0x200) {
+        t.Set<u64>(0x4470, 0);
+        t.Set<s32>(0x4478, 0);
+    }
+    t.Set<u64>(0x479c, 0);
+}
+std::atomic<u64> c_decal_passes{0}, c_decal_draws{0}, c_decal_few{0}, c_decal_off{0}, c_decal_no_slot{0}, c_decal_no_clone{0}, c_decal_no_arena{0}, c_decal_left_out{0},
+    c_decal_check_draws{0}, c_decal_check_different{0}, c_decal_check_first{0};
+void ParWorkDecal(ParTask& task, u32 index) {
+    ParState& ps = PS();
+    struct Args {
+        Target t;
+        const ParTask* task;
+        u64 done;
+    } args{};
+    ParTarget(args.t, task, index);
+    args.task = &task;
+    if (!NativeDraw::GuardedCall(
+            [](void* p) {
+                auto* a = static_cast<Args*>(p);
+                Target& t = a->t;
+                const u64 clone = t.Get<u64>(0x2e8);
+                const u32 stamp = t.Get<u32>(0x47ac);
+                for (const DDraw& d : *a->task->decals) {
+                    ParDecalApply(t, d);
+                    WriteRename(clone, d.block, a->task->decal_block_bytes, stamp);
+                    if (NativeDraw::IssueWorkerInlineDraw(reinterpret_cast<u64>(t.base), d.vertices)) {
+                        ++a->done;
+                    }
+                }
+            },
+            &args)) {
+        ps.worker_faults.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (const u64 left = task.decals->size() - args.done; left != 0) {
+        c_decal_left_out.fetch_add(left, std::memory_order_relaxed);
+    }
+}
+
 void ParWork(ParTask& task, u32 index) {
+    if (task.kind == 2) {
+        ParWorkDecal(task, index);
+        return;
+    }
     if (task.kind == 1) {
         ParWorkG(task, index);
         return;
@@ -5336,6 +5452,10 @@ void ParPublish() {
         static const char* why[13] = {"no list", "mode 1", "query mode 1", "query mode 2", "query mode 5", "view off", "loop asked (learn)", "list unreadable",
                                       "first-use pieces missing (learn)", "no worker slot", "list copy failed", "TAKEN by a worker",
                                       "the worker could not bind all of it (arena or resource set block)"};
+        out["decal"] = {{"passes", c_decal_passes.load()}, {"draws", c_decal_draws.load()}, {"kept_off", c_decal_off.load()}, {"kept_few", c_decal_few.load()},
+                        {"kept_no_slot", c_decal_no_slot.load()}, {"kept_no_buffer_copy", c_decal_no_clone.load()}, {"kept_no_memory", c_decal_no_arena.load()},
+                        {"left_out", c_decal_left_out.load()}, {"check_draws", c_decal_check_draws.load()}, {"check_different", c_decal_check_different.load()},
+                        {"check_last_offset", c_decal_check_first.load()}};
         nlohmann::json g = nlohmann::json::object();
         for (u32 i = 0; i < 13; ++i) {
             g[why[i]] = {g_refuse[i][0].load(), g_refuse[i][1].load()};
@@ -5601,10 +5721,12 @@ void ParSend(ParTask task) {
         W<s32>(rd + 0x14, R<s32>(rd + 0x14) + static_cast<s32>(tr));
     }
     // issue 323: a G-buffer pass brings its own size (ParKickG); a depth pass (one per shadow view) takes twice its view's last need
-    const u64 bytes = task.arena_bytes != 0 ? task.arena_bytes : std::clamp<u64>(ps.need[task.view].load(std::memory_order_relaxed) * 2, ParArenaMin, ParArenaMax);
-    const u64 holder = R<u64>(Global(GlobalDeviceHolder));
-    task.arena = reinterpret_cast<u8*>(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(FunctionAllocFrameGarlic))(R<u64>(holder + 0x10238), bytes, 0x100));
-    task.arena_size = task.arena != nullptr ? bytes : 0;
+    if (task.kind != 2) { // (the decal pass brings its filled blocks)
+        const u64 bytes = task.arena_bytes != 0 ? task.arena_bytes : std::clamp<u64>(ps.need[task.view].load(std::memory_order_relaxed) * 2, ParArenaMin, ParArenaMax);
+        const u64 holder = R<u64>(Global(GlobalDeviceHolder));
+        task.arena = reinterpret_cast<u8*>(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(FunctionAllocFrameGarlic))(R<u64>(holder + 0x10238), bytes, 0x100));
+        task.arena_size = task.arena != nullptr ? bytes : 0;
+    }
     // debug (TLG_VKB_PAR_INLINE=1): the worker's code runs here, on the engine's thread, without a placeholder (the worker's inputs without another thread)
     static const bool inline_run = [] { const char* e = std::getenv("TLG_VKB_PAR_INLINE"); return e != nullptr && e[0] == '1'; }();
     if (inline_run) {
@@ -5613,7 +5735,7 @@ void ParSend(ParTask task) {
         Core::Vkb::Graphics::SetDepthPass(task.kind == 0);
         ParWork(task, 3);
         static const bool copy_back = [] { const char* e = std::getenv("TLG_VKB_PAR_COPYBACK"); return e != nullptr && e[0] == '1'; }();
-        if (copy_back) { // debug: the context words the pass loop writes (0 .. 0xd80) as the worker's copy left them (is the end state the difference?)
+        if (copy_back && task.kind != 2) { // debug: the context words the pass loop writes (0 .. 0xd80) as the worker's copy left them (is the end state the difference?)
             std::memcpy(reinterpret_cast<void*>(R<u64>(task.rd + 0x2d8)), ps.snapshots[task.slot].data(), 0xd80);
         }
         Core::Vkb::Graphics::FlushBatch();
@@ -5640,6 +5762,137 @@ void ParSend(ParTask task) {
             std::this_thread::yield();
         }
     }
+}
+s32 ParDecalMode() { // 0 off, 1 the worker draws, 2 check; TLG_VKB_PAR_DECAL, live: /test_delay?par_decal=
+    static const s32 env = [] { const char* e = std::getenv("TLG_VKB_PAR_DECAL"); return e != nullptr ? std::atoi(e) : 0; }();
+    const s32 live = Core::TestDelay::ParDecal();
+    return live >= 0 ? live : env;
+}
+u32 ParDecalMin() { // fewer decals than this stay: the hand-over's own cost (snapshot, placeholder, wake) is about that of a few draws; an estimate, not measured
+    static const u32 env = [] { const char* e = std::getenv("TLG_VKB_PAR_DECAL_MIN"); return e != nullptr ? static_cast<u32>(std::atoi(e)) : 8u; }();
+    const s32 live = Core::TestDelay::ParDecalMin();
+    return live >= 0 ? static_cast<u32>(live) : env;
+}
+void ParDecalBegin(DHand& h, const DPlan& plan) {
+    const s32 mode = ParDecalMode();
+    ParState& ps = PS();
+    if (mode != 0 && (ps.calls.fetch_add(1, std::memory_order_relaxed) & 255) == 0) {
+        ParPublish();
+    }
+    if (mode == 0 || !ParOn() || !Core::Vkb::Stream::RecorderOn()) {
+        c_decal_off.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    if (plan.steps.size() < std::max(ParDecalMin(), 1u)) {
+        c_decal_few.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    const u64 buffer = R<u64>(plan.render_device + 0x3b80);
+    const u32 bytes = buffer != 0 ? R<u32>(buffer + 0x180) : 0;
+    if (bytes == 0 || bytes > DBlockStride) {
+        c_decal_no_clone.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    if (R<u64>(plan.ctx + 0x2e8) != buffer || R<u64>(plan.ctx + 0x368) != buffer) { // (the prologue bound the loop's buffer to both stages; still so?)
+        c_decal_no_clone.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    const u32 slot = ParSnapshot(plan.ctx, plan.render_device);
+    if (slot == ParSlots) {
+        c_decal_no_slot.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    // the worker renames the snapshot's frozen copy of the buffer for each decal; without that copy it would have to rename the engine's own object
+    const u8* snap = ps.snapshots[slot].data();
+    u64 vs_slot = 0, ps_slot = 0;
+    std::memcpy(&vs_slot, snap + 0x2e8, 8);
+    std::memcpy(&ps_slot, snap + 0x368, 8);
+    if (vs_slot == buffer || vs_slot != ps_slot) {
+        ps.busy[slot].store(false, std::memory_order_release);
+        c_decal_no_clone.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    const u64 size = u64{plan.steps.size()} * DBlockStride;
+    const u64 holder = R<u64>(Global(GlobalDeviceHolder));
+    u8* arena = reinterpret_cast<u8*>(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u64)>(Global(FunctionAllocFrameGarlic))(R<u64>(holder + 0x10238), size, 0x100));
+    if (arena == nullptr) {
+        ps.busy[slot].store(false, std::memory_order_release);
+        c_decal_no_arena.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    h.slot = slot;
+    h.block_bytes = bytes;
+    h.arena = arena;
+    h.arena_size = size;
+    h.draws = std::make_shared<std::vector<DDraw>>();
+    h.draws->reserve(plan.steps.size());
+    h.check = mode == 2;
+    h.active = true;
+}
+/// At a decal's draw on the engine's thread: the record, and what the draw itself would have left in the engine's objects
+void ParDecalDraw(DHand& h, const DPlan& plan, u32 vertices) {
+    const u64 ctx = plan.ctx;
+    DDraw d;
+    d.block = reinterpret_cast<u64>(h.arena + h.draws->size() * DBlockStride);
+    d.state_entry = R<u64>(ctx + 0x46f0);
+    d.v580 = R<u64>(ctx + 0x580);
+    for (u32 i = 0; i < 5; ++i) {
+        d.views[i] = R<u64>(ctx + 0xa38 + i * 8);
+    }
+    d.vs = R<u64>(ctx + 0x4698);
+    d.ps = R<u64>(ctx + 0x4690);
+    d.instances = R<u32>(ctx + 0x4724);
+    d.vertices = vertices;
+    h.draws->push_back(d);
+    if (!h.check) {
+        NativeDraw::NoteInlineDrawHandedOver(ctx, vertices, d.instances);
+        return;
+    }
+    Target t;
+    t.live = true;
+    t.worker = true;
+    t.base = PS().snapshots[h.slot].data();
+    ParDecalApply(t, d);
+    c_decal_check_draws.fetch_add(1, std::memory_order_relaxed);
+    // the words a draw reads, without the constant buffer slots (0x280 .. 0x500: the snapshot holds frozen copies) and the words a draw itself leaves behind
+    static constexpr std::array<std::pair<u32, u32>, 4> read{{{0x40, 0x280}, {0x500, 0x3000}, {0x4470, 0x4484}, {0x4690, 0x4728}}};
+    for (const auto& [from, to] : read) {
+        for (u32 at = from; at < to; at += 4) {
+            if (std::memcmp(t.base + at, reinterpret_cast<const void*>(ctx + at), 4) != 0) {
+                if (c_decal_check_different.fetch_add(1, std::memory_order_relaxed) < 16) {
+                    LOG_WARNING(Render_Vulkan, "vkb decal hand-over check: ctx + {:#x} record {:#x} engine {:#x} (draw {})", at, *reinterpret_cast<const u32*>(t.base + at),
+                                R<u32>(ctx + at), h.draws->size() - 1);
+                }
+                c_decal_check_first.store(at, std::memory_order_relaxed);
+                return;
+            }
+        }
+    }
+}
+/// The pass is over on the engine's thread (the context, the block and the live buffer are as the loop leaves them): the draws go to a worker, at this place of the stream
+void ParDecalEnd(DHand& h, const DPlan& plan) {
+    if (!h.active) {
+        return;
+    }
+    h.active = false;
+    ParState& ps = PS();
+    if (h.check || h.draws->empty()) {
+        ps.busy[h.slot].store(false, std::memory_order_release);
+        return;
+    }
+    c_decal_passes.fetch_add(1, std::memory_order_relaxed);
+    c_decal_draws.fetch_add(h.draws->size(), std::memory_order_relaxed);
+    NativeDraw::HandOverTargets(plan.ctx);
+    ParTask task;
+    task.rd = plan.render_device;
+    task.kind = 2;
+    task.view = ParDecalView;
+    task.slot = h.slot;
+    task.decals = std::move(h.draws);
+    task.decal_block_bytes = h.block_bytes;
+    task.arena = h.arena;
+    task.arena_size = h.arena_size;
+    ParSend(task);
 }
 /// P2: a G-buffer pass (RenderDev_DrawGBufferPrimitives) handed to the worker. The context's end state as the loop leaves it: the stage mode word, ctx + 0x68 (the last
 /// batch with a mesh: its group's word or 0), the epilogue (ctx + 0x580 and + 0x980, 0x400 bytes each, cleared; the default raster state; the flags state object and the last
@@ -6337,7 +6590,11 @@ bool HandleDecal(u64 render_device, u64 view, u64 a3, u64 a4, u64 desc, u32 flag
         Target live;
         live.live = true;
         live.base = reinterpret_cast<u8*>(plan.ctx);
-        Timed(CallId::PassDecal, [&] { GenerateDecal(live, plan); });
+        DHand hand;
+        Timed(CallId::PassDecal, [&] {
+            GenerateDecal(live, plan, &hand);
+            ParDecalEnd(hand, plan);
+        });
         std::scoped_lock lock{s.mutex};
         ++ds.v.generated;
         ds.v.generated_batches += plan.batches.size();

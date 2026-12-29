@@ -109,6 +109,7 @@ std::atomic<bool> job_times_on{false};
 std::atomic<u32> xshots_extra{0}, xshots_real{0}, xshots_total{0};
 std::atomic<bool> gbuf_half{false};
 std::atomic<bool> gskip{false};
+std::atomic<int> par_decal{-1}, par_decal_min{-1};
 const u32 release_mode_default = [] { const char* e = std::getenv("TLG_VKB_RELEASE_AT_SUBMIT"); return e == nullptr || e[0] < '0' || e[0] > '2' ? 2u : static_cast<u32>(e[0] - '0'); }();
 std::atomic<u32> release_mode{release_mode_default};
 std::atomic<bool> question_first{[] { const char *e = std::getenv("TLG_VKB_QUESTION_FIRST"), *engine = std::getenv("TLG_NEW_ENGINE"); return e != nullptr && e[0] != 0 ? e[0] == '1' : engine != nullptr && engine[0] == '1'; }()}; // on with the new engine
@@ -671,6 +672,12 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     }
     if (const auto it = p.find("freeze_sim"); it != p.end()) {
         freeze_sim.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("par_decal"); it != p.end()) {
+        par_decal.store(std::atoi(it->second.c_str()), std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("par_decal_min"); it != p.end()) {
+        par_decal_min.store(std::atoi(it->second.c_str()), std::memory_order_relaxed);
     }
     if (const auto it = p.find("gskip"); it != p.end()) {
         gskip.store(it->second == "1", std::memory_order_relaxed);
@@ -1512,6 +1519,12 @@ bool SpliceAhead() {
 
 bool GSkip() {
     return gskip.load(std::memory_order_relaxed);
+}
+int ParDecal() {
+    return par_decal.load(std::memory_order_relaxed);
+}
+int ParDecalMin() {
+    return par_decal_min.load(std::memory_order_relaxed);
 }
 
 bool GbufHalf() {
