@@ -2116,7 +2116,7 @@ bool MayGo(u64 shader) {
         ct.kept[kind == nullptr ? KeptNew : KeptStays].fetch_add(1, std::memory_order_relaxed);
         return false;
     }
-    if (Core::Marker::Enabled() || Core::FrameWalk::DebuggerMode() || frame_dump.armed.load(std::memory_order_relaxed) || JobCensusOn() || LanternCensusOn() || DispatchTimesOn() ||
+    if (Core::FrameWalk::DebuggerMode() || frame_dump.armed.load(std::memory_order_relaxed) || JobCensusOn() || LanternCensusOn() || DispatchTimesOn() ||
         Core::Vkb::FillReadersOn() || Core::Vkb::R3dTraceSize() != 0 || Core::Vkb::ContractCensusOn() || Core::Vkb::LateDataNow() ||
         !Stream::RecorderOn()) { // without the recording thread nobody takes a placeholder's jobs
         ct.kept[KeptState].fetch_add(1, std::memory_order_relaxed); // tools that want the jobs in the order of the calls; data the game still writes
