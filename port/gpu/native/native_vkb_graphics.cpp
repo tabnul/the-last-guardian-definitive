@@ -136,6 +136,7 @@ struct Stage {
     VkbShader::RuntimeInfo runtime_in{};   ///< the runtime info and bindings as handed to the translator (the store's inputs: the pipeline
     VkbShader::Backend::Bindings start_in{}; ///< warm-up names the list entry of this stage by them)
     vk::ShaderModule module{};
+    u64 code_hash{}; ///< of its SPIR-V (PipelineWarm::StageInputs::code)
     std::vector<Source> buffers, images, samplers;
     u32 row_start{}; ///< R2 (record mode): the stage's first entry in the draw's row
 };
@@ -794,6 +795,7 @@ bool CompileStage(u64 ctx, u64 shader, u32 stage, u64 code_address, Stage& out, 
         }
     }
     out.module = VkbVulkan::CompileSPV(spv, instance->GetDevice());
+    out.code_hash = Core::Vkb::PipelineWarm::CodeHash(spv);
     Core::Vkb::ShaderDump::Keep(stage == 0 ? Core::Vkb::ShaderDump::Stage::Vertex : Core::Vkb::ShaderDump::Stage::Pixel, out.info->pgm_hash, spv, params.code); // note 89
     // the slot map: the same layout with a tag per slot, flattened by the shader's own table walker
     Core::NativeDraw::UserLayout tagged;
@@ -1105,8 +1107,8 @@ void Compile(u64 ctx, u64 vs, u64 ps, u64 fetch_object, const VkbVulkan::FixedSt
     // in (no dynamic vertex input) is not the warm-up's
     const u64 ready = (v.has_fetch && !instance->IsVertexInputDynamicState())
                           ? 0
-                          : Core::Vkb::PipelineWarm::Take(key, static_cast<u32>(v.depth_format), record, {&v.vs.runtime_in, &v.vs.start_in},
-                                                          v.has_ps ? Core::Vkb::PipelineWarm::StageInputs{&v.ps.runtime_in, &v.ps.start_in}
+                          : Core::Vkb::PipelineWarm::Take(key, static_cast<u32>(v.depth_format), record, {&v.vs.runtime_in, &v.vs.start_in, v.vs.code_hash},
+                                                          v.has_ps ? Core::Vkb::PipelineWarm::StageInputs{&v.ps.runtime_in, &v.ps.start_in, v.ps.code_hash}
                                                                    : Core::Vkb::PipelineWarm::StageInputs{});
     const u64 make_t0 = Core::Vkb::ShaderStore::BuildStatsOn() ? NowNs() : 0; // TLG_SHADER_BUILD_STATS: the driver's make
     v.pipeline = std::make_unique<VkbVulkan::Vkb::GraphicsPipeline>(*instance, Core::Vkb::Device::Scheduler(), Core::Vkb::Device::DescHeap(), record ? record_profile : profile, key, vk::PipelineCache{Core::Vkb::PipelineWarm::Cache()},
@@ -1119,8 +1121,8 @@ void Compile(u64 ctx, u64 vs, u64 ps, u64 fetch_object, const VkbVulkan::FixedSt
         Core::Vkb::ShaderStore::NotePipeline(record, static_cast<u32>((NowNs() - make_t0) / 1000));
     }
     if (ready == 0 && v.pipeline->Handle() && !(v.has_fetch && !instance->IsVertexInputDynamicState()) &&
-        Core::Vkb::PipelineWarm::Give(key, static_cast<u32>(v.depth_format), record, {&v.vs.runtime_in, &v.vs.start_in},
-                                      v.has_ps ? Core::Vkb::PipelineWarm::StageInputs{&v.ps.runtime_in, &v.ps.start_in} : Core::Vkb::PipelineWarm::StageInputs{},
+        Core::Vkb::PipelineWarm::Give(key, static_cast<u32>(v.depth_format), record, {&v.vs.runtime_in, &v.vs.start_in, v.vs.code_hash},
+                                      v.has_ps ? Core::Vkb::PipelineWarm::StageInputs{&v.ps.runtime_in, &v.ps.start_in, v.ps.code_hash} : Core::Vkb::PipelineWarm::StageInputs{},
                                       reinterpret_cast<u64>(static_cast<VkPipeline>(v.pipeline->Handle())))) {
         v.pipeline->MarkShared(); // the next variant of this pipeline gets the same handle
     }

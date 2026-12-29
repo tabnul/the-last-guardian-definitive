@@ -423,7 +423,7 @@
     "launcher.shadow_low": "Низкая (1024)",
     "launcher.shadow_high": "Высокая (4096)",
     "launcher.graphics_preset": "Графический пресет",
-    "launcher.graphics_preset_hint": "Все настройки внешнего вида и пак текстур разом. «Стандарт» — игра в исходном виде; сохраняйте свои пресеты здесь или во внутриигровом меню (Insert, вкладка «Изображение»). Старый или слабый ПК: выберите «Слабый ПК» («Стандарт» с дальностью теней 50% и облегчёнными тенями; ваше разрешение и FPS сохраняются). Steam Deck: выберите «Steam Deck (экспериментально)» — «Слабый ПК» плюс 1280x800, 30 FPS, без масштабирования и без генерации кадров; расскажите нам, как оно работает.",
+    "launcher.graphics_preset_hint": "Все настройки внешнего вида и пак текстур разом. «Стандарт» — игра в исходном виде; сохраняйте свои пресеты здесь или во внутриигровом меню (Insert, вкладка «Изображение»). Старый или слабый ПК: выберите «Слабый ПК» («Стандарт» с облегчёнными тенями и картами теней 1024; ваше разрешение и FPS сохраняются). Steam Deck: выберите «Steam Deck FSR 4» (экспериментально) — «Слабый ПК» плюс 1280x800, 30 FPS, FSR 4 в режиме «Качество», тайминг теней включён, без размытия в движении и без генерации кадров; расскажите нам, как оно работает.",
     "launcher.preset_save": "Сохранить как пресет",
     "launcher.preset_save_button": "Сохранить",
     "launcher.preset_save_bad": "Введите имя (латинские буквы, цифры, пробел, - или _; не Stock, Recommended, Low-end PC или Steam Deck).",
@@ -438,8 +438,6 @@
     "launcher.shadow_lite_hint": "Пропускает ближайший из четырёх слоёв теней игры, как сама игра делает в некоторых местах. На несколько % больше FPS на старых процессорах и Steam Deck; тени возле камеры становятся немного мягче. Выкл. — как в оригинале.",
     "launcher.effect_fog_distance": "Дальность тумана",
     "launcher.effect_fog_distance_hint": "Где туман начинается и где достигает полной силы. По умолчанию 100% — как в оригинале; меньше — туман ближе.",
-    "launcher.effect_shadow_distance": "Дальность теней",
-    "launcher.effect_shadow_distance_hint": "Как далеко объекты ещё получают чёткие тени. По умолчанию 100% — как в оригинале. 50% даёт от нескольких до 10% FPS на старых процессорах и Steam Deck; дальние тени становятся мягче, ближние не меняются.",
     "launcher.effect_haze_fringe": "Цветная кайма дымки",
     "launcher.effect_haze_fringe_hint": "Хроматическая аберрация игры на световой дымке: жёлтые и синие края вокруг объектов на фоне тумана, сильнее всего к краям экрана. Чёткое сглаживание (DLAA, DLSS) делает её заметнее. По умолчанию 0% — чистые края; 100% — как в оригинале.",
     "launcher.effect_boy_wind": "Ветер для мальчика (волосы + одежда)",
@@ -688,10 +686,6 @@
       "name": "Дальность тумана",
       "what": "Где туман начинается и где достигает полной силы. По умолчанию 100% — как в оригинале; меньше — туман ближе."
     },
-    "menu:shadow_distance": {
-      "name": "Дальность теней",
-      "what": "Как далеко объекты ещё получают чёткие тени. По умолчанию 100% — как в оригинале. 50% даёт от нескольких до 10% FPS на старых процессорах и Steam Deck; дальние тени становятся мягче, ближние не меняются."
-    },
     "menu:haze_fringe": {
       "name": "Цветная кайма дымки",
       "what": "Хроматическая аберрация игры на световой дымке: жёлтые и синие края вокруг объектов на фоне тумана, сильнее всего к краям экрана. Чёткое сглаживание (DLAA, DLSS) делает её заметнее. По умолчанию 0% — чистые края; 100% — как в оригинале."
@@ -749,7 +743,7 @@
     },
     "menu:slow_motion": {
       "name": "Исправление зависания в замедлении (60 FPS / без ограничения)",
-      "what": "Два момента игры идут в замедлении: прыжок на хвост Трико (s06_FallingBridge) и обрушение моста (s10_Pit). Они идут с вашей частотой кадров, без падения до 30 FPS. Или пропускать замедление.",
+      "what": "Два момента игры идут в замедлении: прыжок на хвост Трико (s06_FallingBridge) и обрушение моста (s10_Pit). С Arico Engine они идут с вашей частотой кадров. С Classic Engine игра на это время падает до 30 FPS. Или пропускать замедление.",
       "choices": {
         "0": "Сохранять замедление (рекомендуется)",
         "1": "Пропускать замедление"
@@ -1020,7 +1014,7 @@
     "Low-end PC": "Слабый ПК",
     "Graphics preset": "Графический пресет",
     "Custom": "Свой",
-    "Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with shadows at 50% distance, Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher.": "Переключает все настройки на этой вкладке и пак текстур разом, на лету. «Стандарт» — игра в исходном виде; «Рекомендуемый» — по умолчанию; «Слабый ПК» — «Стандарт» с дальностью теней 50%, облегчёнными тенями и картами теней 1024 (новый движок), для старых или слабых ПК. Ваши собственные пресеты — это файлы в папке пресетов, они также есть в лаунчере.",
+    "Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher.": "Переключает все настройки на этой вкладке и пак текстур разом, на лету. «Стандарт» — игра в исходном виде; «Рекомендуемый» — по умолчанию; «Слабый ПК» — «Стандарт» с облегчёнными тенями и картами теней 1024 (новый движок), для старых или слабых ПК. Ваши собственные пресеты — это файлы в папке пресетов, они также есть в лаунчере.",
     "Save as preset": "Сохранить как пресет",
     "Save": "Сохранить",
     "Delete": "Удалить",
@@ -1088,8 +1082,6 @@
     "The game's own sharpening filter. On by default: 100% is the original and the maximum (recommended).": "Собственный фильтр резкости игры. По умолчанию включён: 100% — оригинал и максимум (рекомендуется).",
     "Fog distance": "Дальность тумана",
     "Where the fog starts and reaches full strength. Default 100% is as shipped; lower brings the fog closer.": "Где туман начинается и где достигает полной силы. По умолчанию 100% — как в оригинале; меньше — туман ближе.",
-    "Shadow distance": "Дальность теней",
-    "How far away objects still get sharp shadows. Default 100% is as shipped. 50% gives a few to 10% more FPS on older CPUs and the Steam Deck; far shadows get softer, near ones stay the same.": "Как далеко объекты ещё получают чёткие тени. По умолчанию 100% — как в оригинале. 50% даёт от нескольких до 10% FPS на старых процессорах и Steam Deck; дальние тени становятся мягче, ближние не меняются.",
     "Off (default)": "Выкл. (по умолчанию)",
     "On (lighter)": "Вкл. (легче)",
     "Lite shadows": "Облегчённые тени",
@@ -1154,7 +1146,7 @@
     "Keep the slow motion (advised)": "Сохранять замедление (рекомендуется)",
     "Skip the slow motion": "Пропускать замедление",
     "Slow-motion freeze fix (60 FPS / unlocked)": "Исправление зависания в замедлении (60 FPS / без ограничения)",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Два момента идут в замедлении: прыжок на хвост Трико (s06_FallingBridge) и обрушение моста (s10_Pit). Применяется при начале сцены.",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). On the Classic Engine the game drops to 30 FPS while they last. Applies when the scene starts.": "Два момента идут в замедлении: прыжок на хвост Трико (s06_FallingBridge) и обрушение моста (s10_Pit). С Classic Engine игра на это время падает до 30 FPS. Применяется при начале сцены.",
     "Texture cleanup after loads": "Очистка текстур после загрузок",
     "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "После каждой загрузки этапа или контрольной точки освобождает текстуры предыдущих этапов, которые не использует новый. Без этого они остаются в видеопамяти, пока её не станет не хватать. В одном тесте это сохранило 69 FPS там, где игра упала до 57 после 28 загрузок, но в более длинном тесте игра всё равно замедлялась после многих загрузок (issue #20), поэтому пока по умолчанию выключено. Выкл. — исходное поведение эмулятора.",
     "Keep GPU-only textures": "Сохранять текстуры только на GPU",

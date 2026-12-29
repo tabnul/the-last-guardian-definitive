@@ -104,12 +104,14 @@ struct KeptStage {
     bool has = false;
     VkbShader::RuntimeInfo runtime{};
     VkbShader::Backend::Bindings start{};
-    void Set(const VkbShader::RuntimeInfo& r, const VkbShader::Backend::Bindings& s) {
+    u64 code = 0; ///< StageInputs::code
+    void Set(const VkbShader::RuntimeInfo& r, const VkbShader::Backend::Bindings& s, u64 c) {
         has = true;
+        code = c;
         std::memcpy(&runtime, &r, sizeof(runtime));
         start = s;
     }
-    bool Same(const KeptStage& o) const {
+    bool SameInputs(const KeptStage& o) const {
         return has == o.has && (!has || (start == o.start && std::memcmp(&runtime, &o.runtime, sizeof(runtime)) == 0));
     }
 };
@@ -121,8 +123,11 @@ struct Kept {
     bool twin = false;
     KeptStage vs, ps;
     VkPipeline pipeline = VK_NULL_HANDLE;
+    bool SameInputs(const Kept& o) const {
+        return twin == o.twin && depth_format == o.depth_format && key == o.key && vs.SameInputs(o.vs) && ps.SameInputs(o.ps);
+    }
     bool Same(const Kept& o) const {
-        return twin == o.twin && depth_format == o.depth_format && key == o.key && vs.Same(o.vs) && ps.Same(o.ps);
+        return vs.code == o.vs.code && ps.code == o.ps.code && SameInputs(o);
     }
 };
 
@@ -130,6 +135,7 @@ struct KeptState {
     std::mutex mutex;
     std::unordered_map<u64, std::vector<Kept>> by_stages; ///< as State::by_stages
     u64 kept = 0, given = 0, given_twins = 0, game_first = 0, dropped = 0, repeats = 0, game_given = 0, busy = 0;
+    u64 other_code = 0; ///< kept pipelines passed over: a draw's inputs, but other shader code (other kinds of resources)
 };
 
 KeptState& Keep() {
@@ -718,6 +724,7 @@ bool WarmRecordOn() {
 struct Prepared {
     ShaderStore::Translation t;
     vk::ShaderModule module{};
+    u64 code = 0; ///< StageInputs::code
 };
 
 enum class Got { Ok, NotStored, NeedsDraw, NoModule };
@@ -734,6 +741,7 @@ Got Load(u64 pgm, const VkbShader::RuntimeInfo& runtime, const VkbShader::Backen
             return Got::NeedsDraw;
         }
     }
+    p.code = CodeHash(p.t.spv);
     return Got::Ok;
 }
 
@@ -877,10 +885,10 @@ void Work() {
                 Kept kept{.key = c.key, .depth_format = c.depth_format, .twin = false};
                 if (keep) {
                     const auto& vs_st = stages.at(c.vs_entry);
-                    kept.vs.Set(vs_st.runtime, vs_st.start);
+                    kept.vs.Set(vs_st.runtime, vs_st.start, vs->second.code);
                     if (c.ps_entry >= 0) {
                         const auto& ps_st = stages.at(c.ps_entry);
-                        kept.ps.Set(ps_st.runtime, ps_st.start);
+                        kept.ps.Set(ps_st.runtime, ps_st.start, ps->second.code);
                     }
                     // only plain stages (salt 0) are what the game's plain pipeline asks for
                     if (vs_st.salt != 0 || (c.ps_entry >= 0 && stages.at(c.ps_entry).salt != 0)) {
@@ -924,9 +932,9 @@ void Work() {
                 const RecordPair& rp = record_pair(c.vs_entry, c.ps_entry);
                 Kept kept{.key = c.key, .depth_format = c.depth_format, .twin = true};
                 if (rp.ok && keep) {
-                    kept.vs.Set(stages.at(c.vs_entry).runtime, rp.vs_start);
+                    kept.vs.Set(stages.at(c.vs_entry).runtime, rp.vs_start, rp.vs.code);
                     if (c.ps_entry >= 0) {
-                        kept.ps.Set(stages.at(c.ps_entry).runtime, VkbShader::Backend::Bindings{});
+                        kept.ps.Set(stages.at(c.ps_entry).runtime, VkbShader::Backend::Bindings{}, rp.ps.code);
                     }
                 }
                 if (rp.ok && keep && KeptByGame(kept)) {
@@ -1004,20 +1012,24 @@ void Work() {
         auto& k = Keep();
         std::scoped_lock lock{k.mutex};
         Say(fmt::format("vkb pipeline warm-up: kept pipelines: {} (TLG_VKB_PIPELINE_WARM_KEEP), {} kept, {} skipped (the game made them first), {} dropped (made "
-                        "meanwhile or twice in the list); so far {} given to draws ({} twins), {} made by the game first ({} of them in the store), {} made twice at the same time",
-                        keep ? "on" : "off", k.kept, w_skipped.load(), k.dropped, k.given, k.given_twins, k.game_first, k.game_given, k.busy));
+                        "meanwhile or twice in the list); so far {} given to draws ({} twins), {} made by the game first ({} of them in the store), {} made twice at the same time, {} passed over (other shader code)",
+                        keep ? "on" : "off", k.kept, w_skipped.load(), k.dropped, k.given, k.given_twins, k.game_first, k.game_given, k.busy, k.other_code));
     }
     SaveCache(); // the next start loads it: the driver then makes each pipeline from its stored result
 }
 
 } // namespace
 
+u64 CodeHash(std::span<const u32> spv) {
+    return XXH3_64bits(spv.data(), spv.size_bytes());
+}
+
 namespace {
 Kept Wanted(const Key& key, u32 depth_format, bool record, const StageInputs& vs_in, const StageInputs& ps_in) {
     Kept want{.key = key, .depth_format = static_cast<vk::Format>(depth_format), .twin = record};
-    want.vs.Set(*vs_in.runtime, *vs_in.start);
+    want.vs.Set(*vs_in.runtime, *vs_in.start, vs_in.code);
     if (ps_in.runtime != nullptr && ps_in.start != nullptr) {
-        want.ps.Set(*ps_in.runtime, *ps_in.start);
+        want.ps.Set(*ps_in.runtime, *ps_in.start, ps_in.code);
     }
     return want;
 }
@@ -1037,6 +1049,7 @@ u64 Take(const Key& key, u32 depth_format, bool record, const StageInputs& vs_in
         bool found = false;
         for (auto& e : list) {
             if (!e.Same(want)) {
+                k.other_code += e.SameInputs(want) ? 1 : 0;
                 continue;
             }
             found = true;
@@ -1055,8 +1068,8 @@ u64 Take(const Key& key, u32 depth_format, bool record, const StageInputs& vs_in
         }
         if (given != 0 && (k.given & (k.given - 1)) == 0) { // 1, 2, 4, ... : the log shows it works without a line per pipeline
             line = fmt::format("vkb pipeline warm-up: {} pipelines given to draws from the store ({} twins); {} made by the game first ({} of them now in the "
-                               "store), {} made twice at the same time; {} kept by the warm-up",
-                               k.given, k.given_twins, k.game_first, k.game_given, k.busy, k.kept);
+                               "store), {} made twice at the same time, {} passed over (other shader code); {} kept by the warm-up",
+                               k.given, k.given_twins, k.game_first, k.game_given, k.busy, k.other_code, k.kept);
         }
     }
     if (!line.empty()) {

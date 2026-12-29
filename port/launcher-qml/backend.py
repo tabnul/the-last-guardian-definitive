@@ -44,14 +44,14 @@ FRAME_GENERATION = [("0", "Off"), ("1", "DLSS"), ("2", "FSR")]
 # NVIDIA Reflex (settings.json reflex -> TLG_REFLEX, Vulkan renderer only): Auto = on while DLSS frame generation runs
 REFLEX = [("auto", "Auto"), ("on", "On"), ("boost", "Boost"), ("off", "Off")]
 # Graphics quality (owner 2026-12-09, launcher only): one row that sets the shadows and textures together, in tlg.ini keys the game reads at the
-# start (tlg_settings.cpp). The game's Lua applies the shadow distance, lite shadows and grass, so they work on both renderers; the Vulkan
+# start (tlg_settings.cpp). The game's Lua applies the lite shadows and grass, so they work on both renderers; the Vulkan
 # renderer reads the texture filtering (issue 42); shadow resolution: the engine's own shadowMapSize on the Vulkan renderer (native_scene_cull.cpp), image enlarging on Classic. High = the defaults (a fresh tlg.ini).
 # Any other mix (changed in the in-game menu) shows as Custom.
-QUALITY_KEYS = ("shadow_distance", "shadow_lite", "grass_smooth", "aniso", "shadow_scale")
-QUALITY_DEFAULTS = {"shadow_distance": 100, "shadow_lite": 0, "grass_smooth": 1, "aniso": 16, "shadow_scale": 1}
+QUALITY_KEYS = ("shadow_lite", "grass_smooth", "aniso", "shadow_scale")
+QUALITY_DEFAULTS = {"shadow_lite": 0, "grass_smooth": 1, "aniso": 16, "shadow_scale": 1}
 QUALITY = [
-    ("low", "Low", {"shadow_distance": 50, "shadow_lite": 1, "grass_smooth": 0, "aniso": 4, "shadow_scale": 1}),
-    ("medium", "Medium", {"shadow_distance": 75, "shadow_lite": 0, "grass_smooth": 1, "aniso": 8, "shadow_scale": 1}),
+    ("low", "Low", {"shadow_lite": 1, "grass_smooth": 0, "aniso": 4, "shadow_scale": 1}),
+    ("medium", "Medium", {"shadow_lite": 0, "grass_smooth": 1, "aniso": 8, "shadow_scale": 1}),
     ("high", "High", dict(QUALITY_DEFAULTS)),
     ("ultra", "Ultra", {**QUALITY_DEFAULTS, "shadow_scale": 2}),
 ]

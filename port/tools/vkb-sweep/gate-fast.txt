@@ -1,0 +1,27 @@
+# Fast set of the picture gate (gate.py --scenes fast): STAGE SCENE. At least one scene of every stage in ../scene-check/scenes.json
+# After the name: the area as in the level select. SCENE is the scene column of scenes.json, not the area.
+s02_TricosCave s02_06_Accidental_Shooting_001     # _060_Accidental_Shooting
+s03_Canyon CA_b01_InsideLake_001                  # _030_InsideLake_001
+s04_FirstAntenna FA_a04_AntennaRoom_001           # _040_AntennaRoom_001
+s04_FirstAntenna FA_a04_TricoAwakeBattle_001      # _075_TricoAwakeBattle_001; battle
+s04_FirstAntenna FA_c01_GardenTerrace_001         # _090_GardenTerrace_001
+s05_Attacked AT_Outdoor_001                       # _030_Outdoor
+s06_FallingBridge FB_d01_MirrorsRoom_001          # _030_d01_Mirrors_Room
+s06_FallingBridge FB_e01_Outdoor_001              # _040_e01_OutDoor
+s07_Alone AL_c01_BeamArea_01                      # _160_BeamArea_01
+s08_LargeTower s08_07_Top_001                     # _070_Top_001
+s09_FallingBridge2 FB2_TopLayer_001               # _030_TopLayer
+s10_Pit s10_04_Hungry_end_001                     # _041_Hungry_end_001
+s11_ColumnCorridor CC_diving_01_001               # _050_CC_diving_01_001
+s11_ColumnCorridor CC_switch_gateWater_02_001     # _060_CC_switch_gateWater_02_001; water
+s12_TheNest s12_11_Climbing_with_Trico_001        # _110_Climbing_with_Trico
+s13_FirstFlight FF_b01_EnterGarden                # _005_Garden
+s13_FirstFlight FF_f01_Athletic_Start             # _084_Athletic_Start
+s14_CondorClash CH_c01_BeforeTailPinch_001        # _030_BeforeTailPinch
+s14_CondorClash CH_d01_AfterDropTruck_001         # _041_AfterDropTruck
+s14_CondorClash CH_e01_EndCare_001                # _060_EndCare
+s15_SecondFlight SF_c01_Before_1st_Jump           # _040_SF_Before_1st_Jump
+s15_SecondFlight SF_c02_Before_bridge             # _080_SF_Before_bridge
+s16_SoldiersDen SD_a01_Open_Door_01               # _020_SD_Open_Door_01
+s17_SentinelTower ST_015_BoyFrontOfTheFan         # _015_BoyFrontOfTheFan
+s18_Ending _010_Ending_C                          # _010_Ending_C; on log-only.txt: judged by its log only

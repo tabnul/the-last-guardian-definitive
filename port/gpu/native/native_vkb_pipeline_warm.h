@@ -21,6 +21,7 @@
 
 #include <array>
 #include <map>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -76,7 +77,11 @@ void NoteList(const Vulkan::ShaderList::List& list);
 struct StageInputs {
     const VkbShader::RuntimeInfo* runtime = nullptr;
     const VkbShader::Backend::Bindings* start = nullptr;
+    u64 code = 0; ///< CodeHash of the stage's SPIR-V. The inputs alone do not name it: one program with the same state and bindings is translated again for other
+                  ///< kinds of resources (the copy-depth pixel shader 4d34320c reads a float or an integer texture). Check does not use it
 };
+/// The hash StageInputs::code holds
+[[nodiscard]] u64 CodeHash(std::span<const u32> spv);
 
 /// A pipeline the new engine is about to make: counted as a hit or a miss (Compile, native_vkb_graphics.cpp). A miss whose stages are both
 /// list entries is logged once as a key of the list's other kind (Vulkan::ShaderList::OtherKeyKind), so players' logs alone add it:
@@ -87,7 +92,7 @@ struct StageInputs {
 void Check(const VkbVulkan::Vkb::GraphicsPipelineKey& key, u32 depth_format, const StageInputs& vs, const StageInputs& ps);
 
 /// The warm-up's own pipeline for a pipeline the new engine is about to make (Compile), or 0: the same key and depth format, made from the
-/// same stored stages (each stage's inputs equal), `record`: the record-mode twin. The store owns the returned VkPipeline handle (every variant of
+/// same stored stages (each stage's inputs and shader code equal), `record`: the record-mode twin. The store owns the returned VkPipeline handle (every variant of
 /// one pipeline gets the same handle; never destroyed). 0: the game makes it and hands it in with Give, and the warm-up skips it. A driver without a working pipeline cache (AMD on Windows returns
 /// an empty one) makes every pipeline twice without this. TLG_VKB_PIPELINE_WARM_KEEP=0: off (the warm-up drops its pipelines, as before).
 [[nodiscard]] u64 Take(const VkbVulkan::Vkb::GraphicsPipelineKey& key, u32 depth_format, bool record, const StageInputs& vs, const StageInputs& ps);

@@ -370,7 +370,7 @@ try {
             } elseif ($script:profileState) {
                 $lines += Line (" PROFILE: " + $script:profileState) 'Cyan'
             } else {
-                $lines += Line ' PROFILE: press P here (or F9 in the game) for a 10 s frame profile; its graphs open when it ends' 'DarkGray'
+                $lines += Line ' PROFILE: press P here (or F9 in the game, TLG_DEV_KEYS=1) for a 10 s frame profile; its graphs open when it ends' 'DarkGray'
             }
             $lines += Line ' the stage near 100% is the limit; the GPU waits for it    Ctrl+C to quit' 'DarkGray'
             Show $lines
@@ -394,7 +394,7 @@ try {
         } catch {
             Show @(
                 (Line " PC port live view" 'Cyan'),
-                (Line " waiting for the port on $base ... (start the game with the native overlay: debug_server_port 7777; Ctrl+C to quit)" 'Yellow')
+                (Line " waiting for the port on $base ... (start the game with TLG_DEBUG_SERVER_PORT=$Port; Ctrl+C to quit)" 'Yellow')
             )
             Write-LogLine -Path $log -Value ("{0} no answer: {1}" -f $now, $_.Exception.Message) -Encoding utf8
             $script:lastCount = -1

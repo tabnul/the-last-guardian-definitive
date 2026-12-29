@@ -241,7 +241,7 @@ def launch(stage, scene, env, tag, row):
     shutil.copytree(START, SAVE)
     write_exec("-- warp\n")
     game = Game(env, tag)
-    if not game.wait(LOAD_S, lambda ls: any("opA_010 titleScreen" in l for _, l in ls)):
+    if not game.wait(LOAD_S, lambda ls: any("opA_010 titleScreen" in l or "Exit row: shown in the start menu" in l for _, l in ls)):
         row["status"] = "no title"
         return game, None
     game.wait(1)

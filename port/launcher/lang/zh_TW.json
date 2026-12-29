@@ -402,7 +402,7 @@
     "launcher.shadow_low": "低（1024）",
     "launcher.shadow_high": "高（4096）",
     "launcher.graphics_preset": "畫面預設",
-    "launcher.graphics_preset_hint": "一次切換所有畫面設定和材質包。Stock 為遊戲發售時的原樣;可在這裡或遊戲內選單(Insert,影像頁)儲存自己的預設。較舊或較弱的電腦:選擇 低階電腦(Stock 加陰影距離 50% 和輕量陰影;保留你的解析度和 FPS)。Steam Deck:選擇 Steam Deck(實驗性),即 低階電腦 加 1280x800、30 FPS、不放大、關閉畫格生成:告訴我們執行得如何。",
+    "launcher.graphics_preset_hint": "一次切換所有畫面設定和材質包。Stock 為遊戲發售時的原樣;可在這裡或遊戲內選單(Insert,影像頁)儲存自己的預設。較舊或較弱的電腦:選擇 低階電腦(Stock 加輕量陰影和 1024 陰影貼圖;保留你的解析度和 FPS)。Steam Deck:選擇 Steam Deck FSR 4(實驗性),即 低階電腦 加 1280x800、30 FPS、FSR 4 品質檔、開啟陰影時序、關閉動態模糊和畫格生成:告訴我們執行得如何。",
     "launcher.preset_save": "儲存為預設",
     "launcher.preset_save_button": "儲存",
     "launcher.preset_save_bad": "請輸入名稱(字母、數字、空格、- 或 _;不能是 Stock、Recommended、Low-end PC 或 Steam Deck)。",
@@ -415,8 +415,6 @@
     "launcher.grass_hint": "遊戲只在每 4 幀移動一次大部分草地，在高幀率下看起來一頓一頓的。關閉即遊戲原樣。",
     "launcher.effect_fog_distance": "霧氣距離",
     "launcher.effect_fog_distance_hint": "霧氣開始出現以及達到最大濃度的位置。預設 100% 即遊戲原樣；更低會讓霧氣更近。",
-    "launcher.effect_shadow_distance": "陰影距離",
-    "launcher.effect_shadow_distance_hint": "多遠的物體仍然有清晰的陰影。預設 100% 與發售時相同。50% 在較舊的 CPU 和 Steam Deck 上可提高幾個百分點到 10% 的 FPS;遠處陰影變柔和,近處不變。",
     "launcher.effect_haze_fringe": "霧靄色邊",
     "launcher.effect_haze_fringe_hint": "遊戲在光霧上的色差效果：物體在霧氣前出現黃藍色邊緣，越靠近螢幕邊緣越明顯。銳利的抗鋸齒（DLAA、DLSS）會讓它更顯眼。預設 0% 邊緣乾淨；100% 即遊戲原樣。",
     "launcher.effect_boy_wind": "少年風效（頭髮 + 衣服）",
@@ -691,10 +689,6 @@
       "name": "霧氣距離",
       "what": "霧氣開始出現以及達到最大濃度的位置。預設 100% 即遊戲原樣；更低會讓霧氣更近。"
     },
-    "menu:shadow_distance": {
-      "name": "陰影距離",
-      "what": "多遠的物體仍然有清晰的陰影。預設 100% 與發售時相同。50% 在較舊的 CPU 和 Steam Deck 上可提高幾個百分點到 10% 的 FPS;遠處陰影變柔和,近處不變。"
-    },
     "menu:haze_fringe": {
       "name": "霧靄色邊",
       "what": "遊戲在光霧上的色差效果：物體在霧氣前出現黃藍色邊緣，越靠近螢幕邊緣越明顯。銳利的抗鋸齒（DLAA、DLSS）會讓它更顯眼。預設 0% 邊緣乾淨；100% 即遊戲原樣。"
@@ -748,7 +742,7 @@
     },
     "menu:slow_motion": {
       "name": "慢動作卡死修復（60 FPS / 不鎖幀）",
-      "what": "遊戲中有兩個場面是慢動作：跳向大鷲尾巴（s06_FallingBridge）和崩塌的橋（s10_Pit）。它們以你的影格率運行，不會降到 30 FPS。也可以略過慢動作。",
+      "what": "遊戲中有兩個場面是慢動作：跳向大鷲尾巴（s06_FallingBridge）和崩塌的橋（s10_Pit）。使用 Arico Engine 時，它們以你的影格率運行。使用 Classic Engine 時，遊戲在此期間會降到 30 FPS。也可以略過慢動作。",
       "choices": {
         "0": "保留慢動作（建議）",
         "1": "跳過慢動作"
@@ -1086,8 +1080,6 @@
     "The game's own sharpening filter. On by default: 100% is the original and the maximum (recommended).": "遊戲自帶的銳化濾鏡。預設開啟：100% 即原始值，也是最大值（推薦）。",
     "Fog distance": "霧氣距離",
     "Where the fog starts and reaches full strength. Default 100% is as shipped; lower brings the fog closer.": "霧氣開始出現以及達到最大濃度的位置。預設 100% 即遊戲原樣；更低會讓霧氣更近。",
-    "Shadow distance": "陰影距離",
-    "How far away objects still get sharp shadows. Default 100% is as shipped. 50% gives a few to 10% more FPS on older CPUs and the Steam Deck; far shadows get softer, near ones stay the same.": "多遠的物體仍然有清晰的陰影。預設 100% 與發售時相同。50% 在較舊的 CPU 和 Steam Deck 上可提高幾個百分點到 10% 的 FPS;遠處陰影變柔和,近處不變。",
     "Haze color fringe": "霧靄色邊",
     "The game's chromatic aberration on the light haze: yellow and blue edges around objects against fog, strongest toward the screen edges. Sharp anti-aliasing (DLAA, DLSS) makes it stand out more. Default 0% gives clean edges; 100% is as shipped.": "遊戲在光霧上的色差效果：物體在霧氣前出現黃藍色邊緣，越靠近螢幕邊緣越明顯。銳利的抗鋸齒（DLAA、DLSS）會讓它更顯眼。預設 0% 邊緣乾淨；100% 即遊戲原樣。",
     "Wind and foliage": "風與植被",
@@ -1151,7 +1143,7 @@
     "Keep the slow motion (advised)": "保留慢動作（建議）",
     "Skip the slow motion": "跳過慢動作",
     "Slow-motion freeze fix (60 FPS / unlocked)": "慢動作卡死修復（60 FPS / 不鎖幀）",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "有兩個場面是慢動作：跳向大鷲尾巴（s06_FallingBridge）和崩塌的橋（s10_Pit）。在場景開始時生效。",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). On the Classic Engine the game drops to 30 FPS while they last. Applies when the scene starts.": "有兩個場面是慢動作：跳向大鷲尾巴（s06_FallingBridge）和崩塌的橋（s10_Pit）。使用 Classic Engine 時，遊戲在此期間會降到 30 FPS。在場景開始時生效。",
     "Texture cleanup after loads": "載入後清理紋理",
     "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "每次載入關卡或檢查點後，釋放新關卡用不到的之前關卡的紋理。不開啟的話，它們會一直留在視訊記憶體中，直到視訊記憶體不足。在一次測試中，遊戲在 28 次載入後降到 57 FPS 時，它仍保持 69 FPS，但在更長的測試中，多次載入後遊戲仍會變慢（issue #20），因此目前預設關閉。關閉即模擬器的原始行為。",
     "Keep GPU-only textures": "保留僅存於 GPU 的紋理",
@@ -1380,7 +1372,7 @@
     "Lite shadows": "輕量陰影",
     "On (lighter)": "開啟（更輕）",
     "Leaves out the closest of the game's four shadow layers, as the game itself does in some areas. A few % more FPS on older CPUs and the Steam Deck; shadows close to the camera get a little softer. Off is as shipped.": "去掉遊戲四層陰影中離鏡頭最近的一層,遊戲自己在某些區域也這樣做。在較舊的 CPU 和 Steam Deck 上 FPS 高幾個百分點;鏡頭附近的陰影會稍微柔和一些。關閉為發售時的原樣。",
-    "Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with shadows at 50% distance, Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher.": "一次即時切換此頁的所有設定和材質包。Stock 為遊戲發售時的原樣;推薦 為預設值;低階電腦 是陰影距離 50%、開啟輕量陰影並使用 1024 陰影貼圖(新引擎)的 Stock,適合較舊或較弱的電腦。你自己的預設是 presets 資料夾裡的檔案,啟動器中也會列出。",
+    "Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher.": "一次即時切換此頁的所有設定和材質包。Stock 為遊戲發售時的原樣;推薦 為預設值;低階電腦 是開啟輕量陰影並使用 1024 陰影貼圖(新引擎)的 Stock,適合較舊或較弱的電腦。你自己的預設是 presets 資料夾裡的檔案,啟動器中也會列出。",
     "Set: press and hold two or more buttons together, then let go. The keyboard quit key needs Ctrl or Alt with a letter or number, or an F key. Insert opens this menu.": "設定：同時按住兩個或更多按鍵，然後放開。鍵盤退出鍵需要 Ctrl 或 Alt 加字母或數字，或 F 鍵。Insert 開啟此選單。",
     "Quit game (keyboard)": "退出遊戲（鍵盤）",
     "Press the key, for example Ctrl+X...": "請按鍵，例如 Ctrl+X...",

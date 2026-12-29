@@ -402,7 +402,7 @@
     "launcher.shadow_low": "Basso (1024)",
     "launcher.shadow_high": "Alto (4096)",
     "launcher.graphics_preset": "Preset grafico",
-    "launcher.graphics_preset_hint": "Tutte le impostazioni dell'immagine e il pacchetto texture insieme. Stock è il gioco come all'uscita; salva i tuoi qui o nel menu di gioco (Ins, scheda Immagine). PC vecchio o modesto: scegli PC modesto (Stock con le ombre al 50% della distanza e ombre leggere; mantiene risoluzione e FPS). Steam Deck: scegli Steam Deck (sperimentale), PC modesto più 1280x800, 30 FPS, niente upscaling e generazione di fotogrammi spenta: facci sapere come va.",
+    "launcher.graphics_preset_hint": "Tutte le impostazioni dell'immagine e il pacchetto texture insieme. Stock è il gioco come all'uscita; salva i tuoi qui o nel menu di gioco (Ins, scheda Immagine). PC vecchio o modesto: scegli PC modesto (Stock con ombre leggere e mappe delle ombre a 1024; mantiene risoluzione e FPS). Steam Deck: scegli Steam Deck FSR 4 (sperimentale), PC modesto più 1280x800, 30 FPS, FSR 4 su Qualità, tempistica ombre attiva, motion blur e generazione di fotogrammi spenti: facci sapere come va.",
     "launcher.preset_save": "Salva come preset",
     "launcher.preset_save_button": "Salva",
     "launcher.preset_save_bad": "Scrivi un nome (lettere, cifre, spazio, - o _; non Stock, Recommended, Low-end PC o Steam Deck).",
@@ -415,8 +415,6 @@
     "launcher.grass_hint": "Il gioco muove gran parte dell'erba solo ogni 4 frame, il che sembra a scatti con frame rate alti. Disattivato è come uscito.",
     "launcher.effect_fog_distance": "Distanza della nebbia",
     "launcher.effect_fog_distance_hint": "Dove la nebbia inizia e raggiunge la piena intensità. Il predefinito 100% è come uscito; più basso avvicina la nebbia.",
-    "launcher.effect_shadow_distance": "Distanza delle ombre",
-    "launcher.effect_shadow_distance_hint": "Fino a che distanza gli oggetti hanno ancora ombre nitide. Il 100% predefinito è come all'uscita. 50% dà da qualche punto a un 10% di FPS in più su CPU vecchie e su Steam Deck; le ombre lontane diventano più morbide, quelle vicine restano uguali.",
     "launcher.effect_haze_fringe": "Frange colorate della foschia",
     "launcher.effect_haze_fringe_hint": "L'aberrazione cromatica del gioco sulla foschia luminosa: bordi gialli e blu intorno agli oggetti contro la nebbia, più forti verso i bordi dello schermo. Un anti-aliasing nitido (DLAA, DLSS) la fa risaltare di più. Il predefinito 0% dà bordi puliti; 100% è come uscito.",
     "launcher.effect_boy_wind": "Vento sul ragazzo (capelli + vestiti)",
@@ -691,10 +689,6 @@
       "name": "Distanza della nebbia",
       "what": "Dove la nebbia inizia e raggiunge la piena intensità. Il predefinito 100% è come uscito; più basso avvicina la nebbia."
     },
-    "menu:shadow_distance": {
-      "name": "Distanza delle ombre",
-      "what": "Fino a che distanza gli oggetti hanno ancora ombre nitide. Il 100% predefinito è come all'uscita. 50% dà da qualche punto a un 10% di FPS in più su CPU vecchie e su Steam Deck; le ombre lontane diventano più morbide, quelle vicine restano uguali."
-    },
     "menu:haze_fringe": {
       "name": "Frange colorate della foschia",
       "what": "L'aberrazione cromatica del gioco sulla foschia luminosa: bordi gialli e blu intorno agli oggetti contro la nebbia, più forti verso i bordi dello schermo. Un anti-aliasing nitido (DLAA, DLSS) la fa risaltare di più. Il predefinito 0% dà bordi puliti; 100% è come uscito."
@@ -748,7 +742,7 @@
     },
     "menu:slow_motion": {
       "name": "Correzione blocco al rallentatore (60 FPS / sbloccato)",
-      "what": "Due momenti del gioco vanno al rallentatore: il salto verso la coda di Trico (s06_FallingBridge) e il ponte che crolla (s10_Pit). Girano alla tua frequenza di fotogrammi, senza scendere a 30 FPS. Oppure salta il rallentatore.",
+      "what": "Due momenti del gioco vanno al rallentatore: il salto verso la coda di Trico (s06_FallingBridge) e il ponte che crolla (s10_Pit). Con l'Arico Engine girano alla tua frequenza di fotogrammi. Con il Classic Engine il gioco scende a 30 FPS finché durano. Oppure salta il rallentatore.",
       "choices": {
         "0": "Mantieni il rallentatore (consigliato)",
         "1": "Salta il rallentatore"
@@ -1086,8 +1080,6 @@
     "The game's own sharpening filter. On by default: 100% is the original and the maximum (recommended).": "Il filtro di nitidezza del gioco stesso. Attivo di default: 100% è l'originale e il massimo (consigliato).",
     "Fog distance": "Distanza della nebbia",
     "Where the fog starts and reaches full strength. Default 100% is as shipped; lower brings the fog closer.": "Dove la nebbia inizia e raggiunge la piena intensità. Il predefinito 100% è come uscito; più basso avvicina la nebbia.",
-    "Shadow distance": "Distanza delle ombre",
-    "How far away objects still get sharp shadows. Default 100% is as shipped. 50% gives a few to 10% more FPS on older CPUs and the Steam Deck; far shadows get softer, near ones stay the same.": "Fino a che distanza gli oggetti hanno ancora ombre nitide. Il 100% predefinito è come all'uscita. 50% dà da qualche punto a un 10% di FPS in più su CPU vecchie e su Steam Deck; le ombre lontane diventano più morbide, quelle vicine restano uguali.",
     "Haze color fringe": "Frange colorate della foschia",
     "The game's chromatic aberration on the light haze: yellow and blue edges around objects against fog, strongest toward the screen edges. Sharp anti-aliasing (DLAA, DLSS) makes it stand out more. Default 0% gives clean edges; 100% is as shipped.": "L'aberrazione cromatica del gioco sulla foschia luminosa: bordi gialli e blu intorno agli oggetti contro la nebbia, più forti verso i bordi dello schermo. Un anti-aliasing nitido (DLAA, DLSS) la fa risaltare di più. Il predefinito 0% dà bordi puliti; 100% è come uscito.",
     "Wind and foliage": "Vento e vegetazione",
@@ -1151,7 +1143,7 @@
     "Keep the slow motion (advised)": "Mantieni il rallentatore (consigliato)",
     "Skip the slow motion": "Salta il rallentatore",
     "Slow-motion freeze fix (60 FPS / unlocked)": "Correzione blocco al rallentatore (60 FPS / sbloccato)",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Due momenti vanno al rallentatore: il salto verso la coda di Trico (s06_FallingBridge) e il ponte che crolla (s10_Pit). Vale dall'inizio della scena.",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). On the Classic Engine the game drops to 30 FPS while they last. Applies when the scene starts.": "Due momenti vanno al rallentatore: il salto verso la coda di Trico (s06_FallingBridge) e il ponte che crolla (s10_Pit). Con il Classic Engine il gioco scende a 30 FPS finché durano. Vale dall'inizio della scena.",
     "Texture cleanup after loads": "Pulizia texture dopo i caricamenti",
     "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "Dopo ogni caricamento di stage o checkpoint, libera le texture degli stage precedenti che quello nuovo non usa. Senza, restano nella memoria video finché non scarseggia. In un test ha mantenuto 69 FPS dove il gioco era sceso a 57 dopo 28 caricamenti, ma in un test più lungo il gioco rallentava comunque dopo molti caricamenti (issue #20), quindi per ora è disattivata di default. Disattivata è il comportamento originale dell'emulatore.",
     "Keep GPU-only textures": "Conserva le texture solo GPU",
@@ -1380,7 +1372,7 @@
     "Lite shadows": "Ombre leggere",
     "On (lighter)": "Sì (più leggero)",
     "Leaves out the closest of the game's four shadow layers, as the game itself does in some areas. A few % more FPS on older CPUs and the Steam Deck; shadows close to the camera get a little softer. Off is as shipped.": "Toglie il più vicino dei quattro livelli d'ombra del gioco, come fa il gioco stesso in alcune zone. Qualche % di FPS in più su CPU vecchie e su Steam Deck; le ombre vicine alla telecamera diventano un po' più morbide. No è come all'uscita.",
-    "Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with shadows at 50% distance, Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher.": "Cambia tutte le impostazioni di questa scheda e il pacchetto texture insieme, dal vivo. Stock è il gioco come all'uscita; Consigliato è il predefinito; PC modesto è Stock con le ombre al 50% della distanza, ombre leggere e mappe delle ombre a 1024 (nuovo motore), per PC vecchi o modesti. I tuoi preset sono file nella cartella presets, elencati anche nel launcher.",
+    "Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher.": "Cambia tutte le impostazioni di questa scheda e il pacchetto texture insieme, dal vivo. Stock è il gioco come all'uscita; Consigliato è il predefinito; PC modesto è Stock con ombre leggere e mappe delle ombre a 1024 (nuovo motore), per PC vecchi o modesti. I tuoi preset sono file nella cartella presets, elencati anche nel launcher.",
     "Set: press and hold two or more buttons together, then let go. The keyboard quit key needs Ctrl or Alt with a letter or number, or an F key. Insert opens this menu.": "Imposta: tieni premuti insieme due o più tasti, poi rilascia. Il tasto per uscire da tastiera richiede Ctrl o Alt con una lettera o un numero, oppure un tasto F. Ins apre questo menu.",
     "Quit game (keyboard)": "Esci dal gioco (tastiera)",
     "Press the key, for example Ctrl+X...": "Premi il tasto, per esempio Ctrl+X...",

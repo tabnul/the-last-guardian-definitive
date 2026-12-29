@@ -375,7 +375,7 @@
     "launcher.shadow_low": "Niedrig (1024)",
     "launcher.shadow_high": "Hoch (4096)",
     "launcher.graphics_preset": "Grafik-Preset",
-    "launcher.graphics_preset_hint": "Alle Look-Einstellungen und das Texturpaket auf einmal. Stock ist das Spiel wie ausgeliefert; eigene hier oder im Spielmenü speichern (Einfg, Bild-Tab). Älterer oder schwächerer PC: Schwacher PC wählen (Stock mit Schatten auf 50% Distanz und leichten Schatten; behält deine Auflösung und FPS). Steam Deck: Steam Deck (experimentell) wählen, Schwacher PC plus 1280x800, 30 FPS, kein Upscaling und Frame Generation aus: sag uns, wie es läuft.",
+    "launcher.graphics_preset_hint": "Alle Look-Einstellungen und das Texturpaket auf einmal. Stock ist das Spiel wie ausgeliefert; eigene hier oder im Spielmenü speichern (Einfg, Bild-Tab). Älterer oder schwächerer PC: Schwacher PC wählen (Stock mit leichten Schatten und 1024er Schattenkarten; behält deine Auflösung und FPS). Steam Deck: Steam Deck FSR 4 (experimentell) wählen, Schwacher PC plus 1280x800, 30 FPS, FSR 4 auf Qualität, Schattentiming an, Bewegungsunschärfe und Frame Generation aus: sag uns, wie es läuft.",
     "launcher.preset_save": "Als Preset speichern",
     "launcher.preset_save_button": "Speichern",
     "launcher.preset_save_bad": "Gib einen Namen ein (Buchstaben, Ziffern, Leerzeichen, - oder _; nicht Stock, Recommended, Low-end PC oder Steam Deck).",
@@ -388,8 +388,6 @@
     "launcher.grass_hint": "Das Spiel bewegt das meiste Gras nur in jedem 4. Bild, was bei hohen Bildraten ruckelig aussieht. Aus ist wie ausgeliefert.",
     "launcher.effect_fog_distance": "Nebeldistanz",
     "launcher.effect_fog_distance_hint": "Wo der Nebel beginnt und seine volle Stärke erreicht. Standard 100% ist wie ausgeliefert; niedriger holt den Nebel näher.",
-    "launcher.effect_shadow_distance": "Schattendistanz",
-    "launcher.effect_shadow_distance_hint": "Wie weit entfernt Objekte noch scharfe Schatten bekommen. Standard 100% ist wie ausgeliefert. 50% bringt ein paar bis 10% mehr FPS auf älteren CPUs und dem Steam Deck; ferne Schatten werden weicher, nahe bleiben gleich.",
     "launcher.effect_haze_fringe": "Farbsaum im Dunst",
     "launcher.effect_haze_fringe_hint": "Die chromatische Aberration des Spiels im hellen Dunst: gelbe und blaue Ränder um Objekte vor Nebel, am stärksten zu den Bildrändern hin. Scharfe Kantenglättung (DLAA, DLSS) lässt sie stärker hervortreten. Standard 0% gibt saubere Kanten; 100% ist wie ausgeliefert.",
     "launcher.effect_boy_wind": "Wind beim Jungen (Haare + Kleidung)",
@@ -686,10 +684,6 @@
       "name": "Nebeldistanz",
       "what": "Wo der Nebel beginnt und seine volle Stärke erreicht. Standard 100% ist wie ausgeliefert; niedriger holt den Nebel näher."
     },
-    "menu:shadow_distance": {
-      "name": "Schattendistanz",
-      "what": "Wie weit entfernt Objekte noch scharfe Schatten bekommen. Standard 100% ist wie ausgeliefert. 50% bringt ein paar bis 10% mehr FPS auf älteren CPUs und dem Steam Deck; ferne Schatten werden weicher, nahe bleiben gleich."
-    },
     "menu:haze_fringe": {
       "name": "Farbsaum im Dunst",
       "what": "Die chromatische Aberration des Spiels im hellen Dunst: gelbe und blaue Ränder um Objekte vor Nebel, am stärksten zu den Bildrändern hin. Scharfe Kantenglättung (DLAA, DLSS) lässt sie stärker hervortreten. Standard 0% gibt saubere Kanten; 100% ist wie ausgeliefert."
@@ -743,7 +737,7 @@
     },
     "menu:slow_motion": {
       "name": "Zeitlupen-Freeze-Fix (60 FPS / unbegrenzt)",
-      "what": "Zwei Momente des Spiels laufen in Zeitlupe: der Sprung zu Tricos Schwanz (s06_FallingBridge) und die einstürzende Brücke (s10_Pit). Sie laufen mit deiner Bildrate, ohne Abfall auf 30 FPS. Oder die Zeitlupe überspringen.",
+      "what": "Zwei Momente des Spiels laufen in Zeitlupe: der Sprung zu Tricos Schwanz (s06_FallingBridge) und die einstürzende Brücke (s10_Pit). Mit der Arico Engine laufen sie mit deiner Bildrate. Mit der Classic Engine fällt das Spiel währenddessen auf 30 FPS. Oder die Zeitlupe überspringen.",
       "choices": {
         "0": "Zeitlupe behalten (empfohlen)",
         "1": "Zeitlupe überspringen"
@@ -1077,8 +1071,6 @@
     "The game's own sharpening filter. On by default: 100% is the original and the maximum (recommended).": "Der eigene Schärfefilter des Spiels. Standardmäßig an: 100% ist das Original und das Maximum (empfohlen).",
     "Fog distance": "Nebeldistanz",
     "Where the fog starts and reaches full strength. Default 100% is as shipped; lower brings the fog closer.": "Wo der Nebel beginnt und seine volle Stärke erreicht. Standard 100% ist wie ausgeliefert; niedriger holt den Nebel näher.",
-    "Shadow distance": "Schattendistanz",
-    "How far away objects still get sharp shadows. Default 100% is as shipped. 50% gives a few to 10% more FPS on older CPUs and the Steam Deck; far shadows get softer, near ones stay the same.": "Wie weit entfernt Objekte noch scharfe Schatten bekommen. Standard 100% ist wie ausgeliefert. 50% bringt ein paar bis 10% mehr FPS auf älteren CPUs und dem Steam Deck; ferne Schatten werden weicher, nahe bleiben gleich.",
     "Haze color fringe": "Farbsaum im Dunst",
     "The game's chromatic aberration on the light haze: yellow and blue edges around objects against fog, strongest toward the screen edges. Sharp anti-aliasing (DLAA, DLSS) makes it stand out more. Default 0% gives clean edges; 100% is as shipped.": "Die chromatische Aberration des Spiels im hellen Dunst: gelbe und blaue Ränder um Objekte vor Nebel, am stärksten zu den Bildrändern hin. Scharfe Kantenglättung (DLAA, DLSS) lässt sie stärker hervortreten. Standard 0% gibt saubere Kanten; 100% ist wie ausgeliefert.",
     "Wind and foliage": "Wind und Pflanzen",
@@ -1142,7 +1134,7 @@
     "Keep the slow motion (advised)": "Zeitlupe behalten (empfohlen)",
     "Skip the slow motion": "Zeitlupe überspringen",
     "Slow-motion freeze fix (60 FPS / unlocked)": "Zeitlupen-Freeze-Fix (60 FPS / unbegrenzt)",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Zwei Momente laufen in Zeitlupe: der Sprung zu Tricos Schwanz (s06_FallingBridge) und die einstürzende Brücke (s10_Pit). Gilt, sobald die Szene beginnt.",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). On the Classic Engine the game drops to 30 FPS while they last. Applies when the scene starts.": "Zwei Momente laufen in Zeitlupe: der Sprung zu Tricos Schwanz (s06_FallingBridge) und die einstürzende Brücke (s10_Pit). Mit der Classic Engine fällt das Spiel währenddessen auf 30 FPS. Gilt, sobald die Szene beginnt.",
     "Texture cleanup after loads": "Texturbereinigung nach dem Laden",
     "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "Gibt nach jedem Laden eines Abschnitts oder Checkpoints die Texturen früherer Abschnitte frei, die der neue nicht nutzt. Ohne das bleiben sie im Videospeicher, bis er knapp wird. In einem Test hielt es 69 FPS, wo das Spiel nach 28 Ladevorgängen auf 57 gefallen war, aber in einem längeren Test wurde das Spiel über viele Ladevorgänge trotzdem langsamer (Issue #20), darum ist es vorerst standardmäßig aus. Aus ist das ursprüngliche Verhalten des Emulators.",
     "Keep GPU-only textures": "Reine GPU-Texturen behalten",
@@ -1369,7 +1361,7 @@
     "Lite shadows": "Leichte Schatten",
     "On (lighter)": "An (leichter)",
     "Leaves out the closest of the game's four shadow layers, as the game itself does in some areas. A few % more FPS on older CPUs and the Steam Deck; shadows close to the camera get a little softer. Off is as shipped.": "Lässt die nächste der vier Schattenebenen des Spiels weg, wie es das Spiel in manchen Gebieten selbst tut. Ein paar % mehr FPS auf älteren CPUs und dem Steam Deck; Schatten nah an der Kamera werden etwas weicher. Aus ist wie ausgeliefert.",
-    "Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with shadows at 50% distance, Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher.": "Schaltet alle Einstellungen dieses Tabs und das Texturpaket auf einmal um, live. Stock ist das Spiel wie ausgeliefert; Empfohlen ist der Standard; Schwacher PC ist Stock mit Schatten auf 50% Distanz, leichten Schatten und 1024er Schattenkarten (neue Engine), für ältere oder schwächere PCs. Eigene Presets sind Dateien im Ordner presets, auch im Launcher aufgelistet.",
+    "Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher.": "Schaltet alle Einstellungen dieses Tabs und das Texturpaket auf einmal um, live. Stock ist das Spiel wie ausgeliefert; Empfohlen ist der Standard; Schwacher PC ist Stock mit leichten Schatten und 1024er Schattenkarten (neue Engine), für ältere oder schwächere PCs. Eigene Presets sind Dateien im Ordner presets, auch im Launcher aufgelistet.",
     "Set: press and hold two or more buttons together, then let go. The keyboard quit key needs Ctrl or Alt with a letter or number, or an F key. Insert opens this menu.": "Festlegen: zwei oder mehr Tasten zusammen drücken und halten, dann loslassen. Die Tastatur-Taste zum Beenden braucht Ctrl oder Alt mit einem Buchstaben oder einer Zahl, oder eine F-Taste. Einfg öffnet dieses Menü.",
     "Quit game (keyboard)": "Spiel beenden (Tastatur)",
     "Press the key, for example Ctrl+X...": "Taste drücken, zum Beispiel Ctrl+X...",

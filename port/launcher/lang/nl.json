@@ -402,7 +402,7 @@
     "launcher.shadow_low": "Laag (1024)",
     "launcher.shadow_high": "Hoog (4096)",
     "launcher.graphics_preset": "Grafische preset",
-    "launcher.graphics_preset_hint": "Alle beeldinstellingen en het texturepakket in één keer. Stock is de game zoals uitgebracht; sla je eigen op hier of in het in-game menu (Insert, tab Beeld). Oudere of zwakkere pc: kies Low-end pc (Stock met schaduwen op 50% afstand en lichte schaduwen; houdt je resolutie en FPS). Steam Deck: kies Steam Deck (experimenteel), Low-end pc plus 1280x800, 30 FPS, geen upscaling en framegeneratie uit: laat ons weten hoe het loopt.",
+    "launcher.graphics_preset_hint": "Alle beeldinstellingen en het texturepakket in één keer. Stock is de game zoals uitgebracht; sla je eigen op hier of in het in-game menu (Insert, tab Beeld). Oudere of zwakkere pc: kies Low-end pc (Stock met lichte schaduwen en 1024-schaduwkaarten; houdt je resolutie en FPS). Steam Deck: kies Steam Deck FSR 4 (experimenteel), Low-end pc plus 1280x800, 30 FPS, FSR 4 op Kwaliteit, schaduwtiming aan, bewegingsonscherpte en framegeneratie uit: laat ons weten hoe het loopt.",
     "launcher.preset_save": "Opslaan als preset",
     "launcher.preset_save_button": "Opslaan",
     "launcher.preset_save_bad": "Typ een naam (letters, cijfers, spatie, - of _; niet Stock, Recommended, Low-end PC of Steam Deck).",
@@ -415,8 +415,6 @@
     "launcher.grass_hint": "De game beweegt het meeste gras maar elk 4e frame, wat schokkerig oogt bij hoge framerates. Uit is zoals uitgebracht.",
     "launcher.effect_fog_distance": "Mistafstand",
     "launcher.effect_fog_distance_hint": "Waar de mist begint en zijn volle sterkte bereikt. Standaard 100% is zoals uitgebracht; lager haalt de mist dichterbij.",
-    "launcher.effect_shadow_distance": "Schaduwafstand",
-    "launcher.effect_shadow_distance_hint": "Hoe ver weg objecten nog scherpe schaduwen krijgen. Standaard 100% is zoals uitgebracht. 50% geeft een paar tot 10% meer FPS op oudere CPU's en de Steam Deck; verre schaduwen worden zachter, dichtbij blijft gelijk.",
     "launcher.effect_haze_fringe": "Kleurrand in de nevel",
     "launcher.effect_haze_fringe_hint": "De chromatische aberratie van de game op de lichte nevel: gele en blauwe randen rond objecten tegen mist, het sterkst richting de randen van het scherm. Scherpe anti-aliasing (DLAA, DLSS) laat het meer opvallen. Standaard 0% geeft schone randen; 100% is zoals uitgebracht.",
     "launcher.effect_boy_wind": "Wind bij de jongen (haar + kleding)",
@@ -691,10 +689,6 @@
       "name": "Mistafstand",
       "what": "Waar de mist begint en zijn volle sterkte bereikt. Standaard 100% is zoals uitgebracht; lager haalt de mist dichterbij."
     },
-    "menu:shadow_distance": {
-      "name": "Schaduwafstand",
-      "what": "Hoe ver weg objecten nog scherpe schaduwen krijgen. Standaard 100% is zoals uitgebracht. 50% geeft een paar tot 10% meer FPS op oudere CPU's en de Steam Deck; verre schaduwen worden zachter, dichtbij blijft gelijk."
-    },
     "menu:haze_fringe": {
       "name": "Kleurrand in de nevel",
       "what": "De chromatische aberratie van de game op de lichte nevel: gele en blauwe randen rond objecten tegen mist, het sterkst richting de randen van het scherm. Scherpe anti-aliasing (DLAA, DLSS) laat het meer opvallen. Standaard 0% geeft schone randen; 100% is zoals uitgebracht."
@@ -748,7 +742,7 @@
     },
     "menu:slow_motion": {
       "name": "Fix voor bevriezen bij slow motion (60 FPS / onbegrensd)",
-      "what": "Twee momenten in het spel spelen in slow motion: de sprong naar Trico's staart (s06_FallingBridge) en de instortende brug (s10_Pit). Ze draaien op jouw beeldsnelheid, zonder terug te vallen naar 30 FPS. Of sla de slow motion over.",
+      "what": "Twee momenten in het spel spelen in slow motion: de sprong naar Trico's staart (s06_FallingBridge) en de instortende brug (s10_Pit). Met de Arico Engine draaien ze op jouw beeldsnelheid. Met de Classic Engine zakt het spel zolang ze duren naar 30 FPS. Of sla de slow motion over.",
       "choices": {
         "0": "Slow motion behouden (aangeraden)",
         "1": "Slow motion overslaan"
@@ -1086,8 +1080,6 @@
     "The game's own sharpening filter. On by default: 100% is the original and the maximum (recommended).": "Het eigen verscherpingsfilter van de game. Standaard aan: 100% is het origineel en het maximum (aanbevolen).",
     "Fog distance": "Mistafstand",
     "Where the fog starts and reaches full strength. Default 100% is as shipped; lower brings the fog closer.": "Waar de mist begint en zijn volle sterkte bereikt. Standaard 100% is zoals uitgebracht; lager haalt de mist dichterbij.",
-    "Shadow distance": "Schaduwafstand",
-    "How far away objects still get sharp shadows. Default 100% is as shipped. 50% gives a few to 10% more FPS on older CPUs and the Steam Deck; far shadows get softer, near ones stay the same.": "Hoe ver weg objecten nog scherpe schaduwen krijgen. Standaard 100% is zoals uitgebracht. 50% geeft een paar tot 10% meer FPS op oudere CPU's en de Steam Deck; verre schaduwen worden zachter, dichtbij blijft gelijk.",
     "Haze color fringe": "Kleurrand in de nevel",
     "The game's chromatic aberration on the light haze: yellow and blue edges around objects against fog, strongest toward the screen edges. Sharp anti-aliasing (DLAA, DLSS) makes it stand out more. Default 0% gives clean edges; 100% is as shipped.": "De chromatische aberratie van de game op de lichte nevel: gele en blauwe randen rond objecten tegen mist, het sterkst richting de randen van het scherm. Scherpe anti-aliasing (DLAA, DLSS) laat het meer opvallen. Standaard 0% geeft schone randen; 100% is zoals uitgebracht.",
     "Wind and foliage": "Wind en begroeiing",
@@ -1151,7 +1143,7 @@
     "Keep the slow motion (advised)": "Slow motion behouden (aangeraden)",
     "Skip the slow motion": "Slow motion overslaan",
     "Slow-motion freeze fix (60 FPS / unlocked)": "Fix voor bevriezen bij slow motion (60 FPS / onbegrensd)",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Twee momenten spelen in slow motion: de sprong naar Trico's staart (s06_FallingBridge) en de instortende brug (s10_Pit). Geldt zodra de scène begint.",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). On the Classic Engine the game drops to 30 FPS while they last. Applies when the scene starts.": "Twee momenten spelen in slow motion: de sprong naar Trico's staart (s06_FallingBridge) en de instortende brug (s10_Pit). Met de Classic Engine zakt het spel zolang ze duren naar 30 FPS. Geldt zodra de scène begint.",
     "Texture cleanup after loads": "Textures opruimen na laden",
     "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "Geeft na elke stage- of checkpointlaadbeurt de textures van eerdere stages vrij die de nieuwe niet gebruikt. Zonder dit blijven ze in het videogeheugen tot dat krap wordt. In één test hield het 69 FPS waar de game na 28 laadbeurten naar 57 was gezakt, maar in een langere test werd de game na veel laadbeurten toch trager (issue #20), dus het staat voorlopig standaard uit. Uit is het oorspronkelijke gedrag van de emulator.",
     "Keep GPU-only textures": "GPU-only textures bewaren",
@@ -1380,7 +1372,7 @@
     "Lite shadows": "Lichte schaduwen",
     "On (lighter)": "Aan (lichter)",
     "Leaves out the closest of the game's four shadow layers, as the game itself does in some areas. A few % more FPS on older CPUs and the Steam Deck; shadows close to the camera get a little softer. Off is as shipped.": "Laat de dichtstbijzijnde van de vier schaduwlagen van de game weg, zoals de game zelf in sommige gebieden doet. Een paar % meer FPS op oudere cpu's en de Steam Deck; schaduwen dicht bij de camera worden iets zachter. Uit is zoals uitgebracht.",
-    "Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with shadows at 50% distance, Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher.": "Zet alle instellingen op dit tabblad en het texturepakket in één keer om, live. Stock is de game zoals uitgebracht; Aanbevolen is de standaard; Low-end pc is Stock met schaduwen op 50% afstand, lichte schaduwen en 1024-schaduwkaarten (nieuwe engine), voor oudere of zwakkere pc's. Je eigen presets zijn bestanden in de map presets, ook te zien in de launcher.",
+    "Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher.": "Zet alle instellingen op dit tabblad en het texturepakket in één keer om, live. Stock is de game zoals uitgebracht; Aanbevolen is de standaard; Low-end pc is Stock met lichte schaduwen en 1024-schaduwkaarten (nieuwe engine), voor oudere of zwakkere pc's. Je eigen presets zijn bestanden in de map presets, ook te zien in de launcher.",
     "Set: press and hold two or more buttons together, then let go. The keyboard quit key needs Ctrl or Alt with a letter or number, or an F key. Insert opens this menu.": "Instellen: houd twee of meer knoppen samen vast en laat dan los. De afsluittoets op het toetsenbord heeft Ctrl of Alt met een letter of cijfer nodig, of een F-toets. Insert opent dit menu.",
     "Quit game (keyboard)": "Spel afsluiten (toetsenbord)",
     "Press the key, for example Ctrl+X...": "Druk op de toets, bijvoorbeeld Ctrl+X...",

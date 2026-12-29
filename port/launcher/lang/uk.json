@@ -402,7 +402,7 @@
     "launcher.shadow_low": "Низьке (1024)",
     "launcher.shadow_high": "Високе (4096)",
     "launcher.graphics_preset": "Графічний пресет",
-    "launcher.graphics_preset_hint": "Усі налаштування вигляду та пакет текстур одразу. Stock — гра як у релізі; свої зберігайте тут або в меню гри (Insert, вкладка Зображення). Старий чи слабкий ПК: виберіть Слабкий ПК (Stock із тінями на 50% відстані та легкими тінями; ваша роздільність і FPS лишаються). Steam Deck: виберіть Steam Deck (експериментально) — Слабкий ПК плюс 1280x800, 30 FPS, без масштабування й без генерації кадрів: розкажіть, як працює.",
+    "launcher.graphics_preset_hint": "Усі налаштування вигляду та пакет текстур одразу. Stock — гра як у релізі; свої зберігайте тут або в меню гри (Insert, вкладка Зображення). Старий чи слабкий ПК: виберіть Слабкий ПК (Stock із легкими тінями та картами тіней 1024; ваша роздільність і FPS лишаються). Steam Deck: виберіть Steam Deck FSR 4 (експериментально) — Слабкий ПК плюс 1280x800, 30 FPS, FSR 4 у режимі Якість, таймінг тіней увімкнено, без розмиття в русі й без генерації кадрів: розкажіть, як працює.",
     "launcher.preset_save": "Зберегти як пресет",
     "launcher.preset_save_button": "Зберегти",
     "launcher.preset_save_bad": "Введіть назву (літери, цифри, пробіл, - або _; не Stock, Recommended, Low-end PC чи Steam Deck).",
@@ -415,8 +415,6 @@
     "launcher.grass_hint": "Гра рухає більшість трави лише кожен 4-й кадр, що виглядає ривками при високій частоті кадрів. Вимк. — як випущено.",
     "launcher.effect_fog_distance": "Відстань туману",
     "launcher.effect_fog_distance_hint": "Де туман починається й досягає повної сили. Типові 100% — як випущено; нижче наближає туман.",
-    "launcher.effect_shadow_distance": "Відстань тіней",
-    "launcher.effect_shadow_distance_hint": "Наскільки далекі об'єкти ще отримують чіткі тіні. Типово 100% — як у релізі. 50% дає від кількох до 10% більше FPS на старіших процесорах і Steam Deck; далекі тіні стають м'якшими, близькі не змінюються.",
     "launcher.effect_haze_fringe": "Кольорова облямівка серпанку",
     "launcher.effect_haze_fringe_hint": "Хроматична аберація гри на світловому серпанку: жовті й сині краї навколо об'єктів на тлі туману, найсильніші до країв екрана. Чітке згладжування (DLAA, DLSS) робить її помітнішою. Типові 0% дають чисті краї; 100% — як випущено.",
     "launcher.effect_boy_wind": "Вітер хлопчика (волосся + одяг)",
@@ -691,10 +689,6 @@
       "name": "Відстань туману",
       "what": "Де туман починається й досягає повної сили. Типові 100% — як випущено; нижче наближає туман."
     },
-    "menu:shadow_distance": {
-      "name": "Відстань тіней",
-      "what": "Наскільки далекі об'єкти ще отримують чіткі тіні. Типово 100% — як у релізі. 50% дає від кількох до 10% більше FPS на старіших процесорах і Steam Deck; далекі тіні стають м'якшими, близькі не змінюються."
-    },
     "menu:haze_fringe": {
       "name": "Кольорова облямівка серпанку",
       "what": "Хроматична аберація гри на світловому серпанку: жовті й сині краї навколо об'єктів на тлі туману, найсильніші до країв екрана. Чітке згладжування (DLAA, DLSS) робить її помітнішою. Типові 0% дають чисті краї; 100% — як випущено."
@@ -748,7 +742,7 @@
     },
     "menu:slow_motion": {
       "name": "Виправлення зависання сповільнення (60 FPS / без обмеження)",
-      "what": "Два моменти гри йдуть у сповільненні: стрибок на хвіст Тріко (s06_FallingBridge) і міст, що руйнується (s10_Pit). Вони йдуть із вашою частотою кадрів, без падіння до 30 FPS. Або пропустіть сповільнення.",
+      "what": "Два моменти гри йдуть у сповільненні: стрибок на хвіст Тріко (s06_FallingBridge) і міст, що руйнується (s10_Pit). З Arico Engine вони йдуть із вашою частотою кадрів. З Classic Engine гра на цей час падає до 30 FPS. Або пропустіть сповільнення.",
       "choices": {
         "0": "Залишити сповільнення (радимо)",
         "1": "Пропускати сповільнення"
@@ -1086,8 +1080,6 @@
     "The game's own sharpening filter. On by default: 100% is the original and the maximum (recommended).": "Власний фільтр різкості гри. Типово ввімкнено: 100% — оригінал і максимум (рекомендовано).",
     "Fog distance": "Відстань туману",
     "Where the fog starts and reaches full strength. Default 100% is as shipped; lower brings the fog closer.": "Де туман починається й досягає повної сили. Типові 100% — як випущено; нижче наближає туман.",
-    "Shadow distance": "Відстань тіней",
-    "How far away objects still get sharp shadows. Default 100% is as shipped. 50% gives a few to 10% more FPS on older CPUs and the Steam Deck; far shadows get softer, near ones stay the same.": "Наскільки далекі об'єкти ще отримують чіткі тіні. Типово 100% — як у релізі. 50% дає від кількох до 10% більше FPS на старіших процесорах і Steam Deck; далекі тіні стають м'якшими, близькі не змінюються.",
     "Haze color fringe": "Кольорова облямівка серпанку",
     "The game's chromatic aberration on the light haze: yellow and blue edges around objects against fog, strongest toward the screen edges. Sharp anti-aliasing (DLAA, DLSS) makes it stand out more. Default 0% gives clean edges; 100% is as shipped.": "Хроматична аберація гри на світловому серпанку: жовті й сині краї навколо об'єктів на тлі туману, найсильніші до країв екрана. Чітке згладжування (DLAA, DLSS) робить її помітнішою. Типові 0% дають чисті краї; 100% — як випущено.",
     "Wind and foliage": "Вітер і рослинність",
@@ -1151,7 +1143,7 @@
     "Keep the slow motion (advised)": "Залишити сповільнення (радимо)",
     "Skip the slow motion": "Пропускати сповільнення",
     "Slow-motion freeze fix (60 FPS / unlocked)": "Виправлення зависання сповільнення (60 FPS / без обмеження)",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Два моменти йдуть у сповільненні: стрибок на хвіст Тріко (s06_FallingBridge) і міст, що руйнується (s10_Pit). Діє з початку сцени.",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). On the Classic Engine the game drops to 30 FPS while they last. Applies when the scene starts.": "Два моменти йдуть у сповільненні: стрибок на хвіст Тріко (s06_FallingBridge) і міст, що руйнується (s10_Pit). З Classic Engine гра на цей час падає до 30 FPS. Діє з початку сцени.",
     "Texture cleanup after loads": "Очищення текстур після завантажень",
     "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "Після кожного завантаження етапу або контрольної точки звільняє текстури попередніх етапів, які новий не використовує. Без цього вони залишаються у відеопам'яті, доки її не забракне. В одному тесті це тримало 69 FPS там, де гра впала до 57 після 28 завантажень, але в довшому тесті гра все одно сповільнювалася після багатьох завантажень (issue #20), тож поки що типово вимкнено. Вимк. — оригінальна поведінка емулятора.",
     "Keep GPU-only textures": "Зберігати текстури лише на GPU",
@@ -1380,7 +1372,7 @@
     "Lite shadows": "Легкі тіні",
     "On (lighter)": "Увімк. (легше)",
     "Leaves out the closest of the game's four shadow layers, as the game itself does in some areas. A few % more FPS on older CPUs and the Steam Deck; shadows close to the camera get a little softer. Off is as shipped.": "Прибирає найближчий із чотирьох шарів тіней гри, як сама гра робить у деяких місцях. На кілька % більше FPS на старих процесорах і Steam Deck; тіні біля камери стають трохи м'якшими. Вимк. — як у релізі.",
-    "Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with shadows at 50% distance, Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher.": "Перемикає всі налаштування цієї вкладки та пакет текстур одразу, наживо. Stock — гра як у релізі; Рекомендовано — типові значення; Слабкий ПК — це Stock із тінями на 50% відстані, легкими тінями та картами тіней 1024 (новий рушій), для старих чи слабких ПК. Ваші пресети — файли в теці presets, їх також видно в лаунчері.",
+    "Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher.": "Перемикає всі налаштування цієї вкладки та пакет текстур одразу, наживо. Stock — гра як у релізі; Рекомендовано — типові значення; Слабкий ПК — це Stock із легкими тінями та картами тіней 1024 (новий рушій), для старих чи слабких ПК. Ваші пресети — файли в теці presets, їх також видно в лаунчері.",
     "Set: press and hold two or more buttons together, then let go. The keyboard quit key needs Ctrl or Alt with a letter or number, or an F key. Insert opens this menu.": "Призначити: утримуйте разом дві або більше кнопок, потім відпустіть. Клавіша виходу на клавіатурі потребує Ctrl або Alt з літерою чи цифрою, або клавішу F. Insert відкриває це меню.",
     "Quit game (keyboard)": "Вийти з гри (клавіатура)",
     "Press the key, for example Ctrl+X...": "Натисніть клавішу, наприклад Ctrl+X...",

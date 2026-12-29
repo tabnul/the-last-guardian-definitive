@@ -375,7 +375,7 @@
     "launcher.shadow_low": "Faible (1024)",
     "launcher.shadow_high": "Élevé (4096)",
     "launcher.graphics_preset": "Préréglage graphique",
-    "launcher.graphics_preset_hint": "Tous les réglages d'image et le pack de textures en une fois. Stock est le jeu tel que sorti ; enregistrez les vôtres ici ou dans le menu du jeu (Inser, onglet Image). PC ancien ou modeste : choisissez PC modeste (Stock avec les ombres à 50 % de distance et les ombres allégées ; garde votre résolution et vos FPS). Steam Deck : choisissez Steam Deck (expérimental), PC modeste plus 1280x800, 30 FPS, sans upscaling et sans génération d'images : dites-nous comment ça tourne.",
+    "launcher.graphics_preset_hint": "Tous les réglages d'image et le pack de textures en une fois. Stock est le jeu tel que sorti ; enregistrez les vôtres ici ou dans le menu du jeu (Inser, onglet Image). PC ancien ou modeste : choisissez PC modeste (Stock avec les ombres allégées et des cartes d'ombres en 1024 ; garde votre résolution et vos FPS). Steam Deck : choisissez Steam Deck FSR 4 (expérimental), PC modeste plus 1280x800, 30 FPS, FSR 4 en Qualité, rythme des ombres activé, sans flou de mouvement et sans génération d'images : dites-nous comment ça tourne.",
     "launcher.preset_save": "Enregistrer comme préréglage",
     "launcher.preset_save_button": "Enregistrer",
     "launcher.preset_save_bad": "Tapez un nom (lettres, chiffres, espace, - ou _ ; pas Stock, Recommended, Low-end PC ni Steam Deck).",
@@ -388,8 +388,6 @@
     "launcher.grass_hint": "Le jeu n'anime la plupart de l'herbe qu'une image sur 4, ce qui paraît saccadé à haute fréquence d'images. Désactivé correspond au jeu d'origine.",
     "launcher.effect_fog_distance": "Distance du brouillard",
     "launcher.effect_fog_distance_hint": "Où le brouillard commence et atteint sa pleine intensité. Par défaut 100% correspond au jeu d'origine ; plus bas rapproche le brouillard.",
-    "launcher.effect_shadow_distance": "Distance des ombres",
-    "launcher.effect_shadow_distance_hint": "Jusqu'à quelle distance les objets gardent des ombres nettes. 100 % par défaut, comme à la sortie. 50 % donne de quelques % à 10 % de FPS en plus sur les anciens CPU et le Steam Deck ; les ombres lointaines deviennent plus douces, les proches restent identiques.",
     "launcher.effect_haze_fringe": "Frange colorée de la brume",
     "launcher.effect_haze_fringe_hint": "L'aberration chromatique du jeu sur la brume lumineuse : bords jaunes et bleus autour des objets devant le brouillard, plus forts vers les bords de l'écran. Un anticrénelage net (DLAA, DLSS) la fait davantage ressortir. Par défaut 0% donne des bords propres ; 100% correspond au jeu d'origine.",
     "launcher.effect_boy_wind": "Vent sur le garçon (cheveux + vêtements)",
@@ -686,10 +684,6 @@
       "name": "Distance du brouillard",
       "what": "Où le brouillard commence et atteint sa pleine intensité. Par défaut 100% correspond au jeu d'origine ; plus bas rapproche le brouillard."
     },
-    "menu:shadow_distance": {
-      "name": "Distance des ombres",
-      "what": "Jusqu'à quelle distance les objets gardent des ombres nettes. 100 % par défaut, comme à la sortie. 50 % donne de quelques % à 10 % de FPS en plus sur les anciens CPU et le Steam Deck ; les ombres lointaines deviennent plus douces, les proches restent identiques."
-    },
     "menu:haze_fringe": {
       "name": "Frange colorée de la brume",
       "what": "L'aberration chromatique du jeu sur la brume lumineuse : bords jaunes et bleus autour des objets devant le brouillard, plus forts vers les bords de l'écran. Un anticrénelage net (DLAA, DLSS) la fait davantage ressortir. Par défaut 0% donne des bords propres ; 100% correspond au jeu d'origine."
@@ -743,7 +737,7 @@
     },
     "menu:slow_motion": {
       "name": "Correctif du blocage au ralenti (60 FPS / illimité)",
-      "what": "Deux moments du jeu passent au ralenti : le saut vers la queue de Trico (s06_FallingBridge) et le pont qui s'effondre (s10_Pit). Ils tournent à votre fréquence d'images, sans descendre à 30 FPS. Ou passez le ralenti.",
+      "what": "Deux moments du jeu passent au ralenti : le saut vers la queue de Trico (s06_FallingBridge) et le pont qui s'effondre (s10_Pit). Avec l'Arico Engine, ils tournent à votre fréquence d'images. Avec le Classic Engine, le jeu descend à 30 FPS pendant leur durée. Ou passez le ralenti.",
       "choices": {
         "0": "Garder le ralenti (conseillé)",
         "1": "Passer le ralenti"
@@ -1077,8 +1071,6 @@
     "The game's own sharpening filter. On by default: 100% is the original and the maximum (recommended).": "Le filtre de netteté propre au jeu. Activé par défaut : 100% est l'original et le maximum (recommandé).",
     "Fog distance": "Distance du brouillard",
     "Where the fog starts and reaches full strength. Default 100% is as shipped; lower brings the fog closer.": "Où le brouillard commence et atteint sa pleine intensité. Par défaut 100% correspond au jeu d'origine ; plus bas rapproche le brouillard.",
-    "Shadow distance": "Distance des ombres",
-    "How far away objects still get sharp shadows. Default 100% is as shipped. 50% gives a few to 10% more FPS on older CPUs and the Steam Deck; far shadows get softer, near ones stay the same.": "Jusqu'à quelle distance les objets gardent des ombres nettes. 100 % par défaut, comme à la sortie. 50 % donne de quelques % à 10 % de FPS en plus sur les anciens CPU et le Steam Deck ; les ombres lointaines deviennent plus douces, les proches restent identiques.",
     "Haze color fringe": "Frange colorée de la brume",
     "The game's chromatic aberration on the light haze: yellow and blue edges around objects against fog, strongest toward the screen edges. Sharp anti-aliasing (DLAA, DLSS) makes it stand out more. Default 0% gives clean edges; 100% is as shipped.": "L'aberration chromatique du jeu sur la brume lumineuse : bords jaunes et bleus autour des objets devant le brouillard, plus forts vers les bords de l'écran. Un anticrénelage net (DLAA, DLSS) la fait davantage ressortir. Par défaut 0% donne des bords propres ; 100% correspond au jeu d'origine.",
     "Wind and foliage": "Vent et végétation",
@@ -1142,7 +1134,7 @@
     "Keep the slow motion (advised)": "Garder le ralenti (conseillé)",
     "Skip the slow motion": "Passer le ralenti",
     "Slow-motion freeze fix (60 FPS / unlocked)": "Correctif du blocage au ralenti (60 FPS / illimité)",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Deux moments passent au ralenti : le saut vers la queue de Trico (s06_FallingBridge) et le pont qui s'effondre (s10_Pit). S'applique au début de la scène.",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). On the Classic Engine the game drops to 30 FPS while they last. Applies when the scene starts.": "Deux moments passent au ralenti : le saut vers la queue de Trico (s06_FallingBridge) et le pont qui s'effondre (s10_Pit). Avec le Classic Engine, le jeu descend à 30 FPS pendant leur durée. S'applique au début de la scène.",
     "Texture cleanup after loads": "Nettoyage des textures après les chargements",
     "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "Après chaque chargement de niveau ou de point de contrôle, libère les textures des niveaux précédents que le nouveau n'utilise pas. Sans cela, elles restent en mémoire vidéo jusqu'à ce qu'elle vienne à manquer. Dans un test, cela a maintenu 69 FPS là où le jeu était tombé à 57 après 28 chargements, mais dans un test plus long le jeu ralentissait encore au fil de nombreux chargements (issue #20) : c'est donc désactivé par défaut pour l'instant. Désactivé est le comportement d'origine de l'émulateur.",
     "Keep GPU-only textures": "Conserver les textures GPU uniquement",
@@ -1369,7 +1361,7 @@
     "Lite shadows": "Ombres allégées",
     "On (lighter)": "Activé (plus léger)",
     "Leaves out the closest of the game's four shadow layers, as the game itself does in some areas. A few % more FPS on older CPUs and the Steam Deck; shadows close to the camera get a little softer. Off is as shipped.": "Supprime la plus proche des quatre couches d'ombre du jeu, comme le jeu le fait lui-même dans certaines zones. Quelques % de FPS en plus sur les CPU anciens et le Steam Deck ; les ombres proches de la caméra deviennent un peu plus douces. Désactivé est comme à la sortie.",
-    "Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with shadows at 50% distance, Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher.": "Change tous les réglages de cet onglet et le pack de textures en une fois, en direct. Stock est le jeu tel que sorti ; Recommandé est le réglage par défaut ; PC modeste est Stock avec les ombres à 50 % de distance, les ombres allégées et des cartes d'ombres en 1024 (nouveau moteur), pour les PC anciens ou modestes. Vos propres presets sont des fichiers dans le dossier presets, aussi listés dans le launcher.",
+    "Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher.": "Change tous les réglages de cet onglet et le pack de textures en une fois, en direct. Stock est le jeu tel que sorti ; Recommandé est le réglage par défaut ; PC modeste est Stock avec les ombres allégées et des cartes d'ombres en 1024 (nouveau moteur), pour les PC anciens ou modestes. Vos propres presets sont des fichiers dans le dossier presets, aussi listés dans le launcher.",
     "Set: press and hold two or more buttons together, then let go. The keyboard quit key needs Ctrl or Alt with a letter or number, or an F key. Insert opens this menu.": "Définir : maintenez deux boutons ou plus ensemble, puis relâchez. La touche clavier pour quitter demande Ctrl ou Alt avec une lettre ou un chiffre, ou une touche F. Inser ouvre ce menu.",
     "Quit game (keyboard)": "Quitter le jeu (clavier)",
     "Press the key, for example Ctrl+X...": "Appuyez sur la touche, par exemple Ctrl+X...",

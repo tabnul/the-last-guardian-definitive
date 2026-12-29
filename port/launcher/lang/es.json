@@ -375,7 +375,7 @@
     "launcher.shadow_low": "Bajo (1024)",
     "launcher.shadow_high": "Alto (4096)",
     "launcher.graphics_preset": "Preajuste gráfico",
-    "launcher.graphics_preset_hint": "Todos los ajustes de imagen y el paquete de texturas a la vez. Stock es el juego tal como se lanzó; guarda los tuyos aquí o en el menú del juego (Insert, pestaña Imagen). PC antiguo o modesto: elige PC modesto (Stock con sombras al 50% de distancia y sombras ligeras; mantiene tu resolución y FPS). Steam Deck: elige Steam Deck (experimental), PC modesto más 1280x800, 30 FPS, sin escalado y sin generación de fotogramas: cuéntanos qué tal va.",
+    "launcher.graphics_preset_hint": "Todos los ajustes de imagen y el paquete de texturas a la vez. Stock es el juego tal como se lanzó; guarda los tuyos aquí o en el menú del juego (Insert, pestaña Imagen). PC antiguo o modesto: elige PC modesto (Stock con sombras ligeras y mapas de sombras de 1024; mantiene tu resolución y FPS). Steam Deck: elige Steam Deck FSR 4 (experimental), PC modesto más 1280x800, 30 FPS, FSR 4 en Calidad, ritmo de sombras activado, sin desenfoque de movimiento y sin generación de fotogramas: cuéntanos qué tal va.",
     "launcher.preset_save": "Guardar como preajuste",
     "launcher.preset_save_button": "Guardar",
     "launcher.preset_save_bad": "Escribe un nombre (letras, dígitos, espacio, - o _; no Stock, Recommended, Low-end PC ni Steam Deck).",
@@ -388,8 +388,6 @@
     "launcher.grass_hint": "El juego mueve la mayor parte de la hierba solo cada 4 fotogramas, lo que se ve a saltos a tasas altas. Desactivado es como salió.",
     "launcher.effect_fog_distance": "Distancia de la niebla",
     "launcher.effect_fog_distance_hint": "Dónde empieza la niebla y dónde alcanza su máxima intensidad. El 100% predeterminado es como salió; más bajo acerca la niebla.",
-    "launcher.effect_shadow_distance": "Distancia de sombras",
-    "launcher.effect_shadow_distance_hint": "Hasta qué distancia los objetos siguen teniendo sombras nítidas. El 100% predeterminado es como se lanzó. 50% da entre un poco y un 10% más de FPS en CPU antiguas y en Steam Deck; las sombras lejanas se suavizan, las cercanas no cambian.",
     "launcher.effect_haze_fringe": "Franja de color de la bruma",
     "launcher.effect_haze_fringe_hint": "La aberración cromática del juego en la bruma luminosa: bordes amarillos y azules alrededor de objetos contra la niebla, más fuertes hacia los bordes de la pantalla. Un antialiasing nítido (DLAA, DLSS) hace que destaque más. El 0% predeterminado da bordes limpios; 100% es como salió.",
     "launcher.effect_boy_wind": "Viento en el niño (pelo + ropa)",
@@ -686,10 +684,6 @@
       "name": "Distancia de la niebla",
       "what": "Dónde empieza la niebla y dónde alcanza su máxima intensidad. El 100% predeterminado es como salió; más bajo acerca la niebla."
     },
-    "menu:shadow_distance": {
-      "name": "Distancia de sombras",
-      "what": "Hasta qué distancia los objetos siguen teniendo sombras nítidas. El 100% predeterminado es como se lanzó. 50% da entre un poco y un 10% más de FPS en CPU antiguas y en Steam Deck; las sombras lejanas se suavizan, las cercanas no cambian."
-    },
     "menu:haze_fringe": {
       "name": "Franja de color de la bruma",
       "what": "La aberración cromática del juego en la bruma luminosa: bordes amarillos y azules alrededor de objetos contra la niebla, más fuertes hacia los bordes de la pantalla. Un antialiasing nítido (DLAA, DLSS) hace que destaque más. El 0% predeterminado da bordes limpios; 100% es como salió."
@@ -743,7 +737,7 @@
     },
     "menu:slow_motion": {
       "name": "Arreglo del bloqueo en cámara lenta (60 FPS / desbloqueado)",
-      "what": "Dos momentos del juego se ven a cámara lenta: el salto a la cola de Trico (s06_FallingBridge) y el puente que se derrumba (s10_Pit). Van a tu frecuencia de imagen, sin bajar a 30 FPS. O salta la cámara lenta.",
+      "what": "Dos momentos del juego se ven a cámara lenta: el salto a la cola de Trico (s06_FallingBridge) y el puente que se derrumba (s10_Pit). Con Arico Engine van a tu frecuencia de imagen. Con Classic Engine el juego baja a 30 FPS mientras duran. O salta la cámara lenta.",
       "choices": {
         "0": "Mantener la cámara lenta (aconsejado)",
         "1": "Saltar la cámara lenta"
@@ -1077,8 +1071,6 @@
     "The game's own sharpening filter. On by default: 100% is the original and the maximum (recommended).": "El filtro de nitidez propio del juego. Activado por defecto: 100% es el original y el máximo (recomendado).",
     "Fog distance": "Distancia de la niebla",
     "Where the fog starts and reaches full strength. Default 100% is as shipped; lower brings the fog closer.": "Dónde empieza la niebla y dónde alcanza su máxima intensidad. El 100% predeterminado es como salió; más bajo acerca la niebla.",
-    "Shadow distance": "Distancia de sombras",
-    "How far away objects still get sharp shadows. Default 100% is as shipped. 50% gives a few to 10% more FPS on older CPUs and the Steam Deck; far shadows get softer, near ones stay the same.": "Hasta qué distancia los objetos siguen teniendo sombras nítidas. El 100% predeterminado es como se lanzó. 50% da entre un poco y un 10% más de FPS en CPU antiguas y en Steam Deck; las sombras lejanas se suavizan, las cercanas no cambian.",
     "Haze color fringe": "Franja de color de la bruma",
     "The game's chromatic aberration on the light haze: yellow and blue edges around objects against fog, strongest toward the screen edges. Sharp anti-aliasing (DLAA, DLSS) makes it stand out more. Default 0% gives clean edges; 100% is as shipped.": "La aberración cromática del juego en la bruma luminosa: bordes amarillos y azules alrededor de objetos contra la niebla, más fuertes hacia los bordes de la pantalla. Un antialiasing nítido (DLAA, DLSS) hace que destaque más. El 0% predeterminado da bordes limpios; 100% es como salió.",
     "Wind and foliage": "Viento y vegetación",
@@ -1142,7 +1134,7 @@
     "Keep the slow motion (advised)": "Mantener la cámara lenta (aconsejado)",
     "Skip the slow motion": "Saltar la cámara lenta",
     "Slow-motion freeze fix (60 FPS / unlocked)": "Arreglo del bloqueo en cámara lenta (60 FPS / desbloqueado)",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Dos momentos se ven a cámara lenta: el salto a la cola de Trico (s06_FallingBridge) y el puente que se derrumba (s10_Pit). Se aplica al empezar la escena.",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). On the Classic Engine the game drops to 30 FPS while they last. Applies when the scene starts.": "Dos momentos se ven a cámara lenta: el salto a la cola de Trico (s06_FallingBridge) y el puente que se derrumba (s10_Pit). Con Classic Engine el juego baja a 30 FPS mientras duran. Se aplica al empezar la escena.",
     "Texture cleanup after loads": "Limpieza de texturas tras cargas",
     "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "Tras cada carga de fase o de punto de control, libera las texturas de fases anteriores que la nueva no usa. Sin esto se quedan en la memoria de vídeo hasta que falta espacio. En una prueba mantuvo 69 FPS donde el juego había bajado a 57 tras 28 cargas, pero en una prueba más larga el juego aún se volvió más lento tras muchas cargas (issue #20), así que por ahora está desactivado por defecto. Desactivado es el comportamiento original del emulador.",
     "Keep GPU-only textures": "Conservar texturas solo de GPU",
@@ -1369,7 +1361,7 @@
     "Lite shadows": "Sombras ligeras",
     "On (lighter)": "Activado (más ligero)",
     "Leaves out the closest of the game's four shadow layers, as the game itself does in some areas. A few % more FPS on older CPUs and the Steam Deck; shadows close to the camera get a little softer. Off is as shipped.": "Omite la más cercana de las cuatro capas de sombra del juego, como hace el propio juego en algunas zonas. Unos pocos % más de FPS en CPU antiguas y en Steam Deck; las sombras cerca de la cámara quedan algo más suaves. Desactivado es como se lanzó.",
-    "Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with shadows at 50% distance, Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher.": "Cambia todos los ajustes de esta pestaña y el paquete de texturas a la vez, en directo. Stock es el juego tal como se lanzó; Recomendado es el predeterminado; PC modesto es Stock con sombras al 50% de distancia, sombras ligeras y mapas de sombras de 1024 (motor nuevo), para PC antiguos o modestos. Tus propios presets son archivos en la carpeta presets, también listados en el launcher.",
+    "Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher.": "Cambia todos los ajustes de esta pestaña y el paquete de texturas a la vez, en directo. Stock es el juego tal como se lanzó; Recomendado es el predeterminado; PC modesto es Stock con sombras ligeras y mapas de sombras de 1024 (motor nuevo), para PC antiguos o modestos. Tus propios presets son archivos en la carpeta presets, también listados en el launcher.",
     "Set: press and hold two or more buttons together, then let go. The keyboard quit key needs Ctrl or Alt with a letter or number, or an F key. Insert opens this menu.": "Asignar: mantén pulsados dos o más botones a la vez y suéltalos. La tecla de salir del teclado necesita Ctrl o Alt con una letra o un número, o una tecla F. Insert abre este menú.",
     "Quit game (keyboard)": "Salir del juego (teclado)",
     "Press the key, for example Ctrl+X...": "Pulsa la tecla, por ejemplo Ctrl+X...",

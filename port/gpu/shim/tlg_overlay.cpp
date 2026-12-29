@@ -827,7 +827,7 @@ void PresetRows() {
         }
         ImGui::EndCombo();
     }
-    Help(TR("Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with shadows at 50% distance, Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher."));
+    Help(TR("Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher."));
     ImGui::PopID();
     static char name[48] = "";
     Row(TR("Save as preset"));
@@ -1186,8 +1186,6 @@ void ImageTab() {
                   TR("The game's own sharpening filter. On by default: 100% is the original and the maximum (recommended)."), d.game_sharpen, 100);
         SliderRow(TR("Fog distance"), s.fog_distance, 25, 400, "%d%%",
                   TR("Where the fog starts and reaches full strength. Default 100% is as shipped; lower brings the fog closer."), d.fog_distance, 100);
-        SliderRow(TR("Shadow distance"), s.shadow_distance, 10, 100, "%d%%",
-                  TR("How far away objects still get sharp shadows. Default 100% is as shipped. 50% gives a few to 10% more FPS on older CPUs and the Steam Deck; far shadows get softer, near ones stay the same."), d.shadow_distance, 100);
         static const char* const lite_labels[] = {TR("Off (default)"), TR("On (lighter)")};
         static const int lite_values[] = {0, 1};
         ChoiceRow(TR("Lite shadows"), s.shadow_lite, lite_labels, lite_values, 2,
@@ -1394,7 +1392,8 @@ void PerformanceTab() {
         ChoiceRow(TR("Slow-motion freeze fix (60 FPS / unlocked)"),
                   s.slow_motion, slow_labels, slow_values, 2,
                   TR("Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the "
-                     "collapsing bridge (s10_Pit). Applies when the scene starts."),
+                     "collapsing bridge (s10_Pit). On the Classic Engine the game drops to 30 FPS while they last. "
+                     "Applies when the scene starts."),
                   d.slow_motion);
         BeginTheirs(); // VKB: their texture cache and buffer memory
         CheckRow(TR("Texture cleanup after loads"), s.texture_cleanup,

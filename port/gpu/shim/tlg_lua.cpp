@@ -60,7 +60,7 @@ LoadFn original;
 
 // Issue 365: our look settings that scale values of the game's environment objects (the post-effect
 // object: bloom, SSAO, SSR, motion blur, vignette, sharpen, fog distance, haze fringe; the shadow
-// object: shadow distance, lite shadows) are applied at the moment the game writes those objects.
+// object: lite shadows) are applied at the moment the game writes those objects.
 // The game writes them in its area functions of the lights script (environment, light, cutscene
 // cut and the delayed event step, which also runs the area's own extra function); area volumes,
 // cutscenes and events all go through them. GameEdits wraps these four to call _TLGAREA, which
@@ -1302,14 +1302,13 @@ std::string SetChunk() {
                   "Scale(pp,'sharp','sharpenScale',%d)\n"
                   "Scale(pp,'fogd','fogParam',%d,XY)\n"
                   "Scale(pp,'lvca','lightVolumeChromaticAberration',%d,X)\n"
-                  "Scale(cs,'shd','splitDistances',%d,ALL,nil,%s)\n"
+                  "Scale(cs,'shd','splitDistances',100,X,nil,%s)\n"
                   "end Area() _TLGAREA=%s\n"
                   "Feathers(%d) Fur(%d) Fov(%d) Grass(%s) BoyWind(%d) TreeWind(%d)\n",
                   s.bloom.load(), s.bloom.load(), s.ssao.load(), s.ssao.load(), s.ssr.load(),
                   s.ssr.load(), s.motion_blur.load(), s.motion_blur.load(),
                   s.vignette.load() * 0.01, std::min(s.game_sharpen.load(), 100),
                   s.fog_distance.load(), s.haze_fringe.load(),
-                  std::clamp(s.shadow_distance.load(), 10, 100),
                   s.shadow_lite.load() ? "{-1}" : "nil", LegacyAreaTick() ? "nil" : "Area",
                   s.trico_feathers.load(),
                   std::clamp(s.trico_fur.load(), 0, 500), s.fov.load(),

@@ -52,7 +52,6 @@ proposed s06_FallingBridge FB_e01_MirrorCart_001 still too noisy outside the 3-p
 proposed s02_TricosCave s02_03_Care_Finished_001 still too noisy outside the 3-photo mask (9.45% left out, held-out photo: 1.107% above 16, 0.106% above 32)
 proposed s02_TricosCave s02_06_Accidental_Shooting_001 still too noisy outside the 3-photo mask (7.72% left out, held-out photo: 1.243% above 16, 0.003% above 32)
 proposed s15_SecondFlight SF_c02_Before_bridge still too noisy outside the 3-photo mask (5.09% left out, held-out photo: 1.502% above 16, 0.072% above 32)
-proposed s02_TricosCave s02_07_Destroy_Door_001 still too noisy outside the 3-photo mask (9.54% left out, held-out photo: 1.91% above 16, 0.032% above 32)
 proposed s07_Alone AL_a01_firstRoom_01 still too noisy outside the 3-photo mask (9.87% left out, held-out photo: 1.533% above 16, 0.73% above 32)
 proposed s07_Alone AL_b01_StepColumn_02 still too noisy outside the 3-photo mask (20.02% left out, held-out photo: 2.674% above 16, 0.043% above 32)
 proposed s05_Attacked AT_Outdoor_001 still too noisy outside the 3-photo mask (7.65% left out, held-out photo: 2.131% above 16, 0.365% above 32)

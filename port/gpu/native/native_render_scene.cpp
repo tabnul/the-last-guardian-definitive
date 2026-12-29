@@ -288,6 +288,7 @@
 #include "native/native_test_delay.h"
 #include "native/native_vkb.h"
 #include "native/native_vkb_fg_camera.h"
+#include "native/shadow_timing.h"
 #include "tlg_settings.h"
 
 namespace Core::NativeRenderScene {
@@ -619,6 +620,8 @@ void FillIdBuffer(u64 rd, u64 sp, u64 system, SpinLock& lock, u32 kind, float ep
 // On a frame it is not redrawn the map is kept (no clear, no Z pass) and the cascade's view record gets the view / view-projection / projection it was drawn with,
 // so every reader matches the map. Rates per cascade with the setting on: 1,2,3,3 = the nearest map every frame, the next every other frame, the far ones every
 // third frame (Steam Deck 12-17: about +3 FPS in the garden, owner checked the picture). TLG_SHADOW_RATE=a,b,c,d sets other rates and turns it on by itself (tests).
+// A far map that the level holds still is not part of this: the game asks for its drawing in one single frame. Skipping that frame left the map of the scene before
+// it (or an empty one) in place for the whole scene, so such a map is always drawn when asked for.
 static u32 x_keep_rate[4] = {1, 2, 3, 3};
 static bool StaggerRateEnv() {
     static const bool set = [] {
@@ -653,6 +656,7 @@ static bool XKeepOn() {
     return on;
 }
 static u64 x_keep_frame = 0;
+static u32 x_once_lines = 0; // log lines written about far maps drawn once
 static u8 x_keep_saved[4][0xc0];
 static std::atomic<u64> x_keep_kept{0}, x_keep_drawn{0};
 
@@ -673,8 +677,8 @@ u64 PS4_SYSV_ABI CascadeShadows(GuestHooks::MidContext* c) {
         u32 kept = 0;
         const bool x_keep = XKeepOn();
         const u64 x_frame = x_keep ? x_keep_frame++ : 0;
-        const auto keep = [&](u32 i) {
-            if (!x_keep || i >= 4 || (i + x_frame) % x_keep_rate[i] == 0 || !x_keep_have[i]) {
+        const auto keep = [&](u32 i, bool once) {
+            if (!x_keep || i >= 4 || !ShadowTiming::Keep(x_keep_have[i], once, i, x_frame, x_keep_rate[i])) {
                 return false;
             }
             std::memcpy(reinterpret_cast<void*>(R<u64>(view + 0x7a8 + 8ull * i)), x_keep_saved[i], 0xc0);
@@ -692,10 +696,11 @@ u64 PS4_SYSV_ABI CascadeShadows(GuestHooks::MidContext* c) {
             const u64 gpu = reinterpret_cast<Call2>(Global(GetGpuTexture))(rd, texture);
             reinterpret_cast<StaticCopyFn>(Global(StaticDepthCopy))(R<u64>(rd + 0x2d8), R<u32>(rd + 0x4118), depth_target(i), gpu != 0 ? R<u64>(gpu + 0x48) : 0);
             s1_static_copies.fetch_add(1, std::memory_order_relaxed);
+            x_keep_have[i] = false; // the map no longer holds the picture of the saved view
         };
         for (u32 i = 0; i < cascades; ++i) {
             if (i < 2) {
-                if (!(near_on && (i == 1 || !(0.0f > R<float>(view + 0x9d0))) && keep(i))) {
+                if (!(near_on && (i == 1 || !(0.0f > R<float>(view + 0x9d0))) && keep(i, false))) {
                     clear(i, near_on ? one : 0.0f);
                 }
             } else if (i == 2) {
@@ -704,7 +709,7 @@ u64 PS4_SYSV_ABI CascadeShadows(GuestHooks::MidContext* c) {
                 }
                 const u64 cached = R<u64>(view + 0xa28);
                 if (!cache2_valid || cached == 0) {
-                    if (!keep(2)) {
+                    if (!keep(2, cache2_valid)) {
                         clear(2, one);
                     }
                 } else {
@@ -720,7 +725,7 @@ u64 PS4_SYSV_ABI CascadeShadows(GuestHooks::MidContext* c) {
                     copy_static(3, cached);
                     cascade3 = false;
                 } else {
-                    if (!keep(3)) {
+                    if (!keep(3, cache_mode)) {
                         clear(3, one);
                     }
                 }
@@ -753,6 +758,11 @@ u64 PS4_SYSV_ABI CascadeShadows(GuestHooks::MidContext* c) {
                 cached_flag = cache_mode;
             }
             const u64 cascade_view = R<u64>(view + 0x7a8 + 8ull * i);
+            if (cached_flag && x_once_lines < 40) {
+                ++x_once_lines;
+                LOG_INFO(Core, "shadow: fixed far shadow {} drawn once, {} draws{}", i, R<u32>(cascade_view + 0x480),
+                         x_keep && ShadowTiming::Keep(x_keep_have[i], false, i, x_frame, x_keep_rate[i]) ? ", on a frame Shadow timing skips" : "");
+            }
             if (x_keep && i < 4) {
                 std::memcpy(x_keep_saved[i], reinterpret_cast<const void*>(cascade_view), 0xc0);
                 x_keep_have[i] = true;

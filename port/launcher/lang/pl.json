@@ -402,7 +402,7 @@
     "launcher.shadow_low": "Niskie (1024)",
     "launcher.shadow_high": "Wysokie (4096)",
     "launcher.graphics_preset": "Profil grafiki",
-    "launcher.graphics_preset_hint": "Wszystkie ustawienia wyglądu i paczka tekstur naraz. Stock to gra jak w dniu premiery; własne zapisz tutaj lub w menu w grze (Insert, karta Obraz). Starszy lub słabszy PC: wybierz Słabszy PC (Stock z cieniami na 50% odległości i lekkimi cieniami; zostawia twoją rozdzielczość i FPS). Steam Deck: wybierz Steam Deck (eksperymentalny), Słabszy PC plus 1280x800, 30 FPS, bez skalowania i bez generowania klatek: daj znać, jak działa.",
+    "launcher.graphics_preset_hint": "Wszystkie ustawienia wyglądu i paczka tekstur naraz. Stock to gra jak w dniu premiery; własne zapisz tutaj lub w menu w grze (Insert, karta Obraz). Starszy lub słabszy PC: wybierz Słabszy PC (Stock z lekkimi cieniami i mapami cieni 1024; zostawia twoją rozdzielczość i FPS). Steam Deck: wybierz Steam Deck FSR 4 (eksperymentalny), Słabszy PC plus 1280x800, 30 FPS, FSR 4 w trybie Jakość, włączone taktowanie cieni, bez rozmycia ruchu i bez generowania klatek: daj znać, jak działa.",
     "launcher.preset_save": "Zapisz jako profil",
     "launcher.preset_save_button": "Zapisz",
     "launcher.preset_save_bad": "Wpisz nazwę (litery, cyfry, spacja, - lub _; nie Stock, Recommended, Low-end PC ani Steam Deck).",
@@ -415,8 +415,6 @@
     "launcher.grass_hint": "Gra porusza większość trawy tylko co 4. klatkę, co wygląda skokowo przy wysokiej liczbie klatek. Wył. = jak wydano.",
     "launcher.effect_fog_distance": "Odległość mgły",
     "launcher.effect_fog_distance_hint": "Gdzie mgła się zaczyna i osiąga pełną siłę. Domyślne 100% = jak wydano; niżej przybliża mgłę.",
-    "launcher.effect_shadow_distance": "Odległość cieni",
-    "launcher.effect_shadow_distance_hint": "Jak daleko obiekty wciąż dostają ostre cienie. Domyślne 100% to stan z premiery. 50% daje od kilku do 10% więcej FPS na starszych procesorach i Steam Deck; dalekie cienie stają się miększe, bliskie bez zmian.",
     "launcher.effect_haze_fringe": "Kolorowa obwódka mgiełki",
     "launcher.effect_haze_fringe_hint": "Aberracja chromatyczna gry na jasnej mgiełce: żółte i niebieskie krawędzie wokół obiektów na tle mgły, najsilniejsze ku krawędziom ekranu. Ostry antyaliasing (DLAA, DLSS) bardziej ją uwydatnia. Domyślne 0% daje czyste krawędzie; 100% = jak wydano.",
     "launcher.effect_boy_wind": "Wiatr chłopca (włosy + ubranie)",
@@ -691,10 +689,6 @@
       "name": "Odległość mgły",
       "what": "Gdzie mgła się zaczyna i osiąga pełną siłę. Domyślne 100% = jak wydano; niżej przybliża mgłę."
     },
-    "menu:shadow_distance": {
-      "name": "Odległość cieni",
-      "what": "Jak daleko obiekty wciąż dostają ostre cienie. Domyślne 100% to stan z premiery. 50% daje od kilku do 10% więcej FPS na starszych procesorach i Steam Deck; dalekie cienie stają się miększe, bliskie bez zmian."
-    },
     "menu:haze_fringe": {
       "name": "Kolorowa obwódka mgiełki",
       "what": "Aberracja chromatyczna gry na jasnej mgiełce: żółte i niebieskie krawędzie wokół obiektów na tle mgły, najsilniejsze ku krawędziom ekranu. Ostry antyaliasing (DLAA, DLSS) bardziej ją uwydatnia. Domyślne 0% daje czyste krawędzie; 100% = jak wydano."
@@ -748,7 +742,7 @@
     },
     "menu:slow_motion": {
       "name": "Poprawka zawieszenia w zwolnionym tempie (60 FPS / odblokowane)",
-      "what": "Dwa momenty w grze są w zwolnionym tempie: skok na ogon Trico (s06_FallingBridge) i walący się most (s10_Pit). Działają w twojej liczbie klatek, bez spadku do 30 FPS. Możesz też pominąć zwolnione tempo.",
+      "what": "Dwa momenty w grze są w zwolnionym tempie: skok na ogon Trico (s06_FallingBridge) i walący się most (s10_Pit). Z Arico Engine działają w twojej liczbie klatek. Z Classic Engine gra spada w tym czasie do 30 FPS. Możesz też pominąć zwolnione tempo.",
       "choices": {
         "0": "Zachowaj zwolnione tempo (zalecane)",
         "1": "Pomiń zwolnione tempo"
@@ -1086,8 +1080,6 @@
     "The game's own sharpening filter. On by default: 100% is the original and the maximum (recommended).": "Własny filtr wyostrzający gry. Domyślnie włączony: 100% to oryginał i maksimum (zalecane).",
     "Fog distance": "Odległość mgły",
     "Where the fog starts and reaches full strength. Default 100% is as shipped; lower brings the fog closer.": "Gdzie mgła się zaczyna i osiąga pełną siłę. Domyślne 100% = jak wydano; niżej przybliża mgłę.",
-    "Shadow distance": "Odległość cieni",
-    "How far away objects still get sharp shadows. Default 100% is as shipped. 50% gives a few to 10% more FPS on older CPUs and the Steam Deck; far shadows get softer, near ones stay the same.": "Jak daleko obiekty wciąż dostają ostre cienie. Domyślne 100% to stan z premiery. 50% daje od kilku do 10% więcej FPS na starszych procesorach i Steam Deck; dalekie cienie stają się miększe, bliskie bez zmian.",
     "Haze color fringe": "Kolorowa obwódka mgiełki",
     "The game's chromatic aberration on the light haze: yellow and blue edges around objects against fog, strongest toward the screen edges. Sharp anti-aliasing (DLAA, DLSS) makes it stand out more. Default 0% gives clean edges; 100% is as shipped.": "Aberracja chromatyczna gry na jasnej mgiełce: żółte i niebieskie krawędzie wokół obiektów na tle mgły, najsilniejsze ku krawędziom ekranu. Ostry antyaliasing (DLAA, DLSS) bardziej ją uwydatnia. Domyślne 0% daje czyste krawędzie; 100% = jak wydano.",
     "Wind and foliage": "Wiatr i roślinność",
@@ -1151,7 +1143,7 @@
     "Keep the slow motion (advised)": "Zachowaj zwolnione tempo (zalecane)",
     "Skip the slow motion": "Pomiń zwolnione tempo",
     "Slow-motion freeze fix (60 FPS / unlocked)": "Poprawka zawieszenia w zwolnionym tempie (60 FPS / odblokowane)",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Dwa momenty są w zwolnionym tempie: skok na ogon Trico (s06_FallingBridge) i walący się most (s10_Pit). Działa od początku sceny.",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). On the Classic Engine the game drops to 30 FPS while they last. Applies when the scene starts.": "Dwa momenty są w zwolnionym tempie: skok na ogon Trico (s06_FallingBridge) i walący się most (s10_Pit). Z Classic Engine gra spada w tym czasie do 30 FPS. Działa od początku sceny.",
     "Texture cleanup after loads": "Czyszczenie tekstur po wczytaniu",
     "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "Po każdym wczytaniu etapu lub punktu kontrolnego zwalnia tekstury wcześniejszych etapów, których nowy nie używa. Bez tego zostają w pamięci wideo, aż zabraknie miejsca. W jednym teście utrzymało 69 FPS tam, gdzie gra spadła do 57 po 28 wczytaniach, ale w dłuższym teście gra i tak zwalniała po wielu wczytaniach (zgłoszenie #20), więc na razie jest domyślnie wyłączone. Wył. to oryginalne zachowanie emulatora.",
     "Keep GPU-only textures": "Zachowuj tekstury tylko z GPU",
@@ -1380,7 +1372,7 @@
     "Lite shadows": "Lekkie cienie",
     "On (lighter)": "Wł. (lżej)",
     "Leaves out the closest of the game's four shadow layers, as the game itself does in some areas. A few % more FPS on older CPUs and the Steam Deck; shadows close to the camera get a little softer. Off is as shipped.": "Pomija najbliższą z czterech warstw cieni gry, tak jak gra sama robi w niektórych miejscach. Kilka % więcej FPS na starszych procesorach i Steam Decku; cienie blisko kamery są trochę bardziej miękkie. Wył. to gra jak w dniu premiery.",
-    "Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with shadows at 50% distance, Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher.": "Przełącza naraz wszystkie ustawienia tej karty i paczkę tekstur, na żywo. Stock to gra jak w dniu premiery; Zalecane to domyślne; Słabszy PC to Stock z cieniami na 50% odległości, lekkimi cieniami i mapami cieni 1024 (nowy silnik), dla starszych lub słabszych komputerów. Twoje presety to pliki w folderze presets, widoczne też w launcherze.",
+    "Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher.": "Przełącza naraz wszystkie ustawienia tej karty i paczkę tekstur, na żywo. Stock to gra jak w dniu premiery; Zalecane to domyślne; Słabszy PC to Stock z lekkimi cieniami i mapami cieni 1024 (nowy silnik), dla starszych lub słabszych komputerów. Twoje presety to pliki w folderze presets, widoczne też w launcherze.",
     "Set: press and hold two or more buttons together, then let go. The keyboard quit key needs Ctrl or Alt with a letter or number, or an F key. Insert opens this menu.": "Ustaw: przytrzymaj razem dwa lub więcej przycisków, potem puść. Klawisz wyjścia na klawiaturze wymaga Ctrl lub Alt z literą lub cyfrą albo klawisza F. Insert otwiera to menu.",
     "Quit game (keyboard)": "Wyjście z gry (klawiatura)",
     "Press the key, for example Ctrl+X...": "Naciśnij klawisz, na przykład Ctrl+X...",

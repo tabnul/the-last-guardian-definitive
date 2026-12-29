@@ -2,7 +2,7 @@
 """Threading self-check of the new engine (issue 327). No AI inside, no normal renderer needed.
 
 Photographs each scene with the new engine twice over: once with all its threads on (the defaults, set "T") and once
-serial (set "S": the existing off-switches below), with the shot recipe (shot.py: same camera, game nearly stopped) and
+serial (set "S": the existing off-switches below), with the shot recipe (shot.py: same camera, game paused) and
 a burst of pictures per take (SHOT_BURST). A mistake in the order of work between threads shows as a picture that the
 serial run never makes: an object, floor or light that is missing, darker, or comes and goes between the pictures of one
 burst. The serial run is the reference; its own take-to-take and burst changes are the scene's noise.
@@ -27,7 +27,7 @@ memory guard fired.
 
 Score, per scene: the picture is cut into GRID tiles (default 16x9). For a pair of pictures, a tile's value is the share
 of its pixels whose largest colour difference is above 16. Two checks, each per tile:
-  flicker      the game nearly stands still during a burst, so its pictures should be equal: FLAGGED when T changes
+  flicker      the game stands still during a burst, so its pictures should be equal: FLAGGED when T changes
                within its bursts by more than S does + MARGIN points (default 5) and by more than twice that.
   wrong state  every T picture against the closest S picture; noise = the change between the first pictures of
                different takes (of S and of T: the game moment differs a little per take, so the boy, grass or a
@@ -61,7 +61,7 @@ Usage:
   --analyze score an OUT that already has its pictures, take nothing
 Needs: Python with numpy, ImageMagick, and what shot.py needs (on the box: source /home/runner/loop/build-env and run
 with /home/runner/diag/venv/bin/python). Every game start goes through shot.py and its GPU memory guard.
-The check sees only the moment of the photo of each scene (the game nearly stopped) and only this machine."""
+The check sees only the moment of the photo of each scene (the game paused) and only this machine."""
 import glob, json, os, re, subprocess, sys
 
 import numpy as np
@@ -307,7 +307,7 @@ def score(out, scene, sets, gx, gy, margin):
         if s != "T" and not proofs[s + "_ok"]:
             row[s] = None
             continue
-        # check 1, flicker: the game nearly stands still during a burst, so a tile that changes within the bursts of s
+        # check 1, flicker: the game stands still during a burst, so a tile that changes within the bursts of s
         # more than within those of the reference comes and goes between frames
         burst_s, _ = change(s, True)
         f_ex = burst_s - burst_ref
@@ -507,4 +507,5 @@ def main():
     sys.exit(1 if any(r["verdict"] != "CLEAN" for r in rows) else 0)
 
 
-main()
+if __name__ == "__main__":
+    main()

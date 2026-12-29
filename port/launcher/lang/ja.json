@@ -375,7 +375,7 @@
     "launcher.shadow_low": "低（1024）",
     "launcher.shadow_high": "高（4096）",
     "launcher.graphics_preset": "グラフィックプリセット",
-    "launcher.graphics_preset_hint": "すべての見た目設定とテクスチャパックを一度に切り替えます。Stockは発売時のままのゲームです。自分のプリセットはここかゲーム内メニュー(Insert、画像タブ)で保存できます。古いPCや性能の低いPC:低スペックPCを選んでください(Stockで影の距離50%、軽量シャドウ。解像度とFPSはそのまま)。Steam Deck:Steam Deck(実験的)を選んでください。低スペックPCに加えて1280x800、30 FPS、アップスケーリングなし、フレーム生成オフです。動作の様子を教えてください。",
+    "launcher.graphics_preset_hint": "すべての見た目設定とテクスチャパックを一度に切り替えます。Stockは発売時のままのゲームです。自分のプリセットはここかゲーム内メニュー(Insert、画像タブ)で保存できます。古いPCや性能の低いPC:低スペックPCを選んでください(Stockに軽量シャドウとシャドウマップ1024。解像度とFPSはそのまま)。Steam Deck:Steam Deck FSR 4(実験的)を選んでください。低スペックPCに加えて1280x800、30 FPS、FSR 4(クオリティ)、影のタイミングオン、モーションブラーとフレーム生成オフです。動作の様子を教えてください。",
     "launcher.preset_save": "プリセットとして保存",
     "launcher.preset_save_button": "保存",
     "launcher.preset_save_bad": "名前を入力してください(英字、数字、スペース、- または _。Stock、Recommended、Low-end PC、Steam Deck は不可)。",
@@ -388,8 +388,6 @@
     "launcher.grass_hint": "ゲームはほとんどの草を4フレームに1回しか動かさないため、高フレームレートではカクカクして見えます。オフは発売時のままです。",
     "launcher.effect_fog_distance": "霧の距離",
     "launcher.effect_fog_distance_hint": "霧が始まり、最大の濃さになる位置です。デフォルトの100%は発売時のまま。下げると霧が近づきます。",
-    "launcher.effect_shadow_distance": "影の距離",
-    "launcher.effect_shadow_distance_hint": "どこまで離れたオブジェクトにくっきりした影を付けるか。既定の100%は発売時のままです。50%で古いCPUやSteam DeckのFPSが数%から10%上がります。遠くの影は柔らかくなり、近くの影は変わりません。",
     "launcher.effect_haze_fringe": "もやの色にじみ",
     "launcher.effect_haze_fringe_hint": "明るいもやにかかるゲームの色収差です。霧を背にした物体の周りに黄色と青の縁が出て、画面端ほど強くなります。シャープなアンチエイリアス（DLAA、DLSS）では目立ちやすくなります。デフォルトの0%ではきれいな縁に、100%は発売時のままです。",
     "launcher.effect_boy_wind": "少年への風（髪 + 服）",
@@ -686,10 +684,6 @@
       "name": "霧の距離",
       "what": "霧が始まり、最大の濃さになる位置です。デフォルトの100%は発売時のまま。下げると霧が近づきます。"
     },
-    "menu:shadow_distance": {
-      "name": "影の距離",
-      "what": "どこまで離れたオブジェクトにくっきりした影を付けるか。既定の100%は発売時のままです。50%で古いCPUやSteam DeckのFPSが数%から10%上がります。遠くの影は柔らかくなり、近くの影は変わりません。"
-    },
     "menu:haze_fringe": {
       "name": "もやの色にじみ",
       "what": "明るいもやにかかるゲームの色収差です。霧を背にした物体の周りに黄色と青の縁が出て、画面端ほど強くなります。シャープなアンチエイリアス（DLAA、DLSS）では目立ちやすくなります。デフォルトの0%ではきれいな縁に、100%は発売時のままです。"
@@ -743,7 +737,7 @@
     },
     "menu:slow_motion": {
       "name": "スローモーションのフリーズ修正（60 FPS / 上限なし）",
-      "what": "ゲーム中の2つの場面はスローモーションになります：トリコの尻尾へのジャンプ（s06_FallingBridge）と崩れる橋（s10_Pit）。30 FPSに落とさず、お使いのフレームレートのまま動きます。スローモーションをスキップすることもできます。",
+      "what": "ゲーム中の2つの場面はスローモーションになります：トリコの尻尾へのジャンプ（s06_FallingBridge）と崩れる橋（s10_Pit）。Arico Engine ではお使いのフレームレートのまま動きます。Classic Engine ではその間、ゲームが 30 FPS に下がります。スローモーションをスキップすることもできます。",
       "choices": {
         "0": "スローモーションを残す（推奨）",
         "1": "スローモーションをスキップ"
@@ -1077,8 +1071,6 @@
     "The game's own sharpening filter. On by default: 100% is the original and the maximum (recommended).": "ゲーム自身のシャープ化フィルターです。デフォルトでオン：100%がオリジナルかつ最大です（推奨）。",
     "Fog distance": "霧の距離",
     "Where the fog starts and reaches full strength. Default 100% is as shipped; lower brings the fog closer.": "霧が始まり、最大の濃さになる位置です。デフォルトの100%は発売時のまま。下げると霧が近づきます。",
-    "Shadow distance": "影の距離",
-    "How far away objects still get sharp shadows. Default 100% is as shipped. 50% gives a few to 10% more FPS on older CPUs and the Steam Deck; far shadows get softer, near ones stay the same.": "どこまで離れたオブジェクトにくっきりした影を付けるか。既定の100%は発売時のままです。50%で古いCPUやSteam DeckのFPSが数%から10%上がります。遠くの影は柔らかくなり、近くの影は変わりません。",
     "Haze color fringe": "もやの色にじみ",
     "The game's chromatic aberration on the light haze: yellow and blue edges around objects against fog, strongest toward the screen edges. Sharp anti-aliasing (DLAA, DLSS) makes it stand out more. Default 0% gives clean edges; 100% is as shipped.": "明るいもやにかかるゲームの色収差です。霧を背にした物体の周りに黄色と青の縁が出て、画面端ほど強くなります。シャープなアンチエイリアス（DLAA、DLSS）では目立ちやすくなります。デフォルトの0%ではきれいな縁に、100%は発売時のままです。",
     "Wind and foliage": "風と植物",
@@ -1142,7 +1134,7 @@
     "Keep the slow motion (advised)": "スローモーションを残す（推奨）",
     "Skip the slow motion": "スローモーションをスキップ",
     "Slow-motion freeze fix (60 FPS / unlocked)": "スローモーションのフリーズ修正（60 FPS / 上限なし）",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "2つの場面はスローモーションになります：トリコの尻尾へのジャンプ（s06_FallingBridge）と崩れる橋（s10_Pit）。場面の開始時に適用されます。",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). On the Classic Engine the game drops to 30 FPS while they last. Applies when the scene starts.": "2つの場面はスローモーションになります：トリコの尻尾へのジャンプ（s06_FallingBridge）と崩れる橋（s10_Pit）。Classic Engine ではその間、ゲームが 30 FPS に下がります。場面の開始時に適用されます。",
     "Texture cleanup after loads": "ロード後のテクスチャ整理",
     "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "ステージやチェックポイントをロードするたびに、新しいステージで使わない以前のステージのテクスチャを解放します。これがないと、テクスチャはビデオメモリが不足するまで残ります。あるテストでは、28回のロード後にゲームが57 FPSに落ちた場面で69 FPSを保ちましたが、より長いテストではロードを重ねるとやはりゲームが遅くなったため（issue #20）、現在はデフォルトでオフです。オフはエミュレーター本来の動作です。",
     "Keep GPU-only textures": "GPU専用テクスチャを保持",
@@ -1369,7 +1361,7 @@
     "Lite shadows": "軽量シャドウ",
     "On (lighter)": "オン（軽量）",
     "Leaves out the closest of the game's four shadow layers, as the game itself does in some areas. A few % more FPS on older CPUs and the Steam Deck; shadows close to the camera get a little softer. Off is as shipped.": "ゲームの4つの影レイヤーのうち、カメラに最も近いものを省きます。ゲーム自体も一部のエリアでそうしています。古いCPUやSteam DeckでFPSが数%上がり、カメラ近くの影が少しやわらかくなります。オフは発売時のままです。",
-    "Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with shadows at 50% distance, Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher.": "このタブのすべての設定とテクスチャパックを一度にライブで切り替えます。Stockは発売時のまま、推奨は既定値、低スペックPCはStockで影の距離50%、軽量シャドウ、シャドウマップ1024(新エンジン)の、古いPCや性能の低いPC向けです。自分のプリセットはpresetsフォルダー内のファイルで、ランチャーにも表示されます。",
+    "Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher.": "このタブのすべての設定とテクスチャパックを一度にライブで切り替えます。Stockは発売時のまま、推奨は既定値、低スペックPCはStockに軽量シャドウとシャドウマップ1024(新エンジン)の、古いPCや性能の低いPC向けです。自分のプリセットはpresetsフォルダー内のファイルで、ランチャーにも表示されます。",
     "Set: press and hold two or more buttons together, then let go. The keyboard quit key needs Ctrl or Alt with a letter or number, or an F key. Insert opens this menu.": "設定: 2つ以上のボタンを同時に長押しして離します。キーボードの終了キーには、CtrlかAltと文字または数字、またはFキーが必要です。Insertでこのメニューを開きます。",
     "Quit game (keyboard)": "ゲーム終了（キーボード）",
     "Press the key, for example Ctrl+X...": "キーを押してください（例: Ctrl+X）...",

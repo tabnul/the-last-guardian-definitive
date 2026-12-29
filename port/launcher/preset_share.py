@@ -38,6 +38,9 @@ MAX_BYTES = 1 << 20
 # never exported, and skipped without a warning in files that still carry them.
 EXPORT_SETTINGS = {'vsync': 'bool', 'show_fps': 'bool', 'frame_rate': ('30', '60', '120', 'unlocked')}
 NOT_IN_PRESETS_SETTINGS = ('gpu_readbacks',)
+# Settings that are gone (the shadow distance: under 100% shadows only appeared close in front of the camera).
+# Older preset files still carry them: they are skipped without a warning.
+REMOVED_KEYS = frozenset(('shadow_distance',))
 SETTING_DEFAULTS = {'show_fps': False, **gfxlogic.SETTING_DEFAULTS}
 
 # ------------------------------------------------------------------ in-game graphics presets
@@ -47,7 +50,7 @@ SETTING_DEFAULTS = {'show_fps': False, **gfxlogic.SETTING_DEFAULTS}
 GAME_RECOMMENDED = {'dlaa': '1', 'smaa': '0', 'fsr1': '0', 'sharpen': '1', 'sharpness': '1.75',
                     'shadow_scale': '1', 'fov': '70', 'bloom': '100', 'dof': '100',
                     'motion_blur': '100', 'vignette_add': '0', 'ssao': '100', 'ssr': '100',
-                    'game_sharpen': '100', 'shadow_distance': '100', 'trico_feathers': '100',
+                    'game_sharpen': '100', 'trico_feathers': '100',
                     'boy_wind': '100', 'tree_wind': '100', 'fog_distance': '100', 'haze_fringe': '0',
                     'grass_smooth': '1', 'shadow_lite': '0', 'shadow_stagger': '0',
                     'color_adjust': '1', 'color_brightness': '0.00', 'color_contrast': '1.00',
@@ -55,9 +58,8 @@ GAME_RECOMMENDED = {'dlaa': '1', 'smaa': '0', 'fsr1': '0', 'sharpen': '1', 'shar
                     'texture_pack': 'off'}
 GAME_STOCK = {**GAME_RECOMMENDED, 'dlaa': '0', 'sharpen': '0', 'lod_bias': '0', 'aniso': '0', 'grass_smooth': '0',
               'haze_fringe': '100', 'color_adjust': '0', 'color_gamma': '1.00'}
-# Low-end PC (issues #85, #75): the Stock look (the lightest one) with shadows at 50% of their
-# distance, +3-10% FPS on a 4-core stand-in, hardly visible (user's live A/B 2026-11-16), and Lite
-# shadows (closest shadow layer left out, +6% in one stand-in run, look approved 2026-11-16). Built in
+# Low-end PC (issues #85, #75): the Stock look (the lightest one) with Lite shadows (closest shadow
+# layer left out, +6% in one stand-in run, look approved 2026-11-16). Built in
 # on both sides (tlg_settings.cpp ReadPresets); it keeps the player's resolution and frame rate.
 # Issue 373: also shadow maps at 1024 (shadow_scale 0, half the game's 2048; the new engine only, the
 # Classic renderer keeps 2048): +3 to 11% FPS on a weak AMD laptop chip, the most at low render sizes.
@@ -65,7 +67,7 @@ GAME_STOCK = {**GAME_RECOMMENDED, 'dlaa': '0', 'sharpen': '0', 'lod_bias': '0', 
 # way by the in-game menu (tlg_settings.cpp ReadPresets).
 LOWEND_NAME = 'Low-end PC'
 LOWEND_SHADOW_1024 = os.environ.get('TLG_LEGACY_LOWEND_SHADOW', '') != '1'
-GAME_LOWEND = {**GAME_STOCK, 'shadow_distance': '50', 'shadow_lite': '1',
+GAME_LOWEND = {**GAME_STOCK, 'shadow_lite': '1',
                **({'shadow_scale': '0'} if LOWEND_SHADOW_1024 else {})}
 # Steam Deck: two launcher-only entries in the preset list (the in-game menu cannot change the
 # engine; it changes the resolution only through its own Resolution row, issue 368). Both run the Arico Engine (renderer 'vulkan') at 1280x800 with the
@@ -179,7 +181,8 @@ def game_presets(folder):
             for line in path.read_text(encoding='utf-8').splitlines():
                 if '=' in line and not line.lstrip().startswith('#'):
                     key, value = line.split('=', 1)
-                    values[key.strip()] = backports_table.current_value(key.strip(), value.strip())
+                    if key.strip() not in REMOVED_KEYS:
+                        values[key.strip()] = backports_table.current_value(key.strip(), value.strip())
         except OSError:
             continue
         result.append((path.stem, values))
@@ -397,7 +400,7 @@ def parse_preset(data, profile=''):
         except ValueError:
             problems.append(Problem('bad_setting', f'{key} = {_short(value)}', False))
     for item_id, value in raw_items.items():
-        if item_id in backports_table.NOT_IN_PRESETS:
+        if item_id in backports_table.NOT_IN_PRESETS or item_id.removeprefix('menu:') in REMOVED_KEYS:
             continue
         item = by_id.get(item_id)
         if item is None:
