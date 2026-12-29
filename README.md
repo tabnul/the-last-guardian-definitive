@@ -13,10 +13,9 @@
 
 <p align="center"><i>A fan project, by fans, for fans.</i></p>
 
-An unofficial Windows and Linux PC port of The Last Guardian (PS4). The game code runs natively on
-your CPU. The graphics go through the [Arico Engine](docs/arico-engine.md) by @thearturord, which
-hands the game's drawing straight to your graphics card: fast, and true to the game at high frame
-rates. The port adds
+An unofficial native PC port of The Last Guardian (PS4) for Windows and Linux. The game code runs
+directly on your CPU, and the [Arico Engine](#the-arico-engine) by @thearturord hands the game's
+drawing straight to your graphics card, without emulating the PS4's graphics chip. The port adds
 DLSS and FSR, frame generation, ultrawide support, an optional texture pack, an in-game graphics menu
 and a [photo mode](#photo-mode).
 It also brings back many
@@ -34,21 +33,38 @@ see [Cut and hidden content](#cut-and-hidden-content) and the [full guide](docs/
 
 No game files are included. You need your own copy, dumped from your own PS4.
 
-**Contents:** [Features](#features) · [Get started](#get-started) · [Graphics](#graphics) · [Photo mode](#photo-mode) ·
+**Contents:** [The Arico Engine](#the-arico-engine) · [Features](#features) · [Get started](#get-started) · [Graphics](#graphics) · [Photo mode](#photo-mode) ·
 [Cut and hidden content](#cut-and-hidden-content) · [Sound](#sound) · [Soundtrack](#soundtrack) ·
 [Controllers and languages](#controllers-and-languages) · [For testers](#for-testers) ·
 [Building](#building) · [Credits](#credits)
+
+## The Arico Engine
+
+<p align="center"><a href="docs/arico-engine.md"><img src="docs/screenshots/arico.jpg" alt="Trico in the armored helmet, horns glowing" width="480"></a></p>
+
+The Arico Engine draws the game. It is our own translation layer, built by @thearturord for this one
+game: it takes what the game wants to draw and hands it straight to your graphics card.
+
+- **Made for this game.** Arico knows how The Last Guardian draws. It listens in at more
+  than 500 places in the game, catches each drawing call where it is made, and passes it on in
+  Vulkan, the language your graphics card understands.
+- **Fast, on every PC.** With no emulated graphics chip in between, your processor is free for the
+  game. The 10 heaviest scenes average 32.3 FPS on a Steam Deck with FSR 4.
+- **The game as designed, at high frame rates.** Trico, the physics and the timers behave as they
+  should at 60 FPS and beyond, not only at 30. See [High frame rates](#high-frame-rates).
+- **Everything on board.** DLSS, FSR, XeSS, frame generation, HDR, ultrawide and texture packs all
+  work on it.
+- **Ready for more.** The engine draws every frame itself, so ray-traced shadows and real light
+  shafts are now within reach.
+
+> ### [Read more about the Arico Engine: how it works, the numbers and what comes next →](docs/arico-engine.md)
 
 ## Features
 
 **Made by us, not in any version of the game:**
 
-- **[Arico Engine](docs/arico-engine.md):** a graphics engine by
-  @thearturord that skips the PS4 emulation layer. Faster on every PC than the Classic Engine of earlier
-  releases (60% on a Steam Deck in the heaviest scenes), the game as designed at high frame rates, and built for the future, with ray tracing and
-  more within reach.
-  It is the only engine now. The last release with the Classic Engine is
-  [v0.99.3](https://github.com/tabnul/the-last-guardian-definitive/releases/tag/v0.99.3-release).
+- **[Arico Engine](#the-arico-engine):** our own graphics engine, by @thearturord, made for this
+  one game. Fast, true to the game at high frame rates, and built for the future.
 - **[Photo mode](#photo-mode):** freeze the world, fly a free camera anywhere and save lossless
   PNG screenshots at full render resolution.
 - **[Free camera, live world](#photo-mode):** unfreeze the world and keep the free camera. Watch
@@ -92,7 +108,7 @@ No game files are included. You need your own copy, dumped from your own PS4.
   textures look rough up close on a modern screen. Our
   [generator](https://github.com/tabnul/ps4-texturepack-generator) builds a 4x texture pack from
   your own copy, with more detail in stone, moss, wood and cloth. Optional, and you can switch
-  it on and off while you play. New (experimental): the launcher can build it for you, with
+  it on and off while you play. New: the launcher can build it for you, with
   nothing to install.
 - **[Realistic tree shade](#graphics):** the game lights its trees oddly. The inside of a
   crown is as bright as the outside, so the trees look flat and over-exposed, with no shade
@@ -134,7 +150,7 @@ No game files are included. You need your own copy, dumped from your own PS4.
 
 - Windows and Linux builds
 - DLSS, FSR 4, FSR 3.1 and XeSS anti-aliasing and upscaling, and DLSS or FSR frame generation
-- Any resolution including 21:9 ultrawide (32:9 experimental), and 30, 60 or unlocked FPS
+- Any resolution including 21:9 and 32:9 ultrawide, and 30, 60 or unlocked FPS
 - An in-game settings menu (**Insert**, or **PC Settings** in the game's Options) with presets, shadows, field of view, effects, colour and HDR10
 - Shader recipes against stutter
 - [Made for high frame rates](#high-frame-rates): things the PS4 game counted per frame now follow real time
@@ -210,8 +226,8 @@ own Options list (title screen and pause menu); the launcher has the same settin
 Each setting shows what the game originally used and what we recommend.
 
 - **Resolution:** the game renders at your window size, 21:9 and 32:9 included. At 21:9 the menus
-  and subtitles are laid out for the wider screen. 32:9 is experimental: some overlays and menus
-  are still off.
+  and subtitles are laid out for the wider screen. At 32:9 some overlays and
+  menus are still off.
 - **Anti-aliasing and upscaling:** DLSS, FSR 4, FSR 3.1 or Intel XeSS, using the game's own
   motion vectors. XeSS (XeSS Native AA, or Quality to Performance) is Windows only: Intel ships it
   as a Windows library, so on Linux the choice is greyed out.
@@ -226,7 +242,7 @@ Each setting shows what the game originally used and what we recommend.
   The frame rate limit in the port's menu caps it at 30, 60, 90, 120 or 240 (or Unlimited); 90 and
   up only matter in the unlocked mode. See [High frame rates](#high-frame-rates) for what the port
   corrects above 30 FPS.
-- **Steam Deck (experimental):** the **Steam Deck FSR 4** entry in the launcher's preset list,
+- **Steam Deck:** the **Steam Deck FSR 4** entry in the launcher's preset list,
   next to Stock and Recommended. It sets
   1280x800 with Quality upscaling, a 30 FPS lock, no frame generation, lighter shadows,
   shadow timing and two Steam Deck debug flags. Ambient occlusion and the far landscape stay on.
@@ -254,8 +270,8 @@ Each setting shows what the game originally used and what we recommend.
   <img src="docs/screenshots/crops/LEAF_TREE_PAIR.png" alt="tree crown, tree shade off on the left and medium on the right">
 - **Texture pack (optional):** [ps4-texturepack-generator](https://github.com/tabnul/ps4-texturepack-generator)
   makes a 4x texture pack from your own copy. It can be switched on and off while you play.
-  **Experimental:** *Image* > *Texture pack* > *Build a texture pack…* in the launcher downloads
-  a ready-made kit for NVIDIA, AMD (experimental) or CPU, on Windows and Linux, and builds the pack
+  *Image* > *Texture pack* > *Build a texture pack…* in the launcher downloads
+  a ready-made kit for NVIDIA, AMD or CPU, on Windows and Linux, and builds the pack
   for you. For now it upscales every texture, which needs about 160 GB free while building and
   80 GB for the pack; a lighter build is planned in
   [issue #43](https://github.com/tabnul/the-last-guardian-definitive/issues/43). See
@@ -272,7 +288,7 @@ The in-game menu also has:
 | Textures | LOD bias, anisotropic filtering up to 16x |
 | Colour | Brightness, contrast, saturation, gamma, HDR10 |
 | Menu buttons | [Cross or Circle to confirm](docs/menu-buttons.md) |
-| Japanese text | Experimental, EU CUSA03745 1.03 only, see [docs/japanese.md](docs/japanese.md) |
+| Japanese text | EU CUSA03745 1.03 only, see [docs/japanese.md](docs/japanese.md) |
 
 Settings that made no visible difference were left out; see
 [docs/graphics-investigation.md](docs/graphics-investigation.md).
@@ -458,6 +474,11 @@ trigger points, check for stick drift, and remap keyboard and mouse. See
   the same way. It quits the way the game's own Quit does, so settings and progress are saved.
   The game's pause menu (Options) shows your current buttons for quit, the port's menu and
   the QA menu.
+- **The developers' own Exit Game option:** we brought it back, in the start menu and the pause
+  menu. Its picture and its "are you sure" question were still on the PS4 disc, hidden and
+  unfinished, but already in every language of the game. A PS4 game has no need for an Exit
+  Game option, so it strongly suggests that the developers once had a PC version in mind.
+  Idea by @TruePCgamer, thank you!
 - **Your own button combos:** the quit combo, the port's menu and the QA menu
   can each be set to other buttons, on the launcher's **Controller** page (Combos) or
   under Controls in the port's menu. The quit combo is always held for 2 seconds.
@@ -508,7 +529,8 @@ Thanks to everyone whose work this builds on.
 - [HayatoG/tlg_pc](https://github.com/HayatoG/tlg_pc): the original port this one was forked from.
 - [gow3_pc](https://github.com/FelipePrado0/gow3_pc) and [bloodborne_pc](https://github.com/deadinside28/bloodborne_pc):
   the loader and PS4 system layer it started from. [shadPS4](https://github.com/shadps4-emu/shadPS4):
-  the shader translator in the offline shader tool.
+  the shader translator in the separate shader tool, and some smaller building blocks
+  ([port/UPSTREAM.md](port/UPSTREAM.md)).
 - @illusionyy and @DanielSvoboda: the GoldHEN level select, QA menu and bridge fix patches.
 - [kanjieater](https://github.com/kanjieater): Cross/Circle menu confirmation and the EU 1.03
   Japanese text option.

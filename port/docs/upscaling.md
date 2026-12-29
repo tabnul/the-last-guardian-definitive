@@ -45,7 +45,7 @@ in-game menu show the exact size for your output in the Quality hint.
 | 3840x1600 | 3840x1600 | 2560x1066 | 2258x942 | 1920x800 | 1280x534 |
 | 3840x2160 | 3840x2160 | 2560x1440 | 2258x1270 | 1920x1080 | 1280x720 |
 
-## Supersampling (experimental)
+## Supersampling
 
 The Quality row ends with two supersampling choices: 150 % and 200 % (`preset=5` / `preset=6`
 in `tlg.ini`, or `TLG_UPSCALE_PRESET=5|6` for one run). Quality is one choice, so supersampling

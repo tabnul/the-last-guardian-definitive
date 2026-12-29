@@ -14,9 +14,9 @@ set to *Off* (the default).
 installed, and it checks disk space first. Building by hand with the generator is the fallback, for
 example when the launcher build does not work on your system.
 
-### From the launcher (experimental, advised)
+### From the launcher (advised)
 
-*Image* > *Texture pack* > **Build a texture pack… (experimental)**. Pick the graphics card kind
+*Image* > *Texture pack* > **Build a texture pack…**. Pick the graphics card kind
 and a pack name, then press **Start**. The launcher does the rest:
 
 1. It downloads a ready-made generator kit for your system and card, once. The kit holds Python,
@@ -30,7 +30,7 @@ and a pack name, then press **Start**. The launcher does the rest:
 | Card | Kit | Download / on disk |
 |---|---|---|
 | NVIDIA RTX 20 or newer | CUDA | Windows 1.9 / 4.7 GB, Linux 2.6 / 7.5 GB |
-| AMD (experimental) | Windows DirectML, Linux ROCm | Windows 0.2 / 1.4 GB, Linux 5.7 / 15.8 GB |
+| AMD | Windows DirectML, Linux ROCm | Windows 0.2 / 1.4 GB, Linux 5.7 / 15.8 GB |
 | Other (GTX 10 and older, Intel) | CPU only | 0.1-0.2 / 0.7-1.4 GB; a build takes days |
 
 Before you start:
