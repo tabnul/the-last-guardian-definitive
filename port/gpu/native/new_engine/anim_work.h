@@ -10,6 +10,8 @@ namespace Core::NewEngine::AnimWork {
 
 /// On or off, between two steps (main thread)
 void Switch(bool on);
+/// Which of the functions are ours, one bit each (/new_engine?anim_work=bits, live; all by default)
+void SetBits(u32 bits);
 /// Every result of ours compared with the game's own (/new_engine?anim_check=1)
 void SetCheck(bool on);
 [[nodiscard]] u64 FindHandler(const char* name);
