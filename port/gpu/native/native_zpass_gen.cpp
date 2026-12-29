@@ -281,6 +281,57 @@ struct Step {
     u8 lane{0};     // P1: 0 the engine's thread draws it, 1 the worker, 2 the worker draws it and the engine's thread sets its state (the pass's last primitive: the context's end state)
 };
 
+/// A pass's plan (Plan and its sisters), one for each thread, used again from pass to pass: the vectors keep their memory (they grew from empty at every pass), every other field
+/// starts new. A pass inside a pass gets a plan of its own.
+template <class P>
+class KeptPlan {
+    struct Slot {
+        P plan;
+        bool taken{};
+    };
+    static Slot& Mine() {
+        static thread_local Slot slot;
+        return slot;
+    }
+    std::unique_ptr<P> own;
+    P* plan{};
+    bool* taken{};
+
+public:
+    KeptPlan() {
+        Slot& slot = Mine();
+        if (slot.taken) {
+            own = std::make_unique<P>();
+            plan = own.get();
+            return;
+        }
+        slot.taken = true;
+        taken = &slot.taken;
+        plan = &slot.plan;
+        P fresh{};
+        const auto keep = [](auto& kept, auto& into) {
+            kept.clear();
+            into.swap(kept);
+        };
+        if constexpr (requires { fresh.reasons; }) { keep(slot.plan.reasons, fresh.reasons); }
+        if constexpr (requires { fresh.batches; }) { keep(slot.plan.batches, fresh.batches); }
+        if constexpr (requires { fresh.steps; }) { keep(slot.plan.steps, fresh.steps); }
+        if constexpr (requires { fresh.nodes; }) { keep(slot.plan.nodes, fresh.nodes); }
+        if constexpr (requires { fresh.culled; }) { keep(slot.plan.culled, fresh.culled); }
+        slot.plan = std::move(fresh);
+    }
+    ~KeptPlan() {
+        if (taken != nullptr) {
+            *taken = false;
+        }
+    }
+    KeptPlan(const KeptPlan&) = delete;
+    KeptPlan& operator=(const KeptPlan&) = delete;
+    P& Get() {
+        return *plan;
+    }
+};
+
 struct Plan {
     bool scanned{false};
     std::vector<const char*> reasons;
@@ -739,7 +790,12 @@ void ScanImpl(ScanArgs& args) {
         plan.Decline("batch list unreadable");
         return;
     }
-    std::unordered_map<u64, MatInfo> materials;
+    // (one for each thread, its nodes used again: a pass asked the heap for one per material)
+    static thread_local std::unordered_map<u64, MatInfo> materials;
+    static thread_local std::vector<std::unordered_map<u64, MatInfo>::node_type> spare_materials;
+    while (!materials.empty()) {
+        spare_materials.push_back(materials.extract(materials.begin()));
+    }
     for (u32 b = 0; b < batch_count; ++b) {
         const u64 batch = R<u64>(batch_array + u64{b} * 8);
         if (batch == 0) {
@@ -870,7 +926,16 @@ void ScanImpl(ScanArgs& args) {
             const u64 material = R<u64>(record + 0x18);
             auto found = materials.find(material);
             if (found == materials.end()) {
-                found = materials.emplace(material, ReadMaterial(material, default_kind)).first;
+                const MatInfo read = ReadMaterial(material, default_kind);
+                if (spare_materials.empty()) {
+                    found = materials.emplace(material, read).first;
+                } else {
+                    auto node = std::move(spare_materials.back());
+                    spare_materials.pop_back();
+                    node.key() = material;
+                    node.mapped() = read;
+                    found = materials.insert(std::move(node)).position;
+                }
             }
             const MatInfo& info = found->second;
             if (!info.ok) {
@@ -4000,7 +4065,8 @@ void GenerateWet(Target& t, const WetPlan& p) {
     const u64 ring = static_cast<u64>(static_cast<s64>(R<s32>(Wsys + 0x78)) ^ 1);
     const u64 list_count_at = Wsys + 0xa8 + ring * 0x18;
     // the objects with render data that is in use (the list the engine builds before it starts)
-    std::vector<u64> wet_objects;
+    static thread_local std::vector<u64> wet_objects; // (keeps its memory from pass to pass)
+    wet_objects.clear();
     if (const u32 n = R<u32>(list_count_at); n != 0) {
         const u64 array = R<u64>(Wsys + 0xa0 + ring * 0x18);
         for (u32 i = 0; i < n; ++i) {
@@ -5233,7 +5299,8 @@ void ParWorkG(ParTask& task, u32 index) {
     if (Core::TestDelay::GSkip()) [[unlikely]] { // bound test: no walk, no jobs (the caller still closes the placeholder and frees the slot)
         return;
     }
-    GPlan plan;
+    KeptPlan<GPlan> kept_plan;
+    GPlan& plan = kept_plan.Get();
     plan.mode = static_cast<u32>(task.mode);
     plan.flags = static_cast<u32>(task.flags);
     plan.query_mode = static_cast<u32>(task.query_mode);
@@ -5450,7 +5517,8 @@ void ParWork(ParTask& task, u32 index) {
     }
     ParState& ps = PS();
     State& s = S();
-    Plan plan;
+    KeptPlan<Plan> kept_plan;
+    Plan& plan = kept_plan.Get();
     const u64 rd = reinterpret_cast<u64>(ps.rd_snapshots[task.slot].data()); // the render device as the hand-over left it
     ScanArgs scan_args{&plan, rd, ParListFor(task.slot, true), &s.table, true};
     {
@@ -6634,7 +6702,8 @@ bool HandlePass(u64 render_device, u64 desc, u64 original_loop) {
         }
     }
     State& s = S();
-    Plan plan;
+    KeptPlan<Plan> kept_plan;
+    Plan& plan = kept_plan.Get();
     ScanArgs scan_args{&plan, render_device, desc, &s.table};
     // the scan and the learning read the engine's objects: guarded, and under the state lock for the table
     bool handled_view = false;
@@ -6745,7 +6814,8 @@ bool HandleGBuffer(u64 render_device, u64 mode, u64 list, u64 args, u64 flags, u
     }
     State& s = S();
     GStats& gs = GS();
-    GPlan plan;
+    KeptPlan<GPlan> kept_plan;
+    GPlan& plan = kept_plan.Get();
     plan.mode = static_cast<u32>(mode);
     plan.flags = static_cast<u32>(flags);
     plan.query_mode = static_cast<u32>(query_mode);
@@ -6808,7 +6878,8 @@ bool HandleForward(u64 render_device, u64 a1, u64 a2, u64 list, u64 mode, u64 or
     using Loop = void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64);
     State& s = S();
     FStats& fs = FS();
-    FPlan plan;
+    KeptPlan<FPlan> kept_plan;
+    FPlan& plan = kept_plan.Get();
     plan.render_device = render_device;
     plan.a1 = a1;
     plan.a2 = a2;
@@ -6873,7 +6944,8 @@ bool HandleDecal(u64 render_device, u64 view, u64 a3, u64 a4, u64 desc, u32 flag
     };
     State& s = S();
     DStats& ds = DS();
-    DPlan plan;
+    KeptPlan<DPlan> kept_plan;
+    DPlan& plan = kept_plan.Get();
     plan.render_device = render_device;
     plan.view = view;
     plan.a3 = a3;
@@ -6945,7 +7017,8 @@ bool HandleSkin(u64 system, u64 scene, u64 async_flag, u64 original_loop) {
     using Loop = void(PS4_SYSV_ABI*)(u64, u64, u64);
     State& s = S();
     SStats& ss = SS();
-    SkinPlan plan;
+    KeptPlan<SkinPlan> kept_plan;
+    SkinPlan& plan = kept_plan.Get();
     plan.system = system;
     plan.scene = scene;
     plan.async = (async_flag & 0xff) != 0;
@@ -7008,7 +7081,8 @@ bool HandleWet(u64 system, u64 ctx, u64 scene, u64 original_loop) {
     using Loop = void(PS4_SYSV_ABI*)(u64, u64, u64);
     State& s = S();
     WStats& ws = WS();
-    WetPlan plan;
+    KeptPlan<WetPlan> kept_plan;
+    WetPlan& plan = kept_plan.Get();
     plan.system = system;
     plan.ctx = ctx;
     plan.scene = scene;
