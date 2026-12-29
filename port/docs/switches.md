@@ -449,7 +449,6 @@ Read by the launcher, build.sh and the packaging and test scripts, not by the ga
 | `TLG_SPEC_NAME` | name (required) | build | Name of the frozen launcher executable. |
 | `TLG_SPEC_ROOT` | path to port/ (required) | build | Root folder PyInstaller freezes the launcher from. |
 | `TLG_SPEC_TK` | file name (required) | build | Launcher script under launcher/ that PyInstaller freezes. |
-| `TLG_TAIL_CLIMB_FIX` | 1/true/yes/on, any case (default off in code; launcher sets 1) | player | Applies the tail_climb_fix eboot patches (DeformableBridge SolveMove, PR #171) against stutter and sliding on Trico's tail. Debug > Flags, ticked. |
 | `TLG_TEST_NO_GPU` | any non-empty value (default unset) | build | `build.sh --test` skips CMake tests that need a GPU (ctest -LE gpu), for CI. |
 | `TLG_TEXPACK_KIT_URL` | URL or local folder (default github.com/tabnul/ps4-texturepack-generator/releases/download/kit-v1) | test | Where the texture-pack builder downloads its kit from. |
 | `TLG_LAUNCHER_NOTICE` | `0` = off (default on) | debug | The launcher's one-time message to a player who had the Classic Engine selected: it is gone, the game runs on the Arico Engine (settings.json `classic_notice_shown`). `0`: never shown (the tests set it: a message box waits for a click). |
