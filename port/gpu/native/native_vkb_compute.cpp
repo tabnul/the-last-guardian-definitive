@@ -2691,7 +2691,8 @@ void FrameDone() {
                 st.max_ns = ns, st.max_x = t.x, st.max_y = t.y, st.max_z = t.z;
             }
         }
-        std::erase_if(frame_timed, [&](const Timed& t) { return t.generation <= f.generation; });
+        // a submission begun earlier may finish later (several recorders, the send order of issue 85): its jobs stay until its own stamps come (64: one without stamps)
+        std::erase_if(frame_timed, [&](const Timed& t) { return t.generation == f.generation || t.generation + 64 < f.generation; });
         timed_ns += ns_total;
         timed_submit_max_ns = std::max(timed_submit_max_ns, ns_total);
         ++timed_submits;
