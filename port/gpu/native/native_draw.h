@@ -226,6 +226,10 @@ void BuildUserLayout(u64 ctx, u32 stage, u64 shader, u32 inputs_offset, bool tag
 /// staging table (`jcc + 0x138`), as MakeAscRecord does; the table pointers, the global table, the counter range and the immediate go into their registers.
 /// `unsupported_types` bit 31: a layout the builder does not know.
 void BuildAsyncLayout(u64 jcc, bool tags, UserLayout& out);
+/// Word `word` of the descriptor in a compute slot (kind as in UserLayout's tags; async context also 6 the counter range, 7 the immediate), as BuildAsyncLayout / BuildUserLayout (stage 5) place it. False: no usable object there.
+bool ComputeDescriptorWord(u64 ctx, bool async, u32 kind, u32 slot, u32 word, u32& out);
+/// While true on this thread, a tag's low byte is the number of its word in the descriptor (TagOf does not know those tags).
+inline thread_local bool t_number_the_tags = false;
 /// V4: the fixed-function state of the draw the device context `ctx` is about to make, from its blend, rasterizer and depth-stencil objects, topology and viewport (cached per state;
 /// null when one is missing or holds a value Vulkan has no equivalent for)
 [[nodiscard]] const VkbVulkan::FixedState* FixedStateOf(u64 ctx);

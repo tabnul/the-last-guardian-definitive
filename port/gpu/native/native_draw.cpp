@@ -2307,7 +2307,7 @@ void BuildUserLayoutImpl(u64 ctx, u32 stage, u64 shader, u32 inputs_offset, bool
     s32 eud_ptr = -1;
     const auto tag = [](u32 kind, u32 slot, u32* words, u32 size) {
         for (u32 i = 0; i < size; ++i) {
-            words[i] = 0x5a000000u | kind << 20 | slot << 8;
+            words[i] = 0x5a000000u | kind << 20 | slot << 8 | (t_number_the_tags ? i : 0u);
         }
     };
     const auto put = [&](u32 start, const u32* words, u32 size) {
@@ -2467,6 +2467,55 @@ void BuildUserLayoutImpl(u64 ctx, u32 stage, u64 shader, u32 inputs_offset, bool
     }
 }
 
+bool ComputeDescriptorWordImpl(u64 ctx, bool async, u32 kind, u32 slot, u32 word, u32& out) {
+    if (async && kind == 7) { // the immediate
+        out = Rd<u32>(ctx, 0x1944);
+        return true;
+    }
+    if (async && kind == 6) { // the counter range: the context's own, or the counters' place when a view with a counter is bound
+        const u64 shader = Rd<u64>(ctx, 0x1d10);
+        out = Rd<u32>(ctx, 0x1940);
+        for (u32 mask = Rd<u32>(shader, 0x100), index = 0; mask != 0 && index < 8; mask >>= 1, ++index) {
+            const u64 view = (mask & 1) != 0 ? Obj(Rd<u64>(ctx, 0x2118 + index * 8)) : 0;
+            if (view != 0 && Rd<u32>(view, 0x44) == 1 && (Rd<u8>(view, 0x50) & 2) != 0) {
+                out = Rd<u32>(ctx, 0x22f8) << 16 | 0x10;
+            }
+        }
+        return true;
+    }
+    u64 table = 0;
+    u32 limit = 16;
+    switch (kind) {
+    case 1: table = async ? 0x1d18 : Ctx::ShaderResourceTable(5), limit = async ? 32 : 128; break;
+    case 2: table = async ? 0x2178 : Ctx::SamplerTable(5); break;
+    case 3: table = async ? 0x21f8 : Ctx::ConstantBufferTable(5); break;
+    case 4: table = async ? 0x2118 : 0x2098, limit = 8; break;
+    default: return false;
+    }
+    if (slot >= limit || word >= 8) {
+        return false;
+    }
+    const u64 object = Obj(Rd<u64>(ctx, table + slot * 8));
+    if (object == 0) {
+        return false;
+    }
+    if (kind == 2 || kind == 3) {
+        out = word < 4 ? Rd<u32>(object, (kind == 2 ? 0x64 : 0x60) + word * 4) : 0;
+        return true;
+    }
+    const u32 type = Rd<u32>(object, 0x44);
+    const bool buffer = type == 1 || (kind == 1 && type == 0xb);
+    if (buffer && word >= 4) {
+        out = 0;
+        return true;
+    }
+    out = Rd<u32>(object, (kind == 1 ? (buffer ? 0x78 : 0x58) : (buffer ? 0x74 : 0x54)) + word * 4);
+    if (async && kind == 1 && buffer) { // the engine rewrites two fields of the V# first (BuildAsyncLayoutImpl)
+        out = word == 1 ? (out & 0xffff0fffu) | 0xb000u : word == 3 ? (out & 0xc7ffffffu) | 0x18000000u : out;
+    }
+    return true;
+}
+
 /// V3a part 2 (see BuildAsyncLayout in native_draw.h): the async context's user data, placed as MakeAscRecord places it, with the engine objects' descriptors or a tag per slot.
 void BuildAsyncLayoutImpl(u64 jcc, bool tags, UserLayout& out) {
     out = {};
@@ -2505,7 +2554,7 @@ void BuildAsyncLayoutImpl(u64 jcc, bool tags, UserLayout& out) {
     std::array<u32, 8> words{};
     const auto tag = [&](u32 kind, u32 slot, u32 dwords) {
         for (u32 k = 0; k < dwords; ++k) {
-            words[k] = 0x5a000000u | kind << 20 | slot << 8;
+            words[k] = 0x5a000000u | kind << 20 | slot << 8 | (t_number_the_tags ? k : 0u);
         }
     };
     const auto read = [&](u64 address, u32 dwords) {
@@ -2591,11 +2640,12 @@ void BuildAsyncLayoutImpl(u64 jcc, bool tags, UserLayout& out) {
         pointer(Rd<u8>(offs, 8 + k), table_address + Rd<u16>(offs, table_offsets[k]) * 4ull);
     }
     pointer(Rd<u8>(offs, 0xc), Rd<u64>(jcc, 0x118)); // the global table
+    const bool numbered = tags && t_number_the_tags; // kinds 6 and 7 of the numbered tags (ComputeDescriptorWord)
     if (const u32 start = Rd<u8>(offs, 0xd); start != 0xff) {
-        start < 16 ? (void)(out.sgpr[start] = counter_range) : (void)(ok = false);
+        start < 16 ? (void)(out.sgpr[start] = numbered ? 0x5a600000u : counter_range) : (void)(ok = false);
     }
     if (const u32 start = Rd<u8>(offs, 0xe); start != 0xff) {
-        start < 16 ? (void)(out.sgpr[start] = Rd<u32>(jcc, 0x1944)) : (void)(ok = false);
+        start < 16 ? (void)(out.sgpr[start] = numbered ? 0x5a700000u : Rd<u32>(jcc, 0x1944)) : (void)(ok = false);
     }
     if (!ok) {
         out.unsupported_types |= 1u << 31;
@@ -15449,6 +15499,9 @@ void IssueInlineAutoDraw(u64 ctx, u32 count, u64 site_ghidra) {
 
 void BuildUserLayout(u64 ctx, u32 stage, u64 shader, u32 inputs_offset, bool tags, UserLayout& out) {
     BuildUserLayoutImpl(ctx, stage, shader, inputs_offset, tags, out);
+}
+bool ComputeDescriptorWord(u64 ctx, bool async, u32 kind, u32 slot, u32 word, u32& out) {
+    return ComputeDescriptorWordImpl(ctx, async, kind, slot, word, out);
 }
 void BuildAsyncLayout(u64 jcc, bool tags, UserLayout& out) {
     BuildAsyncLayoutImpl(jcc, tags, out);

@@ -264,6 +264,7 @@
 // count * 16 or * 4), taken again while the ids are written, then the buffer is closed (virtual + 0xc8). At the hook r13 = the render device, rbx = the view;
 // after: r13 = the render device, rcx = rbx = the view.
 
+#include "native/native_vkb_compute.h"
 #include "native/native_intrin.h"
 // the engine computes in plain float multiplies and adds (no fused multiply-add): keep ours the same, bit for bit
 #pragma clang fp contract(off)
@@ -2171,6 +2172,9 @@ using Update7 = void(PS4_SYSV_ABI*)(u64, u64, u32, u64, u64, u32, u32);
 /// The draw context's UpdateSubresource (virtual + 0xd0) of a whole buffer from `source`.
 void UpdateBuffer(u64 ctx, u64 buffer, u64 source) {
     reinterpret_cast<Update7>(R<u64>(R<u64>(ctx) + 0xd0))(ctx, buffer, 0, 0, source, 0, 0);
+    if (Core::Vkb::On()) {
+        Core::Vkb::Compute::NoteConstants(buffer, source);
+    }
 }
 u64 Virtual(u64 object, u64 offset) {
     return R<u64>(R<u64>(object) + offset);

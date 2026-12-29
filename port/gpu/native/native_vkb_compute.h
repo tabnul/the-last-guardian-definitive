@@ -16,6 +16,9 @@ namespace Core::Vkb::Compute {
 void Dispatch(u64 ctx, u32 x, u32 y, u32 z, u64 indirect_address);
 /// V3a part 2: a dispatch of the async compute context `jcc` (its own slot tables and offset-table layout; its append counters' initial values go into our GDS first)
 void DispatchAsync(u64 jcc, u32 x, u32 y, u32 z);
+/// The constant buffer `buffer` was just updated from `source` (the engine gave it new memory and a new stamp at + 0x160): the particle block's (0x1f0 bytes) record count and first
+/// record are kept for the dispatches that follow on this thread.
+void NoteConstants(u64 buffer, u64 source);
 
 /// After the frame's submission has finished (SubmitGraphics): the GPU time of its dispatches, by shader
 void FrameDone();

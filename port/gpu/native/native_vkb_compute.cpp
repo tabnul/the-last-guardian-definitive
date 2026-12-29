@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "native/trims.h"
 #include "native/native_vkb_aa.h"
 #include "native/native_vkb_shader_dump.h"
 #include "native/native_framewalk.h"
@@ -13,6 +14,7 @@
 
 #include "native/shadps4/video_core/renderer_vulkan/vk_common.h"
 
+#include <immintrin.h>
 #include <algorithm>
 #include <bit>
 #include <array>
@@ -83,6 +85,14 @@ struct Variant {
     bool async{}; ///< compiled for the async compute context
     bool ok{};
     u32 grid_x{0}; ///< native replacement module (research section 13): the game's 1x1x1 dispatch runs as grid_x groups (0: as the game asks)
+    /// Trims::FlatDirect: the words of the flat user data the shader reads and the descriptor word each one is; `flat_direct`: they are all of that kind
+    struct FlatWord {
+        u16 at{}, slot{};
+        u8 kind{}, word{};
+    };
+    std::vector<FlatWord> flat_words;
+    bool flat_direct{};
+    bool footprint{}; ///< a particle shader whose touched records are read from its inputs (Record, "lantern waits")
     std::vector<Core::Vkb::WriteWindow::Window> windows; ///< R5 (note 38): per buffer binding, the range one dispatch can write
 };
 
@@ -400,11 +410,89 @@ bool Ready() {
     return true;
 }
 
+/// Which dwords of the storage buffer at `binding` the module reads, each by a constant index (the flat user data). False: it is also used another way.
+bool WordsRead(std::span<const u32> spv, u32 binding, std::vector<std::pair<u32, u32>>& out) { // (dword, the pointer's id)
+    constexpr u32 OpEntryPoint = 15, OpConstant = 43, OpVariable = 59, OpAccessChain = 65, OpInBoundsAccessChain = 66, OpDecorate = 71, OpName = 5, Binding = 33;
+    std::unordered_set<u32> variables;
+    std::unordered_map<u32, u32> constants;
+    const auto each = [&](const auto& f) {
+        for (size_t at = 5; at < spv.size();) {
+            const u32 n = spv[at] >> 16, op = spv[at] & 0xffff;
+            if (n == 0 || at + n > spv.size() || !f(op, spv.subspan(at, n))) {
+                return false;
+            }
+            at += n;
+        }
+        return true;
+    };
+    if (!each([&](u32 op, std::span<const u32> w) {
+            if (op == OpDecorate && w.size() == 4 && w[2] == Binding && w[3] == binding) {
+                variables.insert(w[1]);
+            } else if (op == OpConstant && w.size() == 4) {
+                constants[w[2]] = w[3];
+            }
+            return true;
+        })) {
+        return false;
+    }
+    out.clear();
+    const bool ok = each([&](u32 op, std::span<const u32> w) {
+        if ((op == OpAccessChain || op == OpInBoundsAccessChain) && w.size() >= 4 && variables.contains(w[3])) {
+            const auto index = w.size() == 6 ? constants.find(w[5]) : constants.end();
+            if (index == constants.end()) {
+                return false;
+            }
+            out.push_back({index->second, w[2]});
+            return true;
+        }
+        if (op == OpVariable || op == OpDecorate || op == OpName || op == OpEntryPoint || op == OpConstant) {
+            return true;
+        }
+        for (size_t i = 1; i < w.size() && op >= 54 && op <= 71; ++i) { // functions, loads, stores, copies of the variable itself: not read word by word
+            if (variables.contains(w[i])) {
+                return false;
+            }
+        }
+        return true;
+    });
+    return ok && !variables.empty();
+}
+/// Whether anything comes of the value `id`: loads, copies and sums of it count only when something else uses their result (the translator loads the address of a table it has
+/// already followed and leaves it). A literal that happens to equal the id counts as a use.
+bool ValueUsed(std::span<const u32> spv, u32 id, u32 depth = 0) {
+    constexpr u32 OpName = 5, OpDecorate = 71, OpLoad = 61, OpCompositeConstruct = 80, OpCompositeExtract = 81, OpCopyObject = 83, OpBitcast = 124, OpIAdd = 128;
+    if (depth > 8) {
+        return true;
+    }
+    for (size_t at = 5; at < spv.size();) {
+        const u32 n = spv[at] >> 16, op = spv[at] & 0xffff;
+        if (n == 0 || at + n > spv.size()) {
+            return true;
+        }
+        const auto w = spv.subspan(at, n);
+        at += n;
+        if (op == OpName || op == OpDecorate) {
+            continue;
+        }
+        const bool passes_on = op == OpLoad || op == OpCompositeConstruct || op == OpCompositeExtract || op == OpCopyObject || op == OpBitcast || op == OpIAdd;
+        for (size_t i = 1; i < n; ++i) {
+            if (w[i] != id || (i == 2 && (passes_on || op == 65 || op == 66))) { // (its own definition)
+                continue;
+            }
+            if (!passes_on || i < 3 || ValueUsed(spv, w[2], depth + 1)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 /// Compiles the variant of the shader bound at `ctx` (mutex held)
 void BuildLayout(u64 ctx, u64 shader, bool async, bool tags, Core::NativeDraw::UserLayout& out) {
     async ? Core::NativeDraw::BuildAsyncLayout(ctx, tags, out) : Core::NativeDraw::BuildUserLayout(ctx, 5, shader, 0x28, tags, out);
 }
 
+bool JobCensusOn();
 void Compile(u64 ctx, u64 shader, Variant& v) {
     const u64 t0 = NowNs();
     const u64 gnm = Rd<u64>(shader, 0x120);
@@ -587,8 +675,40 @@ void Compile(u64 ctx, u64 shader, Variant& v) {
     v.info->user_data = std::span<const u32>{tagged.sgpr.data(), tagged.sgpr.size()};
     v.info->RefreshFlatBuf();
     const std::vector<u32> flat = v.info->flattened_ud_buf;
+    std::vector<u32> numbered; // the same walk with the words numbered
+    {
+        Core::NativeDraw::UserLayout numbers;
+        Core::NativeDraw::t_number_the_tags = true;
+        BuildLayout(ctx, shader, v.async, true, numbers);
+        Core::NativeDraw::t_number_the_tags = false;
+        v.info->user_data = std::span<const u32>{numbers.sgpr.data(), numbers.sgpr.size()};
+        v.info->RefreshFlatBuf();
+        numbered = v.info->flattened_ud_buf;
+    }
     v.info->user_data = real_ud;
     v.info->RefreshFlatBuf();
+    for (u32 i = 0; i < v.info->buffers.size(); ++i) {
+        std::vector<std::pair<u32, u32>> read;
+        if (v.info->buffers[i].buffer_type != VkbShader::BufferType::Flatbuf || !WordsRead(spv, i, read)) {
+            continue;
+        }
+        v.flat_direct = true;
+        for (const auto& [at, pointer] : read) {
+            const u32 w = at < numbered.size() ? numbered[at] : 0;
+            const u32 kind = w >> 20 & 0xf, slot = w >> 8 & 0xfff, word = w & 0xff;
+            if ((w & 0xff000000u) != 0x5a000000u || kind < 1 || kind > 7 || kind == 5 || word >= 8) {
+                if (!ValueUsed(spv, pointer)) {
+                    continue; // loaded and left
+                }
+                if (JobCensusOn()) {
+                    LOG_WARNING(Render_Vulkan, "flat word not from a slot: shader {:#x} async {} word {} of {} ({} read): {:#x}", v.info->pgm_hash, v.async, at, numbered.size(), read.size(), w);
+                }
+                v.flat_direct = false; // the long way
+                break;
+            }
+            v.flat_words.push_back({static_cast<u16>(at), static_cast<u16>(slot), static_cast<u8>(kind), static_cast<u8>(word)});
+        }
+    }
     for (const auto& b : v.info->buffers) {
         Source s = SourceOf(b.sharp_fetch, flat, b.IsSpecial(), b.post_op == VkbShader::SharpFetchPostOp::OffsetByProgramBase);
         if (s.cls == Source::Class::ProgramConstant) {
@@ -612,6 +732,8 @@ void Compile(u64 ctx, u64 shader, Variant& v) {
         v.samplers.push_back(s);
         (s.cls == Source::Class::Slot ? c_smp_slot : c_smp_unmapped).fetch_add(1, std::memory_order_relaxed);
     }
+    v.footprint = Stream::IsLanternShader(v.info->pgm_hash) && v.buffers.size() >= 2 && v.buffers[0].cls == Source::Class::Slot && v.buffers[0].kind == 3 &&
+                  v.buffers[1].cls == Source::Class::Slot && v.buffers[1].kind == 1;
     v.ok = true;
     c_compiled.fetch_add(1, std::memory_order_relaxed);
     Core::Vkb::FrameNote(fmt::format("new compute variant: cs {:#x}{}", v.info ? v.info->pgm_hash : 0ull, v.async ? " async" : "")); // note 44
@@ -921,6 +1043,143 @@ void KeepCounterInits(u64 jcc, u64 shader) {
         Stream::Defer(Stream::Work::Dispatch, [list = std::move(list)](vk::CommandBuffer cmd) { WriteCounterInits(cmd, list); });
     }
 }
+std::atomic<u64> c_flat_direct{0}, c_flat_checked{0}, c_flat_different{0}, c_batch_kept{0}, c_batch_read{0}, c_batch_different{0};
+struct Batch {
+    u64 buffer{}, address{};
+    u32 stamp{}, count{}, first{};
+};
+thread_local Batch t_batch; ///< NoteConstants: the last particle constants this thread wrote
+/// Where a dispatch's time goes (with the job census, under the compute mutex)
+struct Phases {
+    enum Kind : u32 { Key, Find, Start, Constant, View, Flat, Other, Footprint, Images, Samplers, Between, Queue, Count };
+    static inline std::array<u64, Count> cycles{};
+    static inline u64 first = 0, first_ns = 0;
+    u64 at = 0;
+    void Go() { at = __rdtsc(); if (first == 0) { first = at, first_ns = NowNs(); } }
+    void Mark(Kind k) { if (at != 0) { const u64 n = __rdtsc(); cycles[k] += n - at, at = n; } }
+};
+thread_local Phases t_phases;
+bool NoBarrier() { static const bool on = [] { const char* e = std::getenv("TLG_VKB_NO_DISPATCH_BARRIER"); return e != nullptr && e[0] == '1'; }(); return on; } // kill-experiment
+bool NoDispatch() { static const bool on = [] { const char* e = std::getenv("TLG_VKB_NO_DISPATCH"); return e != nullptr && *e == '1'; }(); return on; } // kill experiment: everything but the dispatch
+/// V4g: one dispatch, resolved on the engine's thread; its commands are recorded on the recording thread, in the order of the engine's calls
+struct DispatchJob final : Stream::Job {
+    static void* operator new(size_t) { return Stream::JobBlocks<sizeof(DispatchJob)>::Get(); }
+    static void operator delete(void* p) { Stream::JobBlocks<sizeof(DispatchJob)>::Put(p); }
+    VkbShader::PushData push{};
+    vk::Pipeline pipeline{};
+    vk::PipelineLayout layout{};
+    vk::Buffer args_buffer{};
+    u64 args_offset{};
+    u32 x{}, y{}, z{};
+    u64 sid{}, hash{};
+    bool job_async{}, aa_cut{}, dump_buffers{};
+    std::array<float, 2> aa_jitter{};
+    decltype(Core::Vkb::FgCamera::Take(false)) fg_camera{};
+    std::vector<std::pair<u64, std::string>> dump_views;
+    CounterInits gds_inits;
+    Stream::LanternFootprint lantern{};
+    boost::container::small_vector<vk::DescriptorBufferInfo, 16> buffer_infos;
+    boost::container::small_vector<vk::DescriptorImageInfo, 16> image_infos;
+    boost::container::small_vector<vk::DescriptorImageInfo, 8> sampler_infos;
+    boost::container::small_vector<vk::DescriptorType, 16> image_types;
+    boost::container::small_vector<u8, 16> stageable;
+    boost::container::small_vector<Stream::Use, 32> uses;
+    void Run(vk::CommandBuffer cmd) override {
+        // the async context's append / consume counters that start at a value: our GDS gets it in front of the dispatch (the engine's DMA packet on the console)
+        WriteCounterInits(cmd, gds_inits);
+        if (hash == Core::Vkb::Aa::CombineCs && (Core::Vkb::Aa::FgInputsWanted() || Core::Vkb::Aa::SwitchDue())) [[unlikely]] { // F1: native AA writes the scene colour the combine reads
+            Core::Vkb::Aa::BeforeCombine(cmd, aa_jitter, aa_cut, fg_camera);
+        }
+        // V4d: a barrier only when the dispatch touches what earlier work since the last barrier wrote (or writes what it read)
+        if (!NoBarrier()) {
+            Stream::SetHazardTag(hash);
+            Stream::SetLanternFootprint(lantern.known || Stream::IsLanternShader(hash) ? &lantern : nullptr);
+            Stream::SetJobAsync(job_async);
+            Stream::Hazard(cmd, std::span<const Stream::Use>{uses.data(), uses.size()});
+            Stream::SetJobAsync(false);
+            Stream::SetLanternFootprint(nullptr);
+        }
+        cmd.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline);
+        for (u32 i = 0; i < buffer_infos.size() && i < stageable.size(); ++i) {
+            if (stageable[i] != 0) {
+                (void)Stream::StageRead(buffer_infos[i].buffer, buffer_infos[i].offset, buffer_infos[i].range);
+            }
+        }
+        boost::container::small_vector<vk::WriteDescriptorSet, 32> writes;
+        u32 binding = 0;
+        for (u32 i = 0; i < buffer_infos.size(); ++i) {
+            writes.push_back({.dstBinding = binding++, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eStorageBuffer, .pBufferInfo = &buffer_infos[i]});
+        }
+        for (u32 i = 0; i < image_infos.size(); ++i) {
+            writes.push_back({.dstBinding = binding++, .descriptorCount = 1, .descriptorType = image_types[i], .pImageInfo = &image_infos[i]});
+        }
+        for (u32 i = 0; i < sampler_infos.size(); ++i) {
+            writes.push_back({.dstBinding = binding++, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eSampler, .pImageInfo = &sampler_infos[i]});
+        }
+        if (!writes.empty()) {
+            cmd.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, layout, 0, writes);
+        }
+        cmd.pushConstants(layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(push), &push);
+        const u32 stamp = Stream::Stamp(cmd);
+        if (NoDispatch()) {
+        } else if (args_buffer) {
+            cmd.dispatchIndirect(args_buffer, args_offset);
+            c_indirect.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            cmd.dispatch(x, y, z);
+        }
+        for (const auto& [id, name] : dump_views) {
+            Core::Vkb::DumpView(cmd, id, name);
+        }
+        if (dump_buffers) {
+            for (u32 i = 0; i < buffer_infos.size(); ++i) {
+                Core::Vkb::DumpBuffer(cmd, buffer_infos[i].buffer, buffer_infos[i].offset, buffer_infos[i].range == VK_WHOLE_SIZE ? 0 : buffer_infos[i].range, fmt::format("cs_b{}", i));
+            }
+        }
+        if (stamp != ~0u && Stream::Stamp(cmd) == stamp + 1) {
+            std::scoped_lock timed_lock{timed_mutex};
+            frame_timed.push_back({Stream::Generation(), sid, hash, stamp, x, y, z, args_buffer ? true : false});
+        }
+    }
+};
+
+/// TLG_VKB_JOB_CENSUS=1 (count only): which dispatches are the same as in an earlier picture: the same objects in the slots, the same flat user data
+bool JobCensusOn() { static const bool on = [] { const char* e = std::getenv("TLG_VKB_JOB_CENSUS"); return e != nullptr && e[0] == '1'; }(); return on; }
+struct JobCount { u64 n{}, same{}, flat{}, flat_same{}, flat_dwords{}, buffers{}, images{}, constants{}, constant_bytes{}, grid_same{}; bool async{}; };
+struct JobSeen { u64 flat{}, grid{}, picture{}; };
+std::map<u64, JobCount> job_counts; std::unordered_map<u64, JobSeen> job_seen; // (under the compute mutex)
+void JobCensus(u64 ctx, const Variant& v, u32 x, u32 y, u32 z) {
+    const auto mix = [](u64 h, u64 w) { return (h ^ w) * 0x100000001b3ull + (h >> 29); };
+    JobCount& c = job_counts[v.info ? v.info->pgm_hash : 0];
+    u64 h = reinterpret_cast<u64>(&v);
+    ++c.n, c.buffers += v.buffers.size(), c.images += v.images.size(), c.async = v.async;
+    for (const auto* list : {&v.buffers, &v.images, &v.samplers}) {
+        for (const Source& src : *list) {
+            const u64 object = src.cls == Source::Class::Slot ? SlotObject(ctx, src.kind, src.slot, v.async) : src.address;
+            h = mix(h, object);
+            if (src.cls == Source::Class::Slot && object != 0) {
+                h = mix(h, Rd<u64>(object, 0x10));
+                if (src.kind == 3) { ++c.constants, c.constant_bytes += Rd<u32>(object, 0x180); }
+                if ((src.kind == 1 || src.kind == 4) && list == &v.buffers) { const u64 b = Rd<u64>(object, 0x30); h = mix(mix(h, b), b != 0 ? Rd<u64>(b, 0x30) : 0); }
+            }
+        }
+    }
+    const u64 picture = Core::DebugServer::PresentCount(), grid = u64{x} << 40 ^ u64{y} << 20 ^ z;
+    u64 f = 1;
+    if (v.has_flat) { for (const u32 w : v.info->flattened_ud_buf) { f = mix(f, w); } ++c.flat, c.flat_dwords += v.info->flattened_ud_buf.size(); }
+    auto [it, fresh] = job_seen.try_emplace(h);
+    if (!fresh && it->second.picture + 4 >= picture) { ++c.same, c.grid_same += it->second.grid == grid, c.flat_same += v.has_flat && it->second.flat == f; }
+    it->second = {f, grid, picture};
+}
+nlohmann::json JobCensusReport() {
+    nlohmann::json out = nlohmann::json::array();
+    for (const auto& [h, c] : job_counts) { out.push_back({fmt::format("{:x}", h), c.async, c.n, c.same, c.flat, c.flat_same, c.flat_dwords, c.buffers, c.images, c.constants, c.constant_bytes, c.grid_same}); }
+    nlohmann::json phases = nlohmann::json::object();
+    constexpr const char* Names[Phases::Count] = {"key", "find", "start", "constants", "views", "flat", "other", "footprint", "images", "samplers", "between", "queue"};
+    const double per_us = static_cast<double>(__rdtsc() - Phases::first) / std::max(1.0, static_cast<double>(NowNs() - Phases::first_ns) / 1e3);
+    for (u32 i = 0; i < Phases::Count; ++i) { phases[Names[i]] = static_cast<double>(Phases::cycles[i]) / per_us; }
+    return {{"us_by_phase", phases}, {"hash_async_n_same_flat_flatsame_flatdwords_buffers_images_constants_constantbytes_gridsame", out}, {"pictures", Core::DebugServer::PresentCount()}};
+}
 /// False: left out before anything was queued.
 bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_address) {
     Core::TestDelay::XtickTag(v.info != nullptr ? v.info->pgm_hash : shader); // stage 2 cross-tick probe: reads below belong to this program
@@ -936,16 +1195,17 @@ bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
         return false;
     }
     const u64 t0 = DispatchTimesOn() ? NowNs() : 0; // note 60: no clock reads per dispatch with the timers off
+    const bool kept = v.footprint && Core::Trims::On(Core::Trims::KeepBatch);
     const u64 alignment = instance->StorageMinAlignment();
-    VkbShader::PushData push{};
+    std::unique_ptr<DispatchJob> job{new DispatchJob}; // filled in place, as a draw's (note 48): not made aside and moved three times
+    VkbShader::PushData& push = job->push;
     TlgSettings::LeafAoLive(push.xoffset, push.yoffset); // the leaf ambient occlusion pass reads them (PushData::LeafAoStrengthIndex/RadiusIndex)
-    boost::container::small_vector<vk::DescriptorBufferInfo, 16> buffer_infos;
-    boost::container::small_vector<vk::DescriptorImageInfo, 16> image_infos;
-    boost::container::small_vector<vk::WriteDescriptorSet, 32> writes;
+    auto& buffer_infos = job->buffer_infos;
+    auto& image_infos = job->image_infos;
     const vk::CommandBuffer cmd{}; // V4g: resolved here; its commands are recorded by the recording thread (the job below)
-    boost::container::small_vector<Stream::Use, 32> uses; // V4d: what the dispatch reads and writes
-    CounterInits gds_inits; // GDS offset, start value
-    boost::container::small_vector<u8, 16> stageable; // V4h: per buffer binding, read only in place
+    auto& uses = job->uses; // V4d: what the dispatch reads and writes
+    CounterInits& gds_inits = job->gds_inits; // GDS offset, start value
+    auto& stageable = job->stageable; // V4h: per buffer binding, read only in place
     // buffers: the engine objects' live ranges, ours in device memory for a buffer the GPU writes (V2f), else where they are in guest memory; the remainder of the offset below
     // the storage alignment goes through the push data
     // R5 (note 38): per binding, its guest range and its entry in `uses` (the written range is narrowed below when the shader proves a write window)
@@ -1050,6 +1310,7 @@ bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
         }
         return bytes != 0 && Core::Vkb::BufferOfObject(buffer, offset, size, w) && bind_window(index, Rd<u64>(buffer, 0x30) + offset, size, w);
     };
+    t_phases.Mark(Phases::Start);
     for (u32 i = 0; i < v.buffers.size(); ++i) {
         const Source& src = v.buffers[i];
         const auto& desc = v.info->buffers[i];
@@ -1081,6 +1342,35 @@ bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
                 ok = true;
                 break;
             case VkbShader::BufferType::Flatbuf: {
+                if (v.flat_direct && Core::Trims::On(Core::Trims::FlatDirect)) {
+                    const u64 bytes = std::max<u64>(v.info->flattened_ud_buf.size() * sizeof(u32), 16);
+                    const Stream::Slice slice = Stream::HostRing(bytes, alignment);
+                    u32* const words = static_cast<u32*>(static_cast<void*>(slice.data));
+                    bool all = true;
+                    for (const Variant::FlatWord& f : v.flat_words) {
+                        u32 w = 0;
+                        all &= Core::NativeDraw::ComputeDescriptorWord(ctx, v.async, f.kind, f.slot, f.word, w);
+                        words[f.at] = w;
+                    }
+                    if (all) [[likely]] {
+                        if (Core::Trims::On(Core::Trims::FlatCheck)) {
+                            BuildLayout(ctx, shader, v.async, false, v.live);
+                            v.info->user_data = std::span<const u32>{v.live.sgpr.data(), v.live.sgpr.size()};
+                            v.info->RefreshFlatBuf();
+                            for (const Variant::FlatWord& f : v.flat_words) {
+                                c_flat_checked.fetch_add(1, std::memory_order_relaxed);
+                                if (words[f.at] != v.info->flattened_ud_buf[f.at] && c_flat_different.fetch_add(1, std::memory_order_relaxed) < 20) {
+                                    LOG_ERROR(Render_Vulkan, "flat word: shader {:#x} async {} word {} (kind {} slot {} word {}): {:#x}, the long way {:#x}", v.info->pgm_hash, v.async, f.at, f.kind, f.slot,
+                                              f.word, words[f.at], v.info->flattened_ud_buf[f.at]);
+                                }
+                            }
+                        }
+                        buffer_infos.push_back({slice.buffer, slice.offset, bytes});
+                        c_flat_direct.fetch_add(1, std::memory_order_relaxed);
+                        ok = true;
+                        break;
+                    }
+                }
                 // RESIDUAL (stated in the plan's notes): the flat user data is the shader's own table walk over descriptor words, rebuilt from the engine objects per dispatch
                 BuildLayout(ctx, shader, v.async, false, v.live);
                 v.info->user_data = std::span<const u32>{v.live.sgpr.data(), v.live.sgpr.size()};
@@ -1116,17 +1406,29 @@ bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
             c_skip_buffer.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
+        t_phases.Mark(src.cls == Source::Class::Slot ? (src.kind == 3 ? Phases::Constant : Phases::View) : desc.buffer_type == VkbShader::BufferType::Flatbuf ? Phases::Flat : Phases::Other);
     }
     if (LanternCensusOn() && v.info) {
         LanternNote(v.info->pgm_hash, v, guest_of, x, y, z);
     }
     // lantern waits, exact rule: the records this dispatch processes (constant buffer binding 0: count at dword 104, first at 106; thread i takes record first + i while
     // i < count) and the particle slot each names (binding 1, the CPU-written emitter records of 60 dwords: slot at dword 6); all four shaders have this layout
-    Stream::LanternFootprint lantern{};
-    if (v.info && Stream::IsLanternShader(v.info->pgm_hash) && guest_of.size() >= 2 && v.buffers.size() >= 2 && v.buffers[0].cls == Source::Class::Slot && v.buffers[0].kind == 3 &&
-        v.buffers[1].cls == Source::Class::Slot && v.buffers[1].kind == 1 && guest_of[0].first != 0 && guest_of[0].second >= 107 * 4 && guest_of[1].first != 0 && indirect_address == 0) {
-        const u32 count = *reinterpret_cast<const u32*>(guest_of[0].first + 104 * 4);
-        const u32 first = *reinterpret_cast<const u32*>(guest_of[0].first + 106 * 4);
+    Stream::LanternFootprint& lantern = job->lantern;
+    if (v.footprint && guest_of[0].first != 0 && guest_of[0].second >= 107 * 4 && guest_of[1].first != 0 && indirect_address == 0) {
+        u32 count = 0, first = 0;
+        const u64 constants = kept ? SlotObject(ctx, 3, v.buffers[0].slot, v.async) : 0;
+        if (constants != 0 && t_batch.buffer == constants && t_batch.stamp == Rd<u32>(constants, 0x160) && t_batch.address == guest_of[0].first) {
+            count = t_batch.count, first = t_batch.first; // as they were written: the memory they went to is slow to read right after
+            c_batch_kept.fetch_add(1, std::memory_order_relaxed);
+            if (Core::Trims::On(Core::Trims::FlatCheck) &&
+                (count != *reinterpret_cast<const u32*>(guest_of[0].first + 104 * 4) || first != *reinterpret_cast<const u32*>(guest_of[0].first + 106 * 4))) {
+                c_batch_different.fetch_add(1, std::memory_order_relaxed);
+            }
+        } else {
+            count = *reinterpret_cast<const u32*>(guest_of[0].first + 104 * 4);
+            first = *reinterpret_cast<const u32*>(guest_of[0].first + 106 * 4);
+            c_batch_read.fetch_add(1, std::memory_order_relaxed);
+        }
         const u32 n = count; // (every record the guard lets through: a superset of what the threads reach, so the footprint is never too small)
         bool ok = n <= 4096 && (static_cast<u64>(first) + n) * 240 <= guest_of[1].second;
         for (u32 g = 0; ok && g < n; ++g) {
@@ -1143,6 +1445,7 @@ bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
         lantern.known = ok;
         lantern.record_begin = first, lantern.record_end = first + n;
     }
+    t_phases.Mark(Phases::Footprint);
     if (WriteWindowsOn() && !v.windows.empty()) {
         const auto read_cb = [&](u32 binding, u32 index, u64& out) {
             if (binding >= guest_of.size() || guest_of[binding].first == 0 || (static_cast<u64>(index) + 1) * 4 > guest_of[binding].second) {
@@ -1186,9 +1489,10 @@ bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
         image_infos.push_back({{}, view, vk::ImageLayout::eGeneral});
         uses.push_back(Stream::ImageUse(image, v.info->images[i].is_written));
     }
+    t_phases.Mark(Phases::Images);
     // samplers: ours from the engine sampler's description
-    boost::container::small_vector<vk::DescriptorImageInfo, 8> sampler_infos;
-    const Core::Vkb::Aa::SamplerLook look = Core::Vkb::Aa::LookFor(0); // issue 42: compute gets the anisotropy setting, never the scene bias (their rule)
+    auto& sampler_infos = job->sampler_infos;
+    const Core::Vkb::Aa::SamplerLook look = v.samplers.empty() && Core::Trims::On(Core::Trims::KeepBatch) ? Core::Vkb::Aa::SamplerLook{} : Core::Vkb::Aa::LookFor(0); // issue 42: compute gets the anisotropy setting, never the scene bias (their rule)
     for (u32 si = 0; si < v.samplers.size(); ++si) {
         const Source& src = v.samplers[si];
         const u64 object = src.cls == Source::Class::Slot ? SlotObject(ctx, src.kind, src.slot, v.async) : 0;
@@ -1201,6 +1505,7 @@ bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
         }
         sampler_infos.push_back({sampler, {}, vk::ImageLayout::eUndefined});
     }
+    t_phases.Mark(Phases::Samplers);
     vk::Buffer args_buffer{};
     u64 args_offset = 0;
     if (indirect_address != 0) {
@@ -1212,7 +1517,7 @@ bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
         args_buffer = w.buffer, args_offset = w.offset;
         uses.push_back(Stream::BufferUse(w.buffer, w.offset, 12, false));
     }
-    boost::container::small_vector<vk::DescriptorType, 16> image_types;
+    auto& image_types = job->image_types;
     for (u32 i = 0; i < image_infos.size(); ++i) {
         image_types.push_back(v.info->images[i].is_written ? vk::DescriptorType::eStorageImage : vk::DescriptorType::eSampledImage);
     }
@@ -1249,8 +1554,6 @@ bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
         LOG_INFO(Render_Vulkan, "vkb bindings: shader {} hash {:#x} groups {}x{}x{} lds {} B:{}", sid, v.info->pgm_hash, x, y, z, v.program.SharedMemSize(), text);
     }
     // V4g: the commands, on the recording thread (in the order of the engine's calls)
-    static const bool no_barrier = [] { const char* e = std::getenv("TLG_VKB_NO_DISPATCH_BARRIER"); return e != nullptr && e[0] == '1'; }(); // kill-experiment
-    static const bool no_dispatch = [] { const char* e = std::getenv("TLG_VKB_NO_DISPATCH"); return e != nullptr && *e == '1'; }(); // kill experiment: everything but the dispatch
     // note 41, debug only: TLG_VKB_IMAGE_DUMP_CS=<shader hash> (TLG_VKB_IMAGE_DUMP_AT=<graphics submit>, default 2600; TLG_VKB_IMAGE_DUMP_NTH=<n>, default 0: the n-th
     // such dispatch from then on) dumps its images right after the dispatch, once
     std::vector<std::pair<u64, std::string>> dump_views;
@@ -1292,66 +1595,19 @@ bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
     const std::array<float, 2> aa_jitter = aa_combine ? Core::Vkb::Aa::OnCombineQueued() : std::array<float, 2>{};
     const bool aa_cut = fg_combine && Core::Vkb::Aa::TakeFrameCut(); // K4: the frame's camera cut, taken in game order with its jitter
     auto fg_camera = fg_combine ? Core::Vkb::FgCamera::Take(aa_cut) : nullptr; // F2b G2: its camera for DLSS frame generation (null when FG is off)
-    Stream::Defer(Stream::Work::Dispatch, [aa_jitter, aa_cut, fg_camera = std::move(fg_camera), dump_views = std::move(dump_views), dump_buffers, uses = std::move(uses), gds_inits = std::move(gds_inits), buffer_infos = std::move(buffer_infos), image_infos = std::move(image_infos),
-                                           sampler_infos = std::move(sampler_infos), image_types = std::move(image_types), pipeline = v.pipeline, layout = v.pipeline_layout, push,
-                                           args_buffer, args_offset, x, y, z, sid = Rd<u64>(shader, 0x10), hash = v.info->pgm_hash,
-                                           stageable = std::move(stageable), lantern, job_async = v.async](vk::CommandBuffer cmd) mutable {
-        // the async context's append / consume counters that start at a value: our GDS gets it in front of the dispatch (the engine's DMA packet on the console)
-        WriteCounterInits(cmd, gds_inits);
-        if (hash == Core::Vkb::Aa::CombineCs && (Core::Vkb::Aa::FgInputsWanted() || Core::Vkb::Aa::SwitchDue())) [[unlikely]] { // F1: native AA writes the scene colour the combine reads
-            Core::Vkb::Aa::BeforeCombine(cmd, aa_jitter, aa_cut, fg_camera);
-        }
-        // V4d: a barrier only when the dispatch touches what earlier work since the last barrier wrote (or writes what it read)
-        if (!no_barrier) {
-            Stream::SetHazardTag(hash);
-            Stream::SetLanternFootprint(lantern.known || Stream::IsLanternShader(hash) ? &lantern : nullptr);
-            Stream::SetJobAsync(job_async);
-            Stream::Hazard(cmd, std::span<const Stream::Use>{uses.data(), uses.size()});
-            Stream::SetJobAsync(false);
-            Stream::SetLanternFootprint(nullptr);
-        }
-        cmd.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline);
-        for (u32 i = 0; i < buffer_infos.size() && i < stageable.size(); ++i) {
-            if (stageable[i] != 0) {
-                (void)Stream::StageRead(buffer_infos[i].buffer, buffer_infos[i].offset, buffer_infos[i].range);
-            }
-        }
-        boost::container::small_vector<vk::WriteDescriptorSet, 32> writes;
-        u32 binding = 0;
-        for (u32 i = 0; i < buffer_infos.size(); ++i) {
-            writes.push_back({.dstBinding = binding++, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eStorageBuffer, .pBufferInfo = &buffer_infos[i]});
-        }
-        for (u32 i = 0; i < image_infos.size(); ++i) {
-            writes.push_back({.dstBinding = binding++, .descriptorCount = 1, .descriptorType = image_types[i], .pImageInfo = &image_infos[i]});
-        }
-        for (u32 i = 0; i < sampler_infos.size(); ++i) {
-            writes.push_back({.dstBinding = binding++, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eSampler, .pImageInfo = &sampler_infos[i]});
-        }
-        if (!writes.empty()) {
-            cmd.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, layout, 0, writes);
-        }
-        cmd.pushConstants(layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(push), &push);
-        const u32 stamp = Stream::Stamp(cmd);
-        if (no_dispatch) {
-        } else if (args_buffer) {
-            cmd.dispatchIndirect(args_buffer, args_offset);
-            c_indirect.fetch_add(1, std::memory_order_relaxed);
-        } else {
-            cmd.dispatch(x, y, z);
-        }
-        for (const auto& [id, name] : dump_views) {
-            Core::Vkb::DumpView(cmd, id, name);
-        }
-        if (dump_buffers) {
-            for (u32 i = 0; i < buffer_infos.size(); ++i) {
-                Core::Vkb::DumpBuffer(cmd, buffer_infos[i].buffer, buffer_infos[i].offset, buffer_infos[i].range == VK_WHOLE_SIZE ? 0 : buffer_infos[i].range, fmt::format("cs_b{}", i));
-            }
-        }
-        if (stamp != ~0u && Stream::Stamp(cmd) == stamp + 1) {
-            std::scoped_lock timed_lock{timed_mutex};
-            frame_timed.push_back({Stream::Generation(), sid, hash, stamp, x, y, z, args_buffer ? true : false});
-        }
-    });
+    t_phases.Mark(Phases::Between);
+    job->work = Stream::Work::Dispatch;
+    job->aa_jitter = aa_jitter, job->aa_cut = aa_cut, job->fg_camera = std::move(fg_camera);
+    job->dump_views = std::move(dump_views), job->dump_buffers = dump_buffers;
+    job->pipeline = v.pipeline, job->layout = v.pipeline_layout;
+    job->args_buffer = args_buffer, job->args_offset = args_offset;
+    job->x = x, job->y = y, job->z = z;
+    job->sid = Rd<u64>(shader, 0x10), job->hash = v.info->pgm_hash, job->job_async = v.async;
+    Stream::Enqueue(std::move(job));
+    t_phases.Mark(Phases::Queue);
+    if (JobCensusOn()) [[unlikely]] {
+        JobCensus(ctx, v, x, y, z);
+    }
     c_recorded.fetch_add(1, std::memory_order_relaxed);
     if (v.async) {
         c_async_recorded.fetch_add(1, std::memory_order_relaxed);
@@ -1386,7 +1642,11 @@ void Dispatch(u64 ctx, u32 x, u32 y, u32 z, u64 indirect_address) {
         return;
     }
     const u64 k0 = DispatchTimesOn() ? NowNs() : 0;
+    if (JobCensusOn()) {
+        t_phases.Go();
+    }
     const u64 key = VariantKey(ctx, shader);
+    t_phases.Mark(Phases::Key);
     if (DispatchTimesOn()) {
         c_key_ns.fetch_add(NowNs() - k0, std::memory_order_relaxed);
     }
@@ -1435,8 +1695,17 @@ void Dispatch(u64 ctx, u32 x, u32 y, u32 z, u64 indirect_address) {
         return;
     }
     if (!no_record) {
+        t_phases.Mark(Phases::Find);
         (void)Record(ctx, shader, *it->second, x, y, z, indirect_address); // (left out: the device context's start values stay for the next dispatch)
     }
+}
+
+void NoteConstants(u64 buffer, u64 source) {
+    if (Rd<u32>(buffer, 0x180) != 0x1f0) {
+        return;
+    }
+    t_batch = {.buffer = buffer, .address = static_cast<u64>(Rd<u32>(buffer, 0x60)) | static_cast<u64>(Rd<u32>(buffer, 0x64) & 0xffu) << 32, .stamp = Rd<u32>(buffer, 0x160),
+               .count = Rd<u32>(source, 104 * 4), .first = Rd<u32>(source, 106 * 4)};
 }
 
 void DispatchAsync(u64 jcc, u32 x, u32 y, u32 z) {
@@ -1450,7 +1719,11 @@ void DispatchAsync(u64 jcc, u32 x, u32 y, u32 z) {
         c_no_shader.fetch_add(1, std::memory_order_relaxed);
         return;
     }
+    if (JobCensusOn()) {
+        t_phases.Go();
+    }
     const u64 key = AsyncVariantKey(jcc, shader);
+    t_phases.Mark(Phases::Key);
     std::scoped_lock lock{mutex};
     if (!Ready()) {
         return;
@@ -1499,6 +1772,7 @@ void DispatchAsync(u64 jcc, u32 x, u32 y, u32 z) {
     if (Core::TestDelay::SkipDispatch(u64{x} * y * z, false, it->second->info ? it->second->info->pgm_hash : 0)) { // K3 kill experiment only (off unless set)
         return;
     }
+    t_phases.Mark(Phases::Find);
     if (!Record(jcc, shader, *it->second, x, y, z, 0)) {
         KeepCounterInits(jcc, shader);
     }
@@ -1592,7 +1866,15 @@ nlohmann::json Report() {
             most = std::max<u64>(most, n);
         }
     }
+    nlohmann::json census;
+    if (JobCensusOn()) {
+        std::scoped_lock lock{mutex};
+        census = JobCensusReport();
+    }
     return {{"dispatches", dispatches},
+            {"job_census", census},
+            {"flat_direct", {{"jobs", c_flat_direct.load()}, {"words_checked", c_flat_checked.load()}, {"words_different", c_flat_different.load()}}},
+            {"particle_batch", {{"kept", c_batch_kept.load()}, {"read_back", c_batch_read.load()}, {"different", c_batch_different.load()}}},
             {"variant_found", c_found.load()},
             {"shaders", shaders},
             {"most_variants_of_one_shader", most},
