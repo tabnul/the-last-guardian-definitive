@@ -572,6 +572,34 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "AnimNameTableClear",
+      "ghidra": "0x1361120",
+      "mode": "replace",
+      "handler": "new_engine_anim_name_table_clear",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AnimAdditiveBlend",
+      "ghidra": "0x1caba40",
+      "mode": "replace",
+      "handler": "new_engine_anim_additive",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AnimDifferenceLoop",
+      "ghidra": "0x160e893",
+      "mode": "mid",
+      "handler": "new_engine_anim_difference",
+      "expect": "c5fa1055a8"
+    },
+    {
+      "name": "AnimDifferenceDone",
+      "ghidra": "0x160eb76",
+      "mode": "mid",
+      "handler": "new_engine_anim_difference_done",
+      "expect": "4c8bb578ffffff"
+    },
+    {
       "name": "ScriptReadField",
       "ghidra": "0x1e9cd90",
       "mode": "replace",
