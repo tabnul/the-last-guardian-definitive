@@ -789,6 +789,7 @@ Vulkan renderer, upscalers, presentation and GPU tools.
 | `TLG_VKB_DESTROY_DELAY` | graphics submits `3`-`600` (default 3) | debug | How long our objects stay alive after the engine deletes them. |
 | `TLG_VKB_DEV_LOG` | value starting with `1` = on (default off) | debug | Writes the developer dumps at info level. |
 | `TLG_VKB_DLAA_FALLBACK` | `0` = old way (default on) | test | DLAA that cannot run hands over to FSR 4 or FSR 3.1. With 0, it is FSR 3.1 without DLSS and no AA if DLSS fails. |
+| `TLG_VKB_DLSS_LINEAR_INPUT` | `0` = old way (default on) | debug | The DLSS upscale is told that its picture is in linear light (the HDR flag). With 0 it is not, and moving things can leave a black trail in dark fog (issue 195). |
 | `TLG_VKB_DRAW_CENSUS` | value starting with `1` = on (default off) | debug | From submit `TLG_VKB_IMAGE_DUMP_AT`, for about 8 submissions, writes one line per draw to log/vkb_draw_dump.txt. |
 | `TLG_VKB_DRAW_CENSUS_TRIGGER` | file path (default unset) | debug | When this file appears, the draw census runs again (its first line is the label) and the file is deleted. |
 | `TLG_VKB_DRAW_DUMP` | hex shader hash (default off) | debug | The 100th, 400th and 1000th draw of that shader write what it samples to log/vkb_draw_dump.txt. |

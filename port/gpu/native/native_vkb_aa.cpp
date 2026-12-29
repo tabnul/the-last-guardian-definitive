@@ -857,6 +857,13 @@ bool EnsureUiDepth(u32 ow, u32 oh, vk::Format format) {
     return true;
 }
 
+/// Issue 195: the DLSS upscale reads the finished frame in linear light (MakeUpscaleSrgb), so it gets the HDR flag: without it DLSS takes the input as gamma
+/// encoded (NVIDIA's DLSS guide), and the boy left a black trail in dark fog (s10_Pit). TLG_VKB_DLSS_LINEAR_INPUT=0: the old way, without the flag
+bool DlssLinearInput() {
+    static const bool on = [] { const char* e = std::getenv("TLG_VKB_DLSS_LINEAR_INPUT"); return e == nullptr || e[0] != '0'; }();
+    return on;
+}
+
 /// Issue 188: the upscale's images in the game's 8-bit encoding. Input (`w` x `h`): the game's finished frame copied bit for bit into an sRGB image, so the AA
 /// reads it in linear light (their RunGameUpscale reads it through an sRGB view; a copy needs no other-format view of the game's image, which a target made
 /// without MUTABLE_FORMAT, TLG_VKB_TARGETS_FIXED=1, does not allow). Result (`ow` x `oh`): the AA's linear output blitted in (the encoding, once, as their
@@ -2178,7 +2185,8 @@ bool Record(vk::CommandBuffer cmd, const Input& frame, const Input& m, const Inp
         const Image mimg{vk::Image{motion_px}, motion_px_view, vk::Format::eR16G16Sfloat, vk::ImageAspectFlagBits::eColor, w, h};
         const Image oimg{vk::Image{output}, output_view, vk::Format::eR16G16B16A16Sfloat, vk::ImageAspectFlagBits::eColor, ow, oh};
         ++frame_id; // the history counter both paths share (a reset only after a gap)
-        if (!Core::Vkb::DlssGlue::Run(instance->GetDevice(), cmd, color, dimg, mimg, oimg, jitter[0], jitter[1], reset, frame_ms, setting_sharpen ? 0.0f : own, !ldr)) {
+        if (!Core::Vkb::DlssGlue::Run(instance->GetDevice(), cmd, color, dimg, mimg, oimg, jitter[0], jitter[1], reset, frame_ms, setting_sharpen ? 0.0f : own,
+                                       !ldr || DlssLinearInput())) {
             if (DlaaFallbackSwitch()) {
                 // issue 99: this frame keeps the scene colour as drawn; the AA that takes over runs from the next one (EnsureContext makes it)
                 std::string why;
