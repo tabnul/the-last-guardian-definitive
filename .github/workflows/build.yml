@@ -9,6 +9,9 @@ on:
     tags: ['v*']
     # Every merge into integration (the test branch) is built and tested too.
     branches: [integration]
+    # A push that only changes these documents starts no build. Release tags always build:
+    # GitHub does not apply path filters to tags.
+    paths-ignore: ['*.md', 'docs/**']
   # Pull requests to master build the package (artifact only): the Release is left untouched.
   pull_request:
     branches: [master]
