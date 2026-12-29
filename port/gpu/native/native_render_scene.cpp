@@ -264,10 +264,12 @@
 // count * 16 or * 4), taken again while the ids are written, then the buffer is closed (virtual + 0xc8). At the hook r13 = the render device, rbx = the view;
 // after: r13 = the render device, rcx = rbx = the view.
 
+#include "native/trims.h"
 #include "native/native_vkb_compute.h"
 #include "native/native_intrin.h"
 // the engine computes in plain float multiplies and adds (no fused multiply-add): keep ours the same, bit for bit
 #pragma clang fp contract(off)
+#include <immintrin.h>
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -2323,7 +2325,22 @@ u64 PS4_SYSV_ABI ParticleSetup(GuestHooks::MidContext* c) {
     const u64 groups = R<u64>(frame + 0x29df0);
     W<u64>(sp + 0x3b0, groups);
     reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(Global(0x019efc40))(groups);
+    // (TLG_TRIMS 1024) the next groups and their emitters are fetched while this one is worked on: the loops mostly wait for memory
+    const bool ahead = Core::Trims::On(Core::Trims::Ahead);
+    const auto fetch = [](u64 address) { _mm_prefetch(reinterpret_cast<const char*>(address), _MM_HINT_T0); };
     for (u32 i = 0; i < R<u32>(groups + 8); ++i) {
+        if (ahead) {
+            const u32 n = R<u32>(groups + 8);
+            if (i + 4 < n) {
+                fetch(R<u64>(R<u64>(groups) + 0x18ull * (i + 4)) + 0x5b0);
+            }
+            if (i + 2 < n) {
+                const u64 next = R<u64>(R<u64>(R<u64>(groups) + 0x18ull * (i + 2)) + 0x5b0);
+                for (u64 line = 0; line < 0x240; line += 0x40) {
+                    fetch(next + line);
+                }
+            }
+        }
         const u64 emitter = R<u64>(R<u64>(R<u64>(groups) + 0x18ull * i) + 0x5b0);
         if (R<s32>(view + 0xa4c) != -1) {
             W<u32>(emitter + 0x84, 0);
@@ -2349,8 +2366,16 @@ u64 PS4_SYSV_ABI ParticleSetup(GuestHooks::MidContext* c) {
         s10a_emitters.fetch_add(1, std::memory_order_relaxed);
     }
     // the simulation of each group with particles, its compute shader from the variant cache (render device globals + 0x1990, keyed by the emitter flags)
+    std::array<std::pair<u32, u64>, 8> known{}; // (TLG_TRIMS 1024) shaders found in this loop, by the flags: only finished ones, their entry does not change any more
+    u32 known_count = 0;
     for (u32 i = 0; i < R<u32>(groups + 8); ++i) {
         const u64 slot = R<u64>(groups) + 0x18ull * i;
+        if (ahead && i + 2 < R<u32>(groups + 8)) {
+            const u64 next = R<u64>(slot + 0x30);
+            for (const u64 at : {0xa4ull, 0x280ull, 0x2c0ull, 0x300ull, 0x540ull, 0x5bcull}) {
+                fetch(next + at);
+            }
+        }
         const s32 count = R<s32>(slot + 8);
         if (static_cast<u32>(count + 1) < 2) {
             continue;
@@ -2390,11 +2415,21 @@ u64 PS4_SYSV_ABI ParticleSetup(GuestHooks::MidContext* c) {
         const auto default_shader = [&] { return R<u64>(globals + 0x1008 + 0x10ull * R<u32>(globals + 0x19a8)); };
         u64 shader = 0;
         bool found = false;
-        for (u32 k = 0; k < R<u32>(globals + 0x1998); ++k) {
+        for (u32 k = 0; k < known_count && !found; ++k) {
+            if (known[k].first == flags) {
+                shader = known[k].second;
+                found = true;
+            }
+        }
+        for (u32 k = 0; !found && k < R<u32>(globals + 0x1998); ++k) {
             const u64 cached = R<u64>(R<u64>(globals + 0x1990) + 8ull * k);
             if (R<u32>(cached + 0x40) == flags) {
-                shader = R<u32>(cached + 0x30) == 0 ? R<u64>(cached + 0x28) : default_shader();
+                const bool finished = R<u32>(cached + 0x30) == 0;
+                shader = finished ? R<u64>(cached + 0x28) : default_shader();
                 found = true;
+                if (ahead && finished && known_count < known.size()) {
+                    known[known_count++] = {flags, shader};
+                }
                 break;
             }
         }

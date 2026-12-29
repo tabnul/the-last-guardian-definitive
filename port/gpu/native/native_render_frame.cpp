@@ -99,6 +99,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <thread>
+#include <immintrin.h>
 #include <nlohmann/json.hpp>
 
 #include "common/logging/log.h"
@@ -115,6 +116,7 @@
 #include "native/native_presenter.h"
 #include "native/native_vkb_stream.h"
 #include "native/native_vkb.h"
+#include "native/trims.h"
 
 namespace Core::NativeRenderFrame {
 namespace {
@@ -1446,6 +1448,10 @@ u64 PS4_SYSV_ABI MotionHistory(GuestHooks::MidContext* c) {
     W<u32>(Global(FrameCounter), frame);
     const u32 views = R<u32>(frame_data + 0x29dd0);
     u64 moved = 0;
+    // Nearly all of this loop is waiting for memory: batch, its parts, their objects. Each is fetched some batches ahead (a fetch of a wrong address does nothing; the words read
+    // here early are read by the loop itself a moment later)
+    const bool ahead = Core::Trims::On(Core::Trims::Ahead);
+    const auto fetch = [](u64 address) { _mm_prefetch(reinterpret_cast<const char*>(address), _MM_HINT_T0); };
     for (u32 v = 0; v < views; ++v) {
         const u64 view = frame_data + 0xa60ull * v;
         for (const u32 k : MotionLists) {
@@ -1454,6 +1460,19 @@ u64 PS4_SYSV_ABI MotionHistory(GuestHooks::MidContext* c) {
             const u32 count = R<u32>(list + 8);
             for (u32 b = 0; b < count; ++b) {
                 const u64 batch = R<u64>(batches + 8ull * b);
+                if (ahead) {
+                    if (b + 9 < count) {
+                        fetch(R<u64>(batches + 8ull * (b + 9)) + 0x58);
+                    }
+                    if (b + 6 < count) {
+                        fetch(R<u64>(R<u64>(batches + 8ull * (b + 6)) + 0x58) + 0x28);
+                    }
+                    if (b + 3 < count) {
+                        if (const u64 next = R<u64>(batches + 8ull * (b + 3)); R<u16>(next + 0x64) != 0) {
+                            fetch(R<u64>(R<u64>(next + 0x58) + 0x28) + 0xc8);
+                        }
+                    }
+                }
                 const u64 parts = R<u64>(batch + 0x58);
                 for (u32 i = 0; i < R<u16>(batch + 0x64); ++i) {
                     const u64 obj = R<u64>(parts + 0x38ull * i + 0x28);

@@ -18,7 +18,9 @@
 #include <thread>
 #include <immintrin.h>
 namespace Core::Trims {
-enum : std::uint32_t { Counters = 1, Pauses = 2, Clear = 4, ScanTogether = 8, RecordFree = 16, FlatDirect = 32, KeepBatch = 64, FlatCheck = 128, SortWords = 256, All = 127 + 256 };
+// Bit 1024 (not in the default): memory the drawing thread is about to need is fetched while it works on what comes before (motion history, particle groups), and a pass that goes
+// to a worker takes only the words of the context with it that a draw reads (21 of 78 KB; finished draws need no copy of the render device either).
+enum : std::uint32_t { Counters = 1, Pauses = 2, Clear = 4, ScanTogether = 8, RecordFree = 16, FlatDirect = 32, KeepBatch = 64, FlatCheck = 128, SortWords = 256, Ahead = 1024, All = 127 + 256 };
 inline const std::uint32_t at_start = [] { const char* e = std::getenv("TLG_TRIMS"); return e != nullptr && *e != 0 ? static_cast<std::uint32_t>(std::strtoul(e, nullptr, 10)) : std::uint32_t{All}; }();
 inline std::atomic<std::uint32_t> bits{at_start};
 /// The graphics card is chosen. A graphics unit inside the processor: the scans one after another (bit 8 off), unless TLG_TRIMS says otherwise. Measured on a Ryzen 4700U (29 December

@@ -5629,8 +5629,11 @@ void ParPublishGroups(u64 list, u32 stamp) {
         },
         &args);
 }
-/// A free context copy slot with the context copied into it (ParSlots: none)
-u32 ParSnapshot(u64 ctx, u64 rd) {
+/// The words of the context a draw reads and leaves behind lie at its two ends (all offsets of the draw path: below 0x4800, and 0x130c8, 0x130e0); between them is the engine's
+/// constant update engine, which only its own PrepareDraw uses (never on a worker)
+constexpr size_t ParCtxFront = 0x5000, ParCtxBack = 0x12f00;
+/// A free context copy slot with the context copied into it (ParSlots: none). `walk` false: the task brings finished draws, its worker never looks at the render device
+u32 ParSnapshot(u64 ctx, u64 rd, bool walk = true) {
     ParState& ps = PS();
     u32 slot = ParSlots;
     for (u32 i = 0; i < ParSlots; ++i) {
@@ -5658,12 +5661,21 @@ u32 ParSnapshot(u64 ctx, u64 rd) {
         u8* rd_dst;
         u64 rd;
         u8* rs_dst;
-        bool ok;
-    } copy{snap.data(), ctx, rd_snap.data(), rd, ps.rs_objects[slot].data(), false};
+        bool ok, small, walk;
+    } copy{snap.data(), ctx, rd_snap.data(), rd, ps.rs_objects[slot].data(), false, Core::Trims::On(Core::Trims::Ahead), walk};
     if (!NativeDraw::GuardedCall(
             [](void* p) {
                 auto* c = static_cast<CopyArgs*>(p);
-                std::memcpy(c->dst, reinterpret_cast<const void*>(c->src), ParCtxBytes);
+                if (c->small) {
+                    std::memcpy(c->dst, reinterpret_cast<const void*>(c->src), ParCtxFront);
+                    std::memcpy(c->dst + ParCtxBack, reinterpret_cast<const void*>(c->src + ParCtxBack), ParCtxBytes - ParCtxBack);
+                    if (!c->walk) {
+                        c->ok = true;
+                        return;
+                    }
+                } else {
+                    std::memcpy(c->dst, reinterpret_cast<const void*>(c->src), ParCtxBytes);
+                }
                 std::memcpy(c->rd_dst, reinterpret_cast<const void*>(c->rd), ParRdBytes);
                 if (const u64 rs_buffer = R<u64>(c->rd + 0x2910 + 0xef0); rs_buffer != 0) {
                     std::memcpy(c->rs_dst, reinterpret_cast<const void*>(rs_buffer), 0x200);
@@ -5919,7 +5931,7 @@ void ReplayCopyRanges(u8* to, const u8* ctx) {
 /// The first draw of the pass: the slot, its snapshot of the context (all of it, as it is now) and empty records
 bool ReplayBegin(Target& t) {
     const u64 ctx = reinterpret_cast<u64>(t.base);
-    const u32 slot = ParSnapshot(ctx, t.replay_rd);
+    const u32 slot = ParSnapshot(ctx, t.replay_rd, false);
     ParState& ps = PS();
     if (slot == ParSlots) {
         c_rp_no_slot.fetch_add(1, std::memory_order_relaxed);
@@ -6011,6 +6023,9 @@ void ReplayCheck(Target& t) {
     // words outside the recorded ranges that changed during the pass: a draw that read one would get the old value (some are the command buffer's own)
     for (const auto& [from, end] : {std::pair<u32, u32>{0x2000, 0x4440}, std::pair<u32, u32>{0x4800, 0x13100}}) {
         for (u32 at = from; at < end; at += 8) {
+            if (at >= ParCtxFront && at < ParCtxBack && Core::Trims::On(Core::Trims::Ahead)) {
+                continue; // (not copied)
+            }
             if (std::memcmp(copy + at, t.base + at, 8) != 0) {
                 report(c_rp_check_outside, "word outside the ranges", at);
                 std::memcpy(copy + at, t.base + at, 8); // (once for each change)
@@ -6096,7 +6111,7 @@ void ParDecalBegin(DHand& h, const DPlan& plan) {
         c_decal_no_clone.fetch_add(1, std::memory_order_relaxed);
         return;
     }
-    const u32 slot = ParSnapshot(plan.ctx, plan.render_device);
+    const u32 slot = ParSnapshot(plan.ctx, plan.render_device, false);
     if (slot == ParSlots) {
         c_decal_no_slot.fetch_add(1, std::memory_order_relaxed);
         return;
