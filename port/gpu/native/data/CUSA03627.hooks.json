@@ -3711,6 +3711,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "SoldierGroupState",
+      "ghidra": "0x150a920",
+      "mode": "replace",
+      "handler": "systems_soldier_group",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "BreakableMarker",
       "ghidra": "0x1953380",
       "mode": "call",
