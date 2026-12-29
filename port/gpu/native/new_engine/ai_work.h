@@ -12,7 +12,7 @@ namespace Core::NewEngine::AiWork {
 void Switch(bool on);
 /// Every result of ours compared with the game's own (/new_engine?ai_check=1)
 void SetCheck(bool on);
-/// /new_engine?ai_work=bits, live: 1 names, 2 the clean-up rests (all on by default)
+/// /new_engine?ai_work=bits, live: 1 names, 2 the clean-up rests (both on by default); 4 counts repeated path mesh questions (off)
 void SetWork(u32 bits);
 /// The scripts' garbage collector (native_scripts.cpp ScriptGc): true = not this frame, a whole round ended lately and the heap has not grown
 [[nodiscard]] bool GcRests(s32 heap_kb);
