@@ -29,48 +29,23 @@ class TkLauncherBuilds(unittest.TestCase):
         finally:
             root.destroy()
 
-    def test_picking_the_backend_sets_its_defaults(self):
-        """Renderer picker (merge plan M3 (7), owner 2026-11-16): picking the Vulkan backend sets the logo skip and
-        greys their renderer's rows; picking theirs again ungreys. It keeps the player's resolution and frame rate
-        (owner 2026-12-03, issue 188: no more 4K and unlocked FPS)."""
+    def test_quality_is_free_and_anti_aliasing_greyed_with_an_upscaler(self):
         try:
             import tkinter as tk
             root = tk.Tk()
         except Exception as error:
             self.skipTest(f'no Tk display: {error}')
         try:
-            import tlg_launcher
-            import tlg_run
-            app = tlg_launcher.Launcher(root)
+            from tlg_launcher import Launcher, METHODS
+            app = Launcher(root)
             root.update_idletasks()
-            before = {key: app.settings[key] for key in ('resolution', 'frame_rate')}
-            box, values = app.combo_boxes['renderer']
-            box.current(values.index('vulkan'))
-            box.event_generate('<<ComboboxSelected>>')
-            root.update()
-            for key, value in tlg_run.BACKEND_DEFAULTS.items():
-                self.assertEqual(app.settings[key], value, key)
-                self.assertEqual(tlg_run.load_settings()[key], value, key)   # saved
-            for key in ('resolution', 'frame_rate'):
-                self.assertNotIn(key, tlg_run.BACKEND_DEFAULTS)
-                self.assertEqual(app.settings[key], before[key], key)
-                shown, shown_values = app.combo_boxes[key]
-                self.assertEqual(shown_values[shown.current()], before[key], key)
-            self.assertTrue(app.vars['skip_logos'].get())
-            self.assertTrue(app.their_widgets)
-            self.assertTrue(all(w.instate(['disabled']) for w in app.their_widgets if w.winfo_exists()))
-            # the Arico Engine upscales too (as the in-game menu, work issue 188): method and quality stay usable
+            self.assertNotIn('renderer', app.combo_boxes)   # one engine: no engine row
             self.assertFalse(app.method_box.instate(['disabled']))
-            from tlg_launcher import METHODS
             app.method_box.current([value for _, value in METHODS].index('fsr4'))
             app.method_box.event_generate('<<ComboboxSelected>>')
             root.update()
             self.assertFalse(app.quality_box.instate(['disabled']))   # quality: free once a method is picked
-            self.assertTrue(app.aa_box.instate(['disabled']))         # anti-aliasing: the upscaler's own, as the Classic Engine
-            box.current(values.index('default'))
-            box.event_generate('<<ComboboxSelected>>')
-            root.update()
-            self.assertFalse(app.method_box.instate(['disabled']))
+            self.assertTrue(app.aa_box.instate(['disabled']))         # anti-aliasing: the upscaler's own
         finally:
             root.destroy()
 

@@ -16,7 +16,6 @@
     "launcher.home_video": "Video",
     "launcher.home_controls": "Comandi",
     "launcher.mouse_section": "Mouse",
-    "launcher.memory": "Memoria video",
     "launcher.display": "Schermo",
     "launcher.launcher_section": "Launcher",
     "launcher.scene_section": "Schermo, ombre e texture",
@@ -28,33 +27,14 @@
     "launcher.flags_restore": "Ripristina predefiniti",
     "launcher.flags_logging": "Log",
     "launcher.flags_crash": "Test di crash",
-    "launcher.flags_memory": "Test di memoria",
     "launcher.log_gpu": "Messaggi GPU",
     "launcher.log_gpu_hint": "L'emulazione grafica registra anche i messaggi informativi, non solo gli avvisi.",
-    "launcher.log_vk_fault": "Rapporto crash GPU",
-    "launcher.log_vk_fault_hint": "Quando la scheda video si arrende (device lost), il log indica quale draw e quale indirizzo hanno dato errore. Richiede il supporto del driver.",
-    "launcher.log_writes": "Scritture nella memoria di gioco",
-    "launcher.log_writes_hint": "Conserva le ultime scritture della GPU nella memoria di gioco, per un rapporto di crash.",
-    "launcher.log_page_history": "Cronologia pagine",
-    "launcher.log_page_history_hint": "Conserva le ultime modifiche al tracciamento delle pagine di memoria, per un rapporto su un ciclo di errori.",
-    "launcher.log_perf_diag": "Rapporto attese GPU",
-    "launcher.log_perf_diag_hint": "Registra dove il gioco aspetta la scheda video.",
     "launcher.log_stop_report": "Rapporto frame lenti",
     "launcher.log_stop_report_hint": "Quando un frame dura più di 250 ms, registra cosa sta facendo ogni thread.",
-    "launcher.flag_hdr_hint_rule": "Regola riquadri HDR",
-    "launcher.flag_hdr_hint_rule_hint": "Dalla v0.9.2: posiziona i riquadri dei suggerimenti HDR a 21:9. Opzione di test (issue #68, #78): disattivala per verificare se un crash all'avvio dipende da questa.",
     "launcher.flag_bind_guard": "Protezione bind",
     "launcher.flag_bind_guard_hint": "Correzione per un crash durante il caricamento. Opzione di test: disattivata è il comportamento senza la correzione.",
     "launcher.flag_reinit_lock": "Blocco re-init",
     "launcher.flag_reinit_lock_hint": "Correzione per il crash al caricamento della issue #19. Opzione di test: disattivata è il comportamento senza la correzione.",
-    "launcher.flag_fault_nodrain": "Fault senza drain",
-    "launcher.flag_fault_nodrain_hint": "Opzione di test della issue #38: gestisce alcuni errori di memoria senza aspettare la scheda video. Disattivata di default.",
-    "launcher.flag_pipeline_binaries": "Binari delle pipeline",
-    "launcher.flag_pipeline_binaries_hint": "Salva gli shader compilati nel formato del driver. Disattivata di default: crasha con il driver NVIDIA 595.",
-    "launcher.flag_object_motion": "Movimento oggetti",
-    "launcher.flag_object_motion_hint": "Sperimentale: movimento per oggetto per DLSS e FSR, meno scie sul ragazzo e su Trico. Costa circa il 10% di FPS e può crashare su schede AMD sotto Linux. Disattivata di default.",
-    "launcher.flag_granule": "Raggruppa memoria buffer",
-    "launcher.flag_granule_hint": "Correzione della issue #79: chiede la memoria buffer al driver grafico in pezzi grandi invece di tanti piccoli. Senza, le schede AMD più vecchie su Windows possono chiudersi con \"out of memory\". Attivo per impostazione predefinita.",
     "launcher.flag_sema_fast": "Segnali più rapidi tra i thread del gioco",
     "launcher.flag_sema_fast_hint": "Correzione per l'issue #41: i thread del gioco si aspettano meno a vicenda, qualche punto percentuale di FPS in più, soprattutto sulle CPU più lente. Attivo di default.",
     "launcher.flag_vk_validation": "Validazione Vulkan",
@@ -62,15 +42,6 @@
     "launcher.flags_game": "Correzioni di gioco sperimentali",
     "launcher.game_tail_climb": "Arrampicata sulla coda di Trico",
     "launcher.game_tail_climb_hint": "Sperimentale: il ragazzo non dovrebbe più arrampicarsi sul posto sulla coda in movimento di Trico. Modifica il codice di arrampicata del gioco, quindi funziona con ogni scheda grafica. Non del tutto testato: lasciare la presa, scrolloni, corde e catene possono comportarsi diversamente. Di @YsraEstudos. Attivato di default.",
-    "launcher.flags_rdna": "RDNA2: possibili miglioramenti",
-    "launcher.rdna_memory_priority": "Priorità memoria",
-    "launcher.rdna_memory_priority_hint": "Indica al driver grafico quale memoria è più importante, così resta sulla scheda. Può aiutare le schede AMD più vecchie (RDNA2, come RX 6000). Nessun guadagno misurato sulle schede recenti. Di @YsraEstudos. Disattivato di default.",
-    "launcher.rdna_wave64": "Stadi shader Wave64",
-    "launcher.rdna_wave64_hint": "Esegue più stadi shader nella modalità wave64 di AMD. Può aiutare le schede RDNA2 (RX 6000). Su RX 9000 e RTX nessun guadagno, a volte qualche percento più lento. Di @YsraEstudos. Disattivato di default.",
-    "launcher.rdna_sem_spin": "Breve attesa attiva",
-    "launcher.rdna_sem_spin_hint": "Attende attivamente un attimo prima che il thread di gioco dorma, per risvegli più rapidi. Può aiutare i sistemi RDNA2. Nel rumore sui nostri PC di prova. Di @YsraEstudos. Disattivato di default.",
-    "launcher.rdna_submit_draws": "Invio anticipato dei draw",
-    "launcher.rdna_submit_draws_hint": "Invia il lavoro alla scheda grafica ogni 1024 draw invece che una volta per frame. Solo schede AMD. Può aiutare le schede RDNA2. Di @YsraEstudos. Disattivato di default.",
     "launcher.home_soundtrack": "Colonna sonora",
     "launcher.soundtrack_hint": "Tutta la musica del gioco, letta dalla tua cartella di gioco. Il gioco non ha titoli per i brani: ogni pezzo prende il nome dallo stage in cui suona, con il nome di lavoro del gioco quando c'è. La musica è mixata in surround: scegli Stereo per due altoparlanti o le cuffie, Surround 5.1 per un impianto surround.",
     "launcher.soundtrack_piece": "Brano {n}",
@@ -223,16 +194,6 @@
     "launcher.debug_logging_hint": "Può costare qualche FPS e rende il log più grande. Attivalo, fai succedere il problema, chiudi il gioco, invia il file più recente dalla cartella Log, poi disattivalo di nuovo.",
     "launcher.debug_hint": "Selezione livello: tieni premuto L1 mentre il menu del titolo si chiude (Continua/Nuova partita). Menu QA: in gioco, tieni premuto L1 e premi L3. Patch GoldHEN di illusionyy e DanielSvoboda.",
     "launcher.show_fps": "Mostra FPS all'avvio (F10 attiva/disattiva)",
-    "launcher.vram": "Budget cache texture (MB di VRAM)",
-    "launcher.vram_hint": "7000 va bene per ogni scheda con 8 GB o più: lascialo lì, anche su una scheda grande. Un budget basso butta via texture di continuo; più alto non è più veloce: la cache viene pulita solo quando è piena, quindi un budget alto lascia accumulare vecchie texture e rallenta il gioco in una sessione lunga. Abbassalo solo se la tua scheda ha meno di 8 GB di VRAM (6 GB: 5600, 4 GB: 3700). È la memoria della scheda video (VRAM), non la RAM.",
-    "launcher.texture_cleanup": "Pulisci le texture dopo ogni caricamento",
-    "launcher.arena_release": "Debug: restituisci la memoria buffer liberata",
-    "launcher.arena_release_hint": "Dalla v0.5.2: quando il gioco libera memoria, se ne va anche la sua copia sulla scheda video. Opzione di test (issue #38): disattivala per verificare se un problema è iniziato con la v0.5.2. Disattivata è il comportamento prima della v0.5.2. Dal port PC di Shadow of the Colossus (@AjncSystem, @Oussama268). Anche nel menu di gioco (Insert → Prestazioni).",
-    "launcher.gc_live_budget": "Debug: la pulizia texture segue il driver",
-    "launcher.gc_live_budget_hint": "Dalla v0.5.2: la pulizia delle texture parte dalla memoria video che il driver offre in quel momento, mai sotto i limiti di avvio. Opzione di test (issue #38): disattivata usa solo i limiti di avvio (il comportamento prima della v0.5.2), quindi le texture vengono pulite prima. Anche nel menu di gioco (Insert → Prestazioni).",
-    "launcher.keep_gpu_textures": "Conserva le texture solo GPU",
-    "launcher.keep_gpu_textures_hint": "Conserva una texture in cui la GPU ha disegnato finché la sua unica copia corretta è sulla GPU (una scrittura del gioco proprio accanto blocca la copia di ritorno), fino a quando la memoria video è quasi piena. Senza, la pulizia può buttare via quell'immagine e il gioco riceve dati vecchi. Da SpartanPort (@maze1377). Attiva di default; disattivala se la memoria video si riempie più spesso. Anche nel menu di gioco (Insert → Prestazioni).",
-    "launcher.texture_cleanup_hint": "Libera tutte insieme le texture degli stage precedenti dopo ogni caricamento di stage o checkpoint. Non serve più: da quando la pulizia della cache texture è stata corretta (issue #104), le vecchie texture non si accumulano più. Può causare un breve scatto dopo un caricamento, quindi è disattivata di default. Anche nel menu di gioco (Insert → Prestazioni).",
     "launcher.filters": "Filtri immagine (anche dal vivo nel menu di gioco, Insert → Immagine)",
     "launcher.aa_off": "No",
     "launcher.upscaler": "Metodo di upscaling",
@@ -383,14 +344,7 @@
     "launcher.graphics_title": "Grafica",
     "launcher.advanced": "Avanzate…",
     "launcher.advanced_title": "Impostazioni avanzate",
-    "launcher.advanced_hint": "Readback GPU: come il gioco riottiene quello che la GPU ha scritto. Lascia i predefiniti a meno che una scena non si rompa o tu stia facendo test. Le modifiche valgono dal prossimo avvio (il batch dei readback subito). I preset grafici non cambiano mai questi valori.",
-    "launcher.gpu_readbacks": "Modalità readback GPU",
-    "launcher.gpu_readbacks_hint": "Quanto rigorosamente le letture della CPU dalla memoria scritta dalla GPU aspettano la GPU.",
-    "launcher.gpu_readbacks_why": "Il gioco legge sulla CPU i risultati di calcolo della GPU: Rilassata può dargli dati vecchi, No nessun dato.",
-    "launcher.readbacks_2": "Precisa",
-    "launcher.readbacks_1": "Rilassata",
-    "launcher.readbacks_0": "No",
-    "launcher.readback_batch_hint": "Quando il gioco legge memoria scritta dalla GPU, ricopia anche i dati scritti dalla GPU lì intorno.",
+    "launcher.advanced_hint": "Lascia i predefiniti a meno che una scena non si rompa o tu stia facendo test. I preset grafici non cambiano mai questi valori.",
     "launcher.graphics_tips": "Consiglio: regola mentre giochi",
     "launcher.graphics_hint": "Meglio impostarle in gioco: il menu grafico di gioco ha queste impostazioni e altre ancora (filtri, colore, Lab), e ogni modifica si vede subito sulla scena che stai guardando. Vai in un posto all'aperto con Trico in vista, apri il menu e confronta. Le modifiche vengono salvate per il prossimo avvio. 100% è il gioco originale.",
     "launcher.graphics_keys": "Insert          apri / chiudi il menu grafico (Esc chiude)\nL2 + R3         controller: tieni L2, premi R3\nQ / E, L1 / R1  scheda precedente / successiva\nF8              cambia tra il tuo upscaler e Integrato\nF10             mostra / nascondi il contatore FPS",
@@ -411,16 +365,10 @@
     "launcher.preset_lowend": "PC modesto",
     "launcher.preset_custom": "Personalizzato",
     "launcher.shadow_hint": "Disegna le mappe delle ombre ai 2048x2048 del gioco o al doppio (predefinito: Medio). Alto (4096) è leggermente migliore, con un po' meno tremolio delle ombre di alberi e foglie, e usa fino a circa 0,5 GB di memoria video. Con 8 GB di memoria video o meno lascia Medio: esaurirla causa scatti e crash.",
-    "launcher.grass_smooth": "Erba animata a ogni frame (predefinito)",
-    "launcher.grass_hint": "Il gioco muove gran parte dell'erba solo ogni 4 frame, il che sembra a scatti con frame rate alti. Disattivato è come uscito.",
     "launcher.effect_fog_distance": "Distanza della nebbia",
     "launcher.effect_fog_distance_hint": "Dove la nebbia inizia e raggiunge la piena intensità. Il predefinito 100% è come uscito; più basso avvicina la nebbia.",
     "launcher.effect_haze_fringe": "Frange colorate della foschia",
     "launcher.effect_haze_fringe_hint": "L'aberrazione cromatica del gioco sulla foschia luminosa: bordi gialli e blu intorno agli oggetti contro la nebbia, più forti verso i bordi dello schermo. Un anti-aliasing nitido (DLAA, DLSS) la fa risaltare di più. Il predefinito 0% dà bordi puliti; 100% è come uscito.",
-    "launcher.effect_boy_wind": "Vento sul ragazzo (capelli + vestiti)",
-    "launcher.effect_boy_wind_hint": "Quanto forte il vento muove capelli e vestiti del ragazzo. Il predefinito 100% è come uscito e può sembrare una tempesta; 50% è consigliato, 30% è calmo.",
-    "launcher.effect_tree_wind": "Vento sugli alberi",
-    "launcher.effect_tree_wind_hint": "Quanto forte il vento muove alberi, foglie ed edera. Il predefinito 100% è come uscito; 50% sembra più naturale (consigliato), 0% li tiene fermi.",
     "launcher.effects": "Effetti di gioco (100% = come uscito)",
     "launcher.effect_ssao": "Occlusione ambientale",
     "launcher.effect_ssao_hint": "Intensità delle ombre di contatto negli angoli e sotto l'erba. 0% disattiva il passaggio (risparmia un po' di tempo GPU). Sopra il 150% l'AO a mezza risoluzione mostra aloni squadrati.",
@@ -436,8 +384,6 @@
     "launcher.effect_game_sharpen_hint": "Il filtro di nitidezza del gioco stesso. Attivo di default: 100% è l'originale e il massimo (consigliato).",
     "launcher.effect_fov": "Campo visivo",
     "launcher.effect_fov_hint": "Campo visivo della telecamera. Il predefinito 70° è come uscito; più alto mostra di più intorno al ragazzo.",
-    "launcher.effect_trico_feathers": "Vento sulle piume di Trico",
-    "launcher.effect_trico_feathers_hint": "Quanto forte il vento muove le piume di Trico. Il predefinito 100% è come uscito; 0% le tiene ferme.",
     "launcher.mods_title": "Extra",
     "launcher.mods_hint": "Metti i file XML dei trucchi shadPS4/GoldHEN nella cartella mod, poi attivali qui. Niente qui cambia il gioco finché non lo attivi.",
     "launcher.mods_warning": "Un trucco può far crashare il gioco o farlo comportare in modo strano; se succede, disattivalo qui.",
@@ -497,7 +443,7 @@
     "preset.ps_export": "Esporta configurazione…",
     "preset.ps_import": "Importa configurazione…",
     "preset.ps_export_title": "Esporta configurazione",
-    "preset.ps_export_hint": "Salva le tue opzioni grafiche e le correzioni in un file che puoi condividere. Non contiene nulla del tuo PC (niente budget VRAM, modalità finestra, cartelle o salvataggi).",
+    "preset.ps_export_hint": "Salva le tue opzioni grafiche e le correzioni in un file che puoi condividere. Non contiene nulla del tuo PC (niente modalità finestra, cartelle o salvataggi).",
     "preset.ps_name": "Nome",
     "preset.ps_what": "Descrizione",
     "preset.ps_choose_file": "Scegli il file…",
@@ -578,19 +524,17 @@
     "launcher.disc_check_copy": "Copia",
     "launcher.disc_check_copied": "Copiato: incollalo nella tua issue su GitHub o nel messaggio.",
     "launcher.disc_check_open": "Apri file",
-    "launcher.deck_preset_fsr4": "Steam Deck FSR 4 (Arico Engine)",
+    "launcher.deck_preset_fsr4": "Steam Deck FSR 4",
     "launcher.shadow_stagger": "Tempistica ombre: ombre lontane meno spesso",
-    "launcher.shadow_stagger_hint": "Solo Arico Engine. Ridisegna meno spesso le mappe d'ombra lontane: la più vicina a ogni frame, la successiva ogni 2 frame, quelle lontane ogni 3. Qualche FPS in più su Steam Deck; le ombre lontane possono restare un frame indietro rispetto agli oggetti in movimento. Disattivato è come il gioco originale.",
+    "launcher.shadow_stagger_hint": "Ridisegna meno spesso le mappe d'ombra lontane: la più vicina a ogni frame, la successiva ogni 2 frame, quelle lontane ogni 3. Qualche FPS in più su Steam Deck; le ombre lontane possono restare un frame indietro rispetto agli oggetti in movimento. Disattivato è come il gioco originale.",
     "launcher.flags_deck": "Steam Deck",
     "launcher.deck_job_sleep": "I worker dormono durante l'attesa",
     "launcher.deck_job_sleep_hint": "I thread di lavoro del gioco dormono invece di girare a vuoto mentre si aspettano a vicenda. Su Steam Deck processore e grafica condividono un unico budget energetico, quindi la grafica ne riceve di più: lì circa il 14% di FPS in più in media, soprattutto nei combattimenti. Su un PC desktop costa FPS. Le voci Steam Deck nelle impostazioni grafiche predefinite lo attivano, insieme a «Ordine di aggancio di Trico».",
     "launcher.deck_sr2_edge": "Ordine di aggancio di Trico",
     "launcher.deck_sr2_edge_hint": "Di @thearturord, grazie! Fa aspettare il passo di aggancio di Trico finché il gioco non ha azzerato la sua tabella degli oggetti, così i worker addormentati non possono cambiare l'ordine. Da usare insieme a «I worker dormono durante l'attesa».",
-    "launcher.renderer_default": "Motore classico (modalità manutenzione)",
-    "launcher.renderer_vulkan": "Arico Engine (nuovo)",
-    "launcher.arico_notice_title": "Arico Engine",
-    "launcher.arico_notice": "Il gioco ora si avvia con Arico Engine, un nuovo renderer. Le altre impostazioni restano com'erano.\n\nSe qualcosa si vede male o va lento, puoi tornare indietro in qualsiasi momento: pagina {video}, {renderer}: {default}. Segnala il problema con il log, così può essere corretto.",
-    "launcher.renderer_hint": "Motore classico (modalità manutenzione): il renderer con tutte le opzioni grafiche, che riproduce il lavoro grafico della PS4 sulla tua scheda grafica. Riceve ancora correzioni, ma nessuna nuova funzione.\n\nArico Engine (predefinito): un nuovo motore che disegna direttamente dalle chiamate di rendering del gioco con il proprio codice Vulkan, quindi il lavoro grafico della PS4 non viene mai creato né riprodotto, e questo risparmia lavoro al processore. Ha DLAA, FSR 3.1, FSR 4, TAA e XeSS, generazione di frame, occlusione ambientale e tempistica ombre. Non ancora: HDR, nitidezza, pacchetti di texture, risoluzione delle ombre, bias LOD, filtro anisotropico e gli interruttori di memoria (in grigio). Riavvia il gioco per cambiare. Le voci Steam Deck nell'elenco delle impostazioni predefinite lo scelgono.\n\nL'Arico Engine è opera di @thearturord. Ci è stato messo moltissimo lavoro, con ottimi risultati."
+    "launcher.classic_notice_title": "Arico Engine",
+    "launcher.classic_notice": "Il motore classico non fa più parte del port. Il gioco ora usa Arico Engine. Le altre impostazioni restano com'erano.\n\nSe qualcosa si vede male o va lento, segnalalo con il log, così può essere corretto. L'ultima versione con il motore classico è la {version}.",
+    "launcher.row_disabled": "disattivato"
   },
   "items": {
     "menu:sharpen": {
@@ -677,10 +621,6 @@
       "name": "Campo visivo",
       "what": "Campo visivo della telecamera. Il predefinito 70° è come uscito; più alto mostra di più intorno al ragazzo."
     },
-    "menu:trico_feathers": {
-      "name": "Vento sulle piume di Trico",
-      "what": "Quanto forte il vento muove le piume di Trico. Il predefinito 100% è come uscito; 0% le tiene ferme."
-    },
     "menu:trico_fur": {
       "name": "Densità di pelo e piume di Trico",
       "what": "Quanto è folto il manto di pelo e piume di Trico. Il valore predefinito 100% è quello originale (consigliato); più alto rende Trico più soffice. Solo per divertimento."
@@ -692,18 +632,6 @@
     "menu:haze_fringe": {
       "name": "Frange colorate della foschia",
       "what": "L'aberrazione cromatica del gioco sulla foschia luminosa: bordi gialli e blu intorno agli oggetti contro la nebbia, più forti verso i bordi dello schermo. Un anti-aliasing nitido (DLAA, DLSS) la fa risaltare di più. Il predefinito 0% dà bordi puliti; 100% è come uscito."
-    },
-    "menu:grass_smooth": {
-      "name": "Erba animata a ogni frame",
-      "what": "Il gioco muove gran parte dell'erba solo ogni 4 frame. Attivo (predefinito) la muove a ogni frame; disattivato è come uscito."
-    },
-    "menu:boy_wind": {
-      "name": "Vento sul ragazzo (capelli + vestiti)",
-      "what": "Quanto forte il vento muove capelli e vestiti del ragazzo. Il predefinito 100% è come uscito; 50% è consigliato, 30% è calmo."
-    },
-    "menu:tree_wind": {
-      "name": "Vento sugli alberi",
-      "what": "Quanto forte il vento muove alberi, foglie ed edera. Il predefinito 100% è come uscito; 50% sembra più naturale (consigliato)."
     },
     "menu:color_adjust": {
       "name": "Regolazioni colore",
@@ -732,17 +660,9 @@
         "0": "Illimitato"
       }
     },
-    "menu:credits_fps": {
-      "name": "Frame rate dei titoli di coda",
-      "what": "I titoli di coda girano a questo frame rate qualunque sia il limite sopra. Si consiglia 30: la PS4 li fa girare a 30, e sopra 30 scattano a ogni stacco.",
-      "choices": {
-        "30": "30 (consigliato)",
-        "0": "Illimitato"
-      }
-    },
     "menu:slow_motion": {
       "name": "Correzione blocco al rallentatore (60 FPS / sbloccato)",
-      "what": "Due momenti del gioco vanno al rallentatore: il salto verso la coda di Trico (s06_FallingBridge) e il ponte che crolla (s10_Pit). Con l'Arico Engine girano alla tua frequenza di fotogrammi. Con il Classic Engine il gioco scende a 30 FPS finché durano. Oppure salta il rallentatore.",
+      "what": "Due momenti del gioco vanno al rallentatore: il salto verso la coda di Trico (s06_FallingBridge) e il ponte che crolla (s10_Pit). Girano alla tua frequenza di fotogrammi, senza scendere a 30 FPS. Oppure salta il rallentatore.",
       "choices": {
         "0": "Mantieni il rallentatore (consigliato)",
         "1": "Salta il rallentatore"
@@ -787,32 +707,6 @@
         "1": "1 (latenza minima)",
         "0": "Illimitato"
       }
-    },
-    "menu:readback_batch": {
-      "name": "Batch readback GPU",
-      "what": "Quando il gioco legge memoria scritta dalla GPU, ricopia anche gli altri dati scritti dalla GPU lì intorno. No è il più veloce (2-5 FPS in più nei test); 64 MB non è consigliato.",
-      "why": "No è 2-5 FPS più veloce di un batch dopo i flush dei fence e la coda laterale (2026-10-23).",
-      "choices": {
-        "0": "No (consigliato)",
-        "16": "16 MB",
-        "64": "64 MB (sconsigliato)"
-      }
-    },
-    "menu:texture_cleanup": {
-      "name": "Pulizia texture dopo i caricamenti",
-      "what": "Dopo ogni caricamento di stage o checkpoint, libera le texture degli stage precedenti che quello nuovo non usa. Per ora disattivata di default: aiuta quando le texture si accumulano, ma il gioco rallenta comunque dopo molti caricamenti (issue #20). Disattivata è il comportamento originale dell'emulatore."
-    },
-    "menu:keep_gpu_textures": {
-      "name": "Conserva le texture solo GPU",
-      "what": "Conserva una texture in cui la GPU ha disegnato finché la sua unica copia corretta è sulla GPU (una scrittura del gioco proprio accanto blocca la copia di ritorno), fino a quando la memoria video è quasi piena. Senza, la pulizia può buttare via quell'immagine e il gioco riceve dati vecchi. Da SpartanPort (@maze1377). Attiva di default; disattivala se la memoria video si riempie più spesso."
-    },
-    "menu:arena_release": {
-      "name": "Debug: restituisci la memoria buffer liberata",
-      "what": "Dalla v0.5.2: quando il gioco libera memoria, se ne va anche la sua copia sulla scheda video. Opzione di test (issue #38): disattivala per verificare se un problema è iniziato con la v0.5.2. Disattivata è il comportamento prima della v0.5.2. Dal port PC di Shadow of the Colossus (@AjncSystem, @Oussama268). Anche nel menu di gioco (Insert → Prestazioni)."
-    },
-    "menu:gc_live_budget": {
-      "name": "Debug: la pulizia texture segue il driver",
-      "what": "Dalla v0.5.2: la pulizia delle texture parte dalla memoria video che il driver offre in quel momento, mai sotto i limiti di avvio. Opzione di test (issue #38): disattivata usa solo i limiti di avvio (il comportamento prima della v0.5.2), quindi le texture vengono pulite prima. Anche nel menu di gioco (Insert → Prestazioni)."
     },
     "menu:overlay_fps": {
       "name": "Overlay: FPS",
@@ -872,10 +766,6 @@
       "name": "Accesso diretto alla memoria (shader)",
       "what": "Gli shader leggono le costanti direttamente dalla memoria del gioco quando il loro indirizzo è calcolato: corregge alcune scene rotte, ma il gioco va più lento. I suoi shader vengono ricompilati, in una cache a parte."
     },
-    "TLG_BACKGROUND_WARMUP": {
-      "name": "Carica le pipeline mentre giochi",
-      "what": "Le pipeline in cache si caricano in background (una nota nell'angolo mostra l'avanzamento); disattivato blocca finché non sono tutte caricate."
-    },
     "TLG_INPUT_TIMING": {
       "name": "Tempo di pressione tasti a ogni frame rate",
       "what": "Il gioco conta in frame per quanto tempo un tasto resta premuto, pensato per 30 FPS: a 60 FPS un tocco diventa una pressione lunga due volte più in fretta (annullare, lasciare la presa, chiamare Trico). Attivo mantiene i tempi dei 30 FPS."
@@ -883,45 +773,6 @@
     "TLG_BLOCK1D": {
       "name": "Texture BC 1D come 2D",
       "what": "Texture 1D compresse a blocchi come immagini 2D, per i driver che rifiutano BC 1D."
-    },
-    "TLG_PIPELINE_BINARIES": {
-      "name": "Binari delle pipeline (VK_KHR_pipeline_binary)",
-      "what": "Fa crashare il gioco con il driver NVIDIA 595; disattivato di default in questo port."
-    },
-    "TLG_DEFERRED_READBACK": {
-      "name": "Readback GPU differiti",
-      "what": "Aspetta solo il thread che legge i risultati della GPU, non l'intera GPU.",
-      "why": "3-6% di FPS in più su tre percorsi di test (2026-10-26). Disattivalo solo per verificare se una scena rotta dipende da questo."
-    },
-    "TLG_RB_HOT": {
-      "name": "Readback caldi",
-      "what": "Piccole aree che il gioco rilegge di continuo restano leggibili invece di aspettare ogni volta.",
-      "why": "Dimezza i readback: 6-13% di FPS in più nel test pulse, gli altri percorsi invariati (2026-10-25)."
-    },
-    "TLG_FAST_READ_FAULT": {
-      "name": "Salta i readback di memoria invariata",
-      "what": "Una lettura della CPU da memoria che la GPU non ha scritto non aspetta il thread GPU.",
-      "why": "Disattivato aggiunge solo attese per il thread GPU (circa 3 ms per lettura in inFAMOUS, centinaia al secondo)."
-    },
-    "TLG_READBACK_LINEAR": {
-      "name": "Rileggi i piccoli render target",
-      "what": "Ricopia sulla CPU i render target piccoli e lineari.",
-      "why": "Serve all'esposizione automatica del gioco: disattivato rende le scene troppo scure o troppo chiare (#38, #40)."
-    },
-    "TLG_STALE_READBACK": {
-      "name": "Readback non aggiornati",
-      "what": "Le letture della CPU vedono l'ultima versione pubblicata dalla GPU invece di aspettare (richiede i readback differiti).",
-      "why": "Il gioco guida il gameplay dai risultati della GPU: in un test con le sue query GPU in ritardo di un frame il ragazzo ha mancato Trico."
-    },
-    "TLG_GC_BATCH_DOWNLOAD": {
-      "name": "Riscritture in batch delle texture rimosse",
-      "what": "Quando le texture vengono rimosse, aspetta la GPU una volta per tutte invece che una volta per texture.",
-      "why": "Non ancora misurato in questo gioco."
-    },
-    "TLG_ASYNC_FENCES": {
-      "name": "Fence asincroni",
-      "what": "Segnala i fence del gioco appena le copie di memoria prima di essi sono finite, invece di aspettarle.",
-      "why": "Misurato più lento (79 contro 83 FPS): il gioco aspetta su questi fence."
     },
     "menu:mod_plays": {
       "name": "Trico gioca",
@@ -1062,7 +913,6 @@
     "Medium (2048)": "Medio (2048)",
     "High (4096)": "Alto (4096)",
     "Shadow resolution": "Risoluzione ombre",
-    "Draws the shadow maps at the game's 2048x2048 or at 2x that (default: Medium). High looks slightly better, with a bit less shimmer of tree and leaf shadows, and uses up to about 0.5 GB of video memory. With 8 GB of video memory or less keep Medium: running out causes stutter and crashes.": "Disegna le mappe delle ombre ai 2048x2048 del gioco o al doppio (predefinito: Medio). Alto (4096) è leggermente migliore, con un po' meno tremolio delle ombre di alberi e foglie, e usa fino a circa 0,5 GB di memoria video. Con 8 GB di memoria video o meno lascia Medio: esaurirla causa scatti e crash.",
     "Field of view": "Campo visivo",
     "Camera field of view. Default 70° is as shipped; higher shows more around the boy. Applies while the game runs (not in the paused menu).": "Campo visivo della telecamera. Il predefinito 70° è come uscito; più alto mostra di più intorno al ragazzo. Si applica mentre il gioco è in corso (non nel menu di pausa).",
     "Game effects (100% = as shipped)": "Effetti di gioco (100% = come uscito)",
@@ -1082,17 +932,7 @@
     "Where the fog starts and reaches full strength. Default 100% is as shipped; lower brings the fog closer.": "Dove la nebbia inizia e raggiunge la piena intensità. Il predefinito 100% è come uscito; più basso avvicina la nebbia.",
     "Haze color fringe": "Frange colorate della foschia",
     "The game's chromatic aberration on the light haze: yellow and blue edges around objects against fog, strongest toward the screen edges. Sharp anti-aliasing (DLAA, DLSS) makes it stand out more. Default 0% gives clean edges; 100% is as shipped.": "L'aberrazione cromatica del gioco sulla foschia luminosa: bordi gialli e blu intorno agli oggetti contro la nebbia, più forti verso i bordi dello schermo. Un anti-aliasing nitido (DLAA, DLSS) la fa risaltare di più. Il predefinito 0% dà bordi puliti; 100% è come uscito.",
-    "Wind and foliage": "Vento e vegetazione",
-    "Every 4th frame (game)": "Ogni 4 frame (gioco)",
     "Every frame (default)": "Ogni frame (predefinito)",
-    "Grass animation": "Animazione dell'erba",
-    "The game moves most grass only every 4th frame, which looks choppy at high frame rates. Every frame (default) moves it smoothly.": "Il gioco muove gran parte dell'erba solo ogni 4 frame, il che sembra a scatti con frame rate alti. Ogni frame (predefinito) la muove in modo fluido.",
-    "Boy wind (hair + clothing)": "Vento sul ragazzo (capelli + vestiti)",
-    "How strongly the wind moves the boy's hair and clothing. Default 100% is as shipped and can look like a storm; 50% is recommended, 30% is calm.": "Quanto forte il vento muove capelli e vestiti del ragazzo. Il predefinito 100% è come uscito e può sembrare una tempesta; 50% è consigliato, 30% è calmo.",
-    "Tree wind": "Vento sugli alberi",
-    "How strongly the wind moves trees, leaves and ivy. Default 100% is as shipped; 50% looks more natural (recommended), 0% keeps them still.": "Quanto forte il vento muove alberi, foglie ed edera. Il predefinito 100% è come uscito; 50% sembra più naturale (consigliato), 0% li tiene fermi.",
-    "Trico feather wind": "Vento sulle piume di Trico",
-    "How strongly the wind moves Trico's feathers. Default 100% is as shipped; 0% keeps them still.": "Quanto forte il vento muove le piume di Trico. Il predefinito 100% è come uscito; 0% le tiene ferme.",
     "Trico fur and feather density": "Densità di pelo e piume di Trico",
     "How thick Trico's coat of fur and feathers is. Default 100% is as shipped (recommended); higher gives a fluffier Trico. Just for fun.": "Quanto è folto il manto di pelo e piume di Trico. Il valore predefinito 100% è quello originale (consigliato); più alto rende Trico più soffice. Solo per divertimento.",
     "Textures": "Texture",
@@ -1122,7 +962,7 @@
     "not applied": "non applicata",
     "Game values (lab.txt, not saved)": "Valori del gioco (lab.txt, non salvati)",
     "No rows in the TLG_LAB file.": "Nessuna riga nel file TLG_LAB.",
-    "Start with port\\tools\\jitter\\start.cmd for the lab rows (TLG_LAB).": "Avvia con port\\tools\\jitter\\start.cmd per le righe lab (TLG_LAB).",
+    "Set TLG_LAB to a file with the rows to show them here.": "Imposta TLG_LAB su un file con le righe per vederle qui.",
     "Back to the game's value.": "Torna al valore del gioco.",
     "Reset all": "Ripristina tutto",
     "Fixed rows back to their defaults, lab rows back to the game's values.": "Righe fisse ai loro predefiniti, righe lab ai valori del gioco.",
@@ -1136,22 +976,10 @@
     "1 (lowest latency)": "1 (latenza minima)",
     "Frames queued": "Frame in coda",
     "More frames queued: steadier FPS, slower response to input.": "Più frame in coda: FPS più stabili, risposta ai comandi più lenta.",
-    "Off (recommended)": "No (consigliato)",
-    "64 MB (not recommended)": "64 MB (sconsigliato)",
-    "GPU readback batch": "Batch readback GPU",
-    "When the game reads GPU-written memory, also copy back the other GPU-written data around it. Off is fastest (2-5 FPS more in tests); 64 MB is not recommended.": "Quando il gioco legge memoria scritta dalla GPU, ricopia anche gli altri dati scritti dalla GPU lì intorno. No è il più veloce (2-5 FPS in più nei test); 64 MB non è consigliato.",
     "Keep the slow motion (advised)": "Mantieni il rallentatore (consigliato)",
     "Skip the slow motion": "Salta il rallentatore",
     "Slow-motion freeze fix (60 FPS / unlocked)": "Correzione blocco al rallentatore (60 FPS / sbloccato)",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). On the Classic Engine the game drops to 30 FPS while they last. Applies when the scene starts.": "Due momenti vanno al rallentatore: il salto verso la coda di Trico (s06_FallingBridge) e il ponte che crolla (s10_Pit). Con il Classic Engine il gioco scende a 30 FPS finché durano. Vale dall'inizio della scena.",
-    "Texture cleanup after loads": "Pulizia texture dopo i caricamenti",
-    "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "Dopo ogni caricamento di stage o checkpoint, libera le texture degli stage precedenti che quello nuovo non usa. Senza, restano nella memoria video finché non scarseggia. In un test ha mantenuto 69 FPS dove il gioco era sceso a 57 dopo 28 caricamenti, ma in un test più lungo il gioco rallentava comunque dopo molti caricamenti (issue #20), quindi per ora è disattivata di default. Disattivata è il comportamento originale dell'emulatore.",
-    "Keep GPU-only textures": "Conserva le texture solo GPU",
-    "Keeps a texture the GPU drew into while its only correct copy is on the GPU (a game write right next to it blocks the copy back), until video memory is almost full. Without it, cleanup can throw that picture away and the game gets old data back. From SpartanPort (@maze1377). On by default; turn it off if video memory runs full more often.": "Conserva una texture in cui la GPU ha disegnato finché la sua unica copia corretta è sulla GPU (una scrittura del gioco proprio accanto blocca la copia di ritorno), fino a quando la memoria video è quasi piena. Senza, la pulizia può buttare via quell'immagine e il gioco riceve dati vecchi. Da SpartanPort (@maze1377). Attiva di default; disattivala se la memoria video si riempie più spesso.",
-    "Debug: give back freed buffer memory": "Debug: restituisci la memoria buffer liberata",
-    "Since v0.5.2: when the game frees memory, its graphics card copy goes too. Test switch (issue #38): turn it off to check whether a problem started with v0.5.2. Off is the behaviour before v0.5.2. From the Shadow of the Colossus PC port (@AjncSystem, @Oussama268).": "Dalla v0.5.2: quando il gioco libera memoria, se ne va anche la sua copia sulla scheda video. Opzione di test (issue #38): disattivala per verificare se un problema è iniziato con la v0.5.2. Disattivata è il comportamento prima della v0.5.2. Dal port PC di Shadow of the Colossus (@AjncSystem, @Oussama268).",
-    "Debug: texture cleanup follows the driver": "Debug: la pulizia texture segue il driver",
-    "Since v0.5.2: texture cleanup starts at the video memory the driver offers now, never below the start-up limits. Test switch (issue #38): off uses only the start-up limits (the behaviour before v0.5.2), so textures are cleaned up sooner.": "Dalla v0.5.2: la pulizia delle texture parte dalla memoria video che il driver offre in quel momento, mai sotto i limiti di avvio. Opzione di test (issue #38): disattivata usa solo i limiti di avvio (il comportamento prima della v0.5.2), quindi le texture vengono pulite prima.",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Due momenti vanno al rallentatore: il salto verso la coda di Trico (s06_FallingBridge) e il ponte che crolla (s10_Pit). Vale dall'inizio della scena.",
     "Show overlay (F10)": "Mostra overlay (F10)",
     "The performance overlay in a corner of the screen.": "L'overlay delle prestazioni in un angolo dello schermo.",
     "What to show": "Cosa mostrare",
@@ -1178,7 +1006,6 @@
     "Layout": "Disposizione",
     "Items side by side or stacked.": "Voci affiancate o una sopra l'altra.",
     "About": "Informazioni",
-    "loading %u%%": "caricamento %u%%",
     "ready": "pronto",
     "Shader cache": "Cache shader",
     "Sound": "Suono",
@@ -1250,54 +1077,8 @@
     "Apply and restart": "Applica e riavvia",
     "L1 / R1 or Q / E: switch tabs. Settings are saved in tlg.ini.": "L1 / R1 o Q / E: cambia scheda. Le impostazioni sono salvate in tlg.ini.",
     "Close": "Chiudi",
-    "just now": "proprio ora",
-    "%d minute ago": "%d minuto fa",
-    "%d minutes ago": "%d minuti fa",
-    "%d hour ago": "%d ora fa",
-    "%d hours ago": "%d ore fa",
-    "yesterday": "ieri",
-    "%d days ago": "%d giorni fa",
-    "Load game": "Carica partita",
-    "Delete save": "Elimina salvataggio",
-    "Save game": "Salva partita",
-    "New save": "Nuovo salvataggio",
-    "Create a new save": "Crea un nuovo salvataggio",
-    "Load": "Carica",
-    "Save here": "Salva qui",
     "Back": "Indietro",
-    "Enter / click: choose · Esc / right click: back": "Invio / clic: scegli · Esc / clic destro: indietro",
-    "No saved data": "Nessun dato salvato",
-    "There is no saved data to load.": "Non ci sono dati salvati da caricare.",
-    "Load this save?": "Caricare questo salvataggio?",
-    "Progress that was not saved will be lost.": "I progressi non salvati andranno persi.",
-    "Delete this save?": "Eliminare questo salvataggio?",
-    "This cannot be undone.": "Non si può annullare.",
-    "Save the game?": "Salvare la partita?",
-    "A new save will be created.": "Verrà creato un nuovo salvataggio.",
-    "Overwrite this save?": "Sovrascrivere questo salvataggio?",
-    "The current progress will replace this save. This cannot be undone.": "I progressi attuali sostituiranno questo salvataggio. Non si può annullare.",
-    "Not enough space": "Spazio insufficiente",
-    "Free some disk space and try again.": "Libera un po' di spazio su disco e riprova.",
-    "This save is damaged": "Questo salvataggio è danneggiato",
-    "It cannot be used.": "Non può essere usato.",
-    "A damaged save was found": "È stato trovato un salvataggio danneggiato",
-    "It was deleted.": "È stato eliminato.",
-    "A new save was created in its place.": "Al suo posto è stato creato un nuovo salvataggio.",
-    "It was restored.": "È stato ripristinato.",
-    "The saves are too large": "I salvataggi sono troppo grandi",
-    "Delete some saves and try again.": "Elimina qualche salvataggio e riprova.",
-    "Error code: 0x%08X": "Codice di errore: 0x%08X",
-    "Save data error": "Errore dei dati di salvataggio",
-    "Yes": "Sì",
-    "No": "No",
     "Cancel": "Annulla",
-    "Loading...": "Caricamento...",
-    "Deleting...": "Eliminazione...",
-    "Saving...": "Salvataggio...",
-    "Do not close the game.": "Non chiudere il gioco.",
-    "Save loaded": "Salvataggio caricato",
-    "Save deleted": "Salvataggio eliminato",
-    "Game saved": "Partita salvata",
     "Controller": "Controller",
     "Automatic": "Automatico",
     "Button icons": "Icone dei tasti",
@@ -1372,7 +1153,7 @@
     "Lite shadows": "Ombre leggere",
     "On (lighter)": "Sì (più leggero)",
     "Leaves out the closest of the game's four shadow layers, as the game itself does in some areas. A few % more FPS on older CPUs and the Steam Deck; shadows close to the camera get a little softer. Off is as shipped.": "Toglie il più vicino dei quattro livelli d'ombra del gioco, come fa il gioco stesso in alcune zone. Qualche % di FPS in più su CPU vecchie e su Steam Deck; le ombre vicine alla telecamera diventano un po' più morbide. No è come all'uscita.",
-    "Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher.": "Cambia tutte le impostazioni di questa scheda e il pacchetto texture insieme, dal vivo. Stock è il gioco come all'uscita; Consigliato è il predefinito; PC modesto è Stock con ombre leggere e mappe delle ombre a 1024 (nuovo motore), per PC vecchi o modesti. I tuoi preset sono file nella cartella presets, elencati anche nel launcher.",
+    "Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with Lite shadows and 1024 shadow maps, for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher.": "Cambia tutte le impostazioni di questa scheda e il pacchetto texture insieme, dal vivo. Stock è il gioco come all'uscita; Consigliato è il predefinito; PC modesto è Stock con ombre leggere e mappe delle ombre a 1024, per PC vecchi o modesti. I tuoi preset sono file nella cartella presets, elencati anche nel launcher.",
     "Set: press and hold two or more buttons together, then let go. The keyboard quit key needs Ctrl or Alt with a letter or number, or an F key. Insert opens this menu.": "Imposta: tieni premuti insieme due o più tasti, poi rilascia. Il tasto per uscire da tastiera richiede Ctrl o Alt con una lettera o un numero, oppure un tasto F. Ins apre questo menu.",
     "Quit game (keyboard)": "Esci dal gioco (tastiera)",
     "Press the key, for example Ctrl+X...": "Premi il tasto, per esempio Ctrl+X...",
@@ -1460,22 +1241,18 @@
     "%s does not run on this graphics card. Anti-aliasing is now set to FSR 3.1.": "%s non funziona su questa scheda grafica. L'antialiasing ora è impostato su FSR 3.1.",
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s non è riuscito ad avviarsi. Aggiornare il driver grafico può aiutare. L'antialiasing ora è impostato su FSR 3.1.",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s ha smesso di funzionare. Viene usato FSR 3.1 fino al riavvio del gioco.",
-    "Greyed with the Arico Engine because it has nothing for them to do. GPU readback batch: the graphics card uses the game's memory in place, so the normal renderer's copying back is not needed; the game's own read-backs wait for the card through the backend's own calls. Texture cleanup after loads, Keep GPU-only textures, Debug: texture cleanup follows the driver: it keeps no texture cache; every texture is freed together with the game's own texture, never earlier. Debug: give back freed buffer memory: it keeps no graphics card copy of the game's memory.": "In grigio con Arico Engine perché non hanno nulla da fare. Batch readback GPU: la scheda grafica usa direttamente la memoria del gioco, quindi la copia di ritorno del renderer normale non serve; le letture del gioco attendono la scheda tramite le chiamate proprie del backend. Pulizia texture dopo i caricamenti, Conserva le texture solo GPU, Debug: la pulizia texture segue il driver: non tiene alcuna cache di texture; ogni texture viene liberata insieme alla texture del gioco, mai prima. Debug: restituisci la memoria buffer liberata: non tiene alcuna copia della memoria del gioco sulla scheda grafica.",
     "Shadow timing": "Tempistica ombre",
     "Staggered (faster)": "Scaglionato (più veloce)",
-    "Arico Engine only. Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "Solo Arico Engine. Ridisegna meno spesso le mappe d'ombra lontane: la più vicina a ogni frame, la successiva ogni 2 frame, quelle lontane ogni 3. Qualche FPS in più su Steam Deck; le ombre lontane possono restare un frame indietro rispetto agli oggetti in movimento. Ogni frame è come il gioco originale.",
-    "Greyed: not available with the Arico Engine yet.": "In grigio: non ancora disponibile con Arico Engine.",
-    "With the Arico Engine it works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "Con Arico Engine funziona sopra un anti-aliasing (DLAA, FSR o TAA) o un upscaler: ne usa la profondità e il movimento.",
+    "Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "Ridisegna meno spesso le mappe d'ombra lontane: la più vicina a ogni frame, la successiva ogni 2 frame, quelle lontane ogni 3. Qualche FPS in più su Steam Deck; le ombre lontane possono restare un frame indietro rispetto agli oggetti in movimento. Ogni frame è come il gioco originale.",
+    "It works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "Funziona sopra un anti-aliasing (DLAA, FSR o TAA) o un upscaler: ne usa la profondità e il movimento.",
     "The game cannot start": "Il gioco non può avviarsi",
     "This copy of The Last Guardian does not have update 01.03.\n\nThe port is made for the game code of update 01.03. With any other version the frame rate settings and the port's fixes cannot work.\n\nInstall update 01.03 on top of the base game, in the same folder, then start the game again.": "Questa copia di The Last Guardian non ha l'aggiornamento 01.03.\n\nIl port è fatto per il codice di gioco dell'aggiornamento 01.03. Con qualsiasi altra versione le impostazioni del frame rate e le correzioni del port non possono funzionare.\n\nInstalla l'aggiornamento 01.03 sopra il gioco base, nella stessa cartella, poi avvia di nuovo il gioco.",
     "Resolution (requires restart)": "Risoluzione (richiede riavvio)",
     "The size of the picture the game draws. Set at start: changing it needs Apply and restart (or applies at the next start). Smaller is faster; on a Steam Deck connected to a TV, 1280 x 720 (16:9) fits the TV and runs best. 21:9 and 32:9 widen the view; 32:9 is experimental.": "La dimensione dell'immagine che il gioco disegna. Impostata all'avvio: cambiarla richiede Applica e riavvia (oppure vale dal prossimo avvio). Più piccola è più veloce; su uno Steam Deck collegato a una TV, 1280 x 720 (16:9) si adatta alla TV e gira meglio. 21:9 e 32:9 allargano la visuale; 32:9 è sperimentale.",
     "Now:": "Ora:",
     "TLG_RESOLUTION is set outside the game and wins at the next start:": "TLG_RESOLUTION è impostato fuori dal gioco e vale al prossimo avvio:",
-    "The Arico Engine cannot run with this version of the game. The Classic Engine is used instead. Please report this on GitHub.": "Arico Engine non funziona con questa versione del gioco. Al suo posto viene usato il motore classico. Segnalalo su GitHub.",
-    "The Arico Engine cannot start": "Arico Engine non può avviarsi",
-    "Classic Engine": "Motore classico",
-    "The Arico Engine cannot run with this version of the game.\n\nYou can play with the Classic Engine this time. Your renderer setting stays as it is. To always use the Classic Engine, choose it on the launcher's Video page.\n\nPlease report this, so it can be fixed: the button below opens a form on GitHub.": "Arico Engine non funziona con questa versione del gioco.\n\nQuesta volta puoi giocare con il motore classico. La tua impostazione del renderer non cambia. Per usare sempre il motore classico, sceglilo nella pagina Video del launcher.\n\nSegnalalo, così può essere risolto: il pulsante qui sotto apre un modulo su GitHub.",
+    "Older release": "Vers. precedente",
+    "The Arico Engine cannot run with this version of the game.\n\nUntil this is fixed you can play with an older release: %s is the last one with the Classic Engine.\n\nPlease report this, so it can be fixed: the Report button opens a form on GitHub.": "Arico Engine non funziona con questa versione del gioco.\n\nFinché non viene risolto puoi giocare con una versione precedente del port: %s è l'ultima con il motore classico.\n\nSegnalalo, così può essere risolto: il pulsante «Segnala» apre un modulo su GitHub.",
     "Report": "Segnala"
   }
 }

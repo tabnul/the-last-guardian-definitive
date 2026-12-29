@@ -19,13 +19,11 @@ typedef int32_t (ABI *Create)(uint32_t *,const char *,uint32_t,int32_t,int32_t,c
 typedef int32_t (ABI *CountOp)(uint32_t,int32_t);
 typedef int32_t (ABI *Wait)(uint32_t,int32_t,uint32_t *);
 typedef int32_t (ABI *Delete)(uint32_t);
-typedef int32_t (ABI *Cancel)(uint32_t,int32_t,int32_t *);
 #define GET(t,n) ((t)runtime_resolve(n,0))
 static Create create;
 static CountOp poll_sem,signal_sem;
 static Wait wait_sem;
 static Delete delete_sem;
-static Cancel cancel_sem;
 static void setup(void) {
     runtime_start(1);
     create=GET(Create,"188x57JYp0g#libkernel");
@@ -33,8 +31,7 @@ static void setup(void) {
     signal_sem=GET(CountOp,"4czppHBiriw#libkernel");
     wait_sem=GET(Wait,"Zxa0VhQVTsk#libkernel");
     delete_sem=GET(Delete,"R1Jvn8bSCW8#libkernel");
-    cancel_sem=GET(Cancel,"4DM06U2BNEY#libkernel");
-    assert(create && poll_sem && signal_sem && wait_sem && delete_sem && cancel_sem);
+    assert(create && poll_sem && signal_sem && wait_sem && delete_sem);
 }
 static void lifecycle(void) {
     struct { uint32_t handle,canary; } s={0,0xdeadbeef};
@@ -52,8 +49,7 @@ static void lifecycle(void) {
     assert(signal_sem(s.handle,3)==0);
     assert((uint32_t)signal_sem(s.handle,INT_MAX)==0x80020016);
     assert(poll_sem(s.handle,3)==0);
-    int32_t n=-1;
-    assert(cancel_sem(s.handle,-1,&n)==0 && n==0);
+    assert(signal_sem(s.handle,2)==0);
     assert(poll_sem(s.handle,2)==0);
     assert(delete_sem(s.handle)==0);
     assert((uint32_t)delete_sem(s.handle)==0x80020003);
@@ -100,19 +96,11 @@ static void concurrency(void) {
     assert(pthread_join(first,NULL)==0 && a.result==0);
     assert(delete_sem(id)==0);
 }
-static void cancellation(void) {
+static void deletion(void) {
     uint32_t id;
-    assert(create(&id,"cancel",1,0,2,NULL)==0);
+    assert(create(&id,"delete",1,0,2,NULL)==0);
     Task a={id,1,99,5000000},b={id,1,99,5000000};
     pthread_t first,second;
-    assert(pthread_create(&first,NULL,waiter,&a)==0); enrolled(id,1);
-    assert(pthread_create(&second,NULL,waiter,&b)==0); enrolled(id,2);
-    int32_t n=-1;
-    assert(cancel_sem(id,1,&n)==0 && n==2);
-    assert(pthread_join(first,NULL)==0 && (uint32_t)a.result==0x80020055);
-    assert(pthread_join(second,NULL)==0 && (uint32_t)b.result==0x80020055);
-    assert(a.timeout==0 && b.timeout==0 && poll_sem(id,1)==0);
-    a=(Task){id,1,99,5000000}; b=(Task){id,1,99,5000000};
     assert(pthread_create(&first,NULL,waiter,&a)==0); enrolled(id,1);
     assert(pthread_create(&second,NULL,waiter,&b)==0); enrolled(id,2);
     assert(delete_sem(id)==0);
@@ -132,7 +120,7 @@ int main(int argc,char **argv) {
         puts("PASS: priority semaphore wait"); return 0;
     }
     if (argc>1 && !strcmp(argv[1],"--concurrency")) concurrency();
-    else if (argc>1 && !strcmp(argv[1],"--cancel-delete")) cancellation();
+    else if (argc>1 && !strcmp(argv[1],"--delete")) deletion();
     else lifecycle();
     puts("PASS: semaphore contracts");
     return 0;

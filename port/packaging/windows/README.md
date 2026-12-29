@@ -22,7 +22,7 @@ Then, in the repository:
 
 ```bash
 git submodule update --init --recursive
-bash build.sh                      # out/tlg-probe.exe, out/tlg-gpu-capabilities.exe
+bash build.sh                      # out/tlg-probe.exe, out/tlg-shader-build.exe, out/tlg-gpu-capabilities.exe
 python launcher/tlg_launcher.py
 bash packaging/windows/package.sh  # dist/tlg-windows-x86_64.zip: The Last Guardian.exe + DLLs
 ```

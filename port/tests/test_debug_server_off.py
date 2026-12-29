@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The game's debug server (TLG_DEBUG_SERVER_PORT) is off when the launcher starts the game, and on only when the switch is set outside."""
+"""The game's debug server (TLG_DEBUG_SERVER_PORT) is off when the launcher starts the game, and on only when the switch is set outside.
+The counter files and the crash folder do not wait for it (what they write: test_counter_files.cpp)."""
 import os
+import re
 import sys
 import unittest
 from unittest import mock
@@ -18,11 +20,10 @@ class DebugServerOff(unittest.TestCase):
         patcher = mock.patch.dict(os.environ)
         patcher.start()
         self.addCleanup(patcher.stop)
-        for name in (PORT, 'TLG_VKB', 'TLG_ARICO_FALLBACK'):
-            os.environ.pop(name, None)
+        os.environ.pop(PORT, None)
 
     def test_a_normal_start_sets_no_port(self):
-        for changed in ({'renderer': 'vulkan'}, {'renderer': 'default'}, {'debug_logging': True}, {'auto_continue': True}):
+        for changed in ({}, {'debug_logging': True}, {'auto_continue': True}):
             with self.subTest(settings=changed):
                 self.assertNotIn(PORT, tlg_run.build_env({**tlg_run.DEFAULT_SETTINGS, **changed}))
 
@@ -30,11 +31,20 @@ class DebugServerOff(unittest.TestCase):
         self.assertNotIn(PORT, tlg_run.build_env(dict(tlg_run.DEFAULT_SETTINGS), benchmark.BENCH_ENV))
 
     def test_a_port_set_outside_is_kept(self):
-        for fallback in ('0', '1'):   # 1: the restart in the Classic Engine
-            for value in ('7777', '8790', '0'):
-                with self.subTest(value=value, fallback=fallback):
-                    os.environ.update({PORT: value, 'TLG_ARICO_FALLBACK': fallback})
-                    self.assertEqual(tlg_run.build_env(dict(tlg_run.DEFAULT_SETTINGS))[PORT], value)
+        for value in ('7777', '8790', '0'):
+            with self.subTest(value=value):
+                os.environ[PORT] = value
+                self.assertEqual(tlg_run.build_env(dict(tlg_run.DEFAULT_SETTINGS))[PORT], value)
+
+
+class FilesWithoutTheServer(unittest.TestCase):
+    def test_the_game_starts_the_files_whatever_the_port_is(self):
+        source = (ROOT / 'app/tlggpu.cpp').read_text(encoding='utf-8')
+        start = source[source.index('int tlggpu_init('):]
+        # at the first level of the function, so under no condition, and before the server
+        files = re.search(r'^    Core::DebugServer::StartFiles\(\);', start, re.M)
+        self.assertIsNotNone(files)
+        self.assertLess(files.start(), start.index(PORT))
 
 
 if __name__ == '__main__':

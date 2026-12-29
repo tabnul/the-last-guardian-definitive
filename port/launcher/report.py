@@ -209,7 +209,7 @@ def parse_cpuinfo(text):
     return (name.group(1).strip() if name else ''), set(flags.group(1).split()) if flags else set()
 
 
-CPU_FEATURES = (('SSE4A', 'sse4a'), ('AVX2', 'avx2'), ('F16C', 'f16c'), ('MOVBE', 'movbe'), ('BMI1', 'bmi1'),
+CPU_FEATURES = (('AVX2', 'avx2'), ('MOVBE', 'movbe'), ('BMI1', 'bmi1'),
                 ('LZCNT', 'abm'))
 
 
@@ -380,7 +380,7 @@ def hardware_rows(info, t):
     """(label, value) pairs for the screen and the report."""
     na = t('rep_unknown')
     features = ', '.join(f'{label} {t("rep_yes") if ok else t("rep_no") if ok is False else "?"}'
-                         for label, ok in info['cpu']['features'].items() if label in ('SSE4A', 'AVX2', 'F16C'))
+                         for label, ok in info['cpu']['features'].items() if label in ('AVX2', 'MOVBE', 'BMI1', 'LZCNT'))
     gpu = info['gpu']
     game = info['game']
     ram = info['ram']

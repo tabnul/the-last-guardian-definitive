@@ -18,4 +18,10 @@ if [[ ! -f "$dest/recomplauncher.json" ]]; then
     echo "Package lacks recomplauncher.json at its top" >&2
     exit 1
 fi
+# The game starts its shader builder from the folder of its engine module: out/ on Windows, out/gpu/ on Linux.
+if [[ -f "$dest/out/tlg-probe.exe" ]]; then builder=out/tlg-shader-build.exe; else builder=out/gpu/tlg-shader-build; fi
+if [[ ! -x "$dest/$builder" ]]; then
+    echo "Package lacks $builder (or it may not be run)" >&2
+    exit 1
+fi
 echo "Package check: no game, firmware or player files."

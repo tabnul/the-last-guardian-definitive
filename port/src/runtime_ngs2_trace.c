@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "runtime.h"
+#include "platform/switches.h"
 
 #define MAX_KEYS 1024
 #define MAX_VOICES 8192
@@ -333,9 +334,9 @@ static void *const wrappers[F_COUNT]={
 uintptr_t runtime_ngs2_trace_bind(const char *nid, uintptr_t address) {
     static int enabled = -1;
     if (enabled < 0) {
-        trace_path = getenv("TLG_NGS2_TRACE");
+        trace_path = switch_raw(TLG_NGS2_TRACE);
         enabled = trace_path && *trace_path;
-        const char *wav_path = getenv("TLG_NGS2_TRACE_WAV");
+        const char *wav_path = switch_raw(TLG_NGS2_TRACE_WAV);
         if (enabled && wav_path && *wav_path && (wav = fopen(wav_path, "wb"))) wav_header(wav, 8, 0);
     }
     const char *symbol = enabled ? runtime_symbol(nid) : NULL;

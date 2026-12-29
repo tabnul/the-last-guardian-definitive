@@ -84,8 +84,8 @@ FS_LOAD_ANY = re.compile(rb'\x64[\x48\x4c]\x8b[\x04\x0c\x14\x1c\x24\x2c\x34\x3c]
 
 
 def patch_fs_loads(image, ph, base):
-    """Rewrite initial-exec `mov reg, fs:[0]` to GS: glibc owns FS on Linux. Games load the
-    thread pointer into any register (inFAMOUS uses rcx/rbx/r14/... besides rax)."""
+    """Rewrite initial-exec `mov reg, fs:[0]` to GS: glibc owns FS on Linux. The game may
+    load the thread pointer into any register, not only rax."""
     patched = 0
     for p in ph:
         if p['type'] != 1 or not p['flags'] & 1:
@@ -115,7 +115,7 @@ def link(game, out, module_names=DEFAULT_MODULES):
         raise ValueError('unexpected boot trailer')
 
     identities = {main['identity'](name): i for i, name in enumerate(names)}
-    # Host tables key imports as NID#library: the eboot's own letters (#c#C) differ per game.
+    # Host tables key imports as NID#library: the eboot's own letters (#c#C) differ per build.
     names = [canonical(main['identity'](name), name) for name in names]
 
     def imported(symbol):

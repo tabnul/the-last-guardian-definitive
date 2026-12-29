@@ -121,7 +121,7 @@ machine-translated packs are very welcome. When you have checked a pack, add you
   `backports_table`. `langpack.apply(code)` first restores English, then lays the pack over it in
   place; the launcher calls it at start and when the setting changes, then rebuilds the window. A
   new text needs no extra step: add it to a `TEXT` dict and it shows up in `template` and `update`.
-- **In-game menu** (`gpu/shim/tlg_lang.h`): write every menu text as `TR("English text")`, or
+- **In-game menu** (`ui/tlg_lang.h`): write every menu text as `TR("English text")`, or
   `TR(TlgFun::Name)` for a constant from `tlg_fun.h`. Afterwards run
   `python launcher/langpack.py menu-scan` (from `port/`) to refresh `launcher/lang/menu-texts.json`;
   a test fails while the list is out of date. `TR()` needs a string that lives as long as the game

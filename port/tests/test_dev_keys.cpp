@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The dev keys (gpu/native/native_dev_keys.h) must not take the player's F8, F9, F12 and Print Screen by default.
+// The dev keys (arico/diag/native_dev_keys.h) must not take the player's F8, F9, F12 and Print Screen by default.
 #include <cassert>
 #include <cstdio>
-#include "native/native_dev_keys.h"
+#include "arico/diag/native_dev_keys.h"
 
 int main() {
     using Core::DevKeys::Enabled;
-    // the new engine without the switch: the keys are the player's, as with the other renderer
+    // Arico Engine without the switch: the keys are the player's, as with the other renderer
     assert(!Enabled(true, nullptr));
     assert(!Enabled(true, ""));
     assert(!Enabled(true, "0"));

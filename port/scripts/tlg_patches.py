@@ -9,7 +9,7 @@ SELF dump) before anything is written, so another build never gets byte writes i
 place. That byte check is the gate, not a file hash: US and EU 1.03 dumps from different tools
 differ outside the patched code (#87) and all get the patches when the code matches. The
 loader (probe.c apply_patches) applies the file after relocation. Image offsets are eboot
-virtual addresses; the Ghidra addresses in the comments (base 0x1000000) are offset + 0x1000000.
+virtual addresses; the game addresses in the comments (base 0x1000000) are offset + 0x1000000.
 
 30 with no mods and the default Cross-confirm writes an empty patch file.
 Circle-confirm adds a separately hash-guarded game-menu conversion (verified EU 01.03 only).
@@ -35,7 +35,7 @@ TITLE_IDS = {'CUSA03627', 'CUSA03745', 'CUSA04936', 'CUSA04937'}   # US, EU, Asi
 SELF_MAGIC = b'O\x15=\x1d'
 TEXT_FILE_OFFSET = 0x4000      # PT_LOAD 0 (R E): file offset of vaddr 0
 TEXT_SIZE = 0x16b2d5c
-GHIDRA_BASE = 0x1000000
+IMAGE_BASE = 0x1000000
 
 
 def f32(value):
@@ -43,11 +43,11 @@ def f32(value):
 
 
 def rip_disp(instruction_end, target):
-    """disp32 of a rip-relative operand: target - address of the next instruction (Ghidra addresses)."""
+    """disp32 of a rip-relative operand: target - address of the next instruction (game addresses)."""
     return struct.pack('<i', target - instruction_end)
 
 
-# Patches by name: [(ghidra address, expected bytes, new bytes, what it does)].
+# Patches by name: [(game address, expected bytes, new bytes, what it does)].
 PATCHES = {
     # JsDevice/JsSwapChain init (0x1c4f9f0): sceVideoOutSetFlipRate(handle, 1) -> 0.
     # Rate 1 shows a frame every second vblank (30 Hz on the 60 Hz vblank); 0 every vblank.
@@ -168,7 +168,7 @@ def mode_writes(eboot, names):
     writes = []
     for name in names:
         for address, expected, new, what in PATCHES[name]:
-            offset = address - GHIDRA_BASE
+            offset = address - IMAGE_BASE
             if not (0 <= offset and offset + len(expected) <= TEXT_SIZE) or len(expected) != len(new):
                 raise ValueError(f'{name}: bad patch entry at {address:#x}')
             start = file_offset(eboot, offset, len(expected))
@@ -303,8 +303,7 @@ SUBTITLE_SCALE_EXPECTED = struct.pack('<2f', 1 / 1920, 1 / 1080)
 # parameters (a game data file, game/guide/GuideUIParameters), whose x values are 1920-layout
 # pixels; it is the only caller of the per-box position setter (0x1bc3210), and every part of a box
 # (frame, text, pad picture, glow) is placed relative to that position. On a wider UI canvas the
-# boxes stayed where a 1920-wide screen has its right edge. With `wide_hint` (the engine-to-Vulkan
-# backend; the normal renderer moves right-hand pieces at the draw itself) the function is replaced
+# boxes stayed where a 1920-wide screen has its right edge. With `wide_hint` the function is replaced
 # by the same code whose three reads of the layout's x add (canvas width - 1920), so the boxes keep
 # their margin to the right edge. The room for the adds comes from its stack canary check (the
 # function keeps only single floats on its stack). Source: scripts/asm/guide_list_hint_edge.S
@@ -349,7 +348,7 @@ GARLIC_ABOVE_4G_MB = 1056  # 4064 + 1056 = 5120 MB
 
 # Boot logos (owner's Skip Intro patch, kept over the logo-table patch, 2026-11-16): the boot
 # wait (22 s) and the SIE, Japan Studio and genDESIGN logo times go to zero or 0.1 s, about 10 s
-# to the title instead of about 41 s. Ghidra addresses (the shadPS4 XML ones + 0xc00000), with
+# to the title instead of about 41 s. Game addresses (the shadPS4 XML ones + 0xc00000), with
 # the 01.03 bytes each write replaces.
 LOGO_WRITES = [
     (0x2507900, '0000b041', '00000000', 'boot wait 22 s -> 0'),
@@ -370,8 +369,8 @@ def logo_writes(eboot):
 
 
 def checked_offset(eboot, address, expected):
-    """Image offset of `address` (Ghidra) after checking the eboot holds `expected` there."""
-    offset = address - GHIDRA_BASE
+    """Image offset of `address` (a game address) after checking the eboot holds `expected` there."""
+    offset = address - IMAGE_BASE
     start = file_offset(eboot or b'', offset, len(expected))
     if start is None:
         raise ValueError(f'{address:#x} is not in the eboot image')
@@ -382,8 +381,8 @@ def checked_offset(eboot, address, expected):
 
 
 def checked_hash_offset(eboot, address, size, sha256):
-    """Image offset of `address` (Ghidra) after checking the `size` bytes there have the hash `sha256`."""
-    offset = address - GHIDRA_BASE
+    """Image offset of `address` (a game address) after checking the `size` bytes there have the hash `sha256`."""
+    offset = address - IMAGE_BASE
     start = file_offset(eboot or b'', offset, size)
     if start is None:
         raise ValueError(f'{address:#x} is not in the eboot image')
@@ -457,8 +456,7 @@ def resolution_writes(eboot, size, render=None, tall_ui=False, wide_hint=False, 
         # Taller than 16:9 (16:10): Vert+, the same routine with its last multiply swapped from
         # m00 = m11 / frame aspect (Hor+) to m11 = m00 * frame aspect (vmulss xmm8,xmm10,[rip+15h]),
         # so 16:9 cameras keep their width and show more at the top and bottom. The interface stays
-        # 1920x1080 and the normal renderer maps it into a centred 16:9 area (vk_rasterizer.cpp);
-        # with `tall_ui` (the engine-to-Vulkan backend) the game lays it out itself, below.
+        # 1920x1080; with `tall_ui` the game lays it out for the taller frame itself, below.
         call = checked_offset(eboot, HOR_PLUS_CALL, HOR_PLUS_CALL_EXPECTED)
         block = checked_offset(eboot, HOR_PLUS_BLOCK, HOR_PLUS_BLOCK_EXPECTED)
         aspect = width / height

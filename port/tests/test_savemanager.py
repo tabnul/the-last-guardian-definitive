@@ -376,7 +376,7 @@ class ZipTests(Base):
         self.assertEqual(1, plan.ignored)
 
     def test_import_from_another_install_folder(self):
-        old = self.root / 'Downloads/infamous/infamous/user'
+        old = self.root / 'Downloads/tlg/tlg/user'
         put_slot(old, 'User0', 'old', b'old')
         plan = sm.plan_from_folder(old)
         sm.import_plan(self.user, plan, running=NOT_RUNNING)

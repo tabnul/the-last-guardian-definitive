@@ -8,13 +8,14 @@
  * ports only follow the clock. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "platform/switches.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
 #include <time.h>
 #include <SDL3/SDL.h>
-#include "gpu/tlggpu.h"
+#include "app/tlggpu.h"
 
 #define PORTS 25
 #define ERR_NOT_OPENED ((int32_t)0x80260001)
@@ -87,7 +88,7 @@ static void write_device_list(void) {
 }
 static int sdl_audio(void) {
     if (sdl_ready<0) {
-        const char *mode=getenv("TLG_AUDIO");
+        const char *mode=switch_raw(TLG_AUDIO);
         sdl_ready = (!mode || strcmp(mode,"none")) && SDL_InitSubSystem(SDL_INIT_AUDIO);
         printf("Runtime: audio backend %s\n", sdl_ready ? SDL_GetCurrentAudioDriver() : "timer (silent)");
         if (sdl_ready) write_device_list();
@@ -112,16 +113,10 @@ static int port_range(int type, int *first, int *last) {
    The sums can pass full scale (up to ~3x in a loud 7.1 moment): a limiter turns both sides
    down together in ~1 ms when a frame would pass 0.8 and brings them back over ~250 ms; the clamp
    only catches what the attack lets through. Limiter from the SotC port (0b34719, @AjncSystem).
-   TLG_AUDIO_LIMITER=0: the clamp alone, as before. Returns the stereo byte count. */
-static int audio_limiter(void) {
-    static int value=-1;
-    if (value<0) { const char *e=getenv("TLG_AUDIO_LIMITER"); value=!(e && e[0]=='0'); }
-    return value;
-}
+   Returns the stereo byte count. */
 static size_t downmix_stereo(Port *p, unsigned char *buf, size_t frames, int is_float) {
     const float k=0.70710678f, threshold=0.8f;
     const float attack=0.0206f, release=0.0000833f; /* 1 - exp(-1/(48 kHz * 1 ms)), same for 250 ms */
-    const int use_limiter=audio_limiter();
     for (size_t f=0;f<frames;++f) {
         float s[8], lr[2];
         for (int c=0;c<8;++c) {
@@ -129,13 +124,11 @@ static size_t downmix_stereo(Port *p, unsigned char *buf, size_t frames, int is_
             else { int16_t v; memcpy(&v,buf+(f*8+(size_t)c)*2,2); s[c]=(float)v/32768.0f; }
         }
         lr[0]=s[0]+k*(s[2]+s[4]+s[6]); lr[1]=s[1]+k*(s[2]+s[5]+s[7]);
-        if (use_limiter) {
-            float a0=lr[0]<0 ? -lr[0] : lr[0], a1=lr[1]<0 ? -lr[1] : lr[1], peak=a0>a1 ? a0 : a1;
-            float target=peak>threshold ? threshold/peak : 1.0f, g=p->limiter_gain;
-            g+=(target-g)*(target<g ? attack : release);
-            p->limiter_gain=g;
-            lr[0]*=g; lr[1]*=g;
-        }
+        float a0=lr[0]<0 ? -lr[0] : lr[0], a1=lr[1]<0 ? -lr[1] : lr[1], peak=a0>a1 ? a0 : a1;
+        float target=peak>threshold ? threshold/peak : 1.0f, g=p->limiter_gain;
+        g+=(target-g)*(target<g ? attack : release);
+        p->limiter_gain=g;
+        lr[0]*=g; lr[1]*=g;
         for (int c=0;c<2;++c) {
             float v=lr[c]<-1.0f ? -1.0f : lr[c]>1.0f ? 1.0f : lr[c];
             if (is_float) memcpy(buf+(f*2+(size_t)c)*4,&v,4);
@@ -218,8 +211,8 @@ static ABI int32_t audio_open(int32_t user, int32_t type, int32_t index, uint32_
         if (p->stream) SDL_ResumeAudioStreamDevice(p->stream);
         else fprintf(stderr,"Runtime: SDL audio stream failed (%s); port %d uses the timer sink\n",SDL_GetError(),id);
     }
-    p->stats=getenv("TLG_AUDIO_STATS")!=NULL;
-    const char *dump=getenv("TLG_AUDIO_DUMP");
+    p->stats=switch_set(TLG_AUDIO_STATS);
+    const char *dump=switch_raw(TLG_AUDIO_DUMP);
     if (dump) {
         char path[4096];
         snprintf(path,sizeof(path),"%s.port%d.%dch.%s",dump,id,p->channels,p->is_float ? "f32" : "s16");
@@ -300,7 +293,7 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
                     p->stat_peak[c]=0.0f;
                 }
                 printf("Audio stats port %d: peaks%s%s\n",(int)(p-ports),levels,
-                       p->downmix ? (audio_limiter() ? " (stereo fold, limiter on)" : " (stereo fold, limiter off)") : "");
+                       p->downmix ? " (stereo fold, limiter on)" : "");
                 p->stat_start_ns=now; p->stat_max_gap_ns=0; p->stat_starved=0; p->stat_buffers=0; p->stat_min_queued=1<<30;
             }
         }

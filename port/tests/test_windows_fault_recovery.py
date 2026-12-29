@@ -28,12 +28,10 @@ static int gpu_enabled=1;
 static volatile int speculative_expected, gpu_calls, nested_read, nested_recovered;
 static volatile unsigned char *page, *other;
 static void isa_context_regs(CONTEXT *c, IsaRegs *r, int to) { (void)c; (void)r; (void)to; }
-static int isa_rewrite_trap(void *table, uintptr_t at, IsaRegs *regs, void *xmm, uintptr_t *rip) {
-    (void)table; (void)at; (void)regs; (void)xmm; (void)rip; return 0;
+static int isa_rewrite_trap(void *table, uintptr_t at, IsaRegs *regs, uintptr_t *rip) {
+    (void)table; (void)at; (void)regs; (void)rip; return 0;
 }
 static LONG fatal_exception(EXCEPTION_POINTERS *info) { (void)info; return EXCEPTION_CONTINUE_SEARCH; }
-/* Debug switch TLG_VKB_GPU_READ_TRAP: off in this test, so the trap never claims a fault. */
-static int tlggpu_read_trap(void *info, int sig, void *address) { (void)info; (void)sig; (void)address; return 0; }
 static int tlggpu_handle_fault(void *context, void *address) {
     (void)context;
     ++gpu_calls;
@@ -145,8 +143,8 @@ class WindowsFaultRecoveryTest(unittest.TestCase):
             executable = Path(folder) / 'fault-recovery.exe'
             test_source.write_text(harness, encoding='utf-8')
             built = subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
-                                    '-I' + str(ROOT / 'src'), str(test_source), str(ROOT / 'src/compat_win.c'),
-                                    '-lbcrypt', '-o', str(executable)], env=env, capture_output=True, text=True)
+                                    '-I' + str(ROOT), '-I' + str(ROOT / 'src'), str(test_source), str(ROOT / 'src/compat_win.c'),
+                                    '-o', str(executable)], env=env, capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
             result = subprocess.run([str(executable)], env=env, capture_output=True, text=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

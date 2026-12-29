@@ -139,19 +139,6 @@ static int deadline_after(struct timespec *end, uint64_t usec) {
     return 0;
 }
 static int32_t timed_error(int e) { return e == ETIMEDOUT ? (int32_t)UINT32_C(0x8002003c) : orbis_error(e); }
-static ABI int32_t mutex_timedlock(GuestMutex **mutex, uint32_t usec) {
-    uintptr_t frame = RUNTIME_GUEST_FRAME();
-    int32_t e = ensure_mutex(mutex);
-    if (e) return e;
-    struct timespec end;
-    if (deadline_after(&end, usec)) return orbis_error(EINVAL);
-    GuestMutex *m = *mutex;
-    runtime_wait_begin("mutex (timed)", m, m->name, (const void *const *)&m->owner, frame);
-    e = timed_error(pthread_mutex_timedlock(&m->native, &end));
-    runtime_wait_end();
-    if (!e) { ++locks; took(m); }
-    return e;
-}
 /* Condition variables: opaque handles over host pthread_cond (CLOCK_REALTIME,
  * like FreeBSD's default), sharing the host mutex behind GuestMutex. */
 typedef struct { pthread_cond_t native; char name[32]; } GuestCond;
@@ -188,8 +175,8 @@ static ABI int32_t cond_destroy(GuestCond **cond) {
 }
 /* The mutex is released while waiting: its holder is cleared for the report, then restored.
  * A caller that does not hold the mutex gets EPERM at once, as from the PS4's libthr: the host
- * wait would return holding a mutex the guest never unlocks. inFAMOUS's Wwise job wait (guest
- * 0x803e90) waits on a mutex it has just unlocked, and the leaked lock froze it (#586, #628). */
+ * wait would return holding a mutex the guest never unlocks, and the leaked lock
+ * freezes the next thread that wants it. */
 static int wait_cond(GuestCond *c, GuestMutex *m, const struct timespec *end, uintptr_t frame) {
     if (!m->depth || m->owner != holder()) return EPERM;
     void *owner = m->owner;
@@ -201,26 +188,23 @@ static int wait_cond(GuestCond *c, GuestMutex *m, const struct timespec *end, ui
     m->owner = owner; m->depth = depth;
     return r;
 }
-static int32_t cond_wait_at(GuestCond **cond, GuestMutex **mutex, uintptr_t frame) {
+static ABI int32_t cond_wait(GuestCond **cond, GuestMutex **mutex) {
+    uintptr_t frame = RUNTIME_GUEST_FRAME();
     int32_t e = ensure_cond(cond);
     if (e) return e;
     if (!mutex || (uintptr_t)*mutex < 3) return orbis_error(EINVAL);
     ++waits;
     return orbis_error(wait_cond(*cond, *mutex, NULL, frame));
 }
-static ABI int32_t cond_wait(GuestCond **cond, GuestMutex **mutex) { return cond_wait_at(cond, mutex, RUNTIME_GUEST_FRAME()); }
-static int32_t cond_wait_until(GuestCond **cond, GuestMutex **mutex, const struct timespec *end, uintptr_t frame) {
-    int32_t e = ensure_cond(cond);
-    if (e) return e;
-    if (!mutex || (uintptr_t)*mutex < 3 || !end) return orbis_error(EINVAL);
-    ++waits;
-    return timed_error(wait_cond(*cond, *mutex, end, frame));
-}
 static ABI int32_t cond_timedwait(GuestCond **cond, GuestMutex **mutex, uint32_t usec) {
     uintptr_t frame = RUNTIME_GUEST_FRAME();
     struct timespec end;
     if (deadline_after(&end, usec)) return orbis_error(EINVAL);
-    return cond_wait_until(cond, mutex, &end, frame);
+    int32_t e = ensure_cond(cond);
+    if (e) return e;
+    if (!mutex || (uintptr_t)*mutex < 3) return orbis_error(EINVAL);
+    ++waits;
+    return timed_error(wait_cond(*cond, *mutex, &end, frame));
 }
 static ABI int32_t cond_signal(GuestCond **cond) {
     int32_t e = ensure_cond(cond);
@@ -234,13 +218,6 @@ static ABI int32_t cond_broadcast(GuestCond **cond) {
     if (runtime_timeline.signal) runtime_timeline.signal(6,*cond);
     ++wakeups; return orbis_error(pthread_cond_broadcast(&(*cond)->native));
 }
-/* PS4 struct timespec is {int64 sec, int64 nsec}, identical to Linux x86-64. */
-typedef struct { int64_t sec, nsec; } GuestTimespec;
-static int32_t cond_abs_timedwait(GuestCond **cond, GuestMutex **mutex, const GuestTimespec *abs, uintptr_t frame) {
-    if (!abs || abs->nsec < 0 || abs->nsec >= 1000000000) return orbis_error(EINVAL);
-    struct timespec end = {.tv_sec = (time_t)abs->sec, .tv_nsec = (long)abs->nsec};
-    return cond_wait_until(cond, mutex, &end, frame);
-}
 /* POSIX pthread APIs return positive guest errno values, unlike scePthread. */
 static int32_t posix_result(int32_t result) { return result ? (int32_t)((uint32_t)result & 0xffff) : 0; }
 static ABI int32_t posix_attr_init(GuestAttr **out) { return posix_result(attr_init(out)); }
@@ -251,12 +228,6 @@ static ABI int32_t posix_mutex_destroy(GuestMutex **m) { return posix_result(mut
 static ABI int32_t posix_mutex_lock(GuestMutex **m) { return posix_result(lock_mutex(m, RUNTIME_GUEST_FRAME())); }
 static ABI int32_t posix_mutex_trylock(GuestMutex **m) { return posix_result(mutex_trylock(m)); }
 static ABI int32_t posix_mutex_unlock(GuestMutex **m) { return posix_result(mutex_unlock(m)); }
-static ABI int32_t posix_cond_init(GuestCond **c, void **a) { return posix_result(cond_init(c, a, NULL)); }
-static ABI int32_t posix_cond_destroy(GuestCond **c) { return posix_result(cond_destroy(c)); }
-static ABI int32_t posix_cond_wait(GuestCond **c, GuestMutex **m) { return posix_result(cond_wait_at(c, m, RUNTIME_GUEST_FRAME())); }
-static ABI int32_t posix_cond_timedwait(GuestCond **c, GuestMutex **m, const GuestTimespec *t) { return posix_result(cond_abs_timedwait(c, m, t, RUNTIME_GUEST_FRAME())); }
-static ABI int32_t posix_cond_signal(GuestCond **c) { return posix_result(cond_signal(c)); }
-static ABI int32_t posix_cond_broadcast(GuestCond **c) { return posix_result(cond_broadcast(c)); }
 static ABI int32_t condattr_init(void **attr) {
     if (!attr) return (int32_t)0x80020016; /* EINVAL */
     *attr=calloc(1,16);
@@ -269,19 +240,12 @@ static ABI int32_t condattr_destroy(void **attr) {
 uintptr_t runtime_mutex_resolve(const char *name) {
     if (!strcmp(name,"m5-2bsNfv7s#libkernel")) return (uintptr_t)condattr_init;
     if (!strcmp(name,"waPcxYiR3WA#libkernel")) return (uintptr_t)condattr_destroy;
-    if (!strcmp(name,"0TyVk4MSLt0#libkernel")) return (uintptr_t)posix_cond_init;
-    if (!strcmp(name,"RXXqi4CtF8w#libkernel")) return (uintptr_t)posix_cond_destroy;
-    if (!strcmp(name,"Op8TBGY5KHg#libkernel")) return (uintptr_t)posix_cond_wait;
-    if (!strcmp(name,"27bAgiJmOh0#libkernel")) return (uintptr_t)posix_cond_timedwait;
-    if (!strcmp(name,"2MOy+rUfuhQ#libkernel")) return (uintptr_t)posix_cond_signal;
-    if (!strcmp(name,"mkx2fVhNMsg#libkernel")) return (uintptr_t)posix_cond_broadcast;
     if (!strcmp(name,"2Tb92quprl0#libkernel")) return (uintptr_t)cond_init;
     if (!strcmp(name,"g+PZd2hiacg#libkernel")) return (uintptr_t)cond_destroy;
     if (!strcmp(name,"WKAXJ4XBPQ4#libkernel")) return (uintptr_t)cond_wait;
     if (!strcmp(name,"BmMjYxmew1w#libkernel")) return (uintptr_t)cond_timedwait;
     if (!strcmp(name,"kDh-NfxgMtE#libkernel")) return (uintptr_t)cond_signal;
     if (!strcmp(name,"JGgj7Uvrl+A#libkernel")) return (uintptr_t)cond_broadcast;
-    if (!strcmp(name,"IafI2PxcPnQ#libkernel")) return (uintptr_t)mutex_timedlock;
     if (!strcmp(name,"dQHWEsJtoE4#libkernel")) return (uintptr_t)posix_attr_init;
     if (!strcmp(name,"mDmgMOGVUqg#libkernel")) return (uintptr_t)posix_attr_type;
     if (!strcmp(name,"HF7lK46xzjY#libkernel")) return (uintptr_t)posix_attr_destroy;

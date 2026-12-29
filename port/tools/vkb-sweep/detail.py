@@ -7,7 +7,7 @@ compare.py counts pixels that differ by more than 8/16/32. A faint detail that g
 fine detail each small tile of the picture holds:
 
   detail of a tile = standard deviation of (grey picture minus its blurred copy), in grey levels
-  ratio of a tile  = detail of the new picture / detail of the normal renderer's picture
+  ratio of a tile  = detail of the new picture / detail of the normal renderer's picture (the Classic Engine, up to v0.99.3)
   self spread      = the same ratio between the normal renderer's own two takes (mist, water, things that move
                      change from take to take, so they show up here and widen the allowance of that tile)
 

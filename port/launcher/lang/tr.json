@@ -16,7 +16,6 @@
     "launcher.home_video": "Görüntü",
     "launcher.home_controls": "Kontroller",
     "launcher.mouse_section": "Fare",
-    "launcher.memory": "Video belleği",
     "launcher.display": "Ekran",
     "launcher.launcher_section": "Başlatıcı",
     "launcher.scene_section": "Ekran, gölgeler ve dokular",
@@ -28,33 +27,14 @@
     "launcher.flags_restore": "Varsayılanlara dön",
     "launcher.flags_logging": "Günlük kaydı",
     "launcher.flags_crash": "Çökme testleri",
-    "launcher.flags_memory": "Bellek testleri",
     "launcher.log_gpu": "GPU mesajları",
     "launcher.log_gpu_hint": "Grafik emülasyonu yalnızca uyarıları değil, bilgi mesajlarını da günlüğe yazar.",
-    "launcher.log_vk_fault": "GPU çökme raporu",
-    "launcher.log_vk_fault_hint": "Ekran kartı pes ettiğinde (device lost), günlük hangi çizimin ve hangi adresin hata verdiğini yazar. Sürücü desteği gerekir.",
-    "launcher.log_writes": "Oyun belleğine yazmalar",
-    "launcher.log_writes_hint": "Çökme raporu için GPU'nun oyun belleğine yaptığı son yazmaları saklar.",
-    "launcher.log_page_history": "Sayfa geçmişi",
-    "launcher.log_page_history_hint": "Hata döngüsü raporu için bellek sayfası izlemedeki son değişiklikleri saklar.",
-    "launcher.log_perf_diag": "GPU bekleme raporu",
-    "launcher.log_perf_diag_hint": "Oyunun ekran kartını nerede beklediğini günlüğe yazar.",
     "launcher.log_stop_report": "Yavaş kare raporu",
     "launcher.log_stop_report_hint": "Bir kare 250 ms'den uzun sürdüğünde her iş parçacığının ne yaptığını günlüğe yazar.",
-    "launcher.flag_hdr_hint_rule": "HDR ipucu kutusu kuralı",
-    "launcher.flag_hdr_hint_rule_hint": "v0.9.2'den beri: 21:9 HDR ipucu kutularını yerleştirir. Test anahtarı (sorun #68, #78): açılışta bir çökmenin bundan gelip gelmediğini görmek için kapatın.",
     "launcher.flag_bind_guard": "Bağlama koruması",
     "launcher.flag_bind_guard_hint": "Yükleme sırasındaki bir çökme için düzeltme. Test anahtarı: kapalı, düzeltme olmadan davranıştır.",
     "launcher.flag_reinit_lock": "Yeniden başlatma kilidi",
     "launcher.flag_reinit_lock_hint": "Sorun #19'daki yükleme çökmesi için düzeltme. Test anahtarı: kapalı, düzeltme olmadan davranıştır.",
-    "launcher.flag_fault_nodrain": "Fault no-drain",
-    "launcher.flag_fault_nodrain_hint": "Sorun #38'den test anahtarı: bazı bellek hatalarını ekran kartını beklemeden işler. Varsayılan olarak kapalı.",
-    "launcher.flag_pipeline_binaries": "Pipeline ikili dosyaları",
-    "launcher.flag_pipeline_binaries_hint": "Derlenmiş gölgelendiricileri sürücü biçiminde saklar. Varsayılan olarak kapalı: NVIDIA 595 sürücüsünde çöker.",
-    "launcher.flag_object_motion": "Nesne hareketi",
-    "launcher.flag_object_motion_hint": "Deneysel: DLSS ve FSR için nesne başına hareket, çocukta ve Trico'da daha az bulaşma. Yaklaşık %10 FPS'ye mal olur ve Linux'ta AMD kartlarda çökebilir. Varsayılan olarak kapalı.",
-    "launcher.flag_granule": "Arabellek belleğini grupla",
-    "launcher.flag_granule_hint": "Issue #79 düzeltmesi: arabellek belleğini grafik sürücüsünden çok sayıda küçük parça yerine büyük parçalar halinde alır. Bu olmadan Windows'taki eski AMD kartlar \"out of memory\" ile çökebilir. Varsayılan olarak açık.",
     "launcher.flag_sema_fast": "Oyun iş parçacıkları arasında daha hızlı sinyaller",
     "launcher.flag_sema_fast_hint": "Issue #41 düzeltmesi: oyunun iş parçacıkları birbirini daha az bekler, yüzde birkaç daha fazla FPS, en çok yavaş işlemcilerde. Varsayılan olarak açık.",
     "launcher.flag_vk_validation": "Vulkan doğrulaması",
@@ -62,15 +42,6 @@
     "launcher.flags_game": "Deneysel oyun düzeltmeleri",
     "launcher.game_tail_climb": "Trico'nun kuyruğunda tırmanma",
     "launcher.game_tail_climb_hint": "Deneysel: çocuk artık Trico'nun hareket eden kuyruğunda yerinde tırmanmamalı. Oyunun tırmanma kodunu değiştirir, bu yüzden her grafik kartında çalışır. Tam test edilmedi: bırakma, silkeleme, halatlar ve zincirler farklı davranabilir. @YsraEstudos tarafından. Varsayılan olarak açık.",
-    "launcher.flags_rdna": "RDNA2: olası iyileştirmeler",
-    "launcher.rdna_memory_priority": "Bellek önceliği",
-    "launcher.rdna_memory_priority_hint": "Grafik sürücüsüne hangi belleğin en önemli olduğunu söyler, böylece kartta kalır. Eski AMD kartlarına (RDNA2, ör. RX 6000) yardımcı olabilir. Yeni kartlarda kazanç ölçülmedi. @YsraEstudos tarafından. Varsayılan olarak kapalı.",
-    "launcher.rdna_wave64": "Wave64 shader aşamaları",
-    "launcher.rdna_wave64_hint": "Daha fazla shader aşamasını AMD wave64 modunda çalıştırır. RDNA2 kartlarına (RX 6000) yardımcı olabilir. RX 9000 ve RTX'te kazanç yok, bazen yüzde birkaç daha yavaş. @YsraEstudos tarafından. Varsayılan olarak kapalı.",
-    "launcher.rdna_sem_spin": "Kısa aktif bekleme",
-    "launcher.rdna_sem_spin_hint": "Oyun iş parçacığı uyumadan önce kısa bir süre aktif bekler, daha hızlı uyanır. RDNA2 sistemlerine yardımcı olabilir. Test bilgisayarlarımızda gürültü sınırında. @YsraEstudos tarafından. Varsayılan olarak kapalı.",
-    "launcher.rdna_submit_draws": "Draw'ları erken gönder",
-    "launcher.rdna_submit_draws_hint": "İşi kare başına bir kez yerine her 1024 draw'da grafik kartına gönderir. Yalnızca AMD kartları. RDNA2 kartlarına yardımcı olabilir. @YsraEstudos tarafından. Varsayılan olarak kapalı.",
     "launcher.home_soundtrack": "Film müziği",
     "launcher.soundtrack_hint": "Oyunun tüm müzikleri, kendi oyun klasörünüzden okunur. Oyunda parça adları yoktur: her parça çaldığı bölümün adını taşır, varsa oyunun kendi çalışma adıyla birlikte. Müzik surround olarak miksajlanmıştır: iki hoparlör veya kulaklık için Stereo, surround sistem için 5.1 surround seçin.",
     "launcher.soundtrack_piece": "Parça {n}",
@@ -223,16 +194,6 @@
     "launcher.debug_logging_hint": "Biraz FPS'ye mal olabilir ve günlüğü büyütür. Açın, sorunu oluşturun, oyunu kapatın, Logs klasöründeki en yeni dosyayı gönderin, sonra yeniden kapatın.",
     "launcher.debug_hint": "Bölüm seçimi: başlık menüsü kapanırken (Devam/Yeni Oyun) L1'i basılı tutun. QA menüsü: oyun içinde L1'i basılı tutun ve L3'e basın. GoldHEN yamaları: illusionyy ve DanielSvoboda.",
     "launcher.show_fps": "Açılışta FPS göstergesini göster (F10 açar/kapatır)",
-    "launcher.vram": "Doku önbelleği bütçesi (MB VRAM)",
-    "launcher.vram_hint": "7000, 8 GB veya daha fazla belleği olan her karta uyar: orada bırakın, büyük bir kartta da. Düşük bir bütçe dokuları sürekli atar; daha yüksek daha hızlı değildir: önbellek yalnızca dolduğunda temizlenir, bu yüzden yüksek bir bütçe eski dokuların birikmesine izin verir ve uzun bir oturumda oyunu yavaşlatır. Yalnızca kartınızda 8 GB'tan az VRAM varsa düşürün (6 GB: 5600, 4 GB: 3700). Bu ekran kartı belleğidir (VRAM), RAM değil.",
-    "launcher.texture_cleanup": "Her yüklemeden sonra dokuları temizle",
-    "launcher.arena_release": "Hata ayıklama: serbest kalan arabellek belleğini geri ver",
-    "launcher.arena_release_hint": "v0.5.2'den beri: oyun bellek serbest bıraktığında ekran kartındaki kopyası da gider. Test anahtarı (sorun #38): bir sorunun v0.5.2 ile başlayıp başlamadığını görmek için kapatın. Kapalı, v0.5.2 öncesi davranıştır. Shadow of the Colossus PC portundan (@AjncSystem, @Oussama268). Oyun içi menüde de var (Insert → Performans).",
-    "launcher.gc_live_budget": "Hata ayıklama: doku temizliği sürücüyü izler",
-    "launcher.gc_live_budget_hint": "v0.5.2'den beri: doku temizliği, sürücünün o an sunduğu video belleğinde başlar, asla açılış sınırlarının altında değil. Test anahtarı (sorun #38): kapalı yalnızca açılış sınırlarını kullanır (v0.5.2 öncesi davranış), böylece dokular daha erken temizlenir. Oyun içi menüde de var (Insert → Performans).",
-    "launcher.keep_gpu_textures": "Yalnızca GPU'daki dokuları koru",
-    "launcher.keep_gpu_textures_hint": "GPU'nun çizdiği ve tek doğru kopyası GPU'da olan bir dokuyu (hemen yanındaki bir oyun yazması geri kopyalamayı engeller) video belleği neredeyse dolana kadar saklar. Bu olmadan temizlik o resmi atabilir ve oyun eski verileri geri alır. SpartanPort'tan (@maze1377). Varsayılan olarak açık; video belleği daha sık dolarsa kapatın. Oyun içi menüde de var (Insert → Performans).",
-    "launcher.texture_cleanup_hint": "Her bölüm veya kontrol noktası yüklemesinden sonra önceki bölümlerin dokularını bir kerede serbest bırakır. Artık gerekmiyor: doku önbelleği temizliği düzeltildiğinden beri (sorun #104) eski dokular birikmiyor. Yüklemeden sonra kısa bir takılmaya yol açabilir, bu yüzden varsayılan olarak kapalı. Oyun içi menüde de var (Insert → Performans).",
     "launcher.filters": "Görüntü filtreleri (oyun içi menüde de canlı, Insert → Görüntü)",
     "launcher.aa_off": "Kapalı",
     "launcher.upscaler": "Ölçekleme yöntemi",
@@ -383,14 +344,7 @@
     "launcher.graphics_title": "Grafik",
     "launcher.advanced": "Gelişmiş…",
     "launcher.advanced_title": "Gelişmiş ayarlar",
-    "launcher.advanced_hint": "GPU geri okumaları: oyunun GPU'nun yazdığını nasıl geri aldığı. Bir sahne bozulmadıkça veya test etmiyorsanız varsayılanları koruyun. Değişiklikler bir sonraki açılışta uygulanır (geri okuma toplu işi hemen). Grafik ön ayarları bunları asla değiştirmez.",
-    "launcher.gpu_readbacks": "GPU geri okuma modu",
-    "launcher.gpu_readbacks_hint": "CPU'nun GPU tarafından yazılan belleği okurken GPU'yu ne kadar sıkı beklediği.",
-    "launcher.gpu_readbacks_why": "Oyun GPU hesaplama sonuçlarını CPU'da okur: Gevşek ona eski veri verebilir, Kapalı hiç vermez.",
-    "launcher.readbacks_2": "Kesin",
-    "launcher.readbacks_1": "Gevşek",
-    "launcher.readbacks_0": "Kapalı",
-    "launcher.readback_batch_hint": "Oyun GPU tarafından yazılan belleği okuduğunda, çevresindeki GPU verilerini de geri kopyala.",
+    "launcher.advanced_hint": "Bir sahne bozulmadıkça veya test etmiyorsanız varsayılanları koruyun. Grafik ön ayarları bunları asla değiştirmez.",
     "launcher.graphics_tips": "İpucu: oynarken ayarlayın",
     "launcher.graphics_hint": "En iyisi oyun içinde ayarlamak: oyun içi grafik menüsünde bu ayarlar ve daha fazlası var (filtreler, renk, Lab) ve her değişiklik baktığınız sahnede hemen görünür. Trico'nun göründüğü açık bir yere gidin, menüyü açın ve karşılaştırın. Değişiklikler bir sonraki açılış için kaydedilir. %100, oyunun çıktığı hâlidir.",
     "launcher.graphics_keys": "Insert          grafik menüsünü aç / kapat (Esc kapatır)\nL2 + R3         kumanda: L2'yi tut, R3'e bas\nQ / E, L1 / R1  önceki / sonraki sekme\nF8              ölçekleyiciniz / Yerleşik arasında geçiş\nF10             FPS sayacını göster / gizle",
@@ -411,16 +365,10 @@
     "launcher.preset_lowend": "Düşük donanımlı PC",
     "launcher.preset_custom": "Özel",
     "launcher.shadow_hint": "Gölge haritalarını oyunun 2048x2048 boyutunda veya 2 katında çizer (varsayılan: Orta). Yüksek (4096) biraz daha iyi görünür, ağaç ve yaprak gölgeleri biraz daha az titrer ve yaklaşık 0,5 GB'a kadar video belleği kullanır. 8 GB veya daha az video belleğiyle Orta'da kalın: belleğin bitmesi takılmalara ve çökmelere yol açar.",
-    "launcher.grass_smooth": "Çim her karede canlandırılır (varsayılan)",
-    "launcher.grass_hint": "Oyun çimlerin çoğunu yalnızca her 4. karede hareket ettirir, bu da yüksek kare hızlarında kesik görünür. Kapalı, çıktığı hâlidir.",
     "launcher.effect_fog_distance": "Sis mesafesi",
     "launcher.effect_fog_distance_hint": "Sisin nerede başladığı ve tam yoğunluğa ulaştığı. Varsayılan %100 çıktığı hâlidir; daha düşük değer sisi yaklaştırır.",
     "launcher.effect_haze_fringe": "Pus renk saçağı",
     "launcher.effect_haze_fringe_hint": "Oyunun ışık pusundaki renk sapması: sise karşı nesnelerin çevresinde sarı ve mavi kenarlar, ekran kenarlarına doğru en güçlü. Keskin kenar yumuşatma (DLAA, DLSS) onu daha belirgin yapar. Varsayılan %0 temiz kenarlar verir; %100 çıktığı hâlidir.",
-    "launcher.effect_boy_wind": "Çocukta rüzgâr (saç + giysi)",
-    "launcher.effect_boy_wind_hint": "Rüzgârın çocuğun saçını ve giysisini ne kadar güçlü hareket ettirdiği. Varsayılan %100 çıktığı hâlidir ve fırtına gibi görünebilir; %50 önerilir, %30 sakindir.",
-    "launcher.effect_tree_wind": "Ağaçlarda rüzgâr",
-    "launcher.effect_tree_wind_hint": "Rüzgârın ağaçları, yaprakları ve sarmaşıkları ne kadar güçlü hareket ettirdiği. Varsayılan %100 çıktığı hâlidir; %50 daha doğal görünür (önerilen), %0 onları sabit tutar.",
     "launcher.effects": "Oyun efektleri (%100 = çıktığı gibi)",
     "launcher.effect_ssao": "Ortam perdelemesi",
     "launcher.effect_ssao_hint": "Köşelerdeki ve çimin altındaki temas gölgelerinin gücü. %0 geçişi kapatır (biraz GPU zamanı kazandırır). %150'nin üstünde yarım çözünürlüklü AO köşeli haleler gösterir.",
@@ -436,8 +384,6 @@
     "launcher.effect_game_sharpen_hint": "Oyunun kendi keskinleştirme filtresi. Varsayılan olarak açık: %100 orijinal ve en yüksek değerdir (önerilen).",
     "launcher.effect_fov": "Görüş alanı",
     "launcher.effect_fov_hint": "Kamera görüş alanı. Varsayılan 70° çıktığı hâlidir; daha yüksek değer çocuğun çevresini daha fazla gösterir.",
-    "launcher.effect_trico_feathers": "Trico tüylerinde rüzgâr",
-    "launcher.effect_trico_feathers_hint": "Rüzgârın Trico'nun tüylerini ne kadar güçlü hareket ettirdiği. Varsayılan %100 çıktığı hâlidir; %0 onları sabit tutar.",
     "launcher.mods_title": "Ekstralar",
     "launcher.mods_hint": "shadPS4/GoldHEN hile XML dosyalarını mods klasörüne bırakın, sonra burada açın. Siz etkinleştirene kadar buradaki hiçbir şey oyunu değiştirmez.",
     "launcher.mods_warning": "Bir hile oyunu çökertebilir veya garip davranmasına yol açabilir; böyle olursa burada kapatın.",
@@ -497,7 +443,7 @@
     "preset.ps_export": "Yapılandırmayı dışa aktar…",
     "preset.ps_import": "Yapılandırmayı içe aktar…",
     "preset.ps_export_title": "Yapılandırmayı dışa aktar",
-    "preset.ps_export_hint": "Grafik seçeneklerinizi ve düzeltmelerinizi paylaşabileceğiniz bir dosyaya kaydeder. Bilgisayarınıza ait hiçbir şey içermez (VRAM bütçesi, pencere modu, klasörler veya kayıtlar yok).",
+    "preset.ps_export_hint": "Grafik seçeneklerinizi ve düzeltmelerinizi paylaşabileceğiniz bir dosyaya kaydeder. Bilgisayarınıza ait hiçbir şey içermez (pencere modu, klasörler veya kayıtlar yok).",
     "preset.ps_name": "Ad",
     "preset.ps_what": "Açıklama",
     "preset.ps_choose_file": "Dosyayı seçin…",
@@ -578,19 +524,17 @@
     "launcher.disc_check_copy": "Kopyala",
     "launcher.disc_check_copied": "Kopyalandı: GitHub sorununuza veya mesajınıza yapıştırın.",
     "launcher.disc_check_open": "Dosyayı aç",
-    "launcher.deck_preset_fsr4": "Steam Deck FSR 4 (Arico Engine)",
+    "launcher.deck_preset_fsr4": "Steam Deck FSR 4",
     "launcher.shadow_stagger": "Gölge zamanlaması: uzak gölgeler daha seyrek",
-    "launcher.shadow_stagger_hint": "Yalnızca Arico Engine. Uzak gölge haritalarını daha seyrek yeniden çizer: en yakını her karede, sonraki her 2. karede, uzaklar her 3. karede. Steam Deck'te birkaç FPS fazla; uzak gölgeler hareketli nesnelerin bir kare gerisinde kalabilir. Kapalı, oyunun orijinal hâlidir.",
+    "launcher.shadow_stagger_hint": "Uzak gölge haritalarını daha seyrek yeniden çizer: en yakını her karede, sonraki her 2. karede, uzaklar her 3. karede. Steam Deck'te birkaç FPS fazla; uzak gölgeler hareketli nesnelerin bir kare gerisinde kalabilir. Kapalı, oyunun orijinal hâlidir.",
     "launcher.flags_deck": "Steam Deck",
     "launcher.deck_job_sleep": "İşçiler beklerken uyusun",
     "launcher.deck_job_sleep_hint": "Oyunun işçi iş parçacıkları birbirini beklerken boşta dönmek yerine uyur. Steam Deck'te işlemci ve grafik tek bir güç bütçesini paylaşır, bu yüzden grafiğe daha çok kalır: orada ortalama yaklaşık %14 daha fazla FPS, en çok dövüşlerde. Masaüstü PC'de FPS'e mal olur. Grafik ön ayarlarındaki Steam Deck girdileri bunu \"Trico bağlama sırası\" ile birlikte açar.",
     "launcher.deck_sr2_edge": "Trico bağlama sırası",
     "launcher.deck_sr2_edge_hint": "@thearturord'dan, teşekkürler! Trico'nun bağlama adımını oyun nesne tablosunu sıfırlayana kadar bekletir, böylece uyuyan işçiler sırayı değiştiremez. \"İşçiler beklerken uyusun\" ile birlikte kullanın.",
-    "launcher.renderer_default": "Klasik motor (bakım modu)",
-    "launcher.renderer_vulkan": "Arico Engine (yeni)",
-    "launcher.arico_notice_title": "Arico Engine",
-    "launcher.arico_notice": "Oyun artık yeni bir oluşturucu olan Arico Engine ile başlıyor. Diğer ayarlarınız olduğu gibi kalır.\n\nBir şey yanlış görünürse veya kötü çalışırsa istediğiniz zaman geri dönebilirsiniz: {video} sayfası, {renderer}: {default}. Düzeltilebilmesi için sorunu günlükle birlikte bildirin.",
-    "launcher.renderer_hint": "Klasik motor (bakım modu): tüm grafik seçeneklerine sahip, PS4'ün grafik işini ekran kartınızda yeniden oynatan oluşturucu. Düzeltmeler almaya devam eder, ancak yeni özellik almaz.\n\nArico Engine (varsayılan): oyunun kendi çizim çağrılarından kendi Vulkan koduyla doğrudan çizen yeni bir motor. PS4 grafik işi hiç üretilmez ve yeniden oynatılmaz, bu da işlemci işinden tasarruf sağlar. DLAA, FSR 3.1, FSR 4, TAA ve XeSS, kare üretimi, ortam perdeleme ve gölge zamanlaması vardır. Henüz yok: HDR, keskinleştirme, doku paketleri, gölge çözünürlüğü, LOD sapması, anizotropik filtreleme ve bellek anahtarları (gri). Geçiş için oyunu yeniden başlatın. Ön ayar listesindeki Steam Deck girdileri bunu seçer.\n\nArico Engine, @thearturord'un eseridir. Çok büyük emek harcandı ve sonuçlar harika."
+    "launcher.classic_notice_title": "Arico Engine",
+    "launcher.classic_notice": "Klasik Motor artık portun bir parçası değil. Oyun artık Arico Engine ile çalışıyor. Diğer ayarlarınız olduğu gibi kalır.\n\nBir şey yanlış görünürse veya kötü çalışırsa düzeltilebilmesi için günlükle birlikte bildirin. Klasik Motor'u içeren son sürüm {version}.",
+    "launcher.row_disabled": "devre dışı"
   },
   "items": {
     "menu:sharpen": {
@@ -677,10 +621,6 @@
       "name": "Görüş alanı",
       "what": "Kamera görüş alanı. Varsayılan 70° çıktığı hâlidir; daha yüksek değer çocuğun çevresini daha fazla gösterir."
     },
-    "menu:trico_feathers": {
-      "name": "Trico tüylerinde rüzgâr",
-      "what": "Rüzgârın Trico'nun tüylerini ne kadar güçlü hareket ettirdiği. Varsayılan %100 çıktığı hâlidir; %0 onları sabit tutar."
-    },
     "menu:trico_fur": {
       "name": "Trico kürk ve tüy yoğunluğu",
       "what": "Trico'nun kürkünün ve tüylerinin ne kadar gür olduğu. Varsayılan %100 oyunun özgün hâlidir (önerilir); daha yüksek değer daha pofuduk bir Trico verir. Sadece eğlence için."
@@ -692,18 +632,6 @@
     "menu:haze_fringe": {
       "name": "Pus renk saçağı",
       "what": "Oyunun ışık pusundaki renk sapması: sise karşı nesnelerin çevresinde sarı ve mavi kenarlar, ekran kenarlarına doğru en güçlü. Keskin kenar yumuşatma (DLAA, DLSS) onu daha belirgin yapar. Varsayılan %0 temiz kenarlar verir; %100 çıktığı hâlidir."
-    },
-    "menu:grass_smooth": {
-      "name": "Çim her karede canlandırılır",
-      "what": "Oyun çimlerin çoğunu yalnızca her 4. karede hareket ettirir. Açık (varsayılan) her karede hareket ettirir; kapalı, çıktığı hâlidir."
-    },
-    "menu:boy_wind": {
-      "name": "Çocukta rüzgâr (saç + giysi)",
-      "what": "Rüzgârın çocuğun saçını ve giysisini ne kadar güçlü hareket ettirdiği. Varsayılan %100 çıktığı hâlidir; %50 önerilir, %30 sakindir."
-    },
-    "menu:tree_wind": {
-      "name": "Ağaçlarda rüzgâr",
-      "what": "Rüzgârın ağaçları, yaprakları ve sarmaşıkları ne kadar güçlü hareket ettirdiği. Varsayılan %100 çıktığı hâlidir; %50 daha doğal görünür (önerilen)."
     },
     "menu:color_adjust": {
       "name": "Renk ayarları",
@@ -732,17 +660,9 @@
         "0": "Sınırsız"
       }
     },
-    "menu:credits_fps": {
-      "name": "Kapanış jeneriği kare hızı",
-      "what": "Kapanış jeneriği, yukarıdaki sınır ne olursa olsun bu hızda oynar. 30 önerilir: PS4 onları 30'da oynatır ve 30'un üstünde her geçişte takılırlar.",
-      "choices": {
-        "30": "30 (önerilen)",
-        "0": "Sınırsız"
-      }
-    },
     "menu:slow_motion": {
       "name": "Ağır çekim donma düzeltmesi (60 FPS / sınırsız)",
-      "what": "Oyunun iki anı ağır çekimde oynar: Trico'nun kuyruğuna atlayış (s06_FallingBridge) ve çöken köprü (s10_Pit). Arico Engine ile kendi kare hızınızda çalışırlar. Classic Engine ile oyun bu sırada 30 FPS'ye düşer. İsterseniz ağır çekimi atlayın.",
+      "what": "Oyunun iki anı ağır çekimde oynar: Trico'nun kuyruğuna atlayış (s06_FallingBridge) ve çöken köprü (s10_Pit). 30 FPS'ye düşmeden kendi kare hızınızda çalışırlar. İsterseniz ağır çekimi atlayın.",
       "choices": {
         "0": "Ağır çekimi koru (önerilir)",
         "1": "Ağır çekimi atla"
@@ -787,32 +707,6 @@
         "1": "1 (en düşük gecikme)",
         "0": "Sınırsız"
       }
-    },
-    "menu:readback_batch": {
-      "name": "GPU geri okuma toplu işi",
-      "what": "Oyun GPU tarafından yazılan belleği okuduğunda, çevresindeki diğer GPU verilerini de geri kopyalar. Kapalı en hızlısıdır (testlerde 2-5 FPS daha fazla); 64 MB önerilmez.",
-      "why": "Fence boşaltmaları ve yan kuyruktan beri (2026-10-23) kapalı, toplu işe göre 2-5 FPS daha hızlıdır.",
-      "choices": {
-        "0": "Kapalı (önerilen)",
-        "16": "16 MB",
-        "64": "64 MB (önerilmez)"
-      }
-    },
-    "menu:texture_cleanup": {
-      "name": "Yüklemelerden sonra doku temizliği",
-      "what": "Her bölüm veya kontrol noktası yüklemesinden sonra, önceki bölümlerin yenisinde kullanılmayan dokularını serbest bırakır. Şimdilik varsayılan olarak kapalı: dokular biriktiğinde yardımcı olur, ama oyun birçok yüklemeden sonra yine yavaşlar (sorun #20). Kapalı, emülatörün orijinal davranışıdır."
-    },
-    "menu:keep_gpu_textures": {
-      "name": "Yalnızca GPU'daki dokuları koru",
-      "what": "GPU'nun çizdiği ve tek doğru kopyası GPU'da olan bir dokuyu (hemen yanındaki bir oyun yazması geri kopyalamayı engeller) video belleği neredeyse dolana kadar saklar. Bu olmadan temizlik o resmi atabilir ve oyun eski verileri geri alır. SpartanPort'tan (@maze1377). Varsayılan olarak açık; video belleği daha sık dolarsa kapatın."
-    },
-    "menu:arena_release": {
-      "name": "Hata ayıklama: serbest kalan arabellek belleğini geri ver",
-      "what": "v0.5.2'den beri: oyun bellek serbest bıraktığında ekran kartındaki kopyası da gider. Test anahtarı (sorun #38): bir sorunun v0.5.2 ile başlayıp başlamadığını görmek için kapatın. Kapalı, v0.5.2 öncesi davranıştır. Shadow of the Colossus PC portundan (@AjncSystem, @Oussama268). Oyun içi menüde de var (Insert → Performans)."
-    },
-    "menu:gc_live_budget": {
-      "name": "Hata ayıklama: doku temizliği sürücüyü izler",
-      "what": "v0.5.2'den beri: doku temizliği, sürücünün o an sunduğu video belleğinde başlar, asla açılış sınırlarının altında değil. Test anahtarı (sorun #38): kapalı yalnızca açılış sınırlarını kullanır (v0.5.2 öncesi davranış), böylece dokular daha erken temizlenir. Oyun içi menüde de var (Insert → Performans)."
     },
     "menu:overlay_fps": {
       "name": "Gösterge: FPS",
@@ -872,10 +766,6 @@
       "name": "Doğrudan bellek erişimi (gölgelendiriciler)",
       "what": "Gölgelendiriciler, adresleri hesaplandığında sabitleri doğrudan oyunun belleğinden okur: bazı bozuk sahneleri düzeltir, ama oyun daha yavaş çalışır. Gölgelendiricileri, kendilerine ait bir önbellekte yeniden derlenir."
     },
-    "TLG_BACKGROUND_WARMUP": {
-      "name": "Oynarken pipeline'ları yükle",
-      "what": "Önbellekteki pipeline'lar arka planda yüklenir (köşedeki bir not ilerlemeyi gösterir); kapalı, hepsi yüklenene kadar bekletir."
-    },
     "TLG_INPUT_TIMING": {
       "name": "Her kare hızında tuş basılı tutma zamanlaması",
       "what": "Oyun, bir tuşun ne kadar basılı tutulduğunu karelerle sayar ve bu 30 FPS için yapılmıştır: 60 FPS'de kısa bir basış iki kat hızlı uzun basış sayılır (iptal, bırakma, Trico'yu çağırma). Açık, 30 FPS zamanlamasını korur."
@@ -883,45 +773,6 @@
     "TLG_BLOCK1D": {
       "name": "BC 1D dokular 2D olarak",
       "what": "BC 1D'yi reddeden sürücüler için blok sıkıştırmalı 1D dokular 2D görüntü olarak."
-    },
-    "TLG_PIPELINE_BINARIES": {
-      "name": "Pipeline ikili dosyaları (VK_KHR_pipeline_binary)",
-      "what": "NVIDIA 595 sürücüsünde oyunu çökertir; bu portta varsayılan olarak kapalı."
-    },
-    "TLG_DEFERRED_READBACK": {
-      "name": "Ertelenmiş GPU geri okumaları",
-      "what": "Tüm GPU değil, yalnızca GPU sonuçlarını okuyan iş parçacığı bekler.",
-      "why": "Üç test rotasında %3-6 daha fazla FPS (2026-10-26). Yalnızca bozuk bir sahnenin bundan gelip gelmediğini denetlemek için kapatın."
-    },
-    "TLG_RB_HOT": {
-      "name": "Sıcak geri okumalar",
-      "what": "Oyunun tekrar tekrar geri okuduğu küçük bölgeler her seferinde beklemek yerine okunabilir kalır.",
-      "why": "Geri okumaları yarıya indirir: pulse testinde %6-13 daha fazla FPS, diğer rotalar değişmedi (2026-10-25)."
-    },
-    "TLG_FAST_READ_FAULT": {
-      "name": "Değişmemiş belleğin geri okumalarını atla",
-      "what": "GPU'nun yazmadığı belleğin CPU tarafından okunması GPU iş parçacığını beklemez.",
-      "why": "Kapalı yalnızca GPU iş parçacığı için beklemeler ekler (inFAMOUS'ta okuma başına yaklaşık 3 ms, saniyede yüzlerce)."
-    },
-    "TLG_READBACK_LINEAR": {
-      "name": "Küçük render hedeflerini geri oku",
-      "what": "Küçük ve doğrusal render hedeflerini CPU'ya geri kopyalar.",
-      "why": "Oyunun otomatik pozlaması buna ihtiyaç duyar: kapalı sahneleri çok karanlık veya çok parlak yapar (#38, #40)."
-    },
-    "TLG_STALE_READBACK": {
-      "name": "Eski geri okumalar",
-      "what": "CPU okumaları beklemek yerine yayımlanmış son GPU sürümünü görür (ertelenmiş geri okumalar gerekir).",
-      "why": "Oyun, oynanışı GPU sonuçlarından yürütür: GPU sorgularının bir kare geç geldiği bir testte çocuk Trico'yu ıskaladı."
-    },
-    "TLG_GC_BATCH_DOWNLOAD": {
-      "name": "Çıkarılan dokuların toplu geri yazılması",
-      "what": "Dokular çıkarıldığında, her doku için bir kez yerine hepsi için GPU'yu bir kez bekler.",
-      "why": "Bu oyunda henüz ölçülmedi."
-    },
-    "TLG_ASYNC_FENCES": {
-      "name": "Eşzamansız fence'ler",
-      "what": "Oyunun fence'lerini, onları beklemek yerine öncesindeki bellek kopyaları bittiği anda sinyaller.",
-      "why": "Daha yavaş ölçüldü (83'e karşı 79 FPS): oyun bu fence'leri bekliyor."
     },
     "menu:mod_plays": {
       "name": "Trico oynuyor",
@@ -1062,7 +913,6 @@
     "Medium (2048)": "Orta (2048)",
     "High (4096)": "Yüksek (4096)",
     "Shadow resolution": "Gölge çözünürlüğü",
-    "Draws the shadow maps at the game's 2048x2048 or at 2x that (default: Medium). High looks slightly better, with a bit less shimmer of tree and leaf shadows, and uses up to about 0.5 GB of video memory. With 8 GB of video memory or less keep Medium: running out causes stutter and crashes.": "Gölge haritalarını oyunun 2048x2048 boyutunda veya 2 katında çizer (varsayılan: Orta). Yüksek (4096) biraz daha iyi görünür, ağaç ve yaprak gölgeleri biraz daha az titrer ve yaklaşık 0,5 GB'a kadar video belleği kullanır. 8 GB veya daha az video belleğiyle Orta'da kalın: belleğin bitmesi takılmalara ve çökmelere yol açar.",
     "Field of view": "Görüş alanı",
     "Camera field of view. Default 70° is as shipped; higher shows more around the boy. Applies while the game runs (not in the paused menu).": "Kamera görüş alanı. Varsayılan 70° çıktığı hâlidir; daha yüksek değer çocuğun çevresini daha fazla gösterir. Oyun çalışırken uygulanır (duraklatma menüsünde değil).",
     "Game effects (100% = as shipped)": "Oyun efektleri (%100 = çıktığı gibi)",
@@ -1082,17 +932,7 @@
     "Where the fog starts and reaches full strength. Default 100% is as shipped; lower brings the fog closer.": "Sisin nerede başladığı ve tam yoğunluğa ulaştığı. Varsayılan %100 çıktığı hâlidir; daha düşük değer sisi yaklaştırır.",
     "Haze color fringe": "Pus renk saçağı",
     "The game's chromatic aberration on the light haze: yellow and blue edges around objects against fog, strongest toward the screen edges. Sharp anti-aliasing (DLAA, DLSS) makes it stand out more. Default 0% gives clean edges; 100% is as shipped.": "Oyunun ışık pusundaki renk sapması: sise karşı nesnelerin çevresinde sarı ve mavi kenarlar, ekran kenarlarına doğru en güçlü. Keskin kenar yumuşatma (DLAA, DLSS) onu daha belirgin yapar. Varsayılan %0 temiz kenarlar verir; %100 çıktığı hâlidir.",
-    "Wind and foliage": "Rüzgâr ve bitki örtüsü",
-    "Every 4th frame (game)": "Her 4. karede (oyun)",
     "Every frame (default)": "Her karede (varsayılan)",
-    "Grass animation": "Çim animasyonu",
-    "The game moves most grass only every 4th frame, which looks choppy at high frame rates. Every frame (default) moves it smoothly.": "Oyun çimlerin çoğunu yalnızca her 4. karede hareket ettirir, bu da yüksek kare hızlarında kesik görünür. Her karede (varsayılan) onu akıcı hareket ettirir.",
-    "Boy wind (hair + clothing)": "Çocukta rüzgâr (saç + giysi)",
-    "How strongly the wind moves the boy's hair and clothing. Default 100% is as shipped and can look like a storm; 50% is recommended, 30% is calm.": "Rüzgârın çocuğun saçını ve giysisini ne kadar güçlü hareket ettirdiği. Varsayılan %100 çıktığı hâlidir ve fırtına gibi görünebilir; %50 önerilir, %30 sakindir.",
-    "Tree wind": "Ağaçlarda rüzgâr",
-    "How strongly the wind moves trees, leaves and ivy. Default 100% is as shipped; 50% looks more natural (recommended), 0% keeps them still.": "Rüzgârın ağaçları, yaprakları ve sarmaşıkları ne kadar güçlü hareket ettirdiği. Varsayılan %100 çıktığı hâlidir; %50 daha doğal görünür (önerilen), %0 onları sabit tutar.",
-    "Trico feather wind": "Trico tüylerinde rüzgâr",
-    "How strongly the wind moves Trico's feathers. Default 100% is as shipped; 0% keeps them still.": "Rüzgârın Trico'nun tüylerini ne kadar güçlü hareket ettirdiği. Varsayılan %100 çıktığı hâlidir; %0 onları sabit tutar.",
     "Trico fur and feather density": "Trico kürk ve tüy yoğunluğu",
     "How thick Trico's coat of fur and feathers is. Default 100% is as shipped (recommended); higher gives a fluffier Trico. Just for fun.": "Trico'nun kürkünün ve tüylerinin ne kadar gür olduğu. Varsayılan %100 oyunun özgün hâlidir (önerilir); daha yüksek değer daha pofuduk bir Trico verir. Sadece eğlence için.",
     "Textures": "Dokular",
@@ -1122,7 +962,7 @@
     "not applied": "uygulanmadı",
     "Game values (lab.txt, not saved)": "Oyun değerleri (lab.txt, kaydedilmez)",
     "No rows in the TLG_LAB file.": "TLG_LAB dosyasında satır yok.",
-    "Start with port\\tools\\jitter\\start.cmd for the lab rows (TLG_LAB).": "Lab satırları (TLG_LAB) için port\\tools\\jitter\\start.cmd ile başlatın.",
+    "Set TLG_LAB to a file with the rows to show them here.": "Satırları burada görmek için TLG_LAB'a satırları içeren bir dosya verin.",
     "Back to the game's value.": "Oyunun değerine dönüldü.",
     "Reset all": "Tümünü sıfırla",
     "Fixed rows back to their defaults, lab rows back to the game's values.": "Sabit satırlar varsayılanlarına, lab satırları oyunun değerlerine döner.",
@@ -1136,22 +976,10 @@
     "1 (lowest latency)": "1 (en düşük gecikme)",
     "Frames queued": "Sıradaki kareler",
     "More frames queued: steadier FPS, slower response to input.": "Sırada daha fazla kare: daha kararlı FPS, girişe daha yavaş tepki.",
-    "Off (recommended)": "Kapalı (önerilen)",
-    "64 MB (not recommended)": "64 MB (önerilmez)",
-    "GPU readback batch": "GPU geri okuma toplu işi",
-    "When the game reads GPU-written memory, also copy back the other GPU-written data around it. Off is fastest (2-5 FPS more in tests); 64 MB is not recommended.": "Oyun GPU tarafından yazılan belleği okuduğunda, çevresindeki diğer GPU verilerini de geri kopyalar. Kapalı en hızlısıdır (testlerde 2-5 FPS daha fazla); 64 MB önerilmez.",
     "Keep the slow motion (advised)": "Ağır çekimi koru (önerilir)",
     "Skip the slow motion": "Ağır çekimi atla",
     "Slow-motion freeze fix (60 FPS / unlocked)": "Ağır çekim donma düzeltmesi (60 FPS / sınırsız)",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). On the Classic Engine the game drops to 30 FPS while they last. Applies when the scene starts.": "İki an ağır çekimde oynar: Trico'nun kuyruğuna atlayış (s06_FallingBridge) ve çöken köprü (s10_Pit). Classic Engine ile oyun bu sırada 30 FPS'ye düşer. Sahne başladığında uygulanır.",
-    "Texture cleanup after loads": "Yüklemelerden sonra doku temizliği",
-    "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "Her bölüm veya kontrol noktası yüklemesinden sonra, önceki bölümlerin yenisinde kullanılmayan dokularını serbest bırakır. Bu olmadan, video belleği azalana kadar orada kalırlar. Bir testte, oyunun 28 yüklemeden sonra 57'ye düştüğü yerde 69 FPS'yi korudu, ama daha uzun bir testte oyun birçok yüklemeden sonra yine yavaşladı (sorun #20), bu yüzden şimdilik varsayılan olarak kapalı. Kapalı, emülatörün orijinal davranışıdır.",
-    "Keep GPU-only textures": "Yalnızca GPU'daki dokuları koru",
-    "Keeps a texture the GPU drew into while its only correct copy is on the GPU (a game write right next to it blocks the copy back), until video memory is almost full. Without it, cleanup can throw that picture away and the game gets old data back. From SpartanPort (@maze1377). On by default; turn it off if video memory runs full more often.": "GPU'nun çizdiği ve tek doğru kopyası GPU'da olan bir dokuyu (hemen yanındaki bir oyun yazması geri kopyalamayı engeller) video belleği neredeyse dolana kadar saklar. Bu olmadan temizlik o resmi atabilir ve oyun eski verileri geri alır. SpartanPort'tan (@maze1377). Varsayılan olarak açık; video belleği daha sık dolarsa kapatın.",
-    "Debug: give back freed buffer memory": "Hata ayıklama: serbest kalan arabellek belleğini geri ver",
-    "Since v0.5.2: when the game frees memory, its graphics card copy goes too. Test switch (issue #38): turn it off to check whether a problem started with v0.5.2. Off is the behaviour before v0.5.2. From the Shadow of the Colossus PC port (@AjncSystem, @Oussama268).": "v0.5.2'den beri: oyun bellek serbest bıraktığında ekran kartındaki kopyası da gider. Test anahtarı (sorun #38): bir sorunun v0.5.2 ile başlayıp başlamadığını görmek için kapatın. Kapalı, v0.5.2 öncesi davranıştır. Shadow of the Colossus PC portundan (@AjncSystem, @Oussama268).",
-    "Debug: texture cleanup follows the driver": "Hata ayıklama: doku temizliği sürücüyü izler",
-    "Since v0.5.2: texture cleanup starts at the video memory the driver offers now, never below the start-up limits. Test switch (issue #38): off uses only the start-up limits (the behaviour before v0.5.2), so textures are cleaned up sooner.": "v0.5.2'den beri: doku temizliği, sürücünün o an sunduğu video belleğinde başlar, asla açılış sınırlarının altında değil. Test anahtarı (sorun #38): kapalı yalnızca açılış sınırlarını kullanır (v0.5.2 öncesi davranış), böylece dokular daha erken temizlenir.",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "İki an ağır çekimde oynar: Trico'nun kuyruğuna atlayış (s06_FallingBridge) ve çöken köprü (s10_Pit). Sahne başladığında uygulanır.",
     "Show overlay (F10)": "Göstergeyi göster (F10)",
     "The performance overlay in a corner of the screen.": "Ekranın bir köşesindeki performans göstergesi.",
     "What to show": "Gösterilecekler",
@@ -1178,7 +1006,6 @@
     "Layout": "Düzen",
     "Items side by side or stacked.": "Öğeler yan yana veya alt alta.",
     "About": "Hakkında",
-    "loading %u%%": "yükleniyor %u%%",
     "ready": "hazır",
     "Shader cache": "Gölgelendirici önbelleği",
     "Sound": "Ses",
@@ -1250,54 +1077,8 @@
     "Apply and restart": "Uygula ve yeniden başlat",
     "L1 / R1 or Q / E: switch tabs. Settings are saved in tlg.ini.": "L1 / R1 veya Q / E: sekme değiştir. Ayarlar tlg.ini dosyasına kaydedilir.",
     "Close": "Kapat",
-    "just now": "az önce",
-    "%d minute ago": "%d dakika önce",
-    "%d minutes ago": "%d dakika önce",
-    "%d hour ago": "%d saat önce",
-    "%d hours ago": "%d saat önce",
-    "yesterday": "dün",
-    "%d days ago": "%d gün önce",
-    "Load game": "Oyun yükle",
-    "Delete save": "Kaydı sil",
-    "Save game": "Oyunu kaydet",
-    "New save": "Yeni kayıt",
-    "Create a new save": "Yeni bir kayıt oluştur",
-    "Load": "Yükle",
-    "Save here": "Buraya kaydet",
     "Back": "Geri",
-    "Enter / click: choose · Esc / right click: back": "Enter / tık: seç · Esc / sağ tık: geri",
-    "No saved data": "Kayıtlı veri yok",
-    "There is no saved data to load.": "Yüklenecek kayıtlı veri yok.",
-    "Load this save?": "Bu kayıt yüklensin mi?",
-    "Progress that was not saved will be lost.": "Kaydedilmemiş ilerleme kaybolacak.",
-    "Delete this save?": "Bu kayıt silinsin mi?",
-    "This cannot be undone.": "Bu işlem geri alınamaz.",
-    "Save the game?": "Oyun kaydedilsin mi?",
-    "A new save will be created.": "Yeni bir kayıt oluşturulacak.",
-    "Overwrite this save?": "Bu kaydın üzerine yazılsın mı?",
-    "The current progress will replace this save. This cannot be undone.": "Geçerli ilerleme bu kaydın yerini alacak. Bu işlem geri alınamaz.",
-    "Not enough space": "Yeterli alan yok",
-    "Free some disk space and try again.": "Biraz disk alanı boşaltıp yeniden deneyin.",
-    "This save is damaged": "Bu kayıt hasarlı",
-    "It cannot be used.": "Kullanılamaz.",
-    "A damaged save was found": "Hasarlı bir kayıt bulundu",
-    "It was deleted.": "Silindi.",
-    "A new save was created in its place.": "Yerine yeni bir kayıt oluşturuldu.",
-    "It was restored.": "Geri yüklendi.",
-    "The saves are too large": "Kayıtlar çok büyük",
-    "Delete some saves and try again.": "Bazı kayıtları silip yeniden deneyin.",
-    "Error code: 0x%08X": "Hata kodu: 0x%08X",
-    "Save data error": "Kayıt verisi hatası",
-    "Yes": "Evet",
-    "No": "Hayır",
     "Cancel": "İptal",
-    "Loading...": "Yükleniyor...",
-    "Deleting...": "Siliniyor...",
-    "Saving...": "Kaydediliyor...",
-    "Do not close the game.": "Oyunu kapatmayın.",
-    "Save loaded": "Kayıt yüklendi",
-    "Save deleted": "Kayıt silindi",
-    "Game saved": "Oyun kaydedildi",
     "Controller": "Kumanda",
     "Automatic": "Otomatik",
     "Button icons": "Düğme simgeleri",
@@ -1372,7 +1153,7 @@
     "Lite shadows": "Hafif gölgeler",
     "On (lighter)": "Açık (daha hafif)",
     "Leaves out the closest of the game's four shadow layers, as the game itself does in some areas. A few % more FPS on older CPUs and the Steam Deck; shadows close to the camera get a little softer. Off is as shipped.": "Oyunun dört gölge katmanından kameraya en yakın olanı çıkarır; oyun bazı bölgelerde bunu zaten kendisi yapar. Eski CPU'larda ve Steam Deck'te birkaç % daha fazla FPS; kameraya yakın gölgeler biraz yumuşar. Kapalı, oyunun çıktığı hâlidir.",
-    "Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher.": "Bu sekmedeki tüm ayarları ve doku paketini tek seferde, canlı olarak değiştirir. Stock oyunun çıktığı hâli; Önerilen varsayılan; Düşük donanımlı PC, eski veya zayıf PC'ler için hafif gölgeli ve 1024 gölge haritalı (yeni motor) Stock'tur. Kendi ön ayarların presets klasöründeki dosyalardır, başlatıcıda da listelenir.",
+    "Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with Lite shadows and 1024 shadow maps, for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher.": "Bu sekmedeki tüm ayarları ve doku paketini tek seferde, canlı olarak değiştirir. Stock oyunun çıktığı hâli; Önerilen varsayılan; Düşük donanımlı PC, eski veya zayıf PC'ler için hafif gölgeli ve 1024 gölge haritalı Stock'tur. Kendi ön ayarların presets klasöründeki dosyalardır, başlatıcıda da listelenir.",
     "Set: press and hold two or more buttons together, then let go. The keyboard quit key needs Ctrl or Alt with a letter or number, or an F key. Insert opens this menu.": "Ayarla: iki veya daha fazla tuşu birlikte basılı tutun, sonra bırakın. Klavyedeki çıkış tuşu Ctrl veya Alt ile bir harf ya da rakam, veya bir F tuşu olmalıdır. Insert bu menüyü açar.",
     "Quit game (keyboard)": "Oyundan çık (klavye)",
     "Press the key, for example Ctrl+X...": "Tuşa basın, örneğin Ctrl+X...",
@@ -1460,22 +1241,18 @@
     "%s does not run on this graphics card. Anti-aliasing is now set to FSR 3.1.": "%s bu ekran kartında çalışmıyor. Kenar yumuşatma artık FSR 3.1 olarak ayarlandı.",
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s başlatılamadı. Ekran kartı sürücüsünü güncellemek yardımcı olabilir. Kenar yumuşatma artık FSR 3.1 olarak ayarlandı.",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s çalışmayı durdurdu. Oyun yeniden başlatılana kadar FSR 3.1 kullanılıyor.",
-    "Greyed with the Arico Engine because it has nothing for them to do. GPU readback batch: the graphics card uses the game's memory in place, so the normal renderer's copying back is not needed; the game's own read-backs wait for the card through the backend's own calls. Texture cleanup after loads, Keep GPU-only textures, Debug: texture cleanup follows the driver: it keeps no texture cache; every texture is freed together with the game's own texture, never earlier. Debug: give back freed buffer memory: it keeps no graphics card copy of the game's memory.": "Arico Engine'de yapacakları bir iş olmadığı için gri. GPU geri okuma toplu işi: ekran kartı oyunun belleğini doğrudan kullanır, bu yüzden normal işleyicinin geri kopyalaması gerekmez; oyunun kendi geri okumaları kartı arka ucun kendi çağrılarıyla bekler. Yüklemelerden sonra doku temizliği, Yalnızca GPU'daki dokuları koru, Hata ayıklama: doku temizliği sürücüyü izler: doku önbelleği tutmaz; her doku oyunun kendi dokusuyla birlikte serbest bırakılır, asla daha önce değil. Hata ayıklama: serbest kalan arabellek belleğini geri ver: oyun belleğinin ekran kartında bir kopyasını tutmaz.",
     "Shadow timing": "Gölge zamanlaması",
     "Staggered (faster)": "Kademeli (daha hızlı)",
-    "Arico Engine only. Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "Yalnızca Arico Engine. Uzak gölge haritalarını daha seyrek yeniden çizer: en yakını her karede, sonraki her 2. karede, uzaklar her 3. karede. Steam Deck'te birkaç FPS fazla; uzak gölgeler hareketli nesnelerin bir kare gerisinde kalabilir. Her kare, oyunun orijinal hâlidir.",
-    "Greyed: not available with the Arico Engine yet.": "Gri: Arico Engine ile henüz kullanılamaz.",
-    "With the Arico Engine it works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "Arico Engine ile bir kenar yumuşatma (DLAA, FSR veya TAA) ya da ölçekleyicinin üzerinde çalışır: onların derinlik ve hareket bilgisini kullanır.",
+    "Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "Uzak gölge haritalarını daha seyrek yeniden çizer: en yakını her karede, sonraki her 2. karede, uzaklar her 3. karede. Steam Deck'te birkaç FPS fazla; uzak gölgeler hareketli nesnelerin bir kare gerisinde kalabilir. Her kare, oyunun orijinal hâlidir.",
+    "It works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "Bir kenar yumuşatma (DLAA, FSR veya TAA) ya da ölçekleyicinin üzerinde çalışır: onların derinlik ve hareket bilgisini kullanır.",
     "The game cannot start": "Oyun başlatılamıyor",
     "This copy of The Last Guardian does not have update 01.03.\n\nThe port is made for the game code of update 01.03. With any other version the frame rate settings and the port's fixes cannot work.\n\nInstall update 01.03 on top of the base game, in the same folder, then start the game again.": "Bu The Last Guardian kopyasında 01.03 güncellemesi yok.\n\nPort, 01.03 güncellemesinin oyun kodu için yapıldı. Başka herhangi bir sürümle kare hızı ayarları ve portun düzeltmeleri çalışamaz.\n\n01.03 güncellemesini temel oyunun üzerine, aynı klasöre kurun, sonra oyunu yeniden başlatın.",
     "Resolution (requires restart)": "Çözünürlük (yeniden başlatma gerekir)",
     "The size of the picture the game draws. Set at start: changing it needs Apply and restart (or applies at the next start). Smaller is faster; on a Steam Deck connected to a TV, 1280 x 720 (16:9) fits the TV and runs best. 21:9 and 32:9 widen the view; 32:9 is experimental.": "Oyunun çizdiği görüntünün boyutu. Başlangıçta belirlenir: değiştirmek için Uygula ve yeniden başlat gerekir (ya da bir sonraki başlangıçta geçerli olur). Küçük olan daha hızlıdır; TV'ye bağlı bir Steam Deck'te 1280 x 720 (16:9) TV'ye uyar ve en iyi çalışır. 21:9 ve 32:9 görüşü genişletir; 32:9 deneyseldir.",
     "Now:": "Şimdi:",
     "TLG_RESOLUTION is set outside the game and wins at the next start:": "TLG_RESOLUTION oyunun dışında ayarlanmış ve bir sonraki başlangıçta o geçerli olur:",
-    "The Arico Engine cannot run with this version of the game. The Classic Engine is used instead. Please report this on GitHub.": "Arico Engine oyunun bu sürümüyle çalışmıyor. Bunun yerine Klasik Motor kullanılıyor. Lütfen bunu GitHub'da bildirin.",
-    "The Arico Engine cannot start": "Arico Engine başlatılamıyor",
-    "Classic Engine": "Klasik Motor",
-    "The Arico Engine cannot run with this version of the game.\n\nYou can play with the Classic Engine this time. Your renderer setting stays as it is. To always use the Classic Engine, choose it on the launcher's Video page.\n\nPlease report this, so it can be fixed: the button below opens a form on GitHub.": "Arico Engine oyunun bu sürümüyle çalışmıyor.\n\nBu kez Klasik Motor ile oynayabilirsin. Görüntüleyici ayarın olduğu gibi kalır. Her zaman Klasik Motor'u kullanmak için onu başlatıcının Görüntü sayfasından seç.\n\nDüzeltilebilmesi için lütfen bunu bildir: aşağıdaki düğme GitHub'da bir form açar.",
+    "Older release": "Eski sürüm",
+    "The Arico Engine cannot run with this version of the game.\n\nUntil this is fixed you can play with an older release: %s is the last one with the Classic Engine.\n\nPlease report this, so it can be fixed: the Report button opens a form on GitHub.": "Arico Engine oyunun bu sürümüyle çalışmıyor.\n\nBu düzeltilene kadar portun daha eski bir sürümüyle oynayabilirsin: Klasik Motor'u içeren son sürüm %s.\n\nDüzeltilebilmesi için lütfen bunu bildir: \"Bildir\" düğmesi GitHub'da bir form açar.",
     "Report": "Bildir"
   }
 }

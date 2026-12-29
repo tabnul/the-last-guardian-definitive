@@ -1,14 +1,15 @@
 # TLG graphics investigation (2026-10-22)
 
 Scope: what more can be pulled out of The Last Guardian's renderer in this port. Investigation only, no code was changed.
-Sources: the 790 game Lua scripts (psarc dump), camera `.bod` data, the eboot's reflection-property strings, our own shim (`gpu/shim/tlg_lua.cpp`, lab tooling) and earlier frame dumps.
+It was written while the port still drew through the shadPS4-based Classic Engine; file names and render hooks of that engine are gone. What it says about the game itself still holds.
+Sources: the 790 game Lua scripts (psarc dump), camera `.bod` data, the eboot's reflection-property strings, our own shim (`app/tlg_lua.cpp`, lab tooling) and earlier frame dumps.
 
 ## How we can change things (the levers)
 
 | Lever | What it reaches | Cost to try |
 |---|---|---|
 | **A. Lua property writes** (our per-tick chunk in `tlg_lua.cpp`, `Scale()`/`Feature()`) | Any reflected property on env objects: `_rcfg`, `_default_env*`, `_default_light`, `_default_camera`, `_trico_camera`, and Lua tables like `GameCamera.game_param_tbl` | Minutes: live via `TLG_LUA_EXEC`, then a lab row (`lab.txt`) |
-| **B. Emulator/render hooks** (vk_rasterizer, upscaler, sampler) | Render-target sizes (half-res passes), samplers, shader swaps, extra passes | Hours to days |
+| **B. Emulator/render hooks** (of the Classic Engine: vk_rasterizer, upscaler, sampler) | Render-target sizes (half-res passes), samplers, shader swaps, extra passes | Hours to days |
 | **C. eboot patches** | Hard-coded constants, startup args, FPS cap | Hours, risky per version |
 | **D. Data replacement** (psarc patch or texture-cache replacement) | Textures, models, `.bod` params | Days, plus tooling |
 
@@ -139,7 +140,7 @@ Earlier tests: no visible effect in gameplay. That fits: gameplay DOF looks disa
 
 ## 10b. PS4 Pro mode (new, possibly the biggest lever)
 
-The port reports a base PS4: `sceKernelIsNeoMode` returns 0 in both `src/runtime_tlg.c:165` and `gpu/shim/tlggpu.cpp:169`. The eboot holds the Pro render-mode table right next to `_rcfg`: `1680x1890(cb) 1920x1080(scale) 3840x2160(native) 1920x2160(cb) 1840x2070(cb) ...` (checkerboard steps of the Pro's dynamic resolution). So the game has a Pro code path we never run.
+The port reports a base PS4: `sceKernelIsNeoMode` returns 0 in both `src/runtime_tlg.c:165` and `app/tlggpu.cpp:169`. The eboot holds the Pro render-mode table right next to `_rcfg`: `1680x1890(cb) 1920x1080(scale) 3840x2160(native) 1920x2160(cb) 1840x2070(cb) ...` (checkerboard steps of the Pro's dynamic resolution). So the game has a Pro code path we never run.
 - Why it matters: Pro builds often also raise other quality settings (LOD, shadow, effect resolution, texture mips) in the same branch. We cannot see that from strings; it needs a test.
 - Test: return 1 from `IsNeoMode`, then compare a `GetObjPropsInfo` dump of `_rcfg`/pp/cascade against base mode, plus a frame dump of pass sizes.
 - Risks: checkerboard rendering would conflict with DLAA and the resolution patch (we would keep the Pro quality values but force a non-cb mode); Pro memory layout differs (Garlic cap); SotC lesson: its Pro mode broke above 3840 wide.
@@ -224,10 +225,10 @@ Note: steps 3 and 5 are partly built on `feat/graphics-lab` (0572a21) but not te
 - **Grass, user-confirmed:** `skipFrame=1 slowFrame=1` on all `GrassType` objects (instanced grass ships 4/4, a few types 1/4) makes grass update every frame instead of every 4th. The user calls the gain "huge". Make it an option.
 - **Boy's hair, user-confirmed:** the wild motion comes from the scene wind (WindBreeze through WindEmitter volumes), received through `WindRecvExt2311_SNt001*` on `boyA_model`. Setting its `MaxStrength` 1 → 0.3 gives slow, calm motion. `windEnabled=0` on the `boyA_hair` SkinMesh makes the hair fully still.
   - No visible effect, though some show up in pixel diffs: the hair's VertexClusterParam (`VertexClusterParam2311_SNt006`: windIntensity, texSpeed, texAmount, forceAmount, windAnimIntensity, windInterp), `windAnimationEnabled`, and the global SkinningSettings `skinWind*`.
-  - **Todo (user decision):** a "Boy wind (hair + clothing)" setting in the menu and the launcher (user-confirmed: the receiver drives his hair AND his clothing) that sets the boy receiver's `MaxStrength`. Default 1 (original, may be an intended design choice); the help text advises a lower value, because the user finds the original "hurricane"-like; 0.3 is calm and 0.5 looks good (recommended). The menu marks the original value. Re-apply it per area, since receivers are probably recreated.
+  - **Todo (user decision):** a "Boy wind (hair + clothing)" setting in the menu and the launcher (user-confirmed: the receiver drives his hair AND his clothing) that sets the boy receiver's `MaxStrength`. Default 1 = the game's own strength; lower is calmer. The menu marks the original value. Re-apply it per area, since receivers are probably recreated.
 - **Not a frame-rate bug:** the per-frame diff at 30 FPS (7.4) is about twice that at 60 FPS (4.1), so the hair wind is time-based. Hair updates every frame, and so does cloth.
 - **Trico hair and feathers:** to do (user request). Find Trico's own wind receiver and SkinMesh objects with `windEnabled` and A/B `MaxStrength` by eye. The boy's receiver probably does not affect Trico; a separate setting may be needed.
-- **Trees and leaves, user-confirmed:** leaf motion comes from `VertexClusterParam.windIntensity` (451 params in s04; original 0.6 on 424, 2.5 on 24, skip the boy's `SNt006`). windIntensity 0 makes the leaves still; a 0.5 factor looks "natural" (recommended). The tree WindRecvExt `MaxStrength` cap (even 0.01) has no effect; texAmount 0 was unclear. **Todo:** a "Tree wind" factor setting (original 1 marked), re-applied per area.
+- **Trees and leaves, user-confirmed:** leaf motion comes from `VertexClusterParam.windIntensity` (451 params in s04; original 0.6 on 424, 2.5 on 24, skip the boy's `SNt006`). windIntensity 0 makes the leaves still; a lower factor is calmer. The tree WindRecvExt `MaxStrength` cap (even 0.01) has no effect; texAmount 0 was unclear. **Todo:** a "Tree wind" factor setting (original 1 marked), re-applied per area.
 - **Tree shadow shimmer, user-confirmed:** shimmer remains even with leaf wind at 0. The shadow maps render every frame (about 1270 shadow passes per 120 frames at 8192, about 10 per frame), so the shadows do not run at a lower frame rate. The cause is shadow resolution aliasing on small leaf shadows: shadow resolution 8192 "drastically reduces" the shimmer and the motion (user). Todo: mention foliage shimmer in the Shadow resolution help text as the main gain (cost about −8 FPS at 8192 earlier) and reconsider the recommended value. Still open: the patchy "strange" tree lighting.
 - **User verdict (tree wind 0.5):** shadow resolution is very impactful on tree shimmer and a major improvement with DLAA, and also with SMAA. Above some level it is a matter of taste. The help text should state foliage shimmer as the main gain, with any AA.
 - **SDR tree-top over-saturation:** sunlit leaves clip per channel (R ≥250 in 56%, G in 27% of bright pixels), which shifts green toward yellow-white. Bloom 0% and sharpening off have no impact (user). HDR probably fixes it (untested). The SDR fix would be a softer tonemap or exposure shoulder for highlights (find the game post-process parameter).

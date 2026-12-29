@@ -18,7 +18,7 @@ void tlggpu_overlay_notice(const char *text, float seconds) { (void)text; (void)
 /* Photo mode (GPU library) never takes the sticks here. */
 static uint8_t photo_seen[4]; /* what photo mode was shown (issue 351: the player's stick, before the hand-over) */
 int tlggpu_photo_takes_pad(uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry) { photo_seen[0]=lx; photo_seen[1]=ly; photo_seen[2]=rx; photo_seen[3]=ry; return 0; }
-/* The window's mouse (gpu/shim/window.cpp), driven by the test. */
+/* The window's mouse (platform/window/window.cpp), driven by the test. */
 static TlgGpuMouse test_mouse;
 void tlggpu_mouse_take(TlgGpuMouse *m) {
     *m=test_mouse;
@@ -68,7 +68,7 @@ int main(void) {
 
     /* A click without a touch surface (Back, Tab, Backspace, the pad file) plays like a finger:
      * the touch comes first, the button CLICK_LEAD_US later, and the touch stays CLICK_TAIL_US
-     * after the release. Games can act on the release of a left click with the finger still
+     * after the release. The game can act on the release of a left click with the finger still
      * down; a touch that appears and vanishes with the button is ignored. */
     inject(path,"cross l3 touchpad_left");
     PadData data=read_pad();

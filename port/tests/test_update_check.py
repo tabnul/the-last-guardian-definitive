@@ -325,10 +325,10 @@ class Window(unittest.TestCase):
                 'date': '2026-12-11', 'assets': assets if assets is not None else
                 {'tlg-windows-x86_64.zip': update_check.DOWNLOADS + 'v0.20.0-release/tlg-windows-x86_64.zip'}}
 
-    def open_window(self, answer, wait=True):
+    def open_window(self, answer, wait=True, app=None):
         """The window as a v0.16.0 player sees it, with release_list() answering `answer` (a value, an
         exception, or a callable)."""
-        app = self.tlg.Launcher(self.root)
+        app = app or self.tlg.Launcher(self.root)
         kwargs = ({'side_effect': answer} if callable(answer) or isinstance(answer, Exception)
                   else {'return_value': answer})
         patch = mock.patch.object(update_check, 'release_list', **kwargs)   # before the fetch thread starts
@@ -359,8 +359,12 @@ class Window(unittest.TestCase):
         import time
         gate = threading.Event()
         self.addCleanup(gate.set)
+        # The launcher is built before the clock starts: that alone takes about a second (it runs a few
+        # helper programs), it does not ask GitHub anything here, and it is not what this test is about.
+        app = self.tlg.Launcher(self.root)
+        self.root.update()
         started = time.monotonic()
-        app, window = self.open_window(lambda *_a, **_k: gate.wait(10) and None, wait=False)
+        app, window = self.open_window(lambda *_a, **_k: gate.wait(10) and None, wait=False, app=app)
         self.root.update()
         self.assertLess(time.monotonic() - started, 1.0)
         self.assertEqual(window.heading.cget('text'), app.t('whatsnew_loading'))

@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// test_replay.cpp: red from a texture, green from a buffer, blue from the constants
+#version 460
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 0) readonly buffer Constants { uint x, y, blue; };
+layout(std430, binding = 1) readonly buffer Greens { uint greens[]; };
+layout(binding = 2) uniform texture2D source;
+layout(binding = 3, rgba8) writeonly uniform image2D picture;
+layout(binding = 4) uniform sampler point;
+void main() {
+    const uvec2 at = gl_GlobalInvocationID.xy;
+    const float red = textureLod(sampler2D(source, point), (vec2(at) + 0.5) / 32.0, 0.0).r;
+    imageStore(picture, ivec2(uvec2(x, y) + at), vec4(red, float(greens[gl_WorkGroupID.y * 4 + gl_WorkGroupID.x]) / 255.0, float(blue) / 255.0, 1.0));
+}

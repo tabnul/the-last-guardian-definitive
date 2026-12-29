@@ -7,7 +7,7 @@ set -euo pipefail
 cd -- "$(dirname -- "$0")/../.."
 # shellcheck source=../port.env
 source packaging/port.env
-[[ -f out/tlg-probe && -f out/gpu/libtlggpu.so ]] || { echo 'Build first: bash build.sh' >&2; exit 1; }
+[[ -f out/tlg-probe && -f out/gpu/libtlggpu.so && -f out/gpu/tlg-shader-build ]] || { echo 'Build first: bash build.sh' >&2; exit 1; }
 name=${TLG_PACKAGE_NAME:-$PORT_SLUG-linux-x86_64}
 python=${PYTHON:-python3}
 if [[ ! -x out/pyenv/bin/python ]]; then
@@ -16,7 +16,7 @@ fi
 out/pyenv/bin/python -m pip install -q --disable-pip-version-check pyinstaller==6.22.3 iced-x86==1.21.0 \
     Pillow   # the Tk launcher's home picture and window icon
 # The scripts run inside the executable (--script): the standard modules they import come along,
-# and iced-x86 for scripts/isa_rewrite.py (CPUs without MOVBE/BMI1/LZCNT/SSE4A).
+# and iced-x86 for scripts/isa_rewrite.py (CPUs without MOVBE/BMI1/LZCNT).
 hidden=()
 for module in argparse base64 collections hashlib json re shutil struct tempfile xml.etree.ElementTree \
               urllib.request runpy multiprocessing iced_x86; do
@@ -36,14 +36,16 @@ cp -r "out/pyi-dist/$PORT_NAME/." "$dest/"
 cp launcher/$PORT_ICON.png "$dest/launcher/"
 strip --strip-debug -o "$dest/out/tlg-probe" out/tlg-probe
 strip --strip-debug -o "$dest/out/gpu/libtlggpu.so" out/gpu/libtlggpu.so
+# Builds the shaders; the game starts it and looks next to libtlggpu.so (native_vkb_shader_tool.cpp, Program).
+strip --strip-debug -o "$dest/out/gpu/tlg-shader-build" out/gpu/tlg-shader-build
 [[ -f out/tlg-gpu-capabilities ]] && strip -o "$dest/out/tlg-gpu-capabilities" out/tlg-gpu-capabilities
 [[ -f out/tlg-pad-tool ]] && strip -o "$dest/out/tlg-pad-tool" out/tlg-pad-tool
 [[ -f out/tlg-music-tool ]] && strip -o "$dest/out/tlg-music-tool" out/tlg-music-tool
-# Libraries to bundle: everything the two ELF files load except the base system (glibc, the C++
+# Libraries to bundle: everything these ELF files load except the base system (glibc, the C++
 # runtime, the Vulkan loader and drivers, X11/Wayland, audio servers), which must come from the
 # player's distribution to match its drivers.
 system='^(ld-linux|libc|libm|libdl|libpthread|librt|libmvec|libresolv|libutil|libstdc\+\+|libgcc_s|libvulkan|libGL|libEGL|libGLX|libGLdispatch|libX|libxcb|libwayland|libdrm|libasound|libpulse|libpipewire|libudev|libdbus|libsystemd|libz\.|libgomp|libcap|libffi)'
-ldd out/tlg-probe out/gpu/libtlggpu.so | awk '/=> \// {print $1, $3}' | sort -u | while read -r soname path; do
+ldd out/tlg-probe out/gpu/libtlggpu.so out/gpu/tlg-shader-build | awk '/=> \// {print $1, $3}' | sort -u | while read -r soname path; do
     [[ $soname == libtlggpu.so ]] && continue
     [[ $soname =~ $system ]] && continue
     cp -L "$path" "$dest/out/lib/$soname"

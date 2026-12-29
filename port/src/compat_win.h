@@ -61,13 +61,9 @@ static inline char *compat_realpath(const char *path, char *out) { return _fullp
 
 /* Seconds east of UTC at time t (struct tm has no tm_gmtoff on Windows). */
 long compat_utc_offset(time_t t);
-/* Cryptographic random bytes; 0 or -1. */
-int compat_random(void *buffer, size_t size);
 /* Sleeps with sub-millisecond precision (high-resolution waitable timer; winpthreads'
  * nanosleep rounds up to the 15.6 ms scheduler tick). */
 void compat_sleep_ns(uint64_t ns);
-/* rm -rf: 0 when the tree is gone (or never existed). */
-int compat_remove_tree(const char *path);
 /* errno for a Win32 error code. */
 int compat_errno_from_win32(unsigned long error);
 /* The Win32 error of this thread's last failed positioned read/write (for the log). */

@@ -10,7 +10,7 @@ applies that format). A patch whose lines fall outside the eboot's segments is s
 own, never aborting the others or the port's own built-in patches.
 
 Address convention: shadPS4/GoldHEN XML "Address" values assume the eboot mapped at 0x400000,
-not any one port's own Ghidra base - that is the convention the cheat files on the internet
+not any one port's own image base - that is the convention the cheat files on the internet
 are already written for, independent of which PS4 game or port reads them.
 
 Disabled by default: a patch only has any effect once the player (or the file's own

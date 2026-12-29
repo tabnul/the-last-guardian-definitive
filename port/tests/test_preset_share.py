@@ -29,13 +29,13 @@ def custom_states():
     """A player's choices: a few menu values of each type, a start-up switch off and one on."""
     states = {i.id: None for i in backports_table.ITEMS}
     states.update({'menu:smaa': '1', 'menu:ssao': '80', 'menu:color_contrast': '1.2', 'menu:fps_limit': '60',
-                   'menu:overlay_corner': '3', 'TLG_BACKGROUND_WARMUP': '0', 'TLG_DEFERRED_READBACK': '1'})
+                   'menu:overlay_corner': '3'})
     return states
 
 
 def custom_settings():
-    return dict(DEFAULTS, vsync=False, show_fps=True, gpu_readbacks='1', frame_rate='60',
-                display_mode='Fullscreen', vram_budget_mb=9000, game_dir='/secret/path', ui_language='pt_BR')
+    return dict(DEFAULTS, vsync=False, show_fps=True, frame_rate='60',
+                display_mode='Fullscreen', game_dir='/secret/path', ui_language='pt_BR')
 
 
 class Base(unittest.TestCase):
@@ -66,11 +66,9 @@ class ExportTests(Base):
                          ('tlg-preset', 1, 'CUSA03627', 'My setup'))
         self.assertEqual(preset['settings'], {'vsync': False, 'show_fps': True, 'frame_rate': '60'})
         text = json.dumps(preset)
-        for secret in ('vram_budget_mb', 'display_mode', 'game_dir', 'ui_language', '/secret/path', 'savedata',
-                       'gpu_readbacks', *backports_table.NOT_IN_PRESETS):
+        for secret in ('display_mode', 'game_dir', 'ui_language', '/secret/path', 'savedata'):
             self.assertNotIn(secret, text)
         self.assertEqual(preset['items']['menu:color_contrast'], '1.2')
-        self.assertEqual(preset['items']['TLG_BACKGROUND_WARMUP'], '0')
         self.assertEqual(preset['items']['TLG_INPUT_TIMING'],
                          backports_table.effective(gfxlogic.item_by_id('TLG_INPUT_TIMING'), {}))
         self.assertIn('menu:overlay_corner', preset['items'])
@@ -111,12 +109,12 @@ class RoundTripTests(Base):
         self.assertEqual(problems, [])
         self.assertEqual(preset['profile'], 'rt')
         # apply to a fresh PC: the shared values come back, the machine ones stay as they are
-        other_settings = dict(DEFAULTS, display_mode='Borderless', vram_budget_mb=5000)
+        other_settings = dict(DEFAULTS, display_mode='Borderless')
         other_states = {i.id: None for i in backports_table.ITEMS}
         preset_share.apply_preset(preset, other_settings, other_states)
         for key in preset_share.EXPORT_SETTINGS:
             self.assertEqual(other_settings[key], settings[key], key)
-        self.assertEqual((other_settings['display_mode'], other_settings['vram_budget_mb']), ('Borderless', 5000))
+        self.assertEqual(other_settings['display_mode'], 'Borderless')
         for item in backports_table.ITEMS:
             self.assertEqual(backports_table.effective(item, other_states), backports_table.effective(item, states), item.id)
         self.assertEqual(preset_share.diff(preset, other_settings, other_states), [])
@@ -129,6 +127,17 @@ class RoundTripTests(Base):
         other_settings, other_states = dict(DEFAULTS), {i.id: None for i in backports_table.ITEMS}
         preset_share.apply_preset(preset, other_settings, other_states)
         self.assertEqual(gfxlogic.matching_preset(other_settings, other_states), 'ps4')
+
+    def test_removed_wind_strengths_in_older_files_are_skipped(self):
+        data = {'format': preset_share.FORMAT, 'version': 1, 'game': preset_share.GAME,
+                'items': {'menu:bloom': '60', 'menu:boy_wind': '50', 'menu:tree_wind': '30', 'menu:trico_feathers': '200'}}
+        preset, problems = preset_share.parse_preset(data)
+        self.assertEqual((preset['items'], problems), ({'menu:bloom': '60'}, []))
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / 'mine.ini').write_text('bloom=60\nboy_wind=100\ntree_wind=30\ntrico_feathers=200\n', encoding='utf-8')
+            values = preset_share.game_presets(folder)[-1][1]
+        self.assertEqual(values, {'bloom': '60'})
+        self.assertTrue(preset_share.game_preset_matches({'bloom': '60', 'boy_wind': '50', 'wind_reset': '1'}, values))
 
     def test_a_saved_8192_shadow_resolution_becomes_high(self):
         item = next(i for i in backports_table.ITEMS if i.key == 'shadow_scale')
@@ -195,13 +204,13 @@ class ValidationTests(Base):
 
     def test_unknown_ids_are_ignored_and_listed(self):
         preset, problems = self.read(self.valid(items={'menu:smaa': '1', 'BP99': '1', 'menu:nope': '3'},
-                                                settings={'vsync': True, 'vram_budget_mb': 9999, 'display_mode': 'Fullscreen',
+                                                settings={'vsync': True, 'display_mode': 'Fullscreen',
                                                           'game_dir': '/x'}))
         self.assertEqual(preset['items'], {'menu:smaa': '1'})
         self.assertEqual(preset['settings'], {'vsync': True})
         self.assertEqual(sorted((p.code, p.detail) for p in problems),
                          [('unknown_item', 'BP99'), ('unknown_item', 'menu:nope'), ('unknown_setting', 'display_mode'),
-                          ('unknown_setting', 'game_dir'), ('unknown_setting', 'vram_budget_mb')])
+                          ('unknown_setting', 'game_dir')])
         self.assertFalse(any(p.fatal for p in problems))
 
     def test_out_of_range_and_wrong_type_values_are_refused_and_listed(self):
@@ -211,7 +220,7 @@ class ValidationTests(Base):
                'menu:smaa': '2',                    # bool
                'menu:fps_limit': '45',              # choice
                'menu:ssao': 80.5,                   # int, not whole
-               'TLG_BLOCK1D': None, 'TLG_BACKGROUND_WARMUP': [1],
+               'TLG_BLOCK1D': None, 'TLG_INPUT_TIMING': [1],
                'menu:overlay_scale': float('inf')}
         preset, problems = self.read(self.valid(items=dict(bad, **{'menu:sharpen': '1'}),
                                                 settings={'vsync': 'yes', 'gpu_readbacks': '7', 'frame_rate': 2}))
@@ -231,19 +240,19 @@ class ValidationTests(Base):
                                            'TLG_BLOCK1D': '1', 'menu:overlay_scale': '100', 'menu:color_saturation': '2'})
         self.assertEqual(preset['settings'], {'vsync': False, 'frame_rate': 'unlocked'})
 
-    def test_readback_rows_in_old_files_are_skipped_quietly(self):
-        items = {item_id: '0' for item_id in backports_table.NOT_IN_PRESETS if item_id.startswith('TLG_')}
-        preset, problems = self.read(self.valid(items=dict(items, **{'menu:readback_batch': '64', 'menu:sharpen': '1'}),
-                                                settings={'vsync': False, 'gpu_readbacks': '0'}))
+    def test_classic_engine_rows_in_old_files_are_skipped_quietly(self):
+        items = {item_id: '0' for item_id in preset_share.CLASSIC_ITEMS}
+        preset, problems = self.read(self.valid(items=dict(items, **{'menu:sharpen': '1'}),
+                                                settings={'vsync': False, 'gpu_readbacks': '0', 'vram_budget_mb': 7000}))
         self.assertEqual(problems, [])
         self.assertEqual(preset['items'], {'menu:sharpen': '1'})
         self.assertEqual(preset['settings'], {'vsync': False})
         _, stored = gfxlogic.custom_targets({'items': items})
-        self.assertFalse(set(stored) & backports_table.NOT_IN_PRESETS)
+        self.assertFalse(set(stored) & preset_share.CLASSIC_ITEMS)
 
     def test_leaving_the_deck_entry_puts_back_what_it_changed(self):
         # Issue #112: Low-end PC after the Steam Deck entry showed the Deck again (1280x800 at 30 stayed).
-        defaults = {'resolution': '1920x1080', 'frame_rate': '30', 'renderer': 'default'}
+        defaults = {'resolution': '1920x1080', 'frame_rate': '30'}
         settings = {'resolution': '2560x1440', 'frame_rate': '60', 'debug_flags': {'deck_sr2_edge': False}}
         ini = {'upscaler': 'dlss', 'aa_row': '1', 'preset': '2'}
         preset_share.remember_before_deck(settings, ini)
@@ -254,7 +263,7 @@ class ValidationTests(Base):
         ini.update(preset_share.DECK_FSR4_INI)
         preset_share.remember_before_deck(settings, ini)  # and so does the FSR 4 entry after it
         new_settings, new_ini = preset_share.leave_deck(settings, ini, defaults)
-        self.assertEqual(new_settings, {'resolution': '2560x1440', 'frame_rate': '60', 'renderer': 'default'})
+        self.assertEqual(new_settings, {'resolution': '2560x1440', 'frame_rate': '60'})
         self.assertEqual(settings['debug_flags'], {'deck_sr2_edge': False})  # the Deck pair as it was before
         self.assertEqual(new_ini, {'upscaler': 'dlss', 'aa_row': '1', 'preset': '2', 'frame_generation': '0'})
         self.assertNotIn(preset_share.BEFORE_DECK, settings)
@@ -284,12 +293,25 @@ class ValidationTests(Base):
             'items': {'menu:bloom': '60', 'menu:shadow_distance': '50'}})
         self.assertEqual((preset['items'], problems), ({'menu:bloom': '60'}, []))
 
+    def test_an_old_grass_setting_is_ignored(self):
+        # Removed 2026-12-29: grass always moves every frame. Stock and Low-end PC had 0 before.
+        presets = preset_share.launcher_presets(Path(tempfile.mkdtemp()))
+        index = preset_share.current_preset(presets, {**preset_share.GAME_LOWEND, 'grass_smooth': '0'}, {})
+        self.assertEqual(presets[index][0], preset_share.LOWEND_NAME)
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / 'mine.ini').write_text('bloom=60\ngrass_smooth=0\n', encoding='utf-8')
+            self.assertEqual(preset_share.game_presets(folder)[-1], ('mine', {'bloom': '60'}))
+        preset, problems = preset_share.parse_preset({
+            'format': preset_share.FORMAT, 'version': 1, 'game': preset_share.GAME,
+            'items': {'menu:bloom': '60', 'menu:grass_smooth': '0'}})
+        self.assertEqual((preset['items'], problems), ({'menu:bloom': '60'}, []))
+
     def test_leaving_the_deck_entry_without_saved_values_and_keeping_later_choices(self):
-        defaults = {'resolution': '1920x1080', 'frame_rate': '30', 'renderer': 'default'}
-        settings = {'resolution': '1280x800', 'frame_rate': '60', 'renderer': 'vulkan'}  # frame rate changed after the Deck
+        defaults = {'resolution': '1920x1080', 'frame_rate': '30'}
+        settings = {'resolution': '1280x800', 'frame_rate': '60'}  # frame rate changed after the Deck
         ini = {**preset_share.DECK_FSR4_INI, 'upscaler': 'dlss'}  # and the upscaler
         self.assertEqual(preset_share.leave_deck(settings, ini, defaults),
-                         ({'resolution': '1920x1080', 'renderer': 'default'},
+                         ({'resolution': '1920x1080'},
                           {'aa_row': '1', 'preset': '0', 'frame_generation': '0'}))
 
     def test_every_problem_code_has_a_text(self):

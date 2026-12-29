@@ -16,7 +16,7 @@ of the start menu needs.
    in and WIDEN_PX picture pixels wider on each side; the picture and its size stay as they are.
    The launcher builds it again when the player picks another language (tlg_run.py).
 Nothing of the game is shipped: the bytes come from the player's trico_boot archives at start.
-They go into the models archive (tlg_run.py build_mod_models); gpu/shim/tlg_lua.cpp names them.
+They go into the models archive (tlg_run.py build_mod_models); app/tlg_lua.cpp names them.
   python menu_rows.py <game folder or .zar>"""
 import re
 import struct

@@ -33,12 +33,12 @@ class ShaderCacheTest(unittest.TestCase):
         self.user = self.root / 'port' / 'user'
         self.env = {'HOME': str(self.root / 'home'), 'XDG_DATA_HOME': str(self.root / 'xdg')}
         shared = self.root / 'xdg' / 'shadPS4' / 'cache'
-        # What must survive: saves, settings, logs, shader patches, other games' caches and, in
+        # What must survive: saves, settings, logs, shader patches, another disc's cache and, in
         # the shadPS4 folder (an installed emulator may own it), anything but our keyed folders.
         self.keep = [self.user / 'savedata' / 'SAVE0' / 'data.bin', self.user / 'tlg.ini',
                      self.user / 'log' / 'run.log', self.user / 'shader' / 'patch' / 'a.xml',
-                     self.user / 'cache' / 'CUSA00223-be647011b7db' / 'a.spv',
-                     shared / 'CUSA00223-be647011b7db' / 'a.spv',
+                     self.user / 'cache' / 'CUSA03745-be647011b7db' / 'a.spv',
+                     shared / 'CUSA03745-be647011b7db' / 'a.spv',
                      shared / 'CUSA036270-e3bd0f4d2138' / 'a.spv',
                      shared / 'UNKNOWN-72a09eaa1980' / 'a.spv',
                      shared / 'CUSA03627' / 'pipeline-binaries' / 'b.bin',
@@ -95,7 +95,7 @@ class ShaderCacheTest(unittest.TestCase):
         self.assertTrue(shipped.exists())
 
     def test_new_engine_store_is_counted_and_cleared(self):
-        """The new engine's shader store (TLG_VKB_SHADER_PREBUILD: translated stages, a write cut
+        """The new engine's shader store (translated stages, a write cut
         by the end of a session) is in <serial>-vkb-shaders/ and goes with the rest; the shader
         list shipped next to the executable stays."""
         store = self.user / 'cache' / 'CUSA03627-vkb-shaders' / '0123456789abcdef'

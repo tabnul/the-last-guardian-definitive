@@ -5,8 +5,8 @@
 #include <fstream>
 #include <sstream>
 #include <string>
-#include "tlg_perf_stats.h"
-#include "tlg_settings.h"
+#include "ui/tlg_perf_stats.h"
+#include "platform/settings/tlg_settings.h"
 
 namespace P = TlgPerfStats;
 

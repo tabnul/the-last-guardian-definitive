@@ -1,6 +1,6 @@
-/* Stand-in for the .zar reader (gpu/shim/zarchive_bridge.cpp, in the GPU library) for tests
+/* Stand-in for the .zar reader (app/zarchive_bridge.cpp, in the GPU library) for tests
  * that build runtime_file.c without that library: every archive fails to open. */
-#include "runtime_zarchive.h"
+#include "app/runtime_zarchive.h"
 
 ZArchive *zarchive_open(const char *path) { (void)path; return NULL; }
 void zarchive_close(ZArchive *archive) { (void)archive; }

@@ -1,7 +1,6 @@
 """Boundary tests for the native loader; uses tiny synthetic x86-64 images."""
-from paths import ROOT
+from paths import ROOT, host_env
 from pathlib import Path
-import os
 import re
 import struct
 import subprocess
@@ -9,7 +8,6 @@ import sys
 import tempfile
 import unittest
 
-EXE = ROOT / 'out/tlg-probe'
 HOST_EXE = ROOT / ('out/tlg-probe' + ('.exe' if sys.platform == 'win32' else ''))
 
 
@@ -37,7 +35,7 @@ def native_package(name='fixture-native', binding_address=4112, binding_kind=1,
             + struct.pack('<8Q',32,1,0,0,40,1,1,0) + image)
 
 
-@unittest.skipUnless(EXE.exists(), 'build native probe first')
+@unittest.skipUnless(HOST_EXE.exists(), 'build native probe first')
 class LoaderTests(unittest.TestCase):
     def test_invalid_content_profile_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -54,11 +52,12 @@ class LoaderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'boot.bin'
             path.write_bytes(data)
-            # The test images use no PS4-only instructions, so the CPU check is off: without it an
-            # Intel CI machine (no SSE4A) stops every image before the loader runs.
-            env = dict(os.environ, TLG_CPU_CHECK='0')
-            return subprocess.run([str(EXE.resolve()), str(path), '--cpu-only', *options],
-                                  capture_output=True, text=True, timeout=5, env=env)
+            # The test images use no special instructions, so the CPU check is off: with it an
+            # older CI machine stops every image before the loader runs.
+            env = dict(host_env(), TLG_CPU_CHECK='0')
+            return subprocess.run([str(HOST_EXE.resolve()), str(path), '--cpu-only', *options],
+                                  capture_output=True, text=True, timeout=30, env=env,
+                                  cwd=tmp)  # a fault on Windows leaves a crash dump in ./user/crashes
 
     def test_original_instruction_reaches_named_import(self):
         # jmp [rip+2]; two padding bytes; relocated function pointer at +8
@@ -122,6 +121,10 @@ class LoaderTests(unittest.TestCase):
 
     def test_illegal_instruction_reports_guest_offset(self):
         r = self.run_image(package(b'\x0f\x0b'))
+        if sys.platform == 'win32':     # its own handler: exit code 3, the exception's number
+            self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+            self.assertIn('Fault: exception 0xc000001d at guest offset 0x0 ', r.stderr)
+            return
         self.assertEqual(r.returncode, 132)
         self.assertIn('at guest offset 0x0,', r.stderr)
 
@@ -131,6 +134,12 @@ class LoaderTests(unittest.TestCase):
         # trampoline happens to leave in a register, and the mem line is cross-checked against the
         # value dump so a swapped row in the handler's register table cannot pass unnoticed.
         r = self.run_image(package(b'\x48\x8d\x35\x00\x00\x00\x00\x48\x8b\x04\x25\x00\x00\x00\x00'))
+        if sys.platform == 'win32':     # the Windows report has no instruction bytes and no object words
+            self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+            self.assertIn('Fault: read access to 0000000000000000 at guest offset 0x7 ', r.stderr)
+            self.assertRegex(r.stderr, r'  rsi=[0-9a-f]*[1-9a-f][0-9a-f]* ')
+            self.assertRegex(r.stderr, r'Fault: crash dump file .*crash-.*\.dmp')
+            return
         self.assertEqual(r.returncode, 139, r.stdout + r.stderr)
         self.assertIn('Guest fault (signal 11) at guest offset 0x7, address (nil)', r.stderr)
         self.assertIn('insn @0x7: 488b0425000000000000000000000000', r.stderr)
@@ -171,15 +180,6 @@ class LoaderTests(unittest.TestCase):
         r = self.run_image(package(b'\xc3',capabilities=2))
         self.assertEqual(r.returncode,1)
         self.assertIn('unknown runtime capabilities',r.stderr)
-
-
-def host_env():
-    env = dict(os.environ)
-    # Development builds run from the MSYS2 tree: its CLANG64 DLLs (SDL3, ...), as in tlg_run.py.
-    if sys.platform == 'win32' and not (HOST_EXE.parent / 'SDL3.dll').is_file():
-        clang64 = Path(env.get('MSYS2_ROOT', r'C:\msys64')) / 'clang64' / 'bin'
-        env['PATH'] = f'{clang64}{os.pathsep}{env.get("PATH", "")}'
-    return env
 
 
 @unittest.skipUnless(HOST_EXE.exists(), 'build native probe first')

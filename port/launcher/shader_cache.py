@@ -1,20 +1,20 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The GPU shader cache of one game: where it is, how big it is, and clearing it.
 
-The GPU backend (shadPS4 fork, video_core/cache_storage.cpp) keeps it in the port's own folder,
+The game keeps it in the port's own folder,
 <gpu user>/cache/ (<gpu user> = TLG_GPU_USER_DIR, which the probe sets to its --user folder, the
 saves folder, on every OS):
-  <serial>-<recompiler key>/  translated shaders (*.spv, *.meta, *.key, profile.bin) and
-                              pipeline-binaries/; other keys of the game are pruned at start;
-  <serial>-recipes/           the shader recipes this player's sessions recorded;
-  <serial>-vkb-shaders/       the new engine's translated shaders (TLG_VKB_SHADER_PREBUILD), one
-                              folder per build and graphics card, others removed at start;
-  <serial>-vkb-recipes/       the new engine's shader recipes (TLG_VKB_SHADER_RECIPES: program code
-                              and the game memory its translation read; never shipped);
+  <serial>-vkb-shaders/       translated shaders (tlg-shader-build), one folder per build
+                              and graphics card, others removed at start;
+  <serial>-vkb-recipes/       the shader recipes this player's sessions recorded
+                              (TLG_VKB_SHADER_RECIPES: program code and the game memory its
+                              translation read; never shipped);
+  <serial>-<12 hex>/, <serial>-recipes/
+                              the same two of the Classic Engine: only releases up to v0.99.3 use
+                              them. They stay until the cache is cleared;
   <serial>/, <serial>.zip     older unkeyed layout and the archived form.
 Before, the folder was picked too early: ~/.local/share/shadPS4 on Linux (shadPS4's own folder,
-shared with an installed shadPS4 emulator) and <saves>/user on Windows. The game moves its current
-<serial>-<key> folder from there once; clearing also takes the port's leftovers there, but in the
+shared with an installed shadPS4 emulator) and <saves>/user on Windows. Clearing also takes the port's leftovers there, but in the
 shadPS4 folder only <serial>-<12 hex digits> folders (certainly the port's: the emulator names its
 caches <serial>/ and <serial>.zip). Everything here is rebuilt on the next start; saves, settings,
 logs and the console modules are never in it.

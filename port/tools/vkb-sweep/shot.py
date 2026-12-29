@@ -6,7 +6,8 @@ STAGE/SCENE -> wait until the load overlay ended -> 8 s -> hide Trico -> own cam
 set every tick -> freeze -> 4 s -> picture of the game window on the virtual screen.
 SHOT_FREEZE chooses the freeze: "pause" (default) is the game's own pause, the way the in-game photo mode
 freezes by default (luaCommand('trico pause'), checked again every 30 ticks); "speed" is the old way, game speed 0.001
-(the photo mode's optional "Stop time" choice). At speed 0.001, and at 0.01 too, the new engine draws the water of
+(the photo mode's optional "Stop time" choice), with the game's own step (TLG_GAME_STEP=game; the continuous step of
+unlocked mode lets the world creep at that speed and puts torch flames out, issue 409). At speed 0.001, and at 0.01 too, the new engine draws the water of
 s10_Pit and s11_ColumnCorridor wrong, with the pause it does not: near-zero speed is a fault of the test and not of
 play. "speed" stays only for comparisons with data made before 2026-12-08 (answer key, noise masks). The log line "shot state at picture" says, at each picture, whether the game is paused, its
 speed, and where the camera, Trico and the boy are.
@@ -43,7 +44,7 @@ No FPS here: photo mode pauses the game, so its frame rate says nothing (FPS: sc
 
 Usage: shot.py OUT STAGE SCENE VKB TAKES [--cam "X Y Z PITCH YAW"] [NAME=VALUE ...]
   OUT   folder for the pictures and logs (outside the repo). Pictures: OUT/STAGE__SCENE/vkbV_takeN.png
-  VKB   0 = normal renderer, 1 = new engine (always set explicitly)
+  VKB   0 = normal renderer (the Classic Engine: only builds up to v0.99.3 have it), 1 = new engine (always set explicitly)
 The fixed camera is taken from the game's own camera in the first take ever made of that scene and kept in
 OUT/STAGE__SCENE/camera.txt; every later take, of either renderer, uses the same one. --cam overrides it.
 Run with the build environment loaded (source /home/runner/loop/build-env on the test box)."""
@@ -169,7 +170,7 @@ PAUSED = "local function paused() local ok, v = pcall(TricoGame_IsGamePause) ret
 EXPO = ("local function exposure() local ok, v = pcall(function() return FindObject('_default_env_pp').exposure end)\n"
         "  return ok and tostring(v) or 'x' end\n")
 # How the photo freezes the game (SHOT_FREEZE). "pause" does what the in-game photo mode does by default
-# (PhotoOnLua in port/gpu/shim/tlg_lua.cpp): the game's own pause, and a tick that pauses again every 30 ticks when
+# (PhotoOnLua in port/app/tlg_lua.cpp): the game's own pause, and a tick that pauses again every 30 ticks when
 # something let the game run on (photo mode logged paused=false right after the command once). Ticks keep running in
 # the pause, so the camera tick still holds the pose. "speed" is the old game speed 0.001.
 FREEZE_MODE = os.environ.get("SHOT_FREEZE", "pause")
@@ -189,6 +190,19 @@ FREEZE_STEP = {
               "  end\n"
               "  RegisterTick(_TLG_SHOTPAUSE)"),
 }.get(FREEZE_MODE)
+# Game speed 0.001 only stands the world still with the game's own step: the game cuts its step to whole 1/360 s, so a
+# step that small is 0. The continuous step that unlocked mode turns on (TLG_GAME_STEP=raw, set by tlg_run.py since
+# 2026-11-21, after the answer key of 2026-11-18) hands the game the uncut step: the world creeps, and fire shows only
+# sparks (issue 409: torches out in 6 of 10 takes of AT_PullSwitch_002, 0 of 6 with the game's own step) and the water
+# of issue 290 breaks. So "speed" asks for the game's own step, as the normal renderer had it; a NAME=VALUE wins.
+FREEZE_GAME_ENV = {"speed": {"TLG_GAME_STEP": "game"}}.get(FREEZE_MODE, {})
+
+
+def freeze_env(env):
+    """The game's settings with what the freeze needs added (FREEZE_GAME_ENV); a setting given as NAME=VALUE stays."""
+    return dict(FREEZE_GAME_ENV, **env)
+
+
 PHOTO = HEAD + PAUSED + """local ok, e = pcall(function()
 @TRICO@
 @CAMERA@
@@ -754,7 +768,7 @@ def steps(game, send, out, tag, stage, scene, env, cam_file, cam_arg):
         return "picture failed: " + why
     if not game.wait(TITLE_S, lambda ls: said(ls, TITLE)):
         return "no title" if game.ended() is None else "ended before title"
-    # the renderer that really runs: the new engine says so in its log, the normal renderer does not
+    # the renderer that really runs: the new engine says so in its log, the normal renderer (builds up to v0.99.3) does not
     # Windows (issue 89): the release launcher writes no "Renderer:" line; the new engine's own frame-rate lines end in
     # "; new engine" (TLG_FRAME_STATS=1, every 5 s; the title can come first, so wait for one such line)
     if WIN:
@@ -966,7 +980,7 @@ def main():
         sys.exit(f"SHOT_FREEZE={FREEZE_MODE}: use pause (the default) or speed")
     if TRICO not in ("hide", "show", "away"):
         sys.exit(f"SHOT_TRICO={TRICO}: use hide (the default), show or away")
-    env = dict(e.split("=", 1) for e in args[5:])
+    env = freeze_env(dict(e.split("=", 1) for e in args[5:]))
     env["TLG_VKB"] = vkb
     if PATTERN:
         if "TLG_PAD_FILE" in env:
@@ -982,6 +996,8 @@ def main():
     backup = os.path.join(root, "save_backup")
     if os.path.exists(backup):
         sys.exit(f"{backup} is left from a run that did not finish: put it back by hand, then delete it")
+    if FREEZE_GAME_ENV:
+        print(f"  freeze: game speed 0.001, TLG_GAME_STEP={env.get('TLG_GAME_STEP')} (game: the world stands still)", flush=True)
     guard = MemoryGuard()
     screen = Screen()
     if os.path.exists(save):

@@ -4,7 +4,6 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
-#include <bcrypt.h>
 #include <stdio.h>
 #include <string.h>
 #include "compat_win.h"
@@ -107,15 +106,6 @@ long compat_utc_offset(time_t t) {
     return as_local == (time_t)-1 ? 0 : (long)(t - as_local);
 }
 
-int compat_random(void *buffer, size_t size) {
-    while (size) {
-        ULONG chunk = size > 0x10000000u ? 0x10000000u : (ULONG)size;
-        if (BCryptGenRandom(NULL, buffer, chunk, BCRYPT_USE_SYSTEM_PREFERRED_RNG)) return -1;
-        buffer = (char *)buffer + chunk; size -= chunk;
-    }
-    return 0;
-}
-
 /* One high-resolution timer per thread (Windows 10 1803+); a plain waitable timer before. */
 static __thread HANDLE sleep_timer;
 void compat_sleep_ns(uint64_t ns) {
@@ -130,32 +120,6 @@ void compat_sleep_ns(uint64_t ns) {
         WaitForSingleObject(sleep_timer, INFINITE);
     else
         Sleep((DWORD)((ns + 999999) / 1000000));
-}
-
-int compat_remove_tree(const char *path) {
-    DWORD attributes = GetFileAttributesA(path);
-    if (attributes == INVALID_FILE_ATTRIBUTES) return 0;
-    if (!(attributes & FILE_ATTRIBUTE_DIRECTORY) || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
-        if (attributes & FILE_ATTRIBUTE_READONLY) SetFileAttributesA(path, attributes & ~FILE_ATTRIBUTE_READONLY);
-        if (attributes & FILE_ATTRIBUTE_DIRECTORY) return RemoveDirectoryA(path) ? 0 : -1;
-        return DeleteFileA(path) ? 0 : -1;
-    }
-    char pattern[MAX_PATH * 4];
-    snprintf(pattern, sizeof(pattern), "%s\\*", path);
-    WIN32_FIND_DATAA entry;
-    HANDLE find = FindFirstFileA(pattern, &entry);
-    int result = 0;
-    if (find != INVALID_HANDLE_VALUE) {
-        do {
-            if (!strcmp(entry.cFileName, ".") || !strcmp(entry.cFileName, "..")) continue;
-            char child[MAX_PATH * 4];
-            snprintf(child, sizeof(child), "%s\\%s", path, entry.cFileName);
-            if (compat_remove_tree(child)) result = -1;
-        } while (FindNextFileA(find, &entry));
-        FindClose(find);
-    }
-    if (!RemoveDirectoryA(path)) result = -1;
-    return result;
 }
 
 int compat_cpu_times(int who, int64_t *user_us, int64_t *kernel_us) {

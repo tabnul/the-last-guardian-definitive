@@ -1,0 +1,1 @@
+# Includes of the emulator copy that files of the renderer may still have; see copy_includes.py. Lines only go.

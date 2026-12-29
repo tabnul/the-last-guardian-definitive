@@ -6,6 +6,17 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT / 'scripts') not in sys.path:
     sys.path.insert(0, str(ROOT / 'scripts'))
 
+
+def host_env():
+    """The environment for the built programs: on Windows with the MSYS2 CLANG64 DLLs (SDL3, ...), as in tlg_run.py."""
+    import os
+    env = dict(os.environ)
+    if sys.platform == 'win32' and not (ROOT / 'out' / 'SDL3.dll').is_file():
+        clang64 = Path(env.get('MSYS2_ROOT', r'C:\msys64')) / 'clang64' / 'bin'
+        env['PATH'] = f'{clang64}{os.pathsep}{env.get("PATH", "")}'
+    return env
+
+
 # The launcher keeps its settings in ~/.config/tlg-launcher (APPDATA on Windows) and its data-folder
 # pointer in ~/.config/tlg-pc, outside TLG_USER_DIR: without this, a test that saves settings would
 # overwrite the player's real files (game folder, language). Every test module imports this one, so

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The graphics presets exist twice: in the launcher (launcher/preset_share.py GAME_STOCK,
-GAME_RECOMMENDED) and in the in-game menu (gpu/shim/tlg_settings.cpp GraphicsText, StockLines,
+GAME_RECOMMENDED) and in the in-game menu (platform/settings/tlg_settings.cpp GraphicsText, StockLines,
 with the defaults in tlg_settings.h as Recommended). These tests read the C++ sources and fail
 when the two drift apart: a look setting missing from one side, or a Stock or default value that
 differs."""
@@ -15,8 +15,8 @@ from paths import ROOT
 sys.path.insert(0, str(ROOT / 'launcher'))
 import preset_share  # noqa: E402
 
-CPP = (ROOT / 'gpu/shim/tlg_settings.cpp').read_text(encoding='utf-8')
-HEADER = (ROOT / 'gpu/shim/tlg_settings.h').read_text(encoding='utf-8')
+CPP = (ROOT / 'platform/settings/tlg_settings.cpp').read_text(encoding='utf-8')
+HEADER = (ROOT / 'platform/settings/tlg_settings.h').read_text(encoding='utf-8')
 
 
 def graphics_text_body():
@@ -88,11 +88,8 @@ class DeckPreset(unittest.TestCase):
             self.assertEqual(ini['ssao'], '100')
         self.assertEqual(preset_share.DECK_FSR4_INI['upscaler'], 'fsr4')
 
-    def test_deck_runs_the_arico_engine(self):
-        self.assertEqual(preset_share.DECK_SETTINGS['renderer'], 'vulkan')
+    def test_deck_flags_exist_and_are_off_for_everyone_else(self):
         import tlg_run
-        self.assertIn('vulkan', tlg_run.RENDERERS)
-        self.assertEqual(tlg_run.DEFAULT_SETTINGS['renderer'], 'vulkan')  # everyone: the default since owner 2026-12-25
         names = {flag[0]: flag for flag in tlg_run.DEBUG_FLAGS}
         for name in preset_share.DECK_FLAGS:
             self.assertIn(name, names)

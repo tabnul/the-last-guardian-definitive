@@ -1,6 +1,6 @@
 ﻿param([string]$Tag = "ep", [string]$Endpoints = "status", [string]$Extra = "", [int]$Presents = 700, [int]$Settle = 8, [int]$Between = 0, [string]$Save = "spears")
 # As vkb_run.ps1, but each endpoint file gets its position: <Tag>_<endpoint>_<n>.json (two snapshots of the same endpoint). For vkb_gpu_frame.py:
-#   vkb_run_snapshots.ps1 -Tag g0 -Endpoints "status,stats,sleep,status,stats" -Between 5 -Presents 2300 -Settle 6 -Extra "TLG_VKB=1,..."
+#   vkb_run_snapshots.ps1 -Tag g0 -Endpoints "status,stats,sleep,status,stats" -Between 5 -Presents 2300 -Settle 6 -Extra "NAME=VALUE,..."
 . "$PSScriptRoot\dev_paths.ps1"
 Stop-Game
 Start-Sleep 2

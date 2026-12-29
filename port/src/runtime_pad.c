@@ -1,5 +1,5 @@
 /* libScePad on SDL3 gamepads, with keyboard and mouse. SDL events are pumped by the window
- * thread (gpu/shim/window.cpp); here state is only sampled.
+ * thread (platform/window/window.cpp); here state is only sampled.
  *
  * Default keyboard layout (TLG_KEY_MAP or tlg.ini key_map changes the buttons, see
  * apply_button_map):
@@ -18,7 +18,8 @@
  *   for TLG_KEY_MAP ("Mouse X1", "Wheel Up", ...). */
 #define _GNU_SOURCE
 #include "runtime.h"
-#include "gpu/tlggpu.h"
+#include "platform/switches.h"
+#include "app/tlggpu.h"
 #include "mouse_stick.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -71,18 +72,10 @@ typedef struct {
     uint8_t extension[16];
     uint8_t connected_count, reserve[2], unique_length, unique[12];
 } PadData;
-typedef struct {
-    float pixel_density; uint16_t resolution_x, resolution_y;
-    uint8_t dead_zone_left, dead_zone_right, connection_type, connected_count;
-    uint8_t connected, pad[3];
-    int32_t device_class;
-    uint8_t reserve[8];
-} ControllerInfo;
 _Static_assert(sizeof(PadData)==120,"OrbisPadData layout");
 _Static_assert(sizeof(PadTouch)==8,"OrbisPadTouch layout");
 _Static_assert(__builtin_offsetof(PadData,touches)==60,"OrbisPadData touch offset");
 _Static_assert(__builtin_offsetof(PadData,timestamp)==80,"OrbisPadData timestamp offset");
-_Static_assert(sizeof(ControllerInfo)==28,"OrbisPadControllerInformation layout");
 
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static int initialized, opened, sdl_ready;
@@ -95,20 +88,19 @@ static uint64_t now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,
  * is rescaled, so worn sticks (drift) don't move the character or camera. TLG_STICK_DEADZONE_RIGHT
  * sets the right stick apart (default: the same as the left). It is the whole dead zone the game
  * gets: the game's own one is taken out where the sticks are handed over (stick_to_game). */
-static float env_fraction(const char *name, float fallback, float max) {
-    const char *e=getenv(name);
+static float fraction(const char *e, float fallback, float max) {
     float v=e && *e ? (float)atof(e) : fallback;
     return v<0 ? 0 : v>max ? max : v;
 }
 static float stick_deadzone(int right) {
     static float zone[2]={-1,-1};
-    if (zone[0]<0) { zone[0]=env_fraction("TLG_STICK_DEADZONE",0.10f,0.5f); zone[1]=env_fraction("TLG_STICK_DEADZONE_RIGHT",zone[0],0.5f); }
+    if (zone[0]<0) { zone[0]=fraction(switch_raw(TLG_STICK_DEADZONE),0.10f,0.5f); zone[1]=fraction(switch_raw(TLG_STICK_DEADZONE_RIGHT),zone[0],0.5f); }
     return zone[right];
 }
 /* TLG_TRIGGER_THRESHOLD (0.02..0.9, default 0.12): how far L2/R2 go down before they count as pressed. */
 static int trigger_threshold(void) {
     static int t=-1;
-    if (t<0) { float f=env_fraction("TLG_TRIGGER_THRESHOLD",30.f/255.f,0.9f); t=(int)lroundf((f<0.02f ? 0.02f : f)*255.f); }
+    if (t<0) { float f=fraction(switch_raw(TLG_TRIGGER_THRESHOLD),30.f/255.f,0.9f); t=(int)lroundf((f<0.02f ? 0.02f : f)*255.f); }
     return t;
 }
 static uint8_t to_byte(float f) {
@@ -134,9 +126,9 @@ static void stick_pair(int16_t vx, int16_t vy, int right, uint8_t *ox, uint8_t *
  * to the game the sticks here are the player's stick (the pad past our dead zone, the keys, the
  * mouse, the pad file, a replay; photo mode reads them so too); at the hand-over a pushed stick is
  * moved out past the game's radius, so the strength the game computes is the player's stick and
- * the dead zone is ours alone. The radius is read from the game's stick reader constants (Ghidra
+ * the dead zone is ours alone. The radius is read from the game's stick reader constants (game address
  * 0x24f1874: 1/128, 1, -1, -3, -0.5, radius, -radius, 1/(1-radius)), not assumed; when they are
- * not there (another game version) or TLG_LEGACY_STICK_DEADZONE=1, the sticks go as they are and
+ * not there (another game version), the sticks go as they are and
  * our dead zone adds to the game's, as before. The log says which, once. */
 static uintptr_t auto_image;      /* the game's image (runtime_pad_set_image, below) */
 static uint64_t auto_image_size;
@@ -148,11 +140,6 @@ static float game_stick_radius(void) {
     if (known) return radius;
     if (!auto_image) return 0.f; /* not loaded yet: the game reads no pad before that */
     known=1;
-    const char *legacy=getenv("TLG_LEGACY_STICK_DEADZONE");
-    if (legacy && *legacy=='1') {
-        puts("Runtime: stick dead zone adds to the game's own (TLG_LEGACY_STICK_DEADZONE=1)");
-        return radius=0.f;
-    }
     float c[8]={0};
     const int readable=auto_image_size>GAME_STICK_READER+sizeof(c) && auto_readable(auto_image+GAME_STICK_READER,sizeof(c));
     if (readable) memcpy(c,(const void *)(auto_image+GAME_STICK_READER),sizeof(c));
@@ -190,7 +177,7 @@ static uint16_t touch_axis(float v, int max) {
 
 /* A click without a touch surface (Back/View, Tab, Backspace, the pad file) is played like a
  * finger: the touch is reported CLICK_LEAD_US before the button, the button stays at least
- * CLICK_HOLD_US, and the touch lingers CLICK_TAIL_US after the release. Games can act on the
+ * CLICK_HOLD_US, and the touch lingers CLICK_TAIL_US after the release. The game can act on the
  * release of a left click with the finger still down, and ignore a touch that comes and goes
  * with the button. The side is chosen when the click starts and kept: the
  * right source with L1 held is a left click (photo mode on pads without a touchpad). */
@@ -234,7 +221,7 @@ static int gamepad_active(SDL_Gamepad *g) {
  * stay open but ignored. Unset or "auto": the one used last. */
 static int gamepad_allowed(SDL_Gamepad *g) {
     static const char *pin; static int checked;
-    if (!checked) { pin=getenv("TLG_PAD_GUID"); if (pin && (!*pin || !SDL_strcasecmp(pin,"auto"))) pin=NULL; checked=1; }
+    if (!checked) { pin=switch_raw(TLG_PAD_GUID); if (pin && (!*pin || !SDL_strcasecmp(pin,"auto"))) pin=NULL; checked=1; }
     if (!pin) return 1;
     char guid[64];
     SDL_GUIDToString(SDL_GetJoystickGUIDForID(SDL_GetGamepadID(g)),guid,sizeof(guid));
@@ -480,9 +467,9 @@ static void load_button_maps(void) {
     static bool loaded;
     if (loaded) return;
     loaded=true;
-    const int pad=apply_button_map(&pad_map,getenv("TLG_PAD_MAP"),false);
+    const int pad=apply_button_map(&pad_map,switch_raw(TLG_PAD_MAP),false);
     /* TLG_KEY_MAP wins over tlg.ini's key_map (the launcher's Controls). */
-    const char *env=getenv("TLG_KEY_MAP");
+    const char *env=switch_raw(TLG_KEY_MAP);
     TlgGpuInputSettings in;
     tlggpu_input_settings(&in);
     const int keys=apply_button_map(&key_map,env && *env ? env : in.key_map,true);
@@ -523,7 +510,7 @@ static void gravity_of(Quat q, float out[3]) {
 static int motion_button(void) {
     static int button=-2;
     if (button==-2) {
-        const char *name=getenv("TLG_MOTION_BUTTON");
+        const char *name=switch_raw(TLG_MOTION_BUTTON);
         button=(int)SDL_GetGamepadButtonFromString(name && *name ? name : "misc1");
     }
     return button;
@@ -533,7 +520,7 @@ static void sample_motion(PadData *d, SDL_Gamepad *g, const bool *k) {
     float dt=motion.last_us ? (float)(now-motion.last_us)*1e-6f : 0.f;
     if (dt>0.1f) dt=0.1f;
     motion.last_us=now;
-    if (motion.sensors<0) { const char *e=getenv("TLG_MOTION"); motion.sensors=!(e && !strcmp(e,"off")); }
+    if (motion.sensors<0) { const char *e=switch_raw(TLG_MOTION); motion.sensors=!(e && !strcmp(e,"off")); }
     /* Real sensors. */
     float gyro[3]={0,0,0}, accel[3]={0,0,0};
     int real=0;
@@ -555,7 +542,7 @@ static void sample_motion(PadData *d, SDL_Gamepad *g, const bool *k) {
     if (g) {
         const int sticks=SDL_GetGamepadButton(g,SDL_GAMEPAD_BUTTON_LEFT_STICK) && SDL_GetGamepadButton(g,SDL_GAMEPAD_BUTTON_RIGHT_STICK);
         static int sensor_mode=-1; /* tlg_pc: off by default, see above */
-        if (sensor_mode<0) { const char *e=getenv("TLG_SENSOR_MODE"); sensor_mode=e && *e=='1'; }
+        if (sensor_mode<0) sensor_mode=switch_one(TLG_SENSOR_MODE);
         const int toggle=sensor_mode && (sticks || (motion_button()>=0 && SDL_GetGamepadButton(g,(SDL_GamepadButton)motion_button())));
         if (toggle && !motion.toggle_held) {
             motion.mode=!motion.mode;
@@ -714,7 +701,7 @@ static uint32_t sample_mouse(PadData *d) {
         if (now<wheel[i].until) bits|=1u<<(WHEEL_UP-MOUSE_SOURCE+i);
     }
     static int log_state=-1; static uint64_t last_log;
-    if (log_state<0) { const char *a=getenv("TLG_MOUSE_LOG"), *b=getenv("TLG_MOUSE_TEST"); log_state=(a && *a=='1') || (b && *b=='1'); }
+    if (log_state<0) { const char *a=switch_raw(TLG_MOUSE_LOG), *b=switch_raw(TLG_MOUSE_TEST); log_state=(a && *a=='1') || (b && *b=='1'); }
     if (log_state) {
         static bool was_active;
         const bool active=bits || d->right_x!=base_x || d->right_y!=base_y || turn[0]!=0 || turn[1]!=0;
@@ -736,7 +723,7 @@ static void key_axis(uint8_t *axis, bool negative, bool positive) {
  * (0.1..1, default 0.5), the same in every direction (diagonals too). */
 static void walk_stick(PadData *d) {
     static float reach=-1;
-    if (reach<0) { reach=env_fraction("TLG_WALK_STICK",0.5f,1.f); if (reach<0.1f) reach=0.1f; }
+    if (reach<0) { reach=fraction(switch_raw(TLG_WALK_STICK),0.5f,1.f); if (reach<0.1f) reach=0.1f; }
     const float x=((float)d->left_x-127.5f)/127.5f, y=((float)d->left_y-127.5f)/127.5f;
     const float length=sqrtf(x*x+y*y);
     if (length<0.01f) return;
@@ -811,7 +798,7 @@ static struct { uint32_t buttons; int stick[4]; } injected={0,{-1,-1,-1,-1}};
 static int replay_armed;      /* 1 while a TLG_PAD_REPLAY recording plays, 2 once it ended */
 static uint64_t replay_start; /* 0: (re)start at the next sample */
 /* VKB (development, from the old port): TLG_AUTO_START=1 (also on with TLG_HEADLESS=1 unless TLG_AUTO_START=0): passes the title screen and picks Continue by itself, without a window in front or a keyboard (for automated runs and tests). The game's
- * menu manager (CUSA03627: *(*(image + 0x5832568) + 0xd0), Ghidra 0x6832568) tells the state: +0xe0 counts while a title or menu screen waits for input
+ * menu manager (CUSA03627: *(*(image + 0x5832568) + 0xd0), game address 0x6832568) tells the state: +0xe0 counts while a title or menu screen waits for input
  * (0 during start-up and in the level), +0x218 becomes 1 once Continue is chosen and stays 1. The pad presses Cross for 150 ms every
  * TLG_AUTO_START_GAP ms (default 2500) while a screen waits, and stops for good once Continue is chosen (or after TLG_AUTO_START_LIMIT seconds, default 300).
  * Not the game version this knows: nothing is pressed. */
@@ -859,10 +846,10 @@ static int auto_menu(uint32_t *counter, uint32_t *selected) {
 static uint32_t auto_start_buttons(void) {
     static int mode=-1, done; static uint64_t first, next_press, pulse_end; static uint64_t gap_us=2500000, limit_us=300000000;
     if (mode<0) {
-        const char *e=getenv("TLG_AUTO_START"), *h=getenv("TLG_HEADLESS");
+        const char *e=switch_raw(TLG_AUTO_START), *h=switch_raw(TLG_HEADLESS);
         /* TLG_HEADLESS=1 implies the auto start (a hidden window has nobody to press Continue); TLG_AUTO_START=0 turns it off again */
         mode=e && *e ? strcmp(e,"0")!=0 : (h && *h && strcmp(h,"0"));
-        const char *g=getenv("TLG_AUTO_START_GAP"), *l=getenv("TLG_AUTO_START_LIMIT");
+        const char *g=switch_raw(TLG_AUTO_START_GAP), *l=switch_raw(TLG_AUTO_START_LIMIT);
         if (g && atoi(g)>0) gap_us=(uint64_t)atoi(g)*1000u;
         if (l && atoi(l)>0) limit_us=(uint64_t)atoi(l)*1000000u;
         if (mode) puts("Runtime: auto start on: Cross is pressed on the title screen and on Continue");
@@ -880,7 +867,7 @@ static uint32_t auto_start_buttons(void) {
 }
 static void read_inject(void) {
     static const char *path; static int checked; static uint64_t last_check; static struct timespec mtime;
-    if (!checked) { path=getenv("TLG_PAD_FILE"); checked=1; }
+    if (!checked) { path=switch_raw(TLG_PAD_FILE); checked=1; }
     if (!path || !*path) return;
     uint64_t now=now_us();
     if (now-last_check<20000) return;
@@ -933,7 +920,7 @@ static uint64_t timeline_t0, timeline_mark; /* timeline_mark: F9 or the replay s
 static uint64_t replay_due; /* now_us() time the replay starts at (0: none) */
 static void replay_after(const char *event) {
     static int done;
-    const char *want=getenv("TLG_PAD_REPLAY_AFTER");
+    const char *want=switch_raw(TLG_PAD_REPLAY_AFTER);
     const char *at=want ? strrchr(want,'@') : NULL;
     if (done || !at) return;
     char text[256];
@@ -958,7 +945,7 @@ static int sync_wanted(const char *text) {
 }
 static void sync_load(void) {
     sync_loaded=1;
-    const char *path=getenv("TLG_PAD_REPLAY_SYNC");
+    const char *path=switch_raw(TLG_PAD_REPLAY_SYNC);
     FILE *f=path && *path ? fopen(path,"r") : NULL;
     if (!f) return;
     char line[256]; size_t cap=0;
@@ -996,7 +983,7 @@ static void timeline_write(const char *event, int mark) {
     sync_event(event,now_us());
     if (!checked) {
         checked=1;
-        const char *path=getenv("TLG_PAD_TIMELINE"), *rec=getenv("TLG_PAD_RECORD");
+        const char *path=switch_raw(TLG_PAD_TIMELINE), *rec=switch_raw(TLG_PAD_RECORD);
         char p[1024];
         if ((!path || !*path) && rec && *rec) { snprintf(p,sizeof p,"%s.timeline.txt",rec); path=p; }
         if (path && *path) timeline_file=fopen(path,"w");
@@ -1017,7 +1004,7 @@ static uint64_t record_start;
 static PadSample record_last;
 static void record_sample(const PadData *d) {
     static const char *path; static int checked, f9_was_down;
-    if (!checked) { path=getenv("TLG_PAD_RECORD"); checked=1; }
+    if (!checked) { path=switch_raw(TLG_PAD_RECORD); checked=1; }
     if (!path || !*path || !sdl_ready) return;
     const bool *k=SDL_GetKeyboardState(NULL);
     /* Shift+F9 (owner 2026-12-01): F9 alone is the frame profiler */
@@ -1055,7 +1042,7 @@ static void replay_sample(PadData *d) {
         static int loaded;
         if (!loaded) {
             loaded=1;
-            const char *path=getenv("TLG_PAD_REPLAY");
+            const char *path=switch_raw(TLG_PAD_REPLAY);
             FILE *f=path ? fopen(path,"r") : NULL;
             PadSample s; unsigned v[8]; size_t cap=0;
             while (f && fscanf(f,"%u %u %u %u %u %u %u %u",&v[0],&v[1],&v[2],&v[3],&v[4],&v[5],&v[6],&v[7])==8) {
@@ -1144,26 +1131,6 @@ static ABI int32_t pad_read_state(int32_t handle, PadData *data) {
     pthread_mutex_unlock(&lock);
     return 0;
 }
-/* Buffered read: the port samples once per call, so one entry is returned. */
-static ABI int32_t pad_read(int32_t handle, PadData *data, int32_t count) {
-    if (handle!=PAD_HANDLE || !opened) return ERR_INVALID_HANDLE;
-    if (!data || count<1 || count>64) return ERR_INVALID_ARG;
-    pad_read_state(handle,data);
-    return 1;
-}
-static ABI int32_t pad_info(int32_t handle, ControllerInfo *info) {
-    if (handle!=PAD_HANDLE || !opened) return ERR_INVALID_HANDLE;
-    if (!info) return ERR_INVALID_ARG;
-    memset(info,0,sizeof(*info));
-    info->pixel_density=44.86f; info->resolution_x=1920; info->resolution_y=943;
-    info->dead_zone_left=info->dead_zone_right=2;
-    info->connection_type=0; info->connected=1; info->device_class=0;
-    pthread_mutex_lock(&lock);
-    current_gamepad();
-    info->connected_count=connected_count ? connected_count : 1;
-    pthread_mutex_unlock(&lock);
-    return 0;
-}
 static ABI int32_t pad_vibration(int32_t handle, const uint8_t *param) {
     if (handle!=PAD_HANDLE || !opened) return ERR_INVALID_HANDLE;
     if (!param) return ERR_INVALID_ARG;
@@ -1183,8 +1150,7 @@ static ABI int32_t pad_light_bar(int32_t handle, const uint8_t *rgb) {
 static const RuntimeExport exports[]={
     {"scePadSetLightBar",pad_light_bar}, {"scePadResetLightBar",pad_ok_handle},
     {"scePadInit",pad_init}, {"scePadOpen",pad_open}, {"scePadClose",pad_close},
-    {"scePadReadState",pad_read_state}, {"scePadRead",pad_read},
-    {"scePadGetControllerInformation",pad_info}, {"scePadSetVibration",pad_vibration},
+    {"scePadReadState",pad_read_state}, {"scePadSetVibration",pad_vibration},
     {"scePadResetOrientation",pad_ok_handle},
     {"scePadSetAngularVelocityDeadbandState",pad_ok_handle_flag}, {"scePadSetTiltCorrectionState",pad_ok_handle_flag},
     {"scePadSetMotionSensorState",pad_ok_handle_flag},

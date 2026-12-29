@@ -1,7 +1,7 @@
-/* The Steam Deck's controls against Steam's desktop layout (src/deck_echo.h). */
+/* The Steam Deck's controls against Steam's desktop layout (platform/window/deck_echo.h). */
 #include <assert.h>
 #include <stdio.h>
-#include "../src/deck_echo.h"
+#include "../platform/window/deck_echo.h"
 
 int main(void) {
     DeckEcho s={0};

@@ -6,7 +6,7 @@ and pad_kbm_controls_mirror.dds for after the boy got the mirror (more labels, m
 
 Options > Controls shows one 1920x1088 picture of the game (a panel, the pad, lines to the labels the
 game writes itself). With "Button icons: Keyboard and mouse" (or Automatic after keyboard or mouse
-use) the port shows this one instead (vk_texture_pack.cpp): the Xbox picture of make_xbox_pad.py with
+use) the port shows this one instead (native_vkb_xbox_pad.cpp): the Xbox picture of make_xbox_pad.py with
 the DEFAULT keys of src/runtime_pad.c next to the label words, and a note that these are the default
 keys. With a PlayStation or Xbox pad in use the normal picture stays. It is drawn once here, not from
 the player's own key map (the hints follow that one).

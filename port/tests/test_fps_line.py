@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The per-second "Frame stats:" line of both renderers is read by the benchmark and by the scene check: the normal
-renderer's line ends in the shader/pipeline compile count, the new engine's line ends in "new engine" (no compile count:
-None, never 0). Benchmark frame generation is off for both engines."""
+"""The per-second "Frame stats:" line is read by the benchmark and by the scene check. It ends in "new engine" and has no
+compile count (None, never 0). The line of the older releases, which ends in the shader/pipeline compile count, is still
+read: saved results of those releases are compared with new ones."""
 import importlib.util
 import sys
 import unittest

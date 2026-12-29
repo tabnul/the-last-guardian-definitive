@@ -3,7 +3,7 @@
   python3 -I memtable.py ROOT [--answer-key DIR]
 ROOT holds scenes.txt (lines "STAGE SCENE") and arm folders (normal, before, after, normal-after; missing ones are left
 out), each with STAGE__SCENE/mem-vkbV.txt (memsample.sh) and the shot.py take vkbV_take1.log/.png/.stats.json (V is 0 for
-the normal renderer, 1 for the new engine). Total = the highest one-second sum of GTT + VRAM + RAM behind the game's
+the normal renderer (the Classic Engine, only builds up to v0.99.3), 1 for the new engine). Total = the highest one-second sum of GTT + VRAM + RAM behind the game's
 memory file + anonymous RAM over the take (GiB); a scene is judged only when both takes gave a picture without a fault. Prints a markdown table per scene: total per arm, the gap (new engine after minus normal
 renderer), and with --answer-key the picture share >16 against the answer key and its own take-to-take share; also
 counters and FPS. Writes ROOT/table.json."""

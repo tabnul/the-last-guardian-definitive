@@ -1,9 +1,9 @@
 #!/usr/bin/env python
-"""Where the GPU waits: idle gaps between the new engine's GPU submissions in a frame timeline capture, and why (issue 371).
+"""Where the GPU waits: idle gaps between Arico Engine's GPU submissions in a frame timeline capture, and why (issue 371).
 
     python timeline_gpu_gaps.py <path of timeline_<tag> (without .bin/.json)> [--frame N]
 
-Needs a capture of the new engine (TLG_VKB=1; /timeline_capture?seconds=10&tag=name or F9) made by a build that records the frame stream's
+Needs a capture of Arico Engine (/timeline_capture?seconds=10&tag=name or F9) made by a build that records the frame stream's
 submissions (stages 11-13 of native_timeline.h) and GPU work on the CPU clock (GpuPass kind 0x30, lean stamps; Linux too since issue 371).
 Prints:
   - GPU busy share and idle ms per game frame (from the submissions' GPU begin/end; staging copies count as busy);
@@ -49,7 +49,7 @@ def main():
     gpu = ev[ev['type'] == T_GPU_PASS]
     kind = (gpu['arg'] >> 56).astype(int)
     if not np.any(kind == KIND_SUBMISSION):
-        sys.exit('no GPU submissions in the capture (old build without GPU clock calibration on this system, or not the new engine)')
+        sys.exit('no GPU submissions in the capture (old build without GPU clock calibration on this system, or not Arico Engine)')
     length = (gpu['arg'] & LOW56).astype(np.int64)
     end_all = gpu['ns'].astype(np.int64)
     # lean stamps: whole submissions and their staging copies (with TLG_VKB_STAMPS=1 the per pass kinds would count twice)

@@ -16,7 +16,6 @@
     "launcher.home_video": "影片",
     "launcher.home_controls": "操作",
     "launcher.mouse_section": "滑鼠",
-    "launcher.memory": "視訊記憶體",
     "launcher.display": "顯示",
     "launcher.launcher_section": "啟動器",
     "launcher.scene_section": "顯示、陰影與紋理",
@@ -28,33 +27,14 @@
     "launcher.flags_restore": "恢復預設設定",
     "launcher.flags_logging": "日誌",
     "launcher.flags_crash": "崩潰測試",
-    "launcher.flags_memory": "記憶體測試",
     "launcher.log_gpu": "GPU 訊息",
     "launcher.log_gpu_hint": "圖形模擬也記錄資訊訊息,而不僅是警告。",
-    "launcher.log_vk_fault": "GPU 崩潰報告",
-    "launcher.log_vk_fault_hint": "顯示卡停止響應(device lost)時,日誌會寫明出錯的繪製和地址。需要驅動支援。",
-    "launcher.log_writes": "遊戲記憶體寫入",
-    "launcher.log_writes_hint": "保留最近的 GPU 對遊戲記憶體的寫入,用於崩潰報告。",
-    "launcher.log_page_history": "頁面歷史",
-    "launcher.log_page_history_hint": "保留最近的記憶體頁跟蹤變化,用於故障循環報告。",
-    "launcher.log_perf_diag": "GPU 等待報告",
-    "launcher.log_perf_diag_hint": "記錄遊戲在哪裡等待顯示卡。",
     "launcher.log_stop_report": "慢幀報告",
     "launcher.log_stop_report_hint": "某一幀超過 250 ms 時,記錄每個執行緒正在做什麼。",
-    "launcher.flag_hdr_hint_rule": "HDR 提示框規則",
-    "launcher.flag_hdr_hint_rule_hint": "自 v0.9.2 起:放置 21:9 的 HDR 提示框。測試開關(issue #68、#78):關閉以檢查啟動時的崩潰是否由它引起。",
     "launcher.flag_bind_guard": "繫結保護",
     "launcher.flag_bind_guard_hint": "修復載入時的一種崩潰。測試開關:關閉即為沒有該修復時的行為。",
     "launcher.flag_reinit_lock": "重新初始化鎖",
     "launcher.flag_reinit_lock_hint": "修復 issue #19 的載入崩潰。測試開關:關閉即為沒有該修復時的行為。",
-    "launcher.flag_fault_nodrain": "故障不排空",
-    "launcher.flag_fault_nodrain_hint": "issue #38 的測試開關:處理部分記憶體故障時不等待顯示卡。預設關閉。",
-    "launcher.flag_pipeline_binaries": "管線二進位制",
-    "launcher.flag_pipeline_binaries_hint": "以驅動格式儲存編譯後的著色器。預設關閉:在 NVIDIA 595 驅動上會崩潰。",
-    "launcher.flag_object_motion": "物體運動",
-    "launcher.flag_object_motion_hint": "實驗性:為 DLSS 和 FSR 提供逐物體運動資訊,減少男孩和特里科身上的拖影。約降低 10% 幀率,在 Linux 的 AMD 顯示卡上可能崩潰。預設關閉。",
-    "launcher.flag_granule": "合併緩衝區記憶體",
-    "launcher.flag_granule_hint": "修正 issue #79：以較大的區塊而非大量小區塊向顯示卡驅動程式取得緩衝區記憶體。關閉後，Windows 上較舊的 AMD 顯示卡可能因 \"out of memory\" 當機。預設開啟。",
     "launcher.flag_sema_fast": "更快的遊戲執行緒訊號",
     "launcher.flag_sema_fast_hint": "issue #41 修正：遊戲執行緒之間的等待減少，FPS 提高幾個百分點，CPU 越慢效果越明顯。預設開啟。",
     "launcher.flag_vk_validation": "Vulkan 驗證",
@@ -62,15 +42,6 @@
     "launcher.flags_game": "實驗性遊戲修正",
     "launcher.game_tail_climb": "特里可尾巴攀爬修正",
     "launcher.game_tail_climb_hint": "實驗性：男孩在特里可擺動的尾巴上應不再原地攀爬。修改的是遊戲的攀爬程式碼，因此適用於任何顯示卡。未充分測試：放手、甩落、繩索和鎖鏈的表現可能不同。作者 @YsraEstudos。預設開啟。",
-    "launcher.flags_rdna": "RDNA2：可能的改進",
-    "launcher.rdna_memory_priority": "記憶體優先順序",
-    "launcher.rdna_memory_priority_hint": "告訴顯示卡驅動程式哪些記憶體最重要，使其保留在顯示卡上。可能對較舊的 AMD 顯示卡（RDNA2，如 RX 6000）有幫助。在較新的顯示卡上未測到提升。作者 @YsraEstudos。預設關閉。",
-    "launcher.rdna_wave64": "Wave64 著色器階段",
-    "launcher.rdna_wave64_hint": "以 AMD wave64 模式執行更多著色器階段。可能對 RDNA2 顯示卡（RX 6000）有幫助。在 RX 9000 和 RTX 上無提升，有時慢幾個百分點。作者 @YsraEstudos。預設關閉。",
-    "launcher.rdna_sem_spin": "短暫自旋等待",
-    "launcher.rdna_sem_spin_hint": "遊戲執行緒休眠前先主動等待片刻，以便更快喚醒。可能對 RDNA2 系統有幫助。在我們的測試電腦上處於誤差範圍內。作者 @YsraEstudos。預設關閉。",
-    "launcher.rdna_submit_draws": "提前提交繪製",
-    "launcher.rdna_submit_draws_hint": "每 1024 次繪製就把工作提交給顯示卡，而不是每幀一次。僅限 AMD 顯示卡。可能對 RDNA2 顯示卡有幫助。作者 @YsraEstudos。預設關閉。",
     "launcher.home_soundtrack": "原聲音樂",
     "launcher.soundtrack_hint": "遊戲的全部音樂，從你自己的遊戲資料夾中讀取。遊戲沒有曲目名稱：每首曲子以其播放的關卡命名，如有遊戲內部的工作名稱也會一併顯示。音樂為環繞聲混音：使用兩個音箱或耳機請選擇立體聲，使用環繞聲音箱請選擇 5.1 環繞聲。",
     "launcher.soundtrack_piece": "曲目 {n}",
@@ -223,16 +194,6 @@
     "launcher.debug_logging_hint": "可能會降低一些 FPS 並使日誌變大。開啟後重現問題，關閉遊戲，傳送 Logs 資料夾中最新的檔案，然後再將其關閉。",
     "launcher.debug_hint": "關卡選擇：在標題選單關閉時（繼續/新遊戲）按住 L1。QA 選單：在遊戲中按住 L1 並按 L3。GoldHEN 補丁作者：illusionyy 和 DanielSvoboda。",
     "launcher.show_fps": "啟動時顯示 FPS 疊加層（F10 切換）",
-    "launcher.vram": "紋理快取預算（VRAM MB）",
-    "launcher.vram_hint": "7000 適合所有 8 GB 及以上的顯示卡：請保持此值，大視訊記憶體顯示卡也一樣。預算過低會不停丟棄紋理；更高也不會更快：快取只在滿了時才清理，所以預算過高會讓舊紋理堆積，長時間遊玩後遊戲會變慢。只有顯示卡 VRAM 少於 8 GB 時才調低（6 GB：5600，4 GB：3700）。這是顯示卡記憶體（VRAM），不是 RAM。",
-    "launcher.texture_cleanup": "每次載入後清理紋理",
-    "launcher.arena_release": "除錯：歸還已釋放的緩衝區記憶體",
-    "launcher.arena_release_hint": "自 v0.5.2 起：遊戲釋放記憶體時，其顯示卡上的副本也會一併釋放。測試開關（issue #38）：關閉它可檢查問題是否從 v0.5.2 開始出現。關閉即 v0.5.2 之前的行為。來自 Shadow of the Colossus PC 移植版（@AjncSystem、@Oussama268）。遊戲內選單中也有（Insert → 效能）。",
-    "launcher.gc_live_budget": "除錯：紋理清理跟隨驅動",
-    "launcher.gc_live_budget_hint": "自 v0.5.2 起：紋理清理從驅動當前提供的視訊記憶體開始，且不低於啟動時的限制。測試開關（issue #38）：關閉則只使用啟動時的限制（v0.5.2 之前的行為），因此紋理會更早被清理。遊戲內選單中也有（Insert → 效能）。",
-    "launcher.keep_gpu_textures": "保留僅存於 GPU 的紋理",
-    "launcher.keep_gpu_textures_hint": "當 GPU 繪製的紋理唯一正確的副本只在 GPU 上時（緊鄰的一次遊戲寫入阻止了回讀），保留該紋理，直到視訊記憶體快滿為止。不開啟的話，清理可能會丟棄這張圖，遊戲會讀回舊資料。來自 SpartanPort（@maze1377）。預設開啟；如果視訊記憶體更常被佔滿，請關閉。遊戲內選單中也有（Insert → 效能）。",
-    "launcher.texture_cleanup_hint": "每次載入關卡或檢查點後，一次性釋放之前關卡的紋理。現已不再需要：自紋理快取清理修復後（issue #104），舊紋理不會再堆積。它可能在載入後造成短暫卡頓，因此預設關閉。遊戲內選單中也有（Insert → 效能）。",
     "launcher.filters": "影像濾鏡（也可在遊戲內選單即時調整，Insert → 畫面）",
     "launcher.aa_off": "關閉",
     "launcher.upscaler": "放大方式",
@@ -383,14 +344,7 @@
     "launcher.graphics_title": "畫面",
     "launcher.advanced": "高階…",
     "launcher.advanced_title": "進階設定",
-    "launcher.advanced_hint": "GPU 回讀：遊戲如何取回 GPU 寫入的資料。除非某個場景出錯或你在測試，否則請保持預設值。更改在下次啟動時生效（回讀批處理立即生效）。畫面預設不會更改這些設定。",
-    "launcher.gpu_readbacks": "GPU 回讀模式",
-    "launcher.gpu_readbacks_hint": "CPU 讀取 GPU 寫入的記憶體時，等待 GPU 的嚴格程度。",
-    "launcher.gpu_readbacks_why": "遊戲會在 CPU 上讀取 GPU 的計算結果：“寬鬆”可能給出過時的資料，“關閉”則完全沒有資料。",
-    "launcher.readbacks_2": "精確",
-    "launcher.readbacks_1": "寬鬆",
-    "launcher.readbacks_0": "關閉",
-    "launcher.readback_batch_hint": "遊戲讀取 GPU 寫入的記憶體時，同時把其周圍 GPU 寫入的資料也複製回來。",
+    "launcher.advanced_hint": "除非某個場景出錯或你在測試，否則請保持預設值。畫面預設不會更改這些設定。",
     "launcher.graphics_tips": "提示：邊玩邊調",
     "launcher.graphics_hint": "最好在遊戲中設定：遊戲內畫面選單有這些設定以及更多選項（濾鏡、色彩、Lab），每次更改都會立即顯示在你正在看的場景上。找個能看到特里科的戶外場景，開啟選單進行比較。更改會儲存到下次啟動。100% 即遊戲原樣。",
     "launcher.graphics_keys": "Insert          開啟 / 關閉畫面選單（Esc 關閉）\nL2 + R3         手把：按住 L2，按 R3\nQ / E, L1 / R1  上一頁 / 下一頁\nF8              在你的放大器與內建之間切換\nF10             顯示 / 隱藏 FPS 計數器",
@@ -411,16 +365,10 @@
     "launcher.preset_lowend": "低階電腦",
     "launcher.preset_custom": "自定義",
     "launcher.shadow_hint": "以遊戲的 2048x2048 或其 2 倍繪製陰影貼圖（預設：中）。高（4096） 看起來略好，樹木和樹葉陰影的閃爍略有減少，最多約佔用 0.5 GB 視訊記憶體。視訊記憶體為 8 GB 或更少時請保持“中”：視訊記憶體不足會導致卡頓和崩潰。",
-    "launcher.grass_smooth": "草地每幀動畫（預設）",
-    "launcher.grass_hint": "遊戲只在每 4 幀移動一次大部分草地，在高幀率下看起來一頓一頓的。關閉即遊戲原樣。",
     "launcher.effect_fog_distance": "霧氣距離",
     "launcher.effect_fog_distance_hint": "霧氣開始出現以及達到最大濃度的位置。預設 100% 即遊戲原樣；更低會讓霧氣更近。",
     "launcher.effect_haze_fringe": "霧靄色邊",
     "launcher.effect_haze_fringe_hint": "遊戲在光霧上的色差效果：物體在霧氣前出現黃藍色邊緣，越靠近螢幕邊緣越明顯。銳利的抗鋸齒（DLAA、DLSS）會讓它更顯眼。預設 0% 邊緣乾淨；100% 即遊戲原樣。",
-    "launcher.effect_boy_wind": "少年風效（頭髮 + 衣服）",
-    "launcher.effect_boy_wind_hint": "風吹動少年頭髮和衣服的強度。預設 100% 即遊戲原樣，看起來可能像暴風；推薦 50%，30% 較為平靜。",
-    "launcher.effect_tree_wind": "樹木風效",
-    "launcher.effect_tree_wind_hint": "風吹動樹木、樹葉和藤蔓的強度。預設 100% 即遊戲原樣；50% 看起來更自然（推薦），0% 則靜止不動。",
     "launcher.effects": "遊戲效果（100% = 遊戲原樣）",
     "launcher.effect_ssao": "環境光遮蔽",
     "launcher.effect_ssao_hint": "角落和草下接觸陰影的強度。0% 關閉該效果（節省少許 GPU 時間）。超過 150% 時，半解析度的 AO 會出現塊狀光暈。",
@@ -436,8 +384,6 @@
     "launcher.effect_game_sharpen_hint": "遊戲自帶的銳化濾鏡。預設開啟：100% 即原始值，也是最大值（推薦）。",
     "launcher.effect_fov": "視野",
     "launcher.effect_fov_hint": "鏡頭視野。預設 70° 即遊戲原樣；更高可看到少年周圍更多的範圍。",
-    "launcher.effect_trico_feathers": "特里科羽毛風效",
-    "launcher.effect_trico_feathers_hint": "風吹動特里科羽毛的強度。預設 100% 即遊戲原樣；0% 則靜止不動。",
     "launcher.mods_title": "額外內容",
     "launcher.mods_hint": "將 shadPS4/GoldHEN 作弊 XML 檔案放入 mods 資料夾，然後在這裡啟用。啟用之前，這裡的任何內容都不會改變遊戲。",
     "launcher.mods_warning": "作弊可能導致遊戲崩潰或行為異常；如果發生這種情況，請在這裡關閉它。",
@@ -497,7 +443,7 @@
     "preset.ps_export": "匯出配置…",
     "preset.ps_import": "匯入配置…",
     "preset.ps_export_title": "匯出配置",
-    "preset.ps_export_hint": "將你的畫面選項和修復儲存為可分享的檔案。其中不包含你電腦的任何資訊（無 VRAM 預算、視窗模式、資料夾或存檔）。",
+    "preset.ps_export_hint": "將你的畫面選項和修復儲存為可分享的檔案。其中不包含你電腦的任何資訊（無視窗模式、資料夾或存檔）。",
     "preset.ps_name": "名稱",
     "preset.ps_what": "描述",
     "preset.ps_choose_file": "選擇檔案…",
@@ -578,19 +524,17 @@
     "launcher.disc_check_copy": "複製",
     "launcher.disc_check_copied": "已複製：請貼到你的 GitHub issue 或訊息中。",
     "launcher.disc_check_open": "開啟檔案",
-    "launcher.deck_preset_fsr4": "Steam Deck FSR 4 (Arico Engine)",
+    "launcher.deck_preset_fsr4": "Steam Deck FSR 4",
     "launcher.shadow_stagger": "陰影時序：遠處陰影更新更少",
-    "launcher.shadow_stagger_hint": "僅限 Arico Engine。減少遠處陰影貼圖的重繪：最近的每幀重繪，下一級每 2 幀，遠處的每 3 幀。在 Steam Deck 上多幾 FPS；遠處陰影可能比移動物體慢一幀。關閉即為原版效果。",
+    "launcher.shadow_stagger_hint": "減少遠處陰影貼圖的重繪：最近的每幀重繪，下一級每 2 幀，遠處的每 3 幀。在 Steam Deck 上多幾 FPS；遠處陰影可能比移動物體慢一幀。關閉即為原版效果。",
     "launcher.flags_deck": "Steam Deck",
     "launcher.deck_job_sleep": "等待時工作執行緒休眠",
     "launcher.deck_job_sleep_hint": "遊戲的工作執行緒在互相等待時休眠，而不是空轉。在 Steam Deck 上處理器和顯示晶片共用同一個功耗預算，因此圖形能分到更多：平均約多 14% FPS，戰鬥中最明顯。在桌上型電腦上會降低 FPS。圖形預設中的 Steam Deck 選項會將其與「Trico 掛接順序」一起開啟。",
     "launcher.deck_sr2_edge": "Trico 掛接順序",
     "launcher.deck_sr2_edge_hint": "作者 @thearturord，感謝！讓 Trico 的掛接步驟等到遊戲重設其物品表之後再執行，使休眠的工作執行緒無法改變順序。請與「等待時工作執行緒休眠」一起使用。",
-    "launcher.renderer_default": "經典引擎（維護模式）",
-    "launcher.renderer_vulkan": "Arico Engine（新）",
-    "launcher.arico_notice_title": "Arico Engine",
-    "launcher.arico_notice": "遊戲現在使用新的渲染器 Arico Engine 啟動。你的其他設定保持不變。\n\n如果畫面不對或執行不佳，可以隨時切換回去：{video} 頁面，{renderer}：{default}。請附上記錄檔回報問題，以便修正。",
-    "launcher.renderer_hint": "經典引擎（維護模式）：擁有全部圖形選項的渲染器，在你的顯示卡上重播 PS4 的圖形工作。它仍會獲得修正，但不再增加新功能。\n\nArico Engine（預設）：一個新引擎，用自己的 Vulkan 程式碼直接從遊戲本身的渲染呼叫進行繪製，因此從不產生和重播 PS4 圖形工作，從而節省處理器開銷。支援 DLAA、FSR 3.1、FSR 4、TAA 和 XeSS、影格生成、環境光遮蔽和陰影時序。尚不支援（灰色）：HDR、銳化、材質包、陰影解析度、LOD 偏移、非等向性過濾和記憶體開關。切換需重新啟動遊戲。預設清單中的 Steam Deck 選項會選擇它。\n\nArico Engine 是 @thearturord 的作品。他為此投入了大量心血，成果非常出色。"
+    "launcher.classic_notice_title": "Arico Engine",
+    "launcher.classic_notice": "移植版已不再包含經典引擎。遊戲現在使用 Arico Engine 執行。你的其他設定保持不變。\n\n如果畫面不對或執行不佳，請附上記錄檔回報，以便修正。最後一個包含經典引擎的版本是 {version}。",
+    "launcher.row_disabled": "已停用"
   },
   "items": {
     "menu:sharpen": {
@@ -677,10 +621,6 @@
       "name": "視野",
       "what": "鏡頭視野。預設 70° 即遊戲原樣；更高可看到少年周圍更多的範圍。"
     },
-    "menu:trico_feathers": {
-      "name": "特里科羽毛風效",
-      "what": "風吹動特里科羽毛的強度。預設 100% 即遊戲原樣；0% 則靜止不動。"
-    },
     "menu:trico_fur": {
       "name": "特里科毛髮與羽毛密度",
       "what": "特里科的毛髮和羽毛有多濃密。預設 100% 為原版效果(建議);調高會讓特里科更蓬鬆。純屬娛樂。"
@@ -692,18 +632,6 @@
     "menu:haze_fringe": {
       "name": "霧靄色邊",
       "what": "遊戲在光霧上的色差效果：物體在霧氣前出現黃藍色邊緣，越靠近螢幕邊緣越明顯。銳利的抗鋸齒（DLAA、DLSS）會讓它更顯眼。預設 0% 邊緣乾淨；100% 即遊戲原樣。"
-    },
-    "menu:grass_smooth": {
-      "name": "草地每幀動畫",
-      "what": "遊戲只在每 4 幀移動一次大部分草地。開啟（預設）則每幀都移動；關閉即遊戲原樣。"
-    },
-    "menu:boy_wind": {
-      "name": "少年風效（頭髮 + 衣服）",
-      "what": "風吹動少年頭髮和衣服的強度。預設 100% 即遊戲原樣；推薦 50%，30% 較為平靜。"
-    },
-    "menu:tree_wind": {
-      "name": "樹木風效",
-      "what": "風吹動樹木、樹葉和藤蔓的強度。預設 100% 即遊戲原樣；50% 看起來更自然（推薦）。"
     },
     "menu:color_adjust": {
       "name": "色彩調整",
@@ -732,17 +660,9 @@
         "0": "無限制"
       }
     },
-    "menu:credits_fps": {
-      "name": "片尾字幕幀率",
-      "what": "無論上方的上限如何，片尾字幕都以此幀率執行。建議 30：PS4 以 30 執行字幕，高於 30 時每次切換鏡頭都會卡頓。",
-      "choices": {
-        "30": "30（建議）",
-        "0": "無限制"
-      }
-    },
     "menu:slow_motion": {
       "name": "慢動作卡死修復（60 FPS / 不鎖幀）",
-      "what": "遊戲中有兩個場面是慢動作：跳向大鷲尾巴（s06_FallingBridge）和崩塌的橋（s10_Pit）。使用 Arico Engine 時，它們以你的影格率運行。使用 Classic Engine 時，遊戲在此期間會降到 30 FPS。也可以略過慢動作。",
+      "what": "遊戲中有兩個場面是慢動作：跳向大鷲尾巴（s06_FallingBridge）和崩塌的橋（s10_Pit）。它們以你的影格率運行，不會降到 30 FPS。也可以略過慢動作。",
       "choices": {
         "0": "保留慢動作（建議）",
         "1": "跳過慢動作"
@@ -787,32 +707,6 @@
         "1": "1（最低延遲）",
         "0": "無限制"
       }
-    },
-    "menu:readback_batch": {
-      "name": "GPU 回讀批處理",
-      "what": "遊戲讀取 GPU 寫入的記憶體時，同時把其周圍其他 GPU 寫入的資料也複製回來。關閉最快（測試中多 2-5 FPS）；不推薦 64 MB。",
-      "why": "自 fence 重新整理和側佇列加入後（2026-10-23），關閉比批處理快 2-5 FPS。",
-      "choices": {
-        "0": "關閉（推薦）",
-        "16": "16 MB",
-        "64": "64 MB（不推薦）"
-      }
-    },
-    "menu:texture_cleanup": {
-      "name": "載入後清理紋理",
-      "what": "每次載入關卡或檢查點後，釋放新關卡用不到的之前關卡的紋理。目前預設關閉：紋理堆積時有幫助，但多次載入後遊戲仍會變慢（issue #20）。關閉即模擬器的原始行為。"
-    },
-    "menu:keep_gpu_textures": {
-      "name": "保留僅存於 GPU 的紋理",
-      "what": "當 GPU 繪製的紋理唯一正確的副本只在 GPU 上時（緊鄰的一次遊戲寫入阻止了回讀），保留該紋理，直到視訊記憶體快滿為止。不開啟的話，清理可能會丟棄這張圖，遊戲會讀回舊資料。來自 SpartanPort（@maze1377）。預設開啟；如果視訊記憶體更常被佔滿，請關閉。"
-    },
-    "menu:arena_release": {
-      "name": "除錯：歸還已釋放的緩衝區記憶體",
-      "what": "自 v0.5.2 起：遊戲釋放記憶體時，其顯示卡上的副本也會一併釋放。測試開關（issue #38）：關閉它可檢查問題是否從 v0.5.2 開始出現。關閉即 v0.5.2 之前的行為。來自 Shadow of the Colossus PC 移植版（@AjncSystem、@Oussama268）。遊戲內選單中也有（Insert → 效能）。"
-    },
-    "menu:gc_live_budget": {
-      "name": "除錯：紋理清理跟隨驅動",
-      "what": "自 v0.5.2 起：紋理清理從驅動當前提供的視訊記憶體開始，且不低於啟動時的限制。測試開關（issue #38）：關閉則只使用啟動時的限制（v0.5.2 之前的行為），因此紋理會更早被清理。遊戲內選單中也有（Insert → 效能）。"
     },
     "menu:overlay_fps": {
       "name": "疊加層：FPS",
@@ -872,10 +766,6 @@
       "name": "直接記憶體訪問（著色器）",
       "what": "當常量地址需要計算時，著色器直接從遊戲記憶體讀取常量：可修復部分出錯的場景，但遊戲執行會變慢。相關著色器會重新編譯，並使用單獨的快取。"
     },
-    "TLG_BACKGROUND_WARMUP": {
-      "name": "遊戲中載入管線",
-      "what": "快取的管線在後臺載入（角落提示會顯示進度）；關閉則會等待全部載入完成。"
-    },
     "TLG_INPUT_TIMING": {
       "name": "任意幀率下的按鍵長按計時",
       "what": "遊戲以幀數計算按鍵按住的時長，這是為 30 FPS 設計的：在 60 FPS 下，輕按被判定為長按的速度會快一倍（取消、鬆手、呼喚特里科）。開啟則保持 30 FPS 的計時。"
@@ -883,45 +773,6 @@
     "TLG_BLOCK1D": {
       "name": "BC 1D 紋理作為 2D",
       "what": "將塊壓縮 1D 紋理作為 2D 影像處理，適用於不支援 BC 1D 的驅動。"
-    },
-    "TLG_PIPELINE_BINARIES": {
-      "name": "管線二進位制（VK_KHR_pipeline_binary）",
-      "what": "在 NVIDIA 595 驅動上會導致遊戲崩潰；本移植版預設關閉。"
-    },
-    "TLG_DEFERRED_READBACK": {
-      "name": "延遲 GPU 回讀",
-      "what": "只有讀取 GPU 結果的執行緒等待，而不是整個 GPU。",
-      "why": "在三條測試路線上 FPS 提高 3-6%（2026-10-26）。僅在檢查某個出錯場景是否由它引起時才關閉。"
-    },
-    "TLG_RB_HOT": {
-      "name": "熱回讀",
-      "what": "遊戲反覆回讀的小區域保持可讀，而不必每次等待。",
-      "why": "回讀次數減半：在 pulse 測試中 FPS 提高 6-13%，其他路線不變（2026-10-25）。"
-    },
-    "TLG_FAST_READ_FAULT": {
-      "name": "跳過未改變記憶體的回讀",
-      "what": "CPU 讀取 GPU 未寫入的記憶體時，不等待 GPU 執行緒。",
-      "why": "關閉只會增加對 GPU 執行緒的等待（在 inFAMOUS 中每次讀取約 3 ms，每秒數百次）。"
-    },
-    "TLG_READBACK_LINEAR": {
-      "name": "回讀小型渲染目標",
-      "what": "將小型和線性渲染目標複製回 CPU。",
-      "why": "遊戲的自動曝光需要它：關閉會讓場景過暗或過亮（#38、#40）。"
-    },
-    "TLG_STALE_READBACK": {
-      "name": "過時回讀",
-      "what": "CPU 讀取時看到最後釋出的 GPU 版本，而不是等待（需要延遲回讀）。",
-      "why": "遊戲根據 GPU 結果驅動玩法：在一次 GPU 查詢晚一幀的測試中，少年沒接住特里科。"
-    },
-    "TLG_GC_BATCH_DOWNLOAD": {
-      "name": "批次寫回被淘汰的紋理",
-      "what": "紋理被淘汰時，對所有紋理只等待 GPU 一次，而不是每個紋理等一次。",
-      "why": "尚未在本遊戲中測量。"
-    },
-    "TLG_ASYNC_FENCES": {
-      "name": "非同步 fence",
-      "what": "在 fence 之前的記憶體複製完成後即發出遊戲的 fence 訊號，而不是等待它們。",
-      "why": "實測更慢（79 對 83 FPS）：遊戲會等待這些 fence。"
     },
     "menu:mod_plays": {
       "name": "Trico 玩耍",
@@ -1062,7 +913,6 @@
     "Medium (2048)": "中（2048）",
     "High (4096)": "高（4096）",
     "Shadow resolution": "陰影解析度",
-    "Draws the shadow maps at the game's 2048x2048 or at 2x that (default: Medium). High looks slightly better, with a bit less shimmer of tree and leaf shadows, and uses up to about 0.5 GB of video memory. With 8 GB of video memory or less keep Medium: running out causes stutter and crashes.": "以遊戲的 2048x2048 或其 2 倍繪製陰影貼圖（預設：中）。高（4096） 看起來略好，樹木和樹葉陰影的閃爍略有減少，最多約佔用 0.5 GB 視訊記憶體。視訊記憶體為 8 GB 或更少時請保持“中”：視訊記憶體不足會導致卡頓和崩潰。",
     "Field of view": "視野",
     "Camera field of view. Default 70° is as shipped; higher shows more around the boy. Applies while the game runs (not in the paused menu).": "鏡頭視野。預設 70° 即遊戲原樣；更高可看到少年周圍更多的範圍。遊戲執行時生效（暫停選單中不生效）。",
     "Game effects (100% = as shipped)": "遊戲效果（100% = 遊戲原樣）",
@@ -1082,17 +932,7 @@
     "Where the fog starts and reaches full strength. Default 100% is as shipped; lower brings the fog closer.": "霧氣開始出現以及達到最大濃度的位置。預設 100% 即遊戲原樣；更低會讓霧氣更近。",
     "Haze color fringe": "霧靄色邊",
     "The game's chromatic aberration on the light haze: yellow and blue edges around objects against fog, strongest toward the screen edges. Sharp anti-aliasing (DLAA, DLSS) makes it stand out more. Default 0% gives clean edges; 100% is as shipped.": "遊戲在光霧上的色差效果：物體在霧氣前出現黃藍色邊緣，越靠近螢幕邊緣越明顯。銳利的抗鋸齒（DLAA、DLSS）會讓它更顯眼。預設 0% 邊緣乾淨；100% 即遊戲原樣。",
-    "Wind and foliage": "風與植被",
-    "Every 4th frame (game)": "每 4 幀（遊戲）",
     "Every frame (default)": "每幀（預設）",
-    "Grass animation": "草地動畫",
-    "The game moves most grass only every 4th frame, which looks choppy at high frame rates. Every frame (default) moves it smoothly.": "遊戲只在每 4 幀移動一次大部分草地，在高幀率下看起來一頓一頓的。“每幀”（預設）讓草地平滑擺動。",
-    "Boy wind (hair + clothing)": "少年風效（頭髮 + 衣服）",
-    "How strongly the wind moves the boy's hair and clothing. Default 100% is as shipped and can look like a storm; 50% is recommended, 30% is calm.": "風吹動少年頭髮和衣服的強度。預設 100% 即遊戲原樣，看起來可能像暴風；推薦 50%，30% 較為平靜。",
-    "Tree wind": "樹木風效",
-    "How strongly the wind moves trees, leaves and ivy. Default 100% is as shipped; 50% looks more natural (recommended), 0% keeps them still.": "風吹動樹木、樹葉和藤蔓的強度。預設 100% 即遊戲原樣；50% 看起來更自然（推薦），0% 則靜止不動。",
-    "Trico feather wind": "特里科羽毛風效",
-    "How strongly the wind moves Trico's feathers. Default 100% is as shipped; 0% keeps them still.": "風吹動特里科羽毛的強度。預設 100% 即遊戲原樣；0% 則靜止不動。",
     "Trico fur and feather density": "特里科毛髮與羽毛密度",
     "How thick Trico's coat of fur and feathers is. Default 100% is as shipped (recommended); higher gives a fluffier Trico. Just for fun.": "特里科的毛髮和羽毛有多濃密。預設 100% 為原版效果(建議);調高會讓特里科更蓬鬆。純屬娛樂。",
     "Textures": "紋理",
@@ -1122,7 +962,7 @@
     "not applied": "未應用",
     "Game values (lab.txt, not saved)": "遊戲數值（lab.txt，不儲存）",
     "No rows in the TLG_LAB file.": "TLG_LAB 檔案中沒有任何行。",
-    "Start with port\\tools\\jitter\\start.cmd for the lab rows (TLG_LAB).": "請使用 port\\tools\\jitter\\start.cmd 啟動以獲取 lab 行（TLG_LAB）。",
+    "Set TLG_LAB to a file with the rows to show them here.": "將 TLG_LAB 設為包含這些行的檔案，即可在此顯示。",
     "Back to the game's value.": "恢復為遊戲的值。",
     "Reset all": "全部重設",
     "Fixed rows back to their defaults, lab rows back to the game's values.": "固定行恢復為預設值，lab 行恢復為遊戲的值。",
@@ -1136,22 +976,10 @@
     "1 (lowest latency)": "1（最低延遲）",
     "Frames queued": "排隊幀數",
     "More frames queued: steadier FPS, slower response to input.": "排隊幀數越多：FPS 越穩定，輸入響應越慢。",
-    "Off (recommended)": "關閉（推薦）",
-    "64 MB (not recommended)": "64 MB（不推薦）",
-    "GPU readback batch": "GPU 回讀批處理",
-    "When the game reads GPU-written memory, also copy back the other GPU-written data around it. Off is fastest (2-5 FPS more in tests); 64 MB is not recommended.": "遊戲讀取 GPU 寫入的記憶體時，同時把其周圍其他 GPU 寫入的資料也複製回來。關閉最快（測試中多 2-5 FPS）；不推薦 64 MB。",
     "Keep the slow motion (advised)": "保留慢動作（建議）",
     "Skip the slow motion": "跳過慢動作",
     "Slow-motion freeze fix (60 FPS / unlocked)": "慢動作卡死修復（60 FPS / 不鎖幀）",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). On the Classic Engine the game drops to 30 FPS while they last. Applies when the scene starts.": "有兩個場面是慢動作：跳向大鷲尾巴（s06_FallingBridge）和崩塌的橋（s10_Pit）。使用 Classic Engine 時，遊戲在此期間會降到 30 FPS。在場景開始時生效。",
-    "Texture cleanup after loads": "載入後清理紋理",
-    "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "每次載入關卡或檢查點後，釋放新關卡用不到的之前關卡的紋理。不開啟的話，它們會一直留在視訊記憶體中，直到視訊記憶體不足。在一次測試中，遊戲在 28 次載入後降到 57 FPS 時，它仍保持 69 FPS，但在更長的測試中，多次載入後遊戲仍會變慢（issue #20），因此目前預設關閉。關閉即模擬器的原始行為。",
-    "Keep GPU-only textures": "保留僅存於 GPU 的紋理",
-    "Keeps a texture the GPU drew into while its only correct copy is on the GPU (a game write right next to it blocks the copy back), until video memory is almost full. Without it, cleanup can throw that picture away and the game gets old data back. From SpartanPort (@maze1377). On by default; turn it off if video memory runs full more often.": "當 GPU 繪製的紋理唯一正確的副本只在 GPU 上時（緊鄰的一次遊戲寫入阻止了回讀），保留該紋理，直到視訊記憶體快滿為止。不開啟的話，清理可能會丟棄這張圖，遊戲會讀回舊資料。來自 SpartanPort（@maze1377）。預設開啟；如果視訊記憶體更常被佔滿，請關閉。",
-    "Debug: give back freed buffer memory": "除錯：歸還已釋放的緩衝區記憶體",
-    "Since v0.5.2: when the game frees memory, its graphics card copy goes too. Test switch (issue #38): turn it off to check whether a problem started with v0.5.2. Off is the behaviour before v0.5.2. From the Shadow of the Colossus PC port (@AjncSystem, @Oussama268).": "自 v0.5.2 起：遊戲釋放記憶體時，其顯示卡上的副本也會一併釋放。測試開關（issue #38）：關閉它可檢查問題是否從 v0.5.2 開始出現。關閉即 v0.5.2 之前的行為。來自 Shadow of the Colossus PC 移植版（@AjncSystem、@Oussama268）。",
-    "Debug: texture cleanup follows the driver": "除錯：紋理清理跟隨驅動",
-    "Since v0.5.2: texture cleanup starts at the video memory the driver offers now, never below the start-up limits. Test switch (issue #38): off uses only the start-up limits (the behaviour before v0.5.2), so textures are cleaned up sooner.": "自 v0.5.2 起：紋理清理從驅動當前提供的視訊記憶體開始，且不低於啟動時的限制。測試開關（issue #38）：關閉則只使用啟動時的限制（v0.5.2 之前的行為），因此紋理會更早被清理。",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "有兩個場面是慢動作：跳向大鷲尾巴（s06_FallingBridge）和崩塌的橋（s10_Pit）。在場景開始時生效。",
     "Show overlay (F10)": "顯示疊加層（F10）",
     "The performance overlay in a corner of the screen.": "螢幕角落的效能疊加層。",
     "What to show": "顯示內容",
@@ -1178,7 +1006,6 @@
     "Layout": "佈局",
     "Items side by side or stacked.": "各項並排或堆疊顯示。",
     "About": "關於",
-    "loading %u%%": "載入中 %u%%",
     "ready": "就緒",
     "Shader cache": "著色器快取",
     "Sound": "Sound",
@@ -1250,54 +1077,8 @@
     "Apply and restart": "應用並重啟",
     "L1 / R1 or Q / E: switch tabs. Settings are saved in tlg.ini.": "L1 / R1 或 Q / E：切換頁面。設定儲存在 tlg.ini 中。",
     "Close": "關閉",
-    "just now": "剛剛",
-    "%d minute ago": "%d 分鐘前",
-    "%d minutes ago": "%d 分鐘前",
-    "%d hour ago": "%d 小時前",
-    "%d hours ago": "%d 小時前",
-    "yesterday": "昨天",
-    "%d days ago": "%d 天前",
-    "Load game": "讀取遊戲",
-    "Delete save": "刪除存檔",
-    "Save game": "儲存遊戲",
-    "New save": "新存檔",
-    "Create a new save": "建立新存檔",
-    "Load": "讀取",
-    "Save here": "儲存到此處",
     "Back": "返回",
-    "Enter / click: choose · Esc / right click: back": "Enter / 點選：選擇 · Esc / 右鍵：返回",
-    "No saved data": "沒有存檔資料",
-    "There is no saved data to load.": "沒有可讀取的存檔資料。",
-    "Load this save?": "讀取此存檔？",
-    "Progress that was not saved will be lost.": "未儲存的進度將會丟失。",
-    "Delete this save?": "刪除此存檔？",
-    "This cannot be undone.": "此操作無法撤銷。",
-    "Save the game?": "儲存遊戲？",
-    "A new save will be created.": "將建立一個新存檔。",
-    "Overwrite this save?": "覆蓋此存檔？",
-    "The current progress will replace this save. This cannot be undone.": "當前進度將替換此存檔。此操作無法撤銷。",
-    "Not enough space": "空間不足",
-    "Free some disk space and try again.": "請釋放一些磁碟空間後重試。",
-    "This save is damaged": "此存檔已損壞",
-    "It cannot be used.": "無法使用。",
-    "A damaged save was found": "發現損壞的存檔",
-    "It was deleted.": "已將其刪除。",
-    "A new save was created in its place.": "已在原處建立新存檔。",
-    "It was restored.": "已將其恢復。",
-    "The saves are too large": "存檔過大",
-    "Delete some saves and try again.": "請刪除一些存檔後重試。",
-    "Error code: 0x%08X": "錯誤程式碼：0x%08X",
-    "Save data error": "存檔資料錯誤",
-    "Yes": "是",
-    "No": "否",
     "Cancel": "取消",
-    "Loading...": "讀取中...",
-    "Deleting...": "刪除中...",
-    "Saving...": "儲存中...",
-    "Do not close the game.": "請勿關閉遊戲。",
-    "Save loaded": "存檔已讀取",
-    "Save deleted": "存檔已刪除",
-    "Game saved": "遊戲已儲存",
     "Controller": "控制器",
     "Automatic": "自動",
     "Button icons": "按鍵圖示",
@@ -1372,7 +1153,7 @@
     "Lite shadows": "輕量陰影",
     "On (lighter)": "開啟（更輕）",
     "Leaves out the closest of the game's four shadow layers, as the game itself does in some areas. A few % more FPS on older CPUs and the Steam Deck; shadows close to the camera get a little softer. Off is as shipped.": "去掉遊戲四層陰影中離鏡頭最近的一層,遊戲自己在某些區域也這樣做。在較舊的 CPU 和 Steam Deck 上 FPS 高幾個百分點;鏡頭附近的陰影會稍微柔和一些。關閉為發售時的原樣。",
-    "Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher.": "一次即時切換此頁的所有設定和材質包。Stock 為遊戲發售時的原樣;推薦 為預設值;低階電腦 是開啟輕量陰影並使用 1024 陰影貼圖(新引擎)的 Stock,適合較舊或較弱的電腦。你自己的預設是 presets 資料夾裡的檔案,啟動器中也會列出。",
+    "Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with Lite shadows and 1024 shadow maps, for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher.": "一次即時切換此頁的所有設定和材質包。Stock 為遊戲發售時的原樣;推薦 為預設值;低階電腦 是開啟輕量陰影並使用 1024 陰影貼圖的 Stock,適合較舊或較弱的電腦。你自己的預設是 presets 資料夾裡的檔案,啟動器中也會列出。",
     "Set: press and hold two or more buttons together, then let go. The keyboard quit key needs Ctrl or Alt with a letter or number, or an F key. Insert opens this menu.": "設定：同時按住兩個或更多按鍵，然後放開。鍵盤退出鍵需要 Ctrl 或 Alt 加字母或數字，或 F 鍵。Insert 開啟此選單。",
     "Quit game (keyboard)": "退出遊戲（鍵盤）",
     "Press the key, for example Ctrl+X...": "請按鍵，例如 Ctrl+X...",
@@ -1460,22 +1241,18 @@
     "%s does not run on this graphics card. Anti-aliasing is now set to FSR 3.1.": "%s 無法在此顯示卡上執行。反鋸齒現已設為 FSR 3.1。",
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s 無法啟動。更新顯示卡驅動程式可能會有幫助。反鋸齒現已設為 FSR 3.1。",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s 已停止運作。在重新啟動遊戲前將使用 FSR 3.1。",
-    "Greyed with the Arico Engine because it has nothing for them to do. GPU readback batch: the graphics card uses the game's memory in place, so the normal renderer's copying back is not needed; the game's own read-backs wait for the card through the backend's own calls. Texture cleanup after loads, Keep GPU-only textures, Debug: texture cleanup follows the driver: it keeps no texture cache; every texture is freed together with the game's own texture, never earlier. Debug: give back freed buffer memory: it keeps no graphics card copy of the game's memory.": "使用 Arico Engine 時這些選項顯示為灰色，因為它們無事可做。GPU 回讀批處理：顯示卡直接使用遊戲的記憶體，因此不需要一般渲染器的回拷；遊戲自己的回讀透過後端自身的呼叫等待顯示卡。載入後清理紋理、保留僅存於 GPU 的紋理、除錯：紋理清理跟隨驅動：不保留紋理快取；每個紋理都與遊戲自己的紋理一同釋放，絕不提前。除錯：歸還已釋放的緩衝區記憶體：不在顯示卡上保留遊戲記憶體的副本。",
     "Shadow timing": "陰影時序",
     "Staggered (faster)": "錯開（更快）",
-    "Arico Engine only. Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "僅限 Arico Engine。減少遠處陰影貼圖的重繪：最近的每幀重繪，下一級每 2 幀，遠處的每 3 幀。在 Steam Deck 上多幾 FPS；遠處陰影可能比移動物體慢一幀。每幀即為原版效果。",
-    "Greyed: not available with the Arico Engine yet.": "灰色：暫不支援 Arico Engine。",
-    "With the Arico Engine it works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "使用 Arico Engine 時，它在反鋸齒（DLAA、FSR 或 TAA）或超解析度之上運作：使用它們的深度和運動資訊。",
+    "Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "減少遠處陰影貼圖的重繪：最近的每幀重繪，下一級每 2 幀，遠處的每 3 幀。在 Steam Deck 上多幾 FPS；遠處陰影可能比移動物體慢一幀。每幀即為原版效果。",
+    "It works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "它在反鋸齒（DLAA、FSR 或 TAA）或超解析度之上運作：使用它們的深度和運動資訊。",
     "The game cannot start": "遊戲無法啟動",
     "This copy of The Last Guardian does not have update 01.03.\n\nThe port is made for the game code of update 01.03. With any other version the frame rate settings and the port's fixes cannot work.\n\nInstall update 01.03 on top of the base game, in the same folder, then start the game again.": "這份 The Last Guardian 沒有安裝 01.03 更新。\n\n本移植是為 01.03 更新的遊戲程式碼製作的。使用任何其他版本，幀率設定和移植的修正都無法生效。\n\n請將 01.03 更新安裝到基礎遊戲之上（同一資料夾），然後重新啟動遊戲。",
     "Resolution (requires restart)": "解析度（需重啟）",
     "The size of the picture the game draws. Set at start: changing it needs Apply and restart (or applies at the next start). Smaller is faster; on a Steam Deck connected to a TV, 1280 x 720 (16:9) fits the TV and runs best. 21:9 and 32:9 widen the view; 32:9 is experimental.": "遊戲繪製畫面的大小。在啟動時設定：變更需要「應用並重啟」（或在下次啟動時生效）。越小越快；Steam Deck 連接電視時，1280 x 720 (16:9) 適合電視且執行最好。21:9 與 32:9 會拓寬視野；32:9 為實驗性。",
     "Now:": "目前：",
     "TLG_RESOLUTION is set outside the game and wins at the next start:": "TLG_RESOLUTION 在遊戲外設定，下次啟動時以它為準：",
-    "The Arico Engine cannot run with this version of the game. The Classic Engine is used instead. Please report this on GitHub.": "Arico Engine 無法在此版本的遊戲上執行，將改用經典引擎。請在 GitHub 上回報此問題。",
-    "The Arico Engine cannot start": "Arico Engine 無法啟動",
-    "Classic Engine": "經典引擎",
-    "The Arico Engine cannot run with this version of the game.\n\nYou can play with the Classic Engine this time. Your renderer setting stays as it is. To always use the Classic Engine, choose it on the launcher's Video page.\n\nPlease report this, so it can be fixed: the button below opens a form on GitHub.": "Arico Engine 無法在此版本的遊戲上執行。\n\n這次可以使用經典引擎進行遊戲。你的渲染器設定保持不變。如需一律使用經典引擎，請在啟動器的「影片」頁面中選擇它。\n\n請回報此問題以便修正：下方按鈕會開啟 GitHub 上的表單。",
+    "Older release": "舊版本",
+    "The Arico Engine cannot run with this version of the game.\n\nUntil this is fixed you can play with an older release: %s is the last one with the Classic Engine.\n\nPlease report this, so it can be fixed: the Report button opens a form on GitHub.": "Arico Engine 無法在此版本的遊戲上執行。\n\n在修正之前，可以使用較早的版本進行遊戲：%s 是最後一個包含經典引擎的版本。\n\n請回報此問題以便修正：「回報」按鈕會開啟 GitHub 上的表單。",
     "Report": "回報"
   }
 }

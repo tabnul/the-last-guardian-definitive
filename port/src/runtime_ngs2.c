@@ -41,6 +41,7 @@
  * HEVAG coefficients: vgmstream (ISC license), src/coding/psv_decoder.c. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "platform/switches.h"
 #include <math.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -432,18 +433,12 @@ static const float hevag_coefs[128][4] = {
 };
 
 /* ---- Configuration and logging ---- */
-static const char *env(const char *name) {
-    char key[64];
-    snprintf(key, sizeof(key), "TLG_%s", name);
-    return getenv(key);
-}
-static int env_flag(const char *name, int fallback) {
-    const char *v = env(name);
+static int env_flag(const char *v, int fallback) {
     return v && *v ? strcmp(v, "0") != 0 : fallback;
 }
 static int log_enabled(void) {
     static int value = -1;
-    if (value < 0) value = env_flag("NGS2_LOG", 0);
+    if (value < 0) value = env_flag(switch_raw(TLG_NGS2_LOG), 0);
     return value;
 }
 static void note(const char *format, ...) __attribute__((format(printf, 1, 2)));
@@ -1074,7 +1069,7 @@ static ABI int32_t ngs2_system_create(const uint8_t *option, const Allocator *al
     static int announced;
     if (!announced++) printf("NGS2: built-in mixer (grain %u, %u Hz)\n", s->grain, s->rate);
     if (!wav) {
-        const char *path = env("NGS2_WAV");
+        const char *path = switch_raw(TLG_NGS2_WAV);
         if (path && *path && (wav = fopen(path, "wb"))) { static const char zero[44]; fwrite(zero, 1, 44, wav); }
     }
     *out = (uintptr_t)s;
@@ -1314,7 +1309,7 @@ static void sampler_setup(Voice *v, const ParamHeader *p) {
      * 200 Hz low-pass of an earlier sound in series: the music of a colossus's death at -30 dB,
      * AjncSystem #426). TLG_NGS2_KEEP_FILTERS=1 keeps them as before. */
     static int keep_filters = -1;
-    if (keep_filters < 0) keep_filters = env_flag("NGS2_KEEP_FILTERS", 0);
+    if (keep_filters < 0) keep_filters = env_flag(switch_raw(TLG_NGS2_KEEP_FILTERS), 0);
     if (!keep_filters) memset(v->filters, 0, sizeof(v->filters));
     if (!s->fifo) s->fifo = calloc((size_t)FIFO_FRAMES * MAX_CH, sizeof(float));
     sampler_clear_blocks(s);
@@ -1386,7 +1381,7 @@ static Delay *voice_delay(Voice *v) {
     if (!v->delay) {
         v->delay = calloc(1, sizeof(Delay));
         if (v->delay) {
-            const char *type = env("NGS2_DELAY_TYPE");
+            const char *type = switch_raw(TLG_NGS2_DELAY_TYPE);
             v->delay->type = type && *type == '0' ? 0 : 1;   /* the console default (per channel) */
         }
     }
@@ -1939,7 +1934,7 @@ static void send_ports(Voice *v, float data[MAX_CH][MAX_GRAIN], uint32_t n) {
 }
 static void call_user_fx(Voice *v, float data[MAX_CH][MAX_GRAIN], uint32_t n) {
     static int enabled = -1;
-    if (enabled < 0) enabled = env_flag("NGS2_USERFX", 1);
+    if (enabled < 0) enabled = env_flag(switch_raw(TLG_NGS2_USERFX), 1);
     if (!v->user_fx || !enabled) return;
     /* A bus handler gets 16 channel pointers: the 8 of the bus, then the 8 of its side chain
      * (input 1). SotC's ducking compressor reads channels 8-15 (from AjncSystem/
@@ -1968,7 +1963,7 @@ static float peak_of(float data[MAX_CH][MAX_GRAIN], uint32_t channels, uint32_t 
 
 static int diag_enabled(void) {
     static int enabled = -1;
-    if (enabled < 0) enabled = log_enabled() && env_flag("NGS2_DIAG", 0);
+    if (enabled < 0) enabled = log_enabled() && env_flag(switch_raw(TLG_NGS2_DIAG), 0);
     return enabled;
 }
 static void diag_peaks(float *highest, float data[MAX_CH][MAX_GRAIN], uint32_t channels, uint32_t n) {
@@ -2001,12 +1996,12 @@ static int sw_custom = -1;   /* 0 on, 1 mute, 2 no delay */
 static void switches_poll(const struct timespec *now) {
     static double next = 0.0;
     if (sw_reverb < 0) {
-        const char *e = env("NGS2_REVERB"), *c = env("NGS2_CUSTOM");
+        const char *e = switch_raw(TLG_NGS2_REVERB), *c = switch_raw(TLG_NGS2_CUSTOM);
         sw_reverb = e && !strcmp(e, "pass") ? 1 : e && !strcmp(e, "mute") ? 2 : e && !strcmp(e, "old") ? 3 : 0;
         reverb_unnormalized = sw_reverb == 3;
         sw_custom = c && !strcmp(c, "mute") ? 1 : c && !strcmp(c, "nodelay") ? 2 : 0;
     }
-    const char *path = env("NGS2_SWITCH");
+    const char *path = switch_raw(TLG_NGS2_SWITCH);
     double t = (double)now->tv_sec + (double)now->tv_nsec * 1e-9;
     if (!path || t < next) return;
     next = t + 0.5;
@@ -2287,7 +2282,7 @@ static const RuntimeExport exports[] = {
  * exports must win, so nothing resolves here. */
 int runtime_ngs2_native(void) {
     static int value = -1;
-    if (value < 0) { const char *v = env("NGS2"); value = v && !strcmp(v, "native"); }
+    if (value < 0) { const char *v = switch_raw(TLG_NGS2); value = v && !strcmp(v, "native"); }
     return value;
 }
 uintptr_t runtime_ngs2_resolve(const char *name) {

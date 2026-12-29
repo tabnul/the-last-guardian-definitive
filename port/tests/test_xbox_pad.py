@@ -19,8 +19,8 @@ except ModuleNotFoundError as error:
     raise unittest.SkipTest('Pillow not installed (scripts/make_xbox_pad.py needs it)')
 import pad_drawing  # noqa: E402
 
-LUA = (ROOT / 'gpu/shim/tlg_lua.cpp').read_text(encoding='utf-8')
-PACK = (ROOT / 'gpu/shadps4/video_core/renderer_vulkan/vk_texture_pack.cpp').read_text(encoding='utf-8')
+LUA = (ROOT / 'app/tlg_lua.cpp').read_text(encoding='utf-8')
+PICTURES = (ROOT / 'arico/vk/native_vkb_xbox_pad.cpp').read_text(encoding='utf-8')
 
 
 class XboxPadTests(unittest.TestCase):
@@ -48,11 +48,11 @@ class XboxPadTests(unittest.TestCase):
             size += ((w + 3) // 4) * ((h + 3) // 4) * 16
             w, h = max(1, w // 2), max(1, h // 2)
         self.assertEqual(len(data), size)
-        # The sizes the loader is told (XboxPictures): the hints picture and the Controls screen (two keys).
-        sizes = [(int(w), int(h)) for w, h in re.findall(r'\{0x[0-9a-f]+ull, (\d+), (\d+),', PACK)]
+        # The game's own pictures ours replace (Pictures): the hints picture and the Controls screen (two keys).
+        sizes = [(int(w), int(h)) for w, h in re.findall(r'\{0x[0-9a-f]+ull, (\d+) / 4 \* (\d+) / 4 \* 16,', PICTURES)]
         controls = (ROOT / 'gpu' / 'assets' / 'pad_xbox_controls.dds').read_bytes()
         c_height, c_width = struct.unpack_from('<2I', controls, 12)
-        self.assertEqual(sizes, [(width, height), (c_width, c_height), (c_width, c_height)])
+        self.assertEqual(sizes, [(make_xbox_pad.GAME_W, make_xbox_pad.GAME_H), (c_width, c_height), (c_width, c_height)])
         self.assertEqual((c_width, c_height), (make_xbox_pad.C_W, make_xbox_pad.C_ROWS))
 
     def test_xbox_drawing_has_the_parts_of_the_dualshock(self):

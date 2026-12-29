@@ -24,7 +24,7 @@
  * (+0x1ec), and publishes NormMagnitudeByContinousInput (+0x168) / InputVelocityByContinousInput
  * (+0x17c) only once a run reaches ValidContinousFrame (+0x160, 3): 100 ms at 30 FPS, 25 ms at 120.
  * These live counters are set before each update so that the game's own +1 lands on the 30 Hz count
- * of the run's game time; the compare and the publish stay the game's. TLG_INPUT_STICK_RUNS=0: off.
+ * of the run's game time; the compare and the publish stay the game's.
  */
 enum {
     TLG_INPUT_UPDATE = 0x72d170,         /* CharacterSensorExt::update(sensor, dt) */

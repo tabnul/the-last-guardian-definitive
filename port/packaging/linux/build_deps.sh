@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the libraries Ubuntu 24.04 lacks or ships too old for the port, into $PREFIX
-# (default /opt/tlgdeps): SDL3, Zydis 5, fmt 11, robin-map, VMA and a minimal FFmpeg (only the H.264, MP3 and
+# (default /opt/tlgdeps): SDL3, Zydis 5, fmt 11, robin-map, VMA and a minimal FFmpeg (only the MP3 and
 # PNG decoders the runtime uses, instead of the distribution's ~250-library FFmpeg).
 # Used by the GitHub Actions Linux build; the resulting .so files ship in the package (out/lib).
 set -euo pipefail
@@ -49,8 +49,7 @@ ninja -C vma/build install
 fetch https://ffmpeg.org/releases/ffmpeg-7.1.2.tar.gz ffmpeg
 (cd ffmpeg && ./configure --prefix="$PREFIX" --enable-shared --disable-static --disable-programs --disable-avdevice --disable-avfilter \
     --disable-doc --disable-network --disable-autodetect --enable-zlib --disable-everything \
-    --enable-decoder=h264,mp3,mp3float,png --enable-parser=h264,mpegaudio,png \
-    --enable-demuxer=h264,mp3,image2 --enable-protocol=file \
-    --enable-avcodec --enable-avformat --enable-avutil --enable-swscale --enable-swresample \
+    --enable-decoder=mp3,mp3float,png --enable-protocol=file \
+    --enable-avcodec --enable-avformat --enable-avutil --enable-swscale --disable-swresample \
     && make -j"$JOBS" && make install)
 echo "Dependencies in $PREFIX"

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Shadow timing: which sun shadow maps may keep the picture of an earlier frame (gpu/native/shadow_timing.h).
+// Shadow timing: which sun shadow maps may keep the picture of an earlier frame (arico/frame/shadow_timing.h).
 
 #include <cassert>
 #include <cstdio>
 
-#include "native/shadow_timing.h"
+#include "arico/frame/shadow_timing.h"
 
 using namespace Core::ShadowTiming;
 

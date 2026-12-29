@@ -1,7 +1,8 @@
 /* Narrow, explicit PS4 libc contracts. No automatic success stubs. */
 #define _CRT_RAND_S
 #include "runtime.h"
-#include "gpu/tlggpu.h"
+#include "platform/switches.h"
+#include "app/tlggpu.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -129,7 +130,6 @@ void runtime_finalize(void *dso) {
         else handler.callback.plain();
     }
 }
-static ABI void guest_finalize(void *dso) { runtime_finalize(dso); }
 static _Atomic uint32_t next_guard_owner=1;
 static _Thread_local uint32_t guard_owner;
 static ABI int guard_acquire(uint64_t *guard) {
@@ -156,32 +156,17 @@ static ABI void guard_release(uint64_t *guard) {
     atomic_store_explicit((_Atomic uint64_t *)guard, 1, memory_order_release);
     atomic_fetch_add(&guards_released, 1);
 }
-static ABI void guard_abort(uint64_t *guard) {
-    atomic_fetch_and_explicit((_Atomic uint64_t *)guard, UINT64_C(0xffffffff), memory_order_release);
-}
 static ABI __attribute__((noreturn)) void stack_fail(void) {
     fputs("STOP: guest stack protector detected corruption\n", stderr);
     exit(22);
 }
-extern void tlggpu_discard_overwrite(void *dst, uint64_t size);
-/* Pages the guest overwrites completely need no readback of what the GPU left there (load dips and
-   scene changes). TLG_MEMSET_DISCARD=0 turns it off. */
-static void discard_overwrite(void *dst, size_t size) {
-    static int discard=-1;
-    if (size<4096) return;
-    if (discard<0) { const char *e=getenv("TLG_MEMSET_DISCARD"); discard=!(e&&e[0]=='0'); }
-    if (discard) tlggpu_discard_overwrite(dst,size);
-}
 static ABI void *guest_memset(void *dst, int value, size_t size) {
-    discard_overwrite(dst,size);
     atomic_fetch_add_explicit(&memory_calls,1,memory_order_relaxed); return memset(dst, value, size);
 }
 static ABI void *guest_memcpy(void *dst, const void *src, size_t size) {
-    discard_overwrite(dst,size);
     atomic_fetch_add_explicit(&memory_calls,1,memory_order_relaxed); return memcpy(dst, src, size);
 }
 static ABI void *guest_memmove(void *dst, const void *src, size_t size) {
-    if ((const char*)src+size<=(const char*)dst || (const char*)dst+size<=(const char*)src) discard_overwrite(dst,size);
     atomic_fetch_add_explicit(&memory_calls,1,memory_order_relaxed); return memmove(dst, src, size);
 }
 static ABI int guest_memcmp(const void *a, const void *b, size_t size) {
@@ -194,7 +179,7 @@ static ABI __attribute__((noreturn)) void guest_libc_exit(int status) {
     runtime_report();
     exit(status);
 }
-/* Imports are spelled NID#library by link_modules.py, the same for every game. libScePosix
+/* Imports are spelled NID#library by link_modules.py. libScePosix
  * exports libkernel's symbols with the same contracts, so both share the libkernel key. */
 static const char *canonical_name(const char *name, char out[128]) {
     const char *posix=strstr(name,"#libScePosix");
@@ -219,11 +204,8 @@ uintptr_t runtime_resolve(const char *name, int is_data) {
     if (!strcmp(name, "8G2LB+A3rzg#libc")) return (uintptr_t)guest_atexit;
     if (!strcmp(name, "tsvEmnenz48#libc")) return (uintptr_t)guest_cxa_atexit;
     if (!strcmp(name, "uMei1W9uyNo#libc")) return (uintptr_t)guest_libc_exit;
-    /* Not imported by the current eboot, exposed for ABI tests/future use. */
-    if (!strcmp(name, "H2e8t5ScQGc#libc")) return (uintptr_t)guest_finalize;
     if (!strcmp(name, "3GPpjQdAMTw#libc")) return (uintptr_t)guard_acquire;
     if (!strcmp(name, "9rAeANT2tyE#libc")) return (uintptr_t)guard_release;
-    if (!strcmp(name, "2emaaluWzUw#libc")) return (uintptr_t)guard_abort;
     if (!strcmp(name, "Ou3iL1abvng#libkernel")) return (uintptr_t)stack_fail;
     if (!strcmp(name, "8zTFvBIAIN8#libc")) return (uintptr_t)guest_memset;
     if (!strcmp(name, "Q3VBxCXhUHs#libc")) return (uintptr_t)guest_memcpy;
@@ -253,14 +235,10 @@ uintptr_t runtime_resolve(const char *name, int is_data) {
     if (services) return services;
     uintptr_t ajm = runtime_ajm_resolve(name);
     if (ajm) return ajm;
-    uintptr_t videodec = runtime_videodec_resolve(name);
-    if (videodec) return videodec;
     uintptr_t audio = runtime_audio_resolve(name);
     if (audio) return audio;
     uintptr_t pad = runtime_pad_resolve(name);
     if (pad) return pad;
-    uintptr_t rtc = runtime_rtc_resolve(name);
-    if (rtc) return rtc;
     uintptr_t save = runtime_savedata_resolve(name);
     if (save) return save;
     uintptr_t file = runtime_file_resolve(name);

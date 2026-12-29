@@ -1,0 +1,1 @@
+# Raw record offsets each file of the renderer may still have; see raw_offsets.py. The numbers only go down.

@@ -7,14 +7,13 @@ counted inside the pattern window (from "Lua: shot pad pattern start" to "... en
   misses_A = built + uses of B programs; misses_B = built + uses of A programs; misses_AB = built;
   frames over 40 ms, worst frame ms, lowest 5 s FPS ("Frame stats" lines in the window).
 MARKS_TSV: lines "0xHASH<TAB>A|B" (the list's marks); without it every use counts as A.
---renderer: which takes' logs are read: vkb0 (the normal renderer, default) or vkb1 (the new engine, TLG_VKB=1, whose shader store
-prints the same lines: native_vkb_shader_store.h)."""
+--renderer: which takes' logs are read: vkb1 (the Arico Engine, default) or vkb0 (saved takes of the Classic Engine, up to v0.99.3)."""
 import json, re, sys, glob, os
 args = sys.argv[1:]
 def opt(name):
     if name in args:
         i = args.index(name); v = args[i + 1]; del args[i:i + 2]; return v
-jout, mout, renderer = opt('--json'), opt('--md'), opt('--renderer') or 'vkb0'
+jout, mout, renderer = opt('--json'), opt('--md'), opt('--renderer') or 'vkb1'
 if renderer not in ('vkb0', 'vkb1'):
     sys.exit('--renderer: vkb0 or vkb1')
 run = args[0]

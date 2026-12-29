@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "input_timing.h"
+#include "platform/switches.h"
 
 typedef struct TlgInputContext {
     void *sensor;
@@ -27,7 +28,7 @@ typedef struct {
     TlgInputRun runs[TLG_INPUT_STICKS][TLG_INPUT_STICK_RUNS];
 } TlgInputRuns;
 static TlgInputRuns stick_runs[16];
-static int stick_runs_on = -1, stick_log = 0;
+static int stick_log = -1;
 /* TLG_INPUT_STICK_LOG=1 (tests): per sensor and stick, the game time from a magnitude run's start to
  * the update where it reaches ValidContinousFrame (the publish), printed once per run. */
 static struct { void *sensor; double run_time[TLG_INPUT_STICKS]; int updates[TLG_INPUT_STICKS], told[TLG_INPUT_STICKS]; } stick_log_state[16];
@@ -55,34 +56,28 @@ void TLG_INPUT_ABI tlg_input_update(void *sensor, float dt) {
     /* dt is taken here: the original reuses its saved-XMM stack slot. Nested updates keep their
      * own context; the copy hook only accepts its own sensor, source and destination. */
     TlgInputContext context = {sensor, dt, current_input};
-    if (stick_runs_on < 0) {
-        const char *e = getenv("TLG_INPUT_STICK_RUNS"), *l = getenv("TLG_INPUT_STICK_LOG");
-        stick_log = l && l[0] == '1';
-        stick_runs_on = !(e && e[0] == '0');
-    }
+    if (stick_log < 0) stick_log = switch_one(TLG_INPUT_STICK_LOG);
     TlgInputRuns *runs = NULL;
     unsigned char *blocks = (unsigned char *)sensor + TLG_INPUT_STICK_LIVE;
-    if (stick_runs_on) {
-        /* Before the update, outside guest code: the live run counters at the 30 Hz pace. */
-        history_lock_take();
-        TlgInputRuns *free_slot = NULL;
-        for (unsigned i = 0; i < sizeof(stick_runs) / sizeof(stick_runs[0]); ++i) {
-            if (stick_runs[i].sensor == sensor) { runs = &stick_runs[i]; break; }
-            if (!stick_runs[i].sensor && !free_slot) free_slot = &stick_runs[i];
-        }
-        if (!runs && free_slot) { runs = free_slot; memset(runs, 0, sizeof(*runs)); runs->sensor = sensor; }
-        if (runs) {
-            for (unsigned s = 0; s < TLG_INPUT_STICKS; ++s)
-                for (unsigned r = 0; r < TLG_INPUT_STICK_RUNS; ++r) {
-                    unsigned char *at = blocks + s * TLG_INPUT_STICK_STRIDE + stick_run_offset[r];
-                    int32_t live;
-                    memcpy(&live, at, 4);
-                    int32_t value = tlg_input_run_before(&runs->runs[s][r], live, dt);
-                    if (value != live) memcpy(at, &value, 4);
-                }
-        }
-        history_lock_give();
+    /* Before the update, outside guest code: the live run counters at the 30 Hz pace. */
+    history_lock_take();
+    TlgInputRuns *free_slot = NULL;
+    for (unsigned i = 0; i < sizeof(stick_runs) / sizeof(stick_runs[0]); ++i) {
+        if (stick_runs[i].sensor == sensor) { runs = &stick_runs[i]; break; }
+        if (!stick_runs[i].sensor && !free_slot) free_slot = &stick_runs[i];
     }
+    if (!runs && free_slot) { runs = free_slot; memset(runs, 0, sizeof(*runs)); runs->sensor = sensor; }
+    if (runs) {
+        for (unsigned s = 0; s < TLG_INPUT_STICKS; ++s)
+            for (unsigned r = 0; r < TLG_INPUT_STICK_RUNS; ++r) {
+                unsigned char *at = blocks + s * TLG_INPUT_STICK_STRIDE + stick_run_offset[r];
+                int32_t live;
+                memcpy(&live, at, 4);
+                int32_t value = tlg_input_run_before(&runs->runs[s][r], live, dt);
+                if (value != live) memcpy(at, &value, 4);
+            }
+    }
+    history_lock_give();
     current_input = &context;
     original_update(sensor, dt);
     current_input = context.previous;
@@ -113,7 +108,7 @@ void TLG_INPUT_ABI tlg_input_update(void *sensor, float dt) {
                 if (!stick_log_state[slot].told[s] && live >= valid) {
                     stick_log_state[slot].told[s] = 1;
                     printf("Input stick run: sensor %u stick %u published after %d updates, %.1f ms (run count %d, valid %d, runs %s)\n", slot, s,
-                           stick_log_state[slot].updates[s], stick_log_state[slot].run_time[s] * 1000.0, live, valid, stick_runs_on ? "30 Hz" : "per update");
+                           stick_log_state[slot].updates[s], stick_log_state[slot].run_time[s] * 1000.0, live, valid, "30 Hz");
                     fflush(stdout);
                 }
             }

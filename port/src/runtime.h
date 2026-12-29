@@ -4,17 +4,18 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "platform/switches.h"
 /* Detailed log mode (TLG_VERBOSE_LOG=1/2): 0 off, else the level. Read once per file; the extra
  * logging of the runtime files is guarded by it, so it costs one test when off. */
 static inline int runtime_verbose(void) {
     static int level=-1;
-    if (level<0) { const char *e=getenv("TLG_VERBOSE_LOG"); level=e ? atoi(e) : 0; if (level<0) level=0; }
+    if (level<0) { const char *e=switch_raw(TLG_VERBOSE_LOG); level=e ? atoi(e) : 0; if (level<0) level=0; }
     return level;
 }
 #ifdef _WIN32
 #include "compat_win.h"
 /* No signals on Windows: the exception handler resumes the thread in tlg_longjmp
- * (gpu/shim/tlg_toggles.h uses the same buffer type). */
+ * (platform/tlg_fault_recover.h uses the same buffer type). */
 typedef tlg_jmp_buf sigjmp_buf;
 #define sigsetjmp(buffer, save) tlg_setjmp(buffer)
 #else
@@ -51,20 +52,8 @@ void runtime_set_timeline_hooks(const RuntimeTimelineHooks *hooks);
 extern RuntimeTimelineHooks runtime_timeline;
 /* VKB: the game image, for TLG_AUTO_START (the pad reads the title menu state) */
 void runtime_pad_set_image(uintptr_t image, uint64_t size);
-/* VKB: the backing view's window of a guest range (the engine-to-Vulkan backend's host import) */
-int runtime_memory_backing_window(uintptr_t address, uint64_t size, void **base, uint64_t *offset, uint64_t *section_bytes);
-/* VKB GPU pool (Linux, TLG_VKB_GPU_POOL): a provider returns a file (dma-buf) of `bytes` bytes of GPU memory that the runtime maps
- * where its memfd holds the physical range [phys, phys + bytes) otherwise, or -1. Accepted (0) only before the pool exists. Not on Windows.
- * whole=1: one part for the whole pool, made with the pool (the way before). whole=0: one part per direct allocation, made at the
- * allocation's first mapping when that mapping gives the GPU access; memory the game maps for the CPU only stays in the memfd, where
- * only the pages the game touches take memory. */
-typedef int (*RuntimePoolProvider)(uint64_t bytes, uint64_t phys);
-int runtime_memory_set_pool_provider(RuntimePoolProvider provider, int whole);
-/* 1 when the pool is GPU memory or may get GPU parts (execute is then dropped on guest mappings); *exec_dropped: guest requests for execute permission that were dropped */
-int runtime_memory_pool_is_gpu(uint64_t *exec_dropped);
-/* GPU parts mode: mappings that ask for GPU access to memory that is not GPU memory (first mapped for the CPU only, or flexible
- * memory): the GPU cannot read it in place. *gpu_bytes: the GPU parts' bytes. */
-uint64_t runtime_memory_gpu_refused(uint64_t *gpu_bytes);
+/* Where a range of the game's memory can be read and written in the always mapped view of it; NULL when the range is not in one mapping. */
+unsigned char *runtime_memory_view(uintptr_t address, uint64_t size);
 /* Linux: RAM held by the game memory file (pages counted once) and its size (*file_bytes), in bytes; -1 when not known. */
 int64_t runtime_memory_pool_ram(uint64_t *file_bytes);
 const char *runtime_import_name(const char *name);
@@ -82,7 +71,6 @@ int32_t *runtime_errno(void);
 uintptr_t runtime_sema_resolve(const char *name);
 void runtime_sema_report(void);
 unsigned runtime_sema_waiters(uint32_t id);
-int32_t runtime_sema_signal(uint32_t id, int32_t count);
 void runtime_sema_test_hooks(void (**meters_fn)(uint64_t *, int), volatile uint64_t **spin);
 uintptr_t runtime_time_resolve(const char *name);
 void runtime_content_configure(const uint32_t values[5]);
@@ -103,18 +91,11 @@ uintptr_t runtime_services_resolve(const char *name);
 uintptr_t runtime_tlg_resolve(const char *name);
 void runtime_file_report(void);
 void runtime_file_configure(const char *app0, const char *user);
-int runtime_file_mount(const char *guest, const char *host);
 int runtime_file_is_archive_name(const char *path); /* game image chosen by a .zar name */
-void runtime_file_unmount(const char *guest);
 int runtime_file_translate(const char *guest, char *out, size_t size);
 int64_t runtime_file_open(const char *path, int flags, int mode);
 int64_t runtime_file_close(int fd);
 int64_t runtime_file_read(int fd, void *buffer, uint64_t size);
-int64_t runtime_file_pread(int fd, void *buffer, uint64_t size, int64_t offset);
-int64_t runtime_file_write(int fd, const void *buffer, uint64_t size);
-int64_t runtime_file_lseek(int fd, int64_t offset, int whence);
-int64_t runtime_file_stat(const char *path, void *guest_stat);
-int64_t runtime_file_fstat(int fd, void *guest_stat);
 int64_t runtime_file_getdents(int fd, char *buffer, uint64_t size, int64_t *base);
 void runtime_thread_keys_cleanup(void);
 /* Guest-visible errno values are FreeBSD's. */
@@ -136,21 +117,14 @@ Mp3Decoder *runtime_mp3_open(void);
 void runtime_mp3_close(Mp3Decoder *decoder);
 void runtime_mp3_reset(Mp3Decoder *decoder);
 int runtime_mp3_decode(Mp3Decoder *decoder, const unsigned char *data, int size, float *pcm, int max_samples, int *channels);
-uintptr_t runtime_videodec_resolve(const char *name);
 uintptr_t runtime_audio_resolve(const char *name);
 void runtime_audio_report(void);
 uintptr_t runtime_pad_resolve(const char *name);
 void runtime_pad_report(void);
-uintptr_t runtime_rtc_resolve(const char *name);
 const char *runtime_file_user_dir(void);
 void runtime_savedata_configure(const char *title);
 uintptr_t runtime_savedata_resolve(const char *name);
 void runtime_savedata_report(void);
-/* OrbisSaveDataParam (1328 bytes) of a save directory of the current title. */
-#define RUNTIME_SAVE_PARAM_SIZE 1328
-int runtime_savedata_param(int32_t user, const char *dir, void *param);
-int runtime_savedata_icon(int32_t user, const char *dir, char *out, size_t size);
-uint64_t runtime_savedata_size(int32_t user, const char *dir); /* bytes on disk, 0 unknown */
 void runtime_thread_attach_host(const char *name);
 
 /* Freeze report (runtime_freeze.c). Each thread keeps what it is blocked on in a wait slot:

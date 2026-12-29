@@ -16,7 +16,6 @@
     "launcher.home_video": "Video",
     "launcher.home_controls": "Besturing",
     "launcher.mouse_section": "Muis",
-    "launcher.memory": "Videogeheugen",
     "launcher.display": "Beeld",
     "launcher.launcher_section": "Launcher",
     "launcher.scene_section": "Beeld, schaduwen en textures",
@@ -28,33 +27,14 @@
     "launcher.flags_restore": "Standaard herstellen",
     "launcher.flags_logging": "Logboek",
     "launcher.flags_crash": "Crashtests",
-    "launcher.flags_memory": "Geheugentests",
     "launcher.log_gpu": "GPU-berichten",
     "launcher.log_gpu_hint": "De grafische emulatie logt ook haar infomeldingen, niet alleen waarschuwingen.",
-    "launcher.log_vk_fault": "GPU-crashrapport",
-    "launcher.log_vk_fault_hint": "Als de videokaart het opgeeft (device lost), zegt de log welke draw en welk adres fout ging. Vereist ondersteuning van de driver.",
-    "launcher.log_writes": "Schrijfacties naar gamegeheugen",
-    "launcher.log_writes_hint": "Bewaart de laatste GPU-schrijfacties naar het gamegeheugen, voor een crashrapport.",
-    "launcher.log_page_history": "Paginageschiedenis",
-    "launcher.log_page_history_hint": "Bewaart de laatste wijzigingen in het bijhouden van geheugenpagina's, voor een rapport over een foutlus.",
-    "launcher.log_perf_diag": "GPU-wachtrapport",
-    "launcher.log_perf_diag_hint": "Logt waar de game op de videokaart wacht.",
     "launcher.log_stop_report": "Rapport trage frames",
     "launcher.log_stop_report_hint": "Als een frame langer dan 250 ms duurt, logt wat elke thread aan het doen is.",
-    "launcher.flag_hdr_hint_rule": "Regel HDR-hintvakken",
-    "launcher.flag_hdr_hint_rule_hint": "Sinds v0.9.2: plaatst de 21:9 HDR-hintvakken. Testschakelaar (issues #68, #78): zet hem uit om te kijken of een crash bij de start hierdoor komt.",
     "launcher.flag_bind_guard": "Bind guard",
     "launcher.flag_bind_guard_hint": "Fix voor een crash tijdens het laden. Testschakelaar: uit is het gedrag zonder de fix.",
     "launcher.flag_reinit_lock": "Re-init lock",
     "launcher.flag_reinit_lock_hint": "Fix voor de laadcrash in issue #19. Testschakelaar: uit is het gedrag zonder de fix.",
-    "launcher.flag_fault_nodrain": "Fault no-drain",
-    "launcher.flag_fault_nodrain_hint": "Testschakelaar uit issue #38: handelt sommige geheugenfouten af zonder op de videokaart te wachten. Standaard uit.",
-    "launcher.flag_pipeline_binaries": "Pipeline-binaries",
-    "launcher.flag_pipeline_binaries_hint": "Slaat gecompileerde shaders op in het driverformaat. Standaard uit: het crasht op NVIDIA-driver 595.",
-    "launcher.flag_object_motion": "Objectbeweging",
-    "launcher.flag_object_motion_hint": "Experimenteel: beweging per object voor DLSS en FSR, minder vegen bij de jongen en Trico. Kost ongeveer 10% FPS en kan crashen op AMD-kaarten onder Linux. Standaard uit.",
-    "launcher.flag_granule": "Buffergeheugen bundelen",
-    "launcher.flag_granule_hint": "Fix voor issue #79: haalt buffergeheugen in grotere stukken bij de grafische driver in plaats van in veel kleine. Oudere AMD-kaarten op Windows kunnen zonder deze fix crashen met \"out of memory\". Standaard aan.",
     "launcher.flag_sema_fast": "Snellere signalen tussen gamethreads",
     "launcher.flag_sema_fast_hint": "Fix voor issue #41: de threads van de game wachten minder op elkaar, een paar procent meer FPS, het meest op tragere CPU's. Standaard aan.",
     "launcher.flag_vk_validation": "Vulkan-validatie",
@@ -62,15 +42,6 @@
     "launcher.flags_game": "Experimentele gamefixes",
     "launcher.game_tail_climb": "Fix voor klimmen op Trico's staart",
     "launcher.game_tail_climb_hint": "Experimenteel: de jongen zou niet meer op de plek blijven klimmen op Trico's bewegende staart. Past de klimcode van de game aan, dus werkt op elke grafische kaart. Niet volledig getest: loslaten, afschudden, touwen en kettingen kunnen anders werken. Door @YsraEstudos. Standaard aan.",
-    "launcher.flags_rdna": "RDNA2: mogelijke verbeteringen",
-    "launcher.rdna_memory_priority": "Geheugenprioriteit",
-    "launcher.rdna_memory_priority_hint": "Vertelt de grafische driver welk geheugen het belangrijkst is, zodat het op de kaart blijft. Kan oudere AMD-kaarten helpen (RDNA2, zoals RX 6000). Op nieuwere kaarten geen winst gemeten. Door @YsraEstudos. Standaard uit.",
-    "launcher.rdna_wave64": "Wave64-shaderfases",
-    "launcher.rdna_wave64_hint": "Draait meer shaderfases in de AMD wave64-modus. Kan RDNA2-kaarten helpen (RX 6000). Op RX 9000 en RTX geen winst, soms een paar procent trager. Door @YsraEstudos. Standaard uit.",
-    "launcher.rdna_sem_spin": "Kort actief wachten",
-    "launcher.rdna_sem_spin_hint": "Wacht even actief voordat de gamethread gaat slapen, zodat hij sneller wakker wordt. Kan RDNA2-systemen helpen. Binnen de ruis op onze test-pc's. Door @YsraEstudos. Standaard uit.",
-    "launcher.rdna_submit_draws": "Vroeg draws versturen",
-    "launcher.rdna_submit_draws_hint": "Stuurt werk na elke 1024 draws naar de grafische kaart in plaats van één keer per frame. Alleen AMD-kaarten. Kan RDNA2-kaarten helpen. Door @YsraEstudos. Standaard uit.",
     "launcher.home_soundtrack": "Soundtrack",
     "launcher.soundtrack_hint": "Alle muziek van de game, gelezen uit je eigen gamemap. De game heeft geen titels voor de nummers: elk stuk is genoemd naar de stage waarin het speelt, met de eigen werknaam van de game als die er is. De muziek is in surround gemixt: kies Stereo voor twee speakers of een koptelefoon, 5.1 surround voor een surroundset.",
     "launcher.soundtrack_piece": "Stuk {n}",
@@ -223,16 +194,6 @@
     "launcher.debug_logging_hint": "Kan wat FPS kosten en maakt de log groter. Zet het aan, laat het probleem gebeuren, sluit de game, stuur het nieuwste bestand uit de map Logs en zet het daarna weer uit.",
     "launcher.debug_hint": "Levelselectie: houd L1 ingedrukt terwijl het titelmenu sluit (Continue/New Game). QA-menu: houd in de game L1 ingedrukt en druk op L3. GoldHEN-patches van illusionyy en DanielSvoboda.",
     "launcher.show_fps": "FPS-overlay tonen bij de start (F10 wisselt)",
-    "launcher.vram": "Budget texturecache (MB VRAM)",
-    "launcher.vram_hint": "7000 past bij elke kaart met 8 GB of meer: laat het daar staan, ook op een grote kaart. Een laag budget gooit steeds textures weg; hoger is niet sneller: de cache wordt pas opgeruimd als hij vol is, dus een hoog budget laat oude textures zich opstapelen en maakt de game trager tijdens een lange sessie. Verlaag het alleen als je kaart minder dan 8 GB VRAM heeft (6 GB: 5600, 4 GB: 3700). Dit is geheugen van de videokaart (VRAM), geen RAM.",
-    "launcher.texture_cleanup": "Textures opruimen na elke laadbeurt",
-    "launcher.arena_release": "Debug: vrijgegeven buffergeheugen teruggeven",
-    "launcher.arena_release_hint": "Sinds v0.5.2: als de game geheugen vrijgeeft, gaat de kopie op de videokaart ook weg. Testschakelaar (issue #38): zet hem uit om te kijken of een probleem met v0.5.2 begon. Uit is het gedrag van vóór v0.5.2. Uit de Shadow of the Colossus PC-port (@AjncSystem, @Oussama268). Ook in het in-game menu (Insert → Prestaties).",
-    "launcher.gc_live_budget": "Debug: texture-opruiming volgt de driver",
-    "launcher.gc_live_budget_hint": "Sinds v0.5.2: texture-opruiming begint bij het videogeheugen dat de driver nu aanbiedt, nooit onder de opstartlimieten. Testschakelaar (issue #38): uit gebruikt alleen de opstartlimieten (het gedrag van vóór v0.5.2), dus textures worden eerder opgeruimd. Ook in het in-game menu (Insert → Prestaties).",
-    "launcher.keep_gpu_textures": "GPU-only textures bewaren",
-    "launcher.keep_gpu_textures_hint": "Bewaart een texture waarin de GPU tekende zolang de enige juiste kopie op de GPU staat (een schrijfactie van de game er direct naast blokkeert het terugkopiëren), tot het videogeheugen bijna vol is. Zonder dit kan de opruiming dat beeld weggooien en krijgt de game oude data terug. Uit SpartanPort (@maze1377). Standaard aan; zet het uit als het videogeheugen vaker volloopt. Ook in het in-game menu (Insert → Prestaties).",
-    "launcher.texture_cleanup_hint": "Geeft de textures van eerdere stages in één keer vrij na elke stage- of checkpointlaadbeurt. Niet meer nodig: sinds de opruiming van de texturecache is gerepareerd (issue #104) stapelen oude textures zich niet meer op. Het kan kort haperen na het laden, dus het staat standaard uit. Ook in het in-game menu (Insert → Prestaties).",
     "launcher.filters": "Beeldfilters (ook live in het in-game menu, Insert → Beeld)",
     "launcher.aa_off": "Uit",
     "launcher.upscaler": "Upscalemethode",
@@ -383,14 +344,7 @@
     "launcher.graphics_title": "Grafisch",
     "launcher.advanced": "Geavanceerd…",
     "launcher.advanced_title": "Geavanceerde instellingen",
-    "launcher.advanced_hint": "GPU-readbacks: hoe de game terugkrijgt wat de GPU schreef. Houd de standaardwaarden tenzij een scène kapotgaat of je aan het testen bent. Wijzigingen gelden vanaf de volgende start (de readback-batch meteen). Grafische presets veranderen deze nooit.",
-    "launcher.gpu_readbacks": "GPU-readbackmodus",
-    "launcher.gpu_readbacks_hint": "Hoe streng CPU-leesacties van door de GPU geschreven geheugen op de GPU wachten.",
-    "launcher.gpu_readbacks_why": "De game leest GPU-computeresultaten op de CPU: Ruim kan oude data geven, Uit helemaal geen.",
-    "launcher.readbacks_2": "Precies",
-    "launcher.readbacks_1": "Ruim",
-    "launcher.readbacks_0": "Uit",
-    "launcher.readback_batch_hint": "Als de game door de GPU geschreven geheugen leest, ook de door de GPU geschreven data eromheen terugkopiëren.",
+    "launcher.advanced_hint": "Houd de standaardwaarden tenzij een scène kapotgaat of je aan het testen bent. Grafische presets veranderen deze nooit.",
     "launcher.graphics_tips": "Tip: aanpassen tijdens het spelen",
     "launcher.graphics_hint": "Het best in de game in te stellen: het grafische in-game menu heeft deze instellingen en meer (filters, kleur, Lab), en elke wijziging zie je meteen op de scène waar je naar kijkt. Ga ergens buiten staan met Trico in beeld, open het menu en vergelijk. Wijzigingen worden bewaard voor de volgende start. 100% is de game zoals hij uitkwam.",
     "launcher.graphics_keys": "Insert          grafisch menu openen / sluiten (Esc sluit)\nL2 + R3         controller: houd L2 vast, druk op R3\nQ / E, L1 / R1  vorig / volgend tabblad\nF8              wissel tussen je upscaler / Ingebouwd\nF10             FPS-teller tonen / verbergen",
@@ -411,16 +365,10 @@
     "launcher.preset_lowend": "Low-end pc",
     "launcher.preset_custom": "Aangepast",
     "launcher.shadow_hint": "Tekent de schaduwkaarten op de 2048x2048 van de game of op 2x zo groot (standaard: Middel). Hoog (4096) ziet er iets beter uit, met iets minder flikkering van schaduwen van bomen en bladeren, en gebruikt tot ongeveer 0,5 GB videogeheugen. Met 8 GB videogeheugen of minder houd je Middel: een tekort veroorzaakt haperingen en crashes.",
-    "launcher.grass_smooth": "Gras elk frame geanimeerd (standaard)",
-    "launcher.grass_hint": "De game beweegt het meeste gras maar elk 4e frame, wat schokkerig oogt bij hoge framerates. Uit is zoals uitgebracht.",
     "launcher.effect_fog_distance": "Mistafstand",
     "launcher.effect_fog_distance_hint": "Waar de mist begint en zijn volle sterkte bereikt. Standaard 100% is zoals uitgebracht; lager haalt de mist dichterbij.",
     "launcher.effect_haze_fringe": "Kleurrand in de nevel",
     "launcher.effect_haze_fringe_hint": "De chromatische aberratie van de game op de lichte nevel: gele en blauwe randen rond objecten tegen mist, het sterkst richting de randen van het scherm. Scherpe anti-aliasing (DLAA, DLSS) laat het meer opvallen. Standaard 0% geeft schone randen; 100% is zoals uitgebracht.",
-    "launcher.effect_boy_wind": "Wind bij de jongen (haar + kleding)",
-    "launcher.effect_boy_wind_hint": "Hoe sterk de wind het haar en de kleding van de jongen beweegt. Standaard 100% is zoals uitgebracht en kan op een storm lijken; 50% is aanbevolen, 30% is rustig.",
-    "launcher.effect_tree_wind": "Wind in bomen",
-    "launcher.effect_tree_wind_hint": "Hoe sterk de wind bomen, bladeren en klimop beweegt. Standaard 100% is zoals uitgebracht; 50% oogt natuurlijker (aanbevolen), 0% houdt ze stil.",
     "launcher.effects": "Game-effecten (100% = zoals uitgebracht)",
     "launcher.effect_ssao": "Ambient occlusion",
     "launcher.effect_ssao_hint": "Sterkte van de contactschaduwen in hoeken en onder gras. 0% zet de stap uit (bespaart een beetje GPU-tijd). Boven 150% geeft de AO op halve resolutie blokkerige halo's.",
@@ -436,8 +384,6 @@
     "launcher.effect_game_sharpen_hint": "Het eigen verscherpingsfilter van de game. Standaard aan: 100% is het origineel en het maximum (aanbevolen).",
     "launcher.effect_fov": "Gezichtsveld",
     "launcher.effect_fov_hint": "Gezichtsveld van de camera. Standaard 70° is zoals uitgebracht; hoger laat meer rond de jongen zien.",
-    "launcher.effect_trico_feathers": "Wind in Trico's veren",
-    "launcher.effect_trico_feathers_hint": "Hoe sterk de wind de veren van Trico beweegt. Standaard 100% is zoals uitgebracht; 0% houdt ze stil.",
     "launcher.mods_title": "Extra's",
     "launcher.mods_hint": "Zet shadPS4/GoldHEN-cheat-XML-bestanden in de mods-map en zet ze hier aan. Niets hier verandert de game totdat je het inschakelt.",
     "launcher.mods_warning": "Een cheat kan de game laten crashen of raar laten doen; gebeurt dat, zet hem dan hier uit.",
@@ -497,7 +443,7 @@
     "preset.ps_export": "Configuratie exporteren…",
     "preset.ps_import": "Configuratie importeren…",
     "preset.ps_export_title": "Configuratie exporteren",
-    "preset.ps_export_hint": "Slaat je grafische opties en fixes op in een bestand dat je kunt delen. Er staat niets van je pc in (geen VRAM-budget, venstermodus, mappen of saves).",
+    "preset.ps_export_hint": "Slaat je grafische opties en fixes op in een bestand dat je kunt delen. Er staat niets van je pc in (geen venstermodus, mappen of saves).",
     "preset.ps_name": "Name",
     "preset.ps_what": "Beschrijving",
     "preset.ps_choose_file": "Kies het bestand…",
@@ -578,19 +524,17 @@
     "launcher.disc_check_copy": "Kopiëren",
     "launcher.disc_check_copied": "Gekopieerd: plak het in je GitHub-issue of bericht.",
     "launcher.disc_check_open": "Bestand openen",
-    "launcher.deck_preset_fsr4": "Steam Deck FSR 4 (Arico Engine)",
+    "launcher.deck_preset_fsr4": "Steam Deck FSR 4",
     "launcher.shadow_stagger": "Schaduwtiming: verre schaduwen minder vaak",
-    "launcher.shadow_stagger_hint": "Alleen Arico Engine. Tekent de verre schaduwkaarten minder vaak opnieuw: de dichtstbijzijnde elk frame, de volgende elk 2e frame, de verre elk 3e. Een paar FPS meer op de Steam Deck; verre schaduwen kunnen een frame achter bewegende objecten aan lopen. Uit is zoals uitgebracht.",
+    "launcher.shadow_stagger_hint": "Tekent de verre schaduwkaarten minder vaak opnieuw: de dichtstbijzijnde elk frame, de volgende elk 2e frame, de verre elk 3e. Een paar FPS meer op de Steam Deck; verre schaduwen kunnen een frame achter bewegende objecten aan lopen. Uit is zoals uitgebracht.",
     "launcher.flags_deck": "Steam Deck",
     "launcher.deck_job_sleep": "Workers slapen tijdens wachten",
     "launcher.deck_job_sleep_hint": "De werkthreads van de game slapen in plaats van rond te draaien terwijl ze op elkaar wachten. Op de Steam Deck delen processor en grafische chip één stroombudget, dus de grafische kant krijgt meer: daar gemiddeld zo'n 14% meer FPS, het meest in gevechten. Op een desktop-pc kost het FPS. De Steam Deck-items in de grafische voorinstellingen zetten het aan, samen met \"Trico-koppelvolgorde\".",
     "launcher.deck_sr2_edge": "Trico-koppelvolgorde",
     "launcher.deck_sr2_edge_hint": "Door @thearturord, bedankt! Laat de koppelstap van Trico wachten tot de game zijn objecttabel heeft gereset, zodat de slapende workers de volgorde niet kunnen veranderen. Gebruik het samen met \"Workers slapen tijdens wachten\".",
-    "launcher.renderer_default": "Klassieke engine (onderhoudsmodus)",
-    "launcher.renderer_vulkan": "Arico Engine (nieuw)",
-    "launcher.arico_notice_title": "Arico Engine",
-    "launcher.arico_notice": "De game start nu met de Arico Engine, een nieuwe renderer. Je andere instellingen blijven zoals ze waren.\n\nZiet iets er verkeerd uit of loopt het slecht, dan kun je altijd terugschakelen: pagina {video}, {renderer}: {default}. Meld het probleem met het log, zodat het opgelost kan worden.",
-    "launcher.renderer_hint": "Klassieke engine (onderhoudsmodus): de renderer met alle grafische opties, die het grafische werk van de PS4 op je videokaart naspeelt. Hij krijgt nog reparaties, maar geen nieuwe functies.\n\nArico Engine (standaard): een nieuwe engine die rechtstreeks tekent vanuit de eigen render-aanroepen van de game, met eigen Vulkan-code. Het grafische werk van de PS4 wordt dus nooit gemaakt en nagespeeld, wat processorwerk scheelt. Hij heeft DLAA, FSR 3.1, FSR 4, TAA en XeSS, frame generation, ambient occlusion en schaduwtiming. Nog niet: HDR, verscherpen, texture packs, schaduwresolutie, LOD-bias, anisotrope filtering en de geheugenschakelaars (grijs). Start de game opnieuw om te wisselen. De Steam Deck-items in de lijst met voorinstellingen kiezen hem.\n\nDe Arico Engine is het werk van @thearturord. Er is ontzettend veel werk in gestoken, met geweldige resultaten."
+    "launcher.classic_notice_title": "Arico Engine",
+    "launcher.classic_notice": "De Klassieke engine zit niet meer in de port. De game draait nu op de Arico Engine. Je andere instellingen blijven zoals ze waren.\n\nZiet iets er verkeerd uit of loopt het slecht, meld het dan met het log, zodat het opgelost kan worden. De laatste versie met de Klassieke engine is {version}.",
+    "launcher.row_disabled": "uitgeschakeld"
   },
   "items": {
     "menu:sharpen": {
@@ -677,10 +621,6 @@
       "name": "Gezichtsveld",
       "what": "Gezichtsveld van de camera. Standaard 70° is zoals uitgebracht; hoger laat meer rond de jongen zien."
     },
-    "menu:trico_feathers": {
-      "name": "Wind in Trico's veren",
-      "what": "Hoe sterk de wind de veren van Trico beweegt. Standaard 100% is zoals uitgebracht; 0% houdt ze stil."
-    },
     "menu:trico_fur": {
       "name": "Dichtheid van Trico's vacht en veren",
       "what": "Hoe dik Trico's vacht van haar en veren is. Standaard 100% is zoals uitgebracht (aanbevolen); hoger geeft een pluizigere Trico. Gewoon voor de lol."
@@ -692,18 +632,6 @@
     "menu:haze_fringe": {
       "name": "Kleurrand in de nevel",
       "what": "De chromatische aberratie van de game op de lichte nevel: gele en blauwe randen rond objecten tegen mist, het sterkst richting de randen van het scherm. Scherpe anti-aliasing (DLAA, DLSS) laat het meer opvallen. Standaard 0% geeft schone randen; 100% is zoals uitgebracht."
-    },
-    "menu:grass_smooth": {
-      "name": "Gras elk frame geanimeerd",
-      "what": "De game beweegt het meeste gras maar elk 4e frame. Aan (standaard) beweegt het elk frame; uit is zoals uitgebracht."
-    },
-    "menu:boy_wind": {
-      "name": "Wind bij de jongen (haar + kleding)",
-      "what": "Hoe sterk de wind het haar en de kleding van de jongen beweegt. Standaard 100% is zoals uitgebracht; 50% is aanbevolen, 30% is rustig."
-    },
-    "menu:tree_wind": {
-      "name": "Wind in bomen",
-      "what": "Hoe sterk de wind bomen, bladeren en klimop beweegt. Standaard 100% is zoals uitgebracht; 50% oogt natuurlijker (aanbevolen)."
     },
     "menu:color_adjust": {
       "name": "Kleuraanpassingen",
@@ -732,17 +660,9 @@
         "0": "Onbeperkt"
       }
     },
-    "menu:credits_fps": {
-      "name": "Framerate aftiteling",
-      "what": "De aftiteling draait op deze snelheid, wat de limiet hierboven ook zegt. 30 is aangeraden: de PS4 draait hem op 30, en boven 30 hapert hij bij elke overgang.",
-      "choices": {
-        "30": "30 (aangeraden)",
-        "0": "Onbeperkt"
-      }
-    },
     "menu:slow_motion": {
       "name": "Fix voor bevriezen bij slow motion (60 FPS / onbegrensd)",
-      "what": "Twee momenten in het spel spelen in slow motion: de sprong naar Trico's staart (s06_FallingBridge) en de instortende brug (s10_Pit). Met de Arico Engine draaien ze op jouw beeldsnelheid. Met de Classic Engine zakt het spel zolang ze duren naar 30 FPS. Of sla de slow motion over.",
+      "what": "Twee momenten in het spel spelen in slow motion: de sprong naar Trico's staart (s06_FallingBridge) en de instortende brug (s10_Pit). Ze draaien op jouw beeldsnelheid, zonder terug te vallen naar 30 FPS. Of sla de slow motion over.",
       "choices": {
         "0": "Slow motion behouden (aangeraden)",
         "1": "Slow motion overslaan"
@@ -787,32 +707,6 @@
         "1": "1 (laagste latency)",
         "0": "Onbeperkt"
       }
-    },
-    "menu:readback_batch": {
-      "name": "GPU-readback-batch",
-      "what": "Als de game door de GPU geschreven geheugen leest, ook de andere door de GPU geschreven data eromheen terugkopiëren. Uit is het snelst (2-5 FPS meer in tests); 64 MB is niet aanbevolen.",
-      "why": "Uit is 2-5 FPS sneller dan een batch sinds de fence-flushes en de zijwachtrij (2026-10-23).",
-      "choices": {
-        "0": "Uit (aanbevolen)",
-        "16": "16 MB",
-        "64": "64 MB (niet aanbevolen)"
-      }
-    },
-    "menu:texture_cleanup": {
-      "name": "Textures opruimen na laden",
-      "what": "Geeft na elke stage- of checkpointlaadbeurt de textures van eerdere stages vrij die de nieuwe niet gebruikt. Voorlopig standaard uit: het helpt als textures zich opstapelen, maar de game wordt na veel laadbeurten toch trager (issue #20). Uit is het oorspronkelijke gedrag van de emulator."
-    },
-    "menu:keep_gpu_textures": {
-      "name": "GPU-only textures bewaren",
-      "what": "Bewaart een texture waarin de GPU tekende zolang de enige juiste kopie op de GPU staat (een schrijfactie van de game er direct naast blokkeert het terugkopiëren), tot het videogeheugen bijna vol is. Zonder dit kan de opruiming dat beeld weggooien en krijgt de game oude data terug. Uit SpartanPort (@maze1377). Standaard aan; zet het uit als het videogeheugen vaker volloopt."
-    },
-    "menu:arena_release": {
-      "name": "Debug: vrijgegeven buffergeheugen teruggeven",
-      "what": "Sinds v0.5.2: als de game geheugen vrijgeeft, gaat de kopie op de videokaart ook weg. Testschakelaar (issue #38): zet hem uit om te kijken of een probleem met v0.5.2 begon. Uit is het gedrag van vóór v0.5.2. Uit de Shadow of the Colossus PC-port (@AjncSystem, @Oussama268). Ook in het in-game menu (Insert → Prestaties)."
-    },
-    "menu:gc_live_budget": {
-      "name": "Debug: texture-opruiming volgt de driver",
-      "what": "Sinds v0.5.2: texture-opruiming begint bij het videogeheugen dat de driver nu aanbiedt, nooit onder de opstartlimieten. Testschakelaar (issue #38): uit gebruikt alleen de opstartlimieten (het gedrag van vóór v0.5.2), dus textures worden eerder opgeruimd. Ook in het in-game menu (Insert → Prestaties)."
     },
     "menu:overlay_fps": {
       "name": "Overlay: FPS",
@@ -872,10 +766,6 @@
       "name": "Direct geheugen lezen (shaders)",
       "what": "Shaders lezen constanten rechtstreeks uit het geheugen van de game als hun adres berekend wordt: lost sommige kapotte scènes op, maar de game draait trager. De shaders worden opnieuw gecompileerd, in een eigen cache."
     },
-    "TLG_BACKGROUND_WARMUP": {
-      "name": "Pipelines laden tijdens het spelen",
-      "what": "De gecachete pipelines laden op de achtergrond (een melding in de hoek toont de voortgang); uit wacht tot alles geladen is."
-    },
     "TLG_INPUT_TIMING": {
       "name": "Timing van ingehouden knoppen bij elke framerate",
       "what": "De game telt in frames hoe lang een knop wordt ingehouden, gemaakt voor 30 FPS: bij 60 FPS telt een tik twee keer zo snel als lang indrukken (annuleren, loslaten, Trico roepen). Aan houdt de 30 FPS-timing."
@@ -883,45 +773,6 @@
     "TLG_BLOCK1D": {
       "name": "BC 1D-textures als 2D",
       "what": "Blokgecomprimeerde 1D-textures als 2D-afbeeldingen, voor drivers die BC 1D weigeren."
-    },
-    "TLG_PIPELINE_BINARIES": {
-      "name": "Pipeline-binaries (VK_KHR_pipeline_binary)",
-      "what": "Laat de game crashen op de NVIDIA 595-driver; standaard uit in deze port."
-    },
-    "TLG_DEFERRED_READBACK": {
-      "name": "Uitgestelde GPU-readbacks",
-      "what": "Alleen de thread die GPU-resultaten leest wacht, niet de hele GPU.",
-      "why": "3-6% meer FPS op drie testroutes (2026-10-26). Zet het alleen uit om te kijken of een kapotte scène hierdoor komt."
-    },
-    "TLG_RB_HOT": {
-      "name": "Hete readbacks",
-      "what": "Kleine gebieden die de game steeds opnieuw terugleest blijven leesbaar in plaats van elke keer te wachten.",
-      "why": "Halveert de readbacks: 6-13% meer FPS in de pulstest, de andere routes onveranderd (2026-10-25)."
-    },
-    "TLG_FAST_READ_FAULT": {
-      "name": "Readbacks van ongewijzigd geheugen overslaan",
-      "what": "Een CPU-leesactie van geheugen dat de GPU niet schreef wacht niet op de GPU-thread.",
-      "why": "Uit voegt alleen wachttijd voor de GPU-thread toe (ongeveer 3 ms per leesactie in inFAMOUS, honderden per seconde)."
-    },
-    "TLG_READBACK_LINEAR": {
-      "name": "Kleine render targets teruglezen",
-      "what": "Kopieert kleine en lineaire render targets terug naar de CPU.",
-      "why": "De automatische belichting van de game heeft het nodig: uit maakt scènes te donker of te licht (#38, #40)."
-    },
-    "TLG_STALE_READBACK": {
-      "name": "Verouderde readbacks",
-      "what": "CPU-leesacties zien de laatst gepubliceerde GPU-versie in plaats van te wachten (vereist uitgestelde readbacks).",
-      "why": "De game stuurt de gameplay met GPU-resultaten: in een test met de GPU-queries een frame te laat miste de jongen Trico."
-    },
-    "TLG_GC_BATCH_DOWNLOAD": {
-      "name": "Terugschrijven van verwijderde textures bundelen",
-      "what": "Als textures worden verwijderd, één keer op de GPU wachten voor allemaal in plaats van één keer per texture.",
-      "why": "Nog niet gemeten in deze game."
-    },
-    "TLG_ASYNC_FENCES": {
-      "name": "Asynchrone fences",
-      "what": "Geeft de fences van de game een signaal zodra de geheugenkopieën ervoor klaar zijn, in plaats van erop te wachten.",
-      "why": "Trager gemeten (79 tegen 83 FPS): de game wacht op deze fences."
     },
     "menu:mod_plays": {
       "name": "Trico speelt",
@@ -1062,7 +913,6 @@
     "Medium (2048)": "Middel (2048)",
     "High (4096)": "Hoog (4096)",
     "Shadow resolution": "Schaduwresolutie",
-    "Draws the shadow maps at the game's 2048x2048 or at 2x that (default: Medium). High looks slightly better, with a bit less shimmer of tree and leaf shadows, and uses up to about 0.5 GB of video memory. With 8 GB of video memory or less keep Medium: running out causes stutter and crashes.": "Tekent de schaduwkaarten op de 2048x2048 van de game of op 2x zo groot (standaard: Middel). Hoog (4096) ziet er iets beter uit, met iets minder flikkering van schaduwen van bomen en bladeren, en gebruikt tot ongeveer 0,5 GB videogeheugen. Met 8 GB videogeheugen of minder houd je Middel: een tekort veroorzaakt haperingen en crashes.",
     "Field of view": "Gezichtsveld",
     "Camera field of view. Default 70° is as shipped; higher shows more around the boy. Applies while the game runs (not in the paused menu).": "Gezichtsveld van de camera. Standaard 70° is zoals uitgebracht; hoger laat meer rond de jongen zien. Werkt terwijl de game loopt (niet in het pauzemenu).",
     "Game effects (100% = as shipped)": "Game-effecten (100% = zoals uitgebracht)",
@@ -1082,17 +932,7 @@
     "Where the fog starts and reaches full strength. Default 100% is as shipped; lower brings the fog closer.": "Waar de mist begint en zijn volle sterkte bereikt. Standaard 100% is zoals uitgebracht; lager haalt de mist dichterbij.",
     "Haze color fringe": "Kleurrand in de nevel",
     "The game's chromatic aberration on the light haze: yellow and blue edges around objects against fog, strongest toward the screen edges. Sharp anti-aliasing (DLAA, DLSS) makes it stand out more. Default 0% gives clean edges; 100% is as shipped.": "De chromatische aberratie van de game op de lichte nevel: gele en blauwe randen rond objecten tegen mist, het sterkst richting de randen van het scherm. Scherpe anti-aliasing (DLAA, DLSS) laat het meer opvallen. Standaard 0% geeft schone randen; 100% is zoals uitgebracht.",
-    "Wind and foliage": "Wind en begroeiing",
-    "Every 4th frame (game)": "Elk 4e frame (game)",
     "Every frame (default)": "Elk frame (standaard)",
-    "Grass animation": "Grasanimatie",
-    "The game moves most grass only every 4th frame, which looks choppy at high frame rates. Every frame (default) moves it smoothly.": "De game beweegt het meeste gras maar elk 4e frame, wat schokkerig oogt bij hoge framerates. Elk frame (standaard) beweegt het vloeiend.",
-    "Boy wind (hair + clothing)": "Wind bij de jongen (haar + kleding)",
-    "How strongly the wind moves the boy's hair and clothing. Default 100% is as shipped and can look like a storm; 50% is recommended, 30% is calm.": "Hoe sterk de wind het haar en de kleding van de jongen beweegt. Standaard 100% is zoals uitgebracht en kan op een storm lijken; 50% is aanbevolen, 30% is rustig.",
-    "Tree wind": "Wind in bomen",
-    "How strongly the wind moves trees, leaves and ivy. Default 100% is as shipped; 50% looks more natural (recommended), 0% keeps them still.": "Hoe sterk de wind bomen, bladeren en klimop beweegt. Standaard 100% is zoals uitgebracht; 50% oogt natuurlijker (aanbevolen), 0% houdt ze stil.",
-    "Trico feather wind": "Wind in Trico's veren",
-    "How strongly the wind moves Trico's feathers. Default 100% is as shipped; 0% keeps them still.": "Hoe sterk de wind de veren van Trico beweegt. Standaard 100% is zoals uitgebracht; 0% houdt ze stil.",
     "Trico fur and feather density": "Dichtheid van Trico's vacht en veren",
     "How thick Trico's coat of fur and feathers is. Default 100% is as shipped (recommended); higher gives a fluffier Trico. Just for fun.": "Hoe dik Trico's vacht van haar en veren is. Standaard 100% is zoals uitgebracht (aanbevolen); hoger geeft een pluizigere Trico. Gewoon voor de lol.",
     "Textures": "Textures",
@@ -1122,7 +962,7 @@
     "not applied": "niet toegepast",
     "Game values (lab.txt, not saved)": "Gamewaarden (lab.txt, niet opgeslagen)",
     "No rows in the TLG_LAB file.": "Geen regels in het TLG_LAB-bestand.",
-    "Start with port\\tools\\jitter\\start.cmd for the lab rows (TLG_LAB).": "Start met port\\tools\\jitter\\start.cmd voor de lab-regels (TLG_LAB).",
+    "Set TLG_LAB to a file with the rows to show them here.": "Zet TLG_LAB op een bestand met de regels om ze hier te zien.",
     "Back to the game's value.": "Terug naar de waarde van de game.",
     "Reset all": "Alles resetten",
     "Fixed rows back to their defaults, lab rows back to the game's values.": "Vaste regels terug naar hun standaard, lab-regels terug naar de waarden van de game.",
@@ -1136,22 +976,10 @@
     "1 (lowest latency)": "1 (laagste latency)",
     "Frames queued": "Frames in de wachtrij",
     "More frames queued: steadier FPS, slower response to input.": "Meer frames in de wachtrij: stabielere FPS, tragere reactie op invoer.",
-    "Off (recommended)": "Uit (aanbevolen)",
-    "64 MB (not recommended)": "64 MB (niet aanbevolen)",
-    "GPU readback batch": "GPU-readback-batch",
-    "When the game reads GPU-written memory, also copy back the other GPU-written data around it. Off is fastest (2-5 FPS more in tests); 64 MB is not recommended.": "Als de game door de GPU geschreven geheugen leest, ook de andere door de GPU geschreven data eromheen terugkopiëren. Uit is het snelst (2-5 FPS meer in tests); 64 MB is niet aanbevolen.",
     "Keep the slow motion (advised)": "Slow motion behouden (aangeraden)",
     "Skip the slow motion": "Slow motion overslaan",
     "Slow-motion freeze fix (60 FPS / unlocked)": "Fix voor bevriezen bij slow motion (60 FPS / onbegrensd)",
-    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). On the Classic Engine the game drops to 30 FPS while they last. Applies when the scene starts.": "Twee momenten spelen in slow motion: de sprong naar Trico's staart (s06_FallingBridge) en de instortende brug (s10_Pit). Met de Classic Engine zakt het spel zolang ze duren naar 30 FPS. Geldt zodra de scène begint.",
-    "Texture cleanup after loads": "Textures opruimen na laden",
-    "After each stage or checkpoint load, frees the textures of earlier stages that the new one does not use. Without it they stay in video memory until it runs short. In one test it kept 69 FPS where the game had dropped to 57 after 28 loads, but in a longer test the game still got slower over many loads (issue #20), so it is off by default for now. Off is the emulator's original behaviour.": "Geeft na elke stage- of checkpointlaadbeurt de textures van eerdere stages vrij die de nieuwe niet gebruikt. Zonder dit blijven ze in het videogeheugen tot dat krap wordt. In één test hield het 69 FPS waar de game na 28 laadbeurten naar 57 was gezakt, maar in een langere test werd de game na veel laadbeurten toch trager (issue #20), dus het staat voorlopig standaard uit. Uit is het oorspronkelijke gedrag van de emulator.",
-    "Keep GPU-only textures": "GPU-only textures bewaren",
-    "Keeps a texture the GPU drew into while its only correct copy is on the GPU (a game write right next to it blocks the copy back), until video memory is almost full. Without it, cleanup can throw that picture away and the game gets old data back. From SpartanPort (@maze1377). On by default; turn it off if video memory runs full more often.": "Bewaart een texture waarin de GPU tekende zolang de enige juiste kopie op de GPU staat (een schrijfactie van de game er direct naast blokkeert het terugkopiëren), tot het videogeheugen bijna vol is. Zonder dit kan de opruiming dat beeld weggooien en krijgt de game oude data terug. Uit SpartanPort (@maze1377). Standaard aan; zet het uit als het videogeheugen vaker volloopt.",
-    "Debug: give back freed buffer memory": "Debug: vrijgegeven buffergeheugen teruggeven",
-    "Since v0.5.2: when the game frees memory, its graphics card copy goes too. Test switch (issue #38): turn it off to check whether a problem started with v0.5.2. Off is the behaviour before v0.5.2. From the Shadow of the Colossus PC port (@AjncSystem, @Oussama268).": "Sinds v0.5.2: als de game geheugen vrijgeeft, gaat de kopie op de videokaart ook weg. Testschakelaar (issue #38): zet hem uit om te kijken of een probleem met v0.5.2 begon. Uit is het gedrag van vóór v0.5.2. Uit de Shadow of the Colossus PC-port (@AjncSystem, @Oussama268).",
-    "Debug: texture cleanup follows the driver": "Debug: texture-opruiming volgt de driver",
-    "Since v0.5.2: texture cleanup starts at the video memory the driver offers now, never below the start-up limits. Test switch (issue #38): off uses only the start-up limits (the behaviour before v0.5.2), so textures are cleaned up sooner.": "Sinds v0.5.2: texture-opruiming begint bij het videogeheugen dat de driver nu aanbiedt, nooit onder de opstartlimieten. Testschakelaar (issue #38): uit gebruikt alleen de opstartlimieten (het gedrag van vóór v0.5.2), dus textures worden eerder opgeruimd.",
+    "Two moments play in slow motion: the jump to Trico's tail (s06_FallingBridge) and the collapsing bridge (s10_Pit). Applies when the scene starts.": "Twee momenten spelen in slow motion: de sprong naar Trico's staart (s06_FallingBridge) en de instortende brug (s10_Pit). Geldt zodra de scène begint.",
     "Show overlay (F10)": "Overlay tonen (F10)",
     "The performance overlay in a corner of the screen.": "De prestatie-overlay in een hoek van het scherm.",
     "What to show": "Wat tonen",
@@ -1178,7 +1006,6 @@
     "Layout": "Indeling",
     "Items side by side or stacked.": "Onderdelen naast of onder elkaar.",
     "About": "Over",
-    "loading %u%%": "laden %u%%",
     "ready": "klaar",
     "Shader cache": "Shadercache",
     "Sound": "Geluid",
@@ -1250,54 +1077,8 @@
     "Apply and restart": "Toepassen en herstarten",
     "L1 / R1 or Q / E: switch tabs. Settings are saved in tlg.ini.": "L1 / R1 of Q / E: tabblad wisselen. Instellingen worden opgeslagen in tlg.ini.",
     "Close": "Sluiten",
-    "just now": "zojuist",
-    "%d minute ago": "%d minuut geleden",
-    "%d minutes ago": "%d minuten geleden",
-    "%d hour ago": "%d uur geleden",
-    "%d hours ago": "%d uur geleden",
-    "yesterday": "gisteren",
-    "%d days ago": "%d dagen geleden",
-    "Load game": "Game laden",
-    "Delete save": "Save verwijderen",
-    "Save game": "Game opslaan",
-    "New save": "Nieuwe save",
-    "Create a new save": "Een nieuwe save maken",
-    "Load": "Laden",
-    "Save here": "Hier opslaan",
     "Back": "Terug",
-    "Enter / click: choose · Esc / right click: back": "Enter / klik: kiezen · Esc / rechterklik: terug",
-    "No saved data": "Geen opgeslagen data",
-    "There is no saved data to load.": "Er is geen opgeslagen data om te laden.",
-    "Load this save?": "Deze save laden?",
-    "Progress that was not saved will be lost.": "Voortgang die niet is opgeslagen gaat verloren.",
-    "Delete this save?": "Deze save verwijderen?",
-    "This cannot be undone.": "Dit kan niet ongedaan worden gemaakt.",
-    "Save the game?": "De game opslaan?",
-    "A new save will be created.": "Er wordt een nieuwe save gemaakt.",
-    "Overwrite this save?": "Deze save overschrijven?",
-    "The current progress will replace this save. This cannot be undone.": "De huidige voortgang vervangt deze save. Dit kan niet ongedaan worden gemaakt.",
-    "Not enough space": "Niet genoeg ruimte",
-    "Free some disk space and try again.": "Maak wat schijfruimte vrij en probeer het opnieuw.",
-    "This save is damaged": "Deze save is beschadigd",
-    "It cannot be used.": "Hij kan niet worden gebruikt.",
-    "A damaged save was found": "Er is een beschadigde save gevonden",
-    "It was deleted.": "Hij is verwijderd.",
-    "A new save was created in its place.": "Er is een nieuwe save op zijn plaats gemaakt.",
-    "It was restored.": "Hij is hersteld.",
-    "The saves are too large": "De saves zijn te groot",
-    "Delete some saves and try again.": "Verwijder wat saves en probeer het opnieuw.",
-    "Error code: 0x%08X": "Foutcode: 0x%08X",
-    "Save data error": "Fout in opgeslagen data",
-    "Yes": "Ja",
-    "No": "Nee",
     "Cancel": "Annuleren",
-    "Loading...": "Laden...",
-    "Deleting...": "Verwijderen...",
-    "Saving...": "Opslaan...",
-    "Do not close the game.": "Sluit de game niet af.",
-    "Save loaded": "Save geladen",
-    "Save deleted": "Save verwijderd",
-    "Game saved": "Game opgeslagen",
     "Controller": "Controller",
     "Automatic": "Automatisch",
     "Button icons": "Knopiconen",
@@ -1372,7 +1153,7 @@
     "Lite shadows": "Lichte schaduwen",
     "On (lighter)": "Aan (lichter)",
     "Leaves out the closest of the game's four shadow layers, as the game itself does in some areas. A few % more FPS on older CPUs and the Steam Deck; shadows close to the camera get a little softer. Off is as shipped.": "Laat de dichtstbijzijnde van de vier schaduwlagen van de game weg, zoals de game zelf in sommige gebieden doet. Een paar % meer FPS op oudere cpu's en de Steam Deck; schaduwen dicht bij de camera worden iets zachter. Uit is zoals uitgebracht.",
-    "Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher.": "Zet alle instellingen op dit tabblad en het texturepakket in één keer om, live. Stock is de game zoals uitgebracht; Aanbevolen is de standaard; Low-end pc is Stock met lichte schaduwen en 1024-schaduwkaarten (nieuwe engine), voor oudere of zwakkere pc's. Je eigen presets zijn bestanden in de map presets, ook te zien in de launcher.",
+    "Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with Lite shadows and 1024 shadow maps, for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher.": "Zet alle instellingen op dit tabblad en het texturepakket in één keer om, live. Stock is de game zoals uitgebracht; Aanbevolen is de standaard; Low-end pc is Stock met lichte schaduwen en 1024-schaduwkaarten, voor oudere of zwakkere pc's. Je eigen presets zijn bestanden in de map presets, ook te zien in de launcher.",
     "Set: press and hold two or more buttons together, then let go. The keyboard quit key needs Ctrl or Alt with a letter or number, or an F key. Insert opens this menu.": "Instellen: houd twee of meer knoppen samen vast en laat dan los. De afsluittoets op het toetsenbord heeft Ctrl of Alt met een letter of cijfer nodig, of een F-toets. Insert opent dit menu.",
     "Quit game (keyboard)": "Spel afsluiten (toetsenbord)",
     "Press the key, for example Ctrl+X...": "Druk op de toets, bijvoorbeeld Ctrl+X...",
@@ -1460,22 +1241,18 @@
     "%s does not run on this graphics card. Anti-aliasing is now set to FSR 3.1.": "%s werkt niet op deze videokaart. Anti-aliasing staat nu op FSR 3.1.",
     "%s could not start. Updating the graphics driver may help. Anti-aliasing is now set to FSR 3.1.": "%s kon niet starten. De videodriver bijwerken kan helpen. Anti-aliasing staat nu op FSR 3.1.",
     "%s stopped working. FSR 3.1 is used until the game is restarted.": "%s werkt niet meer. Tot het spel opnieuw start wordt FSR 3.1 gebruikt.",
-    "Greyed with the Arico Engine because it has nothing for them to do. GPU readback batch: the graphics card uses the game's memory in place, so the normal renderer's copying back is not needed; the game's own read-backs wait for the card through the backend's own calls. Texture cleanup after loads, Keep GPU-only textures, Debug: texture cleanup follows the driver: it keeps no texture cache; every texture is freed together with the game's own texture, never earlier. Debug: give back freed buffer memory: it keeps no graphics card copy of the game's memory.": "Grijs met de Arico Engine, omdat die er niets mee hoeft te doen. GPU-readback-batch: de videokaart gebruikt het geheugen van de game direct, dus het terugkopiëren van de normale renderer is niet nodig; de eigen teruglezingen van de game wachten op de kaart via de eigen aanroepen van de backend. Textures opruimen na laden, GPU-only textures bewaren, Debug: texture-opruiming volgt de driver: er is geen texturecache; elke texture wordt samen met de texture van de game vrijgegeven, nooit eerder. Debug: vrijgegeven buffergeheugen teruggeven: er staat geen kopie van het gamegeheugen op de videokaart.",
     "Shadow timing": "Schaduwtiming",
     "Staggered (faster)": "Gespreid (sneller)",
-    "Arico Engine only. Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "Alleen Arico Engine. Tekent de verre schaduwkaarten minder vaak opnieuw: de dichtstbijzijnde elk frame, de volgende elk 2e frame, de verre elk 3e. Een paar FPS meer op de Steam Deck; verre schaduwen kunnen een frame achter bewegende objecten aan lopen. Elk frame is zoals uitgebracht.",
-    "Greyed: not available with the Arico Engine yet.": "Grijs: nog niet beschikbaar met de Arico Engine.",
-    "With the Arico Engine it works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "Met de Arico Engine werkt het bovenop een anti-aliasing (DLAA, FSR of TAA) of een upscaler: het gebruikt hun diepte en beweging.",
+    "Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped.": "Tekent de verre schaduwkaarten minder vaak opnieuw: de dichtstbijzijnde elk frame, de volgende elk 2e frame, de verre elk 3e. Een paar FPS meer op de Steam Deck; verre schaduwen kunnen een frame achter bewegende objecten aan lopen. Elk frame is zoals uitgebracht.",
+    "It works on top of an anti-aliasing (DLAA, FSR or TAA) or an upscaler: it uses their depth and motion.": "Het werkt bovenop een anti-aliasing (DLAA, FSR of TAA) of een upscaler: het gebruikt hun diepte en beweging.",
     "The game cannot start": "De game kan niet starten",
     "This copy of The Last Guardian does not have update 01.03.\n\nThe port is made for the game code of update 01.03. With any other version the frame rate settings and the port's fixes cannot work.\n\nInstall update 01.03 on top of the base game, in the same folder, then start the game again.": "Deze kopie van The Last Guardian heeft update 01.03 niet.\n\nDe port is gemaakt voor de gamecode van update 01.03. Met elke andere versie kunnen de framerate-instellingen en de fixes van de port niet werken.\n\nInstalleer update 01.03 over de basisgame heen, in dezelfde map, en start de game daarna opnieuw.",
     "Resolution (requires restart)": "Resolutie (herstart nodig)",
     "The size of the picture the game draws. Set at start: changing it needs Apply and restart (or applies at the next start). Smaller is faster; on a Steam Deck connected to a TV, 1280 x 720 (16:9) fits the TV and runs best. 21:9 and 32:9 widen the view; 32:9 is experimental.": "De grootte van het beeld dat de game tekent. Wordt bij de start ingesteld: wijzigen vraagt Toepassen en herstarten (of geldt bij de volgende start). Kleiner is sneller; op een Steam Deck aan een tv past 1280 x 720 (16:9) bij de tv en loopt het best. 21:9 en 32:9 verbreden het beeld; 32:9 is experimenteel.",
     "Now:": "Nu:",
     "TLG_RESOLUTION is set outside the game and wins at the next start:": "TLG_RESOLUTION is buiten de game ingesteld en gaat bij de volgende start voor:",
-    "The Arico Engine cannot run with this version of the game. The Classic Engine is used instead. Please report this on GitHub.": "De Arico Engine werkt niet met deze versie van de game. In plaats daarvan wordt de Klassieke engine gebruikt. Meld dit alsjeblieft op GitHub.",
-    "The Arico Engine cannot start": "De Arico Engine kan niet starten",
-    "Classic Engine": "Klassiek",
-    "The Arico Engine cannot run with this version of the game.\n\nYou can play with the Classic Engine this time. Your renderer setting stays as it is. To always use the Classic Engine, choose it on the launcher's Video page.\n\nPlease report this, so it can be fixed: the button below opens a form on GitHub.": "De Arico Engine werkt niet met deze versie van de game.\n\nJe kunt deze keer met de Klassieke engine spelen. Je rendererinstelling blijft zoals die is. Wil je altijd de Klassieke engine gebruiken, kies die dan op de pagina Video van de launcher.\n\nMeld dit, zodat het opgelost kan worden: de knop hieronder opent een formulier op GitHub.",
+    "Older release": "Oudere versie",
+    "The Arico Engine cannot run with this version of the game.\n\nUntil this is fixed you can play with an older release: %s is the last one with the Classic Engine.\n\nPlease report this, so it can be fixed: the Report button opens a form on GitHub.": "De Arico Engine werkt niet met deze versie van de game.\n\nTot dit is opgelost kun je met een oudere versie van de port spelen: %s is de laatste met de Klassieke engine.\n\nMeld dit, zodat het opgelost kan worden: de knop 'Melden' opent een formulier op GitHub.",
     "Report": "Melden"
   }
 }

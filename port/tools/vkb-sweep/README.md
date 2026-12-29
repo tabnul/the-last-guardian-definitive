@@ -3,9 +3,13 @@
 No AI inside. The scripts run on the Linux test box and on Windows (there: see "Windows" below).
 To check a code change of the new engine against itself, pass or fail, use the picture gate: `GATE.md`.
 
-They take the same picture of one scene with the normal
-renderer (`TLG_VKB=0`) and with the new engine (`TLG_VKB=1`), run that over a list of scenes, and measure how
+They take the same picture of one scene in two takes, run that over a list of scenes, and measure how
 far two pictures differ.
+
+**About the names below.** "New engine" (`VKB` = 1) is the Arico Engine, the only one in the port now. "Normal
+renderer" (`VKB` = 0) is the Classic Engine, which is gone after v0.99.3. A take with `VKB` = 0 no longer works with
+a current build. The parts that compare the two are kept because the answer-key pictures and noise lists made with
+the normal renderer are still used as reference.
 
 ```
 source /home/runner/loop/build-env
@@ -207,7 +211,8 @@ burst of 5, and the threaded pictures must match the serial ones within the seri
   running in the pause, so the camera tick still holds the pose. The log has `shot photo on ... paused=...`, `shot freeze tick 30 paused=...`,
   `shot freeze pause again at tick N` (when it had to pause again) and, at the picture,
   `shot state at picture paused=... speed=... cam=X,Y,Z trico=X,Y,Z boy=X,Y,Z`.
-- Switch: `SHOT_FREEZE=pause` (default) or `SHOT_FREEZE=speed` (game speed 0.001, the way before 2026-12-08).
+- Switch: `SHOT_FREEZE=pause` (default) or `SHOT_FREEZE=speed` (game speed 0.001, the way before 2026-12-08; the game
+  gets `TLG_GAME_STEP=game` with it, see "Speed 0.001 needs the game's own step" below).
   `SHOT_LEAVEOUT=freeze` leaves the freeze out (`speed` is still taken as the old name of that step).
 - Saved data: the box answer key (`/home/runner/sweep/answer-key`, 2026-11-18), the noise masks of `noise-ignore.txt`
   and the take-to-take numbers were made with speed 0.001. On 6 scenes a normal-renderer take with the pause differs
@@ -215,6 +220,21 @@ burst of 5, and the threaded pictures must match the serial ones within the seri
   6.85% against 6.31% at CC_switch_gateWater_02_001), so on these scenes checks against it stay valid (the other
   scenes are not measured). `SHOT_FREEZE=speed` gives the
   same freeze as before (the steps around it log a little more: the state line, `paused=`).
+
+## Speed 0.001 needs the game's own step (issue 409, 2026-12-29)
+
+- Why: the game cuts its step to whole 1/360 s, so at game speed 0.001 the step is 0 and the world stands still. That
+  is how the answer key (normal renderer, 2026-11-18) was made. Since 2026-11-21 unlocked mode, which shot.py starts,
+  also turns on the continuous step (`TLG_GAME_STEP=raw`, set by tlg_run.py): the game gets the uncut tiny step, the
+  world creeps, and torch, fire-bowl and lantern flames go out (only sparks are left, the light on the walls stays).
+  The water of issue 290 breaks the same way. Measured on the Linux test box (2026-12-29, one-engine build ecc6e2d2,
+  s05_Attacked AT_PullSwitch_002): speed 0.001 with the continuous step, flames out in 6 of 10 takes (and they stay
+  out 8 s later); speed 0.001 with `TLG_GAME_STEP=game` 0 of 6; the pause 0 of 2; normal speed 0 of 2.
+- What: with `SHOT_FREEZE=speed` the game gets `TLG_GAME_STEP=game` (`FREEZE_GAME_ENV`); `TLG_GAME_STEP=...` given as
+  NAME=VALUE still wins. The take prints `freeze: game speed 0.001, TLG_GAME_STEP=game`. The pause needs nothing:
+  a paused game has step 0 in every step mode.
+- Not changed: the default freeze (the pause), and play (the game's photo mode has no "Stop time" any more, so
+  players never reach speed 0.001).
 
 ## Output
 
@@ -358,7 +378,6 @@ A confirmed entry with fewer good reference takes than it needs now gives `maske
 then what is thinner than 5 pixels is dropped (opening), then the usual growing by 4. Things that move (boy, grass, mist,
 flames, hanging or loose objects) change by a lot; the shine of a still pot, wall or building changes by a little, so
 still surfaces stay in the picture check (rule 20). An entry opts in with `moving` in CAUSES (`noisemask.is_moving`).
-`moving-measure.py LIST OUT.tsv` measures old and new mask on the existing photos (no game run).
 
 Applied: all 69 entries use it (`confirmed`, `moving`; 13 also `takes=3`). Average share left out 0.9% (was 3.6% with the
 solid-blob rule, which the owner rejected on 2026-11-19 because it still hid pots, mirror frames and buildings).

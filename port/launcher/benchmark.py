@@ -58,8 +58,7 @@ OVERHEAD_S = 35        # per-scene launch + load, for the time estimate
 
 # The game runs with the launcher's own settings (graphics, frame rate, display...), recorded in
 # meta.json. Only what would break the measurement is forced: boot logos skipped, the per-second
-# frame stats on, frame generation off for both engines (TLG_FG, TLG_VKB_FG; generated frames would inflate the numbers) and the end
-# credits' own 30 FPS cap lifted (a capped reading says nothing).
+# frame stats on and frame generation off (TLG_FG, TLG_VKB_FG; generated frames would inflate the numbers).
 # TLG_RESTART_COMMAND empty: a scene that restarts the game (the end of s18_Ending
 # _070_Ending_Owari) exits instead. A restart starts a second game the benchmark does not know
 # and never closes (Windows and Linux): it stayed open at the opening cutscene after the run.
@@ -67,7 +66,6 @@ BENCH_ENV = {"TLG_SKIP_LOGOS": "1", "TLG_FG": "0",
              "TLG_VKB_FG": "0",
              "TLG_FRAME_STATS": "1", "TLG_FRAME_STATS_MS": "1000",
              "TLG_RESTART_COMMAND": ""}
-BENCH_INI = {"credits_fps": "unlocked"}
 
 
 def default_points():
@@ -131,7 +129,7 @@ class Sweep:
         self.notify = notify
         self.stop = stop_event
         self.process = None
-        # Tricopilot (TLG_TRICOPILOT=1): the shim starts the developers' self-driving Trico as soon
+        # Tricopilot (TLG_TRICOPILOT=1): the game program starts the developers' self-driving Trico as soon
         # as each scene is entered, so the scenes are measured with Trico moving instead of waiting.
         # It changes the numbers, so runs with and without it are not comparable (meta.json says
         # which it was).
@@ -172,10 +170,8 @@ class Sweep:
             notes.append('Skip logos: not applied (no logo patch written)')
 
         ini = data / 'tlg.ini'
-        before = {key: tlg_run.read_ini(ini).get(key) for key in BENCH_INI}
         practice_save.begin(data, 'benchmark')
         try:
-            tlg_run.update_ini(ini, BENCH_INI)
             rows, seconds_map = [], {}
             for index, (stage, area) in enumerate(self.points):
                 if self.stop.is_set():
@@ -195,12 +191,6 @@ class Sweep:
             self._meta(out, rows, data, ini)
             return self._zip(out)
         finally:
-            restore = {key: value for key, value in before.items() if value is not None}
-            drop = [key for key, value in before.items() if value is None]
-            if restore:
-                tlg_run.update_ini(ini, restore)
-            if drop:
-                self._drop_ini_keys(ini, drop)
             practice_save.end(data)
 
     def _place_save(self, data, template, place):
@@ -266,7 +256,7 @@ class Sweep:
                         else:
                             stats = FPS_LINE.search(line)
                             if stats:
-                                # the new engine's line has no compile count: None, not 0
+                                # Arico Engine's line has no compile count: None, not 0
                                 samples.append([float(stats.group(1)), float(stats.group(2)),
                                                 None if stats.group(3) is None else int(stats.group(3))])
                 if done:
@@ -346,7 +336,7 @@ class Sweep:
                 'tricopilot_cam': self.tricopilot_cam if self.tricopilot else None,
                 'finished': sum(1 for r in rows if r['status'] == 'ok'),
                 'system': gathered,
-                'env': BENCH_ENV, 'ini_overrides': BENCH_INI,
+                'env': BENCH_ENV,
                 'tlg_ini': tlg_run.read_ini(ini),
                 'settings': {k: v for k, v in self.settings.items()
                              if k not in ('game_dir', 'key_map', 'background')}}
@@ -366,13 +356,3 @@ class Sweep:
                 else:
                     bundle.write(file, rel)
         return target
-
-    @staticmethod
-    def _drop_ini_keys(ini, keys):
-        try:
-            lines = ini.read_text(encoding='utf-8').splitlines()
-        except OSError:
-            return
-        kept = [line for line in lines
-                if line.split('=', 1)[0].strip() not in keys]
-        ini.write_text('\n'.join(kept) + '\n', encoding='utf-8')

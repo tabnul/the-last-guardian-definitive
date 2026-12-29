@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The new engine's anti-aliasing choice (tlg_run.backend_aa_env): every value tlg.ini can hold reaches the engine as the
 game itself loads it (tlg_run.loaded_upscaler, the rule of TlgSettings::Load). With out/gpu/tlg-ini-upscaler built
-(ninja -C out/gpu tlg-ini-upscaler), the launcher's rule is compared with the game's own loader for every case."""
+(build.sh --test does that), the launcher's rule is compared with the game's own loader for every case."""
 import os
 import subprocess
 import sys
@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from paths import ROOT
+from paths import ROOT, host_env
 sys.path.insert(0, str(ROOT / 'launcher'))
 import tlg_run  # noqa: E402
 
@@ -22,12 +22,14 @@ CASES = [
     ({'aa_row': '1', 'upscaler': 'dlss'}, 'dlss', 'dlaa'),
     ({'aa_row': '1', 'upscaler': 'fsr3'}, 'fsr3', 'fsr3'),
     ({'aa_row': '1', 'upscaler': 'fsr4'}, 'fsr4', 'fsr4'),
-    ({'aa_row': '1', 'upscaler': 'fsr411'}, 'dlss', 'dlaa'),         # FSR 4.1.1: only TLG_UPSCALER sets it; the file loads as DLSS
+    ({'aa_row': '1', 'upscaler': 'fsr411'}, 'fsr4', 'fsr4'),         # a test setting of older releases
     ({'aa_row': '1', 'upscaler': 'taa'}, 'taa', 'taa'),
     ({'aa_row': '1', 'upscaler': 'xess'}, 'xess', 'xess'),          # XeSS: native AA on Windows, FSR 3.1 with a notice where it cannot run
     ({'upscaler': 'xess'}, 'dlss', 'auto'),                          # from before the AA row
     ({'aa_row': '1', 'upscaler': 'off'}, 'off', 'off'),
     ({'aa_row': '1', 'upscaler': 'xyz'}, 'fsr3', 'fsr3'),            # an unknown name keeps the default
+    ({'aa_row': '1', 'upscaler': 'foo'}, 'fsr3', 'fsr3'),            # never passed on as it is
+    ({'aa_row': '1', 'upscaler': 'FSR411'}, 'fsr3', 'fsr3'),         # names are matched by case
     ({'aa_row': '1'}, 'fsr3', 'fsr3'),
     ({'aa_row': '1', 'dlaa': '0', 'upscaler': 'fsr4'}, 'off', 'off'),
     ({'aa_row': '0', 'upscaler': 'taa'}, 'dlss', 'auto'),
@@ -96,18 +98,17 @@ class BackendAaEnvTests(unittest.TestCase):
 
     def test_switch_keeps_the_old_table(self):
         os.environ['TLG_VKB_AA_CHOICE'] = '0'
-        self.assertEqual(tlg_run.backend_aa_env({}, {'aa_row': '1', 'upscaler': 'fsr411'}), {})
         self.assertEqual(tlg_run.backend_aa_env({}, {'aa_row': '1', 'upscaler': 'taa'}), {})
         self.assertEqual(tlg_run.backend_aa_env({}, {'aa_row': '1', 'upscaler': 'fsr4'}), {'TLG_VKB_AA': 'fsr4'})
 
-    @unittest.skipUnless(GAME_RULE.is_file(), 'out/gpu/tlg-ini-upscaler not built')
+    @unittest.skipUnless(GAME_RULE.is_file(), 'out/gpu/tlg-ini-upscaler not built (build.sh --test)')
     def test_same_rule_as_the_game(self):
         with tempfile.TemporaryDirectory() as tmp:
             for n, (ini, loaded, _) in enumerate(CASES):
                 with self.subTest(ini=ini):
                     path = Path(tmp) / f'{n}.ini'
                     path.write_text(''.join(f'{k}={v}\n' for k, v in ini.items()) or '# empty\n')
-                    out = subprocess.run([str(GAME_RULE), str(path)], capture_output=True, text=True, check=True).stdout
+                    out = subprocess.run([str(GAME_RULE), str(path)], capture_output=True, text=True, check=True, env=host_env()).stdout
                     game = [line.split('=', 1)[1] for line in out.splitlines() if line.startswith('upscaler=')]
                     self.assertEqual(game, [loaded])
                     self.assertEqual(tlg_run.loaded_upscaler(ini), game[0])

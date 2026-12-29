@@ -1,0 +1,22 @@
+name: Idea or feature request
+description: Something the port could do, or do better
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: The idea
+      description: What should it do, and for whom is it useful?
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: How it is today
+      description: What do you do now instead, or what is missing?
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Help
+      options:
+        - label: I would like to work on this myself

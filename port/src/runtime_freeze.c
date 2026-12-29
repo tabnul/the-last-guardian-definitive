@@ -9,7 +9,8 @@
  * process_vm_readv / ReadProcessMemory, so a bad frame pointer cannot fault. */
 #define _GNU_SOURCE
 #include "runtime.h"
-#include "gpu/tlggpu.h"
+#include "platform/switches.h"
+#include "app/tlggpu.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -502,7 +503,7 @@ void runtime_freeze_start(uintptr_t image, uint64_t image_size, unsigned seconds
     sigemptyset(&action.sa_mask);
     sigaction(SIGURG, &action, NULL);
 #endif
-    const char *stop_env = getenv("TLG_STOP_REPORT_MS");
+    const char *stop_env = switch_raw(TLG_STOP_REPORT_MS);
     const unsigned stop_ms = stop_env ? (unsigned)strtoul(stop_env, NULL, 10) : 0;
     if (stop_ms) {
 #ifdef _WIN32

@@ -53,7 +53,7 @@ def pct(values, q):
 
 
 def print_jobs(ev, nframes, tname):
-    """Job level spans (hook span_job on FUN_01e4baf0): the engine's jobs grouped by their function."""
+    """Job level spans (hook span_job, around the game's job runner): the game's jobs grouped by their function."""
     sel = ev[(ev['type'] == T_SPAN) | (ev['type'] == 26)]
     if not len(sel):
         return
@@ -246,7 +246,7 @@ def main():
     if len(ps) > 2 and backend:
         # the Vulkan backend has no stage spans: each pipeline thread's CPU time inside the frame (1 kHz samples), next to the GPU's busy time
         cols = collections.OrderedDict([('render', ['ps4render']), ('recorder', ['vkb:Recorder']), ('record', ['vkb:Record1', 'vkb:Record2']),
-                                        ('present', ['tlg:Present', 'shadPS4:PresentThread'])])
+                                        ('present', ['tlg:Present', 'tlg:Screen'])])
         # A sample holds the cycles since the thread's previous sample (a thread that did not run has none, and the sampler itself can stall), so its
         # cycles are spread evenly over [previous sample, sample] of that thread instead of landing in the frame of the sample.
         col_spans = {}

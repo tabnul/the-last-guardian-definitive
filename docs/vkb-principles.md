@@ -2,7 +2,7 @@
 
 DRAFT 2026-11-17, not yet approved by the owner.
 
-Applies to every change to the new Vulkan engine (`TLG_VKB=1`, code in `port/gpu/native/`).
+Applies to every change to the new Vulkan engine (code in `port/arico/`).
 A change that breaks a principle is rejected, however good the picture looks.
 Only the owner changes this page.
 
@@ -47,8 +47,8 @@ Exception: a change that cannot be switched, because it only makes the code buil
 and changes no behaviour where it already worked, gets no switch. The change says so in place
 of the switch name.
 
-**8. The normal renderer is not touched.**
-`port/gpu/shadps4` stays as it is. With the new engine off, the game behaves exactly as before.
+**8. There is one renderer.**
+The old renderer is gone: the game holds no shadPS4 drawing code and there is no second path to fall back on.
 
 **9. Hooks are data.**
 Hooks live only in the hook table, each with the bytes it expects to find. No address is
