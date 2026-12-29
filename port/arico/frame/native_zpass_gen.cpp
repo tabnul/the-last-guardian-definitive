@@ -4264,19 +4264,20 @@ void GenerateInst(Target& t, const InstPlan& p) {
             return;
         }
         fill_views(sys, rd, R<u32>(sys + offsetof(InstanceSystem, second_cull_shader)), true, At::AfterInstancingDraw2);
-        u32 flags = R<u32>(sys + offsetof(InstanceSystem, system_flags[0]));
-        if ((flags & 0x20000000u) != 0) {
-            if (live) {
-                W<u32>(sys + offsetof(InstanceSystem, system_flags[0]), flags & ~0x20000000u);
-                vcall(offsetof(ContextFunctions, copy_buffer), R<u64>(rd + offsetof(InstanceGroup, copy_destination)), R<u64>(rd + offsetof(InstanceGroup, copy_source)), 0, 0, 0);
-                W<u32>(rd + offsetof(InstanceGroup, copied), 1);
-            }
-            flags &= ~0x20000000u;
+        // The fur's state for the CPU, asked for when the game saves a checkpoint. The fur task sets these flags on another thread, so also after ScanInst looked. The game makes the copy's
+        // destination here at first use; we leave that to its own loop (ScanInst declines while it is missing). Without a destination the request stays for the next pass.
+        const u32 flags = R<u32>(sys + offsetof(InstanceSystem, system_flags[0]));
+        const u64 destination = R<u64>(rd + offsetof(InstanceGroup, copy_destination)), second_destination = R<u64>(rd + offsetof(InstanceGroup, second_copy_destination));
+        std::atomic_ref<u32> request(*reinterpret_cast<u32*>(sys + offsetof(InstanceSystem, system_flags[0])));
+        if ((flags & 0x20000000u) != 0 && live && destination != 0) {
+            request.fetch_and(~0x20000000u);
+            vcall(offsetof(ContextFunctions, copy_buffer), destination, R<u64>(rd + offsetof(InstanceGroup, copy_source)), 0, 0, 0);
+            W<u32>(rd + offsetof(InstanceGroup, copied), 1);
         }
-        if ((flags & 0x2000000u) != 0 && live) {
+        if ((flags & 0x2000000u) != 0 && live && second_destination != 0) {
             Core::RareEvents::Note("instancing_flag_0x2000000", fmt::format("system {:#x}, flags {:#x}: the second resource copy of loop 2 (never verified before)", sys, flags));
-            W<u32>(sys + offsetof(InstanceSystem, system_flags[0]), flags & ~0x2000000u);
-            vcall(offsetof(ContextFunctions, copy_buffer), R<u64>(rd + offsetof(InstanceGroup, second_copy_destination)), R<u64>(rd + offsetof(InstanceGroup, second_copy_source)), 0, 0, 0);
+            request.fetch_and(~0x2000000u);
+            vcall(offsetof(ContextFunctions, copy_buffer), second_destination, R<u64>(rd + offsetof(InstanceGroup, second_copy_source)), 0, 0, 0);
             W<u32>(rd + offsetof(InstanceGroup, copied), 1);
         }
     });
