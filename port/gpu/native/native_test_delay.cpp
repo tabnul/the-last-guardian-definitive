@@ -111,6 +111,7 @@ std::atomic<bool> gbuf_half{false};
 std::atomic<bool> gskip{false};
 std::atomic<int> par_decal{-1}, par_decal_min{-1};
 std::atomic<int> par_replay{-1}, par_replay_passes{-1}, par_replay_min{-1};
+std::atomic<int> compute_thread{-1};
 const u32 release_mode_default = [] { const char* e = std::getenv("TLG_VKB_RELEASE_AT_SUBMIT"); return e == nullptr || e[0] < '0' || e[0] > '2' ? 2u : static_cast<u32>(e[0] - '0'); }();
 std::atomic<u32> release_mode{release_mode_default};
 std::atomic<bool> question_first{[] { const char *e = std::getenv("TLG_VKB_QUESTION_FIRST"), *engine = std::getenv("TLG_NEW_ENGINE"); return e != nullptr && e[0] != 0 ? e[0] == '1' : engine != nullptr && engine[0] == '1'; }()}; // on with the new engine
@@ -685,6 +686,9 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     }
     if (const auto it = p.find("par_replay_passes"); it != p.end()) {
         par_replay_passes.store(std::atoi(it->second.c_str()), std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("compute_thread"); it != p.end()) {
+        compute_thread.store(std::atoi(it->second.c_str()), std::memory_order_relaxed);
     }
     if (const auto it = p.find("par_replay_min"); it != p.end()) {
         par_replay_min.store(std::atoi(it->second.c_str()), std::memory_order_relaxed);
@@ -1541,6 +1545,9 @@ int ParReplay() {
 }
 int ParReplayPasses() {
     return par_replay_passes.load(std::memory_order_relaxed);
+}
+int ComputeThread() {
+    return compute_thread.load(std::memory_order_relaxed);
 }
 int ParReplayMin() {
     return par_replay_min.load(std::memory_order_relaxed);

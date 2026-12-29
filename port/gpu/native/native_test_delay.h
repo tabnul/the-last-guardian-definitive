@@ -142,6 +142,8 @@ inline std::atomic<bool> doorbell_old_lock{false};
 [[nodiscard]] int ParReplay();
 [[nodiscard]] int ParReplayPasses();
 [[nodiscard]] int ParReplayMin();
+/// Runs of compute jobs made on a thread of their own (/test_delay?compute_thread=0|1|2; -1: not set, TLG_VKB_COMPUTE_THREAD counts)
+[[nodiscard]] int ComputeThread();
 /// Run-ahead placeholders (TLG_VKB_SPLICE_AHEAD, default 1 since 2026-12-02, =0 the resolver waits at each placeholder as before; /test_delay?ahead=0|1): the resolver does not wait at a worker pass still being made
 [[nodiscard]] bool SpliceAhead();
 /// Frozen-input equivalence test (/test_delay?extra_frames=1&freeze_sim=1, test only): the extra-frame loop renders the last tick again and again, its camera

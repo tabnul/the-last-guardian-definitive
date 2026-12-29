@@ -147,6 +147,7 @@ struct Splice final : Job {
     std::atomic<u32> closed{0};
     std::atomic<u32> refs{2}; ///< the resolver and the filling thread: the last one done deletes it
     u64 open_serial{};        ///< OrderSerial() when the engine's thread put it into the stream (move census)
+    bool short_run{false};    ///< a run of compute jobs: the resolver waits for it, it gets no submission of its own (HandToRunner)
     u32 label{0};             ///< census: what the placeholder holds (parallel passes: the view, 15 = a G-buffer chunk), for the wait by label
 };
 /// Issue 130 (api-contract.md W5, 2026-11-27): the engine's heap mover (GpuHeap_MoveOneResource / GpuHeap_DropTopMipsOverBudget, on a game worker) copies a resource
@@ -171,6 +172,16 @@ u64 AheadSeqNow();
 u64 RunnerSeq();
 /// The engine's thread: a new placeholder, enqueued now (the caller's open batch goes first). The pointer stays valid until Close.
 Splice* OpenSplice();
+/// The same without the hook of SetBeforeEnqueue (work that comes before the caller's open batch of draws)
+Splice* OpenSpliceNoHook();
+/// `call` runs on this thread before its next job goes into the stream, once: what the thread has put aside so far goes first (nullptr: nothing is put aside)
+void CallBeforeNextJob(void (*call)());
+/// Now, if something is put aside
+void RunBeforeNextJob();
+/// The hook of SetBeforeEnqueue without a job: the caller's open batch of draws goes into the stream
+void CloseDrawBatch(Work work);
+/// The upload ring's bytes at `offset` (checks only: slow to read)
+[[nodiscard]] const u8* HostRingAt(u64 offset);
 /// The filling thread: its jobs go into `splice` (nullptr: into the stream again)
 void SinkTo(Splice* splice);
 /// The filling thread, after its last job (its open batch flushed): the resolver may handle the placeholder

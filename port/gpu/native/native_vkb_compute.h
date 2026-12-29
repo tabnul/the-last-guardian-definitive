@@ -20,6 +20,9 @@ void DispatchAsync(u64 jcc, u32 x, u32 y, u32 z);
 /// record are kept for the dispatches that follow on this thread.
 void NoteConstants(u64 buffer, u64 source);
 
+/// The calling thread is the game's drawing thread (said once a picture): only its jobs may go to the compute thread (TLG_VKB_COMPUTE_THREAD)
+void DrawingThread();
+
 /// After the frame's submission has finished (SubmitGraphics): the GPU time of its dispatches, by shader
 void FrameDone();
 

@@ -25,19 +25,24 @@
 #include <memory>
 #include <filesystem>
 #include <mutex>
+#include <deque>
 #include <map>
 #include <set>
 #include <unordered_set>
+#include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include <boost/container/small_vector.hpp>
 #include <nlohmann/json.hpp>
 
 #include "common/logging/log.h"
+#include "common/thread.h"
 #include "tlg_settings.h"
 #include "native/shadps4/core/guest_heap.h"
 #include "native/native_dispatch_inputs.h"
 #include "native/native_draw.h"
+#include "native/native_guest.h"
 #include "native/native_desc.h"
 #include "native/native_vkb.h"
 #include "native/vkb_core/vkb_device.h"
@@ -1049,6 +1054,45 @@ struct Batch {
     u32 stamp{}, count{}, first{};
 };
 thread_local Batch t_batch; ///< NoteConstants: the last particle constants this thread wrote
+/// TLG_VKB_COMPUTE_THREAD: one compute job as the engine's call left it. The compute thread makes it later out of `ctx`, a copy of the words of the engine's context that a job
+/// reads (at their own places), with copies of the constant buffer objects in it: the engine gives those new memory for its next job.
+struct DispatchJob;
+struct Taken {
+    static constexpr u32 Constants = 4, Memories = 24;
+    struct Copied {
+        u64 address{}, size{};
+        Stream::Slice slice{};
+    };
+    u64 ctx{}, indirect{};
+    u32 x{}, y{}, z{};
+    u8 queue{};
+    bool async{};
+    u32 copied{}, memories{};
+    Batch batch{};
+    std::array<Copied, Constants> copies{};                 ///< constants outside the frame ring: their bytes at the call
+    std::array<std::pair<u64, u64>, Memories> memory{};     ///< buffer object, its memory at the call
+    std::unique_ptr<DispatchJob> expected;                  ///< (check) the job as the drawing thread makes it
+};
+thread_local bool t_runner = false;                         ///< this is the compute thread
+thread_local Taken* t_taken = nullptr;                      ///< (the compute thread) the job being made
+thread_local std::unique_ptr<DispatchJob>* t_keep = nullptr; ///< (check, the drawing thread) the job is made and handed back, not sent
+std::atomic<u64> c_ct_renamed{0}, c_ct_not_taken{0}, c_ct_long_flat{0};
+/// The engine memory of a buffer object: at the call, when the job was taken there
+u64 MemoryOf(u64 buffer) {
+    const u64 now = Rd<u64>(buffer, 0x30);
+    if (t_taken != nullptr) {
+        for (u32 i = 0; i < t_taken->memories; ++i) {
+            if (t_taken->memory[i].first == buffer) {
+                if (t_taken->memory[i].second != now) {
+                    c_ct_renamed.fetch_add(1, std::memory_order_relaxed);
+                }
+                return t_taken->memory[i].second;
+            }
+        }
+        c_ct_not_taken.fetch_add(1, std::memory_order_relaxed);
+    }
+    return now;
+}
 /// TLG_TRIMS bit 512: what a buffer view or buffer UAV in a slot answered, by the engine object, with every word the answer came from
 struct ViewWords {
     u64 object{}, buffer{}, id{}, memory{};
@@ -1062,23 +1106,23 @@ struct RememberedView {
     u64 epoch{~0ull}, offset{}, size{}; ///< epoch: Vkb::BufferEpoch() at the answer
     Core::Vkb::BufferWindow window{};
 };
-std::array<RememberedView, 8192> remembered_views; ///< direct mapped by object (under `mutex`)
+std::array<std::array<RememberedView, 8192>, 2> remembered_views; ///< direct mapped by object (under `mutex`; the second one is the compute thread's own)
 std::atomic<u64> c_view_kept{0}, c_view_asked{0}, c_view_checked{0}, c_view_different{0};
 /// buffer is not 0 and bytes is not 0. True: `w`, `offset` and `size` are the answer of ViewRange and BufferOfObject
-bool ViewWindow(u64 object, bool srv, u64 buffer, u64& offset, u64& size, Core::Vkb::BufferWindow& w) {
+bool ViewWindow(u64 object, bool srv, u64 buffer, u64 memory, u64& offset, u64& size, Core::Vkb::BufferWindow& w) { // memory: MemoryOf(buffer)
     const u32 bytes = Rd<u32>(buffer, 0x180);
     const auto ask = [&](u64& o, u64& s, Core::Vkb::BufferWindow& out) {
         o = 0, s = bytes;
         Core::Vkb::ViewRange(object, srv, buffer, bytes, o, s);
-        return Core::Vkb::BufferOfObject(buffer, o, s, out);
+        return Core::Vkb::BufferOfObjectFields(buffer, Rd<u64>(buffer, 0x10), memory, bytes, o, s, out);
     };
     if (!Core::Trims::On(Core::Trims::RememberViews)) {
         return ask(offset, size, w);
     }
     const u64 v = object + (srv ? 0x78 : 0x74);
-    const ViewWords words{object, buffer, Rd<u64>(buffer, 0x10), Rd<u64>(buffer, 0x30), srv ? 1u : 0u, Rd<u32>(object, 0x44), bytes,
+    const ViewWords words{object, buffer, Rd<u64>(buffer, 0x10), memory, srv ? 1u : 0u, Rd<u32>(object, 0x44), bytes,
                           {Rd<u32>(v, 0), Rd<u32>(v, 4), Rd<u32>(v, 8)}, {Rd<u32>(buffer, 0x60), Rd<u32>(buffer, 0x64)}};
-    RememberedView& r = remembered_views[((object >> 4) ^ (object >> 17)) & (remembered_views.size() - 1)];
+    RememberedView& r = remembered_views[t_runner ? 1 : 0][((object >> 4) ^ (object >> 17)) & (remembered_views[0].size() - 1)];
     const u64 epoch = Core::Vkb::BufferEpoch();
     const bool hit = r.epoch == epoch && r.words == words;
     if (hit && !Core::Trims::On(Core::Trims::FlatCheck)) [[likely]] {
@@ -1279,7 +1323,87 @@ nlohmann::json JobCensusReport() {
     return {{"us_by_phase", phases}, {"hash_async_n_same_flat_flatsame_flatdwords_buffers_images_constants_constantbytes_gridsame", out}, {"pictures", Core::DebugServer::PresentCount()}};
 }
 /// False: left out before anything was queued.
-bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_address) {
+std::atomic<u64> c_ct_checked{0}, c_ct_different{0};
+/// (check) The job the compute thread made against the one the drawing thread makes at the call
+void CompareJobs(const Variant& v, const DispatchJob& a, const DispatchJob& b) {
+    c_ct_checked.fetch_add(1, std::memory_order_relaxed);
+    const auto differs = [&](const char* what, u64 at, u64 mine, u64 theirs) {
+        if (c_ct_different.fetch_add(1, std::memory_order_relaxed) < 24) {
+            LOG_ERROR(Render_Vulkan, "compute thread: shader {:#x} async {}: {} {} is {:#x}, at the call {:#x}", a.hash, a.job_async, what, at, mine, theirs);
+        }
+    };
+    if (a.pipeline != b.pipeline || a.layout != b.layout || a.hash != b.hash || a.job_async != b.job_async) {
+        return differs("the program", 0, a.hash, b.hash);
+    }
+    if (a.x != b.x || a.y != b.y || a.z != b.z || a.args_buffer != b.args_buffer || a.args_offset != b.args_offset) {
+        return differs("the size (x)", 0, a.x, b.x);
+    }
+    if (std::memcmp(&a.push, &b.push, sizeof(a.push)) != 0) {
+        return differs("a push word", 0, 0, 0);
+    }
+    if (a.queue != b.queue || a.late_data != b.late_data) {
+        return differs("the queue", 0, a.queue, b.queue);
+    }
+    if (a.buffer_infos.size() != b.buffer_infos.size() || a.uses.size() != b.uses.size() || a.image_infos.size() != b.image_infos.size() ||
+        a.sampler_infos.size() != b.sampler_infos.size() || a.gds_inits.size() != b.gds_inits.size() || a.stageable != b.stageable || a.image_types != b.image_types) {
+        return differs("the number of things bound", 0, a.buffer_infos.size(), b.buffer_infos.size());
+    }
+    const VkBuffer ring = static_cast<VkBuffer>(Stream::HostRingBuffer());
+    for (u32 i = 0; i < a.buffer_infos.size(); ++i) {
+        const auto &p = a.buffer_infos[i], &q = b.buffer_infos[i];
+        if (static_cast<VkBuffer>(p.buffer) == ring && static_cast<VkBuffer>(q.buffer) == ring && p.offset != q.offset) { // a piece of the upload ring each: the bytes count
+            if (p.range != q.range) {
+                return differs("the size of piece", i, p.range, q.range);
+            }
+            const u8 *mine = Stream::HostRingAt(p.offset), *theirs = Stream::HostRingAt(q.offset);
+            if (i < v.info->buffers.size() && v.info->buffers[i].buffer_type == VkbShader::BufferType::Flatbuf && v.flat_direct && Core::Trims::On(Core::Trims::FlatDirect)) {
+                for (const Variant::FlatWord& f : v.flat_words) { // (only these are written)
+                    if (const u32 m = reinterpret_cast<const u32*>(mine)[f.at], t = reinterpret_cast<const u32*>(theirs)[f.at]; m != t) {
+                        return differs("flat word", f.at, m, t);
+                    }
+                }
+            } else if (std::memcmp(mine, theirs, p.range) != 0) {
+                return differs("the bytes of piece", i, 0, 0);
+            }
+            continue;
+        }
+        if (p.buffer != q.buffer || p.range != q.range) {
+            return differs("the buffer of binding", i, reinterpret_cast<u64>(static_cast<VkBuffer>(p.buffer)), reinterpret_cast<u64>(static_cast<VkBuffer>(q.buffer)));
+        }
+        if (p.offset != q.offset) {
+            return differs("the offset of binding", i, p.offset, q.offset);
+        }
+    }
+    for (u32 i = 0; i < a.uses.size(); ++i) {
+        const Stream::Use &p = a.uses[i], &q = b.uses[i];
+        if (p.handle != q.handle || p.begin != q.begin || p.end != q.end || p.write != q.write) {
+            return differs("use", i, p.begin, q.begin);
+        }
+    }
+    for (u32 i = 0; i < a.image_infos.size(); ++i) {
+        if (a.image_infos[i] != b.image_infos[i]) {
+            return differs("image", i, 0, 0);
+        }
+    }
+    for (u32 i = 0; i < a.sampler_infos.size(); ++i) {
+        if (a.sampler_infos[i] != b.sampler_infos[i]) {
+            return differs("sampler", i, 0, 0);
+        }
+    }
+    for (u32 i = 0; i < a.gds_inits.size(); ++i) {
+        if (a.gds_inits[i] != b.gds_inits[i]) {
+            return differs("counter", i, a.gds_inits[i].second, b.gds_inits[i].second);
+        }
+    }
+    const Stream::LanternFootprint &l = a.lantern, &k = b.lantern;
+    if (l.known != k.known || l.record_begin != k.record_begin || l.record_end != k.record_end || l.slot_count != k.slot_count ||
+        !std::equal(l.slots.begin(), l.slots.begin() + std::min<u32>(l.slot_count, static_cast<u32>(l.slots.size())), k.slots.begin())) {
+        return differs("the particle records", 0, l.record_begin, k.record_begin);
+    }
+}
+/// `held`: the lock of the variants. The compute thread comes without it (it reads only what never changes in a finished variant) and takes it for the long way of the flat user data;
+/// it is given back before the job goes into the stream: a full stream waits for the resolver, that for the compute thread, and that may want this lock
+bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_address, std::unique_lock<std::mutex>& held) {
     Core::TestDelay::XtickTag(v.info != nullptr ? v.info->pgm_hash : shader); // stage 2 cross-tick probe: reads below belong to this program
     if (v.grid_x != 0 && indirect_address == 0 && x == 1 && y == 1 && z == 1) {
         x = v.grid_x;
@@ -1363,8 +1487,16 @@ bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
     // R7 (note 56): a constant buffer renamed outside the frame ring: its bytes copied now, at the dispatch
     const auto copy_at_dispatch = [&](u32 index, u64 address, u64 size) {
         Core::TestDelay::TwinRead(4, address, size); // stage 2 census: R7 copy at the dispatch
-        const Stream::Slice slice = Stream::HostRing(size, alignment);
-        std::memcpy(slice.data, reinterpret_cast<const void*>(address), size);
+        Stream::Slice slice{};
+        for (u32 i = 0; t_taken != nullptr && i < t_taken->copied; ++i) { // (copied at the call)
+            if (t_taken->copies[i].address == address && t_taken->copies[i].size == size) {
+                slice = t_taken->copies[i].slice;
+            }
+        }
+        if (slice.data == nullptr) {
+            slice = Stream::HostRing(size, alignment);
+            std::memcpy(slice.data, reinterpret_cast<const void*>(address), size);
+        }
         if (index < guest_of.size()) {
             guest_of[index] = {address, size};
         }
@@ -1405,11 +1537,12 @@ bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
             return false;
         }
         u64 offset = 0, size = bytes; // api-contract.md V4 / review A6: the view's own range of its buffer (SRV kind 1, UAV kind 4)
-        const bool found = ViewWindow(object, src.kind == 1, buffer, offset, size, w);
+        const u64 memory = MemoryOf(buffer);
+        const bool found = ViewWindow(object, src.kind == 1, buffer, memory, offset, size, w);
         if (src.kind == 1 && !v.info->buffers[index].is_written) {
-            Core::TestDelay::TwinRead(9, Rd<u64>(buffer, 0x30) + offset, size); // stage 2 census: compute read-only buffer view
+            Core::TestDelay::TwinRead(9, memory + offset, size); // stage 2 census: compute read-only buffer view
         }
-        return found && bind_window(index, Rd<u64>(buffer, 0x30) + offset, size, w);
+        return found && bind_window(index, memory + offset, size, w);
     };
     t_phases.Mark(Phases::Start);
     for (u32 i = 0; i < v.buffers.size(); ++i) {
@@ -1455,6 +1588,7 @@ bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
                     }
                     if (all) [[likely]] {
                         if (Core::Trims::On(Core::Trims::FlatCheck)) {
+                            const std::unique_lock for_live = held.owns_lock() ? std::unique_lock<std::mutex>{} : std::unique_lock{mutex};
                             BuildLayout(ctx, shader, v.async, false, v.live);
                             v.info->user_data = std::span<const u32>{v.live.sgpr.data(), v.live.sgpr.size()};
                             v.info->RefreshFlatBuf();
@@ -1473,6 +1607,10 @@ bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
                     }
                 }
                 // RESIDUAL (stated in the plan's notes): the flat user data is the shader's own table walk over descriptor words, rebuilt from the engine objects per dispatch
+                const std::unique_lock for_live = held.owns_lock() ? std::unique_lock<std::mutex>{} : std::unique_lock{mutex};
+                if (t_runner) {
+                    c_ct_long_flat.fetch_add(1, std::memory_order_relaxed);
+                }
                 BuildLayout(ctx, shader, v.async, false, v.live);
                 v.info->user_data = std::span<const u32>{v.live.sgpr.data(), v.live.sgpr.size()};
                 v.info->RefreshFlatBuf();
@@ -1634,6 +1772,7 @@ bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
             }
         }
     }
+    const std::unique_lock for_log = DevLog::On() && !held.owns_lock() ? std::unique_lock{mutex} : std::unique_lock<std::mutex>{};
     static std::unordered_map<u64, bool> logged_shaders; // a developer dump (Vkb::DevLog): what each new shader binds; the shaders are counted at their first variant
     if (const u64 sid = Rd<u64>(shader, 0x10); DevLog::On() && !logged_shaders[sid]) {
         logged_shaders[sid] = true;
@@ -1704,12 +1843,23 @@ bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
     job->args_buffer = args_buffer, job->args_offset = args_offset;
     job->x = x, job->y = y, job->z = z;
     job->sid = Rd<u64>(shader, 0x10), job->hash = v.info->pgm_hash, job->job_async = v.async;
+    if (t_keep != nullptr) [[unlikely]] {
+        *t_keep = std::move(job);
+        return true;
+    }
+    if (t_taken != nullptr && t_taken->expected) [[unlikely]] {
+        CompareJobs(v, *job, *t_taken->expected);
+    }
+    if (held.owns_lock()) {
+        held.unlock();
+    }
     Stream::Enqueue(std::move(job));
     t_phases.Mark(Phases::Queue);
     if (Core::Trims::On(Core::Trims::FlatCheck)) [[unlikely]] {
         NoteRun(v.info->pgm_hash);
     }
     if (JobCensusOn()) [[unlikely]] {
+        const std::scoped_lock again{mutex};
         JobCensus(ctx, v, x, y, z);
     }
     c_recorded.fetch_add(1, std::memory_order_relaxed);
@@ -1733,7 +1883,374 @@ bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
     return true;
 }
 
+// ---- Runs of compute jobs on a thread of their own (TLG_VKB_COMPUTE_THREAD=1, 2 also checks; live /test_delay?compute_thread=)
+// Nearly all compute jobs of a picture come in runs of 8 and more with nothing between them (counted: 97 %). The drawing thread only copies what a job reads of the engine's context and
+// goes on; before its next other job goes into the stream (or after RunJobs jobs) the run gets a place there, and the compute thread makes the jobs into it, with the same code.
+// What stays on the drawing thread: jobs the game waits for (the physics question), the picture's combine (it takes the frame's state), shaders that write images (a new image's first
+// layout change has to come with its first use in the stream) and every shader's first job.
+constexpr u32 RunJobs = 32, MostRuns = 16;
+constexpr u64 CtxStride = 0x1080; ///< the copies of a run's contexts lie over one another this far apart: the words a job reads do not meet (checked below)
+struct Piece {
+    u32 from, bytes;
+};
+constexpr std::array<Piece, 2> AsyncPieces{{{0x1940, 8}, {0x1d10, 0x2300 - 0x1d10}}};
+constexpr std::array<Piece, 6> DevicePieces{{{0x500, 0x80}, {0x1980, 0x400}, {0x2000, 0x100}, {0x4670, 8}, {0x12f30, 8}, {0x130b8, 8}}};
+/// Two jobs of a run, whatever their kinds: their words lie at the same address only if two different places are the same after division by the stride
+constexpr bool PiecesMeet() {
+    std::array<bool, CtxStride / 8> taken{};
+    for (u32 at = 0; at < 0x13100; at += 8) {
+        bool read = false;
+        for (const Piece& p : AsyncPieces) {
+            read = read || (at >= p.from && at < p.from + p.bytes);
+        }
+        for (const Piece& p : DevicePieces) {
+            read = read || (at >= p.from && at < p.from + p.bytes);
+        }
+        if (read && taken[at % CtxStride / 8]) {
+            return true;
+        }
+        taken[at % CtxStride / 8] |= read;
+    }
+    return false;
+}
+static_assert(!PiecesMeet());
+struct Run {
+    std::unique_ptr<u8[]> contexts;
+    std::array<u8*, RunJobs> constants{}; ///< per job, Taken::Constants copies of engine buffer objects, in the game's heap (our backend tells engine objects by their address)
+    std::array<Taken, RunJobs> jobs;
+    u32 count{};
+    Stream::Splice* splice{};
+    Core::Vkb::Aa::FrameState aa{};
+    u32 twin_image{};
+    u64 xtick_gen{};
+};
+enum Kept : u32 { KeptNew, KeptStays, KeptState, KeptConstant, KeptViews, KeptNoRun, KeptCount };
+struct ComputeThreadState {
+    std::mutex m;
+    std::vector<Run*> free_runs;
+    u32 made{};
+    std::deque<Run*> sent;
+    std::atomic<u32> news{0}, asleep{0};
+    bool started{};
+    std::atomic<u64> runs{0}, jobs{0}, faults{0}, work_ns{0}, wakes{0};
+    std::array<std::atomic<u64>, KeptCount> kept{};
+};
+ComputeThreadState& CT() {
+    static ComputeThreadState state;
+    return state;
+}
+thread_local bool t_draws = false; ///< the game's drawing thread
+thread_local Run* t_run = nullptr; ///< its open run
+u32 RunMode() { // 0 off, 1 on, 2 check
+    static const u32 env = [] { const char* e = std::getenv("TLG_VKB_COMPUTE_THREAD"); return e != nullptr && e[0] >= '0' && e[0] <= '2' ? static_cast<u32>(e[0] - '0') : 0u; }();
+    const int live = Core::TestDelay::ComputeThread();
+    return live >= 0 ? static_cast<u32>(std::min(live, 2)) : env;
+}
+/// Which shaders may go, by the engine's shader object (the drawing thread's own table): known after a shader's first job
+struct ShaderKind {
+    u64 shader{}, sid{};
+    bool goes{};
+};
+constexpr u32 KindProbes = 4;
+thread_local std::unique_ptr<std::array<ShaderKind, 2048 + KindProbes>> t_kinds;
+ShaderKind* KindOf(u64 shader, bool make) {
+    if (!t_kinds) {
+        t_kinds = std::make_unique<std::array<ShaderKind, 2048 + KindProbes>>();
+    }
+    const u64 sid = Rd<u64>(shader, 0x10);
+    ShaderKind* const at = &(*t_kinds)[((shader >> 4) ^ (shader >> 15)) & 2047];
+    for (u32 i = 0; i < KindProbes; ++i) {
+        if (at[i].shader == shader && at[i].sid == sid) {
+            return &at[i];
+        }
+    }
+    if (!make) {
+        return nullptr;
+    }
+    ShaderKind* place = &at[sid % KindProbes];
+    for (u32 i = 0; i < KindProbes; ++i) {
+        if (at[i].shader == 0) {
+            place = &at[i];
+            break;
+        }
+    }
+    *place = {shader, sid, false};
+    return place;
+}
+void NoteKind(u64 shader, const Variant& v) {
+    if (!t_draws || t_runner || RunMode() == 0 || !v.ok || !v.info || KindOf(shader, false) != nullptr) {
+        return;
+    }
+    const u64 hash = v.info->pgm_hash;
+    bool goes = !v.multi_binding && hash != 0xe15f3156 && hash != 0x9369a7f3 /* the physics question */ && hash != Core::Vkb::Aa::CombineCs;
+    for (const auto& image : v.info->images) {
+        goes = goes && !image.is_written;
+    }
+    KindOf(shader, true)->goes = goes;
+}
+Run* GetRun() {
+    ComputeThreadState& ct = CT();
+    {
+        std::scoped_lock lock{ct.m};
+        if (!ct.free_runs.empty()) {
+            Run* const run = ct.free_runs.back();
+            ct.free_runs.pop_back();
+            return run;
+        }
+        if (ct.made == MostRuns) {
+            return nullptr;
+        }
+        ++ct.made;
+    }
+    auto run = std::make_unique<Run>();
+    run->contexts = std::make_unique<u8[]>(0x13100 + u64{RunJobs} * CtxStride);
+    using GuestMalloc = u64(PS4_SYSV_ABI*)(u64); // the game's malloc (libc thunk 0x024bdc18), on the engine's thread
+    const u64 block = reinterpret_cast<GuestMalloc>(Core::NativeGuest::Global(0x024bdc18))(u64{RunJobs} * Taken::Constants * 0x200 + 0x40);
+    if (!IsHeapPointer(block)) {
+        return nullptr; // (counted as made: not asked again for ever)
+    }
+    for (u32 i = 0; i < RunJobs; ++i) {
+        run->constants[i] = reinterpret_cast<u8*>(((block + 0x3f) & ~u64{0x3f}) + u64{i} * Taken::Constants * 0x200);
+    }
+    return run.release();
+}
+void PutRun(Run* run) {
+    run->count = 0;
+    std::scoped_lock lock{CT().m};
+    CT().free_runs.push_back(run);
+}
+void MakeTaken(Taken& j) {
+    t_taken = &j;
+    t_batch = j.batch;
+    const Core::Vkb::QueueScope queue_scope{j.queue};
+    j.async ? DispatchAsync(j.ctx, j.x, j.y, j.z) : Dispatch(j.ctx, j.x, j.y, j.z, j.indirect);
+    t_taken = nullptr;
+}
+void ComputeThreadMain() {
+    Common::SetCurrentThreadName("vkb:Compute");
+    ComputeThreadState& ct = CT();
+    t_runner = true;
+    for (;;) {
+        const u32 seen = ct.news.load(std::memory_order_seq_cst);
+        Run* run = nullptr;
+        {
+            std::scoped_lock lock{ct.m};
+            if (!ct.sent.empty()) {
+                run = ct.sent.front();
+                ct.sent.pop_front();
+            }
+        }
+        if (run == nullptr) { // a short look (the next run is often near), then asleep
+            bool came = false;
+            for (u32 i = 0; i < 2000 && !came; ++i) {
+                came = ct.news.load(std::memory_order_relaxed) != seen;
+                _mm_pause();
+            }
+            if (!came) {
+                ct.asleep.store(1, std::memory_order_seq_cst);
+                ct.news.wait(seen, std::memory_order_seq_cst);
+                ct.asleep.store(0, std::memory_order_seq_cst);
+            }
+            continue;
+        }
+        const u64 t0 = NowNs();
+        Stream::SinkTo(run->splice);
+        Core::TestDelay::TwinImageThread(true, run->twin_image);
+        Core::TestDelay::XtickThread(true, run->xtick_gen);
+        Core::Vkb::Aa::UseFrameState(&run->aa);
+        for (u32 i = 0; i < run->count; ++i) {
+            if (!Core::NativeDraw::GuardedCall([](void* p) { MakeTaken(*static_cast<Taken*>(p)); }, &run->jobs[i])) {
+                t_taken = nullptr;
+                ct.faults.fetch_add(1, std::memory_order_relaxed);
+            }
+            run->jobs[i].expected.reset();
+        }
+        Core::Vkb::Aa::UseFrameState(nullptr);
+        Core::TestDelay::XtickThread(false, 0);
+        Core::TestDelay::TwinImageThread(false, ~0u);
+        Stream::SinkTo(nullptr);
+        Stream::CloseSplice(run->splice);
+        run->splice = nullptr;
+        ct.work_ns.fetch_add(NowNs() - t0, std::memory_order_relaxed);
+        PutRun(run);
+    }
+}
+/// The open run goes: its place in the stream is here. Called by the stream before this thread's next job, and when the run is full
+void SendRun() {
+    Run* const run = std::exchange(t_run, nullptr);
+    Stream::CallBeforeNextJob(nullptr);
+    if (run == nullptr) {
+        return;
+    }
+    if (run->count == 0) {
+        PutRun(run);
+        return;
+    }
+    ComputeThreadState& ct = CT();
+    run->aa = Core::Vkb::Aa::TakeFrameState();
+    run->twin_image = Core::TestDelay::TwinImageNow();
+    run->xtick_gen = Core::TestDelay::XtickGenNow();
+    run->splice = Stream::OpenSpliceNoHook();
+    run->splice->label = 12; // census: the wait by kind
+    ct.runs.fetch_add(1, std::memory_order_relaxed);
+    ct.jobs.fetch_add(run->count, std::memory_order_relaxed);
+    {
+        std::scoped_lock lock{ct.m};
+        ct.sent.push_back(run);
+        if (!ct.started) {
+            ct.started = true;
+            std::thread{ComputeThreadMain}.detach();
+        }
+    }
+    ct.news.fetch_add(1, std::memory_order_seq_cst);
+    if (ct.asleep.load(std::memory_order_seq_cst) != 0) {
+        ct.wakes.fetch_add(1, std::memory_order_relaxed);
+        ct.news.notify_one();
+    }
+}
+/// May this job go to the compute thread at all?
+bool MayGo(u64 shader) {
+    ComputeThreadState& ct = CT();
+    const ShaderKind* const kind = KindOf(shader, false);
+    if (kind == nullptr || !kind->goes) {
+        ct.kept[kind == nullptr ? KeptNew : KeptStays].fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    if (Core::Marker::Enabled() || Core::FrameWalk::DebuggerMode() || frame_dump.armed.load(std::memory_order_relaxed) || JobCensusOn() || LanternCensusOn() || DispatchTimesOn() ||
+        Core::Vkb::FillReadersOn() || Core::Vkb::R3dTraceSize() != 0 || Core::Vkb::ContractCensusOn() || Core::Vkb::LateDataNow()) {
+        ct.kept[KeptState].fetch_add(1, std::memory_order_relaxed); // tools that want the jobs in the order of the calls; data the game still writes
+        return false;
+    }
+    return true;
+}
+/// Takes the job into the open run (or a new one). False: nothing is taken, the caller makes it here
+bool Take(u64 ctx, bool async, u64 shader, u32 x, u32 y, u32 z, u64 indirect, std::unique_ptr<DispatchJob> expected) {
+    ComputeThreadState& ct = CT();
+    const auto keep = [&](Kept why) {
+        ct.kept[why].fetch_add(1, std::memory_order_relaxed);
+        return false;
+    };
+    Stream::CloseDrawBatch(Stream::Work::Dispatch); // the draws so far come first (and the run before them, if one is open)
+    if (t_run == nullptr) {
+        t_run = GetRun();
+        if (t_run == nullptr) {
+            return keep(KeptNoRun);
+        }
+        Stream::CallBeforeNextJob(&SendRun);
+    }
+    Run& run = *t_run;
+    const u32 n = run.count;
+    Taken& j = run.jobs[n];
+    const u64 copy = reinterpret_cast<u64>(run.contexts.get()) + u64{n} * CtxStride;
+    const auto take_pieces = [&](const auto& pieces) {
+        for (const Piece p : pieces) {
+            std::memcpy(reinterpret_cast<void*>(copy + p.from), reinterpret_cast<const void*>(ctx + p.from), p.bytes);
+        }
+    };
+    async ? take_pieces(AsyncPieces) : take_pieces(DevicePieces);
+    // the constant buffers: a copy of each object as it is now
+    j.copied = 0, j.memories = 0, j.batch = {};
+    u32 used = 0;
+    for (u32 mask = Rd<u32>(shader, 0xe0) & 0xffffu; mask != 0; mask &= mask - 1) {
+        const u64 slot = copy + (async ? 0x21f8 : 0x500) + u64{static_cast<u32>(std::countr_zero(mask))} * 8;
+        const u64 object = *reinterpret_cast<const u64*>(slot);
+        if (object == 0) {
+            continue;
+        }
+        if (!IsHeapPointer(object) || (object & 7) != 0 || used == Taken::Constants) {
+            return keep(KeptConstant);
+        }
+        const u64 address = static_cast<u64>(Rd<u32>(object, 0x60)) | static_cast<u64>(Rd<u32>(object, 0x64) & 0xffu) << 32, size = Rd<u32>(object, 0x180);
+        Core::Vkb::BufferWindow w;
+        if (address != 0 && size != 0 && !Core::Vkb::ConstantInRing(address, size, w)) { // (Record copies its bytes at the dispatch: that is now)
+            if (size > 65536 || Core::Vkb::R7NoCopy()) {
+                return keep(KeptConstant);
+            }
+            const Stream::Slice slice = Stream::HostRing(size, instance->StorageMinAlignment());
+            std::memcpy(slice.data, reinterpret_cast<const void*>(address), size);
+            j.copies[j.copied++] = {address, size, slice};
+        }
+        u8* const clone = run.constants[n] + u64{used++} * 0x200;
+        std::memcpy(clone, reinterpret_cast<const void*>(object), 0x200);
+        *reinterpret_cast<u64*>(slot) = reinterpret_cast<u64>(clone);
+        if (t_batch.buffer == object) {
+            j.batch = t_batch;
+            j.batch.buffer = reinterpret_cast<u64>(clone);
+        }
+    }
+    // the buffers behind the views: the memory they have now
+    const auto view = [&](u64 slot) {
+        const u64 object = *reinterpret_cast<const u64*>(slot);
+        if (object == 0 || !IsHeapPointer(object) || (object & 7) != 0) {
+            return true;
+        }
+        if (const u32 type = Rd<u32>(object, 0x44); type != 1 && type != 0xb) {
+            return true;
+        }
+        const u64 buffer = Rd<u64>(object, 0x30);
+        if (buffer == 0) {
+            return true;
+        }
+        if (j.memories == Taken::Memories) {
+            return false;
+        }
+        j.memory[j.memories++] = {buffer, Rd<u64>(buffer, 0x30)};
+        return true;
+    };
+    bool all = true;
+    for (u32 half = 0; half < (async ? 1u : 2u); ++half) {
+        for (u64 bits = async ? Rd<u32>(shader, 0xf0) : Rd<u64>(shader, 0xf0 + half * 8); bits != 0; bits &= bits - 1) {
+            all = all && view(copy + (async ? 0x1d18 : 0x1980) + (half * 64 + static_cast<u32>(std::countr_zero(bits))) * 8);
+        }
+    }
+    for (u32 bits = Rd<u32>(shader, 0x100) & 0xffu; bits != 0; bits &= bits - 1) {
+        all = all && view(copy + (async ? 0x2118 : 0x2098) + static_cast<u32>(std::countr_zero(bits)) * 8);
+    }
+    if (!all) {
+        return keep(KeptViews);
+    }
+    j.ctx = copy, j.indirect = indirect, j.x = x, j.y = y, j.z = z;
+    j.queue = Core::Vkb::CurrentQueue(), j.async = async;
+    j.expected = std::move(expected);
+    if (++run.count == RunJobs) {
+        SendRun();
+    }
+    return true;
+}
+/// At the start of a call: true, the job is taken
+bool GoesToThread(u64 ctx, bool async, u64 shader, u32 x, u32 y, u32 z, u64 indirect) {
+    if (t_runner || t_keep != nullptr) {
+        return false;
+    }
+    const u32 mode = t_draws ? RunMode() : 0;
+    if (mode != 0 && instance != nullptr && MayGo(shader)) {
+        std::unique_ptr<DispatchJob> made;
+        if (mode == 2) { // made here too, not sent: what the compute thread makes must be the same
+            t_keep = &made;
+            async ? DispatchAsync(ctx, x, y, z) : Dispatch(ctx, x, y, z, indirect);
+            t_keep = nullptr;
+        }
+        if (Take(ctx, async, shader, x, y, z, indirect, std::move(made))) {
+            return true;
+        }
+    }
+    Stream::RunBeforeNextJob(); // made here: the open run first (now, not under the lock of the variants)
+    return false;
+}
+nlohmann::json ComputeThreadReport() {
+    ComputeThreadState& ct = CT();
+    return {{"mode", RunMode()}, {"runs", ct.runs.load()}, {"jobs", ct.jobs.load()}, {"faults", ct.faults.load()}, {"work_ms", static_cast<double>(ct.work_ns.load()) / 1e6},
+            {"wakes", ct.wakes.load()}, {"checked", c_ct_checked.load()}, {"different", c_ct_different.load()}, {"memory_moved_since_the_call", c_ct_renamed.load()},
+            {"memory_not_taken", c_ct_not_taken.load()}, {"flat_the_long_way", c_ct_long_flat.load()},
+            {"kept", {{"first_job_of_a_shader", ct.kept[KeptNew].load()}, {"shader_stays", ct.kept[KeptStays].load()}, {"tool_or_late_data", ct.kept[KeptState].load()},
+                      {"constants", ct.kept[KeptConstant].load()}, {"too_many_views", ct.kept[KeptViews].load()}, {"no_free_run", ct.kept[KeptNoRun].load()}}}};
+}
+
 } // namespace
+
+void DrawingThread() {
+    t_draws = true;
+}
 
 void Dispatch(u64 ctx, u32 x, u32 y, u32 z, u64 indirect_address) {
     c_dispatches.fetch_add(1, std::memory_order_relaxed);
@@ -1745,6 +2262,9 @@ void Dispatch(u64 ctx, u32 x, u32 y, u32 z, u64 indirect_address) {
     if (indirect_address == 0 && (x == 0 || y == 0 || z == 0)) {
         return;
     }
+    if (GoesToThread(ctx, false, shader, x, y, z, indirect_address)) {
+        return;
+    }
     const u64 k0 = DispatchTimesOn() ? NowNs() : 0;
     if (JobCensusOn()) {
         t_phases.Go();
@@ -1754,7 +2274,7 @@ void Dispatch(u64 ctx, u32 x, u32 y, u32 z, u64 indirect_address) {
     if (DispatchTimesOn()) {
         c_key_ns.fetch_add(NowNs() - k0, std::memory_order_relaxed);
     }
-    std::scoped_lock lock{mutex};
+    std::unique_lock lock{mutex};
     if (!Ready()) {
         return;
     }
@@ -1772,6 +2292,8 @@ void Dispatch(u64 ctx, u32 x, u32 y, u32 z, u64 indirect_address) {
         c_skip_not_compiled.fetch_add(1, std::memory_order_relaxed);
         return;
     }
+    Variant& v = *it->second; // (stays where it is; `it` may not be used after the lock)
+    NoteKind(shader, v);
     if (Core::FrameWalk::DebuggerMode() && it->second->info) [[unlikely]] { // note 89: the shaders of the scene for the freeze
         Core::Vkb::ShaderDump::NoteDispatch(it->second->info->pgm_hash, it->second->async);
     }
@@ -1800,7 +2322,10 @@ void Dispatch(u64 ctx, u32 x, u32 y, u32 z, u64 indirect_address) {
     }
     if (!no_record) {
         t_phases.Mark(Phases::Find);
-        (void)Record(ctx, shader, *it->second, x, y, z, indirect_address); // (left out: the device context's start values stay for the next dispatch)
+        if (t_runner) {
+            lock.unlock();
+        }
+        (void)Record(ctx, shader, v, x, y, z, indirect_address, lock); // (left out: the device context's start values stay for the next dispatch)
     }
 }
 
@@ -1823,12 +2348,15 @@ void DispatchAsync(u64 jcc, u32 x, u32 y, u32 z) {
         c_no_shader.fetch_add(1, std::memory_order_relaxed);
         return;
     }
+    if (GoesToThread(jcc, true, shader, x, y, z, 0)) {
+        return;
+    }
     if (JobCensusOn()) {
         t_phases.Go();
     }
     const u64 key = AsyncVariantKey(jcc, shader);
     t_phases.Mark(Phases::Key);
-    std::scoped_lock lock{mutex};
+    std::unique_lock lock{mutex};
     if (!Ready()) {
         return;
     }
@@ -1848,9 +2376,14 @@ void DispatchAsync(u64 jcc, u32 x, u32 y, u32 z) {
     }
     if (!it->second->ok) {
         c_skip_not_compiled.fetch_add(1, std::memory_order_relaxed);
-        KeepCounterInits(jcc, shader);
+        lock.unlock();
+        if (t_keep == nullptr) {
+            KeepCounterInits(jcc, shader);
+        }
         return;
     }
+    Variant& v = *it->second; // (stays where it is; `it` may not be used after the lock)
+    NoteKind(shader, v);
     if (Core::FrameWalk::DebuggerMode() && it->second->info) [[unlikely]] { // note 89: the shaders of the scene for the freeze
         Core::Vkb::ShaderDump::NoteDispatch(it->second->info->pgm_hash, it->second->async);
     }
@@ -1877,8 +2410,16 @@ void DispatchAsync(u64 jcc, u32 x, u32 y, u32 z) {
         return;
     }
     t_phases.Mark(Phases::Find);
-    if (!Record(jcc, shader, *it->second, x, y, z, 0)) {
-        KeepCounterInits(jcc, shader);
+    if (t_runner) {
+        lock.unlock();
+    }
+    if (!Record(jcc, shader, v, x, y, z, 0, lock)) {
+        if (lock.owns_lock()) {
+            lock.unlock();
+        }
+        if (t_keep == nullptr) {
+            KeepCounterInits(jcc, shader);
+        }
     }
 }
 
@@ -1979,6 +2520,7 @@ nlohmann::json Report() {
             {"job_census", census},
             {"remembered", {{"kept", c_view_kept.load()}, {"asked", c_view_asked.load()}, {"checked", c_view_checked.load()}, {"different", c_view_different.load()}}},
             {"runs", RunsReport()},
+            {"compute_thread", ComputeThreadReport()},
             {"flat_direct", {{"jobs", c_flat_direct.load()}, {"words_checked", c_flat_checked.load()}, {"words_different", c_flat_different.load()}}},
             {"particle_batch", {{"kept", c_batch_kept.load()}, {"read_back", c_batch_read.load()}, {"different", c_batch_different.load()}}},
             {"variant_found", c_found.load()},

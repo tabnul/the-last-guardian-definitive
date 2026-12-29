@@ -2786,7 +2786,7 @@ void RecorderThread() {
                     RunJob(*t);
                 }
             }
-            if (Recorders() > 1 && Core::TestDelay::SpliceAhead() && (sp->pushed.load(std::memory_order_acquire) & 0x80000000u) == 0) {
+            if (Recorders() > 1 && !sp->short_run && Core::TestDelay::SpliceAhead() && (sp->pushed.load(std::memory_order_acquire) & 0x80000000u) == 0) {
                 if (open_query) {
                     c_ahead_query_open.fetch_add(1, std::memory_order_relaxed); // (a query open across it: in order as before)
                 } else if (ReleaseAtSubmitOn() && !held.empty()) {
@@ -2877,10 +2877,30 @@ std::atomic<void (*)(u32)> g_before_enqueue{nullptr};
 void SetBeforeEnqueue(void (*hook)(u32)) {
     g_before_enqueue.store(hook, std::memory_order_release);
 }
+thread_local bool t_mover = false; ///< issue 130: this thread runs the engine's heap mover
+thread_local void (*t_before_next)() = nullptr;
+void CallBeforeNextJob(void (*call)()) {
+    t_before_next = call;
+}
+void RunBeforeNextJob() {
+    if (auto* const call = t_before_next; call != nullptr) [[unlikely]] {
+        t_before_next = nullptr;
+        const bool mover = std::exchange(t_mover, false); // (what was put aside is none of the mover's copies)
+        call();
+        t_mover = mover;
+    }
+}
+void CloseDrawBatch(Work work) {
+    if (auto* hook = g_before_enqueue.load(std::memory_order_acquire)) {
+        hook(static_cast<u32>(work));
+    }
+}
 void EnqueueNoHook(std::unique_ptr<Job> job) {
+    RunBeforeNextJob();
     EnqueueImpl(std::move(job));
 }
 void Enqueue(std::unique_ptr<Job> job) {
+    RunBeforeNextJob(); // (before the hook: what is put aside is older than the open batch of draws)
     if (LateCheckOn() && Core::NativeDraw::MapCopiesWaiting()) [[unlikely]] {
         c_passed_map_copy[std::min<u32>(static_cast<u32>(job->work), static_cast<u32>(Work::Count) - 1)].fetch_add(1, std::memory_order_relaxed);
     }
@@ -2912,7 +2932,6 @@ u32 OpenSplices() {
 }
 std::mutex open_splices_mutex;
 std::vector<Splice*> open_splices; ///< (open_splices_mutex) placeholders not yet closed, in stream order
-thread_local bool t_mover = false; ///< issue 130: this thread runs the engine's heap mover
 std::atomic<u64> c_mover_into_splice{0}, c_mover_into_stream{0};
 bool MoverSinkBegin() {
     static const bool legacy = [] { const char* e = std::getenv("TLG_LEGACY_MOVER_IN_STREAM"); return e != nullptr && e[0] == '1'; }();
@@ -2946,7 +2965,9 @@ bool PushToOldestSplice(std::unique_ptr<Job>& job) {
     }
     return false;
 }
-Splice* OpenSplice() {
+namespace {
+template <class Put>
+Splice* OpenSpliceWith(Put&& put) {
     auto job = std::make_unique<Splice>();
     job->work = Work::Draw;
     job->open_serial = OrderSerial();
@@ -2956,8 +2977,18 @@ Splice* OpenSplice() {
         open_splices.push_back(job.get());
     }
     Splice* p = job.get();
-    Enqueue(std::move(job));
+    put(std::move(job));
     return p;
+}
+} // namespace
+Splice* OpenSplice() {
+    return OpenSpliceWith([](std::unique_ptr<Job> job) { Enqueue(std::move(job)); });
+}
+Splice* OpenSpliceNoHook() {
+    return OpenSpliceWith([](std::unique_ptr<Job> job) {
+        static_cast<Splice*>(job.get())->short_run = true;
+        EnqueueNoHook(std::move(job));
+    });
 }
 void SinkTo(Splice* splice) {
     t_sink = splice;
@@ -3687,6 +3718,7 @@ void Drain() {
     if (!RecorderOn() || on_recorder) {
         return;
     }
+    RunBeforeNextJob();
     const auto t0 = std::chrono::steady_clock::now();
     for (;;) {
         const u64 gen = recorder_idle_gen.load(std::memory_order_seq_cst);
@@ -3753,6 +3785,9 @@ Slice HostRing(u64 size, u64 alignment) {
     return {vk::Buffer{ring_buffer.buffer}, at, static_cast<u8*>(ring_buffer.mapped) + at};
 }
 
+const u8* HostRingAt(u64 offset) {
+    return static_cast<const u8*>(ring_buffer.mapped) + offset;
+}
 vk::Buffer HostRingBuffer() {
     return vk::Buffer{ring_buffer.buffer};
 }

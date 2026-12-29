@@ -116,6 +116,7 @@
 #include "native/native_presenter.h"
 #include "native/native_vkb_stream.h"
 #include "native/native_vkb.h"
+#include "native/native_vkb_compute.h"
 #include "native/trims.h"
 
 namespace Core::NativeRenderFrame {
@@ -1439,6 +1440,7 @@ u64 PS4_SYSV_ABI SecondaryViews(GuestHooks::MidContext* c) {
 }
 
 u64 PS4_SYSV_ABI MotionHistory(GuestHooks::MidContext* c) {
+    Core::Vkb::Compute::DrawingThread();
     if (LegacyOn()) {
         return 0;
     }
