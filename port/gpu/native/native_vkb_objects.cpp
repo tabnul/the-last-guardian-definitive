@@ -1866,6 +1866,7 @@ void BufferCreated(const Object& buffer) {
             }
             device_buffers[buffer.address] = {buffer.address + buffer.bytes, handle, allocation, buffer.id, (buffer.bind & BindUnorderedAccess) != 0};
             device_buffer_start[buffer.id] = buffer.address;
+            BumpBufferEpoch(); // a range read in place until now may lie in the new copy: remembered answers are asked again
             devbuf_hash.erase(buffer.address); // Y7 census: a new buffer at this memory starts a new baseline
             if (ContractCensusOn()) {
                 devbuf_desc[buffer.address] = fmt::format("usage {} bind {:#x} cpu {:#x} misc {:#x} stride {}", buffer.usage, buffer.bind, buffer.cpu_access, buffer.misc, buffer.stride);
