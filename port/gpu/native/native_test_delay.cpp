@@ -639,6 +639,12 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     if (const auto it = p.find("picks"); it != p.end()) {
         Core::Picks::bits.store(static_cast<u32>(std::atoi(it->second.c_str())), std::memory_order_relaxed);
     }
+    if (const auto it = p.find("doorbell_us"); it != p.end()) {
+        doorbell_us.store(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 10)), std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("doorbell_old_lock"); it != p.end()) {
+        doorbell_old_lock.store(it->second == "1", std::memory_order_relaxed);
+    }
     if (const auto it = p.find("trims"); it != p.end()) {
         Core::Trims::bits.store(static_cast<u32>(std::atoi(it->second.c_str())), std::memory_order_relaxed);
     }

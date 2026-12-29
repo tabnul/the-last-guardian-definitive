@@ -442,6 +442,7 @@ thread_local Rec* t_rec = &shared_rec;
 // go the usual way.
 // Lifetimes: the parcel counts as part of submission `cover`, the one that is open now or comes next; that one waits until the parcel is on the queue, so when it is done the parcel is too.
 constexpr u8 QuestionQueue = 1;
+std::atomic<u64> express_opened_ns{0}; ///< when the parcel that is open was opened
 std::atomic<u64> express_cover{0}; ///< a parcel is taken and not on the queue yet: submissions from this value on wait for it (0: none)
 vk::Semaphore express_timeline{};
 std::atomic<u64> uploads_last{0}; ///< the newest submission on the queue with such a job in it
@@ -1827,7 +1828,7 @@ u64 SubmitLocked() {
             last_value.wait(last, std::memory_order_acquire);
         }
         for (u64 cover = express_cover.load(std::memory_order_acquire); cover != 0 && value >= cover; cover = express_cover.load(std::memory_order_acquire)) {
-            express_cover.wait(cover, std::memory_order_acquire); // (the physics question in front of this one is not on the queue yet)
+            express_cover.wait(cover, std::memory_order_acquire); // (the physics question in front of this one is not on the queue yet; ExpressSleep looks at the time)
         }
     } else {
         next_value.store(value, std::memory_order_relaxed);
@@ -3175,13 +3176,22 @@ void ExpressNews() {
     express.news.fetch_add(1, std::memory_order_release);
     express.news.notify_one();
 }
-/// Until something new came: a short look, then asleep. While a parcel is open the next job is a few microseconds away
+void EarlyTooLong();
+/// Until something new came: a short look, then asleep. While a parcel is open the next job is a few microseconds away; one that stays open is given up after 0.1 s here, by the
+/// thread it belongs to (the resolver looks too, but sleeps when no jobs come, and none come while everybody waits for the parcel)
 void ExpressSleep(u32 seen, bool open) {
     for (u32 i = 0, n = open ? 20000u : 0u; i < n; ++i) {
         if (express.news.load(std::memory_order_acquire) != seen) {
             return;
         }
         _mm_pause();
+    }
+    while (open && express_cover.load(std::memory_order_acquire) != 0) {
+        if (express.news.load(std::memory_order_acquire) != seen) {
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+        EarlyTooLong();
     }
     express.news.wait(seen, std::memory_order_acquire);
 }
@@ -3328,7 +3338,6 @@ namespace {
 bool express_open = false;  ///< a parcel takes the question's jobs while the game still makes them
 bool express_quiet = false; ///< nothing in it waits for work on the card so far
 u64 express_waited = 0;     ///< its jobs from here on wait for everything up to this submission
-u64 express_opened_ns = 0;
 u32 express_jobs = 0;
 bool RightKind(const Job& job) {
     const Work w = job.work;
@@ -3378,7 +3387,8 @@ void OpenExpress() {
         std::scoped_lock lock{express.m};
         express.value = value;
     }
-    express_quiet = true, express_waited = 0, express_jobs = 0, express_opened_ns = RecNs();
+    express_quiet = true, express_waited = 0, express_jobs = 0;
+    express_opened_ns.store(RecNs(), std::memory_order_relaxed);
     express_cover.store(value, std::memory_order_release);
 }
 /// `job` is the next of the open parcel
@@ -3432,10 +3442,10 @@ bool TakeEarly(std::unique_ptr<Job>& job) {
     Come(std::move(job));
     return true;
 }
-/// (the resolver, now and then) The game stopped in the middle of its question: the picture does not wait for it for ever
+/// (the resolver now and then, and the parcel's own thread) The game stopped in the middle of its question: the picture does not wait for it for ever
 void EarlyTooLong() {
-    if (express_cover.load(std::memory_order_relaxed) != 0 && RecNs() - express_opened_ns > 100'000'000) {
-        express_opened_ns = ~0ull >> 1;
+    u64 opened = express_opened_ns.load(std::memory_order_relaxed);
+    if (express_cover.load(std::memory_order_acquire) != 0 && RecNs() - opened > 100'000'000 && opened != ~0ull >> 1 && express_opened_ns.compare_exchange_strong(opened, ~0ull >> 1)) { // (one of them)
         express_cover.store(0, std::memory_order_release);
         express_cover.notify_all();
         if (c_early_given_up.fetch_add(1, std::memory_order_relaxed) == 0) {

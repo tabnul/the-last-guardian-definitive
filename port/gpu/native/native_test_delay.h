@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include <atomic>
 #include <string>
 
 #include "common/types.h"
@@ -126,6 +127,9 @@ void XtickTag(u64 tag);
 /// picture on the card, 4 its thread watches for the end instead of sleeping, 8 the jobs of one group run together on the card, as on the console, 16 the call that shows a picture gives way,
 /// 32 only the filled part of the result lists is copied back
 enum QuestionWay : u32 { QuestionEarly = 1, QuestionNoWait = 2, QuestionWatch = 4, QuestionTogether = 8, PresentGivesWay = 16, QuestionShort = 32 };
+/// Test only (/test_delay?doorbell_us=N, ?doorbell_old_lock=1): the game's physics question waits N us before it is sent; with the lock it took until 29 December 2026
+inline std::atomic<u32> doorbell_us{0};
+inline std::atomic<bool> doorbell_old_lock{false};
 [[nodiscard]] u32 QuestionWays();
 /// (check) every question that goes first is worked out twice in its parcel, the second time one job after another with whole copies, and the hits are compared (/test_delay?question_check=1)
 [[nodiscard]] bool QuestionCheck();
