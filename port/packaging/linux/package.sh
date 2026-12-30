@@ -99,7 +99,8 @@ elif sha=$(git rev-parse --short=7 HEAD 2>/dev/null); then printf 'v%s-%s
 commit=${GITHUB_SHA:-$(git rev-parse HEAD 2>/dev/null || true)}
 if [[ -f "$dest/VERSION" && -n $commit ]]; then echo "commit $commit" >> "$dest/VERSION"; fi
 cat > "$dest/system_lib/README.txt" <<'TXT'
-Put libSceNgs2.sprx from your PS4 firmware (/system/common/lib) here for audio.
+Not needed: the port has its own sound mixer. To use the console's sound module instead, put libSceNgs2.sprx
+from your PS4 firmware (/system/common/lib) here and turn on Native audio in the launcher's Settings.
 TXT
 bash packaging/check_package.sh "$dest"
 mkdir -p dist

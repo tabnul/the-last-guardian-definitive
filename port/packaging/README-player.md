@@ -18,7 +18,7 @@ None of it is in the download; you need your own copy. Use **The Last Guardian w
 | `trico_enu.psarc` / `trico_ptb.psarc` / `trico_esl.psarc` / `trico_frc.psarc` (+ the update's `…p.psarc`) | base + update | ~280 MB each | voices and text: English, Portuguese, Spanish, French |
 | `sce_discmap.plt`, `sce_discmap_patch.plt` | base, update | small | file map (recommended) |
 
-**From the console firmware (optional, for native audio):** `libSceNgs2.sprx` (372 KB). It goes in the `system_lib/` folder next to the executable.
+**From the console firmware:** nothing. The port has its own sound mixer. `libSceNgs2.sprx` is only an optional fallback, see [Problems](#problems).
 
 **PC:** 64-bit Windows 10 (1903+)/11 or x86-64 Linux (glibc 2.39+), a graphics card with Vulkan 1.3 (6 GB of VRAM recommended).
 
@@ -48,11 +48,10 @@ Pitfalls:
 ## How to play
 
 1. Extract the package anywhere (on Windows, outside the .zip).
-2. Put `libSceNgs2.sprx` in the `system_lib/` folder next to the executable (optional: without it, the port uses its own audio mixer, without reverb or filters yet).
-3. Open **The Last Guardian** (`The Last Guardian.exe` on Windows): the launcher, with all graphics options (resolution/widescreen, DLSS and FSR upscaling, HDR, effects).
+2. Open **The Last Guardian** (`The Last Guardian.exe` on Windows): the launcher, with all graphics options (resolution/widescreen, DLSS and FSR upscaling, HDR, effects).
    - On Windows, if "Windows protected your PC" appears, click *More info*, then *Run anyway*. The program is not digitally signed.
-4. Under **Game folder**, choose the folder that has `eboot.bin`.
-5. Pick one of the languages offered for your game folder and click **Play**. The first start takes a little longer.
+3. Under **Game folder**, choose the folder that has `eboot.bin`.
+4. Pick one of the languages offered for your game folder and click **Play**. The first start takes a little longer.
 
 **Launcher and menu language:** English by default. Under **Settings > Language > Launcher and menu language** you can pick German, French, Spanish, Brazilian Portuguese, Japanese or Simplified Chinese, or **Auto** for your system language. This changes the launcher and the port's in-game menu, not the game's own text and voices. Packs you make or fix yourself go in `user/lang/`; see [docs/language-packs.md](https://github.com/tabnul/the-last-guardian-definitive/blob/master/port/docs/language-packs.md).
 
@@ -74,7 +73,7 @@ The launcher tells you when a new release is out. A click on that line opens **W
 
 Your saves, settings, screenshots, trophies and shader cache are in the `user/` folder, which is not in the package, so updating never overwrites them. The launcher settings are outside the game folder (see [Where things are](#where-things-are)) and are kept too. `system_lib/libSceNgs2.sprx` stays where it is.
 
-**A clean install** (when something is broken after an update): extract the new version into a new, empty folder, then copy your old `user/` folder and `system_lib/libSceNgs2.sprx` into it. Delete the old folder once the new one works. You do not need this for a normal update; files an older version left behind do no harm.
+**A clean install** (when something is broken after an update): extract the new version into a new, empty folder, then copy your old `user/` folder into it (and `system_lib/libSceNgs2.sprx`, if you use Native audio). Delete the old folder once the new one works. You do not need this for a normal update; files an older version left behind do no harm.
 
 ## While playing
 
@@ -118,7 +117,7 @@ While the game window has focus, it takes the mouse and the mouse turns the came
 
 ## Problems
 
-- **Incomplete or odd sound**: without `libSceNgs2.sprx` in `system_lib/`, the port uses its own mixer (no reverb or filters yet). With the file, audio is native.
+- **Incomplete or odd sound**: the port plays the sound with its own mixer. To try the console's sound module instead, put `libSceNgs2.sprx` from your PS4 firmware in the `system_lib/` folder next to the executable, turn on **Native audio** in the launcher's Settings and start the game again. Please report the fault too, with the scene where you hear it.
 - **"Error 4551" or blocked by Smart App Control**: Windows 11 blocks programs without a digital signature, and the port is not signed. Turn it off in Windows Security > App & browser control > Smart App Control settings.
 - **Does not start or closes by itself**: check the log box in the launcher and send `out/last_run.log` in an [issue](https://github.com/tabnul/the-last-guardian-definitive/issues).
 - **NVIDIA**: use a recent driver.

@@ -34,23 +34,23 @@ class Ngs2ModuleTests(unittest.TestCase):
 
     def test_old_install_path_falls_back_to_this_install(self):
         found = self.put(self.install_lib)
-        self.assertEqual(tlg_run.ngs2_module({'system_lib_dir': str(self.old_lib)}), found)
+        self.assertEqual(tlg_run.ngs2_module({'system_lib_dir': str(self.old_lib), 'native_audio': True}), found)
 
     def test_chosen_folder_wins(self):
         self.put(self.install_lib)
         chosen = self.put(self.other_lib)
-        self.assertEqual(tlg_run.ngs2_module({'system_lib_dir': str(self.other_lib)}), chosen)
+        self.assertEqual(tlg_run.ngs2_module({'system_lib_dir': str(self.other_lib), 'native_audio': True}), chosen)
 
     def test_native_audio_off_and_missing_everywhere(self):
         self.put(self.install_lib)
         self.assertIsNone(tlg_run.ngs2_module({'system_lib_dir': str(self.install_lib), 'native_audio': False}))
         (self.install_lib / 'libSceNgs2.sprx').unlink()
-        self.assertIsNone(tlg_run.ngs2_module({'system_lib_dir': str(self.old_lib)}))
-        self.assertIsNone(tlg_run.ngs2_module({'system_lib_dir': ''}))
+        self.assertIsNone(tlg_run.ngs2_module({'system_lib_dir': str(self.old_lib), 'native_audio': True}))
+        self.assertIsNone(tlg_run.ngs2_module({'system_lib_dir': '', 'native_audio': True}))
 
     def test_chosen_folder_without_the_file_falls_back(self):
         found = self.put(self.install_lib)
-        self.assertEqual(tlg_run.ngs2_module({'system_lib_dir': str(self.other_lib)}), found)
+        self.assertEqual(tlg_run.ngs2_module({'system_lib_dir': str(self.other_lib), 'native_audio': True}), found)
 
     def test_stored_folder_is_never_rewritten(self):
         self.put(self.install_lib)
@@ -59,6 +59,20 @@ class Ngs2ModuleTests(unittest.TestCase):
         with mock.patch.object(tlg_run, 'config_path', return_value=saved):
             tlg_run.save_settings(tlg_run.load_settings())
             self.assertEqual(Path(tlg_run.load_settings()['system_lib_dir']), self.old_lib)
+
+    def test_own_mixer_is_the_default_and_a_choice_stays(self):
+        self.put(self.install_lib)
+        saved = Path(self.tmp.name) / 'settings.json'
+        with mock.patch.object(tlg_run, 'config_path', return_value=saved), \
+                mock.patch.object(tlg_run, 'read_ini', return_value={}):
+            self.assertIsNone(tlg_run.ngs2_module(tlg_run.load_settings()))      # a new player
+            saved.write_text('{"native_audio": true}', encoding='utf-8')         # saved by an older version
+            settings = tlg_run.load_settings()
+            self.assertIsNone(tlg_run.ngs2_module(settings))
+            settings['native_audio'] = True                                      # now the player's own choice
+            tlg_run.save_settings(settings)
+            self.assertIsNotNone(tlg_run.ngs2_module(tlg_run.load_settings()))
+
 
 if __name__ == '__main__':
     unittest.main()

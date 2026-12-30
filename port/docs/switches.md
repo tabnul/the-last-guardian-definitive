@@ -437,7 +437,7 @@ Read by the launcher, build.sh and the packaging and test scripts, not by the ga
 | `TLG_LTO` | CMake bool ON/OFF (default OFF on Windows/MSYS2, ON on Linux) | build | Passed to CMake as -DTLG_LTO: link-time optimization of the GPU library. |
 | `TLG_MODS_CONFIG` | path (default <user dir>/mods.json) | test | File holding which cheat mods are enabled or disabled. |
 | `TLG_PROC` | process name (default `tlg-probe`) | test | Name of the game process `tools/vkb-sweep/memsample.sh` samples for its once-a-second memory log. |
-| `TLG_NGS2` | native \| hle (set by the launcher) | player | Audio mixer: the port's own mixer (hle) or the console's firmware module (native). TLG_NGS2=hle before launch also turns native audio off. |
+| `TLG_NGS2` | native \| hle (set by the launcher) | player | Audio mixer: the port's own mixer (hle, the default) or the console's firmware module (native: Native audio is on and libSceNgs2.sprx is there). TLG_NGS2=hle before launch also turns native audio off. |
 | `TLG_NVIDIA_LIB_DIR` | path (default unset) | player | Extra folder searched first for the host NVIDIA Vulkan driver library by the Linux package. |
 | `TLG_PACKAGE_NAME` | name (default $PORT_SLUG-linux-x86_64 / $PORT_SLUG-windows-x86_64) | build | Name of the package folder and archive made by packaging/*/package.sh. |
 | `TLG_PGO` | generate \| merge \| use \| off (default: use when the profile exists) | build | build.sh: profile-guided build of the GPU library (instrumented build, merge the recordings into pgo/tlggpu.profdata, or use that profile). |

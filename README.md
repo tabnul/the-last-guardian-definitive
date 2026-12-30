@@ -169,8 +169,7 @@ game: it takes what the game wants to draw and hands it straight to your graphic
    **Update 01.03 is required:** without it the game does not start (it shows a message saying so).
    The full list is in [docs/game-files.md](docs/game-files.md). How to dump your own copy:
    [Dumping your own copy](port/packaging/README-player.md#dumping-your-own-copy).
-3. For audio, copy `libSceNgs2.sprx` from your PS4 firmware into `system_lib/` next to the executable.
-4. Start the launcher, pick the game folder and press **Play**.
+3. Start the launcher, pick the game folder and press **Play**.
 
 **Updating:** click the "new release" line in the launcher and then **Install**, or extract the new release over your current folder. Saves and settings live in `user/`,
 which the download does not contain, so they are kept. A clean install and more details:
