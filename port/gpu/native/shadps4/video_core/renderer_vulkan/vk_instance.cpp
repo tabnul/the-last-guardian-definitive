@@ -420,7 +420,7 @@ bool Instance::CreateDevice() {
     LOG_INFO(Render_Vulkan, "Graphics queue family {} exposes {} queues (TLG_ASC_QUEUE {})", queue_family_index,
              family_properties[queue_family_index].queueCount, want_async_queue ? "on" : "off");
     has_async_queue = want_async_queue && family_properties[queue_family_index].queueCount >= 2;
-    static constexpr std::array queue_priorities = {1.0f, 1.0f};
+    static constexpr std::array queue_priorities = {1.0f, 1.0f, 1.0f};
     {
         const char *lane = std::getenv("TLG_VKB_QUESTION_LANE"), *engine = std::getenv("TLG_NEW_ENGINE");
         if (lane != nullptr && lane[0] != 0 ? lane[0] == '1' : engine != nullptr && engine[0] == '1') {
@@ -432,7 +432,7 @@ bool Instance::CreateDevice() {
             buffer_families = {queue_family_index, question_family};
             const char* effects = std::getenv("TLG_VKB_POST_QUEUE");
             const char* lanes = std::getenv("TLG_CARD_LANES"); // (issue 91: the side lane runs on it)
-            has_effects_queue = has_question_queue && ((effects != nullptr && effects[0] == '1') || (lanes != nullptr && (lanes[0] == '1' || lanes[0] == '2'))) && family_properties[question_family].queueCount >= 2;
+            has_effects_queue = has_question_queue && ((effects != nullptr && effects[0] == '1') || (lanes != nullptr && (lanes[0] == '1' || lanes[0] == '2'))) && family_properties[question_family].queueCount >= 3;
             LOG_INFO(Render_Vulkan, "Lane for the physics question: {}", has_question_queue ? fmt::format("queue family {}", question_family) : std::string("none on this card"));
             // The question is about 0.1 ms of work, but it stands behind the picture on the card for much longer. A lane before the others: the card's scheduler takes it first
             const char* before = std::getenv("TLG_VKB_QUESTION_PRIORITY");
@@ -445,7 +445,7 @@ bool Instance::CreateDevice() {
     const vk::DeviceQueueGlobalPriorityCreateInfoKHR question_first{.globalPriority = question_priority == 2 ? vk::QueueGlobalPriorityKHR::eRealtime : vk::QueueGlobalPriorityKHR::eHigh};
     std::array<vk::DeviceQueueCreateInfo, 2> queue_infos = {{
         {.queueFamilyIndex = queue_family_index, .queueCount = has_async_queue ? 2u : 1u, .pQueuePriorities = queue_priorities.data()},
-        {.pNext = question_priority != 0 ? &question_first : nullptr, .queueFamilyIndex = question_family, .queueCount = has_effects_queue ? 2u : 1u, .pQueuePriorities = queue_priorities.data()},
+        {.pNext = question_priority != 0 ? &question_first : nullptr, .queueFamilyIndex = question_family, .queueCount = has_effects_queue ? 3u : 1u, .pQueuePriorities = queue_priorities.data()},
     }};
 
     const auto vk11_features = feature_chain.get<vk::PhysicalDeviceVulkan11Features>();
@@ -744,7 +744,7 @@ bool Instance::CreateDevice() {
     if (has_question_queue) {
         question_queue = device->getQueue(question_family, 0);
         if (has_effects_queue) {
-            effects_queue = device->getQueue(question_family, 1);
+            effects_queues = {device->getQueue(question_family, 1), device->getQueue(question_family, 2)};
         }
     }
     if (has_async_queue) {

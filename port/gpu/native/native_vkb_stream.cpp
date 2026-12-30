@@ -383,7 +383,8 @@ struct Part {
     vk::QueryPool pool;
     u32 marks;
     std::vector<Step> steps;
-    u64 sent = 0, after = 0; ///< when it went to the queue (processor's clock); what it waits for there: a parcel (main lane), a submission (side lane)
+    u64 sent = 0, after = 0;
+    u32 side = 0; ///< when it went to the queue (processor's clock); what it waits for there: a parcel (main lane), a submission (side lane)
 };
 std::atomic<bool> on{false}, every{false}; ///< every: marks around each job (slows runs of tiny ones)
 std::mutex m;
@@ -430,6 +431,7 @@ struct Rec {
     u64 express_value = 0;               ///< its value there
     bool aside = false;                  ///< the picture effects' recorder (Aside below): its command buffers go to the effects' queue
     u64 aside_number = 0;                ///< (aside) the parcel being recorded
+    u32 side = 0;                        ///< (aside) which side lane
     std::vector<Use> check_uses;         ///< (check of the effects' queue) what this submission's commands read and write
     std::vector<std::pair<u64, u32>> check_who; ///< with each: the shader and the kind of work
     std::vector<Use> question_uses;      ///< what it uses (the counters' memory left out)
@@ -492,16 +494,24 @@ constexpr u8 QuestionQueue = 1;
 // Work of no game queue in the middle (uploads, layouts of new images) is put in between with a wait on both sides (`breaks`), so that is always in order.
 // Lifetimes: a parcel counts as part of the submission `cover` that is open when it begins or comes next (aside_needs): a submission is done when it and those parcels are.
 constexpr u32 AsideRing = 1024;
-constexpr u32 AsideThread = ~0u; ///< WorkerThread's index for the effects' thread
-vk::Semaphore aside_timeline{};
-std::array<std::atomic<u64>, AsideRing> aside_waits{}; ///< [value of a submission] the parcel it waits for on the card (0: none)
-std::array<std::atomic<u64>, AsideRing> aside_needs{}; ///< [value of a submission] the newest parcel that counts as part of it or of an earlier one
-std::atomic<u64> aside_closed{0};                      ///< the newest parcel closed (0: the queue was never used)
-std::atomic<u64> aside_sent{0};                        ///< the newest parcel on the queue
+constexpr u32 AsideThread = 0xf0; ///< WorkerThread's index for the side lanes' threads: + the lane
+constexpr u32 SideLanes = 2; ///< issue 91: 0 the picture effects / what prepares the next picture, 1 particles and fog. Each its own queue, thread and row of parcels
+struct SideQueue {
+    vk::Semaphore timeline{};
+    std::array<std::atomic<u64>, AsideRing> waits{}; ///< [value of a submission] the parcel it waits for on the card (0: none)
+    std::array<std::atomic<u64>, AsideRing> needs{}; ///< [value of a submission] the newest parcel that counts as part of it or of an earlier one
+    std::atomic<u64> closed{0};                      ///< the newest parcel closed (0: the queue was never used)
+    std::atomic<u64> sent{0};                        ///< the newest parcel on the queue
+    vk::QueryPool stamps{};
+    std::atomic<u64> gpu_ns{0}, gpu_timed{0}, parcels{0};
+};
+std::array<SideQueue, SideLanes> sides;
+bool SideUsed() {
+    return sides[0].closed.load(std::memory_order_relaxed) != 0 || sides[1].closed.load(std::memory_order_relaxed) != 0;
+}
 constexpr u32 AsideStampPairs = 64;
-vk::QueryPool aside_stamps{};
 std::atomic<u64> c_aside_stages{0}, c_aside_jobs{0}, c_aside_parcels{0}, c_aside_waits{0}, c_aside_breaks{0}, c_aside_refused_upload{0}, c_aside_refused_held{0}, c_aside_late_waits{0},
-    c_aside_unknown_labels{0}, c_aside_gpu_ns{0}, c_aside_gpu_timed{0}, c_aside_cpu_wait_ns{0};
+    c_aside_unknown_labels{0}, c_aside_cpu_wait_ns{0};
 std::atomic<u64> c_aside_checked{0}, c_aside_conflicts{0};
 std::array<std::atomic<u64>, static_cast<size_t>(Work::Count)> c_aside_break_kinds{}; ///< breaks by the kind of work that made them
 std::atomic<u64> aside_last_break{0}, aside_last_break_writes{0}; ///< the last one: jobs of the stage before it, its queue, layout changes, recorded; what it writes
@@ -675,7 +685,7 @@ vk::CommandBuffer Begin() {
             t_rec->step_pool = instance->GetDevice().createQueryPool({.queryType = vk::QueryType::eTimestamp, .queryCount = StepTrace::Marks}).value; // (kept: some pools per listing)
             t_rec->current.resetQueryPool(t_rec->step_pool, 0, StepTrace::Marks);
         }
-        if (t_rec->aside && aside_stamps) {
+        if (const vk::QueryPool aside_stamps = t_rec->aside ? sides[t_rec->side].stamps : vk::QueryPool{}; aside_stamps) {
             const u32 at = 2 * static_cast<u32>(t_rec->aside_number % AsideStampPairs);
             t_rec->current.resetQueryPool(aside_stamps, at, 2);
             t_rec->current.writeTimestamp2(vk::PipelineStageFlagBits2::eAllCommands, aside_stamps, at);
@@ -710,7 +720,7 @@ void MarkWork(vk::CommandBuffer cmd, Work work) {
 }
 
 void Collect() {
-    const u64 done = instance->GetDevice().getSemaphoreCounterValue(t_rec->aside ? aside_timeline : timeline).value; // (the effects' command buffers go by their parcel's number)
+    const u64 done = instance->GetDevice().getSemaphoreCounterValue(t_rec->aside ? sides[t_rec->side].timeline : timeline).value; // (the effects' command buffers go by their parcel's number)
     while (!t_rec->in_flight.empty() && t_rec->in_flight.front().first <= done) {
         instance->GetDevice().freeCommandBuffers(t_rec->pool, t_rec->in_flight.front().second);
         t_rec->in_flight.pop_front();
@@ -1588,7 +1598,7 @@ bool Hazard(vk::CommandBuffer cmd, std::span<const Use> uses, Agent agent) {
         }
         s.uses.insert(s.uses.end(), uses.begin(), uses.end());
     }
-    if (Core::TestDelay::PostQueueCheck() && aside_closed.load(std::memory_order_relaxed) != 0) [[unlikely]] {
+    if (Core::TestDelay::PostQueueCheck() && SideUsed()) [[unlikely]] {
         for (const Use& u : uses) {
             if (u.handle != 0) {
                 t_rec->check_uses.push_back(u), t_rec->check_who.push_back({hazard_tag, static_cast<u32>(t_rec->current_work)});
@@ -1940,14 +1950,15 @@ u64 Submit(u32 queue) {
 
 namespace {
 /// A submission of the stream that waits for a parcel goes to the queue behind it (no queue ever gets a wait for something that is not sent yet)
-void AwaitAsideSent(u64 parcel) {
-    u64 sent = aside_sent.load(std::memory_order_acquire);
+void AwaitSideSent(u32 lane, u64 parcel) {
+    std::atomic<u64>& on_queue = sides[lane].sent;
+    u64 sent = on_queue.load(std::memory_order_acquire);
     if (sent >= parcel) {
         return;
     }
     const auto t0 = std::chrono::steady_clock::now();
-    for (; sent < parcel; sent = aside_sent.load(std::memory_order_acquire)) {
-        aside_sent.wait(sent, std::memory_order_acquire);
+    for (; sent < parcel; sent = on_queue.load(std::memory_order_acquire)) {
+        on_queue.wait(sent, std::memory_order_acquire);
     }
     c_aside_cpu_wait_ns.fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed);
 }
@@ -1955,63 +1966,86 @@ void AwaitAsideSent(u64 parcel) {
 // for it. Two that meet, one of them writing, are a missing wait.
 struct AsideCheck {
     struct Unit {
-        u64 value = 0, need = 0; ///< of the stream: its value; a parcel: its number and what it waits for
+        u64 value = 0, need = 0, other = 0; ///< of the stream: its value; a parcel: its number, the submission and the parcel of the other side lane it waits for
         std::vector<Use> uses;
         std::vector<std::pair<u64, u32>> who;
     };
     std::mutex m;
-    std::deque<Unit> stream, parcels;
+    std::deque<Unit> stream;
+    std::array<std::deque<Unit>, SideLanes> parcels, past; ///< not yet waited for by the stream; the last ones (for the other side lane)
     u32 told = 0;
 } aside_check;
 void TakeCheckUses(AsideCheck::Unit& to) {
     to.uses.swap(t_rec->check_uses), to.who.swap(t_rec->check_who);
     t_rec->check_uses.clear(), t_rec->check_who.clear();
 }
-void AsideCheckParcel(u64 number, u64 need) {
-    if (t_rec->check_uses.empty()) {
+void CompareUnits(const char* what, const AsideCheck::Unit& p, const AsideCheck::Unit& s) {
+    c_aside_checked.fetch_add(1, std::memory_order_relaxed);
+    std::unordered_multimap<u64, size_t> by_handle;
+    for (size_t i = 0; i < s.uses.size(); ++i) {
+        by_handle.emplace(s.uses[i].handle, i);
+    }
+    for (size_t i = 0; i < p.uses.size(); ++i) {
+        const Use& a = p.uses[i];
+        for (auto [it, end] = by_handle.equal_range(a.handle); it != end; ++it) {
+            const Use& b = s.uses[it->second];
+            if ((!a.write && !b.write) || a.begin >= b.end || b.begin >= a.end || a.handle == reinterpret_cast<u64>(static_cast<VkBuffer>(null_buffer.buffer))) {
+                continue;
+            }
+            c_aside_conflicts.fetch_add(1, std::memory_order_relaxed);
+            if (aside_check.told < 60) {
+                ++aside_check.told;
+                LOG_ERROR(Render_Vulkan, "effects' queue: parcel {} (needs {}) shader {:#x} {} {:#x} [{:#x}, {:#x}); beside it {} {} shader {:#x} work {} {} [{:#x}, {:#x})", p.value, p.need, p.who[i].first,
+                          a.write ? "writes" : "reads", a.handle, a.begin, a.end, what, s.value, s.who[it->second].first, s.who[it->second].second, b.write ? "writes" : "reads", b.begin, b.end);
+            }
+        }
+    }
+}
+void AsideCheckParcel(u32 lane, u64 number, u64 need, u64 other) {
+    if (!Core::TestDelay::PostQueueCheck()) {
+        t_rec->check_uses.clear(), t_rec->check_who.clear();
         return;
     }
-    AsideCheck::Unit unit{.value = number, .need = need};
+    AsideCheck::Unit unit{.value = number, .need = need, .other = other};
     TakeCheckUses(unit);
     std::scoped_lock lock{aside_check.m};
-    aside_check.parcels.push_back(std::move(unit));
+    for (const AsideCheck::Unit& s : aside_check.past[lane ^ 1]) { // the other side lane: neither of the two waits for the other
+        if (s.value > other && number > s.other && s.need <= need + 12) {
+            CompareUnits("parcel of the other side lane", unit, s);
+        }
+    }
+    aside_check.past[lane].push_back(unit);
+    while (aside_check.past[lane].size() > 6) {
+        aside_check.past[lane].pop_front();
+    }
+    aside_check.parcels[lane].push_back(std::move(unit));
 }
 void AsideCheckStream(u64 value) {
     if (!Core::TestDelay::PostQueueCheck()) {
+        if (!t_rec->check_uses.empty() || !aside_check.stream.empty()) {
+            t_rec->check_uses.clear(), t_rec->check_who.clear();
+            std::scoped_lock lock{aside_check.m};
+            aside_check.stream.clear();
+            for (u32 l = 0; l < SideLanes; ++l) {
+                aside_check.parcels[l].clear(), aside_check.past[l].clear();
+            }
+        }
         return;
     }
     AsideCheck::Unit unit{.value = value};
     TakeCheckUses(unit);
     std::scoped_lock lock{aside_check.m};
-    const u64 waited = aside_waits[value % AsideRing].load(std::memory_order_acquire); // (what it waits for is on the queue: its parcel is in the list)
-    while (waited != 0 && !aside_check.parcels.empty() && aside_check.parcels.front().value <= waited) {
-        const AsideCheck::Unit& parcel = aside_check.parcels.front();
-        for (const AsideCheck::Unit& s : aside_check.stream) {
-            if (s.value <= parcel.need) {
-                continue;
-            }
-            c_aside_checked.fetch_add(1, std::memory_order_relaxed);
-            std::unordered_multimap<u64, size_t> by_handle;
-            for (size_t i = 0; i < s.uses.size(); ++i) {
-                by_handle.emplace(s.uses[i].handle, i);
-            }
-            for (size_t i = 0; i < parcel.uses.size(); ++i) {
-                const Use& a = parcel.uses[i];
-                for (auto [it, end] = by_handle.equal_range(a.handle); it != end; ++it) {
-                    const Use& b = s.uses[it->second];
-                    if ((!a.write && !b.write) || a.begin >= b.end || b.begin >= a.end) {
-                        continue;
-                    }
-                    c_aside_conflicts.fetch_add(1, std::memory_order_relaxed);
-                    if (aside_check.told < 60) {
-                        ++aside_check.told;
-                        LOG_ERROR(Render_Vulkan, "effects' queue: parcel {} (needs {}) shader {:#x} {} {:#x} [{:#x}, {:#x}); beside it submission {} shader {:#x} work {} {} [{:#x}, {:#x})", parcel.value, parcel.need,
-                                  parcel.who[i].first, a.write ? "writes" : "reads", a.handle, a.begin, a.end, s.value, s.who[it->second].first, s.who[it->second].second, b.write ? "writes" : "reads", b.begin, b.end);
-                    }
+    for (u32 l = 0; l < SideLanes; ++l) {
+        const u64 waited = sides[l].waits[value % AsideRing].load(std::memory_order_acquire); // (what it waits for is on the queue: its parcel is in the list)
+        while (waited != 0 && !aside_check.parcels[l].empty() && aside_check.parcels[l].front().value <= waited) {
+            const AsideCheck::Unit& parcel = aside_check.parcels[l].front();
+            for (const AsideCheck::Unit& s : aside_check.stream) {
+                if (s.value > parcel.need) {
+                    CompareUnits("submission", parcel, s);
                 }
             }
+            aside_check.parcels[l].pop_front();
         }
-        aside_check.parcels.pop_front();
     }
     aside_check.stream.push_back(std::move(unit));
     while (aside_check.stream.size() > 48) {
@@ -2019,7 +2053,10 @@ void AsideCheckStream(u64 value) {
     }
 }
 /// The effects' thread: the parcel is recorded, to the card with it
-void SubmitAside(u64 number, u64 need) {
+void SubmitAside(u64 number, u64 need, u64 other) {
+    SideQueue& q = sides[t_rec->side];
+    SideQueue& beside = sides[t_rec->side ^ 1];
+    const vk::QueryPool aside_stamps = q.stamps;
     Collect();
     std::array<vk::CommandBufferSubmitInfo, 2> cmd_infos{};
     u32 cmd_count = 0;
@@ -2051,19 +2088,29 @@ void SubmitAside(u64 number, u64 need) {
     for (u64 last = last_value.load(std::memory_order_acquire); last < need; last = last_value.load(std::memory_order_acquire)) {
         last_value.wait(last, std::memory_order_acquire);
     }
-    AsideCheckParcel(number, need);
-    const vk::SemaphoreSubmitInfo wait_for{.semaphore = timeline, .value = need, .stageMask = vk::PipelineStageFlagBits2::eAllCommands};
-    const vk::SemaphoreSubmitInfo signal{.semaphore = aside_timeline, .value = number, .stageMask = vk::PipelineStageFlagBits2::eAllCommands};
-    const vk::SubmitInfo2 submit{.waitSemaphoreInfoCount = need != 0 ? 1u : 0u, .pWaitSemaphoreInfos = &wait_for, .commandBufferInfoCount = cmd_count, .pCommandBufferInfos = cmd_infos.data(),
+    if (other != 0) {
+        AwaitSideSent(t_rec->side ^ 1, other);
+    }
+    AsideCheckParcel(t_rec->side, number, need, other);
+    std::array<vk::SemaphoreSubmitInfo, 2> wait_for{};
+    u32 wait_count = 0;
+    if (need != 0) {
+        wait_for[wait_count++] = vk::SemaphoreSubmitInfo{.semaphore = timeline, .value = need, .stageMask = vk::PipelineStageFlagBits2::eAllCommands};
+    }
+    if (other != 0) {
+        wait_for[wait_count++] = vk::SemaphoreSubmitInfo{.semaphore = beside.timeline, .value = other, .stageMask = vk::PipelineStageFlagBits2::eAllCommands};
+    }
+    const vk::SemaphoreSubmitInfo signal{.semaphore = q.timeline, .value = number, .stageMask = vk::PipelineStageFlagBits2::eAllCommands};
+    const vk::SubmitInfo2 submit{.waitSemaphoreInfoCount = wait_count, .pWaitSemaphoreInfos = wait_for.data(), .commandBufferInfoCount = cmd_count, .pCommandBufferInfos = cmd_infos.data(),
                                  .signalSemaphoreInfoCount = 1, .pSignalSemaphoreInfos = &signal};
-    if (const vk::Result result = instance->GetEffectsQueue().submit2(submit); result != vk::Result::eSuccess) { // (only this thread uses the queue: no lock)
+    if (const vk::Result result = instance->GetEffectsQueue(t_rec->side).submit2(submit); result != vk::Result::eSuccess) { // (only this thread uses the queue: no lock)
         LOG_ERROR(Render_Vulkan, "vkb: the picture effects' submit failed: {}", vk::to_string(result));
     }
-    aside_sent.store(number, std::memory_order_release);
-    aside_sent.notify_all();
+    q.sent.store(number, std::memory_order_release);
+    q.sent.notify_all();
     if (t_rec->step_pool) [[unlikely]] {
         const std::scoped_lock steps_lock{StepTrace::m};
-        StepTrace::parts.push_back({t_rec->value, true, t_rec->step_pool, t_rec->step_marks, std::move(t_rec->steps), FrameTimeline::Now(), need});
+        StepTrace::parts.push_back({t_rec->value, true, t_rec->step_pool, t_rec->step_marks, std::move(t_rec->steps), FrameTimeline::Now(), need, t_rec->side});
         t_rec->steps.clear(), t_rec->step_pool = vk::QueryPool{};
     }
     t_rec->current = vk::CommandBuffer{};
@@ -2071,14 +2118,14 @@ void SubmitAside(u64 number, u64 need) {
     t_rec->segments.clear(), t_rec->pass_stamps.clear(), t_rec->draw_stamps.clear();
     t_rec->met.clear(), t_rec->trace_uses.clear();
     t_rec->uploads = 0;
-    static u64 timed = 0; // (this thread's: the newest parcel whose stamps were read)
-    for (const u64 done = instance->GetDevice().getSemaphoreCounterValue(aside_timeline).value; aside_stamps && timed < done;) {
+    static thread_local u64 timed = 0; // (the newest parcel whose stamps were read)
+    for (const u64 done = instance->GetDevice().getSemaphoreCounterValue(q.timeline).value; aside_stamps && timed < done;) {
         ++timed;
         std::array<u64, 2> t{};
         if (timed + AsideStampPairs > number && instance->GetDevice().getQueryPoolResults(aside_stamps, 2 * static_cast<u32>(timed % AsideStampPairs), 2, sizeof(t), t.data(), sizeof(u64),
                                                                                           vk::QueryResultFlagBits::e64) == vk::Result::eSuccess && t[1] >= t[0]) {
-            c_aside_gpu_ns.fetch_add(static_cast<u64>(static_cast<double>(t[1] - t[0]) * stamp_period_ns), std::memory_order_relaxed);
-            c_aside_gpu_timed.fetch_add(1, std::memory_order_relaxed);
+            q.gpu_ns.fetch_add(static_cast<u64>(static_cast<double>(t[1] - t[0]) * stamp_period_ns), std::memory_order_relaxed);
+            q.gpu_timed.fetch_add(1, std::memory_order_relaxed);
         }
     }
 }
@@ -2189,7 +2236,7 @@ u64 SubmitLocked() {
     // The question's own queue: the parcel waits for the submissions it needs (Express::need), the next submission of the stream waits for the parcel (it may use what the parcel wrote,
     // and its end means that the parcel is over too)
     static u64 lane_waited = 0; // (the stream's submissions come one at a time here)
-    std::array<vk::SemaphoreSubmitInfo, 2> waits{};
+    std::array<vk::SemaphoreSubmitInfo, 1 + SideLanes> waits{};
     u32 wait_count = 0;
     vk::SemaphoreSubmitInfo wait_for{.stageMask = vk::PipelineStageFlagBits2::eAllCommands};
     if (t_rec->lane) {
@@ -2205,9 +2252,11 @@ u64 SubmitLocked() {
         waits[wait_count++] = wait_for;
     }
     if (worker && !express) { // the picture effects' queue: the game waits here for a label of that work
-        if (const u64 parcel = aside_waits[value % AsideRing].load(std::memory_order_acquire); parcel != 0) {
-            AwaitAsideSent(parcel);
-            waits[wait_count++] = vk::SemaphoreSubmitInfo{.semaphore = aside_timeline, .value = parcel, .stageMask = vk::PipelineStageFlagBits2::eAllCommands};
+        for (u32 l = 0; l < SideLanes; ++l) {
+            if (const u64 parcel = sides[l].waits[value % AsideRing].load(std::memory_order_acquire); parcel != 0) {
+                AwaitSideSent(l, parcel);
+                waits[wait_count++] = vk::SemaphoreSubmitInfo{.semaphore = sides[l].timeline, .value = parcel, .stageMask = vk::PipelineStageFlagBits2::eAllCommands};
+            }
         }
         AsideCheckStream(value);
     }
@@ -2262,7 +2311,7 @@ u64 SubmitLocked() {
     t_rec->stamping = false;
     if (t_rec->step_pool) [[unlikely]] {
         const std::scoped_lock steps_lock{StepTrace::m};
-        StepTrace::parts.push_back({value, express, t_rec->step_pool, t_rec->step_marks, std::move(t_rec->steps), FrameTimeline::Now(), express ? 0ull : aside_waits[value % AsideRing].load(std::memory_order_relaxed)});
+        StepTrace::parts.push_back({value, express, t_rec->step_pool, t_rec->step_marks, std::move(t_rec->steps), FrameTimeline::Now(), express ? 0ull : sides[0].waits[value % AsideRing].load(std::memory_order_relaxed) * 100000 + sides[1].waits[value % AsideRing].load(std::memory_order_relaxed) % 100000});
         t_rec->steps.clear(), t_rec->step_pool = vk::QueryPool{};
     }
     t_rec->current = vk::CommandBuffer{};
@@ -2324,12 +2373,15 @@ u64 CompletedValue() {
         return 0;
     }
     u64 done = instance->GetDevice().getSemaphoreCounterValue(timeline).value;
-    static std::atomic<u64> parcels_done{0};
-    if (const u64 closed = aside_closed.load(std::memory_order_acquire); closed != 0 && parcels_done.load(std::memory_order_relaxed) < closed) { // (the effects' parcels count as part of the submissions)
-        const u64 parcels = instance->GetDevice().getSemaphoreCounterValue(aside_timeline).value;
-        parcels_done.store(parcels, std::memory_order_relaxed);
-        for (u32 i = 0; i < AsideRing && done != 0 && aside_needs[done % AsideRing].load(std::memory_order_acquire) > parcels; ++i) {
-            --done;
+    for (SideQueue& q : sides) { // (the side lanes' parcels count as part of the submissions)
+        static std::array<std::atomic<u64>, SideLanes> parcels_done{};
+        std::atomic<u64>& known = parcels_done[&q - sides.data()];
+        if (const u64 closed = q.closed.load(std::memory_order_acquire); closed != 0 && known.load(std::memory_order_relaxed) < closed) {
+            const u64 parcels = instance->GetDevice().getSemaphoreCounterValue(q.timeline).value;
+            known.store(parcels, std::memory_order_relaxed);
+            for (u32 i = 0; i < AsideRing && done != 0 && q.needs[done % AsideRing].load(std::memory_order_acquire) > parcels; ++i) {
+                --done;
+            }
         }
     }
     return done;
@@ -2493,7 +2545,8 @@ u32 Recorders() {
 struct Item {
     Job* job; ///< null: the end of the submission `value`
     u64 value;
-    u64 parcel = 0, need = 0; ///< (the picture effects' thread) the parcel, and the submission of the stream it waits for
+    u64 parcel = 0, need = 0; ///< (a side lane's thread) the parcel, and the submission of the stream it waits for
+    u64 other = 0;            ///< ... and the parcel of the other side lane
 };
 struct Worker {
     std::mutex m;
@@ -2504,7 +2557,7 @@ struct Worker {
     Rec rec;
 };
 std::array<Worker, 4> workers;
-Worker aside_worker; ///< the picture effects' (Aside)
+std::array<Worker, SideLanes> aside_workers; ///< the side lanes' (Aside)
 std::atomic<u64> closed_value{0}; ///< the last submission the resolver closed (Drain waits until it is on the queue)
 // run-ahead placeholders (2026-12-02, TLG_VKB_SPLICE_AHEAD): runners that prepare and record a worker pass's submission while the resolver goes on
 std::atomic<u32> g_ahead_open{0};   ///< runners still preparing (the resolver's in-order jobs wait until 0)
@@ -2843,16 +2896,34 @@ struct AsideStage {
     u64 number = 0;                    ///< the newest parcel
     u64 value = 0;                     ///< the submission it counts as part of
     u64 need = 0;                      ///< what the stage's parcels wait for
+    u64 other = 0;                     ///< the parcel of the other side lane they wait for
     u64 counted = 0;                   ///< the newest parcel that counts as part of a submission already closed
     u64 waited = 0;                    ///< the newest parcel a submission of the stream waits for
     u64 pending = 0;                   ///< the next submission waits for this one (0: none)
     std::unordered_map<u64, u64> ends; ///< the parcel each label ended
-} aside;
+};
+std::array<AsideStage, SideLanes> asides;
+AsideStage& aside = asides[0]; ///< the picture effects' stage uses the first
+/// The side lanes' queues, threads and timelines, once
+void StartSides() {
+    static std::once_flag started;
+    std::call_once(started, [] {
+        for (u32 l = 0; l < SideLanes; ++l) {
+            const vk::SemaphoreTypeCreateInfo type{.semaphoreType = vk::SemaphoreType::eTimeline, .initialValue = 0};
+            sides[l].timeline = instance->GetDevice().createSemaphore({.pNext = &type}).value;
+            sides[l].stamps = instance->GetDevice().createQueryPool({.queryType = vk::QueryType::eTimestamp, .queryCount = 2 * AsideStampPairs}).value;
+            std::thread{WorkerThread, AsideThread + l}.detach();
+        }
+    });
+}
 /// A submission of the stream has its value: what it waits for
 void AsideOpened(u64 value) {
-    aside_waits[value % AsideRing].store(std::exchange(aside.pending, 0ull), std::memory_order_release);
+    for (u32 l = 0; l < SideLanes; ++l) {
+        sides[l].waits[value % AsideRing].store(std::exchange(asides[l].pending, 0ull), std::memory_order_release);
+    }
 }
-void GiveAside(Item item) {
+void GiveAside(Item item, u32 lane = 0) {
+    Worker& aside_worker = aside_workers[lane];
     bool wake = false;
     {
         std::scoped_lock lock{aside_worker.m};
@@ -2863,26 +2934,30 @@ void GiveAside(Item item) {
         aside_worker.cv.notify_one();
     }
 }
-void CloseParcel() {
-    if (!aside.parcel) {
+void CloseParcel(u32 lane = 0) {
+    AsideStage& a = asides[lane];
+    if (!a.parcel) {
         return;
     }
-    aside.parcel = false;
-    GiveAside({nullptr, aside.value, aside.number, aside.need});
-    aside_closed.store(aside.number, std::memory_order_release);
+    a.parcel = false;
+    GiveAside({nullptr, a.value, a.number, a.need, a.other}, lane);
+    sides[lane].closed.store(a.number, std::memory_order_release);
+    sides[lane].parcels.fetch_add(1, std::memory_order_relaxed);
     c_aside_parcels.fetch_add(1, std::memory_order_relaxed);
 }
 /// ... and is closed: every parcel begun before now counts as part of it
 void AsideClosed(u64 value) {
-    CloseParcel();
-    aside.counted = aside.number;
-    aside_needs[value % AsideRing].store(aside.number, std::memory_order_release);
+    for (u32 l = 0; l < SideLanes; ++l) {
+        CloseParcel(l);
+        asides[l].counted = asides[l].number;
+        sides[l].needs[value % AsideRing].store(asides[l].number, std::memory_order_release);
+    }
 }
 void AddToSubmission(std::unique_ptr<Job> job);
 void WorkerThread(u32 index);
 /// At a submit of the game: parcels made since the last submission of the stream count as part of one that is not there yet. It is made, empty: whoever waits for this submit waits for them too
 void CoverParcels() {
-    if (open_worker != nullptr || aside.number <= aside.counted) {
+    if (open_worker != nullptr || (asides[0].number <= asides[0].counted && asides[1].number <= asides[1].counted)) {
         return;
     }
     auto nothing = std::make_unique<TransitionJob>();
@@ -2892,12 +2967,12 @@ void CoverParcels() {
     aside.open = open;
 }
 u64 CloseSubmission();
-void AsideWaitFor(u64 parcel) {
-    if (parcel <= aside.waited) {
+void AsideWaitFor(u64 parcel, u32 lane = 0) {
+    if (parcel <= asides[lane].waited) {
         return;
     }
     (void)CloseSubmission(); // (what is drawn so far goes, beside the effects)
-    aside.pending = aside.waited = parcel;
+    asides[lane].pending = asides[lane].waited = parcel;
     c_aside_waits.fetch_add(1, std::memory_order_relaxed);
 }
 void AsideAdd(std::unique_ptr<Job> job) {
@@ -2970,10 +3045,7 @@ void AsideMark(u8 mark, u64 label) {
     }
     static std::once_flag started;
     std::call_once(started, [] {
-        const vk::SemaphoreTypeCreateInfo type{.semaphoreType = vk::SemaphoreType::eTimeline, .initialValue = 0};
-        aside_timeline = instance->GetDevice().createSemaphore({.pNext = &type}).value;
-        aside_stamps = instance->GetDevice().createQueryPool({.queryType = vk::QueryType::eTimestamp, .queryCount = 2 * AsideStampPairs}).value;
-        std::thread{WorkerThread, AsideThread}.detach();
+        StartSides();
         LOG_INFO(Render_Vulkan, "vkb: the picture effects run on a compute queue of their own, beside the drawing");
     });
     aside.need = CloseSubmission();
@@ -2992,15 +3064,15 @@ void AsideMark(u8 mark, u64 label) {
 //   the memory (`learned`)
 // The parcels are those of the picture effects' queue above (one thread records them, one timeline).
 namespace Lanes {
-constexpr u64 LightPrograms[] = {
+constexpr std::pair<u64, u32> LightPrograms[] = {
 #include "native/native_card_lane_shaders.inc"
 };
 struct Touch {
-    u64 begin, end, at; ///< `at`: the submission's value (main), the parcel's number (side)
+    u64 begin, end, at; ///< `at`: the submission's value (main), the parcel's number (a side lane)
     bool write;
 };
 struct Memory {
-    boost::container::small_vector<Touch, 3> lane[2]; ///< 0 main, 1 side
+    boost::container::small_vector<Touch, 3> lane[1 + SideLanes]; ///< 0 main, 1 and 2 the side lanes
 };
 struct Learned {
     std::unordered_map<u64, std::pair<u64, bool>> memory; ///< by handle: the last pass of this kind that used it, and whether it wrote it
@@ -3038,9 +3110,11 @@ std::map<std::tuple<u32, u64, u64>, u64> why; ///< (what waited: 0 main for side
 bool On() {
     return Core::TestDelay::CardLanes() && instance != nullptr && instance->HasEffectsQueue() && Recorders() > 1;
 }
-bool Light(u64 program) {
-    static const std::unordered_set<u64> set(std::begin(LightPrograms), std::end(LightPrograms));
-    return program != 0 && set.contains(program);
+/// The side lane of a compute program, 0: the main lane
+u32 LaneOf(u64 program) {
+    static const std::unordered_map<u64, u32> map(std::begin(LightPrograms), std::end(LightPrograms));
+    const auto it = map.find(program);
+    return it != map.end() ? it->second : 0u;
 }
 /// Memory the card never writes, or whose contents nobody means
 bool Ignored(u64 handle) {
@@ -3130,25 +3204,24 @@ void TakeFinished() {
 }
 void Prune() {
     const u64 done = CompletedValue();
-    const u64 parcels = aside_timeline ? instance->GetDevice().getSemaphoreCounterValue(aside_timeline).value : 0;
+    const std::array<u64, 1 + SideLanes> over{done, sides[0].timeline ? instance->GetDevice().getSemaphoreCounterValue(sides[0].timeline).value : 0,
+                                              sides[1].timeline ? instance->GetDevice().getSemaphoreCounterValue(sides[1].timeline).value : 0};
     std::erase_if(memory, [&](auto& e) {
-        auto &m = e.second.lane[0], &a = e.second.lane[1];
-        m.erase(std::remove_if(m.begin(), m.end(), [&](const Touch& t) { return t.at <= done; }), m.end());
-        a.erase(std::remove_if(a.begin(), a.end(), [&](const Touch& t) { return t.at <= parcels; }), a.end());
-        return m.empty() && a.empty();
+        bool empty = true;
+        for (u32 l = 0; l < over.size(); ++l) {
+            auto& list = e.second.lane[l];
+            list.erase(std::remove_if(list.begin(), list.end(), [&](const Touch& t) { return t.at <= over[l]; }), list.end());
+            empty &= list.empty();
+        }
+        return empty;
     });
 }
-void Start() {
-    static std::once_flag started;
-    std::call_once(started, [] {
-        if (!aside_timeline) {
-            const vk::SemaphoreTypeCreateInfo type{.semaphoreType = vk::SemaphoreType::eTimeline, .initialValue = 0};
-            aside_timeline = instance->GetDevice().createSemaphore({.pNext = &type}).value;
-            aside_stamps = instance->GetDevice().createQueryPool({.queryType = vk::QueryType::eTimestamp, .queryCount = 2 * AsideStampPairs}).value;
-            std::thread{WorkerThread, AsideThread}.detach();
-        }
-        LOG_INFO(Render_Vulkan, "vkb: two lanes on the card: the light tasks beside the drawing");
-    });
+/// The main lane, or side lane `from`, comes after everything the side lanes have so far
+void AfterAllSides() {
+    for (u32 l = 0; l < SideLanes; ++l) {
+        CloseParcel(l);
+        AsideWaitFor(asides[l].number, l);
+    }
 }
 /// A job of the stream, in the order of the calls. True: it went to the side lane. False: it goes to the main lane, whose submission is cut and waits where it has to
 bool Place(std::unique_ptr<Job>& job) {
@@ -3156,14 +3229,13 @@ bool Place(std::unique_ptr<Job>& job) {
     if (!on) {
         if (was_on) { // switched off: the main lane waits for what the side lane still has
             was_on = false;
-            CloseParcel();
-            AsideWaitFor(aside.number);
+            AfterAllSides();
             memory.clear(), placed.clear();
         }
         return false;
     }
     if (!was_on) { // from here on: what the main lane did before now counts as touching everything
-        Start();
+        StartSides();
         was_on = true, memory.clear(), placed.clear();
         for (Learned& l : learned) {
             l = {};
@@ -3184,15 +3256,13 @@ bool Place(std::unique_ptr<Job>& job) {
     for (const Transition& t : job->transitions) {
         uses.push_back(ImageUse(t.image, true));
     }
-    u64 by_main = 0, by_side = 0;
+    u64 by_main = 0;
+    std::array<u64, SideLanes> by_side{};
     const Work w = job->work;
     const u32 kind = std::min<u32>(static_cast<u32>(w), Kinds - 1);
     if (!says) {
         c_unsaid.fetch_add(1, std::memory_order_relaxed);
-        CloseParcel();
-        if (aside.number > aside.waited) {
-            AsideWaitFor(aside.number);
-        }
+        AfterAllSides();
         wall_here = true;
         c_main[kind].fetch_add(1, std::memory_order_relaxed);
         c_ns.fetch_add(SteadyNs() - t0, std::memory_order_relaxed);
@@ -3202,61 +3272,65 @@ bool Place(std::unique_ptr<Job>& job) {
     for (const Use& u : uses) {
         where.push_back(u.handle == 0 || u.handle == ring || u.handle == nothing ? nullptr : &memory[u.handle]);
     }
-    const u64 after_side = After(1, &by_side);
-    bool side = false;
+    const std::array<u64, 1 + SideLanes> after{After(0, &by_main), After(1, &by_side[0]), After(2, &by_side[1])};
+    u32 lane = 0;
     if (job->locked && job->query == 0 && !job->graphics_only && job->queue != QuestionQueue) {
         if (w == Work::Dispatch) {
-            side = Light(job->Program());
-        } else if (w == Work::Copy || w == Work::CopyBuffer || w == Work::CopyGds || w == Work::Fill || w == Work::UploadCpuWritten) {
-            side = after_side != 0; // a copy goes where its memory is used
+            lane = LaneOf(job->Program());
+        } else if (w == Work::Copy || w == Work::CopyBuffer || w == Work::CopyGds || w == Work::Fill || w == Work::UploadCpuWritten) { // a copy goes where its memory is used
+            lane = after[1] != 0 ? 1 : after[2] != 0 ? 2 : 0;
+            if (open_worker != nullptr && after[0] == open_value) { // (its other end is in the open submission of the main lane: there)
+                lane = 0;
+            }
         }
-        if (side && !Upload::Done()) { // (first contents still on their way in the upload batch, which has no number of the stream)
-            side = false;
+        if (lane != 0 && !Upload::Done()) { // (first contents still on their way in the upload batch, which has no number of the stream)
+            lane = 0;
             c_uploads.fetch_add(1, std::memory_order_relaxed);
         }
     }
-    u64 after_main = 0;
-    if (side) {
-        after_main = After(0, &by_main);
-        if (w != Work::Dispatch && open_worker != nullptr && after_main == open_value) {
-            side = false; // (a copy whose other end is in the open submission of the main lane stays there)
-        }
-    }
-    if (side) {
-        after_main = std::max(after_main, wall);
-        if (after_main > aside.need) {
-            CloseParcel();
+    if (lane != 0) {
+        const u32 l = lane - 1, o = l ^ 1;
+        AsideStage& a = asides[l];
+        const u64 after_main = std::max(after[0], wall), after_other = after[1 + o];
+        if (after_main > a.need || after_other > a.other) {
+            CloseParcel(l);
+            if (after_other > a.other && asides[o].parcel && after_other == asides[o].number) {
+                CloseParcel(o);
+                Because(2, *job, by_side[o]);
+            }
             if (open_worker != nullptr && after_main >= open_value) {
                 Because(1, *job, by_main);
                 c_cuts_main.fetch_add(1, std::memory_order_relaxed);
                 (void)CloseSubmission();
             }
             c_cuts_side.fetch_add(1, std::memory_order_relaxed);
-            aside.need = after_main;
+            a.need = std::max(a.need, after_main), a.other = std::max(a.other, after_other);
         }
-        if (!aside.parcel) {
-            aside.parcel = true;
-            ++aside.number;
-            aside.value = open_worker != nullptr ? open_value : next_value.load(std::memory_order_relaxed) + 1;
+        if (!a.parcel) {
+            a.parcel = true;
+            ++a.number;
+            a.value = open_worker != nullptr ? open_value : next_value.load(std::memory_order_relaxed) + 1;
         }
         for (size_t i = 0; i < uses.size(); ++i) {
             if (where[i] != nullptr) {
-                Note(*where[i], 1, uses[i], aside.number);
+                Note(*where[i], lane, uses[i], a.number);
             }
         }
-        ++aside.jobs;
+        ++a.jobs;
         c_side[kind].fetch_add(1, std::memory_order_relaxed);
-        GiveAside({job.release(), aside.value, aside.number, aside.need});
+        GiveAside({job.release(), a.value, a.number, a.need, a.other}, l);
         c_aside_jobs.fetch_add(1, std::memory_order_relaxed);
         c_ns.fetch_add(SteadyNs() - t0, std::memory_order_relaxed);
         return true;
     }
-    if (after_side > aside.waited) {
-        if (aside.parcel && after_side == aside.number) {
-            CloseParcel();
+    for (u32 l = 0; l < SideLanes; ++l) {
+        if (after[1 + l] > asides[l].waited) {
+            if (asides[l].parcel && after[1 + l] == asides[l].number) {
+                CloseParcel(l);
+            }
+            Because(0, *job, by_side[l]);
+            AsideWaitFor(after[1 + l], l);
         }
-        Because(0, *job, by_side);
-        AsideWaitFor(after_side);
     }
     note = true;
     c_main[kind].fetch_add(1, std::memory_order_relaxed);
@@ -3283,10 +3357,12 @@ void PassPlaced() {
     if (!was_on) {
         return;
     }
-    CloseParcel();
-    if (aside.number > aside.waited) {
-        aside.pending = aside.waited = aside.number;
-        c_passes_wait.fetch_add(1, std::memory_order_relaxed);
+    for (u32 l = 0; l < SideLanes; ++l) {
+        CloseParcel(l);
+        if (asides[l].number > asides[l].waited) {
+            asides[l].pending = asides[l].waited = asides[l].number;
+            c_passes_wait.fetch_add(1, std::memory_order_relaxed);
+        }
     }
 }
 /// (the runner) what its jobs use, by handle
@@ -3490,11 +3566,11 @@ void Resolve(std::unique_ptr<Job> job) {
     AddToSubmission(std::move(job));
 }
 void WorkerThread(u32 index) {
-    Common::SetCurrentThreadName(index == AsideThread ? "vkb:Effects" : index == 0 ? "vkb:Record1" : index == 1 ? "vkb:Record2" : index == 2 ? "vkb:Record3" : "vkb:Record4");
+    Common::SetCurrentThreadName(index == AsideThread ? "vkb:Side1" : index == AsideThread + 1 ? "vkb:Side2" : index == 0 ? "vkb:Record1" : index == 1 ? "vkb:Record2" : index == 2 ? "vkb:Record3" : "vkb:Record4");
     on_recorder = true;
-    Worker& w = index == AsideThread ? aside_worker : workers[index];
+    Worker& w = index >= AsideThread ? aside_workers[index - AsideThread] : workers[index];
     t_rec = &w.rec;
-    t_rec->aside = index == AsideThread;
+    t_rec->aside = index >= AsideThread, t_rec->side = index >= AsideThread ? index - AsideThread : 0;
     std::vector<Item> mine;
     for (;;) {
         {
@@ -3511,7 +3587,7 @@ void WorkerThread(u32 index) {
         for (const Item& item : mine) {
             t_rec->value = item.value, t_rec->aside_number = item.parcel;
             if (item.job == nullptr && item.parcel != 0) {
-                SubmitAside(item.parcel, item.need);
+                SubmitAside(item.parcel, item.need, item.other);
                 t_rec->ran = 0;
             } else if (item.job != nullptr) {
                 ++t_rec->ran;
@@ -4873,7 +4949,7 @@ nlohmann::json StepList(u32 ms, bool every) {
             }
             steps.push_back({s.work, s.queue, s.waits, fmt::format("{:x}", s.tag), s.weight, s.flags, s.pass, s.width, s.height, s.colors, s.depth, at(s.first), at(s.free), at(s.last), uses});
         }
-        out.push_back({{"value", p.value}, {"lane", p.lane}, {"read", read}, {"sent", clock.first + static_cast<double>(p.sent) / 1000.0 - clock.second}, {"after", p.after}, {"steps", std::move(steps)}});
+        out.push_back({{"value", p.value}, {"lane", p.lane}, {"read", read}, {"sent", clock.first + static_cast<double>(p.sent) / 1000.0 - clock.second}, {"after", p.after}, {"side", p.side}, {"steps", std::move(steps)}});
         instance->GetDevice().destroyQueryPool(p.pool);
     }
     StepTrace::parts.clear();
@@ -4913,7 +4989,7 @@ void EffectsEnd() {
     AsideNote(MarkAsideEnd, 0);
 }
 void EffectsWait(u64 label) {
-    if (aside_closed.load(std::memory_order_relaxed) != 0 || Core::TestDelay::PostQueue()) {
+    if (SideUsed() || Core::TestDelay::PostQueue()) {
         AsideNote(MarkAsideWait, label);
     }
 }
@@ -4921,7 +4997,7 @@ nlohmann::json EffectsReport() {
     return {{"on", Core::TestDelay::PostQueue()}, {"queue", instance != nullptr && instance->HasEffectsQueue()}, {"stages", c_aside_stages.load()}, {"jobs", c_aside_jobs.load()}, {"parcels", c_aside_parcels.load()},
             {"waits", c_aside_waits.load()}, {"breaks", c_aside_breaks.load()}, {"break_kinds", [] { nlohmann::json j = nlohmann::json::array(); for (const auto& n : c_aside_break_kinds) { j.push_back(n.load()); } return j; }()},
             {"last_break_jobs_before_queue_layouts_recorded_writes", {aside_last_break.load() >> 32, aside_last_break.load() >> 16 & 0xffff, aside_last_break.load() >> 8 & 0xff, aside_last_break.load() & 0xff, aside_last_break_writes.load()}}, {"refused", {{"upload_on_its_way", c_aside_refused_upload.load()}, {"held_work_in_front", c_aside_refused_held.load()}}},
-            {"nobody_waited", c_aside_late_waits.load()}, {"card_ms", static_cast<double>(c_aside_gpu_ns.load()) / 1e6}, {"card_timed_parcels", c_aside_gpu_timed.load()},
+            {"nobody_waited", c_aside_late_waits.load()}, {"card_ms", static_cast<double>(sides[0].gpu_ns.load()) / 1e6}, {"card_timed_parcels", sides[0].gpu_timed.load()},
             {"recorder_waited_ms", static_cast<double>(c_aside_cpu_wait_ns.load()) / 1e6}, {"check", {{"on", Core::TestDelay::PostQueueCheck()}, {"pairs", c_aside_checked.load()}, {"meet", c_aside_conflicts.load()}}}};
 }
 
@@ -4935,8 +5011,8 @@ nlohmann::json LanesReport(bool full) {
     };
     nlohmann::json out{{"on", Lanes::On()}, {"side", list(Lanes::c_side)}, {"main", list(Lanes::c_main)}, {"parcels", c_aside_parcels.load()}, {"waits_main", c_aside_waits.load()},
                        {"cuts_main", Lanes::c_cuts_main.load()}, {"cuts_side", Lanes::c_cuts_side.load()}, {"unsaid", Lanes::c_unsaid.load()}, {"kept_for_uploads", Lanes::c_uploads.load()},
-                       {"passes_wait", Lanes::c_passes_wait.load()}, {"planner_ms", static_cast<double>(Lanes::c_ns.load()) / 1e6}, {"side_card_ms", static_cast<double>(c_aside_gpu_ns.load()) / 1e6},
-                       {"side_card_parcels", c_aside_gpu_timed.load()}, {"submissions", c_r4a_submissions.load()},
+                       {"passes_wait", Lanes::c_passes_wait.load()}, {"planner_ms", static_cast<double>(Lanes::c_ns.load()) / 1e6}, {"side_card_ms", static_cast<double>(sides[0].gpu_ns.load() + sides[1].gpu_ns.load()) / 1e6}, {"parcels_1", sides[0].parcels.load()}, {"parcels_2", sides[1].parcels.load()}, {"card_ms_1", static_cast<double>(sides[0].gpu_ns.load()) / 1e6}, {"card_ms_2", static_cast<double>(sides[1].gpu_ns.load()) / 1e6},
+                       {"side_card_parcels", sides[0].gpu_timed.load() + sides[1].gpu_timed.load()}, {"submissions", c_r4a_submissions.load()},
                        {"recorder_waited_ms", static_cast<double>(c_aside_cpu_wait_ns.load()) / 1e6}, {"check", {{"on", Core::TestDelay::PostQueueCheck()}, {"pairs", c_aside_checked.load()}, {"meet", c_aside_conflicts.load()}}}};
     if (full) {
         nlohmann::json rows = nlohmann::json::array();
@@ -4951,7 +5027,7 @@ nlohmann::json LanesReport(bool full) {
         std::ranges::sort(top, std::greater{});
         for (size_t i = 0; i < std::min<size_t>(top.size(), 60); ++i) {
             const auto& [what, program, handle] = top[i].second;
-            rows.push_back({top[i].first, what == 0 ? "main waits for side" : "side waits for main", fmt::format("{:x}", program), Core::Vkb::DescribeHandle(handle)});
+            rows.push_back({top[i].first, what == 0 ? "main waits for side" : what == 1 ? "side waits for main" : "side waits for the other side", fmt::format("{:x}", program), Core::Vkb::DescribeHandle(handle)});
         }
         out["why"] = std::move(rows);
     }
@@ -4979,7 +5055,9 @@ void Drain() {
         for (u64 last = last_value.load(std::memory_order_acquire); last < target; last = last_value.load(std::memory_order_acquire)) {
             last_value.wait(last, std::memory_order_acquire);
         }
-        AwaitAsideSent(aside_closed.load(std::memory_order_acquire));
+        for (u32 l = 0; l < SideLanes; ++l) {
+            AwaitSideSent(l, sides[l].closed.load(std::memory_order_acquire));
+        }
     }
     c_drains.fetch_add(1, std::memory_order_relaxed);
     c_drain_us.fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed);
@@ -4998,11 +5076,12 @@ void Wait(u64 value) {
             return;
         }
     }
-    if (const u64 parcel = aside_needs[value % AsideRing].load(std::memory_order_acquire); parcel != 0 && aside_closed.load(std::memory_order_acquire) >= parcel) { // (the effects' parcels that count as part of it)
-        while (device.getSemaphoreCounterValue(aside_timeline).value < parcel) {
-            const vk::SemaphoreWaitInfo wait{.semaphoreCount = 1, .pSemaphores = &aside_timeline, .pValues = &parcel};
+    for (SideQueue& q : sides) {
+        const u64 parcel = q.needs[value % AsideRing].load(std::memory_order_acquire);
+        while (parcel != 0 && q.closed.load(std::memory_order_acquire) >= parcel && device.getSemaphoreCounterValue(q.timeline).value < parcel) { // (the parcels that count as part of it)
+            const vk::SemaphoreWaitInfo wait{.semaphoreCount = 1, .pSemaphores = &q.timeline, .pValues = &parcel};
             if (device.waitSemaphores(wait, 100'000'000ull) == vk::Result::eErrorDeviceLost) {
-                LOG_ERROR(Render_Vulkan, "vkb: device lost while waiting for the picture effects");
+                LOG_ERROR(Render_Vulkan, "vkb: device lost while waiting for a side lane");
                 return;
             }
         }

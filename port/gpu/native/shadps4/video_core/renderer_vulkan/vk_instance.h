@@ -92,8 +92,8 @@ public:
     [[nodiscard]] bool HasEffectsQueue() const {
         return has_effects_queue;
     }
-    vk::Queue GetEffectsQueue() const {
-        return effects_queue;
+    vk::Queue GetEffectsQueue(u32 lane = 0) const { ///< (two of them: the side lanes of issue 91)
+        return effects_queues[lane];
     }
     [[nodiscard]] vk::SharingMode ImageSharing() const {
         return has_effects_queue ? vk::SharingMode::eConcurrent : vk::SharingMode::eExclusive;
@@ -615,7 +615,7 @@ private:
     bool has_async_queue{};
     vk::Queue question_queue;
     bool has_question_queue{};
-    vk::Queue effects_queue;
+    std::array<vk::Queue, 2> effects_queues{};
     bool has_effects_queue{};
     u32 question_family{0};
     u32 question_priority{0}; ///< 0 as the others, 1 high, 2 realtime (VK_KHR_global_priority)
