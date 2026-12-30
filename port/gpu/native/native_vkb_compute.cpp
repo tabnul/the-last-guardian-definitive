@@ -2082,8 +2082,8 @@ ComputeThreadState& CT() {
 thread_local bool t_draws = false; ///< the game's drawing thread
 thread_local Run* t_run = nullptr; ///< its open run
 /// Mode 3, the default: by itself. The compute thread pays where the drawing thread is what a picture waits for (heaviest scene, RTX 4090: +7 to +9 % pictures), and costs a little where it is
-/// not (spears: 0 to -3 %). So: on when the drawing thread works more than 88 % of the time, off again below 58 %. Looked at every 0.7 s, on that thread itself (NoteFlip)
-constexpr u32 ModeAuto = 3, AutoOnAbove = 88, AutoOffBelow = 58; // (on, it takes about 20 points off that thread: 94 to 73 in the heaviest scene; the two must lie further apart than that)
+/// not (spears: 0 to -3 %). So: on when the drawing thread works more than 88 % of the time, off again below 82 %, twice in a row. Looked at every 0.7 s, on that thread itself (NoteFlip)
+constexpr u32 ModeAuto = 3, AutoOnAbove = 88, AutoOffBelow = 82; // (with it on the heaviest scene still shows 93 %, for its pictures get shorter; spears 78 %, without it 69 to 78 %)
 std::atomic<bool> auto_on{false};
 std::atomic<u32> auto_busy{0}; ///< the last look, percent
 std::atomic<u64> auto_changes{0};
@@ -2432,9 +2432,12 @@ void DrawingThread() {
         const u32 busy = static_cast<u32>(std::min<u64>(100 * (cpu - cpu_before) / (now - wall_before), 100));
         const bool on = auto_on.load(std::memory_order_relaxed), want = busy > (on ? AutoOffBelow : AutoOnAbove);
         auto_busy.store(busy, std::memory_order_relaxed);
-        if (on != want) {
+        thread_local u32 in_a_row = 0; // (one look alone may be a loading screen's end)
+        in_a_row = on != want ? in_a_row + 1 : 0;
+        if (in_a_row == 2) {
             auto_on.store(want, std::memory_order_relaxed);
             auto_changes.fetch_add(1, std::memory_order_relaxed);
+            in_a_row = 0;
         }
     }
     wall_before = now, cpu_before = cpu;
