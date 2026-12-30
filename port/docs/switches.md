@@ -127,6 +127,7 @@ The game loader: files, audio, input, system calls, game fixes and crash reports
 | `TLG_INPUT_STICK_RUNS` | `0` = off (default on) | debug | Keeps the stick's run counters at the game's 30 Hz pace above 30 FPS (input update). |
 | `TLG_PHYSICS_CARRY` | `0` = off (default on) | debug | The physics step's dropped rest of a whole 1/360 s unit is carried into the next frame (used when the exact step is off). |
 | `TLG_PHYSICS_EXACT` | `0` = off (default on) | debug | The physics world moves by the exact frame time (fractional units split into whole sub-steps); 0 = whole units with the rest carried (`TLG_PHYSICS_CARRY`). |
+| `TLG_WAIT_NAP` | `0` = off (default), `1` = on, other numbers = microseconds awake first | test | The game's two waits for the render thread's frame data (the frame post and SceneDraw) sleep in short naps instead of holding a core: awake 1,000 us (or the number given), then about 0.5 ms naps on Windows. Live: `/test_delay?wait_nap=`; counters: `/new_engine?scene=1` frame_waits. |
 
 ## Settings, menu, Lua and overlay
 

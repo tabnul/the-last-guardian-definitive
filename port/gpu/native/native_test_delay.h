@@ -147,6 +147,9 @@ inline std::atomic<bool> doorbell_old_lock{false};
 /// Pause instructions looked for work before sleeping: the resolver (?resolver_spin=, start TLG_VKB_RESOLVER_SPIN, 2000), vkb:Compute (?compute_spin=, 2000),
 /// vkb:Question while a parcel is open (?question_spin=, 20000)
 [[nodiscard]] u32 ResolverSpin();
+/// The game's two waits for the frame data's state word (?wait_nap=, start TLG_WAIT_NAP): 0 the game's loop (default), 1 pauses for 1,000 us and then naps,
+/// N > 1 pauses for N us first
+[[nodiscard]] u32 WaitNap();
 [[nodiscard]] u32 ComputeSpin();
 [[nodiscard]] u32 QuestionSpin();
 /// Run-ahead placeholders (TLG_VKB_SPLICE_AHEAD, default 1 since 2026-12-02, =0 the resolver waits at each placeholder as before; /test_delay?ahead=0|1): the resolver does not wait at a worker pass still being made

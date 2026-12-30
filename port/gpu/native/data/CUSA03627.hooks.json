@@ -3739,6 +3739,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "FramePost",
+      "ghidra": "0x1d0afa0",
+      "mode": "call",
+      "handler": "frame_post",
+      "expect": "554889e541565348"
+    },
+    {
       "name": "SceneDrawTask",
       "ghidra": "0x1d0d4d0",
       "mode": "call",

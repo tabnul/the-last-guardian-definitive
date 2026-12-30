@@ -32,6 +32,7 @@
 #include "native/native_test_delay.h"
 #include "native/new_engine/engine.h"
 #include "native/new_engine/workers.h"
+#include "native/vkb_core/vkb_precise_wait.h"
 
 namespace Core::NativeDraw {
 void SlotRingAround(u64 frame, void (*body)(void*), void* ctx);
@@ -3563,6 +3564,45 @@ void RestoreObjects(std::vector<SavedBlock>& saved) {
     saved.clear();
 }
 
+std::atomic<u64> frame_waits_napped{0}, frame_naps{0};
+/// A task's wait for the render thread's word in the frame data. TLG_WAIT_NAP: pauses for a while, then a nap between two looks, so that a long wait (at 30 FPS:
+/// most of the picture) does not burn a core. The word is written by the game's own render thread, with no hook of ours at the store, so nobody can wake the
+/// sleeper: a nap may end up to its own length late, which is why a wait that ends soon (full speed) stays awake
+template <typename Ready>
+void NapUntil(Ready&& ready, u32 setting) {
+    const u32 awake_us = setting == 1 ? 1000u : setting;
+    const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(awake_us);
+    while (!ready()) {
+        if (std::chrono::steady_clock::now() < until) {
+            for (u32 i = 0; i < 32; ++i) {
+                _mm_pause();
+            }
+            continue;
+        }
+        frame_waits_napped.fetch_add(1, std::memory_order_relaxed);
+        do {
+            frame_naps.fetch_add(1, std::memory_order_relaxed);
+            VkbVulkan::Nap();
+        } while (!ready());
+    }
+}
+/// 0x01d0afa0, whole (RenderFrameTask): the frame data goes to the render thread, and this task ends when that thread has begun with it (state 2 or more)
+u64 PS4_SYSV_ABI FramePost(u64, u64, u64, u64, u64, u64, u64, u64) {
+    const u64 app = R<u64>(Global(App));
+    const u64 fd = R<u64>(app + 0x58 + 8ull * R<u32>(app + 0x88));
+    W<u32>(fd + 0x31efc, 0);
+    CallA(0x01c551a0, fd);
+    std::atomic_ref<s32> state(*reinterpret_cast<s32*>(fd + 0x31ef8));
+    const auto begun = [&] { return state.load(std::memory_order_acquire) > 1; };
+    if (const u32 nap = Core::TestDelay::WaitNap(); nap != 0) {
+        NapUntil(begun, nap);
+    } else {
+        while (!begun()) { // (the game's loop: no pause)
+        }
+    }
+    return R<u64>(R<u64>(Global(0x02700698))); // (what the game's own leaves in the register: its stack guard)
+}
+
 u64 PS4_SYSV_ABI SceneDrawTask(u64, u64, u64, u64, u64, u64, u64, u64) {
     if (Off("task")) {
         return 0;
@@ -3575,8 +3615,12 @@ u64 PS4_SYSV_ABI SceneDrawTask(u64, u64, u64, u64, u64, u64, u64, u64) {
     std::atomic_ref<u32> state(*reinterpret_cast<u32*>(fd + 0x31ef8));
     if (state.load(std::memory_order_acquire) != 0) {
         const Timed timed{Part::WaitFrame};
-        while (state.load(std::memory_order_acquire) != 3) {
-            _mm_pause();
+        if (const u32 nap = Core::TestDelay::WaitNap(); nap != 0) {
+            NapUntil([&] { return state.load(std::memory_order_acquire) == 3; }, nap);
+        } else {
+            while (state.load(std::memory_order_acquire) != 3) {
+                _mm_pause();
+            }
         }
     }
     state.store(1, std::memory_order_release);
@@ -3600,6 +3644,9 @@ u64 PS4_SYSV_ABI SceneDrawTask(u64, u64, u64, u64, u64, u64, u64, u64) {
 
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
+    if (n == "frame_post") {
+        return reinterpret_cast<u64>(&FramePost);
+    }
     if (n == "scene_draw_task") {
         return reinterpret_cast<u64>(&SceneDrawTask);
     }
@@ -3638,7 +3685,8 @@ nlohmann::json Report() {
             split_us[PartNames[i]] = static_cast<double>(split[i].load()) / per_us;
         }
     }
-    return {{"shared_out", SceneBatches::Report()}, {"split_us_sum", split_us}, {"batches", {{"runs", batch_runs.load()}, {"heads", batch_heads.load()}, {"render_objects_made", batch_objects.load()},
+    return {{"frame_waits", {{"napped", frame_waits_napped.load()}, {"naps", frame_naps.load()}}},
+            {"shared_out", SceneBatches::Report()}, {"split_us_sum", split_us}, {"batches", {{"runs", batch_runs.load()}, {"heads", batch_heads.load()}, {"render_objects_made", batch_objects.load()},
                          {"constants_ours", constants_ours.load()}, {"constants_engine", constants_engine.load()},
                          {"verify_runs", batch_verify_runs.load()}, {"verify_diffs", batch_verify_diffs.load()},
                          {"diff_kinds", {batch_diff_kind[0].load(), batch_diff_kind[1].load(), batch_diff_kind[2].load(), batch_diff_kind[3].load(), batch_diff_kind[4].load(), batch_diff_kind[5].load()}}}},
