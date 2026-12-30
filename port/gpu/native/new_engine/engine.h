@@ -26,7 +26,7 @@ enum class Part : u32 {
     // 2 was "do not wait for the card's answer": the boy on Trico stood still for a step now and then (grip test, 26 December 2026). Not brought over
     Decide = 16,  ///< our own deciding part of a character's animation (decide.cpp; off)
     Slices = 4,   ///< the walks over the bodies before and after the physics in small portions for whoever is free
-    MainWorks = 8, ///< the main thread runs jobs too while a step runs (no gain on the laptop, 26 December 2026: off unless asked for)
+    MainWorks = 8, ///< the main thread runs jobs too while a step runs. Do not use: the game crashes when the boy takes hold of Trico (job 0x01272510 on the main thread, 30 December 2026); no gain either
     Bodies = 32,  ///< the bodies around the physics step: both lists in one go, shared out by our workers instead of the game's jobs, and the flat list at the end of the physics
     Scripts = 64, ///< the scripts reach the game's objects the short way (scripts.cpp)
     Scene = 128,  ///< SceneDraw's draw batches made by all free threads (scene_batches.inc)
@@ -38,7 +38,7 @@ enum class Part : u32 {
     Waits = 16384,    ///< waits inside a step that are longer than what is waited for (waits.cpp; off)
     Birds = 32768,    ///< the bird head's ray trace and segment lists in more portions (bird_rays.cpp; off)
 };
-constexpr u32 AllParts = 2045 | 4096 | 8192 | 16384 | 32768, UsualParts = 1509;
+constexpr u32 AllParts = 2037 | 4096 | 8192 | 16384 | 32768, UsualParts = 1509;
 /// On, and this part of it as well (TLG_NE_PARTS, /new_engine?parts=bits; UsualParts by default). A change counts from the next step on
 [[nodiscard]] bool Has(Part part);
 /// TLG_NEW_ENGINE=1 was set. Only then the hooks with a "new_engine_" handler are made: without it nothing of this costs anything
