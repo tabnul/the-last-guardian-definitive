@@ -112,6 +112,7 @@ std::atomic<bool> gbuf_half{false};
 std::atomic<bool> gskip{false};
 std::atomic<int> par_decal{-1}, par_decal_min{-1};
 std::atomic<int> par_replay{-1}, par_replay_passes{-1}, par_replay_min{-1}, par_sun{-1};
+std::atomic<bool> skip_list{true};
 std::atomic<int> compute_thread{-1};
 // how long (pause instructions) a thread of ours looks for work before it sleeps
 std::atomic<u32> resolver_spin{[] { const char* e = std::getenv("TLG_VKB_RESOLVER_SPIN"); return e != nullptr ? static_cast<u32>(std::strtoul(e, nullptr, 10)) : 500u; }()};
@@ -735,6 +736,9 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     if (const auto it = p.find("question_spin"); it != p.end()) {
         question_spin.store(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 10)), std::memory_order_relaxed);
     }
+    if (const auto it = p.find("skip_list"); it != p.end()) {
+        skip_list.store(it->second == "1", std::memory_order_relaxed);
+    }
     if (const auto it = p.find("par_sun"); it != p.end()) {
         par_sun.store(std::atoi(it->second.c_str()), std::memory_order_relaxed);
     }
@@ -1354,6 +1358,9 @@ void RegisterTask(u32 id, const char* name) {
     }
 }
 
+bool SkipList() {
+    return skip_list.load(std::memory_order_relaxed);
+}
 bool SkipDispatch(u64 groups, bool indirect, u64 hash) {
     const u64 below = skip_below.load(std::memory_order_relaxed);
     if (below == 0 || indirect || groups >= below) {

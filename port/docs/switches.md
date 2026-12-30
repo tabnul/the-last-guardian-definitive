@@ -143,6 +143,7 @@ Most of these override a tlg.ini key for one launch; the in-game menu and the la
 
 | Switch | Values (default) | Kind | What it does |
 |---|---|---|---|
+| `TLG_WINDOW_AWAY` | any value except empty or `0` = on (default off) | test | The game window lies outside every screen, has no taskbar entry and never takes the focus. For speed tests at 4K, where a hidden window (`TLG_HEADLESS`) gives wrong numbers. |
 | `TLG_APP_ID` | any text (`tlg-pc`; empty = default) | player | App id the desktop uses to match the window to the launcher entry (Alt+Tab, dock). Launcher sets it per game. |
 | `TLG_APP_NAME` | any text (`The Last Guardian`; empty = default) | player | Name the desktop shows for the game window; also used by the overlay. Launcher sets it per game. |
 | `TLG_ARENA_RELEASE` | 0/1 (1) | debug | Overrides tlg.ini `arena_release`: give buffer memory back when the game unmaps it (menu "Debug: give back freed buffer memory"). |

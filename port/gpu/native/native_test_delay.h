@@ -55,6 +55,8 @@ void ProfileJobEnd();
 /// Never skipped: the physics query pass the game's CPU reads back (rays e15f3156, boxes 9369a7f3, items 950403da / b664417a, their skinning b5a91460 /
 /// bdcd8c92; skipping them leaves null objects in game code), plus ?skip_keep=hex+hex.
 [[nodiscard]] bool SkipDispatch(u64 groups, bool indirect, u64 hash);
+/// /test_delay?skip_list=0|1: TLG_VKB_TEST_SKIP_HASHES live (on when that is set)
+[[nodiscard]] bool SkipList();
 
 /// K3b: /test_delay?no_cs_waw=1 drops the barriers whose only hazard is compute buffer write-after-write (live form of TLG_VKB_TEST_SKIP_CS_WAW, note 32):
 /// the GPU does the same work with more overlap; results in that window may be wrong. Kill experiment only.

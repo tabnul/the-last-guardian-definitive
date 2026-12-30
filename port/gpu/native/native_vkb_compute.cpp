@@ -2518,7 +2518,7 @@ void Dispatch(u64 ctx, u32 x, u32 y, u32 z, u64 indirect_address) {
         }
         return out;
     }();
-    if (!skip_device.empty() && found->info && std::find(skip_device.begin(), skip_device.end(), found->info->pgm_hash) != skip_device.end()) {
+    if (!skip_device.empty() && Core::TestDelay::SkipList() && found->info && std::find(skip_device.begin(), skip_device.end(), found->info->pgm_hash) != skip_device.end()) {
         return;
     }
     if (Core::TestDelay::SkipDispatch(u64{x} * y * z, indirect_address != 0, found->info ? found->info->pgm_hash : 0)) { // K3 kill experiment only (off unless set)
