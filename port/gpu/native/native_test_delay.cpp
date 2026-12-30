@@ -1209,7 +1209,7 @@ void RegisterEndpoint() {
                     if (a.card_end.load() != 0) {
                         list.push_back({{"first", true}, {"queue", a.queue.load()}, {"made", a.made.load()}, {"taken", a.taken.load()}, {"sent", a.sent.load()}, {"done", a.done.load()}, {"told", a.told.load()},
                                         {"card_first", a.card_first.load()}, {"card_unit", a.card_unit.load()}, {"card_end", a.card_end.load()}, {"jobs", a.jobs.load()}, {"popped", a.popped.load()}, {"recorded", a.before.load()}, {"longest", a.longest.load()}, {"longest_job", a.longest_job.load()}, {"busy", a.busy.load()}, {"line", a.line.load()}, {"doing", a.doing.load()}, {"doing_since", a.doing_since.load()}, {"before_jobs", a.before_jobs.load()}, {"before_longest", a.before_longest.load()}, {"before_longest_kind", a.before_longest_kind.load()},
-                                        {"sub_in", a.sub_in.load()}, {"sub_freed", a.sub_freed.load()}, {"sub_ended", a.sub_ended.load()}, {"sub_call", a.sub_call.load()}, {"sub_called", a.sub_called.load()}, {"sub_waits", a.sub_waits.load()}});
+                                        {"sub_in", a.sub_in.load()}, {"sub_freed", a.sub_freed.load()}, {"sub_ended", a.sub_ended.load()}, {"sub_call", a.sub_call.load()}, {"sub_called", a.sub_called.load()}, {"sub_waits", a.sub_waits.load()}, {"first_begin", a.first_begin.load()}});
                     }
                     continue;
                 }
