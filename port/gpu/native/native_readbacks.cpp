@@ -152,24 +152,31 @@ struct Sink {
         const u32 index = R<u32>(array + 8), wanted = index + 1;
         W<u32>(array + 8, wanted);
         if (wanted > R<u32>(array + 0xc)) {
-            u32 step = (wanted >> 1) + 1;
-            step = step >= step_cap ? step_cap : step;
-            const u32 grown = step + wanted;
-            const u32 capacity = grown >= 0x1fffffff ? 0x1fffffff : grown;
-            W<u32>(array + 0xc, capacity);
-            const u64 items = R<u64>(array);
-            const u64 bytes_total = static_cast<u64>(capacity) * size;
-            if (items == 0) {
-                const u64 allocator = R<u64>(Global(Allocators) + 8ull * R<u32>(array + 0x10));
-                W<u64>(array, reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u32, u32, u32)>(Virtual(allocator, 0x20))(allocator, static_cast<u32>(bytes_total), 0x10, 1));
-            } else {
-                const u32 header = R<u32>(items - 0x10);
-                const u64 allocator = (header & 0xff) == 10 ? R<u64>(Global(Allocators) + 8ull * (header >> 16)) : 0;
-                W<u64>(array, reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u32, u32, u32)>(Virtual(allocator, 0x28))(allocator, items, static_cast<u32>(bytes_total),
-                                                                                                                       0x10, 1));
-            }
+            Grow(array, Capacity(wanted, step_cap), size);
         }
         std::memcpy(reinterpret_cast<void*>(R<u64>(array) + static_cast<u64>(index) * size), bytes, size);
+    }
+    /// The capacity the engine gives an array that no longer holds `wanted` elements.
+    static u32 Capacity(u32 wanted, u32 step_cap) {
+        u32 step = (wanted >> 1) + 1;
+        step = step >= step_cap ? step_cap : step;
+        const u32 grown = step + wanted;
+        return grown >= 0x1fffffff ? 0x1fffffff : grown;
+    }
+    /// The engine's allocation of an array's storage for `capacity` elements.
+    static void Grow(u64 array, u32 capacity, u32 size) {
+        W<u32>(array + 0xc, capacity);
+        const u64 items = R<u64>(array);
+        const u64 bytes_total = static_cast<u64>(capacity) * size;
+        if (items == 0) {
+            const u64 allocator = R<u64>(Global(Allocators) + 8ull * R<u32>(array + 0x10));
+            W<u64>(array, reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u32, u32, u32)>(Virtual(allocator, 0x20))(allocator, static_cast<u32>(bytes_total), 0x10, 1));
+        } else {
+            const u32 header = R<u32>(items - 0x10);
+            const u64 allocator = (header & 0xff) == 10 ? R<u64>(Global(Allocators) + 8ull * (header >> 16)) : 0;
+            W<u64>(array, reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64, u32, u32, u32)>(Virtual(allocator, 0x28))(allocator, items, static_cast<u32>(bytes_total),
+                                                                                                                   0x10, 1));
+        }
     }
     void Write(u64 address, const void* bytes, u32 size) {
         if (dry) {
@@ -366,6 +373,101 @@ private:
     mutable u64 records_ = 0, past_live_ = 0, other_live_ = 0;
 };
 
+std::atomic<u64> sr_bulk{0}, sr_bulk_groups{0}, sr_bulk_refused{0};
+/// The box hits of one pass at once (question_ways bit 1024). The game takes a group's three locks, touches the hit's object, appends and unlocks, once a hit. Here: every group's locks
+/// once, its list grown once to the capacity those appends would have ended with, the hits written straight into it, each object touched once (a take and a drop of a reference). The
+/// lists' contents and counts are the same, in the same order. False (nothing done): a group with a filter of its own, which must be asked hit by hit, or more than 64 groups.
+bool BoxBulk(Sink& sink, const Resolver& group_at, u64 records, u32 n, const u8* keep) {
+    struct Group {
+        u64 group;
+        u32 hits, next;
+    };
+    std::array<Group, 64> groups;
+    u32 count = 0, last = 0;
+    thread_local std::vector<u8> of;
+    of.assign(n, 0xff);
+    for (u32 i = 0; i < n; ++i) {
+        const u64 group = group_at(R<u32>(records + 0x90ull * i + 0x80) >> 16);
+        if (group == 0) {
+            continue; // past the recording's table (counted, logged)
+        }
+        if (count == 0 || groups[last].group != group) {
+            for (last = 0; last < count && groups[last].group != group; ++last) {
+            }
+            if (last == count) {
+                if (count == groups.size() || R<u64>(group + 0x40) != 0) {
+                    sr_bulk_refused.fetch_add(1, std::memory_order_relaxed);
+                    return false;
+                }
+                groups[count++] = {group, 0, 0};
+            }
+        }
+        ++groups[last].hits;
+        of[i] = static_cast<u8>(last);
+    }
+    u32 kept = 0;
+    for (u32 g = 0; g < count; ++g) {
+        const u64 group = groups[g].group, array = group + 0x48;
+        LockField(0x01271980, group + 0x10);
+        LockField(0x01271ab0, group + 0x28);
+        LockField(0x01271be0, array);
+        kept += groups[g].hits;
+        if (!sink.dry) {
+            groups[g].next = R<u32>(array + 8);
+            const u32 wanted = groups[g].next + groups[g].hits;
+            u32 capacity = R<u32>(array + 0xc);
+            const bool grows = wanted > capacity;
+            while (wanted > capacity) { // (the appends that would not have fitted, one after another)
+                capacity = Sink::Capacity(std::max(capacity, groups[g].next) + 1, 0x5555);
+            }
+            if (grows) {
+                Sink::Grow(array, capacity, 0xc0);
+            }
+        }
+    }
+    std::array<u64, 256> touched{};
+    for (u32 i = 0; i < n; ++i) {
+        if (of[i] == 0xff) {
+            continue;
+        }
+        Group& g = groups[of[i]];
+        const u64 record = records + 0x90ull * i;
+        const u32 key = R<u32>(record + 0x80), word = R<u32>(record + 0x84);
+        if (const u32 at = word >> 16; at < R<u32>(g.group + 0x30)) {
+            const u64 object = R<u64>(R<u64>(g.group + 0x28) + 8ull * at);
+            u64& seen = touched[(object >> 4) & 0xff];
+            if (seen != object) {
+                TouchRef32(object);
+                seen = object;
+            }
+        }
+        u8 entry[0xc0];
+        std::memcpy(entry, reinterpret_cast<const void*>(record), 0x80);
+        std::memcpy(entry + 0x80, reinterpret_cast<const void*>(Global(0x024fd8a0)), 0x20); // the name template "knN knN knN"
+        const u32 ids[3] = {word >> 16, key & 0xffff, word & 0xffff};
+        std::memcpy(entry + 0xa0, ids, sizeof(ids));
+        std::memcpy(entry + 0xac, keep, 0xc);
+        std::memset(entry + 0xb8, 0, 8);
+        if (sink.dry) {
+            sink.Append(g.group + 0x48, entry, 0xc0, 0x5555);
+        } else {
+            std::memcpy(reinterpret_cast<void*>(R<u64>(g.group + 0x48) + 0xc0ull * g.next++), entry, 0xc0);
+        }
+    }
+    for (u32 g = 0; g < count; ++g) {
+        const u64 group = groups[g].group;
+        if (!sink.dry) {
+            W<u32>(group + 0x48 + 8, groups[g].next);
+        }
+        Unlock(group + 0x24);
+        Unlock(group + 0x3c);
+        Unlock(group + 0x5c);
+    }
+    sr_boxes_kept.fetch_add(kept, std::memory_order_relaxed);
+    sr_bulk.fetch_add(1, std::memory_order_relaxed);
+    sr_bulk_groups.fetch_add(count, std::memory_order_relaxed);
+    return true;
+}
 thread_local Core::AnswerTrace::Read* t_read = nullptr; ///< answer trace: this pass's record
 void Stamp(std::atomic<u64> Core::AnswerTrace::Read::*at) {
     if (t_read != nullptr) [[unlikely]] {
@@ -477,7 +579,8 @@ void ReaderBody(u64 rd, u64 frame, Sink& sink, StackMirror& stack) {
                 const Resolver group_at(copies, 1, table, true);
                 const bool runs = (Core::TestDelay::QuestionWays() & Core::TestDelay::QuestionRuns) != 0;
                 BoxRun run;
-                for (u32 i = 0; i < n; ++i) {
+                const bool bulk = (Core::TestDelay::QuestionWays() & Core::TestDelay::QuestionBulk) != 0 && BoxBulk(sink, group_at, records, n, stack.keep);
+                for (u32 i = 0; !bulk && i < n; ++i) {
                     const u64 record = records + 0x90ull * i;
                     const u32 key = R<u32>(record + 0x80), word = R<u32>(record + 0x84);
                     const u64 group = group_at(key >> 16);
@@ -1284,7 +1387,7 @@ nlohmann::json Report() {
                          {"staging_created", flipped_staging_created.load()}, {"staging_failed", flipped_staging_failed.load()},
                          {"selector_miss", triple_selector_miss.load()}}},
             {"reader", {{"calls", sr_calls.load()}, {"rays", sr_rays.load()}, {"rays_kept", sr_rays_kept.load()}, {"boxes", sr_boxes.load()},
-                        {"boxes_kept", sr_boxes_kept.load()}, {"box_runs", sr_box_runs.load()}, {"index", sr_index.load()}, {"hits", sr_hits.load()}, {"items", sr_items.load()}}},
+                        {"boxes_kept", sr_boxes_kept.load()}, {"box_runs", sr_box_runs.load()}, {"bulk_passes", sr_bulk.load()}, {"bulk_groups", sr_bulk_groups.load()}, {"bulk_refused", sr_bulk_refused.load()}, {"index", sr_index.load()}, {"hits", sr_hits.load()}, {"items", sr_items.load()}}},
             {"reader_tables", ReaderTablesReport()},
             {"fur", {{"calls", fur_calls.load()}, {"pending", fur_pending.load()}, {"packed", fur_packed.load()}}},
             {"fur_verify", {{"runs", furv_runs.load()}, {"same", furv_same.load()}, {"differ", furv_differ.load()}}},

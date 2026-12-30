@@ -126,8 +126,9 @@ void XtickTag(u64 tag);
 /// How the question goes first (TLG_VKB_QUESTION_WAYS, /test_delay?question_ways=bits): 1 its jobs are recorded while the game still asks, 2 it waits only for work it needs, not for the
 /// picture on the card, 4 its thread watches for the end instead of sleeping, 8 the jobs of one group run together on the card, as on the console, 16 the call that shows a picture gives way,
 /// 32 only the filled part of the result lists is copied back, 64 it goes over a compute queue of its own, beside the picture (Instance::HasQuestionQueue), 128 our reader takes a group's
-/// three locks once for a run of box hits of that group instead of once a hit (NativeReadbacks), 256 the question's thread is woken when the game's task begins to ask, not by its first job
-enum QuestionWay : u32 { QuestionEarly = 1, QuestionNoWait = 2, QuestionWatch = 4, QuestionTogether = 8, PresentGivesWay = 16, QuestionShort = 32, QuestionLane = 64, QuestionRuns = 128, QuestionWake = 256 };
+/// three locks once for a run of box hits of that group instead of once a hit (NativeReadbacks), 256 the question's thread is woken when the game's task begins to ask, not by its first job, 1024 our reader takes every box group's locks once for the whole list, grows each group's list
+/// once and writes the hits straight into it
+enum QuestionWay : u32 { QuestionEarly = 1, QuestionNoWait = 2, QuestionWatch = 4, QuestionTogether = 8, PresentGivesWay = 16, QuestionShort = 32, QuestionLane = 64, QuestionRuns = 128, QuestionWake = 256, QuestionBulk = 1024 };
 /// Test only (/test_delay?doorbell_us=N, ?doorbell_old_lock=1): the game's physics question waits N us before it is sent; with the lock it took until 29 December 2026
 inline std::atomic<u32> doorbell_us{0};
 inline std::atomic<bool> doorbell_old_lock{false};
