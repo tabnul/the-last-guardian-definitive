@@ -4,12 +4,16 @@
 //
 // Bit 1 (/new_engine?anim_work=bits, live): an empty table of names is not swept again (0x01361120; cheap bit 5 of the branch opus-new-engine).
 // Bit 2: the additive blend of two poses (0x01caba40), bit 4: the additive difference of two poses (the loop of 0x0160e7f0): in vector registers, two joints at a time (anim_pose.h).
+// Bit 8: the mix of two poses with one weight (0x01cab800), bit 16: with a weight for each joint (the loop of 0x01cc8510): the same way.
+// Bit 32: the 21 rays under a character's body (0x0216b120) are cast by several of our workers at once: a ray only reads the physics world, and each has its own entry.
+// Bit 64: the rays of the ragdoll's bones (0x01df5a80) likewise, all of one pass.
 
 #include "native/new_engine/anim_work.h"
 
 #include <array>
 #include <atomic>
 #include <cstring>
+#include <memory>
 #include <string_view>
 #include <vector>
 #include <nlohmann/json.hpp>
@@ -19,12 +23,13 @@
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
 #include "native/new_engine/anim_pose.h"
+#include "native/new_engine/workers.h"
 
 namespace Core::NewEngine::AnimWork {
 namespace {
 using namespace Core::NativeGuest;
 
-enum Bit : u32 { EmptyNameTable = 1, AdditivePose = 2, DifferencePose = 4, AllBits = 7 };
+enum Bit : u32 { EmptyNameTable = 1, AdditivePose = 2, DifferencePose = 4, MixPose = 8, MixJointPose = 16, RayBatch = 32, BoneRays = 64, AllBits = 127 };
 // The switches, on a cache line of their own: nobody writes to it while the game runs
 struct alignas(64) Switches {
     std::atomic<bool> on{false}, check{false};
@@ -32,7 +37,7 @@ struct alignas(64) Switches {
 } switches;
 
 // The counters: each thread its own (one writer, no lock, no line shared), summed up in Report
-enum Counter : u32 { Checked, Differences, TablesLeft, TablesSwept, Added, AddedJoints, Subtracted, SubtractedJoints, Counters };
+enum Counter : u32 { Checked, Differences, TablesLeft, TablesSwept, Added, AddedJoints, Subtracted, SubtractedJoints, Mixed, MixedJoints, MixedEach, MixedEachJoints, Batches, BatchRays, BonePasses, Bones, Counters };
 struct alignas(64) Counts {
     std::array<std::atomic<u64>, Counters> n{};
 };
@@ -179,6 +184,240 @@ u64 PS4_SYSV_ABI DifferenceDone(GuestHooks::MidContext* c) {
     t_shadow.out = 0;
     return 0;
 }
+/// 0x01cab800(out, count, a, b, reference, weight): the joints of a mix of two poses (each argument the first joint, not the pose). Entered at 0x01cab836, behind the check for no
+/// joints: rdi, esi, rdx, rcx, r8 and xmm0 are still the arguments. Left through 0x01caba3e (pop rbx, ret). (The function's first bytes hold a branch, so it cannot be replaced whole)
+using MixFn = void(PS4_SYSV_ABI*)(u64, u32, u64, u64, u64, float);
+thread_local bool t_game_mixes = false; ///< the check calls the game's function: the hook lets it run
+u64 PS4_SYSV_ABI MixBlend(GuestHooks::MidContext* c) {
+    if (!Has(MixPose) || t_game_mixes) {
+        return 0;
+    }
+    const u64 out = c->rdi, a = c->rdx, b = c->rcx, ref = c->r8;
+    const u32 count = static_cast<u32>(c->rsi);
+    float weight;
+    std::memcpy(&weight, c->ymm[0], 4);
+    Count(Mixed);
+    Count(MixedJoints, count);
+    if (switches.check.load(std::memory_order_relaxed) && count <= MaxJoints) {
+        thread_local std::vector<u8> before, theirs;
+        auto* const joints = reinterpret_cast<u8*>(out);
+        before.assign(joints, joints + Bytes(count));
+        t_game_mixes = true;
+        reinterpret_cast<MixFn>(Global(0x01cab800))(out, count, a, b, ref, weight);
+        t_game_mixes = false;
+        theirs.assign(joints, joints + Bytes(count));
+        std::memcpy(joints, before.data(), before.size());
+        Pose::MixAll(out - 0x10, a - 0x10, b - 0x10, ref - 0x10, weight, count);
+        Count(Checked, count);
+        for (u64 i = 0; i < theirs.size(); i += 4) {
+            u32 ours_word, their_word;
+            std::memcpy(&ours_word, joints + i, 4), std::memcpy(&their_word, theirs.data() + i, 4);
+            if (ours_word != their_word) {
+                Different(MixPose, i, their_word, ours_word);
+                std::memcpy(joints, theirs.data(), theirs.size());
+                break;
+            }
+        }
+    } else {
+        Pose::MixAll(out - 0x10, a - 0x10, b - 0x10, ref - 0x10, weight, count);
+    }
+    return Global(0x01caba3e);
+}
+
+/// The loop of 0x01cc8510 with a weight for each joint, entered at 0x01cc85e5: r14 the weights' array (its data at + 0), r11d the joints, at rbp - 0x40 the context (+ 0xf0: the
+/// reference pose), - 0x48 the pose on top, - 0x50 the result, - 0x60 the pose below. Behind the loop (0x01cc8885) every register used is loaded anew
+thread_local Shadow t_mixed;
+u64 PS4_SYSV_ABI MixLoop(GuestHooks::MidContext* c) {
+    if (!Has(MixJointPose)) {
+        return 0;
+    }
+    const u32 count = static_cast<u32>(c->r11);
+    const u64 out = R<u64>(c->rbp - 0x50), a = R<u64>(c->rbp - 0x60), b = R<u64>(c->rbp - 0x48), ref = R<u64>(R<u64>(c->rbp - 0x40) + 0xf0);
+    const auto* const weights = reinterpret_cast<const float*>(R<u64>(c->r14));
+    Count(MixedEach);
+    Count(MixedEachJoints, count);
+    if (switches.check.load(std::memory_order_relaxed)) {
+        if (count <= MaxJoints) {
+            t_mixed.pose.resize(0x10 + Bytes(count));
+            std::memcpy(t_mixed.pose.data(), reinterpret_cast<const void*>(out), t_mixed.pose.size());
+            Pose::MixEach(reinterpret_cast<u64>(t_mixed.pose.data()), a, b, ref, weights, count);
+            t_mixed.out = out, t_mixed.count = count;
+        }
+        return 0;
+    }
+    Pose::MixEach(out, a, b, ref, weights, count);
+    return Global(0x01cc8885);
+}
+u64 PS4_SYSV_ABI MixDone(GuestHooks::MidContext* c) { // 0x01cc888c, also reached with no joints
+    if (t_mixed.out != 0 && t_mixed.out == R<u64>(c->rbp - 0x50)) {
+        const auto* const theirs = reinterpret_cast<const u8*>(t_mixed.out);
+        Count(Checked, t_mixed.count);
+        for (u64 i = 0x10; i < t_mixed.pose.size(); i += 4) {
+            u32 ours_word, their_word;
+            std::memcpy(&ours_word, t_mixed.pose.data() + i, 4), std::memcpy(&their_word, theirs + i, 4);
+            if (ours_word != their_word) {
+                Different(MixJointPose, i - 0x10, their_word, ours_word);
+                break;
+            }
+        }
+    }
+    t_mixed.out = 0;
+    return 0;
+}
+/// 0x0216b120(batch): batch + 0 = entries of 0xb0 bytes, + 8 their count, + 0xc and + 0x10 the filter of all of them. Each entry is its own ray (+ 0: two vectors) and its own
+/// answer: + 0x30 the fraction (-1 = nothing hit), + 0x34, + 0x80, + 0x98 a counted pointer, all set by every cast; + 0x20, + 0x40 (64 bytes) and + 0x88 written only on a hit.
+/// The game casts them with one request on its stack, so an entry that hits nothing keeps those three from the ray before it: the same is done after our workers are through
+struct RayBatchArgs {
+    u64 entries;
+    u32 count, filter, layer, pad;
+};
+using BatchFn = void(PS4_SYSV_ABI*)(const RayBatchArgs*);
+constexpr u32 RayBytes = 0xb0, RaysAtOnce = 3, RayHelpers = 2;
+
+void CastInPortions(BatchFn game, const RayBatchArgs& all) {
+    Workers::Each(
+        (all.count + RaysAtOnce - 1) / RaysAtOnce,
+        [&](u32 k) {
+            RayBatchArgs some = all;
+            some.entries += static_cast<u64>(k) * RaysAtOnce * RayBytes, some.count = std::min(all.count - k * RaysAtOnce, RaysAtOnce);
+            game(&some);
+        },
+        RayHelpers);
+    for (u32 i = 1; i < all.count; ++i) { // (in order: a run of misses passes the last hit on)
+        auto* const entry = reinterpret_cast<u8*>(all.entries + static_cast<u64>(i) * RayBytes);
+        if (R<u32>(reinterpret_cast<u64>(entry) + 0x30) == 0xbf800000u) {
+            std::memcpy(entry + 0x20, entry + 0x20 - RayBytes, 0x10);
+            std::memcpy(entry + 0x40, entry + 0x40 - RayBytes, 0x40);
+            std::memcpy(entry + 0x88, entry + 0x88 - RayBytes, 0x10);
+        }
+    }
+}
+
+void PS4_SYSV_ABI CastBatch(const RayBatchArgs* batch) {
+    static const BatchFn game = Original<BatchFn>("AnimRayBatch");
+    const RayBatchArgs all = *batch;
+    if (!Has(RayBatch) || all.count <= RaysAtOnce || all.count > 256) {
+        return game(batch);
+    }
+    Count(Batches);
+    Count(BatchRays, all.count);
+    CastInPortions(game, all);
+    if (switches.check.load(std::memory_order_relaxed)) { // the game casts them again one after the other: the answers must be the same
+        thread_local std::vector<u8> ours;
+        const auto* const entries = reinterpret_cast<const u8*>(all.entries);
+        ours.assign(entries, entries + static_cast<size_t>(all.count) * RayBytes);
+        game(batch);
+        Count(Checked, all.count);
+        for (u32 i = 0; i < all.count; ++i) {
+            // (+ 0x38 is never written and + 0x98 is a new object every cast; an entry 0 that hits nothing holds what was on the stack)
+            const bool first_missed = i == 0 && R<u32>(all.entries + 0x30) == 0xbf800000u;
+            for (u32 at = 0x20; at < 0x98; at += 4) {
+                if ((at >= 0x38 && at < 0x40) || (at >= 0x80 && at < 0x88) || (first_missed && at != 0x30 && at != 0x34)) {
+                    continue;
+                }
+                u32 ours_word, their_word;
+                std::memcpy(&ours_word, ours.data() + i * RayBytes + at, 4), std::memcpy(&their_word, entries + i * RayBytes + at, 4);
+                if (ours_word != their_word) {
+                    Different(RayBatch, i * RayBytes + at, their_word, ours_word);
+                    return;
+                }
+            }
+        }
+    }
+}
+/// The rays of the ragdoll's bones (0x01df5a80): per bone the loop builds a request on its stack, takes the world's read lock, casts, and copies the answer into the bone's own
+/// entry; nothing later in the loop reads it. Entered at 0x01df606b, where the request (rbp - 0xf0, 0xb8 bytes) is complete but for its last word: it is put aside and the loop goes on
+/// with the next bone (0x01df6240). Behind the loop (0x01df6268) all rays are cast at once, on this thread and two helpers
+constexpr u32 RequestBytes = 0xb8, MaxBones = 256;
+struct BoneRay {
+    alignas(32) u8 request[0xc0];
+    u64 entry, world; ///< the answer (the entry + 0x20), the physics manager
+};
+struct BoneList {
+    std::array<BoneRay, MaxBones> ray;
+    u32 count = 0;
+    u64 solver = 0;
+};
+thread_local std::unique_ptr<BoneList> t_bones;
+
+void CastBone(const BoneRay& r) {
+    alignas(32) u8 request[0xc0];
+    std::memcpy(request, r.request, RequestBytes);
+    const u64 at = reinterpret_cast<u64>(request);
+    W<u64>(at + 0xa8, 0); // (the answer's counted object: the copy below takes it from the entry, with a count of its own)
+    CallA(0x0157d5f0, at + 0x30, r.entry); // the answer so far: what a ray that hits nothing leaves alone stays
+    CallA(0x0120d030, r.world + 0x360);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(r.world, 0x80))(r.world, at);
+    std::atomic_ref<u32>(*reinterpret_cast<u32*>(r.world + 0x360)).fetch_sub(1);
+    CallA(0x0157d5f0, r.entry, at + 0x30);
+    Release(R<u64>(at + 0xa8));
+}
+u64 PS4_SYSV_ABI BoneRayAside(GuestHooks::MidContext* c) {
+    if (!Has(BoneRays)) {
+        return 0;
+    }
+    if (t_bones == nullptr) {
+        t_bones = std::make_unique<BoneList>();
+    }
+    BoneList& list = *t_bones;
+    if (list.count != 0 && list.solver != R<u64>(c->rbp - 0x178)) {
+        list.count = 0; // (left over by a loop that was switched off under way)
+    }
+    if (list.count == MaxBones) {
+        return 0; // (the rest one by one)
+    }
+    list.solver = R<u64>(c->rbp - 0x178);
+    BoneRay& r = list.ray[list.count++];
+    std::memcpy(r.request, reinterpret_cast<const void*>(c->rbp - 0xf0), RequestBytes);
+    const u64 kept = reinterpret_cast<u64>(r.request);
+    W<u64>(kept + 0xb0, R<u64>(R<u64>(c->rbp - 0x140))); // (the instruction not run: the request's last word)
+    W<u64>(kept + 0xa8, 0);
+    r.entry = c->r12, r.world = R<u64>(c->rbp - 0x170);
+    Release(R<u64>(c->rbp - 0x48)); // what the loop does after the cast
+    W<u64>(c->rbp - 0x48, 0);
+    return Global(0x01df6240);
+}
+u64 PS4_SYSV_ABI BoneRaysCast(GuestHooks::MidContext* c) {
+    BoneList* const list = t_bones.get();
+    if (list == nullptr || list->count == 0) {
+        return 0;
+    }
+    const u32 n = list->count;
+    list->count = 0;
+    if (list->solver != R<u64>(c->rbp - 0x178)) {
+        return 0;
+    }
+    Count(BonePasses);
+    Count(Bones, n);
+    Workers::Each((n + RaysAtOnce - 1) / RaysAtOnce,
+                  [&](u32 k) {
+                      for (u32 i = k * RaysAtOnce; i < std::min(n, (k + 1) * RaysAtOnce); ++i) {
+                          CastBone(list->ray[i]);
+                      }
+                  },
+                  RayHelpers);
+    if (switches.check.load(std::memory_order_relaxed)) { // cast again one after the other: the answers must be the same
+        for (u32 i = 0; i < n; ++i) {
+            u8 ours[0x78];
+            const auto* const answer = reinterpret_cast<const u8*>(list->ray[i].entry);
+            std::memcpy(ours, answer, sizeof(ours));
+            CastBone(list->ray[i]);
+            Count(Checked);
+            for (u32 at = 0; at < sizeof(ours); at += 4) {
+                if (at >= 0x18 && at < 0x20) {
+                    continue; // (never written)
+                }
+                u32 ours_word, their_word;
+                std::memcpy(&ours_word, ours + at, 4), std::memcpy(&their_word, answer + at, 4);
+                if (ours_word != their_word) {
+                    Different(BoneRays, i * 0x100 + at, their_word, ours_word);
+                    break;
+                }
+            }
+        }
+    }
+    return 0;
+}
 } // namespace
 
 void Switch(bool wanted) {
@@ -198,12 +437,21 @@ u64 FindHandler(const char* name) {
            : n == "new_engine_anim_additive"      ? reinterpret_cast<u64>(&AdditiveBlend)
            : n == "new_engine_anim_difference"    ? reinterpret_cast<u64>(&DifferenceLoop)
            : n == "new_engine_anim_difference_done" ? reinterpret_cast<u64>(&DifferenceDone)
+           : n == "new_engine_anim_ray_batch"     ? reinterpret_cast<u64>(&CastBatch)
+           : n == "new_engine_anim_bone_ray"      ? reinterpret_cast<u64>(&BoneRayAside)
+           : n == "new_engine_anim_bone_rays_cast" ? reinterpret_cast<u64>(&BoneRaysCast)
+           : n == "new_engine_anim_mix"           ? reinterpret_cast<u64>(&MixBlend)
+           : n == "new_engine_anim_mix_joints"    ? reinterpret_cast<u64>(&MixLoop)
+           : n == "new_engine_anim_mix_joints_done" ? reinterpret_cast<u64>(&MixDone)
                                                     : 0;
 }
 nlohmann::json Report() {
     nlohmann::json j{{"on", switches.on.load()}, {"bits", switches.bits.load()}, {"checking", switches.check.load()}, {"checked", Sum(Checked)}, {"different", Sum(Differences)},
                      {"name_tables", {{"left_alone", Sum(TablesLeft)}, {"swept", Sum(TablesSwept)}}},
-                     {"additive", {{"calls", Sum(Added)}, {"joints", Sum(AddedJoints)}}}, {"difference", {{"calls", Sum(Subtracted)}, {"joints", Sum(SubtractedJoints)}}}};
+                     {"additive", {{"calls", Sum(Added)}, {"joints", Sum(AddedJoints)}}}, {"difference", {{"calls", Sum(Subtracted)}, {"joints", Sum(SubtractedJoints)}}},
+                     {"mix", {{"calls", Sum(Mixed)}, {"joints", Sum(MixedJoints)}}}, {"mix_joints", {{"calls", Sum(MixedEach)}, {"joints", Sum(MixedEachJoints)}}},
+                     {"ray_batches", {{"calls", Sum(Batches)}, {"rays", Sum(BatchRays)}}},
+                     {"bone_rays", {{"passes", Sum(BonePasses)}, {"rays", Sum(Bones)}}}};
     if (have_first.load()) {
         j["first_different"] = {first_different[0].load(), first_different[1].load(), first_different[2].load(), first_different[3].load()};
     }
