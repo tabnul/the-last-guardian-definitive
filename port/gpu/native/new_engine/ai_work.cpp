@@ -7,8 +7,9 @@
 //      Nothing to compare: what is freed is freed later.
 //   4  "the nearest polygon of the path mesh to this point" (0x019a1e20) asked again with the same point, box, smallest area and filter on an unchanged mesh is
 //      answered from the last time (83 % of the questions on the heaviest scene). Unchanged = the tiles of the box's grid cells (and one cell around) are the same
-//      ones: address, salt (Detour raises it whenever a tile is removed, and a rebuilt tile is a remove and an add), header and data. The game never writes into a
-//      tile after it is added (its tile cache sets all polygon flags before; no runtime setPolyFlags / setPolyArea caller found).
+//      ones: address, salt (Detour raises it whenever a tile is removed, and a rebuilt tile is a remove and an add), header and data; the area byte of every polygon
+//      of the cells the box covers is the same (what the filter reads; the only writer found in the game is the tile's build, before the tile is added); and no
+//      navigation mesh was set up since (0x01bdcd40: a new mesh counts its salts from 1 again, at addresses it may share with the old one).
 //   16 a script string that exists already is found with one memory compare instead of the game's byte-by-byte loop (0x01e72ae0, about 1,200 calls a frame).
 //      A string that is not there yet goes the game's way.
 //   32 (off by default) a script table's node for an engine object's address (0x01e75b50, key tag 2) is found where it was last time. The script system keeps one table from
@@ -18,7 +19,8 @@
 //   64 an object search of the scripts (MS.CallSearchObjectCpp) answered from the last time. The game keeps each search as an object with a list of the objects found,
 //      and runs the query again only when the list is empty, an object of it fails its test, or the script forces it; yet the script builds its Lua list from it
 //      again at every call (95 us a step on the spears scene, mostly on one search after the other with the same result). The game's own function still runs and decides;
-//      we tell the script (patch of ASC_utility.lua, lua_patches.json) a number that changes when the query ran again or a listed object is marked deleted, and it
+//      we tell the script (patch of ASC_utility.lua, lua_patches.json) a number that changes when the query ran again, the list holds other names or objects, or a
+//      listed object is marked deleted, and it
 //      hands out the list it built under that number. With the check on it builds the list anyway and compares. Also the search's name is printed without the C library.
 //   128 the camera's choice of parameters (GameCamera.UpdateActiveParam, patch of gamecamera.lua): the script walks every parameter set in priority order at every
 //      step, reading its timer and looking its conditions up. While no timer runs (they are set by one function of the script only), only the sets that have conditions
@@ -136,6 +138,7 @@ struct Answer {
 };
 std::mutex answers_mutex;
 std::array<Answer, 4096> answers{};
+std::atomic<u32> nav_setups{0}; ///< navigation meshes set up since the start
 std::atomic<u64> c_path_hit{0}, c_path_miss{0}, c_path_changed{0}, c_path_checked{0}, c_path_different{0};
 
 /// The tiles the question can see, as one number; 0 = a box too large to be worth it
@@ -150,6 +153,11 @@ u64 TileStamp(u64 mesh, const float* centre, const float* half) {
     const u64 lookup = R<u64>(mesh + 0x40);
     u64 stamp = 0xcbf29ce484222325ull ^ R<u64>(mesh + 0x50);
     const auto mix = [&stamp](u64 v) { stamp = (stamp ^ v) * 0x100000001b3ull; };
+    mix(nav_setups.load(std::memory_order_acquire));
+    // the cells the game's query walks (0x019a2230, its own operations): there the polygons' areas are part of the stamp as well
+    const float per_x = 1.0f / width, per_z = 1.0f / height;
+    const s32 qx0 = static_cast<s32>(std::floor(((centre[0] - half[0]) - orig_x) * per_x)), qx1 = static_cast<s32>(std::floor(((half[0] + centre[0]) - orig_x) * per_x));
+    const s32 qy0 = static_cast<s32>(std::floor(((centre[2] - half[2]) - orig_z) * per_z)), qy1 = static_cast<s32>(std::floor(((half[2] + centre[2]) - orig_z) * per_z));
     for (s32 y = static_cast<s32>(fy0); y <= static_cast<s32>(fy1); ++y) {
         for (s32 x = static_cast<s32>(fx0); x <= static_cast<s32>(fx1); ++x) {
             const u32 place = (static_cast<u32>(x) * 0x8da6b343u + static_cast<u32>(y) * 0xd8163841u) & mask;
@@ -160,6 +168,18 @@ u64 TileStamp(u64 mesh, const float* centre, const float* half) {
                     mix(R<u32>(tile));
                     mix(header);
                     mix(R<u64>(tile + 0x10));
+                    if (x >= qx0 && x <= qx1 && y >= qy0 && y <= qy1) { // (0x20 bytes a polygon, the area and type byte at + 0x1f)
+                        const u64 polys = R<u64>(tile + 0x10);
+                        const s32 n = std::min(R<s32>(header + 0x18), 0x10000);
+                        u64 eight = 0;
+                        for (s32 i = 0; i < n; ++i) {
+                            eight = eight << 8 | R<u8>(polys + 0x20ull * i + 0x1f);
+                            if ((i & 7) == 7 || i == n - 1) {
+                                mix(eight);
+                                eight = 0;
+                            }
+                        }
+                    }
                 }
             }
             mix(0x9e3779b97f4a7c15ull); // (next cell)
@@ -170,8 +190,9 @@ u64 TileStamp(u64 mesh, const float* centre, const float* half) {
 
 void PS4_SYSV_ABI NearestPoly(float min_area, u64 query, u64 centre, u64 half, u64 filter, u64 out_ref, u64 out_point) {
     static const u64 original = GuestHooks::OriginalEntry("NavNearestPoly");
+    static const bool setups_seen = GuestHooks::OriginalEntry("NavSetUp") != 0; // (without that hook a new mesh could pass for the old one)
     const auto game = [&] { reinterpret_cast<void(PS4_SYSV_ABI*)(float, u64, u64, u64, u64, u64, u64)>(original)(min_area, query, centre, half, filter, out_ref, out_point); };
-    if (!Active(Nearest) || out_ref == 0 || out_point == 0) {
+    if (!Active(Nearest) || !setups_seen || out_ref == 0 || out_point == 0) {
         game();
         return;
     }
@@ -226,6 +247,15 @@ void PS4_SYSV_ABI NearestPoly(float min_area, u64 query, u64 centre, u64 half, u
     }
     const std::scoped_lock lock{answers_mutex};
     answers[h >> 52] = now;
+}
+
+/// 0x01bdcd40, a navigation mesh is set up (the game's only dtNavMesh::init)
+u64 PS4_SYSV_ABI NavSetUp(u64 self) {
+    static const u64 original = GuestHooks::OriginalEntry("NavSetUp");
+    nav_setups.fetch_add(1, std::memory_order_acq_rel);
+    const u64 result = reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(original)(self);
+    nav_setups.fetch_add(1, std::memory_order_acq_rel);
+    return result;
 }
 
 // ---- script strings (under the scripts' lock) ----
@@ -315,8 +345,13 @@ u64 PS4_SYSV_ABI FindNode(u64 table, u64 key) {
 // ---- the scripts' object searches (under the scripts' lock) ----
 thread_local u64 search_entry = 0;     ///< the search's object, seen inside the game's function
 thread_local bool search_ran = false; ///< the query ran in this call
-std::unordered_map<u64, u32> search_stamps; ///< search object -> number of its list
+struct SearchList {
+    u32 number = 0;
+    u64 content = 0; ///< the listed names and their objects, as one number
+};
+std::unordered_map<u64, SearchList> search_stamps; ///< search object -> its list as last seen
 u32 search_serial = 0;
+std::atomic<u64> c_search_moved{0}; ///< a list that changed although no query ran and nothing was marked deleted
 std::atomic<u64> c_search_kept{0}, c_search_new{0}, c_search_dead{0}, c_search_checked{0}, c_search_different{0};
 std::atomic<u64> c_camera_fast{0}, c_camera_checked{0}, c_camera_different{0};
 
@@ -328,20 +363,23 @@ u64 PS4_SYSV_ABI SearchRan(GuestHooks::MidContext*) {
     search_ran = true;
     return 0;
 }
-/// An object found by the search is marked deleted: the scripts' FindObject gives nothing for it, whatever the game's test of the list says
-bool SearchListDead(u64 entry) {
+/// An object found by the search is marked deleted: the scripts' FindObject gives nothing for it, whatever the game's test of the list says. `content`: what is listed
+bool SearchListDead(u64 entry, u64& content) {
     const u32 count = R<u32>(entry + 0x38);
     const u64 ids = R<u64>(entry + 0x30);
     if ((R<u8>(entry + 0x16) & 0x20) != 0 || count > 4096) {
         return true;
     }
+    content = 0xcbf29ce484222325ull ^ count;
+    bool dead = false;
     for (u32 i = 0; i < count; ++i) {
-        const u64 object = R<u64>(Global(NameTable) + 0x20ull * R<u32>(ids + 4ull * i) + 0x18);
-        if (object == 0 || (R<u8>(object + 0x16) & 0x20) != 0) {
-            return true;
-        }
+        const u32 id = R<u32>(ids + 4ull * i);
+        const u64 object = R<u64>(Global(NameTable) + 0x20ull * id + 0x18);
+        content = (content ^ id) * 0x100000001b3ull;
+        content = (content ^ object) * 0x100000001b3ull;
+        dead = dead || object == 0 || (R<u8>(object + 0x16) & 0x20) != 0;
     }
-    return false;
+    return dead;
 }
 /// 0x01978e40, SearchObjectCpp(search, prefix, force) of the scripts. The script patches also call it in ways the game never does:
 /// one boolean: a check of bit 64 (true = compared, false = and they differ); a number: 0 = the camera's shorter walk off, 1 = on, 2 = on and compare;
@@ -382,16 +420,25 @@ u64 PS4_SYSV_ABI SearchObject(u64 state) {
         return results; // (no number: the script builds the list, as ever)
     }
     const u64 entry = search_entry;
-    const bool dead = SearchListDead(entry);
-    u32& stamp = search_stamps[entry];
-    if (stamp == 0 || search_ran || dead) {
-        stamp = ++search_serial;
+    u64 content = 0;
+    const bool dead = SearchListDead(entry, content);
+    if (search_stamps.size() > 4096) {
+        search_stamps.clear(); // (every number is given out once, so a forgotten list only gets built again)
+    }
+    SearchList& list = search_stamps[entry];
+    const bool moved = list.number != 0 && !search_ran && !dead && list.content != content;
+    if (list.number == 0 || search_ran || dead || moved) {
+        list.number = ++search_serial;
         (dead ? c_search_dead : c_search_new).fetch_add(1, std::memory_order_relaxed);
+        if (moved) {
+            c_search_moved.fetch_add(1, std::memory_order_relaxed);
+        }
     } else {
         c_search_kept.fetch_add(1, std::memory_order_relaxed);
     }
+    list.content = content;
     const u64 top = R<u64>(state + 0x48);
-    const float number = static_cast<float>(stamp);
+    const float number = static_cast<float>(list.number);
     u32 bits;
     std::memcpy(&bits, &number, 4);
     W<u64>(top, 3); // a number
@@ -460,6 +507,9 @@ u64 FindHandler(const char* name) {
         return reinterpret_cast<u64>(&NearestPoly);
     }
     const std::string_view n{name};
+    if (n == "new_engine_ai_nav_set_up") {
+        return reinterpret_cast<u64>(&NavSetUp);
+    }
     if (n == "new_engine_ai_search_object") {
         return reinterpret_cast<u64>(&SearchObject);
     }
@@ -477,13 +527,13 @@ u64 FindHandler(const char* name) {
 nlohmann::json Report() {
     return {{"on", on.load()}, {"work", work.load()}, {"checking", check.load()}, {"checked", c_checked.load()}, {"different", c_different.load()},
             {"nearest_poly", {{"hit", c_path_hit.load()}, {"miss", c_path_miss.load()}, {"mesh_changed", c_path_changed.load()}, {"checked", c_path_checked.load()},
-                              {"different", c_path_different.load()}}},
+                              {"different", c_path_different.load()}, {"mesh_setups", nav_setups.load() / 2}}},
             {"nodes", {{"hit", c_node_hit.load()}, {"miss", c_node_miss.load()}, {"checked", c_node_checked.load()}, {"different", c_node_different.load()}}},
             {"strings", {{"quick", c_string_quick.load()}, {"game", c_string_game.load()}, {"checked", c_string_checked.load()},
                          {"different", c_string_different.load()}}},
             {"names", {{"quick", c_name_quick.load()}, {"game", c_name_game.load()}, {"undone", c_name_undone.load()}, {"first_different_ours_game", c_name_first_different.load()}}},
             {"searches", {{"kept", c_search_kept.load()}, {"new", c_search_new.load()}, {"dead", c_search_dead.load()}, {"checked", c_search_checked.load()},
-                          {"different", c_search_different.load()}}},
+                          {"different", c_search_different.load()}, {"changed_without_query", c_search_moved.load()}}},
             {"camera", {{"fast", c_camera_fast.load()}, {"checked", c_camera_checked.load()}, {"different", c_camera_different.load()}}},
             {"gc", {{"rests", c_gc_rests.load()}, {"rounds", c_gc_rounds.load()}}}};
 }
