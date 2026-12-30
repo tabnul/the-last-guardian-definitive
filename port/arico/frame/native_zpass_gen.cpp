@@ -415,7 +415,11 @@ void SetShader(Target& t, u32 offset, u64 object, u8 dirty_bit) {
 }
 
 /// DecalTextures with the early copy of the resource slot the loop makes before the resource set: the material's render object into the context.
+/// Under the material's reader lock, as the engine's loop: UpdateLightBuffer clears the render object and builds a new one under the writer side.
 void CopyEarlyBlock(Target& t, u64 material) {
+    if (t.live) {
+        ReaderLock(material + offsetof(Material, reader_lock));
+    }
     const u64 object = R<u64>(material + offsetof(Material, render_object));
     const u64 index_word = R<u64>(object + offsetof(RenderObject, slot_index));
     const u64 index = (index_word & 0xffffffffull) * sizeof(ConstantSlot);
@@ -430,6 +434,9 @@ void CopyEarlyBlock(Target& t, u64 material) {
         t.Set<u64>(offsetof(GraphicsContext, vertex_constant_buffers[3]), second);
         t.Set<u64>(offsetof(GraphicsContext, pixel_constant_buffers[2]), slot);
         t.Set<u64>(offsetof(GraphicsContext, pixel_constant_buffers[3]), second);
+    }
+    if (t.live) {
+        ReaderUnlock(material + offsetof(Material, reader_lock));
     }
 }
 
