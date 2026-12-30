@@ -165,7 +165,8 @@ void CardFinished(u64 made_ns, u64 done_ns);
 [[nodiscard]] nlohmann::json CardAutoJson();
 /// /test_delay?card_waves=0|1 (default 1): a side lane's jobs in waves instead of in the order of the calls, and a scratch of its own for each body's normals
 [[nodiscard]] bool CardWaves();
-/// /test_delay?card_parts=N (default 7), to see what each part costs: 1 the picture effects in front of the shadows, 2 side lane 1, 4 side lane 2; without its bit a part's jobs stay in the drawing lane
+/// /test_delay?card_parts=N (default 31), to see what each part costs: 1 the picture effects in front of the shadows, 2 side lane 1, 4 side lane 2, 8 a pass waits only for the parcels it shares memory with,
+/// 16 submissions that are ready behind each other go to the card as one, 32 (off: no gain measured) a pass still being recorded counts only for memory its kind of pass has used before; without its bit a part's jobs stay in the drawing lane
 [[nodiscard]] int CardParts();
 /// /test_delay?present_mode=N: how pictures go to the screen: 0 as the settings say (default), 1 at once (immediate), 2 the newest at each refresh (mailbox), 3 each one, at the refresh (fifo)
 [[nodiscard]] int PresentMode();

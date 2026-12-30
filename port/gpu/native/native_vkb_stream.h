@@ -426,6 +426,8 @@ u64 RecordingValue();
 bool WaitEarlierRecorded();
 /// Waits until the GPU has passed `value`
 void Wait(u64 value);
+/// Submissions kept back to go together with the next one (issue 91) go to the queue. Under Scheduler::submit_mutex, before anything else is submitted to the graphics queue
+void SendHeld();
 
 /// A slice of the host ring (mapped, coherent; reused after the frames that use it are done)
 struct Slice {

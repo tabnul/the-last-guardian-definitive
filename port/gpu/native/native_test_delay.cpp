@@ -118,7 +118,7 @@ std::atomic<bool> skip_list{true};
 std::atomic<bool> post_queue{[] { const char* e = std::getenv("TLG_VKB_POST_QUEUE"); return e != nullptr && e[0] == '1'; }()};
 std::atomic<bool> post_queue_no_labels{false};
 std::atomic<bool> card_waves{true};
-std::atomic<int> card_parts{7};
+std::atomic<int> card_parts{31};
 std::atomic<int> present_mode{0};
 std::atomic<bool> card_lanes{[] { const char* e = std::getenv("TLG_CARD_LANES"); return e != nullptr && e[0] == '3'; }()};
 std::atomic<bool> card_auto{[] { const char* e = std::getenv("TLG_CARD_LANES"); return e != nullptr && e[0] == '1'; }()};

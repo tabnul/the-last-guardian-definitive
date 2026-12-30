@@ -2286,6 +2286,35 @@ void SubmitAside(u64 number, u64 need, u64 other) {
         }
     }
 }
+/// Submissions of the stream that go to the card as one (issue 91): each one more costs it about 25 us of standing still. Only when the next one is recorded and waits for its turn already,
+/// so nothing is held up, and never one that somebody waits for by its number (a side lane, the game)
+struct OneGo {
+    std::array<vk::CommandBufferSubmitInfo, 16> cmds;
+    std::array<vk::SemaphoreSubmitInfo, 1 + SideLanes> waits;
+    u32 cmd_count = 0, wait_count = 0, pieces = 0;
+    u64 value = 0; ///< the newest one's
+};
+OneGo one_go; ///< under Scheduler::submit_mutex
+std::array<std::atomic<u64>, AsideRing> turn_ready{};  ///< [value] recorded, waits for its turn
+std::array<std::atomic<u64>, AsideRing> value_wanted{}; ///< [value] a side lane's parcel or the game waits for exactly this one
+std::atomic<u64> c_one_go{0};
+void WantValue(u64 value) {
+    value_wanted[value % AsideRing].store(value, std::memory_order_release);
+}
+void SendHeldLocked() {
+    if (one_go.pieces == 0) {
+        return;
+    }
+    const vk::SemaphoreSubmitInfo signal{.semaphore = timeline, .value = one_go.value, .stageMask = vk::PipelineStageFlagBits2::eAllCommands};
+    const vk::SubmitInfo2 submit{.waitSemaphoreInfoCount = one_go.wait_count, .pWaitSemaphoreInfos = one_go.waits.data(), .commandBufferInfoCount = one_go.cmd_count,
+                                 .pCommandBufferInfos = one_go.cmds.data(), .signalSemaphoreInfoCount = 1, .pSignalSemaphoreInfos = &signal};
+    Core::Flight::Add(Core::Flight::Kind::QueueSubmit, 0, one_go.value, 0);
+    if (const vk::Result result = instance->GetGraphicsQueue().submit2(submit); result != vk::Result::eSuccess) {
+        LOG_ERROR(Render_Vulkan, "vkb: frame stream submit failed: {}", vk::to_string(result));
+    }
+    c_one_go.fetch_add(one_go.pieces - 1, std::memory_order_relaxed);
+    one_go.cmd_count = one_go.wait_count = one_go.pieces = 0;
+}
 u64 SubmitLocked() {
     t_rec->jobs_in_cmd = 0;
     if (instance == nullptr) {
@@ -2356,6 +2385,7 @@ u64 SubmitLocked() {
         ++t_rec->express_value; // (at once: that is what it is for)
     } else if (worker) {
         // R4a: the submissions go to the queue in value order (each one's first barrier covers the ones before it)
+        turn_ready[value % AsideRing].store(value, std::memory_order_release);
         for (u64 last = last_value.load(std::memory_order_acquire); last + 1 != value; last = last_value.load(std::memory_order_acquire)) {
             last_value.wait(last, std::memory_order_acquire);
         }
@@ -2408,6 +2438,10 @@ u64 SubmitLocked() {
     if (wait_for.semaphore) {
         waits[wait_count++] = wait_for;
     }
+    if (worker && !express && (wait_count != 0 || std::ranges::any_of(sides, [value](const SideQueue& q) { return q.waits[value % AsideRing].load(std::memory_order_acquire) != 0; }))) {
+        std::scoped_lock queue_lock{VkbVulkan::Scheduler::submit_mutex}; // (what is held goes first: a parcel this one waits for may wait for it)
+        SendHeldLocked();
+    }
     if (worker && !express) { // the picture effects' queue: the game waits here for a label of that work
         for (u32 l = 0; l < SideLanes; ++l) {
             if (const u64 parcel = sides[l].waits[value % AsideRing].load(std::memory_order_acquire); parcel != 0) {
@@ -2438,8 +2472,25 @@ u64 SubmitLocked() {
         if (lock_from != 0) {
             StreamMark(FrameTimeline::StageStreamLockWait, value, FrameTimeline::Now() - lock_from);
         }
+        const bool hold = worker && !express && (Core::TestDelay::CardParts() & 16) != 0 && Core::TestDelay::CardLanes() && instance->HasQuestionQueue() && latency.presentID == 0 &&
+                          one_go.pieces < 6 && turn_ready[(value + 1) % AsideRing].load(std::memory_order_acquire) == value + 1 && value_wanted[value % AsideRing].load(std::memory_order_acquire) != value;
+        const bool joins = worker && !express && latency.presentID == 0 && (hold || one_go.pieces != 0);
+        if (joins) {
+            for (u32 i = 0; i < cmd_count; ++i) {
+                one_go.cmds[one_go.cmd_count++] = cmd_infos[i];
+            }
+            for (u32 i = 0; i < wait_count; ++i) { // (only the first of them has any)
+                one_go.waits[one_go.wait_count++] = waits[i];
+            }
+            one_go.value = value;
+            ++one_go.pieces;
+        }
+        if (!hold) {
+            SendHeldLocked();
+        }
         Core::Flight::Add(Core::Flight::Kind::QueueSubmit, 0, value, 0); // flight recorder: the frame stream's submission (timeline value)
-        if (const vk::Result result = instance->GetGraphicsQueue().submit2(submit); result != vk::Result::eSuccess) {
+        if (joins) {
+        } else if (const vk::Result result = instance->GetGraphicsQueue().submit2(submit); result != vk::Result::eSuccess) {
             LOG_ERROR(Render_Vulkan, "vkb: frame stream submit failed: {}", vk::to_string(result));
         }
     }
@@ -3047,6 +3098,11 @@ namespace Lanes {
 bool On();
 }
 // ---- (the resolver) the picture effects' stage ----
+/// What the jobs of a side lane's parcel use
+struct Said {
+    u64 number = 0;
+    std::vector<Use> uses;
+};
 struct AsideStage {
     bool open = false;                 ///< between the stage's marks: its jobs go aside
     bool parcel = false;               ///< a parcel is open on the effects' thread
@@ -3065,6 +3121,8 @@ struct AsideStage {
         u64 program;
         Item item;
     };
+    std::shared_ptr<Said> saying;      ///< (Lanes) what the open parcel's jobs use
+    std::deque<std::shared_ptr<const Said>> said; ///< (Lanes) ... and the closed ones', as long as the drawing lane has not waited for them
     bool waves = false;                ///< (Lanes) the open parcel's jobs go in waves
     std::vector<Kept> kept;            ///< (Lanes) the open parcel's jobs: they go to the lane's thread in waves when it is closed
 };
@@ -3124,6 +3182,13 @@ void CloseParcel(u32 lane = 0) {
         return;
     }
     a.parcel = false;
+    if (a.saying) {
+        a.said.push_back(std::move(a.saying));
+        a.saying.reset();
+        if (a.said.size() > 128) { // (nobody looks back)
+            a.said.pop_front();
+        }
+    }
     if (a.waves && !a.kept.empty()) { // what does not need each other stands together: a wave of jobs, one wait, the next wave
         std::stable_sort(a.kept.begin(), a.kept.end(), [](const AsideStage::Kept& x, const AsideStage::Kept& y) { return std::tie(x.wave, x.kind, x.program) < std::tie(y.wave, y.kind, y.program); });
         c_waves.fetch_add(a.kept.back().wave + 1, std::memory_order_relaxed);
@@ -3266,6 +3331,8 @@ struct Touch {
 };
 struct Memory {
     std::array<u64, 1 + SideLanes> last{}, wrote{}; ///< the newest use and the newest write of each lane (0 main, 1 and 2 the side lanes): most questions end here
+    u64 kinds_used = 0, kinds_wrote = 0;            ///< the kinds of pass (a bit each) that have ever used it, written it
+    u64 born = 0;                                   ///< the newest submission when it was first met
     u64 handle = 0, seen = 0;                       ///< `seen`: the newest submission when it was used at all (0: never before)
     boost::container::small_vector<Touch, 2> lane[1 + SideLanes];
 };
@@ -3301,7 +3368,7 @@ struct MemoryTable {
         } else {
             m = &store.emplace_back();
         }
-        m->handle = key;
+        m->handle = key, m->born = next_value.load(std::memory_order_relaxed);
         slots[i] = {key, m};
         ++used;
         return *m;
@@ -3343,7 +3410,10 @@ struct Finished {
     u64 value;
     u32 label;
     std::vector<Use> uses;
+    std::array<u64, SideLanes> sides{}; ///< the newest parcel in front of it
 };
+constexpr u64 Young = 60; ///< submissions (some four pictures): as long, a new memory counts for every pass that is still being recorded
+std::atomic<u64> c_new_kind{0};
 MemoryTable memory;
 constexpr u64 Remembered = 800; ///< submissions (some hundred pictures) the main lane's uses count for a pass that is still being recorded
 std::vector<Placed> placed;
@@ -3426,7 +3496,12 @@ u64 After(u32 lane, u64 floor, u64* by) {
     for (const Placed& p : placed) { // what these use is not known yet: memory the main lane used in the last pictures counts, and memory nobody has used before
         for (size_t i = 0; p.value > at && i < uses.size(); ++i) {
             const Memory* const m = where[i];
-            if (m != nullptr && (m->seen == 0 || ((uses[i].write ? m->last[0] : m->wrote[0]) != 0 && (uses[i].write ? m->last[0] : m->wrote[0]) + Remembered > p.value))) {
+            if (m == nullptr) {
+                continue;
+            }
+            const u64 last_used = uses[i].write ? m->last[0] : m->wrote[0], kinds = uses[i].write ? m->kinds_used : m->kinds_wrote;
+            const bool known = (Core::TestDelay::CardParts() & 32) != 0 && m->born + Young < p.value;
+            if (m->seen == 0 || (known ? (kinds >> (p.label & 63) & 1) != 0 : last_used != 0 && last_used + Remembered > p.value)) {
                 at = p.value, *by = uses[i].handle;
             }
         }
@@ -3466,7 +3541,19 @@ void TakeFinished() {
     }
     for (const Finished& f : take) {
         for (const Use& u : f.uses) {
-            Note(memory[u.handle], 0, u, f.value);
+            Memory& m = memory[u.handle];
+            const u64 kind = 1ull << (f.label & 63);
+            if ((m.kinds_used & kind) == 0 && m.born + Young < f.value) { // a kind of pass that never used it: did a parcel behind the pass go without waiting for it?
+                for (u32 l = 0; l < SideLanes; ++l) {
+                    for (const Touch& t : m.lane[1 + l]) {
+                        if ((u.write || t.write) && t.begin < u.end && u.begin < t.end && t.at > f.sides[l]) {
+                            c_new_kind.fetch_add(1, std::memory_order_relaxed);
+                        }
+                    }
+                }
+            }
+            m.kinds_used |= kind, m.kinds_wrote |= u.write ? kind : 0;
+            Note(m, 0, u, f.value);
         }
         std::erase_if(placed, [&](const Placed& p) { return p.value == f.value; });
     }
@@ -3586,11 +3673,16 @@ bool Place(std::unique_ptr<Job>& job) {
             }
             c_cuts_side.fetch_add(1, std::memory_order_relaxed);
             a.need = std::max(a.need, after_main), a.other = std::max(a.other, after_other);
+            WantValue(a.need);
         }
         if (!a.parcel) {
             a.parcel = true;
             ++a.number;
             a.waves = l == 0 && Core::TestDelay::CardWaves();
+            if ((Core::TestDelay::CardParts() & 8) != 0) {
+                a.saying = std::make_shared<Said>();
+                a.saying->number = a.number;
+            }
             a.value = open_worker != nullptr ? open_value : next_value.load(std::memory_order_relaxed) + 1;
         }
         const bool waves = a.waves; // (the particles know better than their memory says which of them meet: LanternDisjoint, in their own order)
@@ -3598,6 +3690,9 @@ bool Place(std::unique_ptr<Job>& job) {
         for (size_t i = 0; i < uses.size(); ++i) {
             if (where[i] != nullptr) {
                 Note(*where[i], lane, uses[i], a.number, wave);
+                if (a.saying) {
+                    a.saying->uses.push_back(uses[i]);
+                }
             }
         }
         ++a.jobs;
@@ -3641,13 +3736,47 @@ void Opened(u64 value) {
     }
     note = false;
 }
-/// A pass goes to a runner: nobody knows yet what it uses, so it waits for all that is on the side lane in front of it
-void PassPlaced() {
+/// What a pass's runner has to look at when it knows what the pass uses: the parcels in front of it that the drawing lane has not waited for
+struct PassLook {
+    u32 place = 0;                      ///< which pass of the picture it is
+    std::array<u64, SideLanes> newest{}; ///< the newest parcel in front of it (0: none to look at)
+    std::array<u64, SideLanes> front{};  ///< ... in every case
+    std::array<std::vector<std::shared_ptr<const Said>>, SideLanes> parcels;
+};
+constexpr u8 NoneNeeded = 255;
+std::array<std::array<std::atomic<u8>, SideLanes>, 64> forecast{}; ///< [pass of the picture][lane] how many parcels before the newest one it needed last time (0 at first: all)
+u32 pass_place = 0;
+std::atomic<u64> c_looked{0}, c_late_wait{0}, c_saved_wait{0};
+/// A pass goes to a runner: nobody knows yet what it uses. It waits for what it needed in the last picture; its runner looks at the rest (LookBack)
+void PassPlaced(PassLook& look) {
+    look = {};
     if (!was_on) {
         return;
     }
+    const u32 place = std::min<u32>(pass_place++, 63);
     for (u32 l = 0; l < SideLanes; ++l) {
         CloseParcel(l);
+        AsideStage& a = asides[l];
+        look.front[l] = a.number;
+        if ((Core::TestDelay::CardParts() & 8) != 0 && (a.said.empty() ? 0 : a.said.back()->number) == a.number) {
+            while (!a.said.empty() && a.said.front()->number <= a.waited) {
+                a.said.pop_front();
+            }
+            if (a.said.empty() || a.said.front()->number != a.waited + 1) { // (nothing new, or parcels nobody noted: as below)
+                if (a.said.empty()) {
+                    continue;
+                }
+            } else {
+                look.place = place, look.newest[l] = a.number;
+                look.parcels[l].assign(a.said.begin(), a.said.end());
+                const u8 back = forecast[place][l].load(std::memory_order_relaxed);
+                if (const u64 sure = back == NoneNeeded || back >= a.number ? 0 : a.number - back; sure > a.waited) {
+                    a.pending = a.waited = sure;
+                    c_passes_wait.fetch_add(1, std::memory_order_relaxed);
+                }
+                continue;
+            }
+        }
         if (asides[l].number > asides[l].waited) {
             asides[l].pending = asides[l].waited = asides[l].number;
             c_passes_wait.fetch_add(1, std::memory_order_relaxed);
@@ -3664,12 +3793,59 @@ struct Gather {
     };
     std::vector<Slot> slots = std::vector<Slot>(1 << 13);
     u32 turn = 1; ///< (a slot of an older turn is empty)
+    bool unsure = false; ///< a job that does not say what it uses
+    /// Does the pass share memory with the parcel, with a write on either side?
+    [[nodiscard]] bool Meets(const Said& parcel) const {
+        if (unsure) {
+            return true;
+        }
+        const size_t mask = slots.size() - 1;
+        for (const Use& u : parcel.uses) {
+            for (u64 write = 0; write < 2; ++write) {
+                if (write == 0 && !u.write) {
+                    continue;
+                }
+                const u64 key = u.handle << 1 | write;
+                for (size_t i = MemoryTable::Hash(key << 3) & mask; slots[i].turn == turn; i = (i + 1) & mask) {
+                    if (slots[i].key == key) {
+                        const Use& mine = all[slots[i].index];
+                        if (mine.begin < u.end && u.begin < mine.end) {
+                            return true;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+    /// The runner, before its pass goes to the card: what it waits for of the parcels in front of it
+    void LookBack(const PassLook& look, u64 value) {
+        for (u32 l = 0; on && l < SideLanes; ++l) {
+            if (look.newest[l] == 0) {
+                continue;
+            }
+            u64 found = 0;
+            for (auto it = look.parcels[l].rbegin(); it != look.parcels[l].rend() && found == 0; ++it) {
+                found = Meets(**it) ? (*it)->number : 0;
+            }
+            forecast[look.place][l].store(found != 0 ? static_cast<u8>(std::min<u64>(look.newest[l] - found, NoneNeeded - 1)) : NoneNeeded, std::memory_order_relaxed);
+            std::atomic<u64>& waits = sides[l].waits[value % AsideRing];
+            c_looked.fetch_add(1, std::memory_order_relaxed);
+            if (found > waits.load(std::memory_order_relaxed)) {
+                waits.store(found, std::memory_order_release);
+                c_late_wait.fetch_add(1, std::memory_order_relaxed);
+            } else if (waits.load(std::memory_order_relaxed) < look.newest[l]) {
+                c_saved_wait.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    }
     void Add(const Job& job) {
         if (!on) {
             return;
         }
         scratch.clear();
-        (void)job.Says(scratch);
+        unsure |= !job.Says(scratch) && job.locked;
         for (const Job::Copy& copy : job.copies_first) {
             scratch.push_back(BufferUse(copy.source, copy.source_offset, copy.bytes, false));
             scratch.push_back(BufferUse(copy.destination, 0, VK_WHOLE_SIZE, true));
@@ -3710,12 +3886,13 @@ struct Gather {
             }
         }
     }
-    void Finish(u64 value, u32 label) {
+    void Finish(u64 value, u32 label, const std::array<u64, SideLanes>& front) {
         if (!on) {
             return;
         }
-        Finished f{value, label, std::move(all)};
+        Finished f{value, label, std::move(all), front};
         all.clear();
+        unsure = false;
         ++turn;
         std::scoped_lock lock{finished_mutex};
         finished.push_back(std::move(f));
@@ -3930,6 +4107,7 @@ struct Runner {
     u64 value = 0, seq = 0;
     u32 label = 0;      ///< the kind of pass
     bool lanes = false; ///< two lanes (Lanes): what it uses is noted
+    Lanes::PassLook look; ///< ... and compared with these
     std::atomic<bool> busy{false};
     Rec rec;
 };
@@ -3940,6 +4118,7 @@ void RunnerThread(u32 index) {
     Runner& r = runners[index];
     t_rec = &r.rec;
     Lanes::Gather gather;
+    Lanes::PassLook look;
     u32 label = 0;
     for (;;) {
         Splice* sp = nullptr;
@@ -3948,6 +4127,7 @@ void RunnerThread(u32 index) {
             r.cv.wait(lock, [&] { return r.sp != nullptr; });
             sp = r.sp;
             gather.on = r.lanes, label = r.label;
+            look = std::move(r.look);
             t_rec->value = r.value;
             t_ahead_seq = r.seq;
         }
@@ -3996,7 +4176,9 @@ void RunnerThread(u32 index) {
             delete sp;
         }
         t_ahead_seq = 0;
-        gather.Finish(t_rec->value, label);
+        gather.LookBack(look, t_rec->value);
+        gather.Finish(t_rec->value, label, look.front);
+        look = {};
         g_ahead_open.fetch_sub(1, std::memory_order_acq_rel); // its Prepare is done: the resolver's in-order jobs may go
         g_ahead_open.notify_all();
         (void)SubmitLocked(); // in value order (an empty one only signals its value)
@@ -4017,7 +4199,8 @@ bool HandToRunner(Splice* sp) {
             continue;
         }
         (void)CloseSubmission(); // what came before goes first
-        Lanes::PassPlaced();
+        Lanes::PassLook look;
+        Lanes::PassPlaced(look);
         const u64 value = next_value.fetch_add(1, std::memory_order_relaxed) + 1;
         if (Lanes::was_on) {
             Lanes::placed.push_back({value, sp->label});
@@ -4032,6 +4215,7 @@ bool HandToRunner(Splice* sp) {
             std::scoped_lock lock{r.m};
             r.value = value;
             r.seq = seq;
+            r.look = std::move(look);
             r.sp = sp;
         }
         r.cv.notify_one();
@@ -5199,6 +5383,9 @@ void SubmitQueue(u32 queue, std::function<void(u64)> done) {
         return;
     }
     Snapshot snap{};
+    if (Recorders() > 1 && open_worker != nullptr) {
+        WantValue(open_value); // (the game hears of its end)
+    }
     const u64 value = SubmitImpl(queue, &snap);
     std::vector<std::function<void(u64)>> ready;
     {
@@ -5329,7 +5516,7 @@ nlohmann::json LanesReport(bool full) {
     };
     nlohmann::json out{{"on", Lanes::On()}, {"choice", Core::TestDelay::CardAutoJson()}, {"side", list(Lanes::c_side)}, {"main", list(Lanes::c_main)}, {"parcels", c_aside_parcels.load()}, {"waits_main", c_aside_waits.load()},
                        {"cuts_main", Lanes::c_cuts_main.load()}, {"cuts_side", Lanes::c_cuts_side.load()}, {"unsaid", Lanes::c_unsaid.load()}, {"kept_for_uploads", Lanes::c_uploads.load()},
-                       {"passes_wait", Lanes::c_passes_wait.load()}, {"wave_checked", c_wave_checked.load()}, {"wave_missing", c_wave_missing.load()}, {"planner_ms", static_cast<double>(Lanes::c_ns.load()) / 1e6}, {"side_card_ms", static_cast<double>(sides[0].gpu_ns.load() + sides[1].gpu_ns.load()) / 1e6}, {"parcels_1", sides[0].parcels.load()}, {"parcels_2", sides[1].parcels.load()}, {"waves", c_waves.load()}, {"card_ms_1", static_cast<double>(sides[0].gpu_ns.load()) / 1e6}, {"card_ms_2", static_cast<double>(sides[1].gpu_ns.load()) / 1e6},
+                       {"passes_wait", Lanes::c_passes_wait.load()}, {"looked", Lanes::c_looked.load()}, {"late_wait", Lanes::c_late_wait.load()}, {"new_kind", Lanes::c_new_kind.load()}, {"saved_wait", Lanes::c_saved_wait.load()}, {"together", c_one_go.load()}, {"wave_checked", c_wave_checked.load()}, {"wave_missing", c_wave_missing.load()}, {"planner_ms", static_cast<double>(Lanes::c_ns.load()) / 1e6}, {"side_card_ms", static_cast<double>(sides[0].gpu_ns.load() + sides[1].gpu_ns.load()) / 1e6}, {"parcels_1", sides[0].parcels.load()}, {"parcels_2", sides[1].parcels.load()}, {"waves", c_waves.load()}, {"card_ms_1", static_cast<double>(sides[0].gpu_ns.load()) / 1e6}, {"card_ms_2", static_cast<double>(sides[1].gpu_ns.load()) / 1e6},
                        {"side_card_parcels", sides[0].gpu_timed.load() + sides[1].gpu_timed.load()}, {"submissions", c_r4a_submissions.load()},
                        {"recorder_waited_ms", static_cast<double>(c_aside_cpu_wait_ns.load()) / 1e6}, {"check", {{"on", Core::TestDelay::PostQueueCheck()}, {"pairs", c_aside_checked.load()}, {"meet", c_aside_conflicts.load()}}}};
     if (full) {
@@ -5376,9 +5563,15 @@ void Drain() {
         for (u32 l = 0; l < SideLanes; ++l) {
             AwaitSideSent(l, sides[l].closed.load(std::memory_order_acquire));
         }
+        std::scoped_lock queue_lock{VkbVulkan::Scheduler::submit_mutex};
+        SendHeldLocked();
     }
     c_drains.fetch_add(1, std::memory_order_relaxed);
     c_drain_us.fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed);
+}
+
+void SendHeld() {
+    SendHeldLocked();
 }
 
 void Wait(u64 value) {
@@ -5531,6 +5724,7 @@ void NoteInPlaceWrite(vk::Buffer buffer, u64 offset, u64 size) {
 }
 
 void NewFrame() {
+    Lanes::pass_place = 0;
     OverlapCensus::frame_now.fetch_add(1, std::memory_order_relaxed);
     std::scoped_lock lock{mutex};
     t_rec->stage_map.clear();

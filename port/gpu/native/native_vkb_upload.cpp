@@ -686,6 +686,7 @@ void Submit() {
     const vk::SubmitInfo2 submit{.commandBufferInfoCount = 1, .pCommandBufferInfos = &cmd_info, .signalSemaphoreInfoCount = 1, .pSignalSemaphoreInfos = &signal};
     {
         std::scoped_lock queue_lock{VkbVulkan::Scheduler::submit_mutex};
+        Stream::SendHeld();
         Core::Flight::Add(Core::Flight::Kind::QueueSubmit, 0, current.value, 2); // flight recorder: an upload batch (b = 2: the upload stream)
         const vk::Result result = instance->GetGraphicsQueue().submit2(submit);
         if (result != vk::Result::eSuccess) {
