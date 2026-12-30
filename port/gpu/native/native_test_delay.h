@@ -149,8 +149,8 @@ inline std::atomic<bool> doorbell_old_lock{false};
 [[nodiscard]] u32 ResolverSpin();
 /// The graphics card is chosen: one inside the processor answers the physics question on the picture's queue, unless TLG_VKB_QUESTION_WAYS says otherwise
 void QuestionCardKnown(bool inside_the_processor);
-/// The game's two waits for the frame data's state word (?wait_nap=, start TLG_WAIT_NAP): 0 the game's loop (default), 1 pauses for 1,000 us and then naps,
-/// N > 1 pauses for N us first
+/// The game's two waits for the frame data's state word (?wait_nap=, start TLG_WAIT_NAP): 0 the game's loop, 1 (default) naps
+/// until 2 ms before the expected end, N > 1 awake for N us, then naps (tests)
 [[nodiscard]] u32 WaitNap();
 [[nodiscard]] u32 ComputeSpin();
 [[nodiscard]] u32 QuestionSpin();

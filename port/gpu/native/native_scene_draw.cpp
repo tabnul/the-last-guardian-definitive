@@ -3,6 +3,7 @@
 // and decompile side by side, float order traced from the asm; no decompiler output copied). Off with TLG_LEGACY_SCENE_DRAW=1, per part
 // with TLG_SCENE_DRAW_OFF=task,body.
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
@@ -3565,26 +3566,34 @@ void RestoreObjects(std::vector<SavedBlock>& saved) {
 }
 
 std::atomic<u64> frame_waits_napped{0}, frame_naps{0};
-/// A task's wait for the render thread's word in the frame data. TLG_WAIT_NAP: pauses for a while, then a nap between two looks, so that a long wait (at 30 FPS:
-/// most of the picture) does not burn a core. The word is written by the game's own render thread, with no hook of ours at the store, so nobody can wake the
-/// sleeper: a nap may end up to its own length late, which is why a wait that ends soon (full speed) stays awake
+/// A task's wait for the render thread's word in the frame data (TLG_WAIT_NAP). The word is written by the game's own render thread, with no hook of ours at the store, so nobody can wake
+/// a sleeper, and a nap ends up to half a millisecond late: at full speed that cost 3 % of the pictures (RTX 4090, 30 December 2026). So it only naps while the end is not near: the
+/// shortest of the last waits at this place says when that is. At a fixed 30 FPS a wait of 27 ms sleeps nearly all of it; at full speed the waits are short and it stays awake.
+struct WaitPlace {
+    std::array<u32, 4> last_us{}; ///< (one task at a time)
+    u32 at{};
+};
+constexpr u32 AwakeBefore = 2000; ///< us before the expected end
 template <typename Ready>
-void NapUntil(Ready&& ready, u32 setting) {
-    const u32 awake_us = setting == 1 ? 1000u : setting;
-    const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(awake_us);
+void NapUntil(WaitPlace& place, Ready&& ready, u32 setting) {
+    const auto start = std::chrono::steady_clock::now();
+    const auto waited = [&] { return static_cast<u32>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count()); };
+    const u32 expected = *std::min_element(place.last_us.begin(), place.last_us.end());
+    const u32 nap_until = expected > AwakeBefore ? expected - AwakeBefore : 0;
+    bool napped = false;
     while (!ready()) {
-        if (std::chrono::steady_clock::now() < until) {
-            for (u32 i = 0; i < 32; ++i) {
-                _mm_pause();
-            }
-            continue;
-        }
-        frame_waits_napped.fetch_add(1, std::memory_order_relaxed);
-        do {
+        if (setting == 1 ? waited() < nap_until : waited() >= setting) { // (another number: awake for so long, then naps to the end; for tests)
+            napped = true;
             frame_naps.fetch_add(1, std::memory_order_relaxed);
             VkbVulkan::Nap();
-        } while (!ready());
+            continue;
+        }
+        for (u32 i = 0; i < 32; ++i) {
+            _mm_pause();
+        }
     }
+    place.last_us[place.at++ & 3] = waited();
+    frame_waits_napped.fetch_add(napped ? 1 : 0, std::memory_order_relaxed);
 }
 /// 0x01d0afa0, whole (RenderFrameTask): the frame data goes to the render thread, and this task ends when that thread has begun with it (state 2 or more)
 u64 PS4_SYSV_ABI FramePost(u64, u64, u64, u64, u64, u64, u64, u64) {
@@ -3595,7 +3604,8 @@ u64 PS4_SYSV_ABI FramePost(u64, u64, u64, u64, u64, u64, u64, u64) {
     std::atomic_ref<s32> state(*reinterpret_cast<s32*>(fd + 0x31ef8));
     const auto begun = [&] { return state.load(std::memory_order_acquire) > 1; };
     if (const u32 nap = Core::TestDelay::WaitNap(); nap != 0) {
-        NapUntil(begun, nap);
+        static WaitPlace place;
+        NapUntil(place, begun, nap);
     } else {
         while (!begun()) { // (the game's loop: no pause)
         }
@@ -3616,7 +3626,8 @@ u64 PS4_SYSV_ABI SceneDrawTask(u64, u64, u64, u64, u64, u64, u64, u64) {
     if (state.load(std::memory_order_acquire) != 0) {
         const Timed timed{Part::WaitFrame};
         if (const u32 nap = Core::TestDelay::WaitNap(); nap != 0) {
-            NapUntil([&] { return state.load(std::memory_order_acquire) == 3; }, nap);
+            static WaitPlace place;
+            NapUntil(place, [&] { return state.load(std::memory_order_acquire) == 3; }, nap);
         } else {
             while (state.load(std::memory_order_acquire) != 3) {
                 _mm_pause();
