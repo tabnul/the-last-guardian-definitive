@@ -3879,6 +3879,13 @@
       "handler": "new_engine_anim_mix_joints_done",
       "dead_vectors": true,
       "expect": "4c8b75b84c8b6da0"
+    },
+    {
+      "name": "AnimRayBatch",
+      "ghidra": "0x216b120",
+      "mode": "replace",
+      "handler": "new_engine_anim_ray_batch",
+      "expect": "554889e541574156"
     }
   ]
 }
