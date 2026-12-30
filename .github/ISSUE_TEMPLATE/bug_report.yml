@@ -19,19 +19,17 @@ body:
   - type: textarea
     id: log
     attributes:
-      label: Log file
+      label: Log file (if you have one)
       description: |
-        Without a log we can rarely find the cause.
+        Please add it if you can: without a log we can rarely find the cause.
 
         1. Play until the problem happens, then close the game.
         2. In the launcher, use **Report a problem on GitHub**. It makes a zip with the log in the logs folder; user names are removed.
         3. Drag that zip into this box and wait until the upload is done.
 
         For **stutter**: send the log of the session in which it stuttered, and write down roughly how many minutes after the start it happened.
-        No log, for example because the launcher does not start? Write that here. Never attach game files.
+        No log, for example because the launcher does not start? Leave this empty. Never attach game files.
       placeholder: Drag the zip here
-    validations:
-      required: true
   - type: input
     id: version
     attributes:
