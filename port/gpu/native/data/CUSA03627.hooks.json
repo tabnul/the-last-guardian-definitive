@@ -4079,6 +4079,20 @@
       "mode": "replace",
       "handler": "new_engine_surfaces_around",
       "expect": "554889e541574156"
+    },
+    {
+      "name": "PawToeContact",
+      "ghidra": "0x21a2d10",
+      "mode": "replace",
+      "handler": "new_engine_modules_contact",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "PawPose",
+      "ghidra": "0x21a5080",
+      "mode": "replace",
+      "handler": "new_engine_modules_paw",
+      "expect": "554889e541574156"
     }
   ]
 }

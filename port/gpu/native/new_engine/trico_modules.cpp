@@ -10,6 +10,8 @@
 //   under the clip's lock; a clip has a handful. Ours remembers for each clip which variables it has and where. Remembered with a copy of the clip's name lists, compared at every use.
 // Bit 4: the logarithm of a rotation (0x0201bac0) asks the C library four times for the same angle (once a lane, the last one thrown away). Ours asks once.
 // Bit 8: the triangles of the world around a place, what the first of those errands does: surfaces.cpp.
+// Bit 16: the four paws (0x0219b260, the dearest module). At its end the game looks for each toe's contact with the ground (0x021a2d10, 12 calls) and then poses each paw's toes
+//   (0x021a5080, 4 calls). Each call touches only its own toe or paw. Ours notes the 12 calls and at the first pose does the four paws beside each other.
 
 #include "native/new_engine/trico_modules.h"
 
@@ -44,7 +46,7 @@ namespace Core::NewEngine::Modules {
 namespace {
 using namespace Core::NativeGuest;
 
-enum Bit : u32 { Errands = 1, Bindings = 2, QuatLog = 4, Around = 8, AllBits = 15 };
+enum Bit : u32 { Errands = 1, Bindings = 2, QuatLog = 4, Around = 8, Paws = 16, AllBits = 31 };
 // The switches, on a cache line of their own: nobody writes to it while the game runs
 struct alignas(64) Switches {
     std::atomic<bool> on{false}, check{false};
@@ -52,7 +54,7 @@ struct alignas(64) Switches {
 } switches;
 
 // The counters: each thread its own (one writer, no lock, no line shared), summed up in Report
-enum Counter : u32 { Checked, Differences, Sent, Fetched, DoneInTime, WaitedFor, OwnHands, WaitNs, WorkNs, BindCalls, BindFound, BindBuilt, BindLeft, Logs, Counters };
+enum Counter : u32 { Checked, Differences, Sent, Fetched, DoneInTime, WaitedFor, OwnHands, WaitNs, WorkNs, BindCalls, BindFound, BindBuilt, BindLeft, Logs, PawsSplit, PawsLeft, Counters };
 struct alignas(64) Counts {
     std::array<std::atomic<u64>, Counters> n{};
 };
@@ -588,6 +590,164 @@ void PS4_SYSV_ABI RotationLog(u64 out, u64 in) {
     }
     Log(out, in);
 }
+
+// ---- bit 16: the paws ----
+// The module's block: paw p + 0x1370 + p * 0x960, its three toes + 0x10 behind the paw's start, 0x2d0 each. A toe: + 0 its skeleton, + 0x10 its four joints' numbers, + 0xc0 the four joints
+// (0x20 bytes each), + 0x1b8 three planes
+using ContactFn = void(PS4_SYSV_ABI*)(u64, u64, u64, u64);
+using PoseFn = void(PS4_SYSV_ABI*)(u64);
+constexpr u64 FirstPaw = 0x1370, PawSize = 0x960, FirstToe = 0x10, ToeSize = 0x2d0;
+struct PawsLater {
+    struct Contact {
+        u64 toe;
+        alignas(16) std::array<u8, 32> paw; ///< (they lie on the caller's stack: copied)
+        alignas(16) std::array<u8, 16> point;
+        u64 surfaces;
+    };
+    std::array<Contact, 12> contacts;
+    u32 count = 0;
+    u64 posed = 0; ///< the block whose other three calls have nothing left to do
+};
+thread_local PawsLater t_paws;
+
+void OnePaw(const PawsLater& p, u64 paw) {
+    static const ContactFn contact = Original<ContactFn>("PawToeContact");
+    static const PoseFn pose = Original<PoseFn>("PawPose");
+    for (u32 i = 0; i < p.count; ++i) {
+        if (const auto& c = p.contacts[i]; c.toe - paw < PawSize) {
+            contact(c.toe, reinterpret_cast<u64>(c.paw.data()), reinterpret_cast<u64>(c.point.data()), c.surfaces);
+        }
+    }
+    pose(paw);
+}
+void FourPaws(const PawsLater& p, u64 block) {
+    const u64 mine = GuestTcb();
+    const auto paw = [&](u32 i) {
+        const u64 tcb = GuestTcb(), heap_at = tcb - 0x40, before = R<u64>(heap_at);
+        if (tcb != mine) {
+            W<u64>(heap_at, R<u64>(Global(Heaps))); // (a contact makes room for its cuts and gives it back: the engine's first allocator, as on every other thread)
+        }
+        OnePaw(p, block + FirstPaw + i * PawSize);
+        W<u64>(heap_at, before);
+    };
+    Workers::Each(4, paw, 3);
+}
+/// No two toes share an array (they are made one by one when Trico is made)
+bool Apart(u64 block) {
+    std::array<u64, 24> seen;
+    u32 n = 0;
+    for (u32 p = 0; p < 4; ++p) {
+        for (u32 t = 0; t < 3; ++t) {
+            const u64 toe = block + FirstPaw + p * PawSize + FirstToe + t * ToeSize;
+            for (const u64 at : {toe + 0xc0, toe + 0x1b8}) {
+                const u64 v = R<u64>(at);
+                if (v == 0 || std::find(seen.begin(), seen.begin() + n, v) != seen.begin() + n) {
+                    return false;
+                }
+                seen[n++] = v;
+            }
+        }
+    }
+    return true;
+}
+/// What the calls write: the paws themselves, the toes' arrays, the toes' joints in the pose
+std::vector<std::pair<u64, u32>> PawMemory(u64 block) {
+    std::vector<std::pair<u64, u32>> m{{block + FirstPaw, static_cast<u32>(4 * PawSize)}};
+    for (u32 p = 0; p < 4; ++p) {
+        for (u32 t = 0; t < 3; ++t) {
+            const u64 toe = block + FirstPaw + p * PawSize + FirstToe + t * ToeSize, pose = R<u64>(R<u64>(R<u64>(toe) + 8) + 0x140);
+            m.emplace_back(R<u64>(toe + 0xc0), 0x80), m.emplace_back(R<u64>(toe + 0x1b8), 0x30);
+            for (u32 j = 0; j < 4; ++j) {
+                m.emplace_back(pose + s64{R<s32>(R<u64>(toe + 0x10) + 4ull * j)} * 0x40, 0x40);
+            }
+        }
+    }
+    return m;
+}
+void PawsCompared(const PawsLater& p, u64 block) {
+    const auto memory = PawMemory(block);
+    const auto save = [&] {
+        std::vector<u8> all;
+        for (const auto& [at, size] : memory) {
+            all.insert(all.end(), reinterpret_cast<const u8*>(at), reinterpret_cast<const u8*>(at) + size);
+        }
+        return all;
+    };
+    const auto load = [&](const std::vector<u8>& all) {
+        std::size_t from = 0;
+        for (const auto& [at, size] : memory) {
+            std::memcpy(reinterpret_cast<void*>(at), all.data() + from, size);
+            from += size;
+        }
+    };
+    const std::vector<u8> before = save();
+    FourPaws(p, block);
+    const std::vector<u8> ours = save();
+    load(before);
+    static const ContactFn contact = Original<ContactFn>("PawToeContact");
+    static const PoseFn pose = Original<PoseFn>("PawPose");
+    for (u32 i = 0; i < p.count; ++i) { // (the game's order)
+        const auto& c = p.contacts[i];
+        contact(c.toe, reinterpret_cast<u64>(c.paw.data()), reinterpret_cast<u64>(c.point.data()), c.surfaces);
+    }
+    for (u32 i = 0; i < 4; ++i) {
+        pose(block + FirstPaw + i * PawSize);
+    }
+    const std::vector<u8> theirs = save();
+    Count(Checked);
+    for (std::size_t i = 0; i + 4 <= ours.size(); i += 4) {
+        if (std::memcmp(ours.data() + i, theirs.data() + i, 4) != 0) {
+            u32 a, b;
+            std::memcpy(&a, theirs.data() + i, 4), std::memcpy(&b, ours.data() + i, 4);
+            Different(Paws, i, a, b);
+            break;
+        }
+    }
+}
+void PS4_SYSV_ABI ToeContact(u64 toe, u64 paw, u64 point, u64 surfaces) {
+    static const ContactFn game = Original<ContactFn>("PawToeContact");
+    PawsLater& p = t_paws;
+    if (!Has(Paws) || p.count == p.contacts.size()) { // (never more than 12)
+        return game(toe, paw, point, surfaces);
+    }
+    auto& c = p.contacts[p.count++];
+    c.toe = toe, c.surfaces = surfaces;
+    std::memcpy(c.paw.data(), reinterpret_cast<const void*>(paw), 32), std::memcpy(c.point.data(), reinterpret_cast<const void*>(point), 16);
+}
+void PS4_SYSV_ABI PawPose(u64 paw) {
+    static const PoseFn game = Original<PoseFn>("PawPose");
+    PawsLater& p = t_paws;
+    if (p.count == 0) {
+        if (p.posed != 0) {
+            const u64 which = paw - p.posed - FirstPaw;
+            if (which == 3 * PawSize) {
+                p.posed = 0;
+            }
+            if (which <= 3 * PawSize) {
+                return; // (done with the first one)
+            }
+        }
+        return game(paw);
+    }
+    const u64 block = paw - FirstPaw; // (right behind the loop with the 12 contacts, 0x0219cb41: the first of the four)
+    p.posed = block;
+    if (!Apart(block)) {
+        Count(PawsLeft);
+        for (u32 i = 0; i < p.count; ++i) {
+            const auto& c = p.contacts[i];
+            reinterpret_cast<ContactFn>(GuestHooks::OriginalEntry("PawToeContact"))(c.toe, reinterpret_cast<u64>(c.paw.data()), reinterpret_cast<u64>(c.point.data()), c.surfaces);
+        }
+        for (u32 i = 0; i < 4; ++i) {
+            game(block + FirstPaw + i * PawSize);
+        }
+    } else if (switches.check.load(std::memory_order_relaxed)) {
+        PawsCompared(p, block);
+    } else {
+        Count(PawsSplit);
+        FourPaws(p, block);
+    }
+    p.count = 0;
+}
 } // namespace
 
 static void TellSurfaces() {
@@ -619,6 +779,8 @@ u64 FindHandler(const char* name) {
     return n == "new_engine_modules_bind"    ? reinterpret_cast<u64>(&Bind)
            : n == "new_engine_modules_names" ? reinterpret_cast<u64>(&NamesMade)
            : n == "new_engine_modules_log"   ? reinterpret_cast<u64>(&RotationLog)
+           : n == "new_engine_modules_contact" ? reinterpret_cast<u64>(&ToeContact)
+           : n == "new_engine_modules_paw"   ? reinterpret_cast<u64>(&PawPose)
                                              : Surfaces::FindHandler(name);
 }
 nlohmann::json Report() {
@@ -642,7 +804,7 @@ nlohmann::json Report() {
               {"wait_us_each", waited != 0 ? static_cast<double>(Sum(WaitNs)) / 1000. / static_cast<double>(waited) : 0.},
               {"work_us_each", sent != 0 ? static_cast<double>(Sum(WorkNs)) / 1000. / static_cast<double>(sent) : 0.}}},
             {"bindings", {{"calls", Sum(BindCalls)}, {"values", Sum(BindFound)}, {"clips_read", Sum(BindBuilt)}, {"left_to_the_game", Sum(BindLeft)}}},
-            {"logs_checked", Sum(Logs)}, {"surfaces", Surfaces::Report()},
+            {"logs_checked", Sum(Logs)}, {"paws", {{"split", Sum(PawsSplit)}, {"left_to_the_game", Sum(PawsLeft)}}}, {"surfaces", Surfaces::Report()},
             {"first_different", {first_different[0].load(), first_different[1].load(), first_different[2].load(), first_different[3].load()}}};
 }
 
