@@ -1166,7 +1166,7 @@ struct Level {
     u64 frame = 0, state = 0;
     Memory memory;
     Memory::Shot input, ours, ours_at_call, behind_call, end;
-    u64 function = 0, patched = 0; ///< the call ours stands at; the game function object that leads to `CallOnce` for this one time
+    u64 function = 0; ///< the call ours stands at
     Arguments arguments{};
     Two answer{};
     u32 command = 0;
@@ -1176,6 +1176,16 @@ struct Level {
 thread_local std::vector<std::unique_ptr<Level>> levels;
 thread_local u32 levels_used = 0;
 thread_local Level* waiting = nullptr; ///< the run whose command is in the copy just now and will call
+/// The one game function object that leads to `CallOnce` for one time. (Not a level's: if the game's code raises an error before the call, the level is gone but the object still leads there)
+struct {
+    u64 object = 0, function = 0;
+} patched;
+void Unpatch() {
+    if (patched.object != 0) {
+        W<u64>(patched.object + 0x10, patched.function);
+        patched.object = 0;
+    }
+}
 void Differs(u32 command, u64 where, u64 theirs, u64 ours, const u32* pc) {
     if (++c_different == 1) {
         first_different = {command >> 25, command, where, theirs, ours, reinterpret_cast<u64>(pc)};
@@ -1245,13 +1255,13 @@ void BehindCall(Level* v, Two answer) {
     v->memory.Take(v->behind_call);
 }
 s32 PS4_SYSV_ABI CallOnce(u64 state) {
-    Level* const v = waiting;
-    const u64 object = v->patched, function = v->function;
-    W<u64>(object + 0x10, function);
-    BeforeCall(function, {object}, 0);
-    v->patched = 0;
+    const u64 object = patched.object, function = patched.function;
+    Unpatch();
+    Level* const v = BeforeCall(function, {object}, 0);
     const s32 got = reinterpret_cast<GameFn>(function)(state);
-    BehindCall(v, {static_cast<u32>(got), 0});
+    if (v != nullptr) { // (nobody waits: the command that was to call it ended in an error before)
+        BehindCall(v, {static_cast<u32>(got), 0});
+    }
     return got;
 }
 template <class T>
@@ -1284,16 +1294,12 @@ struct Once<Which, Answer(PS4_SYSV_ABI*)(Of...)> {
         }
     }
 };
-void Unpatch(Level& v) {
-    if (v.patched != 0) { // (never seen: the game's code left before the call)
-        W<u64>(v.patched + 0x10, v.function);
-        v.patched = 0;
-    }
-}
 MACHINE __attribute__((noinline)) u64 RunChecked(u64 L, const u32* pc, s64 depth) {
     const u64 frame = reinterpret_cast<u64>(__builtin_frame_address(0));
+    waiting = nullptr; // (a command that waits for its call does not get here before it: this one ended in an error)
+    Unpatch();
     while (levels_used > 0 && levels[levels_used - 1]->frame <= frame) { // (an error went past them)
-        Unpatch(*levels[--levels_used]);
+        --levels_used;
     }
     const u32 mine = levels_used++;
     if (levels.size() < levels_used) {
@@ -1306,9 +1312,8 @@ MACHINE __attribute__((noinline)) u64 RunChecked(u64 L, const u32* pc, s64 depth
     const auto game = [&] {
         const u64 result = copy(&o);
         waiting = nullptr;
-        while (levels_used > mine + 1) {
-            Unpatch(*levels[--levels_used]);
-        }
+        Unpatch();
+        levels_used = mine + 1;
         return result;
     };
     for (;;) {
@@ -1323,7 +1328,7 @@ MACHINE __attribute__((noinline)) u64 RunChecked(u64 L, const u32* pc, s64 depth
         }
         const Value* const base = R<const Value*>(L + 0x50);
         const Record* const r = R<const Record*>(L + 0x28);
-        v.memory.n = 0, v.command = command, v.at = at, v.called = v.over = false, v.function = v.patched = 0;
+        v.memory.n = 0, v.command = command, v.at = at, v.called = v.over = false, v.function = 0;
         const u64 first = reinterpret_cast<u64>(o.depth != 0 && static_cast<s64>(o.depth) > 0 ? std::min(r->base, const_cast<Value*>(base)) - 1 : base - 1);
         // (the function's registers, the called one's, and some room for a function of the game)
         const Value& f = base[command & 0xff];
@@ -1386,8 +1391,8 @@ MACHINE __attribute__((noinline)) u64 RunChecked(u64 L, const u32* pc, s64 depth
         if (one_command.what == Stop::Asks) {
             waiting = &v;
             if (kind == 3) {
-                v.patched = v.arguments[0];
-                W<u64>(v.patched + 0x10, reinterpret_cast<u64>(&CallOnce));
+                patched.object = v.arguments[0], patched.function = v.function;
+                W<u64>(patched.object + 0x10, reinterpret_cast<u64>(&CallOnce));
             }
         }
         const u64 result = game();
@@ -1396,7 +1401,6 @@ MACHINE __attribute__((noinline)) u64 RunChecked(u64 L, const u32* pc, s64 depth
             ++c_checked;
             bool compare = one_command.what != Stop::Asks;
             if (!compare) {
-                Unpatch(v);
                 if (!v.called) {
                     Differs(command, 9, 0, v.function, at);
                 } else if (v.over) {
