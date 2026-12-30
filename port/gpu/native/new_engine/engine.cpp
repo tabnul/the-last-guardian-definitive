@@ -22,6 +22,7 @@
 #include "native/native_scene_draw.h"
 #include "native/new_engine/ai_work.h"
 #include "native/new_engine/anim_work.h"
+#include "native/new_engine/decide.h"
 #include "native/new_engine/bodies.h"
 #include "native/new_engine/materials.h"
 #include "native/new_engine/node_walks.h"
@@ -127,7 +128,7 @@ bool On() {
             LOG_WARNING(Core, "NEW ENGINE: our scheduler and our plan run the game step (TLG_NEW_ENGINE=1; an experiment, expect mistakes)");
         }
         if (std::getenv("TLG_NEW_ENGINE") != nullptr) { // (also with 0: the page's picture command, to compare with the game's way)
-            DebugServer::Register("/new_engine", "the new engine for the game step: report; ?order=game|safe|new, ?parts=bits (1 places, 4 slices, 8 main thread works, 32 bodies around the physics, 64 scripts, 128 the draw batches of SceneDraw), ?spin=us, ?main_spin=us (the main thread's seat alone), ?lengths=1 (how long the last 512 steps took; 0: and forget them), ?scene=1 (the counts of SceneDraw), ?step=1 (the tasks of the last step with their times), ?open=1 (every task with something open), ?check=1 (compare objects at rest; 2: ask the game for every animation answer as well), ?scene_check=1 (make the draw batches both ways and compare them), ?script_check=1 (compare every read of the scripts with the game's own), ?shot=path (the next picture)", [](const DebugServer::Params& p) {
+            DebugServer::Register("/new_engine", "the new engine for the game step: report; ?order=game|safe|new, ?parts=bits (1 places, 4 slices, 8 main thread works, 16 deciding part of the animation (?decide_check=1: compare it with the game's), 32 bodies around the physics, 64 scripts, 128 the draw batches of SceneDraw), ?spin=us, ?main_spin=us (the main thread's seat alone), ?lengths=1 (how long the last 512 steps took; 0: and forget them), ?scene=1 (the counts of SceneDraw), ?step=1 (the tasks of the last step with their times), ?open=1 (every task with something open), ?check=1 (compare objects at rest; 2: ask the game for every animation answer as well), ?scene_check=1 (make the draw batches both ways and compare them), ?script_check=1 (compare every read of the scripts with the game's own), ?shot=path (the next picture)", [](const DebugServer::Params& p) {
                 if (const auto it = p.find("order"); it != p.end()) {
                     wanted_order.store(OrderFrom(it->second));
                 }
@@ -166,6 +167,9 @@ bool On() {
                 }
                 if (const auto it = p.find("ai_work"); it != p.end()) {
                     AiWork::SetWork(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 10)));
+                }
+                if (const auto it = p.find("decide_check"); it != p.end()) {
+                    Decide::SetCheck(it->second == "1");
                 }
                 if (const auto it = p.find("anim_work"); it != p.end()) {
                     AnimWork::SetBits(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 0)));
@@ -225,6 +229,9 @@ u64 FindHandler(const char* name) {
     if (const u64 h = AiWork::FindHandler(name); h != 0) {
         return h;
     }
+    if (const u64 h = Decide::FindHandler(name); h != 0) {
+        return h;
+    }
     if (const u64 h = AnimWork::FindHandler(name); h != 0) {
         return h;
     }
@@ -237,7 +244,7 @@ nlohmann::json Report() {
     j["order"] = o == Order::Game ? "game" : o == Order::Safe ? "safe" : "new";
     j["parts"] = parts.load(), j["parts_wanted"] = wanted_parts.load(), j["runs_left_to_the_game"] = c_game_runs.load();
     j["plan"] = Plan::Report(), j["workers"] = Workers::Report(), j["positions"] = Positions::Report(), j["bodies"] = Bodies::Report(), j["scripts"] = Scripts::Report();
-    j["ai"] = AiWork::Report(), j["animation"] = AnimWork::Report(), j["materials"] = Materials::Report();
+    j["ai"] = AiWork::Report(), j["animation"] = AnimWork::Report(), j["materials"] = Materials::Report(), j["decide"] = Decide::Report();
     return j;
 }
 

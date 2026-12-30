@@ -3807,6 +3807,48 @@
       "mode": "mid",
       "handler": "extra_frames",
       "expect": "803d20abcc040075"
+    },
+    {
+      "name": "AnimMachine",
+      "ghidra": "0x160bde0",
+      "mode": "call",
+      "handler": "new_engine_decide_machine",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AnimSelectNext",
+      "ghidra": "0x1cd0420",
+      "mode": "call",
+      "handler": "new_engine_decide_select",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AnimQuestions",
+      "ghidra": "0x1cd01a0",
+      "mode": "call",
+      "handler": "new_engine_decide_group",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AnimState",
+      "ghidra": "0x160b5a0",
+      "mode": "call",
+      "handler": "new_engine_decide_state",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AnimGraph",
+      "ghidra": "0x1cceb00",
+      "mode": "call",
+      "handler": "new_engine_decide_graph",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "AnimWholeGraph",
+      "ghidra": "0x160a6c0",
+      "mode": "call",
+      "handler": "new_engine_decide_whole_graph",
+      "expect": "554889e541574156"
     }
   ]
 }

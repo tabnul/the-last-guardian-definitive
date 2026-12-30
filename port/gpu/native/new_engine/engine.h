@@ -24,6 +24,7 @@ namespace Core::NewEngine {
 enum class Part : u32 {
     Places = 1,   ///< the flat list of all objects, only what changed
     // 2 was "do not wait for the card's answer": the boy on Trico stood still for a step now and then (grip test, 26 December 2026). Not brought over
+    Decide = 16,  ///< our own deciding part of a character's animation (decide.cpp; off)
     Slices = 4,   ///< the walks over the bodies before and after the physics in small portions for whoever is free
     MainWorks = 8, ///< the main thread runs jobs too while a step runs (no gain on the laptop, 26 December 2026: off unless asked for)
     Bodies = 32,  ///< the bodies around the physics step: both lists in one go, shared out by our workers instead of the game's jobs, and the flat list at the end of the physics
@@ -32,9 +33,8 @@ enum class Part : u32 {
     Ai = 256,     ///< our own versions of the AI task's busy functions (ai_work.cpp; on since 30 December 2026)
     Anim = 512,   ///< our own versions of the animation's busy functions (anim_work.cpp; being built, off)
     Materials = 1024, ///< the materials' constants are written only when they change (materials.cpp; on since 30 December 2026)
-    // 16 was our own deciding part of a character's animation: no gain on the RTX 4090 (29 December 2026). It stays in branch opus-new-engine
 };
-constexpr u32 AllParts = 2029, UsualParts = 1509;
+constexpr u32 AllParts = 2045, UsualParts = 1509;
 /// On, and this part of it as well (TLG_NE_PARTS, /new_engine?parts=bits; UsualParts by default). A change counts from the next step on
 [[nodiscard]] bool Has(Part part);
 /// TLG_NEW_ENGINE=1 was set. Only then the hooks with a "new_engine_" handler are made: without it nothing of this costs anything
