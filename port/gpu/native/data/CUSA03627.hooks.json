@@ -593,6 +593,13 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "BirdHeadTrace",
+      "ghidra": "0x1a1d400",
+      "mode": "replace",
+      "handler": "new_engine_bird_trace",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "NavNearestPoly",
       "ghidra": "0x19a1e20",
       "mode": "replace",

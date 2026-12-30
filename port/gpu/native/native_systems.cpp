@@ -20,6 +20,7 @@
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
 #include "native/native_log.h"
+#include "native/new_engine/bird_rays.h"
 #include "native/native_systems.h"
 #include "native/shadps4/core/guest_heap.h"
 
@@ -1359,6 +1360,16 @@ void BirdHead(u64 head) {
     }
     // 6. finish: 0x01a203f0, four jobs (0x01a20f20, part 1-4) plus our 0x01a20fc0 calls, then wait until all five are done
     CallA(0x01a203f0, head);
+    const auto from = std::chrono::steady_clock::now();
+    const auto took = [&] {
+        Core::NewEngine::BirdRays::SegmentsTook(static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - from).count()));
+    };
+    if (Core::NewEngine::BirdRays::Segments(head)) { // new engine part "birds": one list of elements for the workers instead
+        took();
+        W<u64>(head + 0x160, 0);
+        W<u64>(head + 0x168, 0);
+        return;
+    }
     s32 done = 0;
     for (u32 part = 1; part <= 4; ++part) {
         Job(Global(0x01a20f20), 0, 0x026de2b8, [&](u64 job) {
@@ -1378,6 +1389,7 @@ void BirdHead(u64 head) {
     for (u32 tries = 0; finished.load() != 5;) {
         Backoff(tries);
     }
+    took();
     W<u64>(head + 0x160, 0);
     W<u64>(head + 0x168, 0);
 }
