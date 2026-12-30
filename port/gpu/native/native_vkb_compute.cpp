@@ -1221,6 +1221,8 @@ struct DispatchJob final : Stream::Job {
     CounterInits gds_inits;
     Stream::LanternFootprint lantern{};
     boost::container::small_vector<vk::DescriptorBufferInfo, 16> buffer_infos;
+    /// (compute check) words of the long way's flat data that are the address of the walk's own temporary table: piece, word, table << 24 | dwords into it
+    std::vector<std::array<u32, 3>> table_words;
     boost::container::small_vector<vk::DescriptorImageInfo, 16> image_infos;
     boost::container::small_vector<vk::DescriptorImageInfo, 8> sampler_infos;
     boost::container::small_vector<vk::DescriptorType, 16> image_types;
@@ -1323,7 +1325,7 @@ nlohmann::json JobCensusReport() {
     return {{"us_by_phase", phases}, {"hash_async_n_same_flat_flatsame_flatdwords_buffers_images_constants_constantbytes_gridsame", out}, {"pictures", Core::DebugServer::PresentCount()}};
 }
 /// False: left out before anything was queued.
-std::atomic<u64> c_ct_checked{0}, c_ct_different{0};
+std::atomic<u64> c_ct_checked{0}, c_ct_different{0}, c_ct_address_words{0};
 /// (check) The job the compute thread made against the one the drawing thread makes at the call
 void CompareJobs(const Variant& v, const DispatchJob& a, const DispatchJob& b) {
     c_ct_checked.fetch_add(1, std::memory_order_relaxed);
@@ -1368,6 +1370,28 @@ void CompareJobs(const Variant& v, const DispatchJob& a, const DispatchJob& b) {
                     at += 4;
                 }
                 const bool flat = i < v.info->buffers.size() && v.info->buffers[i].buffer_type == VkbShader::BufferType::Flatbuf;
+                // an address of the walk's own table differs from walk to walk by its nature: equal when both jobs have it at the same place of their table
+                const auto address_of = [](const DispatchJob& j, u32 piece, u32 word) -> u64 {
+                    for (const auto& [p_, w_, where] : j.table_words) {
+                        if (p_ == piece && w_ == word) {
+                            return u64{where} + 1;
+                        }
+                    }
+                    return 0;
+                };
+                for (; at + 4 <= p.range; at += 4) {
+                    if (*reinterpret_cast<const u32*>(mine + at) == *reinterpret_cast<const u32*>(theirs + at)) {
+                        continue;
+                    }
+                    const u64 m = address_of(a, i, static_cast<u32>(at / 4));
+                    if (m == 0 || m != address_of(b, i, static_cast<u32>(at / 4))) {
+                        break;
+                    }
+                    c_ct_address_words.fetch_add(1, std::memory_order_relaxed);
+                }
+                if (at + 4 > p.range) {
+                    continue;
+                }
                 return differs(flat ? "flat data (the long way), piece * 1000000 + word" : "the bytes of piece, piece * 1000000 + word", u64{i} * 1000000 + at / 4,
                                *reinterpret_cast<const u32*>(mine + at), *reinterpret_cast<const u32*>(theirs + at));
             }
@@ -1620,6 +1644,19 @@ bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
                 BuildLayout(ctx, shader, v.async, false, v.live);
                 v.info->user_data = std::span<const u32>{v.live.sgpr.data(), v.live.sgpr.size()};
                 v.info->RefreshFlatBuf();
+                if (t_runner || t_keep != nullptr) { // the compute thread, or the check's other side
+                    const auto& flat = v.info->flattened_ud_buf;
+                    for (u32 w = 0; w + 1 < flat.size(); ++w) {
+                        for (u32 k = 0; k < v.live.tables.size(); ++k) {
+                            const u64 begin = reinterpret_cast<u64>(v.live.tables[k]->data()), end = begin + v.live.tables[k]->size() * sizeof(u32);
+                            const u64 value = u64{flat[w + 1]} << 32 | flat[w];
+                            if (value >= begin && value < end && ((value - begin) & 3) == 0) {
+                                job->table_words.push_back({static_cast<u32>(buffer_infos.size()), w, k << 24 | static_cast<u32>((value - begin) / 4)});
+                                job->table_words.push_back({static_cast<u32>(buffer_infos.size()), w + 1, k << 24});
+                            }
+                        }
+                    }
+                }
                 const u64 bytes = std::max<u64>(v.info->flattened_ud_buf.size() * sizeof(u32), 16);
                 const Stream::Slice slice = Stream::HostRing(bytes, alignment);
                 std::memset(slice.data, 0, bytes);
@@ -2253,7 +2290,7 @@ nlohmann::json ComputeThreadReport() {
     ComputeThreadState& ct = CT();
     return {{"mode", RunMode()}, {"runs", ct.runs.load()}, {"jobs", ct.jobs.load()}, {"faults", ct.faults.load()}, {"work_ms", static_cast<double>(ct.work_ns.load()) / 1e6},
             {"wakes", ct.wakes.load()}, {"checked", c_ct_checked.load()}, {"different", c_ct_different.load()}, {"memory_moved_since_the_call", c_ct_renamed.load()},
-            {"memory_not_taken", c_ct_not_taken.load()}, {"flat_the_long_way", c_ct_long_flat.load()},
+            {"memory_not_taken", c_ct_not_taken.load()}, {"flat_the_long_way", c_ct_long_flat.load()}, {"table_address_words_left_out", c_ct_address_words.load()},
             {"kept", {{"first_job_of_a_shader", ct.kept[KeptNew].load()}, {"shader_stays", ct.kept[KeptStays].load()}, {"tool_or_late_data", ct.kept[KeptState].load()},
                       {"constants", ct.kept[KeptConstant].load()}, {"too_many_views", ct.kept[KeptViews].load()}, {"no_free_run", ct.kept[KeptNoRun].load()}}}};
 }
