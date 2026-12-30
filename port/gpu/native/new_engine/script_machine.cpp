@@ -29,6 +29,7 @@
 #include <atomic>
 #include <bit>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <string_view>
 #include <type_traits>
@@ -39,7 +40,6 @@
 
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
-#include "native/new_engine/script_memory.h"
 #include "native/shadps4/core/cpu_patches.h"
 
 namespace Core::NewEngine::Machine {
@@ -112,9 +112,9 @@ NextFn table_next = nullptr;
 u64 next_of_list = 0, next_of_table = 0, references = 0;
 
 std::atomic<bool> on{false}, failed{false};
-std::atomic<u32> bits{1};
 std::atomic<u32> mode{0}; ///< 1 count, 2 check
 std::array<u64, Kinds> c_ours{}, c_copy{}; ///< (one thread at a time: the scripts' lock)
+std::array<std::array<u32, 256>, Kinds> c_why{}; ///< (counting) left to the copy, by the kinds of the values in A and in B (TFORLOOP: in A and A + 1)
 u64 c_checked = 0, c_different = 0, c_runs = 0, c_game_runs = 0, c_calls = 0, c_behind = 0, c_not_behind = 0;
 std::array<u64, 6> first_different{};
 
@@ -1066,6 +1066,7 @@ MACHINE_WAY u64 copy(MACHINE_STATE) {
     }
     if constexpr (how == How::Count) {
         --c_ours[i >> 25], ++c_copy[i >> 25];
+        ++c_why[i >> 25][Is(base[A].type) << 4 | Is(i >> 25 == 14 ? base[A + 1].type : (i >> 25 & 1) != 0 && i >> 25 >= 40 ? 0 : base[B].type)];
     }
     const OneFn game = one.load(std::memory_order_relaxed);
     One o{.state = L, .pc = pc - 1, .depth = static_cast<u64>(depth), .args_end = 0, .tail_end = 0, .last_type = 0, .last_value = 0, .running = 0};
@@ -1165,7 +1166,7 @@ struct Level {
     u64 frame = 0, state = 0;
     Memory memory;
     Memory::Shot input, ours, ours_at_call, behind_call, end;
-    u64 function = 0, patched = 0; ///< the call ours stands at; the game function object that leads to `CallOnce` for this one time
+    u64 function = 0; ///< the call ours stands at
     Arguments arguments{};
     Two answer{};
     u32 command = 0;
@@ -1175,6 +1176,16 @@ struct Level {
 thread_local std::vector<std::unique_ptr<Level>> levels;
 thread_local u32 levels_used = 0;
 thread_local Level* waiting = nullptr; ///< the run whose command is in the copy just now and will call
+/// The one game function object that leads to `CallOnce` for one time. (Not a level's: if the game's code raises an error before the call, the level is gone but the object still leads there)
+struct {
+    u64 object = 0, function = 0;
+} patched;
+void Unpatch() {
+    if (patched.object != 0) {
+        W<u64>(patched.object + 0x10, patched.function);
+        patched.object = 0;
+    }
+}
 void Differs(u32 command, u64 where, u64 theirs, u64 ours, const u32* pc) {
     if (++c_different == 1) {
         first_different = {command >> 25, command, where, theirs, ours, reinterpret_cast<u64>(pc)};
@@ -1244,13 +1255,13 @@ void BehindCall(Level* v, Two answer) {
     v->memory.Take(v->behind_call);
 }
 s32 PS4_SYSV_ABI CallOnce(u64 state) {
-    Level* const v = waiting;
-    const u64 object = v->patched, function = v->function;
-    W<u64>(object + 0x10, function);
-    BeforeCall(function, {object}, 0);
-    v->patched = 0;
+    const u64 object = patched.object, function = patched.function;
+    Unpatch();
+    Level* const v = BeforeCall(function, {object}, 0);
     const s32 got = reinterpret_cast<GameFn>(function)(state);
-    BehindCall(v, {static_cast<u32>(got), 0});
+    if (v != nullptr) { // (nobody waits: the command that was to call it ended in an error before)
+        BehindCall(v, {static_cast<u32>(got), 0});
+    }
     return got;
 }
 template <class T>
@@ -1283,16 +1294,12 @@ struct Once<Which, Answer(PS4_SYSV_ABI*)(Of...)> {
         }
     }
 };
-void Unpatch(Level& v) {
-    if (v.patched != 0) { // (never seen: the game's code left before the call)
-        W<u64>(v.patched + 0x10, v.function);
-        v.patched = 0;
-    }
-}
 MACHINE __attribute__((noinline)) u64 RunChecked(u64 L, const u32* pc, s64 depth) {
     const u64 frame = reinterpret_cast<u64>(__builtin_frame_address(0));
+    waiting = nullptr; // (a command that waits for its call does not get here before it: this one ended in an error)
+    Unpatch();
     while (levels_used > 0 && levels[levels_used - 1]->frame <= frame) { // (an error went past them)
-        Unpatch(*levels[--levels_used]);
+        --levels_used;
     }
     const u32 mine = levels_used++;
     if (levels.size() < levels_used) {
@@ -1305,9 +1312,8 @@ MACHINE __attribute__((noinline)) u64 RunChecked(u64 L, const u32* pc, s64 depth
     const auto game = [&] {
         const u64 result = copy(&o);
         waiting = nullptr;
-        while (levels_used > mine + 1) {
-            Unpatch(*levels[--levels_used]);
-        }
+        Unpatch();
+        levels_used = mine + 1;
         return result;
     };
     for (;;) {
@@ -1322,7 +1328,7 @@ MACHINE __attribute__((noinline)) u64 RunChecked(u64 L, const u32* pc, s64 depth
         }
         const Value* const base = R<const Value*>(L + 0x50);
         const Record* const r = R<const Record*>(L + 0x28);
-        v.memory.n = 0, v.command = command, v.at = at, v.called = v.over = false, v.function = v.patched = 0;
+        v.memory.n = 0, v.command = command, v.at = at, v.called = v.over = false, v.function = 0;
         const u64 first = reinterpret_cast<u64>(o.depth != 0 && static_cast<s64>(o.depth) > 0 ? std::min(r->base, const_cast<Value*>(base)) - 1 : base - 1);
         // (the function's registers, the called one's, and some room for a function of the game)
         const Value& f = base[command & 0xff];
@@ -1385,8 +1391,8 @@ MACHINE __attribute__((noinline)) u64 RunChecked(u64 L, const u32* pc, s64 depth
         if (one_command.what == Stop::Asks) {
             waiting = &v;
             if (kind == 3) {
-                v.patched = v.arguments[0];
-                W<u64>(v.patched + 0x10, reinterpret_cast<u64>(&CallOnce));
+                patched.object = v.arguments[0], patched.function = v.function;
+                W<u64>(patched.object + 0x10, reinterpret_cast<u64>(&CallOnce));
             }
         }
         const u64 result = game();
@@ -1395,7 +1401,6 @@ MACHINE __attribute__((noinline)) u64 RunChecked(u64 L, const u32* pc, s64 depth
             ++c_checked;
             bool compare = one_command.what != Stop::Asks;
             if (!compare) {
-                Unpatch(v);
                 if (!v.called) {
                     Differs(command, 9, 0, v.function, at);
                 } else if (v.over) {
@@ -1455,12 +1460,7 @@ void Point() {
 }
 } // namespace
 
-void SetBits(u32 wanted) {
-    bits.store(wanted & 3);
-}
-void Switch(bool part) {
-    ScriptMemory::Switch(part && (bits.load(std::memory_order_relaxed) & 2) != 0);
-    const bool wanted = part && (bits.load(std::memory_order_relaxed) & 1) != 0;
+void Switch(bool wanted) {
     if (on.load(std::memory_order_relaxed) == wanted || failed.load(std::memory_order_relaxed)) {
         return;
     }
@@ -1493,14 +1493,10 @@ void SetCheck(bool wanted) {
     }
 }
 u64 FindHandler(const char* name) {
-    if (const u64 h = ScriptMemory::FindHandler(name); h != 0) {
-        return h;
-    }
     return std::string_view{name} == "new_engine_script_machine" ? reinterpret_cast<u64>(&Enter) : 0;
 }
 nlohmann::json Report() {
     nlohmann::json j;
-    j["bits"] = bits.load(), j["memory"] = ScriptMemory::Report();
     j["on"] = on.load(), j["no_copy_could_be_made"] = failed.load(), j["mode"] = mode.load() == 0 ? "fast" : mode.load() == 1 ? "count" : "check";
     j["runs"] = c_runs, j["runs_of_the_games_loop"] = c_game_runs, j["checked"] = c_checked, j["different"] = c_different;
     j["calls_of_the_game_compared"] = c_calls, j["and_behind_the_call"] = c_behind, j["not_behind_the_call"] = c_not_behind;
@@ -1520,6 +1516,19 @@ nlohmann::json Report() {
     nlohmann::json& list = j["commands_ours_and_by_the_games_code"] = nlohmann::json::array();
     for (const u32 i : order) {
         list.push_back({Names[i], c_ours[i], c_copy[i]});
+    }
+    std::vector<std::array<u32, 4>> why;
+    for (u32 k = 0; k < Commands; ++k) {
+        for (u32 t = 0; t < 256; ++t) {
+            if (c_why[k][t] != 0) {
+                why.push_back({c_why[k][t], k, t >> 4, t & 15});
+            }
+        }
+    }
+    std::sort(why.begin(), why.end(), std::greater<>());
+    nlohmann::json& left = j["left_number_command_kind_in_a_kind_in_b"] = nlohmann::json::array();
+    for (size_t k = 0; k < std::min<size_t>(why.size(), 16); ++k) {
+        left.push_back({why[k][0], Names[why[k][1]], why[k][2], why[k][3]});
     }
     return j;
 }
