@@ -2256,7 +2256,11 @@ void SendRun() {
     run->aa = Core::Vkb::Aa::TakeFrameState();
     run->twin_image = Core::TestDelay::TwinImageNow();
     run->xtick_gen = Core::TestDelay::XtickGenNow();
-    run->splice = Stream::OpenSpliceNoHook();
+    bool asks = false; // (the drawing thread made some of the question itself: the question's later jobs stay behind this run)
+    for (u32 i = 0; i < run->count; ++i) {
+        asks |= run->jobs[i].queue == 1;
+    }
+    run->splice = Stream::OpenSpliceNoHook(asks);
     run->splice->label = 12; // census: the wait by kind
     ct.runs.fetch_add(1, std::memory_order_relaxed);
     ct.jobs.fetch_add(run->count, std::memory_order_relaxed);

@@ -472,6 +472,7 @@ constexpr bool BringsFirstData(Work w) {
 struct Went {
     u64 from = 0, cover = 0;
     u32 jobs = 0;
+    u32 pass = 0; ///< its go went past an open run: where what stood in front of it ends is in pass_end (0: cover and jobs say it)
     std::vector<Use> uses;
 };
 struct Overtaken { ///< under its lock: what the last submissions did with memory physics work uses, by their value
@@ -2263,6 +2264,11 @@ std::deque<Held> held;
 std::array<u32, 65> held_count{};          ///< held entries per queue
 std::unordered_map<u64, u32> held_signals; ///< held signal marks per label
 u32 held_question = 0;                     ///< (while the question's parcel is open) jobs of it that go the usual way
+/// question_ways 16384: a go that went past an open run has the run's work (and what stood behind the run) still to resolve. For the overtaken check the resolver
+/// says where that ends, once it is there: (submission value << 24) | jobs in it, 0 not yet
+std::array<std::atomic<u64>, 8> pass_end{};
+u32 passes = 0, passes_ended = 0;          ///< (resolver)
+bool going_past = false, went_past = false; ///< (resolver) PassRun is at the go; Go sent the parcel from there
 std::array<u64, 65> submit_seq{};          ///< the game's submits per queue
 /// After a cut: per queue, the oldest submit whose work is still held (behind a wait; ~0: none), and the number of the submit just made
 struct Snapshot {
@@ -2794,6 +2800,12 @@ bool HandToRunner(Splice* sp) {
     return false;
 }
 
+/// question_ways 16384: while the resolver waits for an open run of the compute thread, the question's jobs and its go behind it go past (PassRun). The run is the
+/// picture's own work, which the parcel passes anyway once it is held
+std::deque<Job*> ahead; ///< (resolver) taken from the queue past an open run and not resolved yet, in stream order; still counted in queue_size
+/// (the resolver, at an open run) Looks from entry `at` of what stands behind it, and takes what is the question's. `stopped`: something that keeps its place
+void PassRun(const Splice& run, size_t& at, bool& stopped);
+
 void RecorderThread() {
     Common::SetCurrentThreadName("vkb:Recorder");
     on_recorder = true;
@@ -2810,7 +2822,18 @@ void RecorderThread() {
     for (;;) {
         std::unique_ptr<Job> job;
         job_running.store(true, std::memory_order_seq_cst);
-        if (Job* j = QueuePop(); j != nullptr) {
+        if (!ahead.empty() && ahead.front() == nullptr) { // all that stood in front of a go that passed it is resolved: the check may look up to here
+            ahead.pop_front();
+            const u64 end = open_worker != nullptr ? (open_value << 24) | std::min<u64>(open_items, 0xffffff) : (next_value.load(std::memory_order_relaxed) + 1) << 24;
+            while (passes_ended != passes) {
+                pass_end[++passes_ended % pass_end.size()].store(end, std::memory_order_release);
+            }
+            continue;
+        } else if (!ahead.empty()) { // (what a passed run left in front of the queue)
+            job.reset(ahead.front());
+            ahead.pop_front();
+            queue_size.fetch_sub(1, std::memory_order_seq_cst);
+        } else if (Job* j = QueuePop(); j != nullptr) {
             job.reset(j);
             queue_size.fetch_sub(1, std::memory_order_seq_cst);
         } else if (queue_size.load(std::memory_order_seq_cst) != 0) {
@@ -2886,7 +2909,8 @@ void RecorderThread() {
                     continue;
                 }
             }
-            size_t next = 0;
+            size_t next = 0, passed_to = 0;
+            bool stopped = false;
             for (;;) {
                 const u32 state = sp->pushed.load(std::memory_order_acquire);
                 const u32 count = state & 0x7fffffffu;
@@ -2917,6 +2941,13 @@ void RecorderThread() {
                     FlushBatch(); // what is resolved so far goes to its recording thread while we wait
                 }
                 Core::AnswerTrace::resolver_in.store(2, std::memory_order_relaxed);
+                if (Recorders() > 1 && sp->short_run && (Core::TestDelay::QuestionWays() & Core::TestDelay::QuestionPastRuns) != 0) {
+                    // the question may come while we wait: watch the run and the queue instead of sleeping (bounded: a run is short)
+                    for (u32 n = 0; !stopped && sp->pushed.load(std::memory_order_acquire) == state && ((++n & 63) != 0 || RecNs() - w0 < 500'000); _mm_pause()) {
+                        PassRun(*sp, passed_to, stopped);
+                    }
+                    FlushBatch();
+                }
                 sp->pushed.wait(state, std::memory_order_acquire);
                 Core::AnswerTrace::resolver_in.store(0, std::memory_order_relaxed);
                 c_splice_wait_us.fetch_add((RecNs() - w0) / 1000, std::memory_order_relaxed);
@@ -3061,6 +3092,7 @@ bool PushToOldestSplice(std::unique_ptr<Job>& job) {
         if (s->closed.load(std::memory_order_acquire) != 0) {
             continue;
         }
+        s->keep_order.store(true, std::memory_order_relaxed);
         s->jobs.push_back(std::move(job));
         s->pushed.fetch_add(1, std::memory_order_acq_rel);
         s->pushed.notify_all();
@@ -3087,9 +3119,10 @@ Splice* OpenSpliceWith(Put&& put) {
 Splice* OpenSplice() {
     return OpenSpliceWith([](std::unique_ptr<Job> job) { Enqueue(std::move(job)); });
 }
-Splice* OpenSpliceNoHook() {
-    return OpenSpliceWith([](std::unique_ptr<Job> job) {
+Splice* OpenSpliceNoHook(bool keep_order) {
+    return OpenSpliceWith([keep_order](std::unique_ptr<Job> job) {
         static_cast<Splice*>(job.get())->short_run = true;
+        static_cast<Splice*>(job.get())->keep_order.store(keep_order, std::memory_order_relaxed);
         EnqueueNoHook(std::move(job));
     });
 }
@@ -3328,6 +3361,7 @@ struct Express {
     Core::AnswerTrace::Asked* asked = nullptr;
     u64 value = 0, cover = 0, from = 0;
     u32 jobs_ahead = 0; ///< in `cover`, in front of the question
+    u32 pass = 0;       ///< Went::pass
     std::atomic<u32> news{0};       ///< (counted under m, so that a sleeper misses none)
     std::condition_variable called; ///< news came
     Rec rec, lane_rec;              ///< for the graphics queue; for the question's own (a command pool belongs to one kind of queue)
@@ -3419,7 +3453,7 @@ void ExpressThread() {
                 go = true, express.go = false;
                 told = std::move(express.told), express.told = nullptr;
                 t_rec->asked = express.asked, t_rec->need = express.need;
-                passed.from = express.from, passed.cover = express.cover, passed.jobs = express.jobs_ahead;
+                passed.from = express.from, passed.cover = express.cover, passed.jobs = express.jobs_ahead, passed.pass = express.pass;
             }
         }
         if (mine.empty() && !go) {
@@ -3520,7 +3554,17 @@ void ExpressThread() {
             t_rec->ready = true;
             (void)Begin();
         }
-        while (!went.empty() && last_value.load(std::memory_order_acquire) >= went.front().cover) {
+        while (!went.empty()) {
+            if (Went& q = went.front(); q.pass != 0) { // (the check looks as far as the work the go passed, run and all)
+                const u64 end = pass_end[q.pass % pass_end.size()].load(std::memory_order_acquire);
+                if (end == 0) {
+                    break;
+                }
+                q.cover = end >> 24, q.jobs = static_cast<u32>(end & 0xffffff), q.pass = 0;
+            }
+            if (last_value.load(std::memory_order_acquire) < went.front().cover) {
+                break;
+            }
             CheckOvertaken(went.front());
             went.pop_front();
         }
@@ -3626,6 +3670,11 @@ void Go(std::function<void()> told, void* asked) {
         // what it passes: all that is not on the queue yet; without a wait at its front also what the card has not done yet
         express.from = express_quiet ? std::min(CompletedValue(), last_value.load(std::memory_order_acquire)) : last_value.load(std::memory_order_acquire);
         express.cover = open_worker != nullptr ? open_value : next_value.load(std::memory_order_relaxed) + 1, express.jobs_ahead = open_worker != nullptr ? open_items : 0;
+        express.pass = 0;
+        if (going_past) {
+            express.pass = ++passes, went_past = true;
+            pass_end[passes % pass_end.size()].store(0, std::memory_order_release);
+        }
         express.go = true;
     }
     c_first_jobs.fetch_add(express_jobs, std::memory_order_relaxed);
@@ -3650,6 +3699,72 @@ bool TakeEarly(std::unique_ptr<Job>& job) {
     c_early_jobs.fetch_add(1, std::memory_order_relaxed);
     Come(std::move(job));
     return true;
+}
+std::atomic<u64> c_runs_passed_jobs{0}, c_runs_passed_goes{0};
+/// why the look behind a run ended: [0 unlocked or work without a queue, 1 a wait mark or a question job the parcel does not take, 2 the run keeps its order]
+std::array<std::atomic<u64>, 3> c_runs_stops{};
+void PassRun(const Splice& run, size_t& at, bool& stopped) {
+    const auto stop = [&](u32 why) {
+        stopped = true;
+        c_runs_stops[why].fetch_add(1, std::memory_order_relaxed);
+    };
+    while (!stopped) {
+        if (at == ahead.size()) {
+            Job* const j = QueuePop();
+            if (j == nullptr) {
+                return;
+            }
+            ahead.push_back(j);
+        }
+        Job* const j = ahead[at];
+        if (j == nullptr) {
+            ++at;
+            continue;
+        }
+        if (run.keep_order.load(std::memory_order_relaxed)) {
+            return stop(2);
+        }
+        bool take = false;
+        if (j->splice) { // picture work made elsewhere: it stays behind, unless it has some of the question in it
+            if (static_cast<Splice*>(j)->keep_order.load(std::memory_order_relaxed)) {
+                return stop(2);
+            }
+        } else if (j->past_runners) { // the go (question_ways 512): only when all of the question is in the parcel
+            if (!express_open || held_question != 0 || !j->transitions.empty()) {
+                return stop(1);
+            }
+            take = true;
+            c_runs_passed_goes.fetch_add(1, std::memory_order_relaxed);
+        } else if (j->queue == QuestionQueue && (j->locked || j->mark != 0)) {
+            if (j->mark == MarkSignal && express_open) {
+                take = true; // (held with the parcel: Hold)
+            } else if (j->mark == 0 && RightKind(*j) &&
+                       (express_open ? held_question == 0 && uploads_made.load(std::memory_order_relaxed) == uploads_sent.load(std::memory_order_acquire) &&
+                                           question_after_wait <= last_value.load(std::memory_order_acquire)
+                                     : (Core::TestDelay::QuestionWays() & Core::TestDelay::QuestionEarly) != 0 && held_count[QuestionQueue] == 0 && MayOpen() == First::Went &&
+                                           question_shy.load(std::memory_order_relaxed) == 0)) {
+                take = true;
+                c_runs_passed_jobs.fetch_add(1, std::memory_order_relaxed);
+            } else {
+                return stop(1);
+            }
+        } else if (!Holds(*j)) { // unlocked work (submits, deletions) and copies of what the CPU wrote keep their place in front of the question
+            return stop(0);
+        }
+        if (!take) {
+            ++at;
+            continue;
+        }
+        ahead.erase(ahead.begin() + static_cast<std::ptrdiff_t>(at));
+        queue_size.fetch_sub(1, std::memory_order_seq_cst);
+        going_past = j->past_runners, went_past = false;
+        Resolve(std::unique_ptr<Job>{j});
+        going_past = false;
+        if (std::exchange(went_past, false)) { // what was left behind the run is in front of the go: its end is marked here
+            ahead.insert(ahead.begin() + static_cast<std::ptrdiff_t>(at), nullptr);
+            ++at;
+        }
+    }
 }
 /// (the resolver now and then, and the parcel's own thread) The game stopped in the middle of its question: the picture does not wait for it for ever
 void EarlyTooLong() {
@@ -3794,6 +3909,8 @@ nlohmann::json QuestionReport() {
     j["ran_together"] = c_together.load(), j["present_gave_way"] = c_present_gave_way.load(), j["present_gave_up"] = c_present_gave_up.load();
     j["over_its_own_queue"] = c_lane.load(), j["woken_early"] = c_woken_early.load(), j["late_copies"] = {{"held", c_late_held.load()}, {"beside_a_group", c_late_beside.load()}, {"forced", c_late_forced.load()}}, j["opened_ahead"] = c_ready_used.load();
     j["early"] = {{"jobs", c_early_jobs.load()}, {"whole_questions", c_early_whole.load()}, {"part_of_a_question", c_early_rest.load()}, {"waits_inside", c_early_waits.load()}, {"given_up", c_early_given_up.load()}, {"watched", c_watched.load()}, {"slept", c_slept.load()}};
+    j["past_runs"] = {{"jobs", c_runs_passed_jobs.load()}, {"goes", c_runs_passed_goes.load()}, {"stopped_at_unlocked_or_copy", c_runs_stops[0].load()},
+                      {"stopped_at_question_work", c_runs_stops[1].load()}, {"stopped_at_a_run_to_keep", c_runs_stops[2].load()}};
     j["jobs"] = c_first_jobs.load(), j["submissions_passed_and_checked"] = c_overtaken.load(), j["shared_memory_found"] = c_watched_hits.load(), j["submissions_not_checked"] = c_unchecked.load(), j["uses_compared"] = c_passed_uses[0].load(), j["in_the_same_buffer"] = c_passed_uses[1].load(), j["uses_behind_the_question"] = c_passed_uses[2].load(), j["first_uploads"] = {uploads_made.load(), uploads_sent.load()};
     return j;
 }
