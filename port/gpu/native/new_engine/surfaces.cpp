@@ -6,7 +6,7 @@
 // heaviest scene that is 600 us for one list.
 // Ours reads the same data straight: the tree of a mesh (the same nodes in the same order, so the list has the same order), the triangle's material line, its corners. The things are
 // looked through by several threads; then the list's place is made once and filled, again by several, and the owner's counter goes up once by the number of records.
-// Whatever is not a plain mesh in a fixed compound (none seen) goes the game's way, in its place in the list.
+// Whatever is not a mesh in a fixed compound goes the game's way, in its place in the list (the report says why).
 //
 // A list ("ask"): + 0 which layers, + 4 which things (~0: all), + 8 records (0x60 bytes; + 0x10 count, + 0x14 room, + 0x18 heap), + 0x20 the things in the box (+ 0x28 count),
 //   + 0x3c boxes made, + 0x40 middle, + 0x50 half size, + 0x60 the records' boxes (0x20 bytes; + 0x68 count, + 0x6c room, + 0x70 heap)
@@ -20,6 +20,7 @@
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <string_view>
 #include <vector>
@@ -43,6 +44,11 @@ struct alignas(64) Counters {
     std::atomic<u64> lists{0}, shared{0}, things{0}, left{0}, seen{0}, records{0}, ns{0}, checked{0}, boxes_checked{0}, different{0};
 } counters;
 std::array<std::atomic<u64>, 4> first_different{};
+/// Why a thing went the game's way
+enum Why : u32 { Ours, NoCompound, PartBits, PartNumber, NoMesh, NotComposite, NoGeometry, MeshBits, WideTree, DeepTree, TriangleNumber, Whys };
+constexpr std::array<const char*, Whys> WhyNames{"", "no_compound", "part_bits", "part_number", "no_mesh", "not_composite", "no_geometry", "mesh_bits", "wide_tree", "deep_tree", "triangle_number"};
+std::array<std::atomic<u64>, Whys> whys{};
+std::array<std::atomic<u64>, Whys> why_value{}; ///< the last one's class or number
 void Add(std::atomic<u64>& counter, u64 more) {
     counter.fetch_add(more, std::memory_order_relaxed);
 }
@@ -52,7 +58,8 @@ void Different(u64 what, u64 where, u64 theirs, u64 ours) {
     }
 }
 
-constexpr u64 Compound = 0x026bbf50, MeshShape = 0x026cd190, MeshData = 0x026f3b90, Codec = 0x026f3860, Filter = 0x026f38a8; ///< classes (their tables of functions)
+constexpr u64 Compound = 0x026bbf50, MeshShape = 0x026cd190, GameMesh = 0x026f3be8, ///< (the game's own mesh class: Havok's with another end, made by 0x01f90440 and 0x01f90e20)
+               MeshData = 0x026f3b90, Codec = 0x026f3860, Filter = 0x026f38a8; ///< classes (their tables of functions)
 constexpr u64 KeyMasks = 0x024d7720, NodeScale = 0x024bf8f0, NodeMask = 0x067f1340, Half = 0x024bf860;
 constexpr u32 RecordSize = 0x60, BoxSize = 0x20, Dead = 0xdeadc0deu;
 constexpr u32 Helpers = 4, WorthSharing = 1500, Portion = 384;
@@ -98,6 +105,20 @@ struct Ask {
     Box box;
     u32 layers;
 };
+
+/// A box seen from a turned and moved space: `matrix` its three columns and its place. The game has it twice, adding up in a different order (0x01f8b226: `Body`, 0x010d6eb9)
+template <bool Body>
+Box Into(const Box& box, u64 matrix) {
+    const __m128 x = Load(matrix), y = Load(matrix + 0x10), z = Load(matrix + 0x20), half = Load(Global(Half));
+    const __m128 size = _mm_mul_ps(half, _mm_sub_ps(box.hi, box.lo)), middle = _mm_sub_ps(_mm_mul_ps(half, _mm_add_ps(box.hi, box.lo)), Load(matrix + 0x30));
+    const __m128 no_sign = _mm_castsi128_ps(_mm_set1_epi32(0x7fffffff));
+    __m128 row0 = x, row1 = y, row2 = z, row3 = _mm_setzero_ps();
+    _MM_TRANSPOSE4_PS(row0, row1, row2, row3);
+    row0 = _mm_and_ps(_mm_mul_ps(row0, Splat<0>(size)), no_sign), row1 = _mm_and_ps(_mm_mul_ps(row1, Splat<1>(size)), no_sign), row2 = _mm_and_ps(_mm_mul_ps(row2, Splat<2>(size)), no_sign);
+    const __m128 reach = Body ? _mm_add_ps(_mm_add_ps(row2, row0), row1) : _mm_add_ps(row2, _mm_add_ps(row0, row1));
+    const __m128 there = _mm_setr_ps(Dot(x, middle), Dot(y, middle), Dot(z, middle), 0.f);
+    return {_mm_add_ps(_mm_xor_ps(reach, _mm_set1_ps(-0.f)), there), _mm_add_ps(reach, there)};
+}
 
 /// Havok's tree of 6-byte nodes (+ 0x10 nodes, + 0x18 count, + 0x20 and + 0x30 its box): each node's box as two steps of 0 to 15 on each axis inside its parent's. The first child lies
 /// behind its parent, the second `data` pairs further. leaf(data) for every leaf whose box meets ours, in the tree's order. False: deeper than we have room for
@@ -204,56 +225,58 @@ struct Rule {
     }
 };
 
-/// 0x01f8a770 up to the list of triangles, for one thing. False: not a plain mesh, the game does it
-bool Look(const Ask& ask, u64 object, Thing& out) {
+/// 0x01f8a770 up to the list of triangles, for one thing. Not Ours: the game does it
+Why Look(const Ask& ask, u64 object, Thing& out) {
     out.triangles.clear(), out.pieces.clear(), out.seen = 0;
     const u64 body = R<u64>(ask.world + 0x20) + static_cast<s64>(R<s32>(R<u64>(object + 0x48) + 0x34)) * 0x90;
     const u64 description = R<u64>(body + 0x88), owner = description != 0 ? R<u64>(description + 0x20) : 0;
     if (owner == 0) {
-        return true;
+        return Ours;
     }
     const Rule rule{ask.layers, R<u32>(owner + 0x5c), R<u32>(owner + 0x60)};
     if ((rule.is & ask.layers) == 0) { // (0x01f96fd0)
-        return true;
+        return Ours;
     }
     const u64 shape = R<u64>(body + 0x48);
     if (R<u64>(shape) != Global(Compound)) {
-        return false;
+        why_value[NoCompound].store(R<u64>(shape) - Global(0x1000000) + 0x1000000, std::memory_order_relaxed);
+        return NoCompound;
     }
-    // the box in the body's own space
-    const __m128 x = Load(body), y = Load(body + 0x10), z = Load(body + 0x20), half = Load(Global(Half));
-    const __m128 size = _mm_mul_ps(half, _mm_sub_ps(ask.box.hi, ask.box.lo)), middle = _mm_sub_ps(_mm_mul_ps(half, _mm_add_ps(ask.box.hi, ask.box.lo)), Load(body + 0x30));
-    const __m128 no_sign = _mm_castsi128_ps(_mm_set1_epi32(0x7fffffff)), sign = _mm_set1_ps(-0.f);
-    __m128 row0 = x, row1 = y, row2 = z, row3 = _mm_setzero_ps();
-    _MM_TRANSPOSE4_PS(row0, row1, row2, row3);
-    const __m128 reach = _mm_add_ps(_mm_add_ps(_mm_and_ps(_mm_mul_ps(row2, Splat<2>(size)), no_sign), _mm_and_ps(_mm_mul_ps(row0, Splat<0>(size)), no_sign)),
-                                    _mm_and_ps(_mm_mul_ps(row1, Splat<1>(size)), no_sign));
-    const __m128 there = _mm_setr_ps(Dot(x, middle), Dot(y, middle), Dot(z, middle), 0.f);
-    const Box in_body{_mm_add_ps(_mm_xor_ps(reach, sign), there), _mm_add_ps(reach, there)};
-
+    const Box in_body = Into<true>(ask.box, body);
     const u32 body_filter = R<u32>(body + 0x44), part_bits = R<u8>(shape + 0x12);
     const u64 parts = R<u64>(shape + 0x60);
     if (part_bits == 0 || part_bits > 15) {
-        return false;
+        return PartBits;
     }
-    bool plain = true;
-    plain = Tree(R<u64>(shape + 0xb8), in_body, [&](u32 leaf) { // 0x010d3c40
+    Why why = Ours;
+    const auto give_up = [&](Why reason, u64 value) { why = reason, why_value[reason].store(value, std::memory_order_relaxed); };
+    const bool all_parts = Tree(R<u64>(shape + 0xb8), in_body, [&](u32 leaf) { // 0x010d3c40
         const s64 number = static_cast<s16>(leaf);
         const u64 part = parts + number * 0x80;
         const u32 flags = R<u32>(part + 0xc);
-        if (!plain || (flags & 0x40) == 0) {
+        if (why != Ours || (flags & 0x40) == 0) {
             return;
         }
-        const u64 mesh_shape = R<u64>(part + 0x50);
-        if (leaf >> part_bits != 0 || R<u64>(mesh_shape) != Global(MeshShape) || R<u8>(mesh_shape + 0x13) != 2 || R<u64>(R<u64>(mesh_shape + 0x60)) != Global(MeshData)) {
-            plain = false;
-            return;
+        const u64 mesh_shape = R<u64>(part + 0x50), table = R<u64>(mesh_shape);
+        if (leaf >> part_bits != 0) {
+            return give_up(PartNumber, leaf);
+        }
+        if (table != Global(GameMesh) && table != Global(MeshShape)) {
+            return give_up(NoMesh, table - Global(0x1000000) + 0x1000000);
+        }
+        if (R<u8>(mesh_shape + 0x13) != 2) {
+            return give_up(NotComposite, R<u8>(mesh_shape + 0x13));
+        }
+        if (const u64 geometry = R<u64>(R<u64>(mesh_shape + 0x60)); geometry != Global(MeshData)) {
+            return give_up(NoGeometry, geometry - Global(0x1000000) + 0x1000000);
         }
         const u32 bits = R<u8>(mesh_shape + 0x12);
         const u64 trees = R<u64>(mesh_shape + 0x68), wide = R<u64>(trees + 0x48);
-        if (bits == 0 || bits + part_bits > 32 || _mm_movemask_ps(_mm_cmple_ps(Load(wide + 0x70), Load(wide + 0x80))) != 0) { // (a mesh may have a second kind of tree: none seen)
-            plain = false;
-            return;
+        if (bits == 0 || bits + part_bits > 32) {
+            return give_up(MeshBits, bits);
+        }
+        if (_mm_movemask_ps(_mm_cmple_ps(Load(wide + 0x70), Load(wide + 0x80))) != 0) { // (a mesh may have a second kind of tree, 0x010e16a0)
+            return give_up(WideTree, R<u32>(trees + 0x18));
         }
         const Mesh mesh{mesh_shape};
         const u32 part_key = ((leaf + 1) << (32 - part_bits)) - 1, filter = Decoded(R<u16>(part + 0x58), body_filter);
@@ -262,7 +285,7 @@ bool Look(const Ask& ask, u64 object, Thing& out) {
         }
         // the box in the part's space
         Box in_part;
-        if ((flags & 8) != 0) {
+        if ((flags & 8) != 0) { // (a size too)
             alignas(16) std::array<float, 16> back{};
             alignas(16) std::array<float, 8> from, to;
             alignas(16) std::array<float, 4> margin{};
@@ -271,8 +294,7 @@ bool Look(const Ask& ask, u64 object, Thing& out) {
             CallA(0x01093fa0, reinterpret_cast<u64>(back.data()), reinterpret_cast<u64>(from.data()), reinterpret_cast<u64>(margin.data()), reinterpret_cast<u64>(to.data()));
             in_part = {_mm_load_ps(to.data()), _mm_load_ps(to.data() + 4)};
         } else if ((flags & 4) != 0) {
-            plain = false; // (turned, but not scaled: none seen)
-            return;
+            in_part = Into<false>(in_body, part);
         } else {
             const __m128 place = Load(part + 0x30);
             in_part = {_mm_sub_ps(in_body.lo, place), _mm_sub_ps(in_body.hi, place)};
@@ -285,8 +307,7 @@ bool Look(const Ask& ask, u64 object, Thing& out) {
         const bool whole = Tree(trees, in_part, [&](u32 triangle) { // 0x010ebf60
             ++out.seen;
             if (triangle >> bits != 0) {
-                plain = false;
-                return;
+                return give_up(TriangleNumber, triangle);
             }
             if ((((triangle + 1) << (32 - bits - part_bits)) - 1 | prefix) == ~0u || !rule(Decoded(static_cast<u16>(R<u16>(mesh.triangles + 0x14ull * triangle + 6) + 1), filter), mesh, triangle)) {
                 return;
@@ -296,13 +317,18 @@ bool Look(const Ask& ask, u64 object, Thing& out) {
                 out.triangles.push_back(triangle);
             }
         });
-        plain = plain && whole;
+        if (!whole) {
+            give_up(DeepTree, 1);
+        }
         piece.count = static_cast<u32>(out.triangles.size()) - piece.first;
         if (piece.count != 0) {
             out.pieces.push_back(piece);
         }
-    }) && plain;
-    return plain;
+    });
+    if (!all_parts) {
+        give_up(DeepTree, 2);
+    }
+    return why;
 }
 
 /// Records first to first + count of a piece (and their boxes, 0x01a1d090)
@@ -487,8 +513,10 @@ bool LookAll(u64 q, Ask& ask, List& list) {
     list.shared = weight.ask.load(std::memory_order_relaxed) == q && weight.seen.load(std::memory_order_relaxed) >= WorthSharing;
     const auto look = [&](u32 i) {
         Thing& t = list.things[i];
-        t.left = !Look(ask, list.objects[i], t);
+        const Why why = Look(ask, list.objects[i], t);
+        t.left = why != Ours;
         if (t.left) {
+            Add(whys[why], 1);
             t.triangles.clear(), t.pieces.clear(); // (it may have stopped in the middle)
         }
     };
@@ -748,10 +776,18 @@ u64 FindHandler(const char* name) {
                                                : 0;
 }
 nlohmann::json Report() {
+    nlohmann::json why = nlohmann::json::object();
+    for (u32 i = 1; i < Whys; ++i) {
+        if (const u64 n = whys[i].load(); n != 0) {
+            char last[24];
+            std::snprintf(last, sizeof(last), "%llx", static_cast<unsigned long long>(why_value[i].load()));
+            why[WhyNames[i]] = {{"things", n}, {"last", last}};
+        }
+    }
     const double lists = static_cast<double>(std::max<u64>(1, counters.lists.load()));
     return {{"on", switches.on.load()}, {"lists", counters.lists.load()}, {"shared", counters.shared.load()}, {"things_each", static_cast<double>(counters.things.load()) / lists},
             {"triangles_asked_each", static_cast<double>(counters.seen.load()) / lists}, {"records_each", static_cast<double>(counters.records.load()) / lists}, {"us_each", static_cast<double>(counters.ns.load()) / 1000. / lists},
-            {"left_to_the_game", counters.left.load()}, {"checked", counters.checked.load()}, {"boxes_checked", counters.boxes_checked.load()}, {"different", counters.different.load()},
+            {"left_to_the_game", counters.left.load()}, {"left_why", why}, {"checked", counters.checked.load()}, {"boxes_checked", counters.boxes_checked.load()}, {"different", counters.different.load()},
             {"first_different", {first_different[0].load(), first_different[1].load(), first_different[2].load(), first_different[3].load()}}};
 }
 
