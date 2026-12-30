@@ -210,6 +210,9 @@ bool On() {
                 if (const auto it = p.find("modules_check"); it != p.end()) {
                     Modules::SetCheck(it->second == "1");
                 }
+                if (const auto it = p.find("walk_check"); it != p.end()) {
+                    Bodies::SetWalkCheck(it->second == "1");
+                }
                 if (const auto it = p.find("birds"); it != p.end()) {
                     BirdRays::SetBits(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 0)));
                 }

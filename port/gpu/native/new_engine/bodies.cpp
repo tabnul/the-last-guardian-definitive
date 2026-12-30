@@ -8,6 +8,7 @@
 
 #include "native/new_engine/bodies.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -48,20 +49,102 @@ u64 NeedsTest(u64 o, u64& seen) {
     }
     return 0;
 }
+/// Part "step list": the same walk, but the objects a few places ahead are asked for before it gets there. Where they are is taken from the last
+/// walk: the list is linked (next: + 0x38), so a plain walk learns each address only from the object before it, and half its time is waiting for
+/// memory. The real link of every object is still the only thing followed; the remembered list is used for asking ahead and put right where it
+/// differs, so what is found and in which order cannot differ. One physics step runs at a time: no lock.
+std::vector<u64> listed;
+std::size_t listed_at = 0; ///< where in it the walk goes on
+std::atomic<u64> c_fixes{0}, c_list_checked{0}, c_list_different{0}, c_tail_ns{0}, c_tail_walks{0};
+std::atomic<bool> list_check{false};
+constexpr std::size_t Ahead = 16;
+/// Place i of the remembered list holds something else than o, the object really there
+void Put(std::size_t i, u64 o) {
+    c_fixes.fetch_add(1, std::memory_order_relaxed);
+    const std::size_t to = std::min(listed.size(), i + Ahead);
+    for (std::size_t k = i + 1; k < to; ++k) {
+        if (listed[k] == o) { // (those before it left the list)
+            listed.erase(listed.begin() + static_cast<std::ptrdiff_t>(i), listed.begin() + static_cast<std::ptrdiff_t>(k));
+            return;
+        }
+    }
+    listed.insert(listed.begin() + static_cast<std::ptrdiff_t>(i), o); // (a new one)
+}
+u64 NeedsTestListed(u64 o, u64& seen) {
+    if (o == 0) {
+        return 0;
+    }
+    std::size_t i = 0; // the head of the list, or the object behind the last one found
+    if (listed_at + 1 < listed.size() && listed[listed_at + 1] == o) {
+        i = listed_at + 1;
+    } else if (!listed.empty() && listed[0] != o) {
+        const auto found = std::find(listed.begin(), listed.end(), o);
+        i = found != listed.end() ? static_cast<std::size_t>(found - listed.begin()) : 0;
+    }
+    u32 wrong = 0;
+    for (; o != 0; ++i) {
+        if (i == listed.size()) {
+            listed.push_back(o);
+        } else if (listed[i] != o) {
+            if (++wrong > 32) { // (another list altogether: write it anew from here)
+                listed.resize(i);
+                listed.push_back(o);
+            } else {
+                Put(i, o);
+            }
+        }
+        if (i + Ahead < listed.size()) { // (asking for an address that is gone does no harm)
+            _mm_prefetch(reinterpret_cast<const char*>(listed[i + Ahead] + 0x38), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char*>(listed[i + Ahead] + 0x60), _MM_HINT_T0);
+        }
+        ++seen;
+        const u64 next = R<u64>(o + 0x38);
+        if ((R<u8>(o + 0x60) & 0x20) != 0 && R<s32>(o + 0x58) != 0 && R<s32>(o + 0x50) == 1) {
+            if (const u64 owner = R<u64>(o + 0x28); owner != 0 && (R<u8>(owner + 0x24) & 1) != 0) {
+                listed_at = i;
+                return o;
+            }
+        }
+        o = next;
+    }
+    listed.resize(i), listed_at = 0; // (what was behind the end has left the list)
+    return 0;
+}
+/// The next object to test from o on, the game's way or with the list
+u64 Next(u64 o, u64& seen) {
+    if (!Has(Part::StepList)) {
+        return NeedsTest(o, seen);
+    }
+    const u64 mine = NeedsTestListed(o, seen);
+    if (list_check.load(std::memory_order_relaxed)) {
+        u64 again = 0;
+        const u64 plain = NeedsTest(o, again);
+        c_list_checked.fetch_add(1, std::memory_order_relaxed);
+        if (plain != mine) {
+            c_list_different.fetch_add(1, std::memory_order_relaxed);
+            return plain;
+        }
+    }
+    return mine;
+}
 /// 0x01f84ee0, the head of the loop; r13: the object to look at
 u64 PS4_SYSV_ABI LoopHead(GuestHooks::MidContext* c) {
     if (!Has(Part::Places)) {
         return 0;
     }
     u64 seen = 0;
-    const u64 o = NeedsTest(c->r13, seen);
+    const auto from = std::chrono::steady_clock::now();
+    const u64 o = Next(c->r13, seen);
+    const auto took = [from] { c_tail_ns.fetch_add(static_cast<u64>(std::chrono::nanoseconds(std::chrono::steady_clock::now() - from).count()), std::memory_order_relaxed); };
     if (o == 0) {
+        took(), c_tail_walks.fetch_add(1, std::memory_order_relaxed);
         c->r13 = 0;
         c_walks.fetch_add(1, std::memory_order_relaxed), c_seen.fetch_add(seen, std::memory_order_relaxed);
         return Global(0x01f85110);
     }
     c->rbx = o, c->rax = R<u64>(o + 0x28);
-    c->r13 = NeedsTest(R<u64>(o + 0x38), seen); // (the game too reads the next one before it makes the job)
+    c->r13 = Next(R<u64>(o + 0x38), seen); // (the game too reads the next one before it makes the job)
+    took(), c_tail_walks.fetch_add(c->r13 == 0 ? 1 : 0, std::memory_order_relaxed);
     c_tests.fetch_add(1, std::memory_order_relaxed), c_seen.fetch_add(seen, std::memory_order_relaxed);
     c_walks.fetch_add(c->r13 == 0 ? 1 : 0, std::memory_order_relaxed);
     return Global(0x01f84f1c);
@@ -128,6 +211,9 @@ nlohmann::json Places() {
     }
     return {{"rounds", rounds.load()}, {"places", j}};
 }
+void SetWalkCheck(bool on) {
+    list_check.store(on, std::memory_order_relaxed);
+}
 void SetRounds(u32 n) {
     rounds.store(n == 1 ? 1 : 2, std::memory_order_relaxed);
 }
@@ -136,7 +222,8 @@ u64 FindHandler(const char* name) {
     return n == "new_engine_step_tail" ? reinterpret_cast<u64>(&LoopHead) : n == "physics_rounds" ? reinterpret_cast<u64>(&RoundsHalved) : n == "physics_second_round" ? reinterpret_cast<u64>(&SecondRound) : 0;
 }
 nlohmann::json Report() {
-    return {{"walks", c_walks.load()}, {"objects_seen", c_seen.load()}, {"tests", c_tests.load()}, {"rounds", rounds.load()}, {"steps_of_one_round", c_one_round.load()}, {"steps_of_two_rounds", c_two_rounds.load()}};
+    return {{"step_list", {{"on", Has(Part::StepList)}, {"walk_ns", c_tail_ns.load()}, {"walks", c_tail_walks.load()}, {"objects", listed.size()}, {"places_put_right", c_fixes.load()}, {"check", list_check.load()}, {"checked", c_list_checked.load()}, {"different", c_list_different.load()}}},
+            {"walks", c_walks.load()}, {"objects_seen", c_seen.load()}, {"tests", c_tests.load()}, {"rounds", rounds.load()}, {"steps_of_one_round", c_one_round.load()}, {"steps_of_two_rounds", c_two_rounds.load()}};
 }
 
 } // namespace Core::NewEngine::Bodies
