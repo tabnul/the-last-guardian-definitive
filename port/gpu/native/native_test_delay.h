@@ -181,6 +181,8 @@ void CardFinished(u64 made_ns, u64 done_ns);
 [[nodiscard]] u32 ResolverSpin();
 /// The graphics card is chosen: one inside the processor answers the physics question on the picture's queue, unless TLG_VKB_QUESTION_WAYS says otherwise
 void QuestionCardKnown(bool inside_the_processor);
+bool LanesCardKnown(bool inside_the_processor); ///< are the queues of the lanes to be made?
+void NoLanes();                              ///< they were not made: nothing may count on them
 /// The game's two waits for the frame data's state word (?wait_nap=, start TLG_WAIT_NAP): 0 the game's loop, 1 (default) naps
 /// until 2 ms before the expected end, N > 1 awake for N us, then naps (tests)
 [[nodiscard]] u32 WaitNap();

@@ -5,6 +5,7 @@
 #include "native/native_answer_trace.h"
 #include "native/picks.h"
 #include "native/slot_blocks.h"
+#include "native/engine_preset.h"
 #include "native/trims.h"
 #include "native/native_draw.h"
 #include "native/native_game_time.h"
@@ -134,6 +135,7 @@ std::atomic<u32> release_mode{release_mode_default};
 std::atomic<bool> question_first{[] { const char *e = std::getenv("TLG_VKB_QUESTION_FIRST"), *engine = std::getenv("TLG_NEW_ENGINE"); return e != nullptr && e[0] != 0 ? e[0] == '1' : engine != nullptr && engine[0] == '1'; }()}; // on with the new engine
 std::atomic<u32> question_ways{[] { const char* e = std::getenv("TLG_VKB_QUESTION_WAYS"); return e != nullptr && e[0] != 0 ? static_cast<u32>(std::atoi(e)) : question_first.load() ? 121u + 512u + 1024u + 2048u : 0u; }()}; // (2 and 4: no gain seen at 30 FPS; 64: +5 % in spears on an RTX 4090, 30 December 2026)
 std::atomic<bool> question_check{false};
+std::atomic<bool> card_of_its_own{false}; ///< the dedicated engine preset is in force (QuestionCardKnown)
 std::atomic<bool> freeze_sim{false}; ///< equivalence test: extra frames of the same tick until cleared (test only)
 std::atomic<bool> splice_ahead{[] { const char* e = std::getenv("TLG_VKB_SPLICE_AHEAD"); return e == nullptr || e[0] != '0'; }()}; // DEFAULT since 2026-12-02 (owner)
 std::atomic<u32> gchunks{[] { const char* e = std::getenv("TLG_VKB_PAR_GCHUNKS"); return e != nullptr ? static_cast<u32>(std::atoi(e)) : 2u; }()};
@@ -1236,6 +1238,10 @@ void RegisterEndpoint() {
                     {"wet_list_uploaded_by_another_thread", wet_other_thread.load()}, {"bits", bits.load()}, {"wet_lists", wet_lists.load()}, {"wet_lists_where_no_force_acts", wet_lists_idle.load()}, {"wet_steps_run", wet_steps.load()},
                     {"wet_steps_left_out", wet_left_out.load()}, {"reads_direct", reads_direct.load()}, {"reads_copied", reads_copied.load()}, {"searches_checked", searches_checked.load()}, {"searches_different", searches_different.load()}};
         });
+        Core::DebugServer::Register("/engine_preset", "the engine preset in force (issue 88, engine_preset.h) and the settings that hang on it", [](const Core::DebugServer::Params&) -> nlohmann::json {
+            return {{"preset", Core::EnginePreset::Name()}, {"by_hand", Core::EnginePreset::by_hand.load()}, {"depth_scans_together", Core::Trims::On(Core::Trims::ScanTogether)},
+                    {"question_ways", question_ways.load()}, {"threads_stay_awake", card_of_its_own.load() && std::thread::hardware_concurrency() >= 12}, {"lanes", CardAutoJson()}};
+        });
         Core::DebugServer::Register("/trims", "the small savings of trims.h (/test_delay?trims=BITS): which are on, how often each engine lock was found taken, window clears", [](const Core::DebugServer::Params&) -> nlohmann::json {
             using namespace Core::Trims;
             constexpr const char* Names[] = {"animation", "scripts", "post_effects", "loading"};
@@ -1677,7 +1683,6 @@ int ParReplayPasses() {
 int ComputeThread() {
     return compute_thread.load(std::memory_order_relaxed);
 }
-std::atomic<bool> card_of_its_own{false};
 /// The waits that stay awake, by themselves. The card is chosen while the GPU library starts, the game's loader hands over its settings only later (tlggpu_set_sema_test): called by both, does
 /// its work once both have been
 static void AwakeWaits() {
@@ -1702,6 +1707,16 @@ void QuestionCardKnown(bool inside_the_processor) {
     }
     card_of_its_own.store(!inside_the_processor);
     AwakeWaits();
+}
+/// Lanes on the card (issue 91) on graphics inside the processor: TLG_CARD_LANES=1 leaves them out. Measured on a Ryzen 4700U (30 December 2026, turns in balanced order): spears 2.6 %
+/// slower, the heaviest place 0.9 % slower, 1 to 4 ms more processor time a picture. That chip is busy 99 % of the time without them.
+bool LanesCardKnown(bool inside_the_processor) {
+    const char* e = std::getenv("TLG_CARD_LANES");
+    return e != nullptr && e[0] >= '1' && e[0] <= '3' && !(e[0] == '1' && inside_the_processor);
+}
+void NoLanes() {
+    card_auto.store(false);
+    card_lanes.store(false);
 }
 u32 WaitNap() {
     return wait_nap.load(std::memory_order_relaxed);

@@ -17,6 +17,7 @@
 #include "native/shadps4/video_core/renderer_vulkan/vk_instance.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_platform.h"
 #include "native/native_test_delay.h"
+#include "native/engine_preset.h"
 #include "native/trims.h"
 
 #include <vk_mem_alloc.h>
@@ -169,8 +170,10 @@ Instance::Instance(Frontend::WindowSDL& window, s32 physical_device_index,
     available_extensions = GetSupportedExtensions(physical_device);
     format_properties = GetFormatProperties(physical_device);
     properties = physical_device.getProperties();
-    Core::Trims::CardKnown(IsIntegrated());
-    Core::TestDelay::QuestionCardKnown(IsIntegrated());
+    const bool inside_the_processor = Core::EnginePreset::CardKnown(IsIntegrated()); // (issue 88)
+    Core::Trims::CardKnown(inside_the_processor);
+    Core::TestDelay::QuestionCardKnown(inside_the_processor);
+    LOG_INFO(Render_Vulkan, "Engine preset: {} graphics ({})", Core::EnginePreset::Name(), Core::EnginePreset::by_hand.load() ? "TLG_ENGINE_PRESET" : "by the card in use");
     memory_properties = physical_device.getMemoryProperties();
     CollectDeviceParameters();
     ASSERT_MSG(properties.apiVersion >= TargetVulkanApiVersion,
@@ -431,8 +434,8 @@ bool Instance::CreateDevice() {
             }
             buffer_families = {queue_family_index, question_family};
             const char* effects = std::getenv("TLG_VKB_POST_QUEUE");
-            const char* lanes = std::getenv("TLG_CARD_LANES"); // (issue 91: the side lane runs on it)
-            has_effects_queue = has_question_queue && ((effects != nullptr && effects[0] == '1') || (lanes != nullptr && (lanes[0] >= '1' && lanes[0] <= '3'))) && family_properties[question_family].queueCount >= 3;
+            const bool lanes = Core::TestDelay::LanesCardKnown(Core::EnginePreset::Integrated()); // (issue 91: the side lanes run on them)
+            has_effects_queue = has_question_queue && ((effects != nullptr && effects[0] == '1') || lanes) && family_properties[question_family].queueCount >= 3;
             LOG_INFO(Render_Vulkan, "Lane for the physics question: {}", has_question_queue ? fmt::format("queue family {}", question_family) : std::string("none on this card"));
             // The question is about 0.1 ms of work, but it stands behind the picture on the card for much longer. A lane before the others: the card's scheduler takes it first
             const char* before = std::getenv("TLG_VKB_QUESTION_PRIORITY");
@@ -441,6 +444,9 @@ bool Instance::CreateDevice() {
                 question_priority = 0;
             }
         }
+    }
+    if (!has_effects_queue) {
+        Core::TestDelay::NoLanes();
     }
     const vk::DeviceQueueGlobalPriorityCreateInfoKHR question_first{.globalPriority = question_priority == 2 ? vk::QueueGlobalPriorityKHR::eRealtime : vk::QueueGlobalPriorityKHR::eHigh};
     std::array<vk::DeviceQueueCreateInfo, 2> queue_infos = {{

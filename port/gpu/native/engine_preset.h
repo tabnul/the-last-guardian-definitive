@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The engine preset (issue 88): which kind of machine the engine's own settings are for. A card of its own wants more side by side and threads that stay awake; graphics inside the
+// processor share its power and its memory: less work in total, threads that sleep. Never what the picture looks like, never the order of the game's work.
+// TLG_ENGINE_PRESET = auto (default: by the card in use) | dedicated | integrated. A switch set by hand always wins over the preset. In force: /engine_preset, and a line in the log.
+//
+// What differs, each measured on both kinds (RTX 4090 with a 5700X3D; Ryzen 4700U, 15 W):                       dedicated            integrated
+//   scans of the depth passes side by side (TLG_TRIMS bit 8, trims.h)                                             on                   off
+//   the physics question on a queue of its own (TLG_VKB_QUESTION_WAYS, native_test_delay.cpp)                     on                   off
+//   a thread looks for its answer; it passes open runs (same)                                                     12 threads and more  off
+//   Havok's threads stay awake between the parts of a step (AwakeWaits, native_test_delay.cpp)                    12 threads and more  off
+//   lanes on the card with TLG_CARD_LANES=1 (LanesCardKnown, native_test_delay.cpp)                               by the load          not made
+// A setting comes in here only with a measurement on both kinds of machine.
+#pragma once
+#include <atomic>
+#include <cstdlib>
+#include <string_view>
+namespace Core::EnginePreset {
+enum class Kind : int { Unknown, Dedicated, Integrated };
+inline std::atomic<Kind> in_force{Kind::Unknown};
+inline std::atomic<bool> by_hand{false};
+/// The graphics card is chosen: settles the preset. True: the integrated one
+inline bool CardKnown(bool inside_the_processor) {
+    const char* e = std::getenv("TLG_ENGINE_PRESET");
+    const std::string_view asked = e != nullptr ? e : "";
+    by_hand.store(asked == "dedicated" || asked == "integrated");
+    const bool integrated = by_hand.load() ? asked == "integrated" : inside_the_processor;
+    in_force.store(integrated ? Kind::Integrated : Kind::Dedicated);
+    return integrated;
+}
+[[nodiscard]] inline bool Integrated() { return in_force.load(std::memory_order_relaxed) == Kind::Integrated; }
+[[nodiscard]] inline const char* Name() {
+    const Kind k = in_force.load(std::memory_order_relaxed);
+    return k == Kind::Integrated ? "integrated" : k == Kind::Dedicated ? "dedicated" : "not chosen yet";
+}
+} // namespace Core::EnginePreset
