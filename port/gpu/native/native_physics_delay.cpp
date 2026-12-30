@@ -15,10 +15,12 @@
 #include <nlohmann/json.hpp>
 
 #include "native/picks.h"
+#include "native/native_answer_trace.h"
 #include "native/native_c_path.h"
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
 #include "native/native_physics_delay.h"
+#include "native/native_vkb_stream.h"
 
 namespace Core::NativePhysicsDelay {
 using namespace Core::NativeGuest;
@@ -252,14 +254,26 @@ void VerifyGather(u64 d) {
 /// then the gather side's lock (+ 0x130) released.
 void ComputeFrame(u64 d) {
     SpinLock(d + 0x38);
+    Core::AnswerTrace::Ask* ask = nullptr;
+    if (Core::AnswerTrace::On()) [[unlikely]] {
+        ask = &Core::AnswerTrace::asks[Core::AnswerTrace::ask_count.fetch_add(1) % Core::AnswerTrace::asks.size()];
+        ask->end.store(0), ask->begin.store(Core::AnswerTrace::NowNs());
+    }
+    Core::Vkb::Stream::QuestionSoon();
     const u64 compute = R<u64>(R<u64>(Global(App)) + 0x48);
     reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64)>(Vcall(compute, 0x18))(compute, R<u64>(d + 0x28), 1);
+    if (ask != nullptr) [[unlikely]] {
+        ask->end.store(Core::AnswerTrace::NowNs());
+    }
     SpinUnlock(d + 0x130);
     SpinUnlock(d + 0x38);
 }
 /// 0x012558a0 (Task:DelayPostPhysicsCollectComputeResults): one job (0x01729b90, its data *(0x0689eed8) + 0x2c0, last word 1) made and handed
 /// to the pool.
 void CollectResults(u64 d) {
+    if (Core::AnswerTrace::On()) [[unlikely]] {
+        Core::AnswerTrace::collect_at.store(Core::AnswerTrace::NowNs());
+    }
     SpinLock(d + 0x38);
     struct alignas(8) Description {
         u64 function;

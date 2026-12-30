@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Engine ownership plan A11: see native_readbacks.h. Written from the engine's code read in Ghidra (no decompiler output copied).
 
+#include "native/native_answer_trace.h"
 #include "native/native_intrin.h"
 #include <xmmintrin.h>
 
@@ -17,10 +18,12 @@
 #include <vector>
 #include <nlohmann/json.hpp>
 
+#include "native/native_answer_trace.h"
 #include "native/native_c_path.h"
 #include "native/native_draw.h"
 #include "native/native_hooks.h"
 #include "native/native_log.h"
+#include "native/native_test_delay.h"
 #include "native/native_readbacks.h"
 
 namespace Core::NativeReadbacks {
@@ -89,6 +92,38 @@ void TouchRef32(u64 object) {
         Call1(0x01cd54c0, object); // the engine's deferred delete
     }
 }
+/// The game's spin lock at + 0x14 of `field`: taken here when it is free, else by the game's own function (which sleeps between tries).
+void LockField(u64 ghidra, u64 field) {
+    u32 free = 0;
+    if (!std::atomic_ref<u32>(*reinterpret_cast<u32*>(field + 0x14)).compare_exchange_strong(free, 1)) {
+        Call1(ghidra, field);
+    }
+}
+std::atomic<u64> sr_box_runs{0};
+/// A box group's three locks held over a run of hits of that group (question_ways bit 128). Not longer than 32 hits: a job that adds to the group meanwhile sleeps 100 us on a taken lock.
+struct BoxRun {
+    u64 group = 0;
+    u32 hits = 0;
+    void Take(u64 next) {
+        if (next == group && ++hits < 32) {
+            return;
+        }
+        Drop();
+        LockField(0x01271980, next + 0x10);
+        LockField(0x01271ab0, next + 0x28);
+        LockField(0x01271be0, next + 0x48);
+        group = next, hits = 0;
+        sr_box_runs.fetch_add(1, std::memory_order_relaxed);
+    }
+    void Drop() {
+        if (group != 0) {
+            Unlock(group + 0x24);
+            Unlock(group + 0x3c);
+            Unlock(group + 0x5c);
+            group = 0;
+        }
+    }
+};
 /// The object `index` of a group's object list (+ 0x28 items, + 0x30 count; or + 0x18 / + 0x20 ... per family), touched as the engine does; 0 when out of range.
 u64 GroupObject(u64 items_field, u64 count_field, u32 index) {
     if (index >= R<u32>(count_field)) {
@@ -331,12 +366,20 @@ private:
     mutable u64 records_ = 0, past_live_ = 0, other_live_ = 0;
 };
 
+thread_local Core::AnswerTrace::Read* t_read = nullptr; ///< answer trace: this pass's record
+void Stamp(std::atomic<u64> Core::AnswerTrace::Read::*at) {
+    if (t_read != nullptr) [[unlikely]] {
+        (t_read->*at).store(Core::AnswerTrace::NowNs());
+    }
+}
+
 void ReaderBody(u64 rd, u64 frame, Sink& sink, StackMirror& stack) {
     if (!sink.dry && R<u64>(rd + 0x2c0) != 0) {
         Call1(0x02473180, R<u64>(rd + 0x2c0)); // the CPU waits the async queue's label
         W<u64>(R<u64>(rd + 0x2c0), 0x11);
         Call1(0x0246e8e0, R<u64>(R<u64>(R<u64>(Global(RenderDevice)) + 0x2c8) + 0x30258)); // a new async batch
     }
+    Stamp(&Core::AnswerTrace::Read::waited);
     const ReaderCopies copies = TakeCopies(); // issue 295: after the label wait, once for the three families
     u64 result = R<u64>(frame + 0x31e90);
     // block 1: the ray hits (0x70-byte records, at most 0x400) into each group's list (+ 0x58, 0x80-byte entries)
@@ -410,6 +453,7 @@ void ReaderBody(u64 rd, u64 frame, Sink& sink, StackMirror& stack) {
         }
         result = R<u64>(frame + 0x31e90);
     }
+    Stamp(&Core::AnswerTrace::Read::rays_done);
     // block 2: the box hits (0x90-byte records, at most 0x2000) into each group's list (+ 0x48, 0xc0-byte entries)
     if (R<u32>(frame + 0x31e68) != 0) {
         const u64 table = frame + 0x31e60;
@@ -431,6 +475,8 @@ void ReaderBody(u64 rd, u64 frame, Sink& sink, StackMirror& stack) {
                 n = count < 0x2000 ? count : 0x2000;
                 Call1(0x01ce58e0, table);
                 const Resolver group_at(copies, 1, table, true);
+                const bool runs = (Core::TestDelay::QuestionWays() & Core::TestDelay::QuestionRuns) != 0;
+                BoxRun run;
                 for (u32 i = 0; i < n; ++i) {
                     const u64 record = records + 0x90ull * i;
                     const u32 key = R<u32>(record + 0x80), word = R<u32>(record + 0x84);
@@ -438,9 +484,13 @@ void ReaderBody(u64 rd, u64 frame, Sink& sink, StackMirror& stack) {
                     if (group == 0) {
                         continue; // past the recording's table (counted, logged)
                     }
-                    Call1(0x01271980, group + 0x10);
-                    Call1(0x01271ab0, group + 0x28);
-                    Call1(0x01271be0, group + 0x48);
+                    if (runs) {
+                        run.Take(group);
+                    } else {
+                        Call1(0x01271980, group + 0x10);
+                        Call1(0x01271ab0, group + 0x28);
+                        Call1(0x01271be0, group + 0x48);
+                    }
                     const u64 object = GroupObject(group + 0x28, group + 0x30, word >> 16);
                     const u64 filter = R<u64>(group + 0x40);
                     const bool kept = filter == 0 || (object != 0 && reinterpret_cast<s32(PS4_SYSV_ABI*)(u64, u32)>(filter)(object, word & 0xffff) != 0);
@@ -455,10 +505,13 @@ void ReaderBody(u64 rd, u64 frame, Sink& sink, StackMirror& stack) {
                         sink.Append(group + 0x48, entry, 0xc0, 0x5555);
                         sr_boxes_kept.fetch_add(1, std::memory_order_relaxed);
                     }
-                    Unlock(group + 0x24);
-                    Unlock(group + 0x3c);
-                    Unlock(group + 0x5c);
+                    if (!runs) {
+                        Unlock(group + 0x24);
+                        Unlock(group + 0x3c);
+                        Unlock(group + 0x5c);
+                    }
                 }
+                run.Drop();
                 Unlock(frame + 0x31e74);
                 sr_boxes.fetch_add(n, std::memory_order_relaxed);
             }
@@ -469,6 +522,7 @@ void ReaderBody(u64 rd, u64 frame, Sink& sink, StackMirror& stack) {
             }
         }
     }
+    Stamp(&Core::AnswerTrace::Read::boxes_done);
     // block 3: the item group (FrameData + 0x31e48): the index list's records into the groups' items, the nearest hits, the item hits
     if (R<u32>(frame + 0x31e50) != 0) {
         result = R<u64>(frame + 0x31e90);
@@ -666,7 +720,20 @@ u64 PS4_SYSV_ABI StagingReader(u64 device, u64 frame, u64, u64, u64, u64, u64, u
         return 0;
     }
     Sink sink;
+    if (Core::AnswerTrace::On()) [[unlikely]] {
+        t_read = &Core::AnswerTrace::reads[Core::AnswerTrace::read_count.fetch_add(1) % Core::AnswerTrace::reads.size()];
+        t_read->done.store(0), t_read->waited.store(0), t_read->rays_done.store(0), t_read->boxes_done.store(0);
+        t_read->collect.store(Core::AnswerTrace::collect_at.load()), t_read->enter.store(Core::AnswerTrace::NowNs());
+    }
+    const u64 rays0 = sr_rays.load(std::memory_order_relaxed), boxes0 = sr_boxes.load(std::memory_order_relaxed), items0 = sr_items.load(std::memory_order_relaxed);
     ReaderBody(device, frame, sink, mirror);
+    if (t_read != nullptr) [[unlikely]] {
+        t_read->rays.store(static_cast<u32>(sr_rays.load(std::memory_order_relaxed) - rays0));
+        t_read->boxes.store(static_cast<u32>(sr_boxes.load(std::memory_order_relaxed) - boxes0));
+        t_read->items.store(static_cast<u32>(sr_items.load(std::memory_order_relaxed) - items0));
+        Stamp(&Core::AnswerTrace::Read::done);
+        t_read = nullptr;
+    }
     sr_calls.fetch_add(1, std::memory_order_relaxed);
     return 1;
 }
@@ -1217,7 +1284,7 @@ nlohmann::json Report() {
                          {"staging_created", flipped_staging_created.load()}, {"staging_failed", flipped_staging_failed.load()},
                          {"selector_miss", triple_selector_miss.load()}}},
             {"reader", {{"calls", sr_calls.load()}, {"rays", sr_rays.load()}, {"rays_kept", sr_rays_kept.load()}, {"boxes", sr_boxes.load()},
-                        {"boxes_kept", sr_boxes_kept.load()}, {"index", sr_index.load()}, {"hits", sr_hits.load()}, {"items", sr_items.load()}}},
+                        {"boxes_kept", sr_boxes_kept.load()}, {"box_runs", sr_box_runs.load()}, {"index", sr_index.load()}, {"hits", sr_hits.load()}, {"items", sr_items.load()}}},
             {"reader_tables", ReaderTablesReport()},
             {"fur", {{"calls", fur_calls.load()}, {"pending", fur_pending.load()}, {"packed", fur_packed.load()}}},
             {"fur_verify", {{"runs", furv_runs.load()}, {"same", furv_same.load()}, {"differ", furv_differ.load()}}},
