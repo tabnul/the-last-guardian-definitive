@@ -56,7 +56,10 @@ Core::Program::Options ProfileFor(const Core::Vk::Context& instance) {
         .supports_shader_subgroup_clock = instance.IsShaderSubgroupClockSupported(),
         .supports_shader_stencil_export = instance.IsShaderStencilExportSupported(),
         .needs_manual_interpolation = instance.IsFragmentShaderBarycentricSupported() && driver == vk::DriverId::eNvidiaProprietary,
-        .needs_lds_barriers = driver == vk::DriverId::eNvidiaProprietary || driver == vk::DriverId::eMesaKosmickrisp,
+        // issue 205: AMD's Windows driver also reorders shared memory accesses in the 64-thread lighting shaders without full barriers (wrongly lit screen
+        // blocks). Same fix as HayatoG/tlg_pc PR 69 by gitt-ca.
+        .needs_lds_barriers = driver == vk::DriverId::eNvidiaProprietary || driver == vk::DriverId::eAmdProprietary ||
+                              driver == vk::DriverId::eMesaKosmickrisp,
         .needs_buffer_offsets = instance.StorageMinAlignment() > 4,
         .needs_unorm_fixup = driver == vk::DriverId::eMesaKosmickrisp,
         .needs_clip_distance_emulation = driver == vk::DriverId::eNvidiaProprietary,
