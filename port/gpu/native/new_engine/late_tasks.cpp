@@ -6,6 +6,10 @@
 //   the paws, tails and quadruped rigs). A ray only reads the world and has its own entry, so several workers cast them at once (the one of Trico's move control, 0x0216b120,
 //   belongs to the animation's part). In the boy's late step the middle joints' rays are 8 % of the task.
 //
+// Bit 2: the character controller's two shape casts. CharacterControllerExt_Update (0x0177f1e0, the boy's and Trico's) casts his shape at 0x01780b30 and again at 0x01780c8d
+//   (0x0167f0e0): two query objects of their own, and nothing between the two calls looks at the first answer. The first call is held back (its three vectors copied, the game
+//   writes the second ones over them) and both are cast at the second place, at once. In the boy's late step the two casts are a tenth of the task.
+//
 // An entry is 0xb0 bytes: + 0 two vectors (the ray), from + 0x20 the answer. The game casts with one request on its stack, so what a cast does not write stays from the ray before
 // it: + 0x20, + 0x40 (to + 0x6f), + 0x88 and the counted reference at + 0x98 for a ray that hits nothing (+ 0x30, the fraction, is -1), + 0x40 alone for a hit whose shape is not
 // resolved (+ 0x34 < 0). The same is done after our workers are through. + 0x38 and + 0x70 to + 0x7f are written by no cast at all: the game leaves what lay on its stack there.
@@ -32,13 +36,13 @@ namespace Core::NewEngine::Late {
 namespace {
 using namespace Core::NativeGuest;
 
-enum Bit : u32 { RayBatches = 1, AllBits = 1 };
+enum Bit : u32 { RayBatches = 1, CastPair = 2, AllBits = 3 };
 struct alignas(64) Switches {
     std::atomic<bool> on{false}, check{false};
     std::atomic<u32> bits{AllBits};
 } switches;
 
-enum Counter : u32 { Checked, Differences, Batches, Rays, Small, Counters };
+enum Counter : u32 { Checked, Differences, Batches, Rays, Small, Pairs, PairsChecked, PairsDifferent, Counters };
 struct alignas(64) Counts {
     std::array<std::atomic<u64>, Counters> n{};
 };
@@ -158,6 +162,102 @@ void PS4_SYSV_ABI CastBatch(const RayBatchArgs* batch) {
     }
 }
 
+// ---- the controller's two casts ----
+/// 0x0167f0e0(query, from, to, extra, flags, ignored, mode, immediate)
+using CastFn = void(PS4_SYSV_ABI*)(u64, u64, u64, u64, u64, u64, u64, u64);
+constexpr u64 CastQueryIssue = 0x0167f0e0, AfterFirstCast = 0x01780b35, AfterSecondCast = 0x01780c92;
+struct alignas(16) Held {
+    std::array<u8, 16> from, to, extra;
+    u64 query, flags, ignored, mode, immediate;
+    bool waiting = false;
+};
+thread_local Held held;
+std::array<std::atomic<u64>, 2> first_pair_different{}; ///< offset in the query object, their word and ours
+
+void Cast(const Held& h) {
+    reinterpret_cast<CastFn>(Global(CastQueryIssue))(h.query, reinterpret_cast<u64>(h.from.data()), reinterpret_cast<u64>(h.to.data()), reinterpret_cast<u64>(h.extra.data()),
+                                                      h.flags, h.ignored, h.mode, h.immediate);
+}
+/// Of a query object's answer, what a cast defines: with a collector (+ 0x1c4 = 1) the closest hit's index and the hits' places, fractions and objects; else the block from + 0x20
+void Answer(u64 query, std::vector<std::pair<u32, u32>>& out) {
+    out.clear();
+    const auto take = [&](u64 from, u32 at, u32 bytes) {
+        for (u32 i = 0; i < bytes; i += 4) {
+            out.emplace_back(at + i, R<u32>(from + i));
+        }
+    };
+    if (R<u32>(query + 0x1c4) != 0) {
+        take(query + 0x1d4, 0x1d4, 8);
+        const u32 hits = std::min(R<u32>(query + 0xe8), 32u);
+        out.emplace_back(0xe8, hits);
+        const u64 at = R<u64>(query + 0xe0);
+        for (u32 i = 0; i < hits; ++i) {
+            take(at + i * 0x40, 0x1000 + i * 0x40, 0x24);
+            take(at + i * 0x40 + 0x38, 0x1000 + i * 0x40 + 0x38, 8);
+        }
+    } else {
+        take(query + 0x70, 0x70, 4);
+        if (R<u32>(query + 0x70) != MissedFraction) {
+            take(query + 0x50, 0x50, 0x20);
+        }
+    }
+}
+void ComparePair(const std::array<const Held*, 2>& casts) {
+    thread_local std::array<std::vector<std::pair<u32, u32>>, 2> ours;
+    thread_local std::vector<std::pair<u32, u32>> theirs;
+    for (u32 k = 0; k < 2; ++k) {
+        Answer(casts[k]->query, ours[k]);
+    }
+    for (u32 k = 0; k < 2; ++k) { // the game's order, one after the other: its answers stay
+        Cast(*casts[k]);
+        Answer(casts[k]->query, theirs);
+        Count(PairsChecked);
+        if (theirs != ours[k]) {
+            u32 i = 0;
+            while (i < theirs.size() && i < ours[k].size() && theirs[i] == ours[k][i]) {
+                ++i;
+            }
+            if (Count(PairsDifferent); first_pair_different[0].load() == 0 && i < theirs.size() && i < ours[k].size()) {
+                first_pair_different[0] = theirs[i].first;
+                first_pair_different[1] = static_cast<u64>(theirs[i].second) << 32 | ours[k][i].second;
+            }
+        }
+    }
+}
+void Keep(Held& h, const GuestHooks::MidContext* c) {
+    std::memcpy(h.from.data(), reinterpret_cast<const void*>(c->rsi), 16);
+    std::memcpy(h.to.data(), reinterpret_cast<const void*>(c->rdx), 16);
+    h.query = c->rdi, h.flags = static_cast<u32>(c->r8), h.ignored = c->r9, h.mode = R<u32>(c->rsp), h.immediate = R<u32>(c->rsp + 8);
+}
+/// Mid hook 0x01780b28, one instruction before the first call (which is left out, with the lea before it)
+u64 PS4_SYSV_ABI FirstCast(GuestHooks::MidContext* c) {
+    if (!switches.on.load(std::memory_order_relaxed) || (switches.bits.load(std::memory_order_relaxed) & CastPair) == 0 || !Workers::Open()) {
+        return 0;
+    }
+    Keep(held, c);
+    std::memcpy(held.extra.data(), reinterpret_cast<const void*>(c->rsp + 0x200), 16); // (the fourth argument, its lea not run yet)
+    held.waiting = true;
+    return Global(AfterFirstCast);
+}
+/// Mid hook 0x01780c85, one instruction before the second call: both at once
+u64 PS4_SYSV_ABI SecondCast(GuestHooks::MidContext* c) {
+    if (!held.waiting) {
+        return 0;
+    }
+    held.waiting = false;
+    W<u32>(c->rsp + 0x1fc, static_cast<u32>(c->r13)); // (the instruction this hook stands on)
+    Held second;
+    Keep(second, c);
+    std::memcpy(second.extra.data(), reinterpret_cast<const void*>(c->rcx), 16);
+    const std::array<const Held*, 2> casts{&held, &second};
+    Workers::Each(2, [&](u32 k) { Cast(*casts[k]); }, 1);
+    Count(Pairs);
+    if (switches.check.load(std::memory_order_relaxed)) {
+        ComparePair(casts);
+    }
+    return Global(AfterSecondCast);
+}
+
 template <u32... I>
 u64 Handler(u32 which, std::integer_sequence<u32, I...>) {
     constexpr std::array<BatchFn, sizeof...(I)> all{&CastBatch<I>...};
@@ -177,6 +277,12 @@ void SetCheck(bool on) {
 u64 FindHandler(const char* name) {
     constexpr std::string_view Prefix = "new_engine_late_rays_";
     const std::string_view n{name};
+    if (n == "new_engine_late_first_cast") {
+        return reinterpret_cast<u64>(&FirstCast);
+    }
+    if (n == "new_engine_late_second_cast") {
+        return reinterpret_cast<u64>(&SecondCast);
+    }
     if (!n.starts_with(Prefix)) {
         return 0;
     }
@@ -194,9 +300,12 @@ nlohmann::json Report() {
         }
     }
     nlohmann::json j{{"on", switches.on.load()}, {"bits", switches.bits.load()}, {"checked", Sum(Checked)}, {"different", Sum(Differences)},
-                     {"ray_batches", Sum(Batches)}, {"rays", Sum(Rays)}, {"small_batches", Sum(Small)}, {"calls_and_rays_by_function", by}};
+                     {"ray_batches", Sum(Batches)}, {"rays", Sum(Rays)}, {"small_batches", Sum(Small)}, {"cast_pairs", Sum(Pairs)}, {"casts_checked", Sum(PairsChecked)}, {"casts_different", Sum(PairsDifferent)}, {"calls_and_rays_by_function", by}};
     if (const u64 f = first_different[0].load(); f != 0) {
         j["first_different"] = fmt::format("{:08x} at {:#x}: theirs {:08x}, ours {:08x}", f, first_different[1].load(), first_different[2].load() >> 32, static_cast<u32>(first_different[2].load()));
+    }
+    if (const u64 at = first_pair_different[0].load(); at != 0) {
+        j["first_cast_different"] = fmt::format("at {:#x}: theirs {:08x}, ours {:08x}", at, first_pair_different[1].load() >> 32, static_cast<u32>(first_pair_different[1].load()));
     }
     return j;
 }
