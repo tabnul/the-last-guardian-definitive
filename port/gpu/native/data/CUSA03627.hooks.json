@@ -679,6 +679,20 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "PhysicsRounds",
+      "ghidra": "0x1f84c83",
+      "mode": "mid",
+      "handler": "physics_rounds",
+      "expect": "498bb66002000049"
+    },
+    {
+      "name": "PhysicsSecondRound",
+      "ghidra": "0x1f84d8e",
+      "mode": "mid",
+      "handler": "physics_second_round",
+      "expect": "4101df488d758049"
+    },
+    {
       "name": "PhysicsStepTail",
       "ghidra": "0x1f84ee0",
       "mode": "mid",

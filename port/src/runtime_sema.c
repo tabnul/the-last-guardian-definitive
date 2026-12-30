@@ -43,6 +43,7 @@ typedef struct Sema {
     int32_t count, initial, maximum;
     unsigned active;
     int deleted;
+    int havok; /* one of the physics threads' own (hkSemaphore) */
     char name[32];
     Waiter *first;
     struct Sema *next;
@@ -52,9 +53,8 @@ static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static Sema *registry;
 static uint32_t next_id=1;
 static size_t created, deleted, acquired, signaled, timed_out;
-/* K4 hand-off test (design review 2026-12-01, fast path only): meters in TSC cycles, and a spin before a wait blocks (runtime_sema_spin_cycles, 0 = off,
- * set live by the GPU library's /test_delay?sema_spin=us). Test only. */
-static volatile uint64_t runtime_sema_spin_cycles;
+/* K4 hand-off test (design review 2026-12-01, fast path only): meters in TSC cycles, and a spin before a wait blocks (runtime.h, RUNTIME_WAIT_*). */
+volatile uint64_t runtime_wait_settings[RUNTIME_WAIT_SETTINGS];
 enum { M_SIGNALS, M_SIGNAL_CYCLES, M_WAKES, M_BLOCKS, M_BLOCK_CYCLES, M_WAKE_LATENCY_CYCLES, M_SPIN_HITS, M_SPIN_CYCLES, M_WAITS, M_COUNT };
 static uint64_t meters[M_COUNT];
 static void meter(int i,uint64_t v) { __atomic_add_fetch(&meters[i],v,__ATOMIC_RELAXED); }
@@ -140,13 +140,17 @@ static int32_t wait_count_fast(uint32_t id,int32_t need,uint32_t *timeout,int bl
     Sema *s=lookup_fast(id);
     if (!s) { tlggpu_prof_leave(p_call); return ERR(3); }
     if (block) meter(M_WAITS,1);
-    uint64_t spin=block ? __atomic_load_n(&runtime_sema_spin_cycles,__ATOMIC_RELAXED) : 0;
+    uint64_t spin=block ? __atomic_load_n(&runtime_wait_settings[RUNTIME_WAIT_SPIN],__ATOMIC_RELAXED) : 0;
     if (spin>>63) { /* K8: bit 63 = only the game's "main" thread spins (the engine's task manager) */
         static _Thread_local int is_main=-1;
         if (is_main<0) {
             is_main=!strcmp(runtime_thread_current_name(),"main"); /* the guest name (runtime_thread_attach_main) */
         }
         spin=is_main ? spin&~(UINT64_C(1)<<63) : 0;
+    }
+    if (block && s->havok) { /* Havok's threads fall asleep between two parts of a step, tens of microseconds long: awake for that long is cheaper than a sleep and a wake-up */
+        const uint64_t own=__atomic_load_n(&runtime_wait_settings[RUNTIME_WAIT_SPIN_HAVOK],__ATOMIC_RELAXED);
+        if (own>spin) spin=own;
     }
     if (spin && __atomic_load_n(&s->count,__ATOMIC_RELAXED)<need) { /* K4: spin on the count before taking the lock and maybe sleeping */
         const uint64_t t0=__rdtsc(), end=t0+spin;
@@ -171,7 +175,7 @@ static int32_t wait_count_fast(uint32_t id,int32_t need,uint32_t *timeout,int bl
     else {
         if (trace_waits()) fprintf(stderr,"Runtime: blocking wait on semaphore %u (need %d, count %d)\n",id,need,s->count);
         Waiter w={.need=need};
-        const int direct=direct_wait();
+        const int direct=direct_wait() || __atomic_load_n(&runtime_wait_settings[RUNTIME_WAIT_DIRECT_SEMA],__ATOMIC_RELAXED);
         w.wake=direct ? NULL : thread_wake();
         Waiter **tail=&s->first;
         while (*tail) tail=&(*tail)->next;
@@ -237,6 +241,7 @@ static ABI int32_t sem_create(uint32_t *out,const char *name,uint32_t attr,
     pthread_mutex_lock(&lock);
     if (next_id==UINT32_MAX) { pthread_mutex_unlock(&lock); free(s); return ERR(28); }
     snprintf(s->name,sizeof(s->name),"%s",name);
+    s->havok=!strcmp(name,"hkSemaphore");
     s->id=next_id++; s->attr=attr; s->count=s->initial=initial; s->maximum=maximum;
     host_check(pthread_mutex_init(&s->mu,NULL));
     s->next=registry; registry=s; *out=s->id; __atomic_add_fetch(&created,1,__ATOMIC_RELAXED);
@@ -433,8 +438,8 @@ static ABI int32_t sem_delete(uint32_t id) {
 }
 /* The game's signal for host code (the GPU library, tlggpu_set_game_sema_signal): the same as the game's call. */
 int32_t runtime_sema_signal(uint32_t id, int32_t count) { return sem_signal(id,count); }
-/* K4: the meters and the spin setting for the GPU library's test endpoint (tlggpu_set_sema_test) */
-void runtime_sema_test_hooks(void (**meters_fn)(uint64_t *,int),volatile uint64_t **spin) { *meters_fn=sema_meters; *spin=&runtime_sema_spin_cycles; }
+/* K4: the meters and the settings (RUNTIME_WAIT_*) for the GPU library's test endpoint (tlggpu_set_sema_test) */
+void runtime_sema_test_hooks(void (**meters_fn)(uint64_t *,int),volatile uint64_t **spin) { *meters_fn=sema_meters; *spin=runtime_wait_settings; }
 /* Read-only test/diagnostic snapshot, not exposed to guest code. */
 unsigned runtime_sema_waiters(uint32_t id) {
     if (fast_mode()) {

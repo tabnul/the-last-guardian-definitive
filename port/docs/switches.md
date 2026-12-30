@@ -66,6 +66,8 @@ The game loader: files, audio, input, system calls, game fixes and crash reports
 | `TLG_RESTART_COMMAND` | command line (default unset = no restart) | player | Command the game runs to restart itself (settings needing a restart, end credits); set by the launcher, empty in benchmarks so the game exits instead. |
 | `TLG_SAVE_TOAST` | `0` = off (default on) | player | Shows "Game saved" in the corner after each save. |
 | `TLG_DIRECT_WAIT` | `1` = on (default off) | speed | The game's semaphores, event flags, mutexes and condition variables sleep and wake on a word (WaitOnAddress / futex); the wake comes after the unlock. Needs `TLG_SEMA_FAST`. |
+| `TLG_HAVOK_SPIN_US` | microseconds (default 0) | test | How long a physics thread (hkSemaphore) stays awake before it sleeps: between the parts of a step the next work comes within tens of microseconds. Live: `/test_delay?havok_spin=`. |
+| `TLG_MUTEX_LOOKS` | number of looks (default 0) | test | How often a thread looks at a taken mutex of the game (one pause each) before it sleeps. Live: `/test_delay?mutex_looks=`; semaphores that sleep on a word: `/test_delay?sema_direct=1`. |
 | `TLG_SEMA_FAST` | value starting with `0` = off (default on) | debug | #41 fast semaphores: each has its own lock and an ID table; launcher Debug > Flags can turn it off. |
 | `TLG_SENSOR_MODE` | value starting with `1` = on (default off) | player | Allows sensor mode, where L3+R3 or TLG_MOTION_BUTTON toggles stick-driven tilt and shake for motion prompts. |
 | `TLG_STICK_DEADZONE` | fraction 0..0.5 (default 0.10) | player | Stick dead zone against drift; rest of the range is rescaled; set by the launcher from its stick_deadzone percent. It is the whole dead zone: the game's own 25 % is taken out where the sticks are handed to the game (issue 351). |
@@ -127,6 +129,7 @@ The game loader: files, audio, input, system calls, game fixes and crash reports
 | `TLG_INPUT_STICK_RUNS` | `0` = off (default on) | debug | Keeps the stick's run counters at the game's 30 Hz pace above 30 FPS (input update). |
 | `TLG_PHYSICS_CARRY` | `0` = off (default on) | debug | The physics step's dropped rest of a whole 1/360 s unit is carried into the next frame (used when the exact step is off). |
 | `TLG_PHYSICS_EXACT` | `0` = off (default on) | debug | The physics world moves by the exact frame time (fractional units split into whole sub-steps); 0 = whole units with the rest carried (`TLG_PHYSICS_CARRY`). |
+| `TLG_PHYSICS_ROUNDS` | `1` = one round while a step is not longer than 1/60 s, else as the game: `2` (default) | test | How often the physics world looks for contacts and is solved in one step. The game does it twice, each time for half the step: at 30 FPS 1/60 s each. The solver's small steps stay the same in number and length. Live: `/new_engine?rounds=`. |
 | `TLG_WAIT_NAP` | `1` = on (default), `0` = off, other numbers = microseconds awake first | speed | The game's two waits for the render thread's frame data (the frame post and SceneDraw) sleep while the end is not near, by the length of the last waits, instead of keeping a whole core busy: at 30 FPS 39 % less processor time for the same pictures. Live: `/test_delay?wait_nap=`. |
 
 ## Settings, menu, Lua and overlay

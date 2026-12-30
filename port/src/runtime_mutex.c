@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <stdatomic.h>
 #include <time.h>
+#include <immintrin.h>
 typedef struct { int type; } GuestAttr;
 /* owner/depth: who holds it, for the freeze report (written only while holding the mutex). */
 typedef struct {
@@ -133,6 +134,15 @@ static int32_t lock_mutex(GuestMutex **mutex, uintptr_t frame) {
     GuestMutex *m = *mutex;
     const int direct = direct_wait();
     int r = direct ? direct_trylock(m) : pthread_mutex_trylock(&m->native);
+    /* Taken: most are held for a microsecond or less (Havok's task queue: every physics thread takes it after every task), a sleep and a wake-up cost tens. So look a few times first. */
+    if (r == EBUSY && __atomic_load_n(&m->owner, __ATOMIC_RELAXED) != holder()) {
+        for (uint64_t looks = __atomic_load_n(&runtime_wait_settings[RUNTIME_WAIT_SPIN_MUTEX], __ATOMIC_RELAXED); looks; --looks) {
+            _mm_pause();
+            if (__atomic_load_n(&m->owner, __ATOMIC_RELAXED)) continue;
+            r = direct ? direct_trylock(m) : pthread_mutex_trylock(&m->native);
+            if (r != EBUSY) break;
+        }
+    }
     if (r == EBUSY) {
         runtime_wait_begin("mutex", m, m->name, (const void *const *)&m->owner, frame);
         r = direct ? direct_lock(m, 0) : pthread_mutex_lock(&m->native);

@@ -140,6 +140,12 @@ bool On() {
                 if (const auto it = p.find("spin"); it != p.end()) {
                     Workers::SetSpin(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 10)));
                 }
+                if (const auto it = p.find("rounds"); it != p.end()) {
+                    Bodies::SetRounds(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 0)));
+                }
+                if (p.contains("bodies")) {
+                    return Bodies::Places();
+                }
                 if (const auto it = p.find("main_spin"); it != p.end()) {
                     Workers::SetMainSpin(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 10)));
                 }

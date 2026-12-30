@@ -83,6 +83,15 @@ uintptr_t runtime_sema_resolve(const char *name);
 void runtime_sema_report(void);
 unsigned runtime_sema_waiters(uint32_t id);
 int32_t runtime_sema_signal(uint32_t id, int32_t count);
+/* How the game's threads wait, set live by the GPU library (/test_delay). No setting changes what a wait or a lock means, only whether the thread stays awake first and how it sleeps. */
+enum {
+    RUNTIME_WAIT_SPIN,        /* every semaphore: TSC cycles awake before it sleeps (bit 63: only the game's "main" thread) */
+    RUNTIME_WAIT_SPIN_HAVOK,  /* the physics threads' semaphores (hkSemaphore): TSC cycles awake */
+    RUNTIME_WAIT_SPIN_MUTEX,  /* a taken mutex: looks at it (one pause each) before the thread sleeps */
+    RUNTIME_WAIT_DIRECT_SEMA, /* a semaphore's waiter sleeps on its own word (as TLG_DIRECT_WAIT=1, semaphores only); each waiter by itself, so it may change at any time */
+    RUNTIME_WAIT_SETTINGS
+};
+extern volatile uint64_t runtime_wait_settings[RUNTIME_WAIT_SETTINGS];
 void runtime_sema_test_hooks(void (**meters_fn)(uint64_t *, int), volatile uint64_t **spin);
 uintptr_t runtime_time_resolve(const char *name);
 void runtime_content_configure(const uint32_t values[5]);

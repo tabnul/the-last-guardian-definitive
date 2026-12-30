@@ -8,8 +8,14 @@
 
 #include "native/new_engine/bodies.h"
 
+#include <array>
 #include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <mutex>
 #include <string_view>
+#include <thread>
+#include <vector>
 
 #include <immintrin.h>
 #include <nlohmann/json.hpp>
@@ -60,13 +66,72 @@ u64 PS4_SYSV_ABI LoopHead(GuestHooks::MidContext* c) {
     c_walks.fetch_add(c->r13 == 0 ? 1 : 0, std::memory_order_relaxed);
     return Global(0x01f84f1c);
 }
+
+/// How often the world is collided and solved in one step (0x01f84b70). The game: always twice, each time for half of the step's units of 1/360 s, and Havok's solver makes one small step a
+/// unit. At its 30 pictures a second that is 6 units, 1/60 s, a round. At 220 a second there are 2 units in all, and the second round is the same work again for 2 ms; above 240 there is
+/// 1 unit, and the second round gets none at all. With TLG_PHYSICS_ROUNDS=1 a step of up to 6 units is one round of all of them: the solver's small steps stay the same in number and
+/// length, and contacts are looked for once a picture, never more seldom than in the game itself. A longer step stays as it is.
+std::atomic<u32> rounds{[] { const char* e = std::getenv("TLG_PHYSICS_ROUNDS"); return e != nullptr && e[0] == '1' ? 1u : 2u; }()};
+std::atomic<u64> c_one_round{0}, c_two_rounds{0};
+constexpr u32 UnitsOfARound = 6; ///< the game's own, at 30 pictures a second
+/// (test) Where every object of the physics is, asked for by /new_engine?bodies=1 and written down here, between two steps of the world, while nothing moves
+struct Place {
+    u64 object;
+    std::array<float, 4> at; ///< the last row of its owner's matrix (owner + 0xb0)
+};
+std::mutex places_mutex;
+std::vector<Place> places;
+std::atomic<u32> places_wanted{0}, places_made{0};
+void WriteDownPlaces(u64 manager) {
+    std::scoped_lock lock{places_mutex};
+    places.clear();
+    for (u64 o = R<u64>(manager + 0x40); o != 0 && places.size() < 20000; o = R<u64>(o + 0x38)) {
+        if (const u64 owner = R<u64>(o + 0x28); owner != 0) {
+            places.push_back({o, R<std::array<float, 4>>(owner + 0xe0)});
+        }
+    }
+}
+/// 0x01f84c83, behind the halving; r15d: the units of the step, ebx: those of the first round
+u64 PS4_SYSV_ABI RoundsHalved(GuestHooks::MidContext* c) {
+    if (const u32 wanted = places_wanted.load(std::memory_order_acquire); wanted != places_made.load(std::memory_order_relaxed)) {
+        WriteDownPlaces(c->r14);
+        places_made.store(wanted, std::memory_order_release);
+    }
+    const u32 units = static_cast<u32>(c->r15);
+    const bool one = rounds.load(std::memory_order_relaxed) == 1 && units - 1 < UnitsOfARound;
+    if (one) {
+        c->rbx = units;
+    }
+    (one ? c_one_round : c_two_rounds).fetch_add(1, std::memory_order_relaxed);
+    return 0;
+}
+/// 0x01f84d8e, before the second round (its units: r15d + ebx, the game adds them here): none left, on behind it. Nothing in a register is used there before it is written
+u64 PS4_SYSV_ABI SecondRound(GuestHooks::MidContext* c) {
+    return rounds.load(std::memory_order_relaxed) == 1 && static_cast<u32>(c->r15) + static_cast<u32>(c->rbx) == 0 ? Global(0x01f84e91) : 0;
+}
 } // namespace
 
+nlohmann::json Places() {
+    const u32 mine = places_wanted.fetch_add(1, std::memory_order_acq_rel) + 1;
+    for (int i = 0; i < 500 && static_cast<s32>(places_made.load(std::memory_order_acquire) - mine) < 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    std::scoped_lock lock{places_mutex};
+    nlohmann::json j = nlohmann::json::array();
+    for (const Place& p : places) {
+        j.push_back({p.object, p.at[0], p.at[1], p.at[2], p.at[3]});
+    }
+    return {{"rounds", rounds.load()}, {"places", j}};
+}
+void SetRounds(u32 n) {
+    rounds.store(n == 1 ? 1 : 2, std::memory_order_relaxed);
+}
 u64 FindHandler(const char* name) {
-    return std::string_view{name} == "new_engine_step_tail" ? reinterpret_cast<u64>(&LoopHead) : 0;
+    const std::string_view n{name};
+    return n == "new_engine_step_tail" ? reinterpret_cast<u64>(&LoopHead) : n == "physics_rounds" ? reinterpret_cast<u64>(&RoundsHalved) : n == "physics_second_round" ? reinterpret_cast<u64>(&SecondRound) : 0;
 }
 nlohmann::json Report() {
-    return {{"walks", c_walks.load()}, {"objects_seen", c_seen.load()}, {"tests", c_tests.load()}};
+    return {{"walks", c_walks.load()}, {"objects_seen", c_seen.load()}, {"tests", c_tests.load()}, {"rounds", rounds.load()}, {"steps_of_one_round", c_one_round.load()}, {"steps_of_two_rounds", c_two_rounds.load()}};
 }
 
 } // namespace Core::NewEngine::Bodies

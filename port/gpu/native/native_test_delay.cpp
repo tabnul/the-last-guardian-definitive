@@ -250,6 +250,15 @@ double TscPerUs() {
     }();
     return rate;
 }
+/// src/runtime.h, RUNTIME_WAIT_*: how the game's threads wait
+enum : u32 { WaitSpin, WaitSpinHavok, WaitSpinMutex, WaitDirectSema };
+std::atomic<u32> havok_spin_us{0};
+void SetHavokSpin(u32 us) {
+    havok_spin_us.store(us, std::memory_order_relaxed);
+    if (sema_spin_cycles != nullptr) {
+        sema_spin_cycles[WaitSpinHavok] = us != 0 ? static_cast<u64>(static_cast<double>(us) * TscPerUs()) : 0;
+    }
+}
 void SetSemaSpin(u64 us) {
     sema_spin_us.store(us, std::memory_order_relaxed);
     if (sema_spin_cycles != nullptr) {
@@ -259,6 +268,11 @@ void SetSemaSpin(u64 us) {
 nlohmann::json SemaJson() {
     nlohmann::json j;
     j["spin_us"] = sema_spin_us.load();
+    if (sema_spin_cycles != nullptr) {
+        j["havok_spin_us"] = havok_spin_us.load();
+        j["mutex_looks"] = sema_spin_cycles[WaitSpinMutex];
+        j["direct"] = sema_spin_cycles[WaitDirectSema];
+    }
     if (sema_meters_fn == nullptr) {
         j["meters"] = "not connected";
         return j;
@@ -604,6 +618,17 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     set("k7_offset_us", k7_offset_us);
     if (const auto it = p.find("sema_spin"); it != p.end()) {
         SetSemaSpin(std::strtoull(it->second.c_str(), nullptr, 10));
+    }
+    if (const auto it = p.find("havok_spin"); it != p.end()) {
+        SetHavokSpin(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 10)));
+    }
+    if (sema_spin_cycles != nullptr) {
+        if (const auto it = p.find("mutex_looks"); it != p.end()) {
+            sema_spin_cycles[WaitSpinMutex] = std::strtoul(it->second.c_str(), nullptr, 10);
+        }
+        if (const auto it = p.find("sema_direct"); it != p.end()) {
+            sema_spin_cycles[WaitDirectSema] = it->second == "1" ? 1 : 0;
+        }
     }
     if (const auto it = p.find("sema_spin_main"); it != p.end()) { // K8: only the engine's task manager thread ("main") spins
         const u64 us = std::strtoull(it->second.c_str(), nullptr, 10);
@@ -1904,7 +1929,10 @@ void AtTaskEnd(u32 id) {
 
 } // namespace Core::TestDelay
 
-extern "C" void tlggpu_set_sema_test(void (*meters)(u64* out, int n), volatile u64* spin_cycles) {
+extern "C" void tlggpu_set_sema_test(void (*meters)(u64* out, int n), volatile u64* settings) {
     Core::TestDelay::sema_meters_fn = meters;
-    Core::TestDelay::sema_spin_cycles = spin_cycles;
+    Core::TestDelay::sema_spin_cycles = settings;
+    const auto number = [](const char* name) { const char* e = std::getenv(name); return e != nullptr ? static_cast<u32>(std::strtoul(e, nullptr, 10)) : 0u; };
+    Core::TestDelay::SetHavokSpin(number("TLG_HAVOK_SPIN_US"));
+    settings[Core::TestDelay::WaitSpinMutex] = number("TLG_MUTEX_LOOKS");
 }
