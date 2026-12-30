@@ -2118,6 +2118,7 @@ struct Worker {
     std::condition_variable cv;
     std::vector<Item> items;
     bool waiting = false;
+    std::atomic<bool> has_items{false}; ///< (written under m) something is handed over and not yet taken: the resolver need not hand more over
     Rec rec;
 };
 std::array<Worker, 4> workers;
@@ -2411,6 +2412,7 @@ void FlushBatch() {
     {
         std::scoped_lock lock{w.m};
         w.items.insert(w.items.end(), batch.begin(), batch.end());
+        w.has_items.store(true, std::memory_order_relaxed);
         wake = w.waiting;
     }
     batch.clear();
@@ -2588,6 +2590,7 @@ void WorkerThread(u32 index) {
                 w.waiting = false;
             }
             mine.swap(w.items);
+            w.has_items.store(false, std::memory_order_relaxed);
         }
         for (const Item& item : mine) {
             t_rec->value = item.value;
@@ -2734,9 +2737,6 @@ void RecorderThread() {
             std::this_thread::yield(); // a producer is between its exchange and its link
             continue;
         } else {
-            if (Recorders() > 1) {
-                FlushBatch(); // R4a: nothing resolved waits while the resolver sleeps
-            }
             job_running.store(false, std::memory_order_seq_cst);
             recorder_idle_gen.fetch_add(1, std::memory_order_seq_cst);
             recorder_idle_gen.notify_all();
@@ -2750,12 +2750,18 @@ void RecorderThread() {
                     arrived = true;
                     break;
                 }
+                // the open submission's recording thread has nothing handed over: it gets what is resolved now. While it still has, more waits here
+                // (a hand-over per job otherwise: 770 a picture, one lock each)
+                if (!batch.empty() && !open_worker->has_items.load(std::memory_order_relaxed)) {
+                    FlushBatch();
+                }
                 _mm_pause();
             }
             if (arrived) {
                 c_rec_spin_hits.fetch_add(1, std::memory_order_relaxed);
                 continue;
             }
+            FlushBatch(); // R4a: nothing resolved waits while the resolver sleeps (does nothing with one recording thread)
             recorder_sleeping.store(true, std::memory_order_seq_cst);
             if (queue_size.load(std::memory_order_seq_cst) == 0) {
                 const u64 s0 = RecNs();
