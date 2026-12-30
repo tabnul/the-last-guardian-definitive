@@ -284,6 +284,7 @@ DEFAULT_SETTINGS = {
     'display_mode': 'Windowed',    # Windowed | Borderless | Fullscreen (tlg.ini)
     'vsync': True,
     'level_select': False,         # tlg.ini; tlg_lua.cpp
+    'trophy_key': '',              # copy of the tlg.ini line, for a new version in a new folder (keep_trophy_key)
     'debug_logging': False,        # DEBUG_LOG_ENV
     'debug_flags': {},             # Debug > Flags ticks that differ from DEBUG_FLAGS defaults
     'bench_custom_points': '',     # Debug > Benchmark custom list, kept across launcher restarts (#68)
@@ -417,6 +418,7 @@ def load_settings():
     if 'menu_confirm' in ini:
         settings['menu_confirm'] = ini['menu_confirm']
     take_menu_resolution(settings, ini)
+    keep_trophy_key(settings, ini)
     return settings
 
 
@@ -440,6 +442,21 @@ def take_menu_resolution(settings, ini):
         drop_ini_keys(user_dir() / 'tlg.ini', ('resolution',))
     except OSError:
         pass
+
+
+def keep_trophy_key(settings, ini):
+    """The trophy key outlives a new version unpacked in its own folder (issue #205): tlg.ini is in that
+    folder, the launcher settings are not. A key in tlg.ini is copied to the settings; a tlg.ini
+    without one gets the copy back. Removing the key in the launcher empties both."""
+    key, kept = ini.get('trophy_key', ''), settings.get('trophy_key', '')
+    try:
+        if key and key != kept:
+            settings['trophy_key'] = key
+            save_settings(settings)
+        elif kept and not key:
+            update_ini(user_dir() / 'tlg.ini', {'trophy_key': kept})
+    except OSError:
+        pass   # a folder that cannot be written: the next start tries again
 
 
 def menu_confirm(settings):
