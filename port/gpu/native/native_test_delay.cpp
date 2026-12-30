@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Sensitivity test switches: see native_test_delay.h. Test only, all off unless set.
 
+#include "tlg_settings.h"
 #include "native/native_answer_trace.h"
 #include "native/picks.h"
 #include "native/slot_blocks.h"
@@ -118,6 +119,7 @@ std::atomic<bool> post_queue{[] { const char* e = std::getenv("TLG_VKB_POST_QUEU
 std::atomic<bool> post_queue_no_labels{false};
 std::atomic<bool> card_waves{true};
 std::atomic<int> card_parts{7};
+std::atomic<int> present_mode{0};
 std::atomic<bool> card_lanes{[] { const char* e = std::getenv("TLG_CARD_LANES"); return e != nullptr && e[0] == '3'; }()};
 std::atomic<bool> card_auto{[] { const char* e = std::getenv("TLG_CARD_LANES"); return e != nullptr && e[0] == '1'; }()};
 std::atomic<u64> c_card_on{0}, c_card_off{0}, card_behind_pct{0};
@@ -762,6 +764,12 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     }
     if (const auto it = p.find("card_waves"); it != p.end()) {
         card_waves.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("window_mode"); it != p.end()) { // (0 window, 1 borderless, 2 exclusive full screen; the window follows it within a picture)
+        TlgSettings::Get().display_mode = std::clamp(std::atoi(it->second.c_str()), 0, 2);
+    }
+    if (const auto it = p.find("present_mode"); it != p.end()) {
+        present_mode.store(std::atoi(it->second.c_str()), std::memory_order_relaxed);
     }
     if (const auto it = p.find("card_parts"); it != p.end()) {
         card_parts.store(std::atoi(it->second.c_str()), std::memory_order_relaxed);
@@ -1712,6 +1720,9 @@ bool PostQueue() {
 }
 bool CardWaves() {
     return card_waves.load(std::memory_order_relaxed);
+}
+int PresentMode() {
+    return present_mode.load(std::memory_order_relaxed);
 }
 int CardParts() {
     return card_parts.load(std::memory_order_relaxed);

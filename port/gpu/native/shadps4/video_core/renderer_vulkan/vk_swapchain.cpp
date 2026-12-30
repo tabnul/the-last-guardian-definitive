@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <limits>
+#include "native/native_test_delay.h"
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "core/emulator_settings.h"
@@ -221,11 +222,15 @@ void Swapchain::FindPresentMode() {
                    : has(vk::PresentModeKHR::eMailbox) ? vk::PresentModeKHR::eMailbox
                    : has(vk::PresentModeKHR::eImmediate) ? vk::PresentModeKHR::eImmediate
                                                          : vk::PresentModeKHR::eFifo;
+    wish = Core::TestDelay::PresentMode();
+    if (const auto asked = wish == 1 ? vk::PresentModeKHR::eImmediate : wish == 2 ? vk::PresentModeKHR::eMailbox : vk::PresentModeKHR::eFifo; wish != 0 && has(asked)) {
+        present_mode = asked;
+    }
     std::printf("Swapchain: VSync %s (%s)\n", vsync ? "on" : "off", vk::to_string(present_mode).c_str());
 }
 
 void Swapchain::UpdateVsync() {
-    if (TlgSettings::Get().vsync == vsync) {
+    if (TlgSettings::Get().vsync == vsync && wish == Core::TestDelay::PresentMode()) {
         return;
     }
     if (const auto result = instance.GetDevice().waitIdle(); result != vk::Result::eSuccess) {
