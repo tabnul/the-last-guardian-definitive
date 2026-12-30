@@ -112,6 +112,13 @@ Instance::Instance(Frontend::WindowSDL& window, s32 physical_device_index,
     ASSERT_MSG(num_physical_devices > 0, "No physical devices found");
     LOG_INFO(Render_Vulkan, "Found {} physical devices", num_physical_devices);
 
+    // A saved choice can outlive its card (removed card, new driver order).
+    if (physical_device_index >= static_cast<s32>(num_physical_devices)) {
+        LOG_WARNING(Render_Vulkan, "Selected GPU {} is not in the device list ({} found); choosing automatically", physical_device_index,
+                    num_physical_devices);
+        physical_device_index = -1;
+    }
+
     if (physical_device_index < 0) {
         std::vector<
             std::tuple<size_t, vk::PhysicalDeviceProperties2, vk::PhysicalDeviceMemoryProperties>>
@@ -161,10 +168,6 @@ Instance::Instance(Frontend::WindowSDL& window, s32 physical_device_index,
         });
         physical_device = physical_devices[std::get<0>(properties2[0])];
     } else {
-        ASSERT_MSG(physical_device_index < num_physical_devices,
-                   "Invalid physical device index {} provided when only {} devices exist",
-                   physical_device_index, num_physical_devices);
-
         physical_device = physical_devices[physical_device_index];
     }
 
