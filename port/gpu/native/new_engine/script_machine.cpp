@@ -40,7 +40,6 @@
 
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
-#include "native/new_engine/script_memory.h"
 #include "native/shadps4/core/cpu_patches.h"
 
 namespace Core::NewEngine::Machine {
@@ -113,7 +112,6 @@ NextFn table_next = nullptr;
 u64 next_of_list = 0, next_of_table = 0, references = 0;
 
 std::atomic<bool> on{false}, failed{false};
-std::atomic<u32> bits{1};
 std::atomic<u32> mode{0}; ///< 1 count, 2 check
 std::array<u64, Kinds> c_ours{}, c_copy{}; ///< (one thread at a time: the scripts' lock)
 std::array<std::array<u32, 256>, Kinds> c_why{}; ///< (counting) left to the copy, by the kinds of the values in A and in B (TFORLOOP: in A and A + 1)
@@ -1458,12 +1456,7 @@ void Point() {
 }
 } // namespace
 
-void SetBits(u32 wanted) {
-    bits.store(wanted & 3);
-}
-void Switch(bool part) {
-    ScriptMemory::Switch(part && (bits.load(std::memory_order_relaxed) & 2) != 0);
-    const bool wanted = part && (bits.load(std::memory_order_relaxed) & 1) != 0;
+void Switch(bool wanted) {
     if (on.load(std::memory_order_relaxed) == wanted || failed.load(std::memory_order_relaxed)) {
         return;
     }
@@ -1496,14 +1489,10 @@ void SetCheck(bool wanted) {
     }
 }
 u64 FindHandler(const char* name) {
-    if (const u64 h = ScriptMemory::FindHandler(name); h != 0) {
-        return h;
-    }
     return std::string_view{name} == "new_engine_script_machine" ? reinterpret_cast<u64>(&Enter) : 0;
 }
 nlohmann::json Report() {
     nlohmann::json j;
-    j["bits"] = bits.load(), j["memory"] = ScriptMemory::Report();
     j["on"] = on.load(), j["no_copy_could_be_made"] = failed.load(), j["mode"] = mode.load() == 0 ? "fast" : mode.load() == 1 ? "count" : "check";
     j["runs"] = c_runs, j["runs_of_the_games_loop"] = c_game_runs, j["checked"] = c_checked, j["different"] = c_different;
     j["calls_of_the_game_compared"] = c_calls, j["and_behind_the_call"] = c_behind, j["not_behind_the_call"] = c_not_behind;

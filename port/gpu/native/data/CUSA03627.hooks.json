@@ -658,13 +658,6 @@
       "expect": "554889e541574156"
     },
     {
-      "name": "HksAllocate",
-      "ghidra": "0x1d5c630",
-      "mode": "replace",
-      "handler": "new_engine_script_memory",
-      "expect": "554889e541574156"
-    },
-    {
       "name": "HksExecute",
       "ghidra": "0x24a8e80",
       "mode": "replace",
