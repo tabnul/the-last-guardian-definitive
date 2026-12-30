@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: Copyright 2026 tlg_pc
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstdio>
+
 #include <boost/container/static_vector.hpp>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
@@ -105,6 +107,11 @@ Context::Context(Frontend::WindowSystemType window, s32 physical_device_index,
     const std::size_t num_physical_devices = static_cast<u16>(physical_devices.size());
     ASSERT_MSG(num_physical_devices > 0, "No physical devices found");
     LOG_INFO(Render_Vulkan, "Found {} physical devices", num_physical_devices);
+    // printf: LOG_INFO is not written in players' logs. The list tells a missing driver apart from a wrong choice.
+    for (std::size_t i = 0; i < num_physical_devices; ++i) {
+        const auto props = physical_devices[i].getProperties();
+        std::printf("GPU %zu: %s (%s)\n", i, props.deviceName.data(), vk::to_string(props.deviceType).c_str());
+    }
 
     if (physical_device_index < 0) {
         std::vector<
@@ -724,6 +731,18 @@ void Context::CollectDeviceParameters() {
     LOG_INFO(Render_Vulkan, "GPU_Vulkan_Driver: {}", driver_name);
     LOG_INFO(Render_Vulkan, "GPU_Vulkan_Version: {}", api_version);
     LOG_INFO(Render_Vulkan, "GPU_Vulkan_Extensions: {}", extensions);
+
+    // The card in use, in every log (printf: LOG_INFO is not written in players' logs).
+    u64 vram = 0;
+    for (u32 i = 0; i < memory_properties.memoryHeapCount; ++i) {
+        const vk::MemoryHeap& heap = memory_properties.memoryHeaps[i];
+        if ((heap.flags & vk::MemoryHeapFlagBits::eDeviceLocal) && heap.size > vram) {
+            vram = heap.size;
+        }
+    }
+    std::printf("System: GPU %s, %llu MiB VRAM%s, vendor 0x%04x device 0x%04x\n", model_name.c_str(), static_cast<unsigned long long>(vram >> 20),
+                IsIntegrated() ? " (integrated)" : "", properties.vendorID, properties.deviceID);
+    std::printf("System: driver %s %s (%s), Vulkan %s\n", vendor_name.c_str(), driver.driverInfo.data(), driver_version.c_str(), api_version.c_str());
 }
 
 void Context::CollectPhysicalMemoryInfo() {
