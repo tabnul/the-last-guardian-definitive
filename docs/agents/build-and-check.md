@@ -1,7 +1,8 @@
 # Task guide: build and check
 
 Use this before every pull request. A pull request is ready when all of the below is green on your
-own machine. CI builds and tests too, but do not use it as your first try.
+own machine. On a pull request to `integration` GitHub runs only the folder rules; the build and the tests
+run there after the merge. What you did not run yourself, nobody ran before the merge.
 
 ## Build
 
@@ -25,13 +26,14 @@ From `port/`:
 ```
 python -m unittest discover -s tests            # Python tests (on Windows set MSYS2_ROOT first)
 python tools/migration/boundaries.py            # folder rules, order of the layers
+python tools/migration/copy_includes.py         # no includes of the shader translator
 python tools/migration/raw_offsets.py           # no raw offsets outside the binding folder
 python tools/migration/guards.py                # fixes in game code our hooks skip, made-up names
 python tools/migration/game_calls.py            # arguments of every call into the game
 python tools/migration/hook_table.py            # every hook as committed
 ```
 
-All C/C++ tests pass, the Python run ends with `OK`, and the five checks end with
+All C/C++ tests pass, the Python run ends with `OK`, and the six checks end with
 exit code 0. Skipped Python tests are normal: some need Linux, some need game files.
 
 ## What green does not mean
