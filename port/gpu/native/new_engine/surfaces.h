@@ -9,6 +9,8 @@
 namespace Core::NewEngine::Surfaces {
 
 void Switch(bool on, bool check);
+/// For the job that waits for the errand (0x02335c20): one piece of it done here. False: none left to take
+[[nodiscard]] bool Help();
 [[nodiscard]] u64 FindHandler(const char* name);
 [[nodiscard]] nlohmann::json Report();
 

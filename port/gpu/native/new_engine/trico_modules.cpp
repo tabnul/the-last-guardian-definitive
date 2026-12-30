@@ -170,7 +170,9 @@ void Fetch(Errand* e) {
         Count(WaitedFor);
         const u64 from = NowNs();
         for (u32 tries = 0; e->done.load(std::memory_order_acquire) == 0; ++tries) {
-            if (tries < 4000) {
+            if (Surfaces::Help()) {
+                tries = 0;
+            } else if (tries < 4000) {
                 _mm_pause();
             } else {
                 Workers::Yield(); // (the worker was put off its core in the middle)
