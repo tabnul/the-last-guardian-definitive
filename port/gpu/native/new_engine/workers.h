@@ -56,6 +56,8 @@ void Yield();
 
 [[nodiscard]] nlohmann::json Report();
 void SetSpin(u32 us);
+/// The main thread's seat on its own (until set: as the workers)
+void SetMainSpin(u32 us);
 
 /// f(0) to f(count - 1), each once, by this thread and by everybody who is free; returns when all are done. A helper that comes late finds nothing left and leaves, nobody waits for
 /// it. `helpers` at most are called

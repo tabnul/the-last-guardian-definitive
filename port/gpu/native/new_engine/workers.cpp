@@ -51,6 +51,8 @@ u32 FromEnv(const char* name, u32 otherwise) {
 }
 /// How long a thread without work stays awake while a step runs (a wake-up costs 5 to 50 us, most tasks follow each other faster). 0: asleep at once
 std::atomic<u32> spin_us{FromEnv("TLG_NE_SPIN_US", 30)};
+/// The same for the main thread's seat, which takes no jobs (it looks for "done" alone); ~0: as the workers
+std::atomic<u32> main_spin_us{~0u};
 /// How often somebody looks at jobs that wait for a word nobody tells of
 constexpr u32 LookUs = 50;
 
@@ -415,7 +417,8 @@ void Taken() {
 /// Nothing to do: awake for a moment while a step runs, then asleep until there is news. `done` (main thread): news too. `works` false: this thread takes no jobs, only `done` counts
 void Rest(u32 me, u64 system, bool (*done)(), bool works = true) {
     Seat& s = seats[me];
-    if (const u32 most = spin_us.load(std::memory_order_relaxed); most != 0 && InStep()) {
+    const u32 of_main = me == MainSeat ? main_spin_us.load(std::memory_order_relaxed) : ~0u;
+    if (const u32 most = of_main != ~0u ? of_main : spin_us.load(std::memory_order_relaxed); most != 0 && InStep()) {
         if (works) {
             t_looking = true;
             looking.fetch_add(1, std::memory_order_seq_cst);
@@ -638,6 +641,7 @@ void WakeMain() {
 nlohmann::json Report() {
     nlohmann::json j;
     j["spin_us"] = spin_us.load();
+    j["main_spin_us"] = main_spin_us.load() != ~0u ? main_spin_us.load() : spin_us.load();
     j["posted"] = c_posted.load(); j["own_pieces"] = c_put.load(), j["from_outside"] = c_outside.load();
     j["woken"] = c_wakes.load(), j["found_by_a_looker"] = c_no_wake.load();
     j["aside"] = {{"put", c_parked.load()}, {"back", c_unparked.load()}, {"told", c_told.load()}, {"found_without_being_told", c_untold.load()}, {"now", aside_count.load()}, {"what", WhatIsAside()}};
@@ -655,6 +659,9 @@ nlohmann::json Report() {
 }
 void SetSpin(u32 us) {
     spin_us.store(std::min(us, 2000u));
+}
+void SetMainSpin(u32 us) {
+    main_spin_us.store(std::min(us, 2000u));
 }
 
 } // namespace Core::NewEngine::Workers

@@ -2745,8 +2745,8 @@ void RecorderThread() {
             recorder_idle_gen.notify_all();
             // note 82: a short spin on the queue (pause instructions, no clock reads) before sleeping. The render thread is the slower side, so the queue runs
             // empty between draws; a sleeping resolver costs the render thread a wake-up system call at its next hand-over (ZwAlertThreadByThreadIdEx, 2.4 % of
-            // it). TLG_VKB_RESOLVER_SPIN=<pause iterations> (default 2000, 0 off)
-            static const u32 spin = [] { const char* e = std::getenv("TLG_VKB_RESOLVER_SPIN"); return e != nullptr ? static_cast<u32>(std::strtoul(e, nullptr, 10)) : 2000u; }();
+            // it). TLG_VKB_RESOLVER_SPIN=<pause iterations> (default 2000, 0 off), live: /test_delay?resolver_spin=
+            const u32 spin = Core::TestDelay::ResolverSpin();
             bool arrived = false;
             for (u32 i = 0; i < spin; ++i) {
                 if (queue_size.load(std::memory_order_relaxed) != 0) {
@@ -3253,7 +3253,7 @@ void EarlyTooLong();
 /// Until something new came: a short look, then asleep. While a parcel is open the next job is a few microseconds away; one that stays open is given up after 0.1 s here, by the
 /// thread it belongs to (the resolver looks too, but sleeps when no jobs come, and none come while everybody waits for the parcel)
 void ExpressSleep(u32 seen, bool open) {
-    for (u32 i = 0, n = open ? 20000u : 0u; i < n; ++i) {
+    for (u32 i = 0, n = open ? Core::TestDelay::QuestionSpin() : 0u; i < n; ++i) {
         if (express.news.load(std::memory_order_acquire) != seen) {
             return;
         }

@@ -112,6 +112,9 @@ std::atomic<bool> gskip{false};
 std::atomic<int> par_decal{-1}, par_decal_min{-1};
 std::atomic<int> par_replay{-1}, par_replay_passes{-1}, par_replay_min{-1};
 std::atomic<int> compute_thread{-1};
+// how long (pause instructions) a thread of ours looks for work before it sleeps
+std::atomic<u32> resolver_spin{[] { const char* e = std::getenv("TLG_VKB_RESOLVER_SPIN"); return e != nullptr ? static_cast<u32>(std::strtoul(e, nullptr, 10)) : 2000u; }()};
+std::atomic<u32> compute_spin{2000}, question_spin{20000};
 const u32 release_mode_default = [] { const char* e = std::getenv("TLG_VKB_RELEASE_AT_SUBMIT"); return e == nullptr || e[0] < '0' || e[0] > '2' ? 2u : static_cast<u32>(e[0] - '0'); }();
 std::atomic<u32> release_mode{release_mode_default};
 std::atomic<bool> question_first{[] { const char *e = std::getenv("TLG_VKB_QUESTION_FIRST"), *engine = std::getenv("TLG_NEW_ENGINE"); return e != nullptr && e[0] != 0 ? e[0] == '1' : engine != nullptr && engine[0] == '1'; }()}; // on with the new engine
@@ -689,6 +692,15 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     }
     if (const auto it = p.find("compute_thread"); it != p.end()) {
         compute_thread.store(std::atoi(it->second.c_str()), std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("resolver_spin"); it != p.end()) {
+        resolver_spin.store(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 10)), std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("compute_spin"); it != p.end()) {
+        compute_spin.store(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 10)), std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("question_spin"); it != p.end()) {
+        question_spin.store(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 10)), std::memory_order_relaxed);
     }
     if (const auto it = p.find("par_replay_min"); it != p.end()) {
         par_replay_min.store(std::atoi(it->second.c_str()), std::memory_order_relaxed);
@@ -1548,6 +1560,15 @@ int ParReplayPasses() {
 }
 int ComputeThread() {
     return compute_thread.load(std::memory_order_relaxed);
+}
+u32 ResolverSpin() {
+    return resolver_spin.load(std::memory_order_relaxed);
+}
+u32 ComputeSpin() {
+    return compute_spin.load(std::memory_order_relaxed);
+}
+u32 QuestionSpin() {
+    return question_spin.load(std::memory_order_relaxed);
 }
 int ParReplayMin() {
     return par_replay_min.load(std::memory_order_relaxed);

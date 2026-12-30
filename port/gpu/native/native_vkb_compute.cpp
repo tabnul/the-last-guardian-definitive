@@ -2085,7 +2085,7 @@ void ComputeThreadMain() {
         }
         if (run == nullptr) { // a short look (the next run is often near), then asleep
             bool came = false;
-            for (u32 i = 0; i < 2000 && !came; ++i) {
+            for (u32 i = 0, n = Core::TestDelay::ComputeSpin(); i < n && !came; ++i) {
                 came = ct.news.load(std::memory_order_relaxed) != seen;
                 _mm_pause();
             }
