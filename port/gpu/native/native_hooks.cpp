@@ -719,6 +719,8 @@ bool IsGameHook(std::string_view name) noexcept {
     static constexpr std::string_view game[] = {"LuaDumpLoadBuffer", "GameTimeEnvPhase", "GameTimeParticleA", "GameTimeParticleB",
                                                 "GameTimeParticleC", "GameTimeAttachPull",
                                                 "FrameCountFootPins", "FrameCountWingStep", "FrameCountBreakDelay", "FrameCountWorkDefault", "FrameCountImpactPost", "FrameCountSoldierTurn",
+                                                "FrameCountPlantAnim", "FrameCountPlantBlendRange", "FrameCountPlantBlendApply", "FrameCountPlantFade", "FrameCountWindMeshRise",
+                                                "FrameCountWindMeshFall", "FrameCountParticleWindCap", "FrameCountParticleWindCapCpu", "FrameCountGrassSwayA", "FrameCountGrassSwayB", "FrameCountGrassFade",
                                                 "ProbeWorkFallback"};
     for (const auto g : game) {
         if (name == g) {

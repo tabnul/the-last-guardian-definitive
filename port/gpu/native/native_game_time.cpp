@@ -24,12 +24,15 @@
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
+#include <thread>
+#include <utility>
 
 #include <nlohmann/json.hpp>
 
 #include "common/types.h"
 #include "native/native_debug_server.h"
 #include "native/native_game_time.h"
+#include "native/native_guest.h"
 #include "native/native_hooks.h"
 #include "native/native_timeline.h"
 
@@ -525,6 +528,247 @@ u64 PS4_SYSV_ABI SoldierTurn(GuestHooks::MidContext* context) {
     }
     return 0;
 }
+// Wind on plants and grass (corrections by tabnul, brought over from integration 73b6236e8). The game gives these simulations values that are applied once per update and were made
+// for 30 updates a second: at 200 a second leaves and grass move several times too fast. Each value is changed on its way into the simulation by f = the part of a 30 FPS frame the
+// running update lasts: a step by v * f, a share of the way to a target by 1 - (1 - k)^f, a part that is kept by k^f. f = 1 (30 FPS and below) changes nothing.
+// TLG_WIND_STEP=0 or TLG_FRAME_COUNTS=0: off. Live: /test_delay?wind_step=.
+std::atomic<bool> wind_step_on{[] { const char* e = std::getenv("TLG_WIND_STEP"); return e == nullptr || e[0] != '0'; }()};
+enum WindUse : u32 { LeafStep, LeafSmooth, LeafFade, MeshSmooth, Gust, ParticleCap, ParticleCapCpu, GrassKept, GrassRise, GrassDistance, WindUses };
+constexpr const char* WindUseNames[WindUses] = {"leaf_step", "leaf_smooth", "leaf_fade", "mesh_smooth", "gust", "particle_cap", "particle_cap_cpu",
+                                                "grass_kept", "grass_rise", "grass_fade"};
+std::atomic<u64> c_wind[WindUses]{}, c_wind_looks[WindUses]{}, c_wind_full{0};
+std::atomic<u32> c_wind_factor{0x3f800000};
+
+/// f for this update, 1 = leave the game's value alone. `use` counts that the place ran, also when nothing is changed.
+float WindFactor(WindUse use) {
+    c_wind_looks[use].fetch_add(1, std::memory_order_relaxed);
+    if (!wind_step_on.load(std::memory_order_relaxed) || !FrameCountsOn()) {
+        return 1.0f;
+    }
+    const float f = RawFrameTime() * 30.0f;
+    return f > 0.0f && f < 1.0f ? f : 1.0f;
+}
+void NoteWind(WindUse use, float f) {
+    c_wind[use].fetch_add(1, std::memory_order_relaxed);
+    u32 bits;
+    std::memcpy(&bits, &f, sizeof(bits));
+    c_wind_factor.store(bits, std::memory_order_relaxed);
+}
+/// v is added every update.
+float WindStepValue(WindUse use, float v, float f) {
+    if (f >= 1.0f || v == 0.0f || !std::isfinite(v)) {
+        return v;
+    }
+    NoteWind(use, f);
+    return v * f;
+}
+/// k of the way to a target is gone every update. A k that is not between 0 and 1 stays.
+float WindShareValue(WindUse use, float k, float f) {
+    if (f >= 1.0f || !(k > 0.0f && k < 1.0f)) {
+        return k;
+    }
+    NoteWind(use, f);
+    return static_cast<float>(1.0 - std::pow(1.0 - static_cast<double>(k), static_cast<double>(f)));
+}
+/// k of the value is kept every update. A k that is not between 0 and 1 stays.
+float WindKeptValue(WindUse use, float k, float f) {
+    if (f >= 1.0f || !(k > 0.0f && k < 1.0f)) {
+        return k;
+    }
+    NoteWind(use, f);
+    return static_cast<float>(std::pow(static_cast<double>(k), static_cast<double>(f)));
+}
+float XmmLow(const GuestHooks::MidContext* context, u32 index) {
+    float v;
+    std::memcpy(&v, context->ymm[index], sizeof(v));
+    return v;
+}
+void SetXmmLow(GuestHooks::MidContext* context, u32 index, float v) {
+    std::memcpy(context->ymm[index], &v, sizeof(v));
+}
+void SetLow(u64& reg, float v) {
+    u32 bits;
+    std::memcpy(&bits, &v, sizeof(bits));
+    reg = (reg & ~u64{0xffffffff}) | bits;
+}
+float Low(u64 reg) {
+    const u32 bits = static_cast<u32>(reg);
+    float v;
+    std::memcpy(&v, &bits, sizeof(v));
+    return v;
+}
+using NativeGuest::R;
+using NativeGuest::W;
+
+// VertexClusterGroup_UpdateCompute (0x01d7d260): leaves, ivy and other plants. The leaf shader adds to its phase, per update, step = wind * [+0xc4], nothing below [+0xb8] / 32,
+// at most [+0xbc] / 32. The three are written new just before this hook (0x01d7d759, r14 = the cluster), so all three by f gives f times the step with the same choice.
+u64 PS4_SYSV_ABI PlantAnimStep(GuestHooks::MidContext* context) {
+    const float f = WindFactor(LeafStep);
+    if (f < 1.0f && context->r14 != 0) {
+        for (const u64 at : {context->r14 + 0xb8, context->r14 + 0xbc, context->r14 + 0xc4}) {
+            W<float>(at, WindStepValue(LeafStep, R<float>(at), f));
+        }
+    }
+    return 0;
+}
+
+// The wind and push smoothing shares lie in the cluster's settings (cluster + 0x108: rise / fall of the wind + 0x24 / 0x28, of a push + 0x60 / 0x64). The game copies them once
+// per entry (about 17,000 a picture in a garden), so the settings hold the changed shares while the loop over a cluster's entries runs (hook 0x01d7d804) and get their own back
+// at the next cluster's loop or behind all loops (hook 0x01d7de9e). Clusters can share settings, also between threads: the last user puts them back.
+constexpr u64 SmoothingShares[] = {0x24, 0x28, 0x60, 0x64};
+struct Borrowed {
+    u64 settings;
+    u32 users;
+    float own[std::size(SmoothingShares)];
+};
+Borrowed borrowed[64]{};
+std::atomic_flag borrowed_lock = ATOMIC_FLAG_INIT;
+thread_local u64 borrowed_here = 0; ///< the settings this thread has to give back
+
+void LockBorrowed() {
+    while (borrowed_lock.test_and_set(std::memory_order_acquire)) {
+        std::this_thread::yield();
+    }
+}
+/// Not behind the switch: what was changed is put back also when the switch has just gone off.
+void GiveBack() {
+    if (borrowed_here == 0) {
+        return;
+    }
+    LockBorrowed();
+    for (Borrowed& entry : borrowed) {
+        if (entry.settings != borrowed_here) {
+            continue;
+        }
+        if (--entry.users == 0) {
+            for (u32 i = 0; i < std::size(SmoothingShares); ++i) {
+                W<float>(entry.settings + SmoothingShares[i], entry.own[i]);
+            }
+            entry.settings = 0;
+        }
+        break;
+    }
+    borrowed_lock.clear(std::memory_order_release);
+    borrowed_here = 0;
+}
+u64 PS4_SYSV_ABI PlantBlendRange(GuestHooks::MidContext* context) {
+    GiveBack();
+    const float f = WindFactor(LeafSmooth);
+    const u64 settings = f < 1.0f && context->r14 != 0 ? R<u64>(context->r14 + 0x108) : 0;
+    if (settings == 0) {
+        return 0;
+    }
+    LockBorrowed();
+    Borrowed* slot = nullptr;
+    Borrowed* unused = nullptr;
+    for (Borrowed& entry : borrowed) {
+        if (entry.settings == settings) { // changed already, by another thread's update
+            slot = &entry;
+            break;
+        }
+        if (entry.settings == 0 && unused == nullptr) {
+            unused = &entry;
+        }
+    }
+    if (slot != nullptr) {
+        ++slot->users;
+        borrowed_here = settings;
+    } else if (unused != nullptr) {
+        unused->settings = settings;
+        unused->users = 1;
+        for (u32 i = 0; i < std::size(SmoothingShares); ++i) {
+            unused->own[i] = R<float>(settings + SmoothingShares[i]);
+            W<float>(settings + SmoothingShares[i], WindShareValue(LeafSmooth, unused->own[i], f));
+        }
+        borrowed_here = settings;
+    } else {
+        c_wind_full.fetch_add(1, std::memory_order_relaxed);
+    }
+    borrowed_lock.clear(std::memory_order_release);
+    return 0;
+}
+u64 PS4_SYSV_ABI PlantBlendApply(GuestHooks::MidContext*) {
+    GiveBack();
+    static std::atomic<u64> updates{0};
+    if (updates.fetch_add(1, std::memory_order_relaxed) % 600 == 0) {
+        Report();
+    }
+    return 0;
+}
+// A cluster's fade by distance: fade += (target - fade) * share (+ 0x64, + 0x60; xmm1 = target at 0x01d7d6f3). The target is moved so that the game's own line goes the way of
+// the changed share.
+u64 PS4_SYSV_ABI PlantFadeStep(GuestHooks::MidContext* context) {
+    const float f = WindFactor(LeafFade);
+    if (f >= 1.0f || context->r14 == 0) {
+        return 0;
+    }
+    const float share = R<float>(context->r14 + 0x60), fade = R<float>(context->r14 + 0x64), target = XmmLow(context, 1);
+    if (target != fade) {
+        if (const float changed = WindShareValue(LeafFade, share, f); changed != share) {
+            SetXmmLow(context, 1, fade + (target - fade) * (changed / share));
+        }
+    }
+    return 0;
+}
+// SkinMesh_UpdateWind (0x01e2ce60): the wind a mesh with bones feels follows the real one by a share per update, one while it grows ([rax + 0x24], load at 0x01e2d4f9) and one
+// while it drops ([rax + 0x28], 0x01e2d504). The hook does the load and goes on behind it.
+u64 MeshShare(GuestHooks::MidContext* context, u64 field, u64 next) {
+    const float f = WindFactor(MeshSmooth);
+    const float share = R<float>(context->rax + field);
+    const float changed = WindShareValue(MeshSmooth, share, f);
+    if (changed == share) {
+        return 0;
+    }
+    std::memset(context->ymm[5], 0, sizeof(context->ymm[5])); // as the load clears the rest of the register
+    SetXmmLow(context, 5, changed);
+    return NativeGuest::Global(next);
+}
+u64 PS4_SYSV_ABI WindMeshRise(GuestHooks::MidContext* context) {
+    return MeshShare(context, 0x24, 0x01e2d4fe);
+}
+u64 PS4_SYSV_ABI WindMeshFall(GuestHooks::MidContext* context) {
+    return MeshShare(context, 0x28, 0x01e2d509);
+}
+// Particles near Trico: the most speed they gain per update. On its way to the card (0x01a0db32, esi) and for those the processor moves (0x01a0eb76, the game's own
+// min(xmm0, [rdi + 0xc8]) comes right behind).
+u64 PS4_SYSV_ABI ParticleWindCap(GuestHooks::MidContext* context) {
+    const float f = WindFactor(ParticleCap);
+    if (f < 1.0f) {
+        SetLow(context->rsi, WindStepValue(ParticleCap, Low(context->rsi), f));
+    }
+    return 0;
+}
+u64 PS4_SYSV_ABI ParticleWindCapCpu(GuestHooks::MidContext* context) {
+    const float f = WindFactor(ParticleCapCpu);
+    if (f < 1.0f) {
+        const float largest = R<float>(context->rdi + 0xc8);
+        const float changed = WindStepValue(ParticleCapCpu, largest, f);
+        if (changed < largest && XmmLow(context, 0) > changed) {
+            SetXmmLow(context, 0, changed);
+        }
+    }
+    return 0;
+}
+// SwingBuffer_UpdateSimulation (0x01e663c0): grass. ecx = the part of the sway left after an update, edx = what the wind adds to it (both loops: 0x01e6738e, 0x01e67496).
+u64 PS4_SYSV_ABI GrassSway(GuestHooks::MidContext* context) {
+    const float f = WindFactor(GrassKept);
+    c_wind_looks[GrassRise].fetch_add(1, std::memory_order_relaxed);
+    if (f < 1.0f) {
+        SetLow(context->rcx, WindKeptValue(GrassKept, Low(context->rcx), f));
+        SetLow(context->rdx, WindStepValue(GrassRise, Low(context->rdx), f));
+    }
+    return 0;
+}
+// The grass's fade with the distance: fade += way, way = (target - fade) * 0.2 (xmm0 at 0x01e6768f)
+u64 PS4_SYSV_ABI GrassFade(GuestHooks::MidContext* context) {
+    constexpr float Share = 0.2f;
+    const float f = WindFactor(GrassDistance);
+    if (const float way = XmmLow(context, 0); f < 1.0f && way != 0.0f) {
+        SetXmmLow(context, 0, way * (WindShareValue(GrassDistance, Share, f) / Share));
+    }
+    return 0;
+}
+
 // Measurement only (track C3): counts the blends of FUN_01fc1a60 that take the default record (r8 = it, rdi = the instance). Not in the hook list by default.
 u64 PS4_SYSV_ABI WorkFallbackProbe(GuestHooks::MidContext* context) {
     c_work_fallback_all.fetch_add(1, std::memory_order_relaxed);
@@ -553,6 +797,17 @@ void NoteClock() {
         std::memcpy(&smooth, reinterpret_cast<const void*>(filter + 0x3a0), 4);
     }
     FrameTimeline::Record(FrameTimeline::GameClock, u64{raw} | (u64{step} << 32), FrameTimeline::Now(), u64{error} | (u64{smooth} << 32));
+}
+
+void SetWindStep(bool on) {
+    wind_step_on.store(on, std::memory_order_relaxed);
+    std::printf("Frame counts: wind on plants and grass %s\n", on ? "corrected" : "as the game's");
+    Report();
+}
+
+float GustShare(float share) {
+    const float f = WindFactor(Gust);
+    return WindShareValue(Gust, share, f);
 }
 
 float FrameFactor() {
@@ -597,6 +852,16 @@ u64 FindHandler(const char* name) {
     if (n == "soldier_turn") {
         return reinterpret_cast<u64>(&SoldierTurn);
     }
+    constexpr std::pair<std::string_view, u64(PS4_SYSV_ABI*)(GuestHooks::MidContext*)> wind[] = {
+        {"plant_anim_step", &PlantAnimStep}, {"plant_blend_range", &PlantBlendRange}, {"plant_blend_apply", &PlantBlendApply},
+        {"plant_fade_step", &PlantFadeStep}, {"wind_mesh_rise", &WindMeshRise},       {"wind_mesh_fall", &WindMeshFall},
+        {"particle_wind_cap", &ParticleWindCap}, {"particle_wind_cap_cpu", &ParticleWindCapCpu},
+        {"grass_sway", &GrassSway},          {"grass_fade", &GrassFade}};
+    for (const auto& [name_of, handler] : wind) {
+        if (n == name_of) {
+            return reinterpret_cast<u64>(handler);
+        }
+    }
     if (n == "work_fallback_probe") {
         return reinterpret_cast<u64>(&WorkFallbackProbe);
     }
@@ -609,6 +874,12 @@ void Report() {
         std::memcpy(&v, &bits, sizeof(v));
         return v;
     };
+    // wind on plants and grass: how often each place ran ("seen") and how many values were changed there
+    nlohmann::json wind = {{"on", wind_step_on.load() && FrameCountsOn()}, {"last_factor", f(c_wind_factor.load())},
+                           {"last_step_ms", RawFrameTime() * 1000.0f}, {"settings_table_full", c_wind_full.load()}};
+    for (u32 i = 0; i < WindUses; ++i) {
+        wind[WindUseNames[i]] = {{"seen", c_wind_looks[i].load()}, {"changed", c_wind[i].load()}};
+    }
     DebugServer::Publish("game_time", {{"enabled", Enabled()},
                                        {"env_phase_calls", calls[0].load()},
                                        {"particle_a_calls", calls[1].load()},
@@ -624,6 +895,7 @@ void Report() {
                                                             {"auto_raw_frames", c_auto_raw_frames.load()}, {"auto_switches", c_auto_switches.load()},
                                                             {"slowmo_game_step_frames", c_slowmo_game_step.load()}, {"slowmo_keeps_game_step", SlowmoKeepsGameStep()}}},
                                        {"attach_pulls_spread", c_attach_pull.load()},
+                                       {"wind_step", wind},
                                        {"frame_counts", {{"on", FrameCountsOn()}, {"foot_pin_calls", c_pin_calls.load()}, {"foot_pin_frames_restored", c_pin_restored.load()},
                                                          {"foot_pin_frames_taken", c_pin_frames.load()}, {"foot_pin_frames_game_would_take", c_pin_game_frames.load()},
                                                          {"wing_short_steps", c_wing.load()}, {"wing_calls", c_wing_calls.load()}, {"wing_last_dt", f(static_cast<u32>(c_wing_dt_bits.load()))},
