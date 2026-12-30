@@ -554,7 +554,11 @@ void SetShader(Target& t, u32 offset, u64 object, u8 dirty_bit) {
 }
 
 /// FUN_01c92b60 with the early copy of the resource slot the loop makes before the resource set: the material's render object into the context.
+/// Under the material's reader lock, as the engine's loop: a material update clears the render object and builds a new one under the writer side.
 void CopyEarlyBlock(Target& t, u64 material) {
+    if (t.live) {
+        ReaderLock(material + 0x1e0);
+    }
     const u64 object = R<u64>(material + 0x38);
     const u64 index_word = R<u64>(object + 0x440);
     const u64 index = (index_word & 0xffffffffull) * 0xb0;
@@ -569,6 +573,9 @@ void CopyEarlyBlock(Target& t, u64 material) {
         t.Set<u64>(0x298, second);
         t.Set<u64>(0x310, slot);
         t.Set<u64>(0x318, second);
+    }
+    if (t.live) {
+        ReaderUnlock(material + 0x1e0);
     }
 }
 
