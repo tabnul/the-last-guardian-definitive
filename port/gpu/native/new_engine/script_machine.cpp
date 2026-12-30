@@ -31,6 +31,7 @@
 #include <cstring>
 #include <memory>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 #include <immintrin.h>
@@ -44,7 +45,7 @@ namespace Core::NewEngine::Machine {
 namespace {
 using namespace Core::NativeGuest;
 
-constexpr u64 Loop = 0x024a8e80, LoopBytes = 0x7970, Head = 0x024a8fd0, FieldOfClass = 0x01e9c780, FieldOfObject = 0x01e9cd90, Fetch = 0x024a9073, TableOfCommands = 0x0253afb0, TableAddress = 0x024a90ab + 3;
+constexpr u64 Loop = 0x024a8e80, LoopBytes = 0x7970, Head = 0x024a8fd0, Fetch = 0x024a9073, TableOfCommands = 0x0253afb0, TableAddress = 0x024a90ab + 3;
 constexpr u32 Commands = 92, Kinds = 128;
 constexpr u16 Places[] = {
 #include "native/new_engine/script_machine_places.inc"
@@ -89,14 +90,25 @@ using OneFn = u64(PS4_SYSV_ABI*)(One*);
 using LoopFn = u64(PS4_SYSV_ABI*)(u64 state, const u32* pc, s32 depth);
 using FieldFn = Two(PS4_SYSV_ABI*)(u64 state, u64 type, u64 object, u64 key_type, u64 key, const u32* pc, u64 hops);
 using GameFn = s32(PS4_SYSV_ABI*)(u64 state);
+using SetTextFn = void(PS4_SYSV_ABI*)(u64 table, u64 state, u64 key, const Value* what);
+using SetTextClassFn = void(PS4_SYSV_ABI*)(u64 state, u64 type, u64 table, u64 key, const Value* what, const u32* pc);
 using LengthFn = u32(PS4_SYSV_ABI*)(u64 table);
+using NextFn = Two(PS4_SYSV_ABI*)(u64 table, Value* key); ///< the value behind `key`; `key` becomes its key
 
 std::atomic<OneFn> one{nullptr};
 LoopFn game_loop = nullptr;
-FieldFn field_of_class = nullptr, field_of_object = nullptr;
-std::atomic<FieldFn> asked_of_class{nullptr}, asked_of_object{nullptr}; ///< where the copy calls for them: the same two, or the check's way there
+/// Functions of the game our commands call themselves and that may be called once only (the check compares these calls)
+enum Asked : u32 { FieldOfClass, FieldOfObject, SetText, SetTextClass, Askeds };
+struct Place {
+    u64 ghidra;
+    u32 narrow; ///< which of the arguments are 32 bits
+};
+constexpr Place AskedPlaces[Askeds] = {{0x01e9c780, 1 << 1 | 1 << 3 | 1 << 6}, {0x01e9cd90, 1 << 1 | 1 << 3 | 1 << 6}, {0x01e85760, 0}, {0x01e9f080, 1 << 1}};
+std::array<u64, Askeds> asked{};                    ///< the functions
+std::array<std::atomic<u64>, Askeds> asked_by_copy; ///< where the copy goes for them: there, or the check's way there
 LengthFn table_length = nullptr;
-u64 next_of_list = 0;
+NextFn table_next = nullptr;
+u64 next_of_list = 0, next_of_table = 0, references = 0;
 
 std::atomic<bool> on{false}, failed{false};
 std::atomic<u32> mode{0}; ///< 1 count, 2 check
@@ -113,23 +125,24 @@ bool MakeCopy() {
     OneFn entry = nullptr;
     const bool made = EmitInTrampolineArea(reinterpret_cast<const void*>(from), [&](Xbyak::CodeGenerator& c) {
         using namespace Xbyak::util;
-        // (the check looks at these two calls)
-        const auto word = [&](std::atomic<FieldFn>* at) {
-            const u8* const here = c.getCurr();
-            c.mov(rax, reinterpret_cast<u64>(at));
+        // (the check looks at these calls)
+        std::array<const u8*, Askeds> ways;
+        for (u32 i = 0; i < Askeds; ++i) {
+            ways[i] = c.getCurr();
+            c.mov(rax, reinterpret_cast<u64>(&asked_by_copy[i]));
             c.jmp(ptr[rax]);
-            return here;
-        };
-        const u8* const ask_class = word(&asked_of_class);
-        const u8* const ask_object = word(&asked_of_object);
+        }
         c.align(64);
         u8* const copy = const_cast<u8*>(c.getCurr());
         for (const u16 place : Places) {
             s32 distance;
             std::memcpy(&distance, &code[place], 4);
             s64 there = distance + static_cast<s64>(from) - static_cast<s64>(reinterpret_cast<u64>(copy));
-            if (const u64 target = from + place + 4 + distance; code[place - 1] == 0xe8 && (target == Global(FieldOfClass) || target == Global(FieldOfObject))) {
-                there = static_cast<s64>(reinterpret_cast<u64>(target == Global(FieldOfClass) ? ask_class : ask_object)) - static_cast<s64>(reinterpret_cast<u64>(copy) + place + 4);
+            for (u32 i = 0; i < Askeds; ++i) {
+                if (code[place - 1] == 0xe8 && from + place + 4 + distance == asked[i]) {
+                    there = static_cast<s64>(reinterpret_cast<u64>(ways[i])) - static_cast<s64>(reinterpret_cast<u64>(copy) + place + 4);
+                    break;
+                }
             }
             distance = static_cast<s32>(there);
             if (distance != there) {
@@ -267,6 +280,34 @@ MACHINE_INLINE u64 Find(u64 table, u32 type, u64 key) {
     }
     return at;
 }
+/// While the garbage walk marks (global part + 0xb8 = 1) it has to be told what comes into a container it has seen: the game's work. True: nothing to tell
+MACHINE_INLINE bool Quiet(u64 global, u64 container, const Value* what) {
+    if (USUAL(R<u32>(global + 0xb8) != 1) || (R<u8>(container) & 1) == 0) {
+        return true;
+    }
+    const u32 type = Is(what->type); // (kinds 4 to 10 and 12 are objects; a text with the highest bit at + 8 stays for ever)
+    return (0x17f0 >> type & 1) == 0 || (type == String && R<s64>(what->v + 8) < 0) || (R<u64>(what->v) & 1) != 0;
+}
+/// The same for an entry that is there but empty: its key counts as new
+MACHINE_INLINE bool QuietEmpty(u64 global, u64 container) {
+    return R<u32>(global + 0xb8) != 1 || (R<u8>(container) & 1) == 0;
+}
+/// The entry of a whole number in a table's named part; 0: none
+MACHINE_INLINE u64 FindNumber(u64 table, u32 n, float x) {
+    const u64 first = R<u64>(table + 0x20);
+    if (first == 0) {
+        return 0;
+    }
+    for (u64 at = first + (static_cast<u64>(n & R<u32>(table + 0x1c)) << 5);;) {
+        if (Is(R<u32>(at)) == Number && !(R<float>(at + 8) < x) && !(R<float>(at + 8) > x)) {
+            return at;
+        }
+        at = R<u64>(first - 8 - ((at - first) >> 2));
+        if (at == 0) {
+            return 0;
+        }
+    }
+}
 /// A new value for an entry that is there (0x01e85760): the table's stamp goes on too
 MACHINE_INLINE void SetEntry(u64 table, u64 at, const Value* what) {
     W<u32>(at + 0x10, what->type), W<u64>(at + 0x18, what->v);
@@ -274,10 +315,10 @@ MACHINE_INLINE void SetEntry(u64 table, u64 at, const Value* what) {
     W<u32>(table + 0x18, (stamp >> 1 & 0x7ffffff0) | (stamp >> 6 ^ stamp >> 4) << 31);
 }
 /// A field the table does not have, looked for in its class, the class's class and so on (0x01e9c780, 0x01e9c900), as long as those are plain tables. False: the game's function has to do it
-MACHINE_INLINE bool FromClass(u64 global, u64 table, u32 type, u64 key, Two& found) {
+MACHINE_INLINE bool FromClass(u64 global, u64 table, u32 type, u64 key, Two& found, u32 hops = 0) {
     const u32 index_type = R<u32>(global + 0x218);
     const u64 index = R<u64>(global + 0x220);
-    for (u32 hops = 0; hops < 0x20; ++hops) {
+    for (; hops < 0x20; ++hops) {
         const u64 meta = R<u64>(table + 0x10);
         if (meta == 0) {
             found = {0, 0};
@@ -305,6 +346,7 @@ MACHINE_INLINE bool FromClass(u64 global, u64 table, u32 type, u64 key, Two& fou
 
 enum class How : u32 { Fast, Count, Check };
 struct Level;
+using Arguments = std::array<u64, 7>;
 /// How::Check: one command of ours, for the check below
 struct Stop {
     const u32* pc;
@@ -315,7 +357,7 @@ struct Stop {
     bool answers; ///< second round: that call is over, its answer and the memory behind it are known
     bool answered;
     /// False: stop here
-    bool Ask(u64 function, const std::array<u64, 6>& arguments, Two& answer);
+    bool Ask(u64 function, const Arguments& arguments, Two& answer);
 };
 
 /// The machine's loop. How::Check: one command, then out with where it stands
@@ -323,10 +365,10 @@ template <How how>
 MACHINE __attribute__((noinline)) u64 Run(const u64 L, const u32* pc, s64 depth, Stop* stop) {
     static const void* const ways[Kinds] = {
         &&getfield, &&test, &&call_script, &&call_game, &&equal, &&equal, &&getglobal, &&move, &&self, &&leave, &&gettable_s, &&gettable_n, &&copy, &&loadbool, &&tforloop, &&setfield, // 0
-        &&settable_s, &&settable_s, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&loadk, &&loadnil, &&copy, &&jump, &&copy, &&copy, &&copy, // 16
+        &&settable_s, &&settable_s, &&settable_n, &&settable_n, &&copy, &&copy, &&tailcall_script, &&copy, &&copy, &&loadk, &&loadnil, &&setglobal, &&jump, &&copy, &&copy, &&copy, // 16
         &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&getupvalue, &&setupvalue, &&add, &&add, &&subtract, &&subtract, &&multiply, &&multiply, &&divide, &&divide, // 32
-        &&modulo, &&modulo, &&copy, &&copy, &&copy, &&copy, &&negate, &&length, &&less, &&less, &&less_equal, &&less_equal, &&copy, &&testset, &&forprep, &&forloop, // 48
-        &&copy, &&copy, &&copy, &&copy, &&copy, &&call_script, &&setupvalue, &&test, &&negate, &&getfield, &&setfield, &&copy, &&copy, &&copy, &&copy, &&copy, // 64
+        &&modulo, &&modulo, &&copy, &&copy, &&copy, &&minus, &&negate, &&length, &&less, &&less, &&less_equal, &&less_equal, &&copy, &&testset, &&forprep, &&forloop, // 48
+        &&copy, &&copy, &&copy, &&copy, &&tailcall_script, &&call_script, &&setupvalue, &&test, &&negate, &&getfield, &&setfield, &&copy, &&copy, &&copy, &&copy, &&copy, // 64
         &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&getglobal_mem, &&copy, &&copy, &&copy, &&copy, // 80
         &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, // 96
         &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, &&copy, // 112
@@ -356,15 +398,43 @@ MACHINE __attribute__((noinline)) u64 Run(const u64 L, const u32* pc, s64 depth,
         goto* ways[i >> 25];                                                                                                                                                                      \
     } while (0)
 #define MARK W<const u32*>(L + 0x30, pc - 1) // (which command runs: whoever is called may ask)
+// The check's second round: what the table pointed to may be gone since the call
+#define AFTER_CALL (how == How::Check && stop->answers)
+// A text as the key (0x01e85760, 0x01e9f080): the entry is there, or the game's function makes it
+#define SETTEXT(in, key, what)                                                                                                                                                                    \
+    do {                                                                                                                                                                                          \
+        if (!USUAL(Is(in.type) == Table)) {                                                                                                                                                       \
+            goto copy;                                                                                                                                                                            \
+        }                                                                                                                                                                                         \
+        const u64 meta = R<u64>(in.v + 0x10);                                                                                                                                                     \
+        if (const u64 at = R<u32>(in.v + 0x1c) != 0xffffffffu && !AFTER_CALL ? Find(in.v, String, key) : 0;                                                                                                      \
+            USUAL(at != 0 && (Is(R<u32>(at + 0x10)) != Nil || (meta == 0 && QuietEmpty(G, in.v))) && Quiet(G, in.v, what))) {                                                                     \
+            SetEntry(in.v, at, what);                                                                                                                                                             \
+            NEXT;                                                                                                                                                                                 \
+        }                                                                                                                                                                                         \
+        MARK;                                                                                                                                                                                     \
+        if constexpr (how == How::Check) {                                                                                                                                                        \
+            if (!(meta == 0 ? stop->Ask(asked[SetText], {in.v, L, key, reinterpret_cast<u64>(what)}, found)                                                                                       \
+                            : stop->Ask(asked[SetTextClass], {L, in.type, in.v, key, reinterpret_cast<u64>(what), reinterpret_cast<u64>(pc)}, found))) {                                          \
+                return 0;                                                                                                                                                                         \
+            }                                                                                                                                                                                     \
+        } else if (meta == 0) {                                                                                                                                                                   \
+            reinterpret_cast<SetTextFn>(asked[SetText])(in.v, L, key, what);                                                                                                                      \
+        } else {                                                                                                                                                                                  \
+            reinterpret_cast<SetTextClassFn>(asked[SetTextClass])(L, in.type, in.v, key, what, pc);                                                                                               \
+        }                                                                                                                                                                                         \
+        base = R<Value*>(L + 0x50);                                                                                                                                                               \
+        NEXT;                                                                                                                                                                                     \
+    } while (0)
 #define JUMP_IF(x) pc += (x) ? WIDE(*pc) - 0xfffe : 1
 #define FIELD(function, object, key_type, key)                                                                                                                                                    \
     do {                                                                                                                                                                                          \
         if constexpr (how == How::Check) {                                                                                                                                                        \
-            if (!stop->Ask(reinterpret_cast<u64>(function), {(object).type, (object).v, key_type, key, reinterpret_cast<u64>(pc), 0x20}, found)) {                                                \
+            if (!stop->Ask(asked[function], {L, (object).type, (object).v, key_type, key, reinterpret_cast<u64>(pc), 0x20}, found)) {                                                       \
                 return 0;                                                                                                                                                                         \
             }                                                                                                                                                                                     \
         } else {                                                                                                                                                                                  \
-            found = function(L, (object).type, (object).v, key_type, key, pc, 0x20);                                                                                                              \
+            found = reinterpret_cast<FieldFn>(asked[function])(L, (object).type, (object).v, key_type, key, pc, 0x20);                                                                            \
         }                                                                                                                                                                                         \
     } while (0)
 
@@ -415,15 +485,39 @@ getglobal_mem : { // (the table's stamp has not changed: the value is the one ke
 getglobal : { // (keeps the value and the table's stamp for the command above)
     const u64 globals = R<u64>(function + 0x18);
     const Value* const key = constants + WIDE(i);
-    const u64 at = Find(globals, key->type, key->v);
-    if (!USUAL(at != 0 && Is(R<u32>(at + 0x10)) != Nil)) {
-        goto copy;
-    }
     Value* const kept = const_cast<Value*>(constants) + WIDE(*pc);
-    const u32 type = R<u32>(at + 0x10);
-    const u64 value = R<u64>(at + 0x18);
-    Put(kept, R<u32>(globals + 0x18), globals), Put(kept + 1, type, value);
-    Put(base + A, type, value);
+    if (const u64 at = Find(globals, key->type, key->v); USUAL(at != 0 && Is(R<u32>(at + 0x10)) != Nil)) {
+        const u32 type = R<u32>(at + 0x10);
+        const u64 value = R<u64>(at + 0x18);
+        Put(kept, R<u32>(globals + 0x18), globals), Put(kept + 1, type, value);
+        Put(base + A, type, value);
+        ++pc;
+        NEXT;
+    }
+    // a file's own table: the names of all stand in the table its class leads to. Nothing is kept
+    const u64 meta = R<u64>(globals + 0x10);
+    if (meta != 0) {
+        if ((meta & 1) != 0) {
+            goto copy;
+        }
+        const u64 in = Find(meta, R<u32>(G + 0x218), R<u64>(G + 0x220));
+        if (in != 0 && Is(R<u32>(in + 0x10)) != Nil) {
+            if (Is(R<u32>(in + 0x10)) != Table) {
+                goto copy;
+            }
+            const u64 all = R<u64>(in + 0x18);
+            if (const u64 at = Find(all, key->type, key->v); USUAL(at != 0 && Is(R<u32>(at + 0x10)) != Nil)) {
+                found = {R<u32>(at + 0x10), R<u64>(at + 0x18)};
+            } else if (!FromClass(G, all, key->type, key->v, found, 1)) {
+                goto copy;
+            }
+            kept->v = 0;
+            Put(base + A, static_cast<u32>(found.type), found.v);
+            ++pc;
+            NEXT;
+        }
+    }
+    kept->v = 0, base[A].type = Nil;
     ++pc;
     NEXT;
 }
@@ -442,13 +536,13 @@ getfield : {
             NEXT;
         }
         MARK;
-        FIELD(field_of_class, from, key->type, key->v);
+        FIELD(FieldOfClass, from, key->type, key->v);
     } else {
         if (Is(from.type) == Struct) {
             goto copy;
         }
         MARK;
-        FIELD(field_of_object, from, key->type, key->v);
+        FIELD(FieldOfObject, from, key->type, key->v);
     }
     base = R<Value*>(L + 0x50);
     Put(base + A, static_cast<u32>(found.type), found.v);
@@ -463,7 +557,7 @@ self : {
         } else if (!FromClass(G, from.v, key.type, key.v, found)) {
             Put(base + A + 1, from.type, from.v);
             MARK;
-            FIELD(field_of_class, from, key.type, key.v);
+            FIELD(FieldOfClass, from, key.type, key.v);
             base = R<Value*>(L + 0x50);
             Put(base + A, static_cast<u32>(found.type), found.v);
             NEXT;
@@ -475,7 +569,7 @@ self : {
         }
         Put(base + A + 1, from.type, from.v);
         MARK;
-        FIELD(field_of_object, from, key.type, key.v);
+        FIELD(FieldOfObject, from, key.type, key.v);
         base = R<Value*>(L + 0x50);
     }
     Put(base + A, static_cast<u32>(found.type), found.v);
@@ -503,50 +597,63 @@ gettable_n : {
     }
     const float x = Float(key);
     const u32 n = static_cast<u32>(_mm_cvttss_si32(_mm_set_ss(x)));
-    const Value* const list = R<const Value*>(from.v + 0x28);
-    if (!USUAL(list != nullptr && static_cast<float>(static_cast<s32>(n)) == x && n - 1 < R<u32>(from.v + 0x30))) {
+    const Value* got;
+    if (const Value* const list = R<const Value*>(from.v + 0x28); USUAL(list != nullptr && static_cast<float>(static_cast<s32>(n)) == x && n - 1 < R<u32>(from.v + 0x30))) {
+        got = list + (n - 1);
+    } else {
+        const u64 at = FindNumber(from.v, n, x);
+        got = at != 0 ? reinterpret_cast<const Value*>(at + 0x10) : nullptr;
+    }
+    if (USUAL(got != nullptr && Is(got->type) != Nil)) {
+        Put(base + A, got->type, got->v);
+    } else if (R<u64>(from.v + 0x10) == 0) {
+        Put(base + A, Nil, 0);
+    } else {
         goto copy;
     }
-    const Value got = list[n - 1];
-    if (!USUAL(Is(got.type) != Nil)) {
-        goto copy;
-    }
-    Put(base + A, got.type, got.v);
     pc += 2;
     NEXT;
 }
-setfield : { // 0x01e85760, 0x01e9f080: the entry is there. (While the garbage walk marks, the game's own: it has to be told)
+setfield : {
     const Value in = base[A];
-    const Value* const what = VALUE_C;
-    if (!USUAL(Is(in.type) == Table && R<u32>(in.v + 0x1c) != 0xffffffffu && R<u32>(G + 0xb8) != 1)) {
-        goto copy;
-    }
-    const u64 at = Find(in.v, String, constants[B].v);
-    if (!USUAL(at != 0 && (Is(R<u32>(at + 0x10)) != Nil || R<u64>(in.v + 0x10) == 0))) {
-        goto copy;
-    }
-    SetEntry(in.v, at, what);
-    NEXT;
+    const Value *const key = constants + B, *const what = VALUE_C;
+    SETTEXT(in, key->v, what);
 }
 settable_s : { // the same with a key from a register
     const Value in = base[A];
     const Value *const key = VALUE_B, *const what = VALUE_C;
-    if (!USUAL(Is(in.type) == Table && Is(key->type) == String && R<u32>(in.v + 0x1c) != 0xffffffffu && R<u32>(G + 0xb8) != 1)) {
+    if (!USUAL(Is(key->type) == String)) {
         goto copy;
     }
-    const u64 at = Find(in.v, String, key->v);
-    if (!USUAL(at != 0 && (Is(R<u32>(at + 0x10)) != Nil || R<u64>(in.v + 0x10) == 0))) {
+    SETTEXT(in, key->v, what);
+}
+setglobal : {
+    const Value in{Table, 0, R<u64>(function + 0x18)};
+    const Value* const what = base + A;
+    SETTEXT(in, constants[WIDE(i)].v, what);
+}
+settable_n : { // a place inside the table's list (0x01e9f820; no new stamp). A list that starts with one certain text belongs to the game (its references): the game checks more there
+    const Value in = base[A];
+    const Value *const key = VALUE_B, *const what = VALUE_C;
+    if (!USUAL(Is(in.type) == Table && Is(key->type) == Number && R<u64>(in.v + 0x10) == 0 && Quiet(G, in.v, what))) {
         goto copy;
     }
-    SetEntry(in.v, at, what);
+    const float x = Float(key);
+    const u32 n = static_cast<u32>(_mm_cvttss_si32(_mm_set_ss(x)));
+    Value* const list = R<Value*>(in.v + 0x28);
+    if (!USUAL(static_cast<s32>(n) > 0 && static_cast<float>(static_cast<s32>(n)) == x && n - 1 < R<u32>(in.v + 0x30) && list->v != references)) {
+        goto copy;
+    }
+    Put(list + (n - 1), what->type, what->v);
     NEXT;
 }
 setupvalue : {
-    if (!USUAL(R<u32>(G + 0xb8) != 1)) {
+    const Value v = base[A];
+    const u64 captured = R<u64>(function + 0x38 + 8ull * B);
+    if (!USUAL(Quiet(G, captured, &v))) {
         goto copy;
     }
-    const Value v = base[A];
-    Put(R<Value*>(R<u64>(function + 0x38 + 8ull * B) + 0x20), v.type, v.v);
+    Put(R<Value*>(captured + 0x20), v.type, v.v);
     NEXT;
 }
 length : {
@@ -557,24 +664,42 @@ length : {
     PutNumber(base + A, static_cast<float>(static_cast<s64>(static_cast<u32>(table_length(v.v)))));
     NEXT;
 }
-tforloop : { // one step of ipairs inside the table's list (0x01ea13e0)
+tforloop : { // one step of ipairs inside the table's list (0x01ea13e0) or of pairs (0x01ea21f0)
     Value* const f = base + A;
-    if (!USUAL(C == 2 && Is(f->type) == GameFunction && R<u64>(f->v + 0x10) == next_of_list && Is(f[1].type) == Table)) {
+    if (!USUAL(C == 2 && Is(f->type) == GameFunction && Is(f[1].type) == Table)) {
         goto copy;
     }
-    const u32 n = static_cast<u32>(_mm_cvttss_si32(_mm_set_ss(Float(f + 2))));
-    if (!USUAL(n < R<u32>(f[1].v + 0x30))) {
+    const u64 step = R<u64>(f->v + 0x10);
+    if (step == next_of_table) {
+        const Two got = table_next(f[1].v, f + 2);
+        if (Is(static_cast<u32>(got.type)) == Nil) {
+            f[2].type = Nil;
+        }
+        Copy(f + 3, f + 2);
+        Put(f + 4, static_cast<u32>(got.type), got.v);
+        pc += Is(f[3].type) != Nil ? WIDE(*pc) - 0xfffe : 1;
+        NEXT;
+    }
+    if (!USUAL(step == next_of_list)) {
         goto copy;
     }
-    const Value got = R<const Value*>(f[1].v + 0x28)[n];
-    if (!USUAL(Is(got.type) != Nil && Is(f[2].type) != Nil)) {
-        goto copy;
+    const float x = Float(f + 2);
+    const u32 n = static_cast<u32>(_mm_cvttss_si32(_mm_set_ss(x)));
+    Value got{Nil, 0, 0};
+    if (USUAL(n < R<u32>(f[1].v + 0x30))) {
+        got = R<const Value*>(f[1].v + 0x28)[n];
+    } else if (const u64 at = FindNumber(f[1].v, n + 1, static_cast<float>(static_cast<s32>(n + 1))); at != 0) {
+        got = *reinterpret_cast<const Value*>(at + 0x10);
     }
     Put(f + 4, got.type, got.v);
-    const float x = Float(f + 2) + 1.0f;
-    std::memcpy(&f[2].v, &x, 4);
+    if (Is(got.type) != Nil) {
+        const float next = x + 1.0f;
+        std::memcpy(&f[2].v, &next, 4);
+    } else {
+        f[2].type = Nil;
+    }
     Copy(f + 3, f + 2);
-    pc += WIDE(*pc) - 0xfffe;
+    pc += Is(f[3].type) != Nil ? WIDE(*pc) - 0xfffe : 1;
     NEXT;
 }
 testset : {
@@ -592,6 +717,14 @@ test : {
     const Value v = base[A];
     const u32 yes = Is(v.type) != Nil && !(Is(v.type) == Bool && static_cast<u32>(v.v) == 0) ? 1 : 0;
     JUMP_IF(yes == C);
+    NEXT;
+}
+minus : {
+    const Value* const x = base + B;
+    if (!USUAL(Is(x->type) == Number)) {
+        goto copy;
+    }
+    PutNumber(base + A, std::bit_cast<float>(static_cast<u32>(x->v) ^ 0x80000000u));
     NEXT;
 }
 negate : {
@@ -712,6 +845,31 @@ call_script : {
     ++depth;
     NEXT;
 }
+tailcall_script : { // the called function takes the place of the running one
+    const Value* from = base + A;
+    if (!USUAL(Is(from->type) == ScriptFunction && B != 0 && (R<u8>(function + 0x20) == 0 || R<u64>(L + 0x68) == 0))) {
+        goto copy;
+    }
+    const u64 to = from->v;
+    const u32 room = R<u16>(to + 0x31), wanted = R<u8>(to + 0x34);
+    Record* const r = R<Record*>(L + 0x28);
+    Value* const start = base - r->further;
+    Value* put = start - 1;
+    if (!USUAL((R<u8>(to + 0x33) & 2) == 0 && R<u64>(L + 0x58) >= reinterpret_cast<u64>(put + B + room + 1))) {
+        goto copy;
+    }
+    ++r->a, r->further = 0;
+    for (const Value* const last = from + B; from != last;) {
+        Copy(put++, from++);
+    }
+    base = start;
+    for (Value* const last = base + wanted; put < last; ++put) {
+        put->type = Nil;
+    }
+    W<Value*>(L + 0x50, base), W<Value*>(L + 0x48, base + room);
+    function = to, constants = R<const Value*>(to + 0x21), pc = R<const u32*>(to + 0x29);
+    NEXT;
+}
 call_game : {
     Value* const f = base + A;
     if (!USUAL(Is(f->type) == GameFunction && B != 0)) {
@@ -732,7 +890,7 @@ call_game : {
     W<s32>(L + 0x98, R<s32>(L + 0x98) + 1);
     s32 got;
     if constexpr (how == How::Check) {
-        if (!stop->Ask(R<u64>(to + 0x10), {to, 0, 0, 0, 0, 0}, found)) {
+        if (!stop->Ask(R<u64>(to + 0x10), {to}, found)) {
             return 0;
         }
         got = static_cast<s32>(found.type);
@@ -847,6 +1005,8 @@ one_done:
 #undef MARK
 #undef JUMP_IF
 #undef FIELD
+#undef SETTEXT
+#undef AFTER_CALL
 #undef ARITHMETIC
 }
 
@@ -889,7 +1049,7 @@ struct Level {
     Memory memory;
     Memory::Shot input, ours, ours_at_call, behind_call, end;
     u64 function = 0, patched = 0; ///< the call ours stands at; the game function object that leads to `CallOnce` for this one time
-    std::array<u64, 6> arguments{};
+    Arguments arguments{};
     Two answer{};
     u32 command = 0;
     const u32* at = nullptr;
@@ -918,7 +1078,7 @@ void Compare(const Level& v, const Memory::Shot& theirs, const Memory::Shot& our
         at += v.memory.pieces[i].bytes;
     }
 }
-bool Stop::Ask(u64 function, const std::array<u64, 6>& arguments, Two& answer) {
+bool Stop::Ask(u64 function, const Arguments& arguments, Two& answer) {
     if (!answers) {
         level->function = function, level->arguments = arguments;
         level->memory.Take(level->ours_at_call);
@@ -930,7 +1090,7 @@ bool Stop::Ask(u64 function, const std::array<u64, 6>& arguments, Two& answer) {
     return true;
 }
 /// Around the one call of a command: before it, is it ours? Behind it, what is there now
-Level* BeforeCall(u64 function, const std::array<u64, 6>& arguments) {
+Level* BeforeCall(u64 function, Arguments theirs, u32 narrow) {
     Level* const v = waiting;
     if (v == nullptr) {
         return nullptr;
@@ -938,12 +1098,13 @@ Level* BeforeCall(u64 function, const std::array<u64, 6>& arguments) {
     waiting = nullptr;
     v->called = true;
     ++c_calls;
-    std::array<u64, 6> low = arguments, mine = v->arguments; // (types and the number of hops are 32 bits)
-    if (v->patched == 0) {
-        low[0] = static_cast<u32>(low[0]), low[2] = static_cast<u32>(low[2]), low[5] = static_cast<u32>(low[5]);
-        mine[0] = static_cast<u32>(mine[0]), mine[2] = static_cast<u32>(mine[2]);
+    Arguments mine = v->arguments;
+    for (u32 i = 0; i < mine.size(); ++i) {
+        if ((narrow >> i & 1) != 0) {
+            theirs[i] = static_cast<u32>(theirs[i]), mine[i] = static_cast<u32>(mine[i]);
+        }
     }
-    if (function != v->function || low != mine) {
+    if (function != v->function || theirs != mine) {
         Differs(v->command, 8, function, v->function, v->at);
     }
     thread_local Memory::Shot now;
@@ -969,21 +1130,42 @@ s32 PS4_SYSV_ABI CallOnce(u64 state) {
     Level* const v = waiting;
     const u64 object = v->patched, function = v->function;
     W<u64>(object + 0x10, function);
-    BeforeCall(function, {object, 0, 0, 0, 0, 0});
+    BeforeCall(function, {object}, 0);
     v->patched = 0;
     const s32 got = reinterpret_cast<GameFn>(function)(state);
     BehindCall(v, {static_cast<u32>(got), 0});
     return got;
 }
-template <FieldFn* function>
-Two PS4_SYSV_ABI FieldOnce(u64 state, u64 type, u64 object, u64 key_type, u64 key, const u32* pc, u64 hops) {
-    Level* const v = BeforeCall(reinterpret_cast<u64>(*function), {type, object, key_type, key, reinterpret_cast<u64>(pc), hops});
-    const Two found = (*function)(state, type, object, key_type, key, pc, hops);
-    if (v != nullptr) {
-        BehindCall(v, found);
+template <class T>
+u64 Bits(T x) {
+    if constexpr (std::is_pointer_v<T>) {
+        return reinterpret_cast<u64>(x);
+    } else {
+        return x;
     }
-    return found;
 }
+/// The check's way to one of the functions above, for the copy
+template <u32 Which, class F>
+struct Once;
+template <u32 Which, class Answer, class... Of>
+struct Once<Which, Answer(PS4_SYSV_ABI*)(Of...)> {
+    static Answer PS4_SYSV_ABI Go(Of... arguments) {
+        const auto function = reinterpret_cast<Answer(PS4_SYSV_ABI*)(Of...)>(asked[Which]);
+        Level* const v = BeforeCall(asked[Which], {Bits(arguments)...}, AskedPlaces[Which].narrow);
+        if constexpr (std::is_void_v<Answer>) {
+            function(arguments...);
+            if (v != nullptr) {
+                BehindCall(v, {});
+            }
+        } else {
+            const Answer answer = function(arguments...);
+            if (v != nullptr) {
+                BehindCall(v, answer);
+            }
+            return answer;
+        }
+    }
+};
 void Unpatch(Level& v) {
     if (v.patched != 0) { // (never seen: the game's code left before the call)
         W<u64>(v.patched + 0x10, v.function);
@@ -1037,6 +1219,20 @@ MACHINE __attribute__((noinline)) u64 RunChecked(u64 L, const u32* pc, s64 depth
         }
         if (kind == 39 || kind == 70) {
             v.memory.Add(R<u64>(R<u64>(base[-1].v + 0x38 + 8ull * (command >> 17 & 0xff)) + 0x20), 0x10);
+        }
+        if (kind == 27) {
+            const u64 globals = R<u64>(base[-1].v + 0x18);
+            v.memory.Add(globals, 0x40);
+            if (const u64 entry = Find(globals, String, R<const Value*>(base[-1].v + 0x21)[command >> 8 & 0x1ffff].v); entry != 0) {
+                v.memory.Add(entry, 0x20);
+            }
+        }
+        if ((kind == 18 || kind == 19) && Is(f.type) == Table) {
+            const Value* const from = kind == 18 ? base : R<const Value*>(base[-1].v + 0x21);
+            v.memory.Add(f.v, 0x40);
+            if (const u32 n = static_cast<u32>(_mm_cvttss_si32(_mm_set_ss(Float(from + (command >> 17 & 0xff))))) - 1; n < R<u32>(f.v + 0x30)) {
+                v.memory.Add(R<u64>(f.v + 0x28) + 16ull * n, 0x10);
+            }
         }
         if (((kind >= 15 && kind <= 17) || kind == 74) && Is(f.type) == Table) {
             const Value* const from = kind == 16 ? base : R<const Value*>(base[-1].v + 0x21);
@@ -1132,7 +1328,11 @@ u64 PS4_SYSV_ABI Enter(u64 L, const u32* pc, s32 depth) {
 namespace {
 void Point() {
     const bool checks = mode.load() == 2;
-    asked_of_class.store(checks ? &FieldOnce<&field_of_class> : field_of_class), asked_of_object.store(checks ? &FieldOnce<&field_of_object> : field_of_object);
+    const std::array<u64, Askeds> by_check{reinterpret_cast<u64>(&Once<FieldOfClass, FieldFn>::Go), reinterpret_cast<u64>(&Once<FieldOfObject, FieldFn>::Go),
+                                           reinterpret_cast<u64>(&Once<SetText, SetTextFn>::Go), reinterpret_cast<u64>(&Once<SetTextClass, SetTextClassFn>::Go)};
+    for (u32 i = 0; i < Askeds; ++i) {
+        asked_by_copy[i].store(checks ? by_check[i] : asked[i]);
+    }
 }
 } // namespace
 
@@ -1142,9 +1342,12 @@ void Switch(bool wanted) {
     }
     if (wanted && one.load() == nullptr) {
         game_loop = reinterpret_cast<LoopFn>(GuestHooks::OriginalEntry("HksExecute"));
-        field_of_class = reinterpret_cast<FieldFn>(Global(FieldOfClass)), field_of_object = reinterpret_cast<FieldFn>(Global(FieldOfObject));
+        for (u32 i = 0; i < Askeds; ++i) {
+            asked[i] = Global(AskedPlaces[i].ghidra);
+        }
         Point();
         table_length = reinterpret_cast<LengthFn>(Global(0x01ea24e0)), next_of_list = Global(0x01ea13e0);
+        table_next = reinterpret_cast<NextFn>(Global(0x01e85ba0)), next_of_table = Global(0x01ea21f0), references = Global(0x069f4200);
         if (game_loop == nullptr || !MakeCopy()) {
             failed.store(true);
             return;
