@@ -265,14 +265,15 @@ u64 PS4_SYSV_ABI MixDone(GuestHooks::MidContext* c) { // 0x01cc888c, also reache
     return 0;
 }
 /// 0x0216b120(batch): batch + 0 = entries of 0xb0 bytes, + 8 their count, + 0xc and + 0x10 the filter of all of them. Each entry is its own ray (+ 0: two vectors) and its own
-/// answer: + 0x30 the fraction (-1 = nothing hit), + 0x34, + 0x80, + 0x98 a counted pointer, all set by every cast; + 0x20, + 0x40 (64 bytes) and + 0x88 written only on a hit.
-/// The game casts them with one request on its stack, so an entry that hits nothing keeps those three from the ray before it: the same is done after our workers are through
+/// answer from + 0x20. The game casts them with one request on its stack, so what a cast does not write (0x01f886c0) stays from the ray before: + 0x20, + 0x40 (to + 0x6f) and + 0x88
+/// for a ray that hits nothing (+ 0x30, the fraction, is -1), + 0x40 alone for a hit whose shape is not resolved (+ 0x34 < 0). The same is done after our workers are through.
+/// + 0x38 and + 0x70 to + 0x7f are written by no cast at all: the game puts whatever lay on its stack there
 struct RayBatchArgs {
     u64 entries;
     u32 count, filter, layer, pad;
 };
 using BatchFn = void(PS4_SYSV_ABI*)(const RayBatchArgs*);
-constexpr u32 RayBytes = 0xb0, RaysAtOnce = 3, RayHelpers = 2;
+constexpr u32 MissedFraction = 0xbf800000u, RayBytes = 0xb0, RaysAtOnce = 3, RayHelpers = 2;
 
 void CastInPortions(BatchFn game, const RayBatchArgs& all) {
     Workers::Each(
@@ -283,12 +284,16 @@ void CastInPortions(BatchFn game, const RayBatchArgs& all) {
             game(&some);
         },
         RayHelpers);
-    for (u32 i = 1; i < all.count; ++i) { // (in order: a run of misses passes the last hit on)
-        auto* const entry = reinterpret_cast<u8*>(all.entries + static_cast<u64>(i) * RayBytes);
-        if (R<u32>(reinterpret_cast<u64>(entry) + 0x30) == 0xbf800000u) {
+    for (u32 i = 1; i < all.count; ++i) { // (in order: a run of them passes the last one written on)
+        const u64 at = all.entries + static_cast<u64>(i) * RayBytes;
+        auto* const entry = reinterpret_cast<u8*>(at);
+        const bool missed = R<u32>(at + 0x30) == MissedFraction;
+        if (missed) {
             std::memcpy(entry + 0x20, entry + 0x20 - RayBytes, 0x10);
-            std::memcpy(entry + 0x40, entry + 0x40 - RayBytes, 0x40);
             std::memcpy(entry + 0x88, entry + 0x88 - RayBytes, 0x10);
+        }
+        if (missed || R<s32>(at + 0x34) < 0) {
+            std::memcpy(entry + 0x40, entry + 0x40 - RayBytes, 0x30);
         }
     }
 }
@@ -308,11 +313,14 @@ void PS4_SYSV_ABI CastBatch(const RayBatchArgs* batch) {
         ours.assign(entries, entries + static_cast<size_t>(all.count) * RayBytes);
         game(batch);
         Count(Checked, all.count);
+        bool no_hit_yet = true, no_shape_yet = true; // (then those fields hold the stack's leftovers on both sides)
         for (u32 i = 0; i < all.count; ++i) {
-            // (+ 0x38 is never written and + 0x98 is a new object every cast; an entry 0 that hits nothing holds what was on the stack)
-            const bool first_missed = i == 0 && R<u32>(all.entries + 0x30) == 0xbf800000u;
+            const u64 entry = all.entries + static_cast<u64>(i) * RayBytes;
+            const bool missed = R<u32>(entry + 0x30) == MissedFraction;
+            no_hit_yet = no_hit_yet && missed;
+            no_shape_yet = no_shape_yet && (missed || R<s32>(entry + 0x34) < 0);
             for (u32 at = 0x20; at < 0x98; at += 4) {
-                if ((at >= 0x38 && at < 0x40) || (at >= 0x80 && at < 0x88) || (first_missed && at != 0x30 && at != 0x34)) {
+                if ((at >= 0x38 && at < 0x40) || (at >= 0x70 && at < 0x80) || (no_hit_yet && (at < 0x30 || at >= 0x88)) || (no_shape_yet && at >= 0x40 && at < 0x70)) {
                     continue;
                 }
                 u32 ours_word, their_word;
