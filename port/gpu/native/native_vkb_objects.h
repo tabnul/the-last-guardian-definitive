@@ -48,6 +48,8 @@ bool ViewForCompute(u64 view_id, vk::ImageViewType want, vk::CommandBuffer cmd, 
 [[nodiscard]] vk::ImageViewType ModuleViewType(VkbAmdGpu::ImageType type);
 /// R5 TLG_VKB_DRAW_DUMP: what a view and a sampler object are (image size, formats, mips; the sampler's engine description)
 std::string DescribeView(u64 view_id);
+/// What a Vulkan image or buffer of ours is (tools): size and format, or the engine memory a buffer stands for
+std::string DescribeHandle(u64 handle);
 std::string DescribeSampler(u64 object);
 
 /// V4: an attachment of a draw: our view of engine view `view_id` in `format` (the view itself when it has that format; else a view of the same range in that format, made once:

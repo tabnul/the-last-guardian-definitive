@@ -371,6 +371,8 @@ void SubmitQueue(u32 queue, std::function<void(u64)> done);
 /// Nothing when TLG_VKB_RELEASE_AT_SUBMIT=0.
 void NoteSignal(u32 queue, u64 label);
 void NoteWait(u32 queue, u64 label);
+/// /step_list: every job of the pictures drawn in the next `ms` milliseconds, with its time marks, waits and memory (issue 91)
+[[nodiscard]] nlohmann::json StepList(u32 ms, bool every);
 /// The game's physics question (compute queue 1) in a parcel of its own, on the card in front of the picture work that is not sent yet (TLG_VKB_QUESTION_FIRST, /test_delay?question_first=):
 /// see "the physics question goes first" in native_vkb_stream.cpp. On the resolver, in the game's submit of that queue: true: its jobs are taken, `told` runs once the card has done them (on
 /// the question's own thread); SubmitQueue follows as always, for the work behind it. False: nothing was done, the usual way.

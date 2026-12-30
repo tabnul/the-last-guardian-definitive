@@ -1209,6 +1209,10 @@ void RegisterEndpoint() {
             }
             return {{"bits", bits.load()}, {"locks", locks}, {"window_clears", clears.load()}, {"window_clears_left_out", clears_left_out.load()}};
         });
+        Core::DebugServer::Register("/step_list", "?ms=60[&every=1]: every job of the next pictures with its shader, time marks on the card, waits and the memory it reads and writes (issue 91)", [](const Core::DebugServer::Params& p) -> nlohmann::json {
+            const auto it = p.find("ms");
+            return Stream::StepList(it != p.end() ? static_cast<u32>(std::atoi(it->second.c_str())) : 60u, p.contains("every"));
+        });
         Core::DebugServer::Register("/answer_trace", "?on=0|1: times of the game's physics questions (native_answer_trace.h); without arguments the last ones", [](const Core::DebugServer::Params& p) -> nlohmann::json {
             namespace T = Core::AnswerTrace;
             if (const auto it = p.find("on"); it != p.end()) {

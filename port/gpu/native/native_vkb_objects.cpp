@@ -3518,6 +3518,21 @@ T RdObj(u64 base, u64 offset) {
 }
 } // namespace
 
+std::string DescribeHandle(u64 handle) {
+    std::scoped_lock lock{mutex};
+    for (const auto& [id, m] : images) {
+        if (reinterpret_cast<u64>(static_cast<VkImage>(m.image)) == handle) {
+            return fmt::format("image {} {}x{}x{} mips {} layers {} {}{}", id, m.width, m.height, m.depth, m.mips, m.layers, vk::to_string(m.format), m.is_depth ? " depth" : "");
+        }
+    }
+    for (const auto& [start, d] : device_buffers) {
+        if (reinterpret_cast<u64>(d.buffer) == handle) {
+            return fmt::format("buffer {} at {:#x}, {} bytes", d.id, start, d.end - start);
+        }
+    }
+    return "other";
+}
+
 std::string DescribeView(u64 view_id) {
     std::scoped_lock lock{mutex};
     const auto v = views.find(view_id);

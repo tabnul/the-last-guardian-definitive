@@ -367,6 +367,27 @@ struct Met {
 };
 /// R4a (note 65): what one recording thread records into: its command pool, the command buffer of the submission it records, that buffer's pass, barrier tracking,
 /// stamps, staging copies and open query. The single recorder (and every thread before the recorder starts) shares one; each R4a recording thread has its own.
+// ---- the list of a picture's steps (issue 91, a tool): /step_list?ms=60 notes every job of some pictures: what it is, its time marks on the card, the wait in front of it and all memory it uses ----
+namespace StepTrace {
+constexpr u32 Marks = 8192;
+struct Step {
+    u8 work = 0, queue = 0, waits = 0, colors = 0, depth = 0;
+    u32 weight = 0, flags = 0, pass = 0, width = 0, height = 0;
+    u64 tag = 0;                              ///< the compute or pixel shader
+    u32 first = ~0u, free = ~0u, last = ~0u;  ///< marks: the card reaches it; behind the wait; it and all before it are done
+    std::vector<Use> uses;
+};
+struct Part {
+    u64 value;
+    bool lane;
+    vk::QueryPool pool;
+    u32 marks;
+    std::vector<Step> steps;
+};
+std::atomic<bool> on{false}, every{false}; ///< every: marks around each job (slows runs of tiny ones)
+std::mutex m;
+std::vector<Part> parts;
+} // namespace StepTrace
 struct Rec {
     vk::CommandPool pool{};
     vk::CommandBuffer current{};
@@ -409,6 +430,9 @@ struct Rec {
     std::vector<Use> question_uses;      ///< what it uses (the counters' memory left out)
     std::vector<Met> met;                ///< (not the question) what this command buffer does with memory physics work uses
     u32 ran = 0;                         ///< jobs given to this command buffer so far, as the resolver counts them
+    vk::QueryPool step_pool{};           ///< (/step_list) the current command buffer's time marks; null: it is not listed
+    u32 step_marks = 0, step_pass = 0;
+    std::vector<StepTrace::Step> steps;  ///< (/step_list) the current command buffer's
     Core::AnswerTrace::Asked* asked = nullptr;
     u32 uploads = 0;                     ///< first uploads and initial data in this command buffer
     struct LateCopy {
@@ -618,10 +642,22 @@ vk::CommandBuffer Begin() {
             FullBarrierLocked(t_rec->current);
         }
         c_begin_barriers.fetch_add(1, std::memory_order_relaxed);
+        t_rec->steps.clear(), t_rec->step_pool = vk::QueryPool{}, t_rec->step_marks = 0;
+        if (StepTrace::on.load(std::memory_order_acquire)) [[unlikely]] {
+            t_rec->step_pool = instance->GetDevice().createQueryPool({.queryType = vk::QueryType::eTimestamp, .queryCount = StepTrace::Marks}).value; // (kept: some pools per listing)
+            t_rec->current.resetQueryPool(t_rec->step_pool, 0, StepTrace::Marks);
+        }
     }
     return t_rec->current;
 }
 
+u32 StepMark(vk::CommandBuffer cmd, bool done) {
+    if (t_rec->step_marks >= StepTrace::Marks) {
+        return ~0u;
+    }
+    cmd.writeTimestamp2(done ? vk::PipelineStageFlagBits2::eAllCommands : vk::PipelineStageFlagBits2::eTopOfPipe, t_rec->step_pool, t_rec->step_marks);
+    return t_rec->step_marks++;
+}
 u32 StampLocked(vk::CommandBuffer cmd);
 
 void MarkWork(vk::CommandBuffer cmd, Work work) {
@@ -1505,6 +1541,20 @@ bool Hazard(vk::CommandBuffer cmd, std::span<const Use> uses, Agent agent) {
     if (Core::AnswerTrace::uses_on.load(std::memory_order_relaxed)) [[unlikely]] {
         TraceUses(uses);
     }
+    if (!t_rec->steps.empty() && t_rec->step_pool) [[unlikely]] {
+        StepTrace::Step& s = t_rec->steps.back();
+        if (!StepTrace::every.load(std::memory_order_relaxed) && s.uses.empty()) { // (marks only between tasks: a mark for each of some hundred tiny jobs would slow them down)
+            const StepTrace::Step* const before = t_rec->steps.size() > 1 ? &t_rec->steps[t_rec->steps.size() - 2] : nullptr;
+            const u64 tag = hazard_tag;
+            if (before == nullptr || before->work != s.work || before->queue != s.queue || (s.work != static_cast<u8>(Work::Draw) && before->tag != tag)) {
+                if (before != nullptr) {
+                    t_rec->steps[t_rec->steps.size() - 2].last = StepMark(cmd, true);
+                }
+                s.first = StepMark(cmd, false);
+            }
+        }
+        s.uses.insert(s.uses.end(), uses.begin(), uses.end());
+    }
     WatchUses(uses);
     if (LateCheckOn()) [[unlikely]] {
         NoteLate(uses);
@@ -1651,6 +1701,12 @@ bool Hazard(vk::CommandBuffer cmd, std::span<const Use> uses, Agent agent) {
         }
         c_barrier_src[src & 7].fetch_add(1, std::memory_order_relaxed);
         c_hazard_barriers.fetch_add(1, std::memory_order_relaxed);
+        if (!t_rec->steps.empty() && t_rec->step_pool) [[unlikely]] {
+            t_rec->steps.back().waits |= src;
+            if (StepTrace::every.load(std::memory_order_relaxed) || t_rec->steps.back().first != ~0u) {
+                t_rec->steps.back().free = StepMark(cmd, false);
+            }
+        }
     }
     t_rec->quiet_chain = quiet && (t_rec->quiet_chain || released_all) && t_lantern != nullptr && t_lantern->known;
     if (released_all) { // the full release: only this dispatch's writes are outstanding now
@@ -1683,6 +1739,9 @@ bool Hazard(vk::CommandBuffer cmd, std::span<const Use> uses, Agent agent) {
 }
 
 void NotePassDraw(u32 flags, u64 ps_hash, u32 format, const vk::Viewport& viewport, const vk::Rect2D& scissor) {
+    if (!t_rec->steps.empty() && t_rec->step_pool) [[unlikely]] {
+        t_rec->steps.back().flags |= flags, t_rec->steps.back().tag = ps_hash;
+    }
     if (!t_rec->pass_open || t_rec->pass_stamps.empty() || t_rec->pass_stamps.back().end != ~0u) {
         return;
     }
@@ -1735,7 +1794,12 @@ bool UsePass(vk::CommandBuffer cmd, const Pass& pass, std::span<const Use> attac
             t_rec->pass_stamps.push_back(ps);
         }
     }
+    if (t_rec->step_pool && t_rec->steps.size() > 1 && !StepTrace::every.load(std::memory_order_relaxed)) [[unlikely]] { // (a pass is a task of its own)
+        StepTrace::Step &s = t_rec->steps.back(), &before = t_rec->steps[t_rec->steps.size() - 2];
+        before.last = before.last != ~0u ? before.last : StepMark(cmd, true), s.first = s.first != ~0u ? s.first : StepMark(cmd, false);
+    }
     cmd.beginRendering(info);
+    ++t_rec->step_pass;
     // F2b: a pass that writes the AA's motion image (the G-buffer passes): the frame has motion even without a sky draw (Aa::MotionImageHandle)
     if (const u64 motion = Core::Vkb::Aa::MotionImageHandle(); motion != 0) {
         for (const Use& u : attachments) {
@@ -1863,6 +1927,9 @@ u64 SubmitLocked() {
     }
     if (t_rec->current) {
         EndPassLocked(EndWhy::Submit);
+        if (t_rec->step_pool && !t_rec->steps.empty() && t_rec->steps.back().last == ~0u) [[unlikely]] {
+            t_rec->steps.back().last = StepMark(t_rec->current, true);
+        }
         if (t_rec->query_open) {
             t_rec->current.endQuery(occlusion_pool, t_rec->query_open_index); // the engine submitted inside the query: it counts what this command buffer drew
             {
@@ -1996,6 +2063,11 @@ u64 SubmitLocked() {
         t_rec->last_stamp = ~0u;
     }
     t_rec->stamping = false;
+    if (t_rec->step_pool) [[unlikely]] {
+        const std::scoped_lock steps_lock{StepTrace::m};
+        StepTrace::parts.push_back({value, express, t_rec->step_pool, t_rec->step_marks, std::move(t_rec->steps)});
+        t_rec->steps.clear(), t_rec->step_pool = vk::QueryPool{};
+    }
     t_rec->current = vk::CommandBuffer{};
     t_rec->current_has_work = false;
     if (t_rec->uploads != 0) {
@@ -2160,9 +2232,28 @@ void RunJob(Job& job, bool lock_held) {
             if (noted) {
                 hazard_tag = 0;
             }
+            const bool listed = t_rec->step_pool && t_rec->step_marks + 4 < StepTrace::Marks;
+            if (listed) [[unlikely]] {
+                StepTrace::Step& s = t_rec->steps.emplace_back();
+                s.work = static_cast<u8>(job.work), s.queue = job.queue, s.weight = job.weight;
+                if (StepTrace::every.load(std::memory_order_relaxed)) {
+                    s.first = StepMark(cmd, false);
+                }
+                hazard_tag = 0;
+            }
             t_in_locked_run = true;
             job.Run(cmd);
             t_in_locked_run = false;
+            if (listed) [[unlikely]] {
+                StepTrace::Step& s = t_rec->steps.back();
+                s.tag = s.tag != 0 ? s.tag : hazard_tag, s.pass = t_rec->pass_open ? t_rec->step_pass : 0;
+                if (StepTrace::every.load(std::memory_order_relaxed)) {
+                    s.last = StepMark(cmd, true);
+                }
+                if (t_rec->pass_open) {
+                    s.width = t_rec->open_pass.extent.width, s.height = t_rec->open_pass.extent.height, s.colors = t_rec->open_pass.color_count, s.depth = t_rec->open_pass.depth ? 1 : 0;
+                }
+            }
             if (stamp != ~0u) {
                 t_rec->job_notes.push_back({hazard_tag, static_cast<u32>(job.work), c_hazard_barriers.load(std::memory_order_relaxed) != waits ? 1u : 0u, stamp});
             }
@@ -3995,6 +4086,47 @@ void NoteMark(u32 queue, u64 label, u8 mark) {
     Enqueue(std::move(job));
 }
 } // namespace
+nlohmann::json StepList(u32 ms, bool every) {
+    {
+        const std::scoped_lock lock{StepTrace::m};
+        StepTrace::parts.clear();
+    }
+    StepTrace::every.store(every, std::memory_order_relaxed);
+    StepTrace::on.store(true, std::memory_order_release);
+    std::this_thread::sleep_for(std::chrono::milliseconds(std::clamp(ms, 10u, 500u)));
+    StepTrace::on.store(false, std::memory_order_release);
+    std::this_thread::sleep_for(std::chrono::milliseconds(400)); // (open command buffers end, the card is done)
+    const std::scoped_lock lock{StepTrace::m};
+    nlohmann::json out = nlohmann::json::array();
+    std::set<u64> handles;
+    for (StepTrace::Part& p : StepTrace::parts) {
+        std::vector<u64> t(p.marks);
+        const bool read = p.marks == 0 || instance->GetDevice().getQueryPoolResults(p.pool, 0, p.marks, t.size() * 8, t.data(), 8, vk::QueryResultFlagBits::e64) == vk::Result::eSuccess;
+        const auto at = [&](u32 i) { return read && i < t.size() ? static_cast<double>(t[i]) * stamp_period_ns / 1000.0 : -1.0; };
+        nlohmann::json steps = nlohmann::json::array();
+        for (const StepTrace::Step& s : p.steps) {
+            nlohmann::json uses = nlohmann::json::array();
+            for (const Use& u : s.uses) {
+                if (u.handle != 0) {
+                    uses.push_back({u.handle, u.begin, u.end == ~0ull ? 0ull : u.end, u.write});
+                    handles.insert(u.handle);
+                }
+            }
+            steps.push_back({s.work, s.queue, s.waits, fmt::format("{:x}", s.tag), s.weight, s.flags, s.pass, s.width, s.height, s.colors, s.depth, at(s.first), at(s.free), at(s.last), uses});
+        }
+        out.push_back({{"value", p.value}, {"lane", p.lane}, {"read", read}, {"steps", std::move(steps)}});
+        instance->GetDevice().destroyQueryPool(p.pool);
+    }
+    StepTrace::parts.clear();
+    nlohmann::json names = nlohmann::json::object();
+    for (const u64 h : handles) {
+        names[fmt::format("{}", h)] = h == reinterpret_cast<u64>(ring_buffer.buffer)   ? std::string("upload ring")
+                                      : h == reinterpret_cast<u64>(gds_buffer.buffer)  ? std::string("counters (GDS)")
+                                      : h == reinterpret_cast<u64>(null_buffer.buffer) ? std::string("nothing (null)")
+                                                                                        : Core::Vkb::DescribeHandle(h);
+    }
+    return {{"step", "work queue waits shader weight flags pass width height colors depth first free last uses[handle begin end write]"}, {"parts", std::move(out)}, {"names", std::move(names)}};
+}
 void NoteSignal(u32 queue, u64 label) {
     NoteMark(queue, label, MarkSignal);
 }
