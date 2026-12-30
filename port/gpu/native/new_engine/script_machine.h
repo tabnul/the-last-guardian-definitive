@@ -9,6 +9,8 @@
 namespace Core::NewEngine::Machine {
 
 void Switch(bool wanted);
+/// 1 our loop, 2 the scripts' small objects from lists of our own (script_memory.cpp): /new_engine?machine=bits
+void SetBits(u32 bits);
 /// 0 off; 1 count the commands (/new_engine?machine_count=1), also those the copy of the game's loop had to do; 2 every command of ours twice: ours, then the game's on the same input
 void SetCount(bool on);
 void SetCheck(bool on);
