@@ -59,12 +59,18 @@ void SetSpin(u32 us);
 /// The main thread's seat on its own (until set: as the workers)
 void SetMainSpin(u32 us);
 
+/// What became of the calls of Each (report "each"): asked; left to the caller alone (one index, or no worker seated); pieces put into the queues; indices a
+/// helper took; helpers that came when nothing was left
+inline std::atomic<u64> each_asked{0}, each_alone{0}, each_pieces{0}, each_by_helpers{0}, each_late{0};
+
 /// f(0) to f(count - 1), each once, by this thread and by everybody who is free; returns when all are done. A helper that comes late finds nothing left and leaves, nobody waits for
 /// it. `helpers` at most are called
 template <class F>
 void Each(u32 count, F&& f, u32 helpers = 7) {
     using Body = std::remove_reference_t<F>;
+    each_asked.fetch_add(1, std::memory_order_relaxed);
     if (count < 2 || helpers == 0 || !Open()) {
+        each_alone.fetch_add(1, std::memory_order_relaxed);
         for (u32 i = 0; i < count; ++i) {
             f(i);
         }
@@ -78,11 +84,13 @@ void Each(u32 count, F&& f, u32 helpers = 7) {
         u32 count = 0;
         Body* body = nullptr;
         Helper help[15];
-        void Go() {
-            for (u32 i; (i = next.fetch_add(1, std::memory_order_relaxed)) < count;) {
+        u32 Go() {
+            u32 did = 0;
+            for (u32 i; (i = next.fetch_add(1, std::memory_order_relaxed)) < count; ++did) {
                 (*body)(i); // (never after the caller has left: it stays until every index taken is done)
                 done.fetch_add(1, std::memory_order_release);
             }
+            return did;
         }
         void Leave() {
             if (users.fetch_sub(1, std::memory_order_acq_rel) == 1) {
@@ -91,7 +99,11 @@ void Each(u32 count, F&& f, u32 helpers = 7) {
         }
         static void Run(Work* work) {
             Shared* s = static_cast<Helper*>(work)->shared;
-            s->Go();
+            if (const u32 did = s->Go(); did != 0) {
+                each_by_helpers.fetch_add(did, std::memory_order_relaxed);
+            } else {
+                each_late.fetch_add(1, std::memory_order_relaxed);
+            }
             s->Leave();
         }
     };
@@ -99,6 +111,7 @@ void Each(u32 count, F&& f, u32 helpers = 7) {
     s->count = count, s->body = &f;
     const u32 n = helpers < count - 1 ? (helpers < 15 ? helpers : 15) : (count - 1 < 15 ? count - 1 : 15);
     s->users.fetch_add(n, std::memory_order_relaxed);
+    each_pieces.fetch_add(n, std::memory_order_relaxed);
     const u64 task = CurrentTask();
     for (u32 k = 0; k < n; ++k) {
         s->help[k].run = &Shared::Run, s->help[k].task = task, s->help[k].shared = s;

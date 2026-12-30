@@ -28,7 +28,7 @@ constexpr u32 CellBytes = 0x20, RecordBytes = 0x10, LeastPortion = 12, MostPorti
 
 std::atomic<bool> on{false}, check{false};
 std::atomic<u32> bits{AllBits};
-std::atomic<u64> traces{0}, portioned{0}, portions{0}, records_seen{0}, cells_seen{0}, trace_ns{0}, checked{0}, different{0};
+std::atomic<u64> traces{0}, switched_off{0}, portioned{0}, portions{0}, records_seen{0}, cells_seen{0}, trace_ns{0}, checked{0}, different{0};
 std::atomic<u64> segment_passes{0}, segment_ours{0}, segment_elements{0}, segment_ns{0};
 
 bool Has(Bit bit) {
@@ -50,6 +50,7 @@ u32 PS4_SYSV_ABI Trace(float range, float a, float b, u32* counter, u64 pose, u6
     records_seen.fetch_add(count, std::memory_order_relaxed);
     cells_seen.fetch_add(cells, std::memory_order_relaxed);
     const u32 per = std::max(LeastPortion, (count + MostPortions - 1) / MostPortions);
+    switched_off.fetch_add(Has(TracePortions) ? 0 : 1, std::memory_order_relaxed);
     if (!Has(TracePortions) || count < 2 * LeastPortion || static_cast<s32>(cells) <= 0 || !Workers::Open()) {
         const u32 drawn = game(range, a, b, counter, pose, columns_at, rows_at, out, records, count, cols, rows);
         trace_ns.fetch_add(Now() - from, std::memory_order_relaxed);
@@ -145,7 +146,7 @@ u64 FindHandler(const char* name) {
 nlohmann::json Report() {
     nlohmann::json j;
     j["on"] = on.load(), j["bits"] = bits.load(), j["checking"] = check.load();
-    j["trace"] = {{"calls", traces.load()},        {"in_portions", portioned.load()}, {"portions", portions.load()},
+    j["trace"] = {{"calls", traces.load()},        {"switch_off", switched_off.load()}, {"in_portions", portioned.load()}, {"portions", portions.load()},
                   {"records", records_seen.load()}, {"cells", cells_seen.load()},      {"ns", trace_ns.load()},
                   {"checked", checked.load()},      {"different", different.load()}};
     j["segments"] = {{"passes", segment_passes.load()}, {"by_workers", segment_ours.load()}, {"elements", segment_elements.load()},
