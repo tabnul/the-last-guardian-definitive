@@ -646,6 +646,7 @@ nlohmann::json Report() {
     j["woken"] = c_wakes.load(), j["found_by_a_looker"] = c_no_wake.load();
     j["aside"] = {{"put", c_parked.load()}, {"back", c_unparked.load()}, {"told", c_told.load()}, {"found_without_being_told", c_untold.load()}, {"now", aside_count.load()}, {"what", WhatIsAside()}};
     j["spilled"] = c_spilled.load(), j["main_thread_jobs"] = c_main_jobs.load(), j["steps_that_hung"] = c_hangs.load();
+    j["each"] = {{"asked", each_asked.load()}, {"alone", each_alone.load()}, {"pieces", each_pieces.load()}, {"by_helpers", each_by_helpers.load()}, {"came_late", each_late.load()}};
     j["asleep_now"] = fmt::format("{:b}", idle.load());
     for (u32 s = 0; s < Outside; ++s) {
         if (s != MainSeat && (seated.load() >> s & 1) == 0) {
