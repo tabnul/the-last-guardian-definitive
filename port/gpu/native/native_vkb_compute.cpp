@@ -2082,8 +2082,8 @@ ComputeThreadState& CT() {
 thread_local bool t_draws = false; ///< the game's drawing thread
 thread_local Run* t_run = nullptr; ///< its open run
 /// Mode 3, the default: by itself. The compute thread pays where the drawing thread is what a picture waits for (heaviest scene, RTX 4090: +7 to +9 % pictures), and costs a little where it is
-/// not (spears: 0 to -3 %). So: on when the drawing thread works more than 88 % of the time, off again below 72 %. Looked at every 0.7 s, on that thread itself (NoteFlip)
-constexpr u32 ModeAuto = 3, AutoOnAbove = 88, AutoOffBelow = 72;
+/// not (spears: 0 to -3 %). So: on when the drawing thread works more than 88 % of the time, off again below 58 %. Looked at every 0.7 s, on that thread itself (NoteFlip)
+constexpr u32 ModeAuto = 3, AutoOnAbove = 88, AutoOffBelow = 58; // (on, it takes about 20 points off that thread: 94 to 73 in the heaviest scene; the two must lie further apart than that)
 std::atomic<bool> auto_on{false};
 std::atomic<u32> auto_busy{0}; ///< the last look, percent
 std::atomic<u64> auto_changes{0};
