@@ -144,9 +144,11 @@ inline std::atomic<bool> doorbell_old_lock{false};
 [[nodiscard]] int ParReplayMin();
 /// Runs of compute jobs made on a thread of their own (/test_delay?compute_thread=0|1|2; -1: not set, TLG_VKB_COMPUTE_THREAD counts)
 [[nodiscard]] int ComputeThread();
-/// Pause instructions looked for work before sleeping: the resolver (?resolver_spin=, start TLG_VKB_RESOLVER_SPIN, 2000), vkb:Compute (?compute_spin=, 2000),
+/// Pause instructions looked for work before sleeping: the resolver (?resolver_spin=, start TLG_VKB_RESOLVER_SPIN, 500), vkb:Compute (?compute_spin=, 2000),
 /// vkb:Question while a parcel is open (?question_spin=, 20000)
 [[nodiscard]] u32 ResolverSpin();
+/// The graphics card is chosen: one inside the processor answers the physics question on the picture's queue, unless TLG_VKB_QUESTION_WAYS says otherwise
+void QuestionCardKnown(bool inside_the_processor);
 /// The game's two waits for the frame data's state word (?wait_nap=, start TLG_WAIT_NAP): 0 the game's loop (default), 1 pauses for 1,000 us and then naps,
 /// N > 1 pauses for N us first
 [[nodiscard]] u32 WaitNap();

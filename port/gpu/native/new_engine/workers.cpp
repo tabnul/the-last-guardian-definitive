@@ -50,7 +50,7 @@ u32 FromEnv(const char* name, u32 otherwise) {
     return e != nullptr ? static_cast<u32>(std::strtoul(e, nullptr, 10)) : otherwise;
 }
 /// How long a thread without work stays awake while a step runs (a wake-up costs 5 to 50 us, most tasks follow each other faster). 0: asleep at once
-std::atomic<u32> spin_us{FromEnv("TLG_NE_SPIN_US", 30)};
+std::atomic<u32> spin_us{FromEnv("TLG_NE_SPIN_US", 10)};
 /// The same for the main thread's seat, which takes no jobs (it looks for "done" alone); ~0: as the workers
 std::atomic<u32> main_spin_us{~0u};
 /// How often somebody looks at jobs that wait for a word nobody tells of

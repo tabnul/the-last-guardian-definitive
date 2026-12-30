@@ -113,13 +113,13 @@ std::atomic<int> par_decal{-1}, par_decal_min{-1};
 std::atomic<int> par_replay{-1}, par_replay_passes{-1}, par_replay_min{-1};
 std::atomic<int> compute_thread{-1};
 // how long (pause instructions) a thread of ours looks for work before it sleeps
-std::atomic<u32> resolver_spin{[] { const char* e = std::getenv("TLG_VKB_RESOLVER_SPIN"); return e != nullptr ? static_cast<u32>(std::strtoul(e, nullptr, 10)) : 2000u; }()};
+std::atomic<u32> resolver_spin{[] { const char* e = std::getenv("TLG_VKB_RESOLVER_SPIN"); return e != nullptr ? static_cast<u32>(std::strtoul(e, nullptr, 10)) : 500u; }()};
 std::atomic<u32> compute_spin{2000}, question_spin{20000};
 std::atomic<u32> wait_nap{[] { const char* e = std::getenv("TLG_WAIT_NAP"); return e != nullptr ? static_cast<u32>(std::strtoul(e, nullptr, 10)) : 0u; }()};
 const u32 release_mode_default = [] { const char* e = std::getenv("TLG_VKB_RELEASE_AT_SUBMIT"); return e == nullptr || e[0] < '0' || e[0] > '2' ? 2u : static_cast<u32>(e[0] - '0'); }();
 std::atomic<u32> release_mode{release_mode_default};
 std::atomic<bool> question_first{[] { const char *e = std::getenv("TLG_VKB_QUESTION_FIRST"), *engine = std::getenv("TLG_NEW_ENGINE"); return e != nullptr && e[0] != 0 ? e[0] == '1' : engine != nullptr && engine[0] == '1'; }()}; // on with the new engine
-std::atomic<u32> question_ways{[] { const char* e = std::getenv("TLG_VKB_QUESTION_WAYS"); return e != nullptr && e[0] != 0 ? static_cast<u32>(std::atoi(e)) : question_first.load() ? 57u : 0u; }()}; // (2 and 4: no gain seen at 30 FPS)
+std::atomic<u32> question_ways{[] { const char* e = std::getenv("TLG_VKB_QUESTION_WAYS"); return e != nullptr && e[0] != 0 ? static_cast<u32>(std::atoi(e)) : question_first.load() ? 121u : 0u; }()}; // (2 and 4: no gain seen at 30 FPS; 64: +5 % in spears on an RTX 4090, 30 December 2026)
 std::atomic<bool> question_check{false};
 std::atomic<bool> freeze_sim{false}; ///< equivalence test: extra frames of the same tick until cleared (test only)
 std::atomic<bool> splice_ahead{[] { const char* e = std::getenv("TLG_VKB_SPLICE_AHEAD"); return e == nullptr || e[0] != '0'; }()}; // DEFAULT since 2026-12-02 (owner)
@@ -1564,6 +1564,12 @@ int ParReplayPasses() {
 }
 int ComputeThread() {
     return compute_thread.load(std::memory_order_relaxed);
+}
+void QuestionCardKnown(bool inside_the_processor) {
+    const char* e = std::getenv("TLG_VKB_QUESTION_WAYS");
+    if (inside_the_processor && (e == nullptr || e[0] == 0)) {
+        question_ways.fetch_and(~QuestionLane, std::memory_order_relaxed); // (its own queue brought nothing on a Ryzen 4700U)
+    }
 }
 u32 WaitNap() {
     return wait_nap.load(std::memory_order_relaxed);

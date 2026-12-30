@@ -4,7 +4,7 @@
 // The game writes the constants of every live material into new memory each step, changed or not: with the frame ring that is a block of 1.2 KB, a lock and a buffer rename for each of
 // several hundred materials, 0.66 ms a step in the heaviest scene and most of the time in the longest row. Here the constants are worked out (by the game's own function) into memory of
 // ours and compared with what was written last; the same means nothing is written. The walk itself fetches the next objects ahead.
-// Off unless asked for: TLG_NE_PARTS bit 1024. Check: /new_engine?material_check=1 (what is left alone is compared with the bytes the card reads).
+// TLG_NE_PARTS bit 1024 (on). Check: /new_engine?material_check=1 (what is left alone is compared with the bytes the card reads).
 
 #pragma once
 

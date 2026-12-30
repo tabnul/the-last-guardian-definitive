@@ -16,6 +16,7 @@
 #include "native/vkb_core/vkb_reflex.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_instance.h"
 #include "native/shadps4/video_core/renderer_vulkan/vk_platform.h"
+#include "native/native_test_delay.h"
 #include "native/trims.h"
 
 #include <vk_mem_alloc.h>
@@ -169,6 +170,7 @@ Instance::Instance(Frontend::WindowSDL& window, s32 physical_device_index,
     format_properties = GetFormatProperties(physical_device);
     properties = physical_device.getProperties();
     Core::Trims::CardKnown(IsIntegrated());
+    Core::TestDelay::QuestionCardKnown(IsIntegrated());
     memory_properties = physical_device.getMemoryProperties();
     CollectDeviceParameters();
     ASSERT_MSG(properties.apiVersion >= TargetVulkanApiVersion,
