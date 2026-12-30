@@ -56,6 +56,9 @@ Core::Program::Options ProfileFor(const Core::Vk::Context& instance) {
         .supports_shader_subgroup_clock = instance.IsShaderSubgroupClockSupported(),
         .supports_shader_stencil_export = instance.IsShaderStencilExportSupported(),
         .needs_manual_interpolation = instance.IsFragmentShaderBarycentricSupported() && driver == vk::DriverId::eNvidiaProprietary,
+        // NVIDIA cards without barycentrics (GTX 10 series and older) get exact integers from interpolated values another way, else objects flicker with
+        // noise (interpolated_integer_pass.cpp).
+        .needs_integer_interpolation_fix = !instance.IsFragmentShaderBarycentricSupported() && driver == vk::DriverId::eNvidiaProprietary,
         // issue 205: AMD's Windows driver also reorders shared memory accesses in the 64-thread lighting shaders without full barriers (wrongly lit screen
         // blocks). Same fix as HayatoG/tlg_pc PR 69 by gitt-ca.
         .needs_lds_barriers = driver == vk::DriverId::eNvidiaProprietary || driver == vk::DriverId::eAmdProprietary ||
