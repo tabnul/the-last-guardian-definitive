@@ -996,7 +996,17 @@ std::string LuaText(u64 string) {
 nlohmann::json TaskProfile(const Core::DebugServer::Params& p) {
     nlohmann::json j;
 #ifdef _WIN32
-    const u32 stacks_of = p.contains("stacks") ? static_cast<u32>(std::strtoul(p.at("stacks").c_str(), nullptr, 16)) : 0u; // a job's callback: its samples with the chain of callers
+    u32 stacks_of = p.contains("stacks") ? static_cast<u32>(std::strtoul(p.at("stacks").c_str(), nullptr, 16)) : 0u; // a job's callback: its samples with the chain of callers
+    if (p.contains("stacks") && p.at("stacks").find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) { // or a task by its name: its samples the same way
+        std::scoped_lock lock{task_names_mutex};
+        stacks_of = ~0u - 1; // (a name nobody has: no samples)
+        for (u32 id = 0; id < MaxTaskIds; ++id) {
+            if (task_names[id] == "Task:" + p.at("stacks") || task_names[id] == p.at("stacks")) {
+                stacks_of = id;
+                break;
+            }
+        }
+    }
     const bool lua = p.contains("lua"); // every sample inside the game's script machine, with the script functions that called each other
     auto stacks = nlohmann::json::array(), scripts = nlohmann::json::array();
     std::unordered_map<u64, u32> texts;
@@ -1236,7 +1246,7 @@ void RegisterEndpoint() {
         Core::DebugServer::Register("/test_layout",
                                     "K1 / K6 thread layout test: ?render=mask&backend=mask&engine=mask&havok=mask&other=mask (logical CPU bits), ?prio_<group>=-2..2 (thread priority), ?off=1; no arguments: the state",
                                     LayoutEndpoint);
-        Core::DebugServer::Register("/task_profile", "?seconds=8&hz=1000: samples every thread that runs engine task spans; per task the game-image addresses (spans file on); jobs by their callback; ?stacks=<callback, hex>: that job's samples with their callers",
+        Core::DebugServer::Register("/task_profile", "?seconds=8&hz=1000: samples every thread that runs engine task spans; per task the game-image addresses (spans file on); jobs by their callback; ?stacks=<callback, hex, or a task's name>: that job's or task's samples with their callers",
                                     TaskProfile);
         if (d_render.load() + d_resolver.load() + d_record.load() + d_gpu.load() + d_present.load() != 0 || !tasks_asked.empty()) {
             LOG_WARNING(Core, "TEST DELAY ON at start: render {} us, resolver {} us, record {} us, gpu {} us, present {} us, tasks '{}'", d_render.load(),
