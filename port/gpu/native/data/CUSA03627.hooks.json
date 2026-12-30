@@ -1718,6 +1718,13 @@
       "expect": "c745c003000000"
     },
     {
+      "name": "FrameCountSoldierTurn",
+      "ghidra": "0x1540050",
+      "mode": "mid",
+      "handler": "soldier_turn",
+      "expect": "4489a75c030000"
+    },
+    {
       "name": "LuaDumpLoadBuffer",
       "ghidra": "0x1e7e430",
       "mode": "mid",
