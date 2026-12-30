@@ -6,6 +6,9 @@
 //   waits for two wake-ups (40 to 110 us on Windows), also when the work was done long ago. Users: the surfaces around Trico (0x02331149, fetched in avoidWall), the paws' rays
 //   (0x021a194e), the bird head's rays (0x01a1b5e0), the pin channels (0x0161f13d). Ours: the errand goes to our workers; whoever fetches it either finds it done, waits awake for the
 //   rest, or does it himself when nobody has begun. The same function with the same arguments between the same two points, only on another thread.
+// Bit 2: Trico's variables that follow an animation clip (0x02336710). The game goes through all 391 of them for every clip that plays and searches each one's two names in the clip,
+//   under the clip's lock; a clip has a handful. Ours remembers for each clip which variables it has and where. Remembered with a copy of the clip's name lists, compared at every use.
+// Bit 4: the logarithm of a rotation (0x0201bac0) asks the C library four times for the same angle (once a lane, the last one thrown away). Ours asks once.
 
 #include "native/new_engine/trico_modules.h"
 
@@ -14,7 +17,10 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <memory>
 #include <string_view>
+#include <unordered_map>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -30,11 +36,13 @@
 #include "native/native_hooks.h"
 #include "native/new_engine/workers.h"
 
+#pragma clang fp contract(off) // (the game multiplies and adds in two steps)
+
 namespace Core::NewEngine::Modules {
 namespace {
 using namespace Core::NativeGuest;
 
-enum Bit : u32 { Errands = 1, AllBits = 1 };
+enum Bit : u32 { Errands = 1, Bindings = 2, QuatLog = 4, AllBits = 7 };
 // The switches, on a cache line of their own: nobody writes to it while the game runs
 struct alignas(64) Switches {
     std::atomic<bool> on{false}, check{false};
@@ -42,7 +50,7 @@ struct alignas(64) Switches {
 } switches;
 
 // The counters: each thread its own (one writer, no lock, no line shared), summed up in Report
-enum Counter : u32 { Checked, Differences, Sent, Fetched, DoneInTime, WaitedFor, OwnHands, WaitNs, WorkNs, Counters };
+enum Counter : u32 { Checked, Differences, Sent, Fetched, DoneInTime, WaitedFor, OwnHands, WaitNs, WorkNs, BindCalls, BindFound, BindBuilt, BindLeft, Logs, Counters };
 struct alignas(64) Counts {
     std::array<std::atomic<u64>, Counters> n{};
 };
@@ -65,6 +73,18 @@ u64 Sum(Counter what) {
 }
 bool Has(Bit bit) {
     return switches.on.load(std::memory_order_acquire) && (switches.bits.load(std::memory_order_relaxed) & bit) != 0;
+}
+std::array<std::atomic<u64>, 4> first_different{}; ///< which bit, where, two words of it
+std::atomic<bool> have_first{false};
+void Different(u64 what, u64 where, u64 theirs, u64 ours) {
+    Count(Differences);
+    if (!have_first.exchange(true)) {
+        first_different[0] = what, first_different[1] = where, first_different[2] = theirs, first_different[3] = ours;
+    }
+}
+template <class Fn>
+Fn Original(const char* name) {
+    return reinterpret_cast<Fn>(GuestHooks::OriginalEntry(name));
 }
 u64 NowNs() {
     return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -184,6 +204,365 @@ bool Install() {
     return WriteSlot(wait_at, reinterpret_cast<u64>(&WaitSema)) && WriteSlot(set_at, reinterpret_cast<u64>(&SetFlag)); // (the wait first: it has to be there when the first errand goes out)
 }
 std::atomic<bool> installed{false};
+
+// ---- bit 2: the variables that follow a clip ----
+// 0x02336710(step's length, owner, mode, stamp, source). [owner + 0x28] = the character's variables: + 0x68 table (0x58 bytes an entry), + 0x70 its count, + 0x188 the block they live in.
+//   entry: + 0 kind (2: a float that is blended when its source changes, 3 and 4: a whole number, 0 and 1: nothing), + 4 0 = in the block, + 0x18 where the value goes, + 0x20 and + 0x30
+//   the names' numbers (group, channel; made once, when the first owner of the class is made: 0x015e84d0), + 0x50 0 = in use, + 0x54 the float's record
+//   record: + 0 value, + 4 last value, + 8 stamp, + 0x10 last stamp, + 0x18 how far blended, + 0x1c speed, + 0x20 changed now, + 0x24 always blend, + 0x28 source just gone, + 0x2c blend time
+//   mode 0: every float back to its default; 1: from a clip; 2: blend. source: + 0 the clip, + 8 a list of curves that go before the clip's channels, + 0x10 the time
+//   clip: + 0x48 lock, + 0x98 {frames a second, , , frames}, + 0xa0 data, + 0xa8 the groups' names (+ 0xb0 count), + 0xc0 the channels' names
+using BindFn = void(PS4_SYSV_ABI*)(float, u64, u64, u64, u64);
+std::atomic<u32> names_made{1}; ///< raised whenever the game numbers a table's names anew
+u64 PS4_SYSV_ABI NamesMade(u64, u64, u64, u64, u64, u64, u64, u64) {
+    names_made.fetch_add(1);
+    return 0;
+}
+
+struct BindTable { ///< one table of the game's image, read once
+    u64 at = 0;
+    u32 count = 0, names = 0;
+    bool ours = false; ///< every entry in use lies in the block
+    u32 end = 0;       ///< bytes of the block that its entries touch
+    struct Float {
+        s32 record, value;
+    };
+    std::vector<Float> floats;                    ///< in the table's order
+    std::vector<std::pair<s32, u16>> by_channel; ///< the floats by their channel's name, for the curves
+};
+struct ClipPlan { ///< which entries of a table a clip has
+    u32 names = 0;
+    u64 table = 0;
+    std::vector<u8> groups, ranges, channels; ///< the clip's name lists as they were
+    struct Found {
+        u16 entry;
+        s32 channel;
+    };
+    std::vector<Found> found;
+};
+struct SpinGuard {
+    std::atomic<u32>& word;
+    explicit SpinGuard(std::atomic<u32>& w) : word{w} {
+        u32 tries = 0;
+        while (word.exchange(1, std::memory_order_acquire) != 0) {
+            Backoff(tries);
+        }
+    }
+    ~SpinGuard() {
+        word.store(0, std::memory_order_release);
+    }
+};
+std::atomic<u32> bind_lock{0};
+std::vector<std::unique_ptr<BindTable>> bind_tables;            // (under bind_lock, like the next)
+std::unordered_map<u64, std::unique_ptr<ClipPlan>> bind_clips; ///< by clip
+constexpr std::size_t MostClips = 1024;
+
+const BindTable& TableOf(u64 at, u32 count, u32 names) {
+    for (auto& t : bind_tables) {
+        if (t->at == at && t->count == count) {
+            if (t->names == names) {
+                return *t;
+            }
+            t = std::make_unique<BindTable>();
+            break;
+        }
+    }
+    auto t = std::make_unique<BindTable>();
+    t->at = at, t->count = count, t->names = names, t->ours = true;
+    for (u32 i = 0; i < count; ++i) {
+        const u64 e = at + 0x58ull * i;
+        if (R<u32>(e + 0x50) != 0) {
+            continue;
+        }
+        if (R<u32>(e + 4) != 0 || i > 0xffff) {
+            t->ours = false;
+            break;
+        }
+        const s32 value = R<s32>(e + 0x18), record = R<s32>(e + 0x54);
+        const u32 kind = R<u32>(e);
+        if (kind == 2) {
+            t->floats.push_back({record, value});
+            t->by_channel.emplace_back(R<s32>(R<u64>(e + 0x30)), static_cast<u16>(i));
+            t->end = std::max({t->end, static_cast<u32>(record) + 0x30, static_cast<u32>(value) + 4});
+        } else if (kind == 3 || kind == 4) {
+            t->end = std::max(t->end, static_cast<u32>(value) + 4);
+        }
+    }
+    std::stable_sort(t->by_channel.begin(), t->by_channel.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::erase_if(bind_tables, [&](const auto& o) { return o->at == 0; });
+    return *bind_tables.emplace_back(std::move(t));
+}
+bool SameBytes(const std::vector<u8>& kept, u64 at, u64 bytes) {
+    return kept.size() == bytes && std::memcmp(kept.data(), reinterpret_cast<const void*>(at), bytes) == 0;
+}
+/// 0x01ca16f0 for every entry of the table at once (the caller has the clip's lock and has seen that it has data)
+void FindAll(ClipPlan& plan, u64 clip, const BindTable& table) {
+    const u64 data = R<u64>(clip + 0xa0), groups = R<u64>(clip + 0xa8), ranges = data + R<u32>(data + 8), channels = R<u64>(clip + 0xc0);
+    const u32 n = R<u32>(clip + 0xb0);
+    u32 last = 0;
+    for (u32 g = 0; g < n; ++g) {
+        if (const u32 many = R<u16>(ranges + 8ull * g + 6); many != 0) {
+            last = std::max(last, u32{R<u16>(ranges + 8ull * g + 4)} + many);
+        }
+    }
+    const auto keep = [](std::vector<u8>& to, u64 at, u64 bytes) { to.assign(reinterpret_cast<const u8*>(at), reinterpret_cast<const u8*>(at) + bytes); };
+    keep(plan.groups, groups, 4ull * n), keep(plan.ranges, ranges, 8ull * n), keep(plan.channels, channels, 4ull * last);
+    plan.names = table.names, plan.table = table.at, plan.found.clear();
+    for (u32 i = 0; i < table.count; ++i) {
+        const u64 e = table.at + 0x58ull * i;
+        if (const u32 kind = R<u32>(e); R<u32>(e + 0x50) != 0 || kind < 2 || kind > 4) {
+            continue;
+        }
+        const s32 group = R<s32>(R<u64>(e + 0x20)), channel = R<s32>(R<u64>(e + 0x30));
+        for (u32 g = 0; g < n; ++g) {
+            if (R<s32>(groups + 4ull * g) != group) {
+                continue;
+            }
+            const u32 first = R<u16>(ranges + 8ull * g + 4), many = R<u16>(ranges + 8ull * g + 6);
+            for (u32 k = 0; k < many; ++k) {
+                if (R<s32>(channels + 4ull * (first + k)) == channel) {
+                    plan.found.push_back({static_cast<u16>(i), static_cast<s32>(first + k)});
+                    break;
+                }
+            }
+            break; // (the first group of that name, found in it or not)
+        }
+    }
+    Count(BindBuilt);
+}
+/// The clip's plan (nullptr: the clip has no data and so no channel). The clip's lock is held only for the comparison, as in the game
+const ClipPlan* PlanOf(u64 clip, const BindTable& table) {
+    if (R<u64>(clip + 0xa0) == 0) {
+        return nullptr;
+    }
+    std::atomic_ref<u32> lock(*reinterpret_cast<u32*>(clip + 0x48));
+    u32 tries = 0;
+    for (u32 open = 0; !lock.compare_exchange_strong(open, 1); open = 0) {
+        Backoff(tries);
+    }
+    if (bind_clips.size() > MostClips) {
+        bind_clips.clear();
+    }
+    auto& kept = bind_clips[clip];
+    const u64 data = R<u64>(clip + 0xa0);
+    const u32 n = R<u32>(clip + 0xb0);
+    const ClipPlan* plan = nullptr;
+    if (data != 0) {
+        if (kept == nullptr) {
+            kept = std::make_unique<ClipPlan>();
+        }
+        if (kept->names != table.names || kept->table != table.at || !SameBytes(kept->groups, R<u64>(clip + 0xa8), 4ull * n) || !SameBytes(kept->ranges, data + R<u32>(data + 8), 8ull * n) ||
+            std::memcmp(kept->channels.data(), reinterpret_cast<const void*>(R<u64>(clip + 0xc0)), kept->channels.size()) != 0) {
+            FindAll(*kept, clip, table);
+        }
+        plan = kept.get();
+    }
+    u32 held = 1;
+    lock.compare_exchange_strong(held, 0);
+    return plan;
+}
+/// 0x02129ec0: one float's blend from its last value when the stamp has changed
+void Blend(u64 record, u64 value_at, float step) {
+    W<u32>(record + 0x20, 0);
+    const u64 stamp = R<u64>(record + 8), last_stamp = R<u64>(record + 0x10), none = ~0ull;
+    W<u32>(record + 0x28, stamp == none && last_stamp != none);
+    const bool always = R<u32>(record + 0x24) != 0;
+    if (stamp == none && !always) {
+        W<u32>(record, 0), W<u32>(record + 4, 0), W<u64>(record + 8, none), W<u64>(record + 0x10, none), W<u32>(record + 0x18, 0), W<u32>(record + 0x20, 0);
+        const float time = R<float>(record + 0x2c);
+        W<float>(record + 0x1c, time < 0.f || time > 0.f ? 1.f / time : 0.f);
+        return;
+    }
+    if (last_stamp == none && !always) {
+        W<float>(record + 0x18, 1.f);
+    } else {
+        float share = R<float>(record + 0x18);
+        const bool changed = last_stamp != stamp;
+        if (changed) {
+            share = 0.f;
+            W<float>(record + 0x18, 0.f), W<u32>(record + 0x20, 1);
+        }
+        if (changed || share < 1.f) {
+            const float speed = R<float>(record + 0x1c);
+            if (!(speed < 0.f || speed > 0.f)) {
+                share = 1.f;
+                W<float>(record + 0x18, 1.f);
+            } else if (!changed) {
+                const float more = speed * step;
+                share = more + share;
+                share = share >= 0.f ? (share >= 1.f ? 1.f : share) : 0.f;
+                W<float>(record + 0x18, share);
+            }
+            const float before = (1.f - share) * R<float>(record + 4), now = share * R<float>(record);
+            W<float>(record, before + now);
+        }
+    }
+    W<u32>(value_at, R<u32>(record)), W<u32>(record + 4, R<u32>(record)), W<u64>(record + 0x10, R<u64>(record + 8));
+}
+/// Mode 1: what the clip (and the curves that go before it) says, into the block at `to` (the character's own is at `block`)
+void FromClip(const BindTable& table, u64 to, u64 block, u64 stamp, u64 source) {
+    const u64 clip = R<u64>(source);
+    if (clip == 0) {
+        return;
+    }
+    const ClipPlan* const plan = PlanOf(clip, table);
+    static thread_local std::vector<std::pair<u16, u64>> curves; ///< entry, curve
+    curves.clear();
+    if (const u64 list = R<u64>(source + 8); list != 0) {
+        for (u32 i = 0, n = R<u32>(list + 8); i < n; ++i) {
+            const u64 item = R<u64>(R<u64>(list) + 8ull * i);
+            const s32 name = R<s32>(item + 0x24);
+            for (auto it = std::lower_bound(table.by_channel.begin(), table.by_channel.end(), name, [](const auto& a, s32 b) { return a.first < b; });
+                 it != table.by_channel.end() && it->first == name; ++it) {
+                if (std::none_of(curves.begin(), curves.end(), [&](const auto& c) { return c.first == it->second; })) { // (the first one of that name counts)
+                    curves.emplace_back(it->second, R<u64>(item + 0x28));
+                }
+            }
+        }
+        std::sort(curves.begin(), curves.end());
+    }
+    float last;
+    const u32 low = static_cast<u32>(block); // (what the game's variable holds before the first value: half a pointer)
+    std::memcpy(&last, &low, 4);
+    const float time = R<float>(source + 0x10);
+    std::size_t c = 0, f = 0;
+    const std::size_t many = plan != nullptr ? plan->found.size() : 0;
+    while (c < curves.size() || f < many) {
+        const bool curve = c < curves.size() && (f >= many || curves[c].first <= plan->found[f].entry);
+        const u32 entry = curve ? curves[c].first : plan->found[f].entry;
+        const u64 e = table.at + 0x58ull * entry;
+        if (curve) {
+            last = reinterpret_cast<float(PS4_SYSV_ABI*)(float, u64)>(Global(0x0120ce20))(time * 30.f, curves[c].second);
+            f += f < many && plan->found[f].entry == entry;
+            ++c;
+        } else {
+            const u64 info = R<u64>(clip + 0x98), data = R<u64>(clip + 0xa0);
+            const u32 channel = static_cast<u32>(plan->found[f++].channel), kind = R<u32>(e);
+            const s32 frames = R<s32>(info + 0xc);
+            const bool filled = frames > 0 && R<u32>(data + 4) != 0;
+            if (!filled && kind != 2) {
+                continue;
+            }
+            if (filled) {
+                const float at = static_cast<float>(R<s32>(info)) * time;
+                const u32 frame = static_cast<u32>(static_cast<u64>(_mm_cvttss_si64(_mm_set_ss(at)))), end = static_cast<u32>(frames) - 1;
+                const u64 head = data + R<u32>(data + 0xc) + 0x10ull * channel;
+                const s64 offset = R<s16>(head + 6); // (below 0: one value for the whole clip, at + 8)
+                const u64 lines = data + static_cast<u64>(offset) + R<u32>(data + 0x10);
+                const u32 line = R<u32>(data + 0x14);
+                if (kind != 2) {
+                    const s8 number = offset < 0 ? R<s8>(head + 8) : R<s8>(lines + std::min(frame, end) * line);
+                    W<s32>(to + static_cast<s64>(R<s32>(e + 0x18)), number);
+                    continue;
+                }
+                const float a = offset < 0 ? R<float>(head + 8) : R<float>(lines + std::min(frame, end) * line);
+                const float b = offset < 0 ? a : R<float>(lines + std::min(frame + 1, end) * line);
+                const float part = at - static_cast<float>(static_cast<s64>(u64{frame}));
+                const float way = (b - a) * part;
+                last = way + a;
+            }
+        }
+        const u64 record = to + static_cast<s64>(R<s32>(e + 0x54));
+        W<float>(record, last), W<u64>(record + 8, stamp);
+        Count(BindFound);
+    }
+}
+void PS4_SYSV_ABI Bind(float step, u64 owner, u64 mode_at, u64 stamp, u64 source) {
+    static const BindFn game = Original<BindFn>("TricoBindings");
+    if (!Has(Bindings)) {
+        return game(step, owner, mode_at, stamp, source);
+    }
+    const u64 variables = R<u64>(owner + 0x28);
+    const u32 count = R<u32>(variables + 0x70), mode = R<u32>(mode_at);
+    if (count == 0) {
+        return;
+    }
+    const u64 block = R<u64>(variables + 0x188);
+    std::unique_ptr<u8[]> copy; // (check: ours into a copy of the block, the game's into the block itself)
+    u64 to = block;
+    u32 bytes = 0;
+    {
+        const SpinGuard guard{bind_lock};
+        const BindTable& table = TableOf(R<u64>(variables + 0x68), count, names_made.load());
+        if (table.ours && mode <= 2) {
+            Count(BindCalls);
+            if (switches.check.load(std::memory_order_relaxed)) {
+                bytes = table.end;
+                copy = std::make_unique<u8[]>(bytes);
+                std::memcpy(copy.get(), reinterpret_cast<const void*>(block), bytes);
+                to = reinterpret_cast<u64>(copy.get());
+            }
+            if (mode == 1) {
+                FromClip(table, to, block, stamp, source);
+            } else {
+                for (const BindTable::Float& f : table.floats) {
+                    const u64 record = to + static_cast<s64>(f.record), value = to + static_cast<s64>(f.value);
+                    if (mode == 0) {
+                        W<u32>(record, R<u32>(value)), W<u64>(record + 8, ~0ull);
+                    } else {
+                        Blend(record, value, step);
+                    }
+                }
+            }
+            if (copy == nullptr) {
+                return;
+            }
+        } else {
+            Count(BindLeft);
+        }
+    }
+    game(step, owner, mode_at, stamp, source);
+    if (copy != nullptr) {
+        Count(Checked);
+        for (u32 i = 0; i + 4 <= bytes; i += 4) {
+            if (const u32 theirs = R<u32>(block + i), ours = R<u32>(to + i); theirs != ours) {
+                Different(Bindings, u64{mode} << 32 | i, theirs, ours);
+                break;
+            }
+        }
+    }
+}
+
+// ---- bit 4: the logarithm of a rotation ----
+using LogFn = void(PS4_SYSV_ABI*)(u64, u64);
+/// 0x0201bac0(out, rotation): the vector part times (angle / length), the angle = atan2f(length, w), after the sign that makes w positive (each lane by its own zero in the image)
+void Log(u64 out, u64 in) {
+    const __m128 q = _mm_loadu_ps(reinterpret_cast<const float*>(in)), w = _mm_shuffle_ps(q, q, 0xff);
+    const __m128 keep = _mm_cmpge_ps(w, _mm_loadu_ps(reinterpret_cast<const float*>(Global(0x06af7610))));
+    const __m128 v = _mm_xor_ps(q, _mm_andnot_ps(keep, _mm_set1_ps(-0.f)));
+    const float x = R<float>(in), y = R<float>(in + 4), z = R<float>(in + 8), xx = x * x, yy = y * y, zz = z * z, xy = yy + xx, square = xy + zz;
+    __m128 result = v;
+    if (square > R<float>(Global(0x024f29e0))) {
+        const __m128 s = _mm_max_ps(_mm_set1_ps(square), _mm_setzero_ps()), root = _mm_rsqrt_ps(s); // (one step of Newton behind the processor's approximation)
+        const __m128 one = _mm_mul_ps(_mm_add_ps(_mm_mul_ps(_mm_mul_ps(root, root), s), _mm_set1_ps(-3.f)), _mm_mul_ps(root, _mm_set1_ps(-.5f)));
+        const float angle = reinterpret_cast<float(PS4_SYSV_ABI*)(float, float)>(R<u64>(Global(0x02700860)))(_mm_cvtss_f32(one) * square, _mm_cvtss_f32(_mm_shuffle_ps(v, v, 0xff)));
+        result = _mm_mul_ps(_mm_set1_ps(angle), _mm_mul_ps(v, one));
+    }
+    alignas(16) float r[4];
+    _mm_store_ps(r, result);
+    std::memcpy(reinterpret_cast<void*>(out), r, 12);
+    W<u32>(out + 12, 0);
+}
+void PS4_SYSV_ABI RotationLog(u64 out, u64 in) {
+    static const LogFn game = Original<LogFn>("QuatLog");
+    if (!Has(QuatLog)) {
+        return game(out, in);
+    }
+    if (switches.check.load(std::memory_order_relaxed)) {
+        alignas(16) u32 ours[4];
+        Log(reinterpret_cast<u64>(ours), in);
+        game(out, in);
+        Count(Checked), Count(Logs);
+        for (u32 i = 0; i < 4; ++i) {
+            if (const u32 theirs = R<u32>(out + 4ull * i); theirs != ours[i]) {
+                Different(QuatLog, i, theirs, ours[i]);
+                break;
+            }
+        }
+        return;
+    }
+    Log(out, in);
+}
 } // namespace
 
 void Switch(bool wanted) {
@@ -204,8 +583,12 @@ void SetCheck(bool wanted) {
 void SetBits(u32 wanted) {
     switches.bits.store(wanted & AllBits);
 }
-u64 FindHandler(const char*) {
-    return 0;
+u64 FindHandler(const char* name) {
+    const std::string_view n{name};
+    return n == "new_engine_modules_bind"    ? reinterpret_cast<u64>(&Bind)
+           : n == "new_engine_modules_names" ? reinterpret_cast<u64>(&NamesMade)
+           : n == "new_engine_modules_log"   ? reinterpret_cast<u64>(&RotationLog)
+                                             : 0;
 }
 nlohmann::json Report() {
     const u64 sent = Sum(Sent), waited = Sum(WaitedFor);
@@ -213,7 +596,10 @@ nlohmann::json Report() {
             {"errands",
              {{"installed", installed.load()}, {"sent", sent}, {"fetched", Sum(Fetched)}, {"done_in_time", Sum(DoneInTime)}, {"waited_for", waited}, {"own_hands", Sum(OwnHands)},
               {"wait_us_each", waited != 0 ? static_cast<double>(Sum(WaitNs)) / 1000. / static_cast<double>(waited) : 0.},
-              {"work_us_each", sent != 0 ? static_cast<double>(Sum(WorkNs)) / 1000. / static_cast<double>(sent) : 0.}}}};
+              {"work_us_each", sent != 0 ? static_cast<double>(Sum(WorkNs)) / 1000. / static_cast<double>(sent) : 0.}}},
+            {"bindings", {{"calls", Sum(BindCalls)}, {"values", Sum(BindFound)}, {"clips_read", Sum(BindBuilt)}, {"left_to_the_game", Sum(BindLeft)}}},
+            {"logs_checked", Sum(Logs)},
+            {"first_different", {first_different[0].load(), first_different[1].load(), first_different[2].load(), first_different[3].load()}}};
 }
 
 } // namespace Core::NewEngine::Modules
