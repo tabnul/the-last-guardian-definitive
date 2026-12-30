@@ -249,12 +249,15 @@ nlohmann::json Native(const Params&) {
     return j;
 }
 
-nlohmann::json Threads(const Params&) {
+nlohmann::json Threads(const Params& params) {
     static VideoCore::ThreadUsageSampler sampler;
     static std::mutex mutex;
     std::scoped_lock lk{mutex};
     double total = 0.0;
-    const auto usage = sampler.Sample(&total);
+    // ?all=1: every thread; else the 14 busiest of 3 % or more
+    const auto it = params.find("all");
+    const bool all = it != params.end() && it->second == "1";
+    const auto usage = all ? sampler.Sample(&total, 0.0, static_cast<size_t>(-1)) : sampler.Sample(&total);
     nlohmann::json j;
     j["note"] = "percent of one core since the previous call of this endpoint";
     j["total_percent"] = total;
@@ -664,7 +667,7 @@ void RegisterBuiltins() {
                  }
                  return Core::NativeZPassGen::Report();
              });
-    Register("/threads", "CPU use of the busiest threads since the previous call", Threads);
+    Register("/threads", "CPU use of the busiest threads since the previous call; ?all=1: of every thread", Threads);
     Register("/memory", "?addr=0x..&size=N (max 65536): guest memory as hex", Memory);
     Register("/log", "?lines=N&filter=text&file=shad_log.txt: tail of a log file", Log);
     Register("/profile",
