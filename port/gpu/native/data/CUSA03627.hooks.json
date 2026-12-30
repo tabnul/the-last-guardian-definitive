@@ -3932,6 +3932,20 @@
       "mode": "mid",
       "handler": "new_engine_anim_pin_hand_over",
       "expect": "c5f81045c0"
+    },
+    {
+      "name": "TricoBindings",
+      "ghidra": "0x2336710",
+      "mode": "replace",
+      "handler": "new_engine_modules_bind",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "TricoBindingNames",
+      "ghidra": "0x15e84d0",
+      "mode": "call",
+      "handler": "new_engine_modules_names",
+      "expect": "554889e541574156"
     }
   ]
 }
