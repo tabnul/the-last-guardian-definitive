@@ -86,6 +86,7 @@ std::string rare_snapshot_kind; // the tag of the snapshot the next pass of the 
 std::mutex lifecycle_mutex;
 std::mutex published_mutex;
 std::map<std::string, nlohmann::json> published;
+std::map<std::string, std::function<nlohmann::json()>> providers; ///< under published_mutex
 
 const auto start_time = std::chrono::steady_clock::now();
 std::atomic<u64> presents{0};
@@ -556,6 +557,14 @@ nlohmann::json Periodic(const Params&) {
 }
 
 nlohmann::json Stats(const Params&) {
+    std::map<std::string, std::function<nlohmann::json()>> make; // (called without the lock: one may wait for the next picture)
+    {
+        std::scoped_lock lk{published_mutex};
+        make = providers;
+    }
+    for (const auto& [group, provider] : make) {
+        Publish(group, provider());
+    }
     std::scoped_lock lk{published_mutex};
     nlohmann::json j = nlohmann::json::object();
     for (const auto& [group, value] : published) {
@@ -766,6 +775,11 @@ void RecordPeriodic(const std::string& name, double cost_ms) {
 void Publish(const std::string& group, nlohmann::json value) {
     std::scoped_lock lk{published_mutex};
     published[group] = std::move(value);
+}
+
+void Provide(const std::string& group, std::function<nlohmann::json()> make) {
+    std::scoped_lock lk{published_mutex};
+    providers[group] = std::move(make);
 }
 
 void NotePresent() {
