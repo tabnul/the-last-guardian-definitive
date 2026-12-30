@@ -149,6 +149,15 @@ bool On() {
                 if (const auto it = p.find("spin"); it != p.end()) {
                     Workers::SetSpin(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 10)));
                 }
+                if (const auto it = p.find("wake"); it != p.end()) {
+                    Workers::SetWake(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 0)));
+                }
+                if (const auto it = p.find("hold"); it != p.end()) {
+                    Workers::SetHold(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 10)));
+                }
+                if (const auto it = p.find("hold_us"); it != p.end()) {
+                    Workers::SetHoldUs(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 10)));
+                }
                 if (const auto it = p.find("rounds"); it != p.end()) {
                     Bodies::SetRounds(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 0)));
                 }

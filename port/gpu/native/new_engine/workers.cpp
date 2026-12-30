@@ -60,6 +60,31 @@ u64 NowNs() {
     return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
+// ---- how sleepers are called, and what it takes them (see SetWake in workers.h) ----
+constexpr u32 WakeForAll = 1, WakeOnward = 2, WakeHold = 4;
+std::atomic<u32> wake_bits{FromEnv("TLG_NE_WAKE", 0)}, hold_workers{2}, hold_us{200}, holding{0};
+/// Times in us: under 2, 5, 10, 20, 40, 80, 160, 320, and longer
+struct Times {
+    static constexpr std::array<u32, 8> Under{2, 5, 10, 20, 40, 80, 160, 320};
+    std::array<std::atomic<u64>, 9> counts{};
+    void Add(u64 ns) {
+        u32 i = 0;
+        while (i < Under.size() && ns >= u64{Under[i]} * 1000) {
+            ++i;
+        }
+        counts[i].fetch_add(1, std::memory_order_relaxed);
+    }
+    nlohmann::json Report() const {
+        nlohmann::json j = nlohmann::json::array();
+        for (const auto& n : counts) {
+            j.push_back(n.load());
+        }
+        return j;
+    }
+};
+Times woke_after, piece_after, first_helper_after; ///< sleeper chosen -> running; piece put -> begun; shared-out call -> its first helper
+std::atomic<u64> at_put{0}, at_put_looking{0}, at_put_asleep{0}, at_put_nobody_looking{0}, spun_ns{0}, held_ns{0};
+
 // ---- the queues ----
 /// Bit s of has[level]: seat s has something of this level. Set and cleared under that queue's lock
 std::array<std::atomic<u32>, Levels> has{};
@@ -115,6 +140,7 @@ struct alignas(64) Queue {
 struct alignas(64) Seat {
     std::array<Queue, Levels> queues{};
     alignas(64) std::atomic<u32> word{0}; ///< 1: somebody woke this one
+    std::atomic<u64> roused_ns{0};        ///< when
     std::atomic<u64> since{0};            ///< asleep since
 #if !defined(__linux__) && !defined(_WIN32)
     std::mutex mutex;
@@ -178,6 +204,7 @@ void Asleep(Seat& s, u32 most_us) {
 #endif
 }
 void Rouse(Seat& s) {
+    s.roused_ns.store(NowNs(), std::memory_order_relaxed);
     s.word.store(1, std::memory_order_release);
 #ifdef __linux__
     syscall(SYS_futex, reinterpret_cast<u32*>(&s.word), FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
@@ -244,7 +271,7 @@ bool MayRun(u64 job) {
     const u64 word = R<u64>(job + 0x18);
     return word == 0 || (std::atomic_ref<u32>(*reinterpret_cast<u32*>(word)).load(std::memory_order_acquire) & R<u32>(job + 0x20)) == 0;
 }
-void Queued(u64 entry, u32 level) {
+void Queued(u64 entry, u32 level, bool news = true) {
     const u32 seat = t_seat >= 0 ? static_cast<u32>(t_seat) : Outside;
     if (seat == Outside) {
         c_outside.fetch_add(1, std::memory_order_relaxed);
@@ -255,7 +282,9 @@ void Queued(u64 entry, u32 level) {
         spilled.store(static_cast<u32>(spill.size()), std::memory_order_seq_cst);
         c_spilled.fetch_add(1, std::memory_order_relaxed);
     }
-    News();
+    if (news) {
+        News();
+    }
 }
 u32 LevelOfJob(u64 job) {
     if (const u64 task = R<u64>(job); task != 0) {
@@ -383,6 +412,9 @@ void Duty(s32 kind) {
 u64 RunEntry(u64 entry, u64 system, u64 tcb, u32 me) {
     if ((entry & 1) != 0) {
         Work* const work = reinterpret_cast<Work*>(entry & ~u64{1});
+        if (work->handed_ns != 0) {
+            piece_after.Add(NowNs() - work->handed_ns);
+        }
         const u64 before = R<u64>(tcb - 0x18);
         W<u64>(tcb - 0x18, work->task);
         work->run(work);
@@ -406,38 +438,64 @@ u64 RunEntry(u64 entry, u64 system, u64 tcb, u32 me) {
     return std::exchange(t_mine, u64{0});
 }
 /// This thread was looking and has taken an entry (or somebody else was faster): with more left and nobody else looking, one more is called
-void Taken() {
+void Taken(bool got) {
     if (t_looking) {
         t_looking = false;
         if (looking.fetch_sub(1, std::memory_order_seq_cst) == 1 && Anything()) {
             Wake(1);
         }
+    } else if (got && (wake_bits.load(std::memory_order_relaxed) & WakeOnward) != 0 && looking.load(std::memory_order_seq_cst) == 0 &&
+               idle.load(std::memory_order_relaxed) != 0 && Anything()) {
+        Wake(1);
     }
 }
 /// Nothing to do: awake for a moment while a step runs, then asleep until there is news. `done` (main thread): news too. `works` false: this thread takes no jobs, only `done` counts
 void Rest(u32 me, u64 system, bool (*done)(), bool works = true) {
     Seat& s = seats[me];
     const u32 of_main = me == MainSeat ? main_spin_us.load(std::memory_order_relaxed) : ~0u;
-    if (const u32 most = of_main != ~0u ? of_main : spin_us.load(std::memory_order_relaxed); most != 0 && InStep()) {
+    u32 most = of_main != ~0u ? of_main : spin_us.load(std::memory_order_relaxed);
+    bool held = false; // this one stays awake longer: one of the few that are there for the next small piece
+    if (works && me != MainSeat && (wake_bits.load(std::memory_order_relaxed) & WakeHold) != 0 && InStep()) {
+        if (holding.fetch_add(1, std::memory_order_seq_cst) < hold_workers.load(std::memory_order_relaxed)) {
+            held = true, most = std::max(most, hold_us.load(std::memory_order_relaxed));
+        } else {
+            holding.fetch_sub(1, std::memory_order_seq_cst);
+        }
+    }
+    if (most != 0 && InStep()) {
         if (works) {
             t_looking = true;
             looking.fetch_add(1, std::memory_order_seq_cst);
         }
-        const u64 end = NowNs() + u64{most} * 1000;
+        const u64 from = NowNs(), end = from + u64{most} * 1000;
+        const auto spun = [&] {
+            const u64 ns = NowNs() - from;
+            spun_ns.fetch_add(ns, std::memory_order_relaxed);
+            if (held) {
+                held_ns.fetch_add(ns, std::memory_order_relaxed);
+                holding.fetch_sub(1, std::memory_order_seq_cst);
+                held = false;
+            }
+        };
         do {
             for (u32 i = 0; i < 24; ++i) {
                 _mm_pause();
             }
             if ((works && Anything(me)) || (done != nullptr && done())) {
+                spun();
                 Bump(s.spins_won);
                 return; // (still counted as looking until it has taken something: Taken)
             }
-        } while (NowNs() < end);
+        } while (NowNs() < end && (!held || InStep()));
+        spun();
         if (works) {
             t_looking = false;
             looking.fetch_sub(1, std::memory_order_seq_cst);
         }
         Bump(s.spins_lost);
+    }
+    if (held) { // (the step ended meanwhile)
+        holding.fetch_sub(1, std::memory_order_seq_cst);
     }
     bool looks = false; // this one looks at the jobs that lie aside
     if (works && aside_untold.load(std::memory_order_seq_cst) != 0) {
@@ -459,6 +517,9 @@ void Rest(u32 me, u64 system, bool (*done)(), bool works = true) {
             }
         }
         Asleep(s, looks ? LookUs : aside_count.load(std::memory_order_relaxed) != 0 ? 2000 : 100000); // (2 ms: a net under those who should have told)
+        if (s.word.load(std::memory_order_acquire) != 0) {
+            woke_after.Add(NowNs() - s.roused_ns.load(std::memory_order_relaxed));
+        }
         if (worker) {
             std::atomic_ref<s32>(*reinterpret_cast<s32*>(system + 0x110)).fetch_add(1);
         }
@@ -527,9 +588,49 @@ void Post(u64 job) {
     }
     Queued(job, level);
 }
-void Put(Work* work) {
+namespace {
+void PutPiece(Work* work, bool news) {
     c_put.fetch_add(1, std::memory_order_relaxed);
-    Queued(reinterpret_cast<u64>(work) | 1, work->task != 0 ? Plan::LevelOf(work->task) : std::min(work->level, Levels - 1));
+    const u32 look = static_cast<u32>(std::max(looking.load(std::memory_order_relaxed), 0));
+    at_put.fetch_add(1, std::memory_order_relaxed);
+    at_put_looking.fetch_add(look, std::memory_order_relaxed);
+    at_put_nobody_looking.fetch_add(look == 0 ? 1 : 0, std::memory_order_relaxed);
+    at_put_asleep.fetch_add(std::popcount(idle.load(std::memory_order_relaxed) & ~(1u << MainSeat)), std::memory_order_relaxed);
+    work->handed_ns = NowNs();
+    Queued(reinterpret_cast<u64>(work) | 1, work->task != 0 ? Plan::LevelOf(work->task) : std::min(work->level, Levels - 1), news);
+}
+} // namespace
+
+void Put(Work* work) {
+    PutPiece(work, true);
+}
+void PutMany(Work* const* works, u32 n) {
+    const bool together = (wake_bits.load(std::memory_order_relaxed) & WakeForAll) != 0;
+    for (u32 k = 0; k < n; ++k) {
+        PutPiece(works[k], !together);
+    }
+    if (together) {
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        const u32 look = static_cast<u32>(std::max(looking.load(std::memory_order_seq_cst), 0));
+        if (n > look) {
+            Wake(n - look);
+        }
+    }
+}
+void EachBegan(u64 handed_ns) {
+    first_helper_after.Add(NowNs() - handed_ns);
+}
+u64 Clock() {
+    return NowNs();
+}
+void SetWake(u32 bits) {
+    wake_bits.store(bits);
+}
+void SetHold(u32 workers) {
+    hold_workers.store(std::min(workers, MostWorkers));
+}
+void SetHoldUs(u32 us) {
+    hold_us.store(std::min(us, 5000u));
 }
 bool TakeKeepRight() {
     return std::exchange(t_right, false);
@@ -568,7 +669,7 @@ void Loop(u64 system, u64 tcb, s32 kind) {
         } else {
             entry = Find(me);
         }
-        Taken();
+        Taken(entry != 0);
         if (entry == 0) {
             if (R<u32>(system + 0x118) != 0) {
                 break;
@@ -584,7 +685,7 @@ void Loop(u64 system, u64 tcb, s32 kind) {
         W<u64>(tcb - 0x40, 0); // (no allocator chosen by the job before)
         next = RunEntry(entry, system, tcb, me);
     }
-    Taken();
+    Taken(false);
     t_seat = -1;
     seated.fetch_and(~(1u << me));
     for (u32 level = 0; level < Levels; ++level) { // (nothing left behind in this seat)
@@ -606,7 +707,7 @@ void HelpUntil(u64 system, bool (*done)()) {
     while (next != 0 || !done()) {
         u64 entry = std::exchange(next, u64{0});
         entry = entry != 0 || !works ? entry : Find(MainSeat);
-        Taken();
+        Taken(entry != 0);
         if (entry == 0) {
             Rest(MainSeat, system, done, works);
             if (NowNs() - quiet_since > 3'000'000'000ull) { // (a step takes some 10 ms: this one hangs)
@@ -626,7 +727,7 @@ void HelpUntil(u64 system, bool (*done)()) {
         next = RunEntry(entry, system, tcb, MainSeat);
         c_main_jobs.fetch_add(1, std::memory_order_relaxed);
     }
-    Taken();
+    Taken(false);
     W<u64>(tcb - 0x18, task), W<u64>(tcb - 0x40, allocator);
     W<u8>(tcb - 0x48, rights);
 }
@@ -647,6 +748,11 @@ nlohmann::json Report() {
     j["aside"] = {{"put", c_parked.load()}, {"back", c_unparked.load()}, {"told", c_told.load()}, {"found_without_being_told", c_untold.load()}, {"now", aside_count.load()}, {"what", WhatIsAside()}};
     j["spilled"] = c_spilled.load(), j["main_thread_jobs"] = c_main_jobs.load(), j["steps_that_hung"] = c_hangs.load();
     j["each"] = {{"asked", each_asked.load()}, {"alone", each_alone.load()}, {"pieces", each_pieces.load()}, {"by_helpers", each_by_helpers.load()}, {"came_late", each_late.load()}};
+    j["wake"] = {{"bits", wake_bits.load()}, {"hold", hold_workers.load()}, {"hold_us", hold_us.load()}};
+    j["us_under"] = Times::Under;
+    j["woke_after"] = woke_after.Report(), j["piece_began_after"] = piece_after.Report(), j["first_helper_after"] = first_helper_after.Report();
+    j["at_put"] = {{"pieces", at_put.load()}, {"lookers", at_put_looking.load()}, {"asleep", at_put_asleep.load()}, {"nobody_looking", at_put_nobody_looking.load()}};
+    j["spun_ms"] = spun_ns.load() / 1000000, j["held_ms"] = held_ns.load() / 1000000;
     j["asleep_now"] = fmt::format("{:b}", idle.load());
     for (u32 s = 0; s < Outside; ++s) {
         if (s != MainSeat && (seated.load() >> s & 1) == 0) {
