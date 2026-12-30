@@ -11,7 +11,7 @@ cd -- "$(dirname -- "$0")/../.."
 # shellcheck source=../port.env
 source packaging/port.env
 source ./msys2-env.sh
-[[ -f out/tlg-probe.exe && -f out/tlg-gpu-capabilities.exe && -f out/tlg-play.exe && -f out/tlg-pad-tool.exe && -f out/tlg-music-tool.exe ]] || { echo 'Build first: bash build.sh' >&2; exit 1; }
+[[ -f out/tlg-probe.exe && -f out/tlg-shader-build.exe && -f out/tlg-gpu-capabilities.exe && -f out/tlg-play.exe && -f out/tlg-pad-tool.exe && -f out/tlg-music-tool.exe ]] || { echo 'Build first: bash build.sh' >&2; exit 1; }
 name=${TLG_PACKAGE_NAME:-$PORT_SLUG-windows-x86_64}
 
 python=${WINPYTHON:-}
@@ -47,8 +47,9 @@ mkdir -p "$dest/out" "$dest/launcher" "$dest/system_lib"
 cp -r "out/pyi-dist/$PORT_NAME/." "$dest/"
 llvm-strip -o "$dest/Play $PORT_NAME.exe" out/tlg-play.exe
 cp launcher/$PORT_ICON.ico launcher/$PORT_ICON.png "$dest/launcher/"
-# The executables without debug information, where tlg_run.py looks for them (out/).
-for exe in tlg-probe.exe tlg-gpu-capabilities.exe tlg-pad-tool.exe tlg-music-tool.exe; do
+# The executables without debug information, where tlg_run.py looks for them (out/). tlg-shader-build.exe, which
+# builds the shaders, is started by the game: it looks next to tlg-probe.exe (native_vkb_shader_tool.cpp, Program).
+for exe in tlg-probe.exe tlg-shader-build.exe tlg-gpu-capabilities.exe tlg-pad-tool.exe tlg-music-tool.exe; do
     llvm-strip --strip-debug -o "$dest/out/$exe" "out/$exe"
 done
 # Every DLL the executables load from the CLANG64 tree (SDL3, FFmpeg, Vulkan loader, ...), found by
@@ -57,7 +58,7 @@ done
 # and some packages shipped without libiconv-2.dll ("libiconv-2.dll was not found" at Play).
 # Names not in /clang64/bin are Windows' own DLLs.
 declare -A shipped=()
-queue=("$dest/out/tlg-probe.exe" "$dest/out/tlg-gpu-capabilities.exe" "$dest/out/tlg-pad-tool.exe" "$dest/out/tlg-music-tool.exe")
+queue=("$dest/out/tlg-probe.exe" "$dest/out/tlg-shader-build.exe" "$dest/out/tlg-gpu-capabilities.exe" "$dest/out/tlg-pad-tool.exe" "$dest/out/tlg-music-tool.exe")
 while ((${#queue[@]})); do
     binary=${queue[0]}
     queue=("${queue[@]:1}")
@@ -113,7 +114,8 @@ find "$dest" -name __pycache__ -prune -exec rm -r {} +
 cp LICENSE packaging/README-player.md "$dest/"
 # RecompLauncher reads this from the top of the package (recomplauncher.com/sdk); tests/test_recomplauncher.py
 cp packaging/recomplauncher.json "$dest/"
-printf '%s\r\n' 'Put libSceNgs2.sprx from your PS4 firmware (/system/common/lib) here for audio.' > "$dest/system_lib/README.txt"
+printf '%s\r\n' "Not needed: the port has its own sound mixer. To use the console's sound module instead, put libSceNgs2.sprx" \
+  "from your PS4 firmware (/system/common/lib) here and turn on Native audio in the launcher's Settings." > "$dest/system_lib/README.txt"
 # The release name (vYYYY.MM.DD-<commit> or the pushed v* tag, as the CI publishes it): the launcher
 # shows it and compares it with the latest release.
 if [[ ${GITHUB_REF:-} == refs/tags/v* ]]; then echo "$GITHUB_REF_NAME" > "$dest/VERSION"

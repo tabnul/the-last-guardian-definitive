@@ -2,7 +2,7 @@
 # with the debug server on 7777. Stops a running game first.
 #
 #   play_start.ps1                                   owner play, window, fps counter
-#   play_start.ps1 -Extra "TLG_VKB=1"                the same with switches (comma separated NAME=VALUE list)
+#   play_start.ps1 -Extra "TLG_FPS=60"                the same with switches (comma separated NAME=VALUE list)
 #   play_start.ps1 -Headless -Measure                no window, starts from the live save by itself; the measuring set (the code defaults, no play-set diagnostics)
 #
 # PLAY = the measuring set plus TLG_FRAME_STORE=1. The environment is set for the child only and removed again here, so the next call starts clean.

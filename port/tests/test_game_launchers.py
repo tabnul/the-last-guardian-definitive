@@ -36,16 +36,18 @@ APPROVED = {
     'port/tests/test_picture_gate.py': 'unit test of gate.py: calls gate.check with a stand-in, no game',
     # crashes, loading and FPS per scene
     'port/tools/scene-check/scene_check.py': 'scene check',
+    # start-up with a settings combination
+    'port/tools/startup-check/startup_check.py': 'start-up check: the settings table',
+    'port/tools/startup-check/startup_game.py': 'start-up check: one start of the game',
     # developer sessions
     'port/tools/dev/play_start.ps1': 'developer session: start with the debug server',
     'port/tools/dev/vkb_run.ps1': 'developer session: one run and its counters, through play_start.ps1',
     'port/tools/dev/vkb_run_snapshots.ps1': 'developer session: the same with numbered snapshots, through play_start.ps1',
     'port/tools/dev/wall_ledger.ps1': 'developer session: where the time of a frame goes, through play_start.ps1',
-    'port/tools/jitter/start.cmd': 'developer session: DLAA jitter hunt',
-    'port/tests/grip/grip-replay.bat': 'developer test: Trico grip replay with a recorded pad, paths of one PC',
     # tests of the code above
     'port/tests/test_launcher_detach.py': FAKED,
     'port/tests/test_recomplauncher.py': FAKED,
+    'port/tests/test_startup_check.py': 'unit test: starts a renamed ping.exe, no game runs',
     'port/tests/test_userdata.py': FAKED,
 }
 
@@ -56,8 +58,8 @@ PROGRAMS = ('tlg-probe', 'tlg-play', 'Play The Last Guardian')     # with or wit
 SCRIPTS = {'tlg_run.py', 'run_tlg.sh'} | {path.rsplit('/', 1)[1] for path in APPROVED if path.startswith('port/tools/')}
 HELPER_FLAGS = ('--zar-', '--cpu-', '--import-shaders', '--portable-recipes', '--keys-from-portable', '--same-permutation')
 # module -> names in it that start the game
-IN_PROCESS = {'tlg_run': ('launch', 'main'), 'benchmark': ('Sweep',), 'shot': ('Game', 'take', 'main'),
-              'gate': ('one_take', 'baseline', 'check', 'main'), 'sweep': ('main',), 'threadcheck': ('main',)}
+IN_PROCESS = {'tlg_run': ('launch', 'main'), 'benchmark': ('Sweep',), 'startup_game': ('Game',), 'startup_check': ('Run', 'do_line', 'main'),
+              'shot': ('Game', 'take', 'main'), 'gate': ('one_take', 'baseline', 'check', 'main'), 'sweep': ('main',), 'threadcheck': ('main',)}
 
 # --- Python -------------------------------------------------------------------------------------------------------
 
@@ -274,7 +276,7 @@ class Scanner(unittest.TestCase):
             'import subprocess, sys\nsubprocess.run([sys.executable, "../vkb-sweep/shot.py", "out"])',   # a wrapper of a listed tool
             'import tlg_run as t\nt.launch({})',
             'from tlg_run import launch\nlaunch({})',
-            'import shot as game\nclass Mine(game.Game): pass',
+            'import startup_game as game\nclass Mine(game.Game): pass',
         ),
         '.sh': (
             'exec python3 "$(dirname -- "$(realpath -- "$0")")/port/launcher/tlg_run.py" "$@"',

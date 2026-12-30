@@ -14,18 +14,16 @@ CpuFeatureWords cpu_feature_words(void) {
 }
 
 /* Jaguar's sets beyond the x86-64 baseline. A missing fatal set stops the game; the rewritable ones
- * can be emulated: MOVBE, F16C, BMI1 and LZCNT, which Sandy and Ivy Bridge lack (each arrived on
- * Intel with Haswell at the latest), and AMD's SSE4A, which no Intel CPU has. The guest code does use
- * SSE4A: inFAMOUS Second Son and Gravity Rush 2 each have 96 EXTRQ in eboot.bin. */
+ * can be emulated: MOVBE, BMI1 and LZCNT, which Sandy and Ivy Bridge lack (each arrived on Intel with
+ * Haswell at the latest). Jaguar's F16C and SSE4A are not checked: no code of the game uses them. */
 enum { LEAF1, LEAF7, EXT1 };
 typedef struct { const char *name; int word; uint32_t bit; unsigned set; } CpuSet;
 static const CpuSet fatal_sets[] = {
     {"SSE4.2", LEAF1, 1u << 20, 0}, {"POPCNT", LEAF1, 1u << 23, 0}, {"AVX", LEAF1, 1u << 28, 0},
 };
 static const CpuSet rewritable_sets[] = {
-    {"MOVBE", LEAF1, 1u << 22, CPU_SET_MOVBE}, {"F16C", LEAF1, 1u << 29, CPU_SET_F16C},
-    {"BMI1", LEAF7, 1u << 3, CPU_SET_BMI1},    {"LZCNT", EXT1, 1u << 5, CPU_SET_LZCNT},
-    {"SSE4A", EXT1, 1u << 6, CPU_SET_SSE4A},
+    {"MOVBE", LEAF1, 1u << 22, CPU_SET_MOVBE}, {"BMI1", LEAF7, 1u << 3, CPU_SET_BMI1},
+    {"LZCNT", EXT1, 1u << 5, CPU_SET_LZCNT},
 };
 
 /* Names the missing sets, comma separated in out; returns how many, and their CPU_SET_* bits in *mask. */
@@ -73,11 +71,11 @@ static int name_is(const char *text, size_t n, const char *name) {
 
 unsigned cpu_sets_named(const char *list, int *valid) {
     static const struct { const char *name; unsigned set; } names[] = {
-        {"movbe", CPU_SET_MOVBE}, {"bmi1", CPU_SET_BMI1}, {"lzcnt", CPU_SET_LZCNT}, {"sse4a", CPU_SET_SSE4A},
+        {"movbe", CPU_SET_MOVBE}, {"bmi1", CPU_SET_BMI1}, {"lzcnt", CPU_SET_LZCNT},
     };
     *valid = 1;
     if (!list || !*list || !strcmp(list, "0")) return 0;
-    if (!strcmp(list, "1")) return CPU_SET_MOVBE | CPU_SET_BMI1 | CPU_SET_LZCNT | CPU_SET_SSE4A;
+    if (!strcmp(list, "1")) return CPU_SET_MOVBE | CPU_SET_BMI1 | CPU_SET_LZCNT;
     unsigned sets = 0;
     for (const char *at = list; *at;) {
         size_t n = strcspn(at, ",");

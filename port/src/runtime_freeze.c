@@ -9,7 +9,8 @@
  * process_vm_readv / ReadProcessMemory, so a bad frame pointer cannot fault. */
 #define _GNU_SOURCE
 #include "runtime.h"
-#include "gpu/tlggpu.h"
+#include "platform/switches.h"
+#include "app/tlggpu.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -442,6 +443,7 @@ static void *monitor(void *argument) {
         tlggpu_frame_counters(&now);
         const uint64_t ms = runtime_wait_now_ms();
         const uint64_t before = m->last_frames;
+        if (now.loads_waiting && !m->reported) m->last_change_ms = ms; /* a load waits for the shader build: counted from its end */
         switch (runtime_freeze_step(m, now.shown, ms)) {
         case 1: {
             char head[96];
@@ -502,7 +504,7 @@ void runtime_freeze_start(uintptr_t image, uint64_t image_size, unsigned seconds
     sigemptyset(&action.sa_mask);
     sigaction(SIGURG, &action, NULL);
 #endif
-    const char *stop_env = getenv("TLG_STOP_REPORT_MS");
+    const char *stop_env = switch_raw(TLG_STOP_REPORT_MS);
     const unsigned stop_ms = stop_env ? (unsigned)strtoul(stop_env, NULL, 10) : 0;
     if (stop_ms) {
 #ifdef _WIN32

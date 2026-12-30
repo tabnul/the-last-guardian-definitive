@@ -49,8 +49,7 @@ On other cards, on Linux, or when a DLL is missing, DLAA is greyed out with the 
 Native AA still works. FSR 4 falls back to FSR 3.1 when its model files are missing.
 
 `tlg.ini` keys: `upscaler=dlss`, `upscaler=fsr4`, `upscaler=fsr3`, `upscaler=taa` or
-`upscaler=off` (Built-in) picks it, `preset=0` (Native AA) to `4` (Ultra Performance) the Quality; the game writes `fsr4_supported` for the launcher. `fsr_velocity` (0..1, default 1, AMD's value) sets how much motion cuts FSR's history: lower
-keeps moving hair and fur smoother, at the risk of ghosting.
+`upscaler=off` (Built-in) picks it, `preset=0` (Native AA) to `4` (Ultra Performance) the Quality; the game writes `fsr4_supported` for the launcher.
 
 ## Building from source
 

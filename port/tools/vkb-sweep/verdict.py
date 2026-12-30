@@ -7,7 +7,7 @@ Usage: verdict.py RESULTS.jsonl [--reference REF_OUT_FOLDER_OR_JSONL]
 The log verdict of a scene (every scene gets it, next to the picture verdict where there is one):
   ran      every take reached the photo moment (status ok; a take that failed only because its picture was flat is
            judged under `frames`) and the game did not end by itself
-  frames   the game window was captured; a flat (blank) picture fails only where the normal renderer's is not flat
+  frames   the game window was captured; a flat (blank) picture fails only where the normal renderer's (the Classic Engine's, up to v0.99.3) is not flat
   crash    no crash, and no `Fault: exception` line more than the normal renderer's log of the same scene has
   lines    no `<Error>`/`<Critical>`/`<Warning>` line KIND that the normal renderer's log of the same scene does
            not have (a kind = the line with numbers and addresses blanked out; repeats of one kind count once)

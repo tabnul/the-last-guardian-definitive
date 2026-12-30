@@ -1,5 +1,5 @@
-# tlg GPU library: shadPS4 video core + shader recompiler + Gnm/VideoOut
-# drivers, adapted to the native_probe runtime through shims in shim/.
+# The renderer (../arico), the shader tool with its translator (../tools/shader-build), and the library the game links
+# (with them: ../platform, ../ui, ../app).
 cmake_minimum_required(VERSION 3.24)
 project(tlggpu LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 23)
@@ -24,7 +24,7 @@ endif()
 option(TLG_LTO "Link-time optimization of tlggpu" ON)
 set(TLG_PGO "off" CACHE STRING "Profile-guided optimization: off, generate, use")
 set(TLG_PGO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../pgo" CACHE PATH "Profile directory")
-# Clang only: the merged profile to build with (build.sh picks it, see TLG_PGO_PROFILE there).
+# Clang only: the merged profile to build with.
 set(TLG_PGO_FILE "" CACHE FILEPATH "Clang profile to use (default: TLG_PGO_DIR/tlggpu.profdata)")
 if (NOT TLG_PGO_FILE)
     set(TLG_PGO_FILE "${TLG_PGO_DIR}/tlggpu.profdata")
@@ -37,6 +37,11 @@ if (TLG_LTO)
     else()
         message(WARNING "LTO unavailable: ${tlg_ipo_error}")
     endif()
+endif()
+if (NOT TLG_PGO STREQUAL "off" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # Clang names file-local functions in the profile after the source file, with its full path. Keep only
+    # the file name, or a build in any other folder (CI, another checkout) finds no profile for them.
+    add_compile_options("SHELL:-mllvm -static-func-strip-dirname-prefix=99")
 endif()
 if (TLG_PGO STREQUAL "generate" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     # Clang (Windows, MSYS2 CLANG64): raw profiles TLG_PGO_DIR/default_*.profraw, merged with
@@ -122,119 +127,69 @@ set(FFX_VK_PORTABLE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(FFX_VK_PORTABLE_BUILD_PROBE OFF CACHE BOOL "" FORCE)
 add_subdirectory(third_party/fsr-vulkan EXCLUDE_FROM_ALL)
 
-# Host shaders -> headers (same scheme as shadPS4's host_shaders/CMakeLists.txt).
-set(SHADER_SRC ${CMAKE_CURRENT_SOURCE_DIR}/shadps4/video_core/host_shaders)
-set(SHADER_INCLUDE ${CMAKE_CURRENT_BINARY_DIR}/include)
-set(SHADER_DIR ${SHADER_INCLUDE}/video_core/host_shaders)
+# Files of the renderer are included with their folder under port/: "arico/<folder>/<name>.h", "platform/<name>.h".
+get_filename_component(PORT_DIR .. ABSOLUTE)
+
+# The renderer's own shaders, each a header with the folder of its source in front: "arico/output/shaders/taa_comp.h".
+include(cmake/arico_shaders.cmake)
 set(SHADER_HEADERS "")
-# Included sources (fsr/, smaa/, cas/, *.glsl): a change rebuilds every host shader.
-file(GLOB SHADER_INCLUDES CONFIGURE_DEPENDS ${SHADER_SRC}/*.glsl ${SHADER_SRC}/fsr/*.h
-    ${SHADER_SRC}/smaa/*.hlsl ${SHADER_SRC}/cas/*.h)
-function(add_host_shader FILENAME SHADER_NAME)
-    set(OUT ${SHADER_DIR}/${SHADER_NAME}.h)
-    string(TOUPPER ${SHADER_NAME} SYMBOL)
-    set(DEFINES ${ARGN})
-    list(TRANSFORM DEFINES PREPEND "-D")
-    add_custom_command(OUTPUT ${OUT}
-        COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_DIR}
-        COMMAND ${GLSLANG_COMPILER} --target-env vulkan1.3 -o ${OUT} --vn ${SYMBOL} ${DEFINES} ${SHADER_SRC}/${FILENAME}
-        COMMAND ${CMAKE_COMMAND} "-DHEADER_FILE=${OUT}" -P ${SHADER_SRC}/AddShaderHeaderInclude.cmake
-        DEPENDS ${SHADER_SRC}/${FILENAME} ${SHADER_INCLUDES} VERBATIM)
-    set(SHADER_HEADERS ${SHADER_HEADERS} ${OUT} PARENT_SCOPE)
-endfunction()
-add_host_shader(color_to_ms_depth.frag color_to_ms_depth_frag)
-add_host_shader(ms_image_blit.frag ms_image_blit_frag)
-add_host_shader(ms_image_blit.frag ms_image_blit_msaa_frag SRC_MSAA=1)
-add_host_shader(fault_buffer_process.comp fault_buffer_process_comp)
-add_host_shader(fs_tri.vert fs_tri_vert)
-add_host_shader(fsr.comp fsr_easu_comp SAMPLE_EASU=1)
-add_host_shader(fsr.comp fsr_rcas_comp SAMPLE_RCAS=1)
-add_host_shader(post_process.frag post_process_frag)
-# tlg: SMAA 1x (MIT, smaa/) and AMD CAS (MIT, cas/) on the presented image (postfx_pass.cpp).
-add_host_shader(smaa.vert smaa_edges_vert SMAA_PASS=0)
-add_host_shader(smaa.frag smaa_edges_frag SMAA_PASS=0)
-add_host_shader(smaa.vert smaa_weights_vert SMAA_PASS=1)
-add_host_shader(smaa.frag smaa_weights_frag SMAA_PASS=1)
-add_host_shader(smaa.vert smaa_blend_vert SMAA_PASS=2)
-add_host_shader(smaa.frag smaa_blend_frag SMAA_PASS=2)
-add_host_shader(cas.frag cas_frag)
-add_host_shader(camera_motion.comp camera_motion_comp)
-add_host_shader(upscale_merge.comp upscale_merge_comp)
-add_host_shader(upscale_reactive.comp upscale_reactive_comp)
-add_host_shader(taa.comp taa_comp)
-add_host_shader(taa_sharpen.comp taa_sharpen_comp)
-add_host_shader(taa_sharpen.comp taa_sharpen_ldr_comp LDR_OUTPUT=1)
-add_host_shader(buffer_multi_copy.comp buffer_multi_copy_comp)
-add_host_shader(depth_resample.frag depth_resample_frag)
-add_host_shader(depth_resample.frag depth_stencil_resample_frag HAS_STENCIL=1)
-add_host_shader(depth_resample.frag depth_stencil_bits_frag STENCIL_BITS=1)
-add_host_shader(camera_motion.comp camera_motion_debug_comp DEBUG_OVERLAY=1)
+# The picture's way to the screen; SMAA 1x (MIT, smaa/) and AMD CAS (MIT, cas/) are for vkb_postfx.cpp.
+set(OUTPUT_SHADERS arico/output/shaders)
+add_arico_shader(SHADER_HEADERS ${OUTPUT_SHADERS} fs_tri.vert fs_tri_vert)
+add_arico_shader(SHADER_HEADERS ${OUTPUT_SHADERS} smaa.vert smaa_edges_vert SMAA_PASS=0)
+add_arico_shader(SHADER_HEADERS ${OUTPUT_SHADERS} smaa.frag smaa_edges_frag SMAA_PASS=0)
+add_arico_shader(SHADER_HEADERS ${OUTPUT_SHADERS} smaa.vert smaa_weights_vert SMAA_PASS=1)
+add_arico_shader(SHADER_HEADERS ${OUTPUT_SHADERS} smaa.frag smaa_weights_frag SMAA_PASS=1)
+add_arico_shader(SHADER_HEADERS ${OUTPUT_SHADERS} smaa.vert smaa_blend_vert SMAA_PASS=2)
+add_arico_shader(SHADER_HEADERS ${OUTPUT_SHADERS} smaa.frag smaa_blend_frag SMAA_PASS=2)
+add_arico_shader(SHADER_HEADERS ${OUTPUT_SHADERS} cas.frag cas_frag)
+add_arico_shader(SHADER_HEADERS ${OUTPUT_SHADERS} taa.comp taa_comp)
+add_arico_shader(SHADER_HEADERS ${OUTPUT_SHADERS} post_process.frag post_process_frag)
+add_arico_shader(SHADER_HEADERS ${OUTPUT_SHADERS} vkb_rcas.comp vkb_rcas_comp)
+# Untiling and fills, the motion picture for frame generation, and the test delay
+set(VK_SHADERS arico/vk/shaders)
+add_arico_shader(SHADER_HEADERS ${VK_SHADERS} fill_pattern.comp fill_pattern_comp)
+add_arico_shader(SHADER_HEADERS ${VK_SHADERS} vkb_aa_motion.comp vkb_aa_motion_comp)
+add_arico_shader(SHADER_HEADERS ${VK_SHADERS} vkb_spin.comp vkb_spin_comp)
 foreach(BPP IN ITEMS 8 16 32 64 96 128)
-    add_host_shader(tiling.comp tiling_micro_${BPP}_comp BITS_PER_PIXEL=${BPP} IS_MACRO_TILED=0)
-    add_host_shader(tiling.comp tiling_macro_${BPP}_comp BITS_PER_PIXEL=${BPP} IS_MACRO_TILED=1)
+    add_arico_shader(SHADER_HEADERS ${VK_SHADERS} vkb_tiling.comp vkb_tiling_micro_${BPP}_comp BITS_PER_PIXEL=${BPP} IS_MACRO_TILED=0)
+    add_arico_shader(SHADER_HEADERS ${VK_SHADERS} vkb_tiling.comp vkb_tiling_macro_${BPP}_comp BITS_PER_PIXEL=${BPP} IS_MACRO_TILED=1)
 endforeach()
-# VKB: the engine-to-Vulkan backend's own host shaders (native/shadps4/video_core/host_shaders), included as
-# "native/shadps4/video_core/host_shaders/<name>.h" so they never meet theirs of the same name.
-set(VKB_SHADER_SRC ${CMAKE_CURRENT_SOURCE_DIR}/native/shadps4/video_core/host_shaders)
-set(VKB_SHADER_DIR ${SHADER_INCLUDE}/native/shadps4/video_core/host_shaders)
-file(MAKE_DIRECTORY ${VKB_SHADER_DIR})
-function(add_vkb_host_shader FILENAME SHADER_NAME)
-    set(OUT ${VKB_SHADER_DIR}/${SHADER_NAME}.h)
-    string(TOUPPER ${SHADER_NAME} SYMBOL)
-    set(DEFINES "")
-    foreach(D IN LISTS ARGN)
-        list(APPEND DEFINES "-D${D}")
-    endforeach()
-    add_custom_command(OUTPUT ${OUT}
-        COMMAND ${GLSLANG_COMPILER} --target-env vulkan1.3 -o ${OUT} --vn ${SYMBOL} ${DEFINES} ${VKB_SHADER_SRC}/${FILENAME}
-        COMMAND ${CMAKE_COMMAND} "-DHEADER_FILE=${OUT}" -P ${VKB_SHADER_SRC}/AddShaderHeaderInclude.cmake
-        DEPENDS ${VKB_SHADER_SRC}/${FILENAME} VERBATIM)
-    set(VKB_SHADER_HEADERS ${VKB_SHADER_HEADERS} ${OUT} PARENT_SCOPE)
-endfunction()
-add_vkb_host_shader(fill_pattern.comp fill_pattern_comp)
-add_vkb_host_shader(vkb_aa_motion.comp vkb_aa_motion_comp)
-add_vkb_host_shader(vkb_rcas.comp vkb_rcas_comp)
-add_vkb_host_shader(vkb_spin.comp vkb_spin_comp)
-add_vkb_host_shader(fs_tri.vert fs_tri_vert)
-add_vkb_host_shader(post_process.frag post_process_frag)
-foreach(BPP IN ITEMS 8 16 32 64 96 128)
-    add_vkb_host_shader(vkb_tiling.comp vkb_tiling_micro_${BPP}_comp BITS_PER_PIXEL=${BPP} IS_MACRO_TILED=0)
-    add_vkb_host_shader(vkb_tiling.comp vkb_tiling_macro_${BPP}_comp BITS_PER_PIXEL=${BPP} IS_MACRO_TILED=1)
-endforeach()
-add_custom_target(host_shaders DEPENDS ${SHADER_HEADERS} ${VKB_SHADER_HEADERS})
+add_custom_target(host_shaders DEPENDS ${SHADER_HEADERS})
 
-file(GLOB_RECURSE VIDEO_CORE CONFIGURE_DEPENDS shadps4/video_core/*.cpp)
-file(GLOB_RECURSE RECOMPILER CONFIGURE_DEPENDS shadps4/shader_recompiler/*.cpp)
-# tlg: the shader cache key: a hash of every source that shapes the generated SPIR-V. The
-# shader cache directory carries it, so a changed recompiler starts a fresh cache instead of
-# reusing shaders translated by the old code (build.sh configures on every build).
-file(GLOB_RECURSE TLG_SHADER_KEY_SOURCES shadps4/shader_recompiler/*.cpp shadps4/shader_recompiler/*.h)
-list(APPEND TLG_SHADER_KEY_SOURCES
-    ${CMAKE_CURRENT_SOURCE_DIR}/shadps4/video_core/amdgpu/resource.h
-    ${CMAKE_CURRENT_SOURCE_DIR}/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp)
-list(SORT TLG_SHADER_KEY_SOURCES)
-set(TLG_SHADER_KEY_DATA "")
-foreach(source ${TLG_SHADER_KEY_SOURCES})
-    file(SHA1 ${source} source_hash)
-    string(APPEND TLG_SHADER_KEY_DATA ${source_hash})
+# ../platform: what the renderer and the runtime share ("base/...": number types, log, checks, folders, threads; the event queue).
+file(GLOB COMMON CONFIGURE_DEPENDS ../platform/base/*.cpp)
+list(APPEND COMMON ../platform/native_content.cpp ../platform/vkb_precise_wait.cpp)
+pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil libswscale)
+# The window and the settings, the in-game menu, and what ties everything to the loader (../src).
+file(GLOB OWN_SOURCES CONFIGURE_DEPENDS ../platform/window/*.cpp ../platform/settings/*.cpp ../ui/*.cpp ../app/*.cpp)
+# The Arico Engine, in ../arico (included as "arico/<folder>/<name>.h"; docs/agents/architecture.md says what each folder is for).
+# arico/output/ holds the picture's way to the screen: the VMA implementation (the Vulkan-Hpp and VMA settings are arico/vk/vk_common.h), the DLSS and XeSS bridges
+# (these with their old inner path, "video_core/renderer_vulkan/..."), and the SMAA/CAS/TAA/FSR 1 shaders (arico/output/shaders).
+file(GLOB_RECURSE NATIVE_CORE CONFIGURE_DEPENDS ../arico/*.cpp)
+# The shader translator, only in tools/shader-build: its folder, the write-window analysis of a translated program and the build side of the
+# store. The game has none of these files.
+file(GLOB_RECURSE TRANSLATOR_SOURCES CONFIGURE_DEPENDS ../tools/shader-build/shader_recompiler/*.cpp)
+list(APPEND TRANSLATOR_SOURCES ${PORT_DIR}/tools/shader-build/native_vkb_write_window.cpp
+    ${PORT_DIR}/tools/shader-build/native_vkb_shader_build.cpp ${PORT_DIR}/tools/shader-build/common/error.cpp
+    ${PORT_DIR}/tools/shader-build/common/io_file.cpp ${PORT_DIR}/tools/shader-build/common/decoder.cpp)
+# The game and tools/shader-build each hold this key of the translator's sources; the tool refuses a game with another one (a tool left
+# from an older build would fill the store with stages of an older translator).
+file(GLOB_RECURSE TRANSLATOR_KEY_FILES CONFIGURE_DEPENDS ../tools/shader-build/shader_recompiler/* ../tools/shader-build/common/* ../arico/formats/* ../tools/shader-build/native_vkb_shader_*
+    ../arico/vk/native_vkb_shader_* ../arico/device/stage_* ../arico/device/program_options.h ../arico/device/write_window.h
+    ../arico/device/vertex_layout.* ../arico/device/table_walk.*
+    ../arico/diag/native_vkb_shader_dump.*
+    ../tools/shader-build/native_vkb_write_window.*)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${TRANSLATOR_KEY_FILES})
+set(TRANSLATOR_KEY "")
+foreach(file IN LISTS TRANSLATOR_KEY_FILES)
+    file(SHA1 ${file} file_key)
+    string(APPEND TRANSLATOR_KEY ${file_key})
 endforeach()
-string(SHA1 TLG_SHADER_KEY "${TLG_SHADER_KEY_DATA}")
-string(SUBSTRING ${TLG_SHADER_KEY} 0 12 TLG_SHADER_KEY)
-add_compile_definitions(TLG_SHADER_CACHE_KEY="${TLG_SHADER_KEY}")
-message(STATUS "Shader cache key: ${TLG_SHADER_KEY}")
-
-list(FILTER VIDEO_CORE EXCLUDE REGEX "renderdoc\\.cpp$")
-set(COMMON
-    shadps4/common/decoder.cpp shadps4/common/error.cpp
-    shadps4/common/io_file.cpp shadps4/common/native_clock.cpp shadps4/common/number_utils.cpp
-    shadps4/common/path_util.cpp shadps4/common/rdtsc.cpp shadps4/common/spin_lock.cpp shadps4/common/recursive_lock.cpp
-    shadps4/common/string_util.cpp shadps4/common/thread.cpp shadps4/common/signal_context.cpp
-    shim/common/logging/log.cpp)
-file(GLOB AVPLAYER CONFIGURE_DEPENDS shadps4/core/libraries/avplayer/*.cpp)
-pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil libswscale libswresample)
-file(GLOB SHIM_SOURCES CONFIGURE_DEPENDS shim/*.cpp shim/*/*.cpp)
-# VKB: the engine-to-Vulkan backend (TLG_VKB=1) and the native layer it stands on, in native/ (included as "native/<name>.h").
-file(GLOB_RECURSE NATIVE_CORE CONFIGURE_DEPENDS native/*.cpp)
+string(SHA1 TRANSLATOR_KEY "${TRANSLATOR_KEY}")
+string(SUBSTRING ${TRANSLATOR_KEY} 0 16 TRANSLATOR_KEY)
+set_source_files_properties(../arico/vk/native_vkb_shader_tool.cpp ../tools/shader-build/native_vkb_shader_build.cpp PROPERTIES
+    COMPILE_DEFINITIONS "TLG_TRANSLATOR_KEY=\"${TRANSLATOR_KEY}\"")
 find_package(absl REQUIRED) # VKB: native code uses absl::flat_hash_map
 # Windows: a DLL cannot leave the runtime_* symbols for tlg-probe.exe to resolve, so the
 # library is static there and linked into the executable.
@@ -243,11 +198,8 @@ if (WIN32)
 else()
     set(TLGGPU_KIND SHARED)
 endif()
-add_library(tlggpu ${TLGGPU_KIND} ${VIDEO_CORE} ${RECOMPILER} ${COMMON} ${SHIM_SOURCES} ${NATIVE_CORE}
-    shadps4/core/libraries/gnmdriver/gnmdriver.cpp
-    shadps4/core/libraries/videoout/driver.cpp shadps4/core/libraries/videoout/video_out.cpp
-    shadps4/core/libraries/kernel/equeue.cpp ${AVPLAYER}
-    shadps4/core/libraries/videodec/video_utils.cpp)
+add_library(tlggpu ${TLGGPU_KIND} ${COMMON} ${OWN_SOURCES} ${NATIVE_CORE}
+    ../platform/core/libraries/kernel/equeue.cpp)
 add_dependencies(tlggpu host_shaders)
 # ZArchive (.zar) game images, issue #72: third_party/zarchive (MIT-0, Exzap/ZArchive).
 target_sources(tlggpu PRIVATE third_party/zarchive/src/zarchivereader.cpp
@@ -261,16 +213,16 @@ target_sources(tlggpu PRIVATE third_party/imgui/imgui.cpp third_party/imgui/imgu
 target_include_directories(tlggpu PRIVATE third_party/imgui third_party/imgui/backends)
 target_compile_definitions(tlggpu PRIVATE IMGUI_IMPL_VULKAN_NO_PROTOTYPES
     TLG_FONT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans.ttf")
-set_source_files_properties(shim/tlg_overlay.cpp PROPERTIES
+set_source_files_properties(../ui/tlg_overlay.cpp PROPERTIES
     OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans.ttf")
-target_include_directories(tlggpu PRIVATE shim shadps4 ${CMAKE_CURRENT_SOURCE_DIR} ${SHADER_INCLUDE} third_party/gcn/include third_party/half/include)
+target_include_directories(tlggpu PRIVATE ../platform ../tools/shader-build ../arico/output ${CMAKE_CURRENT_SOURCE_DIR} ${PORT_DIR} ${SHADER_INCLUDE})
 target_include_directories(tlggpu PRIVATE third_party/cpp-httplib) # VKB: the debug server
 target_compile_definitions(tlggpu PRIVATE TLG_PORT=1) # VKB: native code shared with the shadPS4 tree switches on this
-# VKB: the backend's per game files, built in (native/native_builtin_data.cpp; a file in the user's custom_configs overrides them)
-target_compile_definitions(tlggpu PRIVATE TLG_VKB_HOOKS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/native/data/CUSA03627.hooks.json"
-    TLG_VKB_LUA_PATCHES_PATH="${CMAKE_CURRENT_SOURCE_DIR}/native/data/CUSA03627.lua_patches.json")
-set_source_files_properties(native/native_builtin_data.cpp PROPERTIES OBJECT_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/native/data/CUSA03627.hooks.json;${CMAKE_CURRENT_SOURCE_DIR}/native/data/CUSA03627.lua_patches.json")
+# VKB: the backend's data files, built in (arico/binding/native_builtin_data.cpp; a file in the user's custom_configs overrides them)
+target_compile_definitions(tlggpu PRIVATE TLG_VKB_HOOKS_PATH="${PORT_DIR}/arico/binding/data/CUSA03627.hooks.json"
+    TLG_VKB_LUA_PATCHES_PATH="${PORT_DIR}/arico/binding/data/CUSA03627.lua_patches.json")
+set_source_files_properties(../arico/binding/native_builtin_data.cpp PROPERTIES OBJECT_DEPENDS
+    "${PORT_DIR}/arico/binding/data/CUSA03627.hooks.json;${PORT_DIR}/arico/binding/data/CUSA03627.lua_patches.json")
 # The Xbox pad of the button hints and the Controls screens (scripts/make_xbox_pad.py,
 # scripts/make_kbm_controls.py), embedded like the font.
 target_compile_definitions(tlggpu PRIVATE TLG_PAD_XBOX_PATH="${CMAKE_CURRENT_SOURCE_DIR}/assets/pad_xbox.dds"
@@ -278,29 +230,28 @@ target_compile_definitions(tlggpu PRIVATE TLG_PAD_XBOX_PATH="${CMAKE_CURRENT_SOU
     TLG_PAD_XBOX_CONTROLS_MIRROR_PATH="${CMAKE_CURRENT_SOURCE_DIR}/assets/pad_xbox_controls_mirror.dds"
     TLG_PAD_KBM_CONTROLS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/assets/pad_kbm_controls.dds"
     TLG_PAD_KBM_CONTROLS_MIRROR_PATH="${CMAKE_CURRENT_SOURCE_DIR}/assets/pad_kbm_controls_mirror.dds")
-set_source_files_properties(shadps4/video_core/renderer_vulkan/vk_texture_pack.cpp PROPERTIES
+set_source_files_properties(../arico/assets/button_pictures.cpp PROPERTIES
     OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/pad_xbox.dds;${CMAKE_CURRENT_SOURCE_DIR}/assets/pad_xbox_controls.dds;${CMAKE_CURRENT_SOURCE_DIR}/assets/pad_xbox_controls_mirror.dds;${CMAKE_CURRENT_SOURCE_DIR}/assets/pad_kbm_controls.dds;${CMAKE_CURRENT_SOURCE_DIR}/assets/pad_kbm_controls_mirror.dds")
 # NDEBUG in every build type, debug builds too (as the shadPS4 base did): it removes plain assert()
 # and the per-draw LOG_TRACE lines of the vendored renderer. Tests that include renderer headers
 # define NDEBUG first so they see the same code, then #undef it for their own asserts.
 target_compile_definitions(tlggpu PRIVATE BOOST_ASIO_STANDALONE NDEBUG)
 target_compile_options(tlggpu PRIVATE -Wno-deprecated-declarations -Wno-missing-field-initializers -fms-extensions)
-# Our own code (shim/) gets the full warning set; the vendored shadPS4 and third-party code does not.
+# These folders of our own code get the full warning set; the vendored third-party code does not.
 # Source options come after the target's, so the two exceptions above are repeated. The vendored
 # headers are system headers for these files (their warnings are upstream's, not ours); the
-# include order does not change, shim/ is still searched before shadps4/. Errors on Windows (checked
-# clean there); Linux-only code paths only warn until a Linux build has been checked clean too.
-set_property(SOURCE ${SHIM_SOURCES} APPEND PROPERTY COMPILE_OPTIONS
+# include order does not change. Errors on Windows (checked clean there); Linux-only code paths only warn until a Linux build has been checked clean too.
+set_property(SOURCE ${OWN_SOURCES} APPEND PROPERTY COMPILE_OPTIONS
     -Wall -Wextra $<$<PLATFORM_ID:Windows>:-Werror>
     -Wno-deprecated-declarations -Wno-missing-field-initializers
-    -isystem ${CMAKE_CURRENT_SOURCE_DIR}/shadps4
+    -isystem ${CMAKE_CURRENT_SOURCE_DIR}/../platform
+    -isystem ${PORT_DIR}/arico/output
     -isystem ${CMAKE_CURRENT_SOURCE_DIR}/third_party/zarchive/include)
 # Runtime symbols (runtime_memory_*, runtime_process_*) resolve against tlg-probe.
 if (NOT WIN32)
     target_link_options(tlggpu PRIVATE -Wl,--allow-shlib-undefined)
 endif()
-target_link_libraries(tlggpu PRIVATE ffx-vulkan::portable ffx-vulkan::fsr4-v07-vulkan
-    ffx-vulkan::fsr3-vk-framegeneration-3.1.6)
+target_link_libraries(tlggpu PRIVATE ffx-vulkan::portable ffx-vulkan::fsr4-v07-vulkan)
 target_link_libraries(tlggpu PUBLIC Vulkan::Headers fmt::fmt Boost::headers magic_enum::magic_enum
     tsl::robin_map GPUOpen::VulkanMemoryAllocator PkgConfig::XXHASH PkgConfig::SDL3 PkgConfig::ZSTD PkgConfig::FFMPEG miniz::miniz Zydis::Zydis sirit absl::flat_hash_map absl::hash)
 # xbyak is header-only: the distribution's copy when there is one (Fedora xbyak-devel), else the
@@ -313,10 +264,50 @@ if (WIN32)
     # Guest code is entered with the System V ABI; NOMINMAX/WIN32_LEAN_AND_MEAN keep
     # <windows.h> out of the way of std::min/max and the Vulkan/SDL headers.
     target_compile_definitions(tlggpu PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
-    target_compile_options(tlggpu PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/shim/tlg_win_compat.h)
+    target_compile_options(tlggpu PRIVATE -include ${PORT_DIR}/platform/window/tlg_win_compat.h)
     target_link_libraries(tlggpu PUBLIC Vulkan::Vulkan ws2_32 bcrypt ntdll synchronization winmm pdh)
 else()
     target_link_libraries(tlggpu PUBLIC PkgConfig::X11)
+endif()
+
+# tools/shader-build: the shader translator as a program of its own, which fills the shader store from recipes, a shader list or one
+# recipe. It stands on tlggpu for everything that is not the translator (the store, the readers, the settings), so what it writes is what
+# the game reads; the runtime of the game it does not have is the tests' stand-in.
+add_library(tlg-translator OBJECT ${TRANSLATOR_SOURCES})
+add_dependencies(tlg-translator host_shaders)
+target_include_directories(tlg-translator PRIVATE $<TARGET_PROPERTY:tlggpu,INCLUDE_DIRECTORIES>)
+target_compile_definitions(tlg-translator PRIVATE $<TARGET_PROPERTY:tlggpu,COMPILE_DEFINITIONS>)
+target_compile_options(tlg-translator PRIVATE $<TARGET_PROPERTY:tlggpu,COMPILE_OPTIONS>)
+target_link_libraries(tlg-translator PRIVATE tlggpu)
+set(TRANSLATOR_OBJECTS $<TARGET_OBJECTS:tlg-translator>)
+add_executable(tlg-shader-build ../tools/shader-build/main.cpp ../tests/test_gpu_runtime_stubs.cpp ${TRANSLATOR_OBJECTS})
+target_include_directories(tlg-shader-build PRIVATE $<TARGET_PROPERTY:tlggpu,INCLUDE_DIRECTORIES>)
+target_link_libraries(tlg-shader-build PRIVATE tlggpu)
+if (WIN32)
+    target_sources(tlg-shader-build PRIVATE ../src/compat_win.c)
+    target_compile_options(tlg-shader-build PRIVATE
+        $<$<COMPILE_LANGUAGE:CXX>:-include ${PORT_DIR}/platform/window/tlg_win_compat.h>)
+    target_link_libraries(tlg-shader-build PRIVATE onecore)
+    # as tlg-probe: the guest addresses it maps recorded memory at stay free, and the translator's stack
+    target_link_options(tlg-shader-build PRIVATE -Wl,--disable-high-entropy-va "SHELL:-Xlinker --stack -Xlinker 16777216,16777216")
+else()
+    target_link_options(tlg-shader-build PRIVATE -rdynamic) # libtlggpu.so finds the stand-ins in the program, as it finds the runtime in tlg-probe
+    set_target_properties(tlg-shader-build PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
+endif()
+
+# Plays a frame the game recorded (TLG_TRACE_FRAME), without the game: tools/replay/README.md. A developer's tool, not in the packages: ninja -C out/gpu tlg-replay.
+add_executable(tlg-replay EXCLUDE_FROM_ALL ../tools/replay/main.cpp ../tools/replay/trace_reader.cpp ../tools/replay/trace_play.cpp ../tools/replay/replay_memory.cpp
+    ../tools/replay/replay_card.cpp ../tools/replay/replay_programs.cpp ../tools/replay/replay_picture.cpp ../tools/replay/replay_frame.cpp
+    ../tools/replay/replay_crash.cpp ../tools/replay/replay_formats.cpp ${TRANSLATOR_OBJECTS})
+target_include_directories(tlg-replay PRIVATE $<TARGET_PROPERTY:tlggpu,INCLUDE_DIRECTORIES>)
+target_link_libraries(tlg-replay PRIVATE tlggpu)
+if (WIN32)
+    target_sources(tlg-replay PRIVATE ../src/compat_win.c)
+    target_compile_options(tlg-replay PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-include ${PORT_DIR}/platform/window/tlg_win_compat.h>)
+    target_link_libraries(tlg-replay PRIVATE onecore)
+else()
+    target_link_options(tlg-replay PRIVATE -rdynamic) # as tlg-shader-build
+    set_target_properties(tlg-replay PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
 endif()
 
 # tlg (Windows): tlggpu is a static library there, so the loader and the HLE runtime are
@@ -334,28 +325,27 @@ if (WIN32)
     set_target_properties(tlg-probe PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
     target_compile_options(tlg-probe PRIVATE $<$<COMPILE_LANGUAGE:C>:-Wall -Wextra -Werror>)
     target_include_directories(tlg-probe PRIVATE .. ../src)
-    target_link_libraries(tlg-probe PRIVATE tlggpu atrac9 onecore bcrypt ws2_32 -pthread)
+    target_link_libraries(tlg-probe PRIVATE tlggpu atrac9 onecore ws2_32 -pthread)
     # The PS4 range (64 GiB - 1 TiB) must stay free: no high-entropy ASLR for heaps and stacks.
     # The guest main thread runs on the process stack: 16 MiB, committed (no stack probes).
     target_link_options(tlg-probe PRIVATE -Wl,--disable-high-entropy-va "SHELL:-Xlinker --stack -Xlinker 16777216,16777216")
     if (TLG_PDB)
         target_link_options(tlg-probe PRIVATE -Wl,--pdb=) # tlg-probe.pdb next to the executable
     endif()
-    # tlg: runtime unit tests (ninja -C out/gpu mp3-test videodec-test services-test).
+    # tlg: runtime unit tests (ninja -C out/gpu mp3-test services-test).
     add_executable(mp3-test EXCLUDE_FROM_ALL ../tests/test_mp3.c ../src/runtime_mp3.c ../src/compat_win.c)
-    add_executable(videodec-test EXCLUDE_FROM_ALL ../tests/test_videodec.c ../src/compat_win.c)
     add_executable(services-test EXCLUDE_FROM_ALL ../tests/test_services.c ../src/compat_win.c)
-    foreach(test mp3-test videodec-test services-test)
+    foreach(test mp3-test services-test)
         set_target_properties(${test} PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
         target_compile_options(${test} PRIVATE -Wall -Wextra -Werror)
         target_include_directories(${test} PRIVATE .. ../src)
-        target_link_libraries(${test} PRIVATE atrac9 PkgConfig::FFMPEG bcrypt -pthread)
+        target_link_libraries(${test} PRIVATE atrac9 PkgConfig::FFMPEG -pthread)
     endforeach()
     add_executable(pad-map-test EXCLUDE_FROM_ALL ../tests/test_pad_map.c ../src/compat_win.c)
     set_target_properties(pad-map-test PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
     target_compile_options(pad-map-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
     target_include_directories(pad-map-test PRIVATE .. ../src)
-    target_link_libraries(pad-map-test PRIVATE PkgConfig::SDL3 bcrypt -pthread)
+    target_link_libraries(pad-map-test PRIVATE PkgConfig::SDL3 -pthread)
     add_executable(mouse-stick-test EXCLUDE_FROM_ALL ../tests/test_mouse_stick.c)
     set_target_properties(mouse-stick-test PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
     target_compile_options(mouse-stick-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
@@ -363,7 +353,7 @@ if (WIN32)
     set_target_properties(audio-downmix-test PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
     target_compile_options(audio-downmix-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
     target_include_directories(audio-downmix-test PRIVATE .. ../src)
-    target_link_libraries(audio-downmix-test PRIVATE PkgConfig::SDL3 bcrypt -pthread)
+    target_link_libraries(audio-downmix-test PRIVATE PkgConfig::SDL3 -pthread)
     # tlg: the runtime memory table's reader-preferring lock (winpthreads' rwlock deadlocks nested readers).
     add_executable(rwlock-rp-test EXCLUDE_FROM_ALL ../tests/test_rwlock_rp.c)
     set_target_properties(rwlock-rp-test PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
@@ -387,19 +377,13 @@ if (WIN32)
     set_target_properties(isa-stub-test PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
     target_compile_options(isa-stub-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
     target_include_directories(isa-stub-test PRIVATE .. ../src)
-    target_link_libraries(isa-stub-test PRIVATE bcrypt -pthread)
-    # SSE4A sites against the real EXTRQ/INSERTQ (AMD hosts) or recorded AMD results.
-    add_executable(isa-sse4a-test EXCLUDE_FROM_ALL ../tests/test_isa_sse4a.c ../src/isa_rewrite.c ../src/isa_emulate.c)
-    set_source_files_properties(../tests/test_isa_sse4a.c PROPERTIES COMPILE_OPTIONS "-msse4a")
-    set_target_properties(isa-sse4a-test PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
-    target_compile_options(isa-sse4a-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
-    target_include_directories(isa-sse4a-test PRIVATE .. ../src)
+    target_link_libraries(isa-stub-test PRIVATE -pthread)
     # Memory another program holds in the PS4 range at start-up (SpartanPort #1076).
     add_executable(memory-reserve-test EXCLUDE_FROM_ALL ../tests/test_memory_reserve.c ../src/compat_win.c)
     set_target_properties(memory-reserve-test PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
     target_compile_options(memory-reserve-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
     target_include_directories(memory-reserve-test PRIVATE .. ../src)
-    target_link_libraries(memory-reserve-test PRIVATE onecore bcrypt -pthread)
+    target_link_libraries(memory-reserve-test PRIVATE onecore -pthread)
     target_link_options(memory-reserve-test PRIVATE -Wl,--disable-high-entropy-va)
     add_executable(tlg-gpu-capabilities ../tools/gpu_capabilities.c ../packaging/windows/tlg-gpu-capabilities.rc)
     target_link_libraries(tlg-gpu-capabilities PRIVATE Vulkan::Vulkan)
@@ -416,184 +400,180 @@ if (WIN32)
     target_link_options(tlg-play PRIVATE -municode)
 endif()
 
-# Explicit test targets; neither launches the game nor needs a Vulkan device.
-add_executable(pipeline-binary-cache-test EXCLUDE_FROM_ALL ../tests/test_pipeline_binary_cache.cpp
-    ../tests/test_gpu_runtime_stubs.cpp)
-target_compile_definitions(pipeline-binary-cache-test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-target_include_directories(pipeline-binary-cache-test PRIVATE shim shadps4 third_party/gcn/include)
-target_link_libraries(pipeline-binary-cache-test PRIVATE tlggpu)
-target_compile_options(pipeline-binary-cache-test PRIVATE -fPIC)
-add_executable(pipeline-binary-initialization-test EXCLUDE_FROM_ALL
-    ../tests/test_pipeline_binary_initialization.cpp ../tests/test_gpu_runtime_stubs.cpp)
-target_compile_definitions(pipeline-binary-initialization-test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-target_include_directories(pipeline-binary-initialization-test PRIVATE shim shadps4 third_party/gcn/include)
-target_link_libraries(pipeline-binary-initialization-test PRIVATE tlggpu)
-target_compile_options(pipeline-binary-initialization-test PRIVATE -fPIC)
-set_source_files_properties(../tests/test_pipeline_binary_cache.cpp PROPERTIES
-    COMPILE_OPTIONS "-fvisibility=hidden;-fvisibility-inlines-hidden")
-# The test takes the runtime stubs itself (after the renderer headers).
-add_executable(recipe-import-test EXCLUDE_FROM_ALL ../tests/test_recipe_import.cpp)
-target_include_directories(recipe-import-test PRIVATE shim shadps4 third_party/gcn/include)
-target_link_libraries(recipe-import-test PRIVATE tlggpu)
-add_executable(motion-history-test EXCLUDE_FROM_ALL ../tests/test_motion_history.cpp)
-target_compile_options(motion-history-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
-target_include_directories(motion-history-test PRIVATE ..)
-add_executable(motion-shader-test EXCLUDE_FROM_ALL ../tests/test_motion_shaders.cpp ../tests/test_gpu_runtime_stubs.cpp)
-target_include_directories(motion-shader-test PRIVATE shim shadps4 third_party/gcn/include)
-target_link_libraries(motion-shader-test PRIVATE tlggpu)
-add_executable(png-decode-test EXCLUDE_FROM_ALL ../tests/test_png_decode.cpp shim/tlg_png.cpp)
+# Explicit test targets; none launches the game, and only replay-test needs a Vulkan device.
+include_directories(${CMAKE_CURRENT_SOURCE_DIR} ${PORT_DIR}) # "ui/...", "platform/...", "arico/..."
+# The shipped shader list as Arico's own reader reads it.
+add_executable(shader-list-reader-test EXCLUDE_FROM_ALL ../tests/test_shader_list_reader.cpp ../tests/test_gpu_runtime_stubs.cpp)
+target_compile_definitions(shader-list-reader-test PRIVATE TLG_SHIPPED_SHADER_LIST="${CMAKE_CURRENT_SOURCE_DIR}/../shader-list/shaders.tlgsl")
+target_include_directories(shader-list-reader-test PRIVATE ../platform ../tools/shader-build ../arico/output)
+target_link_libraries(shader-list-reader-test PRIVATE tlggpu)
+# A shader the store lacks, built by the real tools/shader-build. The test is linked as the game is, without the translator.
+add_executable(shader-miss-test EXCLUDE_FROM_ALL ../tests/test_shader_miss.cpp ../tests/test_gpu_runtime_stubs.cpp)
+add_dependencies(shader-miss-test tlg-shader-build)
+target_include_directories(shader-miss-test PRIVATE $<TARGET_PROPERTY:tlggpu,INCLUDE_DIRECTORIES>)
+target_link_libraries(shader-miss-test PRIVATE tlggpu)
+if (WIN32)
+    target_link_options(shader-miss-test PRIVATE -Wl,--disable-high-entropy-va "SHELL:-Xlinker --stack -Xlinker 16777216,16777216") # as tlg-probe
+endif()
+# Reading the fetch code, running a resource walk and the small added stages, without the translator.
+add_executable(stage-helpers-test EXCLUDE_FROM_ALL ../tests/test_stage_helpers.cpp ../tests/test_gpu_runtime_stubs.cpp)
+target_include_directories(stage-helpers-test PRIVATE $<TARGET_PROPERTY:tlggpu,INCLUDE_DIRECTORIES>)
+target_link_libraries(stage-helpers-test PRIVATE tlggpu)
+if (WIN32)
+    target_sources(stage-helpers-test PRIVATE ../src/compat_win.c)
+endif()
+add_executable(png-decode-test EXCLUDE_FROM_ALL ../tests/test_png_decode.cpp ../ui/tlg_png.cpp)
 target_compile_options(png-decode-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 target_link_libraries(png-decode-test PRIVATE PkgConfig::FFMPEG)
-add_executable(aliasing-test EXCLUDE_FROM_ALL ../tests/test_aliasing.cpp
-    shadps4/video_core/texture_cache/aliasing.cpp shadps4/video_core/texture_cache/host_compatibility.cpp)
-target_compile_options(aliasing-test PRIVATE -UNDEBUG)
-target_include_directories(aliasing-test PRIVATE shim shadps4 third_party/gcn/include)
-target_link_libraries(aliasing-test PRIVATE Vulkan::Headers fmt::fmt Boost::headers magic_enum::magic_enum)
-add_executable(blend-rewrite-test EXCLUDE_FROM_ALL ../tests/test_blend_rewrite.cpp)
-target_compile_options(blend-rewrite-test PRIVATE -UNDEBUG)
-target_include_directories(blend-rewrite-test PRIVATE shim shadps4 third_party/gcn/include)
-target_link_libraries(blend-rewrite-test PRIVATE Vulkan::Headers fmt::fmt Boost::headers magic_enum::magic_enum)
-add_executable(depth-stencil-state-test EXCLUDE_FROM_ALL ../tests/test_depth_stencil_state.cpp)
-add_executable(async-compiler-test EXCLUDE_FROM_ALL ../tests/test_async_compiler.cpp)
-target_compile_options(async-compiler-test PRIVATE -UNDEBUG)
-target_include_directories(async-compiler-test PRIVATE shadps4)
-add_executable(warmup-inbox-test EXCLUDE_FROM_ALL ../tests/test_warmup_inbox.cpp)
-target_compile_options(warmup-inbox-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
-target_include_directories(warmup-inbox-test PRIVATE shadps4)
-add_executable(cache-corruption-test EXCLUDE_FROM_ALL ../tests/test_cache_corruption.cpp)
-target_compile_options(cache-corruption-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
-target_include_directories(cache-corruption-test PRIVATE shim shadps4)
-target_link_libraries(cache-corruption-test PRIVATE fmt::fmt Boost::headers magic_enum::magic_enum
-    PkgConfig::XXHASH)
-add_executable(async-pipeline-cache-test EXCLUDE_FROM_ALL ../tests/test_async_pipeline_cache.cpp)
-target_compile_options(async-pipeline-cache-test PRIVATE -UNDEBUG)
-target_include_directories(async-pipeline-cache-test PRIVATE shadps4)
-target_link_libraries(async-pipeline-cache-test PRIVATE Vulkan::Vulkan)
-add_executable(async-fetch-snapshot-test EXCLUDE_FROM_ALL ../tests/test_async_fetch_snapshot.cpp
-    shadps4/shader_recompiler/frontend/fetch_shader.cpp
-    shadps4/shader_recompiler/frontend/decode.cpp
-    shadps4/shader_recompiler/frontend/format.cpp)
-target_compile_options(async-fetch-snapshot-test PRIVATE -UNDEBUG)
-target_include_directories(async-fetch-snapshot-test PRIVATE shim shadps4 third_party/gcn/include)
-target_link_libraries(async-fetch-snapshot-test PRIVATE Vulkan::Headers fmt::fmt Boost::headers magic_enum::magic_enum)
-target_compile_options(depth-stencil-state-test PRIVATE -UNDEBUG)
-target_include_directories(depth-stencil-state-test PRIVATE shim shadps4 third_party/gcn/include)
-target_link_libraries(depth-stencil-state-test PRIVATE Vulkan::Headers fmt::fmt Boost::headers magic_enum::magic_enum)
-add_executable(ui-composition-test EXCLUDE_FROM_ALL ../tests/test_ui_composition.cpp)
-target_compile_options(ui-composition-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
-target_include_directories(ui-composition-test PRIVATE ..)
-
-add_executable(scene-resolution-test EXCLUDE_FROM_ALL ../tests/test_scene_resolution.cpp ../tests/test_gpu_runtime_stubs.cpp)
-target_include_directories(scene-resolution-test PRIVATE shim shadps4 third_party/gcn/include)
-# The test's Vulkan-Hpp inline methods have a different set of platform extensions
-# from vk_platform.cpp. Keep them local and use an explicit dispatcher in the test.
-target_compile_options(scene-resolution-test PRIVATE -fPIC)
-set_source_files_properties(../tests/test_scene_resolution.cpp PROPERTIES
-    COMPILE_OPTIONS "-fvisibility=hidden;-fvisibility-inlines-hidden")
-target_link_libraries(scene-resolution-test PRIVATE tlggpu)
-add_executable(taa-shader-test EXCLUDE_FROM_ALL ../tests/test_taa_shader.cpp ../tests/test_gpu_runtime_stubs.cpp)
-target_include_directories(taa-shader-test PRIVATE shim shadps4 ${SHADER_INCLUDE} third_party/gcn/include)
-target_compile_options(taa-shader-test PRIVATE -fPIC)
-set_source_files_properties(../tests/test_taa_shader.cpp PROPERTIES
-    COMPILE_OPTIONS "-fvisibility=hidden;-fvisibility-inlines-hidden")
-target_link_libraries(taa-shader-test PRIVATE tlggpu)
-add_dependencies(taa-shader-test host_shaders)
-
-# tlg: SMAA / CAS passes on a synthetic image: ninja -C out/gpu postfx-test && out/gpu/postfx-test
-add_executable(postfx-test EXCLUDE_FROM_ALL ../tests/test_postfx_passes.cpp ../tests/test_gpu_runtime_stubs.cpp)
-target_include_directories(postfx-test PRIVATE shim shadps4 ${SHADER_INCLUDE} third_party/gcn/include)
-target_compile_options(postfx-test PRIVATE -fPIC)
-set_source_files_properties(../tests/test_postfx_passes.cpp PROPERTIES
-    COMPILE_OPTIONS "-fvisibility=hidden;-fvisibility-inlines-hidden")
-target_link_libraries(postfx-test PRIVATE tlggpu)
-add_dependencies(postfx-test host_shaders)
-
-add_executable(camera-motion-test EXCLUDE_FROM_ALL ../tests/test_camera_motion.cpp ../tests/test_gpu_runtime_stubs.cpp)
-target_include_directories(camera-motion-test PRIVATE shim shadps4 ${SHADER_INCLUDE} third_party/gcn/include)
-target_compile_options(camera-motion-test PRIVATE -fPIC)
-target_link_libraries(camera-motion-test PRIVATE tlggpu)
-add_dependencies(camera-motion-test host_shaders)
-
-# tlg: FSR 4 benchmark outside the game (tools/fsr4_bench.cpp): ninja -C out/gpu fsr4-bench.
 add_executable(upscaler-support-test EXCLUDE_FROM_ALL ../tests/test_upscaler_support.cpp
-    shim/tlg_settings.cpp)
-target_include_directories(upscaler-support-test PRIVATE shim)
+    ../platform/settings/tlg_settings.cpp)
 target_compile_options(upscaler-support-test PRIVATE -UNDEBUG)
 # tlg: the game's tlg.ini upscaler rule, for tests/test_backend_aa_env.py: ninja -C out/gpu tlg-ini-upscaler.
 add_executable(tlg-ini-upscaler EXCLUDE_FROM_ALL ../tests/tlg_ini_upscaler.cpp
-    shim/tlg_settings.cpp)
-target_include_directories(tlg-ini-upscaler PRIVATE shim)
+    ../platform/settings/tlg_settings.cpp)
 add_executable(dev-keys-test EXCLUDE_FROM_ALL ../tests/test_dev_keys.cpp)
-target_include_directories(dev-keys-test PRIVATE .)
+target_include_directories(dev-keys-test PRIVATE . ${PORT_DIR})
 target_link_libraries(dev-keys-test PRIVATE PkgConfig::SDL3)
 target_compile_options(dev-keys-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+add_executable(switch-reader-test EXCLUDE_FROM_ALL ../tests/test_switch_reader.cpp ../arico/diag/switch_reader.cpp)
+target_include_directories(switch-reader-test PRIVATE . ${PORT_DIR})
+target_compile_options(switch-reader-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+add_executable(device-interface-test EXCLUDE_FROM_ALL ../tests/test_device_interface.cpp)
+target_include_directories(device-interface-test PRIVATE . ${PORT_DIR} ../platform)
+target_compile_options(device-interface-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+add_executable(trace-file-test EXCLUDE_FROM_ALL ../tests/test_trace_file.cpp ../arico/diag/trace_file.cpp ../arico/device/device.cpp
+    ../arico/diag/switch_reader.cpp ../tools/replay/trace_reader.cpp ../tools/replay/trace_play.cpp)
+target_include_directories(trace-file-test PRIVATE . ${PORT_DIR} ../platform)
+target_compile_options(trace-file-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+add_executable(copy-rules-test EXCLUDE_FROM_ALL ../tests/test_copy_rules.cpp)
+target_include_directories(copy-rules-test PRIVATE . ${PORT_DIR} ../platform)
+target_compile_options(copy-rules-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+add_executable(view-rules-test EXCLUDE_FROM_ALL ../tests/test_view_rules.cpp)
+target_include_directories(view-rules-test PRIVATE . ${PORT_DIR} ../platform)
+target_compile_options(view-rules-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 add_executable(shadow-timing-test EXCLUDE_FROM_ALL ../tests/test_shadow_timing.cpp)
-target_include_directories(shadow-timing-test PRIVATE . shadps4)
+target_include_directories(shadow-timing-test PRIVATE . ${PORT_DIR} ../platform)
 target_compile_options(shadow-timing-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+add_executable(frame-rate-math-test EXCLUDE_FROM_ALL ../tests/test_frame_rate_math.cpp)
+target_include_directories(frame-rate-math-test PRIVATE . ${PORT_DIR} ../platform)
+target_compile_options(frame-rate-math-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+add_executable(sampler-rules-test EXCLUDE_FROM_ALL ../tests/test_sampler_rules.cpp)
+target_include_directories(sampler-rules-test PRIVATE . ${PORT_DIR} ../platform)
+target_compile_options(sampler-rules-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+add_executable(buffer-table-test EXCLUDE_FROM_ALL ../tests/test_buffer_table.cpp)
+target_include_directories(buffer-table-test PRIVATE . ${PORT_DIR} ../platform)
+target_compile_options(buffer-table-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+add_executable(game-memory-test EXCLUDE_FROM_ALL ../tests/test_game_memory.cpp)
+target_include_directories(game-memory-test PRIVATE . ${PORT_DIR} ../platform)
+target_compile_options(game-memory-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+add_executable(screen-rules-test EXCLUDE_FROM_ALL ../tests/test_screen_rules.cpp)
+target_include_directories(screen-rules-test PRIVATE . ${PORT_DIR} ../platform)
+target_compile_options(screen-rules-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+
+add_executable(driver-rules-test EXCLUDE_FROM_ALL ../tests/test_driver_rules.cpp)
+target_include_directories(driver-rules-test PRIVATE . ${PORT_DIR} ../platform)
+target_compile_options(driver-rules-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+add_executable(driver-work-test EXCLUDE_FROM_ALL ../tests/test_driver_work.cpp ../arico/device/driver_work.cpp ../arico/device/texture_map.cpp)
+target_include_directories(driver-work-test PRIVATE . ${PORT_DIR} ../platform)
+target_compile_options(driver-work-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+add_executable(particle-records-test EXCLUDE_FROM_ALL ../tests/test_particle_records.cpp)
+target_include_directories(particle-records-test PRIVATE . ${PORT_DIR} ../platform)
+target_compile_options(particle-records-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+add_executable(draw-rules-test EXCLUDE_FROM_ALL ../tests/test_draw_rules.cpp)
+target_include_directories(draw-rules-test PRIVATE . ${PORT_DIR} ../platform)
+target_compile_options(draw-rules-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+add_executable(device-route-test EXCLUDE_FROM_ALL ../tests/test_device_route.cpp ../arico/device/device.cpp ../arico/diag/switch_reader.cpp)
+target_include_directories(device-route-test PRIVATE . ${PORT_DIR} ../platform)
+target_compile_options(device-route-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+add_executable(hook-calls-test EXCLUDE_FROM_ALL ../tests/test_hook_calls.cpp ../arico/device/hook_calls.cpp)
+target_include_directories(hook-calls-test PRIVATE . ${PORT_DIR} ../platform)
+target_compile_options(hook-calls-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+add_executable(stage-bindings-test EXCLUDE_FROM_ALL ../tests/test_stage_bindings.cpp ../arico/device/bindings.cpp)
+target_include_directories(stage-bindings-test PRIVATE . ${PORT_DIR} ../platform)
+target_compile_options(stage-bindings-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+add_executable(pass-listener-test EXCLUDE_FROM_ALL ../tests/test_pass_listener.cpp ../arico/vk/pass_listener.cpp)
+add_executable(device-extension-hook-test EXCLUDE_FROM_ALL ../tests/test_device_extension_hook.cpp ../arico/vk/device_extension_hook.cpp)
+add_executable(scene-rules-test EXCLUDE_FROM_ALL ../tests/test_scene_rules.cpp ../arico/vk/scene_rules.cpp)
+add_executable(feature-calls-test EXCLUDE_FROM_ALL ../tests/test_feature_calls.cpp ../arico/vk/feature_calls.cpp)
+add_executable(frame-features-test EXCLUDE_FROM_ALL ../tests/test_frame_features.cpp ../arico/device/frame_features.cpp)
+foreach(plug_in_test pass-listener-test device-extension-hook-test scene-rules-test feature-calls-test frame-features-test)
+    target_include_directories(${plug_in_test} PRIVATE . ${PORT_DIR} ../platform)
+    target_compile_options(${plug_in_test} PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+    target_link_libraries(${plug_in_test} PRIVATE Vulkan::Headers)
+endforeach()
+add_executable(path-markers-test EXCLUDE_FROM_ALL ../tests/test_path_markers.cpp)
+target_include_directories(path-markers-test PRIVATE $<TARGET_PROPERTY:tlggpu,INCLUDE_DIRECTORIES>)
+target_compile_options(path-markers-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+target_link_libraries(path-markers-test PRIVATE fmt::fmt)
 add_executable(perf-overlay-test EXCLUDE_FROM_ALL ../tests/test_perf_overlay.cpp
-    shim/tlg_settings.cpp)
-target_include_directories(perf-overlay-test PRIVATE shim)
+    ../platform/settings/tlg_settings.cpp)
 target_compile_options(perf-overlay-test PRIVATE -UNDEBUG)
-add_executable(wave64-ballot-test EXCLUDE_FROM_ALL ../tests/test_wave64_ballot.cpp ../tests/test_gpu_runtime_stubs.cpp)
-target_include_directories(wave64-ballot-test PRIVATE shim shadps4 third_party/gcn/include)
-target_compile_options(wave64-ballot-test PRIVATE -fPIC)
-target_link_libraries(wave64-ballot-test PRIVATE tlggpu)
-add_executable(readback-queue-test EXCLUDE_FROM_ALL ../tests/test_readback_queue.cpp)
-target_include_directories(readback-queue-test PRIVATE shadps4)
-target_compile_options(readback-queue-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
-add_executable(wait-diagnostics-test EXCLUDE_FROM_ALL ../tests/test_wait_diagnostics.cpp)
-target_include_directories(wait-diagnostics-test PRIVATE shadps4)
-target_compile_options(wait-diagnostics-test PRIVATE -UNDEBUG)
 add_executable(graphics-settings-test EXCLUDE_FROM_ALL ../tests/test_graphics_settings.cpp
-    shim/tlg_settings.cpp)
-target_include_directories(graphics-settings-test PRIVATE shim)
+    ../platform/settings/tlg_settings.cpp)
 target_compile_options(graphics-settings-test PRIVATE -UNDEBUG)
 add_executable(settings-snapshot-test EXCLUDE_FROM_ALL ../tests/test_settings_snapshot.cpp
-    shim/tlg_settings.cpp)
-target_include_directories(settings-snapshot-test PRIVATE shim)
+    ../platform/settings/tlg_settings.cpp)
 target_compile_options(settings-snapshot-test PRIVATE -UNDEBUG)
-add_executable(trophy-test EXCLUDE_FROM_ALL ../tests/test_trophy.cpp shim/tlg_trophy.cpp shim/tlg_settings.cpp)
-target_include_directories(trophy-test PRIVATE shim)
+add_executable(trophy-test EXCLUDE_FROM_ALL ../tests/test_trophy.cpp ../ui/tlg_trophy.cpp ../platform/settings/tlg_settings.cpp)
 target_compile_options(trophy-test PRIVATE -UNDEBUG)
-add_executable(readback-sources-test EXCLUDE_FROM_ALL ../tests/test_readback_sources.cpp)
-target_include_directories(readback-sources-test PRIVATE shadps4)
-target_compile_options(readback-sources-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
-add_executable(page-state-test EXCLUDE_FROM_ALL ../tests/test_page_state.cpp)
-target_include_directories(page-state-test PRIVATE ../tests/stubs shim shadps4)
-target_link_libraries(page-state-test PRIVATE Boost::headers)
-target_compile_options(page-state-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
-add_executable(image-extent-test EXCLUDE_FROM_ALL ../tests/test_image_extent.cpp
-    ../tests/test_gpu_runtime_stubs.cpp)
-target_include_directories(image-extent-test PRIVATE shim shadps4)
-target_compile_options(image-extent-test PRIVATE -Wall -Wextra -Werror)
-target_link_libraries(image-extent-test PRIVATE tlggpu)
-add_dependencies(image-extent-test host_shaders)
+# A ballot in a 64-thread compute shader, lowered for a graphics card with 32 threads per group.
+add_executable(wave64-ballot-test EXCLUDE_FROM_ALL ../tests/test_wave64_ballot.cpp ../tests/test_gpu_runtime_stubs.cpp ${TRANSLATOR_OBJECTS})
+target_include_directories(wave64-ballot-test PRIVATE $<TARGET_PROPERTY:tlggpu,INCLUDE_DIRECTORIES>)
+target_link_libraries(wave64-ballot-test PRIVATE tlggpu)
+# The feather and grass programs' corrections for frame rates above 30
+add_executable(rate-rules-test EXCLUDE_FROM_ALL ../tests/test_rate_rules.cpp ../tests/test_gpu_runtime_stubs.cpp ${TRANSLATOR_OBJECTS})
+target_include_directories(rate-rules-test PRIVATE $<TARGET_PROPERTY:tlggpu,INCLUDE_DIRECTORIES>)
+target_link_libraries(rate-rules-test PRIVATE tlggpu)
+# Every counter the picture gate reads is in the game's debug report
+add_executable(report-keys-test EXCLUDE_FROM_ALL ../tests/test_report_keys.cpp ../tests/test_gpu_runtime_stubs.cpp)
+target_compile_definitions(report-keys-test PRIVATE TLG_SWEEP_TOOL="${PORT_DIR}/tools/vkb-sweep/sweep.py")
+target_include_directories(report-keys-test PRIVATE $<TARGET_PROPERTY:tlggpu,INCLUDE_DIRECTORIES>)
+target_link_libraries(report-keys-test PRIVATE tlggpu)
+# The counter files and the crash files in user/log, without the debug server
+add_executable(counter-files-test EXCLUDE_FROM_ALL ../tests/test_counter_files.cpp ../tests/test_gpu_runtime_stubs.cpp)
+target_include_directories(counter-files-test PRIVATE $<TARGET_PROPERTY:tlggpu,INCLUDE_DIRECTORIES>)
+target_link_libraries(counter-files-test PRIVATE tlggpu)
+# A small frame through the game's recorder and then through tlg-replay. The one test that needs a graphics card; it is skipped where there is none.
+set(REPLAY_TEST_SHADERS "")
+foreach(shader comp vert frag)
+    set(header ${CMAKE_CURRENT_BINARY_DIR}/replay-test-shaders/replay_test_${shader}.h)
+    string(TOUPPER REPLAY_TEST_${shader} symbol)
+    add_custom_command(OUTPUT ${header}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/replay-test-shaders
+        COMMAND ${GLSLANG_COMPILER} --target-env vulkan1.3 -o ${header} --vn ${symbol} ${PORT_DIR}/tests/replay/replay_test.${shader}
+        DEPENDS ${PORT_DIR}/tests/replay/replay_test.${shader} VERBATIM)
+    list(APPEND REPLAY_TEST_SHADERS ${header})
+endforeach()
+add_executable(replay-test EXCLUDE_FROM_ALL ../tests/test_replay.cpp ../tools/replay/replay_memory.cpp ../tools/replay/replay_card.cpp ../tools/replay/replay_formats.cpp ${REPLAY_TEST_SHADERS} ${TRANSLATOR_OBJECTS})
+add_dependencies(replay-test tlg-replay)
+target_compile_definitions(replay-test PRIVATE TLG_REPLAY_TOOL="$<TARGET_FILE:tlg-replay>")
+target_include_directories(replay-test PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/replay-test-shaders $<TARGET_PROPERTY:tlggpu,INCLUDE_DIRECTORIES>)
+target_link_libraries(replay-test PRIVATE tlggpu)
+if (NOT WIN32)
+    target_link_options(replay-test PRIVATE -rdynamic) # as tlg-replay
+    set_target_properties(replay-test PROPERTIES BUILD_RPATH "$ORIGIN")
+endif()
 
 if (WIN32)
     # Tests that link the static GPU library: the same forced Windows header as tlggpu, and the
     # loader's Windows helpers (tlg_setjmp, placeholder mappings) the library calls.
-    foreach(test pipeline-binary-cache-test pipeline-binary-initialization-test recipe-import-test
-            motion-shader-test scene-resolution-test taa-shader-test postfx-test camera-motion-test
-            wave64-ballot-test image-extent-test)
+    foreach(test shader-list-reader-test shader-miss-test wave64-ballot-test rate-rules-test report-keys-test counter-files-test replay-test)
         target_sources(${test} PRIVATE ../src/compat_win.c)
         target_compile_options(${test} PRIVATE
-            $<$<COMPILE_LANGUAGE:CXX>:-include ${CMAKE_CURRENT_SOURCE_DIR}/shim/tlg_win_compat.h>)
+            $<$<COMPILE_LANGUAGE:CXX>:-include ${PORT_DIR}/platform/window/tlg_win_compat.h>)
         target_link_libraries(${test} PRIVATE onecore)
     endforeach()
 endif()
 
 # Every *-test target above runs under ctest; `ninja tlg-tests` builds them all (build.sh --test
-# builds and runs them). Label gpu = needs a Vulkan driver and a GPU (CI skips: ctest -LE gpu).
+# builds and runs them). Only replay-test needs a Vulkan driver and a GPU; it is skipped without.
 enable_testing()
 get_property(TLG_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 list(FILTER TLG_TARGETS INCLUDE REGEX "-test$")
 set(TLG_TEST_DATA ${CMAKE_CURRENT_SOURCE_DIR}/../tests/data)
 set(TLG_TEST_ARGS_mp3-test ${TLG_TEST_DATA}/sine.mp3)
-set(TLG_TEST_ARGS_videodec-test ${TLG_TEST_DATA}/tiny.h264)
 set(TLG_TEST_ARGS_isa-stub-test ${TLG_TEST_DATA}/isa_fixture.bin)
 set(TLG_TEST_ARGS_settings-snapshot-test ${TLG_TEST_DATA}/settings_snapshot.txt)
-set(TLG_GPU_TESTS scene-resolution-test taa-shader-test postfx-test camera-motion-test
-    pipeline-binary-initialization-test async-pipeline-cache-test)
 add_custom_target(tlg-tests DEPENDS ${TLG_TARGETS})
 foreach(test ${TLG_TARGETS})
     if (WIN32)
@@ -602,19 +582,17 @@ foreach(test ${TLG_TARGETS})
     add_test(NAME ${test} COMMAND ${test} ${TLG_TEST_ARGS_${test}}
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(${test} PROPERTIES TIMEOUT 300)
-    if (test IN_LIST TLG_GPU_TESTS)
-        set_tests_properties(${test} PROPERTIES LABELS gpu)
-    endif()
 endforeach()
-# Known failure, skipped in CI (TLG_TEST_NO_GPU): on a Windows host WITH SSE4A (the CPU is the
-# oracle) one rewrite mode leaves a different red zone. The game rewrites SSE4A only on CPUs without
-# it, so players never run this path. Not reproduced locally (no SSE4A here); see the hygiene
-# handover findings.
-if (WIN32 AND TEST isa-sse4a-test)
-    set_tests_properties(isa-sse4a-test PROPERTIES LABELS ci-skip)
+set_tests_properties(replay-test PROPERTIES SKIP_RETURN_CODE 77 LABELS gpu)
+add_test(NAME shader-miss-no-tool-test COMMAND shader-miss-test no-tool WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(shader-miss-no-tool-test PROPERTIES TIMEOUT 300)
+# None of the translator's sources is in the game program
+set(TLG_GAME_PARTS "$<TARGET_PROPERTY:tlggpu,SOURCES>;$<TARGET_PROPERTY:tlggpu,LINK_LIBRARIES>")
+if (TARGET tlg-probe) # Linux: build.sh links the program to libtlggpu.so
+    string(APPEND TLG_GAME_PARTS ";$<TARGET_PROPERTY:tlg-probe,SOURCES>;$<TARGET_PROPERTY:tlg-probe,LINK_LIBRARIES>")
 endif()
-
-add_executable(fsr4-bench EXCLUDE_FROM_ALL tools/fsr4_bench.cpp
-    shadps4/video_core/renderer_vulkan/fsr411/fsr411.cpp)
-target_include_directories(fsr4-bench PRIVATE shadps4/video_core/renderer_vulkan/fsr411)
-target_link_libraries(fsr4-bench PRIVATE ffx-vulkan::fsr4-v07-vulkan ffx-vulkan::fsr4-v07-assets Vulkan::Vulkan)
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/game-parts.txt CONTENT "$<JOIN:${TLG_GAME_PARTS},\n>\n")
+list(JOIN TRANSLATOR_SOURCES "\n" TRANSLATOR_LIST)
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/translator-sources.txt CONTENT "${TRANSLATOR_LIST}\n")
+add_test(NAME translator-sources-test COMMAND ${CMAKE_COMMAND} -DGAME=${CMAKE_CURRENT_BINARY_DIR}/game-parts.txt
+    -DTRANSLATOR_LIST=${CMAKE_CURRENT_BINARY_DIR}/translator-sources.txt -P ${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_translator_sources.cmake)

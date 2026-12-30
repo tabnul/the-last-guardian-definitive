@@ -26,8 +26,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # nvsdk_ngx_s.lib is the static-CRT (/MT) variant: no Visual C++ runtime install needed.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
 
-add_library(tlg_dlss SHARED tlg_dlss_bridge.cpp tlg_dlss_bridge.h)
-target_include_directories(tlg_dlss PRIVATE "${DLSS_SDK_ROOT}/include" "${VULKAN_INCLUDE}")
+add_library(tlg_dlss SHARED tlg_dlss_bridge.cpp tlg_dlss_bridge.h ../../arico/diag/switch_reader.cpp)
+target_include_directories(tlg_dlss PRIVATE "${DLSS_SDK_ROOT}/include" "${VULKAN_INCLUDE}" .. ../..)
 if (WIN32)
     target_link_libraries(tlg_dlss PRIVATE "${DLSS_SDK_ROOT}/lib/Windows_x86_64/x64/nvsdk_ngx_s.lib")
     target_compile_definitions(tlg_dlss PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)

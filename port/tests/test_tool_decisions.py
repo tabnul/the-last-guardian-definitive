@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The owner's decisions about the picture tool (tools/vkb-sweep), one test each. A test that fails here means the tool was changed
+"""The owner's decisions about the tools (first of all the picture tool, tools/vkb-sweep), one test each. A test that fails here means the tool was changed
 against a decision: ask the owner first, then change the tool and the test together. No game is started: the scripts are loaded with
 a made-up install folder, and every step that would start something is replaced."""
 import argparse
@@ -7,6 +7,7 @@ import ast
 import contextlib
 import importlib.util
 import io
+import itertools
 import json
 import os
 import re
@@ -89,6 +90,14 @@ class ToolDecisions(unittest.TestCase):
                  if isinstance(node, ast.Constant) and isinstance(node.value, str) and 'SetGameSpeed(' in node.value]
         self.assertEqual(found, [('shot.py', '  MS.SetGameSpeed(0.001, 0)')])
 
+    def test_near_zero_game_speed_with_the_games_own_step(self):
+        """2026-12-29 (issue 409): speed 0.001 stands the world still only with the game's own step; the continuous step of
+        unlocked mode lets it creep and puts the torch flames out. The pause needs nothing; a NAME=VALUE still wins."""
+        speed = self.load('shot', SHOT_FREEZE='speed')
+        self.assertEqual(speed.freeze_env({'TLG_VKB': '1'}), {'TLG_GAME_STEP': 'game', 'TLG_VKB': '1'})
+        self.assertEqual(speed.freeze_env({'TLG_GAME_STEP': 'raw'}), {'TLG_GAME_STEP': 'raw'})
+        self.assertEqual(self.load('shot').freeze_env({'TLG_VKB': '1'}), {'TLG_VKB': '1'})
+
     def test_other_freeze_settings_are_refused(self):
         """2026-12-08: a mistyped SHOT_FREEZE stops the tool, it never quietly gives a photo of a moving game."""
         for value in ('slow', '', 'Pause'):
@@ -163,6 +172,40 @@ class ToolDecisions(unittest.TestCase):
         new.write_text('this take\n')
         self.assertEqual(game.win_lines(), ['this take'])
 
+    def test_never_two_games_at_once(self):
+        """2026-12-29: two games ran on the AMD PC at the end of a sweep. The last scene restarts the game, and the tool did
+        not know the new one. Test starts never restart; a restart is no crash; a take next to a second game does not count."""
+        shot = self.load('shot')
+        for windows in (True, False):
+            shot.WIN = windows
+            with mock.patch.object(shot.subprocess, 'Popen') as start:
+                game = shot.Game({'TLG_RESTART_COMMAND': 'again'}, str(self.tmp / 'game.log'), str(self.tmp / 'exec.lua'))
+            if game.log:
+                game.log.close()
+            self.assertEqual(start.call_args.kwargs['env']['TLG_RESTART_COMMAND'], '')
+        for tool in ('tools/scene-check/scene_check.py', 'launcher/benchmark.py'):
+            self.assertRegex((paths.ROOT / tool).read_text(encoding='utf-8'), r'TLG_RESTART_COMMAND"?(=|: )""', tool)
+
+        def take(running, log, code):
+            game = mock.Mock()
+            game.ended.return_value = code
+            game.find = lambda text: next((line for line in log if text in line), '')
+            shot.Game, shot.games = mock.Mock(return_value=game), lambda: running
+            shot.steps = lambda *a: 'ok 1x1' if code is None else 'crash during photo (before the picture)'
+            guard = mock.Mock(fired='')
+            guard.before.return_value = ''
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said):
+                status = shot.take(guard, str(self.tmp), 'vkb1_take1', *DARK, {}, '', None)
+            game.close.assert_called_once()
+            return status, said.getvalue()
+        self.assertEqual(take(['game'], [], None)[0], 'ok 1x1')
+        self.assertIn('two games', take(['game', 'game'], [], None)[0])
+        self.assertTrue(take([], [], 'unknown')[0].startswith('crash during photo'))
+        status, said = take([], ['Runtime: sceSystemServiceLoadExec(/app0/main ...) -> restart'], 'unknown')
+        self.assertIn('restarted the game', status)
+        self.assertNotIn('ended by itself', said)     # sweep.py and gate.py count that line as a crash
+
     def test_game_window_comes_to_the_front_before_the_photo(self):
         """2026-12-09: on Windows the tool itself brings the game to the front; a take whose game stays behind stops at once."""
         shot = self.load('shot')
@@ -223,6 +266,45 @@ class ToolDecisions(unittest.TestCase):
         line = next(l for l in (SWEEP / 'noise-ignore.txt').read_text('utf-8').splitlines() if ' '.join(DOOR) in l)
         self.assertRegex(line, re.compile(r'^confirmed .*\bmist\b.*\bown-limit\b.*owner decision 2026-12-06'))
         self.assertNotIn(DOOR, self.load('verdict').load_list())
+
+    @staticmethod
+    def table():
+        """The ONE TOOL PER JOB table of tools/README.md: one list of cells per row"""
+        text = (TOOLS / 'README.md').read_text('utf-8')
+        lines = text[text.index('| Job | The one tool |'):].splitlines()
+        rows = list(itertools.takewhile(lambda l: l.startswith('|'), lines))[2:]
+        return [[cell.strip() for cell in row.strip('|').split('|')] for row in rows]
+
+    def test_every_tool_folder_has_one_job_in_the_table(self):
+        """2026-12-28: one tool per job, and every folder says its job. A new folder needs a row, not an exception here."""
+        rows = self.table()
+        folders = {f.name for f in TOOLS.iterdir() if f.is_dir() and f.name != '__pycache__' and any(f.iterdir())}
+        named = [re.match(r'`([^`]+)`', row[1]) for row in rows]
+        named = [m.group(1) for m in named if m]
+        for folder in sorted(folders):
+            self.assertIn(folder, named, f'port/tools/{folder} has no row in the table of port/tools/README.md')
+        self.assertEqual(sorted(set(named) - folders), [], 'rows for folders that are not there')
+        jobs = [' '.join(row[0].lower().split()) for row in rows]
+        self.assertEqual([j for j in sorted(set(jobs)) if jobs.count(j) > 1], [], 'two rows with the same job')
+
+    def test_only_the_replay_tool_compares_recorded_frames(self):
+        """2026-12-28: the replay tool proves that a code change did not alter drawing. It judges no looks and starts no game."""
+        rows = [row for row in self.table() if row[1].startswith('`replay`')]
+        self.assertEqual([row[0] for row in rows], ['redraw one recorded frame without the game and compare it pixel for pixel with what the game drew; proves a code change did not alter drawing'])
+        self.assertIn('tlg-replay', rows[0][1])
+        self.assertIn('Looks, scenes and sweeps are judged only with `vkb-sweep`/`gate.py`; the replay tool is never used for that and never starts the game', rows[0][3])
+        kinds = {'.py', '.ps1', '.sh', '.c', '.cpp', '.h'}
+        for file in sorted(f for f in TOOLS.rglob('*') if f.suffix in kinds):
+            text = file.read_text('utf-8', errors='replace')
+            if (TOOLS / 'replay') in file.parents:
+                self.assertNotRegex(text, r'tlg-probe|Play The Last Guardian|CreateProcess|ShellExecute|\bsystem\(|\bpopen\(|\bexecv', f'{file} starts a program')
+            else:
+                self.assertNotRegex(text, r'tlg-replay|arico_frame_|ARICOTRC|\.trace\b', f'{file} works on recorded frames: that is the job of port/tools/replay')
+
+    def test_the_rule_about_new_picture_tools_stands_above_the_table(self):
+        """2026-12-28: no new screenshot tool without the owner's specific permission."""
+        text = (TOOLS / 'README.md').read_text('utf-8')
+        self.assertIn("no new screenshot tool is created or introduced without the owner's specific permission", text[:text.index('| Job | The one tool |')])
 
     # "one tool per job, every script that starts the game is on the approved list" is test_game_launchers.py
 

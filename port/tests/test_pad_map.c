@@ -11,6 +11,7 @@ void tlggpu_input_device(int kbm) { (void)kbm; }
 void tlggpu_button_maps(const char *keys, const char *pad) { (void)keys; (void)pad; }
 void tlggpu_overlay_notice(const char *text, float seconds) { (void)text; (void)seconds; }
 int tlggpu_deck_echo(void) { return 0; }
+int tlggpu_rumble(void) { return 1; }
 void tlggpu_mouse_take(TlgGpuMouse *m) { memset(m,0,sizeof(*m)); }
 void tlggpu_input_settings(TlgGpuInputSettings *s) { memset(s,0,sizeof(*s)); }
 uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *name) {

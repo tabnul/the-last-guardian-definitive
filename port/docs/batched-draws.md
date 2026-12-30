@@ -1,7 +1,6 @@
 # Batched draws (record mode): the per-draw CPU path rebuilt
 
-Status: **default on since 2026-11-21** (owner play OK on the heaviest save). Each part can be turned off: `TLG_VKB_RECORD=0` (all of it), `TLG_VKB_RECORD_ALL=0`
-(shadow cascades only), `TLG_VKB_FAST_ROW=0` (rows by the old lookups).
+Status: **default on since 2026-11-21** (owner play OK on the heaviest save).
 
 Heaviest save, 4K, headless, AA / FG off, uncapped (`TLG_FPS=unlocked`, `TLG_FPS_LIMIT=0`), one round of 5 readings:
 
@@ -28,7 +27,7 @@ both stages' bindings, vertex, index) and a recording thread wrote it again as V
    and every 128 draws (`TLG_VKB_BATCH_MAX`).
 4. **Lean path**: a draw finds its pipeline and fixed state in a per-thread cache keyed by the context words both depend on (shaders, state objects and their ids,
    targets, viewport, blend factor, stencil reference, topology, the objects in the shader slots); it appends straight into the open batch, without a draw job.
-5. **Fast rows** (`TLG_VKB_FAST_ROW=1`): the row is built from per-thread tables keyed by the engine object id (`+0x10`). An engine id is never used again after its
+5. **Fast rows**: the row is built from per-thread tables keyed by the engine object id (`+0x10`). An engine id is never used again after its
    object is deleted, and our answer for an id changes only at that delete, so an entry (checked against the object pointer and its memory word) holds for the
    object's life. Only device answers are kept; frame-ring data (moves every submission) and constant buffers (renamed by the engine per update) are taken per draw.
    Hazards once per object per batch.
@@ -64,6 +63,6 @@ work has to shrink.
 
 ## Code
 
-`port/gpu/native/native_vkb_graphics.cpp` (Compile record twins, `BuildRow`, `FastRow`, `FastIndex`, `LeanWords`, `LeanAppend`, `BatchJob`, `JoinBatch`,
+`port/arico/vk/native_vkb_graphics.cpp` (Compile record twins, `BuildRow`, `FastRow`, `FastIndex`, `LeanWords`, `LeanAppend`, `BatchJob`, `JoinBatch`,
 `BatchCutIfFull`, `RecordAll`), `native_vkb_indexed.*` (global set), `native_vkb_stream.*` (`Job::weight`, the submission split, `SetBeforeEnqueue`).
 The full research log is in the maintainer's notes (scene-on-gpu plan, backend note 110).

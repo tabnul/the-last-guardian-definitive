@@ -17,7 +17,7 @@ function Write-LogLine([string]$Path, [string]$Value, [string]$Encoding = 'utf8'
 $log = Join-Path $PSScriptRoot 'threads.log'
 $csv = Join-Path $PSScriptRoot 'threads.csv'
 Set-Content -Path $log -Value ("{0} started" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')) -Encoding utf8
-Set-Content -Path $csv -Value 'time,fps,ms_mean,ms_p95,ms_worst,render_pct,cp_pct,raster_pct,encoder_pct,gpu_pct,cores_busy,front_blocked_5s,raster_idle_ms_5s,draws_native_s,dispatch_native_s,async_native_s,pkt_skipped_buffers,pkt_skipped_packets,write_faults_s,spikes_over_20ms_60s,recorder_pct,completion_pct,gpu_ms_frame,gpu_draws_ms,gpu_dispatches_ms,gpu_copies_ms,vkb_draws_frame,vkb_dispatches_frame,flip_drain_ms' -Encoding utf8
+Set-Content -Path $csv -Value 'time,fps,ms_mean,ms_p95,ms_worst,render_pct,cp_pct,raster_pct,encoder_pct,gpu_pct,cores_busy,front_blocked_5s,raster_idle_ms_5s,write_faults_s,spikes_over_20ms_60s,recorder_pct,completion_pct,gpu_ms_frame,gpu_draws_ms,gpu_dispatches_ms,gpu_copies_ms,vkb_draws_frame,vkb_dispatches_frame,flip_drain_ms' -Encoding utf8
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 
 $full = [string][char]0x2588
@@ -28,14 +28,13 @@ $stageNames = @('ps4render', 'GpuCommandProcessor', 'GpuRaster', 'GpuEncoder', '
 $script:lastLogSecond = ''
 $script:lastCount = -1
 $script:spikes = New-Object System.Collections.ArrayList   # {time, ms} of frames over 20 ms in the last 60 s
-$script:nativePrev = $null; $script:nativePrevTime = $null; $script:nativeRates = $null
 $script:readbackPrev = $null; $script:readbackPrevTime = $null; $script:readbackRates = $null
 $script:faults = $null; $script:faultsTime = [DateTime]::MinValue
 $script:readbackTime = [DateTime]::MinValue
 $script:slowTime = [DateTime]::MinValue
-$script:stats = $null; $script:policy = $null; $script:native = $null; $script:all = $null
+$script:stats = $null; $script:policy = $null; $script:all = $null
 $script:capture = $null; $script:profileDone = ''; $script:profileJob = $null; $script:profileState = ''
-# the engine-to-Vulkan backend (TLG_VKB=1): its counters from /stats, as rates between two polls (1 s apart)
+# the engine-to-Vulkan backend: its counters from /stats, as rates between two polls (1 s apart)
 $script:vkbPrev = $null; $script:vkbPrevTime = $null; $script:vkb = $null
 $profileTool = Join-Path $PSScriptRoot 'profile_view.py'
 $profilePage = Join-Path $PSScriptRoot 'profile-latest.html'
@@ -186,20 +185,6 @@ try {
                         $script:profileState = 'profile graphs failed: ' + ($result.Trim() -split "`n" | Select-Object -Last 1)
                     }
                 }
-                try {
-                    $n = Poll '/native'
-                    $t = [DateTime]::UtcNow
-                    if ($script:nativePrev) {
-                        $dt = ($t - $script:nativePrevTime).TotalSeconds
-                        $p = $script:nativePrev
-                        $script:nativeRates = [pscustomobject]@{
-                            Gfx = (Rate $n.gfx_exec $p.gfx_exec $dt); Tags = (Rate $n.gfx_tags $p.gfx_tags $dt)
-                            Comp = (Rate $n.compute_exec $p.compute_exec $dt); Asc = (Rate $n.asc_exec $p.asc_exec $dt)
-                            Tracking = (Rate $n.track_native $p.track_native $dt)
-                        }
-                    }
-                    $script:nativePrev = $n; $script:nativePrevTime = $t; $script:native = $n
-                } catch {}
             }
             if (($nowTime - $script:readbackTime).TotalSeconds -ge 2) {
                 $script:readbackTime = $nowTime
@@ -245,7 +230,7 @@ try {
                     $busy = @(0..4 | ForEach-Object { $i = $_; Mean ($recent | ForEach-Object { $_.busy[$i] }) })
                     $gpu = Mean ($recent | ForEach-Object { $_.gpu })
                 } else {
-                    $stageNamesCpu = @('ps4render', 'shadPS4:GpuCommandProcessor', 'shadPS4:GpuRaster', 'shadPS4:GpuEncoder', 'shadPS4:PresentThread')
+                    $stageNamesCpu = @('ps4render', 'shadPS4:GpuCommandProcessor', 'shadPS4:GpuRaster', 'shadPS4:GpuEncoder', 'tlg:Screen')
                     $busy = @($stageNamesCpu | ForEach-Object { $n = $_; $row = $script:all.threads | Where-Object { $_.name -eq $n } | Select-Object -First 1; if ($row) { [double]$row.percent } else { 0.0 } })
                     $gpu = -1
                 }
@@ -330,29 +315,18 @@ try {
             $lines += Line ''
 
             # other threads
-            $stage = @('shadPS4:GpuCommandProcessor', 'shadPS4:GpuRaster', 'shadPS4:GpuEncoder', 'shadPS4:PresentThread', 'ps4render')
+            $stage = @('shadPS4:GpuCommandProcessor', 'shadPS4:GpuRaster', 'shadPS4:GpuEncoder', 'tlg:Screen', 'ps4render')
             $emu = @($script:all.threads | Where-Object { $_.name -like 'shadPS4:*' -and $stage -notcontains $_.name } | Sort-Object percent -Descending | Select-Object -First 2)
             $game = @($script:all.threads | Where-Object { $_.name -like 'workerThread*' -or $_.name -like 'Havok*' -or $_.name -like 'sndx*' } | Sort-Object percent -Descending | Select-Object -First 4)
             $lines += Line ' OTHER THREADS (game workers, audio, emulator helpers)' 'Cyan'
             $lines += ThreadRows ($game + $emu)
             $lines += Line ''
 
-            # native renderer, refreshed for the current design (records executed, packet path off by default)
-            $n = $script:native; $nr = $script:nativeRates
-            $skipB = 0; $skipP = 0
+            # the renderer
             if ($vk) {
                 $lines += Line ' VULKAN BACKEND (the engine API straight to our Vulkan code)' 'Cyan'
                 $lines += Line (" per second: draws {0}   dispatches {1}   async dispatches {2}" -f (K $vk.DrawsS), (K $vk.DispatchesS), (K $vk.AsyncS)) 'Green'
                 $lines += Line (" per frame: {0:N0} draws, {1:N0} dispatches" -f $vk.DrawsF, $vk.DispatchesF) 'Gray'
-            } elseif ($n) {
-                $skipB = [int]$n.packet_path_skipped.buffers; $skipP = [int]$n.packet_path_skipped.packets
-                $lines += Line ' NATIVE RENDERER' 'Cyan'
-                if ($nr) {
-                    $share = if ($nr.Tags -gt 0) { 100 * $nr.Gfx / $nr.Tags } else { 100 }
-                    $lines += Line (" executed from records per second: draws {0}   dispatches {1}   async {2}   tracking {3}" -f (K $nr.Gfx), (K $nr.Comp), (K $nr.Asc), (K $nr.Tracking)) 'Green'
-                    $lines += Line (" draws on the game's packets: {0}/s ({1:N1}% of tagged draws)" -f (K ([math]::Max(0, $nr.Tags - $nr.Gfx))), (100 - $share)) $(if ($share -lt 99) { 'Yellow' } else { 'Gray' })
-                }
-                $lines += Line (" packet path: {0} buffers, {1} packets not executed since start   mixed buffers {2}   entry mismatches {3}   built {4}" -f $skipB, $skipP, $n.direct_mixed, $n.direct_entry_mismatch, $n.direct_built) $(if ($n.direct_entry_mismatch -gt 0) { 'Red' } else { 'Gray' })
             }
             $rb = $script:readbackPrev
             if ($rb) {
@@ -384,12 +358,11 @@ try {
                 $rec = 0.0; $cmp = 0.0
                 if ($vk -and $vkbBusy.Count -gt 0) { $rec = $vkbBusy['vkb:Recorder']; $cmp = $vkbBusy['vkb:Completion'] }
                 $vkLog = if ($vk) { " | vkb: rec={0:F0} gpu_ms={1:F2} (draws {2:F2} disp {3:F2} copies {4:F2} staging {8:F2}) draws/f={5:F0} disp/f={6:F0} drain={7:F2}" -f $rec, $vk.GpuF, $vk.GpuDrawsF, $vk.GpuDispatchesF, $vk.GpuCopiesF, $vk.DrawsF, $vk.DispatchesF, $vk.Drain, $vk.StagingF } else { '' }
-                Write-LogLine -Path $log -Value ("{0} fps={1:F1} ms={2:F1}/p95 {3:F1}/worst {4:F1} | render={5:F0} cp={6:F0} raster={7:F0} enc={8:F0} gpu={9:F0} cores={10:F1} | pktskip={11}/{12} wfault/s={13:F0} over20ms/60s={14}{15}{16}" -f
-                        $now, $s.fps_1s, $msMean, $msP95, $msWorst, $busy[0], $busy[1], $busy[2], $busy[3], $gpu, $coresBusy, $skipB, $skipP, $wfs, $sp, $spike, $vkLog) -Encoding utf8
+                Write-LogLine -Path $log -Value ("{0} fps={1:F1} ms={2:F1}/p95 {3:F1}/worst {4:F1} | render={5:F0} cp={6:F0} raster={7:F0} enc={8:F0} gpu={9:F0} cores={10:F1} | wfault/s={11:F0} over20ms/60s={12}{13}{14}" -f
+                        $now, $s.fps_1s, $msMean, $msP95, $msWorst, $busy[0], $busy[1], $busy[2], $busy[3], $gpu, $coresBusy, $wfs, $sp, $spike, $vkLog) -Encoding utf8
                 $fb = if ($cp) { $cp.front_blocked_on_full_queue } else { 0 }; $ri = if ($cp) { $cp.raster_idle_ms } else { 0 }
-                $g = if ($nr) { $nr.Gfx } else { 0 }; $c = if ($nr) { $nr.Comp } else { 0 }; $a = if ($nr) { $nr.Asc } else { 0 }
-                Write-LogLine -Path $csv -Value ("{0},{1:F1},{2:F2},{3:F2},{4:F2},{5:F1},{6:F1},{7:F1},{8:F1},{9:F1},{10:F2},{11},{12},{13:F0},{14:F0},{15:F0},{16},{17},{18:F0},{19},{20:F1},{21:F1},{22:F2},{23:F2},{24:F2},{25:F2},{26:F0},{27:F0},{28:F2}" -f
-                        $now, $s.fps_1s, $msMean, $msP95, $msWorst, $busy[0], $busy[1], $busy[2], $busy[3], $gpu, $coresBusy, $fb, $ri, $g, $c, $a, $skipB, $skipP, $wfs, $sp, $rec, $cmp, $(if ($vk) { $vk.GpuF } else { 0 }), $(if ($vk) { $vk.GpuDrawsF } else { 0 }), $(if ($vk) { $vk.GpuDispatchesF } else { 0 }), $(if ($vk) { $vk.GpuCopiesF } else { 0 }), $(if ($vk) { $vk.DrawsF } else { 0 }), $(if ($vk) { $vk.DispatchesF } else { 0 }), $(if ($vk) { $vk.Drain } else { 0 })) -Encoding utf8
+                Write-LogLine -Path $csv -Value ("{0},{1:F1},{2:F2},{3:F2},{4:F2},{5:F1},{6:F1},{7:F1},{8:F1},{9:F1},{10:F2},{11},{12},{13:F0},{14},{15:F1},{16:F1},{17:F2},{18:F2},{19:F2},{20:F2},{21:F0},{22:F0},{23:F2}" -f
+                        $now, $s.fps_1s, $msMean, $msP95, $msWorst, $busy[0], $busy[1], $busy[2], $busy[3], $gpu, $coresBusy, $fb, $ri, $wfs, $sp, $rec, $cmp, $(if ($vk) { $vk.GpuF } else { 0 }), $(if ($vk) { $vk.GpuDrawsF } else { 0 }), $(if ($vk) { $vk.GpuDispatchesF } else { 0 }), $(if ($vk) { $vk.GpuCopiesF } else { 0 }), $(if ($vk) { $vk.DrawsF } else { 0 }), $(if ($vk) { $vk.DispatchesF } else { 0 }), $(if ($vk) { $vk.Drain } else { 0 })) -Encoding utf8
             }
         } catch {
             Show @(

@@ -265,7 +265,7 @@ class SettingsPage(unittest.TestCase):
         self.assertEqual(list(self.GAME_DISPLAY_MODES), offered)
 
     def test_display_modes_are_the_games(self):
-        source = (ROOT / 'gpu' / 'shim' / 'tlg_graphics.h').read_text(encoding='utf-8')
+        source = (ROOT / 'platform' / 'settings' / 'tlg_graphics.h').read_text(encoding='utf-8')
         for mode in self.GAME_DISPLAY_MODES:
             self.assertIn(f'"{mode}"', source)
 

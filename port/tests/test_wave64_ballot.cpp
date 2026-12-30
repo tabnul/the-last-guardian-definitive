@@ -2,12 +2,12 @@
 // wave64 ballot lowering on a 32-wide host (from infamous_pc e51a229). No window, no game.
 //   ninja -C out/gpu wave64-ballot-test && out/gpu/wave64-ballot-test
 #include <cstdio>
-#include "shader_recompiler/ir/ir_emitter.h"
-#include "shader_recompiler/ir/passes/ir_passes.h"
-#include "shader_recompiler/profile.h"
-#include "shader_recompiler/runtime_info.h"
+#include "tools/shader-build/shader_recompiler/ir/ir_emitter.h"
+#include "tools/shader-build/shader_recompiler/ir/passes/ir_passes.h"
+#include "arico/device/program_options.h"
+#include "arico/device/stage_state.h"
 
-using namespace Shader;
+using namespace VkbShader;
 
 // libtlggpu.so calls into the runtime; test_gpu_runtime_stubs.cpp has the rest (weak: some ports stub it there).
 extern "C" __attribute__((weak)) void runtime_report(void) {}

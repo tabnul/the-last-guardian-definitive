@@ -1,25 +1,22 @@
 # Windows red-zone protection
 
-> Ported to The Last Guardian from iss_pc #45 and #46 (`a5120b1`, `00b1d37`). The inFAMOUS results stay below as the
-> reference; this game's own numbers are in [Results (The Last Guardian)](#results-the-last-guardian).
+> Credit: the first version of this protection is from iss_pc #45 and #46 (`a5120b1`, `00b1d37`).
 
-Fixes the Windows-only crash `Fault: write access to 0x92 at guest offset 0x1cfaaf` (iss_pc #29, #41)
-and the `read 0 at 0x1cf8f9` variant.
+Prevents Windows-only crashes and wrong data in game code that keeps values below its stack pointer.
 
 ## The bug
 
 - PS4 code is FreeBSD/clang code (SysV ABI). A leaf function may keep locals in the 128 bytes below
-  `rsp` (the red zone) without moving `rsp`. Example: 0x1cf4e0, the text-quad writer, keeps its
-  2nd argument at `[rsp-20h]`. It reads it back at 0x1cf9ac, then runs `add word [rsi+92h],4` at
-  0x1cfaaf.
+  `rsp` (the red zone) without moving `rsp`: it stores a pointer at `[rsp-20h]`, for example, and reads it
+  back later.
 - The port write-protects guest pages (GPU write tracking) and read-protects them (readbacks), so
   guest threads fault thousands of times per second.
 - Windows has no red zone. To dispatch an exception, the kernel writes CONTEXT, EXCEPTION_RECORD and
   the machine frame right below the faulting `rsp`, and the vectored handler (`vectored_fault`) runs
   on that same stack. The red zone gets overwritten.
 - Linux skips 128 bytes before the signal frame, so Linux is fine.
-- **Reproduced on Linux** with `TLG_CLOBBER_RED_ZONE=1`: after every fault it handles, the handler
-  zeroes `[rsp-128, rsp)`. A 150 s run then dies at 0x1cfaaf, address 0x92.
+- **The Windows behaviour can be had on Linux** with `TLG_CLOBBER_RED_ZONE=1`: after every fault it handles, the handler
+  zeroes `[rsp-128, rsp)`, the way Windows overwrites it.
 
 ## The fix (`scripts/red_zone.py`, `src/isa_rewrite.c`)
 
@@ -54,8 +51,8 @@ live.
 ### Analysis (`isa_rewrite.py --red-zone`)
 
 1. **Function bounds** come from the `.eh_frame_hdr` search tables found in the linked image: the
-   eboot, libc and libSceFios2, 45,655 functions. Each FDE gives `[pc_begin, pc_begin+pc_range)`.
-2. **Filter:** only functions with an explicit `[rsp - k]` operand use the red zone (196 here).
+   eboot, libc and libSceFios2. Each FDE gives `[pc_begin, pc_begin+pc_range)`.
+2. **Filter:** only functions with an explicit `[rsp - k]` operand use the red zone (114 of 26,081 in this game).
 3. **Decoding** follows the control flow from the function start. Bounded PIC jump tables
    (`cmp/ja`, `lea base,[rip+t]`, `movsxd`, `add`, `jmp reg`) are resolved. A load between the `cmp`
    and the `ja` is accepted; upstream required them to be adjacent. The function becomes
@@ -138,26 +135,6 @@ wanted, even on a CPU that needs no emulation.
   starts 128 bytes below `rsp`.
 - The first 32 distinct guest RIPs are logged.
 
-## Results (inFAMOUS CUSA00223 1.07, Ryzen 5700X3D, Linux, 150 s runs)
-
-- **Sites:**
-  - 6,453 instructions protected, in 5,898 patches (46 through short-jump relays);
-  - 196 red-zone functions, 5 of them analysed conservatively;
-  - 6,478 candidates, 1 of which is also an ISA site: an `andn`, protected because BMI1 is native;
-  - not protected: 0 that use `rsp`, 0 control flow, 25 that cannot be relocated. Those 25 are in
-    0x682030 and 0x682430, two copies of one function with an unbounded jump-table dispatch: the
-    function stays conservative and its short sites have no safe relay.
-- **Runs:**
-  - `TLG_CLOBBER_RED_ZONE=1` alone: crash at 0x1cfaaf, address 0x92, after 2 Frame stats.
-  - Protection + `TLG_CLOBBER_RED_ZONE=2048`: no fault, 29 Frame stats, the same count as a clean
-    run. The quad writer's fault now comes from `red-zone stub of 0x1cf99d`.
-  - The same with `ISS_ISA_REWRITE=sse4a` (the Intel path): no fault, 29 Frame stats.
-  - Clean runs, back to back, steady state: 16.1 FPS with protection against 16.4 FPS without in one
-    pair, 16.3 against 16.3 in another. Today's scene ran at ~16 FPS in every mode, against 30-36 FPS
-    in the first runs of the day. The write fault rate was ~1,900/s in both modes.
-  - `TLG_FAULT_WINDOW=1024` (a player workaround that does not protect anything): ~1,030 write faults/s
-    instead of ~2,000, for ~4% fewer FPS.
-
 ## Results (The Last Guardian)
 
 CUSA03627 1.03, Ryzen 5700X3D, Linux, from the player's save (cross pressed at 30-66 s), 2026-10-15.
@@ -167,7 +144,7 @@ CUSA03627 1.03, Ryzen 5700X3D, Linux, from the player's save (cross pressed at 3
   - 114 red-zone functions of 26,081, 10 analysed conservatively;
   - 2,690 candidates (none also an ISA site); every one protected (0 use `rsp`, 0 control flow,
     0 unrelocatable).
-  - The emulation table beside it: 1,941 sites (MOVBE 37, BMI1 1,791, LZCNT 113; no F16C or SSE4A).
+  - The emulation table beside it: 1,941 sites (MOVBE 37, BMI1 1,791, LZCNT 113).
     tlg_pc had no ISA rewrite before this branch; it comes from gr2_pc `5c5d84d`.
 - **Runs** (the last ~15 windows in a ~1,000-1,400-draw scene, ~1,300-1,500 write faults/s):
   - `TLG_CLOBBER_RED_ZONE=2048` alone, 90 s: no fault, 17 Frame stats (TLG is not hit in this
@@ -177,13 +154,3 @@ CUSA03627 1.03, Ryzen 5700X3D, Linux, from the player's save (cross pressed at 3
   - Clean (`TLG_RED_ZONE_REWRITE=0`): 29 Frame stats, 43.2 FPS; protection only: 29, 41.2 FPS.
   - A second pair in the other order: protection only 43.9 FPS, clean 41.2 FPS. The difference is
     run-to-run drift, not the protection.
-
-## Porting to the other games
-
-- `red_zone.py`, the loader code and the test switch are core code (ps4_core). Nothing in them names
-  a game.
-- What is game-specific:
-  - the counts;
-  - whether the image has `.eh_frame_hdr` tables (all PS4 SDK binaries we have seen do);
-  - each port's environment prefix (`ISS_`, `GR2_`, ...);
-  - the launcher policy (`tlg_run.py`).

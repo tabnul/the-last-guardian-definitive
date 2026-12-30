@@ -1,8 +1,8 @@
 /* libkernel/libScePosix process services: clocks, sleeping, errno mapping,
- * pthread once/keys, signal bookkeeping and a narrow sysctl. Guest values
- * use FreeBSD numbering; host errno values never reach the guest directly. */
+ * pthread once/keys and signal bookkeeping. Guest values use FreeBSD numbering; host errno values never reach the guest directly. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "platform/switches.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,7 +14,6 @@
 #include <sys/time.h>
 #include <x86intrin.h>
 #ifndef _WIN32
-#include <sys/random.h>
 #include <sys/resource.h>
 #endif
 #define ERR(n) ((int32_t)(UINT32_C(0x80020000)|(n)))
@@ -69,13 +68,6 @@ static ABI int32_t kernel_clock_gettime(uint32_t id,GuestTimespec *ts) {
 static ABI int32_t posix_clock_gettime(uint32_t id,GuestTimespec *ts) {
     int e=clock_read(id,ts); return e ? fail_posix(e) : 0;
 }
-static ABI int32_t posix_clock_getres(uint32_t id,GuestTimespec *ts) {
-    clockid_t host; struct timespec t;
-    if (!host_clock(id,&host)) return fail_posix(EINVAL);
-    if (clock_getres(host,&t)) return fail_posix(errno);
-    if (ts) { ts->sec=t.tv_sec; ts->nsec=t.tv_nsec; }
-    return 0;
-}
 static ABI uint64_t process_time(void) {
     struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t);
     return (uint64_t)(t.tv_sec-process_start.tv_sec)*1000000+(uint64_t)((t.tv_nsec-process_start.tv_nsec)/1000);
@@ -85,21 +77,11 @@ static ABI uint64_t process_time_counter(void) {
     return (uint64_t)(t.tv_sec-process_start.tv_sec)*1000000000+(uint64_t)(t.tv_nsec-process_start.tv_nsec);
 }
 static ABI uint64_t process_time_frequency(void) { return 1000000000; }
-/* The guest's TSC. Default: the host's rdtsc with its measured frequency, because games that
- * execute rdtsc themselves (inFAMOUS: 391 sites) must see the same clock from
- * sceKernelReadTsc/GetTscFrequency; with the process clock (1 GHz) they ran 3-4x too fast.
- * TLG_TSC=process: the process clock in nanoseconds (upstream gow3_pc 2dea61f), for games that
- * only use the kernel calls on hosts whose rdtsc differs per core (3.9 s apart on a Xeon
- * E5-2680 v4). Per-game choice: the game profile in ps4_core. */
+/* The guest's TSC is the host's rdtsc with its measured frequency: the game executes rdtsc itself
+ * (643 places) and must see the same clock from sceKernelReadTsc/GetTscFrequency. */
 static uint64_t tsc_hz;
-static int tsc_process_clock(void) {
-    static int value=-1;
-    if (value<0) { const char *e=getenv("TLG_TSC"); value=e && !strcmp(e,"process"); }
-    return value;
-}
-static ABI uint64_t read_tsc(void) { return tsc_process_clock() ? process_time_counter() : __rdtsc(); }
+static ABI uint64_t read_tsc(void) { return __rdtsc(); }
 static ABI uint64_t tsc_frequency(void) {
-    if (tsc_process_clock()) return 1000000000;
     if (!tsc_hz) {
         struct timespec a,b,nap={0,20000000};
         clock_gettime(CLOCK_MONOTONIC,&a); uint64_t t0=__rdtsc();
@@ -133,7 +115,6 @@ static int sleep_ns(uint64_t ns,uintptr_t frame) {
 }
 static ABI int32_t kernel_usleep(uint32_t usec) { sleep_ns((uint64_t)usec*1000,RUNTIME_GUEST_FRAME()); return 0; }
 static ABI int32_t posix_usleep(uint32_t usec) { sleep_ns((uint64_t)usec*1000,RUNTIME_GUEST_FRAME()); return 0; }
-static ABI uint32_t posix_sleep(uint32_t seconds) { sleep_ns((uint64_t)seconds*1000000000,RUNTIME_GUEST_FRAME()); return 0; }
 static int32_t nanosleep_at(const GuestTimespec *rq,GuestTimespec *rem,uintptr_t frame) {
     if (!rq || rq->nsec<0 || rq->nsec>=1000000000 || rq->sec<0) return fail_posix(EINVAL);
     sleep_ns((uint64_t)rq->sec*1000000000+(uint64_t)rq->nsec,frame);
@@ -141,9 +122,6 @@ static int32_t nanosleep_at(const GuestTimespec *rq,GuestTimespec *rem,uintptr_t
     return 0;
 }
 static ABI int32_t posix_nanosleep(const GuestTimespec *rq,GuestTimespec *rem) { return nanosleep_at(rq,rem,RUNTIME_GUEST_FRAME()); }
-static ABI int32_t kernel_nanosleep(const GuestTimespec *rq,GuestTimespec *rem) {
-    return nanosleep_at(rq,rem,RUNTIME_GUEST_FRAME()) ? ERR(*runtime_errno()) : 0;
-}
 typedef struct { int32_t minuteswest, dsttime; } GuestTimezone;
 static ABI int32_t kernel_gettimezone(GuestTimezone *tz) {
     if (!tz) return ERR(22);
@@ -171,7 +149,6 @@ static ABI int64_t posix_time(int64_t *out) { int64_t t=(int64_t)time(NULL); if 
 
 /* ---- process ---- */
 static ABI int32_t get_pagesize(void) { return PAGE; }
-static ABI int32_t get_pid(void) { return 1000; }
 static ABI int32_t yield(void) { sched_yield(); return 0; }
 static ABI __attribute__((noreturn)) void hard_exit(int status) {
     printf("Runtime: guest requested _exit(%d)\n",status);
@@ -184,16 +161,6 @@ static ABI __attribute__((noreturn)) void raise_exception(uint32_t code,uint64_t
     runtime_report();
     fflush(NULL);
     _exit(26); /* game exception; no destructors: GPU, audio and guest threads are still running (#189) */
-}
-/* The process was started without arguments other than its own name. */
-static const char *guest_argv[]={"eboot.bin",NULL};
-static ABI int32_t get_argc(void) { return 1; }
-static ABI const char **get_argv(void) { return guest_argv; }
-/* Only the game and its bundled modules exist; nothing was loaded at run time. */
-static ABI int32_t stop_unload_module(int32_t handle,uint64_t args,const void *argp,uint32_t flags,const void *opt,int32_t *result) {
-    (void)args; (void)argp; (void)flags; (void)opt; (void)result;
-    printf("Runtime: sceKernelStopUnloadModule(%d): no such module\n",handle);
-    return ERR(3); /* ESRCH */
 }
 static ABI int32_t module_info_from_addr(uint64_t address,int32_t flags,void *info) {
     (void)address;
@@ -238,7 +205,6 @@ static ABI int32_t guest_sigprocmask(int how,const GuestSigset *set,GuestSigset 
     return 0;
 }
 static ABI int32_t guest_sigfillset(GuestSigset *set) { if (!set) return fail_posix(EINVAL); memset(set,0xff,sizeof(*set)); return 0; }
-static ABI int32_t guest_sigemptyset(GuestSigset *set) { if (!set) return fail_posix(EINVAL); memset(set,0,sizeof(*set)); return 0; }
 typedef struct { GuestTimeval utime, stime; int64_t rest[14]; } GuestRusage;
 static ABI int32_t guest_getrusage(int who,GuestRusage *out) {
     if (!out || (who!=0 && who!=1)) return fail_posix(EINVAL);
@@ -255,29 +221,6 @@ static ABI int32_t guest_getrusage(int who,GuestRusage *out) {
     out->stime=(GuestTimeval){r.ru_stime.tv_sec,r.ru_stime.tv_usec};
 #endif
     return 0;
-}
-static ABI int32_t guest_sysctl(const int32_t *name,uint32_t namelen,void *old,uint64_t *oldlen,const void *new_value,uint64_t newlen) {
-    (void)newlen;
-    if (!name || namelen<2 || new_value) return fail_posix(EINVAL);
-    if (name[0]==1 && name[1]==37) { /* kern.arandom */
-        if (!old || !oldlen) return fail_posix(EINVAL);
-#ifdef _WIN32
-        if (compat_random(old,(size_t)*oldlen)) return fail_posix(EIO);
-#else
-        if (getrandom(old,(size_t)*oldlen,0)<0) return fail_posix(errno);
-#endif
-        return 0;
-    }
-    if (name[0]==6 && (name[1]==7 || name[1]==3)) { /* hw.pagesize / hw.ncpu */
-        if (!oldlen) return fail_posix(EINVAL);
-        int32_t value=name[1]==7 ? PAGE : 7;
-        if (old) { if (*oldlen<4) return fail_posix(ENOMEM); memcpy(old,&value,4); }
-        *oldlen=4; return 0;
-    }
-    fprintf(stderr,"STOP: unsupported sysctl mib");
-    for (uint32_t i=0;i<namelen && i<8;++i) fprintf(stderr," %d",name[i]);
-    fputc('\n',stderr);
-    exit(21);
 }
 
 /* ---- pthread_once and thread-specific data ---- */
@@ -307,7 +250,6 @@ static ABI int32_t thread_once(int32_t *once,void (ABI *routine)(void)) {
 #endif
     }
 }
-static ABI int32_t posix_once(int32_t *once,void (ABI *routine)(void)) { return thread_once(once,routine) ? 22 : 0; }
 #define KEYS 256
 typedef void (ABI *KeyDestructor)(void *);
 static struct { int used; KeyDestructor destructor; } keys[KEYS];
@@ -349,38 +291,30 @@ void runtime_thread_keys_cleanup(void) {
         if (!any) break;
     }
 }
-static ABI int32_t posix_key_create(uint32_t *k,KeyDestructor d) { int32_t r=key_create(k,d); return r ? r&0xffff : 0; }
-static ABI int32_t posix_key_delete(uint32_t k) { int32_t r=key_delete(k); return r ? r&0xffff : 0; }
-static ABI int32_t posix_key_set(uint32_t k,void *v) { int32_t r=key_set(k,v); return r ? r&0xffff : 0; }
 
 static const RuntimeExport exports[]={
     {"sceKernelClockGettime",kernel_clock_gettime}, {"clock_gettime",posix_clock_gettime},
-    {"clock_getres",posix_clock_getres},
     {"sceKernelGetProcessTime",process_time}, {"sceKernelGetProcessTimeCounter",process_time_counter},
     {"sceKernelGetProcessTimeCounterFrequency",process_time_frequency},
     {"sceKernelReadTsc",read_tsc}, {"sceKernelGetTscFrequency",tsc_frequency},
-    {"sceKernelUsleep",kernel_usleep}, {"usleep",posix_usleep}, {"sleep",posix_sleep},
-    {"nanosleep",posix_nanosleep}, {"sceKernelNanosleep",kernel_nanosleep},
-    {"sceKernelGettimezone",kernel_gettimezone}, {"gettimeofday",posix_gettimeofday},
+    {"sceKernelUsleep",kernel_usleep}, {"usleep",posix_usleep},
+    {"nanosleep",posix_nanosleep},
+    {"gettimeofday",posix_gettimeofday},
     {"sceKernelGettimeofday",kernel_gettimeofday},
     {"time",posix_time},
-    {"getpagesize",get_pagesize}, {"getpid",get_pid}, {"sched_yield",yield},
+    {"getpagesize",get_pagesize}, {"sched_yield",yield},
     {"_exit",hard_exit},
     {"sceKernelDebugRaiseException",raise_exception},
     {"sceKernelDebugRaiseExceptionOnReleaseMode",raise_exception},
     {"sceKernelPrintBacktraceWithModuleInfo",print_backtrace},
-    {"getargc",get_argc}, {"getargv",get_argv}, {"sceKernelStopUnloadModule",stop_unload_module},
     {"sceKernelGetModuleInfoFromAddr",module_info_from_addr}, {"sceKernelMlock",kernel_mlock},
     {"__elf_phdr_match_addr",elf_phdr_match_addr}, {"_is_signal_return",is_signal_return},
     {"__pthread_cxa_finalize",pthread_cxa_finalize}, {"sigreturn",unwind_resume},
-    {"__Ux86_64_setcontext",unwind_resume},
     {"signal",guest_signal}, {"sigprocmask",guest_sigprocmask}, {"_sigprocmask",guest_sigprocmask},
-    {"sigfillset",guest_sigfillset}, {"sigemptyset",guest_sigemptyset},
-    {"getrusage",guest_getrusage}, {"sysctl",guest_sysctl},
-    {"scePthreadOnce",thread_once}, {"pthread_once",posix_once},
+    {"sigfillset",guest_sigfillset},
+    {"getrusage",guest_getrusage},
+    {"scePthreadOnce",thread_once},
     {"scePthreadKeyCreate",key_create}, {"scePthreadKeyDelete",key_delete},
     {"scePthreadSetspecific",key_set}, {"scePthreadGetspecific",key_get},
-    {"pthread_key_create",posix_key_create}, {"pthread_key_delete",posix_key_delete},
-    {"pthread_setspecific",posix_key_set}, {"pthread_getspecific",key_get},
 };
 uintptr_t runtime_kernel_resolve(const char *name) { return RUNTIME_LOOKUP(exports,name); }

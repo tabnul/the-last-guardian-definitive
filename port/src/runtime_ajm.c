@@ -6,6 +6,7 @@
  * stop explicitly. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "platform/switches.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -82,7 +83,7 @@ static size_t jobs_run, frames_decoded, batches_run;
 static uint64_t decode_ns, decode_max_ns;
 static int ajm_stats(void) {
     static int value=-1;
-    if (value<0) value=getenv("TLG_AUDIO_STATS")!=NULL;
+    if (value<0) value=switch_set(TLG_AUDIO_STATS);
     return value;
 }
 static uint64_t clock_ns(void) {
@@ -94,7 +95,7 @@ static uint64_t clock_ns(void) {
 /* TLG_AUDIO_TRACE=1: instance configurations and jobs that return a non-zero result. */
 static int trace_left=-1;
 static int ajm_trace(void) {
-    if (trace_left<0) { const char *e=getenv("TLG_AUDIO_TRACE"); trace_left=e && e[0]=='1' ? 400 : 0; }
+    if (trace_left<0) { const char *e=switch_raw(TLG_AUDIO_TRACE); trace_left=e && e[0]=='1' ? 400 : 0; }
     return trace_left>0 && trace_left--;
 }
 static uint32_t ident(uint32_t word) { return word & 0x3f; }

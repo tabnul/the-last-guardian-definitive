@@ -1,12 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """#179: the Arico Engine must accept every disc the project lists as supported (v0.99.0 refused the three Asian ones, which then
-restarted forever), and a game it cannot run with must end up in the Classic Engine instead of in that restart loop."""
+restarted forever), and a game it cannot run with must end with a message instead of in that restart loop."""
 import json
-import os
 import re
 import sys
 import unittest
-from unittest import mock
 
 from paths import ROOT
 sys.path.insert(0, str(ROOT / 'launcher'))
@@ -24,7 +22,7 @@ class SupportedDiscs(unittest.TestCase):
     supported = set(tlg_run.LANGUAGES_BY_TITLE)
 
     def test_arico_accepts_every_supported_disc(self):
-        source = read(ROOT / 'gpu/native/native_builtin_data.cpp')
+        source = read(ROOT / 'arico/binding/native_builtin_data.cpp')
         accepted = set(re.findall(r'serial != "(CUSA\d{5})"', source))
         self.assertEqual(accepted, self.supported)
 
@@ -36,40 +34,29 @@ class SupportedDiscs(unittest.TestCase):
         self.assertEqual(set(savemanager.TITLES), self.supported)
 
 
-class ClassicFallback(unittest.TestCase):
-    """The game restarts itself with TLG_ARICO_FALLBACK=1; the new launch inherits the environment of the Arico run."""
-    settings = {**tlg_run.DEFAULT_SETTINGS, 'renderer': 'vulkan'}
+class EngineCannotRun(unittest.TestCase):
+    """A game the engine cannot hook: a message, a page with the last release that can run it, then the end. No restart."""
 
-    def test_restarted_run_uses_the_classic_engine(self):
-        with mock.patch.dict(os.environ):
-            os.environ.pop('TLG_VKB', None)
-            os.environ.pop('TLG_ARICO_FALLBACK', None)
-            first = tlg_run.build_env(self.settings)
-        self.assertEqual(first['TLG_VKB'], '1')
-        with mock.patch.dict(os.environ, {**first, 'TLG_ARICO_FALLBACK': '1'}, clear=True):
-            self.assertFalse(tlg_run.backend_on(self.settings))
-            second = tlg_run.build_env(self.settings)
-        self.assertEqual(second['TLG_VKB'], '0')
-        self.assertEqual([key for key in second if key.startswith('TLG_VKB_')], [])
-        # nothing of the Arico run may be left: the same variables as a player who picked the Classic Engine
-        with mock.patch.dict(os.environ):
-            os.environ.pop('TLG_VKB', None)
-            os.environ.pop('TLG_ARICO_FALLBACK', None)
-            classic = tlg_run.build_env({**self.settings, 'renderer': 'default'})
-        ignore = {'TLG_VKB', 'TLG_ARICO_FALLBACK', 'PATH', 'Path'}
-        self.assertEqual({k: v for k, v in second.items() if k not in ignore}, {k: v for k, v in classic.items() if k not in ignore})
+    def test_the_game_ends_and_does_not_restart(self):
+        self.assertIn('!tlggpu_install_hooks((uintptr_t)image, size)) tlggpu_engine_cannot_run();', read(ROOT / 'src/probe.c'))
+        source = read(ROOT / 'app/tlg_gamecheck.cpp')
+        body = source[source.index('void tlggpu_engine_cannot_run('):]
+        body = body[:body.index('\n}\n')]
+        self.assertIn('tlg_engine_cannot_run(Base::game_serial)', body)
+        self.assertIn('std::_Exit(0);', body)
+        self.assertNotIn('runtime_restart', source)
+        self.assertNotIn('TLG_ARICO_FALLBACK', source)
 
-    def test_without_the_marker_arico_stays(self):
-        with mock.patch.dict(os.environ):
-            os.environ.pop('TLG_VKB', None)
-            os.environ.pop('TLG_ARICO_FALLBACK', None)
-            self.assertTrue(tlg_run.backend_on(self.settings))
+    def test_the_message_names_a_release(self):
+        source = read(ROOT / 'app/tlg_gamecheck.cpp')
+        self.assertRegex(source, r'#define LAST_CLASSIC_RELEASE "v\d+\.\d+\.\d+"')
+        self.assertIn('/releases/tag/" LAST_CLASSIC_RELEASE "-release"', source)
 
 
 class QuestionButtons(unittest.TestCase):
     def test_button_texts_fit(self):
         # SDL's buttons have a fixed width and cut off a longer text ("Use Classic Engine" lost its first and last letter)
-        source = read(ROOT / 'gpu/shim/tlg_gamecheck.cpp')
+        source = read(ROOT / 'app/tlg_gamecheck.cpp')
         block = source[source.index('buttons[] = {'):]
         texts = re.findall(r'TR\("([^"]+)"\)', block[:block.index('};')])
         self.assertEqual(len(texts), 3)

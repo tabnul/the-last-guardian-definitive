@@ -48,7 +48,7 @@ ApplicationWindow {
         function usable(i) { return i >= 0 && i < opts.length && (opts[i].length < 3 || opts[i][2]) }
         function pick(i) { if (!usable(i) || !enabled) return; current = i; launcher.setValue(key, opts[i][0]) }
         function step(d) { for (let i = current + d; i >= 0 && i < opts.length; i += d) { if (usable(i)) { pick(i); return } } }
-        // re-read when a setting it depends on changes (the anti-aliasing choices follow the renderer and the upscaler)
+        // re-read when a setting it depends on changes (the anti-aliasing choices follow the upscaler)
         function refresh() { opts = launcher.options(key); current = Math.max(0, opts.findIndex(o => o[0] === String(launcher.value(key)))) }
         Connections { target: launcher; function onRevisionChanged() { seg.refresh() } }
         opacity: enabled ? 1 : 0.4
@@ -287,6 +287,26 @@ ApplicationWindow {
     }
 
     // asked before anything moves: the merge changes the player's folders
+    // once, for players who had the Classic Engine picked (marked as shown when it opens)
+    Popup {
+        id: classicNotice
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: 520
+        padding: 24
+        background: Rectangle { radius: 12; color: theme.panel; border.color: theme.line }
+        Overlay.modal: Rectangle { color: "#99000000" }
+        Component.onCompleted: if (launcher.classicNotice !== "") open()
+        onOpened: launcher.classicNoticeSeen()
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 14
+            Text { text: "Arico Engine"; color: theme.text; font.pixelSize: 17; font.weight: Font.Medium }
+            Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: theme.dim; font.pixelSize: 12; lineHeight: 1.2; text: launcher.classicNotice }
+            Ghost { text: "OK"; Layout.alignment: Qt.AlignRight; onClicked: classicNotice.close() }
+        }
+    }
+
     Popup {
         id: mergeConfirm
         readonly property var offer: launcher.mergeOffer
@@ -556,10 +576,9 @@ ApplicationWindow {
                                 Seg { width: parent.width; key: "frame_generation"; enabled: launcher.revision >= 0 && String(launcher.value("frame_rate")) !== "30" }
                             }
                             // NVIDIA Reflex: the game waits so it does not run ahead of the GPU (less input delay); Auto = on with DLSS frame generation.
-                            // The Vulkan renderer only
                             SettingRow {
                                 label: "NVIDIA Reflex"
-                                Seg { width: parent.width; key: "reflex"; enabled: launcher.revision >= 0 && String(launcher.value("renderer")) === "vulkan" }
+                                Seg { width: parent.width; key: "reflex" }
                             }
                             SettingRow { label: "Language"; Pick { width: parent.width; key: "game_language" } }
 
@@ -614,7 +633,6 @@ ApplicationWindow {
                                     y: 14
                                     width: parent.width - 28
                                     spacing: 0
-                                    SettingRow { label: "Renderer"; Seg { width: parent.width; key: "renderer" } }
                                     SettingRow { label: "Start point"; Pick { width: parent.width; key: "start_point" } }
                                     SettingRow { label: "Advanced logging"; Toggle { width: parent.width; key: "debug_logging" } }
                                     RowLayout {
@@ -667,7 +685,6 @@ ApplicationWindow {
                             SettingRow { label: "Graphics quality"; Seg { width: parent.width; key: "graphics_quality" } }
                             SettingRow { label: "Shadow resolution"; Seg { width: parent.width; key: "shadow_scale" } }
                             SettingRow { label: "Texture filtering"; Seg { width: parent.width; key: "aniso" } }
-                            SettingRow { label: "Grass animation"; Seg { width: parent.width; key: "grass_smooth" } }
                             SettingRow { label: "VSync"; Toggle { width: parent.width; key: "vsync" } }
                             // HDR10 output (tlg.ini hdr): used only while Windows HDR is on for the screen; the game reads it at start
                             SettingRow { label: "HDR"; Toggle { width: parent.width; key: "hdr" } }
@@ -675,6 +692,7 @@ ApplicationWindow {
                             SettingRow { label: "Skip intro logos"; Toggle { width: parent.width; key: "skip_logos" } }
                             SettingRow { label: "Mouse speed"; Level { width: parent.width; key: "mouse_sensitivity"; from: 0.1; to: 5; step: 0.05; decimals: 2 } }
                             SettingRow { label: "Stick dead zone"; Level { width: parent.width; key: "stick_deadzone"; from: 0; to: 40; step: 1; decimals: 0; unit: " %" } }
+                            SettingRow { label: "Rumble"; Toggle { width: parent.width; key: "rumble" } }
                             SettingRow {
                                 label: "Game folder"
                                 last: true

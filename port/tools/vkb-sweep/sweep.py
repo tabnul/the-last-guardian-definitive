@@ -3,7 +3,7 @@
 
 Usage: sweep.py OUT VKB TAKES [--scenes FILE] [--reference DIR] [NAME=VALUE ...]
   OUT     folder for everything (outside the repo); the same layout as shot.py: OUT/STAGE__SCENE/
-  VKB     0 = normal renderer, 1 = new engine
+  VKB     0 = normal renderer (the Classic Engine: only builds up to v0.99.3 have it), 1 = new engine
   TAKES   takes per scene (2 or more also gives the noise between take 1 and take 2)
   --scenes FILE   "STAGE SCENE" lines instead of the default set: every point of ../scene-check/scenes.json
                   minus the ones the scene check skips (SKIP in scene_check.py) and PICTURE_SKIP, so 218 scenes.

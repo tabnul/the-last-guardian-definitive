@@ -12,8 +12,8 @@ preparation step. Direct patch-tool users can select `--menu-confirm circle`.
 
 ## Two separate layers
 
-PC dialogs and overlays honor the preference in system parameter 1000, text entry,
-save/message dialog input and controller glyphs, and Dear ImGui navigation. Keyboard
+PC dialogs and overlays honor the preference in system parameter 1000, message dialog
+input and controller glyphs, and Dear ImGui navigation. Keyboard
 Enter/Escape and mouse handling in these PC dialogs are unchanged. The ordinary SDL/PS4
 pad mapping is never changed.
 

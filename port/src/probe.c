@@ -8,10 +8,12 @@
 #include <inttypes.h>
 #include <cpuid.h>
 #include "runtime.h"
-#include "runtime_zarchive.h"
+#include "platform/switches.h"
+#include "app/runtime_zarchive.h"
 #include "cpu_check.h"
 #include "isa_rewrite.h"
-#include "gpu/tlggpu.h"
+#include "app/tlggpu.h"
+#include "arico/binding/game_start.h"
 #include "input_timing.h"
 #if !defined(__x86_64__) || !defined(__GNUC__)
 #error This prototype requires x86-64 GCC or Clang (including MinGW).
@@ -54,19 +56,8 @@ static uintptr_t guest_code_end; /* end of the image and its stub areas (emulati
 #endif
 static void isa_report_hook(void) { isa_rewrite_report(isa_table, stdout); }
 int vulkan_smoke(void);
-/* tlg: shader recipes, gpu/shadps4/video_core/renderer_vulkan/shader_recipe.cpp */
-int tlg_import_shaders(const char *cache_dir, const char *recipe_dir);
-int tlg_import_shaders_list(const char *cache_dir, const char *recipe_dir, const char *list, const char *game_dir, unsigned part, unsigned parts);
-/* New engine (TLG_VKB_SHADER_RECIPES): fills the store folder STORE (cache/<serial>-vkb-shaders/<id>) from the recipes of RECIPES. */
-int tlg_vkb_build_store(const char *store_folder, const char *recipe_dir, unsigned part, unsigned parts);
-int tlg_vkb_build_list(const char *store_folder, const char *list, const char *game_dir, unsigned part, unsigned parts);
 /* Test tool: compares the stages of two store folders member by member (issue 160 step 2b). */
 int tlg_vkb_compare_stores(const char *dir_a, const char *dir_b);
-int tlg_compare_meta(const char *dir_a, const char *dir_b);
-int tlg_same_permutation(const char *dir_a, const char *dir_b);
-int tlg_portable_recipes(const char *recipe_dir, const char *out);
-int tlg_keys_from_portable(const char *dir);
-int tlg_prebuild(const char *cache_dir, const char *recipe_dir, const char *list, const char *game_dir, unsigned jobs);
 
 /* Stops at a fatal error, also after the GPU threads started: _exit skips the exit handlers and
  * destructors that could hang or crash on those threads and hide this message. */
@@ -199,7 +190,7 @@ static MiniDumpWriteDumpFn minidump_write;
 static char minidump_dir[600];
 enum { MINIDUMP_KEEP = 5 };
 static void minidump_setup(void) {
-    const char *off=getenv("TLG_MINIDUMP");
+    const char *off=switch_raw(TLG_MINIDUMP);
     if (off && off[0]=='0') return;
     HMODULE dbghelp=LoadLibraryA("dbghelp.dll");
     if (dbghelp) minidump_write=(MiniDumpWriteDumpFn)(void *)GetProcAddress(dbghelp,"MiniDumpWriteDump");
@@ -269,7 +260,6 @@ static LONG fatal_exception(EXCEPTION_POINTERS *info) {
         fprintf(stderr,"Fault: exception 0x%08lx at %s (thread %lu)\n",record->ExceptionCode,where,GetCurrentThreadId());
     fprintf(stderr,"  rax=%016llx rbx=%016llx rcx=%016llx rdx=%016llx\n  rsi=%016llx rdi=%016llx rbp=%016llx rsp=%016llx\n",
             c->Rax,c->Rbx,c->Rcx,c->Rdx,c->Rsi,c->Rdi,c->Rbp,c->Rsp);
-    if (gpu_enabled) tlggpu_dump_guest_writes(info);
     /* rbp chain (guest and host code keep frame pointers). */
     uintptr_t rbp=(uintptr_t)c->Rbp;
     for (int depth=0; depth<24 && rbp; ++depth) {
@@ -304,7 +294,7 @@ static DWORD WINAPI test_crash_thread(LPVOID arg) {
     return 0;
 }
 static void test_crash_setup(void) {
-    const char *v=getenv("TLG_TEST_CRASH");
+    const char *v=switch_raw(TLG_TEST_CRASH);
     int seconds=v ? atoi(v) : 0;
     if (seconds<=0) return;
     printf("Runtime: TLG_TEST_CRASH: the game will crash on purpose in %d s\n",seconds);
@@ -329,16 +319,12 @@ static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
 static LONG vectored_fault_body(EXCEPTION_POINTERS *info) {
     const EXCEPTION_RECORD *record=info->ExceptionRecord;
     DWORD code=record->ExceptionCode;
-    /* Debug read trap (TLG_VKB_GPU_READ_TRAP): an access to memory the graphics card writes, or the single step after it. */
-    if (gpu_enabled && (code==EXCEPTION_ACCESS_VIOLATION || code==EXCEPTION_SINGLE_STEP) && tlggpu_read_trap(info,0,NULL))
-        return EXCEPTION_CONTINUE_EXECUTION;
     if (code==EXCEPTION_BREAKPOINT && isa_table) {
         /* An int3 ISA site: emulated here; any other breakpoint goes on to the report below. */
         IsaRegs regs;
         uintptr_t rip;
         isa_context_regs(info->ContextRecord,&regs,0);
-        if (isa_rewrite_trap(isa_table,(uintptr_t)record->ExceptionAddress,&regs,
-                             &info->ContextRecord->FltSave.XmmRegisters[0],&rip)) {
+        if (isa_rewrite_trap(isa_table,(uintptr_t)record->ExceptionAddress,&regs,&rip)) {
             isa_context_regs(info->ContextRecord,&regs,1);
             info->ContextRecord->Rip=(DWORD64)rip;
             return EXCEPTION_CONTINUE_EXECUTION;
@@ -433,8 +419,6 @@ static void clobber_below(ucontext_t *uc) {
     if (n > 0) { ssize_t written_ = write(2, line, (size_t)n); (void)written_; }
 }
 static void fault(int sig, siginfo_t *info, void *context) {
-    /* Debug read trap (TLG_VKB_GPU_READ_TRAP): an access to memory the graphics card writes, or the single step after it. */
-    if (gpu_enabled && (sig == SIGSEGV || sig == SIGTRAP) && tlggpu_read_trap(context, sig, info->si_addr)) return;
     if (sig == SIGTRAP && isa_table) {
         /* An int3 ISA site (RIP is past the CC byte); any other trap ends in the report below. */
         greg_t *g = ((ucontext_t *)context)->uc_mcontext.gregs;
@@ -442,14 +426,7 @@ static void fault(int sig, siginfo_t *info, void *context) {
         uintptr_t rip;
         for (int i = 0; i < 16; ++i) regs.gpr[i] = (uint64_t)g[isa_gregs[i]];
         regs.rflags = (uint64_t)g[REG_EFL];
-        /* XMM0-15 of the signal frame (FXSAVE layout at 160): an SSE4A site changes one of them,
-         * and the kernel restores them on return. */
-        unsigned char *fpu = (unsigned char *)((ucontext_t *)context)->uc_mcontext.fpregs;
-        if (isa_rewrite_trap(isa_table, (uintptr_t)g[REG_RIP] - 1, &regs, fpu ? fpu + 160 : NULL, &rip)) {
-            /* XSAVE frame (FP_XSTATE_MAGIC1): XSTATE_BV bit 1 (SSE) set, or XRSTOR would reset the
-             * XMM registers instead of loading the changed ones. XSAVE wrote their real values. */
-            uint32_t magic;
-            if (fpu && (memcpy(&magic, fpu + 464, 4), magic == 0x46505853u)) fpu[512] |= 2;
+        if (isa_rewrite_trap(isa_table, (uintptr_t)g[REG_RIP] - 1, &regs, &rip)) {
             for (int i = 0; i < 16; ++i) g[isa_gregs[i]] = (greg_t)regs.gpr[i];
             g[REG_EFL] = (greg_t)regs.rflags;
             g[REG_RIP] = (greg_t)rip;
@@ -497,7 +474,6 @@ static void fault(int sig, siginfo_t *info, void *context) {
     else
         snprintf(line, sizeof(line), "Fault (signal %d) at RIP %p, address %p\n", sig, (void *)rip, info->si_addr);
     { ssize_t written_=write(2, line, strlen(line)); (void)written_; }
-    if (gpu_enabled) tlggpu_dump_guest_writes(context);
     /* Engine ASSERT (int 0x41): the formatted "file(line): func() ASSERT(cond)" message sits in a
      * stack buffer of the asserting frame; its logger may be null, so print it from here. */
     if (rip - (uintptr_t)image < 0x10000000) {
@@ -793,8 +769,8 @@ static int mapped(Segment *segments, uint64_t count, uint64_t address, uint64_t 
     return 0;
 }
 /* HavokScript loadbuffer (0xe7e430, CUSA03745 v01.00): its three callers (file dofile,
- * loadstring, one more) go through the shim, which may log a chunk, append to it or swap it
- * for generated code (gpu/shim/tlg_lua.cpp). */
+ * loadstring, one more) go through tlg_lua_load, which may log a chunk, append to it or swap it
+ * for generated code (app/tlg_lua.cpp). */
 extern ABI int tlg_lua_load(void *L, void *options, const char *buffer, uint64_t size,
                             const char *name);
 extern void tlg_lua_status(uintptr_t original);
@@ -820,7 +796,7 @@ static int lua_calls_match(Segment *segments, uint64_t count) {
 extern void tlg_wrong_game_code(void);
 static void require_game_code(Segment *segments, uint64_t count) {
     if (lua_calls_match(segments, count)) return;
-    const char *allow = getenv("TLG_ALLOW_OTHER_EBOOT");
+    const char *allow = switch_raw(TLG_ALLOW_OTHER_EBOOT);
     if (allow && !strcmp(allow, "1")) {
         printf("Game code: not update 01.03; started anyway (TLG_ALLOW_OTHER_EBOOT=1)\n");
         return;
@@ -886,7 +862,7 @@ static void host_sleep_ms(unsigned ms) {
 
 /* Button and stick hold counts at any frame rate (input_timing.h); TLG_INPUT_TIMING=0 is off. */
 static void install_input_timing(Segment *segments, uint64_t count) {
-    const char *enabled = getenv("TLG_INPUT_TIMING");
+    const char *enabled = switch_raw(TLG_INPUT_TIMING);
     if (enabled && !strcmp(enabled, "0")) return;
     for (size_t i = 0; i < sizeof(tlg_input_code) / sizeof(tlg_input_code[0]); ++i) {
         const TlgInputCode *code = &tlg_input_code[i];
@@ -1081,8 +1057,7 @@ static ABI void bind_guard_consume(void *context, void *packet) {
            __atomic_load_n(&bind_counts[3], __ATOMIC_RELAXED));
 }
 static void install_bind_guard(Segment *segments, uint64_t count) {
-    const char *mode = getenv("TLG_BIND_GUARD");
-    bind_mode = mode ? (unsigned)strtoul(mode, NULL, 0) : 1;
+    bind_mode = (unsigned)switch_number(TLG_BIND_GUARD, 1);
     if (!bind_mode) return;
     /* the consume's refresh test and its bit 30 clear */
     static const unsigned char test[9] = {0x41,0x8b,0x46,0x40, 0xa9,0x00,0x00,0x00,0x40};
@@ -1151,7 +1126,6 @@ static int64_t async_guard_skips[8];
  * a wrong guess here costs a line that says "unreadable", never the game. */
 struct async_guard_regs { uint64_t rax, rcx, rdx, rbx, rbp, r12, r13, r14; };
 static int async_guard_detail = 1;   /* TLG_ASYNC_GUARD_DETAIL=0: only the "skipped" line, as before */
-void tlg_compute_state(char *out, size_t size);   /* liverpool.cpp: slowest compute times, open work */
 static size_t async_guard_peek(void *to, uint64_t from, size_t size) {
 #ifdef _WIN32
     SIZE_T got = 0;
@@ -1238,8 +1212,6 @@ static void async_guard_context(uint64_t site, const struct async_guard_regs *r,
         }
     }
     fputs(text, stdout);
-    tlg_compute_state(text, sizeof(text));
-    printf("Async guard: compute at the skip: %s\n", text);
     __atomic_store_n(&busy, 0, __ATOMIC_RELEASE);
 }
 static ABI void async_guard_note(uint64_t site, const struct async_guard_regs *regs, uint64_t rsp) {
@@ -1261,11 +1233,9 @@ static unsigned char *async_guard_abs(unsigned char *p, unsigned char reg_op, ui
     return p;
 }
 static void install_async_guard(Segment *segments, uint64_t count) {
-    const char *mode = getenv("TLG_ASYNC_GUARD");
-    const unsigned long guard_mode = mode ? strtoul(mode, NULL, 0) : 1;
+    const unsigned long guard_mode = switch_number(TLG_ASYNC_GUARD, 1);
     if (!guard_mode) return;
-    const char *detail = getenv("TLG_ASYNC_GUARD_DETAIL");
-    async_guard_detail = !detail || strtoul(detail, NULL, 0) != 0;
+    async_guard_detail = switch_number(TLG_ASYNC_GUARD_DETAIL, 1) != 0;
     /* site 0: mov r13,[rcx+8*rax]; lea rdi,[r13+0x10]; call 0x271980 -> back at 0xc4cdd1, skip to 0xc4d30a
      * site 1: mov r12,[rax+8*rcx]; lea r14,[r12+0x30]; mov rdi,r14; call 0x2819c0 -> back at 0xc4d640,
      *         skip: xor ecx,ecx; inc r13d; to 0xc4d6ff */
@@ -1338,8 +1308,7 @@ static unsigned char *async_guard_jmp_abs(unsigned char *p, uint64_t target) {  
     return p + 8;
 }
 static void install_async_guard_more(Segment *segments, uint64_t count) {
-    const char *mode = getenv("TLG_ASYNC_GUARD");
-    const unsigned long guard_mode = mode ? strtoul(mode, NULL, 0) : 1;
+    const unsigned long guard_mode = switch_number(TLG_ASYNC_GUARD, 1);
     if (!guard_mode) return;
     unsigned regs[4];
     if (!__get_cpuid(1, &regs[0], &regs[1], &regs[2], &regs[3]) || !(regs[2] & (1u << 27))) {
@@ -1605,8 +1574,7 @@ static void reinit_stub(unsigned char *stub, uintptr_t hook, uintptr_t next) {
     memcpy(stub + 38, &next, 8);
 }
 static void install_reinit_lock(Segment *segments, uint64_t count) {
-    const char *mode = getenv("TLG_REINIT_LOCK");
-    const unsigned long lock_mode = mode ? strtoul(mode, NULL, 0) : 1;
+    const unsigned long lock_mode = switch_number(TLG_REINIT_LOCK, 1);
     if (!lock_mode) return;
     /* each site is a call: stubs 0 and 1 take the lock and go on to the call's target, stub 2
      * releases it first; the last 14 are the refresh's 7 builds (mode 2: left out) */
@@ -1667,8 +1635,7 @@ mismatch:
     printf("Re-init lock: unavailable (code signature mismatch)\n");
 }
 
-/* Trico copy guard (boot crash: read of 0x478 at 0xe19214, issue #37; TLG_TRICO_GUARD: 1 fix, the
- * default; 0 off). The per-frame copy of scene data (0xe15db0, run as a job by the flip task) finds
+/* Trico copy guard (boot crash: read of 0x478 at 0xe19214, issue #37). The per-frame copy of scene data (0xe15db0, run as a job by the flip task) finds
  * the object named "Condor" by name and asks it for its model part (0xd73040), with no check for
  * "none". A Lua Clone (0xd8a050) running as another job adds Trico's parts while that copy runs:
  * crashes found Trico with 4 of its 20 parts (all 20 100 ms later), already marked ready
@@ -1685,8 +1652,6 @@ static ABI void trico_guard_skip(void) {
         printf("Trico guard: skipped a Trico without its model part yet (%" PRId64 " so far)\n", n);
 }
 static void install_trico_guard(Segment *segments, uint64_t count) {
-    const char *mode = getenv("TLG_TRICO_GUARD");
-    if (mode && !strtoul(mode, NULL, 0)) return;
     static const uint64_t site = 0xe1920f, target = 0xd73040, no_trico = 0xe19320;
     /* mov rdi, rbx; call 0xd73040; cmp dword [rax+0x478], 0 */
     static const unsigned char before[3] = {0x48,0x89,0xdf}, after[7] = {0x83,0xb8,0x78,0x04,0x00,0x00,0x00};
@@ -1728,7 +1693,7 @@ mismatch:
  * 120, which pins the boy under the slanted rock in s13 _055_Tunnel_Switch and he can't crouch
  * through. A stub after both k branches (0x1781f82) scales k to the frame time, so the pull per
  * second matches 30 FPS: s = dt * 30; k < 1: 1 - (1 - k)^s, k >= 1: s * k. At 30 FPS and below
- * nothing changes. TLG_HEIGHT_PULL=0 turns it off. */
+ * nothing changes. */
 static int64_t height_pull_scaled;
 
 static ABI float height_pull_gain(float k) {
@@ -1743,8 +1708,6 @@ static ABI float height_pull_gain(float k) {
     return k >= 1.0f ? s * k : 1.0f - powf(1.0f - k, s);
 }
 static void install_height_pull_fix(Segment *segments, uint64_t count) {
-    const char *mode = getenv("TLG_HEIGHT_PULL");
-    if (mode && !strtoul(mode, NULL, 0)) return;
     static const uint64_t site = 0x781f82, back = 0x781f8b;
     /* vmovss xmm2, [rsp+0xb0]: replayed at the stub start, before rsp moves */
     static const unsigned char expect[9] = {0xc5,0xfa,0x10,0x94,0x24,0xb0,0x00,0x00,0x00};
@@ -1796,13 +1759,13 @@ static void install_height_pull_fix(Segment *segments, uint64_t count) {
  * + 0.1), two world steps of about N / 2 units, one solver sub-step per unit. The rest of the frame
  * time is dropped. The game's own step is already whole units, but Unlocked (TLG_GAME_STEP=raw) feeds
  * the real frame time, so physics ran slow: 69 % at 125 FPS, 80 % at 144; slow motion froze it. A stub
- * over the rounding (0x1f84c5f) fixes that. TLG_PHYSICS_CARRY=0 turns it off.
- * Exact step (default): the characters get the frame time unrounded and turn their movement into a
+ * over the rounding (0x1f84c5f) fixes that.
+ * Exact step: the characters get the frame time unrounded and turn their movement into a
  * velocity over it (0x177c8dd), so the world has to move by that same time in the same frame. A
  * fractional time of u units is given as N = round(u) sub-steps (at least 1, the game's own count)
  * of u / N units each: the "unit" the function multiplies by (1/360 s, and 360 for the inverse) is
  * read from our own two cells instead. Whole-unit times (the game's own step) stay as the game does.
- * TLG_PHYSICS_EXACT=0: whole units, the dropped rest carried into the next frame (the world then
+ * When the exact step cannot be installed: whole units, the dropped rest carried into the next frame (the world then
  * moves 0 or 1 unit on frames shorter than a unit: slow motion at a high frame rate stalled and
  * launched the boy). */
 /* Set while the slow-motion 30 FPS cap runs (tlg_lua.cpp): the game's own step, no carry. */
@@ -1853,8 +1816,6 @@ static ABI int32_t physics_units(float scaled, const void *world) {   /* scaled 
 /* Point the step function's four reads of 1/360 and 360 at our cells (8-byte vmulss / vmovss with a
  * rip-relative operand: only the displacement changes). */
 static void install_physics_exact(Segment *segments, uint64_t count) {
-    const char *mode = getenv("TLG_PHYSICS_EXACT");
-    if (mode && !strtoul(mode, NULL, 0)) return;
     static const struct { uint64_t site; unsigned char expect[8]; int cell; } use[4] = {
         {0xf84ca0, {0xc5,0xfa,0x59,0x0d,0x90,0xd2,0x56,0x00}, 0},   /* vmulss xmm1, xmm0, [1/360] */
         {0xf84da5, {0xc5,0xfa,0x59,0x0d,0x8b,0xd1,0x56,0x00}, 0},
@@ -1882,8 +1843,6 @@ static void install_physics_exact(Segment *segments, uint64_t count) {
     printf("Physics step exact: ready\n");
 }
 static void install_physics_carry(Segment *segments, uint64_t count) {
-    const char *mode = getenv("TLG_PHYSICS_CARRY");
-    if (mode && !strtoul(mode, NULL, 0)) return;
     static const uint64_t site = 0xf84c5f, back = 0xf84c69;
     /* vroundss xmm0, xmm0, xmm0, 9; vcvttss2si r15d, xmm0: replaced by the stub (r15d = N) */
     static const unsigned char expect[10] = {0xc4,0xe3,0x79,0x0a,0xc0,0x09,0xc5,0x7a,0x2c,0xf8};
@@ -1929,130 +1888,7 @@ static void install_physics_carry(Segment *segments, uint64_t count) {
     install_physics_exact(segments, count);
 }
 
-/* s06 tail catch / s10 bridge: the slow motion runs capped at 30 FPS, but the unlocked mode's raw
- * game step (#97 game_step_raw, tlg_patches.py) still replaces SmoothDeltaTime's rounded 1/360 s
- * step there, and the boy then falls short of Trico's tail (the pure 30 FPS mode and unlocked
- * without game_step_raw both catch it). While the cap runs (tlg_slowmo_game_step, tlg_lua.cpp)
- * a stub at the patched site runs the game's own rounding again; otherwise the raw step stays.
- * Installed only when the game_step_raw bytes are there (unlocked mode). */
-extern volatile unsigned char tlg_slowmo_game_step;
-
-/* The new engine (TLG_VKB=1, as tlggpu reads it): merged old-renderer hooks stay off there. */
-static int vkb_renderer(void) { const char *e = getenv("TLG_VKB"); return e && e[0] == '1'; }
-
-/* Camera cut for the AA history (same source as the new engine, api-contract K4): the entry of
- * RenderDev BeginRecording 0xc49540 (rdi device, rsi FrameData, rdx record flag). FrameData +
- * 0x31ea8 is 1 when the culling saw a cut request or a zero game step (+0x31eac is the step, 0.0
- * then), 2 when the targets were re-made. Zero-step frames come in normal play above 30 FPS and
- * the picture does not move then, so only a cut request (flag 1 with a step) or new targets count.
- * TLG_AA_CUT_HOOK=0 leaves the entry alone. */
-/* The main camera for FSR / frame generation, as the new engine reads it: the frame's view slots
- * (FrameData + 0x5d0 + 0xa60 * i, count + 0x29dd0, at most 64), the one whose render object
- * (+0x290) has kind 0 (object + 0x40). + 0x1d0 is its projection without the TAA jitter, for row
- * vectors: w = s * z with s = +-1 in [11]; depth = A + B / d with A = s * [10], B = [14]. */
-static int frame_camera_wanted; /* TLG_AA_BACKPORT bit 32 */
-static void frame_camera_note(uint64_t frame) {
-    uint32_t views;
-    memcpy(&views, (const void *)(uintptr_t)(frame + 0x29dd0), 4);
-    if (views > 64) return;
-    for (uint32_t i = 0; i < views; ++i) {
-        const uint64_t view = frame + 0x5d0 + 0xa60 * (uint64_t)i;
-        uint64_t object;
-        memcpy(&object, (const void *)(uintptr_t)(view + 0x290), 8);
-        if (!object) continue;
-        uint32_t kind;
-        memcpy(&kind, (const void *)(uintptr_t)(object + 0x40), 4);
-        if (kind != 0) continue;
-        float p[16];
-        memcpy(p, (const void *)(uintptr_t)(view + 0x1d0), sizeof p);
-        const float s = p[11];
-        if (fabsf(fabsf(s) - 1.0f) > 1e-3f || fabsf(p[3]) > 1e-4f || fabsf(p[7]) > 1e-4f ||
-            fabsf(p[15]) > 1e-4f || p[0] == 0.0f || p[5] == 0.0f) return;
-        const double A = (double)s * p[10], B = p[14];
-        const double d0 = A != 0.0 ? -B / A : INFINITY, d1 = A != 1.0 ? B / (1.0 - A) : INFINITY;
-        if (!(d0 > 0.0) || !(d1 > 0.0)) return;
-        const double near_d = d0 < d1 ? d0 : d1, far_d = d0 < d1 ? d1 : d0;
-        tlggpu_note_game_camera((float)near_d, isinf(far_d) ? 1.0e7f : (float)far_d,
-                                2.0f * atanf(1.0f / fabsf(p[5])));
-        return;
-    }
-}
-static ABI void frame_cut_note(uint64_t device, uint64_t frame, uint64_t record) {
-    (void)device, (void)record;
-    if (!frame) return;
-    uint32_t flag;
-    float step;
-    memcpy(&flag, (const void *)(uintptr_t)(frame + 0x31ea8), 4);
-    memcpy(&step, (const void *)(uintptr_t)(frame + 0x31eac), 4);
-    if (flag == 2 || (flag == 1 && step != 0.0f)) tlggpu_note_frame_cut(1);
-    if (frame_camera_wanted) frame_camera_note(frame);
-}
-static void install_frame_cut(Segment *segments, uint64_t count) {
-    const char *mode = getenv("TLG_AA_CUT_HOOK");
-    if (mode && !strtoul(mode, NULL, 0)) return;
-    static const uint64_t site = 0xc49540;
-    const char *bp = getenv("TLG_AA_BACKPORT");
-    frame_camera_wanted = !bp || (strtoul(bp, NULL, 0) & 32); /* on by default */
-    /* push rbp; mov rbp, rsp; push r15; push r14 */
-    static const unsigned char prologue[8] = {0x55, 0x48,0x89,0xe5, 0x41,0x57, 0x41,0x56};
-    if (!mapped(segments, count, site, 8) || memcmp(image + site, prologue, 8)) {
-        printf("Camera cut hook: unavailable (code differs)\n");
-        return;
-    }
-    unsigned char *stub = allocate(page_size);
-    reinit_stub(stub, (uintptr_t)frame_cut_note, (uintptr_t)(stub + 64));
-    /* the 6 bytes the jump replaces (push rbp; mov rbp, rsp; push r15), then jmp [rip] back */
-    const uintptr_t back = (uintptr_t)image + site + 6;
-    memcpy(stub + 64, prologue, 6);
-    stub[70] = 0xff; stub[71] = 0x25; memset(stub + 72, 0, 4); memcpy(stub + 76, &back, 8);
-    const int64_t delta = (int64_t)(uintptr_t)stub - (int64_t)(uintptr_t)(image + site + 5);
-    if (delta < INT32_MIN || delta > INT32_MAX) {
-        printf("Camera cut hook: unavailable (outside relative-jump range)\n");
-        return;
-    }
-    protect(stub, page_size, 5);
-    const int32_t relative = (int32_t)delta;
-    image[site] = 0xe9; memcpy(image + site + 1, &relative, 4);
-    image[site + 5] = 0x90;
-    printf("Camera cut hook: ready (AA history resets on the game's camera cuts)\n");
-}
-
-static void install_slowmo_step(Segment *segments, uint64_t count) {
-    static const uint64_t site = 0xd1665a, back = 0xd16668, scale = 0x14f1818; /* 1/360 */
-    /* game_step_raw: vmovss xmm0, [rdi+0x19c]; 6-byte nop */
-    static const unsigned char raw[14] = {0xc5,0xfa,0x10,0x87,0x9c,0x01,0x00,0x00, 0x66,0x0f,0x1f,0x44,0x00,0x00};
-    if (!mapped(segments, count, site, 14) || memcmp(image + site, raw, 14)) return;
-    unsigned char *stub = allocate(page_size), *s = stub;
-    const uintptr_t flag = (uintptr_t)&tlg_slowmo_game_step, to_back = (uintptr_t)image + back,
-                    to_scale = (uintptr_t)image + scale;
-    /* lea rsp,[rsp-128]; push rax; mov rax, &flag; cmp byte [rax], 0; pop rax; lea rsp,[rsp+128] */
-    static const unsigned char a[] = {0x48,0x8d,0x64,0x24,0x80, 0x50, 0x48,0xb8};
-    memcpy(s, a, sizeof a); s += sizeof a; memcpy(s, &flag, 8); s += 8;
-    static const unsigned char b[] = {0x80,0x38,0x00, 0x58, 0x48,0x8d,0xa4,0x24,0x80,0x00,0x00,0x00};
-    memcpy(s, b, sizeof b); s += sizeof b;
-    *s++ = 0x75; *s++ = 8 + 14;                                     /* jne rounded */
-    memcpy(s, raw, 8); s += 8;                                      /* vmovss xmm0, [rdi+0x19c] */
-    *s++ = 0xff; *s++ = 0x25; memset(s, 0, 4); s += 4; memcpy(s, &to_back, 8); s += 8;
-    /* rounded: vroundss xmm0,xmm0,xmm0,9; lea rsp,[rsp-128]; push rax; mov rax, &scale;
-     * vmulss xmm0,xmm0,[rax]; pop rax; lea rsp,[rsp+128]; jmp back */
-    static const unsigned char c[] = {0xc4,0xe3,0x79,0x0a,0xc0,0x09, 0x48,0x8d,0x64,0x24,0x80, 0x50, 0x48,0xb8};
-    memcpy(s, c, sizeof c); s += sizeof c; memcpy(s, &to_scale, 8); s += 8;
-    static const unsigned char d[] = {0xc5,0xfa,0x59,0x00, 0x58, 0x48,0x8d,0xa4,0x24,0x80,0x00,0x00,0x00};
-    memcpy(s, d, sizeof d); s += sizeof d;
-    *s++ = 0xff; *s++ = 0x25; memset(s, 0, 4); s += 4; memcpy(s, &to_back, 8);
-    const int64_t delta = (int64_t)(uintptr_t)stub - (int64_t)(uintptr_t)(image + site + 5);
-    if (delta < INT32_MIN || delta > INT32_MAX) {
-        printf("Slow-motion step: unavailable (outside relative-jump range)\n");
-        return;
-    }
-    protect(stub, page_size, 5);
-    const int32_t relative = (int32_t)delta;
-    image[site] = 0xe9; memcpy(image + site + 1, &relative, 4);
-    memset(image + site + 5, 0x90, 9);
-    printf("Slow-motion step: ready (game's own step while the slow-motion cap runs)\n");
-}
-
-/* Direct mouse camera (issue #136; TLG_MOUSE_DIRECT=0 turns it off, the mouse then moves the right
+/* Direct mouse camera (issue #136; where it cannot be installed the mouse moves the right
  * stick). Through the stick the mouse got the game's stick feel: an ease-in, a speed cap and a spin
  * that carries on after the stick is let go (the turn speed is kept in cam+0x2530/0x2534 and halved
  * every frame on the idle path). Here mouse counts become a turn angle that goes straight into the
@@ -2095,8 +1931,6 @@ static unsigned char *put_jump(unsigned char *s, uintptr_t to) { /* jmp [rip]; d
 }
 
 static void install_mouse_camera(Segment *segments, uint64_t count) {
-    const char *mode = getenv("TLG_MOUSE_DIRECT");
-    if (mode && !strtoul(mode, NULL, 0)) { printf("Mouse camera: right stick (TLG_MOUSE_DIRECT=0)\n"); return; }
     enum { GATE, IDLE, OPEN, ROUTE, PITCH, YAW, SPIN, SITES };
     static const struct { uint64_t at; unsigned char n, code[11]; } site[SITES] = {
         {0x6a58b1, 8, {0xc5,0xfa,0x10,0x80,0x74,0x01,0x00,0x00}},                     /* vmovss xmm0,[rax+0x174] */
@@ -2227,8 +2061,7 @@ mismatch:
  * - request: the part request function (manager rdi, part rsi, request r12d): drops the cursor's
  *   show while the overlay is open over the list, shows the list again after it closes, and drops
  *   "reqCancel" for the PC row (its part never reports the cancel done: leaving the list would wait
- *   forever); from that cancel on the list is the game's own until its title shows again.
- * TLG_PC_DOOR=0 turns it off. */
+ *   forever); from that cancel on the list is the game's own until its title shows again. */
 extern void tlg_door_open(int title);                  /* tlg_overlay.cpp */
 
 enum { DOOR_LIST, DOOR_HELPER, DOOR_CHOICE, DOOR_REQUEST, DOOR_CURSOR, DOOR_PQ_FILL, DOOR_PQ_INPUT, DOOR_PQ_ASK,
@@ -2252,7 +2085,6 @@ static uint32_t door_title_count;               /* entries in door_copy[0] */
 static uint64_t door_title_mgr;                 /* the manager of the title screen's Options list */
 static int door_title, door_extending, door_leaving;
 static uint32_t door_hide_pc;
-static float door_row;                          /* TLG_DOOR_LABEL=fixed: the row's height in 1080p pixels */
 static uint64_t door_label_xy;                  /* atomic: the label's place (two floats, x low), the game's own, 1920x1080 layout units */
 static uint64_t door_last_pick, door_cursor_seen, door_list_seen, door_label_seen;
 static int door_from_list, door_show_pending;   /* atomics: the overlay thread closes */
@@ -2338,7 +2170,6 @@ static ABI uintptr_t door_list(uint64_t list_var, uint64_t count_var, uint64_t m
     /* Pause rows: Treasure's 638 (no Treasure) or the free one at 685 above Back; title: half way
      * between Copyright (613) and Back (707). */
     static const int pc_sym[3] = {DS_PC_TITLE, DS_PC_PAUSE, DS_PC_PAUSE3};
-    static const float row[3] = {660.0f, 685.0f, 638.0f};
     const uint32_t pc = door_syms[pc_sym[which]];
     if (!door_has_part(mgr, pc)) {          /* the manager makes the Options parts a frame later */
         door_extending = 0;
@@ -2353,11 +2184,10 @@ static ABI uintptr_t door_list(uint64_t list_var, uint64_t count_var, uint64_t m
     door_count = count + 1;
     door_title = which == 0;
     if (door_title) { door_title_count = count + 1; door_title_mgr = mgr; }
-    door_row = row[which];
     /* The label goes where the game puts the row (issue 346): its place function (for the title row
      * corrected by door_cursor) gives the cursor's spot after the list helper's shift, and the other
      * rows' text starts the game's gap (door_width_c) right of their cursor. These are 1920x1080
-     * layout units on every screen shape and with both renderers; the overlay maps them onto the
+     * layout units on every screen shape; the overlay maps them onto the
      * interface's area. Until the game has the row's picture and a place for it, the label waits
      * (door_label_seen stays old), as it waits for the cursor and the list below. For the title row the
      * place function runs door_cursor, which needs door_title_mgr and door_copy[0]: both are set above. */
@@ -2449,8 +2279,7 @@ static ABI uintptr_t door_request(uint64_t mgr, uint32_t part, uint32_t request)
  *   (0x16db770, one key pointer per ask, copied near like the rows) gets our question while it is
  *   open, so the game opens, draws and closes it as its own; back on the list the cursor is ours again;
  * - ask (0x944ef7, the ask's load of the same flags): Yes on our ask quits like the quit key
- *   (TlgQuit::Request) instead of returning to the title.
- * TLG_PAUSE_QUIT=0 turns it off. */
+ *   (TlgQuit::Request) instead of returning to the title. */
 extern void tlg_pause_quit_request(void);              /* tlg_lua.cpp */
 static const uint64_t pq_rows = 0x5887a30, pq_fill_site = 0x943329, pq_input_site = 0x94527c,
                       pq_ask_site = 0x944ef7, pq_asks = 0x16db770, pq_symbols = 0x1716240,
@@ -2573,30 +2402,17 @@ void tlg_door_menu_gone(void) {
     door_extending = 0;
 }
 /* The row's text place while its list is on screen, in the game's 1920x1080 layout units (left edge,
- * middle): the game's own place of the row (door_list). TLG_DOOR_LABEL=fixed: the place before issue
- * 346, numbers measured at 3840x1600 (x 199 and the fixed row heights), drawn with a height-only scale. */
-static int tlg_door_label_fixed(void) {
-    static int fixed = -1;
-    if (fixed < 0) {
-        const char *mode = getenv("TLG_DOOR_LABEL");
-        fixed = mode && !strcmp(mode, "fixed");
-    }
-    return fixed;
-}
+ * middle): the game's own place of the row (door_list). */
 int tlg_door_label(float *x, float *y, int *title) {
     const uint64_t now = host_ticks_ms();
     if (!door_extending || __atomic_load_n(&door_from_list, __ATOMIC_ACQUIRE) || now - door_cursor_seen > 150 ||
         now - door_list_seen > 150)
         return 0;
-    if (tlg_door_label_fixed()) {
-        *x = 199.0f; *y = door_row;
-    } else {
-        if (now - __atomic_load_n(&door_label_seen, __ATOMIC_ACQUIRE) > 150) return 0;
-        const uint64_t packed = __atomic_load_n(&door_label_xy, __ATOMIC_RELAXED);
-        float xy[2];
-        memcpy(xy, &packed, sizeof xy);
-        *x = xy[0]; *y = xy[1];
-    }
+    if (now - __atomic_load_n(&door_label_seen, __ATOMIC_ACQUIRE) > 150) return 0;
+    const uint64_t packed = __atomic_load_n(&door_label_xy, __ATOMIC_RELAXED);
+    float xy[2];
+    memcpy(xy, &packed, sizeof xy);
+    *x = xy[0]; *y = xy[1];
     *title = door_title;
     return 1;
 }
@@ -2644,8 +2460,6 @@ static int door_stub(uint64_t site, unsigned length, const unsigned char *setup,
 }
 
 static void install_pc_door(Segment *segments, uint64_t count) {
-    const char *mode = getenv("TLG_PC_DOOR");
-    if (mode && !strtoul(mode, NULL, 0)) return;
     static const unsigned char list_b[7] = {0x4c,0x89,0xb5,0xa0,0xef,0xff,0xff},    /* mov [rbp-1060h], r14 */
         helper_b[7] = {0x4c,0x8b,0x3d,0x70,0x20,0xdc,0x00},                         /* mov r15, [rip+..] */
         choice_b[7] = {0x48,0x8d,0x1d,0x3a,0x79,0xdd,0x00},                         /* lea rbx, [rip+..] */
@@ -2694,8 +2508,6 @@ static void install_pc_door(Segment *segments, uint64_t count) {
 }
 
 static void install_pause_quit(Segment *segments, uint64_t count) {
-    const char *mode = getenv("TLG_PAUSE_QUIT");
-    if (mode && !strtoul(mode, NULL, 0)) return;
     static const unsigned char fill_b[2] = {0x89,0x15},                                 /* mov [rip+..], edx */
         input_b[6] = {0x8b,0x80,0x7c,0x0e,0x00,0x00},                                    /* mov eax, [rax+0E7Ch] */
         ask_b[6] = {0x8b,0x88,0x7c,0x0e,0x00,0x00},                                      /* mov ecx, [rax+0E7Ch] */
@@ -2792,8 +2604,7 @@ static void install_pause_quit(Segment *segments, uint64_t count) {
  *   - Yes (seen at the count hook, before the game reads the pad in state 322h): quits like the
  *     quit key; the question stays until the game ends. No and cancel are the game's own way
  *     back to the list (state 300); there the two parts trade back and the cursor returns to
- *     our row.
- * TLG_PAUSE_QUIT=0 turns it off, with the pause menu's row. */
+ *     our row. */
 static const uint64_t tq_keys_game = 0x5887400, tq_fill_site = 0x91f270, tq_fill_end = 0x91f4ba,
                       tq_fill_done = 0x91f4c4, tq_count_site = 0x91de6a, tq_input_site = 0x91f82f,
                       tq_decide_site = 0x91faf9, tq_ask_site = 0x91f74a, tq_ask_yes = 0x91f77f,
@@ -2913,8 +2724,6 @@ static ABI uintptr_t tq_sound(void) {
 }
 
 static void install_title_quit(Segment *segments, uint64_t count) {
-    const char *mode = getenv("TLG_PAUSE_QUIT");
-    if (mode && !strtoul(mode, NULL, 0)) return;
     static const unsigned char fill_b[7] = {0x48,0x8d,0x05,0x89,0x81,0xf6,0x04},        /* lea rax, [rip+..] */
         end_b[10] = {0x49,0x83,0xff,0x0b, 0x0f,0x85,0xac,0xfd,0xff,0xff},                /* cmp r15, 11; jne fill */
         done_b[3] = {0x48,0x8b,0x05},                                                    /* mov rax, [rip+..] */
@@ -3035,10 +2844,9 @@ static void apply_patches(const char *path, Segment *segments, uint64_t ns, cons
  * render resolution is a patch applied at start). Descriptors are closed first so the old GPU device and its memory are
  * released before the new process opens its own. */
 void runtime_restart(void) {
-    tlggpu_flush_cache();
     fflush(NULL);
 #ifdef _WIN32
-    const char *command=getenv("TLG_RESTART_COMMAND");
+    const char *command=switch_raw(TLG_RESTART_COMMAND);
     puts("Runtime: restarting through TLG_RESTART_COMMAND");
     if (!command || !*command) { fputs("runtime_restart: TLG_RESTART_COMMAND is not set\n",stderr); _exit(1); }
     char *line=_strdup(command);
@@ -3054,7 +2862,7 @@ void runtime_restart(void) {
     CloseHandle(process.hThread); CloseHandle(process.hProcess);
     TerminateProcess(GetCurrentProcess(),0);
 #else
-    const char *command=getenv("TLG_RESTART_COMMAND");
+    const char *command=switch_raw(TLG_RESTART_COMMAND);
     if (!command || !*command) { fputs("runtime_restart: TLG_RESTART_COMMAND is not set\n",stderr); _exit(1); }
     puts("Runtime: restarting through TLG_RESTART_COMMAND");
     /* Mark the descriptors close-on-exec instead of closing them now: the GPU and window threads still
@@ -3077,7 +2885,7 @@ void runtime_restart(void) {
  * in missing. */
 static int cpu_supported(char *missing, size_t size) {
     missing[0] = 0;
-    const char *check = getenv("TLG_CPU_CHECK");
+    const char *check = switch_raw(TLG_CPU_CHECK);
     if (check && !strcmp(check, "0")) return 1;
     const CpuFeatureWords words = cpu_feature_words();
     if (cpu_missing_fatal(words, missing, size)) {
@@ -3162,22 +2970,7 @@ int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "--zar-serve")) return zar_serve(argv[2]);
     if (argc == 5 && !strcmp(argv[1], "--zar-extract")) return zar_extract(argv[2], argv[3], argv[4]);
     if (argc == 4 && !strcmp(argv[1], "--zar-pack")) return zarchive_pack(argv[2], argv[3]);
-    if (argc == 4 && !strcmp(argv[1], "--import-shaders")) return tlg_import_shaders(argv[2], argv[3]);
-    if (argc == 6 && !strcmp(argv[1], "--import-shaders")) return tlg_import_shaders_list(argv[2], argv[3], argv[4], argv[5], 0, 1);
-    if (argc == 8 && !strcmp(argv[1], "--import-shaders"))
-        return tlg_import_shaders_list(argv[2], argv[3], argv[4], argv[5], (unsigned)strtoul(argv[6], NULL, 10), (unsigned)strtoul(argv[7], NULL, 10));
-    if (argc == 4 && !strcmp(argv[1], "--vkb-build-store")) return tlg_vkb_build_store(argv[2], argv[3], 0, 1);
-    if (argc == 7 && !strcmp(argv[1], "--vkb-build-store") && !strcmp(argv[3], "--recipes"))
-        return tlg_vkb_build_store(argv[2], argv[4], (unsigned)strtoul(argv[5], NULL, 10), (unsigned)strtoul(argv[6], NULL, 10));
-    if (argc == 6 && !strcmp(argv[1], "--vkb-build-store") && !strcmp(argv[3], "--list")) return tlg_vkb_build_list(argv[2], argv[4], argv[5], 0, 1);
-    if (argc == 8 && !strcmp(argv[1], "--vkb-build-store") && !strcmp(argv[3], "--list"))
-        return tlg_vkb_build_list(argv[2], argv[4], argv[5], (unsigned)strtoul(argv[6], NULL, 10), (unsigned)strtoul(argv[7], NULL, 10));
     if (argc == 4 && !strcmp(argv[1], "--vkb-compare-stores")) return tlg_vkb_compare_stores(argv[2], argv[3]);
-    if (argc == 4 && !strcmp(argv[1], "--compare-meta")) return tlg_compare_meta(argv[2], argv[3]);
-    if (argc == 4 && !strcmp(argv[1], "--same-permutation")) return tlg_same_permutation(argv[2], argv[3]);
-    if (argc == 4 && !strcmp(argv[1], "--portable-recipes")) return tlg_portable_recipes(argv[2], argv[3]);
-    if (argc == 3 && !strcmp(argv[1], "--keys-from-portable")) return tlg_keys_from_portable(argv[2]);
-    if (argc == 7 && !strcmp(argv[1], "--prebuild")) return tlg_prebuild(argv[2], argv[3], argv[4], argv[5], (unsigned)strtoul(argv[6], NULL, 10));
     char missing[128];
     if (argc == 2 && !strcmp(argv[1], "--cpu-features")) {
         if (!cpu_supported(missing, sizeof missing)) return 20;
@@ -3220,7 +3013,7 @@ int main(int argc, char **argv) {
      * speed alone. TLG_POWER_THROTTLING=1 keeps Windows' default; TLG_PROCESS_PRIORITY=normal|above|high
      * (default above). */
     {
-        const char *p = getenv("TLG_POWER_THROTTLING");
+        const char *p = switch_raw(TLG_POWER_THROTTLING);
         if (p && p[0] == '1') {
             printf("Power throttling: Windows default (TLG_POWER_THROTTLING=1)\n");
         } else {
@@ -3237,7 +3030,7 @@ int main(int argc, char **argv) {
             }
             printf("Power throttling: off for this process (%s)\n", ok ? "ok" : "refused");
         }
-        const char *pp = getenv("TLG_PROCESS_PRIORITY");
+        const char *pp = switch_raw(TLG_PROCESS_PRIORITY);
         if (pp && (!strcmp(pp, "normal") || !strcmp(pp, "0"))) {
             printf("Process priority: normal (TLG_PROCESS_PRIORITY=%s)\n", pp);
         } else {
@@ -3259,12 +3052,12 @@ int main(int argc, char **argv) {
     if (!cpu_supported(missing, sizeof missing)) return 20;
     if (cpu_missing_sets) printf("CPU: missing %s\n", missing);
     /* TLG_ISA_REWRITE=0 never rewrites, =1 rewrites every emulated site (MOVBE,
-     * BMI1, LZCNT, SSE4A: a test on a complete CPU; F16C left out, its sites are never emulated), a
-     * list such as "sse4a" or "movbe,bmi1" rewrites those sets; by default the sets the CPU lacks. */
-    const char *policy = getenv("TLG_ISA_REWRITE");
+     * BMI1, LZCNT: a test on a complete CPU), a list such as "lzcnt" or "movbe,bmi1" rewrites
+     * those sets; by default the sets the CPU lacks. */
+    const char *policy = switch_raw(TLG_ISA_REWRITE);
     int policy_valid;
     const unsigned isa_forced = cpu_sets_named(policy, &policy_valid);
-    if (!policy_valid) printf("ISA: TLG_ISA_REWRITE=%s ignored (use 0, 1 or a list of movbe, bmi1, lzcnt, sse4a)\n", policy);
+    if (!policy_valid) printf("ISA: TLG_ISA_REWRITE=%s ignored (use 0, 1 or a list of movbe, bmi1, lzcnt)\n", policy);
     const int forced = isa_forced != 0;
     unsigned isa_sets = forced ? isa_forced | cpu_missing_sets : policy && !strcmp(policy, "0") ? 0 : cpu_missing_sets;
     if (cpu_missing_sets && !isa_sets) {
@@ -3279,7 +3072,7 @@ int main(int argc, char **argv) {
      * below rsp (SysV red zone) and Windows' exception dispatch overwrites it on every fault (#29,
      * #41). On by default on Windows; TLG_RED_ZONE_REWRITE=1 forces it (Linux tests, with
      * TLG_CLOBBER_RED_ZONE), =0 turns it off. */
-    const char *red_zone_policy = getenv("TLG_RED_ZONE_REWRITE");
+    const char *red_zone_policy = switch_raw(TLG_RED_ZONE_REWRITE);
 #ifdef _WIN32
     int red_zone_on = !(red_zone_policy && !strcmp(red_zone_policy, "0"));
 #else
@@ -3312,7 +3105,7 @@ int main(int argc, char **argv) {
     SetUnhandledExceptionFilter(unhandled_fault);
     signal(SIGABRT, fatal_abort);
     test_crash_setup();
-    if (getenv("TLG_STRICT_HANDLES")) {
+    if (switch_set(TLG_STRICT_HANDLES)) {
         PROCESS_MITIGATION_STRICT_HANDLE_CHECK_POLICY strict={0};
         strict.RaiseExceptionOnInvalidHandleReference=1;
         strict.HandleExceptionsPermanentlyEnabled=1;
@@ -3323,7 +3116,7 @@ int main(int argc, char **argv) {
 #else
     page_size = (size_t)sysconf(_SC_PAGESIZE);
     {
-        const char *clobber = getenv("TLG_CLOBBER_RED_ZONE");
+        const char *clobber = switch_raw(TLG_CLOBBER_RED_ZONE);
         long bytes = clobber ? strtol(clobber, NULL, 0) : 0;
         clobber_red_zone = bytes == 1 ? 128 : bytes > 0 && bytes <= 65536 ? (unsigned)bytes : 0;
         if (clobber_red_zone) {
@@ -3504,7 +3297,7 @@ int main(int argc, char **argv) {
         t[8] = 0x48; t[9] = 0xb8; memcpy(t + 10, &handler, 8);
         t[18] = 0xff; t[19] = 0xe0;
     }
-    const char *import_trace = getenv("TLG_IMPORT_TRACE");
+    const char *import_trace = switch_raw(TLG_IMPORT_TRACE);
     if (import_trace && *import_trace) {
         trace_limit = atoi(import_trace) > 0 ? (uint32_t)atoi(import_trace) : 50;
         trace_stubs = allocate(round_page((import_count + 1) * TRACE_STUB_SIZE));
@@ -3558,18 +3351,13 @@ int main(int argc, char **argv) {
     if (gpu_enabled) install_trico_guard(segments, ns);
     install_height_pull_fix(segments, ns);
     install_physics_carry(segments, ns);
-    if (gpu_enabled) tlggpu_set_game_sema_signal(runtime_sema_signal); /* VKB: a backend wait keeps the game's job scheduler awake (issue 78) */
     if (gpu_enabled) { void (*m)(uint64_t *,int)=NULL; volatile uint64_t *spin=NULL; runtime_sema_test_hooks(&m,&spin); tlggpu_set_sema_test(m,spin); } /* K4 test only */
-    if (gpu_enabled) tlggpu_install_hooks((uintptr_t)image, size); /* VKB: the engine-to-Vulkan backend's hooks (TLG_VKB=1 only) */
+    if (gpu_enabled && !tlggpu_install_hooks((uintptr_t)image, size)) tlggpu_engine_cannot_run(); /* VKB: the engine-to-Vulkan backend's hooks */
     runtime_pad_set_image((uintptr_t)image, size); /* VKB: TLG_AUTO_START */
-    if (gpu_enabled) install_pc_door(segments, ns); /* both renderers (tabnul PR 33-36 for the new engine) */
-    if (gpu_enabled) install_pause_quit(segments, ns);  /* Exit rows (#164): game menus, both renderers */
+    if (gpu_enabled) install_pc_door(segments, ns);
+    if (gpu_enabled) install_pause_quit(segments, ns);  /* Exit rows (#164): game menus */
     if (gpu_enabled) install_title_quit(segments, ns);
-    /* tabnul's slow-motion step: old renderer only (the new engine has its own, native_game_time.cpp) */
-    if (gpu_enabled && !vkb_renderer()) install_slowmo_step(segments, ns);
-    /* Camera cut for the old renderer's AA history; the new engine runs BeginRecording itself */
-    if (gpu_enabled && !vkb_renderer()) install_frame_cut(segments, ns);
-    if (gpu_enabled) install_mouse_camera(segments, ns); /* game input, both renderers */
+    if (gpu_enabled) install_mouse_camera(segments, ns);
 #ifdef _WIN32
     printf("Guest TCB loads redirected to the TEB TLS slot: %" PRIu64 "\n", patch_tcb_loads(segments, ns));
 #endif
@@ -3632,7 +3420,7 @@ int main(int argc, char **argv) {
     }
     {   /* TLG_FREEZE_REPORT_SECONDS (default 10, 0 = off): no new frame for that long writes
          * every thread's wait, RIP and frames to the log (runtime_freeze.c). Needs the GPU. */
-        const char *freeze = getenv("TLG_FREEZE_REPORT_SECONDS");
+        const char *freeze = switch_raw(TLG_FREEZE_REPORT_SECONDS);
         unsigned seconds = freeze && *freeze ? (unsigned)strtoul(freeze, NULL, 10) : 10;
         runtime_freeze_start((uintptr_t)image, round_page(size) + stub_area + red_zone_area, gpu_enabled ? seconds : 0);
     }

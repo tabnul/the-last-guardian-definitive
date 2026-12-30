@@ -1,6 +1,6 @@
 /* Guest file system: PS4 mount points mapped onto host directories.
  *   /app0, /hostapp  -> game package root (read-only by convention)
- *   /temp0, /download0, /data, and mounts added by SaveData -> user directory
+ *   /temp0, /download0, /data -> user directory
  * Guest descriptors are small integers in our own table; stdio 0-2 pass through.
  * Paths containing ".." components are rejected rather than normalized.
  * /app0 can also be a packed ZArchive (.zar) game image (issue #72): the same guest paths resolve
@@ -8,7 +8,8 @@
  * part of /app0 (mod overlays) still wins for its path: the longest mount matches first. */
 #define _GNU_SOURCE
 #include "runtime.h"
-#include "runtime_zarchive.h"
+#include "platform/switches.h"
+#include "app/runtime_zarchive.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,9 +56,8 @@ typedef struct { char *names; size_t count, *offsets; unsigned char *types; } Li
 /* Windows: `offset` is the descriptor's position, kept here (under `io`) instead of in the CRT/
  * Win32 file pointer. Positioned reads there move that pointer (compat_pread restores it, racing
  * with any other thread's read on the descriptor), and the CRT's read() reports a GPU-protected
- * destination page as EINVAL, not EFAULT, so it was never retried: short or misplaced reads made
- * inFAMOUS say "the disc or hard disk is corrupted" at the graffiti. Reads at the position go
- * through compat_pread like pread. */
+ * destination page as EINVAL, not EFAULT, so it was never retried: reads came back short
+ * or misplaced. Reads at the position go through compat_pread like pread. */
 typedef struct { int used, host; Listing *dir; size_t position; char path[512];
                  int64_t offset; int append; pthread_mutex_t io;
                  ZArchive *archive; int64_t node; uint64_t size; } File; /* archive: host is -1 */
@@ -85,14 +85,7 @@ static int mount_point(const char *guest,const char *host,ZArchive *archive) {
     pthread_mutex_unlock(&lock);
     return 0;
 }
-int runtime_file_mount(const char *guest,const char *host) { return mount_point(guest,host,NULL); }
-void runtime_file_unmount(const char *guest) {
-    pthread_mutex_lock(&lock);
-    for (size_t i=0;i<mount_count;++i) if (!strcmp(mounts[i].guest,guest)) {
-        mounts[i]=mounts[--mount_count]; break;
-    }
-    pthread_mutex_unlock(&lock);
-}
+static int mount_folder(const char *guest,const char *host) { return mount_point(guest,host,NULL); }
 static char user_root[512]="user";
 const char *runtime_file_user_dir(void) { return user_root; }
 /* A game image is chosen by its name (.zar), not by probing the file. */
@@ -112,8 +105,8 @@ void runtime_file_configure(const char *app0,const char *user) {
     } else {
         if (runtime_file_is_archive_name(app0))
             printf("Runtime: %s cannot be opened as a ZArchive (%s)\n",app0,zarchive_error());
-        runtime_file_mount("/app0",app0);
-        runtime_file_mount("/hostapp",app0);
+        mount_folder("/app0",app0);
+        mount_folder("/hostapp",app0);
     }
     /* Mods > ICO horns / Foxtail toy: the launcher builds our models (launcher/foxtail.py) into
      * the user folder; the game opens them as its own optional archive trico_other.psarc. A file
@@ -121,11 +114,11 @@ void runtime_file_configure(const char *app0,const char *user) {
     snprintf(path,sizeof(path),"%s/mods-builtin/trico_other.psarc",user);
     struct stat horns;
     if (!stat(path,&horns)) {
-        runtime_file_mount("/app0/trico_other.psarc",path);
-        runtime_file_mount("/hostapp/trico_other.psarc",path);
+        mount_folder("/app0/trico_other.psarc",path);
+        mount_folder("/hostapp/trico_other.psarc",path);
         printf("Runtime: mod models (ICO horns, foxtail toy) mounted from %s\n",path);
     }
-    const char *japanese=getenv("TLG_JAPANESE_FALLBACK");
+    const char *japanese=switch_raw(TLG_JAPANESE_FALLBACK);
     if (japanese && !strcmp(japanese,"1"))
         puts("Runtime: Japanese text fallback: French root archives hidden from guest; host files unchanged");
     const char *writable[]={"temp0","download0","data"};
@@ -134,7 +127,7 @@ void runtime_file_configure(const char *app0,const char *user) {
         snprintf(path,sizeof(path),"%s/%s",user,writable[i]);
         mkdir(path,0755);
         char guest[32]; snprintf(guest,sizeof(guest),"/%s",writable[i]);
-        runtime_file_mount(guest,path);
+        mount_folder(guest,path);
     }
 }
 /* Opt-in EU Japanese-text fallback: hide only the root French localization archives
@@ -148,7 +141,7 @@ static int language_archive_name(const char *name,const char *expected) {
     return !*name && !*expected;
 }
 static int japanese_hidden_archive(const char *guest) {
-    const char *enabled=getenv("TLG_JAPANESE_FALLBACK");
+    const char *enabled=switch_raw(TLG_JAPANESE_FALLBACK);
     if (!enabled || strcmp(enabled,"1") || !guest) return 0;
     const char *p=guest;
     if (*p=='/') {
@@ -318,7 +311,7 @@ static File *get(int fd) {
     return &files[fd];
 }
 /* TLG_AUDIO_TRACE=1: sound file opens and failed reads (missing game sounds). */
-static int audio_trace(void) { static int v=-1; if (v<0) { const char *e=getenv("TLG_AUDIO_TRACE"); v=e && e[0]=='1'; } return v; }
+static int audio_trace(void) { static int v=-1; if (v<0) v=switch_one(TLG_AUDIO_TRACE); return v; }
 /* Game mounts (including linked mod overlays) are read-only. Saves use other mounts. */
 static int game_path(const char *p) {
     if (!p || !*p) return 0;
@@ -411,7 +404,7 @@ static int64_t do_open(const char *guest,int flags,int mode) {
         if (n<256 || !(n%1000)) printf("Verbose: file open #%u (%s) -> fd %d, flags %#x, %lld bytes%s\n",n,guest,fd,flags,(long long)s.st_size,dir ? ", directory" : "");
     }
     if (audio_trace() && strstr(guest,"sound/")) printf("Audio trace: open(%s) -> fd %d, %lld bytes\n",guest,fd,(long long)s.st_size);
-    const char *mod_trace=getenv("TLG_MOD_TRACE"), *mod_root=getenv("TLG_MODS_DIR");
+    const char *mod_trace=switch_raw(TLG_MOD_TRACE), *mod_root=switch_raw(TLG_MODS_DIR);
     if (mod_trace && mod_trace[0]=='1' && mod_root) {
         char actual[PATH_MAX],root[PATH_MAX];
         static unsigned traced;
@@ -505,7 +498,7 @@ enum { BOUNCE_BYTES=4u<<20 };
  * was asked for. Default off: the bounce path is the one that survived precise readbacks. */
 static int file_direct(void) {
     static int value=-1;
-    if (value<0) { const char *e=getenv("TLG_FILE_DIRECT"); value=e && e[0]=='1'; }
+    if (value<0) value=switch_one(TLG_FILE_DIRECT);
     return value;
 }
 /* Straight into the guest buffer; EFAULT here is the GPU tracker's page protection. The pages
@@ -696,7 +689,7 @@ static int archive_index_state; /* 0 = not read yet, 1 = read, -1 = could not be
 static size_t archive_index_mounts; /* mount count when it was read: a later mount reads it again */
 static int game_notes_on(void) {
     static int v=-1;
-    if (v<0) { const char *e=getenv("TLG_GAME_NOTES"); v=!(e && e[0]=='0'); }
+    if (v<0) v=switch_on(TLG_GAME_NOTES);
     return v;
 }
 static int hash_compare(const void *a,const void *b) { return memcmp(a,b,16); }
@@ -1026,89 +1019,65 @@ static int64_t do_truncate(const char *guest,int64_t length) {
 #endif
 }
 static int64_t do_fsync(int fd) { int h=host_fd(fd); if (h<0) return -EBADF; return fsync(h) ? -errno : 0; }
-static int64_t do_access(const char *guest,int mode) {
-    char path[1024]; ArchiveTarget target;
-    int e=resolve(guest,path,sizeof(path),&target);
-    if (e) return -e;
-    if (target.archive) return (mode&2) ? -EROFS : 0;
-#ifdef _WIN32
-    return access(path,mode&6) ? -errno : 0; /* X_OK is invalid for the CRT */
-#else
-    return access(path,mode&7) ? -errno : 0;
-#endif
-}
-
 /* Convention adapters: sceKernel* -> Orbis error codes, POSIX -> -1 + errno. */
 static int64_t sce(int64_t r) { return r<0 ? ERR(runtime_guest_errno((int)-r)) : r; }
 static int64_t posix(int64_t r) { if (r<0) { *runtime_errno()=runtime_guest_errno((int)-r); return -1; } return r; }
-#define PAIR(name,params,args) \
-    static ABI int64_t sce_##name params { return sce(do_##name args); } \
+#define SCE(name,params,args) \
+    static ABI int64_t sce_##name params { return sce(do_##name args); }
+#define POSIX(name,params,args) \
     static ABI int64_t posix_##name params { return posix(do_##name args); }
 /* Calls that may block on the disk are marked for the freeze report (object: the descriptor
  * or the path, name: the path). */
 static const char *fd_path(int fd) { File *f=get(fd); return f ? f->path : NULL; }
-#define PAIR_IO(name,params,args,kind,object,path) \
-    static ABI int64_t sce_##name params { \
+#define MARKED(convention,name,params,args,kind,object,path) \
+    static ABI int64_t convention##_##name params { \
         runtime_wait_begin(kind,(const void *)(uintptr_t)(object),path,NULL,RUNTIME_GUEST_FRAME()); \
-        int64_t r=sce(do_##name args); runtime_wait_end(); return r; } \
-    static ABI int64_t posix_##name params { \
-        runtime_wait_begin(kind,(const void *)(uintptr_t)(object),path,NULL,RUNTIME_GUEST_FRAME()); \
-        int64_t r=posix(do_##name args); runtime_wait_end(); return r; }
-PAIR_IO(open,(const char *p,int f,int m),(p,f,m),"file open",p,p)
-PAIR(close,(int fd),(fd))
-PAIR_IO(read,(int fd,void *b,uint64_t n),(fd,b,n),"file read",fd,fd_path(fd))
-PAIR_IO(pread,(int fd,void *b,uint64_t n,int64_t o),(fd,b,n,o),"file read",fd,fd_path(fd))
-PAIR_IO(write,(int fd,const void *b,uint64_t n),(fd,b,n),"file write",fd,fd_path(fd))
-PAIR_IO(pwrite,(int fd,const void *b,uint64_t n,int64_t o),(fd,b,n,o),"file write",fd,fd_path(fd))
-PAIR(lseek,(int fd,int64_t o,int w),(fd,o,w))
-PAIR(fstat,(int fd,GuestStat *s),(fd,s))
-PAIR(stat,(const char *p,GuestStat *s),(p,s))
-PAIR(getdents,(int fd,char *b,uint64_t n,int64_t *base),(fd,b,n,base))
-PAIR(rename,(const char *a,const char *b),(a,b))
-PAIR(ftruncate,(int fd,int64_t l),(fd,l))
-PAIR(truncate,(const char *p,int64_t l),(p,l))
-PAIR_IO(fsync,(int fd),(fd),"file sync",fd,fd_path(fd))
-static ABI int64_t posix_access(const char *p,int m) { return posix(do_access(p,m)); }
+        int64_t r=convention(do_##name args); runtime_wait_end(); return r; }
+MARKED(sce,open,(const char *p,int f,int m),(p,f,m),"file open",p,p)
+SCE(close,(int fd),(fd))
+MARKED(sce,read,(int fd,void *b,uint64_t n),(fd,b,n),"file read",fd,fd_path(fd))
+MARKED(posix,read,(int fd,void *b,uint64_t n),(fd,b,n),"file read",fd,fd_path(fd))
+MARKED(sce,pread,(int fd,void *b,uint64_t n,int64_t o),(fd,b,n,o),"file read",fd,fd_path(fd))
+MARKED(sce,write,(int fd,const void *b,uint64_t n),(fd,b,n),"file write",fd,fd_path(fd))
+MARKED(posix,write,(int fd,const void *b,uint64_t n),(fd,b,n),"file write",fd,fd_path(fd))
+MARKED(sce,pwrite,(int fd,const void *b,uint64_t n,int64_t o),(fd,b,n,o),"file write",fd,fd_path(fd))
+SCE(lseek,(int fd,int64_t o,int w),(fd,o,w))
+SCE(fstat,(int fd,GuestStat *s),(fd,s))
+POSIX(fstat,(int fd,GuestStat *s),(fd,s))
+SCE(stat,(const char *p,GuestStat *s),(p,s))
+POSIX(stat,(const char *p,GuestStat *s),(p,s))
+SCE(getdents,(int fd,char *b,uint64_t n,int64_t *base),(fd,b,n,base))
+SCE(rename,(const char *a,const char *b),(a,b))
+POSIX(rename,(const char *a,const char *b),(a,b))
+SCE(ftruncate,(int fd,int64_t l),(fd,l))
+SCE(truncate,(const char *p,int64_t l),(p,l))
+MARKED(sce,fsync,(int fd),(fd),"file sync",fd,fd_path(fd))
 static ABI int64_t sce_mkdir(const char *p,int m) { return sce(path_op(p,0,m)); }
 static ABI int64_t posix_mkdir(const char *p,int m) { return posix(path_op(p,0,m)); }
 static ABI int64_t sce_rmdir(const char *p) { return sce(path_op(p,1,0)); }
 static ABI int64_t posix_rmdir(const char *p) { return posix(path_op(p,1,0)); }
 static ABI int64_t sce_unlink(const char *p) { return sce(path_op(p,2,0)); }
-static ABI int64_t posix_unlink(const char *p) { return posix(path_op(p,2,0)); }
-static ABI int32_t sce_check_reachability(const char *p) {
-    GuestStat s; return (int32_t)sce(do_stat(p,&s));
-}
 
 static const RuntimeExport exports[]={
-    {"sceKernelOpen",sce_open}, {"open",posix_open}, {"_open",posix_open},
-    {"sceKernelClose",sce_close}, {"close",posix_close}, {"_close",posix_close},
-    {"sceKernelRead",sce_read}, {"read",posix_read}, {"_read",posix_read},
-    {"sceKernelPread",sce_pread}, {"pread",posix_pread},
-    {"sceKernelWrite",sce_write}, {"write",posix_write}, {"_write",posix_write},
-    {"sceKernelPwrite",sce_pwrite}, {"pwrite",posix_pwrite},
-    {"sceKernelLseek",sce_lseek}, {"lseek",posix_lseek},
+    {"sceKernelOpen",sce_open}, {"sceKernelClose",sce_close},
+    {"sceKernelRead",sce_read}, {"_read",posix_read}, {"sceKernelPread",sce_pread},
+    {"sceKernelWrite",sce_write}, {"_write",posix_write}, {"sceKernelPwrite",sce_pwrite},
+    {"sceKernelLseek",sce_lseek},
     {"sceKernelFstat",sce_fstat}, {"fstat",posix_fstat},
     {"sceKernelStat",sce_stat}, {"stat",posix_stat},
-    {"sceKernelGetdirentries",sce_getdents}, {"getdirentries",posix_getdents},
+    {"sceKernelGetdirentries",sce_getdents},
     {"sceKernelRename",sce_rename}, {"rename",posix_rename},
-    {"sceKernelFtruncate",sce_ftruncate}, {"ftruncate",posix_ftruncate},
-    {"sceKernelTruncate",sce_truncate}, {"truncate",posix_truncate},
-    {"sceKernelFsync",sce_fsync}, {"fsync",posix_fsync},
-    {"access",posix_access}, {"sceKernelCheckReachability",sce_check_reachability},
+    {"sceKernelFtruncate",sce_ftruncate}, {"sceKernelTruncate",sce_truncate},
+    {"sceKernelFsync",sce_fsync},
     {"sceKernelMkdir",sce_mkdir}, {"mkdir",posix_mkdir},
     {"sceKernelRmdir",sce_rmdir}, {"rmdir",posix_rmdir},
-    {"sceKernelUnlink",sce_unlink}, {"unlink",posix_unlink},
+    {"sceKernelUnlink",sce_unlink},
 };
 uintptr_t runtime_file_resolve(const char *name) { return RUNTIME_LOOKUP(exports,name); }
-/* Host-side helpers for other modules (e.g. SaveData, Fios). */
+/* Host-side helpers for our other files. */
 int64_t runtime_file_open(const char *p,int f,int m) { return do_open(p,f,m); }
 int64_t runtime_file_close(int fd) { return do_close(fd); }
 int64_t runtime_file_read(int fd,void *b,uint64_t n) { return do_read(fd,b,n); }
-int64_t runtime_file_pread(int fd,void *b,uint64_t n,int64_t o) { return do_pread(fd,b,n,o); }
-int64_t runtime_file_write(int fd,const void *b,uint64_t n) { return do_write(fd,b,n); }
-int64_t runtime_file_lseek(int fd,int64_t o,int w) { return do_lseek(fd,o,w); }
-int64_t runtime_file_stat(const char *p,void *s) { return do_stat(p,s); }
-int64_t runtime_file_fstat(int fd,void *s) { return do_fstat(fd,s); }
 int64_t runtime_file_getdents(int fd,char *b,uint64_t n,int64_t *base) { return do_getdents(fd,b,n,base); }
 int runtime_file_translate(const char *guest,char *out,size_t size) { return translate(guest,out,size); }
 void runtime_file_report(void) {

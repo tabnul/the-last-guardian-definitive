@@ -10,7 +10,7 @@ No Qt and no tkinter here: both launchers use it. The file has the layout of a f
 settings  keys of the launcher's settings.json (EXPORT_SETTINGS)
 items     ids of the table in backports_table.py, the value the game will use, as the table stores it
 
-Never exported, because they depend on the machine or are personal: the VRAM budget, window mode,
+Never exported, because they depend on the machine or are personal: window mode,
 languages, game folder, paths, saves, and the AMD workarounds (BLOCK1D, BC_TINY, NO_MSAA) left on
 "Automatic" (any item without a default is only written when the player chose a value for it).
 
@@ -33,50 +33,55 @@ GAME = 'CUSA03627'
 SUFFIX = '.tlg-preset.json'
 MAX_BYTES = 1 << 20
 
-# launcher settings a preset may carry: key -> 'bool' or the allowed values. The GPU readback mode
-# (gpu_readbacks) and the readback rows (backports_table.NOT_IN_PRESETS) are Advanced settings:
-# never exported, and skipped without a warning in files that still carry them.
+# launcher settings a preset may carry: key -> 'bool' or the allowed values.
 EXPORT_SETTINGS = {'vsync': 'bool', 'show_fps': 'bool', 'frame_rate': ('30', '60', '120', 'unlocked')}
-NOT_IN_PRESETS_SETTINGS = ('gpu_readbacks',)
-# Settings that are gone (the shadow distance: under 100% shadows only appeared close in front of the camera).
+# Settings and rows of the Classic Engine, which is gone: files made with an older release still carry
+# them and they are skipped without a warning.
+CLASSIC_SETTINGS = frozenset(('gpu_readbacks', 'vram_budget_mb'))
+CLASSIC_ITEMS = frozenset((
+    'menu:readback_batch', 'menu:texture_cleanup', 'menu:keep_gpu_textures', 'menu:arena_release', 'menu:gc_live_budget',
+    'menu:credits_fps',
+    'TLG_BACKGROUND_WARMUP', 'TLG_PIPELINE_BINARIES', 'TLG_DEFERRED_READBACK', 'TLG_RB_HOT', 'TLG_FAST_READ_FAULT',
+    'TLG_READBACK_LINEAR', 'TLG_STALE_READBACK', 'TLG_GC_BATCH_DOWNLOAD', 'TLG_ASYNC_FENCES'))
+# Settings that are gone (the three wind strengths: the wind moves as on the PS4 at every frame rate;
+# the shadow distance: under 100% shadows only appeared close in front of the camera;
+# the grass animation: grass always moves every frame).
 # Older preset files still carry them: they are skipped without a warning.
-REMOVED_KEYS = frozenset(('shadow_distance',))
+REMOVED_KEYS = frozenset(('boy_wind', 'tree_wind', 'trico_feathers', 'shadow_distance', 'grass_smooth'))
 SETTING_DEFAULTS = {'show_fps': False, **gfxlogic.SETTING_DEFAULTS}
 
 # ------------------------------------------------------------------ in-game graphics presets
-# The in-game menu's presets (gpu/shim/tlg_settings.cpp GraphicsText): the look settings and the
+# The in-game menu's presets (platform/settings/tlg_settings.cpp GraphicsText): the look settings and the
 # texture pack as tlg.ini keys. Stock is the game as shipped, Recommended the defaults; the
 # player's own are presets/<name>.ini next to tlg.ini ("Save as preset" in the Image tab).
-GAME_RECOMMENDED = {'dlaa': '1', 'smaa': '0', 'fsr1': '0', 'sharpen': '1', 'sharpness': '1.75',
+GAME_RECOMMENDED = {'dlaa': '1', 'smaa': '0', 'sharpen': '1', 'sharpness': '1.75',
                     'shadow_scale': '1', 'fov': '70', 'bloom': '100', 'dof': '100',
                     'motion_blur': '100', 'vignette_add': '0', 'ssao': '100', 'ssr': '100',
-                    'game_sharpen': '100', 'trico_feathers': '100',
-                    'boy_wind': '100', 'tree_wind': '100', 'fog_distance': '100', 'haze_fringe': '0',
-                    'grass_smooth': '1', 'shadow_lite': '0', 'shadow_stagger': '0',
+                    'game_sharpen': '100', 'fog_distance': '100', 'haze_fringe': '0',
+                    'shadow_lite': '0', 'shadow_stagger': '0',
                     'color_adjust': '1', 'color_brightness': '0.00', 'color_contrast': '1.00',
                     'color_saturation': '1.00', 'color_gamma': '1.00', 'lod_bias': '-4', 'aniso': '16',
                     'texture_pack': 'off'}
-GAME_STOCK = {**GAME_RECOMMENDED, 'dlaa': '0', 'sharpen': '0', 'lod_bias': '0', 'aniso': '0', 'grass_smooth': '0',
+GAME_STOCK = {**GAME_RECOMMENDED, 'dlaa': '0', 'sharpen': '0', 'lod_bias': '0', 'aniso': '0',
               'haze_fringe': '100', 'color_adjust': '0', 'color_gamma': '1.00'}
 # Low-end PC (issues #85, #75): the Stock look (the lightest one) with Lite shadows (closest shadow
 # layer left out, +6% in one stand-in run, look approved 2026-11-16). Built in
 # on both sides (tlg_settings.cpp ReadPresets); it keeps the player's resolution and frame rate.
-# Issue 373: also shadow maps at 1024 (shadow_scale 0, half the game's 2048; the new engine only, the
-# Classic renderer keeps 2048): +3 to 11% FPS on a weak AMD laptop chip, the most at low render sizes.
+# Issue 373: also shadow maps at 1024 (shadow_scale 0, half the game's 2048): +3 to 11% FPS on a weak AMD laptop chip, the most at low render sizes.
 # TLG_LEGACY_LOWEND_SHADOW=1 keeps the game's 2048 in this preset (the old Low-end PC), read the same
 # way by the in-game menu (tlg_settings.cpp ReadPresets).
 LOWEND_NAME = 'Low-end PC'
 LOWEND_SHADOW_1024 = os.environ.get('TLG_LEGACY_LOWEND_SHADOW', '') != '1'
 GAME_LOWEND = {**GAME_STOCK, 'shadow_lite': '1',
                **({'shadow_scale': '0'} if LOWEND_SHADOW_1024 else {})}
-# Steam Deck: two launcher-only entries in the preset list (the in-game menu cannot change the
-# engine; it changes the resolution only through its own Resolution row, issue 368). Both run the Arico Engine (renderer 'vulkan') at 1280x800 with the
+# Steam Deck: two launcher-only entries in the preset list (the in-game menu changes the
+# resolution only through its own Resolution row, issue 368). Both run at 1280x800 with the
 # game's own 30 FPS, the Low-end PC look with ambient occlusion and the far landscape kept, motion
 # blur off, shadow timing on, and the Steam Deck pair of debug flags (DECK_FLAGS). They differ in
 # the upscaler, both at Quality (854x534 drawn): FSR 3.1 has the higher FPS (38.0 vs 34.6 average
 # over 20 scenes, 12-17), FSR 4 the cleaner picture. Frame generation off (too low a base rate),
 # shadows at 1024 (from Low-end PC, issue 373) and no texture pack.
-DECK_SETTINGS = {'resolution': '1280x800', 'frame_rate': '30', 'renderer': 'vulkan'}
+DECK_SETTINGS = {'resolution': '1280x800', 'frame_rate': '30'}
 # Set by a Deck entry too, but the player may change them and keep the entry (not part of on_deck).
 DECK_DEFAULTS = {'display_mode': 'Fullscreen'}
 DECK_FLAGS = ('deck_job_sleep', 'deck_sr2_edge')
@@ -87,7 +92,7 @@ DECK_INI = DECK_FSR4_INI  # older callers: the default Deck entry
 
 
 # Issue #112: what the Deck entries set on top of Low-end PC (their tlg.ini extras, the launcher's
-# resolution, frame rate and engine, and the Deck flags). Picking a Deck entry saves what these
+# resolution and frame rate, and the Deck flags). Picking a Deck entry saves what these
 # were before; picking another preset puts them back, or the defaults below when nothing was saved
 # (an older launcher). Without that the Deck's 1280x800 at 30 FPS stayed and the list showed the
 # Deck again.
@@ -229,7 +234,7 @@ TEXT = {
     'ps_import': 'Import configuration…',
     'ps_export_title': 'Export configuration',
     'ps_export_hint': ('Saves your graphics options and fixes in a file you can share. It has nothing of '
-                       'your PC (no VRAM budget, window mode, folders or saves).'),
+                       'your PC (no window mode, folders or saves).'),
     'ps_name': 'Name',
     'ps_what': 'Description',
     'ps_choose_file': 'Choose the file…',
@@ -275,7 +280,7 @@ def export_preset(settings, states, name='', what='', port_version='', exported=
     `states` as Backend.fix_states: {item id: value or None}. Items left on automatic stay out."""
     items = {}
     for item in backports_table.ITEMS:
-        if item.id in backports_table.NOT_IN_PRESETS or item.tab == 'Fun':   # cheats are no graphics preset
+        if item.tab == 'Fun':   # cheats are no graphics preset
             continue
         value = backports_table.effective(item, states)
         if value is not None:
@@ -390,7 +395,7 @@ def parse_preset(data, profile=''):
     settings, items = {}, {}
     by_id = {item.id: item for item in backports_table.ITEMS}
     for key, value in raw_settings.items():
-        if key in NOT_IN_PRESETS_SETTINGS:
+        if key in CLASSIC_SETTINGS:
             continue
         if key not in EXPORT_SETTINGS:
             problems.append(Problem('unknown_setting', str(key), False))
@@ -400,7 +405,7 @@ def parse_preset(data, profile=''):
         except ValueError:
             problems.append(Problem('bad_setting', f'{key} = {_short(value)}', False))
     for item_id, value in raw_items.items():
-        if item_id in backports_table.NOT_IN_PRESETS or item_id.removeprefix('menu:') in REMOVED_KEYS:
+        if item_id in CLASSIC_ITEMS or item_id.removeprefix('menu:') in REMOVED_KEYS:
             continue
         item = by_id.get(item_id)
         if item is None:
@@ -470,7 +475,7 @@ def change_text(change, t):
     kind, key, old, new = change
     if kind == 'setting':
         try:
-            label = t('vram' if key == 'vram_budget_mb' else key)
+            label = t(key)
         except KeyError:
             label = key
         if key == 'frame_rate':

@@ -14,9 +14,9 @@ set to *Off* (the default).
 installed, and it checks disk space first. Building by hand with the generator is the fallback, for
 example when the launcher build does not work on your system.
 
-### From the launcher (experimental, advised)
+### From the launcher (advised)
 
-*Image* > *Texture pack* > **Build a texture pack… (experimental)**. Pick the graphics card kind
+*Image* > *Texture pack* > **Build a texture pack…**. Pick the graphics card kind
 and a pack name, then press **Start**. The launcher does the rest:
 
 1. It downloads a ready-made generator kit for your system and card, once. The kit holds Python,
@@ -30,7 +30,7 @@ and a pack name, then press **Start**. The launcher does the rest:
 | Card | Kit | Download / on disk |
 |---|---|---|
 | NVIDIA RTX 20 or newer | CUDA | Windows 1.9 / 4.7 GB, Linux 2.6 / 7.5 GB |
-| AMD (experimental) | Windows DirectML, Linux ROCm | Windows 0.2 / 1.4 GB, Linux 5.7 / 15.8 GB |
+| AMD | Windows DirectML, Linux ROCm | Windows 0.2 / 1.4 GB, Linux 5.7 / 15.8 GB |
 | Other (GTX 10 and older, Intel) | CPU only | 0.1-0.2 / 0.7-1.4 GB; a build takes days |
 
 Before you start:
@@ -95,15 +95,11 @@ fit. A 2x pack (`--scale 2`) is the safer choice there (a quarter of the memory 
 tiled mip 0 as it sits in GPU memory, so a pack matches the game whatever file the texture came
 from. The full format is in the generator's README.
 
-The loader is `Vulkan::TexturePack` (`gpu/shadps4/video_core/renderer_vulkan/vk_texture_pack.cpp`).
-Debug variables: `TLG_TEXPACK_LOG=1` (every load; the new engine also names each texture a pack
-image is shown for, once, at info level), `TLG_TEXPACK_TINT=1` (tints pack textures),
-`TLG_TEXPACK_VMA=1` (video memory every 10 s, normal renderer only).
+The loader is `port/arico/vk/native_vkb_texture_pack.cpp`. Debug variables: `TLG_TEXPACK_LOG=1`
+(every load, and each texture a pack image is shown for, once, at info level) and
+`TLG_TEXPACK_TINT=1` (tints pack textures).
 
-The new engine (`TLG_VKB=1`) reads the same packs with the same keys, files, memory limits and
-debug variables (`gpu/native/native_vkb_texture_pack.cpp`). Two differences: the key is taken when
-a texture's contents arrive (so only while a pack folder is installed), and a pack texture is
-freed when the game frees the texture it replaces, instead of after 30 seconds without drawing.
-Its counters are in the engine report (`texture_pack`). As in the normal renderer, the list of
-packs is read at start: a pack folder added while the game runs shows after a restart. `TLG_VKB_TEXTURE_PACK=0` turns packs off
-in the new engine (the old behaviour: the menu row is greyed).
+The key is taken when a texture's contents arrive, so only while a pack folder is installed. A pack
+texture is freed when the game frees the texture it replaces. The counters are in the engine report
+(`texture_pack`). The list of packs is read at start: a pack folder added while the game runs shows
+after a restart. `TLG_VKB_TEXTURE_PACK=0` turns packs off (the menu row is then greyed).

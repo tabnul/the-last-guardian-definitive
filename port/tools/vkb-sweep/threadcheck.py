@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Threading self-check of the new engine (issue 327). No AI inside, no normal renderer needed.
+"""Threading self-check of the new engine (issue 327). No AI inside, no second renderer needed.
 
 Photographs each scene with the new engine twice over: once with all its threads on (the defaults, set "T") and once
 serial (set "S": the existing off-switches below), with the shot recipe (shot.py: same camera, game paused) and

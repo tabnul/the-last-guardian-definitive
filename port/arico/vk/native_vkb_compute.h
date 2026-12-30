@@ -1,0 +1,53 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#pragma once
+
+#include <nlohmann/json_fwd.hpp>
+#include <string>
+#include <utility>
+#include <vector>
+#include "base/types.h"
+#include "arico/device/bindings.h"
+
+namespace Core::Device::Dispatches {
+struct Program;
+}
+namespace Core::Program {
+struct StageInfo;
+}
+
+/// V3 of the engine-to-Vulkan backend: the engine's compute shaders as our own pipelines.
+/// V3a: a dispatch of the device context finds (or compiles, once per variant) our pipeline for the bound compute shader: the program from the shader's Gnm block, the user data its
+/// input usage table describes, our pipeline layout, and the slot map (which engine slot every resource the module reads is). Nothing is dispatched yet.
+namespace Core::Vkb::Compute {
+
+/// The same dispatch in two halves, for the device interface (arico/device/draw_hooks.cpp). The first half still reads the game's records: which translated shader it is.
+struct Choice {
+    Core::Device::ProgramId program;
+    Core::Device::ShaderDescription shader;
+    std::span<const Core::Device::Hooks::SlotUse> uses; ///< the binding places the shader reads
+    u32 counters{};                               ///< a bit per write view whose counter the shader uses
+};
+/// False: nothing to run (counted with its reason). `user_words` gets the values of StageBindings::user_words. `indirect`: the group counts are not known yet
+[[nodiscard]] bool Choose(u64 context, bool async, u32 x, u32 y, u32 z, bool indirect, std::vector<u32>& user_words, Choice& out);
+/// The shader Choose picked, with all the draw path needs to run it (vk/vk_dispatch.h); null: it was not translated
+[[nodiscard]] const Core::Device::Dispatches::Program* ProgramOf(Core::Device::ProgramId id);
+/// The debug frame dump and the GPU time per shader, for a dispatch the draw path records: the views to dump after it, and its time stamp
+[[nodiscard]] std::vector<std::pair<u64, std::string>> FrameDumpViews(const Core::Device::DispatchState& state);
+void NoteTimed(u64 shader, u64 hash, u32 stamp, u32 x, u32 y, u32 z, bool indirect);
+
+/// The pipeline warm-up (native_vkb_pipeline_warm.h): makes the pipeline of a stored compute stage before the game's first dispatch of it, which then
+/// takes it. For stages without an image with a dynamic mip index (that one needs the dispatch's user data). False: it could not be made
+bool Warm(const Core::Program::StageInfo& info, std::vector<u32> spv);
+
+/// After the frame's submission has finished (SubmitGraphics): the GPU time of its dispatches, by shader
+void FrameDone();
+
+/// Debug (tint hunt, 2026-11-16; /vkb_dump_frame): over the next `submits` graphics submissions, every dispatch dumps each image of at least `min_width` wide
+/// it reads or writes, once per image, right after the dispatch, at most `max_images` (log/vkb_image_dump, names in dispatch order). Returns what was armed.
+[[nodiscard]] nlohmann::json ArmFrameDump(u32 submits, u32 min_width, u32 max_images);
+
+[[nodiscard]] nlohmann::json Report();
+
+} // namespace Core::Vkb::Compute

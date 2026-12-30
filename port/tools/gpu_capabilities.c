@@ -1,9 +1,10 @@
-/* Check whether native-size depth/stencil images can be blitted to reduced
- * renderer targets. The renderer needs both directions for live presets. */
+/* The launcher's questions about the graphics cards: --list names them all, --card the one the game
+ * will use. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <vulkan/vulkan.h>
+#include "../platform/switches.h"
 
 static VkDeviceSize largest_local_heap(VkPhysicalDevice device) {
     VkPhysicalDeviceMemoryProperties memory;
@@ -34,41 +35,14 @@ static int better_device(VkPhysicalDevice candidate, VkPhysicalDevice current) {
     return largest_local_heap(candidate) > largest_local_heap(current);
 }
 
-/* --live-resolution: prints 1 when live resolution changes suit the GPU (launcher, setting
- * live_resolution=auto), else 0. Live scaling keeps the game's post-processing at 1080p and
- * copies scene targets every frame: fine on a strong discrete GPU, 7-8 FPS on the Steam Deck
- * and a GTX 1060. Rule: discrete, at least 8 GB of device memory, and not an NVIDIA GPU older
- * than Turing (no fragment shader barycentrics; its depth/stencil copies take nine draws). */
-static int has_extension(VkPhysicalDevice device, const char *name) {
-    uint32_t count = 0;
-    if (vkEnumerateDeviceExtensionProperties(device, NULL, &count, NULL) != VK_SUCCESS) return 0;
-    VkExtensionProperties *list = calloc(count ? count : 1, sizeof(*list));
-    int found = 0;
-    if (list && vkEnumerateDeviceExtensionProperties(device, NULL, &count, list) == VK_SUCCESS)
-        for (uint32_t i = 0; i < count && !found; ++i) found = !strcmp(list[i].extensionName, name);
-    free(list);
-    return found;
-}
-
-static int live_resolution_suits(VkPhysicalDevice device) {
-    VkPhysicalDeviceProperties props;
-    vkGetPhysicalDeviceProperties(device, &props);
-    const int discrete = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
-    const VkDeviceSize memory = largest_local_heap(device);
-    const int old_nvidia = props.vendorID == 0x10de &&
-                           !has_extension(device, "VK_KHR_fragment_shader_barycentric");
-    const int suits = discrete && memory >= (VkDeviceSize)7680 << 20 && !old_nvidia;
-    fprintf(stderr, "GPU: %s, %s, %llu MiB: live resolution changes %s\n", props.deviceName,
-            discrete ? "discrete" : "integrated or other", (unsigned long long)(memory >> 20),
-            suits ? "on" : "off (startup resolution patch)");
-    return suits;
-}
-
 int main(int argc, char **argv) {
-    const int live_mode = argc > 1 && !strcmp(argv[1], "--live-resolution");
+    if (argc < 2 || (strcmp(argv[1], "--list") && strcmp(argv[1], "--card"))) {
+        fputs("usage: tlg-gpu-capabilities --list | --card\n", stderr);
+        return 2;
+    }
     const VkApplicationInfo app = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName = "tlg scene scaling probe",
+        .pApplicationName = "tlg graphics card list",
         .apiVersion = VK_API_VERSION_1_3,
     };
     const VkInstanceCreateInfo create = {
@@ -77,23 +51,23 @@ int main(int argc, char **argv) {
     };
     VkInstance instance = VK_NULL_HANDLE;
     if (vkCreateInstance(&create, NULL, &instance) != VK_SUCCESS) {
-        fputs("GPU scene scaling: cannot create Vulkan instance\n", stderr);
+        fputs("GPU: cannot create Vulkan instance\n", stderr);
         return 1;
     }
     uint32_t count = 0;
     if (vkEnumeratePhysicalDevices(instance, &count, NULL) != VK_SUCCESS || !count) {
-        fputs("GPU scene scaling: no Vulkan device\n", stderr);
+        fputs("GPU: no Vulkan device\n", stderr);
         vkDestroyInstance(instance, NULL);
         return 1;
     }
     VkPhysicalDevice *devices = calloc(count, sizeof(*devices));
     if (!devices || vkEnumeratePhysicalDevices(instance, &count, devices) != VK_SUCCESS) {
-        fputs("GPU scene scaling: cannot enumerate Vulkan devices\n", stderr);
+        fputs("GPU: cannot enumerate Vulkan devices\n", stderr);
         free(devices);
         vkDestroyInstance(instance, NULL);
         return 1;
     }
-    if (argc > 1 && !strcmp(argv[1], "--list")) {
+    if (!strcmp(argv[1], "--list")) {
         /* The launcher's GPU choice: index (as TLG_GPU_ID), name, type. */
         for (uint32_t i = 0; i < count; ++i) {
             VkPhysicalDeviceProperties props;
@@ -107,9 +81,9 @@ int main(int argc, char **argv) {
         vkDestroyInstance(instance, NULL);
         return 0;
     }
-    /* Match vk_instance.cpp: its default ranking, or the TLG_GPU_ID index while it exists. */
+    /* Match the game: its default ranking, or the TLG_GPU_ID index while it exists. */
     VkPhysicalDevice selected = devices[0];
-    const char *gpu_id = getenv("TLG_GPU_ID");
+    const char *gpu_id = switch_raw(TLG_GPU_ID);
     const unsigned long index = gpu_id && atoi(gpu_id) >= 0 ? strtoul(gpu_id, NULL, 10) : count;
     if (gpu_id && atoi(gpu_id) >= 0 && index >= count)
         fputs("GPU: TLG_GPU_ID is outside the device list; choosing automatically\n", stderr);
@@ -119,45 +93,11 @@ int main(int argc, char **argv) {
         for (uint32_t i = 1; i < count; ++i)
             if (better_device(devices[i], selected)) selected = devices[i];
     }
-    if (argc > 1 && !strcmp(argv[1], "--card")) {
-        /* The launcher's first anti-aliasing pick: the card the game will use, as
-           vendor and device id (hex) and name. */
-        VkPhysicalDeviceProperties card;
-        vkGetPhysicalDeviceProperties(selected, &card);
-        printf("%04x\t%04x\t%s\n", card.vendorID, card.deviceID, card.deviceName);
-        free(devices);
-        vkDestroyInstance(instance, NULL);
-        return 0;
-    }
-    if (live_mode) {
-        printf("%d\n", live_resolution_suits(selected));
-        free(devices);
-        vkDestroyInstance(instance, NULL);
-        return 0;
-    }
-    VkPhysicalDeviceProperties props;
-    vkGetPhysicalDeviceProperties(selected, &props);
-    const struct { VkFormat format; const char *name; } formats[] = {
-        {VK_FORMAT_R8G8B8A8_UNORM, "RGBA8"},
-        {VK_FORMAT_R8G8B8A8_SRGB, "RGBA8 sRGB"},
-        {VK_FORMAT_B10G11R11_UFLOAT_PACK32, "B10G11R11"},
-        {VK_FORMAT_R16G16B16A16_SFLOAT, "RGBA16F"},
-        {VK_FORMAT_D32_SFLOAT_S8_UINT, "D32S8"},
-    };
-    int supported = 1;
-    for (size_t i = 0; i < sizeof(formats) / sizeof(formats[0]); ++i) {
-        VkFormatProperties features;
-        vkGetPhysicalDeviceFormatProperties(selected, formats[i].format, &features);
-        const VkFormatFeatureFlags required = VK_FORMAT_FEATURE_BLIT_SRC_BIT |
-                                              VK_FORMAT_FEATURE_BLIT_DST_BIT;
-        if ((features.optimalTilingFeatures & required) != required) {
-            fprintf(stderr, "GPU scene scaling: %s lacks blit support for %s\n",
-                    props.deviceName, formats[i].name);
-            supported = 0;
-        }
-    }
-    if (supported) fprintf(stderr, "GPU scene scaling: %s supports live presets\n", props.deviceName);
+    /* The launcher's first anti-aliasing pick: vendor and device id (hex) and name. */
+    VkPhysicalDeviceProperties card;
+    vkGetPhysicalDeviceProperties(selected, &card);
+    printf("%04x\t%04x\t%s\n", card.vendorID, card.deviceID, card.deviceName);
     free(devices);
     vkDestroyInstance(instance, NULL);
-    return supported ? 0 : 1;
+    return 0;
 }

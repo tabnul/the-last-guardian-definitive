@@ -17,7 +17,7 @@ import tlg_run  # noqa: E402
 
 class IngameResolutionTests(unittest.TestCase):
     def test_menu_list_is_the_launcher_list(self):
-        header = (ROOT / 'gpu' / 'shim' / 'tlg_graphics.h').read_text(encoding='utf-8')
+        header = (ROOT / 'platform' / 'settings' / 'tlg_graphics.h').read_text(encoding='utf-8')
         block = re.search(r'OutputSizes = \{(.*?)\};', header, re.S).group(1)
         self.assertEqual(re.findall(r'"(\d+x\d+)"', block), tlg_run.RESOLUTIONS)
 

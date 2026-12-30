@@ -6,7 +6,8 @@ STAGE/SCENE -> wait until the load overlay ended -> 8 s -> hide Trico -> own cam
 set every tick -> freeze -> 4 s -> picture of the game window on the virtual screen.
 SHOT_FREEZE chooses the freeze: "pause" (default) is the game's own pause, the way the in-game photo mode
 freezes by default (luaCommand('trico pause'), checked again every 30 ticks); "speed" is the old way, game speed 0.001
-(the photo mode's optional "Stop time" choice). At speed 0.001, and at 0.01 too, the new engine draws the water of
+(the photo mode's optional "Stop time" choice), with the game's own step (TLG_GAME_STEP=game; the continuous step of
+unlocked mode lets the world creep at that speed and puts torch flames out, issue 409). At speed 0.001, and at 0.01 too, the new engine draws the water of
 s10_Pit and s11_ColumnCorridor wrong, with the pause it does not: near-zero speed is a fault of the test and not of
 play. "speed" stays only for comparisons with data made before 2026-12-08 (answer key, noise masks). The log line "shot state at picture" says, at each picture, whether the game is paused, its
 speed, and where the camera, Trico and the boy are.
@@ -35,12 +36,15 @@ apart (default 0.2), named TAG_b02.png ... A still scene must give N equal pictu
 them while the game stands still is a flicker (threadcheck.py uses this).
 SHOT_PORT=DIR runs the game build in DIR (a worktree's port folder) with this copy of the script (default: the port
 folder this script is in), so a build made before a change to this script can be photographed the same way.
+One game at a time: a test start may never restart itself (NO_RESTART). A scene that asks for it (the end of s18_Ending
+_070_Ending_Owari) ends, and the take says "the scene restarted the game", which is not a crash and is not retried. A take
+during which a second game ran fails.
 A take that ends during the photo steps says "crash during photo (before the picture)" (issue 20); sweep.py retries those.
 No FPS here: photo mode pauses the game, so its frame rate says nothing (FPS: scene-check or bench).
 
 Usage: shot.py OUT STAGE SCENE VKB TAKES [--cam "X Y Z PITCH YAW"] [NAME=VALUE ...]
   OUT   folder for the pictures and logs (outside the repo). Pictures: OUT/STAGE__SCENE/vkbV_takeN.png
-  VKB   0 = normal renderer, 1 = new engine (always set explicitly)
+  VKB   0 = normal renderer (the Classic Engine: only builds up to v0.99.3 have it), 1 = new engine (always set explicitly)
 The fixed camera is taken from the game's own camera in the first take ever made of that scene and kept in
 OUT/STAGE__SCENE/camera.txt; every later take, of either renderer, uses the same one. --cam overrides it.
 Run with the build environment loaded (source /home/runner/loop/build-env on the test box)."""
@@ -63,6 +67,10 @@ if WIN and not os.path.isfile(os.path.join(INSTALL, "Play The Last Guardian.exe"
 USER = os.path.join(INSTALL, "user") if WIN else os.environ.get("TLG_USER_DIR", os.path.expanduser("~/tlgrun/user"))
 DISPLAY = os.environ.get("SHOT_DISPLAY", ":93")
 TITLE_S, LOAD_S, WAIT_S, SETTLE_S = 400, 240, 8, 4
+# Empty: a game that asks for a restart ends instead (runtime_restart in src/probe.c, also in v0.99.3). Otherwise it starts
+# a second game that this script does not know: two games at once, and one left open after the run (AMD PC, 2026-12-29).
+NO_RESTART = {"TLG_RESTART_COMMAND": ""}
+RESTART_LINE = "sceSystemServiceLoadExec("
 PLAY_S = float(os.environ.get("SHOT_PLAY_S", "0"))
 GAME_CLOCK = os.environ.get("SHOT_GAME_CLOCK", "1") != "0"
 # eye adaptation settles at the photo camera first; "steady" = until the game's exposure stops moving
@@ -162,7 +170,7 @@ PAUSED = "local function paused() local ok, v = pcall(TricoGame_IsGamePause) ret
 EXPO = ("local function exposure() local ok, v = pcall(function() return FindObject('_default_env_pp').exposure end)\n"
         "  return ok and tostring(v) or 'x' end\n")
 # How the photo freezes the game (SHOT_FREEZE). "pause" does what the in-game photo mode does by default
-# (PhotoOnLua in port/gpu/shim/tlg_lua.cpp): the game's own pause, and a tick that pauses again every 30 ticks when
+# (PhotoOnLua in port/app/tlg_lua.cpp): the game's own pause, and a tick that pauses again every 30 ticks when
 # something let the game run on (photo mode logged paused=false right after the command once). Ticks keep running in
 # the pause, so the camera tick still holds the pose. "speed" is the old game speed 0.001.
 FREEZE_MODE = os.environ.get("SHOT_FREEZE", "pause")
@@ -182,6 +190,19 @@ FREEZE_STEP = {
               "  end\n"
               "  RegisterTick(_TLG_SHOTPAUSE)"),
 }.get(FREEZE_MODE)
+# Game speed 0.001 only stands the world still with the game's own step: the game cuts its step to whole 1/360 s, so a
+# step that small is 0. The continuous step that unlocked mode turns on (TLG_GAME_STEP=raw, set by tlg_run.py since
+# 2026-11-21, after the answer key of 2026-11-18) hands the game the uncut step: the world creeps, and fire shows only
+# sparks (issue 409: torches out in 6 of 10 takes of AT_PullSwitch_002, 0 of 6 with the game's own step) and the water
+# of issue 290 breaks. So "speed" asks for the game's own step, as the normal renderer had it; a NAME=VALUE wins.
+FREEZE_GAME_ENV = {"speed": {"TLG_GAME_STEP": "game"}}.get(FREEZE_MODE, {})
+
+
+def freeze_env(env):
+    """The game's settings with what the freeze needs added (FREEZE_GAME_ENV); a setting given as NAME=VALUE stays."""
+    return dict(FREEZE_GAME_ENV, **env)
+
+
 PHOTO = HEAD + PAUSED + """local ok, e = pcall(function()
 @TRICO@
 @CAMERA@
@@ -590,7 +611,7 @@ class Game:
         base = {k: v for k, v in os.environ.items() if not k.startswith("TLG_")}
         full = dict(base, DISPLAY=DISPLAY, MESA_VK_WSI_DEBUG="sw", TLG_USER_DIR=USER, TLG_SKIP_LOGOS="1",
                     TLG_FPS="unlocked", TLG_HDR="0", TLG_FG="0", TLG_DLAA="1", TLG_LUA_EXEC=exec_path)
-        full.update(env)
+        full.update(env, **NO_RESTART)
         self.log = open(log_path, "w")
         self.proc = subprocess.Popen([sys.executable, os.path.join(PORT, "launcher", "tlg_run.py")], cwd=PORT,
                                      env=full, stdout=self.log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -600,7 +621,7 @@ class Game:
         base = {k: v for k, v in os.environ.items() if not k.startswith("TLG_")}
         full = dict(base, TLG_SKIP_LOGOS="1", TLG_FPS="unlocked", TLG_HDR="0", TLG_FG="0", TLG_DLAA="1",
                     TLG_FRAME_STATS="1", TLG_LUA_EXEC=exec_path)
-        full.update(env)
+        full.update(env, **NO_RESTART)
         self.launched, self.game_log, self.log = time.time(), None, None
         # logs that exist before the start are never this game's: the previous take's game can still write its last
         # lines (a newer time) when this one starts, and was then taken for this game's log
@@ -659,6 +680,10 @@ class Game:
         if WIN:  # our own test start of the game (never the owner's): closed like bench.py does
             for pid in win_pids():
                 run(["taskkill", "/F", "/PID", str(pid)])
+            try:
+                self.proc.wait(10)
+            except subprocess.TimeoutExpired:  # a launcher that stays could still start a game after this take
+                run(["taskkill", "/F", "/T", "/PID", str(self.proc.pid)])
             if self.game_log:
                 shutil.copyfile(self.game_log, self.log_path)
             if not gone():
@@ -683,6 +708,17 @@ def game_running():
     if WIN:
         return "tlg-probe.exe" in run(["tasklist", "/FI", "IMAGENAME eq tlg-probe.exe"]).stdout
     return run(["pgrep", "-x", "tlg-probe"]).returncode == 0
+
+
+def games():
+    """The command lines of all running games, of any install. The game program also runs as a helper that reads or packs
+    a .zar file; that is not a game."""
+    if WIN:
+        out = run(["powershell", "-NoProfile", "-Command",
+                   "Get-CimInstance Win32_Process -Filter \"Name='tlg-probe.exe'\" | ForEach-Object { 'game ' + $_.CommandLine }"]).stdout
+    else:
+        out = run(["pgrep", "-x", "-a", "tlg-probe"]).stdout
+    return [line for line in out.splitlines() if line.strip() and " --zar-" not in line]
 
 
 def gone(seconds=20):
@@ -711,7 +747,12 @@ def take(guard, out, tag, stage, scene, env, cam_file, cam_arg):
     try:
         status = steps(game, send, out, tag, stage, scene, env, cam_file, cam_arg)
         code = game.ended()
-        if code is not None and not guard.fired:  # it ended by itself, before this script closed it
+        running = games()
+        if len(running) > 1:
+            status = f"two games at once: {len(running)} games ran during the take, its result does not count"
+        elif code is not None and game.find(RESTART_LINE):
+            status = "the scene restarted the game (not a crash; test starts end there)"
+        elif code is not None and not guard.fired:  # it ended by itself, before this script closed it
             print(f"  game ended by itself before the take was done (exit code {code})", flush=True)
     finally:
         try:
@@ -727,7 +768,7 @@ def steps(game, send, out, tag, stage, scene, env, cam_file, cam_arg):
         return "picture failed: " + why
     if not game.wait(TITLE_S, lambda ls: said(ls, TITLE)):
         return "no title" if game.ended() is None else "ended before title"
-    # the renderer that really runs: the new engine says so in its log, the normal renderer does not
+    # the renderer that really runs: the new engine says so in its log, the normal renderer (builds up to v0.99.3) does not
     # Windows (issue 89): the release launcher writes no "Renderer:" line; the new engine's own frame-rate lines end in
     # "; new engine" (TLG_FRAME_STATS=1, every 5 s; the title can come first, so wait for one such line)
     if WIN:
@@ -939,7 +980,7 @@ def main():
         sys.exit(f"SHOT_FREEZE={FREEZE_MODE}: use pause (the default) or speed")
     if TRICO not in ("hide", "show", "away"):
         sys.exit(f"SHOT_TRICO={TRICO}: use hide (the default), show or away")
-    env = dict(e.split("=", 1) for e in args[5:])
+    env = freeze_env(dict(e.split("=", 1) for e in args[5:]))
     env["TLG_VKB"] = vkb
     if PATTERN:
         if "TLG_PAD_FILE" in env:
@@ -955,6 +996,8 @@ def main():
     backup = os.path.join(root, "save_backup")
     if os.path.exists(backup):
         sys.exit(f"{backup} is left from a run that did not finish: put it back by hand, then delete it")
+    if FREEZE_GAME_ENV:
+        print(f"  freeze: game speed 0.001, TLG_GAME_STEP={env.get('TLG_GAME_STEP')} (game: the world stands still)", flush=True)
     guard = MemoryGuard()
     screen = Screen()
     if os.path.exists(save):

@@ -1,0 +1,257 @@
+{
+ "fixes": {
+  "install_lua_hook": [
+   "0x01d4fe8e",
+   "0x01e7e37f",
+   "0x01e7e430",
+   "0x01ec24bc"
+  ],
+  "install_input_timing": [
+   "0x0172d170",
+   "0x0172e953",
+   "0x0172e9f0",
+   "0x0172eb08",
+   "0x0172ebe4",
+   "0x0172ec58",
+   "0x0172edb0",
+   "0x017303d0",
+   "0x01731638",
+   "0x01731643",
+   "0x017316da",
+   "0x01731750",
+   "0x01731758",
+   "0x01731876",
+   "0x01731fb5"
+  ],
+  "install_bind_guard": [
+   "0x01c577f4",
+   "0x01ee5130",
+   "0x01ee7814",
+   "0x01ee83f3"
+  ],
+  "install_async_guard": [
+   "0x01271980",
+   "0x012819c0",
+   "0x01c4cdc4",
+   "0x01c4cdd1",
+   "0x01c4d30a",
+   "0x01c4d62f",
+   "0x01c4d640",
+   "0x01c4d6ff"
+  ],
+  "install_async_guard_more": [
+   "0x01c497ee",
+   "0x01c497f6",
+   "0x01c49eb0",
+   "0x01c4a3b5",
+   "0x01c4a3bd",
+   "0x01c4aa50",
+   "0x01c4afc5",
+   "0x01c4afce",
+   "0x01c4b0e0",
+   "0x01c4c6a4",
+   "0x01c4c6ad",
+   "0x01c4c7f9",
+   "0x01c4d8a9",
+   "0x01c4d8b4",
+   "0x01c4d9e5",
+   "0x01c4dac0",
+   "0x01c4db7a",
+   "0x01c4db85",
+   "0x01c4df13"
+  ],
+  "install_reinit_lock": [
+   "0x01c45170",
+   "0x01e44a80",
+   "0x01e44c50",
+   "0x01e60c0f",
+   "0x01e60c1e",
+   "0x01e60dd2",
+   "0x01e60de1",
+   "0x01ee5240",
+   "0x01ee525c",
+   "0x01ee64d0",
+   "0x01ee64ee",
+   "0x01ee6660",
+   "0x01ee667e",
+   "0x01ee67f0",
+   "0x01ee680e",
+   "0x01ee6975",
+   "0x01ee6993",
+   "0x01ee6af5",
+   "0x01ee6b13",
+   "0x01ee6c75",
+   "0x01ee6c93",
+   "0x01ee6df3",
+   "0x01ee6e11",
+   "0x01ee7ccd",
+   "0x01ee7ce8",
+   "0x01ee7dcd",
+   "0x01ee7de8",
+   "0x01ee7ecd",
+   "0x01ee7ee8",
+   "0x01ee7fc4",
+   "0x01ee7fdf",
+   "0x01ee80c1",
+   "0x01ee80dc",
+   "0x01ee81d7",
+   "0x01ee81f2",
+   "0x01ee82ce",
+   "0x01ee82e9"
+  ],
+  "install_trico_guard": [
+   "0x01d73040",
+   "0x01e1920f",
+   "0x01e19320"
+  ],
+  "install_height_pull_fix": [
+   "0x01781f82",
+   "0x01781f8b"
+  ],
+  "install_physics_carry": [
+   "0x01f84c5f",
+   "0x01f84c69",
+   "0x01f84ca0",
+   "0x01f84d77",
+   "0x01f84da5",
+   "0x01f84e7a"
+  ],
+  "install_pc_door": [
+   "0x01922f40",
+   "0x019230f9",
+   "0x0192756c",
+   "0x0193dc61",
+   "0x0193ddbb",
+   "0x0193e621",
+   "0x0193e8ef",
+   "0x01d1d340",
+   "0x01e45080",
+   "0x01e45240",
+   "0x024efb44"
+  ],
+  "install_pause_quit": [
+   "0x019224a0",
+   "0x01943329",
+   "0x01943778",
+   "0x01944008",
+   "0x01944330",
+   "0x01944537",
+   "0x01944ef7",
+   "0x0194527c",
+   "0x01945365",
+   "0x019456d0",
+   "0x019458d0",
+   "0x01945938",
+   "0x01945c9a",
+   "0x01945e13",
+   "0x019470c5",
+   "0x0194712b",
+   "0x0194713e",
+   "0x01947311",
+   "0x01947324",
+   "0x019476c7",
+   "0x01e45080",
+   "0x01e45240",
+   "0x0257a30d",
+   "0x0257a35b",
+   "0x026db770"
+  ],
+  "install_title_quit": [
+   "0x0191ddff",
+   "0x0191de06",
+   "0x0191de2b",
+   "0x0191de6a",
+   "0x0191ee99",
+   "0x0191f270",
+   "0x0191f4ba",
+   "0x0191f4c4",
+   "0x0191f74a",
+   "0x0191f77f",
+   "0x0191f82f",
+   "0x0191faf9",
+   "0x01920be7",
+   "0x01920c02",
+   "0x019224a0",
+   "0x01e45080",
+   "0x01e45240",
+   "0x02538d98",
+   "0x02538da0",
+   "0x0257a30d",
+   "0x025af960"
+  ],
+  "install_mouse_camera": [
+   "0x016a58b1",
+   "0x016a58cf",
+   "0x016a5980",
+   "0x016a5fae",
+   "0x0170617e",
+   "0x017061fb",
+   "0x0170625f",
+   "0x01706272",
+   "0x01706943"
+  ],
+  "patch_tcb_loads": []
+ },
+ "hooks_left_out": {
+  "RenderFrameLabelBeforeJobs": [
+   "RenderFrameFenceA"
+  ],
+  "RenderFrameLabelInstancesWait": [
+   "RenderFrameFenceB"
+  ],
+  "RenderSceneS25FinalCopy": [
+   "InlineWaitE"
+  ],
+  "RenderSceneS22BentNormals": [
+   "SiteTop16"
+  ],
+  "RenderSceneS19Transparents": [
+   "InlineWaitD"
+  ],
+  "RenderSceneS17Fog": [
+   "SiteTop14",
+   "SiteTop15"
+  ],
+  "RenderSceneS16Forward": [
+   "InlineFenceC"
+  ],
+  "RenderSceneS15Ao": [
+   "SiteTop20",
+   "SiteTop21",
+   "InlineWaitC"
+  ],
+  "RenderSceneS14Lighting": [
+   "SiteTop24",
+   "SiteTop28"
+  ],
+  "RenderSceneS12End": [
+   "InlineFenceB"
+  ],
+  "RenderSceneS10aParticles": [
+   "JobLoopTop",
+   "SiteTop23"
+  ],
+  "RenderSceneS8End": [
+   "InlineFenceA"
+  ],
+  "RenderSceneS5GBufferFirst": [
+   "InlineWaitA",
+   "InlineWaitB"
+  ],
+  "RenderSceneS4Records": [
+   "RenderSceneS4ItemsMapped",
+   "RenderSceneS4ProbeMapped"
+  ],
+  "BeginRecordingB3End": [
+   "SiteTop8",
+   "SiteTop9"
+  ],
+  "BeginRecordingB3": [
+   "SiteTop1",
+   "BeginRecordingB3Probe"
+  ],
+  "BeginRecordingB2": [
+   "SiteTop0"
+  ]
+ }
+}

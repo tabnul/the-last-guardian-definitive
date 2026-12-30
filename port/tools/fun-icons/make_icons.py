@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # tlg: draws the Fun move bar's icons (our own art, simple shapes) and writes them as one PNG atlas
-# embedded in gpu/shim/tlg_fun_icons.h. Order = every move in TlgFun::Actions (tlg_fun.h). Run: python -I make_icons.py [preview.png]  (needs Pillow)
+# embedded in ui/tlg_fun_icons.h. Order = every move in TlgFun::Actions (tlg_fun.h). Run: python -I make_icons.py [preview.png]  (needs Pillow)
 import io
 import math
 import os
@@ -510,8 +510,8 @@ def works(header):
 
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
-    shim = os.path.join(here, '..', '..', 'gpu', 'shim')
-    moves = works(os.path.join(shim, 'tlg_fun.h'))
+    ui = os.path.join(here, '..', '..', 'ui')
+    moves = works(os.path.join(ui, 'tlg_fun.h'))
     rows = (len(moves) + COLS - 1) // COLS
     atlas = Image.new('RGBA', (COLS * S, rows * S), (0, 0, 0, 0))
     for i, (cmd, group) in enumerate(moves):
@@ -532,7 +532,7 @@ def main():
     for i in range(0, len(data), 24):
         lines.append('    ' + ','.join(str(b) for b in data[i:i + 24]) + ',')
     lines += ['};', '} // namespace TlgFunIcons', '']
-    with open(os.path.join(shim, 'tlg_fun_icons.h'), 'w', newline='\n') as f:
+    with open(os.path.join(ui, 'tlg_fun_icons.h'), 'w', newline='\n') as f:
         f.write('\n'.join(lines))
     print(len(moves), 'icons,', len(data), 'bytes')
     # The icons outside the move bar, one PNG each: the trust meter and the restored trophy.
@@ -553,7 +553,7 @@ def main():
             lines.append('    ' + ','.join(str(b) for b in data[i:i + 24]) + ',')
         lines.append('};')
     lines += ['} // namespace TlgExtraIcons', '']
-    with open(os.path.join(shim, 'tlg_extra_icons.h'), 'w', newline='\n') as f:
+    with open(os.path.join(ui, 'tlg_extra_icons.h'), 'w', newline='\n') as f:
         f.write('\n'.join(lines))
     print(len(EXTRAS), 'extra icons')
 

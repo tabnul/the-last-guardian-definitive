@@ -114,10 +114,8 @@ static void exit_handlers(void) {
 static void guards(void) {
     uint64_t state=0;
     Acquire acquire=GET(Acquire,"3GPpjQdAMTw#libc");
-    Guard release=GET(Guard,"9rAeANT2tyE#libc"), abort_guard=GET(Guard,"2emaaluWzUw#libc");
+    Guard release=GET(Guard,"9rAeANT2tyE#libc");
     assert(acquire(&state)==1 && state==(UINT64_C(1)<<32));
-    abort_guard(&state); assert(state==0);
-    assert(acquire(&state)==1);
     release(&state); assert(state==1);
     assert(acquire(&state)==0);
 }
@@ -223,8 +221,6 @@ static void memory_primitives(void) {
 }
 
 static HandleOp rw_read, rw_write, rw_tryread, rw_trywrite, rw_unlock, rw_destroy;
-typedef struct { int64_t seconds, nanoseconds; } TestTime;
-typedef int32_t (ABI *TimedLock)(void **, const TestTime *);
 static void rw_setup(void) {
     rw_read=GET(HandleOp,"Ox9i0c7L5w0#libkernel"); rw_write=GET(HandleOp,"mqdNorrB+gI#libkernel");
     rw_tryread=GET(HandleOp,"XD3mDeybCnk#libkernel"); rw_trywrite=GET(HandleOp,"bIHoZCTomsI#libkernel");
@@ -279,12 +275,6 @@ static void *writer_worker(void *context) {
     atomic_store(&f->value,1);
     assert(rw_unlock(&f->lock)==0); return NULL;
 }
-static void *holding_writer(void *context) {
-    RwFixture *f=context;
-    assert(rw_write(&f->lock)==0);
-    barrier(&f->ready); barrier(&f->release);
-    assert(rw_unlock(&f->lock)==0); return NULL;
-}
 static void fixture_init(RwFixture *f) {
     assert(pthread_barrier_init(&f->ready,NULL,2)==0);
     assert(pthread_barrier_init(&f->release,NULL,2)==0);
@@ -313,28 +303,12 @@ static void rw_concurrency(void) {
     assert(atomic_load(&f.value)==1);
     fixture_destroy(&f);
 }
-static void rw_timeouts(void) {
-    rw_setup();
-    TimedLock read_timed=GET(TimedLock,"iPtZRWICjrM#libkernel"), write_timed=GET(TimedLock,"adh--6nIqTk#libkernel");
-    RwFixture f={0}; fixture_init(&f);
-    pthread_t writer; assert(pthread_create(&writer,NULL,holding_writer,&f)==0);
-    barrier(&f.ready);
-    TestTime expired={0,0},invalid={0,1000000000};
-    assert((uint32_t)read_timed(&f.lock,&expired)==0x8002003c);
-    assert((uint32_t)write_timed(&f.lock,&expired)==0x8002003c);
-    assert((uint32_t)read_timed(&f.lock,&invalid)==0x80020016);
-    assert((uint32_t)rw_unlock(&f.lock)==0x80020001);
-    barrier(&f.release); assert(pthread_join(writer,NULL)==0);
-    assert(read_timed(&f.lock,&invalid)==0); /* available lock ignores deadline */
-    assert(rw_unlock(&f.lock)==0);
-    fixture_destroy(&f);
-}
 int main(int argc,char **argv) {
     runtime_start(0); assert(runtime_resolve("bzQExy189ZI#libc",0)==0);
     runtime_start(1);
     assert(runtime_resolve("bzQExy189ZI#wrong#module",0)==0);
     assert(runtime_resolve("unknown",0)==0);
-    /* Keys are NID#library for every game; libScePosix shares libkernel's contracts. */
+    /* Keys are NID#library; libScePosix shares libkernel's contracts. */
     assert(runtime_resolve("n88vx3C5nW8#libScePosix",0) &&
            runtime_resolve("n88vx3C5nW8#libScePosix",0)==runtime_resolve("n88vx3C5nW8#libkernel",0));
     assert(!strcmp(runtime_import_name("n88vx3C5nW8#libScePosix"),"gettimeofday"));
@@ -358,9 +332,8 @@ int main(int argc,char **argv) {
     }
     if (argc>1 && !strcmp(argv[1],"--rwlock-lifecycle")) { rw_lifecycle(); return 0; }
     if (argc>1 && !strcmp(argv[1],"--rwlock-concurrency")) { rw_concurrency(); return 0; }
-    if (argc>1 && !strcmp(argv[1],"--rwlock-timeouts")) { rw_timeouts(); return 0; }
     libc_support(); posix_mutexes(); wall_time(); exit_handlers(); guards(); mutexes(); direct_memory(); memory_primitives();
-    rw_lifecycle(); rw_concurrency(); rw_timeouts();
+    rw_lifecycle(); rw_concurrency();
     puts("PASS: callback lifecycle, guard ABI, mutex errors, shared direct memory, memory primitives, resolver scope");
     return 0;
 }

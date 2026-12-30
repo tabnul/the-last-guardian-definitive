@@ -9,7 +9,7 @@ SELF dump) before anything is written, so another build never gets byte writes i
 place. That byte check is the gate, not a file hash: US and EU 1.03 dumps from different tools
 differ outside the patched code (#87) and all get the patches when the code matches. The
 loader (probe.c apply_patches) applies the file after relocation. Image offsets are eboot
-virtual addresses; the Ghidra addresses in the comments (base 0x1000000) are offset + 0x1000000.
+virtual addresses; the game addresses in the comments (base 0x1000000) are offset + 0x1000000.
 
 30 with no mods and the default Cross-confirm writes an empty patch file.
 Circle-confirm adds a separately hash-guarded game-menu conversion (verified EU 01.03 only).
@@ -35,7 +35,7 @@ TITLE_IDS = {'CUSA03627', 'CUSA03745', 'CUSA04936', 'CUSA04937'}   # US, EU, Asi
 SELF_MAGIC = b'O\x15=\x1d'
 TEXT_FILE_OFFSET = 0x4000      # PT_LOAD 0 (R E): file offset of vaddr 0
 TEXT_SIZE = 0x16b2d5c
-GHIDRA_BASE = 0x1000000
+IMAGE_BASE = 0x1000000
 
 
 def f32(value):
@@ -43,11 +43,11 @@ def f32(value):
 
 
 def rip_disp(instruction_end, target):
-    """disp32 of a rip-relative operand: target - address of the next instruction (Ghidra addresses)."""
+    """disp32 of a rip-relative operand: target - address of the next instruction (game addresses)."""
     return struct.pack('<i', target - instruction_end)
 
 
-# Patches by name: [(ghidra address, expected bytes, new bytes, what it does)].
+# Patches by name: [(game address, expected bytes, new bytes, what it does)].
 PATCHES = {
     # JsDevice/JsSwapChain init (0x1c4f9f0): sceVideoOutSetFlipRate(handle, 1) -> 0.
     # Rate 1 shows a frame every second vblank (30 Hz on the 60 Hz vblank); 0 every vblank.
@@ -109,38 +109,6 @@ PATCHES = {
          ),
          'cloth update null table/element guard at 0x28c161..0x28c1a4'),
     ],
-    # Experimental tail / fur climbing fix (DynamicsHang + DeformableBridge, opt-in), by
-    # @YsraEstudos (PR #171); launcher Debug > Flags:
-    # The original engine always hands every rail at least one sample point: when a ray slot
-    # has no nodes (0x82f255), SolvePoint borrows the previous node of the walk (0x82f36e
-    # copies node[start + count - 1]) and the rail pair still closes, so the pose is valid.
-    # Tentativa #5 replaced that with an "out of bounds guard" that skipped the copy, which
-    # left the rail empty, closed no pairs and forced a partial return (2) that PostSolve
-    # turned into a skipped pose: the character then stutters, and once the stale hit pose is
-    # not applied either, it slides ("skating") with no surface pose.
-    # This set keeps the original fallback, adds a clamp only for the one case that really was
-    # out of bounds (start == 0 -> node[-1]; 0x82f3a4 bumps the index to 0), keeps the
-    # 1+ slot gate and the 1+ ray gate for thin tails, clamps movement steps to valid bridge
-    # nodes, keeps SolveMove's walk on a valid node index instead of returning 2 (PostSolve
-    # turns 2 into Hang_IsFailure), and relaxes sharp fur-twist slide / ragdoll turn-away.
-    'tail_climb_fix': [
-        (0x182e113, bytes.fromhex('83fa020f85ca010000'), bytes.fromhex('85d2900f84ca010000'),
-         'DeformableBridge::SolveMove: accept 1+ hit ray instead of requiring 2'),
-        (0x182e11c, bytes.fromhex('c5f82e470c0f864f030000'), bytes.fromhex('9090909090e95003000090'),
-         'DeformableBridge::SolveMove: clamp step to bridge endpoint instead of zeroing delta'),
-        (0x182f0c2, bytes.fromhex('39c80f85b7080000'), bytes.fromhex('85c00f84b7080000'),
-         'DeformableBridge::SolvePoint: pass the all-slots gate when 1+ slot has nodes (0 still fails)'),
-        (0x182f255, bytes.fromhex('0f840e010000'), bytes.fromhex('0f8449010000'),
-         'DeformableBridge::SolvePoint: route the empty-slot fallback through the clamp cave'),
-        (0x182f3a4, bytes.fromhex('6666662e0f1f840000000000'), bytes.fromhex('85ff7502ffc7e9baffffff90'),
-         'DeformableBridge::SolvePoint: clamp the empty-slot fallback index to node[0] instead of node[-1]'),
-        (0x182e6e7, bytes.fromhex('41bc0200000085db0f88c5060000'), bytes.fromhex('41bc0100000085db410f48df9090'),
-         'DeformableBridge::SolveMove: clamp the walked node index to the first valid node and report 1, not 2'),
-        (0x18179f9, bytes.fromhex('7612'), bytes.fromhex('eb12'),
-         'DynamicsHang::SlideMovePosDelta: do not discard sharp-angle slide on twisting fur'),
-        (0x181d390, bytes.fromhex('7624'), bytes.fromhex('eb24'),
-         'DynamicsHang::Update: reset Hang_RagdollTurnAwayElapsedTime to 0 on whipping tail'),
-    ],
 }
 
 MODES = {
@@ -168,7 +136,7 @@ def mode_writes(eboot, names):
     writes = []
     for name in names:
         for address, expected, new, what in PATCHES[name]:
-            offset = address - GHIDRA_BASE
+            offset = address - IMAGE_BASE
             if not (0 <= offset and offset + len(expected) <= TEXT_SIZE) or len(expected) != len(new):
                 raise ValueError(f'{name}: bad patch entry at {address:#x}')
             start = file_offset(eboot, offset, len(expected))
@@ -303,8 +271,7 @@ SUBTITLE_SCALE_EXPECTED = struct.pack('<2f', 1 / 1920, 1 / 1080)
 # parameters (a game data file, game/guide/GuideUIParameters), whose x values are 1920-layout
 # pixels; it is the only caller of the per-box position setter (0x1bc3210), and every part of a box
 # (frame, text, pad picture, glow) is placed relative to that position. On a wider UI canvas the
-# boxes stayed where a 1920-wide screen has its right edge. With `wide_hint` (the engine-to-Vulkan
-# backend; the normal renderer moves right-hand pieces at the draw itself) the function is replaced
+# boxes stayed where a 1920-wide screen has its right edge. With `wide_hint` the function is replaced
 # by the same code whose three reads of the layout's x add (canvas width - 1920), so the boxes keep
 # their margin to the right edge. The room for the adds comes from its stack canary check (the
 # function keeps only single floats on its stack). Source: scripts/asm/guide_list_hint_edge.S
@@ -349,7 +316,7 @@ GARLIC_ABOVE_4G_MB = 1056  # 4064 + 1056 = 5120 MB
 
 # Boot logos (owner's Skip Intro patch, kept over the logo-table patch, 2026-11-16): the boot
 # wait (22 s) and the SIE, Japan Studio and genDESIGN logo times go to zero or 0.1 s, about 10 s
-# to the title instead of about 41 s. Ghidra addresses (the shadPS4 XML ones + 0xc00000), with
+# to the title instead of about 41 s. Game addresses (the shadPS4 XML ones + 0xc00000), with
 # the 01.03 bytes each write replaces.
 LOGO_WRITES = [
     (0x2507900, '0000b041', '00000000', 'boot wait 22 s -> 0'),
@@ -370,8 +337,8 @@ def logo_writes(eboot):
 
 
 def checked_offset(eboot, address, expected):
-    """Image offset of `address` (Ghidra) after checking the eboot holds `expected` there."""
-    offset = address - GHIDRA_BASE
+    """Image offset of `address` (a game address) after checking the eboot holds `expected` there."""
+    offset = address - IMAGE_BASE
     start = file_offset(eboot or b'', offset, len(expected))
     if start is None:
         raise ValueError(f'{address:#x} is not in the eboot image')
@@ -382,8 +349,8 @@ def checked_offset(eboot, address, expected):
 
 
 def checked_hash_offset(eboot, address, size, sha256):
-    """Image offset of `address` (Ghidra) after checking the `size` bytes there have the hash `sha256`."""
-    offset = address - GHIDRA_BASE
+    """Image offset of `address` (a game address) after checking the `size` bytes there have the hash `sha256`."""
+    offset = address - IMAGE_BASE
     start = file_offset(eboot or b'', offset, size)
     if start is None:
         raise ValueError(f'{address:#x} is not in the eboot image')
@@ -457,8 +424,7 @@ def resolution_writes(eboot, size, render=None, tall_ui=False, wide_hint=False, 
         # Taller than 16:9 (16:10): Vert+, the same routine with its last multiply swapped from
         # m00 = m11 / frame aspect (Hor+) to m11 = m00 * frame aspect (vmulss xmm8,xmm10,[rip+15h]),
         # so 16:9 cameras keep their width and show more at the top and bottom. The interface stays
-        # 1920x1080 and the normal renderer maps it into a centred 16:9 area (vk_rasterizer.cpp);
-        # with `tall_ui` (the engine-to-Vulkan backend) the game lays it out itself, below.
+        # 1920x1080; with `tall_ui` the game lays it out for the taller frame itself, below.
         call = checked_offset(eboot, HOR_PLUS_CALL, HOR_PLUS_CALL_EXPECTED)
         block = checked_offset(eboot, HOR_PLUS_BLOCK, HOR_PLUS_BLOCK_EXPECTED)
         aspect = width / height
@@ -583,11 +549,9 @@ def prepare(game_dir, out_dir, mode, mods_dir=None, mods_config=None, resolution
         mode = '30'
     fps_writes = []
     eboot = None
-    usable = False
     # TLG_FPS_PATCHES="a,b" (measurements): these patches instead of the mode's own.
     names = [n for n in os.environ.get('TLG_FPS_PATCHES', '').split(',') if n in PATCHES] or MODES[mode]
-    want_tail_fix = os.environ.get('TLG_TAIL_CLIMB_FIX', '').strip().lower() in ('1', 'true', 'yes', 'on')
-    if names or want_tail_fix:
+    if names:
         try:
             eboot = (Path(game_dir) / 'eboot.bin').read_bytes()
         except OSError as error:
@@ -604,12 +568,11 @@ def prepare(game_dir, out_dir, mode, mods_dir=None, mods_config=None, resolution
             except ValueError as error:
                 eboot = b''
                 lines.append(f'Frame rate: cannot read the SELF eboot.bin ({error})')
-        usable = eboot[:4] == b'ELF'
-        if names and not usable:
+        if eboot[:4] != b'ELF':
             lines.append(f'Frame rate: eboot.bin ({digest[:16]}…) is not a game executable: '
                          f'{mode} FPS patches not applied, 30 FPS')
             mode = '30'
-        elif names:
+        else:
             # The expected bytes are the check (any region or dump tool of 1.03 passes, #87).
             try:
                 fps_writes = mode_writes(eboot, names)
@@ -620,17 +583,6 @@ def prepare(game_dir, out_dir, mode, mods_dir=None, mods_config=None, resolution
                 mode, fps_writes = '30', []
     for _, data, what in fps_writes:
         lines.append(f'Frame rate patch {what} ({data.hex()})')
-    tail_writes = []
-    if want_tail_fix:
-        if not usable:
-            lines.append('Tail climb fix: eboot.bin is not a game executable; not applied')
-        else:
-            try:
-                tail_writes = mode_writes(eboot, ['tail_climb_fix'])
-            except ValueError as error:
-                lines.append(f'Tail climb fix: {error}: not applied')
-    for _, data, what in tail_writes:
-        lines.append(f'Tail climb fix patch {what} ({data.hex()})')
     mod_writes = []
     if mods_dir:
         mod_writes = compile_mods(game_dir, eboot or read_eboot_elf(game_dir), mods_dir, mods_config, lines)
@@ -692,7 +644,7 @@ def prepare(game_dir, out_dir, mode, mods_dir=None, mods_config=None, resolution
            for a, data, _ in menu for b, other, _ in mod_writes):
         lines.append('Mods: overlap with menu-button conversion; external mods not applied')
         mod_writes = []
-    writes = fps_writes + tail_writes + menu + mod_writes + res_writes + logo + heap
+    writes = fps_writes + menu + mod_writes + res_writes + logo + heap
     write_patch_file(Path(out_dir) / 'patches.bin', writes)
     lines.append(f'Frame rate: {mode} FPS mode, {len(writes)} patch writes')
     return mode, lines

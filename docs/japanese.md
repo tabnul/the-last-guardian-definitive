@@ -30,7 +30,7 @@ modification, region spoof or custom launcher is required.
 
 To return to French, select **Français** and launch again. Other languages also disable
 the temporary mask automatically. Japanese text is opt-in: **Automatic** does not quietly
-select this experimental fallback just because the operating system is Japanese.
+select this fallback just because the operating system is Japanese.
 
 This does not swap controller buttons. Japanese-style O-confirm/X-back is a separate
 menu preference/change ([PR #140](https://github.com/HayatoG/tlg_pc/pull/140)); selecting

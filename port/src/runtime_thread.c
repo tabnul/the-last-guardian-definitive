@@ -8,6 +8,7 @@
  * the same 9-byte instruction with another displacement. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "platform/switches.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,7 +37,7 @@
 typedef void *(ABI *GuestEntry)(void *);
 typedef struct ThreadAttr {
     uint32_t magic;
-    int detached, policy, prio, inherit;
+    int detached, prio, inherit;
     uint64_t stack, guard, affinity;
     struct ThreadAttr *next;
 } ThreadAttr;
@@ -117,7 +118,7 @@ static uint64_t os_thread_id(void) {
 #define GUEST_PRIO_NORMAL 700
 static int thread_prio_enabled(void) {
     static int value=-1;
-    if (value<0) { const char *e=getenv("TLG_THREAD_PRIO"); value=e && e[0]=='1'; }
+    if (value<0) value=switch_one(TLG_THREAD_PRIO);
     return value;
 }
 static int host_nice(int prio) {
@@ -166,7 +167,7 @@ static void attach(GuestThread *t) {
 static GuestThread *new_thread(void) {
     GuestThread *t=calloc(1,sizeof(*t));
     if (!t) return NULL;
-    t->attr=(ThreadAttr){.magic=ATTR_MAGIC,.policy=1,.prio=DEFAULT_PRIO,.stack=DEFAULT_STACK,.affinity=0x7f};
+    t->attr=(ThreadAttr){.magic=ATTR_MAGIC,.prio=DEFAULT_PRIO,.stack=DEFAULT_STACK,.affinity=0x7f};
     return t;
 }
 static void publish(GuestThread *t) {
@@ -183,8 +184,8 @@ GuestThread *runtime_thread_current(void) {
     attach(t); publish(t);
     return t;
 }
-/* Host threads that call guest code (HLE decoders invoking guest callbacks) need
- * a TCB/TLS like guest threads; the record lives until process exit. */
+/* A thread of our own that calls guest code needs a TCB/TLS like guest threads;
+ * the record lives until process exit. */
 void runtime_thread_attach_host(const char *name) {
     GuestThread *t=runtime_thread_current();
     snprintf(t->name,sizeof(t->name),"%s",name ? name : "host");
@@ -254,7 +255,7 @@ uint64_t runtime_wait_now_ms(void) {
  * costs one store then, no clock read. */
 static int wait_stats(void) {
     static int value=-1;
-    if (value<0) { const char *e=getenv("TLG_WAIT_STATS"); value=e && e[0]=='1'; }
+    if (value<0) value=switch_one(TLG_WAIT_STATS);
     return value;
 }
 static uint64_t wait_now_ns(void) {
@@ -454,7 +455,7 @@ static ABI int32_t attr_init(ThreadAttr **out) {
     if (!out) return ERR(22);
     ThreadAttr *a=calloc(1,sizeof(*a));
     if (!a) return ERR(12);
-    *a=(ThreadAttr){.magic=ATTR_MAGIC,.policy=1,.prio=DEFAULT_PRIO,.inherit=4,.stack=DEFAULT_STACK,.guard=4096,.affinity=0x7f};
+    *a=(ThreadAttr){.magic=ATTR_MAGIC,.prio=DEFAULT_PRIO,.inherit=4,.stack=DEFAULT_STACK,.guard=4096,.affinity=0x7f};
     pthread_mutex_lock(&lock); a->next=attributes; attributes=a; pthread_mutex_unlock(&lock);
     *out=a; return 0;
 }
@@ -493,16 +494,6 @@ static ABI int32_t attr_set_detach(ThreadAttr **slot,int state) {
     if (!a || (state!=0 && state!=1)) return ERR(22);
     a->detached=state; return 0;
 }
-static ABI int32_t attr_get_detach(ThreadAttr **slot,int *state) {
-    ThreadAttr *a=find_attr(slot);
-    if (!a || !state) return ERR(22);
-    *state=a->detached; return 0;
-}
-static ABI int32_t attr_set_policy(ThreadAttr **slot,int policy) {
-    ThreadAttr *a=find_attr(slot);
-    if (!a || policy<1 || policy>3) return ERR(22);
-    a->policy=policy; return 0;
-}
 static ABI int32_t attr_set_inherit(ThreadAttr **slot,int inherit) {
     ThreadAttr *a=find_attr(slot);
     if (!a || (inherit!=0 && inherit!=4)) return ERR(22);
@@ -512,11 +503,6 @@ static ABI int32_t attr_set_param(ThreadAttr **slot,const int *param) {
     ThreadAttr *a=find_attr(slot);
     if (!a || !param) return ERR(22);
     a->prio=*param; return 0;
-}
-static ABI int32_t attr_get_param(ThreadAttr **slot,int *param) {
-    ThreadAttr *a=find_attr(slot);
-    if (!a || !param) return ERR(22);
-    *param=a->prio; return 0;
 }
 static ABI int32_t attr_set_affinity(ThreadAttr **slot,uint64_t mask) {
     ThreadAttr *a=find_attr(slot);
@@ -577,9 +563,8 @@ static void *host_start(void *p) {
     if (thread_start_hook) thread_start_hook();
     /* The creator's SSE (MXCSR) and x87 control words, as FreeBSD's libthr gives a new thread
      * and as Linux happens to copy them on clone. Windows starts every thread at its defaults:
-     * inFAMOUS turns on flush-to-zero (MXCSR bit 15) in a thread, then creates its job workers
-     * from it; without the bit there, denormals reach divisions in the particle/light code
-     * (overexposed fire and smoke, flickering headlights, Windows only). */
+     * a thread made by one that turned on flush-to-zero (MXCSR bit 15) would then compute with
+     * denormals, on Windows only. */
     __asm__ volatile("ldmxcsr %0\n\tfldcw %1" : : "m"(t->fp_mxcsr), "m"(t->fp_x87cw));
     set_host_name(t->name);
     apply_prio(t->os_tid,t->attr.prio); /* the priority is ours now; the creator had no host tid */
@@ -674,13 +659,6 @@ static ABI int32_t thread_get_affinity(GuestThread *t,uint64_t *mask) {
     if (!mask) return ERR(22);
     *mask=t->attr.affinity; return 0;
 }
-static ABI int32_t thread_rename(GuestThread *t,const char *name) {
-    if (!find_thread(t)) return ERR(3);
-    if (!name) return ERR(22);
-    snprintf(t->name,sizeof(t->name),"%s",name);
-    if (t==current) set_host_name(t->name);
-    return 0;
-}
 static ABI int32_t thread_equal(GuestThread *a,GuestThread *b) { return a==b; }
 static ABI int32_t thread_get_name(GuestThread *t,char *name) {
     if (!find_thread(t)) return ERR(3);
@@ -706,8 +684,6 @@ static ABI int32_t posix_attr_init(ThreadAttr **a) { return posix(attr_init(a));
 static ABI int32_t posix_attr_destroy(ThreadAttr **a) { return posix(attr_destroy(a)); }
 static ABI int32_t posix_attr_set_detach(ThreadAttr **a,int s) { return posix(attr_set_detach(a,s)); }
 static ABI int32_t posix_attr_set_stack(ThreadAttr **a,uint64_t s) { return posix(attr_set_stack(a,s)); }
-static ABI int32_t posix_attr_set_param(ThreadAttr **a,const int *p) { return posix(attr_set_param(a,p)); }
-static ABI int32_t posix_create(GuestThread **t,ThreadAttr **a,GuestEntry e,void *arg) { return posix(create(t,a,e,arg,"posix")); }
 static ABI int32_t posix_create_name(GuestThread **t,ThreadAttr **a,GuestEntry e,void *arg,const char *name) { return posix(create(t,a,e,arg,name)); }
 static ABI int32_t posix_join(GuestThread *t,void **r) { return posix(thread_join(t,r)); }
 
@@ -718,20 +694,18 @@ uintptr_t runtime_thread_resolve(const char *name) {
         {"nsYoNRywwNg#libkernel",attr_init}, {"62KCwEMmzcM#libkernel",attr_destroy},
         {"x1X76arYMxU#libkernel",attr_get}, {"8+s5BzZjxSg#libkernel",attr_affinity},
         {"UTXzJbWhhTE#libkernel",attr_set_stack}, {"-Wreprtu0Qs#libkernel",attr_set_detach},
-        {"4+h9EzwKF4I#libkernel",attr_set_policy}, {"DzES9hQF4f4#libkernel",attr_set_param},
+        {"DzES9hQF4f4#libkernel",attr_set_param},
         {"3qxgM4ezETA#libkernel",attr_set_affinity}, {"eXbUSpEaTsA#libkernel",attr_set_inherit},
-        {"JaRMy+QcpeU#libkernel",attr_get_detach}, {"-fA+7ZlGDQs#libkernel",attr_get_stack},
-        {"FXPWHNk8Of0#libkernel",attr_get_param}, {"El+cQ20DynU#libkernel",attr_set_guard},
+        {"-fA+7ZlGDQs#libkernel",attr_get_stack},
+        {"El+cQ20DynU#libkernel",attr_set_guard},
         {"6UgtwV+0zb4#libkernel",thread_create}, {"onNY9Byn-W8#libkernel",thread_join},
         {"4qGrR6eoP9Y#libkernel",thread_detach}, {"3kg7rT0NQIs#libkernel",thread_exit},
         {"T72hz6ffq08#libkernel",thread_yield}, {"1tKyG7RlMJo#libkernel",thread_get_prio},
         {"W0Hpm2X0uPE#libkernel",thread_set_prio}, {"bt3CTBKmGyI#libkernel",thread_set_affinity}, {"rcrVFJsQWRY#libkernel",thread_get_affinity},
-        {"GBUY7ywdULE#libkernel",thread_rename}, {"3PtV6p3QNX4#libkernel",thread_equal},
+        {"3PtV6p3QNX4#libkernel",thread_equal},
         {"wtkt-teR1so#libkernel",posix_attr_init}, {"zHchY8ft5pk#libkernel",posix_attr_destroy},
         {"E+tyo3lp5Lw#libkernel",posix_attr_set_detach}, {"2Q0z6rnBrTE#libkernel",posix_attr_set_stack},
-        {"euKRgm0Vn2M#libkernel",posix_attr_set_param}, {"OxhIB8LB-PQ#libkernel",posix_create},
         {"Jmi+9w9u0E4#libkernel",posix_create_name}, {"h9CcP3J0oVM#libkernel",posix_join},
-        {"FJrT5LuUBAU#libkernel",thread_exit},
         {"How7B8Oet6k#libkernel",thread_get_name}, {"EI-5-jlq2dE#libkernel",thread_get_id},
         {"F+yfmduIBB8#libkernel",attr_set_stack_addr},
     };

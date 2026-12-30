@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Language packs (launcher/langpack.py, gpu/shim/tlg_lang.h, docs/language-packs.md): the menu
+"""Language packs (launcher/langpack.py, ui/tlg_lang.h, docs/language-packs.md): the menu
 text list matches the C++ source, every shipped pack passes the translator check, and switching
 packs always comes back to the exact English texts."""
 import json
@@ -21,7 +21,7 @@ class MenuTexts(unittest.TestCase):
                          'run: python launcher/langpack.py menu-scan')
 
     def test_no_old_two_language_calls_left(self):
-        src = (ROOT / 'gpu' / 'shim' / 'tlg_overlay.cpp').read_text(encoding='utf-8')
+        src = (ROOT / 'ui' / 'tlg_overlay.cpp').read_text(encoding='utf-8')
         self.assertNotIn('TL(', src)
         self.assertNotIn('UiPortuguese', src)
 
@@ -48,7 +48,7 @@ class Switching(unittest.TestCase):
         langpack.apply(langpack.ENGLISH)
 
     def snapshot(self):
-        return (dict(tlg_launcher.TEXT), list(backports_table.ITEMS), dict(backports_table.READBACK_WHY))
+        return (dict(tlg_launcher.TEXT), list(backports_table.ITEMS))
 
     def test_round_trip_restores_english(self):
         langpack.apply(langpack.ENGLISH)

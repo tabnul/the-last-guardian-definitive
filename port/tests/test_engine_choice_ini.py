@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The engine choice is also readable from tlg.ini (issue 188, owner 12-03): renderer=vulkan there picks the new engine as the
-launcher's picker does (tlg_run.backend_on); TLG_VKB set outside wins both ways; a file without the line changes nothing."""
+"""An engine choice an older release left behind, in tlg.ini (renderer=) or in settings.json, changes nothing: the game gets
+the same settings with and without it."""
 import os
 import sys
 import unittest
@@ -11,32 +11,21 @@ sys.path.insert(0, str(ROOT / 'launcher'))
 import tlg_run  # noqa: E402
 
 
-class EngineChoiceIni(unittest.TestCase):
-    def run_with(self, ini_lines, renderer='default', env=None):
+class OldEngineChoice(unittest.TestCase):
+    def test_an_old_choice_changes_nothing(self):
         ini = tlg_run.user_dir() / 'tlg.ini'
         ini.parent.mkdir(parents=True, exist_ok=True)
-        ini.write_text(''.join(line + '\n' for line in ['# tlg settings', *ini_lines]), encoding='utf-8')
-        settings = {**tlg_run.DEFAULT_SETTINGS, 'renderer': renderer}
-        with mock.patch.dict(os.environ, env or {}, clear=False):
-            if env is None:
-                os.environ.pop('TLG_VKB', None)
-            return tlg_run.backend_on(settings), tlg_run.build_env(settings).get('TLG_VKB')
+        ini.write_text('# tlg settings\n', encoding='utf-8')
+        plain = tlg_run.build_env(dict(tlg_run.DEFAULT_SETTINGS))
+        for line in ('', 'renderer=default', 'renderer=vulkan', 'renderer=other'):
+            for stored in (None, 'default', 'vulkan'):
+                with self.subTest(ini=line, stored=stored), mock.patch.dict(os.environ):
+                    ini.write_text(f'# tlg settings\n{line}\n', encoding='utf-8')
+                    settings = {**tlg_run.DEFAULT_SETTINGS, **({'renderer': stored} if stored else {})}
+                    self.assertEqual(tlg_run.build_env(settings), plain)
 
-    def test_ini_picks_the_new_engine(self):
-        self.assertEqual(self.run_with(['renderer=vulkan']), (True, '1'))
-
-    def test_no_line_is_the_old_behaviour(self):
-        self.assertEqual(self.run_with([]), (False, None))
-        self.assertEqual(self.run_with([], renderer='vulkan'), (True, '1'))
-
-    def test_default_or_unknown_value_does_not_pick_it(self):
-        self.assertEqual(self.run_with(['renderer=default']), (False, None))
-        self.assertEqual(self.run_with(['renderer=Vulkan']), (False, None))
-        self.assertEqual(self.run_with(['renderer=default'], renderer='vulkan'), (True, '1'))  # either of the two picks it
-
-    def test_environment_wins(self):
-        self.assertEqual(self.run_with(['renderer=vulkan'], env={'TLG_VKB': '0'}), (False, '0'))
-        self.assertEqual(self.run_with([], env={'TLG_VKB': '1'}), (True, '1'))
+    def test_no_new_settings_carry_the_choice(self):
+        self.assertNotIn('renderer', tlg_run.DEFAULT_SETTINGS)
 
 
 if __name__ == '__main__':

@@ -42,7 +42,7 @@ def main():
     #   *_ms_per_frame_capture  the timeline capture's busy share times the capture's own frame time (the capture perturbs the run): use it for composition only.
     # Before 2026-11-09 the ledger had only the capture form, under the name *_ms_per_frame.
     frame_ms = row.get("capture_frame_ms", 0.0)
-    names = (("shadPS4:GpuRaster", "raster_cpu"), ("ps4render", "ps4render_cpu"), ("shadPS4:GpuCommandProcessor", "front_cpu"), ("shadPS4:GpuEncoder", "encoder_cpu"))
+    names = (("ps4render", "ps4render_cpu"), ("vkb:Recorder", "recorder_cpu"), ("vkb:Completion", "completion_cpu"))
     for name, key in names:
         m = re.search(r"^\s+" + re.escape(name) + r"\s+([\d.]+)%", out, re.M)
         if m:
@@ -68,12 +68,6 @@ def main():
     frames = re.search(r"frames: (\d+) presented", out)
     if m and frames:
         row["dispatches_per_frame"] = round(int(m.group(1)) / int(frames.group(1)), 1)
-    m = re.search(r"raster op\s+shadPS4:GpuRaster\s+([\d.]+) ms/frame", out)
-    if m:
-        row["raster_op_ms"] = float(m.group(1))
-    m = re.search(r"front: queue full\s+shadPS4:GpuCommandProcessor\s+([\d.]+) ms/frame", out)
-    if m:
-        row["front_queue_full_ms"] = float(m.group(1))
     gpu = 0.0
     for k in ("gpu_dispatch_ms", "gpu_color_pass_ms", "gpu_gbuffer_pass_ms", "gpu_depth_pass_ms"):
         gpu += row.get(k, 0.0)

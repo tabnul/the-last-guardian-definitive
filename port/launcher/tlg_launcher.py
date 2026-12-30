@@ -62,7 +62,6 @@ TEXT = {
     'home_video': 'Video',
     'home_controls': 'Controls',
     'mouse_section': 'Mouse',
-    'memory': 'Video memory',
     'display': 'Display',
     'launcher_section': 'Launcher',
     'scene_section': 'Display, shadows and textures',
@@ -76,39 +75,21 @@ TEXT = {
     'flags_restore': 'Restore defaults',
     'flags_logging': 'Logging',
     'flags_crash': 'Crash tests',
-    'flags_memory': 'Memory tests',
     'log_gpu': 'GPU messages',
     'log_gpu_hint': 'The graphics emulation also logs its info messages, not only warnings.',
-    'log_vk_fault': 'GPU crash report',
-    'log_vk_fault_hint': 'When the graphics card gives up (device lost), the log says which draw and which address faulted. Needs driver support.',
-    'log_writes': 'Game memory writes',
-    'log_writes_hint': 'Keeps the latest GPU writes to game memory, for a crash report.',
-    'log_page_history': 'Page history',
-    'log_page_history_hint': 'Keeps the latest memory page tracking changes, for a fault loop report.',
-    'log_perf_diag': 'GPU wait report',
-    'log_perf_diag_hint': 'Logs where the game waits for the graphics card.',
     'log_stop_report': 'Slow frame report',
     'log_stop_report_hint': 'When a frame takes longer than 250 ms, logs what every thread is doing.',
-    'flag_hdr_hint_rule': 'HDR hint box rule',
-    'flag_hdr_hint_rule_hint': 'Since v0.9.2: places the 21:9 HDR hint boxes. Test switch (issues #68, #78): turn it off to check whether a crash at start comes from it.',
     'flag_bind_guard': 'Bind guard',
     'flag_bind_guard_hint': 'Fix for a crash while loading. Test switch: off is the behaviour without the fix.',
     'flag_reinit_lock': 'Re-init lock',
     'flag_reinit_lock_hint': 'Fix for the load crash in issue #19. Test switch: off is the behaviour without the fix.',
-    'flag_fault_nodrain': 'Fault no-drain',
-    'flag_fault_nodrain_hint': 'Test switch from issue #38: handles some memory faults without waiting for the graphics card. Off by default.',
-    'flag_pipeline_binaries': 'Pipeline binaries',
-    'flag_pipeline_binaries_hint': 'Stores compiled shaders in the driver format. Off by default: it crashes on NVIDIA driver 595.',
-    'flag_object_motion': 'Object motion',
-    'flag_object_motion_hint': 'Experimental: per-object motion for DLSS and FSR, less smear on the boy and Trico. Costs about 10% FPS and may crash on AMD cards on Linux. Off by default.',
-    'flag_granule': 'Group buffer memory',
-    'flag_granule_hint': "Fix for issue #79: takes buffer memory from the graphics driver in larger pieces instead of many small ones. Older AMD cards on Windows can crash with \"out of memory\" without it. On by default.",
-    'flags_game': 'Experimental game fixes',
+    'flags_game': 'Tests',
     'game_trophy_test': 'Trophy test',
     'game_trophy_test_hint': 'Test only: 20 seconds after the start the next trophy unlocks, so you can see the pop-up and the Trophies tab in the menu. Test unlocks go to trophies_test.txt, not into your real trophy list. Off by default.',
     'trophies_section': 'Trophies',
     'trophy_key': 'PS4 trophy key',
     'trophy_key_save': 'Use key',
+    'trophy_key_paste': 'Paste',
     'trophy_popup': 'Pop-up and sound on unlock',
     'trophy_popup_note': 'Trophy names need the trophy key. Without it the pop-up only shows a number.',
     'trophy_key_ok': 'Key works: {names} trophy names found. Saved.',
@@ -117,9 +98,6 @@ TEXT = {
     'trophy_key_nofile': 'Saved, but not checked: no trophy file in the game folder.',
     'trophy_key_cleared': 'Key removed: the trophies are numbered.',
     'trophy_key_hint': 'Optional: the PS4 trophy key (32 hex digits) shows the trophy names. The port does not include it. Also in the in-game menu (Trophies tab).',
-    'game_tail_climb': "Trico's tail climbing fix",
-    'game_tail_climb_hint': "Experimental: the boy should no longer climb in place on Trico's moving tail. Changes the game's climbing code, so it works on every graphics card. Not fully tested: letting go, shake-offs, ropes and chains may behave differently. By @YsraEstudos. On by default.",
-    'flags_rdna': 'RDNA2: possible improvements',
     'flags_deck': 'Steam Deck',
     'deck_job_sleep': 'Workers sleep while blocked',
     'deck_job_sleep_hint': ("The game's worker threads sleep instead of spinning while they wait for each other. "
@@ -131,14 +109,6 @@ TEXT = {
     'deck_sr2_edge_hint': ("By @thearturord, thanks! Makes Trico's attachment step wait until the game has reset its "
                            'item table, so the sleeping workers cannot change the order. Use it together with '
                            "'Workers sleep while blocked'."),
-    'rdna_memory_priority': 'Memory priority',
-    'rdna_memory_priority_hint': 'Tells the graphics driver which memory matters most, so it stays on the card. May help older AMD cards (RDNA2, such as RX 6000). No gain measured on newer cards. By @YsraEstudos. Off by default.',
-    'rdna_wave64': 'Wave64 shader stages',
-    'rdna_wave64_hint': 'Runs more shader stages in the AMD wave64 mode. May help RDNA2 cards (RX 6000). On RX 9000 and RTX no gain, sometimes a few percent slower. By @YsraEstudos. Off by default.',
-    'rdna_sem_spin': 'Short spin-wait',
-    'rdna_sem_spin_hint': 'Waits a moment actively before the game thread sleeps, for faster wake-ups. May help RDNA2 systems. Within noise on our test PCs. By @YsraEstudos. Off by default.',
-    'rdna_submit_draws': 'Early draw submit',
-    'rdna_submit_draws_hint': 'Sends work to the graphics card after every 1024 draws instead of once per frame. AMD cards only. May help RDNA2 cards. By @YsraEstudos. Off by default.',
     'flag_sema_fast': 'Faster game thread signals',
     'flag_sema_fast_hint': "Fix for issue #41: the game's threads wait less for each other, a few percent more FPS, most on slower CPUs. On by default.",
     'flag_vk_validation': 'Vulkan validation',
@@ -222,23 +192,12 @@ TEXT = {
     'Fullscreen': 'Fullscreen',
     'vsync': 'VSync',
     'gpu': 'Graphics card',
-    'renderer': 'Renderer',
-    'renderer_default': 'Classic Engine (maintenance mode)',
-    'renderer_vulkan': 'Arico Engine (new)',
-    'arico_notice_title': 'Arico Engine',
-    'arico_notice': ('The game now starts with the Arico Engine, a new renderer. Your other settings stay as they were.\n\n'
-                     'If something looks wrong or runs badly, you can switch back at any time: {video} page, '
-                     '{renderer}: {default}. Please report the problem with the log, so it can be fixed.'),
-    'renderer_hint': ('Classic Engine (maintenance mode): the renderer with every graphics option, which replays the PS4\'s '
-                      'graphics work on your graphics card. It still gets fixes, but no new features.\n\nArico Engine (the default): a new engine that draws straight '
-                      'from the game\'s own render calls with its own Vulkan code, so the PS4 graphics work is never '
-                      'made and replayed, which saves processor work. It has DLAA, FSR 3.1, FSR 4, '
-                      'TAA and XeSS, frame generation, ambient occlusion and shadow timing. Not yet: HDR, sharpening, '
-                      'texture packs, shadow resolution, LOD bias, anisotropic filtering and the memory switches '
-                      '(greyed out). Restart the game to switch. The Steam Deck entries in the preset list pick it.\n\n'
-                      'The Arico Engine is the work of @thearturord. A great deal of effort went into it, with great '
-                      'results.'),
-    'renderer_disabled': 'disabled',
+    'classic_notice_title': 'Arico Engine',
+    'classic_notice': ('The Classic Engine is no longer part of the port. The game now runs on the Arico Engine. '
+                       'Your other settings stay as they were.\n\n'
+                       'If something looks wrong or runs badly, please report it with the log, so it can be fixed. '
+                       'The last release with the Classic Engine is {version}.'),
+    'row_disabled': 'disabled',
     'gpu_auto': 'Automatic (most video memory)',
     'monitor': 'Monitor',
     'monitor_main': 'Main display',
@@ -253,7 +212,7 @@ TEXT = {
     'resolution': 'Resolution',
     'resolution_hint': 'Rendered natively; wider than 16:9 shows more of the scene and moves the HUD out to the edges',
     'fps_30': '30 FPS (as on PS4)',
-    'deck_preset_fsr4': 'Steam Deck FSR 4 (Arico Engine)',
+    'deck_preset_fsr4': 'Steam Deck FSR 4',
     'fps_60': '60 FPS',
     'fps_120': '120 FPS',
     'fps_unlocked': 'Unlocked (up to the display)',
@@ -354,20 +313,6 @@ TEXT = {
     'debug_hint': ('Level select: hold L1 while the title menu closes (Continue/New Game). QA menu: in game, hold L1 and press L3. '
                    'GoldHEN patches by illusionyy and DanielSvoboda.'),
     'show_fps': 'Show FPS overlay at start (F10 toggles)',
-    'vram': 'Texture cache budget (MB of VRAM)',
-    'vram_hint': ('7000 suits every card with 8 GB or more: keep it there, also on a big card. A low budget throws textures away all the time; higher is not faster: the cache is only cleaned when it gets full, '
-                  'so a high budget lets old textures pile up and slows the game down over a long session. '
-                  'Only lower it if your card has less than 8 GB of VRAM (6 GB: 5600, 4 GB: 3700). This is video card memory (VRAM), not RAM.'),
-    'texture_cleanup': 'Clean up textures after each load',
-    'arena_release': 'Debug: give back freed buffer memory',
-    'arena_release_hint': 'Since v0.5.2: when the game frees memory, its graphics card copy goes too. Test switch (issue #38): turn it off to check whether a problem started with v0.5.2. Off is the behaviour before v0.5.2. From the Shadow of the Colossus PC port (@AjncSystem, @Oussama268). Also in the in-game menu (Insert → Performance).',
-    'gc_live_budget': 'Debug: texture cleanup follows the driver',
-    'gc_live_budget_hint': 'Since v0.5.2: texture cleanup starts at the video memory the driver offers now, never below the start-up limits. Test switch (issue #38): off uses only the start-up limits (the behaviour before v0.5.2), so textures are cleaned up sooner. Also in the in-game menu (Insert → Performance).',
-    'keep_gpu_textures': 'Keep GPU-only textures',
-    'keep_gpu_textures_hint': 'Keeps a texture the GPU drew into while its only correct copy is on the GPU (a game write right next to it blocks the copy back), until video memory is almost full. Without it, cleanup can throw that picture away and the game gets old data back. From SpartanPort (@maze1377). On by default; turn it off if video memory runs full more often. Also in the in-game menu (Insert → Performance).',
-    'texture_cleanup_hint': ('Frees the textures of earlier stages all at once after each stage or checkpoint load. Not needed any more: since the texture cache '
-                             'cleanup was fixed (issue #104), old textures no longer pile up. It can cause a short stutter after a load, '
-                             'so it is off by default. Also in the in-game menu (Insert → Performance).'),
     'filters': 'Image filters (live in the in-game menu too, Insert → Image)',
     'aa_off': 'Off',
     'upscaler': 'Upscale method',
@@ -513,6 +458,14 @@ TEXT = {
     'mark_off': 'off',
     'play': 'Play',
     'saves': 'Saves folder',
+    'import_save': 'Import save…',
+    'import_save_hint': ('Takes over your progress from an older version of the port, or from shadPS4. Pick its folder: '
+                         'the newest save in it is used.'),
+    'import_save_ask': 'Save found, last changed {date}:\n{path}\n\nUse this save?',
+    'import_save_replaces': 'It replaces your current save, last changed {date}. That one is backed up first.',
+    'import_save_none': 'No save for your game ({serial}) was found in that folder.',
+    'import_save_done': 'Save imported. It is there the next time you start the game.',
+    'import_save_failed': 'The save was not imported: {error}',
     'logs': 'Logs folder',
     'report_issue': 'Report a problem on GitHub',
     'rep_unknown': 'unknown',
@@ -561,17 +514,7 @@ TEXT = {
     'graphics_title': 'Graphics',
     'advanced': 'Advanced…',
     'advanced_title': 'Advanced settings',
-    'advanced_hint': ('GPU readbacks: how the game gets back what the GPU wrote. Keep the defaults unless a scene '
-                      'breaks or you are testing. Changes apply at the next start (the readback batch at once). '
-                      'Graphics presets never change these.'),
-    'gpu_readbacks': 'GPU readback mode',
-    'gpu_readbacks_hint': 'How strictly CPU reads of GPU-written memory wait for the GPU.',
-    'gpu_readbacks_why': ('The game reads GPU compute results on the CPU: Relaxed can give it stale data, Off none '
-                          'at all.'),
-    'readbacks_2': 'Precise',
-    'readbacks_1': 'Relaxed',
-    'readbacks_0': 'Off',
-    'readback_batch_hint': 'When the game reads GPU-written memory, also copy back the GPU-written data around it.',
+    'advanced_hint': 'Keep the defaults unless a scene breaks or you are testing. Graphics presets never change these.',
     'graphics_tips': 'Tip: tweak while playing',
     'graphics_hint': ('Best set in game: the in-game graphics menu has these settings and more (filters, colour, '
                       'Lab), and every change shows right away on the scene you are looking at. Go somewhere '
@@ -607,15 +550,12 @@ TEXT = {
     'preset_custom': 'Custom',
     'shadow_hint': ("Draws the shadow maps at the game's 2048x2048 or at 2x that (default: Medium). "
                     'High looks slightly better, with a bit less shimmer of tree and leaf shadows, and uses up to about 0.5 GB of video memory. With 8 GB of video memory or less keep Medium: running out causes stutter and crashes.'),
-    'grass_smooth': 'Grass animated every frame (default)',
-    'grass_hint': ('The game moves most grass only every 4th frame, which looks choppy at high frame rates. '
-                   'Off is as shipped.'),
     'shadow_lite': 'Lite shadows',
     'shadow_lite_hint': ("Leaves out the closest of the game's four shadow layers, as the game itself does in "
                          'some areas. A few % more FPS on older CPUs and the Steam Deck; shadows close to the '
                          'camera get a little softer. Off is as shipped.'),
     'shadow_stagger': 'Shadow timing: far shadows less often',
-    'shadow_stagger_hint': ('Arico Engine only. Redraws the far shadow maps less often: the nearest every frame, the '
+    'shadow_stagger_hint': ('Redraws the far shadow maps less often: the nearest every frame, the '
                             'next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far '
                             'shadows can trail moving objects by a frame. Off is as shipped.'),
     'effect_fog_distance': 'Fog distance',
@@ -625,12 +565,6 @@ TEXT = {
     'effect_haze_fringe_hint': ("The game's chromatic aberration on the light haze: yellow and blue edges around "
                                 'objects against fog, strongest toward the screen edges. Sharp anti-aliasing (DLAA, '
                                 'DLSS) makes it stand out more. Default 0% gives clean edges; 100% is as shipped.'),
-    'effect_boy_wind': 'Boy wind (hair + clothing)',
-    'effect_boy_wind_hint': ("How strongly the wind moves the boy's hair and clothing. Default 100% is as shipped and "
-                             'can look like a storm; 50% is recommended, 30% is calm.'),
-    'effect_tree_wind': 'Tree wind',
-    'effect_tree_wind_hint': ('How strongly the wind moves trees, leaves and ivy. Default 100% is as shipped; 50% '
-                              'looks more natural (recommended), 0% keeps them still.'),
     'effects': 'Game effects (100% = as shipped)',
     'effect_ssao': 'Ambient occlusion',
     'effect_ssao_hint': ('Strength of the contact shadows in corners and under grass. 0% turns the pass off (saves a '
@@ -647,8 +581,6 @@ TEXT = {
     'effect_game_sharpen_hint': "The game's own sharpening filter. On by default: 100% is the original and the maximum (recommended).",
     'effect_fov': 'Field of view',
     'effect_fov_hint': 'Camera field of view. Default 70° is as shipped; higher shows more around the boy.',
-    'effect_trico_feathers': 'Trico feather wind',
-    'effect_trico_feathers_hint': "How strongly the wind moves Trico's feathers. Default 100% is as shipped; 0% keeps them still.",
     'mods_title': 'Extras',
     'mods_hint': ('Drop shadPS4/GoldHEN cheat XML files in the mods folder, then turn them on here. '
                   'Nothing here changes the game until you enable it.'),
@@ -659,7 +591,8 @@ TEXT = {
     'quit': 'Quit',
     'ready': 'Ready to play.',
     'audio_native': 'Audio: native (console module found).',
-    'audio_builtin': 'Audio: built-in mixer. Sound problems may occur (echo, missing sounds). To fix: put libSceNgs2.sprx in the console system modules folder (Settings).',
+    'audio_builtin': 'Audio: built-in mixer.',
+    'audio_missing': 'Audio: built-in mixer. Native audio is on, but libSceNgs2.sprx is not in the console system modules folder (Settings).',
     'missing': 'Missing',
     'game_file_wrong': 'A game file is a different version than the game needs ({detail}). Copy sce_module/libc.prx from your own base game dump back into the game folder, then start again.',
     'not_built': 'Port not built (run build.sh)',
@@ -802,16 +735,10 @@ def fg_modes(ini):
     return [0, 2] if ini.get('dlss_fg_supported') == '0' else [0, 1, 2]
 
 
-def fg_modes_for(settings, ini):
-    """fg_modes for the renderer picked: the same choices with both, as the in-game menu (owner 12-26: the Arico
-    Engine runs DLSS and FSR frame generation, tlg_run.backend_aa_env TLG_VKB_FG dlss / fsr)."""
-    return fg_modes(ini)
-
-
 def fg_shown(settings, ini):
     """The mode the row shows and the game runs: Off while blocked or without the card for it."""
     stored = fg_mode_of(ini)
-    return 0 if fg_blocked(settings, ini) or stored not in fg_modes_for(settings, ini) else stored
+    return 0 if fg_blocked(settings, ini) or stored not in fg_modes(ini) else stored
 
 
 def dlss_unsupported(ini):
@@ -831,12 +758,12 @@ def xess_unsupported(ini):
 
 def upscaler_of(ini):
     # The UPSCALERS index tlg.ini picks (TlgSettings::Load: a file from before the row, and every
-    # other upscaler, loads as DLSS; anti-aliasing off loads as Built-in).
+    # other upscaler, loads as DLSS; anti-aliasing off loads as Built-in; the fsr411 of older releases is FSR 4).
     if ini.get('aa_row', '0') in ('0', ''):
         return 1
     if ini.get('dlaa', '1') in ('0', ''):
         return 0
-    return {'off': 0, 'fsr3': 2, 'fsr4': 3, 'taa': 4, 'xess': 5}.get(ini.get('upscaler'), 1)
+    return {'off': 0, 'fsr3': 2, 'fsr4': 3, 'fsr411': 3, 'taa': 4, 'xess': 5}.get(ini.get('upscaler'), 1)
 
 
 def aa_value_of(ini):
@@ -873,16 +800,22 @@ COLOR_RANGES = {'color_brightness': (-0.5, 0.5), 'color_contrast': (0.5, 1.5),
 # Graphics dialog: the in-game menu's HDR, Enhancements and Game effects, same tlg.ini keys
 # (tlg_settings.cpp). Effects: key -> (default, low, high[, unit]) in percent unless a unit is
 # given, the default as shipped (so also the PS4 value).
-# 0 = 1024, half the game's size: the new engine only (issue 373); the Classic renderer keeps 2048 for it
+# 0 = 1024, half the game's size (issue 373)
 SHADOW_SCALES = [0, 1, 2]
+
+
+def picture_bias_on():
+    """Whether the game applies tlg.ini lod_bias (part b of TLG_VKB_PICTURE_SETTINGS, PicturePart in native_vkb_aa.cpp)."""
+    parts = os.environ.get('TLG_VKB_PICTURE_SETTINGS', '')
+    return parts == '1' or 'b' in parts
+
+
 # tlg.ini lod_bias is in quarter steps (-12..4 = -3.00..+1.00); default -4 (-1.00), PS4 0.
 LOD_BIAS_DEFAULT = -4
 ANISO_LEVELS = [0, 2, 4, 8, 16]  # 0 = the game's own (PS4); default 16
 EFFECTS = {'ssao': (100, 0, 400), 'bloom': (100, 0, 400), 'ssr': (100, 0, 400), 'motion_blur': (100, 0, 400),
            'vignette_add': (0, 0, 100), 'game_sharpen': (100, 0, 100),
            'fog_distance': (100, 25, 400), 'haze_fringe': (0, 0, 100),
-           'boy_wind': (100, 0, 200),
-           'tree_wind': (100, 0, 200), 'trico_feathers': (100, 0, 400),
            'fov': (70, 50, 110, '°')}
 
 
@@ -1019,12 +952,12 @@ class BenchmarkWindow:
         self.seconds.insert(0, '40')
         self.seconds.pack(side='left', padx=(6, 0))
         self.seconds.bind('<KeyRelease>', lambda _e: self.refresh())
-        # Tricopilot: the game drives Trico himself all through the run (shim: TLG_TRICOPILOT=1).
+        # Tricopilot: the game drives Trico himself all through the run (app/tlg_lua.cpp: TLG_TRICOPILOT=1).
         self.pilot = tk.BooleanVar(value=False)
         self.pilot_check = ttk.Checkbutton(line, text=app.t('bench_pilot'), variable=self.pilot)
         self.pilot_check.pack(side='left', padx=(20, 0))
         help_mark(line, app.t('bench_pilot_help'), self.pilot_check).pack(side='left', padx=(6, 0))
-        # Which camera watches him (shim: TLG_TRICOPILOT_CAM). Picture only, not the numbers.
+        # Which camera watches him (app/tlg_lua.cpp: TLG_TRICOPILOT_CAM). Picture only, not the numbers.
         self.pilot_cams = [('near', app.t('bench_cam_near')), ('middle', app.t('bench_cam_middle')),
                            ('far', app.t('bench_cam_far')), ('game', app.t('bench_cam_game'))]
         ttk.Label(line, text=app.t('bench_pilot_cam')).pack(side='left', padx=(14, 0))
@@ -1101,7 +1034,7 @@ class BenchmarkWindow:
             count=len(points)))
 
     def _cam_key(self):
-        """The camera the shim wants (near/middle/far/game) for the name shown in the box."""
+        """The camera the game program wants (near/middle/far/game) for the name shown in the box."""
         name = self.pilot_cam.get()
         for key, shown in self.pilot_cams:
             if shown == name:
@@ -2065,21 +1998,18 @@ class Launcher:
         self.recover_practice()
         self.root.after(100, self.pump)
         self.root.after(5000, self.music_tick)
-        self.root.after(600, self.arico_notice)
+        self.root.after(600, self.classic_notice)
 
-    def arico_notice(self):
-        """Once per player (owner 2026-12-25): the Arico Engine is now the default renderer, and how to switch back.
+    def classic_notice(self):
+        """Once per player who had the Classic Engine picked: it is gone, the game runs on the Arico Engine now.
         Marked as shown before it opens, so a closed window never shows it twice. TLG_LAUNCHER_NOTICE=0: never (tests)."""
-        if self.settings.get('arico_notice_shown') or os.environ.get('TLG_LAUNCHER_NOTICE') == '0':
+        if os.environ.get('TLG_LAUNCHER_NOTICE') == '0' or not tlg_run.classic_notice_pending(self.settings):
             return
-        self.settings['arico_notice_shown'] = True
+        self.settings['classic_notice_shown'] = True
         tlg_run.save_settings(self.settings)
-        if self.settings.get('renderer') != 'vulkan':
-            return
         try:
-            messagebox.showinfo(self.t('arico_notice_title'),
-                                self.t('arico_notice', video=self.t('video'), renderer=self.t('renderer'),
-                                       default=self.t('renderer_default')), parent=self.root)
+            messagebox.showinfo(self.t('classic_notice_title'),
+                                self.t('classic_notice', version=tlg_run.LAST_CLASSIC_RELEASE), parent=self.root)
         except tk.TclError:
             pass
 
@@ -2125,7 +2055,6 @@ class Launcher:
         self.sharpen_strength.set(value)
         self.sharpen_value = value
         self.sharpen_shown.configure(text=f'{value}%')
-        self.apply_renderer()
 
     def strength_moved(self, raw):
         if self.sharpen_value is None:
@@ -2139,102 +2068,12 @@ class Launcher:
             self.ini_stamp = self.ini_files_stamp()  # our own write: nothing to reload
             self.refresh_preset()
 
-    def theirs(self, *widgets):
-        """Widgets of the default renderer's own options: greyed while the Vulkan backend is the renderer
-        (merge plan M3 (7)); they come back as the backend gets each feature."""
-        self.__dict__.setdefault('their_widgets', []).extend(w for w in widgets if w is not None)
-
-    @staticmethod
-    def grid_row_of(widget):
-        """(grid container, row) of the row a widget sits in: its own grid cell, or that of the packed frame it is in."""
-        while widget is not None:
-            try:
-                info = widget.grid_info()
-            except tk.TclError:
-                return None
-            if info:
-                return widget.master, int(info['row'])
-            if not widget.winfo_manager():
-                return None
-            widget = widget.master  # packed or placed in a frame: the frame's row
-        return None
-
-    def show_disabled_labels(self, on):
-        """One 'disabled' label at the end of each row of greyed options (owner, 2026-11-16)."""
-        for label in getattr(self, 'disabled_labels', {}).values():
-            try:
-                label.destroy()
-            except tk.TclError:
-                pass
-        self.disabled_labels = {}
-        if not on:
-            return
-        for widget in getattr(self, 'their_widgets', []):
-            place = self.grid_row_of(widget)
-            if place is None or place in self.disabled_labels:
-                continue
-            master, row = place
-            # after the last column the row uses (its help mark included)
-            last = 0
-            for slave in master.grid_slaves(row=row):
-                info = slave.grid_info()
-                last = max(last, int(info['column']) + int(info.get('columnspan', 1)))
-            label = ttk.Label(master, text=self.t('renderer_disabled'), foreground=ACCENT)
-            label.grid(row=row, column=last, sticky='w', padx=(8, 0))
-            self.disabled_labels[place] = label
-
-    def apply_renderer(self):
-        """Greys the default renderer's options while the backend is picked (the rows' own rules apply otherwise)."""
-        if not tlg_run.backend_on(self.settings):
-            if getattr(self, 'disabled_labels', None):
-                self.show_disabled_labels(False)
-            return
-        alive = []
-        for widget in getattr(self, 'their_widgets', []):
-            try:
-                if not widget.winfo_exists():
-                    continue
-                widget.state(['disabled'])
-            except (tk.TclError, AttributeError):
-                continue
-            alive.append(widget)
-        self.their_widgets = alive
-        self.show_disabled_labels(True)
-
-    def renderer_changed(self):
-        """Renderer picked: their options greyed, or back under their own rules (the rows read tlg.ini again).
-        Picking the backend also sets its defaults (tlg_run.BACKEND_DEFAULTS: logos skipped)."""
-        if self.settings.get('renderer') == 'vulkan':
-            self.settings.update(tlg_run.BACKEND_DEFAULTS)
-            tlg_run.save_settings(self.settings)
-            for key, value in tlg_run.BACKEND_DEFAULTS.items():
-                box, values = getattr(self, 'combo_boxes', {}).get(key, (None, None))
-                if box is not None and value in values:
-                    box.current(values.index(value))
-                if key in self.vars:
-                    self.vars[key].set(value)
-            self.update_fg()
-            if getattr(self, 'video_state', None):
-                self.show_video_rows(*self.video_state)  # the Anti-aliasing row is the backend's own
-        if not tlg_run.backend_on(self.settings):
-            for widget in getattr(self, 'their_widgets', []):
-                try:
-                    if widget.winfo_exists():
-                        widget.state(['!disabled'])
-                except (tk.TclError, AttributeError):
-                    pass
-            self.reload_ini()
-            self.update_strength({**INI_DEFAULTS, **tlg_run.read_ini(tlg_run.USER_DIR / 'tlg.ini')})
-            self.sync_log_flags()
-        self.apply_renderer()
-        self.refresh_status()
-
     def update_fg(self, ini=None):
         """The Frame generation row: greyed out and Off at a 30 FPS game rate, with the reason
         under it; the game treats it as off then and tlg.ini keeps the choice."""
         if ini is None:
             ini = tlg_run.read_ini(tlg_run.USER_DIR / 'tlg.ini')
-        modes = fg_modes_for(self.settings, ini)
+        modes = fg_modes(ini)
         self.fg_box.configure(state='readonly', values=[FG_NAMES.get(mode, self.t('aa_off')) for mode in modes])
         self.fg_box.current(modes.index(fg_shown(self.settings, ini)))
         if fg_blocked(self.settings, ini):
@@ -2242,17 +2081,12 @@ class Launcher:
             self.fg_note.grid()
         else:
             self.fg_note.grid_remove()
-        self.apply_renderer()
 
     def update_aa_note(self, ini):
         # DLSS or FSR 4 stays the choice in tlg.ini; the game runs FSR 3.1 while the card lacks it.
         mode = self.video_state[1]
         notes = {'dlss': (dlss_unsupported, 'aa_no_dlss'), 'fsr4': (fsr4_unsupported, 'aa_no_fsr4'),
                  'xess': (xess_unsupported, 'aa_no_xess')}
-        if tlg_run.backend_on(self.settings):
-            # the default renderer's DLSS / FSR 4 checks say nothing about the backend; XeSS's does: both renderers use the one libxess.dll check
-            # and both write xess_supported (gpu/native/native_vkb_aa.cpp Init), and both run FSR 3.1 where XeSS cannot run
-            notes = {'xess': notes['xess']}
         if mode in notes and notes[mode][0](ini):
             self.aa_note.configure(text=self.t(notes[mode][1]))
             self.aa_note.grid()
@@ -2276,12 +2110,11 @@ class Launcher:
         choices = AA_CHOICES
         values = [value for _, value in choices]
         self.aa_box.configure(state='readonly', values=[self.t(label) for label, _ in choices])
-        # An upscaler as the method: the row shows Off, greyed out (user, 2026-11-10), with both renderers (owner 12-26).
+        # An upscaler as the method: the row shows Off, greyed out (user, 2026-11-10).
         free = method == METHOD_OFF
         self.aa_box.current(values.index(upscaler) if free and upscaler in values else 0)
         if not free:
             self.aa_box.configure(state='disabled')
-        self.apply_renderer()
 
     # -- window -----------------------------------------------------------------------------
     def build(self):
@@ -2402,8 +2235,11 @@ class Launcher:
                 pack.grid(row=1, column=3, padx=(6, 0), pady=(0, 6))
                 add_tooltip(pack, self.t('pack_zar_tip'))
         self.vars['texpack_dir'].trace_add('write', lambda *_: self.refresh_texture_pack())
-        self.theirs(*game.grid_slaves(row=5))  # the texture packs folder row
-        self.apply_renderer()
+        saves = ttk.Frame(game)
+        saves.grid(row=6, column=0, columnspan=4, sticky='w', pady=(2, 0))
+        button = ttk.Button(saves, text=self.t('import_save'), command=self.import_save)
+        button.grid(row=0, column=0, sticky='w')
+        self.hint_mark(saves, 'import_save_hint', button).grid(row=0, column=1, sticky='w', padx=(4, 0))
         audio = section(left, self.t('audio'))
         audio.grid(sticky='ew')
         self.check(audio, 0, 'native_audio')
@@ -2439,15 +2275,33 @@ class Launcher:
 
     def build_trophy_key(self, parent):
         """The PS4 trophy key (tlg.ini trophy_key, issue #60; also in the in-game menu's Trophies tab).
-        Kept in tlg.ini only, like the sound device, so a key entered in the game stays."""
+        Kept in tlg.ini, with a copy in the launcher settings for the next version (tlg_run.keep_trophy_key)."""
         ini_path = tlg_run.USER_DIR / 'tlg.ini'
         box = section(parent, self.t('trophies_section'))
         box.grid(sticky='ew', pady=(0, 8))
         ttk.Label(box, text=self.t('trophy_key')).grid(row=0, column=0, sticky='w')
         key = tk.StringVar(value=tlg_run.read_ini(ini_path).get('trophy_key', ''))
-        ttk.Entry(box, textvariable=key, show='*', width=36).grid(row=1, column=0, sticky='w', pady=2)
+        entry = ttk.Entry(box, textvariable=key, show='*', width=36)
+        entry.grid(row=1, column=0, sticky='w', pady=2)
 
         status = tk.StringVar()
+
+        def paste(_event=None):
+            try:
+                key.set(self.root.clipboard_get().strip())   # the whole key: replaces what is in the box
+                entry.icursor('end')
+            except tk.TclError:
+                pass   # nothing on the clipboard, or no text
+            return 'break'
+
+        def paste_by_keycode(event):
+            # Tk knows Ctrl+V by its letter only, so not on a Cyrillic, Greek... layout: the V key itself.
+            if os.name == 'nt' and event.keycode == 0x56:
+                return paste()
+
+        entry.bind('<<Paste>>', paste)
+        entry.bind('<Control-KeyPress>', paste_by_keycode)
+        entry.bind('<Button-3>', paste)
 
         def save():
             # Checked against the game's own trophy file first; a key that does not open it is not kept.
@@ -2457,18 +2311,21 @@ class Launcher:
             if result in ('format', 'wrong'):
                 return
             tlg_run.USER_DIR.mkdir(parents=True, exist_ok=True)
-            tlg_run.update_ini(ini_path, {'trophy_key': ''.join(key.get().split())})
+            self.settings['trophy_key'] = ''.join(key.get().split())
+            tlg_run.update_ini(ini_path, {'trophy_key': self.settings['trophy_key']})
+            tlg_run.save_settings(self.settings)
 
-        ttk.Button(box, text=self.t('trophy_key_save'), command=save).grid(row=1, column=1, sticky='w', padx=(6, 0))
-        self.hint(box, 1, 2, 'trophy_key_hint')
-        ttk.Label(box, textvariable=status, wraplength=420).grid(row=2, column=0, columnspan=3, sticky='w')
+        ttk.Button(box, text=self.t('trophy_key_paste'), command=paste).grid(row=1, column=1, sticky='w', padx=(6, 0))
+        ttk.Button(box, text=self.t('trophy_key_save'), command=save).grid(row=1, column=2, sticky='w', padx=(6, 0))
+        self.hint(box, 1, 3, 'trophy_key_hint')
+        ttk.Label(box, textvariable=status, wraplength=420).grid(row=2, column=0, columnspan=4, sticky='w')
         # Pop-up and chime on an unlock (tlg.ini trophy_popup; live, also in the Trophies tab).
         popup = tk.BooleanVar(value=tlg_run.read_ini(ini_path).get('trophy_popup', '0') != '0')
         ttk.Checkbutton(box, text=self.t('trophy_popup'), variable=popup,
                         command=lambda: tlg_run.update_ini(ini_path, {'trophy_popup': int(popup.get())})
-                        ).grid(row=3, column=0, columnspan=3, sticky='w', pady=(4, 0))
+                        ).grid(row=3, column=0, columnspan=4, sticky='w', pady=(4, 0))
         ttk.Label(box, text=self.t('trophy_popup_note'), foreground='#e0605a', wraplength=420
-                  ).grid(row=4, column=0, columnspan=3, sticky='w')
+                  ).grid(row=4, column=0, columnspan=4, sticky='w')
 
     def build_sound_output(self, parent):
         """Mute, output device and 'Always send 7.1' (tlg.ini audio_mute / audio_device / audio_surround, also in the
@@ -2653,7 +2510,7 @@ class Launcher:
         box.bind('<<ComboboxSelected>>', picked)
 
     def build_video(self):
-        """Video: display, frame rate, resolution, anti-aliasing, frame generation | video memory."""
+        """Video: display, frame rate, resolution, anti-aliasing, frame generation."""
         win = self.video_window = Page(self, 'video')
         win.title(self.t('home_video'))
         main = scroll_area(win)
@@ -2667,9 +2524,6 @@ class Launcher:
         self.check(video, 2, 'show_fps')
         self.build_gpu_choice(video, 3)
         self.build_display_choice(video, 4)
-        self.combo(video, 5, 'renderer', tlg_run.RENDERERS, lambda k: self.t('renderer_' + k),
-                   on_change=self.renderer_changed)
-        self.hint(video, 5, 2, 'renderer_hint')
         self.combo(video, 7, 'frame_rate', tlg_run.FRAME_RATES, lambda k: self.t(f'fps_{k}'),
                    on_change=lambda: (self.update_fg(), self.refresh_status()))
         self.hint(video, 7, 2, 'fps_hint')
@@ -2716,7 +2570,6 @@ class Launcher:
         ttk.Checkbutton(video, text='HDR', variable=self.hdr_var, command=hdr_toggled).grid(
             row=16, column=0, columnspan=2, sticky='w', pady=(6, 0))
         self.hint(video, 16, 2, 'hdr_hint')
-        # HDR stays open with the Arico Engine: it reads the same hdr setting
         self.photo_hdr_var = tk.BooleanVar(value=ini.get('photo_hdr', '1') != '0')
 
         def photo_hdr_toggled():
@@ -2726,32 +2579,14 @@ class Launcher:
         ttk.Checkbutton(video, text=self.t('photo_hdr'), variable=self.photo_hdr_var,
                         command=photo_hdr_toggled).grid(row=17, column=0, columnspan=2, sticky='w')
         self.hint(video, 17, 2, 'photo_hdr_hint')
-        # Anti-aliasing and Frame generation stay usable with the backend (DLAA / FSR 3.1 / FSR 4 / TAA / XeSS, DLSS frame generation: tlg_run.backend_aa_env).
-        # Upscale method and quality too: the backend upscales at the game's render size (as the in-game menu, work issue 188);
-        # greyed only with TLG_VKB_UPSCALE=0, the backend's switch to leave upscaling to the game's own enlarge pass.
-        self.theirs(*video.grid_slaves(row=17, column=0))
+        # TLG_VKB_UPSCALE=0 leaves upscaling to the game's own enlarge pass: the two rows do nothing then.
         if os.environ.get('TLG_VKB_UPSCALE', '1') == '0':
-            self.theirs(self.method_box, self.quality_box)
+            for box in (self.method_box, self.quality_box):
+                box.state(['disabled'])
         self.build_aa_filters(video, 18)
 
-        memory = section(main, self.t('memory'))
-        memory.grid(row=0, column=1, sticky='new', padx=6, pady=4)
-        ttk.Label(memory, text=self.t('vram')).grid(row=0, column=0, sticky='w')
-        vram = tk.IntVar(value=int(self.settings['vram_budget_mb']))
-        self.vars['vram_budget_mb'] = vram
-        spin = ttk.Spinbox(memory, from_=2000, to=24000, increment=200, textvariable=vram, width=8,
-                           command=self.changed)
-        spin.grid(row=0, column=1, sticky='w', padx=6)
-        spin.bind('<FocusOut>', lambda _: self.changed())
-        self.hint(memory, 0, 2, 'vram_hint')
-        self.theirs(spin)  # their texture cache budget
-        self.apply_renderer()
-
-        # texture_cleanup moved to Debug > Flags (2026-11-12).
-
     def build_debug_flags(self, frame):
-        """Debug > Flags: start-up switches for bug reports (tlg_run.DEBUG_FLAGS) and the memory test
-        switches (tlg.ini). Launcher only."""
+        """Debug > Flags: start-up switches for bug reports (tlg_run.DEBUG_FLAGS). Launcher only."""
         ttk.Label(frame, text=self.t('flags_warning'), foreground=ACCENT, wraplength=640,
                   justify='left').grid(row=0, column=0, columnspan=3, sticky='w', pady=(0, 8))
         resets = []
@@ -2782,8 +2617,6 @@ class Launcher:
                 tlg_run.save_settings(self.settings)
             box = ttk.Checkbutton(frame, text=self.t(name), variable=var, command=toggled)
             box_holder[0] = box
-            if tlg_run.their_renderer_flag(name):
-                self.theirs(box)
             box.grid(row=row, column=0, columnspan=2, sticky='w', pady=2)
             help_mark(frame, self.t(name + '_hint'), box).grid(row=row, column=2, sticky='w', padx=(4, 0))
             resets.append(lambda: (var.set(default), toggled()))
@@ -2807,31 +2640,10 @@ class Launcher:
         for name, _, _, _, default in tlg_run.DEBUG_FLAGS:
             if name.startswith('game_'):
                 flag_box(name, default)
-        heading('flags_rdna')
-        for name, _, _, _, default in tlg_run.DEBUG_FLAGS:
-            if name.startswith('rdna_'):
-                flag_box(name, default)
         heading('flags_deck')
         for name, _, _, _, default in tlg_run.DEBUG_FLAGS:
             if name.startswith('deck_'):
                 flag_box(name, default)
-        # Memory test switches (issue #38; tlg.ini, apply at once), moved from Advanced (2026-11-12).
-        heading('flags_memory')
-        ini_now = tlg_run.read_ini(tlg_run.USER_DIR / 'tlg.ini')
-        for key, default in (('keep_gpu_textures', '1'), ('arena_release', '1'),
-                             ('gc_live_budget', '1'), ('texture_cleanup', '0')):
-            var = tk.BooleanVar(value=ini_now.get(key, default) != '0')
-
-            def ini_toggled(key=key, var=var):
-                tlg_run.USER_DIR.mkdir(parents=True, exist_ok=True)
-                tlg_run.update_ini(tlg_run.USER_DIR / 'tlg.ini', {key: '1' if var.get() else '0'})
-                self.ini_stamp = self.ini_files_stamp()  # our own write: nothing to reload
-            box = ttk.Checkbutton(frame, text=self.t(key), variable=var, command=ini_toggled)
-            box.grid(row=row, column=0, columnspan=2, sticky='w', pady=2)
-            self.theirs(box)  # their texture cache and buffer memory
-            help_mark(frame, self.t(key + '_hint'), box).grid(row=row, column=2, sticky='w', padx=(4, 0))
-            resets.append(lambda var=var, ini_toggled=ini_toggled, on=default == '1': (var.set(on), ini_toggled()))
-            row += 1
         self.sync_log_flags()
 
     def sync_log_flags(self):
@@ -2840,7 +2652,6 @@ class Launcher:
             if name in tlg_run.DEBUG_LOG_FLAGS:
                 var.set(tlg_run.debug_flag_on(self.settings, name))
                 box.state(['disabled'] if self.settings.get('debug_logging') else ['!disabled'])
-        self.apply_renderer()
 
     def build_logs(self):
         """Logs: the game log as it runs, and the logs folder."""
@@ -3509,7 +3320,6 @@ class Launcher:
         self.sharpen_strength = ttk.Scale(cell, from_=0, to=400, length=110, command=self.strength_moved)
         self.sharpen_strength.pack(side='left', padx=(8, 4))
         self.sharpen_shown.pack(side='left')
-        self.theirs(box, self.sharpen_strength)
         self.update_strength(ini)
 
     def build_filters(self, parent, row):
@@ -3567,8 +3377,6 @@ class Launcher:
         self.hint(parent, row + 4, 2, 'texture_pack_hint')
         ttk.Button(parent, text=self.t('texbuild_button'), command=self.open_texbuild).grid(
             row=row + 5, column=1, sticky='w', padx=6, pady=(0, 2))
-        # the preset list stays usable under the Arico Engine: the Steam Deck entries live in it
-        self.theirs(self.pack_box, *save.winfo_children())
         self.refresh_preset()
         self.refresh_texture_pack()
         self.ini_stamp = self.ini_files_stamp()
@@ -3669,8 +3477,7 @@ class Launcher:
         ini_path = tlg_run.USER_DIR / 'tlg.ini'
         old_ini = tlg_run.read_ini(ini_path)
         values = {**self.presets[index][1], 'game_smaa': 1}  # as the in-game menu (SetUpscaler)
-        old_renderer = self.settings.get('renderer', 'vulkan')
-        if index in preset_share.DECK_INDEXES:  # a Steam Deck entry: its resolution, frame rate, engine and flags too
+        if index in preset_share.DECK_INDEXES:  # a Steam Deck entry: its resolution, frame rate and flags too
             preset_share.remember_before_deck(self.settings, old_ini)
             preset_share.deck_flags_on(self.settings)
             new_settings = {**preset_share.DECK_SETTINGS, **preset_share.DECK_DEFAULTS}  # full screen by default
@@ -3694,8 +3501,6 @@ class Launcher:
                 holder[1].set(bool(flags.get(name)))
         if new_settings:
             self.refresh_status()
-        if self.settings.get('renderer', 'vulkan') != old_renderer:
-            self.renderer_changed()  # greys or ungreys the other renderer's rows
         self.reload_ini()
         self.refresh_preset()
 
@@ -3705,11 +3510,10 @@ class Launcher:
         current_ini = tlg_run.read_ini(tlg_run.USER_DIR / 'tlg.ini')
         # Only a pick in the row itself: while it shows Off for another reason (30 FPS, no DLSS
         # frame generation on this card) tlg.ini keeps the stored choice.
-        modes = fg_modes_for(self.settings, current_ini)
+        modes = fg_modes(current_ini)
         picked = modes[self.fg_box.current()] if 0 <= self.fg_box.current() < len(modes) else 0
         if not fg_blocked(self.settings, current_ini) and picked != fg_shown(self.settings, current_ini):
             values['frame_generation'] = picked
-        # both renderers alike (owner 12-26): the Arico Engine upscales too (work issue 188)
         preset, upscaler = video_choice(self.video_state, self.method_box.current(), self.quality_box.current(),
                                         self.aa_box.current())
         # XeSS is Windows only: off Windows the pick is refused (the in-game menu greys it out;
@@ -3958,7 +3762,7 @@ class Launcher:
         self.show_page('graphics')
 
     def build_graphics(self):
-        """Graphics: preset, texture pack and image filters | HDR, shadows, grass and textures on
+        """Graphics: preset, texture pack and image filters | HDR, shadows and textures on
         top; the game's effect strengths below. All tlg.ini, applied at once (the in-game menu's, Insert)."""
         frame = self.graphics_body
         frame.columnconfigure((0, 1), weight=1, uniform='cols')
@@ -3999,11 +3803,6 @@ class Launcher:
         shadow.grid(row=3, column=1, sticky='w', padx=6, pady=2)
         shadow.bind('<<ComboboxSelected>>', lambda _: write({'shadow_scale': SHADOW_SCALES[shadow.current()]}))
         hint(scene, 4, 'shadow_hint', self.t('shadow_game'), self.t('shadow_game'))
-        grass = tk.BooleanVar(value=number('grass_smooth', 1) != 0)
-        ttk.Checkbutton(scene, text=self.t('grass_smooth'), variable=grass,
-                        command=lambda: write({'grass_smooth': int(grass.get())})).grid(
-            row=5, column=0, columnspan=4, sticky='w')
-        hint(scene, 6, 'grass_hint', on_off(True), on_off(False))
         lite = tk.BooleanVar(value=number('shadow_lite', 0) != 0)
         ttk.Checkbutton(scene, text=self.t('shadow_lite'), variable=lite,
                         command=lambda: write({'shadow_lite': int(lite.get())})).grid(
@@ -4047,8 +3846,12 @@ class Launcher:
         aniso.grid(row=row + 4, column=1, sticky='w', padx=6, pady=2)
         aniso.bind('<<ComboboxSelected>>', lambda _: write({'aniso': ANISO_LEVELS[aniso.current()]}))
         hint(scene, row + 5, 'aniso_hint', '16x', aniso_labels[0])
-        self.theirs(shadow, bias_slider, aniso, *buttons.winfo_children())
-        self.apply_renderer()
+        # The game applies the LOD bias only with TLG_VKB_PICTURE_SETTINGS part b (arico/output/native_vkb_aa.cpp PicturePart):
+        # off by default, because hair and fur sparkle with it.
+        if not picture_bias_on():
+            for widget in (bias_slider, *buttons.winfo_children()):
+                widget.state(['disabled'])
+            ttk.Label(scene, text=self.t('row_disabled'), foreground=ACCENT).grid(row=row + 2, column=5, sticky='w', padx=(8, 0))
 
         # The game's effects, in two columns below.
         effects = section(frame, self.t('effects'))
@@ -4089,12 +3892,11 @@ class Launcher:
             hint(parent, row + 1, 'effect_' + key + '_hint', f'{default}{unit}', f'{default}{unit}')
 
         def reset():
-            shadow.current(0)
-            grass.set(True)
+            shadow.current(1)
             lite.set(False)
             stagger.set(False)
             aniso.current(len(ANISO_LEVELS) - 1)
-            write({'shadow_scale': 1, 'grass_smooth': 1, 'shadow_lite': 0, 'shadow_stagger': 0, 'aniso': 16, 'texture_pack': 'off'})
+            write({'shadow_scale': 1, 'shadow_lite': 0, 'shadow_stagger': 0, 'aniso': 16, 'texture_pack': 'off'})
             self.refresh_texture_pack()
             bias_slider.set(LOD_BIAS_DEFAULT)
             bias_moved(LOD_BIAS_DEFAULT)
@@ -4107,8 +3909,7 @@ class Launcher:
         ttk.Button(bottom, text=self.t('reset'), command=reset).pack(side='left')
 
     def advanced_dialog(self):
-        """The GPU readback switches (backports_table.READBACK, the readback mode, the in-game
-        readback batch). Each row shows its default and why; graphics presets never set them."""
+        """The slow-motion fix, building shaders ahead and the shader cache; graphics presets never set them."""
         if getattr(self, 'advanced_window', None) and self.advanced_window.winfo_exists():
             self.advanced_window.lift()
             return
@@ -4125,72 +3926,7 @@ class Launcher:
             rows[column] += 2
             return columns[column], rows[column] - 2
 
-        def note(parent, row, what, default, why):
-            text = what + '\n\n' + self.t('mark_default', value=default) + ' — ' + why
-            help_mark(parent, text).grid(row=row, column=2, sticky='w', padx=(4, 0), pady=3)
-
-        def save(key, value, default):
-            # A value equal to the default is not stored, so a later change of the default reaches it.
-            if value == default:
-                self.settings.pop(key, None)
-            else:
-                self.settings[key] = value
-            tlg_run.save_settings(self.settings)
-
         resets = []
-        # The readback mode (settings.json gpu_readbacks -> TLG_READBACKS).
-        parent, row = place(0)
-        ttk.Label(parent, text=self.t('gpu_readbacks')).grid(row=row, column=0, sticky='w')
-        modes = ('2', '1', '0')
-        mode = ttk.Combobox(parent, values=[self.t('readbacks_' + m) for m in modes], state='readonly', width=14)
-        current = str(self.settings.get('gpu_readbacks', '2'))
-        mode.current(modes.index(current) if current in modes else 0)
-        mode.grid(row=row, column=1, sticky='w', padx=6)
-        self.theirs(mode)
-
-        def mode_picked():
-            self.settings['gpu_readbacks'] = modes[mode.current()]
-            tlg_run.save_settings(self.settings)
-
-        mode.bind('<<ComboboxSelected>>', lambda _: mode_picked())
-        note(parent, row, self.t('gpu_readbacks_hint'), self.t('readbacks_2'), self.t('gpu_readbacks_why'))
-        resets.append(lambda: (mode.current(0), mode_picked()))
-        # Start-up switches: on by default in the left column, off in the right one.
-        for item in backports_table.READBACK:
-            default = item.default == '1'
-            parent, row = place(0 if default else 1)
-            var = tk.BooleanVar(value=bool(self.settings.get(item.key, default)))
-
-            def toggled(item=item, var=var, default=default):
-                save(item.key, var.get(), default)
-
-            readback_box = ttk.Checkbutton(parent, text=item.name, variable=var, command=toggled)
-            readback_box.grid(row=row, column=0, columnspan=2, sticky='w')
-            self.theirs(readback_box)
-            note(parent, row, item.what, self.t('mark_on' if default else 'mark_off'),
-                 backports_table.READBACK_WHY[item.id])
-            resets.append(lambda var=var, default=default, toggled=toggled: (var.set(default), toggled()))
-        # The in-game menu's readback batch (tlg.ini, applies at once).
-        batch = next(item for item in backports_table.MENU if item.key == 'readback_batch')
-        parent, row = place(1)
-        ttk.Label(parent, text=batch.name).grid(row=row, column=0, sticky='w')
-        sizes = [choice[0] for choice in batch.choices]
-        size = ttk.Combobox(parent, values=[choice[1] for choice in batch.choices], state='readonly', width=24)
-        chosen = tlg_run.read_ini(tlg_run.USER_DIR / 'tlg.ini').get('readback_batch', batch.default)
-        size.current(sizes.index(chosen) if chosen in sizes else sizes.index(batch.default))
-        size.grid(row=row, column=1, sticky='w', padx=6)
-        self.theirs(size)
-        self.apply_renderer()
-
-        def size_picked():
-            tlg_run.USER_DIR.mkdir(parents=True, exist_ok=True)
-            tlg_run.update_ini(tlg_run.USER_DIR / 'tlg.ini', {'readback_batch': sizes[size.current()]})
-            self.ini_stamp = self.ini_files_stamp()  # our own write: nothing to reload
-
-        size.bind('<<ComboboxSelected>>', lambda _: size_picked())
-        note(parent, row, self.t('readback_batch_hint'), batch.choices[sizes.index(batch.default)][1],
-             backports_table.READBACK_WHY[batch.id])
-        resets.append(lambda: (size.current(sizes.index(batch.default)), size_picked()))
         # Slow-motion freeze fix (tlg.ini slow_motion, read when a scene loads).
         slow = next(item for item in backports_table.MENU if item.key == 'slow_motion')
         parent, row = place(1)
@@ -4225,7 +3961,6 @@ class Launcher:
         prebuild_box.grid(row=row, column=0, columnspan=2, sticky='w')
         help_mark(parent, prebuild.what, prebuild_box).grid(row=row, column=2, sticky='w', padx=(4, 0), pady=3)
         resets.append(lambda: (prebuild_var.set(prebuild.default == '1'), prebuild_toggled()))
-        # The memory test switches moved to Debug > Flags (2026-11-12).
         bottom = ttk.Frame(frame)
         bottom.grid(row=2, column=0, columnspan=2, sticky='ew', pady=(10, 0))
         ttk.Button(bottom, text=self.t('reset'), command=lambda: [reset() for reset in resets]).pack(side='left')
@@ -4270,9 +4005,10 @@ class Launcher:
                              else f"{self.t('missing')}: {d}" for k, d in problems)
         else:
             text = self.t('ready')
-        # Built-in mixer: known sound problems (issue #90), so the status line turns red.
-        self.audio_warning = not tlg_run.ngs2_module(self.settings)
-        audio = self.t('audio_builtin') if self.audio_warning else self.t('audio_native')
+        # Red only when the player asked for the console module and it is not there.
+        module = tlg_run.ngs2_module(self.settings)
+        self.audio_warning = bool(self.settings.get('native_audio')) and not module
+        audio = self.t('audio_native' if module else 'audio_missing' if self.audio_warning else 'audio_builtin')
         self.status.configure(text=f'{text}  {audio}')
         self.play_button.configure(state='disabled' if tlg_run.blocking(problems) or self.process else 'normal')
         self.cache_button.configure(state='disabled' if self.process else 'normal')
@@ -4318,6 +4054,38 @@ class Launcher:
     def open(self, path):
         Path(path).mkdir(parents=True, exist_ok=True)
         tlg_run.open_external(path)
+
+    def import_save(self):
+        """Import save (issue #205): the newest save in a picked folder, of an older version or shadPS4."""
+        title = self.t('import_save').rstrip('…')
+        if self.process or savemanager.game_running():
+            messagebox.showinfo(title, self.t('already'))
+            return
+        folder = filedialog.askdirectory(title=title, initialdir=str(Path.home()))
+        if not folder:
+            return
+        data = tlg_run.user_dir()
+        serial = tlg_run.game_serial(self.settings['game_dir'])
+        source = savemanager.find_memory_save(folder, serial, exclude=data)
+        if source is None:
+            messagebox.showinfo(title, self.t('import_save_none', serial=serial))
+            return
+
+        def date(path):
+            return time.strftime('%Y-%m-%d %H:%M', time.localtime(path.stat().st_mtime))
+
+        question = self.t('import_save_ask', date=date(source), path=source)
+        current = data / 'savedata' / '1' / (serial + savemanager.MEMORY_SUFFIX) / 'memory.dat'
+        if current.is_file():
+            question += '\n\n' + self.t('import_save_replaces', date=date(current))
+        if not messagebox.askyesno(title, question):
+            return
+        try:
+            savemanager.import_memory_save(data, source, serial)
+        except (savemanager.SaveError, OSError) as error:
+            messagebox.showerror(title, self.t('import_save_failed', error=error))
+            return
+        messagebox.showinfo(title, self.t('import_save_done'))
 
     def clear_cache(self):
         """Clear shader cache: asks first, never while the game runs; shows how much was freed."""

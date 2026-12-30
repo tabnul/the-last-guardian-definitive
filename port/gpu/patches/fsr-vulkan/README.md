@@ -3,8 +3,9 @@
 The submodule points at upstream FireBurn/UniversalScalers-Vulkan (`c64f093`). `build.sh` applies the
 patches here to its working tree when they are not applied yet:
 
-- `0001-...`: `TLG_FSR4_PROFILE` (GPU time per FSR 4 pass) and `TLG_FSR4_STATS` (driver
-  statistics of each pass) in the FSR 4 v07 provider.
+- `0001-...`: `FfxFsr4VkCreateInfo.diagnostics` in the FSR 4 v07 provider: the GPU time of each
+  pass, as text. The library reads no environment: the game sets the bit from `TLG_FSR4_PROFILE`
+  (`arico/output/native_vkb_fsr4.cpp`). `build.sh` replaces the earlier forms of this patch.
 - `0002-...`: `#include <mutex>` in the FFX Vulkan backend; libc++ (the Windows MSYS2 CLANG64
   build) does not include it transitively.
 - `0003-...`: the rest of the standard includes the FFX 1.1.4 SDK relies on being pulled in

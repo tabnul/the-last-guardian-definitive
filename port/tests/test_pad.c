@@ -18,7 +18,7 @@ void tlggpu_overlay_notice(const char *text, float seconds) { (void)text; (void)
 /* Photo mode (GPU library) never takes the sticks here. */
 static uint8_t photo_seen[4]; /* what photo mode was shown (issue 351: the player's stick, before the hand-over) */
 int tlggpu_photo_takes_pad(uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry) { photo_seen[0]=lx; photo_seen[1]=ly; photo_seen[2]=rx; photo_seen[3]=ry; return 0; }
-/* The window's mouse (gpu/shim/window.cpp), driven by the test. */
+/* The window's mouse (platform/window/window.cpp), driven by the test. */
 static TlgGpuMouse test_mouse;
 void tlggpu_mouse_take(TlgGpuMouse *m) {
     *m=test_mouse;
@@ -27,6 +27,8 @@ void tlggpu_mouse_take(TlgGpuMouse *m) {
 }
 static int deck_echo;
 int tlggpu_deck_echo(void) { return deck_echo; }
+static int rumble=1;
+int tlggpu_rumble(void) { return rumble; }
 static TlgGpuInputSettings test_input={1,0,1.0f,""};
 void tlggpu_input_settings(TlgGpuInputSettings *s) { *s=test_input; }
 uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *name) {
@@ -50,6 +52,12 @@ static PadData read_pad(void) {
 static int touch_at(const PadData *d, int x) {
     return d->touch_count==1 && d->touches[0].x==x && d->touches[0].y==471;
 }
+/* The rumble strength the (virtual) controller received last. */
+static int rumble_low=-1, rumble_high=-1;
+static bool SDLCALL take_rumble(void *data, Uint16 low, Uint16 high) {
+    (void)data; rumble_low=low; rumble_high=high;
+    return true;
+}
 static void pump(void) { SDL_UpdateJoysticks(); SDL_UpdateGamepads(); }
 
 int main(void) {
@@ -68,7 +76,7 @@ int main(void) {
 
     /* A click without a touch surface (Back, Tab, Backspace, the pad file) plays like a finger:
      * the touch comes first, the button CLICK_LEAD_US later, and the touch stays CLICK_TAIL_US
-     * after the release. Games can act on the release of a left click with the finger still
+     * after the release. The game can act on the release of a left click with the finger still
      * down; a touch that appears and vanishes with the button is ignored. */
     inject(path,"cross l3 touchpad_left");
     PadData data=read_pad();
@@ -146,6 +154,7 @@ int main(void) {
     desc.product_id=0x6189;
     desc.ntouchpads=1;
     desc.touchpads=&touch;
+    desc.Rumble=take_rumble;
     SDL_JoystickID id=SDL_AttachVirtualJoystick(&desc);
     assert(id!=0);
     SDL_Joystick *joystick=SDL_OpenJoystick(id);
@@ -205,6 +214,14 @@ int main(void) {
     usleep(220000);
     data=read_pad();
     assert(data.buttons==0 && data.touch_count==0);
+    /* Rumble (issue #194): the game's strength arrives; off stops a running one and lets nothing through. */
+    static const uint8_t strong[2]={255,128}, weak[2]={10,20};
+    assert(pad_vibration(1,strong)==0 && rumble_low==65535 && rumble_high==128*257);
+    rumble=0;
+    assert(pad_vibration(1,strong)==0 && rumble_low==0 && rumble_high==0);
+    assert(pad_vibration(1,weak)==0 && rumble_low==0 && rumble_high==0);
+    rumble=1;
+    assert(pad_vibration(1,weak)==0 && rumble_low==10*257 && rumble_high==20*257);
     SDL_CloseJoystick(joystick);
     if (gamepad) SDL_CloseGamepad(gamepad);
     gamepad=NULL;

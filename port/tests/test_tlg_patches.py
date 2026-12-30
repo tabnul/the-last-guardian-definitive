@@ -11,7 +11,7 @@ def text_with(names, expected=True):
     text = bytearray(t.TEXT_SIZE)
     for name in names:
         for address, original, _, _ in t.PATCHES[name]:
-            offset = address - t.GHIDRA_BASE
+            offset = address - t.IMAGE_BASE
             text[offset:offset + len(original)] = original if expected else b'\xcc' * len(original)
     return text
 
@@ -126,10 +126,10 @@ if __name__ == '__main__':
 def resolution_elf(expected=True, guide=None):
     """An ELF whose one PT_LOAD maps image offset 0 up to the mode table, with the bytes the
     resolution patches expect (or other bytes) in place; `guide`: bytes at GUIDE_LIST."""
-    size = t.RESOLUTION_ENTRY - t.GHIDRA_BASE + 0x100
+    size = t.RESOLUTION_ENTRY - t.IMAGE_BASE + 0x100
     image = bytearray(size)
     if guide:
-        image[t.GUIDE_LIST - t.GHIDRA_BASE:t.GUIDE_LIST - t.GHIDRA_BASE + len(guide)] = guide
+        image[t.GUIDE_LIST - t.IMAGE_BASE:t.GUIDE_LIST - t.IMAGE_BASE + len(guide)] = guide
     for address, original in ((t.RESOLUTION_ENTRY, t.RESOLUTION_EXPECTED),
                                (t.HOR_PLUS_CALL, t.HOR_PLUS_CALL_EXPECTED),
                                (t.HOR_PLUS_BLOCK, t.HOR_PLUS_BLOCK_EXPECTED),
@@ -139,7 +139,7 @@ def resolution_elf(expected=True, guide=None):
                                (t.GARLIC_SIZE, t.GARLIC_SIZE_EXPECTED),
                                (t.GARLIC_PRO_LEA, t.GARLIC_PRO_LEA_EXPECTED),
                                *t.GARLIC_PRO_CMOVES):
-        offset = address - t.GHIDRA_BASE
+        offset = address - t.IMAGE_BASE
         image[offset:offset + len(original)] = original if expected else b'\xcc' * len(original)
     return plain_elf(image)
 
@@ -158,7 +158,7 @@ class ResolutionPatchTests(unittest.TestCase):
 
     def test_gpu_heap(self):
         (offset, data, _), = t.garlic_writes(resolution_elf())
-        self.assertEqual(offset, t.GARLIC_SIZE - t.GHIDRA_BASE)
+        self.assertEqual(offset, t.GARLIC_SIZE - t.IMAGE_BASE)
         self.assertEqual(data, bytes.fromhex('41bf') + struct.pack('<I', (2816 + t.GARLIC_EXTRA_MB) << 20))
         with self.assertRaises(ValueError):
             t.garlic_writes(resolution_elf(expected=False))
@@ -167,10 +167,10 @@ class ResolutionPatchTests(unittest.TestCase):
         writes = t.garlic_writes(resolution_elf(), above_4g=True)
         self.assertEqual(len(writes), 2 + len(t.GARLIC_PRO_CMOVES))
         self.assertIn(f'-> {2816 + t.GARLIC_EXTRA_MB + t.GARLIC_ABOVE_4G_MB} MB', writes[0][2])
-        self.assertEqual(writes[1][0], t.GARLIC_PRO_LEA - t.GHIDRA_BASE)
+        self.assertEqual(writes[1][0], t.GARLIC_PRO_LEA - t.IMAGE_BASE)
         self.assertEqual(writes[1][1][3:], struct.pack('<I', t.GARLIC_ABOVE_4G_MB << 20))
         for (address, _), (offset, data, what) in zip(t.GARLIC_PRO_CMOVES, writes[2:]):
-            self.assertEqual(offset, address - t.GHIDRA_BASE)
+            self.assertEqual(offset, address - t.IMAGE_BASE)
             self.assertEqual(data, bytes.fromhex('0f1f4000'))
             self.assertTrue(what.startswith('garlic above 4 GiB: '))
 
@@ -192,11 +192,11 @@ class ResolutionPatchTests(unittest.TestCase):
         writes = t.resolution_writes(resolution_elf(), (3840, 1600))
         offsets = {offset: data for offset, data, _ in writes}
         self.assertEqual(len(writes), 6)
-        self.assertEqual(offsets[t.UI_SIZE - t.GHIDRA_BASE], struct.pack('<4i', 2592, 1080, 2592, 1080))
-        self.assertEqual(offsets[t.GUIDE_SCALE - t.GHIDRA_BASE],
+        self.assertEqual(offsets[t.UI_SIZE - t.IMAGE_BASE], struct.pack('<4i', 2592, 1080, 2592, 1080))
+        self.assertEqual(offsets[t.GUIDE_SCALE - t.IMAGE_BASE],
                          struct.pack('<4f', 1 / 2592, 1 / 1080, -32, 16 / 2592))
-        self.assertEqual(offsets[t.SUBTITLE_SCALE - t.GHIDRA_BASE], struct.pack('<2f', 1 / 2592, 1 / 1080))
-        block = offsets[t.HOR_PLUS_BLOCK - t.GHIDRA_BASE]
+        self.assertEqual(offsets[t.SUBTITLE_SCALE - t.IMAGE_BASE], struct.pack('<2f', 1 / 2592, 1 / 1080))
+        block = offsets[t.HOR_PLUS_BLOCK - t.IMAGE_BASE]
         self.assertEqual(len(block), len(t.HOR_PLUS_BLOCK_EXPECTED))
         self.assertIn(struct.pack('<f', 1600 / 3840), block)
 
@@ -206,12 +206,12 @@ class ResolutionPatchTests(unittest.TestCase):
         writes = t.resolution_writes(resolution_elf(), (1920, 1200), tall_ui=True)
         offsets = {offset: data for offset, data, _ in writes}
         self.assertEqual(len(writes), 6)
-        self.assertEqual(offsets[t.UI_SIZE - t.GHIDRA_BASE], struct.pack('<4i', 1920, 1200, 1920, 1200))
-        self.assertEqual(offsets[t.GUIDE_SCALE - t.GHIDRA_BASE],
+        self.assertEqual(offsets[t.UI_SIZE - t.IMAGE_BASE], struct.pack('<4i', 1920, 1200, 1920, 1200))
+        self.assertEqual(offsets[t.GUIDE_SCALE - t.IMAGE_BASE],
                          struct.pack('<4f', 1 / 1920, 1 / 1200, -32, 16 / 1920))
-        self.assertEqual(offsets[t.SUBTITLE_SCALE - t.GHIDRA_BASE], struct.pack('<2f', 1 / 1920, 1 / 1200))
+        self.assertEqual(offsets[t.SUBTITLE_SCALE - t.IMAGE_BASE], struct.pack('<2f', 1 / 1920, 1 / 1200))
         # the launcher reads the applied canvas from the end of this line (TLG_UI_CANVAS)
-        what = next(w for o, _, w in writes if o == t.UI_SIZE - t.GHIDRA_BASE)
+        what = next(w for o, _, w in writes if o == t.UI_SIZE - t.IMAGE_BASE)
         self.assertTrue(what.startswith('UI: ') and ' canvas 1920x1080 -> ' in what)
         self.assertEqual(what.split()[-1], '1920x1200')
         # 16:9 gets nothing from it
@@ -248,8 +248,8 @@ class GuideListTests(unittest.TestCase):
     FAKE = bytes(range(256)) + bytes(range(192))
 
     def elf(self, original=None):
-        image = bytearray(t.GUIDE_LIST - t.GHIDRA_BASE + t.GUIDE_LIST_SIZE + 0x10)
-        offset = t.GUIDE_LIST - t.GHIDRA_BASE
+        image = bytearray(t.GUIDE_LIST - t.IMAGE_BASE + t.GUIDE_LIST_SIZE + 0x10)
+        offset = t.GUIDE_LIST - t.IMAGE_BASE
         image[offset:offset + t.GUIDE_LIST_SIZE] = original or self.FAKE
         return plain_elf(image)
 
@@ -282,7 +282,7 @@ class GuideListTests(unittest.TestCase):
             writes = t.guide_list_writes(self.elf(), ui_width)
             self.assertEqual(len(writes), 1)
             offset, data, _ = writes[0]
-            self.assertEqual(offset, t.GUIDE_LIST - t.GHIDRA_BASE)
+            self.assertEqual(offset, t.GUIDE_LIST - t.IMAGE_BASE)
             self.assertEqual(len(data), t.GUIDE_LIST_SIZE)
             at = t.GUIDE_LIST_SHIFT_AT
             self.assertEqual(struct.unpack('<f', data[at:at + 4])[0], ui_width - 1920)
@@ -290,7 +290,7 @@ class GuideListTests(unittest.TestCase):
 
     def test_only_wider_frames_with_the_flag(self):
         elf = resolution_elf(guide=self.FAKE)
-        guide = t.GUIDE_LIST - t.GHIDRA_BASE
+        guide = t.GUIDE_LIST - t.IMAGE_BASE
         writes = t.resolution_writes(elf, (2560, 1080), wide_hint=True)
         self.assertEqual(writes[:-1], t.resolution_writes(elf, (2560, 1080)))
         self.assertEqual(writes[-1][0], guide)
@@ -324,12 +324,9 @@ class GuideListTests(unittest.TestCase):
         import tlg_run
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop('TLG_VKB_UI_HINT_EDGE', None)
-            os.environ.pop('TLG_VKB', None)  # backend_on() reads it first
-            self.assertTrue(tlg_run.hint_edge({'renderer': 'vulkan'}))
-            self.assertFalse(tlg_run.hint_edge({'renderer': 'default'}))
-            self.assertTrue(tlg_run.hint_edge({}))   # no choice stored: the Arico Engine, the default (owner 2026-12-25)
+            self.assertTrue(tlg_run.hint_edge())
             os.environ['TLG_VKB_UI_HINT_EDGE'] = '0'
-            self.assertFalse(tlg_run.hint_edge({'renderer': 'vulkan'}))
+            self.assertFalse(tlg_run.hint_edge())
 
     def test_other_bytes_are_refused(self):
         with self.assertRaises(ValueError):

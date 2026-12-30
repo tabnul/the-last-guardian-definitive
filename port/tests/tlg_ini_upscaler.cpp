@@ -4,7 +4,7 @@
 // (tlg_run.loaded_upscaler): ninja -C out/gpu tlg-ini-upscaler.
 #include <cstdio>
 #include <cstdlib>
-#include "tlg_settings.h"
+#include "platform/settings/tlg_settings.h"
 
 #ifdef _WIN32
 static int setenv(const char* name, const char* value, int) { return _putenv_s(name, value); }

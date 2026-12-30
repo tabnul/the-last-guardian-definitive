@@ -45,12 +45,12 @@ BURST = 3
 RETAKES = 2          # extra takes of a scene whose picture differs, and tries again after harness trouble
 BUILT = os.path.join(PORT, "out", "tlg-probe.exe")     # what build.sh made
 PROBE = os.path.join(INSTALL, "out", "tlg-probe.exe")  # the same program without debug information, as package.sh ships it
-HOOKS = os.path.join(PORT, "gpu", "native", "data", "CUSA03627.hooks.json")
+HOOKS = os.path.join(PORT, "arico", "binding", "data", "CUSA03627.hooks.json")
 SHOT_ENV = {"SHOT_EXPOSURE_S": "4", "SHOT_TRICO": "away", "SHOT_BURST": str(BURST), "SHOT_FREEZE": "pause"}
 # the default log level, like every sweep before
 GAME_ENV = ["TLG_DEBUG_SERVER_PORT=8790"]
 # the gate's own tlg.ini, written before every take (the player's file is never touched)
-INI = {"renderer": "vulkan", "display_mode": "fullscreen", "audio_mute": "1", "texture_pack": "off", "hdr": "0",
+INI = {"display_mode": "fullscreen", "audio_mute": "1", "texture_pack": "off", "hdr": "0",
        "frame_generation": "0", "aa_row": "1", "dlaa": "1", "upscaler": "dlss", "preset": "0", "vsync": "0",
        "show_fps": "0"}
 MUST_STAY = ("audio_mute", "texture_pack", "dlaa", "hdr", "frame_generation")
@@ -153,7 +153,7 @@ def build_id():
 def newer_sources():
     """Engine sources changed after the build."""
     limit, found = os.path.getmtime(BUILT), []
-    for top in ("src", "gpu"):
+    for top in ("src", "gpu", "arico", "platform", "ui", "app", "tools/shader-build"):
         for folder, dirs, files in os.walk(os.path.join(PORT, top)):
             dirs[:] = [d for d in dirs if d not in ("third_party", "build", "__pycache__", ".git")]
             found += [os.path.join(folder, f) for f in files
@@ -267,10 +267,10 @@ def private_home():
     keep = {k: v for k, v in s.items() if k in ("game_dir", "system_lib_dir", "gpu_id") or re.search(r"_20\d\d_\d\d$", k)}
     if not os.path.isdir(keep.get("game_dir", "")):
         stop(f"{theirs}: game_dir is not a folder")
-    keep.update(renderer="vulkan", display_mode="Fullscreen", resolution=SIZE, frame_rate="unlocked", vsync=False,
+    keep.update(display_mode="Fullscreen", resolution=SIZE, frame_rate="unlocked", vsync=False,
                 game_language="en", ui_language="en", skip_logos=True, auto_continue=False, update_check=False,
-                menu_music=False, native_audio=True, level_select=True, gpu_readbacks="2", vram_budget_mb=7000,
-                show_fps=False, texpack_dir=os.path.join(WORK, "no-texture-pack"), arico_notice_shown=True)
+                menu_music=False, native_audio=False, level_select=True,
+                show_fps=False, texpack_dir=os.path.join(WORK, "no-texture-pack"), classic_notice_shown=True)
     os.makedirs(os.path.dirname(mine), exist_ok=True)
     os.makedirs(user, exist_ok=True)
     write_json(mine, keep)

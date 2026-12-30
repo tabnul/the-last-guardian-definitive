@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import timeline_report as tr  # noqa: E402
 
 STEP_NS = 100_000_000
-COLORS = {'raster thread': '#d9534f', 'command processor': '#f0ad4e', 'encoder thread': '#5bc0de', 'game render thread': '#5cb85c', 'game workers (sum / cores)': '#9370db',
+COLORS = {'game workers (sum / cores)': '#9370db',
           'GPU busy': '#337ab7',
           # the Vulkan backend's threads
           'render (ps4render)': '#5cb85c', 'submit thread': '#8a8a8a', 'resolver (vkb:Recorder)': '#f0ad4e', 'recorders (sum)': '#d9534f', 'present': '#5bc0de',
@@ -77,14 +77,9 @@ def main():
     steps = max(int((t1 - t0) // STEP_NS), 1)
     xs = (np.arange(steps) + 0.5) * STEP_NS / 1e9
     cpu = ev[ev['type'] == tr.T_CPU]
-    # the Vulkan backend's threads when it ran (the game's render thread captures, the recorder resolves, the recording threads record), else the PS4 path's stages
-    backend = any(n.startswith('vkb:') for n in names.values())
-    if backend:
-        groups = {'render (ps4render)': ['ps4render'], 'submit thread': ['ps4render_submi', 'ps4render_submitDone'], 'resolver (vkb:Recorder)': ['vkb:Recorder'],
-                  'recorders (sum)': ['vkb:Record1', 'vkb:Record2'], 'present': ['tlg:Present', 'shadPS4:PresentThread'], 'completion': ['vkb:Completion']}
-    else:
-        groups = {'raster thread': ['shadPS4:GpuRaster'], 'command processor': ['shadPS4:GpuCommandProcessor'], 'encoder thread': ['shadPS4:GpuEncoder'],
-                  'game render thread': ['ps4render']}
+    # the game's render thread captures, the recorder resolves, the recording threads record
+    groups = {'render (ps4render)': ['ps4render'], 'submit thread': ['ps4render_submi', 'ps4render_submitDone'], 'resolver (vkb:Recorder)': ['vkb:Recorder'],
+              'recorders (sum)': ['vkb:Record1', 'vkb:Record2'], 'present': ['tlg:Present', 'tlg:Screen'], 'completion': ['vkb:Completion']}
     cpu_lines = []
 
     def busy_of(ids):
@@ -113,7 +108,7 @@ def main():
         cpu_lines.append((label, busy_of([t for t, n in names.items() if n in thread_names])))
     worker_ids = [t for t, n in names.items() if n.startswith('workerThread')]
     if worker_ids:
-        cpu_lines.append(('workers (sum / cores)' if backend else 'game workers (sum / cores)', busy_of(worker_ids) / len(worker_ids)))
+        cpu_lines.append(('workers (sum / cores)', busy_of(worker_ids) / len(worker_ids)))
 
     # GPU busy per 100 ms step (passes and dispatches)
     gp = ev[ev['type'] == tr.T_GPU_PASS]

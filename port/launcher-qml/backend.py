@@ -31,35 +31,33 @@ LANGUAGE_NAMES = {
 DISPLAY = [("Fullscreen", "Fullscreen"), ("Borderless", "Borderless"), ("Windowed", "Window")]
 FRAME_RATES = [("30", "30"), ("60", "60"), ("120", "120"), ("unlocked", "Max")]
 # Anti-aliasing: the plain (non-AI) ones. tlg.ini holds them as dlaa=0 + game_smaa (the game's own SMAA, or none) and dlaa=1 + upscaler=taa
-# (the port's TAA). Off = no AA at all on both renderers (Classic clears the game's SMAA; the new engine runs the engine's own "no AA" mode 0).
+# (the port's TAA). Off = no AA at all (the game engine's own "no AA" mode 0).
 AA_PLAIN = [("off", "Off"), ("smaa", "SMAA"), ("taa", "TAA")]
 # Upscaler: the AI / temporal upscalers (dlaa=1 + upscaler=dlss / fsr3 / fsr4). While one runs the plain anti-aliasing is off: the upscaler is the AA.
-# FSR 3.1 and FSR 4 are two choices (owner 2026-12-09): both renderers run FSR 4 (the Vulkan renderer's native_vkb_fsr4.cpp, Classic's vk_fsr4.cpp)
+# FSR 3.1 and FSR 4 are two choices (owner 2026-12-09; arico/output/native_vkb_fsr4.cpp)
 UPSCALERS = [("off", "Off"), ("dlss", "DLSS"), ("fsr3", "FSR 3.1"), ("fsr4", "FSR 4")]
 PRESETS = [("0", "DLAA"),("1", "Quality"), ("2", "Balanced"), ("3", "Performance"), ("4", "Ultra performance")]
-RENDERERS = [("default", "Classic"), ("vulkan", "Vulkan")]
 # Frame generation (tlg.ini frame_generation: 0 off, 1 DLSS, 2 FSR, as the in-game menu): one made-up image between two game frames. Options carry a
 # third and fourth item when they can be greyed: usable, and why not (the files they need are missing)
 FRAME_GENERATION = [("0", "Off"), ("1", "DLSS"), ("2", "FSR")]
-# NVIDIA Reflex (settings.json reflex -> TLG_REFLEX, Vulkan renderer only): Auto = on while DLSS frame generation runs
+# NVIDIA Reflex (settings.json reflex -> TLG_REFLEX): Auto = on while DLSS frame generation runs
 REFLEX = [("auto", "Auto"), ("on", "On"), ("boost", "Boost"), ("off", "Off")]
 # Graphics quality (owner 2026-12-09, launcher only): one row that sets the shadows and textures together, in tlg.ini keys the game reads at the
-# start (tlg_settings.cpp). The game's Lua applies the lite shadows and grass, so they work on both renderers; the Vulkan
-# renderer reads the texture filtering (issue 42); shadow resolution: the engine's own shadowMapSize on the Vulkan renderer (native_scene_cull.cpp), image enlarging on Classic. High = the defaults (a fresh tlg.ini).
+# start (tlg_settings.cpp). The game's Lua applies the lite shadows; the renderer reads the texture filtering
+# (issue 42); shadow resolution is the engine's own shadowMapSize (native_scene_cull.cpp). High = the defaults (a fresh tlg.ini).
 # Any other mix (changed in the in-game menu) shows as Custom.
-QUALITY_KEYS = ("shadow_lite", "grass_smooth", "aniso", "shadow_scale")
-QUALITY_DEFAULTS = {"shadow_lite": 0, "grass_smooth": 1, "aniso": 16, "shadow_scale": 1}
+QUALITY_KEYS = ("shadow_lite", "aniso", "shadow_scale")
+QUALITY_DEFAULTS = {"shadow_lite": 0, "aniso": 16, "shadow_scale": 1}
 QUALITY = [
-    ("low", "Low", {"shadow_lite": 1, "grass_smooth": 0, "aniso": 4, "shadow_scale": 1}),
-    ("medium", "Medium", {"shadow_lite": 0, "grass_smooth": 1, "aniso": 8, "shadow_scale": 1}),
+    ("low", "Low", {"shadow_lite": 1, "aniso": 4, "shadow_scale": 1}),
+    ("medium", "Medium", {"shadow_lite": 0, "aniso": 8, "shadow_scale": 1}),
     ("high", "High", dict(QUALITY_DEFAULTS)),
     ("ultra", "Ultra", {**QUALITY_DEFAULTS, "shadow_scale": 2}),
 ]
-# Three of them also have their own row (Advanced settings): key -> [(value, label), ...]. Changing one may turn the quality to Custom
+# Two of them also have their own row (Advanced settings): key -> [(value, label), ...]. Changing one may turn the quality to Custom
 QUALITY_ROWS = {
     "shadow_scale": [("0", "Low (1024)"), ("1", "Medium (2048)"), ("2", "High (4096)")],
     "aniso": [("0", "Game"), ("2", "2×"), ("4", "4×"), ("8", "8×"), ("16", "16×")],
-    "grass_smooth": [("0", "Every 4th frame (game)"), ("1", "Every frame")],
 }
 # keys kept in tlg.ini (the game's own file, also changed by the in-game menu); everything else is in settings.json
 INI_KEYS = ("aa", "upscaler", "preset", "frame_generation")
@@ -80,6 +78,7 @@ class Launcher(QObject):
     def __init__(self):
         super().__init__()
         self.settings = tlg_run.load_settings()
+        self._classic_notice = self._classic_notice_text()
         self._status = ""
         self._busy = False
         self._point = ""          # developer tools: a start point for the next Play ('' = from the save)
@@ -167,6 +166,21 @@ class Launcher(QObject):
     pictures = Property("QVariantList", _get_pictures, notify=artChanged)
     papers = Property("QVariantList", _get_papers, notify=artChanged)     # each picture's paper colour (its top-left pixel)
     mask = Property(str, _get_mask, notify=artChanged)
+
+    # ---------------------------------------------------------------- the one-time notice for players who had the Classic Engine picked
+    def _classic_notice_text(self):
+        if os.environ.get("TLG_LAUNCHER_NOTICE") == "0" or not tlg_run.classic_notice_pending(self.settings):
+            return ""
+        return ("The Classic Engine is no longer part of the port. The game now runs on the Arico Engine. Your other settings stay as they were."
+                "\n\nIf something looks wrong or runs badly, please report it with the log, so it can be fixed. The last release with the "
+                f"Classic Engine is {tlg_run.LAST_CLASSIC_RELEASE}.")
+
+    classicNotice = Property(str, lambda self: self._classic_notice, constant=True)     # '' = nothing to show
+
+    @Slot()
+    def classicNoticeSeen(self):
+        self.settings["classic_notice_shown"] = True
+        tlg_run.save_settings(self.settings)
 
     # ---------------------------------------------------------------- state for QML
     def _get_status(self): return self._status
@@ -320,13 +334,9 @@ class Launcher(QObject):
             return {"aa_row": 1, "dlaa": 1, "upscaler": "taa", "game_smaa": 1}
         return {"aa_row": 1, "dlaa": 0, "game_smaa": 0 if choice == "off" else 1}
 
-    def _renderer(self):
-        r = str(self.settings.get("renderer", tlg_run.DEFAULT_SETTINGS.get("renderer", "default")))
-        return r if r in ("default", "vulkan") else "default"
-
     def _fsr4_option(self):
         """FSR 4, greyed out while it cannot run: its model files (fsr4_shaders) are missing, or the game's last check of the graphics card
-        (tlg.ini fsr4_supported, written by both renderers) said no. No check yet (a fresh tlg.ini): offered. The game falls back to FSR 3.1
+        (tlg.ini fsr4_supported) said no. No check yet (a fresh tlg.ini): offered. The game falls back to FSR 3.1
         itself when FSR 4 fails, so a greyed choice is only a hint."""
         if not tlg_run.fsr4_installed():
             return ["fsr4", "FSR 4", False, "the FSR 4 model files (fsr4_shaders) are not next to the launcher"]
@@ -363,6 +373,8 @@ class Launcher(QObject):
         if key == "hdr":
             # tlg.ini hdr (on by default, as the game: TlgSettings hdr{true}); the game outputs HDR10 only while Windows HDR is on for the screen
             return tlg_run.ini_int(self._ini(), "hdr", 1) != 0
+        if key == "rumble":
+            return tlg_run.ini_int(self._ini(), "rumble", 1) != 0
         if key == "graphics_quality":
             return self._quality()
         if key in QUALITY_ROWS:
@@ -388,6 +400,10 @@ class Launcher(QObject):
         if key == "hdr":
             path = tlg_run.user_dir() / "tlg.ini"; path.parent.mkdir(parents=True, exist_ok=True)
             tlg_run.update_ini(path, {"hdr": 1 if val else 0})
+            return
+        if key == "rumble":
+            path = tlg_run.user_dir() / "tlg.ini"; path.parent.mkdir(parents=True, exist_ok=True)
+            tlg_run.update_ini(path, {"rumble": 1 if val else 0})
             return
         if key == "graphics_quality":
             wanted = next((w for value, _name, w in QUALITY if value == str(val)), None)
@@ -435,8 +451,8 @@ class Launcher(QObject):
             self.refresh_status(); self.valuesChanged.emit(); self.load_art()
         if key == "game_language":
             self.artChanged.emit()          # Japanese shows the Japanese title
-        if key in ("resolution", "frame_rate", "renderer"):
-            self._bump()                    # the upscaling row's render sizes follow the output size; frame generation is off at 30 FPS; Reflex is Vulkan only
+        if key in ("resolution", "frame_rate"):
+            self._bump()                    # the upscaling row's render sizes follow the output size; frame generation is off at 30 FPS
 
     @Slot(str, result="QVariantList")
     def options(self, key):
@@ -451,7 +467,7 @@ class Launcher(QObject):
                 if value == "dlss":
                     rows.append(self._needs_files(value, name, tlg_run.DLSS_FILES))
                 elif value == "fsr3":
-                    rows.append([value, f"FSR {tlg_run.FSR_VERSION.get(self._renderer(), '3.1')}" if self._renderer() == "vulkan" else name])
+                    rows.append([value, f"FSR {tlg_run.FSR_VERSION}"])
                 elif value == "fsr4":
                     rows.append(self._fsr4_option())
                 else:
@@ -461,9 +477,6 @@ class Launcher(QObject):
         if key == "graphics_quality":
             rows = [[value, name] for value, name, _w in QUALITY]
             return rows + [["custom", "Custom"]] if self._quality() == "custom" else rows
-        if key == "shadow_scale" and self._renderer() != "vulkan":
-            # the Classic Engine has no 1024 shadow maps (it keeps 2048 for them)
-            return [[v, name, v != "0", "Arico Engine only" if v == "0" else ""] for v, name in QUALITY_ROWS[key]]
         if key in QUALITY_ROWS: return [list(x) for x in QUALITY_ROWS[key]]
         if key == "frame_generation":
             rows = []
@@ -471,7 +484,7 @@ class Launcher(QObject):
                 if value == "1":
                     rows.append(self._needs_files(value, name, tlg_run.DLSS_FG_FILES))
                 elif value == "2":
-                    rows.append([value, f"FSR {tlg_run.FSR_VERSION.get(self._renderer(), '3.1')}"])
+                    rows.append([value, f"FSR {tlg_run.FSR_VERSION}"])
                 else:
                     rows.append([value, name])
             return rows
@@ -486,7 +499,6 @@ class Launcher(QObject):
                 render = tlg_run.render_resolution(size, int(value))
                 rows.append([value, f"{name}  ·  {render.replace('x', ' × ')}" if render else f"{name}  ·  {size.replace('x', ' × ')}"])
             return rows
-        if key == "renderer": return [list(x) for x in RENDERERS]
         if key == "resolution": return [[r, tlg_run.resolution_label(r).replace(" (16:9)", "")] for r in tlg_run.RESOLUTIONS]
         if key == "game_language":
             return [[k, LANGUAGE_NAMES.get(k, k)] for k in tlg_run.game_language_choices(self.settings)]

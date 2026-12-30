@@ -319,6 +319,7 @@ static void test_envelope_and_events(void) {
     setup_sampler(v, 0x12, 1, 48000, 0);
     add_blocks(v, pcm, &loop, 1);
     envelope(v, NULL, 0, 0);
+    patch(v, 0, g.submixer);   /* the setup cleared it */
     event(v, 0);
     render(&g);
     event(v, 4);
@@ -590,14 +591,15 @@ static void i3dl2(uintptr_t voice, float wet, float dry, int32_t room, int32_t r
     param(voice, 0x20010001, &p, sizeof(p));
 }
 static void test_reverb(void) {
-    for (int pass = 0; pass < 2; ++pass) {
-        float decay = pass ? 2.5f : 1.0f;
+    double level[3];
+    for (int pass = 0; pass < 3; ++pass) {   /* 0 and 1: decay times; 2: as 0 with a low diffusion */
+        float decay = pass == 1 ? 2.5f : 1.0f;
         Graph g = graph_new(1);
         uint8_t option[0x88] = {0};
         uintptr_t rv;
         CHECK(rack_create(g.system, 0x2001, option, NULL, &rv) == 0, "reverb rack");
         u32s(rv, 0x20010000, 8, 8);
-        i3dl2(rv, 1, 0, 0, 0, 0, decay, 1.0f, -10000, 0.01f, 0, 0.01f, 100, 100, 5000);
+        i3dl2(rv, 1, 0, 0, 0, 0, decay, 1.0f, -10000, 0.01f, 0, 0.01f, pass == 2 ? 30 : 100, 100, 5000);
         event(rv, 0);
         patch(rv, 0, g.mastering);
         uintptr_t v;
@@ -629,8 +631,43 @@ static void test_reverb(void) {
         printf("reverb decayTime %.1f s: measured T60 %.2f s, LFE sum %.3g, FC sum %.3g\n", decay, t60, lfe, fc);
         CHECK(fabs(t60 - decay) < 0.25 * decay, "reverb decay time");
         CHECK(lfe == 0.0 && fc > 0.0, "reverb channels");
+        level[pass] = 0;
+        for (uint32_t i = 0; i < GRAIN * RENDERS; ++i) level[pass] += ch[0][i] * ch[0][i];
         system_destroy(g.system, NULL);
     }
+    /* The console module: the comb filters add up at weight 1, whatever the decay time and the diffusion. */
+    printf("reverb energy: decay 1.0 s %.3f, 2.5 s %.3f, diffusion 30 %.3f\n", level[0], level[1], level[2]);
+    CHECK(level[1] > 1.8 * level[0], "a longer decay carries more energy");
+    CHECK(fabs(db(sqrt(level[2] / level[0]))) < 0.5, "diffusion leaves the reverb level alone");
+}
+/* A voice that is set up again starts without the connections of its last sound (#90: an old one kept
+ * feeding a reverb). */
+static void test_setup_clears_ports(void) {
+    static float ones[GRAIN * 8];
+    for (uint32_t i = 0; i < GRAIN * 8; ++i) ones[i] = 0.05f;
+    double peak[2];
+    Graph g = graph_new(1);
+    uintptr_t v;
+    voice_handle(g.sampler, 3, &v);
+    for (int sound = 0; sound < 2; ++sound) {
+        Block b = {0, sizeof(ones), 0, 0, GRAIN * 8, 0, 0};
+        setup_sampler(v, 0x18, 1, 48000, 0);
+        add_blocks(v, ones, &b, 1);
+        matrix(v, 0, front_left, 8);
+        u32s(v, 3, 0, 0);
+        u32s(v, 3, 1, 0);
+        patch(v, 0, g.submixer);
+        if (!sound) patch(v, 1, g.submixer);   /* only the first sound uses output 1 */
+        event(v, 0);
+        peak[sound] = 0;
+        for (int r = 0; r < 40; ++r) {
+            render(&g);
+            for (uint32_t i = 0; i < GRAIN; ++i) if (fabs(out8[i * 8]) > peak[sound]) peak[sound] = fabs(out8[i * 8]);
+        }
+    }
+    printf("voice used twice: %.4f with two outputs, then %.4f with one\n", peak[0], peak[1]);
+    CHECK(peak[1] > 0 && fabs(peak[1] / peak[0] - 0.5) < 0.02, "a setup clears the old connections");
+    system_destroy(g.system, NULL);
 }
 
 static void test_custom(void) {
@@ -673,6 +710,7 @@ static void test_custom(void) {
     param(cr, 0x40001d00, &d, sizeof(d));
     setup_sampler(v, 0x18, 1, 48000, 0);
     add_blocks(v, click, &b, 1);
+    patch(v, 0, cr);   /* the setup cleared it */
     event(v, 0);
     capture(&g, fl, 4, 0);
     at = 0;
@@ -684,7 +722,7 @@ static void test_custom(void) {
 
 static void test_envelope_curves(void) {
     /* Curve 3 (S-curve) is halfway at the middle of its duration; curve 1 starts slowly. */
-    static const struct { uint32_t curve; double want; } cases[] = {{3, 0.5}, {1, (pow(10, 0.5) - 1) / 9}, {2, log10(5.5)}, {5, sin(M_PI / 4)}};
+    const struct { uint32_t curve; double want; } cases[] = {{3, 0.5}, {1, (pow(10, 0.5) - 1) / 9}, {2, log10(5.5)}, {5, sin(M_PI / 4)}};
     for (unsigned k = 0; k < sizeof(cases) / sizeof(*cases); ++k) {
         Graph g = graph_new(1);
         uintptr_t v;
@@ -793,6 +831,7 @@ int main(void) {
     test_filters();
     test_dynamics();
     test_reverb();
+    test_setup_clears_ports();
     test_custom();
     test_envelope_curves();
     test_perf();

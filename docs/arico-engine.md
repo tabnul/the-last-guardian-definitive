@@ -2,42 +2,48 @@
 
 <p align="center"><img src="screenshots/arico.jpg" alt="Trico in the armored helmet, horns glowing" width="480"></p>
 
-The Classic Engine of this port pretends to be the PS4's graphics chip. The Arico Engine stops
-pretending: it hands the game's drawing straight to your graphics card. Built by
+The Arico Engine draws the game. It is our own translation layer, made only for The Last Guardian,
+and it hands the game's drawing straight to your graphics card. Built by
 [@thearturord](https://github.com/thearturord), with a great deal of effort, and it shows.
 
 **Why "Arico"?** In the game's own scripts, the armored Trico is called *Arico*. The same creature,
 but armored and better suited for a hard job. Just like this engine.
 
-## Why use it
+## A native port
+
+The game's own code runs directly on your processor, and its picture goes directly to your graphics
+card. The port does not emulate the PS4's graphics chip.
+
+An emulator has to be ready for anything any PS4 game might do. Arico only has to be good at one
+game, so it can know that game inside out: what it draws, in which order, and what each piece of
+data is for. An emulator has to work that out while the game runs.
+
+## What it brings
 
 **Experience the game as designed, at high frame rates.** The Last Guardian was built for 30 FPS,
 and Sony never took it further, not even on PS5. Run it faster and its physics, timers and Trico's
 behavior start to go wrong. While building the Arico Engine, @thearturord tracked these spots down
 across the whole game and fixed them at the root. At 60 FPS and beyond, the game now plays the way
-it was made to, including the staff roll at the end,
-which the Classic Engine still holds at 30 FPS.
+it was made to, right up to the staff roll at the end.
 
-**More FPS, on every PC.** It frees up processor time. Weaker PCs gain the most, but a high-end
-PC gains too wherever the processor is the limit, such as on a high refresh rate screen.
+**Fast, on every PC.** It asks little of your processor. Weaker PCs benefit the most, but a high-end
+PC does too wherever the processor is the limit, such as on a high refresh rate screen.
 
-**The Steam Deck at 30 FPS. Finally.** On the Classic Engine, none of the 10 heaviest scenes
-reaches 30 FPS on a Steam Deck. On the Arico Engine, all of them do (same settings, lock off):
+**The Steam Deck at 30 FPS.** The 10 heaviest scenes average 32.3 FPS on a Steam Deck, with the
+*Steam Deck FSR 4* preset and its 30 FPS lock taken off to show the real speed. The heaviest
+moments can still dip below 30.
 
-| Scenes | Classic Engine | Arico Engine | Gain |
-|---|---|---|---|
-| **The 10 heaviest scenes** (average) | 21 FPS | **33.5 FPS** | **+60%** |
-| **10 lighter scenes** (average) | 30.5 FPS | **42 FPS** | **+39%** |
-| Trico's fight with the soldiers (`s04 _075_TricoAwakeBattle_001`) | 20 FPS | **30 FPS** | +52% |
-| Waterside garden (`s04 _110_WatersideGarden_001`) | 21 FPS | **31 FPS** | +49% |
-| The roof (`s15 _020_SF_CH_Roof`) | 20 FPS | **37 FPS** | +88% |
-| The Nest: into the ruins (`s12_TheNest _050_Run_into_Ruins`) | 38 FPS | **52 FPS** | +38% |
+| Scenes | Steam Deck, FSR 4 |
+|---|---|
+| The 10 heaviest scenes, average | 32.3 FPS |
+| 10 lighter scenes, average | 40.7 FPS |
+| Trico's fight with the soldiers (`s04 _075_TricoAwakeBattle_001`) | 30 FPS |
+| Waterside garden (`s04 _110_WatersideGarden_001`) | 30 FPS |
+| The roof (`s15 _020_SF_CH_Roof`) | 34 FPS |
+| The Nest: into the ruins (`s12_TheNest _050_Run_into_Ruins`) | 46 FPS |
 
-Choose *Steam Deck FSR 3.1* for the most speed, or *Steam Deck FSR 4* for the cleanest picture at
-about 3 FPS less.
-
-**Nothing left out.** Upscaling, anti-aliasing, frame generation, HDR, sharpening, texture packs:
-everything the Classic Engine offers works here too.
+**Everything on board.** Upscaling, anti-aliasing, frame generation, HDR, sharpening, texture packs:
+it all works here.
 
 ## Where the game goes from here
 
@@ -49,23 +55,26 @@ The Arico Engine draws every frame itself, so every step of the picture is open 
 - **Reflections** in the water pools.
 - **Full detail further out**, so the far landscape stays sharp.
 
-None of this is in the game yet, but none of it was within reach before. The engine also keeps
-moving away from the shadPS4 code it started from, towards an engine that stands fully on its own.
-Once it has proven itself, it becomes the default.
+None of this is in the game yet, but all of it is within reach.
 
 ## How it works
 
-The Classic Engine turns the game's drawing into PS4 command lists, then reads them back,
-translates them and copies the game's memory to the graphics card, all on the processor, every
-frame. The Arico Engine catches the drawing at the source and hands it to the graphics card
-directly. No command lists, no copies. Only the PS4 shaders are still translated, once.
+The Arico Engine catches the drawing at the source and hands it to the graphics card directly:
 
-## Try it
+1. **The game asks for something to be drawn:** Trico, a wall, a blade of grass. Arico listens in at
+   more than 500 places in the game, so it hears the request the moment it is made.
+2. **Arico translates it** into Vulkan, the language of modern graphics cards on Windows and Linux.
+   It knows what the game means, so it does not have to guess.
+3. **Your graphics card draws it.** Then Arico finishes the picture: upscaling, HDR, frame
+   generation, and on to your screen.
 
-The game starts with it: it is the default renderer. The launcher says so once, at its first start.
+**And the shaders?** Shaders are the small programs that give every surface its look. The game brings
+them in PS4 form, so they have to be translated for your graphics card. That happens once: the result
+is saved on your PC and used again the next time you play.
 
-- **Steam Deck:** pick a *Steam Deck* entry in the launcher's preset list.
-- **Going back:** set *Renderer* to *Classic Engine (maintenance mode)* on the launcher's Video page.
-  The Classic Engine still gets fixes, but no new features.
+## Good to know
 
-Tested on PC and Steam Deck, but new to players: if something looks wrong, switch back and report it with the log.
+- **Nothing to choose.** The game always runs on the Arico Engine.
+- **Steam Deck:** pick the *Steam Deck FSR 4* entry in the launcher's preset list.
+- **A game version Arico does not know:** the game does not start, and a message says why.
+- **Something looks wrong or runs badly?** Please report it with the log, so it can be fixed.

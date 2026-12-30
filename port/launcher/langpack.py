@@ -54,9 +54,6 @@ def english():
         items = {}
         for item in backports_table.ITEMS:
             entry = {'name': item.name, 'what': item.what}
-            why = backports_table.READBACK_WHY.get(item.id)
-            if why:
-                entry['why'] = why
             labels = {value: label for value, label in item.choices if label != value}
             if labels:
                 entry['choices'] = labels
@@ -66,12 +63,12 @@ def english():
 
 
 # ---- in-game menu -------------------------------------------------------------------------------
-# The menu (gpu/shim/tlg_overlay.cpp) looks its texts up by their English wording: TR("Save game").
+# The menu (ui/tlg_overlay.cpp) looks its texts up by their English wording: TR("Save game").
 # MENU_TEXTS lists them, made from the source by `langpack.py menu-scan` (a test checks it is
 # current), so the template/check/update commands work without the C++ sources.
 MENU_TEXTS = SHIPPED_DIR / 'menu-texts.json'
-MENU_SOURCES = ('gpu/shim/tlg_overlay.cpp', 'gpu/shim/tlg_gamecheck.cpp', 'gpu/shim/tlggpu.cpp')
-MENU_CONSTANTS = 'gpu/shim/tlg_fun.h'      # TR(TlgFun::Name) / TR(TlgFun::Name[i]) come from here
+MENU_SOURCES = ('ui/tlg_overlay.cpp', 'app/tlg_gamecheck.cpp', 'app/tlggpu.cpp')
+MENU_CONSTANTS = 'ui/tlg_fun.h'      # TR(TlgFun::Name) / TR(TlgFun::Name[i]) come from here
 _LITERAL = re.compile(r'"((?:[^"\\]|\\.)*)"')
 # printf conversions as tlg_lang.h counts them: no space flag, so "0% turns" is a plain percent sign.
 _PRINTF = re.compile(r'%[-+#0-9.*]*[hlLqjzt]*[diouxXeEfFgGaAcsp]')
@@ -250,10 +247,6 @@ def apply(code):
     for item_list in _item_lists(backports_table):
         for index, item in enumerate(item_list):
             item_list[index] = _translated_item(item, base['items'].get(item.id), items.get(item.id) or {})
-    for item_id, entry in base['items'].items():
-        if 'why' in entry:
-            wanted = (items.get(item_id) or {}).get('why')
-            backports_table.READBACK_WHY[item_id] = wanted if _usable(wanted, entry['why']) else entry['why']
     _active = code
     return code
 

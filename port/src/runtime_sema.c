@@ -7,6 +7,7 @@
  * Measured 2026-11-14 on s14_CondorClash ch_020: +3% on an RX 9060 XT, +4.8% on a 5090 PC limited to 4 cores at half clock. A deleted semaphore's memory is kept in the fast mode (a thread that found it just before the delete still locks it). */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "platform/switches.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,7 +37,7 @@ typedef struct Waiter {
 } Waiter;
 typedef struct Sema {
     uint32_t id, attr;
-    int32_t count, initial, maximum;
+    int32_t count, maximum;
     unsigned active;
     int deleted;
     char name[32];
@@ -78,7 +79,7 @@ static int fast_mode(void) {
     static int mode=-1;
     int m=__atomic_load_n(&mode,__ATOMIC_RELAXED);
     if (m<0) {
-        const char *e=getenv("TLG_SEMA_FAST");
+        const char *e=switch_raw(TLG_SEMA_FAST);
         m=!(e && *e=='0');
         __atomic_store_n(&mode,m,__ATOMIC_RELAXED);
     }
@@ -87,7 +88,7 @@ static int fast_mode(void) {
 static int trace_waits(void) {
     static int trace=-1;
     int t=__atomic_load_n(&trace,__ATOMIC_RELAXED);
-    if (t<0) { t=getenv("TLG_TRACE_SEMA")!=NULL; __atomic_store_n(&trace,t,__ATOMIC_RELAXED); }
+    if (t<0) { t=switch_set(TLG_TRACE_SEMA); __atomic_store_n(&trace,t,__ATOMIC_RELAXED); }
     return t;
 }
 /* The fast path's table: IDs 1 to TABLE_PAGES*TABLE_PAGE-1 in pages made on demand under `lock` and never freed; a slot holds the
@@ -210,7 +211,7 @@ static ABI int32_t sem_create(uint32_t *out,const char *name,uint32_t attr,
     pthread_mutex_lock(&lock);
     if (next_id==UINT32_MAX) { pthread_mutex_unlock(&lock); free(s); return ERR(28); }
     snprintf(s->name,sizeof(s->name),"%s",name);
-    s->id=next_id++; s->attr=attr; s->count=s->initial=initial; s->maximum=maximum;
+    s->id=next_id++; s->attr=attr; s->count=initial; s->maximum=maximum;
     host_check(pthread_mutex_init(&s->mu,NULL));
     s->next=registry; registry=s; *out=s->id; __atomic_add_fetch(&created,1,__ATOMIC_RELAXED);
     if (fast_mode()) publish_fast(s->id,s);
@@ -237,7 +238,7 @@ static int32_t wait_count(uint32_t id,int32_t need,uint32_t *timeout,int block,u
            PS4 priority scheduler, host threads run at equal priority. */
         static int trace_sema=-1;
         static unsigned verbose_waits;
-        if (trace_sema<0) trace_sema=getenv("TLG_TRACE_SEMA")!=NULL;
+        if (trace_sema<0) trace_sema=switch_set(TLG_TRACE_SEMA);
         /* Detailed log mode caps this trace at 2000 lines; TLG_TRACE_SEMA alone stays unlimited. */
         if (trace_sema && (!runtime_verbose() || ++verbose_waits<=2000)) fprintf(stderr,"Runtime: blocking wait on semaphore %u (need %d, count %d)\n",id,need,s->count); /* deadlock diagnosis */
         Waiter w={.need=need};
@@ -323,43 +324,12 @@ static ABI int32_t sem_signal(uint32_t id,int32_t count) {
     pthread_mutex_unlock(&lock);
     return result;
 }
-static int32_t wake_all(Sema *s,int32_t result) {
-    int32_t count=0;
+static void wake_all(Sema *s,int32_t result) {
     while (s->first) {
         Waiter *w=s->first; s->first=w->next;
-        w->result=result; w->done=1; ++count;
+        w->result=result; w->done=1;
         host_check(pthread_cond_signal(w->wake));
     }
-    return count;
-}
-static ABI int32_t sem_cancel(uint32_t id,int32_t count,int32_t *waiters) {
-    if (fast_mode()) {
-        Sema *s=lookup_fast(id);
-        if (!s) return ERR(3);
-        pthread_mutex_lock(&s->mu);
-        int32_t result=0;
-        if (s->deleted) result=ERR(3);
-        else if (count>s->maximum) result=ERR(22);
-        else {
-            int32_t n=wake_all(s,ERR(85));
-            if (waiters) *waiters=n;
-            s->count=count<0 ? s->initial : count;
-        }
-        pthread_mutex_unlock(&s->mu);
-        return result;
-    }
-    pthread_mutex_lock(&lock);
-    Sema *s=find(id);
-    int32_t result=0;
-    if (!s) result=ERR(3);
-    else if (count>s->maximum) result=ERR(22);
-    else {
-        int32_t n=wake_all(s,ERR(85));
-        if (waiters) *waiters=n;
-        s->count=count<0 ? s->initial : count;
-    }
-    pthread_mutex_unlock(&lock);
-    return result;
 }
 static ABI int32_t sem_delete(uint32_t id) {
     pthread_mutex_lock(&lock);
@@ -385,8 +355,6 @@ static ABI int32_t sem_delete(uint32_t id) {
     pthread_mutex_unlock(&lock);
     return 0;
 }
-/* The game's signal for host code (the GPU library, tlggpu_set_game_sema_signal): the same as the game's call. */
-int32_t runtime_sema_signal(uint32_t id, int32_t count) { return sem_signal(id,count); }
 /* K4: the meters and the spin setting for the GPU library's test endpoint (tlggpu_set_sema_test) */
 void runtime_sema_test_hooks(void (**meters_fn)(uint64_t *,int),volatile uint64_t **spin) { *meters_fn=sema_meters; *spin=&runtime_sema_spin_cycles; }
 /* Read-only test/diagnostic snapshot, not exposed to guest code. */
@@ -410,7 +378,6 @@ uintptr_t runtime_sema_resolve(const char *name) {
     if (!strcmp(name,"Zxa0VhQVTsk#libkernel")) return (uintptr_t)sem_wait;
     if (!strcmp(name,"4czppHBiriw#libkernel")) return (uintptr_t)sem_signal;
     if (!strcmp(name,"12wOHk8ywb0#libkernel")) return (uintptr_t)sem_poll;
-    if (!strcmp(name,"4DM06U2BNEY#libkernel")) return (uintptr_t)sem_cancel;
     if (!strcmp(name,"R1Jvn8bSCW8#libkernel")) return (uintptr_t)sem_delete;
     return 0;
 }

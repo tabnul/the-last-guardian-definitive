@@ -6,8 +6,8 @@ Shared by the command line (run_tlg.sh -> `tlg_run.py [seconds]`) and the launch
 (tlg_launcher.py), so both start the game the same way:
   1. prepare.py / link_modules.py / content_profile.py build out/boot-linked.bin from the game
      folder (eboot 1.03 + the game's libc/Fios2, and libSceNgs2.sprx from the console firmware
-     when present: native audio; otherwise the built-in mixer, runtime_ngs2.c); on a CPU without
-     the PS4's MOVBE/BMI1/LZCNT/SSE4A, and on Windows for the red-zone protection, isa_rewrite.py
+     when Native audio is on; otherwise the built-in mixer, runtime_ngs2.c); on a CPU without
+     the PS4's MOVBE/BMI1/LZCNT, and on Windows for the red-zone protection, isa_rewrite.py
      writes out/isa-rewrite.bin, the instruction sites tlg-probe rewrites;
   2. the TLG defaults below become TLG_* environment variables (each one validated in play);
   3. tlg-probe runs with its output in out/logs/run-<date>.log (last_run.log points to it).
@@ -189,23 +189,12 @@ def game_language_environment(settings, environ=None):
 
 # TLG defaults (see the README options and the reasons in each comment).
 DEFAULT_ENV = {
-    'TLG_PIPELINE_BINARIES': '0',  # VK_KHR_pipeline_binary crashes on the NVIDIA 595 driver
-    'TLG_READBACKS': '2',          # the game reads GPU compute results on the CPU (AsyncMap)
-    'TLG_READBACK_LINEAR': '1',    # small/linear render targets back to the CPU: auto exposure (#38, #40)
-    'TLG_GC_BUDGET_MB': '7000',    # texture cache budget; higher only piles up old textures (#104)
-    # The anti-aliasing comes from tlg.ini (dlaa, upscaler: DLAA, FSR 3.1 or FSR 4 native AA).
-    'TLG_JITTER': '1',             # jitter only while DLAA or FSR native AA runs
     'TLG_FRAME_STATS': '1',        # FPS in the log every 5 s (read by bench and scene-check tools)
 }
-# The launcher's "Advanced logging", for bug reports. Off the write path only: no TLG_WRITE_LOG=1,
-# which changes the timing of the writes it logs.
+# The launcher's "Advanced logging", for bug reports.
 DEBUG_LOG_ENV = {
-    'TLG_GPU_LOG': 'info',         # the GPU emulation's own messages (default: warnings only)
+    'TLG_GPU_LOG': 'info',         # the GPU code's own messages (default: warnings only)
     'TLG_STOP_REPORT_MS': '250',   # what every thread does when a frame takes this long
-    'TLG_PAGE_HISTORY': '1',       # the latest page tracking changes, for a FAULT LOOP report
-    'TLG_PERF_DIAG': '1',          # where the GPU waits go
-    'TLG_WRITE_LOG': '2',          # the latest GPU writes to game memory, for a crash report
-    'TLG_VK_FAULT': '1',           # which GPU draw faulted on a device lost (VK_EXT_device_fault)
 }
 
 # Debug > Flags (launcher only: start-up switches, read once when the game starts). Players turn
@@ -214,27 +203,12 @@ DEBUG_LOG_ENV = {
 # The logging ones are DEBUG_LOG_ENV split up: Advanced logging ticks them all.
 DEBUG_FLAGS = (
     ('log_gpu', 'TLG_GPU_LOG', 'info', None, False),
-    ('log_vk_fault', 'TLG_VK_FAULT', '1', None, False),
-    ('log_writes', 'TLG_WRITE_LOG', '2', None, False),
-    ('log_page_history', 'TLG_PAGE_HISTORY', '1', None, False),
-    ('log_perf_diag', 'TLG_PERF_DIAG', '1', None, False),
     ('log_stop_report', 'TLG_STOP_REPORT_MS', '250', None, False),
-    ('flag_hdr_hint_rule', 'TLG_HDR_POST_VS', None, '0', True),        # #68, #78: 21:9 HDR hint boxes
     ('flag_bind_guard', 'TLG_BIND_GUARD', None, '0', True),            # load crash family (10-28)
     ('flag_reinit_lock', 'TLG_REINIT_LOCK', None, '0', True),          # #19
-    ('flag_fault_nodrain', 'TLG_FAULT_NODRAIN', '1', None, False),     # #38
-    ('flag_pipeline_binaries', 'TLG_PIPELINE_BINARIES', '1', '0', False),  # NVIDIA 595 crash
-    ('flag_object_motion', 'TLG_OBJECT_MOTION', '1', '0', False),      # ~10% FPS; unguarded reads
-    ('flag_granule', 'TLG_RESIDENCY_GRANULE_MB', None, '0', True),    # #79: AMD Windows submit OOM
     ('flag_sema_fast', 'TLG_SEMA_FAST', None, '0', True),            # #41 (@thearturord)
     ('flag_vk_validation', 'TLG_VK_VALIDATION', '1', None, False),     # needs the Vulkan SDK layer
-    ('game_tail_climb', 'TLG_TAIL_CLIMB_FIX', '1', None, True),       # PR #171, eboot patch, every GPU
     ('game_trophy_test', 'TLG_TROPHY_TEST', 'next', None, False),     # #60: unlock one trophy after 20 s
-    # Possible RDNA2 (older AMD) gains, ports of @YsraEstudos PRs #172-#174; no gain on RDNA4 / RTX.
-    ('rdna_memory_priority', 'TLG_MEMORY_PRIORITY', '1', None, False),  # PR #172
-    ('rdna_wave64', 'TLG_WAVE64_STAGES', '1', None, False),            # PR #173
-    ('rdna_sem_spin', 'TLG_SEM_SPIN', '1', None, False),               # PR #174
-    ('rdna_submit_draws', 'TLG_SUBMIT_DRAWS', '1024', None, False),    # PR #174, AMD cards only
     # Steam Deck pair (from @thearturord's Bazzite iGPU work): the Steam Deck entries tick both
     # (preset_share.DECK_FLAGS). Deck 12-17: fights 21.5 -> 27.5 FPS; a desktop loses FPS with it.
     ('deck_job_sleep', 'TLG_JOB_BLOCKED_SLEEP', '1', None, False),
@@ -258,59 +232,31 @@ def debug_flags_changed(settings):
             if debug_flag_on(settings, name) != default]
 
 
-# The renderer (merge plan M3 (7)): 'default' is this port's renderer; 'vulkan' the engine-to-Vulkan backend
-# (TLG_VKB=1), which draws from the engine's own render calls. Read at start (restart to switch).
-RENDERERS = ('default', 'vulkan')
-
-# Start-up variables of the default renderer only (read by gpu/shadps4/video_core and its settings, never by the backend):
-# not passed while the backend is picked. An explicit TLG_* in the environment still wins.
-THEIR_RENDERER_ENV = frozenset((
-    'TLG_PIPELINE_BINARIES', 'TLG_GC_BUDGET_MB', 'TLG_JITTER', 'TLG_READBACK_LINEAR',
-    'TLG_TEXPACK_DIR', 'TLG_BUFFER_READBACK_STATS', 'TLG_RENDER_RESOLUTION', 'TLG_BACKGROUND_WARMUP',
-    'TLG_ARENA_FREE', 'TLG_FAULT_NODRAIN', 'TLG_HDR_POST_VS', 'TLG_MEMORY_PRIORITY', 'TLG_PAGE_HISTORY',
-    'TLG_RESIDENCY_GRANULE_MB', 'TLG_SEM_SPIN', 'TLG_SUBMIT_DRAWS', 'TLG_VK_FAULT', 'TLG_WAVE64_STAGES',
-    'TLG_OBJECT_MOTION', 'TLG_RB_HOT', 'TLG_FAST_READ_FAULT', 'TLG_GC_BATCH_DOWNLOAD', 'TLG_DEFERRED_READBACK',
-    'TLG_STALE_READBACK', 'TLG_PERF_DIAG', 'TLG_WRITE_LOG',
-))
+# The last release that still has the Classic Engine (the launcher's one-time notice names it; the
+# message of a game version the Arico Engine cannot run has it too: app/tlg_gamecheck.cpp).
+LAST_CLASSIC_RELEASE = 'v0.99.3'
 
 
-def ini_renderer():
-    """The renderer line of tlg.ini (the game's settings file, kept by the game's own Save): 'vulkan', 'default', or '' when the
-    file has none (issue 188, owner 12-03: the engine choice is also readable from tlg.ini, so any launcher can pick it there)."""
-    return read_ini(user_dir() / 'tlg.ini').get('renderer', '')
+def classic_notice_pending(settings):
+    """True for a player who had the Classic Engine picked in an older release and was not told yet that it is gone.
+    The stored choice ('renderer': 'default') is read here and nowhere else, and it is left as it is: an older release
+    started again still finds it. A tlg.ini with renderer=vulkan ran the Arico Engine whatever the launcher said."""
+    return (settings.get('renderer') == 'default' and not settings.get('classic_notice_shown')
+            and read_ini(user_dir() / 'tlg.ini').get('renderer') != 'vulkan')
 
 
-def arico_fallback():
-    """#179: the game found that the Arico Engine cannot run with this disc's code and started again with TLG_ARICO_FALLBACK=1
-    (gpu/shim/tlggpu.cpp tlggpu_install_hooks): the Classic Engine for this run, the player's choice stays."""
-    return os.environ.get('TLG_ARICO_FALLBACK') == '1'
-
-
-def backend_on(settings):
-    """The engine-to-Vulkan backend is the renderer: TLG_VKB set outside the launcher (wins, both ways), else picked in the launcher, or
-    renderer=vulkan in tlg.ini. Either of the two picks it; a file without the line changes nothing (the behaviour before)."""
-    if arico_fallback():   # before TLG_VKB: the restarted run inherits the TLG_VKB=1 of the run that failed
-        return False
-    explicit = os.environ.get('TLG_VKB')
-    if explicit is not None and explicit != '':
-        return explicit != '0'
-    return settings.get('renderer', 'vulkan') == 'vulkan' or ini_renderer() == 'vulkan'
-
-
-def tall_ui(settings):
+def tall_ui():
     """Frames taller than 16:9 (16:10): the game lays its interface out on a canvas of the frame's shape
-    (tlg_patches.py). Only for the engine-to-Vulkan backend, which draws the interface where the game puts it;
-    the normal renderer boxes the 1920x1080 interface into the middle itself (it would box it twice).
+    (tlg_patches.py).
     Switch TLG_VKB_UI_CANVAS=0: the old behaviour (the 1920x1080 interface stretched over the frame)."""
-    return backend_on(settings) and os.environ.get('TLG_VKB_UI_CANVAS', '1') != '0'
+    return os.environ.get('TLG_VKB_UI_CANVAS', '1') != '0'
 
 
-def hint_edge(settings):
+def hint_edge():
     """Frames wider than 16:9 (21:9): the game anchors its hint boxes to the right edge of the wider UI canvas
-    (tlg_patches.py --hint-edge). Only for the engine-to-Vulkan backend; the normal renderer moves right-hand
-    interface pieces to the edge at the draw itself (it would move them twice).
+    (tlg_patches.py --hint-edge).
     Switch TLG_VKB_UI_HINT_EDGE=0: the old behaviour (hint boxes where a 1920-wide layout puts them)."""
-    return backend_on(settings) and os.environ.get('TLG_VKB_UI_HINT_EDGE', '1') != '0'
+    return os.environ.get('TLG_VKB_UI_HINT_EDGE', '1') != '0'
 
 
 def tall_ui_canvas(line):
@@ -321,20 +267,8 @@ def tall_ui_canvas(line):
     return line.split()[-2]
 
 
-# Picking the engine-to-Vulkan backend in the launcher sets these: the boot logos skipped (the owner's test settings of 2026-11-16).
-# It no longer sets 4K and unlocked FPS (owner 2026-12-03, issue 188): the player's resolution and frame rate stay as they were.
-# It can be changed afterwards; picking the backend again sets it again.
-BACKEND_DEFAULTS = {'skip_logos': True}
-
-
-def their_renderer_flag(name):
-    """A Debug > Flags switch of the default renderer only (greyed and not passed with the backend)."""
-    return next((variable in THEIR_RENDERER_ENV for flag, variable, *_ in DEBUG_FLAGS if flag == name), False)
-
-
 DEFAULT_SETTINGS = {
-    'renderer': 'vulkan',          # RENDERERS: the Arico Engine (engine-to-Vulkan backend, the default since owner 2026-12-25) or the classic renderer
-    'reflex': 'auto',              # NVIDIA Reflex under the backend (TLG_REFLEX): auto (on with DLSS frame generation) | on | boost | off
+    'reflex': 'auto',              # NVIDIA Reflex (TLG_REFLEX): auto (on with DLSS frame generation) | on | boost | off
     # Source tree: the merged game view and the console modules of ~/decomp. Package: the player
     # picks the game folder; libSceNgs2.sprx goes in system_lib/ next to the executable.
     'game_dir': '' if FROZEN else str(REPO_DIR / 'game' / 'CUSA03627'),
@@ -350,14 +284,14 @@ DEFAULT_SETTINGS = {
     'display_mode': 'Windowed',    # Windowed | Borderless | Fullscreen (tlg.ini)
     'vsync': True,
     'level_select': False,         # tlg.ini; tlg_lua.cpp
+    'trophy_key': '',              # copy of the tlg.ini line, for a new version in a new folder (keep_trophy_key)
     'debug_logging': False,        # DEBUG_LOG_ENV
     'debug_flags': {},             # Debug > Flags ticks that differ from DEBUG_FLAGS defaults
     'bench_custom_points': '',     # Debug > Benchmark custom list, kept across launcher restarts (#68)
     'gpu_id': -1,                  # TLG_GPU_ID: index in gpu_list(); -1 = automatic (most video memory)
     'display_name': '',            # TLG_DISPLAY: the game's monitor (display_list name); '' = the main one
     'display_index': -1,           # TLG_DISPLAY_INDEX: its place in display_list (two of one model)
-    'vram_budget_mb': 7000,
-    'native_audio': True,
+    'native_audio': False,         # True: the console's libSceNgs2.sprx plays the sound instead of the port's own mixer
     # Mouse and keyboard (tlg.ini; the in-game menu's Controls tab changes the mouse ones too).
     'mouse_enabled': True,
     'mouse_sensitivity': 3.0,
@@ -366,7 +300,6 @@ DEFAULT_SETTINGS = {
     'menu_confirm': 'cross',       # cross | circle; menu-only, applied on next launch
     'frame_rate': '30',            # 30 | 60 | unlocked (scripts/tlg_patches.py; TLG_FPS wins)
     'resolution': '1920x1080',     # WxH (scripts/tlg_patches.py; TLG_RESOLUTION wins)
-    'gpu_readbacks': '2',          # TLG_READBACKS: 2 precise (the game reads GPU compute results), 0 fast
     'stick_deadzone': 10,          # percent; runtime_pad.c TLG_STICK_DEADZONE
     'stick_deadzone_right': 10,    # percent; TLG_STICK_DEADZONE_RIGHT
     'trigger_threshold': 12,       # percent L2/R2 travel before a press; TLG_TRIGGER_THRESHOLD
@@ -458,44 +391,17 @@ def load_settings():
         settings.update(json.loads(config_path().read_text(encoding='utf-8')))
     except (OSError, ValueError):
         pass
-    # Once: the Qt launcher stored every switch, defaults included, so deferred_readback=false from
-    # before it became the default (2026-10-26) would keep it off. The marker is saved with the next
-    # save, so a later choice in the Advanced settings dialog stays.
-    if not settings.get('readback_defaults_2026_10'):
-        settings.pop('deferred_readback', None)
-        settings['readback_defaults_2026_10'] = True
-    # Once (issue #104): a budget above the default, stored before 2026-10-29, only lets old textures
-    # pile up; it goes back to the default. A lower one (a small card)
-    # stays. The marker is saved with the next save, so a later choice stays.
-    if not settings.get('budget_default_2026_10'):
-        budget = DEFAULT_SETTINGS['vram_budget_mb']
-        try:
-            settings['vram_budget_mb'] = min(int(settings['vram_budget_mb']), budget)
-        except (TypeError, ValueError):
-            settings['vram_budget_mb'] = budget
-        settings['budget_default_2026_10'] = True
-    # Once (2026-11): 5000 was the default until 0.2.0 and throws textures away all the time, so it
-    # moves to the default like a new install (7000, sized for the recommended 8 GB card). Any other
-    # stored budget was somebody's choice and stays, and so does a later choice. (No graphics memory
-    # check here: it started nvidia-smi or vulkaninfo before the window showed and could hold up the
-    # first start for seconds.)
-    if not settings.get('budget_default_2026_11'):
-        if settings.get('vram_budget_mb') == 5000:
-            settings['vram_budget_mb'] = DEFAULT_SETTINGS['vram_budget_mb']
-        settings['budget_default_2026_11'] = True
     # Once (2026-11-21): the old 'unlocked' (held at the display refresh, at most 120) becomes the
     # stable 120 FPS mode; 'unlocked' is now the experimental mode without a limit, picked anew.
     if not settings.get('frame_rate_2026_11'):
         if settings.get('frame_rate') == 'unlocked':
             settings['frame_rate'] = '120'
         settings['frame_rate_2026_11'] = True
-    # Once (owner 2026-12-25): the Arico Engine becomes the default renderer, for players who had the old
-    # default stored too (settings.json keeps every key). Nothing else changes: no BACKEND_DEFAULTS, the
-    # other settings stay as they were. The launcher says so once (Launcher.arico_notice); switching back
-    # later stays, as the marker is saved with the next save.
-    if not settings.get('renderer_arico_2026_12'):
-        settings['renderer'] = 'vulkan'
-        settings['renderer_arico_2026_12'] = True
+    # Once (2026-12-30): the port's own mixer became the default. Older versions saved native_audio on
+    # for everyone, picked or not; from here on the player's own choice stays.
+    if not settings.get('native_audio_2026_12'):
+        settings['native_audio'] = False
+        settings['native_audio_2026_12'] = True
     # The in-game menu may have changed the mouse since: tlg.ini wins for those keys.
     ini = read_ini(user_dir() / 'tlg.ini')
     try:
@@ -512,6 +418,7 @@ def load_settings():
     if 'menu_confirm' in ini:
         settings['menu_confirm'] = ini['menu_confirm']
     take_menu_resolution(settings, ini)
+    keep_trophy_key(settings, ini)
     return settings
 
 
@@ -535,6 +442,21 @@ def take_menu_resolution(settings, ini):
         drop_ini_keys(user_dir() / 'tlg.ini', ('resolution',))
     except OSError:
         pass
+
+
+def keep_trophy_key(settings, ini):
+    """The trophy key outlives a new version unpacked in its own folder (issue #205): tlg.ini is in that
+    folder, the launcher settings are not. A key in tlg.ini is copied to the settings; a tlg.ini
+    without one gets the copy back. Removing the key in the launcher empties both."""
+    key, kept = ini.get('trophy_key', ''), settings.get('trophy_key', '')
+    try:
+        if key and key != kept:
+            settings['trophy_key'] = key
+            save_settings(settings)
+        elif kept and not key:
+            update_ini(user_dir() / 'tlg.ini', {'trophy_key': kept})
+    except OSError:
+        pass   # a folder that cannot be written: the next start tries again
 
 
 def menu_confirm(settings):
@@ -651,7 +573,7 @@ def ngs2_module(settings):
     or neither has it. The launcher stores that folder as a full path in the per-user settings.json,
     which outlives the install: a new version unpacked in another folder kept the old install's
     path and played without the module (issue 359), even with the file in the new system_lib."""
-    if not settings.get('native_audio', True):
+    if not settings.get('native_audio', False):
         return None
     for folder in dict.fromkeys(filter(None, (settings.get('system_lib_dir'), DEFAULT_SETTINGS['system_lib_dir']))):
         path = Path(folder) / 'libSceNgs2.sprx'
@@ -700,6 +622,12 @@ def drop_ini_keys(path, keys):
 # The serial the GPU backend names this game's shader cache after (another region's copy: its
 # param.sfo TITLE_ID, read from the game folder).
 SHADER_CACHE_SERIALS = ('CUSA03627',)
+
+
+def game_serial(game_dir=''):
+    """The disc (CUSA number) in game_dir, which its save is named after; the US one when it is unknown."""
+    title = shader_cache.title_id(game_image.safe_files_dir(game_dir)) if game_dir else None
+    return title or 'CUSA03627'
 
 
 def shader_cache_serials(settings):
@@ -884,9 +812,9 @@ def prepare(settings, log=print):
     # The Quality row (tlg.ini): the render size below (DLSS / FSR upscale) or above (supersampling,
     # experimental, with the GPU heap above 4 GiB) the output size.
     render = render_resolution(resolution(settings), quality_preset(read_ini(user_dir() / 'tlg.ini')))
-    if backend_on(settings) and os.environ.get('TLG_VKB_UPSCALE') == '0':
-        # Issue 188: the backend upscales too (native_vkb_aa.h UpscalePs: DLSS / FSR in place of the game's enlarge pass, else the game's own
-        # pass). Switch TLG_VKB_UPSCALE=0: the old way, the game renders at the output size under the backend.
+    if os.environ.get('TLG_VKB_UPSCALE') == '0':
+        # Issue 188: the engine upscales (native_vkb_aa.h UpscalePs: DLSS / FSR in place of the game's enlarge pass, else the game's own
+        # pass). Switch TLG_VKB_UPSCALE=0: the old way, the game renders at the output size.
         render = None
     scripts = PORT_DIR / 'scripts'
     modules = ['libc.prx', 'libSceFios2.prx']
@@ -895,7 +823,8 @@ def prepare(settings, log=print):
         modules.append(str(ngs2))
     # Which audio the game gets, and from which file (issue 359: the folder of Settings or this install's system_lib).
     log(f'Audio: console module {ngs2}' if ngs2 else
-        'Audio: built-in mixer (Native audio off, or no libSceNgs2.sprx in the console modules folder or system_lib)')
+        'Audio: built-in mixer' + (' (Native audio is on, but no libSceNgs2.sprx in the console modules folder or system_lib)'
+                                   if settings.get('native_audio') else ''))
     steps = [
         [*python_command(scripts / 'prepare.py'), game, '--out', str(OUT_DIR)],
         [*python_command(scripts / 'link_modules.py'), game, '--out', str(OUT_DIR), '--modules', *modules],
@@ -904,17 +833,13 @@ def prepare(settings, log=print):
          '--mods-dir', str(mods_dir()), '--mods-config', str(mods_config()), '--resolution', resolution(settings),
          *(['--render-resolution', render] if render else []),
          *(['--skip-logos'] if settings.get('skip_logos') else []),
-         *(['--tall-ui'] if tall_ui(settings) else []),
-         *(['--hint-edge'] if hint_edge(settings) else []),
+         *(['--tall-ui'] if tall_ui() else []),
+         *(['--hint-edge'] if hint_edge() else []),
          '--menu-confirm', menu_confirm(settings)],
     ]
-    # Debug > Flags eboot patches (tail climb fix) are applied here, before the game starts.
-    step_env = dict(os.environ)
-    if debug_flag_on(settings, 'game_tail_climb'):
-        step_env.setdefault('TLG_TAIL_CLIMB_FIX', '1')
     for step in steps:
         result = subprocess.run(step, cwd=str(scripts), capture_output=True, text=True,
-                                creationflags=NO_WINDOW, env=step_env)
+                                creationflags=NO_WINDOW)
         if result.returncode:
             text = result.stderr.strip() or result.stdout.strip()
             gap = next((line for line in text.splitlines() if line.startswith('GAME FILE: ')), None)
@@ -1107,9 +1032,9 @@ def red_zone_wanted(env=None):
 
 
 def isa_table(log=print):
-    """ps4_core ISA rewrite (upstream gow3_pc #129): on a CPU without MOVBE, BMI1, LZCNT or SSE4A
+    """ps4_core ISA rewrite (upstream gow3_pc #129): on a CPU without MOVBE, BMI1 or LZCNT
     the probe replaces those instructions in the image, from the table scripts/isa_rewrite.py
-    writes (iced-x86). TLG_ISA_REWRITE=1 (every set) or a list such as TLG_ISA_REWRITE=sse4a builds
+    writes (iced-x86). TLG_ISA_REWRITE=1 (every set) or a list such as TLG_ISA_REWRITE=lzcnt builds
     it on any CPU (testing), =0 never. The same table carries the red-zone protection
     (red_zone_wanted), so on Windows it is always built; the script keeps a table that already
     matches the image. A failed table is reported and the probe then explains what is missing."""
@@ -1163,8 +1088,8 @@ def texture_packs(folder):
     return sorted(entry.name for entry in folder.iterdir() if (entry / 'index.txt').is_file())
 
 
-# tlg.ini upscaler names, as TlgSettings::UpscalerName (gpu/shim/tlg_settings.cpp)
-INI_UPSCALERS = ('off', 'fsr3', 'fsr4', 'fsr411', 'taa', 'dlss', 'xess')
+# tlg.ini upscaler names, as TlgSettings::UpscalerName (platform/settings/tlg_settings.cpp)
+INI_UPSCALERS = ('off', 'fsr3', 'fsr4', 'taa', 'dlss', 'xess')
 
 
 def ini_int(ini, key, default):
@@ -1175,12 +1100,12 @@ def ini_int(ini, key, default):
     return int(match.group(1)) if match else 0
 
 
-# The files each AI feature loads next to the game (gpu/shadps4/video_core/renderer_vulkan/vk_dlss.cpp: the bridge and NVIDIA's runtime beside the
+# The files each AI feature loads next to the game (arico/output/video_core/renderer_vulkan/vk_dlss.cpp: the bridge and NVIDIA's runtime beside the
 # executable; nvngx_dlssg.dll is DLSS frame generation's). FSR 3.1 and FSR frame generation are built into the game: nothing to install.
 DLSS_FILES = ('tlg_dlss.dll', 'nvngx_dlss.dll') if os.name == 'nt' else ('libtlg_dlss.so',)
 DLSS_FG_FILES = DLSS_FILES + (('nvngx_dlssg.dll',) if os.name == 'nt' else ())
-# The FSR version each renderer runs: the Vulkan backend's portable FSR 3.1.4 (vkb_fsr_fg.cpp, the AA's FSR 3.1), the classic renderer's FSR 3.1.6 bridge
-FSR_VERSION = {'vulkan': '3.1.4', 'default': '3.1.6'}
+# The FSR 3.1 that is built in (vkb_fsr_fg.cpp, the AA's FSR 3.1)
+FSR_VERSION = '3.1.4'
 
 
 def missing_files(names, folder=None):
@@ -1198,14 +1123,15 @@ def fsr4_installed(env=None):
 
 def loaded_upscaler(ini):
     """The upscaler the game itself loads from tlg.ini (TlgSettings::Load, before the card checks): a name it does not
-    know keeps its default (fsr3); a file from before the AA row (no aa_row), and every upscaler but off, fsr3, fsr4,
-    taa and xess (dlss, fsr411), load as dlss; anti-aliasing off (dlaa=0) loads as off. XeSS's card check (a fall back to
+    know keeps its default (fsr3); a file from before the AA row (no aa_row) loads as dlss; anti-aliasing off (dlaa=0) loads as off. XeSS's card check (a fall back to
     FSR 3.1 where it cannot run) comes later, in the renderer, and is not part of this rule. Not mirrored: the environment overrides
     TLG_UPSCALER / TLG_DLAA (test runs), and spaces before a key (read_ini strips them, the game does not)."""
     upscaler = ini.get('upscaler', 'fsr3')
+    if upscaler == 'fsr411':        # a test setting of older releases: FSR 4
+        upscaler = 'fsr4'
     if upscaler not in INI_UPSCALERS:
         upscaler = 'fsr3'
-    if ini_int(ini, 'aa_row', 0) == 0 or upscaler not in ('off', 'fsr3', 'fsr4', 'taa', 'xess'):
+    if ini_int(ini, 'aa_row', 0) == 0:
         upscaler = 'dlss'
     if ini_int(ini, 'dlaa', 1) == 0 and upscaler != 'off':
         upscaler = 'off'
@@ -1213,8 +1139,8 @@ def loaded_upscaler(ini):
 
 
 def backend_aa_env(settings, ini):
-    """The Video page's Anti-aliasing and Frame generation rows for the engine-to-Vulkan backend
-    (TLG_VKB_AA / TLG_VKB_FG, gpu/native/native_vkb_aa.cpp). The backend draws at the output size
+    """The Video page's Anti-aliasing and Frame generation rows for the engine
+    (TLG_VKB_AA / TLG_VKB_FG, arico/output/native_vkb_aa.cpp). The backend draws at the output size
     (no upscaler), so the row's choice is its anti-aliasing. The choice is what the game itself loads
     from tlg.ini (loaded_upscaler), so every value the file can hold reaches the backend: dlss as DLAA,
     fsr3, fsr4, taa, xess and off as they are (xess: XeSS on Windows, native AA or the upscale of the Quality row; where XeSS cannot run, Linux included,
@@ -1222,12 +1148,10 @@ def backend_aa_env(settings, ini):
     FSR 3.1: owner, pull request 51, "The game is never left without AA"). With nothing chosen yet (no
     aa_row in tlg.ini: a fresh launch) the backend decides (TLG_VKB_AA=auto: DLAA if DLSS is
     installed, else FSR 4 on an RDNA 4 card, else FSR 3.1; owner, pull request 51). Frame generation:
-    the row's 1 = DLSS, 2 = FSR (as TLG_FG for the normal renderer), with or without an anti-aliasing (the
-    backend makes its depth and motion inputs itself when the AA is off, F2b note 115), off at a 30 FPS game
+    the row's 1 = DLSS, 2 = FSR, with or without an anti-aliasing (the
+    backend makes its depth and motion inputs itself when the AA is off), off at a 30 FPS game
     rate. TLG_VKB_AA_CHOICE=0: the old table (only dlss, fsr3, fsr4 reached the backend)."""
     env = {}
-    # tlg.ini dlss_supported / dlss_fg_supported are the default renderer's own DLSS checks: they never run with the
-    # backend (which loads DLSS through its own glue, tlg_dlss.dll), so they say nothing here
     if os.environ.get('TLG_VKB_AA_CHOICE', '1') == '0':
         if ini.get('aa_row', '0') in ('0', ''):
             choice = 'auto'
@@ -1241,7 +1165,7 @@ def backend_aa_env(settings, ini):
         if ini_int(ini, 'aa_row', 0) == 0 and loaded != 'off':
             aa = 'auto'                     # nothing chosen yet (fresh launch, or a tlg.ini from before the row)
         else:
-            aa = 'dlaa' if loaded == 'dlss' else loaded
+            aa = {'dlss': 'dlaa'}.get(loaded, loaded)
     blocked = settings.get('frame_rate') == '30' or ini.get('fps_limit') == '30'
     fg = {'1': 'dlss', '2': 'fsr'}.get(ini.get('frame_generation', '0')) if not blocked else None
     if aa:
@@ -1252,7 +1176,7 @@ def backend_aa_env(settings, ini):
 
 
 def reflex_env(settings):
-    """The launcher's Reflex row for the engine-to-Vulkan backend (gpu/native/vkb_core/vkb_reflex.h, TLG_REFLEX): auto sets nothing (the
+    """The launcher's Reflex row (arico/output/vkb_reflex.h, TLG_REFLEX): auto sets nothing (the
     backend runs Reflex while DLSS frame generation runs), on = 1, boost, off = 0 (not even asked for at device creation)."""
     value = {'on': '1', 'boost': 'boost', 'off': '0'}.get(str(settings.get('reflex', 'auto')))
     return {'TLG_REFLEX': value} if value else {}
@@ -1310,8 +1234,6 @@ def build_env(settings, extra=None):
     env = dict(os.environ)
     for key, value in DEFAULT_ENV.items():
         env.setdefault(key, value)  # explicit TLG_* in the environment always win
-    env['TLG_GC_BUDGET_MB'] = os.environ.get('TLG_GC_BUDGET_MB', str(int(settings['vram_budget_mb'])))
-    env['TLG_READBACKS'] = os.environ.get('TLG_READBACKS', str(settings.get('gpu_readbacks', '2')))
     env['TLG_MENU_CONFIRM'] = menu_confirm(settings)
     env['TLG_STICK_DEADZONE'] = os.environ.get(
         'TLG_STICK_DEADZONE', f"{int(settings.get('stick_deadzone', 10)) / 100:.2f}")
@@ -1326,8 +1248,8 @@ def build_env(settings, extra=None):
     env.update(game_language_environment(settings))
     pack = language_pack_path(settings)
     if pack:
-        env['TLG_LANG_PACK'] = str(pack)   # in-game menu texts (gpu/shim/tlg_lang.h)
-    # Without the console module the port's own mixer (runtime_ngs2.c) plays the audio.
+        env['TLG_LANG_PACK'] = str(pack)   # in-game menu texts (ui/tlg_lang.h)
+    # Unless Native audio is on and the console module is there, the port's own mixer (runtime_ngs2.c) plays the audio.
     env['TLG_NGS2'] = 'native' if ngs2_module(settings) else 'hle'
     env['TLG_CONFIG'] = str(user_dir() / 'tlg.ini')
     if 'TLG_TEXPACK_DIR' not in env:
@@ -1339,9 +1261,6 @@ def build_env(settings, extra=None):
     # A dev run on Windows loads the game's DLLs (SDL3, FFmpeg, libc++) from the MSYS2 toolchain;
     # without it on PATH the game exits before its first log line.
     with_dev_toolchain(env)
-    # Window name and app id (matches tlg-pc.desktop for Alt+Tab and the dock) and icon.
-    env.setdefault('TLG_APP_NAME', 'The Last Guardian')
-    env.setdefault('TLG_APP_ID', 'tlg-pc')
     icon = window_icon()
     if icon:
         env.setdefault('TLG_WINDOW_ICON', str(icon))
@@ -1415,11 +1334,6 @@ def build_env(settings, extra=None):
     # Start-up switches the player changed in the Qt launcher (TLG_<name>=0/1); untouched ones add
     # nothing, and TLG_* set outside the launcher win.
     env.update(backports_table.environment(experimental_states(settings), os.environ))
-    # The readback batch (@b3ndoi) is the graphics setting readback_batch now (default off,
-    # 2026-10-23); TLG_BUFFER_READBACK_BATCH_MB still forces a size. Its statistics stay on at
-    # 60 FPS and unlocked.
-    if applied_frame_rate in ('60', '120', 'unlocked'):
-        env.setdefault('TLG_BUFFER_READBACK_STATS', '1')
     # Debug > Flags; TLG_* set outside the launcher still win.
     for name, variable, on, off, _ in DEBUG_FLAGS:
         value = on if debug_flag_on(settings, name) else off
@@ -1430,26 +1344,18 @@ def build_env(settings, extra=None):
     if settings.get('display_name'):
         env.setdefault('TLG_DISPLAY', str(settings['display_name']))
         env.setdefault('TLG_DISPLAY_INDEX', str(int(settings.get('display_index', -1))))
-    if arico_fallback():   # what build_env gave the Arico run is inherited: not for the Classic Engine
-        for key in [key for key in env if key.startswith('TLG_VKB_')] + ['TLG_FRAMES_IN_FLIGHT']:
-            env.pop(key, None)
-        env['TLG_VKB'] = '0'
-    # The renderer (M3 (7)): with the backend, the default renderer's own variables are left out.
-    if backend_on(settings):
-        env.setdefault('TLG_VKB', '1')
-        # One frame in flight (the CPU prepares the next frame while the GPU draws this one): what every backend measurement and
-        # owner play ran with (tools/dev/play_start.ps1); the launcher had left the frame gate's default 0 (owner, 2026-11-21:
-        # "more fps when you launch it"). TLG_FRAMES_IN_FLIGHT set outside wins.
-        env.setdefault('TLG_FRAMES_IN_FLIGHT', '1')
-        for key in THEIR_RENDERER_ENV:
-            # Issue 188: the render size of the Quality row is the backend's too (native_vkb_aa.h UpscalePs); TLG_VKB_UPSCALE=0 holds it back as before
-            if key not in os.environ and not (key == 'TLG_RENDER_RESOLUTION' and os.environ.get('TLG_VKB_UPSCALE') != '0'):
-                env.pop(key, None)
-        # the Video page's anti-aliasing / frame generation (TLG_VKB_AA / TLG_VKB_FG set outside win)
-        for key, value in backend_aa_env(settings, read_ini(user_dir() / 'tlg.ini')).items():
-            env.setdefault(key, value)
-        for key, value in reflex_env(settings).items():   # the Reflex row (TLG_REFLEX set outside wins)
-            env.setdefault(key, value)
+    # One frame in flight (the CPU prepares the next frame while the GPU draws this one): what every measurement and
+    # owner play ran with (tools/dev/play_start.ps1); the frame gate's own default is 0 (owner, 2026-11-21:
+    # "more fps when you launch it"). TLG_FRAMES_IN_FLIGHT set outside wins.
+    env.setdefault('TLG_FRAMES_IN_FLIGHT', '1')
+    # Issue 188: the render size of the Quality row is the engine's (native_vkb_aa.h UpscalePs); TLG_VKB_UPSCALE=0 holds it back
+    if os.environ.get('TLG_VKB_UPSCALE') == '0' and 'TLG_RENDER_RESOLUTION' not in os.environ:
+        env.pop('TLG_RENDER_RESOLUTION', None)
+    # the Video page's anti-aliasing / frame generation (TLG_VKB_AA / TLG_VKB_FG set outside win)
+    for key, value in backend_aa_env(settings, read_ini(user_dir() / 'tlg.ini')).items():
+        env.setdefault(key, value)
+    for key, value in reflex_env(settings).items():   # the Reflex row (TLG_REFLEX set outside wins)
+        env.setdefault(key, value)
     if extra:
         env.update(extra)
     return env
@@ -1674,8 +1580,7 @@ def launch(settings, seconds=0, extra_env=None, detached=False, header=()):
     raise_open_file_limit()
     with open(log, 'wb') as out:   # the child keeps its own copy of the descriptor
         out.write((build_info() + '\n').encode('utf-8'))   # always, Advanced logging or not
-        if backend_on(settings):
-            out.write(b'Renderer: engine-to-Vulkan backend (TLG_VKB=1)\n')
+        out.write(b'Renderer: engine-to-Vulkan backend (Arico Engine)\n')   # the test tools look for this line
         out.write(''.join(line + '\n' for line in header).encode('utf-8'))
         if settings.get('debug_logging'):
             out.write(b'Advanced logging: on\n')

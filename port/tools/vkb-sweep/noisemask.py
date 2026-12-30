@@ -2,7 +2,7 @@
 """The noise mask: which pixels of a scene the picture check leaves out. No AI inside; needs ImageMagick (convert).
 
 Rule (one rule for every cause, no special case per scene): a pixel counts in the picture check only where the
-normal renderer agrees with itself. Mask = every pixel where two of the takes of the NORMAL renderer differ by more
+normal renderer agrees with itself. Mask = every pixel where two of the takes of the NORMAL renderer (the Classic Engine, up to v0.99.3) differ by more
 than 16 (largest channel; with 2 takes: take 1 and take 2, with 3 or more: any two of them, issue 27), grown by 4
 pixels so that soft edges and a little movement are covered. More takes catch moving parts that two takes miss. The boy standing
 elsewhere, drifting mist, swaying grass, flickering flames, floating particles all land in the mask the same way.
@@ -74,15 +74,23 @@ def load_list(path=LIST):
     return out
 
 
+def cause_words(causes):
+    """The single words of a CAUSES field. load_list() keeps the field as a list of the words between SHARE% and `|`;
+    each of them is a comma list (`foliage,boy,moving,own-limit`), so `"moving" in causes` on that list was always
+    False (issue 405). Takes that list or one string."""
+    parts = [causes] if isinstance(causes, str) else causes
+    return {w.strip() for p in parts for w in p.split(",") if w.strip()}
+
+
 def is_moving(causes):
     """True when the CAUSES field holds `moving` (the moving-things rule applies to this entry's mask)."""
-    return "moving" in causes
+    return "moving" in cause_words(causes)
 
 
 def takes_needed(causes):
     """How many good reference takes build this entry's mask: 3 when the CAUSES field holds `takes=3`
     (issue 27), else 2 (the first two takes, as the confirmed entries were measured)."""
-    return 3 if "takes=3" in causes else 2
+    return 3 if "takes=3" in cause_words(causes) else 2
 
 
 def confirmed_mask(stage, scene, listing=None):

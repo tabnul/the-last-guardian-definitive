@@ -3,7 +3,7 @@
 The trophy names in sce_sys/trophy/trophy00.trp are encrypted: each ESFM file is a 16-byte IV and
 AES-128-CBC data, keyed with the NP communication id (from sce_sys/npbind.dat, zero-padded to 16
 bytes) AES-encrypted with the player's PS4 trophy key. The same scheme as the game side
-(gpu/shim/tlg_trophy.cpp). The key is never shipped; this only tells the player whether theirs
+(ui/tlg_trophy.cpp). The key is never shipped; this only tells the player whether theirs
 opens the game's trophy file. Checking the key at once is an idea from @SulphurS16's TLG-Port.
 Plain Python AES (FIPS-197), so the launcher needs no extra package.
 """

@@ -20,7 +20,6 @@ typedef struct Rwlock {
     char name[32];
     struct Rwlock *next;
 } Rwlock;
-typedef struct { int64_t seconds, nanoseconds; } GuestTime;
 static pthread_mutex_t registry_lock = PTHREAD_MUTEX_INITIALIZER;
 static Rwlock *registry;
 static size_t created, reads, writes, unlocks;
@@ -34,7 +33,6 @@ static int32_t error(int e) {
     case EBUSY: code=16; break;
     case EINVAL: code=22; break;
     case EAGAIN: code=35; break;
-    case ETIMEDOUT: code=60; break;
     default: fprintf(stderr,"STOP: unmapped rwlock error %d\n",e); exit(21);
     }
     return (int32_t)(UINT32_C(0x80020000)|code);
@@ -81,12 +79,11 @@ static void prune_locked(Rwlock *r, Holder *h) {
     while (*link!=h) link=&(*link)->next;
     *link=h->next; free(h);
 }
-enum Operation { READ, WRITE, TRY_READ, TRY_WRITE, TIMED_READ, TIMED_WRITE };
-static int32_t acquire(Rwlock **handle, enum Operation op, const GuestTime *time, uintptr_t frame) {
+enum Operation { READ, WRITE, TRY_READ, TRY_WRITE };
+static int32_t acquire(Rwlock **handle, enum Operation op, uintptr_t frame) {
     if (!handle) return error(EINVAL);
-    int writer=op==WRITE || op==TRY_WRITE || op==TIMED_WRITE;
+    int writer=op==WRITE || op==TRY_WRITE;
     int attempt=op==TRY_READ || op==TRY_WRITE;
-    int timed=op==TIMED_READ || op==TIMED_WRITE;
     pthread_mutex_lock(&registry_lock);
     int e=0;
     if (!*handle) e=create_locked(handle,NULL);
@@ -107,23 +104,11 @@ static int32_t acquire(Rwlock **handle, enum Operation op, const GuestTime *time
     pthread_mutex_unlock(&registry_lock);
     /* Blocking acquires are marked like the mutexes: without it the freeze report shows a thread
      * waiting on a rwlock as running (the try path returns now and needs no mark). */
-    const char *kind=timed ? (writer ? "rwlock (timed write)" : "rwlock (timed read)")
-                           : (writer ? "rwlock (write)" : "rwlock (read)");
-    /* Timed operations first try the lock, matching POSIX timeout validation. */
-    if (attempt || timed) e=writer ? pthread_rwlock_trywrlock(&r->native) : pthread_rwlock_tryrdlock(&r->native);
+    if (attempt) e=writer ? pthread_rwlock_trywrlock(&r->native) : pthread_rwlock_tryrdlock(&r->native);
     else {
-        runtime_wait_begin(kind,r,r->name,NULL,frame);
+        runtime_wait_begin(writer ? "rwlock (write)" : "rwlock (read)",r,r->name,NULL,frame);
         e=writer ? pthread_rwlock_wrlock(&r->native) : pthread_rwlock_rdlock(&r->native);
         runtime_wait_end();
-    }
-    if (timed && e==EBUSY) {
-        if (!time || time->nanoseconds<0 || time->nanoseconds>=1000000000) e=EINVAL;
-        else {
-            struct timespec deadline={.tv_sec=(time_t)time->seconds,.tv_nsec=(long)time->nanoseconds};
-            runtime_wait_begin(kind,r,r->name,NULL,frame);
-            e=writer ? pthread_rwlock_timedwrlock(&r->native,&deadline) : pthread_rwlock_timedrdlock(&r->native,&deadline);
-            runtime_wait_end();
-        }
     }
     pthread_mutex_lock(&registry_lock);
     --r->inflight; --h->pending;
@@ -134,12 +119,10 @@ static int32_t acquire(Rwlock **handle, enum Operation op, const GuestTime *time
     prune_locked(r,h);
     pthread_mutex_unlock(&registry_lock); return error(e);
 }
-static ABI int32_t rw_read(Rwlock **r) { return acquire(r,READ,NULL,RUNTIME_GUEST_FRAME()); }
-static ABI int32_t rw_write(Rwlock **r) { return acquire(r,WRITE,NULL,RUNTIME_GUEST_FRAME()); }
-static ABI int32_t rw_tryread(Rwlock **r) { return acquire(r,TRY_READ,NULL,RUNTIME_GUEST_FRAME()); }
-static ABI int32_t rw_trywrite(Rwlock **r) { return acquire(r,TRY_WRITE,NULL,RUNTIME_GUEST_FRAME()); }
-static ABI int32_t rw_timedread(Rwlock **r,const GuestTime *t) { return acquire(r,TIMED_READ,t,RUNTIME_GUEST_FRAME()); }
-static ABI int32_t rw_timedwrite(Rwlock **r,const GuestTime *t) { return acquire(r,TIMED_WRITE,t,RUNTIME_GUEST_FRAME()); }
+static ABI int32_t rw_read(Rwlock **r) { return acquire(r,READ,RUNTIME_GUEST_FRAME()); }
+static ABI int32_t rw_write(Rwlock **r) { return acquire(r,WRITE,RUNTIME_GUEST_FRAME()); }
+static ABI int32_t rw_tryread(Rwlock **r) { return acquire(r,TRY_READ,RUNTIME_GUEST_FRAME()); }
+static ABI int32_t rw_trywrite(Rwlock **r) { return acquire(r,TRY_WRITE,RUNTIME_GUEST_FRAME()); }
 static ABI int32_t rw_unlock(Rwlock **handle) {
     if (!handle) return error(EINVAL);
     pthread_mutex_lock(&registry_lock);
@@ -176,8 +159,6 @@ uintptr_t runtime_rwlock_resolve(const char *name) {
     if (!strcmp(name,"XD3mDeybCnk#libkernel")) return (uintptr_t)rw_tryread;
     if (!strcmp(name,"bIHoZCTomsI#libkernel")) return (uintptr_t)rw_trywrite;
     if (!strcmp(name,"+L98PIbGttk#libkernel")) return (uintptr_t)rw_unlock;
-    if (!strcmp(name,"iPtZRWICjrM#libkernel")) return (uintptr_t)rw_timedread;
-    if (!strcmp(name,"adh--6nIqTk#libkernel")) return (uintptr_t)rw_timedwrite;
     if (!strcmp(name,"yOfGg-I1ZII#libkernel")) return (uintptr_t)rwattr_init;
     if (!strcmp(name,"i2ifZ3fS2fo#libkernel")) return (uintptr_t)rwattr_destroy;
     return 0;

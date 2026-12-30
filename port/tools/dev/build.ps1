@@ -12,7 +12,7 @@ foreach ($patch in Get-ChildItem "$Port\gpu\patches\fsr-vulkan\*.patch") {
     }
 }
 if (-not $Pgo) { $Pgo = if (Test-Path "$Port\pgo\tlggpu.profdata") { 'use' } else { 'off' } }
-if (-not $Targets) { $Targets = @('tlg-probe', 'tlg-gpu-capabilities', 'tlg-play', 'tlg-pad-tool', 'tlg-music-tool') }
+if (-not $Targets) { $Targets = @('tlg-probe', 'tlg-shader-build', 'tlg-gpu-capabilities', 'tlg-play', 'tlg-pad-tool', 'tlg-music-tool') }
 $bash = Join-Path $Cfg.msys2_root 'usr\bin\bash.exe'
 $portUnix = '/' + $Port.Substring(0, 1).ToLower() + ($Port.Substring(2) -replace '\\', '/')
 $env:MSYSTEM = 'CLANG64'; $env:CHERE_INVOKING = '1'

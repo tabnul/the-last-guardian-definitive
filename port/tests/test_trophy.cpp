@@ -7,8 +7,8 @@
 #include <string>
 #include <vector>
 
-#include "tlg_settings.h"
-#include "tlg_trophy.h"
+#include "platform/settings/tlg_settings.h"
+#include "ui/tlg_trophy.h"
 
 namespace {
 

@@ -5,7 +5,7 @@
 #include <cstdlib>
 #include <initializer_list>
 #include <string>
-#include "tlg_settings.h"
+#include "platform/settings/tlg_settings.h"
 
 // Windows has no setenv/unsetenv; an empty value removes the variable there.
 static void SetEnv(const char* name, const char* value) {
@@ -38,39 +38,44 @@ int main() {
     s.upscaler = UpscalerOff;
     Load();
     assert(s.upscaler == UpscalerTaa && s.preset == Performance);
-    assert(RenderPreset() == NativeAA && !ResolutionNeedsRestart());
+    assert(RenderPreset() == NativeAA);
     s.upscaler = UpscalerFsr3;
     assert(RenderPreset() == Performance);
     for (bool fsr4 : {false, true}) {
-        for (bool fsr411 : {false, true}) {
-            for (int requested = 0; requested < UpscalerCount; ++requested) {
-                FILE* config = std::fopen(path, "w");
-                assert(config);
-                // aa_row=1: a file from after the AA row (older files load every upscaler as DLSS).
-                std::fprintf(config, "aa_row=1\ndlaa=1\nupscaler=%s\npreset=3\noutput_res=2560x1440\n",
-                             UpscalerName(requested));
-                std::fclose(config);
-                s.fsr4_problem = nullptr;
-                // FSR 4.1.1 is in no menu: only the TLG_UPSCALER switch selects it (a saved
-                // "fsr411" loads as DLSS, like any upscaler the menu does not offer).
-                if (requested == UpscalerFsr411) SetEnv("TLG_UPSCALER", "fsr411");
-                Load();
-                UnsetEnv("TLG_UPSCALER");
-                assert(s.upscaler == requested);
-                ConfigureUpscalerSupport(fsr4, fsr411);
-                const bool unsupported = (requested == UpscalerFsr4 && !fsr4) ||
-                    (requested == UpscalerFsr411 && !(fsr4 && fsr411));
-                assert(s.upscaler == (unsupported ? UpscalerFsr3 : requested));
-                assert(s.fsr4_supported == fsr4);
-                assert(s.fsr411_supported == (fsr4 && fsr411));
-                assert(bool(s.fsr4_problem.load()) == unsupported);
-                assert(s.preset == Performance && s.output_res == 2);
-                // Startup patch settings still describe the already applied guest patches.
-                assert(s.startup_upscaler == requested);
-                ConfigureUpscalerSupport(fsr4, fsr411);
-                assert(s.upscaler == (unsupported ? UpscalerFsr3 : requested));
-            }
+        for (int requested = 0; requested < UpscalerCount; ++requested) {
+            FILE* config = std::fopen(path, "w");
+            assert(config);
+            // aa_row=1: a file from after the AA row (older files load every upscaler as DLSS).
+            std::fprintf(config, "aa_row=1\ndlaa=1\nupscaler=%s\npreset=3\n", UpscalerName(requested));
+            std::fclose(config);
+            s.fsr4_problem = nullptr;
+            Load();
+            assert(s.upscaler == requested);
+            ConfigureUpscalerSupport(fsr4);
+            const bool unsupported = requested == UpscalerFsr4 && !fsr4;
+            assert(s.upscaler == (unsupported ? UpscalerFsr3 : requested));
+            assert(s.fsr4_supported == fsr4);
+            assert(bool(s.fsr4_problem.load()) == unsupported);
+            assert(s.preset == Performance);
+            // Startup patch settings still describe the already applied guest patches.
+            assert(s.startup_upscaler == requested);
+            ConfigureUpscalerSupport(fsr4);
+            assert(s.upscaler == (unsupported ? UpscalerFsr3 : requested));
         }
+    }
+    // "fsr411" was a test setting of older releases: a file or switch that still has it gets FSR 4.
+    {
+        FILE* config = std::fopen(path, "w");
+        assert(config);
+        std::fprintf(config, "aa_row=1\ndlaa=1\nupscaler=fsr411\n");
+        std::fclose(config);
+        Load();
+        assert(s.upscaler == UpscalerFsr4);
+        s.upscaler = UpscalerOff;
+        SetEnv("TLG_UPSCALER", "fsr411");
+        Load();
+        UnsetEnv("TLG_UPSCALER");
+        assert(s.upscaler == UpscalerFsr4);
     }
     std::string name;
     AaProblem problem = AaStopped;
@@ -92,7 +97,7 @@ int main() {
         std::fclose(config);
         s.dlss_supported = p.dlss;
         Load();
-        ConfigureUpscalerSupport(p.fsr4, p.fsr4, p.fast);
+        ConfigureUpscalerSupport(p.fsr4, p.fast);
         ConfigureDlssSupport(p.dlss, p.dlss ? nullptr : "test");
         assert(DefaultAaUpscaler() == p.expect);
         assert(s.upscaler == (p.dlss ? UpscalerDlss : UpscalerFsr3));
@@ -111,7 +116,7 @@ int main() {
         s.dlss_supported = true; // the last check, before this start's
         Load();
         assert(s.upscaler == UpscalerDlss);
-        ConfigureUpscalerSupport(true, true, false);
+        ConfigureUpscalerSupport(true, false);
         ConfigureDlssSupport(false, "test", true); // its files are not in the game folder
         assert(s.upscaler == UpscalerFsr3 && SelectedUpscaler() == UpscalerFsr3);
         assert(TakeAaNotice(name, problem) && name == "DLSS" && problem == AaFilesMissing);
@@ -142,24 +147,11 @@ int main() {
     s.startup_upscaler = UpscalerFsr3;
     s.upscaler = UpscalerFsr3;
     s.preset = Performance;
-    assert(RenderPreset() == Performance && !ResolutionNeedsRestart());
+    assert(RenderPreset() == Performance);
     SetEnv("TLG_RENDER_RES", "1706x960");
-    assert(RenderPreset() == Quality && ResolutionNeedsRestart());
-    s.preset = Quality;
-    assert(!ResolutionNeedsRestart());
-    s.upscaler = UpscalerOff;
-    assert(ResolutionNeedsRestart());
-    s.upscaler = UpscalerFsr4;
-    assert(!ResolutionNeedsRestart()); // provider change at the same patched size is live
-    s.upscaler = UpscalerTaa;          // TAA needs native guest targets
-    assert(ResolutionNeedsRestart());
-    s.upscaler = UpscalerFsr4;
-    const int output = s.startup_output_res;
-    s.output_res = (output + 1) % OutputCount;
-    assert(ResolutionNeedsRestart());
-    s.output_res = output;
+    assert(RenderPreset() == Quality);
     SetEnv("TLG_RENDER_RES", "");
-    assert(!FixedRenderSession() && !ResolutionNeedsRestart());
+    assert(!FixedRenderSession());
     UnsetEnv("TLG_RENDER_RES");
     std::remove(path);
     std::puts("Upscaler support: saved choices and FSR 3.1 fallback PASS");

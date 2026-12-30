@@ -10,12 +10,13 @@
 #include <array>
 #include <cstdio>
 #include <cmath>
-#include <cstdlib>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "tlg_dlss_bridge.h" // Vulkan first: the NGX headers expect its types
+#include "arico/diag/switch_reader.h"
 
 #include <nvsdk_ngx_helpers.h>
 #include <nvsdk_ngx_vk.h>
@@ -82,9 +83,9 @@ int32_t Configure(const wchar_t* dll_directory, const wchar_t* data_directory, T
     state.dll_path = state.dll_directory.c_str();
     state.common.PathListInfo = {&state.dll_path, 1};
     // TLG_DLSS_NGX_LOG=1 / 2: NVIDIA's own log (on / verbose) into the port's log, for checking an integration
-    const char* ngx_log = std::getenv("TLG_DLSS_NGX_LOG");
-    const NVSDK_NGX_Logging_Level level = ngx_log && ngx_log[0] == '2'   ? NVSDK_NGX_LOGGING_LEVEL_VERBOSE
-                                          : ngx_log && ngx_log[0] == '1' ? NVSDK_NGX_LOGGING_LEVEL_ON
+    const std::string_view ngx_log = Core::Diag::Text("TLG_DLSS_NGX_LOG", "");
+    const NVSDK_NGX_Logging_Level level = ngx_log.starts_with('2')   ? NVSDK_NGX_LOGGING_LEVEL_VERBOSE
+                                          : ngx_log.starts_with('1') ? NVSDK_NGX_LOGGING_LEVEL_ON
                                                                          : NVSDK_NGX_LOGGING_LEVEL_OFF;
     state.common.LoggingInfo = {NgxLog, level, false};
     state.discovery.SDKVersion = NVSDK_NGX_Version_API;

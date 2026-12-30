@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Issue 188: the Quality row's render size reaches the new engine (it upscales in place of the game's enlarge pass,
+"""Issue 188: the Quality row's render size reaches Arico Engine (it upscales in place of the game's enlarge pass,
 native_vkb_aa.h UpscalePs); switch TLG_VKB_UPSCALE=0 keeps the old way (the size held back, the game draws at the output size)."""
 import os
 import sys
@@ -18,7 +18,6 @@ class BackendRenderSizeTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         for key in ('TLG_VKB_UPSCALE', 'TLG_RENDER_RESOLUTION', 'TLG_DERIVED'):
             os.environ.pop(key, None)
-        os.environ['TLG_VKB'] = '1'
         for name, value in (('applied_render_resolution', '1280x720'), ('applied_resolution', '1920x1080')):
             patch = mock.patch.object(tlg_run, name, value)
             patch.start()

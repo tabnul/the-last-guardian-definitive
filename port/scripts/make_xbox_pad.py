@@ -6,7 +6,7 @@
 The game draws every button hint from one 256x128 picture of a DualShock 4 and puts a glow on the
 button to press, at places listed in its own script (game/scripts/guide/guidesystem.lua,
 GuideSystem._Const.BUTTON). With "Button icons: Xbox" the port shows this picture instead
-(vk_texture_pack.cpp, swapped on the PC side, the game files stay as they are) and moves the glow
+(native_vkb_xbox_pad.cpp, swapped on the PC side, the game files stay as they are) and moves the glow
 places (tlg_lua.cpp, ButtonIcons). Both come from the launcher's own Xbox drawing
 (launcher/pad_drawing.py XBOX_SVG), so the hint and the Controller page show the same pad.
 
@@ -308,7 +308,7 @@ def bc7(image):
 
 
 def dds(image):
-    """BC7 DDS with a DX10 header and a full mip chain: what vk_texture_pack.cpp reads."""
+    """BC7 DDS with a DX10 header and a full mip chain: what native_vkb_xbox_pad.cpp reads."""
     w, h = image.size
     levels, mips = [], image
     while True:

@@ -13,10 +13,9 @@
 
 <p align="center"><i>A fan project, by fans, for fans.</i></p>
 
-An unofficial Windows and Linux PC port of The Last Guardian (PS4). The game code runs natively on
-your CPU. The graphics go through a translation layer based on the shadPS4 emulator, or through the
-[Arico Engine](docs/arico-engine.md) by @thearturord (new), which skips that layer: faster,
-and true to the game at high frame rates. It adds
+An unofficial native PC port of The Last Guardian (PS4) for Windows and Linux. The game code runs
+directly on your CPU, and the [Arico Engine](#the-arico-engine) by @thearturord hands the game's
+drawing straight to your graphics card, without emulating the PS4's graphics chip. The port adds
 DLSS and FSR, frame generation, ultrawide support, an optional texture pack, an in-game graphics menu
 and a [photo mode](#photo-mode).
 It also brings back many
@@ -34,22 +33,38 @@ see [Cut and hidden content](#cut-and-hidden-content) and the [full guide](docs/
 
 No game files are included. You need your own copy, dumped from your own PS4.
 
-**Contents:** [Features](#features) · [Get started](#get-started) · [Graphics](#graphics) · [Photo mode](#photo-mode) ·
+**Contents:** [The Arico Engine](#the-arico-engine) · [Features](#features) · [Get started](#get-started) · [Graphics](#graphics) · [Photo mode](#photo-mode) ·
 [Cut and hidden content](#cut-and-hidden-content) · [Sound](#sound) · [Soundtrack](#soundtrack) ·
 [Controllers and languages](#controllers-and-languages) · [For testers](#for-testers) ·
 [Building](#building) · [Credits](#credits)
+
+## The Arico Engine
+
+<p align="center"><a href="docs/arico-engine.md"><img src="docs/screenshots/arico.jpg" alt="Trico in the armored helmet, horns glowing" width="480"></a></p>
+
+The Arico Engine draws the game. It is our own translation layer, built by @thearturord for this one
+game: it takes what the game wants to draw and hands it straight to your graphics card.
+
+- **Made for this game.** Arico knows how The Last Guardian draws. It listens in at more
+  than 500 places in the game, catches each drawing call where it is made, and passes it on in
+  Vulkan, the language your graphics card understands.
+- **Fast, on every PC.** With no emulated graphics chip in between, your processor is free for the
+  game. The 10 heaviest scenes average 32.3 FPS on a Steam Deck with FSR 4.
+- **The game as designed, at high frame rates.** Trico, the physics and the timers behave as they
+  should at 60 FPS and beyond, not only at 30. See [High frame rates](#high-frame-rates).
+- **Everything on board.** DLSS, FSR, XeSS, frame generation, HDR, ultrawide and texture packs all
+  work on it.
+- **Ready for more.** The engine draws every frame itself, so ray-traced shadows and real light
+  shafts are now within reach.
+
+> ### [Read more about the Arico Engine: how it works, the numbers and what comes next →](docs/arico-engine.md)
 
 ## Features
 
 **Made by us, not in any version of the game:**
 
-- **[Arico Engine (new)](docs/arico-engine.md):** a new graphics engine by
-  @thearturord that skips the PS4 emulation layer. Faster on every PC (60% on a Steam Deck in the
-  heaviest scenes), the game as designed at high frame rates, and built for the future, with ray tracing and
-  more within reach.
-  It is the default renderer: the game starts with it. If something looks wrong, switch back to the
-  *Classic Engine (maintenance mode)* under *Renderer* on the launcher's Video page. The Classic Engine
-  still gets fixes, but no new features.
+- **[Arico Engine](#the-arico-engine):** our own graphics engine, by @thearturord, made for this
+  one game. Fast, true to the game at high frame rates, and built for the future.
 - **[Photo mode](#photo-mode):** freeze the world, fly a free camera anywhere and save lossless
   PNG screenshots at full render resolution.
 - **[Free camera, live world](#photo-mode):** unfreeze the world and keep the free camera. Watch
@@ -93,7 +108,7 @@ No game files are included. You need your own copy, dumped from your own PS4.
   textures look rough up close on a modern screen. Our
   [generator](https://github.com/tabnul/ps4-texturepack-generator) builds a 4x texture pack from
   your own copy, with more detail in stone, moss, wood and cloth. Optional, and you can switch
-  it on and off while you play. New (experimental): the launcher can build it for you, with
+  it on and off while you play. New: the launcher can build it for you, with
   nothing to install.
 - **[Realistic tree shade](#graphics):** the game lights its trees oddly. The inside of a
   crown is as bright as the outside, so the trees look flat and over-exposed, with no shade
@@ -135,9 +150,10 @@ No game files are included. You need your own copy, dumped from your own PS4.
 
 - Windows and Linux builds
 - DLSS, FSR 4, FSR 3.1 and XeSS anti-aliasing and upscaling, and DLSS or FSR frame generation
-- Any resolution including 21:9 ultrawide (32:9 experimental), and 30, 60 or unlocked FPS
+- Any resolution including 21:9 and 32:9 ultrawide, and 30, 60 or unlocked FPS
 - An in-game settings menu (**Insert**, or **PC Settings** in the game's Options) with presets, shadows, field of view, effects, colour and HDR10
-- Shader recipes against stutter and calmer wind
+- Shader recipes against stutter
+- [Made for high frame rates](#high-frame-rates): things the PS4 game counted per frame now follow real time
 - 7.1 surround, output device choice and headphone surround
 - [Xbox and keyboard/mouse button icons](#controllers-and-languages) in the game's button hints and
   Controls screen; keyboard hints show your own keys and switch with the device you used last
@@ -153,8 +169,7 @@ No game files are included. You need your own copy, dumped from your own PS4.
    **Update 01.03 is required:** without it the game does not start (it shows a message saying so).
    The full list is in [docs/game-files.md](docs/game-files.md). How to dump your own copy:
    [Dumping your own copy](port/packaging/README-player.md#dumping-your-own-copy).
-3. For audio, copy `libSceNgs2.sprx` from your PS4 firmware into `system_lib/` next to the executable.
-4. Start the launcher, pick the game folder and press **Play**.
+3. Start the launcher, pick the game folder and press **Play**.
 
 **Updating:** click the "new release" line in the launcher and then **Install**, or extract the new release over your current folder. Saves and settings live in `user/`,
 which the download does not contain, so they are kept. A clean install and more details:
@@ -185,7 +200,7 @@ card, FSR 4 a recent card and XeSS a recent card on Windows (best on Intel Arc);
 any card.
 
 **Error 4551 on Windows 11:** Smart App Control blocks programs without a digital signature, and
-this port is not signed. Turn it off under Windows Security > App & browser control > Smart App
+the port is not signed. Turn it off under Windows Security > App & browser control > Smart App
 Control.
 
 These are the keys and buttons as they come. The game's pause menu (Options) and the help panel in
@@ -210,8 +225,8 @@ own Options list (title screen and pause menu); the launcher has the same settin
 Each setting shows what the game originally used and what we recommend.
 
 - **Resolution:** the game renders at your window size, 21:9 and 32:9 included. At 21:9 the menus
-  and subtitles are laid out for the wider screen. 32:9 is experimental: some overlays and menus
-  are still off.
+  and subtitles are laid out for the wider screen. At 32:9 some overlays and
+  menus are still off.
 - **Anti-aliasing and upscaling:** DLSS, FSR 4, FSR 3.1 or Intel XeSS, using the game's own
   motion vectors. XeSS (XeSS Native AA, or Quality to Performance) is Windows only: Intel ships it
   as a Windows library, so on Linux the choice is greyed out.
@@ -224,14 +239,13 @@ Each setting shows what the game originally used and what we recommend.
   included. It needs a game frame rate above 30, so it is off at 30 FPS. Off by default.
 - **Frame rate:** 30 (as on PS4), 60 or unlocked. On an RTX 5090, unlocked runs at about 140-200 FPS.
   The frame rate limit in the port's menu caps it at 30, 60, 90, 120 or 240 (or Unlimited); 90 and
-  up only matter in the unlocked mode. A few scenes always drop to 30 FPS for a moment to fix a game
-  bug (the falling and collapsing bridges, Trico's jump down from the last pillar in the Condor Clash
-  stage); no limit setting overrules that.
-- **Steam Deck (experimental):** the **Steam Deck FSR 4** entry in the launcher's preset list,
-  next to Stock and Recommended. It turns on the [Arico Engine](docs/arico-engine.md) and sets
+  up only matter in the unlocked mode. See [High frame rates](#high-frame-rates) for what the port
+  corrects above 30 FPS.
+- **Steam Deck:** the **Steam Deck FSR 4** entry in the launcher's preset list,
+  next to Stock and Recommended. It sets
   1280x800 with Quality upscaling, a 30 FPS lock, no frame generation, lighter shadows,
   shadow timing and two Steam Deck debug flags. Ambient occlusion and the far landscape stay on.
-  Picking another preset puts the renderer and the flags back as they were. Every release is
+  Picking another preset puts the flags back as they were. Every release is
   checked on a Steam Deck, aimed at a steady 30 FPS. Tell us how it runs.
 - **Shader stutter:** shaders are prepared at start from shader recipes (from
   [bloodborne_pc](https://github.com/deadinside28/bloodborne_pc) by @deadinside28), so new
@@ -243,10 +257,9 @@ Each setting shows what the game originally used and what we recommend.
   Advanced settings) turns it off; on by default. When the game still has to build a shader
   the list lacks, it writes one line "Shader recipe (not in list)" into its log (build settings
   only, no game code): posting such a log in an issue helps make the list complete.
-- **Wind and grass:** the stock wind looks like a storm on PC. You can set it separately for the
-  boy, the trees and Trico; 50% is a breeze. Grass that the game moved only every 4th frame now
-  moves every frame, which stops the flicker.
-- **Realistic tree shade (only in this port):** in the stock game the tree crowns look flat and
+- **Wind and grass:** wind, grass and Trico's feathers move as on the PS4 at every frame rate.
+  Grass that the game moved only every 4th frame now moves every frame, which stops the flicker.
+- **Realistic tree shade (only in the port):** in the stock game the tree crowns look flat and
   too bright. The light inside a crown is as strong as outside it, so there is no shadow between
   the layers of leaves. This setting darkens the light inside the crowns, so they get depth. Five
   levels, Off to Extreme, and it changes while you play (Extras page). Off by default. Off (left)
@@ -256,8 +269,8 @@ Each setting shows what the game originally used and what we recommend.
   <img src="docs/screenshots/crops/LEAF_TREE_PAIR.png" alt="tree crown, tree shade off on the left and medium on the right">
 - **Texture pack (optional):** [ps4-texturepack-generator](https://github.com/tabnul/ps4-texturepack-generator)
   makes a 4x texture pack from your own copy. It can be switched on and off while you play.
-  **Experimental:** *Image* > *Texture pack* > *Build a texture pack…* in the launcher downloads
-  a ready-made kit for NVIDIA, AMD (experimental) or CPU, on Windows and Linux, and builds the pack
+  *Image* > *Texture pack* > *Build a texture pack…* in the launcher downloads
+  a ready-made kit for NVIDIA, AMD or CPU, on Windows and Linux, and builds the pack
   for you. For now it upscales every texture, which needs about 160 GB free while building and
   80 GB for the pack; a lighter build is planned in
   [issue #43](https://github.com/tabnul/the-last-guardian-definitive/issues/43). See
@@ -268,33 +281,52 @@ The in-game menu also has:
 | | |
 |---|---|
 | Presets | Stock, Recommended (default) and your own, shareable as a `.json` file |
-| Shadows | Low (1024, Arico Engine only), Medium (2048, default) or High (4096) |
+| Shadows | Low (1024), Medium (2048, default) or High (4096) |
 | Camera | Field of view from 50 to 110 degrees |
 | Effects | Ambient occlusion, bloom, reflections, motion blur, vignette, sharpening, fog |
 | Textures | LOD bias, anisotropic filtering up to 16x |
 | Colour | Brightness, contrast, saturation, gamma, HDR10 |
 | Menu buttons | [Cross or Circle to confirm](docs/menu-buttons.md) |
-| Japanese text | Experimental, EU CUSA03745 1.03 only, see [docs/japanese.md](docs/japanese.md) |
+| Japanese text | EU CUSA03745 1.03 only, see [docs/japanese.md](docs/japanese.md) |
 
 Settings that made no visible difference were left out; see
 [docs/graphics-investigation.md](docs/graphics-investigation.md).
+
+### High frame rates
+
+The PS4 game counts many things per frame, so above 30 FPS they ran too fast or went wrong. The
+port corrects the ones below for the real frame time, so they play as on the PS4 at any frame
+rate. At a steady 30 FPS nothing is changed.
+
+- **Wind and nature:** plants, ivy and leaves in the wind, gusts, grass, Trico's feathers,
+  particles in the wind, light shafts and fog, water ripples, and how fast surfaces get wet and dry.
+- **Soldiers:** a soldier hit by Trico is thrown as hard as on the PS4, not two to four times as hard.
+- **Trico:** how often he plans his way, where his feet hold on, his wings, and his turns on narrow
+  beams.
+- **The boy:** how long a button or the stick must be held, and crouching through low gaps.
+- **Timing of events:** timers in the stages, hints, music and sound cues, breakable objects, and
+  how fast the dark dome in the Sentinel Tower heals.
+- **Slow motion:** the jump to Trico's tail at the falling bridge and the collapsing bridge play in
+  slow motion at your frame rate, without freezing like it does on the PS5.
 
 ### Verified on
 
 | Graphics card | System | Settings | FPS |
 |---|---|---|---|
 | RTX 5090 | CachyOS, Windows 11 | 3840x1600, DLAA | 140-200 |
-| RTX 4090 | Windows | 4K | mostly above 100 |
-| RX 9070 XT | SteamOS, Windows 11 | | 60-100 |
-| RX 9060 XT | SteamOS, Windows 11 | 1920x1080, FSR 4 AA | 60-100 |
+| RTX 4090 | Windows | 4K | mostly above 130 * |
+| RX 9070 XT | SteamOS, Windows 11 | | 80-140 * |
+| RX 9060 XT | SteamOS, Windows 11 | 1920x1080, FSR 4 AA | 80-140 * |
 | RX 6600 | SteamOS | 1920x1080, FSR 3.1 AA, 60 FPS cap | mostly 60 |
 | RX 580 | Windows | 1920x1080 | steady 30 (capped) in the starting area; not measured further |
 | Steam Deck | SteamOS | Steam Deck FSR 4 entry (1280x800, Quality upscaling) | 30 (capped) in most scenes; the heaviest can dip just below |
 
-<details>
-<summary>Screenshots: stock vs this port</summary>
+\* Estimate: measured on an older version, plus the roughly 33% that the port has gained since.
 
-Both at 3840x1600, first with the game's own settings, then with this port's defaults. Click for
+<details>
+<summary>Screenshots: stock vs the port</summary>
+
+Both at 3840x1600, first with the game's own settings, then with the port's defaults. Click for
 the full screenshot. Most of the difference is in motion (less shimmer), which a still can't show.
 
 *Trico's face:*
@@ -322,7 +354,7 @@ the full screenshot. Most of the difference is in motion (less shimmer), which a
 **Capture the moments that matter most.** Stop time, then circle the camera all the way around
 Trico and the boy to find your angle, and keep the shot forever.
 
-The original game has no photo mode. This port adds one. The world stops, and you fly a free camera
+The original game has no photo mode. The port adds one. The world stops, and you fly a free camera
 anywhere you like: around Trico, high above the gorge, right up to the boy's face. Then you save
 the picture.
 
@@ -350,7 +382,7 @@ the picture.
 ## Cut and hidden content
 
 The game's scripts still contain things the developers built and then switched off or kept for
-themselves. This port turns them back on, and adds a few of its own. You find them in the in-game
+themselves. The port turns them back on, and adds a few of its own. You find them in the in-game
 menu (**Insert**, or **PC Settings** in the game's Options), on the **Extras** and **Trico Tricks**
 tabs. A few highlights:
 
@@ -361,7 +393,7 @@ still in the script: *"We've been asked to get rid of the drool for now."* Now i
 
 <p align="center"><a href="docs/extras.md#tricos-drool"><img src="docs/screenshots/extras/drool.jpg" width="49%" alt="Trico drooling"></a> <a href="docs/extras.md#tricos-drool"><img src="docs/screenshots/extras/drool2.jpg" width="49%" alt="Trico drooling, close up"></a></p>
 
-**[ICO horns](docs/extras.md#made-for-ico-fans-ico-horns), only in this port:** the Horned Apparel
+**[ICO horns](docs/extras.md#made-for-ico-fans-ico-horns), only in the port:** the Horned Apparel
 outfit finally gives the boy Ico's horns.
 
 <p align="center"><a href="docs/extras.md#made-for-ico-fans-ico-horns"><img src="docs/screenshots/extras/outfits.jpg" width="100%" alt="The boy in Enduring Attire, Homecoming, Warrior, Horned Apparel, and Horned Apparel with ICO horns, and from behind with the Featherpainter idol"></a></p>
@@ -371,7 +403,7 @@ Now you get to pick which one: any of the village children, or the tattoo boy.
 
 <p align="center"><a href="docs/extras.md#the-boys-look"><img src="docs/screenshots/extras/boy-looks.jpg" width="100%" alt="The boy, the ten village children and the tattoo boy, all standing on the garden terrace"></a></p>
 
-**[Foxtail toy](docs/extras.md#the-foxtail-toy), only in this port:** the developers cut the boy's
+**[Foxtail toy](docs/extras.md#the-foxtail-toy), only in the port:** the developers cut the boy's
 cat teaser. We remade it: the boy waves it, and Trico pounces like a cat.
 
 <p align="center"><a href="https://youtu.be/uQKJ5CMcbLg"><img src="docs/screenshots/extras/foxtail-video.jpg" width="100%" alt="Video: Trico pounces at the foxtail toy the boy holds out"></a></p>
@@ -423,6 +455,8 @@ sensor. On the launcher's **Controls** page you can remap buttons, set stick dea
 trigger points, check for stick drift, and remap keyboard and mouse. See
 [port/packaging/README-player.md](port/packaging/README-player.md).
 
+- **Rumble off:** untick **Rumble during the game** on the Controller page, or **Rumble** under
+  Controls in the port's menu. It applies at once.
 - **Xbox button icons:** with an Xbox controller the game's button hints and its Controls screen
   (Options > Controls) show an Xbox pad, with the glow on the right button, and the launcher's
   Controller page draws one too. **Button icons**
@@ -443,6 +477,11 @@ trigger points, check for stick drift, and remap keyboard and mouse. See
   the same way. It quits the way the game's own Quit does, so settings and progress are saved.
   The game's pause menu (Options) shows your current buttons for quit, the port's menu and
   the QA menu.
+- **The developers' own Exit Game option:** we brought it back, in the start menu and the pause
+  menu. Its picture and its "are you sure" question were still on the PS4 disc, hidden and
+  unfinished, but already in every language of the game. A PS4 game has no need for an Exit
+  Game option, so it strongly suggests that the developers once had a PC version in mind.
+  Idea by @TruePCgamer, thank you!
 - **Your own button combos:** the quit combo, the port's menu and the QA menu
   can each be set to other buttons, on the launcher's **Controller** page (Combos) or
   under Controls in the port's menu. The quit combo is always held for 2 seconds.
@@ -488,10 +527,13 @@ On Windows, run this in an MSYS2 CLANG64 shell; see
 
 Thanks to everyone whose work this builds on.
 
-- [HayatoG/tlg_pc](https://github.com/HayatoG/tlg_pc): the original port. The loader, the
-  runtime and most of what makes the game run at all is HayatoG's work.
-- [gow3_pc](https://github.com/FelipePrado0/gow3_pc), [bloodborne_pc](https://github.com/deadinside28/bloodborne_pc)
-  and the [shadPS4](https://github.com/shadps4-emu/shadPS4) video core.
+- @thearturord: the [Arico Engine](docs/arico-engine.md), the renderer the port runs on, and its
+  settings in the launcher.
+- [HayatoG/tlg_pc](https://github.com/HayatoG/tlg_pc): the original port this one was forked from.
+- [gow3_pc](https://github.com/FelipePrado0/gow3_pc) and [bloodborne_pc](https://github.com/deadinside28/bloodborne_pc):
+  the loader and PS4 system layer it started from. [shadPS4](https://github.com/shadps4-emu/shadPS4):
+  the shader translator in the separate shader tool, and some smaller building blocks
+  ([port/UPSTREAM.md](port/UPSTREAM.md)).
 - @illusionyy and @DanielSvoboda: the GoldHEN level select, QA menu and bridge fix patches.
 - [kanjieater](https://github.com/kanjieater): Cross/Circle menu confirmation and the EU 1.03
   Japanese text option.
@@ -516,9 +558,18 @@ Thanks to everyone whose work this builds on.
   HerrHulaHoop (GPL-2.0), redrawn as a DualShock 4.
 - Xbox button icons: the method (swap the game's pad pictures, move the glow) comes from
   [@SulphurS16](https://github.com/SulphurS16)'s [TLG-Port](https://github.com/SulphurS16/TLG-Port).
-  Thank you! The Xbox pad drawing and the code are our own.
+  The Xbox pad drawing and the code are our own.
 - Trophies: the idea, and checking the trophy key right away, also come from
   [@SulphurS16](https://github.com/SulphurS16)'s TLG-Port (#60). Our own code and chime.
+
+## Contributing
+
+Fixes, features, translations and test reports are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md)
+for how to report a bug and how to get a change in.
+
+## Maintainers
+
+Maintained by @tabnul and @thearturord.
 
 ## License
 
@@ -526,5 +577,5 @@ GPL-2.0, see [port/LICENSE](port/LICENSE).
 
 This is an unofficial fan project. Sony Interactive Entertainment, SIE Japan Studio and genDESIGN
 did not make, approve or sponsor it. "The Last Guardian" is a trademark of Sony Interactive
-Entertainment. "The Definitive Edition" is our name for this port, not an official release. No
+Entertainment. "The Definitive Edition" is our name for the port, not an official release. No
 game code, files or art are included.

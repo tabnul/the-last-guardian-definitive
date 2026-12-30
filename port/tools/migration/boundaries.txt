@@ -1,0 +1,15 @@
+# What still breaks the rule of its folder: date let in, file, rule, header or number of places, why; see boundaries.py. Lines only go.
+
+# Includes that go up in the order of the layers (boundaries.py has the order): includer -> included. Lines only go; boundaries.py --lower
+# takes out the ones that are gone and counts again.
+# 5 in all
+# arico/device/draw_entries.h: known exception: it is wiring, but lower files use the helpers it declares beside the hook entries.
+
+# frame -> wiring: 3
+arico/frame/native_job_gen.cpp -> arico/device/draw_entries.h
+arico/frame/native_site_gen.cpp -> arico/device/draw_entries.h
+arico/frame/native_zpass_gen.cpp -> arico/device/draw_entries.h
+
+# device -> vk: 2
+arico/device/draw_hooks.cpp -> arico/vk/native_vkb_compute.h
+arico/device/draw_hooks.cpp -> arico/vk/native_vkb_graphics.h
