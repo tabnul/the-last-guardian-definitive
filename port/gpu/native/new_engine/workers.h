@@ -29,11 +29,24 @@ struct Work {
     void (*run)(Work*) = nullptr;
     u64 task = 0; ///< the task of the game it belongs to: the running thread's current task (TCB - 0x18) meanwhile
     u32 level = Chain;
+    u64 handed_ns = 0; ///< when it was put into a queue (for the report)
 };
 
 /// A job of the game is ready (0x01e4ac30): into our queues, or aside while its sync word is closed. Any thread
 void Post(u64 job);
 void Put(Work* work);
+/// Several pieces at once: with wake bit 1 the sleepers for all of them are woken now, else one Put after another
+void PutMany(Work* const* works, u32 n);
+/// The first helper of a shared-out call began (the report: how long after the handing out)
+void EachBegan(u64 handed_ns);
+[[nodiscard]] u64 Clock(); ///< ns, steady
+/// How sleepers are called (live, `/new_engine?wake=bits`, TLG_NE_WAKE; 0: as before). 1: a shared-out call wakes a sleeper for every piece nobody awake is looking
+/// for (else one looker takes one piece and calls one more, and the rest of the pieces wait). 2: whoever takes work and leaves some behind calls the next sleeper
+/// (else only the last looker does, so a burst of jobs or pieces gets two threads). 4: up to `hold` workers stay awake up to `hold_us` in a step before they sleep
+/// (processor time for it: at most hold workers, only while a step runs)
+void SetWake(u32 bits);
+void SetHold(u32 workers);
+void SetHoldUs(u32 us);
 /// Sync words were opened: the jobs that lie aside are looked at
 void Told();
 /// For our job run (0x01e4baf0): true once, for the run that a queue's entry begins. Only that one may Keep(true) while it releases the job's signal group: the most urgent job set free then
@@ -84,6 +97,8 @@ void Each(u32 count, F&& f, u32 helpers = 7) {
         u32 count = 0;
         Body* body = nullptr;
         Helper help[15];
+        u64 handed_ns = 0;
+        std::atomic<bool> begun{false};
         u32 Go() {
             u32 did = 0;
             for (u32 i; (i = next.fetch_add(1, std::memory_order_relaxed)) < count; ++did) {
@@ -99,6 +114,9 @@ void Each(u32 count, F&& f, u32 helpers = 7) {
         }
         static void Run(Work* work) {
             Shared* s = static_cast<Helper*>(work)->shared;
+            if (!s->begun.exchange(true, std::memory_order_relaxed)) {
+                EachBegan(s->handed_ns);
+            }
             if (const u32 did = s->Go(); did != 0) {
                 each_by_helpers.fetch_add(did, std::memory_order_relaxed);
             } else {
@@ -113,10 +131,13 @@ void Each(u32 count, F&& f, u32 helpers = 7) {
     s->users.fetch_add(n, std::memory_order_relaxed);
     each_pieces.fetch_add(n, std::memory_order_relaxed);
     const u64 task = CurrentTask();
+    Work* all[15];
     for (u32 k = 0; k < n; ++k) {
         s->help[k].run = &Shared::Run, s->help[k].task = task, s->help[k].shared = s;
-        Put(&s->help[k]);
+        all[k] = &s->help[k];
     }
+    s->handed_ns = Clock();
+    PutMany(all, n);
     s->Go();
     for (u32 tries = 0; s->done.load(std::memory_order_acquire) != count; ++tries) {
         if (tries < 2000) {
