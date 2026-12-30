@@ -543,7 +543,7 @@
   {
    "chunk": "game_scripts_stages_common_asc_utility.lua",
    "find": "function CallSearchObjectCpp(_search, _force_search)",
-   "replace": "TLG_SocMemo = {} TLG_SocWeak = { __mode = 'v' } function TLG_SocSame(a, b) if type(a) ~= 'table' or type(b) ~= 'table' then return a == b end if #a ~= #b then return false end for i = 1, #a do if a[i] ~= b[i] then return false end end return true end function CallSearchObjectCpp(_search, _force_search) local ret, stamp, check = SearchObjectCpp(_search, nil, _force_search) if not stamp then return TLG_SocFresh(ret) end local memo = TLG_SocMemo[_search] if memo and memo.s == stamp then local obj if memo.n < 0 then obj = memo[1] else obj = {} for i = 1, memo.n do local o = memo[i] if o == nil then obj = nil break end obj[i] = o end end if obj then if not check then return obj end local fresh = TLG_SocFresh(ret) SearchObjectCpp(true) if not TLG_SocSame(obj, fresh) then SearchObjectCpp(false) end return fresh end end local fresh = TLG_SocFresh(ret) if fresh then local m = setmetatable({ s = stamp }, TLG_SocWeak) if type(fresh) == 'table' then m.n = #fresh for i = 1, m.n do m[i] = fresh[i] end else m.n = -1 m[1] = fresh end TLG_SocMemo[_search] = m end return fresh end function TLG_SocFresh(ret)",
+   "replace": "TLG_SocMemo = {} TLG_SocWeak = { __mode = 'v' } function TLG_SocSame(a, b) if type(a) ~= 'table' or type(b) ~= 'table' then return a == b end if #a ~= #b then return false end for i = 1, #a do if a[i] ~= b[i] then return false end end return true end function CallSearchObjectCpp(_search, _force_search) local ret, stamp, check = SearchObjectCpp(_search, nil, _force_search) if not stamp then return TLG_SocFresh(ret) end TLG_native = true local memo = TLG_SocMemo[_search] if memo and memo.s == stamp then local obj if memo.n < 0 then obj = memo[1] else obj = {} for i = 1, memo.n do local o = memo[i] if o == nil then obj = nil break end obj[i] = o end end if obj then if not check then return obj end local fresh = TLG_SocFresh(ret) SearchObjectCpp(true) if not TLG_SocSame(obj, fresh) then SearchObjectCpp(false) end return fresh end end local fresh = TLG_SocFresh(ret) if fresh then local m = setmetatable({ s = stamp }, TLG_SocWeak) if type(fresh) == 'table' then m.n = #fresh for i = 1, m.n do m[i] = fresh[i] end else m.n = -1 m[1] = fresh end TLG_SocMemo[_search] = m end return fresh end function TLG_SocFresh(ret)",
    "count": 1
   },
   {
@@ -556,6 +556,30 @@
    "chunk": "game_scripts_stages_common_asc_utility.lua",
    "find": "SearchObjectCpp_Clear()",
    "replace": "SearchObjectCpp_Clear() TLG_SocMemo = {}",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_camera_gamecamera.lua",
+   "find": "UpdateActiveParam = function()",
+   "replace": "TLG_none = {}, TLG_Fast = function(self, order, tbl, valid_param) local c = self.TLG_list if not c or c.works ~= self.param_works or c.tbl ~= tbl or c.n ~= #order then c = { works = self.param_works, tbl = tbl, n = #order } for i, param in ipairs(order) do if self.param_works[param] == nil then self.param_works[param] = { valid_timer = 0 } end local cond = tbl[param]._cond if cond then c[#c + 1] = { name = param, cond = cond } end end self.TLG_list = c end for k = 1, #c do local e = c[k] local cond = e.cond local ok = true if cond.func then for j, func in ipairs(cond.func) do if CameraCondUpdateActiveParam(func.name) == false then ok = false break end end end if ok and cond.state then local tmp = valid_param[e.name] if tmp then for j, state in ipairs(cond.state) do local chara = state.chara or 'Boy' local logic = state.logic or 'or' if tmp[chara] and tmp[chara][state.name] then ok = true if logic == 'or' then break end else ok = false if logic == 'and' then break end end end else ok = false end end if ok then return e.name end end return 'Default' end, UpdateActiveParam = function()",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_camera_gamecamera.lua",
+   "find": "for i, param in ipairs( order ) do",
+   "replace": "local TLG_mode, TLG_p = 0 if MS and MS.TLG_native and self.TLG_timers == false then TLG_mode = SearchObjectCpp(1) if TLG_mode ~= 0 then TLG_p = self:TLG_Fast(order, tbl, valid_param) end if TLG_mode == 1 then active_param = TLG_p end end for i, param in ipairs( TLG_mode == 1 and self.TLG_none or order ) do",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_camera_gamecamera.lua",
+   "find": "if cam.fixedParam then",
+   "replace": "if TLG_mode == 2 then SearchObjectCpp(1, TLG_p == active_param) end if self.TLG_timers ~= false and TLG_mode ~= 1 then local any = false for i, param in ipairs(order) do local w = self.param_works[param] if w and w.valid_timer > 0 then any = true break end end self.TLG_timers = any end if cam.fixedParam then",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_camera_gamecamera.lua",
+   "find": "GameCamera.param_works[param_name].valid_timer = tonumber( time )",
+   "replace": "GameCamera.param_works[param_name].valid_timer = tonumber( time ) GameCamera.TLG_timers = true",
    "count": 1
   }
  ]

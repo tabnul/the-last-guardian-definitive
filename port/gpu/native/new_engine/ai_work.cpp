@@ -20,6 +20,9 @@
 //      again at every call (95 us a step on the spears scene, mostly on one search after the other with the same result). The game's own function still runs and decides;
 //      we tell the script (patch of ASC_utility.lua, lua_patches.json) a number that changes when the query ran again or a listed object is marked deleted, and it
 //      hands out the list it built under that number. With the check on it builds the list anyway and compares. Also the search's name is printed without the C library.
+//   128 the camera's choice of parameters (GameCamera.UpdateActiveParam, patch of gamecamera.lua): the script walks every parameter set in priority order at every
+//      step, reading its timer and looking its conditions up. While no timer runs (they are set by one function of the script only), only the sets that have conditions
+//      are walked, from a list made once; the conditions are asked as before, in the same order. With the check on both walks run and the two choices are compared.
 
 #include "native/new_engine/ai_work.h"
 
@@ -42,7 +45,7 @@ namespace Core::NewEngine::AiWork {
 namespace {
 using namespace Core::NativeGuest;
 
-enum : u32 { Names = 1, GcRest = 2, Nearest = 4, Strings = 16, ObjectNodes = 32, Searches = 64, AllWork = 87 }; // (32 off: under the gain asked for)
+enum : u32 { Names = 1, GcRest = 2, Nearest = 4, Strings = 16, ObjectNodes = 32, Searches = 64, Camera = 128, AllWork = 215 }; // (32 off: under the gain asked for)
 std::atomic<bool> on{false}, check{false};
 std::atomic<u32> work{AllWork};
 std::atomic<u64> c_checked{0}, c_different{0};
@@ -315,6 +318,7 @@ thread_local bool search_ran = false; ///< the query ran in this call
 std::unordered_map<u64, u32> search_stamps; ///< search object -> number of its list
 u32 search_serial = 0;
 std::atomic<u64> c_search_kept{0}, c_search_new{0}, c_search_dead{0}, c_search_checked{0}, c_search_different{0};
+std::atomic<u64> c_camera_fast{0}, c_camera_checked{0}, c_camera_different{0};
 
 u64 PS4_SYSV_ABI SearchEntrySeen(GuestHooks::MidContext* context) {
     search_entry = context->r14;
@@ -339,7 +343,9 @@ bool SearchListDead(u64 entry) {
     }
     return false;
 }
-/// 0x01978e40, SearchObjectCpp(search, prefix, force) of the scripts. Called with one boolean by the script patch's check: true = compared, false = and they differ
+/// 0x01978e40, SearchObjectCpp(search, prefix, force) of the scripts. The script patches also call it in ways the game never does:
+/// one boolean: a check of bit 64 (true = compared, false = and they differ); a number: 0 = the camera's shorter walk off, 1 = on, 2 = on and compare;
+/// a number and a boolean: the two walks of a check agreed or not
 u64 PS4_SYSV_ABI SearchObject(u64 state) {
     static const u64 original = GuestHooks::OriginalEntry("ScriptSearchObject");
     const auto game = [&] { return reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(original)(state); };
@@ -348,6 +354,26 @@ u64 PS4_SYSV_ABI SearchObject(u64 state) {
     if (args == 1 && first == 1) {
         (R<u32>(base + 8) != 0 ? c_search_checked : c_search_different).fetch_add(1, std::memory_order_relaxed);
         return 0;
+    }
+    if (first == 3) {
+        if (args == 2) {
+            c_camera_checked.fetch_add(1, std::memory_order_relaxed);
+            if (R<u32>(base + 0x18) == 0) {
+                c_camera_different.fetch_add(1, std::memory_order_relaxed);
+            }
+            return 0;
+        }
+        const float mode = !Active(Camera) ? 0.0f : check.load(std::memory_order_relaxed) ? 2.0f : 1.0f;
+        if (mode == 1.0f) {
+            c_camera_fast.fetch_add(1, std::memory_order_relaxed);
+        }
+        u32 bits;
+        std::memcpy(&bits, &mode, 4);
+        const u64 top = R<u64>(state + 0x48);
+        W<u64>(top, 3);
+        W<u64>(top + 8, bits);
+        W<u64>(state + 0x48, top + 0x10);
+        return 1;
     }
     search_entry = 0;
     search_ran = false;
@@ -458,6 +484,7 @@ nlohmann::json Report() {
             {"names", {{"quick", c_name_quick.load()}, {"game", c_name_game.load()}, {"undone", c_name_undone.load()}, {"first_different_ours_game", c_name_first_different.load()}}},
             {"searches", {{"kept", c_search_kept.load()}, {"new", c_search_new.load()}, {"dead", c_search_dead.load()}, {"checked", c_search_checked.load()},
                           {"different", c_search_different.load()}}},
+            {"camera", {{"fast", c_camera_fast.load()}, {"checked", c_camera_checked.load()}, {"different", c_camera_different.load()}}},
             {"gc", {{"rests", c_gc_rests.load()}, {"rounds", c_gc_rounds.load()}}}};
 }
 
