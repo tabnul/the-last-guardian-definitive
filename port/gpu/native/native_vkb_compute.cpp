@@ -1,6 +1,12 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <ctime>
+#endif
+
 #include "native/trims.h"
 #include "native/native_vkb_aa.h"
 #include "native/native_vkb_shader_dump.h"
@@ -2075,10 +2081,35 @@ ComputeThreadState& CT() {
 }
 thread_local bool t_draws = false; ///< the game's drawing thread
 thread_local Run* t_run = nullptr; ///< its open run
-u32 RunMode() { // 0 off, 1 on, 2 check
-    static const u32 env = [] { const char* e = std::getenv("TLG_VKB_COMPUTE_THREAD"); return e != nullptr && e[0] >= '0' && e[0] <= '2' ? static_cast<u32>(e[0] - '0') : 0u; }();
+/// Mode 3, the default: by itself. The compute thread pays where the drawing thread is what a picture waits for (heaviest scene, RTX 4090: +7 to +9 % pictures), and costs a little where it is
+/// not (spears: 0 to -3 %). So: on when the drawing thread works more than 88 % of the time, off again below 72 %. Looked at every 0.7 s, on that thread itself (NoteFlip)
+constexpr u32 ModeAuto = 3, AutoOnAbove = 88, AutoOffBelow = 72;
+std::atomic<bool> auto_on{false};
+std::atomic<u32> auto_busy{0}; ///< the last look, percent
+std::atomic<u64> auto_changes{0};
+u32 WantedMode() {
+    static const u32 env = [] { const char* e = std::getenv("TLG_VKB_COMPUTE_THREAD"); return e != nullptr && e[0] >= '0' && e[0] <= '3' ? static_cast<u32>(e[0] - '0') : ModeAuto; }();
     const int live = Core::TestDelay::ComputeThread();
-    return live >= 0 ? static_cast<u32>(std::min(live, 2)) : env;
+    return live >= 0 ? std::min<u32>(static_cast<u32>(live), ModeAuto) : env;
+}
+u32 RunMode() { // 0 off, 1 on, 2 check
+    const u32 mode = WantedMode();
+    return mode != ModeAuto ? mode : auto_on.load(std::memory_order_relaxed) ? 1u : 0u;
+}
+/// Processor time of the calling thread
+u64 ThreadCpuNs() {
+#ifdef _WIN32
+    FILETIME made, gone, kernel, user;
+    if (GetThreadTimes(GetCurrentThread(), &made, &gone, &kernel, &user) == 0) {
+        return 0;
+    }
+    const auto ticks = [](const FILETIME& t) { return static_cast<u64>(t.dwHighDateTime) << 32 | t.dwLowDateTime; };
+    return (ticks(kernel) + ticks(user)) * 100;
+#else
+    timespec t{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+    return static_cast<u64>(t.tv_sec) * 1'000'000'000 + static_cast<u64>(t.tv_nsec);
+#endif
 }
 /// Which shaders may go, by the engine's shader object (the drawing thread's own table): known after a shader's first job
 struct ShaderKind {
@@ -2380,7 +2411,7 @@ bool GoesToThread(u64 ctx, bool async, u64 shader, u32 x, u32 y, u32 z, u64 indi
 }
 nlohmann::json ComputeThreadReport() {
     ComputeThreadState& ct = CT();
-    return {{"mode", RunMode()}, {"runs", ct.runs.load()}, {"jobs", ct.jobs.load()}, {"faults", ct.faults.load()}, {"work_ms", static_cast<double>(ct.work_ns.load()) / 1e6},
+    return {{"mode", RunMode()}, {"by_itself", WantedMode() == ModeAuto}, {"drawing_thread_busy", auto_busy.load()}, {"changes", auto_changes.load()}, {"runs", ct.runs.load()}, {"jobs", ct.jobs.load()}, {"faults", ct.faults.load()}, {"work_ms", static_cast<double>(ct.work_ns.load()) / 1e6},
             {"wakes", ct.wakes.load()}, {"checked", c_ct_checked.load()}, {"different", c_ct_different.load()}, {"memory_moved_since_the_call", c_ct_renamed.load()},
             {"memory_not_taken", c_ct_not_taken.load()}, {"flat_the_long_way", c_ct_long_flat.load()}, {"table_address_words_left_out", c_ct_address_words.load()},
             {"kept", {{"first_job_of_a_shader", ct.kept[KeptNew].load()}, {"shader_stays", ct.kept[KeptStays].load()}, {"tool_or_late_data", ct.kept[KeptState].load()},
@@ -2391,6 +2422,22 @@ nlohmann::json ComputeThreadReport() {
 
 void DrawingThread() {
     t_draws = true;
+    thread_local u64 wall_before = 0, cpu_before = 0;
+    const u64 now = NowNs();
+    if (now - wall_before < 700'000'000) {
+        return;
+    }
+    const u64 cpu = ThreadCpuNs();
+    if (wall_before != 0 && now - wall_before < 2'000'000'000) { // (longer: a loading screen or a stop, not a measure)
+        const u32 busy = static_cast<u32>(std::min<u64>(100 * (cpu - cpu_before) / (now - wall_before), 100));
+        const bool on = auto_on.load(std::memory_order_relaxed), want = busy > (on ? AutoOffBelow : AutoOnAbove);
+        auto_busy.store(busy, std::memory_order_relaxed);
+        if (on != want) {
+            auto_on.store(want, std::memory_order_relaxed);
+            auto_changes.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    wall_before = now, cpu_before = cpu;
 }
 
 void Dispatch(u64 ctx, u32 x, u32 y, u32 z, u64 indirect_address) {
