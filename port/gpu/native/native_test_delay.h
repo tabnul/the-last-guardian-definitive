@@ -149,6 +149,8 @@ inline std::atomic<bool> doorbell_old_lock{false};
 [[nodiscard]] int ParReplay();
 [[nodiscard]] int ParReplayPasses();
 [[nodiscard]] int ParReplayMin();
+/// /test_delay?par_sun=0|1: the sun's two near shadow maps on a pass worker (native_zpass_gen.cpp ParSunOn); -1 = TLG_VKB_PAR_SUN decides
+[[nodiscard]] int ParSun();
 /// Runs of compute jobs made on a thread of their own (/test_delay?compute_thread=0|1|2; -1: not set, TLG_VKB_COMPUTE_THREAD counts)
 [[nodiscard]] int ComputeThread();
 /// Pause instructions looked for work before sleeping: the resolver (?resolver_spin=, start TLG_VKB_RESOLVER_SPIN, 500), vkb:Compute (?compute_spin=, 2000),

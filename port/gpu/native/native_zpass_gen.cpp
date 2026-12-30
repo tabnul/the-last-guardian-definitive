@@ -6625,6 +6625,15 @@ bool ParListHasSpecial(u64 desc) {
     }
     return a.special;
 }
+/// The sun's two near shadow maps (view types 5 and 6: cascade i has type i + 5, native_render_scene.cpp S1) go to a pass worker too. The types 1 and 2 below are the first two
+/// slots of the spot light atlas: indoors they are most of the shadow work, outdoors (s03_Canyon) it is type 6 with half of all draws of a picture, and that stayed on the engine's
+/// thread (30 December 2026). Type 7 stays there: its result is kept over many pictures (view + 0xa28), so a piece left out once would stay out.
+/// RTX 4090, that place, 1080p: this thread 6.7 to 5.0 ms a picture, +17.6 % pictures, a frozen moment the same bit for bit. TLG_VKB_PAR_SUN=0: off, live: /test_delay?par_sun=
+bool ParSunOn() {
+    static const bool env = [] { const char* e = std::getenv("TLG_VKB_PAR_SUN"); return e == nullptr || e[0] != '0'; }();
+    const s32 live = Core::TestDelay::ParSun();
+    return live >= 0 ? live != 0 : env;
+}
 /// The engine's thread: hand the pass to the worker. False: nothing done (the caller runs the pass as before).
 bool ParKick(u64 rd, u64 desc, u32 view) {
     ParState& ps = PS();
@@ -6636,14 +6645,15 @@ bool ParKick(u64 rd, u64 desc, u32 view) {
     }
     struct Head {
         u64 rd, desc, ctx;
+        u32 kind; ///< of the pass: 3 a spot light's shadow (with the visibility cache), 0 the sun's
         bool ok;
-    } head{rd, desc, 0, false};
+    } head{rd, desc, 0, view >= 5 ? 0u : 3u, false};
     // what the scan would refuse for the whole pass, read here (the worker has no way back once the pass is handed over)
     if (!NativeDraw::GuardedCall(
             [](void* p) {
                 auto* h = static_cast<Head*>(p);
                 h->ctx = R<u64>(h->rd + 0x2d8);
-                h->ok = h->ctx != 0 && R<u64>(h->desc) != 0 && R<u32>(h->desc + 0x10) == 3 && R<u64>(h->rd + 0x8930) == 0;
+                h->ok = h->ctx != 0 && R<u64>(h->desc) != 0 && R<u32>(h->desc + 0x10) == h->kind && R<u64>(h->rd + 0x8930) == 0;
             },
             &head) ||
         !head.ok) {
@@ -6679,6 +6689,9 @@ bool ParKick(u64 rd, u64 desc, u32 view) {
     task.desc = desc;
     task.kind = 0;
     task.view = view;
+    if (view >= 5 && PS().need[view].load(std::memory_order_relaxed) == 0) {
+        task.arena_bytes = ParArenaMax; // the first time nobody knows what it takes, and it is a large pass (about 1,000 draws)
+    }
     task.slot = slot;
     ParSend(task);
     return true;
@@ -6696,7 +6709,8 @@ bool HandlePass(u64 render_device, u64 desc, u64 original_loop) {
             u64 desc;
             u32 view;
         } va{desc, 0xffffffffu};
-        if (NativeDraw::GuardedCall([](void* p) { auto* v = static_cast<ViewArgs*>(p); v->view = static_cast<u32>(R<u64>(v->desc + 8)); }, &va) && (va.view == 1 || va.view == 2) &&
+        if (NativeDraw::GuardedCall([](void* p) { auto* v = static_cast<ViewArgs*>(p); v->view = static_cast<u32>(R<u64>(v->desc + 8)); }, &va) &&
+            (va.view == 1 || va.view == 2 || ((va.view == 5 || va.view == 6) && ParSunOn())) &&
             cfg.views[va.view] && ParKick(render_device, desc, va.view)) {
             return true;
         }

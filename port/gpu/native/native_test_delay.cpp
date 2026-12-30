@@ -110,7 +110,7 @@ std::atomic<u32> xshots_extra{0}, xshots_real{0}, xshots_total{0};
 std::atomic<bool> gbuf_half{false};
 std::atomic<bool> gskip{false};
 std::atomic<int> par_decal{-1}, par_decal_min{-1};
-std::atomic<int> par_replay{-1}, par_replay_passes{-1}, par_replay_min{-1};
+std::atomic<int> par_replay{-1}, par_replay_passes{-1}, par_replay_min{-1}, par_sun{-1};
 std::atomic<int> compute_thread{-1};
 // how long (pause instructions) a thread of ours looks for work before it sleeps
 std::atomic<u32> resolver_spin{[] { const char* e = std::getenv("TLG_VKB_RESOLVER_SPIN"); return e != nullptr ? static_cast<u32>(std::strtoul(e, nullptr, 10)) : 500u; }()};
@@ -730,6 +730,9 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     }
     if (const auto it = p.find("question_spin"); it != p.end()) {
         question_spin.store(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 10)), std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("par_sun"); it != p.end()) {
+        par_sun.store(std::atoi(it->second.c_str()), std::memory_order_relaxed);
     }
     if (const auto it = p.find("par_replay_min"); it != p.end()) {
         par_replay_min.store(std::atoi(it->second.c_str()), std::memory_order_relaxed);
@@ -1650,6 +1653,9 @@ u32 ComputeSpin() {
 }
 u32 QuestionSpin() {
     return question_spin.load(std::memory_order_relaxed);
+}
+int ParSun() {
+    return par_sun.load(std::memory_order_relaxed);
 }
 int ParReplayMin() {
     return par_replay_min.load(std::memory_order_relaxed);
