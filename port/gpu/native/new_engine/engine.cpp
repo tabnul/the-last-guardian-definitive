@@ -30,6 +30,7 @@
 #include "native/new_engine/plan.h"
 #include "native/new_engine/positions.h"
 #include "native/new_engine/scripts.h"
+#include "native/new_engine/trico_modules.h"
 #include "native/new_engine/workers.h"
 
 namespace Core::NewEngine {
@@ -90,6 +91,7 @@ u64 PS4_SYSV_ABI RunGraph(u64 system, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u6
     AiWork::Switch(Has(Part::Ai));
     AnimWork::Switch(Has(Part::Anim));
     Waits::Switch(Has(Part::Waits));
+    Modules::Switch(Has(Part::Modules));
     const u64 from = StepNs();
     in_step.store(true, std::memory_order_seq_cst);
     Plan::Begin(system);
@@ -182,6 +184,12 @@ bool On() {
                 if (const auto it = p.find("anim_check"); it != p.end()) {
                     AnimWork::SetCheck(it->second == "1");
                 }
+                if (const auto it = p.find("modules"); it != p.end()) {
+                    Modules::SetBits(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 0)));
+                }
+                if (const auto it = p.find("modules_check"); it != p.end()) {
+                    Modules::SetCheck(it->second == "1");
+                }
                 if (const auto it = p.find("material_check"); it != p.end()) {
                     Materials::SetCheck(it->second == "1");
                 }
@@ -240,6 +248,9 @@ u64 FindHandler(const char* name) {
     if (const u64 h = AnimWork::FindHandler(name); h != 0) {
         return h;
     }
+    if (const u64 h = Modules::FindHandler(name); h != 0) {
+        return h;
+    }
     return Positions::FindHandler(name);
 }
 nlohmann::json Report() {
@@ -249,7 +260,7 @@ nlohmann::json Report() {
     j["order"] = o == Order::Game ? "game" : o == Order::Safe ? "safe" : "new";
     j["parts"] = parts.load(), j["parts_wanted"] = wanted_parts.load(), j["runs_left_to_the_game"] = c_game_runs.load();
     j["plan"] = Plan::Report(), j["workers"] = Workers::Report(), j["positions"] = Positions::Report(), j["bodies"] = Bodies::Report(), j["scripts"] = Scripts::Report();
-    j["waits"] = Waits::Report(), j["ai"] = AiWork::Report(), j["animation"] = AnimWork::Report(), j["materials"] = Materials::Report(), j["decide"] = Decide::Report();
+    j["waits"] = Waits::Report(), j["ai"] = AiWork::Report(), j["animation"] = AnimWork::Report(), j["materials"] = Materials::Report(), j["decide"] = Decide::Report(), j["modules"] = Modules::Report();
     return j;
 }
 
