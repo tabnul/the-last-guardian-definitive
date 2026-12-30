@@ -539,6 +539,24 @@
    "find": "MS.SetSoundVariable(\"CondorSwim\", MS.GetSoundVariable(\"CondorSwim\") - 1)",
    "replace": "if F30Tick() then MS.SetSoundVariable(\"CondorSwim\", MS.GetSoundVariable(\"CondorSwim\") - 1) end",
    "count": 1
+  },
+  {
+   "chunk": "game_scripts_stages_common_asc_utility.lua",
+   "find": "function CallSearchObjectCpp(_search, _force_search)",
+   "replace": "TLG_SocMemo = {} TLG_SocWeak = { __mode = 'v' } function TLG_SocSame(a, b) if type(a) ~= 'table' or type(b) ~= 'table' then return a == b end if #a ~= #b then return false end for i = 1, #a do if a[i] ~= b[i] then return false end end return true end function CallSearchObjectCpp(_search, _force_search) local ret, stamp, check = SearchObjectCpp(_search, nil, _force_search) if not stamp then return TLG_SocFresh(ret) end local memo = TLG_SocMemo[_search] if memo and memo.s == stamp then local obj if memo.n < 0 then obj = memo[1] else obj = {} for i = 1, memo.n do local o = memo[i] if o == nil then obj = nil break end obj[i] = o end end if obj then if not check then return obj end local fresh = TLG_SocFresh(ret) SearchObjectCpp(true) if not TLG_SocSame(obj, fresh) then SearchObjectCpp(false) end return fresh end end local fresh = TLG_SocFresh(ret) if fresh then local m = setmetatable({ s = stamp }, TLG_SocWeak) if type(fresh) == 'table' then m.n = #fresh for i = 1, m.n do m[i] = fresh[i] end else m.n = -1 m[1] = fresh end TLG_SocMemo[_search] = m end return fresh end function TLG_SocFresh(ret)",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_stages_common_asc_utility.lua",
+   "find": "local ret = SearchObjectCpp(_search, nil, _force_search)",
+   "replace": "",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_stages_common_asc_utility.lua",
+   "find": "SearchObjectCpp_Clear()",
+   "replace": "SearchObjectCpp_Clear() TLG_SocMemo = {}",
+   "count": 1
   }
  ]
 }

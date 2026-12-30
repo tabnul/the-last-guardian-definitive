@@ -15,6 +15,11 @@
 //      object address to the script's handle for it and asks it every time a function returns an object; its hash is (address >> 3) * golden, and addresses
 //      are multiples of 16 or more, so few buckets are used and the chains are long. We remember the node, and trust it only if it lies in the table's node
 //      array of now and holds that key: a key is in a table at most once, so that node is the answer. Nothing else can go stale.
+//   64 an object search of the scripts (MS.CallSearchObjectCpp) answered from the last time. The game keeps each search as an object with a list of the objects found,
+//      and runs the query again only when the list is empty, an object of it fails its test, or the script forces it; yet the script builds its Lua list from it
+//      again at every call (95 us a step on the spears scene, mostly on one search after the other with the same result). The game's own function still runs and decides;
+//      we tell the script (patch of ASC_utility.lua, lua_patches.json) a number that changes when the query ran again or a listed object is marked deleted, and it
+//      hands out the list it built under that number. With the check on it builds the list anyway and compares. Also the search's name is printed without the C library.
 
 #include "native/new_engine/ai_work.h"
 
@@ -23,9 +28,11 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string_view>
+#include <unordered_map>
 #include <nlohmann/json.hpp>
 
 #include "native/native_guest.h"
@@ -35,7 +42,7 @@ namespace Core::NewEngine::AiWork {
 namespace {
 using namespace Core::NativeGuest;
 
-enum : u32 { Names = 1, GcRest = 2, Nearest = 4, Strings = 16, ObjectNodes = 32, AllWork = 23 }; // (32 off: under the gain asked for)
+enum : u32 { Names = 1, GcRest = 2, Nearest = 4, Strings = 16, ObjectNodes = 32, Searches = 64, AllWork = 87 }; // (32 off: under the gain asked for)
 std::atomic<bool> on{false}, check{false};
 std::atomic<u32> work{AllWork};
 std::atomic<u64> c_checked{0}, c_different{0};
@@ -302,6 +309,83 @@ u64 PS4_SYSV_ABI FindNode(u64 table, u64 key) {
     return found;
 }
 
+// ---- the scripts' object searches (under the scripts' lock) ----
+thread_local u64 search_entry = 0;     ///< the search's object, seen inside the game's function
+thread_local bool search_ran = false; ///< the query ran in this call
+std::unordered_map<u64, u32> search_stamps; ///< search object -> number of its list
+u32 search_serial = 0;
+std::atomic<u64> c_search_kept{0}, c_search_new{0}, c_search_dead{0}, c_search_checked{0}, c_search_different{0};
+
+u64 PS4_SYSV_ABI SearchEntrySeen(GuestHooks::MidContext* context) {
+    search_entry = context->r14;
+    return 0;
+}
+u64 PS4_SYSV_ABI SearchRan(GuestHooks::MidContext*) {
+    search_ran = true;
+    return 0;
+}
+/// An object found by the search is marked deleted: the scripts' FindObject gives nothing for it, whatever the game's test of the list says
+bool SearchListDead(u64 entry) {
+    const u32 count = R<u32>(entry + 0x38);
+    const u64 ids = R<u64>(entry + 0x30);
+    if ((R<u8>(entry + 0x16) & 0x20) != 0 || count > 4096) {
+        return true;
+    }
+    for (u32 i = 0; i < count; ++i) {
+        const u64 object = R<u64>(Global(NameTable) + 0x20ull * R<u32>(ids + 4ull * i) + 0x18);
+        if (object == 0 || (R<u8>(object + 0x16) & 0x20) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+/// 0x01978e40, SearchObjectCpp(search, prefix, force) of the scripts. Called with one boolean by the script patch's check: true = compared, false = and they differ
+u64 PS4_SYSV_ABI SearchObject(u64 state) {
+    static const u64 original = GuestHooks::OriginalEntry("ScriptSearchObject");
+    const auto game = [&] { return reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(original)(state); };
+    const u64 base = R<u64>(state + 0x50), args = (R<u64>(state + 0x48) - base) >> 4;
+    const u32 first = args != 0 ? R<u32>(base) & 0xf : 0;
+    if (args == 1 && first == 1) {
+        (R<u32>(base + 8) != 0 ? c_search_checked : c_search_different).fetch_add(1, std::memory_order_relaxed);
+        return 0;
+    }
+    search_entry = 0;
+    search_ran = false;
+    const u64 results = game();
+    if (!Active(Searches) || results != 1 || first != 4 || search_entry == 0) {
+        return results; // (no number: the script builds the list, as ever)
+    }
+    const u64 entry = search_entry;
+    const bool dead = SearchListDead(entry);
+    u32& stamp = search_stamps[entry];
+    if (stamp == 0 || search_ran || dead) {
+        stamp = ++search_serial;
+        (dead ? c_search_dead : c_search_new).fetch_add(1, std::memory_order_relaxed);
+    } else {
+        c_search_kept.fetch_add(1, std::memory_order_relaxed);
+    }
+    const u64 top = R<u64>(state + 0x48);
+    const float number = static_cast<float>(stamp);
+    u32 bits;
+    std::memcpy(&bits, &number, 4);
+    W<u64>(top, 3); // a number
+    W<u64>(top + 8, bits);
+    W<u64>(top + 0x10, 1); // a boolean: compare
+    W<u64>(top + 0x18, check.load(std::memory_order_relaxed) ? 1 : 0);
+    W<u64>(state + 0x48, top + 0x20);
+    return 3;
+}
+/// 0x01979840, the game's printf into a 15 letter string; ours only for the searches' names
+u64 PS4_SYSV_ABI SearchName(u64 out, u64 format, u64 value, u64, u64, u64, u64) {
+    if (!Active(Searches) || std::memcmp(reinterpret_cast<const void*>(format), "Soc_%x", 7) != 0) {
+        return 0;
+    }
+    char* const text = reinterpret_cast<char*>(out);
+    text[0xf] = 0;
+    W<s32>(out + 0x10, std::snprintf(text, 0xf, "Soc_%x", static_cast<u32>(value)));
+    return 1;
+}
+
 // ---- the scripts' clean-up (called under the scripts' lock) ----
 s32 rest_until_kb = 0;
 std::atomic<s32> gc_rest_kb{0}; ///< (test) /new_engine?gc_rest_kb=; 0: a quarter of the scripts' memory, at least 4 MB
@@ -349,6 +433,19 @@ u64 FindHandler(const char* name) {
     if (std::string_view{name} == "new_engine_ai_nearest_poly") {
         return reinterpret_cast<u64>(&NearestPoly);
     }
+    const std::string_view n{name};
+    if (n == "new_engine_ai_search_object") {
+        return reinterpret_cast<u64>(&SearchObject);
+    }
+    if (n == "new_engine_ai_search_entry") {
+        return reinterpret_cast<u64>(&SearchEntrySeen);
+    }
+    if (n == "new_engine_ai_search_ran") {
+        return reinterpret_cast<u64>(&SearchRan);
+    }
+    if (n == "new_engine_ai_search_name") {
+        return reinterpret_cast<u64>(&SearchName);
+    }
     return 0;
 }
 nlohmann::json Report() {
@@ -359,6 +456,8 @@ nlohmann::json Report() {
             {"strings", {{"quick", c_string_quick.load()}, {"game", c_string_game.load()}, {"checked", c_string_checked.load()},
                          {"different", c_string_different.load()}}},
             {"names", {{"quick", c_name_quick.load()}, {"game", c_name_game.load()}, {"undone", c_name_undone.load()}, {"first_different_ours_game", c_name_first_different.load()}}},
+            {"searches", {{"kept", c_search_kept.load()}, {"new", c_search_new.load()}, {"dead", c_search_dead.load()}, {"checked", c_search_checked.load()},
+                          {"different", c_search_different.load()}}},
             {"gc", {{"rests", c_gc_rests.load()}, {"rounds", c_gc_rounds.load()}}}};
 }
 
