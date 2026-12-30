@@ -6,12 +6,14 @@
 // Bit 2: the additive blend of two poses (0x01caba40), bit 4: the additive difference of two poses (the loop of 0x0160e7f0): in vector registers, two joints at a time (anim_pose.h).
 // Bit 8: the mix of two poses with one weight (0x01cab800), bit 16: with a weight for each joint (the loop of 0x01cc8510): the same way.
 // Bit 32: the 21 rays under a character's body (0x0216b120) are cast by several of our workers at once: a ray only reads the physics world, and each has its own entry.
+// Bit 64: the rays of the ragdoll's bones (0x01df5a80) likewise, all of one pass.
 
 #include "native/new_engine/anim_work.h"
 
 #include <array>
 #include <atomic>
 #include <cstring>
+#include <memory>
 #include <string_view>
 #include <vector>
 #include <nlohmann/json.hpp>
@@ -27,7 +29,7 @@ namespace Core::NewEngine::AnimWork {
 namespace {
 using namespace Core::NativeGuest;
 
-enum Bit : u32 { EmptyNameTable = 1, AdditivePose = 2, DifferencePose = 4, MixPose = 8, MixJointPose = 16, RayBatch = 32, AllBits = 63 };
+enum Bit : u32 { EmptyNameTable = 1, AdditivePose = 2, DifferencePose = 4, MixPose = 8, MixJointPose = 16, RayBatch = 32, BoneRays = 64, AllBits = 127 };
 // The switches, on a cache line of their own: nobody writes to it while the game runs
 struct alignas(64) Switches {
     std::atomic<bool> on{false}, check{false};
@@ -35,7 +37,7 @@ struct alignas(64) Switches {
 } switches;
 
 // The counters: each thread its own (one writer, no lock, no line shared), summed up in Report
-enum Counter : u32 { Checked, Differences, TablesLeft, TablesSwept, Added, AddedJoints, Subtracted, SubtractedJoints, Mixed, MixedJoints, MixedEach, MixedEachJoints, Batches, BatchRays, Counters };
+enum Counter : u32 { Checked, Differences, TablesLeft, TablesSwept, Added, AddedJoints, Subtracted, SubtractedJoints, Mixed, MixedJoints, MixedEach, MixedEachJoints, Batches, BatchRays, BonePasses, Bones, Counters };
 struct alignas(64) Counts {
     std::array<std::atomic<u64>, Counters> n{};
 };
@@ -323,6 +325,99 @@ void PS4_SYSV_ABI CastBatch(const RayBatchArgs* batch) {
         }
     }
 }
+/// The rays of the ragdoll's bones (0x01df5a80): per bone the loop builds a request on its stack, takes the world's read lock, casts, and copies the answer into the bone's own
+/// entry; nothing later in the loop reads it. Entered at 0x01df606b, where the request (rbp - 0xf0, 0xb8 bytes) is complete but for its last word: it is put aside and the loop goes on
+/// with the next bone (0x01df6240). Behind the loop (0x01df6268) all rays are cast at once, on this thread and two helpers
+constexpr u32 RequestBytes = 0xb8, MaxBones = 256;
+struct BoneRay {
+    alignas(32) u8 request[0xc0];
+    u64 entry, world; ///< the answer (the entry + 0x20), the physics manager
+};
+struct BoneList {
+    std::array<BoneRay, MaxBones> ray;
+    u32 count = 0;
+    u64 solver = 0;
+};
+thread_local std::unique_ptr<BoneList> t_bones;
+
+void CastBone(const BoneRay& r) {
+    alignas(32) u8 request[0xc0];
+    std::memcpy(request, r.request, RequestBytes);
+    const u64 at = reinterpret_cast<u64>(request);
+    W<u64>(at + 0xa8, 0); // (the answer's counted object: the copy below takes it from the entry, with a count of its own)
+    CallA(0x0157d5f0, at + 0x30, r.entry); // the answer so far: what a ray that hits nothing leaves alone stays
+    CallA(0x0120d030, r.world + 0x360);
+    reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(r.world, 0x80))(r.world, at);
+    std::atomic_ref<u32>(*reinterpret_cast<u32*>(r.world + 0x360)).fetch_sub(1);
+    CallA(0x0157d5f0, r.entry, at + 0x30);
+    Release(R<u64>(at + 0xa8));
+}
+u64 PS4_SYSV_ABI BoneRayAside(GuestHooks::MidContext* c) {
+    if (!Has(BoneRays)) {
+        return 0;
+    }
+    if (t_bones == nullptr) {
+        t_bones = std::make_unique<BoneList>();
+    }
+    BoneList& list = *t_bones;
+    if (list.count != 0 && list.solver != R<u64>(c->rbp - 0x178)) {
+        list.count = 0; // (left over by a loop that was switched off under way)
+    }
+    if (list.count == MaxBones) {
+        return 0; // (the rest one by one)
+    }
+    list.solver = R<u64>(c->rbp - 0x178);
+    BoneRay& r = list.ray[list.count++];
+    std::memcpy(r.request, reinterpret_cast<const void*>(c->rbp - 0xf0), RequestBytes);
+    const u64 kept = reinterpret_cast<u64>(r.request);
+    W<u64>(kept + 0xb0, R<u64>(R<u64>(c->rbp - 0x140))); // (the instruction not run: the request's last word)
+    W<u64>(kept + 0xa8, 0);
+    r.entry = c->r12, r.world = R<u64>(c->rbp - 0x170);
+    Release(R<u64>(c->rbp - 0x48)); // what the loop does after the cast
+    W<u64>(c->rbp - 0x48, 0);
+    return Global(0x01df6240);
+}
+u64 PS4_SYSV_ABI BoneRaysCast(GuestHooks::MidContext* c) {
+    BoneList* const list = t_bones.get();
+    if (list == nullptr || list->count == 0) {
+        return 0;
+    }
+    const u32 n = list->count;
+    list->count = 0;
+    if (list->solver != R<u64>(c->rbp - 0x178)) {
+        return 0;
+    }
+    Count(BonePasses);
+    Count(Bones, n);
+    Workers::Each((n + RaysAtOnce - 1) / RaysAtOnce,
+                  [&](u32 k) {
+                      for (u32 i = k * RaysAtOnce; i < std::min(n, (k + 1) * RaysAtOnce); ++i) {
+                          CastBone(list->ray[i]);
+                      }
+                  },
+                  RayHelpers);
+    if (switches.check.load(std::memory_order_relaxed)) { // cast again one after the other: the answers must be the same
+        for (u32 i = 0; i < n; ++i) {
+            u8 ours[0x78];
+            const auto* const answer = reinterpret_cast<const u8*>(list->ray[i].entry);
+            std::memcpy(ours, answer, sizeof(ours));
+            CastBone(list->ray[i]);
+            Count(Checked);
+            for (u32 at = 0; at < sizeof(ours); at += 4) {
+                if (at >= 0x18 && at < 0x20) {
+                    continue; // (never written)
+                }
+                u32 ours_word, their_word;
+                std::memcpy(&ours_word, ours + at, 4), std::memcpy(&their_word, answer + at, 4);
+                if (ours_word != their_word) {
+                    Different(BoneRays, i * 0x100 + at, their_word, ours_word);
+                    break;
+                }
+            }
+        }
+    }
+    return 0;
+}
 } // namespace
 
 void Switch(bool wanted) {
@@ -343,6 +438,8 @@ u64 FindHandler(const char* name) {
            : n == "new_engine_anim_difference"    ? reinterpret_cast<u64>(&DifferenceLoop)
            : n == "new_engine_anim_difference_done" ? reinterpret_cast<u64>(&DifferenceDone)
            : n == "new_engine_anim_ray_batch"     ? reinterpret_cast<u64>(&CastBatch)
+           : n == "new_engine_anim_bone_ray"      ? reinterpret_cast<u64>(&BoneRayAside)
+           : n == "new_engine_anim_bone_rays_cast" ? reinterpret_cast<u64>(&BoneRaysCast)
            : n == "new_engine_anim_mix"           ? reinterpret_cast<u64>(&MixBlend)
            : n == "new_engine_anim_mix_joints"    ? reinterpret_cast<u64>(&MixLoop)
            : n == "new_engine_anim_mix_joints_done" ? reinterpret_cast<u64>(&MixDone)
@@ -353,7 +450,8 @@ nlohmann::json Report() {
                      {"name_tables", {{"left_alone", Sum(TablesLeft)}, {"swept", Sum(TablesSwept)}}},
                      {"additive", {{"calls", Sum(Added)}, {"joints", Sum(AddedJoints)}}}, {"difference", {{"calls", Sum(Subtracted)}, {"joints", Sum(SubtractedJoints)}}},
                      {"mix", {{"calls", Sum(Mixed)}, {"joints", Sum(MixedJoints)}}}, {"mix_joints", {{"calls", Sum(MixedEach)}, {"joints", Sum(MixedEachJoints)}}},
-                     {"ray_batches", {{"calls", Sum(Batches)}, {"rays", Sum(BatchRays)}}}};
+                     {"ray_batches", {{"calls", Sum(Batches)}, {"rays", Sum(BatchRays)}}},
+                     {"bone_rays", {{"passes", Sum(BonePasses)}, {"rays", Sum(Bones)}}}};
     if (have_first.load()) {
         j["first_different"] = {first_different[0].load(), first_different[1].load(), first_different[2].load(), first_different[3].load()};
     }

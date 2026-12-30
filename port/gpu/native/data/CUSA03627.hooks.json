@@ -3886,6 +3886,20 @@
       "mode": "replace",
       "handler": "new_engine_anim_ray_batch",
       "expect": "554889e541574156"
+    },
+    {
+      "name": "AnimBoneRay",
+      "ghidra": "0x1df606b",
+      "mode": "mid",
+      "handler": "new_engine_anim_bone_ray",
+      "expect": "488b85c0feffff"
+    },
+    {
+      "name": "AnimBoneRaysCast",
+      "ghidra": "0x1df6268",
+      "mode": "mid",
+      "handler": "new_engine_anim_bone_rays_cast",
+      "expect": "488b0529a49000"
     }
   ]
 }
