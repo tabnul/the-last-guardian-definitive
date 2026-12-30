@@ -7,6 +7,8 @@
 //   meshes on several threads (each writes its own matrices only; the game's jobs for different characters do the same at once).
 //   A node that hangs on another one by name (+ 0x214) marks itself again each time it is placed: those are placed a second time, as the second mesh's walk would. When nothing
 //   changes there any more, no later walk changes anything (same input), and the rest goes to the threads. Else mesh after mesh, as the game does.
+//
+// Bit 2: the ragdoll's answer mixed into the pose (0x01622420), only the joints that are asked for: ragdoll_blend.cpp.
 
 #include "native/new_engine/after_physics.h"
 
@@ -23,13 +25,14 @@
 #include "native/native_hooks.h"
 #include "native/new_engine/engine.h"
 #include "native/new_engine/positions.h"
+#include "native/new_engine/ragdoll_blend.h"
 #include "native/new_engine/workers.h"
 
 namespace Core::NewEngine::AfterPhysics {
 namespace {
 using namespace Core::NativeGuest;
 
-enum Bit : u32 { SkinsBit = 1, AllBits = 1 };
+enum Bit : u32 { SkinsBit = 1, RagdollBit = 2, AllBits = 3 };
 struct alignas(64) Switches {
     std::atomic<bool> on{false}, check{false};
     std::atomic<u32> bits{AllBits};
@@ -38,9 +41,9 @@ bool Wanted(Bit bit) {
     return switches.on.load(std::memory_order_relaxed) && (switches.bits.load(std::memory_order_relaxed) & bit) != 0;
 }
 
-enum Counter : u32 { Checked, Different, Characters, Meshes, MeshesShared, MeshesAlone, Nodes, NodesPlaced, HangByName, PlacedAgain, StillMoving, OtherClass, NotOurs, WalkNs, AgainNs, MeshNs, Counters };
+enum Counter : u32 { Checked, Different, Characters, Meshes, MeshesShared, MeshesAlone, Nodes, NodesPlaced, HangByName, PlacedAgain, StillMoving, OtherClass, NotOurs, WalkNs, AgainNs, MeshNs, Blends, BlendsLeft, Counters };
 constexpr std::array<const char*, Counters> CounterNames{"checked", "different", "characters", "meshes", "meshes_shared", "meshes_first_alone", "nodes_walked", "nodes_placed", "nodes_hanging_by_name",
-                                                         "nodes_placed_again", "characters_mesh_by_mesh", "characters_with_a_node_of_another_class", "lists_left_to_the_game", "walk_ns", "again_ns", "meshes_ns"};
+                                                         "nodes_placed_again", "characters_mesh_by_mesh", "characters_with_a_node_of_another_class", "lists_left_to_the_game", "walk_ns", "again_ns", "meshes_ns", "ragdoll_blends", "ragdoll_blends_left_to_the_game"};
 struct alignas(64) Counts {
     std::array<std::atomic<u64>, Counters> n{};
 };
@@ -61,7 +64,7 @@ u64 Sum(Counter what) {
     }
     return sum;
 }
-std::array<std::atomic<u64>, 4> first_different{}; ///< what (1: the second walk, 2: a matrix, 3: the place of the root bone), object, theirs, ours
+std::array<std::atomic<u64>, 4> first_different{}; ///< what (1: the second walk, 2: a matrix, 3: the place of the root bone, 4: a joint of the blended pose), object, theirs, ours
 
 // ---- the walk ----
 constexpr u64 PlacePlain = 0x01d1a360, PlaceBone = 0x01e23df0, Refresh = 0x01d1c3b0, MarkSkin = 0x01e2c040, ReadLock = 0x0120d030;
@@ -264,6 +267,44 @@ void CheckMeshes(const u64* meshes, u32 n) {
         W<u32>(m + 0x1f0, which);
     }
 }
+
+// ---- the ragdoll's answer in the pose ----
+/// 0x01622420 (record, entry). With the check on: ours, then the game's on the same pose; the game's stays
+u64 PS4_SYSV_ABI Blend(u64 record, u64 entry, u64, u64, u64, u64, u64, u64) {
+    if (!Wanted(RagdollBit)) {
+        return 0;
+    }
+    thread_local std::vector<u8> before, ours;
+    const s32 top = R<s32>(record + 0x610);
+    const u64 pose = top < 0 ? 0 : R<u64>(record + 0x108 + 8ll * top);
+    const bool check = switches.check.load(std::memory_order_relaxed) && pose != 0;
+    const u64 bytes = check ? 0x10 + 0x40ull * R<u32>(pose) : 0;
+    const auto* const now = reinterpret_cast<const u8*>(pose);
+    if (check) {
+        before.assign(now, now + bytes);
+    }
+    u64 result = 0;
+    if (RagdollBlend::Step(record, entry, result) == RagdollBlend::Did::Left) {
+        Count(BlendsLeft);
+        return 0;
+    }
+    Count(Blends);
+    if (check) {
+        static const u64 original = GuestHooks::OriginalEntry("RagdollBlendPose");
+        ours.assign(now, now + bytes);
+        std::memcpy(reinterpret_cast<void*>(pose), before.data(), bytes);
+        const u64 theirs = static_cast<u32>(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64, u64)>(original)(record, entry));
+        Count(Checked);
+        bool same = theirs == result && R<s32>(record + 0x610) == top;
+        for (u64 at = 0x10; at < bytes && same; at += 0x40) { // (+ 0x34 of a joint is never written)
+            same = std::memcmp(ours.data() + at, now + at, 0x34) == 0;
+        }
+        if (!same) {
+            Differs(4, record, theirs, result);
+        }
+    }
+    return 1ull << 63 | result;
+}
 } // namespace
 
 bool Skins(u64 list, u32 count) {
@@ -340,8 +381,8 @@ void SetBits(u32 bits) {
 void SetCheck(bool on) {
     switches.check.store(on);
 }
-u64 FindHandler(const char*) {
-    return 0;
+u64 FindHandler(const char* name) {
+    return std::string_view{name} == "new_engine_ragdoll_blend" ? reinterpret_cast<u64>(&Blend) : 0;
 }
 nlohmann::json Report() {
     nlohmann::json j;
