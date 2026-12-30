@@ -1613,19 +1613,28 @@ int ParReplayPasses() {
 int ComputeThread() {
     return compute_thread.load(std::memory_order_relaxed);
 }
+std::atomic<bool> card_of_its_own{false};
+/// The waits that stay awake, by themselves. The card is chosen while the GPU library starts, the game's loader hands over its settings only later (tlggpu_set_sema_test): called by both, does
+/// its work once both have been
+static void AwakeWaits() {
+    // Between the parts of a physics step the next work comes within tens of microseconds, and Havok's threads went to sleep each time. Awake that long the task PhysicsUpdatePhase0 is 11 to 14 %
+    // shorter (spears, RTX 4090 and 5700X3D, 30 December 2026) for 0.6 ms of processor time a picture. Not on a small or shared processor: there it made the step longer (Ryzen 4700U, 15 W)
+    const auto open = [](const char* name) { const char* v = std::getenv(name); return v == nullptr || v[0] == 0; };
+    if (card_of_its_own.load() && std::thread::hardware_concurrency() >= 12 && sema_spin_cycles != nullptr && open("TLG_HAVOK_SPIN_US") && open("TLG_MUTEX_LOOKS")) {
+        SetHavokSpin(50);
+        sema_spin_cycles[WaitSpinMutex] = 300;
+        if (open("TLG_DIRECT_WAIT")) { // (set to anything: the loader's own reading of it counts)
+            sema_spin_cycles[WaitDirectSema] = 1;
+        }
+    }
+}
 void QuestionCardKnown(bool inside_the_processor) {
     const char* e = std::getenv("TLG_VKB_QUESTION_WAYS");
     if (inside_the_processor && (e == nullptr || e[0] == 0)) {
         question_ways.fetch_and(~QuestionLane, std::memory_order_relaxed); // (its own queue brought nothing on a Ryzen 4700U)
     }
-    // Between the parts of a physics step the next work comes within tens of microseconds, and Havok's threads went to sleep each time. Awake that long the task PhysicsUpdatePhase0 is 11 to 14 %
-    // shorter (spears, RTX 4090 and 5700X3D, 30 December 2026) for 0.6 ms of processor time a picture. Not on a small or shared processor: there it made the step longer (Ryzen 4700U, 15 W)
-    const auto open = [](const char* name) { const char* v = std::getenv(name); return v == nullptr || v[0] == 0; };
-    if (!inside_the_processor && std::thread::hardware_concurrency() >= 12 && sema_spin_cycles != nullptr && open("TLG_HAVOK_SPIN_US") && open("TLG_MUTEX_LOOKS")) {
-        SetHavokSpin(50);
-        sema_spin_cycles[WaitSpinMutex] = 300;
-        sema_spin_cycles[WaitDirectSema] = 1;
-    }
+    card_of_its_own.store(!inside_the_processor);
+    AwakeWaits();
 }
 u32 WaitNap() {
     return wait_nap.load(std::memory_order_relaxed);
@@ -1966,4 +1975,5 @@ extern "C" void tlggpu_set_sema_test(void (*meters)(u64* out, int n), volatile u
     const auto number = [](const char* name) { const char* e = std::getenv(name); return e != nullptr ? static_cast<u32>(std::strtoul(e, nullptr, 10)) : 0u; };
     Core::TestDelay::SetHavokSpin(number("TLG_HAVOK_SPIN_US"));
     settings[Core::TestDelay::WaitSpinMutex] = number("TLG_MUTEX_LOOKS");
+    Core::TestDelay::AwakeWaits();
 }
