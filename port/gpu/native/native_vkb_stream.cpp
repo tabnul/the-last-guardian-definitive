@@ -411,6 +411,7 @@ struct Rec {
     u32 ran = 0;                         ///< jobs given to this command buffer so far, as the resolver counts them
     Core::AnswerTrace::Asked* asked = nullptr;
     u32 uploads = 0;                     ///< first uploads and initial data in this command buffer
+    bool ready = false;                  ///< (the question) `current` was opened ahead, with no barrier at its front, and nothing is in it yet
     bool quiet_front = false;            ///< (the question) nothing on the card has to be over before this command buffer begins
     std::vector<Core::AnswerTrace::JobNote> job_notes;
     struct GroupWrite {
@@ -583,7 +584,7 @@ vk::CommandBuffer Begin() {
         static const bool no_stamps = [] { const char* e = std::getenv("TLG_VKB_NO_STAMPS"); return e != nullptr && e[0] == '1'; }(); // kill-experiment: no GPU timestamps
         {
             std::scoped_lock stamp_lock{stamp_mutex};
-            t_rec->stamping = !no_stamps && stamp_pools[pool] && !pool_busy[pool];
+            t_rec->stamping = !no_stamps && !t_rec->ready && stamp_pools[pool] && !pool_busy[pool]; // (one opened ahead holds no pool for a step)
             if (t_rec->stamping) {
                 pool_busy[pool] = true; // R4a: taken now (a second recording thread must not begin in it); its stamps are read after the submission
             }
@@ -3279,7 +3280,7 @@ struct Express {
 } express;
 std::atomic<u64> c_present_gave_way{0}, c_present_gave_up{0};
 std::atomic<bool> express_thread_started{false}, express_soon{false}; ///< soon: the game has begun to ask (QuestionSoon), no job of it has arrived
-std::atomic<u64> c_woken_early{0};
+std::atomic<u64> c_woken_early{0}, c_ready_used{0};
 std::atomic<u64> c_early_jobs{0}, c_early_waits{0}, c_early_rest{0}, c_early_whole{0}, c_early_given_up{0}, c_watched{0}, c_slept{0};
 void ExpressNews() {
     {
@@ -3345,7 +3346,7 @@ void ExpressThread() {
     std::deque<Went> went; // checked when what they passed is on the queue
     std::vector<Express::Coming> mine;
     std::vector<std::unique_ptr<Job>> kept; // (check)
-    u64 longest = 0, which = 0, n = 0;
+    u64 longest = 0, which = 0, n = 0, first_begin = 0;
     for (;;) {
         const u32 seen = express.news.load(std::memory_order_acquire);
         bool go = false;
@@ -3380,6 +3381,16 @@ void ExpressThread() {
             const u64 t0 = timed ? Core::AnswerTrace::NowNs() : 0;
             if (n == 0) {
                 t_rec->quiet_front = !c.wait_first;
+                first_begin = 0;
+                if (std::exchange(t_rec->ready, false)) {
+                    c_ready_used.fetch_add(1, std::memory_order_relaxed);
+                    if (c.wait_first) {
+                        FullBarrierLocked(t_rec->current);
+                    }
+                } else if (t0 != 0) {
+                    (void)Begin();
+                    first_begin = Core::AnswerTrace::NowNs() - t0;
+                }
             } else if (c.wait_first) {
                 FullBarrierLocked(Begin());
                 c_early_waits.fetch_add(1, std::memory_order_relaxed);
@@ -3400,7 +3411,7 @@ void ExpressThread() {
             continue;
         }
         if (t_rec->asked != nullptr) {
-            t_rec->asked->before.store(Core::AnswerTrace::NowNs()), t_rec->asked->longest.store(longest), t_rec->asked->longest_job.store(which);
+            t_rec->asked->before.store(Core::AnswerTrace::NowNs()), t_rec->asked->longest.store(longest), t_rec->asked->longest_job.store(which), t_rec->asked->first_begin.store(first_begin);
         }
         const bool check = told != nullptr && !kept.empty() && kept.size() == n;
         longest = 0, which = 0, n = 0;
@@ -3445,6 +3456,11 @@ void ExpressThread() {
         passed.uses = std::move(t_rec->question_uses);
         t_rec->question_uses.clear();
         went.push_back(std::move(passed));
+        if ((Core::TestDelay::QuestionWays() & Core::TestDelay::QuestionReady) != 0 && !t_rec->current) {
+            t_rec->quiet_front = true; // (the first job puts the barrier there if it has to wait)
+            t_rec->ready = true;
+            (void)Begin();
+        }
         while (!went.empty() && last_value.load(std::memory_order_acquire) >= went.front().cover) {
             CheckOvertaken(went.front());
             went.pop_front();
@@ -3717,7 +3733,7 @@ nlohmann::json QuestionReport() {
     }
     j["check"] = {{"questions", c_check_questions.load()}, {"lists", c_check_lists.load()}, {"hits", c_check_hits.load()}, {"other_order", c_check_other_order.load()}, {"wrong", c_check_wrong.load()}};
     j["ran_together"] = c_together.load(), j["present_gave_way"] = c_present_gave_way.load(), j["present_gave_up"] = c_present_gave_up.load();
-    j["over_its_own_queue"] = c_lane.load(), j["woken_early"] = c_woken_early.load();
+    j["over_its_own_queue"] = c_lane.load(), j["woken_early"] = c_woken_early.load(), j["opened_ahead"] = c_ready_used.load();
     j["early"] = {{"jobs", c_early_jobs.load()}, {"whole_questions", c_early_whole.load()}, {"part_of_a_question", c_early_rest.load()}, {"waits_inside", c_early_waits.load()}, {"given_up", c_early_given_up.load()}, {"watched", c_watched.load()}, {"slept", c_slept.load()}};
     j["jobs"] = c_first_jobs.load(), j["submissions_passed_and_checked"] = c_overtaken.load(), j["shared_memory_found"] = c_watched_hits.load(), j["submissions_not_checked"] = c_unchecked.load(), j["uses_compared"] = c_passed_uses[0].load(), j["in_the_same_buffer"] = c_passed_uses[1].load(), j["uses_behind_the_question"] = c_passed_uses[2].load(), j["first_uploads"] = {uploads_made.load(), uploads_sent.load()};
     return j;
