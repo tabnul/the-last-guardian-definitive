@@ -41,9 +41,10 @@ bool Wanted(Bit bit) {
     return switches.on.load(std::memory_order_relaxed) && (switches.bits.load(std::memory_order_relaxed) & bit) != 0;
 }
 
-enum Counter : u32 { Checked, Different, Characters, Meshes, MeshesShared, MeshesAlone, Nodes, NodesPlaced, HangByName, PlacedAgain, StillMoving, OtherClass, NotOurs, WalkNs, AgainNs, MeshNs, Blends, BlendsLeft, Counters };
+enum Counter : u32 { Checked, Different, Characters, Meshes, MeshesShared, MeshesAlone, Nodes, NodesPlaced, HangByName, PlacedAgain, StillMoving, OtherClass, NotOurs, WalkNs, AgainNs, MeshNs, Blends, BlendsLeft, MovedByOthers, Counters };
 constexpr std::array<const char*, Counters> CounterNames{"checked", "different", "characters", "meshes", "meshes_shared", "meshes_first_alone", "nodes_walked", "nodes_placed", "nodes_hanging_by_name",
-                                                         "nodes_placed_again", "characters_mesh_by_mesh", "characters_with_a_node_of_another_class", "lists_left_to_the_game", "walk_ns", "again_ns", "meshes_ns", "ragdoll_blends", "ragdoll_blends_left_to_the_game"};
+                                                         "nodes_placed_again", "characters_mesh_by_mesh", "characters_with_a_node_of_another_class", "lists_left_to_the_game", "walk_ns", "again_ns", "meshes_ns", "ragdoll_blends", "ragdoll_blends_left_to_the_game",
+                                                         "moved_by_somebody_else"};
 struct alignas(64) Counts {
     std::array<std::atomic<u64>, Counters> n{};
 };
@@ -64,7 +65,7 @@ u64 Sum(Counter what) {
     }
     return sum;
 }
-std::array<std::atomic<u64>, 4> first_different{}; ///< what (1: the second walk, 2: a matrix, 3: the place of the root bone, 4: a joint of the blended pose), object, theirs, ours
+std::array<std::atomic<u64>, 4> first_different{}; ///< what (1: the second walk (theirs: nodes it placed, ours: nodes left out), 2: a matrix, 3: the place of the root bone, 4: a joint of the blended pose), object, theirs, ours
 
 // ---- the walk ----
 constexpr u64 PlacePlain = 0x01d1a360, PlaceBone = 0x01e23df0, Refresh = 0x01d1c3b0, MarkSkin = 0x01e2c040, ReadLock = 0x0120d030;
@@ -72,6 +73,8 @@ constexpr u32 NodeFlags = 0x20, NodeLock = 0x2c, NodeChildren = 0x40, NodeCount 
 
 struct Walk {
     std::vector<u64> marked; ///< the uppermost nodes that are marked again right after they were placed
+    std::vector<u64> done;   ///< (for the check) every node this walk placed
+    bool write_down = false;
     u32 nodes = 0, placed = 0;
     bool other_class = false;
 };
@@ -84,7 +87,11 @@ void Place(u64 node, Walk& walk, bool below_marked) {
     // (both take the node's lock, look at the mark and leave when it is not there: see node_walks.cpp)
     const auto marked = [node] { return (std::atomic_ref<u32>(*reinterpret_cast<u32*>(node + NodeFlags)).load(std::memory_order_acquire) & 1) != 0; };
     if (!known || marked() || std::atomic_ref<u32>(*reinterpret_cast<u32*>(node + NodeLock)).load(std::memory_order_acquire) != 0) {
-        walk.placed += static_cast<u32>(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(place)(node));
+        const u32 placed = static_cast<u32>(reinterpret_cast<u64(PS4_SYSV_ABI*)(u64)>(place)(node));
+        walk.placed += placed;
+        if (walk.write_down && placed != 0) {
+            walk.done.push_back(node);
+        }
         walk.other_class = walk.other_class || !known;
         if (!below_marked && marked()) {
             walk.marked.push_back(node), below_marked = true;
@@ -216,8 +223,40 @@ void Differs(u64 what, u64 object, u64 theirs, u64 ours) {
         first_different[0] = what, first_different[1] = object, first_different[2] = theirs, first_different[3] = ours;
     }
 }
-/// The game's walk finds nothing left to place but the marked nodes, and nothing moves
-void CheckWalk(u64 root, const Walk& first) {
+struct Seen {
+    u64 node, parent;
+    bool marked;
+};
+/// The whole tree with its marks, in the order of the walk
+void Look(u64 node, u64 parent, std::vector<Seen>& all) {
+    all.push_back({node, parent, (std::atomic_ref<u32>(*reinterpret_cast<u32*>(node + NodeFlags)).load(std::memory_order_acquire) & 1) != 0});
+    const u32 n = R<u32>(node + NodeCount);
+    const u64 list = R<u64>(node + NodeChildren);
+    for (u32 i = 0; i < n; ++i) {
+        Look(R<u64>(list + 8ull * i), node, all);
+    }
+}
+/// Nodes marked right after our walk that our walk should have placed: marked before it began, or children of a node it placed (placing marks them; not those with flag 2 at + 0x24, they do not
+/// hang on their parent). Every other mark came from another thread: placing a node of these two classes marks its children only (0x01d1a360, 0x01e23df0), and they are looked at after it.
+u32 Missed(u64 root, const Walk& first, const std::vector<Seen>& before) {
+    thread_local std::vector<Seen> after;
+    after.clear();
+    Look(root, 0, after);
+    const auto in = [](const std::vector<u64>& list, u64 node) { return std::find(list.begin(), list.end(), node) != list.end(); };
+    u32 missed = 0;
+    for (const Seen& a : after) {
+        if (!a.marked || in(first.marked, a.node) || in(first.done, a.node)) { // (placed, and marked once more since)
+            continue;
+        }
+        const auto was = std::find_if(before.begin(), before.end(), [&](const Seen& b) { return b.node == a.node; });
+        missed += was != before.end() && (was->marked || (in(first.done, a.parent) && (R<u8>(a.node + 0x24) & 2) == 0)) ? 1 : 0;
+    }
+    return missed;
+}
+/// The game's walk finds nothing left to place but the marked nodes, and nothing moves. If it does find something: ours has left it out, or another thread has moved the character meanwhile (it can
+/// between the game's own walks as well: the scripts and other tasks run beside this one)
+void CheckWalk(u64 root, const Walk& first, const std::vector<Seen>& before_walk) {
+    const u32 missed = Missed(root, first, before_walk);
     thread_local std::vector<Before> before;
     before.clear();
     for (const u64 node : first.marked) {
@@ -232,8 +271,11 @@ void CheckWalk(u64 root, const Walk& first) {
         theirs = static_cast<u32>(CallA(Refresh, root));
     });
     Count(Checked);
-    if (theirs != marked.placed) {
-        Differs(1, root, theirs, marked.placed);
+    if (missed != 0) {
+        Differs(1, root, theirs, missed);
+    } else if (theirs != marked.placed) {
+        Count(MovedByOthers);
+        return;
     }
     for (const Before& b : before) {
         if (std::memcmp(b.place.data(), reinterpret_cast<const void*>(b.node + NodePlace), PlaceBytes) != 0) {
@@ -335,12 +377,18 @@ bool Skins(u64 list, u32 count) {
         Positions::Touched(root);
     }
     thread_local Walk walk;
-    walk.marked.clear(), walk.nodes = walk.placed = 0, walk.other_class = false;
+    walk.marked.clear(), walk.done.clear(), walk.nodes = walk.placed = 0, walk.other_class = false;
+    thread_local std::vector<Seen> before_walk;
+    before_walk.clear();
+    walk.write_down = switches.check.load(std::memory_order_relaxed);
+    if (walk.write_down) {
+        Look(root, 0, before_walk);
+    }
     const u64 from = Workers::Clock();
     Reading([&] { Place(root, walk, false); });
     const u64 placed = Workers::Clock();
     Count(Nodes, walk.nodes), Count(NodesPlaced, walk.placed), Count(HangByName, walk.marked.size()), Count(WalkNs, placed - from);
-    const bool check = switches.check.load(std::memory_order_relaxed) && !walk.other_class;
+    const bool check = walk.write_down && !walk.other_class;
     u32 done = 0;
     bool settled = !walk.other_class;
     if (settled && !walk.marked.empty() && count > 1) {
@@ -351,7 +399,7 @@ bool Skins(u64 list, u32 count) {
     }
     if (settled) {
         if (check) {
-            CheckWalk(root, walk);
+            CheckWalk(root, walk, before_walk);
         }
         const u64 begun = Workers::Clock();
         MarkAll(meshes.data() + done, count - done);
