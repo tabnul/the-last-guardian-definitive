@@ -407,6 +407,138 @@
    "find": "add_level = (add_level + self.add_level_previous * 19) / 20",
    "replace": "add_level = add_level + (self.add_level_previous - add_level) * 0.95 ^ FRAME30",
    "count": 1
+  },
+  {
+   "chunk": "game_scripts_stages_common_extension_statemachine_sm_callbacks_unique.lua",
+   "find": "local AddgravityImpulse = 0.01",
+   "replace": "local AddgravityImpulse = 0.01 * FRAME30",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_stages_common_extension_statemachine_sm_callbacks_unique.lua",
+   "find": "local doorAddValue = 0.06",
+   "replace": "local doorAddValue = 0.06 * FRAME30",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_stages_common_extension_statemachine_sm_callbacks_unique.lua",
+   "find": "local bodyAddValue = 0.2",
+   "replace": "local bodyAddValue = 0.2 * FRAME30",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_stages_common_extension_statemachine_sm_callbacks.lua",
+   "find": "local ImpScaleAddValue = script_param.values[3]",
+   "replace": "local ImpScaleAddValue = script_param.values[3] * FRAME30",
+   "count": 2
+  },
+  {
+   "chunk": "game_scripts_stages_common_extension_statemachine_sm_callbacks.lua",
+   "find": "local ImpScaleLowValue = script_param.values[4]",
+   "replace": "local ImpScaleLowValue = script_param.values[4] * FRAME30",
+   "count": 2
+  },
+  {
+   "chunk": "game_scripts_stages_common_extension_statemachine_sm_callbacks.lua",
+   "find": "local ImpScaleHighValue = script_param.values[5]",
+   "replace": "local ImpScaleHighValue = script_param.values[5] * FRAME30",
+   "count": 2
+  },
+  {
+   "chunk": "game_scripts_stages_common_extension_statemachine_sm_callbacks_unique_charactor.lua",
+   "find": "local bodyAddValue = 0.05",
+   "replace": "local bodyAddValue = 0.05 * FRAME30",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_ai2_interestacthierarchy_condor_battleacthierarchycondor_soldier.lua",
+   "find": "if props.currentInfo.isSpaceCheckAllFailure then",
+   "replace": "if props.currentInfo.isSpaceCheckAllFailure and F30Tick() then",
+   "count": 2
+  },
+  {
+   "chunk": "game_scripts_ai2_interestacthierarchy_arico_battleacthierarchyarico_player.lua",
+   "find": "if props.currentInfo.isSpaceCheckAllFailure then",
+   "replace": "if props.currentInfo.isSpaceCheckAllFailure and F30Tick() then",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_ai2_condor_stage_s10_pit.lua",
+   "find": "if #work.PIPotIntrPosSeq >= const_velocity_table_size then",
+   "replace": "if F30Tick() and #work.PIPotIntrPosSeq >= const_velocity_table_size then",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_ai2_condor_stage_s10_pit.lua",
+   "find": "table.insert(work.PIPotIntrPosSeq, pot_pos)",
+   "replace": "if F30Tick() then table.insert(work.PIPotIntrPosSeq, pot_pos) end",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_ai2_condor_stage_s12_thenest.lua",
+   "find": "if #work.TN_Cage_Velocity >= const_velocity_table_size then",
+   "replace": "if F30Tick() and #work.TN_Cage_Velocity >= const_velocity_table_size then",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_ai2_condor_stage_s12_thenest.lua",
+   "find": "table.insert(work.TN_Cage_Velocity, velocity)",
+   "replace": "if F30Tick() then table.insert(work.TN_Cage_Velocity, velocity) end",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_ai2_condor_stage_s12_thenest.lua",
+   "find": "work.TN_PlayerCheekPriorityTimerDt = work.TN_PlayerCheekPriorityTimerDt / 1.5",
+   "replace": "work.TN_PlayerCheekPriorityTimerDt = work.TN_PlayerCheekPriorityTimerDt / 1.5 ^ FRAME30",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_ai2_condor_stage_s08_largetower.lua",
+   "find": "work.LT_MirrorTimer = work.LT_MirrorTimer + math.random(1,3)",
+   "replace": "work.LT_MirrorTimer = work.LT_MirrorTimer + math.random(1,3) * FRAME30",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_ai2_condor_condorcommonsurface.lua",
+   "find": "if #work.BoyPosSequence >= const_velocity_table_size then",
+   "replace": "if F30Tick() and #work.BoyPosSequence >= const_velocity_table_size then",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_ai2_condor_condorcommonsurface.lua",
+   "find": "table.insert(work.BoyPosSequence, player_pos)",
+   "replace": "if F30Tick() then table.insert(work.BoyPosSequence, player_pos) end",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_ai2_condor_condorcommonsurface.lua",
+   "find": "if #work.BoyImpulseHeadSequence >= const_velocity_table_size then",
+   "replace": "if F30Tick() and #work.BoyImpulseHeadSequence >= const_velocity_table_size then",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_ai2_condor_condorcommonsurface.lua",
+   "find": "table.insert(work.BoyImpulseHeadSequence, damage_part_id)",
+   "replace": "if F30Tick() then table.insert(work.BoyImpulseHeadSequence, damage_part_id) end",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_common_tatoostate.lua",
+   "find": "self.b_tatu = self.b_tatu + self.b_tatu_plus",
+   "replace": "self.b_tatu = self.b_tatu + self.b_tatu_plus * FRAME30",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_common_tatoostate.lua",
+   "find": "self.b_tatu = self.b_tatu - self.b_tatu_plus",
+   "replace": "self.b_tatu = self.b_tatu - self.b_tatu_plus * FRAME30",
+   "count": 1
+  },
+  {
+   "chunk": "game_scripts_common_soundsystem.lua",
+   "find": "MS.SetSoundVariable(\"CondorSwim\", MS.GetSoundVariable(\"CondorSwim\") - 1)",
+   "replace": "if F30Tick() then MS.SetSoundVariable(\"CondorSwim\", MS.GetSoundVariable(\"CondorSwim\") - 1) end",
+   "count": 1
   }
  ]
 }

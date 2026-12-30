@@ -452,6 +452,7 @@ struct ImpactSlot {
 ImpactSlot impact_slots[128]{};
 std::atomic_flag impact_lock = ATOMIC_FLAG_INIT;
 std::atomic<u64> c_impact_posts{0}, c_impact_held{0};
+std::atomic<u64> c_soldier_turns{0}; // C-h below
 u64 PS4_SYSV_ABI ImpactPost(GuestHooks::MidContext* context) {
     if (!FrameCountsOn()) {
         return 0;
@@ -501,6 +502,26 @@ u64 PS4_SYSV_ABI ImpactPost(GuestHooks::MidContext* context) {
         c_impact_held.fetch_add(1, std::memory_order_relaxed);
     } else if (c_impact_posts.fetch_add(1, std::memory_order_relaxed) == 0) {
         std::printf("Frame counts: a soldier's hit launch is posted at the 30 FPS pace\n");
+    }
+    return 0;
+}
+
+// C-h. A soldier turns to a new random direction in 5 to 35 updates (SoldierAi2_PlayerInteract: + 0x360 = the updates left, + 0x350 = one update's part). Hooked where
+// the count is known and the part is not worked out yet (0x01540050, eax = the count, rdi = the soldier's data): the count becomes the same time in updates of now.
+u64 PS4_SYSV_ABI SoldierTurn(GuestHooks::MidContext* context) {
+    const float f = RawFrameTime() * 30.0f;
+    if (!FrameCountsOn() || !(f > 0.0f && f < 1.0f)) {
+        return 0;
+    }
+    const s32 count = static_cast<s32>(context->rax);
+    const s32 own = static_cast<s32>(static_cast<float>(count) / f + 0.5f);
+    if (count <= 0 || own == count) {
+        return 0;
+    }
+    std::memcpy(reinterpret_cast<void*>(context->rdi + 0x360), &own, sizeof(own));
+    context->rax = static_cast<u32>(own);
+    if (c_soldier_turns.fetch_add(1, std::memory_order_relaxed) == 0) {
+        std::printf("Frame counts: a soldier's turn takes the time it takes at 30 FPS (%d updates for %d)\n", own, count);
     }
     return 0;
 }
@@ -573,6 +594,9 @@ u64 FindHandler(const char* name) {
     if (n == "impact_post") {
         return reinterpret_cast<u64>(&ImpactPost);
     }
+    if (n == "soldier_turn") {
+        return reinterpret_cast<u64>(&SoldierTurn);
+    }
     if (n == "work_fallback_probe") {
         return reinterpret_cast<u64>(&WorkFallbackProbe);
     }
@@ -606,7 +630,8 @@ void Report() {
                                                          {"break_delay_calls", c_break_calls.load()}, {"break_delay_held", c_break_held.load()}, {"break_delay_ticks", c_break_ticks.load()},
                                                          {"work_default_refreshed", c_work_default.load()}, {"work_fallback_probe", c_work_fallback.load()},
                                                          {"work_fallback_probe_calls", c_work_fallback_all.load()},
-                                                         {"impact_posts", c_impact_posts.load()}, {"impact_posts_held", c_impact_held.load()}}},
+                                                         {"impact_posts", c_impact_posts.load()}, {"impact_posts_held", c_impact_held.load()},
+                                                         {"soldier_turns", c_soldier_turns.load()}}},
                                        {"note", "factor = raw frame time * 30; 1 at 30 fps, 0.25 at 120 fps"}});
 }
 
