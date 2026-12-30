@@ -919,7 +919,8 @@ u64 PS4_SYSV_ABI Enter(u64 L, const u32* pc, s32 depth) {
     const u64 G = R<u64>(L + 0x10);
     if (!on.load(std::memory_order_relaxed) || R<u64>(G + 0x498) != 0 || R<u64>(G + 0x4a0) != 0) { // (a debugger, the profiler)
         ++c_game_runs;
-        return game_loop(L, pc, depth);
+        static const LoopFn game = reinterpret_cast<LoopFn>(GuestHooks::OriginalEntry("HksExecute")); // (the first scripts run long before the part can be switched on)
+        return game(L, pc, depth);
     }
     ++c_runs;
     switch (mode.load(std::memory_order_relaxed)) {
