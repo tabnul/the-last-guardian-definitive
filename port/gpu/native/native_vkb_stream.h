@@ -60,6 +60,7 @@ struct Job {
     s8 query{}; ///< R4a: +1 opens an occlusion query, -1 ends it (our splits never cut a submission inside one; an engine submit inside one carries it on, D4-10)
     u64 query_address{}; ///< D4-10: the query's block (for the continuation in the next submission)
     u32 weight{1}; ///< G2: the jobs it stands for in the submission split (a batch: its draws)
+    bool past_runners{false}; ///< an unlocked job that touches nothing a pass still being prepared needs: it does not wait for the runners (the go for the physics question)
     bool splice{false}; ///< P1 (parallel passes): a Splice placeholder (the resolver waits for its jobs and handles them in its place)
     /// issue 74: the game queue the job belongs to: the one of the hook it is made in (Core::Vkb::CurrentQueue(); a draw batch: its first draw's). 0xff NoQueue: none.
     /// Uploads and unlocked jobs are set to NoQueue where they are enqueued.
@@ -236,6 +237,13 @@ void DeferUnlocked(F&& f) {
     job->locked = false;
     Enqueue(std::move(job));
 }
+/// As DeferUnlocked, for the go of the physics question alone (AskGo): the resolver does not wait for the passes still being prepared in front of it
+template <class F>
+void DeferPastRunners(F&& f) {
+    auto job = std::make_unique<FnJob<std::decay_t<F>>>(std::decay_t<F>(std::forward<F>(f)));
+    job->locked = false, job->past_runners = true;
+    Enqueue(std::move(job));
+}
 /// Issue 111: a buffer copy that must run in the stream in front of the job being resolved or recorded on our recording side now (a buffer's device copy made at
 /// a first bind found there): from a job's Prepare (the resolver) it goes with that job, from a job's Run it is recorded at once. `source` none: zeros.
 /// Elsewhere (not on the recording side) it is a job of its own (Defer).
@@ -358,6 +366,8 @@ void NoteWait(u32 queue, u64 label);
 /// see "the physics question goes first" in native_vkb_stream.cpp. On the resolver, in the game's submit of that queue: true: its jobs are taken, `told` runs once the card has done them (on
 /// the question's own thread); SubmitQueue follows as always, for the work behind it. False: nothing was done, the usual way.
 [[nodiscard]] u64 QueuedJobs(); ///< in line in front of the resolver
+/// (question_ways bit 512) The go alone, when all jobs of the question are in its parcel already: true, it is on its way and `told` will be called. Else AskFirst decides
+[[nodiscard]] bool AskGo(u32 queue, const std::function<void()>& told, void* asked);
 [[nodiscard]] bool AskFirst(u32 queue, std::function<void()> told, void* asked);
 /// (the thread that shows pictures, before it takes the queue lock for up to a millisecond) A question that is being asked goes to the card first; 0.3 ms at most
 void LetQuestionGo();

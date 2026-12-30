@@ -682,7 +682,46 @@ void SubmitCompute(u32 queue, u32 pipe_id) {
             asked->value.store(0), asked->card_end.store(0), asked->busy.store(AnswerTrace::resolver_in.load()), asked->queue.store(queue), asked->made.store(AnswerTrace::NowNs());
             asked->line.store(Stream::QueuedJobs()), asked->doing.store(AnswerTrace::resolver_doing.load()), asked->doing_since.store(AnswerTrace::resolver_since.load());
         }
-        Stream::DeferUnlocked([entries = std::move(taken), queue, pipe_id, asked, made = std::chrono::steady_clock::now()](vk::CommandBuffer) mutable {
+        const auto made = std::chrono::steady_clock::now();
+        const auto tell = [pipe_id, asked, made](const std::shared_ptr<std::vector<Entry>>& records) {
+            return [records, pipe_id, asked, made] {
+                for (const Entry& entry : *records) {
+                    Run(entry, false, pipe_id);
+                }
+                if (asked != nullptr) [[unlikely]] {
+                    asked->told.store(AnswerTrace::NowNs()), asked->value.store(~0ull);
+                }
+                c_latency_us[1].fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - made).count()), std::memory_order_relaxed);
+                c_latency_n[1].fetch_add(1, std::memory_order_relaxed);
+            };
+        };
+        if (queue == 1 && (TestDelay::QuestionWays() & TestDelay::QuestionPastRunners) != 0) {
+            // the go first, past the passes still being prepared; the rest of a submit (its cut, the work behind it) stays in line
+            auto records = std::make_shared<std::vector<Entry>>(std::move(taken));
+            auto gone = std::make_shared<bool>(false);
+            Stream::DeferPastRunners([records, gone, tell, queue, asked](vk::CommandBuffer) {
+                if (asked != nullptr) [[unlikely]] {
+                    asked->taken.store(AnswerTrace::NowNs());
+                }
+                *gone = Stream::AskGo(queue, tell(records), asked);
+            });
+            Stream::DeferUnlocked([records, gone, tell, queue, pipe_id, asked, made](vk::CommandBuffer) {
+                NoteQueued(1, made);
+                if (*gone || Stream::AskFirst(queue, tell(records), asked)) {
+                    Stream::SubmitQueue(queue, [](u64) { Compute::FrameDone(); }); // (the work behind it, as always)
+                    return;
+                }
+                Stream::SubmitQueue(queue, [entries = std::move(*records), pipe_id, asked, made](u64 value) mutable {
+                    if (asked != nullptr) [[unlikely]] {
+                        asked->closed.store(AnswerTrace::NowNs());
+                    }
+                    Compute::FrameDone();
+                    Complete(value, std::move(entries), false, pipe_id, made, asked);
+                });
+            });
+            return;
+        }
+        Stream::DeferUnlocked([entries = std::move(taken), queue, pipe_id, asked, made](vk::CommandBuffer) mutable {
             NoteQueued(1, made);
             if (asked != nullptr) [[unlikely]] {
                 asked->taken.store(AnswerTrace::NowNs());

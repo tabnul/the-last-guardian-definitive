@@ -2540,7 +2540,7 @@ void Resolve(std::unique_ptr<Job> job) {
         });
         return;
     }
-    if (!job->locked || !job->transitions.empty()) {
+    if ((!job->locked && !job->past_runners) || !job->transitions.empty()) {
         HoldForRunners();
     }
     if (!job->locked && job->transitions.empty()) {
@@ -3568,6 +3568,15 @@ void EarlyTooLong() {
     }
 }
 } // namespace
+bool AskGo(u32 queue, const std::function<void()>& told, void* asked) {
+    if (queue != QuestionQueue || !express_open || held_question != 0) {
+        return false;
+    }
+    express_open = false;
+    Go(told, asked);
+    c_early_whole.fetch_add(1, std::memory_order_relaxed), c_first[static_cast<size_t>(First::Went)].fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
 u64 QueuedJobs() {
     return queue_size.load(std::memory_order_relaxed);
 }
