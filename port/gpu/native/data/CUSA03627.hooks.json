@@ -3946,6 +3946,13 @@
       "mode": "call",
       "handler": "new_engine_modules_names",
       "expect": "554889e541574156"
+    },
+    {
+      "name": "QuatLog",
+      "ghidra": "0x201bac0",
+      "mode": "replace",
+      "handler": "new_engine_modules_log",
+      "expect": "554889e541574156"
     }
   ]
 }

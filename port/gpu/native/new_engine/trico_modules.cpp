@@ -8,6 +8,7 @@
 //   rest, or does it himself when nobody has begun. The same function with the same arguments between the same two points, only on another thread.
 // Bit 2: Trico's variables that follow an animation clip (0x02336710). The game goes through all 391 of them for every clip that plays and searches each one's two names in the clip,
 //   under the clip's lock; a clip has a handful. Ours remembers for each clip which variables it has and where. Remembered with a copy of the clip's name lists, compared at every use.
+// Bit 4: the logarithm of a rotation (0x0201bac0) asks the C library four times for the same angle (once a lane, the last one thrown away). Ours asks once.
 
 #include "native/new_engine/trico_modules.h"
 
@@ -41,7 +42,7 @@ namespace Core::NewEngine::Modules {
 namespace {
 using namespace Core::NativeGuest;
 
-enum Bit : u32 { Errands = 1, Bindings = 2, AllBits = 3 };
+enum Bit : u32 { Errands = 1, Bindings = 2, QuatLog = 4, AllBits = 7 };
 // The switches, on a cache line of their own: nobody writes to it while the game runs
 struct alignas(64) Switches {
     std::atomic<bool> on{false}, check{false};
@@ -49,7 +50,7 @@ struct alignas(64) Switches {
 } switches;
 
 // The counters: each thread its own (one writer, no lock, no line shared), summed up in Report
-enum Counter : u32 { Checked, Differences, Sent, Fetched, DoneInTime, WaitedFor, OwnHands, WaitNs, WorkNs, BindCalls, BindFound, BindBuilt, BindLeft, Counters };
+enum Counter : u32 { Checked, Differences, Sent, Fetched, DoneInTime, WaitedFor, OwnHands, WaitNs, WorkNs, BindCalls, BindFound, BindBuilt, BindLeft, Logs, Counters };
 struct alignas(64) Counts {
     std::array<std::atomic<u64>, Counters> n{};
 };
@@ -521,6 +522,47 @@ void PS4_SYSV_ABI Bind(float step, u64 owner, u64 mode_at, u64 stamp, u64 source
         }
     }
 }
+
+// ---- bit 4: the logarithm of a rotation ----
+using LogFn = void(PS4_SYSV_ABI*)(u64, u64);
+/// 0x0201bac0(out, rotation): the vector part times (angle / length), the angle = atan2f(length, w), after the sign that makes w positive (each lane by its own zero in the image)
+void Log(u64 out, u64 in) {
+    const __m128 q = _mm_loadu_ps(reinterpret_cast<const float*>(in)), w = _mm_shuffle_ps(q, q, 0xff);
+    const __m128 keep = _mm_cmpge_ps(w, _mm_loadu_ps(reinterpret_cast<const float*>(Global(0x06af7610))));
+    const __m128 v = _mm_xor_ps(q, _mm_andnot_ps(keep, _mm_set1_ps(-0.f)));
+    const float x = R<float>(in), y = R<float>(in + 4), z = R<float>(in + 8), xx = x * x, yy = y * y, zz = z * z, xy = yy + xx, square = xy + zz;
+    __m128 result = v;
+    if (square > R<float>(Global(0x024f29e0))) {
+        const __m128 s = _mm_max_ps(_mm_set1_ps(square), _mm_setzero_ps()), root = _mm_rsqrt_ps(s); // (one step of Newton behind the processor's approximation)
+        const __m128 one = _mm_mul_ps(_mm_add_ps(_mm_mul_ps(_mm_mul_ps(root, root), s), _mm_set1_ps(-3.f)), _mm_mul_ps(root, _mm_set1_ps(-.5f)));
+        const float angle = reinterpret_cast<float(PS4_SYSV_ABI*)(float, float)>(R<u64>(Global(0x02700860)))(_mm_cvtss_f32(one) * square, _mm_cvtss_f32(_mm_shuffle_ps(v, v, 0xff)));
+        result = _mm_mul_ps(_mm_set1_ps(angle), _mm_mul_ps(v, one));
+    }
+    alignas(16) float r[4];
+    _mm_store_ps(r, result);
+    std::memcpy(reinterpret_cast<void*>(out), r, 12);
+    W<u32>(out + 12, 0);
+}
+void PS4_SYSV_ABI RotationLog(u64 out, u64 in) {
+    static const LogFn game = Original<LogFn>("QuatLog");
+    if (!Has(QuatLog)) {
+        return game(out, in);
+    }
+    if (switches.check.load(std::memory_order_relaxed)) {
+        alignas(16) u32 ours[4];
+        Log(reinterpret_cast<u64>(ours), in);
+        game(out, in);
+        Count(Checked), Count(Logs);
+        for (u32 i = 0; i < 4; ++i) {
+            if (const u32 theirs = R<u32>(out + 4ull * i); theirs != ours[i]) {
+                Different(QuatLog, i, theirs, ours[i]);
+                break;
+            }
+        }
+        return;
+    }
+    Log(out, in);
+}
 } // namespace
 
 void Switch(bool wanted) {
@@ -545,6 +587,7 @@ u64 FindHandler(const char* name) {
     const std::string_view n{name};
     return n == "new_engine_modules_bind"    ? reinterpret_cast<u64>(&Bind)
            : n == "new_engine_modules_names" ? reinterpret_cast<u64>(&NamesMade)
+           : n == "new_engine_modules_log"   ? reinterpret_cast<u64>(&RotationLog)
                                              : 0;
 }
 nlohmann::json Report() {
@@ -555,6 +598,7 @@ nlohmann::json Report() {
               {"wait_us_each", waited != 0 ? static_cast<double>(Sum(WaitNs)) / 1000. / static_cast<double>(waited) : 0.},
               {"work_us_each", sent != 0 ? static_cast<double>(Sum(WorkNs)) / 1000. / static_cast<double>(sent) : 0.}}},
             {"bindings", {{"calls", Sum(BindCalls)}, {"values", Sum(BindFound)}, {"clips_read", Sum(BindBuilt)}, {"left_to_the_game", Sum(BindLeft)}}},
+            {"logs_checked", Sum(Logs)},
             {"first_different", {first_different[0].load(), first_different[1].load(), first_different[2].load(), first_different[3].load()}}};
 }
 
