@@ -25,6 +25,7 @@
 #include "native/trims.h"
 #include "native/native_c_path.h"
 #include "native/native_game_fixes.h"
+#include "native/native_game_time.h"
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
 #include "native/native_scene_draw.h"
@@ -2901,7 +2902,7 @@ void WindField(u64 frame_app) {
                     const float q0 = m * R<float>(s + 0x94);
                     const float q = q0 < R<float>(s + 0x98) ? q0 : R<float>(s + 0x98);
                     const float cur = R<float>(s + 0x88);
-                    const float rate = q > cur ? R<float>(s + 0x8c) : R<float>(s + 0x90);
+                    const float rate = NativeGameTime::GustShare(q > cur ? R<float>(s + 0x8c) : R<float>(s + 0x90)); // a share per 30 FPS frame
                     const float level = ((q - cur) * rate) + cur;
                     W<float>(s + 0x88, level);
                     acc[0] = acc[0] * level;

@@ -6,6 +6,7 @@
 #include "native/slot_blocks.h"
 #include "native/trims.h"
 #include "native/native_draw.h"
+#include "native/native_game_time.h"
 #include "native/native_test_delay.h"
 
 #include <algorithm>
@@ -688,6 +689,9 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     }
     if (const auto it = p.find("slot_again"); it != p.end()) {
         Core::SlotBlocks::again.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("wind_step"); it != p.end()) {
+        Core::NativeGameTime::SetWindStep(it->second == "1");
     }
     if (const auto it = p.find("question_first"); it != p.end()) {
         question_first.store(it->second == "1", std::memory_order_relaxed);

@@ -1902,6 +1902,83 @@
       "expect": "4489a75c030000"
     },
     {
+      "name": "FrameCountPlantAnim",
+      "ghidra": "0x1d7d759",
+      "mode": "mid",
+      "handler": "plant_anim_step",
+      "expect": "458996b0000000"
+    },
+    {
+      "name": "FrameCountPlantBlendRange",
+      "ghidra": "0x1d7d804",
+      "mode": "mid",
+      "handler": "plant_blend_range",
+      "expect": "4489c0c5f857c0"
+    },
+    {
+      "name": "FrameCountPlantBlendApply",
+      "ghidra": "0x1d7de9e",
+      "mode": "mid",
+      "handler": "plant_blend_apply",
+      "expect": "488b9380000000"
+    },
+    {
+      "name": "FrameCountPlantFade",
+      "ghidra": "0x1d7d6f3",
+      "mode": "mid",
+      "handler": "plant_fade_step",
+      "expect": "c4c17a104664"
+    },
+    {
+      "name": "FrameCountWindMeshRise",
+      "ghidra": "0x1e2d4f9",
+      "mode": "mid",
+      "handler": "wind_mesh_rise",
+      "expect": "c5fa106824"
+    },
+    {
+      "name": "FrameCountWindMeshFall",
+      "ghidra": "0x1e2d504",
+      "mode": "mid",
+      "handler": "wind_mesh_fall",
+      "expect": "c5fa106828"
+    },
+    {
+      "name": "FrameCountParticleWindCap",
+      "ghidra": "0x1a0db32",
+      "mode": "mid",
+      "handler": "particle_wind_cap",
+      "expect": "89b048010000"
+    },
+    {
+      "name": "FrameCountParticleWindCapCpu",
+      "ghidra": "0x1a0eb76",
+      "mode": "mid",
+      "handler": "particle_wind_cap_cpu",
+      "expect": "c5fa5d87c8000000"
+    },
+    {
+      "name": "FrameCountGrassSwayA",
+      "ghidra": "0x1e6738e",
+      "mode": "mid",
+      "handler": "grass_sway",
+      "expect": "41898d04020000"
+    },
+    {
+      "name": "FrameCountGrassSwayB",
+      "ghidra": "0x1e67496",
+      "mode": "mid",
+      "handler": "grass_sway",
+      "expect": "41898d04020000"
+    },
+    {
+      "name": "FrameCountGrassFade",
+      "ghidra": "0x1e6768f",
+      "mode": "mid",
+      "handler": "grass_fade",
+      "expect": "c5fa58c1c4c17a11852c020000"
+    },
+    {
       "name": "LuaDumpLoadBuffer",
       "ghidra": "0x1e7e430",
       "mode": "mid",
