@@ -4058,6 +4058,27 @@
       "mode": "replace",
       "handler": "new_engine_modules_log",
       "expect": "554889e541574156"
+    },
+    {
+      "name": "SurfaceRecords",
+      "ghidra": "0x1a1c9b0",
+      "mode": "replace",
+      "handler": "new_engine_surfaces_records",
+      "expect": "554889e541574156"
+    },
+    {
+      "name": "SurfaceBoxes",
+      "ghidra": "0x1a1d090",
+      "mode": "replace",
+      "handler": "new_engine_surfaces_boxes",
+      "expect": "554889e541565349"
+    },
+    {
+      "name": "SurfacesAround",
+      "ghidra": "0x2335c20",
+      "mode": "replace",
+      "handler": "new_engine_surfaces_around",
+      "expect": "554889e541574156"
     }
   ]
 }
