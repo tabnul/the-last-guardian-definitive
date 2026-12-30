@@ -45,6 +45,19 @@ inline std::atomic<u64> asked_count{0};
 // ---- the two ends of a question's step (30 December 2026): the game's task that asks, and our reader that turns the answer into the game's records ----
 struct Ask { ///< DelayPostPhysicsComputeFrame: the game records its question between these two
     std::atomic<u64> begin{0}, end{0};
+    std::atomic<u64> ours{0}, dispatches{0}; ///< of that: our time inside the task's compute dispatches, and how many
+};
+inline thread_local Ask* t_ask = nullptr; ///< set on the asking thread while it records
+/// Adds the time of one of our calls to the question being recorded on this thread.
+struct AskCall {
+    Ask* const ask = t_ask;
+    const u64 from = ask != nullptr ? NowNs() : 0;
+    ~AskCall() {
+        if (ask != nullptr) [[unlikely]] {
+            ask->ours.fetch_add(NowNs() - from, std::memory_order_relaxed);
+            ask->dispatches.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
 };
 struct Read { ///< the reader (01c4c570, ours): entered, the label seen, each list family done
     std::atomic<u64> collect{0}, enter{0}, waited{0}, rays_done{0}, boxes_done{0}, done{0};

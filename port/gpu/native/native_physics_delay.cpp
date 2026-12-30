@@ -257,13 +257,15 @@ void ComputeFrame(u64 d) {
     Core::AnswerTrace::Ask* ask = nullptr;
     if (Core::AnswerTrace::On()) [[unlikely]] {
         ask = &Core::AnswerTrace::asks[Core::AnswerTrace::ask_count.fetch_add(1) % Core::AnswerTrace::asks.size()];
-        ask->end.store(0), ask->begin.store(Core::AnswerTrace::NowNs());
+        ask->end.store(0), ask->ours.store(0), ask->dispatches.store(0), ask->begin.store(Core::AnswerTrace::NowNs());
+        Core::AnswerTrace::t_ask = ask;
     }
     Core::Vkb::Stream::QuestionSoon();
     const u64 compute = R<u64>(R<u64>(Global(App)) + 0x48);
     reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64)>(Vcall(compute, 0x18))(compute, R<u64>(d + 0x28), 1);
     if (ask != nullptr) [[unlikely]] {
         ask->end.store(Core::AnswerTrace::NowNs());
+        Core::AnswerTrace::t_ask = nullptr;
     }
     SpinUnlock(d + 0x130);
     SpinUnlock(d + 0x38);

@@ -49,6 +49,7 @@
 #include "native/native_vkb_write_window.h"
 #include "native/native_vkb_objects.h"
 #include "native/native_vkb_stream.h"
+#include "native/native_answer_trace.h"
 #include "native/native_test_delay.h"
 #include "native/native_vkb_util.h"
 #include "native/shadps4/shader_recompiler/backend/bindings.h"
@@ -2302,6 +2303,7 @@ void DrawingThread() {
 }
 
 void Dispatch(u64 ctx, u32 x, u32 y, u32 z, u64 indirect_address) {
+    const Core::AnswerTrace::AskCall ask_call;
     if (!t_runner && t_keep == nullptr) { // (the game's call, not the compute thread's making of it)
         c_dispatches.fetch_add(1, std::memory_order_relaxed);
     }
@@ -2389,6 +2391,7 @@ void NoteConstants(u64 buffer, u64 source) {
 }
 
 void DispatchAsync(u64 jcc, u32 x, u32 y, u32 z) {
+    const Core::AnswerTrace::AskCall ask_call;
     if (!t_runner && t_keep == nullptr) { // (the game's call, not the compute thread's making of it)
         c_async_dispatches.fetch_add(1, std::memory_order_relaxed);
     }
