@@ -34,10 +34,11 @@ enum class Part : u32 {
     Anim = 512,   ///< our own versions of the animation's busy functions (anim_work.cpp; being built, off)
     Materials = 1024, ///< the materials' constants are written only when they change (materials.cpp; on since 30 December 2026)
     Modules = 4096, ///< Trico's movement modules and what they wait for (trico_modules.cpp; being built, off)
+    Late = 8192, ///< what runs after the physics and the culling (late_tasks.cpp; being built, off)
     Waits = 16384,    ///< waits inside a step that are longer than what is waited for (waits.cpp; off)
     Birds = 32768,    ///< the bird head's ray trace and segment lists in more portions (bird_rays.cpp; off)
 };
-constexpr u32 AllParts = 2045 | 4096 | 16384 | 32768, UsualParts = 1509;
+constexpr u32 AllParts = 2045 | 4096 | 8192 | 16384 | 32768, UsualParts = 1509;
 /// On, and this part of it as well (TLG_NE_PARTS, /new_engine?parts=bits; UsualParts by default). A change counts from the next step on
 [[nodiscard]] bool Has(Part part);
 /// TLG_NEW_ENGINE=1 was set. Only then the hooks with a "new_engine_" handler are made: without it nothing of this costs anything
