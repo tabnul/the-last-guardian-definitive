@@ -680,11 +680,14 @@ void SubmitCompute(u32 queue, u32 pipe_id) {
         if (AnswerTrace::On() && std::any_of(taken.begin(), taken.end(), [](const Entry& e) { return e.unit != 0; })) [[unlikely]] {
             asked = &AnswerTrace::asked[AnswerTrace::asked_count.fetch_add(1) % AnswerTrace::Kept];
             asked->value.store(0), asked->card_end.store(0), asked->busy.store(AnswerTrace::resolver_in.load()), asked->queue.store(queue), asked->made.store(AnswerTrace::NowNs());
+            asked->line.store(Stream::QueuedJobs()), asked->doing.store(AnswerTrace::resolver_doing.load()), asked->doing_since.store(AnswerTrace::resolver_since.load());
         }
         Stream::DeferUnlocked([entries = std::move(taken), queue, pipe_id, asked, made = std::chrono::steady_clock::now()](vk::CommandBuffer) mutable {
             NoteQueued(1, made);
             if (asked != nullptr) [[unlikely]] {
                 asked->taken.store(AnswerTrace::NowNs());
+                asked->before_jobs.store(AnswerTrace::before.jobs), asked->before_longest.store(AnswerTrace::before.longest), asked->before_longest_kind.store(AnswerTrace::before.kind);
+                AnswerTrace::before = {};
             }
             if (queue == 1) { // the physics question: in front of the picture work that is not on the card yet
                 auto records = std::make_shared<std::vector<Entry>>(std::move(entries));

@@ -2783,6 +2783,9 @@ void RecorderThread() {
             }
         }
         if (job->splice) { // P1 / P2: the pass made on another thread, its jobs in this place, each as soon as it is made
+            if (Core::AnswerTrace::On()) [[unlikely]] {
+                Core::AnswerTrace::resolver_since.store(Core::AnswerTrace::NowNs(), std::memory_order_relaxed), Core::AnswerTrace::resolver_doing.store(60, std::memory_order_relaxed);
+            }
             c_splice_by[static_cast<Splice*>(job.get())->label & 15].fetch_add(1, std::memory_order_relaxed);
             auto* sp = static_cast<Splice*>(job.get());
             c_splices.fetch_add(1, std::memory_order_relaxed);
@@ -2850,6 +2853,20 @@ void RecorderThread() {
         }
         const u32 kind = job->locked ? static_cast<u32>(job->work) : static_cast<u32>(Work::Count);
         if (Recorders() > 1) {
+            if (Core::AnswerTrace::On()) [[unlikely]] {
+                namespace A = Core::AnswerTrace;
+                const u32 what = job->locked ? static_cast<u32>(job->work) + 1 : 50;
+                const u64 from = A::NowNs();
+                A::resolver_since.store(from, std::memory_order_relaxed), A::resolver_doing.store(what, std::memory_order_relaxed);
+                Resolve(std::move(job));
+                A::resolver_doing.store(0, std::memory_order_relaxed);
+                const u64 took = A::NowNs() - from;
+                ++A::before.jobs;
+                if (took > A::before.longest) {
+                    A::before.longest = took, A::before.kind = what;
+                }
+                continue;
+            }
             Resolve(std::move(job));
             continue;
         }
@@ -3551,6 +3568,9 @@ void EarlyTooLong() {
     }
 }
 } // namespace
+u64 QueuedJobs() {
+    return queue_size.load(std::memory_order_relaxed);
+}
 bool AskFirst(u32 queue, std::function<void()> told, void* asked) {
     if (queue != QuestionQueue) {
         return false;

@@ -25,6 +25,12 @@ inline std::atomic<bool> on{false};
 }
 
 inline std::atomic<u32> resolver_in{0}; ///< what the resolver waits for: 1 the card (two frames back), 2 a pass still being made, 3 the runners
+inline std::atomic<u32> resolver_doing{0};       ///< (while on) the kind of the job the resolver works on: Work + 1, 50 one that is run at once (submits, waits), 60 a pass made elsewhere; 0 none
+inline std::atomic<u64> resolver_since{0}, resolver_line{0}; ///< since when; how many jobs stand in line
+struct Before { ///< (the resolver's) what it did since the last question it took
+    u64 jobs = 0, longest = 0, kind = 0;
+};
+inline Before before{};
 constexpr u32 Kept = 1024;
 /// One submission to the card, by its number (value % Kept)
 struct Sent {
@@ -36,7 +42,7 @@ struct Sent {
 inline std::array<Sent, Kept> sent{};
 /// One question of the game (a compute submit with a counted label)
 struct Asked {
-    std::atomic<u64> value{0}, made{0}, taken{0}, closed{0}, popped{0}, before{0}, done{0}, told{0}, queue{0}, sent{0}, card_first{0}, card_unit{0}, card_end{0}, jobs{0}, longest{0}, longest_job{0}, busy{0}; ///< our clock; popped: our waiting thread turns to it; before: the submission in front of it was done
+    std::atomic<u64> value{0}, made{0}, taken{0}, closed{0}, popped{0}, before{0}, done{0}, told{0}, queue{0}, sent{0}, card_first{0}, card_unit{0}, card_end{0}, jobs{0}, longest{0}, longest_job{0}, busy{0}, line{0}, doing{0}, doing_since{0}, before_jobs{0}, before_longest{0}, before_longest_kind{0}; ///< our clock; popped: our waiting thread turns to it; before: the submission in front of it was done
 };
 inline std::array<Asked, Kept> asked{};
 inline std::atomic<u64> asked_count{0};
