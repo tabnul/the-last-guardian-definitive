@@ -62,6 +62,7 @@ std::atomic<u64> d_render{EnvUs("TLG_TEST_DELAY_RENDER_US")};
 std::atomic<u64> d_resolver{EnvUs("TLG_TEST_DELAY_RESOLVER_US")};
 std::atomic<u64> d_record{EnvUs("TLG_TEST_DELAY_RECORD_US")};
 std::atomic<u64> d_gpu{EnvUs("TLG_TEST_DELAY_GPU_US")};
+std::atomic<u64> d_gpu_groups{1}; ///< issue 91: groups of that work: 1 keeps one unit of the card busy, some thousands fill all of them
 std::atomic<u64> d_present{EnvUs("TLG_TEST_DELAY_PRESENT_US")};
 
 constexpr u32 MaxTaskIds = 4096;
@@ -397,6 +398,12 @@ void RecordSpin(vk::CommandBuffer cmd, u64 us) {
         us = SpinMaxUs;
     }
     std::scoped_lock lock{spin_mutex};
+    const u32 groups = static_cast<u32>(std::clamp<u64>(d_gpu_groups.load(std::memory_order_relaxed), 1, 65535));
+    if (static u32 before = 1; before != groups) { // measured anew, from a careful guess (too long a step loses the device)
+        before = groups;
+        spin_ns_per_step = groups == 1 ? 25.0 : 25.0 + groups / 4.0;
+        spin_slot_steps.fill(0);
+    }
     const u32 slot = spin_next;
     spin_next = (spin_next + 1) % SpinSlots;
     if (const u32 steps = spin_slot_steps[slot]; steps != 0) { // this slot's last spin, frames ago: its time per step
@@ -426,7 +433,7 @@ void RecordSpin(vk::CommandBuffer cmd, u64 us) {
     const vk::WriteDescriptorSet write{.dstBinding = 0, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eStorageBuffer, .pBufferInfo = &sink_info};
     cmd.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, spin_layout, 0, write);
     cmd.pushConstants(spin_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(steps), &steps);
-    cmd.dispatch(1, 1, 1);
+    cmd.dispatch(groups, 1, 1);
     cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, spin_stamps, 2 * slot + 1);
     cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eAllCommands, {}, all, {}, {});
     c_gpu.fetch_add(1, std::memory_order_relaxed);
@@ -832,6 +839,7 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     set("resolver", d_resolver);
     set("record", d_record);
     set("gpu", d_gpu);
+    set("gpu_groups", d_gpu_groups);
     set("present", d_present);
     if (const auto it = p.find("task"); it != p.end()) {
         std::scoped_lock lock{task_names_mutex};
