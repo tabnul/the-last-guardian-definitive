@@ -1644,7 +1644,7 @@ bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
                 BuildLayout(ctx, shader, v.async, false, v.live);
                 v.info->user_data = std::span<const u32>{v.live.sgpr.data(), v.live.sgpr.size()};
                 v.info->RefreshFlatBuf();
-                if (t_runner || t_keep != nullptr) { // the compute thread, or the check's other side
+                if ((t_taken != nullptr && t_taken->expected) || t_keep != nullptr) { // (check only) the compute thread, and the check's other side
                     const auto& flat = v.info->flattened_ud_buf;
                     for (u32 w = 0; w + 1 < flat.size(); ++w) {
                         for (u32 k = 0; k < v.live.tables.size(); ++k) {
