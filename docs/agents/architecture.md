@@ -155,11 +155,14 @@ refuses an include of the translator; the list of exceptions (`copy_includes.txt
 ## The checks
 
 Run them from `port/` before a pull request; each script says more at its top. Each one ends with exit
-code 1 when it refuses something. The Python tests run the same checks, so the CI does too.
+code 1 when it refuses something. GitHub runs all six on every pull request to `integration` (the check
+"Architecture"), and the Python tests run them again after the merge. A pull request that changes the
+scripts, their exceptions or a committed list gets a warning there, so that the reviewer looks at it.
 
 | Check | What it refuses |
 |---|---|
 | `python tools/migration/boundaries.py` | A header or a Vulkan name or a game address in a folder that may not have it, and an include that goes up in the order of the layers. `boundaries.txt` lists what is still allowed; lines there only go, none come |
+| `python tools/migration/copy_includes.py` | An include of the shader translator's code in the renderer |
 | `python tools/migration/raw_offsets.py` | A raw offset into game memory outside `binding` |
 | `python tools/migration/guards.py` | A fix that sits in game code our hooks now skip, and made-up names |
 | `python tools/migration/game_calls.py` | A call into the game with a changed number of arguments |

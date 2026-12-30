@@ -1,0 +1,65 @@
+# The folder rules of docs/agents/architecture.md, checked on every pull request to integration.
+# Only Python, no build: the full build and its tests run after the merge (build.yml).
+name: Architecture
+
+on:
+  pull_request:
+    # No path filter: a required check that does not start would hold up the pull request for ever.
+    branches: [integration]
+
+concurrency:
+  group: architecture-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  architecture:
+    name: Architecture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      # The pull request merged into integration, and the commit before it to compare with.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      # Never refuses: a new hook changes these lists for a good reason. The reviewer has to see it.
+      - name: Changes to the rules themselves
+        run: |
+          changed=$(git diff --name-only --no-renames HEAD^1 HEAD -- port/tools/migration 'port/tests/data/arico_*' \
+            docs/agents/architecture.md .github/workflows/architecture.yml)
+          if [ -z "$changed" ]; then
+            echo "The rules, their exceptions and the committed lists are as they were." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "::warning title=The architecture rules changed::This pull request changes the checks, their exceptions or the committed lists. The files are in the summary of this run."
+          {
+            echo "### Look at these files: they decide what the check refuses"
+            echo "$changed" | sed 's/.*/- `&`/'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Folder rules
+        working-directory: port
+        run: |
+          checks="boundaries copy_includes raw_offsets guards game_calls hook_table"
+          logs=$(mktemp -d)
+          for check in $checks; do
+            ( code=0; python3 "tools/migration/$check.py" > "$logs/$check.log" 2>&1 || code=$?; echo "$code" > "$logs/$check.code" ) &
+          done
+          wait
+          failed=0
+          for check in $checks; do
+            code=$(cat "$logs/$check.code")
+            echo "::group::$check (exit code $code)"
+            cat "$logs/$check.log"
+            echo "::endgroup::"
+            if [ "$code" = 0 ]; then
+              echo "- $check: passed" >> "$GITHUB_STEP_SUMMARY"
+            else
+              failed=1
+              echo "::error title=Architecture::$check refuses this change. See its part of the log and docs/agents/architecture.md."
+              { echo "- **$check: refused**"; echo '```'; tail -n 40 "$logs/$check.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          exit "$failed"

@@ -3,6 +3,13 @@
 <!-- What changed, and why. Link the issue: Fixes #N / Refs #N. Name scenes exactly
      (stage + start point, e.g. s14_CondorClash _000_Start). A workaround is called a workaround. -->
 
+## Where it belongs
+
+<!-- The folder rules: docs/agents/architecture.md. The Architecture check runs on this pull request. -->
+
+- Folders touched, and why there:
+- [ ] It breaks no folder rule and adds no exception or raised number to a check's list (if it does: say which and why)
+
 ## Tested
 
 <!-- Tick what you ran; leave the rest open. -->

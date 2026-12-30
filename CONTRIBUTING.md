@@ -30,7 +30,8 @@ it links to.
    `master` only receives releases.
 2. Keep one subject per pull request. A small pull request is looked at sooner.
 3. Build and run the checks on your own machine first:
-   [Build and check](docs/agents/build-and-check.md). CI runs them again.
+   [Build and check](docs/agents/build-and-check.md). GitHub runs the folder
+   rules on the pull request, and the build and the tests after the merge.
 4. Fill in the pull request form: what and why, what you tested (disc, system, graphics card,
    frame rate mode, scenes by name), and credits.
 5. Someone looks at it. Expect questions; a change to the game's behaviour is usually tried in the
