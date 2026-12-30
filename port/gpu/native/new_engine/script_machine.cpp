@@ -9,7 +9,13 @@
 //   - everything else, each command for itself, is done by the game's own code: a copy of its loop (30 KB) whose head does not fetch the next command but comes back here. So errors, the machine's
 //     rewriting of its commands, garbage steps, varargs, metamethods in functions are the game's;
 //   - what lies in memory between two commands is what the game's loop would have left there; only its statistics of the clock (global part + 0x4a8 to + 0x4ef, a page nobody opens) are not kept;
-//   - with a debugger or the profiler attached the game's loop runs, as with the part off. It may change at every call into the machine.
+//   - who may ask which command runs (an error's text, a function of the game) finds it: it is written down before every call out of here.
+// What is not a plain run of commands:
+//   - a debugger or the profiler (global part + 0x498, + 0x4a0): looked at when the loop is entered; then the game's loop runs, as with the part off. One attached in the middle of a script is
+//     noticed at the next call into the machine. The game's other two loops (0x024b07f0, 0x024b6a10, for hooks) are not touched.
+//   - a coroutine has a state of its own, and going on with it enters the loop again. When it rests, the function of the game that says so returns a negative number: the loop leaves with it, as
+//     the game's does; its place is in its call record, not in our frame, so either loop can go on with it.
+//   - an error inside a function of the game (or in the copy) jumps to whoever wants to catch it and never comes back: our frame is just dropped. It holds nothing to give back (no lock, no memory).
 //
 // A command: bits 0-7 A, 8-16 C (bit 16: a constant), 17-24 B (bit 25, the lowest of the command's number, in the "BK" forms: a constant), 25-31 which. A value: type (32 bits, the low four count), then
 // 64 bits. A table: + 0x10 its metatable, + 0x18 a stamp, + 0x1c mask, + 0x20 entries (32 bytes: key, value; the links lie below, backwards), + 0x28 list, + 0x30 its length.
@@ -23,6 +29,7 @@
 #include <atomic>
 #include <bit>
 #include <cstring>
+#include <memory>
 #include <string_view>
 #include <vector>
 
@@ -37,7 +44,7 @@ namespace Core::NewEngine::Machine {
 namespace {
 using namespace Core::NativeGuest;
 
-constexpr u64 Loop = 0x024a8e80, LoopBytes = 0x7970, Head = 0x024a8fd0, Fetch = 0x024a9073, TableOfCommands = 0x0253afb0, TableAddress = 0x024a90ab + 3;
+constexpr u64 Loop = 0x024a8e80, LoopBytes = 0x7970, Head = 0x024a8fd0, FieldOfClass = 0x01e9c780, FieldOfObject = 0x01e9cd90, Fetch = 0x024a9073, TableOfCommands = 0x0253afb0, TableAddress = 0x024a90ab + 3;
 constexpr u32 Commands = 92, Kinds = 128;
 constexpr u16 Places[] = {
 #include "native/new_engine/script_machine_places.inc"
@@ -87,13 +94,14 @@ using LengthFn = u32(PS4_SYSV_ABI*)(u64 table);
 std::atomic<OneFn> one{nullptr};
 LoopFn game_loop = nullptr;
 FieldFn field_of_class = nullptr, field_of_object = nullptr;
+std::atomic<FieldFn> asked_of_class{nullptr}, asked_of_object{nullptr}; ///< where the copy calls for them: the same two, or the check's way there
 LengthFn table_length = nullptr;
 u64 next_of_list = 0;
 
 std::atomic<bool> on{false}, failed{false};
 std::atomic<u32> mode{0}; ///< 1 count, 2 check
 std::array<u64, Kinds> c_ours{}, c_copy{}; ///< (one thread at a time: the scripts' lock)
-u64 c_checked = 0, c_different = 0, c_runs = 0, c_game_runs = 0;
+u64 c_checked = 0, c_different = 0, c_runs = 0, c_game_runs = 0, c_calls = 0, c_behind = 0, c_not_behind = 0;
 std::array<u64, 6> first_different{};
 
 // ---- the copy of the game's loop ----
@@ -105,12 +113,24 @@ bool MakeCopy() {
     OneFn entry = nullptr;
     const bool made = EmitInTrampolineArea(reinterpret_cast<const void*>(from), [&](Xbyak::CodeGenerator& c) {
         using namespace Xbyak::util;
+        // (the check looks at these two calls)
+        const auto word = [&](std::atomic<FieldFn>* at) {
+            const u8* const here = c.getCurr();
+            c.mov(rax, reinterpret_cast<u64>(at));
+            c.jmp(ptr[rax]);
+            return here;
+        };
+        const u8* const ask_class = word(&asked_of_class);
+        const u8* const ask_object = word(&asked_of_object);
         c.align(64);
         u8* const copy = const_cast<u8*>(c.getCurr());
         for (const u16 place : Places) {
             s32 distance;
             std::memcpy(&distance, &code[place], 4);
-            const s64 there = distance + static_cast<s64>(from) - static_cast<s64>(reinterpret_cast<u64>(copy));
+            s64 there = distance + static_cast<s64>(from) - static_cast<s64>(reinterpret_cast<u64>(copy));
+            if (const u64 target = from + place + 4 + distance; code[place - 1] == 0xe8 && (target == Global(FieldOfClass) || target == Global(FieldOfObject))) {
+                there = static_cast<s64>(reinterpret_cast<u64>(target == Global(FieldOfClass) ? ask_class : ask_object)) - static_cast<s64>(reinterpret_cast<u64>(copy) + place + 4);
+            }
             distance = static_cast<s32>(there);
             if (distance != there) {
                 return false;
@@ -283,13 +303,19 @@ MACHINE_INLINE bool FromClass(u64 global, u64 table, u32 type, u64 key, Two& fou
     return false;
 }
 
-struct Seen; // (what a command changed: the check)
 enum class How : u32 { Fast, Count, Check };
-struct Stop { ///< How::Check: after one command of ours
+struct Level;
+/// How::Check: one command of ours, for the check below
+struct Stop {
     const u32* pc;
     s64 depth;
     u64 result;
-    enum : u32 { Done, Over, NotOurs } what;
+    enum What : u32 { Done, Over, NotOurs, Asks } what; ///< Asks: stands where it calls the game (a function of the game, a field of an object): that is done once only, by the game's code
+    Level* level;
+    bool answers; ///< second round: that call is over, its answer and the memory behind it are known
+    bool answered;
+    /// False: stop here
+    bool Ask(u64 function, const std::array<u64, 6>& arguments, Two& answer);
 };
 
 /// The machine's loop. How::Check: one command, then out with where it stands
@@ -331,6 +357,16 @@ MACHINE __attribute__((noinline)) u64 Run(const u64 L, const u32* pc, s64 depth,
     } while (0)
 #define MARK W<const u32*>(L + 0x30, pc - 1) // (which command runs: whoever is called may ask)
 #define JUMP_IF(x) pc += (x) ? WIDE(*pc) - 0xfffe : 1
+#define FIELD(function, object, key_type, key)                                                                                                                                                    \
+    do {                                                                                                                                                                                          \
+        if constexpr (how == How::Check) {                                                                                                                                                        \
+            if (!stop->Ask(reinterpret_cast<u64>(function), {(object).type, (object).v, key_type, key, reinterpret_cast<u64>(pc), 0x20}, found)) {                                                \
+                return 0;                                                                                                                                                                         \
+            }                                                                                                                                                                                     \
+        } else {                                                                                                                                                                                  \
+            found = function(L, (object).type, (object).v, key_type, key, pc, 0x20);                                                                                                              \
+        }                                                                                                                                                                                         \
+    } while (0)
 
     i = *pc++;
     if constexpr (how == How::Count) {
@@ -405,17 +441,14 @@ getfield : {
             pc += 2;
             NEXT;
         }
-        if constexpr (how == How::Check) { // (what may call a function is done once only)
-            goto copy;
-        }
         MARK;
-        found = field_of_class(L, from.type, from.v, key->type, key->v, pc, 0x20);
+        FIELD(field_of_class, from, key->type, key->v);
     } else {
-        if (Is(from.type) == Struct || how == How::Check) {
+        if (Is(from.type) == Struct) {
             goto copy;
         }
         MARK;
-        found = field_of_object(L, from.type, from.v, key->type, key->v, pc, 0x20);
+        FIELD(field_of_object, from, key->type, key->v);
     }
     base = R<Value*>(L + 0x50);
     Put(base + A, static_cast<u32>(found.type), found.v);
@@ -428,24 +461,21 @@ self : {
         if (const u64 at = Find(from.v, key.type, key.v); at != 0 && Is(R<u32>(at + 0x10)) != Nil) {
             found = {R<u32>(at + 0x10), R<u64>(at + 0x18)};
         } else if (!FromClass(G, from.v, key.type, key.v, found)) {
-            if constexpr (how == How::Check) {
-                goto copy;
-            }
             Put(base + A + 1, from.type, from.v);
             MARK;
-            found = field_of_class(L, from.type, from.v, key.type, key.v, pc, 0x20);
+            FIELD(field_of_class, from, key.type, key.v);
             base = R<Value*>(L + 0x50);
             Put(base + A, static_cast<u32>(found.type), found.v);
             NEXT;
         }
         Put(base + A + 1, from.type, from.v);
     } else {
-        if (Is(from.type) == Struct || how == How::Check) {
+        if (Is(from.type) == Struct) {
             goto copy;
         }
         Put(base + A + 1, from.type, from.v);
         MARK;
-        found = field_of_object(L, from.type, from.v, key.type, key.v, pc, 0x20);
+        FIELD(field_of_object, from, key.type, key.v);
         base = R<Value*>(L + 0x50);
     }
     Put(base + A, static_cast<u32>(found.type), found.v);
@@ -684,7 +714,7 @@ call_script : {
 }
 call_game : {
     Value* const f = base + A;
-    if (!USUAL(Is(f->type) == GameFunction && B != 0) || how == How::Check) {
+    if (!USUAL(Is(f->type) == GameFunction && B != 0)) {
         goto copy;
     }
     const u64 to = f->v;
@@ -700,7 +730,15 @@ call_game : {
     const u32 statistics = R<u32>(L + 0xc4);
     W<u32>(L + 0xc4, 0);
     W<s32>(L + 0x98, R<s32>(L + 0x98) + 1);
-    const s32 got = R<GameFn>(to + 0x10)(L);
+    s32 got;
+    if constexpr (how == How::Check) {
+        if (!stop->Ask(R<u64>(to + 0x10), {to, 0, 0, 0, 0, 0}, found)) {
+            return 0;
+        }
+        got = static_cast<s32>(found.type);
+    } else {
+        got = R<GameFn>(to + 0x10)(L);
+    }
     if (!USUAL(got <= static_cast<s32>((R<u64>(L + 0x48) - R<u64>(L + 0x50)) >> 4))) { // (more results than there are: the game stops with a text)
         __builtin_trap();
     }
@@ -709,6 +747,9 @@ call_game : {
         W<u32>(L + 0xc4, statistics);
     }
     if (got < 0) { // (a coroutine rests)
+        if constexpr (how == How::Check) {
+            stop->what = Stop::Over, stop->result = static_cast<u32>(got);
+        }
         return static_cast<u32>(got);
     }
     r = R<Record*>(L + 0x28);
@@ -805,110 +846,264 @@ one_done:
 #undef NEXT
 #undef MARK
 #undef JUMP_IF
+#undef FIELD
 #undef ARITHMETIC
 }
 
 // ---- the check: every command of ours, then the game's on the same input ----
-/// The memory one command of ours can change: the state's head, two call records, the registers of caller, function and called function, the entry and head of the table written to
+// "first_different": the command's kind, the command, where, the game's, ours, its place. Where: 1 the value handed on to an "R1" command, 2 the next command, the depth or the result, 8 the arguments
+// of a call, 9 a call the game does not make; else upper half: 3 + piece (behind the command) or 16 + piece (at a call), lower half: the byte in it. Pieces: 0 the state, 1 the call records,
+// 2 the registers, 3 and on what the command writes to (a constant kept, a captured variable, the table, its entry).
+// A command that calls the game is taken apart, since the call may be made only once: 1. ours up to the call, all memory put by, the input again; 2. the game's code for the whole command, where the
+// call itself first compares the memory and the arguments it is made with and keeps what it leaves behind; 3. the input again, ours once more: at the call it is handed that memory and the answer.
+/// The memory one command can change: the state's head, call records, the registers of caller, function and called function, the entry and head of the table written to
 struct Memory {
     struct Piece {
-        u64 at = 0;
-        u32 bytes = 0;
-        std::vector<u8> was, ours;
+        u64 at;
+        u32 bytes;
     };
+    using Shot = std::vector<u8>;
     std::array<Piece, 6> pieces;
     u32 n = 0;
     void Add(u64 at, u64 bytes) {
-        Piece& p = pieces[n++];
-        p.at = at, p.bytes = static_cast<u32>(bytes);
-        const auto* const now = reinterpret_cast<const u8*>(at);
-        p.was.assign(now, now + bytes);
+        pieces[n++] = {at, static_cast<u32>(bytes)};
+    }
+    void Take(Shot& to) const {
+        to.clear();
+        for (u32 i = 0; i < n; ++i) {
+            const auto* const now = reinterpret_cast<const u8*>(pieces[i].at);
+            to.insert(to.end(), now, now + pieces[i].bytes);
+        }
+    }
+    void Back(const Shot& from) const {
+        const u8* at = from.data();
+        for (u32 i = 0; i < n; ++i) {
+            std::memcpy(reinterpret_cast<void*>(pieces[i].at), at, pieces[i].bytes);
+            at += pieces[i].bytes;
+        }
     }
 };
+/// One run of the loop that is being checked (one can start inside another: a function of the game calls a script)
+struct Level {
+    u64 frame = 0, state = 0;
+    Memory memory;
+    Memory::Shot input, ours, ours_at_call, behind_call, end;
+    u64 function = 0, patched = 0; ///< the call ours stands at; the game function object that leads to `CallOnce` for this one time
+    std::array<u64, 6> arguments{};
+    Two answer{};
+    u32 command = 0;
+    const u32* at = nullptr;
+    bool called = false, over = false; ///< the call was made; its memory behind it is kept
+};
+thread_local std::vector<std::unique_ptr<Level>> levels;
+thread_local u32 levels_used = 0;
+thread_local Level* waiting = nullptr; ///< the run whose command is in the copy just now and will call
 void Differs(u32 command, u64 where, u64 theirs, u64 ours, const u32* pc) {
     if (++c_different == 1) {
         first_different = {command >> 25, command, where, theirs, ours, reinterpret_cast<u64>(pc)};
     }
 }
-MACHINE u64 RunChecked(u64 L, const u32* pc, s64 depth) {
-    thread_local Memory memory;
+/// `with_command`: the command's place (+ 0x30) counts too. It is kept up only where somebody can ask for it: at a call
+void Compare(const Level& v, const Memory::Shot& theirs, const Memory::Shot& ours, bool with_command, u32 kind) {
+    size_t at = 0;
+    for (u32 i = 0; i < v.memory.n; ++i) {
+        for (u32 k = 0; k < v.memory.pieces[i].bytes; k += 4) {
+            u32 a, b;
+            std::memcpy(&a, theirs.data() + at + k, 4), std::memcpy(&b, ours.data() + at + k, 4);
+            if (a != b && (with_command || i != 0 || (k != 0x30 && k != 0x34))) {
+                Differs(v.command, static_cast<u64>(kind + i) << 32 | k, a, b, v.at);
+                break;
+            }
+        }
+        at += v.memory.pieces[i].bytes;
+    }
+}
+bool Stop::Ask(u64 function, const std::array<u64, 6>& arguments, Two& answer) {
+    if (!answers) {
+        level->function = function, level->arguments = arguments;
+        level->memory.Take(level->ours_at_call);
+        what = Asks;
+        return false;
+    }
+    level->memory.Back(level->behind_call);
+    answer = level->answer, answered = true;
+    return true;
+}
+/// Around the one call of a command: before it, is it ours? Behind it, what is there now
+Level* BeforeCall(u64 function, const std::array<u64, 6>& arguments) {
+    Level* const v = waiting;
+    if (v == nullptr) {
+        return nullptr;
+    }
+    waiting = nullptr;
+    v->called = true;
+    ++c_calls;
+    std::array<u64, 6> low = arguments, mine = v->arguments; // (types and the number of hops are 32 bits)
+    if (v->patched == 0) {
+        low[0] = static_cast<u32>(low[0]), low[2] = static_cast<u32>(low[2]), low[5] = static_cast<u32>(low[5]);
+        mine[0] = static_cast<u32>(mine[0]), mine[2] = static_cast<u32>(mine[2]);
+    }
+    if (function != v->function || low != mine) {
+        Differs(v->command, 8, function, v->function, v->at);
+    }
+    thread_local Memory::Shot now;
+    v->memory.Take(now);
+    Compare(*v, now, v->ours_at_call, true, 0x10);
+    return v;
+}
+void BehindCall(Level* v, Two answer) {
+    const auto word = [&](u32 at) {
+        u64 x;
+        std::memcpy(&x, v->input.data() + at, 8);
+        return x;
+    };
+    // (registers and call records can have moved to a bigger place: then the first round alone counts)
+    const Memory::Piece& registers = v->memory.pieces[2];
+    if (R<u64>(v->state + 0x60) != word(0x60) || R<u64>(v->state + 0x18) != word(0x18) || R<u64>(v->state + 0x48) > registers.at + registers.bytes) {
+        return;
+    }
+    v->answer = answer, v->over = true;
+    v->memory.Take(v->behind_call);
+}
+s32 PS4_SYSV_ABI CallOnce(u64 state) {
+    Level* const v = waiting;
+    const u64 object = v->patched, function = v->function;
+    W<u64>(object + 0x10, function);
+    BeforeCall(function, {object, 0, 0, 0, 0, 0});
+    v->patched = 0;
+    const s32 got = reinterpret_cast<GameFn>(function)(state);
+    BehindCall(v, {static_cast<u32>(got), 0});
+    return got;
+}
+template <FieldFn* function>
+Two PS4_SYSV_ABI FieldOnce(u64 state, u64 type, u64 object, u64 key_type, u64 key, const u32* pc, u64 hops) {
+    Level* const v = BeforeCall(reinterpret_cast<u64>(*function), {type, object, key_type, key, reinterpret_cast<u64>(pc), hops});
+    const Two found = (*function)(state, type, object, key_type, key, pc, hops);
+    if (v != nullptr) {
+        BehindCall(v, found);
+    }
+    return found;
+}
+void Unpatch(Level& v) {
+    if (v.patched != 0) { // (never seen: the game's code left before the call)
+        W<u64>(v.patched + 0x10, v.function);
+        v.patched = 0;
+    }
+}
+MACHINE __attribute__((noinline)) u64 RunChecked(u64 L, const u32* pc, s64 depth) {
+    const u64 frame = reinterpret_cast<u64>(__builtin_frame_address(0));
+    while (levels_used > 0 && levels[levels_used - 1]->frame <= frame) { // (an error went past them)
+        Unpatch(*levels[--levels_used]);
+    }
+    const u32 mine = levels_used++;
+    if (levels.size() < levels_used) {
+        levels.push_back(std::make_unique<Level>());
+    }
+    Level& v = *levels[mine];
+    v.frame = frame, v.state = L;
     One o{.state = L, .pc = pc, .depth = static_cast<u64>(depth), .args_end = 0, .tail_end = 0, .last_type = 0, .last_value = 0, .running = 0};
-    const OneFn game = one.load();
+    const OneFn copy = one.load();
+    const auto game = [&] {
+        const u64 result = copy(&o);
+        waiting = nullptr;
+        while (levels_used > mine + 1) {
+            Unpatch(*levels[--levels_used]);
+        }
+        return result;
+    };
     for (;;) {
         const u32 command = *o.pc, kind = command >> 25;
         const u32* const at = o.pc;
         if ((o.args_end | o.tail_end) != 0) {
-            if (const u64 result = game(&o); o.running == 0) {
+            if (const u64 result = game(); o.running == 0) {
+                levels_used = mine;
                 return result;
             }
             continue;
         }
         const Value* const base = R<const Value*>(L + 0x50);
         const Record* const r = R<const Record*>(L + 0x28);
-        memory.n = 0;
+        v.memory.n = 0, v.command = command, v.at = at, v.called = v.over = false, v.function = v.patched = 0;
         const u64 first = reinterpret_cast<u64>(o.depth != 0 && static_cast<s64>(o.depth) > 0 ? std::min(r->base, const_cast<Value*>(base)) - 1 : base - 1);
-        memory.Add(L, 0x100);
-        memory.Add(reinterpret_cast<u64>(r - 1), 3 * sizeof(Record));
-        memory.Add(first, std::min(R<u64>(L + 0x58), reinterpret_cast<u64>(base + 520)) - first);
+        // (the function's registers, the called one's, and some room for a function of the game)
+        const Value& f = base[command & 0xff];
+        const u32 room = Is(f.type) == ScriptFunction ? R<u16>(f.v + 0x31) : 0;
+        const u64 last = std::max(R<u64>(L + 0x48), reinterpret_cast<u64>(base + R<u16>(base[-1].v + 0x31) + room + 1)) + 0x400;
+        v.memory.Add(L, 0x100);
+        v.memory.Add(reinterpret_cast<u64>(r - 1), 3 * sizeof(Record));
+        v.memory.Add(first, std::min(R<u64>(L + 0x58), last) - first);
         if (kind == 6 || kind == 91) {
-            memory.Add(R<u64>(base[-1].v + 0x21) + ((at[1] >> 8 & 0x1ffffull) << 4), 0x20);
+            v.memory.Add(R<u64>(base[-1].v + 0x21) + ((at[1] >> 8 & 0x1ffffull) << 4), 0x20);
         }
         if (kind == 39 || kind == 70) {
-            memory.Add(R<u64>(R<u64>(base[-1].v + 0x38 + 8ull * (command >> 17 & 0xff)) + 0x20), 0x10);
+            v.memory.Add(R<u64>(R<u64>(base[-1].v + 0x38 + 8ull * (command >> 17 & 0xff)) + 0x20), 0x10);
         }
-        if ((kind >= 15 && kind <= 17 || kind == 74) && Is(base[command & 0xff].type) == Table) {
+        if (((kind >= 15 && kind <= 17) || kind == 74) && Is(f.type) == Table) {
             const Value* const from = kind == 16 ? base : R<const Value*>(base[-1].v + 0x21);
-            const u64 table = base[command & 0xff].v, key = from[command >> 17 & 0xff].v;
-            memory.Add(table, 0x40);
+            const u64 table = f.v, key = from[command >> 17 & 0xff].v;
+            v.memory.Add(table, 0x40);
             if (const u64 entry = Find(table, String, key); entry != 0) {
-                memory.Add(entry, 0x20);
+                v.memory.Add(entry, 0x20);
             }
         }
-        Stop stop{};
+        v.memory.Take(v.input);
+        Stop stop{.level = &v, .answers = false, .answered = false};
         (void)Run<How::Check>(L, at, static_cast<s64>(o.depth), &stop);
         if (stop.what == Stop::NotOurs) {
             ++c_copy[kind];
         } else {
             ++c_ours[kind];
-            for (u32 i = 0; i < memory.n; ++i) { // ours put by (all of it first: a captured variable may lie among the registers), then the input again
-                Memory::Piece& p = memory.pieces[i];
-                const auto* const now = reinterpret_cast<const u8*>(p.at);
-                p.ours.assign(now, now + p.bytes);
+            if (stop.what != Stop::Asks) {
+                v.memory.Take(v.ours);
             }
-            for (u32 i = 0; i < memory.n; ++i) {
-                const Memory::Piece& p = memory.pieces[i];
-                std::memcpy(reinterpret_cast<void*>(p.at), p.was.data(), p.bytes);
-            }
+            v.memory.Back(v.input);
         }
         if (const u32 r1 = kind - 68; r1 < 7) {
-            const Value& v = base[r1 == 4 || r1 == 5 ? command >> 17 & 0xff : command & 0xff];
-            if (o.last_type != 0 && (o.last_type != v.type || (o.last_value != v.v && Is(v.type) >= 2 && Is(v.type) != Number))) { // (the register stands for the value handed on: is that so?)
-                Differs(command, 1, o.last_type, v.type, at);
+            const Value& value = base[r1 == 4 || r1 == 5 ? command >> 17 & 0xff : command & 0xff];
+            if (o.last_type != 0 && (o.last_type != value.type || (o.last_value != value.v && Is(value.type) >= 2 && Is(value.type) != Number))) { // (the register stands for the value handed on: does it?)
+                Differs(command, 1, o.last_type, value.type, at);
             }
-            o.last_type = v.type, o.last_value = v.v;
+            o.last_type = value.type, o.last_value = value.v;
         } else {
             o.last_type = 0;
         }
-        const u64 result = game(&o);
-        if (stop.what != Stop::NotOurs) {
-            ++c_checked;
-            if ((o.running == 0) != (stop.what == Stop::Over) || (o.running == 0 ? static_cast<u32>(result) != static_cast<u32>(stop.result) : o.pc != stop.pc || static_cast<s64>(o.depth) != stop.depth)) {
-                Differs(command, 2, reinterpret_cast<u64>(o.pc), reinterpret_cast<u64>(stop.pc), at);
+        const u64 depth_before = o.depth;
+        if (stop.what == Stop::Asks) {
+            waiting = &v;
+            if (kind == 3) {
+                v.patched = v.arguments[0];
+                W<u64>(v.patched + 0x10, reinterpret_cast<u64>(&CallOnce));
             }
-            for (u32 i = 0; i < memory.n; ++i) {
-                const Memory::Piece& p = memory.pieces[i];
-                for (u32 k = 0; k < p.bytes; k += 4) {
-                    if (i == 0 && (k == 0x30 || k == 0x34)) { // (which command runs: kept up only where somebody can ask)
-                        continue;
-                    }
-                    if (std::memcmp(p.ours.data() + k, reinterpret_cast<const u8*>(p.at) + k, 4) != 0) {
-                        Differs(command, static_cast<u64>(i + 3) << 32 | k, R<u32>(p.at + k), *reinterpret_cast<const u32*>(p.ours.data() + k), at);
-                        break;
-                    }
+        }
+        const u64 result = game();
+        if (stop.what == Stop::NotOurs) {
+        } else {
+            ++c_checked;
+            bool compare = stop.what != Stop::Asks;
+            if (!compare) {
+                Unpatch(v);
+                if (!v.called) {
+                    Differs(command, 9, 0, v.function, at);
+                } else if (v.over) {
+                    v.memory.Take(v.end), v.memory.Back(v.input);
+                    stop.answers = true;
+                    (void)Run<How::Check>(L, at, static_cast<s64>(depth_before), &stop);
+                    v.memory.Take(v.ours), v.memory.Back(v.end);
+                    compare = stop.answered; // (not: the call itself has put the field into the table)
                 }
+                ++(compare ? c_behind : c_not_behind);
+            }
+            if (compare) {
+                if ((o.running == 0) != (stop.what == Stop::Over) ||
+                    (o.running == 0 ? static_cast<u32>(result) != static_cast<u32>(stop.result) : o.pc != stop.pc || static_cast<s64>(o.depth) != stop.depth)) {
+                    Differs(command, 2, reinterpret_cast<u64>(o.pc), reinterpret_cast<u64>(stop.pc), at);
+                }
+                v.memory.Take(v.end);
+                Compare(v, v.end, v.ours, false, 3);
             }
         }
         if (o.running == 0) {
+            levels_used = mine;
             return result;
         }
     }
@@ -933,13 +1128,21 @@ u64 PS4_SYSV_ABI Enter(u64 L, const u32* pc, s32 depth) {
 }
 } // namespace
 
+namespace {
+void Point() {
+    const bool checks = mode.load() == 2;
+    asked_of_class.store(checks ? &FieldOnce<&field_of_class> : field_of_class), asked_of_object.store(checks ? &FieldOnce<&field_of_object> : field_of_object);
+}
+} // namespace
+
 void Switch(bool wanted) {
     if (on.load(std::memory_order_relaxed) == wanted || failed.load(std::memory_order_relaxed)) {
         return;
     }
     if (wanted && one.load() == nullptr) {
         game_loop = reinterpret_cast<LoopFn>(GuestHooks::OriginalEntry("HksExecute"));
-        field_of_class = reinterpret_cast<FieldFn>(Global(0x01e9c780)), field_of_object = reinterpret_cast<FieldFn>(Global(0x01e9cd90));
+        field_of_class = reinterpret_cast<FieldFn>(Global(FieldOfClass)), field_of_object = reinterpret_cast<FieldFn>(Global(FieldOfObject));
+        Point();
         table_length = reinterpret_cast<LengthFn>(Global(0x01ea24e0)), next_of_list = Global(0x01ea13e0);
         if (game_loop == nullptr || !MakeCopy()) {
             failed.store(true);
@@ -949,10 +1152,13 @@ void Switch(bool wanted) {
     on.store(wanted);
 }
 void SetCount(bool wanted) {
-    mode.store(wanted ? 1 : 0);
+    mode.store(wanted ? 1 : 0); // (the way to the check's two calls stays as it is: they pass on what no check waits for)
 }
 void SetCheck(bool wanted) {
     mode.store(wanted ? 2 : 0);
+    if (one.load() != nullptr) {
+        Point();
+    }
 }
 u64 FindHandler(const char* name) {
     return std::string_view{name} == "new_engine_script_machine" ? reinterpret_cast<u64>(&Enter) : 0;
@@ -961,6 +1167,7 @@ nlohmann::json Report() {
     nlohmann::json j;
     j["on"] = on.load(), j["no_copy_could_be_made"] = failed.load(), j["mode"] = mode.load() == 0 ? "fast" : mode.load() == 1 ? "count" : "check";
     j["runs"] = c_runs, j["runs_of_the_games_loop"] = c_game_runs, j["checked"] = c_checked, j["different"] = c_different;
+    j["calls_of_the_game_compared"] = c_calls, j["and_behind_the_call"] = c_behind, j["not_behind_the_call"] = c_not_behind;
     if (c_different != 0) {
         j["first_different"] = first_different;
     }
