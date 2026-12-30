@@ -320,8 +320,8 @@ void PS4_SYSV_ABI CastBatch(const RayBatchArgs* batch) {
             const bool missed = R<u32>(entry + 0x30) == MissedFraction;
             no_hit_yet = no_hit_yet && missed;
             no_shape_yet = no_shape_yet && (missed || R<s32>(entry + 0x34) < 0);
-            for (u32 at = 0x20; at < 0x98; at += 4) {
-                if ((at >= 0x38 && at < 0x40) || (at >= 0x70 && at < 0x80) || (no_hit_yet && (at < 0x30 || at >= 0x88)) || (no_shape_yet && at >= 0x40 && at < 0x70)) {
+            for (u32 at = 0x20; at < 0xa0; at += 4) { // (+ 0x98: the object hit)
+                if ((at >= 0x38 && at < 0x40) || (at >= 0x70 && at < 0x80) || (no_hit_yet && (at < 0x30 || (at >= 0x88 && at < 0x98))) || (no_shape_yet && at >= 0x40 && at < 0x70)) {
                     continue;
                 }
                 u32 ours_word, their_word;
