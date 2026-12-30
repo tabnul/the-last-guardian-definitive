@@ -1,12 +1,7 @@
 name: Bug report
-description: Something goes wrong in the game, the launcher or the install
+description: Something goes wrong in the game, the launcher or the install (crash, stutter, wrong picture, ...)
 labels: ["bug"]
 body:
-  - type: markdown
-    attributes:
-      value: |
-        Tip: the launcher's **Report a problem on GitHub** button collects the log (user names
-        removed) into a zip in the logs folder. Attach that zip below. Never attach game files.
   - type: textarea
     id: what
     attributes:
@@ -21,13 +16,39 @@ body:
       description: Name the place as exactly as you can (area, what you were doing). Every time, or sometimes?
     validations:
       required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log file
+      description: |
+        Without a log we can rarely find the cause.
+
+        1. Play until the problem happens, then close the game.
+        2. In the launcher, use **Report a problem on GitHub**. It makes a zip with the log in the logs folder; user names are removed.
+        3. Drag that zip into this box and wait until the upload is done.
+
+        For **stutter**: send the log of the session in which it stuttered, and write down roughly how many minutes after the start it happened.
+        No log, for example because the launcher does not start? Write that here. Never attach game files.
+      placeholder: Drag the zip here
+    validations:
+      required: true
   - type: input
     id: version
     attributes:
       label: Version
-      description: The version the launcher shows, for example v0.99.3.
+      description: The version the launcher shows, for example v0.99.4.
     validations:
       required: true
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Engine
+      description: Only for versions where the launcher lets you choose the engine.
+      options:
+        - Arico Engine
+        - Classic Engine
+        - Both, I tried them
+        - My version has no choice
   - type: dropdown
     id: system
     attributes:
@@ -59,9 +80,9 @@ body:
     id: settings
     attributes:
       label: Frame rate mode and graphics settings
-      description: 30, 60, 120 or Unlocked; engine; upscaler; anything you changed from the defaults.
+      description: 30, 60, 120 or Unlocked; upscaler; texture pack; anything you changed from the defaults.
   - type: textarea
-    id: log
+    id: media
     attributes:
-      label: Report zip or log
-      description: Drag the zip from the launcher's report button here. A screenshot or short video helps too.
+      label: Screenshot or video
+      description: Optional. Drag it here.
