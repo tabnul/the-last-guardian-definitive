@@ -29,6 +29,7 @@
 #include <atomic>
 #include <bit>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <string_view>
 #include <type_traits>
@@ -115,6 +116,7 @@ std::atomic<bool> on{false}, failed{false};
 std::atomic<u32> bits{1};
 std::atomic<u32> mode{0}; ///< 1 count, 2 check
 std::array<u64, Kinds> c_ours{}, c_copy{}; ///< (one thread at a time: the scripts' lock)
+std::array<std::array<u32, 256>, Kinds> c_why{}; ///< (counting) left to the copy, by the kinds of the values in A and in B (TFORLOOP: in A and A + 1)
 u64 c_checked = 0, c_different = 0, c_runs = 0, c_game_runs = 0, c_calls = 0, c_behind = 0, c_not_behind = 0;
 std::array<u64, 6> first_different{};
 
@@ -1066,6 +1068,7 @@ MACHINE_WAY u64 copy(MACHINE_STATE) {
     }
     if constexpr (how == How::Count) {
         --c_ours[i >> 25], ++c_copy[i >> 25];
+        ++c_why[i >> 25][Is(base[A].type) << 4 | Is(i >> 25 == 14 ? base[A + 1].type : (i >> 25 & 1) != 0 && i >> 25 >= 40 ? 0 : base[B].type)];
     }
     const OneFn game = one.load(std::memory_order_relaxed);
     One o{.state = L, .pc = pc - 1, .depth = static_cast<u64>(depth), .args_end = 0, .tail_end = 0, .last_type = 0, .last_value = 0, .running = 0};
@@ -1520,6 +1523,19 @@ nlohmann::json Report() {
     nlohmann::json& list = j["commands_ours_and_by_the_games_code"] = nlohmann::json::array();
     for (const u32 i : order) {
         list.push_back({Names[i], c_ours[i], c_copy[i]});
+    }
+    std::vector<std::array<u32, 4>> why;
+    for (u32 k = 0; k < Commands; ++k) {
+        for (u32 t = 0; t < 256; ++t) {
+            if (c_why[k][t] != 0) {
+                why.push_back({c_why[k][t], k, t >> 4, t & 15});
+            }
+        }
+    }
+    std::sort(why.begin(), why.end(), std::greater<>());
+    nlohmann::json& left = j["left_number_command_kind_in_a_kind_in_b"] = nlohmann::json::array();
+    for (size_t k = 0; k < std::min<size_t>(why.size(), 16); ++k) {
+        left.push_back({why[k][0], Names[why[k][1]], why[k][2], why[k][3]});
     }
     return j;
 }
