@@ -70,9 +70,11 @@ u64 PS4_SYSV_ABI LoopHead(GuestHooks::MidContext* c) {
 /// How often the world is collided and solved in one step (0x01f84b70). The game: always twice, each time for half of the step's units of 1/360 s, and Havok's solver makes one small step a
 /// unit. At its 30 pictures a second that is 6 units, 1/60 s, a round. At 220 a second there are 2 units in all, and the second round is the same work again for 2 ms; above 240 there is
 /// 1 unit, and the second round gets none at all. With TLG_PHYSICS_ROUNDS=1 a step of up to 6 units is one round of all of them: the solver's small steps stay the same in number and
-/// length, and contacts are looked for once a picture, never more seldom than in the game itself. A longer step stays as it is.
+/// length, and contacts are looked for at least every 1/60 s of game time, as in the game itself. A longer step stays as it is, and so does slow
+/// motion (steps of a fraction of a unit; how a limp boy falls there scatters too much from try to try to prove that it is the same).
 std::atomic<u32> rounds{[] { const char* e = std::getenv("TLG_PHYSICS_ROUNDS"); return e != nullptr && e[0] == '1' ? 1u : 2u; }()};
 std::atomic<u64> c_one_round{0}, c_two_rounds{0};
+std::atomic<bool> one_round{false}; ///< this step has one round (set at its start, read before its second round)
 constexpr u32 UnitsOfARound = 6; ///< the game's own, at 30 pictures a second
 /// (test) Where every object of the physics is, asked for by /new_engine?bodies=1 and written down here, between two steps of the world, while nothing moves
 struct Place {
@@ -98,7 +100,10 @@ u64 PS4_SYSV_ABI RoundsHalved(GuestHooks::MidContext* c) {
         places_made.store(wanted, std::memory_order_release);
     }
     const u32 units = static_cast<u32>(c->r15);
-    const bool one = rounds.load(std::memory_order_relaxed) == 1 && units - 1 < UnitsOfARound;
+    const u64 app = R<u64>(Global(0x069a1b40));
+    const float speed = R<float>(app + 0x1b0) * R<float>(app + 0x1b8); // the game's speed, its two scales: 1, less in slow motion
+    const bool one = rounds.load(std::memory_order_relaxed) == 1 && units - 1 < UnitsOfARound && speed > 0.99f;
+    one_round.store(one, std::memory_order_relaxed);
     if (one) {
         c->rbx = units;
     }
@@ -107,7 +112,7 @@ u64 PS4_SYSV_ABI RoundsHalved(GuestHooks::MidContext* c) {
 }
 /// 0x01f84d8e, before the second round (its units: r15d + ebx, the game adds them here): none left, on behind it. Nothing in a register is used there before it is written
 u64 PS4_SYSV_ABI SecondRound(GuestHooks::MidContext* c) {
-    return rounds.load(std::memory_order_relaxed) == 1 && static_cast<u32>(c->r15) + static_cast<u32>(c->rbx) == 0 ? Global(0x01f84e91) : 0;
+    return one_round.load(std::memory_order_relaxed) && static_cast<u32>(c->r15) + static_cast<u32>(c->rbx) == 0 ? Global(0x01f84e91) : 0;
 }
 } // namespace
 
