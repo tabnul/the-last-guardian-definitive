@@ -20,6 +20,7 @@
 // - left out (counted): keys with motion vectors, tessellation or geometry stages, stages the list's entries do not name.
 
 #include <array>
+#include <chrono>
 #include <map>
 #include <span>
 #include <string>
@@ -100,14 +101,22 @@ void Check(const VkbVulkan::Vkb::GraphicsPipelineKey& key, u32 depth_format, con
 /// Step 2, the warm-up: once the shader pre-build is done (or found its build from before), a background thread makes each converted
 /// pipeline once from the stored stages, through the shared pipeline cache below, and drops it again: the driver keeps the compiled
 /// pipeline, so the game's own make of the same pipeline is a cache hit. "Building shaders NN%" shows its progress. TLG_VKB_PIPELINE_WARM=0: off.
+/// It starts with the pipelines of all stored compute stages (Compute::Warm), which the game's dispatches then take.
 /// After all plain pipelines it makes their record-mode twins (the pipelines the engine draws a pass's indexed draws with) from the list's
 /// record-mode stages, with the record profile and the global set, and skips the twins the game refuses (Graphics::RecordEligibleStage).
 void Start();
+/// The warm-up is busy (from Start on, until its last pipeline)
+[[nodiscard]] bool Running();
+/// A stage load waits until the warm-up is done, at the latest until `until`; meanwhile the warm-up works on more threads. False: still busy
+[[nodiscard]] bool WaitDone(std::chrono::steady_clock::time_point until);
 
 /// The pipeline cache the warm-up and the game's pipelines share (made on first use; the device must be ready)
 [[nodiscard]] VkPipelineCache Cache();
 /// Writes the driver's pipeline cache to the user's cache folder (loaded again by Cache() at the next start). TLG_VKB_PIPELINE_CACHE_FILE=0: off
 void SaveCache();
+/// At a stage load: saves it again, in the background, when the game made pipelines itself since the last time (those the
+/// shader list lacks)
+void SaveCacheIfGrown();
 
 [[nodiscard]] nlohmann::json Report();
 

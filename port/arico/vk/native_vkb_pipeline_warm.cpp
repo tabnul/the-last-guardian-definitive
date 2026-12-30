@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Arico Engine's pipeline warm-up from the shipped shader list: the conversion and the hit/miss check (native_vkb_pipeline_warm.h).
 
+#include "arico/vk/native_vkb_compute.h"
 #include "arico/vk/native_vkb_pipeline_warm.h"
 
+#include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -24,6 +27,7 @@
 #include "base/log.h"
 #include "base/folders.h"
 #include "base/game.h"
+#include "arico/diag/frame_costs.h"
 #include "arico/diag/switch_reader.h"
 #include "arico/vk/native_vkb_graphics.h"
 #include "arico/vk/native_vkb_indexed.h"
@@ -703,10 +707,27 @@ void Check(const Key& key, u32 depth_format, const StageInputs& vs_in, const Sta
 namespace {
 
 std::atomic<bool> warm_started{false};
+/// Whether the warm-up is busy, and how many stage loads wait for it (WaitDone)
+struct Progress {
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool running = false;
+    u32 loads_waiting = 0;
+    u32 workers = 0; ///< the threads of the first group still at work
+};
+Progress& P() {
+    static Progress p;
+    return p;
+}
+bool LoadWaits() {
+    std::scoped_lock lock{P().mutex};
+    return P().loads_waiting != 0;
+}
 std::atomic<u64> w_total{0}, w_done{0}, w_built{0}, w_no_stage{0}, w_failed{0}, w_ms{0};
 std::atomic<u64> w_skipped{0}; ///< pipelines and twins the warm-up left out because the game had made them
 std::atomic<u64> w_rec_built{0}, w_rec_no_stage{0}, w_rec_attributes{0}, w_rec_refused{0}, w_rec_failed{0};
 std::atomic<bool> w_rec_on{false};
+std::atomic<u64> w_compute_made{0}, w_compute_failed{0}, w_compute_needs_draw{0};
 
 bool WarmOn() {
     return Core::Diag::On("TLG_VKB_PIPELINE_WARM", true);
@@ -751,7 +772,8 @@ struct RecordPair {
     Core::Program::Bindings vs_start{}; ///< where the vertex stage's bindings start (the pixel stage's end)
 };
 
-void Work() {
+/// False: nothing was made (no device or no shader store)
+bool Work() {
     using namespace std::chrono_literals;
     const auto t0 = std::chrono::steady_clock::now();
     // the device (the presenter makes it) and the store's folder listing come a little after the pre-build may finish
@@ -760,7 +782,7 @@ void Work() {
     }
     if (!Core::Vkb::Device::Ready() || !ShaderStore::Ready()) {
         Say("vkb pipeline warm-up: not done (the device or the shader store was not ready after 120 s)");
-        return;
+        return false;
     }
     std::vector<Converted> all;
     std::unordered_map<s64, WarmStage> stages;
@@ -856,14 +878,28 @@ void Work() {
                     needs_draw_stages));
     // every plain pipeline first, then the twins: the first frames after loading make the plain pipeline of each draw before its twin
     // (Compile: the twin is made at the draw's first record-mode use), so the plain ones are wanted first
-    const size_t steps = all.size() * (record ? 2 : 1);
+    // before both come the compute pipelines: few, but one takes the driver up to 0.17 s, a hitch when a dispatch has to wait for it (#192)
+    std::vector<ShaderStore::Translation> compute = ShaderStore::ComputeStages();
+    const size_t steps = compute.size() + all.size() * (record ? 2 : 1);
     Core::Vk::SetShaderBuild(0, static_cast<u32>(std::max<size_t>(steps, 1)));
     const vk::PipelineCache cache{Cache()};
     std::atomic<size_t> next{0}, steps_done{0};
-    const auto worker = [&] {
-        for (size_t step = next.fetch_add(1); step < steps; step = next.fetch_add(1)) {
-            const bool twin_step = step >= all.size();
-            const Converted& c = all[twin_step ? step - all.size() : step];
+    // `helper`: a thread that only works while a stage load waits
+    const auto worker = [&](bool helper) {
+        for (size_t step = 0; (!helper || LoadWaits()) && (step = next.fetch_add(1)) < steps;) {
+            if (step < compute.size()) {
+                ShaderStore::Translation& t = compute[step];
+                if (std::ranges::any_of(t.info->images, [](const auto& i) { return i.mip_fallback_mode == Core::Program::MipStorageFallbackMode::DynamicIndex; })) {
+                    w_compute_needs_draw.fetch_add(1, std::memory_order_relaxed); // as in Load: left to the game
+                } else {
+                    (Core::Vkb::Compute::Warm(*t.info, std::move(t.spv)) ? w_compute_made : w_compute_failed).fetch_add(1, std::memory_order_relaxed);
+                }
+                Core::Vk::SetShaderBuild(static_cast<u32>(steps_done.fetch_add(1, std::memory_order_relaxed) + 1), static_cast<u32>(steps));
+                continue;
+            }
+            const size_t draw_step = step - compute.size();
+            const bool twin_step = draw_step >= all.size();
+            const Converted& c = all[twin_step ? draw_step - all.size() : draw_step];
             const auto vs = prepared.find(c.vs_entry);
             const auto ps = c.ps_entry < 0 ? prepared.end() : prepared.find(c.ps_entry);
             const bool stages_ready = vs != prepared.end() && (c.ps_entry < 0 || ps != prepared.end());
@@ -962,10 +998,32 @@ void Work() {
         }
     };
     // a few threads: the game runs next to it (the Classic Engine's warm-up also leaves cores free)
-    const u32 threads = std::clamp<u32>(std::thread::hardware_concurrency() / 4, 1, 6);
+    const u32 cores = std::thread::hardware_concurrency();
+    const u32 threads = std::clamp<u32>(cores / 4, 1, 6);
+    // while a stage load waits, the game does little else: more threads make the wait shorter
+    const u32 most = std::max(threads, std::clamp<u32>(cores * 3 / 4, 1, 12));
+    Progress& progress = P();
+    {
+        std::scoped_lock lock{progress.mutex};
+        progress.workers = threads;
+    }
     std::vector<std::thread> pool;
     for (u32 i = 0; i < threads; ++i) {
-        pool.emplace_back(worker);
+        pool.emplace_back([&] {
+            worker(false);
+            std::scoped_lock lock{progress.mutex};
+            --progress.workers;
+            progress.changed.notify_all();
+        });
+    }
+    bool load_waits = false;
+    {
+        std::unique_lock lock{progress.mutex};
+        progress.changed.wait(lock, [&] { return progress.workers == 0 || progress.loads_waiting != 0; });
+        load_waits = progress.workers != 0;
+    }
+    for (u32 i = threads; load_waits && i < most; ++i) {
+        pool.emplace_back([&] { worker(true); });
     }
     for (auto& t : pool) {
         t.join();
@@ -985,8 +1043,11 @@ void Work() {
     Core::Vk::SetShaderBuild(0, 0);
     const auto ms = static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
     w_ms.store(ms, std::memory_order_relaxed);
-    Say(fmt::format("vkb pipeline warm-up: done in {} ms on {} threads: {} made, {} without a stored stage, {} failed", ms, threads, w_built.load(),
+    Say(fmt::format("vkb pipeline warm-up: done in {} ms on {} threads{}: {} made, {} without a stored stage, {} failed", ms, threads,
+                    load_waits ? fmt::format(" ({} while a stage load waited)", most) : "", w_built.load(),
                     w_no_stage.load(), w_failed.load()));
+    Say(fmt::format("vkb pipeline warm-up: compute pipelines: {} ready, {} need a dispatch's image, {} failed", w_compute_made.load(), w_compute_needs_draw.load(),
+                    w_compute_failed.load()));
     if (record) {
         Say(fmt::format("vkb pipeline warm-up: record-mode twins: {} made from {} stage pairs; pairs without a twin: {} a record-mode stage not stored, {} a fetch shader "
                         "(vertex attributes), {} a resource outside the global set; {} failed (shader module or pipeline); {:.1f} MB of their stages held until the end",
@@ -1001,7 +1062,7 @@ void Work() {
                         "meanwhile or twice in the list); so far {} given to draws ({} twins), {} made by the game first ({} of them in the store), {} made twice at the same time, {} passed over (other shader code)",
                         k.kept, w_skipped.load(), k.dropped, k.given, k.given_twins, k.game_first, k.game_given, k.busy, k.other_code));
     }
-    SaveCache(); // the next start loads it: the driver then makes each pipeline from its stored result
+    return true;
 }
 
 } // namespace
@@ -1103,7 +1164,45 @@ void Start() {
             return;
         }
     }
-    std::thread{Work}.detach();
+    {
+        std::scoped_lock lock{P().mutex};
+        P().running = true; // before the shader pre-build says it is done: a stage load that waits for both sees no gap between them
+    }
+    std::thread{[] {
+        const bool made = Work();
+        {
+            std::scoped_lock lock{P().mutex};
+            P().running = false;
+        }
+        P().changed.notify_all();
+        if (made) {
+            SaveCache(); // the next start loads it: the driver then makes each pipeline from its stored result
+        }
+    }}.detach();
+}
+
+bool Running() {
+    std::scoped_lock lock{P().mutex};
+    return P().running;
+}
+
+bool WaitDone(std::chrono::steady_clock::time_point until) {
+    Progress& progress = P();
+    std::unique_lock lock{progress.mutex};
+    ++progress.loads_waiting;
+    progress.changed.notify_all(); // the warm-up takes more threads
+    const bool done = progress.changed.wait_until(lock, until, [&] { return !progress.running; });
+    --progress.loads_waiting;
+    return done;
+}
+
+void SaveCacheIfGrown() {
+    static std::atomic<u64> saved{0};
+    const u64 made = FrameCosts::Of(FrameCosts::Kind::GraphicsPipeline).count.load() + FrameCosts::Of(FrameCosts::Kind::ComputePipeline).count.load();
+    if (Running() || saved.exchange(made) == made) {
+        return;
+    }
+    std::thread{SaveCache}.detach();
 }
 
 namespace {
@@ -1206,7 +1305,7 @@ nlohmann::json Report() {
                           {"misses_no_stage_pair", s.misses_no_pair}, {"miss_fields", s.miss_fields},
                           {"own_keys", {{"in_list", s.own_list}, {"logged", s.own_logged}, {"left_out", s.own_left}}},
                           {"warm", {{"pipelines", w_total.load()}, {"done", w_done.load()}, {"made", w_built.load()}, {"no_stage", w_no_stage.load()},
-                                    {"failed", w_failed.load()}, {"ms", w_ms.load()}, {"stages_not_converted", s.stages_not_converted},
+                                    {"failed", w_failed.load()}, {"compute", w_compute_made.load()}, {"ms", w_ms.load()}, {"stages_not_converted", s.stages_not_converted},
                                     {"record", {{"on", w_rec_on.load()}, {"made", w_rec_built.load()}, {"no_stage", w_rec_no_stage.load()},
                                                 {"vertex_attributes", w_rec_attributes.load()}, {"refused", w_rec_refused.load()}, {"failed", w_rec_failed.load()}}}}}};
 }

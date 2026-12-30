@@ -58,6 +58,8 @@ bool Find(const Inputs& in, Translation& out, std::string* file = nullptr);
 /// without the program words and the resource kinds (both need a draw's guest memory). Its info has no user data: the warm-up only builds
 /// the pipeline from its binding lists. False: none stored.
 bool ForWarm(u64 pgm_hash, const Core::Program::RuntimeInfo& runtime, const Core::Program::Bindings& start, u64 salt, Translation& out);
+/// Every stored compute stage, for the pipeline warm-up (as ForWarm: no user data)
+[[nodiscard]] std::vector<Translation> ComputeStages();
 /// Keeps a fresh translation (`info` still holds `in`'s user data) in memory and, once the folder is open, on disk. False when the stage is
 /// never kept (a geometry stage: counted). `file` (optional): the name of its file in the store's folder (empty: in memory only).
 bool Keep(const Inputs& in, const Core::Program::Options& profile, const Core::Program::StageInfo& info, const Core::Program::RuntimeInfo& runtime, const Core::Program::Bindings& end,

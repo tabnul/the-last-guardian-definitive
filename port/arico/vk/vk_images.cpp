@@ -14,6 +14,7 @@
 #include <vulkan/vulkan_format_traits.hpp>
 
 #include "base/log.h"
+#include "arico/diag/frame_costs.h"
 #include "arico/diag/switch_reader.h"
 #include "arico/device/native_a18_phantom.h"
 #include "platform/native_content.h"
@@ -230,6 +231,7 @@ Image* Make(const TextureDescription& d, NewImages& made) {
     const VmaAllocationCreateInfo on_card{.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
     VkImage raw{};
     VmaAllocationInfo info{};
+    const FrameCosts::Timer timer{FrameCosts::Kind::CardMemory};
     if (const VkResult result = vmaCreateImage(Vkb::Device::Instance().GetAllocator(), &ci, &on_card, &raw, &img.allocation, &info); result != VK_SUCCESS) {
         Refuse(c_images_failed, fmt::format("the card made no image of {}x{}x{} mips {} layers {} {}: {}", shape.width, shape.height, shape.depth, shape.mips, shape.layers, vk::to_string(format),
                            vk::to_string(vk::Result{result})));

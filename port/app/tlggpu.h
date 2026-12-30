@@ -88,7 +88,7 @@ void tlggpu_set_guest_image(uintptr_t base, uint64_t size);
 void tlggpu_engine_cannot_run(void);
 /* Flip requests from the game, flips handed to the presenter, presents done, vblank ticks,
  * page-protection faults being handled now and handled so far. */
-typedef struct { uint64_t submitted, shown, presented, vblanks, faults_in_progress, faults_handled; } TlgGpuFrameCounters;
+typedef struct { uint64_t submitted, shown, presented, vblanks, faults_in_progress, faults_handled, loads_waiting; } TlgGpuFrameCounters;
 void tlggpu_frame_counters(TlgGpuFrameCounters *out);
 /* Number of symbols registered by the vendored libraries (diagnostics). */
 unsigned tlggpu_symbol_count(void);

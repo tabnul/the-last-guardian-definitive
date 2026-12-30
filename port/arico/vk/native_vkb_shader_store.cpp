@@ -667,6 +667,8 @@ void OpenFolder(const Core::Program::Options& profile) {
 /// Reads the files of `key` not read yet. The files are taken from the index under the lock and read without it (another thread that
 /// looks up the same stage meanwhile does not find them and translates).
 void LoadKey(u64 key) {
+    static std::mutex loading; // a lookup of a key another thread is reading waits for it: until then the stage is in neither list
+    std::scoped_lock one{loading};
     State& st = S();
     std::vector<std::filesystem::path> files;
     {
@@ -862,6 +864,35 @@ bool ForWarm(u64 pgm_hash, const Core::Program::RuntimeInfo& runtime, const Core
         return true;
     }
     return false;
+}
+
+std::vector<Translation> ComputeStages() {
+    State& st = S();
+    const std::string compute = fmt::format("_{}_{}_", static_cast<u32>(Core::Program::HwStage::Compute), static_cast<u32>(Core::Program::SwStage::Compute));
+    std::vector<u64> keys;
+    if (ready.load(std::memory_order_acquire)) {
+        std::scoped_lock lock{st.mutex};
+        for (const auto& [key, files] : st.on_disk) {
+            if (!files.empty() && files.front().filename().string().find(compute) == 16) { // FileName: 16 digits of the program's hash come first
+                keys.push_back(key);
+            }
+        }
+    }
+    for (const u64 key : keys) {
+        LoadKey(key);
+    }
+    std::vector<Translation> out;
+    std::scoped_lock lock{st.mutex};
+    for (const auto& [key, list] : st.entries) {
+        for (const auto& e : list) {
+            if (e->runtime_in.hw_stage == Core::Program::HwStage::Compute) {
+                Translation& t = out.emplace_back();
+                t.info = std::make_unique<Core::Program::StageInfo>(*e->result.info);
+                t.spv = e->result.spv;
+            }
+        }
+    }
+    return out;
 }
 
 bool Keep(const Inputs& in, const Core::Program::Options& profile, const Core::Program::StageInfo& info, const Core::Program::RuntimeInfo& runtime, const Core::Program::Bindings& end,

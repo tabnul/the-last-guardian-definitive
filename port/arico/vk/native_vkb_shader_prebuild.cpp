@@ -34,6 +34,7 @@ extern char** environ;
 #endif
 
 #include "base/log.h"
+#include "arico/diag/frame_costs.h"
 #include "arico/diag/switch_reader.h"
 #include "arico/vk/native_vkb_list_file.h"
 #include "arico/vk/native_vkb_pipeline_warm.h"
@@ -43,6 +44,7 @@ extern char** environ;
 #include "arico/vk/native_vkb_shader_tool.h"
 #include "arico/vk/shader_build_progress.h"
 #include "platform/settings/tlg_settings.h"
+#include "tlg_freeze.h"
 
 namespace Core::Vkb::Prebuild {
 namespace {
@@ -720,10 +722,10 @@ void Run(const std::filesystem::path& store, const std::filesystem::path& list_p
         RunRecipes(store, recipe_dir, pending);
     }
     const bool warm = !list_path.empty() && RunList(store, list_path, game);
-    Finish();
     if (warm) {
-        PipelineWarm::Start(); // the pipelines from the stored stages (native_vkb_pipeline_warm.h)
+        PipelineWarm::Start(); // the pipelines from the stored stages (native_vkb_pipeline_warm.h); before Finish: a waiting stage load waits for them too
     }
+    Finish();
 }
 
 } // namespace
@@ -791,30 +793,38 @@ void Start(const std::filesystem::path& store_folder) {
     });
 }
 
-void StageLoad(const char* what, bool first) {
+void StageLoad(const char* what) {
     if (!HookWanted()) {
         return;
     }
     State& st = S();
     const u64 before = ShaderStore::Rescan(); // the files the build wrote so far
     std::unique_lock lock{st.mutex};
-    if (first || !st.running) {
-        const bool running = st.running;
+    if (const bool running = st.running || PipelineWarm::Running(); !running) {
         lock.unlock();
-        std::printf("Shader prebuild (new engine): stage load%s: %llu new stage files read%s\n", what, static_cast<unsigned long long>(before),
-                    first && running ? " (first of the session: no wait, the build runs on)" : running ? "" : " (no build running)");
+        std::printf("Shader prebuild (new engine): stage load%s: %llu new stage files read (no build running)\n", what, static_cast<unsigned long long>(before));
+        PipelineWarm::SaveCacheIfGrown();
         return;
     }
     const long limit_s = EnvSeconds("TLG_VKB_SHADER_PREBUILD_WAIT_S", 120, 0, 3600);
+    const FrameCosts::Timer timer{FrameCosts::Kind::StageLoad};
     const auto t0 = std::chrono::steady_clock::now();
+    const auto until = t0 + std::chrono::seconds{limit_s};
     std::printf("Shader prebuild (new engine): stage load%s waits for the background build (at most %ld s)\n", what, limit_s);
-    st.done.wait_for(lock, std::chrono::seconds{limit_s}, [&] { return !st.running; });
-    const bool gave_up = st.running;
+    TlgFreeze::loads_waiting.fetch_add(1, std::memory_order_relaxed);
+    st.done.wait_until(lock, until, [&] { return !st.running; });
+    bool gave_up = st.running;
+    lock.unlock();
+    const auto shaders_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    gave_up = gave_up || !PipelineWarm::WaitDone(until); // and the pipelines made from them: play never starts with either still busy (issue 192)
+    TlgFreeze::loads_waiting.fetch_sub(1, std::memory_order_relaxed);
+    lock.lock();
     st.waits_given_up += gave_up;
     lock.unlock();
     const u64 after = ShaderStore::Rescan();
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-    std::printf("Shader prebuild (new engine): stage load waited %lld ms%s; %llu new stage files read\n", static_cast<long long>(ms),
+    std::printf("Shader prebuild (new engine): stage load waited %lld ms (%lld for shaders, then for pipelines)%s; %llu new stage files read\n", static_cast<long long>(ms),
+                static_cast<long long>(shaders_ms),
                 gave_up ? ", stopped waiting: the build is still running" : "", static_cast<unsigned long long>(before + after));
 }
 

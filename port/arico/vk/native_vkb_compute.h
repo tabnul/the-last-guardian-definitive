@@ -13,6 +13,9 @@
 namespace Core::Device::Dispatches {
 struct Program;
 }
+namespace Core::Program {
+struct StageInfo;
+}
 
 /// V3 of the engine-to-Vulkan backend: the engine's compute shaders as our own pipelines.
 /// V3a: a dispatch of the device context finds (or compiles, once per variant) our pipeline for the bound compute shader: the program from the shader's Gnm block, the user data its
@@ -33,6 +36,10 @@ struct Choice {
 /// The debug frame dump and the GPU time per shader, for a dispatch the draw path records: the views to dump after it, and its time stamp
 [[nodiscard]] std::vector<std::pair<u64, std::string>> FrameDumpViews(const Core::Device::DispatchState& state);
 void NoteTimed(u64 shader, u64 hash, u32 stamp, u32 x, u32 y, u32 z, bool indirect);
+
+/// The pipeline warm-up (native_vkb_pipeline_warm.h): makes the pipeline of a stored compute stage before the game's first dispatch of it, which then
+/// takes it. For stages without an image with a dynamic mip index (that one needs the dispatch's user data). False: it could not be made
+bool Warm(const Core::Program::StageInfo& info, std::vector<u32> spv);
 
 /// After the frame's submission has finished (SubmitGraphics): the GPU time of its dispatches, by shader
 void FrameDone();

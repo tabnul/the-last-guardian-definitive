@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "arico/diag/frame_costs.h"
 #include "arico/diag/native_flight.h"
 #include "arico/vk/native_vkb_upload.h"
 
@@ -120,6 +121,7 @@ bool MakeBuffer(u64 size, vk::BufferUsageFlags usage, bool host, OwnedBuffer& ou
         alloc.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
     }
     VmaAllocationInfo info{};
+    const FrameCosts::Timer timer{FrameCosts::Kind::CardMemory};
     if (vmaCreateBuffer(instance->GetAllocator(), &ci, &alloc, &out.buffer, &out.allocation, &info) != VK_SUCCESS) {
         c_alloc_failed.fetch_add(1, std::memory_order_relaxed);
         return false;
@@ -281,6 +283,7 @@ std::span<const u8> TopLevel(u64 texture_id, std::span<const u8> payload, bool g
 }
 
 bool TextureContents(u64 texture_id, vk::Image image, vk::Format format, u32 mips, u32 layers, vk::ImageLayout final_layout, u32 subresource) {
+    const FrameCosts::Timer timer{FrameCosts::Kind::TextureUpload};
     const u64 t0 = NowNs();
     NativeDesc::ImageDesc desc;
     if (instance == nullptr || !NativeImageDesc::DeriveDesc(texture_id, 0, desc)) {
@@ -415,6 +418,7 @@ bool TextureContents(u64 texture_id, vk::Image image, vk::Format format, u32 mip
 
 bool TextureContentsInStream(u64 texture_id, vk::Image image, vk::Format format, u32 mips, u32 layers, u32 subresource,
                              std::span<const u8> payload) {
+    const FrameCosts::Timer timer{FrameCosts::Kind::TextureUpload};
     NativeDesc::ImageDesc desc;
     if (instance == nullptr || !NativeImageDesc::DeriveDesc(texture_id, 0, desc)) {
         c_no_desc.fetch_add(1, std::memory_order_relaxed);
@@ -671,6 +675,7 @@ void Submit() {
     }
     (void)current.cmd.end();
     for (const LateFill& fill : current.fills) {
+        const FrameCosts::Timer timer{FrameCosts::Kind::MemoryCopy};
         std::memcpy(fill.mapped, fill.game, fill.bytes);
         (void)vmaFlushAllocation(instance->GetAllocator(), fill.allocation, 0, fill.bytes);
     }

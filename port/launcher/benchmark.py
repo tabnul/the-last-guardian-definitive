@@ -51,7 +51,7 @@ EXAMPLE_POINTS = ("s04_FirstAntenna:_090_GardenTerrace_001",
                   "s10_Pit:_040_Hungry_start_001",
                   "s14_CondorClash:_000_Start",
                   "s03_Canyon:_030_InsideLake_001")
-WARP_WAIT_S = 120      # process start -> "Fun: start at" (title screen + the 1 s warp trigger)
+WARP_WAIT_S = 240      # process start -> "Fun: start at" (title screen, whose load waits up to 120 s for shaders, + the 1 s warp trigger)
 LOAD_WAIT_S = 150      # warp -> end of the blocking load overlay
 EXIT_WAIT_S = 15
 OVERHEAD_S = 35        # per-scene launch + load, for the time estimate
