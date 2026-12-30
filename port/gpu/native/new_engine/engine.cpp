@@ -19,6 +19,7 @@
 #include "native/native_debug_server.h"
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
+#include "native/native_physics.h"
 #include "native/native_scene_draw.h"
 #include "native/new_engine/ai_work.h"
 #include "native/new_engine/anim_work.h"
@@ -298,6 +299,7 @@ nlohmann::json Report() {
     j["decide"] = Decide::Report();
     j["modules"] = Modules::Report();
     j["birds"] = BirdRays::Report();
+    j["lean"] = NativePhysics::LeanReport();
     j["late"] = Late::Report();
     return j;
 }

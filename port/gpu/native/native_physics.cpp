@@ -2,6 +2,7 @@
 // Engine ownership plan A15: see native_physics.h. Written from the engine's code (0x01dc7d00, 0x01dc7f80, 0x01db9040, 0x01db96a0).
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
@@ -11,6 +12,7 @@
 #include <thread>
 #include <vector>
 #include <immintrin.h>
+#include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
 #include "common/logging/log.h"
@@ -347,14 +349,37 @@ bool Sliced() {
 bool BodiesOurs() {
     return NewEngine::Has(NewEngine::Part::Bodies);
 }
+/// New engine (part "lean"): the walks of PhysicsBegin and the second round of PhysicsBeginPhase0 are some microseconds of work each. Sharing one out means waking
+/// sleepers (a system call each) and waiting for whoever took a portion (who may be off its processor just then); the caller walking it alone is the game's own way for a short
+/// list: the same function, the same entries, in their order.
+bool Lean() {
+    return NewEngine::Has(NewEngine::Part::Lean);
+}
+/// How long each walk took, shared out and alone (report "lean"): the key is the walk's job function, or 1 to 3 for the three of PhysicsBeginPhase0
+struct WalkTime {
+    std::atomic<u64> key{0}, entries{0};
+    std::array<std::atomic<u64>, 2> ns{}, walks{}; ///< [walked alone]
+};
+std::array<WalkTime, 16> walk_times;
+void NoteWalk(u64 key, bool alone, u64 ns, u32 entries) {
+    for (WalkTime& w : walk_times) {
+        u64 held = 0;
+        if (w.key.compare_exchange_strong(held, key) || held == key) {
+            w.ns[alone].fetch_add(ns, std::memory_order_relaxed), w.walks[alone].fetch_add(1, std::memory_order_relaxed), w.entries.store(entries, std::memory_order_relaxed);
+            return;
+        }
+    }
+}
 template <class Walk>
-void Share(u32 n, u32 task, Walk walk) {
-    const u32 step = std::max(8u, (n + 19) / 20), helpers = NewEngine::BodyHelpers(task);
+void Share(u32 n, u32 task, u64 key, bool alone, Walk walk) {
+    const u32 step = std::max(8u, (n + 19) / 20), helpers = alone ? 0 : NewEngine::BodyHelpers(task);
+    const u64 from = NewEngine::Workers::Clock();
     if (helpers == 0) {
         walk(0u, n);
-        return;
+    } else {
+        NewEngine::Workers::Each((n + step - 1) / step, [&](u32 i) { walk(i * step, std::min(n, (i + 1) * step)); }, helpers);
     }
-    NewEngine::Workers::Each((n + step - 1) / step, [&](u32 i) { walk(i * step, std::min(n, (i + 1) * step)); }, helpers);
+    NoteWalk(key, alone, NewEngine::Workers::Clock() - from, n);
 }
 /// The engine's parallel walk over an array (`array`, count `n`): up to 0x13 entries the caller walks them all; above, four pool jobs
 /// (`job`, payload vtable `vtable`; payload + 0x10 the holder of the manager, + 0x18 the array, + 0x20 / + 0x24 the range, + 0x28 the
@@ -366,7 +391,8 @@ void Spread(u64 job, u64 vtable, u64 holder, u64 array, u32 n, Walk walk) {
         return;
     }
     if (BodiesOurs()) {
-        Share(n, job == 0x01db8d80 ? 2 : 0, walk);
+        const bool end_of_step = job == 0x01db8d80; // (PhysicsEndPhase0's walk is long enough to share)
+        Share(n, end_of_step ? 2 : 0, job, !end_of_step && Lean(), walk);
         return;
     }
     if (Sliced()) {
@@ -435,12 +461,12 @@ void BeginPhase0(u64 p) {
             // read the world and write themselves. Second round: a body (01f99c30) may enter or leave the world and take its joints out, a joint (01f9c4c0) enters or leaves after that: bodies first
             const u32 first = R<u32>(lists[0] + 8), joints = R<u32>(lists[1] + 8);
             const u64 second = reinterpret_cast<u64>(&ctx) + 8;
-            Share(first + joints, 1, [&](u32 lo, u32 hi) {
+            Share(first + joints, 1, 1, false, [&](u32 lo, u32 hi) {
                 TellEach(lists[0], 0x30, with_step, lo, std::min(hi, first));
                 TellEach(lists[1], 0x30, with_step, std::max(lo, first) - first, std::max(hi, first) - first);
             });
-            Share(first, 1, [&](u32 lo, u32 hi) { TellEach(lists[0], 0x38, second, lo, hi); });
-            Share(joints, 1, [&](u32 lo, u32 hi) { TellEach(lists[1], 0x38, second, lo, hi); });
+            Share(first, 1, 2, Lean(), [&](u32 lo, u32 hi) { TellEach(lists[0], 0x38, second, lo, hi); });
+            Share(joints, 1, 3, Lean(), [&](u32 lo, u32 hi) { TellEach(lists[1], 0x38, second, lo, hi); });
         } else if (Sliced()) { // (the same four walks, each in portions; one after the other as in the game)
             for (const u64 list : lists) {
                 Spread(0x01db88f0, 0x026eb210, reinterpret_cast<u64>(&with_step), list, R<u32>(list + 8), [&](u32 lo, u32 hi) { TellEach(list, 0x30, with_step, lo, hi); });
@@ -1132,7 +1158,11 @@ void Roster(u64 p, u32 base, u64 array_lock, u32 shape_at, u32 back_at, u64 grou
     }
     SpinUnlock(p + base + 0x34);
     u32 n = R<u32>(array + 8);
+    const bool lean = Lean();
     for (u32 i = 0; i < n; ++i) {
+        if (lean && i + 8 < R<u32>(array + 8)) { // (every entry's count is read: fetched ahead)
+            _mm_prefetch(reinterpret_cast<const char*>(R<u64>(R<u64>(array) + 8ull * (i + 8)) + 8), _MM_HINT_T0);
+        }
         const u64 e = R<u64>(R<u64>(array) + 8ll * static_cast<s32>(i));
         if (R<u32>(e + 8) != 1) {
             continue;
@@ -1161,6 +1191,30 @@ void SpreadRange(u64 range, u64 job, u64 vtable, u64 holder, u64 array, u32 n) {
     Spread(job, vtable, holder, array, n, [&](u32 lo, u32 hi) {
         CallA(range, reinterpret_cast<u64>(&context), u64{lo}, u64{hi});
     });
+}
+/// 0x01db2b50 (holder of the manager, list): the shapes of the flagged entries (+ 0x16 bit 1) made or refreshed (0x01db2880 with the manager). From 20 entries on the game
+/// makes four jobs for this and yields until they are done, for a few entries with the flag; part "lean" walks the list here, as the game does a short one.
+std::atomic<u64> flagged_entries{0}, flagged_seen{0};
+void SpreadFlagged(u64 holder, u64 manager, u64 list) {
+    const u32 n = R<u32>(list + 8);
+    const bool alone = Lean();
+    const u64 from = NewEngine::Workers::Clock();
+    if (alone && n >= 0x14) {
+        for (u32 i = 0; i < R<u32>(list + 8); ++i) {
+            if (i + 8 < n) {
+                _mm_prefetch(reinterpret_cast<const char*>(R<u64>(R<u64>(list) + 8ull * (i + 8)) + 0x16), _MM_HINT_T0);
+            }
+            const u64 e = R<u64>(R<u64>(list) + 8ull * i);
+            flagged_entries.fetch_add(1, std::memory_order_relaxed);
+            if ((R<u8>(e + 0x16) & 2) != 0) {
+                flagged_seen.fetch_add(1, std::memory_order_relaxed);
+                CallA(0x01db2880, manager, e);
+            }
+        }
+    } else {
+        CallA(0x01db2b50, holder, list);
+    }
+    NoteWalk(0x01db2b50, alone, NewEngine::Workers::Clock() - from, n);
 }
 /// 0x01db53b0 (PhysicsBegin, Task:PhysicsBegin through 0x01d10790): under the manager's frame, the world swapped when its source
 /// changed (the source's last holder dropped; a world with no bodies + 0x20 removed, virtual + 0x80; a new one made from the source,
@@ -1223,8 +1277,8 @@ void PhysicsBegin(u64 p) {
                 W<u32>(e + 0x20, (R<u32>(e + 0x20) * 2) & 2);
             }
         });
-        CallA(0x01db2b50, h, p + 0x128);
-        CallA(0x01db2b50, h, p + 0x160);
+        SpreadFlagged(h, p, p + 0x128);
+        SpreadFlagged(h, p, p + 0x160);
         SpreadRange(0x01db3d00, 0x01db3e80, 0x026eb1b0, h, p + 0x48, R<u32>(p + 0x50));
         SpreadRange(0x01db3ed0, 0x01db4150, 0x026eb1d0, h, p + 0xb8, R<u32>(p + 0xc0));
         SpreadRange(0x01db37f0, 0x01db39f0, 0x026eb170, h, p + 0x1d0, R<u32>(p + 0x1d8));
@@ -1309,6 +1363,16 @@ u64 FindHandler(const char* name) {
     return 0;
 }
 
+nlohmann::json LeanReport() {
+    nlohmann::json walks = nlohmann::json::array();
+    for (const WalkTime& w : walk_times) {
+        if (const u64 key = w.key.load(); key != 0) {
+            const auto mean = [&](u32 i) { return w.walks[i].load() != 0 ? static_cast<double>(w.ns[i].load()) / 1000.0 / static_cast<double>(w.walks[i].load()) : 0.0; };
+            walks.push_back({{"walk", fmt::format("{:#x}", key)}, {"entries", w.entries.load()}, {"shared_us", mean(0)}, {"shared_walks", w.walks[0].load()}, {"alone_us", mean(1)}, {"alone_walks", w.walks[1].load()}});
+        }
+    }
+    return {{"walks", walks}, {"flagged_list_entries_walked_here", flagged_entries.load()}, {"of_them_flagged", flagged_seen.load()}};
+}
 nlohmann::json Report() {
     nlohmann::json out;
     out["legacy"] = LegacyOn();
