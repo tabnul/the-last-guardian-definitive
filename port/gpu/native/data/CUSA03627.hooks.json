@@ -672,6 +672,13 @@
       "expect": "418b842420010000"
     },
     {
+      "name": "RagdollBlendPose",
+      "ghidra": "0x1622420",
+      "mode": "call",
+      "handler": "new_engine_ragdoll_blend",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "NodeTransforms",
       "ghidra": "0x1d1c3b0",
       "mode": "call",
