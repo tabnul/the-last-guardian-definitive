@@ -7,6 +7,7 @@
 // Bit 8: the mix of two poses with one weight (0x01cab800), bit 16: with a weight for each joint (the loop of 0x01cc8510): the same way.
 // Bit 32: the 21 rays under a character's body (0x0216b120) are cast by several of our workers at once: a ray only reads the physics world, and each has its own entry.
 // Bit 64: the rays of the ragdoll's bones (0x01df5a80) likewise, all of one pass.
+// Bit 128: the job no longer wakes a helper thread and waits for it when that thread has nothing to do (0x0161e3d0).
 
 #include "native/new_engine/anim_work.h"
 
@@ -29,7 +30,7 @@ namespace Core::NewEngine::AnimWork {
 namespace {
 using namespace Core::NativeGuest;
 
-enum Bit : u32 { EmptyNameTable = 1, AdditivePose = 2, DifferencePose = 4, MixPose = 8, MixJointPose = 16, RayBatch = 32, BoneRays = 64, AllBits = 127 };
+enum Bit : u32 { EmptyNameTable = 1, AdditivePose = 2, DifferencePose = 4, MixPose = 8, MixJointPose = 16, RayBatch = 32, BoneRays = 64, PinAlone = 128, AllBits = 255 };
 // The switches, on a cache line of their own: nobody writes to it while the game runs
 struct alignas(64) Switches {
     std::atomic<bool> on{false}, check{false};
@@ -37,7 +38,7 @@ struct alignas(64) Switches {
 } switches;
 
 // The counters: each thread its own (one writer, no lock, no line shared), summed up in Report
-enum Counter : u32 { Checked, Differences, TablesLeft, TablesSwept, Added, AddedJoints, Subtracted, SubtractedJoints, Mixed, MixedJoints, MixedEach, MixedEachJoints, Batches, BatchRays, BonePasses, Bones, Counters };
+enum Counter : u32 { Checked, Differences, TablesLeft, TablesSwept, Added, AddedJoints, Subtracted, SubtractedJoints, Mixed, MixedJoints, MixedEach, MixedEachJoints, Batches, BatchRays, BonePasses, Bones, PinInline, PinHandedOver, Counters };
 struct alignas(64) Counts {
     std::array<std::atomic<u64>, Counters> n{};
 };
@@ -426,6 +427,32 @@ u64 PS4_SYSV_ABI BoneRaysCast(GuestHooks::MidContext* c) {
     }
     return 0;
 }
+/// 0x0161e3d0 (an animation layer node) hands the prediction of the pin channels to a sleeping helper thread, runs its layers, and then waits for the helper: about 70 us of the
+/// character's job, nearly all of it the helper's waking up. The helper's function (0x0161f310) returns at once when the count at + 0x30 of the object at [[context + 0x1b0] + 0x408]
+/// is 0 (0x01b8fbf0), so then there is nothing to hand over. The game has this path itself (0x0161e92f, taken when the helper is busy): it calls the function here. Entered at
+/// 0x0161f116, where the helper's use count (0x0688c6d0) has just been raised: it is taken back under the engine's lock (0x0688b370, holder 0x0688b378, depth 0x0688b380)
+u64 PS4_SYSV_ABI PinHandOver(GuestHooks::MidContext* c) {
+    const u64 context = R<u64>(c->rbp - 0x40);
+    const u64 pins = R<u64>(R<u64>(context + 0x1b0) + 0x408);
+    if (!Has(PinAlone) || R<u32>(pins + 0x30) != 0) {
+        Count(PinHandedOver);
+        return 0;
+    }
+    Count(PinInline);
+    const u64 self = CallA(PthreadSelf);
+    if (R<u64>(Global(0x0688b378)) != self) {
+        CallA(MutexLock, Global(0x0688b370));
+        W<u64>(Global(0x0688b378), self);
+    }
+    W<u32>(Global(0x0688b380), R<u32>(Global(0x0688b380)) + 1);
+    W<u32>(Global(0x0688c6d0), R<u32>(Global(0x0688c6d0)) - 1);
+    W<u32>(Global(0x0688b380), R<u32>(Global(0x0688b380)) - 1);
+    if (R<u32>(Global(0x0688b380)) == 0) {
+        W<u64>(Global(0x0688b378), 0);
+        CallA(MutexUnlock, Global(0x0688b370));
+    }
+    return Global(0x0161e92f);
+}
 } // namespace
 
 void Switch(bool wanted) {
@@ -448,6 +475,7 @@ u64 FindHandler(const char* name) {
            : n == "new_engine_anim_ray_batch"     ? reinterpret_cast<u64>(&CastBatch)
            : n == "new_engine_anim_bone_ray"      ? reinterpret_cast<u64>(&BoneRayAside)
            : n == "new_engine_anim_bone_rays_cast" ? reinterpret_cast<u64>(&BoneRaysCast)
+           : n == "new_engine_anim_pin_hand_over" ? reinterpret_cast<u64>(&PinHandOver)
            : n == "new_engine_anim_mix"           ? reinterpret_cast<u64>(&MixBlend)
            : n == "new_engine_anim_mix_joints"    ? reinterpret_cast<u64>(&MixLoop)
            : n == "new_engine_anim_mix_joints_done" ? reinterpret_cast<u64>(&MixDone)
@@ -459,7 +487,8 @@ nlohmann::json Report() {
                      {"additive", {{"calls", Sum(Added)}, {"joints", Sum(AddedJoints)}}}, {"difference", {{"calls", Sum(Subtracted)}, {"joints", Sum(SubtractedJoints)}}},
                      {"mix", {{"calls", Sum(Mixed)}, {"joints", Sum(MixedJoints)}}}, {"mix_joints", {{"calls", Sum(MixedEach)}, {"joints", Sum(MixedEachJoints)}}},
                      {"ray_batches", {{"calls", Sum(Batches)}, {"rays", Sum(BatchRays)}}},
-                     {"bone_rays", {{"passes", Sum(BonePasses)}, {"rays", Sum(Bones)}}}};
+                     {"bone_rays", {{"passes", Sum(BonePasses)}, {"rays", Sum(Bones)}}},
+                     {"pin_prediction", {{"on_the_job", Sum(PinInline)}, {"handed_over", Sum(PinHandedOver)}}}};
     if (have_first.load()) {
         j["first_different"] = {first_different[0].load(), first_different[1].load(), first_different[2].load(), first_different[3].load()};
     }

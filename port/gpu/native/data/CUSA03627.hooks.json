@@ -3900,6 +3900,13 @@
       "mode": "mid",
       "handler": "new_engine_anim_bone_rays_cast",
       "expect": "488b0529a49000"
+    },
+    {
+      "name": "AnimPinHandOver",
+      "ghidra": "0x161f116",
+      "mode": "mid",
+      "handler": "new_engine_anim_pin_hand_over",
+      "expect": "c5f81045c0"
     }
   ]
 }
