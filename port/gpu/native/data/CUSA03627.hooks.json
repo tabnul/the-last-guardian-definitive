@@ -3990,6 +3990,13 @@
       "expect": "488d8c2400020000"
     },
     {
+      "name": "NavSetUp",
+      "ghidra": "0x1bdcd40",
+      "mode": "replace",
+      "handler": "new_engine_ai_nav_set_up",
+      "expect": "554889e541574156"
+    },
+    {
       "name": "CameraProbeRays",
       "ghidra": "0x16a4235",
       "mode": "mid",
