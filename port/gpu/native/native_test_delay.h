@@ -159,6 +159,8 @@ inline std::atomic<bool> doorbell_old_lock{false};
 [[nodiscard]] bool CardLanes();
 /// /test_delay?card_waves=0|1 (default 1): a side lane's jobs in waves instead of in the order of the calls, and a scratch of its own for each body's normals
 [[nodiscard]] bool CardWaves();
+/// /test_delay?card_parts=N (default 7), to see what each part costs: 1 the picture effects in front of the shadows, 2 side lane 1, 4 side lane 2; without its bit a part's jobs stay in the drawing lane
+[[nodiscard]] int CardParts();
 /// /test_delay?post_queue_check=1: what runs beside them must not touch what they use (counted: /stats effects_queue.check)
 [[nodiscard]] bool PostQueueCheck();
 /// /test_delay?post_queue_no_labels=1: a bound: the drawing does not wait for them at the game's labels, only before the next picture's (the picture may be wrong)

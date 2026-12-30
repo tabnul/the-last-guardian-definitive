@@ -117,6 +117,7 @@ std::atomic<bool> skip_list{true};
 std::atomic<bool> post_queue{[] { const char* e = std::getenv("TLG_VKB_POST_QUEUE"); return e != nullptr && e[0] == '1'; }()};
 std::atomic<bool> post_queue_no_labels{false};
 std::atomic<bool> card_waves{true};
+std::atomic<int> card_parts{7};
 std::atomic<bool> card_lanes{[] { const char* e = std::getenv("TLG_CARD_LANES"); return e != nullptr && e[0] == '1'; }()};
 std::atomic<bool> post_queue_check{[] { const char* e = std::getenv("TLG_VKB_POST_QUEUE_CHECK"); return e != nullptr && e[0] == '1'; }()};
 std::atomic<int> compute_thread{-1};
@@ -759,6 +760,9 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     }
     if (const auto it = p.find("card_waves"); it != p.end()) {
         card_waves.store(it->second == "1", std::memory_order_relaxed);
+    }
+    if (const auto it = p.find("card_parts"); it != p.end()) {
+        card_parts.store(std::atoi(it->second.c_str()), std::memory_order_relaxed);
     }
     if (const auto it = p.find("card_lanes"); it != p.end()) {
         card_lanes.store(it->second == "1", std::memory_order_relaxed);
@@ -1703,6 +1707,9 @@ bool PostQueue() {
 }
 bool CardWaves() {
     return card_waves.load(std::memory_order_relaxed);
+}
+int CardParts() {
+    return card_parts.load(std::memory_order_relaxed);
 }
 bool CardLanes() {
     return card_lanes.load(std::memory_order_relaxed);

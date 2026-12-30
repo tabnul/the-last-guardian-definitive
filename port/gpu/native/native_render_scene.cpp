@@ -670,7 +670,7 @@ static thread_local EarlyPost t_early_post;
 static thread_local u32 t_scene_skips_post = 0; ///< the scene settings' flag (rsp + 0xb4), as the last picture had it
 std::atomic<u64> s5_early_posts{0};
 void PostBeforeShadows(u64 rd, u64 view, u32 second) {
-    if (!Core::TestDelay::CardLanes() || !Core::Vkb::On() || (t_scene_skips_post | second) != 0 || t_early_post.view == view) {
+    if (!Core::TestDelay::CardLanes() || (Core::TestDelay::CardParts() & 1) == 0 || !Core::Vkb::On() || (t_scene_skips_post | second) != 0 || t_early_post.view == view) {
         return;
     }
     const u64 swapchain = R<u64>(rd + 0x2d0);
