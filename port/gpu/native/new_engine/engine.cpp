@@ -24,6 +24,7 @@
 #include "native/new_engine/anim_work.h"
 #include "native/new_engine/waits.h"
 #include "native/new_engine/bird_rays.h"
+#include "native/new_engine/havok_probe.h"
 #include "native/new_engine/decide.h"
 #include "native/new_engine/late_tasks.h"
 #include "native/new_engine/bodies.h"
@@ -94,6 +95,7 @@ u64 PS4_SYSV_ABI RunGraph(u64 system, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u6
     AnimWork::Switch(Has(Part::Anim));
     Waits::Switch(Has(Part::Waits));
     BirdRays::Switch(Has(Part::Birds));
+    HavokProbe::Switch(Has(Part::HavokProbe));
     Modules::Switch(Has(Part::Modules));
     Late::Switch(Has(Part::Late));
     const u64 from = StepNs();
@@ -136,7 +138,7 @@ bool On() {
             LOG_WARNING(Core, "NEW ENGINE: our scheduler and our plan run the game step (TLG_NEW_ENGINE=1; an experiment, expect mistakes)");
         }
         if (std::getenv("TLG_NEW_ENGINE") != nullptr) { // (also with 0: the page's picture command, to compare with the game's way)
-            DebugServer::Register("/new_engine", "the new engine for the game step: report; ?order=game|safe|new, ?parts=bits (1 places, 4 slices, 8 main thread works, 16 deciding part of the animation (?decide_check=1: compare it with the game's), 32 bodies around the physics, 64 scripts, 128 the draw batches of SceneDraw), ?spin=us, ?main_spin=us (the main thread's seat alone), ?lengths=1 (how long the last 512 steps took; 0: and forget them), ?scene=1 (the counts of SceneDraw), ?step=1 (the tasks of the last step with their times), ?open=1 (every task with something open), ?check=1 (compare objects at rest; 2: ask the game for every animation answer as well), ?scene_check=1 (make the draw batches both ways and compare them), ?script_check=1 (compare every read of the scripts with the game's own), ?shot=path (the next picture)", [](const DebugServer::Params& p) {
+            DebugServer::Register("/new_engine", "the new engine for the game step: report; ?order=game|safe|new, ?parts=bits (1 places, 4 slices, 8 main thread works, 16 deciding part of the animation (?decide_check=1: compare it with the game's), 32 bodies around the physics, 64 scripts, 128 the draw batches of SceneDraw), ?spin=us, ?main_spin=us (the main thread's seat alone), ?lengths=1 (how long the last 512 steps took; 0: and forget them), ?scene=1 (the counts of SceneDraw), ?step=1 (the tasks of the last step with their times), ?open=1 (every task with something open), ?check=1 (compare objects at rest; 2: ask the game for every animation answer as well), ?scene_check=1 (make the draw batches both ways and compare them), ?script_check=1 (compare every read of the scripts with the game's own), ?havok=1 (the rows of part 262144; 0: collect again), ?shot=path (the next picture)", [](const DebugServer::Params& p) {
                 if (const auto it = p.find("order"); it != p.end()) {
                     wanted_order.store(OrderFrom(it->second));
                 }
@@ -209,6 +211,12 @@ bool On() {
                 if (const auto it = p.find("birds_check"); it != p.end()) {
                     BirdRays::SetCheck(it->second == "1");
                 }
+                if (const auto it = p.find("havok"); it != p.end()) { // 1: the rows of the probe (part 262144); 0: forget them and collect again
+                    if (it->second == "0") {
+                        HavokProbe::Restart();
+                    }
+                    return HavokProbe::Dump();
+                }
                 if (const auto it = p.find("late"); it != p.end()) {
                     Late::SetBits(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 0)));
                 }
@@ -277,6 +285,9 @@ u64 FindHandler(const char* name) {
         return h;
     }
     if (const u64 h = BirdRays::FindHandler(name); h != 0) {
+        return h;
+    }
+    if (const u64 h = HavokProbe::FindHandler(name); h != 0) {
         return h;
     }
     if (const u64 h = Late::FindHandler(name); h != 0) {

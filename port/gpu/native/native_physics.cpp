@@ -20,6 +20,7 @@
 #include "native/native_physics.h"
 #include "native/native_world.h"
 #include "native/new_engine/engine.h"
+#include "native/new_engine/havok_probe.h"
 #include "native/new_engine/workers.h"
 
 namespace Core::NativePhysics {
@@ -239,7 +240,9 @@ StepInfo Step(u64 p) {
 void PhysicsUpdate(u64 p) {
     ManagerFrame(p, [p] {
         StepInfo step = Step(p);
+        NewEngine::HavokProbe::StepBegin();
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(Vcall(p, 0x60))(p, reinterpret_cast<u64>(&step));
+        NewEngine::HavokProbe::StepEnd();
         std::atomic_ref<u32>(*reinterpret_cast<u32*>(p + 0x360)).store(0);
         if (const u64 cb = R<u64>(p + 0x20); cb != 0) {
             reinterpret_cast<void(PS4_SYSV_ABI*)(u64)>(cb)(reinterpret_cast<u64>(&step));
