@@ -3849,6 +3849,29 @@
       "mode": "call",
       "handler": "new_engine_decide_whole_graph",
       "expect": "554889e541574156"
+    },
+    {
+      "name": "AnimMixBlend",
+      "ghidra": "0x1cab836",
+      "mode": "mid",
+      "handler": "new_engine_anim_mix",
+      "expect": "4883c730c4c17ac2c401"
+    },
+    {
+      "name": "AnimMixJointsLoop",
+      "ghidra": "0x1cc85e5",
+      "mode": "mid",
+      "handler": "new_engine_anim_mix_joints",
+      "dead_vectors": true,
+      "expect": "488b45c0488b75a0"
+    },
+    {
+      "name": "AnimMixJointsDone",
+      "ghidra": "0x1cc888c",
+      "mode": "mid",
+      "handler": "new_engine_anim_mix_joints_done",
+      "dead_vectors": true,
+      "expect": "4c8b75b84c8b6da0"
     }
   ]
 }

@@ -4,6 +4,7 @@
 //
 // Bit 1 (/new_engine?anim_work=bits, live): an empty table of names is not swept again (0x01361120; cheap bit 5 of the branch opus-new-engine).
 // Bit 2: the additive blend of two poses (0x01caba40), bit 4: the additive difference of two poses (the loop of 0x0160e7f0): in vector registers, two joints at a time (anim_pose.h).
+// Bit 8: the mix of two poses with one weight (0x01cab800), bit 16: with a weight for each joint (the loop of 0x01cc8510): the same way.
 
 #include "native/new_engine/anim_work.h"
 
@@ -24,7 +25,7 @@ namespace Core::NewEngine::AnimWork {
 namespace {
 using namespace Core::NativeGuest;
 
-enum Bit : u32 { EmptyNameTable = 1, AdditivePose = 2, DifferencePose = 4, AllBits = 7 };
+enum Bit : u32 { EmptyNameTable = 1, AdditivePose = 2, DifferencePose = 4, MixPose = 8, MixJointPose = 16, AllBits = 31 };
 // The switches, on a cache line of their own: nobody writes to it while the game runs
 struct alignas(64) Switches {
     std::atomic<bool> on{false}, check{false};
@@ -32,7 +33,7 @@ struct alignas(64) Switches {
 } switches;
 
 // The counters: each thread its own (one writer, no lock, no line shared), summed up in Report
-enum Counter : u32 { Checked, Differences, TablesLeft, TablesSwept, Added, AddedJoints, Subtracted, SubtractedJoints, Counters };
+enum Counter : u32 { Checked, Differences, TablesLeft, TablesSwept, Added, AddedJoints, Subtracted, SubtractedJoints, Mixed, MixedJoints, MixedEach, MixedEachJoints, Counters };
 struct alignas(64) Counts {
     std::array<std::atomic<u64>, Counters> n{};
 };
@@ -179,6 +180,86 @@ u64 PS4_SYSV_ABI DifferenceDone(GuestHooks::MidContext* c) {
     t_shadow.out = 0;
     return 0;
 }
+/// 0x01cab800(out, count, a, b, reference, weight): the joints of a mix of two poses (each argument the first joint, not the pose). Entered at 0x01cab836, behind the check for no
+/// joints: rdi, esi, rdx, rcx, r8 and xmm0 are still the arguments. Left through 0x01caba3e (pop rbx, ret). (The function's first bytes hold a branch, so it cannot be replaced whole)
+using MixFn = void(PS4_SYSV_ABI*)(u64, u32, u64, u64, u64, float);
+thread_local bool t_game_mixes = false; ///< the check calls the game's function: the hook lets it run
+u64 PS4_SYSV_ABI MixBlend(GuestHooks::MidContext* c) {
+    if (!Has(MixPose) || t_game_mixes) {
+        return 0;
+    }
+    const u64 out = c->rdi, a = c->rdx, b = c->rcx, ref = c->r8;
+    const u32 count = static_cast<u32>(c->rsi);
+    float weight;
+    std::memcpy(&weight, c->ymm[0], 4);
+    Count(Mixed);
+    Count(MixedJoints, count);
+    if (switches.check.load(std::memory_order_relaxed) && count <= MaxJoints) {
+        thread_local std::vector<u8> before, theirs;
+        auto* const joints = reinterpret_cast<u8*>(out);
+        before.assign(joints, joints + Bytes(count));
+        t_game_mixes = true;
+        reinterpret_cast<MixFn>(Global(0x01cab800))(out, count, a, b, ref, weight);
+        t_game_mixes = false;
+        theirs.assign(joints, joints + Bytes(count));
+        std::memcpy(joints, before.data(), before.size());
+        Pose::MixAll(out - 0x10, a - 0x10, b - 0x10, ref - 0x10, weight, count);
+        Count(Checked, count);
+        for (u64 i = 0; i < theirs.size(); i += 4) {
+            u32 ours_word, their_word;
+            std::memcpy(&ours_word, joints + i, 4), std::memcpy(&their_word, theirs.data() + i, 4);
+            if (ours_word != their_word) {
+                Different(MixPose, i, their_word, ours_word);
+                std::memcpy(joints, theirs.data(), theirs.size());
+                break;
+            }
+        }
+    } else {
+        Pose::MixAll(out - 0x10, a - 0x10, b - 0x10, ref - 0x10, weight, count);
+    }
+    return Global(0x01caba3e);
+}
+
+/// The loop of 0x01cc8510 with a weight for each joint, entered at 0x01cc85e5: r14 the weights' array (its data at + 0), r11d the joints, at rbp - 0x40 the context (+ 0xf0: the
+/// reference pose), - 0x48 the pose on top, - 0x50 the result, - 0x60 the pose below. Behind the loop (0x01cc8885) every register used is loaded anew
+thread_local Shadow t_mixed;
+u64 PS4_SYSV_ABI MixLoop(GuestHooks::MidContext* c) {
+    if (!Has(MixJointPose)) {
+        return 0;
+    }
+    const u32 count = static_cast<u32>(c->r11);
+    const u64 out = R<u64>(c->rbp - 0x50), a = R<u64>(c->rbp - 0x60), b = R<u64>(c->rbp - 0x48), ref = R<u64>(R<u64>(c->rbp - 0x40) + 0xf0);
+    const auto* const weights = reinterpret_cast<const float*>(R<u64>(c->r14));
+    Count(MixedEach);
+    Count(MixedEachJoints, count);
+    if (switches.check.load(std::memory_order_relaxed)) {
+        if (count <= MaxJoints) {
+            t_mixed.pose.resize(0x10 + Bytes(count));
+            std::memcpy(t_mixed.pose.data(), reinterpret_cast<const void*>(out), t_mixed.pose.size());
+            Pose::MixEach(reinterpret_cast<u64>(t_mixed.pose.data()), a, b, ref, weights, count);
+            t_mixed.out = out, t_mixed.count = count;
+        }
+        return 0;
+    }
+    Pose::MixEach(out, a, b, ref, weights, count);
+    return Global(0x01cc8885);
+}
+u64 PS4_SYSV_ABI MixDone(GuestHooks::MidContext* c) { // 0x01cc888c, also reached with no joints
+    if (t_mixed.out != 0 && t_mixed.out == R<u64>(c->rbp - 0x50)) {
+        const auto* const theirs = reinterpret_cast<const u8*>(t_mixed.out);
+        Count(Checked, t_mixed.count);
+        for (u64 i = 0x10; i < t_mixed.pose.size(); i += 4) {
+            u32 ours_word, their_word;
+            std::memcpy(&ours_word, t_mixed.pose.data() + i, 4), std::memcpy(&their_word, theirs + i, 4);
+            if (ours_word != their_word) {
+                Different(MixJointPose, i - 0x10, their_word, ours_word);
+                break;
+            }
+        }
+    }
+    t_mixed.out = 0;
+    return 0;
+}
 } // namespace
 
 void Switch(bool wanted) {
@@ -198,12 +279,16 @@ u64 FindHandler(const char* name) {
            : n == "new_engine_anim_additive"      ? reinterpret_cast<u64>(&AdditiveBlend)
            : n == "new_engine_anim_difference"    ? reinterpret_cast<u64>(&DifferenceLoop)
            : n == "new_engine_anim_difference_done" ? reinterpret_cast<u64>(&DifferenceDone)
+           : n == "new_engine_anim_mix"           ? reinterpret_cast<u64>(&MixBlend)
+           : n == "new_engine_anim_mix_joints"    ? reinterpret_cast<u64>(&MixLoop)
+           : n == "new_engine_anim_mix_joints_done" ? reinterpret_cast<u64>(&MixDone)
                                                     : 0;
 }
 nlohmann::json Report() {
     nlohmann::json j{{"on", switches.on.load()}, {"bits", switches.bits.load()}, {"checking", switches.check.load()}, {"checked", Sum(Checked)}, {"different", Sum(Differences)},
                      {"name_tables", {{"left_alone", Sum(TablesLeft)}, {"swept", Sum(TablesSwept)}}},
-                     {"additive", {{"calls", Sum(Added)}, {"joints", Sum(AddedJoints)}}}, {"difference", {{"calls", Sum(Subtracted)}, {"joints", Sum(SubtractedJoints)}}}};
+                     {"additive", {{"calls", Sum(Added)}, {"joints", Sum(AddedJoints)}}}, {"difference", {{"calls", Sum(Subtracted)}, {"joints", Sum(SubtractedJoints)}}},
+                     {"mix", {{"calls", Sum(Mixed)}, {"joints", Sum(MixedJoints)}}}, {"mix_joints", {{"calls", Sum(MixedEach)}, {"joints", Sum(MixedEachJoints)}}}};
     if (have_first.load()) {
         j["first_different"] = {first_different[0].load(), first_different[1].load(), first_different[2].load(), first_different[3].load()};
     }

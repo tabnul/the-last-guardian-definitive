@@ -28,6 +28,9 @@ struct One {
     static ANIM_INLINE V all(float a) {
         return _mm_set1_ps(a);
     }
+    static ANIM_INLINE V each(const float* w) { ///< one number a joint
+        return _mm_set1_ps(w[0]);
+    }
     static ANIM_INLINE V add(V a, V b) {
         return _mm_add_ps(a, b);
     }
@@ -79,6 +82,9 @@ struct Two {
     }
     static ANIM_INLINE V all(float a) {
         return _mm256_set1_ps(a);
+    }
+    static ANIM_INLINE V each(const float* w) { ///< one number a joint
+        return _mm256_set_m128(_mm_set1_ps(w[1]), _mm_set1_ps(w[0]));
     }
     static ANIM_INLINE V add(V a, V b) {
         return _mm256_add_ps(a, b);
@@ -263,6 +269,69 @@ ANIM_INLINE bool Difference(u64 out_pose, u64 v_pose, u64 b_pose, u64 ref_pose, 
     return true;
 }
 
+/// x + y + z + w of a * b in every lane, added as the game adds them: (x + y) + (z + w)
+template <class O>
+ANIM_INLINE typename O::V Dot(typename O::V a, typename O::V b) {
+    using V = typename O::V;
+    const V m = O::mul(a, b);
+    const V pairs = O::add(m, O::template shuffle<_MM_SHUFFLE(2, 3, 0, 1)>(m));
+    return O::template shuffle<0>(O::add(pairs, O::template shuffle<_MM_SHUFFLE(1, 0, 3, 2)>(pairs)));
+}
+/// The mix of two poses (0x01cab800, and the loop with a weight for each joint in 0x01cc8510) for joint(s) i: out = (b - a) * w + a, the rotation the short way round and normalised with one
+/// step of Newton. A channel that a or b lacks is taken from the reference; one that both lack stays as it is. False (nothing done): two joints do not have the same channels
+template <class O>
+ANIM_INLINE bool Mix(u64 out_pose, u64 a_pose, u64 b_pose, u64 ref_pose, const float* weights, u32 i) {
+    using V = typename O::V;
+    float *out[2], *ref[2];
+    const float *a[2], *b[2];
+    u32 fa[2], fb[2];
+    for (u32 k = 0; k < O::Joints; ++k) {
+        out[k] = Element(out_pose, i + k), ref[k] = Element(ref_pose, i + k);
+        a[k] = Element(a_pose, i + k), b[k] = Element(b_pose, i + k);
+        fa[k] = Flags(a[k]), fb[k] = Flags(b[k]);
+    }
+    const u32 channels = fa[0] | fb[0];
+    if constexpr (O::Joints == 2) {
+        if ((channels & 7) != ((fa[1] | fb[1]) & 7)) {
+            return false;
+        }
+    }
+    const float *pa[2], *pb[2];
+    const V w = O::each(weights);
+    const auto lerp = [w](V from, V to) __attribute__((target("avx2"))) { return O::add(O::mul(O::sub(to, from), w), from); };
+    const auto take = [&](u32 bit) {
+        for (u32 k = 0; k < O::Joints; ++k) {
+            pa[k] = fa[k] & bit ? a[k] : ref[k], pb[k] = fb[k] & bit ? b[k] : ref[k];
+        }
+    };
+    if (channels & 1) {
+        take(1);
+        const V from = O::load(pa, 0);
+        O::store(out, 0, O::template blend<8>(lerp(from, O::load(pb, 0)), from));
+    }
+    if (channels & 2) {
+        take(2);
+        const V from = O::load(pa, 4);
+        V to = O::load(pb, 4);
+        to = O::pick(to, O::bits_xor(to, O::all(-0.0f)), O::not_at_least(Dot<O>(to, from), O::all(0.0f)));
+        const V q = lerp(from, to);
+        const V len = Dot<O>(q, q);
+        const V r = O::rsqrt(len);
+        const V half = O::mul(r, O::all(-0.5f));
+        const V e = O::add(O::mul(O::mul(r, r), len), O::all(-3.0f));
+        O::store(out, 4, O::pick(O::set(0.0f, 0.0f, 0.0f, 1.0f), O::mul(O::mul(e, half), q), O::greater(len, O::all(1e-10f))));
+    }
+    if (channels & 4) {
+        take(4);
+        const V from = O::load(pa, 8);
+        O::store(out, 8, O::template blend<8>(lerp(from, O::load(pb, 8)), from));
+    }
+    for (u32 k = 0; k < O::Joints; ++k) {
+        *reinterpret_cast<u32*>(out[k] + 12) = fa[k] | fb[k];
+    }
+    return true;
+}
+
 /// The weight as both functions clamp it: the smaller of it and 1, 0 when it is below 0
 ANIM_INLINE float Weight(float weight) {
     return weight < 0.0f ? 0.0f : _mm_cvtss_f32(_mm_min_ss(_mm_set_ss(weight), _mm_set_ss(1.0f)));
@@ -294,6 +363,40 @@ __attribute__((target("avx2"))) inline void DifferenceAll(u64 out, u64 v, u64 b,
         Difference<One>(out, v, b, ref, w, i);
     }
     _mm256_zeroupper(); // (the game never clears the upper halves itself, and old SSE code pays for them)
+}
+
+/// 0x01cab800's loop: one weight for all joints (no number gives 1)
+__attribute__((target("avx2"))) inline void MixAll(u64 out, u64 a, u64 b, u64 ref, float weight, u32 count) {
+    const float one = Weight(weight);
+    const float w[2] = {one, one};
+    u32 i = 0;
+    while (i + 2 <= count) {
+        if (!Mix<Two>(out, a, b, ref, w, i)) {
+            Mix<One>(out, a, b, ref, w, i), Mix<One>(out, a, b, ref, w, i + 1);
+        }
+        i += 2;
+    }
+    if (i < count) {
+        Mix<One>(out, a, b, ref, w, i);
+    }
+    _mm256_zeroupper();
+}
+/// 0x01cc8510's loop: each joint its own weight, below 0 is 0, 1 and more is 1 (no number stays none)
+__attribute__((target("avx2"))) inline void MixEach(u64 out, u64 a, u64 b, u64 ref, const float* weights, u32 count) {
+    const auto clamp = [](float v) { return 0.0f > v ? 0.0f : v >= 1.0f ? 1.0f : v; };
+    u32 i = 0;
+    while (i + 2 <= count) {
+        const float w[2] = {clamp(weights[i]), clamp(weights[i + 1])};
+        if (!Mix<Two>(out, a, b, ref, w, i)) {
+            Mix<One>(out, a, b, ref, w, i), Mix<One>(out, a, b, ref, w + 1, i + 1);
+        }
+        i += 2;
+    }
+    if (i < count) {
+        const float w = clamp(weights[i]);
+        Mix<One>(out, a, b, ref, &w, i);
+    }
+    _mm256_zeroupper();
 }
 
 #undef ANIM_INLINE
