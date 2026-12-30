@@ -5327,7 +5327,7 @@ nlohmann::json LanesReport(bool full) {
         }
         return j;
     };
-    nlohmann::json out{{"on", Lanes::On()}, {"side", list(Lanes::c_side)}, {"main", list(Lanes::c_main)}, {"parcels", c_aside_parcels.load()}, {"waits_main", c_aside_waits.load()},
+    nlohmann::json out{{"on", Lanes::On()}, {"choice", Core::TestDelay::CardAutoJson()}, {"side", list(Lanes::c_side)}, {"main", list(Lanes::c_main)}, {"parcels", c_aside_parcels.load()}, {"waits_main", c_aside_waits.load()},
                        {"cuts_main", Lanes::c_cuts_main.load()}, {"cuts_side", Lanes::c_cuts_side.load()}, {"unsaid", Lanes::c_unsaid.load()}, {"kept_for_uploads", Lanes::c_uploads.load()},
                        {"passes_wait", Lanes::c_passes_wait.load()}, {"wave_checked", c_wave_checked.load()}, {"wave_missing", c_wave_missing.load()}, {"planner_ms", static_cast<double>(Lanes::c_ns.load()) / 1e6}, {"side_card_ms", static_cast<double>(sides[0].gpu_ns.load() + sides[1].gpu_ns.load()) / 1e6}, {"parcels_1", sides[0].parcels.load()}, {"parcels_2", sides[1].parcels.load()}, {"waves", c_waves.load()}, {"card_ms_1", static_cast<double>(sides[0].gpu_ns.load()) / 1e6}, {"card_ms_2", static_cast<double>(sides[1].gpu_ns.load()) / 1e6},
                        {"side_card_parcels", sides[0].gpu_timed.load() + sides[1].gpu_timed.load()}, {"submissions", c_r4a_submissions.load()},

@@ -4,6 +4,8 @@
 #include <atomic>
 #include <string>
 
+#include <nlohmann/json_fwd.hpp>
+
 #include "common/types.h"
 
 /// Sensitivity test switches (skill perf-leads, 2026-12-01; causal profiling in the style of Coz). Each adds a fixed amount of work to ONE part of the frame:
@@ -157,6 +159,10 @@ inline std::atomic<bool> doorbell_old_lock{false};
 [[nodiscard]] bool PostQueue();
 /// /test_delay?card_lanes=0|1: the light tasks on a lane of their own beside the drawing (issue 91); without it TLG_CARD_LANES decides, which also has to be 1 at the start
 [[nodiscard]] bool CardLanes();
+/// TLG_CARD_LANES=1, /test_delay?card_lanes=auto: the lanes are on while the card is the limit. A graphics submit of the game (made at `made_ns`) is finished on the card: when that takes about
+/// as long as a picture, the card is behind all the time (measured: 99 % at 4K with and without the lanes, 54 and 28 % at 1080p where the processor is the limit and the lanes only cost)
+void CardFinished(u64 made_ns, u64 done_ns);
+[[nodiscard]] nlohmann::json CardAutoJson();
 /// /test_delay?card_waves=0|1 (default 1): a side lane's jobs in waves instead of in the order of the calls, and a scratch of its own for each body's normals
 [[nodiscard]] bool CardWaves();
 /// /test_delay?card_parts=N (default 7), to see what each part costs: 1 the picture effects in front of the shadows, 2 side lane 1, 4 side lane 2; without its bit a part's jobs stay in the drawing lane

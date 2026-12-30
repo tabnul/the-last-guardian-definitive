@@ -118,7 +118,9 @@ std::atomic<bool> post_queue{[] { const char* e = std::getenv("TLG_VKB_POST_QUEU
 std::atomic<bool> post_queue_no_labels{false};
 std::atomic<bool> card_waves{true};
 std::atomic<int> card_parts{7};
-std::atomic<bool> card_lanes{[] { const char* e = std::getenv("TLG_CARD_LANES"); return e != nullptr && e[0] == '1'; }()};
+std::atomic<bool> card_lanes{[] { const char* e = std::getenv("TLG_CARD_LANES"); return e != nullptr && e[0] == '3'; }()};
+std::atomic<bool> card_auto{[] { const char* e = std::getenv("TLG_CARD_LANES"); return e != nullptr && e[0] == '1'; }()};
+std::atomic<u64> c_card_on{0}, c_card_off{0}, card_behind_pct{0};
 std::atomic<bool> post_queue_check{[] { const char* e = std::getenv("TLG_VKB_POST_QUEUE_CHECK"); return e != nullptr && e[0] == '1'; }()};
 std::atomic<int> compute_thread{-1};
 // how long (pause instructions) a thread of ours looks for work before it sleeps
@@ -765,7 +767,10 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
         card_parts.store(std::atoi(it->second.c_str()), std::memory_order_relaxed);
     }
     if (const auto it = p.find("card_lanes"); it != p.end()) {
-        card_lanes.store(it->second == "1", std::memory_order_relaxed);
+        card_auto.store(it->second == "auto", std::memory_order_relaxed);
+        if (it->second != "auto") {
+            card_lanes.store(it->second == "1", std::memory_order_relaxed);
+        }
     }
     if (const auto it = p.find("post_queue_no_labels"); it != p.end()) {
         post_queue_no_labels.store(it->second == "1", std::memory_order_relaxed);
@@ -1710,6 +1715,49 @@ bool CardWaves() {
 }
 int CardParts() {
     return card_parts.load(std::memory_order_relaxed);
+}
+nlohmann::json CardAutoJson() {
+    return {{"auto", card_auto.load()}, {"lanes", card_lanes.load()}, {"behind_pct", card_behind_pct.load()}, {"switched_on", c_card_on.load()}, {"switched_off", c_card_off.load()}};
+}
+void CardFinished(u64 made_ns, u64 done_ns) {
+    static u64 first = 0, behind = 0;
+    static u32 pictures = 0, same = 0;
+    static u32 patience = 8, since_off = ~0u; ///< windows of 32 pictures
+    if (first == 0 || made_ns < first || made_ns - first > 2'000'000'000ull) { // (the first one, or a loading screen between)
+        first = made_ns, behind = 0, pictures = 0, same = 0;
+        return;
+    }
+    behind += done_ns - made_ns;
+    if (++pictures < 32) {
+        return;
+    }
+    const u64 pct = behind * 100 / std::max<u64>(made_ns - first, 1);
+    first = made_ns, behind = 0, pictures = 0;
+    card_behind_pct.store(pct, std::memory_order_relaxed);
+    if (!card_auto.load(std::memory_order_relaxed)) {
+        same = 0, patience = 8, since_off = ~0u;
+        return;
+    }
+    const auto turn = [](bool on) {
+        same = 0;
+        card_lanes.store(on, std::memory_order_relaxed);
+        (on ? c_card_on : c_card_off).fetch_add(1, std::memory_order_relaxed);
+    };
+    if (!card_lanes.load(std::memory_order_relaxed)) {
+        since_off += since_off != ~0u ? 1u : 0u;
+        same = pct >= 80 ? same + 1 : 0;
+        if (same >= 3) {
+            patience = since_off <= 6 ? std::min(patience * 2, 256u) : 8u; // (needed again at once: the next look comes later)
+            turn(true);
+        }
+        return;
+    }
+    // With the lanes the card may get ahead because of them, or because it has little to do: only a look without them tells
+    same = pct < 50 ? same + 1 : 0;
+    if (same >= patience) {
+        since_off = 0;
+        turn(false);
+    }
 }
 bool CardLanes() {
     return card_lanes.load(std::memory_order_relaxed);

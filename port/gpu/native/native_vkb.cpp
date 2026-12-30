@@ -555,6 +555,10 @@ void CompletionThread() {
             const u32 k = job.graphics ? 0 : 1;
             c_latency_us[k].fetch_add(us, std::memory_order_relaxed);
             c_latency_n[k].fetch_add(1, std::memory_order_relaxed);
+            if (job.graphics) {
+                const u64 made = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(job.made.time_since_epoch()).count());
+                Core::TestDelay::CardFinished(made, made + us * 1000);
+            }
             if (us > c_latency_max_us[k].load(std::memory_order_relaxed)) {
                 c_latency_max_us[k].store(us, std::memory_order_relaxed);
             }

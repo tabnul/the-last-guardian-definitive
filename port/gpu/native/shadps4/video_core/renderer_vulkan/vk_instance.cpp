@@ -432,7 +432,7 @@ bool Instance::CreateDevice() {
             buffer_families = {queue_family_index, question_family};
             const char* effects = std::getenv("TLG_VKB_POST_QUEUE");
             const char* lanes = std::getenv("TLG_CARD_LANES"); // (issue 91: the side lane runs on it)
-            has_effects_queue = has_question_queue && ((effects != nullptr && effects[0] == '1') || (lanes != nullptr && (lanes[0] == '1' || lanes[0] == '2'))) && family_properties[question_family].queueCount >= 3;
+            has_effects_queue = has_question_queue && ((effects != nullptr && effects[0] == '1') || (lanes != nullptr && (lanes[0] >= '1' && lanes[0] <= '3'))) && family_properties[question_family].queueCount >= 3;
             LOG_INFO(Render_Vulkan, "Lane for the physics question: {}", has_question_queue ? fmt::format("queue family {}", question_family) : std::string("none on this card"));
             // The question is about 0.1 ms of work, but it stands behind the picture on the card for much longer. A lane before the others: the card's scheduler takes it first
             const char* before = std::getenv("TLG_VKB_QUESTION_PRIORITY");
