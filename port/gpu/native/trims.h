@@ -21,7 +21,7 @@
 #include <cstdlib>
 #include <thread>
 #include <immintrin.h>
-// Copies (4096, off): constant buffers written the direct way (as 2048) with no locked instruction between the copy and its own end, on whole 64 byte lines.
+// Copies (4096, off): constant buffers written by our code (the compute context's function, every caller) with no locked instruction between the copy and the end, on whole 64 byte lines.
 namespace Core::Trims {
 // Bit 1024 (not in the default): memory the drawing thread is about to need is fetched while it works on what comes before (motion history, particle groups), and a pass that goes
 // to a worker takes only the words of the context with it that a draw reads (21 of 78 KB; finished draws need no copy of the render device either).

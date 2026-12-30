@@ -2214,37 +2214,49 @@ bool ConstantsDirect(u64 ctx, u64 buffer, u64 source) {
     W<u64>(buffer + 0x160, copies ? early : versions.fetch_add(1));
     return true;
 }
+/// (test, with FlatCheck) after ConstantsDirect: the engine's own function writes the same buffer again (its result stays) and the two are compared
+void CheckConstants(u64 ctx, u64 buffer, u64 source) {
+    static const u64 original = Core::GuestHooks::OriginalEntry("ComputeUpdateSubresource"); // (the function itself: the hook would write it our way again)
+    if (original == 0) {
+        return;
+    }
+    NoteSameAsBefore(buffer, source);
+    const auto block_of = [&] { return u64{R<u32>(buffer + 0x60)} | (u64{R<u32>(buffer + 0x64) & 0xfffu} << 32); };
+    const u64 ours = block_of();
+    const std::array<u32, 3> words{R<u32>(buffer + 0x2c), R<u32>(buffer + 0x68), R<u32>(buffer + 0x6c)};
+    const u64 version = R<u64>(buffer + 0x160);
+    const u32 high = R<u32>(buffer + 0x64) & ~0xfffu, size = R<u32>(buffer + 0x180);
+    reinterpret_cast<Update7>(original)(ctx, buffer, 0, 0, source, 0, 0);
+    const u64 theirs = block_of();
+    const bool same = words == std::array<u32, 3>{R<u32>(buffer + 0x2c), R<u32>(buffer + 0x68), R<u32>(buffer + 0x6c)} && (R<u32>(buffer + 0x64) & ~0xfffu) == high &&
+                      R<u64>(buffer + 0x160) > version && ours != theirs && std::memcmp(reinterpret_cast<const void*>(ours), reinterpret_cast<const void*>(theirs), size) == 0;
+    constants_checked.fetch_add(1);
+    if (!same && std::memcmp(reinterpret_cast<const void*>(ours), reinterpret_cast<const void*>(source), size) != 0) {
+        constants_source_moved.fetch_add(1); // (the game itself wrote the source between the two copies: neither of them is wrong)
+    } else if (!same) {
+        constants_different.fetch_add(1);
+        LOG_ERROR(Render_Vulkan, "direct constants: {} bytes, block {:#x} against {:#x}, words {:#x} {:#x} {:#x} against {:#x} {:#x} {:#x}, + 0x64 {:#x} against {:#x}, version {} then {}", size, ours,
+                  theirs, words[0], words[1], words[2], R<u32>(buffer + 0x2c), R<u32>(buffer + 0x68), R<u32>(buffer + 0x6c), high, R<u32>(buffer + 0x64) & ~0xfffu, version,
+                  R<u64>(buffer + 0x160));
+    }
+}
+} // namespace
+bool PlainConstantsWrite(u64 ctx, u64 buffer, u64 source) {
+    if (!ConstantsDirect(ctx, buffer, source)) {
+        constants_not_plain.fetch_add(1);
+        return false;
+    }
+    constants_direct.fetch_add(1);
+    if (Core::Trims::On(Core::Trims::FlatCheck)) {
+        CheckConstants(ctx, buffer, source);
+    }
+    return true;
+}
+namespace {
 /// The draw context's UpdateSubresource (virtual + 0xd0) of a whole buffer from `source`.
 void UpdateBuffer(u64 ctx, u64 buffer, u64 source) {
-    const auto engine = [&] { reinterpret_cast<Update7>(R<u64>(R<u64>(ctx) + 0xd0))(ctx, buffer, 0, 0, source, 0, 0); };
-    if (!Core::Trims::On(Core::Trims::DirectConstants | Core::Trims::Copies)) {
-        engine();
-    } else if (!ConstantsDirect(ctx, buffer, source)) {
-        constants_not_plain.fetch_add(1);
-        engine();
-    } else {
-        constants_direct.fetch_add(1);
-        if (Core::Trims::On(Core::Trims::FlatCheck)) { // test: the engine's function writes the same buffer again (its result stays)
-            NoteSameAsBefore(buffer, source);
-            const auto block_of = [&] { return u64{R<u32>(buffer + 0x60)} | (u64{R<u32>(buffer + 0x64) & 0xfffu} << 32); };
-            const u64 ours = block_of();
-            const std::array<u32, 3> words{R<u32>(buffer + 0x2c), R<u32>(buffer + 0x68), R<u32>(buffer + 0x6c)};
-            const u64 version = R<u64>(buffer + 0x160);
-            const u32 high = R<u32>(buffer + 0x64) & ~0xfffu, size = R<u32>(buffer + 0x180);
-            engine();
-            const u64 theirs = block_of();
-            const bool same = words == std::array<u32, 3>{R<u32>(buffer + 0x2c), R<u32>(buffer + 0x68), R<u32>(buffer + 0x6c)} && (R<u32>(buffer + 0x64) & ~0xfffu) == high &&
-                              R<u64>(buffer + 0x160) > version && ours != theirs && std::memcmp(reinterpret_cast<const void*>(ours), reinterpret_cast<const void*>(theirs), size) == 0;
-            constants_checked.fetch_add(1);
-            if (!same && std::memcmp(reinterpret_cast<const void*>(ours), reinterpret_cast<const void*>(source), size) != 0) {
-                constants_source_moved.fetch_add(1); // (the game itself wrote the source between the two copies: neither of them is wrong)
-            } else if (!same) {
-                constants_different.fetch_add(1);
-                LOG_ERROR(Render_Vulkan, "direct constants: {} bytes, block {:#x} against {:#x}, words {:#x} {:#x} {:#x} against {:#x} {:#x} {:#x}, + 0x64 {:#x} against {:#x}, version {} then {}", size, ours,
-                          theirs, words[0], words[1], words[2], R<u32>(buffer + 0x2c), R<u32>(buffer + 0x68), R<u32>(buffer + 0x6c), high, R<u32>(buffer + 0x64) & ~0xfffu, version,
-                          R<u64>(buffer + 0x160));
-            }
-        }
+    if (!Core::Trims::On(Core::Trims::DirectConstants) || !PlainConstantsWrite(ctx, buffer, source)) {
+        reinterpret_cast<Update7>(R<u64>(R<u64>(ctx) + 0xd0))(ctx, buffer, 0, 0, source, 0, 0);
     }
     if (Core::Vkb::On()) {
         Core::Vkb::Compute::NoteConstants(buffer, source);
