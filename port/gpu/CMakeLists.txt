@@ -269,6 +269,8 @@ target_compile_definitions(tlggpu PRIVATE TLG_PORT=1) # VKB: native code shared 
 # VKB: the backend's per game files, built in (native/native_builtin_data.cpp; a file in the user's custom_configs overrides them)
 target_compile_definitions(tlggpu PRIVATE TLG_VKB_HOOKS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/native/data/CUSA03627.hooks.json"
     TLG_VKB_LUA_PATCHES_PATH="${CMAKE_CURRENT_SOURCE_DIR}/native/data/CUSA03627.lua_patches.json")
+# Every script command is a function of its own there; a frame pointer would cost each of them four instructions.
+set_source_files_properties(native/new_engine/script_machine.cpp PROPERTIES COMPILE_OPTIONS -fomit-frame-pointer)
 set_source_files_properties(native/native_builtin_data.cpp PROPERTIES OBJECT_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/native/data/CUSA03627.hooks.json;${CMAKE_CURRENT_SOURCE_DIR}/native/data/CUSA03627.lua_patches.json")
 # The Xbox pad of the button hints and the Controls screens (scripts/make_xbox_pad.py,
