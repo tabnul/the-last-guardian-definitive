@@ -291,6 +291,16 @@ public:
         return vk13_features.subgroupSizeControl && vk13_props.maxSubgroupSize >= 64;
     }
 
+    /// The subgroup size to ask for in the game's compute shaders, 0 = leave it to the driver. Without 64 lanes the translated code counts on exactly 32
+    /// (lower_wave64_pass.cpp), and a driver that also has smaller sizes (Intel: 8 or 16 to 32) may pick one of those (issue 205).
+    u32 RequiredComputeSubgroupSize() const {
+        if (IsSubgroupSize64Supported()) {
+            return 64;
+        }
+        const bool can_ask = vk13_features.subgroupSizeControl && (vk13_props.requiredSubgroupSizeStages & vk::ShaderStageFlagBits::eCompute);
+        return can_ask && vk13_props.minSubgroupSize < 32 && vk13_props.maxSubgroupSize >= 32 ? 32 : 0;
+    }
+
     /// Returns true when VK_KHR_workgroup_memory_explicit_layout is supported.
     bool IsWorkgroupMemoryExplicitLayoutSupported() const {
         return workgroup_memory_explicit_layout &&

@@ -408,9 +408,9 @@ void Compile(u64 ctx, u64 shader, Variant& v) {
                                                      .bindingCount = static_cast<u32>(bindings.size()), .pBindings = bindings.data()}).value;
     const vk::PushConstantRange push{.stageFlags = vk::ShaderStageFlagBits::eCompute, .offset = 0, .size = sizeof(Core::Program::PushData)};
     v.pipeline_layout = device.createPipelineLayout({.setLayoutCount = 1, .pSetLayouts = &v.set_layout, .pushConstantRangeCount = 1, .pPushConstantRanges = &push}).value;
-    const vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo subgroup{.requiredSubgroupSize = 64};
+    const vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo subgroup{.requiredSubgroupSize = instance->RequiredComputeSubgroupSize()};
     const vk::ComputePipelineCreateInfo ci{
-        .stage = {.pNext = instance->IsSubgroupSize64Supported() ? &subgroup : nullptr, .stage = vk::ShaderStageFlagBits::eCompute, .module = v.module, .pName = "main"},
+        .stage = {.pNext = subgroup.requiredSubgroupSize != 0 ? &subgroup : nullptr, .stage = vk::ShaderStageFlagBits::eCompute, .module = v.module, .pName = "main"},
         .layout = v.pipeline_layout,
     };
     const auto [result, pipeline] = device.createComputePipeline(VK_NULL_HANDLE, ci);
