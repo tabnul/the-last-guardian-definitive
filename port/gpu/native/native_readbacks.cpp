@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Engine ownership plan A11: see native_readbacks.h. Written from the engine's code read in Ghidra (no decompiler output copied).
 
+#include "native/native_answer_trace.h"
 #include "native/native_intrin.h"
 #include <xmmintrin.h>
 
@@ -17,6 +18,7 @@
 #include <vector>
 #include <nlohmann/json.hpp>
 
+#include "native/native_answer_trace.h"
 #include "native/native_c_path.h"
 #include "native/native_draw.h"
 #include "native/native_hooks.h"
@@ -331,12 +333,20 @@ private:
     mutable u64 records_ = 0, past_live_ = 0, other_live_ = 0;
 };
 
+thread_local Core::AnswerTrace::Read* t_read = nullptr; ///< answer trace: this pass's record
+void Stamp(std::atomic<u64> Core::AnswerTrace::Read::*at) {
+    if (t_read != nullptr) [[unlikely]] {
+        (t_read->*at).store(Core::AnswerTrace::NowNs());
+    }
+}
+
 void ReaderBody(u64 rd, u64 frame, Sink& sink, StackMirror& stack) {
     if (!sink.dry && R<u64>(rd + 0x2c0) != 0) {
         Call1(0x02473180, R<u64>(rd + 0x2c0)); // the CPU waits the async queue's label
         W<u64>(R<u64>(rd + 0x2c0), 0x11);
         Call1(0x0246e8e0, R<u64>(R<u64>(R<u64>(Global(RenderDevice)) + 0x2c8) + 0x30258)); // a new async batch
     }
+    Stamp(&Core::AnswerTrace::Read::waited);
     const ReaderCopies copies = TakeCopies(); // issue 295: after the label wait, once for the three families
     u64 result = R<u64>(frame + 0x31e90);
     // block 1: the ray hits (0x70-byte records, at most 0x400) into each group's list (+ 0x58, 0x80-byte entries)
@@ -410,6 +420,7 @@ void ReaderBody(u64 rd, u64 frame, Sink& sink, StackMirror& stack) {
         }
         result = R<u64>(frame + 0x31e90);
     }
+    Stamp(&Core::AnswerTrace::Read::rays_done);
     // block 2: the box hits (0x90-byte records, at most 0x2000) into each group's list (+ 0x48, 0xc0-byte entries)
     if (R<u32>(frame + 0x31e68) != 0) {
         const u64 table = frame + 0x31e60;
@@ -469,6 +480,7 @@ void ReaderBody(u64 rd, u64 frame, Sink& sink, StackMirror& stack) {
             }
         }
     }
+    Stamp(&Core::AnswerTrace::Read::boxes_done);
     // block 3: the item group (FrameData + 0x31e48): the index list's records into the groups' items, the nearest hits, the item hits
     if (R<u32>(frame + 0x31e50) != 0) {
         result = R<u64>(frame + 0x31e90);
@@ -666,7 +678,20 @@ u64 PS4_SYSV_ABI StagingReader(u64 device, u64 frame, u64, u64, u64, u64, u64, u
         return 0;
     }
     Sink sink;
+    if (Core::AnswerTrace::On()) [[unlikely]] {
+        t_read = &Core::AnswerTrace::reads[Core::AnswerTrace::read_count.fetch_add(1) % Core::AnswerTrace::reads.size()];
+        t_read->done.store(0), t_read->waited.store(0), t_read->rays_done.store(0), t_read->boxes_done.store(0);
+        t_read->collect.store(Core::AnswerTrace::collect_at.load()), t_read->enter.store(Core::AnswerTrace::NowNs());
+    }
+    const u64 rays0 = sr_rays.load(std::memory_order_relaxed), boxes0 = sr_boxes.load(std::memory_order_relaxed), items0 = sr_items.load(std::memory_order_relaxed);
     ReaderBody(device, frame, sink, mirror);
+    if (t_read != nullptr) [[unlikely]] {
+        t_read->rays.store(static_cast<u32>(sr_rays.load(std::memory_order_relaxed) - rays0));
+        t_read->boxes.store(static_cast<u32>(sr_boxes.load(std::memory_order_relaxed) - boxes0));
+        t_read->items.store(static_cast<u32>(sr_items.load(std::memory_order_relaxed) - items0));
+        Stamp(&Core::AnswerTrace::Read::done);
+        t_read = nullptr;
+    }
     sr_calls.fetch_add(1, std::memory_order_relaxed);
     return 1;
 }

@@ -41,6 +41,18 @@ struct Asked {
 inline std::array<Asked, Kept> asked{};
 inline std::atomic<u64> asked_count{0};
 
+// ---- the two ends of a question's step (30 December 2026): the game's task that asks, and our reader that turns the answer into the game's records ----
+struct Ask { ///< DelayPostPhysicsComputeFrame: the game records its question between these two
+    std::atomic<u64> begin{0}, end{0};
+};
+struct Read { ///< the reader (01c4c570, ours): entered, the label seen, each list family done
+    std::atomic<u64> collect{0}, enter{0}, waited{0}, rays_done{0}, boxes_done{0}, done{0};
+    std::atomic<u32> rays{0}, boxes{0}, items{0};
+};
+inline std::array<Ask, 64> asks{};
+inline std::array<Read, 64> reads{};
+inline std::atomic<u64> ask_count{0}, read_count{0}, collect_at{0}; ///< collect_at: the task DelayPostPhysicsCollectComputeResults began
+
 inline void NoteSent(u64 value, u64 stage_bytes) {
     Sent& s = sent[value % Kept];
     s.first.store(0), s.unit.store(0), s.end.store(0), s.stage_first.store(0), s.stage_end.store(0), s.stage_bytes.store(stage_bytes);

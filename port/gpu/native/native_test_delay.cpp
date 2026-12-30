@@ -1210,6 +1210,18 @@ void RegisterEndpoint() {
                                 {"told", a.told.load()}, {"card_first", s.first.load()}, {"card_unit", s.unit.load()}, {"card_end", s.end.load()}, {"card_before_first", b.first.load()},
                                 {"card_before_end", b.end.load()}, {"before_sent", b.sent.load()}, {"jobs", s.jobs.load()}, {"jobs_before_unit", s.jobs_before_unit.load()}, {"stage_first", s.stage_first.load()}, {"stage_end", s.stage_end.load()}, {"buffers", s.stage_bytes.load()}});
             }
+            nlohmann::json asks = nlohmann::json::array(), reads = nlohmann::json::array(); // (the question's two ends)
+            for (const T::Ask& a : T::asks) {
+                if (a.end.load() != 0) {
+                    asks.push_back({{"begin", a.begin.load()}, {"end", a.end.load()}});
+                }
+            }
+            for (const T::Read& r : T::reads) {
+                if (r.done.load() != 0) {
+                    reads.push_back({{"collect", r.collect.load()}, {"enter", r.enter.load()}, {"waited", r.waited.load()}, {"rays_done", r.rays_done.load()}, {"boxes_done", r.boxes_done.load()}, {"done", r.done.load()},
+                                     {"rays", r.rays.load()}, {"boxes", r.boxes.load()}, {"items", r.items.load()}});
+                }
+            }
             nlohmann::json shared = nlohmann::json::array(), works = nlohmann::json::object();
             const std::scoped_lock lock{T::uses_mutex};
             for (const auto& [k, f] : T::shared_uses) {
@@ -1226,7 +1238,7 @@ void RegisterEndpoint() {
                     card.push_back({{"shader", fmt::format("{:x}", c.tag)}, {"work", c.work}, {"seen", c.seen}, {"waits", c.waits}, {"ns", c.seen != 0 ? c.ns / c.seen : 0}});
                 }
             }
-            return {{"card_jobs", card}, {"asked", T::asked_count.load()}, {"questions", list}, {"question_first", Core::Vkb::Stream::QuestionReport()}, {"shared", shared}, {"uses", {{"questions", T::uses_questions}, {"nothing_shared_in_its_submission", T::uses_clean}, {"nothing_shared_4_back", T::uses_clean_all}, {"physics_uses_by_work", works}}}};
+            return {{"asks", asks}, {"reads", reads}, {"card_jobs", card}, {"asked", T::asked_count.load()}, {"questions", list}, {"question_first", Core::Vkb::Stream::QuestionReport()}, {"shared", shared}, {"uses", {{"questions", T::uses_questions}, {"nothing_shared_in_its_submission", T::uses_clean}, {"nothing_shared_4_back", T::uses_clean_all}, {"physics_uses_by_work", works}}}};
         });
         Core::DebugServer::Register("/slot_blocks", "the frame's copies of the object constants (slot_blocks.h, /test_delay?slot_vram=0|1&slot_check=0|1): where they lie, what the check found",
                                     [](const Core::DebugServer::Params&) { return Core::NativeDraw::SlotBlocksReport(); });
