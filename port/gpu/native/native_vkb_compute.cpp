@@ -2088,7 +2088,7 @@ std::atomic<bool> auto_on{false};
 std::atomic<u32> auto_busy{0}; ///< the last look, percent
 std::atomic<u64> auto_changes{0};
 u32 WantedMode() {
-    static const u32 env = [] { const char* e = std::getenv("TLG_VKB_COMPUTE_THREAD"); return e != nullptr && e[0] >= '0' && e[0] <= '3' ? static_cast<u32>(e[0] - '0') : ModeAuto; }();
+    static const u32 env = [] { const char* e = std::getenv("TLG_VKB_COMPUTE_THREAD"); return e != nullptr && e[0] >= '0' && e[0] <= '3' ? static_cast<u32>(e[0] - '0') : std::thread::hardware_concurrency() >= 12 ? ModeAuto : 0u; }(); // (few processor threads: no thread more)
     const int live = Core::TestDelay::ComputeThread();
     return live >= 0 ? std::min<u32>(static_cast<u32>(live), ModeAuto) : env;
 }
