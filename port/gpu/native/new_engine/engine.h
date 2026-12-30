@@ -37,10 +37,11 @@ enum class Part : u32 {
     Late = 8192, ///< what runs after the physics and the culling (late_tasks.cpp; being built, off)
     Waits = 16384,    ///< waits inside a step that are longer than what is waited for (waits.cpp; off)
     Birds = 32768,    ///< the bird head's ray trace and segment lists in more portions (bird_rays.cpp; off)
+    AfterPhysics = 65536, ///< a character's step after the physics (after_physics.cpp; being built, off)
     Lean = 131072,    ///< the small walks around the physics on the calling thread: no job, no sleeper woken, no wait (native_physics.cpp; off)
     HavokProbe = 262144, ///< which tasks Havok's queue runs, when and after which (havok_probe.cpp; only looks, off)
 };
-constexpr u32 AllParts = 2037 | 4096 | 8192 | 16384 | 32768 | 131072, UsualParts = 1509 | 512 | 4096 | 8192 | 16384;
+constexpr u32 AllParts = 2037 | 4096 | 8192 | 16384 | 32768 | 65536 | 131072, UsualParts = 1509 | 512 | 4096 | 8192 | 16384;
 /// On, and this part of it as well (TLG_NE_PARTS, /new_engine?parts=bits; UsualParts by default). A change counts from the next step on
 [[nodiscard]] bool Has(Part part);
 /// TLG_NEW_ENGINE=1 was set. Only then the hooks with a "new_engine_" handler are made: without it nothing of this costs anything

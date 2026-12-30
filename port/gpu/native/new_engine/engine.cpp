@@ -22,6 +22,7 @@
 #include "native/native_physics.h"
 #include "native/native_scene_draw.h"
 #include "native/new_engine/ai_work.h"
+#include "native/new_engine/after_physics.h"
 #include "native/new_engine/anim_work.h"
 #include "native/new_engine/waits.h"
 #include "native/new_engine/bird_rays.h"
@@ -99,6 +100,7 @@ u64 PS4_SYSV_ABI RunGraph(u64 system, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u6
     HavokProbe::Switch(Has(Part::HavokProbe));
     Modules::Switch(Has(Part::Modules));
     Late::Switch(Has(Part::Late));
+    AfterPhysics::Switch(Has(Part::AfterPhysics));
     const u64 from = StepNs();
     in_step.store(true, std::memory_order_seq_cst);
     Plan::Begin(system);
@@ -224,6 +226,12 @@ bool On() {
                 if (const auto it = p.find("late_check"); it != p.end()) {
                     Late::SetCheck(it->second == "1");
                 }
+                if (const auto it = p.find("after"); it != p.end()) {
+                    AfterPhysics::SetBits(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 0)));
+                }
+                if (const auto it = p.find("after_check"); it != p.end()) {
+                    AfterPhysics::SetCheck(it->second == "1");
+                }
                 if (const auto it = p.find("material_check"); it != p.end()) {
                     Materials::SetCheck(it->second == "1");
                 }
@@ -294,6 +302,9 @@ u64 FindHandler(const char* name) {
     if (const u64 h = Late::FindHandler(name); h != 0) {
         return h;
     }
+    if (const u64 h = AfterPhysics::FindHandler(name); h != 0) {
+        return h;
+    }
     return Positions::FindHandler(name);
 }
 nlohmann::json Report() {
@@ -312,6 +323,7 @@ nlohmann::json Report() {
     j["birds"] = BirdRays::Report();
     j["lean"] = NativePhysics::LeanReport();
     j["late"] = Late::Report();
+    j["after_physics"] = AfterPhysics::Report();
     return j;
 }
 
