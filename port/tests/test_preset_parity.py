@@ -138,6 +138,7 @@ class LaptopPreset(unittest.TestCase):
         start = dict(ini)
         ini.update(preset_share.enter_laptop(settings, ini))
         self.assertTrue(preset_share.on_laptop(settings, ini))
+        self.assertIs(settings['vsync'], False)
         ini.update(preset_share.enter_laptop(settings, ini))  # picked twice: the first memory stays
         back, gone = preset_share.leave_laptop(settings, ini)
         ini = {k: v for k, v in {**ini, **back}.items() if k not in gone}

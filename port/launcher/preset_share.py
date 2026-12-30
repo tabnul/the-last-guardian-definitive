@@ -73,14 +73,15 @@ GAME_LOWEND = {**GAME_STOCK, 'shadow_distance': '50', 'shadow_lite': '1',
 LAPTOP_NAME = 'Laptop'
 GAME_LAPTOP = {**GAME_STOCK, 'dlaa': '1', 'shadow_scale': '0', 'shadow_distance': '50', 'shadow_lite': '1', 'shadow_stagger': '1',
                'motion_blur': '0', 'dof': '0', 'ssao': '0', 'ssr': '0', 'feather_count': '50', 'fog_detail': '50'}
-LAPTOP_SETTINGS = {'resolution': '1280x720', 'frame_rate': '30', 'renderer': 'vulkan'}
+# VSync off: with it a picture that misses its moment waits a whole screen beat more; on a Ryzen 4700U a third of the frame rate was lost.
+LAPTOP_SETTINGS = {'resolution': '1280x720', 'frame_rate': '30', 'renderer': 'vulkan', 'vsync': False}
 LAPTOP_INI = {**GAME_LAPTOP, 'aa_row': '1', 'upscaler': 'fsr3', 'preset': '3', 'frame_generation': '0'}
 BEFORE_LAPTOP = 'before_laptop'  # launcher settings key: {'settings': {...}, 'ini': {key: value or None}}
 
 
 def on_laptop(settings, ini):
     """The Laptop 720p entry is set up."""
-    return all(str(settings.get(k)) == v for k, v in LAPTOP_SETTINGS.items()) and game_preset_matches(ini, GAME_LAPTOP) and \
+    return all(str(settings.get(k)) == str(v) for k, v in LAPTOP_SETTINGS.items()) and game_preset_matches(ini, GAME_LAPTOP) and \
         all(str(ini.get(k)) == v for k, v in LAPTOP_INI.items() if k not in GAME_LAPTOP)
 
 
@@ -99,8 +100,10 @@ def leave_laptop(settings, ini):
     if not saved:
         return {}, ()
     for k, v in LAPTOP_SETTINGS.items():
-        if str(settings.get(k)) == v and saved['settings'].get(k) is not None:
-            settings[k] = saved['settings'][k]
+        if str(settings.get(k)) == str(v):
+            settings.pop(k)  # (none before: the launcher's default counts again)
+            if saved['settings'].get(k) is not None:
+                settings[k] = saved['settings'][k]
     still = [k for k, v in LAPTOP_INI.items() if str(ini.get(k)) == v]
     return {k: saved['ini'][k] for k in still if saved['ini'].get(k) is not None}, tuple(k for k in still if saved['ini'].get(k) is None)
 
