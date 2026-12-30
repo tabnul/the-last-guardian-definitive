@@ -314,12 +314,14 @@ rate. At a steady 30 FPS nothing is changed.
 | Graphics card | System | Settings | FPS |
 |---|---|---|---|
 | RTX 5090 | CachyOS, Windows 11 | 3840x1600, DLAA | 140-200 |
-| RTX 4090 | Windows | 4K | mostly above 100 |
-| RX 9070 XT | SteamOS, Windows 11 | | 60-100 |
-| RX 9060 XT | SteamOS, Windows 11 | 1920x1080, FSR 4 AA | 60-100 |
+| RTX 4090 | Windows | 4K | mostly above 130 * |
+| RX 9070 XT | SteamOS, Windows 11 | | 80-140 * |
+| RX 9060 XT | SteamOS, Windows 11 | 1920x1080, FSR 4 AA | 80-140 * |
 | RX 6600 | SteamOS | 1920x1080, FSR 3.1 AA, 60 FPS cap | mostly 60 |
 | RX 580 | Windows | 1920x1080 | steady 30 (capped) in the starting area; not measured further |
 | Steam Deck | SteamOS | Steam Deck FSR 4 entry (1280x800, Quality upscaling) | 30 (capped) in most scenes; the heaviest can dip just below |
+
+\* Estimate: measured on an older version, plus the roughly 33% that the port has gained since.
 
 <details>
 <summary>Screenshots: stock vs the port</summary>
