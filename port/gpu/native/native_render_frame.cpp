@@ -963,6 +963,7 @@ u64 PS4_SYSV_ABI ShadowAtlas(GuestHooks::MidContext* c) {
     }
     const u64 rd = c->r8, sp = c->rsp;
     const u64 main = R<u64>(sp + 0x48), frame_data = R<u64>(sp + 0xc8);
+    NativeRenderScene::PostBeforeShadows(rd, main, (R<u8>(sp + 0x3c) ^ 1u) & 0xff);
     std::memset(reinterpret_cast<void*>(rd + 0x43f0), 0, 0x10);
     const u32 count = R<u8>(main + 0xa48);
     W<u32>(rd + 0x4400, count);

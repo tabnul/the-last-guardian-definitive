@@ -74,6 +74,7 @@ VkbVulkan::HostImport* host_import = nullptr;
 vk::CommandPool pool{};
 vk::Semaphore timeline{};
 u64 next_value = 0;
+std::atomic<bool> settled{false}; ///< nothing is in the batch or on its way since Done() last said so (Cmd takes it back, under the lock)
 Batch current;
 std::deque<Batch> in_flight;
 vk::DescriptorSetLayout set_layout{};
@@ -195,6 +196,7 @@ vk::Pipeline DetilePipeline(const VideoCore::Vkb::ImageInfo& info) {
 }
 
 vk::CommandBuffer Cmd() {
+    settled.store(false, std::memory_order_release);
     if (!current.cmd) {
         const vk::CommandBufferAllocateInfo ai{.commandPool = pool, .level = vk::CommandBufferLevel::ePrimary, .commandBufferCount = 1};
         current.cmd = instance->GetDevice().allocateCommandBuffers(ai).value[0];
@@ -696,8 +698,13 @@ void Submit() {
 }
 
 bool Done() {
+    if (settled.load(std::memory_order_acquire)) { // (asked for each light task of a picture)
+        return true;
+    }
     std::scoped_lock lock{mutex};
-    return instance == nullptr || (!current.cmd && (next_value == 0 || instance->GetDevice().getSemaphoreCounterValue(timeline).value >= next_value));
+    const bool done = instance == nullptr || (!current.cmd && (next_value == 0 || instance->GetDevice().getSemaphoreCounterValue(timeline).value >= next_value));
+    settled.store(done, std::memory_order_release);
+    return done;
 }
 
 nlohmann::json Report() {

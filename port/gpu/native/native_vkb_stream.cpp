@@ -383,6 +383,7 @@ struct Part {
     vk::QueryPool pool;
     u32 marks;
     std::vector<Step> steps;
+    u64 sent = 0, after = 0; ///< when it went to the queue (processor's clock); what it waits for there: a parcel (main lane), a submission (side lane)
 };
 std::atomic<bool> on{false}, every{false}; ///< every: marks around each job (slows runs of tiny ones)
 std::mutex m;
@@ -2062,7 +2063,7 @@ void SubmitAside(u64 number, u64 need) {
     aside_sent.notify_all();
     if (t_rec->step_pool) [[unlikely]] {
         const std::scoped_lock steps_lock{StepTrace::m};
-        StepTrace::parts.push_back({t_rec->value, true, t_rec->step_pool, t_rec->step_marks, std::move(t_rec->steps)});
+        StepTrace::parts.push_back({t_rec->value, true, t_rec->step_pool, t_rec->step_marks, std::move(t_rec->steps), FrameTimeline::Now(), need});
         t_rec->steps.clear(), t_rec->step_pool = vk::QueryPool{};
     }
     t_rec->current = vk::CommandBuffer{};
@@ -2261,7 +2262,7 @@ u64 SubmitLocked() {
     t_rec->stamping = false;
     if (t_rec->step_pool) [[unlikely]] {
         const std::scoped_lock steps_lock{StepTrace::m};
-        StepTrace::parts.push_back({value, express, t_rec->step_pool, t_rec->step_marks, std::move(t_rec->steps)});
+        StepTrace::parts.push_back({value, express, t_rec->step_pool, t_rec->step_marks, std::move(t_rec->steps), FrameTimeline::Now(), express ? 0ull : aside_waits[value % AsideRing].load(std::memory_order_relaxed)});
         t_rec->steps.clear(), t_rec->step_pool = vk::QueryPool{};
     }
     t_rec->current = vk::CommandBuffer{};
@@ -3020,7 +3021,9 @@ std::vector<Placed> placed;
 std::mutex finished_mutex;
 std::vector<Finished> finished;
 std::atomic<bool> any_finished{false};
-std::vector<Use> uses, note;   ///< of the job being placed
+std::vector<Use> uses;         ///< of the job being placed
+std::vector<Memory*> where;    ///< with each: what is known of that memory (null: Ignored)
+bool note = false;             ///< it goes to the main lane: noted when its submission is open
 bool was_on = false;
 u64 wall = 0;                  ///< a side job waits for this submission whatever it uses (work that did not say what it touches)
 bool wall_here = false;        ///< the job being placed is such work
@@ -3043,8 +3046,12 @@ bool Light(u64 program) {
 bool Ignored(u64 handle) {
     return handle == 0 || handle == reinterpret_cast<u64>(static_cast<VkBuffer>(HostRingBuffer())) || handle == reinterpret_cast<u64>(static_cast<VkBuffer>(null_buffer.buffer));
 }
-void Note(u32 lane, const Use& u, u64 at) {
-    auto& list = memory[u.handle].lane[lane];
+void Note(Memory& known, u32 lane, const Use& u, u64 at) {
+    auto& list = known.lane[lane];
+    if (list.size() == 1 && list[0].begin == u.begin && list[0].end == u.end && list[0].write == u.write) { // (the usual case)
+        list[0].at = at;
+        return;
+    }
     for (size_t i = 0; i < list.size();) { // (a later use of the same lane stands for an earlier one it covers: a lane is one row)
         if (u.begin <= list[i].begin && list[i].end <= u.end && (u.write || !list[i].write)) {
             list[i] = list.back();
@@ -3066,15 +3073,14 @@ void Note(u32 lane, const Use& u, u64 at) {
 /// The newest use of `lane` that the job has to come after (0: none)
 u64 After(u32 lane, u64* by) {
     u64 at = 0;
-    for (const Use& u : uses) {
-        if (Ignored(u.handle)) {
+    for (size_t i = 0; i < uses.size(); ++i) {
+        const Use& u = uses[i];
+        if (where[i] == nullptr) {
             continue;
         }
-        if (const auto it = memory.find(u.handle); it != memory.end()) {
-            for (const Touch& t : it->second.lane[lane]) {
-                if (t.at > at && (u.write || t.write) && t.begin < u.end && u.begin < t.end) {
-                    at = t.at, *by = u.handle;
-                }
+        for (const Touch& t : where[i]->lane[lane]) {
+            if (t.at > at && (u.write || t.write) && t.begin < u.end && u.begin < t.end) {
+                at = t.at, *by = u.handle;
             }
         }
         if (lane == 0) {
@@ -3112,7 +3118,7 @@ void TakeFinished() {
         Learned& l = learned[f.label & 15];
         ++l.passes;
         for (const Use& u : f.uses) {
-            Note(0, u, f.value);
+            Note(memory[u.handle], 0, u, f.value);
             auto& k = l.memory[u.handle];
             k = {l.passes, u.write || (k.second && k.first + 64 > l.passes)};
         }
@@ -3169,7 +3175,7 @@ bool Place(std::unique_ptr<Job>& job) {
     if ((c_jobs_seen.fetch_add(1, std::memory_order_relaxed) & 8191) == 8191) {
         Prune();
     }
-    uses.clear(), note.clear();
+    uses.clear(), where.clear(), note = false;
     const bool says = !job->locked || job->Says(uses);
     for (const Job::Copy& copy : job->copies_first) {
         uses.push_back(BufferUse(copy.source, copy.source_offset, copy.bytes, false));
@@ -3191,6 +3197,10 @@ bool Place(std::unique_ptr<Job>& job) {
         c_main[kind].fetch_add(1, std::memory_order_relaxed);
         c_ns.fetch_add(SteadyNs() - t0, std::memory_order_relaxed);
         return false;
+    }
+    const u64 ring = reinterpret_cast<u64>(static_cast<VkBuffer>(ring_buffer.buffer)), nothing = reinterpret_cast<u64>(static_cast<VkBuffer>(null_buffer.buffer));
+    for (const Use& u : uses) {
+        where.push_back(u.handle == 0 || u.handle == ring || u.handle == nothing ? nullptr : &memory[u.handle]);
     }
     const u64 after_side = After(1, &by_side);
     bool side = false;
@@ -3229,9 +3239,9 @@ bool Place(std::unique_ptr<Job>& job) {
             ++aside.number;
             aside.value = open_worker != nullptr ? open_value : next_value.load(std::memory_order_relaxed) + 1;
         }
-        for (const Use& u : uses) {
-            if (!Ignored(u.handle)) {
-                Note(1, u, aside.number);
+        for (size_t i = 0; i < uses.size(); ++i) {
+            if (where[i] != nullptr) {
+                Note(*where[i], 1, uses[i], aside.number);
             }
         }
         ++aside.jobs;
@@ -3248,7 +3258,7 @@ bool Place(std::unique_ptr<Job>& job) {
         Because(0, *job, by_side);
         AsideWaitFor(after_side);
     }
-    note.assign(uses.begin(), uses.end());
+    note = true;
     c_main[kind].fetch_add(1, std::memory_order_relaxed);
     c_ns.fetch_add(SteadyNs() - t0, std::memory_order_relaxed);
     return false;
@@ -3261,12 +3271,12 @@ void Opened(u64 value) {
     if (std::exchange(wall_here, false)) {
         wall = value;
     }
-    for (const Use& u : note) {
-        if (!Ignored(u.handle)) {
-            Note(0, u, value);
+    for (size_t i = 0; note && i < uses.size(); ++i) {
+        if (where[i] != nullptr) {
+            Note(*where[i], 0, uses[i], value);
         }
     }
-    note.clear();
+    note = false;
 }
 /// A pass goes to a runner: nobody knows yet what it uses, so it waits for all that is on the side lane in front of it
 void PassPlaced() {
@@ -4833,6 +4843,7 @@ void NoteMark(u32 queue, u64 label, u8 mark) {
     Enqueue(std::move(job));
 }
 } // namespace
+std::pair<double, double> StepClock();
 nlohmann::json StepList(u32 ms, bool every) {
     {
         const std::scoped_lock lock{StepTrace::m};
@@ -4843,6 +4854,7 @@ nlohmann::json StepList(u32 ms, bool every) {
     std::this_thread::sleep_for(std::chrono::milliseconds(std::clamp(ms, 10u, 500u)));
     StepTrace::on.store(false, std::memory_order_release);
     std::this_thread::sleep_for(std::chrono::milliseconds(400)); // (open command buffers end, the card is done)
+    const std::pair<double, double> clock = StepClock(); // (the card's and the processor's clock at one moment, us)
     const std::scoped_lock lock{StepTrace::m};
     nlohmann::json out = nlohmann::json::array();
     std::set<u64> handles;
@@ -4861,7 +4873,7 @@ nlohmann::json StepList(u32 ms, bool every) {
             }
             steps.push_back({s.work, s.queue, s.waits, fmt::format("{:x}", s.tag), s.weight, s.flags, s.pass, s.width, s.height, s.colors, s.depth, at(s.first), at(s.free), at(s.last), uses});
         }
-        out.push_back({{"value", p.value}, {"lane", p.lane}, {"read", read}, {"steps", std::move(steps)}});
+        out.push_back({{"value", p.value}, {"lane", p.lane}, {"read", read}, {"sent", clock.first + static_cast<double>(p.sent) / 1000.0 - clock.second}, {"after", p.after}, {"steps", std::move(steps)}});
         instance->GetDevice().destroyQueryPool(p.pool);
     }
     StepTrace::parts.clear();
@@ -5596,6 +5608,11 @@ void TimelineSubmissionLocked(const Submitted& s, const std::vector<u64>& ns) {
 }
 } // namespace
 
+std::pair<double, double> StepClock() {
+    std::scoped_lock lock{mutex};
+    CalibrateGpuClockLocked();
+    return {static_cast<double>(gpu_clock.gpu_ns) / 1000.0, static_cast<double>(gpu_clock.cpu_ns) / 1000.0};
+}
 void SetFrameCapture(bool on) {
     if (on) {
         std::scoped_lock lock{capture_mutex};

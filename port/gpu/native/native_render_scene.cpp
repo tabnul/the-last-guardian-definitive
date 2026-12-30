@@ -667,10 +667,10 @@ struct EarlyPost {
     alignas(16) u8 labels[0x18]{};
 };
 static thread_local EarlyPost t_early_post;
+static thread_local u32 t_scene_skips_post = 0; ///< the scene settings' flag (rsp + 0xb4), as the last picture had it
 std::atomic<u64> s5_early_posts{0};
-static void PostBeforeShadows(u64 rd, u64 view, u64 sp) {
-    t_early_post.view = 0;
-    if (!Core::TestDelay::CardLanes() || !Core::Vkb::On() || (R<u32>(sp + 0xb4) | R<u32>(sp + 0x9c)) != 0) {
+void PostBeforeShadows(u64 rd, u64 view, u32 second) {
+    if (!Core::TestDelay::CardLanes() || !Core::Vkb::On() || (t_scene_skips_post | second) != 0 || t_early_post.view == view) {
         return;
     }
     const u64 swapchain = R<u64>(rd + 0x2d0);
@@ -687,7 +687,8 @@ u64 PS4_SYSV_ABI CascadeShadows(GuestHooks::MidContext* c) {
     }
     const u64 rd = c->r13, view = c->r14, sp = c->rsp;
     const u32 cascades = R<u8>(view + 0xa49);
-    PostBeforeShadows(rd, view, sp);
+    t_scene_skips_post = R<u32>(sp + 0xb4);
+    PostBeforeShadows(rd, view, R<u32>(sp + 0x9c));
     if (cascades != 0) {
         const bool cache2_valid = R<u32>(view + 0xa14) != 0, cache_mode = R<u32>(view + 0xa18) != 0;
         bool cascade3 = R<u32>(view + 0xa20) != 0;

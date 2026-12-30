@@ -14,6 +14,10 @@ struct MidContext;
 
 namespace Core::NativeRenderScene {
 
+/// Two lanes on the card (issue 91): the first post stage of the picture before, made in front of the new picture's first shadows. `second`: RenderScene's fourth argument.
+/// From the lamp shadows of RenderFrame, or from S1 when that was not reached; S5 takes its labels
+void PostBeforeShadows(u64 rd, u64 view, u32 second);
+
 /// S1, the cascade shadow maps: mid hook at 0x01c59420 (after the prologue), continues at 0x01c59cbd.
 u64 PS4_SYSV_ABI CascadeShadows(GuestHooks::MidContext* context);
 
