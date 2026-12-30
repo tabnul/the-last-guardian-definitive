@@ -572,6 +572,20 @@
       "expect": "554889e541574156"
     },
     {
+      "name": "HavokTaskRun",
+      "ghidra": "0x10164c0",
+      "mode": "mid",
+      "handler": "new_engine_havok_task",
+      "expect": "488b7b38488b07ff"
+    },
+    {
+      "name": "HavokTaskRan",
+      "ghidra": "0x10164ca",
+      "mode": "mid",
+      "handler": "new_engine_havok_task_done",
+      "expect": "48899df0feffff49"
+    },
+    {
       "name": "HksStringFindOrAdd",
       "ghidra": "0x1e72ae0",
       "mode": "replace",
@@ -3981,6 +3995,13 @@
       "mode": "mid",
       "handler": "new_engine_late_first_cast",
       "expect": "488d8c2400020000"
+    },
+    {
+      "name": "CameraProbeRays",
+      "ghidra": "0x16a4235",
+      "mode": "mid",
+      "handler": "new_engine_camera_rays",
+      "expect": "4c89bd50ffffff48"
     },
     {
       "name": "LateSecondCast",

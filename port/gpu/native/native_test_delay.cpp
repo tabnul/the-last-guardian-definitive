@@ -1209,7 +1209,7 @@ void RegisterEndpoint() {
                     if (a.card_end.load() != 0) {
                         list.push_back({{"first", true}, {"queue", a.queue.load()}, {"made", a.made.load()}, {"taken", a.taken.load()}, {"sent", a.sent.load()}, {"done", a.done.load()}, {"told", a.told.load()},
                                         {"card_first", a.card_first.load()}, {"card_unit", a.card_unit.load()}, {"card_end", a.card_end.load()}, {"jobs", a.jobs.load()}, {"popped", a.popped.load()}, {"recorded", a.before.load()}, {"longest", a.longest.load()}, {"longest_job", a.longest_job.load()}, {"busy", a.busy.load()}, {"line", a.line.load()}, {"doing", a.doing.load()}, {"doing_since", a.doing_since.load()}, {"before_jobs", a.before_jobs.load()}, {"before_longest", a.before_longest.load()}, {"before_longest_kind", a.before_longest_kind.load()},
-                                        {"sub_in", a.sub_in.load()}, {"sub_freed", a.sub_freed.load()}, {"sub_ended", a.sub_ended.load()}, {"sub_call", a.sub_call.load()}, {"sub_called", a.sub_called.load()}, {"sub_waits", a.sub_waits.load()}});
+                                        {"sub_in", a.sub_in.load()}, {"sub_freed", a.sub_freed.load()}, {"sub_ended", a.sub_ended.load()}, {"sub_call", a.sub_call.load()}, {"sub_called", a.sub_called.load()}, {"sub_waits", a.sub_waits.load()}, {"first_begin", a.first_begin.load()}});
                     }
                     continue;
                 }
@@ -1617,6 +1617,14 @@ void QuestionCardKnown(bool inside_the_processor) {
     const char* e = std::getenv("TLG_VKB_QUESTION_WAYS");
     if (inside_the_processor && (e == nullptr || e[0] == 0)) {
         question_ways.fetch_and(~QuestionLane, std::memory_order_relaxed); // (its own queue brought nothing on a Ryzen 4700U)
+    }
+    // Between the parts of a physics step the next work comes within tens of microseconds, and Havok's threads went to sleep each time. Awake that long the task PhysicsUpdatePhase0 is 11 to 14 %
+    // shorter (spears, RTX 4090 and 5700X3D, 30 December 2026) for 0.6 ms of processor time a picture. Not on a small or shared processor: there it made the step longer (Ryzen 4700U, 15 W)
+    const auto open = [](const char* name) { const char* v = std::getenv(name); return v == nullptr || v[0] == 0; };
+    if (!inside_the_processor && std::thread::hardware_concurrency() >= 12 && sema_spin_cycles != nullptr && open("TLG_HAVOK_SPIN_US") && open("TLG_MUTEX_LOOKS")) {
+        SetHavokSpin(50);
+        sema_spin_cycles[WaitSpinMutex] = 300;
+        sema_spin_cycles[WaitDirectSema] = 1;
     }
 }
 u32 WaitNap() {

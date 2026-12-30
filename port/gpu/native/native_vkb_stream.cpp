@@ -411,6 +411,12 @@ struct Rec {
     u32 ran = 0;                         ///< jobs given to this command buffer so far, as the resolver counts them
     Core::AnswerTrace::Asked* asked = nullptr;
     u32 uploads = 0;                     ///< first uploads and initial data in this command buffer
+    struct LateCopy {
+        vk::Buffer from, to;
+        u64 from_offset, to_offset, bytes;
+    };
+    std::vector<LateCopy> late_copies;   ///< (the question, bit 8192) copies of hit lists not recorded yet
+    bool ready = false;                  ///< (the question) `current` was opened ahead, with no barrier at its front, and nothing is in it yet
     bool quiet_front = false;            ///< (the question) nothing on the card has to be over before this command buffer begins
     std::vector<Core::AnswerTrace::JobNote> job_notes;
     struct GroupWrite {
@@ -583,7 +589,7 @@ vk::CommandBuffer Begin() {
         static const bool no_stamps = [] { const char* e = std::getenv("TLG_VKB_NO_STAMPS"); return e != nullptr && e[0] == '1'; }(); // kill-experiment: no GPU timestamps
         {
             std::scoped_lock stamp_lock{stamp_mutex};
-            t_rec->stamping = !no_stamps && stamp_pools[pool] && !pool_busy[pool];
+            t_rec->stamping = !no_stamps && !t_rec->ready && stamp_pools[pool] && !pool_busy[pool]; // (one opened ahead holds no pool for a step)
             if (t_rec->stamping) {
                 pool_busy[pool] = true; // R4a: taken now (a second recording thread must not begin in it); its stamps are read after the submission
             }
@@ -1450,7 +1456,51 @@ void NoteGroup(std::span<const Use> uses) {
         }
     }
 }
+std::atomic<u64> c_late_held{0}, c_late_forced{0}, c_late_beside{0};
+/// The held copies of hit lists, here: their own uses are checked and noted as any copy's, so what is still outstanding gets its barrier
+void RecordLateCopies() {
+    std::vector<Rec::LateCopy> copies;
+    copies.swap(t_rec->late_copies); // (Hazard below finds nothing held)
+    const vk::CommandBuffer cmd = Begin();
+    boost::container::small_vector<Use, 16> uses;
+    for (const Rec::LateCopy& c : copies) {
+        uses.push_back(BufferUse(c.from, c.from_offset, c.bytes, false));
+        uses.push_back(BufferUse(c.to, c.to_offset, c.bytes, true));
+    }
+    (void)Hazard(cmd, std::span<const Use>{uses.data(), uses.size()}, Agent::Transfer);
+    for (const Rec::LateCopy& c : copies) {
+        cmd.copyBuffer(c.from, c.to, vk::BufferCopy{c.from_offset, c.to_offset, c.bytes});
+    }
+}
+/// A use of what a held copy reads (writing it) or writes: the copy has to be in front
+bool MeetsLateCopy(std::span<const Use> uses) {
+    for (const Use& u : uses) {
+        for (const Rec::LateCopy& c : t_rec->late_copies) {
+            const Use from = BufferUse(c.from, c.from_offset, c.bytes, false), to = BufferUse(c.to, c.to_offset, c.bytes, true);
+            if ((u.write && u.handle == from.handle && u.begin < from.end && from.begin < u.end) || (u.handle == to.handle && u.begin < to.end && to.begin < u.end)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+bool CopyAnswerLater(vk::Buffer from, u64 from_offset, vk::Buffer to, u64 to_offset, u64 bytes) {
+    if (!t_rec->express || t_rec->second_run || (Core::TestDelay::QuestionWays() & Core::TestDelay::QuestionLateCopies) == 0) {
+        return false;
+    }
+    const Use both[2]{BufferUse(from, from_offset, bytes, false), BufferUse(to, to_offset, bytes, true)};
+    if (MeetsLateCopy(both)) {
+        RecordLateCopies();
+    }
+    t_rec->late_copies.push_back({from, to, from_offset, to_offset, bytes});
+    c_late_held.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
 bool Hazard(vk::CommandBuffer cmd, std::span<const Use> uses, Agent agent) {
+    if (!t_rec->late_copies.empty() && MeetsLateCopy(uses)) [[unlikely]] {
+        c_late_forced.fetch_add(1, std::memory_order_relaxed);
+        RecordLateCopies();
+    }
     if (Core::AnswerTrace::uses_on.load(std::memory_order_relaxed)) [[unlikely]] {
         TraceUses(uses);
     }
@@ -1612,6 +1662,13 @@ bool Hazard(vk::CommandBuffer cmd, std::span<const Use> uses, Agent agent) {
     } else {
         t_rec->chain_records.clear();
         t_rec->chain_slots.clear();
+    }
+    // bit 8192: right behind a dispatch's barrier the held copies run beside its group (before this dispatch is noted: a barrier of theirs must not release its writes)
+    if (cls == 2 && src != 0 && !t_rec->late_copies.empty()) [[unlikely]] {
+        c_late_beside.fetch_add(1, std::memory_order_relaxed);
+        const auto group = t_rec->group_writes; // (this dispatch's stay: the next of its group must still find them)
+        RecordLateCopies();
+        t_rec->group_writes = group;
     }
     for (const Use& u : uses) {
         if (u.handle != 0) {
@@ -3279,7 +3336,7 @@ struct Express {
 } express;
 std::atomic<u64> c_present_gave_way{0}, c_present_gave_up{0};
 std::atomic<bool> express_thread_started{false}, express_soon{false}; ///< soon: the game has begun to ask (QuestionSoon), no job of it has arrived
-std::atomic<u64> c_woken_early{0};
+std::atomic<u64> c_woken_early{0}, c_ready_used{0};
 std::atomic<u64> c_early_jobs{0}, c_early_waits{0}, c_early_rest{0}, c_early_whole{0}, c_early_given_up{0}, c_watched{0}, c_slept{0};
 void ExpressNews() {
     {
@@ -3345,7 +3402,7 @@ void ExpressThread() {
     std::deque<Went> went; // checked when what they passed is on the queue
     std::vector<Express::Coming> mine;
     std::vector<std::unique_ptr<Job>> kept; // (check)
-    u64 longest = 0, which = 0, n = 0;
+    u64 longest = 0, which = 0, n = 0, first_begin = 0;
     for (;;) {
         const u32 seen = express.news.load(std::memory_order_acquire);
         bool go = false;
@@ -3380,6 +3437,16 @@ void ExpressThread() {
             const u64 t0 = timed ? Core::AnswerTrace::NowNs() : 0;
             if (n == 0) {
                 t_rec->quiet_front = !c.wait_first;
+                first_begin = 0;
+                if (std::exchange(t_rec->ready, false)) {
+                    c_ready_used.fetch_add(1, std::memory_order_relaxed);
+                    if (c.wait_first) {
+                        FullBarrierLocked(t_rec->current);
+                    }
+                } else if (t0 != 0) {
+                    (void)Begin();
+                    first_begin = Core::AnswerTrace::NowNs() - t0;
+                }
             } else if (c.wait_first) {
                 FullBarrierLocked(Begin());
                 c_early_waits.fetch_add(1, std::memory_order_relaxed);
@@ -3400,10 +3467,13 @@ void ExpressThread() {
             continue;
         }
         if (t_rec->asked != nullptr) {
-            t_rec->asked->before.store(Core::AnswerTrace::NowNs()), t_rec->asked->longest.store(longest), t_rec->asked->longest_job.store(which);
+            t_rec->asked->before.store(Core::AnswerTrace::NowNs()), t_rec->asked->longest.store(longest), t_rec->asked->longest_job.store(which), t_rec->asked->first_begin.store(first_begin);
         }
         const bool check = told != nullptr && !kept.empty() && kept.size() == n;
         longest = 0, which = 0, n = 0;
+        if (!t_rec->late_copies.empty()) {
+            RecordLateCopies(); // (the last group's, and what no barrier came for)
+        }
         if (told == nullptr) {
             (void)CopyRest(true); // (nobody looks at the counts before the game reads)
         } else if (check) [[unlikely]] {
@@ -3445,6 +3515,11 @@ void ExpressThread() {
         passed.uses = std::move(t_rec->question_uses);
         t_rec->question_uses.clear();
         went.push_back(std::move(passed));
+        if ((Core::TestDelay::QuestionWays() & Core::TestDelay::QuestionReady) != 0 && !t_rec->current) {
+            t_rec->quiet_front = true; // (the first job puts the barrier there if it has to wait)
+            t_rec->ready = true;
+            (void)Begin();
+        }
         while (!went.empty() && last_value.load(std::memory_order_acquire) >= went.front().cover) {
             CheckOvertaken(went.front());
             went.pop_front();
@@ -3717,7 +3792,7 @@ nlohmann::json QuestionReport() {
     }
     j["check"] = {{"questions", c_check_questions.load()}, {"lists", c_check_lists.load()}, {"hits", c_check_hits.load()}, {"other_order", c_check_other_order.load()}, {"wrong", c_check_wrong.load()}};
     j["ran_together"] = c_together.load(), j["present_gave_way"] = c_present_gave_way.load(), j["present_gave_up"] = c_present_gave_up.load();
-    j["over_its_own_queue"] = c_lane.load(), j["woken_early"] = c_woken_early.load();
+    j["over_its_own_queue"] = c_lane.load(), j["woken_early"] = c_woken_early.load(), j["late_copies"] = {{"held", c_late_held.load()}, {"beside_a_group", c_late_beside.load()}, {"forced", c_late_forced.load()}}, j["opened_ahead"] = c_ready_used.load();
     j["early"] = {{"jobs", c_early_jobs.load()}, {"whole_questions", c_early_whole.load()}, {"part_of_a_question", c_early_rest.load()}, {"waits_inside", c_early_waits.load()}, {"given_up", c_early_given_up.load()}, {"watched", c_watched.load()}, {"slept", c_slept.load()}};
     j["jobs"] = c_first_jobs.load(), j["submissions_passed_and_checked"] = c_overtaken.load(), j["shared_memory_found"] = c_watched_hits.load(), j["submissions_not_checked"] = c_unchecked.load(), j["uses_compared"] = c_passed_uses[0].load(), j["in_the_same_buffer"] = c_passed_uses[1].load(), j["uses_behind_the_question"] = c_passed_uses[2].load(), j["first_uploads"] = {uploads_made.load(), uploads_sent.load()};
     return j;
