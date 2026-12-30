@@ -9,6 +9,7 @@
 // Bit 2: Trico's variables that follow an animation clip (0x02336710). The game goes through all 391 of them for every clip that plays and searches each one's two names in the clip,
 //   under the clip's lock; a clip has a handful. Ours remembers for each clip which variables it has and where. Remembered with a copy of the clip's name lists, compared at every use.
 // Bit 4: the logarithm of a rotation (0x0201bac0) asks the C library four times for the same angle (once a lane, the last one thrown away). Ours asks once.
+// Bit 8: the triangles of the world around a place, what the first of those errands does: surfaces.cpp.
 
 #include "native/new_engine/trico_modules.h"
 
@@ -34,6 +35,7 @@
 #include "common/logging/log.h"
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
+#include "native/new_engine/surfaces.h"
 #include "native/new_engine/workers.h"
 
 #pragma clang fp contract(off) // (the game multiplies and adds in two steps)
@@ -42,7 +44,7 @@ namespace Core::NewEngine::Modules {
 namespace {
 using namespace Core::NativeGuest;
 
-enum Bit : u32 { Errands = 1, Bindings = 2, QuatLog = 4, AllBits = 7 };
+enum Bit : u32 { Errands = 1, Bindings = 2, QuatLog = 4, Around = 8, AllBits = 15 };
 // The switches, on a cache line of their own: nobody writes to it while the game runs
 struct alignas(64) Switches {
     std::atomic<bool> on{false}, check{false};
@@ -588,6 +590,9 @@ void PS4_SYSV_ABI RotationLog(u64 out, u64 in) {
 }
 } // namespace
 
+static void TellSurfaces() {
+    Surfaces::Switch(Has(Around), switches.check.load(std::memory_order_relaxed));
+}
 void Switch(bool wanted) {
     if (switches.on.load(std::memory_order_relaxed) == wanted) { // (no write when nothing changes: every worker reads this line)
         return;
@@ -599,19 +604,22 @@ void Switch(bool wanted) {
     }();
     (void)once;
     switches.on.store(wanted, std::memory_order_release);
+    TellSurfaces();
 }
 void SetCheck(bool wanted) {
     switches.check.store(wanted);
+    TellSurfaces();
 }
 void SetBits(u32 wanted) {
     switches.bits.store(wanted & AllBits);
+    TellSurfaces();
 }
 u64 FindHandler(const char* name) {
     const std::string_view n{name};
     return n == "new_engine_modules_bind"    ? reinterpret_cast<u64>(&Bind)
            : n == "new_engine_modules_names" ? reinterpret_cast<u64>(&NamesMade)
            : n == "new_engine_modules_log"   ? reinterpret_cast<u64>(&RotationLog)
-                                             : 0;
+                                             : Surfaces::FindHandler(name);
 }
 nlohmann::json Report() {
     const u64 sent = Sum(Sent), waited = Sum(WaitedFor);
@@ -634,7 +642,7 @@ nlohmann::json Report() {
               {"wait_us_each", waited != 0 ? static_cast<double>(Sum(WaitNs)) / 1000. / static_cast<double>(waited) : 0.},
               {"work_us_each", sent != 0 ? static_cast<double>(Sum(WorkNs)) / 1000. / static_cast<double>(sent) : 0.}}},
             {"bindings", {{"calls", Sum(BindCalls)}, {"values", Sum(BindFound)}, {"clips_read", Sum(BindBuilt)}, {"left_to_the_game", Sum(BindLeft)}}},
-            {"logs_checked", Sum(Logs)},
+            {"logs_checked", Sum(Logs)}, {"surfaces", Surfaces::Report()},
             {"first_different", {first_different[0].load(), first_different[1].load(), first_different[2].load(), first_different[3].load()}}};
 }
 
