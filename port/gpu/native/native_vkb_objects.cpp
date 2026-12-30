@@ -5082,8 +5082,11 @@ bool CopyBuffer(u64 destination, u64 source, u64 bytes) {
     }
     Stream::NoteBytes(Stream::Work::CopyBuffer, bytes);
     Stream::Defer(Stream::Work::CopyBuffer, [from, to, bytes, fur_traced, destination](vk::CommandBuffer cmd) {
-        Stream::Hazard(cmd, {Stream::BufferUse(from.buffer, from.offset, bytes, false), Stream::BufferUse(to.buffer, to.offset, bytes, true)});
-        cmd.copyBuffer(from.buffer, to.buffer, vk::BufferCopy{from.offset, to.offset, Stream::AnswerCopy(false, from.buffer, from.offset, to.buffer, to.offset, bytes, to.device ? 0 : destination)});
+        const u64 part = Stream::AnswerCopy(false, from.buffer, from.offset, to.buffer, to.offset, bytes, to.device ? 0 : destination); // (the question: maybe not all of a list)
+        if (!Stream::CopyAnswerLater(from.buffer, from.offset, to.buffer, to.offset, part)) {
+            Stream::Hazard(cmd, {Stream::BufferUse(from.buffer, from.offset, bytes, false), Stream::BufferUse(to.buffer, to.offset, bytes, true)});
+            cmd.copyBuffer(from.buffer, to.buffer, vk::BufferCopy{from.offset, to.offset, part});
+        }
         if (fur_traced) {
             std::scoped_lock lock{fur_copy_mutex};
             fur_copy[destination].second = Stream::RecordingValue();
