@@ -1224,7 +1224,7 @@ void RegisterEndpoint() {
             nlohmann::json asks = nlohmann::json::array(), reads = nlohmann::json::array(); // (the question's two ends)
             for (const T::Ask& a : T::asks) {
                 if (a.end.load() != 0) {
-                    asks.push_back({{"begin", a.begin.load()}, {"end", a.end.load()}});
+                    asks.push_back({{"begin", a.begin.load()}, {"end", a.end.load()}, {"ours", a.ours.load()}, {"dispatches", a.dispatches.load()}});
                 }
             }
             for (const T::Read& r : T::reads) {
