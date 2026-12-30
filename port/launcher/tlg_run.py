@@ -208,7 +208,6 @@ DEBUG_FLAGS = (
     ('flag_reinit_lock', 'TLG_REINIT_LOCK', None, '0', True),          # #19
     ('flag_sema_fast', 'TLG_SEMA_FAST', None, '0', True),            # #41 (@thearturord)
     ('flag_vk_validation', 'TLG_VK_VALIDATION', '1', None, False),     # needs the Vulkan SDK layer
-    ('game_tail_climb', 'TLG_TAIL_CLIMB_FIX', '1', None, True),       # PR #171, eboot patch, every GPU
     ('game_trophy_test', 'TLG_TROPHY_TEST', 'next', None, False),     # #60: unlock one trophy after 20 s
     # Steam Deck pair (from @thearturord's Bazzite iGPU work): the Steam Deck entries tick both
     # (preset_share.DECK_FLAGS). Deck 12-17: fights 21.5 -> 27.5 FPS; a desktop loses FPS with it.
@@ -809,13 +808,9 @@ def prepare(settings, log=print):
          *(['--hint-edge'] if hint_edge() else []),
          '--menu-confirm', menu_confirm(settings)],
     ]
-    # Debug > Flags eboot patches (tail climb fix) are applied here, before the game starts.
-    step_env = dict(os.environ)
-    if debug_flag_on(settings, 'game_tail_climb'):
-        step_env.setdefault('TLG_TAIL_CLIMB_FIX', '1')
     for step in steps:
         result = subprocess.run(step, cwd=str(scripts), capture_output=True, text=True,
-                                creationflags=NO_WINDOW, env=step_env)
+                                creationflags=NO_WINDOW)
         if result.returncode:
             text = result.stderr.strip() or result.stdout.strip()
             gap = next((line for line in text.splitlines() if line.startswith('GAME FILE: ')), None)

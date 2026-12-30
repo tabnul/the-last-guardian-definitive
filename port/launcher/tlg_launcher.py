@@ -83,7 +83,7 @@ TEXT = {
     'flag_bind_guard_hint': 'Fix for a crash while loading. Test switch: off is the behaviour without the fix.',
     'flag_reinit_lock': 'Re-init lock',
     'flag_reinit_lock_hint': 'Fix for the load crash in issue #19. Test switch: off is the behaviour without the fix.',
-    'flags_game': 'Experimental game fixes',
+    'flags_game': 'Tests',
     'game_trophy_test': 'Trophy test',
     'game_trophy_test_hint': 'Test only: 20 seconds after the start the next trophy unlocks, so you can see the pop-up and the Trophies tab in the menu. Test unlocks go to trophies_test.txt, not into your real trophy list. Off by default.',
     'trophies_section': 'Trophies',
@@ -97,8 +97,6 @@ TEXT = {
     'trophy_key_nofile': 'Saved, but not checked: no trophy file in the game folder.',
     'trophy_key_cleared': 'Key removed: the trophies are numbered.',
     'trophy_key_hint': 'Optional: the PS4 trophy key (32 hex digits) shows the trophy names. The port does not include it. Also in the in-game menu (Trophies tab).',
-    'game_tail_climb': "Trico's tail climbing fix",
-    'game_tail_climb_hint': "Experimental: the boy should no longer climb in place on Trico's moving tail. Changes the game's climbing code, so it works on every graphics card. Not fully tested: letting go, shake-offs, ropes and chains may behave differently. By @YsraEstudos. On by default.",
     'flags_deck': 'Steam Deck',
     'deck_job_sleep': 'Workers sleep while blocked',
     'deck_job_sleep_hint': ("The game's worker threads sleep instead of spinning while they wait for each other. "
