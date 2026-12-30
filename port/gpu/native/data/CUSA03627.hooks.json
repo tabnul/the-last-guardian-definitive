@@ -3925,6 +3925,13 @@
       "mode": "call",
       "handler": "new_engine_ai_search_name",
       "expect": "554889e541565348"
+    },
+    {
+      "name": "AnimPinHandOver",
+      "ghidra": "0x161f116",
+      "mode": "mid",
+      "handler": "new_engine_anim_pin_hand_over",
+      "expect": "c5f81045c0"
     }
   ]
 }
