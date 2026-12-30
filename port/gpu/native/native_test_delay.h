@@ -132,7 +132,8 @@ void XtickTag(u64 tag);
 /// 4096 the question's thread opens its next command buffer when a question is over, not when the first job of the next one comes.
 /// 8192 the lists of hits are copied back beside the next group's dispatches, not in front of them: a list's copy is recorded just behind the next barrier a dispatch of the
 /// question records (or in front of the parcel's end), so that the dispatches do not wait for it.
-enum QuestionWay : u32 { QuestionEarly = 1, QuestionNoWait = 2, QuestionWatch = 4, QuestionTogether = 8, PresentGivesWay = 16, QuestionShort = 32, QuestionLane = 64, QuestionRuns = 128, QuestionWake = 256, QuestionPastRunners = 512, QuestionBulk = 1024, QuestionFreeLate = 2048, QuestionReady = 4096, QuestionLateCopies = 8192 };
+/// 16384 while the resolver waits for an open run of the compute thread, the question's jobs and (with 512) its go behind it go past (Stream::PassRun; needs 1).
+enum QuestionWay : u32 { QuestionEarly = 1, QuestionNoWait = 2, QuestionWatch = 4, QuestionTogether = 8, PresentGivesWay = 16, QuestionShort = 32, QuestionLane = 64, QuestionRuns = 128, QuestionWake = 256, QuestionPastRunners = 512, QuestionBulk = 1024, QuestionFreeLate = 2048, QuestionReady = 4096, QuestionLateCopies = 8192, QuestionPastRuns = 16384 };
 /// Test only (/test_delay?doorbell_us=N, ?doorbell_old_lock=1): the game's physics question waits N us before it is sent; with the lock it took until 29 December 2026
 inline std::atomic<u32> doorbell_us{0};
 inline std::atomic<bool> doorbell_old_lock{false};
