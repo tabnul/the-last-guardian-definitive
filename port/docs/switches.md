@@ -129,6 +129,7 @@ The game loader: files, audio, input, system calls, game fixes and crash reports
 | `TLG_TRICO_PHYSICS_VERIFY` | comma list of `after`, `anim`, `gather`, `before`, or `all` (default off) | debug | The engine's own task runs, and hooks compare our result with it on the same state. |
 | `TLG_ATTACH_PULL_LIMIT` | `0` = off (default on) | debug | A held character (in Trico's mouth, in a soldier's grip) is pulled to the holding bone over a few frames, no faster than the game's mover takes, so short frames above 30 FPS no longer drop the boy. |
 | `TLG_FRAME_COUNTS` | `0` = off (default on) | debug | Engine places that count updates as 30 FPS frames get the real frame time above 30 FPS; at a fixed 30 FPS the game's own code runs unchanged. |
+| `TLG_WIND_STEP` | `0` = off (default on) | debug | Wind on plants, grass and meshes with bones, and on particles near Trico, moves at the 30 FPS pace above 30 FPS (corrections by tabnul). Also off with `TLG_FRAME_COUNTS=0`. Live: `/test_delay?wind_step=`; counters: `/stats` game_time.wind_step. |
 | `TLG_INPUT_STICK_LOG` | `1` = on (default off) | debug | Logs the stick run counters the input update keeps at the 30 Hz pace. |
 | `TLG_INPUT_STICK_RUNS` | `0` = off (default on) | debug | Keeps the stick's run counters at the game's 30 Hz pace above 30 FPS (input update). |
 | `TLG_PHYSICS_CARRY` | `0` = off (default on) | debug | The physics step's dropped rest of a whole 1/360 s unit is carried into the next frame (used when the exact step is off). |
