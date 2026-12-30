@@ -26,5 +26,8 @@ u32 ShadowFilterSize(u32 real);
 
 u64 FindHandler(const char* name);
 nlohmann::json Report();
+/// New engine part 4194304 (the draw lists sorted side by side): sort a copy again by itself and compare; the counters.
+void SetSortsCheck(bool on);
+nlohmann::json SortsReport();
 
 } // namespace Core::NativeSceneCull

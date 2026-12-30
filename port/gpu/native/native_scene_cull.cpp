@@ -20,6 +20,8 @@
 #include "native/native_guest.h"
 #include "native/native_scene_cull.h"
 #include "native/native_vkb.h"
+#include "native/new_engine/engine.h"
+#include "native/new_engine/workers.h"
 #include "tlg_settings.h"
 #include "tlg_toggles.h"
 #include "common/logging/log.h"
@@ -1574,8 +1576,13 @@ void Lights(u64 p, u64 v) {
 void SpawnOurs(u64 p, u64 v, u32 pass, u64 cats, u32 n) {
     spawn_runs.fetch_add(1, std::memory_order_relaxed);
     W<u64>(v + 0x190, 0);
+    // Part 4194304: no reference pair around a source that is no occluder (the two cancel out; the scene's list holds the object).
+    const bool few_refs = Core::NewEngine::Has(Core::NewEngine::Part::Sorts);
     for (u32 i = 0; i < R<u32>(p + 0x2d8); ++i) {
         const u64 o = R<u64>(R<u64>(p + 0x2d0) + 8 * static_cast<s64>(static_cast<s32>(i)));
+        if (few_refs && R<u64>(o + 0x18) != R<u64>(Global(0x069ae950))) {
+            continue;
+        }
         AddRef(o);
         if (R<u64>(o + 0x18) == R<u64>(Global(0x069ae950))) {
             Occluder(v, pass, o);
@@ -1988,6 +1995,180 @@ void Sort(u64 base, u32 n, u64 compare) {
     CallA(Qsort, base, u64{n}, u64{16}, order);
 }
 
+// ===== the draw lists sorted side by side (new engine part 4194304) =====
+// The frame sorts a handful of lists with the C library's qsort, one after another, about a quarter of this task. The camera view's lists
+// are complete long before the light views are built, so a free worker takes them as soon as their cull jobs are done; the others are
+// sorted at the same time at the end, the longest first. Same qsort, same comparisons (they never say "equal"), same input: same bytes.
+namespace Workers = Core::NewEngine::Workers;
+std::atomic<bool> sorts_check{false};
+std::atomic<u64> apart_pictures{0}, apart_lists{0}, apart_entries{0}, apart_longest{0}, apart_sort_ns{0}, apart_longest_ns{0},
+    camera_by_helper{0}, camera_by_caller{0}, camera_wait_ns{0}, lists_checked{0}, lists_different{0};
+
+struct ListSort {
+    u64 base = 0;
+    u32 n = 0;
+    u64 compare = 0;
+    std::vector<u8> input{}; ///< only with the check: the list as it was before
+};
+
+/// Waits for the view's cull jobs (pending counters + 0x5d0); a list keeps at most what its job saw (+ 0x624) for the category it filled
+/// (+ 0x678).
+void FinishView(u64 w) {
+    for (u32 j = 0; j < R<u32>(w + 0x6cc); ++j) {
+        u32 tries = 0;
+        while (std::atomic_ref<u32>(*reinterpret_cast<u32*>(w + 0x5d0 + 4ull * j)).load(std::memory_order_acquire) != 0) {
+            Backoff(tries);
+        }
+        const s32 list = R<s32>(w + 0x678 + 4ull * j);
+        const u32 seen = R<u32>(w + 0x624 + 4ull * j);
+        const u64 at = w + 0x1b8 + 0x18 * static_cast<s64>(list);
+        if (R<u32>(at) > seen) {
+            W<u32>(at, seen);
+        }
+    }
+}
+
+/// The lists of view `w` to sort and their orders, by the view's kind (+ 0x6d0): 1 extra camera / light, 2 the camera view (front to back
+/// for the first camera view unless the render world asks otherwise, plus its six material lists), 3 cascade.
+template <class F>
+void ListsOf(u64 p, u64 w, F&& list) {
+    const u32 kind = R<u32>(w + 0x6d0);
+    if (kind == 1 || kind == 2) {
+        const u64 settings = R<u64>(R<u64>(R<u64>(Global(App)) + 0x108) + 0x2e0);
+        if (R<u32>(settings + 0x308) == 0 && R<u64>(p + 0x1bb28) == w) {
+            list(R<u64>(w + 0x1b0), R<u32>(w + 0x1b8), u64{0x01e0d0c0});
+        } else if (R<u32>(w + 0x1b8) >= 2) {
+            list(R<u64>(w + 0x1b0), R<u32>(w + 0x1b8), u64{0x01e0d0f0});
+        }
+        if (kind == 2) {
+            for (u32 k = 0; k < 6; ++k) {
+                const u64 l = w + 0x240 + 0x18 * k;
+                if (R<u32>(l + 8) >= 2) {
+                    list(R<u64>(l), R<u32>(l + 8), u64{0x01e0d110});
+                }
+            }
+        }
+    } else if (kind == 3 && R<u32>(w + 0x1b8) >= 2) {
+        list(R<u64>(w + 0x1b0), R<u32>(w + 0x1b8), u64{0x01e0d0a0});
+    }
+}
+
+void SortOne(ListSort& s) {
+    if (s.n >= 2 && sorts_check.load(std::memory_order_relaxed)) {
+        const u8* at = reinterpret_cast<const u8*>(s.base);
+        s.input.assign(at, at + 16ull * s.n);
+    }
+    const u64 from = Workers::Clock();
+    Sort(s.base, s.n, s.compare);
+    const u64 ns = Workers::Clock() - from;
+    apart_sort_ns.fetch_add(ns, std::memory_order_relaxed);
+    apart_lists.fetch_add(1, std::memory_order_relaxed);
+    apart_entries.fetch_add(s.n, std::memory_order_relaxed);
+}
+
+/// The check: the saved input sorted again, on this thread and by itself, gives the same bytes as the list has now.
+void CheckOne(ListSort& s) {
+    if (s.input.empty()) {
+        return;
+    }
+    Sort(reinterpret_cast<u64>(s.input.data()), s.n, s.compare);
+    lists_checked.fetch_add(1, std::memory_order_relaxed);
+    if (std::memcmp(s.input.data(), reinterpret_cast<const void*>(s.base), s.input.size()) != 0) {
+        lists_different.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+/// The camera view's lists as one piece of work. A worker waits for the view's cull jobs without claiming the piece, for a short time
+/// only (it must not sit on a job nobody else takes); this thread claims it at the end when no worker did.
+struct CameraSort : Workers::Work {
+    u64 p = 0, v = 0;
+    std::atomic<u32> state{0}; ///< 0 open, 1 taken, 2 sorted
+    std::atomic<u32> users{2}; ///< the queue and the frame
+    ListSort lists[7];
+    u32 count = 0;
+    void SortAll() {
+        FinishView(v);
+        ListsOf(p, v, [this](u64 base, u32 n, u64 compare) {
+            lists[count] = {base, n, compare};
+            SortOne(lists[count++]);
+        });
+    }
+    void Leave() {
+        if (users.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            delete this;
+        }
+    }
+    static void Run(Workers::Work* work) {
+        auto* s = static_cast<CameraSort*>(work);
+        const u64 end = Workers::Clock() + 300'000;
+        const u32 jobs = s->state.load(std::memory_order_acquire) == 0 ? R<u32>(s->v + 0x6cc) : 0;
+        for (u32 j = 0; j < jobs; ++j) {
+            while (std::atomic_ref<u32>(*reinterpret_cast<u32*>(s->v + 0x5d0 + 4ull * j)).load(std::memory_order_acquire) != 0) {
+                if (s->state.load(std::memory_order_relaxed) != 0 || Workers::Clock() > end) {
+                    s->Leave();
+                    return;
+                }
+                _mm_pause();
+            }
+        }
+        u32 open = 0;
+        if (s->state.compare_exchange_strong(open, 1)) {
+            s->SortAll();
+            s->state.store(2, std::memory_order_release);
+        }
+        s->Leave();
+    }
+};
+
+/// All lists of the frame's views, `camera` (may be null) already handed out.
+void SortViewsApart(u64 p, CameraSort* camera) {
+    static thread_local std::vector<ListSort> lists;
+    lists.clear();
+    bool camera_elsewhere = false;
+    for (u32 vi = 0; vi < R<u32>(p + 0x1bb20); ++vi) {
+        const u64 w = p + ViewBase + ViewStride * vi;
+        if (camera != nullptr && w == camera->v) {
+            u32 open = 0;
+            if (!camera->state.compare_exchange_strong(open, 1)) {
+                camera_elsewhere = true; // (a worker has it)
+                continue;
+            }
+            camera_by_caller.fetch_add(1, std::memory_order_relaxed);
+        }
+        FinishView(w);
+        ListsOf(p, w, [](u64 base, u32 n, u64 compare) { lists.push_back({base, n, compare}); });
+    }
+    std::stable_sort(lists.begin(), lists.end(), [](const ListSort& a, const ListSort& b) { return a.n > b.n; });
+    const u32 count = static_cast<u32>(lists.size());
+    if (count != 0) {
+        apart_longest.fetch_add(lists[0].n, std::memory_order_relaxed);
+        // (the helpers have no list of their own: the caller's, by its address)
+        ListSort* all = lists.data();
+        const u64 from = Workers::Clock();
+        Workers::Each(count, [all](u32 i) { SortOne(all[i]); }, count - 1);
+        apart_longest_ns.fetch_add(Workers::Clock() - from, std::memory_order_relaxed);
+    }
+    if (camera_elsewhere) {
+        const u64 from = Workers::Clock();
+        for (u32 tries = 0; camera->state.load(std::memory_order_acquire) != 2;) {
+            Backoff(tries);
+        }
+        camera_wait_ns.fetch_add(Workers::Clock() - from, std::memory_order_relaxed);
+        camera_by_helper.fetch_add(1, std::memory_order_relaxed);
+    }
+    for (ListSort& s : lists) {
+        CheckOne(s);
+        s.input.clear();
+    }
+    if (camera != nullptr) {
+        for (u32 i = 0; i < camera->count; ++i) {
+            CheckOne(camera->lists[i]);
+        }
+        camera->Leave();
+    }
+    apart_pictures.fetch_add(1, std::memory_order_relaxed);
+}
+
 void CullViews(u64 p) {
     body_runs.fetch_add(1, std::memory_order_relaxed);
     SpinLock(p);
@@ -2055,6 +2236,15 @@ void CullViews(u64 p) {
         W<u32>(p + 0x1bb6c, R<u32>(p + 0x78));
         W<u32>(p + 0x1bb68, R<u32>(v + 0x1a0));
     }
+    // Part 4194304: the camera view's lists go to a free worker now (nothing below reads them; the counts above are read before).
+    const bool apart = Core::NewEngine::Has(Core::NewEngine::Part::Sorts) && Workers::Open();
+    CameraSort* camera_sort = nullptr;
+    if (apart) {
+        camera_sort = new CameraSort;
+        camera_sort->run = &CameraSort::Run, camera_sort->task = Workers::CurrentTask();
+        camera_sort->p = p, camera_sort->v = v;
+        Workers::Put(camera_sort);
+    }
 
     // Extra camera views (scene + 0x28, count + 0x30; the item's flags + 0xa0: bit 1 off, bit 2 = no shadows): one category, culled by
     // jobs; they share the camera snapshot.
@@ -2117,41 +2307,14 @@ void CullViews(u64 p) {
         }
     }
 
-    // Wait for every view's cull jobs (pending counters + 0x5d0); a list keeps at most what its job saw (+ 0x624) for the category it
-    // filled (+ 0x678). Then the draw lists are sorted by the view's kind (+ 0x6d0): 1 extra camera / light, 2 the camera view (front
-    // to back for the first camera view unless the render world asks otherwise, plus its six material lists), 3 cascade.
-    for (u32 vi = 0; vi < R<u32>(p + 0x1bb20); ++vi) {
-        const u64 w = p + ViewBase + ViewStride * vi;
-        for (u32 j = 0; j < R<u32>(w + 0x6cc); ++j) {
-            u32 tries = 0;
-            while (std::atomic_ref<u32>(*reinterpret_cast<u32*>(w + 0x5d0 + 4ull * j)).load(std::memory_order_acquire) != 0) {
-                Backoff(tries);
-            }
-            const s32 list = R<s32>(w + 0x678 + 4ull * j);
-            const u32 seen = R<u32>(w + 0x624 + 4ull * j);
-            const u64 at = w + 0x1b8 + 0x18 * static_cast<s64>(list);
-            if (R<u32>(at) > seen) {
-                W<u32>(at, seen);
-            }
-        }
-        const u32 kind = R<u32>(w + 0x6d0);
-        if (kind == 1 || kind == 2) {
-            const u64 settings = R<u64>(R<u64>(R<u64>(Global(App)) + 0x108) + 0x2e0);
-            if (R<u32>(settings + 0x308) == 0 && R<u64>(p + 0x1bb28) == w) {
-                Sort(R<u64>(w + 0x1b0), R<u32>(w + 0x1b8), 0x01e0d0c0);
-            } else if (R<u32>(w + 0x1b8) >= 2) {
-                Sort(R<u64>(w + 0x1b0), R<u32>(w + 0x1b8), 0x01e0d0f0);
-            }
-            if (kind == 2) {
-                for (u32 k = 0; k < 6; ++k) {
-                    const u64 l = w + 0x240 + 0x18 * k;
-                    if (R<u32>(l + 8) >= 2) {
-                        Sort(R<u64>(l), R<u32>(l + 8), 0x01e0d110);
-                    }
-                }
-            }
-        } else if (kind == 3 && R<u32>(w + 0x1b8) >= 2) {
-            Sort(R<u64>(w + 0x1b0), R<u32>(w + 0x1b8), 0x01e0d0a0);
+    // Wait for every view's cull jobs, then the draw lists are sorted (FinishView, ListsOf).
+    if (apart) {
+        SortViewsApart(p, camera_sort);
+    } else {
+        for (u32 vi = 0; vi < R<u32>(p + 0x1bb20); ++vi) {
+            const u64 w = p + ViewBase + ViewStride * vi;
+            FinishView(w);
+            ListsOf(p, w, [](u64 base, u32 n, u64 compare) { Sort(base, n, compare); });
         }
     }
     SpinUnlock(p);
@@ -2194,6 +2357,19 @@ u64 FindHandler(const char* name) {
         return reinterpret_cast<u64>(&SceneCullBody);
     }
     return 0;
+}
+
+void SetSortsCheck(bool on) {
+    sorts_check.store(on);
+}
+
+nlohmann::json SortsReport() {
+    return {{"pictures", apart_pictures.load()},         {"lists", apart_lists.load()},
+            {"entries", apart_entries.load()},           {"longest_entries_at_the_end", apart_longest.load()},
+            {"sort_ns_all_threads", apart_sort_ns.load()}, {"at_the_end_ns", apart_longest_ns.load()},
+            {"camera_by_helper", camera_by_helper.load()}, {"camera_by_caller", camera_by_caller.load()},
+            {"camera_wait_ns", camera_wait_ns.load()},   {"checked", lists_checked.load()},
+            {"different", lists_different.load()}};
 }
 
 nlohmann::json Report() {

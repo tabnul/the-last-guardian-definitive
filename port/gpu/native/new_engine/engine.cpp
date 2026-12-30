@@ -20,6 +20,7 @@
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
 #include "native/native_physics.h"
+#include "native/native_scene_cull.h"
 #include "native/native_scene_draw.h"
 #include "native/new_engine/ai_work.h"
 #include "native/new_engine/after_physics.h"
@@ -145,7 +146,7 @@ bool On() {
             LOG_WARNING(Core, "NEW ENGINE: our scheduler and our plan run the game step (TLG_NEW_ENGINE=1; an experiment, expect mistakes)");
         }
         if (std::getenv("TLG_NEW_ENGINE") != nullptr) { // (also with 0: the page's picture command, to compare with the game's way)
-            DebugServer::Register("/new_engine", "the new engine for the game step: report; ?order=game|safe|new, ?parts=bits (1 places, 4 slices, 8 main thread works, 16 deciding part of the animation (?decide_check=1: compare it with the game's), 32 bodies around the physics, 64 scripts, 128 the draw batches of SceneDraw), ?spin=us, ?main_spin=us (the main thread's seat alone), ?lengths=1 (how long the last 512 steps took; 0: and forget them), ?scene=1 (the counts of SceneDraw), ?step=1 (the tasks of the last step with their times), ?open=1 (every task with something open), ?check=1 (compare objects at rest; 2: ask the game for every animation answer as well), ?scene_check=1 (make the draw batches both ways and compare them), ?script_check=1 (compare every read of the scripts with the game's own), ?machine_count=1 (part 1048576: count the scripts' commands), ?machine_check=1 (every command of our loop, then the game's on the same input), ?havok=1 (the rows of part 262144; 0: collect again), ?shot=path (the next picture)", [](const DebugServer::Params& p) {
+            DebugServer::Register("/new_engine", "the new engine for the game step: report; ?order=game|safe|new, ?parts=bits (1 places, 4 slices, 8 main thread works, 16 deciding part of the animation (?decide_check=1: compare it with the game's), 32 bodies around the physics, 64 scripts, 128 the draw batches of SceneDraw), ?spin=us, ?main_spin=us (the main thread's seat alone), ?lengths=1 (how long the last 512 steps took; 0: and forget them), ?scene=1 (the counts of SceneDraw), ?step=1 (the tasks of the last step with their times), ?open=1 (every task with something open), ?check=1 (compare objects at rest; 2: ask the game for every animation answer as well), ?scene_check=1 (make the draw batches both ways and compare them), ?script_check=1 (compare every read of the scripts with the game's own), ?machine_count=1 (part 1048576: count the scripts' commands), ?machine_check=1 (every command of our loop, then the game's on the same input), ?sorts_check=1 (part 4194304: every list sorted once more by itself and compared), ?havok=1 (the rows of part 262144; 0: collect again), ?shot=path (the next picture)", [](const DebugServer::Params& p) {
                 if (const auto it = p.find("order"); it != p.end()) {
                     wanted_order.store(OrderFrom(it->second));
                 }
@@ -235,6 +236,9 @@ bool On() {
                 }
                 if (const auto it = p.find("late"); it != p.end()) {
                     Late::SetBits(static_cast<u32>(std::strtoul(it->second.c_str(), nullptr, 0)));
+                }
+                if (const auto it = p.find("sorts_check"); it != p.end()) {
+                    NativeSceneCull::SetSortsCheck(it->second != "0");
                 }
                 if (const auto it = p.find("camera_check"); it != p.end()) {
                     CameraRays::SetCheck(it->second == "1");
@@ -347,6 +351,7 @@ nlohmann::json Report() {
     j["late"] = Late::Report();
     j["after_physics"] = AfterPhysics::Report();
     j["camera"] = CameraRays::Report();
+    j["sorts"] = NativeSceneCull::SortsReport();
     return j;
 }
 
