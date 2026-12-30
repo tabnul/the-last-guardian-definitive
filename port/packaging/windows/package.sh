@@ -114,7 +114,8 @@ find "$dest" -name __pycache__ -prune -exec rm -r {} +
 cp LICENSE packaging/README-player.md "$dest/"
 # RecompLauncher reads this from the top of the package (recomplauncher.com/sdk); tests/test_recomplauncher.py
 cp packaging/recomplauncher.json "$dest/"
-printf '%s\r\n' 'Put libSceNgs2.sprx from your PS4 firmware (/system/common/lib) here for audio.' > "$dest/system_lib/README.txt"
+printf '%s\r\n' "Not needed: the port has its own sound mixer. To use the console's sound module instead, put libSceNgs2.sprx" \
+  "from your PS4 firmware (/system/common/lib) here and turn on Native audio in the launcher's Settings." > "$dest/system_lib/README.txt"
 # The release name (vYYYY.MM.DD-<commit> or the pushed v* tag, as the CI publishes it): the launcher
 # shows it and compares it with the latest release.
 if [[ ${GITHUB_REF:-} == refs/tags/v* ]]; then echo "$GITHUB_REF_NAME" > "$dest/VERSION"

@@ -6,7 +6,7 @@ Shared by the command line (run_tlg.sh -> `tlg_run.py [seconds]`) and the launch
 (tlg_launcher.py), so both start the game the same way:
   1. prepare.py / link_modules.py / content_profile.py build out/boot-linked.bin from the game
      folder (eboot 1.03 + the game's libc/Fios2, and libSceNgs2.sprx from the console firmware
-     when present: native audio; otherwise the built-in mixer, runtime_ngs2.c); on a CPU without
+     when Native audio is on; otherwise the built-in mixer, runtime_ngs2.c); on a CPU without
      the PS4's MOVBE/BMI1/LZCNT, and on Windows for the red-zone protection, isa_rewrite.py
      writes out/isa-rewrite.bin, the instruction sites tlg-probe rewrites;
   2. the TLG defaults below become TLG_* environment variables (each one validated in play);
@@ -290,7 +290,7 @@ DEFAULT_SETTINGS = {
     'gpu_id': -1,                  # TLG_GPU_ID: index in gpu_list(); -1 = automatic (most video memory)
     'display_name': '',            # TLG_DISPLAY: the game's monitor (display_list name); '' = the main one
     'display_index': -1,           # TLG_DISPLAY_INDEX: its place in display_list (two of one model)
-    'native_audio': True,
+    'native_audio': False,         # True: the console's libSceNgs2.sprx plays the sound instead of the port's own mixer
     # Mouse and keyboard (tlg.ini; the in-game menu's Controls tab changes the mouse ones too).
     'mouse_enabled': True,
     'mouse_sensitivity': 3.0,
@@ -396,6 +396,11 @@ def load_settings():
         if settings.get('frame_rate') == 'unlocked':
             settings['frame_rate'] = '120'
         settings['frame_rate_2026_11'] = True
+    # Once (2026-12-30): the port's own mixer became the default. Older versions saved native_audio on
+    # for everyone, picked or not; from here on the player's own choice stays.
+    if not settings.get('native_audio_2026_12'):
+        settings['native_audio'] = False
+        settings['native_audio_2026_12'] = True
     # The in-game menu may have changed the mouse since: tlg.ini wins for those keys.
     ini = read_ini(user_dir() / 'tlg.ini')
     try:
@@ -551,7 +556,7 @@ def ngs2_module(settings):
     or neither has it. The launcher stores that folder as a full path in the per-user settings.json,
     which outlives the install: a new version unpacked in another folder kept the old install's
     path and played without the module (issue 359), even with the file in the new system_lib."""
-    if not settings.get('native_audio', True):
+    if not settings.get('native_audio', False):
         return None
     for folder in dict.fromkeys(filter(None, (settings.get('system_lib_dir'), DEFAULT_SETTINGS['system_lib_dir']))):
         path = Path(folder) / 'libSceNgs2.sprx'
@@ -795,7 +800,8 @@ def prepare(settings, log=print):
         modules.append(str(ngs2))
     # Which audio the game gets, and from which file (issue 359: the folder of Settings or this install's system_lib).
     log(f'Audio: console module {ngs2}' if ngs2 else
-        'Audio: built-in mixer (Native audio off, or no libSceNgs2.sprx in the console modules folder or system_lib)')
+        'Audio: built-in mixer' + (' (Native audio is on, but no libSceNgs2.sprx in the console modules folder or system_lib)'
+                                   if settings.get('native_audio') else ''))
     steps = [
         [*python_command(scripts / 'prepare.py'), game, '--out', str(OUT_DIR)],
         [*python_command(scripts / 'link_modules.py'), game, '--out', str(OUT_DIR), '--modules', *modules],
@@ -1220,7 +1226,7 @@ def build_env(settings, extra=None):
     pack = language_pack_path(settings)
     if pack:
         env['TLG_LANG_PACK'] = str(pack)   # in-game menu texts (ui/tlg_lang.h)
-    # Without the console module the port's own mixer (runtime_ngs2.c) plays the audio.
+    # Unless Native audio is on and the console module is there, the port's own mixer (runtime_ngs2.c) plays the audio.
     env['TLG_NGS2'] = 'native' if ngs2_module(settings) else 'hle'
     env['TLG_CONFIG'] = str(user_dir() / 'tlg.ini')
     if 'TLG_TEXPACK_DIR' not in env:

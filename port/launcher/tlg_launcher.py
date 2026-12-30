@@ -582,7 +582,8 @@ TEXT = {
     'quit': 'Quit',
     'ready': 'Ready to play.',
     'audio_native': 'Audio: native (console module found).',
-    'audio_builtin': 'Audio: built-in mixer. Sound problems may occur (echo, missing sounds). To fix: put libSceNgs2.sprx in the console system modules folder (Settings).',
+    'audio_builtin': 'Audio: built-in mixer.',
+    'audio_missing': 'Audio: built-in mixer. Native audio is on, but libSceNgs2.sprx is not in the console system modules folder (Settings).',
     'missing': 'Missing',
     'game_file_wrong': 'A game file is a different version than the game needs ({detail}). Copy sce_module/libc.prx from your own base game dump back into the game folder, then start again.',
     'not_built': 'Port not built (run build.sh)',
@@ -3969,9 +3970,10 @@ class Launcher:
                              else f"{self.t('missing')}: {d}" for k, d in problems)
         else:
             text = self.t('ready')
-        # Built-in mixer: known sound problems (issue #90), so the status line turns red.
-        self.audio_warning = not tlg_run.ngs2_module(self.settings)
-        audio = self.t('audio_builtin') if self.audio_warning else self.t('audio_native')
+        # Red only when the player asked for the console module and it is not there.
+        module = tlg_run.ngs2_module(self.settings)
+        self.audio_warning = bool(self.settings.get('native_audio')) and not module
+        audio = self.t('audio_native' if module else 'audio_missing' if self.audio_warning else 'audio_builtin')
         self.status.configure(text=f'{text}  {audio}')
         self.play_button.configure(state='disabled' if tlg_run.blocking(problems) or self.process else 'normal')
         self.cache_button.configure(state='disabled' if self.process else 'normal')
