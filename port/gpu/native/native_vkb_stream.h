@@ -360,6 +360,8 @@ void NoteWait(u32 queue, u64 label);
 [[nodiscard]] bool AskFirst(u32 queue, std::function<void()> told, void* asked);
 /// (the thread that shows pictures, before it takes the queue lock for up to a millisecond) A question that is being asked goes to the card first; 0.3 ms at most
 void LetQuestionGo();
+/// (the game's task that asks, as it begins; question_ways bit 256) The question's thread wakes now and watches for its jobs: asleep it starts them tens of us late
+void QuestionSoon();
 /// (inside a copy job) One of the question's copies to the processor: a counter, or the list it counts right behind it. How many of `bytes` are copied now (all of them outside the question)
 [[nodiscard]] u64 AnswerCopy(bool counter, vk::Buffer from, u64 from_offset, vk::Buffer to, u64 to_offset, u64 bytes, u64 host);
 [[nodiscard]] nlohmann::json QuestionReport();

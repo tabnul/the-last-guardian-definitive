@@ -3241,6 +3241,8 @@ struct Express {
     u64 need = 0;                   ///< it waits on the card for the submissions up to this one
 } express;
 std::atomic<u64> c_present_gave_way{0}, c_present_gave_up{0};
+std::atomic<bool> express_thread_started{false}, express_soon{false}; ///< soon: the game has begun to ask (QuestionSoon), no job of it has arrived
+std::atomic<u64> c_woken_early{0};
 std::atomic<u64> c_early_jobs{0}, c_early_waits{0}, c_early_rest{0}, c_early_whole{0}, c_early_given_up{0}, c_watched{0}, c_slept{0};
 void ExpressNews() {
     {
@@ -3253,7 +3255,8 @@ void EarlyTooLong();
 /// Until something new came: a short look, then asleep. While a parcel is open the next job is a few microseconds away; one that stays open is given up after 0.1 s here, by the
 /// thread it belongs to (the resolver looks too, but sleeps when no jobs come, and none come while everybody waits for the parcel)
 void ExpressSleep(u32 seen, bool open) {
-    for (u32 i = 0, n = open ? Core::TestDelay::QuestionSpin() : 0u; i < n; ++i) {
+    // (soon: one spin only, the flag is taken down here; a game that asks nothing costs that once)
+    for (u32 i = 0, n = open || express_soon.exchange(false) ? Core::TestDelay::QuestionSpin() : 0u; i < n; ++i) {
         if (express.news.load(std::memory_order_acquire) != seen) {
             return;
         }
@@ -3332,6 +3335,9 @@ void ExpressThread() {
         const bool timed = Core::AnswerTrace::On();
         if (go && t_rec->asked != nullptr) {
             t_rec->asked->popped.store(Core::AnswerTrace::NowNs());
+        }
+        if (!mine.empty()) {
+            express_soon.store(false, std::memory_order_relaxed);
         }
         for (Express::Coming& c : mine) {
             const u64 t0 = timed ? Core::AnswerTrace::NowNs() : 0;
@@ -3463,6 +3469,7 @@ void OpenExpress() {
         express_timeline = instance->GetDevice().createSemaphore({.pNext = &type}).value;
         lane_timeline = instance->GetDevice().createSemaphore({.pNext = &type}).value;
         std::thread{ExpressThread}.detach();
+        express_thread_started.store(true, std::memory_order_release);
     });
     // it counts as part of the submission that is open now or comes next: that one waits until the parcel is on the queue, so when it is done the parcel is too
     const u64 value = open_worker != nullptr ? open_value : next_value.load(std::memory_order_relaxed) + 1; // (only this thread opens submissions)
@@ -3626,6 +3633,15 @@ u64 AnswerCopy(bool counter, vk::Buffer from, u64 from_offset, vk::Buffer to, u6
     t_rec->answer_parts.push_back({from, to, from_offset, to_offset, bytes, now, host, count_at, stride, counter});
     return now;
 }
+void QuestionSoon() {
+    if ((Core::TestDelay::QuestionWays() & Core::TestDelay::QuestionWake) == 0 || !express_thread_started.load(std::memory_order_acquire) || !Core::TestDelay::QuestionFirst() ||
+        express_cover.load(std::memory_order_acquire) != 0) {
+        return;
+    }
+    express_soon.store(true);
+    c_woken_early.fetch_add(1, std::memory_order_relaxed);
+    ExpressNews();
+}
 void LetQuestionGo() {
     if (express_cover.load(std::memory_order_acquire) == 0 || (Core::TestDelay::QuestionWays() & Core::TestDelay::PresentGivesWay) == 0) {
         return;
@@ -3652,7 +3668,7 @@ nlohmann::json QuestionReport() {
     }
     j["check"] = {{"questions", c_check_questions.load()}, {"lists", c_check_lists.load()}, {"hits", c_check_hits.load()}, {"other_order", c_check_other_order.load()}, {"wrong", c_check_wrong.load()}};
     j["ran_together"] = c_together.load(), j["present_gave_way"] = c_present_gave_way.load(), j["present_gave_up"] = c_present_gave_up.load();
-    j["over_its_own_queue"] = c_lane.load();
+    j["over_its_own_queue"] = c_lane.load(), j["woken_early"] = c_woken_early.load();
     j["early"] = {{"jobs", c_early_jobs.load()}, {"whole_questions", c_early_whole.load()}, {"part_of_a_question", c_early_rest.load()}, {"waits_inside", c_early_waits.load()}, {"given_up", c_early_given_up.load()}, {"watched", c_watched.load()}, {"slept", c_slept.load()}};
     j["jobs"] = c_first_jobs.load(), j["submissions_passed_and_checked"] = c_overtaken.load(), j["shared_memory_found"] = c_watched_hits.load(), j["submissions_not_checked"] = c_unchecked.load(), j["uses_compared"] = c_passed_uses[0].load(), j["in_the_same_buffer"] = c_passed_uses[1].load(), j["uses_behind_the_question"] = c_passed_uses[2].load(), j["first_uploads"] = {uploads_made.load(), uploads_sent.load()};
     return j;

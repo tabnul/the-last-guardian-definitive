@@ -20,6 +20,7 @@
 #include "native/native_guest.h"
 #include "native/native_hooks.h"
 #include "native/native_physics_delay.h"
+#include "native/native_vkb_stream.h"
 
 namespace Core::NativePhysicsDelay {
 using namespace Core::NativeGuest;
@@ -258,6 +259,7 @@ void ComputeFrame(u64 d) {
         ask = &Core::AnswerTrace::asks[Core::AnswerTrace::ask_count.fetch_add(1) % Core::AnswerTrace::asks.size()];
         ask->end.store(0), ask->begin.store(Core::AnswerTrace::NowNs());
     }
+    Core::Vkb::Stream::QuestionSoon();
     const u64 compute = R<u64>(R<u64>(Global(App)) + 0x48);
     reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64, u64)>(Vcall(compute, 0x18))(compute, R<u64>(d + 0x28), 1);
     if (ask != nullptr) [[unlikely]] {
