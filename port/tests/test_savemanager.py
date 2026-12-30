@@ -437,6 +437,38 @@ class MemorySaveTests(Base):
         self.assertEqual([], sm.list_slots(self.user))
         self.assertTrue(save_backup.list_backups(self.user))   # the safety copy was made first
 
+    def put_shadps4(self, home, body, serial='CUSA03627'):
+        folder = Path(home) / '1000' / 'savedata' / serial / 'sce_sdmemory'
+        folder.mkdir(parents=True)
+        (folder / 'memory.dat').write_bytes(body)
+        return folder / 'memory.dat'
+
+    def test_find_takes_the_newest_save_of_this_disc_only(self):
+        old = self.put_memory(self.root / 'v1' / 'user', b'old')
+        new = self.put_memory(self.root / 'v2' / 'user', b'new')
+        disc = self.put_memory(self.root / 'v2' / 'user', b'eu', serial='CUSA03745')
+        backup = self.put_memory(self.root / 'v2' / 'user' / 'savedata_backups', b'backup')
+        own = self.put_memory(self.user, b'own')
+        empty = self.put_memory(self.root / 'v3' / 'user', b'')
+        for when, path in enumerate((old, new, disc, backup, own, empty)):
+            os.utime(path, (1_700_000_000 + when, 1_700_000_000 + when))
+        self.assertEqual(new, sm.find_memory_save(self.root, 'CUSA03627', exclude=self.user))
+        self.assertIsNone(sm.find_memory_save(self.user, 'CUSA03627', exclude=self.user))
+        self.assertIsNone(sm.find_memory_save(self.root, 'CUSA04936', exclude=self.user))
+
+    def test_shadps4_save_replaces_ours_after_a_backup(self):
+        mine = self.put_memory(self.user, b'mine')
+        self.put_shadps4(self.root / 'shad', b'shad')
+        source = sm.find_memory_save(self.root / 'shad', 'CUSA03627', exclude=self.user)
+        with self.assertRaises(sm.SaveError):
+            sm.import_memory_save(self.user, source, 'CUSA03627', running=RUNNING)
+        self.assertEqual(b'mine', mine.read_bytes())
+        done = sm.import_memory_save(self.user, source, 'CUSA03627', running=NOT_RUNNING)
+        self.assertEqual(['1/CUSA03627.memory'], done['replaced'])
+        self.assertEqual(b'shad', mine.read_bytes())
+        self.assertEqual(b'mine', (done['backup']['path'] / '1' / 'CUSA03627.memory' / 'memory.dat').read_bytes())
+        self.assertEqual(b'shad', source.read_bytes())
+
 
 if __name__ == '__main__':
     unittest.main()
