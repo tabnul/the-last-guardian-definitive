@@ -94,16 +94,34 @@ u64 NowNs() {
 constexpr u64 StartFlag = 0x0688b348, StopFlag = 0x0688b358, DoneSema = 0x0688b368, Ending = 0x0688b340, Function = 0x0688c5b8, Arguments = 0x0688c5c0, Heaps = 0x069ac2c0;
 constexpr u64 SetFlagSlot = 0x02701340, WaitSemaSlot = 0x02701380; ///< the image's import slots of sceKernelSetEventFlag and sceKernelWaitSema
 
+/// Who the errands are: by the function the job wrote, up to eight of them (the report: which one a job waits for, and how long it works)
+struct Kind {
+    std::atomic<u64> function{0}, sent{0}, work_ns{0}, waited{0}, wait_ns{0};
+};
+Kind kinds[8];
+Kind& KindOf(u64 function) {
+    for (Kind& k : kinds) {
+        u64 seen = k.function.load(std::memory_order_relaxed);
+        if (seen == function || (seen == 0 && (k.function.compare_exchange_strong(seen, function) || seen == function))) {
+            return k;
+        }
+    }
+    return kinds[7];
+}
+
 /// One errand. Two hold it: the queue (until a worker takes it out, maybe long after it was done) and the job that sent it
 struct Errand : Workers::Work {
     std::atomic<u32> users{1}, taken{0}, done{0};
+    Kind* kind = nullptr;
 
     static void Do() {
         const u64 heap_at = GuestTcb() - 0x40, before = R<u64>(heap_at); // (the helper thread's allocator: the engine's first one)
         W<u64>(heap_at, R<u64>(Global(Heaps)));
         const u64 from = NowNs();
         reinterpret_cast<void(PS4_SYSV_ABI*)(u64, u64)>(R<u64>(Global(Function)))(Global(Arguments), 1);
-        Count(WorkNs, NowNs() - from);
+        const u64 took = NowNs() - from;
+        Count(WorkNs, took);
+        KindOf(R<u64>(Global(Function))).work_ns.fetch_add(took, std::memory_order_relaxed);
         W<u64>(heap_at, before);
     }
     void Leave() {
@@ -126,6 +144,8 @@ void Send() {
     Count(Sent);
     auto* const e = new Errand;
     e->run = &Errand::Run, e->task = Workers::CurrentTask();
+    e->kind = &KindOf(R<u64>(Global(Function))); // (written before the flag is set)
+    e->kind->sent.fetch_add(1, std::memory_order_relaxed);
     if (Workers::Open()) {
         e->users.store(2, std::memory_order_relaxed);
         errand.store(e, std::memory_order_release);
@@ -152,7 +172,10 @@ void Fetch(Errand* e) {
                 Workers::Yield(); // (the worker was put off its core in the middle)
             }
         }
-        Count(WaitNs, NowNs() - from);
+        const u64 waited = NowNs() - from;
+        Count(WaitNs, waited);
+        e->kind->waited.fetch_add(1, std::memory_order_relaxed);
+        e->kind->wait_ns.fetch_add(waited, std::memory_order_relaxed);
     }
     e->Leave();
 }
@@ -592,7 +615,20 @@ u64 FindHandler(const char* name) {
 }
 nlohmann::json Report() {
     const u64 sent = Sum(Sent), waited = Sum(WaitedFor);
-    return {{"on", switches.on.load()}, {"bits", switches.bits.load()}, {"checking", switches.check.load()}, {"checked", Sum(Checked)}, {"different", Sum(Differences)},
+    nlohmann::json who = nlohmann::json::object();
+    for (const Kind& k : kinds) {
+        const u64 function = k.function.load(), count = k.sent.load(), late = k.waited.load();
+        if (function == 0 || count == 0) {
+            continue;
+        }
+        char name[24];
+        std::snprintf(name, sizeof(name), "%08llx", static_cast<unsigned long long>(function - Global(0x1000000) + 0x1000000)); // (ghidra's address)
+        who[name] = {{"sent", count},
+                     {"work_us_each", static_cast<double>(k.work_ns.load()) / 1000. / static_cast<double>(count)},
+                     {"waited_for", late},
+                     {"wait_us_each", late != 0 ? static_cast<double>(k.wait_ns.load()) / 1000. / static_cast<double>(late) : 0.}};
+    }
+    return {{"by_function", who}, {"on", switches.on.load()}, {"bits", switches.bits.load()}, {"checking", switches.check.load()}, {"checked", Sum(Checked)}, {"different", Sum(Differences)},
             {"errands",
              {{"installed", installed.load()}, {"sent", sent}, {"fetched", Sum(Fetched)}, {"done_in_time", Sum(DoneInTime)}, {"waited_for", waited}, {"own_hands", Sum(OwnHands)},
               {"wait_us_each", waited != 0 ? static_cast<double>(Sum(WaitNs)) / 1000. / static_cast<double>(waited) : 0.},
