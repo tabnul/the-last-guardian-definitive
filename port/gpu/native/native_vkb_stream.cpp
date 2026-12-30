@@ -1780,7 +1780,18 @@ u64 SubmitLocked() {
     if (instance == nullptr) {
         return 0;
     }
-    Collect();
+    Core::AnswerTrace::Asked* const traced = t_rec->express ? t_rec->asked : nullptr;
+    const auto mark = [traced](std::atomic<u64> Core::AnswerTrace::Asked::*at) {
+        if (traced != nullptr) [[unlikely]] {
+            (traced->*at).store(Core::AnswerTrace::NowNs());
+        }
+    };
+    mark(&Core::AnswerTrace::Asked::sub_in);
+    const bool free_late = t_rec->express && (Core::TestDelay::QuestionWays() & Core::TestDelay::QuestionFreeLate) != 0;
+    if (!free_late) {
+        Collect();
+    }
+    mark(&Core::AnswerTrace::Asked::sub_freed);
     const bool worker = t_rec->value != 0; // R4a: a recording thread's submission (its value handed out when the resolver closed it)
     if (!worker && (!t_rec->current || !t_rec->current_has_work)) {
         c_empty_submits.fetch_add(1, std::memory_order_relaxed);
@@ -1823,6 +1834,7 @@ u64 SubmitLocked() {
         }
         (void)t_rec->stage_cmd.end();
     }
+    mark(&Core::AnswerTrace::Asked::sub_ended);
     if (Core::TestDelay::QuestionFirst() && !express) {
         KeepMet(value);
     }
@@ -1883,6 +1895,10 @@ u64 SubmitLocked() {
     const vk::SubmitInfo2 submit{.pNext = latency.presentID != 0 ? &latency : nullptr, .waitSemaphoreInfoCount = wait_for.semaphore ? 1u : 0u, .pWaitSemaphoreInfos = &wait_for,
                                  .commandBufferInfoCount = cmd_count, .pCommandBufferInfos = cmd_infos.data(),
                                  .signalSemaphoreInfoCount = 1, .pSignalSemaphoreInfos = &signal};
+    if (traced != nullptr) [[unlikely]] {
+        traced->sub_waits.store(wait_for.semaphore ? 1 : 0);
+    }
+    mark(&Core::AnswerTrace::Asked::sub_call);
     if (t_rec->lane) { // (only the question's thread uses this queue: no lock)
         if (const vk::Result result = instance->GetQuestionQueue().submit2(submit); result != vk::Result::eSuccess) {
             LOG_ERROR(Render_Vulkan, "vkb: the physics question's submit failed: {}", vk::to_string(result));
@@ -1899,6 +1915,7 @@ u64 SubmitLocked() {
             LOG_ERROR(Render_Vulkan, "vkb: frame stream submit failed: {}", vk::to_string(result));
         }
     }
+    mark(&Core::AnswerTrace::Asked::sub_called);
     StreamMark(FrameTimeline::StageStreamQueueSubmit, value);
     if (t_rec->current) {
         t_rec->in_flight.emplace_back(value, t_rec->current);
@@ -1934,6 +1951,9 @@ u64 SubmitLocked() {
         t_rec->trace_uses.clear();
         express_cover.store(0, std::memory_order_release);
         express_cover.notify_all();
+        if (free_late) {
+            Collect();
+        }
         c_submits.fetch_add(1, std::memory_order_relaxed);
         return value;
     }
