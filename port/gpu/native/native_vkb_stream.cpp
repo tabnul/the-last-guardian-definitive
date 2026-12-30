@@ -3077,8 +3077,8 @@ void AsideMark(u8 mark, u64 label) {
 // program, looks up what the job reads and writes against what the other lane did with the same memory, and lets a lane wait only then. Inside a lane the barriers are what they were (Hazard).
 //   side after main   the parcel waits on the card for the submission that used the memory; the side lane is free to work on the next picture while the main lane still ends the last one
 //   main after side   the submission of the main lane is cut, the next one waits for the parcel
-//   passes recorded by a runner are not known when they are placed: they wait for all parcels in front of them, and a side job behind one waits for it when its last passes of that kind used
-//   the memory (`learned`)
+//   passes recorded by a runner are not known when they are placed: they wait for all parcels in front of them, and a side job behind one waits for it when the main lane used the memory at all
+//   in the last pictures
 // The parcels are those of the picture effects' queue above (one thread records them, one timeline).
 namespace Lanes {
 constexpr std::pair<u64, u32> LightPrograms[] = {
@@ -3091,10 +3091,7 @@ struct Touch {
 };
 struct Memory {
     boost::container::small_vector<Touch, 3> lane[1 + SideLanes]; ///< 0 main, 1 and 2 the side lanes
-};
-struct Learned {
-    std::unordered_map<u64, std::pair<u64, bool>> memory; ///< by handle: the last pass of this kind that used it, and whether it wrote it
-    u64 passes = 0;
+    u64 seen = 0, main_used = 0, main_wrote = 0;                  ///< the newest submission then: used at all; by the main lane; written by it (kept for some hundred submissions)
 };
 struct Placed { ///< a pass a runner records, whose memory is not known yet
     u64 value;
@@ -3106,7 +3103,7 @@ struct Finished {
     std::vector<Use> uses;
 };
 std::unordered_map<u64, Memory> memory;
-std::array<Learned, 16> learned;
+constexpr u64 Remembered = 800; ///< submissions (some hundred pictures) the main lane's uses count for a pass that is still being recorded
 std::vector<Placed> placed;
 std::mutex finished_mutex;
 std::vector<Finished> finished;
@@ -3117,8 +3114,9 @@ bool note = false;             ///< it goes to the main lane: noted when its sub
 bool was_on = false;
 u64 wall = 0;                  ///< a side job waits for this submission whatever it uses (work that did not say what it touches)
 bool wall_here = false;        ///< the job being placed is such work
+std::array<u64, SideLanes> over_side{}; ///< parcels whose uses are forgotten (Prune): whoever comes next waits for them all the same, which is free: they are over
 constexpr u32 Kinds = static_cast<u32>(Work::Count);
-std::atomic<u64> c_side[Kinds]{}, c_main[Kinds]{}, c_cuts_main{0}, c_cuts_side{0}, c_unsaid{0}, c_uploads{0}, c_passes_wait{0}, c_unknown_pass{0}, c_ns{0}, c_jobs_seen{0};
+std::atomic<u64> c_side[Kinds]{}, c_main[Kinds]{}, c_cuts_main{0}, c_cuts_side{0}, c_unsaid{0}, c_uploads{0}, c_passes_wait{0}, c_unknown_pass{0}, c_ns{0};
 struct Why {
     u64 n = 0;
 };
@@ -3139,15 +3137,19 @@ bool Ignored(u64 handle) {
     return handle == 0 || handle == reinterpret_cast<u64>(static_cast<VkBuffer>(HostRingBuffer())) || handle == reinterpret_cast<u64>(static_cast<VkBuffer>(null_buffer.buffer));
 }
 void Note(Memory& known, u32 lane, const Use& u, u64 at, u32 wave = 0) {
+    known.seen = lane == 0 ? std::max(known.seen, at) : std::max<u64>(next_value.load(std::memory_order_relaxed), 1);
+    if (lane == 0) {
+        known.main_used = std::max(known.main_used, at), known.main_wrote = u.write ? std::max(known.main_wrote, at) : known.main_wrote;
+    }
     auto& list = known.lane[lane];
     if (list.size() == 1 && list[0].begin == u.begin && list[0].end == u.end && list[0].write == u.write) { // (the usual case)
         list[0].wave = list[0].at == at ? std::max(list[0].wave, wave) : wave; // (reads of one parcel in several waves: a later write comes after the last)
-        list[0].at = at;
+        list[0].at = std::max(list[0].at, at); // (a runner's pass is noted when it is finished: newer jobs may be there already)
         return;
     }
     for (size_t i = 0; i < list.size();) { // (a later use of the same lane stands for an earlier one it covers: a lane is one row)
         if (u.begin <= list[i].begin && list[i].end <= u.end && (u.write || !list[i].write)) {
-            wave = list[i].at == at ? std::max(wave, list[i].wave) : wave;
+            wave = list[i].at == at ? std::max(wave, list[i].wave) : wave, at = std::max(at, list[i].at);
             list[i] = list.back();
             list.pop_back();
         } else {
@@ -3182,9 +3184,9 @@ u64 After(u32 lane, u64* by) {
                 if (p.value <= at) {
                     continue;
                 }
-                const Learned& l = learned[p.label & 15];
-                const auto k = l.memory.find(u.handle);
-                if (l.passes < 4 || (k != l.memory.end() && (u.write || k->second.second))) {
+                // what it uses is not known yet: memory the main lane used in the last pictures counts, and memory nobody has used before
+                const Memory& m = *where[i];
+                if (m.seen == 0 || (m.main_used + Remembered > p.value && (u.write || m.main_wrote + Remembered > p.value))) {
                     at = p.value, *by = u.handle;
                 }
             }
@@ -3224,15 +3226,8 @@ void TakeFinished() {
         any_finished.store(false, std::memory_order_relaxed);
     }
     for (const Finished& f : take) {
-        Learned& l = learned[f.label & 15];
-        ++l.passes;
         for (const Use& u : f.uses) {
             Note(memory[u.handle], 0, u, f.value);
-            auto& k = l.memory[u.handle];
-            k = {l.passes, u.write || (k.second && k.first + 64 > l.passes)};
-        }
-        if ((l.passes & 255) == 0) {
-            std::erase_if(l.memory, [&](const auto& e) { return e.second.first + 256 < l.passes; });
         }
         std::erase_if(placed, [&](const Placed& p) { return p.value == f.value; });
     }
@@ -3241,6 +3236,13 @@ void Prune() {
     const u64 done = CompletedValue();
     const std::array<u64, 1 + SideLanes> over{done, sides[0].timeline ? instance->GetDevice().getSemaphoreCounterValue(sides[0].timeline).value : 0,
                                               sides[1].timeline ? instance->GetDevice().getSemaphoreCounterValue(sides[1].timeline).value : 0};
+    wall = std::max(wall, done);
+    for (u32 l = 0; l < SideLanes; ++l) {
+        over_side[l] = std::max(over_side[l], over[1 + l]);
+        if (over[1 + l] > asides[l].waited) {
+            asides[l].pending = asides[l].waited = over[1 + l];
+        }
+    }
     std::erase_if(memory, [&](auto& e) {
         bool empty = true;
         for (u32 l = 0; l < over.size(); ++l) {
@@ -3248,7 +3250,7 @@ void Prune() {
             list.erase(std::remove_if(list.begin(), list.end(), [&](const Touch& t) { return t.at <= over[l]; }), list.end());
             empty &= list.empty();
         }
-        return empty;
+        return empty && e.second.seen + Remembered < done;
     });
 }
 /// The main lane, or side lane `from`, comes after everything the side lanes have so far
@@ -3272,14 +3274,13 @@ bool Place(std::unique_ptr<Job>& job) {
     if (!was_on) { // from here on: what the main lane did before now counts as touching everything
         StartSides();
         was_on = true, memory.clear(), placed.clear();
-        for (Learned& l : learned) {
-            l = {};
-        }
         wall = open_worker != nullptr ? open_value : next_value.load(std::memory_order_relaxed);
     }
     const u64 t0 = SteadyNs();
     TakeFinished();
-    if ((c_jobs_seen.fetch_add(1, std::memory_order_relaxed) & 8191) == 8191) {
+    static u32 since_prune = 0;
+    if (++since_prune >= 8192 && open_worker == nullptr) { // (between two submissions of the main lane: the next one waits for what is forgotten)
+        since_prune = 0;
         Prune();
     }
     uses.clear(), where.clear(), note = false;
@@ -3326,7 +3327,7 @@ bool Place(std::unique_ptr<Job>& job) {
     if (lane != 0) {
         const u32 l = lane - 1, o = l ^ 1;
         AsideStage& a = asides[l];
-        const u64 after_main = std::max(after[0], wall), after_other = after[1 + o];
+        const u64 after_main = std::max(after[0], wall), after_other = std::max(after[1 + o], over_side[o]);
         if (after_main > a.need || after_other > a.other) {
             CloseParcel(l);
             if (after_other > a.other && asides[o].parcel && after_other == asides[o].number) {
