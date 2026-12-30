@@ -49,7 +49,7 @@ GAME_RECOMMENDED = {'dlaa': '1', 'smaa': '0', 'fsr1': '0', 'sharpen': '1', 'shar
                     'motion_blur': '100', 'vignette_add': '0', 'ssao': '100', 'ssr': '100',
                     'game_sharpen': '100', 'shadow_distance': '100', 'trico_feathers': '100',
                     'boy_wind': '100', 'tree_wind': '100', 'fog_distance': '100', 'haze_fringe': '0',
-                    'grass_smooth': '1', 'shadow_lite': '0', 'shadow_stagger': '0',
+                    'grass_smooth': '1', 'shadow_lite': '0', 'shadow_stagger': '0', 'feather_count': '100', 'fog_detail': '100',
                     'color_adjust': '1', 'color_brightness': '0.00', 'color_contrast': '1.00',
                     'color_saturation': '1.00', 'color_gamma': '1.00', 'lod_bias': '-4', 'aniso': '16',
                     'texture_pack': 'off'}
@@ -67,6 +67,44 @@ LOWEND_NAME = 'Low-end PC'
 LOWEND_SHADOW_1024 = os.environ.get('TLG_LEGACY_LOWEND_SHADOW', '') != '1'
 GAME_LOWEND = {**GAME_STOCK, 'shadow_distance': '50', 'shadow_lite': '1',
                **({'shadow_scale': '0'} if LOWEND_SHADOW_1024 else {})}
+# Laptop (issue 88): the look for graphics inside the processor, built in on both sides (tlg_settings.cpp LaptopLines): Low-end PC with
+# half of the feathers and of the fog's cells, no blur, no contact shadows, no reflections, far shadows redrawn less often. It wants an
+# upscaler (dlaa 1). LAPTOP_SETTINGS / LAPTOP_INI: what the new launcher's "Laptop 720p" sets on top (launcher-qml/backend.py).
+LAPTOP_NAME = 'Laptop'
+GAME_LAPTOP = {**GAME_STOCK, 'dlaa': '1', 'shadow_scale': '0', 'shadow_distance': '50', 'shadow_lite': '1', 'shadow_stagger': '1',
+               'motion_blur': '0', 'dof': '0', 'ssao': '0', 'ssr': '0', 'feather_count': '50', 'fog_detail': '50'}
+LAPTOP_SETTINGS = {'resolution': '1280x720', 'frame_rate': '30', 'renderer': 'vulkan'}
+LAPTOP_INI = {**GAME_LAPTOP, 'aa_row': '1', 'upscaler': 'fsr3', 'preset': '3', 'frame_generation': '0'}
+BEFORE_LAPTOP = 'before_laptop'  # launcher settings key: {'settings': {...}, 'ini': {key: value or None}}
+
+
+def on_laptop(settings, ini):
+    """The Laptop 720p entry is set up."""
+    return all(str(settings.get(k)) == v for k, v in LAPTOP_SETTINGS.items()) and game_preset_matches(ini, GAME_LAPTOP) and \
+        all(str(ini.get(k)) == v for k, v in LAPTOP_INI.items() if k not in GAME_LAPTOP)
+
+
+def enter_laptop(settings, ini):
+    """What the entry is about to change is kept in settings, then its settings go in. Returns the tlg.ini values to write."""
+    if not on_laptop(settings, ini):
+        settings[BEFORE_LAPTOP] = {'settings': {k: settings.get(k) for k in LAPTOP_SETTINGS}, 'ini': {k: ini.get(k) for k in LAPTOP_INI}}
+    settings.update(LAPTOP_SETTINGS)
+    return dict(LAPTOP_INI)
+
+
+def leave_laptop(settings, ini):
+    """For a pick of another quality: puts back what the entry changed, unless the player changed it since. Returns (tlg.ini values to
+    write, tlg.ini keys to take out: the file had none before). Nothing to do when the entry was never picked."""
+    saved = settings.pop(BEFORE_LAPTOP, None)
+    if not saved:
+        return {}, ()
+    for k, v in LAPTOP_SETTINGS.items():
+        if str(settings.get(k)) == v and saved['settings'].get(k) is not None:
+            settings[k] = saved['settings'][k]
+    still = [k for k, v in LAPTOP_INI.items() if str(ini.get(k)) == v]
+    return {k: saved['ini'][k] for k in still if saved['ini'].get(k) is not None}, tuple(k for k in still if saved['ini'].get(k) is None)
+
+
 # Steam Deck: two launcher-only entries in the preset list (the in-game menu cannot change the
 # engine; it changes the resolution only through its own Resolution row, issue 368). Both run the Arico Engine (renderer 'vulkan') at 1280x800 with the
 # game's own 30 FPS, the Low-end PC look with ambient occlusion and the far landscape kept, motion
@@ -143,12 +181,12 @@ def leave_deck(settings, ini, defaults):
 DECK_NAMES = ('Steam Deck FSR 4',)
 DECK_NAME = DECK_NAMES[0]
 OLD_DECK_NAMES = ('Steam Deck FSR 3.1',)  # removed 2026-12-26; stays reserved
-DECK_INDEX = 3  # the Deck entry's place in launcher_presets, after Stock, Recommended and Low-end PC
+DECK_INDEX = 4  # the Deck entry's place in launcher_presets, after Stock, Recommended, Low-end PC and Laptop
 DECK_INDEXES = (DECK_INDEX,)
 
 
 def launcher_presets(folder):
-    """game_presets with the Steam Deck entry (launcher-only) after the three built-in ones."""
+    """game_presets with the Steam Deck entry (launcher-only) after the four built-in ones."""
     result = game_presets(folder)
     result[DECK_INDEX:DECK_INDEX] = [(DECK_NAME, DECK_FSR4_INI)]
     return result
@@ -170,9 +208,9 @@ def current_preset(presets, ini, settings):
 
 
 def game_presets(folder):
-    """[(name, {tlg.ini key: value})]: Stock, Recommended, Low-end PC, then the files in `folder`
+    """[(name, {tlg.ini key: value})]: Stock, Recommended, Low-end PC, Laptop, then the files in `folder`
     by name (the in-game menu's list, tlg_settings.cpp ReadPresets)."""
-    result = [('Stock', GAME_STOCK), ('Recommended', GAME_RECOMMENDED), (LOWEND_NAME, GAME_LOWEND)]
+    result = [('Stock', GAME_STOCK), ('Recommended', GAME_RECOMMENDED), (LOWEND_NAME, GAME_LOWEND), (LAPTOP_NAME, GAME_LAPTOP)]
     for path in sorted(Path(folder).glob('*.ini')):
         values = {}
         try:
@@ -191,7 +229,7 @@ def save_game_preset(folder, name, ini):
     defaults), as the in-game menu's "Save as preset" does (tlg_settings.cpp SaveGraphicsPreset).
     Returns the name as saved, or None when nothing is left of it or it is a built-in preset."""
     clean = ''.join(c for c in name if c.isascii() and (c.isalnum() or c in ' -_')).strip()
-    reserved = ('Stock', 'Recommended', LOWEND_NAME, 'Steam Deck', *(n.replace('.', '') for n in (*DECK_NAMES, *OLD_DECK_NAMES)))
+    reserved = ('Stock', 'Recommended', LOWEND_NAME, LAPTOP_NAME, 'Laptop 720p', 'Steam Deck', *(n.replace('.', '') for n in (*DECK_NAMES, *OLD_DECK_NAMES)))
     if not clean or clean in reserved:
         return None
     folder = Path(folder)

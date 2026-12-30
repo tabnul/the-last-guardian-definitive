@@ -805,6 +805,7 @@ const char* PresetLabel(int index, const std::string& name) {
     return index == 0 ? TR("Stock (as shipped)")
            : index == 1 ? TR("Recommended (default)")
            : index == 2 ? TR("Low-end PC")
+           : index == 3 ? TR("Laptop")
                         : name.c_str();
 }
 
@@ -827,7 +828,7 @@ void PresetRows() {
         }
         ImGui::EndCombo();
     }
-    Help(TR("Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with shadows at 50% distance, Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs. Your own presets are files in the presets folder, also listed in the launcher."));
+    Help(TR("Switches all settings on this tab and the texture pack at once, live. Stock is the game as shipped; Recommended is the default; Low-end PC is Stock with shadows at 50% distance, Lite shadows and 1024 shadow maps (new engine), for older or weaker PCs; Laptop goes further for graphics inside the processor: half of the feathers and of the fog detail, no blur, no contact shadows, no reflections, meant for 720p with an upscaler. Your own presets are files in the presets folder, also listed in the launcher."));
     ImGui::PopID();
     static char name[48] = "";
     Row(TR("Save as preset"));
@@ -1197,6 +1198,18 @@ void ImageTab() {
         ImGui::BeginDisabled(!BackendRuns()); // only the Arico Engine has it
         ChoiceRow(TR("Shadow timing"), s.shadow_stagger, stagger_labels, stagger_values, 2,
                   TR("Arico Engine only. Redraws the far shadow maps less often: the nearest every frame, the next every 2nd frame, the far ones every 3rd. A few FPS more on the Steam Deck; far shadows can trail moving objects by a frame. Every frame is as shipped."), d.shadow_stagger, 0);
+        static const char* const feather_labels[] = {TR("All (default)"), TR("Half"), TR("A third")};
+        static const int feather_values[] = {100, 50, 33};
+        ChoiceRow(TR("Feathers"), s.feather_count, feather_labels, feather_values, 3,
+                  TR("Arico Engine only. Draws every feather of Trico (and other fur), every second or every third, in the picture and in the shadows. The others still move, they are only not seen. For graphics inside the processor; Trico looks thinner."), d.feather_count, 100);
+        static const char* const fog_labels[] = {TR("Full (default)"), TR("Half")};
+        static const int fog_values[] = {100, 50};
+        ChoiceRow(TR("Fog detail"), s.fog_detail, fog_labels, fog_values, 2,
+                  TR("Arico Engine only, applies after a restart. How finely light and fog are worked out across the picture: the game's 128 x 72 or half of both. Half is for graphics inside the processor; light shafts get softer."), d.fog_detail, 100);
+        static const char* const engine_labels[] = {TR("Automatic (default)"), TR("Dedicated card"), TR("Integrated graphics")};
+        static const int engine_values[] = {0, 1, 2};
+        ChoiceRow(TR("Engine mode"), s.engine_preset, engine_labels, engine_values, 3,
+                  TR("Arico Engine only, applies after a restart. How the engine spreads its work, never how the game looks. Automatic goes by the graphics card in use. Dedicated card does more at the same time and keeps threads awake; Integrated graphics saves power that the processor and the graphics chip share."), d.engine_preset, 0);
         ImGui::EndDisabled();
         SliderRow(TR("Haze color fringe"), s.haze_fringe, 0, 100, "%d%%",
                   TR("The game's chromatic aberration on the light haze: yellow and blue edges around objects against fog, strongest toward the screen edges. Sharp anti-aliasing (DLAA, DLSS) makes it stand out more. Default 0% gives clean edges; 100% is as shipped."), d.haze_fringe, 100);

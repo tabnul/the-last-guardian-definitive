@@ -14,6 +14,7 @@ from PySide6.QtGui import QDesktopServices
 from backend_paths import PORT  # noqa: E402,F401  (puts the port's launcher/ and scripts/ on sys.path)
 import tlg_run  # noqa: E402
 import game_image  # noqa: E402
+import preset_share  # noqa: E402
 import game_check  # noqa: E402
 import game_merge  # noqa: E402
 import gameart  # noqa: E402
@@ -55,6 +56,11 @@ QUALITY = [
     ("high", "High", dict(QUALITY_DEFAULTS)),
     ("ultra", "Ultra", {**QUALITY_DEFAULTS, "shadow_scale": 2}),
 ]
+# One entry more (issue 88): the look for graphics inside the processor and with it 1280x720 drawn at half, FSR 3.1 and 30 FPS (preset_share
+# LAPTOP_*). It touches more than the rows above, so what it changed is kept and comes back when another quality is picked.
+LAPTOP = ("laptop", "Laptop 720p")
+# Engine mode (issue 88, tlg.ini engine_preset, read at the start): how the engine spreads its work, never the look. Automatic: by the graphics card in use
+ENGINE_MODES = [("auto", "Automatic"), ("dedicated", "Dedicated card"), ("integrated", "Integrated graphics")]
 # Three of them also have their own row (Advanced settings): key -> [(value, label), ...]. Changing one may turn the quality to Custom
 QUALITY_ROWS = {
     "shadow_scale": [("0", "Low (1024)"), ("1", "Medium (2048)"), ("2", "High (4096)")],
@@ -345,6 +351,8 @@ class Launcher(QObject):
     def _quality(self):
         """The quality level tlg.ini matches, else custom."""
         ini = self._ini()
+        if preset_share.on_laptop(self.settings, ini):
+            return LAPTOP[0]
         now = {k: tlg_run.ini_int(ini, k, QUALITY_DEFAULTS[k]) for k in QUALITY_KEYS}
         return next((value for value, _name, wanted in QUALITY if wanted == now), "custom")
 
@@ -365,6 +373,9 @@ class Launcher(QObject):
             return tlg_run.ini_int(self._ini(), "hdr10", 0) != 0
         if key == "graphics_quality":
             return self._quality()
+        if key == "engine_preset":
+            v = str(self._ini().get("engine_preset", "auto"))
+            return v if v in dict(ENGINE_MODES) else "auto"
         if key in QUALITY_ROWS:
             # the nearest offered value at or below the file's (the game rounds the same way: 3 filters as 2x, 3 shadows as 4096)
             n = tlg_run.ini_int(self._ini(), key, QUALITY_DEFAULTS[key])
@@ -389,11 +400,25 @@ class Launcher(QObject):
             path = tlg_run.user_dir() / "tlg.ini"; path.parent.mkdir(parents=True, exist_ok=True)
             tlg_run.update_ini(path, {"hdr10": 1 if val else 0})
             return
+        if key == "engine_preset":
+            path = tlg_run.user_dir() / "tlg.ini"; path.parent.mkdir(parents=True, exist_ok=True)
+            tlg_run.update_ini(path, {"engine_preset": val if val in dict(ENGINE_MODES) else "auto"})
+            return
         if key == "graphics_quality":
             wanted = next((w for value, _name, w in QUALITY if value == str(val)), None)
-            if wanted:          # "custom" is only shown, never written
-                path = tlg_run.user_dir() / "tlg.ini"; path.parent.mkdir(parents=True, exist_ok=True)
-                tlg_run.update_ini(path, wanted)
+            path = tlg_run.user_dir() / "tlg.ini"; path.parent.mkdir(parents=True, exist_ok=True)
+            if str(val) == LAPTOP[0]:
+                tlg_run.update_ini(path, preset_share.enter_laptop(self.settings, self._ini()))
+                tlg_run.save_settings(self.settings)
+                self.valuesChanged.emit()   # the resolution, renderer and frame rate rows are elsewhere
+                self._bump()
+            elif wanted:          # "custom" is only shown, never written
+                back, gone = preset_share.leave_laptop(self.settings, self._ini())
+                tlg_run.drop_ini_keys(path, gone)
+                tlg_run.update_ini(path, {**back, **wanted})
+                if back or gone:
+                    tlg_run.save_settings(self.settings)
+                    self.valuesChanged.emit()
                 self._bump()
             return
         if key in QUALITY_ROWS:
@@ -458,8 +483,9 @@ class Launcher(QObject):
                     rows.append([value, name])
             return rows
         if key == "reflex": return [list(x) for x in REFLEX]
+        if key == "engine_preset": return [list(x) for x in ENGINE_MODES]
         if key == "graphics_quality":
-            rows = [[value, name] for value, name, _w in QUALITY]
+            rows = [list(LAPTOP)] + [[value, name] for value, name, _w in QUALITY]
             return rows + [["custom", "Custom"]] if self._quality() == "custom" else rows
         if key == "shadow_scale" and self._renderer() != "vulkan":
             # the Classic Engine has no 1024 shadow maps (it keeps 2048 for them)

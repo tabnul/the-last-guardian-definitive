@@ -664,7 +664,9 @@ ApplicationWindow {
                             }
                             SettingRow { label: "Graphics card"; Pick { width: parent.width; key: "gpu_id" } }
                             // shadows and textures together (tlg.ini); Custom shows when the in-game menu changed one of them
-                            SettingRow { label: "Graphics quality"; Seg { width: parent.width; key: "graphics_quality" } }
+                            SettingRow { label: "Graphics quality"; Pick { width: parent.width; key: "graphics_quality" } }
+                            // how the engine spreads its work, by the graphics card or by hand (tlg.ini engine_preset, from the next start); the Vulkan renderer only
+                            SettingRow { label: "Engine mode"; Pick { width: parent.width; key: "engine_preset"; enabled: launcher.revision >= 0 && String(launcher.value("renderer")) === "vulkan" } }
                             SettingRow { label: "Shadow resolution"; Seg { width: parent.width; key: "shadow_scale" } }
                             SettingRow { label: "Texture filtering"; Seg { width: parent.width; key: "aniso" } }
                             SettingRow { label: "Grass animation"; Seg { width: parent.width; key: "grass_smooth" } }

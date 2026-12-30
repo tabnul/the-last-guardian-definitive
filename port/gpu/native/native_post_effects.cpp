@@ -22,6 +22,7 @@
 
 #include "common/logging/log.h"
 #include "native/native_c_path.h"
+#include "tlg_settings.h"
 #include "native/native_ctx_trace.h"
 #include "native/native_draw.h"
 #include "native/native_hooks.h"
@@ -1730,8 +1731,11 @@ void TileSetupOurs(u64 t, u32 w, u32 h, u32 flags) {
     const u64 v = CallG(GuestNew, u64{0x50});
     std::memset(reinterpret_cast<void*>(v + 0xc), 0, 0x3c);
     W<u64>(t + 0x50, v);
-    W<u32>(v, 0x80);
-    W<u32>(v + 4, 0x48);
+    // The fog's cells across the view, 128 x 72 as the game has them at every resolution; the setting fog_detail below 100 halves both. The program takes the numbers from its
+    // constants (0x01eeaff0 below); the 128 steps in depth are fixed in it
+    const bool half_fog = TlgSettings::Get().fog_detail.load(std::memory_order_relaxed) < 100;
+    W<u32>(v, half_fog ? 0x40 : 0x80);
+    W<u32>(v + 4, half_fog ? 0x24 : 0x48);
     W<u32>(v + 8, 0x80);
     const u32 disp = R<u32>(Global(0x069b1820));
     const u64 block = CallG(GuestNewArray, u64{0x900000});

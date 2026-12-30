@@ -18,6 +18,7 @@
 #include "native/shadps4/video_core/renderer_vulkan/vk_platform.h"
 #include "native/native_test_delay.h"
 #include "native/engine_preset.h"
+#include "tlg_settings.h"
 #include "native/trims.h"
 
 #include <vk_mem_alloc.h>
@@ -170,10 +171,10 @@ Instance::Instance(Frontend::WindowSDL& window, s32 physical_device_index,
     available_extensions = GetSupportedExtensions(physical_device);
     format_properties = GetFormatProperties(physical_device);
     properties = physical_device.getProperties();
-    const bool inside_the_processor = Core::EnginePreset::CardKnown(IsIntegrated()); // (issue 88)
+    const bool inside_the_processor = Core::EnginePreset::CardKnown(IsIntegrated(), TlgSettings::Get().engine_preset.load()); // (issue 88)
     Core::Trims::CardKnown(inside_the_processor);
     Core::TestDelay::QuestionCardKnown(inside_the_processor);
-    LOG_INFO(Render_Vulkan, "Engine preset: {} graphics ({})", Core::EnginePreset::Name(), Core::EnginePreset::by_hand.load() ? "TLG_ENGINE_PRESET" : "by the card in use");
+    LOG_INFO(Render_Vulkan, "Engine preset: {} graphics ({})", Core::EnginePreset::Name(), Core::EnginePreset::by_hand.load() ? "chosen by hand" : "by the card in use");
     memory_properties = physical_device.getMemoryProperties();
     CollectDeviceParameters();
     ASSERT_MSG(properties.apiVersion >= TargetVulkanApiVersion,

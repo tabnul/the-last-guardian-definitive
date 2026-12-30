@@ -767,6 +767,9 @@ nlohmann::json Endpoint(const Core::DebugServer::Params& p) {
     if (const auto it = p.find("card_waves"); it != p.end()) {
         card_waves.store(it->second == "1", std::memory_order_relaxed);
     }
+    if (const auto it = p.find("feathers"); it != p.end()) { // (the setting feather_count: 100, 50, 33; not saved)
+        TlgSettings::Get().feather_count = std::clamp(std::atoi(it->second.c_str()), 0, 100);
+    }
     if (const auto it = p.find("window_mode"); it != p.end()) { // (0 window, 1 borderless, 2 exclusive full screen; the window follows it within a picture)
         TlgSettings::Get().display_mode = std::clamp(std::atoi(it->second.c_str()), 0, 2);
     }
@@ -1709,8 +1712,8 @@ void QuestionCardKnown(bool inside_the_processor) {
     card_of_its_own.store(!inside_the_processor);
     AwakeWaits();
 }
-/// Lanes on the card (issue 91) on graphics inside the processor: TLG_CARD_LANES=1 leaves them out. Measured on a Ryzen 4700U (30 December 2026, turns in balanced order): spears 2.6 %
-/// slower, the heaviest place 0.9 % slower, 1 to 4 ms more processor time a picture. That chip is busy 99 % of the time without them.
+/// Lanes on the card (issue 91) on graphics inside the processor: TLG_CARD_LANES=1 leaves them out. Measured on a Ryzen 4700U (30 December 2026, turns in balanced order): at 1280x720
+/// spears 2.6 % and the heaviest place 0.9 % slower; at 720p from 360p with the Laptop picture 1 and 4 %; up to 6 ms more processor time a picture. That chip is busy 99 % of the time without them.
 bool LanesCardKnown(bool inside_the_processor) {
     const char* e = std::getenv("TLG_CARD_LANES");
     return e != nullptr && e[0] >= '1' && e[0] <= '3' && !(e[0] == '1' && inside_the_processor);

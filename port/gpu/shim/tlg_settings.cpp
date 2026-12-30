@@ -37,12 +37,16 @@ constexpr std::pair<const char*, Effect> EffectKeys[] = {
     {"trico_feathers", &Values::trico_feathers}, {"boy_wind", &Values::boy_wind}, {"tree_wind", &Values::tree_wind},
     {"fog_distance", &Values::fog_distance}, {"haze_fringe", &Values::haze_fringe},
     {"grass_smooth", &Values::grass_smooth}, {"shadow_lite", &Values::shadow_lite},
-    {"shadow_stagger", &Values::shadow_stagger}};
+    {"shadow_stagger", &Values::shadow_stagger}, {"feather_count", &Values::feather_count}, {"fog_detail", &Values::fog_detail}};
 
 std::atomic<int>* EffectSetting(Values& v, const std::string& key) {
     for (const auto& [name, member] : EffectKeys)
         if (key == name) return &(v.*member);
     return nullptr;
+}
+
+const char* EnginePresetText(int mode) {
+    return mode == 1 ? "dedicated" : mode == 2 ? "integrated" : "auto";
 }
 
 float Clamp(float v, float lo, float hi) {
@@ -244,6 +248,8 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         // 0 = half the game's size (1024, the new engine only, issue 373); only the plain text "0", so an unreadable value stays at the game's size
         // 4 (8192) was removed: no visible gain over 4096 for four times the memory; an old file's 4 becomes 2
         v.shadow_scale = i >= 2 ? 2 : value == "0" ? 0 : 1;
+    } else if (key == "engine_preset") {
+        v.engine_preset = value == "dedicated" ? 1 : value == "integrated" ? 2 : 0;
     } else if (std::atomic<int>* effect = EffectSetting(v, key)) {
         *effect = std::clamp(i, 0, 400);
     } else if (key == "fov") {
@@ -582,7 +588,8 @@ void Load() {
         {"TLG_ARENA_RELEASE", "arena_release"},      {"TLG_GC_LIVE_BUDGET", "gc_live_budget"},
         {"TLG_SHADOW_DISTANCE", "shadow_distance"}, {"TLG_SHADOW_LITE", "shadow_lite"}, {"TLG_SHADOW_STAGGER", "shadow_stagger"},
         {"TLG_SHADOW_SCALE", "shadow_scale"},       {"TLG_ANISO", "aniso"},
-        {"TLG_SHADER_PREBUILD", "shader_prebuild"},
+        {"TLG_SHADER_PREBUILD", "shader_prebuild"}, {"TLG_ENGINE_PRESET", "engine_preset"},
+        {"TLG_FEATHER_COUNT", "feather_count"},     {"TLG_FOG_DETAIL", "fog_detail"},
     };
     for (const auto& [env, key] : env_keys) {
         if (const char* value = std::getenv(env); value && value[0]) {
@@ -1055,6 +1062,7 @@ void Save() {
     std::fprintf(file, "mod_mischief=%d\ntrust_meter=%d\n", int(v.mod_mischief.load()),
                  v.trust_meter.load());
     std::fprintf(file, "leaf_ao=%d\n", v.leaf_ao.load());
+    std::fprintf(file, "engine_preset=%s\n", EnginePresetText(v.engine_preset));
     for (const auto& [name, member] : EffectKeys)
         std::fprintf(file, "%s=%d\n", name, (v.*member).load());
     std::fprintf(file, "fov=%d\n", v.fov.load());
@@ -1080,6 +1088,11 @@ namespace {
 // The game as shipped: none of the port's filters, the game's own shadows, filtering and textures.
 constexpr const char* StockLines = "dlaa=0\nsmaa=0\nfsr1=0\nsharpen=0\nshadow_scale=1\nfov=70\n"
                                    "color_adjust=0\nlod_bias=0\naniso=0\ntexture_pack=off\ngrass_smooth=0\nhaze_fringe=100\n";
+
+// Laptop (issue 88; launcher preset_share GAME_LAPTOP): Low-end PC, and what costs a graphics chip inside the processor the most: half of the feathers, half of the fog's cells, no blur, no contact
+// shadows, no reflections in wet stone, far shadows redrawn less often. With an upscaler (dlaa=1): drawn small it needs one. The launcher's entry also sets 720p, FSR 3.1 and 30 FPS.
+constexpr const char* LaptopLines = "smaa=0\nfsr1=0\nsharpen=0\nshadow_scale=0\nfov=70\ncolor_adjust=0\nlod_bias=0\naniso=0\ntexture_pack=off\ngrass_smooth=0\nhaze_fringe=100\n"
+                                    "shadow_distance=50\nshadow_lite=1\nshadow_stagger=1\nmotion_blur=0\ndof=0\nssao=0\nssr=0\nfeather_count=50\nfog_detail=50\n";
 
 void ApplyLines(Values& v, const std::string& lines) {
     std::istringstream stream{lines};
@@ -1149,7 +1162,8 @@ std::vector<GraphicsPreset> ReadPresets() {
     std::vector<GraphicsPreset> list{{"Stock", Normalized(StockLines)},
                                      {"Recommended", Normalized("")},
                                      {"Low-end PC", Normalized(std::string(StockLines) + "shadow_distance=50\nshadow_lite=1\n" +
-                                                                (lowend_1024 ? "shadow_scale=0\n" : ""))}};
+                                                                (lowend_1024 ? "shadow_scale=0\n" : ""))},
+                                     {"Laptop", Normalized(LaptopLines)}};
     std::vector<std::filesystem::path> files;
     std::error_code error;
     for (const auto& entry : std::filesystem::directory_iterator(PresetDir(), error)) {
@@ -1203,7 +1217,7 @@ int SaveGraphicsPreset(const std::string& name) {
     }
     clean.erase(0, clean.find_first_not_of(' '));
     clean.erase(clean.find_last_not_of(' ') + 1);
-    if (clean.empty() || clean == "Stock" || clean == "Recommended" || clean == "Low-end PC" ||
+    if (clean.empty() || clean == "Stock" || clean == "Recommended" || clean == "Low-end PC" || clean == "Laptop" || clean == "Laptop 720p" ||
         clean == "Steam Deck" || clean == "Steam Deck FSR 31" || clean == "Steam Deck FSR 4")  // launcher-only entries
         return -1;
     std::error_code error;

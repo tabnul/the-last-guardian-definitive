@@ -114,7 +114,7 @@ class DeckPreset(unittest.TestCase):
         deck, other = preset_share.DECK_SETTINGS, {'resolution': '1920x1080', 'frame_rate': '60'}
         # With the Deck's screen settings the list shows the Deck entry, without them none.
         fsr4, = preset_share.DECK_INDEXES
-        self.assertEqual(len(presets), 4)  # one Deck entry (FSR 3.1 removed 2026-12-26)
+        self.assertEqual(len(presets), 5)  # one Deck entry (FSR 3.1 removed 2026-12-26)
         old_fsr3 = {**preset_share.DECK_FSR4_INI, 'upscaler': 'fsr3'}
         self.assertEqual(preset_share.current_preset(presets, old_fsr3, deck), -1)  # custom: pick the Deck entry again
         self.assertEqual(preset_share.current_preset(presets, preset_share.DECK_FSR4_INI, deck), fsr4)
@@ -122,6 +122,36 @@ class DeckPreset(unittest.TestCase):
         self.assertEqual(preset_share.current_preset(presets, preset_share.GAME_LOWEND, other), 2)
         self.assertEqual(preset_share.current_preset(presets, preset_share.GAME_STOCK, other), 0)
         self.assertEqual(preset_share.current_preset(presets, preset_share.GAME_RECOMMENDED, deck), 1)
+
+
+class LaptopPreset(unittest.TestCase):
+    def test_same_on_both_sides(self):
+        """In-game Laptop = the defaults with LaptopLines; the launcher's = GAME_LAPTOP (issue 88)."""
+        text = CPP[CPP.index('LaptopLines = '):]
+        text = ''.join(re.findall(r'"([^"]*)"', text[:text.index(';')]))
+        lines = dict(line.split('=', 1) for line in text.split('\\n') if '=' in line)
+        self.assertEqual(preset_share.GAME_LAPTOP, {**preset_share.GAME_RECOMMENDED, 'color_gamma': '1.00', **lines})
+
+    def test_leaving_puts_everything_back(self):
+        before = {'resolution': '1920x1080', 'frame_rate': 'unlocked', 'renderer': 'vulkan'}
+        settings, ini = dict(before), {'upscaler': 'dlss', 'dof': '40', 'aa_row': '1'}
+        start = dict(ini)
+        ini.update(preset_share.enter_laptop(settings, ini))
+        self.assertTrue(preset_share.on_laptop(settings, ini))
+        ini.update(preset_share.enter_laptop(settings, ini))  # picked twice: the first memory stays
+        back, gone = preset_share.leave_laptop(settings, ini)
+        ini = {k: v for k, v in {**ini, **back}.items() if k not in gone}
+        self.assertEqual((settings, ini), (before, start))
+
+    def test_a_change_of_the_player_stays(self):
+        settings, ini = {'resolution': '1920x1080', 'frame_rate': '60', 'renderer': 'vulkan'}, {'dof': '40'}
+        ini.update(preset_share.enter_laptop(settings, ini))
+        settings['frame_rate'], ini['dof'] = '120', '70'
+        self.assertFalse(preset_share.on_laptop(settings, ini))
+        back, gone = preset_share.leave_laptop(settings, ini)
+        self.assertEqual((settings['frame_rate'], settings['resolution']), ('120', '1920x1080'))
+        self.assertNotIn('dof', back)
+        self.assertNotIn('dof', gone)
 
 
 class LowendPreset(unittest.TestCase):

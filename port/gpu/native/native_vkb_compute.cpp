@@ -97,6 +97,9 @@ struct Variant {
     bool async{}; ///< compiled for the async compute context
     bool ok{};
     u32 grid_x{0}; ///< native replacement module (research section 13): the game's 1x1x1 dispatch runs as grid_x groups (0: as the game asks)
+    std::vector<u32> wide_plain;        ///< the module before the loop was widened, for FeatherPipeline
+    std::array<vk::Pipeline, 2> every{}; ///< the same program for every 2nd and every 3rd item (FeatherPipeline, made when first asked for)
+    std::array<bool, 2> every_tried{};
     /// Trims::FlatDirect: the words of the flat user data the shader reads and the descriptor word each one is; `flat_direct`: they are all of that kind
     struct FlatWord {
         u16 at{}, slot{};
@@ -129,9 +132,10 @@ std::atomic<u64> c_native_cull_modules{0}, c_native_cull_dispatches{0}, c_native
 
 /// The SPIR-V patch: exactly one loop counter `phi = OpIAdd(phi, local size x)` that starts at `workgroup id x * local size x + ...` (our recompiler's global
 /// thread id): its step becomes local size x * the grid's groups. Anything else leaves the module as it is (false).
-bool WidenGridLoop(std::vector<u32>& spv) {
+/// `every` > 1 (the setting feather_count): start and step are that many times as large, so the loop visits only every second, third ... item, always the same ones.
+bool WidenGridLoop(std::vector<u32>& spv, u32 every = 1) {
     constexpr u32 OpEntryPoint = 15, OpExecutionMode = 16, OpTypePointer = 32, OpConstant = 43, OpVariable = 59, OpLoad = 61, OpDecorate = 71,
-                  OpCompositeExtract = 81, OpIAdd = 128, OpIMul = 132, OpPhi = 245;
+                  OpCompositeExtract = 81, OpIAdd = 128, OpIMul = 132, OpPhi = 245, OpFunction = 54;
     constexpr u32 DecorationBuiltIn = 11, NumWorkgroups = 24, WorkgroupId = 26;
     if (spv.size() < 5 || spv[0] != 0x07230203u) {
         return false;
@@ -219,8 +223,11 @@ bool WidenGridLoop(std::vector<u32>& spv) {
         return false;
     }
     const u32 vec_type = ptr[3];
-    size_t add_k = ~size_t{0};
+    size_t add_k = ~size_t{0}, start_k = ~size_t{0}, function_k = ~size_t{0};
     u32 add_slot = 0, step_const = 0;
+    for (size_t k = 0; k < ins.size() && function_k == ~size_t{0}; ++k) {
+        function_k = ins[k].op == OpFunction ? k : function_k;
+    }
     for (size_t k = 0; k < ins.size(); ++k) {
         if (ins[k].op != OpPhi || ins[k].wc != 7) { // a counter: one start value, one step value
             continue;
@@ -242,20 +249,30 @@ bool WidenGridLoop(std::vector<u32>& spv) {
             if (add_k != ~size_t{0}) {
                 return false; // two such loops: not the shape this patch knows
             }
-            add_k = def[step_id], add_slot = slot, step_const = a[slot];
+            add_k = def[step_id], add_slot = slot, step_const = a[slot], start_k = def[start_id];
         }
     }
-    if (add_k == ~size_t{0}) {
+    if (add_k == ~size_t{0} || (every > 1 && (function_k == ~size_t{0} || spv[ins[start_k].at + 1] != spv[ins[add_k].at + 1]))) {
         return false;
     }
     const u32 uint_type = spv[ins[add_k].at + 1];
     const u32 bound = spv[3];
-    const u32 nwg = bound, ld = bound + 1, ex = bound + 2, mul = bound + 3;
+    const u32 nwg = bound, ld = bound + 1, ex = bound + 2, mul = bound + 3, times = bound + 4, first = bound + 5, stride = bound + 6;
     std::vector<u32> out(spv.begin(), spv.begin() + 5);
-    out[3] = bound + 4;
+    out[3] = bound + (every > 1 ? 7 : 4);
     out.reserve(spv.size() + 24);
     for (size_t k = 0; k < ins.size(); ++k) {
         const u32* w = &spv[ins[k].at];
+        if (every > 1 && k == function_k) {
+            out.insert(out.end(), {(4u << 16) | OpConstant, uint_type, times, every});
+        }
+        if (every > 1 && k == start_k) { // the start gets a new name, its old one is the start times `every`: whoever reads it (a test before the loop too) sees the same item
+            const size_t at = out.size();
+            out.insert(out.end(), w, w + ins[k].wc);
+            out[at + 2] = first;
+            out.insert(out.end(), {(5u << 16) | OpIMul, uint_type, w[2], first, times});
+            continue;
+        }
         if (k == entry) {
             out.push_back(((ins[k].wc + 1) << 16) | OpEntryPoint);
             out.insert(out.end(), w + 1, w + ins[k].wc);
@@ -264,9 +281,12 @@ bool WidenGridLoop(std::vector<u32>& spv) {
         }
         if (k == add_k) {
             out.insert(out.end(), {(4u << 16) | OpLoad, vec_type, ld, nwg, (5u << 16) | OpCompositeExtract, uint_type, ex, ld, 0u, (5u << 16) | OpIMul, uint_type, mul, ex, step_const});
+            if (every > 1) {
+                out.insert(out.end(), {(5u << 16) | OpIMul, uint_type, stride, mul, times});
+            }
             const size_t at = out.size();
             out.insert(out.end(), w, w + ins[k].wc);
-            out[at + add_slot] = mul; // the step: the whole grid
+            out[at + add_slot] = every > 1 ? stride : mul; // the step: the whole grid
             continue;
         }
         out.insert(out.end(), w, w + ins[k].wc);
@@ -721,10 +741,12 @@ void Compile(u64 ctx, u64 shader, Variant& v) {
     }
     if (NativeCullOn() && std::ranges::find(WideLoopShaders, v.info->pgm_hash & 0xffffffffull) != WideLoopShaders.end()) {
         // section 35: patched after the store (the store keeps the plain translation)
+        v.wide_plain = spv;
         if (WidenGridLoop(spv)) {
             v.grid_x = WideGrid;
             c_native_cull_modules.fetch_add(1, std::memory_order_relaxed);
         } else {
+            v.wide_plain.clear();
             c_native_cull_failed.fetch_add(1, std::memory_order_relaxed);
             LOG_WARNING(Render_Vulkan, "vkb wide loop: shader {:#x} does not have the loop shape, left as it is", v.info->pgm_hash);
         }
@@ -1543,6 +1565,41 @@ void CompareJobs(const Variant& v, const DispatchJob& a, const DispatchJob& b) {
         return differs("the particle records", 0, l.record_begin, k.record_begin);
     }
 }
+/// The setting feather_count (100 all, 50 every second, 33 every third): the culling program that visits only those, for the camera and the lamps alike. The others are not drawn; how
+/// they move, their wetness and dirt go on. Always the same ones, so nothing flickers.
+std::atomic<u64> c_fewer_dispatches{0}, c_fewer_failed{0};
+vk::Pipeline FeatherPipeline(Variant& v) {
+    const int percent = TlgSettings::Get().feather_count.load(std::memory_order_relaxed);
+    const u32 n = percent >= 100 ? 1 : percent >= 50 ? 2 : 3;
+    if (n == 1) {
+        return v.pipeline;
+    }
+    static std::mutex making; // (two threads may ask for the first time at once)
+    std::scoped_lock lock{making};
+    vk::Pipeline& made = v.every[n - 2];
+    if (!made && !std::exchange(v.every_tried[n - 2], true)) {
+        std::vector<u32> spv = v.wide_plain;
+        if (WidenGridLoop(spv, n)) {
+            const vk::Device device = instance->GetDevice();
+            const vk::ShaderModule module = VkbVulkan::CompileSPV(spv, device);
+            const vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo subgroup{.requiredSubgroupSize = 64};
+            const auto [result, pipeline] = device.createComputePipeline(VK_NULL_HANDLE, {
+                .stage = {.pNext = instance->IsSubgroupSize64Supported() ? &subgroup : nullptr, .stage = vk::ShaderStageFlagBits::eCompute, .module = module, .pName = "main"},
+                .layout = v.pipeline_layout,
+            });
+            device.destroyShaderModule(module);
+            made = result == vk::Result::eSuccess ? pipeline : vk::Pipeline{};
+        }
+        if (!made) {
+            c_fewer_failed.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    if (!made) {
+        return v.pipeline;
+    }
+    c_fewer_dispatches.fetch_add(1, std::memory_order_relaxed);
+    return made;
+}
 /// `held`: the lock of the variants. The compute thread comes without it (it reads only what never changes in a finished variant) and takes it for the long way of the flat user data;
 /// it is given back before the job goes into the stream: a full stream waits for the resolver, that for the compute thread, and that may want this lock
 bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_address, std::unique_lock<std::mutex>& held) {
@@ -2013,7 +2070,7 @@ bool Record(u64 ctx, u64 shader, Variant& v, u32 x, u32 y, u32 z, u64 indirect_a
     job->work = Stream::Work::Dispatch;
     job->aa_jitter = aa_jitter, job->aa_cut = aa_cut, job->fg_camera = std::move(fg_camera);
     job->dump_views = std::move(dump_views), job->dump_buffers = dump_buffers;
-    job->pipeline = v.pipeline, job->layout = v.pipeline_layout;
+    job->pipeline = v.grid_x != 0 && x == v.grid_x ? FeatherPipeline(v) : v.pipeline, job->layout = v.pipeline_layout;
     job->args_buffer = args_buffer, job->args_offset = args_offset;
     job->x = x, job->y = y, job->z = z;
     job->sid = Rd<u64>(shader, 0x10), job->hash = v.info->pgm_hash, job->job_async = v.async;
@@ -2775,7 +2832,7 @@ nlohmann::json Report() {
             {"shaders", shaders},
             {"most_variants_of_one_shader", most},
             {"compiled", compiled},
-            {"native_cull", {{"on", NativeCullOn()}, {"modules", c_native_cull_modules.load()}, {"dispatches", c_native_cull_dispatches.load()}, {"failed", c_native_cull_failed.load()}}},
+            {"native_cull", {{"on", NativeCullOn()}, {"modules", c_native_cull_modules.load()}, {"dispatches", c_native_cull_dispatches.load()}, {"failed", c_native_cull_failed.load()}, {"fewer_feathers", c_fewer_dispatches.load()}, {"fewer_feathers_failed", c_fewer_failed.load()}}},
             {"failed", c_failed.load()},
             {"failed_unsupported_input_type", c_failed_unsupported_input.load()},
             {"failed_translation", c_failed_translation.load()},

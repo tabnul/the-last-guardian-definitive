@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The engine preset (issue 88): which kind of machine the engine's own settings are for. A card of its own wants more side by side and threads that stay awake; graphics inside the
 // processor share its power and its memory: less work in total, threads that sleep. Never what the picture looks like, never the order of the game's work.
-// TLG_ENGINE_PRESET = auto (default: by the card in use) | dedicated | integrated. A switch set by hand always wins over the preset. In force: /engine_preset, and a line in the log.
+// The player may choose the other one: launcher "Engine mode", tlg.ini engine_preset = auto (default: by the card in use) | dedicated | integrated, or TLG_ENGINE_PRESET; from the next start.
+// A single switch set by hand always wins over the preset. In force: /engine_preset, and a line in the log.
 //
 // What differs, each measured on both kinds (RTX 4090 with a 5700X3D; Ryzen 4700U, 15 W):                       dedicated            integrated
 //   scans of the depth passes side by side (TLG_TRIMS bit 8, trims.h)                                             on                   off
@@ -15,17 +16,14 @@
 #pragma once
 #include <atomic>
 #include <cstdlib>
-#include <string_view>
 namespace Core::EnginePreset {
 enum class Kind : int { Unknown, Dedicated, Integrated };
 inline std::atomic<Kind> in_force{Kind::Unknown};
 inline std::atomic<bool> by_hand{false};
-/// The graphics card is chosen: settles the preset. True: the integrated one
-inline bool CardKnown(bool inside_the_processor) {
-    const char* e = std::getenv("TLG_ENGINE_PRESET");
-    const std::string_view asked = e != nullptr ? e : "";
-    by_hand.store(asked == "dedicated" || asked == "integrated");
-    const bool integrated = by_hand.load() ? asked == "integrated" : inside_the_processor;
+/// The graphics card is chosen: settles the preset. `asked`: the player's setting (0 by the card, 1 dedicated, 2 integrated). True: the integrated one
+inline bool CardKnown(bool inside_the_processor, int asked) {
+    by_hand.store(asked == 1 || asked == 2);
+    const bool integrated = by_hand.load() ? asked == 2 : inside_the_processor;
     in_force.store(integrated ? Kind::Integrated : Kind::Dedicated);
     return integrated;
 }
